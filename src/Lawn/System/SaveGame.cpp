@@ -958,7 +958,7 @@ static void SyncCoinTailPortable(PortableSaveContext& theContext, Coin& theCoin)
 	theContext.SyncBool(theCoin.mNeedsBouncyArrow);
 	theContext.SyncBool(theCoin.mHasBouncyArrow);
 	theContext.SyncBool(theCoin.mHitGround);
-	theContext.SyncInt32(theCoin.mTimesDropped);
+	theContext.SyncInt32(theCoin.mSunValueOrSeedDropCount);
 }
 
 static void SyncLawnMowerTailPortable(PortableSaveContext& theContext, LawnMower& theMower)

@@ -46,6 +46,7 @@
 #include "../PvzpLib/PvzpParticle.h"
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
+#include "System/RelayClient.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
 #include "widget/ButtonWidget.h"
@@ -336,6 +337,7 @@ void Board::TryToSaveGame()
 bool Board::NeedSaveGame()
 {
 	return
+		!mApp->mRelay &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ICE &&
 		mApp->mGameMode != GameMode::GAMEMODE_UPSELL &&
 		mApp->mGameMode != GameMode::GAMEMODE_INTRO &&
@@ -1183,16 +1185,27 @@ bool Board::IsZombieWaveDistributionOk()
 void Board::InitZombieWaves()
 {
 	memset(mZombieAllowed, false, sizeof(mZombieAllowed));
-	if (mApp->IsAdventureMode())
+	if (mApp->mRelay)
 	{
-		InitZombieWavesForLevel(mLevel);
+		constexpr ZombieType zombies[] = {ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL};
+		mNumWaves = static_cast<int>(std::size(zombies));
+		for (int i = 0; i < mNumWaves; i++)
+		{
+			mZombieAllowed[zombies[i]] = true;
+			mZombiesInWave[i][0] = zombies[i];
+			mZombiesInWave[i][1] = ZOMBIE_INVALID;
+			Zombie::PreloadZombieResources(zombies[i]);
+		}
 	}
 	else
 	{
-		mChallenge->InitZombieWaves();
+		if (mApp->IsAdventureMode())
+			InitZombieWavesForLevel(mLevel);
+		else
+			mChallenge->InitZombieWaves();
+		PickZombieWaves();
+		PVZP_ASSERT(IsZombieWaveDistributionOk());
 	}
-	PickZombieWaves();
-	PVZP_ASSERT(IsZombieWaveDistributionOk());
 
 	mCurrentWave = 0;
 	mTotalSpawnedWaves = 0;
@@ -1333,7 +1346,7 @@ void Board::InitLevel()
 	{
 		mApp->mMusic->StopAllMusic();
 	}
-	mLevel = mApp->IsAdventureMode() ? mApp->mPlayerInfo->mLevel : 0;
+	mLevel = mApp->mRelay ? 7 : (mApp->IsAdventureMode() ? mApp->mPlayerInfo->mLevel : 0);
 	PickBackground();
 	InitZombieWaves();
 	if (aGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED || aGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST ||
@@ -1383,7 +1396,18 @@ void Board::InitLevel()
 		aPacket->mY = 8;
 		aPacket->mPacketType = SeedType::SEED_NONE;
 	}
-	if (mApp->IsSlotMachineLevel())
+	if (mApp->mRelay)
+	{
+		constexpr SeedType seeds[] = {SEED_PEASHOOTER, SEED_SUNFLOWER, SEED_WALLNUT, SEED_SNOWPEA};
+		mSeedBank->mNumPackets = static_cast<int>(std::size(seeds));
+		mSeedBank->UpdateWidth();
+		for (int i = 0; i < mSeedBank->mNumPackets; i++)
+		{
+			mSeedBank->mSeedPackets[i].SetPacketType(seeds[i]);
+			Plant::PreloadPlantResources(seeds[i]);
+		}
+	}
+	else if (mApp->IsSlotMachineLevel())
 	{
 		PVZP_ASSERT(mSeedBank->mNumPackets == 3);
 		mSeedBank->mSeedPackets[0].SetPacketType(SeedType::SEED_SUNFLOWER);
@@ -1603,7 +1627,10 @@ void Board::InitLawnMowers()
 		{
 			LawnMower* aLawnMower = mLawnMowers.DataArrayAlloc();
 			aLawnMower->LawnMowerInitialize(aRow);
-			aLawnMower->mVisible = false;
+			// Relay enters the battle directly and skips the mower roll-in cutscene.
+			aLawnMower->mVisible = mApp->mRelay != nullptr;
+			if (mApp->mRelay)
+				aLawnMower->mPosX = -21.0f;
 		}
 	}
 }
@@ -1953,15 +1980,25 @@ void Board::ClearAdvice(AdviceType theHelpIndex)
 	}
 }
 
-Coin* Board::AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion)
+static constexpr int MAX_SUN_MONEY = 9990;
+
+Coin* Board::AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue)
 {
 	Coin* aCoin = mCoins.DataArrayAlloc();
-	aCoin->CoinInitialize(theX, theY, theCoinType, theCoinMotion);
+	aCoin->CoinInitialize(theX, theY, theCoinType, theCoinMotion, theSunValue);
 	if (mApp->IsFirstTimeAdventureMode() && mLevel == 1)
 	{
 		DisplayAdvice("[ADVICE_CLICK_ON_SUN]", MessageStyle::MESSAGE_STYLE_TUTORIAL_LEVEL1_STAY, AdviceType::ADVICE_CLICK_ON_SUN);
 	}
 	return aCoin;
+}
+
+Coin* Board::AddSunDrop(int theX, int theY, int theAmount, CoinType theStyle, CoinMotion theMotion)
+{
+	if (theAmount <= 0 || theAmount > MAX_SUN_MONEY || !Coin::IsSun(theStyle) || mCoins.mSize >= mCoins.mMaxSize)
+		return nullptr;
+
+	return AddCoin(theX, theY, theStyle, theMotion, theAmount);
 }
 
 bool Board::IsPlantInCursor()
@@ -4360,8 +4397,48 @@ void Board::PickUpTool(GameObjectType theObjectType)
 	mCursorObject->mType = SeedType::SEED_NONE;
 }
 
+static Rect RelayPortraitRect(int index)
+{
+	return Rect(BOARD_WIDTH - 242 + index * 58, 3, 52, 38);
+}
+
+static Rect RelayGiftButtonRect()
+{
+	return Rect(BOARD_WIDTH - 242, 43, 110, 28);
+}
+
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+	if (auto* relay = mApp->mRelay.get())
+	{
+		const Rect menu(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight);
+		if (theClickCount > 0 && menu.Contains(x, y))
+		{
+			mIgnoreMouseUp = true;
+			mApp->DoNewOptions(false);
+			return;
+		}
+		const auto teammates = relay->Teammates();
+		for (size_t i = 0; i < teammates.size(); ++i)
+		{
+			if (RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
+			{
+				mIgnoreMouseUp = true;
+				if (theClickCount == 1)
+					relay->GiftSun(*this, teammates[i].seat);
+				return;
+			}
+		}
+		if (!teammates.empty() && RelayGiftButtonRect().Contains(x, y))
+		{
+			mIgnoreMouseUp = true;
+			if (theClickCount == 1)
+				relay->GiftSun(*this, relay->SelectedTeammate());
+			return;
+		}
+		if (relay->BlocksBattle())
+			return;
+	}
 	UpdateMousePosition();
 	Widget::MouseDown(x, y, theClickCount);
 	mIgnoreMouseUp = !CanInteractWithBoardButtons();
@@ -4580,6 +4657,8 @@ bool Board::CanInteractWithBoardButtons()
 
 void Board::MouseUp(int x, int y, int theClickCount)
 {
+	if (mApp->mRelay && mApp->mRelay->BlocksBattle())
+		return;
 	Widget::MouseUp(x, y, theClickCount);
 	if (mIgnoreMouseUp)
 	{
@@ -4592,7 +4671,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 
 	if (CanInteractWithBoardButtons() && theClickCount > 0)
 	{
-		if (mMenuButton->IsMouseOver() && !mApp->GetDialog(Dialogs::DIALOG_GAME_OVER) && !mApp->GetDialog(Dialogs::DIALOG_LEVEL_COMPLETE))
+		if (!mApp->mRelay && mMenuButton->IsMouseOver() && !mApp->GetDialog(Dialogs::DIALOG_GAME_OVER) && !mApp->GetDialog(Dialogs::DIALOG_LEVEL_COMPLETE))
 		{
 			mMenuButton->mIsOver = false;
 			mMenuButton->mIsDown = false;
@@ -5697,6 +5776,9 @@ void Board::Update()
 	Widget::Update();
 	MarkDirty();
 
+	if (mApp->mRelay && mApp->mRelay->BlocksBattle())
+		return;
+
 	mBoardUpdateCounter++;
 	mCutScene->Update();
 	UpdateMousePosition();
@@ -6272,6 +6354,11 @@ void Board::DrawGameObjects(Graphics* g)
 		}
 		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	if (mApp->mClientSettings.mShowHealthBars && mApp->mGameScene == GameScenes::SCENE_PLAYING && !HasLevelAwardDropped() &&
+		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
+	{
+		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_HEALTH_BARS, MakeRenderOrder(RenderLayer::RENDER_LAYER_FOG, 0, -1));
+	}
 	if (StageHasFog())
 	{
 		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_FOG, MakeRenderOrder(RenderLayer::RENDER_LAYER_FOG, 0, 0));
@@ -6463,6 +6550,10 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
 			DrawUITop(g);
+			break;
+
+		case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
+			DrawHealthBars(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_FOG:
@@ -6871,6 +6962,18 @@ void Board::DrawShovel(Graphics* g)
 				g->DrawImage(Sexy::IMAGE_SHOVEL, aShovelRect.mX - 7, aShovelRect.mY - 3);
 				g->SetColorizeImages(false);
 			}
+
+			if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mCutScene->IsInShovelTutorial())
+			{
+				const auto& aSettings = mApp->mClientSettings;
+				std::string aLabel = mApp->GetClientShortcutLabel(aSettings.mShovelKeys);
+				std::string aDigLabel = mApp->GetClientShortcutLabel(aSettings.mDigKeys);
+				if (!aLabel.empty() && !aDigLabel.empty())
+					aLabel += " / ";
+				aLabel += aDigLabel;
+				DrawShortcutLabel(g, aLabel, aShovelRect.mX + aShovelRect.mWidth - 3,
+					aShovelRect.mY + aShovelRect.mHeight - 4, aShovelRect.mWidth - 6);
+			}
 		}
 	}
 
@@ -7088,6 +7191,94 @@ void Board::DrawDebugObjectRects(Graphics* g)
 			Rect aDamageRect = aProjectile->GetProjectileRect();
 			g->DrawRect(aDamageRect);
 		}
+	}
+}
+
+static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor)
+{
+	constexpr int aBarWidth = 36;
+	int aFilledWidth = std::max(1, std::min(theHealth, theMaxHealth) * aBarWidth / theMaxHealth);
+	g->SetColor(Color(26, 25, 30));
+	g->FillRect(theX - aBarWidth / 2 - 1, theY - 1, aBarWidth + 2, 5);
+	g->SetColor(theColor);
+	g->FillRect(theX - aBarWidth / 2, theY, aFilledWidth, 3);
+}
+
+void Board::DrawHealthBars(Graphics* g)
+{
+	Graphics aGraphics(*g);
+	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+	const Rect aLawnRect(0, 0, mWidth, mHeight);
+	std::string aHealthLabel;
+	int aLabelX = 0;
+	int aLabelY = 0;
+	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor, int theArmor = 0, int theMaxArmor = 0)
+	{
+		if (theHealth <= 0 || theMaxHealth <= 0 || !aLawnRect.Intersects(theBounds))
+		{
+			return;
+		}
+		int aCenterX = theBounds.mX + theBounds.mWidth / 2;
+		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor);
+		bool aHasArmor = theArmor > 0 && theMaxArmor > 0;
+		if (aHasArmor)
+		{
+			DrawHealthBar(&aGraphics, aCenterX, theY - 5, theArmor, theMaxArmor, Color(255, 203, 106));
+		}
+		if (aCanShowValue && (theBounds.Contains(aMouse.mX, aMouse.mY) || Rect(aCenterX - 19, theY - 6, 38, 10).Contains(aMouse.mX, aMouse.mY)))
+		{
+			aHealthLabel = aHasArmor
+				? std::format("{}/{} + {}/{}", theHealth, theMaxHealth, theArmor, theMaxArmor)
+				: std::format("{}/{}", theHealth, theMaxHealth);
+			aLabelX = aCenterX;
+			aLabelY = theY - (aHasArmor ? 8 : 3);
+		}
+	};
+
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mDead || aPlant->mSquished || !aPlant->mVisible || !aPlant->mIsOnBoard ||
+			aPlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE)
+		{
+			continue;
+		}
+		Rect aBounds = aPlant->GetPlantRect();
+		int aBarY = aBounds.mY + 2;
+		if (aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+		{
+			aBarY = aBounds.mY + aBounds.mHeight - 16;
+		}
+		else if (aPlant->mSeedType == SeedType::SEED_LILYPAD || aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
+		{
+			aBarY = aBounds.mY + aBounds.mHeight - 8;
+		}
+		aAddMeter(aBounds, aBarY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth, Color(126, 227, 106));
+	}
+
+	if (mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
+	{
+		for (Zombie* aZombie : mZombies)
+		{
+			if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
+				aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
+			{
+				continue;
+			}
+			Rect aBounds = aZombie->GetZombieRect();
+			int aArmor = std::max(aZombie->mHelmHealth, 0) + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
+			int aMaxArmor = aZombie->mHelmMaxHealth + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
+			aAddMeter(aBounds, aBounds.mY - 6, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor);
+		}
+	}
+
+	if (!aHealthLabel.empty())
+	{
+		int aLabelWidth = FONT_CONTINUUMBOLD14->StringWidth(aHealthLabel) + 8;
+		aLabelX = std::clamp(aLabelX, aLabelWidth / 2, mWidth - (aLabelWidth + 1) / 2);
+		aGraphics.SetColor(Color(26, 25, 30));
+		aGraphics.FillRect(aLabelX - aLabelWidth / 2, aLabelY - FONT_CONTINUUMBOLD14->GetAscent(), aLabelWidth, FONT_CONTINUUMBOLD14->GetHeight());
+		PvzpDrawString(&aGraphics, aHealthLabel, aLabelX, aLabelY, FONT_CONTINUUMBOLD14, Color(255, 255, 255), DrawStringJustification::DS_ALIGN_CENTER);
 	}
 }
 
@@ -7370,8 +7561,84 @@ bool Board::IsScaryPotterDaveTalking()
 	return mApp->IsScaryPotterLevel() && mNextSurvivalStageCounter > 0 && mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF;
 }
 
+void Board::DrawRelaySupport(Graphics* g)
+{
+	const auto& relay = *mApp->mRelay;
+	const auto teammates = relay.Teammates();
+	for (size_t i = 0; i < teammates.size(); ++i)
+	{
+		const auto& teammate = teammates[i];
+		const Rect rect = RelayPortraitRect(static_cast<int>(i));
+		const bool selected = teammate.seat == relay.SelectedTeammate();
+		const bool canGift = relay.CanGiftSun(*this, teammate.seat);
+		g->SetColor(Color(44, 31, 22, 235));
+		g->FillRect(rect);
+		g->SetColor(selected ? Color(255, 220, 119) : Color(129, 104, 75));
+		g->DrawRect(rect);
+		const Color portrait = teammate.online ? Color(238, 211, 157) : Color(139, 129, 114);
+		g->SetColor(portrait);
+		g->FillRect(rect.mX + 10, rect.mY + 7, 9, 9);
+		g->FillRect(rect.mX + 7, rect.mY + 18, 15, 8);
+		const Color label = canGift ? Color(255, 235, 176) : Color(172, 162, 140);
+		PvzpDrawString(g, std::to_string(teammate.seat), rect.mX + 37, rect.mY + 16,
+			FONT_DWARVENTODCRAFT15, label, DS_ALIGN_CENTER);
+		PvzpDrawString(g, i == 0 ? "F8" : "F9", rect.mX + 37, rect.mY + 31,
+			FONT_BRIANNETOD12, label, DS_ALIGN_CENTER);
+	}
+	if (!teammates.empty())
+	{
+		const Rect rect = RelayGiftButtonRect();
+		const bool canGift = relay.CanGiftSun(*this, relay.SelectedTeammate());
+		g->SetColor(canGift ? Color(77, 60, 34, 245) : Color(51, 46, 38, 235));
+		g->FillRect(rect);
+		g->SetColor(Color(129, 104, 75));
+		g->DrawRect(rect);
+		PvzpDrawString(g, std::format("{}  F10", mApp->GetString("RELAY_SEND_SUN_RATE", "100 gives 80")),
+			rect.mX + rect.mWidth / 2, rect.mY + 18, FONT_BRIANNETOD12,
+			canGift ? Color(255, 235, 176) : Color(172, 162, 140), DS_ALIGN_CENTER);
+	}
+}
+
 void Board::DrawUITop(Graphics* g)
 {
+	if (mApp->mRelay)
+	{
+		DrawRelaySupport(g);
+		std::string aStatus;
+		switch (mApp->mRelay->GetStatus())
+		{
+		case RelayClient::Status::Connecting:
+			aStatus = mApp->GetString("RELAY_RECONNECTING", "Connecting to server...");
+			break;
+		case RelayClient::Status::Rejected:
+			aStatus = mApp->GetString("RELAY_SESSION_REJECTED", "The server declined this session.");
+			break;
+		case RelayClient::Status::WaitingForPlayer:
+			aStatus = mApp->GetString("RELAY_WAITING", "Waiting for the other player...");
+			break;
+		case RelayClient::Status::Paused:
+			aStatus = mApp->GetString("RELAY_PAUSED", "Battle paused");
+			break;
+		case RelayClient::Status::Victory:
+			aStatus = mApp->GetString("RELAY_VICTORY", "Team victory");
+			break;
+		case RelayClient::Status::Defeat:
+			aStatus = mApp->GetString("RELAY_DEFEAT", "Team defeat");
+			break;
+		case RelayClient::Status::Playing:
+			break;
+		}
+		if (!aStatus.empty())
+		{
+			const auto aExit = mApp->GetString("RELAY_ESC_BACK", "Esc to leave");
+			const Color aTextColor(255, 235, 176);
+			g->SetColor(Color(44, 31, 22, 235));
+			g->FillRect(BOARD_WIDTH / 2 - 180, 100, 360, 52);
+			PvzpDrawString(g, aStatus, BOARD_WIDTH / 2, 123, FONT_DWARVENTODCRAFT15, aTextColor, DS_ALIGN_CENTER);
+			PvzpDrawString(g, aExit, BOARD_WIDTH / 2, 143, FONT_BRIANNETOD12, aTextColor, DS_ALIGN_CENTER);
+		}
+	}
+
 	if (StageHasFog())
 	{
 		DrawTopRightUI(g);
@@ -7625,9 +7892,120 @@ void Board::DoTypingCheck(KeyCode theKey)
 	}
 }
 
-void Board::KeyDown(KeyCode theKey)
+static bool HasBattleShortcutModifier(const WidgetManager& theManager)
 {
+	return theManager.mKeyDown[KEYCODE_SHIFT] || theManager.mKeyDown[KEYCODE_CONTROL] || theManager.mKeyDown[KEYCODE_MENU];
+}
+
+bool Board::CanUseBattleShortcuts()
+{
+	return !mPaused && mTimeStopCounter <= 0 && mApp->GetDialogCount() == 0 && !HasLevelAwardDropped() &&
+		mApp->mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_OFF && !HasBattleShortcutModifier(*mWidgetManager) &&
+		(mApp->mGameScene == GameScenes::SCENE_PLAYING || mCutScene->IsInShovelTutorial());
+}
+
+bool Board::PickUpShovelWithShortcut()
+{
+	if (!mShowShovel)
+		return false;
+
+	CursorType aCursor = mCursorObject->mCursorType;
+	if (aCursor != CursorType::CURSOR_TYPE_SHOVEL)
+	{
+		if (aCursor != CursorType::CURSOR_TYPE_PLANT_FROM_BANK && !CanInteractWithBoardButtons())
+			return false;
+		if (aCursor != CursorType::CURSOR_TYPE_NORMAL)
+			RefreshSeedPacketFromCursor();
+		PickUpTool(GameObjectType::OBJECT_TYPE_SHOVEL);
+	}
+	return mCursorObject->mCursorType == CursorType::CURSOR_TYPE_SHOVEL;
+}
+
+void Board::SelectSeedPacketByIndex(int theIndex)
+{
+	if (theIndex >= mSeedBank->mNumPackets || mApp->IsSlotMachineLevel())
+		return;
+
+	CursorType aCursor = mCursorObject->mCursorType;
+	if (aCursor != CursorType::CURSOR_TYPE_PLANT_FROM_BANK && aCursor != CursorType::CURSOR_TYPE_SHOVEL && !CanInteractWithBoardButtons())
+		return;
+	if (aCursor == CursorType::CURSOR_TYPE_PLANT_FROM_BANK && mCursorObject->mSeedBankIndex == theIndex)
+		return;
+
+	SeedPacket& aPacket = mSeedBank->mSeedPackets[theIndex];
+	int aPacketX = aPacket.mX + aPacket.mOffsetX;
+	if (aPacketX > mSeedBank->mWidth - 5 || aPacket.mPacketType == SeedType::SEED_NONE || aPacket.mSlotMachineCountDown > 0)
+		return;
+
+	if (aPacket.CanPickUp() && aCursor != CursorType::CURSOR_TYPE_NORMAL && aCursor != CursorType::CURSOR_TYPE_HAMMER)
+		RefreshSeedPacketFromCursor();
+	aPacket.MouseDown(mSeedBank->mX + aPacketX, mSeedBank->mY + aPacket.mY, 1);
+	UpdateMousePosition();
+}
+
+void Board::HandleBattleShortcut(KeyCode theKey)
+{
+	if (!mApp->IsClientShortcutKey(theKey) || !CanUseBattleShortcuts())
+		return;
+
+	auto aMatches = [theKey](const ClientSettings::KeyBinding& theBinding) {
+		return theBinding[0] == theKey || theBinding[1] == theKey;
+	};
+	ClientSettings& aSettings = mApp->mClientSettings;
+	if (aMatches(aSettings.mToggleHealthKeys))
+	{
+		aSettings.mShowHealthBars = !aSettings.mShowHealthBars;
+		MarkDirty();
+	}
+	else if (aMatches(aSettings.mShovelKeys))
+	{
+		if (PickUpShovelWithShortcut())
+			UpdateMousePosition();
+	}
+	else if (aMatches(aSettings.mDigKeys))
+	{
+		if (mWidgetManager->mMouseIn && PickUpShovelWithShortcut())
+		{
+			MouseDownWithTool(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY, 1, CursorType::CURSOR_TYPE_SHOVEL);
+			UpdateMousePosition();
+		}
+	}
+	else if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
+	{
+		const auto& aKeys = aSettings.mSeedSlotKeys;
+		auto aSlot = std::find_if(aKeys.begin(), aKeys.end(), aMatches);
+		if (aSlot != aKeys.end())
+			SelectSeedPacketByIndex(static_cast<int>(aSlot - aKeys.begin()));
+	}
+}
+
+void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
+{
+	if (mApp->mRelay)
+	{
+		if (theKey == KEYCODE_F7 || theKey == KEYCODE_SPACE)
+		{
+			if (!theIsRepeat)
+				mApp->DoNewOptions(false);
+			return;
+		}
+		if (theKey == KEYCODE_ESCAPE)
+		{
+			if (!theIsRepeat)
+			{
+				if (mCursorObject->mCursorType == CURSOR_TYPE_NORMAL || mApp->mRelay->BlocksBattle())
+					mApp->DoConfirmBackToMain();
+				else
+					RefreshSeedPacketFromCursor();
+			}
+			return;
+		}
+		if ((!theIsRepeat && mApp->mRelay->HandleShortcut(*this, theKey)) || mApp->mRelay->BlocksBattle())
+			return;
+	}
 	DoTypingCheck(theKey);
+	if (!theIsRepeat)
+		HandleBattleShortcut(theKey);
 
 	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN &&
@@ -8433,7 +8811,7 @@ void Board::KeyChar(char theChar)
 void Board::AddSunMoney(int theAmount)
 {
 	mSunMoney += theAmount;
-	mSunMoney = std::min(mSunMoney, 9990);
+	mSunMoney = std::min(mSunMoney, MAX_SUN_MONEY);
 	if (mSunMoney >= 8000)
 		ReportAchievement::GiveAchievement(mApp, SunnyDays, true);
 }
@@ -8483,7 +8861,8 @@ bool Board::TakeSunMoney(int theAmount)
 
 bool Board::CanTakeSunMoney(int theAmount)
 {
-	return theAmount <= mSunMoney + CountSunBeingCollected();
+	const int reserved = mApp->mRelay ? mApp->mRelay->ReservedSun() : 0;
+	return theAmount <= mSunMoney + CountSunBeingCollected() - reserved;
 }
 
 void Board::ProcessDeleteQueue()

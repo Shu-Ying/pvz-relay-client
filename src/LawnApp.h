@@ -24,7 +24,9 @@
 
 #include "ConstEnums.h"
 #include "SexyAppFramework/SexyApp.h"
+#include "SexyAppFramework/misc/KeyCodes.h"
 #include "PvzpLib/PvzpFoley.h"
+#include <array>
 #include <memory>
 
 class Board;
@@ -49,6 +51,7 @@ class ChallengeScreen;
 class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
+class RelayClient;
 
 namespace Sexy
 {
@@ -58,6 +61,21 @@ namespace Sexy
 };
 
 using namespace Sexy;
+
+struct ClientSettings
+{
+	using KeyBinding = std::array<KeyCode, 2>;
+	static constexpr int NUM_SEED_SLOT_SHORTCUTS = 10;
+
+	std::array<KeyBinding, NUM_SEED_SLOT_SHORTCUTS> mSeedSlotKeys;
+	KeyBinding mShovelKeys{static_cast<KeyCode>('Q'), KEYCODE_UNKNOWN};
+	KeyBinding mDigKeys{KEYCODE_DELETE, KEYCODE_UNKNOWN};
+	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
+	bool mShowHealthBars = true;
+
+	ClientSettings();
+	void Load();
+};
 
 class LevelStats
 {
@@ -73,6 +91,10 @@ class LawnApp : public SexyApp
 {
 public:
 	Board*							mBoard;
+	std::unique_ptr<RelayClient>	mRelay;
+	void							ShowRelayDialog();
+	void							ShowRelayLobby();
+	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	std::unique_ptr<TitleScreen>	mTitleScreen;
 	std::unique_ptr<GameSelector>	mGameSelector;
 	std::unique_ptr<SeedChooserScreen>	mSeedChooserScreen;
@@ -127,6 +149,9 @@ public:
 	std::unique_ptr<TypingCheck>	mDaisyCheck;
 	std::unique_ptr<TypingCheck>	mSukhbirCheck;
 	bool							mMustacheMode;
+	ClientSettings					mClientSettings;
+	bool							IsClientShortcutKey(KeyCode theKey) const;
+	std::string						GetClientShortcutLabel(const ClientSettings::KeyBinding& theBinding) const;
 	bool							mSuperMowerMode;
 	bool							mFutureMode;
 	bool							mPinataMode;

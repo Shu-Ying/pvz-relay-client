@@ -1024,8 +1024,6 @@ bool FontData::Load(SexyAppBase* theSexyApp, const std::string& theFontDescFileN
 	if (mInitialized)
 		return false;
 
-	bool hasErrors = false;
-
 	mApp = theSexyApp;
 	mCurrentLine = "";
 
@@ -1033,9 +1031,21 @@ bool FontData::Load(SexyAppBase* theSexyApp, const std::string& theFontDescFileN
 
 	mSourceFile = theFontDescFileName;
 
-	mInitialized = LoadDescriptor(theFontDescFileName); ;
+	if (!LoadDescriptor(mSourceFile))
+		return false;
 
-	return !hasErrors;
+	// A resource pack can supply extra glyph layers alongside its original font.
+	const std::string aSupplement = theFontDescFileName + ".local";
+	if (FileExists(GetResourcePath(aSupplement)))
+	{
+		mSourceFile = aSupplement;
+		mFontErrorHeader = "Font Descriptor Error in " + aSupplement + "\r\n";
+		if (!LoadDescriptor(mSourceFile))
+			return false;
+	}
+
+	mInitialized = true;
+	return true;
 }
 
 bool FontData::LoadLegacy(Image* theFontImage, const std::string& theFontDescFileName)

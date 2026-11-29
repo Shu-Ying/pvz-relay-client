@@ -388,6 +388,12 @@ void TitleScreen::Update()
 		mLoadingThreadComplete = true;
 		mStartButton->SetDisabled(false);
 
+		if (mApp->mRelay)
+		{
+			mApp->LoadingCompleted();
+			return;
+		}
+
 		if (mQuickLoadKey == KeyCode::KEYCODE_ASCIIEND)
 		{
 			mApp->FastLoad(GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN);

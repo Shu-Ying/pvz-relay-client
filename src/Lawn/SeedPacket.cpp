@@ -23,6 +23,7 @@
 #include "Board.h"
 #include "Cutscene.h"
 #include "Challenge.h"
+#include "LawnCommon.h"
 #include "SeedPacket.h"
 #include "../LawnApp.h"
 #include "CursorObject.h"
@@ -957,12 +958,22 @@ void SeedBank::Draw(Graphics* g)
 		g->DrawImage(IMAGE_SEEDBANK, IMAGE_SEEDBANK->mWidth - 12, 0, theSrcRect);
 	}
 
+	const bool aShowShortcuts = mApp->mGameScene == GameScenes::SCENE_PLAYING && !mApp->IsSlotMachineLevel();
+	const auto& aSlotKeys = mApp->mClientSettings.mSeedSlotKeys;
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		SeedPacket* aSeedPacket = &mSeedPackets[i];
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
+			if (aShowShortcuts && i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
+				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
+			{
+				// The tab straddles the packet's bottom edge, below the price.
+				int aLabelBottom = std::min(aSeedPacket->mHeight + 7, mHeight - aSeedPacket->mY - 2);
+				DrawShortcutLabel(g, mApp->GetClientShortcutLabel(aSlotKeys[i]),
+					aSeedPacket->mOffsetX + aSeedPacket->mWidth - 2, aLabelBottom, aSeedPacket->mWidth - 4);
+			}
 			aSeedPacket->EndDraw(g);
 		}
 	}

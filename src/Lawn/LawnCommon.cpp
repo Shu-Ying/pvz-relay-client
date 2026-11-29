@@ -20,6 +20,7 @@
  */
 
 #include <time.h>
+#include <algorithm>
 #include <format>
 #include "Board.h"
 #include "Plant.h"
@@ -40,6 +41,43 @@ static constexpr EditWidgetColorScheme gLawnEditWidgetColors{
 	.mHilite = Color(255, 255, 255, 255),
 	.mHiliteText = Color(0, 0, 0, 255),
 };
+
+void DrawShortcutLabel(Graphics* g, std::string_view theLabel, int theRight, int theBottom, int theMaxWidth)
+{
+	if (theLabel.empty())
+		return;
+
+	_Font* aFont = FONT_PICO129;
+	constexpr int aHorizontalPadding = 2;
+	const int aTextWidth = aFont->StringWidth(theLabel);
+	const int aWidth = std::clamp(aTextWidth + 2 * aHorizontalPadding, 12, theMaxWidth);
+	int aHeight = aFont->GetAscent() + 3;
+	int aX = theRight - aWidth;
+	int aY = theBottom - aHeight;
+	Graphics aGraphics(*g);
+	aGraphics.SetColor(Color(99, 64, 38));
+	aGraphics.FillRect(aX + 1, aY, aWidth - 2, aHeight);
+	aGraphics.FillRect(aX, aY + 1, aWidth, aHeight - 2);
+	aGraphics.SetColor(Color(249, 229, 177));
+	aGraphics.FillRect(aX + 1, aY + 1, aWidth - 2, aHeight - 2);
+
+	const Color aTextColor(62, 38, 24);
+	const int aBaseline = theBottom - 2;
+	const int aAvailableTextWidth = aWidth - 2 * aHorizontalPadding;
+	if (aTextWidth <= aAvailableTextWidth)
+	{
+		aGraphics.SetColor(aTextColor);
+		aGraphics.SetFont(aFont);
+		aGraphics.DrawString(theLabel, aX + (aWidth - aTextWidth) / 2, aBaseline);
+	}
+	else
+	{
+		SexyMatrix3 aMatrix;
+		PvzpScaleTransformMatrix(aMatrix, aX + aHorizontalPadding, aBaseline,
+			static_cast<float>(aAvailableTextWidth) / aTextWidth, 1.0f);
+		PvzpDrawStringMatrix(&aGraphics, aFont, aMatrix, theLabel, aTextColor);
+	}
+}
 
 // returns whether [theNumber - theRange, theNumber + theRange] contains a multiple of theMod
 bool ModInRange(int theNumber, int theMod, int theRange)
@@ -90,6 +128,11 @@ LawnEditWidget::~LawnEditWidget()
 
 void LawnEditWidget::KeyDown(KeyCode theKey)
 {
+	if (theKey == KEYCODE_TAB)
+	{
+		mDialog->KeyDown(theKey);
+		return;
+	}
 	EditWidget::KeyDown(theKey);
 	if (theKey == KeyCode::KEYCODE_ESCAPE)
 		mDialog->KeyDown(KeyCode::KEYCODE_ESCAPE);

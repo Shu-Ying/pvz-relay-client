@@ -47,7 +47,7 @@ Coin::~Coin()
 	AttachmentDie(mAttachmentID);
 }
 
-void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion)
+void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue)
 {
 	mPosX = theX;
 	mPosY = theY;
@@ -68,7 +68,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mNeedsBouncyArrow = false;
 	mHasBouncyArrow = false;
 	mHitGround = false;
-	mTimesDropped = 0;
+	mSunValueOrSeedDropCount = IsSun() ? theSunValue : 0;
 	mPottedPlantSpec.InitializePottedPlant(SeedType::SEED_NONE);
 
 	if (IsSun())
@@ -420,9 +420,14 @@ bool Coin::IsMoney()
 	return IsMoney(mType);
 }
 
+bool Coin::IsSun(CoinType theType)
+{
+	return theType == COIN_SUN || theType == COIN_SMALLSUN || theType == COIN_LARGESUN;
+}
+
 bool Coin::IsSun()
 {
-	return mType == CoinType::COIN_SUN || mType == CoinType::COIN_SMALLSUN || mType == CoinType::COIN_LARGESUN;
+	return IsSun(mType);
 }
 
 bool Coin::IsPresentWithAdvice()
@@ -1296,6 +1301,9 @@ float Coin::GetSunScale()
 
 int Coin::GetSunValue()
 {
+	if (mSunValueOrSeedDropCount > 0 && IsSun())
+		return mSunValueOrSeedDropCount;
+
 	return mType == CoinType::COIN_SUN ? 25 : mType == CoinType::COIN_SMALLSUN ? 15 : mType == CoinType::COIN_LARGESUN ? 50 : 0;
 }
 
@@ -1372,12 +1380,12 @@ void Coin::DroppedUsableSeed()
 {
 	mIsBeingCollected = false;
 
-	if (mTimesDropped == 0)
+	if (mSunValueOrSeedDropCount == 0)
 	{
 		mDisappearCounter = std::min(mDisappearCounter, 1200);
 	}
 
-	mTimesDropped++;
+	mSunValueOrSeedDropCount++;
 }
 
 void Coin::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, int theClickCount)

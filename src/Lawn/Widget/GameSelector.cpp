@@ -1197,7 +1197,7 @@ void GameSelector::ButtonDepress(int theId)
 	switch (theId)
 	{
 	case GameSelector::GameSelector_Adventure:
-		ClickedAdventure();
+		mApp->ShowRelayLobby();
 		break;
 	case GameSelector::GameSelector_Minigame:
 		mApp->KillGameSelector();

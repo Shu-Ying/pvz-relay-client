@@ -766,13 +766,16 @@ bool WidgetManager::KeyText(std::string_view theText)
 	return true;
 }
 
-bool WidgetManager::KeyDown(KeyCode key)
+bool WidgetManager::KeyDown(KeyCode key, bool theIsRepeat)
 {
 	if ((key >= 0) && (key < 0xFF))
+	{
+		theIsRepeat = theIsRepeat || mKeyDown[key];
 		mKeyDown[key] = true;
+	}
 
 	if (mFocusWidget != nullptr)
-		mFocusWidget->KeyDown(key);
+		mFocusWidget->KeyDown(key, theIsRepeat);
 
 	return true;
 }

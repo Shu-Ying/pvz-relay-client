@@ -4,6 +4,7 @@
 ## Get latest from https://github.com/github/gitignore/blob/master/VisualStudio.gitignore
 
 # User-specific files
+/.vscode/
 *.rsuser
 *.suo
 *.user
@@ -414,6 +415,7 @@ tools/read-compiled/target
 build-*/
 
 # AI agent tooling
+AGENTS.md
 # Vendor-neutral agent skills & config
 .agents/
 # Claude Code

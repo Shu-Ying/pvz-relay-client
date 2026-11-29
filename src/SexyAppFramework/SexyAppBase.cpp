@@ -3255,6 +3255,10 @@ void SexyAppBase::HandleCmdLineParam(std::string_view theParamName, std::string_
 	{
 		mIsScreenSaver = true;
 	}
+	else if (theParamName == "-windowed")
+	{
+		mForceWindowed = true;
+	}
 	else if (theParamName == "-resdir")
 	{
 		mResourceDir = std::string(theParamValue);
@@ -3410,6 +3414,9 @@ void SexyAppBase::Init()
 	// checks because the checks below use values that could change in PreDisplayHook.
 	// PreDisplayHook must call mWidgetManager->Resize if it changes mWidth or mHeight.
 	PreDisplayHook();
+
+	if (mForceWindowed && !mForceFullscreen && !mPlayingDemoBuffer)
+		mIsWindowed = true;
 
 	mWidgetManager->Resize(Rect(0, 0, mWidth, mHeight), Rect(0, 0, mWidth, mHeight));
 

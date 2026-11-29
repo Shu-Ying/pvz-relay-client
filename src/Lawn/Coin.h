@@ -58,13 +58,15 @@ public:
 	bool                    mNeedsBouncyArrow;
 	bool                    mHasBouncyArrow;
 	bool                    mHitGround;
-	int32_t                 mTimesDropped;
+	// Zero keeps the original sun value. Usable seed packets store their drop count here.
+	// Both use the original serialized drop-counter slot.
+	int32_t                 mSunValueOrSeedDropCount;
 
 public:
 	Coin();
 	~Coin();
 
-	void                    CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion);
+	void                    CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
 	void                    MouseDown(int x, int y, int theClickCount);
 	bool                    MouseHitTest(int theX, int theY, HitResult* theHitResult);
 	void                    Die();
@@ -96,6 +98,7 @@ public:
 	void                    PlayGroundSound();
 
 	static bool  IsMoney(CoinType theType);
+	static bool  IsSun(CoinType theType);
 };
 
 #endif

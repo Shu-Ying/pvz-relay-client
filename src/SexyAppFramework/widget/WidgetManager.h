@@ -142,7 +142,7 @@ public:
 	void					MouseWheel(int theDelta);
 	bool					KeyChar(char theChar);
 	bool					KeyText(std::string_view theText);
-	bool					KeyDown(KeyCode key);
+	bool					KeyDown(KeyCode key, bool theIsRepeat = false);
 	bool					KeyUp(KeyCode key);
 
 	bool					IsLeftButtonDown();

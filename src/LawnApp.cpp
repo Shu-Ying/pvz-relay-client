@@ -22,6 +22,7 @@
 #include <time.h>
 #include <cstdarg>
 #include <cstdio>
+#include <fstream>
 #include <format>
 #include "LawnApp.h"
 #include "Resources.h"
@@ -58,9 +59,13 @@
 #include "PvzpLib/FilterEffect.h"
 #include "graphics/Graphics.h"
 #include "PvzpLib/PvzpStringFile.h"
+#include "Lawn/System/RelayClient.h"
+#include "Lawn/SeedPacket.h"
 #include "Lawn/Widget/AlmanacDialog.h"
 #include "Lawn/Widget/NewUserDialog.h"
 #include "Lawn/Widget/ContinueDialog.h"
+#include "Lawn/Widget/RelayDialog.h"
+#include "Lawn/Widget/RelayLobbyDialog.h"
 #include "Lawn/System/ReanimationLawn.h"
 #include "Lawn/Widget/ChallengeScreen.h"
 #include "Lawn/Widget/NewOptionsDialog.h"
@@ -278,7 +283,7 @@ void LawnApp::KillBoard()
 
 bool LawnApp::CanPauseNow()
 {
-	if (mBoard == nullptr)
+	if (mBoard == nullptr || mRelay)
 		return false;
 
 	if (mSeedChooserScreen && mSeedChooserScreen->mMouseVisible)
@@ -587,6 +592,7 @@ void LawnApp::DoBackToMain()
 	WriteCurrentUserConfig();
 	KillNewOptionsDialog();
 	KillBoard();
+	mRelay.reset();
 	ShowGameSelector();
 }
 
@@ -596,8 +602,8 @@ void LawnApp::DoConfirmBackToMain()
 		Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN,
 		true,
 		GetString("LEAVE_GAME_HEADER", "Leave Game?"),
-		GetString("LEAVE_GAME",
-			"Do you want to return\nto the main menu?\n\nYour game will be saved."),
+		mRelay ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
+			: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."),
 		"",
 		Dialog::BUTTONS_YES_NO
 	);
@@ -610,6 +616,8 @@ void LawnApp::DoConfirmBackToMain()
 void LawnApp::DoNewOptions(bool theFromGameSelector)
 {
 	//FinishModelessDialogs();
+	if (mRelay && !theFromGameSelector)
+		mRelay->SetManualPause(true);
 
 	NewOptionsDialog* aDialog = new NewOptionsDialog(this, theFromGameSelector);
 	CenterDialog(aDialog, IMAGE_OPTIONS_MENUBACK->mWidth, IMAGE_OPTIONS_MENUBACK->mHeight);
@@ -1117,6 +1125,8 @@ bool LawnApp::KillDialog(int theDialogId)
 {
 	if (SexyAppBase::KillDialog(theDialogId))
 	{
+		if (mRelay && theDialogId == Dialogs::DIALOG_NEWOPTIONS)
+			mRelay->SetManualPause(false);
 		if (mDialogMap.size() == 0 && mWidgetManager->mFocusWidget == nullptr)
 		{
 			if (mBoard)
@@ -1145,6 +1155,155 @@ void LawnApp::ShowResourceError(bool doExit)
 	SexyAppBase::ShowResourceError(doExit);
 }
 
+ClientSettings::ClientSettings()
+{
+	for (int i = 0; i < NUM_SEED_SLOT_SHORTCUTS; ++i)
+	{
+		int aDigit = (i + 1) % 10;
+		mSeedSlotKeys[i] = {static_cast<KeyCode>('0' + aDigit), static_cast<KeyCode>(KEYCODE_NUMPAD0 + aDigit)};
+	}
+}
+
+bool LawnApp::IsClientShortcutKey(KeyCode theKey) const
+{
+	bool aDebugKey = ('0' <= theKey && theKey <= '9') || ('A' <= theKey && theKey <= 'Z');
+	return theKey != KEYCODE_UNKNOWN && !(mDebugKeysEnabled && aDebugKey);
+}
+
+std::string LawnApp::GetClientShortcutLabel(const ClientSettings::KeyBinding& theBinding) const
+{
+	for (KeyCode aKey : theBinding)
+	{
+		if (!IsClientShortcutKey(aKey))
+			continue;
+		if (aKey >= KEYCODE_NUMPAD0 && aKey <= KEYCODE_NUMPAD9)
+			return std::format("Num{}", aKey - KEYCODE_NUMPAD0);
+		if (aKey == KEYCODE_DELETE)
+			return "Del";
+		if (aKey == KEYCODE_INSERT)
+			return "Ins";
+		if (aKey == KEYCODE_BACK)
+			return "Back";
+		return GetKeyNameFromCode(aKey);
+	}
+	return {};
+}
+
+static std::string_view TrimSetting(std::string_view theValue)
+{
+	constexpr std::string_view aWhitespace = " \t\r\n";
+	auto aBegin = theValue.find_first_not_of(aWhitespace);
+	if (aBegin == std::string_view::npos)
+		return {};
+	return theValue.substr(aBegin, theValue.find_last_not_of(aWhitespace) - aBegin + 1);
+}
+
+static KeyCode ParseShortcutKey(std::string_view theValue)
+{
+	auto aKey = GetKeyCodeFromName(std::string(TrimSetting(theValue)));
+	switch (aKey)
+	{
+	case KEYCODE_ESCAPE:
+	case KEYCODE_SPACE:
+	case KEYCODE_RETURN:
+	case KEYCODE_SHIFT:
+	case KEYCODE_CONTROL:
+	case KEYCODE_MENU:
+		return KEYCODE_UNKNOWN;
+	default:
+		return aKey;
+	}
+}
+
+static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding& theBinding)
+{
+	if (theValue == "NONE" || theValue == "none")
+	{
+		theBinding = {KEYCODE_UNKNOWN, KEYCODE_UNKNOWN};
+		return true;
+	}
+	auto aSeparator = theValue.find('|');
+	auto aKey = ParseShortcutKey(theValue.substr(0, aSeparator));
+	if (aKey == KEYCODE_UNKNOWN)
+		return false;
+	auto aAlternateKey = KEYCODE_UNKNOWN;
+	if (aSeparator != std::string_view::npos)
+	{
+		aAlternateKey = ParseShortcutKey(theValue.substr(aSeparator + 1));
+		if (aAlternateKey == KEYCODE_UNKNOWN)
+			return false;
+	}
+	theBinding = {aKey, aAlternateKey};
+	return true;
+}
+
+void ClientSettings::Load()
+{
+	auto aPath = PathFromU8(GetAppDataPath("client.ini"));
+	std::array<std::pair<std::string, KeyBinding*>, NUM_SEED_SLOT_SHORTCUTS + 3> aBindings;
+	for (int i = 0; i < NUM_SEED_SLOT_SHORTCUTS; ++i)
+		aBindings[i] = {std::format("slot{}", i + 1), &mSeedSlotKeys[i]};
+	aBindings[NUM_SEED_SLOT_SHORTCUTS] = {"shovel", &mShovelKeys};
+	aBindings[NUM_SEED_SLOT_SHORTCUTS + 1] = {"digAtCursor", &mDigKeys};
+	aBindings[NUM_SEED_SLOT_SHORTCUTS + 2] = {"toggleHealthBars", &mToggleHealthKeys};
+
+	std::ifstream aFile(aPath);
+	if (!aFile)
+	{
+		std::error_code anError;
+		if (std::filesystem::exists(aPath, anError) || anError)
+			return;
+		std::ofstream aDefaultFile(aPath);
+		aDefaultFile << "; Restart the game after editing. Use KEY|ALTERNATE or NONE.\n[Shortcuts]\n";
+		for (const auto& [aName, aBinding] : aBindings)
+		{
+			aDefaultFile << aName << '=' << GetKeyNameFromCode((*aBinding)[0]);
+			if ((*aBinding)[1] != KEYCODE_UNKNOWN)
+				aDefaultFile << '|' << GetKeyNameFromCode((*aBinding)[1]);
+			aDefaultFile << '\n';
+		}
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\n";
+		return;
+	}
+
+	std::string aSection;
+	std::string aLine;
+	while (std::getline(aFile, aLine))
+	{
+		std::string_view aSetting = TrimSetting(aLine);
+		if (aSetting.starts_with("\xEF\xBB\xBF"))
+			aSetting = TrimSetting(aSetting.substr(3));
+		if (aSetting.empty() || aSetting.starts_with(';') || aSetting.starts_with('#'))
+			continue;
+		if (aSetting.starts_with('[') && aSetting.ends_with(']'))
+		{
+			aSection = TrimSetting(aSetting.substr(1, aSetting.size() - 2));
+			continue;
+		}
+		auto aSeparator = aSetting.find('=');
+		if (aSeparator == std::string_view::npos)
+			continue;
+		auto aName = TrimSetting(aSetting.substr(0, aSeparator));
+		auto aValue = TrimSetting(aSetting.substr(aSeparator + 1));
+		if (aValue.size() >= 2 && aValue.front() == '"' && aValue.back() == '"')
+			aValue = aValue.substr(1, aValue.size() - 2);
+
+		if (aSection == "Shortcuts")
+		{
+			auto aBinding = std::find_if(aBindings.begin(), aBindings.end(), [aName](const auto& theEntry) { return theEntry.first == aName; });
+			if (aBinding != aBindings.end() && !ParseShortcut(aValue, *aBinding->second))
+				PvzpLogLn("Invalid client shortcut for {} in client.ini", aName);
+		}
+		else if (aSection == "Display" && aName == "showHealthBars")
+		{
+			if (aValue == "true" || aValue == "1")
+				mShowHealthBars = true;
+			else if (aValue == "false" || aValue == "0")
+				mShowHealthBars = false;
+		}
+	}
+}
+
 void LawnApp::Init()
 {
 	DoParseCmdLine();
@@ -1168,6 +1327,7 @@ void LawnApp::Init()
 		mAppRandSeed = mRandSeed; // demo sessions derive the app-level seed from the recorded one
 
 	Sexy::MkDir(Sexy::GetAppDataPath("userdata"));
+	mClientSettings.Load();
 #ifdef PVZ_DEBUG
 	Sexy::RegisterLogFileSink(Sexy::GetAppDataPath("userdata/") + "log.txt");
 	PvzpLogLn("Started {}", static_cast<uint64_t>(std::time(nullptr)));
@@ -1278,7 +1438,20 @@ bool LawnApp::DebugKeyDown(int theKey)
 
 void LawnApp::HandleCmdLineParam(std::string_view theParamName, std::string_view theParamValue)
 {
-	if (theParamName == "-cheat")
+	if (theParamName == "-relay" || theParamName == "-relay-test")
+	{
+		mRelay = RelayClient::Create(theParamValue, theParamName == "-relay-test");
+		if (!mRelay)
+		{
+			SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay requires Windows and an IPv4:port:seat (1 to 3).");
+			mCloseRequest = true;
+		}
+		else
+		{
+			mAutoStartLoadingThread = true;
+		}
+	}
+	else if (theParamName == "-cheat")
 	{
 #ifdef PVZ_DEBUG
 		mCheatKeys = true;
@@ -1584,6 +1757,8 @@ void LawnApp::UpdateFrames()
 		if (mBoard)
 		{
 			mBoard->ProcessDeleteQueue();
+			if (mRelay)
+				mRelay->Update(*mBoard);
 		}
 		if (mLoadingThreadCompleted && mEffectSystem)
 		{
@@ -1723,12 +1898,56 @@ void LawnApp::LoadingThreadCompleted()
 {
 }
 
+void LawnApp::ShowRelayDialog()
+{
+	auto* aDialog = new RelayDialog(this);
+	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	AddDialog(DIALOG_RELAY, aDialog);
+	aDialog->KeyDown(KEYCODE_TAB);
+}
+
+void LawnApp::ShowRelayLobby()
+{
+	auto* aDialog = new RelayLobbyDialog(this);
+	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	AddDialog(DIALOG_RELAY_LOBBY, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+}
+
+void LawnApp::StartRelayGame(std::unique_ptr<RelayClient> theConnection)
+{
+	KillDialog(DIALOG_RELAY_LOBBY);
+	KillGameSelector();
+	mRelay = std::move(theConnection);
+	if (!mPlayerInfo)
+	{
+		mPlayerInfo = mProfileMgr->AddProfile("Relay");
+		mProfileMgr->Save();
+	}
+	mGameMode = GAMEMODE_ADVENTURE;
+	mBoardResult = BOARDRESULT_NONE;
+	MakeNewBoard();
+	mBoard->InitLevel();
+	mBoard->mSodPosition = 1000;
+	mBoard->mSunMoney = 150;
+	mBoard->mShowShovel = true;
+	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
+	mBoard->InitLawnMowers();
+	StartPlaying();
+}
+
 void LawnApp::LoadingCompleted()
 {
 	mWidgetManager->RemoveWidget(mTitleScreen.get());
 	SafeDeleteWidget(mTitleScreen.release());
 
 	mResourceManager->DeleteImage("IMAGE_TITLESCREEN");
+
+	if (mRelay)
+	{
+		StartRelayGame(std::move(mRelay));
+		return;
+	}
 
 	ShowGameSelector();
 }

@@ -267,7 +267,8 @@ public:
 	void							StartLevel();
 	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType);
-	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion);
+	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
+	Coin*							AddSunDrop(int theX, int theY, int theAmount, CoinType theStyle = COIN_SUN, CoinMotion theMotion = COIN_MOTION_COIN);
 	void							RefreshSeedPacketFromCursor();
 	ZombieType						PickGraveRisingZombieType();
 	ZombieType						PickZombieType(int theZombiePoints, int theWaveIndex, ZombiePicker* theZombiePicker);
@@ -283,8 +284,12 @@ public:
 	void							MouseDown(int x, int y, int theClickCount) override;
 	void							MouseUp(int x, int y, int theClickCount) override;
 	void							KeyChar(char theChar) override;
-	void							KeyUp(KeyCode) override {}
-	void							KeyDown(KeyCode theKey) override;
+	void							KeyDown(KeyCode theKey) override { KeyDown(theKey, false); }
+	void							KeyDown(KeyCode theKey, bool theIsRepeat) override;
+	void							HandleBattleShortcut(KeyCode theKey);
+	bool							CanUseBattleShortcuts();
+	bool							PickUpShovelWithShortcut();
+	void							SelectSeedPacketByIndex(int theIndex);
 	void							Update() override;
 	void							UpdateLayers();
 	void							Draw(Graphics* g) override;
@@ -366,6 +371,8 @@ public:
 	void							UpdateProgressMeter();
 	void							DrawUIBottom(Graphics* g);
 	void							DrawUITop(Graphics* g);
+	void							DrawRelaySupport(Graphics* g);
+	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius);
 	Plant*							GetPumpkinAt(int theGridX, int theGridY);

@@ -64,6 +64,7 @@ bool				GridInRange(int x1, int y1, int x2, int y2, int theRangeX = 1, int theRa
 // Animation, effects and drawing
 void				TileImageHorizontally(Graphics* g, Image* theImage, int theX, int theY, int theWidth);
 void				TileImageVertically(Graphics* g, Image* theImage, int theX, int theY, int theHeight);
+void				DrawShortcutLabel(Graphics* g, std::string_view theLabel, int theRight, int theBottom, int theMaxWidth);
 
 // Widgets
 std::unique_ptr<Checkbox>	MakeNewCheckbox(int theId, CheckboxListener* theListener, bool theDefault);

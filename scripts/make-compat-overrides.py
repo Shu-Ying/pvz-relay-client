@@ -11,26 +11,28 @@ def read_xor(file, size):
     return bytes(byte ^ 0xF7 for byte in data)
 
 
+def read_pak_index(pak):
+    if read_xor(pak, 4) != b"\xc0\x4a\xc0\xba":
+        raise ValueError("invalid main.pak signature")
+    if int.from_bytes(read_xor(pak, 4), "little") != 0:
+        raise ValueError("unsupported main.pak version")
+
+    records = {}
+    data_offset = 0
+    while not (read_xor(pak, 1)[0] & 0x80):
+        name_width = read_xor(pak, 1)[0]
+        name = read_xor(pak, name_width).decode("utf-8")
+        size = int.from_bytes(read_xor(pak, 4), "little")
+        read_xor(pak, 8)
+        key = name.replace("\\", "/").lower()
+        records[key] = (data_offset, size)
+        data_offset += size
+    return records
+
+
 def load_strings(pak_path):
     with pak_path.open("rb") as pak:
-        if read_xor(pak, 4) != b"\xc0\x4a\xc0\xba":
-            raise ValueError("invalid main.pak signature")
-        if int.from_bytes(read_xor(pak, 4), "little") != 0:
-            raise ValueError("unsupported main.pak version")
-
-        records = {}
-        data_offset = 0
-        while True:
-            flags = read_xor(pak, 1)[0]
-            if flags & 0x80:
-                break
-            name_width = read_xor(pak, 1)[0]
-            name = read_xor(pak, name_width).decode("utf-8")
-            size = int.from_bytes(read_xor(pak, 4), "little")
-            read_xor(pak, 8)
-            key = name.replace("\\", "/").lower()
-            records[key] = (data_offset, size)
-            data_offset += size
+        records = read_pak_index(pak)
 
         entry = records.get("properties/lawnstrings.txt")
         if entry is None:
@@ -46,6 +48,10 @@ def load_strings(pak_path):
         except UnicodeDecodeError:
             text = text_data.decode("cp1252")
 
+    return parse_strings(text)
+
+
+def parse_strings(text):
     strings = {}
     matches = list(re.finditer(r"\[([^\]]+)\]", text))
     for index, match in enumerate(matches):

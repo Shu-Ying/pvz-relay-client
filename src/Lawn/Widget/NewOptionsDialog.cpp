@@ -44,6 +44,8 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	SetButtonTextColor(Color(255, 255, 100));
 	mAlmanacButton = MakeButton(NewOptionsDialog::NewOptionsDialog_Almanac, this, "[VIEW_ALMANAC_BUTTON]");
 	mRestartButton = MakeButton(NewOptionsDialog::NewOptionsDialog_Restart, this, "[RESTART_LEVEL]");
+	if (mApp->mRelay)
+		mRestartButton->SetDisabled(true);
 	mBackToMainButton = MakeButton(NewOptionsDialog::NewOptionsDialog_MainMenu, this, "[MAIN_MENU_BUTTON]");
 
 	mBackToGameButton = MakeNewButton(
@@ -287,7 +289,8 @@ void NewOptionsDialog::KeyDown(Sexy::KeyCode theKey)
 		mApp->mBoard->DoTypingCheck(theKey);
 	}
 
-	if (theKey == KeyCode::KEYCODE_SPACE || theKey == KeyCode::KEYCODE_RETURN)
+	if (theKey == KeyCode::KEYCODE_SPACE || theKey == KeyCode::KEYCODE_RETURN ||
+		(mApp->mRelay && theKey == KeyCode::KEYCODE_F7))
 	{
 		Dialog::ButtonDepress(Dialog::ID_OK);
 	}
@@ -323,7 +326,7 @@ void NewOptionsDialog::ButtonDepress(int theId)
 			mApp->KillGameSelector();
 			mApp->ShowAwardScreen(AwardType::AWARD_CREDITS_ZOMBIENOTE, false);
 		}
-		else if (mApp->mBoard && mApp->mBoard->NeedSaveGame())
+		else if (mApp->mRelay || (mApp->mBoard && mApp->mBoard->NeedSaveGame()))
 		{
 			mApp->DoConfirmBackToMain();
 		}
@@ -341,6 +344,8 @@ void NewOptionsDialog::ButtonDepress(int theId)
 
 	case NewOptionsDialog::NewOptionsDialog_Restart:
 	{
+		if (mApp->mRelay)
+			break;
 		if (mApp->mBoard)
 		{
 			std::string aDialogTitle;

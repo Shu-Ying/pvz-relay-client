@@ -747,7 +747,7 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 					break;
 				}
 
-				mWidgetManager->KeyDown(SDLKeyToKeyCode(event.key.key));
+				mWidgetManager->KeyDown(SDLKeyToKeyCode(event.key.key), event.key.repeat);
 
 				char aSynthesizedChar = 0;
 				if (SDLSynthesizeAsciiCharFromKeyDown(event.key, aSynthesizedChar))

@@ -83,6 +83,7 @@ public:
 	virtual void			KeyChar(char theChar);
 	virtual void			KeyText(std::string_view theText);
 	virtual void			KeyDown(KeyCode theKey);
+	virtual void			KeyDown(KeyCode theKey, bool) { KeyDown(theKey); }
 	virtual void			KeyUp(KeyCode theKey);
 	virtual void			MouseEnter();
 	virtual void			MouseLeave();

@@ -26,6 +26,7 @@
 #include "Board.h"
 #include "../ConstEnums.h"
 #include "Zombie.h"
+#include "System/RelayClient.h"
 #include "Cutscene.h"
 #include "GridItem.h"
 #include "LawnMower.h"
@@ -4307,6 +4308,8 @@ void Zombie::UpdateBurn()
 
 void Zombie::Update()
 {
+	if (mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))
+		return;
 	PVZP_ASSERT(!mDead);
 
 	mZombieAge++;
@@ -4568,7 +4571,10 @@ void Zombie::CheckForBoardEdge()
 		}
 		else
 		{
-			mBoard->ZombiesWon(this);
+			if (mApp->mRelay)
+				mApp->mRelay->ReportBreach(*mBoard, *this);
+			else
+				mBoard->ZombiesWon(this);
 		}
 	}
 	if (mX <= aEdgeX + 70 && !mHasHead)
@@ -7140,6 +7146,9 @@ void Zombie::EatZombie(Zombie* theZombie)
 
 bool Zombie::TrySpawnLevelAward()
 {
+	if (mApp->mRelay)
+		return false;
+
 	if (!IsOnBoard() || mBoard->HasLevelAwardDropped() || mBoard->mLevelComplete || mDroppedLoot)
 	{
 		return false;
@@ -7973,6 +7982,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags)
 
 void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags)
 {
+	if (mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))
+		return;
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING || IsDeadOrDying())
 		return;
 
