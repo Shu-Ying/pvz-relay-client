@@ -52,6 +52,7 @@ class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
 class RelayClient;
+enum class RelayPerk;
 
 namespace Sexy
 {
@@ -69,7 +70,6 @@ struct ClientSettings
 
 	std::array<KeyBinding, NUM_SEED_SLOT_SHORTCUTS> mSeedSlotKeys;
 	KeyBinding mShovelKeys{static_cast<KeyCode>('Q'), KEYCODE_UNKNOWN};
-	KeyBinding mDigKeys{KEYCODE_DELETE, KEYCODE_UNKNOWN};
 	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
 
@@ -92,9 +92,39 @@ class LawnApp : public SexyApp
 public:
 	Board*							mBoard;
 	std::unique_ptr<RelayClient>	mRelay;
+	std::string						mRelayLobbyNotice;
 	void							ShowRelayDialog();
 	void							ShowRelayLobby();
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
+	bool							IsRelayRoomMatch() const;
+	bool							IsLeavingRelayRoom() const;
+	void							ConfirmRelaySeedSelection();
+	RelayPerk                       GetRelayOpeningPerk() const { return mRelayOpeningPerk; }
+	void                            SetRelayOpeningPerk(RelayPerk thePerk) { mRelayOpeningPerk = thePerk; }
+	int                             GetCoinBalance() const;
+	void                            CreditCoins(int theAmount);
+	bool                            TrySpendRelayCoins(int theAmount);
+	void							LeaveRelayRoom();
+
+private:
+	uint64_t						mRelayMatchId = 0;
+	char							mRelayMatchPhase = 'W';
+	bool							mRelayRoomWasConnected = false;
+	bool							mRelayLeavingRoom = false;
+	bool							mRelayCancelStart = false;
+	bool							mRelayPickedSeeds = false;
+	RelayPerk                       mRelayOpeningPerk{};
+	bool							mRelayMowersGranted = false;
+	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
+	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
+	PlayerInfo*                     CoinProfile() const;
+
+	void							UpdateRelayRoom();
+	void							LoadRelayRoomMatch();
+	void							EndRelayRoomMatch(bool theRoomClosed);
+	void							RestoreRelayPlayerInfo();
+
+public:
 	std::unique_ptr<TitleScreen>	mTitleScreen;
 	std::unique_ptr<GameSelector>	mGameSelector;
 	std::unique_ptr<SeedChooserScreen>	mSeedChooserScreen;

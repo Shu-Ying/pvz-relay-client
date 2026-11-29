@@ -2,12 +2,10 @@
 #define PVZ_RELAY_LOBBY_DIALOG_H
 
 #include "LawnDialog.h"
+#include "../System/RelayClient.h"
 #include <array>
 
-namespace Sexy
-{
-	class MemoryImage;
-}
+int RelayPlayerAvatarIndex(LawnApp& theApp);
 
 class RelayLobbyDialog : public LawnDialog
 {
@@ -19,26 +17,67 @@ public:
 	void RemovedFromManager(WidgetManager* theManager) override;
 	void Resize(int theX, int theY, int theWidth, int theHeight) override;
 	void Draw(Graphics* g) override;
+	void Update() override;
 	void ButtonDepress(int theId) override;
 	void KeyDown(KeyCode theKey) override;
 	void KeyDown(KeyCode theKey, bool theIsRepeat) override;
+	void BeginRoomConnection(bool theHost);
+	int GetSelectedAvatar() const { return mSelectedAvatar; }
 
 private:
 	static constexpr int AvatarPresetCount = 5;
 	void SetRoomOpen(bool theOpen);
 	void SetAvatarPickerOpen(bool theOpen);
 	void SelectAvatar(int theIndex);
-	void DrawAvatar(Graphics* g, const Rect& theFrame, int theIndex);
 	void DrawAvatarPicker(Graphics* g, const Rect& thePanel);
 	void DrawPlayerCard(Graphics* g, const Rect& theCard, const std::string& theHeading);
+
+#ifdef _WIN32
+	using RoomInfo = RelayClient::RoomInfo;
+	using RoomListing = RelayClient::RoomListing;
+	static constexpr int RoomRowCount = 4;
+	static constexpr int MaxSeats = 4;
+	void DrawRooms(Graphics* g, const Rect& thePanel);
+	void DrawWaitingRoom(Graphics* g, const Rect& thePanel, const RoomInfo& theRoom);
+	void DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const LawnStoneButton& theTile, int theSeat);
+	void DrawMemberProfile(Graphics* g, const Rect& thePanel, const RelayClient::RoomMember& theMember);
+	void UpdateRoomControls();
+	void ChangeRoomPage(int theStep);
+	void OpenRoomForm(bool theSettings);
+	void JoinSelectedRoom();
+	void SelectRoomRow(int theRow);
+	void SelectSeat(int theSeat);
+	void ActivateRoomChoice(bool theSecond);
+	const RoomInfo* WaitingRoom() const;
+	const RoomListing* SelectedRoom() const;
+	void ClearSeatSelection();
+
+	std::unique_ptr<LawnStoneButton> mJoinButton;
+	std::unique_ptr<LawnStoneButton> mPreviousButton;
+	std::unique_ptr<LawnStoneButton> mNextButton;
+	std::unique_ptr<LawnStoneButton> mProfileButton;
+	std::unique_ptr<LawnStoneButton> mSeatActionButton;
+	std::unique_ptr<LawnStoneButton> mOtherSeatActionButton;
+	std::array<std::unique_ptr<LawnStoneButton>, RoomRowCount> mRoomRows;
+	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mSeatButtons;
+	std::vector<RoomListing> mRooms;
+	std::string mSelectedRoomId;
+	std::string mRoomStatus;
+	uint64_t mLastDiscovery = 0;
+	uint64_t mInspectedMember = 0;
+	int mRoomPage = 0;
+	int mSeatCursor = 1;
+	int mInspectedSeat = 0;
+	bool mShowingProfile = false;
+	bool mConfirmKick = false;
+	bool mJoiningHost = false;
+	bool mLeavingRoom = false;
+#endif
 
 	std::unique_ptr<LawnStoneButton> mRoomButton;
 	std::unique_ptr<LawnStoneButton> mDirectButton;
 	std::unique_ptr<LawnStoneButton> mAvatarButton;
 	std::array<std::unique_ptr<LawnStoneButton>, AvatarPresetCount> mAvatarChoices;
-	std::array<std::unique_ptr<MemoryImage>, AvatarPresetCount> mAvatarImages;
-	std::array<Rect, AvatarPresetCount> mAvatarSources;
-	std::string mAvatarSetting;
 	int mSelectedAvatar = 0;
 	int mFocusedAvatar = 0;
 	bool mRoomOpen = false;

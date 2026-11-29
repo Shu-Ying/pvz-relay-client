@@ -47,6 +47,18 @@ constexpr const int MAX_GRAVE_STONES = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 constexpr const int MAX_POOL_GRID_SIZE = 10;
 constexpr const int MAX_RENDER_ITEMS = 2048;
 constexpr const int PROGRESS_METER_COUNTER = 150;
+constexpr int RoomSeedSlots = 6;
+constexpr int RoomSeedPoolSize = NUM_SEEDS_IN_CHOOSER;
+
+enum class RelayPerk
+{
+	None,
+	Damage,
+	PlantSpeed,
+	PlantHealth,
+	SeedCooldown,
+	FallingSunRate
+};
 
 class LawnApp;
 class CursorObject;
@@ -143,6 +155,8 @@ public:
 	bool							mIgnoreMouseUp;
 	std::unique_ptr<ToolTipWidget>		mToolTip;
 	std::unique_ptr<CutScene>			mCutScene;
+	// Keep new state before the raw legacy save region starting at mPaused.
+	int32_t							mNextWaveCooldown = 0;
 	std::unique_ptr<Challenge>			mChallenge;
 	bool							mPaused;
 	GridSquareType					mGridSquareType[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
@@ -265,6 +279,11 @@ public:
 	void							InitLevel();
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
+	void                            ApplyRelayOpeningPerk(RelayPerk thePerk);
+	int                             RelayPlantInterval(int theTicks) const;
+	int                             RelayPlantDamage(int theDamage) const;
+	int                             RelayPlantHealth(int theHealth) const;
+	int                             RelaySeedCooldown(int theTicks) const;
 	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType);
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
@@ -330,6 +349,10 @@ public:
 	void							MouseDownWithTool(int x, int y, int theClickCount, CursorType theCursorType);
 //	inline void						MouseDownNormal(int x, int y, int theClickCount) { /* not found */; }
 	bool							CanInteractWithBoardButtons();
+	bool							HasNextWaveButton();
+	bool							CanCallNextWave();
+	void							CallNextWave();
+	void							DrawNextWaveButton(Graphics* g);
 	void							DrawProgressMeter(Graphics* g);
 	void							UpdateToolTip(const HitResult* theHitResult = nullptr);
 	Plant*							GetTopPlantAt(int theGridX, int theGridY, PlantPriority thePriority);
@@ -348,7 +371,7 @@ public:
 	int					NumberZombiesInWave(int theWaveIndex);
 	int								TotalZombiesHealthInWave(int theWaveIndex);
 	void							DrawDebugText(Graphics* g);
-	void							DrawUICoinBank(Graphics* g);
+	void							DrawUICoinBank(Graphics* g, bool theChoosingSeeds = false);
 	void					ShowCoinBank(int theDuration = 1000);
 	void							FadeOutLevel();
 	void							DrawFadeOut(Graphics* g);
@@ -424,7 +447,7 @@ public:
 	bool							IsValidCobCannonSpot(int theGridX, int theGridY);
 	bool							IsValidCobCannonSpotHelper(int theGridX, int theGridY);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
-	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags);
+	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theDamage = 1800);
 	int					GetSeedBankExtraWidth();
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
@@ -458,7 +481,7 @@ public:
 	GridItem*			GetLadderAt(int theGridX, int theGridY);
 	GridItem*			AddALadder(int theGridX, int theGridY);
 	GridItem*			AddACrater(int theGridX, int theGridY);
-	void							InitLawnMowers();
+	void							InitLawnMowers(unsigned theUsedRows = 0);
 	bool					IsPlantInCursor();
 	void							HighlightPlantsForMouse(int theMouseX, int theMouseY, const HitResult* theHitResult);
 	void							ClearFogAroundPlant(Plant* thePlant, int theSize);

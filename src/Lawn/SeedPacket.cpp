@@ -173,7 +173,7 @@ void SeedPacket::Update()
 	if (!mActive && mRefreshing)
 	{
 		mRefreshCounter++;
-		if (mRefreshCounter > mRefreshTime)
+		if (mRefreshCounter > mRefreshTime || (mApp->IsRelayRoomMatch() && mRefreshCounter == mRefreshTime))
 		{
 			mRefreshCounter = 0;
 			mRefreshing = false;
@@ -892,7 +892,7 @@ void SeedPacket::WasPlanted()
 	{
 		mTimesUsed++;
 		mRefreshing = true;
-		mRefreshTime = Plant::GetRefreshTime(mPacketType, mImitaterType);
+		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType));
 	}
 }
 
@@ -1137,7 +1137,7 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 
 	if ((Plant::IsUpgrade(aUseSeedType) && !gLawnApp->IsSurvivalMode()) || Plant::GetRefreshTime(mPacketType, mImitaterType) == 5000)
 	{
-		mRefreshTime = 3500;
+		mRefreshTime = mBoard->RelaySeedCooldown(3500);
 		mRefreshing = true;
 		mActive = false;
 	}
@@ -1149,7 +1149,7 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else if (Plant::GetRefreshTime(mPacketType, mImitaterType) == 3000)
 	{
-		mRefreshTime = 2000;
+		mRefreshTime = mBoard->RelaySeedCooldown(2000);
 		mRefreshing = true;
 		mActive = false;
 	}

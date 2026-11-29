@@ -26,6 +26,7 @@
 #include "../LawnCommon.h"
 #include "../../LawnApp.h"
 #include "../System/Music.h"
+#include "../System/RelayClient.h"
 #include "../../Resources.h"
 #include "NewOptionsDialog.h"
 #include "../../ConstEnums.h"
@@ -47,6 +48,14 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	if (mApp->mRelay)
 		mRestartButton->SetDisabled(true);
 	mBackToMainButton = MakeButton(NewOptionsDialog::NewOptionsDialog_MainMenu, this, "[MAIN_MENU_BUTTON]");
+	if (mApp->IsRelayRoomMatch() && !mFromGameSelector)
+	{
+		const auto& aRoom = mApp->mRelay->GetRoom();
+		mRestartButton->SetVisible(false);
+		mAlmanacButton->SetVisible(false);
+		mBackToMainButton->SetLabel(aRoom.self == aRoom.host ? mApp->GetString("RELAY_DISSOLVE_ROOM", "Close Room")
+			: mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
+	}
 
 	mBackToGameButton = MakeNewButton(
 		Dialog::ID_OK,

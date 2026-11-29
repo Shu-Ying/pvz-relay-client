@@ -24,6 +24,7 @@
 
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpList.h"
+#include "misc/Rect.h"
 #include <array>
 #include <memory>
 namespace Sexy
@@ -43,9 +44,28 @@ public:
 };
 typedef PvzpList<ReanimCacheImageVariation> ImageVariationList;
 
+struct RelayAvatarPreset
+{
+	int savedId;
+	SeedType plant;
+	ZombieType zombie;
+};
+
+// Array indices are protocol values. Saved IDs belong to existing profiles.
+inline constexpr auto RelayAvatarPresets = std::to_array<RelayAvatarPreset>({
+	{1, SEED_PEASHOOTER, ZOMBIE_INVALID},
+	{2, SEED_SUNFLOWER, ZOMBIE_INVALID},
+	{3, SEED_WALLNUT, ZOMBIE_INVALID},
+	{4, SEED_NONE, ZOMBIE_NORMAL},
+	{5, SEED_NONE, ZOMBIE_PAIL},
+});
+
 class Reanimation;
 class ReanimatorCache
 {
+	std::array<std::unique_ptr<MemoryImage>, RelayAvatarPresets.size()> mAvatarImages;
+	std::array<Rect, RelayAvatarPresets.size()> mAvatarSources;
+
 public:
 	std::array<std::unique_ptr<MemoryImage>, SeedType::NUM_SEED_TYPES> mPlantImages;
 	ImageVariationList      mImageVariationList;
@@ -61,6 +81,7 @@ public:
 	void                    DrawCachedPlant(Graphics* g, float thePosX, float thePosY, SeedType theSeedType, DrawVariation theDrawVariation);
 	void                    DrawCachedMower(Graphics* g, float thePosX, float thePosY, LawnMowerType theMowerType);
 	void                    DrawCachedZombie(Graphics* g, float thePosX, float thePosY, ZombieType theZombieType);
+	void                    DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex);
 	std::unique_ptr<MemoryImage> MakeBlankMemoryImage(int theWidth, int theHeight);
 	std::unique_ptr<MemoryImage> MakeCachedPlantFrame(SeedType theSeedType, DrawVariation theDrawVariation);
 	std::unique_ptr<MemoryImage> MakeCachedMowerFrame(LawnMowerType theMowerType);

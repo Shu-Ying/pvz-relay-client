@@ -21,6 +21,7 @@
 
 #include <time.h>
 #include <algorithm>
+#include <cmath>
 #include <SDL3/SDL.h>
 #include <format>
 #include "ZenGarden.h"
@@ -47,6 +48,7 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "System/RelayClient.h"
+#include "System/ReanimationLawn.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
 #include "widget/ButtonWidget.h"
@@ -58,10 +60,14 @@
 #include "Widget/AchievementsScreen.h"
 
 constexpr const int ZOMBIE_COUNTDOWN_FIRST_WAVE = 1800;
+constexpr int RELAY_ROOM_FIRST_WAVE_COUNTDOWN = 2000;
 constexpr const int ZOMBIE_COUNTDOWN = 2500;
 constexpr const int ZOMBIE_COUNTDOWN_RANGE = 600;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_FLAG = 4500;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_REPICK = 5499;
+constexpr int NEXT_WAVE_TICKS_PER_SECOND = 100;
+constexpr int NEXT_WAVE_COOLDOWN_TICKS = 30 * NEXT_WAVE_TICKS_PER_SECOND;
+constexpr int SOLO_ADVENTURE_NEXT_WAVE_COOLDOWN_TICKS = 5 * NEXT_WAVE_TICKS_PER_SECOND;
 constexpr const int SUN_COUNTDOWN = 425;
 constexpr const int SUN_COUNTDOWN_RANGE = 275;
 constexpr const int SUN_COUNTDOWN_MAX = 950;
@@ -1185,7 +1191,26 @@ bool Board::IsZombieWaveDistributionOk()
 void Board::InitZombieWaves()
 {
 	memset(mZombieAllowed, false, sizeof(mZombieAllowed));
-	if (mApp->mRelay)
+	if (mApp->IsRelayRoomMatch())
+	{
+		constexpr ZombieType aFirstLevelWaves[][4] = {
+			{ ZOMBIE_NORMAL, ZOMBIE_NORMAL, ZOMBIE_NORMAL, ZOMBIE_INVALID },
+		};
+		mNumWaves = static_cast<int>(std::size(aFirstLevelWaves));
+		for (int i = 0; i < mNumWaves; ++i)
+		{
+			const auto& aWave = aFirstLevelWaves[i];
+			for (size_t j = 0; j < std::size(aWave); ++j)
+			{
+				const ZombieType aZombie = aWave[j];
+				mZombiesInWave[i][j] = aZombie;
+				if (aZombie == ZOMBIE_INVALID)
+					break;
+				mZombieAllowed[aZombie] = true;
+			}
+		}
+	}
+	else if (mApp->mRelay)
 	{
 		constexpr ZombieType zombies[] = {ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL};
 		mNumWaves = static_cast<int>(std::size(zombies));
@@ -1210,7 +1235,11 @@ void Board::InitZombieWaves()
 	mCurrentWave = 0;
 	mTotalSpawnedWaves = 0;
 	mApp->mSawYeti = false;
-	if (mApp->IsFirstTimeAdventureMode() && mLevel == 2)
+	if (mApp->IsRelayRoomMatch())
+	{
+		mZombieCountDown = RELAY_ROOM_FIRST_WAVE_COUNTDOWN;
+	}
+	else if (mApp->IsFirstTimeAdventureMode() && mLevel == 2)
 	{
 		mZombieCountDown = ZOMBIE_COUNTDOWN * 2;
 	}
@@ -1336,6 +1365,7 @@ void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
 void Board::InitLevel()
 {
 	mMainCounter = 0;
+	mNextWaveCooldown = 0;
 	mBoardUpdateCounter = 0;
 	mEnableGraveStones = false;
 	mSodPosition = 0;
@@ -1381,9 +1411,9 @@ void Board::InitLevel()
 		mRowPickingArray[aRow].mItem = aRow;
 	}
 	mNumSunsFallen = 0;
-	if (!StageIsNight())
+	if (!StageIsNight() || mApp->IsRelayRoomMatch())
 	{
-		mSunCountDown = RandRangeInt(425, 700);
+		mSunCountDown = RandRangeInt(425, 700) * (StageIsNight() ? 2 : 1);
 	}
 	memset(mHelpDisplayed, 0, sizeof(mHelpDisplayed));
 	mSeedBank->mNumPackets = GetNumSeedsInBank();
@@ -1396,7 +1426,7 @@ void Board::InitLevel()
 		aPacket->mY = 8;
 		aPacket->mPacketType = SeedType::SEED_NONE;
 	}
-	if (mApp->mRelay)
+	if (mApp->mRelay && !mApp->IsRelayRoomMatch())
 	{
 		constexpr SeedType seeds[] = {SEED_PEASHOOTER, SEED_SUNFLOWER, SEED_WALLNUT, SEED_SNOWPEA};
 		mSeedBank->mNumPackets = static_cast<int>(std::size(seeds));
@@ -1609,7 +1639,7 @@ void Board::PlaceRake()
 	aRake->mGridItemState = GridItemState::GRIDITEM_STATE_RAKE_ATTRACTING;
 }
 
-void Board::InitLawnMowers()
+void Board::InitLawnMowers(unsigned theUsedRows)
 {
 	GameMode aGameMode = mApp->mGameMode;
 	// levels that never have lawn mowers
@@ -1621,6 +1651,8 @@ void Board::InitLawnMowers()
 
 	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; aRow++)
 	{
+		if (theUsedRows & (1U << aRow))
+			continue;
 		if ((aGameMode == GameMode::GAMEMODE_CHALLENGE_RESODDED && aRow <= 4) ||
 			(mApp->IsAdventureMode() && mLevel == 35) ||   // no row check here, so adventure 4-5 gets mowers on all 6 rows
 			(!mApp->IsScaryPotterLevel() && mPlantRow[aRow] != PlantRowType::PLANTROW_DIRT))  // Scary Potter levels only have dirt rows, so they get no mowers
@@ -1637,6 +1669,9 @@ void Board::InitLawnMowers()
 
 bool Board::ChooseSeedsOnCurrentLevel()
 {
+	if (mApp->IsRelayRoomMatch())
+		return true;
+
 	if (mApp->IsChallengeWithoutSeedBank() || HasConveyorBeltSeedBank())
 		return false;
 
@@ -1650,6 +1685,34 @@ bool Board::ChooseSeedsOnCurrentLevel()
 		return false;
 
 	return (!mApp->IsFirstTimeAdventureMode() || mLevel > 7);
+}
+
+void Board::ApplyRelayOpeningPerk(RelayPerk thePerk)
+{
+	mApp->SetRelayOpeningPerk(thePerk);
+	mSunMoney = 50;
+	if (thePerk == RelayPerk::FallingSunRate)
+		mSunCountDown = (mSunCountDown * 10 + 5) / 11;
+}
+
+int Board::RelayPlantInterval(int theTicks) const
+{
+	return mApp->GetRelayOpeningPerk() == RelayPerk::PlantSpeed ? (theTicks * 10 + 5) / 11 : theTicks;
+}
+
+int Board::RelayPlantDamage(int theDamage) const
+{
+	return mApp->GetRelayOpeningPerk() == RelayPerk::Damage ? theDamage + (theDamage + 5) / 10 : theDamage;
+}
+
+int Board::RelayPlantHealth(int theHealth) const
+{
+	return mApp->GetRelayOpeningPerk() == RelayPerk::PlantHealth ? theHealth + theHealth / 10 : theHealth;
+}
+
+int Board::RelaySeedCooldown(int theTicks) const
+{
+	return mApp->GetRelayOpeningPerk() == RelayPerk::SeedCooldown ? std::max(50, (theTicks * 95 + 50) / 100) : theTicks;
 }
 
 void Board::StartLevel()
@@ -2338,7 +2401,8 @@ bool Board::IsValidCobCannonSpotHelper(int theGridX, int theGridY)
 	if (aPlantOnLawn.mNormalPlant && aPlantOnLawn.mNormalPlant->mSeedType == SeedType::SEED_KERNELPULT)
 		return true;
 
-	return mApp->mEasyPlantingCheat && CanPlantAt(theGridX, theGridY, SeedType::SEED_KERNELPULT) == PlantingReason::PLANTING_OK;
+	return (mApp->mEasyPlantingCheat || mApp->IsRelayRoomMatch()) &&
+		CanPlantAt(theGridX, theGridY, SeedType::SEED_KERNELPULT) == PlantingReason::PLANTING_OK;
 }
 
 bool Board::IsValidCobCannonSpot(int theGridX, int theGridY)
@@ -2844,6 +2908,10 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	{
 		return PlantingReason::PLANTING_NEEDS_POT;
 	}
+	if (mApp->IsRelayRoomMatch() && theSeedType == SeedType::SEED_COBCANNON)
+	{
+		return IsValidCobCannonSpot(theGridX, theGridY) ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_NOT_HERE;
+	}
 	bool aAidPurchased = mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_FIRSTAID] > 0;
 	if (theSeedType == SeedType::SEED_PUMPKINSHELL)
 	{
@@ -2881,7 +2949,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 			{
 				return PlantingReason::PLANTING_OK;
 			}
-			if (Plant::IsUpgrade(theSeedType))
+			if (!mApp->IsRelayRoomMatch() && Plant::IsUpgrade(theSeedType))
 			{
 				return PlantingReason::PLANTING_NEEDS_UPGRADE;
 			}
@@ -2920,7 +2988,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	}
 
 	// the easy planting cheat skips the upgrade requirement
-	if (!mApp->mEasyPlantingCheat && Plant::IsUpgrade(theSeedType))
+	if (!mApp->mEasyPlantingCheat && !mApp->IsRelayRoomMatch() && Plant::IsUpgrade(theSeedType))
 	{
 		return PlantingReason::PLANTING_NEEDS_UPGRADE;
 	}
@@ -2928,7 +2996,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	{
 		return PlantingReason::PLANTING_NEEDS_UPGRADE;
 	}
-	else if (theSeedType == SeedType::SEED_CATTAIL && aGridSquare != GridSquareType::GRIDSQUARE_POOL)
+	else if (!mApp->IsRelayRoomMatch() && theSeedType == SeedType::SEED_CATTAIL && aGridSquare != GridSquareType::GRIDSQUARE_POOL)
 	{
 		return PlantingReason::PLANTING_NOT_HERE;
 	}
@@ -3856,7 +3924,7 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	}
 	if (aPlantingSeedType == SeedType::SEED_CATTAIL)
 	{
-		if (aPlantOnLawn.mUnderPlant)
+		if (aPlantOnLawn.mUnderPlant && (!mApp->IsRelayRoomMatch() || aPlantOnLawn.mUnderPlant->mSeedType == SEED_LILYPAD))
 		{
 			aPlantOnLawn.mUnderPlant->Die();
 		}
@@ -4047,7 +4115,8 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 		mPlantsShoveled++;
 		aPlant->Die();
 
-		if (aPlant->mSeedType == SeedType::SEED_CATTAIL && GetTopPlantAt(aPlant->mPlantCol, aPlant->mRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN))
+		if (aPlant->mSeedType == SeedType::SEED_CATTAIL && IsPoolSquare(aPlant->mPlantCol, aPlant->mRow) &&
+			GetTopPlantAt(aPlant->mPlantCol, aPlant->mRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN))
 		{
 			NewPlant(aPlant->mPlantCol, aPlant->mRow, SeedType::SEED_LILYPAD, SeedType::SEED_NONE);
 		}
@@ -4399,45 +4468,53 @@ void Board::PickUpTool(GameObjectType theObjectType)
 
 static Rect RelayPortraitRect(int index)
 {
-	return Rect(BOARD_WIDTH - 242 + index * 58, 3, 52, 38);
+	const int aWidth = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
+	const int aHeight = IMAGE_BUTTON_LEFT->GetHeight();
+	return Rect(10 + index * (aWidth + 6), BOARD_HEIGHT - aHeight - 4, aWidth, aHeight);
 }
 
-static Rect RelayGiftButtonRect()
+static Rect NextWaveButtonRect()
 {
-	return Rect(BOARD_WIDTH - 242, 43, 110, 28);
+	const int aWidth = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_MIDDLE->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
+	const int aHeight = IMAGE_BUTTON_LEFT->GetHeight();
+	return Rect(584 - aWidth, BOARD_HEIGHT - 4 - aHeight, aWidth, aHeight);
 }
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
 	if (auto* relay = mApp->mRelay.get())
 	{
+		if (mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() || relay->GetRoom().phase == 'F'))
+			return;
 		const Rect menu(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight);
-		if (theClickCount > 0 && menu.Contains(x, y))
+		if (theClickCount > 0 && !mMenuButton->mBtnNoDraw && menu.Contains(x, y))
 		{
 			mIgnoreMouseUp = true;
-			mApp->DoNewOptions(false);
+			if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO)
+				mApp->DoConfirmBackToMain();
+			else
+				mApp->DoNewOptions(false);
 			return;
 		}
-		const auto teammates = relay->Teammates();
-		for (size_t i = 0; i < teammates.size(); ++i)
+		if (mApp->mGameScene == SCENE_PLAYING && (!relay->IsRoom() || relay->GetRoom().phase == 'P'))
 		{
-			if (RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
+			const auto teammates = relay->Teammates();
+			for (size_t i = 0; i < teammates.size(); ++i)
 			{
+				if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
+					continue;
 				mIgnoreMouseUp = true;
-				if (theClickCount == 1)
-					relay->GiftSun(*this, teammates[i].seat);
 				return;
 			}
 		}
-		if (!teammates.empty() && RelayGiftButtonRect().Contains(x, y))
-		{
-			mIgnoreMouseUp = true;
-			if (theClickCount == 1)
-				relay->GiftSun(*this, relay->SelectedTeammate());
-			return;
-		}
 		if (relay->BlocksBattle())
 			return;
+	}
+	if (theClickCount > 0 && HasNextWaveButton() && NextWaveButtonRect().Contains(x, y))
+	{
+		mIgnoreMouseUp = true;
+		CallNextWave();
+		return;
 	}
 	UpdateMousePosition();
 	Widget::MouseDown(x, y, theClickCount);
@@ -5255,7 +5332,7 @@ bool Board::HasLevelAwardDropped()
 
 void Board::UpdateSunSpawning()
 {
-	if (StageIsNight() ||
+	if ((StageIsNight() && !mApp->IsRelayRoomMatch()) ||
 		HasLevelAwardDropped() ||
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_RAINING_SEEDS ||
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ICE ||
@@ -5286,6 +5363,10 @@ void Board::UpdateSunSpawning()
 
 	mNumSunsFallen++;
 	mSunCountDown = std::min(SUN_COUNTDOWN_MAX, SUN_COUNTDOWN + mNumSunsFallen * 10) + Rand(SUN_COUNTDOWN_RANGE);
+	if (StageIsNight())
+		mSunCountDown *= 2;
+	if (mApp->GetRelayOpeningPerk() == RelayPerk::FallingSunRate)
+		mSunCountDown = (mSunCountDown * 10 + 5) / 11;
 	CoinType aSunType = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_SUNNY_DAY ? CoinType::COIN_LARGESUN : CoinType::COIN_SUN;
 	AddCoin(RandRangeInt(100, 649), 60, aSunType, CoinMotion::COIN_MOTION_FROM_SKY);
 }
@@ -5522,9 +5603,10 @@ void Board::UpdateProgressMeter()
 			aTotalWidth -= 12 * mNumWaves / aNumWavesPerFlag;
 		}
 
-		int aWaveLength = aTotalWidth / (mNumWaves - 1);
-		int aCurrentWaveLength = (mCurrentWave - 1) * aTotalWidth / (mNumWaves - 1);
-		int aNextWaveLength = mCurrentWave * aTotalWidth / (mNumWaves - 1);
+		int aWaveIntervals = std::max(1, mNumWaves - 1);
+		int aWaveLength = aTotalWidth / aWaveIntervals;
+		int aCurrentWaveLength = (mCurrentWave - 1) * aTotalWidth / aWaveIntervals;
+		int aNextWaveLength = mCurrentWave * aTotalWidth / aWaveIntervals;
 		if (aHasFlags)
 		{
 			int anExtraLength = mCurrentWave / aNumWavesPerFlag * 12;  // add back the flag length of completed flag waves
@@ -5731,6 +5813,8 @@ void Board::UpdateGame()
 		return;
 
 	mMainCounter++;
+	if (mNextWaveCooldown > 0)
+		mNextWaveCooldown--;
 	UpdateSunSpawning();
 	UpdateZombieSpawning();
 	UpdateIce();
@@ -6576,6 +6660,35 @@ void Board::DrawGameObjects(Graphics* g)
 
 }
 
+bool Board::HasNextWaveButton()
+{
+	return mApp->mGameScene == SCENE_PLAYING && mNumWaves > 1 && ProgressMeterHasFlags() &&
+		(mApp->IsAdventureMode() || mApp->IsSurvivalMode()) && !mApp->IsScaryPotterLevel();
+}
+
+bool Board::CanCallNextWave()
+{
+	return HasNextWaveButton() && mNextWaveCooldown <= 0 && mCurrentWave < mNumWaves && mZombieCountDown > 0 &&
+		!mPaused && mTimeStopCounter <= 0 && mApp->GetDialogCount() == 0 && !HasLevelAwardDropped() &&
+		mApp->mCrazyDaveState == CRAZY_DAVE_OFF && !(mApp->mRelay && mApp->mRelay->BlocksBattle()) &&
+		!(mApp->IsFirstTimeAdventureMode() && mLevel == 2 && mCurrentWave == 0 && mTutorialState != TUTORIAL_LEVEL_2_COMPLETED);
+}
+
+void Board::CallNextWave()
+{
+	if (!CanCallNextWave())
+		return;
+
+	if (mHugeWaveCountDown > 0)
+		mHugeWaveCountDown = 1;
+	else if (mZombieCountDown > 5)
+		NextWaveComing();
+
+	mZombieCountDown = 1;
+	mNextWaveCooldown = mApp->IsAdventureMode() && !mApp->mRelay
+		? SOLO_ADVENTURE_NEXT_WAVE_COOLDOWN_TICKS : NEXT_WAVE_COOLDOWN_TICKS;
+}
+
 bool Board::HasProgressMeter()
 {
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
@@ -6586,7 +6699,7 @@ bool Board::HasProgressMeter()
 		mApp->IsIZombieLevel())
 		return true;
 
-	if (mProgressMeterWidth == 0)
+	if (mProgressMeterWidth == 0 && !HasNextWaveButton())
 		return false;
 
 	if (mApp->IsContinuousChallenge() ||
@@ -6626,7 +6739,8 @@ void Board::DrawProgressMeter(Graphics* g)
 	int aClipWidth = PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, mProgressMeterWidth, 0, 143, PvzpCurves::CURVE_LINEAR);
 	Rect aSrcRect(aCelWidth - aClipWidth - 7, aCelHeight, aClipWidth, aCelHeight);
 	Rect aDstRect(aCelWidth - aClipWidth + 593, 575, aClipWidth, aCelHeight);
-	g->DrawImage(Sexy::IMAGE_FLAGMETER, aDstRect, aSrcRect);
+	if (aClipWidth > 0)
+		g->DrawImage(Sexy::IMAGE_FLAGMETER, aDstRect, aSrcRect);
 
 	// Draw mode-specific text or flags on the meter
 	int aPosX = aCelWidth / 2 + 600;
@@ -6723,7 +6837,11 @@ void Board::DrawHouseDoorTop(Graphics* g)
 void Board::DrawLevel(Graphics* g)
 {
 	std::string aLevelStr;
-	if (mApp->IsAdventureMode())
+	if (mApp->IsRelayRoomMatch())
+	{
+		aLevelStr = mApp->GetString("RELAY_MATCH_LAWN", "Day Lawn");
+	}
+	else if (mApp->IsAdventureMode())
 	{
 		aLevelStr = std::string(PvzpStringTranslate("[LEVEL]")) + " " + mApp->GetStageString(mLevel);
 	}
@@ -6757,7 +6875,11 @@ void Board::DrawLevel(Graphics* g)
 
 	int aPosX = 780;
 	int aPosY = 595;
-	if (HasProgressMeter())
+	if (HasNextWaveButton())
+	{
+		aPosX = NextWaveButtonRect().mX - 12;
+	}
+	else if (HasProgressMeter())
 	{
 		aPosX = 593;
 	}
@@ -6766,6 +6888,32 @@ void Board::DrawLevel(Graphics* g)
 		aPosY += PvzpAnimateCurve(50, 0, mChallenge->mChallengeStateCounter, 0, 50, PvzpCurves::CURVE_EASE_IN_OUT);
 	}
 	PvzpDrawString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), DrawStringJustification::DS_ALIGN_RIGHT);
+}
+
+void Board::DrawNextWaveButton(Graphics* g)
+{
+	if (!HasNextWaveButton())
+		return;
+
+	const Rect aButton = NextWaveButtonRect();
+	const bool aReady = CanCallNextWave();
+	const bool aHovered = aReady && mWidgetManager->mMouseIn &&
+		aButton.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	std::string aLabel;
+	if (mNextWaveCooldown > 0)
+	{
+		const int aSeconds = (mNextWaveCooldown - 1) / NEXT_WAVE_TICKS_PER_SECOND + 1;
+		aLabel = std::to_string(aSeconds);
+	}
+	else if (mApp->IsClientShortcutKey(static_cast<KeyCode>('I')))
+		aLabel = mApp->GetString("RELAY_NEXT_WAVE_WITH_KEY", "Next [I]");
+	else
+		aLabel = mApp->GetString("RELAY_NEXT_WAVE", "Next");
+
+	Graphics aStoneGraphics(*g);
+	aStoneGraphics.SetColorizeImages(!aReady);
+	aStoneGraphics.SetColor(Color(170, 170, 170));
+	DrawStoneButton(&aStoneGraphics, aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight, false, aHovered, aLabel);
 }
 
 void Board::DrawZenWheelBarrowButton(Graphics* g, int theOffsetY)
@@ -6966,11 +7114,7 @@ void Board::DrawShovel(Graphics* g)
 			if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mCutScene->IsInShovelTutorial())
 			{
 				const auto& aSettings = mApp->mClientSettings;
-				std::string aLabel = mApp->GetClientShortcutLabel(aSettings.mShovelKeys);
-				std::string aDigLabel = mApp->GetClientShortcutLabel(aSettings.mDigKeys);
-				if (!aLabel.empty() && !aDigLabel.empty())
-					aLabel += " / ";
-				aLabel += aDigLabel;
+				const std::string aLabel = mApp->GetClientShortcutLabel(aSettings.mShovelKeys);
 				DrawShortcutLabel(g, aLabel, aShovelRect.mX + aShovelRect.mWidth - 3,
 					aShovelRect.mY + aShovelRect.mHeight - 4, aShovelRect.mWidth - 6);
 			}
@@ -7211,6 +7355,7 @@ void Board::DrawHealthBars(Graphics* g)
 	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
 	const Rect aLawnRect(0, 0, mWidth, mHeight);
 	std::string aHealthLabel;
+	std::string aArmorLabel;
 	int aLabelX = 0;
 	int aLabelY = 0;
 	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor, int theArmor = 0, int theMaxArmor = 0)
@@ -7228,9 +7373,8 @@ void Board::DrawHealthBars(Graphics* g)
 		}
 		if (aCanShowValue && (theBounds.Contains(aMouse.mX, aMouse.mY) || Rect(aCenterX - 19, theY - 6, 38, 10).Contains(aMouse.mX, aMouse.mY)))
 		{
-			aHealthLabel = aHasArmor
-				? std::format("{}/{} + {}/{}", theHealth, theMaxHealth, theArmor, theMaxArmor)
-				: std::format("{}/{}", theHealth, theMaxHealth);
+			aHealthLabel = std::to_string(theHealth);
+			aArmorLabel = aHasArmor ? std::to_string(theArmor) : std::string{};
 			aLabelX = aCenterX;
 			aLabelY = theY - (aHasArmor ? 8 : 3);
 		}
@@ -7274,11 +7418,27 @@ void Board::DrawHealthBars(Graphics* g)
 
 	if (!aHealthLabel.empty())
 	{
-		int aLabelWidth = FONT_CONTINUUMBOLD14->StringWidth(aHealthLabel) + 8;
+		_Font* aFont = FONT_CONTINUUMBOLD14;
+		const bool aHasArmorLabel = !aArmorLabel.empty();
+		const float aFontScale = aHasArmorLabel ? 0.75f : 1.0f;
+		const int aTextWidth = std::max(aFont->StringWidth(aHealthLabel), aFont->StringWidth(aArmorLabel));
+		const int aLineHeight = aFont->GetHeight();
+		const int aFontAscent = aFont->GetAscent();
+		const int aLabelWidth = static_cast<int>(std::ceil(aTextWidth * aFontScale)) + 8;
+		const int aLabelHeight = static_cast<int>(std::lround(aLineHeight * aFontScale * (aHasArmorLabel ? 2 : 1)));
+		const int aLabelTop = aLabelY - aFontAscent + aLineHeight - aLabelHeight;
 		aLabelX = std::clamp(aLabelX, aLabelWidth / 2, mWidth - (aLabelWidth + 1) / 2);
 		aGraphics.SetColor(Color(26, 25, 30));
-		aGraphics.FillRect(aLabelX - aLabelWidth / 2, aLabelY - FONT_CONTINUUMBOLD14->GetAscent(), aLabelWidth, FONT_CONTINUUMBOLD14->GetHeight());
-		PvzpDrawString(&aGraphics, aHealthLabel, aLabelX, aLabelY, FONT_CONTINUUMBOLD14, Color(255, 255, 255), DrawStringJustification::DS_ALIGN_CENTER);
+		aGraphics.FillRect(aLabelX - aLabelWidth / 2, aLabelTop, aLabelWidth, aLabelHeight);
+
+		int aBaseline = aLabelTop + aFontAscent;
+		if (aHasArmorLabel)
+		{
+			aGraphics.SetScale(aFontScale, aFontScale, aLabelX, aLabelTop);
+			PvzpDrawString(&aGraphics, aArmorLabel, aLabelX, aBaseline, aFont, Color::White, DrawStringJustification::DS_ALIGN_CENTER);
+			aBaseline += aLineHeight;
+		}
+		PvzpDrawString(&aGraphics, aHealthLabel, aLabelX, aBaseline, aFont, Color::White, DrawStringJustification::DS_ALIGN_CENTER);
 	}
 }
 
@@ -7385,29 +7545,34 @@ void Board::DrawUIBottom(Graphics* g)
 	}
 }
 
-void Board::DrawUICoinBank(Graphics* g)
+void Board::DrawUICoinBank(Graphics* g, bool theChoosingSeeds)
 {
-	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && mApp->mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_OFF)
-		return;
-
-	if (mCoinBankFadeCount <= 0)
+	if (!theChoosingSeeds && (mCoinBankFadeCount <= 0 ||
+		(mApp->mGameScene != GameScenes::SCENE_PLAYING && mApp->mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_OFF)))
 		return;
 
 	int aPosX = 57;
 	int aPosY = 599 - Sexy::IMAGE_COINBANK->GetHeight();
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF)
+	if (!theChoosingSeeds && (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF))
 	{
 		aPosX = 450 - mX;
 	}
+	else if (const auto* aRelay = mApp->mRelay.get(); !theChoosingSeeds && aRelay && !aRelay->Teammates().empty() &&
+		(!aRelay->IsRoom() || aRelay->GetRoom().phase == 'P'))
+	{
+		const Rect aLastPortrait = RelayPortraitRect(static_cast<int>(aRelay->Teammates().size()) - 1);
+		aPosX = aLastPortrait.mX + aLastPortrait.mWidth + 8;
+		aPosY = aLastPortrait.mY - IMAGE_COINBANK->GetHeight() - 6;
+	}
 
 	g->SetColorizeImages(true);
-	int anAlpha = std::clamp(255 * mCoinBankFadeCount / 15, 0, 255);
+	const int anAlpha = theChoosingSeeds ? 255 : std::clamp(255 * mCoinBankFadeCount / 15, 0, 255);
 	g->SetColor(Color(255, 255, 255, anAlpha));
 	g->DrawImage(Sexy::IMAGE_COINBANK, aPosX, aPosY);
 
 	g->SetColor(Color(180, 255, 90, anAlpha));
 	g->SetFont(Sexy::FONT_CONTINUUMBOLD14);
-	std::string aCoinLabel = mApp->GetMoneyString(mApp->mPlayerInfo->mCoins);
+	std::string aCoinLabel = mApp->GetMoneyString(mApp->GetCoinBalance());
 	g->DrawString(aCoinLabel, aPosX + 116 - Sexy::FONT_CONTINUUMBOLD14->StringWidth(aCoinLabel), aPosY + 24);
 	g->SetColorizeImages(false);
 }
@@ -7561,41 +7726,75 @@ bool Board::IsScaryPotterDaveTalking()
 	return mApp->IsScaryPotterLevel() && mNextSurvivalStageCounter > 0 && mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF;
 }
 
+static void DrawRelayNickname(Graphics* g, const Rect& thePortrait, std::string_view theName)
+{
+	Graphics aTip(*g);
+	_Font* aFont = FONT_PICO129;
+	constexpr int aPadding = 6;
+	const int aWidth = std::min(aFont->StringWidth(theName) + 2 * aPadding, BOARD_WIDTH - 16);
+	const int aHeight = aFont->GetHeight() + 6;
+	const int anX = std::clamp(thePortrait.mX + (thePortrait.mWidth - aWidth) / 2, 8, BOARD_WIDTH - aWidth - 8);
+	const int aY = thePortrait.mY - aHeight - 5;
+	aTip.SetColor(Color(255, 255, 200));
+	aTip.FillRect(anX, aY, aWidth, aHeight);
+	aTip.SetColor(Color::Black);
+	aTip.DrawRect(anX, aY, aWidth - 1, aHeight - 1);
+	aTip.ClipRect(anX + aPadding, aY + 1, aWidth - 2 * aPadding, aHeight - 2);
+	aTip.SetFont(aFont);
+	aTip.DrawString(theName, anX + aPadding, aY + 3 + aFont->GetAscent());
+}
+
 void Board::DrawRelaySupport(Graphics* g)
 {
 	const auto& relay = *mApp->mRelay;
 	const auto teammates = relay.Teammates();
+	if (mApp->mGameScene != SCENE_PLAYING || teammates.empty())
+		return;
+
+	const auto& aMembers = relay.GetRoom().members;
+	const bool canHover = mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0;
+	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	for (size_t i = 0; i < teammates.size(); ++i)
 	{
 		const auto& teammate = teammates[i];
 		const Rect rect = RelayPortraitRect(static_cast<int>(i));
-		const bool selected = teammate.seat == relay.SelectedTeammate();
+		const bool hovered = canHover && rect.Contains(aMouse.mX, aMouse.mY);
 		const bool canGift = relay.CanGiftSun(*this, teammate.seat);
-		g->SetColor(Color(44, 31, 22, 235));
-		g->FillRect(rect);
-		g->SetColor(selected ? Color(255, 220, 119) : Color(129, 104, 75));
-		g->DrawRect(rect);
-		const Color portrait = teammate.online ? Color(238, 211, 157) : Color(139, 129, 114);
-		g->SetColor(portrait);
-		g->FillRect(rect.mX + 10, rect.mY + 7, 9, 9);
-		g->FillRect(rect.mX + 7, rect.mY + 18, 15, 8);
-		const Color label = canGift ? Color(255, 235, 176) : Color(172, 162, 140);
-		PvzpDrawString(g, std::to_string(teammate.seat), rect.mX + 37, rect.mY + 16,
-			FONT_DWARVENTODCRAFT15, label, DS_ALIGN_CENTER);
-		PvzpDrawString(g, i == 0 ? "F8" : "F9", rect.mX + 37, rect.mY + 31,
-			FONT_BRIANNETOD12, label, DS_ALIGN_CENTER);
-	}
-	if (!teammates.empty())
-	{
-		const Rect rect = RelayGiftButtonRect();
-		const bool canGift = relay.CanGiftSun(*this, relay.SelectedTeammate());
-		g->SetColor(canGift ? Color(77, 60, 34, 245) : Color(51, 46, 38, 235));
-		g->FillRect(rect);
-		g->SetColor(Color(129, 104, 75));
-		g->DrawRect(rect);
-		PvzpDrawString(g, std::format("{}  F10", mApp->GetString("RELAY_SEND_SUN_RATE", "100 gives 80")),
-			rect.mX + rect.mWidth / 2, rect.mY + 18, FONT_BRIANNETOD12,
-			canGift ? Color(255, 235, 176) : Color(172, 162, 140), DS_ALIGN_CENTER);
+		Graphics aStone(*g);
+		aStone.SetColorizeImages(!teammate.online);
+		aStone.SetColor(Color(170, 170, 170));
+		DrawStoneButton(&aStone, rect.mX, rect.mY, rect.mWidth, rect.mHeight, false, false, "");
+		const auto aMember = std::find_if(aMembers.begin(), aMembers.end(),
+			[&teammate](const auto& theMember) { return theMember.seat == teammate.seat; });
+		const int aLabelX = rect.mX + rect.mWidth - 17;
+		if (aMember != aMembers.end())
+		{
+			Graphics aPortrait(*g);
+			if (!teammate.online)
+			{
+				aPortrait.SetColorizeImages(true);
+				aPortrait.SetColor(Color(255, 255, 255, 128));
+			}
+			mApp->mReanimatorCache->DrawRelayAvatar(&aPortrait, Rect(rect.mX + 6, rect.mY + 6, rect.mWidth - 36, rect.mHeight - 12), aMember->avatar);
+		}
+		else
+		{
+			g->SetColor(teammate.online ? Color(238, 211, 157) : Color(139, 129, 114));
+			g->FillRect(rect.mX + 17, rect.mY + 11, 11, 11);
+			g->FillRect(rect.mX + 14, rect.mY + 24, 17, 9);
+		}
+		const Color aLabelColor(255, 235, 176);
+		const Color anInactiveColor(208, 198, 172);
+		PvzpDrawString(g, std::to_string(teammate.seat), aLabelX, rect.mY + 19,
+			FONT_DWARVENTODCRAFT15, teammate.online ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
+		PvzpDrawString(g, GetKeyNameFromCode(RelayClient::GiftShortcutKeys[i]), aLabelX, rect.mY + 34,
+			FONT_BRIANNETOD12, canGift ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
+		if (hovered)
+		{
+			const auto aName = aMember != aMembers.end() && !aMember->name.empty() ? aMember->name
+				: mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+			DrawRelayNickname(g, rect, aName);
+		}
 	}
 }
 
@@ -7603,39 +7802,81 @@ void Board::DrawUITop(Graphics* g)
 {
 	if (mApp->mRelay)
 	{
-		DrawRelaySupport(g);
+		const auto& aRelay = *mApp->mRelay;
+		const bool aRoomMatch = mApp->IsRelayRoomMatch();
+		const char aPhase = aRoomMatch ? aRelay.GetRoom().phase : 'P';
 		std::string aStatus;
-		switch (mApp->mRelay->GetStatus())
+		std::string aDetail;
+		if (aRoomMatch && mApp->IsLeavingRelayRoom())
 		{
-		case RelayClient::Status::Connecting:
-			aStatus = mApp->GetString("RELAY_RECONNECTING", "Connecting to server...");
-			break;
-		case RelayClient::Status::Rejected:
-			aStatus = mApp->GetString("RELAY_SESSION_REJECTED", "The server declined this session.");
-			break;
-		case RelayClient::Status::WaitingForPlayer:
-			aStatus = mApp->GetString("RELAY_WAITING", "Waiting for the other player...");
-			break;
-		case RelayClient::Status::Paused:
-			aStatus = mApp->GetString("RELAY_PAUSED", "Battle paused");
-			break;
-		case RelayClient::Status::Victory:
-			aStatus = mApp->GetString("RELAY_VICTORY", "Team victory");
-			break;
-		case RelayClient::Status::Defeat:
-			aStatus = mApp->GetString("RELAY_DEFEAT", "Team defeat");
-			break;
-		case RelayClient::Status::Playing:
-			break;
+			aStatus = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
+		}
+		else if (aPhase == 'L')
+		{
+			aStatus = aRelay.IsRoomConnected() ? mApp->GetString("RELAY_MATCH_LOADING", "Waiting for all lawns to load...")
+				: mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+		}
+		else if (aPhase == 'F')
+		{
+			switch (aRelay.GetRoom().result)
+			{
+			case 'V':
+				aStatus = mApp->GetString("RELAY_VICTORY", "Team victory");
+				break;
+			case 'D':
+				aStatus = mApp->GetString("RELAY_DEFEAT", "Team defeat");
+				break;
+			case 'A':
+				aStatus = mApp->GetString("RELAY_MATCH_ABORT", "Match aborted");
+				aDetail = mApp->GetString("RELAY_MATCH_ABORT_REASON", "A player did not reconnect in time.");
+				break;
+			}
+			if (aDetail.empty())
+				aDetail = mApp->GetString("RELAY_MATCH_RETURN_ROOM", "Returning to the room...");
+		}
+		else if (aPhase == 'P')
+		{
+			DrawRelaySupport(g);
+			const auto aTeammates = aRelay.Teammates();
+			switch (aRelay.GetStatus())
+			{
+			case RelayClient::Status::Connecting:
+				aStatus = aRoomMatch ? mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...")
+					: mApp->GetString("RELAY_RECONNECTING", "Connecting to server...");
+				break;
+			case RelayClient::Status::Rejected:
+				aStatus = mApp->GetString("RELAY_SESSION_REJECTED", "The server declined this session.");
+				break;
+			case RelayClient::Status::WaitingForPlayer:
+				aStatus = mApp->GetString("RELAY_WAITING", "Waiting for the other player...");
+				break;
+			case RelayClient::Status::Paused:
+				if (aRoomMatch && std::any_of(aTeammates.begin(), aTeammates.end(),
+					[](const RelayClient::Teammate& aTeammate) { return !aTeammate.online; }))
+					aStatus = mApp->GetString("RELAY_MATCH_WAIT_RECONNECT", "Waiting for a teammate to reconnect...");
+				else
+					aStatus = mApp->GetString("RELAY_PAUSED", "Battle paused");
+				break;
+			case RelayClient::Status::Victory:
+				aStatus = mApp->GetString("RELAY_VICTORY", "Team victory");
+				break;
+			case RelayClient::Status::Defeat:
+				aStatus = mApp->GetString("RELAY_DEFEAT", "Team defeat");
+				break;
+			case RelayClient::Status::Playing:
+				break;
+			}
+			if (!aStatus.empty())
+				aDetail = mApp->GetString("RELAY_ESC_BACK", "Esc to leave");
 		}
 		if (!aStatus.empty())
 		{
-			const auto aExit = mApp->GetString("RELAY_ESC_BACK", "Esc to leave");
 			const Color aTextColor(255, 235, 176);
 			g->SetColor(Color(44, 31, 22, 235));
-			g->FillRect(BOARD_WIDTH / 2 - 180, 100, 360, 52);
-			PvzpDrawString(g, aStatus, BOARD_WIDTH / 2, 123, FONT_DWARVENTODCRAFT15, aTextColor, DS_ALIGN_CENTER);
-			PvzpDrawString(g, aExit, BOARD_WIDTH / 2, 143, FONT_BRIANNETOD12, aTextColor, DS_ALIGN_CENTER);
+			g->FillRect(BOARD_WIDTH / 2 - 200, 100, 400, aDetail.empty() ? 37 : 52);
+			PvzpDrawString(g, aStatus, BOARD_WIDTH / 2, 124, FONT_DWARVENTODCRAFT15, aTextColor, DS_ALIGN_CENTER);
+			if (!aDetail.empty())
+				PvzpDrawString(g, aDetail, BOARD_WIDTH / 2, 143, FONT_BRIANNETOD12, aTextColor, DS_ALIGN_CENTER);
 		}
 	}
 
@@ -7654,6 +7895,7 @@ void Board::DrawUITop(Graphics* g)
 	{
 		DrawProgressMeter(g);
 		DrawLevel(g);
+		DrawNextWaveButton(g);
 	}
 	if (mStoreButton && mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND)
 	{
@@ -7962,14 +8204,6 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 		if (PickUpShovelWithShortcut())
 			UpdateMousePosition();
 	}
-	else if (aMatches(aSettings.mDigKeys))
-	{
-		if (mWidgetManager->mMouseIn && PickUpShovelWithShortcut())
-		{
-			MouseDownWithTool(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY, 1, CursorType::CURSOR_TYPE_SHOVEL);
-			UpdateMousePosition();
-		}
-	}
 	else if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 	{
 		const auto& aKeys = aSettings.mSeedSlotKeys;
@@ -7983,6 +8217,17 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
 	if (mApp->mRelay)
 	{
+		if (mApp->IsRelayRoomMatch())
+		{
+			if (mApp->IsLeavingRelayRoom() || mApp->mRelay->GetRoom().phase == 'F')
+				return;
+			if (mApp->mGameScene == SCENE_LEVEL_INTRO)
+			{
+				if (!theIsRepeat && theKey == KEYCODE_ESCAPE)
+					mApp->DoConfirmBackToMain();
+				return;
+			}
+		}
 		if (theKey == KEYCODE_F7 || theKey == KEYCODE_SPACE)
 		{
 			if (!theIsRepeat)
@@ -8004,6 +8249,13 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 			return;
 	}
 	DoTypingCheck(theKey);
+	if (theKey == static_cast<KeyCode>('I') && HasNextWaveButton() && mApp->IsClientShortcutKey(theKey) &&
+		!HasBattleShortcutModifier(*mWidgetManager))
+	{
+		if (!theIsRepeat)
+			CallNextWave();
+		return;
+	}
 	if (!theIsRepeat)
 		HandleBattleShortcut(theKey);
 
@@ -8940,6 +9192,8 @@ bool Board::HasConveyorBeltSeedBank()
 
 int Board::GetNumSeedsInBank()
 {
+	if (mApp->IsRelayRoomMatch())
+		return RoomSeedSlots;
 	if (mApp->IsScaryPotterLevel())
 	{
 		return 1;
@@ -9458,7 +9712,7 @@ void Board::DropLootPiece(int thePosX, int thePosY, int theDropFactor)
 		return;
 
 	int aPottedPlantChance;
-	if (!mApp->mZenGarden->CanDropPottedPlantLoot())
+	if (mApp->IsRelayRoomMatch() || !mApp->mZenGarden->CanDropPottedPlantLoot())
 	{
 		aPottedPlantChance = 0;
 	}
@@ -9472,7 +9726,7 @@ void Board::DropLootPiece(int thePosX, int thePosY, int theDropFactor)
 	}
 
 	int aChocolateChance = aPottedPlantChance;
-	if (mApp->mZenGarden->CanDropChocolate())
+	if (!mApp->IsRelayRoomMatch() && mApp->mZenGarden->CanDropChocolate())
 	{
 		if (mApp->IsAdventureMode() && !mApp->IsFirstTimeAdventureMode())
 		{
@@ -9532,7 +9786,8 @@ void Board::DropLootPiece(int thePosX, int thePosY, int theDropFactor)
 
 bool Board::CanDropLoot()
 {
-	return !mCutScene->ShouldRunUpsellBoard() && (!mApp->IsFirstTimeAdventureMode() || mLevel >= 11);
+	return !mApp->IsRelayRoomMatch() && !mCutScene->ShouldRunUpsellBoard() &&
+		(!mApp->IsFirstTimeAdventureMode() || mLevel >= 11);
 }
 
 bool Board::BungeeIsTargetingCell(int theGridX, int theGridY)
@@ -9654,6 +9909,8 @@ void Board::UpdateGridItems()
 
 bool Board::PlantingRequirementsMet(SeedType theSeedType)
 {
+	if (mApp->IsRelayRoomMatch() && Plant::IsUpgrade(theSeedType))
+		return true;
 	switch (theSeedType)
 	{
 	case SeedType::SEED_GATLINGPEA:			return CountPlantByType(SeedType::SEED_REPEATER);
@@ -9668,7 +9925,7 @@ bool Board::PlantingRequirementsMet(SeedType theSeedType)
 	}
 }
 
-int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags)
+int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theDamage)
 {
 	int aKilledZombies = 0;
 	for (Zombie* aZombie : mZombies)
@@ -9688,11 +9945,11 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 			{
 				if (theBurn)
 				{
-					aZombie->ApplyBurn();
+					aZombie->ApplyBurn(theDamage);
 				}
 				else
 				{
-					aZombie->TakeDamage(1800, 18U);
+					aZombie->TakeDamage(theDamage, 18U);
 				}
 
 				aKilledZombies++;

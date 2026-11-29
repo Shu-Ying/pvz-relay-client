@@ -116,7 +116,9 @@ public:
 	void                SyncDetails(DataSync& theSync);
 	void                DeleteUserFiles();
 	void                LoadDetails();
-	void                SaveDetails();
+	bool                SaveDetails(bool theAtomic = false);
+	int                 LoadRelayAvatarId() const;
+	void                SaveRelayAvatarId(int theAvatarId) const;
 	inline int          GetLevel() const { return mLevel; }
 	inline void         SetLevel(int theLevel) { mLevel = theLevel; }
 	void     ResetChallengeRecord(GameMode theGameMode);

@@ -2,38 +2,47 @@
 #define PVZ_RELAY_DIALOG_H
 
 #include "LawnDialog.h"
+#include "../System/RelayClient.h"
 #include "widget/EditListener.h"
 #include <array>
-#include <cstdint>
+#include <string_view>
 
 class LawnEditWidget;
-class RelayClient;
+std::string RelayRoomError(LawnApp& theApp, std::string_view theError);
+std::string RelayDifficultyName(LawnApp& theApp, int theDifficulty);
 
 class RelayDialog : public LawnDialog, public EditListener
 {
 public:
-	explicit RelayDialog(LawnApp* theApp);
+	enum class Mode { Direct, Discovered, Create, Settings };
+	explicit RelayDialog(LawnApp* theApp, Mode theMode = Mode::Direct, const RelayClient::RoomListing* theRoom = nullptr);
 	~RelayDialog() override;
 
 	void AddedToManager(WidgetManager* theManager) override;
 	void RemovedFromManager(WidgetManager* theManager) override;
 	void Resize(int theX, int theY, int theWidth, int theHeight) override;
 	void Draw(Graphics* g) override;
-	void Update() override;
 	void ButtonDepress(int theId) override;
 	void KeyDown(KeyCode theKey) override;
 	void EditWidgetText(int theId, const std::string& theText) override;
 
 private:
-	enum Field { Address, Port, Seat, FieldCount };
-	void Join();
-	void ShowError(std::string theText, Field theField);
+	enum Field { Address, Port, Name, Password, FieldCount };
+	void Submit();
+	void SetChoiceLabels();
+	void ShowError(std::string theText, Field theField = FieldCount);
 
+	Mode mMode;
 	std::array<std::unique_ptr<LawnEditWidget>, FieldCount> mFields;
-	std::unique_ptr<RelayClient> mConnection;
+	std::unique_ptr<LawnStoneButton> mCapacityButton;
+	std::unique_ptr<LawnStoneButton> mDifficultyButton;
+	std::string mRoomId;
+	std::string mRoomName;
+	std::string mAddress;
 	std::string mStatus;
-	uint64_t mConnectDeadline = 0;
-	bool mHasError = false;
+	int mPort = 27015;
+	int mCapacity = 2;
+	int mDifficulty = 1;
 };
 
 #endif

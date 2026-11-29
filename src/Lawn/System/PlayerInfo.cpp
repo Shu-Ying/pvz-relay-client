@@ -20,6 +20,7 @@
  */
 
 #include <bit>
+#include <filesystem>
 #include <format>
 
 #include "DataSync.h"
@@ -31,8 +32,14 @@
 #include "../../PvzpLib/PvzpCommon.h"
 #include "misc/Buffer.h"
 #include "../../SexyAppFramework/SexyAppBase.h"
+#include <charconv>
 
 static int gUserVersion = 12;
+
+static std::string RelayAvatarFileName(ulong theProfileId)
+{
+	return GetAppDataPath(std::format("userdata/relay-avatar-{}.txt", theProfileId));
+}
 
 // Convert PottedPlant between little-endian file format and native byte order.
 // No-op on little-endian machines (entire function optimized away at compile time).
@@ -235,7 +242,7 @@ void PlayerInfo::LoadDetails()
 	}
 }
 
-void PlayerInfo::SaveDetails()
+bool PlayerInfo::SaveDetails(bool theAtomic)
 {
 	DataWriter aWriter;
 	aWriter.OpenMemory();
@@ -244,13 +251,48 @@ void PlayerInfo::SaveDetails()
 
 	MkDir(GetAppDataPath("userdata"));
 	std::string aFileName = GetAppDataPath(std::format("userdata/user{}.dat", mId));
-	gSexyAppBase->WriteBytesToFile(aFileName, aWriter.GetDataPtr(), aWriter.GetDataLen());
+	if (!theAtomic)
+		return gSexyAppBase->WriteBytesToFile(aFileName, aWriter.GetDataPtr(), aWriter.GetDataLen());
+
+	const std::string aTemporaryName = aFileName + ".coins.tmp";
+	const auto aTemporaryPath = PathFromU8(aTemporaryName);
+	std::error_code anError;
+	if (gSexyAppBase->WriteBytesToFile(aTemporaryName, aWriter.GetDataPtr(), aWriter.GetDataLen()))
+	{
+		std::filesystem::rename(aTemporaryPath, PathFromU8(aFileName), anError);
+		if (!anError)
+			return true;
+	}
+	std::filesystem::remove(aTemporaryPath, anError);
+	return false;
+}
+
+int PlayerInfo::LoadRelayAvatarId() const
+{
+	std::string aValue;
+	int anAvatarId;
+	if (gSexyAppBase->ReadUTF8StringFromFile(RelayAvatarFileName(mId), &aValue) && !aValue.empty())
+	{
+		const auto* anEnd = aValue.data() + aValue.size();
+		const auto aParsed = std::from_chars(aValue.data(), anEnd, anAvatarId);
+		if (aParsed.ec == std::errc{} && aParsed.ptr == anEnd)
+			return anAvatarId;
+	}
+	return gSexyAppBase->RegistryReadInteger(std::format("RelayAvatar.{}", mId), &anAvatarId) ? anAvatarId : 0;
+}
+
+void PlayerInfo::SaveRelayAvatarId(int theAvatarId) const
+{
+	const auto aValue = std::to_string(theAvatarId);
+	gSexyAppBase->WriteBytesToFile(RelayAvatarFileName(mId), aValue.data(), aValue.size());
 }
 
 void PlayerInfo::DeleteUserFiles()
 {
 	std::string aFilename = GetAppDataPath(std::format("userdata/user{}.dat", mId));
 	gSexyAppBase->EraseFile(aFilename);
+	gSexyAppBase->EraseFile(RelayAvatarFileName(mId));
+	gSexyAppBase->RegistryEraseValue(std::format("RelayAvatar.{}", mId));
 
 	for (int i = 0; i < static_cast<int>(GameMode::NUM_GAME_MODES); i++)
 	{

@@ -7299,7 +7299,7 @@ void Zombie::DropLoot()
 	}
 
 	TrySpawnLevelAward();
-	if (mDroppedLoot || mBoard->HasLevelAwardDropped() || !mBoard->CanDropLoot())
+	if (mDroppedLoot || mBoard->HasLevelAwardDropped() || (!mApp->IsRelayRoomMatch() && !mBoard->CanDropLoot()))
 		return;
 
 	mDroppedLoot = true;
@@ -8673,14 +8673,14 @@ void Zombie::RemoveColdEffects()
 	}
 }
 
-void Zombie::ApplyBurn()
+void Zombie::ApplyBurn(int theDamage)
 {
 	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
 		return;
 
-	if (mBodyHealth >= 1800 || mZombieType == ZombieType::ZOMBIE_BOSS)
+	if (mBodyHealth >= theDamage || mZombieType == ZombieType::ZOMBIE_BOSS)
 	{
-		TakeDamage(1800, 18U);
+		TakeDamage(theDamage, 18U);
 		return;
 	}
 

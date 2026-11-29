@@ -274,7 +274,7 @@ public:
 	void                            UpdateClimbingLadder();
 	void                            UpdateZombieGargantuar();
 	int                             GetBodyDamageIndex();
-	void                            ApplyBurn();
+	void                            ApplyBurn(int theDamage = 1800);
 	void                            UpdateBurn();
 	bool                            ZombieNotWalking();
 	Zombie*                         FindZombieTarget();

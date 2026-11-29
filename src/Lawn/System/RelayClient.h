@@ -2,10 +2,14 @@
 #define PVZ_RELAY_CLIENT_H
 
 #include "../../ConstEnums.h"
+#include "misc/KeyCodes.h"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 class Board;
 class Zombie;
@@ -19,21 +23,71 @@ public:
 		int seat;
 		bool online;
 	};
+	struct RoomSettings
+	{
+		int capacity = 2, difficulty = 1, port = 27015;
+		std::string name, password;
+	};
+	struct RoomListing
+	{
+		std::string id, address, name, host;
+		int port = 0, capacity = 0, occupied = 0, difficulty = 1;
+		bool locked = false;
+	};
+	struct RoomMember
+	{
+		int seat = 0;
+		uint64_t id = 0;
+		bool online = false, ready = false;
+		int avatar = 0;
+		std::string name;
+	};
+	struct RoomInfo
+	{
+		char phase = 'W', result = 'R';
+		uint64_t match = 0;
+		unsigned usedMowerRows = 0;
+		int capacity = 0, difficulty = 1, port = 27015;
+		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
+		bool locked = false;
+		std::string name, id, password;
+		std::vector<RoomMember> members;
+	};
 	static constexpr int SunGiftCost = 100;
 	static constexpr int SunGiftAmount = 80;
+	static constexpr std::array GiftShortcutKeys{Sexy::KEYCODE_F8, Sexy::KEYCODE_F9, Sexy::KEYCODE_F10};
 
 	static std::unique_ptr<RelayClient> Create(std::string_view theEndpoint, bool theTestKeys);
+	static void StartHostService();
+	static void StopHostService();
+	static bool RoomServiceAvailable();
+	static bool CreateHosted(const RoomSettings& theSettings, std::string& theRoomId, std::string& theError);
+	static std::unique_ptr<RelayClient> ConnectRoom(std::string_view theAddress, int thePort,
+		std::string_view theRoomId, std::string_view theIdentity, int theAvatar, std::string_view theName,
+		std::string_view thePassword, bool theHost = false);
+	static std::string LocalIdentity();
+	static std::vector<RoomListing> DiscoverRooms();
 	~RelayClient();
 
 	Status PollJoin();
 	Status GetStatus() const;
 	void Update(Board& theBoard);
+	void PollRoom(Board* theBoard);
+	bool IsRoom() const;
+	bool IsRoomConnected() const;
+	bool IsRoomClosed() const;
+	const RoomInfo& GetRoom() const;
+	std::string TakeRoomError();
+	void SendRoomCommand(std::string_view theCommand);
+	void ChangeRoomAvatar(int theAvatar);
+	void ChangeRoomSettings(const RoomSettings& theSettings);
+	void ResetRoomMatch();
 	bool BlocksBattle() const;
 	bool ReportBreach(Board& theBoard, Zombie& theZombie);
+	void RecordMowerTriggered(int theRow);
 	bool IsTransferring(ZombieID theZombie) const;
 	void SetManualPause(bool theHeld);
 	std::span<const Teammate> Teammates() const;
-	int SelectedTeammate() const;
 	bool CanGiftSun(const Board& theBoard, int theSeat) const;
 	bool GiftSun(Board& theBoard, int theSeat);
 	int ReservedSun() const;

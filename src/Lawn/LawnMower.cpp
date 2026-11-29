@@ -24,6 +24,7 @@
 #include "LawnMower.h"
 #include "../LawnApp.h"
 #include "System/ReanimationLawn.h"
+#include "System/RelayClient.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/Reanimator.h"
 
@@ -401,6 +402,8 @@ void LawnMower::StartMower()
 	mBoard->mWaveRowGotLawnMowered[mRow] = mBoard->mCurrentWave;
 	mBoard->mTriggeredLawnMowers++;
 	mMowerState = LawnMowerState::MOWER_TRIGGERED;
+	if (mApp->IsRelayRoomMatch())
+		mApp->mRelay->RecordMowerTriggered(mRow);
 }
 
 void LawnMower::SquishMower()

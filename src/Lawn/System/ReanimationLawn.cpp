@@ -415,3 +415,47 @@ void ReanimatorCache::DrawCachedZombie(Graphics* g, float thePosX, float thePosY
 		mZombieImages[theZombieType] = MakeCachedZombieFrame(theZombieType);
 	PvzpDrawImageScaledF(g, mZombieImages[theZombieType].get(), thePosX, thePosY, g->mScaleX, g->mScaleY);
 }
+
+void ReanimatorCache::DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex)
+{
+	auto& anImage = mAvatarImages[theIndex];
+	auto& aSource = mAvatarSources[theIndex];
+	if (!anImage)
+	{
+		const auto& aPreset = RelayAvatarPresets[theIndex];
+		anImage = aPreset.plant != SEED_NONE ? MakeCachedPlantFrame(aPreset.plant, VARIATION_NORMAL)
+			: MakeCachedZombieFrame(aPreset.zombie);
+		const int aWidth = anImage->GetWidth();
+		const int aHeight = anImage->GetHeight();
+		const auto* aPixels = anImage->GetBits();
+		int aLeft = aWidth, aRight = 0, aTop = aHeight, aBottom = 0;
+		for (int y = 0; y < aHeight; ++y)
+		{
+			for (int x = 0; x < aWidth; ++x)
+			{
+				if ((aPixels[y * aWidth + x] >> 24) == 0)
+					continue;
+				aLeft = std::min(aLeft, x);
+				aRight = std::max(aRight, x + 1);
+				aTop = std::min(aTop, y);
+				aBottom = std::max(aBottom, y + 1);
+			}
+		}
+		if (aRight > aLeft && aBottom > aTop)
+		{
+			aSource = Rect(aLeft, aTop, aRight - aLeft, aBottom - aTop);
+			if (aPreset.zombie != ZOMBIE_INVALID)
+				aSource.mHeight = std::min(aSource.mHeight, aSource.mWidth);
+		}
+	}
+	if (aSource.mWidth <= 0 || aSource.mHeight <= 0)
+		return;
+
+	const float aScale = std::min(static_cast<float>(theFrame.mWidth) / aSource.mWidth,
+		static_cast<float>(theFrame.mHeight) / aSource.mHeight);
+	const int aWidth = std::max(1, static_cast<int>(aSource.mWidth * aScale));
+	const int aHeight = std::max(1, static_cast<int>(aSource.mHeight * aScale));
+	const Rect aDest(theFrame.mX + (theFrame.mWidth - aWidth) / 2,
+		theFrame.mY + (theFrame.mHeight - aHeight) / 2, aWidth, aHeight);
+	g->DrawImage(anImage.get(), aDest, aSource);
+}

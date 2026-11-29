@@ -25,13 +25,16 @@
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpCommon.h"
 #include "widget/Widget.h"
+#include <array>
 #include <memory>
+#include <vector>
 using namespace Sexy;
 
 class Board;
 class LawnApp;
 class GameButton;
 class ToolTipWidget;
+enum class RelayPerk;
 namespace Sexy
 {
 	class MTRand;
@@ -70,6 +73,30 @@ private:
 		SeedChooserScreen_Store = 105,
 		SeedChooserScreen_Imitater = 106
 	};
+	bool mRelaySelectionConfirmed = false;
+	enum class RelayOpeningStage { Perk, Plant, Copy, Equip };
+	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Perk;
+	std::array<RelayPerk, 3> mRelayPerkOptions{};
+	std::array<SeedType, 3> mRelayPlantOptions{};
+	std::vector<RelayPerk> mRelayPerkPool;
+	std::vector<SeedType> mRelayPlantPool;
+	std::array<SeedType, 4> mRelayOwnedSeeds{};
+	std::array<bool, 4> mRelayEquipped{true, true, true, false};
+	SeedType mRelayCopyType = SEED_NONE;
+	int mRelayPressedOption = -1;
+	int mRelayRefreshCount = 0;
+	bool mRelayRefreshSaveFailed = false;
+
+	void InitRelayOpening();
+	void DrawRelayOpening(Graphics* g);
+	int RelayOpeningOptionCount() const;
+	int RelayOpeningHitTest(int x, int y) const;
+	void ChooseRelayOpeningOption(int theOption);
+	bool CanChooseRelayOpeningOption() const;
+	bool HasRelayOpeningRefresh() const;
+	bool HasRelayOpeningReplacement() const;
+	int GetRelayOpeningRefreshCost() const;
+	void RefreshRelayOpeningOption(int theIndex);
 
 public:
 	std::unique_ptr<GameButton> mStartButton;
@@ -131,6 +158,7 @@ public:
 	bool         PickedPlantType(SeedType theSeedType);
 	void                    CloseSeedChooser();
 	void                    KeyDown(KeyCode theKey) override;
+	void                    KeyDown(KeyCode theKey, bool theIsRepeat) override;
 	void                    KeyChar(char theChar) override;
 	void                    UpdateAfterPurchase();
 };

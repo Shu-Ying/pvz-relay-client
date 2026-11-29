@@ -610,7 +610,8 @@ void CutScene::PlaceLawnItems()
 
 	if (!IsSurvivalRepick())
 	{
-		mBoard->InitLawnMowers();
+		if (!mApp->IsRelayRoomMatch())
+			mBoard->InitLawnMowers();
 		AddFlowerPots();
 	}
 

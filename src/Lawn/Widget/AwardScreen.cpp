@@ -37,6 +37,19 @@
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "AchievementsScreen.h"
 
+namespace
+{
+// The plant frame and its parchment are part of the original award background.
+const Rect PlantRewardFrame(232, 88, 337, 400);
+
+void DrawRewardPacket(Graphics* g, float x, float y, float theScale, SeedType theSeedType)
+{
+	Graphics aPacketGraphics(*g);
+	aPacketGraphics.SetScale(theScale, theScale, x, y);
+	DrawSeedPacket(&aPacketGraphics, x, y, theSeedType, SEED_NONE, 0, 255, theSeedType != SEED_IMITATER, false);
+}
+}
+
 AwardScreen::AwardScreen(LawnApp* theApp, AwardType theAwardType, bool theShowingAchievements)
 {
 	mApp = theApp;
@@ -282,9 +295,26 @@ void AwardScreen::DrawAwardSeed(Graphics* g)
 		aMessage = Plant::GetToolTip(aSeedType);
 	DrawBottom(g, "[NEW_PLANT]", aAward, aMessage);
 
-	g->SetScale(2, 2, 350, 129);
-	DrawSeedPacket(g, 350, 129, aSeedType, SEED_NONE, 0, 255, true, false);
-	g->SetScale(1, 1, 0, 0);
+	DrawRewardPacket(g, 350, 129, 2.0f, aSeedType);
+}
+
+void AwardScreen::DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType theSeedType)
+{
+	Graphics aCardGraphics(*g);
+	aCardGraphics.SetLinearBlend(true);
+	aCardGraphics.DrawImage(IMAGE_AWARDSCREEN_BACK, theCard, PlantRewardFrame);
+	const float aScaleX = static_cast<float>(theCard.mWidth) / PlantRewardFrame.mWidth;
+	const float aScaleY = static_cast<float>(theCard.mHeight) / PlantRewardFrame.mHeight;
+	DrawRewardPacket(&aCardGraphics, theCard.mX + (350 - PlantRewardFrame.mX) * aScaleX,
+		theCard.mY + (129 - PlantRewardFrame.mY) * aScaleY, 2.0f * aScaleX, theSeedType);
+
+	const Rect aName(theCard.mX + 16, theCard.mY + 126, theCard.mWidth - 32, 29);
+	PvzpDrawStringWrapped(&aCardGraphics, Plant::GetNameString(theSeedType, SEED_NONE), aName,
+		FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+	const Rect aDescription(theCard.mX + 21, theCard.mY + 164, theCard.mWidth - 42, 64);
+	aCardGraphics.ClipRect(aDescription);
+	PvzpDrawStringWrapped(&aCardGraphics, Plant::GetToolTip(theSeedType), aDescription,
+		FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 }
 
 void AwardScreen::Draw(Graphics* g)

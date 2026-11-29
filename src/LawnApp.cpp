@@ -186,6 +186,7 @@ LawnApp::~LawnApp()
 		WriteCurrentUserConfig();
 		KillBoard();
 	}
+	RestoreRelayPlayerInfo();
 	ProcessSafeDeleteList();
 
 	if (mTitleScreen)
@@ -247,11 +248,17 @@ void LawnApp::Shutdown()
 void LawnApp::ShutdownHook()
 {
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.
-	if (mBoard)
+	if (mBoard && !mRelay)
 	{
 		mBoardResult = BoardResult::BOARDRESULT_QUIT_APP;
 		mBoard->TryToSaveGame();
 	}
+	if (mRelay && mRelay->IsRoomConnected() && mRelay->GetRoom().self != mRelay->GetRoom().host)
+	{
+		mRelay->SendRoomCommand("LEAVE");
+		mRelay->PollRoom(nullptr);
+	}
+	RelayClient::StopHostService();
 }
 
 void LawnApp::KillBoard()
@@ -260,7 +267,7 @@ void LawnApp::KillBoard()
 	KillSeedChooserScreen();
 	if (mBoard)
 	{
-		if (mPlayerInfo && (
+		if (mPlayerInfo && !IsRelayRoomMatch() && (
 			mBoardResult == BoardResult::BOARDRESULT_WON ||
 			mBoardResult == BoardResult::BOARDRESULT_LOST ||
 			mBoardResult == BoardResult::BOARDRESULT_RESTART ||
@@ -317,10 +324,11 @@ void LawnApp::LostFocus()
 
 void LawnApp::WriteToRegistry()
 {
-	if (mPlayerInfo)
+	PlayerInfo* aProfile = IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
+	if (aProfile)
 	{
-		RegistryWriteString("CurUser", mPlayerInfo->mName);
-		mPlayerInfo->SaveDetails();
+		RegistryWriteString("CurUser", aProfile->mName);
+		aProfile->SaveDetails();
 	}
 
 	SexyAppBase::WriteToRegistry();
@@ -333,10 +341,45 @@ void LawnApp::ReadFromRegistry()
 
 bool LawnApp::WriteCurrentUserConfig()
 {
-	if (mPlayerInfo)
-		mPlayerInfo->SaveDetails();
+	PlayerInfo* aProfile = IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
+	if (aProfile)
+		aProfile->SaveDetails();
 
 	return true;
+}
+
+PlayerInfo* LawnApp::CoinProfile() const
+{
+	return IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
+}
+
+int LawnApp::GetCoinBalance() const
+{
+	const PlayerInfo* aProfile = CoinProfile();
+	return aProfile ? aProfile->mCoins : 0;
+}
+
+void LawnApp::CreditCoins(int theAmount)
+{
+	if (PlayerInfo* aProfile = CoinProfile())
+	{
+		aProfile->AddCoins(theAmount);
+		if (IsRelayRoomMatch() && !aProfile->SaveDetails(true))
+			PvzpLogLn("Could not save relay coin balance");
+	}
+}
+
+bool LawnApp::TrySpendRelayCoins(int theAmount)
+{
+	PlayerInfo* aProfile = mRelaySoloPlayerInfo;
+	if (!aProfile || theAmount <= 0 || aProfile->mCoins < theAmount)
+		return false;
+
+	aProfile->AddCoins(-theAmount);
+	if (aProfile->SaveDetails(true))
+		return true;
+	aProfile->AddCoins(theAmount);
+	return false;
 }
 
 void LawnApp::PreNewGame(GameMode theGameMode, bool theLookForSavedGame)
@@ -587,6 +630,12 @@ void LawnApp::EndLevel()
 
 void LawnApp::DoBackToMain()
 {
+	if (IsRelayRoomMatch())
+	{
+		LeaveRelayRoom();
+		return;
+	}
+
 	mMusic->StopAllMusic();
 	mSoundSystem->CancelPausedFoley();
 	WriteCurrentUserConfig();
@@ -598,17 +647,43 @@ void LawnApp::DoBackToMain()
 
 void LawnApp::DoConfirmBackToMain()
 {
+	std::string aHeader = GetString("LEAVE_GAME_HEADER", "Leave Game?");
+	std::string aBody(mRelay ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
+		: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."));
+	std::string aConfirm(PvzpStringTranslate("[LEAVE_BUTTON]"));
+	if (IsRelayRoomMatch())
+	{
+		if (mRelayLeavingRoom || mRelayCancelStart)
+			return;
+		const auto& aRoom = mRelay->GetRoom();
+		const bool aBeforePlay = aRoom.phase == 'L' || aRoom.phase == 'C';
+		if (aRoom.self == aRoom.host)
+		{
+			aHeader = aBeforePlay ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
+				: GetString("RELAY_DISSOLVE_ROOM", "Close Room");
+			aBody = aBeforePlay ? GetString("RELAY_MATCH_CANCEL_ASK", "Cancel the start and return everyone to the room?")
+				: GetString("RELAY_MATCH_CLOSE_ASK", "Close the room and end this match for everyone?");
+			aConfirm = aHeader;
+		}
+		else
+		{
+			aHeader = GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
+			aBody = aBeforePlay ? GetString("RELAY_MATCH_LEAVE_BEFORE_PLAY", "Leave the room and cancel this start for the team?")
+				: GetString("RELAY_MATCH_LEAVE_PLAY", "Leave this match and return to the lobby?");
+			aConfirm = aHeader;
+		}
+	}
+
 	LawnDialog* aDialog = (LawnDialog*)DoDialog(
 		Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN,
 		true,
-		GetString("LEAVE_GAME_HEADER", "Leave Game?"),
-		mRelay ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
-			: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."),
+		aHeader,
+		aBody,
 		"",
 		Dialog::BUTTONS_YES_NO
 	);
 
-	aDialog->mLawnYesButton->mLabel = PvzpStringTranslate("[LEAVE_BUTTON]");
+	aDialog->mLawnYesButton->mLabel = aConfirm;
 	aDialog->mLawnNoButton->mLabel = PvzpStringTranslate("[DIALOG_BUTTON_CANCEL]");
 	//aDialog->CalcSize(0, 0);
 }
@@ -1240,12 +1315,11 @@ static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding&
 void ClientSettings::Load()
 {
 	auto aPath = PathFromU8(GetAppDataPath("client.ini"));
-	std::array<std::pair<std::string, KeyBinding*>, NUM_SEED_SLOT_SHORTCUTS + 3> aBindings;
+	std::array<std::pair<std::string, KeyBinding*>, NUM_SEED_SLOT_SHORTCUTS + 2> aBindings;
 	for (int i = 0; i < NUM_SEED_SLOT_SHORTCUTS; ++i)
 		aBindings[i] = {std::format("slot{}", i + 1), &mSeedSlotKeys[i]};
 	aBindings[NUM_SEED_SLOT_SHORTCUTS] = {"shovel", &mShovelKeys};
-	aBindings[NUM_SEED_SLOT_SHORTCUTS + 1] = {"digAtCursor", &mDigKeys};
-	aBindings[NUM_SEED_SLOT_SHORTCUTS + 2] = {"toggleHealthBars", &mToggleHealthKeys};
+	aBindings[NUM_SEED_SLOT_SHORTCUTS + 1] = {"toggleHealthBars", &mToggleHealthKeys};
 
 	std::ifstream aFile(aPath);
 	if (!aFile)
@@ -1568,7 +1642,7 @@ bool LawnApp::UpdatePlayerProfileForFinishingLevel()
 
 void LawnApp::CheckForGameEnd()
 {
-	if (mBoard == nullptr || !mBoard->mLevelComplete)
+	if (mBoard == nullptr || IsRelayRoomMatch() || !mBoard->mLevelComplete)
 		return;
 
 	bool aUnlockedNewChallenge = UpdatePlayerProfileForFinishingLevel();
@@ -1723,6 +1797,9 @@ void LawnApp::UpdatePlayTimeStats()
 
 void LawnApp::UpdateFrames()
 {
+	if (mRelay && mRelay->IsRoom())
+		UpdateRelayRoom();
+
 	if ((!mActive || mMinimized) && mBoard)
 	{
 		mBoard->ResetFPSStats();
@@ -1757,7 +1834,7 @@ void LawnApp::UpdateFrames()
 		if (mBoard)
 		{
 			mBoard->ProcessDeleteQueue();
-			if (mRelay)
+			if (mRelay && !mRelay->IsRoom())
 				mRelay->Update(*mBoard);
 		}
 		if (mLoadingThreadCompleted && mEffectSystem)
@@ -1914,6 +1991,205 @@ void LawnApp::ShowRelayLobby()
 	mWidgetManager->SetFocus(aDialog);
 }
 
+bool LawnApp::IsRelayRoomMatch() const
+{
+	return mRelayMatchId != 0;
+}
+
+bool LawnApp::IsLeavingRelayRoom() const
+{
+	return mRelayLeavingRoom;
+}
+
+void LawnApp::LeaveRelayRoom()
+{
+	if (!mRelay || !mRelay->IsRoom() || mRelayLeavingRoom || mRelayCancelStart)
+		return;
+
+	const auto& aRoom = mRelay->GetRoom();
+	const bool aHost = aRoom.self != 0 && aRoom.self == aRoom.host;
+	if (aHost && (aRoom.phase == 'L' || aRoom.phase == 'C'))
+	{
+		mRelayCancelStart = true;
+		if (mRelay->IsRoomConnected())
+			mRelay->SendRoomCommand(std::format("CANCEL {}", aRoom.match));
+		return;
+	}
+
+	mRelayLeavingRoom = true;
+	mRelay->SendRoomCommand(aHost ? "CLOSE" : "LEAVE");
+}
+
+void LawnApp::ConfirmRelaySeedSelection()
+{
+	if (mRelayPickedSeeds || mRelayLeavingRoom || mRelayCancelStart || mRelay->GetRoom().phase != 'C')
+		return;
+
+	mRelayPickedSeeds = true;
+	if (mRelay->IsRoomConnected())
+		mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
+}
+
+void LawnApp::LoadRelayRoomMatch()
+{
+	KillDialog(DIALOG_RELAY);
+	KillDialog(DIALOG_RELAY_LOBBY);
+	KillGameSelector();
+
+	mRelaySoloPlayerInfo = mPlayerInfo;
+	mRelayOpeningPerk = RelayPerk::None;
+	mRelayPlayerInfo = std::make_unique<PlayerInfo>();
+	mRelayPlayerInfo->mId = 0;
+	mRelayPlayerInfo->mUseSeq = 0;
+	mPlayerInfo = mRelayPlayerInfo.get();
+
+	mGameMode = GAMEMODE_ADVENTURE;
+	mBoardResult = BOARDRESULT_NONE;
+	mGameScene = SCENE_LEVEL_INTRO;
+	MakeNewBoard();
+	mBoard->InitLevel();
+	mBoard->mSodPosition = 1000;
+	mBoard->mSunMoney = 0;
+	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
+	const auto& aRoom = mRelay->GetRoom();
+	mBoard->mMenuButton->SetLabel(aRoom.self == aRoom.host ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
+		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
+	mBoard->mMenuButton->Resize(640, -10, 158, 46);
+	mBoard->mCutScene->PreloadResources();
+	mRelayMowersGranted = false;
+}
+
+void LawnApp::RestoreRelayPlayerInfo()
+{
+	mRelayOpeningPerk = RelayPerk::None;
+	if (mRelayPlayerInfo)
+	{
+		mPlayerInfo = mRelaySoloPlayerInfo;
+		mRelaySoloPlayerInfo = nullptr;
+		mRelayPlayerInfo.reset();
+	}
+}
+
+void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
+{
+	const std::string anError = mRelay->TakeRoomError();
+	if (theRoomClosed && !mRelayLeavingRoom)
+		mRelayLobbyNotice = RelayRoomError(*this, anError.empty() ? "CLOSED" : anError);
+	else if (!anError.empty() && !mRelayLeavingRoom)
+		mRelayLobbyNotice = RelayRoomError(*this, anError);
+
+	mMusic->StopAllMusic();
+	mSoundSystem->CancelPausedFoley();
+	if (mBoard)
+	{
+		for (Coin* aCoin : mBoard->mCoins)
+			if (!aCoin->mDead && aCoin->mIsBeingCollected && aCoin->IsMoney())
+				aCoin->ScoreCoin();
+	}
+	KillBoard();
+	RestoreRelayPlayerInfo();
+	mBoardResult = BOARDRESULT_NONE;
+	mRelayMatchId = 0;
+	mRelayMatchPhase = 'W';
+	mRelayCancelStart = false;
+	mRelayPickedSeeds = false;
+	if (theRoomClosed)
+	{
+		mRelayLeavingRoom = false;
+		mRelayRoomWasConnected = false;
+		mRelay.reset();
+	}
+	else
+	{
+		mRelay->ResetRoomMatch();
+	}
+	if (!mGameSelector)
+		ShowGameSelector();
+	if (!GetDialog(DIALOG_RELAY_LOBBY))
+		ShowRelayLobby();
+}
+
+void LawnApp::UpdateRelayRoom()
+{
+	mRelay->PollRoom(mRelayMatchPhase == 'P' ? mBoard : nullptr);
+	const bool aConnected = mRelay->IsRoomConnected();
+	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
+	mRelayRoomWasConnected = aConnected;
+	const auto& aRoom = mRelay->GetRoom();
+	if (mRelay->IsRoomClosed() || aRoom.phase == 'X')
+	{
+		if (IsRelayRoomMatch() || mRelayLeavingRoom)
+			EndRelayRoomMatch(true);
+		return;
+	}
+	if (!aConnected || mRelayLeavingRoom)
+		return;
+	if (aRoom.phase == 'W')
+	{
+		if (IsRelayRoomMatch())
+			EndRelayRoomMatch(false);
+		return;
+	}
+
+	const bool aNewMatch = aRoom.phase == 'L' && aRoom.match != 0 && aRoom.match != mRelayMatchId;
+	if (aNewMatch)
+	{
+		mRelayMatchId = aRoom.match;
+		LoadRelayRoomMatch();
+	}
+	if (!IsRelayRoomMatch() || aRoom.match != mRelayMatchId)
+		return;
+
+	if (!mRelayMowersGranted && aRoom.phase != 'F' &&
+		std::none_of(aRoom.members.begin(), aRoom.members.end(), [&aRoom](const RelayClient::RoomMember& member) {
+			return member.seat > aRoom.self;
+		}))
+	{
+		// Reserved seats remain in the room until their players leave the match.
+		mBoard->InitLawnMowers(aRoom.usedMowerRows);
+		mRelayMowersGranted = true;
+	}
+
+	if (aRoom.phase == 'L' && (aNewMatch || aReconnected))
+		mRelay->SendRoomCommand(std::format("LOAD {}", mRelayMatchId));
+	else if (aRoom.phase == 'C')
+	{
+		if (mRelayMatchPhase != 'C')
+		{
+			KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
+			mBoard->mMenuButton->mBtnNoDraw = true;
+			ShowSeedChooserScreen();
+			mWidgetManager->BringToFront(mSeedChooserScreen.get());
+			mBoard->mCutScene->StartSeedChooser();
+			mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+		}
+		if (aReconnected && mRelayPickedSeeds)
+			mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
+	}
+	else if (aRoom.phase == 'P' && mRelayMatchPhase != 'P')
+	{
+		KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
+		mRelayCancelStart = false;
+		if (mSeedChooserScreen)
+			mSeedChooserScreen->CloseSeedChooser();
+		mBoard->mMenuButton->mBtnNoDraw = false;
+		mBoard->mMenuButton->SetLabel("[MENU_BUTTON]");
+		mBoard->mMenuButton->Resize(681, -10, 117, 46);
+		mBoard->mShowShovel = true;
+		StartPlaying();
+	}
+	else if (aRoom.phase == 'F' && mRelayMatchPhase != 'F')
+	{
+		FinishModelessDialogs();
+		mMusic->StopAllMusic();
+		mBoard->mMenuButton->mBtnNoDraw = true;
+	}
+
+	if (aReconnected && mRelayCancelStart && (aRoom.phase == 'L' || aRoom.phase == 'C'))
+		mRelay->SendRoomCommand(std::format("CANCEL {}", mRelayMatchId));
+	mRelayMatchPhase = aRoom.phase;
+}
+
 void LawnApp::StartRelayGame(std::unique_ptr<RelayClient> theConnection)
 {
 	KillDialog(DIALOG_RELAY_LOBBY);
@@ -2065,6 +2341,11 @@ void LawnApp::ButtonDepress(int theId)
 
 		case Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN:
 			KillDialog(Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN);
+			if (IsRelayRoomMatch())
+			{
+				LeaveRelayRoom();
+				return;
+			}
 			mBoardResult = BoardResult::BOARDRESULT_QUIT;
 			mBoard->TryToSaveGame();
 			DoBackToMain();
@@ -2472,6 +2753,9 @@ SeedType LawnApp::GetAwardSeedForLevel(int theLevel)
 
 int LawnApp::GetSeedsAvailable()
 {
+	if (IsRelayRoomMatch())
+		return RoomSeedPoolSize;
+
 	int aLevel = mPlayerInfo->GetLevel();
 	if (HasFinishedAdventure() || aLevel > 50)
 	{
@@ -2484,6 +2768,9 @@ int LawnApp::GetSeedsAvailable()
 
 bool LawnApp::HasSeedType(SeedType theSeedType)
 {
+	if (IsRelayRoomMatch())
+		return theSeedType >= SEED_PEASHOOTER && theSeedType < RoomSeedPoolSize;
+
 	if (IsTrialStageLocked() && theSeedType >= SeedType::SEED_JALAPENO)
 		return false;
 
@@ -2665,7 +2952,7 @@ bool LawnApp::HasFinishedAdventure()
 
 bool LawnApp::IsFirstTimeAdventureMode()
 {
-	return IsAdventureMode() && !HasFinishedAdventure();
+	return IsAdventureMode() && !IsRelayRoomMatch() && !HasFinishedAdventure();
 }
 
 void LawnApp::CrazyDaveEnter()
@@ -3333,6 +3620,7 @@ bool LawnApp::IsTrialStageLocked()
 void LawnApp::InitHook()
 {
 	mTrialType = TrialType::TRIALTYPE_NONE;
+	RelayClient::StartHostService();
 }
 
 std::string LawnApp::GetMoneyString(int theAmount)

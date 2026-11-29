@@ -183,7 +183,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mBlinkCountdown = 400 + Sexy::Rand(400);
 	}
 
-	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight())
+	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->IsRelayRoomMatch())
 		SetSleeping(true);
 
 	if (mLaunchRate > 0)
@@ -195,6 +195,8 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	}
 	else
 		mLaunchCounter = 0;
+	if (mBoard && (MakesSun() || aPlantDef.mSubClass == PlantSubClass::SUBCLASS_SHOOTER))
+		mLaunchCounter = mBoard->RelayPlantInterval(mLaunchCounter);
 
 	switch (theSeedType)
 	{
@@ -343,7 +345,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		if (IsInPlay())
 		{
 			aBodyReanim->AssignRenderGroupToTrack("anim_glow", RENDER_GROUP_HIDDEN);
-			mStateCountdown = 1500;
+			mStateCountdown = mBoard->RelayPlantInterval(1500);
 		}
 		else
 		{
@@ -443,7 +445,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		if (IsInPlay())
 		{
 			mState = PlantState::STATE_COBCANNON_ARMING;
-			mStateCountdown = 500;
+			mStateCountdown = mBoard->RelayPlantInterval(500);
 
 			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetFramesForLayer("anim_unarmed_idle");
@@ -489,6 +491,8 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	{
 		mPlantHealth *= 2;
 	}
+	if (mBoard)
+		mPlantHealth = mBoard->RelayPlantHealth(mPlantHealth);
 	mPlantMaxHealth = mPlantHealth;
 
 	if (mSeedType != SeedType::SEED_FLOWERPOT && IsOnBoard())
@@ -709,7 +713,7 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 					}
 				}
 
-				aZombie->TakeDamage(aDamage, theDamageFlags);
+				aZombie->TakeDamage(mBoard->RelayPlantDamage(aDamage), theDamageFlags);
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 			}
 		}
@@ -947,7 +951,7 @@ void Plant::UpdateShooter()
 	mLaunchCounter--;
 	if (mLaunchCounter <= 0)
 	{
-		mLaunchCounter = mLaunchRate - Sexy::Rand(15);
+		mLaunchCounter = mBoard->RelayPlantInterval(mLaunchRate - Sexy::Rand(15));
 
 		if (mSeedType == SeedType::SEED_THREEPEATER)
 		{
@@ -1032,6 +1036,8 @@ void Plant::UpdateProductionPlant()
 	if (mLaunchCounter <= 0)
 	{
 		mLaunchCounter = RandRangeInt(mLaunchRate - 150, mLaunchRate);
+		if (MakesSun())
+			mLaunchCounter = mBoard->RelayPlantInterval(mLaunchCounter);
 		mApp->PlayFoley(FoleyType::FOLEY_SPAWN_SUN);
 
 		if (mSeedType == SeedType::SEED_SUNSHROOM)
@@ -1274,7 +1280,7 @@ void Plant::SpikeweedAttack()
 		mApp->PlaySample(SOUND_THROW);
 
 		mState = PlantState::STATE_SPIKEWEED_ATTACKING;
-		mStateCountdown = 100;
+		mStateCountdown = mBoard->RelayPlantInterval(100);
 	}
 }
 
@@ -1289,12 +1295,12 @@ void Plant::UpdateSpikeweed()
 		}
 		else if (mSeedType == SeedType::SEED_SPIKEROCK)
 		{
-			if (mStateCountdown == 70 || mStateCountdown == 32)
+			if (mStateCountdown == mBoard->RelayPlantInterval(70) || mStateCountdown == mBoard->RelayPlantInterval(32))
 			{
 				DoRowAreaDamage(20, 33U);
 			}
 		}
-		else if (mStateCountdown == 75)
+		else if (mStateCountdown == mBoard->RelayPlantInterval(75))
 		{
 			DoRowAreaDamage(20, 33U);
 		}
@@ -1370,7 +1376,7 @@ void Plant::UpdateScaredyShroom()
 
 	if (mState != PlantState::STATE_READY)
 	{
-		mLaunchCounter = mLaunchRate;
+		mLaunchCounter = mBoard->RelayPlantInterval(mLaunchRate);
 	}
 }
 
@@ -1415,7 +1421,7 @@ void Plant::DoSquashDamage()
 			Rect aZombieRect = aZombie->GetZombieRect();
 			if (GetRectOverlap(aAttackRect, aZombieRect) > (aZombie->mZombieType == ZombieType::ZOMBIE_FOOTBALL ? -20 : 0))
 			{
-				aZombie->TakeDamage(1800, 18U);
+				aZombie->TakeDamage(mBoard->RelayPlantDamage(1800), 18U);
 			}
 		}
 	}
@@ -1757,7 +1763,7 @@ void Plant::UpdateChomper()
 		{
 			PlayBodyReanim("anim_bite", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f);
 			mState = PlantState::STATE_CHOMPER_BITING;
-			mStateCountdown = 70;
+			mStateCountdown = mBoard->RelayPlantInterval(70);
 		}
 	}
 	else if (mState == PlantState::STATE_CHOMPER_BITING)
@@ -1793,7 +1799,7 @@ void Plant::UpdateChomper()
 			if (doBite)
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
-				aZombie->TakeDamage(40, 0U);
+				aZombie->TakeDamage(mBoard->RelayPlantDamage(40), 0U);
 				mState = PlantState::STATE_CHOMPER_BITING_MISSED;
 			}
 			else if (doMiss)
@@ -1818,7 +1824,7 @@ void Plant::UpdateChomper()
 			}
 
 			mState = PlantState::STATE_CHOMPER_DIGESTING;
-			mStateCountdown = 4000;
+			mStateCountdown = mBoard->RelayPlantInterval(4000);
 		}
 	}
 	else if (mState == PlantState::STATE_CHOMPER_DIGESTING)
@@ -2258,7 +2264,7 @@ void Plant::UpdateGoldMagnetShroom()
 				}
 
 				int aValue = Coin::GetCoinValue(aCoinType);
-				mApp->mPlayerInfo->AddCoins(aValue);
+				mApp->CreditCoins(aValue);
 				mBoard->mCoinsCollected += aValue;
 				mApp->PlayFoley(FoleyType::FOLEY_COIN);
 
@@ -2408,7 +2414,7 @@ void Plant::UpdateBowling()
 			mApp->PlaySample(SOUND_BOWLINGIMPACT2);
 
 			int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY) | 32U;
-			mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 90, 1, true, aDamageRangeFlags);
+			mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 90, 1, true, aDamageRangeFlags, mBoard->RelayPlantDamage(1800));
 			mApp->AddPvzpParticle(aPosX, aPosY, static_cast<int>(RenderLayer::RENDER_LAYER_TOP), ParticleEffect::PARTICLE_POWIE);
 			mBoard->ShakeBoard(3, -4);
 
@@ -2422,15 +2428,15 @@ void Plant::UpdateBowling()
 
 		if (mSeedType == SeedType::SEED_GIANT_WALLNUT)
 		{
-			aZombie->TakeDamage(1800, 0U);
+			aZombie->TakeDamage(mBoard->RelayPlantDamage(1800), 0U);
 		}
 		else if (aZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR && mState != PlantState::STATE_NOTREADY)
 		{
-			aZombie->TakeDamage(1800, 0U);
+			aZombie->TakeDamage(mBoard->RelayPlantDamage(1800), 0U);
 		}
 		else if (aZombie->mShieldType != ShieldType::SHIELDTYPE_NONE)
 		{
-			aZombie->TakeShieldDamage(400, 0U);
+			aZombie->TakeShieldDamage(mBoard->RelayPlantDamage(400), 0U);
 		}
 		else if (aZombie->mHelmType != HelmType::HELMTYPE_NONE)
 		{
@@ -2443,11 +2449,11 @@ void Plant::UpdateBowling()
 				mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
 			}
 
-			aZombie->TakeHelmDamage(900, 0U);
+			aZombie->TakeHelmDamage(mBoard->RelayPlantDamage(900), 0U);
 		}
 		else
 		{
-			aZombie->TakeDamage(1800, 0U);
+			aZombie->TakeDamage(mBoard->RelayPlantDamage(1800), 0U);
 		}
 
 		if ((!mApp->IsFirstTimeAdventureMode() || mApp->mPlayerInfo->GetLevel() > 10) && mSeedType == SeedType::SEED_WALLNUT)
@@ -3402,7 +3408,7 @@ void Plant::UpdateShooting()
 		if (aBodyReanim->mLoopCount > 0)
 		{
 			mState = PlantState::STATE_COBCANNON_ARMING;
-			mStateCountdown = 3000;
+			mStateCountdown = mBoard->RelayPlantInterval(3000);
 			PlayBodyReanim("anim_unarmed_idle", ReanimLoopType::REANIM_LOOP, 20, aBodyReanim->mDefinition->mFPS);
 			return;
 		}
@@ -4310,7 +4316,7 @@ void Plant::DoSpecial()
 		mApp->PlayFoley(FoleyType::FOLEY_CHERRYBOMB);
 		mApp->PlayFoley(FoleyType::FOLEY_JUICY);
 
-		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 115, 1, true, aDamageRangeFlags) >= 10)
+		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 115, 1, true, aDamageRangeFlags, mBoard->RelayPlantDamage(1800)) >= 10)
 			ReportAchievement::GiveAchievement(mApp, Explodonator, true);
 
 		mApp->AddPvzpParticle(aPosX, aPosY, static_cast<int>(RenderLayer::RENDER_LAYER_TOP), ParticleEffect::PARTICLE_POWIE);
@@ -4323,7 +4329,7 @@ void Plant::DoSpecial()
 	{
 		mApp->PlaySample(SOUND_DOOMSHROOM);
 
-		mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 250, 3, true, aDamageRangeFlags);
+		mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 250, 3, true, aDamageRangeFlags, mBoard->RelayPlantDamage(1800));
 		KillAllPlantsNearDoom();
 
 		mApp->AddPvzpParticle(aPosX, aPosY, static_cast<int>(RenderLayer::RENDER_LAYER_TOP), ParticleEffect::PARTICLE_DOOM);
@@ -4374,7 +4380,7 @@ void Plant::DoSpecial()
 		aPosY = mY + mHeight / 2;
 
 		mApp->PlaySample(SOUND_POTATO_MINE);
-		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 60, 0, false, aDamageRangeFlags) >= 1)
+		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 60, 0, false, aDamageRangeFlags, mBoard->RelayPlantDamage(1800)) >= 1)
 			ReportAchievement::GiveAchievement(mApp, Spudow, true);
 
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);

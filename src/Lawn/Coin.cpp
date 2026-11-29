@@ -447,14 +447,14 @@ void Coin::ScoreCoin()
 	else if (IsMoney())
 	{
 		int aCoinValue = Coin::GetCoinValue(mType);
-		mApp->mPlayerInfo->AddCoins(aCoinValue);
+		mApp->CreditCoins(aCoinValue);
 		if (mBoard)
 		{
 			mBoard->mCoinsCollected += aCoinValue;
 
 			if (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD) {
 				mBoard->mLevelCoinsCollected++;
-				if (mBoard->mLevelCoinsCollected == 30 && mApp->mPlayerInfo->mCoins != 0)
+				if (mBoard->mLevelCoinsCollected == 30 && mApp->GetCoinBalance() != 0)
 					ReportAchievement::GiveAchievement(mApp, PennyPincher, true);
 			}
 		}
