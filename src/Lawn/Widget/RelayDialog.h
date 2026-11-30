@@ -32,6 +32,7 @@ private:
 	enum Field { Address, Port, Name, Password, FieldCount };
 	void Submit();
 	void SetChoiceLabels();
+	bool HasVisiblePort() const;
 	void ShowError(std::string theText, Field theField = FieldCount);
 
 	Mode mMode;

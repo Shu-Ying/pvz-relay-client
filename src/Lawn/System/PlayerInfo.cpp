@@ -41,6 +41,17 @@ static std::string RelayAvatarFileName(ulong theProfileId)
 	return GetAppDataPath(std::format("userdata/relay-avatar-{}.txt", theProfileId));
 }
 
+static std::string PlantStarFileName(uint32_t theProfileId)
+{
+	return GetAppDataPath(std::format("userdata/relay-stars-{}.json", theProfileId));
+}
+
+PlantStarSave& PlayerInfo::GetPlantStarSave()
+{
+	mPlantStarSave.Load(PathFromU8(PlantStarFileName(mId)));
+	return mPlantStarSave;
+}
+
 // Convert PottedPlant between little-endian file format and native byte order.
 // No-op on little-endian machines (entire function optimized away at compile time).
 static inline void PottedPlantFromLE(PottedPlant& p)
@@ -292,6 +303,9 @@ void PlayerInfo::DeleteUserFiles()
 	std::string aFilename = GetAppDataPath(std::format("userdata/user{}.dat", mId));
 	gSexyAppBase->EraseFile(aFilename);
 	gSexyAppBase->EraseFile(RelayAvatarFileName(mId));
+	const auto aPlantStarFile = PlantStarFileName(mId);
+	for (const auto* aSuffix : {"", ".bak", ".tmp", ".bak.tmp"})
+		gSexyAppBase->EraseFile(aPlantStarFile + aSuffix);
 	gSexyAppBase->RegistryEraseValue(std::format("RelayAvatar.{}", mId));
 
 	for (int i = 0; i < static_cast<int>(GameMode::NUM_GAME_MODES); i++)

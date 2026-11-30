@@ -690,8 +690,12 @@ void CutScene::StartLevelIntro()
 	mApp->mSeedChooserScreen->mMenuButton->mBtnNoDraw = true;
 	mBoard->mShowShovel = false;
 	mBoard->mSeedBank->mCutSceneDarken = 255;
-	mPlacedZombies = false;
-	mPreloaded = false;
+	// Room loading already preloaded resources and created the street preview.
+	if (!mApp->IsRelayRoomMatch())
+	{
+		mPlacedZombies = false;
+		mPreloaded = false;
+	}
 	mPlacedLawnItems = false;
 	mApp->mWidgetManager->SetFocus(mBoard);
 
@@ -889,7 +893,7 @@ void CutScene::StartLevelIntro()
 	}
 
 	std::string aHouseMessage;
-	if (mCrazyDaveTime <= 0 && mApp->mGameMode != GameMode::GAMEMODE_INTRO)
+	if (mCrazyDaveTime <= 0 && mApp->mGameMode != GameMode::GAMEMODE_INTRO && !mApp->IsRelayRoomMatch())
 	{
 		if (mApp->IsSurvivalMode())
 		{
@@ -959,6 +963,9 @@ bool CutScene::IsBeforePreloading()
 
 void CutScene::CancelIntro()
 {
+	if (mApp->IsRelayRoomMatch())
+		return;
+
 	PreloadResources();
 	PlaceStreetZombies();
 	if (mCutsceneTime < mCrazyDaveTime + TimePanRightEnd)

@@ -637,6 +637,7 @@ jobs:
 
   build-android:
     name: Build for Android (arm64-v8a)
+    if: (github.event_name == 'push' && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
@@ -690,39 +691,35 @@ jobs:
         vcpkgJsonGlob: vcpkg.json
 
 
-    - name: Decode release keystore
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v6
+
+    - name: Build signed APK
+      working-directory: android
       env:
+        APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || 'debug' }}
         PVZP_KEYSTORE_BASE64: ${{ secrets.PVZP_KEYSTORE_BASE64 }}
         PVZP_KEYSTORE_PASSWORD: ${{ secrets.PVZP_KEYSTORE_PASSWORD }}
         PVZP_KEY_ALIAS: ${{ secrets.PVZP_KEY_ALIAS }}
         PVZP_KEY_PASSWORD: ${{ secrets.PVZP_KEY_PASSWORD }}
       run: |
-        # Secrets are empty on fork PRs; the build then falls back to debug signing.
-        if [ -n "$PVZP_KEYSTORE_BASE64" ] && [ -n "$PVZP_KEYSTORE_PASSWORD" ] && [ -n "$PVZP_KEY_ALIAS" ] && [ -n "$PVZP_KEY_PASSWORD" ]; then
-          echo "$PVZP_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/pvzp-release.keystore"
-          echo "PVZP_KEYSTORE_FILE=$RUNNER_TEMP/pvzp-release.keystore" >> "$GITHUB_ENV"
-        fi
-
-    - name: Setup Gradle
-      uses: gradle/actions/setup-gradle@v6
-
-    - name: Build APK with Gradle
-      env:
-        PVZP_KEYSTORE_PASSWORD: ${{ secrets.PVZP_KEYSTORE_PASSWORD }}
-        PVZP_KEY_ALIAS: ${{ secrets.PVZP_KEY_ALIAS }}
-        PVZP_KEY_PASSWORD: ${{ secrets.PVZP_KEY_PASSWORD }}
-      run: |
-        cd android
+        for variable in PVZP_KEYSTORE_BASE64 PVZP_KEYSTORE_PASSWORD PVZP_KEY_ALIAS PVZP_KEY_PASSWORD; do
+          if [[ -z "${!variable}" ]]; then
+            echo "::error::Missing Android signing secret: $variable"
+            exit 1
+          fi
+        done
+        umask 077
+        PVZP_KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/pvz-release.XXXXXX")
+        trap 'rm -f -- "$PVZP_KEYSTORE_FILE"' EXIT
+        printf '%s' "$PVZP_KEYSTORE_BASE64" | base64 --decode > "$PVZP_KEYSTORE_FILE"
+        unset PVZP_KEYSTORE_BASE64
+        export PVZP_KEYSTORE_FILE
         echo "sdk.dir=$ANDROID_HOME" > local.properties
-
-        gradle wrapper
-        ./gradlew assembleRelease --no-daemon \
+        ./gradlew ":app:assemble${APK_VARIANT^}" --no-daemon --no-configuration-cache \
           -PcmakeArgs=-DCMAKE_C_FLAGS=-flto,-DCMAKE_CXX_FLAGS=-flto,-DCMAKE_SHARED_LINKER_FLAGS=-flto
-
-    - name: Copy APK
-      run: |
-        mkdir -p dist
-        find android -name "*.apk" -path "*/release/*" -exec cp {} dist/pvz-portable-android-arm64-v8a.apk \;
+        mkdir -p ../dist
+        cp "app/build/outputs/apk/$APK_VARIANT/app-$APK_VARIANT.apk" ../dist/pvz-portable-android-arm64-v8a.apk
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7

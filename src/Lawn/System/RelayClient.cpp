@@ -6,6 +6,7 @@
 #include "RelayClient.h"
 #include "RelayTransport.h"
 #include "RelayP2p.h"
+#include "RelaySpectatorView.h"
 #include "../Board.h"
 #include "../Zombie.h"
 #include "../../GameConstants.h"
@@ -31,6 +32,50 @@
 namespace
 {
 constexpr int RelayMowerRowCount = 5;
+constexpr size_t SpectatorPacketLimit = 1200;
+constexpr size_t SpectatorFragmentBytes = 1177;
+constexpr size_t SpectatorFragmentLimit = 28;
+constexpr uint64_t SpectatorSecondNs = 1'000'000'000;
+constexpr size_t SpectatorUploadHeader = 23;
+constexpr size_t SpectatorDirectRate = 400 * 1024;
+constexpr size_t SpectatorTurnRate = 140 * 1024;
+constexpr uint64_t SpectatorStatsMs = 5000;
+
+enum class SpectatorLink { Lan, Direct, Unknown, Turn };
+
+SpectatorLink ParseSpectatorLink(std::string_view label, unsigned short udpPort)
+{
+	if (udpPort)
+		return SpectatorLink::Lan;
+	if (label == "direct")
+		return SpectatorLink::Direct;
+	return label == "turn" ? SpectatorLink::Turn : SpectatorLink::Unknown;
+}
+
+const char* SpectatorLinkName(SpectatorLink link)
+{
+	switch (link)
+	{
+	case SpectatorLink::Lan: return "lan";
+	case SpectatorLink::Direct: return "direct";
+	case SpectatorLink::Turn: return "turn";
+	default: return "unknown";
+	}
+}
+
+void AppendSpectatorNumber(std::string& packet, uint32_t value)
+{
+	for (unsigned shift = 0; shift < 32; shift += 8)
+		packet.push_back(static_cast<char>((value >> shift) & 0xff));
+}
+
+uint32_t SpectatorNumber(const char* bytes)
+{
+	uint32_t value = 0;
+	for (unsigned i = 0; i < 4; ++i)
+		value |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) << (8 * i);
+	return value;
+}
 constexpr uint64_t RelayHeartbeatMs = 2000;
 constexpr uint64_t RelaySilenceMs = 6000;
 constexpr uint64_t RelayLobbyResumeMs = 15000;
@@ -255,6 +300,9 @@ struct RelayClient::State
 	};
 
 	std::map<uint64_t, Request> pending;
+	std::set<uint64_t> acceptedGifts;
+	std::set<uint64_t> pendingGiftRefunds;
+	std::map<uint64_t, bool> debitedGifts;
 	std::set<DeliveryId> spawnedZombies, spawnedSun;
 	std::vector<Delivery> deliveries;
 	std::vector<Teammate> teammates;
@@ -282,7 +330,252 @@ struct RelayClient::State
 	std::string roomHello, expectedRoom, departing;
 	std::deque<std::string> roomErrors;
 	RoomInfo room;
+	int initialMatchPlayers = 0;
 	std::vector<RoomMember> memberUpdates;
+	struct Spectator
+	{
+		std::string token, upload, latest, displayName;
+		std::optional<RelaySpectatorView::Snapshot> display;
+		std::array<std::string, SpectatorFragmentLimit> fragments;
+		uint64_t requestedAt = 0, lastFrameAt = 0, member = 0;
+		uint64_t nextQuery = 0, nextHeartbeat = 0, nextCaptureNs = 0, refillNs = 0, statsSince = 0;
+		uint32_t generation = 1, uploadFrame = 0, incomingFrame = 0;
+		size_t uploadOffset = 0, received = 0, fragmentCount = 0;
+		int target = 0;
+		bool demand = false;
+		SpectatorLink link = SpectatorLink::Unknown;
+		double sendCredit = 0, encodedMean = 0, backoff = 1;
+		size_t sampled = 0, sent = 0, completed = 0, replaced = 0, congestionDrops = 0;
+		size_t encodedBytes = 0, encodedPeak = 0, receivedBytes = 0, receivedPeak = 0, uploadBytes = 0;
+	} spectator;
+
+	void ClearSpectator()
+	{
+		const auto generation = spectator.generation;
+		const auto uploadFrame = spectator.uploadFrame;
+		spectator = {};
+		spectator.generation = generation + 1;
+		spectator.uploadFrame = uploadFrame;
+	}
+
+	void ResetSpectatorFragments()
+	{
+		spectator.incomingFrame = 0;
+		spectator.fragmentCount = spectator.received = 0;
+		spectator.fragments = {};
+	}
+
+	void RequestSpectatorTarget(int target, uint64_t member, uint64_t now)
+	{
+		spectator.target = target;
+		spectator.member = member;
+		++spectator.generation;
+		spectator.requestedAt = now;
+		spectator.lastFrameAt = 0;
+		spectator.nextQuery = 0;
+		ResetSpectatorFragments();
+		if (!target)
+		{
+			spectator.display.reset();
+			spectator.displayName.clear();
+		}
+	}
+
+	auto SpectatorMember() const
+	{
+		return std::find_if(room.members.begin(), room.members.end(), [this](const RoomMember& member) {
+			return member.seat == spectator.target && member.id == spectator.member;
+		});
+	}
+
+	void UpdateSpectatorSubscription(uint64_t now)
+	{
+		if (!joined || !hasRoomSnapshot || room.phase != 'P' || !transport || now < spectator.nextQuery)
+			return;
+		const auto target = SpectatorMember();
+		const int seatToWatch = target != room.members.end() ? target->seat : 0;
+		const auto query = std::format("SPECTATE 4 {} {} {}\n", room.match, seatToWatch, spectator.generation);
+		if (transport->SendCapacity() >= query.size() + 4096 &&
+			transport->TrySend(query) == RelayTransport::SendResult::Queued)
+			spectator.nextQuery = now + 350;
+	}
+
+	void ReadSpectatorDatagram(std::span<const char> packet, uint64_t now)
+	{
+		constexpr size_t header = 12;
+		if (packet.size() <= header || packet.size() > header + SpectatorFragmentBytes || packet[0] != 3 ||
+			packet[1] != spectator.target || SpectatorNumber(packet.data() + 2) != spectator.generation)
+			return;
+		const uint32_t frame = SpectatorNumber(packet.data() + 6);
+		const auto index = static_cast<unsigned char>(packet[10]);
+		const auto count = static_cast<unsigned char>(packet[11]);
+		if (!frame || frame < spectator.incomingFrame || count < 1 || count > SpectatorFragmentLimit ||
+			index >= count || (index + 1 < count && packet.size() != header + SpectatorFragmentBytes))
+			return;
+		if (frame > spectator.incomingFrame)
+		{
+			ResetSpectatorFragments();
+			spectator.incomingFrame = frame;
+			spectator.fragmentCount = count;
+		}
+		if (spectator.fragmentCount != count || !spectator.fragments[index].empty())
+			return;
+		spectator.fragments[index].assign(packet.data() + header, packet.size() - header);
+		if (++spectator.received != count)
+			return;
+		std::string data;
+		for (size_t i = 0; i < count; ++i)
+			data.append(spectator.fragments[i]);
+		RelaySpectatorView::Snapshot frameView;
+		if (RelaySpectatorView::Decode(data, frameView))
+		{
+			++spectator.completed;
+			spectator.receivedBytes += data.size();
+			spectator.receivedPeak = std::max(spectator.receivedPeak, data.size());
+			if (!spectator.lastFrameAt)
+				SDL_Log("Relay spectator first frame: seat=%d bytes=%zu elapsed=%llu ms.",
+					spectator.target, data.size(), static_cast<unsigned long long>(now - spectator.requestedAt));
+			spectator.display = std::move(frameView);
+			const auto member = SpectatorMember();
+			spectator.displayName = member != room.members.end() ? member->name : "";
+			spectator.lastFrameAt = now;
+		}
+		spectator.fragments = {};
+		spectator.fragmentCount = spectator.received = 0;
+	}
+
+	void ReportSpectatorStats(uint64_t now, bool active)
+	{
+		auto& view = spectator;
+		if (active && !view.statsSince)
+			view.statsSince = now;
+		if (active && now - view.statsSince < SpectatorStatsMs)
+			return;
+		if (active)
+		{
+			const auto seconds = (now - view.statsSince) / 1000.0;
+			SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+				"Relay spectator link=%s sampled_fps=%.1f published_fps=%.1f received_fps=%.1f "
+				"encoded_mean=%zu encoded_peak=%zu receive_mean=%zu receive_peak=%zu "
+				"sent_bytes=%zu replaced=%zu congestion_drops=%zu",
+				SpectatorLinkName(view.link), view.sampled / seconds, view.sent / seconds,
+				view.completed / seconds, view.sampled ? view.encodedBytes / view.sampled : 0,
+				view.encodedPeak, view.completed ? view.receivedBytes / view.completed : 0,
+				view.receivedPeak, view.uploadBytes, view.replaced, view.congestionDrops);
+		}
+		view.statsSince = active ? now : 0;
+		view.sampled = view.sent = view.completed = view.replaced = view.congestionDrops = 0;
+		view.encodedBytes = view.encodedPeak = view.receivedBytes = view.receivedPeak = view.uploadBytes = 0;
+	}
+
+	void PublishSpectator(Board& board)
+	{
+		auto& view = spectator;
+		const auto now = SDL_GetTicksNS();
+		const bool fast = view.link == SpectatorLink::Lan || view.link == SpectatorLink::Direct;
+		const size_t rate = fast ? SpectatorDirectRate : SpectatorTurnRate;
+		const auto burst = (fast ? 8 : 3) * SpectatorPacketLimit;
+		if (view.refillNs)
+			view.sendCredit = std::min<double>(burst,
+				view.sendCredit + (now - view.refillNs) * (static_cast<double>(rate) / SpectatorSecondNs));
+		view.refillNs = now;
+
+		if (now >= view.nextCaptureNs)
+		{
+			auto frame = RelaySpectatorView::Capture(board);
+			if (!frame.empty() && frame.size() <= SpectatorFragmentLimit * SpectatorFragmentBytes)
+			{
+				const auto cost = frame.size() + SpectatorUploadHeader *
+					((frame.size() + SpectatorFragmentBytes - 1) / SpectatorFragmentBytes);
+				view.encodedMean = view.encodedMean ? view.encodedMean * 0.8 + cost * 0.2 : cost;
+				++view.sampled;
+				view.encodedBytes += frame.size();
+				view.encodedPeak = std::max(view.encodedPeak, frame.size());
+				view.replaced += !view.latest.empty();
+				view.latest = std::move(frame);
+			}
+			const auto goal = std::min(fast ? 60.0 : 30.0,
+				rate / std::max(1.0, view.encodedMean)) * view.backoff;
+			const auto interval = static_cast<uint64_t>(SpectatorSecondNs / goal) + 1;
+			// Preserve fractional polling cadence, without trying to catch up after a stall.
+			view.nextCaptureNs = std::max(view.nextCaptureNs + interval, now + (interval + 1) / 2);
+		}
+
+		for (size_t part = 0; part < (fast ? 8U : 3U); ++part)
+		{
+			if (view.upload.empty())
+			{
+				if (view.latest.empty() || view.sendCredit < std::min(view.latest.size(), SpectatorFragmentBytes) + SpectatorUploadHeader)
+					break;
+				view.upload.swap(view.latest);
+				view.uploadOffset = 0;
+				++view.uploadFrame;
+			}
+			const auto length = std::min(SpectatorFragmentBytes, view.upload.size() - view.uploadOffset);
+			if (view.sendCredit < length + SpectatorUploadHeader)
+				break;
+			std::string packet(1, '\2');
+			packet += view.token;
+			AppendSpectatorNumber(packet, view.uploadFrame);
+			packet.push_back(static_cast<char>(view.uploadOffset / SpectatorFragmentBytes));
+			packet.push_back(static_cast<char>((view.upload.size() + SpectatorFragmentBytes - 1) / SpectatorFragmentBytes));
+			packet.append(view.upload, view.uploadOffset, length);
+			view.sendCredit -= packet.size();
+			if (!transport->SendSpectator(packet))
+			{
+				++view.congestionDrops;
+				view.backoff = std::max(0.25, view.backoff * 0.75);
+				view.upload.clear();
+				break;
+			}
+			view.uploadBytes += packet.size();
+			view.uploadOffset += length;
+			if (view.uploadOffset == view.upload.size())
+			{
+				++view.sent;
+				view.backoff = std::min(1.0, view.backoff + 0.02);
+				view.upload.clear();
+				break;
+			}
+		}
+	}
+
+	void PollSpectator(Board& board, uint64_t now)
+	{
+		if (room.phase != 'P' || match != 'R' || !departing.empty() || roomClosed)
+			return;
+		if (!joined || !hasRoomSnapshot)
+			return;
+		const auto target = SpectatorMember();
+		UpdateSpectatorSubscription(now);
+		if (spectator.token.empty())
+			return;
+		if (now >= spectator.nextHeartbeat)
+		{
+			transport->SendSpectator(std::string(1, '\1') + spectator.token);
+			spectator.nextHeartbeat = now + 500;
+		}
+		std::array<char, SpectatorPacketLimit + 1> buffer;
+		for (size_t i = 0; i < 32; ++i)
+		{
+			const auto length = transport->PollSpectator(buffer);
+			if (!length)
+				break;
+			if (target != room.members.end() && target->online)
+				ReadSpectatorDatagram(std::span<const char>(buffer.data(), length), now);
+		}
+		if (spectator.demand)
+			PublishSpectator(board);
+		else
+		{
+			spectator.upload.clear();
+			spectator.latest.clear();
+			spectator.nextCaptureNs = spectator.refillNs = 0;
+			spectator.sendCredit = spectator.encodedMean = 0;
+			spectator.backoff = 1;
+		}
+		ReportSpectatorStats(now, spectator.demand || (target != room.members.end() && target->online));
+	}
 
 	std::string BattleLine(std::string_view line) const
 	{
@@ -296,7 +589,12 @@ struct RelayClient::State
 
 	void ClearMatch()
 	{
+		ClearSpectator();
+		initialMatchPlayers = 0;
 		pending.clear();
+		acceptedGifts.clear();
+		pendingGiftRefunds.clear();
+		debitedGifts.clear();
 		spawnedZombies.clear();
 		spawnedSun.clear();
 		deliveries.clear();
@@ -339,6 +637,18 @@ struct RelayClient::State
 			transport.reset();
 		}
 		joined = ready = paused = waitingForSync = false;
+		spectator.token.clear();
+		spectator.upload.clear();
+		spectator.latest.clear();
+		spectator.demand = false;
+		spectator.link = SpectatorLink::Unknown;
+		spectator.sendCredit = 0;
+		spectator.refillNs = spectator.nextCaptureNs = 0;
+		ReportSpectatorStats(now, false);
+		spectator.nextQuery = spectator.nextHeartbeat = 0;
+		spectator.lastFrameAt = 0;
+		++spectator.generation;
+		ResetSpectatorFragments();
 		hasRoomSnapshot = false;
 		memberUpdates.clear();
 		if (roomMode && joinedBefore && !disconnectedAt)
@@ -386,6 +696,11 @@ struct RelayClient::State
 	{
 		if (roomClosed)
 			return;
+		if (board)
+		{
+			ApplyGiftDebits(*board);
+			ApplyGiftRefunds(*board);
+		}
 		if (!HasTransport())
 		{
 			if (now < retryAt)
@@ -540,6 +855,56 @@ struct RelayClient::State
 			return false;
 		if (line == "PONG")
 			return true;
+		if (line.starts_with("SPECTATE "))
+		{
+			if (room.phase != 'P')
+				return true;
+			if (line == "SPECTATE - 0 0")
+			{
+				spectator.token.clear();
+				spectator.upload.clear();
+				spectator.latest.clear();
+				spectator.demand = false;
+				ReportSpectatorStats(now, false);
+				transport->SetSpectatorPort(0);
+				return true;
+			}
+			std::istringstream input(line.substr(9));
+			std::string tokenText, linkLabel, extra;
+			int demand = 0;
+			unsigned short udpPort = 0;
+			if (!(input >> tokenText >> demand >> udpPort) || tokenText.size() != 32 ||
+				(demand != 0 && demand != 1))
+				return true;
+			if ((input >> linkLabel) && (input >> extra))
+				return true;
+			std::string tokenBytes;
+			for (size_t i = 0; i < tokenText.size(); i += 2)
+			{
+				unsigned value = 0;
+				const auto end = tokenText.data() + i + 2;
+				const auto converted = std::from_chars(end - 2, end, value, 16);
+				if (converted.ec != std::errc{} || converted.ptr != end)
+					return true;
+				tokenBytes.push_back(static_cast<char>(value));
+			}
+			const auto link = ParseSpectatorLink(linkLabel, udpPort);
+			if (spectator.token != tokenBytes || spectator.link != link)
+			{
+				spectator.nextHeartbeat = 0;
+				spectator.link = link;
+				spectator.upload.clear();
+				spectator.latest.clear();
+				spectator.sendCredit = spectator.encodedMean = 0;
+				spectator.backoff = 1;
+				spectator.refillNs = spectator.nextCaptureNs = 0;
+				ReportSpectatorStats(now, false);
+			}
+			spectator.token = std::move(tokenBytes);
+			spectator.demand = demand != 0;
+			transport->SetSpectatorPort(udpPort);
+			return true;
+		}
 		if (line.starts_with("MEMBER "))
 		{
 			std::istringstream input(line.substr(7));
@@ -590,11 +955,23 @@ struct RelayClient::State
 			update.members.swap(memberUpdates);
 			if (update.match != room.match)
 				ClearMatch();
+			const auto previousTarget = SpectatorMember();
+			const bool targetWasOnline = previousTarget != room.members.end() && previousTarget->online;
 			seat = update.self;
 			tcpPort = update.port;
 			if (update.port == pendingPort)
 				pendingPort = 0;
 			room = std::move(update);
+			if ((room.phase != 'P' || room.result != 'R') && (!spectator.token.empty() || spectator.target))
+				ClearSpectator();
+			if (room.phase == 'P')
+			{
+				if (!initialMatchPlayers)
+					initialMatchPlayers = static_cast<int>(room.members.size());
+				const auto newTarget = SpectatorMember();
+				if (!targetWasOnline && newTarget != room.members.end() && newTarget->online)
+					RequestSpectatorTarget(spectator.target, spectator.member, now);
+			}
 			if (publicPeer && !hasRoomSnapshot)
 			{
 				const auto path = transport->Path();
@@ -616,6 +993,41 @@ struct RelayClient::State
 		}
 		return HandleLine(board, line);
 	}
+	void ApplyGiftDebits(Board& board)
+	{
+		for (const auto id : acceptedGifts)
+		{
+			const auto request = pending.find(id);
+			board.mSunMoney -= request->second.reservedSun;
+			debitedGifts.emplace(id, false);
+			pending.erase(request);
+		}
+		acceptedGifts.clear();
+	}
+
+	void ApplyGiftRefunds(Board& board)
+	{
+		if (!joined || match != 'R' || (roomMode && room.phase != 'P'))
+			return;
+		for (auto it = pendingGiftRefunds.begin(); it != pendingGiftRefunds.end();)
+		{
+			const auto debit = debitedGifts.find(*it);
+			if (debit == debitedGifts.end())
+			{
+				++it;
+				continue;
+			}
+			if (!debit->second)
+			{
+				board.AddSunMoney(SunGiftCost);
+				debit->second = true;
+			}
+			if (!Queue(BattleLine(std::format("ACKR {}", *it))))
+				return;
+			it = pendingGiftRefunds.erase(it);
+		}
+	}
+
 	void ApplyDeliveries(Board& board)
 	{
 		const auto received = std::exchange(deliveries, {});
@@ -692,6 +1104,14 @@ struct RelayClient::State
 			ready = connected != 0;
 			paused = frozen != 0;
 			match = result;
+			if (match != 'R')
+			{
+				std::erase_if(pending, [](const auto& item) { return item.second.reservedSun != 0; });
+				acceptedGifts.clear();
+				pendingGiftRefunds.clear();
+				debitedGifts.clear();
+				spawnedSun.clear();
+			}
 			if (board && ready && !paused && !manual && match == 'R' && (!roomMode || room.phase == 'P'))
 				ApplyDeliveries(*board);
 			else
@@ -706,23 +1126,44 @@ struct RelayClient::State
 			auto request = pending.find(id);
 			if (request != pending.end())
 			{
+				if (command == "GIFTED" && request->second.reservedSun != 0)
+				{
+					acceptedGifts.insert(id);
+					if (board)
+					{
+						ApplyGiftDebits(*board);
+						ApplyGiftRefunds(*board);
+					}
+					return true;
+				}
 				if (board && command == "BREACHED" && request->second.zombie)
 				{
 					auto* zombie = board->ZombieTryToGet(*request->second.zombie);
 					if (zombie && !zombie->mDead)
 						zombie->DieNoLoot();
 				}
-				else if (board && command == "GIFTED")
-				{
-					board->mSunMoney -= request->second.reservedSun;
-				}
-				else if (command == "REJECT")
+				else if (command == "REJECT" && request->second.zombie)
 				{
 					SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay request %llu rejected.",
 						static_cast<unsigned long long>(id));
 				}
-				pending.erase(request);
+				if (!acceptedGifts.contains(id))
+					pending.erase(request);
 			}
+			return true;
+		}
+		if (command == "REFUND")
+		{
+			uint64_t id;
+			int amount;
+			if (!(input >> id >> amount) || amount != SunGiftCost)
+				return false;
+			const auto request = pending.find(id);
+			if (!debitedGifts.contains(id) && (request == pending.end() || !request->second.reservedSun))
+				return true;
+			pendingGiftRefunds.insert(id);
+			if (board)
+				ApplyGiftRefunds(*board);
 			return true;
 		}
 		Delivery delivery{};
@@ -897,7 +1338,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 	for (const auto& [_, entry] : discovery.rooms)
 		result.push_back(entry.room);
 #endif
-#ifdef PVZ_RELAY_ANDROID_P2P
+#ifdef PVZ_RELAY_P2P
 	static std::vector<RoomListing> publicRooms;
 	std::string snapshot;
 	if (PollRelayPublicRooms(snapshot, publicUnavailable))
@@ -928,7 +1369,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 	}
 	if (publicUnavailable)
 		publicRooms.clear();
-	result = publicRooms;
+	result.insert(result.end(), publicRooms.begin(), publicRooms.end());
 #else
 	publicUnavailable = false;
 #endif
@@ -939,10 +1380,12 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 	std::string_view roomId, std::string_view identity, int avatar, std::string_view name, std::string_view password,
 	bool host, bool crossNetwork)
 {
-#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_P2P)
+#ifndef PVZ_RELAY_P2P
 	if (!host && crossNetwork)
 		return nullptr;
+#endif
+#ifdef _WIN32
 	const auto& hostSecret = gRelayHostSecret;
 #else
 	if (host || !crossNetwork)
@@ -958,16 +1401,16 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 	state->needsRegistration = host && crossNetwork;
 	state->publicPeer = !host && crossNetwork;
 	state->room.crossNetwork = crossNetwork;
-#ifdef PVZ_RELAY_ANDROID_P2P
-	(void)address;
-	(void)port;
-	state->makeTransport = [connection = state.get()] {
-		return MakeRelayP2pTransport(connection->expectedRoom, connection->joinedBefore);
-	};
-#else
-	if (!state->OpenAddress(address, port))
-		return nullptr;
+#ifdef PVZ_RELAY_P2P
+	if (state->publicPeer)
+	{
+		state->makeTransport = [connection = state.get()] {
+			return MakeRelayP2pTransport(connection->expectedRoom, connection->joinedBefore);
+		};
+	}
 #endif
+	if (!state->publicPeer && !state->OpenAddress(address, port))
+		return nullptr;
 	state->roomMode = true;
 	state->createdAt = SDL_GetTicks();
 	state->lastContact = state->createdAt;
@@ -1107,6 +1550,8 @@ void RelayClient::PollRoom(Board* board)
 	}
 #endif
 	state.PollTransport(board, now);
+	if (board)
+		state.PollSpectator(*board, now);
 	if (state.roomClosed)
 		return;
 	if (!state.hasRoomSnapshot && ((!state.joinedBefore && now - state.createdAt >= (state.publicPeer ? 12000 : 10000)) ||
@@ -1287,6 +1732,67 @@ void RelayClient::SetManualPause(bool held)
 		mState->Queue(mState->BattleLine(held ? "PAUSE 1" : "PAUSE 0"));
 }
 
+bool RelayClient::HoldsManualPause() const
+{
+	return mState->manual;
+}
+
+void RelayClient::WatchTeammate(int seat)
+{
+	auto& state = *mState;
+	if (state.room.phase != 'P' || state.match != 'R' || !state.departing.empty() || seat == state.room.self)
+		return;
+	const auto member = std::find_if(state.room.members.begin(), state.room.members.end(),
+		[seat](const RoomMember& member) { return member.seat == seat; });
+	if (seat && member == state.room.members.end())
+		return;
+	const auto now = SDL_GetTicks();
+	state.RequestSpectatorTarget(seat, seat ? member->id : 0, now);
+	state.UpdateSpectatorSubscription(now);
+}
+
+int RelayClient::SpectatorTarget() const
+{
+	return mState->spectator.target;
+}
+
+int RelayClient::MatchPlayerCount() const
+{
+	return mState->initialMatchPlayers;
+}
+
+RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const
+{
+	const auto& state = *mState;
+	const auto& view = state.spectator;
+	if (!view.target || state.room.phase != 'P' || state.match != 'R' || !state.departing.empty())
+		return SpectatorStatus::Local;
+	if (!state.hasRoomSnapshot)
+		return SpectatorStatus::Reconnecting;
+	const auto member = state.SpectatorMember();
+	if (member == state.room.members.end())
+		return SpectatorStatus::Left;
+	if (!member->online)
+		return SpectatorStatus::Reconnecting;
+	const auto now = SDL_GetTicks();
+	if (view.lastFrameAt && now - view.lastFrameAt < 3500)
+		return SpectatorStatus::Watching;
+	if (now - (view.lastFrameAt ? view.lastFrameAt : view.requestedAt) >= 5000)
+		return SpectatorStatus::Unavailable;
+	return SpectatorStatus::Waiting;
+}
+
+const RelaySpectatorView::Snapshot* RelayClient::SpectatorSnapshot() const
+{
+	const auto& view = mState->spectator;
+	return GetSpectatorStatus() != SpectatorStatus::Local && view.display ? &*view.display : nullptr;
+}
+
+std::string_view RelayClient::SpectatorDisplayName() const
+{
+	return mState->spectator.displayName;
+}
+
 std::span<const RelayClient::Teammate> RelayClient::Teammates() const
 {
 	return mState->teammates;
@@ -1294,7 +1800,7 @@ std::span<const RelayClient::Teammate> RelayClient::Teammates() const
 
 bool RelayClient::CanGiftSun(const Board& board, int seat) const
 {
-	return mState->ready && !mState->replayAfter && mState->match == 'R' && (!mState->roomMode || (mState->room.phase == 'P' && mState->departing.empty())) &&
+	return !BlocksBattle() &&
 		board.mSunMoney - ReservedSun() >= SunGiftCost &&
 		std::any_of(mState->teammates.begin(), mState->teammates.end(),
 			[seat](const Teammate& teammate) { return teammate.seat == seat && teammate.online; });

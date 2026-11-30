@@ -48,6 +48,7 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "System/RelayClient.h"
+#include "System/RelaySpectatorView.h"
 #include "System/ReanimationLawn.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
@@ -3132,13 +3133,15 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
-	mChallenge->MouseMove(x, y);
+	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
+		mChallenge->MouseMove(x, y);
 }
 
 void Board::MouseDrag(int x, int y)
 {
 	Widget::MouseDrag(x, y);
-	mChallenge->MouseMove(x, y);
+	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
+		mChallenge->MouseMove(x, y);
 }
 
 Zombie* Board::ZombieHitTest(int theMouseX, int theMouseY)
@@ -4504,6 +4507,135 @@ static Rect NextWaveButtonRect()
 	return Rect(584 - aWidth, BOARD_HEIGHT - 4 - aHeight, aWidth, aHeight);
 }
 
+namespace
+{
+const Rect SpectatorReturn(562, 552, 231, 44);
+const Rect SpectatorResume(516, 107, 268, 44);
+#ifdef PVZ_RELAY_ANDROID_P2P
+const Rect SpectatorGift(650, 51, 140, 44);
+#endif
+const Rect SpectatorSupportGift(12, 458, 205, 44);
+const Rect SpectatorSupportCard(12, 502, 205, 44);
+
+const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int seat)
+{
+	const auto& members = relay.GetRoom().members;
+	const auto member = std::find_if(members.begin(), members.end(), [seat](const auto& member) {
+		return member.seat == seat;
+	});
+	return member != members.end() ? &*member : nullptr;
+}
+
+#ifdef PVZ_RELAY_ANDROID_P2P
+std::vector<const RelayClient::RoomMember*> RelayGiftMembers(const RelayClient& relay)
+{
+	std::vector<const RelayClient::RoomMember*> members;
+	for (const auto& member : relay.GetRoom().members)
+		if (member.seat != relay.GetRoom().self)
+			members.push_back(&member);
+	return members;
+}
+
+Rect SpectatorGiftRow(size_t row)
+{
+	return Rect(564, 98 + static_cast<int>(row) * 44, 226, 44);
+}
+
+bool CanUseRelayGiftButton(const Board& board, const RelayClient& relay)
+{
+	if (const int target = relay.SpectatorTarget())
+		return relay.GetSpectatorStatus() == RelayClient::SpectatorStatus::Watching && relay.CanGiftSun(board, target);
+	return std::any_of(relay.Teammates().begin(), relay.Teammates().end(), [&](const auto& member) {
+		return relay.CanGiftSun(board, member.seat);
+	});
+}
+#endif
+}
+
+bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
+{
+	auto& relay = *mApp->mRelay;
+	const bool left = theClickCount > 0;
+	if (left && relay.SpectatorTarget() && SpectatorReturn.Contains(x, y))
+	{
+		relay.WatchTeammate(0);
+		return true;
+	}
+	if (left && relay.HoldsManualPause() && SpectatorResume.Contains(x, y))
+	{
+		relay.WatchTeammate(0);
+		relay.SetManualPause(false);
+		return true;
+	}
+#ifdef PVZ_RELAY_ANDROID_P2P
+	if (left && SpectatorGift.Contains(x, y))
+	{
+		if (!CanUseRelayGiftButton(*this, relay))
+			return true;
+		if (const int target = relay.SpectatorTarget())
+			relay.GiftSun(*this, target);
+		else if (relay.MatchPlayerCount() == 2)
+			relay.GiftSun(*this, relay.Teammates().front().seat);
+		else
+			mRelayGiftListOpen = !mRelayGiftListOpen;
+		return true;
+	}
+	if (mRelayGiftListOpen)
+	{
+		mRelayGiftListOpen = false;
+		if (left && !relay.BlocksBattle())
+		{
+			const auto members = RelayGiftMembers(relay);
+			for (size_t i = 0; i < members.size(); ++i)
+				if (SpectatorGiftRow(i).Contains(x, y))
+				{
+					if (!relay.GiftSun(*this, members[i]->seat))
+						mRelayGiftListOpen = true;
+					break;
+				}
+		}
+		return true;
+	}
+#else
+	if (mRelaySupportMember && left)
+	{
+		const auto& members = relay.GetRoom().members;
+		const auto member = std::find_if(members.begin(), members.end(),
+			[this](const auto& member) { return member.id == mRelaySupportMember; });
+		if (SpectatorSupportCard.Contains(x, y))
+			return true;
+		if (SpectatorSupportGift.Contains(x, y) && member != members.end() &&
+			!relay.GiftSun(*this, member->seat))
+			return true;
+		mRelaySupportMember = 0;
+		return true;
+	}
+#endif
+	const auto teammates = relay.Teammates();
+	for (size_t i = 0; i < teammates.size(); ++i)
+	{
+		if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
+			continue;
+		const int seat = teammates[i].seat;
+		if (left)
+		{
+			mRelayGiftListOpen = false;
+			mRelaySupportMember = 0;
+			RefreshSeedPacketFromCursor();
+			relay.WatchTeammate(seat);
+		}
+#ifndef PVZ_RELAY_ANDROID_P2P
+		else if (!relay.BlocksBattle())
+		{
+			const auto* member = RelayMemberBySeat(relay, seat);
+			mRelaySupportMember = member && member->online && member->id != mRelaySupportMember ? member->id : 0;
+		}
+#endif
+		return true;
+	}
+	return relay.SpectatorTarget() != 0;
+}
+
 void Board::MouseDown(int x, int y, int theClickCount)
 {
 	if (auto* relay = mApp->mRelay.get())
@@ -4514,13 +4646,21 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		if (theClickCount > 0 && !mMenuButton->mBtnNoDraw && menu.Contains(x, y))
 		{
 			mIgnoreMouseUp = true;
+			mRelayGiftListOpen = false;
+			mRelaySupportMember = 0;
 			if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO)
 				mApp->DoConfirmBackToMain();
 			else
 				mApp->DoNewOptions(false);
 			return;
 		}
-		if (mApp->mGameScene == SCENE_PLAYING && (!relay->IsRoom() || relay->GetRoom().phase == 'P'))
+		if (relay->IsRoom() && relay->GetRoom().phase == 'P' && mApp->mGameScene == SCENE_PLAYING &&
+			HandleRelaySpectatorClick(x, y, theClickCount))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
+		if (mApp->mGameScene == SCENE_PLAYING && !relay->IsRoom())
 		{
 			const auto teammates = relay->Teammates();
 			for (size_t i = 0; i < teammates.size(); ++i)
@@ -4762,14 +4902,14 @@ bool Board::CanInteractWithBoardButtons()
 
 void Board::MouseUp(int x, int y, int theClickCount)
 {
-	if (mApp->mRelay && mApp->mRelay->BlocksBattle())
-		return;
-	Widget::MouseUp(x, y, theClickCount);
 	if (mIgnoreMouseUp)
 	{
 		mIgnoreMouseUp = false;
 		return;
 	}
+	if (mApp->mRelay && (mApp->mRelay->BlocksBattle() || mApp->mRelay->SpectatorTarget()))
+		return;
+	Widget::MouseUp(x, y, theClickCount);
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED && mChallenge->MouseUp(x, y) && theClickCount > 0)
 		return;
@@ -5132,6 +5272,8 @@ void Board::SpawnZombieWave()
 	}
 	mCurrentWave++;
 	mTotalSpawnedWaves++;
+	if (mCurrentWave > 1)
+		mApp->SavePlantStars();
 }
 
 void Board::UpdateGameObjects()
@@ -5237,6 +5379,7 @@ void Board::ZombiesWon(Zombie* theZombie)
 
 	ClearAdvice(AdviceType::ADVICE_NONE);
 	mApp->mBoardResult = BoardResult::BOARDRESULT_LOST;
+	mApp->SavePlantStars();
 
 	for (Zombie* aZombie : mZombies)
 	{
@@ -5887,8 +6030,15 @@ void Board::Update()
 	Widget::Update();
 	MarkDirty();
 
-	if (mApp->mRelay && mApp->mRelay->BlocksBattle())
+	// The room still blocks battle during selection, but its level intro must advance.
+	const bool aRelayChoosing = mApp->mRelay && mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO &&
+		mApp->mSeedChooserScreen && mApp->mRelay->GetRoom().phase == 'C';
+	if (mApp->mRelay && mApp->mRelay->BlocksBattle() && !aRelayChoosing)
+	{
+		mRelayGiftListOpen = false;
+		mRelaySupportMember = 0;
 		return;
+	}
 
 	mBoardUpdateCounter++;
 	mCutScene->Update();
@@ -7799,7 +7949,6 @@ void Board::DrawRelaySupport(Graphics* g)
 		const auto& teammate = teammates[i];
 		const Rect rect = RelayPortraitRect(static_cast<int>(i));
 		const bool hovered = canHover && rect.Contains(aMouse.mX, aMouse.mY);
-		const bool canGift = relay.CanGiftSun(*this, teammate.seat);
 		Graphics aStone(*g);
 		aStone.SetColorizeImages(!teammate.online);
 		aStone.SetColor(Color(170, 170, 170));
@@ -7827,13 +7976,12 @@ void Board::DrawRelaySupport(Graphics* g)
 		const Color anInactiveColor(208, 198, 172);
 		PvzpDrawString(g, std::to_string(teammate.seat), aLabelX, rect.mY + 19,
 			FONT_DWARVENTODCRAFT15, teammate.online ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
-#ifdef PVZ_RELAY_ANDROID_P2P
-		const auto aGiftLabel = mApp->GetString("RELAY_GIFT_TOUCH", "Gift");
-#else
+#ifndef PVZ_RELAY_ANDROID_P2P
+		const bool canGift = relay.CanGiftSun(*this, teammate.seat);
 		const auto aGiftLabel = GetKeyNameFromCode(RelayClient::GiftShortcutKeys[i]);
-#endif
 		PvzpDrawString(g, aGiftLabel, aLabelX, rect.mY + 34,
 			FONT_BRIANNETOD12, canGift ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
+#endif
 		if (hovered)
 		{
 			const auto aName = aMember != aMembers.end() && !aMember->name.empty() ? aMember->name
@@ -7841,6 +7989,94 @@ void Board::DrawRelaySupport(Graphics* g)
 			DrawRelayNickname(g, rect, aName);
 		}
 	}
+}
+
+void Board::DrawRelaySpectatorControls(Graphics* g)
+{
+	const auto& relay = *mApp->mRelay;
+	if (!relay.IsRoom() || relay.GetRoom().phase != 'P' || mApp->mGameScene != SCENE_PLAYING)
+		return;
+
+	const auto mouse = Point(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	const bool hover = mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0;
+	const auto button = [&](const Rect& rect, const std::string& label, bool enabled = true)
+	{
+		Graphics draw(*g);
+		draw.ClipRect(rect.mX, rect.mY, rect.mWidth, rect.mHeight);
+		draw.SetColorizeImages(!enabled);
+		draw.SetColor(Color(156, 156, 156));
+		DrawStoneButton(&draw, rect.mX, rect.mY, rect.mWidth, rect.mHeight,
+			false, enabled && hover && rect.Contains(mouse.mX, mouse.mY), label);
+	};
+	const auto status = relay.GetSpectatorStatus();
+	using ViewStatus = RelayClient::SpectatorStatus;
+	if (status != ViewStatus::Local)
+	{
+		button(SpectatorReturn, mApp->GetString("RELAY_SPECTATOR_RETURN", "Return to My Lawn"));
+		std::string detail;
+		switch (status)
+		{
+		case ViewStatus::Waiting:
+			detail = mApp->GetString("RELAY_SPECTATOR_WAIT", "Waiting for the teammate view...");
+			break;
+		case ViewStatus::Reconnecting:
+			detail = relay.IsRoomConnected() ? mApp->GetString("RELAY_SPECTATOR_RECONNECT", "Teammate reconnecting...")
+				: mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+			break;
+		case ViewStatus::Unavailable:
+			detail = mApp->GetString("RELAY_SPECTATOR_UNAVAILABLE", "View unavailable. Tap the portrait to retry.");
+			break;
+		case ViewStatus::Left:
+			detail = mApp->GetString("RELAY_SPECTATOR_LEFT", "Teammate left. Choose another view.");
+			break;
+		default:
+			break;
+		}
+		if (detail.empty() && relay.SpectatorSnapshot())
+		{
+			const auto name = relay.SpectatorDisplayName().empty()
+				? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : std::string(relay.SpectatorDisplayName());
+			detail = std::vformat(mApp->GetString("RELAY_SPECTATOR_WATCHING", "Watching {}"),
+				std::make_format_args(name));
+		}
+		if (!detail.empty())
+		{
+			Graphics info(*g);
+			info.SetColor(Color(44, 31, 22, 220));
+			info.FillRect(120, 48, 432, 30);
+			info.ClipRect(125, 48, 422, 30);
+			PvzpDrawString(&info, detail, 336, 69, FONT_DWARVENTODCRAFT15,
+				Color(255, 235, 176), DS_ALIGN_CENTER);
+		}
+	}
+
+	if (relay.HoldsManualPause() && !mApp->GetDialog(Dialogs::DIALOG_NEWOPTIONS))
+		button(SpectatorResume, mApp->GetString("RELAY_SPECTATOR_RESUME", "Resume Game"));
+
+#ifdef PVZ_RELAY_ANDROID_P2P
+	button(SpectatorGift, mApp->GetString("RELAY_GIFT_TOUCH", "Gift"), CanUseRelayGiftButton(*this, relay));
+	if (mRelayGiftListOpen && !relay.BlocksBattle())
+	{
+		const auto members = RelayGiftMembers(relay);
+		for (size_t i = 0; i < members.size(); ++i)
+			button(SpectatorGiftRow(i), members[i]->name.empty()
+				? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : members[i]->name,
+				relay.CanGiftSun(*this, members[i]->seat));
+	}
+#else
+	if (mRelaySupportMember && !relay.BlocksBattle())
+	{
+		const auto& members = relay.GetRoom().members;
+		const auto member = std::find_if(members.begin(), members.end(),
+			[this](const auto& member) { return member.id == mRelaySupportMember; });
+		if (member != members.end() && member->online)
+		{
+			button(SpectatorSupportGift, mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun"),
+				relay.CanGiftSun(*this, member->seat));
+			button(SpectatorSupportCard, mApp->GetString("RELAY_SPECTATOR_SUPPORT_CARD", "Support Card"), false);
+		}
+	}
+#endif
 }
 
 void Board::DrawUITop(Graphics* g)
@@ -7911,7 +8147,7 @@ void Board::DrawUITop(Graphics* g)
 			case RelayClient::Status::Playing:
 				break;
 			}
-			if (!aStatus.empty())
+			if (!aStatus.empty() && !aRelay.SpectatorTarget() && !aRelay.HoldsManualPause())
 				aDetail = mApp->GetString("RELAY_ESC_BACK", "Esc to leave");
 		}
 		if (!aStatus.empty())
@@ -7984,7 +8220,8 @@ void Board::DrawUITop(Graphics* g)
 		mCursorObject->EndDraw(g);
 	}
 
-	mToolTip->Draw(g);
+	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
+		mToolTip->Draw(g);
 	DrawDebugText(g);
 	DrawDebugObjectRects(g);
 }
@@ -8018,7 +8255,16 @@ void Board::Draw(Graphics* g)
 	}
 
 	mDrawCount++;
-	DrawGameObjects(g);
+	if (const auto* snapshot = mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr)
+	{
+		RelaySpectatorView::Draw(*this, g, *snapshot);
+		DrawTopRightUI(g);
+		DrawUITop(g);
+	}
+	else
+		DrawGameObjects(g);
+	if (mApp->mRelay)
+		DrawRelaySpectatorControls(g);
 }
 
 void Board::SetMustacheMode(bool theEnableMustache)
@@ -8283,14 +8529,26 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		{
 			if (!theIsRepeat)
 			{
-				if (mCursorObject->mCursorType == CURSOR_TYPE_NORMAL || mApp->mRelay->BlocksBattle())
+				if (mApp->mRelay->SpectatorTarget())
+				{
+					mRelayGiftListOpen = false;
+					mRelaySupportMember = 0;
+					mApp->mRelay->WatchTeammate(0);
+				}
+				else if (mRelayGiftListOpen || mRelaySupportMember)
+				{
+					mRelayGiftListOpen = false;
+					mRelaySupportMember = 0;
+				}
+				else if (mCursorObject->mCursorType == CURSOR_TYPE_NORMAL || mApp->mRelay->BlocksBattle())
 					mApp->DoConfirmBackToMain();
 				else
 					RefreshSeedPacketFromCursor();
 			}
 			return;
 		}
-		if ((!theIsRepeat && mApp->mRelay->HandleShortcut(*this, theKey)) || mApp->mRelay->BlocksBattle())
+		if ((!theIsRepeat && mApp->mRelay->HandleShortcut(*this, theKey)) ||
+			mApp->mRelay->BlocksBattle() || mApp->mRelay->SpectatorTarget())
 			return;
 	}
 	DoTypingCheck(theKey);
@@ -8346,7 +8604,8 @@ static void PvzpCrash()
 
 void Board::KeyChar(char theChar)
 {
-	if (!mApp->mDebugKeysEnabled)
+	if (!mApp->mDebugKeysEnabled ||
+		(mApp->mRelay && (mApp->mRelay->SpectatorTarget() || mApp->mRelay->BlocksBattle())))
 		return;
 
 	PvzpLogLn("Board cheat key '{}'", theChar);

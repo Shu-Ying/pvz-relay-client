@@ -38,6 +38,15 @@ static constexpr ButtonColorScheme gGameButtonColors{
 	.mBkg = Color(212, 212, 212),
 };
 
+int GetStoneButtonWidth(int theMinimumWidth, const std::string& theLabel)
+{
+	const int aCapWidth = Sexy::IMAGE_BUTTON_LEFT->mWidth + Sexy::IMAGE_BUTTON_RIGHT->mWidth;
+	const int aTileWidth = Sexy::IMAGE_BUTTON_MIDDLE->mWidth;
+	const int aLabelWidth = Sexy::FONT_DWARVENTODCRAFT18GREENINSET->StringWidth(theLabel);
+	const int aRequiredWidth = std::max({theMinimumWidth, aCapWidth, aLabelWidth + 24});
+	return aCapWidth + (aRequiredWidth - aCapWidth + aTileWidth - 1) / aTileWidth * aTileWidth;
+}
+
 void DrawStoneButton(Graphics* g, int x, int y, int theWidth, int theHeight, bool isDown, bool isHighLighted, const std::string& theLabel)
 {
 	Image* aLeftImage = Sexy::IMAGE_BUTTON_LEFT;

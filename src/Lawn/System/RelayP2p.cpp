@@ -1,6 +1,6 @@
 #include "RelayP2p.h"
 
-#ifdef PVZ_RELAY_ANDROID_P2P
+#ifdef PVZ_RELAY_P2P
 #include "Common.h"
 #include <SDL3/SDL.h>
 #include <array>
@@ -21,6 +21,8 @@ extern "C"
 	std::size_t pvz_p2p_peer_capacity(PvzP2pPeer* peer);
 	std::uint8_t pvz_p2p_peer_path(PvzP2pPeer* peer);
 	std::uint8_t pvz_p2p_peer_error(PvzP2pPeer* peer);
+	std::ptrdiff_t pvz_p2p_peer_spectate_poll(PvzP2pPeer* peer, unsigned char* buffer, std::size_t length);
+	bool pvz_p2p_peer_spectate_send(PvzP2pPeer* peer, const unsigned char* bytes, std::size_t length);
 }
 
 namespace
@@ -71,6 +73,19 @@ public:
 	std::size_t SendCapacity() const override
 	{
 		return IsActive() ? pvz_p2p_peer_capacity(mPeer.get()) : 0;
+	}
+
+	std::size_t PollSpectator(std::span<char> buffer) override
+	{
+		const auto count = IsActive() ?
+			pvz_p2p_peer_spectate_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()), buffer.size()) : 0;
+		return count > 0 ? static_cast<std::size_t>(count) : 0;
+	}
+
+	bool SendSpectator(std::string_view packet) override
+	{
+		return IsActive() && pvz_p2p_peer_spectate_send(mPeer.get(),
+			reinterpret_cast<const unsigned char*>(packet.data()), packet.size());
 	}
 
 	SendResult TrySend(std::string_view bytes) override

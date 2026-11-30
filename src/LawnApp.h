@@ -29,6 +29,7 @@
 #include "PvzpLib/PvzpFoley.h"
 #include <array>
 #include <memory>
+#include <optional>
 
 class Board;
 class GameSelector;
@@ -104,6 +105,9 @@ public:
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk) { mRelayPerks.AddLevel(thePerk); }
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
+	void                            RecordSunflowerSun();
+	std::optional<int64_t>          GetSunflowerSun();
+	void                            SavePlantStars();
 	bool                            TrySpendRelayCoins(int theAmount);
 	void							LeaveRelayRoom();
 
@@ -114,6 +118,7 @@ private:
 	bool							mRelayLeavingRoom = false;
 	bool							mRelayCancelStart = false;
 	bool							mRelayPickedSeeds = false;
+	bool							mRelayKeepPauseOnOptionsClose = false;
 	RelayPerkState                  mRelayPerks;
 	bool							mRelayMowersGranted = false;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
@@ -198,6 +203,7 @@ public:
 	~LawnApp() override;
 
 	bool							KillNewOptionsDialog();
+	void							HideRelayOptions();
 	void							GotFocus() override;
 	void							LostFocus() override;
 	void							ApplicationBackgrounded() override;

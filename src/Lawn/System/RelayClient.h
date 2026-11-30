@@ -13,11 +13,13 @@
 
 class Board;
 class Zombie;
+namespace RelaySpectatorView { struct Snapshot; }
 
 class RelayClient
 {
 public:
 	enum class Status { Connecting, Rejected, WaitingForPlayer, Playing, Paused, Victory, Defeat };
+	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left };
 	struct Teammate
 	{
 		int seat;
@@ -93,6 +95,13 @@ public:
 	void RecordMowerTriggered(int theRow);
 	bool IsTransferring(ZombieID theZombie) const;
 	void SetManualPause(bool theHeld);
+	bool HoldsManualPause() const;
+	void WatchTeammate(int theSeat);
+	int SpectatorTarget() const;
+	int MatchPlayerCount() const;
+	SpectatorStatus GetSpectatorStatus() const;
+	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
+	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;
 	bool CanGiftSun(const Board& theBoard, int theSeat) const;
 	bool GiftSun(Board& theBoard, int theSeat);

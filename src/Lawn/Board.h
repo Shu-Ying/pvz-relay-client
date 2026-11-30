@@ -49,7 +49,7 @@ constexpr const int MAX_GRAVE_STONES = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 constexpr const int MAX_POOL_GRID_SIZE = 10;
 constexpr const int MAX_RENDER_ITEMS = 2048;
 constexpr const int PROGRESS_METER_COUNTER = 150;
-constexpr int RoomSeedSlots = 6;
+constexpr int RoomSeedSlots = 5;
 constexpr int RoomSeedPoolSize = NUM_SEEDS_IN_CHOOSER;
 
 class LawnApp;
@@ -149,6 +149,8 @@ public:
 	std::unique_ptr<GameButton>			mMenuButton;
 	std::unique_ptr<GameButton>			mStoreButton;
 	bool							mIgnoreMouseUp;
+	bool							mRelayGiftListOpen = false;
+	uint64_t						mRelaySupportMember = 0;
 	std::unique_ptr<ToolTipWidget>		mToolTip;
 	std::unique_ptr<CutScene>			mCutScene;
 	// Keep new state before the raw legacy save region starting at mPaused.
@@ -396,6 +398,8 @@ public:
 	void							DrawUIBottom(Graphics* g);
 	void							DrawUITop(Graphics* g);
 	void							DrawRelaySupport(Graphics* g);
+	void							DrawRelaySpectatorControls(Graphics* g);
+	bool							HandleRelaySpectatorClick(int x, int y, int theClickCount);
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius);

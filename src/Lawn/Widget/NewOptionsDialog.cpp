@@ -53,6 +53,9 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 		const auto& aRoom = mApp->mRelay->GetRoom();
 		mRestartButton->SetVisible(false);
 		mAlmanacButton->SetVisible(false);
+		if (aRoom.phase == 'P')
+			mHideForSpectatingButton = MakeButton(NewOptionsDialog_HideForSpectating, this,
+				mApp->GetString("RELAY_SPECTATOR_HIDE_MENU", "Hide Menu"));
 		mBackToMainButton->SetLabel(aRoom.self == aRoom.host ? mApp->GetString("RELAY_DISSOLVE_ROOM", "Close Room")
 			: mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
 	}
@@ -140,6 +143,8 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mHardwareAccelerationCheckbox.get());
 	AddWidget(mFullscreenCheckbox.get());
 	AddWidget(mBackToGameButton.get());
+	if (mHideForSpectatingButton)
+		AddWidget(mHideForSpectatingButton.get());
 }
 
 void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
@@ -153,6 +158,8 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
 	RemoveWidget(mRestartButton.get());
+	if (mHideForSpectatingButton)
+		RemoveWidget(mHideForSpectatingButton.get());
 }
 
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
@@ -163,6 +170,8 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	mHardwareAccelerationCheckbox->Resize(283, 175, 46, 45);
 	mFullscreenCheckbox->Resize(284, 206, 46, 45);
 	mAlmanacButton->Resize(107, 241, 209, 46);
+	if (mHideForSpectatingButton)
+		mHideForSpectatingButton->Resize(107, 241, 209, 46);
 	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 43, 209, 46);
 	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 43, 209, 46);
 	mBackToGameButton->Resize(30, 381, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
@@ -320,6 +329,9 @@ void NewOptionsDialog::ButtonDepress(int theId)
 
 	switch (theId)
 	{
+	case NewOptionsDialog_HideForSpectating:
+		mApp->HideRelayOptions();
+		return;
 	case NewOptionsDialog::NewOptionsDialog_Almanac:
 	{
 		AlmanacDialog* aDialog = mApp->DoAlmanacDialog(SeedType::SEED_NONE, ZombieType::ZOMBIE_INVALID);

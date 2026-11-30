@@ -247,6 +247,8 @@ void LawnApp::Shutdown()
 
 void LawnApp::ShutdownHook()
 {
+	if (mBoard)
+		SavePlantStars();
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.
 	if (mBoard && !mRelay)
 	{
@@ -267,6 +269,7 @@ void LawnApp::KillBoard()
 	KillSeedChooserScreen();
 	if (mBoard)
 	{
+		SavePlantStars();
 		if (mPlayerInfo && !IsRelayRoomMatch() && (
 			mBoardResult == BoardResult::BOARDRESULT_WON ||
 			mBoardResult == BoardResult::BOARDRESULT_LOST ||
@@ -367,6 +370,24 @@ bool LawnApp::WriteCurrentUserConfig()
 PlayerInfo* LawnApp::CoinProfile() const
 {
 	return IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
+}
+
+void LawnApp::RecordSunflowerSun()
+{
+	if (auto* aProfile = CoinProfile())
+		aProfile->GetPlantStarSave().RecordSunflowerSun();
+}
+
+std::optional<int64_t> LawnApp::GetSunflowerSun()
+{
+	auto* aProfile = CoinProfile();
+	return aProfile ? aProfile->GetPlantStarSave().GetSunflowerSun() : std::nullopt;
+}
+
+void LawnApp::SavePlantStars()
+{
+	if (auto* aProfile = CoinProfile())
+		aProfile->GetPlantStarSave().Save();
 }
 
 int LawnApp::GetCoinBalance() const
@@ -1167,6 +1188,13 @@ bool LawnApp::KillNewOptionsDialog()
 	return true;
 }
 
+void LawnApp::HideRelayOptions()
+{
+	mRelayKeepPauseOnOptionsClose = true;
+	KillNewOptionsDialog();
+	mRelayKeepPauseOnOptionsClose = false;
+}
+
 bool LawnApp::KillAlmanacDialog()
 {
 	if (GetDialog(Dialogs::DIALOG_ALMANAC))
@@ -1216,8 +1244,11 @@ bool LawnApp::KillDialog(int theDialogId)
 {
 	if (SexyAppBase::KillDialog(theDialogId))
 	{
-		if (mRelay && theDialogId == Dialogs::DIALOG_NEWOPTIONS)
+		if (mRelay && theDialogId == Dialogs::DIALOG_NEWOPTIONS && !mRelayKeepPauseOnOptionsClose)
+		{
+			mRelay->WatchTeammate(0);
 			mRelay->SetManualPause(false);
+		}
 		if (mDialogMap.size() == 0 && mWidgetManager->mFocusWidget == nullptr)
 		{
 			if (mBoard)
@@ -1661,6 +1692,8 @@ void LawnApp::CheckForGameEnd()
 	if (mBoard == nullptr || IsRelayRoomMatch() || !mBoard->mLevelComplete)
 		return;
 
+	SavePlantStars();
+
 	bool aUnlockedNewChallenge = UpdatePlayerProfileForFinishingLevel();
 
 	if (IsAdventureMode())
@@ -2067,9 +2100,11 @@ void LawnApp::LoadRelayRoomMatch()
 	mBoard->mSunMoney = 0;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
 	const auto& aRoom = mRelay->GetRoom();
-	mBoard->mMenuButton->SetLabel(aRoom.self == aRoom.host ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
-		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
-	mBoard->mMenuButton->Resize(640, -10, 158, 46);
+	const auto aMenuLabel = aRoom.self == aRoom.host ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
+		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
+	const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
+	mBoard->mMenuButton->SetLabel(aMenuLabel);
+	mBoard->mMenuButton->Resize(mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
 	mBoard->mCutScene->PreloadResources();
 	mRelayMowersGranted = false;
 }
@@ -2172,11 +2207,9 @@ void LawnApp::UpdateRelayRoom()
 		if (mRelayMatchPhase != 'C')
 		{
 			KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
-			mBoard->mMenuButton->mBtnNoDraw = true;
 			ShowSeedChooserScreen();
 			mWidgetManager->BringToFront(mSeedChooserScreen.get());
-			mBoard->mCutScene->StartSeedChooser();
-			mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+			mBoard->mCutScene->StartLevelIntro();
 		}
 		if (aReconnected && mRelayPickedSeeds)
 			mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
@@ -2187,11 +2220,8 @@ void LawnApp::UpdateRelayRoom()
 		mRelayCancelStart = false;
 		if (mSeedChooserScreen)
 			mSeedChooserScreen->CloseSeedChooser();
-		mBoard->mMenuButton->mBtnNoDraw = false;
 		mBoard->mMenuButton->SetLabel("[MENU_BUTTON]");
 		mBoard->mMenuButton->Resize(681, -10, 117, 46);
-		mBoard->mShowShovel = true;
-		StartPlaying();
 	}
 	else if (aRoom.phase == 'F' && mRelayMatchPhase != 'F')
 	{
@@ -2901,13 +2931,7 @@ std::string LawnApp::GetCrazyDaveText(int theMessageIndex)
 
 bool LawnApp::CanShowAlmanac()
 {
-	if (IsIceDemo())
-		return false;
-
-	if (mPlayerInfo == nullptr)
-		return false;
-
-	return HasFinishedAdventure() || mPlayerInfo->mLevel >= 15;
+	return true;
 }
 
 bool LawnApp::CanShowStore()

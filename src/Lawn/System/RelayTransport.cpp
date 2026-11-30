@@ -100,6 +100,47 @@ public:
 
 	std::size_t SendCapacity() const override { return SendQueueLimit - mOutgoing.size(); }
 
+	void SetSpectatorPort(unsigned short port) override
+	{
+		if (mSpectatorPort == port)
+			return;
+		if (mSpectatorSocket != INVALID_SOCKET)
+			closesocket(mSpectatorSocket);
+		mSpectatorSocket = INVALID_SOCKET;
+		mSpectatorPort = port;
+	}
+
+	std::size_t PollSpectator(std::span<char> buffer) override
+	{
+		if (mSpectatorSocket == INVALID_SOCKET)
+			return 0;
+		const int count = recv(mSpectatorSocket, buffer.data(), static_cast<int>(buffer.size()), 0);
+		return count > 0 ? static_cast<std::size_t>(count) : 0;
+	}
+
+	bool SendSpectator(std::string_view packet) override
+	{
+		if (!IsActive() || !mSpectatorPort)
+			return false;
+		if (mSpectatorSocket == INVALID_SOCKET)
+		{
+			mSpectatorSocket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			if (mSpectatorSocket == INVALID_SOCKET)
+				return false;
+			u_long nonBlocking = 1;
+			auto address = mAddress;
+			address.sin_port = htons(mSpectatorPort);
+			if (ioctlsocket(mSpectatorSocket, FIONBIO, &nonBlocking) != 0 ||
+				connect(mSpectatorSocket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
+			{
+				closesocket(mSpectatorSocket);
+				mSpectatorSocket = INVALID_SOCKET;
+				return false;
+			}
+		}
+		return send(mSpectatorSocket, packet.data(), static_cast<int>(packet.size()), 0) == static_cast<int>(packet.size());
+	}
+
 	SendResult TrySend(std::string_view bytes) override
 	{
 		if (!IsActive())
@@ -112,6 +153,9 @@ public:
 
 	void Close() override
 	{
+		if (mSpectatorSocket != INVALID_SOCKET)
+			closesocket(mSpectatorSocket);
+		mSpectatorSocket = INVALID_SOCKET;
 		if (IsActive())
 			closesocket(mSocket);
 		mSocket = INVALID_SOCKET;
@@ -122,6 +166,8 @@ public:
 private:
 	sockaddr_in mAddress{};
 	SOCKET mSocket = INVALID_SOCKET;
+	SOCKET mSpectatorSocket = INVALID_SOCKET;
+	unsigned short mSpectatorPort = 0;
 	bool mWinsock = false;
 	bool mConnecting = false;
 	std::string mOutgoing;

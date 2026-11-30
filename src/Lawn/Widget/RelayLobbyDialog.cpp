@@ -375,8 +375,13 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		? mApp->GetString("RELAY_PUBLIC_UNAVAILABLE", "Check the signaling address and network.")
 		: mApp->GetString("RELAY_ROOMS_PUBLIC_HINT", "Create an online room on Windows to join here.");
 #else
-	const auto aHeading = mApp->GetString("RELAY_ROOMS_NEARBY", "Rooms on this network");
-	const auto aHint = mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
+	auto aHeading = mApp->GetString("RELAY_ROOMS_NEARBY", "Rooms on this network");
+#ifdef PVZ_RELAY_P2P
+	aHeading += " / " + mApp->GetString("RELAY_ROOMS_PUBLIC", "Online Rooms");
+#endif
+	const auto aHint = mPublicUnavailable
+		? mApp->GetString("RELAY_PUBLIC_UNAVAILABLE", "Check the signaling address and network.")
+		: mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
 #endif
 	PvzpDrawString(g, aHeading, aLeft, thePanel.mY + 19,
 		FONT_DWARVENTODCRAFT15, Parchment, DS_ALIGN_LEFT);
@@ -410,11 +415,15 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aRow.mX + 8, aTextY, aTitleWidth - 12);
 			DrawClippedLine(g, aHost, FONT_BRIANNETOD12, Gold, aRow.mX + aTitleWidth, aTextY, aHostWidth - 8);
 
-			const auto aDifficulty = RelayDifficultyName(*mApp, aRoom.difficulty);
+			auto aRoomDetails = aRoom.crossNetwork ? std::string{} : RelayDifficultyName(*mApp, aRoom.difficulty);
+#if defined(_WIN32) && defined(PVZ_RELAY_P2P)
+			if (aRoom.crossNetwork)
+				aRoomDetails = aDefaultName;
+#endif
 			const auto aLock = aRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
 				: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-			const auto aDetails = aRoom.crossNetwork ? std::format("{}/{}   {}", aRoom.occupied, aRoom.capacity, aLock)
-				: std::format("{}/{}   {}   {}", aRoom.occupied, aRoom.capacity, aDifficulty, aLock);
+			const auto aDetails = aRoomDetails.empty() ? std::format("{}/{}   {}", aRoom.occupied, aRoom.capacity, aLock)
+				: std::format("{}/{}   {}   {}", aRoom.occupied, aRoom.capacity, aRoomDetails, aLock);
 			PvzpDrawString(g, aDetails, aRow.mX + aRow.mWidth - 8, aTextY, FONT_BRIANNETOD12, Gold, DS_ALIGN_RIGHT);
 		}
 		if (static_cast<int>(mRooms.size()) > RoomRowCount)
@@ -443,6 +452,8 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		const auto* aSelected = SelectedRoom();
 		if (aSelected && aSelected->occupied >= aSelected->capacity)
 			aNotice = RelayRoomError(*mApp, "FULL");
+		else if (mPublicUnavailable && !mRooms.empty())
+			aNotice = mApp->GetString("RELAY_PUBLIC_UNAVAILABLE", "Check the signaling address and network.");
 	}
 	PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 251, FONT_BRIANNETOD16, isError ? ErrorColor : Gold, DS_ALIGN_CENTER);
 }

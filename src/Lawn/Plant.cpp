@@ -1056,6 +1056,7 @@ void Plant::UpdateProductionPlant()
 		else if (mSeedType == SeedType::SEED_SUNFLOWER)
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+			mApp->RecordSunflowerSun();
 		}
 		else if (mSeedType == SeedType::SEED_TWINSUNFLOWER)
 		{

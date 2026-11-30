@@ -145,7 +145,6 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 	const bool isConfiguration = mMode == Mode::Create || mMode == Mode::Settings;
 	if (isConfiguration)
 	{
-		bool canEditPort = true;
 		if (mMode == Mode::Settings && mApp->mRelay)
 		{
 			const auto& aRoom = mApp->mRelay->GetRoom();
@@ -154,16 +153,15 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 			mPort = aRoom.port;
 			mRoomName = aRoom.name;
 			aPassword = aRoom.password;
-			canEditPort = aRoom.members.size() == 1;
 		}
 		aField(Name, 48, mRoomName);
-		if (canEditPort)
-			aField(Port, 5, std::to_string(mPort));
 		mCapacityButton = MakeButton(CapacityButtonId, this, "");
 		mDifficultyButton = MakeButton(DifficultyButtonId, this, "");
 		if (mMode == Mode::Create)
 		{
 			mCrossNetwork = true;
+			aField(Port, 5, std::to_string(mPort));
+			mFields[Port]->SetVisible(false);
 			mNetworkButton = MakeButton(NetworkButtonId, this, "");
 		}
 		SetChoiceLabels();
@@ -176,7 +174,7 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 		: mMode == Mode::Create ? mApp->GetString("RELAY_CREATE_ROOM", "Create Room")
 		: mMode == Mode::Discovered ? mApp->GetString("RELAY_ROOM_JOIN", "Join Room")
 		: mApp->GetString("RELAY_CONNECT", "Connect"));
-	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), mNetworkButton ? 321 : isConfiguration ? 280 : 201);
+	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), mNetworkButton ? 321 : isConfiguration ? 239 : 201);
 }
 
 RelayDialog::~RelayDialog() = default;
@@ -223,12 +221,12 @@ void RelayDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	{
 		aPlace(Name, 0);
 		aPlace(Password, 1);
-		const int aPortRow = mNetworkButton ? 3 : 2;
-		aPlace(Port, aPortRow);
+		const int aChoiceRow = mNetworkButton ? 3 + HasVisiblePort() : 2;
+		aPlace(Port, 3);
 		if (mNetworkButton)
 			mNetworkButton->Resize(aLeft, GetTop() + 2 * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
-		mCapacityButton->Resize(aLeft, GetTop() + (aPortRow + 1) * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
-		mDifficultyButton->Resize(aLeft, GetTop() + (aPortRow + 2) * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
+		mCapacityButton->Resize(aLeft, GetTop() + aChoiceRow * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
+		mDifficultyButton->Resize(aLeft, GetTop() + (aChoiceRow + 1) * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
 	}
 	else if (mMode == Mode::Direct)
 	{
@@ -253,7 +251,7 @@ void RelayDialog::Draw(Graphics* g)
 	for (int i = 0; i < FieldCount; ++i)
 	{
 		const auto& aField = mFields[i];
-		if (!aField)
+		if (!aField || !aField->mVisible)
 			continue;
 		PvzpDrawString(g, aLabels[i], GetLeft() + 9, aField->mY + 20, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
 		DrawEditBox(g, aField.get());
@@ -269,15 +267,6 @@ void RelayDialog::Draw(Graphics* g)
 			aLeft, mCapacityButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_DIFFICULTY", "Difficulty"),
 			aLeft, mDifficultyButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
-		if (!mFields[Port])
-		{
-			PvzpDrawString(g, aLabels[Port], aLeft, GetTop() + 2 * FieldSpacing + 20,
-				FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
-			const auto aPortText = std::vformat(mApp->GetString("RELAY_ROOM_PORT_FIXED", "{} (players in room)"),
-				std::make_format_args(mPort));
-			PvzpDrawString(g, aPortText, mCapacityButton->mX, GetTop() + 2 * FieldSpacing + 20,
-				FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
-		}
 	}
 	else if (mMode == Mode::Discovered)
 	{
@@ -295,7 +284,8 @@ void RelayDialog::Draw(Graphics* g)
 	}
 
 	if (!mStatus.empty())
-		PvzpDrawString(g, mStatus, mWidth / 2, GetTop() + (mNetworkButton ? 6 : mCapacityButton ? 5 : 3) * FieldSpacing + 18,
+		PvzpDrawString(g, mStatus, mWidth / 2, (mDifficultyButton
+			? mDifficultyButton->mY + FieldSpacing : GetTop() + 3 * FieldSpacing) + 18,
 			FONT_DWARVENTODCRAFT15, Color(255, 175, 146), DS_ALIGN_CENTER);
 }
 
@@ -324,6 +314,10 @@ void RelayDialog::ButtonDepress(int theId)
 		break;
 	case NetworkButtonId:
 		mCrossNetwork = !mCrossNetwork;
+		if (mCrossNetwork && mWidgetManager && mWidgetManager->mFocusWidget == mFields[Port].get())
+			mWidgetManager->SetFocus(mFields[Name].get());
+		mFields[Port]->SetVisible(!mCrossNetwork);
+		Resize(mX, mY, mWidth, mHeight);
 		mStatus.clear();
 		SetChoiceLabels();
 		break;
@@ -341,7 +335,7 @@ void RelayDialog::KeyDown(KeyCode theKey)
 		std::array<Widget*, FieldCount> aFocus{};
 		size_t aCount = 0;
 		for (const auto aField : {Address, Name, Password, Port})
-			if (mFields[aField])
+			if (mFields[aField] && mFields[aField]->mVisible)
 				aFocus[aCount++] = mFields[aField].get();
 		if (mMode == Mode::Direct)
 			std::swap(aFocus[1], aFocus[2]);
@@ -384,9 +378,14 @@ void RelayDialog::RegistrationFailed(std::string theError)
 void RelayDialog::ShowError(std::string theText, Field theField)
 {
 	mStatus = std::move(theText);
-	if (theField < FieldCount && mFields[theField] && mWidgetManager)
+	if (theField < FieldCount && mFields[theField] && mFields[theField]->mVisible && mWidgetManager)
 		mWidgetManager->SetFocus(mFields[theField].get());
 	MarkDirty();
+}
+
+bool RelayDialog::HasVisiblePort() const
+{
+	return mFields[Port] && mFields[Port]->mVisible;
 }
 
 void RelayDialog::Submit()
@@ -394,7 +393,7 @@ void RelayDialog::Submit()
 	if (mRegisteringRoom)
 		return;
 	int aPort = mPort;
-	if (mFields[Port] && !ParsePort(mFields[Port]->mString, aPort))
+	if (HasVisiblePort() && !ParsePort(mFields[Port]->mString, aPort))
 	{
 		ShowError(mApp->GetString("RELAY_PORT_INVALID", "Enter a port from 1 to 65535."), Port);
 		return;
@@ -415,11 +414,7 @@ void RelayDialog::Submit()
 			return;
 		}
 		const auto& aRoom = mApp->mRelay->GetRoom();
-		if (aSettings.port != aRoom.port && aRoom.members.size() != 1)
-		{
-			ShowError(mApp->GetString("RELAY_ROOM_PORT_ALONE", "Change the port when you are alone in the room."), Port);
-			return;
-		}
+		aSettings.port = aRoom.port;
 		mApp->mRelay->ChangeRoomSettings(aSettings);
 		mApp->KillDialog(DIALOG_RELAY);
 		return;

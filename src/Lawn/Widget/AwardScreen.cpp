@@ -298,7 +298,7 @@ void AwardScreen::DrawAwardSeed(Graphics* g)
 	DrawRewardPacket(g, 350, 129, 2.0f, aSeedType);
 }
 
-void AwardScreen::DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType theSeedType)
+void AwardScreen::DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType theSeedType, std::string_view theBonus)
 {
 	Graphics aCardGraphics(*g);
 	aCardGraphics.SetLinearBlend(true);
@@ -313,8 +313,24 @@ void AwardScreen::DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType
 		FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 	const Rect aDescription(theCard.mX + 21, theCard.mY + 164, theCard.mWidth - 42, 64);
 	aCardGraphics.ClipRect(aDescription);
-	PvzpDrawStringWrapped(&aCardGraphics, Plant::GetToolTip(theSeedType), aDescription,
+	Rect aTooltip = aDescription;
+	constexpr int aBonusHeight = 32;
+	constexpr int aBonusGap = 3;
+	if (!theBonus.empty())
+		aTooltip.mHeight -= aBonusHeight + aBonusGap;
+
+	Graphics aTooltipGraphics(aCardGraphics);
+	aTooltipGraphics.ClipRect(aTooltip);
+	PvzpDrawStringWrapped(&aTooltipGraphics, Plant::GetToolTip(theSeedType), aTooltip,
 		FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+
+	if (!theBonus.empty())
+	{
+		const Rect aBonus(aDescription.mX, aTooltip.mY + aTooltip.mHeight + aBonusGap, aDescription.mWidth, aBonusHeight);
+		aCardGraphics.ClipRect(aBonus);
+		PvzpDrawStringWrapped(&aCardGraphics, theBonus, aBonus,
+			FONT_BRIANNETOD12, Color(92, 55, 25), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+	}
 }
 
 void AwardScreen::Draw(Graphics* g)

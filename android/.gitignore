@@ -5,6 +5,16 @@
 .DS_Store
 /build
 /app/build
+/.cxx/
+/app/.cxx/
+/1.txt
 /captures
+*.apk
+*.aab
 .externalNativeBuild
+keystore.properties
+*.jks
 *.keystore
+*.p12
+*.pfx
+!/app/src/debug/

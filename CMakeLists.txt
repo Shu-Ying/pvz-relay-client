@@ -212,6 +212,7 @@ else()
 	)
 endif()
 
+set(RELAY_SERVER_DIR "${PROJECT_SOURCE_DIR}/../server")
 if (WIN32)
 	if(MSVC)
 		target_compile_options(pvz-portable PRIVATE /utf-8)
@@ -228,6 +229,33 @@ if (WIN32)
 
 	target_link_libraries(pvz-portable PRIVATE ws2_32 user32 gdi32 winmm imm32 shlwapi)
 	target_compile_definitions(pvz-portable PRIVATE WINDOWS)
+	if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
+			AND EXISTS "${RELAY_SERVER_DIR}/Cargo.toml")
+		find_program(RELAY_CARGO_EXECUTABLE cargo REQUIRED)
+		set(RELAY_RUST_TARGET "x86_64-pc-windows-msvc")
+		set(RELAY_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/relay-rust")
+		set(RELAY_WINDOWS_LIBRARY "${RELAY_CARGO_TARGET_DIR}/${RELAY_RUST_TARGET}/release/pvz_relay.lib")
+		set(RELAY_RUST_CRT "-crt-static")
+		if(CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded" AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL$")
+			set(RELAY_RUST_CRT "+crt-static")
+		endif()
+		add_custom_target(pvz-relay-windows-build
+			COMMAND "${CMAKE_COMMAND}" -E env
+				"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=${RELAY_RUST_CRT}"
+				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
+				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
+				--lib --features p2p --release --locked
+			BYPRODUCTS "${RELAY_WINDOWS_LIBRARY}"
+			VERBATIM
+		)
+		add_dependencies(pvz-portable pvz-relay-windows-build)
+		# Rust's MSVC target uses the release CRT even when Cargo builds debug code.
+		set(RELAY_WINDOWS_P2P "$<NOT:$<CONFIG:Debug>>")
+		target_compile_definitions(pvz-portable PRIVATE "$<${RELAY_WINDOWS_P2P}:PVZ_RELAY_P2P=1>")
+		target_link_libraries(pvz-portable PRIVATE
+			"$<${RELAY_WINDOWS_P2P}:${RELAY_WINDOWS_LIBRARY};advapi32;bcrypt;crypt32;dbghelp;iphlpapi;ntdll;userenv;ws2_32>"
+		)
+	endif()
 
 	if(NOT CONSOLE)
 		if(MSVC)
@@ -253,7 +281,6 @@ elseif (ANDROID)
 	target_link_libraries(pvz-portable PRIVATE GLESv2 EGL android log)
 	set_target_properties(pvz-portable PROPERTIES OUTPUT_NAME "main")
 
-	set(RELAY_SERVER_DIR "${PROJECT_SOURCE_DIR}/../server")
 	if((ANDROID_ABI STREQUAL "arm64-v8a" OR CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
 			AND EXISTS "${RELAY_SERVER_DIR}/Cargo.toml")
 		find_program(RELAY_CARGO_EXECUTABLE cargo REQUIRED)
@@ -280,7 +307,7 @@ elseif (ANDROID)
 		)
 		add_dependencies(pvz-portable pvz-relay-android-build)
 		target_link_libraries(pvz-portable PRIVATE "${RELAY_ANDROID_LIBRARY}" android log dl m unwind)
-		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_ANDROID_P2P=1)
+		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_P2P=1 PVZ_RELAY_ANDROID_P2P=1)
 	endif()
 elseif (IOS)
 	target_link_libraries(pvz-portable PRIVATE

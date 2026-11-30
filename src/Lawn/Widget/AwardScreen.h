@@ -69,7 +69,7 @@ public:
 	bool		IsPaperNote();
 	void				Resize(int theX, int theY, int theWidth, int theHeight) override { Widget::Resize(theX, theY, theWidth, theHeight); }
 	static void			DrawBottom(Graphics* g, std::string_view theTitle, std::string_view theAward, std::string_view theMessage);
-	static void         DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType theSeedType);
+	static void         DrawPlantRewardCard(Graphics* g, const Rect& theCard, SeedType theSeedType, std::string_view theBonus);
 	void				DrawAwardSeed(Graphics* g);
 	void				Draw(Graphics* g) override;
 	void				Update() override;

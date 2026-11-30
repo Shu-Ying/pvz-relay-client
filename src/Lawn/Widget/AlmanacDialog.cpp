@@ -20,6 +20,7 @@
  */
 
 #include <format>
+#include <algorithm>
 #include "../Board.h"
 #include "../Plant.h"
 #include "../Zombie.h"
@@ -37,6 +38,77 @@
 #include "widget/WidgetManager.h"
 
 bool gZombieDefeated[NUM_ZOMBIE_TYPES] = { false };
+
+namespace
+{
+	void DrawAlmanacStar(Graphics* g, int x, int y, bool theReached)
+	{
+		const Point aStar[] = {
+			{x, y - 7}, {x + 2, y - 2}, {x + 7, y - 2}, {x + 4, y + 1},
+			{x + 5, y + 6}, {x, y + 3}, {x - 5, y + 6}, {x - 4, y + 1},
+			{x - 7, y - 2}, {x - 2, y - 2}
+		};
+		g->SetColor(theReached ? Color(248, 190, 59) : Color(143, 116, 83));
+		g->PolyFill(aStar, std::size(aStar));
+		g->SetColor(Color(75, 45, 26));
+		for (size_t i = 0; i < std::size(aStar); ++i)
+		{
+			const auto& aStart = aStar[i];
+			const auto& anEnd = aStar[(i + 1) % std::size(aStar)];
+			g->DrawLine(aStart.mX, aStart.mY, anEnd.mX, anEnd.mY);
+		}
+	}
+
+	void DrawSunflowerProgress(Graphics* g, LawnApp* theApp, std::optional<int64_t> aSun)
+	{
+		constexpr int x = 485;
+		constexpr int y = 445;
+		constexpr int width = 258;
+		const Color aTextColor(74, 43, 24);
+		g->SetColor(Color(231, 184, 124));
+		g->FillRect(x, y, width, 69);
+		g->SetColor(Color(152, 104, 62));
+		g->DrawRect(x, y, width, 69);
+		PvzpDrawString(g, theApp->GetString("ALMANAC_STAR_PROGRESS", "Star Progress"),
+			x + 7, y + 14, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
+		if (!aSun)
+		{
+			PvzpDrawString(g, theApp->GetString("ALMANAC_STAR_UNAVAILABLE", "Progress unavailable"),
+				x + 7, y + 37, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
+			return;
+		}
+
+		const auto& aThresholds = PlantStarSave::SunflowerThresholds;
+		const auto aTier = std::upper_bound(std::begin(aThresholds), std::end(aThresholds), *aSun);
+		const auto aStars = aTier - std::begin(aThresholds);
+		for (int i = 0; i < 3; ++i)
+			DrawAlmanacStar(g, x + width - 47 + i * 17, y + 10, i < aStars);
+
+		const bool aMax = aTier == std::end(aThresholds);
+		const std::string aCount = aMax
+			? PvzpReplaceString(theApp->GetString("ALMANAC_STAR_SUN_MAX", "Sun produced: {TOTAL} · Max rank"),
+				"{TOTAL}", std::to_string(*aSun))
+			: PvzpReplaceString(PvzpReplaceString(
+				theApp->GetString("ALMANAC_STAR_SUN_COUNT", "Sun produced: {TOTAL} / {TARGET}"),
+				"{TOTAL}", std::to_string(*aSun)), "{TARGET}", std::to_string(*aTier));
+		PvzpDrawString(g, aCount, x + 7, y + 31, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
+
+		constexpr int aBarWidth = width - 14;
+		const double aFraction = aMax ? 1.0 : static_cast<double>(*aSun) / *aTier;
+		g->SetColor(Color(126, 80, 45));
+		g->FillRect(x + 7, y + 36, aBarWidth, 5);
+		g->SetColor(Color(255, 208, 91));
+		g->FillRect(x + 7, y + 36, static_cast<int>(aFraction * aBarWidth), 5);
+
+		const std::string aReward = aStars == 0
+			? theApp->GetString("ALMANAC_STAR_REWARD_ONE", "Next reward preview: +5% sun speed")
+			: aStars == 1
+				? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "Next reward preview: +15% sun speed")
+				: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "Preview: +15% speed, 25 sun on planting");
+		PvzpDrawStringWrapped(g, aReward, Rect(x + 7, y + 44, aBarWidth, 24),
+			Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
+	}
+}
 
 AlmanacDialog::AlmanacDialog(LawnApp* theApp) : LawnDialog(theApp, DIALOG_ALMANAC, true, theApp->GetString("ALMANAC_HEADER", "Almanac"), "", "", BUTTONS_NONE)
 {
@@ -278,25 +350,28 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	g->DrawImage(Sexy::IMAGE_ALMANAC_PLANTBACK, 0, 0);
 	PvzpDrawString(g, "[SUBURBAN_ALMANAC_PLANTS]", BOARD_WIDTH / 2, 48, Sexy::FONT_HOUSEOFTERROR20, Color(213, 159, 43), DrawStringJustification::DS_ALIGN_CENTER);
 
+	const auto aSunflowerSun = mApp->GetSunflowerSun();
+	const auto& aThresholds = PlantStarSave::SunflowerThresholds;
+	const bool aSunflowerMastered = aSunflowerSun &&
+		*aSunflowerSun >= aThresholds[std::size(aThresholds) - 1];
 	SeedType aSeedMouseOn = SeedHitTest(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY);
 	for (SeedType aSeedType = SeedType::SEED_PEASHOOTER; aSeedType < NUM_ALMANAC_SEEDS; aSeedType = (SeedType)(aSeedType + 1))
 	{
 		int aPosX, aPosY;
 		GetSeedPosition(aSeedType, aPosX, aPosY);
-		if (mApp->HasSeedType(aSeedType))
+		if (aSeedType == SeedType::SEED_IMITATER)
 		{
-			if (aSeedType == SeedType::SEED_IMITATER)
-			{
-				if (aSeedType == aSeedMouseOn)
-					g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, aPosX, aPosY);
+			if (aSeedType == aSeedMouseOn)
 				g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, aPosX, aPosY);
-			}
-			else
-			{
-				DrawSeedPacket(g, aPosX, aPosY, aSeedType, SeedType::SEED_NONE, 0, 255, true, false);
-				if (aSeedType == aSeedMouseOn)
-					g->DrawImage(Sexy::IMAGE_SEEDPACKETFLASH, aPosX, aPosY);
-			}
+			g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, aPosX, aPosY);
+		}
+		else
+		{
+			DrawSeedPacket(g, aPosX, aPosY, aSeedType, SeedType::SEED_NONE, 0, 255, true, false);
+			if (aSeedType == aSeedMouseOn)
+				g->DrawImage(Sexy::IMAGE_SEEDPACKETFLASH, aPosX, aPosY);
+			if (aSeedType == SeedType::SEED_SUNFLOWER && aSunflowerMastered)
+				DrawAlmanacStar(g, aPosX + 41, aPosY + 13, true);
 		}
 	}
 
@@ -336,7 +411,19 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aName = Plant::GetNameString(mSelectedSeed, SEED_NONE);
 	std::string aDescriptionName = std::format("[{}_DESCRIPTION]", aPlantDef.mPlantName);
 	PvzpDrawString(g, aName, 617, 288, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
-	PvzpDrawStringWrapped(g, aDescriptionName, Rect(485, 309, 258, 230), Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
+	if (mSelectedSeed == SeedType::SEED_SUNFLOWER)
+	{
+		Graphics aDescriptionGraphics(*g);
+		aDescriptionGraphics.ClipRect(485, 309, 258, 132);
+		PvzpDrawStringWrapped(&aDescriptionGraphics, aDescriptionName, Rect(485, 309, 258, 132),
+			Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
+		DrawSunflowerProgress(g, mApp, aSunflowerSun);
+	}
+	else
+	{
+		PvzpDrawStringWrapped(g, aDescriptionName, Rect(485, 309, 258, 230),
+			Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
+	}
 
 	if (mSelectedSeed != SeedType::SEED_IMITATER)
 	{
@@ -536,13 +623,13 @@ SeedType AlmanacDialog::SeedHitTest(int x, int y)
 	{
 		for (SeedType aSeedType = SeedType::SEED_PEASHOOTER; aSeedType < NUM_ALMANAC_SEEDS; aSeedType = (SeedType)(aSeedType + 1))
 		{
-			if (mApp->HasSeedType(aSeedType))
-			{
-				int aSeedX, aSeedY;
-				GetSeedPosition(aSeedType, aSeedX, aSeedY);
-				Rect aSeedRect = aSeedType == SeedType::SEED_IMITATER ? Rect(aSeedX, aSeedY, 34, 46) : Rect(aSeedX, aSeedY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
-				if (aSeedRect.Contains(x, y)) return aSeedType;
-			}
+			int aSeedX, aSeedY;
+			GetSeedPosition(aSeedType, aSeedX, aSeedY);
+			const Rect aSeedRect = aSeedType == SeedType::SEED_IMITATER
+				? Rect(aSeedX, aSeedY, 34, 46)
+				: Rect(aSeedX, aSeedY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
+			if (aSeedRect.Contains(x, y))
+				return aSeedType;
 		}
 	}
 	return SeedType::SEED_NONE;

@@ -88,6 +88,7 @@ private:
 	bool mRelayRefreshSaveFailed = false;
 
 	void InitRelayOpening();
+	void AddRelayOpeningPlant(SeedType theSeed);
 	void BeginRelayLoadout();
 	void ShowRelayReady();
 	bool IsRelayDraft() const;

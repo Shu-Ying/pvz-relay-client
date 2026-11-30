@@ -61,7 +61,7 @@ afterEvaluate {
     }
 }
 
-// Version from git, mirroring archlinux/PKGBUILD's pkgver(); fall back to 0.1/1 without git or tags.
+// Version name from git, mirroring archlinux/PKGBUILD; fall back to 0.1 without tags.
 def gitVersionName = {
     try {
         // providers.exec: plain exec is rejected at configuration time by Gradle 9's configuration cache.
@@ -74,16 +74,41 @@ def gitVersionName = {
     }
 }()
 
-def gitVersionCode = {
-    try {
-        def text = providers.exec {
-            commandLine 'git', 'rev-list', '--count', 'HEAD'
-        }.standardOutput.asText.get().trim()
-        return text.toInteger()
-    } catch (Exception ignored) {
-        return 1
+def signingPropertiesFile = rootProject.file('keystore.properties')
+def signingKeys = [
+    storeFile: 'PVZP_KEYSTORE_FILE',
+    storePassword: 'PVZP_KEYSTORE_PASSWORD',
+    keyAlias: 'PVZP_KEY_ALIAS',
+    keyPassword: 'PVZP_KEY_PASSWORD'
+]
+def signingValues = signingKeys.collectEntries { property, variable ->
+    [(property): providers.environmentVariable(variable).orNull]
+}
+def useSigningEnvironment = signingValues.values().any { it != null }
+if (!useSigningEnvironment && signingPropertiesFile.isFile()) {
+    def signingProperties = new Properties()
+    signingPropertiesFile.withReader('UTF-8') { signingProperties.load(it) }
+    signingValues = signingKeys.collectEntries { property, variable ->
+        [(property): signingProperties.getProperty(property)]
     }
-}()
+}
+def missingSigningFields = signingValues.findAll { property, value -> !value?.trim() }.keySet()
+def signingFields = missingSigningFields.collect { useSigningEnvironment ? signingKeys[it] : it }.join(', ')
+def releaseKeystore = signingValues.storeFile?.trim() ? rootProject.file(signingValues.storeFile) : null
+
+def verifyAndroidSigning = tasks.register('verifyRelayAndroidSigning') {
+    doLast {
+        if (signingFields) {
+            throw new GradleException("Missing Android signing settings: ${signingFields}. Set all four PVZP signing environment variables or configure android/keystore.properties.")
+        }
+        if (!releaseKeystore.isFile()) {
+            throw new GradleException("Android signing keystore does not exist: ${releaseKeystore}")
+        }
+    }
+}
+tasks.matching { it.name in ['preDebugBuild', 'preReleaseBuild'] }.configureEach {
+    dependsOn(verifyAndroidSigning)
+}
 
 android {
     namespace 'io.github.wszqkzqk.pvzportable'
@@ -93,10 +118,11 @@ android {
     }
 
     defaultConfig {
-        applicationId "io.github.wszqkzqk.pvzportable"
+        applicationId "io.github.shuying.pvzrelay"
         minSdk 24
         targetSdk 37
-        versionCode gitVersionCode
+        // Increase this value for every published Android release.
+        versionCode 1
         versionName gitVersionName
         buildConfigField 'boolean', 'BUNDLED_GAME_RESOURCES', (gameResources != null).toString()
 
@@ -129,21 +155,23 @@ android {
 
     signingConfigs {
         release {
-            // Keystore is injected via env vars by CI; absent (e.g. local builds) falls back to debug signing.
-            def storeFilePath = System.getenv('PVZP_KEYSTORE_FILE')
-            if (storeFilePath) {
-                storeFile file(storeFilePath)
-                storePassword System.getenv('PVZP_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('PVZP_KEY_ALIAS')
-                keyPassword System.getenv('PVZP_KEY_PASSWORD')
+            if (missingSigningFields.isEmpty()) {
+                storeFile releaseKeystore
+                storePassword signingValues.storePassword
+                keyAlias signingValues.keyAlias
+                keyPassword signingValues.keyPassword
             }
         }
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            signingConfig signingConfigs.release
+        }
         release {
             minifyEnabled false
-            signingConfig System.getenv('PVZP_KEYSTORE_FILE') ? signingConfigs.release : signingConfigs.debug
+            signingConfig signingConfigs.release
         }
     }
 

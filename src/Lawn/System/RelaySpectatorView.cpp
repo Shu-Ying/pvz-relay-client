@@ -1,0 +1,910 @@
+#include "RelaySpectatorView.h"
+
+#include "GameConstants.h"
+#include "LawnApp.h"
+#include "Resources.h"
+#include "Lawn/Board.h"
+#include "Lawn/Coin.h"
+#include "Lawn/GridItem.h"
+#include "Lawn/LawnMower.h"
+#include "Lawn/Plant.h"
+#include "Lawn/Projectile.h"
+#include "Lawn/Zombie.h"
+#include "PvzpLib/Attachment.h"
+#include "PvzpLib/EffectSystem.h"
+#include "PvzpLib/PvzpCommon.h"
+#include "PvzpLib/Reanimator.h"
+#include "ReanimationLawn.h"
+#include "graphics/Graphics.h"
+#include "graphics/Image.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+#include <zlib.h>
+
+namespace RelaySpectatorView
+{
+namespace
+{
+constexpr size_t MaxPayloadBytes = 32956;
+constexpr size_t HeaderBytes = 9;
+constexpr size_t MaxDrawables = 1600;
+constexpr int MaxTracks = 192;
+constexpr int MaxAttachmentDepth = 6;
+constexpr uint8_t Version = 1;
+constexpr uint8_t CompressedVersion = 0x80 | Version;
+constexpr uint8_t HiddenTrack = 255;
+constexpr int MaxSun = 9990;
+
+enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower };
+enum class Sprite : uint8_t
+{
+    Pea, SnowPea, Cabbage, Melon, Puff, WinterMelon, FirePea, Star, Spike,
+    Basketball, Kernel, Cob, Butter, PlantShadow, NightShadow, Crater, FadingCrater,
+    Ladder, Tombstone, TombstoneMound, Diamond, CoinSilver, CoinGold, ProjectileShadow, Count
+};
+
+// Peer indices may only select an image from these tables.
+Image** const SpriteImages[] = {
+    &IMAGE_PROJECTILEPEA, &IMAGE_PROJECTILESNOWPEA, &IMAGE_REANIM_CABBAGEPULT_CABBAGE,
+    &IMAGE_REANIM_MELONPULT_MELON, &IMAGE_PUFFSHROOM_PUFF1, &IMAGE_REANIM_WINTERMELON_PROJECTILE,
+    &IMAGE_PROJECTILEPEA, &IMAGE_PROJECTILE_STAR, &IMAGE_PROJECTILECACTUS,
+    &IMAGE_REANIM_ZOMBIE_CATAPULT_BASKETBALL, &IMAGE_REANIM_CORNPULT_KERNAL,
+    &IMAGE_REANIM_COBCANNON_COB, &IMAGE_REANIM_CORNPULT_BUTTER, &IMAGE_PLANTSHADOW,
+    &IMAGE_PLANTSHADOW2, &IMAGE_CRATER, &IMAGE_CRATER_FADING, &IMAGE_REANIM_ZOMBIE_LADDER_5,
+    &IMAGE_TOMBSTONES, &IMAGE_TOMBSTONE_MOUNDS, &IMAGE_REANIM_DIAMOND,
+    &IMAGE_REANIM_COIN_SILVER_DOLLAR, &IMAGE_REANIM_COIN_GOLD_DOLLAR, &IMAGE_PEA_SHADOWS
+};
+static_assert(std::size(SpriteImages) == static_cast<size_t>(Sprite::Count));
+
+Image** const OverrideImages[] = {
+    &IMAGE_REANIM_WALLNUT_CRACKED1, &IMAGE_REANIM_WALLNUT_CRACKED2,
+    &IMAGE_REANIM_TALLNUT_CRACKED1, &IMAGE_REANIM_TALLNUT_CRACKED2,
+    &IMAGE_REANIM_GARLIC_BODY2, &IMAGE_REANIM_GARLIC_BODY3,
+    &IMAGE_REANIM_PUMPKIN_DAMAGE1, &IMAGE_REANIM_PUMPKIN_DAMAGE3,
+    &IMAGE_REANIM_ZOMBIE_CONE2, &IMAGE_REANIM_ZOMBIE_CONE3,
+    &IMAGE_REANIM_ZOMBIE_BUCKET2, &IMAGE_REANIM_ZOMBIE_BUCKET3,
+    &IMAGE_REANIM_ZOMBIE_OUTERARM_UPPER2, &IMAGE_REANIM_ZOMBIE_FOOTBALL_LEFTARM_UPPER2,
+    &IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET2, &IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET3,
+    &IMAGE_REANIM_ZOMBIE_SCREENDOOR2, &IMAGE_REANIM_ZOMBIE_SCREENDOOR3,
+    &IMAGE_REANIM_ZOMBIE_PAPER_PAPER2, &IMAGE_REANIM_ZOMBIE_PAPER_PAPER3,
+    &IMAGE_REANIM_ZOMBIE_PAPER_MADHEAD, &IMAGE_REANIM_ZOMBIE_PAPER_LEFTARM_UPPER2,
+    &IMAGE_REANIM_ZOMBIE_FLAG3, &IMAGE_REANIM_ZOMBIE_POLEVAULTER_OUTERARM_UPPER2,
+    &IMAGE_REANIM_ZOMBIE_HEAD_GROSSOUT, &IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD_REDEYE,
+    &IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD2_REDEYE, &IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD2,
+    &IMAGE_REANIM_ZOMBIE_GARGANTUAR_ZOMBIE, &IMAGE_REANIM_ZOMBIE_GARGANTUAR_DUCKXING,
+    &IMAGE_REANIM_ZOMBIE_GARGANTUAR_BODY1_2, &IMAGE_REANIM_ZOMBIE_GARGANTUAR_BODY1_3,
+    &IMAGE_REANIM_ZOMBIE_GARGANTUAR_OUTERARM_LOWER2, &IMAGE_REANIM_ZOMBIE_GARGANTUAR_FOOT2
+};
+
+struct Drawable
+{
+    int order = 0;
+    Kind kind = Kind::Sprite;
+    uint8_t type = 0;
+    uint8_t cel = 0;
+    Color tint = Color::White;
+    float x = 0;
+    float y = 0;
+    float a = 1;
+    float b = 0;
+    float c = 0;
+    float d = 1;
+    uint16_t frameStart = 0;
+    uint16_t frameCount = 0;
+    uint16_t phase = 0;
+    int16_t clipBottom = std::numeric_limits<int16_t>::max();
+    uint8_t loop = 0;
+    uint8_t filter = 0;
+    std::vector<uint8_t> groups;
+    std::vector<std::pair<uint8_t, uint8_t>> overrides;
+};
+
+class Writer
+{
+public:
+    std::string bytes;
+
+    void Byte(unsigned value) { bytes.push_back(static_cast<char>(value & 255)); }
+    void Word(unsigned value)
+    {
+        Byte(value);
+        Byte(value >> 8);
+    }
+    void Quantized(float value, float units)
+    {
+        if (!std::isfinite(value))
+            value = 0;
+        Word(static_cast<uint16_t>(std::lround(std::clamp(value * units, -32768.0f, 32767.0f))));
+    }
+};
+
+class Reader
+{
+public:
+    std::string_view remaining;
+    bool valid = true;
+
+    uint8_t Byte()
+    {
+        if (remaining.empty())
+        {
+            valid = false;
+            return 0;
+        }
+        const auto value = static_cast<uint8_t>(remaining.front());
+        remaining.remove_prefix(1);
+        return value;
+    }
+    uint16_t Word()
+    {
+        const unsigned lo = Byte();
+        const unsigned hi = Byte();
+        return static_cast<uint16_t>(lo | (hi << 8));
+    }
+    float Quantized(float units) { return static_cast<int16_t>(Word()) / units; }
+};
+
+bool IsLawnAnimation(unsigned type)
+{
+    // The gameplay animation range is followed by the menu, garden and credits assets.
+    return (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE &&
+            type != REANIM_READYSETPLANT && type != REANIM_ZOMBIES_WON) ||
+        type == REANIM_DIAMOND || type == REANIM_RAKE || type == REANIM_COIN_GOLD ||
+        type == REANIM_FLAG || type == REANIM_PORTAL_CIRCLE || type == REANIM_PORTAL_SQUARE;
+}
+
+void WriteDrawable(Writer& writer, const Drawable& item)
+{
+    writer.Byte(static_cast<unsigned>(item.kind));
+    writer.Byte(item.type);
+    writer.Quantized(item.x, 8);
+    writer.Quantized(item.y, 8);
+    if (item.kind == Kind::Animation)
+    {
+        writer.Quantized(item.a, 2048);
+        writer.Quantized(item.b, 2048);
+        writer.Quantized(item.c, 2048);
+        writer.Quantized(item.d, 2048);
+        writer.Word(item.frameStart);
+        writer.Word(item.frameCount);
+        writer.Word(item.phase);
+        writer.Word(static_cast<uint16_t>(item.clipBottom));
+        writer.Byte(item.loop);
+        writer.Byte(item.filter);
+        writer.Byte(static_cast<unsigned>(item.groups.size()));
+        for (const uint8_t group : item.groups)
+            writer.Byte(group);
+        writer.Byte(static_cast<unsigned>(item.overrides.size()));
+        for (const auto& [track, image] : item.overrides)
+        {
+            writer.Byte(track);
+            writer.Byte(image);
+        }
+    }
+    else
+    {
+        writer.Byte(item.cel);
+        if (item.kind == Kind::Sprite)
+        {
+            writer.Quantized(item.a, 2048);
+            writer.Quantized(item.b, 2048);
+            writer.Quantized(item.c, 2048);
+        }
+    }
+    writer.Byte(item.tint.mRed);
+    writer.Byte(item.tint.mGreen);
+    writer.Byte(item.tint.mBlue);
+    writer.Byte(item.tint.mAlpha);
+}
+
+bool ReadDrawable(Reader& reader, Drawable& item)
+{
+    item.kind = static_cast<Kind>(reader.Byte());
+    item.type = reader.Byte();
+    item.x = reader.Quantized(8);
+    item.y = reader.Quantized(8);
+
+    switch (item.kind)
+    {
+    case Kind::Animation:
+    {
+        if (!IsLawnAnimation(item.type))
+            return false;
+        item.a = reader.Quantized(2048);
+        item.b = reader.Quantized(2048);
+        item.c = reader.Quantized(2048);
+        item.d = reader.Quantized(2048);
+        item.frameStart = reader.Word();
+        item.frameCount = reader.Word();
+        item.phase = reader.Word();
+        item.clipBottom = static_cast<int16_t>(reader.Word());
+        item.loop = reader.Byte();
+        item.filter = reader.Byte();
+        const int tracks = reader.Byte();
+        if (!item.frameCount || item.clipBottom < 0 || !tracks || tracks > MaxTracks ||
+            item.loop > REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD || item.filter > NUM_FILTER_EFFECTS)
+            return false;
+        item.groups.reserve(tracks);
+        for (int index = 0; index < tracks; ++index)
+        {
+            const uint8_t group = reader.Byte();
+            if (group > RENDER_GROUP_MAX && group != HiddenTrack)
+                return false;
+            item.groups.push_back(group);
+        }
+        const int overrides = reader.Byte();
+        if (overrides > tracks)
+            return false;
+        item.overrides.reserve(overrides);
+        for (int index = 0; index < overrides; ++index)
+        {
+            const uint8_t track = reader.Byte();
+            const uint8_t image = reader.Byte();
+            if (track >= tracks || image >= std::size(OverrideImages))
+                return false;
+            item.overrides.emplace_back(track, image);
+        }
+        break;
+    }
+    case Kind::Sprite:
+        if (item.type >= static_cast<uint8_t>(Sprite::Count))
+            return false;
+        item.cel = reader.Byte();
+        item.a = reader.Quantized(2048);
+        item.b = reader.Quantized(2048);
+        item.c = reader.Quantized(2048);
+        break;
+    case Kind::PlantCel:
+    case Kind::SquishedPlant:
+        if (item.type >= NUM_SEED_TYPES)
+            return false;
+        item.cel = reader.Byte();
+        break;
+    case Kind::Mower:
+        if (item.type >= NUM_MOWER_TYPES)
+            return false;
+        item.cel = reader.Byte();
+        break;
+    default:
+        return false;
+    }
+
+    const int red = reader.Byte();
+    const int green = reader.Byte();
+    const int blue = reader.Byte();
+    item.tint = Color(red, green, blue, reader.Byte());
+    return reader.valid;
+}
+
+struct CaptureList
+{
+    Board& board;
+    std::vector<Drawable> items;
+
+    void Add(Drawable item)
+    {
+        if (items.size() < MaxDrawables)
+            items.push_back(std::move(item));
+    }
+    void AddSprite(int order, Sprite sprite, float x, float y, float scale = 1,
+        float rotation = 0, int cel = 0, Color tint = Color::White, bool mirror = false)
+    {
+        Drawable item;
+        item.order = order;
+        item.type = static_cast<uint8_t>(sprite);
+        item.cel = static_cast<uint8_t>(std::clamp(cel, 0, 255));
+        item.tint = tint;
+        item.x = x;
+        item.y = y;
+        item.a = mirror ? -scale : scale;
+        item.b = scale;
+        item.c = rotation;
+        Add(std::move(item));
+    }
+
+    bool AddAnimation(const Reanimation* anim, int order, float baseX, float baseY,
+        int depth = 0, const Color* tint = nullptr, int16_t clipBottom = std::numeric_limits<int16_t>::max(),
+        int filterGroup = -1, bool excludeGroup = false);
+    bool AddAttachments(AttachmentID id, int order, float x, float y, int depth = 0,
+        bool parentHidden = false, int16_t clipBottom = std::numeric_limits<int16_t>::max());
+};
+
+bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, float baseY, int depth,
+    const Color* tint, int16_t clipBottom, int filterGroup, bool excludeGroup)
+{
+    if (!anim || anim->mDead || !anim->mTrackInstances || !IsLawnAnimation(anim->mReanimationType) ||
+        anim->mFrameCount <= 0 || anim->mFrameCount > 65535 || anim->mFrameStart < 0 || anim->mFrameStart > 65535 ||
+        anim->mDefinition->mTracks.count > MaxTracks || depth > MaxAttachmentDepth || items.size() >= MaxDrawables)
+        return false;
+
+    Drawable item;
+    item.order = order;
+    item.kind = Kind::Animation;
+    item.type = static_cast<uint8_t>(anim->mReanimationType);
+    item.tint = tint ? *tint : anim->mColorOverride;
+    item.x = baseX + anim->mOverlayMatrix.m02;
+    item.y = baseY + anim->mOverlayMatrix.m12;
+    item.a = anim->mOverlayMatrix.m00;
+    item.b = anim->mOverlayMatrix.m01;
+    item.c = anim->mOverlayMatrix.m10;
+    item.d = anim->mOverlayMatrix.m11;
+    item.frameStart = static_cast<uint16_t>(anim->mFrameStart);
+    item.frameCount = static_cast<uint16_t>(anim->mFrameCount);
+    item.phase = static_cast<uint16_t>(std::clamp(anim->mAnimTime, 0.0f, 1.0f) * 65535.0f);
+    item.loop = static_cast<uint8_t>(anim->mLoopType);
+    item.filter = static_cast<uint8_t>(anim->mFilterEffect + 1);
+    item.clipBottom = clipBottom;
+
+    const int trackCount = anim->mDefinition->mTracks.count;
+    item.groups.reserve(trackCount);
+    for (int index = 0; index < trackCount; ++index)
+    {
+        const auto& track = anim->mTrackInstances[index];
+        const int group = track.mRenderGroup;
+        const bool acceptedGroup = filterGroup < 0 || ((group == filterGroup) != excludeGroup);
+        item.groups.push_back(acceptedGroup && group >= 0 && group <= RENDER_GROUP_MAX ? static_cast<uint8_t>(group) : HiddenTrack);
+        if (!track.mImageOverride || item.groups.back() == HiddenTrack)
+            continue;
+        const auto match = std::find_if(std::begin(OverrideImages), std::end(OverrideImages), [&](Image** image) {
+            return *image == track.mImageOverride;
+        });
+        if (match != std::end(OverrideImages))
+            item.overrides.emplace_back(static_cast<uint8_t>(index), static_cast<uint8_t>(match - std::begin(OverrideImages)));
+    }
+
+    // Attachments already carry their applied parent track matrix. Keep their positions
+    // in the same coordinate space as the source reanimation's tracks.
+    const auto groups = item.groups;
+    Add(std::move(item));
+    for (int index = 0; index < trackCount; ++index)
+    {
+        const auto& track = anim->mTrackInstances[index];
+        if (groups[index] != HiddenTrack && track.mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
+            AddAttachments(track.mAttachmentID, order, baseX, baseY, depth + 1, false, clipBottom);
+    }
+    return true;
+}
+
+bool CaptureList::AddAttachments(AttachmentID id, int order, float x, float y, int depth, bool parentHidden, int16_t clipBottom)
+{
+    if (id == AttachmentID::ATTACHMENTID_NULL || depth > MaxAttachmentDepth)
+        return false;
+    auto& effects = *board.mApp->mEffectSystem;
+    const Attachment* attachment = effects.mAttachmentHolder->mAttachments.DataArrayTryToGet(static_cast<unsigned>(id));
+    if (!attachment || attachment->mDead)
+        return false;
+
+    bool captured = false;
+    for (int index = 0; index < attachment->mNumEffects; ++index)
+    {
+        const auto& effect = attachment->mEffectArray[index];
+        if (parentHidden && effect.mDontDrawIfParentHidden)
+            continue;
+        if (effect.mEffectType == EFFECT_REANIM)
+        {
+            const Reanimation* anim = effects.mReanimationHolder->mReanimations.DataArrayTryToGet(effect.mEffectID);
+            captured |= AddAnimation(anim, order, x, y, depth, nullptr, clipBottom);
+        }
+        else if (effect.mEffectType == EFFECT_ATTACHMENT)
+        {
+            captured |= AddAttachments(static_cast<AttachmentID>(effect.mEffectID), order, x, y, depth + 1, parentHidden, clipBottom);
+        }
+    }
+    return captured;
+}
+}
+
+struct Frame
+{
+    BackgroundType background = BACKGROUND_1_DAY;
+    int sun = 0;
+    int wave = 0;
+    int waveCount = 0;
+    int waveProgress = 0;
+    std::vector<Drawable> items;
+};
+
+namespace
+{
+void CapturePlant(CaptureList& list, Plant& plant)
+{
+    Board& board = list.board;
+    const auto* body = board.mApp->ReanimationTryToGet(plant.mBodyReanimID);
+    const float yOffset = PlantDrawHeightOffset(&board, &plant, plant.mSeedType, plant.mPlantCol, plant.mRow);
+    if (!plant.mSquished && plant.mSeedType != SEED_LILYPAD && plant.mSeedType != SEED_STARFRUIT &&
+        plant.mSeedType != SEED_CATTAIL && plant.mSeedType != SEED_COBCANNON &&
+        plant.mSeedType != SEED_SPIKEWEED && plant.mSeedType != SEED_SPIKEROCK &&
+        plant.mSeedType != SEED_TANGLEKELP && plant.mSeedType != SEED_SEASHROOM && plant.mSeedType != SEED_GRAVEBUSTER)
+    {
+        const float shadowScale = plant.mSeedType == SEED_PUFFSHROOM ? 0.5f : 1.0f;
+        list.AddSprite(plant.mRenderOrder, board.StageIsNight() ? Sprite::NightShadow : Sprite::PlantShadow,
+            plant.mX - 3.0f, plant.mY + yOffset + 51.0f, shadowScale);
+    }
+
+    if (body && !plant.mSquished)
+    {
+        if (plant.mSeedType == SEED_PUMPKINSHELL)
+        {
+            const auto* top = board.GetTopPlantAt(plant.mPlantCol, plant.mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+            const int backOrder = top ? std::min(top->mRenderOrder - 1, plant.mRenderOrder - 1) : plant.mRenderOrder - 1;
+            list.AddAnimation(body, backOrder, static_cast<float>(plant.mX), static_cast<float>(plant.mY), 0, nullptr,
+                std::numeric_limits<int16_t>::max(), 1);
+            if (list.AddAnimation(body, plant.mRenderOrder, static_cast<float>(plant.mX), static_cast<float>(plant.mY), 0,
+                nullptr, std::numeric_limits<int16_t>::max(), 1, true))
+                return;
+        }
+        else if (list.AddAnimation(body, plant.mRenderOrder, static_cast<float>(plant.mX), static_cast<float>(plant.mY)))
+        {
+            return;
+        }
+    }
+
+    SeedType seed = plant.mSeedType;
+    if (seed == SEED_IMITATER && plant.mImitaterType != SEED_NONE && plant.mSquished)
+        seed = plant.mImitaterType;
+    if (seed < 0 || seed >= NUM_SEED_TYPES)
+        return;
+    Drawable item;
+    item.order = plant.mRenderOrder;
+    item.kind = plant.mSquished ? Kind::SquishedPlant : Kind::PlantCel;
+    item.type = static_cast<uint8_t>(seed);
+    item.cel = static_cast<uint8_t>(std::clamp(plant.mFrame, 0, 255));
+    item.x = plant.mX + plant.mShakeOffsetX;
+    item.y = plant.mY + yOffset + plant.mShakeOffsetY;
+    list.Add(std::move(item));
+}
+
+void CaptureZombie(CaptureList& list, Zombie& zombie)
+{
+    Board& board = list.board;
+    if (zombie.mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
+        return;
+
+    ZombieDrawPosition position;
+    zombie.GetDrawPos(position);
+    const int alpha = zombie.mZombieFade < 0 ? 255 : std::clamp(255 * zombie.mZombieFade / 10, 0, 255);
+    Color tint(255, 255, 255, alpha);
+    if (zombie.mZombiePhase == PHASE_ZOMBIE_BURNED)
+        tint = Color(0, 0, 0, alpha);
+    else if (zombie.mMindControlled)
+        tint = Color(255, 120, 180, alpha);
+    else if (zombie.mChilledCounter > 0 || zombie.mIceTrapCounter > 0)
+        tint = Color(142, 142, 255, alpha);
+
+    int16_t clip = std::numeric_limits<int16_t>::max();
+    if (position.mClipHeight > -100.0f)
+        clip = static_cast<int16_t>(std::clamp(zombie.mY + position.mImageOffsetY + position.mBodyY +
+            113.0f - position.mClipHeight, 0.0f, static_cast<float>(BOARD_HEIGHT)));
+    const auto* body = board.mApp->ReanimationTryToGet(zombie.mBodyReanimID);
+    list.AddAnimation(body, zombie.mRenderOrder, static_cast<float>(zombie.mX), static_cast<float>(zombie.mY), 0, &tint, clip);
+    list.AddAttachments(zombie.mAttachmentID, zombie.mRenderOrder, 0, position.mBodyY, 0, false, clip);
+
+    if (zombie.HasShadow())
+    {
+        const int order = Board::MakeRenderOrder(RENDER_LAYER_GROUND, zombie.mRow, 3);
+        list.AddSprite(order, board.StageIsNight() ? Sprite::NightShadow : Sprite::PlantShadow,
+            zombie.mX + position.mImageOffsetX + 23.0f, zombie.mY + position.mImageOffsetY + position.mBodyY + 92.0f,
+            zombie.mScaleZombie);
+    }
+}
+
+void CaptureProjectile(CaptureList& list, Projectile& projectile)
+{
+    constexpr Sprite projectiles[] = {
+        Sprite::Pea, Sprite::SnowPea, Sprite::Cabbage, Sprite::Melon, Sprite::Puff,
+        Sprite::WinterMelon, Sprite::FirePea, Sprite::Star, Sprite::Spike, Sprite::Basketball,
+        Sprite::Kernel, Sprite::Cob, Sprite::Butter, Sprite::Pea
+    };
+    static_assert(std::size(projectiles) == NUM_PROJECTILES);
+    const int type = projectile.mProjectileType;
+    if (type < 0 || type >= NUM_PROJECTILES)
+        return;
+
+    if (type != PROJECTILE_PUFF)
+    {
+        const bool lobbed = projectile.mMotionType == MOTION_LOBBED;
+        const float altitude = std::clamp(-projectile.mPosZ, 0.0f, 200.0f);
+        const float shadowScale = lobbed ? 320.0f / (altitude + 200.0f) : 1.0f;
+        list.AddSprite(Board::MakeRenderOrder(RENDER_LAYER_GROUND, projectile.mRow, 3), Sprite::ProjectileShadow,
+            projectile.mPosX + 3.0f, projectile.mShadowY, shadowScale, 0, list.board.StageIsNight() ? 1 : 0);
+    }
+    const bool attachments = list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
+    if (type == PROJECTILE_FIREBALL && attachments)
+        return;
+
+    float scale = 1.0f;
+    Color tint = Color::White;
+    switch (projectile.mProjectileType)
+    {
+    case PROJECTILE_COBBIG: scale = 0.9f; break;
+    case PROJECTILE_PUFF: scale = 0.3f + 0.7f * std::clamp(projectile.mProjectileAge / 30.0f, 0.0f, 1.0f); break;
+    case PROJECTILE_BASKETBALL: scale = 1.1f; break;
+    case PROJECTILE_KERNEL: scale = 0.95f; break;
+    case PROJECTILE_BUTTER: scale = 0.8f; break;
+    case PROJECTILE_FIREBALL: tint = Color(255, 145, 28); break;
+    default: break;
+    }
+
+    constexpr float FullTurn = 6.283185307f;
+    list.AddSprite(projectile.mRenderOrder, projectiles[type], projectile.mPosX, projectile.mPosY + projectile.mPosZ,
+        scale, std::remainder(projectile.mRotation, FullTurn), projectile.mFrame, tint,
+        projectile.mMotionType == MOTION_BEE_BACKWARDS);
+}
+
+void CaptureCoin(CaptureList& list, Coin& coin)
+{
+    if (list.AddAttachments(coin.mAttachmentID, coin.mRenderOrder, 0, 0))
+        return;
+    switch (coin.mType)
+    {
+    case COIN_SILVER:
+        list.AddSprite(coin.mRenderOrder, Sprite::CoinSilver, coin.mPosX + 8, coin.mPosY + 10, coin.mScale);
+        break;
+    case COIN_GOLD:
+        list.AddSprite(coin.mRenderOrder, Sprite::CoinGold, coin.mPosX + 8, coin.mPosY + 10, coin.mScale);
+        break;
+    case COIN_DIAMOND:
+        list.AddSprite(coin.mRenderOrder, Sprite::Diamond, coin.mPosX, coin.mPosY, coin.mScale);
+        break;
+    default:
+        break;
+    }
+}
+
+void CaptureMower(CaptureList& list, LawnMower& mower)
+{
+    Board& board = list.board;
+    const bool triggered = mower.mMowerState == MOWER_TRIGGERED;
+    const bool squished = mower.mMowerState == MOWER_SQUISHED;
+    float x = mower.mPosX + 6.0f;
+    float y = mower.mPosY - mower.mAltitude;
+    if (mower.mMowerType == LAWNMOWER_POOL || mower.mMowerType == LAWNMOWER_ROOF)
+    {
+        if (triggered)
+            x -= 10.0f;
+        if (mower.mMowerType == LAWNMOWER_POOL)
+            y -= triggered ? 7.0f : 33.0f;
+        else
+            y -= triggered ? 4.0f : 40.0f;
+    }
+
+    if (!squished)
+        list.AddSprite(mower.mRenderOrder, board.StageIsNight() ? Sprite::NightShadow : Sprite::PlantShadow,
+            mower.mPosX - 7.0f, mower.mPosY - mower.mAltitude + 47.0f);
+    if ((triggered || squished) && list.AddAnimation(board.mApp->ReanimationTryToGet(mower.mReanimID), mower.mRenderOrder, x, y))
+        return;
+
+    const auto type = mower.mMowerType == LAWNMOWER_LAWN && board.mSuperMowerMode ? LAWNMOWER_SUPER_MOWER : mower.mMowerType;
+    Drawable item;
+    item.order = mower.mRenderOrder;
+    item.kind = Kind::Mower;
+    item.type = static_cast<uint8_t>(type);
+    item.x = x;
+    item.y = y + 19.0f;
+    list.Add(std::move(item));
+}
+
+void CaptureGridItem(CaptureList& list, GridItem& item)
+{
+    Board& board = list.board;
+    const auto* reanim = board.mApp->ReanimationTryToGet(item.mGridItemReanimID);
+    if (reanim && reanim->mIsAttachment)
+        list.AddAnimation(reanim, item.mRenderOrder, 0, 0);
+    const float x = static_cast<float>(board.GridToPixelX(item.mGridX, item.mGridY));
+    const float y = static_cast<float>(board.GridToPixelY(item.mGridX, item.mGridY));
+    switch (item.mGridItemType)
+    {
+    case GRIDITEM_CRATER:
+        list.AddSprite(item.mRenderOrder, item.mGridItemCounter < 9000 ? Sprite::FadingCrater : Sprite::Crater,
+            x - 8.0f, y + 40.0f, 1, 0, board.StageIsNight() ? 1 : 0,
+            Color(255, 255, 255, std::clamp(item.mGridItemCounter * 255 / 25, 0, 255)));
+        break;
+    case GRIDITEM_LADDER:
+        list.AddSprite(item.mRenderOrder, Sprite::Ladder, x + 25.0f, y - 4.0f, 0.8f);
+        break;
+    case GRIDITEM_GRAVESTONE:
+    {
+        const int cel = (item.mGridX + item.mGridY * 3) % 5;
+        list.AddSprite(item.mRenderOrder, Sprite::Tombstone, x, y, 1, 0, cel);
+        list.AddSprite(item.mRenderOrder, Sprite::TombstoneMound, x, y, 1, 0, cel);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+Image* GetBackground(BackgroundType background)
+{
+    switch (background)
+    {
+    case BACKGROUND_1_DAY: return IMAGE_BACKGROUND1;
+    case BACKGROUND_2_NIGHT: return IMAGE_BACKGROUND2;
+    case BACKGROUND_3_POOL: return IMAGE_BACKGROUND3;
+    case BACKGROUND_4_FOG: return IMAGE_BACKGROUND4;
+    case BACKGROUND_5_ROOF: return IMAGE_BACKGROUND5;
+    case BACKGROUND_6_BOSS: return IMAGE_BACKGROUND6BOSS;
+    default: return nullptr;
+    }
+}
+
+void DrawSprite(Graphics* graphics, const Drawable& item)
+{
+    Image* image = *SpriteImages[item.type];
+    if (!image || image->mNumCols < 1 || image->mNumRows < 1)
+        return;
+    const int width = image->GetCelWidth();
+    const int height = image->GetCelHeight();
+    const Rect rect(width * std::min<int>(item.cel, image->mNumCols - 1), 0, width, height);
+    graphics->SetColorizeImages(true);
+    graphics->SetColor(item.tint);
+    if (item.a == 1.0f && item.b == 1.0f && item.c == 0.0f)
+    {
+        graphics->DrawImageF(image, item.x, item.y, rect);
+        return;
+    }
+    if (item.a == 0.0f || item.b == 0.0f)
+        return;
+    SexyTransform2D transform;
+    PvzpScaleRotateTransformMatrix(transform, item.x + width * 0.5f, item.y + height * 0.5f, item.c, item.a, item.b);
+    graphics->DrawImageMatrix(image, transform, rect);
+}
+
+void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
+{
+    const auto& definition = *anim.mDefinition;
+    const auto trackCount = static_cast<int>(item.groups.size());
+    const int frameEnd = item.frameStart + item.frameCount;
+    if (definition.mTracks.count != trackCount || !anim.mTrackInstances ||
+        frameEnd > definition.mTracks.tracks[0].mTransforms.count)
+        return;
+
+    anim.mAnimTime = item.phase / 65535.0f;
+    anim.mFrameStart = item.frameStart;
+    anim.mFrameCount = item.frameCount;
+    anim.mLoopType = static_cast<ReanimLoopType>(item.loop);
+    anim.mFilterEffect = static_cast<FilterEffect>(item.filter - 1);
+    anim.mColorOverride = item.tint;
+    anim.mOverlayMatrix.m00 = item.a;
+    anim.mOverlayMatrix.m01 = item.b;
+    anim.mOverlayMatrix.m02 = item.x;
+    anim.mOverlayMatrix.m10 = item.c;
+    anim.mOverlayMatrix.m11 = item.d;
+    anim.mOverlayMatrix.m12 = item.y;
+    unsigned visibleGroups = 0;
+    for (int index = 0; index < trackCount; ++index)
+    {
+        const auto group = item.groups[index];
+        if (group != HiddenTrack)
+        {
+            if (definition.mTracks.tracks[index].mTransforms.count < frameEnd)
+                return;
+            visibleGroups |= 1u << group;
+        }
+        anim.mTrackInstances[index].mRenderGroup = group == HiddenTrack ? RENDER_GROUP_HIDDEN : group;
+        anim.mTrackInstances[index].mImageOverride = nullptr;
+    }
+    for (const auto& [track, image] : item.overrides)
+        anim.mTrackInstances[track].mImageOverride = *OverrideImages[image];
+    if (item.clipBottom != std::numeric_limits<int16_t>::max())
+        graphics->ClipRect(0, 0, BOARD_WIDTH, item.clipBottom);
+    for (int group = 0; group <= RENDER_GROUP_MAX; ++group)
+        if (visibleGroups & (1u << group))
+            anim.DrawRenderGroup(graphics, group);
+}
+
+void DrawSourceHud(Graphics* graphics, const Frame& frame)
+{
+    if (IMAGE_SUNBANK)
+    {
+        graphics->DrawImage(IMAGE_SUNBANK, 6, 0);
+        PvzpDrawString(graphics, std::to_string(frame.sun), 40, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
+    }
+    if (!IMAGE_FLAGMETER || frame.waveCount == 0)
+        return;
+
+    constexpr int x = 97;
+    constexpr int y = 18;
+    const int width = IMAGE_FLAGMETER->GetCelWidth();
+    const int height = IMAGE_FLAGMETER->GetCelHeight();
+    graphics->DrawImageCel(IMAGE_FLAGMETER, x, y, 0);
+    const int portion = std::min(frame.waveProgress * 143 / PROGRESS_METER_COUNTER, width - 7);
+    if (portion > 0 && IMAGE_FLAGMETER->mHeight >= height * 2)
+    {
+        const Rect source(width - portion - 7, height, portion, height);
+        const Rect destination(x + source.mX, y, portion, height);
+        graphics->DrawImage(IMAGE_FLAGMETER, destination, source);
+    }
+    PvzpDrawString(graphics, std::to_string(frame.wave) + "/" + std::to_string(frame.waveCount),
+        x + width / 2, y + 14, FONT_DWARVENTODCRAFT12, Color(255, 235, 176), DS_ALIGN_CENTER);
+}
+}
+
+std::string Capture(Board& board)
+{
+    CaptureList list{board, {}};
+    for (Plant* plant : board.mPlants)
+        if (plant->mVisible && !plant->mDead && plant->mOnBungeeState == NOT_ON_BUNGEE)
+            CapturePlant(list, *plant);
+    for (Zombie* zombie : board.mZombies)
+        if (zombie->mVisible && !zombie->mDead)
+            CaptureZombie(list, *zombie);
+    for (LawnMower* mower : board.mLawnMowers)
+        if (mower->mVisible && !mower->mDead)
+            CaptureMower(list, *mower);
+    for (Coin* coin : board.mCoins)
+        if (coin->mVisible && !coin->mDead)
+            CaptureCoin(list, *coin);
+    for (Projectile* projectile : board.mProjectiles)
+        if (projectile->mVisible && !projectile->mDead)
+            CaptureProjectile(list, *projectile);
+    for (GridItem* item : board.mGridItems)
+        if (!item->mDead)
+            CaptureGridItem(list, *item);
+    for (const Reanimation* animation : board.mApp->mEffectSystem->mReanimationHolder->mReanimations)
+    {
+        if (!animation->mIsAttachment && animation->mRenderOrder >= RENDER_LAYER_GROUND && animation->mRenderOrder < RENDER_LAYER_FOG)
+            list.AddAnimation(animation, animation->mRenderOrder, 0, 0);
+    }
+
+    // Keep high-priority gameplay objects when a crowded field exceeds the packet cap.
+    size_t totalBytes = HeaderBytes;
+    std::vector<std::pair<int, std::string>> encoded;
+    encoded.reserve(list.items.size());
+    for (const auto& item : list.items)
+    {
+        Writer record;
+        WriteDrawable(record, item);
+        if (totalBytes + record.bytes.size() <= MaxPayloadBytes)
+        {
+            totalBytes += record.bytes.size();
+            encoded.emplace_back(item.order, std::move(record.bytes));
+        }
+    }
+    std::stable_sort(encoded.begin(), encoded.end(), [](const auto& first, const auto& second) { return first.first < second.first; });
+
+    Writer writer;
+    writer.bytes.reserve(totalBytes);
+    writer.Byte(Version);
+    writer.Byte(std::clamp<int>(board.mBackground, BACKGROUND_1_DAY, BACKGROUND_6_BOSS));
+    writer.Word(std::clamp(board.mSunMoney, 0, MaxSun));
+    const int waveCount = std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES);
+    writer.Byte(std::clamp(board.mCurrentWave, 0, waveCount));
+    writer.Byte(waveCount);
+    writer.Byte(std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER));
+    writer.Word(static_cast<unsigned>(encoded.size()));
+    for (const auto& [order, bytes] : encoded)
+        writer.bytes += bytes;
+
+    // The frame remains self-contained after an incomplete or dropped transport frame.
+    Writer compressed;
+    compressed.Byte(CompressedVersion);
+    compressed.Word(static_cast<unsigned>(writer.bytes.size()));
+    const size_t header = compressed.bytes.size();
+    if (writer.bytes.size() > header)
+    {
+        uLongf capacity = static_cast<uLongf>(writer.bytes.size() - header - 1);
+        compressed.bytes.resize(header + capacity);
+        if (compress2(reinterpret_cast<Bytef*>(compressed.bytes.data() + header), &capacity,
+            reinterpret_cast<const Bytef*>(writer.bytes.data()), static_cast<uLong>(writer.bytes.size()), Z_BEST_SPEED) == Z_OK)
+        {
+            compressed.bytes.resize(header + capacity);
+            return std::move(compressed.bytes);
+        }
+    }
+    return std::move(writer.bytes);
+}
+
+bool Decode(std::string_view payload, Snapshot& snapshot)
+{
+    if (payload.empty() || payload.size() > MaxPayloadBytes)
+        return false;
+    std::string uncompressed;
+    if (static_cast<uint8_t>(payload.front()) == CompressedVersion)
+    {
+        Reader envelope{payload};
+        envelope.Byte();
+        const auto expected = envelope.Word();
+        if (!envelope.valid || expected < HeaderBytes || expected > MaxPayloadBytes || envelope.remaining.empty())
+            return false;
+        uncompressed.resize(expected);
+        uLongf size = expected;
+        if (uncompress(reinterpret_cast<Bytef*>(uncompressed.data()), &size,
+            reinterpret_cast<const Bytef*>(envelope.remaining.data()), static_cast<uLong>(envelope.remaining.size())) != Z_OK || size != expected)
+            return false;
+        payload = uncompressed;
+    }
+    Reader reader{payload};
+    if (reader.Byte() != Version)
+        return false;
+    const auto background = reader.Byte();
+    const int sun = reader.Word();
+    const int wave = reader.Byte();
+    const int waveCount = reader.Byte();
+    const int waveProgress = reader.Byte();
+    const size_t count = reader.Word();
+    // Six bytes of position and identity, followed by at least five bytes of data.
+    if (!reader.valid || background > BACKGROUND_6_BOSS || sun > MaxSun || waveCount > MAX_ZOMBIE_WAVES ||
+        wave > waveCount || waveProgress > PROGRESS_METER_COUNTER || count > MaxDrawables || count > reader.remaining.size() / 11)
+        return false;
+    auto frame = std::make_shared<Frame>();
+    frame->background = static_cast<BackgroundType>(background);
+    frame->sun = sun;
+    frame->wave = wave;
+    frame->waveCount = waveCount;
+    frame->waveProgress = waveProgress;
+    frame->items.reserve(count);
+    for (size_t index = 0; index < count; ++index)
+    {
+        Drawable item;
+        if (!ReadDrawable(reader, item))
+            return false;
+        frame->items.push_back(std::move(item));
+    }
+    if (!reader.remaining.empty())
+        return false;
+    snapshot.frame = std::move(frame);
+    return true;
+}
+
+void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
+{
+    if (!snapshot.frame)
+        return;
+    Graphics lawn(*graphics);
+    lawn.ClipRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+    lawn.SetLinearBlend(true);
+    Image* background = GetBackground(snapshot.frame->background);
+    if (!background)
+        background = IMAGE_BACKGROUND1;
+    if (background)
+        lawn.DrawImage(background, -BOARD_OFFSET, 0);
+
+    // These short-lived reanimations have no holder, attachments or update loop.
+    std::array<std::unique_ptr<Reanimation>, NUM_REANIMS> animations;
+    for (const auto& item : snapshot.frame->items)
+    {
+        Graphics itemGraphics(lawn);
+        switch (item.kind)
+        {
+        case Kind::Animation:
+        {
+            if (item.type >= gReanimatorDefCount)
+                break;
+            auto& animation = animations[item.type];
+            if (!animation)
+            {
+                animation = std::make_unique<Reanimation>();
+                animation->ReanimationInitializeType(0, 0, static_cast<ReanimationType>(item.type));
+            }
+            DrawAnimation(&itemGraphics, item, *animation);
+            break;
+        }
+        case Kind::Sprite:
+            DrawSprite(&itemGraphics, item);
+            break;
+        case Kind::PlantCel:
+        {
+            const auto seed = static_cast<SeedType>(item.type);
+            Image* image = Plant::GetImage(seed);
+            if (image && image->mNumCols > 0)
+                PvzpDrawImageCelF(&itemGraphics, image, item.x, item.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
+            break;
+        }
+        case Kind::SquishedPlant:
+            itemGraphics.SetScale(1.0f, 0.25f, item.x, item.y + 60.0f);
+            Plant::DrawSeedType(&itemGraphics, static_cast<SeedType>(item.type), SEED_NONE, VARIATION_NORMAL, item.x, item.y + 60.0f);
+            break;
+        case Kind::Mower:
+            board.mApp->mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
+            break;
+        }
+    }
+    DrawSourceHud(&lawn, *snapshot.frame);
+}
+}

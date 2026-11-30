@@ -50,7 +50,7 @@
 | **macOS** | Executable dir (resources); per-user app-data (saves/caches) | Fully supported |
 | **BSD Family** | Executable dir (resources); per-user app-data (saves/caches) | Supported (verified on FreeBSD) |
 | **Haiku** | Executable dir (resources); per-user app-data (saves/caches) | Partially works (no music) |
-| **Android** | `Android/data/io.github.wszqkzqk.pvzportable/files/` | Fully supported |
+| **Android** | `Android/data/io.github.shuying.pvzrelay/files/` | Fully supported |
 | **iOS / iPadOS** | App Documents directory (via iOS Files app / Finder) | Supported (sideload via unsigned IPA) |
 | **Web (WASM)** | Browser IndexedDB (saves); resources loaded locally at runtime | Fully supported (requires HTTP server) |
 | **Nintendo Switch** | `sdmc:/switch/PvZPortable` | Works on real hardware (Kenji-NX crashes on boot) |
@@ -110,7 +110,7 @@ Download the prebuilt `arm64-v8a` APK from [Releases](https://github.com/wszqkzq
 4. **Managing Data Later:** Long-press the app icon in your launcher and select **Manage Data** to re-import resources or import/export save files.
 
 *Notes:*
-- All files are stored under `Android/data/io.github.wszqkzqk.pvzportable/files/`. Imports and exports use the Android Storage Access Framework (SAF), so no broad storage permissions are required.
+- All files are stored under `Android/data/io.github.shuying.pvzrelay/files/`. Debug builds use the .debug application ID and a separate directory. Imports and exports use the Android Storage Access Framework (SAF), so no broad storage permissions are required.
 - The Android build preserves the desktop game's 4:3 aspect ratio and mouse-driven interaction model via SDL3 touch-to-mouse mapping, without mobile-specific UI redesigns.
 
 ### iOS / iPadOS
