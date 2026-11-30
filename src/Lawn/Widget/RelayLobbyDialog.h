@@ -32,7 +32,7 @@ private:
 	void DrawAvatarPicker(Graphics* g, const Rect& thePanel);
 	void DrawPlayerCard(Graphics* g, const Rect& theCard, const std::string& theHeading);
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	using RoomInfo = RelayClient::RoomInfo;
 	using RoomListing = RelayClient::RoomListing;
 	static constexpr int RoomRowCount = 4;
@@ -72,6 +72,7 @@ private:
 	bool mConfirmKick = false;
 	bool mJoiningHost = false;
 	bool mLeavingRoom = false;
+	bool mPublicUnavailable = false;
 #endif
 
 	std::unique_ptr<LawnStoneButton> mRoomButton;

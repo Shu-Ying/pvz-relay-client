@@ -27,12 +27,14 @@ public:
 	{
 		int capacity = 2, difficulty = 1, port = 27015;
 		std::string name, password;
+		bool crossNetwork = true;
 	};
 	struct RoomListing
 	{
 		std::string id, address, name, host;
 		int port = 0, capacity = 0, occupied = 0, difficulty = 1;
 		bool locked = false;
+		bool crossNetwork = false;
 	};
 	struct RoomMember
 	{
@@ -50,6 +52,7 @@ public:
 		int capacity = 0, difficulty = 1, port = 27015;
 		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
 		bool locked = false;
+		bool crossNetwork = false;
 		std::string name, id, password;
 		std::vector<RoomMember> members;
 	};
@@ -61,18 +64,21 @@ public:
 	static void StartHostService();
 	static void StopHostService();
 	static bool RoomServiceAvailable();
-	static bool CreateHosted(const RoomSettings& theSettings, std::string& theRoomId, std::string& theError);
+	static bool CreateHosted(const RoomSettings& theSettings, std::string_view theHostName,
+		std::string& theRoomId, std::string& theError);
 	static std::unique_ptr<RelayClient> ConnectRoom(std::string_view theAddress, int thePort,
 		std::string_view theRoomId, std::string_view theIdentity, int theAvatar, std::string_view theName,
-		std::string_view thePassword, bool theHost = false);
+		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false);
 	static std::string LocalIdentity();
-	static std::vector<RoomListing> DiscoverRooms();
+	static std::vector<RoomListing> DiscoverRooms(bool& thePublicUnavailable);
 	~RelayClient();
 
 	Status PollJoin();
 	Status GetStatus() const;
 	void Update(Board& theBoard);
 	void PollRoom(Board* theBoard);
+	void SuspendRoom();
+	void ResumeRoom();
 	bool IsRoom() const;
 	bool IsRoomConnected() const;
 	bool IsRoomClosed() const;

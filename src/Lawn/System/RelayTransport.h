@@ -19,6 +19,8 @@ public:
 	// Either copy all bytes into the ordered send queue or accept none.
 	virtual SendResult TrySend(std::string_view bytes) = 0;
 	virtual void Close() = 0;
+	virtual std::string_view Path() const { return {}; }
+	virtual std::string_view Error() const { return {}; }
 };
 
 std::unique_ptr<RelayTransport> MakeRelayTcpTransport(std::string_view host, int port);

@@ -27,6 +27,7 @@
 #include "widget/Widget.h"
 #include <array>
 #include <memory>
+#include <string>
 #include <vector>
 using namespace Sexy;
 
@@ -34,7 +35,7 @@ class Board;
 class LawnApp;
 class GameButton;
 class ToolTipWidget;
-enum class RelayPerk;
+struct RelayPerkDefinition;
 namespace Sexy
 {
 	class MTRand;
@@ -73,21 +74,25 @@ private:
 		SeedChooserScreen_Store = 105,
 		SeedChooserScreen_Imitater = 106
 	};
-	bool mRelaySelectionConfirmed = false;
-	enum class RelayOpeningStage { Perk, Plant, Copy, Equip };
+	enum class RelayOpeningStage { Perk, Plant, Copy, Equip, Ready };
 	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Perk;
-	std::array<RelayPerk, 3> mRelayPerkOptions{};
+	std::array<const RelayPerkDefinition*, 3> mRelayPerkOptions{};
 	std::array<SeedType, 3> mRelayPlantOptions{};
-	std::vector<RelayPerk> mRelayPerkPool;
+	std::vector<const RelayPerkDefinition*> mRelayPerkPool;
+	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
 	std::vector<SeedType> mRelayPlantPool;
-	std::array<SeedType, 4> mRelayOwnedSeeds{};
-	std::array<bool, 4> mRelayEquipped{true, true, true, false};
+	std::vector<SeedType> mRelayOwnedSeeds;
 	SeedType mRelayCopyType = SEED_NONE;
 	int mRelayPressedOption = -1;
 	int mRelayRefreshCount = 0;
 	bool mRelayRefreshSaveFailed = false;
 
 	void InitRelayOpening();
+	void BeginRelayLoadout();
+	void ShowRelayReady();
+	bool IsRelayDraft() const;
+	bool HasSeedForChooser(SeedType theSeedType) const;
+	std::string GetRelayOpeningStatus() const;
 	void DrawRelayOpening(Graphics* g);
 	int RelayOpeningOptionCount() const;
 	int RelayOpeningHitTest(int x, int y) const;

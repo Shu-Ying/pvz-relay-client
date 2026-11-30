@@ -38,37 +38,44 @@
             android:visibility="gone"
             android:layout_marginBottom="16dp" />
 
-        <!-- Import game resources section -->
-        <TextView
+        <LinearLayout
+            android:id="@+id/game_resource_import"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/section_import_resources"
-            android:textSize="18sp"
-            android:textStyle="bold"
-            android:textColor="#FFFFFFFF"
-            android:layout_marginBottom="8dp" />
+            android:orientation="vertical">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/import_help"
-            android:textSize="13sp"
-            android:textColor="#FFCCCCCC"
-            android:layout_marginBottom="12dp" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/section_import_resources"
+                android:textSize="18sp"
+                android:textStyle="bold"
+                android:textColor="#FFFFFFFF"
+                android:layout_marginBottom="8dp" />
 
-        <Button
-            android:id="@+id/btn_pick_zip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/btn_pick_zip"
-            android:layout_marginBottom="8dp" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/import_help"
+                android:textSize="13sp"
+                android:textColor="#FFCCCCCC"
+                android:layout_marginBottom="12dp" />
 
-        <Button
-            android:id="@+id/btn_pick_dir"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/btn_pick_dir"
-            android:layout_marginBottom="24dp" />
+            <Button
+                android:id="@+id/btn_pick_zip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/btn_pick_zip"
+                android:layout_marginBottom="8dp" />
+
+            <Button
+                android:id="@+id/btn_pick_dir"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/btn_pick_dir"
+                android:layout_marginBottom="24dp" />
+
+        </LinearLayout>
 
         <!-- Save data section -->
         <TextView
@@ -99,6 +106,13 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/btn_import_save_dir"
+            android:layout_marginBottom="8dp" />
+
+        <Button
+            android:id="@+id/btn_export_network_log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/btn_export_network_log"
             android:layout_marginBottom="32dp" />
 
         <!-- Launch -->

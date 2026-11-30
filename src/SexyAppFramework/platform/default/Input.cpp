@@ -615,11 +615,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 			case SDL_EVENT_WILL_ENTER_BACKGROUND:
 				mMinimized = true;
+				ApplicationBackgrounded();
 				RehupFocus();
 				break;
 
 			case SDL_EVENT_DID_ENTER_FOREGROUND:
 				mMinimized = false;
+				ApplicationForegrounded();
 				RehupFocus();
 				mWidgetManager->MarkAllDirty();
 				break;

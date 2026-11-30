@@ -540,6 +540,8 @@ public:
 
 	virtual void			GotFocus();
 	virtual void			LostFocus();
+	virtual void			ApplicationBackgrounded() {}
+	virtual void			ApplicationForegrounded() {}
 	virtual bool			DebugKeyDown(int theKey);
 	virtual void			CloseRequestAsync();
 	void					InitInput();

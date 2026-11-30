@@ -252,6 +252,36 @@ elseif (NINTENDO_SWITCH)
 elseif (ANDROID)
 	target_link_libraries(pvz-portable PRIVATE GLESv2 EGL android log)
 	set_target_properties(pvz-portable PROPERTIES OUTPUT_NAME "main")
+
+	set(RELAY_SERVER_DIR "${PROJECT_SOURCE_DIR}/../server")
+	if((ANDROID_ABI STREQUAL "arm64-v8a" OR CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+			AND EXISTS "${RELAY_SERVER_DIR}/Cargo.toml")
+		find_program(RELAY_CARGO_EXECUTABLE cargo REQUIRED)
+		set(RELAY_RUST_TARGET "aarch64-linux-android")
+		# The NDK legacy toolchain uses CMAKE_SYSTEM_VERSION=1 internally.
+		set(RELAY_NDK_TARGET "${CMAKE_C_COMPILER_TARGET}")
+		if(NOT RELAY_NDK_TARGET)
+			set(RELAY_NDK_TARGET "${RELAY_RUST_TARGET}${CMAKE_SYSTEM_VERSION}")
+		endif()
+		set(RELAY_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/relay-rust")
+		set(RELAY_ANDROID_LIBRARY "${RELAY_CARGO_TARGET_DIR}/${RELAY_RUST_TARGET}/release/libpvz_relay.a")
+		add_custom_target(pvz-relay-android-build
+			COMMAND "${CMAKE_COMMAND}" -E env
+				"CC_aarch64_linux_android=${CMAKE_C_COMPILER}"
+				"AR_aarch64_linux_android=${CMAKE_AR}"
+				"CFLAGS_aarch64_linux_android=--target=${RELAY_NDK_TARGET}"
+				"CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${CMAKE_C_COMPILER}"
+				"CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=--target=${RELAY_NDK_TARGET}"
+				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
+				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
+				--lib --features p2p --release --locked
+			BYPRODUCTS "${RELAY_ANDROID_LIBRARY}"
+			VERBATIM
+		)
+		add_dependencies(pvz-portable pvz-relay-android-build)
+		target_link_libraries(pvz-portable PRIVATE "${RELAY_ANDROID_LIBRARY}" android log dl m unwind)
+		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_ANDROID_P2P=1)
+	endif()
 elseif (IOS)
 	target_link_libraries(pvz-portable PRIVATE
 		"-framework Foundation"

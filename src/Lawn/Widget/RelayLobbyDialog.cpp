@@ -26,7 +26,7 @@ constexpr int RoomPanelHeight = 120;
 constexpr Color Gold(244, 221, 158);
 constexpr Color Parchment(254, 241, 199);
 constexpr Color Moss(190, 224, 128);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 constexpr int JoinButtonId = 1122;
 constexpr int PreviousButtonId = 1123;
 constexpr int NextButtonId = 1124;
@@ -47,7 +47,7 @@ void DrawRoomPanel(Graphics* g, const Rect& theRect, const Color& theBackground)
 	g->FillRect(theRect.mX + 1, theRect.mY + 1, theRect.mWidth - 2, theRect.mHeight - 2);
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 const RelayClient::RoomMember* SeatMember(const RelayClient::RoomInfo& theRoom, int theSeat)
 {
 	const auto aMember = std::find_if(theRoom.members.begin(), theRoom.members.end(),
@@ -102,7 +102,7 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 {
 	static_assert(RelayAvatarPresets.size() == AvatarPresetCount);
 	mRoomButton = MakeButton(RoomButtonId, this, mApp->GetString("RELAY_CREATE_ROOM", "Create Room"));
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	mDirectButton = MakeButton(DirectButtonId, this, mApp->GetString("RELAY_DIRECT_CONNECT", "Direct Connect"));
 	mJoinButton = MakeButton(JoinButtonId, this, mApp->GetString("RELAY_ROOM_JOIN", "Join Room"));
 	mPreviousButton = MakeButton(PreviousButtonId, this, mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"));
@@ -135,7 +135,7 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	}
 	mLawnYesButton->SetLabel(mApp->GetString("RELAY_SOLO_ADVENTURE", "Solo Adventure"));
 	mLawnNoButton->SetLabel(mApp->GetString("RELAY_LOBBY_BACK", "Back"));
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	CalcSize(560 - mHeaderFont->StringWidth(mDialogHeader), 326);
 	UpdateRoomControls();
 #else
@@ -154,7 +154,7 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 	AddWidget(mAvatarButton.get());
 	for (const auto& aChoice : mAvatarChoices)
 		AddWidget(aChoice.get());
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	for (const auto& aRow : mRoomRows)
 		AddWidget(aRow.get());
 	for (const auto& aSeat : mSeatButtons)
@@ -166,7 +166,7 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 
 void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	for (auto* aButton : {mJoinButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
 		RemoveWidget(aButton);
 	for (const auto& aSeat : mSeatButtons)
@@ -186,7 +186,7 @@ void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	LawnDialog::Resize(theX, theY, theWidth, theHeight);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	const int aLeft = GetLeft() + 23;
 	const int aTop = GetTop();
 	const int aWidth = GetWidth() - 46;
@@ -231,7 +231,7 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 void RelayLobbyDialog::Draw(Graphics* g)
 {
 	LawnDialog::Draw(g);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20, LanPanelHeight);
 	DrawRoomPanel(g, aPanel, Color(73, 48, 32));
 	if (mAvatarPickerOpen)
@@ -288,7 +288,7 @@ void RelayLobbyDialog::Draw(Graphics* g)
 void RelayLobbyDialog::Update()
 {
 	LawnDialog::Update();
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	if (mApp->mRelay && mApp->mRelay->IsRoom())
 	{
 		auto& aRelay = *mApp->mRelay;
@@ -299,8 +299,13 @@ void RelayLobbyDialog::Update()
 				mApp->mRelayLobbyNotice = RelayRoomError(*mApp, anError.empty() ? "DISCONNECTED" : anError);
 			if (mJoiningHost)
 				RelayClient::StopHostService();
+			mJoiningHost = false;
 			mApp->mRelay.reset();
-			mApp->KillDialog(DIALOG_RELAY);
+			auto* aForm = static_cast<RelayDialog*>(mApp->GetDialog(DIALOG_RELAY));
+			if (aForm && aForm->IsRegisteringRoom())
+				aForm->RegistrationFailed(mApp->mRelayLobbyNotice);
+			else
+				mApp->KillDialog(DIALOG_RELAY);
 			ClearSeatSelection();
 			mRoomStatus.clear();
 			mLastDiscovery = 0;
@@ -311,6 +316,8 @@ void RelayLobbyDialog::Update()
 				mRoomStatus = RelayRoomError(*mApp, anError);
 			if (const auto* aRoom = WaitingRoom())
 			{
+				if (auto* aForm = static_cast<RelayDialog*>(mApp->GetDialog(DIALOG_RELAY)); aForm && aForm->IsRegisteringRoom())
+					mApp->KillDialog(DIALOG_RELAY);
 				mJoiningHost = false;
 				const auto* aMember = SeatMember(*aRoom, mInspectedSeat);
 				if (!aMember || aMember->id != mInspectedMember)
@@ -329,7 +336,7 @@ void RelayLobbyDialog::Update()
 	if (!mApp->mRelay && !mAvatarPickerOpen && (!mLastDiscovery || aTime - mLastDiscovery >= 300))
 	{
 		mLastDiscovery = aTime;
-		mRooms = RelayClient::DiscoverRooms();
+		mRooms = RelayClient::DiscoverRooms(mPublicUnavailable);
 		const int aLastPage = std::max(0, (static_cast<int>(mRooms.size()) - 1) / RoomRowCount);
 		if (const auto* aRoom = SelectedRoom())
 			mRoomPage = static_cast<int>(aRoom - mRooms.data()) / RoomRowCount;
@@ -345,7 +352,7 @@ void RelayLobbyDialog::Update()
 
 void RelayLobbyDialog::BeginRoomConnection(bool theHost)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	mJoiningHost = theHost;
 	mLeavingRoom = false;
 	mRoomStatus.clear();
@@ -357,18 +364,27 @@ void RelayLobbyDialog::BeginRoomConnection(bool theHost)
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 {
 	const auto aLeft = thePanel.mX + 13;
 	const auto aCenter = thePanel.mX + thePanel.mWidth / 2;
-	PvzpDrawString(g, mApp->GetString("RELAY_ROOMS_NEARBY", "Rooms on this network"), aLeft, thePanel.mY + 19,
+#ifdef PVZ_RELAY_ANDROID_P2P
+	const auto aHeading = mApp->GetString("RELAY_ROOMS_PUBLIC", "Online Rooms");
+	const auto aHint = mPublicUnavailable
+		? mApp->GetString("RELAY_PUBLIC_UNAVAILABLE", "Check the signaling address and network.")
+		: mApp->GetString("RELAY_ROOMS_PUBLIC_HINT", "Create an online room on Windows to join here.");
+#else
+	const auto aHeading = mApp->GetString("RELAY_ROOMS_NEARBY", "Rooms on this network");
+	const auto aHint = mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
+#endif
+	PvzpDrawString(g, aHeading, aLeft, thePanel.mY + 19,
 		FONT_DWARVENTODCRAFT15, Parchment, DS_ALIGN_LEFT);
 	if (mRooms.empty())
 	{
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOMS_NONE", "No rooms found"), aCenter, thePanel.mY + 57,
 			FONT_DWARVENTODCRAFT18, Parchment, DS_ALIGN_CENTER);
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address."),
+		PvzpDrawString(g, aHint,
 			aCenter, thePanel.mY + 80, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
 		DrawPlayerCard(g, Rect(aCenter - 145, thePanel.mY + 107, 290, 63),
 			mApp->GetString("RELAY_LOBBY_LOCAL_PLAYER", "Local player"));
@@ -387,7 +403,9 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			const int aTitleWidth = aRow.mWidth * 37 / 100;
 			const int aHostWidth = aRow.mWidth * 26 / 100;
 			const int aTextY = aRow.mY + 18;
-			const auto aName = aRoom.name.empty() ? mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room") : aRoom.name;
+			const auto aDefaultName = aRoom.crossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
+				: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room");
+			const auto aName = aRoom.name.empty() ? aDefaultName : aRoom.name;
 			const auto aHost = aRoom.host.empty() ? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : aRoom.host;
 			DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aRow.mX + 8, aTextY, aTitleWidth - 12);
 			DrawClippedLine(g, aHost, FONT_BRIANNETOD12, Gold, aRow.mX + aTitleWidth, aTextY, aHostWidth - 8);
@@ -395,7 +413,8 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			const auto aDifficulty = RelayDifficultyName(*mApp, aRoom.difficulty);
 			const auto aLock = aRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
 				: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-			const auto aDetails = std::format("{}/{}   {}   {}", aRoom.occupied, aRoom.capacity, aDifficulty, aLock);
+			const auto aDetails = aRoom.crossNetwork ? std::format("{}/{}   {}", aRoom.occupied, aRoom.capacity, aLock)
+				: std::format("{}/{}   {}   {}", aRoom.occupied, aRoom.capacity, aDifficulty, aLock);
 			PvzpDrawString(g, aDetails, aRow.mX + aRow.mWidth - 8, aTextY, FONT_BRIANNETOD12, Gold, DS_ALIGN_RIGHT);
 		}
 		if (static_cast<int>(mRooms.size()) > RoomRowCount)
@@ -440,7 +459,9 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	const auto aLeft = thePanel.mX + 13;
 	const auto aCenter = thePanel.mX + thePanel.mWidth / 2;
 	const int aHeaderWidth = mAvatarButton->mX - aLeft - 8;
-	const auto aName = theRoom.name.empty() ? mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room") : theRoom.name;
+	const auto aDefaultName = theRoom.crossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
+		: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room");
+	const auto aName = theRoom.name.empty() ? aDefaultName : theRoom.name;
 	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT18, Parchment, aLeft, thePanel.mY + 22, aHeaderWidth);
 	const auto aDifficulty = RelayDifficultyName(*mApp, theRoom.difficulty);
 	const auto aLocked = theRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
@@ -579,6 +600,10 @@ void RelayLobbyDialog::UpdateRoomControls()
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, isBrowsing || isConnected);
 	ShowButton(*mDirectButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
+#ifdef PVZ_RELAY_ANDROID_P2P
+	ShowButton(*mRoomButton, false);
+	ShowButton(*mDirectButton, false);
+#endif
 	ShowButton(*mJoinButton, !isInRoom && !mAvatarPickerOpen, isBrowsing && canJoin);
 	ShowButton(*mAvatarButton, !isViewingProfile, mAvatarPickerOpen || (isInRoom ? isConnected : !isLoading));
 	ShowButton(*mPreviousButton, isBrowsing && hasPages, mRoomPage > 0);
@@ -672,6 +697,20 @@ void RelayLobbyDialog::JoinSelectedRoom()
 	const auto* aRoom = SelectedRoom();
 	if (mApp->mRelay || !aRoom || aRoom->occupied >= aRoom->capacity)
 		return;
+	if (aRoom->crossNetwork && !aRoom->locked)
+	{
+		const auto aNickname = mApp->mPlayerInfo ? mApp->mPlayerInfo->mName : "";
+		mApp->mRelay = RelayClient::ConnectRoom({}, 0, aRoom->id, RelayClient::LocalIdentity(),
+			GetSelectedAvatar(), aNickname, {}, false, true);
+		if (mApp->mRelay)
+		{
+			mApp->mRelayLobbyNotice.clear();
+			BeginRoomConnection(false);
+		}
+		else
+			mApp->mRelayLobbyNotice = RelayRoomError(*mApp, "WAN_TIMEOUT");
+		return;
+	}
 	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Discovered, aRoom);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	mApp->AddDialog(DIALOG_RELAY, aDialog);
@@ -807,7 +846,7 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 			SetAvatarPickerOpen(false);
 		return;
 	}
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	if (theId >= FirstRoomRowId && theId < FirstRoomRowId + RoomRowCount)
 	{
 		SelectRoomRow(theId - FirstRoomRowId);
@@ -871,10 +910,9 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		{
 			mRoomStatus.clear();
 			mApp->mRelayLobbyNotice.clear();
-			if (!aRoom)
+			if (!aRoom && mJoiningHost)
 			{
-				if (mJoiningHost)
-					RelayClient::StopHostService();
+				RelayClient::StopHostService();
 				mApp->mRelay.reset();
 				mJoiningHost = false;
 			}
@@ -891,7 +929,7 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 #endif
 	switch (theId)
 	{
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(PVZ_RELAY_ANDROID_P2P)
 	case RoomButtonId:
 		SetRoomOpen(!mRoomOpen);
 		break;
@@ -938,7 +976,7 @@ void RelayLobbyDialog::KeyDown(KeyCode theKey)
 		}
 		return;
 	}
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	if (const auto* aRoom = WaitingRoom())
 	{
 		if (mShowingProfile)
@@ -995,8 +1033,10 @@ void RelayLobbyDialog::KeyDown(KeyCode theKey)
 	}
 	if (theKey == KEYCODE_ESCAPE)
 		ButtonDepress(Dialog::ID_NO);
+#ifdef _WIN32
 	else if (theKey == KEYCODE_RETURN && !mApp->mRelay)
 		OpenRoomForm(false);
+#endif
 #else
 	if (theKey == KEYCODE_ESCAPE)
 		ButtonDepress(Dialog::ID_NO);
@@ -1032,7 +1072,7 @@ void RelayLobbyDialog::SetAvatarPickerOpen(bool theOpen)
 		aChoice->mVisible = theOpen;
 		aChoice->mMouseVisible = theOpen;
 	}
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	UpdateRoomControls();
 #endif
 	MarkDirty();
@@ -1043,7 +1083,7 @@ void RelayLobbyDialog::SelectAvatar(int theIndex)
 	mSelectedAvatar = theIndex;
 	if (mApp->mPlayerInfo)
 		mApp->mPlayerInfo->SaveRelayAvatarId(RelayAvatarPresets[theIndex].savedId);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	if (mApp->mRelay && mApp->mRelay->IsRoom())
 	{
 		mRoomStatus.clear();

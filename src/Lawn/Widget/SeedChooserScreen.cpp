@@ -54,21 +54,6 @@ constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_
 // One stored coin unit is worth ten in the balance display.
 constexpr int RelayRefreshCosts[] = {20, 100, 300, 1000};
 
-constexpr struct
-{
-	RelayPerk perk;
-	const char* nameKey;
-	const char* name;
-	const char* key;
-	const char* english;
-} RelayOpeningPerks[] = {
-	{RelayPerk::Damage, "RELAY_PERK_DAMAGE_NAME", "Damage", "RELAY_PERK_DAMAGE", "Plants deal 10% more damage."},
-	{RelayPerk::PlantSpeed, "RELAY_PERK_PLANT_SPEED_NAME", "Haste", "RELAY_PERK_PLANT_SPEED", "Plants attack and produce sun 10% more often."},
-	{RelayPerk::PlantHealth, "RELAY_PERK_PLANT_HEALTH_NAME", "Health", "RELAY_PERK_PLANT_HEALTH", "Plants have 10% more health."},
-	{RelayPerk::SeedCooldown, "RELAY_PERK_SEED_COOLDOWN_NAME", "Cooldown", "RELAY_PERK_SEED_COOLDOWN", "Seed packet recharge time is reduced by 5%."},
-	{RelayPerk::FallingSunRate, "RELAY_PERK_FALLING_SUN_RATE_NAME", "Falling Sun", "RELAY_PERK_FALLING_SUN_RATE", "Sun falls from the sky 10% more often."},
-};
-
 Rect RelayDraftCardRect(int theWidth, int theCount, int theIndex)
 {
 	return Rect((theWidth - (222 * theCount - 18)) / 2 + 222 * theIndex, 180, 204, 244);
@@ -80,14 +65,9 @@ Rect RelayRefreshButtonRect(int theWidth, int theCount, int theIndex)
 	return Rect(aCard.mX + 2, 434, aCard.mWidth - 4, 44);
 }
 
-Rect RelayOpeningFooterRect(int theWidth, bool theSlabs)
+Rect RelayOpeningFooterRect(int theWidth)
 {
-	return Rect(theWidth / 2 - 120, theSlabs ? 514 : 464, 240, 46);
-}
-
-Rect RelayEquipButtonRect(int theWidth, int theOption)
-{
-	return Rect(theWidth / 2 - 260, 179 + 65 * theOption, 520, 46);
+	return Rect(theWidth / 2 - 120, 514, 240, 46);
 }
 
 template <typename Option, size_t Size>
@@ -307,11 +287,13 @@ SeedChooserScreen::SeedChooserScreen()
 
 void SeedChooserScreen::InitRelayOpening()
 {
-	for (const auto& aPerk : RelayOpeningPerks)
-		mRelayPerkPool.push_back(aPerk.perk);
+	mRelayOwnedSeeds.assign(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds));
+	for (const auto& aPerk : GetRelayPerkDefinitions())
+	{
+		if (mApp->GetRelayPerks().CanOffer(aPerk, mRelayOwnedSeeds))
+			mRelayPerkPool.push_back(&aPerk);
+	}
 
-	mRelayOwnedSeeds.fill(SEED_NONE);
-	std::copy(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds), mRelayOwnedSeeds.begin());
 	for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
@@ -322,14 +304,70 @@ void SeedChooserScreen::InitRelayOpening()
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
 	if (mRelayPerkPool.empty())
 	{
-		mBoard->ApplyRelayOpeningPerk(RelayPerk::None);
-		mRelayOpeningStage = mRelayPlantPool.empty() ? RelayOpeningStage::Equip : RelayOpeningStage::Plant;
+		mBoard->ApplyRelayOpeningPerk(nullptr);
+		if (mRelayPlantPool.empty())
+			BeginRelayLoadout();
+		else
+			mRelayOpeningStage = RelayOpeningStage::Plant;
 	}
+}
+
+void SeedChooserScreen::BeginRelayLoadout()
+{
+	SeedBank& aBank = *mBoard->mSeedBank;
+	if (mRelayOwnedSeeds.size() <= static_cast<size_t>(aBank.mNumPackets))
+	{
+		for (size_t i = 0; i < mRelayOwnedSeeds.size(); ++i)
+		{
+			const SeedType aSeed = mRelayOwnedSeeds[i];
+			aBank.mSeedPackets[i].SetPacketType(aSeed, aSeed == SEED_IMITATER ? mRelayCopyType : SEED_NONE);
+		}
+		ShowRelayReady();
+		return;
+	}
+
+	mRelayOpeningStage = RelayOpeningStage::Equip;
+	mStartButton->SetLabel(mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
+	UpdateImitaterButton();
+}
+
+void SeedChooserScreen::ShowRelayReady()
+{
+	mRelayOpeningStage = RelayOpeningStage::Ready;
+	RemoveToolTip();
+	mStartButton->SetLabel(mApp->GetString("RELAY_ROOM_READY", "Ready"));
+	mStartButton->mDrawStoneButton = true;
+	const Rect aButton = RelayOpeningFooterRect(mApp->mWidth);
+	mStartButton->Resize(aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight);
+	EnableStartButton(CanChooseRelayOpeningOption());
+}
+
+bool SeedChooserScreen::IsRelayDraft() const
+{
+	return mApp->IsRelayRoomMatch() && mRelayOpeningStage != RelayOpeningStage::Equip && mRelayOpeningStage != RelayOpeningStage::Ready;
+}
+
+bool SeedChooserScreen::HasSeedForChooser(SeedType theSeedType) const
+{
+	if (mApp->IsRelayRoomMatch())
+		return std::find(mRelayOwnedSeeds.begin(), mRelayOwnedSeeds.end(), theSeedType) != mRelayOwnedSeeds.end();
+	return mApp->HasSeedType(theSeedType);
+}
+
+std::string SeedChooserScreen::GetRelayOpeningStatus() const
+{
+	if (mApp->IsLeavingRelayRoom())
+		return mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
+	if (!mApp->mRelay->IsRoomConnected())
+		return mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+	if (mApp->IsRelayReady())
+		return mApp->GetString("RELAY_MATCH_PICK_WAIT", "Waiting for teammates to ready up...");
+	return {};
 }
 
 bool SeedChooserScreen::CanChooseRelayOpeningOption() const
 {
-	return !mRelaySelectionConfirmed && !mApp->IsLeavingRelayRoom() && mApp->mRelay->IsRoomConnected() && mApp->GetDialogCount() == 0;
+	return !mApp->IsRelayReady() && !mApp->IsLeavingRelayRoom() && mApp->mRelay->IsRoomConnected() && mApp->GetDialogCount() == 0;
 }
 
 int SeedChooserScreen::RelayOpeningOptionCount() const
@@ -338,24 +376,20 @@ int SeedChooserScreen::RelayOpeningOptionCount() const
 		return static_cast<int>(std::min(mRelayPerkPool.size(), mRelayPerkOptions.size()));
 	if (mRelayOpeningStage == RelayOpeningStage::Plant)
 		return static_cast<int>(std::min(mRelayPlantPool.size(), mRelayPlantOptions.size()));
-	if (mRelayOpeningStage == RelayOpeningStage::Equip && mRelayOwnedSeeds.back() != SEED_NONE)
-		return static_cast<int>(mRelayOwnedSeeds.size());
 	return static_cast<int>(std::size(RelayStarterSeeds));
 }
 
 int SeedChooserScreen::RelayOpeningHitTest(int x, int y) const
 {
-	const bool aSlabs = mRelayOpeningStage != RelayOpeningStage::Equip;
 	const int aCount = RelayOpeningOptionCount();
 	for (int i = 0; i < aCount; ++i)
 	{
-		const Rect aOption = aSlabs ? RelayDraftCardRect(mWidth, aCount, i) : RelayEquipButtonRect(mWidth, i);
-		if (aOption.Contains(x, y))
+		if (RelayDraftCardRect(mWidth, aCount, i).Contains(x, y))
 			return i;
 		if (HasRelayOpeningRefresh() && RelayRefreshButtonRect(mWidth, aCount, i).Contains(x, y))
 			return RelayOpeningRefreshFirst + i;
 	}
-	return RelayOpeningFooterRect(mWidth, aSlabs).Contains(x, y) ? RelayOpeningFooter : -1;
+	return RelayOpeningFooterRect(mWidth).Contains(x, y) ? RelayOpeningFooter : -1;
 }
 
 bool SeedChooserScreen::HasRelayOpeningRefresh() const
@@ -382,7 +416,7 @@ void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 	if (mApp->GetCoinBalance() < aCost)
 		return;
 	const bool aPerk = mRelayOpeningStage == RelayOpeningStage::Perk;
-	const RelayPerk aReplacementPerk = aPerk ? RollRelayReplacement(mRelayPerkPool, mRelayPerkOptions) : RelayPerk::None;
+	const auto* aReplacementPerk = aPerk ? RollRelayReplacement(mRelayPerkPool, mRelayPerkOptions) : nullptr;
 	const SeedType aReplacementSeed = aPerk ? SEED_NONE : RollRelayReplacement(mRelayPlantPool, mRelayPlantOptions);
 	if (!mApp->TrySpendRelayCoins(aCost))
 	{
@@ -418,34 +452,35 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	switch (mRelayOpeningStage)
 	{
 	case RelayOpeningStage::Perk:
-		mBoard->ApplyRelayOpeningPerk(aFooter ? RelayPerk::None : mRelayPerkOptions[theOption]);
+		mRelaySelectedPerk = aFooter ? nullptr : mRelayPerkOptions[theOption];
+		mBoard->ApplyRelayOpeningPerk(mRelaySelectedPerk);
 		mRelayRefreshCount = 0;
 		mRelayRefreshSaveFailed = false;
-		mRelayOpeningStage = mRelayPlantPool.empty() ? RelayOpeningStage::Equip : RelayOpeningStage::Plant;
+		if (mRelayPlantPool.empty())
+			BeginRelayLoadout();
+		else
+			mRelayOpeningStage = RelayOpeningStage::Plant;
 		break;
 	case RelayOpeningStage::Plant:
-		if (!aFooter)
+		if (!aFooter && mRelayPlantOptions[theOption] == SEED_IMITATER)
 		{
-			mRelayOwnedSeeds.back() = mRelayPlantOptions[theOption];
-			mRelayEquipped.back() = mRelayOwnedSeeds.back() != SEED_IMITATER;
+			mRelayOpeningStage = RelayOpeningStage::Copy;
+			break;
 		}
-		mRelayOpeningStage = mRelayOwnedSeeds.back() == SEED_IMITATER ? RelayOpeningStage::Copy : RelayOpeningStage::Equip;
+		if (!aFooter)
+			mRelayOwnedSeeds.push_back(mRelayPlantOptions[theOption]);
+		BeginRelayLoadout();
 		break;
 	case RelayOpeningStage::Copy:
 		if (!aFooter)
 		{
 			mRelayCopyType = RelayStarterSeeds[theOption];
-			mRelayEquipped.back() = true;
+			mRelayOwnedSeeds.push_back(SEED_IMITATER);
 		}
-		mRelayOpeningStage = RelayOpeningStage::Equip;
+		BeginRelayLoadout();
 		break;
 	case RelayOpeningStage::Equip:
-		if (aFooter)
-			OnStartButton();
-		else if (mRelayOwnedSeeds[theOption] == SEED_IMITATER && !mRelayEquipped[theOption])
-			mRelayOpeningStage = RelayOpeningStage::Copy;
-		else
-			mRelayEquipped[theOption] = !mRelayEquipped[theOption];
+	case RelayOpeningStage::Ready:
 		break;
 	}
 	MarkDirty();
@@ -455,7 +490,6 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 {
 	const int aCenter = mWidth / 2;
 	const Color aText(255, 246, 207);
-	const bool aSlabs = mRelayOpeningStage != RelayOpeningStage::Equip;
 	const bool aShowRefresh = HasRelayOpeningRefresh();
 	const bool aCanChoose = CanChooseRelayOpeningOption();
 	const int aBalance = aShowRefresh ? mApp->GetCoinBalance() : 0;
@@ -470,21 +504,17 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	case RelayOpeningStage::Perk: aTitle = mApp->GetString("RELAY_OPENING_PERK_TITLE", "Choose an opening perk"); break;
 	case RelayOpeningStage::Plant: aTitle = mApp->GetString("RELAY_OPENING_PLANT_TITLE", "Choose a plant to add"); break;
 	case RelayOpeningStage::Copy: aTitle = mApp->GetString("RELAY_OPENING_COPY_TITLE", "Choose a plant for Imitater to copy"); break;
-	case RelayOpeningStage::Equip: aTitle = mApp->GetString("RELAY_OPENING_EQUIP_TITLE", "Equip your plants"); break;
+	case RelayOpeningStage::Equip:
+	case RelayOpeningStage::Ready:
+		return;
 	}
 
-	const Rect aPanel = aSlabs ? Rect(aCenter - 354, 103, 708, 466) : Rect(aCenter - 288, 97, 576, 447);
+	const Rect aPanel(aCenter - 354, 103, 708, 466);
 	g->SetColor(Color(28, 27, 32, 241));
 	g->FillRect(aPanel);
 	g->SetColor(Color(143, 139, 121));
 	g->DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
 	PvzpDrawString(g, aTitle, aCenter, 139, FONT_DWARVENTODCRAFT18YELLOW, aText, DS_ALIGN_CENTER);
-	const RelayPerk aSelectedPerk = mApp->GetRelayOpeningPerk();
-	if (mRelayOpeningStage == RelayOpeningStage::Equip && aSelectedPerk != RelayPerk::None)
-	{
-		const auto& aPerk = RelayOpeningPerks[static_cast<int>(aSelectedPerk) - 1];
-		PvzpDrawString(g, mApp->GetString(aPerk.key, aPerk.english), aCenter, 163, FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
-	}
 
 	std::string aRefreshLabel;
 	if (aShowRefresh)
@@ -496,26 +526,14 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	const int aCount = RelayOpeningOptionCount();
 	for (int i = 0; i < aCount; ++i)
 	{
-		if (!aSlabs)
-		{
-			const SeedType aSeed = mRelayOwnedSeeds[i];
-			const auto aName = Plant::GetNameString(aSeed, mRelayCopyType);
-			const auto aState = mRelayEquipped[i] ? mApp->GetString("RELAY_OPENING_EQUIPPED", "Equipped")
-				: mApp->GetString("RELAY_OPENING_UNEQUIPPED", "Unequipped");
-			const Rect aRect = RelayEquipButtonRect(mWidth, i);
-			DrawStoneButton(g, aRect.mX, aRect.mY, aRect.mWidth, aRect.mHeight,
-				aHovered == i && mRelayPressedOption == i, aHovered == i, std::format("{}  {}  -  {}", i + 1, aName, aState));
-			continue;
-		}
-
 		const Rect aCard = RelayDraftCardRect(mWidth, aCount, i);
 		if (mRelayOpeningStage == RelayOpeningStage::Perk)
 		{
 			DrawRelaySlab(g, aCard, aHovered == i, aHovered == i && mRelayPressedOption == i);
-			const auto& aPerk = RelayOpeningPerks[static_cast<int>(mRelayPerkOptions[i]) - 1];
+			const auto& aPerk = *mRelayPerkOptions[i];
 			PvzpDrawStringWrapped(g, mApp->GetString(aPerk.nameKey, aPerk.name),
 				Rect(aCard.mX + 16, aCard.mY + 12, aCard.mWidth - 32, 48), FONT_DWARVENTODCRAFT18YELLOW, aText, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
-			PvzpDrawStringWrapped(g, mApp->GetString(aPerk.key, aPerk.english),
+			PvzpDrawStringWrapped(g, mApp->GetString(aPerk.descriptionKey, aPerk.description),
 				Rect(aCard.mX + 17, aCard.mY + 86, aCard.mWidth - 34, 102), FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
 		}
 		else
@@ -554,22 +572,15 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 			PvzpDrawString(g, aHint, aCenter, 497, FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
 	}
 
-	std::string aStatus;
-	if (mApp->IsLeavingRelayRoom())
-		aStatus = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
-	else if (!mApp->mRelay->IsRoomConnected())
-		aStatus = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
-	else if (mRelaySelectionConfirmed)
-		aStatus = mApp->GetString("RELAY_MATCH_PICK_WAIT", "Waiting for teammates to confirm...");
-	const Rect aFooter = RelayOpeningFooterRect(mWidth, aSlabs);
+	const auto aStatus = GetRelayOpeningStatus();
+	const Rect aFooter = RelayOpeningFooterRect(mWidth);
 	if (!aStatus.empty())
 		PvzpDrawString(g, aStatus, aCenter, aFooter.mY + 29, FONT_DWARVENTODCRAFT15, aText, DS_ALIGN_CENTER);
 	else
 	{
-		const auto aLabel = mRelayOpeningStage == RelayOpeningStage::Equip
-			? mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm") : mApp->GetString("RELAY_OPENING_SKIP", "Skip");
 		DrawStoneButton(g, aFooter.mX, aFooter.mY, aFooter.mWidth, aFooter.mHeight,
-			aHovered == RelayOpeningFooter && mRelayPressedOption == RelayOpeningFooter, aHovered == RelayOpeningFooter, aLabel);
+			aHovered == RelayOpeningFooter && mRelayPressedOption == RelayOpeningFooter, aHovered == RelayOpeningFooter,
+			mApp->GetString("RELAY_OPENING_SKIP", "Skip"));
 	}
 	if (aShowRefresh)
 	{
@@ -650,7 +661,7 @@ void SeedChooserScreen::CrazyDavePickSeeds()
 bool SeedChooserScreen::Has7Rows()
 {
 	if (mApp->IsRelayRoomMatch())
-		return false;
+		return true;
 
 	// PlayerInfo* aPlayer = mApp->mPlayerInfo; // unused
 	if (mApp->HasFinishedAdventure() || mApp->mPlayerInfo->mPurchases[STORE_ITEM_PLANT_GATLINGPEA]) return true;
@@ -714,9 +725,24 @@ void SeedChooserScreen::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(DIALOG_STORE) || mApp->GetDialog(DIALOG_ALMANAC))
 		return;
-	if (mApp->IsRelayRoomMatch())
+	if (IsRelayDraft())
 	{
 		DrawRelayOpening(g);
+		return;
+	}
+	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
+	{
+		if (mRelaySelectedPerk)
+		{
+			const auto& aPerk = *mRelaySelectedPerk;
+			PvzpDrawString(g, mApp->GetString(aPerk.descriptionKey, aPerk.description), mWidth / 2, 501, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+		}
+		const auto aStatus = GetRelayOpeningStatus();
+		if (aStatus.empty())
+			mStartButton->Draw(g);
+		else
+			PvzpDrawString(g, aStatus, mWidth / 2, mStartButton->mY + 29, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
+		mMenuButton->Draw(g);
 		return;
 	}
 
@@ -725,7 +751,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		return;
 
 	g->DrawImage(Sexy::IMAGE_SEEDCHOOSER_BACKGROUND, 0, 87);
-	if (mApp->HasSeedType(SEED_IMITATER))
+	if (HasSeedForChooser(SEED_IMITATER))
 	{
 		g->DrawImage(Sexy::IMAGE_SEEDCHOOSER_IMITATERADDON, 459, 503);
 	}
@@ -742,7 +768,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 			continue;
 		}
 
-		if (mApp->HasSeedType(aSeedShadow))
+		if (HasSeedForChooser(aSeedShadow))
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedShadow];
 			if (aChosenSeed.mSeedState != SEED_IN_CHOOSER)
@@ -771,7 +797,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	{
 		ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 		ChosenSeedState aSeedState = aChosenSeed.mSeedState;
-		if (mApp->HasSeedType(aSeedType) && aSeedState != SEED_FLYING_TO_BANK && aSeedState != SEED_FLYING_TO_CHOOSER &&
+		if (HasSeedForChooser(aSeedType) && aSeedState != SEED_FLYING_TO_BANK && aSeedState != SEED_FLYING_TO_CHOOSER &&
 			aSeedState != SEED_PACKET_HIDDEN && (aSeedState == SEED_IN_CHOOSER || mBoard->mCutScene->mSeedChoosing))
 		{
 			bool aGrayed = false;
@@ -795,7 +821,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	{
 		ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 		ChosenSeedState aSeedState = aChosenSeed.mSeedState;
-		if (mApp->HasSeedType(aSeedType) && (aSeedState == SEED_FLYING_TO_BANK || aSeedState == SEED_FLYING_TO_CHOOSER))
+		if (HasSeedForChooser(aSeedType) && (aSeedState == SEED_FLYING_TO_BANK || aSeedState == SEED_FLYING_TO_CHOOSER))
 		{
 			DrawSeedPacket(g, aChosenSeed.mX, aChosenSeed.mY, aChosenSeed.mSeedType, aChosenSeed.mImitaterType, 0, 255, true, false);
 		}
@@ -811,6 +837,8 @@ void SeedChooserScreen::Draw(Graphics* g)
 	aBoardFrameG.mTransY -= mY;
 	mMenuButton->Draw(&aBoardFrameG);
 	mToolTip->Draw(g);
+	if (mApp->IsRelayRoomMatch())
+		PvzpDrawString(g, GetRelayOpeningStatus(), 400, 570, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_LEFT);
 }
 
 void SeedChooserScreen::UpdateViewLawn()
@@ -877,6 +905,13 @@ void SeedChooserScreen::LandFlyingSeed(ChosenSeed& theChosenSeed)
 void SeedChooserScreen::UpdateCursor()
 {
 	if (mApp->GetDialogCount() || mBoard->mCutScene->IsInShovelTutorial() || mApp->mGameMode == GAMEMODE_UPSELL) return;
+	if (mApp->IsRelayRoomMatch() && (mRelayOpeningStage == RelayOpeningStage::Ready || !CanChooseRelayOpeningOption()))
+	{
+		const bool aOverButton = !mApp->IsLeavingRelayRoom() && (mMenuButton->IsMouseOver() ||
+			(CanChooseRelayOpeningOption() && mStartButton->IsMouseOver()));
+		mApp->SetCursor(aOverButton ? CURSOR_HAND : CURSOR_POINTER);
+		return;
+	}
 	SeedType aMouseSeedType = SeedHitTest(mLastMouseX, mLastMouseY);
 	if (aMouseSeedType != SEED_NONE)
 	{
@@ -885,11 +920,6 @@ void SeedChooserScreen::UpdateCursor()
 			aMouseSeedType = SEED_NONE;
 	}
 
-	if (mRelaySelectionConfirmed || mApp->IsLeavingRelayRoom())
-	{
-		mApp->SetCursor(mMenuButton->IsMouseOver() && !mApp->IsLeavingRelayRoom() ? CURSOR_HAND : CURSOR_POINTER);
-		return;
-	}
 	if (mMouseVisible && mChooseState != CHOOSE_VIEW_LAWN && ((aMouseSeedType != SEED_NONE && !SeedNotAllowedToPick(aMouseSeedType)) ||
 		mRandomButton->IsMouseOver() || mViewLawnButton->IsMouseOver() || mAlmanacButton->IsMouseOver() || mImitaterButton->IsMouseOver() ||
 		mStoreButton->IsMouseOver() || mMenuButton->IsMouseOver() || mStartButton->IsMouseOver()))
@@ -904,7 +934,7 @@ void SeedChooserScreen::Update()
 
 	mLastMouseX = mApp->mWidgetManager->mLastMouseX;
 	mLastMouseY = mApp->mWidgetManager->mLastMouseY;
-	if (mApp->IsRelayRoomMatch())
+	if (IsRelayDraft())
 	{
 		mMenuButton->Update();
 		if (mApp->GetDialogCount() == 0)
@@ -917,13 +947,16 @@ void SeedChooserScreen::Update()
 		MarkDirty();
 		return;
 	}
+	if (mApp->IsRelayRoomMatch())
+		EnableStartButton(CanChooseRelayOpeningOption() &&
+			(mRelayOpeningStage == RelayOpeningStage::Ready || mSeedsInBank == mBoard->mSeedBank->mNumPackets));
 
 	mSeedChooserAge++;
 	mToolTip->Update();
 
 	for (SeedType aSeedType = SEED_PEASHOOTER; aSeedType < NUM_SEEDS_IN_CHOOSER; aSeedType = (SeedType)(aSeedType + 1))
 	{
-		if (mApp->HasSeedType(aSeedType))
+		if (HasSeedForChooser(aSeedType))
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 			if (aChosenSeed.mSeedState == SEED_FLYING_TO_BANK || aChosenSeed.mSeedState == SEED_FLYING_TO_CHOOSER)
@@ -1011,10 +1044,22 @@ void SeedChooserScreen::OnStartButton()
 {
 	if (mApp->IsRelayRoomMatch())
 	{
-		if (mRelayOpeningStage != RelayOpeningStage::Equip || !CanChooseRelayOpeningOption())
+		if (!CanChooseRelayOpeningOption())
 			return;
-		mRelaySelectionConfirmed = true;
-		mApp->ConfirmRelaySeedSelection();
+		if (mRelayOpeningStage == RelayOpeningStage::Ready)
+		{
+			mApp->ConfirmRelayReady();
+			return;
+		}
+		SeedBank& aBank = *mBoard->mSeedBank;
+		if (mRelayOpeningStage != RelayOpeningStage::Equip || mSeedsInBank != aBank.mNumPackets || mSeedsInFlight != 0)
+			return;
+		for (int i = 0; i < aBank.mNumPackets; ++i)
+		{
+			const SeedType aSeed = FindSeedInBank(i);
+			aBank.mSeedPackets[i].SetPacketType(aSeed, aSeed == SEED_IMITATER ? mRelayCopyType : SEED_NONE);
+		}
+		ShowRelayReady();
 		return;
 	}
 
@@ -1183,7 +1228,7 @@ SeedType SeedChooserScreen::SeedHitTest(int x, int y)
 		for (SeedType aSeedType = SEED_PEASHOOTER; aSeedType < NUM_SEEDS_IN_CHOOSER; aSeedType = (SeedType)(aSeedType + 1))
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
-			if (!mApp->HasSeedType(aSeedType) || aChosenSeed.mSeedState == SEED_PACKET_HIDDEN) continue;
+			if (!HasSeedForChooser(aSeedType) || aChosenSeed.mSeedState == SEED_PACKET_HIDDEN) continue;
 			if (Rect(aChosenSeed.mX, aChosenSeed.mY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT).Contains(x, y)) return aSeedType;
 		}
 	}
@@ -1194,7 +1239,7 @@ SeedType SeedChooserScreen::FindSeedInBank(int theIndexInBank)
 {
 	for (SeedType aSeedType = SEED_PEASHOOTER; aSeedType < NUM_SEEDS_IN_CHOOSER; aSeedType = (SeedType)(aSeedType + 1))
 	{
-		if (mApp->HasSeedType(aSeedType))
+		if (HasSeedForChooser(aSeedType))
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 			if (aChosenSeed.mSeedState == SEED_IN_BANK && aChosenSeed.mSeedIndexInBank == theIndexInBank) return aSeedType;
@@ -1265,7 +1310,8 @@ void SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
 
 void SeedChooserScreen::ShowToolTip()
 {
-	if (mRelaySelectionConfirmed || mApp->IsLeavingRelayRoom() || !mApp->mWidgetManager->mMouseIn ||
+	if ((mApp->IsRelayRoomMatch() && (mRelayOpeningStage == RelayOpeningStage::Ready || !CanChooseRelayOpeningOption())) ||
+		!mApp->mWidgetManager->mMouseIn ||
 		!mApp->mActive || mApp->GetDialogCount() > 0 || mChooseState == CHOOSE_VIEW_LAWN)
 	{
 		RemoveToolTip();
@@ -1364,7 +1410,7 @@ void SeedChooserScreen::CancelLawnView()
 
 void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 {
-	if (mApp->IsRelayRoomMatch())
+	if (IsRelayDraft())
 	{
 		const int aPressed = mRelayPressedOption;
 		mRelayPressedOption = -1;
@@ -1385,7 +1431,7 @@ void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 
 void SeedChooserScreen::UpdateImitaterButton()
 {
-	if (!mApp->HasSeedType(SEED_IMITATER))
+	if (!HasSeedForChooser(SEED_IMITATER))
 	{
 		mImitaterButton->mBtnNoDraw = true;
 		mImitaterButton->mDisabled = true;
@@ -1400,12 +1446,13 @@ void SeedChooserScreen::UpdateImitaterButton()
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
 	Widget::MouseDown(x, y, theClickCount);
-	if (mApp->IsRelayRoomMatch())
+	if (IsRelayDraft())
 	{
 		mRelayPressedOption = theClickCount == 1 && CanChooseRelayOpeningOption() ? RelayOpeningHitTest(x, y) : -1;
 		return;
 	}
-	if ((mRelaySelectionConfirmed && !mMenuButton->IsMouseOver()) || mApp->IsLeavingRelayRoom())
+	if (mApp->IsRelayRoomMatch() && !mMenuButton->IsMouseOver() &&
+		(!CanChooseRelayOpeningOption() || (mRelayOpeningStage == RelayOpeningStage::Ready && !mStartButton->IsMouseOver())))
 		return;
 
 	if (mSeedsInFlight > 0)
@@ -1442,6 +1489,14 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	{
 		if (mSeedsInBank != mBoard->mSeedBank->mNumPackets)
 		{
+			if (mApp->IsRelayRoomMatch())
+			{
+				ChosenSeed& aSeed = mChosenSeeds[SEED_IMITATER];
+				aSeed.mImitaterType = mRelayCopyType;
+				ClickedSeedInChooser(aSeed);
+				UpdateImitaterButton();
+				return;
+			}
 			mApp->PlaySample(Sexy::SOUND_TAP);
 			ImitaterDialog* aDialog = new ImitaterDialog();
 			mApp->AddDialog(aDialog->mId, aDialog);
@@ -1520,14 +1575,6 @@ void SeedChooserScreen::CloseSeedChooser()
 {
 	if (mApp->IsRelayRoomMatch())
 	{
-		int aSlot = 0;
-		for (size_t i = 0; i < mRelayOwnedSeeds.size(); ++i)
-		{
-			if (!mRelayEquipped[i])
-				continue;
-			const SeedType aSeed = mRelayOwnedSeeds[i];
-			mBoard->mSeedBank->mSeedPackets[aSlot++].SetPacketType(aSeed, aSeed == SEED_IMITATER ? mRelayCopyType : SEED_NONE);
-		}
 		mBoard->mCutScene->EndSeedChooser();
 		return;
 	}
@@ -1555,6 +1602,11 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 	{
 		if (theKey == KEYCODE_ESCAPE)
 			ButtonDepress(SeedChooserScreen::SeedChooserScreen_Menu);
+		else if (!IsRelayDraft())
+		{
+			if (theKey == KEYCODE_RETURN)
+				ButtonDepress(SeedChooserScreen::SeedChooserScreen_Start);
+		}
 		else if (theKey == KEYCODE_RETURN)
 			ChooseRelayOpeningOption(RelayOpeningFooter);
 		else if (theKey >= '1' && theKey <= '4')

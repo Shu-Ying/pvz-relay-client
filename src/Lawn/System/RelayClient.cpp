@@ -5,6 +5,7 @@
 
 #include "RelayClient.h"
 #include "RelayTransport.h"
+#include "RelayP2p.h"
 #include "../Board.h"
 #include "../Zombie.h"
 #include "../../GameConstants.h"
@@ -264,6 +265,8 @@ struct RelayClient::State
 	int tcpPort = 0;
 	uint64_t nextRequest = 1, revision = 0, retryAt = 0, lastContact = 0, nextPoll = 0;
 	uint64_t createdAt = 0, disconnectedAt = 0, nextHeartbeat = 0;
+	uint64_t nextRegistrationPoll = 0;
+	uint64_t foregroundAt = 0;
 	int seat = 0;
 	unsigned localUsedMowerRows = 0;
 	char match = 'R';
@@ -272,6 +275,8 @@ struct RelayClient::State
 	bool joinRejected = false;
 	bool joinedBefore = false;
 	bool roomMode = false, roomClosed = false, hasRoomSnapshot = false;
+	bool roomHelloQueued = false;
+	bool needsRegistration = false, publicPeer = false, suspended = false;
 	int pendingPort = 0;
 	std::optional<int> roomAvatar;
 	std::string roomHello, expectedRoom, departing;
@@ -392,13 +397,17 @@ struct RelayClient::State
 				Disconnect(now);
 				return;
 			}
-			const auto hello = roomMode ? (joinedBefore ? std::format("RESUME 4 {} {}\n", expectedRoom, token) : roomHello) :
+			auto hello = roomMode ? (joinedBefore ? std::format("RESUME 4 {} {}\n", expectedRoom, token) : roomHello) :
 				std::format("{} 3 {} {}\n", joinedBefore ? "RESUME" : "JOIN", seat, token);
+			if (roomMode && !joinedBefore && !departing.empty())
+				hello += departing + '\n';
 			if (!Queue(hello, now))
 				return;
+			roomHelloQueued = roomMode;
 			lastContact = now;
 		}
-		if (now - lastContact >= (roomMode ? RelaySilenceMs : 5000))
+		const auto silence = publicPeer && !joined ? 10000 : roomMode ? RelaySilenceMs : 5000;
+		if (now - lastContact >= silence)
 		{
 			Disconnect(now);
 			return;
@@ -407,6 +416,13 @@ struct RelayClient::State
 		const auto count = transport->Poll(buffer);
 		if (!HasTransport())
 		{
+			const auto error = std::string(transport->Error());
+			if (!joinedBefore && !error.empty())
+			{
+				roomClosed = true;
+				room.phase = 'X';
+				RoomError(error);
+			}
 			Disconnect(now);
 			return;
 		}
@@ -493,6 +509,9 @@ struct RelayClient::State
 			if (!IsRelayToken(id) || (expectedRoom != "-" && expectedRoom != id))
 				return false;
 			expectedRoom = id;
+			if (const auto path = transport->Path(); !path.empty())
+				SDL_Log("Relay room joined using ICE path %.*s.", static_cast<int>(path.size()), path.data());
+			const bool resuming = joinedBefore;
 			roomHello.clear();
 			joined = joinedBefore = true;
 			nextPoll = 0;
@@ -500,7 +519,10 @@ struct RelayClient::State
 			if (room.phase == 'P' && localUsedMowerRows != 0 && !QueueMowerReport())
 				return true;
 			if (!departing.empty())
-				Queue(departing + '\n', now);
+			{
+				if (resuming)
+					Queue(departing + '\n', now);
+			}
 			else
 			{
 				if (roomAvatar && !Queue(std::format("AVATAR {}\n", *roomAvatar), now))
@@ -562,6 +584,7 @@ struct RelayClient::State
 			if (!nameText || !passwordText)
 				return false;
 			update.locked = locked != 0;
+			update.crossNetwork = room.crossNetwork;
 			update.name = *nameText;
 			update.password = *passwordText;
 			update.members.swap(memberUpdates);
@@ -572,6 +595,16 @@ struct RelayClient::State
 			if (update.port == pendingPort)
 				pendingPort = 0;
 			room = std::move(update);
+			if (publicPeer && !hasRoomSnapshot)
+			{
+				const auto path = transport->Path();
+				const auto started = foregroundAt ? foregroundAt : disconnectedAt;
+				const auto elapsed = now - (started ? started : createdAt);
+				const auto label = path.empty() ? std::string_view("unknown") : path;
+				SDL_Log("Relay %s ready in %llu ms via %.*s.", started ? "resume" : "join",
+					static_cast<unsigned long long>(elapsed), static_cast<int>(label.size()), label.data());
+				foregroundAt = 0;
+			}
 			hasRoomSnapshot = true;
 			disconnectedAt = 0;
 			if (room.phase == 'X')
@@ -607,6 +640,7 @@ struct RelayClient::State
 					auto* zombie = board.AddZombieInRow(static_cast<ZombieType>(delivery.kind), delivery.row, Zombie::ZOMBIE_WAVE_DEBUG);
 					if (!zombie)
 						continue;
+					board.mIncomingRelayZombies.insert(board.ZombieGetID(zombie));
 					zombie->mBodyHealth = delivery.body;
 					if (zombie->mHelmHealth > delivery.helmet)
 					{
@@ -724,8 +758,9 @@ void RelayClient::StartHostService()
 	if (!base)
 		return;
 	const auto executable = std::string(base) + "pvz-relay-prototype.exe";
+	const auto config = Sexy::GetAppDataPath("relay-p2p.json");
 	gRelayHostSecret = NewRelayToken();
-	const char* args[] = {executable.c_str(), "--room-service", gRelayHostSecret.c_str(), nullptr};
+	const char* args[] = {executable.c_str(), "--room-service", gRelayHostSecret.c_str(), config.c_str(), nullptr};
 	const auto properties = SDL_CreateProperties();
 	if (!properties)
 		return;
@@ -777,7 +812,8 @@ bool RelayClient::RoomServiceAvailable()
 #endif
 }
 
-bool RelayClient::CreateHosted(const RoomSettings& settings, std::string& roomId, std::string& error)
+bool RelayClient::CreateHosted(const RoomSettings& settings, std::string_view hostName,
+	std::string& roomId, std::string& error)
 {
 	roomId.clear();
 	error = "MISSING";
@@ -785,7 +821,10 @@ bool RelayClient::CreateHosted(const RoomSettings& settings, std::string& roomId
 	StartHostService();
 	if (!gRelayHost)
 		return false;
-	if (auto response = RelayHostRequest(std::format("CREATE 4 {}\n", EncodeRoomSettings(settings)), 1200))
+	const auto command = settings.crossNetwork
+		? std::format("CREATEWAN 4 {} {}\n", EncodeRelayText(hostName), EncodeRoomSettings(settings))
+		: std::format("CREATE 4 {}\n", EncodeRoomSettings(settings));
+	if (auto response = RelayHostRequest(command, 1200))
 	{
 		if (response->starts_with("CREATED ") && IsRelayToken(std::string_view(*response).substr(8)))
 		{
@@ -802,13 +841,14 @@ bool RelayClient::CreateHosted(const RoomSettings& settings, std::string& roomId
 	StopHostService();
 #else
 	(void)settings;
+	(void)hostName;
 #endif
 	return false;
 }
 
 std::string RelayClient::LocalIdentity()
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 	if (Sexy::GetAppDataFolder().empty())
 		return {};
 	const auto path = Sexy::PathFromU8(Sexy::GetAppDataPath("relay-identity.txt"));
@@ -848,7 +888,7 @@ std::string RelayClient::LocalIdentity()
 #endif
 }
 
-std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms()
+std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUnavailable)
 {
 	std::vector<RoomListing> result;
 #ifdef _WIN32
@@ -857,30 +897,89 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms()
 	for (const auto& [_, entry] : discovery.rooms)
 		result.push_back(entry.room);
 #endif
+#ifdef PVZ_RELAY_ANDROID_P2P
+	static std::vector<RoomListing> publicRooms;
+	std::string snapshot;
+	if (PollRelayPublicRooms(snapshot, publicUnavailable))
+	{
+		publicRooms.clear();
+		std::istringstream lines(snapshot);
+		std::string line;
+		while (std::getline(lines, line))
+		{
+			std::istringstream fields(line);
+			RoomListing room;
+			std::string name, host, extra;
+			int locked = 0;
+			if (!(fields >> room.id >> room.capacity >> room.occupied >> locked >> name >> host) ||
+				(fields >> extra) || !IsRelayToken(room.id) || room.capacity < 2 || room.capacity > 4 ||
+				room.occupied < 0 || room.occupied > room.capacity || locked < 0 || locked > 1)
+				continue;
+			const auto decodedName = DecodeRelayText(name, 192);
+			const auto decodedHost = DecodeRelayText(host, 192);
+			if (!decodedName || !decodedHost)
+				continue;
+			room.name = *decodedName;
+			room.host = *decodedHost;
+			room.locked = locked != 0;
+			room.crossNetwork = true;
+			publicRooms.push_back(std::move(room));
+		}
+	}
+	if (publicUnavailable)
+		publicRooms.clear();
+	result = publicRooms;
+#else
+	publicUnavailable = false;
+#endif
 	return result;
 }
 
 std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, int port,
-	std::string_view roomId, std::string_view identity, int avatar, std::string_view name, std::string_view password, bool host)
+	std::string_view roomId, std::string_view identity, int avatar, std::string_view name, std::string_view password,
+	bool host, bool crossNetwork)
 {
+#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
 #ifdef _WIN32
+	if (!host && crossNetwork)
+		return nullptr;
+	const auto& hostSecret = gRelayHostSecret;
+#else
+	if (host || !crossNetwork)
+		return nullptr;
+	const std::string hostSecret;
+#endif
 	if (!IsRelayToken(identity) || (!roomId.empty() && !IsRelayToken(roomId)) || avatar < 0 || avatar > 4 ||
-		name.empty() || name.size() > 192 || password.size() > 128 || (host && (roomId.empty() || gRelayHostSecret.empty())))
+		name.empty() || name.size() > 192 || password.size() > 128 ||
+		(host && hostSecret.empty()) || ((host || crossNetwork) && roomId.empty()))
 		return nullptr;
 	auto state = std::make_unique<State>();
+	state->expectedRoom = roomId.empty() ? "-" : std::string(roomId);
+	state->needsRegistration = host && crossNetwork;
+	state->publicPeer = !host && crossNetwork;
+	state->room.crossNetwork = crossNetwork;
+#ifdef PVZ_RELAY_ANDROID_P2P
+	(void)address;
+	(void)port;
+	state->makeTransport = [connection = state.get()] {
+		return MakeRelayP2pTransport(connection->expectedRoom, connection->joinedBefore);
+	};
+#else
 	if (!state->OpenAddress(address, port))
 		return nullptr;
+#endif
 	state->roomMode = true;
 	state->createdAt = SDL_GetTicks();
+	state->lastContact = state->createdAt;
 	state->token = NewRelayToken();
-	state->expectedRoom = roomId.empty() ? "-" : std::string(roomId);
-	state->roomHello = host ? std::format("HOST 4 {} {} {} {} {} {}\n", state->expectedRoom, gRelayHostSecret,
+	state->roomHello = host ? std::format("HOST 4 {} {} {} {} {} {}\n", state->expectedRoom, hostSecret,
 		state->token, identity, avatar, EncodeRelayText(name)) :
 		std::format("JOIN 4 {} {} {} {} {} {}\n", state->expectedRoom, state->token, identity, avatar,
 			EncodeRelayText(name), EncodeRelayText(password));
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
 	(void)address; (void)port; (void)roomId; (void)identity; (void)avatar; (void)name; (void)password; (void)host;
+	(void)crossNetwork;
 	return nullptr;
 #endif
 }
@@ -961,10 +1060,36 @@ void RelayClient::Update(Board& board)
 void RelayClient::PollRoom(Board* board)
 {
 	auto& state = *mState;
-	if (!state.roomMode || state.roomClosed)
+	if (!state.roomMode || state.roomClosed || state.suspended)
 		return;
 	const auto now = SDL_GetTicks();
 #ifdef _WIN32
+	if (state.needsRegistration)
+	{
+		if (now < state.nextRegistrationPoll)
+			return;
+		state.nextRegistrationPoll = now + 200;
+		const auto status = RelayHostRequest(std::format("WANSTATUS 4 {}\n", state.expectedRoom), 50);
+		if (status && *status == "REGISTERED")
+		{
+			state.needsRegistration = false;
+			state.createdAt = now;
+		}
+		else if (status && (*status == "PENDING" || *status == "UNAVAILABLE"))
+		{
+			state.lastContact = now;
+			return;
+		}
+		else if (now - state.lastContact >= RelaySilenceMs || (status && status->starts_with("ERR ")))
+		{
+			state.roomClosed = true;
+			state.room.phase = 'X';
+			state.RoomError("SIGNAL");
+			return;
+		}
+		else
+			return;
+	}
 	if (state.pendingPort && !state.HasTransport() && now >= state.retryAt)
 	{
 		if (auto response = RelayHostRequest(std::format("PORT 4 {}\n", state.expectedRoom), 100);
@@ -984,7 +1109,7 @@ void RelayClient::PollRoom(Board* board)
 	state.PollTransport(board, now);
 	if (state.roomClosed)
 		return;
-	if (!state.hasRoomSnapshot && ((!state.joinedBefore && now - state.createdAt >= 10000) ||
+	if (!state.hasRoomSnapshot && ((!state.joinedBefore && now - state.createdAt >= (state.publicPeer ? 12000 : 10000)) ||
 		(state.disconnectedAt && now - state.disconnectedAt >= (state.room.phase == 'W' ? RelayLobbyResumeMs : RelayMatchResumeMs))))
 	{
 		state.Disconnect(now);
@@ -992,10 +1117,10 @@ void RelayClient::PollRoom(Board* board)
 		state.room.phase = 'X';
 		state.roomErrors.clear();
 		if (state.departing.empty())
-			state.RoomError(state.joinedBefore ? "DISCONNECTED" : "TIMEOUT");
+			state.RoomError(state.joinedBefore ? "DISCONNECTED" : state.publicPeer ? "WAN_TIMEOUT" : "TIMEOUT");
 		return;
 	}
-	if (!state.joined || state.replayAfter)
+	if (!state.joined || state.replayAfter || !state.departing.empty())
 		return;
 	if (now >= state.nextHeartbeat && now - state.lastContact >= RelayHeartbeatMs)
 	{
@@ -1016,6 +1141,31 @@ void RelayClient::PollRoom(Board* board)
 		return;
 	state.waitingForSync = true;
 	state.nextPoll = now + (state.room.phase == 'P' ? 50 : 150);
+}
+
+void RelayClient::SuspendRoom()
+{
+	auto& state = *mState;
+	if (state.publicPeer && !state.roomClosed && !state.suspended)
+	{
+		state.suspended = true;
+		state.Disconnect(SDL_GetTicks());
+	}
+}
+
+void RelayClient::ResumeRoom()
+{
+	auto& state = *mState;
+	if (state.suspended)
+	{
+		state.suspended = false;
+		const auto now = SDL_GetTicks();
+		if (state.joinedBefore)
+			state.foregroundAt = now;
+		else
+			state.createdAt = now;
+		state.retryAt = now;
+	}
 }
 
 bool RelayClient::IsRoom() const { return mState->roomMode; }
@@ -1039,13 +1189,21 @@ void RelayClient::SendRoomCommand(std::string_view command)
 	if (!state.roomMode || state.roomClosed || command.empty() || command.size() >= 1024 ||
 		command.find_first_of("\r\n") != std::string_view::npos)
 		return;
-	if (command == "LEAVE" || command == "CLOSE")
+	const bool departing = command == "LEAVE" || command == "CLOSE";
+	if (departing)
 	{
 		if (!state.departing.empty())
 			return;
 		state.departing = command;
+		if (!state.roomHelloQueued)
+		{
+			state.roomClosed = true;
+			state.room.phase = 'X';
+			return;
+		}
 	}
-	if (!state.joined)
+	// The room service reads JOIN before the next command on the same stream.
+	if (!state.joined && !(departing && !state.joinedBefore && state.HasTransport()))
 		return;
 	if (!state.Queue(std::format("{}\n", command)))
 	{

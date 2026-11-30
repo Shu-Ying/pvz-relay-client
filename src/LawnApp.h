@@ -23,6 +23,7 @@
 #define __LAWNAPP_H__
 
 #include "ConstEnums.h"
+#include "Lawn/System/RelayPerks.h"
 #include "SexyAppFramework/SexyApp.h"
 #include "SexyAppFramework/misc/KeyCodes.h"
 #include "PvzpLib/PvzpFoley.h"
@@ -52,7 +53,6 @@ class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
 class RelayClient;
-enum class RelayPerk;
 
 namespace Sexy
 {
@@ -98,9 +98,10 @@ public:
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	bool							IsRelayRoomMatch() const;
 	bool							IsLeavingRelayRoom() const;
-	void							ConfirmRelaySeedSelection();
-	RelayPerk                       GetRelayOpeningPerk() const { return mRelayOpeningPerk; }
-	void                            SetRelayOpeningPerk(RelayPerk thePerk) { mRelayOpeningPerk = thePerk; }
+	bool							IsRelayReady() const { return mRelayPickedSeeds; }
+	void							ConfirmRelayReady();
+	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
+	void                            AddRelayPerk(const RelayPerkDefinition& thePerk) { mRelayPerks.AddLevel(thePerk); }
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
 	bool                            TrySpendRelayCoins(int theAmount);
@@ -113,7 +114,7 @@ private:
 	bool							mRelayLeavingRoom = false;
 	bool							mRelayCancelStart = false;
 	bool							mRelayPickedSeeds = false;
-	RelayPerk                       mRelayOpeningPerk{};
+	RelayPerkState                  mRelayPerks;
 	bool							mRelayMowersGranted = false;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
@@ -199,6 +200,8 @@ public:
 	bool							KillNewOptionsDialog();
 	void							GotFocus() override;
 	void							LostFocus() override;
+	void							ApplicationBackgrounded() override;
+	void							ApplicationForegrounded() override;
 	void							InitHook() override;
 	void							WriteToRegistry() override;
 	void							ReadFromRegistry() override;

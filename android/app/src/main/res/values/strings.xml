@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">PvZ Portable</string>
+    <string name="bundled_resources_failed">Could not unpack game resources. Check available storage and reopen the game.</string>
 
     <!-- ResourceImportActivity -->
     <string name="status_ready">Game resources found. Ready to play!</string>
@@ -13,6 +14,9 @@
 
     <string name="section_save_data">Import/Export Save Data (Optional)</string>
     <string name="btn_export_save">Export Save Data</string>
+    <string name="btn_export_network_log">Export Network Log</string>
+    <string name="network_log_export_success">Network log exported.</string>
+    <string name="network_log_export_failed">Could not export the network log.</string>
     <string name="btn_import_save_zip">Import Save ZIP</string>
     <string name="btn_import_save_dir">Import Save Folder</string>
 

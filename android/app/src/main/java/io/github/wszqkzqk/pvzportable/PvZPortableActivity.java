@@ -21,7 +21,6 @@
 
 package io.github.wszqkzqk.pvzportable;
 
-import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -37,25 +36,14 @@ import android.window.OnBackInvokedDispatcher;
 
 import org.libsdl.app.SDLActivity;
 
-import java.io.File;
-
 public class PvZPortableActivity extends SDLActivity {
     private static final String TAG = "PvZPortable";
     private OnBackInvokedCallback mBackCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        File extDir = getExternalFilesDir(null);
-        if (extDir != null && !extDir.exists()) extDir.mkdirs();
-        Log.i(TAG, "Resource dir: " + (extDir != null ? extDir.getAbsolutePath() : "null"));
-
-        if (!hasGameResources(extDir)) {
-            super.onCreate(savedInstanceState);
-            startActivity(new Intent(this, ResourceImportActivity.class));
-            finish();
-            return;
-        }
-
+        Log.i(TAG, "Resource dir: " + getIntent().getStringExtra(GameLaunchActivity.RESOURCE_DIR));
+        Log.i(TAG, "App data dir: " + getExternalFilesDir(null));
         super.onCreate(savedInstanceState);
         hideSystemUI();
         setupImeLayoutAdjustment();
@@ -143,17 +131,16 @@ public class PvZPortableActivity extends SDLActivity {
     }
 
     @Override
+    protected String[] getArguments() {
+        String resources = getIntent().getStringExtra(GameLaunchActivity.RESOURCE_DIR);
+        return resources != null ? new String[]{"-resdir", resources} : super.getArguments();
+    }
+
+    @Override
     public void setRequestedOrientation(int requestedOrientation) {
         if (requestedOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
         }
         super.setRequestedOrientation(requestedOrientation);
-    }
-
-    private static boolean hasGameResources(File dir) {
-        if (dir == null || !dir.isDirectory()) return false;
-        File pak = new File(dir, "main.pak");
-        File props = new File(dir, "properties");
-        return pak.exists() && props.isDirectory();
     }
 }

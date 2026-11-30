@@ -322,6 +322,22 @@ void LawnApp::LostFocus()
 #endif
 }
 
+void LawnApp::ApplicationBackgrounded()
+{
+#ifdef PVZ_RELAY_ANDROID_P2P
+	if (mRelay)
+		mRelay->SuspendRoom();
+#endif
+}
+
+void LawnApp::ApplicationForegrounded()
+{
+#ifdef PVZ_RELAY_ANDROID_P2P
+	if (mRelay)
+		mRelay->ResumeRoom();
+#endif
+}
+
 void LawnApp::WriteToRegistry()
 {
 	PlayerInfo* aProfile = IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
@@ -2020,14 +2036,13 @@ void LawnApp::LeaveRelayRoom()
 	mRelay->SendRoomCommand(aHost ? "CLOSE" : "LEAVE");
 }
 
-void LawnApp::ConfirmRelaySeedSelection()
+void LawnApp::ConfirmRelayReady()
 {
-	if (mRelayPickedSeeds || mRelayLeavingRoom || mRelayCancelStart || mRelay->GetRoom().phase != 'C')
+	if (mRelayPickedSeeds || mRelayLeavingRoom || mRelayCancelStart || !mRelay->IsRoomConnected() || mRelay->GetRoom().phase != 'C')
 		return;
 
 	mRelayPickedSeeds = true;
-	if (mRelay->IsRoomConnected())
-		mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
+	mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
 }
 
 void LawnApp::LoadRelayRoomMatch()
@@ -2037,7 +2052,7 @@ void LawnApp::LoadRelayRoomMatch()
 	KillGameSelector();
 
 	mRelaySoloPlayerInfo = mPlayerInfo;
-	mRelayOpeningPerk = RelayPerk::None;
+	mRelayPerks = {};
 	mRelayPlayerInfo = std::make_unique<PlayerInfo>();
 	mRelayPlayerInfo->mId = 0;
 	mRelayPlayerInfo->mUseSeq = 0;
@@ -2061,7 +2076,7 @@ void LawnApp::LoadRelayRoomMatch()
 
 void LawnApp::RestoreRelayPlayerInfo()
 {
-	mRelayOpeningPerk = RelayPerk::None;
+	mRelayPerks = {};
 	if (mRelayPlayerInfo)
 	{
 		mPlayerInfo = mRelaySoloPlayerInfo;

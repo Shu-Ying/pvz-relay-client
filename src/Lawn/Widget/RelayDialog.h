@@ -25,6 +25,8 @@ public:
 	void ButtonDepress(int theId) override;
 	void KeyDown(KeyCode theKey) override;
 	void EditWidgetText(int theId, const std::string& theText) override;
+	bool IsRegisteringRoom() const { return mRegisteringRoom; }
+	void RegistrationFailed(std::string theError);
 
 private:
 	enum Field { Address, Port, Name, Password, FieldCount };
@@ -36,6 +38,7 @@ private:
 	std::array<std::unique_ptr<LawnEditWidget>, FieldCount> mFields;
 	std::unique_ptr<LawnStoneButton> mCapacityButton;
 	std::unique_ptr<LawnStoneButton> mDifficultyButton;
+	std::unique_ptr<LawnStoneButton> mNetworkButton;
 	std::string mRoomId;
 	std::string mRoomName;
 	std::string mAddress;
@@ -43,6 +46,8 @@ private:
 	int mPort = 27015;
 	int mCapacity = 2;
 	int mDifficulty = 1;
+	bool mCrossNetwork = false;
+	bool mRegisteringRoom = false;
 };
 
 #endif

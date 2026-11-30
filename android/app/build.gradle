@@ -4,6 +4,12 @@ plugins {
     id 'com.android.application'
 }
 
+abstract class GameResourcesZip extends Zip {
+    // Zip's destinationDirectory is internal. AGP needs a declared output to infer the task dependency.
+    @OutputDirectory
+    abstract DirectoryProperty getAssetsDirectory()
+}
+
 // Avoid duplicate Kotlin stdlib classes (Kotlin 1.8+).
 configurations.all {
     exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
@@ -17,6 +23,7 @@ def androidNdk = System.getenv('ANDROID_NDK') ?: System.getenv('ANDROID_NDK_HOME
 def androidNdkVersion = androidNdk ? new File(androidNdk).name : null
 def sdlJavaDir = layout.buildDirectory.dir('sdl3-src/android-project/app/src/main/java').get().asFile
 def sdlVersionFile = new File(sdlJavaDir, '.pvz-version')
+def gameResources = providers.gradleProperty('pvzGameResources').map { file(it) }.orNull
 
 tasks.register('downloadSdl3Java') {
     def config = new JsonSlurper().parseText(file("${rootDir}/../vcpkg-configuration.json").text)
@@ -91,6 +98,7 @@ android {
         targetSdk 37
         versionCode gitVersionCode
         versionName gitVersionName
+        buildConfigField 'boolean', 'BUNDLED_GAME_RESOURCES', (gameResources != null).toString()
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -158,11 +166,31 @@ android {
     }
 
     buildFeatures {
+        buildConfig true
         prefab true
     }
 
     lint {
         abortOnError false
+    }
+}
+
+if (gameResources != null) {
+    ['main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml'].each { path ->
+        def resource = new File(gameResources, path)
+        if (!resource.isFile() || resource.length() == 0) {
+            throw new GradleException("Missing or empty game resource: $resource")
+        }
+    }
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        def bundleResources = tasks.register("bundle${variant.name.capitalize()}GameResources", GameResourcesZip) {
+            from(gameResources) {
+                include 'main.pak', 'properties/**', 'data/**'
+            }
+            archiveFileName.set('pvz-game-resources.zip')
+            destinationDirectory.set(assetsDirectory)
+        }
+        variant.sources.assets.addGeneratedSourceDirectory(bundleResources) { it.assetsDirectory }
     }
 }
 

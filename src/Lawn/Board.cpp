@@ -1687,32 +1687,48 @@ bool Board::ChooseSeedsOnCurrentLevel()
 	return (!mApp->IsFirstTimeAdventureMode() || mLevel > 7);
 }
 
-void Board::ApplyRelayOpeningPerk(RelayPerk thePerk)
+void Board::ApplyRelayOpeningPerk(const RelayPerkDefinition* thePerk)
 {
-	mApp->SetRelayOpeningPerk(thePerk);
+	if (thePerk)
+		mApp->AddRelayPerk(*thePerk);
 	mSunMoney = 50;
-	if (thePerk == RelayPerk::FallingSunRate)
-		mSunCountDown = (mSunCountDown * 10 + 5) / 11;
+	mSunCountDown = mApp->GetRelayPerks().Interval(mSunCountDown, RelayPerkEffect::FallingSunRate);
 }
 
-int Board::RelayPlantInterval(int theTicks) const
+int Board::RelayPlantInterval(int theTicks, SeedType thePlant) const
 {
-	return mApp->GetRelayOpeningPerk() == RelayPerk::PlantSpeed ? (theTicks * 10 + 5) / 11 : theTicks;
+	return mApp->GetRelayPerks().Interval(theTicks, RelayPerkEffect::PlantRate, thePlant);
 }
 
-int Board::RelayPlantDamage(int theDamage) const
+int Board::RelayPlantDamage(int theDamage, SeedType thePlant) const
 {
-	return mApp->GetRelayOpeningPerk() == RelayPerk::Damage ? theDamage + (theDamage + 5) / 10 : theDamage;
+	return mApp->GetRelayPerks().Damage(theDamage, thePlant);
 }
 
-int Board::RelayPlantHealth(int theHealth) const
+int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile) const
 {
-	return mApp->GetRelayOpeningPerk() == RelayPerk::PlantHealth ? theHealth + theHealth / 10 : theHealth;
+	const auto aSource = mRelayProjectileSources.find(theProjectile);
+	return RelayPlantDamage(theDamage, aSource == mRelayProjectileSources.end() ? SEED_NONE : aSource->second);
 }
 
-int Board::RelaySeedCooldown(int theTicks) const
+int Board::RelayPlantHealth(int theHealth, SeedType thePlant) const
 {
-	return mApp->GetRelayOpeningPerk() == RelayPerk::SeedCooldown ? std::max(50, (theTicks * 95 + 50) / 100) : theTicks;
+	return mApp->GetRelayPerks().PlantHealth(theHealth, thePlant);
+}
+
+int Board::RelaySeedCooldown(int theTicks, SeedType thePlant) const
+{
+	return mApp->GetRelayPerks().SeedCooldown(theTicks, thePlant);
+}
+
+bool Board::RelayPeaDoubleShot(SeedType thePlant) const
+{
+	return mApp->GetRelayPerks().HasEffect(RelayPerkEffect::PeaDoubleShot, thePlant);
+}
+
+bool Board::RelayPeaChaos(SeedType thePlant) const
+{
+	return mApp->GetRelayPerks().HasEffect(RelayPerkEffect::PeaChaos, thePlant);
 }
 
 void Board::StartLevel()
@@ -2427,11 +2443,19 @@ bool Board::HasValidCobCannonSpot()
 	return false;
 }
 
-Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType)
+Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant)
 {
 	Projectile* aProjectile = mProjectiles.DataArrayAlloc();
 	aProjectile->ProjectileInitialize(theX, theY, theRenderOrder, theRow, theProjectileType);
+	if (theSourcePlant != SEED_NONE && mApp->IsRelayRoomMatch())
+		mRelayProjectileSources.emplace(aProjectile, theSourcePlant);
 	return aProjectile;
+}
+
+void Board::FreeAllProjectiles()
+{
+	mRelayProjectileSources.clear();
+	mProjectiles.DataArrayFreeAll();
 }
 
 bool Board::CanZombieSpawnOnLevel(ZombieType theZombieType, int theLevel)
@@ -4504,6 +4528,10 @@ void Board::MouseDown(int x, int y, int theClickCount)
 				if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
 					continue;
 				mIgnoreMouseUp = true;
+#ifdef PVZ_RELAY_ANDROID_P2P
+				if (theClickCount > 0)
+					relay->GiftSun(*this, teammates[i].seat);
+#endif
 				return;
 			}
 		}
@@ -5365,8 +5393,7 @@ void Board::UpdateSunSpawning()
 	mSunCountDown = std::min(SUN_COUNTDOWN_MAX, SUN_COUNTDOWN + mNumSunsFallen * 10) + Rand(SUN_COUNTDOWN_RANGE);
 	if (StageIsNight())
 		mSunCountDown *= 2;
-	if (mApp->GetRelayOpeningPerk() == RelayPerk::FallingSunRate)
-		mSunCountDown = (mSunCountDown * 10 + 5) / 11;
+	mSunCountDown = mApp->GetRelayPerks().Interval(mSunCountDown, RelayPerkEffect::FallingSunRate);
 	CoinType aSunType = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_SUNNY_DAY ? CoinType::COIN_LARGESUN : CoinType::COIN_SUN;
 	AddCoin(RandRangeInt(100, 649), 60, aSunType, CoinMotion::COIN_MOTION_FROM_SKY);
 }
@@ -7338,7 +7365,7 @@ void Board::DrawDebugObjectRects(Graphics* g)
 	}
 }
 
-static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor)
+static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor, bool theFromRelay = false)
 {
 	constexpr int aBarWidth = 36;
 	int aFilledWidth = std::max(1, std::min(theHealth, theMaxHealth) * aBarWidth / theMaxHealth);
@@ -7346,6 +7373,17 @@ static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int th
 	g->FillRect(theX - aBarWidth / 2 - 1, theY - 1, aBarWidth + 2, 5);
 	g->SetColor(theColor);
 	g->FillRect(theX - aBarWidth / 2, theY, aFilledWidth, 3);
+	if (theFromRelay)
+	{
+		const int aMarkerX = theX - aBarWidth / 2 - 14;
+		const int aMarkerY = theY + 1;
+		g->SetColor(Color(26, 25, 30));
+		g->FillRect(aMarkerX, aMarkerY - 4, 11, 9);
+		g->SetColor(Color(255, 203, 106));
+		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 8, aMarkerY);
+		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY - 3);
+		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY + 3);
+	}
 }
 
 void Board::DrawHealthBars(Graphics* g)
@@ -7358,14 +7396,15 @@ void Board::DrawHealthBars(Graphics* g)
 	std::string aArmorLabel;
 	int aLabelX = 0;
 	int aLabelY = 0;
-	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor, int theArmor = 0, int theMaxArmor = 0)
+	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor,
+		int theArmor = 0, int theMaxArmor = 0, bool theFromRelay = false)
 	{
 		if (theHealth <= 0 || theMaxHealth <= 0 || !aLawnRect.Intersects(theBounds))
 		{
 			return;
 		}
 		int aCenterX = theBounds.mX + theBounds.mWidth / 2;
-		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor);
+		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor, theFromRelay);
 		bool aHasArmor = theArmor > 0 && theMaxArmor > 0;
 		if (aHasArmor)
 		{
@@ -7412,7 +7451,8 @@ void Board::DrawHealthBars(Graphics* g)
 			Rect aBounds = aZombie->GetZombieRect();
 			int aArmor = std::max(aZombie->mHelmHealth, 0) + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
 			int aMaxArmor = aZombie->mHelmMaxHealth + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
-			aAddMeter(aBounds, aBounds.mY - 6, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor);
+			const bool aFromRelay = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
+			aAddMeter(aBounds, aBounds.mY - 6, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay);
 		}
 	}
 
@@ -7787,7 +7827,12 @@ void Board::DrawRelaySupport(Graphics* g)
 		const Color anInactiveColor(208, 198, 172);
 		PvzpDrawString(g, std::to_string(teammate.seat), aLabelX, rect.mY + 19,
 			FONT_DWARVENTODCRAFT15, teammate.online ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
-		PvzpDrawString(g, GetKeyNameFromCode(RelayClient::GiftShortcutKeys[i]), aLabelX, rect.mY + 34,
+#ifdef PVZ_RELAY_ANDROID_P2P
+		const auto aGiftLabel = mApp->GetString("RELAY_GIFT_TOUCH", "Gift");
+#else
+		const auto aGiftLabel = GetKeyNameFromCode(RelayClient::GiftShortcutKeys[i]);
+#endif
+		PvzpDrawString(g, aGiftLabel, aLabelX, rect.mY + 34,
 			FONT_BRIANNETOD12, canGift ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
 		if (hovered)
 		{
@@ -9133,6 +9178,7 @@ void Board::ProcessDeleteQueue()
 		{
 			if (aZombie->mDead)
 			{
+				mIncomingRelayZombies.erase(ZombieGetID(aZombie));
 				mZombies.DataArrayFree(aZombie);
 			}
 		}
@@ -9142,6 +9188,7 @@ void Board::ProcessDeleteQueue()
 		{
 			if (aProjectile->mDead)
 			{
+				mRelayProjectileSources.erase(aProjectile);
 				mProjectiles.DataArrayFree(aProjectile);
 			}
 		}

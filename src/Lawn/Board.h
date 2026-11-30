@@ -24,6 +24,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "../ConstEnums.h"
 #include "../PvzpLib/DataArray.h"
@@ -50,17 +52,8 @@ constexpr const int PROGRESS_METER_COUNTER = 150;
 constexpr int RoomSeedSlots = 6;
 constexpr int RoomSeedPoolSize = NUM_SEEDS_IN_CHOOSER;
 
-enum class RelayPerk
-{
-	None,
-	Damage,
-	PlantSpeed,
-	PlantHealth,
-	SeedCooldown,
-	FallingSunRate
-};
-
 class LawnApp;
+struct RelayPerkDefinition;
 class CursorObject;
 class CursorPreview;
 class GameButton;
@@ -138,6 +131,9 @@ struct BungeeDropGrid
 
 class Board : public Widget, public ButtonListener
 {
+	// Keep this outside the raw legacy save region that starts at mPaused.
+	std::unordered_map<const Projectile*, SeedType> mRelayProjectileSources;
+
 public:
 	LawnApp*						mApp;
 	DataArray<Zombie>				mZombies;
@@ -157,6 +153,7 @@ public:
 	std::unique_ptr<CutScene>			mCutScene;
 	// Keep new state before the raw legacy save region starting at mPaused.
 	int32_t							mNextWaveCooldown = 0;
+	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unique_ptr<Challenge>			mChallenge;
 	bool							mPaused;
 	GridSquareType					mGridSquareType[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
@@ -279,13 +276,17 @@ public:
 	void							InitLevel();
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
-	void                            ApplyRelayOpeningPerk(RelayPerk thePerk);
-	int                             RelayPlantInterval(int theTicks) const;
-	int                             RelayPlantDamage(int theDamage) const;
-	int                             RelayPlantHealth(int theHealth) const;
-	int                             RelaySeedCooldown(int theTicks) const;
+	void                            ApplyRelayOpeningPerk(const RelayPerkDefinition* thePerk);
+	int                             RelayPlantInterval(int theTicks, SeedType thePlant) const;
+	int                             RelayPlantDamage(int theDamage, SeedType thePlant) const;
+	int                             RelayProjectileDamage(int theDamage, const Projectile* theProjectile) const;
+	int                             RelayPlantHealth(int theHealth, SeedType thePlant) const;
+	int                             RelaySeedCooldown(int theTicks, SeedType thePlant) const;
+	bool                            RelayPeaDoubleShot(SeedType thePlant) const;
+	bool                            RelayPeaChaos(SeedType thePlant) const;
 	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
-	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType);
+	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant = SEED_NONE);
+	void                            FreeAllProjectiles();
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
 	Coin*							AddSunDrop(int theX, int theY, int theAmount, CoinType theStyle = COIN_SUN, CoinMotion theMotion = COIN_MOTION_COIN);
 	void							RefreshSeedPacketFromCursor();

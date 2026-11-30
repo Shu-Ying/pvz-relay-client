@@ -42,6 +42,7 @@ import androidx.documentfile.provider.DocumentFile;
 
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,6 +57,7 @@ import java.util.zip.ZipInputStream;
 public class ResourceImportActivity extends AppCompatActivity {
     private static final String TAG = "ResImport";
     private static final int BUFFER_SIZE = 8192;
+    private static final String NETWORK_LOG = "relay-network.log";
 
     private File gameDir;
     private TextView statusText;
@@ -63,6 +65,7 @@ public class ResourceImportActivity extends AppCompatActivity {
     private Button btnPickZip;
     private Button btnPickDir;
     private Button btnExportSave;
+    private Button btnExportNetworkLog;
     private Button btnImportSaveZip;
     private Button btnImportSaveDir;
     private Button btnLaunchGame;
@@ -80,6 +83,11 @@ public class ResourceImportActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String> saveExporter =
         registerForActivityResult(new ActivityResultContracts.CreateDocument("application/zip"), uri -> {
             if (uri != null) exportSaveData(uri);
+        });
+
+    private final ActivityResultLauncher<String> networkLogExporter =
+        registerForActivityResult(new ActivityResultContracts.CreateDocument("text/plain"), uri -> {
+            if (uri != null) exportNetworkLog(uri);
         });
 
     private final ActivityResultLauncher<String[]> saveZipImporter =
@@ -111,9 +119,14 @@ public class ResourceImportActivity extends AppCompatActivity {
         btnPickZip    = findViewById(R.id.btn_pick_zip);
         btnPickDir    = findViewById(R.id.btn_pick_dir);
         btnExportSave = findViewById(R.id.btn_export_save);
+        btnExportNetworkLog = findViewById(R.id.btn_export_network_log);
         btnImportSaveZip = findViewById(R.id.btn_import_save_zip);
         btnImportSaveDir = findViewById(R.id.btn_import_save_dir);
         btnLaunchGame = findViewById(R.id.btn_launch_game);
+
+        if (BuildConfig.BUNDLED_GAME_RESOURCES) {
+            findViewById(R.id.game_resource_import).setVisibility(View.GONE);
+        }
 
         btnPickZip.setOnClickListener(v ->
             zipPicker.launch(new String[]{"application/zip", "application/x-zip-compressed"})
@@ -124,6 +137,7 @@ public class ResourceImportActivity extends AppCompatActivity {
         btnExportSave.setOnClickListener(v ->
             saveExporter.launch("pvz-portable-savedata.zip")
         );
+        btnExportNetworkLog.setOnClickListener(v -> networkLogExporter.launch(NETWORK_LOG));
         btnImportSaveZip.setOnClickListener(v ->
             saveZipImporter.launch(new String[]{"application/zip", "application/x-zip-compressed"})
         );
@@ -135,7 +149,8 @@ public class ResourceImportActivity extends AppCompatActivity {
         refreshStatus();
     }
 
-    private boolean hasResources() {
+    private boolean canLaunchGame() {
+        if (BuildConfig.BUNDLED_GAME_RESOURCES) return true;
         if (gameDir == null) return false;
         File pak = new File(gameDir, "main.pak");
         File props = new File(gameDir, "properties");
@@ -148,8 +163,12 @@ public class ResourceImportActivity extends AppCompatActivity {
         return save.isDirectory() && save.list() != null && save.list().length > 0;
     }
 
+    private boolean hasNetworkLog() {
+        return gameDir != null && new File(gameDir, NETWORK_LOG).isFile();
+    }
+
     private void refreshStatus() {
-        boolean ready = hasResources();
+        boolean ready = canLaunchGame();
         if (ready) {
             statusText.setText(R.string.status_ready);
             btnLaunchGame.setEnabled(true);
@@ -158,11 +177,12 @@ public class ResourceImportActivity extends AppCompatActivity {
             btnLaunchGame.setEnabled(false);
         }
         btnExportSave.setEnabled(hasSaveData());
+        btnExportNetworkLog.setEnabled(hasNetworkLog());
         progressBar.setVisibility(View.GONE);
     }
 
     private void launchGame() {
-        Intent intent = new Intent(this, PvZPortableActivity.class);
+        Intent intent = new Intent(this, GameLaunchActivity.class);
         startActivity(intent);
         finish();
     }
@@ -295,6 +315,28 @@ public class ResourceImportActivity extends AppCompatActivity {
         }
     }
 
+    private void exportNetworkLog(Uri destUri) {
+        setWorking(true);
+        new Thread(() -> {
+            try (InputStream input = new FileInputStream(new File(gameDir, NETWORK_LOG));
+                 OutputStream output = getContentResolver().openOutputStream(destUri, "wt")) {
+                if (output == null) throw new IOException("Could not open network log destination");
+                byte[] buffer = new byte[BUFFER_SIZE];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Network log export failed", e);
+                runOnUiThread(() -> Toast.makeText(this, R.string.network_log_export_failed, Toast.LENGTH_LONG).show());
+                return;
+            } finally {
+                runOnUiThread(() -> setWorking(false));
+            }
+            runOnUiThread(() -> Toast.makeText(this, R.string.network_log_export_success, Toast.LENGTH_SHORT).show());
+        }, "PvZ network log export").start();
+    }
+
     private void exportSaveData(Uri destUri) {
         setWorking(true);
         new Thread(() -> {
@@ -417,8 +459,9 @@ public class ResourceImportActivity extends AppCompatActivity {
         btnPickZip.setEnabled(!working);
         btnPickDir.setEnabled(!working);
         btnExportSave.setEnabled(!working && hasSaveData());
+        btnExportNetworkLog.setEnabled(!working && hasNetworkLog());
         btnImportSaveZip.setEnabled(!working);
         btnImportSaveDir.setEnabled(!working);
-        btnLaunchGame.setEnabled(!working && hasResources());
+        btnLaunchGame.setEnabled(!working && canLaunchGame());
     }
 }

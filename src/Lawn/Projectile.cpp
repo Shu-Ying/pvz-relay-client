@@ -496,11 +496,11 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 			unsigned int aDamageFlags = GetDamageFlags(aZombie);
 			if (aZombie == theZombie)
 			{
-				aZombie->TakeDamage(mBoard->RelayPlantDamage(aOriginalDamage), aDamageFlags);
+				aZombie->TakeDamage(mBoard->RelayProjectileDamage(aOriginalDamage, this), aDamageFlags);
 			}
 			else
 			{
-				aZombie->TakeDamage(mBoard->RelayPlantDamage(aSplashDamage), aDamageFlags);
+				aZombie->TakeDamage(mBoard->RelayProjectileDamage(aSplashDamage, this), aDamageFlags);
 			}
 		}
 	}
@@ -623,7 +623,7 @@ void Projectile::UpdateLobMotion()
 	else if (mProjectileType == ProjectileType::PROJECTILE_COBBIG)
 	{
 		int aBeforeGargantuarCount = mBoard->GetLiveGargantuarCount();
-		mBoard->KillAllZombiesInRadius(mRow, mPosX + 80, mPosY + 40, 115, 1, true, mDamageRangeFlags, mBoard->RelayPlantDamage(1800));
+		mBoard->KillAllZombiesInRadius(mRow, mPosX + 80, mPosY + 40, 115, 1, true, mDamageRangeFlags, mBoard->RelayProjectileDamage(1800, this));
 		int aAfterGargantuarCount = mBoard->GetLiveGargantuarCount();
 		mBoard->mGargantuarsKillsByCornCob += aBeforeGargantuarCount - aAfterGargantuarCount;
 		if (mBoard->mGargantuarsKillsByCornCob >= 2)
@@ -836,7 +836,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 	else if (theZombie)
 	{
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
-		theZombie->TakeDamage(mBoard->RelayPlantDamage(GetProjectileDef().mDamage), aDamageFlags);
+		theZombie->TakeDamage(mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this), aDamageFlags);
 	}
 
 	float aLastPosX = mPosX - mVelX;

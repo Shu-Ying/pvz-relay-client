@@ -1751,7 +1751,7 @@ void CutScene::ClearUpsellBoard()
 	mBoard->mZombies.DataArrayFreeAll();
 	mBoard->mPlants.DataArrayFreeAll();
 	mBoard->mCoins.DataArrayFreeAll();
-	mBoard->mProjectiles.DataArrayFreeAll();
+	mBoard->FreeAllProjectiles();
 	mBoard->mGridItems.DataArrayFreeAll();
 	mBoard->mLawnMowers.DataArrayFreeAll();
 
