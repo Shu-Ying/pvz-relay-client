@@ -84,6 +84,26 @@ public:
 	int32_t                 mPuffMaxAge = 75;
 	bool                    mIsSniper = false;
 	float                   mOriginX = 0.0f;
+	alignas(void*) int32_t  mRicochetDamage = 0;
+	bool                    mIsRicochet = false;
+	int32_t                 mTorchwoodDirectPercent = 0;
+	bool                    mIsBlueFire = false;
+	bool                    mIsTidalSpore = false;
+	int32_t                 mRicochetExposedDamage = 0;
+	uint8_t                 remainingPierces = 0;
+	ZombieID                mPiercedZombieIds[2]{};
+	int32_t                 mSplitRearDamagePercent = 0;
+	int32_t                 mStarNearDamagePercent = 0;
+	int32_t                 mStarNearRangePx = 0;
+	float                   mOriginY = 0.0f;
+	bool                    mIsGoldStar = false;
+	int32_t                 mMagnetScrapDamage = 0;
+	PlantID                 mSupportingFlowerPot = PlantID::PLANTID_NULL;
+	bool                    mExtraCabbage = false;
+	int32_t                 mCabbageFlightPercent = 0;
+	int32_t                 mCabbageHealthyDamagePercent = 0;
+	int32_t                 mRicochetDamageWithPot = 0;
+	int32_t                 mRicochetExposedDamageWithPot = 0;
 
 public:
 	Projectile();
@@ -102,12 +122,16 @@ public:
 	void                    CheckForHighGround();
 	bool                    CantHitHighGround();
 	void                    DoSplashDamage(Zombie* theZombie);
+	void                    TryRicochet(Zombie* theZombie, unsigned int theDamageFlags);
+	bool                    CanRicochetTo(Zombie* theZombie);
+	void                    UpdateRicochetMotion();
+	void                    AttachFirePeaAnimation();
 	const ProjectileDefinition&   GetProjectileDef();
 	unsigned int            GetDamageFlags(Zombie* theZombie/* = nullptr*/);
 	Rect                    GetProjectileRect();
 	void                    UpdateNormalMotion();
 	Plant*                  FindCollisionTargetPlant();
-	bool                    ConvertToFireball(int theGridX);
+	bool                    ConvertToFireball(int theGridX, int theTorchwoodDirectPercent = 0, bool theBlueFire = false);
 	bool                    ConvertToPea(int theGridX);
 	bool                    IsSplashDamage(Zombie* theZombie/* = nullptr*/);
 	void                    PlayImpactSound(Zombie* theZombie);

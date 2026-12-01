@@ -85,6 +85,114 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REPEATER_TWO", "+30% direct damage on consecutive same-target hits")
 					: theApp->GetString("ALMANAC_STAR_REPEATER_THREE", "pulse bursts: alternating 2 and 3 shots");
+		case SEED_THREEPEATER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_THREEPEATER_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_THREEPEATER_TWO", "Focuses all 3 peas into lanes with targets")
+					: theApp->GetString("ALMANAC_STAR_THREEPEATER_THREE", "35% chance per hit to ricochet within 1.5 tiles for 75% damage, preferring adjacent lanes");
+		case SEED_TANGLEKELP:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_TANGLEKELP_ONE", "Recharge time -15%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_TANGLEKELP_TWO", "Vortex within 1 tile in the same lane deals 200 damage and slows by 40% for 3s")
+					: theApp->GetString("ALMANAC_STAR_TANGLEKELP_THREE", "Can drag a second water zombie within 0.8 tiles of the first in the same lane");
+		case SEED_JALAPENO:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_JALAPENO_ONE", "Recharge time -10%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_JALAPENO_TWO", "-25% fuse, +15% blast damage")
+					: theApp->GetString("ALMANAC_STAR_JALAPENO_THREE", "Column flames deal 50% damage and clear ice");
+		case SEED_SPIKEWEED:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SPIKEWEED_ONE", "+15% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SPIKEWEED_TWO", "Hits slow by 25% for 1.5s")
+					: theApp->GetString("ALMANAC_STAR_SPIKEWEED_THREE", "Resists one crush. Both crushes scatter 250-damage spikes within 1 tile");
+		case SEED_TORCHWOOD:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_TORCHWOOD_ONE", "+10% direct damage to peas it ignites")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_TORCHWOOD_TWO", "+100% max HP and 30 damage per second to zombies chewing it")
+					: theApp->GetString("ALMANAC_STAR_TORCHWOOD_THREE", "Every 5th ignition fires blue flame: +35% direct damage, +50% splash pool, 18 base splash cap per target");
+		case SEED_TALLNUT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_TALLNUT_ONE", "+15% max health")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_TALLNUT_TWO", "15% less bite damage. Blocks deal 150 damage and stun jumpers for 1.5s")
+					: theApp->GetString("ALMANAC_STAR_TALLNUT_THREE", "2000 armor. On break, heal 25% max HP and reduce regular damage by 50% for 4s");
+		case SEED_SEASHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SEASHROOM_ONE", "Recharge time -20%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SEASHROOM_TWO", "+1 tile range and +15% attack speed")
+					: theApp->GetString("ALMANAC_STAR_SEASHROOM_THREE", "Every 4th shot deals 150% damage and pushes water zombies back 0.5 tiles");
+		case SEED_PLANTERN:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_PLANTERN_ONE", "-20% recharge, +50% max health")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_PLANTERN_TWO", "+8% attack and sun production speed to plants in a 3x3 area")
+					: theApp->GetString("ALMANAC_STAR_PLANTERN_THREE", "+1 tile fog clearing. Enemies in the 3x3 area take +12% plant damage");
+		case SEED_CACTUS:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_CACTUS_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_CACTUS_TWO", "Rise and retract in half the time. Popped balloons take 100 extra fall damage on land")
+					: theApp->GetString("ALMANAC_STAR_CACTUS_THREE", "Ground spikes hit up to 2 more targets for 60% damage. Front shields stop the spike");
+		case SEED_BLOVER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_BLOVER_ONE", "-15% recharge, fog stays away 30% longer")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_BLOVER_TWO", "Gust deals 40 damage and pushes grounded enemies back 0.75 tiles")
+					: theApp->GetString("ALMANAC_STAR_BLOVER_THREE", "All allied plants gain +20% attack speed for 5s");
+		case SEED_SPLITPEA:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SPLITPEA_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SPLITPEA_TWO", "With no enemy behind, every third forward attack fires a second pea")
+					: theApp->GetString("ALMANAC_STAR_SPLITPEA_THREE", "Rear peas deal +35% direct damage and push enemies 0.4 tiles right. Enemies behind grant +25% attack speed");
+		case SEED_STARFRUIT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_STARFRUIT_ONE", "+10% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_STARFRUIT_TWO", "Stars fly 20% faster and deal +15% direct damage within 2.5 tiles of launch")
+					: theApp->GetString("ALMANAC_STAR_STARFRUIT_THREE", "Every third volley adds a forward gold star that deals 150% damage and can hit two enemies");
+		case SEED_KERNELPULT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_KERNELPULT_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_KERNELPULT_TWO", "+10 percentage points to butter chance and +25% butter direct damage")
+					: theApp->GetString("ALMANAC_STAR_KERNELPULT_THREE", "Kernels deal double damage to buttered enemies and splash nearby enemies for 20 base damage");
+		case SEED_INSTANT_COFFEE:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_COFFEE_ONE", "-20% recharge. Caffeine lasts 20 seconds")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_COFFEE_TWO", "Caffeine adds +15% damage. The main target regains 25% of its max body health")
+					: theApp->GetString("ALMANAC_STAR_COFFEE_THREE", "Spreads 10 seconds of caffeine to other compatible plants in a 3x3 area");
+		case SEED_CABBAGEPULT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_CABBAGE_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_CABBAGE_TWO", "+25% flight speed. +15% damage against enemies with at least half their total health")
+					: theApp->GetString("ALMANAC_STAR_CABBAGE_THREE", "Every third attack throws an extra cabbage for 75% damage, aimed at a second enemy if available");
+		case SEED_FLOWERPOT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_FLOWERPOT_ONE", "-20% recharge time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_FLOWERPOT_TWO", "+100% max health. Supported plants gain +15% body health")
+					: theApp->GetString("ALMANAC_STAR_FLOWERPOT_THREE", "Supported plants gain +12% damage and sun production speed");
+		case SEED_PUMPKINSHELL:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_PUMPKIN_ONE", "-15% recharge time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_PUMPKIN_TWO", "+15% max health. Sheltered plant gains +8% attack and sun production speed")
+					: theApp->GetString("ALMANAC_STAR_PUMPKIN_THREE", "800 armor. On break, stuns enemies within half a tile in its lane for 1s");
+		case SEED_MAGNETSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_MAGNETSHROOM_ONE", "+25% metal digestion speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_MAGNETSHROOM_TWO", "+1 tile attraction range. Stealing metal deals 60 damage straight to the zombie's body")
+					: theApp->GetString("ALMANAC_STAR_MAGNETSHROOM_THREE", "After digestion, launches scrap forward for 250 damage and a 1.5s stun");
 		case SEED_CHERRYBOMB:
 			return theStars == 0
 				? theApp->GetString("ALMANAC_STAR_CHERRYBOMB_ONE", "-10% recharge time")
@@ -187,6 +295,20 @@ namespace
 			aCountKey = "ALMANAC_STAR_KILLS_COUNT";
 			aCountDefault = "Zombies killed: {TOTAL} / {TARGET}";
 		}
+	else if (theStat == PlantStarStat::PeasIgnited)
+	{
+		aMaxKey = "ALMANAC_STAR_PEAS_IGNITED_MAX";
+		aMaxDefault = "Peas ignited: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_PEAS_IGNITED_COUNT";
+		aCountDefault = "Peas ignited: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::DamageDealt)
+	{
+		aMaxKey = "ALMANAC_STAR_DAMAGE_DEALT_MAX";
+		aMaxDefault = "Damage dealt: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_DAMAGE_DEALT_COUNT";
+		aCountDefault = "Damage dealt: {TOTAL} / {TARGET}";
+	}
 	else if (theStat == PlantStarStat::DamageTaken)
 	{
 		aMaxKey = "ALMANAC_STAR_DAMAGE_TAKEN_MAX";
@@ -214,6 +336,36 @@ namespace
 		aMaxDefault = "Zombies frozen: {TOTAL} (max rank)";
 		aCountKey = "ALMANAC_STAR_FROZEN_COUNT";
 		aCountDefault = "Zombies frozen: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::MetalItemsStolen)
+	{
+		aMaxKey = "ALMANAC_STAR_METAL_ITEMS_MAX";
+		aMaxDefault = "Metal items removed: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_METAL_ITEMS_COUNT";
+		aCountDefault = "Metal items removed: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::ButterApplications)
+	{
+		aMaxKey = "ALMANAC_STAR_BUTTER_MAX";
+		aMaxDefault = "Butter stuns applied: {TOTAL} (max rank)";
+		aCountKey = "ALMANAC_STAR_BUTTER_COUNT";
+		aCountDefault = "Butter stuns applied: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::EffectiveCasts)
+	{
+		aMaxKey = "ALMANAC_STAR_EFFECTIVE_CASTS_MAX";
+		aMaxDefault = "Effective casts: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_EFFECTIVE_CASTS_COUNT";
+		aCountDefault = "Effective casts: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::ActiveSeconds)
+	{
+		aMaxKey = "ALMANAC_STAR_ACTIVE_MIN_MAX";
+		aMaxDefault = "Time on the lawn: {TOTAL} min (max rank)";
+		aCountKey = "ALMANAC_STAR_ACTIVE_MIN_COUNT";
+		aCountDefault = "Time on the lawn: {TOTAL} / {TARGET} min";
+		theTotal /= 60;
+		theTarget /= 60;
 	}
 	else if (theStat == PlantStarStat::CarrierSeconds)
 	{
@@ -618,6 +770,18 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 			"Sun-shrooms produce small sun at first and normal sun when grown.\n{SHORTLINE}\n"
 			"{KEYWORD}Sun production:{STAT} low, then normal\n{KEYWORD}Active:{STAT} day and night");
 		break;
+	case SEED_SEASHROOM:
+		aDescription = mApp->GetString("ALMANAC_SEASHROOM_DESCRIPTION",
+			"Sea-shrooms fire short-range spores.\n{SHORTLINE}\n{KEYWORD}Placement:{STAT} water only\n{KEYWORD}Active:{STAT} day and night");
+		break;
+	case SEED_INSTANT_COFFEE:
+		aDescription = mApp->GetString("ALMANAC_COFFEE_DESCRIPTION",
+			"Plant on a compatible ally for 15 seconds of caffeine. Attack and sun production speed increase by 30%. Works day and night.");
+		break;
+	case SEED_MAGNETSHROOM:
+		aDescription = mApp->GetString("ALMANAC_MAGNETSHROOM_DESCRIPTION",
+			"Pulls metal armor and equipment away from zombies.\n{SHORTLINE}\n{KEYWORD}Active:{STAT} day and night");
+		break;
 	case SEED_ICESHROOM:
 		aDescription = mApp->GetString("ALMANAC_ICE_SHROOM_DESCRIPTION",
 			"After a short fuse, damages and chills zombies across the lawn. Eligible targets freeze for 4 seconds and gain 3 seconds of freeze immunity on thawing. Zombies in water are chilled. Works day and night.");
@@ -625,6 +789,12 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	case SEED_DOOMSHROOM:
 		aDescription = mApp->GetString("ALMANAC_DOOM_SHROOM_DESCRIPTION",
 			"A large blast damages nearby zombies and leaves a crater on its tile. The crater blocks planting until it disappears. Works day and night.");
+		break;
+	case SEED_JALAPENO:
+		aDescription = PvzpReplaceString(
+			mApp->GetString("ALMANAC_JALAPENO_DESCRIPTION",
+				"Burns zombies across one lane for {DAMAGE} base damage and melts the ice trail.\n{SHORTLINE}\n{KEYWORD}Damage type:{STAT} Fire"),
+			"{DAMAGE}", std::to_string(aPlantDef.mSpecialDamage));
 		break;
 	default:
 		aDescription = std::format("[{}_DESCRIPTION]", aPlantDef.mPlantName);
@@ -641,7 +811,8 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 
 		std::string aRecharge = aPlantDef.mRefreshTime == 750 ? "[WAIT_TIME_SHORT]" :
 			aPlantDef.mRefreshTime == 3000 ? "[WAIT_TIME_LONG]" : "[WAIT_TIME_VERY_LONG]";
-		if (mSelectedSeed == SEED_ICESHROOM || mSelectedSeed == SEED_DOOMSHROOM)
+		if (mSelectedSeed == SEED_ICESHROOM || mSelectedSeed == SEED_DOOMSHROOM ||
+			mSelectedSeed == SEED_JALAPENO || mSelectedSeed == SEED_INSTANT_COFFEE)
 		{
 			aRecharge = PvzpReplaceString(mApp->GetString("ALMANAC_RECHARGE_SECONDS", "{SECONDS}s"),
 				"{SECONDS}", std::to_string(aPlantDef.mRefreshTime / 100));

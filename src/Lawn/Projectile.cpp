@@ -33,6 +33,9 @@
 #include "../PvzpLib/Attachment.h"
 #include "../PvzpLib/PvzpParticle.h"
 #include "Widget/AchievementsScreen.h"
+#include "System/AttributeResolution.h"
+#include "System/PlantStars.h"
+#include "System/RelayClient.h"
 #include <algorithm>
 
 constinit const ProjectileDefinition gProjectileDefinition[] = {
@@ -49,7 +52,8 @@ constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_KERNEL, .mImageRow = 0, .mDamage = 20 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_COBBIG, .mImageRow = 0, .mDamage = 300 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_BUTTER, .mImageRow = 0, .mDamage = 40 },
-	{ .mProjectileType = ProjectileType::PROJECTILE_ZOMBIE_PEA, .mImageRow = 0, .mDamage = 20 }
+	{ .mProjectileType = ProjectileType::PROJECTILE_ZOMBIE_PEA, .mImageRow = 0, .mDamage = 20 },
+	{ .mProjectileType = ProjectileType::PROJECTILE_MAGNET_SCRAP, .mImageRow = 0, .mDamage = 0 }
 };
 
 Projectile::Projectile()
@@ -104,6 +108,27 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mPuffMaxAge = 75;
 	mIsSniper = theIsSniper;
 	mOriginX = static_cast<float>(theX);
+	mRicochetDamage = 0;
+	mRicochetExposedDamage = 0;
+	mIsRicochet = false;
+	mTorchwoodDirectPercent = 0;
+	mIsBlueFire = false;
+	mIsTidalSpore = false;
+	remainingPierces = 0;
+	for (auto& anId : mPiercedZombieIds)
+		anId = ZombieID::ZOMBIEID_NULL;
+	mSplitRearDamagePercent = 0;
+	mStarNearDamagePercent = 0;
+	mStarNearRangePx = 0;
+	mOriginY = static_cast<float>(theY);
+	mIsGoldStar = false;
+	mMagnetScrapDamage = 0;
+	mSupportingFlowerPot = PlantID::PLANTID_NULL;
+	mExtraCabbage = false;
+	mCabbageFlightPercent = 0;
+	mCabbageHealthyDamagePercent = 0;
+	mRicochetDamageWithPot = 0;
+	mRicochetExposedDamageWithPot = 0;
 
 	switch (mProjectileType)
 	{
@@ -151,6 +176,9 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 		mRotation = RandRangeFloat(0.0f, 2 * PI);
 		mRotationSpeed = RandRangeFloat(0.05f, 0.1f);
 		break;
+	case ProjectileType::PROJECTILE_MAGNET_SCRAP:
+		mRotationSpeed = 0.22f;
+		break;
 	case ProjectileType::PROJECTILE_STAR:
 		mShadowY += 15.0f;
 		mRotationSpeed = RandRangeFloat(0.05f, 0.1f);
@@ -174,7 +202,7 @@ Plant* Projectile::FindCollisionTargetPlant()
 
 	for (Plant* aPlant : mBoard->mPlants)
 	{
-		if (aPlant->mDead)
+		if (aPlant->NotOnGround())
 			continue;
 		if (aPlant->mRow != mRow)
 			continue;
@@ -248,6 +276,22 @@ Zombie* Projectile::FindCollisionTarget()
 	{
 		if (aZombie->mDead)
 			continue;
+		if (mSourcePlant == SEED_KERNELPULT && (aZombie->mBlowingAway || aZombie->IsTangleKelpTarget() ||
+			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie)))))
+			continue;
+		if (mExtraCabbage && (mBoard->ZombieGetID(aZombie) != mTargetZombieID ||
+			aZombie->mBlowingAway || aZombie->IsTangleKelpTarget() ||
+			(mApp->mRelay && mApp->mRelay->IsTransferring(mTargetZombieID))))
+			continue;
+		if (mSourcePlant == SeedType::SEED_CACTUS || mIsGoldStar || mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP)
+		{
+			const ZombieID anId = mBoard->ZombieGetID(aZombie);
+			if (aZombie->mRow != mRow || aZombie->mBlowingAway ||
+				(mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP && anId != mTargetZombieID) ||
+				(mApp->mRelay && mApp->mRelay->IsTransferring(anId)) ||
+				std::ranges::find(mPiercedZombieIds, anId) != std::end(mPiercedZombieIds))
+				continue;
+		}
 		if ((aZombie->mZombieType == ZombieType::ZOMBIE_BOSS || aZombie->mRow == mRow) && aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
 		{
 			if (aZombie->mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL && mPosZ <= 45.0f)
@@ -255,7 +299,8 @@ Zombie* Projectile::FindCollisionTarget()
 				continue;
 			}
 
-			if (mProjectileType == ProjectileType::PROJECTILE_STAR && mProjectileAge < 25 && mVelX >= 0.0f && aZombie->mZombieType == ZombieType::ZOMBIE_DIGGER)
+			if (mProjectileType == ProjectileType::PROJECTILE_STAR && !mIsGoldStar &&
+				mProjectileAge < 25 && mVelX >= 0.0f && aZombie->mZombieType == ZombieType::ZOMBIE_DIGGER)
 			{
 				continue;
 			}
@@ -336,8 +381,7 @@ void Projectile::CheckForCollision()
 		return;
 	}
 
-	Zombie* aZombie = FindCollisionTarget();
-	if (aZombie)
+	while (Zombie* aZombie = FindCollisionTarget())
 	{
 		if (aZombie->mOnHighGround && CantHitHighGround())
 		{
@@ -345,6 +389,8 @@ void Projectile::CheckForCollision()
 		}
 
 		DoImpact(aZombie);
+		if (mDead)
+			break;
 	}
 }
 
@@ -403,6 +449,8 @@ void Projectile::CheckForHighGround()
 
 bool Projectile::IsSplashDamage(Zombie* theZombie)
 {
+	if (mIsRicochet)
+		return false;
 	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL && theZombie && theZombie->IsFireResistant())
 		return false;
 
@@ -489,12 +537,20 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 	int aOriginalDamage = aProjectileDef.mDamage;
 	int aSplashDamage = aProjectileDef.mDamage / 3;
 	int aMaxSplashDamageAmount = aOriginalDamage * 7;
+	int aSplashRemainder = 0;
 	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
 	{
-		aMaxSplashDamageAmount = mIsBigPea ? 80 : aOriginalDamage;
+		aMaxSplashDamageAmount = mIsBigPea ? TorchwoodStars::BigFireSplashPool : aOriginalDamage;
+		if (mIsBlueFire && aZombiesGetSplashed > 0)
+		{
+			aMaxSplashDamageAmount = AttributeResolution::ApplyIndependentMultiplier(aMaxSplashDamageAmount, TorchwoodStars::BlueFireSplashPoolMultiplier);
+			aSplashDamage = std::min(TorchwoodStars::BlueFireSplashTargetCap, aMaxSplashDamageAmount / aZombiesGetSplashed);
+			if (aSplashDamage < TorchwoodStars::BlueFireSplashTargetCap)
+				aSplashRemainder = aMaxSplashDamageAmount % aZombiesGetSplashed;
+		}
 	}
 	int aSplashDamageAmount = aSplashDamage * aZombiesGetSplashed;
-	if (aSplashDamageAmount > aMaxSplashDamageAmount)
+	if (!mIsBlueFire && aSplashDamageAmount > aMaxSplashDamageAmount)
 	{
 		if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL && mIsBigPea)
 		{
@@ -518,18 +574,27 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 			unsigned int aDamageFlags = GetDamageFlags(aZombie);
 			if (aZombie == theZombie)
 			{
+				const int aDirectDamage = mBoard->RelayProjectileDamage(aOriginalDamage, this, true, aZombie, false, aDamageFlags);
+				TryRicochet(aZombie, aDamageFlags);
 				aZombie->TakeDamage(
-					mBoard->RelayProjectileDamage(aOriginalDamage, this, true, aZombie, false, aDamageFlags),
+					aDirectDamage,
 					aDamageFlags,
 					mBoard->RelayProjectileSource(this),
 					aDirectTag);
+				if (mSplitRearDamagePercent > 0)
+					aZombie->TrySplitRearKnockback();
 				mBoard->RecordProjectileBurstHit(this, aZombie);
 			}
 			else
 			{
+				const int aBaseSplash = aSplashDamage + (aSplashRemainder > 0 ? 1 : 0);
+				if (aSplashRemainder > 0)
+					--aSplashRemainder;
+				if (aBaseSplash <= 0)
+					continue;
 				// Fireball splash is never tagged as DamageTag::Fire and never melts or clears cold.
 				aZombie->TakeDamage(
-					mBoard->RelayProjectileDamage(aSplashDamage, this, false, aZombie, false, aDamageFlags),
+					mBoard->RelayProjectileDamage(aBaseSplash, this, false, aZombie, false, aDamageFlags),
 					aDamageFlags,
 					mBoard->RelayProjectileSource(this),
 					DamageTag::Normal);
@@ -565,7 +630,8 @@ void Projectile::UpdateLobMotion()
 	{
 		return;
 	}
-	if (mProjectileAge > 20)
+	constexpr int aCollisionStartAge = 20;
+	if (static_cast<int64_t>(mProjectileAge) * (100 + mCabbageFlightPercent) > aCollisionStartAge * 100)
 	{
 		if (isRising)
 		{
@@ -655,7 +721,8 @@ void Projectile::UpdateLobMotion()
 	else if (mProjectileType == ProjectileType::PROJECTILE_COBBIG)
 	{
 		int aBeforeGargantuarCount = mBoard->GetLiveGargantuarCount();
-		mBoard->KillAllZombiesInRadius(mRow, mPosX + 80, mPosY + 40, 115, 1, true, mDamageRangeFlags, 1800, mBoard->RelayProjectileSource(this));
+		mBoard->KillAllZombiesInRadius(mRow, mPosX + 80, mPosY + 40, 115, 1, true, mDamageRangeFlags, 1800,
+			mBoard->RelayProjectileSource(this), 1.0, mBoard->FlowerPotDamagePercent(mSupportingFlowerPot) + mBoard->ProjectileCaffeineDamage(this));
 		int aAfterGargantuarCount = mBoard->GetLiveGargantuarCount();
 		mBoard->mGargantuarsKillsByCornCob += aBeforeGargantuarCount - aAfterGargantuarCount;
 		if (mBoard->mGargantuarsKillsByCornCob >= 2)
@@ -747,7 +814,8 @@ void Projectile::UpdateNormalMotion()
 	}
 	else
 	{
-		mPosX += FORWARD_PROJECTILE_SPEED * (mIsSniper ? 1.5f : 1.0f);
+		mPosX += mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP
+			? mVelX : FORWARD_PROJECTILE_SPEED * (mIsSniper ? 1.5f : 1.0f);
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_HIGH_GRAVITY)
@@ -770,6 +838,12 @@ void Projectile::UpdateNormalMotion()
 
 void Projectile::UpdateMotion()
 {
+	if (mIsRicochet)
+	{
+		UpdateRicochetMotion();
+		return;
+	}
+
 	if (mAnimTicksPerFrame > 0)
 	{
 		mAnimCounter = (mAnimCounter + 1) % (mNumFrames * mAnimTicksPerFrame);
@@ -804,6 +878,107 @@ void Projectile::UpdateMotion()
 	mShadowY += aSlopeHeightChange;
 	mX = static_cast<int>(mPosX);
 	mY = static_cast<int>(mPosY + mPosZ);
+}
+
+bool Projectile::CanRicochetTo(Zombie* theZombie)
+{
+	return theZombie && !theZombie->IsDeadOrDying() && !theZombie->IsTangleKelpTarget() &&
+		!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(theZombie))) &&
+		theZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags));
+}
+
+void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
+{
+	if (mIsRicochet || mSourcePlant != SeedType::SEED_THREEPEATER ||
+		(mProjectileType != ProjectileType::PROJECTILE_PEA && mProjectileType != ProjectileType::PROJECTILE_FIREBALL &&
+			mProjectileType != ProjectileType::PROJECTILE_SNOWPEA))
+		return;
+	if (mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(theZombie)))
+		return;
+
+	const auto aStar = mBoard->ActivePlantStarEffects(mSourcePlant);
+	const double aChance = AttributeResolution::ResolveChance(0.0, aStar.ricochetChancePercent / 100.0);
+	if (aChance <= 0.0 || RandRangeFloat(0.0f, 1.0f) >= aChance)
+		return;
+
+	const Rect anImpactRect = theZombie->GetZombieRect();
+	const int anImpactX = anImpactRect.mX + anImpactRect.mWidth / 2;
+	Zombie* aTarget = nullptr;
+	int aBestRowPriority = 2;
+	int aBestDistance = ThreepeaterStars::RicochetRangePx + 1;
+	for (Zombie* aZombie : mBoard->mZombies)
+	{
+		const int aRowDistance = std::abs(aZombie->mRow - theZombie->mRow);
+		if (aZombie == theZombie || aRowDistance > 1 || !CanRicochetTo(aZombie))
+			continue;
+
+		const Rect aRect = aZombie->GetZombieRect();
+		const int aDeltaX = aRect.mX + aRect.mWidth / 2 - anImpactX;
+		const int aDistance = std::abs(aDeltaX);
+		if (aDistance > ThreepeaterStars::RicochetRangePx || (aRowDistance == 0 && aDeltaX <= 0))
+			continue;
+		const int aRowPriority = aRowDistance == 1 ? 0 : 1;
+		if (aRowPriority < aBestRowPriority || (aRowPriority == aBestRowPriority && aDistance < aBestDistance))
+		{
+			aTarget = aZombie;
+			aBestRowPriority = aRowPriority;
+			aBestDistance = aDistance;
+		}
+	}
+	if (!aTarget)
+		return;
+
+	Projectile* aChild = mBoard->AddProjectile(static_cast<int>(mPosX), static_cast<int>(mPosY + mPosZ),
+		mRenderOrder, mRow,
+		mProjectileType == ProjectileType::PROJECTILE_FIREBALL ? ProjectileType::PROJECTILE_PEA : mProjectileType, mSourcePlant);
+	aChild->mProjectileType = mProjectileType;
+	aChild->mIsRicochet = true;
+	// Preserve the initial hit's damage pool, allowing exposure and pot support to change before the ricochet lands.
+	const auto aResolve = [&](int theExposure, bool theIncludePot)
+	{
+		const int aDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, false,
+			theDamageFlags, theExposure, theIncludePot);
+		return AttributeResolution::ApplyIndependentMultiplier(aDamage, ThreepeaterStars::RicochetDamageMultiplier);
+	};
+	aChild->mRicochetDamage = aResolve(0, false);
+	aChild->mRicochetExposedDamage = aResolve(PlanternStars::ExposurePercent, false);
+	if (mBoard->FlowerPotDamagePercent(mSupportingFlowerPot) > 0)
+	{
+		aChild->mSupportingFlowerPot = mSupportingFlowerPot;
+		aChild->mRicochetDamageWithPot = aResolve(0, true);
+		aChild->mRicochetExposedDamageWithPot = aResolve(PlanternStars::ExposurePercent, true);
+	}
+	aChild->mTargetZombieID = mBoard->ZombieGetID(aTarget);
+	aChild->mDamageRangeFlags = mDamageRangeFlags;
+	aChild->mSourcePlantId = mSourcePlantId;
+	aChild->mIsBlueFire = mIsBlueFire;
+	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
+		aChild->AttachFirePeaAnimation();
+}
+
+void Projectile::UpdateRicochetMotion()
+{
+	Zombie* aTarget = mBoard->ZombieTryToGet(mTargetZombieID);
+	if (!CanRicochetTo(aTarget))
+	{
+		Die();
+		return;
+	}
+
+	const Rect aRect = aTarget->GetZombieRect();
+	const float aDx = aRect.mX + aRect.mWidth * 0.5f - mWidth * 0.5f - mPosX;
+	const float aDy = aRect.mY + aRect.mHeight * 0.5f - mHeight * 0.5f - mPosY;
+	const float aDistance = std::hypot(aDx, aDy);
+	constexpr float aSpeed = 3.0f * FORWARD_PROJECTILE_SPEED;
+	const float aStep = aDistance > aSpeed ? aSpeed / aDistance : 1.0f;
+	mPosX += aDx * aStep;
+	mPosY += aDy * aStep;
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY);
+	mRow = mBoard->PixelToGridYKeepOnBoard(mX, mY);
+	mShadowY = mBoard->GetPosYBasedOnRow(mPosX, mRow) + 67.0f;
+	if (aStep == 1.0f)
+		DoImpact(aTarget);
 }
 
 void Projectile::PlayImpactSound(Zombie* theZombie)
@@ -855,14 +1030,39 @@ void Projectile::PlayImpactSound(Zombie* theZombie)
 void Projectile::DoImpact(Zombie* theZombie)
 {
 	PlayImpactSound(theZombie);
+	const bool aPiercingShot = mIsGoldStar ||
+		(mSourcePlant == SeedType::SEED_CACTUS && mProjectileType == ProjectileType::PROJECTILE_SPIKE);
+	const bool aContinues = theZombie && aPiercingShot && remainingPierces > 0 &&
+		(!mIsGoldStar || mPiercedZombieIds[0] == ZombieID::ZOMBIEID_NULL) &&
+		(theZombie->mShieldType == ShieldType::SHIELDTYPE_NONE || theZombie->mShieldHealth <= 0);
 
 	if (IsSplashDamage(theZombie))
 	{
 		DoSplashDamage(theZombie);
 	}
+	else if (theZombie && mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP)
+	{
+		constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+		theZombie->TakeDamage(mBoard->RelayProjectileDamage(mMagnetScrapDamage, this, true, theZombie, false, aFlags), aFlags, mSourcePlant);
+		theZombie->ApplyPlantStun(MagnetShroomStars::ScrapStunDuration);
+	}
+	else if (theZombie && mIsRicochet)
+	{
+		const DamageTag aTag = mProjectileType == ProjectileType::PROJECTILE_FIREBALL ? DamageTag::Fire : DamageTag::Normal;
+		const bool anExposed = mBoard->PlanternExposureAt(theZombie) > 0;
+		int aDamage = mRicochetExposedDamage > 0 && anExposed
+			? mRicochetExposedDamage : mRicochetDamage;
+		if (mRicochetDamageWithPot > 0 && mBoard->FlowerPotDamagePercent(mSupportingFlowerPot) > 0)
+			aDamage = anExposed ? mRicochetExposedDamageWithPot : mRicochetDamageWithPot;
+		theZombie->TakeDamage(aDamage, GetDamageFlags(theZombie), mSourcePlant, aTag);
+	}
 	else if (theZombie)
 	{
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
+		const bool aKernelBurst = mProjectileType == ProjectileType::PROJECTILE_KERNEL && mSourcePlant == SEED_KERNELPULT &&
+			theZombie->mButteredCounter > 0;
+		const int aBurstDamage = aKernelBurst ? mBoard->ActivePlantStarEffects(mSourcePlant).kernelBurstDamage : 0;
+		const Rect aBurstBounds = aBurstDamage > 0 ? theZombie->GetZombieRect() : Rect();
 		const int aBaseNoChilled = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, true, aDamageFlags);
 		const bool aBlockedBySecondaryArmor = theZombie->mShieldType != ShieldType::SHIELDTYPE_NONE &&
 			!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
@@ -871,17 +1071,43 @@ void Projectile::DoImpact(Zombie* theZombie)
 		const int aFinalDamage = aBlockedBySecondaryArmor
 			? aBaseNoChilled
 			: mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, false, aDamageFlags);
-		const DamageTag aDamageTag = mProjectileType == ProjectileType::PROJECTILE_FIREBALL ? DamageTag::Fire : DamageTag::Normal;
-		theZombie->TakeDamage(aFinalDamage, aDamageFlags, mBoard->RelayProjectileSource(this), aDamageTag);
-		mBoard->RecordProjectileBurstHit(this, theZombie);
-		// Puff-shroom star spores stack on impact, including hits absorbed by
-		// armor; sea-shroom puffs and non-starred puff-shrooms do not stack.
-		if (mProjectileType == ProjectileType::PROJECTILE_PUFF &&
+		TryRicochet(theZombie, aDamageFlags);
+		const bool aSporeBurst = mProjectileType == ProjectileType::PROJECTILE_PUFF &&
 			mBoard->RelayProjectileSource(this) == SeedType::SEED_PUFFSHROOM &&
-			mBoard->ActivePlantStarEffects(SeedType::SEED_PUFFSHROOM).sporeBurst)
+			mBoard->ActivePlantStarEffects(SeedType::SEED_PUFFSHROOM).sporeBurst;
+		int aSporeDamage = 0;
+		int aSporeExposedDamage = 0;
+		if (aSporeBurst && theZombie->mSporeStacks == 5)
 		{
-			theZombie->AddSporeStack(aFinalDamage, SeedType::SEED_PUFFSHROOM, static_cast<unsigned int>(mDamageRangeFlags));
+			aSporeDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, aBlockedBySecondaryArmor, aDamageFlags, 0);
+			aSporeExposedDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, aBlockedBySecondaryArmor, aDamageFlags, PlanternStars::ExposurePercent);
 		}
+		const DamageTag aDamageTag = mProjectileType == ProjectileType::PROJECTILE_FIREBALL ? DamageTag::Fire : DamageTag::Normal;
+		theZombie->TakeDamage(aFinalDamage, aDamageFlags, mBoard->RelayProjectileSource(this), aDamageTag, -1,
+			mSourcePlant == SEED_CACTUS ? mBoard->FlowerPotDamagePercent(mSupportingFlowerPot) + mBoard->ProjectileCaffeineDamage(this) : 0);
+		if (aBurstDamage > 0)
+		{
+			const int aCenterX = aBurstBounds.mX + aBurstBounds.mWidth / 2;
+			constexpr unsigned int aSplashFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+			const int aSourceBonus = mBoard->FlowerPotDamagePercent(mSupportingFlowerPot) + mBoard->ProjectileCaffeineDamage(this);
+			for (Zombie* aOther : mBoard->mZombies)
+			{
+				if (aOther == theZombie || aOther->mRow != theZombie->mRow || aOther->mDead || aOther->mBlowingAway ||
+					aOther->IsTangleKelpTarget() || !aOther->EffectedByDamage(mDamageRangeFlags, true))
+					continue;
+				const Rect aBounds = aOther->GetZombieRect();
+				if (std::abs(aBounds.mX + aBounds.mWidth / 2 - aCenterX) <= KernelPultStars::BurstRangePx)
+					aOther->TakeDamage(mBoard->RelayPlantDamage(aBurstDamage, mSourcePlant, 1.0, aOther, aSplashFlags, aSourceBonus),
+						aSplashFlags, mSourcePlant);
+			}
+		}
+		mBoard->RecordProjectileBurstHit(this, theZombie);
+		if (mIsTidalSpore)
+			theZombie->TryTidalKnockback();
+		if (mSplitRearDamagePercent > 0)
+			theZombie->TrySplitRearKnockback();
+		if (aSporeBurst)
+			theZombie->AddSporeStack(aSporeDamage, aSporeExposedDamage, SeedType::SEED_PUFFSHROOM, static_cast<unsigned int>(mDamageRangeFlags));
 	}
 
 	float aLastPosX = mPosX - mVelX;
@@ -922,6 +1148,8 @@ void Projectile::DoImpact(Zombie* theZombie)
 			aFireReanim->mAnimTime = 0.25f;
 			aFireReanim->mAnimRate = 24.0f;
 			aFireReanim->OverrideScale(0.7f, 0.4f);
+			if (mIsBlueFire)
+				aFireReanim->mColorOverride = Color(75, 160, 255);
 		}
 		break;
 	}
@@ -944,7 +1172,8 @@ void Projectile::DoImpact(Zombie* theZombie)
 
 		if (theZombie)
 		{
-			theZombie->ApplyButter();
+			if (theZombie->ApplyButter() && mSourcePlant == SEED_KERNELPULT && !mApp->IsIZombieLevel())
+				mApp->RecordPlantStat(mSourcePlant, PlantStarStat::ButterApplications, 1);
 		}
 		break;
 	default:
@@ -979,7 +1208,14 @@ void Projectile::DoImpact(Zombie* theZombie)
 		}
 	}
 
-	Die();
+	if (aContinues)
+	{
+		const int aSlot = mPiercedZombieIds[0] == ZombieID::ZOMBIEID_NULL ? 0 : 1;
+		mPiercedZombieIds[aSlot] = mBoard->ZombieGetID(theZombie);
+		--remainingPierces;
+	}
+	else
+		Die();
 }
 
 void Projectile::Update()
@@ -1042,12 +1278,20 @@ void Projectile::Draw(Graphics* g)
 	case ProjectileType::PROJECTILE_SPIKE:
 		aImage = IMAGE_PROJECTILECACTUS;
 		break;
+	case ProjectileType::PROJECTILE_MAGNET_SCRAP:
+		aImage = IMAGE_REANIM_ZOMBIE_BUCKET3;
+		aScale = 0.5f;
+		break;
 	case ProjectileType::PROJECTILE_STAR:
 		aImage = IMAGE_PROJECTILE_STAR;
+		if (mIsGoldStar)
+			aScale *= 1.45f;
 		break;
 	case ProjectileType::PROJECTILE_PUFF:
 		aImage = IMAGE_PUFFSHROOM_PUFF1;
 		aScale = PvzpAnimateCurveFloat(0, 30, mProjectileAge, 0.3f, 1.0f, PvzpCurves::CURVE_LINEAR);
+		if (mIsTidalSpore)
+			aScale *= 1.25f;
 		break;
 	case ProjectileType::PROJECTILE_BASKETBALL:
 		aImage = IMAGE_REANIM_ZOMBIE_CATAPULT_BASKETBALL;
@@ -1111,7 +1355,8 @@ void Projectile::Draw(Graphics* g)
 			float aOffsetY = mPosZ + mPosY + aCelHeight * 0.5f;
 			SexyTransform2D aTransform;
 			PvzpScaleRotateTransformMatrix(aTransform, aOffsetX + mBoard->mX, aOffsetY + mBoard->mY, mRotation, aScale, aScale);
-			PvzpBltMatrix(g, aImage, aTransform, g->mClipRect, Color::White, g->mDrawMode, aSrcRect);
+			const Color aTint = mIsGoldStar ? Color(255, 229, 112) : Color::White;
+			PvzpBltMatrix(g, aImage, aTransform, g->mClipRect, aTint, g->mDrawMode, aSrcRect);
 		}
 	}
 
@@ -1247,18 +1492,31 @@ Rect Projectile::GetProjectileRect()
 	}
 }
 
-bool Projectile::ConvertToFireball(int theGridX)
+bool Projectile::ConvertToFireball(int theGridX, int theTorchwoodDirectPercent, bool theBlueFire)
 {
-	if (mHitTorchwoodGridX == theGridX)
+	if (mIsRicochet || mProjectileType != ProjectileType::PROJECTILE_PEA || mHitTorchwoodGridX == theGridX)
 		return false;
 
 	mProjectileType = ProjectileType::PROJECTILE_FIREBALL;
+	mTorchwoodDirectPercent = theTorchwoodDirectPercent;
+	mIsBlueFire = theBlueFire;
 	mHitTorchwoodGridX = theGridX;
 	mApp->PlayFoley(FoleyType::FOLEY_FIREPEA);
+	AttachFirePeaAnimation();
+	return true;
+}
 
+void Projectile::AttachFirePeaAnimation()
+{
 	float aOffsetX = -25.0f;
 	float aOffsetY = -25.0f;
 	Reanimation* aFirePeaReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_FIRE_PEA);
+	if (mIsBlueFire)
+	{
+		aFirePeaReanim->mColorOverride = Color(70, 155, 255);
+		aFirePeaReanim->mEnableExtraAdditiveDraw = true;
+		aFirePeaReanim->mExtraAdditiveColor = Color(60, 125, 255);
+	}
 	const float aFireScale = mIsBigPea ? 1.4f : 1.0f;
 	if (mMotionType == ProjectileMotion::MOTION_BACKWARDS)
 	{
@@ -1276,12 +1534,11 @@ bool Projectile::ConvertToFireball(int theGridX)
 	aFirePeaReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
 	aFirePeaReanim->mAnimRate = RandRangeFloat(50.0f, 80.0f);
 	AttachReanim(mAttachmentID, aFirePeaReanim, aOffsetX, aOffsetY);
-	return true;
 }
 
 bool Projectile::ConvertToPea(int theGridX)
 {
-	if (mHitTorchwoodGridX == theGridX)
+	if (mIsRicochet || mHitTorchwoodGridX == theGridX)
 		return false;
 
 	AttachmentDie(mAttachmentID);

@@ -450,7 +450,15 @@ void LawnApp::SavePlantStars()
 void LawnApp::ToggleMaxUnlockedPlantStars()
 {
 	if (auto* aSave = GetPlantStarSave(); aSave && aSave->ToggleMaxStars())
+	{
+		if (mBoard)
+		{
+			mBoard->RefreshPlanternAuras();
+			mBoard->RebuildPumpkinAuras();
+			mBoard->RebuildFlowerPotSupport();
+		}
 		PlaySample(Sexy::SOUND_BUTTONCLICK);
+	}
 }
 
 int LawnApp::GetCoinBalance() const

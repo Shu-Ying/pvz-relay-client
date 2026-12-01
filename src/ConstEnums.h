@@ -252,7 +252,8 @@ enum DamageFlags : int32_t
 	DAMAGE_FREEZE = 2,
 	DAMAGE_DOESNT_CAUSE_FLASH = 3,
 	DAMAGE_DOESNT_LEAVE_BODY = 4,
-	DAMAGE_SPIKE = 5
+	DAMAGE_SPIKE = 5,
+	DAMAGE_BYPASSES_HELM = 6
 };
 enum class DamageTag : int32_t
 {
@@ -822,7 +823,8 @@ enum ProjectileType : int32_t
 	PROJECTILE_COBBIG = 11,
 	PROJECTILE_BUTTER = 12,
 	PROJECTILE_ZOMBIE_PEA = 13,
-	NUM_PROJECTILES = 14
+	PROJECTILE_MAGNET_SCRAP = 14,
+	NUM_PROJECTILES = 15
 };
 enum ReanimationType : uint32_t {
 	REANIM_NONE = static_cast<uint32_t>(-1),

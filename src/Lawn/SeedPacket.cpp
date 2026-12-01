@@ -591,7 +591,10 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 		else
 		{
 			SexyMatrix3 aMatrix;
-			PvzpScaleTransformMatrix(aMatrix, aTextOffsetX * g->mScaleX + x, aTextOffsetY * g->mScaleY + y, g->mScaleX, g->mScaleY);
+			PvzpScaleTransformMatrix(aMatrix,
+				x + aTextOffsetX * g->mScaleX + g->mTransX,
+				y + aTextOffsetY * g->mScaleY + g->mTransY,
+				g->mScaleX, g->mScaleY);
 			if (g->mScaleX > 1.8f)
 			{
 				g->SetLinearBlend(false);

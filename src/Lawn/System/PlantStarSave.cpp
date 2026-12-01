@@ -19,14 +19,17 @@
 namespace
 {
 namespace fs = std::filesystem;
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 enum class ReadResult { Valid, Missing, Corrupt, Unsupported, IoError };
 
 constexpr std::string_view kPlantKeys[] = {
-	"sunflower", "sunshroom", "twinsunflower", "peashooter", "repeater", "cherrybomb", "wallnut", "potatomine", "snowpea", "puffshroom", "fumeshroom", "gravebuster", "hypnoshroom", "scaredyshroom", "iceshroom", "doomshroom", "lilypad", "squash", "torchwood", "imitater"
+	"sunflower", "sunshroom", "twinsunflower", "peashooter", "repeater", "cherrybomb", "wallnut", "potatomine", "snowpea", "puffshroom", "fumeshroom", "gravebuster", "hypnoshroom", "scaredyshroom", "iceshroom", "doomshroom", "lilypad", "squash", "torchwood", "imitater",
+	"threepeater", "tanglekelp", "jalapeno", "spikeweed", "tallnut", "seashroom", "plantern", "cactus", "blover", "splitpea", "starfruit", "pumpkin", "magnetshroom",
+	"cabbagepult", "flowerpot", "kernelpult", "coffeebean"
 };
 constexpr std::string_view kStatKeys[] = {
-	"sunProduced", "zombiesKilled", "projectilesConverted", "timesUsed", "damageTaken", "gravesEaten", "zombiesHypnotized", "zombiesFrozen", "carrierSeconds"
+	"sunProduced", "zombiesKilled", "projectilesConverted", "timesUsed", "damageTaken", "gravesEaten", "zombiesHypnotized", "zombiesFrozen", "carrierSeconds",
+	"damageDealt", "peasIgnited", "activeSeconds", "effectiveCasts", "metalItemsStolen", "butterApplications"
 };
 
 bool KnownPlantKey(std::string_view theKey)
@@ -93,7 +96,8 @@ public:
 			return ReadResult::Unsupported;
 		Space();
 		if (!aParsed || !aValid || !aHasVersion || !aHasCounters || !mRest.empty() ||
-			theMaxStarsEnabled.has_value() != (aVersion == 2))
+			(aVersion == 1 && theMaxStarsEnabled.has_value()) ||
+			(aVersion == 2 && !theMaxStarsEnabled.has_value()))
 			return ReadResult::Corrupt;
 		mRest = mCounterText;
 		return Object([&](std::string_view thePlant)
@@ -367,7 +371,7 @@ bool IsBlocked(ReadResult theResult)
 
 std::string Serialize(const PlantStarSave::Counters& theCounters, std::optional<bool> theMaxStarsEnabled = std::nullopt)
 {
-	std::string aJson = theMaxStarsEnabled.has_value() ? "{\"schema_version\":2" : "{\"schema_version\":1";
+	std::string aJson = "{\"schema_version\":" + std::to_string(kSchemaVersion);
 	if (theMaxStarsEnabled.has_value())
 		aJson += *theMaxStarsEnabled ? ",\"max_stars_enabled\":true" : ",\"max_stars_enabled\":false";
 	aJson += ",\"counters\":{";

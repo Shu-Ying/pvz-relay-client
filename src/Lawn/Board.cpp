@@ -376,6 +376,17 @@ bool Board::LoadGame(const std::string& theFileName)
 	if (!LawnLoadGame(this, theFileName))
 		return false;
 
+	RefreshPlanternAuras();
+	RebuildPumpkinAuras(false);
+	RebuildFlowerPotSupport();
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mSeedType != SEED_INSTANT_COFFEE || aPlant->mCoffeeTargetLoaded || aPlant->mDoSpecialCountdown <= 0 ||
+			aPlant->NotOnGround())
+			continue;
+		if (Plant* aTarget = CoffeeTargetAt(aPlant->mPlantCol, aPlant->mRow))
+			aPlant->mCoffeeTarget = static_cast<PlantID>(mPlants.DataArrayGetID(aTarget));
+	}
 	LoadBackgroundImages();
 	mApp->ClearUpdateBacklog();
 	ResetFPSStats();
@@ -1414,6 +1425,7 @@ void Board::InitLevel()
 		mWaveRowGotLawnMowered[aRow] = -100;
 		mIceMinX[aRow] = BOARD_ICE_START;
 		mIceTimer[aRow] = 0;
+		mMeltedIceColumns[aRow] = 0;
 		mIceParticleID[aRow] = ParticleSystemID::PARTICLESYSTEMID_NULL;
 		mRowPickingArray[aRow].mItem = aRow;
 	}
@@ -1700,9 +1712,25 @@ void Board::ApplyRelayOpeningResources()
 	mSunCountDown = mApp->GetRelayPerks().Interval(mSunCountDown, RelayPerkEffect::FallingSunRate);
 }
 
-int Board::RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent) const
+int Board::RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent, bool theIsAttack) const
 {
-	return mApp->GetRelayPerks().Interval(theTicks, RelayPerkEffect::PlantRate, thePlant, StarRatePercent(thePlant) + theExtraRatePercent);
+	const int aHaste = theIsAttack && bloverHasteTimer > 0 ? BloverStars::HastePercent : 0;
+	return mApp->GetRelayPerks().Interval(theTicks, RelayPerkEffect::PlantRate, thePlant, StarRatePercent(thePlant) + theExtraRatePercent + aHaste);
+}
+
+void Board::SetBloverHasteTimer(int theTicks)
+{
+	const bool aWasActive = bloverHasteTimer > 0;
+	bloverHasteTimer = theTicks;
+	const bool anIsActive = bloverHasteTimer > 0;
+	if (aWasActive == anIsActive)
+		return;
+
+	const int anOldRate = aWasActive ? BloverStars::HastePercent : 0;
+	const int aNewRate = anIsActive ? BloverStars::HastePercent : 0;
+	for (Plant* aPlant : mPlants)
+		if (!aPlant->NotOnGround() && aPlant->IsInPlay())
+			aPlant->RescaleRateTimers(anOldRate, aNewRate, true);
 }
 
 int Board::GetLilypadAuraRateAt(int theCol, int theRow) const
@@ -1722,6 +1750,179 @@ int Board::GetLilypadAuraRateAt(int theCol, int theRow) const
 		}
 	}
 	return 0;
+}
+
+namespace
+{
+constexpr uint8_t PlanternWarmCover = 1;
+constexpr uint8_t PlanternExposureCover = 2;
+}
+
+int Board::PlanternRateAt(int theCol, int theRow) const
+{
+	if (theCol < 0 || theCol >= MAX_GRID_SIZE_X || theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
+		return 0;
+	return (mPlanternAura[theCol][theRow] & PlanternWarmCover) ? PlanternStars::RateBonusPercent : 0;
+}
+
+Plant* Board::LivePumpkinAt(int theCol, int theRow)
+{
+	Plant* aPumpkin = GetTopPlantAt(theCol, theRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN);
+	return aPumpkin && aPumpkin->mSeedType == SeedType::SEED_PUMPKINSHELL && aPumpkin->mPlantHealth > 0 ? aPumpkin : nullptr;
+}
+
+int Board::PumpkinRateAt(int theCol, int theRow)
+{
+	return LivePumpkinAt(theCol, theRow) ? ActivePlantStarEffects(SeedType::SEED_PUMPKINSHELL).pumpkinAuraPercent : 0;
+}
+
+void Board::RefreshPumpkinAuraAt(int theCol, int theRow, bool theAdjustTimer)
+{
+	Plant* aPlant = GetTopPlantAt(theCol, theRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+	if (!aPlant || aPlant->mPlantCol != theCol)
+		return;
+	const int aRate = PumpkinRateAt(theCol, theRow);
+	if (theAdjustTimer)
+		aPlant->SetPumpkinAuraRate(aRate);
+	else
+		aPlant->mPumpkinAuraRatePercent = aRate;
+}
+
+void Board::RebuildPumpkinAuras(bool theAdjustTimer)
+{
+	for (Plant* aPlant : mPlants)
+		if (!aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+			RefreshPumpkinAuraAt(aPlant->mPlantCol, aPlant->mRow, theAdjustTimer);
+}
+
+void Board::RefreshFlowerPotAt(int theCol, int theRow)
+{
+	PlantsOnLawn aTile;
+	GetPlantsOnLawn(theCol, theRow, &aTile);
+	Plant* aPot = aTile.mUnderPlant;
+	if (!aPot || aPot->mSeedType != SEED_FLOWERPOT || aPot->mPlantHealth <= 0)
+		aPot = nullptr;
+	const auto aRefresh = [&](Plant* thePlant, int theSlot)
+	{
+		if (aPot)
+			aPot->mFlowerPotOccupants[theSlot] = thePlant
+				? static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)) : PlantID::PLANTID_NULL;
+		if (!thePlant)
+			return;
+		Plant* aSupport = aPot;
+		if (thePlant->mSeedType == SEED_COBCANNON && thePlant->mPlantCol != theCol)
+		{
+			if (Plant* aLeftPot = GetFlowerPotAt(thePlant->mPlantCol, theRow))
+				aSupport = aLeftPot;
+		}
+		thePlant->SetFlowerPotSupport(aSupport, true);
+	};
+	aRefresh(aTile.mNormalPlant, 0);
+	aRefresh(aTile.mPumpkinPlant, 1);
+}
+
+void Board::RemoveFlowerPotSupport(Plant* thePot)
+{
+	const auto aPotId = static_cast<PlantID>(mPlants.DataArrayGetID(thePot));
+	for (PlantID anId : thePot->mFlowerPotOccupants)
+	{
+		Plant* aPlant = mPlants.DataArrayTryToGet(anId);
+		if (!aPlant || aPlant->mDead || aPlant->mSupportingFlowerPot != aPotId)
+			continue;
+		Plant* aSupport = nullptr;
+		if (aPlant->mSeedType == SEED_COBCANNON)
+		{
+			const int aCol = aPlant->mPlantCol + (thePot->mPlantCol == aPlant->mPlantCol ? 1 : 0);
+			aSupport = GetFlowerPotAt(aCol, aPlant->mRow);
+		}
+		aPlant->SetFlowerPotSupport(aSupport, true);
+	}
+}
+
+void Board::RebuildFlowerPotSupport()
+{
+	for (Plant* aPlant : mPlants)
+		if (!aPlant->NotOnGround() && aPlant->mPlantHealth > 0 && aPlant->mSeedType == SEED_FLOWERPOT)
+			RefreshFlowerPotAt(aPlant->mPlantCol, aPlant->mRow);
+}
+
+Plant* Board::CoffeeTargetAt(int theCol, int theRow)
+{
+	PlantsOnLawn aTile;
+	GetPlantsOnLawn(theCol, theRow, &aTile);
+	if (aTile.mNormalPlant && aTile.mNormalPlant->CanReceiveCaffeine())
+		return aTile.mNormalPlant;
+	return aTile.mPumpkinPlant && aTile.mPumpkinPlant->CanReceiveCaffeine() ? aTile.mPumpkinPlant : nullptr;
+}
+
+int Board::ProjectileCaffeineDamage(const Projectile* theProjectile)
+{
+	if (!theProjectile || theProjectile->mSourcePlantId == -1)
+		return 0;
+	const Plant* aPlant = mPlants.DataArrayTryToGet(static_cast<unsigned int>(theProjectile->mSourcePlantId));
+	return aPlant && aPlant->mSeedType == theProjectile->mSourcePlant ? aPlant->CaffeineDamagePercent() : 0;
+}
+
+int Board::FlowerPotDamagePercent(PlantID thePot)
+{
+	if (thePot == PlantID::PLANTID_NULL)
+		return 0;
+	Plant* aPot = mPlants.DataArrayTryToGet(thePot);
+	return aPot && aPot->mSeedType == SEED_FLOWERPOT && aPot->mPlantHealth > 0 && !aPot->NotOnGround()
+		? ActivePlantStarEffects(SEED_FLOWERPOT).potCarriedDamagePercent : 0;
+}
+
+int Board::PlanternExposureAt(const Zombie* theTarget) const
+{
+	if (!mHasPlanternExposure || !theTarget || theTarget->mMindControlled ||
+		theTarget->mRow < 0 || theTarget->mRow >= MAX_GRID_SIZE_Y)
+		return 0;
+	const Rect aRect = const_cast<Zombie*>(theTarget)->GetZombieRect();
+	const int aCenterX = aRect.mX + aRect.mWidth / 2;
+	if (aCenterX < LAWN_XMIN || aCenterX >= LAWN_XMIN + MAX_GRID_SIZE_X * LAWN_TILE_WIDTH)
+		return 0;
+	const int aCol = (aCenterX - LAWN_XMIN) / LAWN_TILE_WIDTH;
+	return (mPlanternAura[aCol][theTarget->mRow] & PlanternExposureCover) ? PlanternStars::ExposurePercent : 0;
+}
+
+void Board::RefreshPlanternAuras(int theCol, int theRow)
+{
+	constexpr int aRadius = PlanternStars::AuraRadius;
+	const bool aFullRefresh = theCol < 0 || theRow < 0;
+	const int aLeft = aFullRefresh ? 0 : std::max(0, theCol - aRadius);
+	const int aTop = aFullRefresh ? 0 : std::max(0, theRow - aRadius);
+	const int aRight = aFullRefresh ? MAX_GRID_SIZE_X - 1 : std::min(MAX_GRID_SIZE_X - 1, theCol + aRadius);
+	const int aBottom = aFullRefresh ? MAX_GRID_SIZE_Y - 1 : std::min(MAX_GRID_SIZE_Y - 1, theRow + aRadius);
+	for (int aX = aLeft; aX <= aRight; ++aX)
+		for (int aY = aTop; aY <= aBottom; ++aY)
+			mPlanternAura[aX][aY] = 0;
+
+	const auto aStar = ActivePlantStarEffects(SeedType::SEED_PLANTERN);
+	mHasPlanternExposure = false;
+	const uint8_t aCoverage = (aStar.planternWarmAura ? PlanternWarmCover : 0) |
+		(aStar.planternExposure ? PlanternExposureCover : 0);
+	if (aCoverage == 0)
+		return;
+
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mSeedType != SeedType::SEED_PLANTERN || aPlant->NotOnGround() || !aPlant->IsInPlay())
+			continue;
+		mHasPlanternExposure |= aStar.planternExposure;
+		for (int aX = std::max(aLeft, aPlant->mPlantCol - aRadius); aX <= std::min(aRight, aPlant->mPlantCol + aRadius); ++aX)
+			for (int aY = std::max(aTop, aPlant->mRow - aRadius); aY <= std::min(aBottom, aPlant->mRow + aRadius); ++aY)
+				mPlanternAura[aX][aY] |= aCoverage;
+	}
+}
+
+void Board::RecordPlanternSecond()
+{
+	const auto* aLine = FindPlantStarLine(SeedType::SEED_PLANTERN);
+	const int aRankBefore = PlantStarLevel(*aLine, mApp->GetPlantStat(SeedType::SEED_PLANTERN, aLine->stat));
+	mApp->RecordPlantStat(SeedType::SEED_PLANTERN, aLine->stat, 1);
+	if (aRankBefore < static_cast<int>(aLine->tiers.size()) &&
+		PlantStarLevel(*aLine, mApp->GetPlantStat(SeedType::SEED_PLANTERN, aLine->stat)) > aRankBefore)
+		RefreshPlanternAuras();
 }
 
 void Board::RefreshLilypadAurasAround(int theCol, int theRow)
@@ -1809,7 +2010,7 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 			continue;
 
 		aTarget->mFrostPulseCooldown = IceShroomAftershock::TargetCooldown;
-		const auto aBonus = theDamageBonusPercent + CorrosionBonusPercent(aTarget, aDamageFlags);
+		const auto aBonus = theDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
 		const int aDamage = AttributeResolution::ResolveAdditiveValue(IceShroomAftershock::Damage, 0.0, aBonus / 100.0);
 		aTarget->TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal, theOwnerPlayerId);
 		if (!aTarget->IsDeadOrDying())
@@ -1859,7 +2060,7 @@ void Board::UpdateDoomRadiation()
 				continue;
 
 			aTarget->mRadiationTickCooldown = DoomShroomRadiation::TickInterval;
-			const auto aBonus = aField.mDamageBonusPercent + CorrosionBonusPercent(aTarget, aDamageFlags);
+			const auto aBonus = aField.mDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
 			const int aDamage = AttributeResolution::ResolveAdditiveValue(DoomShroomRadiation::Damage, 0.0, aBonus / 100.0);
 			aTarget->TakeDamage(aDamage, aDamageFlags, SEED_DOOMSHROOM, DamageTag::Normal, aField.mOwnerPlayerId);
 		}
@@ -1869,20 +2070,49 @@ void Board::UpdateDoomRadiation()
 
 int Board::RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier, const Zombie* theTarget, unsigned int theDamageFlags, int theExtraPercent) const
 {
-	const int aCorrosion = thePlant != SEED_NONE ? CorrosionBonusPercent(theTarget, theDamageFlags) : 0;
-	return mApp->GetRelayPerks().Damage(theDamage, thePlant, StarDamagePercent(thePlant) + aCorrosion + theExtraPercent, theIndependentMultiplier);
+	const int aTargetBonus = thePlant != SEED_NONE ? PlantTargetDamageBonusPercent(theTarget, theDamageFlags) : 0;
+	return mApp->GetRelayPerks().Damage(theDamage, thePlant, StarDamagePercent(thePlant) + aTargetBonus + theExtraPercent, theIndependentMultiplier);
 }
 
-int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit, const Zombie* theTarget, bool theBlockedBySecondaryArmor, unsigned int theDamageFlags)
+int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit, const Zombie* theTarget, bool theBlockedBySecondaryArmor, unsigned int theDamageFlags, int theExposureOverride, bool theIncludeFlowerPot)
 {
 	const SeedType aSource = RelayProjectileSource(theProjectile);
 	const PlantStarTier aStar = ActivePlantStarEffects(aSource);
 	// Acid corrosion applies to any plant damage (direct or splash), injected
 	// into the attacker's additive pool; zombie-source projectiles are exempt.
-	int aExtraPercent = aSource != SEED_NONE ? CorrosionBonusPercent(theTarget, theDamageFlags) : 0;
+	int aExtraPercent = 0;
+	if (aSource != SEED_NONE)
+	{
+		aExtraPercent = CorrosionBonusPercent(theTarget, theDamageFlags);
+		aExtraPercent += theExposureOverride >= 0 ? theExposureOverride : PlanternExposureAt(theTarget);
+	}
 	if (theDirectHit)
 	{
 		aExtraPercent += aStar.damagePercent;
+		if (theProjectile)
+		{
+			aExtraPercent += theProjectile->mSplitRearDamagePercent;
+			if (theTarget && theProjectile->mCabbageHealthyDamagePercent > 0)
+			{
+				const int64_t aCurrent = static_cast<int64_t>(std::max(0, theTarget->mBodyHealth)) +
+					std::max(0, theTarget->mHelmHealth) + std::max(0, theTarget->mShieldHealth);
+				const int64_t aMax = static_cast<int64_t>(theTarget->mBodyMaxHealth) +
+					theTarget->mHelmMaxHealth + theTarget->mShieldMaxHealth;
+				if (aCurrent * 100 >= aMax * CabbagePultStars::HealthyTargetPercent)
+					aExtraPercent += theProjectile->mCabbageHealthyDamagePercent;
+			}
+			if (theTarget && theProjectile->mStarNearRangePx > 0 && theProjectile->mStarNearDamagePercent > 0)
+			{
+				const Rect aBounds = const_cast<Zombie*>(theTarget)->GetZombieRect();
+				const float aDx = aBounds.mX + aBounds.mWidth * 0.5f - theProjectile->mOriginX;
+				const float aDy = aBounds.mY + aBounds.mHeight * 0.5f - theProjectile->mOriginY;
+				const float aRange = static_cast<float>(theProjectile->mStarNearRangePx);
+				if (aDx * aDx + aDy * aDy <= aRange * aRange)
+					aExtraPercent += theProjectile->mStarNearDamagePercent;
+			}
+		}
+		if (theProjectile && theProjectile->mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
+			aExtraPercent += theProjectile->mTorchwoodDirectPercent;
 		aExtraPercent += BurstFocusPercent(theProjectile, theTarget);
 		if (aStar.chilledDamagePercent > 0 && theTarget && theTarget->mChilledCounter > 0 && !theBlockedBySecondaryArmor)
 		{
@@ -1896,13 +2126,40 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 			aExtraPercent += aStar.longRangeDamagePercent;
 		}
 	}
-	const double anIndependentMultiplier = (theDirectHit && theProjectile && (theProjectile->mIsBigPea || theProjectile->mIsSniper)) ? 2.0 : 1.0;
+	if (theProjectile && theIncludeFlowerPot)
+		aExtraPercent += FlowerPotDamagePercent(theProjectile->mSupportingFlowerPot);
+	aExtraPercent += ProjectileCaffeineDamage(theProjectile);
+	const bool aKernelHit = theDirectHit && theProjectile && aSource == SEED_KERNELPULT;
+	if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_BUTTER)
+		aExtraPercent += aStar.kernelButterDamagePercent;
+	double anIndependentMultiplier = 1.0;
+	if (theDirectHit && theProjectile)
+	{
+		if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_KERNEL &&
+			aStar.kernelBurstDamage > 0 && theTarget && theTarget->mButteredCounter > 0)
+			anIndependentMultiplier = KernelPultStars::BurstDirectMultiplier;
+		else if (theProjectile->mIsBigPea || theProjectile->mIsSniper)
+			anIndependentMultiplier = 2.0;
+		else if (theProjectile->mIsTidalSpore)
+			anIndependentMultiplier = SeaShroomStars::TidalDamageMultiplier;
+		else if (theProjectile->mIsGoldStar)
+			anIndependentMultiplier = StarfruitStars::GoldStarDamageMultiplier;
+		else if (theProjectile->mExtraCabbage)
+			anIndependentMultiplier = CabbagePultStars::ExtraDamageMultiplier;
+		else if (theProjectile->mPiercedZombieIds[0] != ZombieID::ZOMBIEID_NULL)
+			anIndependentMultiplier = CactusStars::PierceDamageMultiplier;
+	}
 	return mApp->GetRelayPerks().Damage(theDamage, aSource, aExtraPercent, anIndependentMultiplier);
 }
 
 SeedType Board::RelayProjectileSource(const Projectile* theProjectile) const
 {
 	return theProjectile ? theProjectile->mSourcePlant : SEED_NONE;
+}
+
+int Board::PlantTargetDamageBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags) const
+{
+	return CorrosionBonusPercent(theTarget, theDamageFlags) + PlanternExposureAt(theTarget);
 }
 
 int Board::CorrosionBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags) const
@@ -1918,7 +2175,8 @@ int Board::CorrosionBonusPercent(const Zombie* theTarget, unsigned int theDamage
 	const bool aShieldAbsorbs = theTarget->mShieldType != ShieldType::SHIELDTYPE_NONE && theTarget->mShieldHealth > 0 &&
 		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
 		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY));
-	const bool aHelmAbsorbs = theTarget->mHelmType != HelmType::HELMTYPE_NONE && theTarget->mHelmHealth > 0;
+	const bool aHelmAbsorbs = theTarget->mHelmType != HelmType::HELMTYPE_NONE && theTarget->mHelmHealth > 0 &&
+		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_HELM));
 	return aFume.corrodeBonusPercent + ((aShieldAbsorbs || aHelmAbsorbs) ? aFume.corrodeArmorExtraPercent : 0);
 }
 
@@ -1965,9 +2223,9 @@ int Board::StarDamagePercent(SeedType thePlant) const
 	return ActivePlantStarEffects(thePlant).damagePercent;
 }
 
-int Board::RelayPlantHealth(int theHealth, SeedType thePlant) const
+int Board::RelayPlantHealth(int theHealth, SeedType thePlant, int theExtraPercent) const
 {
-	return mApp->GetRelayPerks().PlantHealth(theHealth, thePlant, ActivePlantStarEffects(thePlant).healthPercent);
+	return mApp->GetRelayPerks().PlantHealth(theHealth, thePlant, ActivePlantStarEffects(thePlant).healthPercent + theExtraPercent);
 }
 
 int Board::RelaySeedCooldown(int theTicks, SeedType thePlant) const
@@ -2401,6 +2659,14 @@ Plant* Board::NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 	aPlant->PlantInitialize(theGridX, theGridY, theSeedType, theImitaterType);
 	if (theSeedType == SeedType::SEED_LILYPAD)
 		RefreshLilypadAurasAround(theGridX, theGridY);
+	if (theSeedType == SeedType::SEED_PLANTERN)
+		RefreshPlanternAuras(theGridX, theGridY);
+	if (theSeedType == SeedType::SEED_PUMPKINSHELL)
+		RefreshPumpkinAuraAt(theGridX, theGridY);
+	if (aPlant->IsInPlay() && (theSeedType == SEED_FLOWERPOT || aPlant->mSupportingFlowerPot != PlantID::PLANTID_NULL))
+		RefreshFlowerPotAt(theGridX, theGridY);
+	if (theSeedType == SEED_COBCANNON && GetFlowerPotAt(theGridX + 1, theGridY))
+		RefreshFlowerPotAt(theGridX + 1, theGridY);
 	return aPlant;
 }
 
@@ -2529,7 +2795,7 @@ Plant* Board::GetFlowerPotAt(int theGridX, int theGridY)
 {
 	for (Plant* aPlant : mPlants)
 	{
-		if (aPlant->mDead)
+		if (aPlant->mDead || aPlant->mPlantHealth <= 0)
 			continue;
 		if (aPlant->mPlantCol == theGridX && aPlant->mRow == theGridY && !aPlant->NotOnGround() && aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
 		{
@@ -3089,10 +3355,21 @@ void Board::RemoveCutsceneZombies()
 bool Board::IsIceAt(int theGridX, int theGridY)
 {
 	PVZP_ASSERT(theGridY >= 0 && theGridY < MAX_GRID_SIZE_Y);
-	if (mIceTimer[theGridY] == 0 || mIceMinX[theGridY] > 750)
+	if (theGridX < 0 || mIceTimer[theGridY] == 0 || mIceMinX[theGridY] > 750)
 		return false;
 
-	return theGridX >= PixelToGridXKeepOnBoard(mIceMinX[theGridY] + 12, 0);
+	return theGridX >= PixelToGridXKeepOnBoard(mIceMinX[theGridY] + 12, 0) &&
+		(theGridX >= MAX_GRID_SIZE_X || (mMeltedIceColumns[theGridY] & (1 << theGridX)) == 0);
+}
+
+void Board::MeltIceRow(int theRow)
+{
+	mIceTimer[theRow] = 0;
+	mIceMinX[theRow] = BOARD_ICE_START;
+	mMeltedIceColumns[theRow] = 0;
+	if (auto* aParticle = mApp->ParticleTryToGet(mIceParticleID[theRow]))
+		aParticle->ParticleSystemDie();
+	mIceParticleID[theRow] = ParticleSystemID::PARTICLESYSTEMID_NULL;
 }
 
 PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedType)
@@ -3141,13 +3418,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 			return PlantingReason::PLANTING_NOT_HERE;
 		}
 
-		if (!aPlantOnLawn.mNormalPlant || !aPlantOnLawn.mNormalPlant->mIsAsleep || aPlantOnLawn.mNormalPlant->mWakeUpCounter > 0 ||
-			aPlantOnLawn.mNormalPlant->mOnBungeeState == PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
-		{
-			return PlantingReason::PLANTING_NEEDS_SLEEPING;
-		}
-
-		return PlantingReason::PLANTING_OK;
+		return CoffeeTargetAt(theGridX, theGridY) ? PLANTING_OK : PLANTING_NEEDS_SLEEPING;
 	}
 	if (aHasGrave)
 	{
@@ -3578,8 +3849,8 @@ void Board::UpdateMousePosition()
 		int aGridX = PlantingPixelToGridX(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
 		int aGridY = PlantingPixelToGridY(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, aCursorSeedType);
 
-		Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-		if (aPlant && aPlant->mIsAsleep && CanPlantAt(aGridX, aGridY, SeedType::SEED_INSTANT_COFFEE) == PlantingReason::PLANTING_OK)
+		Plant* aPlant = CoffeeTargetAt(aGridX, aGridY);
+		if (aPlant && CanPlantAt(aGridX, aGridY, SEED_INSTANT_COFFEE) == PLANTING_OK)
 		{
 			aPlant->mHighlighted = true;
 		}
@@ -4152,7 +4423,8 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 		}
 		else if (aReason == PlantingReason::PLANTING_NEEDS_SLEEPING)
 		{
-			DisplayAdvice("[ADVICE_PLANTING_NEED_SLEEPING]", MessageStyle::MESSAGE_STYLE_HINT_FAST, AdviceType::ADVICE_PLANTING_NEED_SLEEPING);
+			DisplayAdvice(mApp->GetString("ADVICE_COFFEE_TARGET", "Plant Coffee Bean on a compatible plant."),
+				MessageStyle::MESSAGE_STYLE_HINT_FAST, AdviceType::ADVICE_PLANTING_NEED_SLEEPING);
 		}
 
 		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_GLOVE || mApp->IsWhackAZombieLevel())
@@ -4212,19 +4484,27 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 		aNormalPlant->Die();
 	}
 	bool aWallnutFirstAid = false;
+	Plant* aRepairedPlant = nullptr;
 	if ((aPlantingSeedType == SeedType::SEED_WALLNUT || aPlantingSeedType == SeedType::SEED_TALLNUT) && aNormalPlant)
 	{
 		if (aNormalPlant->mSeedType == aPlantingSeedType)
 		{
 			aWallnutFirstAid = true;
-			aNormalPlant->Die();
+			if (aPlantingSeedType == SeedType::SEED_TALLNUT)
+			{
+				aRepairedPlant = aNormalPlant;
+				aRepairedPlant->mPlantHealth = aRepairedPlant->mPlantMaxHealth;
+			}
+			else
+				aNormalPlant->Die();
 		}
 	}
 	if (aPlantingSeedType == SeedType::SEED_PUMPKINSHELL && aPumpkinPlant)
 	{
 		if (aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
-			aPumpkinPlant->Die();
+			aRepairedPlant = aPumpkinPlant;
+			aRepairedPlant->mPlantHealth = aRepairedPlant->mPlantMaxHealth;
 		}
 	}
 	if (aPlantingSeedType == SeedType::SEED_COBCANNON)
@@ -4257,14 +4537,16 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN)
 	{
-		AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
+		if (!aRepairedPlant)
+			AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
 		Coin* aCoin = mCoins.DataArrayTryToGet(mCursorObject->mCoinID);
 		mCursorObject->mCoinID = CoinID::COINID_NULL;
 		aCoin->Die();
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
 	{
-		Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
+		Plant* aPlant = aRepairedPlant ? aRepairedPlant :
+			AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
 		if (aIsAwake)
 		{
 			aPlant->SetSleeping(false);
@@ -4295,6 +4577,11 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 				aNormalPlant = GetTopPlantAt(aGridX, aRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
 				if (aNormalPlant && aNormalPlant->mSeedType == aPlantingSeedType)
 				{
+					if (aPlantingSeedType == SeedType::SEED_TALLNUT)
+					{
+						aNormalPlant->mPlantHealth = aNormalPlant->mPlantMaxHealth;
+						continue;
+					}
 					aRowWallnutFirstAid = true;
 					aNormalPlant->Die();
 				}
@@ -4304,7 +4591,8 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 				aPumpkinPlant = GetTopPlantAt(aGridX, aRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN);
 				if (aPumpkinPlant && aPumpkinPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 				{
-					aPumpkinPlant->Die();
+					aPumpkinPlant->mPlantHealth = aPumpkinPlant->mPlantMaxHealth;
+					continue;
 				}
 			}
 			AddPlant(aGridX, aRow, mCursorObject->mType, mCursorObject->mImitaterType, aRowWallnutFirstAid);
@@ -5566,6 +5854,8 @@ void Board::SpawnZombieWave()
 
 void Board::UpdateGameObjects()
 {
+	if (bloverHasteTimer > 0)
+		SetBloverHasteTimer(bloverHasteTimer - 1);
 	// Advance target cooldowns before any source can hit this tick.
 	for (Zombie* aZombie : mZombies)
 	{
@@ -5573,6 +5863,12 @@ void Board::UpdateGameObjects()
 			--aZombie->mFrostPulseCooldown;
 		if (aZombie->mRadiationTickCooldown > 0)
 			--aZombie->mRadiationTickCooldown;
+		if (aZombie->tidalKnockbackCooldown > 0)
+			--aZombie->tidalKnockbackCooldown;
+		if (aZombie->bloverKnockbackCooldown > 0)
+			--aZombie->bloverKnockbackCooldown;
+		if (aZombie->splitRearKnockbackCooldown > 0)
+			--aZombie->splitRearKnockbackCooldown;
 	}
 	UpdateDoomRadiation();
 
@@ -6017,6 +6313,7 @@ void Board::UpdateIce()
 			if (mIceTimer[aRow] == 0)
 			{
 				mIceMinX[aRow] = BOARD_ICE_START;
+				mMeltedIceColumns[aRow] = 0;
 				if (aParticleIce)
 				{
 					aParticleIce->ParticleSystemDie();
@@ -6039,7 +6336,8 @@ void Board::UpdateIce()
 			}
 
 			int anAlpha = std::clamp(mIceTimer[aRow] / 10, 0, 255);
-			aParticleIce->OverrideColor(nullptr, Color(255, 255, 255, anAlpha));
+			if (aParticleIce)
+				aParticleIce->OverrideColor(nullptr, Color(255, 255, 255, anAlpha));
 		}
 	}
 }
@@ -6466,10 +6764,41 @@ int Board::GetIceZPos(int theRow)
 
 void Board::DrawIce(Graphics* g, int theGridY)
 {
+	const int aMeltedMask = mMeltedIceColumns[theGridY];
+	if (aMeltedMask == 0)
+	{
+		DrawIceStrip(g, theGridY);
+		return;
+	}
+
+	int aLeft = 0;
+	for (int aCol = 0; aCol < MAX_GRID_SIZE_X; ++aCol)
+	{
+		if ((aMeltedMask & (1 << aCol)) == 0)
+			continue;
+		const int aRight = GridToPixelX(aCol, theGridY);
+		if (aRight > aLeft)
+		{
+			Graphics aStrip(*g);
+			aStrip.ClipRect(aLeft, 0, aRight - aLeft, BOARD_HEIGHT);
+			DrawIceStrip(&aStrip, theGridY);
+		}
+		aLeft = aRight + LAWN_TILE_WIDTH;
+	}
+	if (aLeft < BOARD_WIDTH)
+	{
+		Graphics aStrip(*g);
+		aStrip.ClipRect(aLeft, 0, BOARD_WIDTH - aLeft, BOARD_HEIGHT);
+		DrawIceStrip(&aStrip, theGridY);
+	}
+}
+
+void Board::DrawIceStrip(Graphics* g, int theGridY)
+{
 	int aPosY = GridToPixelY(8, theGridY) + 20;
 	int aHeight = Sexy::IMAGE_ICE->GetHeight();
 	int aWidth = Sexy::IMAGE_ICE->GetWidth();
-	int anAlpha = std::clamp(255 * mIceTimer[theGridY] / 10, 0, 255);
+	int anAlpha = 255 * std::min(mIceTimer[theGridY], 10) / 10;
 	if (anAlpha < 255)
 	{
 		g->SetColorizeImages(true);
@@ -8082,7 +8411,7 @@ void Board::DrawUICoinBank(Graphics* g, bool theChoosingSeeds)
 	g->SetColorizeImages(false);
 }
 
-void Board::ClearFogAroundPlant(Plant* thePlant, int theSize)
+void Board::ClearFogAroundPlant(Plant* thePlant, int theHorizontalRadius, int theVerticalRadius)
 {
 	//int aFogFadeOutSpeed = mFogBlownCountDown >= 2000 ? 40 : mFogBlownCountDown > 0 ? 2 : 6;
 	int aFogFadeOutSpeed = 6;
@@ -8097,13 +8426,13 @@ void Board::ClearFogAroundPlant(Plant* thePlant, int theSize)
 
 	int aLeft = LeftFogColumn();
 	int aFogOffsetX = (mFogOffset + 50) / 100;
-	int aStartX = thePlant->mPlantCol - theSize - aFogOffsetX;
-	int aEndX = thePlant->mPlantCol + theSize - aFogOffsetX;
+	int aStartX = thePlant->mPlantCol - theHorizontalRadius - aFogOffsetX;
+	int aEndX = thePlant->mPlantCol + theHorizontalRadius - aFogOffsetX;
 	aStartX = std::max(aStartX, aLeft);
 	aEndX = std::min(aEndX, MAX_GRID_SIZE_X - 1);
 
-	int aStartY = thePlant->mRow - theSize;
-	int aEndY = thePlant->mRow + theSize;
+	int aStartY = thePlant->mRow - theVerticalRadius;
+	int aEndY = thePlant->mRow + theVerticalRadius;
 	aStartY = std::max(aStartY, 0);
 	aEndY = std::min(aEndY, MAX_GRID_SIZE_Y);
 
@@ -8113,21 +8442,8 @@ void Board::ClearFogAroundPlant(Plant* thePlant, int theSize)
 		{
 			int aDistX = abs(x + aFogOffsetX - thePlant->mPlantCol);
 			int aDistY = abs(y - thePlant->mRow);
-			if (theSize == 4)
-			{
-				if (aDistX > 3 || aDistY > 2)
-				{
-					continue;
-				}
-				if (aDistX + aDistY == 5)
-				{
-					continue;
-				}
-			}
-			else if (aDistX + aDistY > theSize)
-			{
+			if (aDistX + aDistY >= theHorizontalRadius + theVerticalRadius)
 				continue;
-			}
 
 			mGridCelFog[x][y] = std::max(mGridCelFog[x][y] - aFogFadeOutSpeed, 0);
 		}
@@ -8138,6 +8454,7 @@ void Board::UpdateFog()
 {
 	if (!StageHasFog())
 		return;
+	const int aPlanternBonus = ActivePlantStarEffects(SeedType::SEED_PLANTERN).planternFogBonusTiles;
 
 	//int aFogFadeInSpeed = mFogBlownCountDown >= 2000 ? 20 : mFogBlownCountDown > 0 ? 1 : 3;
 	int aFogFadeInSpeed = 3;
@@ -8169,13 +8486,30 @@ void Board::UpdateFog()
 
 		if (aPlant->mSeedType == SeedType::SEED_PLANTERN)
 		{
-			ClearFogAroundPlant(aPlant, 4);
+			const PlantDefinition& aDef = GetPlantDefinition(aPlant->mSeedType);
+			ClearFogAroundPlant(aPlant, aDef.mFogHorizontalRadius + aPlanternBonus, aDef.mFogVerticalRadius + aPlanternBonus);
 		}
 		else if (aPlant->mSeedType == SeedType::SEED_TORCHWOOD)
 		{
-			ClearFogAroundPlant(aPlant, 1);
+			ClearFogAroundPlant(aPlant, 1, 1);
 		}
 	}
+}
+
+bool Board::HasVisibleFog()
+{
+	if (!StageHasFog())
+		return false;
+	const float anOriginOffset = mApp->Is3DAccelerated() ? -15.0f : -5.0f;
+	for (int aCol = LeftFogColumn(); aCol < MAX_GRID_SIZE_X; ++aCol)
+	{
+		if (aCol * LAWN_TILE_WIDTH + mFogOffset + anOriginOffset >= BOARD_WIDTH)
+			break;
+		for (int aRow = 0; aRow <= MAX_GRID_SIZE_Y; ++aRow)
+			if (mGridCelFog[aCol][aRow] > 0)
+				return true;
+	}
+	return false;
 }
 
 void Board::DrawFog(Graphics* g)
@@ -8270,37 +8604,25 @@ void Board::DrawRelayProgress(Graphics* g)
 	const int level = room.level;
 	const bool atMax = level == 5;
 	const int requiredExperience = atMax ? 0 : 100 + (level - 1) * 50;
-	const Rect panel(mSeedBank->mX, mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 33);
-	const Rect bar(panel.mX + 2, panel.mY + 26, panel.mWidth - 4, 5);
+	const Rect track(mSeedBank->mX, mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 7);
+	const Rect bar(track.mX + 1, track.mY + 1, track.mWidth - 2, track.mHeight - 2);
 	Graphics display(*g);
 	display.SetColor(Color(23, 37, 15));
-	display.FillRect(panel);
+	display.FillRect(track);
 	display.SetColor(Color(63, 79, 37));
 	display.FillRect(bar);
 	display.SetColor(Color(139, 203, 67));
 	const int filled = atMax ? bar.mWidth : bar.mWidth * room.experience / requiredExperience;
 	display.FillRect(bar.mX, bar.mY, filled, bar.mHeight);
 
-	const auto* member = RelayMemberBySeat(relay, room.self);
-	const auto name = member && !member->name.empty() ? member->name : mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
-	if (member)
-		mApp->mReanimatorCache->DrawRelayAvatar(&display, Rect(panel.mX + 3, panel.mY + 1, 24, 24), member->avatar);
-	const auto levelLabel = std::vformat(mApp->GetString("RELAY_PLAYER_LEVEL", "Level {}"), std::make_format_args(level));
-	_Font* font = FONT_PICO129;
-	const int nameWidth = std::clamp(font->StringWidth(name), 0, 155);
-	const int levelX = panel.mX + 43 + nameWidth;
-	PvzpDrawString(&display, levelLabel, levelX, panel.mY + 17, font, Color(220, 239, 178), DS_ALIGN_LEFT);
-	Graphics nameGraphics(display);
-	nameGraphics.ClipRect(panel.mX + 33, panel.mY, nameWidth, 25);
-	PvzpDrawString(&nameGraphics, name, panel.mX + 33, panel.mY + 17, font, Color::White, DS_ALIGN_LEFT);
-
 	if (mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0 &&
-		panel.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY))
+		track.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY))
 	{
-		const auto text = atMax ? mApp->GetString("RELAY_PLAYER_MAX_LEVEL", "Max Level") :
+		const auto levelLabel = std::vformat(mApp->GetString("RELAY_PLAYER_LEVEL", "Level {}"), std::make_format_args(level));
+		const auto progressLabel = atMax ? mApp->GetString("RELAY_PLAYER_MAX_LEVEL", "Max Level") :
 			std::vformat(mApp->GetString("RELAY_PLAYER_EXPERIENCE", "Experience {} / {}"),
 				std::make_format_args(room.experience, requiredExperience));
-		DrawRelayTooltip(g, panel, text, true);
+		DrawRelayTooltip(g, track, levelLabel + "  " + progressLabel, true);
 	}
 }
 
@@ -10067,8 +10389,7 @@ int Board::PlantingPixelToGridY(int theX, int theY, SeedType theSeedType)
 	{
 		int aGridX = PixelToGridX(theX, theY);
 
-		Plant* aPlant = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-		if (aPlant && aPlant->mIsAsleep)
+		if (CoffeeTargetAt(aGridX, aGridY))
 		{
 			return aGridY;
 		}
@@ -10076,8 +10397,7 @@ int Board::PlantingPixelToGridY(int theX, int theY, SeedType theSeedType)
 		int aGridYDown = PixelToGridY(theX, theY + 30);
 		if (aGridYDown != aGridY)
 		{
-			Plant* aPlantDown = GetTopPlantAt(aGridX, aGridYDown, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-			if (aPlantDown && aPlantDown->mIsAsleep)
+			if (CoffeeTargetAt(aGridX, aGridYDown))
 			{
 				return aGridYDown;
 			}
@@ -10086,8 +10406,7 @@ int Board::PlantingPixelToGridY(int theX, int theY, SeedType theSeedType)
 		int aGridYUp = PixelToGridY(theX, theY - 50);
 		if (aGridYUp != aGridY)
 		{
-			Plant* aPlantUp = GetTopPlantAt(aGridX, aGridYUp, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-			if (aPlantUp && aPlantUp->mIsAsleep)
+			if (CoffeeTargetAt(aGridX, aGridYUp))
 			{
 				return aGridYUp;
 			}
@@ -10111,7 +10430,7 @@ int Board::PixelToGridX(int theX, int theY)
 	if (theX < LAWN_XMIN)
 		return -1;
 
-	return std::clamp((theX - LAWN_XMIN) / 80, 0, MAX_GRID_SIZE_X - 1);
+	return std::clamp((theX - LAWN_XMIN) / LAWN_TILE_WIDTH, 0, MAX_GRID_SIZE_X - 1);
 }
 
 int Board::PixelToGridXKeepOnBoard(int theX, int theY)
@@ -10174,7 +10493,7 @@ int Board::GridToPixelX(int theGridX, int theGridY)
 		}
 	}
 
-	return theGridX * 80 + LAWN_XMIN;
+	return theGridX * LAWN_TILE_WIDTH + LAWN_XMIN;
 }
 
 float Board::GetPosYBasedOnRow(float thePosX, int theRow)
@@ -10268,25 +10587,70 @@ bool GetCircleRectOverlap(int theCircleX, int theCircleY, int theRadius, const R
 	return dx * dx + dy * dy <= theRadius * theRadius;
 }
 
-void Board::KillAllPlantsInRadius(int theX, int theY, int theRadius)
+static std::vector<Plant*> CollectOuterPlantTargets(Board& theBoard, const std::vector<Plant*>& theHits)
 {
-	for (Plant* aPlant : mPlants)
+	std::vector<Plant*> aTargets;
+	for (Plant* aPlant : theHits)
 	{
-		if (aPlant->mDead || aPlant->IsSquashInvulnerable())
+		Plant* aPumpkin = theBoard.LivePumpkinAt(aPlant->mPlantCol, aPlant->mRow);
+		Plant* aTarget = aPumpkin ? aPumpkin : aPlant;
+		if (std::ranges::find(aTargets, aTarget) == aTargets.end())
+			aTargets.push_back(aTarget);
+	}
+	return aTargets;
+}
+
+static void ResolvePlantBlast(Board& theBoard, const std::vector<Plant*>& theHits, Zombie* theAttacker)
+{
+	for (Plant* aPlant : CollectOuterPlantTargets(theBoard, theHits))
+	{
+		if (aPlant->mDead)
 			continue;
-		if (GetCircleRectOverlap(theX, theY, theRadius, aPlant->GetPlantRect()))
+		if (aPlant->HasArmor())
+			aPlant->BreakArmor(theAttacker);
+		else
 		{
-			if (aPlant->HasArmor())
-			{
-				aPlant->BreakArmor(nullptr);
-				continue;
-			}
-			mPlantsEaten++;
+			theBoard.mPlantsEaten++;
 			aPlant->Die();
 		}
 	}
 }
 
+void Board::KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker)
+{
+	std::vector<Plant*> aHits;
+	for (Plant* aPlant : mPlants)
+		if (!aPlant->mDead && !aPlant->IsSquashInvulnerable() && GetCircleRectOverlap(theX, theY, theRadius, aPlant->GetPlantRect()))
+			aHits.push_back(aPlant);
+	ResolvePlantBlast(*this, aHits, theAttacker);
+}
+
+void Board::KillAllPlantsInRow(int theRow, Zombie* theAttacker)
+{
+	std::vector<Plant*> aHits;
+	for (Plant* aPlant : mPlants)
+		if (aPlant->mRow == theRow && !aPlant->NotOnGround())
+			aHits.push_back(aPlant);
+	ResolvePlantBlast(*this, aHits, theAttacker);
+}
+
+void Board::SquishPlantsInTiles(const Rect& theTiles, Zombie* theAttacker)
+{
+	std::vector<Plant*> aHits;
+	for (Plant* aPlant : mPlants)
+	{
+		if (!aPlant->mDead && aPlant->mPlantCol >= theTiles.mX && aPlant->mPlantCol < theTiles.mX + theTiles.mWidth &&
+			aPlant->mRow >= theTiles.mY && aPlant->mRow < theTiles.mY + theTiles.mHeight)
+			aHits.push_back(aPlant);
+	}
+	for (Plant* aPlant : CollectOuterPlantTargets(*this, aHits))
+	{
+		if (aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL && aPlant->HasArmor())
+			aPlant->BreakArmor(theAttacker);
+		else
+			aPlant->Squish();
+	}
+}
 unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 {
 	unsigned int aNotRec = 0;
@@ -10294,15 +10658,11 @@ unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NOCTURNAL, true);
 	}
-	if (theSeedType == SeedType::SEED_INSTANT_COFFEE && StageIsNight())
-	{
-		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_AT_NIGHT, true);
-	}
 	if (theSeedType == SeedType::SEED_GRAVEBUSTER && !StageHasGraveStones())
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NEEDS_GRAVES, true);
 	}
-	if (theSeedType == SeedType::SEED_PLANTERN && !StageHasFog())
+	if (theSeedType == SeedType::SEED_PLANTERN && !StageHasFog() && !ActivePlantStarEffects(theSeedType).planternWarmAura)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NEEDS_FOG, true);
 	}
@@ -10548,6 +10908,23 @@ void Board::DoFwoosh(int theRow)
 	mFwooshCountDown = 100;
 }
 
+void Board::BurnJalapenoColumn(int theCol, int theSourceRow)
+{
+	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
+	{
+		if (!RowCanHaveZombies(aRow) || aRow == theSourceRow)
+			continue;
+		if (IsIceAt(theCol, aRow))
+			mMeltedIceColumns[aRow] |= 1 << theCol;
+		const int aX = GridToPixelX(theCol, aRow) + 24;
+		const int aY = GridToPixelY(theCol, aRow) - 10;
+		const int aLayer = MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, aRow, 1);
+		Reanimation* aFlame = mApp->AddReanimation(aX, aY, aLayer, ReanimationType::REANIM_JALAPENO_FIRE);
+		aFlame->SetFramesForLayer("anim_flame");
+		aFlame->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
+	}
+}
+
 void Board::UpdateFwoosh()
 {
 	if (mFwooshCountDown == 0)
@@ -10614,10 +10991,10 @@ bool Board::PlantingRequirementsMet(SeedType theSeedType)
 	}
 }
 
-int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage, SeedType theSource, double theIndependentMultiplier)
+int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage, SeedType theSource, double theIndependentMultiplier, int theExtraPercent)
 {
 	int aKilledZombies = 0;
-	const int64_t aSourceBonus = theSource != SEED_NONE ? PlantDamageBonusPercent(theSource) : 0;
+	const int64_t aSourceBonus = theSource != SEED_NONE ? PlantDamageBonusPercent(theSource) + theExtraPercent : 0;
 	for (Zombie* aZombie : mZombies)
 	{
 		if (aZombie->mDead)
@@ -10636,7 +11013,7 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 				// Keep the caster's bonus fixed for the cast, even if a kill raises its rank.
 				const int aDamage = theSource != SEED_NONE
 					? AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
-						(aSourceBonus + CorrosionBonusPercent(aZombie, 18U)) / 100.0, theIndependentMultiplier)
+						(aSourceBonus + PlantTargetDamageBonusPercent(aZombie, 18U)) / 100.0, theIndependentMultiplier)
 					: theBaseDamage;
 				if (theBurn)
 				{

@@ -498,7 +498,7 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile)
     constexpr Sprite projectiles[] = {
         Sprite::Pea, Sprite::SnowPea, Sprite::Cabbage, Sprite::Melon, Sprite::Puff,
         Sprite::WinterMelon, Sprite::FirePea, Sprite::Star, Sprite::Spike, Sprite::Basketball,
-        Sprite::Kernel, Sprite::Cob, Sprite::Butter, Sprite::Pea
+        Sprite::Kernel, Sprite::Cob, Sprite::Butter, Sprite::Pea, Sprite::Diamond
     };
     static_assert(std::size(projectiles) == NUM_PROJECTILES);
     const int type = projectile.mProjectileType;
@@ -526,6 +526,7 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile)
     case PROJECTILE_BASKETBALL: scale = 1.1f; break;
     case PROJECTILE_KERNEL: scale = 0.95f; break;
     case PROJECTILE_BUTTER: scale = 0.8f; break;
+    case PROJECTILE_MAGNET_SCRAP: scale = 0.4f; tint = Color(160, 165, 170); break;
     case PROJECTILE_FIREBALL: tint = Color(255, 145, 28); break;
     default: break;
     }

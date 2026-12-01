@@ -59,129 +59,6 @@ static_assert(RoomSeedPoolSize - std::size(RelayStarterSeeds) >= RelayOpeningPla
 constexpr int RelayRefreshCosts[] = {20, 100, 300, 1000};
 constexpr int RelayAugmentRefreshCosts[] = {20, 100, 500};
 
-std::string RelayPlantStarPreview(LawnApp* theApp, SeedType theSeed)
-{
-	const auto* aLine = FindPlantStarLine(theSeed);
-	if (!aLine)
-		return {};
-
-	const auto aValue = theApp->GetPlantStatOptional(theSeed, aLine->stat);
-	if (!aValue)
-		return {};
-
-	const auto aStars = PlantStarLevel(*aLine, *aValue);
-	if (aStars <= 0)
-		return {};
-
-	switch (theSeed)
-	{
-	case SEED_SUNFLOWER:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_SUNFLOWER_STAR_THREE", "3-star: +12% sun rate, -15% CD\nInstant sun on planting");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_SUNFLOWER_STAR_TWO", "2-star: +12% sun rate, -15% recharge");
-		return theApp->GetString("RELAY_OPENING_SUNFLOWER_STAR_ONE", "1-star: +12% sun rate");
-	case SEED_PEASHOOTER:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_PEASHOOTER_STAR_THREE", "3-star: +12% speed, +15% dmg\n30% big pea (2x direct)");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_PEASHOOTER_STAR_TWO", "2-star: +12% speed, +15% direct dmg");
-		return theApp->GetString("RELAY_OPENING_PEASHOOTER_STAR_ONE", "1-star: +12% attack speed");
-	case SEED_REPEATER:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_REPEATER_STAR_THREE", "3-star: +12% speed, +30% combo dmg\n2-3-2-3 pulse bursts");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_REPEATER_STAR_TWO", "2-star: +12% speed, +30% combo dmg");
-		return theApp->GetString("RELAY_OPENING_REPEATER_STAR_ONE", "1-star: +12% attack speed");
-	case SEED_CHERRYBOMB:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_CHERRYBOMB_STAR_THREE", "3-star: -10% CD, -25% fuse, +12% radius\n30% mini cherry");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_CHERRYBOMB_STAR_TWO", "2-star: -10% CD, -25% fuse, +12% radius");
-		return theApp->GetString("RELAY_OPENING_CHERRYBOMB_STAR_ONE", "1-star: -10% recharge time");
-	case SEED_WALLNUT:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_WALLNUT_STAR_THREE", "3-star: +15% HP, -15% CD\n1000 armor & break shockwave");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_WALLNUT_STAR_TWO", "2-star: +15% HP, -15% recharge");
-		return theApp->GetString("RELAY_OPENING_WALLNUT_STAR_ONE", "1-star: +15% max health");
-	case SEED_POTATOMINE:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_POTATOMINE_STAR_THREE", "3-star: -20% arm time, +25% radius\n30% re-arm after blast");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_POTATOMINE_STAR_TWO", "2-star: -20% arm time, +25% radius");
-		return theApp->GetString("RELAY_OPENING_POTATOMINE_STAR_ONE", "1-star: -20% arming time");
-	case SEED_SNOWPEA:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_SNOWPEA_STAR_THREE", "3-star: +12% speed, +15% chilled dmg\n+15% freeze meter on chilled");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_SNOWPEA_STAR_TWO", "2-star: +12% speed, +15% chilled dmg");
-		return theApp->GetString("RELAY_OPENING_SNOWPEA_STAR_ONE", "1-star: +12% attack speed");
-	case SEED_PUFFSHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_PUFFSHROOM_STAR_THREE", "3-star: -10% CD, +0.5 tile range\nSpore burst at 6 stacks (150% AoE)");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_PUFFSHROOM_STAR_TWO", "2-star: -10% CD, +0.5 tile range");
-		return theApp->GetString("RELAY_OPENING_PUFFSHROOM_STAR_ONE", "1-star: -10% recharge");
-	case SEED_SUNSHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_SUNSHROOM_STAR_THREE", "3-star: +10% sun rate, -20% growth\n30 sun & instant sun on growth");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_SUNSHROOM_STAR_TWO", "2-star: +10% sun rate, -20% growth");
-		return theApp->GetString("RELAY_OPENING_SUNSHROOM_STAR_ONE", "1-star: +10% sun rate");
-	case SEED_FUMESHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_FUMESHROOM_STAR_THREE", "3-star: +10% speed, +15% crowd dmg\nAcid 3s: +15% dmg taken, +25% vs armor");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_FUMESHROOM_STAR_TWO", "2-star: +10% speed, +15% crowd dmg");
-		return theApp->GetString("RELAY_OPENING_FUMESHROOM_STAR_ONE", "1-star: +10% attack speed");
-	case SEED_GRAVEBUSTER:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_GRAVEBUSTER_STAR_THREE", "3-star: +25% eat speed, 400 armor\n50 sun on grave completion");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_GRAVEBUSTER_STAR_TWO", "2-star: +25% eat speed, 400 armor");
-		return theApp->GetString("RELAY_OPENING_GRAVEBUSTER_STAR_ONE", "1-star: +25% grave eating speed");
-	case SEED_HYPNOSHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_HYPNOSHROOM_STAR_THREE", "3-star: -15% CD, hypno buffs\nDeath contagion to 1 enemy");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_HYPNOSHROOM_STAR_TWO", "2-star: -15% CD, hypno heal +50% HP +25% bite");
-		return theApp->GetString("RELAY_OPENING_HYPNOSHROOM_STAR_ONE", "1-star: -15% recharge");
-	case SEED_SCAREDYSHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_SCAREDYSHROOM_STAR_THREE", "3-star: +15% long-range, calm mind\nEvery 5th shot: 2x sniper spore");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_SCAREDYSHROOM_STAR_TWO", "2-star: +15% long-range, same-row scare, -40% hidden dmg");
-		return theApp->GetString("RELAY_OPENING_SCAREDYSHROOM_STAR_ONE", "1-star: +15% long-range damage");
-	case SEED_ICESHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_ICESHROOM_STAR_THREE", "3-star: shorter recharge and fuse\nOn thaw: frost pulse and freeze meter");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_ICESHROOM_STAR_TWO", "2-star: -12% recharge, -40% fuse\n+40 base freeze blast damage");
-		return theApp->GetString("RELAY_OPENING_ICESHROOM_STAR_ONE", "1-star: -12% recharge");
-	case SEED_DOOMSHROOM:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_DOOMSHROOM_STAR_THREE", "3-star: stronger blast, shorter crater\n3x3 radiation for 12s");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_DOOMSHROOM_STAR_TWO", "2-star: +20% blast, -40% crater time");
-		return theApp->GetString("RELAY_OPENING_DOOMSHROOM_STAR_ONE", "1-star: +20% blast damage");
-	case SEED_LILYPAD:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_LILYPAD_STAR_THREE", "3-star: -20% CD, 3s regen\n+6% speed per adjacent Lily Pad (max +18%)");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_LILYPAD_STAR_TWO", "2-star: -20% CD, 3s heal 3% HP (min 15)");
-		return theApp->GetString("RELAY_OPENING_LILYPAD_STAR_ONE", "1-star: -20% recharge");
-	case SEED_SQUASH:
-		if (aStars == 3)
-			return theApp->GetString("RELAY_OPENING_SQUASH_STAR_THREE", "3-star: -15% CD, +25% smash area\n0.4s later: 50% dmg second smash");
-		if (aStars == 2)
-			return theApp->GetString("RELAY_OPENING_SQUASH_STAR_TWO", "2-star: -15% CD, +25% smash area");
-		return theApp->GetString("RELAY_OPENING_SQUASH_STAR_ONE", "1-star: -15% recharge");
-	default:
-		return {};
-	}
-}
-
 Rect RelayDraftCardRect(int theWidth, int theCount, int theIndex)
 {
 	return Rect((theWidth - (222 * theCount - 18)) / 2 + 222 * theIndex, 180, 204, 244);
@@ -845,7 +722,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		else
 		{
 			const SeedType aSeed = mRelayPlantOptions[i];
-			AwardScreen::DrawPlantRewardCard(g, aCard, aSeed, RelayPlantStarPreview(mApp, aSeed));
+			AwardScreen::DrawPlantRewardCard(g, aCard, aSeed);
 			if (aHovered == i)
 			{
 				g->SetColor(mRelayPressedOption == i ? Color(255, 249, 208) : Color(230, 194, 120));
@@ -1011,10 +888,7 @@ SeedChooserScreen::~SeedChooserScreen() = default;
 
 unsigned int SeedChooserScreen::SeedNotRecommendedToPick(SeedType theSeedType)
 {
-	uint aRecFlags = mBoard->SeedNotRecommendedForLevel(theSeedType);
-	if (TestBit(aRecFlags, NOT_RECOMMENDED_NOCTURNAL) && PickedPlantType(SEED_INSTANT_COFFEE))
-		SetBit(aRecFlags, NOT_RECOMMENDED_NOCTURNAL, false);
-	return aRecFlags;
+	return mBoard->SeedNotRecommendedForLevel(theSeedType);
 }
 
 bool SeedChooserScreen::SeedNotAllowedToPick(SeedType theSeedType)

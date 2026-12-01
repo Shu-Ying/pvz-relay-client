@@ -71,6 +71,7 @@ constexpr const int TICKS_BETWEEN_EATS = 4;
 constexpr const int DAMAGE_PER_EAT = TICKS_BETWEEN_EATS;
 constexpr const float THOWN_ZOMBIE_GRAVITY = 0.05f;
 constexpr const float CHILLED_SPEED_FACTOR = 0.4f;
+constexpr float CHILLED_ANIM_RATE_FACTOR = 0.5f;
 constexpr const float CLIP_HEIGHT_LIMIT = -100.0f;
 constexpr const float CLIP_HEIGHT_OFF = -200.0f;
 constexpr Color ZOMBIE_MINDCONTROLLED_COLOR = Color(128, 64, 192, 255);
@@ -176,6 +177,15 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mShieldJustGotShotCounter = 0;
 	mShieldRecoilCounter = 0;
 	mChilledCounter = 0;
+	kelpSlowTimer = 0;
+	spikeSlowTimer = 0;
+	mPlantStunTimer = 0;
+	tidalKnockbackCooldown = 0;
+	bloverKnockbackCooldown = 0;
+	splitRearKnockbackCooldown = 0;
+	mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
+	mTorchwoodBiteTicks = 0;
+	mInstantKillImmune = false;
 	mIceTrapCounter = 0;
 	mFreezeMeter = 0.0f;
 	mFreezeImmuneCounter = 0;
@@ -1279,6 +1289,12 @@ void Zombie::BungeeLiftTarget()
 #endif
 
 	aPlant->mOnBungeeState = PlantOnBungeeState::RISING_WITH_BUNGEE;
+	if (aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+		mBoard->RefreshPumpkinAuraAt(aPlant->mPlantCol, aPlant->mRow);
+	if (aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
+		mBoard->RemoveFlowerPotSupport(aPlant);
+	if (aPlant->mSeedType == SeedType::SEED_PLANTERN)
+		mBoard->RefreshPlanternAuras(aPlant->mPlantCol, aPlant->mRow);
 	mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
 
 	Reanimation* aPlantReanim = mApp->ReanimationTryToGet(aPlant->mBodyReanimID);
@@ -1498,6 +1514,8 @@ void Zombie::UpdateZombiePogo()
 
 			mShieldType = ShieldType::SHIELDTYPE_NONE;
 			PogoBreak(0U);
+			if (!IsBouncingPogo())
+				OnTallnutIntercept(aPlant);
 			return;
 		}
 	}
@@ -1761,6 +1779,7 @@ void Zombie::UpdateZombiePolevaulter()
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 
 		bool aJumpEnds = false;
+		Plant* aBlocker = nullptr;
 		if (aBodyReanim->mAnimTime > 0.6f && aBodyReanim->mAnimTime <= 0.7f)
 		{
 			Plant* aPlant = FindPlantTarget(ZombieAttackType::ATTACKTYPE_VAULT);
@@ -1768,6 +1787,7 @@ void Zombie::UpdateZombiePolevaulter()
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_BONK);
 				aJumpEnds = true;
+				aBlocker = aPlant;
 				mApp->AddPvzpParticle(aPlant->mX + 60, aPlant->mY - 20, mRenderOrder + 1, ParticleEffect::PARTICLE_TALL_NUT_BLOCK);
 
 				mZombieHeight = ZombieHeight::HEIGHT_FALLING;
@@ -1797,6 +1817,8 @@ void Zombie::UpdateZombiePolevaulter()
 			mZombieAttackRect = Rect(50, 0, 20, 115);
 
 			StartWalkAnim(0);
+			if (aBlocker)
+				OnTallnutIntercept(aBlocker);
 		}
 		else
 		{
@@ -1814,7 +1836,8 @@ bool Zombie::IsTanglekelpTarget()
 	{
 		if (aPlant->mDead)
 			continue;
-		if (aPlant->mSeedType == SeedType::SEED_TANGLEKELP && aPlant->mTargetZombieID == mBoard->ZombieGetID(this))
+		if (aPlant->mSeedType == SeedType::SEED_TANGLEKELP &&
+			(aPlant->mTargetZombieID == mBoard->ZombieGetID(this) || aPlant->mKelpSecondTargetID == mBoard->ZombieGetID(this)))
 		{
 			return true;
 		}
@@ -1892,6 +1915,7 @@ void Zombie::UpdateZombieDolphinRider()
 		mAltitude = PvzpAnimateCurveFloat(DOLPHIN_JUMP_TIME, 0, mPhaseCounter, 0.0f, 10.0f, PvzpCurves::CURVE_LINEAR);
 
 		bool aJumpEnds = false;
+		Plant* aBlocker = nullptr;
 		if (aBodyReanim->ShouldTriggerTimedEvent(0.3f))
 		{
 			Plant* aPlant = FindPlantTarget(ZombieAttackType::ATTACKTYPE_VAULT);
@@ -1899,6 +1923,7 @@ void Zombie::UpdateZombieDolphinRider()
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_BONK);
 				aJumpEnds = true;
+				aBlocker = aPlant;
 				mApp->AddPvzpParticle(aPlant->mX + 60, aPlant->mY - 20, mRenderOrder + 1, ParticleEffect::PARTICLE_TALL_NUT_BLOCK);
 
 				mZombieHeight = ZombieHeight::HEIGHT_FALLING;
@@ -1927,6 +1952,8 @@ void Zombie::UpdateZombieDolphinRider()
 			mZombieRect = Rect(20, 0, 42, 115);
 			mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
 			StartWalkAnim(0);
+			if (aBlocker)
+				OnTallnutIntercept(aBlocker);
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL)
@@ -2077,7 +2104,7 @@ void Zombie::UpdateZombieJackInTheBox()
 			else
 			{
 				mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, JACK_IN_THE_BOX_ZOMBIE_RADIUS, 1, true, 255);
-				mBoard->KillAllPlantsInRadius(aPosX, aPosY, JACK_IN_THE_BOX_PLANT_RADIUS);
+				mBoard->KillAllPlantsInRadius(aPosX, aPosY, JACK_IN_THE_BOX_PLANT_RADIUS, this);
 			}
 
 			mApp->AddPvzpParticle(aPosX, aPosY, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0), ParticleEffect::PARTICLE_JACKEXPLODE);
@@ -2117,9 +2144,12 @@ void Zombie::UpdateZombieGargantuar()
 				Plant* aPlant = FindPlantTarget(ZombieAttackType::ATTACKTYPE_CHEW);
 				if (aPlant)
 				{
-					if (aPlant->mSeedType == SeedType::SEED_SPIKEROCK)
+					if (aPlant->mSeedType == SeedType::SEED_SPIKEROCK &&
+						!mBoard->LivePumpkinAt(aPlant->mPlantCol, aPlant->mRow))
 					{
-						TakeDamage(20, 32U, mApp->IsRelayRoomMatch() ? aPlant->mSeedType : SEED_NONE);
+						constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_SPIKE;
+						TakeDamage(mBoard->RelayPlantDamage(20, aPlant->mSeedType, 1.0, this, aFlags), aFlags,
+							mApp->IsRelayRoomMatch() ? aPlant->mSeedType : SEED_NONE);
 						aPlant->SpikeRockTakeDamage();
 						if (aPlant->mPlantHealth <= 0)
 						{
@@ -2423,42 +2453,8 @@ void Zombie::UpdateZombieJalapenoHead()
 			BurnRow(mRow);
 		}
 		else
-		{
-			for (Plant* aPlant : mBoard->mPlants)
-			{
-				if (aPlant->mDead)
-					continue;
-				//Rect aPlantRect = aPlant->GetPlantRect();
-				if (aPlant->mRow == mRow && !aPlant->NotOnGround())
-				{
-					if (aPlant->HasArmor())
-					{
-						aPlant->BreakArmor(this);
-						continue;
-					}
-					mBoard->mPlantsEaten++;
-					aPlant->Die();
-				}
-			}
-		}
-#else
-		for (Plant* aPlant : mBoard->mPlants)
-		{
-			if (aPlant->mDead)
-				continue;
-			//Rect aPlantRect = aPlant->GetPlantRect();
-			if (aPlant->mRow == mRow && !aPlant->NotOnGround())
-			{
-				if (aPlant->HasArmor())
-				{
-					aPlant->BreakArmor(this);
-					continue;
-				}
-				mBoard->mPlantsEaten++;
-				aPlant->Die();
-			}
-		}
 #endif
+			mBoard->KillAllPlantsInRow(mRow, this);
 		DieNoLoot();
 	}
 }
@@ -2716,7 +2712,10 @@ void Zombie::UpdateZombieBobsled()
 	}
 
 	mBoard->mIceTimer[mRow] = std::max(500, mBoard->mIceTimer[mRow]);
-	if (mPosX + 10.0f < mBoard->mIceMinX[mRow] && GetBobsledPosition() == 0)
+	const int aSledCol = mBoard->PixelToGridX(static_cast<int>(mPosX + 10.0f), mY);
+	const bool aMeltedTile = aSledCol >= 0 && aSledCol < MAX_GRID_SIZE_X &&
+		(mBoard->mMeltedIceColumns[mRow] & (1 << aSledCol));
+	if ((mPosX + 10.0f < mBoard->mIceMinX[mRow] || aMeltedTile) && GetBobsledPosition() == 0)
 	{
 		TakeDamage(6, 8U);
 	}
@@ -3968,6 +3967,7 @@ float Zombie::ZombieTargetLeadX(float theTime)
 	{
 		aSpeed *= CHILLED_SPEED_FACTOR;
 	}
+	aSpeed *= GroundSlowMultiplier(mChilledCounter > 0 ? CHILLED_SPEED_FACTOR : 1.0f);
 	if (IsWalkingBackwards())
 	{
 		aSpeed = -aSpeed;
@@ -4075,6 +4075,12 @@ void Zombie::UpdateZamboni()
 	mBoard->mIceMinX[mRow] = std::min(mBoard->mIceMinX[mRow], anIceX);
 	if (anIceX < 800)
 	{
+		if (!mFlatTires)
+		{
+			const int aTrackCol = mBoard->PixelToGridX(anIceX + 12, 0);
+			if (aTrackCol >= 0 && aTrackCol < MAX_GRID_SIZE_X)
+				mBoard->mMeltedIceColumns[mRow] &= ~(1 << aTrackCol);
+		}
 		mBoard->mIceTimer[mRow] = 3000;
 		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BOBSLED_BONANZA)
 		{
@@ -4133,6 +4139,13 @@ void Zombie::UpdateLadder()
 	}
 }
 
+float Zombie::GroundSlowMultiplier(float theMoveRatio) const
+{
+	const float aKelpRatio = kelpSlowTimer > 0 ? TangleKelpStars::SlowMultiplier : 1.0f;
+	const float aSpikeRatio = spikeSlowTimer > 0 ? SpikeweedStars::SlowMultiplier : 1.0f;
+	return std::max(aKelpRatio * aSpikeRatio, AttributeResolution::MIN_ZOMBIE_MOVE_RATIO / theMoveRatio);
+}
+
 void Zombie::UpdateZombieWalking()
 {
 	if (ZombieNotWalking())
@@ -4142,13 +4155,15 @@ void Zombie::UpdateZombieWalking()
 	if (aBodyReanim)
 	{
 		float aSpeed;
+		float aMoveRatio = 1.0f;
 		if (IsBouncingPogo() || mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
 			mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL || mZombieType == ZombieType::ZOMBIE_CATAPULT)
 		{
 			aSpeed = mVelX;
 			if (IsMovingAtChilledSpeed())
 			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
+				aMoveRatio = CHILLED_SPEED_FACTOR;
+				aSpeed *= aMoveRatio;
 			}
 		}
 		else if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_IN_JUMP ||
@@ -4159,16 +4174,20 @@ void Zombie::UpdateZombieWalking()
 		else if (aBodyReanim->TrackExists("_ground"))
 		{
 			aSpeed = aBodyReanim->GetTrackVelocity("_ground") * mScaleZombie;
+			if (IsMovingAtChilledSpeed())
+				aMoveRatio = CHILLED_ANIM_RATE_FACTOR;
 		}
 		else
 		{
 			aSpeed = mVelX;
 			if (IsMovingAtChilledSpeed())
 			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
+				aMoveRatio = CHILLED_SPEED_FACTOR;
+				aSpeed *= aMoveRatio;
 			}
 		}
 
+		aSpeed *= GroundSlowMultiplier(aMoveRatio);
 		if (IsWalkingBackwards() || mZombiePhase == ZombiePhase::PHASE_DANCER_DANCING_IN)
 		{
 			mPosX += aSpeed;
@@ -4230,11 +4249,8 @@ void Zombie::UpdateZombieWalking()
 
 		if (doWalk)
 		{
-			float aSpeed = mVelX;
-			if (IsMovingAtChilledSpeed())
-			{
-				aSpeed *= CHILLED_SPEED_FACTOR;
-			}
+			const float aMoveRatio = IsMovingAtChilledSpeed() ? CHILLED_SPEED_FACTOR : 1.0f;
+			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio);
 
 			if (IsWalkingBackwards())
 			{
@@ -4646,6 +4662,12 @@ void Zombie::UpdatePlaying()
 
 	if (mFreezeImmuneCounter > 0)
 		--mFreezeImmuneCounter;
+	if (kelpSlowTimer > 0)
+		--kelpSlowTimer;
+	if (spikeSlowTimer > 0)
+		--spikeSlowTimer;
+	if (mPlantStunTimer > 0 && --mPlantStunTimer == 0)
+		UpdateAnimSpeed();
 	if (mIceTrapCounter > 0)
 	{
 		mIceTrapCounter--;
@@ -4703,9 +4725,14 @@ void Zombie::UpdatePlaying()
 		UpdateActions();
 		UpdateZombiePosition();
 		CheckIfPreyCaught();
+		UpdateTorchwoodBiteDamage();
 		CheckForPool();
 		CheckForHighGround();
 		CheckForBoardEdge();
+	}
+	else if (mPlantStunTimer > 0 && mZombieHeight == ZombieHeight::HEIGHT_FALLING)
+	{
+		UpdateZombieFalling();
 	}
 
 	if (mZombieType == ZombieType::ZOMBIE_BOSS)
@@ -5781,6 +5808,11 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 		aExtraAdditiveColor = aColorOverride;
 		aEnableExtraAdditiveDraw = true;
 	}
+	if (mBoard && IsOnBoard() && !IsDeadOrDying() && mBoard->PlanternExposureAt(this) > 0)
+	{
+		aExtraAdditiveColor = ColorAdd(Color(23, 15, 4, aFadeAlpha), aExtraAdditiveColor);
+		aEnableExtraAdditiveDraw = true;
+	}
 	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())
 	{
 		int aGrayness = mJustGotShotCounter * 10;
@@ -6541,6 +6573,24 @@ Zombie* Zombie::FindZombieTarget()
 
 void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackType)
 {
+	const bool aIsGargantuar = mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR;
+	if (Plant* aPumpkin = mBoard->LivePumpkinAt(theX, theY))
+	{
+		if (aPumpkin->HasArmor() && theAttackType == ZombieAttackType::ATTACKTYPE_DRIVE_OVER)
+		{
+			aPumpkin->BreakArmor(this);
+			mPosX = std::min(mPosX + static_cast<float>(LAWN_TILE_WIDTH), 820.0f);
+			mX = static_cast<int>(mPosX);
+		}
+		else if (aPumpkin->HasArmor() && aIsGargantuar)
+			aPumpkin->TakeDamage(1000, this);
+		else
+		{
+			mBoard->mPlantsEaten++;
+			aPumpkin->Squish();
+		}
+		return;
+	}
 	if (theAttackType == ZombieAttackType::ATTACKTYPE_DRIVE_OVER)
 	{
 		bool aBlockedByArmor = false;
@@ -6563,7 +6613,6 @@ void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackTyp
 		}
 	}
 
-	const bool aIsGargantuar = mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR;
 	for (Plant* aPlant : mBoard->mPlants)
 	{
 		if (aPlant->mDead || aPlant->IsSquashInvulnerable())
@@ -6573,6 +6622,12 @@ void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackTyp
 			if (theAttackType == ZombieAttackType::ATTACKTYPE_DRIVE_OVER && aPlant->IsSpiky())
 			{
 				continue;
+			}
+
+			if (aIsGargantuar && aPlant->mSeedType == SeedType::SEED_SPIKEWEED && !aPlant->NotOnGround())
+			{
+				if (aPlant->SpikeweedResistCrush())
+					continue;
 			}
 
 			if (aIsGargantuar && aPlant->HasArmor())
@@ -6651,6 +6706,23 @@ void Zombie::CheckSquish(ZombieAttackType theAttackType)
 {
 	Rect aAttackRect = GetZombieAttackRect();
 
+	if (theAttackType == ZombieAttackType::ATTACKTYPE_DRIVE_OVER &&
+		mBoard->ActivePlantStarEffects(SeedType::SEED_SPIKEWEED).spikeCrushCharges > 0)
+	{
+		for (Plant* aPlant : mBoard->mPlants)
+		{
+			if (aPlant->mSeedType != SeedType::SEED_SPIKEWEED || aPlant->mRow != mRow || aPlant->NotOnGround() ||
+				aPlant->IsOnHighGround() != mOnHighGround || mMindControlled ||
+				GetRectOverlap(aAttackRect, aPlant->GetPlantRect()) < 20)
+				continue;
+			if (mBoard->LivePumpkinAt(aPlant->mPlantCol, aPlant->mRow))
+				continue;
+			aPlant->SpikeweedPopVehicle(this);
+			if (IsDeadOrDying())
+				return;
+		}
+	}
+
 	for (Plant* aPlant : mBoard->mPlants)
 	{
 		if (aPlant->mDead)
@@ -6678,7 +6750,50 @@ void Zombie::CheckSquish(ZombieAttackType theAttackType)
 
 bool Zombie::IsImmobilizied()
 {
-	return mIceTrapCounter > 0 || mButteredCounter > 0;
+	return mIceTrapCounter > 0 || mButteredCounter > 0 || mPlantStunTimer > 0;
+}
+
+void Zombie::ApplyPlantStun(int theTicks)
+{
+	if (theTicks <= mPlantStunTimer || IsDeadOrDying() || mMindControlled ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return;
+	mPlantStunTimer = theTicks;
+	UpdateAnimSpeed();
+}
+
+void Zombie::OnTallnutIntercept(Plant* thePlant)
+{
+	const int aBaseDamage = mBoard->ActivePlantStarEffects(thePlant->mSeedType).tallnutInterceptDamage;
+	if (aBaseDamage <= 0 || mMindControlled)
+		return;
+	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+	TakeDamage(thePlant->ResolveDamage(aBaseDamage, 1.0, this, aFlags), aFlags, thePlant->mSeedType);
+	ApplyPlantStun(TallnutStars::InterceptStunDuration);
+}
+
+void Zombie::UpdateTorchwoodBiteDamage()
+{
+	if (mTorchwoodBiteTarget == PlantID::PLANTID_NULL)
+		return;
+	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mTorchwoodBiteTarget));
+	if (IsDeadOrDying() || mMindControlled || !mIsEating || !mHasHead || mYuckyFace ||
+		!aPlant || aPlant->mDead || FindPlantTarget(ZombieAttackType::ATTACKTYPE_CHEW) != aPlant ||
+		FindZombieTarget())
+	{
+		mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
+		mTorchwoodBiteTicks = 0;
+		return;
+	}
+	if (++mTorchwoodBiteTicks < TorchwoodStars::BiteDamageInterval)
+		return;
+	mTorchwoodBiteTicks = 0;
+	const int aBaseDamage = mBoard->ActivePlantStarEffects(aPlant->mSeedType).torchwoodBiteDamage;
+	if (aBaseDamage > 0)
+	{
+		constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+		TakeDamage(aPlant->ResolveDamage(aBaseDamage, 1.0, this, aFlags), aFlags, aPlant->mSeedType);
+	}
 }
 
 bool Zombie::IsMovingAtChilledSpeed()
@@ -6730,7 +6845,7 @@ void Zombie::ApplyAnimRate(float theAnimRate)
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim)
 	{
-		aBodyReanim->mAnimRate = IsMovingAtChilledSpeed() ? theAnimRate * 0.5f : theAnimRate;
+		aBodyReanim->mAnimRate = IsMovingAtChilledSpeed() ? theAnimRate * CHILLED_ANIM_RATE_FACTOR : theAnimRate;
 	}
 }
 
@@ -6887,6 +7002,8 @@ void Zombie::StartWalkAnim(int theBlendTime)
 
 void Zombie::StopEating()
 {
+	mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
+	mTorchwoodBiteTicks = 0;
 	if (!mIsEating)
 		return;
 
@@ -7185,13 +7302,23 @@ void Zombie::EatPlant(Plant* thePlant)
 		}
 	}
 
-	thePlant->TakeDamage(DAMAGE_PER_EAT, this);
+	if (thePlant->mSeedType == SeedType::SEED_TORCHWOOD &&
+		mBoard->ActivePlantStarEffects(thePlant->mSeedType).torchwoodBiteDamage > 0)
+	{
+		const auto anId = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(thePlant));
+		if (mTorchwoodBiteTarget != anId)
+		{
+			mTorchwoodBiteTarget = anId;
+			mTorchwoodBiteTicks = 0;
+		}
+	}
+	thePlant->TakeDamage(DAMAGE_PER_EAT, this, true);
 	thePlant->mRecentlyEatenCountdown = 50;
 	if (mApp->IsIZombieLevel() && mJustGotShotCounter < -500)
 	{
 		if (thePlant->mSeedType == SeedType::SEED_WALLNUT || thePlant->mSeedType == SeedType::SEED_TALLNUT || thePlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
 		{
-			thePlant->TakeDamage(DAMAGE_PER_EAT, this);
+			thePlant->TakeDamage(DAMAGE_PER_EAT, this, true);
 		}
 	}
 
@@ -8091,7 +8218,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	}
 }
 
-void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId)
+void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent)
 {
 	if (mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))
 		return;
@@ -8113,7 +8240,19 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 
 	if (IsFlying())
 	{
+		const bool aCactusPop = theSource == SeedType::SEED_CACTUS && mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING &&
+			mFlyingHealth > 0 && aDamageRemaining >= mFlyingHealth;
+		if (aCactusPop && mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL)
+			RecordStarKill(theSource, theOwnerPlayerId);
 		aDamageRemaining = TakeFlyingDamage(aDamageRemaining, theDamageFlags);
+		if (mDead)
+			return;
+		if (aCactusPop)
+		{
+			const int aFallDamage = mBoard->ActivePlantStarEffects(SeedType::SEED_CACTUS).cactusFallDamage;
+			if (aFallDamage > 0)
+				aDamageRemaining += mBoard->RelayPlantDamage(aFallDamage, theSource, 1.0, this, theDamageFlags, theSourceBonusPercent);
+		}
 	}
 	if (aDamageRemaining > 0 && mShieldType != ShieldType::SHIELDTYPE_NONE && !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)))
 	{
@@ -8123,7 +8262,8 @@ void Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 			aDamageRemaining = theDamage;
 		}
 	}
-	if (aDamageRemaining > 0 && mHelmType != HelmType::HELMTYPE_NONE)
+	if (aDamageRemaining > 0 && mHelmType != HelmType::HELMTYPE_NONE &&
+		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_HELM)))
 	{
 		aDamageRemaining = TakeHelmDamage(aDamageRemaining, theDamageFlags, aCanAddFreezeMeter, aWasChilledBeforeHit, &aFreezeMeterApplied);
 	}
@@ -8229,7 +8369,7 @@ bool Zombie::CanBeFrozen()
 	return mZombieType != ZombieType::ZOMBIE_BUNGEE || mZombiePhase == ZombiePhase::PHASE_BUNGEE_AT_BOTTOM;
 }
 
-bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags)
+bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
 	if (!TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_DYING)) && IsDeadOrDying())
 	{
@@ -8278,7 +8418,7 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags)
 		}
 	}
 
-	if (mZombieType == ZombieType::ZOMBIE_BOBSLED && GetBobsledPosition() > 0)
+	if (!theIncludeBobsledRiders && mZombieType == ZombieType::ZOMBIE_BOBSLED && GetBobsledPosition() > 0)
 	{
 		return false;  // while the bobsled exists, only the lead zombie can be hit
 	}
@@ -8556,7 +8696,7 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 	}
 
 	constexpr unsigned int aDamageFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
-	const auto aBonus = theDamageBonusPercent + mBoard->CorrosionBonusPercent(this, aDamageFlags);
+	const auto aBonus = theDamageBonusPercent + mBoard->PlantTargetDamageBonusPercent(this, aDamageFlags);
 	const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, theFlatDamage, aBonus / 100.0);
 	TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal, theOwnerPlayerId);
 	return aNewFreeze;
@@ -8571,13 +8711,19 @@ bool Zombie::IsTangleKelpTarget()
 	{
 		if (aPlant->mDead)
 			continue;
-		if (aPlant->mSeedType == SeedType::SEED_TANGLEKELP && aPlant->mTargetZombieID == mBoard->ZombieGetID(this))
+		if (aPlant->mSeedType == SeedType::SEED_TANGLEKELP &&
+			(aPlant->mTargetZombieID == mBoard->ZombieGetID(this) || aPlant->mKelpSecondTargetID == mBoard->ZombieGetID(this)))
 		{
 			return true;
 		}
 	}
 
 	return false;
+}
+
+bool Zombie::ResistsInstantKill() const
+{
+	return mInstantKillImmune || mZombieType == ZombieType::ZOMBIE_BOSS;
 }
 
 bool Zombie::IsSquashTarget(Plant* theExcept)
@@ -8655,15 +8801,16 @@ void Zombie::RemoveButter()
 	StartZombieSound();
 }
 
-void Zombie::ApplyButter()
+bool Zombie::ApplyButter()
 {
-	if (!mHasHead || !CanBeFrozen())
-		return;
+	if (IsDeadOrDying() || !mHasHead || !CanBeFrozen() ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return false;
 
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
-		return;
+		return false;
 
-	mButteredCounter = 400;
+	mButteredCounter = KernelPultStars::ButterDuration;
 	Zombie* aZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
 	if (aZombie)
 	{
@@ -8694,6 +8841,7 @@ void Zombie::ApplyButter()
 
 	UpdateAnimSpeed();
 	StopZombieSound();
+	return true;
 }
 
 void Zombie::MowDown()
@@ -8811,7 +8959,50 @@ void Zombie::AddFreezeMeter(float theAmount)
 	}
 }
 
-void Zombie::AddSporeStack(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags)
+void Zombie::TryTidalKnockback()
+{
+	if (tidalKnockbackCooldown == 0 && mInPool && TryClampedKnockback(SeaShroomStars::KnockbackPx))
+		tidalKnockbackCooldown = SeaShroomStars::KnockbackCooldown;
+}
+
+void Zombie::TrySplitRearKnockback()
+{
+	if (splitRearKnockbackCooldown == 0 && TryClampedKnockback(SplitPeaStars::RearKnockbackPx))
+		splitRearKnockbackCooldown = SplitPeaStars::RearKnockbackCooldown;
+}
+
+bool Zombie::IsBloverGustTarget()
+{
+	constexpr unsigned int aGround = 1U << DamageRangeFlags::DAMAGES_GROUND;
+	return !mBlowingAway && !IsTangleKelpTarget() && mZombieHeight != ZombieHeight::HEIGHT_FALLING &&
+		mZombieHeight != ZombieHeight::HEIGHT_UP_LADDER && mZombieHeight != ZombieHeight::HEIGHT_IN_TO_CHIMNEY &&
+		(!IsBouncingPogo() || mAltitude <= (mOnHighGround ? HIGH_GROUND_HEIGHT : 0.0f)) &&
+		EffectedByDamage(aGround, true);
+}
+
+bool Zombie::TryClampedKnockback(float theDistance)
+{
+	if (IsDeadOrDying() || mMindControlled || IsFlying() ||
+		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_BUNGEE ||
+		mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_CATAPULT ||
+		mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+		IsBobsledTeamWithSled() || IsTangleKelpTarget() ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return false;
+
+	const Rect aRect = GetZombieRect();
+	const int aRightEdge = std::min(WIDE_BOARD_WIDTH, LAWN_XMIN + MAX_GRID_SIZE_X * LAWN_TILE_WIDTH);
+	const float aLimit = static_cast<float>(aRightEdge - (aRect.mX + aRect.mWidth / 2 - mX) - 1);
+	const float aDestination = std::min(mPosX + theDistance, aLimit);
+	if (aDestination <= mPosX)
+		return false;
+	StopEating();
+	mPosX = aDestination;
+	mX = static_cast<int>(mPosX);
+	return true;
+}
+
+void Zombie::AddSporeStack(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags)
 {
 	// Stacks persist until the 6th hit detonates or the zombie dies; no decay.
 	if (mSporeStacks >= 5)
@@ -8823,17 +9014,18 @@ void Zombie::AddSporeStack(int theTriggerDamage, SeedType theSource, unsigned in
 	mHypnoHealthPercent = 0;
 	mHypnoDamagePercent = 0;
 	mLastZombieAttackerID = ZombieID::ZOMBIEID_NULL;
-		SporeBurst(theTriggerDamage, theSource, theRangeFlags);
+		SporeBurst(theTriggerDamage, theExposedDamage, theSource, theRangeFlags);
 		return;
 	}
 	mSporeStacks++;
 }
 
-void Zombie::SporeBurst(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags)
+void Zombie::SporeBurst(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags)
 {
 	// 150% is an independent multiplier on the triggering spore's resolved
 	// damage, so it inherits the full additive bonus pool of that spore.
 	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(theTriggerDamage, 1.5);
+	const int anExposedDamage = AttributeResolution::ApplyIndependentMultiplier(theExposedDamage, 1.5);
 	mApp->AddPvzpParticle(mPosX + 20.0f, mPosY + 40.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_PUFF_SPLAT);
 
 	for (Zombie* aZombie : mBoard->mZombies)
@@ -8847,7 +9039,7 @@ void Zombie::SporeBurst(int theTriggerDamage, SeedType theSource, unsigned int t
 		// Regular frontal non-piercing damage: secondary armor absorbs first.
 		// No Fire tag (no melt/chill clear) and no spore stacks on victims,
 		// so dense crowds cannot chain-detonate.
-		aZombie->TakeDamage(aDamage, 0U, theSource);
+		aZombie->TakeDamage(mBoard->PlanternExposureAt(aZombie) > 0 ? anExposedDamage : aDamage, 0U, theSource);
 	}
 }
 
@@ -9032,6 +9224,21 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 			ApplyFireColdClear(aWasFrozenBeforeHit);
 		}
 		return;
+	}
+
+	if (theSource == SeedType::SEED_JALAPENO && IsBobsledTeamWithSled())
+	{
+		// A sled crew must take tile-scoped fire individually. Dismount before a lethal hit
+		// so removing one rider cannot remove survivors on tiles outside the fire.
+		Zombie* aLeader = mRelatedZombieID == ZombieID::ZOMBIEID_NULL ? this : mBoard->ZombieGet(mRelatedZombieID);
+		if (aLeader->mZombiePhase != ZombiePhase::PHASE_BOBSLED_CRASHING)
+			aLeader->BobsledCrash();
+		for (ZombieID& anId : aLeader->mFollowerZombieID)
+		{
+			if (Zombie* aRider = mBoard->ZombieTryToGet(anId))
+				aRider->mRelatedZombieID = ZombieID::ZOMBIEID_NULL;
+			anId = ZombieID::ZOMBIEID_NULL;
+		}
 	}
 
 	const SeedType aKillSource = !IsDeadOrDying() && !mMindControlled ? theSource : SEED_NONE;
@@ -10140,15 +10347,7 @@ void Zombie::BossRVAttack()
 
 void Zombie::BossRVLanding()
 {
-	for (Plant* aPlant : mBoard->mPlants)
-	{
-		if (aPlant->mDead)
-			continue;
-		if (aPlant->mRow >= mTargetRow && aPlant->mRow <= mTargetRow + 1 && aPlant->mPlantCol >= mTargetCol && aPlant->mPlantCol <= mTargetCol + 2)
-		{
-			aPlant->Squish();
-		}
-	}
+	mBoard->SquishPlantsInTiles(Rect(mTargetCol, mTargetRow, 3, 2), this);
 
 	mBoard->ShakeBoard(1, 2);
 	mApp->PlaySample(SOUND_RVTHROW);
@@ -10280,15 +10479,8 @@ bool Zombie::BossCanStompRow(int theRow)
 
 void Zombie::BossStompContact()
 {
-	for (Plant* aPlant : mBoard->mPlants)
-	{
-		if (aPlant->mDead)
-			continue;
-		if (aPlant->mRow >= mTargetRow && aPlant->mRow <= mTargetRow + 1 && aPlant->mPlantCol >= 5)
-		{
-			aPlant->Squish();
-		}
-	}
+	constexpr int aFirstCol = 5;
+	mBoard->SquishPlantsInTiles(Rect(aFirstCol, mTargetRow, MAX_GRID_SIZE_X - aFirstCol, 2), this);
 
 	mBoard->ShakeBoard(1, 4);
 	mApp->PlayFoley(FoleyType::FOLEY_THUMP);
@@ -10595,6 +10787,11 @@ void Zombie::UpdateBoss()
 
 	Reanimation* aHeadReanim = mApp->ReanimationGet(mSpecialHeadReanimID);
 	UpdateBossFireball();
+	if (mPlantStunTimer > 0)
+	{
+		aHeadReanim->mAnimRate = 0.0f;
+		return;
+	}
 	if (mIceTrapCounter == 0)
 	{
 		if (mSummonCounter > 0)

@@ -176,6 +176,15 @@ public:
 	int64_t                         mIceShroomDamageBonusPercent = 0;
 	int32_t                         mFrostPulseCooldown = 0;
 	int32_t                         mRadiationTickCooldown = 0;
+	int                             kelpSlowTimer = 0;
+	int                             spikeSlowTimer = 0;
+	int                             mPlantStunTimer = 0;
+	int                             tidalKnockbackCooldown = 0;
+	int                             bloverKnockbackCooldown = 0;
+	int                             splitRearKnockbackCooldown = 0;
+	PlantID                         mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
+	int                             mTorchwoodBiteTicks = 0;
+	bool                            mInstantKillImmune = false;
 
 public:
 	Zombie();
@@ -183,6 +192,15 @@ public:
 
 	void                            ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave);
 	void                            Animate();
+	void                            TryTidalKnockback();
+	void                            TrySplitRearKnockback();
+	bool                            TryClampedKnockback(float theDistance);
+	bool                            IsBloverGustTarget();
+	void                            OnTallnutIntercept(Plant* thePlant);
+	void                            ApplyPlantStun(int theTicks);
+	void                            UpdateTorchwoodBiteDamage();
+	float                           GroundSlowMultiplier(float theMoveRatio) const;
+	bool                            ResistsInstantKill() const;
 	void                            CheckIfPreyCaught();
 	void                            EatZombie(Zombie* theZombie);
 	void                            EatPlant(Plant* thePlant);
@@ -194,7 +212,7 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	void                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1);
+	void                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0);
 	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
 	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);
@@ -202,7 +220,7 @@ public:
 	void                            ApplyChill(bool theIsIceTrap);
 	void                            UpdateZombieBungee();
 	void                            BungeeLanding();
-	bool                            EffectedByDamage(unsigned int theDamageRangeFlags);
+	bool                            EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders = false);
 	void                            PickRandomSpeed();
 	void                            UpdateZombiePolevaulter();
 	void                            UpdateZombieDolphinRider();
@@ -296,8 +314,8 @@ public:
 	int                             GetBodyDamageIndex();
 	void                            ApplyBurn(int theDamage = 1800, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Explosive);
 	void                            AddFreezeMeter(float theAmount);
-	void                            AddSporeStack(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags);
-	void                            SporeBurst(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags);
+	void                            AddSporeStack(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags);
+	void                            SporeBurst(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags);
 	bool                            CanBeHypnotized();
 	void                            ApplyHypnoStarSnapshot(int theHealthPercent, int theDamagePercent, int theOwnerPlayerId, bool theCanSpread);
 	void                            TryHypnoContagion();
@@ -320,7 +338,7 @@ public:
 	bool                 IsOnBoard();
 	void                            DrawButter(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	bool                            IsImmobilizied();
-	void                            ApplyButter();
+	bool                            ApplyButter();
 	float                           ZombieTargetLeadX(float theTime);
 	void                            UpdateZombieImp();
 	void                            SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackType);

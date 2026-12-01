@@ -1,10 +1,98 @@
 #include "PlantStars.h"
+#include "../../GameConstants.h"
 
 #include <algorithm>
 
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SeedType::SEED_KERNELPULT, PlantStarStat::ButterApplications, {{
+		{.threshold = 300, .ratePercent = 12},
+		{.threshold = 1200, .ratePercent = 12, .kernelButterChancePercent = 10, .kernelButterDamagePercent = 25},
+		{.threshold = 5000, .ratePercent = 12, .kernelButterChancePercent = 10, .kernelButterDamagePercent = 25, .kernelBurstDamage = 20},
+	}}},
+	{SeedType::SEED_INSTANT_COFFEE, PlantStarStat::EffectiveCasts, {{
+		{.threshold = 50, .cooldownReducePercent = 20, .coffeeDuration = 2000},
+		{.threshold = 200, .cooldownReducePercent = 20, .coffeeDuration = 2000, .coffeeDamagePercent = 15, .coffeeHealPercent = 25},
+		{.threshold = 800, .cooldownReducePercent = 20, .coffeeDuration = 2000, .coffeeDamagePercent = 15, .coffeeHealPercent = 25, .coffeeSpreadDuration = 1000},
+	}}},
+	{SeedType::SEED_CABBAGEPULT, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .cabbageFlightPercent = 25, .cabbageHealthyDamagePercent = 15},
+		{.threshold = 25000, .ratePercent = 12, .cabbageFlightPercent = 25, .cabbageHealthyDamagePercent = 15, .cabbageExtraEvery = 3},
+	}}},
+	{SeedType::SEED_FLOWERPOT, PlantStarStat::CarrierSeconds, {{
+		{.threshold = 3600, .cooldownReducePercent = 20},
+		{.threshold = 18000, .healthPercent = 100, .cooldownReducePercent = 20, .potCarriedHealthPercent = 15},
+		{.threshold = 72000, .healthPercent = 100, .cooldownReducePercent = 20, .potCarriedHealthPercent = 15,
+			.potCarriedDamagePercent = 12, .potCarriedSunRatePercent = 12},
+	}}},
+	{SeedType::SEED_PUMPKINSHELL, PlantStarStat::DamageTaken, {{
+		{.threshold = 500000, .cooldownReducePercent = 15},
+		{.threshold = 2000000, .healthPercent = 15, .cooldownReducePercent = 15, .pumpkinAuraPercent = 8},
+		{.threshold = 7500000, .healthPercent = 15, .cooldownReducePercent = 15, .initialArmor = 800,
+			.pumpkinAuraPercent = 8, .pumpkinBreakStunTicks = PumpkinStars::BreakStunDuration},
+	}}},
+	{SeedType::SEED_MAGNETSHROOM, PlantStarStat::MetalItemsStolen, {{
+		{.threshold = 100, .ratePercent = 25},
+		{.threshold = 400, .ratePercent = 25, .rangeBonusPx = LAWN_TILE_WIDTH, .magnetPullDamage = 60},
+		{.threshold = 1600, .ratePercent = 25, .rangeBonusPx = LAWN_TILE_WIDTH, .magnetPullDamage = 60, .magnetScrapDamage = 250},
+	}}},
+	{SeedType::SEED_SPLITPEA, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .splitFrontAssist = true},
+		{.threshold = 25000, .ratePercent = 12, .splitRearDamagePercent = 35, .splitRearRatePercent = 25, .splitFrontAssist = true},
+	}}},
+	{SeedType::SEED_STARFRUIT, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .ratePercent = 10},
+		{.threshold = 7500, .ratePercent = 10, .starFlightSpeedPercent = 20, .starNearDamagePercent = 15, .starNearRangePx = 200},
+		{.threshold = 35000, .ratePercent = 10, .starFlightSpeedPercent = 20, .starNearDamagePercent = 15, .starNearRangePx = 200,
+			.starGoldVolley = true},
+	}}},
+	{SeedType::SEED_CACTUS, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .armTimeReducePercent = 50, .cactusFallDamage = 100},
+		{.threshold = 25000, .ratePercent = 12, .armTimeReducePercent = 50, .cactusFallDamage = 100,
+			.cactusPierces = CactusStars::MaxPierces},
+	}}},
+	{SeedType::SEED_BLOVER, PlantStarStat::EffectiveCasts, {{
+		{.threshold = 40, .cooldownReducePercent = 15, .bloverFogDurationPercent = 30},
+		{.threshold = 160, .cooldownReducePercent = 15, .bloverFogDurationPercent = 30, .bloverGustDamage = 40},
+		{.threshold = 600, .cooldownReducePercent = 15, .bloverFogDurationPercent = 30, .bloverGustDamage = 40, .bloverHaste = true},
+	}}},
+	{SeedType::SEED_SEASHROOM, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 200, .cooldownReducePercent = 20},
+		{.threshold = 800, .ratePercent = 15, .cooldownReducePercent = 20, .rangeBonusPx = LAWN_TILE_WIDTH},
+		{.threshold = 3500, .ratePercent = 15, .cooldownReducePercent = 20, .rangeBonusPx = LAWN_TILE_WIDTH, .tidalSpore = true},
+	}}},
+	{SeedType::SEED_PLANTERN, PlantStarStat::ActiveSeconds, {{
+		{.threshold = 1800, .healthPercent = 50, .cooldownReducePercent = 20},
+		{.threshold = 9000, .healthPercent = 50, .cooldownReducePercent = 20, .planternWarmAura = true},
+		{.threshold = 36000, .healthPercent = 50, .cooldownReducePercent = 20, .planternFogBonusTiles = 1,
+			.planternWarmAura = true, .planternExposure = true},
+	}}},
+	{SeedType::SEED_TORCHWOOD, PlantStarStat::PeasIgnited, {{
+		{.threshold = 5000, .torchwoodDirectPercent = 10},
+		{.threshold = 25000, .healthPercent = 100, .torchwoodDirectPercent = 10, .torchwoodBiteDamage = 30},
+		{.threshold = 100000, .healthPercent = 100, .torchwoodDirectPercent = 10, .torchwoodBiteDamage = 30,
+			.torchwoodBlueFireEvery = TorchwoodStars::IgnitionsPerBlueFire},
+	}}},
+	{SeedType::SEED_TALLNUT, PlantStarStat::DamageTaken, {{
+		{.threshold = 800000, .healthPercent = 15},
+		{.threshold = 3200000, .healthPercent = 15, .tallnutBiteReductionPercent = 15, .tallnutInterceptDamage = 150},
+		{.threshold = 12000000, .healthPercent = 15, .initialArmor = 2000, .tallnutBiteReductionPercent = 15, .tallnutInterceptDamage = 150,
+			.tallnutBreakHealPercent = 25, .tallnutBreakReductionPercent = 50},
+	}}},
+	{SeedType::SEED_JALAPENO, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 500, .cooldownReducePercent = 10},
+		{.threshold = 2000, .damagePercent = 15, .cooldownReducePercent = 10, .armTimeReducePercent = 25},
+		{.threshold = 10000, .damagePercent = 15, .cooldownReducePercent = 10, .armTimeReducePercent = 25, .jalapenoCrossFire = true},
+	}}},
+	{SeedType::SEED_SPIKEWEED, PlantStarStat::DamageDealt, {{
+		{.threshold = 200000, .ratePercent = 15},
+		{.threshold = 800000, .ratePercent = 15, .spikeSlowDuration = SpikeweedStars::SlowDuration},
+		{.threshold = 3000000, .ratePercent = 15, .spikeSlowDuration = SpikeweedStars::SlowDuration, .spikeCrushCharges = 1},
+	}}},
 	{SeedType::SEED_ICESHROOM, PlantStarStat::ZombiesFrozen, {{
 		{.threshold = 500, .cooldownReducePercent = 12},
 		{.threshold = 2500, .cooldownReducePercent = 12, .armTimeReducePercent = 40, .damageFlat = 40},
@@ -29,6 +117,16 @@ constexpr PlantStarLine PlantStarLines[] = {
 		{.threshold = 1500, .ratePercent = 12},
 		{.threshold = 7500, .ratePercent = 12, .burstFocusDamagePercent = 30},
 		{.threshold = 35000, .ratePercent = 12, .burstFocusDamagePercent = 30, .pulseTripleShot = true},
+	}}},
+	{SeedType::SEED_THREEPEATER, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .ratePercent = 12},
+		{.threshold = 7500, .ratePercent = 12, .threepeaterFocus = true},
+		{.threshold = 35000, .ratePercent = 12, .ricochetChancePercent = 35, .threepeaterFocus = true},
+	}}},
+	{SeedType::SEED_TANGLEKELP, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 40, .cooldownReducePercent = 15},
+		{.threshold = 160, .cooldownReducePercent = 15, .kelpVortexDamage = 200},
+		{.threshold = 600, .cooldownReducePercent = 15, .kelpVortexDamage = 200, .kelpDoubleDrag = true},
 	}}},
 	{SeedType::SEED_CHERRYBOMB, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 500, .cooldownReducePercent = 10},
@@ -116,7 +214,22 @@ constexpr bool ValidPlantStarLines()
 				aTier.hideDamageReducePercent < 0 || aTier.hideDamageReducePercent >= 100 ||
 				aTier.damageFlat < 0 || aTier.craterDurationReducePercent < 0 || aTier.craterDurationReducePercent >= 100 ||
 				aTier.lilyHealIntervalTicks < 0 || aTier.lilyHealPercent < 0 || aTier.lilyHealMinAmount < 0 ||
-				aTier.lilyAuraPerAdjPercent < 0 || aTier.lilyAuraMaxAdj < 0)
+				aTier.lilyAuraPerAdjPercent < 0 || aTier.lilyAuraMaxAdj < 0 ||
+				aTier.ricochetChancePercent < 0 || aTier.ricochetChancePercent > 100 || aTier.kelpVortexDamage < 0 ||
+				aTier.spikeSlowDuration < 0 || aTier.spikeSlowDuration > SpikeweedStars::SlowDuration ||
+				aTier.spikeCrushCharges < 0 || aTier.spikeCrushCharges > 1 ||
+				aTier.torchwoodDirectPercent < 0 || aTier.torchwoodBiteDamage < 0 ||
+				aTier.torchwoodBlueFireEvery < 0 || aTier.torchwoodBlueFireEvery > 256 ||
+				aTier.tallnutBiteReductionPercent < 0 || aTier.tallnutBiteReductionPercent >= 100 ||
+				aTier.tallnutInterceptDamage < 0 || aTier.tallnutBreakHealPercent < 0 || aTier.tallnutBreakHealPercent > 100 ||
+				aTier.tallnutBreakReductionPercent < 0 || aTier.tallnutBreakReductionPercent >= 100 ||
+				aTier.planternFogBonusTiles < 0 || (aTier.planternExposure && !aTier.planternWarmAura) ||
+				aTier.cactusFallDamage < 0 || aTier.cactusPierces < 0 || aTier.cactusPierces > CactusStars::MaxPierces ||
+				aTier.bloverFogDurationPercent < 0 || aTier.bloverGustDamage < 0 ||
+				aTier.splitRearDamagePercent < 0 || aTier.splitRearRatePercent < 0 || aTier.starFlightSpeedPercent < 0 ||
+				aTier.starNearDamagePercent < 0 || aTier.starNearRangePx < 0 ||
+				aTier.pumpkinAuraPercent < 0 || aTier.pumpkinBreakStunTicks < 0 ||
+				aTier.magnetPullDamage < 0 || aTier.magnetScrapDamage < 0)
 				return false;
 			aPrevious = aTier.threshold;
 		}
@@ -149,6 +262,18 @@ std::string_view PlantStarStatKey(PlantStarStat theStat)
 		return "zombiesFrozen";
 	case PlantStarStat::CarrierSeconds:
 		return "carrierSeconds";
+	case PlantStarStat::DamageDealt:
+		return "damageDealt";
+	case PlantStarStat::PeasIgnited:
+		return "peasIgnited";
+	case PlantStarStat::ActiveSeconds:
+		return "activeSeconds";
+	case PlantStarStat::EffectiveCasts:
+		return "effectiveCasts";
+	case PlantStarStat::MetalItemsStolen:
+		return "metalItemsStolen";
+	case PlantStarStat::ButterApplications:
+		return "butterApplications";
 	}
 	return {};
 }
@@ -157,6 +282,36 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 {
 	switch (thePlant)
 	{
+	case SeedType::SEED_JALAPENO:
+		return "jalapeno";
+	case SeedType::SEED_SPIKEWEED:
+		return "spikeweed";
+	case SeedType::SEED_TALLNUT:
+		return "tallnut";
+	case SeedType::SEED_SEASHROOM:
+		return "seashroom";
+	case SeedType::SEED_PLANTERN:
+		return "plantern";
+	case SeedType::SEED_CACTUS:
+		return "cactus";
+	case SeedType::SEED_BLOVER:
+		return "blover";
+	case SeedType::SEED_SPLITPEA:
+		return "splitpea";
+	case SeedType::SEED_STARFRUIT:
+		return "starfruit";
+	case SeedType::SEED_PUMPKINSHELL:
+		return "pumpkin";
+	case SeedType::SEED_CABBAGEPULT:
+		return "cabbagepult";
+	case SEED_KERNELPULT:
+		return "kernelpult";
+	case SEED_INSTANT_COFFEE:
+		return "coffeebean";
+	case SeedType::SEED_FLOWERPOT:
+		return "flowerpot";
+	case SeedType::SEED_MAGNETSHROOM:
+		return "magnetshroom";
 	case SeedType::SEED_SUNFLOWER:
 		return "sunflower";
 	case SeedType::SEED_SUNSHROOM:
@@ -167,6 +322,10 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "peashooter";
 	case SeedType::SEED_REPEATER:
 		return "repeater";
+	case SeedType::SEED_THREEPEATER:
+		return "threepeater";
+	case SeedType::SEED_TANGLEKELP:
+		return "tanglekelp";
 	case SeedType::SEED_CHERRYBOMB:
 		return "cherrybomb";
 	case SeedType::SEED_WALLNUT:

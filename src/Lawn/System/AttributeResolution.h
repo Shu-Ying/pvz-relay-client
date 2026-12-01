@@ -12,6 +12,7 @@ constexpr int MIN_FIRE_INTERVAL = 12;
 // Hard floor for intra-burst shot spacing (Repeater pulse bursts), 6 ticks = 0.06s.
 constexpr int MIN_SUB_INTERVAL = 6;
 constexpr double MIN_CD_RATIO = 0.25;
+constexpr float MIN_ZOMBIE_MOVE_RATIO = 0.25f;
 constexpr double MIN_ARM_TIME_RATIO = 0.25;
 constexpr double MIN_GROW_TIME_RATIO = 0.25;
 constexpr double MIN_CRATER_DURATION_RATIO = 0.25;

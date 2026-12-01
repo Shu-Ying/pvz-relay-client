@@ -17,7 +17,13 @@ enum class PlantStarStat
 	GravesEaten,
 	ZombiesHypnotized,
 	ZombiesFrozen,
-	CarrierSeconds
+	CarrierSeconds,
+	DamageDealt,
+	PeasIgnited,
+	ActiveSeconds,
+	EffectiveCasts,
+	MetalItemsStolen,
+	ButterApplications
 };
 
 std::string_view PlantStarStatKey(PlantStarStat theStat);
@@ -60,6 +66,53 @@ struct PlantStarTier
 	int lilyHealMinAmount = 0;
 	int lilyAuraPerAdjPercent = 0;
 	int lilyAuraMaxAdj = 0;
+	int ricochetChancePercent = 0;
+	int kelpVortexDamage = 0;
+	int spikeSlowDuration = 0;
+	int spikeCrushCharges = 0;
+	int torchwoodDirectPercent = 0;
+	int torchwoodBiteDamage = 0;
+	int torchwoodBlueFireEvery = 0;
+	int tallnutBiteReductionPercent = 0;
+	int tallnutInterceptDamage = 0;
+	int tallnutBreakHealPercent = 0;
+	int tallnutBreakReductionPercent = 0;
+	int planternFogBonusTiles = 0;
+	int cactusFallDamage = 0;
+	int cactusPierces = 0;
+	int bloverFogDurationPercent = 0;
+	int bloverGustDamage = 0;
+	int splitRearDamagePercent = 0;
+	int splitRearRatePercent = 0;
+	int starFlightSpeedPercent = 0;
+	int starNearDamagePercent = 0;
+	int starNearRangePx = 0;
+	int pumpkinAuraPercent = 0;
+	int pumpkinBreakStunTicks = 0;
+	int magnetPullDamage = 0;
+	int magnetScrapDamage = 0;
+	int cabbageFlightPercent = 0;
+	int cabbageHealthyDamagePercent = 0;
+	int cabbageExtraEvery = 0;
+	int potCarriedHealthPercent = 0;
+	int potCarriedDamagePercent = 0;
+	int potCarriedSunRatePercent = 0;
+	int kernelButterChancePercent = 0;
+	int kernelButterDamagePercent = 0;
+	int kernelBurstDamage = 0;
+	int coffeeDuration = 0;
+	int coffeeDamagePercent = 0;
+	int coffeeHealPercent = 0;
+	int coffeeSpreadDuration = 0;
+	bool threepeaterFocus = false;
+	bool kelpDoubleDrag = false;
+	bool jalapenoCrossFire = false;
+	bool tidalSpore = false;
+	bool planternWarmAura = false;
+	bool planternExposure = false;
+	bool bloverHaste = false;
+	bool splitFrontAssist = false;
+	bool starGoldVolley = false;
 	bool instantSun = false;
 	bool freezeMeterOnChilled = false;
 	bool armorBreakShockwave = false;
@@ -72,6 +125,150 @@ struct PlantStarTier
 	bool doomShroomRadiation = false;
 	bool squashSecondSmash = false;
 };
+
+namespace ThreepeaterStars
+{
+constexpr int MaxSubInterval = 10;
+constexpr int RicochetRangePx = 120;
+constexpr double RicochetDamageMultiplier = 0.75;
+}
+
+namespace TangleKelpStars
+{
+constexpr int VortexRangePx = 80;
+constexpr int SecondTargetRangePx = 64;
+constexpr int SlowDuration = 300;
+constexpr float SlowMultiplier = 0.6f;
+constexpr int ResistantTargetDamage = 1800;
+}
+
+namespace JalapenoStars
+{
+constexpr double CrossFireMultiplier = 0.5;
+}
+
+namespace SpikeweedStars
+{
+constexpr int SlowDuration = 150;
+constexpr float SlowMultiplier = 0.75f;
+constexpr int CrushImmunityDuration = 50;
+constexpr int ShardDamage = 250;
+constexpr int ShardRangePx = 80;
+}
+
+namespace TorchwoodStars
+{
+constexpr int BiteDamageInterval = 100;
+constexpr int IgnitionsPerBlueFire = 5;
+constexpr int BlueFireDirectPercent = 35;
+constexpr double BlueFireSplashPoolMultiplier = 1.5;
+constexpr int BlueFireSplashTargetCap = 18;
+constexpr int BigFireSplashPool = 80;
+}
+
+namespace TallnutStars
+{
+constexpr int InterceptStunDuration = 150;
+constexpr int PostBreakDuration = 400;
+constexpr int DamageRemainderScale = 10000;
+}
+
+namespace SeaShroomStars
+{
+constexpr int ShotsPerTidalSpore = 4;
+constexpr double TidalDamageMultiplier = 1.5;
+constexpr float KnockbackPx = 40.0f;
+constexpr int KnockbackCooldown = 150;
+}
+
+namespace PlanternStars
+{
+constexpr int AuraRadius = 1;
+constexpr int RateBonusPercent = 8;
+constexpr int ExposurePercent = 12;
+constexpr int TicksPerSecond = 100;
+}
+
+namespace CactusStars
+{
+constexpr int MaxPierces = 2;
+constexpr double PierceDamageMultiplier = 0.6;
+}
+
+namespace BloverStars
+{
+constexpr int FogClearTicks = 2400;
+constexpr int FogAnimationTicks = 4000;
+constexpr float KnockbackPx = 60.0f;
+constexpr int KnockbackCooldown = 400;
+constexpr int HasteDuration = 500;
+constexpr int HastePercent = 20;
+}
+
+namespace SplitPeaStars
+{
+constexpr int FrontAssistEvery = 3;
+constexpr int AssistedFrontBurstSize = 2;
+constexpr int RearBurstSize = 2;
+constexpr int MaxSubInterval = 10;
+constexpr int Windup = 25;
+constexpr float RearKnockbackPx = 32.0f;
+constexpr int RearKnockbackCooldown = 150;
+}
+
+namespace StarfruitStars
+{
+constexpr int GoldVolleyEvery = 3;
+constexpr int GoldPierces = 1;
+constexpr double GoldStarDamageMultiplier = 1.5;
+}
+
+namespace PumpkinStars
+{
+constexpr int StunRangePx = 40;
+constexpr int BreakStunDuration = 100;
+}
+
+namespace CabbagePultStars
+{
+	inline constexpr int MinSubInterval = 8;
+	inline constexpr int MaxSubInterval = 15;
+	inline constexpr int SubIntervalDivisor = 3;
+	inline constexpr int HealthyTargetPercent = 50;
+	inline constexpr double ExtraDamageMultiplier = 0.75;
+}
+
+namespace FlowerPotStars
+{
+	inline constexpr int TicksPerSecond = 100;
+}
+
+namespace KernelPultStars
+{
+	inline constexpr int ButterChancePercent = 25;
+	inline constexpr int ButterDuration = 400;
+	inline constexpr int BurstRangePx = 48;
+	inline constexpr double BurstDirectMultiplier = 2.0;
+}
+
+namespace CoffeeBeanStars
+{
+	inline constexpr int BaseCooldown = 1500;
+	inline constexpr int BaseDuration = 1500;
+	inline constexpr int RatePercent = 30;
+	inline constexpr int SpreadRadius = 1;
+}
+
+namespace MagnetShroomStars
+{
+constexpr int DigestDuration = 1500;
+constexpr int BaseRadiusPx = 270;
+constexpr int EatingTargetRadiusPx = 320;
+constexpr int BaseRowRadius = 2;
+constexpr int BaseLadderRadius = 2;
+constexpr float ScrapSpeed = 10.0f;
+constexpr int ScrapStunDuration = 150;
+}
 
 namespace IceShroomAftershock
 {
