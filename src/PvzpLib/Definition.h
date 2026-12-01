@@ -181,12 +181,6 @@ void*                   DefinitionUncompressCompiledBuffer(void* theCompressedBu
 uint                    DefinitionCalcHashSymbolMap(int aSchemaHash, const DefSymbol* theSymbolMap);
 uint                    DefinitionCalcHashDefMap(int aSchemaHash, const DefMap* theDefMap, PvzpList<const DefMap*>& theProgressMaps);
 uint                    DefinitionCalcHash(const DefMap* theDefMap);
-inline bool             DefReadFromCacheString(void*& theReadPtr, const char** theString);
-inline bool             DefReadFromCacheArray(void*& theReadPtr, DefinitionArrayDef* theArray, const DefMap* theDefMap);
-inline bool             DefReadFromCacheImage(void*& theReadPtr, Image** theImage);
-inline bool             DefReadFromCacheFont(void*& theReadPtr, _Font** theFont);
-inline bool             DefReadFromCacheFloatTrack(void*& theReadPtr, FloatParameterTrack* theTrack);
-bool                    DefMapReadFromCache(void*& theReadPtr, const DefMap* theDefMap, void* theDefinition);
 bool                    DefinitionCompileAndLoad(const std::string& theXMLFilePath, const DefMap* theDefMap, void* theDefinition);
 bool                    DefinitionLoadMap(XMLParser* theXmlParser, const DefMap* theDefMap, void* theDefinition);
 bool                    DefinitionLoadImage(Image** theImage, const std::string& theName);

@@ -23,12 +23,15 @@
 #include "PvzpParticle.h"
 #include "Trail.h"
 #include <assert.h>
+#include <climits>
+#include <cstddef>
 #include <cstring>
-#include <stddef.h>
 #include <sys/stat.h>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <span>
+#include <utility>
 #include <format>
 #include "PvzpDebug.h"
 #include "Definition.h"
@@ -375,102 +378,167 @@ bool DefinitionLoadXML(const std::string& theFileName, const DefMap* theDefMap, 
 	return DefinitionCompileAndLoad(theFileName, theDefMap, theDefinition);
 }
 
-inline bool DefReadFromCacheArray(void*& theReadPtr, DefinitionArrayDef* theArray, const DefMap* theDefMap)
+namespace
+{
+class DefinitionCacheReader
+{
+	using Allocation = std::unique_ptr<void, void(*)(void*)>;
+
+	std::span<const std::byte> mRemaining;
+	std::vector<Allocation> mAllocations;
+
+public:
+	DefinitionCacheReader(const void* theData, size_t theSize) noexcept
+		: mRemaining(static_cast<const std::byte*>(theData), theSize) {}
+
+	bool Read(void* theDst, size_t theSize) noexcept
+	{
+		if (theSize > mRemaining.size())
+			return false;
+		if (theSize > 0)
+			std::memcpy(theDst, mRemaining.data(), theSize);
+		mRemaining = mRemaining.subspan(theSize);
+		return true;
+	}
+
+	template <typename T>
+	bool Read(T& theValue) noexcept { return Read(&theValue, sizeof(T)); }
+
+	size_t Remaining() const noexcept { return mRemaining.size(); }
+
+	void* Allocate(int theSize)
+	{
+		Allocation aBuffer(DefinitionAlloc(theSize), [](void* theBuffer) { ::operator delete[](theBuffer); });
+		mAllocations.push_back(std::move(aBuffer));
+		return mAllocations.back().get();
+	}
+
+	void ReleaseAllocations() noexcept
+	{
+		for (auto& aBuffer : mAllocations)
+			aBuffer.release();
+	}
+};
+}
+
+static bool DefMapReadFromCache(DefinitionCacheReader& theReader, const DefMap* theDefMap, void* theDefinition);
+
+static bool DefReadFromCacheArray(DefinitionCacheReader& theReader, DefinitionArrayDef* theArray, const DefMap* theDefMap)
 {
 	int aDefSize;
-	SMemR(theReadPtr, &aDefSize, sizeof(int));  // read the cached definition struct size
-	if (aDefSize != theDefMap->mDefSize)
+	if (!theReader.Read(aDefSize) || aDefSize <= 0 || aDefSize != theDefMap->mDefSize)
 	{
 		PvzpLogLn("cache has old def: array size");
 		return false;
 	}
+	if (theArray->mArrayCount < 0)
+		return false;
+	theArray->mArrayData = nullptr;
 	if (theArray->mArrayCount == 0)
 		return true;
 
-	int aArraySize = aDefSize * theArray->mArrayCount;
-	theArray->mArrayData = DefinitionAlloc(aArraySize);
-	SMemR(theReadPtr, theArray->mArrayData, aArraySize);  // bulk-read the raw data; pointers are fixed below via theDefMap
+	const size_t aElemSize = static_cast<size_t>(aDefSize);
+	const size_t aCount = static_cast<size_t>(theArray->mArrayCount);
+	if (aCount > theReader.Remaining() / aElemSize || aCount > static_cast<size_t>(INT_MAX) / aElemSize)
+		return false;
+
+	const size_t aArraySize = aElemSize * aCount;
+	theArray->mArrayData = theReader.Allocate(static_cast<int>(aArraySize));
+	theReader.Read(theArray->mArrayData, aArraySize);  // bulk-read the raw data; pointers are fixed below via theDefMap
 	for (int i = 0; i < theArray->mArrayCount; i++)
-		if (!DefMapReadFromCache(theReadPtr, theDefMap, (void*)((intptr_t)theArray->mArrayData + theDefMap->mDefSize * i)))  // the last argument is pData[i]
+		if (!DefMapReadFromCache(theReader, theDefMap, static_cast<std::byte*>(theArray->mArrayData) + aElemSize * static_cast<size_t>(i)))
 			return false;
 	return true;
 }
 
-inline bool DefReadFromCacheFloatTrack(void*& theReadPtr, FloatParameterTrack* theTrack)
+static bool DefReadFromCacheFloatTrack(DefinitionCacheReader& theReader, FloatParameterTrack* theTrack)
 {
 	int& aCountNodes = theTrack->mCountNodes;
-	SMemR(theReadPtr, &aCountNodes, sizeof(int));
-	if (aCountNodes > 0)
-	{
-		int aSize = aCountNodes * sizeof(FloatParameterTrackNode);
-		FloatParameterTrackNode* aPtr = (FloatParameterTrackNode*)DefinitionAlloc(aSize);
-		theTrack->mNodes = aPtr;
-		SMemR(theReadPtr, aPtr, aSize);
-	}
-	return true;
+	if (!theReader.Read(aCountNodes) || aCountNodes < 0)
+		return false;
+	theTrack->mNodes = nullptr;
+	if (aCountNodes == 0)
+		return true;
+
+	const size_t aCount = static_cast<size_t>(aCountNodes);
+	constexpr size_t aNodeSize = sizeof(FloatParameterTrackNode);
+	if (aCount > theReader.Remaining() / aNodeSize || aCount > static_cast<size_t>(INT_MAX) / aNodeSize)
+		return false;
+
+	const size_t aSize = aCount * aNodeSize;
+	theTrack->mNodes = static_cast<FloatParameterTrackNode*>(theReader.Allocate(static_cast<int>(aSize)));
+	return theReader.Read(theTrack->mNodes, aSize);
 }
 
-inline bool DefReadFromCacheString(void*& theReadPtr, const char** theString)
+static bool ReadCacheLength(DefinitionCacheReader& theReader, int& theLen)
+{
+	return theReader.Read(theLen) && theLen >= 0 && static_cast<size_t>(theLen) <= theReader.Remaining();
+}
+
+static bool DefReadFromCacheString(DefinitionCacheReader& theReader, const char** theString)
 {
 	int aLen;
-	SMemR(theReadPtr, &aLen, sizeof(int));
+	if (!ReadCacheLength(theReader, aLen) || aLen == INT_MAX)
+		return false;
 	if (aLen == 0)
 		*theString = "";
 	else
 	{
-		auto aPtr = static_cast<char*>(DefinitionAlloc(aLen + 1));
+		auto aPtr = static_cast<char*>(theReader.Allocate(aLen + 1));
 		*theString = aPtr;
-		SMemR(theReadPtr, aPtr, aLen);
+		theReader.Read(aPtr, static_cast<size_t>(aLen));
 		aPtr[aLen] = '\0';
 	}
 	return true;
 }
 
-inline bool DefReadFromCacheImage(void*& theReadPtr, Image** theImage)
+static bool DefReadFromCacheImage(DefinitionCacheReader& theReader, Image** theImage)
 {
 	int aLen;
-	SMemR(theReadPtr, &aLen, sizeof(int));
-	std::string aImageName(aLen, '\0');
-	SMemR(theReadPtr, aImageName.data(), aLen);
+	if (!ReadCacheLength(theReader, aLen))
+		return false;
+	std::string aImageName(static_cast<size_t>(aLen), '\0');
+	theReader.Read(aImageName.data(), static_cast<size_t>(aLen));
 
 	*theImage = nullptr;
-	return aImageName[0] == '\0' || DefinitionLoadImage(theImage, aImageName);
+	return aImageName.empty() || aImageName.front() == '\0' || DefinitionLoadImage(theImage, aImageName);
 }
 
-inline bool DefReadFromCacheFont(void*& theReadPtr, _Font** theFont)
+static bool DefReadFromCacheFont(DefinitionCacheReader& theReader, _Font** theFont)
 {
 	int aLen;
-	SMemR(theReadPtr, &aLen, sizeof(int));
-	std::string aFontName(aLen, '\0');
-	SMemR(theReadPtr, aFontName.data(), aLen);
+	if (!ReadCacheLength(theReader, aLen))
+		return false;
+	std::string aFontName(static_cast<size_t>(aLen), '\0');
+	theReader.Read(aFontName.data(), static_cast<size_t>(aLen));
 
 	*theFont = nullptr;
-	return aFontName[0] == '\0' || DefinitionLoadFont(theFont, aFontName);
+	return aFontName.empty() || aFontName.front() == '\0' || DefinitionLoadFont(theFont, aFontName);
 }
 
-bool DefMapReadFromCache(void*& theReadPtr, const DefMap* theDefMap, void* theDefinition)
+static bool DefMapReadFromCache(DefinitionCacheReader& theReader, const DefMap* theDefMap, void* theDefinition)
 {
 	// Fix up the pointer-typed members of theDefinition
 	for (const DefField* aField = theDefMap->mMapFields; *aField->mFieldName != '\0'; aField++)
 	{
 		bool aSucceed = true;
-		void* aDest = (void*)((intptr_t)theDefinition + aField->mFieldOffset);
+		void* aDest = static_cast<std::byte*>(theDefinition) + aField->mFieldOffset;
 		switch (aField->mFieldType)
 		{
 		case DefFieldType::DT_STRING:
-			aSucceed = DefReadFromCacheString(theReadPtr, (const char**)aDest);
+			aSucceed = DefReadFromCacheString(theReader, (const char**)aDest);
 			break;
 		case DefFieldType::DT_ARRAY:
-			aSucceed = DefReadFromCacheArray(theReadPtr, (DefinitionArrayDef*)aDest, (const DefMap*)aField->mExtraData);
+			aSucceed = DefReadFromCacheArray(theReader, (DefinitionArrayDef*)aDest, (const DefMap*)aField->mExtraData);
 			break;
 		case DefFieldType::DT_IMAGE:
-			aSucceed = DefReadFromCacheImage(theReadPtr, (Image**)aDest);
+			aSucceed = DefReadFromCacheImage(theReader, (Image**)aDest);
 			break;
 		case DefFieldType::DT_FONT:
-			aSucceed = DefReadFromCacheFont(theReadPtr, (_Font**)aDest);
+			aSucceed = DefReadFromCacheFont(theReader, (_Font**)aDest);
 			break;
 		case DefFieldType::DT_TRACK_FLOAT:
-			aSucceed = DefReadFromCacheFloatTrack(theReadPtr, (FloatParameterTrack*)aDest);
+			aSucceed = DefReadFromCacheFloatTrack(theReader, (FloatParameterTrack*)aDest);
 			break;
 		default:
 			break;
@@ -534,7 +602,7 @@ uint DefinitionCalcHash(const DefMap* theDefMap)
 void* DefinitionUncompressCompiledBuffer(void* theCompressedBuffer, size_t theCompressedBufferSize, size_t& theUncompressedSize, const std::string& theCompiledFilePath)
 {
 	// The first two dwords are a CompressedDefinitionHeader, so the buffer must be at least 8 bytes
-	if (theCompressedBufferSize < 8)
+	if (theCompressedBufferSize < sizeof(CompressedDefinitionHeader))
 	{
 		PvzpLogLn("Compile def too small: {}", theCompiledFilePath);
 		return nullptr;
@@ -546,15 +614,22 @@ void* DefinitionUncompressCompiledBuffer(void* theCompressedBuffer, size_t theCo
 		return nullptr;
 	}
 
-	Bytef* aUncompressedBuffer = (Bytef*)DefinitionAlloc(aHeader->mUncompressedSize);
-	Bytef* aSrc = (Bytef*)((intptr_t)theCompressedBuffer + sizeof(CompressedDefinitionHeader));  // the compressed data starts right after the header
-	// BuGFIXX!!
-	ulong aUncompressedSizeResult = aHeader->mUncompressedSize;  // out-param receiving the actual uncompressed size
-	[[maybe_unused]] int aResult = uncompress(aUncompressedBuffer, &aUncompressedSizeResult, aSrc, theCompressedBufferSize - sizeof(CompressedDefinitionHeader));  // Compiler can't work out that this is used in the Debug build
-	PVZP_ASSERT(aResult == Z_OK);
-	PVZP_ASSERT(aUncompressedSizeResult == aHeader->mUncompressedSize);
-	theUncompressedSize = aHeader->mUncompressedSize;
-	return aUncompressedBuffer;
+	const size_t aPayloadSize = theCompressedBufferSize - sizeof(CompressedDefinitionHeader);
+	if (aHeader->mUncompressedSize == 0 || aHeader->mUncompressedSize > INT_MAX || aPayloadSize > ULONG_MAX)
+		return nullptr;
+
+	const auto* aSource = static_cast<const Bytef*>(theCompressedBuffer) + sizeof(CompressedDefinitionHeader);
+	auto aUncompressedBuffer = std::make_unique_for_overwrite<Bytef[]>(aHeader->mUncompressedSize);
+	uLongf aUncompressedSize = aHeader->mUncompressedSize;
+	if (uncompress(aUncompressedBuffer.get(), &aUncompressedSize, aSource, static_cast<uLong>(aPayloadSize)) != Z_OK ||
+		aUncompressedSize != aHeader->mUncompressedSize)
+	{
+		PvzpLogLn("Failed to decompress compiled file: {}", theCompiledFilePath);
+		return nullptr;
+	}
+
+	theUncompressedSize = aUncompressedSize;
+	return aUncompressedBuffer.release();
 }
 
 std::string DefinitionGetCompiledFilePathFromXMLFilePath(const std::string& theXMLFilePath)
@@ -590,7 +665,10 @@ bool DefinitionReadCompiledFile(const std::string& theCompiledFilePath, const De
 	if (!aFileStream) return false;
 
 	aFileStream.seekg(0, std::ios::end);
-	size_t aCompressedSize = (size_t)aFileStream.tellg();
+	const auto aFileSize = aFileStream.tellg();
+	if (aFileSize < 0)
+		return false;
+	const size_t aCompressedSize = static_cast<size_t>(aFileSize);
 	aFileStream.seekg(0, std::ios::beg);
 	std::vector<uint8_t> aCompressedBuffer(aCompressedSize);
 	aFileStream.read(reinterpret_cast<char*>(aCompressedBuffer.data()), (std::streamsize)aCompressedSize);
@@ -605,33 +683,28 @@ bool DefinitionReadCompiledFile(const std::string& theCompiledFilePath, const De
 		static_cast<uint8_t*>(DefinitionUncompressCompiledBuffer(aCompressedBuffer.data(), aCompressedSize, aUncompressedSize, theCompiledFilePath)));
 	if (!aUncompressedBuffer) return false;
 
-	uint aDefHash = DefinitionCalcHash(theDefMap);  // CRC checked against the stored hash below
-	if (aUncompressedSize < theDefMap->mDefSize + sizeof(uint)) {
-		PvzpLogLn("Compiled file size too small: {}", theCompiledFilePath);
-		return false;
-	} // must hold the definition data plus the stored hash
-
-
-	// aBufferPtr advances while reading; the original pointer is kept to measure the read size
-	void* aBufferPtr = aUncompressedBuffer.get();
-	uint aCashHash;
-	SMemR(aBufferPtr, &aCashHash, sizeof(uint));  // read the stored CRC hash
-	if (aCashHash != aDefHash) {
+	DefinitionCacheReader aReader(aUncompressedBuffer.get(), aUncompressedSize);
+	uint32_t aCacheHash;
+	if (!aReader.Read(aCacheHash) || aCacheHash != DefinitionCalcHash(theDefMap)) {
 		PvzpLogLn("Compiled file schema wrong: {}", theCompiledFilePath);
 		return false;
-	} // a hash mismatch means the cached data is stale
+	}
 
-	// Bulk-read the raw definition data: non-pointer members are read correctly,
-	// while pointer members become wild pointers fixed up by DefMapReadFromCache() below
-	SMemR(aBufferPtr, theDefinition, theDefMap->mDefSize);
-	// Fix up the wild pointers; the result is returned below
-	bool aResult = DefMapReadFromCache(aBufferPtr, theDefMap, theDefinition);
-	size_t aReadMemSize = (uintptr_t)aBufferPtr - (uintptr_t)aUncompressedBuffer.get();
-	if (aResult && aReadMemSize != aUncompressedSize) {
-		PvzpLogLn("Compiled file wrong size: {}", theCompiledFilePath);
+	// Keep the destination intact if decoding fails and the caller falls back to XML.
+	const size_t aDefinitionSize = static_cast<size_t>(theDefMap->mDefSize);
+	if (aDefinitionSize > aReader.Remaining())
+		return false;
+	auto aDefinition = std::make_unique_for_overwrite<std::byte[]>(aDefinitionSize);
+	if (!aReader.Read(aDefinition.get(), aDefinitionSize) ||
+		!DefMapReadFromCache(aReader, theDefMap, aDefinition.get()) || aReader.Remaining() != 0)
+	{
+		PvzpLogLn("Invalid compiled definition: {}", theCompiledFilePath);
 		return false;
 	}
-	return aResult;
+
+	std::memcpy(theDefinition, aDefinition.get(), aDefinitionSize);
+	aReader.ReleaseAllocations();
+	return true;
 }
 
 bool IsFileInPakFile(const std::string& theFilePath)
