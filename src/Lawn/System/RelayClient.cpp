@@ -11,6 +11,7 @@
 #include "../Zombie.h"
 #include "../../GameConstants.h"
 #include "Common.h"
+#include "FileSystem.h"
 #include "misc/KeyCodes.h"
 #include <SDL3/SDL.h>
 #include <algorithm>

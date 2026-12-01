@@ -44,7 +44,6 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
 	src/SexyAppFramework/paklib/*.cpp
 	src/SexyAppFramework/sound/*.cpp
 	src/SexyAppFramework/widget/*.cpp
-	src/SexyAppFramework/fcaseopen/*.c
 	src/PvzpLib/*.cpp
 	src/Lawn/*.cpp
 	src/Lawn/Widget/*.cpp
@@ -228,7 +227,7 @@ if (WIN32)
 	)
 
 	target_link_libraries(pvz-portable PRIVATE ws2_32 user32 gdi32 winmm imm32 shlwapi)
-	target_compile_definitions(pvz-portable PRIVATE WINDOWS)
+	target_compile_definitions(pvz-portable PRIVATE WINDOWS NOMINMAX)
 	if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
 			AND EXISTS "${RELAY_SERVER_DIR}/Cargo.toml")
 		find_program(RELAY_CARGO_EXECUTABLE cargo REQUIRED)
