@@ -28,6 +28,10 @@
 
 class Plant;
 class Zombie;
+
+// Shared forward speed for straight projectiles; puff lifetime extensions
+// must divide the range bonus by this value to stay in sync with motion.
+constexpr float FORWARD_PROJECTILE_SPEED = 3.33f;
 namespace Sexy
 {
 	class Graphics;
@@ -73,12 +77,19 @@ public:
 	int32_t                 mCobTargetRow;
 	ZombieID                mTargetZombieID;
 	int32_t                 mLastPortalX;
+	bool                    mIsBigPea;
+	SeedType                mSourcePlant = SEED_NONE;
+	int32_t                 mSourcePlantId = -1;
+	int32_t                 mBurstId;
+	int32_t                 mPuffMaxAge = 75;
+	bool                    mIsSniper = false;
+	float                   mOriginX = 0.0f;
 
 public:
 	Projectile();
 	~Projectile();
 
-	void                    ProjectileInitialize(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType);
+	void                    ProjectileInitialize(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, bool theIsSniper = false);
 	void                    Update();
 	void                    Draw(Graphics* g);
 	void                    DrawShadow(Graphics* g);
@@ -96,8 +107,8 @@ public:
 	Rect                    GetProjectileRect();
 	void                    UpdateNormalMotion();
 	Plant*                  FindCollisionTargetPlant();
-	void                    ConvertToFireball(int theGridX);
-	void                    ConvertToPea(int theGridX);
+	bool                    ConvertToFireball(int theGridX);
+	bool                    ConvertToPea(int theGridX);
 	bool                    IsSplashDamage(Zombie* theZombie/* = nullptr*/);
 	void                    PlayImpactSound(Zombie* theZombie);
 	bool                    IsZombieHitBySplash(Zombie* theZombie);

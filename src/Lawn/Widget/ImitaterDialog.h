@@ -28,6 +28,8 @@
 class ToolTipWidget;
 class ImitaterDialog : public LawnDialog
 {
+	bool ShowsSeed(SeedType theSeedType) const;
+
 public:
 	std::unique_ptr<ToolTipWidget> mToolTip;
 	SeedType                mToolTipSeed;

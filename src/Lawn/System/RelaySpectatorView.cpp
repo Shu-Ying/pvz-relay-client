@@ -529,6 +529,8 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile)
     case PROJECTILE_FIREBALL: tint = Color(255, 145, 28); break;
     default: break;
     }
+    if (projectile.mIsBigPea)
+        scale *= 1.45f;
 
     constexpr float FullTurn = 6.283185307f;
     list.AddSprite(projectile.mRenderOrder, projectiles[type], projectile.mPosX, projectile.mPosY + projectile.mPosZ,

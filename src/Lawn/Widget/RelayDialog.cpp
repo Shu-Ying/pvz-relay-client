@@ -2,6 +2,10 @@
 #include "../LawnCommon.h"
 #include "../System/PlayerInfo.h"
 #include "../System/RelayClient.h"
+#ifdef PVZ_RELAY_ONLINE
+#include "RelayServerDialog.h"
+#include "../System/RelayOnlinePermission.h"
+#endif
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "GameButton.h"
@@ -20,18 +24,19 @@ constexpr int FieldHeight = 29;
 constexpr int FieldSpacing = 41;
 constexpr int CapacityButtonId = 1120;
 constexpr int DifficultyButtonId = 1121;
-constexpr int NetworkButtonId = 1122;
 constexpr Color LabelColor(255, 235, 176);
 
 std::string DialogTitle(LawnApp& theApp, RelayDialog::Mode theMode)
 {
 	switch (theMode)
 	{
-	case RelayDialog::Mode::Create:
+	case RelayDialog::Mode::CreateLan:
+	case RelayDialog::Mode::CreateOnline:
 		return theApp.GetString("RELAY_CREATE_ROOM", "Create Room");
 	case RelayDialog::Mode::Settings:
 		return theApp.GetString("RELAY_ROOM_SETTINGS", "Room Settings");
 	case RelayDialog::Mode::Discovered:
+	case RelayDialog::Mode::Invitation:
 		return theApp.GetString("RELAY_ROOM_JOIN", "Join Room");
 	default:
 		return theApp.GetString("RELAY_DIRECT_CONNECT", "Direct Connect");
@@ -51,6 +56,13 @@ bool ParsePort(std::string_view theText, int& thePort)
 
 std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 {
+#ifdef PVZ_RELAY_ONLINE
+	if (theError == "SERVER_PASSWORD" || theError == "SERVER_BUSY" || theError == "SERVER_FULL" ||
+		theError == "BUSY" || theError == "TLS" || theError == "UNAVAILABLE" || theError == "INVALID_RESPONSE" ||
+		theError == "CONNECT" || theError == "INVALID_SERVER" || theError == "INSECURE" ||
+		theError == "NO_SERVER" || theError == "CREATE_UNCERTAIN")
+		return RelayServerError(theApp, theError);
+#endif
 	if (theError == "FULL")
 		return theApp.GetString("RELAY_ROOM_ERR_FULL", "The room is full.");
 	if (theError == "STARTED")
@@ -89,14 +101,6 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 		return theApp.GetString("RELAY_ROOM_ERR_LOAD_TIMEOUT", "Loading timed out. Everyone must ready up again.");
 	if (theError == "MISSING")
 		return theApp.GetString("RELAY_ROOM_ERR_MISSING", "The local room service could not start.");
-	if (theError == "SIGNAL")
-		return theApp.GetString("RELAY_SIGNAL_FAILED", "Signaling unavailable. Retry or choose a LAN room.");
-	if (theError == "SIGNAL_BUSY")
-		return theApp.GetString("RELAY_SIGNAL_BUSY", "The signaling service is busy. Try again shortly.");
-	if (theError == "TURN_CONFIG")
-		return theApp.GetString("RELAY_TURN_CONFIG", "Relay-only mode requires valid TURN settings.");
-	if (theError == "WAN_TIMEOUT")
-		return theApp.GetString("RELAY_WAN_TIMEOUT", "Could not connect to the online room. Try again.");
 	if (theError == "TIMEOUT")
 		return theApp.GetString("RELAY_TIMEOUT", "No reply. Check the server address and port.");
 	if (theError == "DISCONNECTED")
@@ -142,7 +146,15 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 		mCrossNetwork = theRoom->crossNetwork;
 	}
 
-	const bool isConfiguration = mMode == Mode::Create || mMode == Mode::Settings;
+	const bool isCreating = mMode == Mode::CreateLan || mMode == Mode::CreateOnline;
+	const bool isConfiguration = isCreating || mMode == Mode::Settings;
+	mCrossNetwork = mCrossNetwork || mMode == Mode::CreateOnline;
+	if (mMode == Mode::CreateOnline)
+	{
+#ifdef PVZ_RELAY_ONLINE
+		mAddress = RelayOnline::Selected().address;
+#endif
+	}
 	if (isConfiguration)
 	{
 		if (mMode == Mode::Settings && mApp->mRelay)
@@ -153,17 +165,16 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 			mPort = aRoom.port;
 			mRoomName = aRoom.name;
 			aPassword = aRoom.password;
+#ifdef PVZ_RELAY_ONLINE
+			mAddress = aRoom.serverAddress;
+			mCrossNetwork = !mAddress.empty();
+#endif
 		}
 		aField(Name, 48, mRoomName);
 		mCapacityButton = MakeButton(CapacityButtonId, this, "");
 		mDifficultyButton = MakeButton(DifficultyButtonId, this, "");
-		if (mMode == Mode::Create)
-		{
-			mCrossNetwork = true;
+		if (mMode == Mode::CreateLan)
 			aField(Port, 5, std::to_string(mPort));
-			mFields[Port]->SetVisible(false);
-			mNetworkButton = MakeButton(NetworkButtonId, this, "");
-		}
 		SetChoiceLabels();
 	}
 
@@ -171,10 +182,12 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 		aField(Password, 32, aPassword);
 
 	mLawnYesButton->SetLabel(mMode == Mode::Settings ? mApp->GetString("RELAY_ROOM_SAVE_SETTINGS", "Save Settings")
-		: mMode == Mode::Create ? mApp->GetString("RELAY_CREATE_ROOM", "Create Room")
-		: mMode == Mode::Discovered ? mApp->GetString("RELAY_ROOM_JOIN", "Join Room")
+		: isCreating ? mApp->GetString("RELAY_CREATE_ROOM", "Create Room")
+		: mMode == Mode::Discovered || mMode == Mode::Invitation ? mApp->GetString("RELAY_ROOM_JOIN", "Join Room")
 		: mApp->GetString("RELAY_CONNECT", "Connect"));
-	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), mNetworkButton ? 321 : isConfiguration ? 239 : 201);
+	const int anExtraHeight = mMode == Mode::CreateLan ? 279 : isConfiguration ? 239 : 201;
+	const int aWarningHeight = mAddress.starts_with("http://") ? (HasPlaintextServerPassword() ? 42 : 23) : 0;
+	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), anExtraHeight + aWarningHeight + (mMode == Mode::CreateOnline ? 26 : 0));
 }
 
 RelayDialog::~RelayDialog() = default;
@@ -189,8 +202,6 @@ void RelayDialog::AddedToManager(WidgetManager* theManager)
 		AddWidget(mCapacityButton.get());
 	if (mDifficultyButton)
 		AddWidget(mDifficultyButton.get());
-	if (mNetworkButton)
-		AddWidget(mNetworkButton.get());
 }
 
 void RelayDialog::RemovedFromManager(WidgetManager* theManager)
@@ -202,31 +213,29 @@ void RelayDialog::RemovedFromManager(WidgetManager* theManager)
 		RemoveWidget(mCapacityButton.get());
 	if (mDifficultyButton)
 		RemoveWidget(mDifficultyButton.get());
-	if (mNetworkButton)
-		RemoveWidget(mNetworkButton.get());
 	LawnDialog::RemovedFromManager(theManager);
 }
 
 void RelayDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	LawnDialog::Resize(theX, theY, theWidth, theHeight);
-	const int aLeft = GetLeft() + 167;
-	const int aWidth = GetWidth() - 189;
+	const int aLabelWidth = mCrossNetwork && !mAddress.empty() ? 193 : 167;
+	const int aLeft = GetLeft() + aLabelWidth;
+	const int aWidth = GetWidth() - aLabelWidth - 22;
+	const int aFieldsTop = GetTop() + (mMode == Mode::CreateOnline ? 26 : 0);
 	const auto aPlace = [&](Field theField, int theRow)
 	{
 		if (mFields[theField])
-			mFields[theField]->Resize(aLeft, GetTop() + theRow * FieldSpacing, aWidth, FieldHeight);
+			mFields[theField]->Resize(aLeft, aFieldsTop + theRow * FieldSpacing, aWidth, FieldHeight);
 	};
 	if (mCapacityButton)
 	{
 		aPlace(Name, 0);
 		aPlace(Password, 1);
-		const int aChoiceRow = mNetworkButton ? 3 + HasVisiblePort() : 2;
-		aPlace(Port, 3);
-		if (mNetworkButton)
-			mNetworkButton->Resize(aLeft, GetTop() + 2 * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
-		mCapacityButton->Resize(aLeft, GetTop() + aChoiceRow * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
-		mDifficultyButton->Resize(aLeft, GetTop() + (aChoiceRow + 1) * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
+		const int aChoiceRow = 2 + HasVisiblePort();
+		aPlace(Port, 2);
+		mCapacityButton->Resize(aLeft, aFieldsTop + aChoiceRow * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
+		mDifficultyButton->Resize(aLeft, aFieldsTop + (aChoiceRow + 1) * FieldSpacing, aWidth, IMAGE_BUTTON_LEFT->mHeight);
 	}
 	else if (mMode == Mode::Direct)
 	{
@@ -246,6 +255,7 @@ void RelayDialog::Draw(Graphics* g)
 		mApp->GetString("RELAY_PORT", "Port"),
 		mApp->GetString("RELAY_ROOM_NAME", "Room name (optional)"),
 		mMode == Mode::Discovered ? mApp->GetString("RELAY_ROOM_PASSWORD", "Room password")
+			: mCrossNetwork ? mApp->GetString("RELAY_ONLINE_ROOM_PASSWORD_OPTIONAL", "Room password (optional)")
 			: mApp->GetString("RELAY_ROOM_PASSWORD_OPTIONAL", "Password (optional)"),
 	};
 	for (int i = 0; i < FieldCount; ++i)
@@ -260,15 +270,20 @@ void RelayDialog::Draw(Graphics* g)
 	if (mCapacityButton)
 	{
 		const int aLeft = GetLeft() + 9;
-		if (mNetworkButton)
-			PvzpDrawString(g, mApp->GetString("RELAY_ROOM_NETWORK", "Room type"),
-				aLeft, mNetworkButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
+		if (mMode == Mode::CreateOnline)
+		{
+			Graphics aText(*g);
+			aText.ClipRect(aLeft, GetTop() - 6, GetWidth() - 18, 23);
+			aText.SetFont(FONT_BRIANNETOD16);
+			aText.SetColor(LabelColor);
+			aText.DrawString(mAddress, aLeft, GetTop() + 12);
+		}
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_CAPACITY", "Capacity"),
 			aLeft, mCapacityButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_DIFFICULTY", "Difficulty"),
 			aLeft, mDifficultyButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
 	}
-	else if (mMode == Mode::Discovered)
+	else if (mMode == Mode::Discovered || mMode == Mode::Invitation)
 	{
 		Graphics aText(*g);
 		aText.ClipRect(GetLeft() + 9, GetTop(), GetWidth() - 18, 2 * FieldSpacing);
@@ -276,17 +291,55 @@ void RelayDialog::Draw(Graphics* g)
 		aText.SetFont(FONT_DWARVENTODCRAFT18);
 		const auto aDefaultName = mCrossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
 			: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room");
-		aText.DrawString(mRoomName.empty() ? aDefaultName : mRoomName,
+		const auto aTitle = mMode == Mode::Invitation ? std::vformat(mApp->GetString("RELAY_ONLINE_INVITE_ROOM", "Room {}"),
+			std::make_format_args(mRoomId)) : mRoomName.empty() ? aDefaultName : mRoomName;
+		aText.DrawString(aTitle,
 			GetLeft() + 9, GetTop() + 24);
 		aText.SetFont(FONT_BRIANNETOD16);
-		aText.DrawString(mCrossNetwork ? aDefaultName : std::format("{}:{}", mAddress, mPort),
+		aText.DrawString(mCrossNetwork ? (mAddress.empty() ? aDefaultName : mAddress) : std::format("{}:{}", mAddress, mPort),
 			GetLeft() + 9, GetTop() + 46);
 	}
 
+	int aStatusY = (mDifficultyButton
+		? mDifficultyButton->mY + FieldSpacing : GetTop() + 3 * FieldSpacing) + 18;
+	if (HasPlaintextServerPassword())
+	{
+		PvzpDrawString(g, mApp->GetString("RELAY_ONLINE_PLAINTEXT_SERVER_PASSWORD", "Your server password will be sent unencrypted."),
+			mWidth / 2, aStatusY, FONT_BRIANNETOD12, Color(255, 175, 146), DS_ALIGN_CENTER);
+		aStatusY += 19;
+	}
+	if (HasPlaintextRoomPassword())
+	{
+		PvzpDrawString(g, mApp->GetString("RELAY_ONLINE_PLAINTEXT_ROOM_PASSWORD", "Your room password will be sent unencrypted."),
+			mWidth / 2, aStatusY, FONT_BRIANNETOD12, Color(255, 175, 146), DS_ALIGN_CENTER);
+		aStatusY += 19;
+	}
 	if (!mStatus.empty())
-		PvzpDrawString(g, mStatus, mWidth / 2, (mDifficultyButton
-			? mDifficultyButton->mY + FieldSpacing : GetTop() + 3 * FieldSpacing) + 18,
-			FONT_DWARVENTODCRAFT15, Color(255, 175, 146), DS_ALIGN_CENTER);
+	{
+		Graphics aStatus(*g);
+		aStatus.SetFont(FONT_BRIANNETOD16);
+		aStatus.SetColor(Color(255, 175, 146));
+		aStatus.DrawStringWordWrapped(mStatus, GetLeft() + 12, aStatusY, GetWidth() - 24, 18, 0);
+	}
+}
+
+void RelayDialog::Update()
+{
+	LawnDialog::Update();
+	mLawnYesButton->SetDisabled(mRegisteringRoom || mWaitingPermission);
+#ifdef PVZ_RELAY_ONLINE
+	if (mWaitingPermission)
+	{
+		const auto aPermission = RelayOnline::EnsureLocalPermission(mAddress, false);
+		if (RelayOnline::IsLocalPermissionPending(aPermission))
+			return;
+		mWaitingPermission = false;
+		if (aPermission == RelayOnline::LocalPermission::Granted)
+			Submit();
+		else
+			ShowError(RelayServerError(*mApp, "LOCAL_PERMISSION"));
+	}
+#endif
 }
 
 void RelayDialog::ButtonDepress(int theId)
@@ -297,10 +350,12 @@ void RelayDialog::ButtonDepress(int theId)
 		Submit();
 		break;
 	case Dialog::ID_NO:
-		if (mRegisteringRoom)
+		if (mRegisteringRoom && mApp->mRelay)
 		{
-			mApp->mRelay.reset();
-			RelayClient::StopHostService();
+			if (auto* aLobby = static_cast<RelayLobbyDialog*>(mApp->GetDialog(DIALOG_RELAY_LOBBY)))
+				aLobby->CancelRoomConnection();
+			else
+				mApp->LeaveRelayRoom();
 		}
 		mApp->KillDialog(DIALOG_RELAY);
 		break;
@@ -310,15 +365,6 @@ void RelayDialog::ButtonDepress(int theId)
 		break;
 	case DifficultyButtonId:
 		mDifficulty = (mDifficulty + 1) % 3;
-		SetChoiceLabels();
-		break;
-	case NetworkButtonId:
-		mCrossNetwork = !mCrossNetwork;
-		if (mCrossNetwork && mWidgetManager && mWidgetManager->mFocusWidget == mFields[Port].get())
-			mWidgetManager->SetFocus(mFields[Name].get());
-		mFields[Port]->SetVisible(!mCrossNetwork);
-		Resize(mX, mY, mWidth, mHeight);
-		mStatus.clear();
 		SetChoiceLabels();
 		break;
 	}
@@ -361,9 +407,6 @@ void RelayDialog::SetChoiceLabels()
 	mCapacityButton->SetLabel(std::vformat(mApp->GetString("RELAY_ROOM_CAPACITY_VALUE", "{} players"),
 		std::make_format_args(mCapacity)));
 	mDifficultyButton->SetLabel(RelayDifficultyName(*mApp, mDifficulty));
-	if (mNetworkButton)
-		mNetworkButton->SetLabel(mCrossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
-			: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room"));
 	MarkDirty();
 }
 
@@ -371,7 +414,6 @@ void RelayDialog::RegistrationFailed(std::string theError)
 {
 	mRegisteringRoom = false;
 	mLawnYesButton->SetDisabled(false);
-	mNetworkButton->SetDisabled(false);
 	ShowError(std::move(theError));
 }
 
@@ -388,9 +430,27 @@ bool RelayDialog::HasVisiblePort() const
 	return mFields[Port] && mFields[Port]->mVisible;
 }
 
+bool RelayDialog::HasPlaintextRoomPassword() const
+{
+	return (mAddress.starts_with("http://") || mAddress.starts_with("ws://"))
+		&& mFields[Password] && !mFields[Password]->mString.empty();
+}
+
+bool RelayDialog::HasPlaintextServerPassword() const
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (mMode != Mode::Settings && RelayUsesPlaintext(mAddress))
+	{
+		const auto aServer = RelayOnline::Selected();
+		return aServer.address == mAddress && !aServer.password.empty();
+	}
+#endif
+	return false;
+}
+
 void RelayDialog::Submit()
 {
-	if (mRegisteringRoom)
+	if (mRegisteringRoom || mWaitingPermission)
 		return;
 	int aPort = mPort;
 	if (HasVisiblePort() && !ParsePort(mFields[Port]->mString, aPort))
@@ -405,7 +465,6 @@ void RelayDialog::Submit()
 	aSettings.difficulty = mDifficulty;
 	aSettings.name = mFields[Name] ? mFields[Name]->mString : "";
 	aSettings.password = aPassword;
-	aSettings.crossNetwork = mCrossNetwork;
 	if (mMode == Mode::Settings)
 	{
 		if (!mApp->mRelay || !mApp->mRelay->IsRoomConnected())
@@ -422,14 +481,28 @@ void RelayDialog::Submit()
 	if (mApp->mRelay)
 		return;
 
-	const bool isHost = mMode == Mode::Create;
+	const bool isLocalHost = mMode == Mode::CreateLan;
+	const bool isOnlineCreate = mMode == Mode::CreateOnline;
+	const bool isOnlineJoin = mCrossNetwork && !mAddress.empty();
+#ifdef PVZ_RELAY_ONLINE
+	if (isOnlineCreate || isOnlineJoin)
+	{
+		const auto aPermission = RelayOnline::EnsureLocalPermission(mAddress, true);
+		if (aPermission != RelayOnline::LocalPermission::Granted)
+		{
+			mWaitingPermission = RelayOnline::IsLocalPermissionPending(aPermission);
+			ShowError(RelayServerError(*mApp, RelayOnline::LocalPermissionStatus(aPermission)));
+			return;
+		}
+	}
+#endif
 	const std::string aNickname = mApp->mPlayerInfo ? mApp->mPlayerInfo->mName : "";
 	std::string anAddress = mMode == Mode::Direct ? mFields[Address]->mString : mAddress;
 	std::string aRoomId = mRoomId;
-	if (isHost)
+	if (isLocalHost)
 	{
 		std::string anError;
-		if (!RelayClient::CreateHosted(aSettings, aNickname, aRoomId, anError))
+		if (!RelayClient::CreateLan(aSettings, aRoomId, anError))
 		{
 			ShowError(RelayRoomError(*mApp, anError), anError == "PORT" ? Port : FieldCount);
 			return;
@@ -438,27 +511,33 @@ void RelayDialog::Submit()
 	}
 	auto* aLobby = static_cast<RelayLobbyDialog*>(mApp->GetDialog(DIALOG_RELAY_LOBBY));
 	const int anAvatar = aLobby ? aLobby->GetSelectedAvatar() : RelayPlayerAvatarIndex(*mApp);
-	auto aConnection = RelayClient::ConnectRoom(anAddress, aPort, aRoomId, RelayClient::LocalIdentity(),
-		anAvatar, aNickname, aPassword, isHost, mCrossNetwork);
+	const auto anIdentity = RelayClient::LocalIdentity();
+	std::unique_ptr<RelayClient> aConnection;
+#ifdef PVZ_RELAY_ONLINE
+	if (isOnlineCreate)
+		aConnection = RelayClient::CreateOnline(aSettings, anIdentity, anAvatar, aNickname);
+	else
+#endif
+		aConnection = RelayClient::ConnectRoom(anAddress, aPort, aRoomId, anIdentity,
+			anAvatar, aNickname, aPassword, isLocalHost, mCrossNetwork);
 	if (!aConnection)
 	{
-		if (isHost)
+		if (isLocalHost)
 			RelayClient::StopHostService();
 		ShowError(mMode == Mode::Direct ? mApp->GetString("RELAY_ADDRESS_INVALID", "Enter a valid IPv4 address.")
-			: RelayRoomError(*mApp, "MISSING"), Address);
+			: RelayRoomError(*mApp, isOnlineCreate || isOnlineJoin ? "CONNECT" : "MISSING"), Address);
 		return;
 	}
 
 	mApp->mRelayLobbyNotice.clear();
 	mApp->mRelay = std::move(aConnection);
 	if (aLobby)
-		aLobby->BeginRoomConnection(isHost);
-	if (isHost && mCrossNetwork)
+		aLobby->BeginRoomConnection(isLocalHost);
+	if (isOnlineCreate || isOnlineJoin)
 	{
 		mRegisteringRoom = true;
 		mLawnYesButton->SetDisabled(true);
-		mNetworkButton->SetDisabled(true);
-		ShowError(mApp->GetString("RELAY_SIGNAL_REGISTERING", "Publishing the online room..."));
+		ShowError(mApp->GetString("RELAY_CONNECTING", "Connecting to server..."));
 	}
 	else
 		mApp->KillDialog(DIALOG_RELAY);

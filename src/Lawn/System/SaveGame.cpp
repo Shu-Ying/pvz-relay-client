@@ -38,8 +38,10 @@
 #include "../../PvzpLib/DataArray.h"
 #include "../../PvzpLib/PvzpList.h"
 #include "DataSync.h"
+#include "PlantStars.h"
 #include "misc/Buffer.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <type_traits>
@@ -544,6 +546,8 @@ static void SyncGameObjectPortable(PortableSaveContext& theContext, GameObject& 
 }
 
 static constexpr const uint32_t PORTABLE_FIELD_TAIL = 100U;
+static constexpr const uint32_t PORTABLE_FIELD_PLANT_STAR_COMBAT = 101U;
+static constexpr const uint32_t PORTABLE_FIELD_MUSHROOM_COMBAT = 102U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1457,9 +1461,24 @@ static void SyncDataArrayPortableTLV(PortableSaveContext& theContext, DataArray<
 	}
 }
 
+static void SyncZombieMushroomCombat(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	theContext.SyncBool(theZombie.mHasIceShroomAftershock);
+	theContext.SyncInt32(theZombie.mIceShroomOwnerPlayerId);
+	theContext.SyncInt64(theZombie.mIceShroomDamageBonusPercent);
+	theContext.SyncInt32(theZombie.mFrostPulseCooldown);
+	theContext.SyncInt32(theZombie.mRadiationTickCooldown);
+	if (theContext.mReading)
+	{
+		theZombie.mFrostPulseCooldown = std::clamp(theZombie.mFrostPulseCooldown, 0, IceShroomAftershock::TargetCooldown);
+		theZombie.mRadiationTickCooldown = std::clamp(theZombie.mRadiationTickCooldown, 0, DoomShroomRadiation::TickInterval);
+	}
+}
+
 // Syncs a DataArray of entities: GameObject field (1U) only when T derives from GameObject, plus the tail field.
-template <typename T, typename TTailSync>
-static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T>& theDataArray, TTailSync theTailSync)
+template <typename T, typename TTailSync, typename TCombatSync = std::nullptr_t>
+static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T>& theDataArray,
+	TTailSync theTailSync, TCombatSync theCombatSync = nullptr)
 {
 	SyncDataArrayPortableTLV(theContext, theDataArray,
 		[&](std::vector<uint8_t>& aOut, T& anItem)
@@ -1467,6 +1486,12 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			if constexpr (std::is_base_of_v<GameObject, T>)
 				WriteGameObjectField(aOut, 1U, anItem);
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
+			if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
+				AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_STAR_COMBAT,
+					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
+			if constexpr (std::is_same_v<T, Zombie>)
+				AppendFieldWithSync(aOut, PORTABLE_FIELD_MUSHROOM_COMBAT,
+					[&](PortableSaveContext& c){ SyncZombieMushroomCombat(c, anItem); });
 		},
 		[&](uint32_t aFieldId, const uint8_t* aData, size_t aSize, T& anItem)
 		{
@@ -1478,6 +1503,20 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				break;
 			case PORTABLE_FIELD_TAIL:
 				ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
+				break;
+			case PORTABLE_FIELD_PLANT_STAR_COMBAT:
+				if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ theCombatSync(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_MUSHROOM_COMBAT:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieMushroomCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
 				break;
 			default: break;
 			}
@@ -1591,6 +1630,8 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_POTTED_PLANTS_COLLECTED,
 	BOARD_FIELD_CHOCOLATE_COLLECTED,
 	BOARD_FIELD_NEXT_WAVE_COOLDOWN,
+	BOARD_FIELD_NEXT_BURST_ID,
+	BOARD_FIELD_DOOM_RADIATION,
 	BOARD_FIELD_COUNT
 };
 
@@ -1599,6 +1640,44 @@ struct BoardBaseFieldEntry
 	uint32_t	mFieldId;
 	void		(*mSync)(PortableSaveContext&, Board*);
 };
+
+static void SyncDoomRadiation(PortableSaveContext& theContext, Board* theBoard)
+{
+	auto SyncField = [&](DoomRadiationField& theField)
+	{
+		theContext.SyncInt32(theField.mCenterRow);
+		theContext.SyncInt32(theField.mCenterCol);
+		theContext.SyncInt32(theField.mRemainingTimer);
+		theContext.SyncInt32(theField.mTickTimer);
+		theContext.SyncInt32(theField.mOwnerPlayerId);
+		theContext.SyncInt64(theField.mDamageBonusPercent);
+	};
+
+	uint32_t aCount = static_cast<uint32_t>(theBoard->mDoomRadiationFields.size());
+	theContext.SyncUInt32(aCount);
+	if (!theContext.mReading)
+	{
+		for (auto& aField : theBoard->mDoomRadiationFields)
+			SyncField(aField);
+		return;
+	}
+
+	if (aCount > theBoard->mPlants.mMaxSize)
+		return;
+	std::vector<DoomRadiationField> aFields;
+	for (uint32_t i = 0; i < aCount && !theContext.mFailed; ++i)
+	{
+		DoomRadiationField aField{};
+		SyncField(aField);
+		if (aField.mCenterRow >= 0 && aField.mCenterRow < MAX_GRID_SIZE_Y &&
+			aField.mCenterCol >= 0 && aField.mCenterCol < MAX_GRID_SIZE_X &&
+			aField.mRemainingTimer > 0 && aField.mRemainingTimer <= DoomShroomRadiation::Duration &&
+			aField.mTickTimer > 0 && aField.mTickTimer <= DoomShroomRadiation::TickInterval)
+			aFields.push_back(aField);
+	}
+	if (!theContext.mFailed)
+		theBoard->mDoomRadiationFields = std::move(aFields);
+}
 
 // Single source of truth for Board base fields: field order is the write order.
 static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
@@ -1706,6 +1785,13 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 	{ BOARD_FIELD_POTTED_PLANTS_COLLECTED, [](PortableSaveContext& c, Board* theBoard){ c.SyncUInt32(theBoard->mPottedPlantsCollected); } },
 	{ BOARD_FIELD_CHOCOLATE_COLLECTED, [](PortableSaveContext& c, Board* theBoard){ c.SyncUInt32(theBoard->mChocolateCollected); } },
 	{ BOARD_FIELD_NEXT_WAVE_COOLDOWN, [](PortableSaveContext& c, Board* theBoard){ c.SyncInt32(theBoard->mNextWaveCooldown); } },
+	{ BOARD_FIELD_NEXT_BURST_ID, [](PortableSaveContext& c, Board* theBoard){
+		int aLastBurstId = theBoard->LastBurstId();
+		c.SyncInt32(aLastBurstId);
+		if (c.mReading)
+			theBoard->RestoreLastBurstId(aLastBurstId);
+	} },
+	{ BOARD_FIELD_DOOM_RADIATION, SyncDoomRadiation },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.
@@ -1751,19 +1837,60 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 	}
 }
 
+static void SyncZombieStarCombat(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	theContext.SyncFloat(theZombie.mFreezeMeter);
+	theContext.SyncInt32(theZombie.mFreezeImmuneCounter);
+	theContext.SyncInt32(theZombie.mFreezeDecayDelayCounter);
+	uint32_t aSporeStacks = theZombie.mSporeStacks;
+	theContext.SyncUInt32(aSporeStacks);
+	if (theContext.mReading)
+		theZombie.mSporeStacks = static_cast<uint8_t>(std::min(aSporeStacks, 5U));
+}
+
+static void SyncPlantStarCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mArmorHealth);
+	theContext.SyncInt32(thePlant.mArmorMaxHealth);
+	theContext.SyncBool(thePlant.mSkipStarArmor);
+	theContext.SyncBool(thePlant.mIsMiniCherry);
+	theContext.SyncInt32(thePlant.mAttackCount);
+	theContext.SyncInt32(thePlant.mCurrentBurstId);
+	theContext.SyncInt32(thePlant.mBurstShotsRemaining);
+	theContext.SyncInt32(thePlant.mBurstSubCountdown);
+	theContext.SyncInt32(thePlant.mBurstSubInterval);
+	theContext.SyncInt32(thePlant.mBurstHitCount);
+	for (auto& aHit : thePlant.mBurstHits)
+	{
+		theContext.SyncInt32(aHit.mBurstId);
+		theContext.SyncInt32(aHit.mZombieId);
+	}
+	if (theContext.mReading)
+		thePlant.mBurstHitCount = std::clamp(thePlant.mBurstHitCount, 0, static_cast<int>(std::size(thePlant.mBurstHits)));
+}
+
+static void SyncProjectileStarCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncBool(theProjectile.mIsBigPea);
+	SyncEnum32(theContext, theProjectile.mSourcePlant);
+	theContext.SyncInt32(theProjectile.mSourcePlantId);
+	theContext.SyncInt32(theProjectile.mBurstId);
+	theContext.SyncInt32(theProjectile.mPuffMaxAge);
+}
+
 static void SyncZombiesPortable(PortableSaveContext& theContext, Board* theBoard)
 {
-	SyncDataArrayObjectsTLV(theContext, theBoard->mZombies, SyncZombieTailPortable);
+	SyncDataArrayObjectsTLV(theContext, theBoard->mZombies, SyncZombieTailPortable, SyncZombieStarCombat);
 }
 
 static void SyncPlantsPortable(PortableSaveContext& theContext, Board* theBoard)
 {
-	SyncDataArrayObjectsTLV(theContext, theBoard->mPlants, SyncPlantTailPortable);
+	SyncDataArrayObjectsTLV(theContext, theBoard->mPlants, SyncPlantTailPortable, SyncPlantStarCombat);
 }
 
 static void SyncProjectilesPortable(PortableSaveContext& theContext, Board* theBoard)
 {
-	SyncDataArrayObjectsTLV(theContext, theBoard->mProjectiles, SyncProjectileTailPortable);
+	SyncDataArrayObjectsTLV(theContext, theBoard->mProjectiles, SyncProjectileTailPortable, SyncProjectileStarCombat);
 }
 
 static void SyncCoinsPortable(PortableSaveContext& theContext, Board* theBoard)
@@ -2088,6 +2215,14 @@ static void FixBoardAfterLoad(Board* theBoard)
 		{
 			aPlant->mApp = theBoard->mApp;
 			aPlant->mBoard = theBoard;
+			if (aPlant->mSeedType == SEED_SUNSHROOM)
+				aPlant->mLaunchRate = GetPlantDefinition(SEED_SUNSHROOM).mLaunchRate;
+			if (aPlant->mIsAsleep && (aPlant->mSeedType == SEED_SUNSHROOM ||
+				aPlant->mSeedType == SEED_ICESHROOM || aPlant->mSeedType == SEED_DOOMSHROOM))
+			{
+				aPlant->SetSleeping(false);
+				aPlant->mWakeUpCounter = 0;
+			}
 		}
 	}
 	{
@@ -2661,9 +2796,17 @@ static void SyncTrail(Board* theBoard, Trail* theTrail, SaveGameContext& theCont
 }
 
 template <typename T>
+constexpr size_t LegacyDataArrayCopySize = sizeof(T);
+
+// Keep the previous raw zombie slot layout for the legacy reader.
+template <>
+constexpr size_t LegacyDataArrayCopySize<Zombie> = offsetof(Zombie, mHasIceShroomAftershock);
+
+template <typename T>
 struct LegacyDataArrayItem
 {
-	alignas(T) uint8_t mItem[sizeof(T)];
+	static constexpr size_t ItemSize = (LegacyDataArrayCopySize<T> + alignof(T) - 1) / alignof(T) * alignof(T);
+	alignas(T) uint8_t mItem[ItemSize];
 	unsigned int mID;
 };
 
@@ -2678,7 +2821,7 @@ template <typename T> inline static void SyncDataArray(SaveGameContext& theConte
 		for (uint32_t i = 0; i < theDataArray.mMaxUsedCount; i++)
 		{
 			auto& aSlot = aBlock[i];
-			std::copy_n(reinterpret_cast<uint8_t*>(&theDataArray.DataArrayGetItemAt(i)), sizeof(T), aSlot.mItem);
+			std::copy_n(reinterpret_cast<uint8_t*>(&theDataArray.DataArrayGetItemAt(i)), LegacyDataArrayCopySize<T>, aSlot.mItem);
 			aSlot.mID = theDataArray.DataArrayGetIDAt(i);
 		}
 	}
@@ -2691,7 +2834,7 @@ template <typename T> inline static void SyncDataArray(SaveGameContext& theConte
 		auto& aSlot = aBlock[i];
 		theDataArray.DataArrayGetIDAt(i) = aSlot.mID;
 		if (aSlot.mID & DATA_ARRAY_KEY_MASK)
-			std::copy_n(aSlot.mItem, sizeof(T), reinterpret_cast<uint8_t*>(&theDataArray.DataArrayGetItemAt(i)));
+			std::copy_n(aSlot.mItem, LegacyDataArrayCopySize<T>, reinterpret_cast<uint8_t*>(&theDataArray.DataArrayGetItemAt(i)));
 	}
 }
 

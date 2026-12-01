@@ -19,31 +19,62 @@
 namespace
 {
 namespace fs = std::filesystem;
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
 enum class ReadResult { Valid, Missing, Corrupt, Unsupported, IoError };
 
-// Version 1 uses two nested objects with fixed ASCII identifiers and integer values.
+constexpr std::string_view kPlantKeys[] = {
+	"sunflower", "sunshroom", "twinsunflower", "peashooter", "repeater", "cherrybomb", "wallnut", "potatomine", "snowpea", "puffshroom", "fumeshroom", "gravebuster", "hypnoshroom", "scaredyshroom", "iceshroom", "doomshroom", "lilypad", "squash", "torchwood", "imitater"
+};
+constexpr std::string_view kStatKeys[] = {
+	"sunProduced", "zombiesKilled", "projectilesConverted", "timesUsed", "damageTaken", "gravesEaten", "zombiesHypnotized", "zombiesFrozen", "carrierSeconds"
+};
+
+bool KnownPlantKey(std::string_view theKey)
+{
+	return std::ranges::find(kPlantKeys, theKey) != std::end(kPlantKeys);
+}
+
+bool KnownStatKey(std::string_view theKey)
+{
+	return std::ranges::find(kStatKeys, theKey) != std::end(kStatKeys);
+}
+
 class SaveReader
 {
 public:
 	explicit SaveReader(std::string_view theText) : mRest(theText) {}
 
-	ReadResult Read(PlantStarSave::Counters& theCounters)
+	ReadResult Read(PlantStarSave::Counters& theCounters, std::optional<bool>& theMaxStarsEnabled)
 	{
+		int64_t aVersion = 0;
 		bool aHasVersion = false;
 		bool aHasCounters = false;
+		bool aHasMaxStars = false;
 		bool aValid = true;
 		const bool aParsed = Object([&](std::string_view theKey)
 		{
 			if (theKey == "schema_version")
 			{
-				int64_t aVersion = 0;
 				if (aHasVersion || !Integer(aVersion, true))
 					return false;
 				aHasVersion = true;
 				mUnsupported |= aVersion > kSchemaVersion;
-				aValid &= aVersion == kSchemaVersion;
+				aValid &= aVersion >= 1 && aVersion <= kSchemaVersion;
 				return !mUnsupported;
+			}
+			if (theKey == "max_stars_enabled")
+			{
+				aValid &= !aHasMaxStars;
+				aHasMaxStars = true;
+				Space();
+				const auto aToken = mRest.substr(0, mRest.find_first_of(" \t\r\n,}"));
+				if (aToken == "true")
+					theMaxStarsEnabled = true;
+				else if (aToken == "false")
+					theMaxStarsEnabled = false;
+				else
+					aValid = false;
+				return SkipValue(0);
 			}
 			if (theKey != "counters")
 			{
@@ -61,19 +92,18 @@ public:
 		if (mUnsupported)
 			return ReadResult::Unsupported;
 		Space();
-		if (!aParsed || !aValid || !aHasVersion || !aHasCounters || !mRest.empty())
+		if (!aParsed || !aValid || !aHasVersion || !aHasCounters || !mRest.empty() ||
+			theMaxStarsEnabled.has_value() != (aVersion == 2))
 			return ReadResult::Corrupt;
 		mRest = mCounterText;
 		return Object([&](std::string_view thePlant)
 		{
-			if (thePlant != "sunflower" && thePlant != "sunshroom" && thePlant != "twinsunflower" &&
-				thePlant != "peashooter" && thePlant != "torchwood" && thePlant != "imitater")
+			if (!KnownPlantKey(thePlant))
 				return false;
 			auto [anEntry, anInserted] = theCounters.try_emplace(std::string(thePlant));
 			return anInserted && Object([&](std::string_view theStat)
 			{
-				if (theStat != "sunProduced" && theStat != "zombiesKilled" &&
-					theStat != "projectilesConverted" && theStat != "timesUsed")
+				if (!KnownStatKey(theStat))
 					return false;
 				int64_t aValue = 0;
 				return Integer(aValue) && aValue >= 0 &&
@@ -232,7 +262,8 @@ FILE* OpenFile(const fs::path& thePath, bool theWrite)
 #endif
 }
 
-ReadResult ReadFile(const fs::path& thePath, std::string& theBytes, PlantStarSave::Counters& theCounters)
+ReadResult ReadFile(const fs::path& thePath, std::string& theBytes, PlantStarSave::Counters& theCounters,
+	std::optional<bool>* theMaxStarsEnabled = nullptr)
 {
 	FILE* aFile = OpenFile(thePath, false);
 	if (!aFile)
@@ -253,7 +284,10 @@ ReadResult ReadFile(const fs::path& thePath, std::string& theBytes, PlantStarSav
 		PvzpLogLn("Plant star save: file read failed");
 		return ReadResult::IoError;
 	}
-	const auto aResult = SaveReader(theBytes).Read(theCounters);
+	std::optional<bool> aMaxStarsEnabled;
+	const auto aResult = SaveReader(theBytes).Read(theCounters, aMaxStarsEnabled);
+	if (aResult == ReadResult::Valid && theMaxStarsEnabled)
+		*theMaxStarsEnabled = aMaxStarsEnabled;
 	if (aResult == ReadResult::Unsupported)
 		PvzpLogLn("Plant star save: unsupported newer schema_version");
 	return aResult;
@@ -331,9 +365,12 @@ bool IsBlocked(ReadResult theResult)
 	return theResult == ReadResult::IoError || theResult == ReadResult::Unsupported;
 }
 
-std::string Serialize(const PlantStarSave::Counters& theCounters)
+std::string Serialize(const PlantStarSave::Counters& theCounters, std::optional<bool> theMaxStarsEnabled = std::nullopt)
 {
-	std::string aJson = "{\"schema_version\":1,\"counters\":{";
+	std::string aJson = theMaxStarsEnabled.has_value() ? "{\"schema_version\":2" : "{\"schema_version\":1";
+	if (theMaxStarsEnabled.has_value())
+		aJson += *theMaxStarsEnabled ? ",\"max_stars_enabled\":true" : ",\"max_stars_enabled\":false";
+	aJson += ",\"counters\":{";
 	bool aFirstPlant = true;
 	for (const auto& [aPlant, aStats] : theCounters)
 	{
@@ -363,10 +400,11 @@ void PlantStarSave::Load(const fs::path& thePath)
 	mWritable = false;
 	mDirty = false;
 	mCounters.clear();
+	mMaxStarsEnabled.reset();
 
 	std::string aBytes;
 	Counters aCounters;
-	const auto aMainResult = ReadFile(mPath, aBytes, aCounters);
+	const auto aMainResult = ReadFile(mPath, aBytes, aCounters, &mMaxStarsEnabled);
 	if (IsBlocked(aMainResult))
 		return;
 	if (aMainResult == ReadResult::Valid)
@@ -385,7 +423,7 @@ void PlantStarSave::Load(const fs::path& thePath)
 
 	aBytes.clear();
 	aCounters.clear();
-	const auto aBackupResult = ReadFile(WithSuffix(mPath, ".bak"), aBytes, aCounters);
+	const auto aBackupResult = ReadFile(WithSuffix(mPath, ".bak"), aBytes, aCounters, &mMaxStarsEnabled);
 	if (IsBlocked(aBackupResult))
 		return;
 	mWritable = true;
@@ -399,49 +437,82 @@ void PlantStarSave::Load(const fs::path& thePath)
 
 void PlantStarSave::Save()
 {
-	if (!mDirty || !mWritable)
-		return;
+	if (mDirty && mWritable && WriteState(mMaxStarsEnabled))
+		mDirty = false;
+}
+
+bool PlantStarSave::ToggleMaxStars()
+{
+	const bool anEnabled = !MaxStarsEnabled();
+	if (!mWritable || !WriteState(anEnabled))
+		return false;
+	mMaxStarsEnabled = anEnabled;
+	mDirty = false;
+	return true;
+}
+
+bool PlantStarSave::WriteState(std::optional<bool> theMaxStarsEnabled)
+{
 	std::error_code anError;
 	fs::create_directories(mPath.parent_path(), anError);
 	if (anError)
 	{
 		PvzpLogLn("Plant star save: cannot create userdata directory ({})", anError.message());
-		return;
+		return false;
 	}
 
 	std::string aBytes;
 	Counters aCounters;
 	const auto aMainResult = ReadFile(mPath, aBytes, aCounters);
 	if (IsBlocked(aMainResult))
-		return;
+		return false;
 	const auto aBackupPath = WithSuffix(mPath, ".bak");
 	std::string aBackupBytes;
 	Counters aBackupCounters;
 	if (IsBlocked(ReadFile(aBackupPath, aBackupBytes, aBackupCounters)))
-		return;
+		return false;
+	if (!mMaxStarsEnabled.has_value() && theMaxStarsEnabled.value_or(false))
+	{
+		const auto anOriginalPath = WithSuffix(mPath, ".pre-max-stars.bak");
+		std::string anOriginalBytes;
+		Counters anOriginalCounters;
+		const auto anOriginalResult = ReadFile(anOriginalPath, anOriginalBytes, anOriginalCounters);
+		if (anOriginalResult != ReadResult::Valid &&
+			(anOriginalResult != ReadResult::Missing || !WriteFile(anOriginalPath, Serialize(mCounters))))
+			return false;
+	}
 	if (aMainResult == ReadResult::Valid && !WriteFile(aBackupPath, aBytes))
+		return false;
+	return WriteFile(mPath, Serialize(mCounters, theMaxStarsEnabled));
+}
+
+void PlantStarSave::RecordStat(std::string_view thePlant, std::string_view theStat, int64_t theAmount)
+{
+	if (!mWritable || theAmount <= 0 || !KnownPlantKey(thePlant) || !KnownStatKey(theStat))
 		return;
-	if (WriteFile(mPath, Serialize(mCounters)))
-		mDirty = false;
+	auto& aValue = mCounters[std::string(thePlant)][std::string(theStat)];
+	const auto anIncrement = std::min<int64_t>(theAmount, (std::numeric_limits<int64_t>::max)() - aValue);
+	aValue += anIncrement;
+	mDirty |= anIncrement > 0;
+}
+
+int64_t PlantStarSave::GetStat(std::string_view thePlant, std::string_view theStat) const
+{
+	const auto aPlant = mCounters.find(std::string(thePlant));
+	if (aPlant == mCounters.end())
+		return 0;
+	const auto aStat = aPlant->second.find(std::string(theStat));
+	return aStat == aPlant->second.end() ? 0 : aStat->second;
 }
 
 void PlantStarSave::RecordSunflowerSun()
 {
-	if (!mWritable)
-		return;
-	auto& aSun = mCounters["sunflower"]["sunProduced"];
-	const auto anIncrement = std::min<int64_t>(25, std::numeric_limits<int64_t>::max() - aSun);
-	aSun += anIncrement;
-	mDirty |= anIncrement > 0;
+	RecordStat("sunflower", "sunProduced", 25);
 }
 
 std::optional<int64_t> PlantStarSave::GetSunflowerSun() const
 {
 	if (!mWritable)
 		return std::nullopt;
-	const auto aPlant = mCounters.find("sunflower");
-	if (aPlant == mCounters.end())
-		return 0;
-	const auto aStat = aPlant->second.find("sunProduced");
-	return aStat == aPlant->second.end() ? 0 : aStat->second;
+	return GetStat("sunflower", "sunProduced");
 }

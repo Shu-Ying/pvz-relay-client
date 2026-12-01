@@ -24,10 +24,13 @@
 
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpCommon.h"
+#include "../System/RelayClient.h"
 #include "widget/Widget.h"
 #include <array>
+#include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 using namespace Sexy;
 
@@ -35,7 +38,6 @@ class Board;
 class LawnApp;
 class GameButton;
 class ToolTipWidget;
-struct RelayPerkDefinition;
 namespace Sexy
 {
 	class MTRand;
@@ -74,25 +76,38 @@ private:
 		SeedChooserScreen_Store = 105,
 		SeedChooserScreen_Imitater = 106
 	};
-	enum class RelayOpeningStage { Perk, Plant, Copy, Equip, Ready };
-	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Perk;
+	enum class RelayOpeningStage { Perk, Plant, Equip, Ready };
+	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Plant;
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkOptions{};
+	std::array<const RelayPerkDefinition*, 3> mRelayPerkReplacements{};
 	std::array<SeedType, 3> mRelayPlantOptions{};
 	std::vector<const RelayPerkDefinition*> mRelayPerkPool;
 	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
+	RelayPerkQuality mRelayPerkQuality = RelayPerkQuality::None;
+	uint64_t mRelayDraftRevision = 0, mRelayPerkRefreshes = 0, mRelayDraftSendAt = 0;
+	uint64_t mRelayWatchedMember = 0;
+	std::deque<std::pair<uint64_t, std::string>> mRelayDraftPending;
 	std::vector<SeedType> mRelayPlantPool;
 	std::vector<SeedType> mRelayOwnedSeeds;
-	SeedType mRelayCopyType = SEED_NONE;
 	int mRelayPressedOption = -1;
 	int mRelayRefreshCount = 0;
 	bool mRelayRefreshSaveFailed = false;
 
 	void InitRelayOpening();
+	void BeginRelayAugment();
+	void FinishRelayAugment(RelayClient::AugmentStatus theStatus);
+	void QueueRelayAugment(RelayClient::AugmentStatus theStatus);
+	void SyncRelayAugment();
+	const RelayClient::AugmentDraft* RelayAugmentFor(int theSeat) const;
+	const RelayPerkDefinition* RollRelayAugment(int theReplaceIndex) const;
+	void RollRelayAugmentReplacements();
+	void DrawRelayAugmentObserver(Graphics* g);
+	bool HandleRelayAugmentObserver(int x, int y);
 	void AddRelayOpeningPlant(SeedType theSeed);
 	void BeginRelayLoadout();
+	bool CanConfirmRelayLoadout() const;
 	void ShowRelayReady();
 	bool IsRelayDraft() const;
-	bool HasSeedForChooser(SeedType theSeedType) const;
 	std::string GetRelayOpeningStatus() const;
 	void DrawRelayOpening(Graphics* g);
 	int RelayOpeningOptionCount() const;
@@ -100,11 +115,13 @@ private:
 	void ChooseRelayOpeningOption(int theOption);
 	bool CanChooseRelayOpeningOption() const;
 	bool HasRelayOpeningRefresh() const;
-	bool HasRelayOpeningReplacement() const;
+	bool HasRelayOpeningReplacement(int theIndex = -1) const;
 	int GetRelayOpeningRefreshCost() const;
 	void RefreshRelayOpeningOption(int theIndex);
 
 public:
+	bool HasSeedForChooser(SeedType theSeedType) const;
+
 	std::unique_ptr<GameButton> mStartButton;
 	std::unique_ptr<GameButton> mRandomButton;
 	std::unique_ptr<GameButton> mViewLawnButton;

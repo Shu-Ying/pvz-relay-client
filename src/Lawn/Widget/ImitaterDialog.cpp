@@ -33,25 +33,37 @@ constexpr const int IMITATER_DIALOG_WIDTH = 500;
 constexpr const int IMITATER_DIALOG_HEIGHT = 600;
 
 ImitaterDialog::ImitaterDialog() :
-	LawnDialog(gLawnApp, Dialogs::DIALOG_IMITATER, true, "[CHOOSE_SEED_TO_COPY]", "", "[DIALOG_BUTTON_OK]", Dialog::BUTTONS_YES_NO)
+	LawnDialog(gLawnApp, Dialogs::DIALOG_IMITATER, true, "[CHOOSE_SEED_TO_COPY]", "",
+		gLawnApp->IsRelayRoomMatch() ? gLawnApp->GetString("RELAY_LOBBY_BACK", "Back") : "[DIALOG_BUTTON_OK]",
+		gLawnApp->IsRelayRoomMatch() ? Dialog::BUTTONS_FOOTER : Dialog::BUTTONS_YES_NO)
 {
 	CalcSize(IMITATER_DIALOG_WIDTH - mWidth, IMITATER_DIALOG_HEIGHT - mHeight);
 	mToolTip = std::make_unique<ToolTipWidget>();
 	mClip = false;
 	mToolTipSeed = SeedType::SEED_NONE;
-	mLawnYesButton->mBtnNoDraw = true;
-	mLawnYesButton->mMouseVisible = false;
-	mLawnNoButton->mBtnNoDraw = true;
-	mLawnNoButton->mMouseVisible = false;
+	if (!mApp->IsRelayRoomMatch())
+	{
+		mLawnYesButton->mBtnNoDraw = true;
+		mLawnYesButton->mMouseVisible = false;
+		mLawnNoButton->mBtnNoDraw = true;
+		mLawnNoButton->mMouseVisible = false;
+	}
 }
 
 ImitaterDialog::~ImitaterDialog() = default;
+
+bool ImitaterDialog::ShowsSeed(SeedType theSeedType) const
+{
+	SeedChooserScreen& aChooser = *mApp->mSeedChooserScreen;
+	return aChooser.HasSeedForChooser(theSeedType) &&
+		(!mApp->IsRelayRoomMatch() || !aChooser.SeedNotAllowedToPick(theSeedType));
+}
 
 SeedType ImitaterDialog::SeedHitTest(int x, int y)
 {
 	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_GATLINGPEA; aSeedType = (SeedType)(aSeedType + 1))
 	{
-		if (mApp->HasSeedType(aSeedType))
+		if (ShowsSeed(aSeedType))
 		{
 			int aSeedX, aSeedY;
 			GetSeedPosition(aSeedType, aSeedX, aSeedY);
@@ -67,7 +79,8 @@ SeedType ImitaterDialog::SeedHitTest(int x, int y)
 void ImitaterDialog::UpdateCursor()
 {
 	SeedType aSeedType = SeedHitTest(mApp->mWidgetManager->mLastMouseX - mX, mApp->mWidgetManager->mLastMouseY - mY);
-	if (aSeedType != SeedType::SEED_NONE && !mApp->mSeedChooserScreen->SeedNotAllowedToPick(aSeedType))
+	if ((aSeedType != SeedType::SEED_NONE && !mApp->mSeedChooserScreen->SeedNotAllowedToPick(aSeedType)) ||
+		(mApp->IsRelayRoomMatch() && mLawnYesButton->mIsOver))
 	{
 		mApp->SetCursor(CURSOR_HAND);
 	}
@@ -96,7 +109,7 @@ void ImitaterDialog::Draw(Graphics* g)
 	g->SetLinearBlend(true);
 	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_GATLINGPEA; aSeedType = (SeedType)(aSeedType + 1))
 	{
-		if (mApp->HasSeedType(aSeedType))
+		if (ShowsSeed(aSeedType))
 		{
 			int aSeedX, aSeedY;
 			GetSeedPosition(aSeedType, aSeedX, aSeedY);

@@ -5,21 +5,29 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 
 class PlantStarSave
 {
 public:
 	using Counters = std::map<std::string, std::map<std::string, int64_t>>;
-	static constexpr int64_t SunflowerThresholds[] = {100000, 1000000, 1000000000};
 
 	void Load(const std::filesystem::path& thePath);
 	void Save();
+	bool ToggleMaxStars();
+	bool MaxStarsEnabled() const { return mMaxStarsEnabled.value_or(false); }
+	void RecordStat(std::string_view thePlant, std::string_view theStat, int64_t theAmount);
+	int64_t GetStat(std::string_view thePlant, std::string_view theStat) const;
 	void RecordSunflowerSun();
 	std::optional<int64_t> GetSunflowerSun() const;
+	bool IsWritable() const { return mWritable; }
 
 private:
+	bool WriteState(std::optional<bool> theMaxStarsEnabled);
+
 	std::filesystem::path mPath;
 	Counters mCounters;
+	std::optional<bool> mMaxStarsEnabled;
 	bool mWritable = false;
 	bool mDirty = false;
 };

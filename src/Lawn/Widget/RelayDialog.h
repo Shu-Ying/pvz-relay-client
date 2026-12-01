@@ -14,7 +14,7 @@ std::string RelayDifficultyName(LawnApp& theApp, int theDifficulty);
 class RelayDialog : public LawnDialog, public EditListener
 {
 public:
-	enum class Mode { Direct, Discovered, Create, Settings };
+	enum class Mode { Direct, Discovered, Settings, CreateLan, CreateOnline, Invitation };
 	explicit RelayDialog(LawnApp* theApp, Mode theMode = Mode::Direct, const RelayClient::RoomListing* theRoom = nullptr);
 	~RelayDialog() override;
 
@@ -22,6 +22,7 @@ public:
 	void RemovedFromManager(WidgetManager* theManager) override;
 	void Resize(int theX, int theY, int theWidth, int theHeight) override;
 	void Draw(Graphics* g) override;
+	void Update() override;
 	void ButtonDepress(int theId) override;
 	void KeyDown(KeyCode theKey) override;
 	void EditWidgetText(int theId, const std::string& theText) override;
@@ -33,13 +34,14 @@ private:
 	void Submit();
 	void SetChoiceLabels();
 	bool HasVisiblePort() const;
+	bool HasPlaintextRoomPassword() const;
+	bool HasPlaintextServerPassword() const;
 	void ShowError(std::string theText, Field theField = FieldCount);
 
 	Mode mMode;
 	std::array<std::unique_ptr<LawnEditWidget>, FieldCount> mFields;
 	std::unique_ptr<LawnStoneButton> mCapacityButton;
 	std::unique_ptr<LawnStoneButton> mDifficultyButton;
-	std::unique_ptr<LawnStoneButton> mNetworkButton;
 	std::string mRoomId;
 	std::string mRoomName;
 	std::string mAddress;
@@ -49,6 +51,7 @@ private:
 	int mDifficulty = 1;
 	bool mCrossNetwork = false;
 	bool mRegisteringRoom = false;
+	bool mWaitingPermission = false;
 };
 
 #endif

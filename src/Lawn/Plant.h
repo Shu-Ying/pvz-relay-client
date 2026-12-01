@@ -173,6 +173,8 @@ public:
 	PlantState              mState;
 	int32_t                 mPlantHealth;
 	int32_t                 mPlantMaxHealth;
+	int32_t                 mArmorHealth;
+	int32_t                 mArmorMaxHealth;
 	int32_t                 mSubclass;
 	int32_t                 mDisappearCountdown;
 	int32_t                 mDoSpecialCountdown;
@@ -211,6 +213,39 @@ public:
 	bool                    mIsAsleep;
 	bool                    mIsOnBoard;
 	bool                    mHighlighted;
+	bool                    mSkipStarArmor;
+	bool                    mIsMiniCherry;
+
+	// Repeater star burst state: round counter, current burst id and a small
+	// ring of recent bursts tracking the last directly-hit zombie per burst.
+	struct BurstHit
+	{
+		int32_t             mBurstId;
+		int32_t             mZombieId;
+	};
+	int32_t                 mAttackCount;
+	int32_t                 mCurrentBurstId;
+	int32_t                 mBurstShotsRemaining;
+	int32_t                 mBurstSubCountdown;
+	int32_t                 mBurstSubInterval;
+	BurstHit                mBurstHits[8];
+	int32_t                 mBurstHitCount;
+	int32_t                 mGraveBusterDuration;
+	// Scaredy-shroom sniper cycle: 4 normal shots then a sniper; standing up
+	// from hiding can ready a sniper early, gated by an internal cooldown.
+	uint8_t                 mShotCounter;
+	int32_t                 mStandUpSnipeCooldown;
+	bool                    mNextShotSniper;
+	// Lily Pad star state: carrier second accumulator, heal timer, cached adjacent
+	// count, and cached rate aura (%) applied to plants carried on a Lily Pad.
+	int32_t                 mLilyCarryTickAccum;
+	int32_t                 mLilyHealTimer;
+	int32_t                 mLilyAdjacentCount;
+	int32_t                 mLilyAuraRatePercent;
+	// Squash 3-star second smash state & launch origin.
+	bool                    mHasDoneSecondSmash;
+	int32_t                 mSquashLaunchX;
+	int32_t                 mSquashLaunchY;
 
 public:
 	Plant();
@@ -224,9 +259,19 @@ public:
 	void                    Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	Zombie*                 FindTargetZombie(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	void                    Die();
+	bool                    HasArmor() const { return mArmorHealth > 0; }
+	bool                    IsSquashInvulnerable() const;
+	void                    RecordDamageTakenStat(int theAmount);
+	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr);
+	void                    BreakArmor(Zombie* theAttacker = nullptr);
+	void                    OnArmorBroken(Zombie* theAttacker = nullptr);
 	void                    UpdateProductionPlant();
+	void                    TriggerProductionEvent();
 	void                    UpdateShooter();
 	bool                    FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
+	void                    BeginBurst(int theBurstId, int theBurstCount, int theFinalInterval);
+	bool                    HasBurstHit(int theBurstId, int theZombieId) const;
+	void                    RecordBurstHit(int theBurstId, int theZombieId);
 	void                    LaunchThreepeater();
 	static Image*           GetImage(SeedType theSeedType);
 	static int              GetCost(SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
@@ -245,6 +290,7 @@ public:
 	Rect                    GetPlantRect();
 	Rect                    GetPlantAttackRect(PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	Zombie*                 FindSquashTarget();
+	Zombie*                 FindSquashSecondTarget();
 	void                    UpdateSquash();
 	bool         NotOnGround();
 	void                    DoSquashDamage();
@@ -333,6 +379,9 @@ public:
 	PlantSubClass           mSubClass;
 	int                     mLaunchRate;
 	const char*         mPlantName;
+	int                     mSpecialFuseTime = 0;
+	int                     mSpecialDamage = 0;
+	int                     mCraterDuration = 0;
 };
 extern const PlantDefinition gPlantDefs[SeedType::NUM_SEED_TYPES];
 

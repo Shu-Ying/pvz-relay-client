@@ -1,0 +1,116 @@
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace AttributeResolution
+{
+// Global floor constants per docs/attribute-resolution.md.
+// Game runs at 100 ticks/sec; 12 ticks = 0.12s (within 0.1s - 0.15s).
+constexpr int MIN_FIRE_INTERVAL = 12;
+// Hard floor for intra-burst shot spacing (Repeater pulse bursts), 6 ticks = 0.06s.
+constexpr int MIN_SUB_INTERVAL = 6;
+constexpr double MIN_CD_RATIO = 0.25;
+constexpr double MIN_ARM_TIME_RATIO = 0.25;
+constexpr double MIN_GROW_TIME_RATIO = 0.25;
+constexpr double MIN_CRATER_DURATION_RATIO = 0.25;
+constexpr double MIN_REDUCTION_MULTIPLIER = 1e-6;
+
+// Positive additive multiplier zone:
+// finalValue = (baseValue + flatBonusSum) * (1.0 + generalPercentSum) * independentMultiplierProduct
+inline double ResolveAdditiveValueDouble(
+	double theBaseValue,
+	double theFlatBonusSum = 0.0,
+	double theGeneralBonusSum = 0.0,
+	double theIndependentMultiplierProduct = 1.0)
+{
+	return (theBaseValue + theFlatBonusSum) * (1.0 + theGeneralBonusSum) * theIndependentMultiplierProduct;
+}
+
+inline int ResolveAdditiveValue(
+	int theBaseValue,
+	double theFlatBonusSum = 0.0,
+	double theGeneralBonusSum = 0.0,
+	double theIndependentMultiplierProduct = 1.0)
+{
+	if (theBaseValue <= 0 && theFlatBonusSum <= 0.0)
+		return 0;
+	const double aResolved = ResolveAdditiveValueDouble(
+		static_cast<double>(theBaseValue),
+		theFlatBonusSum,
+		theGeneralBonusSum,
+		theIndependentMultiplierProduct);
+	return std::max(1, static_cast<int>(std::lround(aResolved)));
+}
+
+inline int ApplyIndependentMultiplier(int theValue, double theIndependentMultiplier)
+{
+	if (theValue <= 0)
+		return 0;
+	return std::max(1, static_cast<int>(std::lround(static_cast<double>(theValue) * theIndependentMultiplier)));
+}
+
+// Frequency/speed additive zone:
+// finalInterval = max(minInterval, baseInterval / (1.0 + speedBonusSum))
+inline int ResolveInterval(int theBaseInterval, double theSpeedBonusSum, int theMinInterval = MIN_FIRE_INTERVAL)
+{
+	if (theBaseInterval <= 0)
+		return 0;
+	const int aFloor = std::max(1, std::min(theBaseInterval, theMinInterval));
+	const double aDivisor = std::max(1e-6, 1.0 + theSpeedBonusSum);
+	const int aResolved = static_cast<int>(std::lround(static_cast<double>(theBaseInterval) / aDivisor));
+	return std::max(aFloor, aResolved);
+}
+
+// Multiplicative reduction zone ("reduce by X%"):
+// finalDuration = max(ceil(baseDuration * minRatio), round(baseDuration * prod(1 - r_i)))
+inline int ResolveReducedDuration(int theBaseDuration, double theRemainingRatioProduct, double theMinRatio)
+{
+	if (theBaseDuration <= 0)
+		return 0;
+	const int aFloor = std::max(1, static_cast<int>(std::ceil(static_cast<double>(theBaseDuration) * theMinRatio)));
+	const double aClampedRatio = std::max(MIN_REDUCTION_MULTIPLIER, theRemainingRatioProduct);
+	const int aResolved = static_cast<int>(std::lround(static_cast<double>(theBaseDuration) * aClampedRatio));
+	return std::max(aFloor, aResolved);
+}
+
+// Haste reduction zone ("cooldown/arm haste +X%"):
+// finalDuration = max(ceil(baseDuration * minRatio), round(baseDuration / (1 + sum(h_i))))
+inline int ResolveHasteDuration(int theBaseDuration, double theHasteSum, double theMinRatio)
+{
+	if (theBaseDuration <= 0)
+		return 0;
+	const int aFloor = std::max(1, static_cast<int>(std::ceil(static_cast<double>(theBaseDuration) * theMinRatio)));
+	const double aDivisor = std::max(1e-6, 1.0 + theHasteSum);
+	const int aResolved = static_cast<int>(std::lround(static_cast<double>(theBaseDuration) / aDivisor));
+	return std::max(aFloor, aResolved);
+}
+
+inline int ResolveSeedCooldown(int theBaseCooldown, double theRemainingRatioProduct)
+{
+	return ResolveReducedDuration(theBaseCooldown, theRemainingRatioProduct, MIN_CD_RATIO);
+}
+
+// Arm/fuse time may combine multiplicative reductions ("reduce by X%") and haste ("+X% speed").
+inline int ResolveArmTime(int theBaseArmTime, double theRemainingRatioProduct, double theHasteSum = 0.0)
+{
+	if (theBaseArmTime <= 0)
+		return 0;
+	const int aFloor = std::max(1, static_cast<int>(std::ceil(static_cast<double>(theBaseArmTime) * MIN_ARM_TIME_RATIO)));
+	const double aClampedRatio = std::max(MIN_REDUCTION_MULTIPLIER, theRemainingRatioProduct);
+	const double aDivisor = std::max(1e-6, 1.0 + theHasteSum);
+	const int aResolved = static_cast<int>(std::lround(static_cast<double>(theBaseArmTime) * aClampedRatio / aDivisor));
+	return std::max(aFloor, aResolved);
+}
+
+inline double ResolveDamageReduction(double theRemainingRatioProduct)
+{
+	return std::max(MIN_REDUCTION_MULTIPLIER, theRemainingRatioProduct);
+}
+
+inline double ResolveChance(double theBaseChance, double theBonusChanceSum = 0.0)
+{
+	return std::clamp(theBaseChance + theBonusChanceSum, 0.0, 1.0);
+}
+}

@@ -115,6 +115,18 @@ public:
 	int32_t                         mChilledCounter;
 	int32_t                         mButteredCounter;
 	int32_t                         mIceTrapCounter;
+	float                           mFreezeMeter;
+	int32_t                         mFreezeImmuneCounter;
+	int32_t                         mFreezeDecayDelayCounter;
+	uint8_t                         mSporeStacks;
+	int32_t                         mCorrodedTimer;
+	// Hypno-shroom star state: contagion marker, owner/bonus snapshot and the
+	// last zombie that landed a lethal hit (for contagion target priority).
+	bool                            mCanSpreadHypnoOnDeath;
+	int32_t                         mHypnoOwnerPlayerId;
+	int32_t                         mHypnoHealthPercent;
+	int32_t                         mHypnoDamagePercent;
+	ZombieID                        mLastZombieAttackerID;
 	bool                            mMindControlled;
 	bool                            mBlowingAway;
 	bool                            mHasHead;
@@ -159,6 +171,11 @@ public:
 	ReanimationID                   mMoweredReanimID;
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
+	bool                            mHasIceShroomAftershock = false;
+	int32_t                         mIceShroomOwnerPlayerId = -1;
+	int64_t                         mIceShroomDamageBonusPercent = 0;
+	int32_t                         mFrostPulseCooldown = 0;
+	int32_t                         mRadiationTickCooldown = 0;
 
 public:
 	Zombie();
@@ -177,7 +194,9 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	void                            TakeDamage(int theDamage, unsigned int theDamageFlags);
+	void                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1);
+	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
+	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);
 	float                           GetPosYBasedOnRow(int theRow);
 	void                            ApplyChill(bool theIsIceTrap);
@@ -235,7 +254,8 @@ public:
 	void                            BungeeLiftTarget();
 	void                            UpdateYuckyFace();
 	void                            DrawIceTrap(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theFront);
-	void                            HitIceTrap();
+	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock);
+	bool                            CanReceiveMushroomDamage();
 	int                             GetHelmDamageIndex();
 	int                             GetShieldDamageIndex();
 	void                            DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int theBaseRenderGroup);
@@ -254,8 +274,8 @@ public:
 	Reanimation*                    LoadReanim(ReanimationType theReanimationType);
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);
 	int                             TakeShieldDamage(int theDamage, unsigned int theDamageFlags);
-	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags);
-	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags);
+	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags, bool theCanAddFreezeMeter = false, bool theWasChilledBeforeHit = false, bool* theFreezeMeterApplied = nullptr);
+	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, bool theCanAddFreezeMeter = false, bool theWasChilledBeforeHit = false, bool* theFreezeMeterApplied = nullptr, int theOwnerPlayerId = -1);
 	void                            AttachShield();
 	void                            DetachShield();
 	void                            UpdateReanim();
@@ -274,7 +294,17 @@ public:
 	void                            UpdateClimbingLadder();
 	void                            UpdateZombieGargantuar();
 	int                             GetBodyDamageIndex();
-	void                            ApplyBurn(int theDamage = 1800);
+	void                            ApplyBurn(int theDamage = 1800, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Explosive);
+	void                            AddFreezeMeter(float theAmount);
+	void                            AddSporeStack(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags);
+	void                            SporeBurst(int theTriggerDamage, SeedType theSource, unsigned int theRangeFlags);
+	bool                            CanBeHypnotized();
+	void                            ApplyHypnoStarSnapshot(int theHealthPercent, int theDamagePercent, int theOwnerPlayerId, bool theCanSpread);
+	void                            TryHypnoContagion();
+	void                            ApplyMeterFreeze();
+	void                            StartTimedFreeze(int theDuration);
+	void                            FinishFreeze();
+	void                            ApplyFireColdClear(bool theWasFrozen);
 	void                            UpdateBurn();
 	bool                            ZombieNotWalking();
 	Zombie*                         FindZombieTarget();
@@ -299,7 +329,7 @@ public:
 	int                             GetBobsledPosition();
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
-	void                            BobsledBurn();
+	void                            BobsledBurn(SeedType theSource = SEED_NONE);
 	bool                            IsBobsledTeamWithSled();
 	bool                            CanBeFrozen();
 	bool                            CanBeChilled();

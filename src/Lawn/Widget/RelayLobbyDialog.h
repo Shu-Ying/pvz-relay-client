@@ -4,6 +4,9 @@
 #include "LawnDialog.h"
 #include "../System/RelayClient.h"
 #include <array>
+#ifdef PVZ_RELAY_ONLINE
+#include "../System/RelayOnline.h"
+#endif
 
 int RelayPlayerAvatarIndex(LawnApp& theApp);
 
@@ -22,7 +25,12 @@ public:
 	void KeyDown(KeyCode theKey) override;
 	void KeyDown(KeyCode theKey, bool theIsRepeat) override;
 	void BeginRoomConnection(bool theHost);
+	void CancelRoomConnection();
 	int GetSelectedAvatar() const { return mSelectedAvatar; }
+#ifdef PVZ_RELAY_ONLINE
+	void SelectOnlineServer(const RelayOnline::Server& theServer);
+	void JoinInvitation(const RelayOnline::Server& theServer, const std::string& theRoom);
+#endif
 
 private:
 	static constexpr int AvatarPresetCount = 5;
@@ -32,7 +40,7 @@ private:
 	void DrawAvatarPicker(Graphics* g, const Rect& thePanel);
 	void DrawPlayerCard(Graphics* g, const Rect& theCard, const std::string& theHeading);
 
-#if defined(_WIN32) || defined(PVZ_RELAY_ANDROID_P2P)
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	using RoomInfo = RelayClient::RoomInfo;
 	using RoomListing = RelayClient::RoomListing;
 	static constexpr int RoomRowCount = 4;
@@ -62,6 +70,7 @@ private:
 	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mSeatButtons;
 	std::vector<RoomListing> mRooms;
 	std::string mSelectedRoomId;
+	std::string mSelectedRoomAddress;
 	std::string mRoomStatus;
 	uint64_t mLastDiscovery = 0;
 	uint64_t mInspectedMember = 0;
@@ -73,6 +82,18 @@ private:
 	bool mJoiningHost = false;
 	bool mLeavingRoom = false;
 	bool mPublicUnavailable = false;
+#endif
+
+#ifdef PVZ_RELAY_ONLINE
+	void OpenOnlineDialog(bool theInvitation);
+	void SetOnlineBrowsing(bool theOnline);
+	std::unique_ptr<LawnStoneButton> mServerButton;
+	std::unique_ptr<LawnStoneButton> mInviteButton;
+	std::unique_ptr<LawnStoneButton> mCopyInviteButton;
+	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
+	RelayOnline::Server mOnlineServer;
+	std::string mPublicError;
+	bool mBrowseOnline = true;
 #endif
 
 	std::unique_ptr<LawnStoneButton> mRoomButton;

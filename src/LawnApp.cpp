@@ -256,10 +256,26 @@ void LawnApp::ShutdownHook()
 		mBoardResult = BoardResult::BOARDRESULT_QUIT_APP;
 		mBoard->TryToSaveGame();
 	}
-	if (mRelay && mRelay->IsRoomConnected() && mRelay->GetRoom().self != mRelay->GetRoom().host)
+	if (mRelay && mRelay->IsRoom() && !mRelay->GetRoom().serverAddress.empty())
 	{
+		mRelay->ResumeRoom();
 		mRelay->SendRoomCommand("LEAVE");
-		mRelay->PollRoom(nullptr);
+		const auto aDeadline = SDL_GetTicks() + 2000;
+		while (!mRelay->IsRoomClosed() && SDL_GetTicks() < aDeadline)
+		{
+			mRelay->PollRoom(nullptr);
+			if (!mRelay->IsRoomClosed())
+				SDL_Delay(10);
+		}
+	}
+	else if (mRelay && mRelay->IsRoomConnected())
+	{
+		const auto& aRoom = mRelay->GetRoom();
+		if (aRoom.self != aRoom.host)
+		{
+			mRelay->SendRoomCommand("LEAVE");
+			mRelay->PollRoom(nullptr);
+		}
 	}
 	RelayClient::StopHostService();
 }
@@ -328,7 +344,7 @@ void LawnApp::LostFocus()
 
 void LawnApp::ApplicationBackgrounded()
 {
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (mRelay)
 		mRelay->SuspendRoom();
 #endif
@@ -336,7 +352,7 @@ void LawnApp::ApplicationBackgrounded()
 
 void LawnApp::ApplicationForegrounded()
 {
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (mRelay)
 		mRelay->ResumeRoom();
 #endif
@@ -385,10 +401,56 @@ std::optional<int64_t> LawnApp::GetSunflowerSun()
 	return aProfile ? aProfile->GetPlantStarSave().GetSunflowerSun() : std::nullopt;
 }
 
+PlantStarSave* LawnApp::GetPlantStarSave()
+{
+	auto* aProfile = CoinProfile();
+	return aProfile ? &aProfile->GetPlantStarSave() : nullptr;
+}
+
+void LawnApp::RecordPlantStat(SeedType thePlant, PlantStarStat theStat, int64_t theAmount)
+{
+	const auto aPlantKey = PlantStarPlantKey(thePlant);
+	if (aPlantKey.empty())
+		return;
+	if (auto* aSave = GetPlantStarSave())
+		aSave->RecordStat(aPlantKey, PlantStarStatKey(theStat), theAmount);
+}
+
+int64_t LawnApp::GetPlantStat(SeedType thePlant, PlantStarStat theStat)
+{
+	return GetPlantStatOptional(thePlant, theStat).value_or(0);
+}
+
+std::optional<int64_t> LawnApp::GetPlantStatOptional(SeedType thePlant, PlantStarStat theStat)
+{
+	const auto aPlantKey = PlantStarPlantKey(thePlant);
+	auto* aProfile = CoinProfile();
+	if (aPlantKey.empty() || !aProfile)
+		return std::nullopt;
+
+	const auto& aSave = aProfile->GetPlantStarSave();
+	if (!aSave.IsWritable())
+		return std::nullopt;
+	const int64_t aValue = aSave.GetStat(aPlantKey, PlantStarStatKey(theStat));
+	if (aSave.MaxStarsEnabled())
+	{
+		const auto* aLine = FindPlantStarLine(thePlant);
+		if (aLine && aLine->stat == theStat && ProfileHasSeedType(*aProfile, thePlant))
+			return std::max(aValue, aLine->tiers.back().threshold);
+	}
+	return aValue;
+}
+
 void LawnApp::SavePlantStars()
 {
 	if (auto* aProfile = CoinProfile())
 		aProfile->GetPlantStarSave().Save();
+}
+
+void LawnApp::ToggleMaxUnlockedPlantStars()
+{
+	if (auto* aSave = GetPlantStarSave(); aSave && aSave->ToggleMaxStars())
+		PlaySample(Sexy::SOUND_BUTTONCLICK);
 }
 
 int LawnApp::GetCoinBalance() const
@@ -643,6 +705,7 @@ void LawnApp::KillSeedChooserScreen()
 {
 	if (mSeedChooserScreen)
 	{
+		KillDialog(Dialogs::DIALOG_IMITATER);
 		mWidgetManager->RemoveWidget(mSeedChooserScreen.get());
 		SafeDeleteWidget(mSeedChooserScreen.release());
 	}
@@ -695,7 +758,7 @@ void LawnApp::DoConfirmBackToMain()
 			return;
 		const auto& aRoom = mRelay->GetRoom();
 		const bool aBeforePlay = aRoom.phase == 'L' || aRoom.phase == 'C';
-		if (aRoom.self == aRoom.host)
+		if (aRoom.self == aRoom.host && aRoom.serverAddress.empty())
 		{
 			aHeader = aBeforePlay ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 				: GetString("RELAY_DISSOLVE_ROOM", "Close Room");
@@ -1243,6 +1306,9 @@ void LawnApp::ModalClose()
 
 bool LawnApp::KillDialog(int theDialogId)
 {
+	if (theDialogId == Dialogs::DIALOG_ALMANAC)
+		KillDialog(Dialogs::DIALOG_ALMANAC_STAR_EFFECTS);
+
 	if (SexyAppBase::KillDialog(theDialogId))
 	{
 		if (mRelay && theDialogId == Dialogs::DIALOG_NEWOPTIONS && !mRelayKeepPauseOnOptionsClose)
@@ -2058,7 +2124,8 @@ void LawnApp::LeaveRelayRoom()
 
 	const auto& aRoom = mRelay->GetRoom();
 	const bool aHost = aRoom.self != 0 && aRoom.self == aRoom.host;
-	if (aHost && (aRoom.phase == 'L' || aRoom.phase == 'C'))
+	const bool aLocalHost = aHost && aRoom.serverAddress.empty();
+	if (aLocalHost && (aRoom.phase == 'L' || aRoom.phase == 'C'))
 	{
 		mRelayCancelStart = true;
 		if (mRelay->IsRoomConnected())
@@ -2067,7 +2134,7 @@ void LawnApp::LeaveRelayRoom()
 	}
 
 	mRelayLeavingRoom = true;
-	mRelay->SendRoomCommand(aHost ? "CLOSE" : "LEAVE");
+	mRelay->SendRoomCommand(aLocalHost ? "CLOSE" : "LEAVE");
 }
 
 void LawnApp::ConfirmRelayReady()
@@ -2101,7 +2168,8 @@ void LawnApp::LoadRelayRoomMatch()
 	mBoard->mSunMoney = 0;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
 	const auto& aRoom = mRelay->GetRoom();
-	const auto aMenuLabel = aRoom.self == aRoom.host ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
+	const auto aMenuLabel = aRoom.self == aRoom.host && aRoom.serverAddress.empty()
+		? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
 	const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
 	mBoard->mMenuButton->SetLabel(aMenuLabel);
@@ -2801,9 +2869,13 @@ int LawnApp::GetSeedsAvailable()
 {
 	if (IsRelayRoomMatch())
 		return RoomSeedPoolSize;
+	return GetProfileSeedsAvailable(*mPlayerInfo);
+}
 
-	int aLevel = mPlayerInfo->GetLevel();
-	if (HasFinishedAdventure() || aLevel > 50)
+int LawnApp::GetProfileSeedsAvailable(const PlayerInfo& theProfile)
+{
+	int aLevel = theProfile.GetLevel();
+	if (theProfile.mFinishedAdventure > 0 || aLevel > 50)
 	{
 		return 49;
 	}
@@ -2816,37 +2888,36 @@ bool LawnApp::HasSeedType(SeedType theSeedType)
 {
 	if (IsRelayRoomMatch())
 		return theSeedType >= SEED_PEASHOOTER && theSeedType < RoomSeedPoolSize;
+	return ProfileHasSeedType(*mPlayerInfo, theSeedType);
+}
 
+bool LawnApp::ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType)
+{
 	if (IsTrialStageLocked() && theSeedType >= SeedType::SEED_JALAPENO)
 		return false;
-
-	/*  optimization
-	if (theSeedType >= SeedType::SEED_GATLINGPEA && theSeedType <= SeedType::SEED_IMITATER)
-		return mPlayerInfo->mPurchases[theSeedType - SeedType::SEED_GATLINGPEA];
-	*/
 
 	switch (theSeedType)
 	{
 	case SeedType::SEED_GATLINGPEA:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_GATLINGPEA] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_GATLINGPEA] > 0;
 	case SeedType::SEED_TWINSUNFLOWER:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_TWINSUNFLOWER] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_TWINSUNFLOWER] > 0;
 	case SeedType::SEED_GLOOMSHROOM:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_GLOOMSHROOM] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_GLOOMSHROOM] > 0;
 	case SeedType::SEED_CATTAIL:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_CATTAIL] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_CATTAIL] > 0;
 	case SeedType::SEED_WINTERMELON:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_WINTERMELON] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_WINTERMELON] > 0;
 	case SeedType::SEED_GOLD_MAGNET:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_GOLD_MAGNET] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_GOLD_MAGNET] > 0;
 	case SeedType::SEED_SPIKEROCK:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_SPIKEROCK] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_SPIKEROCK] > 0;
 	case SeedType::SEED_COBCANNON:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_COBCANNON] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_COBCANNON] > 0;
 	case SeedType::SEED_IMITATER:
-		return mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PLANT_IMITATER] > 0;
+		return theProfile.mPurchases[StoreItem::STORE_ITEM_PLANT_IMITATER] > 0;
 	default:
-		return theSeedType < GetSeedsAvailable();
+		return theSeedType < GetProfileSeedsAvailable(theProfile);
 	}
 }
 

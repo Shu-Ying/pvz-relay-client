@@ -2,6 +2,7 @@
 #define PVZ_RELAY_CLIENT_H
 
 #include "../../ConstEnums.h"
+#include "RelayPerks.h"
 #include "misc/KeyCodes.h"
 #include <array>
 #include <cstdint>
@@ -19,7 +20,8 @@ class RelayClient
 {
 public:
 	enum class Status { Connecting, Rejected, WaitingForPlayer, Playing, Paused, Victory, Defeat };
-	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left };
+	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left, Disabled };
+	enum class AugmentStatus { Choosing, Selected, Skipped, Empty };
 	struct Teammate
 	{
 		int seat;
@@ -29,7 +31,6 @@ public:
 	{
 		int capacity = 2, difficulty = 1, port = 27015;
 		std::string name, password;
-		bool crossNetwork = true;
 	};
 	struct RoomListing
 	{
@@ -46,6 +47,15 @@ public:
 		int avatar = 0;
 		std::string name;
 	};
+	struct AugmentDraft
+	{
+		uint64_t member = 0, revision = 0, refreshes = 0;
+		RelayPerkQuality quality = RelayPerkQuality::None;
+		bool picked = false;
+		AugmentStatus status = AugmentStatus::Choosing;
+		std::string selected;
+		std::vector<std::string> candidates;
+	};
 	struct RoomInfo
 	{
 		char phase = 'W', result = 'R';
@@ -53,10 +63,13 @@ public:
 		unsigned usedMowerRows = 0;
 		int capacity = 0, difficulty = 1, port = 27015;
 		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
+		int level = 1, experience = 0;
+		bool hasProgress = false;
 		bool locked = false;
 		bool crossNetwork = false;
-		std::string name, id, password;
+		std::string name, id, password, serverAddress;
 		std::vector<RoomMember> members;
+		std::vector<AugmentDraft> augments;
 	};
 	static constexpr int SunGiftCost = 100;
 	static constexpr int SunGiftAmount = 80;
@@ -66,13 +79,16 @@ public:
 	static void StartHostService();
 	static void StopHostService();
 	static bool RoomServiceAvailable();
-	static bool CreateHosted(const RoomSettings& theSettings, std::string_view theHostName,
+	static bool CreateLan(const RoomSettings& theSettings,
 		std::string& theRoomId, std::string& theError);
+	static std::unique_ptr<RelayClient> CreateOnline(const RoomSettings& theSettings, std::string_view theIdentity,
+		int theAvatar, std::string_view theName);
 	static std::unique_ptr<RelayClient> ConnectRoom(std::string_view theAddress, int thePort,
 		std::string_view theRoomId, std::string_view theIdentity, int theAvatar, std::string_view theName,
 		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false);
 	static std::string LocalIdentity();
-	static std::vector<RoomListing> DiscoverRooms(bool& thePublicUnavailable);
+	static std::vector<RoomListing> DiscoverRooms(bool& thePublicUnavailable, std::string* thePublicError = nullptr,
+		bool theIncludeOnline = true);
 	~RelayClient();
 
 	Status PollJoin();
@@ -92,6 +108,7 @@ public:
 	void ResetRoomMatch();
 	bool BlocksBattle() const;
 	bool ReportBreach(Board& theBoard, Zombie& theZombie);
+	void ReportKill(ZombieType theType);
 	void RecordMowerTriggered(int theRow);
 	bool IsTransferring(ZombieID theZombie) const;
 	void SetManualPause(bool theHeld);

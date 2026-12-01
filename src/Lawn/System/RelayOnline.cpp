@@ -1,0 +1,443 @@
+#include "RelayOnline.h"
+#include "RelayTransport.h"
+
+#include "Common.h"
+#include "FileSystem.h"
+#include <optional>
+#include <sstream>
+#include <utility>
+
+#ifdef PVZ_RELAY_ONLINE
+extern "C"
+{
+	struct PvzOnlinePeer;
+	struct PvzOnlineQuery;
+	PvzOnlinePeer* pvz_online_peer_open(const char* address, const char* password, bool allowInsecure);
+	void pvz_online_peer_free(PvzOnlinePeer* peer);
+	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
+	std::ptrdiff_t pvz_online_peer_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
+	bool pvz_online_peer_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
+	std::size_t pvz_online_peer_capacity(PvzOnlinePeer* peer);
+	void pvz_online_spectate_update(PvzOnlinePeer* peer, std::uint64_t match, std::uint8_t seat,
+		std::uint32_t generation);
+	bool pvz_online_spectate_limits(PvzOnlinePeer* peer, std::uint64_t* bytesPerSecond,
+		std::uint32_t* framesPerSecond, std::size_t* frameBytes);
+	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
+	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
+	PvzOnlineQuery* pvz_online_query_open(const char* address, const char* password, bool allowInsecure,
+		std::uint8_t operation);
+	void pvz_online_query_free(PvzOnlineQuery* query);
+	std::ptrdiff_t pvz_online_query_poll(PvzOnlineQuery* query, unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_servers_load(const char* path, unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_servers_save(const char* path, const char* previousAddress, const char* name,
+		const char* address, const char* password, bool allowInsecure, bool rememberPassword,
+		unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_servers_remove(const char* path, const char* address,
+		unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_normalize(const char* input, bool allowInsecure, unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_parse_invite(const char* invite, bool allowInsecure, unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_make_invite(const char* address, const char* room, unsigned char* buffer, std::size_t length);
+}
+#endif
+
+namespace RelayOnline
+{
+namespace
+{
+std::optional<Server> gSelected;
+std::uint64_t gSelectionVersion = 0;
+
+bool ReadResponse(std::string_view response, std::string_view& value, std::string& error)
+{
+	if (response.starts_with("ERR ") && response.ends_with('\n'))
+		error = response.substr(4, response.size() - 5);
+	else if (response == "OK\n" || response.starts_with("OK ") || response.starts_with("OK\n"))
+	{
+		if (response.ends_with('\n'))
+		{
+			value = response == "OK\n" ? std::string_view{} : response.substr(3, response.size() - 4);
+			error.clear();
+			return true;
+		}
+		error = "INVALID_RESPONSE";
+	}
+	else
+		error = "INVALID_RESPONSE";
+	return false;
+}
+
+#ifdef PVZ_RELAY_ONLINE
+std::string ServersPath()
+{
+	return Sexy::GetAppDataFolder().empty() ? std::string{} : Sexy::GetAppDataPath("relay-servers.json");
+}
+
+template<class Command>
+bool Invoke(Command command, std::string& output, std::string& error)
+{
+	std::string buffer(131072, '\0');
+	const auto count = command(reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
+	if (count <= 0 || static_cast<std::size_t>(count) > buffer.size())
+	{
+		error = "INVALID_RESPONSE";
+		return false;
+	}
+	std::string_view value;
+	if (!ReadResponse(std::string_view(buffer.data(), static_cast<std::size_t>(count)), value, error))
+		return false;
+	output = value;
+	return true;
+}
+
+bool DecodeHex(std::string_view input, std::string& output)
+{
+	if (input == "-")
+	{
+		output.clear();
+		return true;
+	}
+	if (input.empty() || input.size() % 2 != 0)
+		return false;
+	constexpr std::string_view digits = "0123456789abcdef";
+	output.reserve(input.size() / 2);
+	for (std::size_t i = 0; i < input.size(); i += 2)
+	{
+		const auto high = digits.find(input[i]);
+		const auto low = digits.find(input[i + 1]);
+		if (high == digits.npos || low == digits.npos || (high == 0 && low == 0))
+			return false;
+		output += static_cast<char>(high * 16 + low);
+	}
+	return true;
+}
+
+class OnlineTransport final : public RelayTransport
+{
+public:
+	explicit OnlineTransport(const Server& server) : mServer(server) {}
+
+	bool Start() override
+	{
+		mCreateStarted = false;
+		mPeer.reset(pvz_online_peer_open(mServer.address.c_str(), mServer.password.c_str(), mServer.allowInsecure));
+		return IsActive();
+	}
+
+	bool IsActive() const override { return mPeer != nullptr; }
+
+	std::size_t Poll(std::span<char> buffer) override
+	{
+		if (!mPeer)
+			return 0;
+		const auto count = pvz_online_peer_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
+		if (count < 0)
+			Close();
+		return count > 0 ? static_cast<std::size_t>(count) : 0;
+	}
+
+	std::size_t SendCapacity() const override { return mPeer ? pvz_online_peer_capacity(mPeer.get()) : 0; }
+
+	SendResult TrySend(std::string_view bytes) override
+	{
+		if (!mPeer)
+			return SendResult::Closed;
+		return pvz_online_peer_send(mPeer.get(), reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size())
+			? SendResult::Queued : SendResult::Full;
+	}
+
+	void UpdateOnlineSpectator(std::uint64_t match, std::uint8_t seat, std::uint32_t generation) override
+	{
+		if (mPeer)
+			pvz_online_spectate_update(mPeer.get(), match, seat, generation);
+	}
+
+	SpectatorLimits GetOnlineSpectatorLimits() const override
+	{
+		SpectatorLimits limits;
+		if (mPeer && pvz_online_spectate_limits(mPeer.get(), &limits.bytesPerSecond,
+			&limits.framesPerSecond, &limits.frameBytes))
+			return limits;
+		return {};
+	}
+
+	OnlineSpectatorRead PollOnlineSpectator(std::span<char> buffer) override
+	{
+		if (!mPeer)
+			return {};
+		const auto count = pvz_online_spectate_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
+		if (count == -2)
+			return {.disabled = true};
+		return {count > 0 && static_cast<std::size_t>(count) <= buffer.size() ? static_cast<std::size_t>(count) : 0};
+	}
+
+	bool SendSpectator(std::string_view frame) override
+	{
+		return mPeer && pvz_online_spectate_send(mPeer.get(), reinterpret_cast<const unsigned char*>(frame.data()),
+			frame.size());
+	}
+
+	void Close() override
+	{
+		if (mPeer)
+		{
+			mCreateStarted = pvz_online_peer_cancel_and_check_create(mPeer.get());
+			mPeer.reset();
+		}
+	}
+
+	bool CreateMayHaveReachedServer() const override { return mCreateStarted; }
+
+private:
+	Server mServer;
+	std::unique_ptr<PvzOnlinePeer, decltype(&pvz_online_peer_free)> mPeer{nullptr, pvz_online_peer_free};
+	bool mCreateStarted = false;
+};
+#endif
+}
+
+bool Load(std::vector<SavedServer>& entries, std::string& error)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const auto path = ServersPath();
+	if (path.empty())
+	{
+		error = "CONFIG";
+		return false;
+	}
+	std::string snapshot;
+	if (!Invoke([&](auto* buffer, auto length) { return pvz_online_servers_load(path.c_str(), buffer, length); },
+		snapshot, error))
+		return false;
+	std::vector<SavedServer> loaded;
+	std::istringstream lines(std::move(snapshot));
+	for (std::string line; std::getline(lines, line);)
+	{
+		std::istringstream fields(std::move(line));
+		std::string name, address, password, extra;
+		int allowInsecure = 0;
+		SavedServer entry;
+		if (!(fields >> name >> address >> allowInsecure >> password) || (fields >> extra) ||
+			(allowInsecure != 0 && allowInsecure != 1) || !DecodeHex(name, entry.name) ||
+			!DecodeHex(address, entry.server.address) || !DecodeHex(password, entry.server.password) ||
+			entry.name.empty() || entry.server.address.empty())
+		{
+			error = "INVALID_RESPONSE";
+			return false;
+		}
+		entry.server.allowInsecure = allowInsecure != 0;
+		loaded.push_back(std::move(entry));
+	}
+	entries = std::move(loaded);
+	return true;
+#else
+	(void)entries;
+	error = "UNAVAILABLE";
+	return false;
+#endif
+}
+
+bool Save(std::string_view previousAddress, const SavedServer& entry, bool rememberPassword, std::string& error)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const auto path = ServersPath();
+	if (path.empty())
+	{
+		error = "CONFIG";
+		return false;
+	}
+	const std::string previous(previousAddress);
+	std::string canonical;
+	return Invoke([&](auto* buffer, auto length) {
+		return pvz_online_servers_save(path.c_str(), previous.c_str(), entry.name.c_str(), entry.server.address.c_str(),
+			entry.server.password.c_str(), entry.server.allowInsecure, rememberPassword, buffer, length);
+	}, canonical, error);
+#else
+	(void)previousAddress; (void)entry; (void)rememberPassword;
+	error = "UNAVAILABLE";
+	return false;
+#endif
+}
+
+bool Remove(std::string_view address, std::string& error)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const auto path = ServersPath();
+	if (path.empty())
+	{
+		error = "CONFIG";
+		return false;
+	}
+	const std::string input(address);
+	std::string ignored;
+	return Invoke([&](auto* buffer, auto length) {
+		return pvz_online_servers_remove(path.c_str(), input.c_str(), buffer, length);
+	}, ignored, error);
+#else
+	(void)address;
+	error = "UNAVAILABLE";
+	return false;
+#endif
+}
+
+bool Normalize(std::string_view input, bool allowInsecure, std::string& output, std::string& error)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const std::string address(input);
+	return Invoke([&](auto* buffer, auto length) {
+		return pvz_online_normalize(address.c_str(), allowInsecure, buffer, length);
+	}, output, error);
+#else
+	(void)input; (void)allowInsecure; (void)output;
+	error = "UNAVAILABLE";
+	return false;
+#endif
+}
+
+bool ParseInvite(std::string_view invite, bool allowInsecure, std::string& address, std::string& room,
+	std::string& error)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const std::string input(invite);
+	std::string result;
+	if (!Invoke([&](auto* buffer, auto length) {
+		return pvz_online_parse_invite(input.c_str(), allowInsecure, buffer, length);
+	}, result, error))
+		return false;
+	std::istringstream fields(std::move(result));
+	std::string parsedAddress, parsedRoom, extra;
+	if (!(fields >> parsedAddress >> parsedRoom) || (fields >> extra))
+	{
+		error = "INVALID_RESPONSE";
+		return false;
+	}
+	address = std::move(parsedAddress);
+	room = std::move(parsedRoom);
+	return true;
+#else
+	(void)invite; (void)allowInsecure; (void)address; (void)room;
+	error = "UNAVAILABLE";
+	return false;
+#endif
+}
+
+std::string MakeInvite(std::string_view address, std::string_view room)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const std::string inputAddress(address), inputRoom(room);
+	std::string invite, error;
+	Invoke([&](auto* buffer, auto length) {
+		return pvz_online_make_invite(inputAddress.c_str(), inputRoom.c_str(), buffer, length);
+	}, invite, error);
+	return invite;
+#else
+	(void)address; (void)room;
+	return {};
+#endif
+}
+
+void Select(const Server& server)
+{
+	if (!gSelected || *gSelected != server)
+	{
+		gSelected = server;
+		++gSelectionVersion;
+	}
+}
+
+Server Selected()
+{
+	if (!gSelected)
+	{
+		std::vector<SavedServer> entries;
+		std::string error;
+		if (Load(entries, error) && !entries.empty())
+			Select(entries.front().server);
+		else
+			Select({});
+	}
+	return *gSelected;
+}
+
+std::uint64_t SelectionVersion() { return gSelectionVersion; }
+
+struct Query::State
+{
+#ifdef PVZ_RELAY_ONLINE
+	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
+	std::string buffer;
+#endif
+	bool finished = false;
+};
+
+Query::Query(const Server& server, Operation operation) : mState(std::make_unique<State>())
+{
+#ifdef PVZ_RELAY_ONLINE
+	mState->handle.reset(pvz_online_query_open(server.address.c_str(), server.password.c_str(), server.allowInsecure,
+		static_cast<std::uint8_t>(operation)));
+	if (mState->handle)
+		mState->buffer.resize(operation == Operation::Rooms ? 256 * 1024 : 256);
+#else
+	(void)server; (void)operation;
+#endif
+}
+
+Query::~Query() = default;
+
+bool Query::Poll(std::string& response)
+{
+	if (mState->finished)
+		return false;
+#ifdef PVZ_RELAY_ONLINE
+	if (mState->handle)
+	{
+		auto& buffer = mState->buffer;
+		const auto count = pvz_online_query_poll(mState->handle.get(),
+			reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
+		if (count == 0)
+			return false;
+		if (count > 0 && static_cast<std::size_t>(count) <= buffer.size())
+			response.assign(buffer.data(), static_cast<std::size_t>(count));
+		else
+			response = count == -1 ? "ERR UNAVAILABLE\n" : "ERR INVALID_RESPONSE\n";
+		mState->handle.reset();
+	}
+	else
+#endif
+		response = "ERR UNAVAILABLE\n";
+	mState->finished = true;
+	return true;
+}
+
+Probe::Probe(const Server& server) : mQuery(server, Query::Operation::Health) {}
+
+bool Probe::Poll(Health& out)
+{
+	std::string response;
+	if (!mQuery.Poll(response))
+		return false;
+	out = {};
+	std::string_view value;
+	if (!ReadResponse(response, value, out.error))
+		return true;
+	std::istringstream fields{std::string(value)};
+	std::string extra;
+	int requiresPassword = 0, spectateEnabled = 0;
+	if (!(fields >> out.latencyMs >> out.protocolVersion >> requiresPassword >> spectateEnabled) || (fields >> extra) ||
+		out.latencyMs < 0 || out.protocolVersion < 0 || (requiresPassword != 0 && requiresPassword != 1) ||
+		(spectateEnabled != 0 && spectateEnabled != 1))
+		out.error = "INVALID_RESPONSE";
+	out.requiresPassword = requiresPassword != 0;
+	out.spectateEnabled = spectateEnabled != 0;
+	return true;
+}
+
+std::unique_ptr<RelayTransport> MakeTransport(const Server& server)
+{
+#ifdef PVZ_RELAY_ONLINE
+	return std::make_unique<OnlineTransport>(server);
+#else
+	(void)server;
+	return nullptr;
+#endif
+}
+}

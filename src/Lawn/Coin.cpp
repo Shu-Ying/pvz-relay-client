@@ -1296,6 +1296,9 @@ void Coin::Collect()
 
 float Coin::GetSunScale()
 {
+	// Slightly enlarge custom-value suns (e.g. sun-shroom mature bloom 30).
+	if (mType == CoinType::COIN_SUN && mSunValueOrSeedDropCount > 25)
+		return 1.08f;
 	return mType == CoinType::COIN_SMALLSUN ? 0.5f : mType == CoinType::COIN_LARGESUN ? 2.0f : 1.0f;
 }
 

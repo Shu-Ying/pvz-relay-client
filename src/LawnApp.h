@@ -23,6 +23,7 @@
 #define __LAWNAPP_H__
 
 #include "ConstEnums.h"
+#include "Lawn/System/PlantStars.h"
 #include "Lawn/System/RelayPerks.h"
 #include "SexyAppFramework/SexyApp.h"
 #include "SexyAppFramework/misc/KeyCodes.h"
@@ -38,6 +39,7 @@ class SeedChooserScreen;
 class AwardScreen;
 class CreditScreen;
 class PvzpFoley;
+class PlantStarSave;
 class PoolEffect;
 class ZenGarden;
 class PottedPlant;
@@ -102,12 +104,17 @@ public:
 	bool							IsRelayReady() const { return mRelayPickedSeeds; }
 	void							ConfirmRelayReady();
 	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
-	void                            AddRelayPerk(const RelayPerkDefinition& thePerk) { mRelayPerks.AddLevel(thePerk); }
+	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
 	void                            RecordSunflowerSun();
 	std::optional<int64_t>          GetSunflowerSun();
+	PlantStarSave*                  GetPlantStarSave();
+	void                            RecordPlantStat(SeedType thePlant, PlantStarStat theStat, int64_t theAmount);
+	int64_t                         GetPlantStat(SeedType thePlant, PlantStarStat theStat);
+	std::optional<int64_t>          GetPlantStatOptional(SeedType thePlant, PlantStarStat theStat);
 	void                            SavePlantStars();
+	void                            ToggleMaxUnlockedPlantStars();
 	bool                            TrySpendRelayCoins(int theAmount);
 	void							LeaveRelayRoom();
 
@@ -124,6 +131,8 @@ private:
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	PlayerInfo*                     CoinProfile() const;
+	static int                      GetProfileSeedsAvailable(const PlayerInfo& theProfile);
+	bool                            ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType);
 
 	void							UpdateRelayRoom();
 	void							LoadRelayRoomMatch();

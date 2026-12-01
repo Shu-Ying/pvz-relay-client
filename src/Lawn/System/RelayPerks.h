@@ -2,6 +2,7 @@
 
 #include "../../ConstEnums.h"
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -18,6 +19,16 @@ enum class RelayPerkEffect
 	PeaChaos
 };
 
+enum class RelayPerkQuality : uint8_t { None, Silver, Gold, Prismatic };
+
+class LawnApp;
+
+struct PlantStarRequirement
+{
+	SeedType plant;
+	int stars;
+};
+
 struct RelayPerkDefinition
 {
 	std::string_view id;
@@ -29,6 +40,16 @@ struct RelayPerkDefinition
 	int percentPerLevel;
 	int maxLevel = 0;
 	std::span<const SeedType> plants{};
+	// All entries must be met (AND) before the perk can be offered.
+	std::span<const PlantStarRequirement> starRequirements{};
+	RelayPerkQuality quality = RelayPerkQuality::Gold;
+	std::array<int, 3> qualityPercents{};
+	constexpr bool IsCommon() const { return quality == RelayPerkQuality::None; }
+	int Percent(RelayPerkQuality theQuality) const
+	{
+		const auto aTier = static_cast<std::size_t>(theQuality);
+		return IsCommon() && aTier >= 1 && aTier <= qualityPercents.size() ? qualityPercents[aTier - 1] : percentPerLevel;
+	}
 };
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
@@ -36,22 +57,26 @@ std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
 class RelayPerkState
 {
 public:
-	bool CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds) const;
-	void AddLevel(const RelayPerkDefinition& thePerk);
-	int Damage(int theBase, SeedType thePlant) const;
-	int PlantHealth(int theBase, SeedType thePlant) const;
-	int Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant = SEED_NONE) const;
-	int SeedCooldown(int theBase, SeedType thePlant) const;
+	bool CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp = nullptr) const;
+	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
+	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
+	std::int64_t DamageBonusPercent(SeedType thePlant) const;
+	int PlantHealth(int theBase, SeedType thePlant, int theExtraPercent = 0) const;
+	int Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant = SEED_NONE, int theExtraPercent = 0, int theMinInterval = 12) const;
+	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0) const;
+	int ArmTime(int theBase, SeedType thePlant, int theReducePercent = 0) const;
 	bool HasEffect(RelayPerkEffect theEffect, SeedType thePlant) const;
 
 private:
 	struct HeldPerk
 	{
 		const RelayPerkDefinition* definition;
+		RelayPerkQuality quality;
 		int level;
 	};
 
 	std::vector<HeldPerk> mHeldPerks;
+	std::int64_t SelectedCount(const RelayPerkDefinition& thePerk) const;
 
 	std::int64_t SumPercent(RelayPerkEffect theEffect, SeedType thePlant) const;
 };

@@ -23,8 +23,11 @@
 #define __ALMANACDIALOG_H__
 
 #include "LawnDialog.h"
+#include "../System/TypingCheck.h"
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 constexpr const int NUM_ALMANAC_SEEDS = 49;
 constexpr const int NUM_ALMANAC_ZOMBIES = 26;
@@ -42,6 +45,7 @@ class Plant;
 class Zombie;
 class LawnApp;
 class GameButton;
+class LawnStoneButton;
 class Reanimation;
 class AlmanacDialog : public LawnDialog
 {
@@ -51,8 +55,16 @@ private:
 		ALMANAC_BUTTON_CLOSE = 0,
 		ALMANAC_BUTTON_PLANT = 1,
 		ALMANAC_BUTTON_ZOMBIE = 2,
-		ALMANAC_BUTTON_INDEX = 3
+		ALMANAC_BUTTON_INDEX = 3,
+		ALMANAC_BUTTON_STAR_EFFECTS = 4
 	};
+	std::unique_ptr<LawnStoneButton> mStarEffectsButton;
+	TypingCheck mMaxUnlockedStarsCode;
+	std::optional<uint64_t> mTitlePressStart;
+	bool mTitlePressed = false;
+	void CheckTitleHold();
+	void UpdateStarEffectsButton();
+	void ShowStarEffects();
 
 public:
 	LawnApp*					mApp;
@@ -73,6 +85,7 @@ public:
 	~AlmanacDialog() override;
 
 	void						ClearPlantsAndZombies();
+	void						AddedToManager(WidgetManager* theWidgetManager) override;
 	void						RemovedFromManager(WidgetManager* theWidgetManager) override;
 	void						SetupPlant();
 	void						SetupZombie();
@@ -91,7 +104,10 @@ public:
 	ZombieType					ZombieHitTest(int x, int y);
 	void						MouseUp(int x, int y, int theClickCount) override;
 	void						MouseDown(int x, int y, int theClickCount) override;
-	void						KeyDown(KeyCode theKey) override;
+	void						MouseDrag(int x, int y) override;
+	void						LostFocus() override;
+	void						KeyDown(KeyCode theKey, bool theIsRepeat) override;
+	void						ButtonDepress(int theId) override;
 //	virtual void				KeyChar(char theChar);
 
 	static ZombieType			GetZombieType(int theIndex);

@@ -964,6 +964,15 @@ void SeedBank::Draw(Graphics* g)
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		SeedPacket* aSeedPacket = &mSeedPackets[i];
+		if (aShowShortcuts && mApp->IsRelayRoomMatch() && aSeedPacket->mPacketType == SEED_NONE)
+		{
+			Graphics aSlot(*g);
+			const Rect aRect(aSeedPacket->mX + 1, aSeedPacket->mY + 1, aSeedPacket->mWidth - 2, aSeedPacket->mHeight - 2);
+			aSlot.SetColor(Color(0, 0, 0, 65));
+			aSlot.FillRect(aRect);
+			aSlot.SetColor(Color(213, 198, 163, 110));
+			aSlot.DrawRect(aRect);
+		}
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);

@@ -32,6 +32,8 @@
 #include "System/SaveGame.h"
 #include "Widget/LawnDialog.h"
 #include "System/PlayerInfo.h"
+#include "System/AttributeResolution.h"
+#include "System/PlantStars.h"
 #include "System/PoolEffect.h"
 #include "System/TypingCheck.h"
 #include "Widget/StoreScreen.h"
@@ -253,6 +255,7 @@ void BoardInitForPlayer()
 
 void Board::DisposeBoard()
 {
+	mDoomRadiationFields.clear();
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 		mApp->mZenGarden->LeaveGarden();
 	if (mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -1292,6 +1295,7 @@ void Board::FreezeEffectsForCutscene(bool theFreeze)
 
 void Board::InitSurvivalStage()
 {
+	mDoomRadiationFields.clear();
 	RefreshSeedPacketFromCursor();
 	mApp->mSoundSystem->GamePause(true);
 	FreezeEffectsForCutscene(true);
@@ -1366,6 +1370,7 @@ void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
 
 void Board::InitLevel()
 {
+	mDoomRadiationFields.clear();
 	mMainCounter = 0;
 	mNextWaveCooldown = 0;
 	mBoardUpdateCounter = 0;
@@ -1689,38 +1694,293 @@ bool Board::ChooseSeedsOnCurrentLevel()
 	return (!mApp->IsFirstTimeAdventureMode() || mLevel > 7);
 }
 
-void Board::ApplyRelayOpeningPerk(const RelayPerkDefinition* thePerk)
+void Board::ApplyRelayOpeningResources()
 {
-	if (thePerk)
-		mApp->AddRelayPerk(*thePerk);
 	mSunMoney = 50;
 	mSunCountDown = mApp->GetRelayPerks().Interval(mSunCountDown, RelayPerkEffect::FallingSunRate);
 }
 
-int Board::RelayPlantInterval(int theTicks, SeedType thePlant) const
+int Board::RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent) const
 {
-	return mApp->GetRelayPerks().Interval(theTicks, RelayPerkEffect::PlantRate, thePlant);
+	return mApp->GetRelayPerks().Interval(theTicks, RelayPerkEffect::PlantRate, thePlant, StarRatePercent(thePlant) + theExtraRatePercent);
 }
 
-int Board::RelayPlantDamage(int theDamage, SeedType thePlant) const
+int Board::GetLilypadAuraRateAt(int theCol, int theRow) const
 {
-	return mApp->GetRelayPerks().Damage(theDamage, thePlant);
+	if (mApp->IsIZombieLevel() || theCol < 0 || theCol >= MAX_GRID_SIZE_X || theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
+		return 0;
+	const PlantStarTier aStar = ActivePlantStarEffects(SeedType::SEED_LILYPAD);
+	if (aStar.lilyAuraPerAdjPercent <= 0 || aStar.lilyAuraMaxAdj <= 0)
+		return 0;
+	for (Plant* aPlant : mPlants)
+	{
+		if (aPlant->mDead || aPlant->mSquished)
+			continue;
+		if (aPlant->mSeedType == SeedType::SEED_LILYPAD && aPlant->mPlantCol == theCol && aPlant->mRow == theRow)
+		{
+			return std::min(aStar.lilyAuraMaxAdj, aPlant->mLilyAdjacentCount) * aStar.lilyAuraPerAdjPercent;
+		}
+	}
+	return 0;
 }
 
-int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile) const
+void Board::RefreshLilypadAurasAround(int theCol, int theRow)
 {
-	const auto aSource = mRelayProjectileSources.find(theProjectile);
-	return RelayPlantDamage(theDamage, aSource == mRelayProjectileSources.end() ? SEED_NONE : aSource->second);
+	auto aFindLivingLilypad = [this](int theX, int theY) -> Plant*
+	{
+		if (theX < 0 || theX >= MAX_GRID_SIZE_X || theY < 0 || theY >= MAX_GRID_SIZE_Y)
+			return nullptr;
+		for (Plant* aPlant : mPlants)
+		{
+			if (!aPlant->mDead && !aPlant->mSquished &&
+				aPlant->mSeedType == SeedType::SEED_LILYPAD &&
+				aPlant->mPlantCol == theX && aPlant->mRow == theY)
+			{
+				return aPlant;
+			}
+		}
+		return nullptr;
+	};
+
+	const PlantStarTier aStar = ActivePlantStarEffects(SeedType::SEED_LILYPAD);
+	const bool aAuraActive = !mApp->IsIZombieLevel() && aStar.lilyAuraPerAdjPercent > 0 && aStar.lilyAuraMaxAdj > 0;
+	constexpr int kOffsets[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+	for (const auto& [aDx, aDy] : kOffsets)
+	{
+		const int aX = theCol + aDx;
+		const int aY = theRow + aDy;
+		if (aX < 0 || aX >= MAX_GRID_SIZE_X || aY < 0 || aY >= MAX_GRID_SIZE_Y)
+			continue;
+
+		Plant* aLily = aFindLivingLilypad(aX, aY);
+		int aRateBonus = 0;
+		if (aLily)
+		{
+			int aAdj = 0;
+			if (aFindLivingLilypad(aX - 1, aY)) ++aAdj;
+			if (aFindLivingLilypad(aX + 1, aY)) ++aAdj;
+			if (aFindLivingLilypad(aX, aY - 1)) ++aAdj;
+			if (aFindLivingLilypad(aX, aY + 1)) ++aAdj;
+			aLily->mLilyAdjacentCount = aAdj;
+			if (aAuraActive)
+				aRateBonus = std::min(aStar.lilyAuraMaxAdj, aAdj) * aStar.lilyAuraPerAdjPercent;
+		}
+
+		for (Plant* aPlant : mPlants)
+		{
+			if (aPlant->mDead || aPlant->mPlantCol != aX || aPlant->mRow != aY)
+				continue;
+			aPlant->mLilyAuraRatePercent = (aLily && aPlant != aLily) ? aRateBonus : 0;
+		}
+	}
+}
+
+int Board::RelayPlantArmTime(int theTicks, SeedType thePlant) const
+{
+	return mApp->GetRelayPerks().ArmTime(theTicks, thePlant, ActivePlantStarEffects(thePlant).armTimeReducePercent);
+}
+
+int64_t Board::PlantDamageBonusPercent(SeedType thePlant) const
+{
+	return mApp->GetRelayPerks().DamageBonusPercent(thePlant) + StarDamagePercent(thePlant);
+}
+
+int Board::LocalPlantOwnerId() const
+{
+	return mApp->IsRelayRoomMatch() && mApp->mRelay ? mApp->mRelay->GetRoom().self : -1;
+}
+
+bool Board::IsLocalPlantOwner(int theOwnerPlayerId) const
+{
+	return theOwnerPlayerId < 0 || theOwnerPlayerId == LocalPlantOwnerId();
+}
+
+void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent)
+{
+	constexpr unsigned int aDamageFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+	const Rect anOrigin = theZombie.GetZombieRect();
+	const int aCenterX = anOrigin.mX + anOrigin.mWidth / 2;
+	for (Zombie* aTarget : mZombies)
+	{
+		if (aTarget->mRow != theZombie.mRow || aTarget->mFrostPulseCooldown > 0 || !aTarget->CanReceiveMushroomDamage())
+			continue;
+		const Rect aBounds = aTarget->GetZombieRect();
+		if (aTarget != &theZombie && std::abs(aBounds.mX + aBounds.mWidth / 2 - aCenterX) > IceShroomAftershock::RadiusPx)
+			continue;
+
+		aTarget->mFrostPulseCooldown = IceShroomAftershock::TargetCooldown;
+		const auto aBonus = theDamageBonusPercent + CorrosionBonusPercent(aTarget, aDamageFlags);
+		const int aDamage = AttributeResolution::ResolveAdditiveValue(IceShroomAftershock::Damage, 0.0, aBonus / 100.0);
+		aTarget->TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal, theOwnerPlayerId);
+		if (!aTarget->IsDeadOrDying())
+		{
+			aTarget->ApplyChill(false);
+			if (!aTarget->mInPool)
+				aTarget->AddFreezeMeter(IceShroomAftershock::FreezeMeter);
+		}
+	}
+}
+
+void Board::AddDoomRadiation(int theCol, int theRow, int theOwnerPlayerId, int64_t theDamageBonusPercent)
+{
+	mDoomRadiationFields.push_back({theRow, theCol, DoomShroomRadiation::Duration,
+		DoomShroomRadiation::TickInterval, theOwnerPlayerId, theDamageBonusPercent});
+}
+
+void Board::UpdateDoomRadiation()
+{
+	if (mDoomRadiationFields.empty())
+		return;
+	if (mApp->mGameScene != GameScenes::SCENE_PLAYING || mLevelComplete || HasLevelAwardDropped())
+	{
+		mDoomRadiationFields.clear();
+		return;
+	}
+
+	constexpr unsigned int aDamageFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+	for (auto& aField : mDoomRadiationFields)
+	{
+		--aField.mRemainingTimer;
+		if (--aField.mTickTimer > 0)
+			continue;
+		aField.mTickTimer = DoomShroomRadiation::TickInterval;
+		const int aLeftCol = std::max(0, aField.mCenterCol - DoomShroomRadiation::GridRadius);
+		const int aRightCol = std::min(MAX_GRID_SIZE_X - 1, aField.mCenterCol + DoomShroomRadiation::GridRadius);
+		const int aLeftX = GridToPixelX(aLeftCol, aField.mCenterRow);
+		const int aRightX = GridToPixelX(aRightCol + 1, aField.mCenterRow);
+		for (Zombie* aTarget : mZombies)
+		{
+			if (std::abs(aTarget->mRow - aField.mCenterRow) > DoomShroomRadiation::GridRadius ||
+				aTarget->mRadiationTickCooldown > 0 || !aTarget->CanReceiveMushroomDamage())
+				continue;
+			const Rect aBounds = aTarget->GetZombieRect();
+			const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+			if (aCenterX < aLeftX || aCenterX >= aRightX)
+				continue;
+
+			aTarget->mRadiationTickCooldown = DoomShroomRadiation::TickInterval;
+			const auto aBonus = aField.mDamageBonusPercent + CorrosionBonusPercent(aTarget, aDamageFlags);
+			const int aDamage = AttributeResolution::ResolveAdditiveValue(DoomShroomRadiation::Damage, 0.0, aBonus / 100.0);
+			aTarget->TakeDamage(aDamage, aDamageFlags, SEED_DOOMSHROOM, DamageTag::Normal, aField.mOwnerPlayerId);
+		}
+	}
+	std::erase_if(mDoomRadiationFields, [](const DoomRadiationField& theField) { return theField.mRemainingTimer <= 0; });
+}
+
+int Board::RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier, const Zombie* theTarget, unsigned int theDamageFlags, int theExtraPercent) const
+{
+	const int aCorrosion = thePlant != SEED_NONE ? CorrosionBonusPercent(theTarget, theDamageFlags) : 0;
+	return mApp->GetRelayPerks().Damage(theDamage, thePlant, StarDamagePercent(thePlant) + aCorrosion + theExtraPercent, theIndependentMultiplier);
+}
+
+int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit, const Zombie* theTarget, bool theBlockedBySecondaryArmor, unsigned int theDamageFlags)
+{
+	const SeedType aSource = RelayProjectileSource(theProjectile);
+	const PlantStarTier aStar = ActivePlantStarEffects(aSource);
+	// Acid corrosion applies to any plant damage (direct or splash), injected
+	// into the attacker's additive pool; zombie-source projectiles are exempt.
+	int aExtraPercent = aSource != SEED_NONE ? CorrosionBonusPercent(theTarget, theDamageFlags) : 0;
+	if (theDirectHit)
+	{
+		aExtraPercent += aStar.damagePercent;
+		aExtraPercent += BurstFocusPercent(theProjectile, theTarget);
+		if (aStar.chilledDamagePercent > 0 && theTarget && theTarget->mChilledCounter > 0 && !theBlockedBySecondaryArmor)
+		{
+			aExtraPercent += aStar.chilledDamagePercent;
+		}
+		// Long-range aim: distance from the firing origin snapshotted on the
+		// projectile, measured against the target at impact (plant may be gone).
+		if (aStar.longRangeDamagePercent > 0 && theProjectile && theTarget &&
+			std::abs(theTarget->mPosX - theProjectile->mOriginX) >= static_cast<float>(aStar.longRangePx))
+		{
+			aExtraPercent += aStar.longRangeDamagePercent;
+		}
+	}
+	const double anIndependentMultiplier = (theDirectHit && theProjectile && (theProjectile->mIsBigPea || theProjectile->mIsSniper)) ? 2.0 : 1.0;
+	return mApp->GetRelayPerks().Damage(theDamage, aSource, aExtraPercent, anIndependentMultiplier);
+}
+
+SeedType Board::RelayProjectileSource(const Projectile* theProjectile) const
+{
+	return theProjectile ? theProjectile->mSourcePlant : SEED_NONE;
+}
+
+int Board::CorrosionBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags) const
+{
+	if (!theTarget || theTarget->mCorrodedTimer <= 0)
+		return 0;
+	const PlantStarTier aFume = ActivePlantStarEffects(SeedType::SEED_FUMESHROOM);
+	if (aFume.corrodeBonusPercent <= 0)
+		return 0;
+	// First effective absorbing layer decides the bonus: an intact secondary
+	// shield that this attack does not pierce, or any primary helm, counts as
+	// armor (+extra); piercing/bypassing attacks reaching the body get the base.
+	const bool aShieldAbsorbs = theTarget->mShieldType != ShieldType::SHIELDTYPE_NONE && theTarget->mShieldHealth > 0 &&
+		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
+		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY));
+	const bool aHelmAbsorbs = theTarget->mHelmType != HelmType::HELMTYPE_NONE && theTarget->mHelmHealth > 0;
+	return aFume.corrodeBonusPercent + ((aShieldAbsorbs || aHelmAbsorbs) ? aFume.corrodeArmorExtraPercent : 0);
+}
+
+int Board::BurstFocusPercent(const Projectile* theProjectile, const Zombie* theTarget)
+{
+	if (!theProjectile || theProjectile->mBurstId <= 0 || !theTarget)
+		return 0;
+	const Plant* aSource = mPlants.DataArrayTryToGet(static_cast<unsigned int>(theProjectile->mSourcePlantId));
+	if (!aSource || aSource->mDead)
+		return 0;
+	const PlantStarTier aStar = ActivePlantStarEffects(aSource->mSeedType);
+	if (aStar.burstFocusDamagePercent <= 0)
+		return 0;
+	// Armor hits count as hits on the zombie itself; the check happens before
+	// shield/helm absorption so blocked shots still advance the combo.
+	const int aZombieId = ZombieGetID(const_cast<Zombie*>(theTarget));
+	return aSource->HasBurstHit(theProjectile->mBurstId, aZombieId) ? aStar.burstFocusDamagePercent : 0;
+}
+
+void Board::RecordProjectileBurstHit(const Projectile* theProjectile, Zombie* theTarget)
+{
+	if (!theProjectile || theProjectile->mBurstId <= 0 || !theTarget)
+		return;
+	Plant* aSource = mPlants.DataArrayTryToGet(static_cast<unsigned int>(theProjectile->mSourcePlantId));
+	if (aSource && !aSource->mDead)
+		aSource->RecordBurstHit(theProjectile->mBurstId, ZombieGetID(theTarget));
+}
+
+PlantStarTier Board::ActivePlantStarEffects(SeedType thePlant) const
+{
+	if (mApp->IsIZombieLevel())
+		return {};
+	const auto* aLine = FindPlantStarLine(thePlant);
+	return aLine ? PlantStarEffects(*aLine, mApp->GetPlantStat(thePlant, aLine->stat)) : PlantStarTier{};
+}
+
+int Board::StarRatePercent(SeedType thePlant) const
+{
+	return ActivePlantStarEffects(thePlant).ratePercent;
+}
+
+int Board::StarDamagePercent(SeedType thePlant) const
+{
+	return ActivePlantStarEffects(thePlant).damagePercent;
 }
 
 int Board::RelayPlantHealth(int theHealth, SeedType thePlant) const
 {
-	return mApp->GetRelayPerks().PlantHealth(theHealth, thePlant);
+	return mApp->GetRelayPerks().PlantHealth(theHealth, thePlant, ActivePlantStarEffects(thePlant).healthPercent);
 }
 
 int Board::RelaySeedCooldown(int theTicks, SeedType thePlant) const
 {
-	return mApp->GetRelayPerks().SeedCooldown(theTicks, thePlant);
+	return mApp->GetRelayPerks().SeedCooldown(theTicks, thePlant, ActivePlantStarEffects(thePlant).cooldownReducePercent);
+}
+
+int Board::RelayPlantRadius(int theBaseRadius, SeedType thePlant) const
+{
+	const int aPercent = ActivePlantStarEffects(thePlant).radiusPercent;
+	if (aPercent <= 0)
+		return theBaseRadius;
+	return std::max(1, static_cast<int>(std::lround(static_cast<double>(theBaseRadius) * (1.0 + static_cast<double>(aPercent) / 100.0))));
 }
 
 bool Board::RelayPeaDoubleShot(SeedType thePlant) const
@@ -2139,6 +2399,8 @@ Plant* Board::NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 	Plant* aPlant = mPlants.DataArrayAlloc();
 	aPlant->mIsOnBoard = true;
 	aPlant->PlantInitialize(theGridX, theGridY, theSeedType, theImitaterType);
+	if (theSeedType == SeedType::SEED_LILYPAD)
+		RefreshLilypadAurasAround(theGridX, theGridY);
 	return aPlant;
 }
 
@@ -2186,11 +2448,34 @@ void Board::DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant)
 	}
 }
 
-Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType)
+Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theSkipStarArmor)
 {
 	Plant* aPlant = NewPlant(theGridX, theGridY, theSeedType, theImitaterType);
+	aPlant->mSkipStarArmor = theSkipStarArmor;
 	DoPlantingEffects(theGridX, theGridY, aPlant);
 	mChallenge->PlantAdded(aPlant);
+
+	// Imitater morph also goes through AddPlant, but with theSeedType set to the
+	// imitated plant, so only actual player plantings count as usage.
+	if (theSeedType == SeedType::SEED_IMITATER)
+		mApp->RecordPlantStat(SeedType::SEED_IMITATER, PlantStarStat::TimesUsed, 1);
+
+	if (!mApp->IsIZombieLevel())
+	{
+		const PlantStarTier aStar = ActivePlantStarEffects(theSeedType);
+		if (aStar.instantSun && aPlant->IsInPlay() && !HasLevelAwardDropped() &&
+			mApp->mGameMode != GameMode::GAMEMODE_UPSELL &&
+			mApp->mGameMode != GameMode::GAMEMODE_INTRO &&
+			!(mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT))
+		{
+			aPlant->TriggerProductionEvent();
+		}
+		if (!theSkipStarArmor && aStar.initialArmor > 0)
+		{
+			aPlant->mArmorHealth = aStar.initialArmor;
+			aPlant->mArmorMaxHealth = aStar.initialArmor;
+		}
+	}
 
 	int aSunPlantsCount = CountPlantByType(SeedType::SEED_SUNSHROOM) + CountPlantByType(SeedType::SEED_SUNFLOWER);
 	if (aSunPlantsCount > mMaxSunPlants)
@@ -2445,18 +2730,16 @@ bool Board::HasValidCobCannonSpot()
 	return false;
 }
 
-Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant)
+Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant, bool theIsSniper)
 {
 	Projectile* aProjectile = mProjectiles.DataArrayAlloc();
-	aProjectile->ProjectileInitialize(theX, theY, theRenderOrder, theRow, theProjectileType);
-	if (theSourcePlant != SEED_NONE && mApp->IsRelayRoomMatch())
-		mRelayProjectileSources.emplace(aProjectile, theSourcePlant);
+	aProjectile->ProjectileInitialize(theX, theY, theRenderOrder, theRow, theProjectileType, theIsSniper);
+	aProjectile->mSourcePlant = theSourcePlant;
 	return aProjectile;
 }
 
 void Board::FreeAllProjectiles()
 {
-	mRelayProjectileSources.clear();
 	mProjectiles.DataArrayFreeAll();
 }
 
@@ -3928,10 +4211,12 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 		}
 		aNormalPlant->Die();
 	}
+	bool aWallnutFirstAid = false;
 	if ((aPlantingSeedType == SeedType::SEED_WALLNUT || aPlantingSeedType == SeedType::SEED_TALLNUT) && aNormalPlant)
 	{
 		if (aNormalPlant->mSeedType == aPlantingSeedType)
 		{
+			aWallnutFirstAid = true;
 			aNormalPlant->Die();
 		}
 	}
@@ -3972,14 +4257,14 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN)
 	{
-		AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
+		AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
 		Coin* aCoin = mCoins.DataArrayTryToGet(mCursorObject->mCoinID);
 		mCursorObject->mCoinID = CoinID::COINID_NULL;
 		aCoin->Die();
 	}
 	else if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
 	{
-		Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType);
+		Plant* aPlant = AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid);
 		if (aIsAwake)
 		{
 			aPlant->SetSleeping(false);
@@ -4004,11 +4289,13 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 			if (aRow == aGridY || CanPlantAt(aGridX, aRow, aPlantingSeedType) != PlantingReason::PLANTING_OK)
 				continue;
 
+			bool aRowWallnutFirstAid = false;
 			if (aPlantingSeedType == SeedType::SEED_WALLNUT || aPlantingSeedType == SeedType::SEED_TALLNUT)
 			{
 				aNormalPlant = GetTopPlantAt(aGridX, aRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
 				if (aNormalPlant && aNormalPlant->mSeedType == aPlantingSeedType)
 				{
+					aRowWallnutFirstAid = true;
 					aNormalPlant->Die();
 				}
 			}
@@ -4020,7 +4307,7 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 					aPumpkinPlant->Die();
 				}
 			}
-			AddPlant(aGridX, aRow, mCursorObject->mType, mCursorObject->mImitaterType);
+			AddPlant(aGridX, aRow, mCursorObject->mType, mCursorObject->mImitaterType, aRowWallnutFirstAid);
 		}
 	}
 
@@ -4512,7 +4799,7 @@ namespace
 {
 const Rect SpectatorReturn(562, 552, 231, 44);
 const Rect SpectatorResume(516, 107, 268, 44);
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 const Rect SpectatorGift(650, 51, 140, 44);
 #endif
 const Rect SpectatorSupportGift(12, 458, 205, 44);
@@ -4527,7 +4814,7 @@ const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int s
 	return member != members.end() ? &*member : nullptr;
 }
 
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 std::vector<const RelayClient::RoomMember*> RelayGiftMembers(const RelayClient& relay)
 {
 	std::vector<const RelayClient::RoomMember*> members;
@@ -4568,7 +4855,7 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 		relay.SetManualPause(false);
 		return true;
 	}
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (left && SpectatorGift.Contains(x, y))
 	{
 		if (!CanUseRelayGiftButton(*this, relay))
@@ -4625,7 +4912,7 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 			RefreshSeedPacketFromCursor();
 			relay.WatchTeammate(seat);
 		}
-#ifndef PVZ_RELAY_ANDROID_P2P
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 		else if (!relay.BlocksBattle())
 		{
 			const auto* member = RelayMemberBySeat(relay, seat);
@@ -4669,7 +4956,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 				if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
 					continue;
 				mIgnoreMouseUp = true;
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 				if (theClickCount > 0)
 					relay->GiftSun(*this, teammates[i].seat);
 #endif
@@ -5279,6 +5566,16 @@ void Board::SpawnZombieWave()
 
 void Board::UpdateGameObjects()
 {
+	// Advance target cooldowns before any source can hit this tick.
+	for (Zombie* aZombie : mZombies)
+	{
+		if (aZombie->mFrostPulseCooldown > 0)
+			--aZombie->mFrostPulseCooldown;
+		if (aZombie->mRadiationTickCooldown > 0)
+			--aZombie->mRadiationTickCooldown;
+	}
+	UpdateDoomRadiation();
+
 	for (Plant* aPlant : mPlants)
 	{
 		if (aPlant->mDead)
@@ -6030,6 +6327,11 @@ void Board::Update()
 
 	Widget::Update();
 	MarkDirty();
+	if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_PLAYING &&
+		mSeedBank->mNumPackets < GetNumSeedsInBank())
+	{
+		mSeedBank->UpdateWidth();
+	}
 
 	// The room still blocks battle during selection, but its level intro must advance.
 	const bool aRelayChoosing = mApp->mRelay && mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO &&
@@ -7587,7 +7889,7 @@ void Board::DrawHealthBars(Graphics* g)
 		{
 			aBarY = aBounds.mY + aBounds.mHeight - 8;
 		}
-		aAddMeter(aBounds, aBarY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth, Color(126, 227, 106));
+		aAddMeter(aBounds, aBarY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth, Color(126, 227, 106), aPlant->mArmorHealth, aPlant->mArmorMaxHealth);
 	}
 
 	if (mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
@@ -7604,6 +7906,18 @@ void Board::DrawHealthBars(Graphics* g)
 			int aMaxArmor = aZombie->mHelmMaxHealth + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
 			const bool aFromRelay = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
 			aAddMeter(aBounds, aBounds.mY - 6, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay);
+			if ((aZombie->mFreezeMeter > 0.0f || aZombie->mIceTrapCounter > 0) && aLawnRect.Intersects(aBounds))
+			{
+				constexpr int aBarWidth = 36;
+				const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+				const int aFreezeY = aBounds.mY - 1;
+				const float aFraction = aZombie->mIceTrapCounter > 0 ? 1.0f : std::clamp(aZombie->mFreezeMeter, 0.0f, 1.0f);
+				const int aFilledWidth = std::max(1, static_cast<int>(std::lround(aFraction * aBarWidth)));
+				aGraphics.SetColor(Color(26, 25, 30));
+				aGraphics.FillRect(aCenterX - aBarWidth / 2 - 1, aFreezeY - 1, aBarWidth + 2, 4);
+				aGraphics.SetColor(aZombie->mIceTrapCounter > 0 ? Color(160, 232, 255) : Color(96, 200, 255));
+				aGraphics.FillRect(aCenterX - aBarWidth / 2, aFreezeY, aFilledWidth, 2);
+			}
 		}
 	}
 
@@ -7917,22 +8231,77 @@ bool Board::IsScaryPotterDaveTalking()
 	return mApp->IsScaryPotterLevel() && mNextSurvivalStageCounter > 0 && mApp->mCrazyDaveState != CrazyDaveState::CRAZY_DAVE_OFF;
 }
 
-static void DrawRelayNickname(Graphics* g, const Rect& thePortrait, std::string_view theName)
+static void DrawRelayTooltip(Graphics* g, const Rect& theAnchor, std::string_view theText, bool theBelow = false)
 {
 	Graphics aTip(*g);
 	_Font* aFont = FONT_PICO129;
 	constexpr int aPadding = 6;
-	const int aWidth = std::min(aFont->StringWidth(theName) + 2 * aPadding, BOARD_WIDTH - 16);
+	const int aWidth = std::min(aFont->StringWidth(theText) + 2 * aPadding, BOARD_WIDTH - 16);
 	const int aHeight = aFont->GetHeight() + 6;
-	const int anX = std::clamp(thePortrait.mX + (thePortrait.mWidth - aWidth) / 2, 8, BOARD_WIDTH - aWidth - 8);
-	const int aY = thePortrait.mY - aHeight - 5;
+	const int anX = std::clamp(theAnchor.mX + (theAnchor.mWidth - aWidth) / 2, 8, BOARD_WIDTH - aWidth - 8);
+	const int aY = theBelow ? theAnchor.mY + theAnchor.mHeight + 5 : theAnchor.mY - aHeight - 5;
 	aTip.SetColor(Color(255, 255, 200));
 	aTip.FillRect(anX, aY, aWidth, aHeight);
 	aTip.SetColor(Color::Black);
 	aTip.DrawRect(anX, aY, aWidth - 1, aHeight - 1);
 	aTip.ClipRect(anX + aPadding, aY + 1, aWidth - 2 * aPadding, aHeight - 2);
 	aTip.SetFont(aFont);
-	aTip.DrawString(theName, anX + aPadding, aY + 3 + aFont->GetAscent());
+	aTip.DrawString(theText, anX + aPadding, aY + 3 + aFont->GetAscent());
+}
+
+void Board::ReportRelayKill(Zombie* theZombie)
+{
+	if (!mApp->IsRelayRoomMatch() || !mApp->mRelay || mApp->mGameScene != SCENE_PLAYING ||
+		theZombie->mMindControlled || theZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE)
+		return;
+
+	const auto id = ZombieGetID(theZombie);
+	if (!mApp->mRelay->IsTransferring(id) && mRelayCreditedKills.insert(id).second)
+		mApp->mRelay->ReportKill(theZombie->mZombieType);
+}
+
+void Board::DrawRelayProgress(Graphics* g)
+{
+	const auto& relay = *mApp->mRelay;
+	const auto& room = relay.GetRoom();
+	if (!room.hasProgress || mApp->mGameScene != SCENE_PLAYING || relay.SpectatorTarget())
+		return;
+
+	const int level = room.level;
+	const bool atMax = level == 5;
+	const int requiredExperience = atMax ? 0 : 100 + (level - 1) * 50;
+	const Rect panel(mSeedBank->mX, mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 33);
+	const Rect bar(panel.mX + 2, panel.mY + 26, panel.mWidth - 4, 5);
+	Graphics display(*g);
+	display.SetColor(Color(23, 37, 15));
+	display.FillRect(panel);
+	display.SetColor(Color(63, 79, 37));
+	display.FillRect(bar);
+	display.SetColor(Color(139, 203, 67));
+	const int filled = atMax ? bar.mWidth : bar.mWidth * room.experience / requiredExperience;
+	display.FillRect(bar.mX, bar.mY, filled, bar.mHeight);
+
+	const auto* member = RelayMemberBySeat(relay, room.self);
+	const auto name = member && !member->name.empty() ? member->name : mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+	if (member)
+		mApp->mReanimatorCache->DrawRelayAvatar(&display, Rect(panel.mX + 3, panel.mY + 1, 24, 24), member->avatar);
+	const auto levelLabel = std::vformat(mApp->GetString("RELAY_PLAYER_LEVEL", "Level {}"), std::make_format_args(level));
+	_Font* font = FONT_PICO129;
+	const int nameWidth = std::clamp(font->StringWidth(name), 0, 155);
+	const int levelX = panel.mX + 43 + nameWidth;
+	PvzpDrawString(&display, levelLabel, levelX, panel.mY + 17, font, Color(220, 239, 178), DS_ALIGN_LEFT);
+	Graphics nameGraphics(display);
+	nameGraphics.ClipRect(panel.mX + 33, panel.mY, nameWidth, 25);
+	PvzpDrawString(&nameGraphics, name, panel.mX + 33, panel.mY + 17, font, Color::White, DS_ALIGN_LEFT);
+
+	if (mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0 &&
+		panel.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY))
+	{
+		const auto text = atMax ? mApp->GetString("RELAY_PLAYER_MAX_LEVEL", "Max Level") :
+			std::vformat(mApp->GetString("RELAY_PLAYER_EXPERIENCE", "Experience {} / {}"),
+				std::make_format_args(room.experience, requiredExperience));
+		DrawRelayTooltip(g, panel, text, true);
+	}
 }
 
 void Board::DrawRelaySupport(Graphics* g)
@@ -7977,7 +8346,7 @@ void Board::DrawRelaySupport(Graphics* g)
 		const Color anInactiveColor(208, 198, 172);
 		PvzpDrawString(g, std::to_string(teammate.seat), aLabelX, rect.mY + 19,
 			FONT_DWARVENTODCRAFT15, teammate.online ? aLabelColor : anInactiveColor, DS_ALIGN_CENTER);
-#ifndef PVZ_RELAY_ANDROID_P2P
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 		const bool canGift = relay.CanGiftSun(*this, teammate.seat);
 		const auto aGiftLabel = GetKeyNameFromCode(RelayClient::GiftShortcutKeys[i]);
 		PvzpDrawString(g, aGiftLabel, aLabelX, rect.mY + 34,
@@ -7987,7 +8356,7 @@ void Board::DrawRelaySupport(Graphics* g)
 		{
 			const auto aName = aMember != aMembers.end() && !aMember->name.empty() ? aMember->name
 				: mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
-			DrawRelayNickname(g, rect, aName);
+			DrawRelayTooltip(g, rect, aName);
 		}
 	}
 }
@@ -8027,6 +8396,9 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 		case ViewStatus::Unavailable:
 			detail = mApp->GetString("RELAY_SPECTATOR_UNAVAILABLE", "View unavailable. Tap the portrait to retry.");
 			break;
+		case ViewStatus::Disabled:
+			detail = mApp->GetString("RELAY_SPECTATOR_DISABLED", "Spectating is disabled on this server.");
+			break;
 		case ViewStatus::Left:
 			detail = mApp->GetString("RELAY_SPECTATOR_LEFT", "Teammate left. Choose another view.");
 			break;
@@ -8054,7 +8426,7 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 	if (relay.HoldsManualPause() && !mApp->GetDialog(Dialogs::DIALOG_NEWOPTIONS))
 		button(SpectatorResume, mApp->GetString("RELAY_SPECTATOR_RESUME", "Resume Game"));
 
-#ifdef PVZ_RELAY_ANDROID_P2P
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	button(SpectatorGift, mApp->GetString("RELAY_GIFT_TOUCH", "Gift"), CanUseRelayGiftButton(*this, relay));
 	if (mRelayGiftListOpen && !relay.BlocksBattle())
 	{
@@ -8087,6 +8459,8 @@ void Board::DrawUITop(Graphics* g)
 		const auto& aRelay = *mApp->mRelay;
 		const bool aRoomMatch = mApp->IsRelayRoomMatch();
 		const char aPhase = aRoomMatch ? aRelay.GetRoom().phase : 'P';
+		if (aRoomMatch && (aPhase == 'P' || aPhase == 'F'))
+			DrawRelayProgress(g);
 		std::string aStatus;
 		std::string aDetail;
 		if (aRoomMatch && mApp->IsLeavingRelayRoom())
@@ -9438,7 +9812,9 @@ void Board::ProcessDeleteQueue()
 		{
 			if (aZombie->mDead)
 			{
-				mIncomingRelayZombies.erase(ZombieGetID(aZombie));
+				const auto id = ZombieGetID(aZombie);
+				mIncomingRelayZombies.erase(id);
+				mRelayCreditedKills.erase(id);
 				mZombies.DataArrayFree(aZombie);
 			}
 		}
@@ -9447,10 +9823,7 @@ void Board::ProcessDeleteQueue()
 		for (Projectile* aProjectile : mProjectiles)
 		{
 			if (aProjectile->mDead)
-			{
-				mRelayProjectileSources.erase(aProjectile);
 				mProjectiles.DataArrayFree(aProjectile);
-			}
 		}
 	}
 	{
@@ -9500,7 +9873,11 @@ bool Board::HasConveyorBeltSeedBank()
 int Board::GetNumSeedsInBank()
 {
 	if (mApp->IsRelayRoomMatch())
-		return RoomSeedSlots;
+	{
+		if (mApp->mRelay && mApp->mRelay->GetRoom().hasProgress)
+			return RoomInitialSeedSlots + (mApp->mRelay->GetRoom().level - 1);
+		return RoomLegacySeedSlots;
+	}
 	if (mApp->IsScaryPotterLevel())
 	{
 		return 1;
@@ -9895,10 +10272,15 @@ void Board::KillAllPlantsInRadius(int theX, int theY, int theRadius)
 {
 	for (Plant* aPlant : mPlants)
 	{
-		if (aPlant->mDead)
+		if (aPlant->mDead || aPlant->IsSquashInvulnerable())
 			continue;
 		if (GetCircleRectOverlap(theX, theY, theRadius, aPlant->GetPlantRect()))
 		{
+			if (aPlant->HasArmor())
+			{
+				aPlant->BreakArmor(nullptr);
+				continue;
+			}
 			mPlantsEaten++;
 			aPlant->Die();
 		}
@@ -10232,9 +10614,10 @@ bool Board::PlantingRequirementsMet(SeedType theSeedType)
 	}
 }
 
-int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theDamage)
+int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage, SeedType theSource, double theIndependentMultiplier)
 {
 	int aKilledZombies = 0;
+	const int64_t aSourceBonus = theSource != SEED_NONE ? PlantDamageBonusPercent(theSource) : 0;
 	for (Zombie* aZombie : mZombies)
 	{
 		if (aZombie->mDead)
@@ -10250,13 +10633,18 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 
 			if (aRowDist <= theRowRange && aRowDist >= -theRowRange && GetCircleRectOverlap(theX, theY, theRadius, aZombieRect))
 			{
+				// Keep the caster's bonus fixed for the cast, even if a kill raises its rank.
+				const int aDamage = theSource != SEED_NONE
+					? AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
+						(aSourceBonus + CorrosionBonusPercent(aZombie, 18U)) / 100.0, theIndependentMultiplier)
+					: theBaseDamage;
 				if (theBurn)
 				{
-					aZombie->ApplyBurn(theDamage);
+					aZombie->ApplyBurn(aDamage, theSource, DamageTag::Explosive);
 				}
 				else
 				{
-					aZombie->TakeDamage(theDamage, 18U);
+					aZombie->TakeDamage(aDamage, 18U, theSource, DamageTag::Explosive);
 				}
 
 				aKilledZombies++;

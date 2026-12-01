@@ -254,6 +254,12 @@ enum DamageFlags : int32_t
 	DAMAGE_DOESNT_LEAVE_BODY = 4,
 	DAMAGE_SPIKE = 5
 };
+enum class DamageTag : int32_t
+{
+	Normal = 0,
+	Fire = 1,
+	Explosive = 2
+};
 enum DamageRangeFlags : int32_t
 {
 	DAMAGES_GROUND,
@@ -322,6 +328,7 @@ enum Dialogs : int32_t
 	DIALOG_ZOMBATAR_DELETE,                     // 52
 	DIALOG_RELAY,
 	DIALOG_RELAY_LOBBY,
+	DIALOG_ALMANAC_STAR_EFFECTS,
 	NUM_DIALOGS
 };
 enum DebugTextMode : int32_t

@@ -21,6 +21,7 @@
 
 #include <format>
 #include <algorithm>
+#include <SDL3/SDL_timer.h>
 #include "../Board.h"
 #include "../Plant.h"
 #include "../Zombie.h"
@@ -41,6 +42,9 @@ bool gZombieDefeated[NUM_ZOMBIE_TYPES] = { false };
 
 namespace
 {
+	const Rect PlantPageTitle(64, 14, BOARD_WIDTH - 128, 52);
+	constexpr uint64_t MaxStarsHoldMs = 10000;
+
 	void DrawAlmanacStar(Graphics* g, int x, int y, bool theReached)
 	{
 		const Point aStar[] = {
@@ -59,55 +63,174 @@ namespace
 		}
 	}
 
-	void DrawSunflowerProgress(Graphics* g, LawnApp* theApp, std::optional<int64_t> aSun)
+	std::string AlmanacStarRewardText(LawnApp* theApp, SeedType theSeed, int theStars)
 	{
-		constexpr int x = 485;
-		constexpr int y = 445;
-		constexpr int width = 258;
-		const Color aTextColor(74, 43, 24);
-		g->SetColor(Color(231, 184, 124));
-		g->FillRect(x, y, width, 69);
-		g->SetColor(Color(152, 104, 62));
-		g->DrawRect(x, y, width, 69);
-		PvzpDrawString(g, theApp->GetString("ALMANAC_STAR_PROGRESS", "Star Progress"),
-			x + 7, y + 14, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
-		if (!aSun)
+		switch (theSeed)
 		{
-			PvzpDrawString(g, theApp->GetString("ALMANAC_STAR_UNAVAILABLE", "Progress unavailable"),
-				x + 7, y + 37, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
-			return;
+		case SEED_SUNFLOWER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_REWARD_ONE", "+12% sun speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
+					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_PEASHOOTER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_PEASHOOTER_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_PEASHOOTER_TWO", "+15% direct hit damage")
+					: theApp->GetString("ALMANAC_STAR_PEASHOOTER_THREE", "30% big pea (2x direct, 80 fire splash)");
+		case SEED_REPEATER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_REPEATER_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_REPEATER_TWO", "+30% direct damage on consecutive same-target hits")
+					: theApp->GetString("ALMANAC_STAR_REPEATER_THREE", "pulse bursts: alternating 2 and 3 shots");
+		case SEED_CHERRYBOMB:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_CHERRYBOMB_ONE", "-10% recharge time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_CHERRYBOMB_TWO", "-25% fuse, +12% blast radius")
+					: theApp->GetString("ALMANAC_STAR_CHERRYBOMB_THREE", "30% chance to leave a mini cherry");
+		case SEED_WALLNUT:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_WALLNUT_ONE", "+15% max health")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_WALLNUT_TWO", "-15% recharge time")
+					: theApp->GetString("ALMANAC_STAR_WALLNUT_THREE", "1000 armor, 500 dmg & knockback on break");
+		case SEED_POTATOMINE:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_POTATOMINE_ONE", "-20% arming time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_POTATOMINE_TWO", "+25% blast radius")
+					: theApp->GetString("ALMANAC_STAR_POTATOMINE_THREE", "30% chance to re-arm after blast");
+		case SEED_SNOWPEA:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SNOWPEA_ONE", "+12% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SNOWPEA_TWO", "+15% damage vs chilled zombies")
+					: theApp->GetString("ALMANAC_STAR_SNOWPEA_THREE", "+15% freeze meter on chilled hits");
+		case SEED_PUFFSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_PUFFSHROOM_ONE", "-10% recharge time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_PUFFSHROOM_TWO", "+0.5 tile attack range")
+					: theApp->GetString("ALMANAC_STAR_PUFFSHROOM_THREE", "spore burst: 6 stacks detonate for 150% area damage");
+		case SEED_SUNSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SUNSHROOM_ONE", "+10% sun production speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SUNSHROOM_TWO", "-20% growth time")
+					: theApp->GetString("ALMANAC_STAR_SUNSHROOM_THREE", "mature bloom: 30 sun per cycle, instant sun on growth");
+		case SEED_FUMESHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_FUMESHROOM_ONE", "+10% attack speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_FUMESHROOM_TWO", "+15% damage when a spray hits 2+ zombies")
+					: theApp->GetString("ALMANAC_STAR_FUMESHROOM_THREE", "acid corrode 3s: +15% damage taken, +25% vs armor");
+		case SEED_GRAVEBUSTER:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_GRAVEBUSTER_ONE", "+25% grave eating speed")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_GRAVEBUSTER_TWO", "400 armor on planting")
+					: theApp->GetString("ALMANAC_STAR_GRAVEBUSTER_THREE", "50 sun on grave completion");
+		case SEED_HYPNOSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_HYPNOSHROOM_ONE", "-15% recharge time")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_HYPNOSHROOM_TWO", "hypnotized zombies: full heal, +50% HP, +25% bite")
+					: theApp->GetString("ALMANAC_STAR_HYPNOSHROOM_THREE", "death contagion: hypnotize 1 nearby enemy");
+		case SEED_SCAREDYSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SCAREDYSHROOM_ONE", "+15% damage at 4+ tiles range")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SCAREDYSHROOM_TWO", "same-row scare only, -40% damage while hidden")
+					: theApp->GetString("ALMANAC_STAR_SCAREDYSHROOM_THREE", "every 5th shot: sniper spore (2x damage, 1.5x speed)");
+		case SEED_ICESHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_ICESHROOM_ONE", "Recharge time -12%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_ICESHROOM_TWO", "Fuse time -40%; freeze blast +40 base damage")
+					: theApp->GetString("ALMANAC_STAR_ICESHROOM_THREE", "On thaw: 60 base damage and chill to enemies within 0.8 tiles in the same row; +35% freeze meter if eligible. One hit per target per 0.5s.");
+		case SEED_DOOMSHROOM:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_DOOMSHROOM_ONE", "Blast damage +20%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_DOOMSHROOM_TWO", "Crater duration -40%")
+					: theApp->GetString("ALMANAC_STAR_DOOMSHROOM_THREE", "3x3 radiation for 12s: 20 base damage every 0.5s. Overlapping fields share the same hit limit.");
+		case SEED_LILYPAD:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_LILYPAD_ONE", "Recharge time -20%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_LILYPAD_TWO", "Every 3s, heal self and carried plants (incl. Pumpkin) for 3% max HP (min 15; body HP only)")
+					: theApp->GetString("ALMANAC_STAR_LILYPAD_THREE", "+6% attack & sun speed to carried plant per adjacent Lily Pad (up to 3, max +18%)");
+		case SEED_SQUASH:
+			return theStars == 0
+				? theApp->GetString("ALMANAC_STAR_SQUASH_ONE", "Recharge time -15%")
+				: theStars == 1
+					? theApp->GetString("ALMANAC_STAR_SQUASH_TWO", "Smash landing hit range +25% (detection unchanged)")
+					: theApp->GetString("ALMANAC_STAR_SQUASH_THREE", "0.4s after landing, re-target within 1.2 tiles for a 50% damage second smash (invulnerable throughout)");
+		default:
+			return {};
 		}
-
-		const auto& aThresholds = PlantStarSave::SunflowerThresholds;
-		const auto aTier = std::upper_bound(std::begin(aThresholds), std::end(aThresholds), *aSun);
-		const auto aStars = aTier - std::begin(aThresholds);
-		for (int i = 0; i < 3; ++i)
-			DrawAlmanacStar(g, x + width - 47 + i * 17, y + 10, i < aStars);
-
-		const bool aMax = aTier == std::end(aThresholds);
-		const std::string aCount = aMax
-			? PvzpReplaceString(theApp->GetString("ALMANAC_STAR_SUN_MAX", "Sun produced: {TOTAL} · Max rank"),
-				"{TOTAL}", std::to_string(*aSun))
-			: PvzpReplaceString(PvzpReplaceString(
-				theApp->GetString("ALMANAC_STAR_SUN_COUNT", "Sun produced: {TOTAL} / {TARGET}"),
-				"{TOTAL}", std::to_string(*aSun)), "{TARGET}", std::to_string(*aTier));
-		PvzpDrawString(g, aCount, x + 7, y + 31, Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
-
-		constexpr int aBarWidth = width - 14;
-		const double aFraction = aMax ? 1.0 : static_cast<double>(*aSun) / *aTier;
-		g->SetColor(Color(126, 80, 45));
-		g->FillRect(x + 7, y + 36, aBarWidth, 5);
-		g->SetColor(Color(255, 208, 91));
-		g->FillRect(x + 7, y + 36, static_cast<int>(aFraction * aBarWidth), 5);
-
-		const std::string aReward = aStars == 0
-			? theApp->GetString("ALMANAC_STAR_REWARD_ONE", "Next reward preview: +5% sun speed")
-			: aStars == 1
-				? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "Next reward preview: +15% sun speed")
-				: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "Preview: +15% speed, 25 sun on planting");
-		PvzpDrawStringWrapped(g, aReward, Rect(x + 7, y + 44, aBarWidth, 24),
-			Sexy::FONT_BRIANNETOD12, aTextColor, DS_ALIGN_LEFT);
 	}
+
+	std::string AlmanacStarCountText(LawnApp* theApp, PlantStarStat theStat, int64_t theTotal, int64_t theTarget, bool theMax)
+	{
+		const char* aMaxKey = "ALMANAC_STAR_SUN_MAX";
+		const char* aMaxDefault = "Sun produced: {TOTAL} · Max rank";
+		const char* aCountKey = "ALMANAC_STAR_SUN_COUNT";
+		const char* aCountDefault = "Sun produced: {TOTAL} / {TARGET}";
+		if (theStat == PlantStarStat::ZombiesKilled)
+		{
+			aMaxKey = "ALMANAC_STAR_KILLS_MAX";
+			aMaxDefault = "Zombies killed: {TOTAL} · Max rank";
+			aCountKey = "ALMANAC_STAR_KILLS_COUNT";
+			aCountDefault = "Zombies killed: {TOTAL} / {TARGET}";
+		}
+	else if (theStat == PlantStarStat::DamageTaken)
+	{
+		aMaxKey = "ALMANAC_STAR_DAMAGE_TAKEN_MAX";
+		aMaxDefault = "Damage taken: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_DAMAGE_TAKEN_COUNT";
+		aCountDefault = "Damage taken: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::GravesEaten)
+	{
+		aMaxKey = "ALMANAC_STAR_GRAVES_MAX";
+		aMaxDefault = "Graves eaten: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_GRAVES_COUNT";
+		aCountDefault = "Graves eaten: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::ZombiesHypnotized)
+	{
+		aMaxKey = "ALMANAC_STAR_HYPNO_MAX";
+		aMaxDefault = "Zombies hypnotized: {TOTAL} · Max rank";
+		aCountKey = "ALMANAC_STAR_HYPNO_COUNT";
+		aCountDefault = "Zombies hypnotized: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::ZombiesFrozen)
+	{
+		aMaxKey = "ALMANAC_STAR_FROZEN_MAX";
+		aMaxDefault = "Zombies frozen: {TOTAL} (max rank)";
+		aCountKey = "ALMANAC_STAR_FROZEN_COUNT";
+		aCountDefault = "Zombies frozen: {TOTAL} / {TARGET}";
+	}
+	else if (theStat == PlantStarStat::CarrierSeconds)
+	{
+		aMaxKey = "ALMANAC_STAR_CARRY_MIN_MAX";
+		aMaxDefault = "Carry time: {TOTAL} min (max rank)";
+		aCountKey = "ALMANAC_STAR_CARRY_MIN_COUNT";
+		aCountDefault = "Carry time: {TOTAL} / {TARGET} min";
+		theTotal /= 60;
+		theTarget /= 60;
+	}
+		return theMax
+			? PvzpReplaceString(theApp->GetString(aMaxKey, aMaxDefault), "{TOTAL}", std::to_string(theTotal))
+			: PvzpReplaceString(PvzpReplaceString(
+				theApp->GetString(aCountKey, aCountDefault),
+				"{TOTAL}", std::to_string(theTotal)), "{TARGET}", std::to_string(theTarget));
+	}
+
 }
 
 AlmanacDialog::AlmanacDialog(LawnApp* theApp) : LawnDialog(theApp, DIALOG_ALMANAC, true, theApp->GetString("ALMANAC_HEADER", "Almanac"), "", "", BUTTONS_NONE)
@@ -170,6 +293,19 @@ AlmanacDialog::AlmanacDialog(LawnApp* theApp) : LawnDialog(theApp, DIALOG_ALMANA
 	mZombieButton->mDrawStoneButton = true;
 	mZombieButton->mParentWidget = this;
 
+	mStarEffectsButton = MakeButton(ALMANAC_BUTTON_STAR_EFFECTS, this, mApp->GetString("ALMANAC_STAR_EFFECTS", "Star Effects"));
+	const int aButtonWidth = GetStoneButtonWidth(150, mStarEffectsButton->mLabel);
+	const int aButtonHeight = Sexy::IMAGE_BUTTON_LEFT->mHeight;
+	mStarEffectsButton->Resize(mCloseButton->mX - aButtonWidth - 12, BOARD_HEIGHT - aButtonHeight - 2,
+		aButtonWidth, aButtonHeight);
+
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+	for (const KeyCode aKey : {KEYCODE_UP, KEYCODE_DOWN, KEYCODE_UP, KEYCODE_DOWN,
+		KEYCODE_LEFT, KEYCODE_RIGHT, KEYCODE_LEFT, KEYCODE_RIGHT})
+		mMaxUnlockedStarsCode.AddKeyCode(aKey);
+	mMaxUnlockedStarsCode.SetPhrase("baba");
+#endif
+
 	SetPage(ALMANAC_PAGE_INDEX);
 	if (!mApp->mBoard || !mApp->mBoard->mPaused)
 		mApp->mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
@@ -202,8 +338,15 @@ void AlmanacDialog::ClearPlantsAndZombies()
 	}
 }
 
+void AlmanacDialog::AddedToManager(WidgetManager* theWidgetManager)
+{
+	LawnDialog::AddedToManager(theWidgetManager);
+	AddWidget(mStarEffectsButton.get());
+}
+
 void AlmanacDialog::RemovedFromManager(WidgetManager* theWidgetManager)
 {
+	RemoveWidget(mStarEffectsButton.get());
 	LawnDialog::RemovedFromManager(theWidgetManager);
 	ClearPlantsAndZombies();
 }
@@ -241,6 +384,7 @@ void AlmanacDialog::SetupZombie()
 
 void AlmanacDialog::SetPage(AlmanacPage thePage)
 {
+	mTitlePressStart.reset();
 	mOpenPage = thePage;
 	ClearPlantsAndZombies();
 
@@ -275,6 +419,52 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 		mPlantButton->mBtnNoDraw = true;
 		mZombieButton->mBtnNoDraw = true;
 	}
+	UpdateStarEffectsButton();
+}
+
+void AlmanacDialog::UpdateStarEffectsButton()
+{
+	mStarEffectsButton->SetVisible(mOpenPage == ALMANAC_PAGE_PLANTS && FindPlantStarLine(mSelectedSeed));
+}
+
+void AlmanacDialog::ShowStarEffects()
+{
+	const PlantStarLine* aLine = mOpenPage == ALMANAC_PAGE_PLANTS ? FindPlantStarLine(mSelectedSeed) : nullptr;
+	if (!aLine || mApp->GetDialog(DIALOG_ALMANAC_STAR_EFFECTS))
+		return;
+
+	const int aMaxStars = static_cast<int>(aLine->tiers.size());
+	std::string aLines = Plant::GetNameString(mSelectedSeed, SEED_NONE) + "\n";
+	if (const auto aValue = mApp->GetPlantStatOptional(mSelectedSeed, aLine->stat))
+	{
+		const int aStars = PlantStarLevel(*aLine, *aValue);
+		aLines += PvzpReplaceString(mApp->GetString("ALMANAC_STAR_RANK", "Current rank: {STARS}/3"),
+			"{STARS}", std::to_string(aStars));
+		const bool aMax = aStars == aMaxStars;
+		const int64_t aTarget = aMax ? 0 : aLine->tiers[aStars].threshold;
+		aLines += "\n" + AlmanacStarCountText(mApp, aLine->stat, *aValue, aTarget, aMax);
+	}
+	else
+	{
+		aLines += mApp->GetString("ALMANAC_STAR_UNAVAILABLE", "Progress unavailable");
+	}
+	aLines += "\n";
+
+	const std::string aTierFormat = mApp->GetString("ALMANAC_STAR_TIER", "{STARS}-star: {EFFECT}");
+	for (int i = 0; i < aMaxStars; ++i)
+	{
+		aLines += "\n" + PvzpReplaceString(PvzpReplaceString(aTierFormat, "{STARS}", std::to_string(i + 1)),
+			"{EFFECT}", AlmanacStarRewardText(mApp, mSelectedSeed, i));
+	}
+
+	auto* aDialog = new LawnDialog(mApp, DIALOG_ALMANAC_STAR_EFFECTS, true,
+		mApp->GetString("ALMANAC_STAR_EFFECTS", "Star Effects"), aLines, "[CLOSE_BUTTON]", BUTTONS_FOOTER);
+	aDialog->mTextAlign = -1;
+	aDialog->mVerticalCenterText = false;
+	aDialog->CalcSize(std::max(0, 500 - aDialog->mWidth), 0);
+	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	mApp->AddDialog(aDialog);
+	mApp->mWidgetManager->SetFocus(aDialog);
 }
 
 void AlmanacDialog::ShowPlant(SeedType theSeedType)
@@ -289,8 +479,18 @@ void AlmanacDialog::ShowZombie(ZombieType theZombieType)
 	SetPage(ALMANAC_PAGE_ZOMBIES);
 }
 
+void AlmanacDialog::CheckTitleHold()
+{
+	if (mTitlePressStart && SDL_GetTicks() - *mTitlePressStart >= MaxStarsHoldMs)
+	{
+		mTitlePressStart.reset();
+		mApp->ToggleMaxUnlockedPlantStars();
+	}
+}
+
 void AlmanacDialog::Update()
 {
+	CheckTitleHold();
 	mCloseButton->Update();
 	mIndexButton->Update();
 	mPlantButton->Update();
@@ -308,7 +508,8 @@ void AlmanacDialog::Update()
 	int aMouseX = mApp->mWidgetManager->mLastMouseX;
 	int aMouseY = mApp->mWidgetManager->mLastMouseY;
 	if (SeedHitTest(aMouseX, aMouseY) != SeedType::SEED_NONE || ZombieHitTest(aMouseX, aMouseY) != ZombieType::ZOMBIE_INVALID ||
-		mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver() || mPlantButton->IsMouseOver() || mZombieButton->IsMouseOver())
+		mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver() || mPlantButton->IsMouseOver() || mZombieButton->IsMouseOver() ||
+		(mStarEffectsButton->mVisible && mStarEffectsButton->mIsOver))
 	{
 		mApp->SetCursor(CURSOR_HAND);
 	}
@@ -350,10 +551,6 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	g->DrawImage(Sexy::IMAGE_ALMANAC_PLANTBACK, 0, 0);
 	PvzpDrawString(g, "[SUBURBAN_ALMANAC_PLANTS]", BOARD_WIDTH / 2, 48, Sexy::FONT_HOUSEOFTERROR20, Color(213, 159, 43), DrawStringJustification::DS_ALIGN_CENTER);
 
-	const auto aSunflowerSun = mApp->GetSunflowerSun();
-	const auto& aThresholds = PlantStarSave::SunflowerThresholds;
-	const bool aSunflowerMastered = aSunflowerSun &&
-		*aSunflowerSun >= aThresholds[std::size(aThresholds) - 1];
 	SeedType aSeedMouseOn = SeedHitTest(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY);
 	for (SeedType aSeedType = SeedType::SEED_PEASHOOTER; aSeedType < NUM_ALMANAC_SEEDS; aSeedType = (SeedType)(aSeedType + 1))
 	{
@@ -370,8 +567,12 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 			DrawSeedPacket(g, aPosX, aPosY, aSeedType, SeedType::SEED_NONE, 0, 255, true, false);
 			if (aSeedType == aSeedMouseOn)
 				g->DrawImage(Sexy::IMAGE_SEEDPACKETFLASH, aPosX, aPosY);
-			if (aSeedType == SeedType::SEED_SUNFLOWER && aSunflowerMastered)
-				DrawAlmanacStar(g, aPosX + 41, aPosY + 13, true);
+			if (const auto* aLine = FindPlantStarLine(aSeedType))
+			{
+				const auto aValue = mApp->GetPlantStatOptional(aSeedType, aLine->stat);
+				if (aValue && PlantStarLevel(*aLine, *aValue) == static_cast<int>(aLine->tiers.size()))
+					DrawAlmanacStar(g, aPosX + 41, aPosY + 13, true);
+			}
 		}
 	}
 
@@ -409,31 +610,46 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	g->DrawImage(Sexy::IMAGE_ALMANAC_PLANTCARD, 459, 86);
 	const PlantDefinition& aPlantDef = GetPlantDefinition(mSelectedSeed);
 	std::string aName = Plant::GetNameString(mSelectedSeed, SEED_NONE);
-	std::string aDescriptionName = std::format("[{}_DESCRIPTION]", aPlantDef.mPlantName);
+	std::string aDescription;
+	switch (mSelectedSeed)
+	{
+	case SEED_SUNSHROOM:
+		aDescription = mApp->GetString("ALMANAC_RELAY_SUNSHROOM_DESCRIPTION",
+			"Sun-shrooms produce small sun at first and normal sun when grown.\n{SHORTLINE}\n"
+			"{KEYWORD}Sun production:{STAT} low, then normal\n{KEYWORD}Active:{STAT} day and night");
+		break;
+	case SEED_ICESHROOM:
+		aDescription = mApp->GetString("ALMANAC_ICE_SHROOM_DESCRIPTION",
+			"After a short fuse, damages and chills zombies across the lawn. Eligible targets freeze for 4 seconds and gain 3 seconds of freeze immunity on thawing. Zombies in water are chilled. Works day and night.");
+		break;
+	case SEED_DOOMSHROOM:
+		aDescription = mApp->GetString("ALMANAC_DOOM_SHROOM_DESCRIPTION",
+			"A large blast damages nearby zombies and leaves a crater on its tile. The crater blocks planting until it disappears. Works day and night.");
+		break;
+	default:
+		aDescription = std::format("[{}_DESCRIPTION]", aPlantDef.mPlantName);
+		break;
+	}
 	PvzpDrawString(g, aName, 617, 288, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
-	if (mSelectedSeed == SeedType::SEED_SUNFLOWER)
-	{
-		Graphics aDescriptionGraphics(*g);
-		aDescriptionGraphics.ClipRect(485, 309, 258, 132);
-		PvzpDrawStringWrapped(&aDescriptionGraphics, aDescriptionName, Rect(485, 309, 258, 132),
-			Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
-		DrawSunflowerProgress(g, mApp, aSunflowerSun);
-	}
-	else
-	{
-		PvzpDrawStringWrapped(g, aDescriptionName, Rect(485, 309, 258, 230),
-			Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
-	}
+	PvzpDrawStringWrapped(g, aDescription, Rect(485, 309, 258, 230),
+		Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_LEFT);
 
 	if (mSelectedSeed != SeedType::SEED_IMITATER)
 	{
 		std::string aCostStr = PvzpReplaceString(std::format("{{KEYWORD}}{{COST}}:{{STAT}} {}", aPlantDef.mSeedCost), "{COST}", "[COST]");
 		PvzpDrawStringWrapped(g, aCostStr, Rect(485, 520, 134, 50), Sexy::FONT_BRIANNETOD12, Color::White, DS_ALIGN_LEFT);
 
+		std::string aRecharge = aPlantDef.mRefreshTime == 750 ? "[WAIT_TIME_SHORT]" :
+			aPlantDef.mRefreshTime == 3000 ? "[WAIT_TIME_LONG]" : "[WAIT_TIME_VERY_LONG]";
+		if (mSelectedSeed == SEED_ICESHROOM || mSelectedSeed == SEED_DOOMSHROOM)
+		{
+			aRecharge = PvzpReplaceString(mApp->GetString("ALMANAC_RECHARGE_SECONDS", "{SECONDS}s"),
+				"{SECONDS}", std::to_string(aPlantDef.mRefreshTime / 100));
+		}
 		std::string aRechargeStr = PvzpReplaceString(
 			"{KEYWORD}{WAIT_TIME}: {STAT}{WAIT_TIME_LENGTH}",
 			"{WAIT_TIME_LENGTH}",
-			aPlantDef.mRefreshTime == 750 ? "[WAIT_TIME_SHORT]" : aPlantDef.mRefreshTime == 3000 ? "[WAIT_TIME_LONG]" : "[WAIT_TIME_VERY_LONG]"
+			aRecharge
 		);
 		aRechargeStr = PvzpReplaceString(aRechargeStr, "{WAIT_TIME}", "[WAIT_TIME]");
 		PvzpDrawStringWrapped(g, aRechargeStr, Rect(600, 520, 139, 50), Sexy::FONT_BRIANNETOD12, Color(40, 50, 90), DS_ALIGN_RIGHT);
@@ -723,8 +939,17 @@ ZombieType AlmanacDialog::ZombieHitTest(int x, int y)
 	return ZombieType::ZOMBIE_INVALID;
 }
 
-void AlmanacDialog::MouseUp([[maybe_unused]] int x, [[maybe_unused]] int y, [[maybe_unused]] int theClickCount)
+void AlmanacDialog::MouseUp(int x, int y, [[maybe_unused]] int theClickCount)
 {
+	if (mTitlePressed)
+	{
+		if (PlantPageTitle.Contains(x, y))
+			CheckTitleHold();
+		mTitlePressed = false;
+		mTitlePressStart.reset();
+		return;
+	}
+
 	if (mPlantButton->IsMouseOver())		SetPage(ALMANAC_PAGE_PLANTS);
 	else if (mZombieButton->IsMouseOver())	SetPage(ALMANAC_PAGE_ZOMBIES);
 	else if (mCloseButton->IsMouseOver())	mApp->KillAlmanacDialog();
@@ -733,6 +958,15 @@ void AlmanacDialog::MouseUp([[maybe_unused]] int x, [[maybe_unused]] int y, [[ma
 
 void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 {
+#if defined(__ANDROID__)
+	if ((theClickCount == 1 || theClickCount == 2) && mOpenPage == ALMANAC_PAGE_PLANTS && PlantPageTitle.Contains(x, y))
+	{
+		mTitlePressed = true;
+		mTitlePressStart = SDL_GetTicks();
+		return;
+	}
+#endif
+
 	if (mPlantButton->IsMouseOver() || mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver())
 		mApp->PlaySample(Sexy::SOUND_TAP);
 	if (mZombieButton->IsMouseOver())
@@ -743,6 +977,7 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 	{
 		mSelectedSeed = aSeedType;
 		SetupPlant();
+		UpdateStarEffectsButton();
 		mApp->PlaySample(Sexy::SOUND_TAP);
 	}
 	ZombieType aZombieType = ZombieHitTest(x, y);
@@ -754,8 +989,39 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 	}
 }
 
-void AlmanacDialog::KeyDown(KeyCode theKey)
+void AlmanacDialog::MouseDrag(int x, int y)
 {
+	if (mTitlePressed)
+	{
+		if (!PlantPageTitle.Contains(x, y))
+			mTitlePressStart.reset();
+		return;
+	}
+	LawnDialog::MouseDrag(x, y);
+}
+
+void AlmanacDialog::LostFocus()
+{
+	mTitlePressStart.reset();
+	LawnDialog::LostFocus();
+}
+
+void AlmanacDialog::KeyDown(KeyCode theKey, [[maybe_unused]] bool theIsRepeat)
+{
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+	if (!theIsRepeat && mMaxUnlockedStarsCode.Check(theKey))
+	{
+		mApp->ToggleMaxUnlockedPlantStars();
+		return;
+	}
+#endif
+
+	if (theKey == KeyCode::KEYCODE_RETURN && mStarEffectsButton->mVisible)
+	{
+		ShowStarEffects();
+		return;
+	}
+
 	if (theKey == KeyCode::KEYCODE_ESCAPE)
 	{
 		if (mOpenPage == AlmanacPage::ALMANAC_PAGE_INDEX)
@@ -766,6 +1032,14 @@ void AlmanacDialog::KeyDown(KeyCode theKey)
 	}
 
 	LawnDialog::KeyDown(theKey);
+}
+
+void AlmanacDialog::ButtonDepress(int theId)
+{
+	if (theId == ALMANAC_BUTTON_STAR_EFFECTS)
+		ShowStarEffects();
+	else
+		LawnDialog::ButtonDepress(theId);
 }
 
 void AlmanacInitForPlayer()

@@ -243,16 +243,16 @@ if (WIN32)
 				"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=${RELAY_RUST_CRT}"
 				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
 				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
-				--lib --features p2p --release --locked
+				--lib --features online-client --release --locked
 			BYPRODUCTS "${RELAY_WINDOWS_LIBRARY}"
 			VERBATIM
 		)
 		add_dependencies(pvz-portable pvz-relay-windows-build)
 		# Rust's MSVC target uses the release CRT even when Cargo builds debug code.
-		set(RELAY_WINDOWS_P2P "$<NOT:$<CONFIG:Debug>>")
-		target_compile_definitions(pvz-portable PRIVATE "$<${RELAY_WINDOWS_P2P}:PVZ_RELAY_P2P=1>")
+		set(RELAY_WINDOWS_ONLINE "$<NOT:$<CONFIG:Debug>>")
+		target_compile_definitions(pvz-portable PRIVATE "$<${RELAY_WINDOWS_ONLINE}:PVZ_RELAY_ONLINE=1>")
 		target_link_libraries(pvz-portable PRIVATE
-			"$<${RELAY_WINDOWS_P2P}:${RELAY_WINDOWS_LIBRARY};advapi32;bcrypt;crypt32;dbghelp;iphlpapi;ntdll;userenv;ws2_32>"
+			"$<${RELAY_WINDOWS_ONLINE}:${RELAY_WINDOWS_LIBRARY};advapi32;bcrypt;crypt32;dbghelp;iphlpapi;ntdll;userenv;ws2_32>"
 		)
 	endif()
 
@@ -300,13 +300,13 @@ elseif (ANDROID)
 				"CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=--target=${RELAY_NDK_TARGET}"
 				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
 				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
-				--lib --features p2p --release --locked
+				--lib --features online-client --release --locked
 			BYPRODUCTS "${RELAY_ANDROID_LIBRARY}"
 			VERBATIM
 		)
 		add_dependencies(pvz-portable pvz-relay-android-build)
 		target_link_libraries(pvz-portable PRIVATE "${RELAY_ANDROID_LIBRARY}" android log dl m unwind)
-		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_P2P=1 PVZ_RELAY_ANDROID_P2P=1)
+		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_ONLINE=1)
 	endif()
 elseif (IOS)
 	target_link_libraries(pvz-portable PRIVATE

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -9,6 +10,17 @@ class RelayTransport
 {
 public:
 	enum class SendResult { Queued, Full, Closed };
+	struct SpectatorLimits
+	{
+		std::uint64_t bytesPerSecond = 0;
+		std::uint32_t framesPerSecond = 0;
+		std::size_t frameBytes = 0;
+	};
+	struct OnlineSpectatorRead
+	{
+		std::size_t size = 0;
+		bool disabled = false;
+	};
 
 	virtual ~RelayTransport() = default;
 	virtual bool Start() = 0;
@@ -19,10 +31,13 @@ public:
 	// Either copy all bytes into the ordered send queue or accept none.
 	virtual SendResult TrySend(std::string_view bytes) = 0;
 	virtual void Close() = 0;
+	virtual bool CreateMayHaveReachedServer() const { return false; }
 	virtual void SetSpectatorPort(unsigned short) {}
 	virtual std::size_t PollSpectator(std::span<char>) { return 0; }
 	virtual bool SendSpectator(std::string_view) { return false; }
-	virtual std::string_view Path() const { return {}; }
+	virtual void UpdateOnlineSpectator(std::uint64_t, std::uint8_t, std::uint32_t) {}
+	virtual SpectatorLimits GetOnlineSpectatorLimits() const { return {}; }
+	virtual OnlineSpectatorRead PollOnlineSpectator(std::span<char>) { return {}; }
 	virtual std::string_view Error() const { return {}; }
 };
 
