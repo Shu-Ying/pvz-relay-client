@@ -6,6 +6,65 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_SPIKEROCK, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .cooldownReducePercent = 15},
+		{.threshold = 7500, .ratePercent = 10, .damagePercent = 15, .cooldownReducePercent = 15},
+		{.threshold = 35000, .ratePercent = 10, .damagePercent = 15, .cooldownReducePercent = 15,
+			.spikeRockHeavyDamagePercent = 25, .spikeRockReboundDamage = 250},
+	}}},
+	{SEED_COBCANNON, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 2000, .cooldownReducePercent = 15},
+		{.threshold = 10000, .ratePercent = 12, .cooldownReducePercent = 15},
+		{.threshold = 45000, .ratePercent = 12, .damagePercent = 15, .cooldownReducePercent = 15, .cobFlightReducePercent = 25},
+	}}},
+	{SEED_GLOOMSHROOM, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .cooldownReducePercent = 15},
+		{.threshold = 7500, .ratePercent = 10, .healthPercent = 50, .cooldownReducePercent = 15},
+		{.threshold = 35000, .ratePercent = 10, .healthPercent = 50, .cooldownReducePercent = 15, .extraBurstEvery = 3},
+	}}},
+	{SEED_CATTAIL, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .cooldownReducePercent = 15},
+		{.threshold = 7500, .ratePercent = 10, .cooldownReducePercent = 15, .cattailSpikeSpeedPercent = 20},
+		{.threshold = 35000, .ratePercent = 10, .cooldownReducePercent = 15, .extraBurstEvery = 3,
+			.cattailSpikeSpeedPercent = 20, .cattailFallDamage = 100},
+	}}},
+	{SEED_GATLINGPEA, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .cooldownReducePercent = 15},
+		{.threshold = 7500, .ratePercent = 10, .cooldownReducePercent = 15, .gatlingProjectileSpeedPercent = 15},
+		{.threshold = 35000, .ratePercent = 10, .cooldownReducePercent = 15, .gatlingProjectileSpeedPercent = 15,
+			.gatlingTailDamagePercent = 25, .gatlingTailArmorPercent = 25},
+	}}},
+	{SEED_TWINSUNFLOWER, PlantStarStat::SunProductionRounds, {{
+		{.threshold = 300, .cooldownReducePercent = 15},
+		{.threshold = 1200, .ratePercent = 12, .cooldownReducePercent = 15},
+		{.threshold = 5000, .ratePercent = 12, .cooldownReducePercent = 15, .twinLargeSunEvery = 3},
+	}}},
+	{SEED_IMITATER, PlantStarStat::ImitaterTransforms, {{
+		{.threshold = 100, .cooldownReducePercent = 12},
+		{.threshold = 400, .cooldownReducePercent = 12, .armTimeReducePercent = 25, .imitaterRefundPercent = 50},
+		{.threshold = 1500, .cooldownReducePercent = 12, .armTimeReducePercent = 25, .imitaterRefundPercent = 50, .imitaterBoost = true},
+	}}},
+	{SeedType::SEED_MARIGOLD, PlantStarStat::CoinsProduced, {{
+		{.threshold = 200, .ratePercent = 15},
+		{.threshold = 800, .ratePercent = 15, .cooldownReducePercent = 15, .marigoldGoldChanceBonusPercent = 15},
+		{.threshold = 3000, .ratePercent = 15, .cooldownReducePercent = 15, .marigoldGoldChanceBonusPercent = 15, .marigoldSunChancePercent = 25},
+	}}},
+	{SeedType::SEED_MELONPULT, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .ratePercent = 10},
+		{.threshold = 7500, .ratePercent = 10, .melonFlightPercent = 20, .melonSplashPercent = 45},
+		{.threshold = 35000, .ratePercent = 10, .melonFlightPercent = 20, .melonSplashPercent = 45, .melonGiantEvery = 3},
+	}}},
+	{SEED_WINTERMELON, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .cooldownReducePercent = 15},
+		{.threshold = 7500, .ratePercent = 8, .cooldownReducePercent = 15, .melonFlightPercent = 20},
+		{.threshold = 35000, .ratePercent = 8, .chilledDamagePercent = 15, .cooldownReducePercent = 15,
+			.melonFlightPercent = 20, .directFreezeBonusPercent = 5},
+	}}},
+	{SeedType::SEED_GARLIC, PlantStarStat::ZombiesRedirected, {{
+		{.threshold = 150, .healthPercent = 25},
+		{.threshold = 600, .healthPercent = 25, .garlicWeakness = true},
+		{.threshold = 2500, .healthPercent = 25, .garlicWeakness = true, .garlicRegen = true},
+	}}},
 	{SeedType::SEED_KERNELPULT, PlantStarStat::ButterApplications, {{
 		{.threshold = 300, .ratePercent = 12},
 		{.threshold = 1200, .ratePercent = 12, .kernelButterChancePercent = 10, .kernelButterDamagePercent = 25},
@@ -144,9 +203,9 @@ constexpr PlantStarLine PlantStarLines[] = {
 		{.threshold = 5000, .armTimeReducePercent = 20, .radiusPercent = 25, .potatoRearmChancePercent = 30},
 	}}},
 	{SeedType::SEED_SNOWPEA, PlantStarStat::ZombiesKilled, {{
-		{.threshold = 350, .ratePercent = 12},
-		{.threshold = 1400, .ratePercent = 12, .chilledDamagePercent = 15},
-		{.threshold = 7500, .ratePercent = 12, .chilledDamagePercent = 15, .freezeMeterOnChilled = true},
+		{.threshold = 350, .ratePercent = 12, .freezeBuildupPercent = 10},
+		{.threshold = 1400, .ratePercent = 12, .chilledDamagePercent = 15, .freezeBuildupPercent = 10},
+		{.threshold = 7500, .ratePercent = 12, .chilledDamagePercent = 15, .freezeBuildupPercent = 15},
 	}}},
 	{SeedType::SEED_PUFFSHROOM, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1000, .cooldownReducePercent = 10},
@@ -229,7 +288,11 @@ constexpr bool ValidPlantStarLines()
 				aTier.splitRearDamagePercent < 0 || aTier.splitRearRatePercent < 0 || aTier.starFlightSpeedPercent < 0 ||
 				aTier.starNearDamagePercent < 0 || aTier.starNearRangePx < 0 ||
 				aTier.pumpkinAuraPercent < 0 || aTier.pumpkinBreakStunTicks < 0 ||
-				aTier.magnetPullDamage < 0 || aTier.magnetScrapDamage < 0)
+				aTier.magnetPullDamage < 0 || aTier.magnetScrapDamage < 0 ||
+				aTier.marigoldGoldChanceBonusPercent < 0 || aTier.marigoldGoldChanceBonusPercent > 100 ||
+				aTier.marigoldSunChancePercent < 0 || aTier.marigoldSunChancePercent > 100 ||
+				aTier.melonFlightPercent < 0 || aTier.melonSplashPercent < 0 || aTier.melonSplashPercent > 100 ||
+				aTier.melonGiantEvery < 0 || aTier.directFreezeBonusPercent < 0 || aTier.directFreezeBonusPercent > 100)
 				return false;
 			aPrevious = aTier.threshold;
 		}
@@ -274,6 +337,14 @@ std::string_view PlantStarStatKey(PlantStarStat theStat)
 		return "metalItemsStolen";
 	case PlantStarStat::ButterApplications:
 		return "butterApplications";
+	case PlantStarStat::ZombiesRedirected:
+		return "zombiesRedirected";
+	case PlantStarStat::CoinsProduced:
+		return "coinsProduced";
+	case PlantStarStat::ImitaterTransforms:
+		return "imitaterTransforms";
+	case PlantStarStat::SunProductionRounds:
+		return "sunProductionRounds";
 	}
 	return {};
 }
@@ -292,6 +363,18 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "seashroom";
 	case SeedType::SEED_PLANTERN:
 		return "plantern";
+	case SeedType::SEED_GARLIC:
+		return "garlic";
+	case SeedType::SEED_MARIGOLD:
+		return "marigold";
+	case SeedType::SEED_MELONPULT:
+		return "melonpult";
+	case SeedType::SEED_WINTERMELON:
+		return "wintermelon";
+	case SeedType::SEED_SPIKEROCK:
+		return "spikerock";
+	case SeedType::SEED_COBCANNON:
+		return "cobcannon";
 	case SeedType::SEED_CACTUS:
 		return "cactus";
 	case SeedType::SEED_BLOVER:
@@ -318,6 +401,12 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "sunshroom";
 	case SeedType::SEED_TWINSUNFLOWER:
 		return "twinsunflower";
+	case SeedType::SEED_GATLINGPEA:
+		return "gatlingpea";
+	case SeedType::SEED_GLOOMSHROOM:
+		return "gloomshroom";
+	case SeedType::SEED_CATTAIL:
+		return "cattail";
 	case SeedType::SEED_PEASHOOTER:
 		return "peashooter";
 	case SeedType::SEED_REPEATER:
@@ -380,8 +469,15 @@ int PlantStarLevel(const PlantStarLine& theLine, int64_t theCounter)
 	return aStars;
 }
 
+PlantStarTier PlantStarEffectsForLevel(const PlantStarLine& theLine, int theStarLevel)
+{
+	if (theStarLevel <= 0)
+		return {};
+	const int aClamped = std::min(theStarLevel, static_cast<int>(theLine.tiers.size()));
+	return theLine.tiers[aClamped - 1];
+}
+
 PlantStarTier PlantStarEffects(const PlantStarLine& theLine, int64_t theCounter)
 {
-	const int aStars = PlantStarLevel(theLine, theCounter);
-	return aStars == 0 ? PlantStarTier{} : theLine.tiers[aStars - 1];
+	return PlantStarEffectsForLevel(theLine, PlantStarLevel(theLine, theCounter));
 }

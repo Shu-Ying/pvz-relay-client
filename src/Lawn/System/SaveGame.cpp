@@ -39,6 +39,7 @@
 #include "../../PvzpLib/PvzpList.h"
 #include "DataSync.h"
 #include "PlantStars.h"
+#include "FreezeRules.h"
 #include "misc/Buffer.h"
 #include <algorithm>
 #include <cstddef>
@@ -558,6 +559,13 @@ static constexpr const uint32_t PORTABLE_FIELD_SPLITPEA_STARFRUIT_COMBAT = 108U;
 static constexpr const uint32_t PORTABLE_FIELD_MAGNET_SCRAP = 109U;
 static constexpr const uint32_t PORTABLE_FIELD_CABBAGE_FLOWERPOT = 110U;
 static constexpr const uint32_t PORTABLE_FIELD_CAFFEINE = 111U;
+static constexpr const uint32_t PORTABLE_FIELD_GARLIC_COMBAT = 112U;
+static constexpr const uint32_t PORTABLE_FIELD_MELON_COMBAT = 113U;
+static constexpr const uint32_t PORTABLE_FIELD_IMITATER_COMBAT = 114U;
+static constexpr const uint32_t PORTABLE_FIELD_GATLING_TWIN_COMBAT = 115U;
+static constexpr const uint32_t PORTABLE_FIELD_GLOOM_CATTAIL_COMBAT = 116U;
+static constexpr const uint32_t PORTABLE_FIELD_SPIKEROCK_COB_COMBAT = 117U;
+static constexpr const uint32_t PORTABLE_FIELD_BURN = 118U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1485,6 +1493,21 @@ static void SyncZombieMushroomCombat(PortableSaveContext& theContext, Zombie& th
 	}
 }
 
+static void SyncZombieBurn(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	auto& aBurn = theZombie.mBurnState;
+	theContext.SyncInt32(aBurn.mMeterBp);
+	theContext.SyncInt32(aBurn.mDecayDelay);
+	theContext.SyncInt32(aBurn.mTicksLeft);
+	theContext.SyncInt32(aBurn.mDamageTotal);
+	theContext.SyncInt32(aBurn.mDamageLeft);
+	theContext.SyncInt32(aBurn.mImmuneTicks);
+	SyncEnum32(theContext, aBurn.mSource);
+	theContext.SyncInt32(aBurn.mOwnerPlayerId);
+	if (theContext.mReading && !aBurn.IsValid())
+		theContext.mFailed = true;
+}
+
 static void SyncThreepeaterKelpCombat(PortableSaveContext& theContext, Zombie& theZombie)
 {
 	theContext.SyncInt32(theZombie.kelpSlowTimer);
@@ -1683,7 +1706,7 @@ static void SyncCabbageFlowerPotCombat(PortableSaveContext& theContext, Projecti
 {
 	SyncEnumU32(theContext, theProjectile.mSupportingFlowerPot);
 	theContext.SyncBool(theProjectile.mExtraCabbage);
-	theContext.SyncInt32(theProjectile.mCabbageFlightPercent);
+	theContext.SyncInt32(theProjectile.mLobFlightPercent);
 	theContext.SyncInt32(theProjectile.mCabbageHealthyDamagePercent);
 	theContext.SyncInt32(theProjectile.mRicochetDamageWithPot);
 	theContext.SyncInt32(theProjectile.mRicochetExposedDamageWithPot);
@@ -1699,6 +1722,90 @@ static void SyncCaffeine(PortableSaveContext& theContext, Plant& thePlant)
 }
 
 // Syncs a DataArray of entities: GameObject field (1U) only when T derives from GameObject, plus the tail field.
+static void SyncGarlicCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mGarlicOutOfCombatTimer);
+	theContext.SyncInt32(thePlant.mGarlicRegenTickTimer);
+	if (theContext.mReading)
+	{
+		thePlant.mGarlicOutOfCombatTimer = std::clamp(thePlant.mGarlicOutOfCombatTimer, 0, GarlicStars::OutOfCombatDuration);
+		thePlant.mGarlicRegenTickTimer = std::clamp(thePlant.mGarlicRegenTickTimer, 1, GarlicStars::RegenInterval);
+	}
+}
+
+static void SyncGarlicCombat(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	theContext.SyncInt32(theZombie.mGarlicWeakTimer);
+	if (theContext.mReading)
+		theZombie.mGarlicWeakTimer = std::clamp(theZombie.mGarlicWeakTimer, 0, GarlicStars::WeakDuration);
+}
+
+static void SyncGarlicCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	for (auto& aPotVariant : theProjectile.mRicochetWeakDamage)
+		for (int32_t& aDamage : aPotVariant)
+			theContext.SyncInt32(aDamage);
+}
+
+static void SyncImitaterCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mImitaterPaidSun);
+	theContext.SyncInt32(thePlant.mImitaterMorphDuration);
+	theContext.SyncBool(thePlant.mIsImitaterBoosted);
+}
+
+static void SyncImitaterCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncBool(theProjectile.mFromBoostedImitater);
+}
+
+static void SyncMelonCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mMelonThrowCounter);
+}
+
+static void SyncMelonCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncInt32(theProjectile.mMelonSplashPercent);
+	theContext.SyncBool(theProjectile.mIsGiantMelon);
+}
+
+static void SyncGatlingTwinCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mSunProductionRoundCounter);
+}
+
+static void SyncGatlingTwinCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncInt32(theProjectile.mGatlingSpeedPercent);
+	theContext.SyncInt32(theProjectile.mGatlingTailDamagePercent);
+	theContext.SyncInt32(theProjectile.mGatlingTailArmorPercent);
+}
+
+static void SyncGloomCattailCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	uint32_t aCounter = thePlant.mAttackBurstCounter;
+	theContext.SyncUInt32(aCounter);
+	if (theContext.mReading)
+		thePlant.mAttackBurstCounter = static_cast<uint8_t>(std::min(aCounter, 2U));
+}
+
+static void SyncGloomCattailCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncInt32(theProjectile.mCattailSpikeSpeedPercent);
+}
+
+static void SyncSpikeRockCobCombat(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mSpikeRockDurability);
+	theContext.SyncInt32(thePlant.mCobChargeTicks);
+}
+
+static void SyncSpikeRockCobCombat(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	theContext.SyncInt32(theProjectile.mCobFlightReducePercent);
+}
+
 template <typename T, typename TTailSync, typename TCombatSync = std::nullptr_t>
 static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T>& theDataArray,
 	TTailSync theTailSync, TCombatSync theCombatSync = nullptr)
@@ -1713,8 +1820,14 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_STAR_COMBAT,
 					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Zombie>)
+			{
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_MUSHROOM_COMBAT,
 					[&](PortableSaveContext& c){ SyncZombieMushroomCombat(c, anItem); });
+				const auto& aBurn = anItem.mBurnState;
+				if (aBurn.mMeterBp > 0 || aBurn.mTicksLeft > 0 || aBurn.mImmuneTicks > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BURN,
+						[&](PortableSaveContext& c){ SyncZombieBurn(c, anItem); });
+			}
 			if constexpr (std::is_same_v<T, Zombie> || std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_THREEPEATER_KELP_COMBAT,
 					[&](PortableSaveContext& c){ SyncThreepeaterKelpCombat(c, anItem); });
@@ -1742,6 +1855,48 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			if constexpr (std::is_same_v<T, Plant>)
 				if (anItem.caffeineTimer > 0 || anItem.mSeedType == SEED_INSTANT_COFFEE)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_CAFFEINE, [&](PortableSaveContext& c){ SyncCaffeine(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Zombie> || std::is_same_v<T, Projectile>)
+			{
+				bool aHasGarlicState;
+				if constexpr (std::is_same_v<T, Plant>)
+					aHasGarlicState = anItem.mSeedType == SEED_GARLIC;
+				else if constexpr (std::is_same_v<T, Zombie>)
+					aHasGarlicState = anItem.mGarlicWeakTimer > 0;
+				else
+					aHasGarlicState = anItem.mIsRicochet;
+				if (aHasGarlicState)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GARLIC_COMBAT, [&](PortableSaveContext& c){ SyncGarlicCombat(c, anItem); });
+			}
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSeedType == SEED_MELONPULT)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_MELON_COMBAT, [&](PortableSaveContext& c){ SyncMelonCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Projectile>)
+				if (anItem.mProjectileType == ProjectileType::PROJECTILE_MELON)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_MELON_COMBAT, [&](PortableSaveContext& c){ SyncMelonCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSeedType == SEED_IMITATER || anItem.mIsImitaterBoosted)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_IMITATER_COMBAT, [&](PortableSaveContext& c){ SyncImitaterCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Projectile>)
+				if (anItem.mFromBoostedImitater)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_IMITATER_COMBAT, [&](PortableSaveContext& c){ SyncImitaterCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSeedType == SEED_TWINSUNFLOWER || (anItem.mSeedType == SEED_SUNSHROOM && anItem.mSunProductionRoundCounter > 0))
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GATLING_TWIN_COMBAT, [&](PortableSaveContext& c){ SyncGatlingTwinCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Projectile>)
+				if (anItem.mGatlingSpeedPercent > 0 || anItem.mGatlingTailDamagePercent > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GATLING_TWIN_COMBAT, [&](PortableSaveContext& c){ SyncGatlingTwinCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSeedType == SEED_GLOOMSHROOM || anItem.mSeedType == SEED_CATTAIL)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GLOOM_CATTAIL_COMBAT, [&](PortableSaveContext& c){ SyncGloomCattailCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Projectile>)
+				if (anItem.mCattailSpikeSpeedPercent > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GLOOM_CATTAIL_COMBAT, [&](PortableSaveContext& c){ SyncGloomCattailCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSeedType == SEED_SPIKEROCK || anItem.mSeedType == SEED_COBCANNON)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_SPIKEROCK_COB_COMBAT, [&](PortableSaveContext& c){ SyncSpikeRockCobCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Projectile>)
+				if (anItem.mCobFlightReducePercent > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_SPIKEROCK_COB_COMBAT, [&](PortableSaveContext& c){ SyncSpikeRockCobCombat(c, anItem); });
 		},
 		[&](uint32_t aFieldId, const uint8_t* aData, size_t aSize, T& anItem)
 		{
@@ -1765,6 +1920,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Zombie>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieMushroomCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_BURN:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieBurn(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -1828,6 +1990,48 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Plant>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncCaffeine(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_GARLIC_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Zombie> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGarlicCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_MELON_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncMelonCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_IMITATER_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncImitaterCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_GATLING_TWIN_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGatlingTwinCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_GLOOM_CATTAIL_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGloomCattailCombat(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_SPIKEROCK_COB_COMBAT:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncSpikeRockCobCombat(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -2171,7 +2375,10 @@ static void SyncZombieStarCombat(PortableSaveContext& theContext, Zombie& theZom
 	uint32_t aSporeStacks = theZombie.mSporeStacks;
 	theContext.SyncUInt32(aSporeStacks);
 	if (theContext.mReading)
+	{
+		theZombie.mFreezeDecayDelayCounter = std::clamp(theZombie.mFreezeDecayDelayCounter, 0, FreezeRules::DecayDelay);
 		theZombie.mSporeStacks = static_cast<uint8_t>(std::min(aSporeStacks, 5U));
+	}
 }
 
 static void SyncPlantStarCombat(PortableSaveContext& theContext, Plant& thePlant)
@@ -2541,10 +2748,10 @@ static void FixBoardAfterLoad(Board* theBoard)
 		{
 			aPlant->mApp = theBoard->mApp;
 			aPlant->mBoard = theBoard;
-			if (aPlant->mSeedType == SEED_SUNSHROOM)
-				aPlant->mLaunchRate = GetPlantDefinition(SEED_SUNSHROOM).mLaunchRate;
+			if (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_MARIGOLD || aPlant->mSeedType == SEED_TWINSUNFLOWER)
+				aPlant->mLaunchRate = GetPlantDefinition(aPlant->mSeedType).mLaunchRate;
 			if (aPlant->mIsAsleep && (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_SEASHROOM ||
-				aPlant->mSeedType == SEED_MAGNETSHROOM ||
+				aPlant->mSeedType == SEED_MAGNETSHROOM || aPlant->mSeedType == SEED_GLOOMSHROOM ||
 				aPlant->mSeedType == SEED_ICESHROOM || aPlant->mSeedType == SEED_DOOMSHROOM))
 			{
 				aPlant->SetSleeping(false);

@@ -28,6 +28,7 @@
 #include "widget/Widget.h"
 #include <array>
 #include <deque>
+#include <tuple>
 #include <memory>
 #include <string>
 #include <utility>
@@ -85,8 +86,11 @@ private:
 	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
 	RelayPerkQuality mRelayPerkQuality = RelayPerkQuality::None;
 	uint64_t mRelayDraftRevision = 0, mRelayPerkRefreshes = 0, mRelayDraftSendAt = 0;
+	int mRelayAugmentRound = 1;
+	int mRelayPlantPicksTotal = 0;
+	int mRelayPlantPicksRemaining = 0;
 	uint64_t mRelayWatchedMember = 0;
-	std::deque<std::pair<uint64_t, std::string>> mRelayDraftPending;
+	std::deque<std::tuple<int, uint64_t, std::string>> mRelayDraftPending;
 	std::vector<SeedType> mRelayPlantPool;
 	std::vector<SeedType> mRelayOwnedSeeds;
 	int mRelayPressedOption = -1;
@@ -98,7 +102,7 @@ private:
 	void FinishRelayAugment(RelayClient::AugmentStatus theStatus);
 	void QueueRelayAugment(RelayClient::AugmentStatus theStatus);
 	void SyncRelayAugment();
-	const RelayClient::AugmentDraft* RelayAugmentFor(int theSeat) const;
+	const RelayClient::AugmentDraft* RelayAugmentFor(int theSeat, int theRound = -1) const;
 	const RelayPerkDefinition* RollRelayAugment(int theReplaceIndex) const;
 	void RollRelayAugmentReplacements();
 	void DrawRelayAugmentObserver(Graphics* g);

@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <string>
 #include "GameObject.h"
+#include "System/PlantStars.h"
 
 constexpr const int MAX_MAGNET_ITEMS = 5;
 
@@ -236,6 +237,8 @@ public:
 	uint8_t                 mShotCounter;
 	int32_t                 mStandUpSnipeCooldown;
 	bool                    mNextShotSniper;
+	// Uses padding before the next int32_t to preserve the raw legacy save layout.
+	int16_t                 mWallnutArmorRegenTimer = 0;
 	// Lily Pad star state: carrier second accumulator, heal timer, cached adjacent
 	// count, and cached rate aura (%) applied to plants carried on a Lily Pad.
 	int32_t                 mLilyCarryTickAccum;
@@ -257,6 +260,7 @@ public:
 	int32_t                 mTallnutDamageRemainder = 0;
 	uint8_t                 mSeaShotCounter = 0;
 	bool                    mSeaShotPending = false;
+	uint8_t                 mLilyCarrierAttackPercent = 0;
 	int32_t                 mPlanternActiveTicks = 0;
 	int32_t                 mSpikeRockSecondHitCountdown = 0;
 	uint8_t                 frontAssistCounter = 0;
@@ -284,19 +288,43 @@ public:
 	ZombieID                mCabbageExtraTarget = ZombieID::ZOMBIEID_NULL;
 	int32_t                 caffeineTimer = 0;
 	int32_t                 mCaffeineDamagePercent = 0;
+	int32_t                 mGarlicOutOfCombatTimer = GarlicStars::OutOfCombatDuration;
+	int32_t                 mGarlicRegenTickTimer = GarlicStars::RegenInterval;
+	int32_t                 mMelonThrowCounter = 0;
+	int32_t                 mImitaterPaidSun = 0;
+	int32_t                 mImitaterMorphDuration = 0;
+	bool                    mIsImitaterBoosted = false;
+	// These bytes occupy the alignment gap before mSunProductionRoundCounter.
+	uint8_t                 mRepeaterKillCount = 0;
+	uint8_t                 mBurstMixedTargets = 0;
+	uint8_t                 mBurstHasTwoHits = 0;
+	int32_t                 mSunProductionRoundCounter = 0;
+	uint8_t                 mAttackBurstCounter = 0;
+	int32_t                 mSpikeRockDurability = -1;
+	int32_t                 mCobChargeTicks = 0;
 	PlantID                 mCoffeeTarget = PlantID::PLANTID_NULL;
 	bool                    mCoffeeTargetLoaded = false;
+	int8_t                  mStarLevelOverride = -1;
+	int8_t                  mImitaterTargetStarLevel = -1;
 
 public:
 	Plant();
 
-	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType);
+	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
+	PlantStarTier           ActiveStarEffects() const;
+	int                     PlantInterval(int theTicks, int theExtraRatePercent = 0, bool theIsAttack = true) const;
+	int                     PlantArmTime(int theTicks) const;
+	int                     PlantHealth(int theHealth, int theExtraPercent = 0) const;
+	int                     PlantRadius(int theBaseRadius) const;
 	void                    Update();
 	void                    Animate();
 	void                    Draw(Graphics* g);
 	void                    MouseDown(int x, int y, int theClickCount);
 	void                    DoSpecial();
-	void                    Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY, bool theExtraCabbage = false);
+	void                    Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY, bool theExtraCabbage = false, bool theGatlingTail = false, uint8_t theVolleyPriorShots = 0);
+	void                    RecordRepeaterKill();
+	void                    EvolveRepeater();
+	bool                    HasMatchingBurstHits(int theBurstId, int theZombieId, int thePriorShots) const;
 	Zombie*                 FindTargetZombie(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY, bool theFocusThreepeater = false, const Zombie* theExcludedZombie = nullptr);
 	void                    Die();
 	bool                    HasArmor() const { return mArmorHealth > 0; }
@@ -305,6 +333,7 @@ public:
 	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr, bool theIsBite = false);
 	void                    BreakArmor(Zombie* theAttacker = nullptr);
 	void                    OnArmorBroken(Zombie* theAttacker = nullptr);
+	void                    UpdateWallnutArmorRegen();
 	void                    UpdateProductionPlant();
 	void                    TriggerProductionEvent();
 	void                    UpdateShooter();
@@ -313,7 +342,8 @@ public:
 	bool                    HasBurstHit(int theBurstId, int theZombieId) const;
 	void                    RecordBurstHit(int theBurstId, int theZombieId);
 	void                    LaunchThreepeater();
-	int                     RateAuraPercent() const;
+	int                     RateAuraPercent(bool theIsAttack = true) const;
+	void                    SetLilypadCarrierAttackPercent(int thePercent);
 	void                    SetPumpkinAuraRate(int thePercent);
 	void                    RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOnly = false);
 	bool                    CanReceiveCaffeine();
@@ -341,7 +371,8 @@ public:
 	static bool  IsFlying(SeedType theSeedtype);
 	static bool  IsUpgrade(SeedType theSeedtype);
 	void                    UpdateAbilities();
-	void                    Squish();
+	void                    UpdateGarlicRegen();
+	void                    Squish(const Zombie* theAttacker = nullptr);
 	void                    DoRowAreaDamage(int theDamage, unsigned int theDamageFlags);
 	int                     GetDamageRangeFlags(PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	Rect                    GetPlantRect();
@@ -400,7 +431,6 @@ public:
 	Reanimation*            AttachBlinkAnim(Reanimation* theReanimBody);
 	void                    UpdateReanimColor();
 	bool                    IsUpgradableTo(SeedType theUpgradedType);
-	bool                    IsPartOfUpgradableTo(SeedType theUpgradedType);
 	void                    UpdateCobCannon();
 	void                    CobCannonFire(int theTargetX, int theTargetY);
 	void                    UpdateGoldMagnetShroom();
@@ -414,8 +444,14 @@ public:
 	void                    SpikeweedAttack();
 	void                    ImitaterMorph();
 	void                    UpdateImitater();
-	void                    UpdateReanim();
-	void                    SpikeRockTakeDamage();
+	bool                    IsImitaterBattle();
+	void                    RefundImitaterSun(const Zombie* theAttacker);
+	int                     ImitaterBoostPercent() const;
+	int                     RepeaterKillRatePercent() const;
+	int                     LocalDamageBonusPercent() const;
+	void                    UpdateReanim(bool theAdvanceAnimation = true);
+	void                    SpikeRockTakeDamage(Zombie* theAttacker);
+	void                    SpikeRockPopVehicle(Zombie* theAttacker);
 	bool                    AbsorbSpikeVehicleHitWithPumpkin(Zombie* theAttacker);
 	bool                    IsSpiky();
 	static void  PreloadPlantResources(SeedType theSeedType);
@@ -446,7 +482,10 @@ public:
 	const char*         mPlantName;
 	int                     mSpecialFuseTime = 0;
 	int                     mSpecialDamage = 0;
+	int                     mFreezeBuildupPercent = 0;
 	int                     mCraterDuration = 0;
+	int                     mGoldCoinChancePercent = 0;
+	int                     mTransformWindup = 0;
 	DamageTag               mDamageTag = DamageTag::Normal;
 	int                     mAttackInterval = 0;
 	int                     mAttackDamage = 0;

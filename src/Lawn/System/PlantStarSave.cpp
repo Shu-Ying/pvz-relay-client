@@ -25,11 +25,13 @@ enum class ReadResult { Valid, Missing, Corrupt, Unsupported, IoError };
 constexpr std::string_view kPlantKeys[] = {
 	"sunflower", "sunshroom", "twinsunflower", "peashooter", "repeater", "cherrybomb", "wallnut", "potatomine", "snowpea", "puffshroom", "fumeshroom", "gravebuster", "hypnoshroom", "scaredyshroom", "iceshroom", "doomshroom", "lilypad", "squash", "torchwood", "imitater",
 	"threepeater", "tanglekelp", "jalapeno", "spikeweed", "tallnut", "seashroom", "plantern", "cactus", "blover", "splitpea", "starfruit", "pumpkin", "magnetshroom",
-	"cabbagepult", "flowerpot", "kernelpult", "coffeebean"
+	"cabbagepult", "flowerpot", "kernelpult", "coffeebean", "garlic", "marigold", "melonpult", "gatlingpea", "gloomshroom", "cattail", "wintermelon",
+	"spikerock", "cobcannon"
 };
 constexpr std::string_view kStatKeys[] = {
 	"sunProduced", "zombiesKilled", "projectilesConverted", "timesUsed", "damageTaken", "gravesEaten", "zombiesHypnotized", "zombiesFrozen", "carrierSeconds",
-	"damageDealt", "peasIgnited", "activeSeconds", "effectiveCasts", "metalItemsStolen", "butterApplications"
+	"damageDealt", "peasIgnited", "activeSeconds", "effectiveCasts", "metalItemsStolen", "butterApplications", "zombiesRedirected", "coinsProduced", "imitaterTransforms",
+	"sunProductionRounds"
 };
 
 bool KnownPlantKey(std::string_view theKey)

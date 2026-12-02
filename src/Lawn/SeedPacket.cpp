@@ -305,7 +305,9 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 
 	int aPacketBackground =
 		theSeedType == SeedType::SEED_IMITATER ? 0 :
-		Plant::IsUpgrade(aSeedType) ? 1 :
+		(Plant::IsUpgrade(aSeedType) || aSeedType == SEED_GATLINGPEA || aSeedType == SEED_TWINSUNFLOWER ||
+			aSeedType == SEED_GLOOMSHROOM || aSeedType == SEED_CATTAIL || aSeedType == SEED_WINTERMELON ||
+			aSeedType == SEED_SPIKEROCK || aSeedType == SEED_COBCANNON) ? 1 :
 		theSeedType == SeedType::SEED_BEGHOULED_BUTTON_CRATER ? 3 :
 		theSeedType == SeedType::SEED_BEGHOULED_BUTTON_SHUFFLE ? 4 :
 		theSeedType == SeedType::SEED_SLOT_MACHINE_SUN ? 5 :
@@ -779,29 +781,8 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 			mApp->PlaySample(SOUND_BUZZER);
 			switch (aUseSeedType)
 			{
-			case SeedType::SEED_GATLINGPEA:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_REPEATER]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_REPEATER);
-				break;
-			case SeedType::SEED_WINTERMELON:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_MELONPULT]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_MELONPULT);
-				break;
-			case SeedType::SEED_TWINSUNFLOWER:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_SUNFLOWER]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_SUNFLOWER);
-				break;
-			case SeedType::SEED_SPIKEROCK:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_SPIKEWEED]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_SPIKEWEED);
-				break;
-			case SeedType::SEED_COBCANNON:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_KERNELPULT]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_KERNELPULT);
-				break;
 			case SeedType::SEED_GOLD_MAGNET:
 				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_MAGNETSHROOM]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_MAGNETSHROOM);
-				break;
-			case SeedType::SEED_GLOOMSHROOM:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_FUMESHROOM]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_FUMESHROOM);
-				break;
-			case SeedType::SEED_CATTAIL:
-				mBoard->DisplayAdvice("[ADVICE_PLANT_NEEDS_LILYPAD]", MessageStyle::MESSAGE_STYLE_HINT_LONG, AdviceType::ADVICE_PLANT_NEEDS_LILYPAD);
 				break;
 			default:
 				PVZP_ASSERT(false);
@@ -896,7 +877,7 @@ void SeedPacket::WasPlanted()
 		mTimesUsed++;
 		mRefreshing = true;
 		const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
-		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant);
+		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant, mPacketType == SEED_IMITATER);
 	}
 }
 
@@ -1150,7 +1131,7 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 
 	if ((Plant::IsUpgrade(aUseSeedType) && !gLawnApp->IsSurvivalMode()) || Plant::GetRefreshTime(mPacketType, mImitaterType) == 5000)
 	{
-		mRefreshTime = mBoard->RelaySeedCooldown(3500, aUseSeedType);
+		mRefreshTime = mBoard->RelaySeedCooldown(3500, aUseSeedType, mPacketType == SEED_IMITATER);
 		mRefreshing = true;
 		mActive = false;
 	}
@@ -1162,7 +1143,7 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else if (Plant::GetRefreshTime(mPacketType, mImitaterType) == 3000)
 	{
-		mRefreshTime = mBoard->RelaySeedCooldown(2000, aUseSeedType);
+		mRefreshTime = mBoard->RelaySeedCooldown(2000, aUseSeedType, mPacketType == SEED_IMITATER);
 		mRefreshing = true;
 		mActive = false;
 	}

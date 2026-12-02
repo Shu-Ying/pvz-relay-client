@@ -75,6 +75,7 @@ struct ClientSettings
 	KeyBinding mShovelKeys{static_cast<KeyCode>('Q'), KEYCODE_UNKNOWN};
 	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
+	bool mShowPlantStatusHints = true;
 
 	ClientSettings();
 	void Load();
@@ -105,6 +106,8 @@ public:
 	void							ConfirmRelayReady();
 	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
+	std::vector<SeedType>&          RelayOwnedSeeds() { return mRelayOwnedSeeds; }
+	const std::vector<SeedType>&    RelayOwnedSeeds() const { return mRelayOwnedSeeds; }
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
 	void                            RecordSunflowerSun();
@@ -127,6 +130,7 @@ private:
 	bool							mRelayPickedSeeds = false;
 	bool							mRelayKeepPauseOnOptionsClose = false;
 	RelayPerkState                  mRelayPerks;
+	std::vector<SeedType>           mRelayOwnedSeeds;
 	bool							mRelayMowersGranted = false;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;

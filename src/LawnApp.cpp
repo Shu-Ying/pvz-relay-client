@@ -1458,7 +1458,7 @@ void ClientSettings::Load()
 				aDefaultFile << '|' << GetKeyNameFromCode((*aBinding)[1]);
 			aDefaultFile << '\n';
 		}
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nshowPlantStatusHints=true\n";
 		return;
 	}
 
@@ -1490,12 +1490,13 @@ void ClientSettings::Load()
 			if (aBinding != aBindings.end() && !ParseShortcut(aValue, *aBinding->second))
 				PvzpLogLn("Invalid client shortcut for {} in client.ini", aName);
 		}
-		else if (aSection == "Display" && aName == "showHealthBars")
+		else if (aSection == "Display" && (aName == "showHealthBars" || aName == "showPlantStatusHints"))
 		{
+			bool& aSetting = aName == "showHealthBars" ? mShowHealthBars : mShowPlantStatusHints;
 			if (aValue == "true" || aValue == "1")
-				mShowHealthBars = true;
+				aSetting = true;
 			else if (aValue == "false" || aValue == "0")
-				mShowHealthBars = false;
+				aSetting = false;
 		}
 	}
 }
@@ -2160,12 +2161,30 @@ void LawnApp::LoadRelayRoomMatch()
 	KillDialog(DIALOG_RELAY_LOBBY);
 	KillGameSelector();
 
-	mRelaySoloPlayerInfo = mPlayerInfo;
-	mRelayPerks = {};
-	mRelayPlayerInfo = std::make_unique<PlayerInfo>();
-	mRelayPlayerInfo->mId = 0;
-	mRelayPlayerInfo->mUseSeq = 0;
-	mPlayerInfo = mRelayPlayerInfo.get();
+	const auto& aRoom = mRelay->GetRoom();
+	const bool aFirstStage = !mRelayPlayerInfo || !aRoom.hasStage || aRoom.stage.index <= 1;
+	if (aFirstStage)
+	{
+		if (!mRelaySoloPlayerInfo)
+			mRelaySoloPlayerInfo = mPlayerInfo;
+		mRelayPerks = {};
+		mRelayOwnedSeeds.clear();
+		mRelayPlayerInfo = std::make_unique<PlayerInfo>();
+		mRelayPlayerInfo->mId = 0;
+		mRelayPlayerInfo->mUseSeq = 0;
+		mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER] = 1;
+		mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_ROOF_CLEANER] = 1;
+		mPlayerInfo = mRelayPlayerInfo.get();
+	}
+	else
+	{
+		KillBoard();
+		mRelayPickedSeeds = false;
+		mRelayCancelStart = false;
+	}
+
+	const int aSlotUpgrades = std::clamp((aRoom.hasProgress ? aRoom.level : 1) - 1, 0, 4);
+	mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE] = aSlotUpgrades;
 
 	mGameMode = GAMEMODE_ADVENTURE;
 	mBoardResult = BOARDRESULT_NONE;
@@ -2175,7 +2194,6 @@ void LawnApp::LoadRelayRoomMatch()
 	mBoard->mSodPosition = 1000;
 	mBoard->mSunMoney = 0;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
-	const auto& aRoom = mRelay->GetRoom();
 	const auto aMenuLabel = aRoom.self == aRoom.host && aRoom.serverAddress.empty()
 		? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
@@ -2189,6 +2207,7 @@ void LawnApp::LoadRelayRoomMatch()
 void LawnApp::RestoreRelayPlayerInfo()
 {
 	mRelayPerks = {};
+	mRelayOwnedSeeds.clear();
 	if (mRelayPlayerInfo)
 	{
 		mPlayerInfo = mRelaySoloPlayerInfo;
@@ -3001,6 +3020,21 @@ bool LawnApp::AdvanceCrazyDaveText()
 
 std::string LawnApp::GetCrazyDaveText(int theMessageIndex)
 {
+	if (theMessageIndex == 2000)
+		return GetString("CRAZY_DAVE_2000", "{NO_CLICK}Plant Gatling Peas directly! They fire four peas per burst.");
+	if (theMessageIndex == 2001)
+		return GetString("CRAZY_DAVE_2001", "{NO_SOUND}{NO_CLICK}Plant Twin Sunflowers directly! They produce two sun each round.");
+	if (theMessageIndex == 2002)
+		return GetString("CRAZY_DAVE_2002", "{NO_SOUND}{NO_CLICK}Plant Gloom-shrooms directly! They spray nearby zombies day and night.");
+	if (theMessageIndex == 2003)
+		return GetString("CRAZY_DAVE_2003", "{NO_SOUND}{NO_CLICK}Plant Cattails on land or water! Their spikes home in on zombies.");
+	if (theMessageIndex == 2004)
+		return GetString("CRAZY_DAVE_2004", "{NO_SOUND}{NO_CLICK}Plant Winter Melons directly! They slow groups of zombies.");
+	if (theMessageIndex == 2006)
+		return GetString("CRAZY_DAVE_2006", "{NO_SOUND}{NO_CLICK}Plant Spikerocks directly on the ground! They can pop tires again and again.");
+	if (theMessageIndex == 2007)
+		return GetString("CRAZY_DAVE_2007", "{NO_SOUND}{NO_CLICK}Plant a Cob Cannon across two tiles, then select it and aim to fire!");
+
 	std::string aMessage = std::format("[CRAZY_DAVE_{}]", theMessageIndex);
 	aMessage = PvzpReplaceString(aMessage, "{PLAYER_NAME}", mPlayerInfo->mName);
 	aMessage = PvzpReplaceString(aMessage, "{MONEY}", GetMoneyString(mPlayerInfo->mCoins));

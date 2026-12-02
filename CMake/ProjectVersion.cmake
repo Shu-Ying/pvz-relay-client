@@ -4,11 +4,13 @@
 #   PVZP_VERSION_PLAIN leading tag only (Apple/console version fields)
 #   PVZP_BUILD_NUMBER  commit count, grows monotonically on main
 #   PVZP_COMMIT_DATE   HEAD commit date
+#   PVZP_COMMIT_HASH   full HEAD commit ID, independent of clone depth
 # and generates ${PROJECT_BINARY_DIR}/ProjectVersion.h.
 set(PVZP_VERSION "0.1")
 set(PVZP_VERSION_PLAIN "0.1")
 set(PVZP_BUILD_NUMBER "1")
 set(PVZP_COMMIT_DATE "unknown")
+set(PVZP_COMMIT_HASH "unknown")
 
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
@@ -47,6 +49,16 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
 		set(PVZP_COMMIT_DATE "${_date}")
 	endif()
 
+	execute_process(
+		COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
+		WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+		OUTPUT_VARIABLE _hash
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET
+	)
+	if(_hash)
+		set(PVZP_COMMIT_HASH "${_hash}")
+	endif()
+
 	# Watch HEAD and its reflog so a checkout or commit re-runs configure;
 	# reflogs are per-worktree and never packed, unlike branch refs.
 	execute_process(
@@ -62,6 +74,7 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
 	unset(_describe)
 	unset(_count)
 	unset(_date)
+	unset(_hash)
 	unset(_git_dir)
 endif()
 

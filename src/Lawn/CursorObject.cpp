@@ -32,6 +32,8 @@ CursorObject::CursorObject()
 {
 	mType = SeedType::SEED_NONE;
 	mImitaterType = SeedType::SEED_NONE;
+	mGiftStarLevel = -1;
+	mGiftImitaterStarLevel = -1;
 	mSeedBankIndex = -1;
 	mX = 0;
 	mY = 0;

@@ -39,12 +39,13 @@
 #include "LawnMower.h"
 #include "GridItem.h"
 #include "System/PlantStars.h"
+#include "System/PlantStatusView.h"
 
 using namespace Sexy;
 
 constexpr const int MAX_GRID_SIZE_X = 9;
 constexpr const int MAX_GRID_SIZE_Y = 6;
-constexpr const int MAX_ZOMBIES_IN_WAVE = 50;
+constexpr const int MAX_ZOMBIES_IN_WAVE = 160;
 constexpr const int MAX_ZOMBIE_WAVES = 100;
 constexpr const int MAX_GRAVE_STONES = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 constexpr const int MAX_POOL_GRID_SIZE = 10;
@@ -141,11 +142,39 @@ struct DoomRadiationField
 	int64_t mDamageBonusPercent;
 };
 
+struct PotatoScorchField
+{
+	static constexpr Color Tint{220, 115, 62};
+	int mCol;
+	int mRow;
+	int mRemainingTicks;
+	int mOwnerPlayerId;
+	int64_t mDamageBonusPercent;
+};
+
+struct IceShroomCast
+{
+	int mOwnerPlayerId;
+	int64_t mDamageBonusPercent;
+	int mFlatDamage;
+	bool mAftershock;
+	bool mAbsoluteZero;
+};
+
 class Board : public Widget, public ButtonListener
 {
 	// Keep this outside the raw legacy save region that starts at mPaused.
 	// Board-wide monotonic burst ids so plant slot reuse cannot alias bursts.
 	int                             mNextBurstId = 0;
+	int                             mSunflowerProductionSpeedPercent = 0;
+	void                            UpdateSunflowerProductionSpeed();
+	struct TapDanceState
+	{
+		uint64_t mHits = 0;
+		uint32_t mLastHitTick = 0;
+	};
+	std::unordered_map<unsigned int, TapDanceState> mTapDance;
+	void                            UpdateTapDance();
 
 public:
 	LawnApp*						mApp;
@@ -174,6 +203,21 @@ public:
 	bool							mHasPlanternExposure = false;
 	int								bloverHasteTimer = 0;
 	std::vector<DoomRadiationField>  mDoomRadiationFields;
+	std::vector<PotatoScorchField>   mPotatoScorchFields;
+	struct AbsoluteZeroField
+	{
+		IceShroomCast mCast;
+		int mRemainingTicks;
+	};
+	std::vector<AbsoluteZeroField>  mAbsoluteZeroFields;
+	struct PlantingStars
+	{
+		int mX;
+		int mY;
+		int mCount;
+		uint32_t mStartTick;
+	};
+	std::vector<PlantingStars>       mPlantingStars;
 	int32_t							mMeltedIceColumns[MAX_GRID_SIZE_Y]{};
 	std::unique_ptr<Challenge>			mChallenge;
 	bool							mPaused;
@@ -189,6 +233,8 @@ public:
 	PlantRowType					mPlantRow[MAX_GRID_SIZE_Y];
 	int32_t							mWaveRowGotLawnMowered[MAX_GRID_SIZE_Y];
 	int32_t							mBonusLawnMowersRemaining;
+	uint32_t						mRelayLightningSeq = 0;
+	int32_t							mRelayLightningFlashTicks = 0;
 	int32_t							mIceMinX[MAX_GRID_SIZE_Y];
 	int32_t							mIceTimer[MAX_GRID_SIZE_Y];
 	ParticleSystemID				mIceParticleID[MAX_GRID_SIZE_Y];
@@ -288,6 +334,7 @@ public:
 	void							DisposeBoard();
 	int								CountSunBeingCollected();
 	void							DrawGameObjects(Graphics* g);
+	void                            DrawPlantingStars(Graphics* g) const;
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
 	LawnMower*						FindLawnMowerInRow(int theRow);
@@ -298,24 +345,33 @@ public:
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
 	void                            ApplyRelayOpeningResources();
-	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true) const;
+	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;
 	void                            SetBloverHasteTimer(int theTicks);
 	int                             GetLilypadAuraRateAt(int theCol, int theRow) const;
+	Plant*                          FindLivingLilypadAt(int theCol, int theRow) const;
+	int                             LilypadCarrierAttackPercentAt(int theCol, int theRow) const;
 	void                            RefreshLilypadAurasAround(int theCol, int theRow);
-	int                             RelayPlantArmTime(int theTicks, SeedType thePlant) const;
-	int64_t                         PlantDamageBonusPercent(SeedType thePlant) const;
+	int                             RelayPlantArmTime(int theTicks, SeedType thePlant, int theStarLevelOverride = -1) const;
+	int64_t                         PlantDamageBonusPercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             LocalPlantOwnerId() const;
 	bool                            IsLocalPlantOwner(int theOwnerPlayerId) const;
 	void                            ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent);
+	void                            StartIceShroomCast(const IceShroomCast& theCast);
+	void                            ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePercent, bool theRefreshChill);
+	void                            UpdateAbsoluteZero();
 	void                            AddDoomRadiation(int theCol, int theRow, int theOwnerPlayerId, int64_t theDamageBonusPercent);
 	void                            UpdateDoomRadiation();
-	int                             RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier = 1.0, const Zombie* theTarget = nullptr, unsigned int theDamageFlags = 0U, int theExtraPercent = 0) const;
-	int                             RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit = true, const Zombie* theTarget = nullptr, bool theBlockedBySecondaryArmor = false, unsigned int theDamageFlags = 0U, int theExposureOverride = -1, bool theIncludeFlowerPot = true);
+	void                            AddPotatoScorch(int theCol, int theRow, int theExtraDamagePercent, int theStarLevelOverride);
+	void                            UpdatePotatoScorch();
+	Point                           PotatoScorchDrawPosition(const PotatoScorchField& theField);
+	int                             RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier = 1.0, const Zombie* theTarget = nullptr, unsigned int theDamageFlags = 0U, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
+	int                             RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit = true, const Zombie* theTarget = nullptr, bool theBlockedBySecondaryArmor = false, unsigned int theDamageFlags = 0U, int theExposureAndWeaknessOverride = -1, bool theIncludeFlowerPot = true);
 	SeedType                        RelayProjectileSource(const Projectile* theProjectile) const;
 	int                             CorrosionBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags) const;
-	int                             PlantTargetDamageBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags) const;
+	int                             PlantTargetDamageBonusPercent(const Zombie* theTarget, unsigned int theDamageFlags, int theExposureAndWeaknessOverride = -1) const;
 	int                             PlanternExposureAt(const Zombie* theTarget) const;
 	int                             PlanternRateAt(int theCol, int theRow) const;
+	int                             SunflowerProductionSpeedPercent() const { return mSunflowerProductionSpeedPercent; }
 	Plant*                          LivePumpkinAt(int theCol, int theRow);
 	int                             PumpkinRateAt(int theCol, int theRow);
 	void                            RefreshPumpkinAuraAt(int theCol, int theRow, bool theAdjustTimer = true);
@@ -325,6 +381,7 @@ public:
 	void                            RebuildFlowerPotSupport();
 	Plant*                          CoffeeTargetAt(int theCol, int theRow);
 	int                             ProjectileCaffeineDamage(const Projectile* theProjectile);
+	int                             ProjectileLocalDamageBonus(const Projectile* theProjectile, bool theIncludeFlowerPot = true);
 	int                             FlowerPotDamagePercent(PlantID thePot);
 	void                            RefreshPlanternAuras(int theCol = -1, int theRow = -1);
 	void                            RecordPlanternSecond();
@@ -333,15 +390,19 @@ public:
 	void                            RestoreLastBurstId(int theId) { mNextBurstId = theId; }
 	int                             BurstFocusPercent(const Projectile* theProjectile, const Zombie* theTarget);
 	void                            RecordProjectileBurstHit(const Projectile* theProjectile, Zombie* theTarget);
-	PlantStarTier                   ActivePlantStarEffects(SeedType thePlant) const;
-	int                             StarRatePercent(SeedType thePlant) const;
-	int                             StarDamagePercent(SeedType thePlant) const;
-	int                             RelayPlantHealth(int theHealth, SeedType thePlant, int theExtraPercent = 0) const;
-	int                             RelaySeedCooldown(int theTicks, SeedType thePlant) const;
-	int                             RelayPlantRadius(int theBaseRadius, SeedType thePlant) const;
+	void                            RecordRepeaterProjectileKill(int thePlantId);
+	void                            RecordTapDanceHit(int thePlantId);
+	int                             TapDanceAttackPercent(const Plant& thePlant, int* theRemainingTicks = nullptr);
+	int                             ActivePlantStarLevel(SeedType thePlant, int theStarLevelOverride = -1) const;
+	PlantStarTier                   ActivePlantStarEffects(SeedType thePlant, int theStarLevelOverride = -1) const;
+	int                             StarRatePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
+	int                             StarDamagePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
+	int                             RelayPlantHealth(int theHealth, SeedType thePlant, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
+	int                             RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater = false) const;
+	int                             RelayPlantRadius(int theBaseRadius, SeedType thePlant, int theStarLevelOverride = -1) const;
 	bool                            RelayPeaDoubleShot(SeedType thePlant) const;
 	bool                            RelayPeaChaos(SeedType thePlant) const;
-	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false);
+	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
 	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant = SEED_NONE, bool theIsSniper = false);
 	void                            FreeAllProjectiles();
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
@@ -355,7 +416,7 @@ public:
 	void							RemoveAllZombies();
 	void							RemoveCutsceneZombies();
 	void							SpawnZombiesFromGraves();
-	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType);
+	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType, bool theCheckCobFootprint = true);
 	void							MouseMove(int x, int y) override;
 	void							MouseDrag(int x, int y) override;
 	void							MouseDown(int x, int y, int theClickCount) override;
@@ -459,6 +520,17 @@ public:
 	void							ReportRelayKill(Zombie* theZombie);
 	void							DrawRelaySpectatorControls(Graphics* g);
 	bool							HandleRelaySpectatorClick(int x, int y, int theClickCount);
+	void							DrawPlantStatus(Graphics* g);
+	bool							HandlePlantStatusClick(int x, int y, bool theAllowInspect);
+	bool							FinishPlantStatusPress(int x, int y);
+	bool							CanShowPlantStatus();
+	std::vector<PlantStatusView::PlantEntry>		mPlantStatusLocal;
+	uint32_t						mPlantStatusSelected = 0;
+	uint32_t						mPlantStatusPressed = 0;
+	uint64_t						mPlantStatusPressedAt = 0;
+	uint64_t						mPlantStatusSource = 0;
+	int								mPlantStatusPage = 0;
+	int								mPlantStatusDetail = -1;
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker);
@@ -510,11 +582,8 @@ public:
 	SeedType						GetSeedTypeInCursor();
 	int					CountPlantByType(SeedType theSeedType);
 	bool							PlantingRequirementsMet(SeedType theSeedType);
-	bool							HasValidCobCannonSpot();
-	bool							IsValidCobCannonSpot(int theGridX, int theGridY);
-	bool							IsValidCobCannonSpotHelper(int theGridX, int theGridY);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
-	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0);
+	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1);
 	int					GetSeedBankExtraWidth();
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
@@ -534,7 +603,7 @@ public:
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect();
 	void							GetZenButtonRect(GameObjectType theObjectType, Rect& theRect);
-	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
+	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
 	void							DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant);
 	bool							IsFinalSurvivalStage();
 	void							SurvivalSaveScore();

@@ -34,7 +34,9 @@ class Zombie;
 constexpr float FORWARD_PROJECTILE_SPEED = 3.33f;
 namespace Sexy
 {
+	class Color;
 	class Graphics;
+	class Image;
 };
 using namespace Sexy;
 
@@ -44,6 +46,9 @@ public:
 	ProjectileType          mProjectileType;
 	int32_t                 mImageRow;
 	int32_t                 mDamage;
+	int                     mFreezeBuildupPercent = 0;
+	bool                    mColdDamage = false;
+	int                     mSplashDamage = 0;
 };
 extern const ProjectileDefinition gProjectileDefinition[NUM_PROJECTILES];
 
@@ -80,6 +85,7 @@ public:
 	bool                    mIsBigPea;
 	SeedType                mSourcePlant = SEED_NONE;
 	int32_t                 mSourcePlantId = -1;
+	int8_t                  mStarLevelOverride = -1;
 	int32_t                 mBurstId;
 	int32_t                 mPuffMaxAge = 75;
 	bool                    mIsSniper = false;
@@ -100,10 +106,19 @@ public:
 	int32_t                 mMagnetScrapDamage = 0;
 	PlantID                 mSupportingFlowerPot = PlantID::PLANTID_NULL;
 	bool                    mExtraCabbage = false;
-	int32_t                 mCabbageFlightPercent = 0;
+	int32_t                 mLobFlightPercent = 0;
 	int32_t                 mCabbageHealthyDamagePercent = 0;
 	int32_t                 mRicochetDamageWithPot = 0;
 	int32_t                 mRicochetExposedDamageWithPot = 0;
+	int32_t                 mRicochetWeakDamage[2][2]{};
+	int32_t                 mMelonSplashPercent = 0;
+	bool                    mIsGiantMelon = false;
+	bool                    mFromBoostedImitater = false;
+	int32_t                 mGatlingSpeedPercent = 0;
+	int32_t                 mGatlingTailDamagePercent = 0;
+	int32_t                 mGatlingTailArmorPercent = 0;
+	int32_t                 mCattailSpikeSpeedPercent = 0;
+	int32_t                 mCobFlightReducePercent = 0;
 
 public:
 	Projectile();
@@ -113,6 +128,7 @@ public:
 	void                    Update();
 	void                    Draw(Graphics* g);
 	void                    DrawShadow(Graphics* g);
+	Image*                  GetDrawAppearance(float& theScale, Color& theTint) const;
 	void                    Die();
 	void                    DoImpact(Zombie* theZombie);
 	void                    UpdateMotion();
@@ -128,6 +144,8 @@ public:
 	void                    AttachFirePeaAnimation();
 	const ProjectileDefinition&   GetProjectileDef();
 	unsigned int            GetDamageFlags(Zombie* theZombie/* = nullptr*/);
+	int                     GetFreezeBuildupPercent(bool theDirectHit);
+	bool                    IsMelonProjectile() const;
 	Rect                    GetProjectileRect();
 	void                    UpdateNormalMotion();
 	Plant*                  FindCollisionTargetPlant();

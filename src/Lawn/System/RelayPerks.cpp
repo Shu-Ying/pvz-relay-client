@@ -1,6 +1,7 @@
 #include "RelayPerks.h"
 
 #include "AttributeResolution.h"
+#include "../../GameConstants.h"
 #include "../../LawnApp.h"
 #include "PlantStars.h"
 
@@ -11,6 +12,23 @@
 namespace
 {
 constexpr SeedType PeashooterSeeds[] = { SEED_PEASHOOTER };
+constexpr SeedType SunflowerSeeds[] = { SEED_SUNFLOWER };
+constexpr SeedType WallnutSeeds[] = { SEED_WALLNUT };
+constexpr SeedType PotatoMineSeeds[] = { SEED_POTATOMINE };
+constexpr SeedType SnowPeaSeeds[] = { SEED_SNOWPEA };
+constexpr SeedType RepeaterSeeds[] = { SEED_REPEATER };
+constexpr SeedType CherryBombSeeds[] = { SEED_CHERRYBOMB };
+constexpr SeedType PuffShroomSeeds[] = { SEED_PUFFSHROOM };
+constexpr SeedType SunShroomSeeds[] = { SEED_SUNSHROOM };
+constexpr SeedType GraveBusterSeeds[] = { SEED_GRAVEBUSTER };
+constexpr SeedType HypnoShroomSeeds[] = { SEED_HYPNOSHROOM };
+constexpr SeedType IceShroomSeeds[] = { SEED_ICESHROOM };
+constexpr SeedType LilyPadSeeds[] = { SEED_LILYPAD };
+constexpr SeedType ThreepeaterSeeds[] = { SEED_THREEPEATER };
+constexpr SeedType TangleKelpSeeds[] = { SEED_TANGLEKELP };
+constexpr SeedType StarfruitSeeds[] = { SEED_STARFRUIT };
+constexpr PlantStarRequirement WallnutArmorRequirement[] = {{SEED_WALLNUT, 3}};
+constexpr int MaxSunflowerProductionSpeedPercent = 30;
 
 constexpr RelayPerkDefinition RelayPerks[] = {
 	{"damage", "RELAY_PERK_DAMAGE_NAME", "Damage", "RELAY_PERK_DAMAGE", "Plants deal {}% more damage.", RelayPerkEffect::Damage, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
@@ -20,11 +38,76 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"falling-sun-rate", "RELAY_PERK_FALLING_SUN_RATE_NAME", "Falling Sun", "RELAY_PERK_FALLING_SUN_RATE", "Sun falls from the sky {}% more often.", RelayPerkEffect::FallingSunRate, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
 	{"pea-double-shot", "RELAY_PERK_PEA_DOUBLE_SHOT_NAME", "Double Shot", "RELAY_PERK_PEA_DOUBLE_SHOT", "Peashooters fire two peas at a time.", RelayPerkEffect::PeaDoubleShot, 0, 1, PeashooterSeeds},
 	{"pea-chaos-power", "RELAY_PERK_PEA_CHAOS_POWER_NAME", "Chaos Power", "RELAY_PERK_PEA_CHAOS_POWER", "Peashooter peas have a 50% chance to become fire or snow peas.", RelayPerkEffect::PeaChaos, 0, 1, PeashooterSeeds},
+	{"sunflower-grow-toward-the-sun", "RELAY_PERK_SUNFLOWER_GROW_TOWARD_THE_SUN_NAME", "Grow Toward the Sun",
+	 "RELAY_PERK_SUNFLOWER_GROW_TOWARD_THE_SUN", "Each Sunflower on the lawn gives all Sunflowers +3% sun production speed, up to +30%.",
+	 RelayPerkEffect::SunflowerProductionRate, 3, 1, SunflowerSeeds, {}, RelayPerkQuality::Gold},
+	{"wallnut-self-repair", "RELAY_PERK_WALLNUT_SELF_REPAIR_NAME", "Self-Repair",
+	 "RELAY_PERK_WALLNUT_SELF_REPAIR", "After 4 seconds without taking a hit, Wall-nuts restore 10 armor per second while their armor is intact.",
+	 RelayPerkEffect::WallnutSelfRepair, 0, 1, WallnutSeeds, WallnutArmorRequirement, RelayPerkQuality::Gold},
+	{"potato-blazing-mine", "RELAY_PERK_POTATO_BLAZING_MINE_NAME", "Blazing Mine",
+	 "RELAY_PERK_POTATO_BLAZING_MINE", "Potato Mine blasts deal fire damage and can melt frozen zombies. Scorched ground deals 60 fire damage per second for 6 seconds.",
+	 RelayPerkEffect::PotatoBlazingMine, 0, 1, PotatoMineSeeds, {}, RelayPerkQuality::Gold},
+	{"snow-pea-icebreaker", "RELAY_PERK_SNOW_PEA_ICEBREAKER_NAME", "Icebreaker",
+	 "RELAY_PERK_SNOW_PEA_ICEBREAKER", "Snow Peas deal 25% more damage to slowed or frozen zombies. When an ice pea breaks a frontal shield, it adds 40% to the zombie's freeze meter.",
+	 RelayPerkEffect::SnowPeaIcebreaker, 25, 1, SnowPeaSeeds, {}, RelayPerkQuality::Gold},
+	{"repeater-staggered-volley", "RELAY_PERK_REPEATER_STAGGERED_VOLLEY_NAME", "Staggered Volley",
+	 "RELAY_PERK_REPEATER_STAGGERED_VOLLEY", "If every pea in a Repeater volley hits the same zombie, the last pea pierces through once.",
+	 RelayPerkEffect::RepeaterStaggeredVolley, 0, 1, RepeaterSeeds, {}, RelayPerkQuality::Gold},
+	{"repeater-gatling-rehearsal", "RELAY_PERK_REPEATER_GATLING_REHEARSAL_NAME", "Gatling Rehearsal",
+	 "RELAY_PERK_REPEATER_GATLING_REHEARSAL", "Each Repeater gains +3% attack speed per kill, up to +45%. Its next kill upgrades it to a Gatling Pea and keeps the bonus.",
+	 RelayPerkEffect::RepeaterGatlingRehearsal, 0, 1, RepeaterSeeds, {}, RelayPerkQuality::Prismatic},
+	{"cherry-cheap-powder", "RELAY_PERK_CHERRY_CHEAP_POWDER_NAME", "Cheap Powder",
+	 "RELAY_PERK_CHERRY_CHEAP_POWDER", "Cherry Bomb costs 25 less sun.",
+	 RelayPerkEffect::CherryCheapPowder, 0, 1, CherryBombSeeds, {}, RelayPerkQuality::Silver},
+	{"puff-night-raid", "RELAY_PERK_PUFF_NIGHT_RAID_NAME", "Night Raid",
+	 "RELAY_PERK_PUFF_NIGHT_RAID", "Puff-shroom gains 1 tile of range and +20% attack speed.",
+	 RelayPerkEffect::PuffNightRaid, 20, 1, PuffShroomSeeds, {}, RelayPerkQuality::Silver},
+	{"sun-shroom-colony-resonance", "RELAY_PERK_SUN_SHROOM_COLONY_RESONANCE_NAME", "Colony Resonance",
+	 "RELAY_PERK_SUN_SHROOM_COLONY_RESONANCE", "Mature Sun-shrooms produce 5 extra sun. Every fourth production drops 15 sun for each teammate, or for you if you have no teammates.",
+	 RelayPerkEffect::SunShroomColonyResonance, 0, 1, SunShroomSeeds, {}, RelayPerkQuality::Gold},
+	{"grave-buster-bone-conversion", "RELAY_PERK_GRAVE_BUSTER_BONE_CONVERSION_NAME", "Bone Conversion",
+	 "RELAY_PERK_GRAVE_BUSTER_BONE_CONVERSION", "After eating a grave, grow a random plant on its tile, including plants you haven't unlocked.",
+	 RelayPerkEffect::GraveBusterBoneConversion, 0, 1, GraveBusterSeeds, {}, RelayPerkQuality::Gold},
+	{"hypno-shroom-genetic-mutation", "RELAY_PERK_HYPNO_SHROOM_GENETIC_MUTATION_NAME", "Genetic Mutation",
+	 "RELAY_PERK_HYPNO_SHROOM_GENETIC_MUTATION", "Hypno-shroom costs 45 more sun and takes 25 more seconds to recharge. Its hypnotized zombie becomes a Football, Gargantuar, Tall-nut, or Jalapeno Zombie at random.",
+	 RelayPerkEffect::HypnoShroomGeneticMutation, 0, 1, HypnoShroomSeeds, {}, RelayPerkQuality::Prismatic},
+	{"ice-shroom-absolute-zero", "RELAY_PERK_ICE_SHROOM_ABSOLUTE_ZERO_NAME", "Absolute Zero",
+	 "RELAY_PERK_ICE_SHROOM_ABSOLUTE_ZERO", "Ice-shroom slows zombies and adds 20% freeze meter per second for 5 seconds, then deals 500 ice damage across the lawn and adds 0% freeze meter on that hit.",
+	 RelayPerkEffect::IceShroomAbsoluteZero, 0, 1, IceShroomSeeds, {}, RelayPerkQuality::Gold},
+	{"ice-shroom-glacial-epoch", "RELAY_PERK_ICE_SHROOM_GLACIAL_EPOCH_NAME", "Glacial Epoch",
+	 "RELAY_PERK_ICE_SHROOM_GLACIAL_EPOCH", "Ice-shroom also affects every teammate's lawn.",
+	 RelayPerkEffect::IceShroomGlacialEpoch, 0, 1, IceShroomSeeds, {}, RelayPerkQuality::Prismatic},
+	{"lily-pad-water-supply", "RELAY_PERK_LILY_PAD_WATER_SUPPLY_NAME", "Water Supply",
+	 "RELAY_PERK_LILY_PAD_WATER_SUPPLY", "Plants on Lily Pads gain +15% attack speed.",
+	 RelayPerkEffect::LilyPadWaterSupply, 15, 1, LilyPadSeeds, {}, RelayPerkQuality::Silver},
+	{"threepeater-lightweight", "RELAY_PERK_THREEPEATER_LIGHTWEIGHT_NAME", "Lightweight Upgrade",
+	 "RELAY_PERK_THREEPEATER_LIGHTWEIGHT", "Threepeater costs 25 less sun.",
+	 RelayPerkEffect::ThreepeaterLightweight, 0, 1, ThreepeaterSeeds, {}, RelayPerkQuality::Silver},
+	{"tangle-kelp-cheap-weed", "RELAY_PERK_TANGLE_KELP_CHEAP_WEED_NAME", "Cheap Kelp",
+	 "RELAY_PERK_TANGLE_KELP_CHEAP_WEED", "Tangle Kelp costs 10 less sun.",
+	 RelayPerkEffect::TangleKelpCheapWeed, 0, 1, TangleKelpSeeds, {}, RelayPerkQuality::Silver},
+	{"starfruit-starlight", "RELAY_PERK_STARFRUIT_STARLIGHT_NAME", "Starlight",
+	 "RELAY_PERK_STARFRUIT_STARLIGHT", "Starfruit shots bounce off every edge except the zombie entrance. They keep bouncing until they hit a zombie or leave through that edge.",
+	 RelayPerkEffect::StarfruitStarlight, 0, 1, StarfruitSeeds, {}, RelayPerkQuality::Gold},
+	{"execute", "RELAY_PERK_EXECUTE_NAME", "Execute",
+	 "RELAY_PERK_EXECUTE", "Plant attacks that damage a zombie's body execute it if the hit leaves it below 10% of its maximum body health.",
+	 RelayPerkEffect::Execute, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"tap-dance", "RELAY_PERK_TAP_DANCE_NAME", "Tap Dance",
+	 "RELAY_PERK_TAP_DANCE", "Each plant gains +1% attack speed per damaging hit, including hits on armor. Each plant loses its stacks after 3 seconds without a hit.",
+	 RelayPerkEffect::TapDance, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 };
 
 constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 {
-	return theEffect == RelayPerkEffect::PeaDoubleShot || theEffect == RelayPerkEffect::PeaChaos;
+	return theEffect == RelayPerkEffect::PeaDoubleShot || theEffect == RelayPerkEffect::PeaChaos ||
+		theEffect == RelayPerkEffect::RepeaterStaggeredVolley || theEffect == RelayPerkEffect::RepeaterGatlingRehearsal ||
+		theEffect == RelayPerkEffect::WallnutSelfRepair || theEffect == RelayPerkEffect::PotatoBlazingMine ||
+		theEffect == RelayPerkEffect::CherryCheapPowder || theEffect == RelayPerkEffect::SunShroomColonyResonance ||
+		theEffect == RelayPerkEffect::GraveBusterBoneConversion || theEffect == RelayPerkEffect::HypnoShroomGeneticMutation ||
+		theEffect == RelayPerkEffect::IceShroomAbsoluteZero || theEffect == RelayPerkEffect::IceShroomGlacialEpoch ||
+		theEffect == RelayPerkEffect::ThreepeaterLightweight || theEffect == RelayPerkEffect::TangleKelpCheapWeed ||
+		theEffect == RelayPerkEffect::StarfruitStarlight || theEffect == RelayPerkEffect::Execute ||
+		theEffect == RelayPerkEffect::TapDance;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -68,6 +151,11 @@ bool MatchesPlant(const RelayPerkDefinition& thePerk, SeedType thePlant)
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions()
 {
 	return RelayPerks;
+}
+
+bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant)
+{
+	return MatchesPlant(thePerk, thePlant);
 }
 
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
@@ -140,6 +228,11 @@ int RelayPerkState::Damage(int theBase, SeedType thePlant, int theExtraPercent, 
 		theIndependentMultiplier);
 }
 
+std::int64_t RelayPerkState::SnowPeaChilledDamageBonusPercent() const
+{
+	return SumPercent(RelayPerkEffect::SnowPeaIcebreaker, SEED_SNOWPEA);
+}
+
 int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPercent) const
 {
 	const auto aPercent = SumPercent(RelayPerkEffect::PlantHealth, thePlant) + theExtraPercent;
@@ -151,13 +244,49 @@ int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPerc
 
 int RelayPerkState::Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant, int theExtraPercent, int theMinInterval) const
 {
-	const auto aPercent = SumPercent(theEffect, thePlant) + theExtraPercent;
+	const auto aPlantBonus = theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_PUFFSHROOM
+		? SumPercent(RelayPerkEffect::PuffNightRaid, thePlant) : 0;
+	const auto aPercent = SumPercent(theEffect, thePlant) + theExtraPercent + aPlantBonus;
 	if (aPercent == 0)
 		return theBase;
 	return AttributeResolution::ResolveInterval(theBase, static_cast<double>(aPercent) / 100.0, theMinInterval);
 }
 
-int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent) const
+int RelayPerkState::SunflowerProductionSpeedPercent(int theSunflowerCount) const
+{
+	const auto aPercentPerSunflower = SumPercent(RelayPerkEffect::SunflowerProductionRate, SEED_SUNFLOWER);
+	return static_cast<int>(std::min<std::int64_t>(MaxSunflowerProductionSpeedPercent, aPercentPerSunflower * theSunflowerCount));
+}
+
+int RelayPerkState::SeedCost(int theBaseCost, SeedType thePlant) const
+{
+	if (thePlant == SEED_CHERRYBOMB && HasEffect(RelayPerkEffect::CherryCheapPowder, thePlant))
+		return std::max(0, theBaseCost - 25);
+	if (thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant))
+		return theBaseCost + 45;
+	if (thePlant == SEED_THREEPEATER && HasEffect(RelayPerkEffect::ThreepeaterLightweight, thePlant))
+		return std::max(0, theBaseCost - 25);
+	if (thePlant == SEED_TANGLEKELP && HasEffect(RelayPerkEffect::TangleKelpCheapWeed, thePlant))
+		return std::max(0, theBaseCost - 10);
+	return theBaseCost;
+}
+
+int RelayPerkState::PuffShroomRangeBonusPx() const
+{
+	return HasEffect(RelayPerkEffect::PuffNightRaid, SEED_PUFFSHROOM) ? LAWN_TILE_WIDTH : 0;
+}
+
+int RelayPerkState::MatureSunShroomYield(int theBaseYield) const
+{
+	return theBaseYield + (HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? 5 : 0);
+}
+
+int RelayPerkState::LilyPadCarrierAttackPercent() const
+{
+	return static_cast<int>(SumPercent(RelayPerkEffect::LilyPadWaterSupply, SEED_LILYPAD));
+}
+
+int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent) const
 {
 	double aRemainingRatio = 1.0;
 	for (const auto& anEntry : mHeldPerks)
@@ -168,9 +297,11 @@ int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraRed
 	}
 	if (theExtraReducePercent > 0)
 		aRemainingRatio *= (100.0 - std::min(theExtraReducePercent, 99)) / 100.0;
-	if (aRemainingRatio == 1.0)
-		return theBase;
-	return AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
+	if (theImitaterReducePercent > 0)
+		aRemainingRatio *= (100.0 - std::min(theImitaterReducePercent, 99)) / 100.0;
+	const int aCooldown = aRemainingRatio == 1.0 ? theBase : AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
+	return thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
+		? aCooldown + 2500 : aCooldown;
 }
 
 int RelayPerkState::ArmTime(int theBase, SeedType thePlant, int theReducePercent) const

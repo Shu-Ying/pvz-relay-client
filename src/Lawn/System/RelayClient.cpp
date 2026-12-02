@@ -4,12 +4,17 @@
 #endif
 
 #include "RelayClient.h"
+#include "FreezeRules.h"
 #include "RelayOnline.h"
 #include "RelayTransport.h"
 #include "RelaySpectatorView.h"
 #include "../Board.h"
+#include "../Coin.h"
+#include "../CursorObject.h"
+#include "../SeedPacket.h"
 #include "../Zombie.h"
 #include "../../GameConstants.h"
+#include "../../LawnApp.h"
 #include "Common.h"
 #include "FileSystem.h"
 #include "misc/KeyCodes.h"
@@ -27,12 +32,22 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace
 {
-constexpr int RelayMowerRowCount = 5;
+constexpr int RelayMowerSlotCount = 7;
+constexpr unsigned RelayMaxMowerMask = (1U << RelayMowerSlotCount) - 1U;
+constexpr int RelayMaxDifficulty = 3;
+
+bool IsBreachableRelayZombie(int kind)
+{
+	return (kind >= ZOMBIE_NORMAL && kind <= ZOMBIE_POGO) ||
+		(kind >= ZOMBIE_LADDER && kind <= ZOMBIE_IMP) ||
+		kind == ZOMBIE_REDEYE_GARGANTUAR;
+}
 constexpr size_t SpectatorPacketLimit = 1200;
 constexpr size_t SpectatorFragmentBytes = 1177;
 constexpr size_t SpectatorFragmentLimit = 28;
@@ -62,6 +77,7 @@ constexpr uint64_t RelayOnlineAdmissionMs = 17000;
 constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr int RelayDiscoveryPort = 27016;
+constexpr int RelayRoomHandshakeVersion = 7;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
 
 std::string NewRelayToken()
@@ -245,7 +261,7 @@ struct RelayDiscovery
 			if (!(input >> command >> version >> room.id >> room.port >> room.capacity >> room.occupied >>
 				room.difficulty >> locked >> name >> host) || command != "PVZ_RELAY_ROOM" || version != 4 ||
 				!IsRelayToken(room.id) || room.port < 1 || room.port > 65535 || room.capacity < 2 || room.capacity > 4 ||
-				room.occupied < 1 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > 2 ||
+				room.occupied < 1 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 				(locked != 0 && locked != 1))
 				continue;
 			const auto nameText = DecodeRelayText(name, 192);
@@ -276,6 +292,9 @@ struct RelayClient::State
 		std::string line;
 		std::optional<ZombieID> zombie;
 		int reservedSun = 0;
+		int giftPacket = -1;
+
+		bool IsSunGift() const { return reservedSun != 0 && giftPacket < 0; }
 	};
 	struct Kill
 	{
@@ -288,7 +307,19 @@ struct RelayClient::State
 	{
 		DeliveryId id;
 		int kind = 0, row = 0, body = 0, helmet = 0, chill = 0, freezeMeterBp = 0, freezeImmune = 0;
+		int shield = 0;
+		unsigned flags = 0;
+		BurnState burn;
 		int sun = 0;
+		int seed = SEED_NONE, imitater = SEED_NONE;
+		int starLevel = -1, imitaterStarLevel = -1;
+		std::optional<IceShroomCast> iceCast;
+	};
+
+	struct GiftDebit
+	{
+		int cost;
+		bool refunded = false;
 	};
 
 	std::map<uint64_t, Request> pending;
@@ -297,9 +328,13 @@ struct RelayClient::State
 	// Prefix of pendingKills sent on the current connection and awaiting acknowledgment.
 	size_t sentKills = 0;
 	std::set<uint64_t> acceptedGifts;
+	uint64_t nextSunGiftAt = 0;
 	std::set<uint64_t> pendingGiftRefunds;
-	std::map<uint64_t, bool> debitedGifts;
-	std::set<DeliveryId> spawnedZombies, spawnedSun;
+	std::map<uint64_t, GiftDebit> debitedGifts;
+	std::set<DeliveryId> spawnedZombies, spawnedGifts;
+	std::set<DeliveryId> appliedIceCasts;
+	std::map<ZombieID, DeliveryId> incomingBurns;
+	std::set<std::tuple<uint64_t, int, uint64_t>> appliedBurnCredits;
 	std::vector<Delivery> deliveries;
 	std::vector<Teammate> teammates;
 	std::optional<uint64_t> clearSent, replayAfter;
@@ -341,13 +376,14 @@ struct RelayClient::State
 		std::string token, upload, latest, displayName;
 		std::optional<RelaySpectatorView::Snapshot> display;
 		std::array<std::string, SpectatorFragmentLimit> fragments;
-		uint64_t requestedAt = 0, lastFrameAt = 0, member = 0;
+		uint64_t requestedAt = 0, lastFrameAt = 0, member = 0, displayMember = 0;
 		uint64_t nextQuery = 0, nextHeartbeat = 0, nextCaptureNs = 0, refillNs = 0, statsSince = 0;
 		uint64_t onlineLastCaptureNs = 0;
 		uint32_t generation = 1, uploadFrame = 0, incomingFrame = 0;
 		size_t uploadOffset = 0, received = 0, fragmentCount = 0;
 		int target = 0;
 		bool demand = false;
+		bool versionMismatch = false;
 		double sendCredit = 0, encodedMean = 0, backoff = 1;
 		size_t sampled = 0, sent = 0, completed = 0, replaced = 0, congestionDrops = 0;
 		size_t encodedBytes = 0, encodedPeak = 0, receivedBytes = 0, receivedPeak = 0, uploadBytes = 0;
@@ -378,10 +414,12 @@ struct RelayClient::State
 		spectator.requestedAt = now;
 		spectator.lastFrameAt = 0;
 		spectator.nextQuery = 0;
+		spectator.versionMismatch = false;
 		ResetSpectatorFragments();
 		if (!target)
 		{
 			spectator.display.reset();
+			spectator.displayMember = 0;
 			spectator.displayName.clear();
 		}
 	}
@@ -439,7 +477,13 @@ struct RelayClient::State
 	void AcceptSpectatorFrame(std::string_view data, uint64_t now)
 	{
 		RelaySpectatorView::Snapshot frameView;
-		if (RelaySpectatorView::Decode(data, frameView))
+		const auto result = RelaySpectatorView::Decode(data, frameView);
+		if (result == RelaySpectatorView::DecodeResult::VersionMismatch)
+		{
+			RequestSpectatorTarget(0, 0, now);
+			spectator.versionMismatch = true;
+		}
+		else if (result == RelaySpectatorView::DecodeResult::Success)
 		{
 			++spectator.completed;
 			spectator.receivedBytes += data.size();
@@ -448,6 +492,7 @@ struct RelayClient::State
 				SDL_Log("Relay spectator first frame: seat=%d bytes=%zu elapsed=%llu ms.",
 					spectator.target, data.size(), static_cast<unsigned long long>(now - spectator.requestedAt));
 			spectator.display = std::move(frameView);
+			spectator.displayMember = spectator.member;
 			const auto member = SpectatorMember();
 			spectator.displayName = member != room.members.end() ? member->name : "";
 			spectator.lastFrameAt = now;
@@ -690,10 +735,13 @@ struct RelayClient::State
 		nextKillSequence = 1;
 		sentKills = 0;
 		acceptedGifts.clear();
+		nextSunGiftAt = 0;
 		pendingGiftRefunds.clear();
 		debitedGifts.clear();
 		spawnedZombies.clear();
-		spawnedSun.clear();
+		spawnedGifts.clear();
+		appliedIceCasts.clear();
+		incomingBurns.clear();
 		deliveries.clear();
 		teammates.clear();
 		localUsedMowerRows = 0;
@@ -762,6 +810,7 @@ struct RelayClient::State
 		ReportSpectatorStats(now, false);
 		spectator.nextQuery = spectator.nextHeartbeat = 0;
 		spectator.lastFrameAt = 0;
+		spectator.versionMismatch = false;
 		++spectator.generation;
 		ResetSpectatorFragments();
 		hasRoomSnapshot = false;
@@ -853,7 +902,7 @@ struct RelayClient::State
 			}
 			if (!IsOnlineRoom())
 			{
-				auto hello = roomMode ? (joinedBefore ? std::format("RESUME 5 {} {}\n", expectedRoom, token) : roomHello) :
+				auto hello = roomMode ? (joinedBefore ? std::format("RESUME {} {} {}\n", RelayRoomHandshakeVersion, expectedRoom, token) : roomHello) :
 					std::format("{} 3 {} {}\n", joinedBefore ? "RESUME" : "JOIN", seat, token);
 				if (roomMode && !joinedBefore && !departing.empty())
 					hello += departing + '\n';
@@ -868,7 +917,7 @@ struct RelayClient::State
 			// A cancelled JOIN may already have allocated a seat even if its reply was lost.
 			const bool resumeToLeave = !departing.empty() && roomHelloQueued && !token.empty();
 			const auto hello = joinedBefore || resumeToLeave
-				? std::format("RESUME 5 {} {}\n", expectedRoom, token) : roomHello;
+				? std::format("RESUME {} {} {}\n", RelayRoomHandshakeVersion, expectedRoom, token) : roomHello;
 			// The worker may already have rejected the connection and buffered the error.
 			if (transport->TrySend(hello) == RelayTransport::SendResult::Queued)
 				onlineHelloQueued = roomHelloQueued = true;
@@ -1031,6 +1080,25 @@ struct RelayClient::State
 			return false;
 		if (line == "PONG")
 			return true;
+		if (line.starts_with("BURN_CREDIT "))
+		{
+			std::istringstream input(line.substr(12));
+			uint64_t matchId, sequence;
+			int from, source;
+			std::string extra;
+			if (!(input >> matchId >> from >> sequence >> source) || !matchId || !sequence ||
+				from < 1 || from > 4 || source < SEED_PEASHOOTER || source >= NUM_SEEDS_IN_CHOOSER || (input >> extra))
+				return false;
+			if (!gLawnApp || !gLawnApp->GetPlantStarSave())
+				return true;
+			if (appliedBurnCredits.emplace(matchId, from, sequence).second)
+			{
+				gLawnApp->RecordPlantStat(static_cast<SeedType>(source), PlantStarStat::ZombiesKilled, 1);
+				gLawnApp->SavePlantStars();
+			}
+			Queue(std::format("ACKBC {} {} {}\n", matchId, from, sequence), now);
+			return true;
+		}
 		if (line.starts_with("SPECTATE "))
 		{
 			if (room.phase != 'P')
@@ -1109,7 +1177,7 @@ struct RelayClient::State
 				update.self >> update.host >> update.swapFrom >> update.swapTo >> name >> update.id >> password >> update.result) ||
 				std::string_view("WLCPFX").find(update.phase) == std::string_view::npos ||
 				std::string_view("RVDA").find(update.result) == std::string_view::npos || update.id != expectedRoom ||
-				update.capacity < 2 || update.capacity > 4 || update.difficulty < 0 || update.difficulty > 2 ||
+				update.capacity < 2 || update.capacity > 4 || update.difficulty < 0 || update.difficulty > RelayMaxDifficulty ||
 				(IsOnlineRoom() ? update.port != 0 : update.port < 1 || update.port > 65535) ||
 				(locked != 0 && locked != 1) ||
 				update.self < 1 || update.self > update.capacity || update.host < 1 || update.host > update.capacity ||
@@ -1119,16 +1187,19 @@ struct RelayClient::State
 			input >> std::ws;
 			if (!input.eof())
 			{
-				if (!(input >> update.usedMowerRows) || update.usedMowerRows >= (1U << RelayMowerRowCount))
+				if (!(input >> update.usedMowerRows) || update.usedMowerRows > RelayMaxMowerMask)
 					return false;
 				input >> std::ws;
 				if (!input.eof())
 				{
-					if (!(input >> update.level >> update.experience) || update.level < 1 || update.level > 5 ||
-						update.experience < 0 || (update.level == 5 ? update.experience != 0 :
-							update.experience >= 100 + (update.level - 1) * 50))
+					if (!(input >> update.level >> update.experience) || update.level < 1 || update.level > MaxLevel ||
+						update.experience < 0 || (update.level == MaxLevel ? update.experience != 0 :
+							update.experience >= ExperienceRequiredForLevel(update.difficulty, update.level)))
 						return false;
 					update.hasProgress = true;
+					unsigned cardGiftSeats;
+					if (input >> cardGiftSeats && cardGiftSeats < (1U << update.capacity))
+						update.cardGiftSeats = cardGiftSeats;
 				}
 			}
 			const auto nameText = DecodeRelayText(name, 192);
@@ -1143,6 +1214,11 @@ struct RelayClient::State
 			update.members.swap(memberUpdates);
 			if (update.match != room.match)
 				ClearMatch();
+			else if (room.hasStage)
+			{
+				update.hasStage = true;
+				update.stage = std::move(room.stage);
+			}
 			const auto previousTarget = SpectatorMember();
 			const bool targetWasOnline = previousTarget != room.members.end() && previousTarget->online;
 			seat = update.self;
@@ -1177,6 +1253,66 @@ struct RelayClient::State
 			}
 			return true;
 		}
+		if (line.starts_with("STAGE "))
+		{
+			std::istringstream input(line.substr(6));
+			uint64_t match = 0;
+			int stageIndex = 0, totalStages = 0, mapId = 0, rows = 5, isLightning = 0;
+			int participants = 1, waveCount = 0, yetiWave = 0, yetiSeat = 0, plantPicks = 4, augmentRounds = 1;
+			uint32_t lightningSeq = 0;
+			if (!(input >> match >> stageIndex >> totalStages >> mapId >> rows >> isLightning >>
+				participants >> waveCount >> yetiWave >> yetiSeat >> lightningSeq >> plantPicks >> augmentRounds) ||
+				match != room.match || stageIndex < 1 || totalStages < stageIndex ||
+				mapId < 0 || mapId > static_cast<int>(StageMap::Lightning) ||
+				(rows != 5 && rows != 6) || (isLightning != 0 && isLightning != 1) ||
+				participants < 1 || participants > 4 || waveCount < 0 || waveCount > 100 ||
+				yetiWave < 0 || yetiWave > waveCount || yetiSeat < 0 || yetiSeat > 4 ||
+				plantPicks < 0 || augmentRounds < 0 || augmentRounds > 16)
+				return false;
+			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
+				room.stage.waves.assign(static_cast<size_t>(waveCount), {});
+			room.hasStage = true;
+			room.stage.index = stageIndex;
+			room.stage.total = totalStages;
+			room.stage.map = static_cast<StageMap>(mapId);
+			room.stage.rows = rows;
+			room.stage.lightning = isLightning != 0;
+			room.stage.participants = participants;
+			room.stage.waveCount = waveCount;
+			room.stage.yetiWave = yetiWave;
+			room.stage.yetiSeat = yetiSeat;
+			room.stage.lightningSeq = lightningSeq;
+			room.stage.plantPicks = plantPicks;
+			room.stage.augmentRounds = augmentRounds;
+			return true;
+		}
+		if (line.starts_with("WAVE "))
+		{
+			std::istringstream input(line.substr(5));
+			int waveIndex = 0;
+			std::string list;
+			if (!(input >> waveIndex >> list) || !room.hasStage ||
+				waveIndex < 1 || waveIndex > room.stage.waveCount)
+				return false;
+			std::vector<ZombieType> zombies;
+			if (list != "-")
+			{
+				std::istringstream items(list);
+				std::string token;
+				while (std::getline(items, token, ','))
+				{
+					int kind = -1;
+					try { kind = std::stoi(token); } catch (...) { return false; }
+					if (kind < ZOMBIE_NORMAL || kind >= NUM_ZOMBIE_TYPES)
+						return false;
+					zombies.push_back(static_cast<ZombieType>(kind));
+				}
+			}
+			if (static_cast<int>(room.stage.waves.size()) < room.stage.waveCount)
+				room.stage.waves.resize(static_cast<size_t>(room.stage.waveCount));
+			room.stage.waves[static_cast<size_t>(waveIndex - 1)] = std::move(zombies);
+			return true;
+		}
 		if (line.starts_with("AUGMENT "))
 		{
 			std::istringstream input(line.substr(8));
@@ -1184,11 +1320,12 @@ struct RelayClient::State
 			uint64_t match;
 			int round, quality, picked, status;
 			if (!(input >> match >> draft.member >> round >> quality >> picked >> draft.revision >> draft.refreshes >> status >> draft.selected) ||
-				match != room.match || room.phase != 'C' || round != 1 || quality < 1 || quality > 3 || (picked != 0 && picked != 1) ||
-				status < 0 || status > static_cast<int>(AugmentStatus::Empty) || room.augments.size() >= 4 ||
+				match != room.match || room.phase != 'C' || round < 1 || round > 16 || quality < 1 || quality > 3 || (picked != 0 && picked != 1) ||
+				status < 0 || status > static_cast<int>(AugmentStatus::Empty) ||
 				std::none_of(room.members.begin(), room.members.end(), [&](const auto& member) { return member.id == draft.member; }) ||
-				std::any_of(room.augments.begin(), room.augments.end(), [&](const auto& old) { return old.member == draft.member; }))
+				std::any_of(room.augments.begin(), room.augments.end(), [&](const auto& old) { return old.member == draft.member && old.round == round; }))
 				return false;
+			draft.round = round;
 			std::string candidate;
 			while (input >> candidate)
 			{
@@ -1214,7 +1351,9 @@ struct RelayClient::State
 		{
 			const auto request = pending.find(id);
 			board.mSunMoney -= request->second.reservedSun;
-			debitedGifts.emplace(id, false);
+			debitedGifts.emplace(id, GiftDebit{request->second.reservedSun});
+			if (request->second.giftPacket >= 0)
+				board.mSeedBank->mSeedPackets[request->second.giftPacket].WasPlanted();
 			pending.erase(request);
 		}
 		acceptedGifts.clear();
@@ -1232,10 +1371,10 @@ struct RelayClient::State
 				++it;
 				continue;
 			}
-			if (!debit->second)
+			if (!debit->second.refunded)
 			{
-				board.AddSunMoney(SunGiftCost);
-				debit->second = true;
+				board.AddSunMoney(debit->second.cost);
+				debit->second.refunded = true;
 			}
 			if (!Queue(BattleLine(std::format("ACKR {}", *it))))
 				return;
@@ -1249,13 +1388,32 @@ struct RelayClient::State
 		for (const auto& delivery : received)
 		{
 			const auto [from, id] = delivery.id;
-			if (delivery.sun != 0)
+			if (delivery.iceCast)
 			{
-				if (!spawnedSun.contains(delivery.id))
+				if (appliedIceCasts.insert(delivery.id).second)
+					board.StartIceShroomCast(*delivery.iceCast);
+				if (!Queue(BattleLine(std::format("ACKICE {} {}", from, id))))
+					return;
+			}
+			else if (delivery.sun != 0 || delivery.seed != SEED_NONE)
+			{
+				if (!spawnedGifts.contains(delivery.id))
 				{
-					if (!board.AddSunDrop(360, 60, delivery.sun, COIN_LARGESUN, COIN_MOTION_FROM_SKY))
+					if (delivery.seed != SEED_NONE)
+					{
+						if (board.mCoins.mSize >= board.mCoins.mMaxSize)
+							continue;
+						auto* card = board.AddCoin(190 + from * 100, 100, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_SKY);
+						card->mUsableSeedType = static_cast<SeedType>(delivery.seed);
+						card->mUsableSeedImitater = static_cast<SeedType>(delivery.imitater);
+						card->mIsRelayGiftCard = true;
+						card->mGiftStarLevel = static_cast<int8_t>(delivery.starLevel);
+						card->mGiftImitaterStarLevel = static_cast<int8_t>(delivery.imitaterStarLevel);
+					}
+					else if (!board.AddSunDrop(360, 60, delivery.sun,
+						delivery.sun == ColonySunAmount ? COIN_SMALLSUN : COIN_LARGESUN, COIN_MOTION_FROM_SKY))
 						continue;
-					spawnedSun.insert(delivery.id);
+					spawnedGifts.insert(delivery.id);
 				}
 				if (!Queue(BattleLine(std::format("ACKS {} {}", from, id))))
 					return;
@@ -1275,10 +1433,44 @@ struct RelayClient::State
 							(1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH);
 						zombie->TakeHelmDamage(zombie->mHelmHealth - delivery.helmet, flags);
 					}
+					if (zombie->mShieldHealth > delivery.shield)
+					{
+						constexpr unsigned flags = (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) |
+							(1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH);
+						zombie->TakeShieldDamage(zombie->mShieldHealth - delivery.shield, flags);
+					}
+					const bool hasObject = (delivery.flags & 1U) != 0;
+					const bool postVault = (delivery.flags & 2U) != 0;
+					const bool balloonDropped = (delivery.flags & 4U) != 0;
+					if (zombie->mZombieType == ZOMBIE_POLEVAULTER && (postVault || !hasObject))
+					{
+						zombie->mHasObject = false;
+						zombie->mZombiePhase = ZombiePhase::PHASE_POLEVAULTER_POST_VAULT;
+						zombie->mZombieAttackRect = Rect(50, 0, 20, 115);
+						zombie->StartWalkAnim(0);
+					}
+					else if (zombie->mZombieType == ZOMBIE_BALLOON && balloonDropped)
+					{
+						zombie->mHasObject = false;
+						zombie->mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+						zombie->StartWalkAnim(0);
+					}
+					else if (delivery.flags != 0 || zombie->mZombieType == ZOMBIE_GARGANTUAR ||
+						zombie->mZombieType == ZOMBIE_REDEYE_GARGANTUAR ||
+						zombie->mZombieType == ZOMBIE_LADDER ||
+						zombie->mZombieType == ZOMBIE_POGO ||
+						zombie->mZombieType == ZOMBIE_DOLPHIN_RIDER)
+					{
+						if (!hasObject)
+							zombie->mHasObject = false;
+					}
 					zombie->mChilledCounter = delivery.chill;
 					zombie->mFreezeMeter = static_cast<float>(delivery.freezeMeterBp) / 10000.0f;
 					zombie->mFreezeImmuneCounter = delivery.freezeImmune;
-					zombie->mFreezeDecayDelayCounter = delivery.freezeMeterBp > 0 ? 300 : 0;
+					zombie->mFreezeDecayDelayCounter = delivery.freezeMeterBp > 0 ? FreezeRules::DecayDelay : 0;
+					zombie->mBurnState = delivery.burn;
+					if (roomMode && delivery.burn.IsBurning() && delivery.burn.mOwnerPlayerId > 0)
+						incomingBurns.emplace(board.ZombieGetID(zombie), delivery.id);
 					zombie->UpdateAnimSpeed();
 					spawnedZombies.insert(delivery.id);
 				}
@@ -1328,7 +1520,7 @@ struct RelayClient::State
 				acceptedGifts.clear();
 				pendingGiftRefunds.clear();
 				debitedGifts.clear();
-				spawnedSun.clear();
+				spawnedGifts.clear();
 			}
 			if (board && ready && !paused && !manual && match == 'R' && (!roomMode || room.phase == 'P'))
 				ApplyDeliveries(*board);
@@ -1349,6 +1541,14 @@ struct RelayClient::State
 			}
 			return true;
 		}
+		if (roomMode && (command == "BURNKILLED" || command == "ICECASTED"))
+		{
+			uint64_t requestId;
+			if (!(input >> requestId))
+				return false;
+			pending.erase(requestId);
+			return true;
+		}
 		if (command == "BREACHED" || command == "GIFTED" || command == "REJECT")
 		{
 			uint64_t id;
@@ -1359,7 +1559,8 @@ struct RelayClient::State
 			{
 				if (command == "GIFTED" && request->second.reservedSun != 0)
 				{
-					acceptedGifts.insert(id);
+					if (acceptedGifts.insert(id).second && request->second.IsSunGift())
+						nextSunGiftAt = SDL_GetTicks() + 3000;
 					if (board)
 					{
 						ApplyGiftDebits(*board);
@@ -1378,6 +1579,11 @@ struct RelayClient::State
 					SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay request %llu rejected.",
 						static_cast<unsigned long long>(id));
 				}
+				else if (board && command == "REJECT" && request->second.giftPacket >= 0 &&
+					!acceptedGifts.contains(id))
+				{
+					board->mSeedBank->mSeedPackets[request->second.giftPacket].Activate();
+				}
 				if (!acceptedGifts.contains(id))
 					pending.erase(request);
 			}
@@ -1387,10 +1593,13 @@ struct RelayClient::State
 		{
 			uint64_t id;
 			int amount;
-			if (!(input >> id >> amount) || amount != SunGiftCost)
+			if (!(input >> id >> amount))
 				return false;
 			const auto request = pending.find(id);
-			if (!debitedGifts.contains(id) && (request == pending.end() || !request->second.reservedSun))
+			const auto debit = debitedGifts.find(id);
+			const int cost = debit != debitedGifts.end() ? debit->second.cost :
+				request != pending.end() ? request->second.reservedSun : 0;
+			if (cost == 0 || amount != cost)
 				return true;
 			pendingGiftRefunds.insert(id);
 			if (board)
@@ -1398,10 +1607,28 @@ struct RelayClient::State
 			return true;
 		}
 		Delivery delivery{};
+		if (roomMode && command == "ICEFIELDS")
+		{
+			IceShroomCast cast{};
+			int aftershock, absoluteZero;
+			std::string extra;
+			if (!(input >> delivery.id.first >> delivery.id.second >> cast.mDamageBonusPercent >> cast.mFlatDamage >> aftershock >> absoluteZero) ||
+				(input >> extra) || delivery.id.first < 1 || delivery.id.first > room.capacity || delivery.id.first == room.self ||
+				delivery.id.second == 0 || cast.mDamageBonusPercent < 0 || cast.mDamageBonusPercent > 10'000 ||
+				(cast.mFlatDamage != 0 && cast.mFlatDamage != 40) || (aftershock != 0 && aftershock != 1) ||
+				(absoluteZero != 0 && absoluteZero != 1))
+				return false;
+			cast.mOwnerPlayerId = delivery.id.first;
+			cast.mAftershock = aftershock == 1;
+			cast.mAbsoluteZero = absoluteZero == 1;
+			delivery.iceCast = cast;
+			deliveries.push_back(delivery);
+			return true;
+		}
 		if (command == "ZOMBIE" &&
 			(input >> delivery.id.first >> delivery.id.second >> delivery.kind >> delivery.row >> delivery.body >> delivery.helmet >> delivery.chill) &&
-			(delivery.kind == ZOMBIE_NORMAL || delivery.kind == ZOMBIE_TRAFFIC_CONE || delivery.kind == ZOMBIE_PAIL) &&
-			delivery.row >= 0 && delivery.row < 5 && delivery.body > 0 && delivery.helmet >= 0 && delivery.chill >= 0)
+			IsBreachableRelayZombie(delivery.kind) &&
+			delivery.row >= 0 && delivery.row < 6 && delivery.body > 0 && delivery.helmet >= 0 && delivery.chill >= 0)
 		{
 			if (input >> delivery.freezeMeterBp)
 			{
@@ -1411,13 +1638,59 @@ struct RelayClient::State
 					SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay rejected a request: %s", line.c_str());
 					return false;
 				}
+				if (input >> delivery.shield)
+				{
+					if (!(input >> delivery.flags) || delivery.shield < 0)
+					{
+						SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay rejected a request: %s", line.c_str());
+						return false;
+					}
+					input >> std::ws;
+					if (!input.eof())
+					{
+						std::string tag, extra;
+						int source;
+						auto& burn = delivery.burn;
+						if (!(input >> tag >> burn.mMeterBp >> burn.mDecayDelay >> burn.mTicksLeft >>
+							burn.mDamageLeft >> burn.mDamageTotal >> burn.mImmuneTicks >> source >> burn.mOwnerPlayerId) ||
+							tag != "BURN" || (input >> extra) || burn.mOwnerPlayerId == 0 || burn.mOwnerPlayerId > 4 ||
+							source < SEED_NONE || source >= NUM_SEEDS_IN_CHOOSER)
+							return false;
+						burn.mSource = static_cast<SeedType>(source);
+						if (!burn.IsValid())
+							return false;
+					}
+				}
 			}
 			deliveries.push_back(delivery);
 			return true;
 		}
 		if (command == "SUN" && (input >> delivery.id.first >> delivery.id.second >> delivery.sun) &&
-			delivery.sun == SunGiftAmount)
+			(delivery.sun == SunGiftAmount || (roomMode && delivery.sun == ColonySunAmount &&
+				delivery.id.first >= 1 && delivery.id.first <= room.capacity)))
 		{
+			deliveries.push_back(delivery);
+			return true;
+		}
+		if (roomMode && command == "CARD" &&
+			(input >> delivery.id.first >> delivery.id.second >> delivery.seed >> delivery.imitater) &&
+			delivery.id.first >= 1 && delivery.id.first <= room.capacity &&
+			((delivery.seed >= SEED_PEASHOOTER && delivery.seed < SEED_IMITATER && delivery.imitater == SEED_NONE) ||
+				(delivery.seed == SEED_IMITATER && delivery.imitater >= SEED_PEASHOOTER && delivery.imitater < SEED_IMITATER)))
+		{
+			input >> std::ws;
+			if (!input.eof())
+			{
+				if (!(input >> delivery.starLevel) || delivery.starLevel < 0 || delivery.starLevel > 3)
+					return false;
+				input >> std::ws;
+				if (!input.eof())
+				{
+					if (delivery.seed != SEED_IMITATER || !(input >> delivery.imitaterStarLevel) ||
+						delivery.imitaterStarLevel < 0 || delivery.imitaterStarLevel > 3)
+						return false;
+				}
+			}
 			deliveries.push_back(delivery);
 			return true;
 		}
@@ -1621,7 +1894,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 				int locked = 0;
 				if (!(fields >> room.id >> room.capacity >> room.occupied >> room.difficulty >> locked >> name >> host) ||
 					(fields >> extra) || !IsRelayToken(room.id) || room.capacity < 2 || room.capacity > 4 ||
-					room.occupied < 0 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > 2 ||
+					room.occupied < 0 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 					(locked != 0 && locked != 1))
 					continue;
 				auto decodedName = DecodeRelayText(name, 192);
@@ -1660,7 +1933,7 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 	auto server = RelayOnline::Selected();
 	if (server.address.empty() || !IsRelayToken(identity) || avatar < 0 || avatar > 4 ||
 		playerName.empty() || playerName.size() > 192 || settings.name.size() > 192 || settings.password.size() > 128 ||
-		settings.capacity < 2 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > 2)
+		settings.capacity < 2 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > RelayMaxDifficulty)
 		return nullptr;
 	auto state = State::OpenOnline(std::move(server), "-");
 	state->roomHello = std::format("CREATE {} {} {} {}\n", EncodeOnlineRoomSettings(settings), identity, avatar,
@@ -1685,7 +1958,7 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 			return nullptr;
 		auto state = State::OpenOnline(std::move(server), roomId);
 		state->token = NewRelayToken();
-		state->roomHello = std::format("JOIN 5 {} {} {} {} {} {}\n", state->expectedRoom, state->token, identity, avatar,
+		state->roomHello = std::format("JOIN {} {} {} {} {} {} {}\n", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
 			EncodeRelayText(name), EncodeRelayText(password));
 		return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 	}
@@ -1704,9 +1977,9 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 	state->createdAt = SDL_GetTicks();
 	state->lastContact = state->createdAt;
 	state->token = NewRelayToken();
-	state->roomHello = host ? std::format("HOST 5 {} {} {} {} {} {}\n", state->expectedRoom, hostSecret,
+	state->roomHello = host ? std::format("HOST {} {} {} {} {} {} {}\n", RelayRoomHandshakeVersion, state->expectedRoom, hostSecret,
 		state->token, identity, avatar, EncodeRelayText(name)) :
-		std::format("JOIN 5 {} {} {} {} {} {}\n", state->expectedRoom, state->token, identity, avatar,
+		std::format("JOIN {} {} {} {} {} {} {}\n", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
 			EncodeRelayText(name), EncodeRelayText(password));
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
@@ -1848,6 +2121,10 @@ void RelayClient::PollRoom(Board* board)
 	}
 	if (state.waitingForSync || now < state.nextPoll)
 		return;
+	if (state.room.phase == 'P' && state.room.cardGiftSeats && state.room.self > 0 &&
+		(*state.room.cardGiftSeats & (1U << (state.room.self - 1))) == 0 &&
+		!state.Queue(state.BattleLine("CARDREADY"), now))
+		return;
 	if (board && !BlocksBattle() && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen() &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
@@ -1971,6 +2248,32 @@ bool RelayClient::BlocksBattle() const
 		!mState->ready || mState->replayAfter || mState->paused || mState->manual || mState->match != 'R';
 }
 
+int RelayClient::ExperienceRequiredForLevel(int difficulty, int level)
+{
+	if (level < 1 || level >= MaxLevel)
+		return 0;
+	static constexpr std::array<int, MaxLevel - 1> StandardRequirements{3000, 4000, 5000, 6000, 7000};
+	static constexpr std::array<int, MaxLevel - 1> ExtremeRequirements{4800, 6200, 7800, 9400, 10800};
+	const auto& table = difficulty == 3 ? ExtremeRequirements : StandardRequirements;
+	return table[static_cast<size_t>(level - 1)];
+}
+
+int RelayClient::RowToMowerSlot(int row, bool isSixRow)
+{
+	if (!isSixRow)
+		return (row >= 0 && row < 5) ? row : -1;
+	switch (row)
+	{
+	case 0: return 0;
+	case 1: return 1;
+	case 2: return 5;
+	case 3: return 6;
+	case 4: return 3;
+	case 5: return 4;
+	default: return -1;
+	}
+}
+
 bool RelayClient::ReportBreach(Board& board, Zombie& zombie)
 {
 	const auto zombieId = board.ZombieGetID(&zombie);
@@ -1981,13 +2284,44 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie)
 	const auto id = mState->nextRequest++;
 	const int freezeMeterBp = std::clamp(static_cast<int>(std::lround(zombie.mFreezeMeter * 10000.0f)), 0, 10000);
 	const int freezeImmune = std::max(zombie.mFreezeImmuneCounter, 0);
-	auto line = mState->BattleLine(std::format("BREACH {} {} {} {} {} {} {} {}", id, static_cast<int>(zombie.mZombieType),
+	const int shieldHp = std::max(zombie.mShieldHealth, 0);
+	unsigned flags = zombie.mHasObject ? 1U : 0U;
+	if (zombie.mZombieType == ZOMBIE_POLEVAULTER && zombie.mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_POST_VAULT)
+		flags |= 2U;
+	if (zombie.mZombieType == ZOMBIE_BALLOON && zombie.mZombiePhase != ZombiePhase::PHASE_BALLOON_FLYING)
+		flags |= 4U;
+	auto command = std::format("BREACH {} {} {} {} {} {} {} {} {} {}", id, static_cast<int>(zombie.mZombieType),
 		zombie.mRow, std::max(zombie.mBodyHealth, 1), std::max(zombie.mHelmHealth, 0), std::max(zombie.mChilledCounter, 0),
-		freezeMeterBp, freezeImmune));
+		freezeMeterBp, freezeImmune, shieldHp, flags);
+	const auto& burn = zombie.mBurnState;
+	if (burn.mMeterBp > 0 || burn.IsBurning() || burn.mImmuneTicks > 0)
+	{
+		command += std::format(" BURN {} {} {} {} {} {} {} {}", burn.mMeterBp, burn.mDecayDelay, burn.mTicksLeft,
+			burn.mDamageLeft, burn.mDamageTotal, burn.mImmuneTicks, static_cast<int>(burn.mSource), burn.mOwnerPlayerId);
+	}
+	auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id, State::Request{std::move(line), zombieId, 0}).first;
 	if (mState->joined && !mState->replayAfter)
 		mState->Queue(request->second.line);
 	return true;
+}
+
+void RelayClient::ReportBurnKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
+	bool theAwardExperience, bool theAwardStar)
+{
+	auto& state = *mState;
+	const auto transfer = state.incomingBurns.find(theZombie);
+	if (transfer == state.incomingBurns.end() || state.room.phase != 'P' || state.roomClosed ||
+		!state.departing.empty() || theKind < ZOMBIE_NORMAL || theKind >= NUM_ZOMBIE_TYPES ||
+		(!theAwardExperience && !theAwardStar))
+		return;
+	const auto [from, sequence] = transfer->second;
+	const auto id = state.nextRequest++;
+	auto line = state.BattleLine(std::format("BURNKILL {} {} {} {} {} {} {}", id, from, sequence,
+		static_cast<int>(theSource), theOwnerPlayerId, theAwardExperience ? 1 : 0, theAwardStar ? 1 : 0));
+	const auto request = state.pending.emplace(id, State::Request{std::move(line), std::nullopt}).first;
+	if (state.joined && !state.replayAfter)
+		state.Queue(request->second.line);
 }
 
 void RelayClient::ReportKill(ZombieType type)
@@ -2006,15 +2340,18 @@ bool RelayClient::IsTransferring(ZombieID id) const
 		[id](const auto& item) { return item.second.zombie == id; });
 }
 
-void RelayClient::RecordMowerTriggered(int row)
+void RelayClient::RecordMowerTriggered(int row, bool isSixRow)
 {
 	auto& state = *mState;
-	if (!state.roomMode || state.room.phase != 'P' || row < 0 || row >= RelayMowerRowCount)
+	if (!state.roomMode || state.room.phase != 'P')
 		return;
-	const unsigned rowBit = 1U << row;
-	if (state.localUsedMowerRows & rowBit)
+	const int slot = RowToMowerSlot(row, isSixRow);
+	if (slot < 0 || slot >= RelayMowerSlotCount)
 		return;
-	state.localUsedMowerRows |= rowBit;
+	const unsigned slotBit = 1U << slot;
+	if (state.localUsedMowerRows & slotBit)
+		return;
+	state.localUsedMowerRows |= slotBit;
 	if (state.joined)
 		state.QueueMowerReport();
 }
@@ -2062,8 +2399,12 @@ RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const
 {
 	const auto& state = *mState;
 	const auto& view = state.spectator;
-	if (!view.target || state.room.phase != 'P' || state.match != 'R' || !state.departing.empty())
+	if (state.room.phase != 'P' || state.match != 'R' || !state.departing.empty())
 		return SpectatorStatus::Local;
+	const auto now = SDL_GetTicks();
+	if (!view.target)
+		return view.versionMismatch && now - view.requestedAt < 5000 ?
+			SpectatorStatus::VersionMismatch : SpectatorStatus::Local;
 	if (!state.hasRoomSnapshot)
 		return SpectatorStatus::Reconnecting;
 	if (state.onlineSpectatorDisabled)
@@ -2073,7 +2414,6 @@ RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const
 		return SpectatorStatus::Left;
 	if (!member->online)
 		return SpectatorStatus::Reconnecting;
-	const auto now = SDL_GetTicks();
 	if (view.lastFrameAt && now - view.lastFrameAt < 3500)
 		return SpectatorStatus::Watching;
 	if (now - (view.lastFrameAt ? view.lastFrameAt : view.requestedAt) >= 5000)
@@ -2092,6 +2432,11 @@ std::string_view RelayClient::SpectatorDisplayName() const
 	return mState->spectator.displayName;
 }
 
+uint64_t RelayClient::SpectatorDisplayMember() const
+{
+	return mState->spectator.displayMember;
+}
+
 std::span<const RelayClient::Teammate> RelayClient::Teammates() const
 {
 	return mState->teammates;
@@ -2100,7 +2445,10 @@ std::span<const RelayClient::Teammate> RelayClient::Teammates() const
 bool RelayClient::CanGiftSun(const Board& board, int seat) const
 {
 	return !BlocksBattle() &&
+		SDL_GetTicks() >= mState->nextSunGiftAt &&
 		board.mSunMoney - ReservedSun() >= SunGiftCost &&
+		std::none_of(mState->pending.begin(), mState->pending.end(),
+			[](const auto& item) { return item.second.IsSunGift(); }) &&
 		std::any_of(mState->teammates.begin(), mState->teammates.end(),
 			[seat](const Teammate& teammate) { return teammate.seat == seat && teammate.online; });
 }
@@ -2113,6 +2461,67 @@ bool RelayClient::GiftSun(Board& board, int seat)
 	auto line = mState->BattleLine(std::format("GIFT {} {}", id, seat));
 	const auto request = mState->pending.emplace(id, State::Request{std::move(line), std::nullopt, SunGiftCost}).first;
 	mState->Queue(request->second.line);
+	return true;
+}
+
+void RelayClient::ShareColonySun()
+{
+	auto& state = *mState;
+	const auto id = state.nextRequest;
+	// Each seat can receive one drop with an ID reserved by this request.
+	state.nextRequest += state.room.capacity;
+	auto line = state.BattleLine(std::format("COLONYSUN {}", id));
+	const auto request = state.pending.emplace(id, State::Request{std::move(line), std::nullopt}).first;
+	if (IsRoomConnected() && !state.replayAfter)
+		state.Queue(request->second.line);
+}
+
+void RelayClient::ShareIceShroomCast(const IceShroomCast& theCast)
+{
+	auto& state = *mState;
+	const auto id = state.nextRequest++;
+	auto line = state.BattleLine(std::format("ICECAST {} {} {} {}", id,
+		theCast.mDamageBonusPercent, theCast.mFlatDamage, static_cast<int>(theCast.mAftershock)));
+	const auto request = state.pending.emplace(id, State::Request{std::move(line), std::nullopt}).first;
+	if (IsRoomConnected() && !state.replayAfter)
+		state.Queue(request->second.line);
+}
+
+bool RelayClient::CanGiftPlant(Board& board, int seat) const
+{
+	if (BlocksBattle() || SpectatorTarget() || !mState->room.cardGiftSeats ||
+		seat <= 0 || seat > mState->room.capacity ||
+		(*mState->room.cardGiftSeats & (1U << (seat - 1))) == 0 ||
+		board.mCursorObject->mCursorType != CursorType::CURSOR_TYPE_PLANT_FROM_BANK ||
+		!std::any_of(mState->teammates.begin(), mState->teammates.end(),
+			[seat](const Teammate& teammate) { return teammate.seat == seat && teammate.online; }))
+		return false;
+
+	const auto& cursor = *board.mCursorObject;
+	const int cost = board.GetCurrentPlantCost(cursor.mType, cursor.mImitaterType) + PlantGiftFee;
+	return board.mSunMoney - ReservedSun() >= cost;
+}
+
+bool RelayClient::GiftPlant(Board& board, int seat)
+{
+	if (!CanGiftPlant(board, seat))
+		return false;
+	const auto& cursor = *board.mCursorObject;
+	const int cost = board.GetCurrentPlantCost(cursor.mType, cursor.mImitaterType) + PlantGiftFee;
+	const auto id = mState->nextRequest++;
+	const SeedType targetSeed = cursor.mType == SEED_IMITATER ? cursor.mImitaterType : cursor.mType;
+	const int targetStars = board.ActivePlantStarLevel(targetSeed);
+	const auto command = cursor.mType == SEED_IMITATER
+		? std::format("GIFTCARD {} {} {} {} {} {} {}", id, seat, static_cast<int>(cursor.mType),
+			static_cast<int>(cursor.mImitaterType), cost, targetStars, board.ActivePlantStarLevel(SEED_IMITATER))
+		: std::format("GIFTCARD {} {} {} {} {} {}", id, seat, static_cast<int>(cursor.mType),
+			static_cast<int>(cursor.mImitaterType), cost, targetStars);
+	const auto line = mState->BattleLine(command);
+	const auto request = mState->pending.emplace(id,
+		State::Request{line, std::nullopt, cost, cursor.mSeedBankIndex}).first;
+	mState->Queue(request->second.line);
+	// The picked packet stays inactive until the service accepts or rejects the gift.
+	board.ClearCursor();
 	return true;
 }
 

@@ -7,12 +7,14 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 class Board;
+struct IceShroomCast;
 class Zombie;
 namespace RelaySpectatorView { struct Snapshot; }
 
@@ -20,8 +22,23 @@ class RelayClient
 {
 public:
 	enum class Status { Connecting, Rejected, WaitingForPlayer, Playing, Paused, Victory, Defeat };
-	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left, Disabled };
+	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left, Disabled, VersionMismatch };
 	enum class AugmentStatus { Choosing, Selected, Skipped, Empty };
+	enum class StageMap { Day = 0, Night = 1, Pool = 2, Fog = 3, Roof = 4, Lightning = 5 };
+	struct StageInfo
+	{
+		int index = 1, total = 1;
+		StageMap map = StageMap::Day;
+		int rows = 5;
+		bool lightning = false;
+		int participants = 1;
+		int waveCount = 0;
+		int yetiWave = 0, yetiSeat = 0;
+		uint32_t lightningSeq = 0;
+		int plantPicks = 4;
+		int augmentRounds = 1;
+		std::vector<std::vector<ZombieType>> waves;
+	};
 	struct Teammate
 	{
 		int seat;
@@ -50,6 +67,7 @@ public:
 	struct AugmentDraft
 	{
 		uint64_t member = 0, revision = 0, refreshes = 0;
+		int round = 1;
 		RelayPerkQuality quality = RelayPerkQuality::None;
 		bool picked = false;
 		AugmentStatus status = AugmentStatus::Choosing;
@@ -61,10 +79,13 @@ public:
 		char phase = 'W', result = 'R';
 		uint64_t match = 0;
 		unsigned usedMowerRows = 0;
+		std::optional<unsigned> cardGiftSeats;
 		int capacity = 0, difficulty = 1, port = 27015;
 		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
 		int level = 1, experience = 0;
 		bool hasProgress = false;
+		bool hasStage = false;
+		StageInfo stage;
 		bool locked = false;
 		bool crossNetwork = false;
 		std::string name, id, password, serverAddress;
@@ -72,7 +93,9 @@ public:
 		std::vector<AugmentDraft> augments;
 	};
 	static constexpr int SunGiftCost = 100;
+	static constexpr int PlantGiftFee = 50;
 	static constexpr int SunGiftAmount = 80;
+	static constexpr int ColonySunAmount = 15;
 	static constexpr std::array GiftShortcutKeys{Sexy::KEYCODE_F8, Sexy::KEYCODE_F9, Sexy::KEYCODE_F10};
 
 	static std::unique_ptr<RelayClient> Create(std::string_view theEndpoint, bool theTestKeys);
@@ -107,9 +130,14 @@ public:
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();
 	bool BlocksBattle() const;
+	static constexpr int MaxLevel = 6;
+	static int ExperienceRequiredForLevel(int theDifficulty, int theLevel);
+	static int RowToMowerSlot(int theRow, bool theIsSixRow);
 	bool ReportBreach(Board& theBoard, Zombie& theZombie);
+	void ReportBurnKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
+		bool theAwardExperience, bool theAwardStar = true);
 	void ReportKill(ZombieType theType);
-	void RecordMowerTriggered(int theRow);
+	void RecordMowerTriggered(int theRow, bool theIsSixRow = false);
 	bool IsTransferring(ZombieID theZombie) const;
 	void SetManualPause(bool theHeld);
 	bool HoldsManualPause() const;
@@ -118,10 +146,15 @@ public:
 	int MatchPlayerCount() const;
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
+	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;
 	bool CanGiftSun(const Board& theBoard, int theSeat) const;
 	bool GiftSun(Board& theBoard, int theSeat);
+	void ShareColonySun();
+	void ShareIceShroomCast(const IceShroomCast& theCast);
+	bool CanGiftPlant(Board& theBoard, int theSeat) const;
+	bool GiftPlant(Board& theBoard, int theSeat);
 	int ReservedSun() const;
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;

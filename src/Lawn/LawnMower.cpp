@@ -403,7 +403,7 @@ void LawnMower::StartMower()
 	mBoard->mTriggeredLawnMowers++;
 	mMowerState = LawnMowerState::MOWER_TRIGGERED;
 	if (mApp->IsRelayRoomMatch())
-		mApp->mRelay->RecordMowerTriggered(mRow);
+		mApp->mRelay->RecordMowerTriggered(mRow, mBoard->StageHas6Rows());
 }
 
 void LawnMower::SquishMower()

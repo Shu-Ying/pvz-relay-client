@@ -52,6 +52,19 @@ inline int ApplyIndependentMultiplier(int theValue, double theIndependentMultipl
 	return std::max(1, static_cast<int>(std::lround(static_cast<double>(theValue) * theIndependentMultiplier)));
 }
 
+inline int RestoreExistingArmor(int theArmor, int theMaxArmor, int theRestoration)
+{
+	if (theArmor <= 0 || theArmor >= theMaxArmor || theRestoration <= 0)
+		return theArmor;
+	return theArmor + std::min(theRestoration, theMaxArmor - theArmor);
+}
+
+inline int ResolveExecuteDamage(int theHealth, int theMaxHealth, int theDamage)
+{
+	const auto aRemaining = static_cast<int64_t>(theHealth) - theDamage;
+	return theDamage > 0 && aRemaining > 0 && aRemaining * 10 < theMaxHealth ? theHealth : theDamage;
+}
+
 // Frequency/speed additive zone:
 // finalInterval = max(minInterval, baseInterval / (1.0 + speedBonusSum))
 inline int ResolveInterval(int theBaseInterval, double theSpeedBonusSum, int theMinInterval = MIN_FIRE_INTERVAL)

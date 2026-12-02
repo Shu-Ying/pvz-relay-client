@@ -25,6 +25,7 @@
 #include <cstdint>
 #include "GameObject.h"
 #include "../GameConstants.h"
+#include "System/BurnState.h"
 
 constexpr const int MAX_ZOMBIE_FOLLOWERS = 4;
 constexpr const int NUM_BOBSLED_FOLLOWERS = 3;
@@ -120,6 +121,9 @@ public:
 	int32_t                         mFreezeDecayDelayCounter;
 	uint8_t                         mSporeStacks;
 	int32_t                         mCorrodedTimer;
+	int16_t                         mCorrodeBonusPercent = 0;
+	int16_t                         mCorrodeArmorExtraPercent = 0;
+	bool                            mGarlicWeaknessPending = false;
 	// Hypno-shroom star state: contagion marker, owner/bonus snapshot and the
 	// last zombie that landed a lethal hit (for contagion target priority).
 	bool                            mCanSpreadHypnoOnDeath;
@@ -172,10 +176,12 @@ public:
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
 	bool                            mHasIceShroomAftershock = false;
+	BurnState                       mBurnState;
 	int32_t                         mIceShroomOwnerPlayerId = -1;
 	int64_t                         mIceShroomDamageBonusPercent = 0;
 	int32_t                         mFrostPulseCooldown = 0;
 	int32_t                         mRadiationTickCooldown = 0;
+	int32_t                         mGarlicWeakTimer = 0;
 	int                             kelpSlowTimer = 0;
 	int                             spikeSlowTimer = 0;
 	int                             mPlantStunTimer = 0;
@@ -212,12 +218,13 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	void                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theBurnBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1);
 	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
 	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);
 	float                           GetPosYBasedOnRow(int theRow);
 	void                            ApplyChill(bool theIsIceTrap);
+	void                            ApplyChillForTicks(int theTicks);
 	void                            UpdateZombieBungee();
 	void                            BungeeLanding();
 	bool                            EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders = false);
@@ -272,7 +279,10 @@ public:
 	void                            BungeeLiftTarget();
 	void                            UpdateYuckyFace();
 	void                            DrawIceTrap(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theFront);
-	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock);
+	void                            DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos);
+	bool                            GetIceTrapDrawInfo(const ZombieDrawPosition& theDrawPos, float& theX, float& theY, float& theScale) const;
+	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock, int theFreezeBuildupPercent);
+	void                            MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent);
 	bool                            CanReceiveMushroomDamage();
 	int                             GetHelmDamageIndex();
 	int                             GetShieldDamageIndex();
@@ -292,8 +302,8 @@ public:
 	Reanimation*                    LoadReanim(ReanimationType theReanimationType);
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);
 	int                             TakeShieldDamage(int theDamage, unsigned int theDamageFlags);
-	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags, bool theCanAddFreezeMeter = false, bool theWasChilledBeforeHit = false, bool* theFreezeMeterApplied = nullptr);
-	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, bool theCanAddFreezeMeter = false, bool theWasChilledBeforeHit = false, bool* theFreezeMeterApplied = nullptr, int theOwnerPlayerId = -1);
+	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags);
+	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId, int theSourcePlantId = -1);
 	void                            AttachShield();
 	void                            DetachShield();
 	void                            UpdateReanim();
@@ -312,17 +322,21 @@ public:
 	void                            UpdateClimbingLadder();
 	void                            UpdateZombieGargantuar();
 	int                             GetBodyDamageIndex();
-	void                            ApplyBurn(int theDamage = 1800, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Explosive);
-	void                            AddFreezeMeter(float theAmount);
-	void                            AddSporeStack(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags);
-	void                            SporeBurst(int theTriggerDamage, int theExposedDamage, SeedType theSource, unsigned int theRangeFlags);
+	void                            ApplyBurn(int theDamage = 1800, SeedType theSource = SEED_NONE,
+		DamageTag theDamageTag = DamageTag::Explosive, unsigned int theDamageFlags = 18U, int theBurnBuildupPercent = 0,
+		int theOwnerPlayerId = -1, int theSourcePlantId = -1);
+	bool                            AddFreezeMeter(int thePercent);
+	void                            AddSporeStack(const int (&theDamage)[2][2], SeedType theSource, unsigned int theRangeFlags);
+	void                            SporeBurst(const int (&theDamage)[2][2], SeedType theSource, unsigned int theRangeFlags);
 	bool                            CanBeHypnotized();
 	void                            ApplyHypnoStarSnapshot(int theHealthPercent, int theDamagePercent, int theOwnerPlayerId, bool theCanSpread);
 	void                            TryHypnoContagion();
-	void                            ApplyMeterFreeze();
 	void                            StartTimedFreeze(int theDuration);
-	void                            FinishFreeze();
-	void                            ApplyFireColdClear(bool theWasFrozen);
+	void                            FinishFreeze(bool theDispatchAftershock = true);
+	void                            FinishFireHit(bool theWasFrozen, int theBurnBuildupPercent, SeedType theSource, int theOwnerPlayerId);
+	void                            AddBurnMeter(int thePercent, SeedType theSource, int theOwnerPlayerId);
+	void                            UpdateBurnStatus();
+	void                            ApplyBurnDamage(int theDamage, SeedType theSource, int theOwnerPlayerId);
 	void                            UpdateBurn();
 	bool                            ZombieNotWalking();
 	Zombie*                         FindZombieTarget();
@@ -452,6 +466,8 @@ public:
 	int                             mFirstAllowedWave;
 	int                             mPickWeight;
 	const char*                 mZombieName;
+	int                             mFreezeResistancePercent = 0;
+	int                             mDebuffResistancePercent = 0;
 };
 extern const ZombieDefinition gZombieDefs[NUM_ZOMBIE_TYPES];
 

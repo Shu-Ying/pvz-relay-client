@@ -44,6 +44,7 @@ constexpr const float			ALMANAC_INDEXZOMBIE_POSITION_Y	= 215.0f;
 class Plant;
 class Zombie;
 class LawnApp;
+std::string GetAlmanacStarRewardText(LawnApp* theApp, SeedType theSeed, int theTierIndex);
 class GameButton;
 class LawnStoneButton;
 class Reanimation;

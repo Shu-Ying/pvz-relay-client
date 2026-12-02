@@ -113,9 +113,11 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 std::string RelayDifficultyName(LawnApp& theApp, int theDifficulty)
 {
 	if (theDifficulty == 0)
-		return theApp.GetString("RELAY_ROOM_EASY", "Easy");
+		return theApp.GetString("RELAY_ROOM_FAST", "Fast");
 	if (theDifficulty == 2)
 		return theApp.GetString("RELAY_ROOM_HARD", "Hard");
+	if (theDifficulty == 3)
+		return theApp.GetString("RELAY_ROOM_EXTREME", "Extreme");
 	return theApp.GetString("RELAY_ROOM_NORMAL", "Normal");
 }
 
@@ -364,7 +366,7 @@ void RelayDialog::ButtonDepress(int theId)
 		SetChoiceLabels();
 		break;
 	case DifficultyButtonId:
-		mDifficulty = (mDifficulty + 1) % 3;
+		mDifficulty = (mDifficulty + 1) % 4;
 		SetChoiceLabels();
 		break;
 	}

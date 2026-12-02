@@ -38,6 +38,11 @@
 #include "../PvzpLib/Attachment.h"
 #include "Widget/AchievementsScreen.h"
 
+namespace
+{
+constexpr int RelayGiftCardLifetime = 1000; // 10 seconds of battle updates.
+}
+
 Coin::Coin()
 {
 }
@@ -65,6 +70,10 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0, 1);
 	mScale = 1.0f;
 	mUsableSeedType = SeedType::SEED_NONE;
+	mUsableSeedImitater = SEED_NONE;
+	mIsRelayGiftCard = false;
+	mGiftStarLevel = -1;
+	mGiftImitaterStarLevel = -1;
 	mNeedsBouncyArrow = false;
 	mHasBouncyArrow = false;
 	mHitGround = false;
@@ -740,6 +749,14 @@ void Coin::Update()
 		return;
 	}
 
+	if (mIsRelayGiftCard && mCoinAge >= RelayGiftCardLifetime)
+	{
+		if (mBoard->mCursorObject->mCoinID == static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this)))
+			mBoard->ClearCursor();
+		Die();
+		return;
+	}
+
 	if (mFadeCount != 0)
 	{
 		UpdateFade();
@@ -985,15 +1002,16 @@ void Coin::Draw(Graphics* g)
 		}
 		else
 		{
-			int aDisappearTime = GetDisappearTime();
-			if (mDisappearCounter > aDisappearTime - 300 && mDisappearCounter % 60 < 30)
+			const int aDisappearTime = mIsRelayGiftCard ? RelayGiftCardLifetime : GetDisappearTime();
+			const int aElapsed = mIsRelayGiftCard ? mCoinAge : mDisappearCounter;
+			if (aElapsed > aDisappearTime - 300 && aElapsed % 60 < 30)
 			{
 				aGrayness = 192;
 			}
 		}
 
 		g->SetColorizeImages(true);
-		DrawSeedPacket(g, static_cast<int>(mPosX), static_cast<int>(mPosY), mUsableSeedType, SeedType::SEED_NONE, 0.0f, aGrayness, false, false);
+		DrawSeedPacket(g, static_cast<int>(mPosX), static_cast<int>(mPosY), mUsableSeedType, mUsableSeedImitater, 0.0f, aGrayness, false, false);
 		g->SetColorizeImages(false);
 
 		return;
@@ -1253,6 +1271,9 @@ void Coin::Collect()
 		PVZP_ASSERT(mBoard);
 
 		mBoard->mCursorObject->mType = mUsableSeedType;
+		mBoard->mCursorObject->mImitaterType = mUsableSeedImitater;
+		mBoard->mCursorObject->mGiftStarLevel = mGiftStarLevel;
+		mBoard->mCursorObject->mGiftImitaterStarLevel = mGiftImitaterStarLevel;
 		mBoard->mCursorObject->mCursorType = CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN;
 		mBoard->mCursorObject->mCoinID = static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this));
 
@@ -1505,6 +1526,9 @@ bool Coin::CoinGetsBouncyArrow()
 
 int Coin::GetDisappearTime()
 {
+	if (mIsRelayGiftCard)
+		return RelayGiftCardLifetime;
+
 	int aTime = 750;
 
 	if (mType == CoinType::COIN_DIAMOND || mType == CoinType::COIN_PRESENT_PLANT || mType == CoinType::COIN_CHOCOLATE || mHasBouncyArrow)

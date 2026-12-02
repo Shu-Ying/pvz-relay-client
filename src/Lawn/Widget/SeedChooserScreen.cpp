@@ -53,7 +53,7 @@ namespace
 constexpr int RelayOpeningFooter = 4;
 constexpr int RelayOpeningRefreshFirst = 5;
 constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT};
-constexpr size_t RelayOpeningPlantPicks = 5;
+constexpr size_t RelayOpeningPlantPicks = 4;
 static_assert(RoomSeedPoolSize - std::size(RelayStarterSeeds) >= RelayOpeningPlantPicks);
 // One stored coin unit is worth ten in the balance display.
 constexpr int RelayRefreshCosts[] = {20, 100, 300, 1000};
@@ -356,7 +356,15 @@ SeedChooserScreen::SeedChooserScreen()
 
 void SeedChooserScreen::InitRelayOpening()
 {
-	mRelayOwnedSeeds.assign(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds));
+	auto& aSavedOwned = mApp->RelayOwnedSeeds();
+	if (aSavedOwned.empty())
+		aSavedOwned.assign(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds));
+	mRelayOwnedSeeds = aSavedOwned;
+
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	mRelayPlantPicksTotal = aRoom.hasStage ? aRoom.stage.plantPicks : static_cast<int>(RelayOpeningPlantPicks);
+	mRelayPlantPicksRemaining = mRelayPlantPicksTotal;
+	mRelayAugmentRound = 1;
 
 	for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
 	{
@@ -365,26 +373,41 @@ void SeedChooserScreen::InitRelayOpening()
 			mRelayPlantPool.push_back(aSeed);
 	}
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
-	if (mRelayPlantPool.empty())
+	if (mRelayPlantPicksRemaining <= 0 || mRelayPlantPool.empty())
+	{
 		mRelayOpeningStage = RelayOpeningStage::Perk;
+		BeginRelayAugment();
+	}
 }
 
-const RelayClient::AugmentDraft* SeedChooserScreen::RelayAugmentFor(int theSeat) const
+const RelayClient::AugmentDraft* SeedChooserScreen::RelayAugmentFor(int theSeat, int theRound) const
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
 	const auto aMember = std::ranges::find(aRoom.members, theSeat, &RelayClient::RoomMember::seat);
 	if (aMember == aRoom.members.end())
 		return nullptr;
-	const auto aDraft = std::ranges::find(aRoom.augments, aMember->id, &RelayClient::AugmentDraft::member);
-	return aDraft == aRoom.augments.end() ? nullptr : &*aDraft;
+	if (theRound > 0)
+	{
+		for (const auto& aDraft : aRoom.augments)
+			if (aDraft.member == aMember->id && aDraft.round == theRound)
+				return &aDraft;
+		return nullptr;
+	}
+	const RelayClient::AugmentDraft* aLatest = nullptr;
+	for (const auto& aDraft : aRoom.augments)
+	{
+		if (aDraft.member != aMember->id)
+			continue;
+		if (!aLatest || aDraft.round > aLatest->round)
+			aLatest = &aDraft;
+	}
+	return aLatest;
 }
 
 const RelayPerkDefinition* SeedChooserScreen::RollRelayAugment(int theReplaceIndex) const
 {
-	bool aCommonShown = false;
-	for (int i = 0; i < static_cast<int>(mRelayPerkOptions.size()); ++i)
-		if (i != theReplaceIndex && mRelayPerkOptions[i] && mRelayPerkOptions[i]->IsCommon())
-			aCommonShown = true;
+	(void)theReplaceIndex;
+	constexpr int RelayCommonAugmentChancePercent = 70;
 	std::vector<const RelayPerkDefinition*> aCommon, aNative;
 	for (const auto* aPerk : mRelayPerkPool)
 	{
@@ -392,7 +415,7 @@ const RelayPerkDefinition* SeedChooserScreen::RollRelayAugment(int theReplaceInd
 			continue;
 		(aPerk->IsCommon() ? aCommon : aNative).push_back(aPerk);
 	}
-	if (!aCommonShown && !aCommon.empty() && Rand(100) < 5)
+	if (!aCommon.empty() && (aNative.empty() || Rand(100) < RelayCommonAugmentChancePercent))
 		return aCommon[Rand(static_cast<int>(aCommon.size()))];
 	return aNative.empty() ? nullptr : aNative[Rand(static_cast<int>(aNative.size()))];
 }
@@ -406,9 +429,21 @@ void SeedChooserScreen::RollRelayAugmentReplacements()
 void SeedChooserScreen::BeginRelayAugment()
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	const auto* aDraft = RelayAugmentFor(aRoom.self);
+	if (aRoom.phase == 'C' && aRoom.hasStage && aRoom.stage.augmentRounds == 0)
+	{
+		mBoard->ApplyRelayOpeningResources();
+		BeginRelayLoadout();
+		return;
+	}
+	const auto* aDraft = RelayAugmentFor(aRoom.self, mRelayAugmentRound);
 	if (!aDraft)
 		return;
+	mRelayPerkOptions = {};
+	mRelayPerkReplacements = {};
+	mRelayPerkPool.clear();
+	mRelaySelectedPerk = nullptr;
+	mRelayDraftRevision = 0;
+	mRelayPerkRefreshes = 0;
 	mRelayPerkQuality = aDraft->quality;
 	for (const auto& aPerk : GetRelayPerkDefinitions())
 		if ((aPerk.IsCommon() || aPerk.quality == mRelayPerkQuality) &&
@@ -430,23 +465,26 @@ void SeedChooserScreen::BeginRelayAugment()
 void SeedChooserScreen::QueueRelayAugment(RelayClient::AugmentStatus theStatus)
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	std::string aCommand = std::format("AUGMENT {} 1 {} {} {} {} {}", aRoom.match,
+	std::string aCommand = std::format("AUGMENT {} {} {} {} {} {} {}", aRoom.match, mRelayAugmentRound,
 		static_cast<int>(mRelayPerkQuality), ++mRelayDraftRevision, mRelayPerkRefreshes, static_cast<int>(theStatus),
 		mRelaySelectedPerk ? mRelaySelectedPerk->id : "-");
 	for (const auto* aPerk : mRelayPerkOptions)
 		if (aPerk)
 			aCommand += std::format(" {}", aPerk->id);
-	mRelayDraftPending.emplace_back(mRelayDraftRevision, std::move(aCommand));
+	mRelayDraftPending.emplace_back(mRelayAugmentRound, mRelayDraftRevision, std::move(aCommand));
 }
 
 void SeedChooserScreen::SyncRelayAugment()
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	const auto* aDraft = RelayAugmentFor(aRoom.self);
-	if (aRoom.phase != 'C' || !aDraft || !mApp->mRelay->IsRoomConnected())
+	if (aRoom.phase != 'C' || !mApp->mRelay->IsRoomConnected())
 		return;
-	while (!mRelayDraftPending.empty() && mRelayDraftPending.front().first <= aDraft->revision)
+	while (!mRelayDraftPending.empty())
 	{
+		const auto& [aRound, aRev, _] = mRelayDraftPending.front();
+		const auto* aRoundDraft = RelayAugmentFor(aRoom.self, aRound);
+		if (!aRoundDraft || aRev > aRoundDraft->revision)
+			break;
 		mRelayDraftPending.pop_front();
 		mRelayDraftSendAt = 0;
 	}
@@ -454,11 +492,15 @@ void SeedChooserScreen::SyncRelayAugment()
 	if (aNow < mRelayDraftSendAt)
 		return;
 	if (!mRelayDraftPending.empty())
-		mApp->mRelay->SendRoomCommand(mRelayDraftPending.front().second);
-	else if (mApp->IsRelayReady() && !aDraft->picked)
-		mApp->mRelay->SendRoomCommand(std::format("PICK {}", aRoom.match));
+		mApp->mRelay->SendRoomCommand(std::get<2>(mRelayDraftPending.front()));
 	else
-		return;
+	{
+		const auto* aLatest = RelayAugmentFor(aRoom.self);
+		if (mApp->IsRelayReady() && (!aLatest || !aLatest->picked))
+			mApp->mRelay->SendRoomCommand(std::format("PICK {}", aRoom.match));
+		else
+			return;
+	}
 	mRelayDraftSendAt = aNow + 250;
 }
 
@@ -467,16 +509,25 @@ void SeedChooserScreen::FinishRelayAugment(RelayClient::AugmentStatus theStatus)
 	QueueRelayAugment(theStatus);
 	if (mRelaySelectedPerk)
 		mApp->AddRelayPerk(*mRelaySelectedPerk, mRelayPerkQuality);
-	mBoard->ApplyRelayOpeningResources();
 	mRelayRefreshSaveFailed = false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	if (RelayAugmentFor(aRoom.self, mRelayAugmentRound + 1))
+	{
+		++mRelayAugmentRound;
+		BeginRelayAugment();
+		return;
+	}
+	mBoard->ApplyRelayOpeningResources();
 	BeginRelayLoadout();
 }
 
 void SeedChooserScreen::AddRelayOpeningPlant(SeedType theSeed)
 {
 	mRelayOwnedSeeds.push_back(theSeed);
+	mApp->RelayOwnedSeeds().push_back(theSeed);
 	std::erase(mRelayPlantPool, theSeed);
-	if (mRelayOwnedSeeds.size() - std::size(RelayStarterSeeds) >= RelayOpeningPlantPicks)
+	--mRelayPlantPicksRemaining;
+	if (mRelayPlantPicksRemaining <= 0 || mRelayPlantPool.empty())
 	{
 		mRelayOpeningStage = RelayOpeningStage::Perk;
 		mRelayRefreshSaveFailed = false;
@@ -686,9 +737,10 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	case RelayOpeningStage::Perk: aTitle = mApp->GetString("RELAY_OPENING_PERK_TITLE", "Choose an Augment"); break;
 	case RelayOpeningStage::Plant:
 	{
-		const auto aPick = mRelayOwnedSeeds.size() - std::size(RelayStarterSeeds) + 1;
+		const int aTotal = std::max(mRelayPlantPicksTotal, 1);
+		const int aPick = std::clamp(aTotal - mRelayPlantPicksRemaining + 1, 1, aTotal);
 		aTitle = std::vformat(mApp->GetString("RELAY_OPENING_PLANT_TITLE", "Choose a plant to add ({}/{})"),
-			std::make_format_args(aPick, RelayOpeningPlantPicks));
+			std::make_format_args(aPick, aTotal));
 		break;
 	}
 	case RelayOpeningStage::Equip:
@@ -849,8 +901,8 @@ bool SeedChooserScreen::Has7Rows()
 
 	// PlayerInfo* aPlayer = mApp->mPlayerInfo; // unused
 	if (mApp->HasFinishedAdventure() || mApp->mPlayerInfo->mPurchases[STORE_ITEM_PLANT_GATLINGPEA]) return true;
-	for (SeedType aSeedType = SEED_TWINSUNFLOWER; aSeedType < SEED_COBCANNON; aSeedType = (SeedType)(aSeedType + 1))
-		if (aSeedType != SEED_SPIKEROCK && mApp->HasSeedType(aSeedType)) return true;
+	for (SeedType aSeedType = SEED_TWINSUNFLOWER; aSeedType <= SEED_COBCANNON; aSeedType = (SeedType)(aSeedType + 1))
+		if (mApp->HasSeedType(aSeedType)) return true;
 	return false;
 }
 
@@ -1428,14 +1480,7 @@ void SeedChooserScreen::OnStartButton()
 		}
 	}
 
-	if (!CheckSeedUpgrade(SEED_GATLINGPEA, SEED_REPEATER) ||
-		!CheckSeedUpgrade(SEED_WINTERMELON, SEED_MELONPULT) ||
-		!CheckSeedUpgrade(SEED_TWINSUNFLOWER, SEED_SUNFLOWER) ||
-		!CheckSeedUpgrade(SEED_SPIKEROCK, SEED_SPIKEWEED) ||
-		!CheckSeedUpgrade(SEED_COBCANNON, SEED_KERNELPULT) ||
-		!CheckSeedUpgrade(SEED_GOLD_MAGNET, SEED_MAGNETSHROOM) ||
-		!CheckSeedUpgrade(SEED_GLOOMSHROOM, SEED_FUMESHROOM) ||
-		!CheckSeedUpgrade(SEED_CATTAIL, SEED_LILYPAD))
+	if (!CheckSeedUpgrade(SEED_GOLD_MAGNET, SEED_MAGNETSHROOM))
 		return;
 
 	CloseSeedChooser();

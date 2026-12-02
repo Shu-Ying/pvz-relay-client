@@ -23,7 +23,11 @@ enum class PlantStarStat
 	ActiveSeconds,
 	EffectiveCasts,
 	MetalItemsStolen,
-	ButterApplications
+	ButterApplications,
+	ZombiesRedirected,
+	CoinsProduced,
+	ImitaterTransforms,
+	SunProductionRounds
 };
 
 std::string_view PlantStarStatKey(PlantStarStat theStat);
@@ -104,6 +108,26 @@ struct PlantStarTier
 	int coffeeDamagePercent = 0;
 	int coffeeHealPercent = 0;
 	int coffeeSpreadDuration = 0;
+	int marigoldGoldChanceBonusPercent = 0;
+	int marigoldSunChancePercent = 0;
+	int melonFlightPercent = 0;
+	int melonSplashPercent = 0;
+	int melonGiantEvery = 0;
+	int directFreezeBonusPercent = 0;
+	int imitaterRefundPercent = 0;
+	int gatlingProjectileSpeedPercent = 0;
+	int gatlingTailDamagePercent = 0;
+	int gatlingTailArmorPercent = 0;
+	int twinLargeSunEvery = 0;
+	int extraBurstEvery = 0;
+	int cattailSpikeSpeedPercent = 0;
+	int cattailFallDamage = 0;
+	int spikeRockHeavyDamagePercent = 0;
+	int spikeRockReboundDamage = 0;
+	int cobFlightReducePercent = 0;
+	bool imitaterBoost = false;
+	bool garlicWeakness = false;
+	bool garlicRegen = false;
 	bool threepeaterFocus = false;
 	bool kelpDoubleDrag = false;
 	bool jalapenoCrossFire = false;
@@ -114,7 +138,7 @@ struct PlantStarTier
 	bool splitFrontAssist = false;
 	bool starGoldVolley = false;
 	bool instantSun = false;
-	bool freezeMeterOnChilled = false;
+	int freezeBuildupPercent = 0;
 	bool armorBreakShockwave = false;
 	bool pulseTripleShot = false;
 	bool sporeBurst = false;
@@ -125,6 +149,75 @@ struct PlantStarTier
 	bool doomShroomRadiation = false;
 	bool squashSecondSmash = false;
 };
+
+namespace GarlicStars
+{
+constexpr int WeakDuration = 300;
+constexpr int WeakDamagePercent = 10;
+constexpr int OutOfCombatDuration = 500;
+constexpr int RegenInterval = 100;
+constexpr int RegenHealth = 20;
+}
+
+namespace MarigoldStars
+{
+constexpr int BonusSunValue = 25;
+}
+
+namespace ImitaterStars
+{
+constexpr int BoostPercent = 10;
+constexpr int RefundStep = 5;
+}
+
+namespace GatlingPeaStars
+{
+constexpr int BurstSize = 4;
+constexpr int MinSubInterval = 5;
+constexpr int MaxSubInterval = 10;
+constexpr int SubIntervalDivisor = 6;
+constexpr int Windup = 32;
+}
+
+struct PlantBurstTiming
+{
+	int shots;
+	int maxSubInterval;
+	int subIntervalDivisor;
+	int windup;
+};
+
+inline constexpr PlantBurstTiming GloomShroomBurst{4, 15, 7, 74};
+inline constexpr PlantBurstTiming CattailBurst{2, 12, 5, 31};
+inline constexpr float CattailSpikeBaseSpeed = 2.0f;
+
+namespace SpikeRockTuning
+{
+constexpr int BaseDurability = 9;
+constexpr int HealthPerDurability = 50;
+constexpr int FirstHit = 70;
+constexpr int SecondHit = 32;
+}
+
+namespace CobCannonTuning
+{
+constexpr int ChargeDuration = 475;
+constexpr int InitialArmDuration = 500;
+constexpr int AscentDuration = 88;
+constexpr int DescentDuration = 84;
+constexpr float ApexHeight = -704.0f;
+constexpr float ImpactHeight = -32.0f;
+constexpr float AscentHorizontalSpeed = 0.001f;
+constexpr int BlastRadius = 115;
+constexpr int BlastRowRange = 1;
+}
+
+namespace MelonPultStars
+{
+constexpr double GiantDamageMultiplier = 1.5;
+constexpr int GiantSplashBonusPx = 40;
+constexpr float GiantDrawScale = 1.5f;
+}
 
 namespace ThreepeaterStars
 {
@@ -272,11 +365,10 @@ constexpr int ScrapStunDuration = 150;
 
 namespace IceShroomAftershock
 {
-constexpr int FreezeDuration = 400;
 constexpr int Damage = 60;
 constexpr int RadiusPx = 64;
 constexpr int TargetCooldown = 50;
-constexpr float FreezeMeter = 0.35f;
+constexpr int FreezeBuildupPercent = 35;
 }
 
 namespace DoomShroomRadiation
@@ -297,4 +389,5 @@ struct PlantStarLine
 std::span<const PlantStarLine> GetPlantStarLines();
 const PlantStarLine* FindPlantStarLine(SeedType thePlant);
 int PlantStarLevel(const PlantStarLine& theLine, int64_t theCounter);
+PlantStarTier PlantStarEffectsForLevel(const PlantStarLine& theLine, int theStarLevel);
 PlantStarTier PlantStarEffects(const PlantStarLine& theLine, int64_t theCounter);

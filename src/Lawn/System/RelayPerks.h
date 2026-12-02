@@ -16,7 +16,26 @@ enum class RelayPerkEffect
 	SeedCooldown,
 	FallingSunRate,
 	PeaDoubleShot,
-	PeaChaos
+	PeaChaos,
+	SunflowerProductionRate,
+	WallnutSelfRepair,
+	PotatoBlazingMine,
+	SnowPeaIcebreaker,
+	RepeaterStaggeredVolley,
+	RepeaterGatlingRehearsal,
+	CherryCheapPowder,
+	PuffNightRaid,
+	SunShroomColonyResonance,
+	GraveBusterBoneConversion,
+	HypnoShroomGeneticMutation,
+	IceShroomAbsoluteZero,
+	IceShroomGlacialEpoch,
+	LilyPadWaterSupply,
+	ThreepeaterLightweight,
+	TangleKelpCheapWeed,
+	StarfruitStarlight,
+	Execute,
+	TapDance
 };
 
 enum class RelayPerkQuality : uint8_t { None, Silver, Gold, Prismatic };
@@ -61,20 +80,27 @@ public:
 	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
 	std::int64_t DamageBonusPercent(SeedType thePlant) const;
+	std::int64_t SnowPeaChilledDamageBonusPercent() const;
 	int PlantHealth(int theBase, SeedType thePlant, int theExtraPercent = 0) const;
 	int Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant = SEED_NONE, int theExtraPercent = 0, int theMinInterval = 12) const;
-	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0) const;
+	int SunflowerProductionSpeedPercent(int theSunflowerCount) const;
+	int SeedCost(int theBaseCost, SeedType thePlant) const;
+	int PuffShroomRangeBonusPx() const;
+	int MatureSunShroomYield(int theBaseYield) const;
+	int LilyPadCarrierAttackPercent() const;
+	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0) const;
 	int ArmTime(int theBase, SeedType thePlant, int theReducePercent = 0) const;
 	bool HasEffect(RelayPerkEffect theEffect, SeedType thePlant) const;
-
-private:
 	struct HeldPerk
 	{
 		const RelayPerkDefinition* definition;
 		RelayPerkQuality quality;
 		int level;
 	};
+	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
+	static bool AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant);
 
+private:
 	std::vector<HeldPerk> mHeldPerks;
 	std::int64_t SelectedCount(const RelayPerkDefinition& thePerk) const;
 
