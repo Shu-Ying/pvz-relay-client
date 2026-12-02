@@ -86,10 +86,10 @@ unsigned int PoolEffect::BilinearLookupFixedPoint(unsigned int u, unsigned int v
 		((((factorU1 * factorV0) / 65536) * mCausticGrayscaleImage[indexV0 * 256 + indexU1]) / 65536);
 }
 
-void PoolEffect::UpdateWaterEffect()
+void PoolEffect::UpdateWaterEffect(unsigned int thePoolCounter)
 {
-	const unsigned int aTimePool0 = mPoolCounter << 16;
-	const unsigned int aTimePool1 = ((mPoolCounter & 65535u) + 1u) << 16;
+	const unsigned int aTimePool0 = thePoolCounter << 16;
+	const unsigned int aTimePool1 = ((thePoolCounter & 65535u) + 1u) << 16;
 	const unsigned int aTimePool1Over6 = aTimePool1 / 6;
 	const unsigned int aTimePool0Over8 = aTimePool0 / 8;
 	const unsigned int aTimePool0Over10 = aTimePool0 / 10;
@@ -133,6 +133,11 @@ void PoolEffect::UpdateWaterEffect()
 
 void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
 {
+	PoolEffectDraw(g, theIsNight, mPoolCounter);
+}
+
+void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int thePoolCounter)
+{
 	if (!mApp->Is3DAccelerated())
 	{
 		//skip if using software rendering, never true in this port
@@ -151,7 +156,7 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
 	float aGridSquareY = IMAGE_POOL->GetHeight() / 5.0f;
 
 	constexpr unsigned int POOL_PHASE_PERIOD = 316800u; // LCM of all sin wave effective periods (1600, 300, 1800, 220, 3200/3, 200, 720, 640, 88)
-	float aPoolPhase = (mPoolCounter % POOL_PHASE_PERIOD) * PI; //speed, * 2 is default
+	float aPoolPhase = (thePoolCounter % POOL_PHASE_PERIOD) * PI; //speed, * 2 is default
 	float aWaveTime1 = aPoolPhase / 800.0;
 	float aWaveTime2 = aPoolPhase / 150.0;
 	float aWaveTime3 = aPoolPhase / 900.0;
@@ -271,7 +276,7 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
 		g->DrawTrianglesTex(IMAGE_POOL_SHADING, aVertArray[1], 150);
 	}
 	//update positions
-	UpdateWaterEffect();
+	UpdateWaterEffect(thePoolCounter);
 	//send something to OpenGL
 	GLInterface* anInterface = ((GLImage*)g->mDestImage)->mGLInterface;
 

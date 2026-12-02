@@ -19,12 +19,14 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <array>
 #include <format>
 #include "Board.h"
 #include "Cutscene.h"
 #include "Challenge.h"
 #include "LawnCommon.h"
 #include "SeedPacket.h"
+#include "System/RelayClient.h"
 #include "../LawnApp.h"
 #include "CursorObject.h"
 #include "../Resources.h"
@@ -34,6 +36,7 @@
 #include "misc/SexyMatrix.h"
 
 constexpr const int SLOT_MACHINE_TIME = 400;
+constexpr int RelaySlotMachineFlipDuration = 24;
 constexpr const int CONVEYOR_SPEED = 4;
 
 SeedPacket::SeedPacket()
@@ -165,6 +168,9 @@ void SeedPacket::Update()
 		return;
 	}
 
+	if (mSlotMachineFlipTicks > 0)
+		--mSlotMachineFlipTicks;
+
 	if (mBoard->mMainCounter == 0)
 	{
 		FlashIfReady();
@@ -284,7 +290,7 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 	}
 }
 
-void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost)
+void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost)
 {
 	SeedType aSeedType = theSeedType;
 	if (aSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
@@ -567,7 +573,11 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	if (theDrawCost)
 	{
 		std::string aCostStr;
-		if (gLawnApp->mBoard && gLawnApp->mBoard->PlantUsesAcceleratedPricing(aSeedType))
+		if (theExtraCost)
+		{
+			aCostStr = std::to_string(gLawnApp->mBoard->GetCurrentPlantCost(theSeedType, theImitaterType) + theExtraCost);
+		}
+		else if (gLawnApp->mBoard && gLawnApp->mBoard->PlantUsesAcceleratedPricing(aSeedType))
 		{
 			if (theUseCurrentCost)
 			{
@@ -647,10 +657,15 @@ void SeedPacket::Draw(Graphics* g)
 		{
 			aDrawCost = false;
 		}
-		int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+		const auto* aRelay = mApp->mRelay.get();
+		const int aGiftTarget = aRelay ? aRelay->SpectatorTarget() : 0;
 
 		int aGrayness = 255;
-		if ((mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED && !mActive) ||
+		if (aGiftTarget)
+		{
+			aGrayness = aRelay->CanGiftPlant(*mBoard, aGiftTarget, mIndex) ? 255 : 128;
+		}
+		else if ((mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED && !mActive) ||
 			(mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST && !mActive))
 		{
 			aGrayness = 64;
@@ -680,12 +695,84 @@ void SeedPacket::Draw(Graphics* g)
 		{
 			aPercentDark = 0.0f;
 		}
-		else if ((!mBoard->CanTakeSunMoney(aCost) && aDrawCost) || aPercentDark > 1.0f || !mBoard->PlantingRequirementsMet(aUseSeedType))
+		else if ((aDrawCost && !mBoard->CanTakeSunMoney(mBoard->GetCurrentPlantCost(mPacketType, mImitaterType))) ||
+			aPercentDark > 1.0f || !mBoard->PlantingRequirementsMet(aUseSeedType))
 		{
 			aGrayness = 128;
 		}
 
-		DrawSeedPacket(g, mOffsetX, 0.0f, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true);
+		if (mSlotMachineFlipTicks > 0)
+		{
+			Graphics aReel(*g);
+			aReel.ClipRect(mOffsetX, 0, mWidth, mHeight);
+			const int anOffsetY = mHeight * mSlotMachineFlipTicks / RelaySlotMachineFlipDuration;
+			DrawSeedPacket(&aReel, mOffsetX, anOffsetY - mHeight, mSlotMachinePreviousSeed, mSlotMachinePreviousImitater,
+				aPercentDark, aGrayness, aDrawCost, true);
+			DrawSeedPacket(&aReel, mOffsetX, anOffsetY, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
+				aGiftTarget ? RelayClient::PlantGiftFee : 0);
+		}
+		else
+		{
+			DrawSeedPacket(g, mOffsetX, 0.0f, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
+				aGiftTarget ? RelayClient::PlantGiftFee : 0);
+		}
+		if (mBoard->mChosenSeedSlot == mIndex && mBoard->ChosenPlantBonusPercent(aUseSeedType) > 0)
+		{
+			Graphics aEffect(*g);
+			aEffect.ClipRect(mOffsetX, 0, mWidth, mHeight);
+			aEffect.SetColor(Color(106, 16, 9));
+			aEffect.DrawRect(mOffsetX, 0, mWidth - 1, mHeight - 1);
+			aEffect.SetColor(Color(255, 65, 38));
+			aEffect.DrawRect(mOffsetX + 1, 1, mWidth - 3, mHeight - 3);
+
+			// Keep the embers along the edges so the plant, price and recharge shading stay readable.
+			constexpr int anEmberLifetime = 92;
+			for (int i = 0; i < 8; ++i)
+			{
+				const int anAge = static_cast<int>((mBoard->mMainCounter + i * 21) % anEmberLifetime);
+				const int aDrift = (anAge / 9 + i * 3) % 5;
+				const int anX = mOffsetX + (i % 2 == 0 ? 2 + aDrift : mWidth - 4 - aDrift);
+				const int aY = mHeight - 6 - anAge * (mHeight - 10) / anEmberLifetime;
+				const int anAlpha = 230 - anAge * 200 / anEmberLifetime;
+				aEffect.SetColor(Color(255, 61, 18, anAlpha / 2));
+				aEffect.FillRect(anX - 1, aY - 1, 4, 5);
+				aEffect.SetColor(Color(255, 196 - anAge, 50, anAlpha));
+				aEffect.FillRect(anX, aY, 2, 3);
+			}
+		}
+		if (mApp->UsesRelayCombatRules() && mApp->GetRelayPerks().SlotMachineBonusPercent(mIndex) > 0)
+		{
+			Graphics aRibbon(*g);
+			const std::array aColors = {Color(255, 99, 126), Color(252, 202, 91), Color(99, 215, 171), Color(123, 165, 255)};
+			aRibbon.SetColor(Color(53, 33, 62));
+			aRibbon.DrawRect(mOffsetX + 2, 2, mWidth - 5, mHeight - 5);
+			const int aSideLength = mHeight - 4;
+			const int aPerimeter = 2 * (mWidth + aSideLength);
+			const int aColorCount = static_cast<int>(aColors.size());
+			const int aPhase = static_cast<int>(mBoard->mMainCounter % aPerimeter);
+			int anEdgeStart = 0;
+			for (int anEdge = 0; anEdge < 4; ++anEdge)
+			{
+				const int anEdgeLength = anEdge % 2 == 0 ? mWidth : aSideLength;
+				for (int anOffset = 0; anOffset < anEdgeLength;)
+				{
+					const int aPosition = (anEdgeStart + anOffset + aPerimeter - aPhase) % aPerimeter;
+					const int aColorIndex = aPosition * aColorCount / aPerimeter;
+					const int aColorEnd = ((aColorIndex + 1) * aPerimeter + aColorCount - 1) / aColorCount;
+					const int aLength = std::min(anEdgeLength - anOffset, aColorEnd - aPosition);
+					aRibbon.SetColor(aColors[aColorIndex]);
+					switch (anEdge)
+					{
+					case 0: aRibbon.FillRect(mOffsetX + anOffset, 0, aLength, 2); break;
+					case 1: aRibbon.FillRect(mOffsetX + mWidth - 2, 2 + anOffset, 2, aLength); break;
+					case 2: aRibbon.FillRect(mOffsetX + mWidth - anOffset - aLength, mHeight - 2, aLength, 2); break;
+					case 3: aRibbon.FillRect(mOffsetX, mHeight - 2 - anOffset - aLength, 2, aLength); break;
+					}
+					anOffset += aLength;
+				}
+				anEdgeStart += anEdgeLength;
+			}
+		}
 	}
 }
 
@@ -878,6 +965,32 @@ void SeedPacket::WasPlanted()
 		mRefreshing = true;
 		const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
 		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant, mPacketType == SEED_IMITATER);
+		if (!mApp->UsesRelayCombatRules() || mApp->GetRelayPerks().SlotMachineBonusPercent(mIndex) == 0)
+			return;
+
+		std::array<bool, RoomSeedPoolSize> anEquipped{};
+		for (int i = 0; i < mBoard->mSeedBank->mNumPackets; ++i)
+		{
+			const auto& aPacket = mBoard->mSeedBank->mSeedPackets[i];
+			const auto aSeed = aPacket.mPacketType == SEED_IMITATER ? aPacket.mImitaterType : aPacket.mPacketType;
+			if (aSeed >= 0 && aSeed < RoomSeedPoolSize)
+				anEquipped[aSeed] = true;
+		}
+		std::array<SeedType, RoomSeedPoolSize> aCandidates{};
+		int aCount = 0;
+		for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
+			if (i != SEED_IMITATER && !anEquipped[i])
+				aCandidates[aCount++] = static_cast<SeedType>(i);
+		if (aCount > 0)
+		{
+			const auto aNewSeed = aCandidates[Rand(aCount)];
+			Plant::PreloadPlantResources(aNewSeed);
+			mSlotMachinePreviousSeed = mPacketType;
+			mSlotMachinePreviousImitater = mImitaterType;
+			mSlotMachineFlipTicks = RelaySlotMachineFlipDuration;
+			mPacketType = aNewSeed;
+			mImitaterType = SEED_NONE;
+		}
 	}
 }
 
@@ -960,7 +1073,8 @@ void SeedBank::Draw(Graphics* g)
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
-			if (aShowShortcuts && i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
+			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
+				i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
 			{
 				// The tab straddles the packet's bottom edge, below the price.
@@ -1111,6 +1225,7 @@ int SeedBank::CountOfTypeOnConveyorBelt(SeedType theSeedType)
 
 void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 {
+	mSlotMachineFlipTicks = 0;
 	mPacketType = theSeedType;
 	mImitaterType = theImitaterType;
 	mRefreshCounter = 0;

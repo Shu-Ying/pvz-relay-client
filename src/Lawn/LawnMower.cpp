@@ -50,7 +50,8 @@ void LawnMower::LawnMowerInitialize(int theRow)
 		mMowerType = LawnMowerType::LAWNMOWER_ROOF;
 		aReanimType = ReanimationType::REANIM_ROOF_CLEANER;
 	}
-	else if (mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL && mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER])
+	else if (mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL &&
+		(mApp->IsRelayRoomMatch() || mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER]))
 	{
 		mMowerType = LawnMowerType::LAWNMOWER_POOL;
 		aReanimType = ReanimationType::REANIM_POOL_CLEANER;
@@ -214,6 +215,8 @@ void LawnMower::Update()
 
 		if (aZombie->mRow - mRow)
 			continue;
+		if (mApp->IsRelayRoomMatch() && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie)))
+			continue;
 
 		if (aZombie->mZombieType != ZombieType::ZOMBIE_BOSS &&
 			aZombie->mRow - mRow == 0 &&
@@ -267,6 +270,8 @@ void LawnMower::Update()
 	}
 	if (mPosX > WIDE_BOARD_WIDTH)
 	{
+		if (mApp->IsRelayRoomMatch())
+			mApp->mRelay->RecordMowerExited(mRow, mBoard->StageHas6Rows());
 		Die();
 	}
 
@@ -380,7 +385,14 @@ void LawnMower::Die()
 	}
 }
 
-void LawnMower::StartMower()
+void LawnMower::StartRelayedMower()
+{
+	mPosX = -100.0f;
+	mPosY = mBoard->GetPosYBasedOnRow(mPosX + 40.0f, mRow) + 23.0f;
+	StartMower(true);
+}
+
+void LawnMower::StartMower(bool theRelayed)
 {
 	if (mMowerState == LawnMowerState::MOWER_TRIGGERED)
 	{
@@ -402,7 +414,7 @@ void LawnMower::StartMower()
 	mBoard->mWaveRowGotLawnMowered[mRow] = mBoard->mCurrentWave;
 	mBoard->mTriggeredLawnMowers++;
 	mMowerState = LawnMowerState::MOWER_TRIGGERED;
-	if (mApp->IsRelayRoomMatch())
+	if (!theRelayed && mApp->IsRelayRoomMatch())
 		mApp->mRelay->RecordMowerTriggered(mRow, mBoard->StageHas6Rows());
 }
 

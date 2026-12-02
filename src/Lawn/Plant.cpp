@@ -128,7 +128,7 @@ int Plant::PlantArmTime(int theTicks) const
 
 int Plant::PlantHealth(int theHealth, int theExtraPercent) const
 {
-	return mBoard ? mBoard->RelayPlantHealth(theHealth, mSeedType, theExtraPercent, mStarLevelOverride) : theHealth;
+	return mBoard ? mBoard->RelayPlantHealth(theHealth, mSeedType, theExtraPercent + mSlotMachinePercent, mStarLevelOverride) : theHealth;
 }
 
 int Plant::PlantRadius(int theBaseRadius) const
@@ -136,8 +136,9 @@ int Plant::PlantRadius(int theBaseRadius) const
 	return mBoard ? mBoard->RelayPlantRadius(theBaseRadius, mSeedType, mStarLevelOverride) : theBaseRadius;
 }
 
-void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted, int8_t theStarLevelOverride, int8_t theImitaterTargetStarLevel)
+void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted, int8_t theStarLevelOverride, int8_t theImitaterTargetStarLevel, int theSlotMachinePercent)
 {
+	mSlotMachinePercent = theSlotMachinePercent;
 	mPlantCol = theGridX;
 	mRow = theGridY;
 	if (mBoard)
@@ -292,7 +293,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mBlinkCountdown = 400 + Sexy::Rand(400);
 	}
 
-	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->IsRelayRoomMatch())
+	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->UsesRelayCombatRules())
 		SetSleeping(true);
 
 	if (mLaunchRate > 0)
@@ -631,6 +632,8 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mBaseBodyHealth = mPlantHealth;
 		if (mSeedType != SEED_IMITATER)
 			mPlantHealth = PlantHealth(mPlantHealth, ImitaterBoostPercent());
+		else if (mSlotMachinePercent > 0)
+			mPlantHealth = AttributeResolution::ResolveAdditiveValue(mPlantHealth, 0.0, mSlotMachinePercent / 100.0);
 	}
 	mPlantMaxHealth = mPlantHealth;
 	if (mSeedType == SEED_SPIKEROCK)
@@ -1214,6 +1217,7 @@ void Plant::StarFruitFire(bool theGoldShot)
 		Projectile* aProjectile = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, ProjectileType::PROJECTILE_STAR, mSeedType);
 		aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
 		aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+		aProjectile->mSlotMachinePercent = mSlotMachinePercent;
 		aProjectile->mStarLevelOverride = mStarLevelOverride;
 		aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
 		aProjectile->mDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
@@ -1352,7 +1356,7 @@ int Plant::RateAuraPercent(bool theIsAttack) const
 {
 	return ImitaterBoostPercent() + mLilyAuraRatePercent + mPumpkinAuraRatePercent + mBoard->PlanternRateAt(mPlantCol, mRow) +
 		(caffeineTimer > 0 ? CoffeeBeanStars::RatePercent : 0) +
-		(theIsAttack && mLilyCarrierAttackPercent > 0 && mApp->IsRelayRoomMatch() ? mLilyCarrierAttackPercent : 0) +
+		(theIsAttack && mLilyCarrierAttackPercent > 0 && mApp->UsesRelayCombatRules() ? mLilyCarrierAttackPercent : 0) +
 		(theIsAttack ? mBoard->TapDanceAttackPercent(*this) : 0) +
 		RepeaterKillRatePercent();
 }
@@ -1434,7 +1438,7 @@ int Plant::ImitaterBoostPercent() const
 
 int Plant::LocalDamageBonusPercent() const
 {
-	return ImitaterBoostPercent() + FlowerPotDamagePercent() + CaffeineDamagePercent();
+	return ImitaterBoostPercent() + FlowerPotDamagePercent() + CaffeineDamagePercent() + mSlotMachinePercent;
 }
 
 int Plant::ResolveDamage(int theBase, double theMultiplier, const Zombie* theTarget, unsigned int theFlags, int theExtraPercent) const
@@ -1457,7 +1461,7 @@ void Plant::SetLilypadCarrierAttackPercent(int thePercent)
 		return;
 	const int anOldRate = mLilyCarrierAttackPercent;
 	mLilyCarrierAttackPercent = static_cast<uint8_t>(thePercent);
-	if (mApp->IsRelayRoomMatch())
+	if (mApp->UsesRelayCombatRules())
 		RescaleRateTimers(anOldRate, thePercent, true);
 }
 
@@ -3075,7 +3079,8 @@ void Plant::UpdateChomper()
 			if (doBite)
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
-				aZombie->TakeDamage(ResolveDamage(40, 1.0, aZombie, 0U), 0U, mSeedType);
+			constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_PLANT_DIRECT;
+			aZombie->TakeDamage(ResolveDamage(40, 1.0, aZombie, aFlags), aFlags, mSeedType);
 				mState = PlantState::STATE_CHOMPER_BITING_MISSED;
 			}
 			else if (doMiss)
@@ -3285,6 +3290,7 @@ void Plant::FinishMagnetDigestion()
 	Projectile* aScrap = mBoard->AddProjectile(mX + 50, mY + 20, mRenderOrder - 1, mRow, ProjectileType::PROJECTILE_MAGNET_SCRAP, mSeedType);
 	aScrap->mSupportingFlowerPot = mSupportingFlowerPot;
 	aScrap->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+	aScrap->mSlotMachinePercent = mSlotMachinePercent;
 	aScrap->mStarLevelOverride = mStarLevelOverride;
 	aScrap->mFromBoostedImitater = mIsImitaterBoosted;
 	aScrap->mDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
@@ -3795,9 +3801,7 @@ void Plant::OnArmorBroken(Zombie* theAttacker)
 				!aZombie->IsDeadOrDying();
 			if (aCanKnockback)
 			{
-				aZombie->StopEating();
-				aZombie->mPosX = std::min(aZombie->mPosX + 120.0f, 820.0f);
-				aZombie->mX = static_cast<int>(aZombie->mPosX);
+				aZombie->ApplyKnockback(std::min(aZombie->mPosX + 120.0f, 820.0f));
 			}
 		}
 
@@ -3907,7 +3911,7 @@ void Plant::UpdateBowling()
 
 			int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY) | 32U;
 			mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 90, 1, true, aDamageRangeFlags, 1800, mSeedType,
-				1.0, FlowerPotDamagePercent() + ImitaterBoostPercent(), mStarLevelOverride, DamageTag::Explosive, 0,
+				1.0, FlowerPotDamagePercent() + ImitaterBoostPercent() + mSlotMachinePercent, mStarLevelOverride, DamageTag::Explosive, 0,
 				static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 			mApp->AddPvzpParticle(aPosX, aPosY, static_cast<int>(RenderLayer::RENDER_LAYER_TOP), ParticleEffect::PARTICLE_POWIE);
 			mBoard->ShakeBoard(3, -4);
@@ -3930,7 +3934,7 @@ void Plant::UpdateBowling()
 		}
 		else if (aZombie->mShieldType != ShieldType::SHIELDTYPE_NONE)
 		{
-			aZombie->TakeShieldDamage(ResolveDamage(400, 1.0, aZombie, 0U), 0U);
+			aZombie->TakeShieldDamage(ResolveDamage(400, 1.0, aZombie, 0U), 0U, mSeedType);
 		}
 		else if (aZombie->mHelmType != HelmType::HELMTYPE_NONE)
 		{
@@ -3943,7 +3947,7 @@ void Plant::UpdateBowling()
 				mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
 			}
 
-			aZombie->TakeHelmDamage(ResolveDamage(900, 1.0, aZombie, 0U), 0U);
+			aZombie->TakeHelmDamage(ResolveDamage(900, 1.0, aZombie, 0U), 0U, mSeedType);
 		}
 		else
 		{
@@ -4248,6 +4252,11 @@ void Plant::UpdateReanim(bool theAdvanceAnimation)
 	float aOffsetX = mShakeOffsetX;
 	float aOffsetY = PlantDrawHeightOffset(mBoard, this, mSeedType, mPlantCol, mRow);
 	float aScaleX = 1.0f, aScaleY = 1.0f;
+	if (mSeedType == SEED_COBCANNON && IsInPlay() && mBoard->IsCobCannonCompressed())
+	{
+		aScaleX = CobCannonTuning::CompressedScaleX;
+		aOffsetX += CobCannonTuning::CompressedOffsetX;
+	}
 	if (mIsMiniCherry)
 	{
 		aBodyReanim->AssignRenderGroupToPrefix("CherryBomb_right", RENDER_GROUP_HIDDEN);
@@ -5488,7 +5497,10 @@ void Plant::Draw(Graphics* g)
 			aOffsetY -= 20.0f;
 		}
 
-		g->SetScale(1.0f, 0.25f, 0.0f, 0.0f);
+		const bool aCompressedCob = mSeedType == SEED_COBCANNON && IsInPlay() && mBoard->IsCobCannonCompressed();
+		if (aCompressedCob)
+			aOffsetX += CobCannonTuning::CompressedOffsetX;
+		g->SetScale(aCompressedCob ? CobCannonTuning::CompressedScaleX : 1.0f, 0.25f, 0.0f, 0.0f);
 		DrawSeedType(g, mSeedType, mImitaterType, DrawVariation::VARIATION_NORMAL, aOffsetX, 60.0f + aOffsetY);
 		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);
 	}
@@ -5729,7 +5741,8 @@ void Plant::MouseDown(int x, int y, int theClickCount)
 void Plant::IceZombies()
 {
 	const auto aStar = ActiveStarEffects();
-	const auto aDamageBonus = mBoard->PlantDamageBonusPercent(mSeedType, mStarLevelOverride) + FlowerPotDamagePercent() + ImitaterBoostPercent();
+	const auto aDamageBonus = mBoard->PlantDamageBonusPercent(mSeedType, mStarLevelOverride) + FlowerPotDamagePercent() +
+		ImitaterBoostPercent() + mSlotMachinePercent;
 	const auto& aPerks = mApp->GetRelayPerks();
 	const IceShroomCast aCast{mBoard->LocalPlantOwnerId(), aDamageBonus, aStar.damageFlat, aStar.iceShroomAftershock,
 		aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, mSeedType)};
@@ -5808,7 +5821,7 @@ void Plant::BlowAwayFliers()
 		}
 		else if (aOnLawn && aStar.bloverGustDamage > 0 && aZombie->IsBloverGustTarget())
 		{
-			constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+		constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT);
 			aZombie->TakeDamage(ResolveDamage(aStar.bloverGustDamage, 1.0, aZombie, aFlags), aFlags, mSeedType);
 			if (aZombie->bloverKnockbackCooldown == 0 && aZombie->TryClampedKnockback(BloverStars::KnockbackPx))
 				aZombie->bloverKnockbackCooldown = BloverStars::KnockbackCooldown;
@@ -5862,7 +5875,7 @@ void Plant::DoSpecial()
 
 		const int aRadius = PlantRadius(115);
 		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, aRadius, 1, true, aDamageRangeFlags, 1800, mSeedType,
-			mIsMiniCherry ? 0.5 : 1.0, FlowerPotDamagePercent() + ImitaterBoostPercent(), mStarLevelOverride,
+			mIsMiniCherry ? 0.5 : 1.0, FlowerPotDamagePercent() + ImitaterBoostPercent() + mSlotMachinePercent, mStarLevelOverride,
 			DamageTag::Explosive, 0, static_cast<int>(mBoard->mPlants.DataArrayGetID(this))) >= 10)
 			ReportAchievement::GiveAchievement(mApp, Explodonator, true);
 
@@ -5881,7 +5894,7 @@ void Plant::DoSpecial()
 			const double aChance = AttributeResolution::ResolveChance(static_cast<double>(aMiniChancePercent) / 100.0);
 			if (Sexy::Rand(10000) < static_cast<int>(std::lround(aChance * 10000.0)))
 			{
-				Plant* aMini = mBoard->NewPlant(aCol, aRow, SeedType::SEED_CHERRYBOMB, SeedType::SEED_NONE, mIsImitaterBoosted, aStarOverride);
+				Plant* aMini = mBoard->NewPlant(aCol, aRow, SeedType::SEED_CHERRYBOMB, SeedType::SEED_NONE, mIsImitaterBoosted, aStarOverride, -1, mSlotMachinePercent);
 				aMini->mIsMiniCherry = true;
 				const int aInitialFuse = aMini->mDoSpecialCountdown > 0 ? aMini->mDoSpecialCountdown : 100;
 				aMini->mDoSpecialCountdown = 150;
@@ -5901,7 +5914,7 @@ void Plant::DoSpecial()
 		const auto& aDefinition = GetPlantDefinition(mSeedType);
 		const auto aStar = ActiveStarEffects();
 		mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, 250, 3, true, aDamageRangeFlags, aDefinition.mSpecialDamage, mSeedType,
-			1.0, FlowerPotDamagePercent() + ImitaterBoostPercent(), mStarLevelOverride, DamageTag::Explosive, 0,
+			1.0, FlowerPotDamagePercent() + ImitaterBoostPercent() + mSlotMachinePercent, mStarLevelOverride, DamageTag::Explosive, 0,
 			static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 		KillAllPlantsNearDoom();
 
@@ -5912,7 +5925,7 @@ void Plant::DoSpecial()
 		if (aStar.doomShroomRadiation)
 		{
 			mBoard->AddDoomRadiation(mPlantCol, mRow, mBoard->LocalPlantOwnerId(),
-				mApp->GetRelayPerks().DamageBonusPercent(mSeedType) + ImitaterBoostPercent());
+				mApp->GetRelayPerks().DamageBonusPercent(mSeedType) + ImitaterBoostPercent() + mBoard->ChosenPlantBonusPercent(mSeedType) + mSlotMachinePercent);
 		}
 		mBoard->ShakeBoard(3, -4);
 
@@ -5964,7 +5977,7 @@ void Plant::DoSpecial()
 
 		mApp->PlaySample(SOUND_POTATO_MINE);
 		const int aRadius = PlantRadius(60);
-		const int anExtraDamagePercent = FlowerPotDamagePercent() + ImitaterBoostPercent();
+		const int anExtraDamagePercent = FlowerPotDamagePercent() + ImitaterBoostPercent() + mSlotMachinePercent;
 		const bool aBlazingMine = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::PotatoBlazingMine, mSeedType);
 		if (aBlazingMine)
 			mBoard->AddPotatoScorch(mPlantCol, mRow, anExtraDamagePercent, mStarLevelOverride);
@@ -6006,7 +6019,7 @@ void Plant::DoSpecial()
 	{
 		Plant* aTarget = mBoard->mPlants.DataArrayTryToGet(mCoffeeTarget);
 		if (mPlantHealth > 0 && aTarget && aTarget->CanReceiveCaffeine() && aTarget->mRow == mRow &&
-			(aTarget->mPlantCol == mPlantCol || (aTarget->mSeedType == SEED_COBCANNON && aTarget->mPlantCol + 1 == mPlantCol)))
+			aTarget->OccupiesColumn(mPlantCol))
 		{
 			const auto aStar = ActiveStarEffects();
 			aTarget->ApplyCaffeine(aStar.coffeeDuration > 0 ? aStar.coffeeDuration : CoffeeBeanStars::BaseDuration, aStar.coffeeDamagePercent);
@@ -6064,7 +6077,7 @@ void Plant::ImitaterMorph()
 	const int8_t aTargetStarLevel = mImitaterTargetStarLevel;
 	const bool aCountTransform = IsImitaterBattle();
 	Die();
-	Plant* aPlant = mBoard->AddPlant(mPlantCol, mRow, mImitaterType, SEED_IMITATER, mSkipStarArmor, aBoosted, aTargetStarLevel);
+	Plant* aPlant = mBoard->AddPlant(mPlantCol, mRow, mImitaterType, SEED_IMITATER, mSkipStarArmor, aBoosted, aTargetStarLevel, -1, mSlotMachinePercent);
 	if (aCountTransform)
 		mApp->RecordPlantStat(SEED_IMITATER, PlantStarStat::ImitaterTransforms, 1);
 
@@ -6361,6 +6374,7 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		mSeedType == SeedType::SEED_SCAREDYSHROOM && mNextShotSniper);
 	aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon);
 	aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+	aProjectile->mSlotMachinePercent = mSlotMachinePercent;
 	aProjectile->mStarLevelOverride = mStarLevelOverride;
 	aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
 	aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
@@ -6709,7 +6723,7 @@ void Plant::Die()
 				continue;
 			if (aZombie->ResistsInstantKill())
 			{
-				constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+			constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT);
 				aZombie->TakeDamage(ResolveDamage(TangleKelpStars::ResistantTargetDamage, 1.0, aZombie, aFlags),
 					aFlags, mSeedType);
 			}
@@ -6852,8 +6866,13 @@ std::string Plant::GetToolTip(SeedType theSeedType)
 		return gLawnApp->GetString("SPIKEROCK_TOOLTIP",
 			"Plant directly on valid ground. Strikes twice and withstands nine crushing hits.");
 	if (theSeedType == SEED_COBCANNON)
+	{
+		if (gLawnApp->mBoard && gLawnApp->mBoard->IsCobCannonCompressed())
+			return gLawnApp->GetString("COB_CANNON_COMPRESSED_TOOLTIP",
+				"Plant directly on one valid tile. Select the loaded cannon and aim at the target tile.");
 		return gLawnApp->GetString("COB_CANNON_TOOLTIP",
 			"Plant directly across two adjacent tiles in one lane. Select the loaded cannon and aim at the target tile.");
+	}
 
 	const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);
 	std::string aToolTip = std::format("[{}_TOOLTIP]", aPlantDef.mPlantName);
@@ -6919,6 +6938,13 @@ bool Plant::IsUpgrade(SeedType theSeedtype)
 		theSeedtype == SeedType::SEED_GOLD_MAGNET;
 }
 
+bool Plant::OccupiesColumn(int theColumn) const
+{
+	const SeedType aSeed = mSeedType == SEED_IMITATER ? mImitaterType : mSeedType;
+	return theColumn == mPlantCol ||
+		(aSeed == SEED_COBCANNON && theColumn == mPlantCol + 1 && !mBoard->IsCobCannonCompressed());
+}
+
 Rect Plant::GetPlantRect()
 {
 	Rect aRect;
@@ -6932,7 +6958,8 @@ Rect Plant::GetPlantRect()
 	}
 	else if (mSeedType == SeedType::SEED_COBCANNON)
 	{
-		aRect = Rect(mX, mY, 140, 80);
+		aRect = IsInPlay() && mBoard->IsCobCannonCompressed()
+			? Rect(mX + static_cast<int>(CobCannonTuning::CompressedOffsetX), mY, 70, 80) : Rect(mX, mY, 140, 80);
 	}
 	else
 	{

@@ -324,6 +324,16 @@ void PvzpFoley::StopFoley(FoleyType theFoleyType)
 	}
 }
 
+void PvzpFoley::StopFoleyImmediately(FoleyType theFoleyType)
+{
+	for (auto& instance : mFoleyTypeData[theFoleyType].mFoleyInstances)
+	{
+		if (instance.mInstance)
+			instance.mInstance->Release();
+		instance = FoleyInstance();
+	}
+}
+
 void PvzpFoley::GamePause(bool theEnteringPause)
 {
 	SoundSystemReleaseFinishedInstances(this);

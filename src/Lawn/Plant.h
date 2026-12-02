@@ -279,6 +279,7 @@ public:
 	int32_t                 mFlowerPotCarryTicks = 0;
 	int32_t                 mFlowerPotBodyBonus = 0;
 	int32_t                 mBaseBodyHealth = 0;
+	int                     mSlotMachinePercent = 0;
 	int32_t                 mFlowerPotSunRate = 0;
 	PlantID                 mSupportingFlowerPot = PlantID::PLANTID_NULL;
 	PlantID                 mFlowerPotOccupants[2] = {};
@@ -310,7 +311,7 @@ public:
 public:
 	Plant();
 
-	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
+	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
 	PlantStarTier           ActiveStarEffects() const;
 	int                     PlantInterval(int theTicks, int theExtraRatePercent = 0, bool theIsAttack = true) const;
 	int                     PlantArmTime(int theTicks) const;
@@ -376,6 +377,7 @@ public:
 	void                    DoRowAreaDamage(int theDamage, unsigned int theDamageFlags);
 	int                     GetDamageRangeFlags(PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	Rect                    GetPlantRect();
+	bool                    OccupiesColumn(int theColumn) const;
 	Rect                    GetPlantAttackRect(PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	Zombie*                 FindSquashTarget();
 	Zombie*                 FindSquashSecondTarget();

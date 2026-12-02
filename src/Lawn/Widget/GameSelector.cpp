@@ -22,6 +22,7 @@
 #include "../Board.h"
 #include "../LawnCommon.h"
 #include "GameButton.h"
+#include "graphics/Graphics.h"
 #include "StoreScreen.h"
 #include "ZombatarWidget.h"
 #include "../ZenGarden.h"
@@ -592,6 +593,13 @@ void GameSelector::Draw(Graphics* g)
 		PvzpDrawStringMatrix(g, Sexy::FONT_BRIANNETOD16, aOverlayMatrix * aOffsetMatrix, aWelcomeStr, Color(255, 245, 200));
 
 	}
+	if (mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame)
+	{
+		const Rect aEntry(20, 536, 222, 43);
+		const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+		DrawStoneButton(g, aEntry.mX, aEntry.mY, aEntry.mWidth, aEntry.mHeight, false, aEntry.Contains(aMouse),
+			mApp->GetString("HEX_TEST_TITLE", "Augment Test"));
+	}
 }
 
 void GameSelector::DrawOverlay(Graphics* g)
@@ -968,6 +976,11 @@ void GameSelector::OrderInManagerChanged()
 
 void GameSelector::KeyDown(KeyCode theKey)
 {
+	if (theKey == KEYCODE_F8 && mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame)
+	{
+		mApp->ShowAugmentTest();
+		return;
+	}
 	if (theKey == KeyCode::KEYCODE_ESCAPE)
 	{
 		mApp->ConfirmQuit();
@@ -1087,8 +1100,14 @@ void GameSelector::KeyChar(char theChar)
 	}
 }
 
-void GameSelector::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
+void GameSelector::MouseDown(int x, int y, int theClickCount)
 {
+	if (theClickCount > 0 && mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame &&
+		Rect(20, 536, 222, 43).Contains(x, y))
+	{
+		mApp->ShowAugmentTest();
+		return;
+	}
 	for (int i = 0; i < 3; i++)
 	{
 		Reanimation* aFlowerReanim = mApp->ReanimationGet(mFlowerReanimID[i]);

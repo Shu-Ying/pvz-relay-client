@@ -212,6 +212,7 @@ public:
 public:
 	void                PlayFoley(FoleyType theFoleyType);
 	void                StopFoley(FoleyType theFoleyType);
+	void                StopFoleyImmediately(FoleyType theFoleyType);
 	bool                IsFoleyPlaying(FoleyType theFoleyType);
 	void                GamePause(bool theEnteringPause);
 	void                PlayFoleyPitch(FoleyType theFoleyType, float thePitch);

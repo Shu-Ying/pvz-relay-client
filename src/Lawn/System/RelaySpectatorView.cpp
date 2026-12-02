@@ -16,7 +16,7 @@
 #include "PvzpLib/PvzpCommon.h"
 #include "PvzpLib/Reanimator.h"
 #include "ReanimationLawn.h"
-#include "RelayPerks.h"
+#include "PoolEffect.h"
 #include "ZombieStatusMeter.h"
 #include "graphics/Graphics.h"
 #include "graphics/Image.h"
@@ -34,20 +34,29 @@ namespace RelaySpectatorView
 namespace
 {
 constexpr size_t MaxPayloadBytes = 32956;
-constexpr size_t HeaderBytes = 11;
+constexpr size_t HeaderBytes = 16;
 constexpr std::string_view BuildCommit = PVZP_COMMIT_HASH;
 static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 4;
+constexpr uint8_t Version = 6;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
 constexpr uint8_t HasAdditiveColor = 0x80;
 static_assert(NUM_FILTER_EFFECTS < HasAdditiveColor);
 constexpr uint8_t HiddenTrack = 255;
-constexpr int MaxSun = 9990;
 constexpr int MeterWidth = ZombieStatusMeter::Width;
+constexpr uint8_t SampleCodeBase = 128;
+static_assert(NUM_FOLEY < SampleCodeBase);
+intptr_t* const BattleSamples[] = {
+    &SOUND_AWOOGA, &SOUND_BALLOON_POP, &SOUND_BLOVER, &SOUND_BOSSEXPLOSION, &SOUND_BOWLING,
+    &SOUND_BOWLINGIMPACT2, &SOUND_DOOMSHROOM, &SOUND_FINALWAVE, &SOUND_GULP, &SOUND_HUGE_WAVE,
+    &SOUND_LADDER_ZOMBIE, &SOUND_LIGHTFILL, &SOUND_MINDCONTROLLED, &SOUND_PLANTERN, &SOUND_POTATO_MINE,
+    &SOUND_RVTHROW, &SOUND_SIREN, &SOUND_SUKHBIR, &SOUND_THROW, &SOUND_ZOMBIE_ENTERING_WATER,
+    &SOUND_ZOMBIESPLASH
+};
+static_assert(SampleCodeBase + std::size(BattleSamples) <= 256);
 
 enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter };
 using Meter = ZombieStatusMeter::Kind;
@@ -506,9 +515,11 @@ bool CaptureList::AddAttachments(AttachmentID id, int order, float x, float y, i
 
 struct Frame
 {
+    std::vector<AudioCue> audio;
     std::vector<PlantStatusView::PlantEntry> plantStatuses;
+    std::vector<RelayPerkState::HeldPerk> heldPerks;
     BackgroundType background = BACKGROUND_1_DAY;
-    int sun = 0;
+    uint32_t poolCounter = 0;
     int wave = 0;
     int waveCount = 0;
     int waveProgress = 0;
@@ -592,6 +603,8 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
 
     ZombieDrawPosition position;
     zombie.GetDrawPos(position);
+    const float knockbackOffset = zombie.GetKnockbackDrawOffset();
+    const float drawX = zombie.mX + knockbackOffset;
     const int alpha = zombie.mZombieFade < 0 ? 255 : std::clamp(255 * zombie.mZombieFade / 10, 0, 255);
     Color tint(255, 255, 255, alpha);
     if (zombie.mZombiePhase == PHASE_ZOMBIE_BURNED)
@@ -610,15 +623,16 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
             113.0f - position.mClipHeight, 0.0f, static_cast<float>(BOARD_HEIGHT)));
     const auto* body = board.mApp->ReanimationTryToGet(zombie.mBodyReanimID);
     if (showIce)
-        list.AddSprite(zombie.mRenderOrder, Sprite::IceBack, zombie.mX + iceX, zombie.mY + iceY, iceScale);
-    list.AddAnimation(body, zombie.mRenderOrder, static_cast<float>(zombie.mX), static_cast<float>(zombie.mY), 0, &tint, clip);
+        list.AddSprite(zombie.mRenderOrder, Sprite::IceBack, drawX + iceX, zombie.mY + iceY, iceScale);
+    list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip);
     if (showIce)
-        list.AddSprite(zombie.mRenderOrder, Sprite::IceFront, zombie.mX + iceX, zombie.mY + iceY, iceScale);
-    list.AddAttachments(zombie.mAttachmentID, zombie.mRenderOrder, 0, position.mBodyY, 0, false, clip);
+        list.AddSprite(zombie.mRenderOrder, Sprite::IceFront, drawX + iceX, zombie.mY + iceY, iceScale);
+    list.AddAttachments(zombie.mAttachmentID, zombie.mRenderOrder, knockbackOffset, position.mBodyY, 0, false, clip);
 
     if (!zombie.IsDeadOrDying() && zombie.IsOnBoard())
     {
-        const Rect bounds = zombie.GetZombieRect();
+        Rect bounds = zombie.GetZombieRect();
+        bounds.mX += static_cast<int>(std::lround(knockbackOffset));
         const int armor = std::max(zombie.mHelmHealth, 0) + std::max(zombie.mShieldHealth, 0) + std::max(zombie.mFlyingHealth, 0);
         const int maximum = zombie.mHelmMaxHealth + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
         CaptureArmor(list, bounds, bounds.mY - 11, armor, maximum);
@@ -631,7 +645,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     {
         const int order = Board::MakeRenderOrder(RENDER_LAYER_GROUND, zombie.mRow, 3);
         list.AddSprite(order, board.StageIsNight() ? Sprite::NightShadow : Sprite::PlantShadow,
-            zombie.mX + position.mImageOffsetX + 23.0f, zombie.mY + position.mImageOffsetY + position.mBodyY + 92.0f,
+            drawX + position.mImageOffsetX + 23.0f, zombie.mY + position.mImageOffsetY + position.mBodyY + 92.0f,
             zombie.mScaleZombie);
     }
 }
@@ -836,20 +850,15 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
             anim.DrawRenderGroup(graphics, group);
 }
 
-void DrawSourceHud(Graphics* graphics, const Frame& frame)
+void DrawWaveProgress(Graphics* graphics, const Frame& frame)
 {
-    if (IMAGE_SUNBANK)
-    {
-        graphics->DrawImage(IMAGE_SUNBANK, 6, 0);
-        PvzpDrawString(graphics, std::to_string(frame.sun), 40, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
-    }
     if (!IMAGE_FLAGMETER || frame.waveCount == 0)
         return;
 
-    constexpr int x = 97;
-    constexpr int y = 18;
     const int width = IMAGE_FLAGMETER->GetCelWidth();
     const int height = IMAGE_FLAGMETER->GetCelHeight();
+    const int x = BOARD_WIDTH - width - 12;
+    const int y = BOARD_HEIGHT - height - 4;
     graphics->DrawImageCel(IMAGE_FLAGMETER, x, y, 0);
     const int portion = std::min(frame.waveProgress * 143 / PROGRESS_METER_COUNTER, width - 7);
     if (portion > 0 && IMAGE_FLAGMETER->mHeight >= height * 2)
@@ -863,7 +872,55 @@ void DrawSourceHud(Graphics* graphics, const Frame& frame)
 }
 }
 
-std::string Capture(Board& board)
+bool IsBattleFoley(FoleyType type)
+{
+    switch (type)
+    {
+    case FOLEY_DROP:
+    case FOLEY_BLEEP:
+    case FOLEY_CHIME:
+    case FOLEY_WINMUSIC:
+    case FOLEY_FINAL_FANFARE:
+    case FOLEY_PRIZE:
+        return false;
+    default:
+        return type >= 0 && type < NUM_FOLEY;
+    }
+}
+
+std::optional<uint8_t> SampleCode(intptr_t sample)
+{
+    for (size_t i = 0; i < std::size(BattleSamples); ++i)
+        if (*BattleSamples[i] == sample)
+            return static_cast<uint8_t>(SampleCodeBase + i);
+    return std::nullopt;
+}
+
+std::optional<intptr_t> AudioSample(const AudioCue& cue)
+{
+    if (cue.code >= SampleCodeBase)
+    {
+        const size_t index = cue.code - SampleCodeBase;
+        return index < std::size(BattleSamples) ? std::optional(*BattleSamples[index]) : std::nullopt;
+    }
+    const auto type = static_cast<FoleyType>(cue.code);
+    if (!IsBattleFoley(type))
+        return std::nullopt;
+    const auto* foley = LookupFoley(type);
+    if (foley->mFoleyFlags & (1U << FOLEYFLAGS_LOOP))
+        return std::nullopt;
+    size_t variations = 0;
+    while (variations < std::size(foley->mSfxID) && foley->mSfxID[variations])
+        ++variations;
+    return variations ? std::optional(*foley->mSfxID[cue.sequence % variations]) : std::nullopt;
+}
+
+std::span<const AudioCue> AudioCues(const Snapshot& snapshot)
+{
+    return snapshot.frame ? std::span<const AudioCue>(snapshot.frame->audio) : std::span<const AudioCue>{};
+}
+
+std::string Capture(Board& board, std::span<const AudioCue> audio)
 {
     CaptureList list{board, {}, {}};
     for (Plant* plant : board.mPlants)
@@ -910,7 +967,16 @@ std::string Capture(Board& board)
         statuses.bytes += record.bytes;
         ++statusCount;
     }
-    size_t totalBytes = HeaderBytes + BuildCommit.size() + statuses.bytes.size();
+    Writer perks;
+    const auto definitions = GetRelayPerkDefinitions();
+    const auto held = board.mApp->GetRelayPerks().HeldPerks();
+    for (const auto& perk : held)
+    {
+        perks.Word(static_cast<unsigned>(perk.definition - definitions.data()));
+        perks.Byte(static_cast<unsigned>(perk.quality));
+        perks.Word(std::clamp(perk.level, 1, 65535));
+    }
+    size_t totalBytes = HeaderBytes + BuildCommit.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
     std::vector<std::pair<int, std::string>> encoded;
     encoded.reserve(list.items.size());
     for (const auto& item : list.items)
@@ -931,13 +997,24 @@ std::string Capture(Board& board)
     writer.Byte(static_cast<unsigned>(BuildCommit.size()));
     writer.bytes += BuildCommit;
     writer.Byte(std::clamp<int>(board.mBackground, BACKGROUND_1_DAY, BACKGROUND_6_BOSS));
-    writer.Word(std::clamp(board.mSunMoney, 0, MaxSun));
+    const uint32_t poolCounter = board.StageHasPool() ? board.mApp->mPoolEffect->mPoolCounter : 0;
+    writer.Word(poolCounter);
+    writer.Word(poolCounter >> 16);
     const int waveCount = std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES);
     writer.Byte(std::clamp(board.mCurrentWave, 0, waveCount));
     writer.Byte(waveCount);
     writer.Byte(std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER));
     writer.Word(static_cast<unsigned>(encoded.size()));
     writer.Byte(statusCount);
+    writer.Word(static_cast<unsigned>(held.size()));
+    writer.Byte(static_cast<unsigned>(audio.size()));
+    for (const auto& cue : audio)
+    {
+        writer.Word(cue.sequence);
+        writer.Word(cue.sequence >> 16);
+        writer.Byte(cue.code);
+    }
+    writer.bytes += perks.bytes;
     writer.bytes += statuses.bytes;
     for (const auto& [order, bytes] : encoded)
         writer.bytes += bytes;
@@ -995,23 +1072,49 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
         return DecodeResult::VersionMismatch;
     reader.remaining.remove_prefix(commitSize);
     const auto background = reader.Byte();
-    const int sun = reader.Word();
+    const uint32_t poolCounterLow = reader.Word();
+    const uint32_t poolCounter = poolCounterLow | (static_cast<uint32_t>(reader.Word()) << 16);
     const int wave = reader.Byte();
     const int waveCount = reader.Byte();
     const int waveProgress = reader.Byte();
     const size_t count = reader.Word();
     const unsigned statusCount = reader.Byte();
+    const unsigned perkCount = reader.Word();
+    const unsigned audioCount = reader.Byte();
+    const auto definitions = GetRelayPerkDefinitions();
     // Six bytes of position and identity, followed by at least five bytes of data.
-    if (!reader.valid || background > BACKGROUND_6_BOSS || sun > MaxSun || waveCount > MAX_ZOMBIE_WAVES ||
+    if (!reader.valid || background > BACKGROUND_6_BOSS || waveCount > MAX_ZOMBIE_WAVES ||
         wave > waveCount || waveProgress > PROGRESS_METER_COUNTER || count > MaxDrawables ||
-        statusCount > PlantStatusView::MaxPlants || count > reader.remaining.size() / 11)
+        statusCount > PlantStatusView::MaxPlants || perkCount > definitions.size() * 3 ||
+        audioCount > MaxAudioCues || (perkCount + audioCount) * 5 > reader.remaining.size() ||
+        count > (reader.remaining.size() - (perkCount + audioCount) * 5) / 11)
         return DecodeResult::Invalid;
     auto frame = std::make_shared<Frame>();
     frame->background = static_cast<BackgroundType>(background);
-    frame->sun = sun;
+    frame->poolCounter = poolCounter;
     frame->wave = wave;
     frame->waveCount = waveCount;
     frame->waveProgress = waveProgress;
+    for (unsigned i = 0; i < audioCount; ++i)
+    {
+        const uint32_t low = reader.Word();
+        const uint32_t sequence = low | (static_cast<uint32_t>(reader.Word()) << 16);
+        const AudioCue cue{sequence, reader.Byte()};
+        if (!sequence || (!frame->audio.empty() && sequence <= frame->audio.back().sequence) || !AudioSample(cue))
+            return DecodeResult::Invalid;
+        frame->audio.push_back(cue);
+    }
+    frame->heldPerks.reserve(perkCount);
+    for (unsigned index = 0; index < perkCount; ++index)
+    {
+        const auto definition = reader.Word();
+        const auto quality = static_cast<RelayPerkQuality>(reader.Byte());
+        const auto level = reader.Word();
+        if (definition >= definitions.size() || quality < RelayPerkQuality::Silver ||
+            quality > RelayPerkQuality::Prismatic || level == 0)
+            return DecodeResult::Invalid;
+        frame->heldPerks.push_back({&definitions[definition], quality, level});
+    }
     frame->plantStatuses.reserve(statusCount);
     std::array<bool, PlantStatusView::MaxPlants> statusSlots{};
     for (unsigned index = 0; index < statusCount; ++index)
@@ -1047,6 +1150,13 @@ std::span<const PlantStatusView::PlantEntry> PlantStatuses(const Snapshot& snaps
     return snapshot.frame->plantStatuses;
 }
 
+std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot)
+{
+    if (!snapshot.frame)
+        return {};
+    return snapshot.frame->heldPerks;
+}
+
 void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
 {
     if (!snapshot.frame)
@@ -1059,6 +1169,9 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
         background = IMAGE_BACKGROUND1;
     if (background)
         lawn.DrawImage(background, -BOARD_OFFSET, 0);
+    const auto scene = snapshot.frame->background;
+    if (scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG)
+        board.mApp->mPoolEffect->PoolEffectDraw(&lawn, scene == BACKGROUND_4_FOG, snapshot.frame->poolCounter);
 
     // These short-lived reanimations have no holder, attachments or update loop.
     std::array<std::unique_ptr<Reanimation>, NUM_REANIMS> animations;
@@ -1092,9 +1205,15 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
             break;
         }
         case Kind::SquishedPlant:
-            itemGraphics.SetScale(1.0f, 0.25f, item.x, item.y + 60.0f);
-            Plant::DrawSeedType(&itemGraphics, static_cast<SeedType>(item.type), SEED_NONE, VARIATION_NORMAL, item.x, item.y + 60.0f);
+        {
+            const auto seed = static_cast<SeedType>(item.type);
+            const bool compressed = seed == SEED_COBCANNON && std::ranges::any_of(snapshot.frame->heldPerks,
+                [](const auto& perk) { return perk.definition->effect == RelayPerkEffect::CobCannonCompression; });
+            const float x = item.x + (compressed ? CobCannonTuning::CompressedOffsetX : 0.0f);
+            itemGraphics.SetScale(compressed ? CobCannonTuning::CompressedScaleX : 1.0f, 0.25f, x, item.y + 60.0f);
+            Plant::DrawSeedType(&itemGraphics, seed, SEED_NONE, VARIATION_NORMAL, x, item.y + 60.0f);
             break;
+        }
         case Kind::Mower:
             board.mApp->mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
             break;
@@ -1107,6 +1226,6 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
             break;
         }
     }
-    DrawSourceHud(&lawn, *snapshot.frame);
+    DrawWaveProgress(&lawn, *snapshot.frame);
 }
 }

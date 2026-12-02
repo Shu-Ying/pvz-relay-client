@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -35,8 +36,20 @@ enum class RelayPerkEffect
 	TangleKelpCheapWeed,
 	StarfruitStarlight,
 	Execute,
-	TapDance
+	TapDance,
+	Hoarding,
+	FinalExecution,
+	CobCannonCompression,
+	ChosenOne,
+	SlotMachine,
+	Transmutation
 };
+
+namespace ChosenOneRules
+{
+inline constexpr int BonusPercent = 33;
+inline constexpr double CriticalMultiplier = 2.0;
+}
 
 enum class RelayPerkQuality : uint8_t { None, Silver, Gold, Prismatic };
 
@@ -72,6 +85,8 @@ struct RelayPerkDefinition
 };
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
+std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
+std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 
 class RelayPerkState
 {
@@ -98,10 +113,13 @@ public:
 		int level;
 	};
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
+	std::vector<HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp);
+	int SlotMachineBonusPercent(int theSlot) const;
 	static bool AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant);
 
 private:
 	std::vector<HeldPerk> mHeldPerks;
+	bool mTransmutationUsed = false;
 	std::int64_t SelectedCount(const RelayPerkDefinition& thePerk) const;
 
 	std::int64_t SumPercent(RelayPerkEffect theEffect, SeedType thePlant) const;

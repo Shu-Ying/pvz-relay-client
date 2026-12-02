@@ -179,6 +179,7 @@ public:
 	BurnState                       mBurnState;
 	int32_t                         mIceShroomOwnerPlayerId = -1;
 	int64_t                         mIceShroomDamageBonusPercent = 0;
+	uint64_t                        mIceShroomRelaySequence = 0;
 	int32_t                         mFrostPulseCooldown = 0;
 	int32_t                         mRadiationTickCooldown = 0;
 	int32_t                         mGarlicWeakTimer = 0;
@@ -188,9 +189,12 @@ public:
 	int                             tidalKnockbackCooldown = 0;
 	int                             bloverKnockbackCooldown = 0;
 	int                             splitRearKnockbackCooldown = 0;
+	float                           mKnockbackDrawOffset = 0.0f;
+	uint32_t                        mKnockbackStartTick = 0;
 	PlantID                         mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
 	int                             mTorchwoodBiteTicks = 0;
 	bool                            mInstantKillImmune = false;
+	int                             mDeathMarks = 0;
 
 public:
 	Zombie();
@@ -201,12 +205,17 @@ public:
 	void                            TryTidalKnockback();
 	void                            TrySplitRearKnockback();
 	bool                            TryClampedKnockback(float theDistance);
+	void                            ApplyKnockback(float theDestination);
+	float                           GetKnockbackDrawOffset() const;
 	bool                            IsBloverGustTarget();
 	void                            OnTallnutIntercept(Plant* thePlant);
 	void                            ApplyPlantStun(int theTicks);
 	void                            UpdateTorchwoodBiteDamage();
 	float                           GroundSlowMultiplier(float theMoveRatio) const;
 	bool                            ResistsInstantKill() const;
+	bool                            HasFinalExecution(SeedType theSource, unsigned int theDamageFlags, int theOwnerPlayerId) const;
+	int                             DeathMarkThresholdCap() const;
+	void                            TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId);
 	void                            CheckIfPreyCaught();
 	void                            EatZombie(Zombie* theZombie);
 	void                            EatPlant(Plant* thePlant);
@@ -218,7 +227,8 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theBurnBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theBurnBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false);
+	int                             ResolveChosenCriticalDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId) const;
 	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
 	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);
@@ -281,8 +291,8 @@ public:
 	void                            DrawIceTrap(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theFront);
 	void                            DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	bool                            GetIceTrapDrawInfo(const ZombieDrawPosition& theDrawPos, float& theX, float& theY, float& theScale) const;
-	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock, int theFreezeBuildupPercent);
-	void                            MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent);
+	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock, int theFreezeBuildupPercent, uint64_t theRelayIceSequence);
+	void                            MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
 	bool                            CanReceiveMushroomDamage();
 	int                             GetHelmDamageIndex();
 	int                             GetShieldDamageIndex();
@@ -301,9 +311,10 @@ public:
 	bool                            HasShadow();
 	Reanimation*                    LoadReanim(ReanimationType theReanimationType);
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);
-	int                             TakeShieldDamage(int theDamage, unsigned int theDamageFlags);
-	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags);
-	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId, int theSourcePlantId = -1);
+	int                             TakeShieldDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE);
+	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE);
+	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false, bool theFinalExecution = false);
+	void                            RecordRelayDamage(int theDamage, SeedType theSource, int theOwnerPlayerId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false);
 	void                            AttachShield();
 	void                            DetachShield();
 	void                            UpdateReanim();
@@ -378,6 +389,7 @@ public:
 	void                            CatapultDeath(unsigned int theDamageFlags);
 	bool                            SetupDrawZombieWon(Graphics* g);
 	void                            WalkIntoHouse();
+	int                             HouseBreachX() const;
 	void                            UpdateZamboni();
 	void                            UpdateZombieChimney();
 	void                            UpdateLadder();

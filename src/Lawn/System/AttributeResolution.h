@@ -59,10 +59,13 @@ inline int RestoreExistingArmor(int theArmor, int theMaxArmor, int theRestoratio
 	return theArmor + std::min(theRestoration, theMaxArmor - theArmor);
 }
 
-inline int ResolveExecuteDamage(int theHealth, int theMaxHealth, int theDamage)
+inline constexpr int ExecuteThresholdPercent = 5;
+
+inline int ResolveExecuteDamage(int theHealth, int theMaxHealth, int theDamage, int theThresholdPercent)
 {
 	const auto aRemaining = static_cast<int64_t>(theHealth) - theDamage;
-	return theDamage > 0 && aRemaining > 0 && aRemaining * 10 < theMaxHealth ? theHealth : theDamage;
+	const auto aThreshold = static_cast<int64_t>(theMaxHealth) * theThresholdPercent;
+	return theDamage > 0 && aRemaining > 0 && aRemaining * 100 < aThreshold ? theHealth : theDamage;
 }
 
 // Frequency/speed additive zone:

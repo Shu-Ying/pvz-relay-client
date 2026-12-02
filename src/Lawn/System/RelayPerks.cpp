@@ -4,9 +4,11 @@
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
 #include "PlantStars.h"
+#include "Common.h"
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <limits>
 
 namespace
@@ -27,6 +29,7 @@ constexpr SeedType LilyPadSeeds[] = { SEED_LILYPAD };
 constexpr SeedType ThreepeaterSeeds[] = { SEED_THREEPEATER };
 constexpr SeedType TangleKelpSeeds[] = { SEED_TANGLEKELP };
 constexpr SeedType StarfruitSeeds[] = { SEED_STARFRUIT };
+constexpr SeedType CobCannonSeeds[] = { SEED_COBCANNON };
 constexpr PlantStarRequirement WallnutArmorRequirement[] = {{SEED_WALLNUT, 3}};
 constexpr int MaxSunflowerProductionSpeedPercent = 30;
 
@@ -90,11 +93,29 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_STARFRUIT_STARLIGHT", "Starfruit shots bounce off every edge except the zombie entrance. They keep bouncing until they hit a zombie or leave through that edge.",
 	 RelayPerkEffect::StarfruitStarlight, 0, 1, StarfruitSeeds, {}, RelayPerkQuality::Gold},
 	{"execute", "RELAY_PERK_EXECUTE_NAME", "Execute",
-	 "RELAY_PERK_EXECUTE", "Plant attacks that damage a zombie's body execute it if the hit leaves it below 10% of its maximum body health.",
+	 "RELAY_PERK_EXECUTE", "Plant attacks that damage a zombie's body execute it if the hit leaves it below 5% of its maximum body health.",
 	 RelayPerkEffect::Execute, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"tap-dance", "RELAY_PERK_TAP_DANCE_NAME", "Tap Dance",
 	 "RELAY_PERK_TAP_DANCE", "Each plant gains +1% attack speed per damaging hit, including hits on armor. Each plant loses its stacks after 3 seconds without a hit.",
 	 RelayPerkEffect::TapDance, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
+	{"hoarding", "RELAY_PERK_HOARDING_NAME", "Hoarding",
+	 "RELAY_PERK_HOARDING", "Every 3 seconds, collect all sun and coins on your lawn.",
+	 RelayPerkEffect::Hoarding, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"final-execution", "RELAY_PERK_FINAL_EXECUTION_NAME", "Final Execution",
+	 "RELAY_PERK_FINAL_EXECUTION", "Direct damage -10%. Hits past shields add a Death Mark (+1% execute threshold, cap 35% or 18% for elites and giants). Executes blast 3x3 for 15% of the victim's max HP.",
+	 RelayPerkEffect::FinalExecution, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
+	{"cob-cannon-compression", "RELAY_PERK_COB_CANNON_COMPRESSION_NAME", "Compression",
+	 "RELAY_PERK_COB_CANNON_COMPRESSION", "Cob Cannons now occupy only one tile.",
+	 RelayPerkEffect::CobCannonCompression, 0, 1, CobCannonSeeds, {}, RelayPerkQuality::Prismatic},
+	{"chosen-one", "RELAY_PERK_CHOSEN_ONE_NAME", "The Chosen One",
+	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +33% health, attack speed, damage and projectile speed, plus a 33% chance to deal double damage.",
+	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
+	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
+	 "RELAY_PERK_SLOT_MACHINE", "{}% more health and damage for plants from the highlighted slots. Planting changes that slot to a random card.",
+	 RelayPerkEffect::SlotMachine, 11, 1, {}, {}, RelayPerkQuality::None, {11, 22, 33}},
+	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
+	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
+	 RelayPerkEffect::Transmutation, 0, 1, {}, {}, RelayPerkQuality::None},
 };
 
 constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
@@ -107,7 +128,9 @@ constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 		theEffect == RelayPerkEffect::IceShroomAbsoluteZero || theEffect == RelayPerkEffect::IceShroomGlacialEpoch ||
 		theEffect == RelayPerkEffect::ThreepeaterLightweight || theEffect == RelayPerkEffect::TangleKelpCheapWeed ||
 		theEffect == RelayPerkEffect::StarfruitStarlight || theEffect == RelayPerkEffect::Execute ||
-		theEffect == RelayPerkEffect::TapDance;
+		theEffect == RelayPerkEffect::TapDance || theEffect == RelayPerkEffect::Hoarding ||
+		theEffect == RelayPerkEffect::FinalExecution || theEffect == RelayPerkEffect::CobCannonCompression ||
+		theEffect == RelayPerkEffect::ChosenOne;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -119,12 +142,13 @@ constexpr bool ValidRelayPerkDefinitions()
 				return (theChar >= 'a' && theChar <= 'z') || (theChar >= '0' && theChar <= '9') || theChar == '-';
 			}))
 			return false;
-		if (!IsFlagEffect(aPerk.effect) && aPerk.percentPerLevel == 0)
+		const bool aTransmutation = aPerk.effect == RelayPerkEffect::Transmutation;
+		if (!aTransmutation && !IsFlagEffect(aPerk.effect) && aPerk.percentPerLevel == 0)
 			return false;
 		if ((aPerk.effect == RelayPerkEffect::FallingSunRate && !aPerk.plants.empty()) ||
 			(aPerk.effect == RelayPerkEffect::SeedCooldown && aPerk.percentPerLevel > 100))
 			return false;
-		if (aPerk.IsCommon() && (IsFlagEffect(aPerk.effect) || !std::ranges::all_of(aPerk.qualityPercents, [&](int thePercent) {
+		if (aPerk.IsCommon() && !aTransmutation && (IsFlagEffect(aPerk.effect) || !std::ranges::all_of(aPerk.qualityPercents, [&](int thePercent) {
 			return thePercent > 0 && (aPerk.effect != RelayPerkEffect::SeedCooldown || thePercent <= 100);
 		})))
 			return false;
@@ -146,6 +170,35 @@ bool MatchesPlant(const RelayPerkDefinition& thePerk, SeedType thePlant)
 	return thePerk.plants.empty() ||
 		(thePlant != SEED_NONE && std::ranges::find(thePerk.plants, thePlant) != thePerk.plants.end());
 }
+}
+
+std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality)
+{
+	switch (theQuality)
+	{
+	case RelayPerkQuality::Silver: return theApp->GetString("RELAY_AUGMENT_SILVER", "Silver");
+	case RelayPerkQuality::Gold: return theApp->GetString("RELAY_AUGMENT_GOLD", "Gold");
+	case RelayPerkQuality::Prismatic: return theApp->GetString("RELAY_AUGMENT_PRISMATIC", "Prismatic");
+	default: return {};
+	}
+}
+
+std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+{
+	if (thePerk.effect == RelayPerkEffect::Transmutation)
+	{
+		if (theQuality == RelayPerkQuality::Silver)
+			return theApp->GetString("RELAY_PERK_TRANSMUTATION_SILVER", "Transform into a random Gold augment.");
+		if (theQuality == RelayPerkQuality::Prismatic)
+			return theApp->GetString("RELAY_PERK_TRANSMUTATION_PRISMATIC", "Transform into two different random augments, each with a random quality.");
+		return theApp->GetString(thePerk.descriptionKey, thePerk.description);
+	}
+	const auto aText = theApp->GetString(thePerk.descriptionKey, thePerk.description);
+	if (!thePerk.IsCommon())
+		return aText;
+	const int aPercent = thePerk.Percent(theQuality);
+	return std::vformat(aText.find("{}") == std::string::npos ? thePerk.description : std::string_view(aText),
+		std::make_format_args(aPercent));
 }
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions()
@@ -180,6 +233,8 @@ bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<cons
 
 std::int64_t RelayPerkState::SelectedCount(const RelayPerkDefinition& thePerk) const
 {
+	if (thePerk.effect == RelayPerkEffect::Transmutation)
+		return mTransmutationUsed ? 1 : 0;
 	std::int64_t aCount = 0;
 	for (const auto& aHeld : mHeldPerks)
 		if (aHeld.definition->id == thePerk.id)
@@ -187,11 +242,27 @@ std::int64_t RelayPerkState::SelectedCount(const RelayPerkDefinition& thePerk) c
 	return aCount;
 }
 
+int RelayPerkState::SlotMachineBonusPercent(int theSlot) const
+{
+	for (const auto& aPerk : mHeldPerks)
+	{
+		if (aPerk.definition->effect == RelayPerkEffect::SlotMachine && theSlot >= 0 &&
+			theSlot < static_cast<int>(aPerk.quality))
+			return aPerk.definition->Percent(aPerk.quality);
+	}
+	return 0;
+}
+
 void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
 	if (theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.quality != theQuality) ||
 		(thePerk.maxLevel != 0 && SelectedCount(thePerk) >= thePerk.maxLevel))
 		return;
+	if (thePerk.effect == RelayPerkEffect::Transmutation)
+	{
+		mTransmutationUsed = true;
+		return;
+	}
 	const auto anEntry = std::ranges::find_if(mHeldPerks, [&](const HeldPerk& theHeld) {
 		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality;
 	});
@@ -199,6 +270,32 @@ void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuali
 		mHeldPerks.push_back({&thePerk, theQuality, 1});
 	else if (anEntry->level < std::numeric_limits<int>::max())
 		++anEntry->level;
+}
+
+std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const RelayPerkDefinition& thePerk,
+	RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp)
+{
+	if (thePerk.effect != RelayPerkEffect::Transmutation || theQuality == RelayPerkQuality::None ||
+		!CanOffer(thePerk, theOwnedSeeds, theApp))
+		return {};
+	AddLevel(thePerk, theQuality);
+	std::vector<HeldPerk> aRewards;
+	const int aCount = theQuality == RelayPerkQuality::Prismatic ? 2 : 1;
+	for (int i = 0; i < aCount; ++i)
+	{
+		const auto aQuality = static_cast<RelayPerkQuality>(theQuality == RelayPerkQuality::Prismatic
+			? 1 + Sexy::Rand(3) : static_cast<int>(theQuality) + 1);
+		std::vector<const RelayPerkDefinition*> aPool;
+		for (const auto& aCandidate : RelayPerks)
+			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.quality == aQuality) &&
+				CanOffer(aCandidate, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
+				aPool.push_back(&aCandidate);
+		// The five repeatable common augments guarantee an eligible result at every quality.
+		const auto* aReward = aPool[Sexy::Rand(static_cast<int>(aPool.size()))];
+		AddLevel(*aReward, aQuality);
+		aRewards.push_back({aReward, aQuality, 1});
+	}
+	return aRewards;
 }
 
 std::int64_t RelayPerkState::SumPercent(RelayPerkEffect theEffect, SeedType thePlant) const

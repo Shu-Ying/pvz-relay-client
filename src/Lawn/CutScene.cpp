@@ -1460,24 +1460,25 @@ void CutScene::Update()
 	AnimateBoard();
 }
 
-void CutScene::StartZombiesWon()
+void CutScene::StartZombiesWon(bool thePlaySound)
 {
 	mCutsceneTime = 0;
 	mBoard->mMenuButton->mBtnNoDraw = true;
 	mBoard->mShowShovel = false;
 	mApp->mMusic->StopAllMusic();
 	mBoard->StopAllZombieSounds();
-	mApp->PlaySample(SOUND_LOSEMUSIC);
+	if (thePlaySound)
+		mApp->PlaySample(SOUND_LOSEMUSIC);
 }
 
-void CutScene::UpdateZombiesWon()
+void CutScene::UpdateZombiesWon(bool thePlaySound)
 {
 	if (mCutsceneTime > LostTimePanRightStart && mCutsceneTime <= LostTimePanRightEnd)
 	{
 		mBoard->Move(CalcPosition(LostTimePanRightStart, LostTimePanRightEnd, 0, BOARD_OFFSET), 0);
 	}
 
-	if (mCutsceneTime == LostTimeBrainGraphicStart - 400 || mCutsceneTime == LostTimeBrainGraphicStart - 900)
+	if (thePlaySound && (mCutsceneTime == LostTimeBrainGraphicStart - 400 || mCutsceneTime == LostTimeBrainGraphicStart - 900))
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_CHOMP);
 	}
@@ -1493,7 +1494,8 @@ void CutScene::UpdateZombiesWon()
 		aReanimation->GetTrackInstanceByName("fullscreen")->mTrackColor = Color::Black;
 		mZombiesWonReanimID = mApp->ReanimationGetID(aReanimation);
 		aReanimation->SetFramesForLayer("ZombiesWon");
-		mApp->PlayFoley(FoleyType::FOLEY_SCREAM);
+		if (thePlaySound)
+			mApp->PlayFoley(FoleyType::FOLEY_SCREAM);
 	}
 
 	if (mCutsceneTime == LostTimeBrainGraphicShake)
@@ -1509,7 +1511,7 @@ void CutScene::UpdateZombiesWon()
 		mApp->ReanimationGet(mZombiesWonReanimID)->SetFramesForLayer("anim_screen");
 	}
 
-	if (mCutsceneTime == LostTimeEnd)
+	if (mCutsceneTime == LostTimeEnd && !mApp->IsRelayRoomMatch())
 	{
 		if (mApp->IsSurvivalMode())
 		{

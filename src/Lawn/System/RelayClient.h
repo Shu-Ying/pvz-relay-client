@@ -24,6 +24,7 @@ public:
 	enum class Status { Connecting, Rejected, WaitingForPlayer, Playing, Paused, Victory, Defeat };
 	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left, Disabled, VersionMismatch };
 	enum class AugmentStatus { Choosing, Selected, Skipped, Empty };
+	enum class FinishKind { None, StageClear, DefeatPending, Victory, Defeat };
 	enum class StageMap { Day = 0, Night = 1, Pool = 2, Fog = 3, Roof = 4, Lightning = 5 };
 	struct StageInfo
 	{
@@ -73,6 +74,19 @@ public:
 		AugmentStatus status = AugmentStatus::Choosing;
 		std::string selected;
 		std::vector<std::string> candidates;
+		std::vector<std::pair<RelayPerkQuality, std::string>> rewards;
+	};
+	struct ResultRow
+	{
+		int seat = 0;
+		std::string name;
+		uint64_t damage = 0, sun = 0, cards = 0;
+	};
+	struct DefeatScene
+	{
+		int seat = 0;
+		ZombieType kind = ZOMBIE_INVALID;
+		int row = 0;
 	};
 	struct RoomInfo
 	{
@@ -91,6 +105,9 @@ public:
 		std::string name, id, password, serverAddress;
 		std::vector<RoomMember> members;
 		std::vector<AugmentDraft> augments;
+		FinishKind finish = FinishKind::None;
+		DefeatScene defeatScene;
+		std::vector<ResultRow> resultRows;
 	};
 	static constexpr int SunGiftCost = 100;
 	static constexpr int PlantGiftFee = 50;
@@ -124,11 +141,13 @@ public:
 	bool IsRoomConnected() const;
 	bool IsRoomClosed() const;
 	const RoomInfo& GetRoom() const;
+	uint64_t GetFinishRemainingMs() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);
 	void ChangeRoomAvatar(int theAvatar);
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();
+	void NotifyBoardRebuilt();
 	bool BlocksBattle() const;
 	static constexpr int MaxLevel = 6;
 	static int ExperienceRequiredForLevel(int theDifficulty, int theLevel);
@@ -137,11 +156,17 @@ public:
 	void ReportBurnKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
 		bool theAwardExperience, bool theAwardStar = true);
 	void ReportKill(ZombieType theType);
+	void RecordZombieDamage(uint32_t theAmount);
+	void RecordTransferredBurnDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount);
+	void RecordRemoteIceDamage(int theOwnerPlayerId, uint64_t theSequence, uint32_t theAmount);
 	void RecordMowerTriggered(int theRow, bool theIsSixRow = false);
+	void RecordMowerExited(int theRow, bool theIsSixRow);
 	bool IsTransferring(ZombieID theZombie) const;
 	void SetManualPause(bool theHeld);
 	bool HoldsManualPause() const;
 	void WatchTeammate(int theSeat);
+	void RecordBattleAudio(uint8_t theCode);
+	void UpdateSpectatorAudio(LawnApp& theApp);
 	int SpectatorTarget() const;
 	int MatchPlayerCount() const;
 	SpectatorStatus GetSpectatorStatus() const;
@@ -153,8 +178,8 @@ public:
 	bool GiftSun(Board& theBoard, int theSeat);
 	void ShareColonySun();
 	void ShareIceShroomCast(const IceShroomCast& theCast);
-	bool CanGiftPlant(Board& theBoard, int theSeat) const;
-	bool GiftPlant(Board& theBoard, int theSeat);
+	bool CanGiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1) const;
+	bool GiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1);
 	int ReservedSun() const;
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;

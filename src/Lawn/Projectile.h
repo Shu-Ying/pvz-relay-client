@@ -71,6 +71,7 @@ public:
 	ProjectileMotion        mMotionType;
 	ProjectileType          mProjectileType;
 	int32_t                 mProjectileAge;
+	int                     mFlightStepRemainder = 0;
 	int32_t                 mClickBackoffCounter;
 	float                   mRotation;
 	float                   mRotationSpeed;
@@ -84,6 +85,7 @@ public:
 	int32_t                 mLastPortalX;
 	bool                    mIsBigPea;
 	SeedType                mSourcePlant = SEED_NONE;
+	int                     mSlotMachinePercent = 0;
 	int32_t                 mSourcePlantId = -1;
 	int8_t                  mStarLevelOverride = -1;
 	int32_t                 mBurstId;
@@ -132,6 +134,7 @@ public:
 	void                    Die();
 	void                    DoImpact(Zombie* theZombie);
 	void                    UpdateMotion();
+	void                    UpdateFlightStep();
 	void                    CheckForCollision();
 	Zombie*                 FindCollisionTarget();
 	void                    UpdateLobMotion();

@@ -25,12 +25,14 @@
 #include "ConstEnums.h"
 #include "Lawn/System/PlantStars.h"
 #include "Lawn/System/RelayPerks.h"
+#include "Lawn/System/AugmentTest.h"
 #include "SexyAppFramework/SexyApp.h"
 #include "SexyAppFramework/misc/KeyCodes.h"
 #include "PvzpLib/PvzpFoley.h"
 #include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 
 class Board;
 class GameSelector;
@@ -62,6 +64,7 @@ namespace Sexy
 	class Dialog;
 	class Graphics;
 	class ButtonWidget;
+	class SoundInstance;
 };
 
 using namespace Sexy;
@@ -101,11 +104,27 @@ public:
 	void							ShowRelayLobby();
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	bool							IsRelayRoomMatch() const;
+	bool							UsesRelayCombatRules() const { return IsRelayRoomMatch() || mAugmentTestActive; }
+	bool							IsLanAugmentTest() const;
+	void							ShowAugmentTest();
+	void							StartAugmentTest(bool theBaseline);
+	void							ApplyAugmentTestPerks();
+	AugmentTestSetup				mAugmentTest;
+	bool							mAugmentTestEnabled = false;
+	bool							mAugmentTestActive = false;
+	bool							mAugmentTestLanArmed = false;
+	bool							mAugmentTestPaused = false;
+	bool							mAugmentTestStep = false;
+	bool							mAugmentTestBaseline = false;
+	int								mAugmentTestStars = 0;
 	bool							IsLeavingRelayRoom() const;
 	bool							IsRelayReady() const { return mRelayPickedSeeds; }
 	void							ConfirmRelayReady();
+	void							SendRelayReady();
 	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
+	std::vector<RelayPerkState::HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds)
+	{ return mRelayPerks.ResolveTransmutation(thePerk, theQuality, theOwnedSeeds, this); }
 	std::vector<SeedType>&          RelayOwnedSeeds() { return mRelayOwnedSeeds; }
 	const std::vector<SeedType>&    RelayOwnedSeeds() const { return mRelayOwnedSeeds; }
 	int                             GetCoinBalance() const;
@@ -124,6 +143,7 @@ public:
 private:
 	uint64_t						mRelayMatchId = 0;
 	char							mRelayMatchPhase = 'W';
+	bool							mRelayVictoryFoleyPlayed = false;
 	bool							mRelayRoomWasConnected = false;
 	bool							mRelayLeavingRoom = false;
 	bool							mRelayCancelStart = false;
@@ -132,6 +152,9 @@ private:
 	RelayPerkState                  mRelayPerks;
 	std::vector<SeedType>           mRelayOwnedSeeds;
 	bool							mRelayMowersGranted = false;
+	int								mSpectatorAudioSeat = 0;
+	bool							mSpectatorAudioPlaying = false;
+	std::vector<Sexy::SoundInstance*>	mRelayBattleSamples;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	PlayerInfo*                     CoinProfile() const;
@@ -309,6 +332,9 @@ public:
 	void							PlayFoley(FoleyType theFoleyType);
 	void							PlayFoleyPitch(FoleyType theFoleyType, float thePitch);
 	void							PlaySample(intptr_t theSoundNum) override;
+	void							SyncSpectatorAudio(int theSeat, bool thePlaying);
+	void							PlayRelayBattleSample(intptr_t theSample);
+	bool							RouteRelayBattleFoley(FoleyType theType);
 	void							FastLoad(GameMode theGameMode);
 	static std::string				GetStageString(int theLevel);
 	void					KillChallengeScreen();

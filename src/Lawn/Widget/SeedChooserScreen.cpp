@@ -51,6 +51,9 @@
 namespace
 {
 constexpr int RelayOpeningFooter = 4;
+constexpr int TransmutationCollapseTicks = 18;
+constexpr int TransmutationRevealTicks = 24;
+constexpr int TransmutationDuration = TransmutationCollapseTicks + TransmutationRevealTicks;
 constexpr int RelayOpeningRefreshFirst = 5;
 constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT};
 constexpr size_t RelayOpeningPlantPicks = 4;
@@ -117,27 +120,6 @@ void DrawRelaySlab(Graphics* g, const Rect& theRect, bool theHovered, bool thePr
 	g->DrawLine(x + 8, y + 8, x + 8, y + h - 10);
 	g->SetColor(Color(96, 93, 110));
 	g->DrawLine(x + 20, y + 67, x + w - 21, y + 67);
-}
-
-std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality)
-{
-	switch (theQuality)
-	{
-	case RelayPerkQuality::Silver: return theApp->GetString("RELAY_AUGMENT_SILVER", "Silver");
-	case RelayPerkQuality::Gold: return theApp->GetString("RELAY_AUGMENT_GOLD", "Gold");
-	case RelayPerkQuality::Prismatic: return theApp->GetString("RELAY_AUGMENT_PRISMATIC", "Prismatic");
-	default: return {};
-	}
-}
-
-std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
-{
-	const auto aText = theApp->GetString(thePerk.descriptionKey, thePerk.description);
-	if (!thePerk.IsCommon())
-		return aText;
-	const int aPercent = thePerk.Percent(theQuality);
-	return std::vformat(aText.find("{}") == std::string::npos ? thePerk.description : std::string_view(aText),
-		std::make_format_args(aPercent));
 }
 
 void DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Rect& theRect,
@@ -365,6 +347,12 @@ void SeedChooserScreen::InitRelayOpening()
 	mRelayPlantPicksTotal = aRoom.hasStage ? aRoom.stage.plantPicks : static_cast<int>(RelayOpeningPlantPicks);
 	mRelayPlantPicksRemaining = mRelayPlantPicksTotal;
 	mRelayAugmentRound = 1;
+	if (mApp->IsLanAugmentTest())
+	{
+		mRelayOpeningStage = RelayOpeningStage::Perk;
+		BeginRelayAugment();
+		return;
+	}
 
 	for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
 	{
@@ -444,7 +432,13 @@ void SeedChooserScreen::BeginRelayAugment()
 	mRelaySelectedPerk = nullptr;
 	mRelayDraftRevision = 0;
 	mRelayPerkRefreshes = 0;
+	mRelayPerkRefreshCounts.fill(0);
 	mRelayPerkQuality = aDraft->quality;
+	if (mApp->IsLanAugmentTest())
+	{
+		FinishRelayAugment(RelayClient::AugmentStatus::Empty);
+		return;
+	}
 	for (const auto& aPerk : GetRelayPerkDefinitions())
 		if ((aPerk.IsCommon() || aPerk.quality == mRelayPerkQuality) &&
 			mApp->GetRelayPerks().CanOffer(aPerk, mRelayOwnedSeeds, mApp))
@@ -471,6 +465,8 @@ void SeedChooserScreen::QueueRelayAugment(RelayClient::AugmentStatus theStatus)
 	for (const auto* aPerk : mRelayPerkOptions)
 		if (aPerk)
 			aCommand += std::format(" {}", aPerk->id);
+	for (const auto& aReward : mTransmutationRewards)
+		aCommand += std::format(" {}:{}", static_cast<int>(aReward.quality), aReward.definition->id);
 	mRelayDraftPending.emplace_back(mRelayAugmentRound, mRelayDraftRevision, std::move(aCommand));
 }
 
@@ -497,7 +493,7 @@ void SeedChooserScreen::SyncRelayAugment()
 	{
 		const auto* aLatest = RelayAugmentFor(aRoom.self);
 		if (mApp->IsRelayReady() && (!aLatest || !aLatest->picked))
-			mApp->mRelay->SendRoomCommand(std::format("PICK {}", aRoom.match));
+			mApp->SendRelayReady();
 		else
 			return;
 	}
@@ -506,9 +502,21 @@ void SeedChooserScreen::SyncRelayAugment()
 
 void SeedChooserScreen::FinishRelayAugment(RelayClient::AugmentStatus theStatus)
 {
+	if (mRelaySelectedPerk && mRelaySelectedPerk->effect == RelayPerkEffect::Transmutation)
+	{
+		mTransmutationRewards = mApp->ResolveTransmutation(*mRelaySelectedPerk, mRelayPerkQuality, mRelayOwnedSeeds);
+		mTransmutationTicks = 0;
+		QueueRelayAugment(theStatus);
+		return;
+	}
 	QueueRelayAugment(theStatus);
 	if (mRelaySelectedPerk)
 		mApp->AddRelayPerk(*mRelaySelectedPerk, mRelayPerkQuality);
+	AdvanceRelayAugment();
+}
+
+void SeedChooserScreen::AdvanceRelayAugment()
+{
 	mRelayRefreshSaveFailed = false;
 	const auto& aRoom = mApp->mRelay->GetRoom();
 	if (RelayAugmentFor(aRoom.self, mRelayAugmentRound + 1))
@@ -542,6 +550,18 @@ void SeedChooserScreen::AddRelayOpeningPlant(SeedType theSeed)
 void SeedChooserScreen::BeginRelayLoadout()
 {
 	SeedBank& aBank = *mBoard->mSeedBank;
+	if (mApp->IsLanAugmentTest())
+	{
+		for (size_t i = 0; i < mRelayOwnedSeeds.size() && i < static_cast<size_t>(aBank.mNumPackets); ++i)
+		{
+			const auto aSeed = mRelayOwnedSeeds[i];
+			const auto anImitater = aSeed == SEED_IMITATER ? mApp->mAugmentTest.imitater : SEED_NONE;
+			aBank.mSeedPackets[i].SetPacketType(aSeed, anImitater);
+			aBank.mSeedPackets[i].Activate();
+		}
+		ShowRelayReady();
+		return;
+	}
 	if (!HasSeedForChooser(SEED_IMITATER) && mRelayOwnedSeeds.size() <= static_cast<size_t>(aBank.mNumPackets))
 	{
 		for (size_t i = 0; i < mRelayOwnedSeeds.size(); ++i)
@@ -608,11 +628,14 @@ bool SeedChooserScreen::CanChooseRelayOpeningOption() const
 {
 	return mMouseVisible && !mApp->IsRelayReady() && !mApp->IsLeavingRelayRoom() &&
 		mApp->mRelay->IsRoomConnected() && mApp->GetDialogCount() == 0 &&
+		(mTransmutationRewards.empty() || mTransmutationTicks >= TransmutationDuration) &&
 		(mRelayOpeningStage != RelayOpeningStage::Perk || mRelayPerkQuality != RelayPerkQuality::None);
 }
 
 int SeedChooserScreen::RelayOpeningOptionCount() const
 {
+	if (!mTransmutationRewards.empty())
+		return 0;
 	if (mRelayOpeningStage == RelayOpeningStage::Perk)
 		return static_cast<int>(std::ranges::count_if(mRelayPerkOptions, [](const auto* aPerk) { return aPerk != nullptr; }));
 	if (mRelayOpeningStage == RelayOpeningStage::Plant)
@@ -636,7 +659,7 @@ int SeedChooserScreen::RelayOpeningHitTest(int x, int y) const
 
 bool SeedChooserScreen::HasRelayOpeningRefresh() const
 {
-	return mRelayOpeningStage == RelayOpeningStage::Perk || mRelayOpeningStage == RelayOpeningStage::Plant;
+	return mTransmutationRewards.empty() && (mRelayOpeningStage == RelayOpeningStage::Perk || mRelayOpeningStage == RelayOpeningStage::Plant);
 }
 
 bool SeedChooserScreen::HasRelayOpeningReplacement(int theIndex) const
@@ -647,18 +670,18 @@ bool SeedChooserScreen::HasRelayOpeningReplacement(int theIndex) const
 	return mRelayOpeningStage == RelayOpeningStage::Plant && mRelayPlantPool.size() > mRelayPlantOptions.size();
 }
 
-int SeedChooserScreen::GetRelayOpeningRefreshCost() const
+int SeedChooserScreen::GetRelayOpeningRefreshCost(int theIndex) const
 {
 	if (mRelayOpeningStage == RelayOpeningStage::Perk)
-		return RelayAugmentRefreshCosts[std::min<uint64_t>(mRelayPerkRefreshes, std::size(RelayAugmentRefreshCosts) - 1)];
-	return RelayRefreshCosts[mRelayRefreshCount];
+		return RelayAugmentRefreshCosts[mRelayPerkRefreshCounts[theIndex]];
+	return RelayRefreshCosts[mRelayPlantRefreshCounts[theIndex]];
 }
 
 void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 {
 	if (!CanChooseRelayOpeningOption() || theIndex < 0 || theIndex >= RelayOpeningOptionCount() || !HasRelayOpeningReplacement(theIndex))
 		return;
-	const int aCost = GetRelayOpeningRefreshCost();
+	const int aCost = GetRelayOpeningRefreshCost(theIndex);
 	if (mApp->GetCoinBalance() < aCost)
 		return;
 	const bool aPerk = mRelayOpeningStage == RelayOpeningStage::Perk;
@@ -673,13 +696,16 @@ void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 	{
 		mRelayPerkOptions[theIndex] = mRelayPerkReplacements[theIndex];
 		++mRelayPerkRefreshes;
+		auto& aCount = mRelayPerkRefreshCounts[theIndex];
+		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayAugmentRefreshCosts) - 1));
 		RollRelayAugmentReplacements();
 		QueueRelayAugment(RelayClient::AugmentStatus::Choosing);
 	}
 	else
 	{
 		mRelayPlantOptions[theIndex] = aReplacementSeed;
-		mRelayRefreshCount = std::min(mRelayRefreshCount + 1, static_cast<int>(std::size(RelayRefreshCosts)) - 1);
+		auto& aCount = mRelayPlantRefreshCounts[theIndex];
+		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayRefreshCosts) - 1));
 	}
 	mRelayRefreshSaveFailed = false;
 	mApp->PlaySample(Sexy::SOUND_TAP);
@@ -700,6 +726,15 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	mRelayPressedOption = -1;
 	mApp->PlaySample(Sexy::SOUND_TAP);
 	const bool aFooter = theOption == RelayOpeningFooter;
+	if (!mTransmutationRewards.empty())
+	{
+		if (aFooter && mTransmutationTicks >= TransmutationDuration)
+		{
+			mTransmutationRewards.clear();
+			AdvanceRelayAugment();
+		}
+		return;
+	}
 	switch (mRelayOpeningStage)
 	{
 	case RelayOpeningStage::Perk:
@@ -720,15 +755,66 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	MarkDirty();
 }
 
+void SeedChooserScreen::DrawTransmutation(Graphics* g)
+{
+	const bool aCollapsing = mTransmutationTicks < TransmutationCollapseTicks;
+	const int aCount = aCollapsing ? 1 : static_cast<int>(mTransmutationRewards.size());
+	const auto aTitle = aCollapsing
+		? mApp->GetString("RELAY_PERK_TRANSMUTATION_NAME", "Transmutation")
+		: mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
+	PvzpDrawString(g, aTitle, mWidth / 2, 151, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 246, 207), DS_ALIGN_CENTER);
+	for (int i = 0; i < aCount; ++i)
+	{
+		const auto aRect = RelayDraftCardRect(mWidth, aCount, i);
+		const int aWidth = aCollapsing
+			? aRect.mWidth * (TransmutationCollapseTicks - mTransmutationTicks) / TransmutationCollapseTicks
+			: aRect.mWidth * (mTransmutationTicks - TransmutationCollapseTicks) / TransmutationRevealTicks;
+		const int aCenter = aRect.mX + aRect.mWidth / 2;
+		if (aWidth > 0)
+		{
+			Graphics aCard(*g);
+			aCard.ClipRect(aCenter - aWidth / 2, aRect.mY, aWidth, aRect.mHeight);
+			const auto& aPerk = aCollapsing ? *mRelaySelectedPerk : *mTransmutationRewards[i].definition;
+			const auto aQuality = aCollapsing ? mRelayPerkQuality : mTransmutationRewards[i].quality;
+			DrawRelayAugmentCard(&aCard, mApp, aRect, aPerk, aQuality, false, true);
+		}
+		const int aFlash = std::abs(mTransmutationTicks - TransmutationCollapseTicks);
+		if (aFlash < 8)
+		{
+			g->SetColor(Color(244, 208, 255, (8 - aFlash) * 22));
+			g->FillRect(aCenter - 2, aRect.mY, 4, aRect.mHeight);
+		}
+	}
+	if (mTransmutationTicks >= TransmutationDuration)
+	{
+		const auto aRect = RelayOpeningFooterRect(mWidth);
+		const auto aStatus = GetRelayOpeningStatus();
+		if (aStatus.empty())
+		{
+			const bool aHover = CanChooseRelayOpeningOption() && aRect.Contains(mLastMouseX - mX, mLastMouseY - mY);
+			DrawStoneButton(g, aRect.mX, aRect.mY, aRect.mWidth, aRect.mHeight,
+				aHover && mRelayPressedOption == RelayOpeningFooter, aHover, mApp->GetString("RELAY_ONLINE_CONTINUE", "Continue"));
+		}
+		else
+			PvzpDrawString(g, aStatus, mWidth / 2, aRect.mY + 29, FONT_DWARVENTODCRAFT15, Color(255, 246, 207), DS_ALIGN_CENTER);
+	}
+	mMenuButton->Draw(g);
+}
+
 void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 {
+	if (!mTransmutationRewards.empty())
+	{
+		DrawTransmutation(g);
+		return;
+	}
 	const int aCenter = mWidth / 2;
 	const Color aText(255, 246, 207);
 	const bool aShowRefresh = HasRelayOpeningRefresh();
 	const bool aCanChoose = CanChooseRelayOpeningOption();
 	const int aBalance = aShowRefresh ? mApp->GetCoinBalance() : 0;
-	const int aRefreshCost = GetRelayOpeningRefreshCost();
-	const bool aHasReplacement = HasRelayOpeningReplacement();
+	bool aHasReplacement = false;
+	bool aHasAffordableReplacement = false;
 	const int aHovered = aCanChoose && mApp->mWidgetManager->mMouseIn
 		? RelayOpeningHitTest(mLastMouseX - mX, mLastMouseY - mY) : -1;
 	std::string aTitle;
@@ -755,13 +841,6 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	g->DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
 	PvzpDrawString(g, aTitle, aCenter, 139, FONT_DWARVENTODCRAFT18YELLOW, aText, DS_ALIGN_CENTER);
 
-	std::string aRefreshLabel;
-	if (aShowRefresh)
-	{
-		const auto aPrice = mApp->GetMoneyString(aRefreshCost);
-		aRefreshLabel = std::vformat(mApp->GetString("RELAY_OPENING_REFRESH_COST", "Refresh {}"), std::make_format_args(aPrice));
-	}
-
 	const int aCount = RelayOpeningOptionCount();
 	for (int i = 0; i < aCount; ++i)
 	{
@@ -783,7 +862,15 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		}
 		if (aShowRefresh)
 		{
-			const bool aCanRefresh = aCanChoose && HasRelayOpeningReplacement(i) && aBalance >= aRefreshCost;
+			const int aRefreshCost = GetRelayOpeningRefreshCost(i);
+			const bool aHasOption = HasRelayOpeningReplacement(i);
+			const bool aAffordable = aHasOption && aBalance >= aRefreshCost;
+			aHasReplacement |= aHasOption;
+			aHasAffordableReplacement |= aAffordable;
+			const bool aCanRefresh = aCanChoose && aAffordable;
+			const auto aPrice = mApp->GetMoneyString(aRefreshCost);
+			const auto aRefreshLabel = std::vformat(mApp->GetString("RELAY_OPENING_REFRESH_COST", "Refresh {}"),
+				std::make_format_args(aPrice));
 			const Rect aButton = RelayRefreshButtonRect(mWidth, aCount, i);
 			const int anAction = RelayOpeningRefreshFirst + i;
 			DrawStoneButton(g, aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight,
@@ -802,7 +889,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 			aHint = mApp->GetString("RELAY_OPENING_REFRESH_SAVE_FAILED", "Could not save the coin balance.");
 		else if (!aHasReplacement)
 			aHint = mApp->GetString("RELAY_OPENING_REFRESH_EXHAUSTED", "All eligible options are shown.");
-		else if (aBalance < aRefreshCost)
+		else if (!aHasAffordableReplacement)
 			aHint = mApp->GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.");
 		if (!aHint.empty())
 			PvzpDrawString(g, aHint, aCenter, 497, FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
@@ -979,7 +1066,19 @@ void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 		else
 		{
 			const auto aDefinitions = GetRelayPerkDefinitions();
-			if (aDraft->status == RelayClient::AugmentStatus::Selected)
+			if (!aDraft->rewards.empty())
+			{
+				const int aCount = static_cast<int>(aDraft->rewards.size());
+				for (int i = 0; i < aCount; ++i)
+				{
+					const auto& [aQuality, anId] = aDraft->rewards[i];
+					const auto aReward = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
+					if (aReward != aDefinitions.end())
+						DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aReward, aQuality, false, true);
+				}
+				aStatus = mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
+			}
+			else if (aDraft->status == RelayClient::AugmentStatus::Selected)
 			{
 				const auto aSelected = std::ranges::find(aDefinitions, aDraft->selected, &RelayPerkDefinition::id);
 				if (aSelected != aDefinitions.end())
@@ -1055,11 +1154,6 @@ void SeedChooserScreen::Draw(Graphics* g)
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
 	{
-		if (!mRelayWatchedMember && mRelaySelectedPerk)
-		{
-			const auto& aPerk = *mRelaySelectedPerk;
-			PvzpDrawString(g, RelayPerkDescription(mApp, aPerk, mRelayPerkQuality), mWidth / 2, 501, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
-		}
 		if (!mRelayWatchedMember)
 		{
 			const auto aStatus = GetRelayOpeningStatus();
@@ -1070,6 +1164,8 @@ void SeedChooserScreen::Draw(Graphics* g)
 		}
 		DrawRelayAugmentObserver(g);
 		mMenuButton->Draw(g);
+		if (!mRelayWatchedMember && !mApp->IsLeavingRelayRoom())
+			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
 		return;
 	}
 
@@ -1235,7 +1331,9 @@ void SeedChooserScreen::UpdateCursor()
 	if (mApp->IsRelayRoomMatch() && (mRelayOpeningStage == RelayOpeningStage::Ready || !CanChooseRelayOpeningOption()))
 	{
 		const bool aOverButton = !mApp->IsLeavingRelayRoom() && (mMenuButton->IsMouseOver() ||
-			(CanChooseRelayOpeningOption() && mStartButton->IsMouseOver()));
+			(CanChooseRelayOpeningOption() && mStartButton->IsMouseOver()) ||
+			(mRelayOpeningStage == RelayOpeningStage::Ready && !mRelayWatchedMember &&
+				mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY)));
 		mApp->SetCursor(aOverButton ? CURSOR_HAND : CURSOR_POINTER);
 		return;
 	}
@@ -1263,6 +1361,8 @@ void SeedChooserScreen::Update()
 	mLastMouseY = mApp->mWidgetManager->mLastMouseY;
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (!mTransmutationRewards.empty() && mTransmutationTicks < TransmutationDuration)
+			++mTransmutationTicks;
 		if (mRelayOpeningStage == RelayOpeningStage::Perk && mRelayPerkQuality == RelayPerkQuality::None)
 			BeginRelayAugment();
 		SyncRelayAugment();
@@ -1281,7 +1381,8 @@ void SeedChooserScreen::Update()
 		{
 			const int anAction = RelayOpeningHitTest(mLastMouseX - mX, mLastMouseY - mY);
 			const bool aOverOption = CanChooseRelayOpeningOption() && anAction >= 0 &&
-				(anAction < RelayOpeningRefreshFirst || (HasRelayOpeningReplacement(anAction - RelayOpeningRefreshFirst) && mApp->GetCoinBalance() >= GetRelayOpeningRefreshCost()));
+				(anAction < RelayOpeningRefreshFirst || (HasRelayOpeningReplacement(anAction - RelayOpeningRefreshFirst) &&
+					mApp->GetCoinBalance() >= GetRelayOpeningRefreshCost(anAction - RelayOpeningRefreshFirst)));
 			mApp->SetCursor(!mApp->IsLeavingRelayRoom() && (aOverOption || mMenuButton->IsMouseOver()) ? CURSOR_HAND : CURSOR_POINTER);
 		}
 		MarkDirty();
@@ -1744,6 +1845,12 @@ void SeedChooserScreen::CancelLawnView()
 
 void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 {
+	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
+		!mRelayWatchedMember && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
+	{
+		MarkDirty();
+		return;
+	}
 	if (theClickCount == 1 && HandleRelayAugmentObserver(x, y))
 		return;
 	if (IsRelayDraft())
@@ -1781,6 +1888,9 @@ void SeedChooserScreen::UpdateImitaterButton()
 
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
+	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
+		!mRelayWatchedMember && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y))
+		return;
 	Widget::MouseDown(x, y, theClickCount);
 	if (IsRelayDraft())
 	{
@@ -1928,7 +2038,12 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 {
 	if (mApp->IsRelayRoomMatch())
 	{
-		if (theKey == KEYCODE_ESCAPE && mRelayWatchedMember)
+		if (theKey == KEYCODE_ESCAPE && !mRelayWatchedMember && mRelayAugmentPage >= 0)
+		{
+			mRelayAugmentPage = -1;
+			MarkDirty();
+		}
+		else if (theKey == KEYCODE_ESCAPE && mRelayWatchedMember)
 		{
 			mRelayWatchedMember = 0;
 			MarkDirty();

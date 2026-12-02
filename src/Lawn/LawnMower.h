@@ -59,7 +59,8 @@ public:
 
 public:
 	void                LawnMowerInitialize(int theRow);
-	void                StartMower();
+	void                StartMower(bool theRelayed = false);
+	void                StartRelayedMower();
 	void                Update();
 	void                Draw(Graphics* g);
 	void                Die();

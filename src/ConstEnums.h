@@ -256,7 +256,8 @@ enum DamageFlags : int32_t
 	DAMAGE_BYPASSES_HELM = 6,
 	DAMAGE_FREEZE_ON_SHIELD_BREAK = 7,
 	DAMAGE_NO_CHILL = 8,
-	DAMAGE_PLANT_ATTACK = 9
+	DAMAGE_PLANT_ATTACK = 9,
+	DAMAGE_PLANT_DIRECT = 10 // Direct plant hits that do not use legacy plant-attack triggers.
 };
 enum class DamageTag : int32_t
 {
@@ -333,6 +334,7 @@ enum Dialogs : int32_t
 	DIALOG_RELAY,
 	DIALOG_RELAY_LOBBY,
 	DIALOG_ALMANAC_STAR_EFFECTS,
+	DIALOG_AUGMENT_TEST,
 	NUM_DIALOGS
 };
 enum DebugTextMode : int32_t
@@ -1033,8 +1035,7 @@ enum RenderObjectType : int32_t
 	RENDER_ITEM_BOSS_PART,
 	RENDER_ITEM_GRID_ITEM,
 	RENDER_ITEM_GRID_ITEM_OVERLAY,
-	RENDER_ITEM_HEALTH_BARS,
-	RENDER_ITEM_PLANTING_STARS
+	RENDER_ITEM_HEALTH_BARS
 };
 enum ScaryPotType : int32_t
 {

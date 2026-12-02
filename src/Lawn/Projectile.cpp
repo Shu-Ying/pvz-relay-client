@@ -100,10 +100,12 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mWidth = 40;
 	mHeight = 40;
 	mProjectileAge = 0;
+	mFlightStepRemainder = 0;
 	mClickBackoffCounter = 0;
 	mAnimTicksPerFrame = 0;
 	mIsBigPea = false;
 	mSourcePlant = SEED_NONE;
+	mSlotMachinePercent = 0;
 	mSourcePlantId = -1;
 	mStarLevelOverride = -1;
 	mBurstId = 0;
@@ -1333,10 +1335,24 @@ void Projectile::DoImpact(Zombie* theZombie)
 
 void Projectile::Update()
 {
-	mProjectileAge++;
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mBoard->mCutScene->ShouldRunUpsellBoard())
+	{
+		++mProjectileAge;
 		return;
+	}
 
+	// Advance the original trajectory in full steps so collision checks and landing times stay aligned.
+	mFlightStepRemainder += mBoard->ChosenPlantBonusPercent(mSourcePlant);
+	const int aSteps = 1 + mFlightStepRemainder / 100;
+	mFlightStepRemainder %= 100;
+	for (int i = 0; i < aSteps && !mDead; ++i)
+		UpdateFlightStep();
+	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);
+}
+
+void Projectile::UpdateFlightStep()
+{
+	++mProjectileAge;
 	int aTime = 20;
 	if (mProjectileType == ProjectileType::PROJECTILE_PEA ||
 		mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
@@ -1363,7 +1379,6 @@ void Projectile::Update()
 	mRotation += mRotationSpeed;
 
 	UpdateMotion();
-	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);
 }
 
 Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const

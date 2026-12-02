@@ -85,16 +85,19 @@ private:
 	std::vector<const RelayPerkDefinition*> mRelayPerkPool;
 	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
 	RelayPerkQuality mRelayPerkQuality = RelayPerkQuality::None;
+	int mRelayAugmentPage = -1;
 	uint64_t mRelayDraftRevision = 0, mRelayPerkRefreshes = 0, mRelayDraftSendAt = 0;
 	int mRelayAugmentRound = 1;
 	int mRelayPlantPicksTotal = 0;
 	int mRelayPlantPicksRemaining = 0;
 	uint64_t mRelayWatchedMember = 0;
 	std::deque<std::tuple<int, uint64_t, std::string>> mRelayDraftPending;
+	std::vector<RelayPerkState::HeldPerk> mTransmutationRewards;
+	int mTransmutationTicks = 0;
 	std::vector<SeedType> mRelayPlantPool;
 	std::vector<SeedType> mRelayOwnedSeeds;
 	int mRelayPressedOption = -1;
-	int mRelayRefreshCount = 0;
+	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;
 
 	void InitRelayOpening();
@@ -114,13 +117,15 @@ private:
 	bool IsRelayDraft() const;
 	std::string GetRelayOpeningStatus() const;
 	void DrawRelayOpening(Graphics* g);
+	void DrawTransmutation(Graphics* g);
+	void AdvanceRelayAugment();
 	int RelayOpeningOptionCount() const;
 	int RelayOpeningHitTest(int x, int y) const;
 	void ChooseRelayOpeningOption(int theOption);
 	bool CanChooseRelayOpeningOption() const;
 	bool HasRelayOpeningRefresh() const;
 	bool HasRelayOpeningReplacement(int theIndex = -1) const;
-	int GetRelayOpeningRefreshCost() const;
+	int GetRelayOpeningRefreshCost(int theIndex) const;
 	void RefreshRelayOpeningOption(int theIndex);
 
 public:

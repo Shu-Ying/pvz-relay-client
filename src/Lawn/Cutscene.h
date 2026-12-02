@@ -75,8 +75,8 @@ public:
 	bool             IsSurvivalRepick();
 	bool             IsAfterSeedChooser();
 	void                        AddFlowerPots();
-	void                        UpdateZombiesWon();
-	void                        StartZombiesWon();
+	void                        UpdateZombiesWon(bool thePlaySound = true);
+	void                        StartZombiesWon(bool thePlaySound = true);
 	bool             ShowZombieWalking();
 	bool             IsCutSceneOver();
 	void                        ZombieWonClick();

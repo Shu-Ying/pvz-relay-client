@@ -37,7 +37,7 @@ bool UsesAttackRate(const Plant& plant)
 bool IsFieldPerk(RelayPerkEffect effect)
 {
 	using enum RelayPerkEffect;
-	return effect != FallingSunRate && effect != SeedCooldown && effect != CherryCheapPowder &&
+	return effect != FallingSunRate && effect != SeedCooldown && effect != Hoarding && effect != CherryCheapPowder &&
 		effect != ThreepeaterLightweight && effect != TangleKelpCheapWeed;
 }
 
@@ -91,7 +91,7 @@ std::vector<PlantEntry> Capture(Board& board)
 			add(Pumpkin, plant->mPumpkinAuraRatePercent, produces);
 		if ((attacks || produces) && plant->mLilyAuraRatePercent > 0 && seed != SEED_COBCANNON && seed != SEED_SPIKEROCK)
 			add(Lily, plant->mLilyAuraRatePercent, produces);
-		if (attacks && board.mApp->IsRelayRoomMatch() && plant->mLilyCarrierAttackPercent > 0)
+		if (attacks && board.mApp->UsesRelayCombatRules() && plant->mLilyCarrierAttackPercent > 0)
 			add(WaterSupply, plant->mLilyCarrierAttackPercent);
 		const int potDamage = plant->FlowerPotDamagePercent();
 		const int potProduction = produces ? plant->mFlowerPotSunRate : 0;
@@ -117,7 +117,9 @@ std::vector<PlantEntry> Capture(Board& board)
 		{
 			const auto& definition = *held.definition;
 			if (!IsFieldPerk(definition.effect) ||
-				(definition.effect == RelayPerkEffect::PlantRate && !attacks && !produces))
+				(definition.effect == RelayPerkEffect::PlantRate && !attacks && !produces) ||
+				(definition.effect == RelayPerkEffect::ChosenOne && board.ChosenPlantBonusPercent(seed) <= 0) ||
+				(definition.effect == RelayPerkEffect::SlotMachine && plant->mSlotMachinePercent <= 0))
 				continue;
 			const bool evolved = seed == SEED_GATLINGPEA && plant->mRepeaterKillCount > 0 &&
 				definition.effect == RelayPerkEffect::RepeaterGatlingRehearsal;
@@ -221,14 +223,27 @@ void SelectPlant(Board& board, const PlantEntry& plant)
 int EffectKey(const Effect& effect)
 {
 	const int kind = static_cast<int>(effect.kind) << 16;
-	if (effect.kind == Perk)
-		return kind | (effect.value << 2) | effect.extra;
-	return kind | (effect.kind == Star ? effect.value : 0);
+	return kind | (effect.kind == Star || effect.kind == Perk ? effect.value : 0);
 }
 
-int LastPage(const PlantEntry& plant)
+std::vector<const Effect*> EffectRows(const PlantEntry& plant)
 {
-	return std::max(0, (static_cast<int>(plant.effects.size()) - 1) / RowsPerPage);
+	std::vector<const Effect*> rows;
+	rows.reserve(plant.effects.size());
+	for (const auto& effect : plant.effects)
+	{
+		if (effect.kind == Perk && std::ranges::any_of(rows, [&](const Effect* row) {
+			return row->kind == Perk && row->value == effect.value;
+		}))
+			continue;
+		rows.push_back(&effect);
+	}
+	return rows;
+}
+
+int LastPage(std::span<const Effect* const> rows)
+{
+	return std::max(0, (static_cast<int>(rows.size()) - 1) / RowsPerPage);
 }
 
 std::string Fill(LawnApp& app, const char* key, const char* fallback, const Effect& effect)
@@ -254,7 +269,63 @@ struct EffectText
 	std::string details;
 };
 
-EffectText Describe(LawnApp& app, const PlantEntry& plant, const Effect& effect)
+EffectText DescribePerk(LawnApp& app, const PlantEntry& plant, const Effect& effect, bool showDetails)
+{
+	const auto definitions = GetRelayPerkDefinitions();
+	if (effect.value >= definitions.size())
+		return {};
+	const auto& definition = definitions[effect.value];
+	const auto name = app.GetString(definition.nameKey, definition.name);
+	const auto quality = static_cast<RelayPerkQuality>(effect.extra);
+	if (!definition.IsCommon())
+	{
+		auto title = name;
+		if (definition.effect == RelayPerkEffect::SnowPeaIcebreaker)
+		{
+			const int percent = definition.Percent(quality);
+			title += " / " + std::vformat(app.GetString("PLANT_STATUS_PERK_ICEBREAKER", "+{}% damage to slowed or frozen targets"),
+				std::make_format_args(percent));
+		}
+		if (!showDetails)
+			return {std::move(title), {}};
+		const auto stacks = Fill(app, "PLANT_STATUS_PERK", "Augment / {EXTRA} stacks", Effect{Perk, 0, effect.ticks});
+		return {std::move(title), RelayQualityLabel(&app, quality) + " / " + stacks + "\n" +
+			RelayPerkDescription(&app, definition, quality)};
+	}
+
+	constexpr std::array qualities{RelayPerkQuality::Silver, RelayPerkQuality::Gold, RelayPerkQuality::Prismatic};
+	std::array<std::int64_t, qualities.size()> layers{};
+	for (const auto& source : plant.effects)
+	{
+		if (source.kind == Perk && source.value == effect.value &&
+			source.extra >= static_cast<unsigned>(qualities.front()) && source.extra <= static_cast<unsigned>(qualities.back()))
+			layers[source.extra - static_cast<unsigned>(qualities.front())] += source.ticks;
+	}
+
+	std::int64_t total = 0;
+	std::string details;
+	for (size_t index = 0; index < qualities.size(); ++index)
+	{
+		const auto count = layers[index];
+		if (count == 0)
+			continue;
+		const auto tier = qualities[index];
+		const int percent = definition.Percent(tier);
+		const auto contribution = count * percent;
+		total += contribution;
+		if (showDetails)
+		{
+			const auto label = RelayQualityLabel(&app, tier);
+			if (!details.empty())
+				details += '\n';
+			details += std::vformat(app.GetString("PLANT_STATUS_PERK_QUALITY_DETAIL", "{} x{} / +{}% each / +{}% total"),
+				std::make_format_args(label, count, percent, contribution));
+		}
+	}
+	return {std::format("{}  +{}%", name, total), std::move(details)};
+}
+
+EffectText Describe(LawnApp& app, const PlantEntry& plant, const Effect& effect, bool showDetails = true)
 {
 	auto row = [&](const char* key, const char* title, const char* detailKey, const char* detail) -> EffectText
 	{
@@ -302,23 +373,7 @@ EffectText Describe(LawnApp& app, const PlantEntry& plant, const Effect& effect)
 	case Star:
 		return {Fill(app, "PLANT_STATUS_STAR", "{VALUE}-star effect", effect),
 			GetAlmanacStarRewardText(&app, plant.seed, effect.value - 1)};
-	case Perk:
-	{
-		const auto definitions = GetRelayPerkDefinitions();
-		if (effect.value >= definitions.size())
-			return {};
-		const auto& definition = definitions[effect.value];
-		auto title = Fill(app, "PLANT_STATUS_PERK", "Augment / {EXTRA} stacks", Effect{Perk, 0, effect.ticks});
-		auto detail = app.GetString(definition.descriptionKey, definition.description);
-		const auto quality = static_cast<RelayPerkQuality>(effect.extra);
-		if (definition.IsCommon())
-			detail = PvzpReplaceString(detail.find("{}") == std::string::npos ? definition.description : detail,
-				"{}", std::to_string(definition.Percent(quality)));
-		const auto qualityName = quality == RelayPerkQuality::Silver ? app.GetString("RELAY_AUGMENT_SILVER", "Silver") :
-			quality == RelayPerkQuality::Gold ? app.GetString("RELAY_AUGMENT_GOLD", "Gold") :
-			app.GetString("RELAY_AUGMENT_PRISMATIC", "Prismatic");
-		return {app.GetString(definition.nameKey, definition.name), title + " / " + qualityName + "\n" + detail};
-	}
+	case Perk: return DescribePerk(app, plant, effect, showDetails);
 	case Count: return {};
 	}
 	return {};
@@ -405,18 +460,19 @@ void Board::DrawPlantStatus(Graphics* g)
 			mApp->GetString("PLANT_STATUS_BASE", "Support");
 		DrawStatusButton(draw, Tab(panel, entry.layer), mouse, label, entry.id == selected->id);
 	}
-	const auto detail = std::ranges::find_if(selected->effects, [&](const auto& effect) { return EffectKey(effect) == mPlantStatusDetail; });
-	if (detail == selected->effects.end())
+	const auto rows = EffectRows(*selected);
+	const auto detail = std::ranges::find_if(rows, [&](const Effect* row) { return EffectKey(*row) == mPlantStatusDetail; });
+	if (detail == rows.end())
 		mPlantStatusDetail = -1;
-	mPlantStatusPage = std::clamp(mPlantStatusPage, 0, LastPage(*selected));
+	mPlantStatusPage = std::clamp(mPlantStatusPage, 0, LastPage(rows));
 	if (mPlantStatusDetail >= 0)
 	{
-		const auto text = Describe(*mApp, *selected, *detail);
-		PvzpDrawStringWrapped(&draw, text.title + "\n\n" + text.details,
+		const auto text = Describe(*mApp, *selected, **detail);
+		PvzpDrawStringWrapped(&draw, text.title + "\n" + text.details,
 			Rect(panel.mX + 12, panel.mY + 58, panel.mWidth - 24, 115), FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 		DrawStatusButton(draw, Previous(panel), mouse, mApp->GetString("PLANT_STATUS_BACK", "Back"));
 	}
-	else if (selected->effects.empty())
+	else if (rows.empty())
 	{
 		PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_EMPTY", "No effects"), panel.mX + 12, panel.mY + 79,
 			FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
@@ -426,18 +482,18 @@ void Board::DrawPlantStatus(Graphics* g)
 		for (int i = 0; i < RowsPerPage; ++i)
 		{
 			const size_t index = mPlantStatusPage * RowsPerPage + i;
-			if (index >= selected->effects.size())
+			if (index >= rows.size())
 				break;
 			const auto bounds = EffectRow(panel, i);
 			draw.SetColor(bounds.Contains(mouse.mX, mouse.mY) ? Color(229, 180, 116) : Color(237, 195, 133));
 			draw.FillRect(bounds);
-			const auto text = Describe(*mApp, *selected, selected->effects[index]);
+			const auto text = Describe(*mApp, *selected, *rows[index], false);
 			PvzpDrawStringWrapped(&draw, text.title, Rect(bounds.mX + 6, bounds.mY + 2, bounds.mWidth - 12, bounds.mHeight),
 				FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 		}
 		if (mPlantStatusPage > 0)
 			DrawStatusButton(draw, Previous(panel), mouse, "<");
-		if (mPlantStatusPage < LastPage(*selected))
+		if (mPlantStatusPage < LastPage(rows))
 			DrawStatusButton(draw, Next(panel), mouse, ">");
 	}
 	DrawStatusButton(draw, Toggle(panel), mouse, mApp->mClientSettings.mShowPlantStatusHints ?
@@ -462,6 +518,8 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 		const auto panel = Panel(*this, *cell);
 		if (theAllowInspect && panel.Contains(x, y))
 		{
+			const auto rows = EffectRows(*selected);
+			mPlantStatusPage = std::clamp(mPlantStatusPage, 0, LastPage(rows));
 			if (Close(panel).Contains(x, y))
 				mPlantStatusSelected = 0;
 			else if (Toggle(panel).Contains(x, y))
@@ -474,7 +532,7 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 					mPlantStatusPage = std::max(0, mPlantStatusPage - 1);
 			}
 			else if (Next(panel).Contains(x, y) && mPlantStatusDetail < 0)
-				mPlantStatusPage = std::min(LastPage(*selected), mPlantStatusPage + 1);
+				mPlantStatusPage = std::min(LastPage(rows), mPlantStatusPage + 1);
 			else
 			{
 				for (const auto& entry : entries)
@@ -486,8 +544,8 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 				for (int i = 0; mPlantStatusDetail < 0 && i < RowsPerPage; ++i)
 				{
 					const auto index = static_cast<size_t>(mPlantStatusPage * RowsPerPage + i);
-					if (index < selected->effects.size() && EffectRow(panel, i).Contains(x, y))
-						mPlantStatusDetail = EffectKey(selected->effects[index]);
+					if (index < rows.size() && EffectRow(panel, i).Contains(x, y))
+						mPlantStatusDetail = EffectKey(*rows[index]);
 				}
 			}
 			return true;

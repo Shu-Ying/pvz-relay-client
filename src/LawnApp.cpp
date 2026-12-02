@@ -61,7 +61,11 @@
 #include "graphics/Graphics.h"
 #include "PvzpLib/PvzpStringFile.h"
 #include "Lawn/System/RelayClient.h"
+#include "Lawn/System/RelaySpectatorView.h"
+#include "sound/SoundInstance.h"
+#include "sound/SoundManager.h"
 #include "Lawn/SeedPacket.h"
+#include "Lawn/Widget/AugmentTestDialog.h"
 #include "Lawn/Widget/AlmanacDialog.h"
 #include "Lawn/Widget/NewUserDialog.h"
 #include "Lawn/Widget/ContinueDialog.h"
@@ -282,12 +286,17 @@ void LawnApp::ShutdownHook()
 
 void LawnApp::KillBoard()
 {
+	for (auto* aSample : mRelayBattleSamples)
+		aSample->Release();
+	mRelayBattleSamples.clear();
+	mSpectatorAudioSeat = 0;
+	mSpectatorAudioPlaying = false;
 	FinishModelessDialogs();
 	KillSeedChooserScreen();
 	if (mBoard)
 	{
 		SavePlantStars();
-		if (mPlayerInfo && !IsRelayRoomMatch() && (
+		if (mPlayerInfo && !IsRelayRoomMatch() && !mAugmentTestActive && (
 			mBoardResult == BoardResult::BOARDRESULT_WON ||
 			mBoardResult == BoardResult::BOARDRESULT_LOST ||
 			mBoardResult == BoardResult::BOARDRESULT_RESTART ||
@@ -303,6 +312,11 @@ void LawnApp::KillBoard()
 		mWidgetManager->RemoveWidget(mBoard);
 		SafeDeleteWidget(mBoard);
 		mBoard = nullptr;
+		if (mAugmentTestActive)
+		{
+			mAugmentTestActive = false;
+			mRelayPerks = {};
+		}
 	}
 
 	SetCursor(CURSOR_POINTER);
@@ -757,7 +771,7 @@ void LawnApp::DoBackToMain()
 void LawnApp::DoConfirmBackToMain()
 {
 	std::string aHeader = GetString("LEAVE_GAME_HEADER", "Leave Game?");
-	std::string aBody(mRelay ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
+	std::string aBody(mRelay || mAugmentTestActive ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
 		: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."));
 	std::string aConfirm(PvzpStringTranslate("[LEAVE_BUTTON]"));
 	if (IsRelayRoomMatch())
@@ -1183,6 +1197,12 @@ void LawnApp::FinishNameError(int theId)
 
 void LawnApp::FinishRestartConfirmDialog()
 {
+	if (mAugmentTestActive)
+	{
+		KillDialog(DIALOG_RESTARTCONFIRM);
+		StartAugmentTest(mAugmentTestBaseline);
+		return;
+	}
 	mSawYeti = mBoard->mKilledYeti;
 
 	KillDialog(Dialogs::DIALOG_CONTINUE);
@@ -1635,7 +1655,11 @@ bool LawnApp::DebugKeyDown(int theKey)
 
 void LawnApp::HandleCmdLineParam(std::string_view theParamName, std::string_view theParamValue)
 {
-	if (theParamName == "-relay" || theParamName == "-relay-test")
+	if (theParamName == "-augment-test")
+	{
+		mAugmentTestEnabled = true;
+	}
+	else if (theParamName == "-relay" || theParamName == "-relay-test")
 	{
 		mRelay = RelayClient::Create(theParamValue, theParamName == "-relay-test");
 		if (!mRelay)
@@ -1765,7 +1789,7 @@ bool LawnApp::UpdatePlayerProfileForFinishingLevel()
 
 void LawnApp::CheckForGameEnd()
 {
-	if (mBoard == nullptr || IsRelayRoomMatch() || !mBoard->mLevelComplete)
+	if (mBoard == nullptr || UsesRelayCombatRules() || !mBoard->mLevelComplete)
 		return;
 
 	SavePlantStars();
@@ -2121,6 +2145,76 @@ bool LawnApp::IsRelayRoomMatch() const
 	return mRelayMatchId != 0;
 }
 
+bool LawnApp::IsLanAugmentTest() const
+{
+	return mAugmentTestLanArmed && IsRelayRoomMatch() && mRelay && mRelay->IsRoom() &&
+		mRelay->GetRoom().serverAddress.empty() && mRelay->GetRoom().name == "Hex Test";
+}
+
+void LawnApp::ShowAugmentTest()
+{
+	if (!mAugmentTestEnabled || GetDialog(DIALOG_AUGMENT_TEST) ||
+		(mRelay && (!IsLanAugmentTest() || mGameScene != SCENE_PLAYING || mRelay->SpectatorTarget())))
+		return;
+
+	auto* aDialog = new AugmentTestDialog(this);
+	CenterDialog(aDialog, 712, 520);
+	AddDialog(DIALOG_AUGMENT_TEST, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+}
+
+void LawnApp::ApplyAugmentTestPerks()
+{
+	mRelayPerks = {};
+	for (const auto& aPerk : mAugmentTest.perks)
+		for (int i = 0; i < aPerk.level; ++i)
+		{
+			if (aPerk.definition->effect == RelayPerkEffect::Transmutation)
+				ResolveTransmutation(*aPerk.definition, aPerk.quality, mAugmentTest.seeds);
+			else
+				AddRelayPerk(*aPerk.definition, aPerk.quality);
+		}
+}
+
+void LawnApp::StartAugmentTest(bool theBaseline)
+{
+	KillDialog(DIALOG_AUGMENT_TEST);
+	KillGameSelector();
+	KillBoard();
+	SRand(9467);
+	mGameMode = GAMEMODE_ADVENTURE;
+	mBoardResult = BOARDRESULT_NONE;
+	mGameScene = SCENE_LEVEL_INTRO;
+	MakeNewBoard();
+	mAugmentTestActive = true;
+	mAugmentTestPaused = false;
+	mAugmentTestStep = false;
+	mAugmentTestBaseline = theBaseline;
+	mAugmentTestStars = mAugmentTest.stars;
+	if (!theBaseline)
+		ApplyAugmentTestPerks();
+	mBoard->mBoardRandSeed = 9467;
+	mBoard->InitLevel();
+	for (int i = 0; i < static_cast<int>(mAugmentTest.seeds.size()); ++i)
+	{
+		const auto aSeed = mAugmentTest.seeds[i];
+		Plant::PreloadPlantResources(aSeed);
+		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
+		if (anImitater != SEED_NONE)
+			Plant::PreloadPlantResources(anImitater);
+		mBoard->mSeedBank->mSeedPackets[i].SetPacketType(aSeed, anImitater);
+		mBoard->mSeedBank->mSeedPackets[i].Activate();
+	}
+	mBoard->ApplyRelayOpeningResources();
+	mBoard->mSunMoney = mAugmentTest.sun;
+	mBoard->mSodPosition = 1000;
+	mBoard->mShowShovel = true;
+	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
+	mBoard->mCutScene->PreloadResources();
+	mBoard->RemoveCutsceneZombies();
+	StartPlaying();
+}
+
 bool LawnApp::IsLeavingRelayRoom() const
 {
 	return mRelayLeavingRoom;
@@ -2152,6 +2246,19 @@ void LawnApp::ConfirmRelayReady()
 		return;
 
 	mRelayPickedSeeds = true;
+	SendRelayReady();
+}
+
+void LawnApp::SendRelayReady()
+{
+	if (IsLanAugmentTest())
+	{
+		const auto& aPerks = GetRelayPerks();
+		const int aFlags = (aPerks.HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? 1 : 0) |
+			(aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, SEED_ICESHROOM) ? 2 : 0) |
+			(aPerks.HasEffect(RelayPerkEffect::IceShroomGlacialEpoch, SEED_ICESHROOM) ? 4 : 0);
+		mRelay->SendRoomCommand(std::format("TESTHEX {} {}", mRelayMatchId, aFlags));
+	}
 	mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
 }
 
@@ -2185,11 +2292,18 @@ void LawnApp::LoadRelayRoomMatch()
 
 	const int aSlotUpgrades = std::clamp((aRoom.hasProgress ? aRoom.level : 1) - 1, 0, 4);
 	mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE] = aSlotUpgrades;
+	if (IsLanAugmentTest())
+	{
+		mAugmentTestStars = mAugmentTest.stars;
+		mRelayOwnedSeeds = mAugmentTest.seeds;
+		ApplyAugmentTestPerks();
+	}
 
 	mGameMode = GAMEMODE_ADVENTURE;
 	mBoardResult = BOARDRESULT_NONE;
 	mGameScene = SCENE_LEVEL_INTRO;
 	MakeNewBoard();
+	mRelay->NotifyBoardRebuilt();
 	mBoard->InitLevel();
 	mBoard->mSodPosition = 1000;
 	mBoard->mSunMoney = 0;
@@ -2226,6 +2340,11 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 
 	mMusic->StopAllMusic();
 	mSoundSystem->CancelPausedFoley();
+	if (mRelayVictoryFoleyPlayed)
+	{
+		mSoundSystem->StopFoley(FoleyType::FOLEY_WINMUSIC);
+		mRelayVictoryFoleyPlayed = false;
+	}
 	if (mBoard)
 	{
 		for (Coin* aCoin : mBoard->mCoins)
@@ -2258,6 +2377,7 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 void LawnApp::UpdateRelayRoom()
 {
 	mRelay->PollRoom(mRelayMatchPhase == 'P' ? mBoard : nullptr);
+	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
 	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
 	mRelayRoomWasConnected = aConnected;
@@ -2270,6 +2390,11 @@ void LawnApp::UpdateRelayRoom()
 	}
 	if (!aConnected || mRelayLeavingRoom)
 		return;
+	if (aRoom.phase != 'F' && mRelayVictoryFoleyPlayed)
+	{
+		mSoundSystem->StopFoley(FoleyType::FOLEY_WINMUSIC);
+		mRelayVictoryFoleyPlayed = false;
+	}
 	if (aRoom.phase == 'W')
 	{
 		if (IsRelayRoomMatch())
@@ -2285,6 +2410,13 @@ void LawnApp::UpdateRelayRoom()
 	}
 	if (!IsRelayRoomMatch() || aRoom.match != mRelayMatchId)
 		return;
+
+	if (aRoom.phase == 'P' && mBoard && mGameScene == SCENE_PLAYING &&
+		mBoard->mSeedBank->mNumPackets < mBoard->GetNumSeedsInBank())
+	{
+		mBoard->mSeedBank->UpdateWidth();
+		mBoard->MarkDirty();
+	}
 
 	if (!mRelayMowersGranted && aRoom.phase != 'F' &&
 		std::none_of(aRoom.members.begin(), aRoom.members.end(), [&aRoom](const RelayClient::RoomMember& member) {
@@ -2308,7 +2440,7 @@ void LawnApp::UpdateRelayRoom()
 			mBoard->mCutScene->StartLevelIntro();
 		}
 		if (aReconnected && mRelayPickedSeeds)
-			mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
+			SendRelayReady();
 	}
 	else if (aRoom.phase == 'P' && mRelayMatchPhase != 'P')
 	{
@@ -2324,6 +2456,13 @@ void LawnApp::UpdateRelayRoom()
 		FinishModelessDialogs();
 		mMusic->StopAllMusic();
 		mBoard->mMenuButton->mBtnNoDraw = true;
+	}
+	if (aRoom.phase == 'F' && !mRelayVictoryFoleyPlayed &&
+		(aRoom.finish == RelayClient::FinishKind::Victory ||
+			(aRoom.finish == RelayClient::FinishKind::StageClear && mRelay->GetFinishRemainingMs() > 250)))
+	{
+		PlayFoley(FoleyType::FOLEY_WINMUSIC);
+		mRelayVictoryFoleyPlayed = true;
 	}
 
 	if (aReconnected && mRelayCancelStart && (aRoom.phase == 'L' || aRoom.phase == 'C'))
@@ -2592,7 +2731,7 @@ void LawnApp::CenterDialog(Dialog* theDialog, int theWidth, int theHeight)
 
 void LawnApp::PlayFoley(FoleyType theFoleyType)
 {
-	if (!mMuteSoundsForCutscene)
+	if (!mMuteSoundsForCutscene && !RouteRelayBattleFoley(theFoleyType))
 	{
 		mSoundSystem->PlayFoley(theFoleyType);
 	}
@@ -2600,9 +2739,62 @@ void LawnApp::PlayFoley(FoleyType theFoleyType)
 
 void LawnApp::PlayFoleyPitch(FoleyType theFoleyType, float thePitch)
 {
-	if (!mMuteSoundsForCutscene)
+	if (!mMuteSoundsForCutscene && !RouteRelayBattleFoley(theFoleyType))
 	{
 		mSoundSystem->PlayFoleyPitch(theFoleyType, thePitch);
+	}
+}
+
+bool LawnApp::RouteRelayBattleFoley(FoleyType theType)
+{
+	if (!IsRelayRoomMatch() || mGameScene != SCENE_PLAYING || !RelaySpectatorView::IsBattleFoley(theType))
+		return false;
+	mRelay->RecordBattleAudio(static_cast<uint8_t>(theType));
+	return mRelay->SpectatorTarget() != 0;
+}
+
+void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
+{
+	const bool aChanged = theSeat != mSpectatorAudioSeat || thePlaying != mSpectatorAudioPlaying;
+	std::erase_if(mRelayBattleSamples, [aChanged](auto* aSample) {
+		if (!aChanged && aSample->IsPlaying())
+			return false;
+		aSample->Release();
+		return true;
+	});
+	if (theSeat && !mSpectatorAudioSeat)
+		for (int aIndex = 0; aIndex < NUM_FOLEY; ++aIndex)
+		{
+			const auto aType = static_cast<FoleyType>(aIndex);
+			if (RelaySpectatorView::IsBattleFoley(aType))
+				mSoundSystem->StopFoleyImmediately(aType);
+		}
+	else if (!theSeat && mSpectatorAudioSeat && mBoard && IsRelayRoomMatch() &&
+		mGameScene == SCENE_PLAYING && mRelay->GetRoom().phase == 'P')
+	{
+		for (Zombie* aZombie : mBoard->mZombies)
+		{
+			if (aZombie->mDead || !aZombie->mPlayingSong)
+				continue;
+			// Rebuild Foley references for zombies whose loops started before or during spectating.
+			aZombie->mPlayingSong = false;
+			aZombie->StartZombieSound();
+		}
+	}
+	mSpectatorAudioSeat = theSeat;
+	mSpectatorAudioPlaying = thePlaying;
+}
+
+void LawnApp::PlayRelayBattleSample(intptr_t theSample)
+{
+	if (mMuteSoundsForCutscene || theSample < 0 || mRelayBattleSamples.size() >= 32)
+		return;
+	if (auto* aSample = mSoundManager->GetSoundInstance(theSample))
+	{
+		if (aSample->Play(false, false))
+			mRelayBattleSamples.push_back(aSample);
+		else
+			aSample->Release();
 	}
 }
 
@@ -3862,10 +4054,19 @@ bool LawnApp::CanDoDaisyMode()
 
 void LawnApp::PlaySample(intptr_t theSoundNum)
 {
-	if (!mMuteSoundsForCutscene)
+	if (mMuteSoundsForCutscene)
+		return;
+	if (IsRelayRoomMatch() && mGameScene == SCENE_PLAYING)
 	{
-		SexyAppBase::PlaySample(theSoundNum);
+		if (const auto aCode = RelaySpectatorView::SampleCode(theSoundNum))
+		{
+			mRelay->RecordBattleAudio(*aCode);
+			if (!mRelay->SpectatorTarget())
+				PlayRelayBattleSample(theSoundNum);
+			return;
+		}
 	}
+	SexyAppBase::PlaySample(theSoundNum);
 }
 
 void LawnApp::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)

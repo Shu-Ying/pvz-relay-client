@@ -44,7 +44,8 @@ public:
 public:
 	void				PoolEffectInitialize();
 	void				PoolEffectDraw(Sexy::Graphics* g, bool theIsNight);
-	void				UpdateWaterEffect();
+	void				PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int thePoolCounter);
+	void				UpdateWaterEffect(unsigned int thePoolCounter);
 	unsigned int		BilinearLookupFixedPoint(unsigned int u, unsigned int v);
 	//unsigned int		BilinearLookup(float u, float v);
 	void				PoolEffectUpdate();

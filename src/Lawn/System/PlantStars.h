@@ -201,6 +201,8 @@ constexpr int SecondHit = 32;
 
 namespace CobCannonTuning
 {
+constexpr float CompressedScaleX = 0.5f;
+constexpr float CompressedOffsetX = 5.0f;
 constexpr int ChargeDuration = 475;
 constexpr int InitialArmDuration = 500;
 constexpr int AscentDuration = 88;

@@ -159,6 +159,7 @@ struct IceShroomCast
 	int mFlatDamage;
 	bool mAftershock;
 	bool mAbsoluteZero;
+	uint64_t mRelaySequence = 0;
 };
 
 class Board : public Widget, public ButtonListener
@@ -192,6 +193,11 @@ public:
 	std::unique_ptr<GameButton>			mStoreButton;
 	bool							mIgnoreMouseUp;
 	bool							mRelayGiftListOpen = false;
+	int								mSpectatorGiftSlot = -1;
+	int								mSpectatorGiftView = 0;
+	int								mSpectatorGiftX = 0, mSpectatorGiftY = 0;
+	bool							mSpectatorGiftDragged = false;
+	int								mRelayAugmentPage = -1;
 	uint64_t						mRelaySupportMember = 0;
 	std::unique_ptr<ToolTipWidget>		mToolTip;
 	std::unique_ptr<CutScene>			mCutScene;
@@ -199,6 +205,7 @@ public:
 	int32_t							mNextWaveCooldown = 0;
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
+	ZombieID mRelayDefeatZombie = ZombieID::ZOMBIEID_NULL;
 	uint8_t							mPlanternAura[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y]{};
 	bool							mHasPlanternExposure = false;
 	int								bloverHasteTimer = 0;
@@ -235,6 +242,8 @@ public:
 	int32_t							mBonusLawnMowersRemaining;
 	uint32_t						mRelayLightningSeq = 0;
 	int32_t							mRelayLightningFlashTicks = 0;
+	SeedType                        mChosenPlant = SEED_NONE;
+	int                             mChosenSeedSlot = -1;
 	int32_t							mIceMinX[MAX_GRID_SIZE_Y];
 	int32_t							mIceTimer[MAX_GRID_SIZE_Y];
 	ParticleSystemID				mIceParticleID[MAX_GRID_SIZE_Y];
@@ -345,6 +354,8 @@ public:
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
 	void                            ApplyRelayOpeningResources();
+	int                             ChosenPlantBonusPercent(SeedType thePlant) const;
+	void                            SelectChosenPlant();
 	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;
 	void                            SetBloverHasteTimer(int theTicks);
 	int                             GetLilypadAuraRateAt(int theCol, int theRow) const;
@@ -355,7 +366,7 @@ public:
 	int64_t                         PlantDamageBonusPercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             LocalPlantOwnerId() const;
 	bool                            IsLocalPlantOwner(int theOwnerPlayerId) const;
-	void                            ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent);
+	void                            ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
 	void                            StartIceShroomCast(const IceShroomCast& theCast);
 	void                            ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePercent, bool theRefreshChill);
 	void                            UpdateAbsoluteZero();
@@ -402,7 +413,8 @@ public:
 	int                             RelayPlantRadius(int theBaseRadius, SeedType thePlant, int theStarLevelOverride = -1) const;
 	bool                            RelayPeaDoubleShot(SeedType thePlant) const;
 	bool                            RelayPeaChaos(SeedType thePlant) const;
-	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
+	bool                            IsCobCannonCompressed() const;
+	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
 	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant = SEED_NONE, bool theIsSniper = false);
 	void                            FreeAllProjectiles();
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
@@ -485,6 +497,7 @@ public:
 	void							DrawShovel(Graphics* g);
 	void							UpdateZombieSpawning();
 	void							UpdateSunSpawning();
+	void							UpdateAutoCollect();
 	void					ClearAdvice(AdviceType theHelpIndex);
 	bool							RowCanHaveZombieType(int theRow, ZombieType theZombieType);
 	int					NumberZombiesInWave(int theWaveIndex);
@@ -515,7 +528,13 @@ public:
 	void							UpdateProgressMeter();
 	void							DrawUIBottom(Graphics* g);
 	void							DrawUITop(Graphics* g);
+	void							DrawRelayFinish(Graphics* g);
+	void							UpdateRelayDefeatScene();
 	void							DrawRelaySupport(Graphics* g);
+	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY);
+	bool							RelayAugmentsContains(int thePage, int x, int y) const;
+	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount);
+	bool							HasBattleAugmentButton() const;
 	void							DrawRelayProgress(Graphics* g);
 	void							ReportRelayKill(Zombie* theZombie);
 	void							DrawRelaySpectatorControls(Graphics* g);
@@ -603,7 +622,7 @@ public:
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect();
 	void							GetZenButtonRect(GameObjectType theObjectType, Rect& theRect);
-	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1);
+	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
 	void							DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant);
 	bool							IsFinalSurvivalStage();
 	void							SurvivalSaveScore();

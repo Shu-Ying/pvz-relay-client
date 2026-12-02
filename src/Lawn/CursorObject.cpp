@@ -325,7 +325,13 @@ void CursorPreview::Draw(Graphics* g)
 			aOffsetX = 0.0f;
 		}
 
-		Plant::DrawSeedType(g, mBoard->mCursorObject->mType, mBoard->mCursorObject->mImitaterType, DrawVariation::VARIATION_NORMAL, aOffsetX, aOffsetY);
+		Graphics aPreview(*g);
+		if (aSeedType == SEED_COBCANNON && mBoard->IsCobCannonCompressed())
+		{
+			aPreview.mScaleX *= CobCannonTuning::CompressedScaleX;
+			aOffsetX += CobCannonTuning::CompressedOffsetX;
+		}
+		Plant::DrawSeedType(&aPreview, mBoard->mCursorObject->mType, mBoard->mCursorObject->mImitaterType, DrawVariation::VARIATION_NORMAL, aOffsetX, aOffsetY);
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN)
