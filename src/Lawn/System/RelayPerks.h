@@ -48,7 +48,6 @@ enum class RelayPerkEffect
 namespace ChosenOneRules
 {
 inline constexpr int BonusPercent = 33;
-inline constexpr double CriticalMultiplier = 2.0;
 }
 
 enum class RelayPerkQuality : uint8_t { None, Silver, Gold, Prismatic };

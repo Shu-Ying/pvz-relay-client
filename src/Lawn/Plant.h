@@ -336,7 +336,7 @@ public:
 	void                    OnArmorBroken(Zombie* theAttacker = nullptr);
 	void                    UpdateWallnutArmorRegen();
 	void                    UpdateProductionPlant();
-	void                    TriggerProductionEvent();
+	void                    TriggerProductionEvent(bool thePeriodic);
 	void                    UpdateShooter();
 	bool                    FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	void                    BeginBurst(int theBurstId, int theBurstCount, int theFinalInterval);

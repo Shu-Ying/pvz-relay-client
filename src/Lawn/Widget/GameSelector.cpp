@@ -27,6 +27,7 @@
 #include "ZombatarWidget.h"
 #include "../ZenGarden.h"
 #include "GameSelector.h"
+#include <SDL3/SDL.h>
 #include "../../LawnApp.h"
 #include "AlmanacDialog.h"
 #include "../../Resources.h"
@@ -46,8 +47,10 @@
 #include "widget/WidgetManager.h"
 #include <algorithm>
 #include <format>
+#include <utility>
 
 static float gFlowerCenter[3][2] = { { 765.0f, 483.0f }, { 663.0f, 455.0f }, { 701.0f, 439.0f } };
+static const Rect AugmentTestEntry(170, 536, 222, 43);
 
 void GameSelectorOverlay::Draw(Graphics* g)
 {
@@ -593,9 +596,9 @@ void GameSelector::Draw(Graphics* g)
 		PvzpDrawStringMatrix(g, Sexy::FONT_BRIANNETOD16, aOverlayMatrix * aOffsetMatrix, aWelcomeStr, Color(255, 245, 200));
 
 	}
-	if (mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame)
+	if (mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0)
 	{
-		const Rect aEntry(20, 536, 222, 43);
+		const auto& aEntry = AugmentTestEntry;
 		const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 		DrawStoneButton(g, aEntry.mX, aEntry.mY, aEntry.mWidth, aEntry.mHeight, false, aEntry.Contains(aMouse),
 			mApp->GetString("HEX_TEST_TITLE", "Augment Test"));
@@ -744,6 +747,9 @@ void GameSelector::UpdateTooltip()
 void GameSelector::Update()
 {
 	Widget::Update();
+#ifdef __ANDROID__
+	UpdateAugmentTestGesture();
+#endif
 	MarkDirty();
 	UpdateTooltip();
 
@@ -974,9 +980,83 @@ void GameSelector::OrderInManagerChanged()
 	mWidgetManager->BringToFront(mZombatarWidget.get());
 }
 
+bool GameSelector::CanRevealAugmentTest() const
+{
+	return mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0 &&
+		mWidgetManager->mFocusWidget == this && mApp->mActive && !mApp->mMinimized && !mApp->GetDialogCount();
+}
+
+#ifdef __ANDROID__
+void GameSelector::UpdateAugmentTestGesture()
+{
+	if (mApp->mAugmentTestEnabled)
+		return;
+
+	uint64_t aPair[2]{};
+	if (CanRevealAugmentTest() && mAchievementsButton->mMouseVisible && !mAchievementsButton->mBtnNoDraw)
+	{
+		int aWidth = 0, aHeight = 0;
+		SDL_GetWindowSize(mApp->mWindow.get(), &aWidth, &aHeight);
+		int aDeviceCount = 0;
+		SDL_TouchID* aDevices = SDL_GetTouchDevices(&aDeviceCount);
+		const Rect anArea(mAchievementsButton->mX, mAchievementsButton->mY,
+			mAchievementsButton->mWidth, mAchievementsButton->mHeight);
+		for (int i = 0; i < aDeviceCount && !aPair[0]; ++i)
+		{
+			if (SDL_GetTouchDeviceType(aDevices[i]) != SDL_TOUCH_DEVICE_DIRECT)
+				continue;
+			int aCount = 0;
+			SDL_Finger** aFingers = SDL_GetTouchFingers(aDevices[i], &aCount);
+			if (aCount == 2 && aFingers && aWidth > 0 && aHeight > 0)
+			{
+				const auto anInside = [&](const SDL_Finger& theFinger) {
+					int x = static_cast<int>(theFinger.x * aWidth);
+					int y = static_cast<int>(theFinger.y * aHeight);
+					mWidgetManager->RemapMouse(x, y);
+					return anArea.Contains(x - mX, y - mY);
+				};
+				if (anInside(*aFingers[0]) && anInside(*aFingers[1]))
+				{
+					aPair[0] = std::min(aFingers[0]->id, aFingers[1]->id);
+					aPair[1] = std::max(aFingers[0]->id, aFingers[1]->id);
+				}
+			}
+			SDL_free(aFingers);
+		}
+		SDL_free(aDevices);
+	}
+	if (!aPair[0])
+	{
+		mAugmentHoldStarted = 0;
+		return;
+	}
+	const auto aNow = SDL_GetTicks();
+	if (!mAugmentHoldStarted || mAugmentHoldFingers[0] != aPair[0] || mAugmentHoldFingers[1] != aPair[1])
+	{
+		mAugmentHoldFingers[0] = aPair[0];
+		mAugmentHoldFingers[1] = aPair[1];
+		mAugmentHoldStarted = aNow;
+	}
+	else if (aNow - mAugmentHoldStarted >= 7000)
+	{
+		mApp->mAugmentTestEnabled = true;
+		mSuppressAchievementsClick = true;
+	}
+}
+#endif
+
 void GameSelector::KeyDown(KeyCode theKey)
 {
-	if (theKey == KEYCODE_F8 && mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__MACOSX__)
+	if (theKey == KEYCODE_F12 && CanRevealAugmentTest() &&
+		mWidgetManager->mKeyDown[KEYCODE_CONTROL] && mWidgetManager->mKeyDown[KEYCODE_SHIFT])
+	{
+		mApp->mAugmentTestEnabled = true;
+		MarkDirty();
+		return;
+	}
+#endif
+	if (theKey == KEYCODE_F8 && mApp->mAugmentTestEnabled && CanRevealAugmentTest())
 	{
 		mApp->ShowAugmentTest();
 		return;
@@ -1102,8 +1182,8 @@ void GameSelector::KeyChar(char theChar)
 
 void GameSelector::MouseDown(int x, int y, int theClickCount)
 {
-	if (theClickCount > 0 && mApp->mAugmentTestEnabled && mSelectorState == SELECTOR_IDLE && !mStartingGame &&
-		Rect(20, 536, 222, 43).Contains(x, y))
+	if (theClickCount > 0 && mApp->mAugmentTestEnabled && CanRevealAugmentTest() &&
+		AugmentTestEntry.Contains(x, y))
 	{
 		mApp->ShowAugmentTest();
 		return;
@@ -1134,6 +1214,10 @@ void GameSelector::ButtonMouseEnter(int theId)
 
 void GameSelector::ButtonPress(int theId)
 {
+#ifdef __ANDROID__
+	if (theId == GameSelector_Achievements)
+		mSuppressAchievementsClick = false;
+#endif
 	if (theId == GameSelector::GameSelector_Adventure || theId == GameSelector::GameSelector_Minigame ||
 		theId == GameSelector::GameSelector_Puzzle || theId == GameSelector::GameSelector_Survival ||
 		theId == GameSelector::GameSelector_Zombatar)
@@ -1271,6 +1355,10 @@ void GameSelector::ButtonDepress(int theId)
 		ShowZombatarScreen();
 		break;
 	case GameSelector::GameSelector_Achievements:
+#ifdef __ANDROID__
+		if (std::exchange(mSuppressAchievementsClick, false))
+			break;
+#endif
 		ShowAchievementsScreen();
 		break;
 	}

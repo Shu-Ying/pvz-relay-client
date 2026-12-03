@@ -147,6 +147,8 @@ public:
 	void         PlayBossEnter();
 	void                    UpdateConveyorBelt();
 	void                    PortalStart();
+	GridItem*               CreatePortal(GridItemType theType, int theCol, int theRow);
+	void                    UpdateOpenPortals();
 	void                    UpdatePortalCombat();
 	GridItem*               GetOtherPortal(GridItem* thePortal);
 	void                    UpdatePortal(GridItem* thePortal);

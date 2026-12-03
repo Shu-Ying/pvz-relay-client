@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PvZ Portable</string>
+    <string name="app_name">植物大战僵尸联机版</string>
     <string name="bundled_resources_failed">Could not unpack game resources. Check available storage and reopen the game.</string>
 
     <!-- ResourceImportActivity -->

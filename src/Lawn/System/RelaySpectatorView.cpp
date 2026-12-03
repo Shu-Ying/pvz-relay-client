@@ -40,7 +40,7 @@ static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 6;
+constexpr uint8_t Version = 7;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
 constexpr uint8_t HasAdditiveColor = 0x80;
@@ -364,7 +364,7 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         break;
     case Kind::Meter:
         item.cel = reader.Byte();
-        if (item.type > static_cast<uint8_t>(Meter::Burn) || item.cel < 1 || item.cel > MeterWidth)
+        if (item.type > static_cast<uint8_t>(Meter::Poison) || item.cel < 1 || item.cel > MeterWidth)
             return false;
         break;
     default:
@@ -421,13 +421,13 @@ struct CaptureList
 
     bool AddAnimation(const Reanimation* anim, int order, float baseX, float baseY,
         int depth = 0, const Color* tint = nullptr, int16_t clipBottom = std::numeric_limits<int16_t>::max(),
-        int filterGroup = -1, bool excludeGroup = false);
+        int filterGroup = -1, bool excludeGroup = false, int singleTrack = -1, Image* trackImage = nullptr);
     bool AddAttachments(AttachmentID id, int order, float x, float y, int depth = 0,
         bool parentHidden = false, int16_t clipBottom = std::numeric_limits<int16_t>::max());
 };
 
 bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, float baseY, int depth,
-    const Color* tint, int16_t clipBottom, int filterGroup, bool excludeGroup)
+    const Color* tint, int16_t clipBottom, int filterGroup, bool excludeGroup, int singleTrack, Image* trackImage)
 {
     if (!anim || anim->mDead || !anim->mTrackInstances || !IsLawnAnimation(anim->mReanimationType) ||
         anim->mFrameCount <= 0 || anim->mFrameCount > 65535 || anim->mFrameStart < 0 || anim->mFrameStart > 65535 ||
@@ -459,13 +459,15 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
     for (int index = 0; index < trackCount; ++index)
     {
         const auto& track = anim->mTrackInstances[index];
-        const int group = track.mRenderGroup;
-        const bool acceptedGroup = filterGroup < 0 || ((group == filterGroup) != excludeGroup);
+        const int group = singleTrack == index ? RENDER_GROUP_SHIELD : track.mRenderGroup;
+        const bool acceptedGroup = singleTrack >= 0 ? singleTrack == index :
+            (filterGroup < 0 || ((group == filterGroup) != excludeGroup));
         item.groups.push_back(acceptedGroup && group >= 0 && group <= RENDER_GROUP_MAX ? static_cast<uint8_t>(group) : HiddenTrack);
-        if (!track.mImageOverride || item.groups.back() == HiddenTrack)
+        const auto* overrideImage = singleTrack == index ? trackImage : track.mImageOverride;
+        if (!overrideImage || item.groups.back() == HiddenTrack)
             continue;
         const auto match = std::find_if(std::begin(OverrideImages), std::end(OverrideImages), [&](Image** image) {
-            return *image == track.mImageOverride;
+            return *image == overrideImage;
         });
         if (match != std::end(OverrideImages))
             item.overrides.emplace_back(static_cast<uint8_t>(index), static_cast<uint8_t>(match - std::begin(OverrideImages)));
@@ -621,10 +623,32 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     if (position.mClipHeight > -100.0f)
         clip = static_cast<int16_t>(std::clamp(zombie.mY + position.mImageOffsetY + position.mBodyY +
             113.0f - position.mClipHeight, 0.0f, static_cast<float>(BOARD_HEIGHT)));
-    const auto* body = board.mApp->ReanimationTryToGet(zombie.mBodyReanimID);
+    auto* body = board.mApp->ReanimationTryToGet(zombie.mBodyReanimID);
     if (showIce)
         list.AddSprite(zombie.mRenderOrder, Sprite::IceBack, drawX + iceX, zombie.mY + iceY, iceScale);
-    list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip);
+
+    Image* newspaper;
+    SexyMatrix3 newspaperMatrix;
+    float newspaperAlpha;
+    if (zombie.GetLayeredNewspaperDrawInfo(body, newspaper, newspaperMatrix, newspaperAlpha))
+    {
+        const int track = body->FindTrackIndex("anim_screendoor");
+        SexyTransform2D nativeCenter;
+        body->GetTrackMatrix(track, nativeCenter);
+        const auto& instance = body->mTrackInstances[track];
+        const float offsetX = newspaperMatrix.m02 - (nativeCenter.m02 - instance.mShakeX + 0.5f);
+        const float offsetY = newspaperMatrix.m12 - (nativeCenter.m12 - instance.mShakeY + 0.5f);
+        list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
+            RENDER_GROUP_OVER_SHIELD, true);
+        list.AddAnimation(body, zombie.mRenderOrder, drawX + offsetX, zombie.mY + offsetY, 0, &tint, clip,
+            -1, false, track, newspaper);
+        list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
+            RENDER_GROUP_OVER_SHIELD);
+    }
+    else
+    {
+        list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip);
+    }
     if (showIce)
         list.AddSprite(zombie.mRenderOrder, Sprite::IceFront, drawX + iceX, zombie.mY + iceY, iceScale);
     list.AddAttachments(zombie.mAttachmentID, zombie.mRenderOrder, knockbackOffset, position.mBodyY, 0, false, clip);
@@ -633,12 +657,13 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     {
         Rect bounds = zombie.GetZombieRect();
         bounds.mX += static_cast<int>(std::lround(knockbackOffset));
-        const int armor = std::max(zombie.mHelmHealth, 0) + std::max(zombie.mShieldHealth, 0) + std::max(zombie.mFlyingHealth, 0);
-        const int maximum = zombie.mHelmMaxHealth + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
-        CaptureArmor(list, bounds, bounds.mY - 11, armor, maximum);
+        const int armor = std::max(zombie.mHelmHealth, 0) + zombie.mExtraHelmHealth + std::max(zombie.mShieldHealth, 0) + std::max(zombie.mFlyingHealth, 0);
+        const int maximum = zombie.mHelmMaxHealth + Zombie::LayeredHelmHealth(zombie.mExtraHelmType) + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
+        const int barY = zombie.GetHealthBarY(bounds.mY - 6);
+        CaptureArmor(list, bounds, barY - 5, armor, maximum);
         const auto meter = ZombieStatusMeter::Read(zombie);
         if (meter.kind != Meter::None && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
-            list.AddMeter(meter.kind, bounds.mX + bounds.mWidth / 2, bounds.mY - 1, meter.filled);
+            list.AddMeter(meter.kind, bounds.mX + bounds.mWidth / 2, barY + 5, meter.filled);
     }
 
     if (zombie.HasShadow())

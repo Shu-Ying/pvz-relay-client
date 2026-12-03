@@ -29,6 +29,7 @@
 #include "ZenGarden.h"
 #include "LawnMower.h"
 #include "Challenge.h"
+#include "System/RelayClient.h"
 #include "SeedPacket.h"
 #include "Projectile.h"
 #include "../LawnApp.h"
@@ -2867,38 +2868,24 @@ void Challenge::PlayBossEnter()
 	mBoard->AddZombie(ZOMBIE_BOSS, 0);
 }
 
+GridItem* Challenge::CreatePortal(GridItemType theType, int theCol, int theRow)
+{
+	GridItem* aPortal = mBoard->mGridItems.DataArrayAlloc();
+	aPortal->mGridItemType = theType;
+	aPortal->mGridX = theCol;
+	aPortal->mGridY = theRow;
+	aPortal->mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, theRow, 0);
+	aPortal->OpenPortal();
+	return aPortal;
+}
+
 void Challenge::PortalStart()
 {
 	mChallengeStateCounter = 9000;
-	GridItem* aPortal;
-
-	aPortal = mBoard->mGridItems.DataArrayAlloc();
-	aPortal->mGridItemType = GRIDITEM_PORTAL_SQUARE;
-	aPortal->mGridX = 2;
-	aPortal->mGridY = 0;
-	aPortal->mRenderOrder = mBoard->MakeRenderOrder(RENDER_LAYER_PARTICLE, aPortal->mGridY, 0);
-	aPortal->OpenPortal();
-
-	aPortal = mBoard->mGridItems.DataArrayAlloc();
-	aPortal->mGridItemType = GRIDITEM_PORTAL_SQUARE;
-	aPortal->mGridX = 9;
-	aPortal->mGridY = 1;
-	aPortal->mRenderOrder = mBoard->MakeRenderOrder(RENDER_LAYER_PARTICLE, aPortal->mGridY, 0);
-	aPortal->OpenPortal();
-
-	aPortal = mBoard->mGridItems.DataArrayAlloc();
-	aPortal->mGridItemType = GRIDITEM_PORTAL_CIRCLE;
-	aPortal->mGridX = 9;
-	aPortal->mGridY = 3;
-	aPortal->mRenderOrder = mBoard->MakeRenderOrder(RENDER_LAYER_PARTICLE, aPortal->mGridY, 0);
-	aPortal->OpenPortal();
-
-	aPortal = mBoard->mGridItems.DataArrayAlloc();
-	aPortal->mGridItemType = GRIDITEM_PORTAL_CIRCLE;
-	aPortal->mGridX = 2;
-	aPortal->mGridY = 4;
-	aPortal->mRenderOrder = mBoard->MakeRenderOrder(RENDER_LAYER_PARTICLE, aPortal->mGridY, 0);
-	aPortal->OpenPortal();
+	CreatePortal(GRIDITEM_PORTAL_SQUARE, 2, 0);
+	CreatePortal(GRIDITEM_PORTAL_SQUARE, 9, 1);
+	CreatePortal(GRIDITEM_PORTAL_CIRCLE, 9, 3);
+	CreatePortal(GRIDITEM_PORTAL_CIRCLE, 2, 4);
 
 	mBoard->mZombieCountDown = 200;
 	mBoard->mZombieCountDownStart = mBoard->mZombieCountDown;
@@ -2913,7 +2900,7 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
-		if (aZombie->mDead)
+		if (aZombie->mDead || (mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
 			continue;
 		if (aZombie->mRow == thePortal->mGridY && aZombie->mLastPortalX != thePortal->mGridX)
 		{
@@ -2950,7 +2937,8 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 			int aPortalX = thePortal->mGridX * 80 + 55;
 			if (abs(aProjectileX - aPortalX) <= 40)
 			{
-				int aDeltaY = (anOtherPortal->mGridY - thePortal->mGridY) * 100;
+				const int aDeltaY = mBoard->GridToPixelY(anOtherPortal->mGridX, anOtherPortal->mGridY) -
+					mBoard->GridToPixelY(thePortal->mGridX, thePortal->mGridY);
 				aProjectile->mX += anOtherPortal->mGridX * 80 - aProjectileX + 60;
 				aProjectile->mPosX = aProjectile->mX;
 
@@ -2975,6 +2963,7 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 			int aPortalX = thePortal->mGridX * 80 + 25;
 			if (abs(aMowerX - aPortalX) <= 20)
 			{
+				mBoard->RememberPortalMowerRow(aLawnMower);
 				aLawnMower->mPosX = anOtherPortal->mGridX * 80 + 25;
 				aLawnMower->mRow = anOtherPortal->mGridY;
 				aLawnMower->mPosY = (anOtherPortal->mGridY - thePortal->mGridY) * 100;
@@ -2992,7 +2981,7 @@ GridItem* Challenge::GetOtherPortal(GridItem* thePortal)
 	{
 		if (aGridItem->mDead)
 			continue;
-		if (aGridItem != thePortal && aGridItem->mGridItemType == thePortal->mGridItemType)
+		if (aGridItem != thePortal && aGridItem->mGridItemType == thePortal->mGridItemType && aGridItem->IsOpenPortal())
 		{
 			return aGridItem;
 		}
@@ -3055,16 +3044,11 @@ void Challenge::MoveAPortal()
 	}
 
 	PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(aGridArray, aGridArrayCount);
-	GridItem* aNewPortal = mBoard->mGridItems.DataArrayAlloc();
-	aNewPortal->mGridItemType = aPortal->mGridItemType;
-	aNewPortal->mGridX = aGrid->mX;
-	aNewPortal->mGridY = aGrid->mY;
-	aNewPortal->mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, aNewPortal->mGridY, 0);
-	aNewPortal->OpenPortal();
+	CreatePortal(aPortal->mGridItemType, aGrid->mX, aGrid->mY);
 	aPortal->ClosePortal();
 }
 
-void Challenge::UpdatePortalCombat()
+void Challenge::UpdateOpenPortals()
 {
 	for (GridItem* aGridItem : mBoard->mGridItems)
 	{
@@ -3075,7 +3059,11 @@ void Challenge::UpdatePortalCombat()
 			UpdatePortal(aGridItem);
 		}
 	}
+}
 
+void Challenge::UpdatePortalCombat()
+{
+	UpdateOpenPortals();
 	if (mBoard->HasLevelAwardDropped())
 	{
 		mBoard->ClearAdvice(ADVICE_PORTAL_RELOCATING);

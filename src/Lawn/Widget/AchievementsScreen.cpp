@@ -220,7 +220,7 @@ void AchievementsWidget::MouseWheel(int theDelta) {
 }
 
 void ReportAchievement::GiveAchievement(LawnApp* theApp, int theAchievement, bool theForceGive) {
-	if (!theApp->mPlayerInfo || theApp->IsRelayRoomMatch())
+	if (!theApp->mPlayerInfo || theApp->IsRelayRoomMatch() || theApp->mAugmentTestActive)
 		return;
 
 	if (theApp->mPlayerInfo->mEarnedAchievements[theAchievement])

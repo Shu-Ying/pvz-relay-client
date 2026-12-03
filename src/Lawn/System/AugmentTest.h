@@ -2,6 +2,17 @@
 
 #include "RelayPerks.h"
 
+enum class AugmentTestStage
+{
+	Standard,
+	Portal,
+	PortalHard,
+	ProtectSunflower,
+	AcidRain,
+	VaseDrop,
+	RandomProjectiles
+};
+
 struct AugmentTestSetup
 {
 	std::vector<RelayPerkState::HeldPerk> perks;
@@ -12,4 +23,6 @@ struct AugmentTestSetup
 	int stars = 0;
 	int zombie = 0;
 	int row = 0;
+	int graveColumn = 6;
+	AugmentTestStage stage = AugmentTestStage::Standard;
 };

@@ -40,7 +40,8 @@
 
 namespace
 {
-constexpr int RelayGiftCardLifetime = 1000; // 10 seconds of battle updates.
+constexpr int RelayGiftCardLifetime = 1500; // 15 seconds of battle updates.
+constexpr int RelayGiftCardWarningTime = 500; // Flash during the last 5 seconds.
 }
 
 Coin::Coin()
@@ -72,6 +73,8 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mUsableSeedType = SeedType::SEED_NONE;
 	mUsableSeedImitater = SEED_NONE;
 	mIsRelayGiftCard = false;
+	mIsVaseDropCard = false;
+	mVaseDropCardPickedUp = false;
 	mGiftStarLevel = -1;
 	mGiftImitaterStarLevel = -1;
 	mNeedsBouncyArrow = false;
@@ -594,7 +597,7 @@ void Coin::UpdateFall()
 			if (!IsLevelAward() && !IsPresentWithAdvice())
 			{
 				mDisappearCounter++;
-				if (mDisappearCounter >= GetDisappearTime())
+				if (!mIsVaseDropCard && mDisappearCounter >= GetDisappearTime())
 				{
 					StartFade();
 				}
@@ -749,6 +752,11 @@ void Coin::Update()
 		return;
 	}
 
+	if (mIsVaseDropCard && !mVaseDropCardPickedUp && mCoinAge >= 1200)
+	{
+		Die();
+		return;
+	}
 	if (mIsRelayGiftCard && mCoinAge >= RelayGiftCardLifetime)
 	{
 		if (mBoard->mCursorObject->mCoinID == static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this)))
@@ -995,19 +1003,20 @@ void Coin::Draw(Graphics* g)
 	}
 	else if (mType == CoinType::COIN_USABLE_SEED_PACKET)
 	{
-		int aGrayness = 255;
-		if (mIsBeingCollected)
+		int aGrayness = mIsBeingCollected ? 128 : 255;
+		if (mIsRelayGiftCard)
 		{
-			aGrayness = 128;
+			const int aWarningAge = mCoinAge - (RelayGiftCardLifetime - RelayGiftCardWarningTime);
+			if (aWarningAge >= 0 && aWarningAge % 60 < 30)
+				aGrayness -= aGrayness / 4;
 		}
-		else
+		else if (mIsVaseDropCard && !mVaseDropCardPickedUp && mCoinAge >= 900 && mCoinAge % 60 < 30)
 		{
-			const int aDisappearTime = mIsRelayGiftCard ? RelayGiftCardLifetime : GetDisappearTime();
-			const int aElapsed = mIsRelayGiftCard ? mCoinAge : mDisappearCounter;
-			if (aElapsed > aDisappearTime - 300 && aElapsed % 60 < 30)
-			{
-				aGrayness = 192;
-			}
+			aGrayness = 192;
+		}
+		else if (!mIsVaseDropCard && !mIsBeingCollected && mDisappearCounter > GetDisappearTime() - 300 && mDisappearCounter % 60 < 30)
+		{
+			aGrayness = 192;
 		}
 
 		g->SetColorizeImages(true);
@@ -1270,6 +1279,7 @@ void Coin::Collect()
 	{
 		PVZP_ASSERT(mBoard);
 
+		mVaseDropCardPickedUp = mIsVaseDropCard;
 		mBoard->mCursorObject->mType = mUsableSeedType;
 		mBoard->mCursorObject->mImitaterType = mUsableSeedImitater;
 		mBoard->mCursorObject->mGiftStarLevel = mGiftStarLevel;

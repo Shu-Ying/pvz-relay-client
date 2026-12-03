@@ -862,7 +862,8 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 		}
 		else if (aDiffY)
 			return false;
-		return theZombie->mOnHighGround == IsOnHighGround() && theZombie->EffectedByDamage(aDamageRangeFlags) &&
+		return theZombie->mOnHighGround == IsOnHighGround() &&
+			(theZombie->EffectedByDamage(aDamageRangeFlags) || theZombie->CanHitVaseDrop(aDamageRangeFlags)) &&
 			GetRectOverlap(aAttackRect, theZombie->GetZombieRect()) > 0;
 	};
 
@@ -879,7 +880,8 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 	}
 	const int aCrowdPercent = aHitCount >= 2 ? aStar.crowdDamagePercent : 0;
 	const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
-	const unsigned int aHitFlags = theDamageFlags | (1U << DamageFlags::DAMAGE_PLANT_ATTACK);
+	const unsigned int aHitFlags = theDamageFlags | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
+		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
@@ -915,8 +917,13 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 
 		// Corrosion bonus is read inside RelayPlantDamage before damage lands;
 		// refresh the timer only afterwards so the first spray cannot self-trigger.
+		using ElementRules = ZombieElementComponent;
+		// Each pulse visits a target once. Reserve part of the round budget for the extra star pulse.
+		constexpr int aGloomPoison = ElementRules::GloomRoundCapPercent / (GloomShroomBurst.shots + 1);
+		const int aPoison = mSeedType == SEED_FUMESHROOM ? ElementRules::FumeSprayPercent :
+			mSeedType == SEED_GLOOMSHROOM ? aGloomPoison : 0;
 		aZombie->TakeDamage(ResolveDamage(theDamage, 1.0, aZombie, aHitFlags, anExtraPercent),
-			aHitFlags, mSeedType, DamageTag::Normal, -1, 0, 0, -1, 0, false, aSourceId);
+			aHitFlags, mSeedType, aPoison ? DamageTag::Poison : DamageTag::Normal, -1, 0, 0, -1, aPoison, false, aSourceId);
 		if (aStar.corrodeBonusPercent > 0)
 		{
 			aZombie->mCorrodedTimer = 300;
@@ -1147,7 +1154,7 @@ bool Plant::FindStarFruitTarget()
 		if (aZombie->mDead)
 			continue;
 		Rect aZombieRect = aZombie->GetZombieRect();
-		if (aZombie->EffectedByDamage(aDamageRangeFlags))
+		if (aZombie->EffectedByDamage(aDamageRangeFlags) || aZombie->CanHitVaseDrop(aDamageRangeFlags))
 		{
 			if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS && mPlantCol >= 5)
 				return true;
@@ -1197,11 +1204,41 @@ void Plant::LaunchStarFruit()
 	}
 }
 
+namespace
+{
+ProjectileType RollRandomMutatorProjectile()
+{
+	constexpr std::pair<ProjectileType, int> kPool[] = {
+		{ProjectileType::PROJECTILE_PEA, 180},
+		{ProjectileType::PROJECTILE_PUFF, 150},
+		{ProjectileType::PROJECTILE_CABBAGE, 140},
+		{ProjectileType::PROJECTILE_KERNEL, 130},
+		{ProjectileType::PROJECTILE_SNOWPEA, 75},
+		{ProjectileType::PROJECTILE_FIREBALL, 65},
+		{ProjectileType::PROJECTILE_STAR, 70},
+		{ProjectileType::PROJECTILE_SPIKE, 70},
+		{ProjectileType::PROJECTILE_BUTTER, 45},
+		{ProjectileType::PROJECTILE_MELON, 40},
+		{ProjectileType::PROJECTILE_WINTERMELON, 25},
+		{ProjectileType::PROJECTILE_COBBIG, 10},
+	};
+	int aRoll = Sexy::Rand(1000);
+	for (const auto& [aType, aWeight] : kPool)
+	{
+		if (aRoll < aWeight)
+			return aType;
+		aRoll -= aWeight;
+	}
+	return ProjectileType::PROJECTILE_PEA;
+}
+}
+
 void Plant::StarFruitFire(bool theGoldShot)
 {
 	mApp->PlayFoley(FoleyType::FOLEY_THROW);
 
 	const auto aStar = ActiveStarEffects();
+	const bool aRandomProjectiles = mBoard->HasRandomProjectilesMutator();
 	const float aSpeed = FORWARD_PROJECTILE_SPEED * (1.0f + aStar.starFlightSpeedPercent / 100.0f);
 	const float aShootAngleX = cos(DEG_TO_RAD(30.0f)) * aSpeed;
 	const float aShootAngleY = sin(DEG_TO_RAD(30.0f)) * aSpeed;
@@ -1214,13 +1251,17 @@ void Plant::StarFruitFire(bool theGoldShot)
 	{
 		if (mBoard->mProjectiles.mSize >= mBoard->mProjectiles.mMaxSize)
 			break;
-		Projectile* aProjectile = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, ProjectileType::PROJECTILE_STAR, mSeedType);
+		const ProjectileType aProjectileType = aRandomProjectiles ? RollRandomMutatorProjectile() : ProjectileType::PROJECTILE_STAR;
+		Projectile* aProjectile = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, aProjectileType, mSeedType);
 		aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
 		aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 		aProjectile->mSlotMachinePercent = mSlotMachinePercent;
 		aProjectile->mStarLevelOverride = mStarLevelOverride;
 		aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
+		aProjectile->CaptureSourceStats();
 		aProjectile->mDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
+		if (aProjectileType == ProjectileType::PROJECTILE_SPIKE)
+			aProjectile->mDamageRangeFlags |= 2;
 		aProjectile->mMotionType = ProjectileMotion::MOTION_STAR;
 		aProjectile->mVelX = aDirections[i][0];
 		aProjectile->mVelY = aDirections[i][1];
@@ -1231,6 +1272,13 @@ void Plant::StarFruitFire(bool theGoldShot)
 		aProjectile->mIsGoldStar = i == std::size(aDirections) - 1;
 		if (aProjectile->mIsGoldStar)
 			aProjectile->remainingPierces = StarfruitStars::GoldPierces;
+		if (aProjectileType == ProjectileType::PROJECTILE_COBBIG)
+			aProjectile->mRotation = -atan2(aProjectile->mVelY, aProjectile->mVelX);
+		if (aProjectileType == ProjectileType::PROJECTILE_FIREBALL && aProjectile->mVelX < 0.0f)
+		{
+			AttachmentDie(aProjectile->mAttachmentID);
+			aProjectile->AttachFirePeaAnimation();
+		}
 	}
 }
 
@@ -1830,11 +1878,11 @@ void Plant::UpdateProductionPlant()
 	}
 	if (mLaunchCounter <= 0)
 	{
-		TriggerProductionEvent();
+		TriggerProductionEvent(true);
 	}
 }
 
-void Plant::TriggerProductionEvent()
+void Plant::TriggerProductionEvent(bool thePeriodic)
 {
 	const bool aFixedCycle = mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER;
 	mLaunchCounter = aFixedCycle ? mLaunchRate : RandRangeInt(mLaunchRate - 150, mLaunchRate);
@@ -1844,6 +1892,25 @@ void Plant::TriggerProductionEvent()
 
 	int64_t aSunflowerProduced = 0;
 	int64_t aSunshroomProduced = 0;
+	auto* aCrits = thePeriodic && mApp->mPlayerInfo ? &mApp->mPlayerInfo->mPlantCriticalHits : nullptr;
+	std::array<int, 2> aCriticalSunAmounts{};
+	size_t aCriticalSunCount = 0;
+	const auto aDropPlantSun = [&](CoinType theType, int theAmount, bool theCustomValue = false)
+	{
+		const bool aCritical = aCrits && aCrits->TrySunCrit(mSeedType, theAmount);
+		const Coin* aCoin = mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT,
+			aCritical || theCustomValue ? theAmount : 0);
+		if (aCritical)
+		{
+			if (auto* aSpark = mApp->AddPvzpParticle(aCoin->mPosX + aCoin->mWidth * 0.5f,
+				aCoin->mPosY + aCoin->mHeight * 0.5f, aCoin->mRenderOrder + 1, ParticleEffect::PARTICLE_STARBURST))
+			{
+				aSpark->OverrideScale(nullptr, 0.3f);
+			}
+			aCriticalSunAmounts[aCriticalSunCount++] = theAmount;
+		}
+		return theAmount;
+	};
 	if (mSeedType == SeedType::SEED_SUNSHROOM)
 	{
 		const bool aColonyResonance = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SunShroomColonyResonance, mSeedType);
@@ -1857,8 +1924,7 @@ void Plant::TriggerProductionEvent()
 		}
 		if (mState == PlantState::STATE_SUNSHROOM_SMALL)
 		{
-			mBoard->AddCoin(mX, mY, CoinType::COIN_SMALLSUN, CoinMotion::COIN_MOTION_FROM_PLANT);
-			aSunshroomProduced += 15;
+			aSunshroomProduced += aDropPlantSun(CoinType::COIN_SMALLSUN, 15);
 		}
 		else
 		{
@@ -1866,8 +1932,7 @@ void Plant::TriggerProductionEvent()
 			// never split into multiple coins or production events.
 			const int aMatureValue = ActiveStarEffects().matureSunValue;
 			const int aSunValue = mApp->GetRelayPerks().MatureSunShroomYield(aMatureValue > 0 ? aMatureValue : 25);
-			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT, aSunValue);
-			aSunshroomProduced += aSunValue;
+			aSunshroomProduced += aDropPlantSun(CoinType::COIN_SUN, aSunValue, true);
 		}
 		if (aColonyResonance && ++mSunProductionRoundCounter >= ColonyProductionInterval)
 		{
@@ -1880,20 +1945,28 @@ void Plant::TriggerProductionEvent()
 	}
 	else if (mSeedType == SeedType::SEED_SUNFLOWER)
 	{
+		const unsigned int aSunCount = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME ? 2 : 1;
+		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < aSunCount)
+		{
+			mLaunchCounter = 1;
+			return;
+		}
 		mEatenFlashCountdown = std::max(mEatenFlashCountdown, PRODUCTION_FLASH_TICKS);
-		mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
-		aSunflowerProduced += 25;
+		aSunflowerProduced += aDropPlantSun(CoinType::COIN_SUN, 25);
 	}
 	else if (mSeedType == SeedType::SEED_TWINSUNFLOWER)
 	{
 		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < 2)
+		{
+			mLaunchCounter = 1;
 			return;
+		}
 		const int aLargeSunEvery = ActiveStarEffects().twinLargeSunEvery;
 		const bool aLargeSun = aLargeSunEvery > 0 && ++mSunProductionRoundCounter >= aLargeSunEvery;
 		if (aLargeSun)
 			mSunProductionRoundCounter = 0;
-		mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
-		mBoard->AddCoin(mX, mY, aLargeSun ? CoinType::COIN_LARGESUN : CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
+		aDropPlantSun(CoinType::COIN_SUN, 25);
+		aDropPlantSun(aLargeSun ? CoinType::COIN_LARGESUN : CoinType::COIN_SUN, aLargeSun ? 50 : 25);
 		mApp->RecordPlantStat(mSeedType, PlantStarStat::SunProductionRounds, 1);
 	}
 	else if (mSeedType == SeedType::SEED_MARIGOLD)
@@ -1923,8 +1996,7 @@ void Plant::TriggerProductionEvent()
 	{
 		if (mSeedType == SeedType::SEED_SUNFLOWER)
 		{
-			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
-			aSunflowerProduced += 25;
+			aSunflowerProduced += aDropPlantSun(CoinType::COIN_SUN, 25);
 		}
 		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.mSize < mBoard->mCoins.mMaxSize)
 		{
@@ -1939,6 +2011,12 @@ void Plant::TriggerProductionEvent()
 	if (aSunshroomProduced > 0)
 	{
 		mApp->RecordPlantStat(SeedType::SEED_SUNSHROOM, PlantStarStat::SunProduced, aSunshroomProduced);
+	}
+	if (aCrits && aCrits->OnSunCrit)
+	{
+		const auto aCallback = aCrits->OnSunCrit;
+		for (size_t i = 0; i < aCriticalSunCount; ++i)
+			aCallback(*this, aCriticalSunAmounts[i]);
 	}
 }
 
@@ -1967,7 +2045,7 @@ void Plant::UpdateSunShroom()
 			// the full final interval so the regular cycle cannot double-burst.
 			if (ActiveStarEffects().matureSunValue > 0)
 			{
-				TriggerProductionEvent();
+				TriggerProductionEvent(false);
 				mLaunchCounter = PlantInterval(mLaunchRate, SunAuraPercent(), false);
 			}
 		}
@@ -2006,7 +2084,7 @@ void Plant::UpdateGraveBuster()
 				mApp->RecordPlantStat(mSeedType, PlantStarStat::GravesEaten, 1);
 			// Grave sun: one full standard production event before self-removal.
 			if (ActiveStarEffects().graveSunValue > 0)
-				TriggerProductionEvent();
+				TriggerProductionEvent(false);
 		}
 
 		mApp->AddPvzpParticle(mX + 40, mY + 80, mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
@@ -2174,7 +2252,9 @@ void Plant::UpdateTanglekelp()
 
 		if (aStar.kelpVortexDamage > 0)
 		{
-			constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
+			constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
+				(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
+			const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 			const int aKelpX = mX + mWidth / 2;
 			for (Zombie* aZombie : mBoard->mZombies)
 			{
@@ -2184,7 +2264,7 @@ void Plant::UpdateTanglekelp()
 				if (std::abs(aRect.mX + aRect.mWidth / 2 - aKelpX) > TangleKelpStars::VortexRangePx)
 					continue;
 				aZombie->TakeDamage(ResolveDamage(aStar.kelpVortexDamage, 1.0, aZombie, aFlags),
-					aFlags, mSeedType);
+					aFlags, mSeedType, DamageTag::Normal, -1, 0, 0, -1, 0, false, aSourceId);
 				if (!aZombie->IsDeadOrDying())
 					aZombie->kelpSlowTimer = TangleKelpStars::SlowDuration;
 			}
@@ -2233,7 +2313,8 @@ void Plant::SpikeweedHit(Zombie* theZombie, int theDamage, unsigned int theDamag
 	const bool aPoppingVehicle = TestBit(theDamageFlags, DamageFlags::DAMAGE_SPIKE);
 	const int aDamage = aPoppingVehicle ? static_cast<int>(std::min<int64_t>(aHealthBefore, INT_MAX))
 		: ResolveDamage(theDamage, 1.0, theZombie, theDamageFlags);
-	const unsigned int aHitFlags = theDamageFlags | (1U << DamageFlags::DAMAGE_PLANT_ATTACK);
+	const unsigned int aHitFlags = theDamageFlags | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
+		(aPoppingVehicle ? 0U : 1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 	theZombie->TakeDamage(aDamage, aHitFlags, mSeedType, DamageTag::Normal, -1, 0, 0, -1, 0, false,
 		static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 	const int64_t aDamageDealt = aPoppingVehicle && theZombie->IsDeadOrDying() ? aHealthBefore : aHealthBefore - aTotalHealth();
@@ -2453,16 +2534,12 @@ void Plant::UpdateTorchwood()
 
 	for (Projectile* aProjectile : mBoard->mProjectiles)
 	{
-		if (aProjectile->mDead || aProjectile->mRow != mRow ||
-			(aProjectile->mProjectileType != ProjectileType::PROJECTILE_PEA && aProjectile->mProjectileType != ProjectileType::PROJECTILE_SNOWPEA))
+		if (aProjectile->mDead || aProjectile->mRow != mRow || aProjectile->mProjectileType != ProjectileType::PROJECTILE_PEA ||
+			aProjectile->mMotionType == ProjectileMotion::MOTION_LOBBED ||
+			aProjectile->mMotionType == ProjectileMotion::MOTION_HOMING)
 			continue;
 		if (GetRectOverlap(aAttackRect, aProjectile->GetProjectileRect()) < 10)
 			continue;
-		if (aProjectile->mProjectileType == ProjectileType::PROJECTILE_SNOWPEA)
-		{
-			aProjectile->ConvertToPea(mPlantCol);
-			continue;
-		}
 
 		const bool aBlueFire = aStar.torchwoodBlueFireEvery > 0 && igniteCounter + 1 >= aStar.torchwoodBlueFireEvery;
 		const int aDirectPercent = aStar.torchwoodDirectPercent + (aBlueFire ? TorchwoodStars::BlueFireDirectPercent : 0);
@@ -2478,7 +2555,8 @@ void Plant::UpdateTorchwood()
 void Plant::DoSquashDamage()
 {
 	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
-	constexpr unsigned int aHitFlags = 18U | (1U << DamageFlags::DAMAGE_PLANT_ATTACK);
+	constexpr unsigned int aHitFlags = 18U | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
+		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 	const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 	Rect aAttackRect = GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
 	const int aRadiusPercent = mBoard ? ActiveStarEffects().radiusPercent : 0;
@@ -2912,8 +2990,19 @@ void Plant::UpdateCoffeeBean()
 	}
 }
 
+namespace
+{
+constexpr float UmbrellaBlockRate = 22.0f;
+// The canopy reaches its fully open pose three frames into anim_block.
+constexpr int UmbrellaOpenFrame = 3;
+}
+
 void Plant::UpdateUmbrella()
 {
+	const bool aHoldOpen = IsInPlay() && mBoard->IsAcidRainFalling();
+	if (aHoldOpen && mState != STATE_UMBRELLA_TRIGGERED && mState != STATE_UMBRELLA_REFLECTING)
+		DoSpecial();
+
 	if (mState == PlantState::STATE_UMBRELLA_TRIGGERED)
 	{
 		if (mStateCountdown == 0)
@@ -2925,6 +3014,22 @@ void Plant::UpdateUmbrella()
 	else if (mState == PlantState::STATE_UMBRELLA_REFLECTING)
 	{
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+		const int aFrameSpan = std::max(1, aBodyReanim->mFrameCount - 1);
+		const float anOpenTime = static_cast<float>(std::min(UmbrellaOpenFrame, aFrameSpan)) / aFrameSpan;
+		if (aHoldOpen)
+		{
+			const double aNextTime = aBodyReanim->mAnimTime +
+				SECONDS_PER_UPDATE * aBodyReanim->mAnimRate / std::max(1, aBodyReanim->mFrameCount);
+			if (aNextTime >= anOpenTime)
+			{
+				aBodyReanim->mAnimTime = anOpenTime;
+				aBodyReanim->mAnimRate = 0.0f;
+				aBodyReanim->mLoopCount = 0;
+			}
+			return;
+		}
+		if (aBodyReanim->mAnimRate == 0.0f && aBodyReanim->mAnimTime == anOpenTime)
+			aBodyReanim->mAnimRate = UmbrellaBlockRate;
 		if (aBodyReanim->mLoopCount > 0)
 		{
 			PlayIdleAnim(0.0f);
@@ -3079,8 +3184,10 @@ void Plant::UpdateChomper()
 			if (doBite)
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
-			constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_PLANT_DIRECT;
-			aZombie->TakeDamage(ResolveDamage(40, 1.0, aZombie, aFlags), aFlags, mSeedType);
+				constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_PLANT_DIRECT) |
+					(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
+				aZombie->TakeDamage(ResolveDamage(40, 1.0, aZombie, aFlags), aFlags, mSeedType, DamageTag::Normal,
+					-1, 0, 0, -1, 0, false, static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 				mState = PlantState::STATE_CHOMPER_BITING_MISSED;
 			}
 			else if (doMiss)
@@ -3147,42 +3254,11 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	MagnetItem* aMagnetItem = GetFreeMagnetItem();
 	if (!aMagnetItem)
 		return;
-	if (theZombie->mHelmType == HelmType::HELMTYPE_PAIL)
-	{
-		int aDamageIndex = theZombie->GetHelmDamageIndex();
-
-		theZombie->mHelmHealth = 0;
-		theZombie->mHelmType = HelmType::HELMTYPE_NONE;
-		theZombie->GetTrackPosition("anim_bucket", aMagnetItem->mPosX, aMagnetItem->mPosY);
-		theZombie->ReanimShowPrefix("anim_bucket", RENDER_GROUP_HIDDEN);
-		theZombie->ReanimShowPrefix("anim_hair", RENDER_GROUP_NORMAL);
-
-		aMagnetItem->mPosX -= IMAGE_REANIM_ZOMBIE_BUCKET1->GetWidth() / 2;
-		aMagnetItem->mPosY -= IMAGE_REANIM_ZOMBIE_BUCKET1->GetHeight() / 2;
-		aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + 25.0f;
-		aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f) + 20.0f;
-		aMagnetItem->mItemType = static_cast<MagnetItemType>(static_cast<int>(MagnetItemType::MAGNET_ITEM_PAIL_1) + aDamageIndex);
-	}
-	else if (theZombie->mHelmType == HelmType::HELMTYPE_FOOTBALL)
-	{
-		int aDamageIndex = theZombie->GetHelmDamageIndex();
-
-		theZombie->mHelmHealth = 0;
-		theZombie->mHelmType = HelmType::HELMTYPE_NONE;
-		theZombie->GetTrackPosition("zombie_football_helmet", aMagnetItem->mPosX, aMagnetItem->mPosY);
-		theZombie->ReanimShowPrefix("zombie_football_helmet", RENDER_GROUP_HIDDEN);
-		theZombie->ReanimShowPrefix("anim_hair", RENDER_GROUP_NORMAL);
-
-		aMagnetItem->mPosX += 37.0f;
-		aMagnetItem->mPosY -= 60.0f;
-		aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + 20.0f;
-		aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f) + 20.0f;
-		aMagnetItem->mItemType = static_cast<MagnetItemType>(static_cast<int>(MagnetItemType::MAGNET_ITEM_FOOTBALL_HELMET_1) + aDamageIndex);
-	}
-	else if (theZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR)
+	if (theZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR)
 	{
 		int aDamageIndex = theZombie->GetShieldDamageIndex();
 
+		theZombie->GetTrackPosition("anim_screendoor", aMagnetItem->mPosX, aMagnetItem->mPosY);
 		theZombie->DetachShield();
 		theZombie->mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
 		if (!theZombie->mIsEating)
@@ -3190,7 +3266,6 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 			PVZP_ASSERT(theZombie->mZombieHeight == ZombieHeight::HEIGHT_ZOMBIE_NORMAL);
 			theZombie->StartWalkAnim(0);
 		}
-		theZombie->GetTrackPosition("anim_screendoor", aMagnetItem->mPosX, aMagnetItem->mPosY);
 
 		aMagnetItem->mPosX -= IMAGE_REANIM_ZOMBIE_SCREENDOOR1->GetWidth() / 2;
 		aMagnetItem->mPosY -= IMAGE_REANIM_ZOMBIE_SCREENDOOR1->GetHeight() / 2;
@@ -3211,6 +3286,39 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 		aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + 30.0f;
 		aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f);
 		aMagnetItem->mItemType = static_cast<MagnetItemType>(static_cast<int>(MagnetItemType::MAGNET_ITEM_LADDER_1) + aDamageIndex);
+	}
+	else if (const bool anExtra = theZombie->mExtraHelmType == HELMTYPE_PAIL ||
+		theZombie->mExtraHelmType == HELMTYPE_FOOTBALL;
+		anExtra || theZombie->mHelmType == HELMTYPE_PAIL || theZombie->mHelmType == HELMTYPE_FOOTBALL)
+	{
+		const auto aType = anExtra ? theZombie->mExtraHelmType : theZombie->mHelmType;
+		const int aDamageIndex = anExtra ? theZombie->GetExtraHelmDamageIndex() : theZombie->GetHelmDamageIndex();
+		const bool aPail = aType == HELMTYPE_PAIL;
+		const bool aLayered = theZombie->UsesLayeredArmor();
+		const char* aTrack = aLayered ? "anim_head1" : aPail ? "anim_bucket" : "zombie_football_helmet";
+		theZombie->GetTrackPosition(aTrack, aMagnetItem->mPosX, aMagnetItem->mPosY);
+		if (aLayered)
+			aMagnetItem->mPosY -= anExtra ? 24.0f : 8.0f;
+		else if (aPail)
+		{
+			aMagnetItem->mPosX -= IMAGE_REANIM_ZOMBIE_BUCKET1->GetWidth() / 2;
+			aMagnetItem->mPosY -= IMAGE_REANIM_ZOMBIE_BUCKET1->GetHeight() / 2;
+		}
+		else
+		{
+			aMagnetItem->mPosX += 37.0f;
+			aMagnetItem->mPosY -= 60.0f;
+		}
+
+		constexpr unsigned aFlags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH);
+		if (anExtra)
+			theZombie->TakeExtraHelmDamage(theZombie->mExtraHelmHealth, aFlags);
+		else
+			theZombie->TakeHelmDamage(theZombie->mHelmHealth, aFlags);
+		aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + (aPail ? 25.0f : 20.0f);
+		aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f) + 20.0f;
+		const auto anItemType = aPail ? MagnetItemType::MAGNET_ITEM_PAIL_1 : MagnetItemType::MAGNET_ITEM_FOOTBALL_HELMET_1;
+		aMagnetItem->mItemType = static_cast<MagnetItemType>(static_cast<int>(anItemType) + aDamageIndex);
 	}
 	else if (theZombie->mZombieType == ZombieType::ZOMBIE_POGO)
 	{
@@ -3258,8 +3366,10 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	BeginMagnetDigestion();
 	if (aBaseDamage > 0)
 	{
-		constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_BYPASSES_HELM);
-		theZombie->TakeDamage(ResolveDamage(aBaseDamage, 1.0, theZombie, aFlags), aFlags, mSeedType);
+		constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
+			(1U << DamageFlags::DAMAGE_BYPASSES_HELM) | (1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
+		theZombie->TakeDamage(ResolveDamage(aBaseDamage, 1.0, theZombie, aFlags), aFlags, mSeedType, DamageTag::Normal,
+			-1, 0, 0, -1, 0, false, static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 	}
 }
 
@@ -3293,6 +3403,7 @@ void Plant::FinishMagnetDigestion()
 	aScrap->mSlotMachinePercent = mSlotMachinePercent;
 	aScrap->mStarLevelOverride = mStarLevelOverride;
 	aScrap->mFromBoostedImitater = mIsImitaterBoosted;
+	aScrap->CaptureSourceStats();
 	aScrap->mDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
 	aScrap->mMagnetScrapDamage = aDamage;
 	aScrap->mTargetZombieID = mBoard->ZombieGetID(aTarget);
@@ -3414,7 +3525,8 @@ void Plant::UpdateMagnetShroom()
 				if (!aZombie->mHasObject)
 					continue;
 			}
-			else if (!(aZombie->mHelmType == HelmType::HELMTYPE_PAIL ||
+			else if (!(aZombie->mExtraHelmType == HELMTYPE_PAIL || aZombie->mExtraHelmType == HELMTYPE_FOOTBALL ||
+				aZombie->mHelmType == HelmType::HELMTYPE_PAIL ||
 				aZombie->mHelmType == HelmType::HELMTYPE_FOOTBALL ||
 				aZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR ||
 				aZombie->mShieldType == ShieldType::SHIELDTYPE_LADDER ||
@@ -3667,7 +3779,7 @@ static constexpr int WallnutSelfRepairAmount = 10;
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite)
 {
-	if (theDamage <= 0 || mDead || mSquished || IsSquashInvulnerable())
+	if (theDamage <= 0 || mDead || mSquished || IsSquashInvulnerable() || (mBoard && mBoard->IsGoldenFlowerPot(this)))
 		return 0;
 	if (mSeedType != SeedType::SEED_PUMPKINSHELL && IsInPlay())
 	{
@@ -3811,7 +3923,7 @@ void Plant::OnArmorBroken(Zombie* theAttacker)
 
 void Plant::Squish(const Zombie* theAttacker)
 {
-	if (NotOnGround())
+	if (NotOnGround() || mBoard->IsGoldenFlowerPot(this))
 		return;
 
 	if (!mIsAsleep)
@@ -3924,34 +4036,33 @@ void Plant::UpdateBowling()
 		mApp->PlayFoley(FoleyType::FOLEY_BOWLINGIMPACT);
 		mBoard->ShakeBoard(1, -2);
 
-		if (mSeedType == SeedType::SEED_GIANT_WALLNUT)
+		constexpr unsigned int aHitFlags = 1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT;
+		const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+		const bool aFullHit = mSeedType == SeedType::SEED_GIANT_WALLNUT ||
+			(aZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR && mState != PlantState::STATE_NOTREADY);
+		const bool aShieldOnly = !aFullHit && aZombie->mShieldType != ShieldType::SHIELDTYPE_NONE;
+		const bool aHelmOnly = !aFullHit && !aShieldOnly && (aZombie->mHelmHealth > 0 || aZombie->mExtraHelmHealth > 0);
+		if (aZombie->UsesLayeredArmor() || (!aShieldOnly && !aHelmOnly))
 		{
-			aZombie->TakeDamage(ResolveDamage(1800, 1.0, aZombie, 0U), 0U, mSeedType);
-		}
-		else if (aZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR && mState != PlantState::STATE_NOTREADY)
-		{
-			aZombie->TakeDamage(ResolveDamage(1800, 1.0, aZombie, 0U), 0U, mSeedType);
-		}
-		else if (aZombie->mShieldType != ShieldType::SHIELDTYPE_NONE)
-		{
-			aZombie->TakeShieldDamage(ResolveDamage(400, 1.0, aZombie, 0U), 0U, mSeedType);
-		}
-		else if (aZombie->mHelmType != HelmType::HELMTYPE_NONE)
-		{
-			if (aZombie->mHelmType == HelmType::HELMTYPE_PAIL)
-			{
-				mApp->PlayFoley(FoleyType::FOLEY_SHIELD_HIT);
-			}
-			else if (aZombie->mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE)
-			{
-				mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
-			}
-
-			aZombie->TakeHelmDamage(ResolveDamage(900, 1.0, aZombie, 0U), 0U, mSeedType);
+			aZombie->TakeDamage(ResolveDamage(aShieldOnly ? 400 : aHelmOnly ? 900 : 1800, 1.0, aZombie, aHitFlags), aHitFlags, mSeedType, DamageTag::Normal,
+				-1, 0, 0, -1, 0, false, aSourceId);
 		}
 		else
 		{
-			aZombie->TakeDamage(ResolveDamage(1800, 1.0, aZombie, 0U), 0U, mSeedType);
+			int aDamage = ResolveDamage(aShieldOnly ? 400 : 900, 1.0, aZombie, aHitFlags);
+			const bool aCritical = aZombie->TryPlantDamageCrit(aDamage, aHitFlags, mSeedType, DamageTag::Normal, -1);
+			if (aShieldOnly)
+				aZombie->TakeShieldDamage(aDamage, aHitFlags, mSeedType);
+			else
+			{
+				if (aZombie->mHelmType == HelmType::HELMTYPE_PAIL)
+					mApp->PlayFoley(FoleyType::FOLEY_SHIELD_HIT);
+				else if (aZombie->mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE)
+					mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
+				aZombie->TakeHelmDamage(aDamage, aHitFlags, mSeedType);
+			}
+			if (aCritical)
+				aZombie->NotifyPlantDamageCrit(mSeedType, aSourceId, aDamage);
 		}
 
 		if ((!mApp->IsFirstTimeAdventureMode() || mApp->mPlayerInfo->GetLevel() > 10) && mSeedType == SeedType::SEED_WALLNUT)
@@ -4137,6 +4248,8 @@ void Plant::UpdateAbilities()
 
 bool Plant::IsUpgradableTo(SeedType theUpgradedType)
 {
+	if (mBoard && mBoard->IsGoldenSunflower(this))
+		return false;
 	if (theUpgradedType == SeedType::SEED_GOLD_MAGNET && mSeedType == SeedType::SEED_MAGNETSHROOM)
 	{
 		return true;
@@ -4185,6 +4298,8 @@ void Plant::UpdateReanimColor()
 
 	if (caffeineTimer > 0 && aColorOverride == Color::White)
 		aColorOverride = Color(255, 248, 205);
+	if (mBoard->IsGoldenSunflower(this) || mBoard->IsGoldenFlowerPot(this))
+		aColorOverride = Color(255, 216, 91);
 	aBodyReanim->mColorOverride = aColorOverride;
 
 	if (mHighlighted)
@@ -5745,7 +5860,8 @@ void Plant::IceZombies()
 		ImitaterBoostPercent() + mSlotMachinePercent;
 	const auto& aPerks = mApp->GetRelayPerks();
 	const IceShroomCast aCast{mBoard->LocalPlantOwnerId(), aDamageBonus, aStar.damageFlat, aStar.iceShroomAftershock,
-		aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, mSeedType)};
+		aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, mSeedType), 0,
+		static_cast<int>(mBoard->mPlants.DataArrayGetID(this))};
 	mBoard->StartIceShroomCast(aCast);
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && aPerks.HasEffect(RelayPerkEffect::IceShroomGlacialEpoch, mSeedType))
 		mApp->mRelay->ShareIceShroomCast(aCast);
@@ -5759,7 +5875,7 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
-		if (aZombie->mDead || !aZombie->EffectedByDamage(aDamageRangeFlags, true))
+		if (aZombie->mDead || !(aZombie->EffectedByDamage(aDamageRangeFlags, true) || aZombie->CanHitVaseDrop(aDamageRangeFlags)))
 			continue;
 		const bool aOnRow = aZombie->mZombieType == ZombieType::ZOMBIE_BOSS || aZombie->mRow == theRow;
 		if (!aOnRow)
@@ -5780,9 +5896,10 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 		if (!aZombie || aZombie->mDead)
 			continue;
 		constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY) |
-			(1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_PLANT_ATTACK);
+			(1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
+			(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 		aZombie->ApplyBurn(ResolveDamage(aDef.mSpecialDamage, aMultiplier, aZombie, aFlags),
-			mSeedType, aDef.mDamageTag, aFlags, BurnState::LargeFireHitPercent, -1,
+			mSeedType, aDef.mDamageTag, aFlags, ZombieElementComponent::LargeFireHitPercent, -1,
 			static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 	}
 
@@ -5821,8 +5938,10 @@ void Plant::BlowAwayFliers()
 		}
 		else if (aOnLawn && aStar.bloverGustDamage > 0 && aZombie->IsBloverGustTarget())
 		{
-		constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT);
-			aZombie->TakeDamage(ResolveDamage(aStar.bloverGustDamage, 1.0, aZombie, aFlags), aFlags, mSeedType);
+			constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
+				(1U << DamageFlags::DAMAGE_PLANT_DIRECT) | (1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
+			aZombie->TakeDamage(ResolveDamage(aStar.bloverGustDamage, 1.0, aZombie, aFlags), aFlags, mSeedType,
+				DamageTag::Normal, -1, 0, 0, -1, 0, false, static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 			if (aZombie->bloverKnockbackCooldown == 0 && aZombie->TryClampedKnockback(BloverStars::KnockbackPx))
 				aZombie->bloverKnockbackCooldown = BloverStars::KnockbackCooldown;
 		}
@@ -5956,7 +6075,7 @@ void Plant::DoSpecial()
 			mState = PlantState::STATE_UMBRELLA_TRIGGERED;
 			mStateCountdown = 5;
 
-			PlayBodyReanim("anim_block", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 22.0f);
+			PlayBodyReanim("anim_block", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, UmbrellaBlockRate);
 		}
 
 		break;
@@ -5983,7 +6102,7 @@ void Plant::DoSpecial()
 			mBoard->AddPotatoScorch(mPlantCol, mRow, anExtraDamagePercent, mStarLevelOverride);
 		if (mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, aRadius, 0, false, aDamageRangeFlags, 1800, mSeedType,
 			1.0, anExtraDamagePercent, mStarLevelOverride, aBlazingMine ? DamageTag::Fire : DamageTag::Explosive,
-			BurnState::LargeFireHitPercent, static_cast<int>(mBoard->mPlants.DataArrayGetID(this))) >= 1)
+			ZombieElementComponent::LargeFireHitPercent, static_cast<int>(mBoard->mPlants.DataArrayGetID(this))) >= 1)
 			ReportAchievement::GiveAchievement(mApp, Spudow, true);
 
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
@@ -6221,8 +6340,20 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		aProjectileType = ProjectileType::PROJECTILE_BUTTER;
 	}
 
+	const bool aCactusAntiAir = mSeedType == SeedType::SEED_CACTUS &&
+		(mState == PlantState::STATE_CACTUS_HIGH || thePlantWeapon == PlantWeapon::WEAPON_PRIMARY);
+	const bool aCattailAntiAir = mSeedType == SeedType::SEED_CATTAIL &&
+		theTargetZombie && theTargetZombie->IsFlying();
+	const bool aUseRandomProjectile = mBoard->HasRandomProjectilesMutator() &&
+		mSeedType != SeedType::SEED_COBCANNON &&
+		!aCactusAntiAir && !aCattailAntiAir;
+	if (aUseRandomProjectile)
+	{
+		aProjectileType = RollRandomMutatorProjectile();
+	}
+
 	bool aChaosFireball = false;
-	if (mSeedType == SeedType::SEED_PEASHOOTER && mBoard->RelayPeaChaos(mSeedType) && Sexy::Rand(2) == 0)
+	if (!aUseRandomProjectile && mSeedType == SeedType::SEED_PEASHOOTER && mBoard->RelayPeaChaos(mSeedType) && Sexy::Rand(2) == 0)
 	{
 		if (Sexy::Rand(2) == 0)
 		{
@@ -6373,11 +6504,14 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder - 1, theRow, aProjectileType, mSeedType,
 		mSeedType == SeedType::SEED_SCAREDYSHROOM && mNextShotSniper);
 	aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon);
+	if (aProjectileType == ProjectileType::PROJECTILE_SPIKE)
+		aProjectile->mDamageRangeFlags |= 2;
 	aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 	aProjectile->mSlotMachinePercent = mSlotMachinePercent;
 	aProjectile->mStarLevelOverride = mStarLevelOverride;
 	aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
 	aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
+	aProjectile->CaptureSourceStats();
 	aProjectile->mBurstId = mCurrentBurstId;
 	if (theVolleyPriorShots > 0)
 		aProjectile->remainingPierces = theVolleyPriorShots;
@@ -6397,6 +6531,10 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	{
 		aProjectile->mIsTidalSpore = mSeedType == SeedType::SEED_SEASHROOM && mSeaShotPending &&
 			mSeaShotCounter == SeaShroomStars::ShotsPerTidalSpore - 1;
+	}
+	if (aProjectileType == ProjectileType::PROJECTILE_PUFF ||
+		mSeedType == SeedType::SEED_PUFFSHROOM || mSeedType == SeedType::SEED_SEASHROOM)
+	{
 		// Keep spore lifetime in sync with the extended targeting range.
 		const int aRangeBonus = ActiveStarEffects().rangeBonusPx +
 			(mSeedType == SEED_PUFFSHROOM ? mApp->GetRelayPerks().PuffShroomRangeBonusPx() : 0);
@@ -6417,14 +6555,16 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		aProjectile->ConvertToFireball(mPlantCol);
 	}
 
-	if (mSeedType == SeedType::SEED_CABBAGEPULT || mSeedType == SeedType::SEED_KERNELPULT ||
-		mSeedType == SeedType::SEED_MELONPULT || mSeedType == SeedType::SEED_WINTERMELON)
+	const bool aIsLobPlant = mSeedType == SeedType::SEED_CABBAGEPULT ||
+		mSeedType == SeedType::SEED_KERNELPULT ||
+		mSeedType == SeedType::SEED_MELONPULT ||
+		mSeedType == SeedType::SEED_WINTERMELON;
+	if (aIsLobPlant)
 	{
 		const PlantStarTier aStar = ActiveStarEffects();
 		const int aFlightPercent = aStar.cabbageFlightPercent + aStar.melonFlightPercent;
 		if (mSeedType == SEED_MELONPULT)
 		{
-			aProjectile->mMelonSplashPercent = aStar.melonSplashPercent;
 			if (aStar.melonGiantEvery > 0 && ++mMelonThrowCounter >= aStar.melonGiantEvery)
 			{
 				mMelonThrowCounter = 0;
@@ -6439,6 +6579,8 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 			Rect aZombieRect = theTargetZombie->GetZombieRect();
 			aRangeX = theTargetZombie->ZombieTargetLeadX(50.0f / aSpeedScale) - aOriginX - 30.0f;
 			aRangeY = aZombieRect.mY - aOriginY;
+			if (theTargetZombie->IsVaseDropTarget())
+				aRangeX = aZombieRect.mX + aZombieRect.mWidth * 0.5f - aOriginX - 15.0f;
 
 			if (theTargetZombie->mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING)
 			{
@@ -6525,6 +6667,24 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		aProjectile->mCobTargetRow = mBoard->PixelToGridYKeepOnBoard(mTargetX, mTargetY);
 		aProjectile->mCobFlightReducePercent = ActiveStarEffects().cobFlightReducePercent;
 	}
+
+	if (aProjectileType == ProjectileType::PROJECTILE_COBBIG && mSeedType != SeedType::SEED_COBCANNON)
+	{
+		if (aProjectile->mMotionType == ProjectileMotion::MOTION_BACKWARDS)
+			aProjectile->mRotation = PI;
+		else if (aProjectile->mMotionType == ProjectileMotion::MOTION_LOBBED)
+			aProjectile->mRotation = -atan2(aProjectile->mVelZ, aProjectile->mVelX);
+		else if (aProjectile->mMotionType == ProjectileMotion::MOTION_THREEPEATER)
+			aProjectile->mRotation = -atan2(aProjectile->mVelY, FORWARD_PROJECTILE_SPEED);
+		else
+			aProjectile->mRotation = 0.0f;
+	}
+	if (aProjectileType == ProjectileType::PROJECTILE_FIREBALL &&
+		(aProjectile->mMotionType == ProjectileMotion::MOTION_BACKWARDS || aProjectile->mIsBigPea))
+	{
+		AttachmentDie(aProjectile->mAttachmentID);
+		aProjectile->AttachFirePeaAnimation();
+	}
 }
 
 Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool theFocusThreepeater, const Zombie* theExcludedZombie)
@@ -6537,6 +6697,9 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
 		if (aZombie->mDead || aZombie == theExcludedZombie)
+			continue;
+		if (aZombie->IsVaseDropTarget() && (mSeedType == SEED_CHOMPER || mSeedType == SEED_TANGLEKELP ||
+			mSeedType == SEED_MAGNETSHROOM || mSeedType == SEED_POTATOMINE))
 			continue;
 		if (mSeedType == SEED_CABBAGEPULT && (aZombie->mBlowingAway || aZombie->IsTangleKelpTarget() ||
 			(theExcludedZombie && aZombie->mRow != theRow) ||
@@ -6576,7 +6739,7 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 		}
 
 		bool needPortalCheck = false;
-		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_PORTAL_COMBAT)
+		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_PORTAL_COMBAT || mBoard->HasRelayPortalMutator())
 		{
 			if (mSeedType == SeedType::SEED_PEASHOOTER || mSeedType == SeedType::SEED_REPEATER)
 			{
@@ -6606,7 +6769,8 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 			}
 		}
 
-		if (mSeedType == SeedType::SEED_TANGLEKELP || aZombie->EffectedByDamage(aDamageRangeFlags))
+		if (mSeedType == SeedType::SEED_TANGLEKELP || aZombie->EffectedByDamage(aDamageRangeFlags) ||
+			aZombie->CanHitVaseDrop(aDamageRangeFlags))
 		{
 			int aExtraRange = 0;
 
@@ -6712,6 +6876,8 @@ int Plant::DistanceToClosestZombie()
 
 void Plant::Die()
 {
+	if (mBoard && mBoard->IsGoldenFlowerPot(this))
+		return;
 	if (IsOnBoard() && mSeedType == SeedType::SEED_TANGLEKELP && mState == PlantState::STATE_TANGLEKELP_GRABBING)
 	{
 		const ZombieID aTargets[] = {mTargetZombieID, mKelpSecondTargetID};
@@ -6723,9 +6889,11 @@ void Plant::Die()
 				continue;
 			if (aZombie->ResistsInstantKill())
 			{
-			constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT);
+				constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
+					(1U << DamageFlags::DAMAGE_PLANT_DIRECT) | (1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 				aZombie->TakeDamage(ResolveDamage(TangleKelpStars::ResistantTargetDamage, 1.0, aZombie, aFlags),
-					aFlags, mSeedType);
+					aFlags, mSeedType, DamageTag::Normal, -1, 0, 0, -1, 0, false,
+					static_cast<int>(mBoard->mPlants.DataArrayGetID(this)));
 			}
 			else
 			{

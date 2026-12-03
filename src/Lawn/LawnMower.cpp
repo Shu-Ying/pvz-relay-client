@@ -271,7 +271,7 @@ void LawnMower::Update()
 	if (mPosX > WIDE_BOARD_WIDTH)
 	{
 		if (mApp->IsRelayRoomMatch())
-			mApp->mRelay->RecordMowerExited(mRow, mBoard->StageHas6Rows());
+			mApp->mRelay->RecordMowerExited(mBoard->PortalMowerOriginRow(this), mBoard->StageHas6Rows());
 		Die();
 	}
 

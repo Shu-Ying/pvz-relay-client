@@ -23,7 +23,7 @@
 #define __GRIDITEM_H__
 
 #include <cstdint>
-#include "../ConstEnums.h"
+#include "ZombieSpawn.h"
 
 constexpr const int NUM_MOTION_TRAIL_FRAMES = 12;
 
@@ -69,6 +69,7 @@ public:
 	int32_t					mSunCount;
 	MotionTrailFrame		mMotionTrailFrames[NUM_MOTION_TRAIL_FRAMES];
 	int32_t					mMotionTrailCount;
+	ZombieSpawn				mVaseZombieSpawn;
 
 public:
 	GridItem();
@@ -83,6 +84,9 @@ public:
 	void					OpenPortal();
 	void					Update();
 	void					ClosePortal();
+	static constexpr int VaseCarrierTravelTicks = 65;
+	static constexpr int VaseCarrierArms = 2;
+	void DrawDroppedVase(Sexy::Graphics* g);
 	void					DrawScaryPot(Sexy::Graphics* g);
 	void					UpdateScaryPot();
 	void					UpdatePortal();

@@ -40,6 +40,7 @@
 #include "GridItem.h"
 #include "System/PlantStars.h"
 #include "System/PlantStatusView.h"
+#include "System/AcidRain.h"
 
 using namespace Sexy;
 
@@ -152,6 +153,13 @@ struct PotatoScorchField
 	int64_t mDamageBonusPercent;
 };
 
+struct ElementMistField
+{
+	int col;
+	int row;
+	int ticks;
+};
+
 struct IceShroomCast
 {
 	int mOwnerPlayerId;
@@ -160,6 +168,7 @@ struct IceShroomCast
 	bool mAftershock;
 	bool mAbsoluteZero;
 	uint64_t mRelaySequence = 0;
+	int mSourcePlantId = -1;
 };
 
 class Board : public Widget, public ButtonListener
@@ -205,12 +214,23 @@ public:
 	int32_t							mNextWaveCooldown = 0;
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
+	std::unordered_map<unsigned int, int> mPortalMowerRows;
+	int mRelayPortalLayout = 0;
+	int mVaseDropCountdown = 0;
+	std::unordered_map<ZombieID, uint32_t> mVaseDropHasteUntil;
+	int mAcidRainUntilStart = 0;
+	int mAcidRainTicksLeft = 0;
+	std::unordered_map<PlantID, AcidRain::PlantExposure> mAcidRainPlants;
+	std::unordered_map<ZombieID, AcidRain::Corrosion> mAcidRainZombies;
+	PlantID mGoldenSunflowerId = PlantID::PLANTID_NULL;
+	PlantID mGoldenFlowerPotId = PlantID::PLANTID_NULL;
 	ZombieID mRelayDefeatZombie = ZombieID::ZOMBIEID_NULL;
 	uint8_t							mPlanternAura[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y]{};
 	bool							mHasPlanternExposure = false;
 	int								bloverHasteTimer = 0;
 	std::vector<DoomRadiationField>  mDoomRadiationFields;
 	std::vector<PotatoScorchField>   mPotatoScorchFields;
+	std::vector<ElementMistField>    mElementMistFields;
 	struct AbsoluteZeroField
 	{
 		IceShroomCast mCast;
@@ -346,6 +366,35 @@ public:
 	void                            DrawPlantingStars(Graphics* g) const;
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
+	bool                    HasRelayPortalMutator() const;
+	bool                    HasProtectSunflowerMutator() const;
+	bool                    HasVaseDropMutator() const;
+	void                    PreloadVaseDropResources();
+	void                    UpdateVaseDrop();
+	void                    LandDroppedVase(GridItem* theVase);
+	void                    BreakDroppedVase(Zombie* theTarget);
+	static constexpr int VaseDropHasteDuration = 200;
+	void                    SetVaseDropHaste(Zombie* theZombie, int theTicks);
+	int                     VaseDropHasteTicks(Zombie* theZombie);
+	float                   VaseDropMoveMultiplier(Zombie* theZombie);
+	bool                    HasAcidRainMutator() const;
+	bool                    HasRandomProjectilesMutator() const;
+	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
+	void                    ScheduleAcidRain();
+	void                    UpdateAcidRain();
+	void                    ApplyAcidRainPulse();
+	void                    DrawAcidRain(Graphics* g);
+	bool                    CanAcidRainHitPlant(Plant* thePlant);
+	bool                    CanAcidRainHitZombie(Zombie* theZombie);
+	bool                    IsGoldenSunflower(Plant* thePlant);
+	bool                    IsGoldenFlowerPot(Plant* thePlant);
+	bool                    IsGoldenSunflowerAlive();
+	void                    PlaceGoldenSunflower();
+	size_t                  RelayPortalPairCount() const;
+	void                    PlaceRelayPortals();
+	void                    RelocateRelayPortals();
+	void                    RememberPortalMowerRow(LawnMower* theMower);
+	int                     PortalMowerOriginRow(LawnMower* theMower);
 	LawnMower*						FindLawnMowerInRow(int theRow);
 //  inline bool						SyncState(DataSync& theDataSync) { /* not found */return true; }
 	void					SaveGame(const std::string& theFileName);
@@ -369,6 +418,9 @@ public:
 	void                            ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
 	void                            StartIceShroomCast(const IceShroomCast& theCast);
 	void                            ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePercent, bool theRefreshChill);
+	void                            AddElementMist(int theCol, int theRow);
+	void                            UpdateElementMist();
+	void                            DrawElementMist(Graphics* g);
 	void                            UpdateAbsoluteZero();
 	void                            AddDoomRadiation(int theCol, int theRow, int theOwnerPlayerId, int64_t theDamageBonusPercent);
 	void                            UpdateDoomRadiation();
@@ -420,9 +472,9 @@ public:
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
 	Coin*							AddSunDrop(int theX, int theY, int theAmount, CoinType theStyle = COIN_SUN, CoinMotion theMotion = COIN_MOTION_COIN);
 	void							RefreshSeedPacketFromCursor();
-	ZombieType						PickGraveRisingZombieType();
+	ZombieSpawn					PickGraveRisingZombieType();
 	ZombieType						PickZombieType(int theZombiePoints, int theWaveIndex, ZombiePicker* theZombiePicker);
-	int								PickRowForNewZombie(ZombieType theZombieType);
+	int								PickRowForNewZombie(ZombieType theZombieType, bool theLandOnly = false);
 	Zombie*				AddZombie(ZombieType theZombieType, int theFromWave);
 	void							SpawnZombieWave();
 	void							RemoveAllZombies();
@@ -480,6 +532,7 @@ public:
 	void							MouseDownWithTool(int x, int y, int theClickCount, CursorType theCursorType);
 //	inline void						MouseDownNormal(int x, int y, int theClickCount) { /* not found */; }
 	bool							CanInteractWithBoardButtons();
+	bool                            HasAugmentTestButton() const;
 	bool							HasNextWaveButton();
 	bool							CanCallNextWave();
 	void							CallNextWave();
@@ -521,6 +574,7 @@ public:
 	void					ShakeBoard(int theShakeAmountX, int theShakeAmountY);
 	int								CountUntriggerLawnMowers();
 	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave);
+	Zombie* AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);
 	bool					IsPoolSquare(int theGridX, int theGridY);
 	void							PickZombieWaves();
 	void							StopAllZombieSounds();
@@ -602,7 +656,7 @@ public:
 	int					CountPlantByType(SeedType theSeedType);
 	bool							PlantingRequirementsMet(SeedType theSeedType);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
-	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1);
+	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr);
 	int					GetSeedBankExtraWidth();
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
@@ -616,7 +670,7 @@ public:
 	void							TutorialArrowShow(int theX, int theY);
 	void							TutorialArrowRemove();
 	int								CountCoinsBeingCollected();
-	void							BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, ZombieType theZombieType);
+	void							BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, const ZombieSpawn& theSpawn);
 	void							SetupBungeeDrop(BungeeDropGrid* theBungeeDropGrid);
 	void					PutZombieInWave(ZombieType theZombieType, int theWaveNumber, ZombiePicker* theZombiePicker);
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);

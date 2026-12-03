@@ -4,10 +4,10 @@
 #endif
 
 #include "RelayClient.h"
-#include "FreezeRules.h"
 #include "RelayOnline.h"
 #include "RelayTransport.h"
 #include "RelaySpectatorView.h"
+#include "ZombieElementComponent.h"
 #include "../Board.h"
 #include "../Coin.h"
 #include "../CursorObject.h"
@@ -43,6 +43,8 @@ namespace
 constexpr int RelayMowerSlotCount = 7;
 constexpr unsigned RelayMaxMowerMask = (1U << RelayMowerSlotCount) - 1U;
 constexpr int RelayMaxDifficulty = 3;
+constexpr unsigned RelayZombieVaseHasteShift = 8;
+constexpr unsigned RelayZombieVaseHasteMask = 0xffU << RelayZombieVaseHasteShift;
 
 void AccumulateDamage(uint64_t& total, uint32_t amount)
 {
@@ -85,8 +87,103 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 8;
+constexpr int RelayRoomHandshakeVersion = 13;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
+
+bool ReadRelayElement(std::istream& input, ZombieElementComponent& element)
+{
+	std::string tag;
+	int type, state, triggerPlant, frostbite;
+	if (!(input >> tag >> type >> state >> element.gaugeBp >> element.ticks >> element.decayTicks
+		>> element.poisonExtendedTicks >> element.dotRemainingScaled >> triggerPlant >> element.owner
+		>> element.dotRateScaled >> element.dotCarryScaled >> frostbite >> element.corrosionTicks
+		>> element.mistSlowTicks) || tag != "ELEMENT" ||
+		type < 0 || type > 255 || state < 0 || state > 255 || triggerPlant < SEED_NONE ||
+		triggerPlant >= NUM_SEEDS_IN_CHOOSER || (frostbite != 0 && frostbite != 1))
+		return false;
+	element.type = static_cast<decltype(element.type)>(type);
+	element.state = static_cast<decltype(element.state)>(state);
+	element.triggerPlant = static_cast<SeedType>(triggerPlant);
+	element.frostbite = frostbite != 0;
+	return element.IsValid();
+}
+
+struct RelayArmor
+{
+	HelmType helm = HELMTYPE_NONE;
+	HelmType extraHelm = HELMTYPE_NONE;
+	int extraHelmHp = 0;
+	ShieldType shield = SHIELDTYPE_NONE;
+	bool enraged = false;
+	int initialArmorExperience = 0;
+};
+
+bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, int kind, int helmHp, int shieldHp)
+{
+	std::string tag, extra;
+	if (!(input >> tag))
+		return input.eof();
+
+	int helm, extraHelm, extraHelmHp, shield, enraged;
+	if (tag != "ARMOR" || !(input >> helm >> extraHelm >> extraHelmHp >> shield >> enraged) ||
+		helm < HELMTYPE_NONE || helm > HELMTYPE_TALLNUT ||
+		extraHelm < HELMTYPE_NONE || extraHelm > HELMTYPE_FOOTBALL ||
+		shield < SHIELDTYPE_NONE || shield > SHIELDTYPE_LADDER ||
+		extraHelmHp < 0 || (enraged != 0 && enraged != 1) ||
+		((helm == HELMTYPE_NONE) != (helmHp == 0)) ||
+		((extraHelm == HELMTYPE_NONE) != (extraHelmHp == 0)) ||
+		((shield == SHIELDTYPE_NONE) != (shieldHp == 0)))
+		return false;
+
+	const auto helmType = static_cast<HelmType>(helm);
+	const auto extraType = static_cast<HelmType>(extraHelm);
+	const auto shieldType = static_cast<ShieldType>(shield);
+	if (extraHelmHp > Zombie::LayeredHelmHealth(extraType) ||
+		(Zombie::SupportsLayeredArmor(static_cast<ZombieType>(kind)) ?
+			(helmHp > Zombie::LayeredHelmHealth(helmType) || shieldHp > Zombie::LayeredShieldHealth(shieldType) ||
+				(kind == ZOMBIE_DUCKY_TUBE && (shieldHp > 0 || enraged != 0)) ||
+				(shield == SHIELDTYPE_NEWSPAPER && enraged != 0)) :
+			(extraHelmHp != 0 || (enraged != 0 && (kind != ZOMBIE_NEWSPAPER || shieldHp != 0)))))
+		return false;
+
+	int xp = 0;
+	if (!(input >> std::ws).eof() && (!(input >> xp) || (input >> extra)))
+		return false;
+	const int maxXp = kind == ZOMBIE_NORMAL ? 110 : kind == ZOMBIE_DUCKY_TUBE ? 80 : 0;
+	if (xp < 0 || xp > maxXp || xp % 10 != 0)
+		return false;
+	armor = RelayArmor{helmType, extraType, extraHelmHp, shieldType, enraged != 0, xp};
+	return true;
+}
+
+bool ReadRelaySpawn(const std::string& token, ZombieSpawn& spawn)
+{
+	if (token.empty() || token.back() == ':')
+		return false;
+	std::istringstream fields(token);
+	int kind;
+	if (!(fields >> kind) || kind < ZOMBIE_NORMAL || kind >= NUM_ZOMBIE_TYPES)
+		return false;
+	spawn.kind = static_cast<ZombieType>(kind);
+	if (fields.eof())
+		return true;
+	if (!Zombie::SupportsLayeredArmor(spawn.kind))
+		return false;
+
+	char first, second, third;
+	int helm, extraHelm, shield;
+	if (!(fields >> first >> helm >> second >> extraHelm >> third >> shield) || !fields.eof() ||
+		first != ':' || second != ':' || third != ':' || helm < HELMTYPE_NONE || helm > HELMTYPE_FOOTBALL ||
+		extraHelm < HELMTYPE_NONE || extraHelm > HELMTYPE_FOOTBALL ||
+		shield < SHIELDTYPE_NONE || shield > SHIELDTYPE_NEWSPAPER ||
+		(spawn.kind == ZOMBIE_DUCKY_TUBE && shield != SHIELDTYPE_NONE))
+		return false;
+
+	spawn.helm = static_cast<HelmType>(helm);
+	spawn.extraHelm = static_cast<HelmType>(extraHelm);
+	spawn.shield = static_cast<ShieldType>(shield);
+	return true;
+}
 
 std::string NewRelayToken()
 {
@@ -308,15 +405,17 @@ struct RelayClient::State
 	{
 		uint64_t sequence;
 		ZombieType kind;
+		int armorExperience;
 	};
 
 	using DeliveryId = std::pair<int, uint64_t>;
-	using BurnDamageId = std::tuple<int, uint64_t, SeedType, int>;
-	struct IncomingBurn
+	using ElementDamageId = std::tuple<int, uint64_t, SeedType, int>;
+	struct IncomingElement
 	{
 		DeliveryId id;
 		SeedType source;
 		int owner;
+		bool inheritedPoison = false;
 	};
 	struct DamageTotal
 	{
@@ -325,7 +424,7 @@ struct RelayClient::State
 	struct DamageReports
 	{
 		uint64_t epoch = 0, accepted = 0, local = 0;
-		std::map<BurnDamageId, DamageTotal> burns;
+		std::map<ElementDamageId, DamageTotal> elements;
 		std::map<DeliveryId, DamageTotal> ice;
 		bool boardCreated = false, rebuilding = false, doneSent = false;
 	} damage;
@@ -343,10 +442,11 @@ struct RelayClient::State
 	struct Delivery
 	{
 		DeliveryId id;
-		int kind = 0, row = 0, body = 0, helmet = 0, chill = 0, freezeMeterBp = 0, freezeImmune = 0;
+		int kind = 0, row = 0, body = 0, helmet = 0, chill = 0;
+		std::optional<RelayArmor> armor;
 		int shield = 0;
 		unsigned flags = 0;
-		BurnState burn;
+		ZombieElementComponent element;
 		int sun = 0;
 		int seed = SEED_NONE, imitater = SEED_NONE;
 		int starLevel = -1, imitaterStarLevel = -1;
@@ -370,8 +470,8 @@ struct RelayClient::State
 	std::map<uint64_t, GiftDebit> debitedGifts;
 	std::set<DeliveryId> spawnedZombies, spawnedGifts;
 	std::set<DeliveryId> appliedIceCasts;
-	std::map<ZombieID, IncomingBurn> incomingBurns;
-	std::set<std::tuple<uint64_t, int, uint64_t>> appliedBurnCredits;
+	std::map<ZombieID, IncomingElement> incomingElements;
+	std::set<std::tuple<uint64_t, int, uint64_t, uint64_t>> appliedElementCredits;
 	std::vector<Delivery> deliveries;
 	std::vector<Teammate> teammates;
 	std::optional<uint64_t> clearSent, replayAfter;
@@ -848,7 +948,7 @@ struct RelayClient::State
 		if (damage.rebuilding && room.phase == 'P')
 			return Queue(BattleLine(std::format("DMGREBUILD {}", damage.epoch)), now);
 
-		for (auto& [key, total] : damage.burns)
+		for (auto& [key, total] : damage.elements)
 		{
 			if (total.amount == total.sent)
 				continue;
@@ -879,10 +979,12 @@ struct RelayClient::State
 			Queue(BattleLine(std::format("DAMAGE {} {}", damage.epoch, damage.local)), now);
 	}
 
-	bool QueueClear(uint64_t now)
+	bool QueueClear(uint64_t now, std::optional<bool> sunflowerAlive = std::nullopt)
 	{
-		const auto command = damage.epoch ? std::format("CLEAR {} {} {}", revision, damage.epoch, damage.local) :
+		auto command = damage.epoch ? std::format("CLEAR {} {} {}", revision, damage.epoch, damage.local) :
 			std::format("CLEAR {}", revision);
+		if (sunflowerAlive)
+			command += *sunflowerAlive ? " 1" : " 0";
 		if (!Queue(BattleLine(command), now))
 			return false;
 		clearSent = revision;
@@ -936,7 +1038,7 @@ struct RelayClient::State
 		spawnedZombies.clear();
 		spawnedGifts.clear();
 		appliedIceCasts.clear();
-		incomingBurns.clear();
+		incomingElements.clear();
 		deliveries.clear();
 		teammates.clear();
 		localUsedMowerRows = 0;
@@ -1017,7 +1119,7 @@ struct RelayClient::State
 		memberUpdates.clear();
 		finishUpdate = {};
 		// A queued report may not have reached the server. Totals can be replayed safely.
-		for (auto& entry : damage.burns)
+		for (auto& entry : damage.elements)
 			entry.second.sent = 0;
 		for (auto& entry : damage.ice)
 			entry.second.sent = 0;
@@ -1072,7 +1174,7 @@ struct RelayClient::State
 		while (sentKills < pendingKills.size())
 		{
 			const auto& kill = pendingKills[sentKills];
-			const auto line = BattleLine(std::format("KILL {} {}", kill.sequence, static_cast<int>(kill.kind)));
+			const auto line = BattleLine(std::format("KILL {} {} {}", kill.sequence, static_cast<int>(kill.kind), kill.armorExperience));
 			if (line.size() > transport->SendCapacity() || !Queue(line, now))
 				return;
 			++sentKills;
@@ -1353,23 +1455,26 @@ struct RelayClient::State
 			finishUpdate.rows.push_back(std::move(row));
 			return true;
 		}
-		if (line.starts_with("BURN_CREDIT "))
+		const bool anInheritedCredit = line.starts_with("POISON_CREDIT ");
+		if (anInheritedCredit || line.starts_with("BURN_CREDIT "))
 		{
-			std::istringstream input(line.substr(12));
-			uint64_t matchId, sequence;
+			std::istringstream input(line.substr(anInheritedCredit ? 14 : 12));
+			uint64_t matchId, sequence, child = 0;
 			int from, source;
 			std::string extra;
-			if (!(input >> matchId >> from >> sequence >> source) || !matchId || !sequence ||
+			if (!(input >> matchId >> from >> sequence) ||
+				(anInheritedCredit && (!(input >> child) || !child)) || !(input >> source) || !matchId || !sequence ||
 				from < 1 || from > 4 || source < SEED_PEASHOOTER || source >= NUM_SEEDS_IN_CHOOSER || (input >> extra))
 				return false;
 			if (!gLawnApp || !gLawnApp->GetPlantStarSave())
 				return true;
-			if (appliedBurnCredits.emplace(matchId, from, sequence).second)
+			if (appliedElementCredits.emplace(matchId, from, sequence, child).second)
 			{
 				gLawnApp->RecordPlantStat(static_cast<SeedType>(source), PlantStarStat::ZombiesKilled, 1);
 				gLawnApp->SavePlantStars();
 			}
-			Queue(std::format("ACKBC {} {} {}\n", matchId, from, sequence), now);
+			Queue(anInheritedCredit ? std::format("ACKPC {} {} {} {}\n", matchId, from, sequence, child) :
+				std::format("ACKBC {} {} {}\n", matchId, from, sequence), now);
 			return true;
 		}
 		if (line.starts_with("SPECTATE "))
@@ -1572,10 +1677,20 @@ struct RelayClient::State
 				yetiWave < 0 || yetiWave > waveCount || yetiSeat < 0 || yetiSeat > 4 ||
 				plantPicks < 0 || augmentRounds < 0 || augmentRounds > 16)
 				return false;
+			std::string mutatorId;
+			input >> mutatorId;
+			float stageProgress = 0.0f;
+			std::string extra;
+			if (!(input >> stageProgress) || !(stageProgress >= 0.0f && stageProgress <= 1.0f) || (input >> extra))
+				return false;
+			if (mutatorId.size() > 128 || mutatorId.find_first_not_of(
+				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
+				return false;
 			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
 				room.stage.waves.assign(static_cast<size_t>(waveCount), {});
 			room.hasStage = true;
 			room.stage.index = stageIndex;
+			room.stage.progress = stageProgress;
 			room.stage.total = totalStages;
 			room.stage.map = static_cast<StageMap>(mapId);
 			room.stage.rows = rows;
@@ -1587,6 +1702,8 @@ struct RelayClient::State
 			room.stage.lightningSeq = lightningSeq;
 			room.stage.plantPicks = plantPicks;
 			room.stage.augmentRounds = augmentRounds;
+			room.stage.activeMutatorId = mutatorId.empty() || mutatorId == "-" ? std::nullopt
+				: std::optional<std::string>(std::move(mutatorId));
 			return true;
 		}
 		if (line.starts_with("WAVE "))
@@ -1597,18 +1714,17 @@ struct RelayClient::State
 			if (!(input >> waveIndex >> list) || !room.hasStage ||
 				waveIndex < 1 || waveIndex > room.stage.waveCount)
 				return false;
-			std::vector<ZombieType> zombies;
+			std::vector<ZombieSpawn> zombies;
 			if (list != "-")
 			{
 				std::istringstream items(list);
 				std::string token;
 				while (std::getline(items, token, ','))
 				{
-					int kind = -1;
-					try { kind = std::stoi(token); } catch (...) { return false; }
-					if (kind < ZOMBIE_NORMAL || kind >= NUM_ZOMBIE_TYPES)
+					ZombieSpawn spawn;
+					if (!ReadRelaySpawn(token, spawn))
 						return false;
-					zombies.push_back(static_cast<ZombieType>(kind));
+					zombies.push_back(spawn);
 				}
 			}
 			if (static_cast<int>(room.stage.waves.size()) < room.stage.waveCount)
@@ -1737,17 +1853,20 @@ struct RelayClient::State
 						continue;
 					board.mIncomingRelayZombies.insert(board.ZombieGetID(zombie));
 					zombie->mBodyHealth = delivery.body;
-					if (zombie->mHelmHealth > delivery.helmet)
+					if (delivery.armor)
 					{
-						constexpr unsigned flags = (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) |
-							(1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH);
-						zombie->TakeHelmDamage(zombie->mHelmHealth - delivery.helmet, flags);
+						const auto& armor = *delivery.armor;
+						zombie->RestoreArmor(armor.helm, delivery.helmet, armor.extraHelm, armor.extraHelmHp,
+							armor.shield, delivery.shield, armor.enraged);
+						zombie->mInitialArmorExperience = armor.initialArmorExperience;
 					}
-					if (zombie->mShieldHealth > delivery.shield)
+					else
 					{
-						constexpr unsigned flags = (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) |
-							(1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH);
-						zombie->TakeShieldDamage(zombie->mShieldHealth - delivery.shield, flags);
+						constexpr unsigned flags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH);
+						if (zombie->mHelmHealth > delivery.helmet)
+							zombie->TakeHelmDamage(zombie->mHelmHealth - delivery.helmet, flags);
+						if (zombie->mShieldHealth > delivery.shield)
+							zombie->TakeShieldDamage(zombie->mShieldHealth - delivery.shield, flags);
 					}
 					const bool hasObject = (delivery.flags & 1U) != 0;
 					const bool postVault = (delivery.flags & 2U) != 0;
@@ -1765,7 +1884,7 @@ struct RelayClient::State
 						zombie->mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
 						zombie->StartWalkAnim(0);
 					}
-					else if (delivery.flags != 0 || zombie->mZombieType == ZOMBIE_GARGANTUAR ||
+					else if ((delivery.flags & ~RelayZombieVaseHasteMask) != 0 || zombie->mZombieType == ZOMBIE_GARGANTUAR ||
 						zombie->mZombieType == ZOMBIE_REDEYE_GARGANTUAR ||
 						zombie->mZombieType == ZOMBIE_LADDER ||
 						zombie->mZombieType == ZOMBIE_POGO ||
@@ -1774,14 +1893,15 @@ struct RelayClient::State
 						if (!hasObject)
 							zombie->mHasObject = false;
 					}
+					if (roomMode && board.HasVaseDropMutator())
+						board.SetVaseDropHaste(zombie, (delivery.flags & RelayZombieVaseHasteMask) >> RelayZombieVaseHasteShift);
 					zombie->mChilledCounter = delivery.chill;
-					zombie->mFreezeMeter = static_cast<float>(delivery.freezeMeterBp) / 10000.0f;
-					zombie->mFreezeImmuneCounter = delivery.freezeImmune;
-					zombie->mFreezeDecayDelayCounter = delivery.freezeMeterBp > 0 ? FreezeRules::DecayDelay : 0;
-					zombie->mBurnState = delivery.burn;
-					if (roomMode && delivery.burn.IsBurning() && delivery.burn.mOwnerPlayerId > 0)
-						incomingBurns.insert_or_assign(board.ZombieGetID(zombie),
-							IncomingBurn{delivery.id, delivery.burn.mSource, delivery.burn.mOwnerPlayerId});
+					zombie->RestoreElement(delivery.element);
+					const auto& element = delivery.element;
+					if (roomMode && element.owner > 0 &&
+						(element.IsActive(ElementType::Fire) || element.IsActive(ElementType::Poison)))
+						incomingElements.insert_or_assign(board.ZombieGetID(zombie),
+							IncomingElement{delivery.id, element.triggerPlant, element.owner});
 					zombie->UpdateAnimSpeed();
 					spawnedZombies.insert(delivery.id);
 				}
@@ -1857,7 +1977,7 @@ struct RelayClient::State
 			}
 			return true;
 		}
-		if (roomMode && (command == "BURNKILLED" || command == "ICECASTED"))
+		if (roomMode && (command == "BURNKILLED" || command == "POISONKILLED" || command == "ICECASTED"))
 		{
 			uint64_t requestId;
 			if (!(input >> requestId))
@@ -1947,38 +2067,26 @@ struct RelayClient::State
 			IsBreachableRelayZombie(delivery.kind) &&
 			delivery.row >= 0 && delivery.row < 6 && delivery.body > 0 && delivery.helmet >= 0 && delivery.chill >= 0)
 		{
-			if (input >> delivery.freezeMeterBp)
+			int retiredGauge = 0, retiredImmunity = 0;
+			if (roomMode)
 			{
-				if (!(input >> delivery.freezeImmune) ||
-					delivery.freezeMeterBp < 0 || delivery.freezeMeterBp > 10000 || delivery.freezeImmune < 0)
-				{
-					SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay rejected a request: %s", line.c_str());
+				if (!(input >> retiredGauge >> retiredImmunity >> delivery.shield >> delivery.flags) ||
+					retiredGauge != 0 || retiredImmunity != 0 || delivery.shield < 0 ||
+					!ReadRelayElement(input, delivery.element))
 					return false;
-				}
+			}
+			else if (input >> retiredGauge)
+			{
+				if (!(input >> retiredImmunity) || retiredGauge < 0 || retiredGauge > 10000 || retiredImmunity < 0)
+					return false;
 				if (input >> delivery.shield)
 				{
 					if (!(input >> delivery.flags) || delivery.shield < 0)
-					{
-						SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay rejected a request: %s", line.c_str());
 						return false;
-					}
-					input >> std::ws;
-					if (!input.eof())
-					{
-						std::string tag, extra;
-						int source;
-						auto& burn = delivery.burn;
-						if (!(input >> tag >> burn.mMeterBp >> burn.mDecayDelay >> burn.mTicksLeft >>
-							burn.mDamageLeft >> burn.mDamageTotal >> burn.mImmuneTicks >> source >> burn.mOwnerPlayerId) ||
-							tag != "BURN" || (input >> extra) || burn.mOwnerPlayerId == 0 || burn.mOwnerPlayerId > 4 ||
-							source < SEED_NONE || source >= NUM_SEEDS_IN_CHOOSER)
-							return false;
-						burn.mSource = static_cast<SeedType>(source);
-						if (!burn.IsValid())
-							return false;
-					}
 				}
 			}
+			if (!ReadRelayArmor(input, delivery.armor, delivery.kind, delivery.helmet, delivery.shield))
+				return false;
 			deliveries.push_back(delivery);
 			return true;
 		}
@@ -2443,10 +2551,12 @@ void RelayClient::PollRoom(Board* board)
 		(*state.room.cardGiftSeats & (1U << (state.room.self - 1))) == 0 &&
 		!state.Queue(state.BattleLine("CARDREADY"), now))
 		return;
-	if (board && !BlocksBattle() && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen() &&
+	const bool aSunflowerStage = board && board->HasProtectSunflowerMutator();
+	if (board && (!aSunflowerStage || state.damage.epoch != 0) &&
+		!BlocksBattle() && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen() &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
-		if (!state.QueueClear(now))
+		if (!state.QueueClear(now, aSunflowerStage ? std::optional(board->IsGoldenSunflowerAlive()) : std::nullopt))
 			return;
 	}
 	const auto sync = state.supportsDefeatScene ? "SYNC RESULTS ANIM\n" : (state.supportsResults ? "SYNC RESULTS\n" : "SYNC\n");
@@ -2574,9 +2684,9 @@ void RelayClient::NotifyBoardRebuilt()
 	{
 		state.damage.rebuilding = true;
 		state.damage.local = state.damage.accepted;
-		state.damage.burns.clear();
+		state.damage.elements.clear();
 		state.damage.ice.clear();
-		state.incomingBurns.clear();
+		state.incomingElements.clear();
 		state.clearSent.reset();
 	}
 	state.damage.boardCreated = true;
@@ -2627,23 +2737,31 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie)
 	if (mState->match != 'R')
 		return true;
 	const auto id = mState->nextRequest++;
-	const int freezeMeterBp = std::clamp(static_cast<int>(std::lround(zombie.mFreezeMeter * 10000.0f)), 0, 10000);
-	const int freezeImmune = std::max(zombie.mFreezeImmuneCounter, 0);
 	const int shieldHp = std::max(zombie.mShieldHealth, 0);
 	unsigned flags = zombie.mHasObject ? 1U : 0U;
 	if (zombie.mZombieType == ZOMBIE_POLEVAULTER && zombie.mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_POST_VAULT)
 		flags |= 2U;
 	if (zombie.mZombieType == ZOMBIE_BALLOON && zombie.mZombiePhase != ZombiePhase::PHASE_BALLOON_FLYING)
 		flags |= 4U;
-	auto command = std::format("BREACH {} {} {} {} {} {} {} {} {} {}", id, static_cast<int>(zombie.mZombieType),
+	if (mState->roomMode)
+		flags |= static_cast<unsigned>(board.VaseDropHasteTicks(&zombie)) << RelayZombieVaseHasteShift;
+	auto command = std::format("BREACH {} {} {} {} {} {} 0 0 {} {}", id, static_cast<int>(zombie.mZombieType),
 		zombie.mRow, std::max(zombie.mBodyHealth, 1), std::max(zombie.mHelmHealth, 0), std::max(zombie.mChilledCounter, 0),
-		freezeMeterBp, freezeImmune, shieldHp, flags);
-	const auto& burn = zombie.mBurnState;
-	if (burn.mMeterBp > 0 || burn.IsBurning() || burn.mImmuneTicks > 0)
+		shieldHp, flags);
+	if (mState->roomMode)
 	{
-		command += std::format(" BURN {} {} {} {} {} {} {} {}", burn.mMeterBp, burn.mDecayDelay, burn.mTicksLeft,
-			burn.mDamageLeft, burn.mDamageTotal, burn.mImmuneTicks, static_cast<int>(burn.mSource), burn.mOwnerPlayerId);
+		const auto& element = zombie.mElement;
+		command += std::format(" ELEMENT {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+			static_cast<int>(element.type), static_cast<int>(element.state), element.gaugeBp, element.ticks,
+			element.decayTicks, element.poisonExtendedTicks, element.dotRemainingScaled, static_cast<int>(element.triggerPlant),
+			element.owner, element.dotRateScaled, element.dotCarryScaled, element.frostbite ? 1 : 0,
+			element.corrosionTicks, element.mistSlowTicks);
 	}
+	const auto helm = zombie.mHelmHealth > 0 ? zombie.mHelmType : HELMTYPE_NONE;
+	const auto shield = shieldHp > 0 ? zombie.mShieldType : SHIELDTYPE_NONE;
+	command += std::format(" ARMOR {} {} {} {} {} {}", static_cast<int>(helm),
+		static_cast<int>(zombie.mExtraHelmType), zombie.mExtraHelmHealth, static_cast<int>(shield),
+		zombie.mIsEnraged || zombie.mZombiePhase == PHASE_NEWSPAPER_MAD ? 1 : 0, zombie.mInitialArmorExperience);
 	auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id, State::Request{std::move(line), zombieId, 0}).first;
 	if (mState->joined && !mState->replayAfter)
@@ -2651,32 +2769,48 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie)
 	return true;
 }
 
-void RelayClient::ReportBurnKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
-	bool theAwardExperience, bool theAwardStar)
+void RelayClient::ReportElementKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
+	bool theAwardExperience, bool theAwardStar, int theArmorExperience)
 {
 	auto& state = *mState;
-	const auto transfer = state.incomingBurns.find(theZombie);
-	if (transfer == state.incomingBurns.end() || state.room.phase != 'P' || state.roomClosed ||
+	const auto transfer = state.incomingElements.find(theZombie);
+	if (transfer == state.incomingElements.end() || transfer->second.source != theSource ||
+		transfer->second.owner != theOwnerPlayerId || state.room.phase != 'P' || state.roomClosed ||
 		!state.departing.empty() || theKind < ZOMBIE_NORMAL || theKind >= NUM_ZOMBIE_TYPES ||
 		(!theAwardExperience && !theAwardStar))
 		return;
 	const auto [from, sequence] = transfer->second.id;
 	const auto id = state.nextRequest++;
-	auto line = state.BattleLine(std::format("BURNKILL {} {} {} {} {} {} {}", id, from, sequence,
-		static_cast<int>(theSource), theOwnerPlayerId, theAwardExperience ? 1 : 0, theAwardStar ? 1 : 0));
+	auto line = state.BattleLine(transfer->second.inheritedPoison ?
+		std::format("POISONKILL {} {} {} {} {} {} {} {} {} {}", id, from, sequence, static_cast<uint32_t>(theZombie),
+			static_cast<int>(theKind), static_cast<int>(theSource), theOwnerPlayerId, theAwardExperience ? 1 : 0, theAwardStar ? 1 : 0, theArmorExperience) :
+		std::format("BURNKILL {} {} {} {} {} {} {}", id, from, sequence,
+			static_cast<int>(theSource), theOwnerPlayerId, theAwardExperience ? 1 : 0, theAwardStar ? 1 : 0));
 	const auto request = state.pending.emplace(id, State::Request{std::move(line), std::nullopt}).first;
 	if (state.joined && !state.replayAfter)
 		state.Queue(request->second.line);
 }
 
-void RelayClient::ReportKill(ZombieType type)
+void RelayClient::InheritPoisonCredit(ZombieID theChild, ZombieID theParent, SeedType theSource, int theOwnerPlayerId)
 {
+	auto& aTransfers = mState->incomingElements;
+	const auto aParent = aTransfers.find(theParent);
+	if (aParent == aTransfers.end() || aParent->second.source != theSource || aParent->second.owner != theOwnerPlayerId)
+		return;
+	auto aCredit = aParent->second;
+	aCredit.inheritedPoison = true;
+	aTransfers.insert_or_assign(theChild, aCredit);
+}
+
+void RelayClient::ReportKill(const Zombie& theZombie)
+{
+	const auto type = theZombie.mZombieType;
 	auto& state = *mState;
 	if (!state.room.hasProgress || state.room.phase != 'P' || state.room.result != 'R' ||
 		state.match != 'R' || state.roomClosed || !state.departing.empty() ||
 		type < ZOMBIE_NORMAL || type >= NUM_ZOMBIE_TYPES)
 		return;
-	state.pendingKills.push_back({state.nextKillSequence++, type});
+	state.pendingKills.push_back({state.nextKillSequence++, type, theZombie.mInitialArmorExperience});
 }
 
 void RelayClient::RecordZombieDamage(uint32_t amount)
@@ -2685,16 +2819,17 @@ void RelayClient::RecordZombieDamage(uint32_t amount)
 		AccumulateDamage(mState->damage.local, amount);
 }
 
-void RelayClient::RecordTransferredBurnDamage(ZombieID zombie, SeedType source, int ownerPlayerId, uint32_t amount)
+void RelayClient::RecordTransferredElementDamage(ZombieID zombie, SeedType source, int ownerPlayerId, uint32_t amount)
 {
 	auto& state = *mState;
 	if (!amount || !state.RecordsDamage())
 		return;
-	const auto transfer = state.incomingBurns.find(zombie);
-	if (transfer == state.incomingBurns.end() || transfer->second.source != source || transfer->second.owner != ownerPlayerId)
+	const auto transfer = state.incomingElements.find(zombie);
+	if (transfer == state.incomingElements.end() || transfer->second.inheritedPoison ||
+		transfer->second.source != source || transfer->second.owner != ownerPlayerId)
 		return;
 	const auto [from, sequence] = transfer->second.id;
-	AccumulateDamage(state.damage.burns[{from, sequence, source, ownerPlayerId}].amount, amount);
+	AccumulateDamage(state.damage.elements[{from, sequence, source, ownerPlayerId}].amount, amount);
 }
 
 void RelayClient::RecordRemoteIceDamage(int ownerPlayerId, uint64_t sequence, uint32_t amount)

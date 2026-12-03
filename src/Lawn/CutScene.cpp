@@ -72,6 +72,8 @@ static const int	TimeGraveStoneStart				= 6000;
 static const int	TimeGraveStoneEnd				= 7000;
 static const int	TimeReadySetPlantStart			= 6000;
 static const int	TimeReadySetPlantEnd			= 7830;
+static constexpr int MutatorSpinTicks = 140;
+static constexpr int MutatorRevealEndTick = 240;
 static const int	TimeFogRollIn					= 5950;
 //static const int	TimeCrazyDaveEnterStart			= 6500;
 //static const int	TimeCrazyDaveEnterEnd			= 7250;
@@ -341,6 +343,8 @@ void CutScene::PreloadResources()
 	mPreloaded = true;
 
 	mLoadedResourceNames.clear();
+	if (mBoard->HasVaseDropMutator())
+		mBoard->PreloadVaseDropResources();
 
 	PerfTimer aTimer;
 	aTimer.Start();
@@ -410,7 +414,7 @@ void CutScene::PreloadResources()
 	{
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_SODROLL, true);
 	}
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_PORTAL_COMBAT)
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_PORTAL_COMBAT || mBoard->HasRelayPortalMutator())
 	{
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_PORTAL_CIRCLE, true);
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_PORTAL_SQUARE, true);
@@ -682,6 +686,7 @@ bool CutScene::CanGetPacketUpgrade(int theUpgradeIndex)
 
 void CutScene::StartLevelIntro()
 {
+	mMutatorRevealTicks = 0;
 	mCutsceneTime = 0;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X, -IMAGE_SEEDBANK->GetHeight());
 	mBoard->mMenuButton->mBtnNoDraw = true;
@@ -1312,14 +1317,7 @@ void CutScene::AnimateBoard()
 	// Ready Set Plant animation
 	int aTimeReadySetPlant = TimeReadySetPlantStart + mLawnMowerTime + mSodTime + mGraveStoneTime + mCrazyDaveTime + mFogTime + mBossTime;
 	if (mReadySetPlantTime > 0 && mCutsceneTime == aTimeReadySetPlant)
-	{
-		mApp->AddReanimation(400, 324, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_SCREEN_FADE, 0, 0), ReanimationType::REANIM_READYSETPLANT);
-		mApp->PlaySample(SOUND_READYSETPLANT);
-		if (!mApp->IsFinalBossLevel())
-		{
-			mApp->mMusic->FadeOut(150);
-		}
-	}
+		PlayReadySetPlant();
 	if (mReadySetPlantTime == 0 && mCutsceneTime == aTimeReadySetPlant - 2000)
 	{
 		if (!mApp->IsFinalBossLevel())
@@ -1377,6 +1375,31 @@ bool CutScene::IsShowingCrazyDave()
 	return mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && (mCrazyDaveTime > 0 && mCutsceneTime < TimePanRightEnd + mCrazyDaveTime);
 }
 
+void CutScene::StartAugmentTestIntro()
+{
+	mCutsceneTime = 0;
+	mMutatorRevealTicks = 0;
+	mBoard->mMenuButton->mBtnNoDraw = true;
+}
+
+bool CutScene::AdvanceMutatorReveal()
+{
+	if (mMutatorRevealTicks >= MutatorRevealEndTick ||
+		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
+			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() && !mBoard->HasVaseDropMutator()))
+		return false;
+	++mMutatorRevealTicks;
+	return true;
+}
+
+void CutScene::PlayReadySetPlant()
+{
+	mApp->AddReanimation(400, 324, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_SCREEN_FADE, 0, 0), ReanimationType::REANIM_READYSETPLANT);
+	mApp->PlaySample(SOUND_READYSETPLANT);
+	if (!mApp->IsFinalBossLevel())
+		mApp->mMusic->FadeOut(150);
+}
+
 void CutScene::Update()
 {
 	if (mPreUpdatingBoard)
@@ -1399,6 +1422,21 @@ void CutScene::Update()
 
 	if (mApp->mGameScene != GameScenes::SCENE_LEVEL_INTRO || mBoard->mBoardUpdateCounter <= 1) // the first frame is drawn after the first update tick, so defer one tick deterministically
 		return;
+
+	if (mApp->mAugmentTestActive)
+	{
+		if (AdvanceMutatorReveal())
+			return;
+		mCutsceneTime += 10;
+		if (mCutsceneTime == 10)
+			PlayReadySetPlant();
+		else if (mCutsceneTime > TimeReadySetPlantEnd - TimeReadySetPlantStart)
+		{
+			mBoard->mMenuButton->mBtnNoDraw = false;
+			mApp->StartPlaying();
+		}
+		return;
+	}
 
 	if (!mPreloaded)
 	{
@@ -1435,6 +1473,10 @@ void CutScene::Update()
 	}
 	if (!aCutsceneTimeStop)
 	{
+		const int aReadyTime = TimeReadySetPlantStart + mLawnMowerTime + mSodTime + mGraveStoneTime +
+			mCrazyDaveTime + mFogTime + mBossTime;
+		if (mReadySetPlantTime > 0 && mCutsceneTime + 10 == aReadyTime && AdvanceMutatorReveal())
+			return;
 		mCutsceneTime += 10;
 		if (mCutsceneTime == TimeSeedChoserSlideOnEnd + mCrazyDaveTime && mBoard->ChooseSeedsOnCurrentLevel())
 		{
@@ -1458,6 +1500,77 @@ void CutScene::Update()
 	}
 
 	AnimateBoard();
+}
+
+void CutScene::DrawMutatorReveal(Graphics* g)
+{
+	if (mApp->mGameScene != SCENE_LEVEL_INTRO || mMutatorRevealTicks <= 0 ||
+		mMutatorRevealTicks >= MutatorRevealEndTick)
+		return;
+
+	Graphics aGraphics(*g);
+	aGraphics.SetColor(Color(8, 14, 12, 178));
+	aGraphics.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	const int aCenterX = BOARD_WIDTH / 2;
+	constexpr int aTop = 220;
+	if (mMutatorRevealTicks < MutatorSpinTicks)
+	{
+		// Five card backs cycle at decreasing speed. This decorative motion has no RNG.
+		const float t = mMutatorRevealTicks / static_cast<float>(MutatorSpinTicks);
+		const int aOffset = static_cast<int>(15 * 88 * t * (2.0f - t)) % 88;
+		Graphics aCards(aGraphics);
+		aCards.ClipRect(aCenterX - 222, aTop, 444, 112);
+		for (int i = -3; i <= 3; ++i)
+		{
+			const int x = aCenterX + i * 88 - 37 - aOffset;
+			const bool aSelected = x <= aCenterX && x + 74 > aCenterX;
+			aCards.SetColor(aSelected ? Color(73, 88, 75) : Color(35, 43, 39));
+			aCards.FillRect(x, aTop, 74, 112);
+			aCards.SetColor(aSelected ? Color(255, 213, 129) : Color(105, 126, 116));
+			aCards.DrawRect(x, aTop, 73, 111);
+			aCards.DrawRect(x + 17, aTop + 31, 39, 49);
+		}
+		aGraphics.SetColor(Color(255, 213, 129));
+		aGraphics.FillRect(aCenterX - 2, aTop - 8, 5, 7);
+		return;
+	}
+
+	aGraphics.SetColor(Color(54, 70, 59));
+	aGraphics.FillRect(aCenterX - 194, aTop, 388, 112);
+	aGraphics.SetColor(Color(255, 213, 129));
+	aGraphics.DrawRect(aCenterX - 194, aTop, 387, 111);
+	aGraphics.DrawRect(aCenterX - 189, aTop + 5, 377, 101);
+	const bool aProtectSunflower = mBoard->HasProtectSunflowerMutator();
+	std::string aName, aRule;
+	if (aProtectSunflower)
+	{
+		aName = mApp->GetString("RELAY_MUTATOR_PROTECT_SUNFLOWER", "Protect the Sunflower");
+		aRule = mApp->GetString("RELAY_MUTATOR_PROTECT_SUNFLOWER_RULE", "Keep every golden sunflower alive for a Prismatic Hex.");
+	}
+	else if (mBoard->HasAcidRainMutator())
+	{
+		aName = mApp->GetString("RELAY_MUTATOR_ACID_RAIN", "Acid Rain");
+		aRule = mApp->GetString("RELAY_MUTATOR_ACID_RAIN_RULE", "Shelter under Umbrella Leaves to avoid corrosive rain.");
+	}
+	else if (mBoard->HasVaseDropMutator())
+	{
+		aName = mApp->GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
+		aRule = mApp->GetString("RELAY_MUTATOR_VASE_DROP_RULE", "Break vases for plants, sun, or surprise zombies.");
+	}
+	else if (mBoard->HasRandomProjectilesMutator())
+	{
+		aName = mApp->GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
+		aRule = mApp->GetString("RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster.");
+	}
+	else
+	{
+		aName = mApp->GetString("RELAY_MUTATOR_PORTAL", "Portal Combat");
+		aRule = mApp->GetString("RELAY_MUTATOR_PORTAL_RULE", "Matching gates redirect zombies, shots, and lawn mowers.");
+	}
+	PvzpDrawString(&aGraphics, aName,
+		aCenterX, aTop + 45, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 227, 158), DS_ALIGN_CENTER);
+	PvzpDrawString(&aGraphics, aRule,
+		aCenterX, aTop + 79, FONT_BRIANNETOD12, Color(231, 239, 223), DS_ALIGN_CENTER);
 }
 
 void CutScene::StartZombiesWon(bool thePlaySound)

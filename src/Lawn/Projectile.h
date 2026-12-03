@@ -25,6 +25,7 @@
 #include <cstdint>
 #include "../ConstEnums.h"
 #include "GameObject.h"
+#include "System/PlantCriticalHits.h"
 
 class Plant;
 class Zombie;
@@ -49,6 +50,8 @@ public:
 	int                     mFreezeBuildupPercent = 0;
 	bool                    mColdDamage = false;
 	int                     mSplashDamage = 0;
+	DamageTag               mDirectDamageTag = DamageTag::Normal;
+	int                     mDirectElementBuildupPercent = 0;
 };
 extern const ProjectileDefinition gProjectileDefinition[NUM_PROJECTILES];
 
@@ -85,6 +88,7 @@ public:
 	int32_t                 mLastPortalX;
 	bool                    mIsBigPea;
 	SeedType                mSourcePlant = SEED_NONE;
+	int32_t                 mSourceSeat = -1;
 	int                     mSlotMachinePercent = 0;
 	int32_t                 mSourcePlantId = -1;
 	int8_t                  mStarLevelOverride = -1;
@@ -121,12 +125,21 @@ public:
 	int32_t                 mGatlingTailArmorPercent = 0;
 	int32_t                 mCattailSpikeSpeedPercent = 0;
 	int32_t                 mCobFlightReducePercent = 0;
+	bool                    mSourceStatsCaptured = false;
+	int64_t                 mSourceDamageBonusPercent = 0;
+	int                     mSourceLocalDamageBonusPercent = 0;
+	int64_t                 mSnowPeaChilledDamageBonusPercent = 0;
+	bool                    mSnowPeaIcebreaker = false;
+	bool                    mFinalExecutionDamagePenalty = false;
+	PlantDamageCritSnapshot mDamageCrit;
 
 public:
 	Projectile();
 	~Projectile();
 
 	void                    ProjectileInitialize(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, bool theIsSniper = false);
+	void                    CaptureSourceStats();
+	const PlantDamageCritSnapshot* GetDamageCritSnapshot() const;
 	void                    Update();
 	void                    Draw(Graphics* g);
 	void                    DrawShadow(Graphics* g);
@@ -145,15 +158,16 @@ public:
 	bool                    CanRicochetTo(Zombie* theZombie);
 	void                    UpdateRicochetMotion();
 	void                    AttachFirePeaAnimation();
-	const ProjectileDefinition&   GetProjectileDef();
+	const ProjectileDefinition&   GetProjectileDef() const;
+	bool                    IsCobCannonArtillery() const { return mProjectileType == ProjectileType::PROJECTILE_COBBIG && mSourcePlant == SeedType::SEED_COBCANNON; }
 	unsigned int            GetDamageFlags(Zombie* theZombie/* = nullptr*/);
-	int                     GetFreezeBuildupPercent(bool theDirectHit);
+	int                     GetFreezeBuildupPercent() const;
+	int                     GetElementBuildupPercent() const;
 	bool                    IsMelonProjectile() const;
 	Rect                    GetProjectileRect();
 	void                    UpdateNormalMotion();
 	Plant*                  FindCollisionTargetPlant();
 	bool                    ConvertToFireball(int theGridX, int theTorchwoodDirectPercent = 0, bool theBlueFire = false);
-	bool                    ConvertToPea(int theGridX);
 	bool                    IsSplashDamage(Zombie* theZombie/* = nullptr*/);
 	void                    PlayImpactSound(Zombie* theZombie);
 	bool                    IsZombieHitBySplash(Zombie* theZombie);

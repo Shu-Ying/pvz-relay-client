@@ -111,7 +111,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +33% health, attack speed, damage and projectile speed, plus a 33% chance to deal double damage.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
-	 "RELAY_PERK_SLOT_MACHINE", "{}% more health and damage for plants from the highlighted slots. Planting changes that slot to a random card.",
+	 "RELAY_PERK_SLOT_MACHINE", "Slots that reroll after planting (from the left): {1}. Keep key cards elsewhere. Plants from these slots gain +{0}% max health and damage.",
 	 RelayPerkEffect::SlotMachine, 11, 1, {}, {}, RelayPerkQuality::None, {11, 22, 33}},
 	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
 	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
@@ -194,6 +194,15 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		return theApp->GetString(thePerk.descriptionKey, thePerk.description);
 	}
 	const auto aText = theApp->GetString(thePerk.descriptionKey, thePerk.description);
+	if (thePerk.effect == RelayPerkEffect::SlotMachine)
+	{
+		const int aSlotCount = std::max(1, static_cast<int>(theQuality));
+		const auto aSlots = aSlotCount == 1 ? std::string("1") : std::format("1-{}", aSlotCount);
+		const int aPercent = thePerk.Percent(theQuality);
+		const std::string_view aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos ?
+			std::string_view(aText) : thePerk.description;
+		return std::vformat(aFormat, std::make_format_args(aPercent, aSlots));
+	}
 	if (!thePerk.IsCommon())
 		return aText;
 	const int aPercent = thePerk.Percent(theQuality);

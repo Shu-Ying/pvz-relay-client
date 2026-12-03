@@ -111,6 +111,13 @@ public:
 	int                         mDestY;                     //+0x164
 	std::unique_ptr<ZombatarWidget>     mZombatarWidget;       //+0x168
 	std::unique_ptr<AchievementsWidget> mAchievementsWidget;   //+0x16C
+#ifdef __ANDROID__
+	uint64_t                    mAugmentHoldStarted = 0;
+	uint64_t                    mAugmentHoldFingers[2]{};
+	bool                        mSuppressAchievementsClick = false;
+	void                        UpdateAugmentTestGesture();
+#endif
+	bool                        CanRevealAugmentTest() const;
 
 public:
 	GameSelector(LawnApp* theApp);

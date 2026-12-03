@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace AttributeResolution
 {
@@ -29,6 +30,16 @@ inline double ResolveAdditiveValueDouble(
 	return (theBaseValue + theFlatBonusSum) * (1.0 + theGeneralBonusSum) * theIndependentMultiplierProduct;
 }
 
+inline int RoundPositiveValue(double theValue)
+{
+	constexpr int aMax = std::numeric_limits<int>::max();
+	if (!(theValue > 1.0))
+		return 1;
+	if (theValue >= aMax)
+		return aMax;
+	return static_cast<int>(std::lround(theValue));
+}
+
 inline int ResolveAdditiveValue(
 	int theBaseValue,
 	double theFlatBonusSum = 0.0,
@@ -42,14 +53,14 @@ inline int ResolveAdditiveValue(
 		theFlatBonusSum,
 		theGeneralBonusSum,
 		theIndependentMultiplierProduct);
-	return std::max(1, static_cast<int>(std::lround(aResolved)));
+	return RoundPositiveValue(aResolved);
 }
 
 inline int ApplyIndependentMultiplier(int theValue, double theIndependentMultiplier)
 {
 	if (theValue <= 0)
 		return 0;
-	return std::max(1, static_cast<int>(std::lround(static_cast<double>(theValue) * theIndependentMultiplier)));
+	return RoundPositiveValue(static_cast<double>(theValue) * theIndependentMultiplier);
 }
 
 inline int RestoreExistingArmor(int theArmor, int theMaxArmor, int theRestoration)

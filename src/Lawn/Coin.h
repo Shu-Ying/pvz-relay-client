@@ -56,6 +56,8 @@ public:
 	SeedType                mUsableSeedType;
 	SeedType                mUsableSeedImitater = SEED_NONE;
 	bool                    mIsRelayGiftCard = false;
+	bool                    mIsVaseDropCard = false;
+	bool                    mVaseDropCardPickedUp = false;
 	int8_t                  mGiftStarLevel = -1;
 	int8_t                  mGiftImitaterStarLevel = -1;
 	PottedPlant             mPottedPlantSpec;

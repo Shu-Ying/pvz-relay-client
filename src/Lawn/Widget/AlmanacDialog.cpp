@@ -138,7 +138,7 @@ namespace
 				? theApp->GetString("ALMANAC_STAR_CACTUS_ONE", "+12% attack speed")
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_CACTUS_TWO", "Rise and retract in half the time. Popped balloons take 100 extra fall damage on land")
-					: theApp->GetString("ALMANAC_STAR_CACTUS_THREE", "Ground spikes hit up to 2 more targets for 60% damage. Front shields stop the spike");
+					: theApp->GetString("ALMANAC_STAR_CACTUS_THREE", "Ground spikes bypass front shields and hit up to 2 more targets for 60% damage");
 		case SEED_BLOVER:
 			return theStars == 0
 				? theApp->GetString("ALMANAC_STAR_BLOVER_ONE", "-15% recharge, fog stays away 30% longer")

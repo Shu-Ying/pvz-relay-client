@@ -1234,15 +1234,17 @@ void Board::InitZombieWaves()
 			{
 				const auto& aWave = aRoom.stage.waves[static_cast<size_t>(i)];
 				int aOut = 0;
-				for (const ZombieType aZombie : aWave)
+				const bool aAddYeti = aRoom.stage.yetiWave == i + 1 && aRoom.stage.yetiSeat == aRoom.self;
+				for (const auto& aSpawn : aWave)
 				{
-					if (aOut >= MAX_ZOMBIES_IN_WAVE - 1)
+					if (aOut >= MAX_ZOMBIES_IN_WAVE - 1 - static_cast<int>(aAddYeti))
 						break;
+					const ZombieType aZombie = aSpawn.kind;
 					mZombiesInWave[i][aOut++] = aZombie;
 					mZombieAllowed[aZombie] = true;
 					Zombie::PreloadZombieResources(aZombie);
 				}
-				if (aRoom.stage.yetiWave == i + 1 && aRoom.stage.yetiSeat == aRoom.self && aOut < MAX_ZOMBIES_IN_WAVE - 1)
+				if (aAddYeti)
 				{
 					mZombiesInWave[i][aOut++] = ZOMBIE_YETI;
 					mZombieAllowed[ZOMBIE_YETI] = true;
@@ -1355,6 +1357,7 @@ void Board::InitSurvivalStage()
 	mDoomRadiationFields.clear();
 	mPotatoScorchFields.clear();
 	mAbsoluteZeroFields.clear();
+	mElementMistFields.clear();
 	mPlantingStars.clear();
 	RefreshSeedPacketFromCursor();
 	mApp->mSoundSystem->GamePause(true);
@@ -1430,12 +1433,21 @@ void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
 
 void Board::InitLevel()
 {
+	mAcidRainUntilStart = 0;
+	mAcidRainTicksLeft = 0;
+	mAcidRainPlants.clear();
+	mAcidRainZombies.clear();
+	mGoldenSunflowerId = PlantID::PLANTID_NULL;
+	mGoldenFlowerPotId = PlantID::PLANTID_NULL;
+	mPortalMowerRows.clear();
+	mRelayPortalLayout = 0;
 	mChosenPlant = SEED_NONE;
 	mChosenSeedSlot = -1;
 	mTapDance.clear();
 	mDoomRadiationFields.clear();
 	mPotatoScorchFields.clear();
 	mAbsoluteZeroFields.clear();
+	mElementMistFields.clear();
 	mPlantingStars.clear();
 	mMainCounter = 0;
 	mNextWaveCooldown = 0;
@@ -2193,7 +2205,8 @@ void Board::StartIceShroomCast(const IceShroomCast& theCast)
 		for (Zombie* aZombie : mZombies)
 		{
 			if (aZombie->HitIceTrap(aDefinition.mSpecialDamage, theCast.mFlatDamage, theCast.mOwnerPlayerId,
-				theCast.mDamageBonusPercent, theCast.mAftershock, aDefinition.mFreezeBuildupPercent, theCast.mRelaySequence))
+				theCast.mDamageBonusPercent, theCast.mAftershock, aDefinition.mFreezeBuildupPercent,
+				theCast.mRelaySequence, theCast.mSourcePlantId))
 				++aFrozenCount;
 		}
 		if (aFrozenCount > 0 && IsLocalPlantOwner(theCast.mOwnerPlayerId) && !mApp->IsIZombieLevel())
@@ -2212,11 +2225,11 @@ void Board::ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePe
 	int aFrozenCount = 0;
 	for (Zombie* aZombie : mZombies)
 	{
-		if (!aZombie->CanReceiveMushroomDamage() || aZombie->mBurnState.IsBurning())
+		if (!aZombie->CanReceiveMushroomDamage() || aZombie->mElement.state != ElementState::Idle)
 			continue;
 		if (theRefreshChill)
 			aZombie->ApplyChillForTicks(AbsoluteZeroPulseInterval + 1);
-		if (aZombie->AddFreezeMeter(theFreezePercent))
+		if (aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId))
 		{
 			++aFrozenCount;
 			if (theCast.mAftershock)
@@ -2225,6 +2238,48 @@ void Board::ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePe
 	}
 	if (aFrozenCount > 0 && IsLocalPlantOwner(theCast.mOwnerPlayerId) && !mApp->IsIZombieLevel())
 		mApp->RecordPlantStat(SEED_ICESHROOM, PlantStarStat::ZombiesFrozen, aFrozenCount);
+}
+
+void Board::AddElementMist(int theCol, int theRow)
+{
+	const auto aField = std::find_if(mElementMistFields.begin(), mElementMistFields.end(),
+		[&](const ElementMistField& theField) { return theField.col == theCol && theField.row == theRow; });
+	if (aField != mElementMistFields.end())
+		aField->ticks = ZombieElementComponent::MistDuration;
+	else if (theCol >= 0 && theCol < MAX_GRID_SIZE_X && theRow >= 0 && theRow < MAX_GRID_SIZE_Y)
+		mElementMistFields.push_back({theCol, theRow, ZombieElementComponent::MistDuration});
+}
+
+void Board::UpdateElementMist()
+{
+	if (mElementMistFields.empty())
+		return;
+	for (Zombie* aZombie : mZombies)
+	{
+		if (aZombie->IsDeadOrDying() || aZombie->mMindControlled)
+			continue;
+		const int aCol = PixelToGridXKeepOnBoard(aZombie->mX + aZombie->mWidth / 2, aZombie->mY);
+		if (std::any_of(mElementMistFields.begin(), mElementMistFields.end(), [&](const ElementMistField& theField) {
+			return std::abs(theField.col - aCol) <= 1 && std::abs(theField.row - aZombie->mRow) <= 1;
+		}))
+			aZombie->mElement.mistSlowTicks = std::max(aZombie->mElement.mistSlowTicks, 2);
+	}
+	std::erase_if(mElementMistFields, [](ElementMistField& theField) { return --theField.ticks <= 0; });
+}
+
+void Board::DrawElementMist(Graphics* g)
+{
+	if (mElementMistFields.empty())
+		return;
+	for (const auto& aField : mElementMistFields)
+	{
+		g->SetColor(Color(164, 216, 238, std::min(42, aField.ticks)));
+		for (int aRow = std::max(0, aField.row - 1); aRow <= std::min((StageHasPool() ? 6 : 5) - 1, aField.row + 1); ++aRow)
+		{
+			for (int aCol = std::max(0, aField.col - 1); aCol <= std::min(MAX_GRID_SIZE_X - 1, aField.col + 1); ++aCol)
+				g->FillRect(GridToPixelX(aCol, aRow), GridToPixelY(aCol, aRow) + 20, LAWN_TILE_WIDTH, 60);
+		}
+	}
 }
 
 void Board::UpdateAbsoluteZero()
@@ -2237,7 +2292,8 @@ void Board::UpdateAbsoluteZero()
 		return;
 	}
 	constexpr unsigned int aDamageFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
-		(1U << DamageFlags::DAMAGE_FREEZE) | (1U << DamageFlags::DAMAGE_NO_CHILL) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT);
+		(1U << DamageFlags::DAMAGE_FREEZE) | (1U << DamageFlags::DAMAGE_NO_CHILL) |
+		(1U << DamageFlags::DAMAGE_PLANT_DIRECT) | (1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 	for (auto& aField : mAbsoluteZeroFields)
 	{
 		if (--aField.mRemainingTicks % AbsoluteZeroPulseInterval != 0)
@@ -2253,7 +2309,7 @@ void Board::UpdateAbsoluteZero()
 			const auto aBonus = aCast.mDamageBonusPercent + PlantTargetDamageBonusPercent(aZombie, aDamageFlags);
 			const int aDamage = AttributeResolution::ResolveAdditiveValue(AbsoluteZeroDamage, aCast.mFlatDamage, aBonus / 100.0);
 			aZombie->TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal, aCast.mOwnerPlayerId,
-				0, 0, -1, 0, false, -1, aCast.mRelaySequence);
+				0, 0, -1, 0, false, aCast.mSourcePlantId, aCast.mRelaySequence);
 		}
 	}
 	std::erase_if(mAbsoluteZeroFields, [](const AbsoluteZeroField& theField) { return theField.mRemainingTicks == 0; });
@@ -2348,7 +2404,7 @@ void Board::UpdatePotatoScorch()
 			const auto aBonus = aField.mDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
 			const int aDamage = AttributeResolution::ResolveAdditiveValue(PotatoScorchDamage, 0.0, aBonus / 100.0);
 			aTarget->TakeDamage(aDamage, aDamageFlags, SEED_POTATOMINE, DamageTag::Fire, aField.mOwnerPlayerId,
-				0, 0, -1, BurnState::ScorchPercent);
+				0, 0, -1, ZombieElementComponent::ScorchPercent);
 		}
 	}
 	std::erase_if(mPotatoScorchFields, [](const PotatoScorchField& theField) { return theField.mRemainingTicks <= 0; });
@@ -2371,6 +2427,8 @@ int Board::ProjectileLocalDamageBonus(const Projectile* theProjectile, bool theI
 {
 	if (!theProjectile)
 		return 0;
+	if (theProjectile->mSourceStatsCaptured)
+		return theProjectile->mSourceLocalDamageBonusPercent;
 	return ProjectileCaffeineDamage(theProjectile) +
 		(theIncludeFlowerPot ? FlowerPotDamagePercent(theProjectile->mSupportingFlowerPot) : 0) +
 		(theProjectile->mFromBoostedImitater ? ImitaterStars::BoostPercent : 0) + theProjectile->mSlotMachinePercent;
@@ -2379,13 +2437,14 @@ int Board::ProjectileLocalDamageBonus(const Projectile* theProjectile, bool theI
 int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit, const Zombie* theTarget, bool theBlockedBySecondaryArmor, unsigned int theDamageFlags, int theExposureAndWeaknessOverride, bool theIncludeFlowerPot)
 {
 	const SeedType aSource = RelayProjectileSource(theProjectile);
+	const bool aCaptured = theProjectile && theProjectile->mSourceStatsCaptured;
 	const PlantStarTier aStar = ActivePlantStarEffects(aSource, theProjectile ? theProjectile->mStarLevelOverride : -1);
-	int aExtraPercent = aSource != SEED_NONE ?
+	int64_t aExtraPercent = aSource != SEED_NONE ?
 		PlantTargetDamageBonusPercent(theTarget, theDamageFlags, theExposureAndWeaknessOverride) : 0;
-	if (aSource == SEED_SNOWPEA && theTarget &&
+	if (theProjectile && theProjectile->mProjectileType == ProjectileType::PROJECTILE_SNOWPEA && aSource == SEED_SNOWPEA && theTarget &&
 		(theTarget->mChilledCounter > 0 || theTarget->mIceTrapCounter > 0 || theTarget->kelpSlowTimer > 0 || theTarget->spikeSlowTimer > 0))
 	{
-		aExtraPercent += static_cast<int>(mApp->GetRelayPerks().SnowPeaChilledDamageBonusPercent());
+		aExtraPercent += aCaptured ? theProjectile->mSnowPeaChilledDamageBonusPercent : mApp->GetRelayPerks().SnowPeaChilledDamageBonusPercent();
 	}
 	if (theDirectHit)
 	{
@@ -2394,14 +2453,14 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		{
 			aExtraPercent += theProjectile->mSplitRearDamagePercent;
 			aExtraPercent += theProjectile->mGatlingTailDamagePercent;
-			if (theTarget && (theTarget->mHelmHealth > 0 || theTarget->mShieldHealth > 0))
+			if (theTarget && (theTarget->mHelmHealth > 0 || theTarget->mExtraHelmHealth > 0 || theTarget->mShieldHealth > 0))
 				aExtraPercent += theProjectile->mGatlingTailArmorPercent;
 			if (theTarget && theProjectile->mCabbageHealthyDamagePercent > 0)
 			{
 				const int64_t aCurrent = static_cast<int64_t>(std::max(0, theTarget->mBodyHealth)) +
-					std::max(0, theTarget->mHelmHealth) + std::max(0, theTarget->mShieldHealth);
+					std::max(0, theTarget->mHelmHealth) + theTarget->mExtraHelmHealth + std::max(0, theTarget->mShieldHealth);
 				const int64_t aMax = static_cast<int64_t>(theTarget->mBodyMaxHealth) +
-					theTarget->mHelmMaxHealth + theTarget->mShieldMaxHealth;
+					theTarget->mHelmMaxHealth + Zombie::LayeredHelmHealth(theTarget->mExtraHelmType) + theTarget->mShieldMaxHealth;
 				if (aCurrent * 100 >= aMax * CabbagePultStars::HealthyTargetPercent)
 					aExtraPercent += theProjectile->mCabbageHealthyDamagePercent;
 			}
@@ -2455,7 +2514,12 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		else if (aSource == SEED_CACTUS && theProjectile->mPiercedZombieIds[0] != ZombieID::ZOMBIEID_NULL)
 			anIndependentMultiplier = CactusStars::PierceDamageMultiplier;
 	}
-	return mApp->GetRelayPerks().Damage(theDamage, aSource, aExtraPercent + ChosenPlantBonusPercent(aSource), anIndependentMultiplier);
+	if (theProjectile && theProjectile->mIsRicochet)
+		anIndependentMultiplier *= ThreepeaterStars::RicochetDamageMultiplier;
+	const auto aSourceBonus = aCaptured ? theProjectile->mSourceDamageBonusPercent :
+		mApp->GetRelayPerks().DamageBonusPercent(aSource) + ChosenPlantBonusPercent(aSource);
+	return AttributeResolution::ResolveAdditiveValue(theDamage, 0.0,
+		static_cast<double>(aSourceBonus + aExtraPercent) / 100.0, anIndependentMultiplier);
 }
 
 SeedType Board::RelayProjectileSource(const Projectile* theProjectile) const
@@ -2491,7 +2555,7 @@ int Board::CorrosionBonusPercent(const Zombie* theTarget, unsigned int theDamage
 	const bool aShieldAbsorbs = theTarget->mShieldType != ShieldType::SHIELDTYPE_NONE && theTarget->mShieldHealth > 0 &&
 		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
 		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY));
-	const bool aHelmAbsorbs = theTarget->mHelmType != HelmType::HELMTYPE_NONE && theTarget->mHelmHealth > 0 &&
+	const bool aHelmAbsorbs = (theTarget->mHelmHealth > 0 || theTarget->mExtraHelmHealth > 0) &&
 		!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_HELM));
 	return aBaseBonus + ((aShieldAbsorbs || aHelmAbsorbs) ? anArmorExtra : 0);
 }
@@ -2662,6 +2726,14 @@ bool Board::IsCobCannonCompressed() const
 
 void Board::StartLevel()
 {
+	if (HasVaseDropMutator())
+		mVaseDropCountdown = RandRangeInt(1200, 1800);
+	if (HasAcidRainMutator())
+		ScheduleAcidRain();
+	if (HasProtectSunflowerMutator())
+		PlaceGoldenSunflower();
+	if (HasRelayPortalMutator())
+		PlaceRelayPortals();
 	SelectChosenPlant();
 	mCoinBankFadeCount = 0;
 	mApp->mLastLevelStats->Reset();
@@ -3156,7 +3228,7 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 			mApp->mGameMode != GameMode::GAMEMODE_INTRO &&
 			!(mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT))
 		{
-			aPlant->TriggerProductionEvent();
+			aPlant->TriggerProductionEvent(false);
 		}
 		if (!theSkipStarArmor && aStar.initialArmor > 0)
 		{
@@ -3371,6 +3443,7 @@ Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int the
 	Projectile* aProjectile = mProjectiles.DataArrayAlloc();
 	aProjectile->ProjectileInitialize(theX, theY, theRenderOrder, theRow, theProjectileType, theIsSniper);
 	aProjectile->mSourcePlant = theSourcePlant;
+	aProjectile->mSourceSeat = theSourcePlant == SEED_NONE ? -1 : LocalPlantOwnerId();
 	return aProjectile;
 }
 
@@ -3414,8 +3487,21 @@ ZombieType Board::GetIntroducedZombieType()
 	return ZombieType::ZOMBIE_INVALID;
 }
 
-ZombieType Board::PickGraveRisingZombieType()
+ZombieSpawn Board::PickGraveRisingZombieType()
 {
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().stage.progress >= 0.45f)
+	{
+		const bool aNight = StageHasGraveStones();
+		const ZombieSpawn aSpawns[] = {
+			{ZOMBIE_NORMAL}, {ZOMBIE_TRAFFIC_CONE}, {ZOMBIE_PAIL},
+			aNight ? ZombieSpawn{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER} :
+			StageHasPool() ? ZombieSpawn{ZOMBIE_DUCKY_TUBE, HELMTYPE_PAIL, HELMTYPE_PAIL} :
+			ZombieSpawn{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_DOOR},
+		};
+		PvzpWeightedArray aCandidates[] = {{0, 2000}, {1, 3000}, {2, aNight ? 0 : 2500}, {3, 2500}};
+		return aSpawns[PvzpPickFromWeightedArray(aCandidates, static_cast<int>(std::size(aCandidates)))];
+	}
+
 	PvzpWeightedArray aZombieWeightArray[ZombieType::NUM_ZOMBIE_TYPES];
 	int aCount = 2;
 	aZombieWeightArray[0].mItem = ZombieType::ZOMBIE_NORMAL;
@@ -3439,7 +3525,7 @@ ZombieType Board::PickGraveRisingZombieType()
 		}
 	}
 
-	return (ZombieType)PvzpPickFromWeightedArray(aZombieWeightArray, aCount);
+	return {static_cast<ZombieType>(PvzpPickFromWeightedArray(aZombieWeightArray, aCount))};
 }
 
 ZombieType Board::PickZombieType(int theZombiePoints, int theWaveIndex, ZombiePicker* theZombiePicker)
@@ -3531,7 +3617,7 @@ ZombieType Board::PickZombieType(int theZombiePoints, int theWaveIndex, ZombiePi
 
 bool Board::IsZombieTypePoolOnly(ZombieType theZombieType)
 {
-	return (theZombieType == ZombieType::ZOMBIE_SNORKEL || theZombieType == ZombieType::ZOMBIE_DOLPHIN_RIDER);
+	return theZombieType == ZOMBIE_DUCKY_TUBE || theZombieType == ZOMBIE_SNORKEL || theZombieType == ZOMBIE_DOLPHIN_RIDER;
 }
 
 bool Board::RowCanHaveZombieType(int theRow, ZombieType theZombieType)
@@ -3589,20 +3675,25 @@ bool Board::RowCanHaveZombieType(int theRow, ZombieType theZombieType)
 	return RowCanHaveZombies(theRow - 1) && RowCanHaveZombies(theRow + 1);
 }
 
-int Board::PickRowForNewZombie(ZombieType theZombieType)
+int Board::PickRowForNewZombie(ZombieType theZombieType, bool theLandOnly)
 {
+	auto aCanSpawn = [&](int theRow)
+	{
+		return RowCanHaveZombieType(theRow, theZombieType) && (!theLandOnly || mPlantRow[theRow] != PLANTROW_POOL);
+	};
 	// A rake that is attracting a zombie pulls the new zombie into its row
 	GridItem* aRake = GetRake();
-	if (aRake && aRake->mGridItemState == GridItemState::GRIDITEM_STATE_RAKE_ATTRACTING && RowCanHaveZombieType(aRake->mGridY, theZombieType))
+	if (aRake && aRake->mGridItemState == GridItemState::GRIDITEM_STATE_RAKE_ATTRACTING && aCanSpawn(aRake->mGridY))
 	{
 		aRake->mGridItemState = GridItemState::GRIDITEM_STATE_RAKE_WAITING;
 		PvzpUpdateSmoothArrayPick(mRowPickingArray, MAX_GRID_SIZE_Y, aRake->mGridY);
 		return aRake->mGridY;
 	}
 
+	const Plant* aGoldenSunflower = IsGoldenSunflowerAlive() ? mPlants.DataArrayTryToGet(mGoldenSunflowerId) : nullptr;
 	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; aRow++)
 	{
-		if (!RowCanHaveZombieType(aRow, theZombieType))
+		if (!aCanSpawn(aRow))
 		{
 			mRowPickingArray[aRow].mWeight = 0;
 		}
@@ -3636,6 +3727,8 @@ int Board::PickRowForNewZombie(ZombieType theZombieType)
 				mRowPickingArray[aRow].mWeight = 1.0f;
 			}
 		}
+		if (aGoldenSunflower && aGoldenSunflower->mRow == aRow)
+			mRowPickingArray[aRow].mWeight *= 2.5f;
 	}
 	return PvzpPickFromSmoothArray(mRowPickingArray, MAX_GRID_SIZE_Y);
 }
@@ -3696,6 +3789,14 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 			}
 		}
 	}
+	return aZombie;
+}
+
+Zombie* Board::AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave)
+{
+	auto* aZombie = AddZombieInRow(theSpawn.kind, theRow, theFromWave);
+	if (aZombie && theSpawn.HasArmor())
+		aZombie->EquipLayeredArmor(theSpawn.helm, theSpawn.extraHelm, theSpawn.shield);
 	return aZombie;
 }
 
@@ -4093,7 +4194,7 @@ Zombie* Board::ZombieHitTest(int theMouseX, int theMouseY)
 	Zombie* aRecord = nullptr;
 	for (Zombie* aZombie : mZombies)
 	{
-		if (aZombie->mDead || aZombie->IsDeadOrDying())
+		if (aZombie->mDead || aZombie->IsVaseDropTarget() || aZombie->IsDeadOrDying())
 			continue;
 
 		// ignore zombotany zombies shown during the level intro
@@ -5010,6 +5111,12 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 	}
 	else if (theCursorType == CursorType::CURSOR_TYPE_SHOVEL)
 	{
+		if (IsGoldenSunflower(aPlant) || IsGoldenFlowerPot(aPlant))
+		{
+			mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			ClearCursor();
+			return;
+		}
 		mApp->PlayFoley(FoleyType::FOLEY_USE_SHOVEL);
 		mPlantsShoveled++;
 		aPlant->Die();
@@ -5653,10 +5760,29 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 	return false;
 }
 
+static Rect AugmentTestButtonRect()
+{
+	return Rect(682, 41, 114, 44);
+}
+
+bool Board::HasAugmentTestButton() const
+{
+	return mApp->mAugmentTestEnabled && mApp->mGameScene == SCENE_PLAYING &&
+		(mApp->mAugmentTestActive || (mApp->IsLanAugmentTest() && !mApp->mRelay->SpectatorTarget() &&
+			!mApp->mRelay->BlocksBattle())) && !mLevelComplete;
+}
+
 void Board::MouseDown(int x, int y, int theClickCount)
 {
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
+	if (theClickCount > 0 && HasAugmentTestButton() && AugmentTestButtonRect().Contains(x, y) &&
+		mApp->GetDialogCount() == 0)
+	{
+		mIgnoreMouseUp = true;
+		mApp->ShowAugmentTest();
+		return;
+	}
 	if (auto* relay = mApp->mRelay.get())
 	{
 		if (mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() || relay->GetRoom().phase == 'F'))
@@ -6165,15 +6291,15 @@ void Board::SpawnZombiesFromPool()
 		PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(aGridArray, aGridArrayCount);
 		aGrid->mWeight = 0;
 
-		ZombieType aZombieType = PickGraveRisingZombieType();
-		Zombie* aZombie = AddZombieInRow(aZombieType, aGrid->mY, mCurrentWave);
+		const auto aSpawn = PickGraveRisingZombieType();
+		Zombie* aZombie = AddZombieInRow(aSpawn, aGrid->mY, mCurrentWave);
 		if (aZombie == nullptr)
 		{
 			return;
 		}
 
 		aZombie->RiseFromGrave(aGrid->mX, aGrid->mY);
-		aZombiePoints -= GetZombieDefinition(aZombieType).mZombieValue;
+		aZombiePoints -= GetZombieDefinition(aSpawn.kind).mZombieValue;
 		aZombiePoints = std::max(aZombiePoints, 1);
 	}
 }
@@ -6195,14 +6321,17 @@ void Board::SetupBungeeDrop(BungeeDropGrid* theBungeeDropGrid)
 	}
 }
 
-void Board::BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, ZombieType theZombieType)
+void Board::BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, const ZombieSpawn& theSpawn)
 {
 	PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(theBungeeDropGrid->mGridArray, theBungeeDropGrid->mGridArrayCount);
 	aGrid->mWeight = 1;
 
 	Zombie* aBungeeZombie = AddZombie(ZombieType::ZOMBIE_BUNGEE, mCurrentWave);
-	Zombie* aZombie = AddZombie(theZombieType, mCurrentWave);
-	PVZP_ASSERT(aBungeeZombie && aZombie);
+	Zombie* aZombie = AddZombie(theSpawn.kind, mCurrentWave);
+	if (!aBungeeZombie || !aZombie)
+		return;
+	if (theSpawn.HasArmor())
+		aZombie->EquipLayeredArmor(theSpawn.helm, theSpawn.extraHelm, theSpawn.shield);
 
 	aBungeeZombie->BungeeDropZombie(aZombie, aGrid->mX, aGrid->mY);
 }
@@ -6238,9 +6367,9 @@ void Board::SpawnZombiesFromSky()
 
 	for (int i = 0; i < aCount; i++)
 	{
-		ZombieType aZombieType = PickGraveRisingZombieType();
-		BungeeDropZombie(&aBungeeDropGrid, aZombieType);
-		aZombiePoints -= GetZombieDefinition(aZombieType).mZombieValue;
+		const auto aSpawn = PickGraveRisingZombieType();
+		BungeeDropZombie(&aBungeeDropGrid, aSpawn);
+		aZombiePoints -= GetZombieDefinition(aSpawn.kind).mZombieValue;
 		aZombiePoints = std::max(aZombiePoints, 1);
 	}
 }
@@ -6274,8 +6403,9 @@ void Board::SpawnZombiesFromGraves()
 			continue;
 		}
 
-		ZombieType aZombieType = PickGraveRisingZombieType();
-		Zombie* aZombie = AddZombie(aZombieType, mCurrentWave);
+		const auto aSpawn = PickGraveRisingZombieType();
+		Zombie* aZombie = aSpawn.HasArmor() ? AddZombieInRow(aSpawn, aGridItem->mGridY, mCurrentWave) :
+			AddZombie(aSpawn.kind, mCurrentWave);
 		if (aZombie == nullptr)
 		{
 			return;
@@ -6283,7 +6413,7 @@ void Board::SpawnZombiesFromGraves()
 
 		aZombie->RiseFromGrave(aGridItem->mGridX, aGridItem->mGridY);
 		/*
-		aZombiePoints -= GetZombieDefinition(aZombieType).mZombieValue;
+		aZombiePoints -= GetZombieDefinition(aSpawn.kind).mZombieValue;
 		if (aZombieType < 1)
 		{
 			aZombiePoints = 1;
@@ -6302,7 +6432,7 @@ int Board::TotalZombiesHealthInWave(int theWaveIndex)
 		if (aZombie->mFromWave == theWaveIndex && !aZombie->mMindControlled && !aZombie->IsDeadOrDying() &&
 			aZombie->mZombieType != ZombieType::ZOMBIE_BUNGEE && aZombie->mRelatedZombieID == ZombieID::ZOMBIEID_NULL)
 		{
-			aTotalHealth += aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mShieldHealth * 0.2f + aZombie->mFlyingHealth;
+			aTotalHealth += aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mExtraHelmHealth + aZombie->mShieldHealth * 0.2f + aZombie->mFlyingHealth;
 		}
 	}
 	return aTotalHealth;
@@ -6310,6 +6440,8 @@ int Board::TotalZombiesHealthInWave(int theWaveIndex)
 
 void Board::SpawnZombieWave()
 {
+	if (IsFlagWave(mCurrentWave) && HasRelayPortalMutator())
+		RelocateRelayPortals();
 	mChallenge->SpawnZombieWave();
 	if (mApp->IsBungeeBlitzLevel())
 	{
@@ -6327,7 +6459,7 @@ void Board::SpawnZombieWave()
 			}
 			else
 			{
-				BungeeDropZombie(&aBungeeDropGrid, aZombieType);
+				BungeeDropZombie(&aBungeeDropGrid, {aZombieType});
 			}
 		}
 	}
@@ -6356,7 +6488,22 @@ void Board::SpawnZombieWave()
 			}
 			else
 			{
-				AddZombie(aZombieType, mCurrentWave);
+				const ZombieSpawn* aSpawn = nullptr;
+				if (mApp->IsRelayRoomMatch())
+				{
+					const auto& aWaves = mApp->mRelay->GetRoom().stage.waves;
+					if (static_cast<size_t>(mCurrentWave) < aWaves.size() &&
+						static_cast<size_t>(i) < aWaves[mCurrentWave].size())
+						aSpawn = &aWaves[mCurrentWave][i];
+				}
+				if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
+				{
+					const bool aLandOnly = aZombieType == ZOMBIE_NORMAL &&
+						(aSpawn->extraHelm != HELMTYPE_NONE || aSpawn->shield != SHIELDTYPE_NONE);
+					AddZombieInRow(*aSpawn, PickRowForNewZombie(aZombieType, aLandOnly), mCurrentWave);
+				}
+				else
+					AddZombie(aZombieType, mCurrentWave);
 			}
 		}
 	}
@@ -6373,6 +6520,616 @@ void Board::SpawnZombieWave()
 	mTotalSpawnedWaves++;
 	if (mCurrentWave > 1)
 		mApp->SavePlantStars();
+}
+
+namespace
+{
+struct RelayPortalPair
+{
+	int firstCol, firstRow;
+	int secondCol, secondRow;
+};
+constexpr std::array RelayPortalLayouts{
+	std::array{RelayPortalPair{7, 1, 3, 4}, RelayPortalPair{8, 4, 4, 0}},
+	std::array{RelayPortalPair{6, 4, 2, 0}, RelayPortalPair{7, 0, 3, 1}},
+	std::array{RelayPortalPair{8, 0, 4, 1}, RelayPortalPair{8, 1, 4, 4}},
+	std::array{RelayPortalPair{6, 1, 2, 0}, RelayPortalPair{7, 4, 3, 0}},
+};
+}
+
+bool Board::HasRelayPortalMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::Portal || mApp->mAugmentTest.stage == AugmentTestStage::PortalHard;
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	return aRoom.hasStage && aRoom.stage.activeMutatorId == "portal";
+}
+
+bool Board::HasProtectSunflowerMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::ProtectSunflower;
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	return aRoom.hasStage && aRoom.stage.activeMutatorId == "protect-sunflower";
+}
+
+namespace
+{
+struct VaseZombieEntry
+{
+	ZombieSpawn spawn;
+	int weight;
+	int minStage;
+	int minDifficulty = 0;
+};
+
+constexpr VaseZombieEntry LandVaseZombies[] = {
+	{{ZOMBIE_NORMAL}, 150, 2}, {{ZOMBIE_TRAFFIC_CONE}, 180, 2}, {{ZOMBIE_NEWSPAPER}, 100, 2},
+	{{ZOMBIE_POLEVAULTER}, 90, 2}, {{ZOMBIE_PAIL}, 120, 2}, {{ZOMBIE_DOOR}, 100, 2},
+	{{ZOMBIE_FOOTBALL}, 60, 3}, {{ZOMBIE_DANCER}, 50, 3}, {{ZOMBIE_JACK_IN_THE_BOX}, 45, 4},
+	{{ZOMBIE_LADDER}, 45, 4}, {{ZOMBIE_DIGGER}, 40, 4}, {{ZOMBIE_POGO}, 40, 4},
+	{{ZOMBIE_CATAPULT}, 25, 5}, {{ZOMBIE_ZAMBONI}, 20, 5},
+	{{ZOMBIE_GARGANTUAR}, 12, 6, 1}, {{ZOMBIE_REDEYE_GARGANTUAR}, 5, 9, 2},
+	{{ZOMBIE_NORMAL, HELMTYPE_TRAFFIC_CONE, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER}, 70, 3},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER}, 45, 5},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_DOOR}, 40, 5},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_NEWSPAPER}, 18, 8, 2},
+};
+
+constexpr VaseZombieEntry PoolVaseZombies[] = {
+	{{ZOMBIE_NORMAL}, 180, 2}, {{ZOMBIE_TRAFFIC_CONE}, 180, 2}, {{ZOMBIE_PAIL}, 200, 2},
+	{{ZOMBIE_SNORKEL}, 180, 2}, {{ZOMBIE_DOLPHIN_RIDER}, 120, 3},
+	{{ZOMBIE_DUCKY_TUBE, HELMTYPE_PAIL, HELMTYPE_PAIL}, 90, 4},
+	{{ZOMBIE_DUCKY_TUBE, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL}, 35, 7, 2},
+};
+
+constexpr SeedType CommonVaseSeeds[] = {
+	SEED_WALLNUT, SEED_POTATOMINE, SEED_SNOWPEA, SEED_FUMESHROOM,
+	SEED_CABBAGEPULT, SEED_KERNELPULT, SEED_BLOVER,
+};
+constexpr SeedType GreenVaseSeeds[] = {
+	SEED_CHERRYBOMB, SEED_JALAPENO, SEED_SQUASH, SEED_TALLNUT, SEED_PUMPKINSHELL,
+	SEED_ICESHROOM, SEED_WINTERMELON, SEED_GLOOMSHROOM,
+};
+
+ZombieSpawn PickVaseZombie(Board& theBoard, bool thePool)
+{
+	const bool aRelay = theBoard.mApp->IsRelayRoomMatch();
+	const int aStage = aRelay ? theBoard.mApp->mRelay->GetRoom().stage.index : 2;
+	const int aDifficulty = aRelay ? theBoard.mApp->mRelay->GetRoom().difficulty : 1;
+	const bool aRoof = theBoard.StageHasRoof();
+	const std::span<const VaseZombieEntry> aPool = thePool
+		? std::span<const VaseZombieEntry>(PoolVaseZombies) : std::span<const VaseZombieEntry>(LandVaseZombies);
+	PvzpWeightedArray aCandidates[std::size(LandVaseZombies)];
+	int aCount = 0;
+	for (size_t i = 0; i < aPool.size(); ++i)
+	{
+		const auto& anEntry = aPool[i];
+		if (aStage < anEntry.minStage || aDifficulty < anEntry.minDifficulty ||
+			(aRoof && anEntry.spawn.kind == ZOMBIE_ZAMBONI))
+			continue;
+		aCandidates[aCount].mItem = static_cast<int>(i);
+		aCandidates[aCount++].mWeight = static_cast<float>(anEntry.weight);
+	}
+	if (aCount == 0)
+		return {ZOMBIE_NORMAL};
+	return aPool[PvzpPickFromWeightedArray(aCandidates, aCount)].spawn;
+}
+}
+
+bool Board::HasVaseDropMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::VaseDrop;
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	return aRoom.hasStage && aRoom.stage.activeMutatorId == "vase_drop";
+}
+
+void Board::PreloadVaseDropResources()
+{
+	Zombie::PreloadZombieResources(ZOMBIE_BUNGEE);
+	for (const auto& anEntry : LandVaseZombies)
+		Zombie::PreloadZombieResources(anEntry.spawn.kind);
+	if (StageHasPool())
+	{
+		for (const auto& anEntry : PoolVaseZombies)
+			Zombie::PreloadZombieResources(anEntry.spawn.kind);
+	}
+	for (const auto aSeed : CommonVaseSeeds)
+		Plant::PreloadPlantResources(aSeed);
+	for (const auto aSeed : GreenVaseSeeds)
+		Plant::PreloadPlantResources(aSeed);
+}
+
+void Board::UpdateVaseDrop()
+{
+	std::erase_if(mVaseDropHasteUntil, [this](const auto& anEntry) {
+		return anEntry.second <= mMainCounter || !ZombieTryToGet(anEntry.first);
+	});
+	if (--mVaseDropCountdown > 0)
+		return;
+
+	mVaseDropCountdown = RandRangeInt(1200, 1800);
+	std::array<int, MAX_GRID_SIZE_Y> aRows{};
+	int aRowCount = 0;
+	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
+	{
+		if (RowCanHaveZombies(aRow))
+			aRows[aRowCount++] = aRow;
+	}
+
+	const int aDropCount = std::min(RandRangeInt(1, 2), aRowCount);
+	for (int i = 0; i < aDropCount && mGridItems.mSize < mGridItems.mMaxSize; ++i)
+	{
+		const int aRowIndex = Rand(aRowCount);
+		const int aRow = aRows[aRowIndex];
+		aRows[aRowIndex] = aRows[--aRowCount];
+		int aCol = MAX_GRID_SIZE_X - 1;
+		while (aCol >= 5 && GetGridItemAt(GRIDITEM_VASE_DROP, aCol, aRow))
+			--aCol;
+		if (aCol < 5)
+			continue;
+
+		GridItem* aVase = mGridItems.DataArrayAlloc();
+		aVase->mGridItemType = GRIDITEM_VASE_DROP;
+		aVase->mGridX = aCol;
+		aVase->mGridY = aRow;
+		aVase->mGridItemCounter = -GridItem::VaseCarrierTravelTicks;
+		aVase->mRenderOrder = MakeRenderOrder(RENDER_LAYER_TOP, aRow, 0);
+		const bool aGreen = Rand(100) < 15;
+		aVase->mGridItemState = aGreen ? GRIDITEM_STATE_SCARY_POT_LEAF : GRIDITEM_STATE_SCARY_POT_QUESTION;
+		const int aRoll = Rand(100);
+		if (aGreen || aRoll >= 85)
+		{
+			aVase->mScaryPotType = SCARYPOT_SEED;
+			aVase->mSeedType = aGreen ? GreenVaseSeeds[Rand(static_cast<int>(std::size(GreenVaseSeeds)))]
+				: CommonVaseSeeds[Rand(static_cast<int>(std::size(CommonVaseSeeds)))];
+		}
+		else if (aRoll < 60)
+		{
+			aVase->mScaryPotType = SCARYPOT_ZOMBIE;
+			aVase->mVaseZombieSpawn = PickVaseZombie(*this, IsPoolSquare(aCol, aRow));
+			aVase->mZombieType = aVase->mVaseZombieSpawn.kind;
+		}
+		else
+		{
+			aVase->mScaryPotType = SCARYPOT_SUN;
+			aVase->mSunCount = RandRangeInt(2, 4);
+		}
+
+		auto* aCarrier = mApp->AddReanimation(GridToPixelX(aCol, aRow) - 19.0f,
+			GridToPixelY(aCol, aRow) - 56.0f - GridItem::VaseCarrierTravelTicks * 8.0f, aVase->mRenderOrder, REANIM_BUNGEE);
+		aCarrier->mIsAttachment = true;
+		aCarrier->PlayReanim("anim_drop", REANIM_LOOP, 0, 24.0f);
+		aCarrier->SetTruncateDisappearingFrames(nullptr, false);
+		aCarrier->AssignRenderGroupToPrefix("Zombie_bungi_rightarm_lower2", GridItem::VaseCarrierArms);
+		aCarrier->AssignRenderGroupToPrefix("Zombie_bungi_rightarm_hand2", GridItem::VaseCarrierArms);
+		aCarrier->AssignRenderGroupToPrefix("Zombie_bungi_leftarm_lower2", GridItem::VaseCarrierArms);
+		aCarrier->AssignRenderGroupToPrefix("Zombie_bungi_leftarm_hand2", GridItem::VaseCarrierArms);
+		aVase->mGridItemReanimID = mApp->ReanimationGetID(aCarrier);
+	}
+}
+
+void Board::LandDroppedVase(GridItem* theVase)
+{
+	if (mZombies.mSize >= mZombies.mMaxSize - 1)
+	{
+		theVase->GridItemDie();
+		return;
+	}
+	// The stationary target shares projectile aiming and collision with zombies.
+	Zombie* aTarget = mZombies.DataArrayAlloc();
+	aTarget->ZombieInitialize(theVase->mGridY, ZOMBIE_NORMAL, false, nullptr, Zombie::ZOMBIE_WAVE_VASE_DROP);
+	mApp->RemoveReanimation(aTarget->mBodyReanimID);
+	aTarget->mBodyReanimID = ReanimationID::REANIMATIONID_NULL;
+	aTarget->mVisible = false;
+	aTarget->mHasHead = false;
+	aTarget->mBodyHealth = aTarget->mBodyMaxHealth = 300;
+	aTarget->mVelX = 0;
+	aTarget->mTargetCol = theVase->mGridX;
+	aTarget->mX = GridToPixelX(theVase->mGridX, theVase->mGridY);
+	aTarget->mY = GridToPixelY(theVase->mGridX, theVase->mGridY);
+	aTarget->mPosX = static_cast<float>(aTarget->mX);
+	aTarget->mPosY = static_cast<float>(aTarget->mY);
+	aTarget->mZombieRect = Rect(13, 15, 50, 70);
+	mApp->PlayFoley(FOLEY_GRASSSTEP);
+}
+
+void Board::BreakDroppedVase(Zombie* theTarget)
+{
+	GridItem* aVase = GetGridItemAt(GRIDITEM_VASE_DROP, theTarget->mTargetCol, theTarget->mRow);
+	theTarget->mDead = true;
+	if (!aVase)
+		return;
+
+	const int aCol = aVase->mGridX;
+	const int aRow = aVase->mGridY;
+	const int aX = GridToPixelX(aCol, aRow);
+	const int aY = GridToPixelY(aCol, aRow);
+	aVase->GridItemDie();
+	mApp->PlayFoley(FOLEY_VASE_BREAKING);
+	mApp->AddPvzpParticle(aX + 20, aY, RENDER_LAYER_GROUND,
+		aVase->mGridItemState == GRIDITEM_STATE_SCARY_POT_LEAF ? PARTICLE_VASE_SHATTER_LEAF : PARTICLE_VASE_SHATTER);
+
+	if (aVase->mScaryPotType == SCARYPOT_SEED && mCoins.mSize < mCoins.mMaxSize)
+	{
+		auto* aCard = AddCoin(aX + 20, aY, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_PLANT);
+		aCard->mUsableSeedType = aVase->mSeedType;
+		aCard->mIsVaseDropCard = true;
+	}
+	else if (aVase->mScaryPotType == SCARYPOT_SUN)
+	{
+		for (int i = 0; i < aVase->mSunCount; ++i)
+			AddSunDrop(aX + 6 + 14 * i, aY, 25, COIN_SUN, COIN_MOTION_FROM_PLANT);
+	}
+	else if (aVase->mScaryPotType == SCARYPOT_ZOMBIE)
+	{
+		auto aSpawn = aVase->mVaseZombieSpawn;
+		aSpawn.kind = aVase->mZombieType;
+		auto* aZombie = AddZombieInRow(aSpawn, aRow, std::max(0, mCurrentWave - 1));
+		if (!aZombie)
+			return;
+		aZombie->mPosX = static_cast<float>(aX - 25);
+		aZombie->mPosY = aZombie->GetPosYBasedOnRow(aRow);
+		aZombie->mX = static_cast<int>(aZombie->mPosX);
+		aZombie->mY = static_cast<int>(aZombie->mPosY);
+		if (IsPoolSquare(aCol, aRow))
+		{
+			// Plain, cone and bucket zombies use their ducky-tube tracks in pool rows.
+			aZombie->mInPool = true;
+			switch (aZombie->mZombieType)
+			{
+			case ZOMBIE_DOLPHIN_RIDER:
+				aZombie->mZombiePhase = PHASE_DOLPHIN_RIDING;
+				aZombie->mZombieAttackRect = Rect(-29, 0, 70, 115);
+				aZombie->PlayZombieReanim("anim_ride", REANIM_LOOP_FULL_LAST_FRAME, 0, 12.0f);
+				break;
+			case ZOMBIE_SNORKEL:
+				aZombie->mZombiePhase = PHASE_SNORKEL_WALKING_IN_POOL;
+				aZombie->PickRandomSpeed();
+				aZombie->PlayZombieReanim("anim_swim", REANIM_LOOP_FULL_LAST_FRAME, 0, 12.0f);
+				break;
+			default:
+				aZombie->StartWalkAnim(0);
+				break;
+			}
+		}
+		SetVaseDropHaste(aZombie, VaseDropHasteDuration);
+	}
+}
+
+void Board::SetVaseDropHaste(Zombie* theZombie, int theTicks)
+{
+	if (theTicks > 0)
+		mVaseDropHasteUntil[ZombieGetID(theZombie)] = mMainCounter + std::min(theTicks, VaseDropHasteDuration);
+}
+
+int Board::VaseDropHasteTicks(Zombie* theZombie)
+{
+	if (mVaseDropHasteUntil.empty())
+		return 0;
+	const auto anEntry = mVaseDropHasteUntil.find(ZombieGetID(theZombie));
+	if (anEntry == mVaseDropHasteUntil.end() || anEntry->second <= mMainCounter)
+		return 0;
+	return static_cast<int>(anEntry->second - mMainCounter);
+}
+
+float Board::VaseDropMoveMultiplier(Zombie* theZombie)
+{
+	return VaseDropHasteTicks(theZombie) > 0 ? 1.3f : 1.0f;
+}
+
+bool Board::HasAcidRainMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::AcidRain;
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	return aRoom.hasStage && aRoom.stage.activeMutatorId == "acid_rain";
+}
+
+bool Board::HasRandomProjectilesMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::RandomProjectiles;
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	return aRoom.hasStage && aRoom.stage.activeMutatorId == "random_projectiles";
+}
+
+void Board::ScheduleAcidRain()
+{
+	const int aDifficulty = mApp->IsRelayRoomMatch() ? std::clamp(mApp->mRelay->GetRoom().difficulty, 0, 3) : 1;
+	constexpr std::array aMinSeconds{31, 29, 27, 25};
+	constexpr std::array aMaxSeconds{35, 33, 31, 29};
+	mAcidRainUntilStart = RandRangeInt(aMinSeconds[aDifficulty] * AcidRain::TicksPerSecond,
+		aMaxSeconds[aDifficulty] * AcidRain::TicksPerSecond);
+}
+
+bool Board::CanAcidRainHitPlant(Plant* thePlant)
+{
+	if (!thePlant || !thePlant->IsInPlay() || thePlant->NotOnGround() || thePlant->mPlantHealth <= 0 ||
+		IsGoldenFlowerPot(thePlant) || thePlant->IsSquashInvulnerable())
+		return false;
+	const auto aSeed = thePlant->mSeedType;
+	if (aSeed == SEED_POTATOMINE && (thePlant->mState == STATE_NOTREADY || thePlant->mState == STATE_POTATO_RISING))
+		return false;
+	if (thePlant->mDoSpecialCountdown == 1 && (aSeed == SEED_CHERRYBOMB || aSeed == SEED_JALAPENO ||
+		aSeed == SEED_DOOMSHROOM || aSeed == SEED_ICESHROOM))
+		return false;
+
+	const int aCol = thePlant->mPlantCol, aRow = thePlant->mRow;
+	if (FindUmbrellaPlant(aCol, aRow))
+		return false;
+	if (aSeed != SEED_PUMPKINSHELL && LivePumpkinAt(aCol, aRow))
+		return false;
+	if (aSeed == SEED_FLOWERPOT || aSeed == SEED_LILYPAD)
+	{
+		PlantsOnLawn aTile{};
+		GetPlantsOnLawn(aCol, aRow, &aTile);
+		if (aTile.mNormalPlant || aTile.mFlyingPlant)
+			return false;
+	}
+	return true;
+}
+
+bool Board::CanAcidRainHitZombie(Zombie* theZombie)
+{
+	if (!theZombie || !theZombie->IsOnBoard() || theZombie->IsDeadOrDying() ||
+		theZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(ZombieGetID(theZombie))))
+		return false;
+	const auto aPhase = theZombie->mZombiePhase;
+	if (aPhase == PHASE_DIGGER_TUNNELING || aPhase == PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE ||
+		aPhase == PHASE_SNORKEL_WALKING_IN_POOL)
+		return false;
+	const Rect aBounds = theZombie->GetZombieRect();
+	const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+	const int aCol = PixelToGridX(aCenterX, theZombie->mY);
+	return aCol >= 0 && aCenterX < GridToPixelX(MAX_GRID_SIZE_X - 1, theZombie->mRow) + LAWN_TILE_WIDTH &&
+		!FindUmbrellaPlant(aCol, theZombie->mRow);
+}
+
+void Board::ApplyAcidRainPulse()
+{
+	for (Plant* aPlant : mPlants)
+	{
+		if (!CanAcidRainHitPlant(aPlant))
+			continue;
+		const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(aPlant));
+		auto& anExposure = mAcidRainPlants[anId];
+		anExposure.corrosion.Refresh();
+		anExposure.element.Add(ElementType::Poison, AcidRain::PoisonPercent * 100);
+		if (aPlant->mArmorHealth > 0 && aPlant->mArmorHealth <= AcidRain::ArmorDamage)
+			aPlant->BreakArmor(nullptr);
+		else if (aPlant->mArmorHealth > AcidRain::ArmorDamage)
+		{
+			aPlant->mArmorHealth -= AcidRain::ArmorDamage;
+			aPlant->RecordDamageTakenStat(AcidRain::ArmorDamage);
+		}
+	}
+
+	constexpr unsigned int aFlags = 1U << DAMAGE_DOESNT_CAUSE_FLASH;
+	for (Zombie* aZombie : mZombies)
+	{
+		if (!CanAcidRainHitZombie(aZombie))
+			continue;
+		mAcidRainZombies[ZombieGetID(aZombie)].Refresh();
+		if (aZombie->mShieldHealth > 0)
+			aZombie->TakeShieldDamage(AcidRain::ArmorDamage, aFlags);
+		else if (aZombie->mExtraHelmHealth > 0)
+			aZombie->TakeExtraHelmDamage(AcidRain::ArmorDamage, aFlags);
+		else if (aZombie->mHelmHealth > 0)
+			aZombie->TakeHelmDamage(AcidRain::ArmorDamage, aFlags);
+		else if (aZombie->mFlyingHealth > 0 && aZombie->IsFlying())
+			aZombie->TakeFlyingDamage(AcidRain::ArmorDamage, aFlags);
+		aZombie->AddElement(ElementType::Poison, AcidRain::PoisonPercent, SEED_NONE, -1, false, true);
+	}
+}
+
+void Board::UpdateAcidRain()
+{
+	for (auto anEntry = mAcidRainPlants.begin(); anEntry != mAcidRainPlants.end();)
+	{
+		auto* aPlant = mPlants.DataArrayTryToGet(anEntry->first);
+		auto& anExposure = anEntry->second;
+		if (!aPlant || aPlant->mDead)
+		{
+			anEntry = mAcidRainPlants.erase(anEntry);
+			continue;
+		}
+		anExposure.element.AdvanceGauge();
+		if (anExposure.corrosion.Advance() && CanAcidRainHitPlant(aPlant))
+		{
+			const int aDamage = std::min(aPlant->mPlantHealth, anExposure.corrosion.Damage(aPlant->mPlantMaxHealth));
+			aPlant->RecordDamageTakenStat(aDamage);
+			aPlant->mPlantHealth -= aDamage;
+			if (aPlant->mPlantHealth == 0)
+				aPlant->Die();
+		}
+		if (anExposure.corrosion.ticksLeft == 0 && anExposure.element.gaugeBp == 0)
+			anEntry = mAcidRainPlants.erase(anEntry);
+		else
+			++anEntry;
+	}
+	for (auto anEntry = mAcidRainZombies.begin(); anEntry != mAcidRainZombies.end();)
+	{
+		auto* aZombie = ZombieTryToGet(anEntry->first);
+		auto& aCorrosion = anEntry->second;
+		if (!aZombie || aZombie->IsDeadOrDying())
+		{
+			anEntry = mAcidRainZombies.erase(anEntry);
+			continue;
+		}
+		if (aCorrosion.Advance() && CanAcidRainHitZombie(aZombie))
+			aZombie->ApplyElementDamage(aCorrosion.Damage(aZombie->mBodyMaxHealth), SEED_NONE, -1, ElementType::None);
+		if (aCorrosion.ticksLeft == 0)
+			anEntry = mAcidRainZombies.erase(anEntry);
+		else
+			++anEntry;
+	}
+
+	--mAcidRainUntilStart;
+	if (mAcidRainUntilStart == AcidRain::WarningTicks)
+		mApp->PlayFoley(FoleyType::FOLEY_THUNDER);
+	if (mAcidRainUntilStart == 0)
+	{
+		mAcidRainTicksLeft = AcidRain::RainTicks;
+		ScheduleAcidRain();
+		return;
+	}
+	if (mAcidRainTicksLeft > 0 && --mAcidRainTicksLeft % AcidRain::TicksPerSecond == 0)
+		ApplyAcidRainPulse();
+}
+
+void Board::DrawAcidRain(Graphics* g)
+{
+	const bool aWarning = mAcidRainUntilStart > 0 && mAcidRainUntilStart <= AcidRain::WarningTicks;
+	if (mApp->mGameScene != SCENE_PLAYING || (!aWarning && mAcidRainTicksLeft == 0))
+		return;
+	Graphics aRain(*g);
+	const int anAlpha = aWarning ? 14 + (AcidRain::WarningTicks - mAcidRainUntilStart) / 12 : 39;
+	aRain.SetColor(Color(18, 63, 24, anAlpha));
+	aRain.FillRect(0, 92, BOARD_WIDTH, 465);
+	if (mAcidRainTicksLeft == 0)
+		return;
+
+	aRain.SetColor(Color(173, 234, 104, 106));
+	const int anElapsed = AcidRain::RainTicks - mAcidRainTicksLeft;
+	for (int i = 0; i < 62; ++i)
+	{
+		const int x = 18 + (i * 193 + anElapsed * 2) % (BOARD_WIDTH - 34);
+		const int y = 105 + (i * 251 + anElapsed * 7) % 434;
+		aRain.DrawLine(x, y, x - 4, y + 14);
+	}
+}
+
+bool Board::IsGoldenSunflower(Plant* thePlant)
+{
+	return thePlant && mGoldenSunflowerId != PlantID::PLANTID_NULL &&
+		mPlants.DataArrayTryToGet(mGoldenSunflowerId) == thePlant;
+}
+
+bool Board::IsGoldenFlowerPot(Plant* thePlant)
+{
+	return thePlant && mGoldenFlowerPotId != PlantID::PLANTID_NULL &&
+		mPlants.DataArrayTryToGet(mGoldenFlowerPotId) == thePlant;
+}
+
+bool Board::IsGoldenSunflowerAlive()
+{
+	const Plant* aPlant = mPlants.DataArrayTryToGet(mGoldenSunflowerId);
+	return aPlant && !aPlant->mDead && !aPlant->mSquished && aPlant->mPlantHealth > 0;
+}
+
+void Board::PlaceGoldenSunflower()
+{
+	constexpr int aCol = 4;
+	int aRow = -1;
+	for (int aCandidate : {2, 1, 3, 0, 4, 5})
+	{
+		if (mPlantRow[aCandidate] != PLANTROW_NORMAL)
+			continue;
+		if (aRow < 0)
+			aRow = aCandidate;
+		if (!GetGraveStoneAt(aCol, aCandidate))
+		{
+			aRow = aCandidate;
+			break;
+		}
+	}
+	if (aRow < 0)
+		return;
+	if (auto* aGrave = GetGraveStoneAt(aCol, aRow))
+		aGrave->GridItemDie();
+
+	Plant::PreloadPlantResources(SEED_SUNFLOWER);
+	if (StageHasRoof())
+	{
+		Plant::PreloadPlantResources(SEED_FLOWERPOT);
+		auto* aPot = AddPlant(aCol, aRow, SEED_FLOWERPOT, SEED_NONE, true, false, 0);
+		mGoldenFlowerPotId = static_cast<PlantID>(mPlants.DataArrayGetID(aPot));
+	}
+	auto* aPlant = AddPlant(aCol, aRow, SEED_SUNFLOWER, SEED_NONE, true, false, 0);
+	mGoldenSunflowerId = static_cast<PlantID>(mPlants.DataArrayGetID(aPlant));
+	aPlant->mPlantMaxHealth = RelayPlantHealth(500, SEED_SUNFLOWER, 0, 0);
+	aPlant->mPlantHealth = aPlant->mPlantMaxHealth;
+	aPlant->mArmorMaxHealth = aPlant->mArmorHealth = 300;
+}
+
+size_t Board::RelayPortalPairCount() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::PortalHard ? 2 : 1;
+	const int aDifficulty = mApp->mRelay->GetRoom().difficulty;
+	return aDifficulty == 2 || aDifficulty == 3 ? 2 : 1;
+}
+
+void Board::PlaceRelayPortals()
+{
+	const auto& aPairs = RelayPortalLayouts[mRelayPortalLayout];
+	const size_t aPairCount = RelayPortalPairCount();
+	for (size_t i = 0; i < aPairCount; ++i)
+	{
+		const auto aType = i == 0 ? GRIDITEM_PORTAL_SQUARE : GRIDITEM_PORTAL_CIRCLE;
+		const auto& aPair = aPairs[i];
+		std::array<GridItem*, 2> aGates{};
+		size_t aCount = 0;
+		for (GridItem* aGate : mGridItems)
+		{
+			if (!aGate->mDead && aGate->mGridItemType == aType && aGate->IsOpenPortal())
+				aGates[aCount++] = aGate;
+			if (aCount == aGates.size())
+				break;
+		}
+		const auto aPlace = [&](GridItem* aGate, int aCol, int aRow)
+		{
+			if (!aGate)
+			{
+				mChallenge->CreatePortal(aType, aCol, aRow);
+				return;
+			}
+			aGate->mGridX = aCol;
+			aGate->mGridY = aRow;
+			aGate->mRenderOrder = MakeRenderOrder(RENDER_LAYER_PARTICLE, aRow, 0);
+			aGate->OpenPortal();
+		};
+		aPlace(aGates[0], aPair.firstCol, aPair.firstRow);
+		aPlace(aGates[1], aPair.secondCol, aPair.secondRow);
+	}
+}
+
+void Board::RelocateRelayPortals()
+{
+	// The exit-column markers identify gates from the previous layout.
+	for (Zombie* aZombie : mZombies)
+		aZombie->mLastPortalX = -1;
+	for (Projectile* aProjectile : mProjectiles)
+		aProjectile->mLastPortalX = -1;
+	for (LawnMower* aMower : mLawnMowers)
+		aMower->mLastPortalX = -1;
+	mRelayPortalLayout = (mRelayPortalLayout + 1) % static_cast<int>(RelayPortalLayouts.size());
+	PlaceRelayPortals();
+}
+
+void Board::RememberPortalMowerRow(LawnMower* theMower)
+{
+	if (mApp->IsRelayRoomMatch())
+		mPortalMowerRows.try_emplace(mLawnMowers.DataArrayGetID(theMower), theMower->mRow);
+}
+
+int Board::PortalMowerOriginRow(LawnMower* theMower)
+{
+	const auto aRow = mPortalMowerRows.find(mLawnMowers.DataArrayGetID(theMower));
+	return aRow != mPortalMowerRows.end() ? aRow->second : theMower->mRow;
 }
 
 void Board::UpdateGameObjects()
@@ -6412,6 +7169,7 @@ void Board::UpdateGameObjects()
 	}
 	UpdateDoomRadiation();
 	UpdateAbsoluteZero();
+	UpdateElementMist();
 	UpdatePotatoScorch();
 	UpdateSunflowerProductionSpeed();
 	UpdateTapDance();
@@ -6425,9 +7183,8 @@ void Board::UpdateGameObjects()
 
 	for (Zombie* aZombie : mZombies)
 	{
-		if (aZombie->mDead)
-			continue;
-		aZombie->Update();
+		if (!aZombie->mDead && !aZombie->IsVaseDropTarget())
+			aZombie->Update();
 	}
 
 	for (Projectile* aProjectile : mProjectiles)
@@ -7146,6 +7903,10 @@ void Board::UpdateGame()
 		return;
 
 	mMainCounter++;
+	if (mVaseDropCountdown > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped())
+		UpdateVaseDrop();
+	if (mAcidRainUntilStart > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped())
+		UpdateAcidRain();
 	if (mNextWaveCooldown > 0)
 		mNextWaveCooldown--;
 	UpdateSunSpawning();
@@ -7211,12 +7972,20 @@ void Board::UpdateRelayDefeatScene()
 		mCutScene->StartZombiesWon(anElapsed < 1000);
 		FreezeEffectsForCutscene(true);
 	}
+	if (mCutScene->mCutsceneTime >= aTargetTick)
+		return;
 	while (mCutScene->mCutsceneTime < aTargetTick)
 	{
 		mCutScene->mCutsceneTime += 10;
 		mCutScene->UpdateZombiesWon(!aStarting || aTargetTick - mCutScene->mCutsceneTime < 100);
 		if (auto* aZombie = ZombieTryToGet(mRelayDefeatZombie))
 			aZombie->Update();
+		// Advance the title on skipped ticks without fast-forwarding the board's other effects.
+		if (mCutScene->mCutsceneTime < aTargetTick)
+		{
+			if (auto* aTitle = mApp->ReanimationTryToGet(mCutScene->mZombiesWonReanimID))
+				aTitle->Update();
+		}
 	}
 	mApp->mEffectSystem->Update();
 }
@@ -7343,6 +8112,8 @@ void Board::Update()
 	UpdateFwoosh();
 	UpdateGame();
 	UpdateFog();
+	if (mApp->mGameScene == SCENE_PLAYING && HasRelayPortalMutator())
+		mChallenge->UpdateOpenPortals();
 	mChallenge->Update();
 	UpdateLevelEndSequence();
 	mPrevMouseX = mApp->mWidgetManager->mLastMouseX;
@@ -7750,6 +8521,8 @@ void Board::DrawGameObjects(Graphics* g)
 		{
 			if (aZombie->mDead)
 				continue;
+			if (aZombie->IsVaseDropTarget())
+				continue;
 			if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
 			{
 				AddBossRenderItem(aRenderList, aRenderItemCount, aZombie);
@@ -8094,6 +8867,7 @@ void Board::DrawGameObjects(Graphics* g)
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
+			DrawElementMist(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_DOOR_MASK:
@@ -8886,6 +9660,15 @@ void Board::DrawHealthBars(Graphics* g)
 			aBarY = aBounds.mY + aBounds.mHeight - 8;
 		}
 		aAddMeter(aBounds, aBarY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth, Color(126, 227, 106), aPlant->mArmorHealth, aPlant->mArmorMaxHealth);
+		if (!mAcidRainPlants.empty())
+		{
+			const auto anExposure = mAcidRainPlants.find(static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
+			if (anExposure != mAcidRainPlants.end() && aLawnRect.Intersects(aBounds))
+			{
+				ZombieStatusMeter::Draw(aGraphics, aBounds.mX + aBounds.mWidth / 2, aBarY - 4,
+					ZombieStatusMeter::Read(anExposure->second.element));
+			}
+		}
 	}
 
 	if (mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
@@ -8899,15 +9682,16 @@ void Board::DrawHealthBars(Graphics* g)
 			}
 			Rect aBounds = aZombie->GetZombieRect();
 			aBounds.mX += static_cast<int>(std::lround(aZombie->GetKnockbackDrawOffset()));
-			int aArmor = std::max(aZombie->mHelmHealth, 0) + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
-			int aMaxArmor = aZombie->mHelmMaxHealth + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
+			int aArmor = std::max(aZombie->mHelmHealth, 0) + aZombie->mExtraHelmHealth + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
+			int aMaxArmor = aZombie->mHelmMaxHealth + Zombie::LayeredHelmHealth(aZombie->mExtraHelmType) + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
 			const bool aFromRelay = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
-			aAddMeter(aBounds, aBounds.mY - 6, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay);
+			const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
+			aAddMeter(aBounds, aBarY, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay);
 			const auto aStatusMeter = ZombieStatusMeter::Read(*aZombie);
 			if (aStatusMeter.kind != ZombieStatusMeter::Kind::None && aLawnRect.Intersects(aBounds))
 			{
 				const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
-				ZombieStatusMeter::Draw(aGraphics, aCenterX, aBounds.mY - 1, aStatusMeter);
+				ZombieStatusMeter::Draw(aGraphics, aCenterX, aBarY + 5, aStatusMeter);
 			}
 		}
 	}
@@ -9275,7 +10059,7 @@ void Board::ReportRelayKill(Zombie* theZombie)
 
 	const auto id = ZombieGetID(theZombie);
 	if (!mApp->mRelay->IsTransferring(id) && mRelayCreditedKills.insert(id).second)
-		mApp->mRelay->ReportKill(theZombie->mZombieType);
+		mApp->mRelay->ReportKill(*theZombie);
 }
 
 void Board::DrawRelayProgress(Graphics* g)
@@ -9856,13 +10640,24 @@ void Board::Draw(Graphics* g)
 		DrawUITop(g);
 	}
 	else
+	{
 		DrawGameObjects(g);
+		DrawAcidRain(g);
+	}
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)
 	{
 		DrawRelayFinish(g);
 		return;
 	}
 	DrawPlantStatus(g);
+	mCutScene->DrawMutatorReveal(g);
+	if (HasAugmentTestButton())
+	{
+		const Rect aButton = AugmentTestButtonRect();
+		const bool aHovered = aButton.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+		DrawStoneButton(g, aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight, false, aHovered,
+			mApp->GetString("HEX_TEST_TOUCH", "Test"));
+	}
 	if (mApp->mRelay)
 		DrawRelaySpectatorControls(g);
 	if (HasBattleAugmentButton())
@@ -11936,20 +12731,27 @@ bool Board::PlantingRequirementsMet(SeedType theSeedType)
 	}
 }
 
-int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage, SeedType theSource, double theIndependentMultiplier, int theExtraPercent, int theStarLevelOverride, DamageTag theDamageTag, int theBurnBuildupPercent, int theSourcePlantId)
+int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage, SeedType theSource, double theIndependentMultiplier, int theExtraPercent, int theStarLevelOverride, DamageTag theDamageTag, int theBurnBuildupPercent, int theSourcePlantId, const Projectile* theProjectile)
 {
 	int aKilledZombies = 0;
-	unsigned int aDamageFlags = theSource == SEED_COBCANNON
+	unsigned int aDamageFlags = (theSource == SEED_COBCANNON || (theProjectile && theProjectile->mProjectileType == ProjectileType::PROJECTILE_COBBIG))
 		? (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_BYPASSES_HELM)
 		: 18U;
 	if (theSourcePlantId != -1)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK), true);
-	const int64_t aSourceBonus = theSource != SEED_NONE ? PlantDamageBonusPercent(theSource, theStarLevelOverride) + theExtraPercent : 0;
+	if (theSourcePlantId != -1 || theSource == SEED_COBCANNON)
+		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_CAN_PLANT_CRIT), true);
+	const int64_t aSourceBonus = theProjectile && theProjectile->mSourceStatsCaptured
+		? theProjectile->mSourceDamageBonusPercent + StarDamagePercent(theSource, theStarLevelOverride) + theExtraPercent
+		: theSource != SEED_NONE ? PlantDamageBonusPercent(theSource, theStarLevelOverride) + theExtraPercent : 0;
+	const int anOwner = theProjectile ? theProjectile->mSourceSeat : -1;
+	const auto* aCrit = theProjectile ? theProjectile->GetDamageCritSnapshot() : nullptr;
 	for (Zombie* aZombie : mZombies)
 	{
 		if (aZombie->mDead)
 			continue;
-		if (aZombie->EffectedByDamage(theDamageRangeFlags))
+		if (aZombie->EffectedByDamage(theDamageRangeFlags) ||
+			(theSource != SEED_NONE && aZombie->CanHitVaseDrop(theDamageRangeFlags)))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 			int aRowDist = aZombie->mRow - theRow;
@@ -11967,14 +12769,16 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 					: theBaseDamage;
 				if (theBurn)
 				{
-					aZombie->ApplyBurn(aDamage, theSource, theDamageTag, aDamageFlags, theBurnBuildupPercent, -1, theSourcePlantId);
+				aZombie->ApplyBurn(aDamage, theSource, theDamageTag, aDamageFlags, theBurnBuildupPercent, anOwner, theSourcePlantId, aCrit, theProjectile);
 				}
 				else
 				{
-					aZombie->TakeDamage(aDamage, aDamageFlags, theSource, theDamageTag, -1, 0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId);
+					aZombie->TakeDamage(aDamage, aDamageFlags, theSource, theDamageTag, anOwner, 0, 0, -1,
+					theBurnBuildupPercent, false, theSourcePlantId, 0, false, aCrit, theProjectile);
 				}
 
-				aKilledZombies++;
+				if (!aZombie->IsVaseDropTarget())
+					aKilledZombies++;
 			}
 		}
 	}

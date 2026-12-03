@@ -320,6 +320,7 @@ void PlayerInfo::DeleteUserFiles()
 
 void PlayerInfo::Reset()
 {
+	mPlantCriticalHits = {};
 	mLevel = 1;
 	mCoins = 0;
 	mFinishedAdventure = 0;

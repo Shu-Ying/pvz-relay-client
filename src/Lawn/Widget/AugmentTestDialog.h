@@ -12,7 +12,7 @@ public:
 	void KeyDown(KeyCode theKey) override;
 
 private:
-	enum class Tab { Perks, Plants, Battle };
+	enum class Tab { Perks, Plants, Battle, Stage };
 	Tab mTab = Tab::Perks;
 	RelayPerkQuality mQuality = RelayPerkQuality::Silver;
 	int mPage = 0;
@@ -22,4 +22,5 @@ private:
 	int ItemCount() const;
 	void ChangeStack(const RelayPerkDefinition& thePerk, int theDelta);
 	void SpawnZombie();
+	void SpawnGravestone();
 };

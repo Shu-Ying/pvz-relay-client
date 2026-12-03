@@ -400,6 +400,8 @@ bool LawnApp::WriteCurrentUserConfig()
 
 PlayerInfo* LawnApp::CoinProfile() const
 {
+	if (mAugmentTestActive)
+		return nullptr;
 	return IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
 }
 
@@ -1655,11 +1657,7 @@ bool LawnApp::DebugKeyDown(int theKey)
 
 void LawnApp::HandleCmdLineParam(std::string_view theParamName, std::string_view theParamValue)
 {
-	if (theParamName == "-augment-test")
-	{
-		mAugmentTestEnabled = true;
-	}
-	else if (theParamName == "-relay" || theParamName == "-relay-test")
+	if (theParamName == "-relay" || theParamName == "-relay-test")
 	{
 		mRelay = RelayClient::Create(theParamValue, theParamName == "-relay-test");
 		if (!mRelay)
@@ -2212,7 +2210,10 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
 	mBoard->mCutScene->PreloadResources();
 	mBoard->RemoveCutsceneZombies();
-	StartPlaying();
+	if (mAugmentTest.stage == AugmentTestStage::Standard)
+		StartPlaying();
+	else
+		mBoard->mCutScene->StartAugmentTestIntro();
 }
 
 bool LawnApp::IsLeavingRelayRoom() const
@@ -2554,6 +2555,9 @@ void LawnApp::ConfirmQuit()
 void LawnApp::PreDisplayHook()
 {
 	SexyApp::PreDisplayHook();
+#ifdef _WIN32
+	mTitle = "植物大战僵尸联机版";
+#endif
 }
 
 

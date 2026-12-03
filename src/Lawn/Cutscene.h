@@ -40,6 +40,7 @@ public:
 	int                         mSodTime;
 	int                         mGraveStoneTime;
 	int                         mReadySetPlantTime;
+	int                         mMutatorRevealTicks = 0;
 	int                         mFogTime;
 	int                         mBossTime;
 	int                         mCrazyDaveTime;
@@ -62,8 +63,12 @@ public:
 	~CutScene();
 
 	void                        StartLevelIntro();
+	void                        StartAugmentTestIntro();
 	void                        CancelIntro();
 	void                        Update();
+	void                        DrawMutatorReveal(Graphics* g);
+	bool                        AdvanceMutatorReveal();
+	void                        PlayReadySetPlant();
 	void                        AnimateBoard();
 	void             StartSeedChooser();
 	void             EndSeedChooser();

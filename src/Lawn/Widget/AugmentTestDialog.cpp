@@ -14,19 +14,51 @@
 
 namespace
 {
-constexpr int Rows = 8;
+constexpr int Rows = 5;
 constexpr int LoadoutLimit = 6;
 Rect TabButton(int i) { return Rect(29 + i * 160, 61, 152, 38); }
-Rect ListRow(int i) { return Rect(34, 148 + i * 31, 644, 29); }
+Rect ListRow(int i) { return Rect(34, 148 + i * 49, 644, 44); }
+Rect RemoveStackButton(int i) { return Rect(534, ListRow(i).mY, 46, 44); }
+Rect AddStackButton(int i) { return Rect(632, ListRow(i).mY, 46, 44); }
 const Rect Prev(34, 403, 122, 39), Next(166, 403, 122, 39), Tier(448, 104, 230, 39);
 const Rect Start(34, 460, 152, 42), Baseline(194, 460, 152, 42), Lan(354, 460, 181, 42), Back(543, 460, 135, 42);
 const Rect Map(34, 110, 294, 39), Sun(352, 110, 326, 39), Stars(34, 159, 294, 39), Imitater(352, 159, 326, 39);
 const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(520, 218, 158, 39);
 const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
-constexpr std::array Zombies{ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL, ZOMBIE_DOOR,
-	ZOMBIE_NEWSPAPER, ZOMBIE_FOOTBALL, ZOMBIE_POLEVAULTER, ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_BALLOON,
-	ZOMBIE_DIGGER, ZOMBIE_POGO, ZOMBIE_LADDER, ZOMBIE_ZAMBONI, ZOMBIE_CATAPULT, ZOMBIE_GARGANTUAR,
-	ZOMBIE_REDEYE_GARGANTUAR, ZOMBIE_SNORKEL, ZOMBIE_DOLPHIN_RIDER, ZOMBIE_DUCKY_TUBE};
+const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
+Rect StageOption(int i) { return Rect(34, 134 + i * 45, 312, 40); }
+const Rect MovePortals(369, 158, 309, 52);
+constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
+	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
+	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop};
+struct ZombieOption
+{
+	ZombieSpawn spawn;
+	const char* key = nullptr;
+	const char* name = nullptr;
+};
+constexpr ZombieOption Zombies[] = {
+	{{ZOMBIE_NORMAL}}, {{ZOMBIE_TRAFFIC_CONE}}, {{ZOMBIE_PAIL}}, {{ZOMBIE_DOOR}}, {{ZOMBIE_NEWSPAPER}},
+	{{ZOMBIE_FOOTBALL}}, {{ZOMBIE_POLEVAULTER}}, {{ZOMBIE_JACK_IN_THE_BOX}}, {{ZOMBIE_BALLOON}}, {{ZOMBIE_DIGGER}},
+	{{ZOMBIE_POGO}}, {{ZOMBIE_LADDER}}, {{ZOMBIE_ZAMBONI}}, {{ZOMBIE_CATAPULT}}, {{ZOMBIE_GARGANTUAR}},
+	{{ZOMBIE_REDEYE_GARGANTUAR}}, {{ZOMBIE_SNORKEL}}, {{ZOMBIE_DOLPHIN_RIDER}}, {{ZOMBIE_DUCKY_TUBE}},
+	{{ZOMBIE_FLAG}}, {{ZOMBIE_DANCER}}, {{ZOMBIE_BOBSLED}}, {{ZOMBIE_BUNGEE}}, {{ZOMBIE_YETI}}, {{ZOMBIE_IMP}},
+	{{ZOMBIE_NORMAL, HELMTYPE_TRAFFIC_CONE, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER}, "HEX_TEST_ZOMBIE_CONE_PAPER", "Cone + Paper"},
+	{{ZOMBIE_NORMAL, HELMTYPE_TRAFFIC_CONE, HELMTYPE_TRAFFIC_CONE}, "HEX_TEST_ZOMBIE_TWO_CONES", "Two Cones"},
+	{{ZOMBIE_NORMAL, HELMTYPE_TRAFFIC_CONE, HELMTYPE_NONE, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_CONE_DOOR", "Cone + Door"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_TRAFFIC_CONE}, "HEX_TEST_ZOMBIE_BUCKET_CONE", "Bucket + Cone"},
+	{{ZOMBIE_DUCKY_TUBE, HELMTYPE_PAIL, HELMTYPE_TRAFFIC_CONE}, "HEX_TEST_ZOMBIE_DUCKY_BUCKET_CONE", "Ducky Tube + Bucket + Cone"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER}, "HEX_TEST_ZOMBIE_BUCKET_PAPER", "Bucket + Paper"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_BUCKET_DOOR", "Bucket + Door"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL}, "HEX_TEST_ZOMBIE_TWO_BUCKETS", "Two Buckets"},
+	{{ZOMBIE_DUCKY_TUBE, HELMTYPE_PAIL, HELMTYPE_PAIL}, "HEX_TEST_ZOMBIE_DUCKY_ARMOR", "Ducky Tube + Two Buckets"},
+	{{ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_NONE, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_HELMET_DOOR", "Football Helmet + Door"},
+	{{ZOMBIE_DUCKY_TUBE, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL}, "HEX_TEST_ZOMBIE_DUCKY_HELMETS", "Ducky Tube + Two Helmets"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_NEWSPAPER}, "HEX_TEST_ZOMBIE_BUCKETS_PAPER", "Two Buckets + Paper"},
+	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_BUCKETS_DOOR", "Two Buckets + Door"},
+	{{ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL, SHIELDTYPE_NEWSPAPER}, "HEX_TEST_ZOMBIE_HELMETS_PAPER", "Two Helmets + Paper"},
+	{{ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_HELMETS_DOOR", "Two Helmets + Door"},
+};
 
 std::string MapName(LawnApp& app, int map)
 {
@@ -38,6 +70,21 @@ std::string MapName(LawnApp& app, int map)
 	case 4: return app.GetString("HEX_TEST_MAP_ROOF", "Roof");
 	default: return app.GetString("HEX_TEST_MAP_DAY", "Day");
 	}
+}
+
+std::string StageName(LawnApp& app, AugmentTestStage stage)
+{
+	switch (stage)
+	{
+	case AugmentTestStage::Standard: return app.GetString("HEX_TEST_STAGE_STANDARD", "Standard");
+	case AugmentTestStage::Portal: return app.GetString("HEX_TEST_STAGE_PORTAL", "Portals (2 gates)");
+	case AugmentTestStage::PortalHard: return app.GetString("HEX_TEST_STAGE_PORTAL_HARD", "Portals (4 gates)");
+	case AugmentTestStage::ProtectSunflower: return app.GetString("RELAY_MUTATOR_PROTECT_SUNFLOWER", "Protect the Sunflower");
+	case AugmentTestStage::AcidRain: return app.GetString("RELAY_MUTATOR_ACID_RAIN", "Acid Rain");
+	case AugmentTestStage::VaseDrop: return app.GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
+	case AugmentTestStage::RandomProjectiles: return app.GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
+	}
+	return {};
 }
 }
 
@@ -102,10 +149,14 @@ void AugmentTestDialog::Draw(Graphics* g)
 	aButton(TabButton(0), mApp->GetString("RELAY_AUGMENT_LIST", "Augments"), !aLan && mTab != Tab::Perks);
 	aButton(TabButton(1), mApp->GetString("HEX_TEST_PLANTS", "Plants"), !aLan && mTab != Tab::Plants);
 	aButton(TabButton(2), mApp->GetString("HEX_TEST_BATTLE", "Battle Setup"), mTab != Tab::Battle);
+	if (!aLan)
+		aButton(TabButton(3), mApp->GetString("HEX_TEST_STAGE", "Stage Rules"), mTab != Tab::Stage);
 
 	if (mTab == Tab::Battle)
 	{
-		const std::string aZombie(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(Zombies[aSetup.zombie]).mZombieName)));
+		const auto& anOption = Zombies[aSetup.zombie];
+		const auto aZombie = anOption.key ? mApp->GetString(anOption.key, anOption.name) :
+			std::string(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(anOption.spawn.kind).mZombieName)));
 		aButton(Map, MapName(*mApp, aSetup.map), !aLan);
 		aButton(Sun, std::vformat(mApp->GetString("HEX_TEST_SUN", "Starting sun {}"), std::make_format_args(aSetup.sun)), !aLan);
 		aButton(Stars, std::vformat(mApp->GetString("HEX_TEST_STARS", "Plant stars {}"), std::make_format_args(aSetup.stars)), !aLan);
@@ -118,17 +169,34 @@ void AugmentTestDialog::Draw(Graphics* g)
 		aButton(Spawn, mApp->GetString("HEX_TEST_SPAWN", "Spawn"), aSolo || aLan);
 		aButton(Pause, mApp->mAugmentTestPaused ? mApp->GetString("HEX_TEST_RESUME", "Resume battle") :
 			mApp->GetString("HEX_TEST_PAUSE", "Pause battle"), aSolo);
-		aButton(Step, mApp->GetString("HEX_TEST_STEP", "Advance one tick [F9]"), aSolo);
-		aText(mApp->GetString("HEX_TEST_REOPEN", "Press F8 during battle to reopen this panel."), 36, 354);
-		if (!aLan)
-			aText(mApp->GetString("HEX_TEST_LAN_HINT", "For LAN testing, create a local room named Hex Test."), 36, 381);
+		aButton(Step, mApp->GetString("HEX_TEST_STEP", "Advance one tick"), aSolo);
+		const int aColumn = aSetup.graveColumn + 1;
+		aButton(GraveColumn, std::vformat(mApp->GetString("HEX_TEST_GRAVE_COLUMN", "Gravestone column {}"), std::make_format_args(aColumn)));
+		aButton(SpawnGrave, mApp->GetString("HEX_TEST_SPAWN_GRAVE", "Spawn gravestone"), aSolo || aLan);
+		aText(mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 396);
+	}
+	else if (mTab == Tab::Stage)
+	{
+		aText(aSolo ? mApp->GetString("HEX_TEST_STAGE_RESTART_HELP", "Choose a rule to restart this lawn.") :
+			mApp->GetString("HEX_TEST_STAGE_START_HELP", "Choose a rule, then start the test."), 35, 124);
+		for (int i = 0; i < static_cast<int>(StageOptions.size()); ++i)
+		{
+			const auto aStage = StageOptions[i];
+			const auto aLabel = StageName(*mApp, aStage);
+			aButton(StageOption(i), aLabel, aSolo ? !aSetup.seeds.empty() : aSetup.stage != aStage);
+		}
+		const auto aSelected = StageName(*mApp, aSetup.stage);
+		aText(std::vformat(mApp->GetString("HEX_TEST_STAGE_SELECTED", "Selected: {}"),
+			std::make_format_args(aSelected)), 373, 255);
+		if (aSolo && mApp->mBoard->HasRelayPortalMutator())
+			aButton(MovePortals, mApp->GetString("HEX_TEST_STAGE_MOVE_PORTALS", "Simulate flag-wave relocation"));
 	}
 	else
 	{
 		const auto aPerks = VisiblePerks();
 		if (mTab == Tab::Perks)
 		{
-			aText(mApp->GetString("HEX_TEST_STACK_HELP", "Left click adds a stack. Right click removes one."), 35, 130);
+			aText(mApp->GetString("HEX_TEST_STACK_HELP", "Use + or - to change stacks."), 35, 130);
 			aButton(Tier, RelayQualityLabel(mApp, mQuality));
 		}
 		else
@@ -145,19 +213,21 @@ void AugmentTestDialog::Draw(Graphics* g)
 			if (mTab == Tab::Perks)
 			{
 				const auto* aPerk = aPerks[anIndex];
-				aText(mApp->GetString(aPerk->nameKey, aPerk->name), aRect.mX + 10, aRect.mY + 20);
+				aText(mApp->GetString(aPerk->nameKey, aPerk->name), aRect.mX + 10, aRect.mY + 27);
 				const auto aHeld = std::ranges::find_if(aSetup.perks, [&](const auto& anEntry) {
 					return anEntry.definition == aPerk && anEntry.quality == mQuality;
 				});
-				aText(std::to_string(aHeld == aSetup.perks.end() ? 0 : aHeld->level), aRect.mX + 601, aRect.mY + 20);
+				aButton(RemoveStackButton(i), "-", aHeld != aSetup.perks.end());
+				aButton(AddStackButton(i), "+");
+				aText(std::to_string(aHeld == aSetup.perks.end() ? 0 : aHeld->level), 601, aRect.mY + 27);
 			}
 			else
 			{
 				const auto aSeed = static_cast<SeedType>(anIndex);
 				const auto aSlot = std::ranges::find(aSetup.seeds, aSeed);
-				aText(Plant::GetNameString(aSeed), aRect.mX + 10, aRect.mY + 20);
+				aText(Plant::GetNameString(aSeed), aRect.mX + 10, aRect.mY + 27);
 				if (aSlot != aSetup.seeds.end())
-					aText(std::to_string(aSlot - aSetup.seeds.begin() + 1), aRect.mX + 601, aRect.mY + 20);
+					aText(std::to_string(aSlot - aSetup.seeds.begin() + 1), aRect.mX + 601, aRect.mY + 27);
 			}
 		}
 		aButton(Prev, mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"), mPage > 0);
@@ -176,17 +246,55 @@ void AugmentTestDialog::SpawnZombie()
 {
 	auto* aBoard = mApp->mBoard;
 	const auto& aSetup = mApp->mAugmentTest;
-	const auto aZombie = Zombies[aSetup.zombie];
-	if (!aBoard->RowCanHaveZombieType(aSetup.row, aZombie))
+	const auto& aSpawn = Zombies[aSetup.zombie].spawn;
+	if (!aBoard->RowCanHaveZombieType(aSetup.row, aSpawn.kind) ||
+		(aSpawn.HasArmor() && aSpawn.kind == ZOMBIE_NORMAL && aBoard->IsPoolSquare(0, aSetup.row)))
 	{
 		mNotice = mApp->GetString("HEX_TEST_INVALID_LANE", "That zombie cannot enter this lane.");
 		return;
 	}
-	Zombie::PreloadZombieResources(aZombie);
-	if (aBoard->AddZombieInRow(aZombie, aSetup.row, 0))
+	if (aBoard->mZombies.mMaxSize - aBoard->mZombies.mSize < (aSpawn.kind == ZOMBIE_BOBSLED ? 4u : 2u))
+	{
+		mNotice = mApp->GetString("HEX_TEST_SPAWN_FULL", "There are too many zombies on the lawn.");
+		return;
+	}
+	Zombie::PreloadZombieResources(aSpawn.kind);
+	if (aBoard->AddZombieInRow(aSpawn, aSetup.row, Zombie::ZOMBIE_WAVE_DEBUG))
 		mApp->KillDialog(DIALOG_AUGMENT_TEST);
 	else
 		mNotice = mApp->GetString("HEX_TEST_SPAWN_FULL", "There are too many zombies on the lawn.");
+}
+
+void AugmentTestDialog::SpawnGravestone()
+{
+	auto& aBoard = *mApp->mBoard;
+	const auto& aSetup = mApp->mAugmentTest;
+	const int x = aSetup.graveColumn;
+	const int y = aSetup.row;
+	PlantsOnLawn aPlants{};
+	aBoard.GetPlantsOnLawn(x, y, &aPlants);
+	bool aHasGridItem = false;
+	for (const GridItem* aGridItem : aBoard.mGridItems)
+	{
+		if (!aGridItem->mDead && aGridItem->mGridX == x && aGridItem->mGridY == y)
+		{
+			aHasGridItem = true;
+			break;
+		}
+	}
+	if (!aBoard.RowCanHaveZombies(y) || !aBoard.CanAddGraveStoneAt(x, y) ||
+		aPlants.mNormalPlant || aPlants.mPumpkinPlant || aPlants.mUnderPlant || aPlants.mFlyingPlant || aHasGridItem)
+	{
+		mNotice = mApp->GetString("HEX_TEST_INVALID_GRAVE_TILE", "Choose an empty land or roof tile for the gravestone.");
+		return;
+	}
+	if (aBoard.mGridItems.mSize >= aBoard.mGridItems.mMaxSize)
+	{
+		mNotice = mApp->GetString("HEX_TEST_GRAVE_FULL", "There is no room for another lawn object.");
+		return;
+	}
+	aBoard.AddAGraveStone(x, y)->mGridItemCounter = 100;
+	mApp->KillDialog(DIALOG_AUGMENT_TEST);
 }
 
 void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
@@ -215,10 +323,34 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		}
 		mApp->ShowRelayLobby();
 	}
-	else if (aLeft && (TabButton(2).Contains(p) || (!aLan && (TabButton(0).Contains(p) || TabButton(1).Contains(p)))))
+	else if (aLeft && (TabButton(2).Contains(p) || (!aLan &&
+		(TabButton(0).Contains(p) || TabButton(1).Contains(p) || TabButton(3).Contains(p)))))
 	{
-		mTab = TabButton(0).Contains(p) ? Tab::Perks : TabButton(1).Contains(p) ? Tab::Plants : Tab::Battle;
+		mTab = TabButton(0).Contains(p) ? Tab::Perks : TabButton(1).Contains(p) ? Tab::Plants :
+			TabButton(2).Contains(p) ? Tab::Battle : Tab::Stage;
 		mPage = 0;
+	}
+	else if (mTab == Tab::Stage)
+	{
+		if (!aLeft || aLan)
+			return;
+		if (aSolo && mApp->mBoard->HasRelayPortalMutator() && MovePortals.Contains(p))
+		{
+			mApp->mBoard->RelocateRelayPortals();
+			mApp->KillDialog(DIALOG_AUGMENT_TEST);
+			return;
+		}
+		for (int i = 0; i < static_cast<int>(StageOptions.size()); ++i)
+		{
+			if (!StageOption(i).Contains(p))
+				continue;
+			if (aSolo && aSetup.seeds.empty())
+				return;
+			aSetup.stage = StageOptions[i];
+			if (aSolo)
+				mApp->StartAugmentTest(mApp->mAugmentTestBaseline);
+			return;
+		}
 	}
 	else if (mTab == Tab::Battle)
 	{
@@ -231,11 +363,15 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		else if (!aLan && Imitater.Contains(p) && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end())
 			aSetup.imitater = static_cast<SeedType>(aCycle(aSetup.imitater, SEED_IMITATER));
 		else if (ZombieChoice.Contains(p))
-			aSetup.zombie = aCycle(aSetup.zombie, static_cast<int>(Zombies.size()));
+			aSetup.zombie = aCycle(aSetup.zombie, static_cast<int>(std::size(Zombies)));
 		else if (RowChoice.Contains(p))
 			aSetup.row = aCycle(aSetup.row, 6);
 		else if (aLeft && (aSolo || aLan) && Spawn.Contains(p))
 			SpawnZombie();
+		else if (GraveColumn.Contains(p))
+			aSetup.graveColumn = aCycle(aSetup.graveColumn, MAX_GRID_SIZE_X);
+		else if (aLeft && (aSolo || aLan) && SpawnGrave.Contains(p))
+			SpawnGravestone();
 		else if (aLeft && aSolo && Pause.Contains(p))
 		{
 			mApp->mAugmentTestPaused = !mApp->mAugmentTestPaused;
@@ -265,7 +401,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				continue;
 			const int anIndex = mPage * Rows + i;
 			if (mTab == Tab::Perks)
-				ChangeStack(*VisiblePerks()[anIndex], aDelta);
+				ChangeStack(*VisiblePerks()[anIndex], RemoveStackButton(i).Contains(p) ? -1 : aDelta);
 			else if (aLeft)
 			{
 				const auto aSeed = static_cast<SeedType>(anIndex);

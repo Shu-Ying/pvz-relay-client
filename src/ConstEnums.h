@@ -257,13 +257,15 @@ enum DamageFlags : int32_t
 	DAMAGE_FREEZE_ON_SHIELD_BREAK = 7,
 	DAMAGE_NO_CHILL = 8,
 	DAMAGE_PLANT_ATTACK = 9,
-	DAMAGE_PLANT_DIRECT = 10 // Direct plant hits that do not use legacy plant-attack triggers.
+	DAMAGE_PLANT_DIRECT = 10, // Direct plant hits that do not use legacy plant-attack triggers.
+	DAMAGE_CAN_PLANT_CRIT = 11
 };
 enum class DamageTag : int32_t
 {
 	Normal = 0,
 	Fire = 1,
-	Explosive = 2
+	Explosive = 2,
+	Poison = 3
 };
 enum DamageRangeFlags : int32_t
 {
@@ -525,7 +527,8 @@ enum GridItemType : int32_t
 	GRIDITEM_ZEN_TOOL = 9,
 	GRIDITEM_STINKY = 10,
 	GRIDITEM_RAKE = 11,
-	GRIDITEM_IZOMBIE_BRAIN = 12
+	GRIDITEM_IZOMBIE_BRAIN = 12,
+	GRIDITEM_VASE_DROP = 13
 };
 enum GridItemState : int32_t
 {

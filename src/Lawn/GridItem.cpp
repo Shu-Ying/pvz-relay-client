@@ -104,6 +104,9 @@ void GridItem::DrawGridItem(Graphics* g)
 	case GridItemType::GRIDITEM_ZEN_TOOL:                                                           break;
 	case GridItemType::GRIDITEM_RAKE:                                                               break;
 	case GridItemType::GRIDITEM_BRAIN:              g->DrawImageF(IMAGE_BRAIN, mPosX, mPosY);       break;
+	case GridItemType::GRIDITEM_VASE_DROP:
+		DrawDroppedVase(g);
+		return;
 	case GridItemType::GRIDITEM_SCARY_POT:          DrawScaryPot(g);                                break;
 	// squirrels are invisible in the original
 	case GridItemType::GRIDITEM_SQUIRREL:                                                           break;
@@ -311,6 +314,29 @@ void GridItem::DrawCrater(Graphics* g)
 	g->SetColorizeImages(false);
 }
 
+void GridItem::DrawDroppedVase(Graphics* g)
+{
+	const int aX = mBoard->GridToPixelX(mGridX, mGridY) - 5;
+	const int aY = mBoard->GridToPixelY(mGridX, mGridY) - 15;
+	const int aCel = mGridItemState == GRIDITEM_STATE_SCARY_POT_LEAF ? 1 : 0;
+	const int aAltitude = std::abs(mGridItemCounter) * 8;
+	auto* aCarrier = mApp->ReanimationTryToGet(mGridItemReanimID);
+	if (aCarrier)
+	{
+		const int aCordHeight = IMAGE_BUNGEECORD->GetCelHeight();
+		for (int aCordY = aY - aAltitude - 12; aCordHeight > 0 && aCordY >= -aCordHeight; aCordY -= aCordHeight)
+			g->DrawImageCel(IMAGE_BUNGEECORD, aX + 36, aCordY, 0, 0);
+		aCarrier->Draw(g);
+	}
+
+	if (mGridItemCounter < 0)
+		g->DrawImageCel(IMAGE_SCARY_POT, aX, aY - aAltitude, aCel, 1);
+	else
+		DrawScaryPot(g);
+	if (aCarrier)
+		aCarrier->DrawRenderGroup(g, VaseCarrierArms);
+}
+
 void GridItem::DrawScaryPot(Graphics* g)
 {
 	int aImageCol = static_cast<int>(mGridItemState) - static_cast<int>(GridItemState::GRIDITEM_STATE_SCARY_POT_QUESTION);
@@ -419,17 +445,17 @@ void GridItem::AddGraveStoneParticles()
 void GridItem::OpenPortal()
 {
 	float aXPos = mGridX * 80.0f - 6.0f;
-	float aYPos = mBoard->GridToPixelY(0, mGridY) - 65.0f;
+	float aYPos = mBoard->GridToPixelY(mGridX, mGridY) - 65.0f;
+	const bool aSquare = mGridItemType == GRIDITEM_PORTAL_SQUARE;
+	if (aSquare)
+	{
+		aYPos += 25.0f;
+		aXPos -= 4.0f;
+	}
 	Reanimation* aPortalReanim = mApp->ReanimationTryToGet(mGridItemReanimID);
 	if (aPortalReanim == nullptr)
 	{
-		ReanimationType aReanimType = ReanimationType::REANIM_PORTAL_CIRCLE;
-		if (mGridItemType == GridItemType::GRIDITEM_PORTAL_SQUARE)
-		{
-			aYPos += 25.0f;
-			aXPos -= 4.0f;
-			aReanimType = ReanimationType::REANIM_PORTAL_SQUARE;
-		}
+		const auto aReanimType = aSquare ? REANIM_PORTAL_SQUARE : REANIM_PORTAL_CIRCLE;
 		aPortalReanim = mApp->AddReanimation(aXPos, aYPos, 0, aReanimType);
 		aPortalReanim->mIsAttachment = true;
 		mGridItemReanimID = mApp->ReanimationGetID(aPortalReanim);
@@ -490,7 +516,7 @@ void GridItem::UpdatePortal()
 
 		ParticleEffect aEffect = ParticleEffect::PARTICLE_PORTAL_CIRCLE;
 		float aXPos = mGridX * 80.0f + 13.0f;
-		float aYPos = mBoard->GridToPixelY(0, mGridY) - 39.0f;
+		float aYPos = mBoard->GridToPixelY(mGridX, mGridY) - 39.0f;
 		if (mGridItemType == GridItemType::GRIDITEM_PORTAL_SQUARE)
 		{
 			aEffect = ParticleEffect::PARTICLE_PORTAL_SQUARE;
@@ -498,8 +524,8 @@ void GridItem::UpdatePortal()
 			aYPos += 15.0f;
 		}
 
-		PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(aXPos, aYPos, 0, aEffect);
-		mGridItemParticleID = mApp->ParticleGetID(aParticle);
+		if (auto* aParticle = mApp->AddPvzpParticle(aXPos, aYPos, 0, aEffect))
+			mGridItemParticleID = mApp->ParticleGetID(aParticle);
 	}
 }
 
@@ -558,6 +584,31 @@ void GridItem::UpdateBrain()
 
 void GridItem::Update()
 {
+	if (mGridItemType == GRIDITEM_VASE_DROP && mGridItemReanimID != ReanimationID::REANIMATIONID_NULL)
+	{
+		++mGridItemCounter;
+		auto* aCarrier = mApp->ReanimationTryToGet(mGridItemReanimID);
+		if (mGridItemCounter == 0)
+		{
+			mBoard->LandDroppedVase(this);
+			if (mDead)
+				return;
+			if (aCarrier)
+				aCarrier->PlayReanim("anim_raise", REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+		}
+		if (mGridItemCounter >= VaseCarrierTravelTicks)
+		{
+			mApp->RemoveReanimation(mGridItemReanimID);
+			mGridItemReanimID = ReanimationID::REANIMATIONID_NULL;
+			mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PLANT, mGridY, 9);
+		}
+		else if (aCarrier)
+		{
+			aCarrier->SetPosition(mBoard->GridToPixelX(mGridX, mGridY) - 19.0f,
+				mBoard->GridToPixelY(mGridX, mGridY) - 56.0f - std::abs(mGridItemCounter) * 8.0f);
+		}
+	}
+
 	Reanimation* aGridItemReanim = mApp->ReanimationTryToGet(mGridItemReanimID);
 	if (aGridItemReanim)
 	{

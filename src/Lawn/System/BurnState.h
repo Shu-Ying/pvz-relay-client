@@ -13,6 +13,13 @@ struct BurnState
 	static constexpr int FirePeaPercent = 5;
 	static constexpr int LargeFireHitPercent = 80;
 	static constexpr int ScorchPercent = 2;
+	static constexpr double BurningFireMultiplier = 1.05;
+
+	static constexpr int DamageOnIgnition(int theCurrentBodyHealth, bool theEliteOrGiant)
+	{
+		const int aPercent = theEliteOrGiant ? 15 : 25;
+		return static_cast<int>(static_cast<int64_t>(theCurrentBodyHealth) * aPercent / 100);
+	}
 
 	int32_t mMeterBp = 0;
 	int32_t mDecayDelay = 0;
@@ -46,6 +53,8 @@ struct BurnState
 };
 
 static_assert(BurnState{}.IsValid());
+static_assert(BurnState::DamageOnIgnition(199, false) == 49);
+static_assert(BurnState::DamageOnIgnition(199, true) == 29);
 static_assert(BurnState{.mDamageTotal = 25}.DamageThroughTick(150) == 12);
 static_assert(BurnState{.mDamageTotal = 25}.DamageThroughTick(BurnState::Duration) == 25);
 static_assert(BurnState{.mTicksLeft = 180, .mDamageLeft = 120, .mDamageTotal = 200}.IsValid());

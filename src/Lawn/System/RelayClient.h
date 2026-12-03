@@ -1,7 +1,7 @@
 #ifndef PVZ_RELAY_CLIENT_H
 #define PVZ_RELAY_CLIENT_H
 
-#include "../../ConstEnums.h"
+#include "../ZombieSpawn.h"
 #include "RelayPerks.h"
 #include "misc/KeyCodes.h"
 #include <array>
@@ -33,12 +33,14 @@ public:
 		int rows = 5;
 		bool lightning = false;
 		int participants = 1;
+		float progress = 0.0f;
 		int waveCount = 0;
 		int yetiWave = 0, yetiSeat = 0;
 		uint32_t lightningSeq = 0;
 		int plantPicks = 4;
 		int augmentRounds = 1;
-		std::vector<std::vector<ZombieType>> waves;
+		std::optional<std::string> activeMutatorId;
+		std::vector<std::vector<ZombieSpawn>> waves;
 	};
 	struct Teammate
 	{
@@ -153,11 +155,12 @@ public:
 	static int ExperienceRequiredForLevel(int theDifficulty, int theLevel);
 	static int RowToMowerSlot(int theRow, bool theIsSixRow);
 	bool ReportBreach(Board& theBoard, Zombie& theZombie);
-	void ReportBurnKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
-		bool theAwardExperience, bool theAwardStar = true);
-	void ReportKill(ZombieType theType);
+	void ReportElementKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
+		bool theAwardExperience, bool theAwardStar, int theArmorExperience);
+	void InheritPoisonCredit(ZombieID theChild, ZombieID theParent, SeedType theSource, int theOwnerPlayerId);
+	void ReportKill(const Zombie& theZombie);
 	void RecordZombieDamage(uint32_t theAmount);
-	void RecordTransferredBurnDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount);
+	void RecordTransferredElementDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount);
 	void RecordRemoteIceDamage(int theOwnerPlayerId, uint64_t theSequence, uint32_t theAmount);
 	void RecordMowerTriggered(int theRow, bool theIsSixRow = false);
 	void RecordMowerExited(int theRow, bool theIsSixRow);
