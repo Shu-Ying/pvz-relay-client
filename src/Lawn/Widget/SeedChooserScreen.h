@@ -77,7 +77,7 @@ private:
 		SeedChooserScreen_Store = 105,
 		SeedChooserScreen_Imitater = 106
 	};
-	enum class RelayOpeningStage { Perk, Plant, Equip, Ready };
+	enum class RelayOpeningStage { Perk, Plant, EnemyVote, Equip, Ready };
 	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Plant;
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkOptions{};
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkReplacements{};
@@ -91,6 +91,7 @@ private:
 	int mRelayPlantPicksTotal = 0;
 	int mRelayPlantPicksRemaining = 0;
 	uint64_t mRelayWatchedMember = 0;
+	uint64_t mRelayLoadoutSendAt = 0;
 	std::deque<std::tuple<int, uint64_t, std::string>> mRelayDraftPending;
 	std::vector<RelayPerkState::HeldPerk> mTransmutationRewards;
 	int mTransmutationTicks = 0;
@@ -110,7 +111,18 @@ private:
 	void RollRelayAugmentReplacements();
 	void DrawRelayAugmentObserver(Graphics* g);
 	bool HandleRelayAugmentObserver(int x, int y);
+	void SyncRelayLoadoutPreview();
+	void DrawRelaySetupAvatars(Graphics* g);
+	uint64_t RelaySetupMemberAt(int x, int y) const;
+	void DrawRelayWatchedLoadout(Graphics* g, const RelayClient::RoomMember& theMember);
 	void AddRelayOpeningPlant(SeedType theSeed);
+	uint64_t mEnemyHexNextReady = 0;
+	uint64_t mEnemyHexConfirmUntil = 0;
+	uint64_t mEnemyHexLoadoutFadeUntil = 0;
+	int mEnemyHexLocalVote = -1;
+	void DrawEnemyHexVote(Sexy::Graphics* g);
+	void DrawEnemyHexLoadoutFade(Sexy::Graphics* g);
+	void CastEnemyHexVote(int theCard);
 	void BeginRelayLoadout();
 	bool CanConfirmRelayLoadout() const;
 	void ShowRelayReady();
@@ -165,6 +177,7 @@ public:
 	bool         SeedNotAllowedToPick(SeedType theSeedType);
 	bool         SeedNotAllowedDuringTrial(SeedType theSeedType);
 	void                    Draw(Graphics* g) override;
+	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
 	void                    UpdateViewLawn();
 	void                    LandFlyingSeed(ChosenSeed& theChosenSeed);
 	void                    UpdateCursor();

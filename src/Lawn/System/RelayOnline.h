@@ -10,7 +10,7 @@ class RelayTransport;
 
 namespace RelayOnline
 {
-inline constexpr int ProtocolVersion = 7;
+inline constexpr int ProtocolVersion = 10;
 
 struct Server
 {

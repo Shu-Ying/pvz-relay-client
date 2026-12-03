@@ -419,7 +419,7 @@ public:
 	int                     DistanceToClosestZombie();
 	void                    UpdateSpikeweed();
 	void                    MagnetShroomAttactItem(Zombie* theZombie);
-	void                    BeginMagnetDigestion();
+	void                    BeginMagnetDigestion(bool theStoleItem = true);
 	void                    FinishMagnetDigestion();
 	void                    UpdateSunShroom();
 	void                    UpdateBowling();

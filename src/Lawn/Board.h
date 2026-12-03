@@ -22,6 +22,7 @@
 #ifndef __BOARD_H__
 #define __BOARD_H__
 
+#include "System/EnemyHex.h"
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -542,7 +543,7 @@ public:
 	Plant*							GetTopPlantAt(int theGridX, int theGridY, PlantPriority thePriority);
 	void							GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn);
 	int					CountSunFlowers();
-	int								GetSeedPacketPositionX(int theIndex);
+	int								GetSeedPacketPositionX(int theIndex, int thePacketCount = 0);
 	void							AddGraveStones(int theGridX, int theCount, MTRand& theLevelRNG);
 	int								GetGraveStoneCount();
 	void							ZombiesWon(Zombie* theZombie = nullptr);
@@ -615,6 +616,12 @@ public:
 	bool							IsZombieWaveDistributionOk();
 	void							PickBackground();
 	void							InitZombieWaves();
+	bool HasEnemyHex(EnemyHex theHex) const;
+	bool EnemyHexStatusContains(int x, int y) const;
+	void DrawEnemyHexStatus(Sexy::Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown);
+	uint64_t mEnemyHexHoldStarted = 0;
+	bool mLethalRelayFirstWaveAdjusted = false;
+	void ApplyLethalRelayFirstWaveTiming();
 	void							InitSurvivalStage();
 	static int			MakeRenderOrder(RenderLayer theRenderLayer, int theRow, int theLayerOffset);
 	void							UpdateGame();
@@ -657,7 +664,7 @@ public:
 	bool							PlantingRequirementsMet(SeedType theSeedType);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
 	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr);
-	int					GetSeedBankExtraWidth();
+	int					GetSeedBankExtraWidth(int thePacketCount = 0);
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
 	void							DrawHouseDoorBottom(Graphics* g);

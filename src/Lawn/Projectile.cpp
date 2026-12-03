@@ -707,6 +707,7 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 					continue;
 				// Fireball splash is never tagged as DamageTag::Fire and never melts or clears cold.
 				SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD), true);
+				SetBit(aDamageFlags, DAMAGE_AREA_OR_PIERCING, true);
 				if (!aMelon)
 					SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_CAN_PLANT_CRIT), false);
 				aZombie->TakeDamage(

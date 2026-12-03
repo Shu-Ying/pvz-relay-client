@@ -50,6 +50,7 @@ protected:
 		NewOptionsDialog_Fullscreen,
 		NewOptionsDialog_HardwareAcceleration,
 		NewOptionsDialog_HideForSpectating,
+		NewOptionsDialog_Shortcuts,
 	};
 
 public:
@@ -62,6 +63,7 @@ public:
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;
 	std::unique_ptr<LawnStoneButton>	mHideForSpectatingButton;
+	std::unique_ptr<LawnStoneButton>	mShortcutsButton;
 	std::unique_ptr<NewLawnButton>		mBackToGameButton;
 	bool								mFromGameSelector;
 

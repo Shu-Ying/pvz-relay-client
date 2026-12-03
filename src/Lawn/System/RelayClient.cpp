@@ -87,7 +87,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 13;
+constexpr int RelayRoomHandshakeVersion = 14;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
 
 bool ReadRelayElement(std::istream& input, ZombieElementComponent& element)
@@ -116,6 +116,12 @@ struct RelayArmor
 	ShieldType shield = SHIELDTYPE_NONE;
 	bool enraged = false;
 	int initialArmorExperience = 0;
+	struct EnemyHexCarry
+	{
+		int bodyMax, helmMax, extraMax, shieldMax, initialPoints, initialMax, age;
+		int barrierTriggered, barrierHp, barrierTicks, lethalBuffed, repairTicks;
+	};
+	std::optional<EnemyHexCarry> enemyHex;
 };
 
 bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, int kind, int helmHp, int shieldHp)
@@ -138,21 +144,39 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, int k
 	const auto helmType = static_cast<HelmType>(helm);
 	const auto extraType = static_cast<HelmType>(extraHelm);
 	const auto shieldType = static_cast<ShieldType>(shield);
-	if (extraHelmHp > Zombie::LayeredHelmHealth(extraType) ||
+	int xp = 0;
+	std::optional<RelayArmor::EnemyHexCarry> enemyHex;
+	if (!(input >> std::ws).eof() && !(input >> xp))
+		return false;
+	if (input >> extra)
+	{
+		RelayArmor::EnemyHexCarry hex{};
+		if (extra != "HEX" || !(input >> hex.bodyMax >> hex.helmMax >> hex.extraMax >> hex.shieldMax >>
+			hex.initialPoints >> hex.initialMax >> hex.age >> hex.barrierTriggered >> hex.barrierHp >>
+			hex.barrierTicks >> hex.lethalBuffed >> hex.repairTicks) || (input >> extra) ||
+			hex.bodyMax <= 0 || hex.bodyMax > 100000 || hex.helmMax < helmHp || hex.helmMax > 10000 ||
+			hex.extraMax < extraHelmHp || hex.extraMax > 1750 || hex.shieldMax < shieldHp || hex.shieldMax > 10000 ||
+			hex.initialPoints < 0 || hex.initialPoints > 32 || hex.initialMax < hex.bodyMax || hex.initialMax > 120000 ||
+			hex.age < 0 || hex.age > 4800 || hex.barrierTriggered < 0 || hex.barrierTriggered > 1 ||
+			hex.barrierHp < 0 || hex.barrierHp > 500 || hex.barrierTicks < 0 || hex.barrierTicks > 400 ||
+			(hex.barrierHp > 0 && (!hex.barrierTriggered || !hex.barrierTicks)) ||
+			hex.lethalBuffed < 0 || hex.lethalBuffed > 1 || hex.repairTicks < 0 || hex.repairTicks >= 300)
+			return false;
+		enemyHex = hex;
+	}
+	const auto maxArmor = [&](int hp) { return enemyHex ? (hp * 5 + 2) / 4 : hp; };
+	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType)) ||
 		(Zombie::SupportsLayeredArmor(static_cast<ZombieType>(kind)) ?
-			(helmHp > Zombie::LayeredHelmHealth(helmType) || shieldHp > Zombie::LayeredShieldHealth(shieldType) ||
+			(helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType)) || shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType)) ||
 				(kind == ZOMBIE_DUCKY_TUBE && (shieldHp > 0 || enraged != 0)) ||
 				(shield == SHIELDTYPE_NEWSPAPER && enraged != 0)) :
-			(extraHelmHp != 0 || (enraged != 0 && (kind != ZOMBIE_NEWSPAPER || shieldHp != 0)))))
-		return false;
-
-	int xp = 0;
-	if (!(input >> std::ws).eof() && (!(input >> xp) || (input >> extra)))
+			((extraHelmHp > 0 && (!enemyHex || !enemyHex->lethalBuffed || extraType != HELMTYPE_PAIL)) ||
+				(enraged != 0 && (kind != ZOMBIE_NEWSPAPER || shieldHp != 0)))))
 		return false;
 	const int maxXp = kind == ZOMBIE_NORMAL ? 110 : kind == ZOMBIE_DUCKY_TUBE ? 80 : 0;
 	if (xp < 0 || xp > maxXp || xp % 10 != 0)
 		return false;
-	armor = RelayArmor{helmType, extraType, extraHelmHp, shieldType, enraged != 0, xp};
+	armor = RelayArmor{helmType, extraType, extraHelmHp, shieldType, enraged != 0, xp, enemyHex};
 	return true;
 }
 
@@ -1542,6 +1566,50 @@ struct RelayClient::State
 			member.name = *text;
 			member.online = online != 0;
 			member.ready = prepared != 0;
+			std::string marker;
+			if (input >> marker && marker == "LOADOUT")
+			{
+				int ready;
+				std::string pool, picked;
+				if (!(input >> member.loadoutSlots >> pool >> picked >> ready) ||
+					member.loadoutSlots < 1 || member.loadoutSlots > SEEDBANK_MAX || (ready != 0 && ready != 1))
+					return false;
+				const auto readSeeds = [](std::string_view value, auto& seeds, size_t limit)
+				{
+					if (value == "-")
+						return true;
+					while (!value.empty())
+					{
+						const auto comma = value.find(',');
+						const auto token = value.substr(0, comma);
+						int seed;
+						const auto end = token.data() + token.size();
+						const auto parsed = std::from_chars(token.data(), end, seed);
+						if (parsed.ec != std::errc{} || parsed.ptr != end || seed < 0 ||
+							seed > NUM_SEEDS_IN_CHOOSER || seeds.size() >= limit)
+							return false;
+						seeds.push_back(static_cast<SeedType>(seed));
+						if (comma == std::string_view::npos)
+							return true;
+						value.remove_prefix(comma + 1);
+					}
+					return false;
+				};
+				std::vector<SeedType> cards;
+				if (!readSeeds(pool, member.loadoutPool, NUM_SEEDS_IN_CHOOSER) ||
+					!readSeeds(picked, cards, member.loadoutSlots * 2) || cards.size() % 2 != 0 ||
+					std::ranges::find(member.loadoutPool, NUM_SEEDS_IN_CHOOSER) != member.loadoutPool.end())
+					return false;
+				for (size_t i = 0; i < cards.size(); i += 2)
+				{
+					const auto seed = cards[i], imitater = cards[i + 1];
+					if (seed >= NUM_SEEDS_IN_CHOOSER || (seed == SEED_IMITATER ? imitater >= SEED_IMITATER : imitater != NUM_SEEDS_IN_CHOOSER))
+						return false;
+					member.loadoutCards.emplace_back(seed, seed == SEED_IMITATER ? imitater : SEED_NONE);
+				}
+				member.loadoutPreview = std::format("{} {} {}", member.loadoutSlots, pool, picked);
+				member.loadoutReady = ready != 0;
+			}
 			memberUpdates.push_back(std::move(member));
 			return true;
 		}
@@ -1614,6 +1682,8 @@ struct RelayClient::State
 				ClearMatch();
 			else
 			{
+				update.enemyHexVote = room.enemyHexVote;
+				update.activeEnemyHexes = std::move(room.activeEnemyHexes);
 				if (room.hasStage)
 				{
 					update.hasStage = true;
@@ -1660,6 +1730,68 @@ struct RelayClient::State
 				Disconnect(now);
 			}
 			return true;
+		}
+		if (line.starts_with("ENEMY_HEX_") || line.starts_with("ACTIVE_ENEMY_HEXES "))
+		{
+			std::istringstream input(line);
+			std::string command, id, second, token;
+			uint64_t match;
+			if (!(input >> command >> match) || match != room.match)
+				return false;
+			auto& vote = room.enemyHexVote;
+			if (command == "ENEMY_HEX_NODE")
+			{
+				int ready;
+				if (!(input >> vote.tier >> ready) || vote.tier < 1 || vote.tier > 3 || ready < 0 || ready > 1)
+					return false;
+				vote.ready = ready != 0;
+				return true;
+			}
+			if (command == "ENEMY_HEX_VOTE_START")
+			{
+				int stage, tier, duration, remaining;
+				if (!(input >> stage >> tier >> id >> second >> duration >> remaining) ||
+					stage != room.stage.index || tier != vote.tier || duration != 15000 || remaining < 0 || remaining > duration)
+					return false;
+				vote.candidates = {FindEnemyHex(id), FindEnemyHex(second)};
+				vote.endsAt = now + remaining;
+				return vote.candidates[0] >= 0 && vote.candidates[1] >= 0 && vote.candidates[0] != vote.candidates[1];
+			}
+			if (command == "ENEMY_HEX_VOTE_UPDATE")
+			{
+				vote.votes.fill(-1);
+				while (input >> token)
+				{
+					if (token.size() < 3 || token[0] < '1' || token[0] > '4' || token[1] != ':')
+						return false;
+					const int choice = FindEnemyHex(std::string_view(token).substr(2));
+					if (choice < 0 || std::ranges::find(vote.candidates, choice) == vote.candidates.end())
+						return false;
+					vote.votes[token[0] - '1'] = choice;
+				}
+				return true;
+			}
+			if (command == "ENEMY_HEX_VOTE_RESULT" || command == "ACTIVE_ENEMY_HEXES")
+			{
+				if (command == "ENEMY_HEX_VOTE_RESULT")
+				{
+					if (!(input >> id))
+						return false;
+					vote.selected = FindEnemyHex(id);
+					if (vote.selected < 0 || std::ranges::find(vote.candidates, vote.selected) == vote.candidates.end())
+						return false;
+				}
+				room.activeEnemyHexes.clear();
+				while (input >> id)
+				{
+					const int index = FindEnemyHex(id);
+					if (index < 0)
+						return false;
+					room.activeEnemyHexes.push_back(static_cast<EnemyHex>(index));
+				}
+				return true;
+			}
+			return false;
 		}
 		if (line.starts_with("STAGE "))
 		{
@@ -1859,6 +1991,28 @@ struct RelayClient::State
 						zombie->RestoreArmor(armor.helm, delivery.helmet, armor.extraHelm, armor.extraHelmHp,
 							armor.shield, delivery.shield, armor.enraged);
 						zombie->mInitialArmorExperience = armor.initialArmorExperience;
+						if (armor.enemyHex)
+						{
+							const auto& hex = *armor.enemyHex;
+							zombie->mBodyMaxHealth = std::max(delivery.body, hex.bodyMax);
+							zombie->mHelmType = armor.helm;
+							zombie->mHelmHealth = delivery.helmet;
+							zombie->mHelmMaxHealth = hex.helmMax;
+							zombie->mExtraHelmType = armor.extraHelm;
+							zombie->mExtraHelmHealth = armor.extraHelmHp;
+							zombie->mEnemyHexExtraMaxOverride = hex.extraMax;
+							zombie->mShieldHealth = zombie->mShieldType == SHIELDTYPE_NONE ? 0 : delivery.shield;
+							zombie->mShieldMaxHealth = hex.shieldMax;
+							zombie->mEnemyHexInitialPoints = hex.initialPoints;
+							zombie->mEnemyHexInitialMaxHealth = hex.initialMax;
+							zombie->mEnemyHexAge = hex.age;
+							zombie->mEnemyHexBarrierTriggered = hex.barrierTriggered != 0;
+							zombie->mEnemyHexBarrierHealth = hex.barrierHp;
+							zombie->mEnemyHexBarrierTicks = hex.barrierTicks;
+							zombie->mEnemyHexLethalRelayBuffed = hex.lethalBuffed != 0;
+								zombie->mEnemyHexRepairTicks = hex.repairTicks;
+							zombie->ApplyEnemyHexArrival();
+						}
 					}
 					else
 					{
@@ -2650,6 +2804,13 @@ void RelayClient::SendRoomCommand(std::string_view command)
 	state.nextPoll = 0;
 }
 
+bool RelayClient::QueueLanAugmentTestFlags(int flags)
+{
+	auto& state = *mState;
+	return state.joined && state.hasRoomSnapshot && !state.roomClosed && state.departing.empty() &&
+		state.room.phase == 'P' && state.Queue(std::format("TESTHEX {} {}\n", state.room.match, flags));
+}
+
 void RelayClient::ChangeRoomAvatar(int avatar)
 {
 	auto& state = *mState;
@@ -2762,6 +2923,13 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie)
 	command += std::format(" ARMOR {} {} {} {} {} {}", static_cast<int>(helm),
 		static_cast<int>(zombie.mExtraHelmType), zombie.mExtraHelmHealth, static_cast<int>(shield),
 		zombie.mIsEnraged || zombie.mZombiePhase == PHASE_NEWSPAPER_MAD ? 1 : 0, zombie.mInitialArmorExperience);
+	if (mState->roomMode && !mState->room.activeEnemyHexes.empty())
+		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {}",
+			std::max(zombie.mBodyHealth, zombie.mBodyMaxHealth), zombie.mHelmMaxHealth,
+			zombie.ExtraHelmMaxHealth(), zombie.mShieldMaxHealth, zombie.mEnemyHexInitialPoints,
+			std::max(zombie.mBodyMaxHealth, zombie.mEnemyHexInitialMaxHealth), zombie.mEnemyHexAge,
+			zombie.mEnemyHexBarrierTriggered ? 1 : 0, zombie.mEnemyHexBarrierHealth, zombie.mEnemyHexBarrierTicks,
+			zombie.mEnemyHexLethalRelayBuffed ? 1 : 0, zombie.mEnemyHexRepairTicks);
 	auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id, State::Request{std::move(line), zombieId, 0}).first;
 	if (mState->joined && !mState->replayAfter)

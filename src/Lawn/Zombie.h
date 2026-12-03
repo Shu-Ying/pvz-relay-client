@@ -22,6 +22,7 @@
 #ifndef __ZOMBIE_H__
 #define __ZOMBIE_H__
 
+#include "System/EnemyHex.h"
 #include <cstdint>
 #include "GameObject.h"
 #include "../GameConstants.h"
@@ -203,6 +204,34 @@ public:
 	HelmType                        mExtraHelmType = HELMTYPE_NONE;
 	int32_t                         mExtraHelmHealth = 0;
 	bool                            mIsEnraged = false;
+
+	int mEnemyHexInitialPoints = 0;
+	int mEnemyHexInitialMaxHealth = 0;
+	int mEnemyHexAge = 0;
+	int mEnemyHexBarrierHealth = 0;
+	int mEnemyHexBarrierTicks = 0;
+	int mEnemyHexMomentumTicks = 0;
+	int mEnemyHexRepairTicks = 0;
+	int mEnemyHexExtraMaxOverride = 0;
+	bool mEnemyHexBarrierTriggered = false;
+	bool mEnemyHexLethalRelayBuffed = false;
+	bool mEnemyHexDeathBurst = false;
+
+	static int GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theExtraHelm, ShieldType theShield);
+	bool HasEnemyHex(EnemyHex theHex) const;
+	int EnemyHexControlDuration(int theTicks) const;
+	float EnemyHexSlow(float theRatio) const;
+	float EnemyHexMoveMultiplier() const;
+	bool EnemyHexFrenzy() const;
+	int ExtraHelmMaxHealth() const;
+	void InitializeEnemyHexes();
+	void InitializeEnemyHexArmor();
+	void UpdateEnemyHexes();
+	void ApplyEnemyHexArrival();
+	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash);
+	void EnemyHexDeathBurst();
+	void EndEnemyHexElement();
+	void RefreshEnemyHexArmorImages();
 	int32_t                         mInitialArmorExperience = 0;
 
 public:
@@ -370,7 +399,7 @@ public:
 	bool                            CanBeHypnotized();
 	void                            ApplyHypnoStarSnapshot(int theHealthPercent, int theDamagePercent, int theOwnerPlayerId, bool theCanSpread);
 	void                            TryHypnoContagion();
-	void                            StartTimedFreeze(int theDuration);
+	void                            StartTimedFreeze(int theDuration, bool theRestored = false);
 	void                            FinishFreeze(bool theDispatchAftershock = true);
 	bool                            AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
 		bool theExtendPoison = false, bool theEnvironmental = false);
@@ -395,7 +424,7 @@ public:
 	void                            DragUnder();
 	static void          SetupDoorArms(Reanimation* aReanim, bool theShow);
 	static void                     SetupReanimLayers(Reanimation* aReanim, ZombieType theZombieType);
-	bool                 IsOnBoard();
+	bool                 IsOnBoard() const;
 	void                            DrawButter(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	bool                            IsImmobilizied();
 	bool                            ApplyButter();

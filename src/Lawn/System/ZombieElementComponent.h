@@ -19,6 +19,7 @@ struct ZombieElementComponent
 	static constexpr int PoisonExtension = 50;
 	static constexpr int MaxPoisonExtension = 300;
 	static constexpr int FatigueDuration = 500;
+	static constexpr int TenaciousFatigueDuration = 800;
 	static constexpr int FrostbiteDuration = 150;
 	static constexpr int CorrosionDuration = 400;
 	static constexpr int MistDuration = 300;
@@ -134,7 +135,7 @@ struct ZombieElementComponent
 		if (aHasDot || poisonExtendedTicks || frostbite || triggerPlant != SEED_NONE || owner != -1)
 			return false;
 		if (state == ElementState::Fatigue)
-			return type == ElementType::None && gaugeBp == 0 && decayTicks == 0 && ticks > 0 && ticks <= FatigueDuration;
+			return type == ElementType::None && gaugeBp == 0 && decayTicks == 0 && ticks > 0 && ticks <= TenaciousFatigueDuration;
 		return ticks == 0 && gaugeBp < FullGauge &&
 			(gaugeBp > 0 ? type != ElementType::None : type == ElementType::None && decayTicks == 0);
 	}

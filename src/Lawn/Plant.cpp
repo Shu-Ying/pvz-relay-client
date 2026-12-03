@@ -1913,10 +1913,12 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 	};
 	if (mSeedType == SeedType::SEED_SUNSHROOM)
 	{
-		const bool aColonyResonance = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SunShroomColonyResonance, mSeedType);
+		const bool aMature = mState == PlantState::STATE_SUNSHROOM_BIG;
+		const auto& aPerks = mApp->GetRelayPerks();
+		const bool aColonyResonance = aMature && aPerks.HasEffect(RelayPerkEffect::SunShroomColonyResonance, mSeedType);
 		const bool anInRelayRoom = mApp->IsRelayRoomMatch() && mApp->mRelay;
-		constexpr int ColonyProductionInterval = 4;
-		const bool aLocalColonyDrop = aColonyResonance && !anInRelayRoom && mSunProductionRoundCounter == ColonyProductionInterval - 1;
+		constexpr int ColonyProductionInterval = 6;
+		const bool aLocalColonyDrop = aColonyResonance && !anInRelayRoom && mSunProductionRoundCounter >= ColonyProductionInterval - 1;
 		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < (aLocalColonyDrop ? 2U : 1U))
 		{
 			mLaunchCounter = 1;
@@ -1931,7 +1933,8 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 			// Mature bloom: a single sun coin carrying the configured value,
 			// never split into multiple coins or production events.
 			const int aMatureValue = ActiveStarEffects().matureSunValue;
-			const int aSunValue = mApp->GetRelayPerks().MatureSunShroomYield(aMatureValue > 0 ? aMatureValue : 25);
+			const int aBaseSunValue = aMatureValue > 0 ? aMatureValue : 25;
+			const int aSunValue = aMature ? aPerks.MatureSunShroomYield(aBaseSunValue) : aBaseSunValue;
 			aSunshroomProduced += aDropPlantSun(CoinType::COIN_SUN, aSunValue, true);
 		}
 		if (aColonyResonance && ++mSunProductionRoundCounter >= ColonyProductionInterval)
@@ -2040,6 +2043,7 @@ void Plant::UpdateSunShroom()
 		{
 			PlayBodyReanim("anim_bigidle", ReanimLoopType::REANIM_LOOP, 10, RandRangeFloat(12.0f, 15.0f));
 			mState = PlantState::STATE_SUNSHROOM_BIG;
+			mSunProductionRoundCounter = 0;
 			// Mature bloom: one full standard production event at the big-form
 			// value on growth completion, then reset the natural countdown to
 			// the full final interval so the regular cycle cannot double-burst.
@@ -2266,7 +2270,7 @@ void Plant::UpdateTanglekelp()
 				aZombie->TakeDamage(ResolveDamage(aStar.kelpVortexDamage, 1.0, aZombie, aFlags),
 					aFlags, mSeedType, DamageTag::Normal, -1, 0, 0, -1, 0, false, aSourceId);
 				if (!aZombie->IsDeadOrDying())
-					aZombie->kelpSlowTimer = TangleKelpStars::SlowDuration;
+					aZombie->kelpSlowTimer = aZombie->EnemyHexControlDuration(TangleKelpStars::SlowDuration);
 			}
 		}
 	}
@@ -2323,7 +2327,7 @@ void Plant::SpikeweedHit(Zombie* theZombie, int theDamage, unsigned int theDamag
 	if (theApplySlow && aDamageDealt > 0 && !theZombie->IsDeadOrDying())
 	{
 		const int aSlowDuration = ActiveStarEffects().spikeSlowDuration;
-		theZombie->spikeSlowTimer = std::max(theZombie->spikeSlowTimer, aSlowDuration);
+		theZombie->spikeSlowTimer = std::max(theZombie->spikeSlowTimer, theZombie->EnemyHexControlDuration(aSlowDuration));
 	}
 }
 
@@ -3254,6 +3258,38 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	MagnetItem* aMagnetItem = GetFreeMagnetItem();
 	if (!aMagnetItem)
 		return;
+	if (theZombie->HasEnemyHex(EnemyHex::AntiMagnetRivets))
+	{
+		const auto metal = [](HelmType type) { return type == HELMTYPE_PAIL || type == HELMTYPE_FOOTBALL; };
+		const auto riveted = [](int hp, int maximum) { return hp * 2 > maximum; };
+		const auto damage = [theZombie](int maximum) {
+			return theZombie->ApplyEnemyHexDamage((maximum * 45 + 50) / 100, false);
+		};
+		bool resisted = false;
+		if (theZombie->mShieldType == SHIELDTYPE_DOOR || theZombie->mShieldType == SHIELDTYPE_LADDER)
+		{
+			resisted = riveted(theZombie->mShieldHealth, theZombie->mShieldMaxHealth);
+			if (resisted)
+				theZombie->TakeShieldDamage(damage(theZombie->mShieldMaxHealth), 0U);
+		}
+		else if (metal(theZombie->mExtraHelmType))
+		{
+			resisted = riveted(theZombie->mExtraHelmHealth, theZombie->ExtraHelmMaxHealth());
+			if (resisted)
+				theZombie->TakeExtraHelmDamage(damage(theZombie->ExtraHelmMaxHealth()), 0U);
+		}
+		else if (metal(theZombie->mHelmType))
+		{
+			resisted = riveted(theZombie->mHelmHealth, theZombie->mHelmMaxHealth);
+			if (resisted)
+				theZombie->TakeHelmDamage(damage(theZombie->mHelmMaxHealth), 0U);
+		}
+		if (resisted)
+		{
+			BeginMagnetDigestion(false);
+			return;
+		}
+	}
 	if (theZombie->mShieldType == ShieldType::SHIELDTYPE_DOOR)
 	{
 		int aDamageIndex = theZombie->GetShieldDamageIndex();
@@ -3373,13 +3409,13 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	}
 }
 
-void Plant::BeginMagnetDigestion()
+void Plant::BeginMagnetDigestion(bool theStoleItem)
 {
 	mState = PlantState::STATE_MAGNETSHROOM_SUCKING;
 	mStateCountdown = PlantInterval(MagnetShroomStars::DigestDuration, ImitaterBoostPercent(), false);
 	PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_MAGNETSHROOM);
-	if (!mApp->IsIZombieLevel())
+	if (theStoleItem && !mApp->IsIZombieLevel())
 		mApp->RecordPlantStat(mSeedType, PlantStarStat::MetalItemsStolen, 1);
 }
 
@@ -6284,7 +6320,7 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	}
 	if (mSeedType == SeedType::SEED_GLOOMSHROOM)
 	{
-		DoRowAreaDamage(GetPlantDefinition(mSeedType).mAttackDamage, 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD);
+		DoRowAreaDamage(GetPlantDefinition(mSeedType).mAttackDamage, (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_AREA_OR_PIERCING));
 		return;
 	}
 	if (mSeedType == SeedType::SEED_STARFRUIT)

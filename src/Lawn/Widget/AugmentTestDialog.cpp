@@ -146,8 +146,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 	const auto aText = [&](const std::string& aLabel, int x, int y, Color aColor = Color(255, 235, 176)) {
 		PvzpDrawString(g, aLabel, x, y, FONT_BRIANNETOD16, aColor, DS_ALIGN_LEFT);
 	};
-	aButton(TabButton(0), mApp->GetString("RELAY_AUGMENT_LIST", "Augments"), !aLan && mTab != Tab::Perks);
-	aButton(TabButton(1), mApp->GetString("HEX_TEST_PLANTS", "Plants"), !aLan && mTab != Tab::Plants);
+	aButton(TabButton(0), mApp->GetString("RELAY_AUGMENT_LIST", "Augments"), mTab != Tab::Perks);
+	aButton(TabButton(1), mApp->GetString("HEX_TEST_PLANTS", "Plants"), mTab != Tab::Plants);
 	aButton(TabButton(2), mApp->GetString("HEX_TEST_BATTLE", "Battle Setup"), mTab != Tab::Battle);
 	if (!aLan)
 		aButton(TabButton(3), mApp->GetString("HEX_TEST_STAGE", "Stage Rules"), mTab != Tab::Stage);
@@ -158,11 +158,11 @@ void AugmentTestDialog::Draw(Graphics* g)
 		const auto aZombie = anOption.key ? mApp->GetString(anOption.key, anOption.name) :
 			std::string(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(anOption.spawn.kind).mZombieName)));
 		aButton(Map, MapName(*mApp, aSetup.map), !aLan);
-		aButton(Sun, std::vformat(mApp->GetString("HEX_TEST_SUN", "Starting sun {}"), std::make_format_args(aSetup.sun)), !aLan);
-		aButton(Stars, std::vformat(mApp->GetString("HEX_TEST_STARS", "Plant stars {}"), std::make_format_args(aSetup.stars)), !aLan);
+		aButton(Sun, std::vformat(mApp->GetString("HEX_TEST_SUN", "Starting sun {}"), std::make_format_args(aSetup.sun)));
+		aButton(Stars, std::vformat(mApp->GetString("HEX_TEST_STARS", "Plant stars {}"), std::make_format_args(aSetup.stars)));
 		const auto aCopy = Plant::GetNameString(aSetup.imitater);
 		aButton(Imitater, std::vformat(mApp->GetString("HEX_TEST_IMITATER", "Imitater copies {}"), std::make_format_args(aCopy)),
-			!aLan && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end());
+			std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end());
 		aButton(ZombieChoice, aZombie);
 		const int aRow = aSetup.row + 1;
 		aButton(RowChoice, std::vformat(mApp->GetString("HEX_TEST_ROW", "Lane {}"), std::make_format_args(aRow)));
@@ -173,7 +173,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 		const int aColumn = aSetup.graveColumn + 1;
 		aButton(GraveColumn, std::vformat(mApp->GetString("HEX_TEST_GRAVE_COLUMN", "Gravestone column {}"), std::make_format_args(aColumn)));
 		aButton(SpawnGrave, mApp->GetString("HEX_TEST_SPAWN_GRAVE", "Spawn gravestone"), aSolo || aLan);
-		aText(mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 396);
+		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
+			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 396);
 	}
 	else if (mTab == Tab::Stage)
 	{
@@ -236,9 +237,14 @@ void AugmentTestDialog::Draw(Graphics* g)
 
 	if (!mNotice.empty())
 		aText(mNotice, 34, mTab == Tab::Battle ? 419 : 455, Color(255, 207, 126));
-	aButton(Start, mApp->GetString(aSolo ? "HEX_TEST_RESTART" : "HEX_TEST_START", aSolo ? "Restart test" : "Start test"), !aLan && !aSetup.seeds.empty());
-	aButton(Baseline, mApp->GetString("HEX_TEST_BASELINE", "No augments"), !aLan && !aSetup.seeds.empty());
-	aButton(Lan, mApp->GetString("HEX_TEST_LAN", "Set up LAN test"), !aLan && !aSetup.seeds.empty());
+	if (aLan)
+		aButton(Start, mApp->GetString("HEX_TEST_LAN_APPLY", "Apply to my lawn"), !aSetup.seeds.empty());
+	else
+	{
+		aButton(Start, mApp->GetString(aSolo ? "HEX_TEST_RESTART" : "HEX_TEST_START", aSolo ? "Restart test" : "Start test"), !aSetup.seeds.empty());
+		aButton(Baseline, mApp->GetString("HEX_TEST_BASELINE", "No augments"), !aSetup.seeds.empty());
+		aButton(Lan, mApp->GetString("HEX_TEST_LAN", "Set up LAN test"), !aSetup.seeds.empty());
+	}
 	aButton(Back, mApp->GetString("RELAY_LOBBY_BACK", "Back"));
 }
 
@@ -310,11 +316,18 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	MarkDirty();
 	if (aLeft && Back.Contains(p))
 		mApp->KillDialog(DIALOG_AUGMENT_TEST);
+	else if (aLeft && aLan && Start.Contains(p))
+	{
+		if (mApp->ApplyLanAugmentTestSetup())
+			mApp->KillDialog(DIALOG_AUGMENT_TEST);
+		else
+			mNotice = aSetup.seeds.empty() ? mApp->GetString("HEX_TEST_LAN_APPLY_NO_PLANTS", "Select at least one plant.") :
+				mApp->GetString("HEX_TEST_LAN_APPLY_WAIT", "Wait for the battle or card delivery to resume.");
+	}
 	else if (aLeft && !aLan && !aSetup.seeds.empty() && (Start.Contains(p) || Baseline.Contains(p)))
 		mApp->StartAugmentTest(Baseline.Contains(p));
 	else if (aLeft && !aLan && !aSetup.seeds.empty() && Lan.Contains(p))
 	{
-		mApp->mAugmentTestLanArmed = true;
 		mApp->KillDialog(DIALOG_AUGMENT_TEST);
 		if (aSolo)
 		{
@@ -323,8 +336,8 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		}
 		mApp->ShowRelayLobby();
 	}
-	else if (aLeft && (TabButton(2).Contains(p) || (!aLan &&
-		(TabButton(0).Contains(p) || TabButton(1).Contains(p) || TabButton(3).Contains(p)))))
+	else if (aLeft && (TabButton(0).Contains(p) || TabButton(1).Contains(p) ||
+		TabButton(2).Contains(p) || (!aLan && TabButton(3).Contains(p))))
 	{
 		mTab = TabButton(0).Contains(p) ? Tab::Perks : TabButton(1).Contains(p) ? Tab::Plants :
 			TabButton(2).Contains(p) ? Tab::Battle : Tab::Stage;
@@ -356,11 +369,11 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	{
 		if (!aLan && Map.Contains(p))
 			aSetup.map = aCycle(aSetup.map, 5);
-		else if (!aLan && Sun.Contains(p))
+		else if (Sun.Contains(p))
 			aSetup.sun = std::clamp(aSetup.sun + aDelta * 500, 0, 9500);
-		else if (!aLan && Stars.Contains(p))
+		else if (Stars.Contains(p))
 			aSetup.stars = aCycle(aSetup.stars, 4);
-		else if (!aLan && Imitater.Contains(p) && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end())
+		else if (Imitater.Contains(p) && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end())
 			aSetup.imitater = static_cast<SeedType>(aCycle(aSetup.imitater, SEED_IMITATER));
 		else if (ZombieChoice.Contains(p))
 			aSetup.zombie = aCycle(aSetup.zombie, static_cast<int>(std::size(Zombies)));

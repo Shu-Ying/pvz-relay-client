@@ -29,10 +29,12 @@
 #include "../System/RelayClient.h"
 #include "../../Resources.h"
 #include "NewOptionsDialog.h"
+#include "ShortcutDialog.h"
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
 #include "widget/Checkbox.h"
+#include "widget/WidgetManager.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 
 using namespace Sexy;
@@ -94,6 +96,7 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	if (mFromGameSelector)
 	{
 		mRestartButton->SetVisible(false);
+		mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_TITLE", "Keyboard Shortcuts"));
 		mBackToGameButton->SetLabel("[DIALOG_BUTTON_OK]");
 		if (mApp->HasFinishedAdventure() && !mApp->IsTrialStageLocked())
 		{
@@ -145,6 +148,8 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
 		AddWidget(mHideForSpectatingButton.get());
+	if (mShortcutsButton)
+		AddWidget(mShortcutsButton.get());
 }
 
 void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
@@ -160,6 +165,8 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mRestartButton.get());
 	if (mHideForSpectatingButton)
 		RemoveWidget(mHideForSpectatingButton.get());
+	if (mShortcutsButton)
+		RemoveWidget(mShortcutsButton.get());
 }
 
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
@@ -182,6 +189,7 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		mSfxVolumeSlider->mY += 10;
 		mHardwareAccelerationCheckbox->mY += 15;
 		mFullscreenCheckbox->mY += 20;
+		mShortcutsButton->Resize(107, 284, 209, 46);
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -329,6 +337,16 @@ void NewOptionsDialog::ButtonDepress(int theId)
 
 	switch (theId)
 	{
+	case NewOptionsDialog_Shortcuts:
+	{
+		if (mApp->GetDialog(DIALOG_CLIENT_SHORTCUTS))
+			return;
+		auto* aDialog = new ShortcutDialog(mApp);
+		mApp->CenterDialog(aDialog, 748, 552);
+		mApp->AddDialog(DIALOG_CLIENT_SHORTCUTS, aDialog);
+		mApp->mWidgetManager->SetFocus(aDialog);
+		return;
+	}
 	case NewOptionsDialog_HideForSpectating:
 		mApp->HideRelayOptions();
 		return;

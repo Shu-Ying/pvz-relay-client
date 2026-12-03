@@ -46,8 +46,10 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "misc/PerfTimer.h"
+#include "graphics/Image.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 static const int	TimePanRightStart				= 1500;
@@ -72,7 +74,7 @@ static const int	TimeGraveStoneStart				= 6000;
 static const int	TimeGraveStoneEnd				= 7000;
 static const int	TimeReadySetPlantStart			= 6000;
 static const int	TimeReadySetPlantEnd			= 7830;
-static constexpr int MutatorSpinTicks = 140;
+static constexpr int MutatorSpinTicks = 96;
 static constexpr int MutatorRevealEndTick = 240;
 static const int	TimeFogRollIn					= 5950;
 //static const int	TimeCrazyDaveEnterStart			= 6500;
@@ -1389,6 +1391,10 @@ bool CutScene::AdvanceMutatorReveal()
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() && !mBoard->HasVaseDropMutator()))
 		return false;
 	++mMutatorRevealTicks;
+	if (mMutatorRevealTicks == 1)
+		Plant::PreloadPlantResources(SEED_UMBRELLA);
+	if (mMutatorRevealTicks == MutatorSpinTicks)
+		mApp->PlaySample(SOUND_GRAVEBUTTON);
 	return true;
 }
 
@@ -1502,75 +1508,154 @@ void CutScene::Update()
 	AnimateBoard();
 }
 
+namespace
+{
+enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, MutatorCardCount };
+
+struct MutatorCardText
+{
+	const char* nameKey;
+	const char* name;
+	const char* ruleKey;
+	const char* rule;
+};
+
+constexpr MutatorCardText MutatorText[] = {
+	{"RELAY_MUTATOR_PORTAL", "Portal Combat", "RELAY_MUTATOR_PORTAL_RULE", "Matching gates redirect zombies, shots, and lawn mowers."},
+	{"RELAY_MUTATOR_PROTECT_SUNFLOWER", "Protect the Sunflower", "RELAY_MUTATOR_PROTECT_SUNFLOWER_RULE", "Keep every golden sunflower alive for a Prismatic Hex."},
+	{"RELAY_MUTATOR_ACID_RAIN", "Acid Rain", "RELAY_MUTATOR_ACID_RAIN_RULE", "Shelter under Umbrella Leaves to avoid corrosive rain."},
+	{"RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop", "RELAY_MUTATOR_VASE_DROP_RULE", "Break vases for plants, sun, or surprise zombies."},
+	{"RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles", "RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster."},
+};
+static_assert(std::size(MutatorText) == MutatorCardCount);
+
+void DrawMutatorStone(Graphics& g, const Rect& bounds)
+{
+	Image* pieces[3][3] = {
+		{IMAGE_DIALOG_TOPLEFT, IMAGE_DIALOG_TOPMIDDLE, IMAGE_DIALOG_TOPRIGHT},
+		{IMAGE_DIALOG_CENTERLEFT, IMAGE_DIALOG_CENTERMIDDLE, IMAGE_DIALOG_CENTERRIGHT},
+		{IMAGE_DIALOG_BOTTOMLEFT, IMAGE_DIALOG_BOTTOMMIDDLE, IMAGE_DIALOG_BOTTOMRIGHT},
+	};
+	constexpr int edge = 19;
+	const int xs[] = {bounds.mX, bounds.mX + edge, bounds.mX + bounds.mWidth - edge, bounds.mX + bounds.mWidth};
+	const int ys[] = {bounds.mY, bounds.mY + edge, bounds.mY + bounds.mHeight - edge, bounds.mY + bounds.mHeight};
+	for (int row = 0; row < 3; ++row)
+	{
+		for (int col = 0; col < 3; ++col)
+		{
+			g.DrawImage(pieces[row][col], xs[col], ys[row], xs[col + 1] - xs[col], ys[row + 1] - ys[row]);
+		}
+	}
+}
+
+void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
+{
+	const auto drawCentered = [&](Image* image, const Rect& source, int centerX, int centerY, int size) {
+		const int extent = std::max(source.mWidth, source.mHeight);
+		const int width = source.mWidth * size / extent;
+		const int height = source.mHeight * size / extent;
+		g.DrawImage(image, Rect(centerX - width / 2, centerY - height / 2, width, height), source);
+	};
+	switch (kind)
+	{
+	case Portal:
+		for (int gate = 0; gate < 2; ++gate)
+		{
+			const int center = x + (gate ? 13 : -13);
+			g.SetColor(gate ? Color(255, 174, 105) : Color(154, 222, 255));
+			for (int segment = 0; segment < 20; ++segment)
+			{
+				const float first = segment * 0.31415927f;
+				const float next = (segment + 1) * 0.31415927f;
+				for (int inset = 0; inset < 3; ++inset)
+					g.DrawLine(center + (10 - inset) * std::cos(first), y + (18 - inset) * std::sin(first),
+						center + (10 - inset) * std::cos(next), y + (18 - inset) * std::sin(next));
+			}
+		}
+		break;
+	case Sunflower:
+		drawCentered(IMAGE_SUNFLOWER_TROPHY, Rect(0, 0, IMAGE_SUNFLOWER_TROPHY->mWidth, IMAGE_SUNFLOWER_TROPHY->mHeight), x, y, 48);
+		break;
+	case Rain:
+		SeedPacketDrawSeed(&g, x - 25.0f, y - 25.0f, SEED_UMBRELLA, SEED_NONE, 0.0f, 0.0f, 0.65f);
+		g.SetColor(Color(171, 220, 128));
+		for (int i = -1; i <= 1; ++i)
+			g.DrawLine(x + i * 13 + 6, y - 24, x + i * 13 + 2, y - 16);
+		break;
+	case Vase:
+		drawCentered(IMAGE_SCARY_POT, Rect(0, IMAGE_SCARY_POT->GetCelHeight(),
+			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
+		break;
+	case Projectiles:
+		drawCentered(IMAGE_PROJECTILEPEA, Rect(0, 0, IMAGE_PROJECTILEPEA->mWidth, IMAGE_PROJECTILEPEA->mHeight), x - 11, y + 6, 23);
+		drawCentered(IMAGE_PROJECTILESNOWPEA, Rect(0, 0, IMAGE_PROJECTILESNOWPEA->mWidth, IMAGE_PROJECTILESNOWPEA->mHeight), x + 12, y - 7, 24);
+		break;
+	}
+}
+}
+
 void CutScene::DrawMutatorReveal(Graphics* g)
 {
 	if (mApp->mGameScene != SCENE_LEVEL_INTRO || mMutatorRevealTicks <= 0 ||
 		mMutatorRevealTicks >= MutatorRevealEndTick)
 		return;
 
-	Graphics aGraphics(*g);
-	aGraphics.SetColor(Color(8, 14, 12, 178));
-	aGraphics.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
-	const int aCenterX = BOARD_WIDTH / 2;
-	constexpr int aTop = 220;
+	const int winner = mBoard->HasProtectSunflowerMutator() ? Sunflower :
+		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
+		mBoard->HasRandomProjectilesMutator() ? Projectiles : Portal;
+	constexpr int centerX = BOARD_WIDTH / 2;
+	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;
+	const Color gold(255, 221, 135);
+	Graphics draw(*g);
+	draw.SetColor(Color(16, 20, 11, 116 * std::min(mMutatorRevealTicks, 12) / 12));
+	draw.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+
 	if (mMutatorRevealTicks < MutatorSpinTicks)
 	{
-		// Five card backs cycle at decreasing speed. This decorative motion has no RNG.
-		const float t = mMutatorRevealTicks / static_cast<float>(MutatorSpinTicks);
-		const int aOffset = static_cast<int>(15 * 88 * t * (2.0f - t)) % 88;
-		Graphics aCards(aGraphics);
-		aCards.ClipRect(aCenterX - 222, aTop, 444, 112);
+		const float remaining = 1.0f - mMutatorRevealTicks / static_cast<float>(MutatorSpinTicks);
+		const int travel = static_cast<int>(9 * pitch * remaining * remaining);
+		Graphics cards(draw);
+		cards.ClipRect(centerX - 324, top - 12, 648, cardHeight + 24);
 		for (int i = -3; i <= 3; ++i)
 		{
-			const int x = aCenterX + i * 88 - 37 - aOffset;
-			const bool aSelected = x <= aCenterX && x + 74 > aCenterX;
-			aCards.SetColor(aSelected ? Color(73, 88, 75) : Color(35, 43, 39));
-			aCards.FillRect(x, aTop, 74, 112);
-			aCards.SetColor(aSelected ? Color(255, 213, 129) : Color(105, 126, 116));
-			aCards.DrawRect(x, aTop, 73, 111);
-			aCards.DrawRect(x + 17, aTop + 31, 39, 49);
+			const int x = centerX + i * pitch + travel % pitch;
+			const int kind = (winner + i - travel / pitch + 3 * MutatorCardCount) % MutatorCardCount;
+			const bool selected = std::abs(x - centerX) <= pitch / 2;
+			const int y = top + (selected ? -6 : 4);
+			const Rect card(x - cardWidth / 2, y, cardWidth, cardHeight);
+			DrawMutatorStone(cards, card);
+			DrawMutatorEmblem(cards, kind, x, y + 43);
+			const auto& text = MutatorText[kind];
+			PvzpDrawStringWrapped(&cards, mApp->GetString(text.nameKey, text.name), Rect(card.mX + 10, y + 69, cardWidth - 20, 40),
+				FONT_BRIANNETOD16, selected ? gold : Color(235, 229, 207), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 		}
-		aGraphics.SetColor(Color(255, 213, 129));
-		aGraphics.FillRect(aCenterX - 2, aTop - 8, 5, 7);
+		draw.SetColor(gold);
+		for (int row = 0; row < 7; ++row)
+			draw.FillRect(centerX - 6 + row, top - 20 + row, 13 - 2 * row, 1);
 		return;
 	}
 
-	aGraphics.SetColor(Color(54, 70, 59));
-	aGraphics.FillRect(aCenterX - 194, aTop, 388, 112);
-	aGraphics.SetColor(Color(255, 213, 129));
-	aGraphics.DrawRect(aCenterX - 194, aTop, 387, 111);
-	aGraphics.DrawRect(aCenterX - 189, aTop + 5, 377, 101);
-	const bool aProtectSunflower = mBoard->HasProtectSunflowerMutator();
-	std::string aName, aRule;
-	if (aProtectSunflower)
+	const float expand = std::min(1.0f, (mMutatorRevealTicks - MutatorSpinTicks) / 16.0f);
+	const float eased = expand * (2.0f - expand);
+	const int width = cardWidth + static_cast<int>((492 - cardWidth) * eased);
+	const Rect result(centerX - width / 2, top - 6, width, cardHeight);
+	DrawMutatorStone(draw, result);
+	const auto& text = MutatorText[winner];
+	const auto name = mApp->GetString(text.nameKey, text.name);
+	if (expand < 1.0f)
 	{
-		aName = mApp->GetString("RELAY_MUTATOR_PROTECT_SUNFLOWER", "Protect the Sunflower");
-		aRule = mApp->GetString("RELAY_MUTATOR_PROTECT_SUNFLOWER_RULE", "Keep every golden sunflower alive for a Prismatic Hex.");
+		DrawMutatorEmblem(draw, winner, centerX - static_cast<int>(170 * eased), result.mY + 43 + static_cast<int>(19 * eased));
+		PvzpDrawStringWrapped(&draw, name, Rect(centerX - 52, result.mY + 69, 104, 40), FONT_BRIANNETOD16,
+			Color(255, 221, 135, static_cast<int>(255 * (1.0f - expand))), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+		return;
 	}
-	else if (mBoard->HasAcidRainMutator())
-	{
-		aName = mApp->GetString("RELAY_MUTATOR_ACID_RAIN", "Acid Rain");
-		aRule = mApp->GetString("RELAY_MUTATOR_ACID_RAIN_RULE", "Shelter under Umbrella Leaves to avoid corrosive rain.");
-	}
-	else if (mBoard->HasVaseDropMutator())
-	{
-		aName = mApp->GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
-		aRule = mApp->GetString("RELAY_MUTATOR_VASE_DROP_RULE", "Break vases for plants, sun, or surprise zombies.");
-	}
-	else if (mBoard->HasRandomProjectilesMutator())
-	{
-		aName = mApp->GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
-		aRule = mApp->GetString("RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster.");
-	}
-	else
-	{
-		aName = mApp->GetString("RELAY_MUTATOR_PORTAL", "Portal Combat");
-		aRule = mApp->GetString("RELAY_MUTATOR_PORTAL_RULE", "Matching gates redirect zombies, shots, and lawn mowers.");
-	}
-	PvzpDrawString(&aGraphics, aName,
-		aCenterX, aTop + 45, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 227, 158), DS_ALIGN_CENTER);
-	PvzpDrawString(&aGraphics, aRule,
-		aCenterX, aTop + 79, FONT_BRIANNETOD12, Color(231, 239, 223), DS_ALIGN_CENTER);
+	DrawMutatorEmblem(draw, winner, result.mX + 76, result.mY + 62);
+	const int textX = result.mX + 122;
+	const int textWidth = result.mWidth - 144;
+	PvzpDrawStringWrapped(&draw, name, Rect(textX, result.mY + 14, textWidth, 40),
+		FONT_DWARVENTODCRAFT18YELLOW, gold, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+	PvzpDrawStringWrapped(&draw, mApp->GetString(text.ruleKey, text.rule), Rect(textX, result.mY + 54, textWidth, 54),
+		FONT_BRIANNETOD16, Color(240, 232, 206), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 }
 
 void CutScene::StartZombiesWon(bool thePlaySound)

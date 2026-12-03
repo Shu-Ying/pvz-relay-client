@@ -3,6 +3,7 @@
 
 #include "../ZombieSpawn.h"
 #include "RelayPerks.h"
+#include "EnemyHex.h"
 #include "misc/KeyCodes.h"
 #include <array>
 #include <cstdint>
@@ -66,6 +67,11 @@ public:
 		bool online = false, ready = false;
 		int avatar = 0;
 		std::string name;
+		int loadoutSlots = 0;
+		bool loadoutReady = false;
+		std::string loadoutPreview;
+		std::vector<SeedType> loadoutPool;
+		std::vector<std::pair<SeedType, SeedType>> loadoutCards;
 	};
 	struct AugmentDraft
 	{
@@ -90,6 +96,15 @@ public:
 		ZombieType kind = ZOMBIE_INVALID;
 		int row = 0;
 	};
+	struct EnemyHexVote
+	{
+		int tier = 0;
+		bool ready = false;
+		std::array<int, 2> candidates{-1, -1};
+		std::array<int, 4> votes{-1, -1, -1, -1};
+		uint64_t endsAt = 0;
+		int selected = -1;
+	};
 	struct RoomInfo
 	{
 		char phase = 'W', result = 'R';
@@ -107,6 +122,8 @@ public:
 		std::string name, id, password, serverAddress;
 		std::vector<RoomMember> members;
 		std::vector<AugmentDraft> augments;
+		EnemyHexVote enemyHexVote;
+		std::vector<EnemyHex> activeEnemyHexes;
 		FinishKind finish = FinishKind::None;
 		DefeatScene defeatScene;
 		std::vector<ResultRow> resultRows;
@@ -146,6 +163,7 @@ public:
 	uint64_t GetFinishRemainingMs() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);
+	bool QueueLanAugmentTestFlags(int theFlags);
 	void ChangeRoomAvatar(int theAvatar);
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();

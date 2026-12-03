@@ -73,15 +73,21 @@ struct ClientSettings
 {
 	using KeyBinding = std::array<KeyCode, 2>;
 	static constexpr int NUM_SEED_SLOT_SHORTCUTS = 10;
+	static constexpr int SHORTCUT_SPECTATOR_RETURN = NUM_SEED_SLOT_SHORTCUTS + 2;
+	static constexpr int NUM_SHORTCUTS = NUM_SEED_SLOT_SHORTCUTS + 3;
 
 	std::array<KeyBinding, NUM_SEED_SLOT_SHORTCUTS> mSeedSlotKeys;
 	KeyBinding mShovelKeys{static_cast<KeyCode>('Q'), KEYCODE_UNKNOWN};
 	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
+	KeyBinding mSpectatorReturnKeys{KEYCODE_SPACE, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
 	bool mShowPlantStatusHints = true;
 
 	ClientSettings();
 	void Load();
+	KeyBinding& ShortcutBinding(int theIndex);
+	static bool CanBindShortcutKey(KeyCode theKey, bool theAllowSpace = false);
+	bool SaveShortcuts();
 };
 
 class LevelStats
@@ -109,10 +115,11 @@ public:
 	void							ShowAugmentTest();
 	void							StartAugmentTest(bool theBaseline);
 	void							ApplyAugmentTestPerks();
+	bool							ApplyLanAugmentTestSetup();
+	int								LanAugmentTestFlags() const;
 	AugmentTestSetup				mAugmentTest;
 	bool							mAugmentTestEnabled = false;
 	bool							mAugmentTestActive = false;
-	bool							mAugmentTestLanArmed = false;
 	bool							mAugmentTestPaused = false;
 	bool							mAugmentTestStep = false;
 	bool							mAugmentTestBaseline = false;

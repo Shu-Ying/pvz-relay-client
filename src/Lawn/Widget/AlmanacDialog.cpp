@@ -898,7 +898,7 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 		break;
 	case SEED_ICESHROOM:
 		aDescription = mApp->GetString("ALMANAC_ICE_SHROOM_DESCRIPTION",
-			"After a short fuse, damages and chills zombies across the lawn and applies 100% freeze buildup. A full meter freezes for 2 seconds, followed by 6 seconds of immunity. Zombies in water are chilled. Works day and night.");
+			"After a short fuse, damages zombies across the lawn and chills them for 2 seconds. Eligible zombies on land also freeze for 2 seconds. Works day and night.");
 		break;
 	case SEED_DOOMSHROOM:
 		aDescription = mApp->GetString("ALMANAC_DOOM_SHROOM_DESCRIPTION",

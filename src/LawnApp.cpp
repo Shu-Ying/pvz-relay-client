@@ -21,6 +21,7 @@
 
 #include <time.h>
 #include <cstdarg>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <format>
@@ -1417,13 +1418,14 @@ static std::string_view TrimSetting(std::string_view theValue)
 	return theValue.substr(aBegin, theValue.find_last_not_of(aWhitespace) - aBegin + 1);
 }
 
-static KeyCode ParseShortcutKey(std::string_view theValue)
+static KeyCode ParseShortcutKey(std::string_view theValue, bool theAllowSpace = false)
 {
 	auto aKey = GetKeyCodeFromName(std::string(TrimSetting(theValue)));
 	switch (aKey)
 	{
-	case KEYCODE_ESCAPE:
 	case KEYCODE_SPACE:
+		return theAllowSpace ? aKey : KEYCODE_UNKNOWN;
+	case KEYCODE_ESCAPE:
 	case KEYCODE_RETURN:
 	case KEYCODE_SHIFT:
 	case KEYCODE_CONTROL:
@@ -1434,7 +1436,7 @@ static KeyCode ParseShortcutKey(std::string_view theValue)
 	}
 }
 
-static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding& theBinding)
+static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding& theBinding, bool theAllowSpace = false)
 {
 	if (theValue == "NONE" || theValue == "none")
 	{
@@ -1442,13 +1444,15 @@ static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding&
 		return true;
 	}
 	auto aSeparator = theValue.find('|');
-	auto aKey = ParseShortcutKey(theValue.substr(0, aSeparator));
-	if (aKey == KEYCODE_UNKNOWN)
+	const auto aPrimary = TrimSetting(theValue.substr(0, aSeparator));
+	auto aKey = ParseShortcutKey(aPrimary, theAllowSpace);
+	const bool aBackupOnly = aSeparator != std::string_view::npos && (aPrimary == "NONE" || aPrimary == "none");
+	if (aKey == KEYCODE_UNKNOWN && !aBackupOnly)
 		return false;
 	auto aAlternateKey = KEYCODE_UNKNOWN;
 	if (aSeparator != std::string_view::npos)
 	{
-		aAlternateKey = ParseShortcutKey(theValue.substr(aSeparator + 1));
+		aAlternateKey = ParseShortcutKey(theValue.substr(aSeparator + 1), theAllowSpace);
 		if (aAlternateKey == KEYCODE_UNKNOWN)
 			return false;
 	}
@@ -1456,14 +1460,114 @@ static bool ParseShortcut(std::string_view theValue, ClientSettings::KeyBinding&
 	return true;
 }
 
+static std::string ClientShortcutName(int theIndex)
+{
+	if (theIndex < ClientSettings::NUM_SEED_SLOT_SHORTCUTS)
+		return std::format("slot{}", theIndex + 1);
+	if (theIndex == ClientSettings::NUM_SEED_SLOT_SHORTCUTS)
+		return "shovel";
+	if (theIndex == ClientSettings::NUM_SEED_SLOT_SHORTCUTS + 1)
+		return "toggleHealthBars";
+	return "spectatorReturn";
+}
+
+ClientSettings::KeyBinding& ClientSettings::ShortcutBinding(int theIndex)
+{
+	if (theIndex < NUM_SEED_SLOT_SHORTCUTS)
+		return mSeedSlotKeys[theIndex];
+	if (theIndex == NUM_SEED_SLOT_SHORTCUTS)
+		return mShovelKeys;
+	if (theIndex == NUM_SEED_SLOT_SHORTCUTS + 1)
+		return mToggleHealthKeys;
+	return mSpectatorReturnKeys;
+}
+
+bool ClientSettings::CanBindShortcutKey(KeyCode theKey, bool theAllowSpace)
+{
+	if (theKey == KEYCODE_UNKNOWN || theKey == 'I' || (theKey >= KEYCODE_F7 && theKey <= KEYCODE_F10))
+		return false;
+	const auto aName = GetKeyNameFromCode(theKey);
+	return aName.find('|') == std::string::npos && ParseShortcutKey(aName, theAllowSpace) == theKey;
+}
+
+static void WriteClientShortcuts(std::ostream& theOut, ClientSettings& theSettings)
+{
+	for (int i = 0; i < ClientSettings::NUM_SHORTCUTS; ++i)
+	{
+		const auto& aBinding = theSettings.ShortcutBinding(i);
+		theOut << ClientShortcutName(i) << '=';
+		theOut << (aBinding[0] == KEYCODE_UNKNOWN ? "NONE" : GetKeyNameFromCode(aBinding[0]));
+		if (aBinding[1] != KEYCODE_UNKNOWN)
+			theOut << '|' << GetKeyNameFromCode(aBinding[1]);
+		theOut << '\n';
+	}
+}
+
+bool ClientSettings::SaveShortcuts()
+{
+	const auto aPath = PathFromU8(GetAppDataPath("client.ini"));
+	std::ifstream anInput(aPath, std::ios::binary);
+	std::error_code anError;
+	if (!anInput && (std::filesystem::exists(aPath, anError) || anError))
+		return false;
+
+	std::array<std::string, NUM_SHORTCUTS> aNames;
+	for (int i = 0; i < NUM_SHORTCUTS; ++i)
+		aNames[i] = ClientShortcutName(i);
+
+	auto aTemporary = aPath;
+	aTemporary += std::format(".{}.tmp", std::chrono::steady_clock::now().time_since_epoch().count());
+	std::ofstream anOutput(aTemporary, std::ios::binary | std::ios::trunc);
+	if (!anOutput)
+		return false;
+	bool aWritten = false;
+	bool anInShortcuts = false;
+	for (std::string aLine; std::getline(anInput, aLine);)
+	{
+		auto aSetting = TrimSetting(aLine);
+		if (aSetting.starts_with("\xEF\xBB\xBF"))
+			aSetting = TrimSetting(aSetting.substr(3));
+		if (aSetting.starts_with('[') && aSetting.ends_with(']'))
+		{
+			anInShortcuts = TrimSetting(aSetting.substr(1, aSetting.size() - 2)) == "Shortcuts";
+			anOutput << aLine << '\n';
+			if (anInShortcuts && !aWritten)
+			{
+				WriteClientShortcuts(anOutput, *this);
+				aWritten = true;
+			}
+			continue;
+		}
+		const auto aSeparator = aSetting.find('=');
+		if (anInShortcuts && aSeparator != std::string_view::npos &&
+			std::ranges::find(aNames, TrimSetting(aSetting.substr(0, aSeparator))) != aNames.end())
+			continue;
+		anOutput << aLine << '\n';
+	}
+	if (!aWritten)
+	{
+		anOutput << "\n[Shortcuts]\n";
+		WriteClientShortcuts(anOutput, *this);
+	}
+	anOutput.close();
+	const bool aReadFailed = anInput.is_open() && (anInput.bad() || !anInput.eof());
+	anInput.close();
+	if (!aReadFailed && anOutput)
+	{
+		std::filesystem::rename(aTemporary, aPath, anError);
+		if (!anError)
+			return true;
+	}
+	std::filesystem::remove(aTemporary, anError);
+	return false;
+}
+
 void ClientSettings::Load()
 {
 	auto aPath = PathFromU8(GetAppDataPath("client.ini"));
-	std::array<std::pair<std::string, KeyBinding*>, NUM_SEED_SLOT_SHORTCUTS + 2> aBindings;
-	for (int i = 0; i < NUM_SEED_SLOT_SHORTCUTS; ++i)
-		aBindings[i] = {std::format("slot{}", i + 1), &mSeedSlotKeys[i]};
-	aBindings[NUM_SEED_SLOT_SHORTCUTS] = {"shovel", &mShovelKeys};
-	aBindings[NUM_SEED_SLOT_SHORTCUTS + 1] = {"toggleHealthBars", &mToggleHealthKeys};
+	std::array<std::pair<std::string, KeyBinding*>, NUM_SHORTCUTS> aBindings;
+	for (int i = 0; i < NUM_SHORTCUTS; ++i)
+		aBindings[i] = {ClientShortcutName(i), &ShortcutBinding(i)};
 
 	std::ifstream aFile(aPath);
 	if (!aFile)
@@ -1472,14 +1576,8 @@ void ClientSettings::Load()
 		if (std::filesystem::exists(aPath, anError) || anError)
 			return;
 		std::ofstream aDefaultFile(aPath);
-		aDefaultFile << "; Restart the game after editing. Use KEY|ALTERNATE or NONE.\n[Shortcuts]\n";
-		for (const auto& [aName, aBinding] : aBindings)
-		{
-			aDefaultFile << aName << '=' << GetKeyNameFromCode((*aBinding)[0]);
-			if ((*aBinding)[1] != KEYCODE_UNKNOWN)
-				aDefaultFile << '|' << GetKeyNameFromCode((*aBinding)[1]);
-			aDefaultFile << '\n';
-		}
+		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
+		WriteClientShortcuts(aDefaultFile, *this);
 		aDefaultFile << "\n[Display]\nshowHealthBars=true\nshowPlantStatusHints=true\n";
 		return;
 	}
@@ -1509,7 +1607,8 @@ void ClientSettings::Load()
 		if (aSection == "Shortcuts")
 		{
 			auto aBinding = std::find_if(aBindings.begin(), aBindings.end(), [aName](const auto& theEntry) { return theEntry.first == aName; });
-			if (aBinding != aBindings.end() && !ParseShortcut(aValue, *aBinding->second))
+			if (aBinding != aBindings.end() &&
+				!ParseShortcut(aValue, *aBinding->second, aName == "spectatorReturn"))
 				PvzpLogLn("Invalid client shortcut for {} in client.ini", aName);
 		}
 		else if (aSection == "Display" && (aName == "showHealthBars" || aName == "showPlantStatusHints"))
@@ -2145,13 +2244,13 @@ bool LawnApp::IsRelayRoomMatch() const
 
 bool LawnApp::IsLanAugmentTest() const
 {
-	return mAugmentTestLanArmed && IsRelayRoomMatch() && mRelay && mRelay->IsRoom() &&
+	return IsRelayRoomMatch() && mRelay && mRelay->IsRoom() &&
 		mRelay->GetRoom().serverAddress.empty() && mRelay->GetRoom().name == "Hex Test";
 }
 
 void LawnApp::ShowAugmentTest()
 {
-	if (!mAugmentTestEnabled || GetDialog(DIALOG_AUGMENT_TEST) ||
+	if ((!mAugmentTestEnabled && !IsLanAugmentTest()) || GetDialog(DIALOG_AUGMENT_TEST) ||
 		(mRelay && (!IsLanAugmentTest() || mGameScene != SCENE_PLAYING || mRelay->SpectatorTarget())))
 		return;
 
@@ -2172,6 +2271,59 @@ void LawnApp::ApplyAugmentTestPerks()
 			else
 				AddRelayPerk(*aPerk.definition, aPerk.quality);
 		}
+}
+
+int LawnApp::LanAugmentTestFlags() const
+{
+	const auto& aPerks = GetRelayPerks();
+	return (aPerks.HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? 1 : 0) |
+		(aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, SEED_ICESHROOM) ? 2 : 0) |
+		(aPerks.HasEffect(RelayPerkEffect::IceShroomGlacialEpoch, SEED_ICESHROOM) ? 4 : 0);
+}
+
+bool LawnApp::ApplyLanAugmentTestSetup()
+{
+	if (!IsLanAugmentTest() || !mBoard || mGameScene != SCENE_PLAYING || mRelay->SpectatorTarget() ||
+		mRelay->BlocksBattle() || mRelay->ReservedSun() != 0 || mAugmentTest.seeds.empty())
+		return false;
+
+	auto anOldPerks = mRelayPerks;
+	ApplyAugmentTestPerks();
+	if (!mRelay->QueueLanAugmentTestFlags(LanAugmentTestFlags()))
+	{
+		mRelayPerks = std::move(anOldPerks);
+		return false;
+	}
+
+	mAugmentTestStars = mAugmentTest.stars;
+	mRelayOwnedSeeds = mAugmentTest.seeds;
+	mBoard->RefreshSeedPacketFromCursor();
+	mBoard->mSunMoney = mAugmentTest.sun;
+	auto& aBank = *mBoard->mSeedBank;
+	for (int i = 0; i < aBank.mNumPackets; ++i)
+	{
+		const auto aSeed = static_cast<size_t>(i) < mRelayOwnedSeeds.size() ? mRelayOwnedSeeds[i] : SEED_NONE;
+		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
+		auto& aPacket = aBank.mSeedPackets[i];
+		if (aPacket.mPacketType == aSeed && aPacket.mImitaterType == anImitater)
+			continue;
+		if (aSeed == SEED_NONE)
+		{
+			aPacket.mPacketType = SEED_NONE;
+			aPacket.mImitaterType = SEED_NONE;
+			aPacket.mSlotMachineFlipTicks = 0;
+			aPacket.Deactivate();
+			continue;
+		}
+		Plant::PreloadPlantResources(aSeed == SEED_IMITATER ? anImitater : aSeed);
+		aPacket.SetPacketType(aSeed, anImitater);
+		aPacket.Activate();
+	}
+	mBoard->mChosenSeedSlot = -1;
+	mBoard->mChosenPlant = SEED_NONE;
+	mBoard->SelectChosenPlant();
+	mBoard->MarkDirty();
+	return true;
 }
 
 void LawnApp::StartAugmentTest(bool theBaseline)
@@ -2253,13 +2405,7 @@ void LawnApp::ConfirmRelayReady()
 void LawnApp::SendRelayReady()
 {
 	if (IsLanAugmentTest())
-	{
-		const auto& aPerks = GetRelayPerks();
-		const int aFlags = (aPerks.HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? 1 : 0) |
-			(aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, SEED_ICESHROOM) ? 2 : 0) |
-			(aPerks.HasEffect(RelayPerkEffect::IceShroomGlacialEpoch, SEED_ICESHROOM) ? 4 : 0);
-		mRelay->SendRoomCommand(std::format("TESTHEX {} {}", mRelayMatchId, aFlags));
-	}
+		mRelay->SendRoomCommand(std::format("TESTHEX {} {}", mRelayMatchId, LanAugmentTestFlags()));
 	mRelay->SendRoomCommand(std::format("PICK {}", mRelayMatchId));
 }
 
@@ -2411,6 +2557,9 @@ void LawnApp::UpdateRelayRoom()
 	}
 	if (!IsRelayRoomMatch() || aRoom.match != mRelayMatchId)
 		return;
+
+	if (aReconnected && aRoom.phase == 'P' && IsLanAugmentTest())
+		mRelay->QueueLanAugmentTestFlags(LanAugmentTestFlags());
 
 	if (aRoom.phase == 'P' && mBoard && mGameScene == SCENE_PLAYING &&
 		mBoard->mSeedBank->mNumPackets < mBoard->GetNumSeedsInBank())

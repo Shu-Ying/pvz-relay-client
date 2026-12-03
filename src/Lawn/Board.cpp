@@ -1216,6 +1216,87 @@ bool Board::IsZombieWaveDistributionOk()
 	return true;
 }
 
+bool Board::HasEnemyHex(EnemyHex theHex) const
+{
+	return mApp->IsRelayRoomMatch() &&
+		std::ranges::find(mApp->mRelay->GetRoom().activeEnemyHexes, theHex) != mApp->mRelay->GetRoom().activeEnemyHexes.end();
+}
+
+void Board::ApplyLethalRelayFirstWaveTiming()
+{
+	if (!mLethalRelayFirstWaveAdjusted && HasEnemyHex(EnemyHex::LethalRelay))
+	{
+		mLethalRelayFirstWaveAdjusted = true;
+		mZombieCountDownStart = mZombieCountDown = mZombieCountDown * 88 / 100;
+	}
+}
+
+bool Board::EnemyHexStatusContains(int x, int y) const
+{
+	if (!mApp->IsRelayRoomMatch())
+		return false;
+	const auto count = mApp->mRelay->GetRoom().activeEnemyHexes.size();
+	return count && Rect(8, 478, 8 + 24 * static_cast<int>(count), 44).Contains(x, y);
+}
+
+void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown)
+{
+	if (!mApp->IsRelayRoomMatch())
+		return;
+	const auto& active = mApp->mRelay->GetRoom().activeEnemyHexes;
+	if (active.empty())
+		return;
+	constexpr int badgeWidth = 24;
+	const int width = 8 + badgeWidth * static_cast<int>(active.size());
+	const Rect bounds(x, y, width, 30);
+	const bool hovered = EnemyHexStatusContains(theMouseX, theMouseY);
+	const uint64_t now = SDL_GetTicks();
+	if (!hovered || !thePointerDown)
+		mEnemyHexHoldStarted = 0;
+	else if (!mEnemyHexHoldStarted)
+		mEnemyHexHoldStarted = now;
+	g->SetColor(Color(30, 25, 31, 240));
+	g->FillRect(bounds);
+	int badgeX = x + 5;
+	for (EnemyHex id : active)
+	{
+		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
+		g->SetColor(definition.tier == 1 ? Color(211, 225, 237) :
+			definition.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255));
+		for (int dy = -8; dy <= 8; ++dy)
+			g->FillRect(badgeX + std::abs(dy), y + 15 + dy, 17 - 2 * std::abs(dy), 1);
+		g->SetColor(Color(46, 31, 53));
+		const int mark = static_cast<int>(id) % 6;
+		for (int dot = 0; dot <= mark % 3; ++dot)
+			g->FillRect(badgeX + 5 + dot * 3, y + (mark < 3 ? 14 : 11), 2, mark < 3 ? 2 : 7);
+		badgeX += badgeWidth;
+	}
+#ifdef __ANDROID__
+	if (!hovered || !thePointerDown || now - mEnemyHexHoldStarted < 450)
+#else
+	if (!hovered)
+#endif
+		return;
+	constexpr int panelWidth = 350;
+	const int panelX = std::clamp(x, 4, mApp->mWidth - panelWidth - 4);
+	const int panelHeight = 35 + 72 * static_cast<int>(active.size());
+	const int panelY = y + 30 + panelHeight <= mApp->mHeight ? y + 30 : std::max(4, y - panelHeight);
+	g->SetColor(Color(27, 24, 32, 248));
+	g->FillRect(panelX, panelY, panelWidth, panelHeight);
+	PvzpDrawString(g, mApp->GetString("RELAY_ENEMY_HEX_TITLE", "Active Enemy Hexes"), panelX + 12,
+		panelY + 23, FONT_DWARVENTODCRAFT15, Color(255, 220, 154), DS_ALIGN_LEFT);
+	int lineY = panelY + 34;
+	for (EnemyHex id : active)
+	{
+		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
+		PvzpDrawString(g, mApp->GetString(definition.nameKey, definition.name), panelX + 12,
+			lineY + 16, FONT_DWARVENTODCRAFT15, Color(255, 220, 154), DS_ALIGN_LEFT);
+		PvzpDrawStringWrapped(g, mApp->GetString(definition.descriptionKey, definition.description),
+			Rect(panelX + 12, lineY + 20, panelWidth - 24, 50), FONT_BRIANNETOD16, Color::White, DS_ALIGN_LEFT);
+		lineY += 72;
+	}
+}
+
 void Board::InitZombieWaves()
 {
 	memset(mZombieAllowed, false, sizeof(mZombieAllowed));
@@ -1301,6 +1382,8 @@ void Board::InitZombieWaves()
 	if (mApp->IsRelayRoomMatch())
 	{
 		mZombieCountDown = RELAY_ROOM_FIRST_WAVE_COUNTDOWN;
+		mLethalRelayFirstWaveAdjusted = false;
+		ApplyLethalRelayFirstWaveTiming();
 	}
 	else if (mApp->IsFirstTimeAdventureMode() && mLevel == 2)
 	{
@@ -2225,11 +2308,12 @@ void Board::ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePe
 	int aFrozenCount = 0;
 	for (Zombie* aZombie : mZombies)
 	{
-		if (!aZombie->CanReceiveMushroomDamage() || aZombie->mElement.state != ElementState::Idle)
+		if (!aZombie->CanReceiveMushroomDamage() || aZombie->mElement.IsActive(ElementType::Fire))
 			continue;
 		if (theRefreshChill)
 			aZombie->ApplyChillForTicks(AbsoluteZeroPulseInterval + 1);
-		if (aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId))
+		if (aZombie->mElement.state == ElementState::Idle &&
+			aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId))
 		{
 			++aFrozenCount;
 			if (theCast.mAftershock)
@@ -3771,6 +3855,8 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 			aZombie->mBodyMaxHealth = aZombie->mBodyHealth;
 		}
 	}
+	if (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+		aZombie->InitializeEnemyHexes();
 	if (theZombieType == ZombieType::ZOMBIE_BOBSLED && aZombie->IsOnBoard())
 	{
 		for (int _i = 0; _i < 3; _i++)
@@ -3787,6 +3873,8 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 					aFollower->mBodyMaxHealth = aFollower->mBodyHealth;
 				}
 			}
+			if (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+				aFollower->InitializeEnemyHexes();
 		}
 	}
 	return aZombie;
@@ -3796,7 +3884,10 @@ Zombie* Board::AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFr
 {
 	auto* aZombie = AddZombieInRow(theSpawn.kind, theRow, theFromWave);
 	if (aZombie && theSpawn.HasArmor())
+	{
 		aZombie->EquipLayeredArmor(theSpawn.helm, theSpawn.extraHelm, theSpawn.shield);
+		aZombie->InitializeEnemyHexArmor();
+	}
 	return aZombie;
 }
 
@@ -4078,7 +4169,8 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
 		HitResult aPacketHit;
-		const bool aCanGift = mSpectatorGiftSlot >= 0 || (mSeedBank->MouseHitTest(aMouseX, aMouseY, &aPacketHit) &&
+		const int aSeedOffsetY = mApp->mRelay->SpectatorSnapshot() ? BOARD_HEIGHT - mSeedBank->mHeight - mSeedBank->mY : 0;
+		const bool aCanGift = mSpectatorGiftSlot >= 0 || (mSeedBank->MouseHitTest(aMouseX, aMouseY - aSeedOffsetY, &aPacketHit) &&
 			mApp->mRelay->CanGiftPlant(*this, mApp->mRelay->SpectatorTarget(),
 				static_cast<SeedPacket*>(aPacketHit.mObject)->mIndex));
 		mApp->SetCursor(aCanGift ? CURSOR_HAND : Sexy::CURSOR_POINTER);
@@ -5489,7 +5581,13 @@ static Rect NextWaveButtonRect()
 
 namespace
 {
-const Rect SpectatorReturn(562, 526, 231, 44);
+const Rect SpectatorReturn(631, 528, 157, 44);
+int SpectatorSeedBankOffsetY(const Board& board)
+{
+	if (board.mApp->mRelay && board.mApp->mRelay->SpectatorSnapshot() && board.mSeedBank)
+		return BOARD_HEIGHT - board.mSeedBank->mHeight - board.mSeedBank->mY;
+	return 0;
+}
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 const Rect SpectatorResume(100, 107, 268, 44);
 #else
@@ -5701,47 +5799,48 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 	}
 #endif
 	const auto teammates = relay.Teammates();
-	for (size_t i = 0; i < teammates.size(); ++i)
+	if (!relay.SpectatorTarget())
 	{
-		if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
-			continue;
-		const int seat = teammates[i].seat;
-		if (left)
+		for (size_t i = 0; i < teammates.size(); ++i)
 		{
-			if (relay.GetRoom().cardGiftSeats &&
-				mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
+			if (!RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
+				continue;
+			const int seat = teammates[i].seat;
+			if (left)
 			{
-				if (!relay.GiftPlant(*this, seat))
-					mApp->PlaySample(Sexy::SOUND_BUZZER);
-				return true;
+				if (relay.GetRoom().cardGiftSeats &&
+					mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK)
+				{
+					if (!relay.GiftPlant(*this, seat))
+						mApp->PlaySample(Sexy::SOUND_BUZZER);
+					return true;
+				}
+				mRelayGiftListOpen = false;
+				mRelaySupportMember = 0;
+				mRelayAugmentPage = -1;
+				RefreshSeedPacketFromCursor();
+				mPlantStatusSelected = mPlantStatusPressed = 0;
+				relay.WatchTeammate(seat);
 			}
-			mRelayGiftListOpen = false;
-			mRelaySupportMember = 0;
-			mRelayAugmentPage = -1;
-			RefreshSeedPacketFromCursor();
-			mPlantStatusSelected = mPlantStatusPressed = 0;
-			relay.WatchTeammate(seat);
-		}
 #if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
-		else if (!relay.BlocksBattle())
-		{
-			const auto* member = RelayMemberBySeat(relay, seat);
-			mRelaySupportMember = member && member->online && member->id != mRelaySupportMember ? member->id : 0;
-		}
+			else if (!relay.BlocksBattle())
+			{
+				const auto* member = RelayMemberBySeat(relay, seat);
+				mRelaySupportMember = member && member->online && member->id != mRelaySupportMember ? member->id : 0;
+			}
 #endif
-		return true;
+			return true;
+		}
 	}
 	if (const int target = relay.SpectatorTarget())
 	{
 		if (left)
 		{
 			HitResult aPacketHit;
-			if (mSeedBank->MouseHitTest(x, y, &aPacketHit))
+			if (mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &aPacketHit))
 			{
 				const auto* aPacket = static_cast<const SeedPacket*>(aPacketHit.mObject);
-				if (std::ranges::any_of(teammates, [&](const auto& teammate) {
-					return relay.CanGiftPlant(*this, teammate.seat, aPacket->mIndex);
-				}))
+				if (relay.CanGiftPlant(*this, target, aPacket->mIndex))
 				{
 					mSpectatorGiftSlot = aPacket->mIndex;
 					mSpectatorGiftView = target;
@@ -5760,15 +5859,23 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 	return false;
 }
 
-static Rect AugmentTestButtonRect()
+static Rect AugmentTestButtonRect(LawnApp& theApp)
 {
-	return Rect(682, 41, 114, 44);
+	if (!theApp.IsLanAugmentTest())
+		return Rect(682, 41, 114, 44);
+	const int aWidth = GetStoneButtonWidth(104, theApp.GetString("HEX_TEST_TOUCH", "Test"));
+#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
+	const auto aNeighbor = SpectatorGiftRect(&theApp);
+#else
+	const auto aNeighbor = AugmentButtonRect(theApp.GetString("RELAY_AUGMENT_LIST", "Augments"));
+#endif
+	return Rect(aNeighbor.mX - aWidth - 6, aNeighbor.mY, aWidth, aNeighbor.mHeight);
 }
 
 bool Board::HasAugmentTestButton() const
 {
-	return mApp->mAugmentTestEnabled && mApp->mGameScene == SCENE_PLAYING &&
-		(mApp->mAugmentTestActive || (mApp->IsLanAugmentTest() && !mApp->mRelay->SpectatorTarget() &&
+	return mApp->mGameScene == SCENE_PLAYING &&
+		((mApp->mAugmentTestEnabled && mApp->mAugmentTestActive) || (mApp->IsLanAugmentTest() && !mApp->mRelay->SpectatorTarget() &&
 			!mApp->mRelay->BlocksBattle())) && !mLevelComplete;
 }
 
@@ -5776,7 +5883,12 @@ void Board::MouseDown(int x, int y, int theClickCount)
 {
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
-	if (theClickCount > 0 && HasAugmentTestButton() && AugmentTestButtonRect().Contains(x, y) &&
+	if (mApp->mGameScene == SCENE_PLAYING && mApp->GetDialogCount() == 0 && EnemyHexStatusContains(x, y))
+	{
+		mIgnoreMouseUp = true;
+		return;
+	}
+	if (theClickCount > 0 && HasAugmentTestButton() && AugmentTestButtonRect(*mApp).Contains(x, y) &&
 		mApp->GetDialogCount() == 0)
 	{
 		mIgnoreMouseUp = true;
@@ -6083,15 +6195,8 @@ void Board::MouseUp(int x, int y, int theClickCount)
 			return;
 
 		int aRecipient = 0;
-		const auto aTeammates = aRelay->Teammates();
-		for (size_t i = 0; i < aTeammates.size(); ++i)
-			if (RelayPortraitRect(static_cast<int>(i)).Contains(x, y))
-			{
-				aRecipient = aTeammates[i].seat;
-				break;
-			}
 		HitResult aPacketHit;
-		if (!aRecipient && !mSpectatorGiftDragged && mSeedBank->MouseHitTest(x, y, &aPacketHit) &&
+		if (!mSpectatorGiftDragged && mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &aPacketHit) &&
 			static_cast<const SeedPacket*>(aPacketHit.mObject)->mIndex == aSlot)
 			aRecipient = mSpectatorGiftView;
 		if (aRecipient)
@@ -7622,6 +7727,8 @@ void Board::UpdateZombieSpawning()
 				mZombieCountDown = ZOMBIE_COUNTDOWN + Rand(ZOMBIE_COUNTDOWN_RANGE);
 			}
 		}
+		if (HasEnemyHex(EnemyHex::LethalRelay))
+			mZombieCountDown = mZombieCountDown * 88 / 100;
 		mZombieCountDownStart = mZombieCountDown;
 	}
 }
@@ -9828,7 +9935,7 @@ void Board::DrawUIBottom(Graphics* g)
 
 	if (mApp->mGameScene != GameScenes::SCENE_ZOMBIES_WON)
 	{
-		if (mSeedBank->BeginDraw(g))
+		if ((!mApp->mSeedChooserScreen || !mApp->mSeedChooserScreen->IsWatchingRelaySetup()) && mSeedBank->BeginDraw(g))
 		{
 			mSeedBank->Draw(g);
 			mSeedBank->EndDraw(g);
@@ -10098,7 +10205,7 @@ void Board::DrawRelaySupport(Graphics* g)
 {
 	const auto& relay = *mApp->mRelay;
 	const auto teammates = relay.Teammates();
-	if (mApp->mGameScene != SCENE_PLAYING || teammates.empty())
+	if (mApp->mGameScene != SCENE_PLAYING || teammates.empty() || relay.SpectatorTarget())
 		return;
 
 	const auto& aMembers = relay.GetRoom().members;
@@ -10241,7 +10348,7 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 	if (status != ViewStatus::Local)
 	{
 		if (relay.SpectatorTarget())
-			button(SpectatorReturn, mApp->GetString("RELAY_SPECTATOR_RETURN", "Return to My Lawn"));
+			button(SpectatorReturn, mApp->GetString("RELAY_SPECTATOR_RETURN", "Return"));
 		std::string detail;
 		switch (status)
 		{
@@ -10276,19 +10383,36 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 		}
 		if (!detail.empty())
 		{
-			const bool aShowGiftHint = status == ViewStatus::Watching && relay.GetRoom().cardGiftSeats &&
-				((*relay.GetRoom().cardGiftSeats & (1U << (relay.SpectatorTarget() - 1))) != 0);
 			Graphics info(*g);
 			info.SetColor(Color(44, 31, 22, 220));
 			const int aTop = mSeedBank->mY + mSeedBank->mHeight + 2;
-			const int aHeight = aShowGiftHint ? 43 : 30;
+			constexpr int aHeight = 30;
 			info.FillRect(120, aTop, 432, aHeight);
 			info.ClipRect(125, aTop, 422, aHeight);
 			PvzpDrawString(&info, detail, 336, aTop + 21, FONT_DWARVENTODCRAFT15,
 				Color(255, 235, 176), DS_ALIGN_CENTER);
-			if (aShowGiftHint)
-				PvzpDrawString(&info, mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Select a card to gift it"),
-					336, aTop + 36, FONT_BRIANNETOD12, Color(255, 235, 176), DS_ALIGN_CENTER);
+		}
+		const bool aShowGiftHint = status == ViewStatus::Watching && relay.SpectatorSnapshot() &&
+			relay.GetRoom().cardGiftSeats &&
+			((*relay.GetRoom().cardGiftSeats & (1U << (relay.SpectatorTarget() - 1))) != 0);
+		if (aShowGiftHint)
+		{
+			const auto aGiftHint = mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Select a card to gift it");
+			const int aHintWidth = std::min(432, std::max(180, FONT_BRIANNETOD12->StringWidth(aGiftHint) + 28));
+			constexpr int aHintHeight = 24;
+			const int aBottomBankY = mSeedBank->mY + SpectatorSeedBankOffsetY(*this);
+			const int aHintY = aBottomBankY - aHintHeight - 2;
+			const auto& aActiveHexes = relay.GetRoom().activeEnemyHexes;
+			const int aMinLeft = aActiveHexes.empty() ? 8 : 8 + 8 + 24 * static_cast<int>(aActiveHexes.size()) + 8;
+			const int aMaxRight = BOARD_WIDTH - 8;
+			const int aPreferredX = mSeedBank->mX + (mSeedBank->mWidth - aHintWidth) / 2;
+			const int aHintX = std::clamp(aPreferredX, aMinLeft, std::max(aMinLeft, aMaxRight - aHintWidth));
+			Graphics hint(*g);
+			hint.SetColor(Color(44, 31, 22, 220));
+			hint.FillRect(aHintX, aHintY, aHintWidth, aHintHeight);
+			hint.ClipRect(aHintX + 6, aHintY, aHintWidth - 12, aHintHeight);
+			PvzpDrawString(&hint, aGiftHint, aHintX + aHintWidth / 2, aHintY + 17,
+				FONT_BRIANNETOD12, Color(255, 235, 176), DS_ALIGN_CENTER);
 		}
 	}
 
@@ -10631,6 +10755,7 @@ void Board::Draw(Graphics* g)
 	{
 		RelaySpectatorView::Draw(*this, g, *snapshot);
 		Graphics aSeedBankGraphics(*g);
+		aSeedBankGraphics.Translate(0, SpectatorSeedBankOffsetY(*this));
 		if (mSeedBank->BeginDraw(&aSeedBankGraphics))
 		{
 			mSeedBank->Draw(&aSeedBankGraphics);
@@ -10653,7 +10778,7 @@ void Board::Draw(Graphics* g)
 	mCutScene->DrawMutatorReveal(g);
 	if (HasAugmentTestButton())
 	{
-		const Rect aButton = AugmentTestButtonRect();
+		const Rect aButton = AugmentTestButtonRect(*mApp);
 		const bool aHovered = aButton.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 		DrawStoneButton(g, aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight, false, aHovered,
 			mApp->GetString("HEX_TEST_TOUCH", "Test"));
@@ -10662,14 +10787,9 @@ void Board::Draw(Graphics* g)
 		DrawRelaySpectatorControls(g);
 	if (HasBattleAugmentButton())
 		DrawRelayAugments(g, mRelayAugmentPage, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	if (mSpectatorGiftSlot >= 0 && mSpectatorGiftSlot < mSeedBank->mNumPackets && mSpectatorGiftDragged &&
-		mApp->mRelay && mApp->mRelay->SpectatorTarget() == mSpectatorGiftView &&
-		mApp->mRelay->GetSpectatorStatus() == RelayClient::SpectatorStatus::Watching && !mApp->mRelay->BlocksBattle())
-	{
-		const auto& aPacket = mSeedBank->mSeedPackets[mSpectatorGiftSlot];
-		SeedPacketDrawSeed(g, mWidgetManager->mLastMouseX - mX - 22.0f, mWidgetManager->mLastMouseY - mY - 22.0f,
-			aPacket.mPacketType, aPacket.mImitaterType, 0.0f, 0.0f, 1.0f);
-	}
+	if (mApp->mGameScene == SCENE_PLAYING)
+		DrawEnemyHexStatus(g, 8, 478, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY,
+			mWidgetManager->mDownButtons != 0);
 }
 
 void Board::SetMustacheMode(bool theEnableMustache)
@@ -10949,6 +11069,21 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 					mApp->DoConfirmBackToMain();
 				return;
 			}
+		}
+		const auto& aReturnKeys = mApp->mClientSettings.mSpectatorReturnKeys;
+		if (mApp->mRelay->SpectatorTarget() && mApp->IsClientShortcutKey(theKey) &&
+			(theKey == aReturnKeys[0] || theKey == aReturnKeys[1]))
+		{
+			if (!theIsRepeat)
+			{
+				mSpectatorGiftSlot = -1;
+				mRelayGiftListOpen = false;
+				mRelaySupportMember = 0;
+				mRelayAugmentPage = -1;
+				mPlantStatusSelected = mPlantStatusPressed = 0;
+				mApp->mRelay->WatchTeammate(0);
+			}
+			return;
 		}
 		if (theKey == KEYCODE_F7 || theKey == KEYCODE_SPACE)
 		{
@@ -12086,20 +12221,21 @@ int Board::LeftFogColumn()
 	unreachable();
 }
 
-int Board::GetSeedPacketPositionX(int theIndex)
+int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
 {
 	if (mApp->IsSlotMachineLevel())			return theIndex * 59 + 247;
 	if (HasConveyorBeltSeedBank())			return theIndex * 50 + 91;
 
-	if (mSeedBank->mNumPackets <= 7)		return theIndex * 59 + 85;
-	else if (mSeedBank->mNumPackets == 8)	return theIndex * 54 + 81;
-	else if (mSeedBank->mNumPackets == 9)	return theIndex * 52 + 80;
+	const int aCount = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	if (aCount <= 7)		return theIndex * 59 + 85;
+	else if (aCount == 8)	return theIndex * 54 + 81;
+	else if (aCount == 9)	return theIndex * 52 + 80;
 	else									return theIndex * 51 + 79;
 }
 
-int Board::GetSeedBankExtraWidth()
+int Board::GetSeedBankExtraWidth(int thePacketCount)
 {
-	int aNumPackets = mSeedBank->mNumPackets;
+	const int aNumPackets = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
 	return aNumPackets <= 6 ? 0 : aNumPackets == 7 ? 60 : aNumPackets == 8 ? 76 : aNumPackets == 9 ? 112 : 153;
 }
 
@@ -12737,6 +12873,7 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 	unsigned int aDamageFlags = (theSource == SEED_COBCANNON || (theProjectile && theProjectile->mProjectileType == ProjectileType::PROJECTILE_COBBIG))
 		? (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_BYPASSES_HELM)
 		: 18U;
+	SetBit(aDamageFlags, DAMAGE_AREA_OR_PIERCING, true);
 	if (theSourcePlantId != -1)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK), true);
 	if (theSourcePlantId != -1 || theSource == SEED_COBCANNON)

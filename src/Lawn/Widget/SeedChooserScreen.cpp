@@ -155,7 +155,7 @@ void DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Rect& theRect,
 
 Rect RelayAugmentAvatarRect(int theWidth, int theSeat)
 {
-	return Rect(theWidth / 2 - 132 + 68 * (theSeat - 1), 449, 60, 43);
+	return Rect(theWidth / 2 - 132 + 68 * (theSeat - 1), 560, 60, 40);
 }
 }
 
@@ -347,6 +347,12 @@ void SeedChooserScreen::InitRelayOpening()
 	mRelayPlantPicksTotal = aRoom.hasStage ? aRoom.stage.plantPicks : static_cast<int>(RelayOpeningPlantPicks);
 	mRelayPlantPicksRemaining = mRelayPlantPicksTotal;
 	mRelayAugmentRound = 1;
+	if (aRoom.enemyHexVote.ready)
+	{
+		mBoard->ApplyRelayOpeningResources();
+		mRelayOpeningStage = RelayOpeningStage::EnemyVote;
+		return;
+	}
 	if (mApp->IsLanAugmentTest())
 	{
 		mRelayOpeningStage = RelayOpeningStage::Perk;
@@ -384,7 +390,7 @@ const RelayClient::AugmentDraft* SeedChooserScreen::RelayAugmentFor(int theSeat,
 	const RelayClient::AugmentDraft* aLatest = nullptr;
 	for (const auto& aDraft : aRoom.augments)
 	{
-		if (aDraft.member != aMember->id)
+		if (aDraft.member != aMember->id || aDraft.revision == 0)
 			continue;
 		if (!aLatest || aDraft.round > aLatest->round)
 			aLatest = &aDraft;
@@ -526,7 +532,10 @@ void SeedChooserScreen::AdvanceRelayAugment()
 		return;
 	}
 	mBoard->ApplyRelayOpeningResources();
-	BeginRelayLoadout();
+	if (aRoom.enemyHexVote.tier)
+		mRelayOpeningStage = RelayOpeningStage::EnemyVote;
+	else
+		BeginRelayLoadout();
 }
 
 void SeedChooserScreen::AddRelayOpeningPlant(SeedType theSeed)
@@ -748,6 +757,7 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 			break;
 		AddRelayOpeningPlant(mRelayPlantOptions[theOption]);
 		break;
+	case RelayOpeningStage::EnemyVote:
 	case RelayOpeningStage::Equip:
 	case RelayOpeningStage::Ready:
 		break;
@@ -829,6 +839,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 			std::make_format_args(aPick, aTotal));
 		break;
 	}
+	case RelayOpeningStage::EnemyVote:
 	case RelayOpeningStage::Equip:
 	case RelayOpeningStage::Ready:
 		return;
@@ -1041,69 +1052,156 @@ bool SeedChooserScreen::SeedNotAllowedDuringTrial(SeedType theSeedType)
 	return !mApp->IsRelayRoomMatch() && mApp->IsTrialStageLocked() && (theSeedType == SEED_SQUASH || theSeedType == SEED_THREEPEATER);
 }
 
+void SeedChooserScreen::SyncRelayLoadoutPreview()
+{
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	if (aRoom.phase != 'C' || !mApp->mRelay->IsRoomConnected() ||
+		(mRelayOpeningStage != RelayOpeningStage::Equip && mRelayOpeningStage != RelayOpeningStage::Ready))
+		return;
+	const uint64_t aNow = SDL_GetTicks();
+	if (aNow < mRelayLoadoutSendAt)
+		return;
+	const auto aSelf = std::ranges::find(aRoom.members, aRoom.self, &RelayClient::RoomMember::seat);
+	if (aSelf == aRoom.members.end())
+		return;
+	const auto& aBank = *mBoard->mSeedBank;
+	const auto append = [](std::string& list, int seed) {
+		if (!list.empty())
+			list += ',';
+		list += std::to_string(seed);
+	};
+	std::string aPool, aPicked;
+	for (const auto aSeed : mRelayOwnedSeeds)
+		append(aPool, aSeed);
+	for (int i = 0; i < aBank.mNumPackets; ++i)
+	{
+		SeedType aSeed = aBank.mSeedPackets[i].mPacketType;
+		SeedType anImitater = aBank.mSeedPackets[i].mImitaterType;
+		if (mRelayOpeningStage == RelayOpeningStage::Equip)
+		{
+			aSeed = FindSeedInBank(i);
+			anImitater = aSeed == SEED_IMITATER ? mChosenSeeds[aSeed].mImitaterType : SEED_NONE;
+		}
+		if (aSeed == SEED_NONE)
+			continue;
+		append(aPicked, aSeed);
+		append(aPicked, anImitater == SEED_NONE ? NUM_SEEDS_IN_CHOOSER : anImitater);
+	}
+	const auto aPreview = std::format("{} {} {}", aBank.mNumPackets,
+		aPool.empty() ? "-" : aPool, aPicked.empty() ? "-" : aPicked);
+	if (aPreview != aSelf->loadoutPreview)
+	{
+		mApp->mRelay->SendRoomCommand(std::format("LOADOUT_PREVIEW {} {}", aRoom.match, aPreview));
+		mRelayLoadoutSendAt = aNow + 200;
+	}
+}
+
+void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::RoomMember& theMember)
+{
+	const int aExtraWidth = mBoard->GetSeedBankExtraWidth(theMember.loadoutSlots);
+	const int aBankWidth = IMAGE_SEEDBANK->mWidth;
+	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
+	g->DrawImage(IMAGE_SEEDBANK, aBankWidth - 12, 0,
+		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
+	for (int i = 0; i < theMember.loadoutSlots; ++i)
+	{
+		const int x = mBoard->GetSeedPacketPositionX(i, theMember.loadoutSlots);
+		if (static_cast<size_t>(i) < theMember.loadoutCards.size())
+		{
+			const auto [aSeed, anImitater] = theMember.loadoutCards[i];
+			DrawSeedPacket(g, x, 8, aSeed, anImitater, 0, 255, true, false);
+		}
+		else
+			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, x, 8);
+	}
+	const auto aTitle = std::vformat(mApp->GetString("RELAY_LOADOUT_WATCH", "{}'s plant selection"),
+		std::make_format_args(theMember.name));
+	PvzpDrawString(g, aTitle, mWidth / 2, 139, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+	constexpr int aColumns = 13;
+	for (size_t i = 0; i < theMember.loadoutPool.size(); ++i)
+	{
+		const auto aSeed = theMember.loadoutPool[i];
+		const auto aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first);
+		const auto anImitater = aSelected == theMember.loadoutCards.end() ? SEED_NONE : aSelected->second;
+		const int x = mWidth / 2 - 337 + static_cast<int>(i % aColumns) * 52;
+		const int y = 157 + static_cast<int>(i / aColumns) * 73;
+		DrawSeedPacket(g, x, y, aSeed, anImitater, 0, aSelected == theMember.loadoutCards.end() ? 255 : 95, true, false);
+	}
+	PvzpDrawString(g, theMember.loadoutReady ?
+		mApp->GetString("RELAY_LOADOUT_WATCH_READY", "Ready") :
+		mApp->GetString("RELAY_LOADOUT_WATCH_PICKING", "Choosing plants..."),
+		mWidth / 2, 478, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+}
+
 void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	const auto* aSelf = RelayAugmentFor(aRoom.self);
-	if (!aSelf || !aSelf->picked)
-		return;
 	const auto aTarget = std::ranges::find(aRoom.members, mRelayWatchedMember, &RelayClient::RoomMember::id);
 	if (aTarget != aRoom.members.end())
 	{
-		const Rect aPanel(mWidth / 2 - 354, 103, 708, 339);
+		const Rect aPanel(mWidth / 2 - 354, 103, 708, aTarget->loadoutSlots ? 389 : 339);
 		g->SetColor(Color(28, 27, 32, 248));
 		g->FillRect(aPanel);
 		g->SetColor(Color(143, 139, 121));
 		g->DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
-		const auto aTitle = std::vformat(mApp->GetString("RELAY_AUGMENT_WATCH", "{}'s Augments"), std::make_format_args(aTarget->name));
-		PvzpDrawString(g, aTitle, mWidth / 2, 139, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
-		const auto* aDraft = RelayAugmentFor(aTarget->seat);
-		std::string aStatus;
-		if (!aDraft || aDraft->revision == 0)
-			aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_WAIT", "Waiting for their augment choices...");
-		else if (aDraft->status == RelayClient::AugmentStatus::Skipped || aDraft->status == RelayClient::AugmentStatus::Empty)
-			aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_SKIPPED", "Augment skipped.");
+		if (aTarget->loadoutSlots)
+			DrawRelayWatchedLoadout(g, *aTarget);
 		else
 		{
-			const auto aDefinitions = GetRelayPerkDefinitions();
-			if (!aDraft->rewards.empty())
-			{
-				const int aCount = static_cast<int>(aDraft->rewards.size());
-				for (int i = 0; i < aCount; ++i)
-				{
-					const auto& [aQuality, anId] = aDraft->rewards[i];
-					const auto aReward = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
-					if (aReward != aDefinitions.end())
-						DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aReward, aQuality, false, true);
-				}
-				aStatus = mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
-			}
-			else if (aDraft->status == RelayClient::AugmentStatus::Selected)
-			{
-				const auto aSelected = std::ranges::find(aDefinitions, aDraft->selected, &RelayPerkDefinition::id);
-				if (aSelected != aDefinitions.end())
-					DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, 1, 0), *aSelected, aDraft->quality, true, true);
-				aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_SELECTED", "Augment selected.");
-			}
+			const auto aTitle = std::vformat(mApp->GetString("RELAY_AUGMENT_WATCH", "{}'s Augments"), std::make_format_args(aTarget->name));
+			PvzpDrawString(g, aTitle, mWidth / 2, 139, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+			const auto* aDraft = RelayAugmentFor(aTarget->seat);
+			std::string aStatus;
+			if (!aDraft || aDraft->revision == 0)
+				aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_WAIT", "Waiting for their augment choices...");
+			else if (aDraft->status == RelayClient::AugmentStatus::Skipped || aDraft->status == RelayClient::AugmentStatus::Empty)
+				aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_SKIPPED", "Augment skipped.");
 			else
 			{
-				const int aCount = static_cast<int>(aDraft->candidates.size());
-				for (int i = 0; i < aCount; ++i)
+				const auto aDefinitions = GetRelayPerkDefinitions();
+				if (!aDraft->rewards.empty())
 				{
-					const auto aPerk = std::ranges::find(aDefinitions, aDraft->candidates[i], &RelayPerkDefinition::id);
-					if (aPerk != aDefinitions.end())
-						DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aPerk, aDraft->quality, false, false);
+					const int aCount = static_cast<int>(aDraft->rewards.size());
+					for (int i = 0; i < aCount; ++i)
+					{
+						const auto& [aQuality, anId] = aDraft->rewards[i];
+						const auto aReward = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
+						if (aReward != aDefinitions.end())
+							DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aReward, aQuality, false, true);
+					}
+					aStatus = mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
+				}
+				else if (aDraft->status == RelayClient::AugmentStatus::Selected)
+				{
+					const auto aSelected = std::ranges::find(aDefinitions, aDraft->selected, &RelayPerkDefinition::id);
+					if (aSelected != aDefinitions.end())
+						DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, 1, 0), *aSelected, aDraft->quality, true, true);
+					aStatus = mApp->GetString("RELAY_AUGMENT_WATCH_SELECTED", "Augment selected.");
+				}
+				else
+				{
+					const int aCount = static_cast<int>(aDraft->candidates.size());
+					for (int i = 0; i < aCount; ++i)
+					{
+						const auto aPerk = std::ranges::find(aDefinitions, aDraft->candidates[i], &RelayPerkDefinition::id);
+						if (aPerk != aDefinitions.end())
+							DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aPerk, aDraft->quality, false, false);
+					}
 				}
 			}
+			if (!aStatus.empty())
+				PvzpDrawString(g, aStatus, mWidth / 2, 431, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
 		}
-		if (!aStatus.empty())
-			PvzpDrawString(g, aStatus, mWidth / 2, 431, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
 		const Rect aBack = RelayOpeningFooterRect(mWidth);
 		const bool aHover = aBack.Contains(mLastMouseX - mX, mLastMouseY - mY);
 		DrawStoneButton(g, aBack.mX, aBack.mY, aBack.mWidth, aBack.mHeight, false, aHover,
-			mApp->GetString("RELAY_AUGMENT_WATCH_BACK", "Return to My Setup"));
+			mApp->GetString("RELAY_AUGMENT_WATCH_BACK", "Return to My Selection"));
 	}
+}
 
+void SeedChooserScreen::DrawRelaySetupAvatars(Graphics* g)
+{
+	const auto& aRoom = mApp->mRelay->GetRoom();
 	for (const auto& aMember : aRoom.members)
 	{
 		if (aMember.seat == aRoom.self)
@@ -1119,20 +1217,15 @@ void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 
 bool SeedChooserScreen::HandleRelayAugmentObserver(int x, int y)
 {
-	if (!mApp->IsRelayRoomMatch() || mRelayOpeningStage != RelayOpeningStage::Ready || mApp->GetDialogCount() != 0)
+	if (!mApp->IsRelayRoomMatch() || mApp->GetDialogCount() != 0 || mApp->IsLeavingRelayRoom())
 		return false;
-	const auto& aRoom = mApp->mRelay->GetRoom();
-	const auto* aSelf = RelayAugmentFor(aRoom.self);
-	if (!aSelf || !aSelf->picked)
-		return false;
-	for (const auto& aMember : aRoom.members)
+	if (const auto aMember = RelaySetupMemberAt(x, y))
 	{
-		if (aMember.seat != aRoom.self && RelayAugmentAvatarRect(mWidth, aMember.seat).Contains(x, y))
-		{
-			mRelayWatchedMember = aMember.id;
-			MarkDirty();
-			return true;
-		}
+		mRelayWatchedMember = aMember;
+		mRelayPressedOption = -1;
+		RemoveToolTip();
+		MarkDirty();
+		return true;
 	}
 	if (mRelayWatchedMember && RelayOpeningFooterRect(mWidth).Contains(x, y))
 	{
@@ -1143,29 +1236,142 @@ bool SeedChooserScreen::HandleRelayAugmentObserver(int x, int y)
 	return mRelayWatchedMember != 0 && !mMenuButton->IsMouseOver();
 }
 
+uint64_t SeedChooserScreen::RelaySetupMemberAt(int x, int y) const
+{
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	for (const auto& aMember : aRoom.members)
+		if (aMember.seat != aRoom.self && RelayAugmentAvatarRect(mWidth, aMember.seat).Contains(x, y))
+			return aMember.id;
+	return 0;
+}
+
+void SeedChooserScreen::CastEnemyHexVote(int theCard)
+{
+	if (theCard < 0 || theCard >= 2 || mApp->GetDialogCount() || mApp->IsLeavingRelayRoom() ||
+		!mApp->mRelay->IsRoomConnected())
+		return;
+	const auto& room = mApp->mRelay->GetRoom();
+	const auto& vote = room.enemyHexVote;
+	const int index = vote.candidates[theCard];
+	if (index < 0 || !vote.ready || vote.selected >= 0 || SDL_GetTicks() >= vote.endsAt)
+		return;
+	mEnemyHexLocalVote = index;
+	mApp->mRelay->SendRoomCommand(std::format("ENEMY_HEX_VOTE_CAST {} {}", room.match, EnemyHexDefinitions[index].id));
+}
+
+void SeedChooserScreen::DrawEnemyHexVote(Graphics* g)
+{
+	const auto& room = mApp->mRelay->GetRoom();
+	const auto& vote = room.enemyHexVote;
+	const int center = mWidth / 2;
+	const Color textColor(255, 246, 207);
+	const Color tierColor = vote.tier == 1 ? Color(211, 225, 237) :
+		vote.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255);
+	g->SetColor(Color(28, 27, 32, 245));
+	g->FillRect(center - 258, 103, 516, 370);
+	const auto title = vote.selected >= 0 ? mApp->GetString("RELAY_ENEMY_HEX_LOCKED", "Enemy Hex activated") :
+		vote.candidates[0] < 0 ? mApp->GetString("RELAY_ENEMY_HEX_WAIT", "Waiting for teammates to finish their rewards") :
+		mApp->GetString("RELAY_ENEMY_HEX_VOTE", "Vote for an Enemy Hex");
+	PvzpDrawString(g, title, center, 135, FONT_DWARVENTODCRAFT18YELLOW, textColor, DS_ALIGN_CENTER);
+	mMenuButton->Draw(g);
+	if (vote.candidates[0] < 0)
+		return;
+	const auto now = SDL_GetTicks();
+	const int remaining = vote.selected < 0 && vote.endsAt > now ? static_cast<int>(vote.endsAt - now) : 0;
+	g->SetColor(Color(72, 68, 80));
+	g->FillRect(center - 180, 155, 360, 8);
+	g->SetColor(tierColor);
+	g->FillRect(center - 180, 155, 360 * remaining / 15000, 8);
+	const int seconds = (remaining + 999) / 1000;
+	PvzpDrawString(g, std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(seconds)), center + 210, 164,
+		FONT_BRIANNETOD16, tierColor, DS_ALIGN_CENTER);
+	for (int i = 0; i < 2; ++i)
+	{
+		const int index = vote.candidates[i];
+		const auto& hex = EnemyHexDefinitions[index];
+		const Rect card = RelayDraftCardRect(mWidth, 2, i);
+		const int serverVote = room.self > 0 && room.self <= static_cast<int>(vote.votes.size()) ? vote.votes[room.self - 1] : -1;
+		const int localVote = mEnemyHexLocalVote >= 0 ? mEnemyHexLocalVote : serverVote;
+		const bool marked = index == (vote.selected >= 0 ? vote.selected : localVote);
+		const bool hovered = vote.selected < 0 && card.Contains(mLastMouseX - mX, mLastMouseY - mY);
+		DrawRelaySlab(g, card, hovered || marked, marked);
+		g->SetColor(marked ? Color(183, 248, 155) : tierColor);
+		g->DrawRect(card.mX + 2, card.mY + 2, card.mWidth - 5, card.mHeight - 5);
+		if (marked)
+			g->DrawRect(card.mX + 4, card.mY + 4, card.mWidth - 9, card.mHeight - 9);
+		PvzpDrawString(g, RelayQualityLabel(mApp, static_cast<RelayPerkQuality>(vote.tier)),
+			card.mX + card.mWidth / 2, card.mY + 26, FONT_BRIANNETOD16, tierColor, DS_ALIGN_CENTER);
+		PvzpDrawStringWrapped(g, mApp->GetString(hex.nameKey, hex.name),
+			Rect(card.mX + 12, card.mY + 34, card.mWidth - 24, 32), FONT_DWARVENTODCRAFT18YELLOW, textColor, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+		PvzpDrawStringWrapped(g, mApp->GetString(hex.descriptionKey, hex.description),
+			Rect(card.mX + 14, card.mY + 83, card.mWidth - 28, 120), FONT_BRIANNETOD16, textColor, DS_ALIGN_CENTER);
+		int badge = 0;
+		for (int seat = 1; seat <= static_cast<int>(vote.votes.size()); ++seat)
+		{
+			if (vote.votes[seat - 1] != index)
+				continue;
+			const int x = card.mX + 12 + (badge % 2) * 91, y = card.mY + card.mHeight + 4 + (badge / 2) * 20;
+			++badge;
+			g->SetColor(seat == room.self ? Color(64, 99, 56) : Color(58, 58, 76));
+			g->FillRect(x, y, 86, 19);
+			PvzpDrawString(g, std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SEAT", "Seat {}"), std::make_format_args(seat)),
+				x + 43, y + 15, FONT_BRIANNETOD16, textColor, DS_ALIGN_CENTER);
+		}
+	}
+	if (vote.selected >= 0 && mEnemyHexConfirmUntil > now && mEnemyHexConfirmUntil - now < 180)
+	{
+		const int opacity = 210 * (180 - static_cast<int>(mEnemyHexConfirmUntil - now)) / 180;
+		g->SetColor(Color(28, 27, 32, opacity));
+		g->FillRect(0, 0, mWidth, mHeight);
+	}
+}
+
+void SeedChooserScreen::DrawEnemyHexLoadoutFade(Graphics* g)
+{
+	const uint64_t now = SDL_GetTicks();
+	if (mEnemyHexLoadoutFadeUntil <= now)
+		return;
+	g->SetColor(Color(28, 27, 32, 210 * static_cast<int>(mEnemyHexLoadoutFadeUntil - now) / 180));
+	g->FillRect(0, 0, mWidth, mHeight);
+}
+
 void SeedChooserScreen::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(DIALOG_STORE) || mApp->GetDialog(DIALOG_ALMANAC))
 		return;
+	if (mApp->IsRelayRoomMatch() && mRelayWatchedMember)
+	{
+		DrawRelayAugmentObserver(g);
+		DrawRelaySetupAvatars(g);
+		mMenuButton->Draw(g);
+		return;
+	}
+	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::EnemyVote)
+	{
+		DrawEnemyHexVote(g);
+		DrawRelaySetupAvatars(g);
+		return;
+	}
 	if (IsRelayDraft())
 	{
 		DrawRelayOpening(g);
+		DrawRelaySetupAvatars(g);
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
 	{
-		if (!mRelayWatchedMember)
-		{
-			const auto aStatus = GetRelayOpeningStatus();
-			if (aStatus.empty())
-				mStartButton->Draw(g);
-			else
-				PvzpDrawString(g, aStatus, mWidth / 2, mStartButton->mY + 29, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
-		}
-		DrawRelayAugmentObserver(g);
+		const auto aStatus = GetRelayOpeningStatus();
+		if (aStatus.empty())
+			mStartButton->Draw(g);
+		else
+			PvzpDrawString(g, aStatus, mWidth / 2, mStartButton->mY + 29, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
+		DrawRelaySetupAvatars(g);
 		mMenuButton->Draw(g);
-		if (!mRelayWatchedMember && !mApp->IsLeavingRelayRoom())
+		if (!mApp->IsLeavingRelayRoom())
 			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
+		mBoard->DrawEnemyHexStatus(g, 8, 478, mLastMouseX - mX, mLastMouseY - mY,
+			mWidgetManager->mDownButtons != 0);
+		DrawEnemyHexLoadoutFade(g);
 		return;
 	}
 
@@ -1261,7 +1467,13 @@ void SeedChooserScreen::Draw(Graphics* g)
 	mMenuButton->Draw(&aBoardFrameG);
 	mToolTip->Draw(g);
 	if (mApp->IsRelayRoomMatch())
+	{
 		PvzpDrawString(g, GetRelayOpeningStatus(), 400, 570, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_LEFT);
+		mBoard->DrawEnemyHexStatus(g, 8, 478, mLastMouseX - mX, mLastMouseY - mY,
+			mWidgetManager->mDownButtons != 0);
+		DrawEnemyHexLoadoutFade(g);
+		DrawRelaySetupAvatars(g);
+	}
 }
 
 void SeedChooserScreen::UpdateViewLawn()
@@ -1328,6 +1540,13 @@ void SeedChooserScreen::LandFlyingSeed(ChosenSeed& theChosenSeed)
 void SeedChooserScreen::UpdateCursor()
 {
 	if (mApp->GetDialogCount() || mBoard->mCutScene->IsInShovelTutorial() || mApp->mGameMode == GAMEMODE_UPSELL) return;
+	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY)))
+	{
+		const bool aClickable = RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY) ||
+			RelayOpeningFooterRect(mWidth).Contains(mLastMouseX - mX, mLastMouseY - mY) || mMenuButton->IsMouseOver();
+		mApp->SetCursor(aClickable ? CURSOR_HAND : CURSOR_POINTER);
+		return;
+	}
 	if (mApp->IsRelayRoomMatch() && (mRelayOpeningStage == RelayOpeningStage::Ready || !CanChooseRelayOpeningOption()))
 	{
 		const bool aOverButton = !mApp->IsLeavingRelayRoom() && (mMenuButton->IsMouseOver() ||
@@ -1366,13 +1585,35 @@ void SeedChooserScreen::Update()
 		if (mRelayOpeningStage == RelayOpeningStage::Perk && mRelayPerkQuality == RelayPerkQuality::None)
 			BeginRelayAugment();
 		SyncRelayAugment();
-		if (mRelayOpeningStage == RelayOpeningStage::Ready)
+		if (mRelayOpeningStage == RelayOpeningStage::EnemyVote)
 		{
-			const auto& aMembers = mApp->mRelay->GetRoom().members;
-			if (mRelayWatchedMember && std::ranges::find(aMembers, mRelayWatchedMember, &RelayClient::RoomMember::id) == aMembers.end())
-				mRelayWatchedMember = 0;
-			MarkDirty();
+			const auto& room = mApp->mRelay->GetRoom();
+			const auto& vote = room.enemyHexVote;
+			const auto now = SDL_GetTicks();
+			if (vote.selected >= 0)
+			{
+				if (!mEnemyHexConfirmUntil)
+					mEnemyHexConfirmUntil = now + 1000;
+				if (now >= mEnemyHexConfirmUntil)
+				{
+					if (vote.selected == static_cast<int>(EnemyHex::SteelReinforcement))
+						mBoard->InitZombieWaves();
+					mBoard->ApplyLethalRelayFirstWaveTiming();
+					mEnemyHexLoadoutFadeUntil = now + 180;
+					BeginRelayLoadout();
+				}
+			}
+			else if (!vote.ready && mRelayDraftPending.empty() &&
+				room.phase == 'C' && now >= mEnemyHexNextReady)
+			{
+				mApp->mRelay->SendRoomCommand(std::format("ENEMY_HEX_READY {}", room.match));
+				mEnemyHexNextReady = now + 500;
+			}
 		}
+		SyncRelayLoadoutPreview();
+		const auto& aMembers = mApp->mRelay->GetRoom().members;
+		if (mRelayWatchedMember && std::ranges::find(aMembers, mRelayWatchedMember, &RelayClient::RoomMember::id) == aMembers.end())
+			mRelayWatchedMember = 0;
 	}
 	if (IsRelayDraft())
 	{
@@ -1383,7 +1624,10 @@ void SeedChooserScreen::Update()
 			const bool aOverOption = CanChooseRelayOpeningOption() && anAction >= 0 &&
 				(anAction < RelayOpeningRefreshFirst || (HasRelayOpeningReplacement(anAction - RelayOpeningRefreshFirst) &&
 					mApp->GetCoinBalance() >= GetRelayOpeningRefreshCost(anAction - RelayOpeningRefreshFirst)));
-			mApp->SetCursor(!mApp->IsLeavingRelayRoom() && (aOverOption || mMenuButton->IsMouseOver()) ? CURSOR_HAND : CURSOR_POINTER);
+			if (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY))
+				UpdateCursor();
+			else
+				mApp->SetCursor(!mApp->IsLeavingRelayRoom() && (aOverOption || mMenuButton->IsMouseOver()) ? CURSOR_HAND : CURSOR_POINTER);
 		}
 		MarkDirty();
 		return;
@@ -1611,6 +1855,8 @@ void SeedChooserScreen::PickRandomSeeds()
 
 void SeedChooserScreen::ButtonDepress(int theId)
 {
+	if (mRelayWatchedMember && theId != SeedChooserScreen_Menu)
+		return;
 	if (mSeedsInFlight > 0 || mChooseState == CHOOSE_VIEW_LAWN || !mMouseVisible)
 		return;
 
@@ -1845,14 +2091,32 @@ void SeedChooserScreen::CancelLawnView()
 
 void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 {
+	if (theClickCount == 1 && HandleRelayAugmentObserver(x, y))
+		return;
+	if (mRelayWatchedMember)
+	{
+		if (theClickCount == 1 && mMenuButton->IsMouseOver())
+			ButtonDepress(SeedChooserScreen_Menu);
+		return;
+	}
+	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::EnemyVote)
+	{
+		if (theClickCount == 1 && mMenuButton->IsMouseOver())
+			ButtonDepress(SeedChooserScreen_Menu);
+		else if (theClickCount == 1)
+			for (int i = 0; i < 2; ++i)
+				if (RelayDraftCardRect(mWidth, 2, i).Contains(x, y))
+					CastEnemyHexVote(i);
+		return;
+	}
+	if (mApp->IsRelayRoomMatch() && !IsRelayDraft() && mBoard->EnemyHexStatusContains(x, y))
+		return;
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
 		!mRelayWatchedMember && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
 	{
 		MarkDirty();
 		return;
 	}
-	if (theClickCount == 1 && HandleRelayAugmentObserver(x, y))
-		return;
 	if (IsRelayDraft())
 	{
 		const int aPressed = mRelayPressedOption;
@@ -1888,6 +2152,13 @@ void SeedChooserScreen::UpdateImitaterButton()
 
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
+	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(x, y)))
+	{
+		mRelayPressedOption = -1;
+		return;
+	}
+	if (mApp->IsRelayRoomMatch() && !IsRelayDraft() && mBoard->EnemyHexStatusContains(x, y))
+		return;
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
 		!mRelayWatchedMember && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y))
 		return;
@@ -2050,6 +2321,15 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 		}
 		else if (theKey == KEYCODE_ESCAPE)
 			ButtonDepress(SeedChooserScreen::SeedChooserScreen_Menu);
+		else if (mRelayWatchedMember)
+			return;
+		else if (mRelayOpeningStage == RelayOpeningStage::EnemyVote)
+		{
+			if (theKey == '1' || theKey == KEYCODE_NUMPAD1)
+				CastEnemyHexVote(0);
+			else if (theKey == '2' || theKey == KEYCODE_NUMPAD2)
+				CastEnemyHexVote(1);
+		}
 		else if (!IsRelayDraft())
 		{
 			if (theKey == KEYCODE_RETURN)

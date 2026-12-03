@@ -10,6 +10,7 @@
 #include "Lawn/LawnMower.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Projectile.h"
+#include "Lawn/SeedPacket.h"
 #include "Lawn/Zombie.h"
 #include "PvzpLib/Attachment.h"
 #include "PvzpLib/EffectSystem.h"
@@ -18,6 +19,7 @@
 #include "ReanimationLawn.h"
 #include "PoolEffect.h"
 #include "ZombieStatusMeter.h"
+#include "graphics/Font.h"
 #include "graphics/Graphics.h"
 #include "graphics/Image.h"
 
@@ -34,13 +36,14 @@ namespace RelaySpectatorView
 namespace
 {
 constexpr size_t MaxPayloadBytes = 32956;
-constexpr size_t HeaderBytes = 16;
+constexpr size_t HeaderBytes = 19;
 constexpr std::string_view BuildCommit = PVZP_COMMIT_HASH;
 static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 7;
+constexpr uint8_t Version = 8;
+constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
 constexpr uint8_t HasAdditiveColor = 0x80;
@@ -515,6 +518,15 @@ bool CaptureList::AddAttachments(AttachmentID id, int order, float x, float y, i
 }
 }
 
+struct SeedSlot
+{
+    SeedType packetType = SEED_NONE;
+    SeedType imitaterType = SEED_NONE;
+    uint8_t percentDark = 0;
+    uint8_t grayness = 255;
+    uint16_t cost = 0;
+};
+
 struct Frame
 {
     std::vector<AudioCue> audio;
@@ -522,6 +534,8 @@ struct Frame
     std::vector<RelayPerkState::HeldPerk> heldPerks;
     BackgroundType background = BACKGROUND_1_DAY;
     uint32_t poolCounter = 0;
+    int sunMoney = 0;
+    std::vector<SeedSlot> seedSlots;
     int wave = 0;
     int waveCount = 0;
     int waveProgress = 0;
@@ -875,6 +889,48 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
             anim.DrawRenderGroup(graphics, group);
 }
 
+void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
+{
+    if (!IMAGE_SEEDBANK || frame.seedSlots.empty())
+        return;
+
+    const int numPackets = std::min<int>(static_cast<int>(frame.seedSlots.size()), SEEDBANK_MAX);
+    const int extraWidth = board.GetSeedBankExtraWidth(numPackets);
+    Graphics bank(*graphics);
+    bank.Translate(board.mSeedBank->mX, 0);
+    const Rect srcRect(IMAGE_SEEDBANK->mWidth - extraWidth - 12, 0, extraWidth + 12, IMAGE_SEEDBANK->mHeight);
+    bank.DrawImage(IMAGE_SEEDBANK, 0, 0);
+    bank.DrawImage(IMAGE_SEEDBANK, IMAGE_SEEDBANK->mWidth - 12, 0, srcRect);
+
+    for (int i = 0; i < numPackets; ++i)
+    {
+        const auto& slot = frame.seedSlots[i];
+        const int slotX = board.GetSeedPacketPositionX(i, numPackets);
+        constexpr int slotY = 8;
+        if (slot.packetType == SEED_NONE)
+        {
+            Graphics empty(*graphics);
+            empty.Translate(board.mSeedBank->mX, 0);
+            const Rect rect(slotX + 1, slotY + 1, SEED_PACKET_WIDTH - 2, SEED_PACKET_HEIGHT - 2);
+            empty.SetColor(Color(0, 0, 0, 65));
+            empty.FillRect(rect);
+            empty.SetColor(Color(213, 198, 163, 110));
+            empty.DrawRect(rect);
+            continue;
+        }
+        DrawSeedPacket(&bank, static_cast<float>(slotX), static_cast<float>(slotY),
+            slot.packetType, slot.imitaterType, slot.percentDark / 255.0f, slot.grayness, false, false, 0);
+        const std::string costStr = std::to_string(slot.cost);
+        _Font* textFont = FONT_PICO129;
+        const int textX = slotX + 32 - textFont->StringWidth(costStr);
+        const int textY = slotY + textFont->GetAscent() + 54;
+        PvzpDrawString(&bank, costStr, textX, textY, textFont, Color::Black, DS_ALIGN_LEFT);
+    }
+
+    const std::string moneyLabel = std::to_string(std::max(frame.sunMoney, 0));
+    PvzpDrawString(&bank, moneyLabel, 34, 78, FONT_CONTINUUMBOLD14, Color(0, 0, 0), DS_ALIGN_CENTER);
+}
+
 void DrawWaveProgress(Graphics* graphics, const Frame& frame)
 {
     if (!IMAGE_FLAGMETER || frame.waveCount == 0)
@@ -883,7 +939,7 @@ void DrawWaveProgress(Graphics* graphics, const Frame& frame)
     const int width = IMAGE_FLAGMETER->GetCelWidth();
     const int height = IMAGE_FLAGMETER->GetCelHeight();
     const int x = BOARD_WIDTH - width - 12;
-    const int y = BOARD_HEIGHT - height - 4;
+    const int y = BOARD_HEIGHT - height;
     graphics->DrawImageCel(IMAGE_FLAGMETER, x, y, 0);
     const int portion = std::min(frame.waveProgress * 143 / PROGRESS_METER_COUNTER, width - 7);
     if (portion > 0 && IMAGE_FLAGMETER->mHeight >= height * 2)
@@ -992,6 +1048,36 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         statuses.bytes += record.bytes;
         ++statusCount;
     }
+    Writer seedSlots;
+    const int slotCount = board.mSeedBank ? std::clamp(board.mSeedBank->mNumPackets, 0, SEEDBANK_MAX) : 0;
+    for (int i = 0; i < slotCount; ++i)
+    {
+        const SeedPacket& packet = board.mSeedBank->mSeedPackets[i];
+        const bool validPacket = packet.mPacketType >= 0 && packet.mPacketType < NUM_SEED_TYPES;
+        const bool validImitater = packet.mImitaterType >= 0 && packet.mImitaterType < NUM_SEED_TYPES;
+        float percentDark = 0.0f;
+        if (!packet.mActive)
+        {
+            percentDark = packet.mRefreshTime == 0 ? 1.0f :
+                static_cast<float>(packet.mRefreshTime - packet.mRefreshCounter) / static_cast<float>(packet.mRefreshTime);
+        }
+        uint8_t grayness = 255;
+        uint16_t cost = 0;
+        if (validPacket)
+        {
+            const SeedType useSeed = packet.mPacketType == SEED_IMITATER && validImitater ? packet.mImitaterType : packet.mPacketType;
+            cost = static_cast<uint16_t>(std::clamp(board.GetCurrentPlantCost(packet.mPacketType, packet.mImitaterType), 0, 9999));
+            if (board.mApp->mEasyPlantingCheat)
+                percentDark = 0.0f;
+            else if (!board.CanTakeSunMoney(cost) || percentDark > 1.0f || !board.PlantingRequirementsMet(useSeed))
+                grayness = 128;
+        }
+        seedSlots.Byte(validPacket ? static_cast<unsigned>(packet.mPacketType) : EmptySeedByte);
+        seedSlots.Byte(validImitater ? static_cast<unsigned>(packet.mImitaterType) : EmptySeedByte);
+        seedSlots.Byte(static_cast<unsigned>(std::clamp<long>(std::lround(percentDark * 255.0f), 0L, 255L)));
+        seedSlots.Byte(grayness);
+        seedSlots.Word(cost);
+    }
     Writer perks;
     const auto definitions = GetRelayPerkDefinitions();
     const auto held = board.mApp->GetRelayPerks().HeldPerks();
@@ -1001,7 +1087,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         perks.Byte(static_cast<unsigned>(perk.quality));
         perks.Word(std::clamp(perk.level, 1, 65535));
     }
-    size_t totalBytes = HeaderBytes + BuildCommit.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
+    size_t totalBytes = HeaderBytes + BuildCommit.size() + seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
     std::vector<std::pair<int, std::string>> encoded;
     encoded.reserve(list.items.size());
     for (const auto& item : list.items)
@@ -1025,6 +1111,8 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     const uint32_t poolCounter = board.StageHasPool() ? board.mApp->mPoolEffect->mPoolCounter : 0;
     writer.Word(poolCounter);
     writer.Word(poolCounter >> 16);
+    writer.Word(static_cast<unsigned>(std::clamp(board.mSunMoney, 0, 9999)));
+    writer.Byte(static_cast<unsigned>(slotCount));
     const int waveCount = std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES);
     writer.Byte(std::clamp(board.mCurrentWave, 0, waveCount));
     writer.Byte(waveCount);
@@ -1039,6 +1127,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         writer.Word(cue.sequence >> 16);
         writer.Byte(cue.code);
     }
+    writer.bytes += seedSlots.bytes;
     writer.bytes += perks.bytes;
     writer.bytes += statuses.bytes;
     for (const auto& [order, bytes] : encoded)
@@ -1099,6 +1188,8 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     const auto background = reader.Byte();
     const uint32_t poolCounterLow = reader.Word();
     const uint32_t poolCounter = poolCounterLow | (static_cast<uint32_t>(reader.Word()) << 16);
+    const int sunMoney = reader.Word();
+    const unsigned slotCount = reader.Byte();
     const int wave = reader.Byte();
     const int waveCount = reader.Byte();
     const int waveProgress = reader.Byte();
@@ -1107,16 +1198,18 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     const unsigned perkCount = reader.Word();
     const unsigned audioCount = reader.Byte();
     const auto definitions = GetRelayPerkDefinitions();
+    const size_t fixedTail = static_cast<size_t>(slotCount) * 6 + (static_cast<size_t>(perkCount) + audioCount) * 5;
     // Six bytes of position and identity, followed by at least five bytes of data.
-    if (!reader.valid || background > BACKGROUND_6_BOSS || waveCount > MAX_ZOMBIE_WAVES ||
-        wave > waveCount || waveProgress > PROGRESS_METER_COUNTER || count > MaxDrawables ||
-        statusCount > PlantStatusView::MaxPlants || perkCount > definitions.size() * 3 ||
-        audioCount > MaxAudioCues || (perkCount + audioCount) * 5 > reader.remaining.size() ||
-        count > (reader.remaining.size() - (perkCount + audioCount) * 5) / 11)
+    if (!reader.valid || background > BACKGROUND_6_BOSS || sunMoney > 9999 || slotCount > SEEDBANK_MAX ||
+        waveCount > MAX_ZOMBIE_WAVES || wave > waveCount || waveProgress > PROGRESS_METER_COUNTER ||
+        count > MaxDrawables || statusCount > PlantStatusView::MaxPlants || perkCount > definitions.size() * 3 ||
+        audioCount > MaxAudioCues || fixedTail > reader.remaining.size() ||
+        count > (reader.remaining.size() - fixedTail) / 11)
         return DecodeResult::Invalid;
     auto frame = std::make_shared<Frame>();
     frame->background = static_cast<BackgroundType>(background);
     frame->poolCounter = poolCounter;
+    frame->sunMoney = sunMoney;
     frame->wave = wave;
     frame->waveCount = waveCount;
     frame->waveProgress = waveProgress;
@@ -1128,6 +1221,23 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
         if (!sequence || (!frame->audio.empty() && sequence <= frame->audio.back().sequence) || !AudioSample(cue))
             return DecodeResult::Invalid;
         frame->audio.push_back(cue);
+    }
+    frame->seedSlots.reserve(slotCount);
+    for (unsigned index = 0; index < slotCount; ++index)
+    {
+        const uint8_t packetByte = reader.Byte();
+        const uint8_t imitaterByte = reader.Byte();
+        const uint8_t percentDark = reader.Byte();
+        const uint8_t grayness = reader.Byte();
+        const uint16_t cost = reader.Word();
+        if ((packetByte != EmptySeedByte && packetByte >= NUM_SEED_TYPES) ||
+            (imitaterByte != EmptySeedByte && imitaterByte >= NUM_SEED_TYPES) || cost > 9999)
+            return DecodeResult::Invalid;
+        frame->seedSlots.push_back({
+            packetByte == EmptySeedByte ? SEED_NONE : static_cast<SeedType>(packetByte),
+            imitaterByte == EmptySeedByte ? SEED_NONE : static_cast<SeedType>(imitaterByte),
+            percentDark, grayness, cost
+        });
     }
     frame->heldPerks.reserve(perkCount);
     for (unsigned index = 0; index < perkCount; ++index)
@@ -1251,6 +1361,7 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
             break;
         }
     }
+    DrawSeedBank(board, &lawn, *snapshot.frame);
     DrawWaveProgress(&lawn, *snapshot.frame);
 }
 }

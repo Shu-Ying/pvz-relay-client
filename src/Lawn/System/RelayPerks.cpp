@@ -66,7 +66,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_PUFF_NIGHT_RAID", "Puff-shroom gains 1 tile of range and +20% attack speed.",
 	 RelayPerkEffect::PuffNightRaid, 20, 1, PuffShroomSeeds, {}, RelayPerkQuality::Silver},
 	{"sun-shroom-colony-resonance", "RELAY_PERK_SUN_SHROOM_COLONY_RESONANCE_NAME", "Colony Resonance",
-	 "RELAY_PERK_SUN_SHROOM_COLONY_RESONANCE", "Mature Sun-shrooms produce 5 extra sun. Every fourth production drops 15 sun for each teammate, or for you if you have no teammates.",
+	 "RELAY_PERK_SUN_SHROOM_COLONY_RESONANCE", "Mature Sun-shrooms produce 5 extra sun. After every 6 mature sun drops, each teammate gets 15 sun. If alone, you get it.",
 	 RelayPerkEffect::SunShroomColonyResonance, 0, 1, SunShroomSeeds, {}, RelayPerkQuality::Gold},
 	{"grave-buster-bone-conversion", "RELAY_PERK_GRAVE_BUSTER_BONE_CONVERSION_NAME", "Bone Conversion",
 	 "RELAY_PERK_GRAVE_BUSTER_BONE_CONVERSION", "After eating a grave, grow a random plant on its tile, including plants you haven't unlocked.",
