@@ -64,7 +64,7 @@ void RelayUpdateDialog::RefreshButtons()
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_RETRY", "Retry"));
 	else
 #ifdef _WIN32
-		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_OPEN_RELEASES", "Open Release Page"));
+		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_DOWNLOAD_WINDOWS", "Download ZIP"));
 #else
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_NOW", "Update Now"));
 #endif
@@ -105,8 +105,8 @@ std::string RelayUpdateDialog::StatusLine() const
 	}
 #ifdef _WIN32
 	if (mBrowserOpenFailed)
-		return mApp->GetString("RELAY_UPDATE_ERR_OPEN_RELEASES", "Could not open the official release page in your browser.");
-	return mApp->GetString("RELAY_UPDATE_MANUAL_WINDOWS", "Download and install the Windows update from the official release page.");
+		return mApp->GetString("RELAY_UPDATE_ERR_OPEN_DOWNLOAD", "Could not open the official download in your browser.");
+	return mApp->GetString("RELAY_UPDATE_MANUAL_WINDOWS", "Download the Windows ZIP in your browser and extract it to a new folder.");
 #else
 	return mApp->GetString("RELAY_UPDATE_OPTIONAL_DESC", "A new version is available.");
 #endif
@@ -164,14 +164,12 @@ void RelayUpdateDialog::ButtonDepress(int theId)
 	if (theId == Dialog::ID_YES)
 	{
 #ifdef _WIN32
-		std::string aReleasePage = "https://github.com/Shu-Ying/pvz-relay/releases";
-		std::string_view aVersion = updater.GetManifest().latestVersion;
-		if (aVersion.starts_with('v'))
-			aVersion.remove_prefix(1);
-		if (!aVersion.empty() && aVersion.size() <= 64 && aVersion.front() >= '0' && aVersion.front() <= '9' &&
-			aVersion.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-") == std::string_view::npos)
-			aReleasePage.append("/tag/v").append(aVersion);
-		if (SDL_OpenURL(aReleasePage.c_str()))
+		const auto& url = updater.GetManifest().windowsUrl;
+		constexpr std::string_view prefix = "https://pvz.diuse.work/releases/";
+		constexpr std::string_view file = "/pvz-relay-windows-x64-full.zip";
+		if (url.starts_with(prefix) && url.ends_with(file) &&
+			url.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./-", prefix.size()) == std::string::npos &&
+			SDL_OpenURL(url.c_str()))
 			Close();
 		else
 			mBrowserOpenFailed = true;
