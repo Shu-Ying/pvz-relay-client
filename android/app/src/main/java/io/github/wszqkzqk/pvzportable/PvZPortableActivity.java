@@ -21,6 +21,8 @@
 
 package io.github.wszqkzqk.pvzportable;
 
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -34,7 +36,11 @@ import android.widget.RelativeLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import androidx.core.content.FileProvider;
+
 import org.libsdl.app.SDLActivity;
+
+import java.io.File;
 
 public class PvZPortableActivity extends SDLActivity {
     private static final String TAG = "PvZPortable";
@@ -142,5 +148,35 @@ public class PvZPortableActivity extends SDLActivity {
             requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
         }
         super.setRequestedOrientation(requestedOrientation);
+    }
+
+    public String getUpdateCacheDir() {
+        File dir = getExternalCacheDir();
+        if (dir == null) {
+            dir = getCacheDir();
+        }
+        return dir != null ? dir.getAbsolutePath() : "";
+    }
+
+    public boolean installApk(String apkPath) {
+        if (apkPath == null || apkPath.isEmpty()) {
+            return false;
+        }
+        try {
+            File apkFile = new File(apkPath);
+            if (!apkFile.isFile()) {
+                return false;
+            }
+            Uri apkUri = FileProvider.getUriForFile(
+                this, getPackageName() + ".fileprovider", apkFile);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to launch APK installer", e);
+            return false;
+        }
     }
 }

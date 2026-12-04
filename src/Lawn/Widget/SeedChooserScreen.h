@@ -110,6 +110,8 @@ private:
 	const RelayPerkDefinition* RollRelayAugment(int theReplaceIndex) const;
 	void RollRelayAugmentReplacements();
 	void DrawRelayAugmentObserver(Graphics* g);
+	const RelayClient::RoomMember* RelayWatchedMember() const;
+	Rect RelayObserverBackRect() const;
 	bool HandleRelayAugmentObserver(int x, int y);
 	void SyncRelayLoadoutPreview();
 	void DrawRelaySetupAvatars(Graphics* g);

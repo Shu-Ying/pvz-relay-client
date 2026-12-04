@@ -208,7 +208,7 @@ void LawnMower::Update()
 	Rect aAttackRect = GetLawnMowerAttackRect();
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
-		if (aZombie->mDead)
+		if (aZombie->mDead || aZombie->mMindControlled)
 			continue;
 		if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
 			continue;

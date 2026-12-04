@@ -12,18 +12,19 @@ extern "C"
 {
 	struct PvzOnlinePeer;
 	struct PvzOnlineQuery;
-	PvzOnlinePeer* pvz_online_peer_open(const char* address, const char* password, bool allowInsecure);
+	PvzOnlinePeer* pvz_online_peer_open(const char* address, const char* password, bool allowInsecure, const char* cachePath);
 	void pvz_online_peer_free(PvzOnlinePeer* peer);
 	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
 	std::ptrdiff_t pvz_online_peer_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
 	bool pvz_online_peer_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::size_t pvz_online_peer_capacity(PvzOnlinePeer* peer);
 	void pvz_online_spectate_update(PvzOnlinePeer* peer, std::uint64_t match, std::uint8_t seat,
-		std::uint32_t generation);
+		std::uint32_t generation, std::uint64_t epoch, std::uint64_t peerId);
 	bool pvz_online_spectate_limits(PvzOnlinePeer* peer, std::uint64_t* bytesPerSecond,
 		std::uint32_t* framesPerSecond, std::size_t* frameBytes);
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
-	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
+	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
+		std::uint64_t* epoch, std::uint64_t* peerId);
 	PvzOnlineQuery* pvz_online_query_open(const char* address, const char* password, bool allowInsecure,
 		std::uint8_t operation);
 	void pvz_online_query_free(PvzOnlineQuery* query);
@@ -119,7 +120,8 @@ public:
 	bool Start() override
 	{
 		mCreateStarted = false;
-		mPeer.reset(pvz_online_peer_open(mServer.address.c_str(), mServer.password.c_str(), mServer.allowInsecure));
+		mPeer.reset(pvz_online_peer_open(mServer.address.c_str(), mServer.password.c_str(), mServer.allowInsecure,
+			Sexy::GetAppDataFolder().empty() ? nullptr : Sexy::GetAppDataPath("relay-config-cache").c_str()));
 		return IsActive();
 	}
 
@@ -145,10 +147,11 @@ public:
 			? SendResult::Queued : SendResult::Full;
 	}
 
-	void UpdateOnlineSpectator(std::uint64_t match, std::uint8_t seat, std::uint32_t generation) override
+	void UpdateOnlineSpectator(std::uint64_t match, std::uint8_t seat, std::uint32_t generation,
+		std::uint64_t epoch, std::uint64_t peerId) override
 	{
 		if (mPeer)
-			pvz_online_spectate_update(mPeer.get(), match, seat, generation);
+			pvz_online_spectate_update(mPeer.get(), match, seat, generation, epoch, peerId);
 	}
 
 	SpectatorLimits GetOnlineSpectatorLimits() const override
@@ -164,10 +167,12 @@ public:
 	{
 		if (!mPeer)
 			return {};
-		const auto count = pvz_online_spectate_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
-		if (count == -2)
-			return {.disabled = true};
-		return {count > 0 && static_cast<std::size_t>(count) <= buffer.size() ? static_cast<std::size_t>(count) : 0};
+		OnlineSpectatorRead read;
+		const auto count = pvz_online_spectate_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()),
+			buffer.size(), &read.epoch, &read.peerId);
+		read.disabled = count == -2;
+		read.size = count > 0 && static_cast<std::size_t>(count) <= buffer.size() ? static_cast<std::size_t>(count) : 0;
+		return read;
 	}
 
 	bool SendSpectator(std::string_view frame) override

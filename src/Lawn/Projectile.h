@@ -23,9 +23,11 @@
 #define __PROJECTILE_H__
 
 #include <cstdint>
+#include <utility>
 #include "../ConstEnums.h"
 #include "GameObject.h"
 #include "System/PlantCriticalHits.h"
+#include "System/RelayPerks.h"
 
 class Plant;
 class Zombie;
@@ -125,11 +127,31 @@ public:
 	int32_t                 mGatlingTailArmorPercent = 0;
 	int32_t                 mCattailSpikeSpeedPercent = 0;
 	int32_t                 mCobFlightReducePercent = 0;
+	FamilyElementHit         mFamilyElement{};
+	void                     SetFamilyElement(FamilyElementHit theElement);
+	Color                    FamilyElementTint() const;
+	int32_t                  mFamilyDamagePercent = 0;
+	int32_t                  mSporeWaveBaseDamage = 0;
+	bool                     IsSporeWave() const { return mSporeWaveBaseDamage > 0; }
+	bool                     IsFamilyMeteor() const { return mFamilyDamagePercent > 0 && mMotionType == MOTION_LOBBED; }
+	static constexpr int     SporeWaveSpriteCount = 16;
+	std::pair<float, float>  SporeWaveSpritePosition(int theIndex) const;
+	float                    SporeWaveRadius() const;
+	void                     UpdateSporeWave();
+	void                     SetRadialMotion(float theVelX, float theVelY);
+	bool                     CanPassTorchwood() const;
+	DamageTag                GetDirectDamageTag() const;
 	bool                    mSourceStatsCaptured = false;
 	int64_t                 mSourceDamageBonusPercent = 0;
 	int                     mSourceLocalDamageBonusPercent = 0;
 	int64_t                 mSnowPeaChilledDamageBonusPercent = 0;
-	bool                    mSnowPeaIcebreaker = false;
+	static constexpr uint32_t PROJ_TRAIT_SHIELD_BREAK_FREEZE = 1U << 0;
+	static constexpr uint32_t PROJ_TRAIT_ICE_LANCE = 1U << 1;
+	static constexpr float IceLanceBlastRadius = 110.0f;
+	bool                    IsIceLance() const { return (mHexTraitFlags & PROJ_TRAIT_ICE_LANCE) != 0; }
+	uint32_t                mHexTraitFlags = 0;
+	bool                    mIceLaneBoosted = false;
+	uint16_t                mPuffBoostedSteps = 0;
 	bool                    mFinalExecutionDamagePenalty = false;
 	PlantDamageCritSnapshot mDamageCrit;
 
@@ -139,6 +161,9 @@ public:
 
 	void                    ProjectileInitialize(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, bool theIsSniper = false);
 	void                    CaptureSourceStats();
+	void                    ApplyFriendlyIceBoost();
+	void                    DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier);
+	void                    DrawIceLance(Graphics* g);
 	const PlantDamageCritSnapshot* GetDamageCritSnapshot() const;
 	void                    Update();
 	void                    Draw(Graphics* g);

@@ -26,11 +26,11 @@ const Rect Map(34, 110, 294, 39), Sun(352, 110, 326, 39), Stars(34, 159, 294, 39
 const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(520, 218, 158, 39);
 const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
 const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
-Rect StageOption(int i) { return Rect(34, 134 + i * 45, 312, 40); }
-const Rect MovePortals(369, 158, 309, 52);
+Rect StageOption(int i) { return Rect(34 + (i / 4) * 332, 136 + (i % 4) * 48, 312, 42); }
+const Rect MovePortals(366, 336, 312, 48);
 constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
 	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
-	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop};
+	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox};
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -83,6 +83,7 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::AcidRain: return app.GetString("RELAY_MUTATOR_ACID_RAIN", "Acid Rain");
 	case AugmentTestStage::VaseDrop: return app.GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
 	case AugmentTestStage::RandomProjectiles: return app.GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
+	case AugmentTestStage::BlindBox: return app.GetString("RELAY_MUTATOR_BLIND_BOX", "Zombie Blind Box");
 	}
 	return {};
 }
@@ -265,8 +266,13 @@ void AugmentTestDialog::SpawnZombie()
 		return;
 	}
 	Zombie::PreloadZombieResources(aSpawn.kind);
-	if (aBoard->AddZombieInRow(aSpawn, aSetup.row, Zombie::ZOMBIE_WAVE_DEBUG))
+	auto* aZombie = aBoard->HasBlindBoxMutator()
+		? aBoard->AddBlindBoxZombieInRow(aSpawn, aSetup.row, Zombie::ZOMBIE_WAVE_DEBUG)
+		: aBoard->AddZombieInRow(aSpawn, aSetup.row, Zombie::ZOMBIE_WAVE_DEBUG);
+	if (aZombie)
+	{
 		mApp->KillDialog(DIALOG_AUGMENT_TEST);
+	}
 	else
 		mNotice = mApp->GetString("HEX_TEST_SPAWN_FULL", "There are too many zombies on the lawn.");
 }

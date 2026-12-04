@@ -1,0 +1,48 @@
+#pragma once
+
+#include "Lawn/Board.h"
+#include "GameConstants.h"
+
+namespace Sexy { class Graphics; }
+
+namespace LawnEnvironment
+{
+inline constexpr int FogPeriod = 4500; // LCM of the two fog animation periods.
+inline constexpr int FogLeftMin = 4;
+inline constexpr int FogLeftMax = 6;
+inline constexpr int MaxFogOffset = 1065 - FogLeftMin * LAWN_TILE_WIDTH;
+inline constexpr int LightningDarkAlpha = 242;
+inline constexpr int AcidRainMaxAlpha = 39;
+
+using FogGrid = int[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y + 1];
+using FogLooks = int[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
+
+struct Fog
+{
+    int left = 0;
+    float offset = 0;
+    int phase = 0;
+};
+
+inline float FogColumnX(const Fog& fog, int column, bool accelerated)
+{
+    return column * LAWN_TILE_WIDTH + fog.offset - (accelerated ? 15 : 5);
+}
+
+inline int FogRowY(int row, bool accelerated)
+{
+    return row * 85 + (accelerated ? 20 : 23);
+}
+
+struct Rain
+{
+    int shade = 0;
+    int ticksLeft = 0;
+};
+
+int FogMaxAlpha(int column, int left);
+void ClearFogAroundPlant(FogGrid& grid, const Fog& fog, SeedType seed, int column, int row, int bonus, int amount);
+void DrawFog(Sexy::Graphics* g, const Fog& fog, const FogGrid& grid, const FogLooks& looks, bool accelerated);
+void DrawAcidRain(Sexy::Graphics* g, const Rain& rain);
+void DrawLightning(Sexy::Graphics* g, int darkAlpha);
+}

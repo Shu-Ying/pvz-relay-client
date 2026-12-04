@@ -1,0 +1,20 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace ActiveGameConfig
+{
+inline constexpr std::size_t MaxBytes = 128 * 1024;
+bool Set(std::string json, std::string_view hash);
+void Reset();
+std::uint64_t Revision();
+bool HasOverrides();
+std::string LanHostRequest();
+int Int(std::string_view path, int fallback, int minimum, int maximum);
+std::int64_t Counter(std::string_view path, std::int64_t fallback);
+double Number(std::string_view path, double fallback, double minimum, double maximum);
+bool Flag(std::string_view path, bool fallback);
+}

@@ -510,7 +510,7 @@ void CutScene::PlaceStreetZombies()
 		return;
 
 	mPlacedZombies = true;
-	if (mApp->IsFinalBossLevel())
+	if (mApp->IsFinalBossLevel() || mBoard->HasBlindBoxMutator())
 		return;
 
 	// Count previewable zombies of each type in the wave list
@@ -1388,7 +1388,8 @@ bool CutScene::AdvanceMutatorReveal()
 {
 	if (mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
-			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() && !mBoard->HasVaseDropMutator()))
+			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
+			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator()))
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)
@@ -1510,7 +1511,7 @@ void CutScene::Update()
 
 namespace
 {
-enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, MutatorCardCount };
+enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, MutatorCardCount };
 
 struct MutatorCardText
 {
@@ -1526,6 +1527,7 @@ constexpr MutatorCardText MutatorText[] = {
 	{"RELAY_MUTATOR_ACID_RAIN", "Acid Rain", "RELAY_MUTATOR_ACID_RAIN_RULE", "Shelter under Umbrella Leaves to avoid corrosive rain."},
 	{"RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop", "RELAY_MUTATOR_VASE_DROP_RULE", "Break vases for plants, sun, or surprise zombies."},
 	{"RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles", "RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster."},
+	{"RELAY_MUTATOR_BLIND_BOX", "Zombie Blind Box", "RELAY_MUTATOR_BLIND_BOX_RULE", "Zombies arrive inside mystery vases; break them to reveal what is inside."},
 };
 static_assert(std::size(MutatorText) == MutatorCardCount);
 
@@ -1586,6 +1588,10 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 		drawCentered(IMAGE_SCARY_POT, Rect(0, IMAGE_SCARY_POT->GetCelHeight(),
 			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
 		break;
+	case BlindBox:
+		drawCentered(IMAGE_SCARY_POT, Rect(IMAGE_SCARY_POT->GetCelWidth() * 2, IMAGE_SCARY_POT->GetCelHeight(),
+			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
+		break;
 	case Projectiles:
 		drawCentered(IMAGE_PROJECTILEPEA, Rect(0, 0, IMAGE_PROJECTILEPEA->mWidth, IMAGE_PROJECTILEPEA->mHeight), x - 11, y + 6, 23);
 		drawCentered(IMAGE_PROJECTILESNOWPEA, Rect(0, 0, IMAGE_PROJECTILESNOWPEA->mWidth, IMAGE_PROJECTILESNOWPEA->mHeight), x + 12, y - 7, 24);
@@ -1602,6 +1608,7 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 
 	const int winner = mBoard->HasProtectSunflowerMutator() ? Sunflower :
 		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
+		mBoard->HasBlindBoxMutator() ? BlindBox :
 		mBoard->HasRandomProjectilesMutator() ? Projectiles : Portal;
 	constexpr int centerX = BOARD_WIDTH / 2;
 	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;

@@ -1,0 +1,111 @@
+#include "ActiveGameConfig.h"
+
+#include <memory>
+#include <utility>
+
+namespace ActiveGameConfig
+{
+#ifdef PVZ_RELAY_ONLINE
+struct ParsedGameConfig;
+extern "C" ParsedGameConfig* pvz_game_config_open(const void*, std::size_t, const char*);
+extern "C" void pvz_game_config_free(ParsedGameConfig*);
+extern "C" double pvz_game_config_number(const ParsedGameConfig*, const char*, std::size_t, double, double, double, std::uint8_t);
+#endif
+
+namespace
+{
+#ifdef PVZ_RELAY_ONLINE
+std::unique_ptr<ParsedGameConfig, decltype(&pvz_game_config_free)> gConfig{nullptr, pvz_game_config_free};
+#endif
+std::string gJson;
+std::string gHash;
+std::uint64_t gRevision = 0;
+
+double Read(std::string_view path, double fallback, double minimum, double maximum, std::uint8_t kind)
+{
+#ifdef PVZ_RELAY_ONLINE
+	return pvz_game_config_number(gConfig.get(), path.data(), path.size(), fallback, minimum, maximum, kind);
+#else
+	(void)path; (void)minimum; (void)maximum; (void)kind;
+	return fallback;
+#endif
+}
+}
+
+bool Set(std::string json, std::string_view hash)
+{
+	if (hash == gHash && json == gJson && !gHash.empty())
+		return true;
+	if (json.size() > MaxBytes || hash.size() != 64)
+		return false;
+#ifdef PVZ_RELAY_ONLINE
+	const std::string expected(hash);
+	decltype(gConfig) parsed(pvz_game_config_open(json.data(), json.size(), expected.c_str()), pvz_game_config_free);
+	if (!parsed)
+		return false;
+	gConfig = std::move(parsed);
+#else
+	if (json != "{}" || hash != "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a")
+		return false;
+#endif
+	gJson = std::move(json);
+	gHash = hash;
+	++gRevision;
+	return true;
+}
+
+void Reset()
+{
+	if (gHash.empty())
+		return;
+	++gRevision;
+#ifdef PVZ_RELAY_ONLINE
+	gConfig.reset();
+#endif
+	gJson.clear();
+	gHash.clear();
+}
+
+std::uint64_t Revision() { return gRevision; }
+bool HasOverrides() { return !gJson.empty() && gJson != "{}"; }
+
+std::string LanHostRequest()
+{
+	if (gJson.empty() || gJson == "{}")
+		return {};
+	std::string request = "GAMECFG " + gHash + " " + std::to_string(gJson.size()) + '\n';
+	constexpr std::string_view digits = "0123456789abcdef";
+	for (std::size_t offset = 0; offset < gJson.size(); offset += 480)
+	{
+		request += "GAMECFG_DATA ";
+		for (unsigned char byte : std::string_view(gJson).substr(offset, 480))
+		{
+			request += digits[byte >> 4];
+			request += digits[byte & 15];
+		}
+		request += '\n';
+	}
+	return request;
+}
+
+int Int(std::string_view path, int fallback, int minimum, int maximum)
+{
+	return static_cast<int>(Read(path, fallback, minimum, maximum, 0));
+}
+
+std::int64_t Counter(std::string_view path, std::int64_t fallback)
+{
+	return static_cast<std::int64_t>(Read(path, static_cast<double>(fallback), 1, 1'000'000'000'000.0, 0));
+}
+
+double Number(std::string_view path, double fallback, double minimum, double maximum)
+{
+	return Read(path, fallback, minimum, maximum, 1);
+}
+
+bool Flag(std::string_view path, bool fallback)
+{
+	return Read(path, fallback, 0, 1, 2) != 0;
+}
+
+}

@@ -740,7 +740,7 @@ void SeedPacket::Draw(Graphics* g)
 				aEffect.FillRect(anX, aY, 2, 3);
 			}
 		}
-		if (mApp->UsesRelayCombatRules() && mApp->GetRelayPerks().SlotMachineBonusPercent(mIndex) > 0)
+		if (mApp->UsesRelayCombatRules() && mApp->GetRelayPerks().SlotMachineBonus(mIndex).damagePercent > 0)
 		{
 			Graphics aRibbon(*g);
 			const std::array aColors = {Color(255, 99, 126), Color(252, 202, 91), Color(99, 215, 171), Color(123, 165, 255)};
@@ -941,7 +941,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 	}
 }
 
-void SeedPacket::WasPlanted()
+void SeedPacket::WasPlanted(int theSlotReducePercent)
 {
 	PVZP_ASSERT(mPacketType != SeedType::SEED_NONE);
 
@@ -964,8 +964,9 @@ void SeedPacket::WasPlanted()
 		mTimesUsed++;
 		mRefreshing = true;
 		const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
-		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant, mPacketType == SEED_IMITATER);
-		if (!mApp->UsesRelayCombatRules() || mApp->GetRelayPerks().SlotMachineBonusPercent(mIndex) == 0)
+		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant,
+			mPacketType == SEED_IMITATER, theSlotReducePercent);
+		if (!mApp->UsesRelayCombatRules() || mApp->GetRelayPerks().SlotMachineBonus(mIndex).damagePercent == 0)
 			return;
 
 		std::array<bool, RoomSeedPoolSize> anEquipped{};

@@ -1,3 +1,5 @@
+#include "ZombieElementComponent.h"
+#include "ActiveGameConfig.h"
 #include "RelayPerks.h"
 
 #include "AttributeResolution.h"
@@ -53,6 +55,9 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"snow-pea-icebreaker", "RELAY_PERK_SNOW_PEA_ICEBREAKER_NAME", "Icebreaker",
 	 "RELAY_PERK_SNOW_PEA_ICEBREAKER", "Snow Peas deal 25% more damage to slowed or frozen zombies. When an ice pea breaks a frontal shield, it adds 40% to the zombie's freeze meter.",
 	 RelayPerkEffect::SnowPeaIcebreaker, 25, 1, SnowPeaSeeds, {}, RelayPerkQuality::Gold},
+	{"snow-pea-frost-rail", "RELAY_PERK_SNOW_PEA_FROST_RAIL_NAME", "Frost Rail",
+	 "RELAY_PERK_SNOW_PEA_FROST_RAIL", "Snow Peas have a 20% chance to launch an exploding ice lance, guaranteed after 9 misses. Its ice trail gives friendly horizontal shots +30% speed and +15% critical chance.",
+	 RelayPerkEffect::SnowPeaFrostRail, 0, 1, SnowPeaSeeds, {}, RelayPerkQuality::Prismatic},
 	{"repeater-staggered-volley", "RELAY_PERK_REPEATER_STAGGERED_VOLLEY_NAME", "Staggered Volley",
 	 "RELAY_PERK_REPEATER_STAGGERED_VOLLEY", "If every pea in a Repeater volley hits the same zombie, the last pea pierces through once.",
 	 RelayPerkEffect::RepeaterStaggeredVolley, 0, 1, RepeaterSeeds, {}, RelayPerkQuality::Gold},
@@ -96,7 +101,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_EXECUTE", "Plant attacks that damage a zombie's body execute it if the hit leaves it below 5% of its maximum body health.",
 	 RelayPerkEffect::Execute, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"tap-dance", "RELAY_PERK_TAP_DANCE_NAME", "Tap Dance",
-	 "RELAY_PERK_TAP_DANCE", "Each plant gains +1% attack speed per damaging hit, including hits on armor. Each plant loses its stacks after 3 seconds without a hit.",
+	 "RELAY_PERK_TAP_DANCE", "Each plant gains +1% attack speed per damaging hit, including hits on armor. Each plant loses its stacks after 5 seconds without a hit.",
 	 RelayPerkEffect::TapDance, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"hoarding", "RELAY_PERK_HOARDING_NAME", "Hoarding",
 	 "RELAY_PERK_HOARDING", "Every 3 seconds, collect all sun and coins on your lawn.",
@@ -111,12 +116,70 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +33% health, attack speed, damage and projectile speed, plus a 33% chance to deal double damage.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
-	 "RELAY_PERK_SLOT_MACHINE", "Slots that reroll after planting (from the left): {1}. Keep key cards elsewhere. Plants from these slots gain +{0}% max health and damage.",
+	 "RELAY_PERK_SLOT_MACHINE", "Slots {1} from the left reroll after planting. Plants gain +{0}% damage, slot cooldown is {2}% shorter, and {3}% of the sun paid is refunded.",
 	 RelayPerkEffect::SlotMachine, 11, 1, {}, {}, RelayPerkQuality::None, {11, 22, 33}},
 	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
 	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
 	 RelayPerkEffect::Transmutation, 0, 1, {}, {}, RelayPerkQuality::None},
+	{"family-pea-burn", "RELAY_PERK_FAMILY_PEA_BURN_NAME", "Pea Family: Burn",
+	 "RELAY_PERK_FAMILY_PEA_BURN", "Pea family attacks apply burn in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Fire},
+	{"family-pea-poison", "RELAY_PERK_FAMILY_PEA_POISON_NAME", "Pea Family: Poison",
+	 "RELAY_PERK_FAMILY_PEA_POISON", "Pea family attacks apply poison in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Poison},
+	{"family-pea-freeze", "RELAY_PERK_FAMILY_PEA_FREEZE_NAME", "Pea Family: Freeze",
+	 "RELAY_PERK_FAMILY_PEA_FREEZE", "Pea family attacks apply freeze in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Ice},
+	{"family-pea-shock", "RELAY_PERK_FAMILY_PEA_SHOCK_NAME", "Pea Family: Shock",
+	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
+	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Pea Family: Barrage Storm",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "On a Pea family critical hit, fire five extra shots in different directions. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
+	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
+	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
+	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Fire},
+	{"family-lobber-poison", "RELAY_PERK_FAMILY_LOBBER_POISON_NAME", "Lobber Family: Poison",
+	 "RELAY_PERK_FAMILY_LOBBER_POISON", "Lobber family attacks apply poison in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Poison},
+	{"family-lobber-freeze", "RELAY_PERK_FAMILY_LOBBER_FREEZE_NAME", "Lobber Family: Freeze",
+	 "RELAY_PERK_FAMILY_LOBBER_FREEZE", "Lobber family attacks apply freeze in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Ice},
+	{"family-lobber-shock", "RELAY_PERK_FAMILY_LOBBER_SHOCK_NAME", "Lobber Family: Shock",
+	 "RELAY_PERK_FAMILY_LOBBER_SHOCK", "Lobber family attacks apply shock in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Shock},
+	{"family-lobber-meteor-rain", "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME", "Lobber Family: Meteor Rain",
+	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "On a Lobber family critical hit, drop three smaller projectiles around the target. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
+	 RelayPerkEffect::FamilyCritical, 50, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
+	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
+	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Fire},
+	{"family-mushroom-poison", "RELAY_PERK_FAMILY_MUSHROOM_POISON_NAME", "Mushroom Family: Poison",
+	 "RELAY_PERK_FAMILY_MUSHROOM_POISON", "Mushroom family attacks apply poison in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Poison},
+	{"family-mushroom-freeze", "RELAY_PERK_FAMILY_MUSHROOM_FREEZE_NAME", "Mushroom Family: Freeze",
+	 "RELAY_PERK_FAMILY_MUSHROOM_FREEZE", "Mushroom family attacks apply freeze in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Ice},
+	{"family-mushroom-shock", "RELAY_PERK_FAMILY_MUSHROOM_SHOCK_NAME", "Mushroom Family: Shock",
+	 "RELAY_PERK_FAMILY_MUSHROOM_SHOCK", "Mushroom family attacks apply shock in place of their native element.",
+	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Shock},
+	{"family-mushroom-spore-burst", "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST_NAME", "Mushroom Family: Spore Burst",
+	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "On a Mushroom family critical hit, release a piercing ring of spores around the target. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
+	 RelayPerkEffect::FamilyCritical, 45, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Mushroom},
 };
+
+RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+{
+	constexpr std::array<int, 3> aUsePercents{10, 15, 20};
+	const auto aTier = static_cast<std::size_t>(theQuality);
+	if (aTier == 0 || aTier > aUsePercents.size())
+		return {};
+	const auto aTierKey = std::to_string(aTier);
+	const int aUsePercent = aUsePercents[aTier - 1];
+	return {thePerk.Percent(theQuality),
+		RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aTierKey, aUsePercent, 0, 99),
+		RelayPerkNumber(thePerk.id, "sunRefundPercent." + aTierKey, aUsePercent, 0, 100)};
+}
 
 constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 {
@@ -130,7 +193,7 @@ constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 		theEffect == RelayPerkEffect::StarfruitStarlight || theEffect == RelayPerkEffect::Execute ||
 		theEffect == RelayPerkEffect::TapDance || theEffect == RelayPerkEffect::Hoarding ||
 		theEffect == RelayPerkEffect::FinalExecution || theEffect == RelayPerkEffect::CobCannonCompression ||
-		theEffect == RelayPerkEffect::ChosenOne;
+		theEffect == RelayPerkEffect::ChosenOne || theEffect == RelayPerkEffect::SnowPeaFrostRail;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -167,6 +230,8 @@ static_assert(ValidRelayPerkDefinitions());
 
 bool MatchesPlant(const RelayPerkDefinition& thePerk, SeedType thePlant)
 {
+	if (thePerk.family != PlantFamily::None)
+		return GetPlantFamily(thePlant) == thePerk.family;
 	return thePerk.plants.empty() ||
 		(thePlant != SEED_NONE && std::ranges::find(thePerk.plants, thePlant) != thePerk.plants.end());
 }
@@ -198,16 +263,69 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	{
 		const int aSlotCount = std::max(1, static_cast<int>(theQuality));
 		const auto aSlots = aSlotCount == 1 ? std::string("1") : std::format("1-{}", aSlotCount);
-		const int aPercent = thePerk.Percent(theQuality);
-		const std::string_view aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos ?
+		const auto aBonus = SlotMachineBonusForQuality(thePerk, theQuality);
+		const std::string_view aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos &&
+			aText.find("{2}") != std::string::npos && aText.find("{3}") != std::string::npos ?
 			std::string_view(aText) : thePerk.description;
-		return std::vformat(aFormat, std::make_format_args(aPercent, aSlots));
+		return std::vformat(aFormat, std::make_format_args(aBonus.damagePercent, aSlots, aBonus.cooldownReducePercent, aBonus.sunRefundPercent));
+	}
+	if (thePerk.effect == RelayPerkEffect::FamilyCritical)
+	{
+		const int aPercent = RelayPerkNumber(thePerk.id, "damagePercent", thePerk.percentPerLevel, 0, 100);
+		const int aCritRate = RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100);
+		return std::vformat(aText.find("{0}") == std::string::npos || aText.find("{1}") == std::string::npos ?
+			thePerk.description : std::string_view(aText), std::make_format_args(aCritRate, aPercent));
 	}
 	if (!thePerk.IsCommon())
 		return aText;
 	const int aPercent = thePerk.Percent(theQuality);
 	return std::vformat(aText.find("{}") == std::string::npos ? thePerk.description : std::string_view(aText),
 		std::make_format_args(aPercent));
+}
+
+int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax)
+{
+	if (!ActiveGameConfig::HasOverrides())
+		return theDefault;
+	return ActiveGameConfig::Int(std::string("perks.") + std::string(theId) + "." + std::string(theField), theDefault, theMin, theMax);
+}
+
+int RelayPerkDefinition::Percent(RelayPerkQuality theQuality) const
+{
+	const auto aTier = static_cast<std::size_t>(theQuality);
+	const int aLimit = effect == RelayPerkEffect::SeedCooldown ? 99 : 1000;
+	if (IsCommon() && aTier >= 1 && aTier <= qualityPercents.size())
+		return RelayPerkNumber(id, "qualityPercents." + std::to_string(aTier), qualityPercents[aTier - 1], 0, aLimit);
+	return RelayPerkNumber(id, "percentPerLevel", percentPerLevel, 0, aLimit);
+}
+
+int RelayPerkDefinition::Weight() const { return RelayPerkNumber(id, "weight", 1, 0, 10000); }
+int RelayPerkDefinition::MaxLevel() const
+{
+	return family != PlantFamily::None ? 1 : RelayPerkNumber(id, "maxLevel", maxLevel, 0, 100);
+}
+
+bool RelayPerkDefinition::Enabled() const
+{
+	return !ActiveGameConfig::HasOverrides() ||
+		ActiveGameConfig::Flag(std::string("perks.") + std::string(id) + ".enabled", true);
+}
+
+const RelayPerkDefinition* PickWeightedRelayPerk(std::span<const RelayPerkDefinition* const> thePool)
+{
+	int aTotal = 0;
+	for (const auto* aPerk : thePool)
+		aTotal += aPerk->Weight();
+	if (aTotal == 0)
+		return nullptr;
+	int aRoll = Sexy::Rand(aTotal);
+	for (const auto* aPerk : thePool)
+	{
+		aRoll -= aPerk->Weight();
+		if (aRoll < 0)
+			return aPerk;
+	}
+	return nullptr;
 }
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions()
@@ -222,7 +340,8 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
-	if (thePerk.maxLevel != 0 && SelectedCount(thePerk) >= thePerk.maxLevel)
+	const int aMaxLevel = thePerk.MaxLevel();
+	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || thePerk.Weight() == 0 || (aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return false;
 	if (!thePerk.plants.empty() && !std::ranges::any_of(theOwnedSeeds, [&thePerk](SeedType thePlant) {
 		return MatchesPlant(thePerk, thePlant);
@@ -240,6 +359,69 @@ bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<cons
 	return true;
 }
 
+bool RelayPerkState::HasFamilyElementConflict(const RelayPerkDefinition& thePerk) const
+{
+	return thePerk.effect == RelayPerkEffect::FamilyElement && std::ranges::any_of(mHeldPerks, [&](const HeldPerk& theHeld) {
+		const auto& aHeld = *theHeld.definition;
+		return aHeld.effect == RelayPerkEffect::FamilyElement &&
+			(aHeld.family == thePerk.family || aHeld.familyElement == thePerk.familyElement);
+	});
+}
+
+FamilyElementHit RelayPerkState::FamilyElement(SeedType thePlant) const
+{
+	const auto aFamily = GetPlantFamily(thePlant);
+	if (aFamily == PlantFamily::None)
+		return {};
+	for (const auto& aHeld : mHeldPerks)
+	{
+		const auto& aPerk = *aHeld.definition;
+		if (aPerk.effect == RelayPerkEffect::FamilyElement && aPerk.family == aFamily)
+			return {aPerk.familyElement, RelayPerkNumber(aPerk.id, "buildupPercent", aPerk.percentPerLevel, 0, 100),
+				aFamily == PlantFamily::Lobber ? RelayPerkNumber(aPerk.id, "splashBuildupPercent", 5, 0, 100) : 0};
+	}
+	return {};
+}
+
+const RelayPerkDefinition* RelayPerkState::FamilyCritical(SeedType thePlant) const
+{
+	const auto aFamily = GetPlantFamily(thePlant);
+	if (aFamily == PlantFamily::None)
+		return nullptr;
+	for (const auto& aHeld : mHeldPerks)
+	{
+		const auto& aPerk = *aHeld.definition;
+		if (aPerk.effect == RelayPerkEffect::FamilyCritical && aPerk.family == aFamily)
+			return &aPerk;
+	}
+	return nullptr;
+}
+
+int RelayPerkState::FamilyCriticalRatePercent(SeedType thePlant) const
+{
+	const auto* aPerk = FamilyCritical(thePlant);
+	return aPerk ? RelayPerkNumber(aPerk->id, "critRatePercent", 25, 0, 100) : 0;
+}
+
+DamageTag FamilyElementHit::Tag() const
+{
+	switch (type)
+	{
+	case ElementType::Fire: return DamageTag::Fire;
+	case ElementType::Poison: return DamageTag::Poison;
+	case ElementType::Shock: return DamageTag::Shock;
+	default: return DamageTag::Normal;
+	}
+}
+
+unsigned int FamilyElementHit::DamageFlags(unsigned int theFlags) const
+{
+	if (type == ElementType::None)
+		return theFlags;
+	theFlags &= ~((1U << DAMAGE_FREEZE) | (1U << DAMAGE_FREEZE_ON_SHIELD_BREAK));
+	return type == ElementType::Ice ? theFlags | (1U << DAMAGE_FREEZE) : theFlags;
+}
+
 std::int64_t RelayPerkState::SelectedCount(const RelayPerkDefinition& thePerk) const
 {
 	if (thePerk.effect == RelayPerkEffect::Transmutation)
@@ -251,21 +433,22 @@ std::int64_t RelayPerkState::SelectedCount(const RelayPerkDefinition& thePerk) c
 	return aCount;
 }
 
-int RelayPerkState::SlotMachineBonusPercent(int theSlot) const
+RelaySlotMachineBonus RelayPerkState::SlotMachineBonus(int theSlot) const
 {
 	for (const auto& aPerk : mHeldPerks)
 	{
 		if (aPerk.definition->effect == RelayPerkEffect::SlotMachine && theSlot >= 0 &&
 			theSlot < static_cast<int>(aPerk.quality))
-			return aPerk.definition->Percent(aPerk.quality);
+			return SlotMachineBonusForQuality(*aPerk.definition, aPerk.quality);
 	}
-	return 0;
+	return {};
 }
 
 void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
-	if (theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.quality != theQuality) ||
-		(thePerk.maxLevel != 0 && SelectedCount(thePerk) >= thePerk.maxLevel))
+	const int aMaxLevel = thePerk.MaxLevel();
+	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.quality != theQuality) ||
+		(aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return;
 	if (thePerk.effect == RelayPerkEffect::Transmutation)
 	{
@@ -295,12 +478,13 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 		const auto aQuality = static_cast<RelayPerkQuality>(theQuality == RelayPerkQuality::Prismatic
 			? 1 + Sexy::Rand(3) : static_cast<int>(theQuality) + 1);
 		std::vector<const RelayPerkDefinition*> aPool;
-		for (const auto& aCandidate : RelayPerks)
+		for (const auto& aCandidate : GetRelayPerkDefinitions())
 			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.quality == aQuality) &&
 				CanOffer(aCandidate, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
 				aPool.push_back(&aCandidate);
-		// The five repeatable common augments guarantee an eligible result at every quality.
-		const auto* aReward = aPool[Sexy::Rand(static_cast<int>(aPool.size()))];
+		const auto* aReward = PickWeightedRelayPerk(aPool);
+		if (!aReward)
+			continue;
 		AddLevel(*aReward, aQuality);
 		aRewards.push_back({aReward, aQuality, 1});
 	}
@@ -361,30 +545,30 @@ int RelayPerkState::Interval(int theBase, RelayPerkEffect theEffect, SeedType th
 int RelayPerkState::SunflowerProductionSpeedPercent(int theSunflowerCount) const
 {
 	const auto aPercentPerSunflower = SumPercent(RelayPerkEffect::SunflowerProductionRate, SEED_SUNFLOWER);
-	return static_cast<int>(std::min<std::int64_t>(MaxSunflowerProductionSpeedPercent, aPercentPerSunflower * theSunflowerCount));
+	return static_cast<int>(std::min<std::int64_t>(RelayPerkNumber("sunflower-grow-toward-the-sun", "maxSpeedPercent", MaxSunflowerProductionSpeedPercent, 0, 1000), aPercentPerSunflower * theSunflowerCount));
 }
 
 int RelayPerkState::SeedCost(int theBaseCost, SeedType thePlant) const
 {
 	if (thePlant == SEED_CHERRYBOMB && HasEffect(RelayPerkEffect::CherryCheapPowder, thePlant))
-		return std::max(0, theBaseCost - 25);
+		return std::max(0, theBaseCost - RelayPerkNumber("cherry-cheap-powder", "sunDiscount", 25, 0, 9990));
 	if (thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant))
-		return theBaseCost + 45;
+		return theBaseCost + RelayPerkNumber("hypno-shroom-genetic-mutation", "extraSunCost", 45, 0, 9990);
 	if (thePlant == SEED_THREEPEATER && HasEffect(RelayPerkEffect::ThreepeaterLightweight, thePlant))
-		return std::max(0, theBaseCost - 25);
+		return std::max(0, theBaseCost - RelayPerkNumber("threepeater-lightweight", "sunDiscount", 25, 0, 9990));
 	if (thePlant == SEED_TANGLEKELP && HasEffect(RelayPerkEffect::TangleKelpCheapWeed, thePlant))
-		return std::max(0, theBaseCost - 10);
+		return std::max(0, theBaseCost - RelayPerkNumber("tangle-kelp-cheap-weed", "sunDiscount", 10, 0, 9990));
 	return theBaseCost;
 }
 
 int RelayPerkState::PuffShroomRangeBonusPx() const
 {
-	return HasEffect(RelayPerkEffect::PuffNightRaid, SEED_PUFFSHROOM) ? LAWN_TILE_WIDTH : 0;
+	return HasEffect(RelayPerkEffect::PuffNightRaid, SEED_PUFFSHROOM) ? RelayPerkNumber("puff-night-raid", "rangeBonusPx", LAWN_TILE_WIDTH, 0, 1000) : 0;
 }
 
 int RelayPerkState::MatureSunShroomYield(int theBaseYield) const
 {
-	return theBaseYield + (HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? 5 : 0);
+	return theBaseYield + (HasEffect(RelayPerkEffect::SunShroomColonyResonance, SEED_SUNSHROOM) ? RelayPerkNumber("sun-shroom-colony-resonance", "extraMatureSun", 5, 0, 9990) : 0);
 }
 
 int RelayPerkState::LilyPadCarrierAttackPercent() const
@@ -392,7 +576,7 @@ int RelayPerkState::LilyPadCarrierAttackPercent() const
 	return static_cast<int>(SumPercent(RelayPerkEffect::LilyPadWaterSupply, SEED_LILYPAD));
 }
 
-int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent) const
+int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent, int theSlotReducePercent) const
 {
 	double aRemainingRatio = 1.0;
 	for (const auto& anEntry : mHeldPerks)
@@ -405,9 +589,11 @@ int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraRed
 		aRemainingRatio *= (100.0 - std::min(theExtraReducePercent, 99)) / 100.0;
 	if (theImitaterReducePercent > 0)
 		aRemainingRatio *= (100.0 - std::min(theImitaterReducePercent, 99)) / 100.0;
+	if (theSlotReducePercent > 0)
+		aRemainingRatio *= (100.0 - std::min(theSlotReducePercent, 99)) / 100.0;
 	const int aCooldown = aRemainingRatio == 1.0 ? theBase : AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
 	return thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
-		? aCooldown + 2500 : aCooldown;
+		? aCooldown + RelayPerkNumber("hypno-shroom-genetic-mutation", "extraCooldownTicks", 2500, 0, 100000) : aCooldown;
 }
 
 int RelayPerkState::ArmTime(int theBase, SeedType thePlant, int theReducePercent) const

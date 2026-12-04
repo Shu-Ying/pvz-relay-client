@@ -384,18 +384,27 @@ void RelayLobbyDialog::Update()
 	{
 		mLastDiscovery = aTime;
 #ifdef PVZ_RELAY_ONLINE
-		const auto aPermission = mBrowseOnline ? RelayOnline::EnsureLocalPermission(mOnlineServer.address, false)
-			: RelayOnline::LocalPermission::Granted;
-		if (aPermission != RelayOnline::LocalPermission::Granted)
+		if (mBrowseOnline && mApp->IsForceUpdateRequired())
 		{
 			mRooms.clear();
 			mPublicUnavailable = true;
-			mPublicError = RelayOnline::LocalPermissionStatus(aPermission);
+			mPublicError = "VERSION_OUTDATED";
 		}
 		else
 		{
-			mRooms = RelayClient::DiscoverRooms(mPublicUnavailable, &mPublicError, mBrowseOnline);
-			std::erase_if(mRooms, [this](const auto& theRoom) { return theRoom.crossNetwork != mBrowseOnline; });
+			const auto aPermission = mBrowseOnline ? RelayOnline::EnsureLocalPermission(mOnlineServer.address, false)
+				: RelayOnline::LocalPermission::Granted;
+			if (aPermission != RelayOnline::LocalPermission::Granted)
+			{
+				mRooms.clear();
+				mPublicUnavailable = true;
+				mPublicError = RelayOnline::LocalPermissionStatus(aPermission);
+			}
+			else
+			{
+				mRooms = RelayClient::DiscoverRooms(mPublicUnavailable, &mPublicError, mBrowseOnline);
+				std::erase_if(mRooms, [this](const auto& theRoom) { return theRoom.crossNetwork != mBrowseOnline; });
+			}
 		}
 #else
 		mRooms = RelayClient::DiscoverRooms(mPublicUnavailable);
@@ -772,20 +781,22 @@ void RelayLobbyDialog::UpdateRoomControls()
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
-	const bool canCreate = !mBrowseOnline || !mOnlineServer.address.empty();
+	const bool onlineBlocked = mBrowseOnline && mApp->IsForceUpdateRequired();
+	const bool canCreate = !mBrowseOnline || (!mOnlineServer.address.empty() && !onlineBlocked);
 	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, (isBrowsing && canCreate) || isConnected);
 	ShowButton(*mDirectButton, !mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
-	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
-	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
+	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing && !onlineBlocked);
+	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing && !onlineBlocked);
 	ShowButton(*mCopyInviteButton, isOnlineRoom && !isViewingProfile && !mAvatarPickerOpen, isConnected);
 	if (mBrowseModeButton)
 		ShowButton(*mBrowseModeButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
 #else
 	constexpr bool isOnlineRoom = false;
+	constexpr bool onlineBlocked = false;
 	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, isBrowsing || isConnected);
 	ShowButton(*mDirectButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
 #endif
-	ShowButton(*mJoinButton, !isInRoom && !mAvatarPickerOpen, isBrowsing && canJoin);
+	ShowButton(*mJoinButton, !isInRoom && !mAvatarPickerOpen, isBrowsing && canJoin && !onlineBlocked);
 	ShowButton(*mAvatarButton, !isViewingProfile, mAvatarPickerOpen || (isInRoom ? isConnected : !isLoading));
 	ShowButton(*mPreviousButton, isBrowsing && hasPages, mRoomPage > 0);
 	ShowButton(*mNextButton, isBrowsing && hasPages, aOffset + RoomRowCount < static_cast<int>(mRooms.size()));

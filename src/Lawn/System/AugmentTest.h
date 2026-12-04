@@ -10,7 +10,8 @@ enum class AugmentTestStage
 	ProtectSunflower,
 	AcidRain,
 	VaseDrop,
-	RandomProjectiles
+	RandomProjectiles,
+	BlindBox
 };
 
 struct AugmentTestSetup

@@ -20,6 +20,7 @@ public:
 	{
 		std::size_t size = 0;
 		bool disabled = false;
+		std::uint64_t epoch = 0, peerId = 0;
 	};
 
 	virtual ~RelayTransport() = default;
@@ -35,7 +36,7 @@ public:
 	virtual void SetSpectatorPort(unsigned short) {}
 	virtual std::size_t PollSpectator(std::span<char>) { return 0; }
 	virtual bool SendSpectator(std::string_view) { return false; }
-	virtual void UpdateOnlineSpectator(std::uint64_t, std::uint8_t, std::uint32_t) {}
+	virtual void UpdateOnlineSpectator(std::uint64_t, std::uint8_t, std::uint32_t, std::uint64_t, std::uint64_t) {}
 	virtual SpectatorLimits GetOnlineSpectatorLimits() const { return {}; }
 	virtual OnlineSpectatorRead PollOnlineSpectator(std::span<char>) { return {}; }
 	virtual std::string_view Error() const { return {}; }

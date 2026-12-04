@@ -57,7 +57,7 @@ public:
 	void                Activate();
 	void     SetActivate(bool theActivate);
 	void                PickNextSlotMachineSeed();
-	void                WasPlanted();
+	void                WasPlanted(int theSlotReducePercent = 0);
 	void     SlotMachineStart();
 	void                FlashIfReady();
 	bool                CanPickUp();

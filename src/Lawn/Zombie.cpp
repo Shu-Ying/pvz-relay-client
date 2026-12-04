@@ -1,3 +1,4 @@
+#include "System/ActiveGameConfig.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -63,6 +64,7 @@ constexpr const int POGO_BOUNCE_TIME = 80;
 constexpr const int DOLPHIN_JUMP_TIME = 120;
 constexpr const int JACK_IN_THE_BOX_ZOMBIE_RADIUS = 115;
 constexpr const int JACK_IN_THE_BOX_PLANT_RADIUS = 90;
+constexpr float JACK_DEATH_FALL_TIME = 0.64f;
 constexpr const int BOBSLED_CRASH_TIME = 150;
 constexpr const int ZOMBIE_BACKUP_DANCER_RISE_HEIGHT = -200;
 constexpr const int BOSS_FLASH_HEALTH_FRACTION = 10;
@@ -177,7 +179,7 @@ int Zombie::GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theE
 
 bool Zombie::HasEnemyHex(EnemyHex theHex) const
 {
-	return mBoard && !mMindControlled && !IsVaseDropTarget() && IsOnBoard() && mBoard->HasEnemyHex(theHex);
+	return mBoard && !mMindControlled && !IsVaseDropTarget() && !mIsBlindBox && IsOnBoard() && mBoard->HasEnemyHex(theHex);
 }
 
 int Zombie::EnemyHexControlDuration(int theTicks) const
@@ -279,7 +281,7 @@ void Zombie::ApplyEnemyHexArrival()
 		if (mHelmHealth <= 0)
 		{
 			mHelmType = HELMTYPE_PAIL;
-			mHelmMaxHealth = mHelmHealth = 1100;
+			mHelmMaxHealth = mHelmHealth = LayeredHelmHealth(HELMTYPE_PAIL);
 			RefreshLayeredArmorTracks();
 		}
 		else if (mExtraHelmHealth <= 0)
@@ -370,7 +372,7 @@ void Zombie::EndEnemyHexElement()
 		mElement.ticks = ZombieElementComponent::TenaciousFatigueDuration;
 }
 
-void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave)
+void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
 	PVZP_ASSERT(theType >= 0 && theType <= ZombieType::NUM_ZOMBIE_TYPES);
 
@@ -392,6 +394,15 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mPosY = GetPosYBasedOnRow(theRow);
 	mVelX = 0.0f;
 	mVelZ = 0.0f;
+	mThrowMotion = ZombieThrowMotion::None;
+	mBounceSource = ZombieBounceSource::None;
+	mPhaseBeforeThrow = PHASE_ZOMBIE_NORMAL;
+	mGargantuarThrowTarget = ZOMBIEID_NULL;
+	mThrowGrabber = ZOMBIEID_NULL;
+	mThrowMotionTicks = 0;
+	mThrowStartX = mThrowLandX = 0.0f;
+	mAllyThrowCount = mAllyThrowCooldown = 0;
+	mHasBeenBounced = mDeathBoxPending = false;
 	mWidth = 120;
 	mHeight = 120;
 	mFrame = 0;
@@ -417,6 +428,13 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mDeathMarks = 0;
 	mIceTrapCounter = 0;
 	mElement = {};
+	mElementSlots[0] = {};
+	mElementSlots[1] = {};
+	mElementReactions = {};
+	mCanSpreadHypnoOnDeath = false;
+	mHypnoOwnerPlayerId = -1;
+	mHypnoHealthPercent = mHypnoDamagePercent = 0;
+	mLastZombieAttackerID = ZombieID::ZOMBIEID_NULL;
 	mHasIceShroomAftershock = false;
 	mIceShroomOwnerPlayerId = -1;
 	mIceShroomDamageBonusPercent = 0;
@@ -430,6 +448,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mSporeStacks = 0;
 	mButteredCounter = 0;
 	mMindControlled = false;
+	mCharmOwnerSeat = -1;
 	mBlowingAway = false;
 	mHasHead = true;
 	mHasArm = true;
@@ -439,6 +458,13 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mHelmType = HelmType::HELMTYPE_NONE;
 	mExtraHelmType = HELMTYPE_NONE;
 	mExtraHelmHealth = 0;
+	mIsBlindBox = false;
+	mBlindBoxSunEgg = false;
+	mBlindBoxRealType = ZombieType::ZOMBIE_INVALID;
+	mBlindBoxRealHelmType = HelmType::HELMTYPE_NONE;
+	mBlindBoxRealExtraHelmType = HelmType::HELMTYPE_NONE;
+	mBlindBoxRealShieldType = ShieldType::SHIELDTYPE_NONE;
+	mBlindBoxRealBodyMaxHealth = 0;
 	mIsEnraged = false;
 	mInitialArmorExperience = 0;
 	mEnemyHexInitialPoints = mEnemyHexInitialMaxHealth = mEnemyHexAge = 0;
@@ -782,6 +808,13 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 
 	case ZombieType::ZOMBIE_BOBSLED:
 	{
+		if (theWalkingBobsled)
+		{
+			mVariant = false;
+			mZombieRect = Rect(36, 0, 42, 115);
+			StartWalkAnim(0);
+			break;
+		}
 		aRenderOffset = 3;
 
 		if (theParentZombie)
@@ -1130,6 +1163,17 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		mPhaseCounter = 200;
 		mBodyHealth = 200;
 		mSummonCounter = RandRangeInt(200, 400);
+	}
+
+	if (ActiveGameConfig::HasOverrides())
+	{
+		mBodyHealth = ActiveGameConfig::Int("zombie_health." + std::to_string(static_cast<int>(theType)), mBodyHealth, 1, 60000);
+		if (mHelmHealth > 0)
+			mHelmHealth = ActiveGameConfig::Int("armor.helm." + std::to_string(static_cast<int>(mHelmType)), mHelmHealth, 1, 8000);
+		if (mShieldHealth > 0)
+			mShieldHealth = ActiveGameConfig::Int("armor.shield." + std::to_string(static_cast<int>(mShieldType)), mShieldHealth, 1, 8000);
+		if (mFlyingHealth > 0)
+			mFlyingHealth = ActiveGameConfig::Int("armor.balloon_health", mFlyingHealth, 1, 8000);
 	}
 
 	if (mApp->IsLittleTroubleLevel() && (IsOnBoard() || theFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE))
@@ -2344,7 +2388,7 @@ void Zombie::UpdateZombieJackInTheBox()
 			if (mMindControlled)
 			{
 				mBoard->KillAllZombiesInRadius(mRow, aPosX, aPosY, JACK_IN_THE_BOX_ZOMBIE_RADIUS, 1, true, 127, 1800,
-					RelayHypnotizedAttackSource());
+					RelayHypnotizedAttackSource(), 1.0, 0, -1, DamageTag::Explosive, 0, -1, nullptr, mCharmOwnerSeat);
 			}
 			else
 			{
@@ -2364,6 +2408,54 @@ void Zombie::UpdateZombieJackInTheBox()
 	}
 }
 
+bool Zombie::IsGargantuarThrowTarget(Zombie& theTarget)
+{
+	if (&theTarget == this || theTarget.mRow != mRow || !theTarget.IsOnBoard() || theTarget.IsDeadOrDying() ||
+		!theTarget.mHasHead || theTarget.mMindControlled || theTarget.mBlowingAway || theTarget.IsFlying() ||
+		theTarget.IsVaseDropTarget() || theTarget.IsBobsledTeamWithSled() ||
+		theTarget.mThrowMotion != ZombieThrowMotion::None ||
+		theTarget.mZombiePhase == PHASE_IMP_GETTING_THROWN || theTarget.mZombiePhase == PHASE_IMP_LANDING ||
+		theTarget.mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
+		theTarget.mZombiePhase == PHASE_POLEVAULTER_IN_VAULT || theTarget.mZombiePhase == PHASE_DOLPHIN_IN_JUMP ||
+		theTarget.mZombiePhase == PHASE_RISING_FROM_GRAVE || theTarget.mZombiePhase == PHASE_DANCER_RISING ||
+		theTarget.IsTangleKelpTarget() ||
+		theTarget.mZombieHeight != HEIGHT_ZOMBIE_NORMAL ||
+		theTarget.mAltitude > (theTarget.IsOnHighGround() ? HIGH_GROUND_HEIGHT : 0.0f) + 1.0f ||
+		std::abs(theTarget.mPosX - mPosX) > 145.0f ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(&theTarget))))
+		return false;
+	switch (theTarget.mZombieType)
+	{
+	case ZOMBIE_GARGANTUAR: case ZOMBIE_REDEYE_GARGANTUAR:
+	case ZOMBIE_ZAMBONI: case ZOMBIE_CATAPULT: case ZOMBIE_BUNGEE: case ZOMBIE_BOSS:
+		return false;
+	case ZOMBIE_DIGGER:
+		return theTarget.mZombiePhase == PHASE_DIGGER_WALKING || theTarget.mZombiePhase == PHASE_DIGGER_WALKING_WITHOUT_AXE;
+	case ZOMBIE_SNORKEL:
+		return !theTarget.mInPool;
+	default:
+		return true;
+	}
+}
+
+Zombie* Zombie::FindGargantuarThrowTarget()
+{
+	Zombie* aNearest = nullptr;
+	float aDistance = 146.0f;
+	for (Zombie* aTarget : mBoard->mZombies)
+	{
+		if (!IsGargantuarThrowTarget(*aTarget))
+			continue;
+		const float aCandidateDistance = std::abs(aTarget->mPosX - mPosX);
+		if (aCandidateDistance < aDistance)
+		{
+			aDistance = aCandidateDistance;
+			aNearest = aTarget;
+		}
+	}
+	return aNearest;
+}
+
 void Zombie::UpdateZombieGargantuar()
 {
 	if (mZombiePhase == ZombiePhase::PHASE_GARGANTUAR_SMASHING)
@@ -2378,7 +2470,7 @@ void Zombie::UpdateZombieGargantuar()
 				{
 					const int aBaseDamage = mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ? 1000 : 500;
 					const int aDamage = AttributeResolution::ResolveAdditiveValue(aBaseDamage, 0.0, mHypnoDamagePercent / 100.0);
-					aZombie->TakeDamage(aDamage, 0U, RelayHypnotizedAttackSource());
+					aZombie->TakeDamage(aDamage, 0U, RelayHypnotizedAttackSource(), DamageTag::Normal, mCharmOwnerSeat);
 					if (aZombie->mBodyHealth <= 0 || aZombie->IsDeadOrDying())
 						aZombie->mLastZombieAttackerID = mBoard->ZombieGetID(this);
 				}
@@ -2446,6 +2538,46 @@ void Zombie::UpdateZombieGargantuar()
 	if (mZombiePhase == ZombiePhase::PHASE_GARGANTUAR_THROWING)
 	{
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+		if (mGargantuarThrowTarget != ZOMBIEID_NULL)
+		{
+			Zombie* aTarget = mBoard->ZombieTryToGet(mGargantuarThrowTarget);
+			if (aBodyReanim->ShouldTriggerTimedEvent(0.48f) && aTarget && IsGargantuarThrowTarget(*aTarget))
+			{
+				aTarget->StartThrownZombie(mPosX - 20.0f, 88.0f, 0.0f, 0.0f);
+				aTarget->mThrowMotion = ZombieThrowMotion::Grabbed;
+				aTarget->mThrowGrabber = mBoard->ZombieGetID(this);
+			}
+			if (aBodyReanim->ShouldTriggerTimedEvent(0.74f) && aTarget && !aTarget->IsDeadOrDying() &&
+				aTarget->mThrowMotion == ZombieThrowMotion::Grabbed && aTarget->mThrowGrabber == mBoard->ZombieGetID(this))
+			{
+				aTarget->mThrowMotion = ZombieThrowMotion::Thrown;
+				aTarget->mThrowGrabber = ZOMBIEID_NULL;
+				constexpr float aFlightTicks = 70.0f;
+				const float aLeftmostX = 30.0f - aTarget->mZombieRect.mX - aTarget->mZombieRect.mWidth * 0.5f;
+				aTarget->mPosX = std::max(aLeftmostX, aTarget->mPosX);
+				const float aLandX = std::max(aLeftmostX, aTarget->mPosX - 215.0f);
+				aTarget->mAltitude = 88.0f;
+				aTarget->mVelX = (aTarget->mPosX - aLandX) / aFlightTicks;
+				aTarget->mVelZ = THOWN_ZOMBIE_GRAVITY * (aFlightTicks + 1.0f) * 0.5f - 88.0f / aFlightTicks;
+				++mAllyThrowCount;
+				if (mZombieType == ZOMBIE_REDEYE_GARGANTUAR)
+					mAllyThrowCooldown = static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
+						"enemy_hexes.gargantuar_ally_throw.red_eye_cooldown_sec", 3.5, 0.0, 60.0)));
+				mApp->PlayFoley(FOLEY_SWING);
+			}
+			if (aBodyReanim->mLoopCount > 0)
+			{
+				mGargantuarThrowTarget = ZOMBIEID_NULL;
+				mZombiePhase = PHASE_ZOMBIE_NORMAL;
+				if (mHasObject)
+				{
+					ReanimShowPrefix("Zombie_imp", RENDER_GROUP_NORMAL);
+					ReanimShowTrack("Zombie_gargantuar_whiterope", RENDER_GROUP_NORMAL);
+				}
+				StartWalkAnim(20);
+			}
+			return;
+		}
 		if (aBodyReanim->ShouldTriggerTimedEvent(0.74f))
 		{
 			mHasObject = false;
@@ -2476,9 +2608,7 @@ void Zombie::UpdateZombieGargantuar()
 			aZombieImp->mPosY = GetPosYBasedOnRow(mRow);
 			aZombieImp->SetRow(mRow);
 			aZombieImp->mVariant = false;
-			aZombieImp->mAltitude = 88.0f;
 			aZombieImp->mRenderOrder = mRenderOrder + 1;
-			aZombieImp->mZombiePhase = ZombiePhase::PHASE_IMP_GETTING_THROWN;
 #ifdef DO_FIX_BUGS
 			aZombieImp->mScaleZombie = mScaleZombie;
 			aZombieImp->mBodyHealth *= mScaleZombie * mScaleZombie;
@@ -2487,13 +2617,14 @@ void Zombie::UpdateZombieGargantuar()
 			if (HasEnemyHex(EnemyHex::SteelReinforcement))
 			{
 				aZombieImp->mHelmType = HELMTYPE_PAIL;
-				aZombieImp->mHelmHealth = aZombieImp->mHelmMaxHealth = 1100;
+				aZombieImp->mHelmHealth = aZombieImp->mHelmMaxHealth = LayeredHelmHealth(HELMTYPE_PAIL);
 				aZombieImp->InitializeEnemyHexArmor();
 			}
 			if (mMindControlled)
 			{
 				aZombieImp->mPosX = mPosX + mWidth;
 				aZombieImp->StartMindControlled();
+				aZombieImp->mCharmOwnerSeat = mCharmOwnerSeat;
 				aZombieImp->mVelX = -3.0f;
 			}
 			else
@@ -2501,8 +2632,8 @@ void Zombie::UpdateZombieGargantuar()
 				aZombieImp->mVelX = 3.0f;
 			}
 			aZombieImp->mChilledCounter = mChilledCounter;
-			aZombieImp->mVelZ = 0.5f * (aThrowingDistance / std::abs(aZombieImp->mVelX)) * THOWN_ZOMBIE_GRAVITY;
-			aZombieImp->PlayZombieReanim("anim_thrown", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 18.0f);
+			const float aVelZ = 0.5f * (aThrowingDistance / std::abs(aZombieImp->mVelX)) * THOWN_ZOMBIE_GRAVITY;
+			aZombieImp->StartThrownZombie(aZombieImp->mPosX, 88.0f, aZombieImp->mVelX, aVelZ);
 			aZombieImp->UpdateReanim();
 			mApp->PlayFoley(FoleyType::FOLEY_IMP);
 		}
@@ -2518,6 +2649,22 @@ void Zombie::UpdateZombieGargantuar()
 
 	if (IsImmobilizied() || !mHasHead)
 		return;
+
+	const int aThrowLimit = mZombieType == ZOMBIE_REDEYE_GARGANTUAR ? 2 : 1;
+	if (!mMindControlled && mAllyThrowCount < aThrowLimit && mAllyThrowCooldown == 0 &&
+		HasEnemyHex(EnemyHex::GargantuarAllyThrow) && mBodyHealth < mBodyMaxHealth *
+			ActiveGameConfig::Number("enemy_hexes.gargantuar_ally_throw.health_threshold", 0.70, 0.0, 1.0))
+	{
+		if (Zombie* aTarget = FindGargantuarThrowTarget())
+		{
+			mGargantuarThrowTarget = mBoard->ZombieGetID(aTarget);
+			mZombiePhase = PHASE_GARGANTUAR_THROWING;
+			ReanimShowPrefix("Zombie_imp", RENDER_GROUP_HIDDEN);
+			ReanimShowTrack("Zombie_gargantuar_whiterope", RENDER_GROUP_HIDDEN);
+			PlayZombieReanim("anim_throw", REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f);
+			return;
+		}
+	}
 
 	if (mHasObject && mBodyHealth < mBodyMaxHealth / 2 && aThrowingDistance > 40.0f)
 	{
@@ -2559,33 +2706,209 @@ void Zombie::UpdateZombieGargantuar()
 	}
 }
 
-void Zombie::UpdateZombieImp()
+void Zombie::StartThrownZombie(float theX, float theAltitude, float theVelX, float theVelZ)
 {
-	if (mZombiePhase == ZombiePhase::PHASE_IMP_GETTING_THROWN)
-	{
-		mVelZ -= THOWN_ZOMBIE_GRAVITY;
-		mAltitude += mVelZ;
-		mPosX -= mVelX;
+	StopEating();
+	mPhaseBeforeThrow = mZombiePhase;
+	mThrowMotion = ZombieThrowMotion::Thrown;
+	mThrowMotionTicks = 0;
+	mZombiePhase = PHASE_IMP_GETTING_THROWN;
+	mPosX = theX;
+	mPosY = GetPosYBasedOnRow(mRow);
+	mAltitude = theAltitude;
+	mVelX = theVelX;
+	mVelZ = theVelZ;
+	if (mZombieType == ZOMBIE_IMP)
+		PlayZombieReanim("anim_thrown", REANIM_PLAY_ONCE_AND_HOLD, 0, 18.0f);
+}
 
-		float aDiffY = GetPosYBasedOnRow(mRow) - mPosY;
-		mPosY += aDiffY;
-		mAltitude += aDiffY;
-		if (mAltitude <= 0.0f)
-		{
-			mAltitude = 0.0f;
-			mZombiePhase = ZombiePhase::PHASE_IMP_LANDING;
-			PlayZombieReanim("anim_land", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-		}
-	}
-	else if (mZombiePhase == ZombiePhase::PHASE_IMP_LANDING)
+void Zombie::LandThrownZombie()
+{
+	mAltitude = IsOnHighGround() ? HIGH_GROUND_HEIGHT : 0.0f;
+	mPosY = GetPosYBasedOnRow(mRow);
+	mThrowMotion = ZombieThrowMotion::Landing;
+	mThrowMotionTicks = mZombieType == ZOMBIE_IMP ? 18 : 12;
+	mZombiePhase = PHASE_IMP_LANDING;
+	mApp->AddPvzpParticle(mPosX + 70.0f, mPosY + 100.0f - mAltitude, mRenderOrder + 1, PARTICLE_DUST_FOOT);
+	mApp->PlayFoley(FOLEY_THUMP);
+	if (mZombieType == ZOMBIE_IMP)
+		PlayZombieReanim("anim_land", REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+}
+
+bool Zombie::TryBounceThrownZombie(ZombieBounceSource theSource)
+{
+	if (mZombiePhase != PHASE_IMP_GETTING_THROWN || mThrowMotion == ZombieThrowMotion::Grabbed ||
+		mThrowMotion == ZombieThrowMotion::Bouncing || mHasBeenBounced || IsDeadOrDying() || !mHasHead || mMindControlled ||
+		(theSource == ZombieBounceSource::Blover && mZombieType != ZOMBIE_IMP))
+		return false;
+	mHasBeenBounced = true;
+	mBounceSource = theSource;
+	mThrowMotion = ZombieThrowMotion::Bouncing;
+	mThrowMotionTicks = 0;
+	mVelX = theSource == ZombieBounceSource::Blover ? -8.0f : -2.5f;
+	mAltitude = std::max(mAltitude, 12.0f);
+	constexpr float aRiseTicks = 42.0f;
+	const float aRise = std::max(70.0f, mPosY + 152.0f - mAltitude);
+	mVelZ = aRise / aRiseTicks + THOWN_ZOMBIE_GRAVITY * (aRiseTicks + 1.0f) * 0.5f;
+	if (mZombieType == ZOMBIE_IMP)
+		PlayZombieReanim("anim_thrown", REANIM_PLAY_ONCE_AND_HOLD, 0, 18.0f);
+	mApp->PlayFoley(FOLEY_SWING);
+	return true;
+}
+
+void Zombie::StartBounceArrival(ZombieBounceSource theSource, int theColumn, bool theMissingObject)
+{
+	if (mZombieType == ZOMBIE_DIGGER)
 	{
-		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
-		if (aBodyReanim->mLoopCount > 0)
+		StopZombieSound();
+		AttachmentDetachCrossFadeParticleType(mAttachmentID, PARTICLE_DIGGER_TUNNEL, nullptr);
+		mZombiePhase = theMissingObject ? PHASE_DIGGER_WALKING_WITHOUT_AXE : PHASE_DIGGER_WALKING;
+		mHasObject = !theMissingObject;
+		if (theMissingObject)
+			ReanimShowPrefix("Zombie_digger_pickaxe", RENDER_GROUP_HIDDEN);
+	}
+	if (mZombieType == ZOMBIE_JACK_IN_THE_BOX && theMissingObject)
+	{
+		StopZombieSound();
+		mZombiePhase = PHASE_ZOMBIE_NORMAL;
+		ReanimShowPrefix("Zombie_jackbox_box", RENDER_GROUP_HIDDEN);
+		ReanimShowPrefix("Zombie_jackbox_handle", RENDER_GROUP_HIDDEN);
+	}
+	const float aGridX = static_cast<float>(mBoard->GridToPixelX(theColumn - 1, mRow));
+	mThrowLandX = aGridX + LAWN_TILE_WIDTH * 0.5f - (mZombieRect.mX + mZombieRect.mWidth * 0.5f);
+	mThrowStartX = theSource == ZombieBounceSource::Blover ?
+		static_cast<float>(WIDE_BOARD_WIDTH + 65) : mThrowLandX + 100.0f;
+	StartThrownZombie(mThrowStartX, GetPosYBasedOnRow(mRow) + 170.0f, 0.0f, 0.0f);
+	mThrowMotion = ZombieThrowMotion::Arriving;
+	mBounceSource = theSource;
+	mHasBeenBounced = true;
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY);
+	UpdateReanim();
+}
+
+void Zombie::FinishBounceAsKill()
+{
+	const auto aSource = mBounceSource == ZombieBounceSource::Umbrella ? SEED_UMBRELLA : SEED_BLOVER;
+	RecordStarKill(aSource, mBoard->LocalPlantOwnerId());
+	mBoard->ReportRelayKill(this);
+	mEnemyHexDeathBurst = true;
+	mElement = {};
+	DieNoLoot();
+}
+
+void Zombie::UpdateThrownZombie()
+{
+	if (mThrowMotion == ZombieThrowMotion::Grabbed)
+	{
+		Zombie* aGiant = mBoard->ZombieTryToGet(mThrowGrabber);
+		if (aGiant && !aGiant->IsDeadOrDying() && !aGiant->mMindControlled &&
+			aGiant->mZombiePhase == PHASE_GARGANTUAR_THROWING && aGiant->mGargantuarThrowTarget == mBoard->ZombieGetID(this))
 		{
-			mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
-			StartWalkAnim(0);
+			mPosX = aGiant->mPosX - 25.0f;
+			mPosY = aGiant->mPosY;
+			mAltitude = 96.0f;
+			return;
+		}
+		mThrowGrabber = ZOMBIEID_NULL;
+		LandThrownZombie();
+		return;
+	}
+	if (mZombiePhase == PHASE_IMP_LANDING)
+	{
+		auto* aBody = mApp->ReanimationTryToGet(mBodyReanimID);
+		if (mThrowMotion == ZombieThrowMotion::None && aBody && aBody->mLoopCount == 0)
+			return; // An imp already landing in an older save.
+		if (mThrowMotionTicks > 0)
+		{
+			--mThrowMotionTicks;
+			return;
+		}
+		mThrowMotion = ZombieThrowMotion::None;
+		mBounceSource = ZombieBounceSource::None;
+		mZombiePhase = mPhaseBeforeThrow;
+		StartWalkAnim(0);
+		CheckIfPreyCaught();
+		return;
+	}
+
+	++mThrowMotionTicks;
+	if (mThrowMotion == ZombieThrowMotion::Arriving)
+	{
+		constexpr int aTravelTicks = 60;
+		const float aTime = std::min(mThrowMotionTicks, aTravelTicks) / static_cast<float>(aTravelTicks);
+		mPosX = std::lerp(mThrowStartX, mThrowLandX, aTime);
+		mPosY = GetPosYBasedOnRow(mRow);
+		mAltitude = (mPosY + 170.0f) * (1.0f - aTime * aTime) + 100.0f * aTime * (1.0f - aTime);
+		if (mThrowMotionTicks >= aTravelTicks)
+		{
+			mX = static_cast<int>(mPosX);
+			mOnHighGround = mBoard->mGridSquareType[mBoard->PixelToGridXKeepOnBoard(mPosX + 70.0f, mPosY)][mRow] == GRIDSQUARE_HIGH_GROUND;
+			LandThrownZombie();
+		}
+		return;
+	}
+
+	const float anOldX = mPosX;
+	mVelZ -= THOWN_ZOMBIE_GRAVITY;
+	mAltitude += mVelZ;
+	mPosX -= mVelX;
+	const float aGroundChange = GetPosYBasedOnRow(mRow) - mPosY;
+	mPosY += aGroundChange;
+	mAltitude += aGroundChange;
+	if (mThrowMotion == ZombieThrowMotion::Bouncing)
+	{
+		if (mBounceSource == ZombieBounceSource::Blover && mThrowMotionTicks % 5 == 0)
+			mApp->AddPvzpParticle(mPosX + 55.0f, mPosY - mAltitude + 65.0f, mRenderOrder + 1, PARTICLE_MOWER_CLOUD);
+		const bool anAboveScreen = mPosY - mAltitude + 120.0f <= -32.0f;
+		const bool aBeyondRightEdge = mBounceSource == ZombieBounceSource::Blover && mPosX >= WIDE_BOARD_WIDTH + 150.0f;
+		if (!anAboveScreen && !aBeyondRightEdge && mThrowMotionTicks < 80)
+			return;
+		if (mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->ReportBreach(*mBoard, *this, true, true))
+			return;
+		FinishBounceAsKill();
+		return;
+	}
+
+	if (!mMindControlled)
+	{
+		Plant* aBlocker = nullptr;
+		const float aFrontOffset = static_cast<float>(mZombieAttackRect.mX);
+		for (Plant* aPlant : mBoard->mPlants)
+		{
+			if (aPlant->mDead || aPlant->mRow != mRow || aPlant->mSeedType != SEED_TALLNUT || aPlant->NotOnGround())
+				continue;
+			const Rect aBounds = aPlant->GetPlantRect();
+			const float anEdge = static_cast<float>(aBounds.mX + aBounds.mWidth);
+			if (anOldX + aFrontOffset >= anEdge && mPosX + aFrontOffset < anEdge &&
+				(!aBlocker || aPlant->mX > aBlocker->mX))
+				aBlocker = aPlant;
+		}
+		if (aBlocker)
+		{
+			const Rect aBounds = aBlocker->GetPlantRect();
+			mPosX = aBounds.mX + aBounds.mWidth - aFrontOffset - 24.0f;
+			mX = static_cast<int>(mPosX);
+			mOnHighGround = aBlocker->IsOnHighGround();
+			mKnockbackDrawOffset = 12.0f;
+			mKnockbackStartTick = mBoard->mEffectCounter;
+			LandThrownZombie();
+			return;
 		}
 	}
+
+	const int aCol = mBoard->PixelToGridXKeepOnBoard(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f, mPosY);
+	const bool aHighGround = mBoard->mGridSquareType[aCol][mRow] == GRIDSQUARE_HIGH_GROUND;
+	if (mAltitude > (aHighGround ? HIGH_GROUND_HEIGHT : 0.0f))
+		return;
+	if (Plant* anUmbrella = mBoard->FindUmbrellaPlant(aCol, mRow);
+		anUmbrella && TryBounceThrownZombie(ZombieBounceSource::Umbrella))
+	{
+		anUmbrella->DoSpecial();
+		return;
+	}
+	mOnHighGround = aHighGround;
+	LandThrownZombie();
 }
 
 void Zombie::UpdateZombiePeaHead()
@@ -2617,6 +2940,7 @@ void Zombie::UpdateZombiePeaHead()
 			aOriginX += 90.0f * mScaleZombie;
 			Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder, mRow,
 				ProjectileType::PROJECTILE_PEA, RelayHypnotizedAttackSource());
+			aProjectile->mSourceSeat = mCharmOwnerSeat;
 			aProjectile->mDamageRangeFlags = 1;
 		}
 		else
@@ -2642,7 +2966,8 @@ void Zombie::BurnRow(int theRow)
 		if ((aZombie->mZombieType == ZombieType::ZOMBIE_BOSS || aZombie->mRow == theRow) && aZombie->EffectedByDamage(127))
 		{
 			aZombie->ApplyBurn(1800, SEED_HYPNOSHROOM, DamageTag::Fire, 18U,
-				ZombieElementComponent::LargeFireHitPercent, mHypnoOwnerPlayerId);
+				ZombieElementComponent::LargeFireHitPercent, mCharmOwnerSeat >= 0 ? mCharmOwnerSeat : mHypnoOwnerPlayerId,
+				-1, nullptr, nullptr, mBoard->ZombieGetID(this));
 		}
 	}
 
@@ -2712,6 +3037,7 @@ void Zombie::UpdateZombieGatlingHead()
 			aOriginX += 90.0f * mScaleZombie;
 			Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder, mRow,
 				ProjectileType::PROJECTILE_PEA, RelayHypnotizedAttackSource());
+			aProjectile->mSourceSeat = mCharmOwnerSeat;
 			aProjectile->mDamageRangeFlags = 1;
 		}
 		else
@@ -2825,7 +3151,7 @@ void Zombie::UpdateZombieSquashHead()
 						Rect aZombieRect = aZombie->GetZombieRect();
 						if (GetRectOverlap(aAttackRect, aZombieRect) > (aZombie->mZombieType == ZombieType::ZOMBIE_FOOTBALL ? -20 : 0))
 						{
-							aZombie->TakeDamage(1800, 18U, RelayHypnotizedAttackSource());
+							aZombie->TakeDamage(1800, 18U, RelayHypnotizedAttackSource(), DamageTag::Normal, mCharmOwnerSeat);
 						if (aZombie->mBodyHealth <= 0 || aZombie->IsDeadOrDying())
 							aZombie->mLastZombieAttackerID = mBoard->ZombieGetID(this);
 						}
@@ -3084,6 +3410,7 @@ ZombieID Zombie::SummonBackupDancer(int theRow, int thePosX)
 
 	aZombie->SetAnimRate(0.0f);
 	aZombie->mMindControlled = mMindControlled;
+	aZombie->mCharmOwnerSeat = mMindControlled ? mCharmOwnerSeat : -1;
 
 	int aParticleX = static_cast<int>(aZombie->mPosX) + 60;
 	int aParticleY = static_cast<int>(aZombie->mPosY) + 110;
@@ -3743,6 +4070,7 @@ void Zombie::DropPole()
 bool Zombie::CanLoseBodyParts()
 {
 	return
+		!mIsBlindBox &&
 		mZombieType != ZombieType::ZOMBIE_ZAMBONI &&
 		mZombieType != ZombieType::ZOMBIE_BUNGEE &&
 		mZombieType != ZombieType::ZOMBIE_CATAPULT &&
@@ -4160,7 +4488,7 @@ void Zombie::DropArm(unsigned int theDamageFlags)
 	mApp->PlayFoley(FoleyType::FOLEY_LIMBS_POP);
 }
 
-void Zombie::UpdateDamageStates(unsigned int theDamageFlags)
+void Zombie::UpdateDamageStates(unsigned int theDamageFlags, bool theAshDeath)
 {
 	if (!CanLoseBodyParts())
 		return;
@@ -4178,7 +4506,7 @@ void Zombie::UpdateDamageStates(unsigned int theDamageFlags)
 
 		if (mBoard->HasLevelAwardDropped())
 		{
-			PlayDeathAnim(theDamageFlags);
+			PlayDeathAnim(theDamageFlags, theAshDeath);
 		}
 
 		if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL)
@@ -4609,7 +4937,10 @@ void Zombie::Update()
 	{
 		UpdateEnemyHexes();
 		if (IsDeadOrDying())
+		{
+			ClearDeathStatus();
 			EnemyHexDeathBurst();
+		}
 		if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
 		{
 			UpdateBurn();
@@ -4625,7 +4956,7 @@ void Zombie::Update()
 		}
 		else
 		{
-			if (mPhaseCounter > 0 && !IsImmobilizied())
+			if (mPhaseCounter > 0 && !IsImmobilizied() && mThrowMotion == ZombieThrowMotion::None)
 			{
 				mPhaseCounter--;
 			}
@@ -4802,10 +5133,6 @@ void Zombie::UpdateActions()
 	{
 		UpdateZombieBackupDancer();
 	}
-	if (mZombieType == ZombieType::ZOMBIE_IMP)
-	{
-		UpdateZombieImp();
-	}
 	if (mZombieType == ZombieType::ZOMBIE_PEA_HEAD)
 	{
 		UpdateZombiePeaHead();
@@ -4839,12 +5166,29 @@ void Zombie::CheckForBoardEdge()
 {
 	if (IsWalkingBackwards() && mPosX > 850.0f)
 	{
+		if (mMindControlled && mHasHead && !IsDeadOrDying() &&
+			mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->HasUpstreamSeat())
+		{
+			mApp->mRelay->ReportBreach(*mBoard, *this, true);
+			return;
+		}
 		DieNoLoot();
 		return;
 	}
 	const int aEdgeX = HouseBreachX();
 	if (mX <= aEdgeX && mHasHead)
 	{
+		if (mMindControlled)
+		{
+			if (!IsWalkingBackwards())
+			{
+				if (mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->HasDownstreamSeat())
+					mApp->mRelay->ReportBreach(*mBoard, *this, false);
+				else
+					DieNoLoot();
+			}
+			return;
+		}
 		if (mApp->IsIZombieLevel())
 		{
 			DieNoLoot();
@@ -4865,6 +5209,11 @@ void Zombie::CheckForBoardEdge()
 
 void Zombie::UpdatePlaying()
 {
+	if (mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
+	{
+		UpdateThrownZombie();
+		return;
+	}
 	PVZP_ASSERT(mBodyHealth > 0 || mZombiePhase == ZombiePhase::PHASE_BOBSLED_CRASHING);
 
 	UpdateElement();
@@ -4910,6 +5259,50 @@ void Zombie::UpdatePlaying()
 		--spikeSlowTimer;
 	if (mPlantStunTimer > 0 && --mPlantStunTimer == 0)
 		UpdateAnimSpeed();
+	if (mElementReactions.mShockedVulnTimer > 0)
+		--mElementReactions.mShockedVulnTimer;
+	if (mElementReactions.mShockOverloadCd > 0)
+		--mElementReactions.mShockOverloadCd;
+	if (mElementReactions.mShockCdTimer > 0)
+		--mElementReactions.mShockCdTimer;
+	if (mElementReactions.mSuperconductCd > 0)
+		--mElementReactions.mSuperconductCd;
+	if (mElementReactions.mOverloadCd > 0)
+		--mElementReactions.mOverloadCd;
+	if (mElementReactions.mElectroCorrodeCd > 0)
+		--mElementReactions.mElectroCorrodeCd;
+	if (mElementReactions.mFrostPoisonCd > 0)
+		--mElementReactions.mFrostPoisonCd;
+	if (mElementReactions.mPyroPoisonCd > 0)
+		--mElementReactions.mPyroPoisonCd;
+	if (mElementReactions.mPyroPoisonDotTimer > 0)
+	{
+		--mElementReactions.mPyroPoisonDotTimer;
+		mElementReactions.mPyroPoisonDotAccum += 20;
+		const int aDotDmg = mElementReactions.mPyroPoisonDotAccum / 100;
+		mElementReactions.mPyroPoisonDotAccum %= 100;
+		const auto aSource = static_cast<SeedType>(mElementReactions.mPyroSource);
+		const int anOwner = mElementReactions.mPyroOwner;
+		if (!mElementReactions.IsPyroDotActive())
+			mElementReactions.EndPyroDot();
+		if (aDotDmg > 0)
+		{
+			constexpr unsigned int aDotFlags = (1U << DAMAGE_BYPASSES_SHIELD) |
+				(1U << DAMAGE_DOESNT_CAUSE_FLASH) | (1U << DAMAGE_PYRO_TICK);
+			const bool aHadHead = mHasHead;
+			TakeDamage(aDotDmg, aDotFlags, aSource, DamageTag::Normal, anOwner, 0, 0, -1, 0, false, -1, 0, true);
+			if (!mMindControlled && aSource != SEED_NONE && mApp->mRelay && !mBoard->IsLocalPlantOwner(anOwner) &&
+				(IsDeadOrDying() || (aHadHead && !mHasHead)))
+			{
+				const auto anId = mBoard->ZombieGetID(this);
+				mApp->mRelay->ReportPyroKill(*mBoard, *this, anId, aSource, anOwner, IsDeadOrDying());
+			}
+			if (IsDeadOrDying())
+				return;
+		}
+	}
+	if (mElementReactions.mShockParalyzeTimer > 0 && --mElementReactions.mShockParalyzeTimer == 0)
+		UpdateAnimSpeed();
 	if (mIceTrapCounter > 0)
 	{
 		mIceTrapCounter--;
@@ -4950,6 +5343,13 @@ void Zombie::UpdatePlaying()
 		// Lightweight acid hint: occasional purple spore bubble, no extra UI bar.
 		else if (mCorrodedTimer % 25 == 0)
 			AddAttachedParticle(40, 60, ParticleEffect::PARTICLE_PUFF_SPLAT);
+	}
+	if (mAllyThrowCooldown > 0)
+		--mAllyThrowCooldown;
+	if (mZombiePhase == PHASE_IMP_GETTING_THROWN || mZombiePhase == PHASE_IMP_LANDING)
+	{
+		UpdateThrownZombie();
+		return;
 	}
 	if (mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE)
 	{
@@ -5160,7 +5560,26 @@ void Zombie::AnimateChewSound()
 			if (mApp->GetRelayPerks().HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, SEED_HYPNOSHROOM))
 			{
 				constexpr ZombieType aMutations[] = {ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR, ZOMBIE_TALLNUT_HEAD, ZOMBIE_JALAPENO_HEAD};
-				const ZombieType aType = aMutations[Sexy::Rand(static_cast<int>(std::size(aMutations)))];
+				int aWeights[std::size(aMutations)]{};
+				int aTotal = 0;
+				for (std::size_t i = 0; i < std::size(aMutations); ++i)
+				{
+					aWeights[i] = RelayPerkNumber("hypno-shroom-genetic-mutation",
+						"mutationWeights." + std::to_string(static_cast<int>(aMutations[i])), 1, 0, 10000);
+					aTotal += aWeights[i];
+				}
+				std::size_t aChoice = 0;
+				if (aTotal == 0)
+				{
+					aChoice = Sexy::Rand(static_cast<int>(std::size(aMutations)));
+				}
+				else
+				{
+					int aRoll = Sexy::Rand(aTotal);
+					while (aRoll >= aWeights[aChoice])
+						aRoll -= aWeights[aChoice++];
+				}
+				const ZombieType aType = aMutations[aChoice];
 				PreloadZombieResources(aType);
 				if (aType == ZOMBIE_TALLNUT_HEAD || aType == ZOMBIE_JALAPENO_HEAD)
 					Plant::PreloadPlantResources(aType == ZOMBIE_TALLNUT_HEAD ? SEED_TALLNUT : SEED_JALAPENO);
@@ -5428,6 +5847,20 @@ void Zombie::DrawZombie(Graphics* g, const ZombieDrawPosition& theDrawPos)
 
 bool Zombie::IsWalkingBackwards()
 {
+	if (mZombieType == ZombieType::ZOMBIE_DIGGER)
+	{
+		bool aDiggerRight = false;
+		if (mZombiePhase == ZombiePhase::PHASE_DIGGER_RISING || mZombiePhase == ZombiePhase::PHASE_DIGGER_STUNNED || mZombiePhase == ZombiePhase::PHASE_DIGGER_WALKING)
+		{
+			aDiggerRight = true;
+		}
+		else if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED)
+		{
+			aDiggerRight = mHasObject;
+		}
+		return mMindControlled ? !aDiggerRight : aDiggerRight;
+	}
+
 	if (mMindControlled)
 		return true;
 
@@ -5437,20 +5870,6 @@ bool Zombie::IsWalkingBackwards()
 		{
 			return true;
 		}
-	}
-
-	if (mZombieType == ZombieType::ZOMBIE_DIGGER)
-	{
-		if (mZombiePhase == ZombiePhase::PHASE_DIGGER_RISING || mZombiePhase == ZombiePhase::PHASE_DIGGER_STUNNED || mZombiePhase == ZombiePhase::PHASE_DIGGER_WALKING)
-		{
-			return true;
-		}
-		else if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED)
-		{
-			return mHasObject;
-		}
-
-		return false;
 	}
 
 	return mZombieType == ZombieType::ZOMBIE_YETI && !mHasObject;
@@ -5705,6 +6124,7 @@ void Zombie::UpdateReanim()
 		anOffsetX += 90.0f * mScaleZombie;
 	}
 
+	aBodyReanim->mOverlayMatrix.m01 = 0.0f;
 	aBodyReanim->mOverlayMatrix.m10 = 0.0f;
 	aBodyReanim->mOverlayMatrix.m20 = 0.0f;
 	aBodyReanim->mOverlayMatrix.m11 = 0.0f;
@@ -5714,6 +6134,15 @@ void Zombie::UpdateReanim()
 	if (anOpposite)
 	{
 		aBodyReanim->mOverlayMatrix.m00 = -mScaleZombie;
+	}
+	if (mThrowMotion == ZombieThrowMotion::Bouncing && mZombiePhase == PHASE_IMP_GETTING_THROWN)
+	{
+		auto& aMatrix = aBodyReanim->mOverlayMatrix;
+		const float aPivotX = aMatrix.m02 + 65.0f;
+		const float aPivotY = aMatrix.m12 + 72.0f;
+		aMatrix.Translate(-aPivotX, -aPivotY);
+		aMatrix.RotateRad(mThrowMotionTicks * (mBounceSource == ZombieBounceSource::Blover ? 0.31f : 0.42f));
+		aMatrix.Translate(aPivotX, aPivotY);
 	}
 
 	Reanimation* aMoweredReanim = mApp->ReanimationTryToGet(mMoweredReanimID);
@@ -6020,68 +6449,10 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 		g->SetClipRect(theDrawPos.mImageOffsetX - 200.0f, theDrawPos.mImageOffsetY + theDrawPos.mBodyY - 78.0f, 520, aDrawHeight);
 	}
 
-	int aFadeAlpha = 255;
-	if (mZombieFade >= 0)
-	{
-		aFadeAlpha = std::clamp(255 * mZombieFade / 10, 0, 255);
-	}
-
-	Color aColorOverride(255, 255, 255, aFadeAlpha);
-	Color aExtraAdditiveColor = Color::Black;
-	bool aEnableExtraAdditiveDraw = false;
-	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
-	{
-		aColorOverride = Color(0, 0, 0, aFadeAlpha);
-		aExtraAdditiveColor = Color::Black;
-		aEnableExtraAdditiveDraw = false;
-	}
-	else if (mZombieType == ZombieType::ZOMBIE_BOSS && mZombiePhase != ZombiePhase::PHASE_ZOMBIE_DYING && mBodyHealth < mBodyMaxHealth / BOSS_FLASH_HEALTH_FRACTION)
-	{
-		int aGrayness = PvzpAnimateCurve(0, 39, mBoard->mMainCounter % 40, 155, 255, PvzpCurves::CURVE_BOUNCE);
-		if (mChilledCounter > 0 || mIceTrapCounter > 0)
-		{
-			int aColdColor = PvzpAnimateCurve(0, 39, mBoard->mMainCounter % 40, 65, 75, PvzpCurves::CURVE_BOUNCE);
-			aColorOverride = Color(aColdColor, aColdColor, aGrayness, aFadeAlpha);
-		}
-		else
-		{
-			aColorOverride = Color(aGrayness, aGrayness, aGrayness, aFadeAlpha);
-		}
-
-		aExtraAdditiveColor = Color::Black;
-		aEnableExtraAdditiveDraw = false;
-	}
-	else if (mMindControlled)
-	{
-		aColorOverride = ZOMBIE_MINDCONTROLLED_COLOR;
-		aColorOverride.mAlpha = aFadeAlpha;
-		aExtraAdditiveColor = aColorOverride;
-		aEnableExtraAdditiveDraw = true;
-	}
-	else if (mChilledCounter > 0 || mIceTrapCounter > 0)
-	{
-		aColorOverride = Color(75, 75, 255, aFadeAlpha);
-		aExtraAdditiveColor = aColorOverride;
-		aEnableExtraAdditiveDraw = true;
-	}
-	else if (mZombieHeight == ZombieHeight::HEIGHT_ZOMBIQUARIUM && mBodyHealth < 100)
-	{
-		aColorOverride = Color(100, 150, 25, aFadeAlpha);
-		aExtraAdditiveColor = aColorOverride;
-		aEnableExtraAdditiveDraw = true;
-	}
-	if (mBoard && IsOnBoard() && !IsDeadOrDying() && mBoard->PlanternExposureAt(this) > 0)
-	{
-		aExtraAdditiveColor = ColorAdd(Color(23, 15, 4, aFadeAlpha), aExtraAdditiveColor);
-		aEnableExtraAdditiveDraw = true;
-	}
-	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())
-	{
-		int aGrayness = mJustGotShotCounter * 10;
-		Color aHighlightColor(aGrayness, aGrayness, aGrayness, 255);
-		aExtraAdditiveColor = ColorAdd(aHighlightColor, aExtraAdditiveColor);
-		aEnableExtraAdditiveDraw = true;
-	}
+	Color aColorOverride, aExtraAdditiveColor;
+	bool aEnableExtraAdditiveDraw;
+	GetBodyDrawColors(aColorOverride, aExtraAdditiveColor, aEnableExtraAdditiveDraw);
+	const int aFadeAlpha = aColorOverride.mAlpha;
 	aBodyReanim->mColorOverride = aColorOverride;
 	aBodyReanim->mExtraAdditiveColor = aExtraAdditiveColor;
 	aBodyReanim->mEnableExtraAdditiveDraw = aEnableExtraAdditiveDraw;
@@ -6103,6 +6474,15 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 	else
 	{
 		aBodyReanim->DrawRenderGroup(g, theBaseRenderGroup);
+	}
+
+	const auto aHelms = theBaseRenderGroup == RENDER_GROUP_NORMAL ? GetHelmVisual() : ZombieHelmVisual{};
+	const bool aDrawHelms = aHelms.HasOverlay();
+	if (aDrawHelms)
+	{
+		if (mZombatarHeadReanimID != ReanimationID::REANIMATIONID_NULL && mShieldType == SHIELDTYPE_NONE)
+			aBodyReanim->DrawRenderGroup(g, RENDER_GROUP_ZOMBATAR_HEAD);
+		DrawLayeredHelms(g, aBodyReanim, aHelms);
 	}
 
 	if (mShieldType != ShieldType::SHIELDTYPE_NONE)
@@ -6148,22 +6528,92 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 		aBodyReanim->DrawRenderGroup(g, RENDER_GROUP_OVER_SHIELD);
 	}
 
-	if (mZombatarHeadReanimID != ReanimationID::REANIMATIONID_NULL)
+	if (mZombatarHeadReanimID != ReanimationID::REANIMATIONID_NULL &&
+		(!aDrawHelms || mShieldType != SHIELDTYPE_NONE))
 	{
 		aBodyReanim->DrawRenderGroup(g, RENDER_GROUP_ZOMBATAR_HEAD);
 	}
 
-	if (theBaseRenderGroup == RENDER_GROUP_NORMAL && mHasHead &&
-		(mExtraHelmHealth > 0 || (UsesLayeredArmor() && mHelmType == HELMTYPE_FOOTBALL) ||
-			((mZombieType == ZOMBIE_IMP || mEnemyHexLethalRelayBuffed) && mHelmType == HELMTYPE_PAIL)))
+	if (mIsBlindBox && theBaseRenderGroup == RENDER_GROUP_NORMAL)
 	{
-		aBodyReanim->mColorOverride = aColorOverride;
-		aBodyReanim->mExtraAdditiveColor = aExtraAdditiveColor;
-		aBodyReanim->mEnableExtraAdditiveDraw = aEnableExtraAdditiveDraw;
-		DrawLayeredHelms(g, aBodyReanim);
+		SexyTransform2D aMatrix;
+		if (GetBlindBoxVaseTransform(aMatrix))
+			DrawBlindBoxVase(g, aMatrix, aColorOverride, aEnableExtraAdditiveDraw ? aExtraAdditiveColor : Color(0, 0, 0, 0));
 	}
 
 	g->ClearClipRect();
+}
+
+void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor, bool& aEnableExtraAdditiveDraw)
+{
+	int aFadeAlpha = 255;
+	if (mZombieFade >= 0)
+	{
+		aFadeAlpha = std::clamp(255 * mZombieFade / 10, 0, 255);
+	}
+
+	aColorOverride = Color(255, 255, 255, aFadeAlpha);
+	aExtraAdditiveColor = Color::Black;
+	aEnableExtraAdditiveDraw = false;
+	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
+	{
+		aColorOverride = Color(0, 0, 0, aFadeAlpha);
+		aExtraAdditiveColor = Color::Black;
+		aEnableExtraAdditiveDraw = false;
+	}
+	else if (mZombieType == ZombieType::ZOMBIE_BOSS && mZombiePhase != ZombiePhase::PHASE_ZOMBIE_DYING && mBodyHealth < mBodyMaxHealth / BOSS_FLASH_HEALTH_FRACTION)
+	{
+		int aGrayness = PvzpAnimateCurve(0, 39, mBoard->mMainCounter % 40, 155, 255, PvzpCurves::CURVE_BOUNCE);
+		if (mChilledCounter > 0 || mIceTrapCounter > 0)
+		{
+			int aColdColor = PvzpAnimateCurve(0, 39, mBoard->mMainCounter % 40, 65, 75, PvzpCurves::CURVE_BOUNCE);
+			aColorOverride = Color(aColdColor, aColdColor, aGrayness, aFadeAlpha);
+		}
+		else
+		{
+			aColorOverride = Color(aGrayness, aGrayness, aGrayness, aFadeAlpha);
+		}
+
+		aExtraAdditiveColor = Color::Black;
+		aEnableExtraAdditiveDraw = false;
+	}
+	else if (mMindControlled)
+	{
+		aColorOverride = ZOMBIE_MINDCONTROLLED_COLOR;
+		aColorOverride.mAlpha = aFadeAlpha;
+		aExtraAdditiveColor = aColorOverride;
+		aEnableExtraAdditiveDraw = true;
+	}
+	else if (mChilledCounter > 0 || mIceTrapCounter > 0)
+	{
+		aColorOverride = Color(75, 75, 255, aFadeAlpha);
+		aExtraAdditiveColor = aColorOverride;
+		aEnableExtraAdditiveDraw = true;
+	}
+	else if (mElementReactions.mShockParalyzeTimer > 0)
+	{
+		aColorOverride = Color(210, 250, 255, aFadeAlpha);
+		aExtraAdditiveColor = Color(140, 235, 255, aFadeAlpha);
+		aEnableExtraAdditiveDraw = true;
+	}
+	else if (mZombieHeight == ZombieHeight::HEIGHT_ZOMBIQUARIUM && mBodyHealth < 100)
+	{
+		aColorOverride = Color(100, 150, 25, aFadeAlpha);
+		aExtraAdditiveColor = aColorOverride;
+		aEnableExtraAdditiveDraw = true;
+	}
+	if (mBoard && IsOnBoard() && !IsDeadOrDying() && mBoard->PlanternExposureAt(this) > 0)
+	{
+		aExtraAdditiveColor = ColorAdd(Color(23, 15, 4, aFadeAlpha), aExtraAdditiveColor);
+		aEnableExtraAdditiveDraw = true;
+	}
+	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())
+	{
+		int aGrayness = mJustGotShotCounter * 10;
+		Color aHighlightColor(aGrayness, aGrayness, aGrayness, 255);
+		aExtraAdditiveColor = ColorAdd(aHighlightColor, aExtraAdditiveColor);
+		aEnableExtraAdditiveDraw = true;
+	}
 }
 
 static int ArmorDamageIndex(int theHealth, int theMaxHealth)
@@ -6187,9 +6637,9 @@ int Zombie::LayeredHelmHealth(HelmType theType)
 {
 	switch (theType)
 	{
-	case HELMTYPE_TRAFFIC_CONE: return 370;
-	case HELMTYPE_PAIL: return 1100;
-	case HELMTYPE_FOOTBALL: return 1400;
+	case HELMTYPE_TRAFFIC_CONE: return ActiveGameConfig::Int("armor.helm.1", 370, 1, 8000);
+	case HELMTYPE_PAIL: return ActiveGameConfig::Int("armor.helm.2", 1100, 1, 8000);
+	case HELMTYPE_FOOTBALL: return ActiveGameConfig::Int("armor.helm.3", 1400, 1, 8000);
 	default: return 0;
 	}
 }
@@ -6198,8 +6648,8 @@ int Zombie::LayeredShieldHealth(ShieldType theType)
 {
 	switch (theType)
 	{
-	case SHIELDTYPE_DOOR: return 1100;
-	case SHIELDTYPE_NEWSPAPER: return 150;
+	case SHIELDTYPE_DOOR: return ActiveGameConfig::Int("armor.shield.1", 1100, 1, 8000);
+	case SHIELDTYPE_NEWSPAPER: return ActiveGameConfig::Int("armor.shield.2", 150, 1, 8000);
 	default: return 0;
 	}
 }
@@ -6289,6 +6739,8 @@ const char* StandardHelmTrack(HelmType theType)
 
 Image* LayeredHelmImage(HelmType theType, int theStage)
 {
+	if (theStage < 0 || theStage > 2)
+		return nullptr;
 	switch (theType)
 	{
 	case HELMTYPE_TRAFFIC_CONE:
@@ -6322,6 +6774,9 @@ bool ReadArmorTrackPose(Reanimation* theBody, const char* theTrack, ArmorTrackPo
 	if (!theBody->TrackExists(theTrack))
 		return false;
 	const int aTrack = theBody->FindTrackIndex(theTrack);
+	if (theBody->mFrameCount <= 0 || theBody->mFrameStart + theBody->mFrameCount >
+		theBody->mDefinition->mTracks.tracks[aTrack].mTransforms.count)
+		return false;
 	ReanimatorTransform aTransform;
 	theBody->GetCurrentTransform(aTrack, &aTransform);
 	if (FloatRoundToInt(aTransform.mFrame) < 0 || aTransform.mAlpha <= 0.0f)
@@ -6368,17 +6823,16 @@ struct HelmPlacement
 	SexyMatrix3 matrix;
 };
 
-bool GetLayeredHelmPlacements(Zombie& theZombie, Reanimation* theBody, ArmorTrackPose& thePose,
-	HelmPlacement& theInner, HelmPlacement& theOuter)
+bool GetLayeredHelmPlacements(const ZombieHelmVisual& theVisual, Reanimation* theBody, ArmorTrackPose& thePose,
+	HelmPlacement& theInner, HelmPlacement& theOuter, bool theNativeFootball = false)
 {
-	const bool aHasInner = theZombie.mHelmHealth > 0;
-	const auto aBaseType = aHasInner ? theZombie.mHelmType : theZombie.mExtraHelmType;
-	const bool aNativeFootball = theZombie.mZombieType == ZOMBIE_FOOTBALL && aBaseType == HELMTYPE_FOOTBALL;
-	const char* aTrack = aNativeFootball ? "zombie_football_helmet" : StandardHelmTrack(aBaseType);
+	const bool aHasInner = theVisual.inner.type != HELMTYPE_NONE;
+	const auto aBaseType = aHasInner ? theVisual.inner.type : theVisual.outer.type;
+	const char* aTrack = theNativeFootball ? "zombie_football_helmet" : StandardHelmTrack(aBaseType);
 	if (!ReadArmorTrackPose(theBody, aTrack, thePose))
 		return false;
 
-	const Image* aTrackImage = aNativeFootball ? IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET :
+	const Image* aTrackImage = theNativeFootball ? IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET :
 		(aBaseType == HELMTYPE_TRAFFIC_CONE ? IMAGE_REANIM_ZOMBIE_CONE1 : IMAGE_REANIM_ZOMBIE_BUCKET1);
 	if (!aTrackImage)
 		return false;
@@ -6393,22 +6847,22 @@ bool GetLayeredHelmPlacements(Zombie& theZombie, Reanimation* theBody, ArmorTrac
 	};
 	if (aHasInner)
 	{
-		theInner.image = LayeredHelmImage(theZombie.mHelmType, theZombie.GetHelmDamageIndex());
+		theInner.image = LayeredHelmImage(theVisual.inner.type, theVisual.inner.damageStage);
 		if (theInner.image)
 		{
-			const bool aFootball = theZombie.mHelmType == HELMTYPE_FOOTBALL && !aNativeFootball;
+			const bool aFootball = theVisual.inner.type == HELMTYPE_FOOTBALL && !theNativeFootball;
 			const float aLeft = aFootball ? (aTrackImage->mWidth - theInner.image->mWidth) * 0.5f : 0.0f;
 			const float aTop = aFootball ? aTrackImage->mHeight - theInner.image->mHeight - 2.0f : 0.0f;
 			theInner.matrix = CenterArmorImage(thePose, theInner.image, aLeft, aTop);
 		}
 	}
-	if (theZombie.mExtraHelmHealth > 0)
+	if (theVisual.outer.type != HELMTYPE_NONE)
 	{
-		theOuter.image = LayeredHelmImage(theZombie.mExtraHelmType, theZombie.GetExtraHelmDamageIndex());
+		theOuter.image = LayeredHelmImage(theVisual.outer.type, theVisual.outer.damageStage);
 		if (theOuter.image)
 		{
-			const auto aOffset = aHasInner ? aStackOffsets[theZombie.mHelmType - HELMTYPE_TRAFFIC_CONE]
-				[theZombie.mExtraHelmType - HELMTYPE_TRAFFIC_CONE]
+			const auto aOffset = theInner.image ? aStackOffsets[theVisual.inner.type - HELMTYPE_TRAFFIC_CONE]
+				[theVisual.outer.type - HELMTYPE_TRAFFIC_CONE]
 				: Offset{0.0f, aBaseType == HELMTYPE_FOOTBALL ? -2.0f : 0.0f};
 			const float aLeft = (aTrackImage->mWidth - theOuter.image->mWidth) * 0.5f + aOffset.x;
 			const float aTop = aTrackImage->mHeight - theOuter.image->mHeight + aOffset.y;
@@ -6458,10 +6912,33 @@ void Zombie::RefreshEnemyHexArmorImages()
 	}
 }
 
-void Zombie::DrawLayeredHelms(Graphics* g, Reanimation* theBody)
+ZombieHelmVisual Zombie::GetHelmVisual()
+{
+	ZombieHelmVisual aVisual;
+	if (!mHasHead)
+		return aVisual;
+
+	aVisual.headAnchored = !UsesLayeredArmor();
+	const bool aCustomInner = (mZombieType == ZOMBIE_IMP || mEnemyHexLethalRelayBuffed || mExtraHelmHealth > 0) &&
+		mZombieType != ZOMBIE_PAIL && mHelmType == HELMTYPE_PAIL;
+	if (mHelmHealth > 0 && (!aVisual.headAnchored || aCustomInner) && LayeredHelmHealth(mHelmType) > 0)
+		aVisual.inner = {mHelmType, static_cast<uint8_t>(GetHelmDamageIndex())};
+	if (mExtraHelmHealth > 0 && LayeredHelmHealth(mExtraHelmType) > 0)
+		aVisual.outer = {mExtraHelmType, static_cast<uint8_t>(GetExtraHelmDamageIndex())};
+	if (aVisual.headAnchored && aVisual.HasOverlay())
+	{
+		ZombieDrawPosition aPosition;
+		GetDrawPos(aPosition);
+		aVisual.fallbackX = aPosition.mHeadX;
+		aVisual.fallbackY = aPosition.mHeadY;
+	}
+	return aVisual;
+}
+
+void Zombie::DrawLayeredHelms(Graphics* g, Reanimation* theBody, const ZombieHelmVisual& theVisual)
 {
 	ArmorTrackPose aPose;
-	if (!UsesLayeredArmor())
+	if (theVisual.headAnchored)
 	{
 		const char* headTracks[] = {"anim_head1", "Zombie_imp_head", "Zombie_football_head", "Zombie_paper_head",
 			"Zombie_polevaulter_head", "Zombie_digger_head", "Zombie_bobsled_head"};
@@ -6470,25 +6947,20 @@ void Zombie::DrawLayeredHelms(Graphics* g, Reanimation* theBody)
 		});
 		if (!hasPose)
 		{
-			ZombieDrawPosition position;
-			GetDrawPos(position);
 			aPose.matrix = theBody->mOverlayMatrix;
-			SexyMatrix3Translation(aPose.matrix, position.mHeadX, position.mHeadY);
+			SexyMatrix3Translation(aPose.matrix, theVisual.fallbackX, theVisual.fallbackY);
 			aPose.alpha = 1.0f;
 		}
-		if (mHelmType == HELMTYPE_PAIL && mZombieType != ZOMBIE_PAIL)
-		{
-			if (auto* image = LayeredHelmImage(mHelmType, GetHelmDamageIndex()))
-				DrawArmorImage(g, theBody, image, CenterArmorImage(aPose, image, -3.0f, -24.0f), aPose.alpha);
-		}
-		if (auto* image = LayeredHelmImage(mExtraHelmType, GetExtraHelmDamageIndex()))
+		if (auto* image = LayeredHelmImage(theVisual.inner.type, theVisual.inner.damageStage))
+			DrawArmorImage(g, theBody, image, CenterArmorImage(aPose, image, -3.0f, -24.0f), aPose.alpha);
+		if (auto* image = LayeredHelmImage(theVisual.outer.type, theVisual.outer.damageStage))
 			DrawArmorImage(g, theBody, image, CenterArmorImage(aPose, image, -3.0f, -42.0f), aPose.alpha);
 		return;
 	}
 	HelmPlacement anInner, anOuter;
-	if (!GetLayeredHelmPlacements(*this, theBody, aPose, anInner, anOuter))
+	if (!GetLayeredHelmPlacements(theVisual, theBody, aPose, anInner, anOuter))
 		return;
-	if (anInner.image && mHelmType == HELMTYPE_FOOTBALL)
+	if (anInner.image && theVisual.inner.type == HELMTYPE_FOOTBALL)
 		DrawArmorImage(g, theBody, anInner.image, anInner.matrix, aPose.alpha);
 	if (anOuter.image)
 		DrawArmorImage(g, theBody, anOuter.image, anOuter.matrix, aPose.alpha);
@@ -6534,7 +7006,12 @@ int Zombie::GetHealthBarY(int theDefaultY)
 	auto* aBody = mApp->ReanimationTryToGet(mBodyReanimID);
 	ArmorTrackPose aPose;
 	HelmPlacement anInner, anOuter;
-	if (!aBody || !GetLayeredHelmPlacements(*this, aBody, aPose, anInner, anOuter))
+	const ZombieHelmVisual aVisual{
+		{aHasInner ? mHelmType : HELMTYPE_NONE, static_cast<uint8_t>(GetHelmDamageIndex())},
+		{aHasOuter ? mExtraHelmType : HELMTYPE_NONE, static_cast<uint8_t>(GetExtraHelmDamageIndex())},
+	};
+	if (!aBody || !GetLayeredHelmPlacements(aVisual, aBody, aPose, anInner, anOuter,
+		mZombieType == ZOMBIE_FOOTBALL && aRemainingHelm == HELMTYPE_FOOTBALL))
 		return theDefaultY;
 	for (const auto& aHelm : {anInner, anOuter})
 	{
@@ -7091,7 +7568,9 @@ void Zombie::Draw(Graphics* g)
 	if (mApp->mGameScene == GameScenes::SCENE_ZOMBIES_WON && !SetupDrawZombieWon(g))
 		return;
 	const float aTransX = g->mTransX;
-	g->mTransX += GetKnockbackDrawOffset();
+	const float aShockJitter = (mElementReactions.mShockParalyzeTimer > 0 && !IsDeadOrDying())
+		? ((mElementReactions.mShockParalyzeTimer % 4 < 2) ? 1.5f : -1.5f) : 0.0f;
+	g->mTransX += GetKnockbackDrawOffset() + aShockJitter;
 
 	if (mIceTrapCounter > 0)
 	{
@@ -7134,6 +7613,20 @@ void Zombie::Draw(Graphics* g)
 	}
 
 	g->ClearClipRect();
+	if (mElementReactions.mPyroPoisonDotTimer > 0 && !IsDeadOrDying() && IsOnBoard())
+	{
+		const Rect aBounds = GetZombieRect();
+		const int aBaseX = aBounds.mX - mX;
+		const int aBaseY = aBounds.mY - mY;
+		for (int i = 0; i < 3; ++i)
+		{
+			const int aPhase = (mElementReactions.mPyroPoisonDotTimer + i * 11) % 30;
+			const int aPx = aBaseX + ((i * 19 + 11) % std::max(12, aBounds.mWidth - 8));
+			const int aPy = aBaseY + aBounds.mHeight - 10 - aPhase * 2;
+			g->SetColor(i % 2 == 0 ? Color(220, 80, 190, 210) : Color(255, 100, 60, 210));
+			g->FillRect(aPx, aPy, 3, 3);
+		}
+	}
 	g->mTransX = aTransX;
 }
 
@@ -7353,6 +7846,8 @@ void Zombie::ZamboniDeath(unsigned int theDamageFlags)
 		mFlatTires = true;
 		mApp->PlayFoley(FoleyType::FOLEY_TIRE_POP);
 		mZombiePhase = ZombiePhase::PHASE_ZOMBIE_DYING;
+		SpreadPoisonOnDeath();
+		ClearDeathStatus();
 		mApp->AddPvzpParticle(mPosX + 29.0f, mPosY + 114.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_ZAMBONI_TIRE);
 		mVelX = 0.0f;
 
@@ -7388,6 +7883,8 @@ void Zombie::CatapultDeath(unsigned int theDamageFlags)
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_TIRE_POP);
 		mZombiePhase = ZombiePhase::PHASE_ZOMBIE_DYING;
+		SpreadPoisonOnDeath();
+		ClearDeathStatus();
 		mApp->AddPvzpParticle(mPosX + 29.0f, mPosY + 114.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_ZAMBONI_TIRE);
 		mVelX = 0.0f;
 
@@ -7456,7 +7953,7 @@ void Zombie::CheckSquish(ZombieAttackType theAttackType)
 
 bool Zombie::IsImmobilizied()
 {
-	return mIceTrapCounter > 0 || mButteredCounter > 0 || mPlantStunTimer > 0;
+	return mIceTrapCounter > 0 || mButteredCounter > 0 || mPlantStunTimer > 0 || mElementReactions.mShockParalyzeTimer > 0;
 }
 
 void Zombie::ApplyPlantStun(int theTicks)
@@ -7570,13 +8067,18 @@ void Zombie::UpdateAnimSpeed()
 	if (aBodyReanim == nullptr)
 		return;
 
+	if (IsDeadOrDying())
+	{
+		aBodyReanim->mAnimRate = mOriginalAnimRate;
+		return;
+	}
 	if (IsImmobilizied() || (mYuckyFace && mYuckyFaceCounter < 170))
 	{
 		ApplyAnimRate(0.0f);
 		return;
 	}
 
-	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_UP_TO_EAT || mZombiePhase == ZombiePhase::PHASE_SNORKEL_DOWN_FROM_EAT || IsDeadOrDying())
+	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_UP_TO_EAT || mZombiePhase == ZombiePhase::PHASE_SNORKEL_DOWN_FROM_EAT)
 	{
 		ApplyAnimRate(mOriginalAnimRate);
 		return;
@@ -7917,6 +8419,7 @@ void Zombie::StartMindControlled()
 {
 	mApp->PlaySample(SOUND_MINDCONTROLLED);
 	mMindControlled = true;
+	mCharmOwnerSeat = (mBoard && mApp && mApp->IsRelayRoomMatch()) ? mBoard->LocalPlantOwnerId() : -1;
 	mLastPortalX = -1;
 
 	if (mZombieType == ZombieType::ZOMBIE_DANCER)
@@ -8076,7 +8579,8 @@ void Zombie::EatZombie(Zombie* theZombie)
 {
 	// Fervent hypnosis bite bonus lives in the attacker's additive pool.
 	const int aDamage = AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, static_cast<double>(mHypnoDamagePercent) / 100.0);
-	theZombie->TakeDamage(HasEnemyHex(EnemyHex::RazorBite) ? (aDamage * 135 + 50) / 100 : aDamage, 9U, RelayHypnotizedAttackSource());
+	theZombie->TakeDamage(HasEnemyHex(EnemyHex::RazorBite) ? (aDamage * 135 + 50) / 100 : aDamage, 9U,
+		RelayHypnotizedAttackSource(), DamageTag::Normal, mCharmOwnerSeat);
 	if (theZombie->mBodyHealth <= 0 || theZombie->IsDeadOrDying())
 		theZombie->mLastZombieAttackerID = mBoard->ZombieGetID(this);
 	StartEating();
@@ -8380,6 +8884,7 @@ void Zombie::DieNoLoot()
 {
 	EnemyHexDeathBurst();
 	SpreadPoisonOnDeath();
+	ClearDeathStatus();
 	StopZombieSound();
 	AttachmentDie(mAttachmentID);
 	mApp->RemoveReanimation(mBodyReanimID);
@@ -8824,8 +9329,10 @@ int Zombie::TakeFlyingDamage(int theDamage, unsigned int theDamageFlags)
 
 namespace
 {
-constexpr double FinalExecutionDirectDamageMultiplier = 0.90;
-constexpr double SoulBlastMaxHealthMultiplier = 0.15;
+double FinalExecutionDirectDamageMultiplier()
+{
+	return 1.0 - RelayPerkNumber("final-execution", "directDamageReductionPercent", 10, 0, 99) / 100.0;
+}
 }
 
 bool Zombie::HasFinalExecution(SeedType theSource, unsigned int theDamageFlags, int theOwnerPlayerId, const Projectile* theProjectile) const
@@ -8866,7 +9373,8 @@ bool Zombie::IsEliteOrGiant() const
 
 int Zombie::DeathMarkThresholdCap() const
 {
-	return IsEliteOrGiant() ? 18 : 35;
+	return IsEliteOrGiant() ? RelayPerkNumber("final-execution", "eliteThresholdCapPercent", 18, 0, 100) :
+		RelayPerkNumber("final-execution", "thresholdCapPercent", 35, 0, 100);
 }
 
 void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
@@ -8880,7 +9388,7 @@ void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
 	};
 	const int anX = aCenterX(*this);
 	const int aCol = aColumn(anX);
-	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(mBodyMaxHealth, SoulBlastMaxHealthMultiplier);
+	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(mBodyMaxHealth, RelayPerkNumber("final-execution", "blastHealthPercent", 15, 0, 100) / 100.0);
 	mApp->AddPvzpParticle(anX, mPosY + 55.0f, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0),
 		ParticleEffect::PARTICLE_GLOOMCLOUD);
 	for (Zombie* aTarget : mBoard->mZombies)
@@ -8894,20 +9402,33 @@ void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
 }
 
 void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId,
-	int theSourcePlantId, uint64_t theRelayIceSequence, bool theDelayedBurn, bool theFinalExecution)
+	int theSourcePlantId, uint64_t theRelayIceSequence, bool theDelayedBurn, bool theFinalExecution,
+	DamageTag theDamageTag, const Projectile* theProjectile)
 {
+	const bool anAshAttack = theSource == SEED_CHERRYBOMB || theSource == SEED_JALAPENO ||
+		theSource == SEED_DOOMSHROOM || theSource == SEED_COBCANNON || theSource == SEED_POTATOMINE;
+	const bool anAshDeath = theSource == SEED_CHOMPER || theDamageTag == DamageTag::Explosive ||
+		(anAshAttack && !theDelayedBurn && !TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 	const bool aWasEnemyWithHead = mHasHead && !mMindControlled && !IsDeadOrDying();
 	bool aSoulBlast = false;
 	if (!ResistsInstantKill() && theSource != SEED_NONE && mBoard && !mMindControlled && !IsDeadOrDying() &&
 		(theFinalExecution || TestBit(theDamageFlags, DAMAGE_PLANT_ATTACK)) && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 	{
 		const int aBaseThreshold = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::Execute, theSource)
-			? AttributeResolution::ExecuteThresholdPercent : 0;
+			? RelayPerkNumber("execute", "thresholdPercent", AttributeResolution::ExecuteThresholdPercent, 0, 100) : 0;
 		const int aThreshold = theFinalExecution ? std::min(aBaseThreshold + mDeathMarks, DeathMarkThresholdCap()) : aBaseThreshold;
 		const int aDamage = mEnemyHexInitialPoints >= 6 && HasEnemyHex(EnemyHex::DamageCap) ? theDamage :
 			AttributeResolution::ResolveExecuteDamage(mBodyHealth, mBodyMaxHealth, theDamage, aThreshold);
 		aSoulBlast = theFinalExecution && aDamage > theDamage;
 		theDamage = aDamage;
+	}
+	if (mIsBlindBox && theDamage >= mBodyHealth)
+	{
+		RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, theRelayIceSequence,
+			theDelayedBurn, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
+		BreakBlindBox(theDamage - mBodyHealth, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+			theSourcePlantId, nullptr, theProjectile, false);
+		return;
 	}
 	if (!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH)))
 	{
@@ -8920,7 +9441,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	if (!IsDeadOrDying())
 	{
 		const int aRemaining = mZombieType == ZOMBIE_BOSS ? aBodyHealthOrigin - 1 : aBodyHealthOrigin;
-		RecordRelayDamage(std::min(theDamage, aRemaining), theSource, theOwnerPlayerId, theRelayIceSequence, theDelayedBurn);
+		RecordRelayDamage(std::min(theDamage, aRemaining), theSource, theOwnerPlayerId, theRelayIceSequence,
+			theDelayedBurn, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 	}
 	mBodyHealth -= theDamage;
 	if (mBodyHealth <= 0 && mZombieType != ZombieType::ZOMBIE_BOSS && !IsDeadOrDying() && !mMindControlled)
@@ -9048,24 +9570,31 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	}
 	else
 	{
-		UpdateDamageStates(theDamageFlags);
+		UpdateDamageStates(theDamageFlags, anAshDeath);
 	}
 
 	// Relay clearance treats a zombie that has lost its head as defeated immediately.
 	const bool aBossDefeated = mZombieType == ZOMBIE_BOSS && aBodyHealthOrigin > 1 && mBodyHealth == 1;
-	if (theSource != SEED_NONE && mBoard && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && aWasEnemyWithHead &&
+	if (theSource != SEED_NONE && mBoard && aWasEnemyWithHead &&
 		(!mHasHead || mBodyHealth <= 0 || IsDeadOrDying() || aBossDefeated))
 	{
-		mBoard->ReportRelayKill(this);
-		if (theSource == SEED_REPEATER && theSourcePlantId != -1)
-			mBoard->RecordRepeaterProjectileKill(theSourcePlantId);
+		if (mBoard->IsLocalPlantOwner(theOwnerPlayerId))
+		{
+			mBoard->ReportRelayKill(this);
+			if (theSource == SEED_REPEATER && theSourcePlantId != -1)
+				mBoard->RecordRepeaterProjectileKill(theSourcePlantId);
+		}
+		else if (theSource == SEED_HYPNOSHROOM && theOwnerPlayerId > 0 && !TestBit(theDamageFlags, DAMAGE_PYRO_TICK))
+		{
+			mBoard->ReportRelayCharmKill(this, theOwnerPlayerId);
+		}
 	}
 
 	if (mBodyHealth <= 0)
 	{
 		mBodyHealth = 0;
 		TryHypnoContagion();
-		PlayDeathAnim(theDamageFlags);
+		PlayDeathAnim(theDamageFlags, anAshDeath);
 		DropLoot();
 	}
 	if (aSoulBlast)
@@ -9084,7 +9613,8 @@ bool Zombie::TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, See
 	const int aBaseDamage = theDamage;
 	const bool aCritical = theCritSnapshot ? theCritSnapshot->TryApply(theDamage) :
 		mApp->mPlayerInfo->mPlantCriticalHits.TryDamageCrit(theSource,
-			mBoard->ChosenPlantBonusPercent(theSource) / 100.0, theDamage);
+			(mBoard->ChosenPlantBonusPercent(theSource) + mApp->GetRelayPerks().FamilyCriticalRatePercent(theSource)) / 100.0,
+			theDamage);
 	if (!aCritical)
 		return false;
 
@@ -9109,7 +9639,115 @@ void Zombie::NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int
 	}
 }
 
-bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile)
+void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
+	const Projectile* theProjectile, int theAreaBaseDamage)
+{
+	const auto& aPerks = mApp->GetRelayPerks();
+	const auto* aPerk = aPerks.FamilyCritical(theSource);
+	if (!aPerk || (theProjectile ? theProjectile->mFamilyDamagePercent > 0 : theAreaBaseDamage <= 0))
+		return;
+	const int aDamagePercent = RelayPerkNumber(aPerk->id, "damagePercent", aPerk->percentPerLevel, 0, 100);
+	if (aDamagePercent == 0)
+		return;
+
+	const auto aFamily = aPerk->family;
+	const Rect aBounds = GetZombieRect();
+	const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+	const int aCenterY = aBounds.mY + aBounds.mHeight / 2;
+	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theSourcePlantId));
+	auto anElement = aPerks.FamilyElement(theSource);
+	const auto aShotType = theProjectile && aFamily != PlantFamily::Mushroom ?
+		theProjectile->mProjectileType : PROJECTILE_PUFF;
+	if (aFamily == PlantFamily::Mushroom && anElement.type == ElementType::None)
+	{
+		const int aPoison = theProjectile ? gProjectileDefinition[PROJECTILE_PUFF].mDirectElementBuildupPercent :
+			theSource == SEED_FUMESHROOM ? ZombieElementComponent::FumeSprayPercent : 3;
+		anElement = {ElementType::Poison, aPoison, 0};
+	}
+
+	const auto aSpawn = [&](int theX, int theY, int theRow) -> Projectile* {
+		if (mBoard->mProjectiles.mSize >= mBoard->mProjectiles.mMaxSize)
+			return nullptr;
+		auto* aShot = mBoard->AddProjectile(theX, theY, Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, theRow, 0),
+			theRow, aShotType == PROJECTILE_FIREBALL ? PROJECTILE_PEA : aShotType, theSource);
+		aShot->mProjectileType = aShotType;
+		aShot->mFamilyDamagePercent = aDamagePercent;
+		aShot->SetFamilyElement(anElement);
+		aShot->mSourcePlantId = theSourcePlantId;
+		aShot->mDamageRangeFlags = theProjectile ? theProjectile->mDamageRangeFlags :
+			aPlant ? aPlant->GetDamageRangeFlags() : (1 << DAMAGES_GROUND);
+		if (theProjectile)
+		{
+			aShot->mSourceSeat = theProjectile->mSourceSeat;
+			aShot->mSourceStatsCaptured = theProjectile->mSourceStatsCaptured;
+			aShot->mSourceDamageBonusPercent = theProjectile->mSourceDamageBonusPercent;
+			aShot->mSourceLocalDamageBonusPercent = theProjectile->mSourceLocalDamageBonusPercent;
+			aShot->mStarLevelOverride = theProjectile->mStarLevelOverride;
+			aShot->mFinalExecutionDamagePenalty = theProjectile->mFinalExecutionDamagePenalty;
+		}
+		else
+		{
+			if (aPlant)
+			{
+				aShot->mSupportingFlowerPot = aPlant->mSupportingFlowerPot;
+				aShot->mSlotMachinePercent = aPlant->mSlotMachinePercent;
+				aShot->mStarLevelOverride = aPlant->mStarLevelOverride;
+				aShot->mFromBoostedImitater = aPlant->mIsImitaterBoosted;
+			}
+			aShot->CaptureSourceStats();
+		}
+		aShot->mDamageCrit = {};
+		return aShot;
+	};
+
+	if (aFamily == PlantFamily::Pea && theProjectile)
+	{
+		const auto aX = static_cast<int>(theProjectile->mOriginX);
+		const auto aY = static_cast<int>(theProjectile->mOriginY);
+		const auto aRow = mBoard->PixelToGridYKeepOnBoard(aX, aY);
+		constexpr float aSpeed = FORWARD_PROJECTILE_SPEED;
+		const float aDiagonalX = std::cos(PI / 6.0f) * aSpeed;
+		const float aDiagonalY = aSpeed * 0.5f;
+		const float aDirections[][2] = {
+			{-aSpeed, 0.0f}, {0.0f, aSpeed}, {0.0f, -aSpeed}, {aDiagonalX, aDiagonalY}, {aDiagonalX, -aDiagonalY},
+		};
+		for (const auto& aDirection : aDirections)
+		{
+			if (auto* aShot = aSpawn(aX, aY, aRow))
+			{
+				aShot->SetRadialMotion(aDirection[0], aDirection[1]);
+				if (aShotType == PROJECTILE_FIREBALL &&
+					(anElement.type == ElementType::None || anElement.type == ElementType::Fire))
+					aShot->AttachFirePeaAnimation();
+			}
+		}
+	}
+	else if (aFamily == PlantFamily::Lobber && theProjectile)
+	{
+		constexpr int aOffsets[] = {-44, 0, 44};
+		for (int anOffset : aOffsets)
+		{
+			const int aX = std::clamp(aCenterX + anOffset - 18, 25, WIDE_BOARD_WIDTH - 40);
+			if (auto* aShot = aSpawn(aX, aCenterY - 18, mRow))
+			{
+				aShot->mMotionType = MOTION_LOBBED;
+				aShot->mPosZ = -180.0f - std::abs(anOffset);
+				aShot->mVelZ = 8.0f;
+				aShot->mY = static_cast<int>(aShot->mPosY + aShot->mPosZ);
+			}
+		}
+	}
+	else if (aFamily == PlantFamily::Mushroom)
+	{
+		if (auto* aWave = aSpawn(aCenterX, aCenterY, mRow))
+		{
+			aWave->mSporeWaveBaseDamage = theProjectile ? theProjectile->GetProjectileDef().mDamage : theAreaBaseDamage;
+			AttachmentDie(aWave->mAttachmentID);
+		}
+	}
+}
+
+bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage)
 {
 	if (IsVaseDropTarget())
 	{
@@ -9127,19 +9765,43 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	const bool aCritical = !theCriticalResolved &&
 		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
 
+	const auto aNotifyCritical = [&] {
+		LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, theFamilyAreaBaseDamage);
+		NotifyPlantDamageCrit(theSource, theSourcePlantId, theDamage);
+	};
+
 	const bool aFinalExecution = HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId);
 	if (theProjectile ? HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile) : aFinalExecution)
-		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier);
+		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier());
+
+	if (mIsBlindBox)
+	{
+		if (theDamage <= 0)
+			return false;
+		if (mBodyHealth - theDamage <= 0)
+		{
+			const int aOverflow = theDamage - mBodyHealth;
+			RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, theRelayIceSequence,
+				false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
+			BreakBlindBox(aOverflow, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+				theSourcePlantId, theCritSnapshot, theProjectile, false);
+			if (aCritical)
+				aNotifyCritical();
+			return false;
+		}
+	}
 
 	const bool aBypassesShield = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD));
 	const bool aHitsShieldAndBody = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY));
 	const bool anIceHit = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE));
 	const bool aFlying = IsFlying();
 	const auto anElement = anIceHit ? ElementType::Ice : theDamageTag == DamageTag::Fire ? ElementType::Fire :
-		theDamageTag == DamageTag::Poison ? ElementType::Poison : ElementType::None;
+		theDamageTag == DamageTag::Poison ? ElementType::Poison :
+		theDamageTag == DamageTag::Shock ? ElementType::Shock : ElementType::None;
 	const auto aPrevious = mElement;
-	const double aVulnerability = 1.0 + (mElement.IsActive(ElementType::Poison) ? 0.10 : 0.0) +
-		(mElement.corrosionTicks > 0 ? 0.20 : 0.0);
+	const double aVulnerability = (1.0 + (mElement.IsActive(ElementType::Poison) ? 0.10 : 0.0) +
+		(mElement.corrosionTicks > 0 ? 0.20 : 0.0)) *
+		(mElementReactions.mShockedVulnTimer > 0 ? ZombieElementComponent::ShockVulnMultiplier : 1.0);
 	theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage,
 		aVulnerability * (anElement == ElementType::Fire && mElement.IsActive(ElementType::Fire) ? ZombieElementComponent::BurningFireMultiplier : 1.0));
 	// Reaction multipliers cannot turn a fully blocked hit into a reaction.
@@ -9152,15 +9814,31 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	const int aBarrier = !mEnemyHexBarrierTriggered && HasEnemyHex(EnemyHex::EmergencyBarrier)
 		? std::clamp(mBodyMaxHealth / 4, 150, 500) : mMindControlled ? 0 : mEnemyHexBarrierHealth;
 	const int aDamagePastFlight = aCappedDamage - aBarrier - (aFlying ? mFlyingHealth : 0);
-	const bool aReacts = anElement != ElementType::None && aPrevious.state == ElementState::Active &&
+	const bool aReacts = mHasHead && anElement != ElementType::None && aPrevious.state == ElementState::Active &&
 		!aPrevious.frostbite && anElement != aPrevious.type && aDamagePastFlight > 0 &&
 		(mShieldType == ShieldType::SHIELDTYPE_NONE || aBypassesShield || aHitsShieldAndBody || aDamagePastFlight > mShieldHealth);
-	if (aReacts)
+	const bool aPyroTick = TestBit(theDamageFlags, DAMAGE_PYRO_TICK);
+	const bool aJalapenoIceSlotMelt = !aPyroTick && theSource == SEED_JALAPENO && !mElement.IsActive(ElementType::Ice) &&
+		FindElementSlot(ElementType::Ice) >= 0 && mElementSlots[FindElementSlot(ElementType::Ice)].mGauge >= 35.0f;
+	const bool aIceShroomFireSlotMelt = !aPyroTick && theSource == SEED_ICESHROOM && !mElement.IsActive(ElementType::Fire) &&
+		FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f;
+	const bool aIsMeltPair = (aPrevious.type == ElementType::Ice && anElement == ElementType::Fire) ||
+		(aPrevious.type == ElementType::Fire && anElement == ElementType::Ice);
+	if (aReacts && aIsMeltPair)
 	{
 		if (aPrevious.type == ElementType::Ice)
-			theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage,
-				anElement == ElementType::Fire ? ZombieElementComponent::MeltMultiplier : 2.0);
+			theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, ZombieElementComponent::MeltMultiplier);
 		EndEnemyHexElement();
+	}
+	else if (aJalapenoIceSlotMelt)
+	{
+		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, ZombieElementComponent::MeltMultiplier);
+		ClearElementSlot(FindElementSlot(ElementType::Ice));
+	}
+	else if (aIceShroomFireSlotMelt && mBoard)
+	{
+		mBoard->AddElementMist(mBoard->PixelToGridXKeepOnBoard(mX + mWidth / 2, mY), mRow);
+		ClearElementSlot(FindElementSlot(ElementType::Fire));
 	}
 	const bool aCanApplyHitChill = !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_NO_CHILL));
 
@@ -9174,19 +9852,20 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 
 	if (aFlying)
 	{
-		const bool aSpikePop = (theSource == SEED_CACTUS || theSource == SEED_CATTAIL) &&
+		const bool aSpikePop = !aPyroTick && (theSource == SEED_CACTUS || theSource == SEED_CATTAIL) &&
 			mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING && mFlyingHealth > 0 && aDamageRemaining >= mFlyingHealth;
 		if (aSpikePop && mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL)
 			RecordStarKill(theSource, theOwnerPlayerId);
 		aDamageRemaining = TakeFlyingDamage(aDamageRemaining, theDamageFlags);
-		RecordRelayDamage(theDamage - aDamageRemaining, theSource, theOwnerPlayerId, theRelayIceSequence);
+		RecordRelayDamage(theDamage - aDamageRemaining, theSource, theOwnerPlayerId, theRelayIceSequence,
+			false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 		aHitArmor = aDamageRemaining < theDamage;
 		if (mDead)
 		{
 			if (aPlantAttack && aHitArmor)
 				mBoard->RecordTapDanceHit(theSourcePlantId);
 			if (aCritical)
-				NotifyPlantDamageCrit(theSource, theSourcePlantId, theDamage);
+				aNotifyCritical();
 			return false;
 		}
 		if (aSpikePop)
@@ -9212,10 +9891,10 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		aDamageRemaining = TakeShieldDamage(aDamageRemaining, theDamageFlags);
 		RecordRelayDamage(aDamageBeforeShield - aDamageRemaining, theSource, theOwnerPlayerId, theRelayIceSequence);
 		aHitArmor |= aHadShieldHealth;
-		if (aHadShieldHealth && mShieldType == ShieldType::SHIELDTYPE_NONE && anIceHit &&
+		if (aHadShieldHealth && mShieldType == ShieldType::SHIELDTYPE_NONE &&
 			TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE_ON_SHIELD_BREAK)))
 		{
-			aShieldBreakFreezePercent = 40;
+			aShieldBreakFreezePercent = RelayPerkNumber("snow-pea-icebreaker", "shieldBreakFreezePercent", 40, 0, 100);
 		}
 		if (aHitsShieldAndBody)
 		{
@@ -9225,8 +9904,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	const bool aReachedTarget = aDamageRemaining > 0;
 	// External shields can stop the hit. Helmets protect the body but do not block the mark.
 	if (aFinalExecution && aReachedTarget)
-		mDeathMarks = std::min(mDeathMarks + 1, DeathMarkThresholdCap());
-	if (anIceHit && aReachedTarget && !aReacts && aCanApplyHitChill)
+		mDeathMarks = std::min(mDeathMarks + RelayPerkNumber("final-execution", "thresholdPercentPerMark", 1, 0, 100), DeathMarkThresholdCap());
+	if (anIceHit && aReachedTarget && !(aReacts && aPrevious.type == ElementType::Ice) && aCanApplyHitChill)
 		ApplyChill(theIceTrapChill);
 
 	const int aDamageBeforeHelms = aDamageRemaining;
@@ -9236,18 +9915,34 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		mBoard->RecordTapDanceHit(theSourcePlantId);
 	if (aDamageRemaining > 0)
 	{
-		TakeBodyDamage(aDamageRemaining, theDamageFlags, theSource, theOwnerPlayerId, theSourcePlantId, theRelayIceSequence, false, aFinalExecution);
+		TakeBodyDamage(aDamageRemaining, theDamageFlags, theSource, theOwnerPlayerId, theSourcePlantId, theRelayIceSequence,
+			false, aFinalExecution, theDamageTag, theProjectile);
 	}
 	bool aNewFreeze = false;
 	if (aReacts)
-		ResolveElementReaction(aPrevious, anElement, theSource, theOwnerPlayerId);
-	else if (anIceHit && (aReachedTarget || aShieldBreakFreezePercent > 0) && !theIceTrapChill)
+	{
+		if (aIsMeltPair)
+			ResolveElementReaction(aPrevious, anElement, theSource, theOwnerPlayerId);
+		else if (TryTriggerReactionPair(aPrevious.type, anElement, anElement, false, theSource, theOwnerPlayerId, theReactionOrigin))
+		{
+			if (aPrevious.type == ElementType::Fire)
+				EndEnemyHexElement();
+		}
+	}
+	if (mElementReactions.mShockedVulnTimer > 0 && aReachedTarget && (anElement == ElementType::Ice || anElement == ElementType::Fire) &&
+		!(aReacts && aPrevious.type == ElementType::Fire && anElement == ElementType::Ice))
+		TryTriggerReactionPair(ElementType::Shock, anElement, anElement, false, theSource, theOwnerPlayerId);
+
+	if (anIceHit && (aReachedTarget || aShieldBreakFreezePercent > 0) && !theIceTrapChill && !aIceShroomFireSlotMelt)
 		aNewFreeze = AddElement(ElementType::Ice, (aReachedTarget ? theFreezeBuildupPercent : 0) + aShieldBreakFreezePercent,
 			theSource, theOwnerPlayerId);
-	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison))
-		AddElement(anElement, theElementBuildupPercent, theSource, theOwnerPlayerId, anElement == ElementType::Poison);
+	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison || anElement == ElementType::Shock) && !aJalapenoIceSlotMelt)
+		AddElement(anElement, theElementBuildupPercent, theSource, theOwnerPlayerId,
+			anElement == ElementType::Poison, false, theReactionOrigin);
+	if (!anIceHit && aShieldBreakFreezePercent > 0)
+		aNewFreeze = AddElement(ElementType::Ice, aShieldBreakFreezePercent, theSource, theOwnerPlayerId);
 	if (aCritical)
-		NotifyPlantDamageCrit(theSource, theSourcePlantId, theDamage);
+		aNotifyCritical();
 	return aNewFreeze;
 }
 
@@ -9261,27 +9956,29 @@ int Zombie::TakeHelmetLayersDamage(int theDamage, unsigned int theFlags, SeedTyp
 	if (mExtraHelmHealth > 0)
 	{
 		aRemaining = TakeExtraHelmDamage(theDamage, theFlags);
-		RecordRelayDamage(theDamage - aRemaining, theSource, theOwnerPlayerId, theRelayIceSequence, theDelayedElement);
+		RecordRelayDamage(theDamage - aRemaining, theSource, theOwnerPlayerId, theRelayIceSequence,
+			theDelayedElement, TestBit(theFlags, DAMAGE_PYRO_TICK));
 	}
 	if (aRemaining > 0 && mHelmType != HELMTYPE_NONE)
 	{
 		const int aBefore = aRemaining;
 		aRemaining = TakeHelmDamage(aRemaining, theFlags);
-		RecordRelayDamage(aBefore - aRemaining, theSource, theOwnerPlayerId, theRelayIceSequence, theDelayedElement);
+		RecordRelayDamage(aBefore - aRemaining, theSource, theOwnerPlayerId, theRelayIceSequence,
+			theDelayedElement, TestBit(theFlags, DAMAGE_PYRO_TICK));
 	}
 	return aRemaining;
 }
 
 void Zombie::RecordRelayDamage(int theDamage, SeedType theSource, int theOwnerPlayerId,
-	uint64_t theRelayIceSequence, bool theDelayedBurn)
+	uint64_t theRelayIceSequence, bool theDelayedBurn, bool thePyroTick)
 {
 	if (theDamage <= 0 || theSource == SEED_NONE || mMindControlled || !mBoard || !mApp->IsRelayRoomMatch())
 		return;
 	if (mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 		mApp->mRelay->RecordZombieDamage(static_cast<uint32_t>(theDamage));
-	else if (theDelayedBurn)
+	else if (theDelayedBurn || thePyroTick)
 		mApp->mRelay->RecordTransferredElementDamage(mBoard->ZombieGetID(this), theSource, theOwnerPlayerId,
-			static_cast<uint32_t>(theDamage));
+			static_cast<uint32_t>(theDamage), thePyroTick);
 	else if (theRelayIceSequence != 0)
 		mApp->mRelay->RecordRemoteIceDamage(theOwnerPlayerId, theRelayIceSequence, static_cast<uint32_t>(theDamage));
 }
@@ -9334,7 +10031,7 @@ bool Zombie::CanBeChilled()
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || IsBobsledTeamWithSled())
 		return false;
 
-	if (IsDeadOrDying())
+	if (IsDeadOrDying() || !mHasHead)
 		return false;
 
 	if (mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING ||
@@ -9387,7 +10084,7 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
-	if (IsVaseDropTarget())
+	if (IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
 		return false;
 	if (!TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_DYING)) && IsDeadOrDying())
 	{
@@ -9720,7 +10417,8 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 	const auto aBonus = theDamageBonusPercent + mBoard->PlantTargetDamageBonusPercent(this, aDamageFlags);
 	const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, theFlatDamage, aBonus / 100.0);
-	const bool aReaction = mElement.IsActive(ElementType::Fire) || mElement.IsActive(ElementType::Poison);
+	const bool aReaction = mElement.IsActive(ElementType::Fire) ||
+		(FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f);
 	TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal,
 		theOwnerPlayerId, 0, theFreezeBuildupPercent, -1, 0, true, theSourcePlantId, theRelayIceSequence);
 	const bool aNewFreeze = !aReaction && !mInPool && CanBeFrozen() && !mIceTrapCounter;
@@ -9885,6 +10583,7 @@ bool Zombie::ApplyButter()
 
 void Zombie::MowDown()
 {
+	mDeathBoxPending = false;
 	SpreadPoisonOnDeath();
 	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED || mZombieType == ZombieType::ZOMBIE_BOSS)
 		return;
@@ -9938,11 +10637,7 @@ void Zombie::MowDown()
 		return;
 	}
 
-	if (mIceTrapCounter > 0)
-	{
-		RemoveIceTrap();
-	}
-	mButteredCounter = std::min(mButteredCounter, 0);
+	ClearDeathStatus();
 
 	DropShield(0U);
 	DropHelm(0U);
@@ -10061,11 +10756,6 @@ void Zombie::AddSporeStack(const int (&theDamage)[2][2], SeedType theSource, uns
 	mCorrodedTimer = 0;
 	mCorrodeBonusPercent = 0;
 	mCorrodeArmorExtraPercent = 0;
-	mCanSpreadHypnoOnDeath = false;
-	mHypnoOwnerPlayerId = -1;
-	mHypnoHealthPercent = 0;
-	mHypnoDamagePercent = 0;
-	mLastZombieAttackerID = ZombieID::ZOMBIEID_NULL;
 		SporeBurst(theDamage, theSource, theRangeFlags);
 		return;
 	}
@@ -10179,6 +10869,7 @@ void Zombie::TryHypnoContagion()
 		return;
 
 	aTarget->StartMindControlled();
+	aTarget->mCharmOwnerSeat = mCharmOwnerSeat >= 0 ? mCharmOwnerSeat : mHypnoOwnerPlayerId;
 	// Second generation inherits the snapshot bonuses and owner, but never the
 	// contagion marker (no recursive spread). Derived units (imp throws, backup
 	// dancers) go through StartMindControlled alone and get none of this.
@@ -10197,6 +10888,8 @@ void Zombie::TryHypnoContagion()
 
 void Zombie::StartTimedFreeze(int theDuration, bool theRestored)
 {
+	if (IsDeadOrDying() || (!theRestored && !mHasHead))
+		return;
 	mHasIceShroomAftershock = false;
 	mIceTrapCounter = theRestored ? theDuration : EnemyHexControlDuration(theDuration);
 	if (mElement.IsActive(ElementType::Ice))
@@ -10227,11 +10920,439 @@ void Zombie::FinishFreeze(bool theDispatchAftershock)
 		mBoard->ApplyIceShroomAftershock(*this, mIceShroomOwnerPlayerId, mIceShroomDamageBonusPercent, mIceShroomRelaySequence);
 }
 
-bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
-	bool theExtendPoison, bool theEnvironmental)
+int Zombie::FindElementSlot(ElementType theType) const
+{
+	if (theType == ElementType::None)
+		return -1;
+	for (int i = 0; i < 2; ++i)
+		if (mElementSlots[i].mType == theType)
+			return i;
+	return -1;
+}
+
+void Zombie::ClearElementSlot(int theIdx)
+{
+	if (theIdx == 0 || theIdx == 1)
+		mElementSlots[theIdx] = {};
+}
+
+int Zombie::CurrentElementTick() const
+{
+	return mBoard ? static_cast<int>(mBoard->mEffectCounter) : mZombieAge;
+}
+
+int Zombie::ApplyElementToSlots(ElementType theType, float theDeltaGauge, int theCurrentTick)
+{
+	if (theType == ElementType::None || theDeltaGauge <= 0.0f)
+		return -1;
+
+	// 1. Ice / Fire strict mutual exclusion (1:1 cancellation, never coexist in slots).
+	if (theType == ElementType::Ice || theType == ElementType::Fire)
+	{
+		const ElementType anOpposite = theType == ElementType::Ice ? ElementType::Fire : ElementType::Ice;
+		const int anOppIdx = FindElementSlot(anOpposite);
+		if (anOppIdx >= 0)
+		{
+			mElementSlots[anOppIdx].mGauge -= theDeltaGauge;
+			if (mElementSlots[anOppIdx].mGauge > 0.0f)
+				return -1;
+			const float anOverflow = -mElementSlots[anOppIdx].mGauge;
+			ClearElementSlot(anOppIdx);
+			if (anOverflow <= 0.0f)
+				return -1;
+			theDeltaGauge = anOverflow;
+		}
+	}
+
+	// 2. Existing same-element slot.
+	if (const int anExisting = FindElementSlot(theType); anExisting >= 0)
+	{
+		mElementSlots[anExisting].mGauge = std::min(100.0f, mElementSlots[anExisting].mGauge + theDeltaGauge);
+		mElementSlots[anExisting].mLastHitTick = theCurrentTick;
+		return anExisting;
+	}
+
+	// 3. Empty slot.
+	for (int i = 0; i < 2; ++i)
+	{
+		if (mElementSlots[i].mType == ElementType::None)
+		{
+			mElementSlots[i].mType = theType;
+			mElementSlots[i].mGauge = std::min(100.0f, theDeltaGauge);
+			mElementSlots[i].mLastHitTick = theCurrentTick;
+			return i;
+		}
+	}
+
+	// 4. Both slots occupied by different elements (3rd element replacement).
+	constexpr int StaleTicks = 150; // 1.5s LRU
+	const bool aStale0 = (theCurrentTick - mElementSlots[0].mLastHitTick) >= StaleTicks;
+	const bool aStale1 = (theCurrentTick - mElementSlots[1].mLastHitTick) >= StaleTicks;
+	int aVictim = -1;
+	if (aStale0 && !aStale1)
+		aVictim = 0;
+	else if (!aStale0 && aStale1)
+		aVictim = 1;
+	else if (aStale0 && aStale1)
+		aVictim = mElementSlots[0].mLastHitTick <= mElementSlots[1].mLastHitTick ? 0 : 1;
+	else if (mElementSlots[0].mGauge >= 50.0f && mElementSlots[1].mGauge >= 50.0f)
+		return -1; // Dual high protection.
+	else if (mElementSlots[0].mGauge < mElementSlots[1].mGauge)
+		aVictim = 0;
+	else if (mElementSlots[1].mGauge < mElementSlots[0].mGauge)
+		aVictim = 1;
+	else
+		aVictim = mElementSlots[0].mLastHitTick <= mElementSlots[1].mLastHitTick ? 0 : 1;
+
+	mElementSlots[aVictim].mType = theType;
+	mElementSlots[aVictim].mGauge = std::min(100.0f, theDeltaGauge);
+	mElementSlots[aVictim].mLastHitTick = theCurrentTick;
+	return aVictim;
+}
+
+void Zombie::ActivatePoisonState(int theMinTicks, SeedType theSource, int theOwnerPlayerId)
+{
+	if (IsDeadOrDying() || !mHasHead)
+		return;
+	using Rules = ZombieElementComponent;
+	if (mElement.IsActive(ElementType::Poison))
+	{
+		if (mElement.ticks < theMinTicks)
+		{
+			const int aDelta = theMinTicks - mElement.ticks;
+			mElement.ticks = theMinTicks;
+			mElement.dotRemainingScaled += mElement.dotRateScaled * aDelta;
+		}
+		return;
+	}
+	mElement.type = ElementType::Poison;
+	mElement.gaugeBp = Rules::FullGauge;
+	mElement.state = ElementState::Active;
+	mElement.decayTicks = 0;
+	mElement.poisonExtendedTicks = 0;
+	mElement.dotCarryScaled = 0;
+	mElement.frostbite = false;
+	mElement.triggerPlant = theSource;
+	mElement.owner = theOwnerPlayerId < 0 && mBoard ? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
+	mElement.ticks = std::max(Rules::PoisonDuration, theMinTicks);
+	mElement.dotRateScaled = Rules::PoisonDamagePerTickScaled(mBodyMaxHealth, IsEliteOrGiant());
+	mElement.dotRemainingScaled = mElement.dotRateScaled * mElement.ticks;
+}
+
+void Zombie::ApplySuperconductArmorDamage(int theBaseDamage)
+{
+	int aRemaining = theBaseDamage;
+	const auto aIsMetalHelm = [](HelmType h) {
+		return h == HELMTYPE_PAIL || h == HELMTYPE_FOOTBALL || h == HELMTYPE_DIGGER;
+	};
+	const auto aIsMetalShield = [](ShieldType s) {
+		return s == SHIELDTYPE_DOOR || s == SHIELDTYPE_LADDER;
+	};
+	if (aRemaining > 0 && mShieldType != SHIELDTYPE_NONE && mShieldHealth > 0)
+	{
+		const bool aMetal = aIsMetalShield(mShieldType);
+		const int aScaled = aMetal ? AttributeResolution::ApplyIndependentMultiplier(aRemaining, 1.30) : aRemaining;
+		const int aDealt = std::min(mShieldHealth, aScaled);
+		TakeShieldDamage(aDealt, 0U);
+		aRemaining = std::max(0, aMetal ? static_cast<int>(std::lround((aScaled - aDealt) / 1.30)) : (aScaled - aDealt));
+	}
+	if (aRemaining > 0 && mExtraHelmType != HELMTYPE_NONE && mExtraHelmHealth > 0)
+	{
+		const bool aMetal = aIsMetalHelm(mExtraHelmType);
+		const int aScaled = aMetal ? AttributeResolution::ApplyIndependentMultiplier(aRemaining, 1.30) : aRemaining;
+		const int aDealt = std::min(mExtraHelmHealth, aScaled);
+		mExtraHelmHealth -= aDealt;
+		if (mExtraHelmHealth <= 0)
+		{
+			mExtraHelmHealth = 0;
+			mExtraHelmType = HELMTYPE_NONE;
+		}
+		aRemaining = std::max(0, aMetal ? static_cast<int>(std::lround((aScaled - aDealt) / 1.30)) : (aScaled - aDealt));
+	}
+	if (aRemaining > 0 && mHelmType != HELMTYPE_NONE && mHelmHealth > 0)
+	{
+		const bool aMetal = aIsMetalHelm(mHelmType);
+		const int aScaled = aMetal ? AttributeResolution::ApplyIndependentMultiplier(aRemaining, 1.30) : aRemaining;
+		const int aDealt = std::min(mHelmHealth, aScaled);
+		TakeHelmDamage(aDealt, 0U);
+	}
+}
+
+bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, ElementType theTriggerElem,
+	bool theTriggeredByFullSlot, SeedType theSource, int theOwnerPlayerId, ZombieID theReactionOrigin)
 {
 	using Rules = ZombieElementComponent;
-	if (IsVaseDropTarget() || thePercent <= 0 || mBodyHealth <= 0 || IsDeadOrDying() || (mMindControlled && !theEnvironmental) ||
+	if (theElemA == ElementType::None || theElemB == ElementType::None || theElemA == theElemB ||
+		IsVaseDropTarget() || IsDeadOrDying() || !mHasHead || mBodyHealth <= 0 || mMindControlled)
+		return false;
+
+	const auto aHasPair = [&](ElementType x, ElementType y) {
+		return (theElemA == x && theElemB == y) || (theElemA == y && theElemB == x);
+	};
+	const Rect aCenterRect = GetZombieRect();
+	const float aCx = aCenterRect.mX + aCenterRect.mWidth * 0.5f;
+	const float aCy = aCenterRect.mY + aCenterRect.mHeight * 0.5f;
+	constexpr unsigned int aSplashFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_AREA_OR_PIERCING);
+
+	if (aHasPair(ElementType::Ice, ElementType::Shock))
+	{
+		if (mElementReactions.mSuperconductCd > 0)
+			return false;
+		mElementReactions.mSuperconductCd = 350; // 3.5s
+		ApplySuperconductArmorDamage(100);
+		mElementReactions.mShockedVulnTimer = std::max(mElementReactions.mShockedVulnTimer, 500); // 5.0s
+		if (mBoard)
+			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::Superconduct, aCx, aCy, 24.0f, 20);
+		return true;
+	}
+	if (aHasPair(ElementType::Fire, ElementType::Shock))
+	{
+		if (mElementReactions.mOverloadCd > 0)
+			return false;
+		mElementReactions.mOverloadCd = 300; // 3.0s
+		if (mBoard)
+		{
+			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::Overload, aCx, aCy, 110.0f, 22);
+			for (Zombie* aTarget : mBoard->mZombies)
+			{
+				if (!aTarget || aTarget->mDead || aTarget->IsDeadOrDying() || aTarget->mMindControlled ||
+					aTarget->IsVaseDropTarget() || !aTarget->IsOnBoard() || !aTarget->EffectedByDamage(127U))
+					continue;
+				const Rect aR = aTarget->GetZombieRect();
+				const float aDx = (aR.mX + aR.mWidth * 0.5f) - aCx;
+				const float aDy = (aR.mY + aR.mHeight * 0.5f) - aCy;
+				if (aDx * aDx + aDy * aDy > 110.0f * 110.0f)
+					continue;
+				aTarget->TakeDamage(90, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+				if (!aTarget->IsDeadOrDying() && !aTarget->HasEnemyHex(EnemyHex::UnyieldingMarch) &&
+					aTarget->mZombieType != ZOMBIE_BOSS && aTarget->mZombieType != ZOMBIE_ZAMBONI &&
+					aTarget->mZombieType != ZOMBIE_CATAPULT && aTarget->mZombieType != ZOMBIE_GARGANTUAR &&
+					aTarget->mZombieType != ZOMBIE_REDEYE_GARGANTUAR && aTarget->mZombiePhase == PHASE_ZOMBIE_NORMAL)
+				{
+					aTarget->mPosX = std::min(aTarget->mPosX + 35.0f, 800.0f);
+					aTarget->mX = static_cast<int>(aTarget->mPosX);
+				}
+			}
+		}
+		return true;
+	}
+	if (aHasPair(ElementType::Poison, ElementType::Shock))
+	{
+		if (mElementReactions.mElectroCorrodeCd > 0)
+			return false;
+		mElementReactions.mElectroCorrodeCd = 300; // 3.0s
+		TakeDamage(40, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+		if (mBoard)
+		{
+			const int aTicks = mElement.IsActive(ElementType::Poison) ? std::max(400, mElement.ticks) : 400;
+			int anInfected = 0;
+			for (Zombie* aTarget : mBoard->mZombies)
+			{
+				if (anInfected >= 2)
+					break;
+				if (!aTarget || aTarget == this || aTarget->mDead || aTarget->IsDeadOrDying() ||
+					aTarget->mMindControlled || aTarget->IsVaseDropTarget() || !aTarget->IsOnBoard() ||
+					aTarget->mElement.IsActive(ElementType::Poison))
+					continue;
+				const Rect aR = aTarget->GetZombieRect();
+				const float aDx = (aR.mX + aR.mWidth * 0.5f) - aCx;
+				const float aDy = (aR.mY + aR.mHeight * 0.5f) - aCy;
+				if (aDx * aDx + aDy * aDy > 140.0f * 140.0f)
+					continue;
+				aTarget->ActivatePoisonState(aTicks, theSource, theOwnerPlayerId);
+				mBoard->AddLightningArcVfx(aCx, aCy, aR.mX + aR.mWidth * 0.5f, aR.mY + aR.mHeight * 0.5f,
+					Color(210, 140, 255), 18);
+				++anInfected;
+			}
+		}
+		return true;
+	}
+	if (aHasPair(ElementType::Ice, ElementType::Poison))
+	{
+		if (mElementReactions.mFrostPoisonCd > 0)
+			return false;
+		mElementReactions.mFrostPoisonCd = 350; // 3.5s
+		const int aDmg = 45 + std::min(200, mBodyMaxHealth * 5 / 100);
+		TakeDamage(aDmg, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+		if (!IsDeadOrDying() && mHasHead)
+		{
+			ActivatePoisonState(400, theSource, theOwnerPlayerId);
+			if (theTriggerElem == ElementType::Poison && mIceTrapCounter == 0 &&
+				mElement.state != ElementState::Fatigue && !mInPool && CanBeFrozen() &&
+				!HasEnemyHex(EnemyHex::UnyieldingMarch))
+			{
+				StartTimedFreeze(150);
+			}
+		}
+		if (mBoard)
+			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::FrostPoison, aCx, aCy, 24.0f, 22);
+		return true;
+	}
+	if (aHasPair(ElementType::Fire, ElementType::Poison))
+	{
+		if (mElementReactions.mPyroPoisonCd > 0)
+			return false;
+		mElementReactions.mPyroPoisonCd = 300; // 3.0s
+		if (mBoard)
+		{
+			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::PyroPoison, aCx, aCy, 110.0f, 25);
+			for (Zombie* aTarget : mBoard->mZombies)
+			{
+				if (!aTarget || aTarget->mDead || aTarget->IsDeadOrDying() || aTarget->mMindControlled ||
+					aTarget->IsVaseDropTarget() || !aTarget->IsOnBoard() || !aTarget->EffectedByDamage(127U))
+					continue;
+				const Rect aR = aTarget->GetZombieRect();
+				const float aDx = (aR.mX + aR.mWidth * 0.5f) - aCx;
+				const float aDy = (aR.mY + aR.mHeight * 0.5f) - aCy;
+				if (aDx * aDx + aDy * aDy > 110.0f * 110.0f)
+					continue;
+				const float aMissing = aTarget->mBodyMaxHealth > 0
+					? std::clamp(static_cast<float>(aTarget->mBodyMaxHealth - aTarget->mBodyHealth) /
+						static_cast<float>(aTarget->mBodyMaxHealth), 0.0f, 1.0f)
+					: 0.0f;
+				const int aDmg = static_cast<int>(std::lround(75.0f * (1.0f + 0.5f * aMissing)));
+				aTarget->TakeDamage(aDmg, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+				if (!aTarget->IsDeadOrDying() && aTarget->mHasHead)
+				{
+					const int anOwner = theSource != SEED_NONE && theOwnerPlayerId < 0
+						? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
+					if (mApp->mRelay)
+						mApp->mRelay->SetReactionPyroOrigin(mBoard->ZombieGetID(aTarget), theReactionOrigin, theSource, anOwner);
+					auto& aReactions = aTarget->mElementReactions;
+					if (aReactions.mPyroSource != theSource || aReactions.mPyroOwner != anOwner)
+						aReactions.mPyroPoisonDotAccum = 0;
+					aReactions.mPyroPoisonDotTimer = 300;
+					aReactions.mPyroSource = theSource;
+					aReactions.mPyroOwner = anOwner;
+				}
+			}
+		}
+		return true;
+	}
+	(void)theTriggeredByFullSlot;
+	return false;
+}
+
+bool Zombie::TryTriggerDualSlotReaction(int thePrimaryIdx, int theSecondaryIdx,
+	SeedType theSource, int theOwnerPlayerId)
+{
+	if (thePrimaryIdx < 0 || thePrimaryIdx > 1 || theSecondaryIdx < 0 || theSecondaryIdx > 1 ||
+		thePrimaryIdx == theSecondaryIdx)
+		return false;
+	const auto& aPrimary = mElementSlots[thePrimaryIdx];
+	const auto& aSecondary = mElementSlots[theSecondaryIdx];
+	if (aPrimary.mType == ElementType::None || aSecondary.mType == ElementType::None || aSecondary.mGauge < 35.0f)
+		return false;
+	return TryTriggerReactionPair(aPrimary.mType, aSecondary.mType, aPrimary.mType, true, theSource, theOwnerPlayerId);
+}
+
+int Zombie::CountAliveMetalArmor() const
+{
+	int aCount = 0;
+	if (mHelmHealth > 0 && (mHelmType == HELMTYPE_PAIL || mHelmType == HELMTYPE_FOOTBALL || mHelmType == HELMTYPE_DIGGER))
+		++aCount;
+	if (mExtraHelmHealth > 0 && (mExtraHelmType == HELMTYPE_PAIL || mExtraHelmType == HELMTYPE_FOOTBALL || mExtraHelmType == HELMTYPE_DIGGER))
+		++aCount;
+	if (mShieldHealth > 0 && (mShieldType == SHIELDTYPE_DOOR || mShieldType == SHIELDTYPE_LADDER))
+		++aCount;
+	return aCount;
+}
+
+float Zombie::ShockConductivityMultiplier() const
+{
+	const int aMetalCount = CountAliveMetalArmor();
+	float aMult = aMetalCount >= 2 ? 1.70f : (aMetalCount == 1 ? 1.35f : 1.00f);
+	const bool aWetEnv = mInPool || (mBoard && (mBoard->HasAcidRainMutator() ||
+		(mApp && mApp->IsRelayRoomMatch() && mApp->mRelay &&
+			mApp->mRelay->GetRoom().hasStage && mApp->mRelay->GetRoom().stage.lightning)));
+	if (aWetEnv)
+		aMult += 0.25f;
+	return std::min(aMult, 2.00f);
+}
+
+void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId)
+{
+	using Rules = ZombieElementComponent;
+	if (IsDeadOrDying() || !mHasHead)
+		return;
+	if (mElementReactions.mShockOverloadCd > 0)
+	{
+		mElementReactions.mShockedVulnTimer = std::max(mElementReactions.mShockedVulnTimer, Rules::ShockVulnTicks);
+		return;
+	}
+	mElementReactions.mShockOverloadCd = Rules::ShockOverloadCdTicks;
+
+	if (!HasEnemyHex(EnemyHex::UnyieldingMarch) && CanBeChilled() && !IsDeadOrDying() && !mMindControlled && !IsVaseDropTarget())
+	{
+		const int aParalyze = EnemyHexControlDuration(Rules::ShockParalyzeTicks);
+		mElementReactions.mShockParalyzeTimer = std::max(mElementReactions.mShockParalyzeTimer, aParalyze);
+		UpdateAnimSpeed();
+	}
+
+	std::vector<Zombie*> aHitList;
+	aHitList.push_back(this);
+	if (mBoard)
+	{
+		Zombie* aCurrent = this;
+		for (int aJump = 0; aJump < Rules::ShockMaxChains; ++aJump)
+		{
+			const Rect aCurRect = aCurrent->GetZombieRect();
+			const float aCurX = aCurRect.mX + aCurRect.mWidth * 0.5f;
+			const float aCurY = aCurRect.mY + aCurRect.mHeight * 0.5f;
+			Zombie* aBest = nullptr;
+			bool aBestPreferred = false;
+			float aBestDistSq = Rules::ShockChainRadiusPx * Rules::ShockChainRadiusPx + 1.0f;
+			for (Zombie* aCand : mBoard->mZombies)
+			{
+				if (!aCand || aCand->mDead || aCand->IsDeadOrDying() || aCand->mMindControlled ||
+					aCand->IsVaseDropTarget() || !aCand->IsOnBoard() || !aCand->EffectedByDamage(127U) ||
+					std::abs(aCand->mRow - aCurrent->mRow) > 1 ||
+					std::ranges::find(aHitList, aCand) != aHitList.end())
+					continue;
+				const Rect aCandRect = aCand->GetZombieRect();
+				const float aDx = (aCandRect.mX + aCandRect.mWidth * 0.5f) - aCurX;
+				const float aDy = (aCandRect.mY + aCandRect.mHeight * 0.5f) - aCurY;
+				const float aDistSq = aDx * aDx + aDy * aDy;
+				if (aDistSq > Rules::ShockChainRadiusPx * Rules::ShockChainRadiusPx)
+					continue;
+				const bool aPref = aCand->CountAliveMetalArmor() > 0 || aCand->mInPool;
+				if (!aBest || (aPref && !aBestPreferred) || (aPref == aBestPreferred && aDistSq < aBestDistSq))
+				{
+					aBest = aCand;
+					aBestPreferred = aPref;
+					aBestDistSq = aDistSq;
+				}
+			}
+			if (!aBest)
+				break;
+			const Rect aNextRect = aBest->GetZombieRect();
+			mBoard->AddLightningArcVfx(aCurX, aCurY,
+				aNextRect.mX + aNextRect.mWidth * 0.5f, aNextRect.mY + aNextRect.mHeight * 0.5f,
+				Color(255, 224, 64), 18);
+			aHitList.push_back(aBest);
+			aCurrent = aBest;
+		}
+	}
+
+	constexpr unsigned int aSplashFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_AREA_OR_PIERCING);
+	for (Zombie* aTarget : aHitList)
+	{
+		if (!aTarget || aTarget->mDead || aTarget->IsDeadOrDying() || aTarget->IsVaseDropTarget())
+			continue;
+		const int aDamage = aTarget->CountAliveMetalArmor() > 0
+			? AttributeResolution::ApplyIndependentMultiplier(Rules::ShockOverloadBaseDamage, Rules::ShockOverloadMetalMultiplier)
+			: Rules::ShockOverloadBaseDamage;
+		aTarget->TakeDamage(aDamage, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+		if (!aTarget->IsDeadOrDying() && aTarget->mHasHead)
+			aTarget->mElementReactions.mShockedVulnTimer = std::max(aTarget->mElementReactions.mShockedVulnTimer, Rules::ShockVulnTicks);
+	}
+}
+
+bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
+	bool theExtendPoison, bool theEnvironmental, ZombieID theReactionOrigin)
+{
+	using Rules = ZombieElementComponent;
+	if (IsVaseDropTarget() || thePercent <= 0 || mBodyHealth <= 0 || IsDeadOrDying() || !mHasHead || (mMindControlled && !theEnvironmental) ||
 		(mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;
 	if (theType == ElementType::Poison && theExtendPoison && mElement.IsActive(ElementType::Poison))
@@ -10244,6 +11365,10 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	}
 	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 || !CanBeFrozen()))
 		return false;
+	if (theType == ElementType::Shock && mElementReactions.mShockCdTimer > 0)
+		return false;
+	if (theType != ElementType::Shock && mElement.state == ElementState::Fatigue)
+		return false;
 
 	const auto& aDefinition = GetZombieDefinition(mZombieType);
 	const int aSusceptibility = 100 - std::clamp(aDefinition.mDebuffResistancePercent, 0, 100);
@@ -10251,7 +11376,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		100 - std::clamp(aDefinition.mFreezeResistancePercent, 0, 100) : 100;
 	const int aPercent = std::min(thePercent, 100);
 	int anIncrease = theEnvironmental ? aPercent * 100 : aPercent * aSusceptibility * anIceSusceptibility / 100;
-	if (theType == ElementType::Poison)
+	if (theType == ElementType::Poison && mElementReactions.mShockedVulnTimer <= 0)
 	{
 		const auto aHasMetalHelm = [](HelmType theHelm, int theHealth) {
 			return theHealth > 0 && (theHelm == HELMTYPE_PAIL || theHelm == HELMTYPE_FOOTBALL);
@@ -10261,32 +11386,66 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	}
 	if (HasEnemyHex(EnemyHex::ElementalWard))
 		anIncrease = anIncrease * 3 / 4;
-	if (!mElement.Add(theType, anIncrease))
+	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;
+	if (theType == ElementType::Shock)
+		aDeltaGauge *= ShockConductivityMultiplier();
+	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
+	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
 		return false;
 
-	mElement.state = ElementState::Active;
-	mElement.decayTicks = 0;
-	mElement.triggerPlant = theSource;
-	mElement.owner = !theEnvironmental && theOwnerPlayerId < 0 && mBoard ? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
-	if (theType == ElementType::Ice)
+	const int anOtherIdx = GetOtherSlotIndex(aSlotIdx);
+	const ElementType aSecondaryType = mElementSlots[anOtherIdx].mType;
+	const float aSecondaryGauge = mElementSlots[anOtherIdx].mGauge;
+	ClearElementSlot(aSlotIdx);
+
+	if (theType == ElementType::Shock)
 	{
-		mElement.ticks = Rules::IceDuration;
-		StartTimedFreeze(mElement.ticks);
-		return true;
-	}
-	if (theType == ElementType::Fire)
-	{
-		const int64_t aHealth = static_cast<int64_t>(mBodyHealth) + std::max(0, mHelmHealth) + mExtraHelmHealth;
-		const int64_t aTotal = std::min<int64_t>(1200, aHealth * (IsEliteOrGiant() ? 15 : 25) / 100);
-		mElement.ticks = Rules::FireDuration;
-		mElement.dotRemainingScaled = aTotal * Rules::DamageScale;
-		mElement.dotRateScaled = mElement.dotRemainingScaled / mElement.ticks;
+		mElementReactions.mShockCdTimer = static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
+			"shock_internal_cooldown_sec", 7.0, 0.0, ZombieElementReactions::MaxShockCdTicks / 100.0)));
+		TriggerShockOverload(theSource, theOwnerPlayerId);
 	}
 	else
 	{
-		mElement.ticks = Rules::PoisonDuration;
-		mElement.dotRateScaled = Rules::PoisonDamagePerTickScaled(mBodyMaxHealth, IsEliteOrGiant());
-		mElement.dotRemainingScaled = mElement.dotRateScaled * mElement.ticks;
+		mElement.type = theType;
+		mElement.gaugeBp = Rules::FullGauge;
+		mElement.state = ElementState::Active;
+		mElement.decayTicks = 0;
+		mElement.poisonExtendedTicks = 0;
+		mElement.dotCarryScaled = 0;
+		mElement.frostbite = false;
+		mElement.triggerPlant = theSource;
+		mElement.owner = !theEnvironmental && theOwnerPlayerId < 0 && mBoard ? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
+		if (theType == ElementType::Ice)
+		{
+			mElement.ticks = Rules::IceDuration;
+			mElement.dotRemainingScaled = 0;
+			mElement.dotRateScaled = 0;
+			StartTimedFreeze(mElement.ticks);
+		}
+		else if (theType == ElementType::Fire)
+		{
+			const int64_t aHealth = static_cast<int64_t>(mBodyHealth) + std::max(0, mHelmHealth) + mExtraHelmHealth;
+			const int64_t aTotal = std::min<int64_t>(1200, aHealth * (IsEliteOrGiant() ? 15 : 25) / 100);
+			mElement.ticks = Rules::FireDuration;
+			mElement.dotRemainingScaled = aTotal * Rules::DamageScale;
+			mElement.dotRateScaled = mElement.dotRemainingScaled / mElement.ticks;
+		}
+		else
+		{
+			mElement.ticks = Rules::PoisonDuration;
+			mElement.dotRateScaled = Rules::PoisonDamagePerTickScaled(mBodyMaxHealth, IsEliteOrGiant());
+			mElement.dotRemainingScaled = mElement.dotRateScaled * mElement.ticks;
+		}
+	}
+
+	if (aSecondaryType != ElementType::None && aSecondaryGauge >= 35.0f &&
+		TryTriggerReactionPair(theType, aSecondaryType, theType, true, theSource, theOwnerPlayerId, theReactionOrigin))
+	{
+		ClearElementSlot(anOtherIdx);
+	}
+	else if (theType == ElementType::Poison && mElementReactions.mShockedVulnTimer > 0 && mElementReactions.mElectroCorrodeCd <= 0)
+	{
+		TryTriggerReactionPair(ElementType::Poison, ElementType::Shock, ElementType::Poison, true, theSource, theOwnerPlayerId);
 	}
 	return true;
 }
@@ -10307,9 +11466,26 @@ void Zombie::LimitRestoredPoisonDamage()
 	mElement.dotRemainingScaled = aRate * mElement.ticks + mElement.dotCarryScaled;
 }
 
+void Zombie::MigrateLegacyElementSlot()
+{
+	if (mElement.state == ElementState::Idle && mElement.type != ElementType::None && mElement.gaugeBp > 0)
+	{
+		mElementSlots[0].mType = mElement.type;
+		mElementSlots[0].mGauge = std::clamp(static_cast<float>(mElement.gaugeBp) / 100.0f, 0.0f, 99.99f);
+		mElementSlots[0].mLastHitTick = CurrentElementTick() -
+			std::max(0, ZombieElementComponent::DecayDelay - mElement.decayTicks);
+		mElement.type = ElementType::None;
+		mElement.gaugeBp = 0;
+		mElement.decayTicks = 0;
+	}
+}
+
 void Zombie::RestoreElement(const ZombieElementComponent& theElement)
 {
 	mElement = theElement;
+	mElementSlots[0] = {};
+	mElementSlots[1] = {};
+	MigrateLegacyElementSlot();
 	LimitRestoredPoisonDamage();
 	if (mElement.IsActive(ElementType::Ice))
 		StartTimedFreeze(mElement.ticks, true);
@@ -10322,11 +11498,21 @@ void Zombie::UpdateElement()
 		--mElement.corrosionTicks;
 	if (mElement.mistSlowTicks > 0)
 		--mElement.mistSlowTicks;
-	if (mElement.state == ElementState::Idle)
+	const int aTick = CurrentElementTick();
+	for (int i = 0; i < 2; ++i)
 	{
-		mElement.AdvanceGauge();
-		return;
+		auto& aSlot = mElementSlots[i];
+		if (aSlot.mType == ElementType::None)
+			continue;
+		if (aTick - aSlot.mLastHitTick >= Rules::DecayDelay)
+		{
+			aSlot.mGauge = std::max(0.0f, aSlot.mGauge - 0.1f);
+			if (aSlot.mGauge <= 0.0f)
+				ClearElementSlot(i);
+		}
 	}
+	if (mElement.state == ElementState::Idle)
+		return;
 	if (mElement.state == ElementState::Fatigue)
 	{
 		if (--mElement.ticks == 0)
@@ -10339,9 +11525,11 @@ void Zombie::UpdateElement()
 	const bool anEnded = --mElement.ticks == 0;
 	const int64_t aScheduled = anEnded ? mElement.dotRemainingScaled :
 		std::min(mElement.dotRemainingScaled, mElement.dotRateScaled + mElement.dotCarryScaled);
-	const int aDamage = static_cast<int>(aScheduled / Rules::DamageScale);
+	int aDamage = static_cast<int>(aScheduled / Rules::DamageScale);
 	mElement.dotCarryScaled = static_cast<int>(aScheduled % Rules::DamageScale);
 	mElement.dotRemainingScaled -= static_cast<int64_t>(aDamage) * Rules::DamageScale;
+	if (mElement.type == ElementType::Poison && (mIceTrapCounter > 0 || mChilledCounter > 0))
+		aDamage = AttributeResolution::ApplyIndependentMultiplier(aDamage, 1.30);
 	ApplyElementDamage(aDamage, mElement.triggerPlant, mElement.owner, mElement.type);
 	if (anEnded && mElement.state == ElementState::Active)
 		EndEnemyHexElement();
@@ -10357,7 +11545,8 @@ void Zombie::SpreadElementPoison(SeedType theSource, int theOwnerPlayerId)
 		if (aTarget != this && std::abs(aTarget->mRow - mRow) <= 1 &&
 			std::abs(mBoard->PixelToGridXKeepOnBoard(aTarget->mX + aTarget->mWidth / 2, aTarget->mY) - aCol) <= 1 &&
 			aTarget->CanReceiveMushroomDamage() &&
-			aTarget->AddElement(ElementType::Poison, ZombieElementComponent::SpreadPercent, theSource, theOwnerPlayerId) &&
+			aTarget->AddElement(ElementType::Poison, ZombieElementComponent::SpreadPercent, theSource, theOwnerPlayerId,
+				false, false, mBoard->ZombieGetID(this)) &&
 			mApp->mRelay && !mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 			mApp->mRelay->InheritPoisonCredit(mBoard->ZombieGetID(aTarget), mBoard->ZombieGetID(this),
 				theSource, theOwnerPlayerId);
@@ -10431,6 +11620,8 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 		return;
 
 	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH;
+	if (mElementReactions.mShockedVulnTimer > 0)
+		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, ZombieElementComponent::ShockVulnMultiplier);
 	theDamage = ApplyEnemyHexDamage(theDamage, false);
 	// Poison starts at the outer helmet, without running direct-hit modifiers or reactions.
 	if (theType == ElementType::Poison)
@@ -10458,7 +11649,8 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 }
 
 void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag, unsigned int theDamageFlags,
-	int theBurnBuildupPercent, int theOwnerPlayerId, int theSourcePlantId, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile)
+	int theBurnBuildupPercent, int theOwnerPlayerId, int theSourcePlantId, const PlantDamageCritSnapshot* theCritSnapshot,
+	const Projectile* theProjectile, ZombieID theReactionOrigin)
 {
 	if (IsVaseDropTarget())
 	{
@@ -10467,14 +11659,41 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	}
 	if (mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))
 		return;
-	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
+	if (IsDeadOrDying())
 		return;
 	const bool aCritical = TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
 
 	const int aDirectDamage = HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile)
-		? AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier) : theDamage;
-	const auto aVulnerability = 1.0 + (mElement.IsActive(ElementType::Poison) ? 0.10 : 0.0) +
-		(mElement.corrosionTicks > 0 ? 0.20 : 0.0);
+		? AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier()) : theDamage;
+	if (mIsBlindBox)
+	{
+		if (aDirectDamage <= 0)
+			return;
+		if (mBodyHealth - aDirectDamage <= 0)
+		{
+			const int aOverflow = aDirectDamage - mBodyHealth;
+			RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, 0, false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
+			BreakBlindBox(aOverflow, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+				theSourcePlantId, theCritSnapshot, theProjectile, true);
+			if (aCritical)
+			{
+				LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+				NotifyPlantDamageCrit(theSource, theSourcePlantId, aDirectDamage);
+			}
+			return;
+		}
+		TakeDamage(aDirectDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile, theReactionOrigin);
+		if (aCritical)
+		{
+			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+			NotifyPlantDamageCrit(theSource, theSourcePlantId, aDirectDamage);
+		}
+		return;
+	}
+	const auto aVulnerability = (1.0 + (mElement.IsActive(ElementType::Poison) ? 0.10 : 0.0) +
+		(mElement.corrosionTicks > 0 ? 0.20 : 0.0)) *
+		(mElementReactions.mShockedVulnTimer > 0 ? ZombieElementComponent::ShockVulnMultiplier : 1.0);
 	const int aFinalDamage = AttributeResolution::ApplyIndependentMultiplier(aDirectDamage, aVulnerability *
 		(theDamageTag == DamageTag::Fire && mElement.IsActive(ElementType::Fire) ? ZombieElementComponent::BurningFireMultiplier : 1.0));
 
@@ -10483,12 +11702,17 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		((!mEnemyHexBarrierTriggered || mEnemyHexBarrierHealth > 0) && HasEnemyHex(EnemyHex::EmergencyBarrier)) ||
 		((TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING) || theDamageTag == DamageTag::Explosive) &&
 			HasEnemyHex(EnemyHex::DeflectiveArmor)) ||
-		(theDamageTag == DamageTag::Fire && mElement.state == ElementState::Active && mElement.type != ElementType::Fire))
+		(theDamageTag == DamageTag::Fire && mElement.state == ElementState::Active && mElement.type != ElementType::Fire) ||
+		(theSource == SEED_JALAPENO && FindElementSlot(ElementType::Ice) >= 0 &&
+			mElementSlots[FindElementSlot(ElementType::Ice)].mGauge >= 35.0f))
 	{
 		TakeDamage(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
-			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile);
+			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile, theReactionOrigin);
 		if (aCritical)
+		{
+			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
 			NotifyPlantDamageCrit(theSource, theSourcePlantId, aFinalDamage);
+		}
 		return;
 	}
 
@@ -10513,8 +11737,13 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	if (aKillSource != SEED_NONE && mBoard &&
 		TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK)))
 		mBoard->RecordTapDanceHit(theSourcePlantId);
-	if (aKillSource != SEED_NONE && mBoard && mHasHead && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
-		mBoard->ReportRelayKill(this);
+	if (aKillSource != SEED_NONE && mBoard && mHasHead)
+	{
+		if (mBoard->IsLocalPlantOwner(theOwnerPlayerId))
+			mBoard->ReportRelayKill(this);
+		else if (aKillSource == SEED_HYPNOSHROOM && theOwnerPlayerId > 0)
+			mBoard->ReportRelayCharmKill(this, theOwnerPlayerId);
+	}
 
 	// Burn instant-kill is a lethal decision point too; contagion must fire
 	// before the various burn death sub-paths remove the zombie.
@@ -10564,6 +11793,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		}
 
 		mZombiePhase = ZombiePhase::PHASE_ZOMBIE_BURNED;
+		ClearDeathStatus();
 		mPhaseCounter = 300;
 		mJustGotShotCounter = 0;
 		RecordStarKill(aKillSource, theOwnerPlayerId);
@@ -10661,7 +11891,10 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		BobsledBurn(theSource);
 	}
 	if (aCritical)
+	{
+		LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
 		NotifyPlantDamageCrit(theSource, theSourcePlantId, aFinalDamage);
+	}
 }
 
 void Zombie::AttachShield()
@@ -10759,7 +11992,7 @@ void Zombie::ReanimShowTrack(const char* theTrackName, int theRenderGroup)
 	}
 }
 
-void Zombie::PlayDeathAnim(unsigned int theDamageFlags)
+void Zombie::PlayDeathAnim(unsigned int theDamageFlags, bool theAshDeath)
 {
 	SpreadPoisonOnDeath();
 	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED)
@@ -10783,17 +12016,8 @@ void Zombie::PlayDeathAnim(unsigned int theDamageFlags)
 	}
 
 	if (mIceTrapCounter > 0)
-	{
 		AddAttachedParticle(75, 106, ParticleEffect::PARTICLE_ICE_TRAP_RELEASE);
-		mIceTrapCounter = 0;
-	}
-	mButteredCounter = std::min(mButteredCounter, 0);
-	if (mYuckyFace)
-	{
-		ShowYuckyFace(false);
-		mYuckyFace = false;
-		mYuckyFaceCounter = 0;
-	}
+	ClearDeathStatus();
 
 	if (TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_LEAVE_BODY)))
 	{
@@ -10822,6 +12046,14 @@ void Zombie::PlayDeathAnim(unsigned int theDamageFlags)
 		mSpecialHeadReanimID = ReanimationID::REANIMATIONID_NULL;
 	}
 
+	const auto aGroundPhase = mThrowMotion == ZombieThrowMotion::None ? mZombiePhase : mPhaseBeforeThrow;
+	mDeathBoxPending = mZombieType == ZOMBIE_JACK_IN_THE_BOX && aGroundPhase == PHASE_JACK_IN_THE_BOX_RUNNING &&
+		!theAshDeath && HasEnemyHex(EnemyHex::JackDeathBox);
+	if (mThrowMotion != ZombieThrowMotion::None)
+	{
+		mThrowMotion = ZombieThrowMotion::None;
+		mAltitude = IsOnHighGround() ? HIGH_GROUND_HEIGHT : 0.0f;
+	}
 	mVelX = 0.0f;
 	mZombiePhase = ZombiePhase::PHASE_ZOMBIE_DYING;
 	if (mZombieHeight == ZombieHeight::HEIGHT_ZOMBIQUARIUM)
@@ -10877,12 +12109,12 @@ void Zombie::PlayDeathAnim(unsigned int theDamageFlags)
 		aDeathTrackName = "anim_waterdeath";
 		ReanimIgnoreClipRect("Zombie_duckytube", false);
 	}
-	else if (aDeathAnimHit == 99 && aBodyReanim->TrackExists("anim_superlongdeath") && aCanDoSuperLongDeath && mChilledCounter == 0 && mBoard->CountZombiesOnScreen() <= 5)
+	else if (!mDeathBoxPending && aDeathAnimHit == 99 && aBodyReanim->TrackExists("anim_superlongdeath") && aCanDoSuperLongDeath && mChilledCounter == 0 && mBoard->CountZombiesOnScreen() <= 5)
 	{
 		aDeathAnimRate = 14.0f;
 		aDeathTrackName = "anim_superlongdeath";
 	}
-	else if (aDeathAnimHit > 50 && aBodyReanim->TrackExists("anim_death2"))
+	else if (!mDeathBoxPending && aDeathAnimHit > 50 && aBodyReanim->TrackExists("anim_death2"))
 	{
 		aDeathTrackName = "anim_death2";
 	}
@@ -10929,14 +12161,67 @@ void Zombie::DoDaisies()
 	mApp->AddPvzpParticle(mX + aOffsetX, mY + aOffsetY, aRenderPosition, ParticleEffect::PARTICLE_ZOMBIE_DAISIES);
 }
 
+void Zombie::ClearDeathStatus()
+{
+	mElement = {};
+	mElementSlots[0] = {};
+	mElementSlots[1] = {};
+	mElementReactions = {};
+	mHasIceShroomAftershock = false;
+	mIceShroomOwnerPlayerId = -1;
+	mIceShroomDamageBonusPercent = 0;
+	mIceShroomRelaySequence = 0;
+	mIceTrapCounter = mChilledCounter = mButteredCounter = mPlantStunTimer = 0;
+	mFrostPulseCooldown = 0;
+	kelpSlowTimer = spikeSlowTimer = 0;
+	mGarlicWeakTimer = mCorrodedTimer = mCorrodeBonusPercent = mCorrodeArmorExtraPercent = 0;
+	mDeathMarks = 0;
+	if (mYuckyFace && mApp->ReanimationTryToGet(mBodyReanimID))
+		ShowYuckyFace(false);
+	mYuckyFace = false;
+	mYuckyFaceCounter = 0;
+}
+
+void Zombie::ExplodeDeathBox()
+{
+	mDeathBoxPending = false;
+	const int aOffset = ActiveGameConfig::Int("enemy_hexes.jack_death_box.offset_px", -70, -240, 0);
+	const auto aMultiplier = ActiveGameConfig::Number("enemy_hexes.jack_death_box.damage_multiplier", 1.0, 0.0, 10.0);
+	const int aX = std::max(0, mX + mWidth / 2 + aOffset);
+	float aBoxX = 0.0f;
+	float aBoxY = mPosY + mHeight * 0.5f;
+	if (auto* aBody = mApp->ReanimationTryToGet(mBodyReanimID);
+		aBody && aBody->TrackExists("Zombie_jackbox_box"))
+		GetTrackPosition("Zombie_jackbox_box", aBoxX, aBoxY);
+	const int aY = static_cast<int>(std::lround(aBoxY));
+	if (aMultiplier > 0.0)
+	{
+		const int aDamage = AttributeResolution::ApplyIndependentMultiplier(1800, aMultiplier);
+		mBoard->KillAllPlantsInRadius(aX, aY, JACK_IN_THE_BOX_PLANT_RADIUS, this, aDamage);
+		mBoard->KillAllZombiesInRadius(mRow, aX, aY, JACK_IN_THE_BOX_ZOMBIE_RADIUS, 1, true, 255,
+			aDamage, SEED_NONE, 1.0, 0, -1, DamageTag::Explosive);
+	}
+	mApp->AddPvzpParticle(aX, aY, Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 0), PARTICLE_JACKEXPLODE);
+	mApp->PlayFoley(FOLEY_EXPLOSION);
+	mBoard->ShakeBoard(4, -6);
+	if (mApp->IsScaryPotterLevel())
+		mBoard->mChallenge->ScaryPotterJackExplode(aX, aY);
+}
+
 void Zombie::UpdateDeath()
 {
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
-	if (aBodyReanim == nullptr)
+	if (aBodyReanim == nullptr || aBodyReanim->mDead)
 	{
 		DieNoLoot();
 		return;
 	}
+
+	if (mDeathBoxPending && aBodyReanim->ShouldTriggerTimedEvent(JACK_DEATH_FALL_TIME))
+		ExplodeDeathBox();
+
+	if (aBodyReanim->mAnimRate <= 0.0f)
+		aBodyReanim->mAnimRate = mOriginalAnimRate > 0.0f ? mOriginalAnimRate : 24.0f;
 
 	if (mZombieHeight == ZombieHeight::HEIGHT_FALLING)
 	{
@@ -11017,7 +12302,7 @@ void Zombie::UpdateDeath()
 			break;
 
 		case ZombieType::ZOMBIE_JACK_IN_THE_BOX:
-			aFallTime = 0.64f;
+			aFallTime = JACK_DEATH_FALL_TIME;
 			break;
 
 		case ZombieType::ZOMBIE_BALLOON:
@@ -12540,4 +13825,207 @@ void Zombie::SetupWaterTrack(const char* theTrackName)
 	aTrackInstance->mIgnoreExtraAdditiveColor = true;
 	aTrackInstance->mIgnoreColorOverride = true;
 	aTrackInstance->mIgnoreClipRect = true;
+}
+
+int Zombie::BlindBoxShellHealth()
+{
+	return ActiveGameConfig::Int("blind_box.shell_health", DefaultBlindBoxShellHealth, 1, 100000);
+}
+
+void Zombie::ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp, int theRealBodyMaxHealth)
+{
+	PVZP_ASSERT(mZombieType == ZOMBIE_NORMAL);
+	mIsBlindBox = true;
+	mBlindBoxSunEgg = theSunEgg;
+	mBlindBoxRealType = theRealType;
+	mBlindBoxRealHelmType = theRealHelm;
+	mBlindBoxRealExtraHelmType = theRealExtraHelm;
+	mBlindBoxRealShieldType = theRealShield;
+	mBlindBoxRealBodyMaxHealth = theRealBodyMaxHealth;
+
+	mBodyMaxHealth = BlindBoxShellHealth();
+	mBodyHealth = theShellHp == 0 ? mBodyMaxHealth : std::clamp(theShellHp, 1, mBodyMaxHealth);
+	mHelmType = HelmType::HELMTYPE_NONE;
+	mHelmHealth = 0;
+	mHelmMaxHealth = 0;
+	mExtraHelmType = HelmType::HELMTYPE_NONE;
+	mExtraHelmHealth = 0;
+	mShieldType = ShieldType::SHIELDTYPE_NONE;
+	mShieldHealth = 0;
+	mShieldMaxHealth = 0;
+	mFlyingHealth = 0;
+	mFlyingMaxHealth = 0;
+	mHasObject = false;
+	mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+	mZombieHeight = ZombieHeight::HEIGHT_ZOMBIE_NORMAL;
+
+	ReanimShowPrefix("anim_head", RENDER_GROUP_HIDDEN);
+	ReanimShowPrefix("anim_hair", RENDER_GROUP_HIDDEN);
+	ReanimShowPrefix("anim_jaw", RENDER_GROUP_HIDDEN);
+	ReanimShowPrefix("anim_tongue", RENDER_GROUP_HIDDEN);
+}
+
+bool Zombie::GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const
+{
+	auto* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
+	if (!mIsBlindBox || !mHasHead || !IMAGE_SCARY_POT || !aBodyReanim || aBodyReanim->mDead ||
+		!aBodyReanim->TrackExists("anim_head1"))
+		return false;
+	SexyTransform2D aHead;
+	aBodyReanim->GetTrackMatrix(aBodyReanim->FindTrackIndex("anim_head1"), aHead);
+	SexyTransform2D aVase;
+	PvzpScaleRotateTransformMatrix(aVase, 0.0f, -5.0f, 0.0f, 0.62f, 0.62f);
+	SexyMatrix3Multiply(theMatrix, aHead, aVase);
+	return true;
+}
+
+void Zombie::DrawBlindBoxVase(Graphics* g, const SexyMatrix3& theMatrix, const Color& theTint, const Color& theFlash)
+{
+	if (!IMAGE_SCARY_POT || IMAGE_SCARY_POT->mNumCols < 3 || IMAGE_SCARY_POT->mNumRows < 2)
+		return;
+	const int aWidth = IMAGE_SCARY_POT->GetCelWidth();
+	const int aHeight = IMAGE_SCARY_POT->GetCelHeight();
+	const Rect aSource(aWidth * 2, aHeight, aWidth, aHeight);
+	Graphics aDraw(*g);
+	aDraw.SetColorizeImages(true);
+	aDraw.SetColor(theTint);
+	aDraw.DrawImageMatrix(IMAGE_SCARY_POT, theMatrix, aSource);
+	if (theFlash.mAlpha != 0)
+	{
+		Color aFlash = theFlash;
+		aFlash.mAlpha = ColorComponentMultiply(aFlash.mAlpha, theTint.mAlpha);
+		aDraw.SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+		aDraw.SetColor(aFlash);
+		aDraw.DrawImageMatrix(IMAGE_SCARY_POT, theMatrix, aSource);
+	}
+}
+
+void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag,
+	int theOwnerPlayerId, int theSourcePlantId, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, bool theFromBurn)
+{
+	if (!mIsBlindBox || mDead || !mBoard)
+		return;
+
+	const float aPosX = mPosX;
+	const float aPosY = mPosY;
+	const int aRow = mRow;
+	const int aFromWave = mFromWave;
+	const bool aVariant = mVariant;
+	const bool aInPool = mInPool;
+	const bool aOnHighGround = mOnHighGround;
+	const bool aMindControlled = mMindControlled;
+	const int aCharmOwnerSeat = mCharmOwnerSeat;
+	const int aHypnoHealthPercent = mHypnoHealthPercent;
+	const int aHypnoDamagePercent = mHypnoDamagePercent;
+	const bool aSunEgg = mBlindBoxSunEgg;
+	const ZombieType aRealType = mBlindBoxRealType;
+	const HelmType aRealHelm = mBlindBoxRealHelmType;
+	const HelmType aRealExtraHelm = mBlindBoxRealExtraHelmType;
+	const ShieldType aRealShield = mBlindBoxRealShieldType;
+	const int aRealBodyMaxHealth = mBlindBoxRealBodyMaxHealth;
+
+	mIsBlindBox = false;
+	ClearDeathStatus();
+
+	mApp->PlaySample(SOUND_VASE_BREAKING);
+	const int aBreakOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, aRow, 2);
+	mApp->AddPvzpParticle(aPosX + 40.0f, aPosY + 40.0f, aBreakOrder, ParticleEffect::PARTICLE_VASE_SHATTER);
+
+	if (aSunEgg)
+	{
+		const int aBigSuns = RandRangeInt(2, 3);
+		for (int i = 0; i < aBigSuns; ++i)
+		{
+			mBoard->AddCoin(static_cast<int>(aPosX) + 18 + i * 18, static_cast<int>(aPosY) + 30,
+				CoinType::COIN_LARGESUN, CoinMotion::COIN_MOTION_COIN);
+		}
+		if (!aMindControlled)
+		{
+			RecordStarKill(theSource, theOwnerPlayerId);
+			if (mApp->mRelay)
+				mApp->mRelay->ReportKill(*this);
+		}
+		DieNoLoot();
+		return;
+	}
+
+	if (mBoard->mZombies.mSize < mBoard->mZombies.mMaxSize &&
+		aRealType >= ZombieType::ZOMBIE_NORMAL && aRealType < ZombieType::NUM_ZOMBIE_TYPES)
+	{
+		Zombie* aReal = mBoard->mZombies.DataArrayAlloc();
+		const bool aWalkingBobsled = aRealType == ZombieType::ZOMBIE_BOBSLED;
+		aReal->ZombieInitialize(aRow, aRealType, aVariant, nullptr, aFromWave, aWalkingBobsled);
+		aReal->mPosX = aPosX;
+		aReal->mPosY = aPosY;
+		aReal->mX = static_cast<int>(aPosX);
+		aReal->mY = static_cast<int>(aPosY);
+		aReal->mInPool = aInPool;
+		aReal->mOnHighGround = aOnHighGround;
+		aReal->mMindControlled = aMindControlled;
+		aReal->mCharmOwnerSeat = aCharmOwnerSeat;
+		aReal->mHypnoHealthPercent = aHypnoHealthPercent;
+		aReal->mHypnoDamagePercent = aHypnoDamagePercent;
+
+		if (aRealBodyMaxHealth > 0)
+		{
+			aReal->mBodyHealth = aRealBodyMaxHealth;
+			aReal->mBodyMaxHealth = aRealBodyMaxHealth;
+		}
+		else if (mApp->IsRelayRoomMatch() && aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+		{
+			const auto& aRoom = mApp->mRelay->GetRoom();
+			if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
+			{
+				const float aMult = 1.0f + 0.05f * static_cast<float>(aRoom.stage.participants - 1);
+				aReal->mBodyHealth = std::max(1, static_cast<int>(std::lround(aReal->mBodyHealth * aMult)));
+				aReal->mBodyMaxHealth = aReal->mBodyHealth;
+			}
+		}
+
+		if (aRealHelm != HELMTYPE_NONE || aRealExtraHelm != HELMTYPE_NONE || aRealShield != SHIELDTYPE_NONE)
+			aReal->EquipLayeredArmor(aRealHelm, aRealExtraHelm, aRealShield);
+		if (aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+			aReal->InitializeEnemyHexes();
+
+		if (aRealType == ZombieType::ZOMBIE_DIGGER)
+		{
+			const int aCol = mBoard->PixelToGridX(static_cast<int>(aPosX), static_cast<int>(aPosY));
+			if (aCol <= 0 || aPosX < LAWN_XMIN + LAWN_TILE_WIDTH)
+			{
+				aReal->mAltitude = -120.0f;
+				aReal->mZombiePhase = ZombiePhase::PHASE_DIGGER_RISING;
+				aReal->mPhaseCounter = 130;
+				aReal->PlayZombieReanim("anim_drill", ReanimLoopType::REANIM_LOOP, 0, 20.0f);
+				mApp->PlayFoley(FoleyType::FOLEY_DIRT_RISE);
+				mApp->PlayFoley(FoleyType::FOLEY_WAKEUP);
+				AttachmentDetachCrossFadeParticleType(aReal->mAttachmentID, ParticleEffect::PARTICLE_DIGGER_TUNNEL, nullptr);
+				aReal->StopZombieSound();
+				mApp->AddPvzpParticle(aReal->mPosX + 60.0f, aReal->mPosY + 118.0f, aReal->mRenderOrder + 1, ParticleEffect::PARTICLE_DIGGER_RISE);
+				if (Reanimation* aDirtReanim = mApp->AddReanimation(aReal->mPosX + 13.0f, aReal->mPosY + 97.0f, aReal->mRenderOrder + 1, ReanimationType::REANIM_DIGGER_DIRT))
+					aDirtReanim->mAnimRate = 24.0f;
+			}
+		}
+		else if (aInPool && (aRealType == ZombieType::ZOMBIE_SNORKEL || aRealType == ZombieType::ZOMBIE_DOLPHIN_RIDER))
+		{
+			aReal->mZombiePhase = aRealType == ZombieType::ZOMBIE_SNORKEL
+				? ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL
+				: ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
+		}
+
+		if (theOverflowDamage > 0)
+		{
+			if (theFromBurn)
+			{
+				aReal->ApplyBurn(theOverflowDamage, theSource, theDamageTag, theDamageFlags, 0,
+					theOwnerPlayerId, theSourcePlantId, nullptr, theProjectile);
+			}
+			else
+			{
+				aReal->TakeDamage(theOverflowDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+					0, 0, -1, 0, false, theSourcePlantId, 0, true, nullptr, theProjectile);
+			}
+		}
+	}
+
+	DieNoLoot();
 }

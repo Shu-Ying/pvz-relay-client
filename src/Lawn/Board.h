@@ -43,6 +43,8 @@
 #include "System/PlantStatusView.h"
 #include "System/AcidRain.h"
 
+namespace LawnEnvironment { struct Fog; struct Rain; }
+
 using namespace Sexy;
 
 constexpr const int MAX_GRID_SIZE_X = 9;
@@ -217,6 +219,25 @@ public:
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
 	std::unordered_map<unsigned int, int> mPortalMowerRows;
 	int mRelayPortalLayout = 0;
+	static constexpr int FriendlyIceLifetime = 450;
+	struct FriendlyIceSegment
+	{
+		float startX = 0.0f;
+		float endX = 0.0f;
+		int timer = 0;
+		bool growing = false;
+		unsigned int ownerProjectileId = 0;
+		uint64_t order = 0;
+	};
+	struct IceBlastEffect
+	{
+		float x = 0.0f;
+		float y = 0.0f;
+		int timer = 0;
+	};
+	std::array<std::array<FriendlyIceSegment, 4>, MAX_GRID_SIZE_Y> mFriendlyIce{};
+	std::array<IceBlastEffect, 8> mIceBlasts{};
+	uint64_t mFriendlyIceOrder = 0;
 	int mVaseDropCountdown = 0;
 	std::unordered_map<ZombieID, uint32_t> mVaseDropHasteUntil;
 	int mAcidRainUntilStart = 0;
@@ -246,6 +267,35 @@ public:
 		uint32_t mStartTick;
 	};
 	std::vector<PlantingStars>       mPlantingStars;
+	struct CharmArrivalPulse
+	{
+		int mRow;
+		bool mFromLeft;
+		uint32_t mStartTick;
+	};
+	std::vector<CharmArrivalPulse>   mCharmArrivalPulses;
+	struct LightningArcVfx
+	{
+		float x1 = 0.0f;
+		float y1 = 0.0f;
+		float x2 = 0.0f;
+		float y2 = 0.0f;
+		Color color;
+		int timer = 0;
+		int maxTimer = 18;
+	};
+	std::vector<LightningArcVfx>     mLightningArcs;
+	struct ReactionVfx
+	{
+		enum class Kind : uint8_t { Superconduct, Overload, FrostPoison, PyroPoison };
+		Kind kind = Kind::Superconduct;
+		float x = 0.0f;
+		float y = 0.0f;
+		float radius = 0.0f;
+		int timer = 0;
+		int maxTimer = 20;
+	};
+	std::vector<ReactionVfx>         mReactionVfxs;
 	int32_t							mMeltedIceColumns[MAX_GRID_SIZE_Y]{};
 	std::unique_ptr<Challenge>			mChallenge;
 	bool							mPaused;
@@ -380,11 +430,14 @@ public:
 	float                   VaseDropMoveMultiplier(Zombie* theZombie);
 	bool                    HasAcidRainMutator() const;
 	bool                    HasRandomProjectilesMutator() const;
+	bool                    HasBlindBoxMutator() const;
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
 	void                    ApplyAcidRainPulse();
 	void                    DrawAcidRain(Graphics* g);
+	LawnEnvironment::Rain   AcidRainVisual() const;
+	int                     RelayLightningDarkAlpha() const;
 	bool                    CanAcidRainHitPlant(Plant* thePlant);
 	bool                    CanAcidRainHitZombie(Zombie* theZombie);
 	bool                    IsGoldenSunflower(Plant* thePlant);
@@ -462,7 +515,7 @@ public:
 	int                             StarRatePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             StarDamagePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             RelayPlantHealth(int theHealth, SeedType thePlant, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
-	int                             RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater = false) const;
+	int                             RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater = false, int theSlotReducePercent = 0) const;
 	int                             RelayPlantRadius(int theBaseRadius, SeedType thePlant, int theStarLevelOverride = -1) const;
 	bool                            RelayPeaDoubleShot(SeedType thePlant) const;
 	bool                            RelayPeaChaos(SeedType thePlant) const;
@@ -562,6 +615,14 @@ public:
 	void							FadeOutLevel();
 	void							DrawFadeOut(Graphics* g);
 	void							DrawIce(Graphics* g, int theGridY);
+	void                            ClearFriendlyIce();
+	void                            StartFriendlyIce(Projectile* theProjectile, float theStartX);
+	void                            ExtendFriendlyIce(Projectile* theProjectile);
+	void                            UpdateFriendlyIce();
+	bool                            HasFriendlyIceAt(int theRow, float theX) const;
+	void                            DrawFriendlyIce(Graphics* g, int theRow);
+	void                            AddIceBlast(float theX, float theY, int theRow);
+	void                            DrawIceBlasts(Graphics* g);
 	void							DrawIceStrip(Graphics* g, int theGridY);
 	void							MeltIceRow(int theRow);
 	bool							IsIceAt(int theGridX, int theGridY);
@@ -574,8 +635,9 @@ public:
 	bool					CanAddBobSled();
 	void					ShakeBoard(int theShakeAmountX, int theShakeAmountY);
 	int								CountUntriggerLawnMowers();
-	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave);
+	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
 	Zombie* AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);
+	Zombie* AddBlindBoxZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);
 	bool					IsPoolSquare(int theGridX, int theGridY);
 	void							PickZombieWaves();
 	void							StopAllZombieSounds();
@@ -591,7 +653,15 @@ public:
 	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount);
 	bool							HasBattleAugmentButton() const;
 	void							DrawRelayProgress(Graphics* g);
+	void							DrawCharmArrivalPulses(Graphics* g);
+	void							AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks = 18);
+	void							DrawLightningArcs(Graphics* g);
+	void							AddReactionVfx(ReactionVfx::Kind theKind, float theX, float theY, float theRadius, int theTicks);
+	void							DrawReactionVfxs(Graphics* g);
+	void							NotifyCharmReinforcement(int theRow, bool theFromLeft);
+	void							NotifyCharmKillXp(int theSourceSeat, uint32_t theXpAmount);
 	void							ReportRelayKill(Zombie* theZombie);
+	void							ReportRelayCharmKill(Zombie* theZombie, int theOwnerSeat);
 	void							DrawRelaySpectatorControls(Graphics* g);
 	bool							HandleRelaySpectatorClick(int x, int y, int theClickCount);
 	void							DrawPlantStatus(Graphics* g);
@@ -607,7 +677,7 @@ public:
 	int								mPlantStatusDetail = -1;
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
-	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker);
+	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker, int theDamage = 0);
 	void							KillAllPlantsInRow(int theRow, Zombie* theAttacker);
 	void							SquishPlantsInTiles(const Rect& theTiles, Zombie* theAttacker);
 	Plant*							GetPumpkinAt(int theGridX, int theGridY);
@@ -663,7 +733,7 @@ public:
 	int					CountPlantByType(SeedType theSeedType);
 	bool							PlantingRequirementsMet(SeedType theSeedType);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
-	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr);
+	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr, int theOwnerPlayerId = -1);
 	int					GetSeedBankExtraWidth(int thePacketCount = 0);
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
@@ -700,7 +770,7 @@ public:
 	void							InitLawnMowers(unsigned theUsedRows = 0);
 	bool					IsPlantInCursor();
 	void							HighlightPlantsForMouse(int theMouseX, int theMouseY, const HitResult* theHitResult);
-	void							ClearFogAroundPlant(Plant* thePlant, int theHorizontalRadius, int theVerticalRadius);
+	LawnEnvironment::Fog			FogVisual();
 	bool							HasVisibleFog();
 	void					RemoveParticleByType(ParticleEffect theEffectType);
 	GridItem*			GetScaryPotAt(int theGridX, int theGridY);

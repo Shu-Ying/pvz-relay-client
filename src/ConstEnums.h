@@ -259,14 +259,16 @@ enum DamageFlags : int32_t
 	DAMAGE_PLANT_ATTACK = 9,
 	DAMAGE_PLANT_DIRECT = 10, // Direct plant hits that do not use legacy plant-attack triggers.
 	DAMAGE_CAN_PLANT_CRIT = 11,
-	DAMAGE_AREA_OR_PIERCING = 12
+	DAMAGE_AREA_OR_PIERCING = 12,
+	DAMAGE_PYRO_TICK = 13
 };
 enum class DamageTag : int32_t
 {
 	Normal = 0,
 	Fire = 1,
 	Explosive = 2,
-	Poison = 3
+	Poison = 3,
+	Shock = 4
 };
 enum DamageRangeFlags : int32_t
 {
@@ -336,6 +338,7 @@ enum Dialogs : int32_t
 	DIALOG_ZOMBATAR_DELETE,                     // 52
 	DIALOG_RELAY,
 	DIALOG_RELAY_LOBBY,
+	DIALOG_RELAY_UPDATE,
 	DIALOG_ALMANAC_STAR_EFFECTS,
 	DIALOG_AUGMENT_TEST,
 	DIALOG_CLIENT_SHORTCUTS,

@@ -1,7 +1,9 @@
+#include "ActiveGameConfig.h"
 #include "PlantStars.h"
 #include "../../GameConstants.h"
 
 #include <algorithm>
+#include <string>
 
 namespace
 {
@@ -450,15 +452,183 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 	}
 }
 
+namespace
+{
+struct StarIntField
+{
+	const char* name;
+	int PlantStarTier::* member;
+	int maximum;
+};
+
+constexpr StarIntField StarIntFields[] = {
+	{"ratePercent", &PlantStarTier::ratePercent, 1000},
+	{"damagePercent", &PlantStarTier::damagePercent, 1000},
+	{"chilledDamagePercent", &PlantStarTier::chilledDamagePercent, 1000},
+	{"healthPercent", &PlantStarTier::healthPercent, 1000},
+	{"cooldownReducePercent", &PlantStarTier::cooldownReducePercent, 99},
+	{"armTimeReducePercent", &PlantStarTier::armTimeReducePercent, 99},
+	{"radiusPercent", &PlantStarTier::radiusPercent, 1000},
+	{"initialArmor", &PlantStarTier::initialArmor, 100000},
+	{"bigPeaChancePercent", &PlantStarTier::bigPeaChancePercent, 100},
+	{"miniCherryChancePercent", &PlantStarTier::miniCherryChancePercent, 100},
+	{"potatoRearmChancePercent", &PlantStarTier::potatoRearmChancePercent, 100},
+	{"burstFocusDamagePercent", &PlantStarTier::burstFocusDamagePercent, 1000},
+	{"rangeBonusPx", &PlantStarTier::rangeBonusPx, 100000},
+	{"growTimeReducePercent", &PlantStarTier::growTimeReducePercent, 99},
+	{"matureSunValue", &PlantStarTier::matureSunValue, 100000},
+	{"crowdDamagePercent", &PlantStarTier::crowdDamagePercent, 1000},
+	{"corrodeBonusPercent", &PlantStarTier::corrodeBonusPercent, 1000},
+	{"corrodeArmorExtraPercent", &PlantStarTier::corrodeArmorExtraPercent, 1000},
+	{"graveSunValue", &PlantStarTier::graveSunValue, 100000},
+	{"hypnoHealthPercent", &PlantStarTier::hypnoHealthPercent, 100},
+	{"hypnoDamagePercent", &PlantStarTier::hypnoDamagePercent, 100},
+	{"longRangeDamagePercent", &PlantStarTier::longRangeDamagePercent, 1000},
+	{"longRangePx", &PlantStarTier::longRangePx, 100000},
+	{"hideDamageReducePercent", &PlantStarTier::hideDamageReducePercent, 99},
+	{"damageFlat", &PlantStarTier::damageFlat, 100000},
+	{"craterDurationReducePercent", &PlantStarTier::craterDurationReducePercent, 99},
+	{"lilyHealIntervalTicks", &PlantStarTier::lilyHealIntervalTicks, 100000},
+	{"lilyHealPercent", &PlantStarTier::lilyHealPercent, 1000},
+	{"lilyHealMinAmount", &PlantStarTier::lilyHealMinAmount, 100000},
+	{"lilyAuraPerAdjPercent", &PlantStarTier::lilyAuraPerAdjPercent, 1000},
+	{"lilyAuraMaxAdj", &PlantStarTier::lilyAuraMaxAdj, 100000},
+	{"ricochetChancePercent", &PlantStarTier::ricochetChancePercent, 100},
+	{"kelpVortexDamage", &PlantStarTier::kelpVortexDamage, 100000},
+	{"spikeSlowDuration", &PlantStarTier::spikeSlowDuration, SpikeweedStars::SlowDuration},
+	{"spikeCrushCharges", &PlantStarTier::spikeCrushCharges, 1},
+	{"torchwoodDirectPercent", &PlantStarTier::torchwoodDirectPercent, 1000},
+	{"torchwoodBiteDamage", &PlantStarTier::torchwoodBiteDamage, 100000},
+	{"torchwoodBlueFireEvery", &PlantStarTier::torchwoodBlueFireEvery, 256},
+	{"tallnutBiteReductionPercent", &PlantStarTier::tallnutBiteReductionPercent, 99},
+	{"tallnutInterceptDamage", &PlantStarTier::tallnutInterceptDamage, 100000},
+	{"tallnutBreakHealPercent", &PlantStarTier::tallnutBreakHealPercent, 100},
+	{"tallnutBreakReductionPercent", &PlantStarTier::tallnutBreakReductionPercent, 99},
+	{"planternFogBonusTiles", &PlantStarTier::planternFogBonusTiles, 100000},
+	{"cactusFallDamage", &PlantStarTier::cactusFallDamage, 100000},
+	{"cactusPierces", &PlantStarTier::cactusPierces, CactusStars::MaxPierces},
+	{"bloverFogDurationPercent", &PlantStarTier::bloverFogDurationPercent, 1000},
+	{"bloverGustDamage", &PlantStarTier::bloverGustDamage, 100000},
+	{"splitRearDamagePercent", &PlantStarTier::splitRearDamagePercent, 1000},
+	{"splitRearRatePercent", &PlantStarTier::splitRearRatePercent, 1000},
+	{"starFlightSpeedPercent", &PlantStarTier::starFlightSpeedPercent, 1000},
+	{"starNearDamagePercent", &PlantStarTier::starNearDamagePercent, 1000},
+	{"starNearRangePx", &PlantStarTier::starNearRangePx, 100000},
+	{"pumpkinAuraPercent", &PlantStarTier::pumpkinAuraPercent, 1000},
+	{"pumpkinBreakStunTicks", &PlantStarTier::pumpkinBreakStunTicks, 100000},
+	{"magnetPullDamage", &PlantStarTier::magnetPullDamage, 100000},
+	{"magnetScrapDamage", &PlantStarTier::magnetScrapDamage, 100000},
+	{"cabbageFlightPercent", &PlantStarTier::cabbageFlightPercent, 1000},
+	{"cabbageHealthyDamagePercent", &PlantStarTier::cabbageHealthyDamagePercent, 1000},
+	{"cabbageExtraEvery", &PlantStarTier::cabbageExtraEvery, 100000},
+	{"potCarriedHealthPercent", &PlantStarTier::potCarriedHealthPercent, 1000},
+	{"potCarriedDamagePercent", &PlantStarTier::potCarriedDamagePercent, 1000},
+	{"potCarriedSunRatePercent", &PlantStarTier::potCarriedSunRatePercent, 1000},
+	{"kernelButterChancePercent", &PlantStarTier::kernelButterChancePercent, 100},
+	{"kernelButterDamagePercent", &PlantStarTier::kernelButterDamagePercent, 1000},
+	{"kernelBurstDamage", &PlantStarTier::kernelBurstDamage, 100000},
+	{"coffeeDuration", &PlantStarTier::coffeeDuration, 100000},
+	{"coffeeDamagePercent", &PlantStarTier::coffeeDamagePercent, 1000},
+	{"coffeeHealPercent", &PlantStarTier::coffeeHealPercent, 1000},
+	{"coffeeSpreadDuration", &PlantStarTier::coffeeSpreadDuration, 100000},
+	{"marigoldGoldChanceBonusPercent", &PlantStarTier::marigoldGoldChanceBonusPercent, 100},
+	{"marigoldSunChancePercent", &PlantStarTier::marigoldSunChancePercent, 100},
+	{"melonFlightPercent", &PlantStarTier::melonFlightPercent, 1000},
+	{"melonSplashPercent", &PlantStarTier::melonSplashPercent, 100},
+	{"melonGiantEvery", &PlantStarTier::melonGiantEvery, 100000},
+	{"directFreezeBonusPercent", &PlantStarTier::directFreezeBonusPercent, 100},
+	{"imitaterRefundPercent", &PlantStarTier::imitaterRefundPercent, 1000},
+	{"gatlingProjectileSpeedPercent", &PlantStarTier::gatlingProjectileSpeedPercent, 1000},
+	{"gatlingTailDamagePercent", &PlantStarTier::gatlingTailDamagePercent, 1000},
+	{"gatlingTailArmorPercent", &PlantStarTier::gatlingTailArmorPercent, 1000},
+	{"twinLargeSunEvery", &PlantStarTier::twinLargeSunEvery, 100000},
+	{"extraBurstEvery", &PlantStarTier::extraBurstEvery, 100000},
+	{"cattailSpikeSpeedPercent", &PlantStarTier::cattailSpikeSpeedPercent, 1000},
+	{"cattailFallDamage", &PlantStarTier::cattailFallDamage, 100000},
+	{"spikeRockHeavyDamagePercent", &PlantStarTier::spikeRockHeavyDamagePercent, 1000},
+	{"spikeRockReboundDamage", &PlantStarTier::spikeRockReboundDamage, 100000},
+	{"cobFlightReducePercent", &PlantStarTier::cobFlightReducePercent, 99},
+	{"freezeBuildupPercent", &PlantStarTier::freezeBuildupPercent, 1000},
+};
+
+struct StarFlagField
+{
+	const char* name;
+	bool PlantStarTier::* member;
+};
+
+constexpr StarFlagField StarFlagFields[] = {
+	{"imitaterBoost", &PlantStarTier::imitaterBoost},
+	{"garlicWeakness", &PlantStarTier::garlicWeakness},
+	{"garlicRegen", &PlantStarTier::garlicRegen},
+	{"threepeaterFocus", &PlantStarTier::threepeaterFocus},
+	{"kelpDoubleDrag", &PlantStarTier::kelpDoubleDrag},
+	{"jalapenoCrossFire", &PlantStarTier::jalapenoCrossFire},
+	{"tidalSpore", &PlantStarTier::tidalSpore},
+	{"planternWarmAura", &PlantStarTier::planternWarmAura},
+	{"planternExposure", &PlantStarTier::planternExposure},
+	{"bloverHaste", &PlantStarTier::bloverHaste},
+	{"splitFrontAssist", &PlantStarTier::splitFrontAssist},
+	{"starGoldVolley", &PlantStarTier::starGoldVolley},
+	{"instantSun", &PlantStarTier::instantSun},
+	{"armorBreakShockwave", &PlantStarTier::armorBreakShockwave},
+	{"pulseTripleShot", &PlantStarTier::pulseTripleShot},
+	{"sporeBurst", &PlantStarTier::sporeBurst},
+	{"hypnoContagion", &PlantStarTier::hypnoContagion},
+	{"calmMind", &PlantStarTier::calmMind},
+	{"sniperShot", &PlantStarTier::sniperShot},
+	{"iceShroomAftershock", &PlantStarTier::iceShroomAftershock},
+	{"doomShroomRadiation", &PlantStarTier::doomShroomRadiation},
+	{"squashSecondSmash", &PlantStarTier::squashSecondSmash},
+};
+}
+
 std::span<const PlantStarLine> GetPlantStarLines()
 {
-	return PlantStarLines;
+	if (!ActiveGameConfig::HasOverrides())
+		return PlantStarLines;
+	static auto aLines = std::to_array(PlantStarLines);
+	static std::uint64_t aRevision = 0;
+	if (aRevision == ActiveGameConfig::Revision())
+		return aLines;
+	aRevision = ActiveGameConfig::Revision();
+	std::ranges::copy(PlantStarLines, aLines.begin());
+	for (auto& aLine : aLines)
+	{
+		const auto aPlant = "plant_stars." + std::string(PlantStarPlantKey(aLine.plant)) + ".";
+		const auto aDefaultTiers = aLine.tiers;
+		for (std::size_t i = 0; i < aLine.tiers.size(); ++i)
+		{
+			auto& aTier = aLine.tiers[i];
+			const auto aPrefix = aPlant + std::to_string(i + 1) + ".";
+			aTier.threshold = ActiveGameConfig::Counter(aPrefix + "threshold", aTier.threshold);
+			for (const auto& aField : StarIntFields)
+			{
+				auto& aValue = aTier.*aField.member;
+				aValue = ActiveGameConfig::Int(aPrefix + aField.name, aValue, 0, aField.maximum);
+			}
+			for (const auto& aField : StarFlagFields)
+			{
+				auto& aValue = aTier.*aField.member;
+				aValue = ActiveGameConfig::Flag(aPrefix + aField.name, aValue);
+			}
+			aTier.planternExposure = aTier.planternExposure && aTier.planternWarmAura;
+		}
+		if (aLine.tiers[0].threshold >= aLine.tiers[1].threshold ||
+			aLine.tiers[1].threshold >= aLine.tiers[2].threshold)
+		{
+			for (std::size_t i = 0; i < aLine.tiers.size(); ++i)
+				aLine.tiers[i].threshold = aDefaultTiers[i].threshold;
+		}
+	}
+	return aLines;
 }
 
 const PlantStarLine* FindPlantStarLine(SeedType thePlant)
 {
-	const auto anEntry = std::ranges::find(PlantStarLines, thePlant, &PlantStarLine::plant);
-	return anEntry == std::end(PlantStarLines) ? nullptr : &*anEntry;
+	const auto aLines = GetPlantStarLines();
+	const auto anEntry = std::ranges::find(aLines, thePlant, &PlantStarLine::plant);
+	return anEntry == aLines.end() ? nullptr : &*anEntry;
 }
 
 int PlantStarLevel(const PlantStarLine& theLine, int64_t theCounter)

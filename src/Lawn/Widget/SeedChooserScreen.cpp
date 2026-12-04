@@ -1,3 +1,4 @@
+#include "../System/ActiveGameConfig.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -80,6 +81,14 @@ Rect RelayRefreshButtonRect(int theWidth, int theCount, int theIndex)
 Rect RelayOpeningFooterRect(int theWidth)
 {
 	return Rect(theWidth / 2 - 120, 514, 240, 46);
+}
+
+void DrawSeedChooserBackground(Graphics* g, bool theHasImitater)
+{
+	g->SetLinearBlend(true);
+	g->DrawImage(IMAGE_SEEDCHOOSER_BACKGROUND, 0, 87);
+	if (theHasImitater)
+		g->DrawImage(IMAGE_SEEDCHOOSER_IMITATERADDON, 459, 503);
 }
 
 template <typename Option, size_t Size>
@@ -401,7 +410,7 @@ const RelayClient::AugmentDraft* SeedChooserScreen::RelayAugmentFor(int theSeat,
 const RelayPerkDefinition* SeedChooserScreen::RollRelayAugment(int theReplaceIndex) const
 {
 	(void)theReplaceIndex;
-	constexpr int RelayCommonAugmentChancePercent = 70;
+	const int aCommonChance = ActiveGameConfig::Int("perk_pool.commonChancePercent", 70, 0, 100);
 	std::vector<const RelayPerkDefinition*> aCommon, aNative;
 	for (const auto* aPerk : mRelayPerkPool)
 	{
@@ -409,9 +418,9 @@ const RelayPerkDefinition* SeedChooserScreen::RollRelayAugment(int theReplaceInd
 			continue;
 		(aPerk->IsCommon() ? aCommon : aNative).push_back(aPerk);
 	}
-	if (!aCommon.empty() && (aNative.empty() || Rand(100) < RelayCommonAugmentChancePercent))
-		return aCommon[Rand(static_cast<int>(aCommon.size()))];
-	return aNative.empty() ? nullptr : aNative[Rand(static_cast<int>(aNative.size()))];
+	if (!aCommon.empty() && (aNative.empty() || Rand(100) < aCommonChance))
+		return PickWeightedRelayPerk(aCommon);
+	return PickWeightedRelayPerk(aNative);
 }
 
 void SeedChooserScreen::RollRelayAugmentReplacements()
@@ -1098,6 +1107,8 @@ void SeedChooserScreen::SyncRelayLoadoutPreview()
 
 void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::RoomMember& theMember)
 {
+	const bool aHasImitater = std::ranges::find(theMember.loadoutPool, SEED_IMITATER) != theMember.loadoutPool.end();
+	DrawSeedChooserBackground(g, aHasImitater);
 	const int aExtraWidth = mBoard->GetSeedBankExtraWidth(theMember.loadoutSlots);
 	const int aBankWidth = IMAGE_SEEDBANK->mWidth;
 	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
@@ -1116,38 +1127,61 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 	}
 	const auto aTitle = std::vformat(mApp->GetString("RELAY_LOADOUT_WATCH", "{}'s plant selection"),
 		std::make_format_args(theMember.name));
-	PvzpDrawString(g, aTitle, mWidth / 2, 139, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
-	constexpr int aColumns = 13;
-	for (size_t i = 0; i < theMember.loadoutPool.size(); ++i)
+	Graphics aTitleGraphics(*g);
+	aTitleGraphics.ClipRect(58, 91, 342, 27);
+	PvzpDrawString(&aTitleGraphics, aTitle, 229, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+
+	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
-		const auto aSeed = theMember.loadoutPool[i];
-		const auto aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first);
-		const auto anImitater = aSelected == theMember.loadoutCards.end() ? SEED_NONE : aSelected->second;
-		const int x = mWidth / 2 - 337 + static_cast<int>(i % aColumns) * 52;
-		const int y = 157 + static_cast<int>(i / aColumns) * 73;
-		DrawSeedPacket(g, x, y, aSeed, anImitater, 0, aSelected == theMember.loadoutCards.end() ? 255 : 95, true, false);
+		const auto aSeed = static_cast<SeedType>(i);
+		int x, y;
+		GetSeedPositionInChooser(aSeed, x, y);
+		const bool aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first) !=
+			theMember.loadoutCards.end();
+		if (aSeed == SEED_IMITATER)
+		{
+			if (aHasImitater)
+				g->DrawImage(aSelected ? IMAGE_IMITATERSEEDDISABLED : IMAGE_IMITATERSEED, x, y);
+		}
+		else if (std::ranges::find(theMember.loadoutPool, aSeed) != theMember.loadoutPool.end())
+			DrawSeedPacket(g, x, y, aSeed, SEED_NONE, 0, aSelected ? 55 : 255, true, false);
+		else
+			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, x, y);
 	}
 	PvzpDrawString(g, theMember.loadoutReady ?
 		mApp->GetString("RELAY_LOADOUT_WATCH_READY", "Ready") :
 		mApp->GetString("RELAY_LOADOUT_WATCH_PICKING", "Choosing plants..."),
-		mWidth / 2, 478, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+		229, 569, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+}
+
+const RelayClient::RoomMember* SeedChooserScreen::RelayWatchedMember() const
+{
+	const auto& aMembers = mApp->mRelay->GetRoom().members;
+	const auto aTarget = std::ranges::find(aMembers, mRelayWatchedMember, &RelayClient::RoomMember::id);
+	return aTarget == aMembers.end() ? nullptr : &*aTarget;
+}
+
+Rect SeedChooserScreen::RelayObserverBackRect() const
+{
+	Rect aBack = RelayOpeningFooterRect(mWidth);
+	if (const auto* aTarget = RelayWatchedMember(); aTarget && aTarget->loadoutSlots)
+		aBack.mX = mWidth - aBack.mWidth - 28;
+	return aBack;
 }
 
 void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 {
-	const auto& aRoom = mApp->mRelay->GetRoom();
-	const auto aTarget = std::ranges::find(aRoom.members, mRelayWatchedMember, &RelayClient::RoomMember::id);
-	if (aTarget != aRoom.members.end())
+	if (const auto* aTarget = RelayWatchedMember())
 	{
-		const Rect aPanel(mWidth / 2 - 354, 103, 708, aTarget->loadoutSlots ? 389 : 339);
-		g->SetColor(Color(28, 27, 32, 248));
-		g->FillRect(aPanel);
-		g->SetColor(Color(143, 139, 121));
-		g->DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
 		if (aTarget->loadoutSlots)
 			DrawRelayWatchedLoadout(g, *aTarget);
 		else
 		{
+			const Rect aPanel(mWidth / 2 - 354, 103, 708, 339);
+			g->SetColor(Color(28, 27, 32, 248));
+			g->FillRect(aPanel);
+			g->SetColor(Color(143, 139, 121));
+			g->DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
 			const auto aTitle = std::vformat(mApp->GetString("RELAY_AUGMENT_WATCH", "{}'s Augments"), std::make_format_args(aTarget->name));
 			PvzpDrawString(g, aTitle, mWidth / 2, 139, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 			const auto* aDraft = RelayAugmentFor(aTarget->seat);
@@ -1192,7 +1226,7 @@ void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 			if (!aStatus.empty())
 				PvzpDrawString(g, aStatus, mWidth / 2, 431, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
 		}
-		const Rect aBack = RelayOpeningFooterRect(mWidth);
+		const Rect aBack = RelayObserverBackRect();
 		const bool aHover = aBack.Contains(mLastMouseX - mX, mLastMouseY - mY);
 		DrawStoneButton(g, aBack.mX, aBack.mY, aBack.mWidth, aBack.mHeight, false, aHover,
 			mApp->GetString("RELAY_AUGMENT_WATCH_BACK", "Return to My Selection"));
@@ -1227,7 +1261,7 @@ bool SeedChooserScreen::HandleRelayAugmentObserver(int x, int y)
 		MarkDirty();
 		return true;
 	}
-	if (mRelayWatchedMember && RelayOpeningFooterRect(mWidth).Contains(x, y))
+	if (mRelayWatchedMember && RelayObserverBackRect().Contains(x, y))
 	{
 		mRelayWatchedMember = 0;
 		MarkDirty();
@@ -1375,15 +1409,10 @@ void SeedChooserScreen::Draw(Graphics* g)
 		return;
 	}
 
-	g->SetLinearBlend(true);
 	if (!mBoard->ChooseSeedsOnCurrentLevel() || (mBoard->mCutScene && mBoard->mCutScene->IsBeforePreloading()))
 		return;
 
-	g->DrawImage(Sexy::IMAGE_SEEDCHOOSER_BACKGROUND, 0, 87);
-	if (HasSeedForChooser(SEED_IMITATER))
-	{
-		g->DrawImage(Sexy::IMAGE_SEEDCHOOSER_IMITATERADDON, 459, 503);
-	}
+	DrawSeedChooserBackground(g, HasSeedForChooser(SEED_IMITATER));
 	// the localization key name is wrong
 	PvzpDrawString(g, "[CHOOSE_YOUR_PLANTS]", 229, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 
@@ -1543,7 +1572,8 @@ void SeedChooserScreen::UpdateCursor()
 	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY)))
 	{
 		const bool aClickable = RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY) ||
-			RelayOpeningFooterRect(mWidth).Contains(mLastMouseX - mX, mLastMouseY - mY) || mMenuButton->IsMouseOver();
+			(mRelayWatchedMember && RelayObserverBackRect().Contains(mLastMouseX - mX, mLastMouseY - mY)) ||
+			mMenuButton->IsMouseOver();
 		mApp->SetCursor(aClickable ? CURSOR_HAND : CURSOR_POINTER);
 		return;
 	}

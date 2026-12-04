@@ -58,6 +58,7 @@ class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
 class RelayClient;
+namespace RelayUpdate { class Manager; }
 
 namespace Sexy
 {
@@ -108,6 +109,11 @@ public:
 	std::string						mRelayLobbyNotice;
 	void							ShowRelayDialog();
 	void							ShowRelayLobby();
+	void							ShowRelayUpdateDialog();
+	RelayUpdate::Manager&			GetRelayUpdate();
+	const RelayUpdate::Manager&		GetRelayUpdate() const;
+	bool							IsForceUpdateRequired() const;
+	bool							HasOptionalUpdate() const;
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	bool							IsRelayRoomMatch() const;
 	bool							UsesRelayCombatRules() const { return IsRelayRoomMatch() || mAugmentTestActive; }
@@ -160,10 +166,13 @@ private:
 	std::vector<SeedType>           mRelayOwnedSeeds;
 	bool							mRelayMowersGranted = false;
 	int								mSpectatorAudioSeat = 0;
-	bool							mSpectatorAudioPlaying = false;
 	std::vector<Sexy::SoundInstance*>	mRelayBattleSamples;
+	std::array<Sexy::SoundInstance*, 32> mSpectatorBattleSamples{};
+	size_t mNextSpectatorBattleSample = 0;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
+	std::unique_ptr<RelayUpdate::Manager> mRelayUpdate;
+	bool							mForceUpdatePrompted = false;
 	PlayerInfo*                     CoinProfile() const;
 	static int                      GetProfileSeedsAvailable(const PlayerInfo& theProfile);
 	bool                            ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType);
@@ -341,6 +350,8 @@ public:
 	void							PlaySample(intptr_t theSoundNum) override;
 	void							SyncSpectatorAudio(int theSeat, bool thePlaying);
 	void							PlayRelayBattleSample(intptr_t theSample);
+	void							PlaySpectatorBattleSample(intptr_t theSample);
+	void							StopSpectatorBattleSamples();
 	bool							RouteRelayBattleFoley(FoleyType theType);
 	void							FastLoad(GameMode theGameMode);
 	static std::string				GetStageString(int theLevel);

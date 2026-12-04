@@ -41,8 +41,11 @@ enum class RelayPerkEffect
 	FinalExecution,
 	CobCannonCompression,
 	ChosenOne,
+	SnowPeaFrostRail,
 	SlotMachine,
-	Transmutation
+	Transmutation,
+	FamilyElement,
+	FamilyCritical
 };
 
 namespace ChosenOneRules
@@ -52,7 +55,43 @@ inline constexpr int BonusPercent = 33;
 
 enum class RelayPerkQuality : uint8_t { None, Silver, Gold, Prismatic };
 
+struct RelaySlotMachineBonus
+{
+	int damagePercent = 0;
+	int cooldownReducePercent = 0;
+	int sunRefundPercent = 0;
+};
+
 class LawnApp;
+enum class ElementType : uint8_t;
+enum class PlantFamily : uint8_t { None, Pea, Lobber, Mushroom };
+
+constexpr PlantFamily GetPlantFamily(SeedType thePlant)
+{
+	switch (thePlant)
+	{
+	case SEED_PEASHOOTER: case SEED_SNOWPEA: case SEED_REPEATER:
+	case SEED_THREEPEATER: case SEED_SPLITPEA: case SEED_GATLINGPEA:
+		return PlantFamily::Pea;
+	case SEED_CABBAGEPULT: case SEED_KERNELPULT: case SEED_MELONPULT: case SEED_WINTERMELON:
+		return PlantFamily::Lobber;
+	case SEED_PUFFSHROOM: case SEED_FUMESHROOM: case SEED_SCAREDYSHROOM:
+	case SEED_SEASHROOM: case SEED_GLOOMSHROOM:
+		return PlantFamily::Mushroom;
+	default:
+		return PlantFamily::None;
+	}
+}
+
+struct FamilyElementHit
+{
+	ElementType type{};
+	int buildupPercent = 0;
+	int splashPercent = 0;
+
+	DamageTag Tag() const;
+	unsigned int DamageFlags(unsigned int theFlags) const;
+};
 
 struct PlantStarRequirement
 {
@@ -75,15 +114,18 @@ struct RelayPerkDefinition
 	std::span<const PlantStarRequirement> starRequirements{};
 	RelayPerkQuality quality = RelayPerkQuality::Gold;
 	std::array<int, 3> qualityPercents{};
+	PlantFamily family = PlantFamily::None;
+	ElementType familyElement{};
 	constexpr bool IsCommon() const { return quality == RelayPerkQuality::None; }
-	int Percent(RelayPerkQuality theQuality) const
-	{
-		const auto aTier = static_cast<std::size_t>(theQuality);
-		return IsCommon() && aTier >= 1 && aTier <= qualityPercents.size() ? qualityPercents[aTier - 1] : percentPerLevel;
-	}
+	int Percent(RelayPerkQuality theQuality) const;
+	int Weight() const;
+	int MaxLevel() const;
+	bool Enabled() const;
 };
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
+const RelayPerkDefinition* PickWeightedRelayPerk(std::span<const RelayPerkDefinition* const> thePool);
+int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax);
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
 std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 
@@ -102,8 +144,11 @@ public:
 	int PuffShroomRangeBonusPx() const;
 	int MatureSunShroomYield(int theBaseYield) const;
 	int LilyPadCarrierAttackPercent() const;
-	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0) const;
+	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0, int theSlotReducePercent = 0) const;
 	int ArmTime(int theBase, SeedType thePlant, int theReducePercent = 0) const;
+	FamilyElementHit FamilyElement(SeedType thePlant) const;
+	const RelayPerkDefinition* FamilyCritical(SeedType thePlant) const;
+	int FamilyCriticalRatePercent(SeedType thePlant) const;
 	bool HasEffect(RelayPerkEffect theEffect, SeedType thePlant) const;
 	struct HeldPerk
 	{
@@ -113,10 +158,11 @@ public:
 	};
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
 	std::vector<HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp);
-	int SlotMachineBonusPercent(int theSlot) const;
+	RelaySlotMachineBonus SlotMachineBonus(int theSlot) const;
 	static bool AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant);
 
 private:
+	bool HasFamilyElementConflict(const RelayPerkDefinition& thePerk) const;
 	std::vector<HeldPerk> mHeldPerks;
 	bool mTransmutationUsed = false;
 	std::int64_t SelectedCount(const RelayPerkDefinition& thePerk) const;

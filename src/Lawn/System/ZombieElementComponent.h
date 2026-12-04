@@ -1,10 +1,65 @@
 #pragma once
 
+#include <tuple>
+
 #include "../../ConstEnums.h"
 #include <algorithm>
 #include <cstdint>
 
-enum class ElementType : uint8_t { None, Ice, Fire, Poison };
+enum class ElementType : uint8_t { None, Ice, Fire, Poison, Shock };
+
+struct ZombieElementReactions
+{
+	static constexpr int MaxShockCdTicks = 6000;
+	int32_t mShockCdTimer = 0;
+	int32_t mShockParalyzeTimer = 0;
+	int32_t mShockedVulnTimer = 0;
+	int32_t mShockOverloadCd = 0;
+	int32_t mSuperconductCd = 0;
+	int32_t mOverloadCd = 0;
+	int32_t mElectroCorrodeCd = 0;
+	int32_t mFrostPoisonCd = 0;
+	int32_t mPyroPoisonCd = 0;
+	int32_t mPyroPoisonDotTimer = 0;
+	int32_t mPyroPoisonDotAccum = 0;
+	int32_t mPyroSource = -1;
+	int32_t mPyroOwner = -1;
+
+	static auto Fields(auto& state)
+	{
+		return std::tie(state.mShockParalyzeTimer, state.mShockedVulnTimer, state.mShockOverloadCd,
+			state.mSuperconductCd, state.mOverloadCd, state.mElectroCorrodeCd, state.mFrostPoisonCd,
+			state.mPyroPoisonCd, state.mPyroPoisonDotTimer, state.mPyroPoisonDotAccum,
+			state.mPyroSource, state.mPyroOwner);
+	}
+
+	bool HasEffects() const
+	{
+		return mShockCdTimer || mShockParalyzeTimer || mShockedVulnTimer || mShockOverloadCd || mSuperconductCd ||
+			mOverloadCd || mElectroCorrodeCd || mFrostPoisonCd || mPyroPoisonCd || mPyroPoisonDotTimer;
+	}
+
+	bool IsValid() const
+	{
+		const auto inRange = [](int value, int maximum) { return value >= 0 && value <= maximum; };
+		return inRange(mShockCdTimer, MaxShockCdTicks) && inRange(mShockParalyzeTimer, 70) && inRange(mShockedVulnTimer, 500) &&
+			inRange(mShockOverloadCd, 250) && inRange(mSuperconductCd, 350) &&
+			inRange(mOverloadCd, 300) && inRange(mElectroCorrodeCd, 300) &&
+			inRange(mFrostPoisonCd, 350) && inRange(mPyroPoisonCd, 300) &&
+			inRange(mPyroPoisonDotTimer, 300) && inRange(mPyroPoisonDotAccum, 99) &&
+			mPyroSource >= -1 && mPyroSource < NUM_SEEDS_IN_CHOOSER &&
+			(mPyroOwner == -1 || (mPyroOwner >= 1 && mPyroOwner <= 4)) &&
+			(IsPyroDotActive() || (mPyroPoisonDotAccum == 0 && mPyroSource == -1 && mPyroOwner == -1));
+	}
+
+	bool IsPyroDotActive() const { return mPyroPoisonDotTimer > 0; }
+
+	void EndPyroDot()
+	{
+		mPyroPoisonDotTimer = mPyroPoisonDotAccum = 0;
+		mPyroSource = mPyroOwner = -1;
+	}
+};
 enum class ElementState : uint8_t { Idle, Active, Fatigue };
 
 struct ZombieElementComponent
@@ -12,6 +67,7 @@ struct ZombieElementComponent
 	static constexpr int FullGauge = 10000;
 	static constexpr int DamageScale = 10000;
 	static constexpr int DecayDelay = 200;
+	static constexpr int MaxSlotAge = DecayDelay + 1000;
 	static constexpr int DecayPerTick = 10;
 	static constexpr int IceDuration = 200;
 	static constexpr int FireDuration = 300;
@@ -33,6 +89,15 @@ struct ZombieElementComponent
 	static constexpr int ShortRangeSporePercent = 4;
 	static constexpr int FumeSprayPercent = 12;
 	static constexpr int GloomRoundCapPercent = 15;
+	static constexpr int ShockStarBuildupPercent = 8;
+	static constexpr int ShockParalyzeTicks = 70;
+	static constexpr int ShockVulnTicks = 400;
+	static constexpr int ShockOverloadCdTicks = 250;
+	static constexpr double ShockVulnMultiplier = 1.15;
+	static constexpr int ShockOverloadBaseDamage = 80;
+	static constexpr double ShockOverloadMetalMultiplier = 1.40;
+	static constexpr float ShockChainRadiusPx = 140.0f;
+	static constexpr int ShockMaxChains = 3;
 
 	static constexpr int ScalePoisonBuildup(int theAmountBp, int theMetalHelms)
 	{

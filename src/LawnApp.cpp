@@ -1,3 +1,4 @@
+#include "Lawn/System/ActiveGameConfig.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -72,6 +73,9 @@
 #include "Lawn/Widget/ContinueDialog.h"
 #include "Lawn/Widget/RelayDialog.h"
 #include "Lawn/Widget/RelayLobbyDialog.h"
+#include "Lawn/Widget/RelayUpdateDialog.h"
+#include "Lawn/System/RelayOnline.h"
+#include "Lawn/System/RelayUpdate.h"
 #include "Lawn/System/ReanimationLawn.h"
 #include "Lawn/Widget/ChallengeScreen.h"
 #include "Lawn/Widget/NewOptionsDialog.h"
@@ -151,6 +155,7 @@ LawnApp::LawnApp()
 	mDebugKeysEnabled = false;
 	mProdName = "io.github.wszqkzqk.pvz-portable";
 	mProductVersion = PVZP_VERSION;
+	mRelayUpdate = std::make_unique<RelayUpdate::Manager>();
 	mBuildNum = PVZP_BUILD_NUMBER;
 	mCommitDate = PVZP_COMMIT_DATE;
 	std::string aTitleName = "PvZ Portable";
@@ -290,8 +295,8 @@ void LawnApp::KillBoard()
 	for (auto* aSample : mRelayBattleSamples)
 		aSample->Release();
 	mRelayBattleSamples.clear();
+	StopSpectatorBattleSamples();
 	mSpectatorAudioSeat = 0;
-	mSpectatorAudioPlaying = false;
 	FinishModelessDialogs();
 	KillSeedChooserScreen();
 	if (mBoard)
@@ -610,6 +615,8 @@ void LawnApp::NewGame()
 void LawnApp::ShowGameSelector()
 {
 	KillBoard();
+	if (!mRelay || !mRelay->IsRoom())
+		ActiveGameConfig::Reset();
 	//UpdateRegisterInfo();
 	if (mGameSelector)
 	{
@@ -1344,7 +1351,7 @@ bool LawnApp::KillDialog(int theDialogId)
 	{
 		if (mRelay && theDialogId == Dialogs::DIALOG_NEWOPTIONS && !mRelayKeepPauseOnOptionsClose)
 		{
-			mRelay->WatchTeammate(0);
+			mRelay->ExitSpectate(*this);
 			mRelay->SetManualPause(false);
 		}
 		if (mDialogMap.size() == 0 && mWidgetManager->mFocusWidget == nullptr)
@@ -1718,6 +1725,11 @@ void LawnApp::Init()
 	mDanceCheck = std::make_unique<TypingCheck>("dance");
 	mDaisyCheck = std::make_unique<TypingCheck>("daisies");
 	mSukhbirCheck = std::make_unique<TypingCheck>("sukhbir");
+#ifdef PVZ_RELAY_ONLINE
+	mRelayUpdate->StartCheck(mProductVersion, RelayOnline::ProtocolVersion, RelayOnline::Selected());
+#else
+	mRelayUpdate->StartCheck(mProductVersion, RelayOnline::ProtocolVersion, {});
+#endif
 
 #ifdef PVZ_DEBUG
 	aDuration = mTimer.GetDuration();
@@ -2043,6 +2055,23 @@ void LawnApp::UpdatePlayTimeStats()
 
 void LawnApp::UpdateFrames()
 {
+	if (mRelayUpdate)
+	{
+		mRelayUpdate->Poll();
+		if (mRelayUpdate->ShouldExitApp())
+		{
+			Shutdown();
+			return;
+		}
+		if (mRelayUpdate->GetStatus() == RelayUpdate::Status::ForceRequired &&
+			!mForceUpdatePrompted && mGameScene == SCENE_MENU && mGameSelector &&
+			!GetDialog(DIALOG_RELAY_UPDATE))
+		{
+			mForceUpdatePrompted = true;
+			ShowRelayUpdateDialog();
+		}
+	}
+
 	if (mRelay && mRelay->IsRoom())
 		UpdateRelayRoom();
 
@@ -2235,6 +2264,36 @@ void LawnApp::ShowRelayLobby()
 	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	AddDialog(DIALOG_RELAY_LOBBY, aDialog);
 	mWidgetManager->SetFocus(aDialog);
+}
+
+void LawnApp::ShowRelayUpdateDialog()
+{
+	if (GetDialog(DIALOG_RELAY_UPDATE))
+		return;
+	auto* aDialog = new RelayUpdateDialog(this);
+	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	AddDialog(DIALOG_RELAY_UPDATE, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+}
+
+RelayUpdate::Manager& LawnApp::GetRelayUpdate()
+{
+	return *mRelayUpdate;
+}
+
+const RelayUpdate::Manager& LawnApp::GetRelayUpdate() const
+{
+	return *mRelayUpdate;
+}
+
+bool LawnApp::IsForceUpdateRequired() const
+{
+	return mRelayUpdate && mRelayUpdate->GetStatus() == RelayUpdate::Status::ForceRequired;
+}
+
+bool LawnApp::HasOptionalUpdate() const
+{
+	return mRelayUpdate && mRelayUpdate->GetStatus() == RelayUpdate::Status::OptionalAvailable;
 }
 
 bool LawnApp::IsRelayRoomMatch() const
@@ -2523,6 +2582,7 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 
 void LawnApp::UpdateRelayRoom()
 {
+	// The app loop dispatches pending keyboard and mouse input before UpdateFrames.
 	mRelay->PollRoom(mRelayMatchPhase == 'P' ? mBoard : nullptr);
 	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
@@ -2903,19 +2963,28 @@ bool LawnApp::RouteRelayBattleFoley(FoleyType theType)
 	if (!IsRelayRoomMatch() || mGameScene != SCENE_PLAYING || !RelaySpectatorView::IsBattleFoley(theType))
 		return false;
 	mRelay->RecordBattleAudio(static_cast<uint8_t>(theType));
-	return mRelay->SpectatorTarget() != 0;
+	return mRelay->IsSpectateViewActive();
 }
 
 void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
 {
-	const bool aChanged = theSeat != mSpectatorAudioSeat || thePlaying != mSpectatorAudioPlaying;
-	std::erase_if(mRelayBattleSamples, [aChanged](auto* aSample) {
-		if (!aChanged && aSample->IsPlaying())
+	const bool aEnteredSpectatorView = theSeat && !mSpectatorAudioSeat;
+	if (theSeat != mSpectatorAudioSeat || !thePlaying)
+		StopSpectatorBattleSamples();
+	else
+		for (auto*& aSample : mSpectatorBattleSamples)
+			if (aSample && !aSample->IsPlaying())
+			{
+				aSample->Release();
+				aSample = nullptr;
+			}
+	std::erase_if(mRelayBattleSamples, [aEnteredSpectatorView](auto* aSample) {
+		if (!aEnteredSpectatorView && aSample->IsPlaying())
 			return false;
 		aSample->Release();
 		return true;
 	});
-	if (theSeat && !mSpectatorAudioSeat)
+	if (aEnteredSpectatorView)
 		for (int aIndex = 0; aIndex < NUM_FOLEY; ++aIndex)
 		{
 			const auto aType = static_cast<FoleyType>(aIndex);
@@ -2935,7 +3004,6 @@ void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
 		}
 	}
 	mSpectatorAudioSeat = theSeat;
-	mSpectatorAudioPlaying = thePlaying;
 }
 
 void LawnApp::PlayRelayBattleSample(intptr_t theSample)
@@ -2946,6 +3014,41 @@ void LawnApp::PlayRelayBattleSample(intptr_t theSample)
 	{
 		if (aSample->Play(false, false))
 			mRelayBattleSamples.push_back(aSample);
+		else
+			aSample->Release();
+	}
+}
+
+void LawnApp::StopSpectatorBattleSamples()
+{
+	for (auto*& aSample : mSpectatorBattleSamples)
+		if (aSample)
+		{
+			aSample->Release();
+			aSample = nullptr;
+		}
+	mNextSpectatorBattleSample = 0;
+}
+
+void LawnApp::PlaySpectatorBattleSample(intptr_t theSample)
+{
+	if (mMuteSoundsForCutscene || theSample < 0)
+		return;
+	auto*& aSlot = mSpectatorBattleSamples[mNextSpectatorBattleSample];
+	if (aSlot)
+	{
+		aSlot->Release();
+		aSlot = nullptr;
+	}
+	if (auto* aSample = mSoundManager->GetSoundInstance(theSample))
+	{
+		// Keep ownership of the channel until pruning or exit. Auto-release could
+		// let the manager recycle the handle before the next update.
+		if (aSample->Play(false, false))
+		{
+			aSlot = aSample;
+			mNextSpectatorBattleSample = (mNextSpectatorBattleSample + 1) % mSpectatorBattleSamples.size();
+		}
 		else
 			aSample->Release();
 	}
@@ -4214,7 +4317,7 @@ void LawnApp::PlaySample(intptr_t theSoundNum)
 		if (const auto aCode = RelaySpectatorView::SampleCode(theSoundNum))
 		{
 			mRelay->RecordBattleAudio(*aCode);
-			if (!mRelay->SpectatorTarget())
+			if (!mRelay->IsSpectateViewActive())
 				PlayRelayBattleSample(theSoundNum);
 			return;
 		}

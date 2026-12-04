@@ -60,7 +60,7 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 	if (theError == "SERVER_PASSWORD" || theError == "SERVER_BUSY" || theError == "SERVER_FULL" ||
 		theError == "BUSY" || theError == "TLS" || theError == "UNAVAILABLE" || theError == "INVALID_RESPONSE" ||
 		theError == "CONNECT" || theError == "INVALID_SERVER" || theError == "INSECURE" ||
-		theError == "NO_SERVER" || theError == "CREATE_UNCERTAIN")
+		theError == "NO_SERVER" || theError == "CREATE_UNCERTAIN" || theError == "VERSION_OUTDATED")
 		return RelayServerError(theApp, theError);
 #endif
 	if (theError == "FULL")

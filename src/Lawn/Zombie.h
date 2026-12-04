@@ -61,6 +61,26 @@ enum ZombieParts : int32_t
 	PART_DIGGER
 };
 
+struct ZombieHelmAppearance
+{
+	HelmType type = HELMTYPE_NONE;
+	uint8_t damageStage = 0;
+	bool operator==(const ZombieHelmAppearance&) const = default;
+};
+
+struct ZombieHelmVisual
+{
+	ZombieHelmAppearance inner, outer;
+	bool headAnchored = false;
+	float fallbackX = 0.0f, fallbackY = 0.0f;
+
+	bool HasOverlay() const
+	{
+		return outer.type != HELMTYPE_NONE ||
+			(headAnchored ? inner.type != HELMTYPE_NONE : inner.type == HELMTYPE_FOOTBALL);
+	}
+};
+
 class ZombieDrawPosition
 {
 public:
@@ -77,6 +97,9 @@ class Plant;
 class Projectile;
 class Reanimation;
 class PvzpParticleSystem;
+enum class ZombieThrowMotion : uint8_t { None, Thrown, Bouncing, Arriving, Landing, Grabbed };
+enum class ZombieBounceSource : uint8_t { None, Umbrella, Blover };
+
 class Zombie : public GameObject
 {
 public:
@@ -132,11 +155,12 @@ public:
 	bool                            mGarlicWeaknessPending = false;
 	// Hypno-shroom star state: contagion marker, owner/bonus snapshot and the
 	// last zombie that landed a lethal hit (for contagion target priority).
-	bool                            mCanSpreadHypnoOnDeath;
-	int32_t                         mHypnoOwnerPlayerId;
-	int32_t                         mHypnoHealthPercent;
-	int32_t                         mHypnoDamagePercent;
-	ZombieID                        mLastZombieAttackerID;
+	bool                            mCanSpreadHypnoOnDeath = false;
+	int32_t                         mHypnoOwnerPlayerId = -1;
+	int32_t                         mCharmOwnerSeat = -1;
+	int32_t                         mHypnoHealthPercent = 0;
+	int32_t                         mHypnoDamagePercent = 0;
+	ZombieID                        mLastZombieAttackerID = ZombieID::ZOMBIEID_NULL;
 	bool                            mMindControlled;
 	bool                            mBlowingAway;
 	bool                            mHasHead;
@@ -183,6 +207,13 @@ public:
 	int32_t                         mLastPortalX;
 	bool                            mHasIceShroomAftershock = false;
 	ZombieElementComponent          mElement;
+	struct ElementSlot
+	{
+		ElementType mType = ElementType::None;
+		float mGauge = 0.0f;       // 0.0f ~ 100.0f
+		int mLastHitTick = 0;      // Board tick of last hit by same element
+	};
+	ElementSlot                     mElementSlots[2]{};
 	int32_t                         mIceShroomOwnerPlayerId = -1;
 	int64_t                         mIceShroomDamageBonusPercent = 0;
 	uint64_t                        mIceShroomRelaySequence = 0;
@@ -192,6 +223,7 @@ public:
 	int                             kelpSlowTimer = 0;
 	int                             spikeSlowTimer = 0;
 	int                             mPlantStunTimer = 0;
+	ZombieElementReactions          mElementReactions;
 	int                             tidalKnockbackCooldown = 0;
 	int                             bloverKnockbackCooldown = 0;
 	int                             splitRearKnockbackCooldown = 0;
@@ -235,10 +267,25 @@ public:
 	int32_t                         mInitialArmorExperience = 0;
 
 public:
+	static constexpr int            DefaultBlindBoxShellHealth = 75;
+	static int                      BlindBoxShellHealth();
+	bool                            mIsBlindBox = false;
+	bool                            mBlindBoxSunEgg = false;
+	ZombieType                      mBlindBoxRealType = ZombieType::ZOMBIE_INVALID;
+	HelmType                        mBlindBoxRealHelmType = HelmType::HELMTYPE_NONE;
+	HelmType                        mBlindBoxRealExtraHelmType = HelmType::HELMTYPE_NONE;
+	ShieldType                      mBlindBoxRealShieldType = ShieldType::SHIELDTYPE_NONE;
+	int                             mBlindBoxRealBodyMaxHealth = 0;
+
+	void                            ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp = 0, int theRealBodyMaxHealth = 0);
+	bool                            GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const;
+	static void                     DrawBlindBoxVase(Graphics* g, const SexyMatrix3& theMatrix, const Color& theTint, const Color& theFlash);
+	void                            ClearDeathStatus();
+	void                            BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourcePlantId, const struct PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, bool theFromBurn);
 	Zombie();
 	~Zombie();
 
-	void                            ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave);
+	void                            ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled = false);
 	void                            Animate();
 	void                            TryTidalKnockback();
 	void                            TrySplitRearKnockback();
@@ -266,10 +313,12 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0);
 	bool                            TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
 		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);
+	void                            LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
+		const Projectile* theProjectile, int theAreaBaseDamage);
 	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
 	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);
@@ -288,7 +337,7 @@ public:
 	void                            CheckSquish(ZombieAttackType theAttackType);
 	void                            RiseFromGrave(int theCol, int theRow);
 	void                            UpdateZombieRiseFromGrave();
-	void                            UpdateDamageStates(unsigned int theDamageFlags);
+	void                            UpdateDamageStates(unsigned int theDamageFlags, bool theAshDeath);
 	void                            UpdateZombiePool();
 	void                            CheckForPool();
 	void                            GetDrawPos(ZombieDrawPosition& theDrawPos);
@@ -345,7 +394,9 @@ public:
 	void                            RestoreArmor(HelmType theHelm, int theHelmHp, HelmType theExtraHelm,
 	                                             int theExtraHelmHp, ShieldType theShield, int theShieldHp, bool theEnraged);
 	void                            RefreshLayeredArmorTracks();
-	void                            DrawLayeredHelms(Graphics* g, Reanimation* theBody);
+	ZombieHelmVisual                GetHelmVisual();
+	void                            GetBodyDrawColors(Color& theTint, Color& theAdditive, bool& theUseAdditive);
+	static void                     DrawLayeredHelms(Graphics* g, Reanimation* theBody, const ZombieHelmVisual& theVisual);
 	void                            DrawLayeredNewspaper(Graphics* g, Reanimation* theBody);
 	bool                            GetLayeredNewspaperDrawInfo(Reanimation* theBody, Sexy::Image*& theImage,
 	                                                            Sexy::SexyMatrix3& theMatrix, float& theAlpha);
@@ -362,7 +413,7 @@ public:
 	void                            StopEating();
 	void                            UpdateAnimSpeed();
 	void                 ReanimShowPrefix(const char* theTrackPrefix, int theRenderGroup);
-	void                            PlayDeathAnim(unsigned int theDamageFlags);
+	void                            PlayDeathAnim(unsigned int theDamageFlags, bool theAshDeath = false);
 	void                            UpdateDeath();
 	void                            DrawShadow(Graphics* g);
 	bool                            HasShadow();
@@ -370,8 +421,8 @@ public:
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);
 	int                             TakeShieldDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE);
 	int                             TakeHelmDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE);
-	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false, bool theFinalExecution = false);
-	void                            RecordRelayDamage(int theDamage, SeedType theSource, int theOwnerPlayerId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false);
+	void                            TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false, bool theFinalExecution = false, DamageTag theDamageTag = DamageTag::Normal, const Projectile* theProjectile = nullptr);
+	void                            RecordRelayDamage(int theDamage, SeedType theSource, int theOwnerPlayerId = -1, uint64_t theRelayIceSequence = 0, bool theDelayedBurn = false, bool thePyroTick = false);
 	void                            AttachShield();
 	void                            DetachShield();
 	void                            UpdateReanim();
@@ -393,7 +444,7 @@ public:
 	void                            ApplyBurn(int theDamage = 1800, SeedType theSource = SEED_NONE,
 		DamageTag theDamageTag = DamageTag::Explosive, unsigned int theDamageFlags = 18U, int theBurnBuildupPercent = 0,
 		int theOwnerPlayerId = -1, int theSourcePlantId = -1,
-		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr);
+		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL);
 	void                            AddSporeStack(const int (&theDamage)[2][2], SeedType theSource, unsigned int theRangeFlags);
 	void                            SporeBurst(const int (&theDamage)[2][2], SeedType theSource, unsigned int theRangeFlags);
 	bool                            CanBeHypnotized();
@@ -402,7 +453,21 @@ public:
 	void                            StartTimedFreeze(int theDuration, bool theRestored = false);
 	void                            FinishFreeze(bool theDispatchAftershock = true);
 	bool                            AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
-		bool theExtendPoison = false, bool theEnvironmental = false);
+		bool theExtendPoison = false, bool theEnvironmental = false, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL);
+	int                             FindElementSlot(ElementType theType) const;
+	static constexpr int            GetOtherSlotIndex(int theIdx) { return theIdx == 0 ? 1 : 0; }
+	void                            ClearElementSlot(int theIdx);
+	int                             CurrentElementTick() const;
+	int                             ApplyElementToSlots(ElementType theType, float theDeltaGauge, int theCurrentTick);
+	bool                            TryTriggerDualSlotReaction(int thePrimaryIdx, int theSecondaryIdx, SeedType theSource, int theOwnerPlayerId);
+	bool                            TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, ElementType theTriggerElem,
+		bool theTriggeredByFullSlot, SeedType theSource, int theOwnerPlayerId, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL);
+	void                            ActivatePoisonState(int theMinTicks, SeedType theSource, int theOwnerPlayerId);
+	void                            ApplySuperconductArmorDamage(int theBaseDamage);
+	int                             CountAliveMetalArmor() const;
+	float                           ShockConductivityMultiplier() const;
+	void                            TriggerShockOverload(SeedType theSource, int theOwnerPlayerId);
+	void                            MigrateLegacyElementSlot();
 	void                            RestoreElement(const ZombieElementComponent& theElement);
 	void                            UpdateElement();
 	void                            SpreadPoisonOnDeath();
@@ -429,7 +494,28 @@ public:
 	bool                            IsImmobilizied();
 	bool                            ApplyButter();
 	float                           ZombieTargetLeadX(float theTime);
-	void                            UpdateZombieImp();
+	void                            UpdateThrownZombie();
+	void                            LandThrownZombie();
+	void                            StartThrownZombie(float theX, float theAltitude, float theVelX, float theVelZ);
+	bool                            TryBounceThrownZombie(ZombieBounceSource theSource);
+	void                            StartBounceArrival(ZombieBounceSource theSource, int theColumn, bool theMissingObject);
+	void                            FinishBounceAsKill();
+	bool                            IsGargantuarThrowTarget(Zombie& theTarget);
+	Zombie*                         FindGargantuarThrowTarget();
+	void                            ExplodeDeathBox();
+
+	ZombieThrowMotion               mThrowMotion = ZombieThrowMotion::None;
+	ZombieBounceSource              mBounceSource = ZombieBounceSource::None;
+	ZombiePhase                     mPhaseBeforeThrow = PHASE_ZOMBIE_NORMAL;
+	ZombieID                        mGargantuarThrowTarget = ZOMBIEID_NULL;
+	ZombieID                        mThrowGrabber = ZOMBIEID_NULL;
+	int32_t                         mThrowMotionTicks = 0;
+	float                           mThrowStartX = 0.0f;
+	float                           mThrowLandX = 0.0f;
+	int32_t                         mAllyThrowCount = 0;
+	int32_t                         mAllyThrowCooldown = 0;
+	bool                            mHasBeenBounced = false;
+	bool                            mDeathBoxPending = false;
 	void                            SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackType);
 	void                            RemoveIceTrap();
 	bool                            IsBouncingPogo();

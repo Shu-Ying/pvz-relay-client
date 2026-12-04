@@ -301,6 +301,7 @@ public:
 	uint8_t                 mBurstHasTwoHits = 0;
 	int32_t                 mSunProductionRoundCounter = 0;
 	uint8_t                 mAttackBurstCounter = 0;
+	uint8_t                 mFrostRailMissCount = 0;
 	int32_t                 mSpikeRockDurability = -1;
 	int32_t                 mCobChargeTicks = 0;
 	PlantID                 mCoffeeTarget = PlantID::PLANTID_NULL;

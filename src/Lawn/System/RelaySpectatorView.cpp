@@ -12,6 +12,7 @@
 #include "Lawn/Projectile.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/Zombie.h"
+#include "LawnEnvironment.h"
 #include "PvzpLib/Attachment.h"
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/PvzpCommon.h"
@@ -36,18 +37,22 @@ namespace RelaySpectatorView
 namespace
 {
 constexpr size_t MaxPayloadBytes = 32956;
-constexpr size_t HeaderBytes = 19;
+constexpr size_t HeaderBytes = 20;
 constexpr std::string_view BuildCommit = PVZP_COMMIT_HASH;
 static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 8;
+constexpr uint8_t Version = 12;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
+constexpr uint8_t HasInnerHelmet = 0x20;
+constexpr uint8_t HasOuterHelmet = 0x40;
 constexpr uint8_t HasAdditiveColor = 0x80;
-static_assert(NUM_FILTER_EFFECTS < HasAdditiveColor);
+constexpr uint8_t FilterMask = 0x1f;
+constexpr uint8_t HeadAnchoredHelmet = 0x40; // In the first helmet byte.
+static_assert(NUM_FILTER_EFFECTS <= FilterMask);
 constexpr uint8_t HiddenTrack = 255;
 constexpr int MeterWidth = ZombieStatusMeter::Width;
 constexpr uint8_t SampleCodeBase = 128;
@@ -61,14 +66,14 @@ intptr_t* const BattleSamples[] = {
 };
 static_assert(SampleCodeBase + std::size(BattleSamples) <= 256);
 
-enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter };
+enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon };
 using Meter = ZombieStatusMeter::Kind;
 enum class Sprite : uint8_t
 {
     Pea, SnowPea, Cabbage, Melon, Puff, WinterMelon, FirePea, Star, Spike,
     Basketball, Kernel, Cob, Butter, PlantShadow, NightShadow, Crater, FadingCrater,
     Ladder, Tombstone, TombstoneMound, Diamond, CoinSilver, CoinGold, ProjectileShadow,
-    MagnetScrap, IceBack, IceFront, Count
+    MagnetScrap, IceBack, IceFront, Vase, Count
 };
 
 // Peer indices may only select an image from these tables.
@@ -81,7 +86,7 @@ Image** const SpriteImages[] = {
     &IMAGE_PLANTSHADOW2, &IMAGE_CRATER, &IMAGE_CRATER_FADING, &IMAGE_REANIM_ZOMBIE_LADDER_5,
     &IMAGE_TOMBSTONES, &IMAGE_TOMBSTONE_MOUNDS, &IMAGE_REANIM_DIAMOND,
     &IMAGE_REANIM_COIN_SILVER_DOLLAR, &IMAGE_REANIM_COIN_GOLD_DOLLAR, &IMAGE_PEA_SHADOWS,
-    &IMAGE_REANIM_ZOMBIE_BUCKET3, &IMAGE_ICETRAP2, &IMAGE_ICETRAP
+    &IMAGE_REANIM_ZOMBIE_BUCKET3, &IMAGE_ICETRAP2, &IMAGE_ICETRAP, &IMAGE_SCARY_POT
 };
 static_assert(std::size(SpriteImages) == static_cast<size_t>(Sprite::Count));
 
@@ -125,6 +130,7 @@ struct Drawable
     int16_t clipBottom = std::numeric_limits<int16_t>::max();
     uint8_t loop = 0;
     uint8_t filter = 0;
+    ZombieHelmVisual helms;
     std::vector<uint8_t> groups;
     std::vector<std::pair<uint8_t, uint8_t>> overrides;
 };
@@ -173,6 +179,71 @@ public:
     }
     float Quantized(float units) { return static_cast<int16_t>(Word()) / units; }
 };
+
+struct Environment
+{
+    LawnEnvironment::Fog fog;
+    LawnEnvironment::Rain rain;
+    int darkAlpha = -1;
+};
+
+constexpr uint8_t EnvFog = 1 << 0;
+constexpr uint8_t EnvAcidRain = 1 << 1;
+constexpr uint8_t EnvLightning = 1 << 2;
+constexpr int FogPhaseBits = 13;
+constexpr int FogOffsetUnits = 16;
+constexpr int RainTickBits = 9;
+static_assert(LawnEnvironment::FogPeriod <= (1 << FogPhaseBits));
+static_assert(LawnEnvironment::MaxFogOffset * FogOffsetUnits <= std::numeric_limits<int16_t>::max());
+static_assert(AcidRain::RainTicks < (1 << RainTickBits));
+
+void WriteEnvironment(Writer& writer, const Environment& environment)
+{
+    const auto& [fog, rain, darkAlpha] = environment;
+    writer.Byte((fog.left ? EnvFog : 0) | (rain.shade ? EnvAcidRain : 0) | (darkAlpha >= 0 ? EnvLightning : 0));
+    if (fog.left)
+    {
+        writer.Quantized(fog.offset, FogOffsetUnits);
+        writer.Word(fog.phase | ((fog.left - LawnEnvironment::FogLeftMin) << FogPhaseBits));
+    }
+    if (rain.shade)
+        writer.Word(rain.ticksLeft | (rain.shade << RainTickBits));
+    if (darkAlpha >= 0)
+        writer.Byte(darkAlpha);
+}
+
+bool ReadEnvironment(Reader& reader, Environment& environment)
+{
+    const uint8_t flags = reader.Byte();
+    if (flags & ~(EnvFog | EnvAcidRain | EnvLightning))
+        return false;
+    auto& [fog, rain, darkAlpha] = environment;
+    if (flags & EnvFog)
+    {
+        fog.offset = reader.Quantized(FogOffsetUnits);
+        const int value = reader.Word();
+        fog.phase = value & ((1 << FogPhaseBits) - 1);
+        fog.left = LawnEnvironment::FogLeftMin + (value >> FogPhaseBits);
+        if (fog.offset < 0 || fog.offset > LawnEnvironment::MaxFogOffset ||
+            fog.phase >= LawnEnvironment::FogPeriod || fog.left > LawnEnvironment::FogLeftMax)
+            return false;
+    }
+    if (flags & EnvAcidRain)
+    {
+        const int value = reader.Word();
+        rain.ticksLeft = value & ((1 << RainTickBits) - 1);
+        rain.shade = value >> RainTickBits;
+        if (rain.shade == 0 || rain.shade > LawnEnvironment::AcidRainMaxAlpha || rain.ticksLeft > AcidRain::RainTicks)
+            return false;
+    }
+    if (flags & EnvLightning)
+    {
+        darkAlpha = reader.Byte();
+        if (darkAlpha > LawnEnvironment::LightningDarkAlpha)
+            return false;
+    }
+    return reader.valid;
+}
 
 void WritePlantStatus(Writer& writer, const PlantStatusView::PlantEntry& plant)
 {
@@ -238,6 +309,25 @@ bool IsLawnAnimation(unsigned type)
         type == REANIM_FLAG || type == REANIM_PORTAL_CIRCLE || type == REANIM_PORTAL_SQUARE;
 }
 
+constexpr uint8_t PackHelm(ZombieHelmAppearance appearance)
+{
+    return static_cast<uint8_t>(appearance.type | (appearance.damageStage << 4));
+}
+
+constexpr ZombieHelmAppearance UnpackHelm(uint8_t packed)
+{
+    const auto type = static_cast<HelmType>(packed & 0x0f);
+    const auto damage = static_cast<uint8_t>(packed >> 4);
+    if (type < HELMTYPE_TRAFFIC_CONE || type > HELMTYPE_FOOTBALL || damage > 2)
+        return {};
+    return {type, damage};
+}
+
+static_assert(UnpackHelm(PackHelm({HELMTYPE_PAIL, 0})) == ZombieHelmAppearance{HELMTYPE_PAIL, 0});
+static_assert(UnpackHelm(PackHelm({HELMTYPE_TRAFFIC_CONE, 1})) == ZombieHelmAppearance{HELMTYPE_TRAFFIC_CONE, 1});
+static_assert(UnpackHelm(PackHelm({HELMTYPE_FOOTBALL, 2})) == ZombieHelmAppearance{HELMTYPE_FOOTBALL, 2});
+static_assert(UnpackHelm(0x32).type == HELMTYPE_NONE && UnpackHelm(0x2f).type == HELMTYPE_NONE);
+
 void WriteDrawable(Writer& writer, const Drawable& item)
 {
     writer.Byte(static_cast<unsigned>(item.kind));
@@ -255,7 +345,22 @@ void WriteDrawable(Writer& writer, const Drawable& item)
         writer.Word(item.phase);
         writer.Word(static_cast<uint16_t>(item.clipBottom));
         writer.Byte(item.loop);
-        writer.Byte(item.filter | (item.additive.mAlpha != 0 ? HasAdditiveColor : 0));
+        const bool hasInner = item.helms.inner.type != HELMTYPE_NONE;
+        const bool hasOuter = item.helms.outer.type != HELMTYPE_NONE;
+        writer.Byte(item.filter | (item.additive.mAlpha != 0 ? HasAdditiveColor : 0) |
+            (hasInner ? HasInnerHelmet : 0) | (hasOuter ? HasOuterHelmet : 0));
+        if (hasInner || hasOuter)
+        {
+            const uint8_t anchor = item.helms.headAnchored ? HeadAnchoredHelmet : 0;
+            writer.Byte(PackHelm(hasInner ? item.helms.inner : item.helms.outer) | anchor);
+            if (hasInner && hasOuter)
+                writer.Byte(PackHelm(item.helms.outer));
+            if (item.helms.headAnchored)
+            {
+                writer.Quantized(item.helms.fallbackX, 8);
+                writer.Quantized(item.helms.fallbackY, 8);
+            }
+        }
         if (item.additive.mAlpha != 0)
         {
             writer.Byte(item.additive.mRed);
@@ -276,11 +381,25 @@ void WriteDrawable(Writer& writer, const Drawable& item)
     else
     {
         writer.Byte(item.cel);
-        if (item.kind == Kind::Sprite)
+        if (item.kind == Kind::DualMeter)
+        {
+            writer.Byte(static_cast<uint8_t>(std::lround(item.a)));
+            writer.Byte(static_cast<uint8_t>(std::lround(item.b)));
+        }
+        else if (item.kind == Kind::Sprite)
         {
             writer.Quantized(item.a, 2048);
             writer.Quantized(item.b, 2048);
             writer.Quantized(item.c, 2048);
+            if (item.type == static_cast<uint8_t>(Sprite::Vase))
+            {
+                writer.Quantized(item.d, 2048);
+                writer.Word(static_cast<uint16_t>(item.clipBottom));
+                writer.Byte(item.additive.mRed);
+                writer.Byte(item.additive.mGreen);
+                writer.Byte(item.additive.mBlue);
+                writer.Byte(item.additive.mAlpha);
+            }
         }
     }
     writer.Byte(item.tint.mRed);
@@ -312,7 +431,27 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         item.clipBottom = static_cast<int16_t>(reader.Word());
         item.loop = reader.Byte();
         const auto filterAndFlags = reader.Byte();
-        item.filter = filterAndFlags & ~HasAdditiveColor;
+        item.filter = filterAndFlags & FilterMask;
+        const bool hasInner = (filterAndFlags & HasInnerHelmet) != 0;
+        const bool hasOuter = (filterAndFlags & HasOuterHelmet) != 0;
+        if (hasInner || hasOuter)
+        {
+            const uint8_t first = reader.Byte();
+            auto& firstSlot = hasInner ? item.helms.inner : item.helms.outer;
+            firstSlot = UnpackHelm(first & ~HeadAnchoredHelmet);
+            if (hasInner && hasOuter)
+                item.helms.outer = UnpackHelm(reader.Byte());
+            item.helms.headAnchored = (first & HeadAnchoredHelmet) != 0;
+            if (item.helms.headAnchored)
+            {
+                item.helms.fallbackX = reader.Quantized(8);
+                item.helms.fallbackY = reader.Quantized(8);
+            }
+            else if (item.type != REANIM_ZOMBIE)
+                item.helms = {};
+            if (!reader.valid)
+                return false;
+        }
         if (filterAndFlags & HasAdditiveColor)
         {
             const int red = reader.Byte();
@@ -353,6 +492,17 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         item.a = reader.Quantized(2048);
         item.b = reader.Quantized(2048);
         item.c = reader.Quantized(2048);
+        if (item.type == static_cast<uint8_t>(Sprite::Vase))
+        {
+            item.d = reader.Quantized(2048);
+            item.clipBottom = static_cast<int16_t>(reader.Word());
+            if (item.clipBottom < 0)
+                return false;
+            const int red = reader.Byte();
+            const int green = reader.Byte();
+            const int blue = reader.Byte();
+            item.additive = Color(red, green, blue, reader.Byte());
+        }
         break;
     case Kind::PlantCel:
     case Kind::SquishedPlant:
@@ -367,8 +517,23 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         break;
     case Kind::Meter:
         item.cel = reader.Byte();
-        if (item.type > static_cast<uint8_t>(Meter::Poison) || item.cel < 1 || item.cel > MeterWidth)
+        if (item.type > static_cast<uint8_t>(Meter::Shock) || item.cel < 1 || item.cel > MeterWidth)
             return false;
+        break;
+    case Kind::DualMeter:
+    {
+        item.cel = reader.Byte();
+        const uint8_t secondType = reader.Byte();
+        const uint8_t secondCel = reader.Byte();
+        if (!reader.valid || item.type > static_cast<uint8_t>(Meter::Shock) || item.cel < 1 || item.cel > MeterWidth ||
+            secondType > static_cast<uint8_t>(Meter::Shock) || secondCel < 1 || secondCel > MeterWidth)
+            return false;
+        item.a = static_cast<float>(secondType);
+        item.b = static_cast<float>(secondCel);
+        break;
+    }
+    case Kind::ShockIcon:
+        item.cel = reader.Byte();
         break;
     default:
         return false;
@@ -422,15 +587,45 @@ struct CaptureList
         meters.push_back(std::move(item));
     }
 
+    void AddShockIcon(int x, int y)
+    {
+        if (meters.size() >= MaxDrawables)
+            return;
+        Drawable item;
+        item.order = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 0);
+        item.kind = Kind::ShockIcon;
+        item.x = static_cast<float>(x);
+        item.y = static_cast<float>(y);
+        meters.push_back(std::move(item));
+    }
+
+    void AddDualMeter(Meter m0, int f0, Meter m1, int f1, int x, int y)
+    {
+        if (meters.size() >= MaxDrawables)
+            return;
+        Drawable item;
+        item.order = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 0);
+        item.kind = Kind::DualMeter;
+        item.type = static_cast<uint8_t>(m0);
+        item.cel = static_cast<uint8_t>(std::clamp(f0, 1, MeterWidth));
+        item.a = static_cast<float>(static_cast<uint8_t>(m1));
+        item.b = static_cast<float>(std::clamp(f1, 1, MeterWidth));
+        item.x = static_cast<float>(x);
+        item.y = static_cast<float>(y);
+        meters.push_back(std::move(item));
+    }
+
     bool AddAnimation(const Reanimation* anim, int order, float baseX, float baseY,
         int depth = 0, const Color* tint = nullptr, int16_t clipBottom = std::numeric_limits<int16_t>::max(),
-        int filterGroup = -1, bool excludeGroup = false, int singleTrack = -1, Image* trackImage = nullptr);
+        int filterGroup = -1, bool excludeGroup = false, int singleTrack = -1, Image* trackImage = nullptr,
+        const ZombieHelmVisual* helms = nullptr, const Color* additive = nullptr);
     bool AddAttachments(AttachmentID id, int order, float x, float y, int depth = 0,
         bool parentHidden = false, int16_t clipBottom = std::numeric_limits<int16_t>::max());
 };
 
 bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, float baseY, int depth,
-    const Color* tint, int16_t clipBottom, int filterGroup, bool excludeGroup, int singleTrack, Image* trackImage)
+    const Color* tint, int16_t clipBottom, int filterGroup, bool excludeGroup, int singleTrack, Image* trackImage,
+    const ZombieHelmVisual* helms, const Color* additive)
 {
     if (!anim || anim->mDead || !anim->mTrackInstances || !IsLawnAnimation(anim->mReanimationType) ||
         anim->mFrameCount <= 0 || anim->mFrameCount > 65535 || anim->mFrameStart < 0 || anim->mFrameStart > 65535 ||
@@ -442,7 +637,11 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
     item.kind = Kind::Animation;
     item.type = static_cast<uint8_t>(anim->mReanimationType);
     item.tint = tint ? *tint : anim->mColorOverride;
-    if (anim->mReanimationType == REANIM_FIRE_PEA && anim->mEnableExtraAdditiveDraw)
+    if (helms)
+        item.helms = *helms;
+    if (additive)
+        item.additive = *additive;
+    else if (anim->mReanimationType == REANIM_FIRE_PEA && anim->mEnableExtraAdditiveDraw)
         item.additive = anim->mExtraAdditiveColor;
     item.x = baseX + anim->mOverlayMatrix.m02;
     item.y = baseY + anim->mOverlayMatrix.m12;
@@ -534,6 +733,7 @@ struct Frame
     std::vector<RelayPerkState::HeldPerk> heldPerks;
     BackgroundType background = BACKGROUND_1_DAY;
     uint32_t poolCounter = 0;
+    Environment environment;
     int sunMoney = 0;
     std::vector<SeedSlot> seedSlots;
     int wave = 0;
@@ -630,6 +830,14 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     else if (zombie.mChilledCounter > 0 || zombie.mIceTrapCounter > 0)
         tint = Color(142, 142, 255, alpha);
 
+    const auto helms = zombie.GetHelmVisual();
+    const auto* helmOverlay = helms.HasOverlay() ? &helms : nullptr;
+    Color additive;
+    bool useAdditive = false;
+    if (helmOverlay || zombie.mIsBlindBox)
+        zombie.GetBodyDrawColors(tint, additive, useAdditive);
+    const auto* bodyAdditive = useAdditive ? &additive : nullptr;
+
     const bool frozen = zombie.mIceTrapCounter > 0;
     float iceX, iceY, iceScale;
     const bool showIce = frozen && zombie.GetIceTrapDrawInfo(position, iceX, iceY, iceScale);
@@ -653,7 +861,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
         const float offsetX = newspaperMatrix.m02 - (nativeCenter.m02 - instance.mShakeX + 0.5f);
         const float offsetY = newspaperMatrix.m12 - (nativeCenter.m12 - instance.mShakeY + 0.5f);
         list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
-            RENDER_GROUP_OVER_SHIELD, true);
+            RENDER_GROUP_OVER_SHIELD, true, -1, nullptr, helmOverlay, bodyAdditive);
         list.AddAnimation(body, zombie.mRenderOrder, drawX + offsetX, zombie.mY + offsetY, 0, &tint, clip,
             -1, false, track, newspaper);
         list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
@@ -661,7 +869,26 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     }
     else
     {
-        list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip);
+        list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
+            -1, false, -1, nullptr, helmOverlay, bodyAdditive);
+    }
+    SexyTransform2D vase;
+    if (zombie.mIsBlindBox && zombie.GetBlindBoxVaseTransform(vase))
+    {
+        Drawable item;
+        item.order = zombie.mRenderOrder;
+        item.type = static_cast<uint8_t>(Sprite::Vase);
+        item.x = drawX + vase.m02;
+        item.y = zombie.mY + vase.m12;
+        item.a = vase.m00;
+        item.b = vase.m01;
+        item.c = vase.m10;
+        item.d = vase.m11;
+        item.tint = tint;
+        item.clipBottom = clip;
+        if (useAdditive)
+            item.additive = additive;
+        list.Add(std::move(item));
     }
     if (showIce)
         list.AddSprite(zombie.mRenderOrder, Sprite::IceFront, drawX + iceX, zombie.mY + iceY, iceScale);
@@ -675,9 +902,19 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
         const int maximum = zombie.mHelmMaxHealth + Zombie::LayeredHelmHealth(zombie.mExtraHelmType) + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
         const int barY = zombie.GetHealthBarY(bounds.mY - 6);
         CaptureArmor(list, bounds, barY - 5, armor, maximum);
-        const auto meter = ZombieStatusMeter::Read(zombie);
-        if (meter.kind != Meter::None && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
-            list.AddMeter(meter.kind, bounds.mX + bounds.mWidth / 2, barY + 5, meter.filled);
+        std::array<ZombieStatusMeter::Meter, 2> dualMeters{};
+        const int meterCount = ZombieStatusMeter::ReadDual(zombie, dualMeters);
+        if (meterCount > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
+        {
+            const int centerX = bounds.mX + bounds.mWidth / 2;
+            if (meterCount == 1)
+                list.AddMeter(dualMeters[0].kind, centerX, barY + 5, dualMeters[0].filled);
+            else
+                list.AddDualMeter(dualMeters[0].kind, dualMeters[0].filled,
+                    dualMeters[1].kind, dualMeters[1].filled, centerX, barY + 5);
+        }
+        if (zombie.mElementReactions.mShockedVulnTimer > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
+            list.AddShockIcon(bounds.mX + bounds.mWidth / 2 + MeterWidth / 2 + 4, barY + 2);
     }
 
     if (zombie.HasShadow())
@@ -713,8 +950,18 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile)
     if (sprite == std::end(SpriteImages))
         return;
 
+    const auto spriteId = static_cast<Sprite>(sprite - std::begin(SpriteImages));
+    if (projectile.IsSporeWave())
+    {
+        for (int i = 0; i < Projectile::SporeWaveSpriteCount; ++i)
+        {
+            const auto [x, y] = projectile.SporeWaveSpritePosition(i);
+            list.AddSprite(projectile.mRenderOrder, spriteId, x, y, scale, 0, projectile.mFrame, tint);
+        }
+        return;
+    }
     constexpr float FullTurn = 6.283185307f;
-    list.AddSprite(projectile.mRenderOrder, static_cast<Sprite>(sprite - std::begin(SpriteImages)),
+    list.AddSprite(projectile.mRenderOrder, spriteId,
         projectile.mPosX, projectile.mPosY + projectile.mPosZ,
         scale, std::remainder(projectile.mRotation, FullTurn), projectile.mFrame, tint,
         projectile.mMotionType == MOTION_BEE_BACKWARDS);
@@ -819,6 +1066,20 @@ Image* GetBackground(BackgroundType background)
 
 void DrawSprite(Graphics* graphics, const Drawable& item)
 {
+    if (item.type == static_cast<uint8_t>(Sprite::Vase))
+    {
+        SexyTransform2D matrix;
+        matrix.m00 = item.a;
+        matrix.m01 = item.b;
+        matrix.m02 = item.x;
+        matrix.m10 = item.c;
+        matrix.m11 = item.d;
+        matrix.m12 = item.y;
+        if (item.clipBottom != std::numeric_limits<int16_t>::max())
+            graphics->ClipRect(0, 0, BOARD_WIDTH, item.clipBottom);
+        Zombie::DrawBlindBoxVase(graphics, matrix, item.tint, item.additive);
+        return;
+    }
     Image* image = *SpriteImages[item.type];
     if (!image || image->mNumCols < 1 || image->mNumRows < 1)
         return;
@@ -849,7 +1110,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
     const auto& definition = *anim.mDefinition;
     const auto trackCount = static_cast<int>(item.groups.size());
     const int frameEnd = item.frameStart + item.frameCount;
-    if (definition.mTracks.count != trackCount || !anim.mTrackInstances ||
+    if (trackCount == 0 || definition.mTracks.count != trackCount || !anim.mTrackInstances ||
         frameEnd > definition.mTracks.tracks[0].mTransforms.count)
         return;
 
@@ -884,7 +1145,11 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
         anim.mTrackInstances[track].mImageOverride = *OverrideImages[image];
     if (item.clipBottom != std::numeric_limits<int16_t>::max())
         graphics->ClipRect(0, 0, BOARD_WIDTH, item.clipBottom);
-    for (int group = 0; group <= RENDER_GROUP_MAX; ++group)
+    if (visibleGroups & (1u << RENDER_GROUP_NORMAL))
+        anim.DrawRenderGroup(graphics, RENDER_GROUP_NORMAL);
+    if (item.helms.HasOverlay())
+        Zombie::DrawLayeredHelms(graphics, &anim, item.helms);
+    for (int group = RENDER_GROUP_NORMAL + 1; group <= RENDER_GROUP_MAX; ++group)
         if (visibleGroups & (1u << group))
             anim.DrawRenderGroup(graphics, group);
 }
@@ -1039,7 +1304,13 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     // Keep high-priority gameplay objects when a crowded field exceeds the packet cap.
     Writer statuses;
     unsigned statusCount = 0;
-    for (const auto& plant : PlantStatusView::Capture(board))
+    auto plants = PlantStatusView::Capture(board);
+    const auto fog = board.FogVisual();
+    if (fog.left)
+        std::ranges::stable_partition(plants, [](const auto& plant) {
+            return plant.seed == SEED_PLANTERN || plant.seed == SEED_TORCHWOOD;
+        });
+    for (const auto& plant : plants)
     {
         Writer record;
         WritePlantStatus(record, plant);
@@ -1087,7 +1358,10 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         perks.Byte(static_cast<unsigned>(perk.quality));
         perks.Word(std::clamp(perk.level, 1, 65535));
     }
-    size_t totalBytes = HeaderBytes + BuildCommit.size() + seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
+    Writer environment;
+    WriteEnvironment(environment, {fog, board.AcidRainVisual(), board.RelayLightningDarkAlpha()});
+    size_t totalBytes = HeaderBytes - 1 + environment.bytes.size() + BuildCommit.size() +
+        seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
     std::vector<std::pair<int, std::string>> encoded;
     encoded.reserve(list.items.size());
     for (const auto& item : list.items)
@@ -1121,6 +1395,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     writer.Byte(statusCount);
     writer.Word(static_cast<unsigned>(held.size()));
     writer.Byte(static_cast<unsigned>(audio.size()));
+    writer.bytes += environment.bytes;
     for (const auto& cue : audio)
     {
         writer.Word(cue.sequence);
@@ -1197,6 +1472,9 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     const unsigned statusCount = reader.Byte();
     const unsigned perkCount = reader.Word();
     const unsigned audioCount = reader.Byte();
+    Environment environment;
+    if (!ReadEnvironment(reader, environment))
+        return DecodeResult::Invalid;
     const auto definitions = GetRelayPerkDefinitions();
     const size_t fixedTail = static_cast<size_t>(slotCount) * 6 + (static_cast<size_t>(perkCount) + audioCount) * 5;
     // Six bytes of position and identity, followed by at least five bytes of data.
@@ -1209,6 +1487,7 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     auto frame = std::make_shared<Frame>();
     frame->background = static_cast<BackgroundType>(background);
     frame->poolCounter = poolCounter;
+    frame->environment = environment;
     frame->sunMoney = sunMoney;
     frame->wave = wave;
     frame->waveCount = waveCount;
@@ -1292,6 +1571,70 @@ std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot)
     return snapshot.frame->heldPerks;
 }
 
+namespace
+{
+void DrawSpectatorFog(Graphics* graphics, const Frame& frame, Image* background, bool accelerated)
+{
+    const auto& fog = frame.environment.fog;
+    if (!fog.left)
+        return;
+
+    LawnEnvironment::FogGrid grid{};
+    LawnEnvironment::FogLooks looks{};
+    for (int column = fog.left; column < MAX_GRID_SIZE_X; ++column)
+    {
+        std::ranges::fill(grid[column], LawnEnvironment::FogMaxAlpha(column, fog.left));
+        for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
+            looks[column][row] = (column * 13 + row * 7 + column * row * 3) % 20;
+    }
+    for (const auto& plant : frame.plantStatuses)
+    {
+        int bonus = 0;
+        if (plant.seed == SEED_PLANTERN)
+        {
+            int stars = 0;
+            for (const auto& effect : plant.effects)
+                if (effect.kind == PlantStatusView::Kind::Star)
+                    stars = std::max<int>(stars, effect.value);
+            if (const auto* line = FindPlantStarLine(plant.seed))
+                bonus = PlantStarEffectsForLevel(*line, stars).planternFogBonusTiles;
+        }
+        LawnEnvironment::ClearFogAroundPlant(grid, fog, plant.seed, plant.column, plant.row, bonus, 255);
+    }
+
+    // The fog cels have translucent edges. Restore the backdrop under covered cells
+    // so neither sprites nor their meters can show through those pixels.
+    for (int row = 0; row <= MAX_GRID_SIZE_Y; ++row)
+    {
+        const int top = row == 0 ? 0 : LawnEnvironment::FogRowY(row, accelerated);
+        const int bottom = row == MAX_GRID_SIZE_Y ? BOARD_HEIGHT : LawnEnvironment::FogRowY(row + 1, accelerated);
+        const auto xAt = [&](int column) {
+            return column == MAX_GRID_SIZE_X ? BOARD_WIDTH :
+                std::min(BOARD_WIDTH, static_cast<int>(LawnEnvironment::FogColumnX(fog, column, accelerated)));
+        };
+        for (int column = fog.left; column < MAX_GRID_SIZE_X;)
+        {
+            const int first = column++;
+            if (!grid[first][row])
+                continue;
+            while (column < MAX_GRID_SIZE_X && grid[column][row])
+                ++column;
+            const int left = xAt(first);
+            const int right = xAt(column);
+            if (left >= right)
+                break;
+            Graphics covered(*graphics);
+            covered.ClipRect(left, top, right - left, bottom - top);
+            if (background)
+                covered.DrawImage(background, -BOARD_OFFSET, 0);
+            if (frame.background == BACKGROUND_4_FOG && IMAGE_POOL_NIGHT)
+                covered.DrawImage(IMAGE_POOL_NIGHT, 34, 278);
+        }
+    }
+    LawnEnvironment::DrawFog(graphics, fog, grid, looks, accelerated);
+}
+}
+
 void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
 {
     if (!snapshot.frame)
@@ -1310,7 +1653,10 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
 
     // These short-lived reanimations have no holder, attachments or update loop.
     std::array<std::unique_ptr<Reanimation>, NUM_REANIMS> animations;
-    for (const auto& item : snapshot.frame->items)
+    const auto& environment = snapshot.frame->environment;
+    const auto items = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha
+        ? std::span<const Drawable>{} : std::span<const Drawable>(snapshot.frame->items);
+    for (const auto& item : items)
     {
         Graphics itemGraphics(lawn);
         switch (item.kind)
@@ -1359,8 +1705,26 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
                     {static_cast<Meter>(item.type), item.cel});
             }
             break;
+        case Kind::DualMeter:
+            if (board.mApp->mClientSettings.mShowHealthBars)
+            {
+                const std::array<ZombieStatusMeter::Meter, 2> dual{
+                    ZombieStatusMeter::Meter{static_cast<Meter>(item.type), item.cel},
+                    ZombieStatusMeter::Meter{static_cast<Meter>(static_cast<uint8_t>(std::lround(item.a))),
+                        static_cast<int>(std::lround(item.b))},
+                };
+                ZombieStatusMeter::DrawDual(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), dual);
+            }
+            break;
+        case Kind::ShockIcon:
+            if (board.mApp->mClientSettings.mShowHealthBars)
+                ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y));
+            break;
         }
     }
+    DrawSpectatorFog(&lawn, *snapshot.frame, background, board.mApp->Is3DAccelerated());
+    LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha);
+    LawnEnvironment::DrawAcidRain(&lawn, environment.rain);
     DrawSeedBank(board, &lawn, *snapshot.frame);
     DrawWaveProgress(&lawn, *snapshot.frame);
 }

@@ -50,7 +50,8 @@ constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_WINTERMELON, .mImageRow = 0, .mDamage = 80, .mFreezeBuildupPercent = 5, .mColdDamage = true, .mSplashDamage = 26 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_FIREBALL, .mImageRow = 0, .mDamage = 40,
 		.mDirectDamageTag = DamageTag::Fire, .mDirectElementBuildupPercent = ZombieElementComponent::FirePeaPercent },
-	{ .mProjectileType = ProjectileType::PROJECTILE_STAR, .mImageRow = 0, .mDamage = 20 },
+	{ .mProjectileType = ProjectileType::PROJECTILE_STAR, .mImageRow = 0, .mDamage = 20,
+		.mDirectDamageTag = DamageTag::Shock, .mDirectElementBuildupPercent = ZombieElementComponent::ShockStarBuildupPercent },
 	{ .mProjectileType = ProjectileType::PROJECTILE_SPIKE, .mImageRow = 0, .mDamage = 20 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_BASKETBALL, .mImageRow = 0, .mDamage = 75 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_KERNEL, .mImageRow = 0, .mDamage = 20 },
@@ -83,10 +84,12 @@ void Projectile::CaptureSourceStats()
 	if (mSourcePlant == SEED_SNOWPEA)
 	{
 		mSnowPeaChilledDamageBonusPercent = aPerks.SnowPeaChilledDamageBonusPercent();
-		mSnowPeaIcebreaker = aPerks.HasEffect(RelayPerkEffect::SnowPeaIcebreaker, mSourcePlant);
+		if (aPerks.HasEffect(RelayPerkEffect::SnowPeaIcebreaker, mSourcePlant))
+			mHexTraitFlags |= PROJ_TRAIT_SHIELD_BREAK_FREEZE;
 	}
 	if (mApp->mPlayerInfo)
-		mDamageCrit = mApp->mPlayerInfo->mPlantCriticalHits.SnapshotDamageCrit(mSourcePlant, aChosenBonus / 100.0);
+		mDamageCrit = mApp->mPlayerInfo->mPlantCriticalHits.SnapshotDamageCrit(mSourcePlant,
+			(aChosenBonus + aPerks.FamilyCriticalRatePercent(mSourcePlant)) / 100.0);
 	if (mProjectileType == ProjectileType::PROJECTILE_COBBIG && mSourcePlant != SeedType::SEED_COBCANNON &&
 		mDamageCrit.multiplier > 1.5)
 	{
@@ -113,6 +116,12 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mAccZ = 0.0f;
 	mShadowY = mBoard->GridToPixelY(aGridX, theRow) + 67.0f;
 	mHitTorchwoodGridX = -1;
+	mFamilyElement = {};
+	mFamilyDamagePercent = 0;
+	mSporeWaveBaseDamage = 0;
+	mHexTraitFlags = 0;
+	mIceLaneBoosted = false;
+	mPuffBoostedSteps = 0;
 	mMotionType = ProjectileMotion::MOTION_STRAIGHT;
 	mFrame = 0;
 	mNumFrames = 1;
@@ -276,12 +285,26 @@ Plant* Projectile::FindCollisionTargetPlant()
 	return nullptr;
 }
 
+void Projectile::SetRadialMotion(float theVelX, float theVelY)
+{
+	mMotionType = MOTION_STAR;
+	mVelX = theVelX;
+	mVelY = theVelY;
+}
+
+bool Projectile::CanPassTorchwood() const
+{
+	return !IsIceLance() && !mIsRicochet &&
+		(mProjectileType == PROJECTILE_PEA || mProjectileType == PROJECTILE_SNOWPEA) &&
+		mMotionType != MOTION_LOBBED && mMotionType != MOTION_HOMING;
+}
+
 bool Projectile::PeaAboutToHitTorchwood()
 {
 	if (mMotionType != ProjectileMotion::MOTION_STRAIGHT)
 		return false;
 
-	if (mProjectileType != ProjectileType::PROJECTILE_PEA)
+	if (!CanPassTorchwood())
 		return false;
 
 	for (Plant* aPlant : mBoard->mPlants)
@@ -318,7 +341,8 @@ Zombie* Projectile::FindCollisionTarget()
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
-		if (aZombie->mDead)
+		if (aZombie->mDead || (IsIceLance() && mApp->mRelay &&
+			mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
 			continue;
 		if (mSourcePlant == SEED_REPEATER && mBurstId > 0)
 		{
@@ -358,10 +382,10 @@ Zombie* Projectile::FindCollisionTarget()
 			}
 
 			Rect aZombieRect = aZombie->GetZombieRect();
-			if (GetRectOverlap(aProjectileRect, aZombieRect) >= 0)
+			if ((!IsIceLance() || aZombie->mRow == mRow) && GetRectOverlap(aProjectileRect, aZombieRect) >= 0)
 			{
-				int aPosition = aZombie->mX;
-				if (aVaseStage)
+				int aPosition = IsIceLance() ? aZombieRect.mX : aZombie->mX;
+				if (aVaseStage || IsFamilyMeteor())
 				{
 					if (mMotionType == ProjectileMotion::MOTION_LOBBED)
 						aPosition = std::abs((aZombieRect.mX + aZombieRect.mWidth / 2) - (aProjectileRect.mX + aProjectileRect.mWidth / 2));
@@ -382,12 +406,6 @@ Zombie* Projectile::FindCollisionTarget()
 
 void Projectile::CheckForCollision()
 {
-	if (mMotionType == ProjectileMotion::MOTION_PUFF && mProjectileAge >= mPuffMaxAge)
-	{
-		Die();
-		return;
-	}
-
 	if (mPosX > WIDE_BOARD_WIDTH || mPosX + mWidth < 0.0f)
 	{
 		Die();
@@ -534,7 +552,7 @@ unsigned int Projectile::GetDamageFlags(Zombie*)
 	unsigned int aDamageFlags = 0U;
 	if (mSourcePlantId != -1)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK), true);
-	if (mSourcePlant != SEED_NONE)
+	if (mSourcePlant != SEED_NONE && mFamilyDamagePercent == 0)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_CAN_PLANT_CRIT), true);
 
 	const bool aHasPierced = mPiercedZombieIds[0] != ZOMBIEID_NULL;
@@ -553,22 +571,49 @@ unsigned int Projectile::GetDamageFlags(Zombie*)
 	{
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE), true);
 	}
-	if (mProjectileType == ProjectileType::PROJECTILE_SNOWPEA && mSourcePlant == SEED_SNOWPEA &&
-		(mSourceStatsCaptured ? mSnowPeaIcebreaker : mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SnowPeaIcebreaker, mSourcePlant)))
+	if ((mHexTraitFlags & PROJ_TRAIT_SHIELD_BREAK_FREEZE) != 0)
 	{
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE_ON_SHIELD_BREAK), true);
 	}
 
-	return aDamageFlags;
+	return mFamilyElement.DamageFlags(aDamageFlags);
+}
+
+Color Projectile::FamilyElementTint() const
+{
+	switch (mFamilyElement.type)
+	{
+	case ElementType::Fire: return Color(255, 127, 49);
+	case ElementType::Poison: return Color(205, 101, 255);
+	case ElementType::Ice: return Color(116, 215, 255);
+	case ElementType::Shock: return Color(255, 229, 90);
+	default: return Color::White;
+	}
+}
+
+void Projectile::SetFamilyElement(FamilyElementHit theElement)
+{
+	mFamilyElement = theElement;
+	if (theElement.type != ElementType::None)
+		AttachmentOverrideColor(mAttachmentID, FamilyElementTint());
+}
+
+DamageTag Projectile::GetDirectDamageTag() const
+{
+	return mFamilyElement.type == ElementType::None ? GetProjectileDef().mDirectDamageTag : mFamilyElement.Tag();
 }
 
 int Projectile::GetFreezeBuildupPercent() const
 {
+	if (mFamilyElement.type != ElementType::None)
+		return mFamilyElement.type == ElementType::Ice ? mFamilyElement.buildupPercent : 0;
 	return GetProjectileDef().mFreezeBuildupPercent;
 }
 
 int Projectile::GetElementBuildupPercent() const
 {
+	if (mFamilyElement.type != ElementType::None)
+		return mFamilyElement.buildupPercent;
 	if (mProjectileType == PROJECTILE_PUFF && (mSourcePlant == SEED_PUFFSHROOM || mSourcePlant == SEED_SEASHROOM))
 		return ZombieElementComponent::ShortRangeSporePercent;
 	return GetProjectileDef().mDirectElementBuildupPercent;
@@ -676,7 +721,8 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 		}
 	}
 
-	const DamageTag aDirectTag = aProjectileDef.mDirectDamageTag;
+	const DamageTag aDirectTag = GetDirectDamageTag();
+	const bool aFamilySplash = aMelon && mFamilyElement.type != ElementType::None;
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
 		if (aZombie->mDead)
@@ -714,8 +760,10 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 					mBoard->RelayProjectileDamage(aBaseSplash, this, false, aZombie, false, aDamageFlags),
 					aDamageFlags,
 					mBoard->RelayProjectileSource(this),
-					DamageTag::Normal, mSourceSeat, 0, GetFreezeBuildupPercent(), mStarLevelOverride,
-					0, false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
+					aFamilySplash ? aDirectTag : DamageTag::Normal, mSourceSeat, 0,
+					aFamilySplash ? (mFamilyElement.type == ElementType::Ice ? mFamilyElement.splashPercent : 0) :
+						GetFreezeBuildupPercent(), mStarLevelOverride,
+					aFamilySplash ? mFamilyElement.splashPercent : 0, false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
 			}
 		}
 	}
@@ -723,6 +771,17 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 
 void Projectile::UpdateLobMotion()
 {
+	if (IsFamilyMeteor())
+	{
+		mPosZ = std::min(0.0f, mPosZ + mVelZ);
+		if (mPosZ == 0.0f)
+		{
+			mY = static_cast<int>(mPosY);
+			DoImpact(FindCollisionTarget());
+		}
+		return;
+	}
+
 	if (IsCobCannonArtillery())
 	{
 		using namespace CobCannonTuning;
@@ -967,8 +1026,21 @@ void Projectile::UpdateNormalMotion()
 	}
 	else
 	{
-		mPosX += mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP
+		const float aBaseStep = mProjectileType == PROJECTILE_MAGNET_SCRAP
 			? mVelX : FORWARD_PROJECTILE_SPEED * (mIsSniper ? 1.5f : 1.0f) * (1.0f + mGatlingSpeedPercent / 100.0f);
+		float aStepScale = IsIceLance()
+			? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "lanceSpeedPercent", 15, 0, 200) / 100.0f
+			: mIceLaneBoosted ? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "trailSpeedPercent", 30, 0, 200) / 100.0f : 1.0f;
+		if (mMotionType == MOTION_PUFF)
+		{
+			// Count distance in tenths of the original step, including the final partial step.
+			const int aDistanceBefore = 10 * (mProjectileAge - 1) + 3 * mPuffBoostedSteps;
+			const int aDistanceLeft = 10 * mPuffMaxAge - aDistanceBefore;
+			aStepScale = std::min(aStepScale, std::max(0, aDistanceLeft) / 10.0f);
+			if (mIceLaneBoosted)
+				++mPuffBoostedSteps;
+		}
+		mPosX += aBaseStep * aStepScale;
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_HIGH_GRAVITY)
@@ -985,7 +1057,15 @@ void Projectile::UpdateNormalMotion()
 		mPosY += mVelZ;
 	}
 
-	CheckForCollision();
+	if (IsIceLance())
+		mBoard->ExtendFriendlyIce(this);
+	if (mMotionType == MOTION_PUFF && 10 * mProjectileAge + 3 * mPuffBoostedSteps >= 10 * mPuffMaxAge)
+		Die();
+	else
+	{
+		ApplyFriendlyIceBoost();
+		CheckForCollision();
+	}
 	CheckForHighGround();
 }
 
@@ -1042,7 +1122,7 @@ bool Projectile::CanRicochetTo(Zombie* theZombie)
 
 void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 {
-	if (mIsRicochet || mSourcePlant != SeedType::SEED_THREEPEATER ||
+	if (mFamilyDamagePercent > 0 || mIsRicochet || mSourcePlant != SeedType::SEED_THREEPEATER ||
 		(mProjectileType != ProjectileType::PROJECTILE_PEA && mProjectileType != ProjectileType::PROJECTILE_FIREBALL &&
 			mProjectileType != ProjectileType::PROJECTILE_SNOWPEA))
 		return;
@@ -1087,6 +1167,7 @@ void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 	aChild->mProjectileType = mProjectileType;
 	aChild->mStarLevelOverride = mStarLevelOverride;
 	aChild->mIsRicochet = true;
+	aChild->SetFamilyElement(mFamilyElement);
 	if (mSourceStatsCaptured)
 	{
 		aChild->mSourceStatsCaptured = true;
@@ -1119,6 +1200,7 @@ void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 				aChild->mRicochetWeakDamage[1][anExposure] = aResolve(GarlicStars::WeakDamagePercent + anExposure * PlanternStars::ExposurePercent, true);
 		}
 	}
+	aChild->mHexTraitFlags = mHexTraitFlags & PROJ_TRAIT_SHIELD_BREAK_FREEZE;
 	aChild->mTargetZombieID = mBoard->ZombieGetID(aTarget);
 	aChild->mDamageRangeFlags = mDamageRangeFlags;
 	aChild->mSourcePlantId = mSourcePlantId;
@@ -1200,6 +1282,14 @@ void Projectile::PlayImpactSound(Zombie* theZombie)
 	}
 }
 
+namespace
+{
+constexpr bool CanProjectilePierce(ProjectileType theType, uint32_t theTraits)
+{
+	return theType != PROJECTILE_COBBIG && (theTraits & Projectile::PROJ_TRAIT_ICE_LANCE) == 0;
+}
+}
+
 void Projectile::DoImpact(Zombie* theZombie)
 {
 	PlayImpactSound(theZombie);
@@ -1212,15 +1302,24 @@ void Projectile::DoImpact(Zombie* theZombie)
 		aVolleyPierce = aSource && !aSource->mDead &&
 			aSource->HasMatchingBurstHits(mBurstId, mBoard->ZombieGetID(theZombie), remainingPierces);
 	}
-	const bool aContinues = mProjectileType != ProjectileType::PROJECTILE_COBBIG &&
+	const bool aCanPierce = CanProjectilePierce(mProjectileType, mHexTraitFlags);
+	const double aVolleyDamageMultiplier = aVolleyPierce && !aCanPierce ? 1.25 : 1.0;
+	const bool aContinues = aCanPierce &&
 		(aVolleyPierce || (theZombie && aPiercingShot && remainingPierces > 0 &&
 		(!mIsGoldStar || mPiercedZombieIds[0] == ZombieID::ZOMBIEID_NULL)));
+	if (IsIceLance())
+	{
+		if (theZombie)
+			DetonateIceLance(theZombie, aVolleyDamageMultiplier);
+		Die();
+		return;
+	}
 	bool aButterBlockedByShield = false;
 	int aCobBlastRow = mCobTargetRow;
 	float aCobBlastX = mPosX + 80.0f;
 	float aCobBlastY = mPosY + 40.0f;
 
-	if (mProjectileType == ProjectileType::PROJECTILE_COBBIG && !IsCobCannonArtillery())
+	if (mProjectileType == ProjectileType::PROJECTILE_COBBIG && !IsCobCannonArtillery() && mFamilyDamagePercent == 0)
 	{
 		if (theZombie)
 		{
@@ -1238,8 +1337,10 @@ void Projectile::DoImpact(Zombie* theZombie)
 		const int aBeforeGargantuars = mBoard->GetLiveGargantuarCount();
 		mBoard->KillAllZombiesInRadius(aCobBlastRow, static_cast<int>(aCobBlastX), static_cast<int>(aCobBlastY),
 			CobCannonTuning::BlastRadius, CobCannonTuning::BlastRowRange, true, 127,
-			GetProjectileDef().mDamage, mSourcePlant, 1.0, mBoard->ProjectileLocalDamageBonus(this),
+			GetProjectileDef().mDamage, mSourcePlant, aVolleyDamageMultiplier, mBoard->ProjectileLocalDamageBonus(this),
 			mStarLevelOverride, DamageTag::Explosive, 0, mSourcePlantId, this);
+		if (theZombie)
+			mBoard->RecordProjectileBurstHit(this, theZombie);
 		const int aAfterGargantuars = mBoard->GetLiveGargantuarCount();
 		mBoard->mGargantuarsKillsByCornCob += aBeforeGargantuars - aAfterGargantuars;
 		if (mBoard->mGargantuarsKillsByCornCob >= 2)
@@ -1273,8 +1374,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 			if (theZombie->mGarlicWeakTimer > 0 && mRicochetWeakDamage[aHasPot][anExposed] > 0)
 				aDamage = mRicochetWeakDamage[aHasPot][anExposed];
 		}
-		const auto& aProjectileDef = GetProjectileDef();
-		theZombie->TakeDamage(aDamage, aFlags, mSourcePlant, aProjectileDef.mDirectDamageTag, mSourceSeat, 0,
+		theZombie->TakeDamage(aDamage, aFlags, mSourcePlant, GetDirectDamageTag(), mSourceSeat, 0,
 			GetFreezeBuildupPercent(), mStarLevelOverride, GetElementBuildupPercent(),
 			false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
 	}
@@ -1283,7 +1383,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
 		if (aVolleyPierce)
 			SetBit(aDamageFlags, DAMAGE_BYPASSES_SHIELD, true);
-		const bool aKernelBurst = mProjectileType == ProjectileType::PROJECTILE_KERNEL && mSourcePlant == SEED_KERNELPULT &&
+		const bool aKernelBurst = mFamilyDamagePercent == 0 && mProjectileType == ProjectileType::PROJECTILE_KERNEL && mSourcePlant == SEED_KERNELPULT &&
 			theZombie->mButteredCounter > 0;
 		const int aBurstDamage = aKernelBurst ? mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).kernelBurstDamage : 0;
 		const Rect aBurstBounds = aBurstDamage > 0 ? theZombie->GetZombieRect() : Rect();
@@ -1296,7 +1396,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 			? aBaseNoChilled
 			: mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, false, aDamageFlags);
 		TryRicochet(theZombie, aDamageFlags);
-		const bool aSporeBurst = mProjectileType == ProjectileType::PROJECTILE_PUFF &&
+		const bool aSporeBurst = mFamilyDamagePercent == 0 && mProjectileType == ProjectileType::PROJECTILE_PUFF &&
 			mBoard->RelayProjectileSource(this) == SeedType::SEED_PUFFSHROOM &&
 			mBoard->ActivePlantStarEffects(SeedType::SEED_PUFFSHROOM, mStarLevelOverride).sporeBurst;
 		int aSporeDamage[2][2]{};
@@ -1308,10 +1408,9 @@ void Projectile::DoImpact(Zombie* theZombie)
 						true, theZombie, aBlockedBySecondaryArmor, aDamageFlags,
 						aWeakness * GarlicStars::WeakDamagePercent + anExposure * PlanternStars::ExposurePercent);
 		}
-		const auto& aProjectileDef = GetProjectileDef();
 		const bool aHadShield = theZombie->mShieldType != ShieldType::SHIELDTYPE_NONE && theZombie->mShieldHealth > 0;
 		const int aBodyHelmBefore = theZombie->mBodyHealth + theZombie->mHelmHealth + theZombie->mExtraHelmHealth;
-		theZombie->TakeDamage(aFinalDamage, aDamageFlags, mSourcePlant, aProjectileDef.mDirectDamageTag, mSourceSeat,
+		theZombie->TakeDamage(aFinalDamage, aDamageFlags, mSourcePlant, GetDirectDamageTag(), mSourceSeat,
 			(mSourcePlant == SEED_CACTUS || mSourcePlant == SEED_CATTAIL) ? mBoard->ProjectileLocalDamageBonus(this) : 0,
 			GetFreezeBuildupPercent(), mStarLevelOverride, GetElementBuildupPercent(),
 			false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
@@ -1364,6 +1463,11 @@ void Projectile::DoImpact(Zombie* theZombie)
 		break;
 	case ProjectileType::PROJECTILE_COBBIG:
 	{
+		if (mFamilyDamagePercent > 0)
+		{
+			aEffect = PARTICLE_POPCORNSPLASH;
+			break;
+		}
 		int aRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GROUND, aCobBlastRow, 2);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, aRenderOrder, ParticleEffect::PARTICLE_BLASTMARK);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, mRenderOrder + 1, ParticleEffect::PARTICLE_POPCORNSPLASH);
@@ -1474,9 +1578,107 @@ void Projectile::Update()
 	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);
 }
 
+void Projectile::ApplyFriendlyIceBoost()
+{
+	if (mFamilyDamagePercent > 0 || mIceLaneBoosted || IsIceLance() || mIsRicochet ||
+		(mMotionType != MOTION_STRAIGHT && mMotionType != MOTION_PUFF) ||
+		mProjectileType == PROJECTILE_ZOMBIE_PEA || mProjectileType == PROJECTILE_BASKETBALL ||
+		!mBoard->HasFriendlyIceAt(mRow, mPosX))
+		return;
+
+	mIceLaneBoosted = true;
+	if (!mSourceStatsCaptured)
+		CaptureSourceStats();
+	if (mSourceStatsCaptured && mDamageCrit.multiplier > 1.0)
+		mDamageCrit = PlantDamageCritSnapshot::Resolve(mDamageCrit.chance + RelayPerkNumber("snow-pea-frost-rail", "trailCritPercent", 15, 0, 100) / 100.0, mDamageCrit.multiplier);
+}
+
+void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier)
+{
+	const Rect aPrimaryBounds = thePrimary->GetZombieRect();
+	const float aHitX = std::clamp(mPosX + 46.0f, static_cast<float>(aPrimaryBounds.mX),
+		static_cast<float>(aPrimaryBounds.mX + aPrimaryBounds.mWidth));
+	mBoard->AddIceBlast(aHitX, mPosY + 20.0f, mRow);
+	mApp->PlayFoley(FOLEY_SNOW_PEA_SPARKLES);
+
+	const unsigned int aFlags = GetDamageFlags(thePrimary) | (1U << DAMAGE_BYPASSES_SHIELD) |
+		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_NO_CHILL);
+	std::vector<ZombieID> aTargets;
+	for (Zombie* aTarget : mBoard->mZombies)
+	{
+		if (aTarget->mDead || aTarget->mRow != mRow ||
+			!(aTarget->EffectedByDamage(mDamageRangeFlags) || aTarget->CanHitVaseDrop(mDamageRangeFlags)))
+			continue;
+		const Rect aBounds = aTarget->GetZombieRect();
+		if (aBounds.mX <= aHitX + IceLanceBlastRadius && aBounds.mX + aBounds.mWidth >= aHitX - IceLanceBlastRadius)
+			aTargets.push_back(mBoard->ZombieGetID(aTarget));
+	}
+	for (const auto anId : aTargets)
+	{
+		auto* aTarget = mBoard->ZombieTryToGet(anId);
+		if (!aTarget || aTarget->mDead)
+			continue;
+		const bool aPrimary = aTarget == thePrimary;
+		const int aLanceDamage = RelayPerkNumber("snow-pea-frost-rail", "lanceDamage", 60, 0, 100000);
+		const int aBase = aTarget->IsVaseDropTarget() ? aLanceDamage :
+			mBoard->RelayProjectileDamage(aLanceDamage, this, aPrimary, aTarget, false, aFlags);
+		const int aDamage = AttributeResolution::ApplyIndependentMultiplier(aBase, theDamageMultiplier);
+		aTarget->TakeDamage(aDamage, aFlags, mSourcePlant, DamageTag::Normal, mSourceSeat, 0,
+			aPrimary ? 35 : 25, mStarLevelOverride, 0, false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
+	}
+	mBoard->RecordProjectileBurstHit(this, thePrimary);
+}
+
+namespace
+{
+constexpr int SporeWaveTicks = 22;
+constexpr float SporeWaveMaxRadius = 105.0f;
+}
+
+float Projectile::SporeWaveRadius() const
+{
+	return SporeWaveMaxRadius * std::min(mProjectileAge, SporeWaveTicks) / SporeWaveTicks;
+}
+
+std::pair<float, float> Projectile::SporeWaveSpritePosition(int theIndex) const
+{
+	const float anAngle = 2.0f * PI * theIndex / SporeWaveSpriteCount;
+	const float aRadius = SporeWaveRadius();
+	return {mPosX + std::cos(anAngle) * aRadius - 10.0f, mPosY + std::sin(anAngle) * aRadius - 10.0f};
+}
+
+void Projectile::UpdateSporeWave()
+{
+	if (mProjectileAge < SporeWaveTicks)
+		return;
+
+	const auto aFlags = mFamilyElement.DamageFlags((1U << DAMAGE_BYPASSES_SHIELD) |
+		(1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING));
+	for (Zombie* aZombie : mBoard->mZombies)
+	{
+		if (aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
+			continue;
+		if (!GetCircleRectOverlap(mX, mY, static_cast<int>(SporeWaveMaxRadius), aZombie->GetZombieRect()))
+			continue;
+		aZombie->TakeDamage(mBoard->RelayProjectileDamage(mSporeWaveBaseDamage, this, true, aZombie, false, aFlags),
+			aFlags, mSourcePlant, mFamilyElement.Tag(), mSourceSeat, 0,
+			mFamilyElement.type == ElementType::Ice ? mFamilyElement.buildupPercent : 0,
+			mStarLevelOverride, mFamilyElement.buildupPercent, false, mSourcePlantId, 0, true, GetDamageCritSnapshot(), this);
+	}
+	Die();
+}
+
 void Projectile::UpdateFlightStep()
 {
 	++mProjectileAge;
+	if (IsSporeWave())
+	{
+		UpdateSporeWave();
+		return;
+	}
+	ApplyFriendlyIceBoost();
+	if (IsIceLance() && mProjectileAge % 4 == 0)
+		mApp->AddPvzpParticle(mPosX + 10.0f, mPosY + 20.0f, mRenderOrder, PARTICLE_SNOWPEA_PUFF);
 	int aTime = 20;
 	if (mProjectileType == ProjectileType::PROJECTILE_PEA ||
 		mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
@@ -1523,7 +1725,7 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		aImage = IMAGE_PROJECTILESNOWPEA;
 		break;
 	case ProjectileType::PROJECTILE_FIREBALL:
-		aImage = nullptr;
+		aImage = mFamilyElement.type != ElementType::None && mFamilyElement.type != ElementType::Fire ? IMAGE_PROJECTILEPEA : nullptr;
 		break;
 	case ProjectileType::PROJECTILE_SPIKE:
 		aImage = IMAGE_PROJECTILECACTUS;
@@ -1583,13 +1785,50 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 	if (mIsGiantMelon)
 		aScale *= MelonPultStars::GiantDrawScale;
 
+	if (IsFamilyMeteor())
+		aScale *= 0.55f;
+	if (IsSporeWave())
+		aScale = 0.48f;
 	theScale = aScale;
-	theTint = mIsGoldStar ? Color(255, 229, 112) : Color::White;
+	theTint = mIsGoldStar ? Color(255, 229, 112) : FamilyElementTint();
 	return aImage;
+}
+
+void Projectile::DrawIceLance(Graphics* g)
+{
+	Graphics aLance(*g);
+	aLance.SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+	for (int i = 3; i >= 0; --i)
+	{
+		const int x = -4 - 10 * i;
+		const int aWidth = 5 - i;
+		const Point aTail[] = {{x - 18, 20}, {x, 20 - aWidth}, {x + 11, 20}, {x, 20 + aWidth}};
+		aLance.SetColor(Color(90, 220, 255, 105 - 24 * i));
+		aLance.PolyFill(aTail, 4, true);
+	}
+	const Point aGlow[] = {{-10, 7}, {9, 11}, {22, 7}, {50, 20}, {22, 33}, {-10, 33}, {-4, 20}};
+	const Point anOutline[] = {{-6, 11}, {9, 14}, {22, 11}, {46, 20}, {22, 29}, {-6, 29}, {0, 20}};
+	const Point aFace[] = {{-2, 14}, {10, 16}, {22, 13}, {42, 20}, {22, 27}, {-2, 26}, {3, 20}};
+	const Point aCore[] = {{6, 20}, {19, 16}, {39, 20}, {19, 24}};
+	aLance.SetColor(Color(90, 220, 255, 70));
+	aLance.PolyFill(aGlow, 7);
+	aLance.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+	aLance.SetColor(Color(30, 110, 185, 255));
+	aLance.PolyFill(anOutline, 7);
+	aLance.SetColor(Color(125, 230, 255, 235));
+	aLance.PolyFill(aFace, 7);
+	aLance.SetColor(Color(240, 252, 255, 240));
+	aLance.PolyFill(aCore, 4, true);
+	aLance.DrawLineAA(8, 18, 37, 19);
 }
 
 void Projectile::Draw(Graphics* g)
 {
+	if (IsIceLance())
+	{
+		DrawIceLance(g);
+		return;
+	}
 	const ProjectileDefinition& aProjectileDef = GetProjectileDef();
 	float aScale;
 	Color aTint;
@@ -1602,10 +1841,30 @@ void Projectile::Draw(Graphics* g)
 		int aCelWidth = aImage->GetCelWidth();
 		int aCelHeight = aImage->GetCelHeight();
 		Rect aSrcRect(aCelWidth * mFrame, aCelHeight * aProjectileDef.mImageRow, aCelWidth, aCelHeight);
-		if (FloatApproxEqual(mRotation, 0.0f) && FloatApproxEqual(aScale, 1.0f))
+		if (IsSporeWave())
+		{
+			for (int i = 0; i < SporeWaveSpriteCount; ++i)
+			{
+				const auto [aX, aY] = SporeWaveSpritePosition(i);
+				SexyTransform2D aTransform;
+				PvzpScaleRotateTransformMatrix(aTransform, aX + aCelWidth * 0.5f + mBoard->mX,
+					aY + aCelHeight * 0.5f + mBoard->mY, 0.0f, aScale, aScale);
+				PvzpBltMatrix(g, aImage, aTransform, g->mClipRect, aTint, g->mDrawMode, aSrcRect);
+			}
+		}
+		else if (FloatApproxEqual(mRotation, 0.0f) && FloatApproxEqual(aScale, 1.0f))
 		{
 			Rect aDestRect(0, 0, aCelWidth, aCelHeight);
-			g->DrawImageMirror(aImage, aDestRect, aSrcRect, mMotionType == ProjectileMotion::MOTION_BEE_BACKWARDS);
+			const bool aMirror = mMotionType == ProjectileMotion::MOTION_BEE_BACKWARDS;
+			if (mFamilyElement.type == ElementType::None)
+				g->DrawImageMirror(aImage, aDestRect, aSrcRect, aMirror);
+			else
+			{
+				Graphics aTintedGraphics(*g);
+				aTintedGraphics.SetColor(aTint);
+				aTintedGraphics.SetColorizeImages(true);
+				aTintedGraphics.DrawImageMirror(aImage, aDestRect, aSrcRect, aMirror);
+			}
 		}
 		else
 		{
@@ -1715,6 +1974,9 @@ void Projectile::DrawShadow(Graphics* g)
 void Projectile::Die()
 {
 	mDead = true;
+	mHexTraitFlags = 0;
+	mIceLaneBoosted = false;
+	mPuffBoostedSteps = 0;
 
 	if (mProjectileType == ProjectileType::PROJECTILE_PUFF || mProjectileType == ProjectileType::PROJECTILE_SNOWPEA)
 	{
@@ -1729,6 +1991,10 @@ void Projectile::Die()
 
 Rect Projectile::GetProjectileRect()
 {
+	if (IsFamilyMeteor())
+		return Rect(mX, mY, 36, 36);
+	if (IsIceLance())
+		return Rect(static_cast<int>(mPosX) - 6, static_cast<int>(mPosY) + 11, 52, 18);
 	if (mProjectileType == ProjectileType::PROJECTILE_PEA ||
 		mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
 		mProjectileType == ProjectileType::PROJECTILE_ZOMBIE_PEA)
@@ -1763,14 +2029,26 @@ Rect Projectile::GetProjectileRect()
 
 bool Projectile::ConvertToFireball(int theGridX, int theTorchwoodDirectPercent, bool theBlueFire)
 {
-	if (mIsRicochet || mProjectileType != ProjectileType::PROJECTILE_PEA || mHitTorchwoodGridX == theGridX ||
-		mMotionType == ProjectileMotion::MOTION_LOBBED || mMotionType == ProjectileMotion::MOTION_HOMING)
+	if (!CanPassTorchwood() || mHitTorchwoodGridX == theGridX)
 		return false;
+
+	const bool anIcePea = mProjectileType == PROJECTILE_SNOWPEA &&
+		(mFamilyElement.type == ElementType::None || mFamilyElement.type == ElementType::Ice);
+	mFamilyElement = {};
+	if (mProjectileType == PROJECTILE_SNOWPEA)
+		AttachmentDie(mAttachmentID);
+	mHexTraitFlags &= ~PROJ_TRAIT_SHIELD_BREAK_FREEZE;
+	mHitTorchwoodGridX = theGridX;
+	if (anIcePea)
+	{
+		mProjectileType = PROJECTILE_PEA;
+		mApp->AddPvzpParticle(mPosX, mPosY, mRenderOrder, PARTICLE_SNOWPEA_PUFF);
+		return false; // Thawing does not consume a blue-fire charge.
+	}
 
 	mProjectileType = ProjectileType::PROJECTILE_FIREBALL;
 	mTorchwoodDirectPercent = theTorchwoodDirectPercent;
 	mIsBlueFire = theBlueFire;
-	mHitTorchwoodGridX = theGridX;
 	mApp->PlayFoley(FoleyType::FOLEY_FIREPEA);
 	AttachFirePeaAnimation();
 	return true;
