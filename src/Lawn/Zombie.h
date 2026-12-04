@@ -109,7 +109,8 @@ public:
 		ZOMBIE_WAVE_CUTSCENE = -2,
 		ZOMBIE_WAVE_UI = -3,
 		ZOMBIE_WAVE_WINNER = -4,
-		ZOMBIE_WAVE_VASE_DROP = -5
+		ZOMBIE_WAVE_VASE_DROP = -5,
+		ZOMBIE_WAVE_RELAY = -6
 	};
 
 public:
@@ -258,6 +259,7 @@ public:
 	int ExtraHelmMaxHealth() const;
 	void InitializeEnemyHexes();
 	void InitializeEnemyHexArmor();
+	void ApplyRelayStageBodyHealth();
 	void UpdateEnemyHexes();
 	void ApplyEnemyHexArrival();
 	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash);
@@ -281,7 +283,7 @@ public:
 	bool                            GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const;
 	static void                     DrawBlindBoxVase(Graphics* g, const SexyMatrix3& theMatrix, const Color& theTint, const Color& theFlash);
 	void                            ClearDeathStatus();
-	void                            BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourcePlantId, const struct PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, bool theFromBurn);
+	void                            BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourcePlantId, const Projectile* theProjectile, bool theFromBurn);
 	Zombie();
 	~Zombie();
 

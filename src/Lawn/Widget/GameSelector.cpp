@@ -604,14 +604,12 @@ void GameSelector::Draw(Graphics* g)
 		DrawStoneButton(g, aEntry.mX, aEntry.mY, aEntry.mWidth, aEntry.mHeight, false, aEntry.Contains(aMouse),
 			mApp->GetString("HEX_TEST_TITLE", "Augment Test"));
 	}
-	if ((mApp->HasOptionalUpdate() || mApp->IsForceUpdateRequired()) &&
+	if (mApp->HasOptionalUpdate() &&
 		mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0)
 	{
 		const auto& aEntry = UpdateEntry;
 		const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-		const auto aLabel = mApp->IsForceUpdateRequired()
-			? mApp->GetString("RELAY_UPDATE_NOW", "Update Now")
-			: mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available");
+		const auto aLabel = mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available");
 		DrawStoneButton(g, aEntry.mX, aEntry.mY, aEntry.mWidth, aEntry.mHeight, false, aEntry.Contains(aMouse), aLabel);
 	}
 }
@@ -1199,7 +1197,7 @@ void GameSelector::MouseDown(int x, int y, int theClickCount)
 		mApp->ShowAugmentTest();
 		return;
 	}
-	if (theClickCount > 0 && (mApp->HasOptionalUpdate() || mApp->IsForceUpdateRequired()) &&
+	if (theClickCount > 0 && mApp->HasOptionalUpdate() &&
 		CanRevealAugmentTest() && UpdateEntry.Contains(x, y))
 	{
 		mApp->ShowRelayUpdateDialog();

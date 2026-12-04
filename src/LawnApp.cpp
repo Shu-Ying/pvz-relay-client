@@ -1725,11 +1725,7 @@ void LawnApp::Init()
 	mDanceCheck = std::make_unique<TypingCheck>("dance");
 	mDaisyCheck = std::make_unique<TypingCheck>("daisies");
 	mSukhbirCheck = std::make_unique<TypingCheck>("sukhbir");
-#ifdef PVZ_RELAY_ONLINE
-	mRelayUpdate->StartCheck(mProductVersion, RelayOnline::ProtocolVersion, RelayOnline::Selected());
-#else
-	mRelayUpdate->StartCheck(mProductVersion, RelayOnline::ProtocolVersion, {});
-#endif
+	mRelayUpdate->StartCheck(mProductVersion);
 
 #ifdef PVZ_DEBUG
 	aDuration = mTimer.GetDuration();
@@ -2056,21 +2052,7 @@ void LawnApp::UpdatePlayTimeStats()
 void LawnApp::UpdateFrames()
 {
 	if (mRelayUpdate)
-	{
 		mRelayUpdate->Poll();
-		if (mRelayUpdate->ShouldExitApp())
-		{
-			Shutdown();
-			return;
-		}
-		if (mRelayUpdate->GetStatus() == RelayUpdate::Status::ForceRequired &&
-			!mForceUpdatePrompted && mGameScene == SCENE_MENU && mGameSelector &&
-			!GetDialog(DIALOG_RELAY_UPDATE))
-		{
-			mForceUpdatePrompted = true;
-			ShowRelayUpdateDialog();
-		}
-	}
 
 	if (mRelay && mRelay->IsRoom())
 		UpdateRelayRoom();
@@ -2284,11 +2266,6 @@ RelayUpdate::Manager& LawnApp::GetRelayUpdate()
 const RelayUpdate::Manager& LawnApp::GetRelayUpdate() const
 {
 	return *mRelayUpdate;
-}
-
-bool LawnApp::IsForceUpdateRequired() const
-{
-	return mRelayUpdate && mRelayUpdate->GetStatus() == RelayUpdate::Status::ForceRequired;
 }
 
 bool LawnApp::HasOptionalUpdate() const

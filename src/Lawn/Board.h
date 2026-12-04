@@ -627,6 +627,7 @@ public:
 	void							MeltIceRow(int theRow);
 	bool							IsIceAt(int theGridX, int theGridY);
 	ZombieID				ZombieGetID(Zombie* theZombie);
+	std::vector<ZombieID>   SnapshotZombieIds();
 	Zombie*				ZombieGet(ZombieID theZombieID);
 	Zombie*				ZombieTryToGet(ZombieID theZombieID);
 	void							DrawDebugObjectRects(Graphics* g);

@@ -747,7 +747,8 @@ struct RelayClient::State
 		std::optional<RelaySpectatorView::Snapshot> display;
 		std::array<std::string, SpectatorFragmentLimit> fragments;
 		uint64_t requestedAt = 0, lastFrameAt = 0, pendingPeerId = 0;
-		SpectateIdentity displayIdentity, lanSubscriptionIdentity, fragmentIdentity, audioIdentity;
+		uint64_t displayMatch = 0, displayPeerId = 0;
+		SpectateIdentity lanSubscriptionIdentity, fragmentIdentity, audioIdentity;
 		uint64_t nextQuery = 0, nextHeartbeat = 0, nextCaptureNs = 0, refillNs = 0, statsSince = 0;
 		uint64_t onlineLastCaptureNs = 0;
 		uint32_t generation = 1, uploadFrame = 0, incomingFrame = 0;
@@ -771,9 +772,9 @@ struct RelayClient::State
 	{
 		return room.phase == 'P' && room.result == 'R' && match == 'R' && !roomClosed && departing.empty() &&
 			spectator.activeTarget != 0 && spectator.activeTarget == spectator.pendingTarget &&
-			spectator.display && spectator.displayIdentity == CurrentSpectateIdentity() &&
+			spectator.display && spectator.displayMatch == room.match && spectator.displayPeerId == spectator.pendingPeerId &&
 			std::ranges::any_of(room.members, [this](const RoomMember& member) {
-				return member.seat == spectator.activeTarget && member.id == spectator.displayIdentity.peerId;
+				return member.seat == spectator.activeTarget && member.id == spectator.displayPeerId;
 			});
 	}
 
@@ -804,11 +805,17 @@ struct RelayClient::State
 		++spectator.generation;
 		spectator.pendingTarget = target;
 		spectator.pendingPeerId = peerId;
-		spectator.activeTarget = 0;
-		spectator.display.reset();
-		spectator.displayIdentity = {};
+		// A new subscription invalidates packets immediately. The last complete
+		// frame remains usable as long as the match and member are unchanged.
+		if (spectator.activeTarget != target || spectator.displayPeerId != peerId ||
+			spectator.displayMatch != room.match)
+		{
+			spectator.activeTarget = 0;
+			spectator.display.reset();
+			spectator.displayMatch = spectator.displayPeerId = 0;
+			spectator.displayName.clear();
+		}
 		spectator.lanSubscriptionIdentity = {};
-		spectator.displayName.clear();
 		spectator.requestedAt = now;
 		spectator.lastFrameAt = 0;
 		spectator.lastAudioSequence = 0;
@@ -888,6 +895,9 @@ struct RelayClient::State
 	{
 		if (!spectator.pendingTarget || !identity.peerId || identity != CurrentSpectateIdentity())
 			return;
+		const auto member = SpectatorMember();
+		if (member == room.members.end())
+			return;
 		RelaySpectatorView::Snapshot frameView;
 		const auto result = RelaySpectatorView::Decode(data, frameView);
 		if (result == RelaySpectatorView::DecodeResult::VersionMismatch)
@@ -916,10 +926,10 @@ struct RelayClient::State
 				SDL_Log("Relay spectator first frame: seat=%d bytes=%zu elapsed=%llu ms.",
 					spectator.pendingTarget, data.size(), static_cast<unsigned long long>(now - spectator.requestedAt));
 			spectator.display = std::move(frameView);
-			spectator.displayIdentity = identity;
+			spectator.displayMatch = room.match;
+			spectator.displayPeerId = identity.peerId;
 			spectator.activeTarget = spectator.pendingTarget;
-			const auto member = SpectatorMember();
-			spectator.displayName = member != room.members.end() ? member->name : "";
+			spectator.displayName = member->name;
 			spectator.lastFrameAt = now;
 		}
 	}
@@ -2290,7 +2300,7 @@ struct RelayClient::State
 						(delivery.charm.mindControlled || (delivery.flags & RelayZombieWalkingBobsled));
 					const auto kind = delivery.blindBox.isBlindBox ? ZOMBIE_NORMAL : static_cast<ZombieType>(delivery.kind);
 					auto* zombie = board.AddZombieInRow(kind, delivery.row,
-						Zombie::ZOMBIE_WAVE_DEBUG, walkingBobsled);
+						Zombie::ZOMBIE_WAVE_RELAY, walkingBobsled);
 					if (!zombie)
 						continue;
 					if (delivery.charm.mindControlled)
@@ -3658,7 +3668,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 	if (member == state.room.members.end())
 		return;
 	state.RequestSpectatorTarget(seat, member->id, SDL_GetTicks());
-	app.SyncSpectatorAudio(0, false);
+	app.SyncSpectatorAudio(state.IsSpectateViewActive() ? seat : 0, false);
 }
 
 void RelayClient::ExitSpectate(LawnApp& app)
@@ -3700,7 +3710,7 @@ void RelayClient::UpdateSpectatorAudio(LawnApp& app)
 	app.SyncSpectatorAudio(active ? state.spectator.activeTarget : 0, playing);
 	const std::lock_guard lock(state.mSpectateMutex);
 	if (playing && state.IsSpectateViewActive() &&
-		state.spectator.audioIdentity == state.spectator.displayIdentity)
+		state.spectator.audioIdentity == state.CurrentSpectateIdentity())
 	{
 		for (const auto& cue : state.spectator.pendingAudio)
 			if (const auto sample = RelaySpectatorView::AudioSample(cue))
@@ -3754,7 +3764,7 @@ std::string_view RelayClient::SpectatorDisplayName() const
 
 uint64_t RelayClient::SpectatorDisplayMember() const
 {
-	return mState->spectator.displayIdentity.peerId;
+	return mState->spectator.displayPeerId;
 }
 
 std::span<const RelayClient::Teammate> RelayClient::Teammates() const

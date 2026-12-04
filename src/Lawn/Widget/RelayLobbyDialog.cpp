@@ -380,15 +380,31 @@ void RelayLobbyDialog::Update()
 	}
 
 	const auto aTime = SDL_GetTicks();
+#ifdef PVZ_RELAY_ONLINE
+	if (mBrowseOnline && !mApp->mRelay && !mOnlineServer.address.empty())
+	{
+		RelayOnline::Health aHealth;
+		if (mOnlineHealthProbe && mOnlineHealthProbe->Poll(aHealth))
+		{
+			mOnlineProtocol = aHealth.error.empty() ? aHealth.protocolVersion : 0;
+			mOnlineHealthProbe.reset();
+			mNextOnlineHealthCheck = aTime + 5000;
+			mLastDiscovery = 0;
+		}
+		if (!mOnlineHealthProbe && aTime >= mNextOnlineHealthCheck &&
+			RelayOnline::EnsureLocalPermission(mOnlineServer.address, false) == RelayOnline::LocalPermission::Granted)
+			mOnlineHealthProbe = std::make_unique<RelayOnline::Probe>(mOnlineServer);
+	}
+#endif
 	if (!mApp->mRelay && !mAvatarPickerOpen && (!mLastDiscovery || aTime - mLastDiscovery >= 300))
 	{
 		mLastDiscovery = aTime;
 #ifdef PVZ_RELAY_ONLINE
-		if (mBrowseOnline && mApp->IsForceUpdateRequired())
+		if (IsOnlineProtocolIncompatible())
 		{
 			mRooms.clear();
 			mPublicUnavailable = true;
-			mPublicError = "VERSION_OUTDATED";
+			mPublicError = "VERSION";
 		}
 		else
 		{
@@ -474,6 +490,9 @@ void RelayLobbyDialog::JoinInvitation(const RelayOnline::Server& theServer, cons
 void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 {
 	mBrowseOnline = theOnline;
+	mOnlineHealthProbe.reset();
+	mOnlineProtocol = 0;
+	mNextOnlineHealthCheck = 0;
 	if (mBrowseOnline && !mOnlineServer.address.empty())
 		RelayOnline::EnsureLocalPermission(mOnlineServer.address, true);
 	mLastDiscovery = 0;
@@ -488,6 +507,11 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 		LabelButton(*mBrowseModeButton, theOnline ? mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms")
 			: mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"));
 	UpdateRoomControls();
+}
+
+bool RelayLobbyDialog::IsOnlineProtocolIncompatible() const
+{
+	return mBrowseOnline && mOnlineProtocol != 0 && mOnlineProtocol != RelayOnline::ProtocolVersion;
 }
 
 void RelayLobbyDialog::OpenOnlineDialog(bool theInvitation)
@@ -781,12 +805,12 @@ void RelayLobbyDialog::UpdateRoomControls()
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
-	const bool onlineBlocked = mBrowseOnline && mApp->IsForceUpdateRequired();
+	const bool onlineBlocked = IsOnlineProtocolIncompatible();
 	const bool canCreate = !mBrowseOnline || (!mOnlineServer.address.empty() && !onlineBlocked);
 	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, (isBrowsing && canCreate) || isConnected);
 	ShowButton(*mDirectButton, !mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
-	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing && !onlineBlocked);
-	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing && !onlineBlocked);
+	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
+	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
 	ShowButton(*mCopyInviteButton, isOnlineRoom && !isViewingProfile && !mAvatarPickerOpen, isConnected);
 	if (mBrowseModeButton)
 		ShowButton(*mBrowseModeButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
@@ -881,7 +905,7 @@ void RelayLobbyDialog::OpenRoomForm(bool theSettings)
 	mApp->mRelayLobbyNotice.clear();
 	auto aMode = RelayDialog::Mode::CreateLan;
 #ifdef PVZ_RELAY_ONLINE
-	if (mBrowseOnline && mOnlineServer.address.empty() && !theSettings)
+	if (!theSettings && mBrowseOnline && (mOnlineServer.address.empty() || IsOnlineProtocolIncompatible()))
 		return;
 	aMode = mBrowseOnline ? RelayDialog::Mode::CreateOnline : RelayDialog::Mode::CreateLan;
 #endif
@@ -897,6 +921,10 @@ void RelayLobbyDialog::OpenRoomForm(bool theSettings)
 
 void RelayLobbyDialog::JoinSelectedRoom()
 {
+#ifdef PVZ_RELAY_ONLINE
+	if (IsOnlineProtocolIncompatible())
+		return;
+#endif
 	const auto* aRoom = SelectedRoom();
 	if (mApp->mRelay || !aRoom || aRoom->occupied >= aRoom->capacity)
 		return;

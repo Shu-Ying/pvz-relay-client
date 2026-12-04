@@ -112,7 +112,6 @@ public:
 	void							ShowRelayUpdateDialog();
 	RelayUpdate::Manager&			GetRelayUpdate();
 	const RelayUpdate::Manager&		GetRelayUpdate() const;
-	bool							IsForceUpdateRequired() const;
 	bool							HasOptionalUpdate() const;
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	bool							IsRelayRoomMatch() const;
@@ -172,7 +171,6 @@ private:
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	std::unique_ptr<RelayUpdate::Manager> mRelayUpdate;
-	bool							mForceUpdatePrompted = false;
 	PlayerInfo*                     CoinProfile() const;
 	static int                      GetProfileSeedsAvailable(const PlayerInfo& theProfile);
 	bool                            ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType);

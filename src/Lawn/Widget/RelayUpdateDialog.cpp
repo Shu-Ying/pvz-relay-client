@@ -7,6 +7,9 @@
 #include "graphics/Graphics.h"
 #include "widget/WidgetManager.h"
 #include <format>
+#ifdef _WIN32
+#include <SDL3/SDL_misc.h>
+#endif
 
 namespace
 {
@@ -25,8 +28,6 @@ std::string TranslateUpdateError(LawnApp& app, std::string_view code)
 		return app.GetString("RELAY_UPDATE_ERR_SHA256", "File verification (SHA-256) failed. Temporary file deleted. Please retry.");
 	if (code == "TIMEOUT")
 		return app.GetString("RELAY_UPDATE_ERR_TIMEOUT", "Update download timed out. Please retry.");
-	if (code == "EXTRACT_FAILED" || code == "LAUNCH_UPDATER_FAILED")
-		return app.GetString("RELAY_UPDATE_ERR_EXTRACT", "Could not extract the update package. Please retry.");
 	if (code == "INSTALL_FAILED")
 		return app.GetString("RELAY_UPDATE_ERR_INSTALL", "Could not launch the Android package installer.");
 	if (code == "IO")
@@ -55,29 +56,25 @@ void RelayUpdateDialog::RefreshButtons()
 {
 	const auto& updater = mApp->GetRelayUpdate();
 	const auto installState = updater.GetInstallState();
-	const bool busy = installState == RelayUpdate::InstallState::Downloading ||
-		installState == RelayUpdate::InstallState::Extracting ||
-		installState == RelayUpdate::InstallState::ReadyToRestart;
-	const bool force = updater.GetStatus() == RelayUpdate::Status::ForceRequired;
+	const bool busy = installState == RelayUpdate::InstallState::Downloading;
 
 	if (busy)
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_WORKING", "Updating..."));
 	else if (installState == RelayUpdate::InstallState::Failed)
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_RETRY", "Retry"));
 	else
+#ifdef _WIN32
+		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_OPEN_RELEASES", "Open Release Page"));
+#else
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_NOW", "Update Now"));
+#endif
 
 	mLawnYesButton->SetDisabled(busy);
 
 	if (installState == RelayUpdate::InstallState::Downloading)
 		mLawnNoButton->SetLabel(mApp->GetString("BUTTON_CANCEL", "Cancel"));
-	else if (force)
-		mLawnNoButton->SetLabel(mApp->GetString("RELAY_UPDATE_OFFLINE_ONLY", "Offline / LAN"));
 	else
 		mLawnNoButton->SetLabel(mApp->GetString("RELAY_UPDATE_LATER", "Later"));
-
-	mLawnNoButton->SetDisabled(installState == RelayUpdate::InstallState::Extracting ||
-		installState == RelayUpdate::InstallState::ReadyToRestart);
 }
 
 std::string RelayUpdateDialog::StatusLine() const
@@ -101,18 +98,18 @@ std::string RelayUpdateDialog::StatusLine() const
 		return std::vformat(mApp->GetString("RELAY_UPDATE_PROGRESS_UNKNOWN", "Downloading... {}"),
 			std::make_format_args(dlStr));
 	}
-	case RelayUpdate::InstallState::Extracting:
-		return mApp->GetString("RELAY_UPDATE_EXTRACTING", "Extracting update and preparing restart...");
-	case RelayUpdate::InstallState::ReadyToRestart:
-		return mApp->GetString("RELAY_UPDATE_RESTARTING", "Restarting...");
 	case RelayUpdate::InstallState::Failed:
 		return TranslateUpdateError(*mApp, updater.GetInstallError());
 	case RelayUpdate::InstallState::Idle:
 		break;
 	}
-	if (updater.GetStatus() == RelayUpdate::Status::ForceRequired)
-		return mApp->GetString("RELAY_UPDATE_FORCE_DESC", "This version is outdated. Online play is disabled until you update.");
+#ifdef _WIN32
+	if (mBrowserOpenFailed)
+		return mApp->GetString("RELAY_UPDATE_ERR_OPEN_RELEASES", "Could not open the official release page in your browser.");
+	return mApp->GetString("RELAY_UPDATE_MANUAL_WINDOWS", "Download and install the Windows update from the official release page.");
+#else
 	return mApp->GetString("RELAY_UPDATE_OPTIONAL_DESC", "A new version is available.");
+#endif
 }
 
 void RelayUpdateDialog::Update()
@@ -153,7 +150,7 @@ void RelayUpdateDialog::Draw(Graphics* g)
 	textG.WriteWordWrapped(Rect(logBox.mX + 10, logBox.mY + 8, logBox.mWidth - 20, logBox.mHeight - 16),
 		changelog, FONT_BRIANNETOD12->GetLineSpacing() + 2, -1);
 
-	const bool isError = updater.GetInstallState() == RelayUpdate::InstallState::Failed;
+	const bool isError = mBrowserOpenFailed || updater.GetInstallState() == RelayUpdate::InstallState::Failed;
 	const auto status = StatusLine();
 	Graphics statusG(*g);
 	statusG.SetFont(FONT_BRIANNETOD12);
@@ -166,9 +163,23 @@ void RelayUpdateDialog::ButtonDepress(int theId)
 	auto& updater = mApp->GetRelayUpdate();
 	if (theId == Dialog::ID_YES)
 	{
+#ifdef _WIN32
+		std::string aReleasePage = "https://github.com/Shu-Ying/pvz-relay/releases";
+		std::string_view aVersion = updater.GetManifest().latestVersion;
+		if (aVersion.starts_with('v'))
+			aVersion.remove_prefix(1);
+		if (!aVersion.empty() && aVersion.size() <= 64 && aVersion.front() >= '0' && aVersion.front() <= '9' &&
+			aVersion.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-") == std::string_view::npos)
+			aReleasePage.append("/tag/v").append(aVersion);
+		if (SDL_OpenURL(aReleasePage.c_str()))
+			Close();
+		else
+			mBrowserOpenFailed = true;
+#else
 		std::string err;
 		updater.StartInstall(err);
 		RefreshButtons();
+#endif
 		return;
 	}
 	if (theId == Dialog::ID_NO)

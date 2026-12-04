@@ -2267,9 +2267,10 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 	constexpr unsigned int aDamageFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_FREEZE);
 	const Rect anOrigin = theZombie.GetZombieRect();
 	const int aCenterX = anOrigin.mX + anOrigin.mWidth / 2;
-	for (Zombie* aTarget : mZombies)
+	for (const ZombieID anId : SnapshotZombieIds())
 	{
-		if (aTarget->mRow != theZombie.mRow || aTarget->mFrostPulseCooldown > 0 || !aTarget->CanReceiveMushroomDamage())
+		Zombie* aTarget = ZombieTryToGet(anId);
+		if (!aTarget || aTarget->mRow != theZombie.mRow || aTarget->mFrostPulseCooldown > 0 || !aTarget->CanReceiveMushroomDamage())
 			continue;
 		const Rect aBounds = aTarget->GetZombieRect();
 		if (aTarget != &theZombie && std::abs(aBounds.mX + aBounds.mWidth / 2 - aCenterX) > IceShroomAftershock::RadiusPx)
@@ -2294,9 +2295,10 @@ void Board::StartIceShroomCast(const IceShroomCast& theCast)
 	{
 		const auto& aDefinition = GetPlantDefinition(SEED_ICESHROOM);
 		int aFrozenCount = 0;
-		for (Zombie* aZombie : mZombies)
+		for (const ZombieID anId : SnapshotZombieIds())
 		{
-			if (aZombie->HitIceTrap(aDefinition.mSpecialDamage, theCast.mFlatDamage, theCast.mOwnerPlayerId,
+			Zombie* aZombie = ZombieTryToGet(anId);
+			if (aZombie && aZombie->HitIceTrap(aDefinition.mSpecialDamage, theCast.mFlatDamage, theCast.mOwnerPlayerId,
 				theCast.mDamageBonusPercent, theCast.mAftershock, aDefinition.mFreezeBuildupPercent,
 				theCast.mRelaySequence, theCast.mSourcePlantId))
 				++aFrozenCount;
@@ -2395,9 +2397,10 @@ void Board::UpdateAbsoluteZero()
 		ApplyAbsoluteZeroPulse(aCast, RelayPerkNumber("ice-shroom-absolute-zero", "freezePercentPerPulse", 1, 0, 100), aField.mRemainingTicks > 0);
 		if (aField.mRemainingTicks > 0)
 			continue;
-		for (Zombie* aZombie : mZombies)
+		for (const ZombieID anId : SnapshotZombieIds())
 		{
-			if (!aZombie->CanReceiveMushroomDamage())
+			Zombie* aZombie = ZombieTryToGet(anId);
+			if (!aZombie || !aZombie->CanReceiveMushroomDamage())
 				continue;
 			const auto aBonus = aCast.mDamageBonusPercent + PlantTargetDamageBonusPercent(aZombie, aDamageFlags);
 			const int aDamage = AttributeResolution::ResolveAdditiveValue(RelayPerkNumber("ice-shroom-absolute-zero", "damage", AbsoluteZeroDamage, 0, 100000), aCast.mFlatDamage, aBonus / 100.0);
@@ -2435,9 +2438,10 @@ void Board::UpdateDoomRadiation()
 		const int aRightCol = std::min(MAX_GRID_SIZE_X - 1, aField.mCenterCol + DoomShroomRadiation::GridRadius);
 		const int aLeftX = GridToPixelX(aLeftCol, aField.mCenterRow);
 		const int aRightX = GridToPixelX(aRightCol + 1, aField.mCenterRow);
-		for (Zombie* aTarget : mZombies)
+		for (const ZombieID anId : SnapshotZombieIds())
 		{
-			if (std::abs(aTarget->mRow - aField.mCenterRow) > DoomShroomRadiation::GridRadius ||
+			Zombie* aTarget = ZombieTryToGet(anId);
+			if (!aTarget || std::abs(aTarget->mRow - aField.mCenterRow) > DoomShroomRadiation::GridRadius ||
 				aTarget->mRadiationTickCooldown > 0 || !aTarget->CanReceiveMushroomDamage())
 				continue;
 			const Rect aBounds = aTarget->GetZombieRect();
@@ -2485,9 +2489,10 @@ void Board::UpdatePotatoScorch()
 			continue;
 
 		const int aLeftX = GridToPixelX(aField.mCol, aField.mRow);
-		for (Zombie* aTarget : mZombies)
+		for (const ZombieID anId : SnapshotZombieIds())
 		{
-			if (aTarget->mDead || aTarget->mRow != aField.mRow || !aTarget->EffectedByDamage(aGroundTargets, true))
+			Zombie* aTarget = ZombieTryToGet(anId);
+			if (!aTarget || aTarget->mDead || aTarget->mRow != aField.mRow || !aTarget->EffectedByDamage(aGroundTargets, true))
 				continue;
 			const Rect aBounds = aTarget->GetZombieRect();
 			const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
@@ -3862,38 +3867,25 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 
 	if (HasBlindBoxMutator() && theFromWave >= 0)
 		return AddBlindBoxZombieInRow({theZombieType}, theRow, theFromWave);
+	const bool aInitializeStats = theFromWave != Zombie::ZOMBIE_WAVE_DEBUG && theFromWave != Zombie::ZOMBIE_WAVE_RELAY;
 	Zombie* aZombie = mZombies.DataArrayAlloc();
 	aZombie->ZombieInitialize(theRow, theZombieType, !Rand(5), nullptr, theFromWave, theWalkingBobsled);
-	if (mApp->IsRelayRoomMatch() && theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+	if (aInitializeStats)
 	{
-		const auto& aRoom = mApp->mRelay->GetRoom();
-		if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
-		{
-			const float aMult = 1.0f + 0.05f * static_cast<float>(aRoom.stage.participants - 1);
-			aZombie->mBodyHealth = std::max(1, static_cast<int>(std::lround(aZombie->mBodyHealth * aMult)));
-			aZombie->mBodyMaxHealth = aZombie->mBodyHealth;
-		}
-	}
-	if (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+		aZombie->ApplyRelayStageBodyHealth();
 		aZombie->InitializeEnemyHexes();
+	}
 	if (theZombieType == ZombieType::ZOMBIE_BOBSLED && !theWalkingBobsled && aZombie->IsOnBoard())
 	{
 		for (int _i = 0; _i < 3; _i++)
 		{
 			Zombie* aFollower = mZombies.DataArrayAlloc();
 			aFollower->ZombieInitialize(theRow, ZombieType::ZOMBIE_BOBSLED, false, aZombie, theFromWave);
-			if (mApp->IsRelayRoomMatch() && theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+			if (aInitializeStats)
 			{
-				const auto& aRoom = mApp->mRelay->GetRoom();
-				if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
-				{
-					const float aMult = 1.0f + 0.05f * static_cast<float>(aRoom.stage.participants - 1);
-					aFollower->mBodyHealth = std::max(1, static_cast<int>(std::lround(aFollower->mBodyHealth * aMult)));
-					aFollower->mBodyMaxHealth = aFollower->mBodyHealth;
-				}
-			}
-			if (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+				aFollower->ApplyRelayStageBodyHealth();
 				aFollower->InitializeEnemyHexes();
+			}
 		}
 	}
 	return aZombie;
@@ -12892,6 +12884,18 @@ ZombieID Board::ZombieGetID(Zombie* theZombie)
 	return static_cast<ZombieID>(mZombies.DataArrayGetID(theZombie));
 }
 
+std::vector<ZombieID> Board::SnapshotZombieIds()
+{
+	std::vector<ZombieID> aTargetIds;
+	aTargetIds.reserve(mZombies.mSize);
+	for (Zombie* aZombie : mZombies)
+	{
+		if (!aZombie->mDead)
+			aTargetIds.push_back(ZombieGetID(aZombie));
+	}
+	return aTargetIds;
+}
+
 Zombie* Board::ZombieGet(ZombieID theZombieID)
 {
 	return mZombies.DataArrayGet(static_cast<unsigned int>(theZombieID));
@@ -13339,41 +13343,34 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 		: theSource != SEED_NONE ? PlantDamageBonusPercent(theSource, theStarLevelOverride) + theExtraPercent : 0;
 	const int anOwner = theProjectile ? theProjectile->mSourceSeat : theOwnerPlayerId;
 	const auto* aCrit = theProjectile ? theProjectile->GetDamageCritSnapshot() : nullptr;
+	// A broken blind box can allocate a new zombie while this attack resolves.
+	std::vector<ZombieID> aTargetIds;
 	for (Zombie* aZombie : mZombies)
 	{
-		if (aZombie->mDead)
+		if (aZombie->mDead || !(aZombie->EffectedByDamage(theDamageRangeFlags) ||
+			(theSource != SEED_NONE && aZombie->CanHitVaseDrop(theDamageRangeFlags))))
 			continue;
-		if (aZombie->EffectedByDamage(theDamageRangeFlags) ||
-			(theSource != SEED_NONE && aZombie->CanHitVaseDrop(theDamageRangeFlags)))
-		{
-			Rect aZombieRect = aZombie->GetZombieRect();
-			int aRowDist = aZombie->mRow - theRow;
-			if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
-			{
-				aRowDist = 0;
-			}
-
-			if (aRowDist <= theRowRange && aRowDist >= -theRowRange && GetCircleRectOverlap(theX, theY, theRadius, aZombieRect))
-			{
-				// Keep the caster's bonus fixed for the cast, even if a kill raises its rank.
-				const int aDamage = theSource != SEED_NONE
-					? AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
-						(aSourceBonus + PlantTargetDamageBonusPercent(aZombie, aDamageFlags)) / 100.0, theIndependentMultiplier)
-					: theBaseDamage;
-				if (theBurn)
-				{
-				aZombie->ApplyBurn(aDamage, theSource, theDamageTag, aDamageFlags, theBurnBuildupPercent, anOwner, theSourcePlantId, aCrit, theProjectile);
-				}
-				else
-				{
-					aZombie->TakeDamage(aDamage, aDamageFlags, theSource, theDamageTag, anOwner, 0, 0, -1,
-					theBurnBuildupPercent, false, theSourcePlantId, 0, false, aCrit, theProjectile);
-				}
-
-				if (!aZombie->IsVaseDropTarget())
-					aKilledZombies++;
-			}
-		}
+		const int aRowDist = aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ? 0 : aZombie->mRow - theRow;
+		if (std::abs(aRowDist) <= theRowRange && GetCircleRectOverlap(theX, theY, theRadius, aZombie->GetZombieRect()))
+			aTargetIds.push_back(ZombieGetID(aZombie));
+	}
+	for (const ZombieID anId : aTargetIds)
+	{
+		Zombie* aZombie = ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mDead)
+			continue;
+		// Keep the caster's bonus fixed for the cast, even if a kill raises its rank.
+		const int aDamage = theSource != SEED_NONE
+			? AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
+				(aSourceBonus + PlantTargetDamageBonusPercent(aZombie, aDamageFlags)) / 100.0, theIndependentMultiplier)
+			: theBaseDamage;
+		if (theBurn)
+			aZombie->ApplyBurn(aDamage, theSource, theDamageTag, aDamageFlags, theBurnBuildupPercent, anOwner, theSourcePlantId, aCrit, theProjectile);
+		else
+			aZombie->TakeDamage(aDamage, aDamageFlags, theSource, theDamageTag, anOwner, 0, 0, -1,
+				theBurnBuildupPercent, false, theSourcePlantId, 0, false, aCrit, theProjectile);
+		if (!aZombie->IsVaseDropTarget())
+			aKilledZombies++;
 	}
 
 	int aGridX = PixelToGridXKeepOnBoard(theX, theY);

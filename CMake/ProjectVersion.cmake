@@ -1,7 +1,7 @@
-# Derives the project version from git tags, the same source of truth that
-# PKGBUILD and android/app/build.gradle read. Sets:
-#   PVZP_VERSION       full git describe
-#   PVZP_VERSION_PLAIN leading tag only (Apple/console version fields)
+# Uses the tagged release override or the relay repository's VERSION file.
+# Standalone client source trees fall back to git describe. Sets:
+#   PVZP_VERSION       full published or development version
+#   PVZP_VERSION_PLAIN dotted numeric version (Apple/console version fields)
 #   PVZP_BUILD_NUMBER  commit count, grows monotonically on main
 #   PVZP_COMMIT_DATE   HEAD commit date
 #   PVZP_COMMIT_HASH   full HEAD commit ID, independent of clone depth
@@ -22,11 +22,6 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
 	)
 	if(_describe)
 		string(REGEX REPLACE "^v" "" PVZP_VERSION "${_describe}")
-		# CFBundleShortVersionString & friends accept only dotted numbers
-		string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" PVZP_VERSION_PLAIN "${PVZP_VERSION}")
-		if(NOT PVZP_VERSION_PLAIN)
-			set(PVZP_VERSION_PLAIN "0.1")
-		endif()
 	endif()
 
 	execute_process(
@@ -76,6 +71,31 @@ if(GIT_FOUND AND EXISTS "${PROJECT_SOURCE_DIR}/.git")
 	unset(_date)
 	unset(_hash)
 	unset(_git_dir)
+endif()
+
+set(PVZ_RELAY_RELEASE_VERSION "" CACHE STRING "Version of a tagged PVZ Relay release")
+set(_relay_version "${PVZ_RELAY_RELEASE_VERSION}")
+set(_relay_version_file "${PROJECT_SOURCE_DIR}/../VERSION")
+if(_relay_version STREQUAL "" AND EXISTS "${PROJECT_SOURCE_DIR}/../server/Cargo.toml")
+	file(READ "${_relay_version_file}" _relay_version)
+	string(STRIP "${_relay_version}" _relay_version)
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_relay_version_file}")
+	if(_relay_version STREQUAL "")
+		message(FATAL_ERROR "Empty PVZ Relay VERSION file: ${_relay_version_file}")
+	endif()
+endif()
+if(NOT _relay_version STREQUAL "")
+	if(NOT _relay_version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")
+		message(FATAL_ERROR "Invalid PVZ Relay release version: ${_relay_version}")
+	endif()
+	set(PVZP_VERSION "${_relay_version}")
+endif()
+unset(_relay_version)
+unset(_relay_version_file)
+
+string(REGEX MATCH "^[0-9]+(\\.[0-9]+)*" PVZP_VERSION_PLAIN "${PVZP_VERSION}")
+if(NOT PVZP_VERSION_PLAIN)
+	set(PVZP_VERSION_PLAIN "0.1")
 endif()
 
 configure_file("${PROJECT_SOURCE_DIR}/CMake/ProjectVersion.h.in" "${PROJECT_BINARY_DIR}/ProjectVersion.h" @ONLY)

@@ -61,8 +61,17 @@ afterEvaluate {
     }
 }
 
-// Version name from git, mirroring archlinux/PKGBUILD; fall back to 0.1 without tags.
-def gitVersionName = {
+// Tagged CI provides the release version. Local relay builds use root VERSION.
+def relayVersion = providers.environmentVariable('PVZ_RELAY_RELEASE_VERSION').orNull
+if (relayVersion == null && rootProject.file('../../server/Cargo.toml').isFile()) {
+    relayVersion = providers.fileContents(rootProject.layout.projectDirectory.file('../../VERSION')).asText.get().trim()
+}
+if (relayVersion != null && !(relayVersion ==~ /[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?/)) {
+    throw new GradleException("Invalid PVZ Relay release version: ${relayVersion}")
+}
+
+// Standalone client source trees use git describe or 0.1 without tags.
+def appVersionName = relayVersion ?: {
     try {
         // providers.exec: plain exec is rejected at configuration time by Gradle 9's configuration cache.
         def text = providers.exec {
@@ -123,7 +132,7 @@ android {
         targetSdk 37
         // Increase this value for every published Android release.
         versionCode 1
-        versionName gitVersionName
+        versionName appVersionName
         buildConfigField 'boolean', 'BUNDLED_GAME_RESOURCES', (gameResources != null).toString()
 
         ndk {
@@ -146,6 +155,9 @@ android {
                     }
                     if (project.hasProperty('cmakeArgs')) {
                         args.addAll(project.cmakeArgs.split(','))
+                    }
+                    if (relayVersion != null) {
+                        args.add("-DPVZ_RELAY_RELEASE_VERSION=${relayVersion}")
                     }
                     arguments(*args)
                 }

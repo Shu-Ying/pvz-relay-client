@@ -1,6 +1,5 @@
 #pragma once
 
-#include "RelayOnline.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -11,7 +10,6 @@ namespace RelayUpdate
 struct Manifest
 {
 	std::string latestVersion;
-	int minProtocol = 0;
 	std::string changelog;
 	std::string windowsUrl;
 	std::string windowsSha256;
@@ -28,7 +26,6 @@ enum class Status
 	Checking,
 	UpToDate,
 	OptionalAvailable,
-	ForceRequired,
 	CheckFailed
 };
 
@@ -36,8 +33,6 @@ enum class InstallState
 {
 	Idle,
 	Downloading,
-	Extracting,
-	ReadyToRestart,
 	Failed
 };
 
@@ -49,7 +44,7 @@ public:
 	Manager();
 	~Manager();
 
-	void StartCheck(std::string_view localVersion, int localProtocol, const RelayOnline::Server& server);
+	void StartCheck(std::string_view localVersion);
 	void Poll();
 
 	bool StartInstall(std::string& error);
@@ -61,20 +56,17 @@ public:
 	const std::string& GetInstallError() const { return mInstallError; }
 	std::uint64_t DownloadedBytes() const { return mDownloadedBytes; }
 	std::uint64_t TotalBytes() const { return mTotalBytes; }
-	bool ShouldExitApp() const { return mShouldExitApp; }
 
 private:
 	struct State;
 	std::unique_ptr<State> mState;
 
 	std::string mLocalVersion;
-	int mLocalProtocol = 0;
 	Status mStatus = Status::Idle;
 	InstallState mInstallState = InstallState::Idle;
 	Manifest mManifest;
 	std::string mInstallError;
 	std::uint64_t mDownloadedBytes = 0;
 	std::uint64_t mTotalBytes = 0;
-	bool mShouldExitApp = false;
 };
 }

@@ -892,9 +892,10 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 	const unsigned int aHitFlags = aFamilyElement.DamageFlags(theDamageFlags | (1U << DAMAGE_PLANT_ATTACK) |
 		(1U << DAMAGE_CAN_PLANT_CRIT));
 
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (!aIsTarget(aZombie))
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || !aIsTarget(aZombie))
 			continue;
 
 		if (mSeedType == SeedType::SEED_SPIKEWEED)
@@ -2277,9 +2278,10 @@ void Plant::UpdateTanglekelp()
 				(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 			const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 			const int aKelpX = mX + mWidth / 2;
-			for (Zombie* aZombie : mBoard->mZombies)
+			for (const ZombieID anId : mBoard->SnapshotZombieIds())
 			{
-				if (!CanTargetWithTangleKelp(aZombie))
+				Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+				if (!aZombie || !CanTargetWithTangleKelp(aZombie))
 					continue;
 				const Rect aRect = aZombie->GetZombieRect();
 				if (std::abs(aRect.mX + aRect.mWidth / 2 - aKelpX) > TangleKelpStars::VortexRangePx)
@@ -2390,9 +2392,10 @@ bool Plant::SpikeweedResistCrush()
 	const int aCenterX = mX + mWidth / 2;
 	const auto aRangeFlags = static_cast<unsigned int>(GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY));
 	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->mRow != mRow || aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(aRangeFlags))
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mRow != mRow || aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(aRangeFlags))
 			continue;
 		const Rect aRect = aZombie->GetZombieRect();
 		if (std::abs(aRect.mX + aRect.mWidth / 2 - aCenterX) <= SpikeweedStars::ShardRangePx)
@@ -2587,9 +2590,10 @@ void Plant::DoSquashDamage()
 	}
 
 	const double aSmashMultiplier = mHasDoneSecondSmash ? 0.5 : 1.0;
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->mDead)
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mDead)
 			continue;
 		if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(aDamageRangeFlags))
 		{
@@ -3954,9 +3958,10 @@ void Plant::OnArmorBroken(Zombie* theAttacker)
 		const int aTileLeft = mBoard->GridToPixelX(mPlantCol, mRow);
 		const Rect aShockRect(aTileLeft, mY, 160, mHeight);
 
-		for (Zombie* aZombie : mBoard->mZombies)
+		for (const ZombieID anId : mBoard->SnapshotZombieIds())
 		{
-			if (aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mRow != mRow)
+			Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+			if (!aZombie || aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mRow != mRow)
 				continue;
 			if (!aZombie->EffectedByDamage(127))
 				continue;
@@ -5984,9 +5989,10 @@ void Plant::BlowAwayFliers()
 {
 	const PlantStarTier aStar = ActiveStarEffects();
 	bool anEffectiveCast = mBoard->HasVisibleFog();
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->IsDeadOrDying() || aZombie->mMindControlled || !aZombie->IsOnBoard() || aZombie->mBlowingAway ||
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->IsDeadOrDying() || aZombie->mMindControlled || !aZombie->IsOnBoard() || aZombie->mBlowingAway ||
 			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
 			continue;
 		const Rect aBounds = aZombie->GetZombieRect();

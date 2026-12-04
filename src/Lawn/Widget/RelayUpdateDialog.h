@@ -15,6 +15,7 @@ public:
 	void KeyDown(KeyCode theKey) override;
 
 private:
+	bool mBrowserOpenFailed = false;
 	void RefreshButtons();
 	std::string StatusLine() const;
 	void Close();

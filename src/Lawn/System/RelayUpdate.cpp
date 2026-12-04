@@ -2,20 +2,9 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <charconv>
-#include <filesystem>
-#include <format>
-#include <fstream>
+#include <cctype>
 #include <sstream>
-#include <thread>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
 #include <SDL3/SDL.h>
@@ -27,8 +16,7 @@ extern "C"
 {
 	struct PvzOnlineUpdateCheck;
 	struct PvzOnlineUpdateDownload;
-	std::uint32_t pvz_online_protocol_version();
-	PvzOnlineUpdateCheck* pvz_online_update_check_open(const char* address, bool allowInsecure);
+	PvzOnlineUpdateCheck* pvz_online_update_check_open();
 	void pvz_online_update_check_free(PvzOnlineUpdateCheck* check);
 	std::ptrdiff_t pvz_online_update_check_poll(PvzOnlineUpdateCheck* check, unsigned char* buffer, std::size_t length);
 	PvzOnlineUpdateDownload* pvz_online_update_download_open(const char* url, const char* destPath, const char* expectedSha256);
@@ -62,181 +50,78 @@ bool DecodeHex(std::string_view input, std::string& output)
 	return true;
 }
 
-std::array<int, 4> ParseVersionParts(std::string_view version)
+struct ReleaseVersion
 {
-	std::array<int, 4> parts{};
+	std::array<unsigned, 4> core{};
+	std::string_view prerelease;
+};
+
+ReleaseVersion ParseVersion(std::string_view version)
+{
+	ReleaseVersion parsed;
 	if (!version.empty() && (version.front() == 'v' || version.front() == 'V'))
 		version.remove_prefix(1);
-	for (std::size_t i = 0; i < parts.size() && !version.empty(); ++i)
+	version = version.substr(0, version.find('+'));
+	const auto separator = version.find('-');
+	if (separator != version.npos)
+		parsed.prerelease = version.substr(separator + 1);
+	version = version.substr(0, separator);
+	for (auto& part : parsed.core)
 	{
-		int value = 0;
-		const auto [ptr, ec] = std::from_chars(version.data(), version.data() + version.size(), value);
-		if (ec != std::errc{})
+		if (version.empty())
 			break;
-		parts[i] = value;
-		version.remove_prefix(static_cast<std::size_t>(ptr - version.data()));
-		if (version.empty() || version.front() != '.')
+		const auto dot = version.find('.');
+		const auto number = version.substr(0, dot);
+		const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), part);
+		if (error != std::errc{} || end != number.data() + number.size() || dot == version.npos)
 			break;
-		version.remove_prefix(1);
+		version.remove_prefix(dot + 1);
 	}
-	return parts;
+	return parsed;
 }
 
-#ifdef _WIN32
-std::wstring Utf8ToWide(std::string_view text)
+constexpr bool IsDigit(char value)
 {
-	if (text.empty())
-		return {};
-	const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
-	if (needed <= 0)
-		return {};
-	std::wstring wide(static_cast<std::size_t>(needed), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), needed);
-	return wide;
+	return value >= '0' && value <= '9';
 }
 
-std::string WideToUtf8(std::wstring_view text)
+constexpr int ComparePrerelease(std::string_view left, std::string_view right)
 {
-	if (text.empty())
-		return {};
-	const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-	if (needed <= 0)
-		return {};
-	std::string utf8(static_cast<std::size_t>(needed), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), utf8.data(), needed, nullptr, nullptr);
-	return utf8;
-}
-
-std::filesystem::path ExecutablePath()
-{
-	std::wstring buffer(MAX_PATH, L'\0');
-	for (;;)
+	if (left.empty() || right.empty())
+		return int(left.empty()) - int(right.empty());
+	while (!left.empty() && !right.empty())
 	{
-		const DWORD count = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-		if (count == 0)
-			return {};
-		if (count < buffer.size())
+		const auto take = [](std::string_view& value) {
+			const auto dot = value.find('.');
+			const auto part = value.substr(0, dot);
+			value = dot == value.npos ? std::string_view{} : value.substr(dot + 1);
+			return part;
+		};
+		auto a = take(left);
+		auto b = take(right);
+		if (a.empty() || b.empty())
+			return a.compare(b);
+		const bool aNumeric = std::all_of(a.begin(), a.end(), IsDigit);
+		const bool bNumeric = std::all_of(b.begin(), b.end(), IsDigit);
+		if (aNumeric != bNumeric)
+			return aNumeric ? -1 : 1;
+		if (aNumeric)
 		{
-			buffer.resize(count);
-			return std::filesystem::path(buffer);
+			a.remove_prefix(std::min(a.find_first_not_of('0'), a.size()));
+			b.remove_prefix(std::min(b.find_first_not_of('0'), b.size()));
+			if (a.size() != b.size())
+				return a.size() < b.size() ? -1 : 1;
 		}
-		buffer.resize(buffer.size() * 2);
+		if (const int order = a.compare(b))
+			return order;
 	}
+	return int(!left.empty()) - int(!right.empty());
 }
 
-std::string EscapePowerShellSingleQuoted(std::string_view input)
-{
-	std::string out;
-	out.reserve(input.size() + 8);
-	for (char ch : input)
-	{
-		if (ch == '\'')
-			out += "''";
-		else
-			out += ch;
-	}
-	return out;
-}
-
-bool ExtractZipAndLaunchUpdater(const std::filesystem::path& zipPath,
-	const std::filesystem::path& installDir,
-	const std::filesystem::path& stagingDir,
-	const std::filesystem::path& exeName,
-	std::string& error)
-{
-	std::error_code ec;
-	std::filesystem::remove_all(stagingDir, ec);
-	std::filesystem::create_directories(stagingDir, ec);
-	if (ec)
-	{
-		error = "IO";
-		return false;
-	}
-
-	const std::string psCommand = std::format(
-		"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "
-		"\"Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force\"",
-		EscapePowerShellSingleQuoted(WideToUtf8(zipPath.wstring())),
-		EscapePowerShellSingleQuoted(WideToUtf8(stagingDir.wstring())));
-	std::wstring cmdLine = Utf8ToWide(psCommand);
-
-	STARTUPINFOW si{};
-	si.cb = sizeof(si);
-	PROCESS_INFORMATION pi{};
-	if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-	{
-		error = "EXTRACT_FAILED";
-		return false;
-	}
-	WaitForSingleObject(pi.hProcess, INFINITE);
-	DWORD exitCode = 1;
-	GetExitCodeProcess(pi.hProcess, &exitCode);
-	CloseHandle(pi.hThread);
-	CloseHandle(pi.hProcess);
-
-	if (exitCode != 0 || std::filesystem::is_empty(stagingDir, ec))
-	{
-		error = "EXTRACT_FAILED";
-		return false;
-	}
-
-	const auto updateDir = installDir / "temp" / "update";
-	const auto batPath = updateDir / "updater.bat";
-	{
-		std::ofstream out(batPath, std::ios::binary | std::ios::trunc);
-		if (!out)
-		{
-			error = "IO";
-			return false;
-		}
-		out << "@echo off\r\n"
-			<< "setlocal EnableExtensions\r\n"
-			<< "set \"PID=%~1\"\r\n"
-			<< "set \"INSTALL_DIR=%~2\"\r\n"
-			<< "set \"STAGING_DIR=%~3\"\r\n"
-			<< "set \"EXE_NAME=%~4\"\r\n"
-			<< "if \"%EXE_NAME%\"==\"\" set \"EXE_NAME=pvz-portable.exe\"\r\n"
-			<< "set \"UPDATE_DIR=%INSTALL_DIR%\\temp\\update\"\r\n\r\n"
-			<< "set /a TRIES=0\r\n"
-			<< ":wait_loop\r\n"
-			<< "tasklist /FI \"PID eq %PID%\" /NH 2>nul | findstr /R \"\\<%PID%\\>\" >nul\r\n"
-			<< "if errorlevel 1 goto copy_files\r\n"
-			<< "set /a TRIES+=1\r\n"
-			<< "if %TRIES% GEQ 30 exit /b 1\r\n"
-			<< "timeout /t 1 /nobreak >nul\r\n"
-			<< "goto wait_loop\r\n\r\n"
-			<< ":copy_files\r\n"
-			<< "robocopy \"%STAGING_DIR%\" \"%INSTALL_DIR%\" /E /IS /IT /R:5 /W:1 /XD userdata saves /XF relay-servers.json pvz-relay-server.json settings.json config.json *.dat >nul\r\n"
-			<< "if errorlevel 8 exit /b 1\r\n\r\n"
-			<< "rmdir /s /q \"%STAGING_DIR%\" 2>nul\r\n"
-			<< "del /f /q \"%UPDATE_DIR%\\update.zip\" 2>nul\r\n"
-			<< "start \"\" /D \"%INSTALL_DIR%\" \"%INSTALL_DIR%\\%EXE_NAME%\"\r\n"
-			<< "start \"\" /b cmd /c \"timeout /t 1 /nobreak >nul & rmdir /s /q \"%UPDATE_DIR%\" 2>nul\"\r\n"
-			<< "exit /b 0\r\n";
-	}
-
-	const DWORD pid = GetCurrentProcessId();
-	std::wstring batCmd = Utf8ToWide(std::format(
-		"cmd.exe /c \"\"{}\" {} \"{}\" \"{}\" \"{}\"\"",
-		WideToUtf8(batPath.wstring()),
-		pid,
-		WideToUtf8(installDir.wstring()),
-		WideToUtf8(stagingDir.wstring()),
-		WideToUtf8(exeName.wstring())));
-	STARTUPINFOW batSi{};
-	batSi.cb = sizeof(batSi);
-	PROCESS_INFORMATION batPi{};
-	if (!CreateProcessW(nullptr, batCmd.data(), nullptr, nullptr, FALSE,
-		CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &batSi, &batPi))
-	{
-		error = "LAUNCH_UPDATER_FAILED";
-		return false;
-	}
-	CloseHandle(batPi.hThread);
-	CloseHandle(batPi.hProcess);
-	return true;
-}
-#endif
+static_assert(ComparePrerelease("rc.2", "rc.10") < 0);
+static_assert(ComparePrerelease("rc.1", "rc1") < 0);
+static_assert(ComparePrerelease("rc10", "rc2") < 0);
+static_assert(ComparePrerelease("rc.10", "") < 0);
 
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
 std::string AndroidGetUpdateCacheDir()
@@ -312,16 +197,11 @@ const std::string& Manifest::PlatformSha256() const
 
 int CompareVersions(std::string_view left, std::string_view right)
 {
-	const auto a = ParseVersionParts(left);
-	const auto b = ParseVersionParts(right);
-	for (std::size_t i = 0; i < a.size(); ++i)
-	{
-		if (a[i] < b[i])
-			return -1;
-		if (a[i] > b[i])
-			return 1;
-	}
-	return 0;
+	const auto a = ParseVersion(left);
+	const auto b = ParseVersion(right);
+	if (a.core != b.core)
+		return a.core < b.core ? -1 : 1;
+	return ComparePrerelease(a.prerelease, b.prerelease);
 }
 
 struct Manager::State
@@ -332,27 +212,22 @@ struct Manager::State
 	std::string checkBuffer;
 #endif
 	std::string destPath;
-	std::jthread extractThread;
-	std::atomic<int> extractResult{0}; // 0=running, 1=ok, -1=failed
-	std::string extractError;
 };
 
 Manager::Manager() : mState(std::make_unique<State>()) {}
 
 Manager::~Manager() = default;
 
-void Manager::StartCheck(std::string_view localVersion, int localProtocol, const RelayOnline::Server& server)
+void Manager::StartCheck(std::string_view localVersion)
 {
 	mLocalVersion = std::string(localVersion);
 #ifdef PVZ_RELAY_ONLINE
-	mLocalProtocol = static_cast<int>(pvz_online_protocol_version());
-	(void)localProtocol;
 	mStatus = Status::Checking;
 	mState->checkBuffer.assign(131072, '\0');
-	mState->check.reset(pvz_online_update_check_open(server.address.c_str(), server.allowInsecure));
+	mState->check.reset(pvz_online_update_check_open());
+	if (!mState->check)
+		mStatus = Status::CheckFailed;
 #else
-	mLocalProtocol = localProtocol;
-	(void)server;
 	mStatus = Status::CheckFailed;
 #endif
 }
@@ -387,13 +262,10 @@ void Manager::Poll()
 					DecodeHex(apkUrlHex, parsed.androidUrl) &&
 					DecodeHex(logHex, parsed.changelog))
 				{
-					parsed.minProtocol = minProto;
 					parsed.windowsSha256 = std::move(winSha);
 					parsed.androidSha256 = std::move(apkSha);
 					mManifest = std::move(parsed);
-					if (mLocalProtocol < mManifest.minProtocol)
-						mStatus = Status::ForceRequired;
-					else if (CompareVersions(mLocalVersion, mManifest.latestVersion) < 0)
+					if (CompareVersions(mLocalVersion, mManifest.latestVersion) < 0)
 						mStatus = Status::OptionalAvailable;
 					else
 						mStatus = Status::UpToDate;
@@ -408,6 +280,8 @@ void Manager::Poll()
 		}
 	}
 
+#endif
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
 	if (mInstallState == InstallState::Downloading && mState->download)
 	{
 		pvz_online_update_download_progress(mState->download.get(), &mDownloadedBytes, &mTotalBytes);
@@ -424,28 +298,6 @@ void Manager::Poll()
 
 			if (response == "OK\n")
 			{
-#ifdef _WIN32
-				const auto exePath = ExecutablePath();
-				const auto installDir = exePath.parent_path();
-				const auto exeName = exePath.filename();
-				const auto zipPath = std::filesystem::path(Utf8ToWide(mState->destPath));
-				const auto stagingDir = installDir / "temp" / "update" / "staging";
-				mInstallState = InstallState::Extracting;
-				mState->extractResult.store(0, std::memory_order_release);
-				mState->extractError.clear();
-				mState->extractThread = std::jthread([this, zipPath, installDir, stagingDir, exeName]() {
-					std::string err;
-					if (ExtractZipAndLaunchUpdater(zipPath, installDir, stagingDir, exeName, err))
-					{
-						mState->extractResult.store(1, std::memory_order_release);
-					}
-					else
-					{
-						mState->extractError = std::move(err);
-						mState->extractResult.store(-1, std::memory_order_release);
-					}
-				});
-#elif defined(__ANDROID__)
 				if (AndroidInstallApk(mState->destPath))
 				{
 					mInstallState = InstallState::Idle;
@@ -455,10 +307,7 @@ void Manager::Poll()
 					mInstallError = "INSTALL_FAILED";
 					mInstallState = InstallState::Failed;
 				}
-#else
-				mInstallError = "UNSUPPORTED";
-				mInstallState = InstallState::Failed;
-#endif
+
 			}
 			else
 			{
@@ -471,27 +320,13 @@ void Manager::Poll()
 		}
 	}
 
-	if (mInstallState == InstallState::Extracting)
-	{
-		const int res = mState->extractResult.load(std::memory_order_acquire);
-		if (res == 1)
-		{
-			mInstallState = InstallState::ReadyToRestart;
-			mShouldExitApp = true;
-		}
-		else if (res == -1)
-		{
-			mInstallError = mState->extractError.empty() ? "EXTRACT_FAILED" : mState->extractError;
-			mInstallState = InstallState::Failed;
-		}
-	}
 #endif
 }
 
 bool Manager::StartInstall(std::string& error)
 {
-#ifdef PVZ_RELAY_ONLINE
-	if (mInstallState == InstallState::Downloading || mInstallState == InstallState::Extracting)
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+	if (mInstallState == InstallState::Downloading)
 		return true;
 
 	const auto& url = mManifest.PlatformUrl();
@@ -504,18 +339,6 @@ bool Manager::StartInstall(std::string& error)
 		return false;
 	}
 
-#ifdef _WIN32
-	const auto exePath = ExecutablePath();
-	if (exePath.empty())
-	{
-		error = "IO";
-		mInstallError = error;
-		mInstallState = InstallState::Failed;
-		return false;
-	}
-	const auto zipPath = exePath.parent_path() / "temp" / "update" / "update.zip";
-	mState->destPath = WideToUtf8(zipPath.wstring());
-#elif defined(__ANDROID__)
 	const auto cacheDir = AndroidGetUpdateCacheDir();
 	if (cacheDir.empty())
 	{
@@ -525,17 +348,18 @@ bool Manager::StartInstall(std::string& error)
 		return false;
 	}
 	mState->destPath = cacheDir + "/pvz-relay-update.apk";
-#else
-	error = "UNSUPPORTED";
-	mInstallError = error;
-	mInstallState = InstallState::Failed;
-	return false;
-#endif
 
 	mInstallError.clear();
 	mDownloadedBytes = 0;
 	mTotalBytes = 0;
 	mState->download.reset(pvz_online_update_download_open(url.c_str(), mState->destPath.c_str(), sha.c_str()));
+	if (!mState->download)
+	{
+		error = "UNAVAILABLE";
+		mInstallError = error;
+		mInstallState = InstallState::Failed;
+		return false;
+	}
 	mInstallState = InstallState::Downloading;
 	return true;
 #else

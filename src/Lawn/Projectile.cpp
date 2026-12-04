@@ -723,9 +723,10 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 
 	const DamageTag aDirectTag = GetDirectDamageTag();
 	const bool aFamilySplash = aMelon && mFamilyElement.type != ElementType::None;
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->mDead)
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mDead)
 			continue;
 		if ((aZombie == theZombie && (aMelon || aZombie->IsVaseDropTarget())) || IsZombieHitBySplash(aZombie))
 		{
@@ -1387,6 +1388,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 			theZombie->mButteredCounter > 0;
 		const int aBurstDamage = aKernelBurst ? mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).kernelBurstDamage : 0;
 		const Rect aBurstBounds = aBurstDamage > 0 ? theZombie->GetZombieRect() : Rect();
+		const auto aBurstTargets = aBurstDamage > 0 ? mBoard->SnapshotZombieIds() : std::vector<ZombieID>{};
 		const int aBaseNoChilled = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, true, aDamageFlags);
 		const bool aBlockedBySecondaryArmor = theZombie->mShieldType != ShieldType::SHIELDTYPE_NONE &&
 			!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
@@ -1423,9 +1425,10 @@ void Projectile::DoImpact(Zombie* theZombie)
 			const int aCenterX = aBurstBounds.mX + aBurstBounds.mWidth / 2;
 			constexpr unsigned int aSplashFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
 			const int aSourceBonus = mBoard->ProjectileLocalDamageBonus(this);
-			for (Zombie* aOther : mBoard->mZombies)
+			for (const ZombieID anId : aBurstTargets)
 			{
-				if (aOther == theZombie || aOther->mRow != theZombie->mRow || aOther->mDead || aOther->mBlowingAway ||
+				Zombie* aOther = mBoard->ZombieTryToGet(anId);
+				if (!aOther || aOther == theZombie || aOther->mRow != theZombie->mRow || aOther->mDead || aOther->mBlowingAway ||
 					aOther->IsTangleKelpTarget() || !aOther->EffectedByDamage(mDamageRangeFlags, true))
 					continue;
 				const Rect aBounds = aOther->GetZombieRect();
@@ -1654,9 +1657,10 @@ void Projectile::UpdateSporeWave()
 
 	const auto aFlags = mFamilyElement.DamageFlags((1U << DAMAGE_BYPASSES_SHIELD) |
 		(1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING));
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
 			continue;
 		if (!GetCircleRectOverlap(mX, mY, static_cast<int>(SporeWaveMaxRadius), aZombie->GetZombieRect()))
 			continue;

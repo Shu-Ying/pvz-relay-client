@@ -219,6 +219,19 @@ int Zombie::ExtraHelmMaxHealth() const
 	return HasEnemyHex(EnemyHex::ReinforcedPlating) ? (maximum * 5 + 2) / 4 : maximum;
 }
 
+void Zombie::ApplyRelayStageBodyHealth()
+{
+	if (!mApp->IsRelayRoomMatch())
+		return;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
+	{
+		const float aMult = 1.0f + 0.05f * static_cast<float>(aRoom.stage.participants - 1);
+		mBodyHealth = std::max(1, static_cast<int>(std::lround(mBodyHealth * aMult)));
+		mBodyMaxHealth = mBodyHealth;
+	}
+}
+
 void Zombie::InitializeEnemyHexes()
 {
 	if (HasEnemyHex(EnemyHex::ThickHide))
@@ -2959,9 +2972,10 @@ void Zombie::UpdateZombiePeaHead()
 
 void Zombie::BurnRow(int theRow)
 {
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->mDead)
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mDead)
 			continue;
 		if ((aZombie->mZombieType == ZombieType::ZOMBIE_BOSS || aZombie->mRow == theRow) && aZombie->EffectedByDamage(127))
 		{
@@ -3142,9 +3156,10 @@ void Zombie::UpdateZombieSquashHead()
 			{
 				Rect aAttackRect(aDestX - 73, mPosY + 4, 65, 90);  // rect values not verified, TBD
 
-				for (Zombie* aZombie : mBoard->mZombies)
+				for (const ZombieID anId : mBoard->SnapshotZombieIds())
 				{
-					if (aZombie->mDead)
+					Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+					if (!aZombie || aZombie->mDead)
 						continue;
 					if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(13U))
 					{
@@ -9391,9 +9406,10 @@ void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
 	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(mBodyMaxHealth, RelayPerkNumber("final-execution", "blastHealthPercent", 15, 0, 100) / 100.0);
 	mApp->AddPvzpParticle(anX, mPosY + 55.0f, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0),
 		ParticleEffect::PARTICLE_GLOOMCLOUD);
-	for (Zombie* aTarget : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aTarget == this || std::abs(aTarget->mRow - mRow) > 1 || !aTarget->EffectedByDamage(127U) ||
+		Zombie* aTarget = mBoard->ZombieTryToGet(anId);
+		if (!aTarget || aTarget == this || std::abs(aTarget->mRow - mRow) > 1 || !aTarget->EffectedByDamage(127U) ||
 			std::abs(aColumn(aCenterX(*aTarget)) - aCol) > 1)
 			continue;
 		// Secondary damage keeps the kill attribution without applying marks or triggering another execution.
@@ -9427,7 +9443,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, theRelayIceSequence,
 			theDelayedBurn, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 		BreakBlindBox(theDamage - mBodyHealth, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
-			theSourcePlantId, nullptr, theProjectile, false);
+			theSourcePlantId, theProjectile, false);
 		return;
 	}
 	if (!TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH)))
@@ -9762,7 +9778,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		return false;
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING || IsDeadOrDying())
 		return false;
-	const bool aCritical = !theCriticalResolved &&
+	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
+	const bool aCritical = !aSourceResolved && !theCriticalResolved &&
 		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
 
 	const auto aNotifyCritical = [&] {
@@ -9771,7 +9788,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	};
 
 	const bool aFinalExecution = HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId);
-	if (theProjectile ? HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile) : aFinalExecution)
+	if (!aSourceResolved && (theProjectile ? HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile) : aFinalExecution))
 		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier());
 
 	if (mIsBlindBox)
@@ -9784,7 +9801,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 			RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, theRelayIceSequence,
 				false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 			BreakBlindBox(aOverflow, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
-				theSourcePlantId, theCritSnapshot, theProjectile, false);
+				theSourcePlantId, theProjectile, false);
 			if (aCritical)
 				aNotifyCritical();
 			return false;
@@ -10768,9 +10785,10 @@ void Zombie::SporeBurst(const int (&theDamage)[2][2], SeedType theSource, unsign
 	// damage, so it inherits the full additive bonus pool of that spore.
 	mApp->AddPvzpParticle(mPosX + 20.0f, mPosY + 40.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_PUFF_SPLAT);
 
-	for (Zombie* aZombie : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aZombie->mDead || aZombie->mRow != mRow)
+		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
+		if (!aZombie || aZombie->mDead || aZombie->mRow != mRow)
 			continue;
 		if (!aZombie->EffectedByDamage(theRangeFlags))
 			continue;
@@ -11113,8 +11131,9 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 		if (mBoard)
 		{
 			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::Overload, aCx, aCy, 110.0f, 22);
-			for (Zombie* aTarget : mBoard->mZombies)
+			for (const ZombieID anId : mBoard->SnapshotZombieIds())
 			{
+				Zombie* aTarget = mBoard->ZombieTryToGet(anId);
 				if (!aTarget || aTarget->mDead || aTarget->IsDeadOrDying() || aTarget->mMindControlled ||
 					aTarget->IsVaseDropTarget() || !aTarget->IsOnBoard() || !aTarget->EffectedByDamage(127U))
 					continue;
@@ -11196,8 +11215,9 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 		if (mBoard)
 		{
 			mBoard->AddReactionVfx(Board::ReactionVfx::Kind::PyroPoison, aCx, aCy, 110.0f, 25);
-			for (Zombie* aTarget : mBoard->mZombies)
+			for (const ZombieID anId : mBoard->SnapshotZombieIds())
 			{
+				Zombie* aTarget = mBoard->ZombieTryToGet(anId);
 				if (!aTarget || aTarget->mDead || aTarget->IsDeadOrDying() || aTarget->mMindControlled ||
 					aTarget->IsVaseDropTarget() || !aTarget->IsOnBoard() || !aTarget->EffectedByDamage(127U))
 					continue;
@@ -11605,9 +11625,10 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 	if (aSplash <= 0)
 		return;
 	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD;
-	for (Zombie* aTarget : mBoard->mZombies)
+	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
-		if (aTarget != this && std::abs(aTarget->mRow - mRow) <= 1 &&
+		Zombie* aTarget = mBoard->ZombieTryToGet(anId);
+		if (aTarget && aTarget != this && std::abs(aTarget->mRow - mRow) <= 1 &&
 			std::abs(mBoard->PixelToGridXKeepOnBoard(aTarget->mX + aTarget->mWidth / 2, aTarget->mY) - aCol) <= 1 &&
 			aTarget->CanReceiveMushroomDamage())
 			aTarget->TakeDamage(aSplash, aFlags | (1U << DAMAGE_AREA_OR_PIERCING), theSource, DamageTag::Fire, theOwnerPlayerId);
@@ -11661,10 +11682,13 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		return;
 	if (IsDeadOrDying())
 		return;
-	const bool aCritical = TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
+	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
+	const bool aCritical = !aSourceResolved &&
+		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
 
-	const int aDirectDamage = HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile)
+	const int aDirectDamage = !aSourceResolved && HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile)
 		? AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier()) : theDamage;
+	SetBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED, true);
 	if (mIsBlindBox)
 	{
 		if (aDirectDamage <= 0)
@@ -11674,7 +11698,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 			const int aOverflow = aDirectDamage - mBodyHealth;
 			RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, 0, false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
 			BreakBlindBox(aOverflow, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
-				theSourcePlantId, theCritSnapshot, theProjectile, true);
+				theSourcePlantId, theProjectile, true);
 			if (aCritical)
 			{
 				LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
@@ -11706,7 +11730,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		(theSource == SEED_JALAPENO && FindElementSlot(ElementType::Ice) >= 0 &&
 			mElementSlots[FindElementSlot(ElementType::Ice)].mGauge >= 35.0f))
 	{
-		TakeDamage(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
+		TakeDamage(aDirectDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId,
 			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile, theReactionOrigin);
 		if (aCritical)
 		{
@@ -13901,7 +13925,7 @@ void Zombie::DrawBlindBoxVase(Graphics* g, const SexyMatrix3& theMatrix, const C
 }
 
 void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag,
-	int theOwnerPlayerId, int theSourcePlantId, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, bool theFromBurn)
+	int theOwnerPlayerId, int theSourcePlantId, const Projectile* theProjectile, bool theFromBurn)
 {
 	if (!mIsBlindBox || mDead || !mBoard)
 		return;
@@ -13971,21 +13995,21 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 			aReal->mBodyHealth = aRealBodyMaxHealth;
 			aReal->mBodyMaxHealth = aRealBodyMaxHealth;
 		}
-		else if (mApp->IsRelayRoomMatch() && aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
-		{
-			const auto& aRoom = mApp->mRelay->GetRoom();
-			if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
-			{
-				const float aMult = 1.0f + 0.05f * static_cast<float>(aRoom.stage.participants - 1);
-				aReal->mBodyHealth = std::max(1, static_cast<int>(std::lround(aReal->mBodyHealth * aMult)));
-				aReal->mBodyMaxHealth = aReal->mBodyHealth;
-			}
-		}
+		else if (aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+			aReal->ApplyRelayStageBodyHealth();
 
 		if (aRealHelm != HELMTYPE_NONE || aRealExtraHelm != HELMTYPE_NONE || aRealShield != SHIELDTYPE_NONE)
 			aReal->EquipLayeredArmor(aRealHelm, aRealExtraHelm, aRealShield);
 		if (aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
-			aReal->InitializeEnemyHexes();
+		{
+			// A transmitted maximum already includes any body health bonuses from the sender.
+			if (aRealBodyMaxHealth > 0)
+				aReal->InitializeEnemyHexArmor();
+			else
+				aReal->InitializeEnemyHexes();
+		}
+		if (mBoard->mIncomingRelayZombies.contains(mBoard->ZombieGetID(this)))
+			mBoard->mIncomingRelayZombies.insert(mBoard->ZombieGetID(aReal));
 
 		if (aRealType == ZombieType::ZOMBIE_DIGGER)
 		{
@@ -14014,6 +14038,7 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 
 		if (theOverflowDamage > 0)
 		{
+			SetBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED, true);
 			if (theFromBurn)
 			{
 				aReal->ApplyBurn(theOverflowDamage, theSource, theDamageTag, theDamageFlags, 0,

@@ -87,11 +87,15 @@ private:
 #ifdef PVZ_RELAY_ONLINE
 	void OpenOnlineDialog(bool theInvitation);
 	void SetOnlineBrowsing(bool theOnline);
+	bool IsOnlineProtocolIncompatible() const;
 	std::unique_ptr<LawnStoneButton> mServerButton;
 	std::unique_ptr<LawnStoneButton> mInviteButton;
 	std::unique_ptr<LawnStoneButton> mCopyInviteButton;
 	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
 	RelayOnline::Server mOnlineServer;
+	std::unique_ptr<RelayOnline::Probe> mOnlineHealthProbe;
+	uint64_t mNextOnlineHealthCheck = 0;
+	int mOnlineProtocol = 0;
 	std::string mPublicError;
 	bool mBrowseOnline = true;
 #endif

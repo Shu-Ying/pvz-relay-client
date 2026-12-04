@@ -260,7 +260,8 @@ enum DamageFlags : int32_t
 	DAMAGE_PLANT_DIRECT = 10, // Direct plant hits that do not use legacy plant-attack triggers.
 	DAMAGE_CAN_PLANT_CRIT = 11,
 	DAMAGE_AREA_OR_PIERCING = 12,
-	DAMAGE_PYRO_TICK = 13
+	DAMAGE_PYRO_TICK = 13,
+	DAMAGE_SOURCE_RESOLVED = 14 // The original hit already resolved its crit and source damage multiplier.
 };
 enum class DamageTag : int32_t
 {
