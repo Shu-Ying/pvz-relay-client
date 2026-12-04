@@ -32,6 +32,8 @@ public:
 	SeedType				mType;
 	SeedType				mImitaterType;
 	int8_t					mGiftStarLevel = -1;
+	int                     mGiftSlotDamage = 0;
+	int                     mGiftChosen = -1;
 	int8_t					mGiftImitaterStarLevel = -1;
 	CursorType				mCursorType;
 	CoinID					mCoinID;

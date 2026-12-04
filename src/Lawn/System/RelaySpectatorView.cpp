@@ -43,7 +43,7 @@ static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 12;
+constexpr uint8_t Version = 18;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
@@ -66,7 +66,7 @@ intptr_t* const BattleSamples[] = {
 };
 static_assert(SampleCodeBase + std::size(BattleSamples) <= 256);
 
-enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon };
+enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon, DeathMark };
 using Meter = ZombieStatusMeter::Kind;
 enum class Sprite : uint8_t
 {
@@ -183,6 +183,8 @@ public:
 struct Environment
 {
     LawnEnvironment::Fog fog;
+    LawnEnvironment::FogGrid fogGrid{};
+    LawnEnvironment::FogLooks fogLooks{};
     LawnEnvironment::Rain rain;
     int darkAlpha = -1;
 };
@@ -197,14 +199,23 @@ static_assert(LawnEnvironment::FogPeriod <= (1 << FogPhaseBits));
 static_assert(LawnEnvironment::MaxFogOffset * FogOffsetUnits <= std::numeric_limits<int16_t>::max());
 static_assert(AcidRain::RainTicks < (1 << RainTickBits));
 
-void WriteEnvironment(Writer& writer, const Environment& environment)
+void WriteEnvironment(Writer& writer, Board& board)
 {
-    const auto& [fog, rain, darkAlpha] = environment;
+    const auto fog = board.FogVisual();
+    const auto rain = board.AcidRainVisual();
+    const int darkAlpha = board.RelayLightningDarkAlpha();
     writer.Byte((fog.left ? EnvFog : 0) | (rain.shade ? EnvAcidRain : 0) | (darkAlpha >= 0 ? EnvLightning : 0));
     if (fog.left)
     {
         writer.Quantized(fog.offset, FogOffsetUnits);
         writer.Word(fog.phase | ((fog.left - LawnEnvironment::FogLeftMin) << FogPhaseBits));
+        for (int column = fog.left; column < MAX_GRID_SIZE_X; ++column)
+        {
+            for (int alpha : board.mGridCelFog[column])
+                writer.Byte(alpha);
+            for (int look : board.mGridCelLook[column])
+                writer.Byte(look);
+        }
     }
     if (rain.shade)
         writer.Word(rain.ticksLeft | (rain.shade << RainTickBits));
@@ -217,7 +228,7 @@ bool ReadEnvironment(Reader& reader, Environment& environment)
     const uint8_t flags = reader.Byte();
     if (flags & ~(EnvFog | EnvAcidRain | EnvLightning))
         return false;
-    auto& [fog, rain, darkAlpha] = environment;
+    auto& [fog, fogGrid, fogLooks, rain, darkAlpha] = environment;
     if (flags & EnvFog)
     {
         fog.offset = reader.Quantized(FogOffsetUnits);
@@ -227,6 +238,17 @@ bool ReadEnvironment(Reader& reader, Environment& environment)
         if (fog.offset < 0 || fog.offset > LawnEnvironment::MaxFogOffset ||
             fog.phase >= LawnEnvironment::FogPeriod || fog.left > LawnEnvironment::FogLeftMax)
             return false;
+        for (int column = fog.left; column < MAX_GRID_SIZE_X; ++column)
+        {
+            for (int& alpha : fogGrid[column])
+                alpha = reader.Byte();
+            for (int& look : fogLooks[column])
+            {
+                look = reader.Byte();
+                if (look >= 20)
+                    return false;
+            }
+        }
     }
     if (flags & EnvAcidRain)
     {
@@ -254,6 +276,7 @@ void WritePlantStatus(Writer& writer, const PlantStatusView::PlantEntry& plant)
     writer.Byte(static_cast<unsigned>(plant.layer));
     writer.Word(static_cast<uint16_t>(plant.x));
     writer.Word(static_cast<uint16_t>(plant.y));
+    writer.Word(plant.criticalRateBasisPoints);
     writer.Byte(static_cast<unsigned>(plant.effects.size()));
     for (const auto& effect : plant.effects)
     {
@@ -277,11 +300,12 @@ bool ReadPlantStatus(Reader& reader, PlantStatusView::PlantEntry& plant)
     const auto layer = reader.Byte();
     plant.x = static_cast<int16_t>(reader.Word());
     plant.y = static_cast<int16_t>(reader.Word());
+    plant.criticalRateBasisPoints = reader.Word();
     const unsigned count = reader.Byte();
     if (!reader.valid || !plant.id || seed >= NUM_SEED_TYPES || plant.column >= MAX_GRID_SIZE_X ||
         plant.row >= MAX_GRID_SIZE_Y || layer > static_cast<unsigned>(Layer::Support) ||
         plant.x < -160 || plant.x > WIDE_BOARD_WIDTH + 160 || plant.y < -160 || plant.y > BOARD_HEIGHT + 160 ||
-        count > MaxEffects || count > reader.remaining.size() / 7)
+        plant.criticalRateBasisPoints > MaxCriticalRateBasisPoints || count > MaxEffects || count > reader.remaining.size() / 7)
         return false;
     plant.seed = static_cast<SeedType>(seed);
     plant.layer = static_cast<Layer>(layer);
@@ -535,6 +559,11 @@ bool ReadDrawable(Reader& reader, Drawable& item)
     case Kind::ShockIcon:
         item.cel = reader.Byte();
         break;
+    case Kind::DeathMark:
+        item.cel = reader.Byte();
+        if (item.cel < 1 || item.cel > 100)
+            return false;
+        break;
     default:
         return false;
     }
@@ -724,6 +753,11 @@ struct SeedSlot
     uint8_t percentDark = 0;
     uint8_t grayness = 255;
     uint16_t cost = 0;
+    uint8_t effects = 0;
+    uint8_t previous = EmptySeedByte;
+    uint8_t previousImitater = EmptySeedByte;
+    uint8_t flipOffset = 0;
+    uint16_t effectTick = 0;
 };
 
 struct Frame
@@ -821,6 +855,17 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     zombie.GetDrawPos(position);
     const float knockbackOffset = zombie.GetKnockbackDrawOffset();
     const float drawX = zombie.mX + knockbackOffset;
+    if (zombie.mDeathMarks > 0 && !zombie.IsDeadOrDying())
+    {
+        const auto bounds = zombie.GetZombieRect();
+        Drawable mark;
+        mark.kind = Kind::DeathMark;
+        mark.order = zombie.mRenderOrder + 1;
+        mark.x = bounds.mX + bounds.mWidth / 2 + knockbackOffset;
+        mark.y = bounds.mY + 8;
+        mark.cel = static_cast<uint8_t>(std::clamp(zombie.mDeathMarks, 1, 100));
+        list.Add(std::move(mark));
+    }
     const int alpha = zombie.mZombieFade < 0 ? 255 : std::clamp(255 * zombie.mZombieFade / 10, 0, 255);
     Color tint(255, 255, 255, alpha);
     if (zombie.mZombiePhase == PHASE_ZOMBIE_BURNED)
@@ -1183,13 +1228,20 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
             empty.DrawRect(rect);
             continue;
         }
-        DrawSeedPacket(&bank, static_cast<float>(slotX), static_cast<float>(slotY),
+        Graphics reel(bank);
+        reel.ClipRect(slotX, slotY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
+        if (slot.flipOffset)
+            DrawSeedPacket(&reel, static_cast<float>(slotX), slotY + slot.flipOffset - SEED_PACKET_HEIGHT,
+                static_cast<SeedType>(slot.previous), slot.previousImitater == EmptySeedByte ? SEED_NONE : static_cast<SeedType>(slot.previousImitater),
+                slot.percentDark / 255.0f, slot.grayness, false, false, 0);
+        DrawSeedPacket(&reel, static_cast<float>(slotX), slotY + slot.flipOffset,
             slot.packetType, slot.imitaterType, slot.percentDark / 255.0f, slot.grayness, false, false, 0);
         const std::string costStr = std::to_string(slot.cost);
         _Font* textFont = FONT_PICO129;
         const int textX = slotX + 32 - textFont->StringWidth(costStr);
         const int textY = slotY + textFont->GetAscent() + 54;
-        PvzpDrawString(&bank, costStr, textX, textY, textFont, Color::Black, DS_ALIGN_LEFT);
+        PvzpDrawString(&reel, costStr, textX, textY + slot.flipOffset, textFont, Color::Black, DS_ALIGN_LEFT);
+        DrawRelaySeedPacketEffects(&bank, slotX, slotY, slot.effectTick, (slot.effects & 1) != 0, (slot.effects & 2) != 0);
     }
 
     const std::string moneyLabel = std::to_string(std::max(frame.sunMoney, 0));
@@ -1293,6 +1345,16 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         list.AddSprite(Board::MakeRenderOrder(RENDER_LAYER_GROUND, field.mRow, 0), Sprite::FadingCrater,
             static_cast<float>(position.mX), static_cast<float>(position.mY), 1, 0, 0, PotatoScorchField::Tint);
     }
+    for (const auto& blast : board.mSoulBlastVisuals)
+    {
+        const unsigned age = board.mEffectCounter - blast.tick;
+        if (age >= Board::SoulBlastVisualTicks)
+            continue;
+        const float scale = 0.8f + age * 0.025f;
+        const int alpha = 235 - static_cast<int>(age * 235 / Board::SoulBlastVisualTicks);
+        list.AddSprite(RENDER_LAYER_PARTICLE, Sprite::Puff, blast.x - 18.0f, blast.y - 18.0f,
+            scale, 0.0f, 0, Color(192, 108, 255, alpha));
+    }
     for (const Reanimation* animation : board.mApp->mEffectSystem->mReanimationHolder->mReanimations)
     {
         if (!animation->mIsAttachment && animation->mRenderOrder >= RENDER_LAYER_GROUND && animation->mRenderOrder < RENDER_LAYER_FOG)
@@ -1304,12 +1366,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     // Keep high-priority gameplay objects when a crowded field exceeds the packet cap.
     Writer statuses;
     unsigned statusCount = 0;
-    auto plants = PlantStatusView::Capture(board);
-    const auto fog = board.FogVisual();
-    if (fog.left)
-        std::ranges::stable_partition(plants, [](const auto& plant) {
-            return plant.seed == SEED_PLANTERN || plant.seed == SEED_TORCHWOOD;
-        });
+    const auto plants = PlantStatusView::Capture(board);
     for (const auto& plant : plants)
     {
         Writer record;
@@ -1348,6 +1405,13 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         seedSlots.Byte(static_cast<unsigned>(std::clamp<long>(std::lround(percentDark * 255.0f), 0L, 255L)));
         seedSlots.Byte(grayness);
         seedSlots.Word(cost);
+        const auto actualSeed = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
+        seedSlots.Byte((board.mChosenSeedSlot == i && board.ChosenPlantBonusPercent(actualSeed) > 0 ? 1 : 0) |
+            (board.mApp->GetRelayPerks().SlotMachineBonus(i).damagePercent > 0 ? 2 : 0));
+        seedSlots.Byte(packet.mSlotMachinePreviousSeed == SEED_NONE ? EmptySeedByte : packet.mSlotMachinePreviousSeed);
+        seedSlots.Byte(packet.mSlotMachinePreviousImitater == SEED_NONE ? EmptySeedByte : packet.mSlotMachinePreviousImitater);
+        seedSlots.Byte(packet.RelaySlotMachineFlipOffset());
+        seedSlots.Word(board.mMainCounter);
     }
     Writer perks;
     const auto definitions = GetRelayPerkDefinitions();
@@ -1359,7 +1423,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         perks.Word(std::clamp(perk.level, 1, 65535));
     }
     Writer environment;
-    WriteEnvironment(environment, {fog, board.AcidRainVisual(), board.RelayLightningDarkAlpha()});
+    WriteEnvironment(environment, board);
     size_t totalBytes = HeaderBytes - 1 + environment.bytes.size() + BuildCommit.size() +
         seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
     std::vector<std::pair<int, std::string>> encoded;
@@ -1476,7 +1540,7 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     if (!ReadEnvironment(reader, environment))
         return DecodeResult::Invalid;
     const auto definitions = GetRelayPerkDefinitions();
-    const size_t fixedTail = static_cast<size_t>(slotCount) * 6 + (static_cast<size_t>(perkCount) + audioCount) * 5;
+    const size_t fixedTail = static_cast<size_t>(slotCount) * 12 + (static_cast<size_t>(perkCount) + audioCount) * 5;
     // Six bytes of position and identity, followed by at least five bytes of data.
     if (!reader.valid || background > BACKGROUND_6_BOSS || sunMoney > 9999 || slotCount > SEEDBANK_MAX ||
         waveCount > MAX_ZOMBIE_WAVES || wave > waveCount || waveProgress > PROGRESS_METER_COUNTER ||
@@ -1509,13 +1573,21 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
         const uint8_t percentDark = reader.Byte();
         const uint8_t grayness = reader.Byte();
         const uint16_t cost = reader.Word();
+        const uint8_t effects = reader.Byte();
+        const uint8_t previous = reader.Byte();
+        const uint8_t previousImitater = reader.Byte();
+        const uint8_t flipOffset = reader.Byte();
+        const uint16_t effectTick = reader.Word();
         if ((packetByte != EmptySeedByte && packetByte >= NUM_SEED_TYPES) ||
-            (imitaterByte != EmptySeedByte && imitaterByte >= NUM_SEED_TYPES) || cost > 9999)
+            (imitaterByte != EmptySeedByte && imitaterByte >= NUM_SEED_TYPES) || cost > 9999 || effects > 3 ||
+            (previous != EmptySeedByte && previous >= NUM_SEED_TYPES) ||
+            (previousImitater != EmptySeedByte && previousImitater >= NUM_SEED_TYPES) ||
+            flipOffset > SEED_PACKET_HEIGHT || (flipOffset && previous == EmptySeedByte))
             return DecodeResult::Invalid;
         frame->seedSlots.push_back({
             packetByte == EmptySeedByte ? SEED_NONE : static_cast<SeedType>(packetByte),
             imitaterByte == EmptySeedByte ? SEED_NONE : static_cast<SeedType>(imitaterByte),
-            percentDark, grayness, cost
+            percentDark, grayness, cost, effects, previous, previousImitater, flipOffset, effectTick
         });
     }
     frame->heldPerks.reserve(perkCount);
@@ -1573,66 +1645,6 @@ std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot)
 
 namespace
 {
-void DrawSpectatorFog(Graphics* graphics, const Frame& frame, Image* background, bool accelerated)
-{
-    const auto& fog = frame.environment.fog;
-    if (!fog.left)
-        return;
-
-    LawnEnvironment::FogGrid grid{};
-    LawnEnvironment::FogLooks looks{};
-    for (int column = fog.left; column < MAX_GRID_SIZE_X; ++column)
-    {
-        std::ranges::fill(grid[column], LawnEnvironment::FogMaxAlpha(column, fog.left));
-        for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
-            looks[column][row] = (column * 13 + row * 7 + column * row * 3) % 20;
-    }
-    for (const auto& plant : frame.plantStatuses)
-    {
-        int bonus = 0;
-        if (plant.seed == SEED_PLANTERN)
-        {
-            int stars = 0;
-            for (const auto& effect : plant.effects)
-                if (effect.kind == PlantStatusView::Kind::Star)
-                    stars = std::max<int>(stars, effect.value);
-            if (const auto* line = FindPlantStarLine(plant.seed))
-                bonus = PlantStarEffectsForLevel(*line, stars).planternFogBonusTiles;
-        }
-        LawnEnvironment::ClearFogAroundPlant(grid, fog, plant.seed, plant.column, plant.row, bonus, 255);
-    }
-
-    // The fog cels have translucent edges. Restore the backdrop under covered cells
-    // so neither sprites nor their meters can show through those pixels.
-    for (int row = 0; row <= MAX_GRID_SIZE_Y; ++row)
-    {
-        const int top = row == 0 ? 0 : LawnEnvironment::FogRowY(row, accelerated);
-        const int bottom = row == MAX_GRID_SIZE_Y ? BOARD_HEIGHT : LawnEnvironment::FogRowY(row + 1, accelerated);
-        const auto xAt = [&](int column) {
-            return column == MAX_GRID_SIZE_X ? BOARD_WIDTH :
-                std::min(BOARD_WIDTH, static_cast<int>(LawnEnvironment::FogColumnX(fog, column, accelerated)));
-        };
-        for (int column = fog.left; column < MAX_GRID_SIZE_X;)
-        {
-            const int first = column++;
-            if (!grid[first][row])
-                continue;
-            while (column < MAX_GRID_SIZE_X && grid[column][row])
-                ++column;
-            const int left = xAt(first);
-            const int right = xAt(column);
-            if (left >= right)
-                break;
-            Graphics covered(*graphics);
-            covered.ClipRect(left, top, right - left, bottom - top);
-            if (background)
-                covered.DrawImage(background, -BOARD_OFFSET, 0);
-            if (frame.background == BACKGROUND_4_FOG && IMAGE_POOL_NIGHT)
-                covered.DrawImage(IMAGE_POOL_NIGHT, 34, 278);
-        }
-    }
-    LawnEnvironment::DrawFog(graphics, fog, grid, looks, accelerated);
-}
 }
 
 void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
@@ -1720,9 +1732,13 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
             if (board.mApp->mClientSettings.mShowHealthBars)
                 ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y));
             break;
+        case Kind::DeathMark:
+            ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel);
+            break;
         }
     }
-    DrawSpectatorFog(&lawn, *snapshot.frame, background, board.mApp->Is3DAccelerated());
+    if (environment.fog.left)
+        LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, board.mApp->Is3DAccelerated());
     LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha);
     LawnEnvironment::DrawAcidRain(&lawn, environment.rain);
     DrawSeedBank(board, &lawn, *snapshot.frame);

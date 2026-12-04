@@ -93,7 +93,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 21;
+constexpr int RelayRoomHandshakeVersion = 22;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -590,6 +590,8 @@ struct RelayClient::State
 		int reservedSun = 0;
 		int giftPacket = -1;
 		bool bounce = false;
+		int giftRebate = 0;
+		int giftCooldownReduction = 0;
 
 		bool IsSunGift() const { return reservedSun != 0 && giftPacket < 0; }
 	};
@@ -645,6 +647,7 @@ struct RelayClient::State
 		int sun = 0;
 		int seed = SEED_NONE, imitater = SEED_NONE;
 		int starLevel = -1, imitaterStarLevel = -1;
+		int slotDamage = 0, chosen = -1;
 		std::optional<IceShroomCast> iceCast;
 		RelayBlindBox blindBox;
 		RelayCharm charm;
@@ -1965,6 +1968,13 @@ struct RelayClient::State
 									if (!(input >> rows) || rows > RelayMaxMowerMask)
 										return false;
 									mowerRows = rows;
+									unsigned hexSeats;
+									if (input >> capability && capability == "CARDHEX")
+									{
+										if (!(input >> hexSeats) || hexSeats >= (1U << update.capacity))
+											return false;
+										update.cardHexSeats = hexSeats;
+									}
 								}
 							}
 						}
@@ -2212,9 +2222,12 @@ struct RelayClient::State
 		{
 			const auto request = pending.find(id);
 			board.mSunMoney -= request->second.reservedSun;
-			debitedGifts.emplace(id, GiftDebit{request->second.reservedSun});
+			const int rebate = request->second.giftRebate;
+			if (rebate > 0)
+				board.AddSunMoney(rebate);
+			debitedGifts.emplace(id, GiftDebit{request->second.reservedSun - rebate});
 			if (request->second.giftPacket >= 0)
-				board.mSeedBank->mSeedPackets[request->second.giftPacket].WasPlanted();
+				board.mSeedBank->mSeedPackets[request->second.giftPacket].WasPlanted(request->second.giftCooldownReduction);
 			pending.erase(request);
 		}
 		acceptedGifts.clear();
@@ -2282,6 +2295,8 @@ struct RelayClient::State
 						card->mUsableSeedImitater = static_cast<SeedType>(delivery.imitater);
 						card->mIsRelayGiftCard = true;
 						card->mGiftStarLevel = static_cast<int8_t>(delivery.starLevel);
+						card->mGiftSlotDamage = delivery.slotDamage;
+						card->mGiftChosen = delivery.chosen;
 						card->mGiftImitaterStarLevel = static_cast<int8_t>(delivery.imitaterStarLevel);
 					}
 					else if (!board.AddSunDrop(360, 60, delivery.sun,
@@ -2607,7 +2622,7 @@ struct RelayClient::State
 			const auto request = pending.find(id);
 			const auto debit = debitedGifts.find(id);
 			const int cost = debit != debitedGifts.end() ? debit->second.cost :
-				request != pending.end() ? request->second.reservedSun : 0;
+				request != pending.end() ? request->second.reservedSun - request->second.giftRebate : 0;
 			if (cost == 0 || amount != cost)
 				return true;
 			pendingGiftRefunds.insert(id);
@@ -2704,12 +2719,31 @@ struct RelayClient::State
 			deliveries.push_back(delivery);
 			return true;
 		}
-		if (roomMode && command == "CARD" &&
+		if (roomMode && (command == "CARD" || command == "CARDHEX") &&
 			(input >> delivery.id.first >> delivery.id.second >> delivery.seed >> delivery.imitater) &&
 			delivery.id.first >= 1 && delivery.id.first <= room.capacity &&
 			((delivery.seed >= SEED_PEASHOOTER && delivery.seed < SEED_IMITATER && delivery.imitater == SEED_NONE) ||
 				(delivery.seed == SEED_IMITATER && delivery.imitater >= SEED_PEASHOOTER && delivery.imitater < SEED_IMITATER)))
 		{
+			if (command == "CARDHEX")
+			{
+				std::string imitaterStars;
+				std::string extra;
+				if (!(input >> delivery.starLevel >> imitaterStars >> delivery.slotDamage >> delivery.chosen) ||
+					delivery.starLevel < 0 || delivery.starLevel > 3 || delivery.slotDamage < 0 || delivery.slotDamage > 1000 ||
+					delivery.chosen < 0 || delivery.chosen > 1000 || (input >> extra))
+					return false;
+				if (delivery.seed == SEED_IMITATER)
+				{
+					if (imitaterStars.size() != 1 || imitaterStars[0] < '0' || imitaterStars[0] > '3')
+						return false;
+					delivery.imitaterStarLevel = imitaterStars[0] - '0';
+				}
+				else if (imitaterStars != "-")
+					return false;
+				deliveries.push_back(delivery);
+				return true;
+			}
 			input >> std::ws;
 			if (!input.eof())
 			{
@@ -3158,9 +3192,10 @@ void RelayClient::PollRoom(Board* board)
 		return;
 	if (state.hasRoomSnapshot && !state.FlushDamage(now))
 		return;
-	if (state.room.phase == 'P' && state.room.cardGiftSeats && state.room.self > 0 &&
-		(*state.room.cardGiftSeats & (1U << (state.room.self - 1))) == 0 &&
-		!state.Queue(state.BattleLine("CARDREADY"), now))
+	const auto cardSeats = state.room.cardHexSeats ? state.room.cardHexSeats : state.room.cardGiftSeats;
+	if (state.room.phase == 'P' && cardSeats && state.room.self > 0 &&
+		(*cardSeats & (1U << (state.room.self - 1))) == 0 &&
+		!state.Queue(state.BattleLine(state.room.cardHexSeats ? "CARDREADY HEX" : "CARDREADY"), now))
 		return;
 	const bool aSunflowerStage = board && board->HasProtectSunflowerMutator();
 	if (board && (!aSunflowerStage || state.damage.epoch != 0) &&
@@ -3856,14 +3891,23 @@ bool RelayClient::GiftPlant(Board& board, int seat, int spectatorSlot)
 	const auto id = mState->nextRequest++;
 	const SeedType targetSeed = seed == SEED_IMITATER ? imitater : seed;
 	const int targetStars = board.ActivePlantStarLevel(targetSeed);
-	const auto command = seed == SEED_IMITATER
-		? std::format("GIFTCARD {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
-			static_cast<int>(imitater), cost, targetStars, board.ActivePlantStarLevel(SEED_IMITATER))
-		: std::format("GIFTCARD {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
-			static_cast<int>(imitater), cost, targetStars);
+	const auto hexSeats = mState->room.cardHexSeats.value_or(0);
+	const bool hex = (hexSeats & (1U << (seat - 1))) && mState->room.self > 0 &&
+		(hexSeats & (1U << (mState->room.self - 1)));
+	const auto bonus = hex ? board.mApp->GetRelayPerks().SlotMachineBonus(slot) : RelaySlotMachineBonus{};
+	const int rebate = (cost - PlantGiftFee) * bonus.sunRefundPercent / 100;
+	const int chosen = board.ChosenPlantBonusPercent(targetSeed);
+	const auto command = hex ? std::format("GIFTCARDHEX {} {} {} {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
+		static_cast<int>(imitater), cost, targetStars,
+		seed == SEED_IMITATER ? std::to_string(board.ActivePlantStarLevel(SEED_IMITATER)) : "-",
+		bonus.damagePercent, chosen, rebate)
+		: seed == SEED_IMITATER
+			? std::format("GIFTCARD {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater),
+				cost, targetStars, board.ActivePlantStarLevel(SEED_IMITATER))
+			: std::format("GIFTCARD {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater), cost, targetStars);
 	const auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id,
-		State::Request{line, std::nullopt, cost, slot}).first;
+		State::Request{line, std::nullopt, cost, slot, false, rebate, bonus.cooldownReducePercent}).first;
 	mState->Queue(request->second.line);
 	// The picked packet stays inactive until the service accepts or rejects the gift.
 	if (fromSlot)

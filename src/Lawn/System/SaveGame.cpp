@@ -582,6 +582,8 @@ static constexpr uint32_t PORTABLE_FIELD_HYPNO_SNAPSHOT = 128U;
 static constexpr uint32_t PORTABLE_FIELD_SHOCK_COOLDOWN = 129U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_FAMILY = 130U;
 static constexpr uint32_t PORTABLE_FIELD_ZOMBIE_THROW = 131U;
+static constexpr uint32_t PORTABLE_FIELD_WALLNUT_THORNS = 132U;
+static constexpr uint32_t PORTABLE_FIELD_PLANT_CRITICAL_STATE = 133U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -2051,6 +2053,31 @@ static void SyncSpikeRockCobCombat(PortableSaveContext& theContext, Projectile& 
 	theContext.SyncInt32(theProjectile.mCobFlightReducePercent);
 }
 
+static void SyncWallnutThorns(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mWallnutThornsDamage);
+	theContext.SyncInt32(thePlant.mWallnutThornsCooldown);
+	if (theContext.mReading)
+	{
+		thePlant.mWallnutThornsDamage = std::clamp(thePlant.mWallnutThornsDamage, 0, 100000);
+		thePlant.mWallnutThornsCooldown = std::clamp(thePlant.mWallnutThornsCooldown, 0, 10000);
+	}
+}
+
+static void SyncPlantCriticalState(PortableSaveContext& theContext, Plant& thePlant)
+{
+	theContext.SyncInt32(thePlant.mSunCritMisses);
+	theContext.SyncInt32(thePlant.mCriticalRhythmStacks);
+	theContext.SyncInt32(thePlant.mCriticalRhythmTicks);
+	if (theContext.mReading)
+	{
+		thePlant.mSunCritMisses = std::clamp(thePlant.mSunCritMisses, 0, 10000);
+		thePlant.mCriticalRhythmTicks = std::clamp(thePlant.mCriticalRhythmTicks, 0, 10000);
+		thePlant.mCriticalRhythmStacks = thePlant.mCriticalRhythmTicks > 0 ?
+			std::clamp(thePlant.mCriticalRhythmStacks, 0, 100) : 0;
+	}
+}
+
 template <typename T, typename TTailSync, typename TCombatSync = std::nullptr_t>
 static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T>& theDataArray,
 	TTailSync theTailSync, TCombatSync theCombatSync = nullptr)
@@ -2192,6 +2219,12 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			if constexpr (std::is_same_v<T, Projectile>)
 				if (anItem.mCobFlightReducePercent > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_SPIKEROCK_COB_COMBAT, [&](PortableSaveContext& c){ SyncSpikeRockCobCombat(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mWallnutThornsDamage > 0 || anItem.mWallnutThornsCooldown > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_WALLNUT_THORNS, [&](PortableSaveContext& c){ SyncWallnutThorns(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+				if (anItem.mSunCritMisses > 0 || anItem.mCriticalRhythmTicks > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_CRITICAL_STATE, [&](PortableSaveContext& c){ SyncPlantCriticalState(c, anItem); });
 		},
 		[&](uint32_t aFieldId, const uint8_t* aData, size_t aSize, T& anItem)
 		{
@@ -2448,6 +2481,20 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_PLANT_CRITICAL_STATE:
+				if constexpr (std::is_same_v<T, Plant>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncPlantCriticalState(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_WALLNUT_THORNS:
+				if constexpr (std::is_same_v<T, Plant>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncWallnutThorns(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
 			default: break;
 			}
 		},
@@ -2582,6 +2629,7 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_BLOVER_HASTE,
 	BOARD_FIELD_ELEMENT_MIST,
 	BOARD_FIELD_FRIENDLY_ICE,
+	BOARD_FIELD_HOARDING_COIN_REMAINDER,
 	BOARD_FIELD_COUNT
 };
 
@@ -2810,6 +2858,11 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 	} },
 	{ BOARD_FIELD_ELEMENT_MIST, SyncElementMist },
 	{ BOARD_FIELD_FRIENDLY_ICE, SyncFriendlyIce },
+	{ BOARD_FIELD_HOARDING_COIN_REMAINDER, [](PortableSaveContext& c, Board* theBoard){
+		c.SyncInt32(theBoard->mHoardingCoinRemainder);
+		if (c.mReading)
+			theBoard->mHoardingCoinRemainder = std::clamp(theBoard->mHoardingCoinRemainder, 0, 99);
+	} },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.

@@ -36,11 +36,10 @@ constexpr PlantStarRequirement WallnutArmorRequirement[] = {{SEED_WALLNUT, 3}};
 constexpr int MaxSunflowerProductionSpeedPercent = 30;
 
 constexpr RelayPerkDefinition RelayPerks[] = {
-	{"damage", "RELAY_PERK_DAMAGE_NAME", "Damage", "RELAY_PERK_DAMAGE", "Plants deal {}% more damage.", RelayPerkEffect::Damage, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
-	{"plant-speed", "RELAY_PERK_PLANT_SPEED_NAME", "Haste", "RELAY_PERK_PLANT_SPEED", "Plants attack and produce sun {}% more often.", RelayPerkEffect::PlantRate, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
-	{"plant-health", "RELAY_PERK_PLANT_HEALTH_NAME", "Health", "RELAY_PERK_PLANT_HEALTH", "Plants have {}% more health.", RelayPerkEffect::PlantHealth, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
-	{"seed-cooldown", "RELAY_PERK_SEED_COOLDOWN_NAME", "Cooldown", "RELAY_PERK_SEED_COOLDOWN", "Seed packet recharge time is reduced by {}%.", RelayPerkEffect::SeedCooldown, 5, 0, {}, {}, RelayPerkQuality::None, {5, 8, 10}},
-	{"falling-sun-rate", "RELAY_PERK_FALLING_SUN_RATE_NAME", "Falling Sun", "RELAY_PERK_FALLING_SUN_RATE", "Sun falls from the sky {}% more often.", RelayPerkEffect::FallingSunRate, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
+	{"stats", "RELAY_PERK_STATS_NAME", "Stats", "RELAY_PERK_STATS", "Plant damage and maximum health each increase by {}%.", RelayPerkEffect::Stats, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
+	{"production", "RELAY_PERK_PRODUCTION_NAME", "Production", "RELAY_PERK_PRODUCTION", "Plant sun production and falling sun frequencies each increase by {}%.", RelayPerkEffect::Production, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
+	{"haste", "RELAY_PERK_HASTE_NAME", "Haste", "RELAY_PERK_HASTE", "Seed packet cooldown is reduced by {1}% and plant attack speed increases by {0}%.", RelayPerkEffect::Haste, 10, 0, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
+	{"intensity", "RELAY_PERK_INTENSITY_NAME", "Intensity", "RELAY_PERK_INTENSITY", "Plant critical hit chance increases by {0} percentage points. Each positive elemental application gains {1} percentage points.", RelayPerkEffect::Intensity, 5, 0, {}, {}, RelayPerkQuality::None, {5, 15, 25}},
 	{"pea-double-shot", "RELAY_PERK_PEA_DOUBLE_SHOT_NAME", "Double Shot", "RELAY_PERK_PEA_DOUBLE_SHOT", "Peashooters fire two peas at a time.", RelayPerkEffect::PeaDoubleShot, 0, 1, PeashooterSeeds},
 	{"pea-chaos-power", "RELAY_PERK_PEA_CHAOS_POWER_NAME", "Chaos Power", "RELAY_PERK_PEA_CHAOS_POWER", "Peashooter peas have a 50% chance to become fire or snow peas.", RelayPerkEffect::PeaChaos, 0, 1, PeashooterSeeds},
 	{"sunflower-grow-toward-the-sun", "RELAY_PERK_SUNFLOWER_GROW_TOWARD_THE_SUN_NAME", "Grow Toward the Sun",
@@ -104,7 +103,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_TAP_DANCE", "Each plant gains +1% attack speed per damaging hit, including hits on armor. Each plant loses its stacks after 5 seconds without a hit.",
 	 RelayPerkEffect::TapDance, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"hoarding", "RELAY_PERK_HOARDING_NAME", "Hoarding",
-	 "RELAY_PERK_HOARDING", "Every 3 seconds, collect all sun and coins on your lawn.",
+	 "RELAY_PERK_HOARDING", "Every {0}s, collect all sun and money on your lawn. Money collected this way is worth {1}% more.",
 	 RelayPerkEffect::Hoarding, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"final-execution", "RELAY_PERK_FINAL_EXECUTION_NAME", "Final Execution",
 	 "RELAY_PERK_FINAL_EXECUTION", "Direct damage -10%. Hits past shields add a Death Mark (+1% execute threshold, cap 35% or 18% for elites and giants). Executes blast 3x3 for 15% of the victim's max HP.",
@@ -113,11 +112,11 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_COB_CANNON_COMPRESSION", "Cob Cannons now occupy only one tile.",
 	 RelayPerkEffect::CobCannonCompression, 0, 1, CobCannonSeeds, {}, RelayPerkQuality::Prismatic},
 	{"chosen-one", "RELAY_PERK_CHOSEN_ONE_NAME", "The Chosen One",
-	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +33% health, attack speed, damage and projectile speed, plus a 33% chance to deal double damage.",
+	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +{0}% health, attack speed, damage, projectile speed and production speed, plus {0} percentage points of critical chance. The selected packet has {1}% less cooldown while it holds that plant.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
 	 "RELAY_PERK_SLOT_MACHINE", "Slots {1} from the left reroll after planting. Plants gain +{0}% damage, slot cooldown is {2}% shorter, and {3}% of the sun paid is refunded.",
-	 RelayPerkEffect::SlotMachine, 11, 1, {}, {}, RelayPerkQuality::None, {11, 22, 33}},
+	 RelayPerkEffect::SlotMachine, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 35}},
 	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
 	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
 	 RelayPerkEffect::Transmutation, 0, 1, {}, {}, RelayPerkQuality::None},
@@ -134,7 +133,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
 	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Pea Family: Barrage Storm",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "On a Pea family critical hit, fire five extra shots in different directions. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea family shots gain +{0}% critical hit chance. Each critical shot releases five extra shots from its impact point, dealing {1}% damage each.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -154,9 +153,6 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
 	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Fire},
-	{"family-mushroom-poison", "RELAY_PERK_FAMILY_MUSHROOM_POISON_NAME", "Mushroom Family: Poison",
-	 "RELAY_PERK_FAMILY_MUSHROOM_POISON", "Mushroom family attacks apply poison in place of their native element.",
-	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Poison},
 	{"family-mushroom-freeze", "RELAY_PERK_FAMILY_MUSHROOM_FREEZE_NAME", "Mushroom Family: Freeze",
 	 "RELAY_PERK_FAMILY_MUSHROOM_FREEZE", "Mushroom family attacks apply freeze in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Ice},
@@ -166,26 +162,52 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"family-mushroom-spore-burst", "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST_NAME", "Mushroom Family: Spore Burst",
 	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "On a Mushroom family critical hit, release a piercing ring of spores around the target. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
 	 RelayPerkEffect::FamilyCritical, 45, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Mushroom},
+	{"wallnut-thorns", "RELAY_PERK_WALLNUT_THORNS_NAME", "Thorn Armor",
+	 "RELAY_PERK_WALLNUT_THORNS", "After taking {0} damage, Wall-nut deals {2} area damage up to {1} tile(s) ahead. Internal cooldown: {3}s. Each hit can trigger this at most once.",
+	 RelayPerkEffect::WallnutThorns, 0, 1, WallnutSeeds, {}, RelayPerkQuality::Gold},
+	{"super-glove", "RELAY_PERK_SUPER_GLOVE_NAME", "Super Glove",
+	 "RELAY_PERK_SUPER_GLOVE", "Replace the shovel with a glove. Move a plant and its whole stack to any valid spot on your lawn.",
+	 RelayPerkEffect::SuperGlove, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
+	{"critical-rhythm", "RELAY_PERK_CRITICAL_RHYTHM_NAME", "Critical Rhythm",
+	 "RELAY_PERK_CRITICAL_RHYTHM", "Plants gain {0} percentage points of critical chance. Each critical hit or critical sun production grants that plant {1}% attack and production speed, up to {2} stacks. All stacks expire after {3}s without a critical.",
+	 RelayPerkEffect::CriticalRhythm, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"slow-tempo", "RELAY_PERK_SLOW_TEMPO_NAME", "Slow Tempo",
+	 "RELAY_PERK_SLOW_TEMPO", "Plant projectiles fly {0}% slower and deal {1}% more damage.",
+	 RelayPerkEffect::SlowTempo, 0, 1, {}, {}, RelayPerkQuality::Gold},
 };
+
+int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+{
+	const auto aTier = static_cast<size_t>(theQuality);
+	if (aTier < 1 || aTier > 3)
+		return 0;
+	const auto aKey = std::to_string(aTier);
+	constexpr std::array aCooldown{7, 10, 15};
+	constexpr std::array anElement{3, 5, 7};
+	if (thePerk.effect == RelayPerkEffect::Haste)
+		return RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aKey, aCooldown[aTier - 1], 0, 99);
+	return RelayPerkNumber(thePerk.id, "elementBuildupPercent." + aKey, anElement[aTier - 1], 0, 100);
+}
 
 RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
-	constexpr std::array<int, 3> aUsePercents{10, 15, 20};
+	constexpr std::array aCooldownPercents{20, 30, 50};
+	constexpr std::array aRefundPercents{30, 45, 60};
 	const auto aTier = static_cast<std::size_t>(theQuality);
-	if (aTier == 0 || aTier > aUsePercents.size())
+	if (aTier == 0 || aTier > aCooldownPercents.size())
 		return {};
 	const auto aTierKey = std::to_string(aTier);
-	const int aUsePercent = aUsePercents[aTier - 1];
 	return {thePerk.Percent(theQuality),
-		RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aTierKey, aUsePercent, 0, 99),
-		RelayPerkNumber(thePerk.id, "sunRefundPercent." + aTierKey, aUsePercent, 0, 100)};
+		RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aTierKey, aCooldownPercents[aTier - 1], 0, 99),
+		RelayPerkNumber(thePerk.id, "sunRefundPercent." + aTierKey, aRefundPercents[aTier - 1], 0, 100)};
 }
 
 constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 {
 	return theEffect == RelayPerkEffect::PeaDoubleShot || theEffect == RelayPerkEffect::PeaChaos ||
 		theEffect == RelayPerkEffect::RepeaterStaggeredVolley || theEffect == RelayPerkEffect::RepeaterGatlingRehearsal ||
-		theEffect == RelayPerkEffect::WallnutSelfRepair || theEffect == RelayPerkEffect::PotatoBlazingMine ||
+		theEffect == RelayPerkEffect::WallnutSelfRepair || theEffect == RelayPerkEffect::WallnutThorns ||
+		theEffect == RelayPerkEffect::PotatoBlazingMine ||
 		theEffect == RelayPerkEffect::CherryCheapPowder || theEffect == RelayPerkEffect::SunShroomColonyResonance ||
 		theEffect == RelayPerkEffect::GraveBusterBoneConversion || theEffect == RelayPerkEffect::HypnoShroomGeneticMutation ||
 		theEffect == RelayPerkEffect::IceShroomAbsoluteZero || theEffect == RelayPerkEffect::IceShroomGlacialEpoch ||
@@ -193,7 +215,9 @@ constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 		theEffect == RelayPerkEffect::StarfruitStarlight || theEffect == RelayPerkEffect::Execute ||
 		theEffect == RelayPerkEffect::TapDance || theEffect == RelayPerkEffect::Hoarding ||
 		theEffect == RelayPerkEffect::FinalExecution || theEffect == RelayPerkEffect::CobCannonCompression ||
-		theEffect == RelayPerkEffect::ChosenOne || theEffect == RelayPerkEffect::SnowPeaFrostRail;
+		theEffect == RelayPerkEffect::ChosenOne || theEffect == RelayPerkEffect::SnowPeaFrostRail ||
+		theEffect == RelayPerkEffect::SuperGlove || theEffect == RelayPerkEffect::CriticalRhythm ||
+		theEffect == RelayPerkEffect::SlowTempo;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -276,6 +300,46 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		return std::vformat(aText.find("{0}") == std::string::npos || aText.find("{1}") == std::string::npos ?
 			thePerk.description : std::string_view(aText), std::make_format_args(aCritRate, aPercent));
 	}
+	if (thePerk.effect == RelayPerkEffect::WallnutThorns)
+	{
+		const auto aRules = GetWallnutThornsRules();
+		const double aCooldownSeconds = aRules.cooldownTicks / 100.0;
+		const std::string_view aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos &&
+			aText.find("{2}") != std::string::npos && aText.find("{3}") != std::string::npos ? std::string_view(aText) : thePerk.description;
+		return std::vformat(aFormat, std::make_format_args(aRules.damageThreshold, aRules.rangeTiles, aRules.damage, aCooldownSeconds));
+	}
+	const auto aFormatRules = [&](auto... theValues) {
+		bool aHasFields = true;
+		for (size_t i = 0; i < sizeof...(theValues); ++i)
+			aHasFields &= aText.find(std::format("{{{}}}", i)) != std::string::npos;
+		return std::vformat(aHasFields ? std::string_view(aText) : thePerk.description, std::make_format_args(theValues...));
+	};
+	switch (thePerk.effect)
+	{
+	case RelayPerkEffect::Hoarding:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "intervalTicks", 300, 1, 10000) / 100.0,
+			RelayPerkNumber(thePerk.id, "moneyBonusPercent", 10, 0, 1000));
+	case RelayPerkEffect::ChosenOne:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "bonusPercent", ChosenOneRules::BonusPercent, 0, 1000),
+			RelayPerkNumber(thePerk.id, "cooldownReducePercent", 15, 0, 99));
+	case RelayPerkEffect::CriticalRhythm:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100),
+			RelayPerkNumber(thePerk.id, "speedPercentPerStack", 5, 0, 100),
+			RelayPerkNumber(thePerk.id, "maxStacks", 5, 1, 100),
+			RelayPerkNumber(thePerk.id, "durationTicks", 500, 1, 10000) / 100.0);
+	case RelayPerkEffect::SlowTempo:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "flightSlowPercent", 20, 0, 99),
+			RelayPerkNumber(thePerk.id, "damagePercent", 20, 0, 1000));
+	default:
+		break;
+	}
+	if (thePerk.effect == RelayPerkEffect::Haste || thePerk.effect == RelayPerkEffect::Intensity)
+	{
+		const int aPrimary = thePerk.Percent(theQuality);
+		const int aSecondary = SecondaryPerkPercent(thePerk, theQuality);
+		const auto aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos ? std::string_view(aText) : thePerk.description;
+		return std::vformat(aFormat, std::make_format_args(aPrimary, aSecondary));
+	}
 	if (!thePerk.IsCommon())
 		return aText;
 	const int aPercent = thePerk.Percent(theQuality);
@@ -288,6 +352,17 @@ int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDe
 	if (!ActiveGameConfig::HasOverrides())
 		return theDefault;
 	return ActiveGameConfig::Int(std::string("perks.") + std::string(theId) + "." + std::string(theField), theDefault, theMin, theMax);
+}
+
+WallnutThornsRules GetWallnutThornsRules()
+{
+	constexpr std::string_view anId = "wallnut-thorns";
+	return {
+		RelayPerkNumber(anId, "damageThreshold", 200, 1, 100000),
+		RelayPerkNumber(anId, "damage", 20, 1, 100000),
+		RelayPerkNumber(anId, "rangeTiles", 1, 1, 9),
+		RelayPerkNumber(anId, "cooldownTicks", 100, 1, 10000)
+	};
 }
 
 int RelayPerkDefinition::Percent(RelayPerkQuality theQuality) const
@@ -497,7 +572,13 @@ std::int64_t RelayPerkState::SumPercent(RelayPerkEffect theEffect, SeedType theP
 	for (const auto& anEntry : mHeldPerks)
 	{
 		const auto& aPerk = *anEntry.definition;
-		if (aPerk.effect == theEffect && MatchesPlant(aPerk, thePlant))
+		const auto anEffect = aPerk.effect;
+		const bool aCombined = (anEffect == RelayPerkEffect::Stats &&
+			(theEffect == RelayPerkEffect::Damage || theEffect == RelayPerkEffect::PlantHealth)) ||
+			(anEffect == RelayPerkEffect::Production &&
+			(theEffect == RelayPerkEffect::SunProductionRate || theEffect == RelayPerkEffect::FallingSunRate)) ||
+			(anEffect == RelayPerkEffect::Haste && theEffect == RelayPerkEffect::PlantRate);
+		if ((anEffect == theEffect || aCombined) && MatchesPlant(aPerk, thePlant))
 		aTotal += static_cast<std::int64_t>(aPerk.Percent(anEntry.quality)) * anEntry.level;
 	}
 	return aTotal;
@@ -576,14 +657,42 @@ int RelayPerkState::LilyPadCarrierAttackPercent() const
 	return static_cast<int>(SumPercent(RelayPerkEffect::LilyPadWaterSupply, SEED_LILYPAD));
 }
 
-int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent, int theSlotReducePercent) const
+int RelayPerkState::CriticalRatePercent(SeedType thePlant) const
+{
+	return FamilyCriticalRatePercent(thePlant) + static_cast<int>(SumPercent(RelayPerkEffect::Intensity, thePlant)) +
+		(HasEffect(RelayPerkEffect::CriticalRhythm, thePlant) ? RelayPerkNumber("critical-rhythm", "critRatePercent", 25, 0, 100) : 0);
+}
+
+int RelayPerkState::ElementBuildupBonusPercent() const
+{
+	int aPercent = 0;
+	for (const auto& aHeld : mHeldPerks)
+		if (aHeld.definition->effect == RelayPerkEffect::Intensity)
+			aPercent += SecondaryPerkPercent(*aHeld.definition, aHeld.quality) * aHeld.level;
+	return aPercent;
+}
+
+int RelayPerkState::SlowTempoDamagePercent() const
+{
+	return HasEffect(RelayPerkEffect::SlowTempo, SEED_NONE) ? RelayPerkNumber("slow-tempo", "damagePercent", 20, 0, 1000) : 0;
+}
+
+int RelayPerkState::ProjectileSpeedBasisPoints(int theChosenSpeedPercent) const
+{
+	const int aSlow = HasEffect(RelayPerkEffect::SlowTempo, SEED_NONE) ?
+		RelayPerkNumber("slow-tempo", "flightSlowPercent", 20, 0, 99) : 0;
+	return (100 + theChosenSpeedPercent) * (100 - aSlow);
+}
+
+int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent,
+	int theSlotReducePercent, int theChosenReducePercent) const
 {
 	double aRemainingRatio = 1.0;
 	for (const auto& anEntry : mHeldPerks)
 	{
 		const auto& aPerk = *anEntry.definition;
-		if (aPerk.effect == RelayPerkEffect::SeedCooldown && MatchesPlant(aPerk, thePlant))
-			aRemainingRatio *= std::pow((100.0 - aPerk.Percent(anEntry.quality)) / 100.0, anEntry.level);
+		if (aPerk.effect == RelayPerkEffect::Haste && MatchesPlant(aPerk, thePlant))
+			aRemainingRatio *= std::pow((100.0 - SecondaryPerkPercent(aPerk, anEntry.quality)) / 100.0, anEntry.level);
 	}
 	if (theExtraReducePercent > 0)
 		aRemainingRatio *= (100.0 - std::min(theExtraReducePercent, 99)) / 100.0;
@@ -591,20 +700,18 @@ int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraRed
 		aRemainingRatio *= (100.0 - std::min(theImitaterReducePercent, 99)) / 100.0;
 	if (theSlotReducePercent > 0)
 		aRemainingRatio *= (100.0 - std::min(theSlotReducePercent, 99)) / 100.0;
+	if (theChosenReducePercent > 0)
+		aRemainingRatio *= (100.0 - theChosenReducePercent) / 100.0;
 	const int aCooldown = aRemainingRatio == 1.0 ? theBase : AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
 	return thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
 		? aCooldown + RelayPerkNumber("hypno-shroom-genetic-mutation", "extraCooldownTicks", 2500, 0, 100000) : aCooldown;
 }
 
-int RelayPerkState::ArmTime(int theBase, SeedType thePlant, int theReducePercent) const
+int RelayPerkState::ArmTime(int theBase, int theReducePercent) const
 {
-	const double aHaste = static_cast<double>(SumPercent(RelayPerkEffect::PlantRate, thePlant)) / 100.0;
-	const double aRemainingRatio = theReducePercent > 0
-		? (100.0 - std::min(theReducePercent, 99)) / 100.0
-		: 1.0;
-	if (aHaste == 0.0 && aRemainingRatio == 1.0)
+	if (theReducePercent <= 0)
 		return theBase;
-	return AttributeResolution::ResolveArmTime(theBase, aRemainingRatio, aHaste);
+	return AttributeResolution::ResolveArmTime(theBase, (100.0 - std::min(theReducePercent, 99)) / 100.0, 0.0);
 }
 
 bool RelayPerkState::HasEffect(RelayPerkEffect theEffect, SeedType thePlant) const

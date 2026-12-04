@@ -1482,7 +1482,10 @@ void CutScene::Update()
 	{
 		const int aReadyTime = TimeReadySetPlantStart + mLawnMowerTime + mSodTime + mGraveStoneTime +
 			mCrazyDaveTime + mFogTime + mBossTime;
-		if (mReadySetPlantTime > 0 && mCutsceneTime + 10 == aReadyTime && AdvanceMutatorReveal())
+		const bool aRevealBeforeChoosing = mApp->IsRelayRoomMatch() && mBoard->ChooseSeedsOnCurrentLevel();
+		const int aRevealTime = aRevealBeforeChoosing ? TimeSeedChoserSlideOnStart + mCrazyDaveTime : aReadyTime;
+		if ((aRevealBeforeChoosing || mReadySetPlantTime > 0) &&
+			mCutsceneTime + 10 == aRevealTime && AdvanceMutatorReveal())
 			return;
 		mCutsceneTime += 10;
 		if (mCutsceneTime == TimeSeedChoserSlideOnEnd + mCrazyDaveTime && mBoard->ChooseSeedsOnCurrentLevel())

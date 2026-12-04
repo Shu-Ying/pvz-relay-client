@@ -56,7 +56,7 @@ constexpr int TransmutationCollapseTicks = 18;
 constexpr int TransmutationRevealTicks = 24;
 constexpr int TransmutationDuration = TransmutationCollapseTicks + TransmutationRevealTicks;
 constexpr int RelayOpeningRefreshFirst = 5;
-constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT};
+constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT, SEED_POTATOMINE};
 constexpr size_t RelayOpeningPlantPicks = 4;
 static_assert(RoomSeedPoolSize - std::size(RelayStarterSeeds) >= RelayOpeningPlantPicks);
 // One stored coin unit is worth ten in the balance display.
@@ -506,8 +506,20 @@ void SeedChooserScreen::SyncRelayAugment()
 		mApp->mRelay->SendRoomCommand(std::get<2>(mRelayDraftPending.front()));
 	else
 	{
-		const auto* aLatest = RelayAugmentFor(aRoom.self);
-		if (mApp->IsRelayReady() && (!aLatest || !aLatest->picked))
+		const auto aSelf = std::ranges::find(aRoom.members, aRoom.self, &RelayClient::RoomMember::seat);
+		if (aSelf == aRoom.members.end())
+			return;
+		if (mRelayCancelReadyPending)
+		{
+			if (aSelf->loadoutReady)
+				mApp->mRelay->SendRoomCommand(std::format("UNPICK {}", aRoom.match));
+			else
+			{
+				mRelayCancelReadyPending = false;
+				ReopenRelayLoadout();
+			}
+		}
+		else if (mApp->IsRelayReady() && !aSelf->loadoutReady)
 			mApp->SendRelayReady();
 		else
 			return;
@@ -615,6 +627,54 @@ void SeedChooserScreen::ShowRelayReady()
 	EnableStartButton(CanChooseRelayOpeningOption());
 }
 
+void SeedChooserScreen::ReopenRelayLoadout()
+{
+	mRelayOpeningStage = RelayOpeningStage::Equip;
+	mStartButton->SetLabel(mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
+	mStartButton->mDrawStoneButton = false;
+	mStartButton->Resize(154, 545, 156, 42);
+	mSeedsInBank = 0;
+	for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+	{
+		auto& aChosen = mChosenSeeds[i];
+		aChosen.mSeedState = aChosen.mSeedType == SEED_IMITATER ? SEED_PACKET_HIDDEN : SEED_IN_CHOOSER;
+		aChosen.mImitaterType = SEED_NONE;
+		GetSeedPositionInChooser(aChosen.mSeedType, aChosen.mX, aChosen.mY);
+	}
+	auto& aBank = *mBoard->mSeedBank;
+	for (int i = 0; i < aBank.mNumPackets; ++i)
+	{
+		auto& aPacket = aBank.mSeedPackets[i];
+		if (aPacket.mPacketType != SEED_NONE)
+		{
+			auto& aChosen = mChosenSeeds[aPacket.mPacketType];
+			aChosen.mSeedState = SEED_IN_BANK;
+			aChosen.mImitaterType = aPacket.mImitaterType;
+			aChosen.mSeedIndexInBank = mSeedsInBank++;
+			GetSeedPositionInBank(aChosen.mSeedIndexInBank, aChosen.mX, aChosen.mY);
+		}
+		aPacket.SetPacketType(SEED_NONE);
+	}
+	UpdateImitaterButton();
+}
+
+bool SeedChooserScreen::CanCancelRelayReady() const
+{
+	if (mRelayOpeningStage != RelayOpeningStage::Ready || !mMouseVisible || mRelayCancelReadyPending ||
+		!mApp->IsRelayReady() || mApp->IsLeavingRelayRoom() || !mApp->mRelay->IsRoomConnected() ||
+		mRelayWatchedMember || mRelayAugmentPage >= 0 || mApp->GetDialogCount() > 0)
+		return false;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	const auto aSelf = std::ranges::find(aRoom.members, aRoom.self, &RelayClient::RoomMember::seat);
+	return aRoom.phase == 'C' && aSelf != aRoom.members.end() && aSelf->loadoutReady;
+}
+
+bool SeedChooserScreen::HasRelayAugmentButton() const
+{
+	return mApp->IsRelayRoomMatch() && mMouseVisible && !mApp->IsLeavingRelayRoom() &&
+		!mRelayWatchedMember && mRelayOpeningStage != RelayOpeningStage::EnemyVote;
+}
+
 bool SeedChooserScreen::IsRelayDraft() const
 {
 	return mApp->IsRelayRoomMatch() && mRelayOpeningStage != RelayOpeningStage::Equip && mRelayOpeningStage != RelayOpeningStage::Ready;
@@ -633,6 +693,8 @@ std::string SeedChooserScreen::GetRelayOpeningStatus() const
 		return mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
 	if (!mApp->mRelay->IsRoomConnected())
 		return mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+	if (mRelayCancelReadyPending)
+		return mApp->GetString("RELAY_MATCH_PICK_SYNC_READY", "Syncing readiness...");
 	if (mApp->IsRelayReady())
 		return mApp->GetString("RELAY_MATCH_PICK_WAIT", "Waiting for teammates to ready up...");
 	if (mRelayOpeningStage == RelayOpeningStage::Perk && mRelayPerkQuality == RelayPerkQuality::None)
@@ -645,6 +707,7 @@ std::string SeedChooserScreen::GetRelayOpeningStatus() const
 bool SeedChooserScreen::CanChooseRelayOpeningOption() const
 {
 	return mMouseVisible && !mApp->IsRelayReady() && !mApp->IsLeavingRelayRoom() &&
+		!mRelayCancelReadyPending && mRelayAugmentPage < 0 &&
 		mApp->mRelay->IsRoomConnected() && mApp->GetDialogCount() == 0 &&
 		(mTransmutationRewards.empty() || mTransmutationTicks >= TransmutationDuration) &&
 		(mRelayOpeningStage != RelayOpeningStage::Perk || mRelayPerkQuality != RelayPerkQuality::None);
@@ -1390,22 +1453,26 @@ void SeedChooserScreen::Draw(Graphics* g)
 	{
 		DrawRelayOpening(g);
 		DrawRelaySetupAvatars(g);
+		if (HasRelayAugmentButton())
+			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
 	{
 		const auto aStatus = GetRelayOpeningStatus();
-		if (aStatus.empty())
+		const bool aCanCancel = CanCancelRelayReady();
+		if (aStatus.empty() || aCanCancel)
 			mStartButton->Draw(g);
-		else
-			PvzpDrawString(g, aStatus, mWidth / 2, mStartButton->mY + 29, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
+		if (!aStatus.empty())
+			PvzpDrawString(g, aStatus, mWidth / 2, mStartButton->mY + (aCanCancel ? -8 : 29),
+				FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
 		DrawRelaySetupAvatars(g);
 		mMenuButton->Draw(g);
-		if (!mApp->IsLeavingRelayRoom())
-			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
 		mBoard->DrawEnemyHexStatus(g, 8, 478, mLastMouseX - mX, mLastMouseY - mY,
 			mWidgetManager->mDownButtons != 0);
 		DrawEnemyHexLoadoutFade(g);
+		if (HasRelayAugmentButton())
+			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
 		return;
 	}
 
@@ -1502,6 +1569,8 @@ void SeedChooserScreen::Draw(Graphics* g)
 			mWidgetManager->mDownButtons != 0);
 		DrawEnemyHexLoadoutFade(g);
 		DrawRelaySetupAvatars(g);
+		if (HasRelayAugmentButton())
+			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
 	}
 }
 
@@ -1569,6 +1638,11 @@ void SeedChooserScreen::LandFlyingSeed(ChosenSeed& theChosenSeed)
 void SeedChooserScreen::UpdateCursor()
 {
 	if (mApp->GetDialogCount() || mBoard->mCutScene->IsInShovelTutorial() || mApp->mGameMode == GAMEMODE_UPSELL) return;
+	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY))
+	{
+		mApp->SetCursor(CURSOR_HAND);
+		return;
+	}
 	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY)))
 	{
 		const bool aClickable = RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY) ||
@@ -1580,9 +1654,7 @@ void SeedChooserScreen::UpdateCursor()
 	if (mApp->IsRelayRoomMatch() && (mRelayOpeningStage == RelayOpeningStage::Ready || !CanChooseRelayOpeningOption()))
 	{
 		const bool aOverButton = !mApp->IsLeavingRelayRoom() && (mMenuButton->IsMouseOver() ||
-			(CanChooseRelayOpeningOption() && mStartButton->IsMouseOver()) ||
-			(mRelayOpeningStage == RelayOpeningStage::Ready && !mRelayWatchedMember &&
-				mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY)));
+			((CanCancelRelayReady() || CanChooseRelayOpeningOption()) && mStartButton->IsMouseOver()));
 		mApp->SetCursor(aOverButton ? CURSOR_HAND : CURSOR_POINTER);
 		return;
 	}
@@ -1617,6 +1689,7 @@ void SeedChooserScreen::Update()
 		SyncRelayAugment();
 		if (mRelayOpeningStage == RelayOpeningStage::EnemyVote)
 		{
+			mRelayAugmentPage = -1;
 			const auto& room = mApp->mRelay->GetRoom();
 			const auto& vote = room.enemyHexVote;
 			const auto now = SDL_GetTicks();
@@ -1654,7 +1727,8 @@ void SeedChooserScreen::Update()
 			const bool aOverOption = CanChooseRelayOpeningOption() && anAction >= 0 &&
 				(anAction < RelayOpeningRefreshFirst || (HasRelayOpeningReplacement(anAction - RelayOpeningRefreshFirst) &&
 					mApp->GetCoinBalance() >= GetRelayOpeningRefreshCost(anAction - RelayOpeningRefreshFirst)));
-			if (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY))
+			if (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY) ||
+				(HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY)))
 				UpdateCursor();
 			else
 				mApp->SetCursor(!mApp->IsLeavingRelayRoom() && (aOverOption || mMenuButton->IsMouseOver()) ? CURSOR_HAND : CURSOR_POINTER);
@@ -1663,8 +1737,13 @@ void SeedChooserScreen::Update()
 		return;
 	}
 	if (mApp->IsRelayRoomMatch())
-		EnableStartButton(CanChooseRelayOpeningOption() &&
-			((mRelayOpeningStage == RelayOpeningStage::Ready && mRelayDraftPending.empty()) || CanConfirmRelayLoadout()));
+	{
+		if (mRelayOpeningStage == RelayOpeningStage::Ready)
+			mStartButton->SetLabel(mApp->IsRelayReady() || mRelayCancelReadyPending
+				? mApp->GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : mApp->GetString("RELAY_ROOM_READY", "Ready"));
+		EnableStartButton(CanCancelRelayReady() || (CanChooseRelayOpeningOption() &&
+			((mRelayOpeningStage == RelayOpeningStage::Ready && mRelayDraftPending.empty()) || CanConfirmRelayLoadout())));
+	}
 
 	mSeedChooserAge++;
 	mToolTip->Update();
@@ -1759,6 +1838,14 @@ void SeedChooserScreen::OnStartButton()
 {
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (CanCancelRelayReady())
+		{
+			mApp->CancelRelayReady();
+			mRelayCancelReadyPending = true;
+			mRelayDraftSendAt = 0;
+			SyncRelayAugment();
+			return;
+		}
 		if (!CanChooseRelayOpeningOption())
 			return;
 		if (mRelayOpeningStage == RelayOpeningStage::Ready)
@@ -2121,6 +2208,15 @@ void SeedChooserScreen::CancelLawnView()
 
 void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 {
+	if (HasRelayAugmentButton() && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
+	{
+		mRelayPressedOption = -1;
+		RemoveToolTip();
+		MarkDirty();
+		return;
+	}
+	if (mRelayAugmentPage >= 0)
+		return;
 	if (theClickCount == 1 && HandleRelayAugmentObserver(x, y))
 		return;
 	if (mRelayWatchedMember)
@@ -2141,12 +2237,6 @@ void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 	}
 	if (mApp->IsRelayRoomMatch() && !IsRelayDraft() && mBoard->EnemyHexStatusContains(x, y))
 		return;
-	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
-		!mRelayWatchedMember && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
-	{
-		MarkDirty();
-		return;
-	}
 	if (IsRelayDraft())
 	{
 		const int aPressed = mRelayPressedOption;
@@ -2182,15 +2272,14 @@ void SeedChooserScreen::UpdateImitaterButton()
 
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
+	if (mRelayAugmentPage >= 0 || (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y)))
+		return;
 	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(x, y)))
 	{
 		mRelayPressedOption = -1;
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && !IsRelayDraft() && mBoard->EnemyHexStatusContains(x, y))
-		return;
-	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready &&
-		!mRelayWatchedMember && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y))
 		return;
 	Widget::MouseDown(x, y, theClickCount);
 	if (IsRelayDraft())
@@ -2199,7 +2288,8 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && !mMenuButton->IsMouseOver() &&
-		(!CanChooseRelayOpeningOption() || (mRelayOpeningStage == RelayOpeningStage::Ready && !mStartButton->IsMouseOver())))
+		((!CanChooseRelayOpeningOption() && !CanCancelRelayReady()) ||
+			(mRelayOpeningStage == RelayOpeningStage::Ready && !mStartButton->IsMouseOver())))
 		return;
 
 	if (mSeedsInFlight > 0)
@@ -2351,7 +2441,7 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 		}
 		else if (theKey == KEYCODE_ESCAPE)
 			ButtonDepress(SeedChooserScreen::SeedChooserScreen_Menu);
-		else if (mRelayWatchedMember)
+		else if (mRelayWatchedMember || mRelayAugmentPage >= 0)
 			return;
 		else if (mRelayOpeningStage == RelayOpeningStage::EnemyVote)
 		{

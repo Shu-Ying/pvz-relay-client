@@ -86,6 +86,7 @@ private:
 	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
 	RelayPerkQuality mRelayPerkQuality = RelayPerkQuality::None;
 	int mRelayAugmentPage = -1;
+	bool mRelayCancelReadyPending = false;
 	uint64_t mRelayDraftRevision = 0, mRelayPerkRefreshes = 0, mRelayDraftSendAt = 0;
 	int mRelayAugmentRound = 1;
 	int mRelayPlantPicksTotal = 0;
@@ -128,6 +129,9 @@ private:
 	void BeginRelayLoadout();
 	bool CanConfirmRelayLoadout() const;
 	void ShowRelayReady();
+	void ReopenRelayLoadout();
+	bool CanCancelRelayReady() const;
+	bool HasRelayAugmentButton() const;
 	bool IsRelayDraft() const;
 	std::string GetRelayOpeningStatus() const;
 	void DrawRelayOpening(Graphics* g);

@@ -45,7 +45,10 @@ enum class RelayPerkEffect
 	SlotMachine,
 	Transmutation,
 	FamilyElement,
-	FamilyCritical
+	FamilyCritical,
+	WallnutThorns,
+	SuperGlove,
+	Stats, Production, Haste, Intensity, CriticalRhythm, SlowTempo, SunProductionRate, ProductionOnly
 };
 
 namespace ChosenOneRules
@@ -126,6 +129,14 @@ struct RelayPerkDefinition
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
 const RelayPerkDefinition* PickWeightedRelayPerk(std::span<const RelayPerkDefinition* const> thePool);
 int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax);
+struct WallnutThornsRules
+{
+	int damageThreshold;
+	int damage;
+	int rangeTiles;
+	int cooldownTicks;
+};
+WallnutThornsRules GetWallnutThornsRules();
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
 std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 
@@ -144,8 +155,13 @@ public:
 	int PuffShroomRangeBonusPx() const;
 	int MatureSunShroomYield(int theBaseYield) const;
 	int LilyPadCarrierAttackPercent() const;
-	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0, int theSlotReducePercent = 0) const;
-	int ArmTime(int theBase, SeedType thePlant, int theReducePercent = 0) const;
+	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0,
+		int theSlotReducePercent = 0, int theChosenReducePercent = 0) const;
+	int CriticalRatePercent(SeedType thePlant) const;
+	int ElementBuildupBonusPercent() const;
+	int SlowTempoDamagePercent() const;
+	int ProjectileSpeedBasisPoints(int theChosenSpeedPercent) const;
+	int ArmTime(int theBase, int theReducePercent) const;
 	FamilyElementHit FamilyElement(SeedType thePlant) const;
 	const RelayPerkDefinition* FamilyCritical(SeedType thePlant) const;
 	int FamilyCriticalRatePercent(SeedType thePlant) const;

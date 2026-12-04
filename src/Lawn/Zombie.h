@@ -317,7 +317,7 @@ public:
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
 	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0);
 	bool                            TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
-		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr);
+		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, int theSourcePlantId = -1);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);
 	void                            LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
 		const Projectile* theProjectile, int theAreaBaseDamage);

@@ -144,6 +144,7 @@ public:
 	bool                    mSourceStatsCaptured = false;
 	int64_t                 mSourceDamageBonusPercent = 0;
 	int                     mSourceLocalDamageBonusPercent = 0;
+	int                     mSourceChosenBonus = 0;
 	int64_t                 mSnowPeaChilledDamageBonusPercent = 0;
 	static constexpr uint32_t PROJ_TRAIT_SHIELD_BREAK_FREEZE = 1U << 0;
 	static constexpr uint32_t PROJ_TRAIT_ICE_LANCE = 1U << 1;

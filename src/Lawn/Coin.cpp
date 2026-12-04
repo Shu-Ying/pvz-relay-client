@@ -76,6 +76,8 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mIsVaseDropCard = false;
 	mVaseDropCardPickedUp = false;
 	mGiftStarLevel = -1;
+	mGiftSlotDamage = 0;
+	mGiftChosen = -1;
 	mGiftImitaterStarLevel = -1;
 	mNeedsBouncyArrow = false;
 	mHasBouncyArrow = false;
@@ -458,7 +460,7 @@ void Coin::ScoreCoin()
 	}
 	else if (IsMoney())
 	{
-		int aCoinValue = Coin::GetCoinValue(mType);
+		int aCoinValue = Coin::GetCoinValue(mType) + std::max(0, mSunValueOrSeedDropCount);
 		mApp->CreditCoins(aCoinValue);
 		if (mBoard)
 		{
@@ -1283,6 +1285,8 @@ void Coin::Collect()
 		mBoard->mCursorObject->mType = mUsableSeedType;
 		mBoard->mCursorObject->mImitaterType = mUsableSeedImitater;
 		mBoard->mCursorObject->mGiftStarLevel = mGiftStarLevel;
+		mBoard->mCursorObject->mGiftSlotDamage = mGiftSlotDamage;
+		mBoard->mCursorObject->mGiftChosen = mGiftChosen;
 		mBoard->mCursorObject->mGiftImitaterStarLevel = mGiftImitaterStarLevel;
 		mBoard->mCursorObject->mCursorType = CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN;
 		mBoard->mCursorObject->mCoinID = static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this));

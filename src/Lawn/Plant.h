@@ -280,6 +280,9 @@ public:
 	int32_t                 mFlowerPotBodyBonus = 0;
 	int32_t                 mBaseBodyHealth = 0;
 	int                     mSlotMachinePercent = 0;
+	int                     mGiftChosen = -1;
+	int                     ChosenBonus() const;
+	int                     ChosenBonusAdjustment() const;
 	int32_t                 mFlowerPotSunRate = 0;
 	PlantID                 mSupportingFlowerPot = PlantID::PLANTID_NULL;
 	PlantID                 mFlowerPotOccupants[2] = {};
@@ -308,11 +311,16 @@ public:
 	bool                    mCoffeeTargetLoaded = false;
 	int8_t                  mStarLevelOverride = -1;
 	int8_t                  mImitaterTargetStarLevel = -1;
+	int32_t                 mWallnutThornsDamage = 0;
+	int32_t                 mWallnutThornsCooldown = 0;
+	int32_t                 mSunCritMisses = 0;
+	int32_t                 mCriticalRhythmStacks = 0;
+	int32_t                 mCriticalRhythmTicks = 0;
 
 public:
 	Plant();
 
-	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
+	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0, int theGiftChosen = -1);
 	PlantStarTier           ActiveStarEffects() const;
 	int                     PlantInterval(int theTicks, int theExtraRatePercent = 0, bool theIsAttack = true) const;
 	int                     PlantArmTime(int theTicks) const;
@@ -332,6 +340,7 @@ public:
 	bool                    HasArmor() const { return mArmorHealth > 0; }
 	bool                    IsSquashInvulnerable() const;
 	void                    RecordDamageTakenStat(int theAmount);
+	void                    TryWallnutThorns(int theDamageTaken);
 	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr, bool theIsBite = false);
 	void                    BreakArmor(Zombie* theAttacker = nullptr);
 	void                    OnArmorBroken(Zombie* theAttacker = nullptr);
@@ -347,6 +356,9 @@ public:
 	int                     RateAuraPercent(bool theIsAttack = true) const;
 	void                    SetLilypadCarrierAttackPercent(int thePercent);
 	void                    SetPumpkinAuraRate(int thePercent);
+	void                    RecordCriticalRhythm();
+	int                     CriticalRhythmSpeedPercent() const;
+	static bool             ProducesSun(SeedType theSeed);
 	void                    RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOnly = false);
 	bool                    CanReceiveCaffeine();
 	void                    ApplyCaffeine(int theDuration, int theDamagePercent);

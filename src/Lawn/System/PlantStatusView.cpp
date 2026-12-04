@@ -7,6 +7,7 @@
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../PvzpLib/PvzpStringFile.h"
+#include "PlayerInfo.h"
 #include "RelayClient.h"
 #include "RelayPerks.h"
 #include "RelaySpectatorView.h"
@@ -15,6 +16,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <tuple>
 #include <utility>
@@ -38,7 +40,7 @@ bool IsFieldPerk(RelayPerkEffect effect)
 {
 	using enum RelayPerkEffect;
 	return effect != FallingSunRate && effect != SeedCooldown && effect != Hoarding && effect != CherryCheapPowder &&
-		effect != ThreepeaterLightweight && effect != TangleKelpCheapWeed;
+		effect != ThreepeaterLightweight && effect != TangleKelpCheapWeed && effect != SuperGlove;
 }
 
 uint16_t StatusNumber(int number)
@@ -70,16 +72,25 @@ std::vector<PlantEntry> Capture(Board& board)
 			continue;
 		seen[slot] = true;
 		const float height = PlantDrawHeightOffset(&board, plant, seed, plant->mPlantCol, plant->mRow);
+		const bool makesSun = plant->MakesSun();
+		double criticalRate = 0.0;
+		if (const auto* player = board.mApp->mPlayerInfo)
+		{
+			const auto& criticalHits = player->mPlantCriticalHits;
+			const double bonus = (plant->ChosenBonus() + perks.CriticalRatePercent(seed)) / 100.0;
+			criticalRate = makesSun ? criticalHits.SunCritRate(seed, bonus) : criticalHits.SnapshotDamageCrit(seed, bonus).chance;
+		}
 		PlantEntry entry{board.mPlants.DataArrayGetID(plant), seed, static_cast<uint8_t>(plant->mPlantCol),
 			static_cast<uint8_t>(plant->mRow), layer, static_cast<int16_t>(plant->mX + 59),
-			static_cast<int16_t>(plant->mY + 5 + height), {}};
+			static_cast<int16_t>(plant->mY + 5 + height),
+			static_cast<uint16_t>(std::lround(criticalRate * MaxCriticalRateBasisPoints)), {}};
 		auto add = [&](Kind kind, int value, int extra = 0, int ticks = 0)
 		{
 			if (entry.effects.size() < MaxEffects)
 				entry.effects.push_back({kind, StatusNumber(value), StatusNumber(extra), StatusNumber(ticks)});
 		};
 		const bool attacks = UsesAttackRate(*plant);
-		const bool produces = plant->MakesSun() || seed == SEED_MARIGOLD;
+		const bool produces = makesSun || seed == SEED_MARIGOLD;
 		if (plant->caffeineTimer > 0)
 			add(Caffeine, CoffeeBeanStars::RatePercent, plant->CaffeineDamagePercent(), plant->caffeineTimer);
 		if (attacks && board.bloverHasteTimer > 0)
@@ -118,7 +129,7 @@ std::vector<PlantEntry> Capture(Board& board)
 			const auto& definition = *held.definition;
 			if (!IsFieldPerk(definition.effect) ||
 				(definition.effect == RelayPerkEffect::PlantRate && !attacks && !produces) ||
-				(definition.effect == RelayPerkEffect::ChosenOne && board.ChosenPlantBonusPercent(seed) <= 0) ||
+				(definition.effect == RelayPerkEffect::ChosenOne && plant->ChosenBonus() <= 0) ||
 				(definition.effect == RelayPerkEffect::SlotMachine && plant->mSlotMachinePercent <= 0))
 				continue;
 			const bool evolved = seed == SEED_GATLINGPEA && plant->mRepeaterKillCount > 0 &&
@@ -188,11 +199,6 @@ const PlantEntry* Selected(Board& board, std::span<const PlantEntry> entries)
 		return &*it;
 	board.mPlantStatusSelected = 0;
 	return nullptr;
-}
-
-bool CellHasEffects(std::span<const PlantEntry> cell)
-{
-	return std::ranges::any_of(cell, [](const auto& plant) { return !plant.effects.empty(); });
 }
 
 bool CellHasHint(std::span<const PlantEntry> cell)
@@ -318,8 +324,7 @@ EffectText DescribePerk(LawnApp& app, const PlantEntry& plant, const Effect& eff
 			const auto label = RelayQualityLabel(&app, tier);
 			if (!details.empty())
 				details += '\n';
-			details += std::vformat(app.GetString("PLANT_STATUS_PERK_QUALITY_DETAIL", "{} x{} / +{}% each / +{}% total"),
-				std::make_format_args(label, count, percent, contribution));
+			details += std::format("{} x{} / {}", label, count, RelayPerkDescription(&app, definition, tier));
 		}
 	}
 	return {std::format("{}  +{}%", name, total), std::move(details)};
@@ -427,9 +432,9 @@ void Board::DrawPlantStatus(Graphics* g)
 	{
 		const auto cell = TakeCell(remaining);
 		const auto& plant = cell.front();
-		if (CellHasEffects(cell) && ((mApp->mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
+		if ((mApp->mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
 			(mWidgetManager->mMouseIn && CellTarget(plant).Contains(mouse.mX, mouse.mY)) ||
-			(selected && SameCell(plant, *selected))))
+			(selected && SameCell(plant, *selected)))
 		{
 			const auto badge = Badge(plant);
 			draw.SetColor(Color(69, 48, 32, 235));
@@ -450,6 +455,11 @@ void Board::DrawPlantStatus(Graphics* g)
 	const Color ink(68, 45, 32);
 	PvzpDrawString(&draw, Plant::GetNameString(selected->seed, SEED_NONE), panel.mX + 11, panel.mY + 20,
 		FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	const auto rate = selected->criticalRateBasisPoints;
+	const auto rateText = rate % 100 == 0 ? std::to_string(rate / 100) : std::format("{:.2f}", rate / 100.0);
+	const auto criticalRateLabel = std::vformat(mApp->GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"),
+		std::make_format_args(rateText));
+	PvzpDrawString(&draw, criticalRateLabel, Close(panel).mX - 7, panel.mY + 20, FONT_BRIANNETOD12, ink, DS_ALIGN_RIGHT);
 	DrawStatusButton(draw, Close(panel), mouse, "X");
 	for (const auto& entry : entries)
 	{
@@ -558,8 +568,6 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 	{
 		const auto cell = TakeCell(remaining);
 		const auto& plant = cell.front();
-		if (!CellHasEffects(cell))
-			continue;
 		if (Badge(plant).Contains(x, y))
 		{
 			SelectPlant(*this, plant);

@@ -132,6 +132,7 @@ public:
 	bool							IsLeavingRelayRoom() const;
 	bool							IsRelayReady() const { return mRelayPickedSeeds; }
 	void							ConfirmRelayReady();
+	void							CancelRelayReady() { mRelayPickedSeeds = false; }
 	void							SendRelayReady();
 	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }

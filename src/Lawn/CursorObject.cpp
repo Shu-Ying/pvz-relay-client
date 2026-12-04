@@ -156,7 +156,15 @@ void CursorObject::Draw(Graphics* g)
 
 	case CursorType::CURSOR_TYPE_PLANT_FROM_GLOVE:
 	{
-		Plant* aPlant = mBoard->mPlants.DataArrayGet(static_cast<unsigned int>(mGlovePlantID));
+		Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(mGlovePlantID);
+		if (!aPlant || aPlant->NotOnGround())
+			break;
+		if (mApp->mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN)
+		{
+			Plant::DrawSeedType(g, aPlant->mSeedType, aPlant->mImitaterType, VARIATION_NORMAL, -14.0f, -35.0f);
+			g->DrawImage(IMAGE_ZEN_GARDENGLOVE, -17, 15);
+			break;
+		}
 		PottedPlant* aPottedPlant = &mApp->mPlayerInfo->mPottedPlant[aPlant->mPottedPlantIndex];
 		if (mBoard->mBackground == BackgroundType::BACKGROUND_MUSHROOM_GARDEN || mBoard->mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
 		{
@@ -248,6 +256,20 @@ void CursorPreview::Update()
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
 	int aMouseX = mApp->mWidgetManager->mLastMouseX;
 	int aMouseY = mApp->mWidgetManager->mLastMouseY;
+	if (mBoard->mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE && mApp->mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN)
+	{
+		const Point aTarget = mBoard->SuperGloveTarget(aMouseX - mBoard->mX, aMouseY - mBoard->mY);
+		mGridX = aTarget.mX;
+		mGridY = aTarget.mY;
+		auto* aPlant = mBoard->mPlants.DataArrayTryToGet(mBoard->mCursorObject->mGlovePlantID);
+		mVisible = mBoard->MoveSuperGloveStack(aPlant, mGridX, mGridY, true);
+		if (mVisible)
+		{
+			mX = mBoard->GridToPixelX(mGridX, mGridY);
+			mY = mBoard->GridToPixelY(mGridX, mGridY);
+		}
+		return;
+	}
 	mGridX = mBoard->PlantingPixelToGridX(aMouseX, aMouseY, aSeedType);
 	mGridY = mBoard->PlantingPixelToGridY(aMouseX, aMouseY, aSeedType);
 	if (mGridX >= 0 && mGridX < MAX_GRID_SIZE_X && mGridY >= 0 && mGridY <= MAX_GRID_SIZE_Y)
@@ -279,6 +301,25 @@ void CursorPreview::Update()
 
 void CursorPreview::Draw(Graphics* g)
 {
+	if (mBoard->mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE && mApp->mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN)
+	{
+		auto* aPlant = mBoard->mPlants.DataArrayTryToGet(mBoard->mCursorObject->mGlovePlantID);
+		if (!aPlant)
+			return;
+		const int aTiles = aPlant->mSeedType == SEED_COBCANNON && !mBoard->IsCobCannonCompressed() ? 2 : 1;
+		const int aHeight = mBoard->StageHasRoof() || mBoard->StageHasPool() ? 85 : 100;
+		for (int i = 0; i < aTiles; ++i)
+		{
+			const int anX = mBoard->GridToPixelX(mGridX + i, mGridY) - mX;
+			const int aY = mBoard->GridToPixelY(mGridX + i, mGridY) - mY;
+			g->SetColor(Color(192, 242, 93, 52));
+			g->FillRect(anX + 2, aY + 2, LAWN_TILE_WIDTH - 4, aHeight - 4);
+			g->SetColor(Color(217, 255, 132, 215));
+			g->DrawRect(anX + 2, aY + 2, LAWN_TILE_WIDTH - 5, aHeight - 5);
+		}
+		return;
+	}
+
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
 	if (aSeedType == SeedType::SEED_NONE)
 		return;

@@ -28,6 +28,7 @@
 #include "Board.h"
 #include "../ConstEnums.h"
 #include "Zombie.h"
+#include "System/ZombieStatusMeter.h"
 #include "System/RelayClient.h"
 #include "Cutscene.h"
 #include "GridItem.h"
@@ -7611,6 +7612,11 @@ void Zombie::Draw(Graphics* g)
 	{
 		DrawButter(g, aDrawPos);
 	}
+	if (mDeathMarks > 0 && !IsDeadOrDying())
+	{
+		const auto aBounds = GetZombieRect();
+		ZombieStatusMeter::DrawDeathMark(*g, aBounds.mX + aBounds.mWidth / 2 - mX, aBounds.mY - mY + 8, mDeathMarks);
+	}
 
 	if (mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
 	{
@@ -9406,6 +9412,7 @@ void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
 	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(mBodyMaxHealth, RelayPerkNumber("final-execution", "blastHealthPercent", 15, 0, 100) / 100.0);
 	mApp->AddPvzpParticle(anX, mPosY + 55.0f, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0),
 		ParticleEffect::PARTICLE_GLOOMCLOUD);
+	mBoard->mSoulBlastVisuals.push_back({static_cast<float>(anX), mPosY + 55.0f, mBoard->mEffectCounter});
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
 		Zombie* aTarget = mBoard->ZombieTryToGet(anId);
@@ -9618,7 +9625,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 }
 
 bool Zombie::TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
-	const PlantDamageCritSnapshot* theCritSnapshot)
+	const PlantDamageCritSnapshot* theCritSnapshot, int theSourcePlantId)
 {
 	if (!TestBit(theDamageFlags, DAMAGE_CAN_PLANT_CRIT) || theSource == SEED_NONE ||
 		IsDeadOrDying() || mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING ||
@@ -9627,9 +9634,12 @@ bool Zombie::TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, See
 		return false;
 
 	const int aBaseDamage = theDamage;
+	const auto* aPlant = !theCritSnapshot && theSourcePlantId != -1 ?
+		mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theSourcePlantId)) : nullptr;
 	const bool aCritical = theCritSnapshot ? theCritSnapshot->TryApply(theDamage) :
 		mApp->mPlayerInfo->mPlantCriticalHits.TryDamageCrit(theSource,
-			(mBoard->ChosenPlantBonusPercent(theSource) + mApp->GetRelayPerks().FamilyCriticalRatePercent(theSource)) / 100.0,
+			((aPlant && aPlant->mSeedType == theSource ? aPlant->ChosenBonus() : mBoard->ChosenPlantBonusPercent(theSource)) +
+				mApp->GetRelayPerks().CriticalRatePercent(theSource)) / 100.0,
 			theDamage);
 	if (!aCritical)
 		return false;
@@ -9648,11 +9658,13 @@ bool Zombie::TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, See
 
 void Zombie::NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage)
 {
+	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theSourcePlantId));
+	if (aPlant && (aPlant->mDead || aPlant->mSeedType != theSource))
+		aPlant = nullptr;
+	if (aPlant)
+		aPlant->RecordCriticalRhythm();
 	if (const auto aCallback = mApp->mPlayerInfo->mPlantCriticalHits.OnDamageCrit)
-	{
-		Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theSourcePlantId));
-		aCallback({theSource, aPlant && !aPlant->mDead && aPlant->mSeedType == theSource ? aPlant : nullptr}, *this, theFinalDamage);
-	}
+		aCallback({theSource, aPlant}, *this, theFinalDamage);
 }
 
 void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
@@ -9696,6 +9708,7 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 		{
 			aShot->mSourceSeat = theProjectile->mSourceSeat;
 			aShot->mSourceStatsCaptured = theProjectile->mSourceStatsCaptured;
+			aShot->mSourceChosenBonus = theProjectile->mSourceChosenBonus;
 			aShot->mSourceDamageBonusPercent = theProjectile->mSourceDamageBonusPercent;
 			aShot->mSourceLocalDamageBonusPercent = theProjectile->mSourceLocalDamageBonusPercent;
 			aShot->mStarLevelOverride = theProjectile->mStarLevelOverride;
@@ -9718,9 +9731,9 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 
 	if (aFamily == PlantFamily::Pea && theProjectile)
 	{
-		const auto aX = static_cast<int>(theProjectile->mOriginX);
-		const auto aY = static_cast<int>(theProjectile->mOriginY);
-		const auto aRow = mBoard->PixelToGridYKeepOnBoard(aX, aY);
+		const int aX = theProjectile->mX;
+		const int aY = theProjectile->mY;
+		const int aRow = theProjectile->mRow;
 		constexpr float aSpeed = FORWARD_PROJECTILE_SPEED;
 		const float aDiagonalX = std::cos(PI / 6.0f) * aSpeed;
 		const float aDiagonalY = aSpeed * 0.5f;
@@ -9780,7 +9793,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		return false;
 	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
 	const bool aCritical = !aSourceResolved && !theCriticalResolved &&
-		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
+		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot, theSourcePlantId);
 
 	const auto aNotifyCritical = [&] {
 		LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, theFamilyAreaBaseDamage);
@@ -11394,7 +11407,9 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	const int aSusceptibility = 100 - std::clamp(aDefinition.mDebuffResistancePercent, 0, 100);
 	const int anIceSusceptibility = theType == ElementType::Ice ?
 		100 - std::clamp(aDefinition.mFreezeResistancePercent, 0, 100) : 100;
-	const int aPercent = std::min(thePercent, 100);
+	const int aBonus = !theEnvironmental && theSource >= 0 && theSource < NUM_SEED_TYPES &&
+		mBoard && mBoard->IsLocalPlantOwner(theOwnerPlayerId) ? mApp->GetRelayPerks().ElementBuildupBonusPercent() : 0;
+	const int aPercent = static_cast<int>(std::min<int64_t>(static_cast<int64_t>(thePercent) + aBonus, 100));
 	int anIncrease = theEnvironmental ? aPercent * 100 : aPercent * aSusceptibility * anIceSusceptibility / 100;
 	if (theType == ElementType::Poison && mElementReactions.mShockedVulnTimer <= 0)
 	{
@@ -11684,7 +11699,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		return;
 	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
 	const bool aCritical = !aSourceResolved &&
-		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot);
+		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot, theSourcePlantId);
 
 	const int aDirectDamage = !aSourceResolved && HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile)
 		? AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier()) : theDamage;
@@ -13856,6 +13871,18 @@ int Zombie::BlindBoxShellHealth()
 	return ActiveGameConfig::Int("blind_box.shell_health", DefaultBlindBoxShellHealth, 1, 100000);
 }
 
+static int FindBlindBoxPoolRow(Board& theBoard, int theRow)
+{
+	int aPoolRow = -1;
+	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
+	{
+		if (theBoard.RowCanHaveZombies(aRow) && theBoard.mPlantRow[aRow] == PLANTROW_POOL &&
+			(aPoolRow < 0 || std::abs(aRow - theRow) < std::abs(aPoolRow - theRow)))
+			aPoolRow = aRow;
+	}
+	return aPoolRow;
+}
+
 void Zombie::ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp, int theRealBodyMaxHealth)
 {
 	PVZP_ASSERT(mZombieType == ZOMBIE_NORMAL);
@@ -13882,6 +13909,17 @@ void Zombie::ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm
 	mHasObject = false;
 	mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
 	mZombieHeight = ZombieHeight::HEIGHT_ZOMBIE_NORMAL;
+	if (!theSunEgg && mBoard && mBoard->IsZombieTypePoolOnly(theRealType))
+	{
+		const int aPoolRow = FindBlindBoxPoolRow(*mBoard, mRow);
+		if (aPoolRow >= 0 && aPoolRow != mRow)
+		{
+			SetRow(aPoolRow);
+			mPosY = GetPosYBasedOnRow(aPoolRow);
+			mY = static_cast<int>(mPosY);
+			mOnHighGround = false;
+		}
+	}
 
 	ReanimShowPrefix("anim_head", RENDER_GROUP_HIDDEN);
 	ReanimShowPrefix("anim_hair", RENDER_GROUP_HIDDEN);
@@ -13976,15 +14014,22 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 	if (mBoard->mZombies.mSize < mBoard->mZombies.mMaxSize &&
 		aRealType >= ZombieType::ZOMBIE_NORMAL && aRealType < ZombieType::NUM_ZOMBIE_TYPES)
 	{
+		const bool aPoolOnly = mBoard->IsZombieTypePoolOnly(aRealType);
+		const int aPoolRow = aPoolOnly ? FindBlindBoxPoolRow(*mBoard, aRow) : -1;
+		const int aRevealRow = aPoolRow >= 0 ? aPoolRow : aRow;
+		const ZombieType aRevealType = aPoolOnly && aPoolRow < 0 ? ZOMBIE_NORMAL : aRealType;
 		Zombie* aReal = mBoard->mZombies.DataArrayAlloc();
-		const bool aWalkingBobsled = aRealType == ZombieType::ZOMBIE_BOBSLED;
-		aReal->ZombieInitialize(aRow, aRealType, aVariant, nullptr, aFromWave, aWalkingBobsled);
+		const bool aWalkingBobsled = aRevealType == ZombieType::ZOMBIE_BOBSLED;
+		aReal->ZombieInitialize(aRevealRow, aRevealType, aVariant, nullptr, aFromWave, aWalkingBobsled);
 		aReal->mPosX = aPosX;
-		aReal->mPosY = aPosY;
+		aReal->mPosY = aRevealRow == aRow ? aPosY : aReal->GetPosYBasedOnRow(aRevealRow);
 		aReal->mX = static_cast<int>(aPosX);
-		aReal->mY = static_cast<int>(aPosY);
-		aReal->mInPool = aInPool;
-		aReal->mOnHighGround = aOnHighGround;
+		aReal->mY = static_cast<int>(aReal->mPosY);
+		const bool aNeedsPoolEntry = aRevealType == ZOMBIE_DOLPHIN_RIDER || aRevealType == ZOMBIE_SNORKEL;
+		// A rider revealed past its entry trigger must start in its swimming phase.
+		aReal->mInPool = (!aPoolOnly || aPoolRow >= 0) &&
+			((aRevealRow == aRow && aInPool) || (aNeedsPoolEntry && aPosX <= 700.0f));
+		aReal->mOnHighGround = aRevealRow == aRow && aOnHighGround;
 		aReal->mMindControlled = aMindControlled;
 		aReal->mCharmOwnerSeat = aCharmOwnerSeat;
 		aReal->mHypnoHealthPercent = aHypnoHealthPercent;
@@ -14029,11 +14074,17 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 					aDirtReanim->mAnimRate = 24.0f;
 			}
 		}
-		else if (aInPool && (aRealType == ZombieType::ZOMBIE_SNORKEL || aRealType == ZombieType::ZOMBIE_DOLPHIN_RIDER))
+		else if (aReal->mInPool && aRevealType == ZombieType::ZOMBIE_SNORKEL)
 		{
-			aReal->mZombiePhase = aRealType == ZombieType::ZOMBIE_SNORKEL
-				? ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL
-				: ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
+			aReal->mZombiePhase = ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL;
+			aReal->StartWalkAnim(0);
+		}
+		else if (aReal->mInPool && aRevealType == ZombieType::ZOMBIE_DOLPHIN_RIDER)
+		{
+			aReal->mZombieAttackRect = Rect(30, 0, 30, 115);
+			aReal->mZombieRect = Rect(20, 0, 42, 115);
+			aReal->mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
+			aReal->StartWalkAnim(0);
 		}
 
 		if (theOverflowDamage > 0)

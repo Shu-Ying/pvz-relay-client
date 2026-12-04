@@ -32,9 +32,11 @@ struct PlantEntry
 	Layer layer;
 	int16_t x;
 	int16_t y;
+	uint16_t criticalRateBasisPoints;
 	std::vector<Effect> effects;
 };
 
+inline constexpr unsigned MaxCriticalRateBasisPoints = 10000;
 inline constexpr unsigned MaxPlants = 9 * 6 * 3;
 inline constexpr unsigned MaxEffects = 48;
 std::vector<PlantEntry> Capture(Board& board);

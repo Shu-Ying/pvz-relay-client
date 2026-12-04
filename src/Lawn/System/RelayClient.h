@@ -111,6 +111,7 @@ public:
 		uint64_t match = 0;
 		unsigned usedMowerRows = 0;
 		std::optional<unsigned> cardGiftSeats;
+		std::optional<unsigned> cardHexSeats;
 		int capacity = 0, difficulty = 1, port = 27015;
 		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
 		int level = 1, experience = 0;

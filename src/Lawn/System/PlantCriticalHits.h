@@ -72,31 +72,26 @@ public:
 		return SnapshotDamageCrit(thePlant, theBonusRate).TryApply(theDamage);
 	}
 
-	bool TrySunCrit(SeedType thePlant, int& theAmount)
+	double SunCritRate(SeedType thePlant, double theBonusRate) const
 	{
-		const double aChance = AttributeResolution::ResolveChance(0.0, RawChance(thePlant));
-		if (theAmount <= 0 || !(aChance > 0.0))
-			return false;
+		return AttributeResolution::ResolveChance(0.0, RawChance(thePlant, theBonusRate));
+	}
 
-		// If G1 and G2 are geometric with parameter q, the waiting time
-		// G1 + G2 - 1 has mean 2/q - 1 = 1/chance. This is its hazard after n misses.
-		const double q = 2.0 * aChance / (1.0 + aChance);
-		const double n = sun_crit_miss_count;
-		if (!PlantDamageCritSnapshot::Roll(q * (q * (n + 1.0) / (1.0 + n * q))))
+	bool TrySunCrit(SeedType thePlant, double theBonusRate, int theMissBonusBasisPoints, int& theMisses) const
+	{
+		const double aChance = AttributeResolution::ResolveChance(SunCritRate(thePlant, theBonusRate),
+			theMisses * theMissBonusBasisPoints / 10000.0);
+		if (PlantDamageCritSnapshot::Roll(aChance))
 		{
-			if (sun_crit_miss_count < std::numeric_limits<uint32_t>::max())
-				++sun_crit_miss_count;
-			return false;
+			theMisses = 0;
+			return true;
 		}
-
-		sun_crit_miss_count = 0;
-		theAmount = AttributeResolution::ApplyIndependentMultiplier(theAmount, CriticalMultiplier);
-		return true;
+		theMisses = std::min(theMisses + 1, 10000);
+		return false;
 	}
 
 private:
 	static constexpr double CriticalMultiplier = 2.0;
-	uint32_t sun_crit_miss_count = 0;
 
 	double RawChance(SeedType thePlant, double theBonusRate = 0.0) const
 	{

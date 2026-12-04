@@ -25,6 +25,7 @@
 #include "System/EnemyHex.h"
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -190,6 +191,7 @@ class Board : public Widget, public ButtonListener
 	void                            UpdateTapDance();
 
 public:
+	int                             mHoardingCoinRemainder = 0;
 	LawnApp*						mApp;
 	DataArray<Zombie>				mZombies;
 	DataArray<Plant>				mPlants;
@@ -267,6 +269,9 @@ public:
 		uint32_t mStartTick;
 	};
 	std::vector<PlantingStars>       mPlantingStars;
+	struct SoulBlastVisual { float x, y; uint32_t tick; };
+	std::vector<SoulBlastVisual>     mSoulBlastVisuals;
+	static constexpr uint32_t SoulBlastVisualTicks = 40;
 	struct CharmArrivalPulse
 	{
 		int mRow;
@@ -515,12 +520,12 @@ public:
 	int                             StarRatePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             StarDamagePercent(SeedType thePlant, int theStarLevelOverride = -1) const;
 	int                             RelayPlantHealth(int theHealth, SeedType thePlant, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
-	int                             RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater = false, int theSlotReducePercent = 0) const;
+	int                             RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater = false, int theSlotReducePercent = 0, int theSlot = -1) const;
 	int                             RelayPlantRadius(int theBaseRadius, SeedType thePlant, int theStarLevelOverride = -1) const;
 	bool                            RelayPeaDoubleShot(SeedType thePlant) const;
 	bool                            RelayPeaChaos(SeedType thePlant) const;
 	bool                            IsCobCannonCompressed() const;
-	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
+	Plant*							AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theSkipStarArmor = false, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0, int theGiftChosen = -1);
 	Projectile*						AddProjectile(int theX, int theY, int theRenderOrder, int theRow, ProjectileType theProjectileType, SeedType theSourcePlant = SEED_NONE, bool theIsSniper = false);
 	void                            FreeAllProjectiles();
 	Coin*							AddCoin(int theX, int theY, CoinType theCoinType, CoinMotion theCoinMotion, int theSunValue = 0);
@@ -534,7 +539,11 @@ public:
 	void							RemoveAllZombies();
 	void							RemoveCutsceneZombies();
 	void							SpawnZombiesFromGraves();
-	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType, bool theCheckCobFootprint = true);
+	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType, bool theCheckCobFootprint = true,
+		const PlantsOnLawn* theMoveOccupants = nullptr);
+	bool							HasSuperGlove();
+	Point							SuperGloveTarget(int theX, int theY);
+	bool							MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview = false);
 	void							MouseMove(int x, int y) override;
 	void							MouseDrag(int x, int y) override;
 	void							MouseDown(int x, int y, int theClickCount) override;
@@ -594,7 +603,8 @@ public:
 	void							DrawProgressMeter(Graphics* g);
 	void							UpdateToolTip(const HitResult* theHitResult = nullptr);
 	Plant*							GetTopPlantAt(int theGridX, int theGridY, PlantPriority thePriority);
-	void							GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn);
+	void							GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn,
+		std::span<Plant* const> theIgnored = {});
 	int					CountSunFlowers();
 	int								GetSeedPacketPositionX(int theIndex, int thePacketCount = 0);
 	void							AddGraveStones(int theGridX, int theCount, MTRand& theLevelRNG);
@@ -754,7 +764,7 @@ public:
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect();
 	void							GetZenButtonRect(GameObjectType theObjectType, Rect& theRect);
-	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0);
+	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0, int theGiftChosen = -1);
 	void							DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant);
 	bool							IsFinalSurvivalStage();
 	void							SurvivalSaveScore();

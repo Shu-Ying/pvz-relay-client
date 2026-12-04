@@ -76,9 +76,13 @@ void Projectile::CaptureSourceStats()
 		return;
 
 	const auto& aPerks = mApp->GetRelayPerks();
-	const int aChosenBonus = mBoard->ChosenPlantBonusPercent(mSourcePlant);
+	const Plant* aPlant = mSourcePlantId == -1 ? nullptr :
+		mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(mSourcePlantId));
+	const int aChosenBonus = aPlant ? aPlant->ChosenBonus() : mBoard->ChosenPlantBonusPercent(mSourcePlant);
+	mSourceChosenBonus = aChosenBonus;
 	mStarLevelOverride = static_cast<int8_t>(mBoard->ActivePlantStarLevel(mSourcePlant, mStarLevelOverride));
-	mSourceDamageBonusPercent = aPerks.DamageBonusPercent(mSourcePlant) + aChosenBonus;
+	mSourceDamageBonusPercent = aPerks.DamageBonusPercent(mSourcePlant) + aChosenBonus +
+		(mBoard->IsLocalPlantOwner(mSourceSeat) ? aPerks.SlowTempoDamagePercent() : 0);
 	mSourceLocalDamageBonusPercent = mBoard->ProjectileLocalDamageBonus(this);
 	mFinalExecutionDamagePenalty = aPerks.HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
 	if (mSourcePlant == SEED_SNOWPEA)
@@ -89,7 +93,7 @@ void Projectile::CaptureSourceStats()
 	}
 	if (mApp->mPlayerInfo)
 		mDamageCrit = mApp->mPlayerInfo->mPlantCriticalHits.SnapshotDamageCrit(mSourcePlant,
-			(aChosenBonus + aPerks.FamilyCriticalRatePercent(mSourcePlant)) / 100.0);
+			(aChosenBonus + aPerks.CriticalRatePercent(mSourcePlant)) / 100.0);
 	if (mProjectileType == ProjectileType::PROJECTILE_COBBIG && mSourcePlant != SeedType::SEED_COBCANNON &&
 		mDamageCrit.multiplier > 1.5)
 	{
@@ -149,6 +153,7 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mIsBigPea = false;
 	mSourcePlant = SEED_NONE;
 	mSlotMachinePercent = 0;
+	mSourceChosenBonus = 0;
 	mSourcePlantId = -1;
 	mStarLevelOverride = -1;
 	mBurstId = 0;
@@ -1174,6 +1179,7 @@ void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 		aChild->mSourceStatsCaptured = true;
 		aChild->mSourceDamageBonusPercent = mSourceDamageBonusPercent;
 		aChild->mSourceLocalDamageBonusPercent = mSourceLocalDamageBonusPercent;
+		aChild->mSourceChosenBonus = mSourceChosenBonus;
 		aChild->mDamageCrit = mDamageCrit;
 		aChild->mFinalExecutionDamagePenalty = mFinalExecutionDamagePenalty;
 		aChild->mIsBigPea = mIsBigPea;
@@ -1573,9 +1579,11 @@ void Projectile::Update()
 	}
 
 	// Advance the original trajectory in full steps so collision checks and landing times stay aligned.
-	mFlightStepRemainder += mBoard->ChosenPlantBonusPercent(mSourcePlant);
-	const int aSteps = 1 + mFlightStepRemainder / 100;
-	mFlightStepRemainder %= 100;
+	const int aSpeed = mSourcePlant != SEED_NONE && mBoard->IsLocalPlantOwner(mSourceSeat) ?
+		mApp->GetRelayPerks().ProjectileSpeedBasisPoints(mSourceStatsCaptured ? mSourceChosenBonus : mBoard->ChosenPlantBonusPercent(mSourcePlant)) : 10000;
+	mFlightStepRemainder += aSpeed;
+	const int aSteps = mFlightStepRemainder / 10000;
+	mFlightStepRemainder %= 10000;
 	for (int i = 0; i < aSteps && !mDead; ++i)
 		UpdateFlightStep();
 	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);

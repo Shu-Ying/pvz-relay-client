@@ -37,6 +37,7 @@ public:
 	SeedType            mSlotMachinePreviousSeed = SEED_NONE;
 	SeedType            mSlotMachinePreviousImitater = SEED_NONE;
 	int                 mSlotMachineFlipTicks = 0;
+	int                 RelaySlotMachineFlipOffset() const;
 	SeedType            mPacketType;
 	SeedType            mImitaterType;
 	int32_t             mSlotMachineCountDown;
@@ -91,5 +92,7 @@ public:
 void				    SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float theOffsetX, float theOffsetY, float theScale);
 void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0);
 
+
+void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine);
 
 #endif

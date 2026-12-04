@@ -59,6 +59,8 @@ public:
 	bool                    mIsVaseDropCard = false;
 	bool                    mVaseDropCardPickedUp = false;
 	int8_t                  mGiftStarLevel = -1;
+	int                     mGiftSlotDamage = 0;
+	int                     mGiftChosen = -1;
 	int8_t                  mGiftImitaterStarLevel = -1;
 	PottedPlant             mPottedPlantSpec;
 	bool                    mNeedsBouncyArrow;
@@ -66,6 +68,7 @@ public:
 	bool                    mHitGround;
 	// Zero keeps the original sun value. Usable seed packets store their drop count here.
 	// Both use the original serialized drop-counter slot.
+	// Sun value, shovel-zombie seed-drop count, or the bonus on a money pickup.
 	int32_t                 mSunValueOrSeedDropCount;
 
 public:

@@ -13,6 +13,17 @@ namespace ZombieStatusMeter
 constexpr int Width = 36;
 enum class Kind : uint8_t { Armor, Ice, Fire, Poison, Shock, None };
 
+inline void DrawDeathMark(Sexy::Graphics& graphics, int x, int y, int marks)
+{
+	Sexy::Graphics draw(graphics);
+	draw.SetColor(Sexy::Color(45, 15, 56));
+	draw.FillRect(x - 5, y - 5, 11, 11);
+	draw.SetColor(Sexy::Color(215, 119, 250));
+	draw.DrawLine(x - 3, y - 3, x + 3, y + 3);
+	draw.DrawLine(x + 3, y - 3, x - 3, y + 3);
+	draw.FillRect(x - 5, y + 7, std::min(11, marks), 2);
+}
+
 struct Meter
 {
 	Kind kind = Kind::None;
