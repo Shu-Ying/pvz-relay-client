@@ -79,7 +79,14 @@ public:
 
 	bool TrySunCrit(SeedType thePlant, double theBonusRate, int theMissBonusBasisPoints, int& theMisses) const
 	{
-		const double aChance = AttributeResolution::ResolveChance(SunCritRate(thePlant, theBonusRate),
+		const double aBaseChance = SunCritRate(thePlant, theBonusRate);
+		if (aBaseChance <= 0.0)
+		{
+			theMisses = 0;
+			return false;
+		}
+
+		const double aChance = AttributeResolution::ResolveChance(aBaseChance,
 			theMisses * theMissBonusBasisPoints / 10000.0);
 		if (PlantDamageCritSnapshot::Roll(aChance))
 		{

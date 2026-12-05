@@ -11,8 +11,14 @@ enum class AugmentTestStage
 	AcidRain,
 	VaseDrop,
 	RandomProjectiles,
-	BlindBox
+	BlindBox,
+	GiantTossArena
 };
+
+inline constexpr bool IsGiantTossCounterSeed(SeedType theSeed)
+{
+	return theSeed == SEED_BLOVER || theSeed == SEED_UMBRELLA;
+}
 
 struct AugmentTestSetup
 {
@@ -22,6 +28,7 @@ struct AugmentTestSetup
 	int map = 0;
 	int sun = 3000;
 	int stars = 0;
+	bool noSeedCooldown = false;
 	int zombie = 0;
 	int row = 0;
 	int graveColumn = 6;

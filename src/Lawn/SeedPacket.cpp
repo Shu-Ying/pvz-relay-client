@@ -184,7 +184,8 @@ void SeedPacket::Update()
 	if (!mActive && mRefreshing)
 	{
 		mRefreshCounter++;
-		if (mRefreshCounter > mRefreshTime || (mApp->IsRelayRoomMatch() && mRefreshCounter == mRefreshTime))
+		if (mApp->HasAugmentTestNoSeedCooldown() || mRefreshCounter > mRefreshTime ||
+			(mApp->IsRelayRoomMatch() && mRefreshCounter == mRefreshTime))
 		{
 			mRefreshCounter = 0;
 			mRefreshing = false;
@@ -979,10 +980,19 @@ void SeedPacket::WasPlanted(int theSlotReducePercent)
 	else
 	{
 		mTimesUsed++;
-		mRefreshing = true;
-		const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
-		mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant,
-			mPacketType == SEED_IMITATER, theSlotReducePercent, mIndex);
+		if (mApp->HasAugmentTestNoSeedCooldown())
+		{
+			mRefreshing = false;
+			mRefreshCounter = mRefreshTime = 0;
+			Activate();
+		}
+		else
+		{
+			mRefreshing = true;
+			const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
+			mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant,
+				mPacketType == SEED_IMITATER, theSlotReducePercent, mIndex);
+		}
 		if (!mApp->UsesRelayCombatRules() || mApp->GetRelayPerks().SlotMachineBonus(mIndex).damagePercent == 0)
 			return;
 
@@ -1091,6 +1101,9 @@ void SeedBank::Draw(Graphics* g)
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
+			if (i == mNumPackets - 1 && mApp->mAugmentTestActive && mBoard->HasGiantTossArenaMutator() &&
+				IsGiantTossCounterSeed(aSeedPacket->mPacketType) && IMAGE_LOCK)
+				PvzpDrawImageScaledF(g, IMAGE_LOCK, 24, 3, 0.55f, 0.55f);
 			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
 				i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
@@ -1250,6 +1263,9 @@ void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 	mRefreshTime = 0;
 	mRefreshing = false;
 	mActive = true;
+
+	if (mApp->HasAugmentTestNoSeedCooldown())
+		return;
 
 	SeedType aUseSeedType = theSeedType;
 	if (theSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)

@@ -153,7 +153,7 @@ public:
 	GridItem*               GetOtherPortal(GridItem* thePortal);
 	void                    UpdatePortal(GridItem* thePortal);
 	float                   PortalCombatRowSpawnWeight(int theGridY);
-	int                    CanTargetZombieWithPortals(Plant* thePlant, Zombie* theZombie);
+	bool                   CanTargetZombieWithPortals(int theCol, int theRow, Zombie* theZombie);
 	GridItem*               GetPortalToRight(int theGridX, int theGridY);
 	GridItem*               GetPortalAt(int theGridX, int theGridY);
 	void                    MoveAPortal();

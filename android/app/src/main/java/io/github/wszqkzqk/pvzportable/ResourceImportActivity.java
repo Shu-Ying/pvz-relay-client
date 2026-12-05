@@ -111,8 +111,11 @@ public class ResourceImportActivity extends AppCompatActivity {
             return insets;
         });
 
-        gameDir = getExternalFilesDir(null);
-        if (gameDir != null && !gameDir.exists()) gameDir.mkdirs();
+        try {
+            gameDir = GameLaunchActivity.requireExternalDirectory(this);
+        } catch (IOException e) {
+            GameLaunchActivity.logResourceFailure(getExternalFilesDir(null), e);
+        }
 
         statusText    = findViewById(R.id.status_text);
         progressBar   = findViewById(R.id.progress_bar);
@@ -151,10 +154,7 @@ public class ResourceImportActivity extends AppCompatActivity {
 
     private boolean canLaunchGame() {
         if (BuildConfig.BUNDLED_GAME_RESOURCES) return true;
-        if (gameDir == null) return false;
-        File pak = new File(gameDir, "main.pak");
-        File props = new File(gameDir, "properties");
-        return pak.exists() && props.isDirectory();
+        return gameDir != null && GameLaunchActivity.hasImportedResources(gameDir);
     }
 
     private boolean hasSaveData() {

@@ -2333,6 +2333,7 @@ bool LawnApp::ApplyLanAugmentTestSetup()
 
 	mAugmentTestStars = mAugmentTest.stars;
 	mRelayOwnedSeeds = mAugmentTest.seeds;
+	mLanAugmentTestNoSeedCooldown = mAugmentTest.noSeedCooldown;
 	mBoard->RefreshSeedPacketFromCursor();
 	mBoard->mSunMoney = mAugmentTest.sun;
 	auto& aBank = *mBoard->mSeedBank;
@@ -2381,9 +2382,18 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 		ApplyAugmentTestPerks();
 	mBoard->mBoardRandSeed = 9467;
 	mBoard->InitLevel();
-	for (int i = 0; i < static_cast<int>(mAugmentTest.seeds.size()); ++i)
+	auto aTestSeeds = mAugmentTest.seeds;
+	if (mBoard->HasGiantTossArenaMutator())
 	{
-		const auto aSeed = mAugmentTest.seeds[i];
+		const bool aHasBlover = std::ranges::find(aTestSeeds, SEED_BLOVER) != aTestSeeds.end();
+		const bool aHasUmbrella = std::ranges::find(aTestSeeds, SEED_UMBRELLA) != aTestSeeds.end();
+		const auto aCounter = (aHasBlover == aHasUmbrella ? Rand(2) == 0 : aHasBlover) ? SEED_BLOVER : SEED_UMBRELLA;
+		std::erase(aTestSeeds, aCounter);
+		aTestSeeds.push_back(aCounter);
+	}
+	for (int i = 0; i < static_cast<int>(aTestSeeds.size()); ++i)
+	{
+		const auto aSeed = aTestSeeds[i];
 		Plant::PreloadPlantResources(aSeed);
 		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
 		if (anImitater != SEED_NONE)
@@ -2478,6 +2488,7 @@ void LawnApp::LoadRelayRoomMatch()
 	if (IsLanAugmentTest())
 	{
 		mAugmentTestStars = mAugmentTest.stars;
+		mLanAugmentTestNoSeedCooldown = mAugmentTest.noSeedCooldown;
 		mRelayOwnedSeeds = mAugmentTest.seeds;
 		ApplyAugmentTestPerks();
 	}

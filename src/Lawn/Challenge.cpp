@@ -2930,21 +2930,21 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 		if ((aProjectile->mSourcePlant == SeedType::SEED_CACTUS || aProjectile->mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP) &&
 			thePortal->mGridY != anOtherPortal->mGridY)
 			continue;
-		if (aProjectile->mMotionType == MOTION_STRAIGHT && aProjectile->mRow == thePortal->mGridY && aProjectile->mLastPortalX != thePortal->mGridX)
+		if ((aProjectile->mMotionType == MOTION_STRAIGHT || aProjectile->mMotionType == MOTION_THREEPEATER) && aProjectile->mRow == thePortal->mGridY && aProjectile->mLastPortalX != thePortal->mGridX)
 		{
 			Rect aProjectileRect = aProjectile->GetProjectileRect();
 			int aProjectileX = aProjectileRect.mX + aProjectileRect.mWidth / 2;
 			int aPortalX = thePortal->mGridX * 80 + 55;
 			if (abs(aProjectileX - aPortalX) <= 40)
 			{
-				const int aDeltaY = mBoard->GridToPixelY(anOtherPortal->mGridX, anOtherPortal->mGridY) -
-					mBoard->GridToPixelY(thePortal->mGridX, thePortal->mGridY);
-				aProjectile->mX += anOtherPortal->mGridX * 80 - aProjectileX + 60;
-				aProjectile->mPosX = aProjectile->mX;
+				const float aSourceY = mBoard->GetPosYBasedOnRow(aProjectile->mPosX, aProjectile->mRow);
+				aProjectile->mPosX += anOtherPortal->mGridX * 80 - aProjectileX + 60;
+				aProjectile->mX = static_cast<int>(aProjectile->mPosX);
 
 				aProjectile->mRow = anOtherPortal->mGridY;
-				aProjectile->mY += aDeltaY;
-				aProjectile->mPosY = aProjectile->mY;
+				const float aDeltaY = mBoard->GetPosYBasedOnRow(aProjectile->mPosX, aProjectile->mRow) - aSourceY;
+				aProjectile->mPosY += aDeltaY;
+				aProjectile->mY = static_cast<int>(aProjectile->mPosY + aProjectile->mPosZ);
 				aProjectile->mShadowY += aDeltaY;
 
 				aProjectile->mLastPortalX = anOtherPortal->mGridX;
@@ -3050,6 +3050,8 @@ void Challenge::MoveAPortal()
 
 void Challenge::UpdateOpenPortals()
 {
+	if (!mBoard->IsPortalModifierActive())
+		return;
 	for (GridItem* aGridItem : mBoard->mGridItems)
 	{
 		if (aGridItem->mDead)
@@ -3192,33 +3194,27 @@ GridItem* Challenge::GetPortalLeftRight(int theGridX, int theGridY, int theToLef
 }
 // BONUS_END
 
-int Challenge::CanTargetZombieWithPortals(Plant* thePlant, Zombie* theZombie)
+bool Challenge::CanTargetZombieWithPortals(int theCol, int theRow, Zombie* theZombie)
 {
-	int aGridX = thePlant->mPlantCol;
-	int aGridY = thePlant->mRow;
-
-	for (int i = 0; i < 3; i++)
+	int aCol = theCol;
+	int aRow = theRow;
+	int aNextPortalAfter = aCol - 1;
+	const Rect aZombieRect = theZombie->GetZombieRect();
+	const int aZombieCenter = aZombieRect.mX + aZombieRect.mWidth / 2;
+	std::array<GridItem*, MAX_PORTALS + 1> aVisited{};
+	for (auto& aVisitedEntry : aVisited)
 	{
-		GridItem* aPortal = GetPortalToRight(aGridX, aGridY);
-		if (aGridY == theZombie->mRow)
-		{
-			int aRangeLeft = aGridX * 80;
-			int aRangeRight = aPortal ? aPortal->mGridX * 80 : 800;
-			if (theZombie->mX > aRangeLeft&& theZombie->mX < aRangeRight)
-				return true;
-		}
-
-		if (aPortal)
-		{
-			GridItem* aOtherPortal = GetOtherPortal(aPortal);
-			if (aOtherPortal)
-			{
-				aGridX = aOtherPortal->mGridX;
-				aGridY = aOtherPortal->mGridY;
-				continue;
-			}
-		}
-		break;
+		GridItem* aEntry = GetPortalToRight(aNextPortalAfter, aRow);
+		GridItem* aExit = aEntry ? GetOtherPortal(aEntry) : nullptr;
+		if (aRow == theZombie->mRow && aZombieCenter >= aCol * 80 &&
+			(!aExit || aZombieRect.mX <= aEntry->mGridX * 80 + 55))
+			return true;
+		if (!aExit || std::find(aVisited.begin(), aVisited.end(), aEntry) != aVisited.end())
+			break;
+		aVisitedEntry = aEntry;
+		aCol = aExit->mGridX;
+		aRow = aExit->mGridY;
+		aNextPortalAfter = aCol;
 	}
 	return false;
 }

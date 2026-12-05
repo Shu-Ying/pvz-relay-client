@@ -220,7 +220,6 @@ public:
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
 	std::unordered_map<unsigned int, int> mPortalMowerRows;
-	int mRelayPortalLayout = 0;
 	static constexpr int FriendlyIceLifetime = 450;
 	struct FriendlyIceSegment
 	{
@@ -272,6 +271,9 @@ public:
 	struct SoulBlastVisual { float x, y; uint32_t tick; };
 	std::vector<SoulBlastVisual>     mSoulBlastVisuals;
 	static constexpr uint32_t SoulBlastVisualTicks = 40;
+	struct ThrowLandingVisual { float x, y; uint32_t tick; };
+	std::vector<ThrowLandingVisual> mThrowLandingVisuals;
+	static constexpr uint32_t ThrowLandingVisualTicks = 24;
 	struct CharmArrivalPulse
 	{
 		int mRow;
@@ -436,6 +438,7 @@ public:
 	bool                    HasAcidRainMutator() const;
 	bool                    HasRandomProjectilesMutator() const;
 	bool                    HasBlindBoxMutator() const;
+	bool                    HasGiantTossArenaMutator() const;
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -449,6 +452,7 @@ public:
 	bool                    IsGoldenFlowerPot(Plant* thePlant);
 	bool                    IsGoldenSunflowerAlive();
 	void                    PlaceGoldenSunflower();
+	bool                    IsPortalModifierActive() const;
 	size_t                  RelayPortalPairCount() const;
 	void                    PlaceRelayPortals();
 	void                    RelocateRelayPortals();

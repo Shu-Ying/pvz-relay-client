@@ -3,95 +3,204 @@
 package io.github.wszqkzqk.pvzportable;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
-import android.widget.Toast;
 
 import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class GameLaunchActivity extends Activity {
     private static final String TAG = "PvZPortable";
     private static final String BUNDLE = "pvz-game-resources.zip";
-    static final String RESOURCE_DIR = "io.github.wszqkzqk.pvzportable.RESOURCE_DIR";
+    private static final String MANIFEST = "properties/resources.xml";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!BuildConfig.BUNDLED_GAME_RESOURCES) {
-            File resources = getExternalFilesDir(null);
-            if (resources != null && new File(resources, "main.pak").isFile()
-                && new File(resources, "properties").isDirectory()) {
-                launchGame(resources);
-            } else {
-                startActivity(new Intent(this, ResourceImportActivity.class));
-                finish();
-            }
-            return;
-        }
-
-        new Thread(() -> {
-            try {
-                File resources = installBundledResources();
-                runOnUiThread(() -> launchGame(resources));
-            } catch (IOException | PackageManager.NameNotFoundException e) {
-                Log.e(TAG, "Could not unpack bundled game resources", e);
-                runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) {
-                        Toast.makeText(this, R.string.bundled_resources_failed, Toast.LENGTH_LONG).show();
-                        finish();
-                    }
-                });
-            }
-        }, "PvZ resource installer").start();
-    }
-
-    private void launchGame(File resources) {
-        if (isFinishing() || isDestroyed()) return;
-        Intent intent = new Intent(this, PvZPortableActivity.class);
-        intent.putExtra(RESOURCE_DIR, resources.getAbsolutePath());
-        startActivity(intent);
+        boolean ready = BuildConfig.BUNDLED_GAME_RESOURCES || hasImportedResources(getExternalFilesDir(null));
+        startActivity(new Intent(this, ready ? PvZPortableActivity.class : ResourceImportActivity.class));
         finish();
     }
 
-    private File installBundledResources() throws IOException, PackageManager.NameNotFoundException {
-        // A launcher recreated during extraction must wait for the same installation.
+    static File requireExternalDirectory(Context context) throws IOException {
+        File directory = context.getExternalFilesDir(null);
+        if (directory == null) {
+            throw new IOException("getExternalFilesDir(null) returned null");
+        }
+        makeDirectory(directory);
+        return directory;
+    }
+
+    static File installBundledResources(Context context) throws IOException, PackageManager.NameNotFoundException {
         synchronized (GameLaunchActivity.class) {
-            File root = getNoBackupFilesDir();
+            File root = context.getNoBackupFilesDir();
+            if (root == null) throw new IOException("getNoBackupFilesDir() returned null");
+            makeDirectory(root);
             File installed = new File(root, "pvz-game-resources");
-            long apkUpdateTime = getPackageManager().getPackageInfo(getPackageName(), 0).lastUpdateTime;
+            long apkUpdateTime = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
             String marker = ".apk-" + apkUpdateTime;
-            if (new File(installed, marker).isFile()) return installed;
+            if (new File(installed, marker).isFile()) {
+                try {
+                    checkBundledResources(installed);
+                    return installed;
+                } catch (IOException e) {
+                    logResourceFailure(installed, e);
+                }
+            }
 
             File staging = new File(root, "pvz-game-resources.pending");
-            deleteTree(staging);
-            makeDirectory(staging);
-            unpackResources(staging);
-            if (!new File(staging, "main.pak").isFile()
-                || !new File(staging, "properties/pvz-portable.xml").isFile()
-                || !new File(staging, "data").isDirectory()) {
-                throw new IOException("Bundled game resources are incomplete");
+            File previous = new File(root, "pvz-game-resources.previous");
+            try {
+                deleteTree(staging);
+                makeDirectory(staging);
+                unpackResources(context, staging);
+                checkBundledResources(staging);
+                File readyMarker = new File(staging, marker);
+                if (!readyMarker.createNewFile()) {
+                    throw new IOException("Could not create ready marker: " + readyMarker);
+                }
+                if (installed.exists()) {
+                    deleteTree(previous);
+                    rename(installed, previous);
+                }
+                try {
+                    rename(staging, installed);
+                } catch (IOException e) {
+                    if (previous.exists() && !installed.exists()) {
+                        try {
+                            rename(previous, installed);
+                        } catch (IOException restoreError) {
+                            e.addSuppressed(restoreError);
+                        }
+                    }
+                    throw e;
+                }
+            } catch (IOException e) {
+                logResourceFailure(staging, e);
+                throw e;
             }
-            if (!new File(staging, marker).createNewFile()) {
-                throw new IOException("Could not mark bundled game resources as ready");
-            }
-            deleteTree(installed);
-            if (!staging.renameTo(installed)) {
-                throw new IOException("Could not activate bundled game resources");
+            try {
+                deleteTree(previous);
+            } catch (IOException e) {
+                Log.w(TAG, "Could not clean up old resources: " + previous, e);
             }
             return installed;
         }
     }
 
-    private void unpackResources(File staging) throws IOException {
+    static boolean hasImportedResources(File root) {
+        if (root == null) {
+            Log.e(TAG, "getExternalFilesDir(null) returned null");
+            return false;
+        }
+        try {
+            checkResources(root);
+            return true;
+        } catch (IOException e) {
+            logResourceFailure(root, e);
+            return false;
+        }
+    }
+
+    private static void checkBundledResources(File root) throws IOException {
+        checkResources(root);
+        requireNonEmpty(new File(root, "properties/pvz-portable.xml"));
+        requireNonEmpty(new File(root, "properties/default.xml"));
+        requireNonEmpty(new File(root, "properties/LawnStrings.txt"));
+        if (!new File(root, "data").isDirectory()) {
+            throw new IOException("Missing resource directory: " + new File(root, "data"));
+        }
+    }
+
+    private static void checkResources(File root) throws IOException {
+        File pakFile = new File(root, "main.pak");
+        requireNonEmpty(pakFile);
+        if (!new File(root, "properties").isDirectory()) {
+            throw new IOException("Missing resource directory: " + new File(root, "properties"));
+        }
+        // Native PakInterface looks in the archive before falling back to loose files.
+        try (FileInputStream stream = new FileInputStream(pakFile);
+             DataInputStream pak = new DataInputStream(new BufferedInputStream(stream))) {
+            long archiveLength = stream.getChannel().size();
+            if (archiveLength > Integer.MAX_VALUE) throw new IOException("Oversized PAK: " + pakFile);
+            if (readPakInt(pak) != 0xBAC04AC0L || readPakInt(pak) != 0) {
+                throw new IOException("Invalid PAK header: " + pakFile);
+            }
+            long payloadLength = 0;
+            long indexLength = 9; // Magic, version and the final record flag.
+            long manifestLength = -1;
+            while (((pak.readUnsignedByte() ^ 0xF7) & 0x80) == 0) {
+                byte[] name = new byte[pak.readUnsignedByte() ^ 0xF7];
+                pak.readFully(name);
+                for (int i = 0; i < name.length; i++) name[i] ^= (byte) 0xF7;
+                long length = readPakInt(pak);
+                pak.readLong(); // Timestamp is not used by startup validation.
+                indexLength += 2 + name.length + Integer.BYTES + Long.BYTES;
+                payloadLength += length;
+                if (payloadLength > archiveLength - indexLength) {
+                    throw new IOException("Truncated PAK payload: " + pakFile);
+                }
+                String path = new String(name, StandardCharsets.US_ASCII).replace('\\', '/');
+                if (manifestLength < 0 && MANIFEST.equalsIgnoreCase(path)) manifestLength = length;
+            }
+            if (manifestLength == 0) throw new IOException("Empty " + MANIFEST + " in " + pakFile);
+            if (manifestLength < 0) requireNonEmpty(new File(root, MANIFEST));
+        } catch (EOFException e) {
+            throw new IOException("Truncated PAK index: " + pakFile, e);
+        }
+    }
+
+    private static long readPakInt(DataInputStream pak) throws IOException {
+        return (Integer.reverseBytes(pak.readInt()) ^ 0xF7F7F7F7) & 0xffffffffL;
+    }
+
+    private static void requireNonEmpty(File file) throws IOException {
+        try {
+            StructStat status = Os.stat(file.getPath());
+            if (!OsConstants.S_ISREG(status.st_mode) || status.st_size <= 0) {
+                throw new IOException("Not a non-empty resource file: " + file);
+            }
+        } catch (ErrnoException e) {
+            throw new IOException("Could not stat resource: " + file + " (errno=" + e.errno + ")", e);
+        }
+    }
+
+    private static void rename(File from, File to) throws IOException {
+        try {
+            Os.rename(from.getPath(), to.getPath());
+        } catch (ErrnoException e) {
+            throw new IOException("Could not rename " + from + " to " + to + " (errno=" + e.errno + ")", e);
+        }
+    }
+
+    static void logResourceFailure(File root, Exception error) {
+        if (root == null) {
+            Log.e(TAG, "Resource directory unavailable", error);
+            return;
+        }
+        Log.e(TAG, "Resource preparation failed at " + root + "; entries=" + Arrays.toString(root.list())
+            + "; properties=" + Arrays.toString(new File(root, "properties").list()), error);
+    }
+
+    private static void unpackResources(Context context, File staging) throws IOException {
         String prefix = staging.getCanonicalPath() + File.separator;
-        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(getAssets().open(BUNDLE)))) {
+        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(context.getAssets().open(BUNDLE)))) {
             byte[] buffer = new byte[64 * 1024];
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
@@ -108,6 +217,9 @@ public class GameLaunchActivity extends Activity {
                         while ((count = zip.read(buffer)) != -1) {
                             target.write(buffer, 0, count);
                         }
+                        target.flush();
+                    } catch (IOException e) {
+                        throw new IOException("Could not extract resource: " + output, e);
                     }
                 }
                 zip.closeEntry();
@@ -116,8 +228,14 @@ public class GameLaunchActivity extends Activity {
     }
 
     private static void makeDirectory(File directory) throws IOException {
-        if (!directory.isDirectory() && !directory.mkdirs()) {
-            throw new IOException("Could not create directory: " + directory);
+        if (directory.isDirectory()) return;
+        File parent = directory.getParentFile();
+        if (parent != null && !parent.isDirectory()) makeDirectory(parent);
+        try {
+            Os.mkdir(directory.getPath(), 0700);
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.EEXIST && directory.isDirectory()) return;
+            throw new IOException("Could not create directory: " + directory + " (errno=" + e.errno + ")", e);
         }
     }
 
@@ -128,6 +246,10 @@ public class GameLaunchActivity extends Activity {
             if (children == null) throw new IOException("Could not read directory: " + path);
             for (File child : children) deleteTree(child);
         }
-        if (!path.delete()) throw new IOException("Could not remove: " + path);
+        try {
+            Os.remove(path.getPath());
+        } catch (ErrnoException e) {
+            throw new IOException("Could not remove: " + path + " (errno=" + e.errno + ")", e);
+        }
     }
 }

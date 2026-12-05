@@ -6093,7 +6093,7 @@ void Plant::BlowAwayFliers()
 		const Rect aBounds = aZombie->GetZombieRect();
 		const bool aOnLawn = aBounds.mX <= WIDE_BOARD_WIDTH && aBounds.mX + aBounds.mWidth >= 0;
 		anEffectiveCast |= aOnLawn;
-		if (aOnLawn && aZombie->mZombieType == ZOMBIE_IMP && aZombie->TryBounceThrownZombie(ZombieBounceSource::Blover))
+		if (aOnLawn && aZombie->TryBounceThrownZombie(ZombieBounceSource::Blover))
 			continue;
 		if (aZombie->mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING)
 		{
@@ -6861,6 +6861,12 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 	int aHighestWeight = 0;
 	Zombie* aBestZombie = nullptr;
 
+	const bool aPortalShooter = mSeedType == SEED_PEASHOOTER || mSeedType == SEED_REPEATER ||
+		mSeedType == SEED_GATLINGPEA || mSeedType == SEED_SNOWPEA ||
+		mSeedType == SEED_THREEPEATER || (mSeedType == SEED_SPLITPEA && thePlantWeapon == WEAPON_PRIMARY);
+	const bool needPortalCheck = aPortalShooter && mBoard->IsPortalModifierActive() &&
+		mBoard->mChallenge->GetPortalToRight(mPlantCol - 1, theRow);
+
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
 		if (aZombie->mDead || aZombie == theExcludedZombie)
@@ -6905,14 +6911,6 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 			}
 		}
 
-		bool needPortalCheck = false;
-		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_PORTAL_COMBAT || mBoard->HasRelayPortalMutator())
-		{
-			if (mSeedType == SeedType::SEED_PEASHOOTER || mSeedType == SeedType::SEED_REPEATER)
-			{
-				needPortalCheck = true;
-			}
-		}
 
 		if (mSeedType != SeedType::SEED_CATTAIL)
 		{
@@ -6925,7 +6923,7 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 			}
 			else if (needPortalCheck)
 			{
-				if (!mBoard->mChallenge->CanTargetZombieWithPortals(this, aZombie))
+				if (!mBoard->mChallenge->CanTargetZombieWithPortals(mPlantCol, theRow, aZombie))
 				{
 					continue;
 				}

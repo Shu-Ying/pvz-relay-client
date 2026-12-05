@@ -117,6 +117,11 @@ public:
 	bool							IsRelayRoomMatch() const;
 	bool							UsesRelayCombatRules() const { return IsRelayRoomMatch() || mAugmentTestActive; }
 	bool							IsLanAugmentTest() const;
+	bool							HasAugmentTestNoSeedCooldown() const
+	{
+		return (mAugmentTestActive && mAugmentTest.noSeedCooldown) ||
+			(mLanAugmentTestNoSeedCooldown && IsLanAugmentTest());
+	}
 	void							ShowAugmentTest();
 	void							StartAugmentTest(bool theBaseline);
 	void							ApplyAugmentTestPerks();
@@ -129,6 +134,7 @@ public:
 	bool							mAugmentTestStep = false;
 	bool							mAugmentTestBaseline = false;
 	int								mAugmentTestStars = 0;
+	bool							mLanAugmentTestNoSeedCooldown = false;
 	bool							IsLeavingRelayRoom() const;
 	bool							IsRelayReady() const { return mRelayPickedSeeds; }
 	void							ConfirmRelayReady();

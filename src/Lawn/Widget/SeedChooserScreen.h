@@ -98,6 +98,9 @@ private:
 	int mTransmutationTicks = 0;
 	std::vector<SeedType> mRelayPlantPool;
 	std::vector<SeedType> mRelayOwnedSeeds;
+	SeedType mRelayLockedSeed = SEED_NONE;
+	void PlaceRelayLockedSeed();
+	void DrawRelayLockedSeedIcon(Graphics* g);
 	int mRelayPressedOption = -1;
 	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;

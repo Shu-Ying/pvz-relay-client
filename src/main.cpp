@@ -26,6 +26,11 @@
 #include <SDL3/SDL_main.h>
 using namespace Sexy;
 
+#ifdef _WIN32
+#include <windows.h>
+#include <shobjidl.h>
+#endif
+
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -36,6 +41,11 @@ using namespace Sexy;
 
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+	if (FAILED(SetCurrentProcessExplicitAppUserModelID(L"ShuYing.PvZRelay")))
+		SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not set the Windows application ID.");
+#endif
+
 #ifdef __SWITCH__
 	consoleDebugInit(debugDevice_SVC);
 #endif

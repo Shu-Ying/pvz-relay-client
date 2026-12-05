@@ -11,7 +11,7 @@
 namespace ZombieStatusMeter
 {
 constexpr int Width = 36;
-enum class Kind : uint8_t { Armor, Ice, Fire, Poison, Shock, None };
+enum class Kind : uint8_t { Armor, Ice, Fire, Poison, Shock, None, Health };
 
 inline void DrawDeathMark(Sexy::Graphics& graphics, int x, int y, int marks)
 {
@@ -46,6 +46,7 @@ inline Sexy::Color MeterColor(Kind theKind)
 {
 	switch (theKind)
 	{
+	case Kind::Health: return Sexy::Color(255, 115, 114);
 	case Kind::Armor: return Sexy::Color(255, 203, 106);
 	case Kind::Ice: return Sexy::Color(96, 200, 255);
 	case Kind::Fire: return Sexy::Color(239, 73, 38);

@@ -212,6 +212,13 @@ float Zombie::EnemyHexMoveMultiplier() const
 	return std::min(speed, 2.5f);
 }
 
+double Zombie::GiantTossImpSpeedBonus() const
+{
+	return mZombieType == ZOMBIE_IMP && mBoard && mBoard->HasGiantTossArenaMutator()
+		? ActiveGameConfig::Int("stage_mutators.giant_toss_arena.impSpeedBonusPercent", 25, 0, 100) / 100.0
+		: 0.0;
+}
+
 int Zombie::ExtraHelmMaxHealth() const
 {
 	if (mExtraHelmHealth > 0 && mEnemyHexExtraMaxOverride > 0)
@@ -2424,6 +2431,10 @@ void Zombie::UpdateZombieJackInTheBox()
 
 bool Zombie::IsGargantuarThrowTarget(Zombie& theTarget)
 {
+	const bool aCanThrowSpecials = !mBoard->HasGiantTossArenaMutator() && HasEnemyHex(EnemyHex::GargantuarAllyThrow);
+	if (!aCanThrowSpecials && theTarget.mZombieType != ZOMBIE_NORMAL &&
+		theTarget.mZombieType != ZOMBIE_TRAFFIC_CONE && theTarget.mZombieType != ZOMBIE_PAIL)
+		return false;
 	if (&theTarget == this || theTarget.mRow != mRow || !theTarget.IsOnBoard() || theTarget.IsDeadOrDying() ||
 		!theTarget.mHasHead || theTarget.mMindControlled || theTarget.mBlowingAway || theTarget.IsFlying() ||
 		theTarget.IsVaseDropTarget() || theTarget.IsBobsledTeamWithSled() ||
@@ -2664,10 +2675,12 @@ void Zombie::UpdateZombieGargantuar()
 	if (IsImmobilizied() || !mHasHead)
 		return;
 
+	const bool aGiantTossArena = mBoard->HasGiantTossArenaMutator();
 	const int aThrowLimit = mZombieType == ZOMBIE_REDEYE_GARGANTUAR ? 2 : 1;
 	if (!mMindControlled && mAllyThrowCount < aThrowLimit && mAllyThrowCooldown == 0 &&
-		HasEnemyHex(EnemyHex::GargantuarAllyThrow) && mBodyHealth < mBodyMaxHealth *
-			ActiveGameConfig::Number("enemy_hexes.gargantuar_ally_throw.health_threshold", 0.70, 0.0, 1.0))
+		mBodyHealth < mBodyMaxHealth *
+			ActiveGameConfig::Number(aGiantTossArena ? "stage_mutators.giant_toss_arena.healthThreshold"
+				: "enemy_hexes.gargantuar_ally_throw.health_threshold", 0.70, 0.0, 1.0))
 	{
 		if (Zombie* aTarget = FindGargantuarThrowTarget())
 		{
@@ -2738,6 +2751,7 @@ void Zombie::StartThrownZombie(float theX, float theAltitude, float theVelX, flo
 
 void Zombie::LandThrownZombie()
 {
+	const auto aMotion = mThrowMotion;
 	mAltitude = IsOnHighGround() ? HIGH_GROUND_HEIGHT : 0.0f;
 	mPosY = GetPosYBasedOnRow(mRow);
 	mThrowMotion = ZombieThrowMotion::Landing;
@@ -2746,14 +2760,47 @@ void Zombie::LandThrownZombie()
 	mApp->AddPvzpParticle(mPosX + 70.0f, mPosY + 100.0f - mAltitude, mRenderOrder + 1, PARTICLE_DUST_FOOT);
 	mApp->PlayFoley(FOLEY_THUMP);
 	if (mZombieType == ZOMBIE_IMP)
+	{
 		PlayZombieReanim("anim_land", REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+		return;
+	}
+	if (aMotion != ZombieThrowMotion::Thrown && aMotion != ZombieThrowMotion::Arriving)
+		return;
+
+	const bool aCrossField = aMotion == ZombieThrowMotion::Arriving;
+	const double aRatio = ActiveGameConfig::Number(aCrossField ? "gargantuar_throw.bounce_fall_damage_ratio"
+		: "gargantuar_throw.throw_fall_damage_ratio", aCrossField ? 0.50 : 0.25, 0.0, 1.0);
+	if (aRatio == 0.0 || mBodyHealth <= 0 || IsDeadOrDying())
+		return;
+
+	if (mApp->IsRelayRoomMatch())
+		mBoard->mThrowLandingVisuals.push_back({mPosX + 58.0f, mPosY + 90.0f - mAltitude, mBoard->mEffectCounter});
+
+	// Apply the exact impact amount through the same damage layers used by a normal hit.
+	const double anEffectiveHealth = static_cast<double>(mBodyHealth) + (mIsBlindBox ? 0.0 :
+		static_cast<double>(std::max(0, mShieldHealth)) + std::max(0, mExtraHelmHealth) + std::max(0, mHelmHealth));
+	int aDamage = static_cast<int>(std::ceil(std::min(anEffectiveHealth * aRatio, static_cast<double>(INT_MAX))));
+	if (!mIsBlindBox)
+	{
+		if (mShieldType != SHIELDTYPE_NONE && mShieldHealth > 0)
+			aDamage = TakeShieldDamage(aDamage, 0U);
+		aDamage = TakeHelmetLayersDamage(aDamage, 0U, SEED_NONE, -1, 0);
+	}
+	mJustGotShotCounter = 25;
+	if (aDamage > 0)
+	{
+		const bool aCanCreditDefeat = mHasHead && !mIsBlindBox;
+		TakeBodyDamage(aDamage, 0U, SEED_NONE, -1);
+		if (aCanCreditDefeat && (!mHasHead || mBodyHealth <= 0 || IsDeadOrDying()))
+			mBoard->ReportRelayKill(this);
+	}
 }
 
 bool Zombie::TryBounceThrownZombie(ZombieBounceSource theSource)
 {
 	if (mZombiePhase != PHASE_IMP_GETTING_THROWN || mThrowMotion == ZombieThrowMotion::Grabbed ||
 		mThrowMotion == ZombieThrowMotion::Bouncing || mHasBeenBounced || IsDeadOrDying() || !mHasHead || mMindControlled ||
-		(theSource == ZombieBounceSource::Blover && mZombieType != ZOMBIE_IMP))
+		(theSource == ZombieBounceSource::Blover && mZombieType != ZOMBIE_IMP && mThrowMotion != ZombieThrowMotion::Thrown))
 		return false;
 	mHasBeenBounced = true;
 	mBounceSource = theSource;
@@ -2842,7 +2889,8 @@ void Zombie::UpdateThrownZombie()
 		mBounceSource = ZombieBounceSource::None;
 		mZombiePhase = mPhaseBeforeThrow;
 		StartWalkAnim(0);
-		CheckIfPreyCaught();
+		if (mPlantStunTimer == 0)
+			CheckIfPreyCaught();
 		return;
 	}
 
@@ -2907,6 +2955,8 @@ void Zombie::UpdateThrownZombie()
 			mKnockbackDrawOffset = 12.0f;
 			mKnockbackStartTick = mBoard->mEffectCounter;
 			LandThrownZombie();
+			ApplyPlantStun(ActiveGameConfig::Int("gargantuar_throw.tallnut_intercept_stun_ticks",
+				125, 0, MaxTallnutThrowStunTicks), false);
 			return;
 		}
 	}
@@ -4534,7 +4584,7 @@ void Zombie::UpdateDamageStates(unsigned int theDamageFlags, bool theAshDeath)
 
 float Zombie::ZombieTargetLeadX(float theTime)
 {
-	float aSpeed = mVelX;
+	float aSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(mVelX, 0.0, GiantTossImpSpeedBonus()));
 	if (mBoard && mBoard->HasRandomProjectilesMutator())
 		aSpeed *= 1.5f;
 	if (mBoard)
@@ -4728,7 +4778,8 @@ void Zombie::UpdateZombieWalking()
 	if (ZombieNotWalking())
 		return;
 
-	const float aMutatorSpeed = (mBoard && mBoard->HasRandomProjectilesMutator()) ? 1.5f : 1.0f;
+	const float aMutatorSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
+		mBoard && mBoard->HasRandomProjectilesMutator() ? 1.5 : 1.0, 0.0, GiantTossImpSpeedBonus()));
 	const float aVaseSpeed = (mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier();
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim)
@@ -7634,6 +7685,16 @@ void Zombie::Draw(Graphics* g)
 	}
 
 	g->ClearClipRect();
+	if (mPlantStunTimer > 0 && IMAGE_PROJECTILE_STAR &&
+		(mApp->mGameMode != GAMEMODE_CHALLENGE_INVISIGHOUL || mFromWave == ZOMBIE_WAVE_UI))
+	{
+		for (int i = 0; i < 3; ++i)
+		{
+			float x, y;
+			if (GetPlantStunStarPosition(i, x, y))
+				PvzpDrawImageScaledF(g, IMAGE_PROJECTILE_STAR, x - mX, y - mY, PlantStunStarScale, PlantStunStarScale);
+		}
+	}
 	if (mElementReactions.mPyroPoisonDotTimer > 0 && !IsDeadOrDying() && IsOnBoard())
 	{
 		const Rect aBounds = GetZombieRect();
@@ -7977,11 +8038,27 @@ bool Zombie::IsImmobilizied()
 	return mIceTrapCounter > 0 || mButteredCounter > 0 || mPlantStunTimer > 0 || mElementReactions.mShockParalyzeTimer > 0;
 }
 
-void Zombie::ApplyPlantStun(int theTicks)
+bool Zombie::GetPlantStunStarPosition(int theIndex, float& theX, float& theY)
 {
-	if (theTicks <= 0 || HasEnemyHex(EnemyHex::UnyieldingMarch))
+	if (mPlantStunTimer <= 0 || IsDeadOrDying() || !IsOnBoard())
+		return false;
+	const auto aBounds = GetZombieRect();
+	const float anAngle = -mPlantStunTimer * 0.12f + theIndex * 2.0943951f;
+	theX = aBounds.mX + aBounds.mWidth * 0.5f + std::cos(anAngle) * 17.0f - 8.0f;
+	theY = aBounds.mY - 9.0f + std::sin(anAngle) * 6.0f;
+	return true;
+}
+
+void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
+{
+	if (theTicks <= 0)
 		return;
-	theTicks = EnemyHexControlDuration(theTicks);
+	if (theUseEnemyHexModifiers)
+	{
+		if (HasEnemyHex(EnemyHex::UnyieldingMarch))
+			return;
+		theTicks = EnemyHexControlDuration(theTicks);
+	}
 	if (theTicks <= mPlantStunTimer || IsDeadOrDying() || mMindControlled ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return;
@@ -8075,6 +8152,9 @@ void Zombie::ApplyAnimRate(float theAnimRate)
 		float aRate = IsMovingAtChilledSpeed() ? theAnimRate * EnemyHexSlow(CHILLED_ANIM_RATE_FACTOR) : theAnimRate;
 		if (mBoard && mBoard->HasRandomProjectilesMutator() && !IsDeadOrDying())
 			aRate *= 1.5f;
+		const double anImpSpeedBonus = GiantTossImpSpeedBonus();
+		if (anImpSpeedBonus > 0.0 && (mIsEating || !ZombieNotWalking()))
+			aRate = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(aRate, 0.0, anImpSpeedBonus));
 		aBodyReanim->mAnimRate = aRate;
 	}
 }
@@ -8310,13 +8390,13 @@ void Zombie::CheckIfPreyCaught()
 	}
 	const int aRageRate = mIsEnraged ? FAST_EAT_RATE_NUMERATOR : FAST_EAT_RATE_DENOMINATOR;
 	const bool aFastMutator = mBoard && mBoard->HasRandomProjectilesMutator();
-	const bool aFrenzy = EnemyHexFrenzy();
-	if (mIsEnraged || aFastMutator || aFrenzy)
+	const double aBiteSpeedBonus = GiantTossImpSpeedBonus() + (EnemyHexFrenzy() ? 0.35 : 0.0);
+	if (mIsEnraged || aFastMutator || aBiteSpeedBonus > 0.0)
 	{
 		const int aMutatorRate = aFastMutator ? FAST_EAT_RATE_NUMERATOR : FAST_EAT_RATE_DENOMINATOR;
 		const int aBase = FAST_EAT_RATE_DENOMINATOR * FAST_EAT_RATE_DENOMINATOR * 100;
 		const int aDenom = aTicksBetweenEats * aBase;
-		const int aRate = std::min(aBase * 3, aRageRate * aMutatorRate * (aFrenzy ? 135 : 100));
+		const int aRate = std::min(aBase * 3, AttributeResolution::ResolveAdditiveValue(aRageRate * aMutatorRate * 100, 0.0, aBiteSpeedBonus));
 		if ((int64_t{mZombieAge} * aRate) / aDenom == ((int64_t{mZombieAge} - 1) * aRate) / aDenom)
 		{
 			return;
@@ -8539,7 +8619,8 @@ void Zombie::EatPlant(Plant* thePlant)
 		return;
 	}
 
-	if (mChilledCounter > 0 && !(mBoard && mBoard->HasRandomProjectilesMutator()) && mZombieAge % 2 == 1)
+	if (mChilledCounter > 0 && !(mBoard && mBoard->HasRandomProjectilesMutator()) &&
+		mZombieAge % 2 == 1 && GiantTossImpSpeedBonus() == 0.0)
 		return;
 
 	if (mApp->IsIZombieLevel() && thePlant->mSeedType == SeedType::SEED_SUNFLOWER)

@@ -43,7 +43,7 @@ static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 18;
+constexpr uint8_t Version = 19;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
@@ -73,7 +73,7 @@ enum class Sprite : uint8_t
     Pea, SnowPea, Cabbage, Melon, Puff, WinterMelon, FirePea, Star, Spike,
     Basketball, Kernel, Cob, Butter, PlantShadow, NightShadow, Crater, FadingCrater,
     Ladder, Tombstone, TombstoneMound, Diamond, CoinSilver, CoinGold, ProjectileShadow,
-    MagnetScrap, IceBack, IceFront, Vase, Count
+    MagnetScrap, IceBack, IceFront, Vase, LandingDust, Count
 };
 
 // Peer indices may only select an image from these tables.
@@ -86,7 +86,7 @@ Image** const SpriteImages[] = {
     &IMAGE_PLANTSHADOW2, &IMAGE_CRATER, &IMAGE_CRATER_FADING, &IMAGE_REANIM_ZOMBIE_LADDER_5,
     &IMAGE_TOMBSTONES, &IMAGE_TOMBSTONE_MOUNDS, &IMAGE_REANIM_DIAMOND,
     &IMAGE_REANIM_COIN_SILVER_DOLLAR, &IMAGE_REANIM_COIN_GOLD_DOLLAR, &IMAGE_PEA_SHADOWS,
-    &IMAGE_REANIM_ZOMBIE_BUCKET3, &IMAGE_ICETRAP2, &IMAGE_ICETRAP, &IMAGE_SCARY_POT
+    &IMAGE_REANIM_ZOMBIE_BUCKET3, &IMAGE_ICETRAP2, &IMAGE_ICETRAP, &IMAGE_SCARY_POT, &IMAGE_DUST_PUFFS
 };
 static_assert(std::size(SpriteImages) == static_cast<size_t>(Sprite::Count));
 
@@ -541,7 +541,8 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         break;
     case Kind::Meter:
         item.cel = reader.Byte();
-        if (item.type > static_cast<uint8_t>(Meter::Shock) || item.cel < 1 || item.cel > MeterWidth)
+        if ((item.type > static_cast<uint8_t>(Meter::Shock) && item.type != static_cast<uint8_t>(Meter::Health)) ||
+            item.cel < 1 || item.cel > MeterWidth)
             return false;
         break;
     case Kind::DualMeter:
@@ -879,7 +880,8 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     const auto* helmOverlay = helms.HasOverlay() ? &helms : nullptr;
     Color additive;
     bool useAdditive = false;
-    if (helmOverlay || zombie.mIsBlindBox)
+    const bool landing = zombie.mThrowMotion == ZombieThrowMotion::Landing;
+    if (helmOverlay || zombie.mIsBlindBox || landing || (zombie.IsDeadOrDying() && zombie.mJustGotShotCounter > 0))
         zombie.GetBodyDrawColors(tint, additive, useAdditive);
     const auto* bodyAdditive = useAdditive ? &additive : nullptr;
 
@@ -938,6 +940,12 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     if (showIce)
         list.AddSprite(zombie.mRenderOrder, Sprite::IceFront, drawX + iceX, zombie.mY + iceY, iceScale);
     list.AddAttachments(zombie.mAttachmentID, zombie.mRenderOrder, knockbackOffset, position.mBodyY, 0, false, clip);
+    for (int i = 0; i < 3; ++i)
+    {
+        float x, y;
+        if (zombie.GetPlantStunStarPosition(i, x, y))
+            list.AddSprite(zombie.mRenderOrder + 1, Sprite::Star, x + knockbackOffset, y, Zombie::PlantStunStarScale);
+    }
 
     if (!zombie.IsDeadOrDying() && zombie.IsOnBoard())
     {
@@ -947,6 +955,11 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
         const int maximum = zombie.mHelmMaxHealth + Zombie::LayeredHelmHealth(zombie.mExtraHelmType) + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
         const int barY = zombie.GetHealthBarY(bounds.mY - 6);
         CaptureArmor(list, bounds, barY - 5, armor, maximum);
+        if (zombie.mBodyMaxHealth > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
+        {
+            const int filled = static_cast<int>(static_cast<int64_t>(zombie.mBodyHealth) * MeterWidth / zombie.mBodyMaxHealth);
+            list.AddMeter(Meter::Health, bounds.mX + bounds.mWidth / 2, barY, std::clamp(filled, 1, MeterWidth));
+        }
         std::array<ZombieStatusMeter::Meter, 2> dualMeters{};
         const int meterCount = ZombieStatusMeter::ReadDual(zombie, dualMeters);
         if (meterCount > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
@@ -1242,6 +1255,9 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
         const int textY = slotY + textFont->GetAscent() + 54;
         PvzpDrawString(&reel, costStr, textX, textY + slot.flipOffset, textFont, Color::Black, DS_ALIGN_LEFT);
         DrawRelaySeedPacketEffects(&bank, slotX, slotY, slot.effectTick, (slot.effects & 1) != 0, (slot.effects & 2) != 0);
+        if (i == numPackets - 1 && board.HasGiantTossArenaMutator() && IMAGE_LOCK &&
+            (slot.packetType == SEED_BLOVER || slot.packetType == SEED_UMBRELLA))
+            PvzpDrawImageScaledF(&bank, IMAGE_LOCK, slotX + 24, slotY + 3, 0.55f, 0.55f);
     }
 
     const std::string moneyLabel = std::to_string(std::max(frame.sunMoney, 0));
@@ -1344,6 +1360,15 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         const Point position = board.PotatoScorchDrawPosition(field);
         list.AddSprite(Board::MakeRenderOrder(RENDER_LAYER_GROUND, field.mRow, 0), Sprite::FadingCrater,
             static_cast<float>(position.mX), static_cast<float>(position.mY), 1, 0, 0, PotatoScorchField::Tint);
+    }
+    for (const auto& impact : board.mThrowLandingVisuals)
+    {
+        const uint32_t age = board.mEffectCounter - impact.tick;
+        if (age >= Board::ThrowLandingVisualTicks)
+            continue;
+        const int alpha = 240 - static_cast<int>(age * 240 / Board::ThrowLandingVisualTicks);
+        list.AddSprite(RENDER_LAYER_PARTICLE, Sprite::LandingDust, impact.x - 0.55f * age, impact.y,
+            0.35f + 0.012f * age, 0, 0, Color(220, 206, 176, alpha));
     }
     for (const auto& blast : board.mSoulBlastVisuals)
     {

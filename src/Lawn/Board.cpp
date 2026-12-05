@@ -70,6 +70,32 @@
 
 constexpr const int ZOMBIE_COUNTDOWN_FIRST_WAVE = 1800;
 constexpr int RELAY_ROOM_FIRST_WAVE_COUNTDOWN = 2000;
+
+static constexpr int RelayFirstWaveTicks(int theBaseTicks, int theSeatIndex, int theOffsetPerSeat)
+{
+	return theBaseTicks + theSeatIndex * theOffsetPerSeat;
+}
+
+static constexpr int RelayEarlyIntervalBonus(int theBaseTicks, int theSeatIndex, int theWaveNumber,
+	int theEarlyWaveCount, int theBonusPercentPerSeat)
+{
+	return theWaveNumber <= theEarlyWaveCount ? theBaseTicks * theSeatIndex * theBonusPercentPerSeat / 100 : 0;
+}
+
+static_assert([] {
+	for (int aSeat = 0; aSeat < 4; ++aSeat)
+	{
+		if (RelayFirstWaveTicks(2000, aSeat, 200) != 2000 + 200 * aSeat)
+			return false;
+		for (int aWave = 1; aWave <= 6; ++aWave)
+		{
+			if (RelayEarlyIntervalBonus(2500, aSeat, aWave, 5, 8) != (aWave <= 5 ? 200 * aSeat : 0))
+				return false;
+		}
+	}
+	return true;
+}());
+
 constexpr const int ZOMBIE_COUNTDOWN = 2500;
 constexpr const int ZOMBIE_COUNTDOWN_RANGE = 600;
 constexpr const int ZOMBIE_COUNTDOWN_BEFORE_FLAG = 4500;
@@ -1384,7 +1410,10 @@ void Board::InitZombieWaves()
 	mApp->mSawYeti = false;
 	if (mApp->IsRelayRoomMatch())
 	{
-		mZombieCountDown = ActiveGameConfig::Int("waves.timing.firstTicks", RELAY_ROOM_FIRST_WAVE_COUNTDOWN, 10, 100000);
+		mZombieCountDown = RelayFirstWaveTicks(
+			ActiveGameConfig::Int("waves.timing.firstTicks", RELAY_ROOM_FIRST_WAVE_COUNTDOWN, 10, 100000),
+			std::clamp(mApp->mRelay->GetRoom().self - 1, 0, 3),
+			ActiveGameConfig::Int("waves.seatBuffer.firstTickOffsetPerSeat", 200, 0, 100000));
 		mLethalRelayFirstWaveAdjusted = false;
 		ApplyLethalRelayFirstWaveTiming();
 	}
@@ -1447,6 +1476,7 @@ void Board::InitSurvivalStage()
 	mPlantingStars.clear();
 	mCharmArrivalPulses.clear();
 	mLightningArcs.clear();
+	mThrowLandingVisuals.clear();
 	mReactionVfxs.clear();
 	RefreshSeedPacketFromCursor();
 	mApp->mSoundSystem->GamePause(true);
@@ -1529,7 +1559,6 @@ void Board::InitLevel()
 	mGoldenSunflowerId = PlantID::PLANTID_NULL;
 	mGoldenFlowerPotId = PlantID::PLANTID_NULL;
 	mPortalMowerRows.clear();
-	mRelayPortalLayout = 0;
 	mChosenPlant = SEED_NONE;
 	mChosenSeedSlot = -1;
 	mTapDance.clear();
@@ -1540,6 +1569,7 @@ void Board::InitLevel()
 	mPlantingStars.clear();
 	mCharmArrivalPulses.clear();
 	mLightningArcs.clear();
+	mThrowLandingVisuals.clear();
 	mReactionVfxs.clear();
 	mMainCounter = 0;
 	mNextWaveCooldown = 0;
@@ -2783,6 +2813,8 @@ PlantStarTier Board::ActivePlantStarEffects(SeedType thePlant, int theStarLevelO
 		return {};
 	if (theStarLevelOverride >= 0)
 		return PlantStarEffectsForLevel(*aLine, theStarLevelOverride);
+	if (mApp->mAugmentTestActive || mApp->IsLanAugmentTest())
+		return PlantStarEffectsForLevel(*aLine, ActivePlantStarLevel(thePlant));
 	return PlantStarEffects(*aLine, mApp->GetPlantStat(thePlant, aLine->stat));
 }
 
@@ -6724,6 +6756,9 @@ void Board::SpawnZombiesFromSky()
 
 void Board::SpawnZombiesFromGraves()
 {
+	if (HasGiantTossArenaMutator())
+		return;
+
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_WAR_AND_PEAS || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_WAR_AND_PEAS_2)
 		return;
 
@@ -6814,6 +6849,11 @@ void Board::SpawnZombieWave()
 	else
 	{
 		PVZP_ASSERT(mCurrentWave >= 0 && mCurrentWave < MAX_ZOMBIE_WAVES && mCurrentWave < mNumWaves);
+		const int anEscortCount = HasGiantTossArenaMutator()
+			? ActiveGameConfig::Int("stage_mutators.giant_toss_arena.escortsPerGiant", 2, 1, 2)
+			: 0;
+		int aGroupRow = -1;
+		int aGiantIndex = -1;
 		for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
 		{
 			ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
@@ -6844,6 +6884,23 @@ void Board::SpawnZombieWave()
 						static_cast<size_t>(i) < aWaves[mCurrentWave].size())
 						aSpawn = &aWaves[mCurrentWave][i];
 				}
+				if (anEscortCount != 0 && i > aGiantIndex && i + anEscortCount < MAX_ZOMBIES_IN_WAVE)
+				{
+					const ZombieType aGiant = mZombiesInWave[mCurrentWave][i + anEscortCount];
+					if (aGiant == ZOMBIE_GARGANTUAR || aGiant == ZOMBIE_REDEYE_GARGANTUAR)
+					{
+						aGroupRow = PickRowForNewZombie(aGiant, true);
+						aGiantIndex = i + anEscortCount;
+					}
+				}
+				if (i <= aGiantIndex)
+				{
+					if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
+						AddZombieInRow(*aSpawn, aGroupRow, mCurrentWave);
+					else
+						AddZombieInRow(aZombieType, aGroupRow, mCurrentWave);
+					continue;
+				}
 				if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
 				{
 					const bool aLandOnly = aZombieType == ZOMBIE_NORMAL &&
@@ -6870,19 +6927,9 @@ void Board::SpawnZombieWave()
 		mApp->SavePlantStars();
 }
 
-namespace
+bool Board::IsPortalModifierActive() const
 {
-struct RelayPortalPair
-{
-	int firstCol, firstRow;
-	int secondCol, secondRow;
-};
-constexpr std::array RelayPortalLayouts{
-	std::array{RelayPortalPair{7, 1, 3, 4}, RelayPortalPair{8, 4, 4, 0}},
-	std::array{RelayPortalPair{6, 4, 2, 0}, RelayPortalPair{7, 0, 3, 1}},
-	std::array{RelayPortalPair{8, 0, 4, 1}, RelayPortalPair{8, 1, 4, 4}},
-	std::array{RelayPortalPair{6, 1, 2, 0}, RelayPortalPair{7, 4, 3, 0}},
-};
+	return mApp->mGameMode == GAMEMODE_CHALLENGE_PORTAL_COMBAT || HasRelayPortalMutator();
 }
 
 bool Board::HasRelayPortalMutator() const
@@ -7197,6 +7244,14 @@ bool Board::HasRandomProjectilesMutator() const
 	return aRoom.hasStage && aRoom.stage.activeMutatorId == "random_projectiles";
 }
 
+bool Board::HasGiantTossArenaMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::GiantTossArena;
+	return mApp->IsRelayRoomMatch() && mApp->mRelay &&
+		mApp->mRelay->GetRoom().stage.activeMutatorId == "giant_toss_arena";
+}
+
 bool Board::HasBlindBoxMutator() const
 {
 	if (mApp->mAugmentTestActive)
@@ -7451,12 +7506,40 @@ size_t Board::RelayPortalPairCount() const
 
 void Board::PlaceRelayPortals()
 {
-	const auto& aPairs = RelayPortalLayouts[mRelayPortalLayout];
+	if (!HasRelayPortalMutator())
+		return;
+
+	std::vector<std::pair<int, int>> aUsed;
+	const auto aPick = [&](int theExcludedRow)
+	{
+		std::vector<std::pair<int, int>> aLegal;
+		std::vector<std::pair<int, int>> aFree;
+		for (int aRow = 0; aRow < (StageHasPool() ? 6 : 5); ++aRow)
+		{
+			if (aRow == theExcludedRow || (StageHasPool() && (aRow == 2 || aRow == 3)))
+				continue;
+			for (int aCol = StageHasRoof() ? 3 : 2; aCol <= 7; ++aCol)
+			{
+				const std::pair aCell{aCol, aRow};
+				if (std::find(aUsed.begin(), aUsed.end(), aCell) != aUsed.end())
+					continue;
+				aLegal.push_back(aCell);
+				if (!GetTopPlantAt(aCol, aRow, PlantPriority::TOPPLANT_ANY) && !GetGraveStoneAt(aCol, aRow) &&
+					!GetCraterAt(aCol, aRow) && !mChallenge->GetPortalAt(aCol, aRow))
+					aFree.push_back(aCell);
+			}
+		}
+		const auto& aCandidates = aFree.empty() ? aLegal : aFree;
+		const auto aCell = aCandidates[Rand(static_cast<int>(aCandidates.size()))];
+		aUsed.push_back(aCell);
+		return aCell;
+	};
 	const size_t aPairCount = RelayPortalPairCount();
 	for (size_t i = 0; i < aPairCount; ++i)
 	{
-		const auto aType = i == 0 ? GRIDITEM_PORTAL_SQUARE : GRIDITEM_PORTAL_CIRCLE;
-		const auto& aPair = aPairs[i];
+		const auto aType = i == 0 ? GRIDITEM_PORTAL_CIRCLE : GRIDITEM_PORTAL_SQUARE;
+		const auto [aFirstCol, aFirstRow] = aPick(-1);
+		const auto [aSecondCol, aSecondRow] = aPick(aFirstRow);
 		std::array<GridItem*, 2> aGates{};
 		size_t aCount = 0;
 		for (GridItem* aGate : mGridItems)
@@ -7478,8 +7561,8 @@ void Board::PlaceRelayPortals()
 			aGate->mRenderOrder = MakeRenderOrder(RENDER_LAYER_PARTICLE, aRow, 0);
 			aGate->OpenPortal();
 		};
-		aPlace(aGates[0], aPair.firstCol, aPair.firstRow);
-		aPlace(aGates[1], aPair.secondCol, aPair.secondRow);
+		aPlace(aGates[0], aFirstCol, aFirstRow);
+		aPlace(aGates[1], aSecondCol, aSecondRow);
 	}
 }
 
@@ -7492,7 +7575,6 @@ void Board::RelocateRelayPortals()
 		aProjectile->mLastPortalX = -1;
 	for (LawnMower* aMower : mLawnMowers)
 		aMower->mLastPortalX = -1;
-	mRelayPortalLayout = (mRelayPortalLayout + 1) % static_cast<int>(RelayPortalLayouts.size());
 	PlaceRelayPortals();
 }
 
@@ -7965,9 +8047,27 @@ void Board::UpdateZombieSpawning()
 		return;
 	}
 
-	if (mZombieCountDown > 200 && mZombieCountDownStart - mZombieCountDown > 400 && TotalZombiesHealthInWave(mCurrentWave - 1) <= mZombieHealthToNextWave)
+	const bool aRelayMatch = mApp->IsRelayRoomMatch();
+	const int aSeat = aRelayMatch ? std::clamp(mApp->mRelay->GetRoom().self - 1, 0, 3) : 0;
+	const auto aBaseIntervalTicks = [] {
+		return ActiveGameConfig::Int("waves.timing.intervalTicks", ZOMBIE_COUNTDOWN, 10, 100000);
+	};
+	const auto anEarlyWaveCount = [] {
+		return ActiveGameConfig::Int("waves.seatBuffer.earlyWaveCount", 5, 0, 60);
+	};
+	const auto anIntervalBonus = [aSeat](int theBaseTicks, int theWaveNumber, int theEarlyWaveCount) {
+		const int aBonusPercent = ActiveGameConfig::Int("waves.seatBuffer.earlyIntervalBonusPercentPerSeat", 8, 0, 100);
+		return RelayEarlyIntervalBonus(theBaseTicks, aSeat, theWaveNumber, theEarlyWaveCount, aBonusPercent);
+	};
+
+	// Preserve the seat bonus when clearing the previous wave triggers the health shortcut.
+	if (mZombieCountDown > 200 && mZombieCountDownStart - mZombieCountDown > 400 &&
+		TotalZombiesHealthInWave(mCurrentWave - 1) <= mZombieHealthToNextWave)
 	{
-		mZombieCountDown = 200;
+		const int aWaveNumber = mCurrentWave + 1;
+		const int anEarlyCount = aSeat > 0 ? anEarlyWaveCount() : 0;
+		const int aBonus = aWaveNumber <= anEarlyCount ? anIntervalBonus(aBaseIntervalTicks(), aWaveNumber, anEarlyCount) : 0;
+		mZombieCountDown = std::min(mZombieCountDown, 200 + aBonus);
 	}
 	if (mZombieCountDown == 5)
 	{
@@ -8004,10 +8104,29 @@ void Board::UpdateZombieSpawning()
 			}
 			else
 			{
-				mZombieCountDown = mApp->IsRelayRoomMatch()
-					? ActiveGameConfig::Int("waves.timing.intervalTicks", ZOMBIE_COUNTDOWN, 10, 100000) +
-						Rand(ActiveGameConfig::Int("waves.timing.jitterTicks", ZOMBIE_COUNTDOWN_RANGE, 1, 100000))
-					: ZOMBIE_COUNTDOWN + Rand(ZOMBIE_COUNTDOWN_RANGE);
+				int anInterval = aRelayMatch ? aBaseIntervalTicks() : ZOMBIE_COUNTDOWN;
+				if (aRelayMatch)
+				{
+					const int aWaveNumber = mCurrentWave + 1;
+					const int anEarlyCount = anEarlyWaveCount();
+					if (aSeat > 0 && aWaveNumber <= anEarlyCount)
+					{
+						anInterval += anIntervalBonus(anInterval, aWaveNumber, anEarlyCount);
+					}
+					if (aWaveNumber > anEarlyCount)
+					{
+						const double aProgress = std::clamp(static_cast<double>(mApp->mRelay->GetRoom().stage.progress), 0.0, 1.0);
+						const double aMinProgress = static_cast<float>(ActiveGameConfig::Number("waves.lateAssault.minProgress", 0.55, 0.0, 1.0));
+						if (aProgress >= aMinProgress)
+						{
+							const double aRamp = aMinProgress == 1.0 ? 1.0 : (aProgress - aMinProgress) / (1.0 - aMinProgress);
+							const double aReduction = ActiveGameConfig::Number("waves.lateAssault.intervalReduceMaxPercent", 20, 0, 90);
+							anInterval = static_cast<int>(anInterval * (1.0 - aRamp * aReduction / 100.0) + 0.5);
+						}
+					}
+				}
+				const int aJitter = aRelayMatch ? ActiveGameConfig::Int("waves.timing.jitterTicks", ZOMBIE_COUNTDOWN_RANGE, 1, 100000) : ZOMBIE_COUNTDOWN_RANGE;
+				mZombieCountDown = anInterval + Rand(aJitter);
 			}
 		}
 		if (HasEnemyHex(EnemyHex::LethalRelay))
@@ -8484,6 +8603,9 @@ void Board::Update()
 		return;
 
 	mEffectCounter++;
+	std::erase_if(mThrowLandingVisuals, [this](const ThrowLandingVisual& theLanding) {
+		return mEffectCounter - theLanding.tick >= ThrowLandingVisualTicks;
+	});
 	std::erase_if(mSoulBlastVisuals, [this](const SoulBlastVisual& theBlast) {
 		return mEffectCounter - theBlast.tick >= SoulBlastVisualTicks;
 	});
@@ -12779,7 +12901,11 @@ bool Board::HasConveyorBeltSeedBank()
 int Board::GetNumSeedsInBank()
 {
 	if (mApp->mAugmentTestActive)
-		return static_cast<int>(mApp->mAugmentTest.seeds.size());
+	{
+		const auto& aSeeds = mApp->mAugmentTest.seeds;
+		const int aCounterSlot = HasGiantTossArenaMutator() && std::ranges::none_of(aSeeds, IsGiantTossCounterSeed);
+		return static_cast<int>(aSeeds.size()) + aCounterSlot;
+	}
 
 	if (mApp->IsRelayRoomMatch())
 	{

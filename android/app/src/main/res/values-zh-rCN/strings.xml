@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">植物大战僵尸联机版</string>
-    <string name="bundled_resources_failed">无法解压游戏资源。请检查剩余存储空间，然后重新打开游戏。</string>
+    <string name="resource_preparation_failed">无法准备游戏资源。请确认应用存储可用且空间充足，然后重新打开游戏。</string>
     <string name="status_ready">游戏资源已就绪。</string>
     <string name="status_missing">未找到游戏资源。\n请导入 main.pak 和 properties/ 后继续。</string>
     <string name="section_import_resources">导入游戏资源</string>

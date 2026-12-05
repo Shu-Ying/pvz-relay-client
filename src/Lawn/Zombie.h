@@ -255,6 +255,7 @@ public:
 	int EnemyHexControlDuration(int theTicks) const;
 	float EnemyHexSlow(float theRatio) const;
 	float EnemyHexMoveMultiplier() const;
+	double GiantTossImpSpeedBonus() const;
 	bool EnemyHexFrenzy() const;
 	int ExtraHelmMaxHealth() const;
 	void InitializeEnemyHexes();
@@ -296,7 +297,10 @@ public:
 	float                           GetKnockbackDrawOffset() const;
 	bool                            IsBloverGustTarget();
 	void                            OnTallnutIntercept(Plant* thePlant);
-	void                            ApplyPlantStun(int theTicks);
+	static constexpr int MaxTallnutThrowStunTicks = 1000;
+	static constexpr float PlantStunStarScale = 0.55f;
+	bool                            GetPlantStunStarPosition(int theIndex, float& theX, float& theY);
+	void                            ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers = true);
 	void                            UpdateTorchwoodBiteDamage();
 	float                           GroundSlowMultiplier(float theMoveRatio) const;
 	bool                            ResistsInstantKill() const;

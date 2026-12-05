@@ -351,8 +351,22 @@ void SeedChooserScreen::InitRelayOpening()
 	if (aSavedOwned.empty())
 		aSavedOwned.assign(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds));
 	mRelayOwnedSeeds = aSavedOwned;
-
 	const auto& aRoom = mApp->mRelay->GetRoom();
+	if (mBoard->HasGiantTossArenaMutator())
+	{
+		const bool aHasBlover = std::ranges::find(aSavedOwned, SEED_BLOVER) != aSavedOwned.end();
+		const bool aHasUmbrella = std::ranges::find(aSavedOwned, SEED_UMBRELLA) != aSavedOwned.end();
+		mRelayLockedSeed = (aHasBlover == aHasUmbrella ? Rand(2) == 0 : aHasBlover) ? SEED_BLOVER : SEED_UMBRELLA;
+		const auto aSelf = std::ranges::find(aRoom.members, aRoom.self, &RelayClient::RoomMember::seat);
+		if (aSelf != aRoom.members.end() && !aSelf->loadoutCards.empty())
+		{
+			const auto aPrevious = aSelf->loadoutCards.back().first;
+			if (aPrevious == SEED_BLOVER || aPrevious == SEED_UMBRELLA)
+				mRelayLockedSeed = aPrevious;
+		}
+		Plant::PreloadPlantResources(mRelayLockedSeed);
+	}
+
 	mRelayPlantPicksTotal = aRoom.hasStage ? aRoom.stage.plantPicks : static_cast<int>(RelayOpeningPlantPicks);
 	mRelayPlantPicksRemaining = mRelayPlantPicksTotal;
 	mRelayAugmentRound = 1;
@@ -372,7 +386,7 @@ void SeedChooserScreen::InitRelayOpening()
 	for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (std::find(mRelayOwnedSeeds.begin(), mRelayOwnedSeeds.end(), aSeed) == mRelayOwnedSeeds.end())
+		if (!HasSeedForChooser(aSeed))
 			mRelayPlantPool.push_back(aSeed);
 	}
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
@@ -577,9 +591,37 @@ void SeedChooserScreen::AddRelayOpeningPlant(SeedType theSeed)
 	mRelayOpeningStage = RelayOpeningStage::Plant;
 }
 
+void SeedChooserScreen::PlaceRelayLockedSeed()
+{
+	if (mRelayLockedSeed == SEED_NONE)
+		return;
+	auto& aChosen = mChosenSeeds[mRelayLockedSeed];
+	aChosen.mSeedState = SEED_IN_BANK;
+	aChosen.mSeedIndexInBank = mBoard->mSeedBank->mNumPackets - 1;
+	GetSeedPositionInBank(aChosen.mSeedIndexInBank, aChosen.mX, aChosen.mY);
+	++mSeedsInBank;
+}
+
+static void DrawRelaySeedLock(Graphics* g, int x, int y)
+{
+	if (IMAGE_LOCK)
+		PvzpDrawImageScaledF(g, IMAGE_LOCK, x + 24, y + 3, 0.55f, 0.55f);
+}
+
+void SeedChooserScreen::DrawRelayLockedSeedIcon(Graphics* g)
+{
+	if (mRelayLockedSeed == SEED_NONE)
+		return;
+	int x, y;
+	GetSeedPositionInBank(mBoard->mSeedBank->mNumPackets - 1, x, y);
+	DrawRelaySeedLock(g, x, y);
+}
+
 void SeedChooserScreen::BeginRelayLoadout()
 {
 	SeedBank& aBank = *mBoard->mSeedBank;
+	const bool aLockedSeed = mRelayLockedSeed != SEED_NONE;
+	const bool aTemporarySeed = aLockedSeed && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end();
 	if (mApp->IsLanAugmentTest())
 	{
 		for (size_t i = 0; i < mRelayOwnedSeeds.size() && i < static_cast<size_t>(aBank.mNumPackets); ++i)
@@ -592,16 +634,23 @@ void SeedChooserScreen::BeginRelayLoadout()
 		ShowRelayReady();
 		return;
 	}
-	if (!HasSeedForChooser(SEED_IMITATER) && mRelayOwnedSeeds.size() <= static_cast<size_t>(aBank.mNumPackets))
+	if (!HasSeedForChooser(SEED_IMITATER) && mRelayOwnedSeeds.size() + aTemporarySeed <= static_cast<size_t>(aBank.mNumPackets))
 	{
-		for (size_t i = 0; i < mRelayOwnedSeeds.size(); ++i)
-			aBank.mSeedPackets[i].SetPacketType(mRelayOwnedSeeds[i], SEED_NONE);
+		int aSlot = 0;
+		for (const auto aSeed : mRelayOwnedSeeds)
+		{
+			if (aSeed != mRelayLockedSeed)
+				aBank.mSeedPackets[aSlot++].SetPacketType(aSeed, SEED_NONE);
+		}
+		if (aLockedSeed)
+			aBank.mSeedPackets[aBank.mNumPackets - 1].SetPacketType(mRelayLockedSeed, SEED_NONE);
 		ShowRelayReady();
 		return;
 	}
 
 	mRelayOpeningStage = RelayOpeningStage::Equip;
 	mStartButton->SetLabel(mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
+	PlaceRelayLockedSeed();
 	UpdateImitaterButton();
 }
 
@@ -611,6 +660,8 @@ bool SeedChooserScreen::CanConfirmRelayLoadout() const
 		return false;
 
 	int aRequiredSeeds = static_cast<int>(mRelayOwnedSeeds.size());
+	if (mRelayLockedSeed != SEED_NONE && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end())
+		++aRequiredSeeds;
 	if (HasSeedForChooser(SEED_IMITATER) && mChosenSeeds[SEED_IMITATER].mSeedState == SEED_PACKET_HIDDEN)
 		--aRequiredSeeds;
 	return mSeedsInBank == std::min(aRequiredSeeds, mBoard->mSeedBank->mNumPackets);
@@ -645,7 +696,7 @@ void SeedChooserScreen::ReopenRelayLoadout()
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
 		auto& aPacket = aBank.mSeedPackets[i];
-		if (aPacket.mPacketType != SEED_NONE)
+		if (aPacket.mPacketType != SEED_NONE && aPacket.mPacketType != mRelayLockedSeed)
 		{
 			auto& aChosen = mChosenSeeds[aPacket.mPacketType];
 			aChosen.mSeedState = SEED_IN_BANK;
@@ -655,6 +706,7 @@ void SeedChooserScreen::ReopenRelayLoadout()
 		}
 		aPacket.SetPacketType(SEED_NONE);
 	}
+	PlaceRelayLockedSeed();
 	UpdateImitaterButton();
 }
 
@@ -683,7 +735,8 @@ bool SeedChooserScreen::IsRelayDraft() const
 bool SeedChooserScreen::HasSeedForChooser(SeedType theSeedType) const
 {
 	if (mApp->IsRelayRoomMatch())
-		return std::find(mRelayOwnedSeeds.begin(), mRelayOwnedSeeds.end(), theSeedType) != mRelayOwnedSeeds.end();
+		return (mRelayLockedSeed != SEED_NONE && theSeedType == mRelayLockedSeed) ||
+			std::ranges::find(mRelayOwnedSeeds, theSeedType) != mRelayOwnedSeeds.end();
 	return mApp->HasSeedType(theSeedType);
 }
 
@@ -1145,6 +1198,8 @@ void SeedChooserScreen::SyncRelayLoadoutPreview()
 	std::string aPool, aPicked;
 	for (const auto aSeed : mRelayOwnedSeeds)
 		append(aPool, aSeed);
+	if (mRelayLockedSeed != SEED_NONE && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end())
+		append(aPool, mRelayLockedSeed);
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
 		SeedType aSeed = aBank.mSeedPackets[i].mPacketType;
@@ -1177,13 +1232,19 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
 	g->DrawImage(IMAGE_SEEDBANK, aBankWidth - 12, 0,
 		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
+	const auto& aCards = theMember.loadoutCards;
+	const bool aLockedSeed = mBoard->HasGiantTossArenaMutator() && !aCards.empty() &&
+		(aCards.back().first == SEED_BLOVER || aCards.back().first == SEED_UMBRELLA);
 	for (int i = 0; i < theMember.loadoutSlots; ++i)
 	{
 		const int x = mBoard->GetSeedPacketPositionX(i, theMember.loadoutSlots);
-		if (static_cast<size_t>(i) < theMember.loadoutCards.size())
+		const bool aLockedSlot = aLockedSeed && i == theMember.loadoutSlots - 1;
+		if (aLockedSlot || static_cast<size_t>(i) < aCards.size() - static_cast<size_t>(aLockedSeed))
 		{
-			const auto [aSeed, anImitater] = theMember.loadoutCards[i];
+			const auto [aSeed, anImitater] = aLockedSlot ? aCards.back() : aCards[i];
 			DrawSeedPacket(g, x, 8, aSeed, anImitater, 0, 255, true, false);
+			if (aLockedSlot)
+				DrawRelaySeedLock(g, x, 8);
 		}
 		else
 			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, x, 8);
@@ -1459,6 +1520,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
 	{
+		DrawRelayLockedSeedIcon(g);
 		const auto aStatus = GetRelayOpeningStatus();
 		const bool aCanCancel = CanCancelRelayReady();
 		if (aStatus.empty() || aCanCancel)
@@ -1552,6 +1614,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		}
 	}
 
+	DrawRelayLockedSeedIcon(g);
 	mStartButton->Draw(g);
 	mRandomButton->Draw(g);
 	mViewLawnButton->Draw(g);
@@ -1662,7 +1725,7 @@ void SeedChooserScreen::UpdateCursor()
 	if (aMouseSeedType != SEED_NONE)
 	{
 		ChosenSeed& aMouseChosenSeed = mChosenSeeds[aMouseSeedType];
-		if (aMouseChosenSeed.mSeedState == SEED_IN_BANK && aMouseChosenSeed.mCrazyDavePicked)
+		if (aMouseChosenSeed.mSeedState == SEED_IN_BANK && (aMouseChosenSeed.mCrazyDavePicked || aMouseSeedType == mRelayLockedSeed))
 			aMouseSeedType = SEED_NONE;
 	}
 
@@ -1851,16 +1914,23 @@ void SeedChooserScreen::OnStartButton()
 		if (mRelayOpeningStage == RelayOpeningStage::Ready)
 		{
 			if (mRelayDraftPending.empty())
+			{
+				if (mRelayLockedSeed != SEED_NONE)
+				{
+					mRelayLoadoutSendAt = 0;
+					SyncRelayLoadoutPreview();
+				}
 				mApp->ConfirmRelayReady();
+			}
 			return;
 		}
 		if (!CanConfirmRelayLoadout())
 			return;
 		SeedBank& aBank = *mBoard->mSeedBank;
-		for (int i = 0; i < mSeedsInBank; ++i)
+		for (int i = 0; i < aBank.mNumPackets; ++i)
 		{
-			const ChosenSeed& aSeed = mChosenSeeds[FindSeedInBank(i)];
-			aBank.mSeedPackets[i].SetPacketType(aSeed.mSeedType, aSeed.mImitaterType);
+			const auto aSeed = FindSeedInBank(i);
+			aBank.mSeedPackets[i].SetPacketType(aSeed, aSeed == SEED_NONE ? SEED_NONE : mChosenSeeds[aSeed].mImitaterType);
 		}
 		ShowRelayReady();
 		return;
@@ -2055,10 +2125,16 @@ void SeedChooserScreen::EnableStartButton(bool theEnabled)
 
 void SeedChooserScreen::ClickedSeedInBank(ChosenSeed& theChosenSeed)
 {
+	if (theChosenSeed.mSeedType == mRelayLockedSeed)
+	{
+		mApp->PlaySample(Sexy::SOUND_BUZZER);
+		mToolTip->FlashWarning();
+		return;
+	}
 	for (int anIndex = theChosenSeed.mSeedIndexInBank + 1; anIndex < mBoard->mSeedBank->mNumPackets; anIndex++)
 	{
 		SeedType aSeedType = FindSeedInBank(anIndex);
-		if (aSeedType != SEED_NONE)
+		if (aSeedType != SEED_NONE && aSeedType != mRelayLockedSeed)
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 			aChosenSeed.mTimeStartMotion = mSeedChooserAge;
@@ -2094,9 +2170,10 @@ void SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
 	theChosenSeed.mTimeEndMotion = mSeedChooserAge + 25;
 	theChosenSeed.mStartX = theChosenSeed.mX;
 	theChosenSeed.mStartY = theChosenSeed.mY;
-	GetSeedPositionInBank(mSeedsInBank, theChosenSeed.mEndX, theChosenSeed.mEndY);
+	const int aSlot = mSeedsInBank - (mRelayLockedSeed != SEED_NONE);
+	GetSeedPositionInBank(aSlot, theChosenSeed.mEndX, theChosenSeed.mEndY);
 	theChosenSeed.mSeedState = SEED_FLYING_TO_BANK;
-	theChosenSeed.mSeedIndexInBank = mSeedsInBank;
+	theChosenSeed.mSeedIndexInBank = aSlot;
 	mSeedsInFlight++;
 	mSeedsInBank++;
 
@@ -2144,6 +2221,10 @@ void SeedChooserScreen::ShowToolTip()
 				else if (SeedNotAllowedDuringTrial(aSeedType))
 				{
 					mToolTip->SetWarningText("[FULL_VERSION_ONLY]");
+				}
+				else if (aSeedType == mRelayLockedSeed)
+				{
+					mToolTip->SetWarningText(mApp->GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA_LOCKED", "Locked for this stage"));
 				}
 				else if (aChosenSeed.mSeedState == SEED_IN_BANK && aChosenSeed.mCrazyDavePicked)
 				{

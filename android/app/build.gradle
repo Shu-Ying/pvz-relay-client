@@ -83,7 +83,8 @@ def appVersionName = relayVersion ?: {
     }
 }()
 
-def signingPropertiesFile = rootProject.file('keystore.properties')
+def signingPropertiesPath = providers.environmentVariable('PVZ_RELAY_SIGNING_PROPERTIES').orNull
+def signingPropertiesFile = rootProject.file(signingPropertiesPath ?: 'keystore.properties')
 def signingKeys = [
     storeFile: 'PVZP_KEYSTORE_FILE',
     storePassword: 'PVZP_KEYSTORE_PASSWORD',
@@ -103,7 +104,9 @@ if (!useSigningEnvironment && signingPropertiesFile.isFile()) {
 }
 def missingSigningFields = signingValues.findAll { property, value -> !value?.trim() }.keySet()
 def signingFields = missingSigningFields.collect { useSigningEnvironment ? signingKeys[it] : it }.join(', ')
-def releaseKeystore = signingValues.storeFile?.trim() ? rootProject.file(signingValues.storeFile) : null
+def signingDirectory = useSigningEnvironment ? rootProject.projectDir : signingPropertiesFile.parentFile
+def releaseKeystore = signingValues.storeFile?.trim() ?
+    signingDirectory.toPath().resolve(signingValues.storeFile).normalize().toFile() : null
 
 def verifyAndroidSigning = tasks.register('verifyRelayAndroidSigning') {
     doLast {

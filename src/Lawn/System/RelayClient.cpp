@@ -2699,7 +2699,7 @@ struct RelayClient::State
 				delivery.hasBeenBounced = bounced != 0;
 				if (source == "umbrella" && delivery.bounceColumn == 5 && bounced)
 					delivery.bounceSource = ZombieBounceSource::Umbrella;
-				else if (source == "blover" && delivery.bounceColumn == 6 && bounced && delivery.kind == ZOMBIE_IMP)
+				else if (source == "blover" && delivery.bounceColumn == 6 && bounced)
 					delivery.bounceSource = ZombieBounceSource::Blover;
 				else if (source != "none" || delivery.bounceColumn != 0)
 					return false;

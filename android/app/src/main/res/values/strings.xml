@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">植物大战僵尸联机版</string>
-    <string name="bundled_resources_failed">Could not unpack game resources. Check available storage and reopen the game.</string>
+    <string name="resource_preparation_failed">Could not prepare game resources. Check that app storage is available and has enough space, then reopen the game.</string>
 
     <!-- ResourceImportActivity -->
     <string name="status_ready">Game resources found. Ready to play!</string>

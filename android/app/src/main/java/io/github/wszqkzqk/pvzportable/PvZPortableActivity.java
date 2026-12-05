@@ -22,6 +22,7 @@
 package io.github.wszqkzqk.pvzportable;
 
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -33,6 +34,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.RelativeLayout;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
@@ -41,15 +43,16 @@ import androidx.core.content.FileProvider;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.io.IOException;
 
 public class PvZPortableActivity extends SDLActivity {
     private static final String TAG = "PvZPortable";
     private OnBackInvokedCallback mBackCallback;
+    private File resourceDir;
+    private File saveDir;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        Log.i(TAG, "Resource dir: " + getIntent().getStringExtra(GameLaunchActivity.RESOURCE_DIR));
-        Log.i(TAG, "App data dir: " + getExternalFilesDir(null));
         super.onCreate(savedInstanceState);
         hideSystemUI();
         setupImeLayoutAdjustment();
@@ -137,9 +140,35 @@ public class PvZPortableActivity extends SDLActivity {
     }
 
     @Override
+    protected void main() {
+        // SDL calls this on its game thread, including when Android restores this activity.
+        // Complete resource preparation before SDLActivity.main() invokes SDL_main.
+        try {
+            saveDir = GameLaunchActivity.requireExternalDirectory(this);
+            if (BuildConfig.BUNDLED_GAME_RESOURCES) {
+                resourceDir = GameLaunchActivity.installBundledResources(this);
+            } else {
+                if (!GameLaunchActivity.hasImportedResources(saveDir)) {
+                    runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                        R.string.status_missing, Toast.LENGTH_LONG).show());
+                    return;
+                }
+                resourceDir = saveDir;
+            }
+        } catch (IOException | PackageManager.NameNotFoundException e) {
+            Log.e(TAG, "Cannot start game; external directory: " + saveDir
+                + "; internal directory: " + getNoBackupFilesDir(), e);
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                R.string.resource_preparation_failed, Toast.LENGTH_LONG).show());
+            return;
+        }
+        Log.i(TAG, "Resource directory: " + resourceDir + "; save directory: " + saveDir);
+        if (!isFinishing() && !isDestroyed()) super.main();
+    }
+
+    @Override
     protected String[] getArguments() {
-        String resources = getIntent().getStringExtra(GameLaunchActivity.RESOURCE_DIR);
-        return resources != null ? new String[]{"-resdir", resources} : super.getArguments();
+        return new String[]{"-resdir", resourceDir.getAbsolutePath(), "-savedir", saveDir.getAbsolutePath()};
     }
 
     @Override

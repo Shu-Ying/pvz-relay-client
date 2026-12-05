@@ -1824,7 +1824,7 @@ static void SyncTorchwoodTallnutCombat(PortableSaveContext& theContext, Zombie& 
 	if (theContext.mReading)
 	{
 		theZombie.mPlantStunTimer = std::clamp(theZombie.mPlantStunTimer, 0,
-			std::max({TallnutStars::InterceptStunDuration, PumpkinStars::BreakStunDuration, MagnetShroomStars::ScrapStunDuration}));
+			Zombie::MaxTallnutThrowStunTicks);
 		theZombie.mTorchwoodBiteTicks = std::clamp(theZombie.mTorchwoodBiteTicks, 0, TorchwoodStars::BiteDamageInterval - 1);
 	}
 }

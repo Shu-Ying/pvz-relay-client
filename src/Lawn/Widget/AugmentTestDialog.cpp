@@ -5,6 +5,7 @@
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "../Board.h"
 #include "../LawnCommon.h"
+#include "../SeedPacket.h"
 #include "../Zombie.h"
 #include "GameButton.h"
 #include "widget/WidgetManager.h"
@@ -26,11 +27,14 @@ const Rect Map(34, 110, 294, 39), Sun(352, 110, 326, 39), Stars(34, 159, 294, 39
 const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(520, 218, 158, 39);
 const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
 const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
-Rect StageOption(int i) { return Rect(34 + (i / 4) * 332, 136 + (i % 4) * 48, 312, 42); }
+const Rect NoSeedCooldown(34, 377, 294, 39);
+constexpr int StageRows = 5;
+Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 136 + (i % StageRows) * 48, 312, 42); }
 const Rect MovePortals(366, 336, 312, 48);
 constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
 	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
-	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox};
+	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox,
+	AugmentTestStage::GiantTossArena};
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -84,6 +88,7 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::VaseDrop: return app.GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
 	case AugmentTestStage::RandomProjectiles: return app.GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
 	case AugmentTestStage::BlindBox: return app.GetString("RELAY_MUTATOR_BLIND_BOX", "Zombie Blind Box");
+	case AugmentTestStage::GiantTossArena: return app.GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion");
 	}
 	return {};
 }
@@ -174,8 +179,11 @@ void AugmentTestDialog::Draw(Graphics* g)
 		const int aColumn = aSetup.graveColumn + 1;
 		aButton(GraveColumn, std::vformat(mApp->GetString("HEX_TEST_GRAVE_COLUMN", "Gravestone column {}"), std::make_format_args(aColumn)));
 		aButton(SpawnGrave, mApp->GetString("HEX_TEST_SPAWN_GRAVE", "Spawn gravestone"), aSolo || aLan);
+		aButton(NoSeedCooldown, aSetup.noSeedCooldown ?
+			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_ON", "No seed cooldown: On") :
+			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_OFF", "No seed cooldown: Off"));
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
-			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 396);
+			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
 	}
 	else if (mTab == Tab::Stage)
 	{
@@ -189,7 +197,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 		}
 		const auto aSelected = StageName(*mApp, aSetup.stage);
 		aText(std::vformat(mApp->GetString("HEX_TEST_STAGE_SELECTED", "Selected: {}"),
-			std::make_format_args(aSelected)), 373, 255);
+			std::make_format_args(aSelected)), 35, 413);
 		if (aSolo && mApp->mBoard->HasRelayPortalMutator())
 			aButton(MovePortals, mApp->GetString("HEX_TEST_STAGE_MOVE_PORTALS", "Simulate flag-wave relocation"));
 	}
@@ -237,7 +245,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 	}
 
 	if (!mNotice.empty())
-		aText(mNotice, 34, mTab == Tab::Battle ? 419 : 455, Color(255, 207, 126));
+		aText(mNotice, 34, mTab == Tab::Battle ? 452 : 455, Color(255, 207, 126));
 	if (aLan)
 		aButton(Start, mApp->GetString("HEX_TEST_LAN_APPLY", "Apply to my lawn"), !aSetup.seeds.empty());
 	else
@@ -391,6 +399,12 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			aSetup.graveColumn = aCycle(aSetup.graveColumn, MAX_GRID_SIZE_X);
 		else if (aLeft && (aSolo || aLan) && SpawnGrave.Contains(p))
 			SpawnGravestone();
+		else if (aLeft && NoSeedCooldown.Contains(p))
+		{
+			aSetup.noSeedCooldown = !aSetup.noSeedCooldown;
+			if (aSolo && aSetup.noSeedCooldown)
+				mApp->mBoard->mSeedBank->RefreshAllPackets();
+		}
 		else if (aLeft && aSolo && Pause.Contains(p))
 		{
 			mApp->mAugmentTestPaused = !mApp->mAugmentTestPaused;

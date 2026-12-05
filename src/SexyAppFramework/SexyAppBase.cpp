@@ -47,6 +47,32 @@
 
 #include <SDL3/SDL.h>
 
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+#include <android/log.h>
+#include <cerrno>
+
+static void LogAndroidResourceFailure(const std::string& path, int error, const char* detail)
+{
+	__android_log_print(ANDROID_LOG_ERROR, "PvZPortable", "%s: %s (errno=%d)", detail, path.c_str(), error);
+	const auto root = Sexy::PathFromU8(Sexy::GetResourceFolder());
+	for (const auto& directory : {root, root / "properties"})
+	{
+		std::error_code ec;
+		std::string entries;
+		for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec))
+		{
+			if (!entries.empty())
+				entries += ", ";
+			entries += Sexy::PathToU8(it->path().filename());
+			if (entries.size() >= 3000)
+				break;
+		}
+		__android_log_print(ANDROID_LOG_ERROR, "PvZPortable", "Directory %s: [%s] (listing error=%d)",
+			Sexy::PathToU8(directory).c_str(), entries.c_str(), ec.value());
+	}
+}
+#endif
+
 #ifdef __SWITCH__
 #include <switch.h>
 #include <locale>
@@ -2959,8 +2985,18 @@ bool SexyAppBase::LoadProperties()
 
 void SexyAppBase::LoadResourceManifest()
 {
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+	errno = 0;
+#endif
 	if (!mResourceManager->ParseResourcesFile("properties/resources.xml"))
+	{
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+		const int aResourceError = errno;
+		LogAndroidResourceFailure(GetResourcePath("properties/resources.xml"), aResourceError,
+			mResourceManager->GetErrorText().c_str());
+#endif
 		ShowResourceError(true);
+	}
 }
 
 void SexyAppBase::ShowResourceError(bool doExit)
@@ -3323,7 +3359,17 @@ void SexyAppBase::Init()
 		SetResourceFolder(mResourceDir);
 	}
 
-	gPakInterface->AddPakFile(GetResourcePath("main.pak"));
+	const auto aPakPath = GetResourcePath("main.pak");
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+	errno = 0;
+	if (!gPakInterface->AddPakFile(aPakPath))
+	{
+		const int aPakError = errno;
+		LogAndroidResourceFailure(aPakPath, aPakError, "Could not mount main.pak");
+	}
+#else
+	gPakInterface->AddPakFile(aPakPath);
+#endif
 
 	// Set up demo recording stuff
 	if (mPlayingDemoBuffer) // must load before any demo-synced ops

@@ -51,7 +51,18 @@
 
 static float gFlowerCenter[3][2] = { { 765.0f, 483.0f }, { 663.0f, 455.0f }, { 701.0f, 439.0f } };
 static const Rect AugmentTestEntry(170, 536, 222, 43);
-static const Rect UpdateEntry(16, 536, 148, 43);
+
+static int VersionLabelX(const std::string& theVersion)
+{
+	return BOARD_WIDTH - 12 - Sexy::FONT_BRIANNETOD16->StringWidth(theVersion);
+}
+
+static Rect UpdateEntryRect(const std::string& theLabel, const std::string& theVersion)
+{
+	const int aWidth = GetStoneButtonWidth(148, theLabel);
+	const int aHeight = Sexy::IMAGE_BUTTON_LEFT->mHeight;
+	return Rect(VersionLabelX(theVersion) - 12 - aWidth, BOARD_HEIGHT - aHeight, aWidth, aHeight);
+}
 
 void GameSelectorOverlay::Draw(Graphics* g)
 {
@@ -607,11 +618,20 @@ void GameSelector::Draw(Graphics* g)
 	if (mApp->HasOptionalUpdate() &&
 		mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0)
 	{
-		const auto& aEntry = UpdateEntry;
-		const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 		const auto aLabel = mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available");
+		const Rect aEntry = UpdateEntryRect(aLabel, mApp->mProductVersion);
+		const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 		DrawStoneButton(g, aEntry.mX, aEntry.mY, aEntry.mWidth, aEntry.mHeight, false, aEntry.Contains(aMouse), aLabel);
 	}
+
+	const auto& aVersion = mApp->mProductVersion;
+	const int aVersionX = VersionLabelX(aVersion);
+	const int aVersionY = BOARD_HEIGHT - 16;
+	g->SetFont(Sexy::FONT_BRIANNETOD16);
+	g->SetColor(Color::Black);
+	g->DrawString(aVersion, aVersionX + 1, aVersionY + 1);
+	g->SetColor(Color(255, 245, 200));
+	g->DrawString(aVersion, aVersionX, aVersionY);
 }
 
 void GameSelector::DrawOverlay(Graphics* g)
@@ -1198,7 +1218,8 @@ void GameSelector::MouseDown(int x, int y, int theClickCount)
 		return;
 	}
 	if (theClickCount > 0 && mApp->HasOptionalUpdate() &&
-		CanRevealAugmentTest() && UpdateEntry.Contains(x, y))
+		CanRevealAugmentTest() &&
+		UpdateEntryRect(mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available"), mApp->mProductVersion).Contains(x, y))
 	{
 		mApp->ShowRelayUpdateDialog();
 		return;

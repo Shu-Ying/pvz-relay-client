@@ -56,7 +56,7 @@ inline constexpr std::array EnemyHexDefinitions{
 	EnemyHexDefinition{"lethal_relay", 3, "RELAY_ENEMY_HEX_LETHAL_RELAY", "Lethal Relay", "RELAY_ENEMY_HEX_LETHAL_RELAY_DESC", "Relay adds a 1100 HP metal helmet or refills outer armor, plus a one-time 25% speed boost. Wave intervals -12%."},
 	EnemyHexDefinition{"steel_reinforcement", 3, "RELAY_ENEMY_HEX_STEEL_REINFORCEMENT", "Steel Reinforcement", "RELAY_ENEMY_HEX_STEEL_REINFORCEMENT_DESC", "Eligible enemies have a 35% chance for extra armor on flag and every third wave. Thrown imps get a 1100 HP helmet."},
 	EnemyHexDefinition{"jack_death_box", 2, "RELAY_ENEMY_HEX_JACK_DEATH_BOX", "Death Box", "RELAY_ENEMY_HEX_JACK_DEATH_BOX_DESC", "Defeated Jack-in-the-Box Zombies detonate their box when they fall. Ash attacks, swallowing and mowers prevent the blast."},
-	EnemyHexDefinition{"gargantuar_ally_throw", 3, "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW", "Ally Toss", "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW_DESC", "Low-health Gargantuars throw a nearby ally ahead. Gargantuars can do this once, and red-eye Gargantuars can do it twice with a cooldown."},
+	EnemyHexDefinition{"gargantuar_ally_throw", 3, "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW", "Ally Toss", "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW_DESC", "Low-health Gargantuars can also throw eligible special zombies in their lane."},
 };
 
 inline int FindEnemyHex(std::string_view theId)
