@@ -40,7 +40,7 @@ bool IsFieldPerk(RelayPerkEffect effect)
 {
 	using enum RelayPerkEffect;
 	return effect != FallingSunRate && effect != SeedCooldown && effect != Hoarding && effect != CherryCheapPowder &&
-		effect != ThreepeaterLightweight && effect != TangleKelpCheapWeed && effect != SuperGlove;
+		effect != ThreepeaterLightweight && effect != TangleKelpCheapWeed && effect != SuperGlove && effect != RelayPerkEffect::SlotMachine && effect != RelayPerkEffect::DoubleMagazine && effect != RelayPerkEffect::Reserve;
 }
 
 uint16_t StatusNumber(int number)
@@ -121,6 +121,8 @@ std::vector<PlantEntry> Capture(Board& board)
 		int tapDanceTicks = 0;
 		if (const int rate = attacks ? board.TapDanceAttackPercent(*plant, &tapDanceTicks) : 0; rate > 0 && tapDanceTicks > 0)
 			add(TapDance, rate, 0, tapDanceTicks);
+		if (plant->mSlotMachinePercent > 0)
+			add(SlotMachine, plant->mSlotMachinePercent);
 		const int stars = board.ActivePlantStarLevel(seed, plant->mStarLevelOverride);
 		for (int tier = 1; tier <= stars; ++tier)
 			add(Star, tier);
@@ -129,8 +131,7 @@ std::vector<PlantEntry> Capture(Board& board)
 			const auto& definition = *held.definition;
 			if (!IsFieldPerk(definition.effect) ||
 				(definition.effect == RelayPerkEffect::PlantRate && !attacks && !produces) ||
-				(definition.effect == RelayPerkEffect::ChosenOne && plant->ChosenBonus() <= 0) ||
-				(definition.effect == RelayPerkEffect::SlotMachine && plant->mSlotMachinePercent <= 0))
+				(definition.effect == RelayPerkEffect::ChosenOne && plant->ChosenBonus() <= 0))
 				continue;
 			const bool evolved = seed == SEED_GATLINGPEA && plant->mRepeaterKillCount > 0 &&
 				definition.effect == RelayPerkEffect::RepeaterGatlingRehearsal;
@@ -378,6 +379,8 @@ EffectText Describe(LawnApp& app, const PlantEntry& plant, const Effect& effect,
 	case Star:
 		return {Fill(app, "PLANT_STATUS_STAR", "{VALUE}-star effect", effect),
 			GetAlmanacStarRewardText(&app, plant.seed, effect.value - 1)};
+	case SlotMachine: return row("PLANT_STATUS_SLOT_MACHINE", "Slot Machine / +{VALUE}% damage",
+		"PLANT_STATUS_DAMAGE", "+{VALUE}% damage");
 	case Perk: return DescribePerk(app, plant, effect, showDetails);
 	case Count: return {};
 	}
@@ -427,13 +430,14 @@ void Board::DrawPlantStatus(Graphics* g)
 	const auto entries = VisibleEntries(*this);
 	const auto* selected = Selected(*this, entries);
 	const Point mouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	const bool aDriftwoodHovered = mWidgetManager->mMouseIn && IsDriftwoodUnderPointer(mouse.mX, mouse.mY);
 	Graphics draw(*g);
 	for (auto remaining = entries; !remaining.empty(); )
 	{
 		const auto cell = TakeCell(remaining);
 		const auto& plant = cell.front();
 		if ((mApp->mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
-			(mWidgetManager->mMouseIn && CellTarget(plant).Contains(mouse.mX, mouse.mY)) ||
+			(mWidgetManager->mMouseIn && !aDriftwoodHovered && CellTarget(plant).Contains(mouse.mX, mouse.mY)) ||
 			(selected && SameCell(plant, *selected)))
 		{
 			const auto badge = Badge(plant);
@@ -444,7 +448,7 @@ void Board::DrawPlantStatus(Graphics* g)
 			PvzpDrawString(&draw, "i", badge.mX + 10, badge.mY + 15, FONT_BRIANNETOD12, Color(255, 236, 178), DS_ALIGN_CENTER);
 		}
 	}
-	if (!selected)
+	if (!selected || aDriftwoodHovered)
 		return;
 	const auto cell = std::ranges::find_if(entries, [&](const auto& entry) { return SameCell(*selected, entry); });
 	const auto panel = Panel(*this, *cell);

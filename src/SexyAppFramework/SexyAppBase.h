@@ -171,6 +171,8 @@ public:
 	int						mRelaxUpdateBacklogCount; // app doesn't try to catch up for this many frames
 	int						mPreferredX;
 	int						mPreferredY;
+	int						mWindowedWidth = 0;
+	int						mWindowedHeight = 0;
 	int						mWidth;
 	int						mHeight;
 	int						mFullscreenBits;

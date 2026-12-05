@@ -82,6 +82,8 @@ private:
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkOptions{};
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkReplacements{};
 	std::array<SeedType, 3> mRelayPlantOptions{};
+	uint64_t mRelayPlantPreviewSendAt = 0;
+	void SyncRelayPlantPreview();
 	std::vector<const RelayPerkDefinition*> mRelayPerkPool;
 	const RelayPerkDefinition* mRelaySelectedPerk = nullptr;
 	RelayPerkQuality mRelayPerkQuality = RelayPerkQuality::None;
@@ -100,7 +102,6 @@ private:
 	std::vector<SeedType> mRelayOwnedSeeds;
 	SeedType mRelayLockedSeed = SEED_NONE;
 	void PlaceRelayLockedSeed();
-	void DrawRelayLockedSeedIcon(Graphics* g);
 	int mRelayPressedOption = -1;
 	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;

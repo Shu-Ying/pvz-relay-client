@@ -1,5 +1,7 @@
 #pragma once
 
+#include <span>
+
 #include "Lawn/Board.h"
 #include "GameConstants.h"
 
@@ -11,7 +13,7 @@ inline constexpr int FogPeriod = 4500; // LCM of the two fog animation periods.
 inline constexpr int FogLeftMin = 4;
 inline constexpr int FogLeftMax = 6;
 inline constexpr int MaxFogOffset = 1065 - FogLeftMin * LAWN_TILE_WIDTH;
-inline constexpr int LightningDarkAlpha = 242;
+inline constexpr int LightningDarkAlpha = 255;
 inline constexpr int AcidRainMaxAlpha = 39;
 
 using FogGrid = int[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y + 1];
@@ -34,6 +36,19 @@ inline int FogRowY(int row, bool accelerated)
     return row * 85 + (accelerated ? 20 : 23);
 }
 
+struct Snow
+{
+    bool frozenPool = false;
+    int phase = 0;
+    int fade = 0;
+    int slideTicks = 0;
+    int columns = 0;
+    std::vector<Sexy::Point> warmCells;
+};
+
+void DrawSnowGround(Sexy::Graphics* g, bool night, bool pool, const Snow& snow);
+void DrawSnowfall(Sexy::Graphics* g, const Snow& snow);
+
 struct Rain
 {
     int shade = 0;
@@ -44,5 +59,5 @@ int FogMaxAlpha(int column, int left);
 void ClearFogAroundPlant(FogGrid& grid, const Fog& fog, SeedType seed, int column, int row, int bonus, int amount);
 void DrawFog(Sexy::Graphics* g, const Fog& fog, const FogGrid& grid, const FogLooks& looks, bool accelerated);
 void DrawAcidRain(Sexy::Graphics* g, const Rain& rain);
-void DrawLightning(Sexy::Graphics* g, int darkAlpha);
+void DrawLightning(Sexy::Graphics* g, int darkAlpha, std::span<const Sexy::Point> lights);
 }

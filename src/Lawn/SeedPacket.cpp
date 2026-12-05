@@ -42,6 +42,87 @@ int SeedPacket::RelaySlotMachineFlipOffset() const
 {
 	return mHeight * mSlotMachineFlipTicks / RelaySlotMachineFlipDuration;
 }
+RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
+{
+	if (mIndex < 0 || mIndex >= 3 || !mApp->UsesRelayCombatRules() ||
+		(mIndex == mBoard->mSeedBank->mNumPackets - 1 &&
+		(mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight())))
+		return {};
+	return mApp->GetRelayPerks().SlotMachineBonus(mIndex);
+}
+
+int SeedPacket::PlantingCost() const
+{
+	const int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+	const auto aBonus = GetRelaySlotMachineBonus();
+	if (aBonus.slotCount == 0 || (mBoard->HasFullPool() && mPacketType == SEED_LILYPAD))
+		return aCost;
+	if (mSlotMachineJackpot)
+		return 0;
+	return static_cast<int>(static_cast<int64_t>(aCost) * (100 - aBonus.sunDiscountPercent) / 500) * 5;
+}
+
+bool SeedPacket::PlantingRequirementsMet() const
+{
+	const auto aSeed = mPacketType == SEED_IMITATER ? mImitaterType : mPacketType;
+	return (Plant::IsUpgrade(aSeed) && GetRelaySlotMachineBonus().slotCount > 0) ||
+		mBoard->PlantingRequirementsMet(aSeed);
+}
+
+void SeedPacket::ResetRelaySlotMachine()
+{
+	mSlotMachineFlipTicks = 0;
+	mSlotMachineIdleTicks = 0;
+	mSlotMachineJackpot = false;
+	mSlotMachineGuaranteedPurple = false;
+}
+
+void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple)
+{
+	const bool aPool = mBoard->StageHasPool();
+	const bool aFog = mBoard->StageHasFog();
+	const bool aRoof = mBoard->StageHasRoof();
+	const bool aGraves = mBoard->StageHasGraveStones() || mBoard->GetGraveStoneCount() > 0;
+	bool aSleepingMushroom = false;
+	for (Plant* aPlant : mBoard->mPlants)
+	{
+		if (aPlant->mIsAsleep && mBoard->CoffeeTargetAt(aPlant->mPlantCol, aPlant->mRow) == aPlant)
+		{
+			aSleepingMushroom = true;
+			break;
+		}
+	}
+
+	std::array<SeedType, NUM_SEEDS_IN_CHOOSER> aCandidates{};
+	int aCount = 0;
+	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
+	{
+		const auto aSeed = static_cast<SeedType>(i);
+		if (aSeed == SEED_IMITATER || (!aPool && (Plant::IsAquatic(aSeed) || aSeed == SEED_CATTAIL)) ||
+			(!aGraves && aSeed == SEED_GRAVEBUSTER) || (!aFog && aSeed == SEED_PLANTERN) ||
+			(!aRoof && aSeed == SEED_FLOWERPOT) ||
+			(aRoof && (aSeed == SEED_SPIKEWEED || aSeed == SEED_SPIKEROCK)) ||
+			(!aSleepingMushroom && aSeed == SEED_INSTANT_COFFEE) ||
+			(theGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
+			continue;
+		if (aSeed != mPacketType)
+			aCandidates[aCount++] = aSeed;
+	}
+
+	mSlotMachineIdleTicks = 0;
+	if (aCount == 0)
+		return;
+	const auto aNewSeed = aCandidates[Rand(aCount)];
+	Plant::PreloadPlantResources(aNewSeed);
+	mSlotMachinePreviousSeed = mPacketType;
+	mSlotMachinePreviousImitater = mImitaterType;
+	mSlotMachineFlipTicks = RelaySlotMachineFlipDuration;
+	mPacketType = aNewSeed;
+	mImitaterType = SEED_NONE;
+	mSlotMachineGuaranteedPurple = theGuaranteedPurple;
+	mSlotMachineJackpot = theBonus.jackpotPercent > 0 && Rand(100) < theBonus.jackpotPercent;
+}
+
 constexpr const int CONVEYOR_SPEED = 4;
 
 SeedPacket::SeedPacket()
@@ -146,9 +227,44 @@ void SeedPacket::Activate()
 	mActive = true;
 }
 
+int SeedPacket::MagazineCapacity() const
+{
+	if (mIndex == 3 && (mBoard->HasFullPool() || mBoard->HasFrozenPool()))
+		return 1;
+	return mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().MagazineCapacity(mIndex, mBoard->mSeedBank->mNumPackets) : 1;
+}
+
+int SeedPacket::MagazineProgress() const
+{
+	return mRefreshTime > 0 ? std::clamp(100 * mRefreshCounter / mRefreshTime, 0, 100) : 0;
+}
+
+void SeedPacket::StartMagazineRecharge()
+{
+	const auto aSeed = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
+	mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType),
+		aSeed, mPacketType == SEED_IMITATER, 0, mIndex);
+	mRefreshCounter = 0;
+	mRefreshing = true;
+}
+
+void SeedPacket::InitMagazine()
+{
+	if (mMaxCharges == 2 || MagazineCapacity() < 2)
+		return;
+	mMaxCharges = 2;
+	mCharges = mActive ? 1 : 0;
+	if (!mRefreshing)
+		StartMagazineRecharge();
+}
+
 void SeedPacket::Deactivate()
 {
+	if (mPacketType != SEED_NONE && mApp->mGameScene == GameScenes::SCENE_PLAYING)
+		InitMagazine();
 	mActive = false;
+	if (mMaxCharges == 2)
+		return;
 	mRefreshCounter = 0;
 	mRefreshTime = 0;
 	mRefreshing = false;
@@ -181,7 +297,38 @@ void SeedPacket::Update()
 		FlashIfReady();
 	}
 
-	if (!mActive && mRefreshing)
+	if (mApp->UsesRelayCombatRules() && mActive && !mRefreshing)
+	{
+		const auto aBonus = GetRelaySlotMachineBonus();
+		if (aBonus.slotCount > 0 && ++mSlotMachineIdleTicks >= aBonus.idleTicks)
+			RerollRelaySlotMachine(aBonus, mSlotMachineGuaranteedPurple);
+	}
+
+	InitMagazine();
+	if (mMagazineSlideTicks > 0)
+		--mMagazineSlideTicks;
+	if (mMagazineBurstTicks > 0)
+		--mMagazineBurstTicks;
+
+	if (mMaxCharges == 2)
+	{
+		if (mCharges < mMaxCharges &&
+			(++mRefreshCounter >= mRefreshTime || mApp->HasAugmentTestNoSeedCooldown()))
+		{
+			if (++mCharges == 1)
+			{
+				Activate();
+				FlashIfReady();
+				StartMagazineRecharge();
+			}
+			else
+			{
+				mRefreshing = false;
+				mMagazineBurstTicks = 20;
+			}
+		}
+	}
+	else if (!mActive && mRefreshing)
 	{
 		mRefreshCounter++;
 		if (mApp->HasAugmentTestNoSeedCooldown() || mRefreshCounter > mRefreshTime ||
@@ -296,7 +443,7 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 	}
 }
 
-void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost)
+void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost, int theCostOverride, bool theMagazineTexture, bool theFreeSeedDrop)
 {
 	SeedType aSeedType = theSeedType;
 	if (aSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
@@ -315,7 +462,7 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 		g->SetColorizeImages(true);
 	}
 
-	int aPacketBackground =
+	int aPacketBackground = theFreeSeedDrop ? 2 :
 		theSeedType == SeedType::SEED_IMITATER ? 0 :
 		(Plant::IsUpgrade(aSeedType) || aSeedType == SEED_GATLINGPEA || aSeedType == SEED_TWINSUNFLOWER ||
 			aSeedType == SEED_GLOOMSHROOM || aSeedType == SEED_CATTAIL || aSeedType == SEED_WINTERMELON ||
@@ -334,6 +481,16 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	else
 	{
 		PvzpDrawImageCelScaledF(g, Sexy::IMAGE_SEEDS, x, y, aPacketBackground, 0, g->mScaleX, g->mScaleY);
+	}
+
+	if (theMagazineTexture)
+	{
+		Graphics aTexture(*g);
+		const int aX = static_cast<int>(x), aY = static_cast<int>(y);
+		aTexture.ClipRect(aX + 2, aY + 2, SEED_PACKET_WIDTH - 4, SEED_PACKET_HEIGHT - 4);
+		aTexture.SetColor(Color(255, 217, 133, 30));
+		for (int i = -SEED_PACKET_HEIGHT; i < SEED_PACKET_WIDTH; i += 5)
+			aTexture.DrawLine(aX + i, aY + SEED_PACKET_HEIGHT, aX + i + SEED_PACKET_HEIGHT, aY);
 	}
 
 	float aScale = 0.5f;
@@ -579,7 +736,9 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	if (theDrawCost)
 	{
 		std::string aCostStr;
-		if (theExtraCost)
+		if (theCostOverride >= 0)
+			aCostStr = std::to_string(theCostOverride + theExtraCost);
+		else if (theExtraCost)
 		{
 			aCostStr = std::to_string(gLawnApp->mBoard->GetCurrentPlantCost(theSeedType, theImitaterType) + theExtraCost);
 		}
@@ -625,10 +784,34 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	g->SetColorizeImages(false);
 }
 
+int SeedPacket::CooldownTenths() const
+{
+	if (mPacketType == SEED_NONE || !mRefreshing || (mMaxCharges == 2 ? mCharges > 0 : mActive))
+		return 0;
+	// Round up so the display never reads 0.0 while the slot is still cooling down.
+	const int remaining = std::max(0, mRefreshTime - mRefreshCounter);
+	return remaining / 10 + (remaining % 10 != 0);
+}
+
+void DrawSeedCooldown(Graphics* g, int x, int y, int tenths)
+{
+	if (tenths <= 0)
+		return;
+	const auto text = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+	const int center = x + SEED_PACKET_WIDTH / 2;
+	const int baseline = y + SEED_PACKET_HEIGHT / 2 + 5;
+	PvzpDrawString(g, text, center + 1, baseline + 1, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
+	PvzpDrawString(g, text, center, baseline, FONT_CONTINUUMBOLD14, Color::White, DS_ALIGN_CENTER);
+}
+
 void SeedPacket::Draw(Graphics* g)
 {
+	const bool aMagazine = mMaxCharges == 2 && mApp->mGameScene == GameScenes::SCENE_PLAYING;
+	if (aMagazine && mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+		mBoard->mCursorObject->mSeedBankIndex == mIndex)
+		return;
 	float aPercentDark = 0.0f;
-	if (!mActive)
+	if (mMaxCharges == 2 ? mCharges == 0 : !mActive)
 	{
 		if (mRefreshTime == 0)
 		{
@@ -701,8 +884,8 @@ void SeedPacket::Draw(Graphics* g)
 		{
 			aPercentDark = 0.0f;
 		}
-		else if ((aDrawCost && !mBoard->CanTakeSunMoney(mBoard->GetCurrentPlantCost(mPacketType, mImitaterType))) ||
-			aPercentDark > 1.0f || !mBoard->PlantingRequirementsMet(aUseSeedType))
+		else if ((aDrawCost && !mBoard->CanTakeSunMoney(PlantingCost())) ||
+			aPercentDark > 1.0f || !PlantingRequirementsMet())
 		{
 			aGrayness = 128;
 		}
@@ -715,22 +898,117 @@ void SeedPacket::Draw(Graphics* g)
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY - mHeight, mSlotMachinePreviousSeed, mSlotMachinePreviousImitater,
 				aPercentDark, aGrayness, aDrawCost, true);
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget ? RelayClient::PlantGiftFee : 0);
+				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost());
 		}
 		else
 		{
-			DrawSeedPacket(g, mOffsetX, 0.0f, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget ? RelayClient::PlantGiftFee : 0);
+			if (aMagazine)
+				DrawMagazineCardBack(g, mOffsetX, 0, mPacketType, mImitaterType, mCharges, mMagazineSlideTicks, mMagazineBurstTicks);
+			DrawSeedPacket(g, mOffsetX, aMagazine && mMagazineBurstTicks > 14 ? -1.0f : 0.0f,
+				mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
+				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine);
 		}
+		const bool aSlotMachine = GetRelaySlotMachineBonus().slotCount > 0;
 		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
 			mBoard->mChosenSeedSlot == mIndex && mBoard->ChosenPlantBonusPercent(aUseSeedType) > 0,
-			mApp->UsesRelayCombatRules() && mApp->GetRelayPerks().SlotMachineBonus(mIndex).damagePercent > 0);
+			aSlotMachine, aSlotMachine && mSlotMachineJackpot);
+		if (aMagazine)
+			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
+		if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
+			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
 	}
 }
 
-void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine)
+static void DrawMagazineCount(Graphics* g, int x, int baseline, int charges, const Color& color)
 {
-	if (!chosen && !slotMachine)
+	g->SetColor(color);
+	g->DrawLine(x - 5, baseline - 6, x - 1, baseline - 2);
+	g->DrawLine(x - 5, baseline - 2, x - 1, baseline - 6);
+	PvzpDrawString(g, charges == 2 ? "2" : "1", x + 1, baseline, FONT_PICO129, color, DS_ALIGN_LEFT);
+}
+
+void DrawMagazineBase(Graphics* g, int x, int y)
+{
+	Graphics plate(*g);
+	plate.Translate(x, y);
+	constexpr int w = SEED_PACKET_WIDTH, h = SEED_PACKET_HEIGHT;
+	plate.SetColor(Color(58, 53, 48));
+	plate.FillRect(-3, -3, w + 6, h + 6);
+	plate.SetColor(Color(32, 25, 20));
+	plate.DrawRect(-1, -1, w + 1, h + 1);
+	plate.SetColor(Color(144, 117, 70));
+	plate.DrawRect(-2, -2, w + 3, h + 3);
+	for (int rx : {-3, w + 1})
+		for (int ry : {-3, h + 1})
+		{
+			plate.SetColor(Color(28, 23, 16));
+			plate.FillRect(rx + 1, ry + 1, 2, 2);
+			plate.SetColor(Color(212, 175, 55));
+			plate.FillRect(rx, ry, 2, 2);
+		}
+	DrawMagazineCount(&plate, w / 2, h / 2 + 4, 2, Color(182, 160, 112, 155));
+}
+
+void DrawMagazineCardBack(Graphics* g, int x, int y, SeedType seed, SeedType imitater, int charges, int slide, int burst)
+{
+	if (charges < 2 && slide <= 0)
+		return;
+	const int offset = charges == 2 ? 4 : (4 * slide * slide + 224) / 225;
+	Graphics back(*g);
+	back.ClipRect(x, y - 4, SEED_PACKET_WIDTH + 4, SEED_PACKET_HEIGHT);
+	DrawSeedPacket(&back, x + offset, y - offset - (burst > 14 ? 1 : 0), seed, imitater, 0.0f, 217, false, false);
+}
+
+void DrawMagazineDetails(Graphics* g, int x, int y, unsigned tick, int charges, int progress, int burst)
+{
+	Graphics frame(*g);
+	frame.Translate(x, y);
+	constexpr int w = SEED_PACKET_WIDTH, h = SEED_PACKET_HEIGHT;
+	frame.SetColor(Color(139, 101, 8));
+	frame.DrawRect(-1, -1, w + 1, h + 1);
+	frame.SetColor(Color(255, 215, 0));
+	frame.DrawRect(2, 2, w - 5, h - 5);
+	if (charges == 1)
+	{
+		frame.SetColor(Color(51, 40, 24));
+		frame.FillRect(3, 16, 3, h - 22);
+		const int fill = (h - 22) * progress / 100;
+		frame.SetColor(Color(249, 211, 89));
+		frame.FillRect(3, h - 6 - fill, 3, fill);
+	}
+	else if (charges == 2)
+	{
+		const int pulse = std::abs(static_cast<int>(tick % 100) - 50);
+		frame.SetColor(Color(255, 212, 89, 22 + pulse));
+		frame.DrawRect(-2, -2, w + 3, h + 3);
+	}
+	if (charges > 0)
+	{
+		frame.SetColor(Color(170, 132, 61));
+		frame.FillRect(w - 16, 3, 12, 13);
+		frame.FillRect(w - 17, 5, 14, 9);
+		frame.SetColor(Color(47, 34, 21));
+		frame.FillRect(w - 15, 4, 10, 11);
+		frame.FillRect(w - 16, 6, 12, 7);
+		DrawMagazineCount(&frame, w - 10, 13, charges, charges == 2 ? Color(255, 215, 0) : Color::White);
+	}
+	if (burst > 0)
+	{
+		frame.SetColor(Color(255, 216, 97, burst * 12));
+		const int spread = (20 - burst) / 3;
+		for (int i = 0; i < 8; ++i)
+		{
+			const int sx = i % 2 == 0 ? 2 - spread : w - 3 + spread;
+			const int sy = 7 + i / 2 * 16;
+			frame.FillRect(sx - 1, sy, 3, 1);
+			frame.FillRect(sx, sy - 1, 1, 3);
+		}
+	}
+}
+
+void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine, bool jackpot)
+{
+	if (!chosen && !slotMachine && !jackpot)
 		return;
 	Graphics translated(*graphics);
 	translated.Translate(x, y);
@@ -758,6 +1036,14 @@ void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick,
 			aEffect.SetColor(Color(255, 196 - anAge, 50, anAlpha));
 			aEffect.FillRect(anX, aY, 2, 3);
 		}
+	}
+	if (jackpot)
+	{
+		const int aPulse = 155 + 100 * std::abs(static_cast<int>(tick % 40) - 20) / 20;
+		g->SetColor(Color(255, aPulse, 32));
+		g->DrawRect(0, 0, SEED_PACKET_WIDTH - 1, SEED_PACKET_HEIGHT - 1);
+		g->DrawRect(1, 1, SEED_PACKET_WIDTH - 3, SEED_PACKET_HEIGHT - 3);
+		PvzpDrawString(g, "777", SEED_PACKET_WIDTH / 2, 13, FONT_PICO129, Color(255, 234, 92), DS_ALIGN_CENTER);
 	}
 	if (slotMachine)
 	{
@@ -801,12 +1087,6 @@ bool SeedPacket::CanPickUp()
 		return false;
 	}
 
-	SeedType aUseSeedType = mPacketType;
-	if (mPacketType == SeedType::SEED_IMITATER && mImitaterType != SeedType::SEED_NONE)
-	{
-		aUseSeedType = mImitaterType;
-	}
-
 	if (mApp->IsSlotMachineLevel())
 	{
 		return false;
@@ -819,13 +1099,13 @@ bool SeedPacket::CanPickUp()
 			return false;
 		}
 
-		int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+		int aCost = PlantingCost();
 		if (!mBoard->CanTakeSunMoney(aCost) && !mBoard->HasConveyorBeltSeedBank())
 		{
 			return false;
 		}
 
-		if (!mBoard->PlantingRequirementsMet(aUseSeedType))
+		if (!PlantingRequirementsMet())
 		{
 			return false;
 		}
@@ -869,7 +1149,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 			return;
 		}
 
-		int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+		int aCost = PlantingCost();
 		if (!mBoard->CanTakeSunMoney(aCost) && !mBoard->HasConveyorBeltSeedBank())
 		{
 			mApp->PlaySample(SOUND_BUZZER);
@@ -881,7 +1161,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 			return;
 		}
 
-		if (!mBoard->PlantingRequirementsMet(aUseSeedType))
+		if (!PlantingRequirementsMet())
 		{
 			mApp->PlaySample(SOUND_BUZZER);
 			switch (aUseSeedType)
@@ -959,7 +1239,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 	}
 }
 
-void SeedPacket::WasPlanted(int theSlotReducePercent)
+void SeedPacket::WasPlanted(bool thePlantedOnLawn)
 {
 	PVZP_ASSERT(mPacketType != SeedType::SEED_NONE);
 
@@ -980,7 +1260,22 @@ void SeedPacket::WasPlanted(int theSlotReducePercent)
 	else
 	{
 		mTimesUsed++;
-		if (mApp->HasAugmentTestNoSeedCooldown())
+		InitMagazine();
+		if (mMaxCharges == 2)
+		{
+			if (mCharges == mMaxCharges)
+			{
+				StartMagazineRecharge();
+				mMagazineSlideTicks = 15;
+				mMagazineBurstTicks = 0;
+			}
+			mCharges = std::max(0, mCharges - 1);
+			mActive = mCharges > 0;
+			return;
+		}
+		const auto aBonus = GetRelaySlotMachineBonus();
+		const bool aJackpot = thePlantedOnLawn && aBonus.slotCount > 0 && mSlotMachineJackpot;
+		if (mApp->HasAugmentTestNoSeedCooldown() || aJackpot)
 		{
 			mRefreshing = false;
 			mRefreshCounter = mRefreshTime = 0;
@@ -991,34 +1286,17 @@ void SeedPacket::WasPlanted(int theSlotReducePercent)
 			mRefreshing = true;
 			const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
 			mRefreshTime = mBoard->RelaySeedCooldown(Plant::GetRefreshTime(mPacketType, mImitaterType), aPlant,
-				mPacketType == SEED_IMITATER, theSlotReducePercent, mIndex);
+				mPacketType == SEED_IMITATER, aBonus.cooldownReducePercent, mIndex);
 		}
-		if (!mApp->UsesRelayCombatRules() || mApp->GetRelayPerks().SlotMachineBonus(mIndex).damagePercent == 0)
+		if (aBonus.slotCount == 0)
 			return;
 
-		std::array<bool, RoomSeedPoolSize> anEquipped{};
-		for (int i = 0; i < mBoard->mSeedBank->mNumPackets; ++i)
-		{
-			const auto& aPacket = mBoard->mSeedBank->mSeedPackets[i];
-			const auto aSeed = aPacket.mPacketType == SEED_IMITATER ? aPacket.mImitaterType : aPacket.mPacketType;
-			if (aSeed >= 0 && aSeed < RoomSeedPoolSize)
-				anEquipped[aSeed] = true;
-		}
-		std::array<SeedType, RoomSeedPoolSize> aCandidates{};
-		int aCount = 0;
-		for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
-			if (i != SEED_IMITATER && !anEquipped[i])
-				aCandidates[aCount++] = static_cast<SeedType>(i);
-		if (aCount > 0)
-		{
-			const auto aNewSeed = aCandidates[Rand(aCount)];
-			Plant::PreloadPlantResources(aNewSeed);
-			mSlotMachinePreviousSeed = mPacketType;
-			mSlotMachinePreviousImitater = mImitaterType;
-			mSlotMachineFlipTicks = RelaySlotMachineFlipDuration;
-			mPacketType = aNewSeed;
-			mImitaterType = SEED_NONE;
-		}
+		auto& aPlantings = mBoard->mSeedBank->mSlotMachinePlantings;
+		const bool aGuaranteedPurple = thePlantedOnLawn && aBonus.purplePityPlantings > 0 &&
+			++aPlantings >= aBonus.purplePityPlantings;
+		if (aGuaranteedPurple)
+			aPlantings = 0;
+		RerollRelaySlotMachine(aBonus, aGuaranteedPurple || (!thePlantedOnLawn && mSlotMachineGuaranteedPurple));
 	}
 }
 
@@ -1051,6 +1329,17 @@ SeedBank::SeedBank()
 	mNumPackets = 0;
 	mConveyorBeltCounter = 0;
 	mCutSceneDarken = 255;
+}
+
+void DrawRelaySunSupply(Graphics* g, int amount, int ticks)
+{
+	if (amount <= 0 || ticks <= 0)
+		return;
+	const int y = 106 - (100 - ticks) / 5;
+	const int alpha = std::min(255, ticks * 12);
+	const auto text = "+" + std::to_string(amount);
+	PvzpDrawString(g, text, 35, y + 1, FONT_CONTINUUMBOLD14, Color(52, 35, 13, alpha), DS_ALIGN_CENTER);
+	PvzpDrawString(g, text, 34, y, FONT_CONTINUUMBOLD14, Color(255, 224, 101, alpha), DS_ALIGN_CENTER);
 }
 
 void SeedBank::Draw(Graphics* g)
@@ -1086,6 +1375,14 @@ void SeedBank::Draw(Graphics* g)
 
 	const bool aShowShortcuts = mApp->mGameScene == GameScenes::SCENE_PLAYING && !mApp->IsSlotMachineLevel();
 	const auto& aSlotKeys = mApp->mClientSettings.mSeedSlotKeys;
+	if (aShowShortcuts)
+		DrawRelaySunSupply(g, mBoard->mRelaySupplySun, mBoard->RelaySupplyTicks());
+	if (mApp->UsesRelayCombatRules() && mApp->mGameScene == GameScenes::SCENE_PLAYING && mNumPackets > 0)
+	{
+		const auto& aMagazine = mSeedPackets[std::max(0, mNumPackets - 2)];
+		if (aMagazine.MagazineCapacity() == 2)
+			DrawMagazineBase(g, aMagazine.mX, aMagazine.mY);
+	}
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		SeedPacket* aSeedPacket = &mSeedPackets[i];
@@ -1101,9 +1398,6 @@ void SeedBank::Draw(Graphics* g)
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
-			if (i == mNumPackets - 1 && mApp->mAugmentTestActive && mBoard->HasGiantTossArenaMutator() &&
-				IsGiantTossCounterSeed(aSeedPacket->mPacketType) && IMAGE_LOCK)
-				PvzpDrawImageScaledF(g, IMAGE_LOCK, 24, 3, 0.55f, 0.55f);
 			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
 				i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
@@ -1256,7 +1550,9 @@ int SeedBank::CountOfTypeOnConveyorBelt(SeedType theSeedType)
 
 void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 {
-	mSlotMachineFlipTicks = 0;
+	ResetRelaySlotMachine();
+	mCharges = mMaxCharges = 1;
+	mMagazineSlideTicks = mMagazineBurstTicks = 0;
 	mPacketType = theSeedType;
 	mImitaterType = theImitaterType;
 	mRefreshCounter = 0;
@@ -1340,6 +1636,7 @@ void SeedBank::RefreshAllPackets()
 		{
 			aSeedPacket->mRefreshCounter = 0;
 			aSeedPacket->mRefreshing = false;
+			aSeedPacket->mCharges = aSeedPacket->mMaxCharges;
 			aSeedPacket->mActive = true;
 			aSeedPacket->FlashIfReady();
 		}

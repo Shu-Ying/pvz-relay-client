@@ -425,6 +425,17 @@ void RelayLobbyDialog::Update()
 #else
 		mRooms = RelayClient::DiscoverRooms(mPublicUnavailable);
 #endif
+		std::sort(mRooms.begin(), mRooms.end(), [](const auto& left, const auto& right) {
+			if (left.started != right.started)
+				return !left.started;
+			const bool leftFull = left.occupied >= left.capacity;
+			const bool rightFull = right.occupied >= right.capacity;
+			if (leftFull != rightFull)
+				return !leftFull;
+			if (left.id != right.id)
+				return left.id < right.id;
+			return left.address < right.address;
+		});
 		const int aLastPage = std::max(0, (static_cast<int>(mRooms.size()) - 1) / RoomRowCount);
 		if (const auto* aRoom = SelectedRoom())
 			mRoomPage = static_cast<int>(aRoom - mRooms.data()) / RoomRowCount;
@@ -806,7 +817,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool isHost = isInRoom && aRoom->self == aRoom->host;
 	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
 	const bool isBrowsing = !mApp->mRelay && !mAvatarPickerOpen;
-	const bool canJoin = aListing && aListing->occupied < aListing->capacity;
+	const bool canJoin = aListing && !aListing->started && aListing->occupied < aListing->capacity;
 	const bool isLoading = mApp->mRelay && !isInRoom;
 	const bool hasPages = static_cast<int>(mRooms.size()) > RoomRowCount;
 	const int anAvatarY = isInRoom ? GetTop() + std::min(4, AvatarChoiceTop - mAvatarButton->mHeight) : mOtherSeatActionButton->mY;
@@ -934,7 +945,7 @@ void RelayLobbyDialog::JoinSelectedRoom()
 		return;
 #endif
 	const auto* aRoom = SelectedRoom();
-	if (mApp->mRelay || !aRoom || aRoom->occupied >= aRoom->capacity)
+	if (mApp->mRelay || !aRoom || aRoom->started || aRoom->occupied >= aRoom->capacity)
 		return;
 	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Discovered, aRoom);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);

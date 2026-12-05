@@ -301,6 +301,20 @@ void CursorPreview::Update()
 
 void CursorPreview::Draw(Graphics* g)
 {
+	const auto aDrawTileHighlight = [&](int tileCount)
+	{
+		const int aHeight = mBoard->StageHasRoof() || mBoard->StageHasPool() ? 85 : 100;
+		for (int i = 0; i < tileCount; ++i)
+		{
+			const int aX = mBoard->GridToPixelX(mGridX + i, mGridY) - mX;
+			const int aY = mBoard->GridToPixelY(mGridX + i, mGridY) - mY;
+			g->SetColor(Color(192, 242, 93, 52));
+			g->FillRect(aX + 2, aY + 2, LAWN_TILE_WIDTH - 4, aHeight - 4);
+			g->SetColor(Color(217, 255, 132, 215));
+			g->DrawRect(aX + 2, aY + 2, LAWN_TILE_WIDTH - 5, aHeight - 5);
+		}
+	};
+
 	if (mBoard->mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE && mApp->mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
 		auto* aPlant = mBoard->mPlants.DataArrayTryToGet(mBoard->mCursorObject->mGlovePlantID);
@@ -323,6 +337,9 @@ void CursorPreview::Draw(Graphics* g)
 	SeedType aSeedType = mBoard->GetSeedTypeInCursor();
 	if (aSeedType == SeedType::SEED_NONE)
 		return;
+
+	if (mBoard->HasLightningNight())
+		aDrawTileHighlight(aSeedType == SEED_COBCANNON && !mBoard->IsCobCannonCompressed() ? 2 : 1);
 
 	g->SetColorizeImages(true);
 	g->SetColor(Color(255, 255, 255, 100));

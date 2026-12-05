@@ -43,6 +43,8 @@ enum class RelayPerkEffect
 	ChosenOne,
 	SnowPeaFrostRail,
 	SlotMachine,
+	DoubleMagazine,
+	Reserve,
 	Transmutation,
 	FamilyElement,
 	FamilyCritical,
@@ -62,7 +64,11 @@ struct RelaySlotMachineBonus
 {
 	int damagePercent = 0;
 	int cooldownReducePercent = 0;
-	int sunRefundPercent = 0;
+	int sunDiscountPercent = 0;
+	int slotCount = 0;
+	int idleTicks = 0;
+	int purplePityPlantings = 0;
+	int jackpotPercent = 0;
 };
 
 class LawnApp;
@@ -116,6 +122,7 @@ struct RelayPerkDefinition
 	// All entries must be met (AND) before the perk can be offered.
 	std::span<const PlantStarRequirement> starRequirements{};
 	RelayPerkQuality quality = RelayPerkQuality::Gold;
+	RelayPerkQuality OfferQuality() const;
 	std::array<int, 3> qualityPercents{};
 	PlantFamily family = PlantFamily::None;
 	ElementType familyElement{};
@@ -157,7 +164,7 @@ public:
 	int MatureSunShroomYield(int theBaseYield) const;
 	int LilyPadCarrierAttackPercent() const;
 	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0,
-		int theSlotReducePercent = 0, int theChosenReducePercent = 0) const;
+		int theSlotReducePercent = 0, int theChosenReducePercent = 0, int theStageReducePercent = 0) const;
 	int CriticalRatePercent(SeedType thePlant) const;
 	int ElementBuildupBonusPercent() const;
 	int SlowTempoDamagePercent() const;
@@ -176,6 +183,9 @@ public:
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
 	std::vector<HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp);
 	RelaySlotMachineBonus SlotMachineBonus(int theSlot) const;
+	int MagazineCapacity(int slot, int totalSlots) const;
+	int ReserveOpeningSun() const;
+	int ReserveFlagSun() const;
 	static bool AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant);
 
 private:

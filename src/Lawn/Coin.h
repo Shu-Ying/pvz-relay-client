@@ -98,6 +98,7 @@ public:
 	bool                    IsLevelAward();
 	bool                    CoinGetsBouncyArrow();
 	void                    FanOutCoins(CoinType theCoinType, int theNumCoins);
+	bool                    HasTimedCardLifetime() const;
 	int                     GetDisappearTime();
 	void                    DroppedUsableSeed();
 	void                    PlayCollectSound();

@@ -628,6 +628,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 			case SDL_EVENT_WINDOW_RESIZED:
 			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+				if (event.type == SDL_EVENT_WINDOW_RESIZED && mIsWindowed && !mRecordingDemoBuffer &&
+					event.window.data1 > 0 && event.window.data2 > 0 &&
+					!(SDL_GetWindowFlags(mWindow.get()) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED)))
+				{
+					mWindowedWidth = event.window.data1;
+					mWindowedHeight = event.window.data2;
+				}
 				mGLInterface->UpdateViewport();
 				mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
 				mWidgetManager->MarkAllDirty();

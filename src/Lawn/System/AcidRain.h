@@ -31,10 +31,10 @@ struct Corrosion
 
 	constexpr int Damage(int theMaxHealth)
 	{
-		// Carry fractional damage between pulses. 1.5% is exactly 3/200.
-		const int64_t aScaled = static_cast<int64_t>(theMaxHealth) * 3 + damageRemainder;
-		damageRemainder = static_cast<int>(aScaled % 200);
-		return 10 + static_cast<int>(aScaled / 200);
+		// Carry fractional damage between pulses.
+		const int64_t aScaled = static_cast<int64_t>(theMaxHealth) + damageRemainder;
+		damageRemainder = static_cast<int>(aScaled % 100);
+		return 5 + static_cast<int>(aScaled / 100);
 	}
 };
 
@@ -58,6 +58,6 @@ static_assert([] {
 			++pulses;
 			damage += acid.Damage(333);
 		}
-	return pulses == 5 && damage == 74 && acid.ticksLeft == 0 && !acid.Advance();
+	return pulses == 5 && damage == 41 && acid.ticksLeft == 0 && !acid.Advance();
 }());
 }

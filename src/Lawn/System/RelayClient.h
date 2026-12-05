@@ -26,7 +26,7 @@ public:
 	enum class SpectatorStatus { Local, Waiting, Watching, Reconnecting, Unavailable, Left, Disabled, VersionMismatch };
 	enum class AugmentStatus { Choosing, Selected, Skipped, Empty };
 	enum class FinishKind { None, StageClear, DefeatPending, Victory, Defeat };
-	enum class StageMap { Day = 0, Night = 1, Pool = 2, Fog = 3, Roof = 4, Lightning = 5 };
+	enum class StageMap { Day = 0, Night = 1, Pool = 2, Fog = 3, Roof = 4 };
 	struct StageInfo
 	{
 		int index = 1, total = 1;
@@ -38,6 +38,12 @@ public:
 		int waveCount = 0;
 		int yetiWave = 0, yetiSeat = 0;
 		uint32_t lightningSeq = 0;
+		int lightningMinIntervalMs = 8000;
+		int lightningMaxIntervalMs = 12000;
+		int lightningFlashMs = 1500;
+		int lightningLocalFlashMs = 500;
+		int snowTicks = 0;
+		int snowColumns = 0;
 		int plantPicks = 4;
 		int augmentRounds = 1;
 		std::optional<std::string> activeMutatorId;
@@ -59,6 +65,7 @@ public:
 		int port = 0, capacity = 0, occupied = 0, difficulty = 1;
 		bool locked = false;
 		bool crossNetwork = false;
+		bool started = false;
 	};
 	struct RoomMember
 	{
@@ -70,6 +77,8 @@ public:
 		int loadoutSlots = 0;
 		bool loadoutReady = false;
 		RelayPerkState heldAugments;
+		int plantDraftRound = 0, plantDraftTotal = 0;
+		std::vector<SeedType> plantDraftCandidates;
 		std::string loadoutPreview;
 		std::vector<SeedType> loadoutPool;
 		std::vector<std::pair<SeedType, SeedType>> loadoutCards;
@@ -106,6 +115,12 @@ public:
 		uint64_t endsAt = 0;
 		int selected = -1;
 	};
+	struct SnowStack
+	{
+		uint32_t event = 0;
+		int source = 0, column = 0;
+		std::string payload;
+	};
 	struct RoomInfo
 	{
 		char phase = 'W', result = 'R';
@@ -118,7 +133,10 @@ public:
 		int level = 1, experience = 0;
 		bool hasProgress = false;
 		bool hasStage = false;
+		std::optional<int> openingSun;
 		StageInfo stage;
+		std::vector<SnowStack> snowStacks;
+		std::vector<std::pair<uint32_t, int>> snowSent;
 		bool locked = false;
 		bool crossNetwork = false;
 		std::string name, id, password, serverAddress;

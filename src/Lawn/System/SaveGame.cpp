@@ -3980,7 +3980,21 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 	theContext.SyncBytes(theBoard->mCursorObject.get(), sizeof(CursorObject));
 	theContext.SyncBytes(theBoard->mCursorPreview.get(), sizeof(CursorPreview));
 	theContext.SyncBytes(theBoard->mAdvice.get(), sizeof(MessageWidget));
-	theContext.SyncBytes(theBoard->mSeedBank.get(), sizeof(SeedBank));
+	// The legacy dump predates magazine charges. Skip its alignment padding per packet.
+	auto& aBank = *theBoard->mSeedBank;
+	constexpr auto aPacketPrefix = offsetof(SeedPacket, mCharges);
+	constexpr auto aLegacyStride = (aPacketPrefix + alignof(SeedPacket) - 1) / alignof(SeedPacket) * alignof(SeedPacket);
+	theContext.SyncBytes(&aBank, offsetof(SeedBank, mSeedPackets));
+	for (auto& aPacket : aBank.mSeedPackets)
+	{
+		theContext.SyncBytes(&aPacket, aPacketPrefix);
+		if constexpr (aLegacyStride > aPacketPrefix)
+		{
+			uint8_t aPadding[alignof(SeedPacket)]{};
+			theContext.SyncBytes(aPadding, aLegacyStride - aPacketPrefix);
+		}
+	}
+	theContext.SyncBytes(&aBank.mSlotMachinePlantings, sizeof(SeedBank) - offsetof(SeedBank, mSlotMachinePlantings));
 	theContext.SyncBytes(theBoard->mChallenge.get(), sizeof(Challenge));
 	theContext.SyncBytes(theBoard->mApp->mMusic.get(), sizeof(Music));
 

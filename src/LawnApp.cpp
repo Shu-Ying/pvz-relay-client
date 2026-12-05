@@ -2279,6 +2279,23 @@ bool LawnApp::IsRelayRoomMatch() const
 	return mRelayMatchId != 0;
 }
 
+const RelayPerkState& LawnApp::GetRelayPerks() const
+{
+	if (mPlantCombatOwner > 0 && IsRelayRoomMatch() && mRelay)
+	{
+		const auto& room = mRelay->GetRoom();
+		if (mPlantCombatOwner != room.self)
+		{
+			const auto member = std::ranges::find(room.members, mPlantCombatOwner, &RelayClient::RoomMember::seat);
+			if (member != room.members.end())
+				return member->heldAugments;
+			static const RelayPerkState empty;
+			return empty;
+		}
+	}
+	return mRelayPerks;
+}
+
 bool LawnApp::IsLanAugmentTest() const
 {
 	return IsRelayRoomMatch() && mRelay && mRelay->IsRoom() &&
@@ -2338,18 +2355,27 @@ bool LawnApp::ApplyLanAugmentTestSetup()
 	mBoard->RefreshSeedPacketFromCursor();
 	mBoard->mSunMoney = mAugmentTest.sun;
 	auto& aBank = *mBoard->mSeedBank;
+	aBank.mSlotMachinePlantings = 0;
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
-		const auto aSeed = static_cast<size_t>(i) < mRelayOwnedSeeds.size() ? mRelayOwnedSeeds[i] : SEED_NONE;
+		auto aSeed = static_cast<size_t>(i) < mRelayOwnedSeeds.size() ? mRelayOwnedSeeds[i] : SEED_NONE;
+		if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool())
+		{
+			const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD : SEED_PLANTERN;
+			if (i == mBoard->StageLockedSlot(aBank.mNumPackets))
+				aSeed = aCounter;
+			else if (aSeed == aCounter)
+				aSeed = SEED_NONE;
+		}
 		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
 		auto& aPacket = aBank.mSeedPackets[i];
+		aPacket.ResetRelaySlotMachine();
 		if (aPacket.mPacketType == aSeed && aPacket.mImitaterType == anImitater)
 			continue;
 		if (aSeed == SEED_NONE)
 		{
 			aPacket.mPacketType = SEED_NONE;
 			aPacket.mImitaterType = SEED_NONE;
-			aPacket.mSlotMachineFlipTicks = 0;
 			aPacket.Deactivate();
 			continue;
 		}
@@ -2390,20 +2416,39 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 		const bool aHasUmbrella = std::ranges::find(aTestSeeds, SEED_UMBRELLA) != aTestSeeds.end();
 		const auto aCounter = (aHasBlover == aHasUmbrella ? Rand(2) == 0 : aHasBlover) ? SEED_BLOVER : SEED_UMBRELLA;
 		std::erase(aTestSeeds, aCounter);
+		if (aTestSeeds.size() == SEEDBANK_MAX)
+			aTestSeeds.pop_back();
 		aTestSeeds.push_back(aCounter);
 	}
+	const bool aReservedFourthSlot = mBoard->HasFullPool() || mBoard->HasFrozenPool();
+	if (aReservedFourthSlot)
+		std::erase(aTestSeeds, mBoard->HasFrozenPool() ? SEED_FLOWERPOT : SEED_LILYPAD);
 	for (int i = 0; i < static_cast<int>(aTestSeeds.size()); ++i)
 	{
+		const int aSlot = i + (aReservedFourthSlot && i >= 3);
+		if (aSlot >= mBoard->mSeedBank->mNumPackets)
+			break;
 		const auto aSeed = aTestSeeds[i];
 		Plant::PreloadPlantResources(aSeed);
 		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
 		if (anImitater != SEED_NONE)
 			Plant::PreloadPlantResources(anImitater);
-		mBoard->mSeedBank->mSeedPackets[i].SetPacketType(aSeed, anImitater);
-		mBoard->mSeedBank->mSeedPackets[i].Activate();
+		mBoard->mSeedBank->mSeedPackets[aSlot].SetPacketType(aSeed, anImitater);
+		mBoard->mSeedBank->mSeedPackets[aSlot].Activate();
+	}
+	if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool())
+	{
+		const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD : SEED_PLANTERN;
+		auto& aBank = *mBoard->mSeedBank;
+		for (int i = 0; i < aBank.mNumPackets; ++i)
+			if (aBank.mSeedPackets[i].mPacketType == aCounter)
+				aBank.mSeedPackets[i].SetPacketType(SEED_NONE, SEED_NONE);
+		Plant::PreloadPlantResources(aCounter);
+		auto& aLastPacket = aBank.mSeedPackets[mBoard->StageLockedSlot(aBank.mNumPackets)];
+		aLastPacket.SetPacketType(aCounter, SEED_NONE);
+		aLastPacket.Activate();
 	}
 	mBoard->ApplyRelayOpeningResources();
-	mBoard->mSunMoney = mAugmentTest.sun;
 	mBoard->mSodPosition = 1000;
 	mBoard->mShowShovel = true;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);

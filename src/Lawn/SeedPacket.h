@@ -27,16 +27,30 @@
 #include "../GameConstants.h"
 
 class HitResult;
+struct RelaySlotMachineBonus;
 class SeedPacket : public GameObject
 {
 public:
 	int32_t             mRefreshCounter;
+	int                 MagazineCapacity() const;
+	int                 MagazineProgress() const;
+	int                 CooldownTenths() const;
+	void                InitMagazine();
+	void                StartMagazineRecharge();
 	int32_t             mRefreshTime;
 	int32_t             mIndex;
 	int32_t             mOffsetX;
 	SeedType            mSlotMachinePreviousSeed = SEED_NONE;
 	SeedType            mSlotMachinePreviousImitater = SEED_NONE;
 	int                 mSlotMachineFlipTicks = 0;
+	int                 mSlotMachineIdleTicks = 0;
+	bool                mSlotMachineJackpot = false;
+	bool                mSlotMachineGuaranteedPurple = false;
+	RelaySlotMachineBonus GetRelaySlotMachineBonus() const;
+	int                 PlantingCost() const;
+	bool                PlantingRequirementsMet() const;
+	void                RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple);
+	void                ResetRelaySlotMachine();
 	int                 RelaySlotMachineFlipOffset() const;
 	SeedType            mPacketType;
 	SeedType            mImitaterType;
@@ -46,6 +60,10 @@ public:
 	bool                mActive;
 	bool                mRefreshing;
 	int32_t             mTimesUsed;
+	int                 mCharges = 1;
+	int                 mMaxCharges = 1;
+	int                 mMagazineSlideTicks = 0;
+	int                 mMagazineBurstTicks = 0;
 
 public:
 	SeedPacket();
@@ -58,7 +76,7 @@ public:
 	void                Activate();
 	void     SetActivate(bool theActivate);
 	void                PickNextSlotMachineSeed();
-	void                WasPlanted(int theSlotReducePercent = 0);
+	void                WasPlanted(bool thePlantedOnLawn = true);
 	void     SlotMachineStart();
 	void                FlashIfReady();
 	bool                CanPickUp();
@@ -70,6 +88,7 @@ class SeedBank : public GameObject
 public:
 	int32_t			    mNumPackets;
 	SeedPacket		    mSeedPackets[SEEDBANK_MAX];
+	int                 mSlotMachinePlantings = 0;
 	int32_t			    mCutSceneDarken;
 	int32_t			    mConveyorBeltCounter;
 
@@ -90,9 +109,15 @@ public:
 };
 
 void				    SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float theOffsetX, float theOffsetY, float theScale);
-void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0);
+void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0, int theCostOverride = -1, bool theMagazineTexture = false, bool theFreeSeedDrop = false);
 
 
-void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine);
+void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine, bool jackpot = false);
 
 #endif
+
+void DrawRelaySunSupply(Graphics* g, int amount, int ticks);
+void DrawMagazineBase(Graphics* g, int x, int y);
+void DrawMagazineCardBack(Graphics* g, int x, int y, SeedType seed, SeedType imitater, int charges, int slide, int burst);
+void DrawSeedCooldown(Graphics* g, int x, int y, int tenths);
+void DrawMagazineDetails(Graphics* g, int x, int y, unsigned tick, int charges, int progress, int burst);

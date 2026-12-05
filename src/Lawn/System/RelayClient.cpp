@@ -93,7 +93,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 22;
+constexpr int RelayRoomHandshakeVersion = 28;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -562,6 +562,9 @@ struct RelayDiscovery
 				room.occupied < 1 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 				(locked != 0 && locked != 1))
 				continue;
+			std::string started;
+			if (input >> started)
+				room.started = started == "1";
 			const auto nameText = DecodeRelayText(name, 192);
 			const auto hostText = DecodeRelayText(host, 192);
 			char address[INET_ADDRSTRLEN];
@@ -592,8 +595,6 @@ struct RelayClient::State
 		int reservedSun = 0;
 		int giftPacket = -1;
 		bool bounce = false;
-		int giftRebate = 0;
-		int giftCooldownReduction = 0;
 
 		bool IsSunGift() const { return reservedSun != 0 && giftPacket < 0; }
 	};
@@ -2118,7 +2119,7 @@ struct RelayClient::State
 			if (!(input >> match >> stageIndex >> totalStages >> mapId >> rows >> isLightning >>
 				participants >> waveCount >> yetiWave >> yetiSeat >> lightningSeq >> plantPicks >> augmentRounds) ||
 				match != room.match || stageIndex < 1 || totalStages < stageIndex ||
-				mapId < 0 || mapId > static_cast<int>(StageMap::Lightning) ||
+				mapId < 0 || mapId > static_cast<int>(StageMap::Roof) ||
 				(rows != 5 && rows != 6) || (isLightning != 0 && isLightning != 1) ||
 				participants < 1 || participants > 4 || waveCount < 0 || waveCount > 100 ||
 				yetiWave < 0 || yetiWave > waveCount || yetiSeat < 0 || yetiSeat > 4 ||
@@ -2128,7 +2129,15 @@ struct RelayClient::State
 			input >> mutatorId;
 			float stageProgress = 0.0f;
 			std::string extra;
-			if (!(input >> stageProgress) || !(stageProgress >= 0.0f && stageProgress <= 1.0f) || (input >> extra))
+			int minIntervalMs, maxIntervalMs, flashMs, localFlashMs, snowTicks, snowColumns;
+			if (!(input >> stageProgress >> minIntervalMs >> maxIntervalMs >> flashMs >> localFlashMs >> snowTicks >> snowColumns) ||
+				!(stageProgress >= 0.0f && stageProgress <= 1.0f) || (input >> extra) ||
+				snowTicks < 0 || snowTicks > 3000 || snowColumns < 0 || snowColumns >= (1 << MAX_GRID_SIZE_X) ||
+				minIntervalMs < 1000 || maxIntervalMs < minIntervalMs || maxIntervalMs > 120000 ||
+				flashMs < 10 || flashMs > 10000 || localFlashMs < 10 || localFlashMs > 10000 ||
+				((isLightning != 0) != (mutatorId == "lightning_night")) ||
+				(isLightning && mapId == static_cast<int>(StageMap::Fog)) ||
+				(mutatorId == "full_pool" && (mapId != static_cast<int>(StageMap::Pool) || rows != 6)))
 				return false;
 			if (mutatorId.size() > 128 || mutatorId.find_first_not_of(
 				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
@@ -2147,10 +2156,48 @@ struct RelayClient::State
 			room.stage.yetiWave = yetiWave;
 			room.stage.yetiSeat = yetiSeat;
 			room.stage.lightningSeq = lightningSeq;
+			room.stage.lightningMinIntervalMs = minIntervalMs;
+			room.stage.lightningMaxIntervalMs = maxIntervalMs;
+			room.stage.lightningFlashMs = flashMs;
+			room.stage.lightningLocalFlashMs = localFlashMs;
+			room.stage.snowTicks = snowTicks;
+			room.stage.snowColumns = snowColumns;
 			room.stage.plantPicks = plantPicks;
 			room.stage.augmentRounds = augmentRounds;
 			room.stage.activeMutatorId = mutatorId.empty() || mutatorId == "-" ? std::nullopt
 				: std::optional<std::string>(std::move(mutatorId));
+			return true;
+		}
+		if (line.starts_with("SNOWSTACK ") || line.starts_with("SNOWSENT "))
+		{
+			std::istringstream input(line);
+			std::string command, extra;
+			SnowStack stack;
+			if (!(input >> command >> stack.event) || !stack.event)
+				return false;
+			if (command == "SNOWSENT")
+			{
+				if (!(input >> stack.column) || (input >> extra) || stack.column < 0 || stack.column >= MAX_GRID_SIZE_X)
+					return false;
+				room.snowSent.emplace_back(stack.event, stack.column);
+				return true;
+			}
+			if (!(input >> stack.source >> stack.column >> stack.payload) || (input >> extra) ||
+				stack.source < 1 || stack.source >= room.self || stack.column < 0 ||
+				stack.column >= MAX_GRID_SIZE_X || stack.payload.size() > 900)
+				return false;
+			room.snowStacks.push_back(std::move(stack));
+			return true;
+		}
+		if (line.starts_with("OPENING_SUN "))
+		{
+			std::istringstream input(line.substr(12));
+			uint64_t matchId = 0;
+			int sun = 0;
+			std::string extra;
+			if (!(input >> matchId >> sun) || (input >> extra) || matchId != room.match || sun < 0 || sun > 4000)
+				return false;
+			room.openingSun = sun;
 			return true;
 		}
 		if (line.starts_with("WAVE "))
@@ -2179,15 +2226,43 @@ struct RelayClient::State
 			room.stage.waves[static_cast<size_t>(waveIndex - 1)] = std::move(zombies);
 			return true;
 		}
+		if (line.starts_with("PLANT_PREVIEW "))
+		{
+			std::istringstream input(line.substr(14));
+			uint64_t aMatch, aMemberId;
+			int aRound, aTotal;
+			if (!(input >> aMatch >> aMemberId >> aRound >> aTotal) || aMatch != room.match ||
+				room.phase != 'C' || aRound < 1 || aRound > aTotal || aTotal > 16)
+				return false;
+			const auto aMember = std::ranges::find(room.members, aMemberId, &RoomMember::id);
+			if (aMember == room.members.end() || aMember->plantDraftRound)
+				return false;
+
+			int aSeed;
+			auto& aCandidates = aMember->plantDraftCandidates;
+			while (input >> aSeed)
+			{
+				if (aSeed < 0 || aSeed > SEED_IMITATER || aCandidates.size() >= 3 ||
+					std::ranges::find(aCandidates, static_cast<SeedType>(aSeed)) != aCandidates.end())
+					return false;
+				aCandidates.push_back(static_cast<SeedType>(aSeed));
+			}
+			if (!input.eof() || aCandidates.empty())
+				return false;
+			aMember->plantDraftRound = aRound;
+			aMember->plantDraftTotal = aTotal;
+			return true;
+		}
 		if (line.starts_with("HELD_AUGMENTS "))
 		{
 			std::istringstream input(line.substr(14));
 			uint64_t aMatch, aMemberId;
-			if (!(input >> aMatch >> aMemberId) || aMatch != room.match || room.phase != 'C')
+			if (!(input >> aMatch >> aMemberId) || aMatch != room.match || (room.phase != 'C' && room.phase != 'P'))
 				return false;
 			auto aMember = std::ranges::find(room.members, aMemberId, &RoomMember::id);
 			if (aMember == room.members.end())
 				return false;
+			aMember->heldAugments = {};
 			const auto aDefinitions = GetRelayPerkDefinitions();
 			std::string aToken;
 			while (input >> aToken)
@@ -2246,12 +2321,9 @@ struct RelayClient::State
 		{
 			const auto request = pending.find(id);
 			board.mSunMoney -= request->second.reservedSun;
-			const int rebate = request->second.giftRebate;
-			if (rebate > 0)
-				board.AddSunMoney(rebate);
-			debitedGifts.emplace(id, GiftDebit{request->second.reservedSun - rebate});
+			debitedGifts.emplace(id, GiftDebit{request->second.reservedSun});
 			if (request->second.giftPacket >= 0)
-				board.mSeedBank->mSeedPackets[request->second.giftPacket].WasPlanted(request->second.giftCooldownReduction);
+				board.mSeedBank->mSeedPackets[request->second.giftPacket].WasPlanted(false);
 			pending.erase(request);
 		}
 		acceptedGifts.clear();
@@ -2664,7 +2736,7 @@ struct RelayClient::State
 			const auto request = pending.find(id);
 			const auto debit = debitedGifts.find(id);
 			const int cost = debit != debitedGifts.end() ? debit->second.cost :
-				request != pending.end() ? request->second.reservedSun - request->second.giftRebate : 0;
+				request != pending.end() ? request->second.reservedSun : 0;
 			if (cost == 0 || amount != cost)
 				return true;
 			pendingGiftRefunds.insert(id);
@@ -3005,10 +3077,16 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 				std::string name, host, extra;
 				int locked = 0;
 				if (!(fields >> room.id >> room.capacity >> room.occupied >> room.difficulty >> locked >> name >> host) ||
-					(fields >> extra) || !IsRelayToken(room.id) || room.capacity < 2 || room.capacity > 4 ||
+					!IsRelayToken(room.id) || room.capacity < 2 || room.capacity > 4 ||
 					room.occupied < 0 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 					(locked != 0 && locked != 1))
 					continue;
+				if (fields >> extra)
+				{
+					if (extra != "1" || (fields >> extra))
+						continue;
+					room.started = true;
+				}
 				auto decodedName = DecodeRelayText(name, 192);
 				auto decodedHost = DecodeRelayText(host, 192);
 				if (!decodedName || !decodedHost)
@@ -3240,7 +3318,7 @@ void RelayClient::PollRoom(Board* board)
 		!state.Queue(state.BattleLine(state.room.cardHexSeats ? "CARDREADY HEX" : "CARDREADY"), now))
 		return;
 	const bool aSunflowerStage = board && board->HasProtectSunflowerMutator();
-	if (board && (!aSunflowerStage || state.damage.epoch != 0) &&
+	if (board && board->mSnowOutgoing.empty() && !board->mSnowAwaitingColumns && (!aSunflowerStage || state.damage.epoch != 0) &&
 		!BlocksBattle() && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen() &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
@@ -3916,7 +3994,7 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot) const
 	const auto& packet = board.mSeedBank->mSeedPackets[slot];
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0))
 		return false;
-	const int cost = board.GetCurrentPlantCost(packet.mPacketType, packet.mImitaterType) + PlantGiftFee;
+	const int cost = packet.PlantingCost() + PlantGiftFee;
 	return board.mSunMoney - ReservedSun() >= cost;
 }
 
@@ -3929,27 +4007,26 @@ bool RelayClient::GiftPlant(Board& board, int seat, int spectatorSlot)
 	auto& packet = board.mSeedBank->mSeedPackets[slot];
 	const SeedType seed = packet.mPacketType;
 	const SeedType imitater = packet.mImitaterType;
-	const int cost = board.GetCurrentPlantCost(seed, imitater) + PlantGiftFee;
+	const int cost = packet.PlantingCost() + PlantGiftFee;
 	const auto id = mState->nextRequest++;
 	const SeedType targetSeed = seed == SEED_IMITATER ? imitater : seed;
 	const int targetStars = board.ActivePlantStarLevel(targetSeed);
 	const auto hexSeats = mState->room.cardHexSeats.value_or(0);
 	const bool hex = (hexSeats & (1U << (seat - 1))) && mState->room.self > 0 &&
 		(hexSeats & (1U << (mState->room.self - 1)));
-	const auto bonus = hex ? board.mApp->GetRelayPerks().SlotMachineBonus(slot) : RelaySlotMachineBonus{};
-	const int rebate = (cost - PlantGiftFee) * bonus.sunRefundPercent / 100;
+	const int slotDamage = hex ? packet.GetRelaySlotMachineBonus().damagePercent : 0;
 	const int chosen = board.ChosenPlantBonusPercent(targetSeed);
 	const auto command = hex ? std::format("GIFTCARDHEX {} {} {} {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
 		static_cast<int>(imitater), cost, targetStars,
 		seed == SEED_IMITATER ? std::to_string(board.ActivePlantStarLevel(SEED_IMITATER)) : "-",
-		bonus.damagePercent, chosen, rebate)
+		slotDamage, chosen, 0)
 		: seed == SEED_IMITATER
 			? std::format("GIFTCARD {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater),
 				cost, targetStars, board.ActivePlantStarLevel(SEED_IMITATER))
 			: std::format("GIFTCARD {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater), cost, targetStars);
 	const auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id,
-		State::Request{line, std::nullopt, cost, slot, false, rebate, bonus.cooldownReducePercent}).first;
+		State::Request{line, std::nullopt, cost, slot}).first;
 	mState->Queue(request->second.line);
 	// The picked packet stays inactive until the service accepts or rejects the gift.
 	if (fromSlot)

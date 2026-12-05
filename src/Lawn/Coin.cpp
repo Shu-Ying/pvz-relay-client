@@ -40,8 +40,8 @@
 
 namespace
 {
-constexpr int RelayGiftCardLifetime = 1500; // 15 seconds of battle updates.
-constexpr int RelayGiftCardWarningTime = 500; // Flash during the last 5 seconds.
+constexpr int TimedCardLifetime = 1500; // 15 seconds of battle updates.
+constexpr int TimedCardWarningTime = 500; // Flash during the last 5 seconds.
 }
 
 Coin::Coin()
@@ -759,7 +759,7 @@ void Coin::Update()
 		Die();
 		return;
 	}
-	if (mIsRelayGiftCard && mCoinAge >= RelayGiftCardLifetime)
+	if (HasTimedCardLifetime() && mCoinAge >= TimedCardLifetime)
 	{
 		if (mBoard->mCursorObject->mCoinID == static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this)))
 			mBoard->ClearCursor();
@@ -1006,9 +1006,9 @@ void Coin::Draw(Graphics* g)
 	else if (mType == CoinType::COIN_USABLE_SEED_PACKET)
 	{
 		int aGrayness = mIsBeingCollected ? 128 : 255;
-		if (mIsRelayGiftCard)
+		if (HasTimedCardLifetime())
 		{
-			const int aWarningAge = mCoinAge - (RelayGiftCardLifetime - RelayGiftCardWarningTime);
+			const int aWarningAge = mCoinAge - (TimedCardLifetime - TimedCardWarningTime);
 			if (aWarningAge >= 0 && aWarningAge % 60 < 30)
 				aGrayness -= aGrayness / 4;
 		}
@@ -1022,7 +1022,9 @@ void Coin::Draw(Graphics* g)
 		}
 
 		g->SetColorizeImages(true);
-		DrawSeedPacket(g, static_cast<int>(mPosX), static_cast<int>(mPosY), mUsableSeedType, mUsableSeedImitater, 0.0f, aGrayness, false, false);
+		const bool aFreeSeedDrop = mIsVaseDropCard && mBoard && mBoard->HasFullPool();
+		DrawSeedPacket(g, static_cast<int>(mPosX), static_cast<int>(mPosY), mUsableSeedType, mUsableSeedImitater,
+			0.0f, aGrayness, aFreeSeedDrop, false, 0, 0, false, aFreeSeedDrop);
 		g->SetColorizeImages(false);
 
 		return;
@@ -1308,7 +1310,7 @@ void Coin::Collect()
 		for (int i = 0; i < mBoard->mSeedBank->mNumPackets; i++)
 		{
 			SeedPacket* aSeedPacket = &mBoard->mSeedBank->mSeedPackets[i];
-			int aCost = mBoard->GetCurrentPlantCost(aSeedPacket->mPacketType, aSeedPacket->mImitaterType);
+			const int aCost = aSeedPacket->PlantingCost();
 			int aSunProfit = mBoard->mSunMoney + mBoard->CountSunBeingCollected() - aCost;
 			if (aSunProfit >= 0 && aSunProfit < GetSunValue())
 			{
@@ -1417,6 +1419,8 @@ void Coin::PlayCollectSound()
 void Coin::DroppedUsableSeed()
 {
 	mIsBeingCollected = false;
+	if (mIsVaseDropCard && mBoard && mBoard->HasFullPool())
+		mVaseDropCardPickedUp = false;
 
 	if (mSunValueOrSeedDropCount == 0)
 	{
@@ -1538,10 +1542,16 @@ bool Coin::CoinGetsBouncyArrow()
 	return IsPresentWithAdvice();
 }
 
+bool Coin::HasTimedCardLifetime() const
+{
+	return mIsRelayGiftCard ||
+		(mType == COIN_USABLE_SEED_PACKET && mCoinMotion == COIN_MOTION_FROM_SKY);
+}
+
 int Coin::GetDisappearTime()
 {
-	if (mIsRelayGiftCard)
-		return RelayGiftCardLifetime;
+	if (HasTimedCardLifetime())
+		return TimedCardLifetime;
 
 	int aTime = 750;
 

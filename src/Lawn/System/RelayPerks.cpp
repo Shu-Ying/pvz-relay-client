@@ -115,8 +115,8 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +{0}% health, attack speed, damage, projectile speed and production speed, plus {0} percentage points of critical chance. The selected packet has {1}% less cooldown while it holds that plant.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
-	 "RELAY_PERK_SLOT_MACHINE", "Slots {1} from the left reroll after planting. Plants gain +{0}% damage, slot cooldown is {2}% shorter, and {3}% of the sun paid is refunded.",
-	 RelayPerkEffect::SlotMachine, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 35}},
+	 "RELAY_PERK_SLOT_MACHINE", "The first {1} slots reroll after planting or {4:g}s ready and idle. Plants gain +{0}% damage, cooldown is {2}% shorter, and sun costs {3}% less.",
+	 RelayPerkEffect::SlotMachine, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 40}},
 	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
 	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
 	 RelayPerkEffect::Transmutation, 0, 1, {}, {}, RelayPerkQuality::None},
@@ -174,6 +174,12 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"slow-tempo", "RELAY_PERK_SLOW_TEMPO_NAME", "Slow Tempo",
 	 "RELAY_PERK_SLOW_TEMPO", "Plant projectiles fly {0}% slower and deal {1}% more damage.",
 	 RelayPerkEffect::SlowTempo, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"double_magazine", "RELAY_PERK_DOUBLE_MAGAZINE_NAME", "Double Magazine",
+	 "RELAY_PERK_DOUBLE_MAGAZINE", "Your second-to-last slot stores up to {0} charges. Once ready, it can keep charging another use in the background.",
+	 RelayPerkEffect::DoubleMagazine, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"reserve", "RELAY_PERK_RESERVE_NAME", "Reserve",
+	 "RELAY_PERK_RESERVE", "+{0} starting sun each stage. Gain {1} extra sun when each flag wave arrives.",
+	 RelayPerkEffect::Reserve, 50, 0, {}, {}, RelayPerkQuality::None, {50, 100, 150}},
 };
 
 int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
@@ -191,20 +197,27 @@ int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality th
 
 RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
-	constexpr std::array aCooldownPercents{20, 30, 50};
-	constexpr std::array aRefundPercents{30, 45, 60};
+	constexpr std::array aCooldownPercents{20, 35, 50};
+	constexpr std::array aDiscountPercents{30, 50, 70};
+	constexpr std::array aPityPlantings{0, 4, 3};
+	constexpr std::array aJackpotPercents{0, 0, 25};
 	const auto aTier = static_cast<std::size_t>(theQuality);
 	if (aTier == 0 || aTier > aCooldownPercents.size())
 		return {};
 	const auto aTierKey = std::to_string(aTier);
 	return {thePerk.Percent(theQuality),
 		RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aTierKey, aCooldownPercents[aTier - 1], 0, 99),
-		RelayPerkNumber(thePerk.id, "sunRefundPercent." + aTierKey, aRefundPercents[aTier - 1], 0, 100)};
+		RelayPerkNumber(thePerk.id, "sunDiscountPercent." + aTierKey, aDiscountPercents[aTier - 1], 0, 100),
+		RelayPerkNumber(thePerk.id, "slotCount." + aTierKey, static_cast<int>(aTier), 1, 3),
+		static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
+			"perks.slot-machine.idleRerollSeconds." + aTierKey, 8.0, 0.01, 600.0))),
+		RelayPerkNumber(thePerk.id, "purplePityPlantings." + aTierKey, aPityPlantings[aTier - 1], 0, 100),
+		RelayPerkNumber(thePerk.id, "jackpotPercent." + aTierKey, aJackpotPercents[aTier - 1], 0, 100)};
 }
 
 constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 {
-	return theEffect == RelayPerkEffect::PeaDoubleShot || theEffect == RelayPerkEffect::PeaChaos ||
+	return theEffect == RelayPerkEffect::DoubleMagazine || theEffect == RelayPerkEffect::PeaDoubleShot || theEffect == RelayPerkEffect::PeaChaos ||
 		theEffect == RelayPerkEffect::RepeaterStaggeredVolley || theEffect == RelayPerkEffect::RepeaterGatlingRehearsal ||
 		theEffect == RelayPerkEffect::WallnutSelfRepair || theEffect == RelayPerkEffect::WallnutThorns ||
 		theEffect == RelayPerkEffect::PotatoBlazingMine ||
@@ -226,7 +239,7 @@ constexpr bool ValidRelayPerkDefinitions()
 	{
 		if (aPerk.id.empty() || aPerk.id.size() > 64 || aPerk.id == "-" || aPerk.percentPerLevel < 0 || aPerk.maxLevel < 0 ||
 			!std::ranges::all_of(aPerk.id, [](char theChar) {
-				return (theChar >= 'a' && theChar <= 'z') || (theChar >= '0' && theChar <= '9') || theChar == '-';
+				return (theChar >= 'a' && theChar <= 'z') || (theChar >= '0' && theChar <= '9') || theChar == '-' || theChar == '_';
 			}))
 			return false;
 		const bool aTransmutation = aPerk.effect == RelayPerkEffect::Transmutation;
@@ -285,13 +298,22 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	const auto aText = theApp->GetString(thePerk.descriptionKey, thePerk.description);
 	if (thePerk.effect == RelayPerkEffect::SlotMachine)
 	{
-		const int aSlotCount = std::max(1, static_cast<int>(theQuality));
-		const auto aSlots = aSlotCount == 1 ? std::string("1") : std::format("1-{}", aSlotCount);
 		const auto aBonus = SlotMachineBonusForQuality(thePerk, theQuality);
-		const std::string_view aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos &&
-			aText.find("{2}") != std::string::npos && aText.find("{3}") != std::string::npos ?
-			std::string_view(aText) : thePerk.description;
-		return std::vformat(aFormat, std::make_format_args(aBonus.damagePercent, aSlots, aBonus.cooldownReducePercent, aBonus.sunRefundPercent));
+		const double anIdleSeconds = aBonus.idleTicks / 100.0;
+		const std::string_view aFormat = aText.find("{4:g}") == std::string::npos ? thePerk.description : std::string_view(aText);
+		auto aDescription = std::vformat(aFormat, std::make_format_args(aBonus.damagePercent, aBonus.slotCount,
+			aBonus.cooldownReducePercent, aBonus.sunDiscountPercent, anIdleSeconds));
+		aDescription += " " + theApp->GetString("RELAY_PERK_SLOT_MACHINE_POOL",
+			"Rolls use the full Almanac, and upgrade plants can be planted directly.");
+		if (aBonus.purplePityPlantings > 0)
+			aDescription += " " + std::vformat(theApp->GetString("RELAY_PERK_SLOT_MACHINE_PITY",
+				"Every {} plantings in these slots guarantee an upgrade card on the resulting roll."),
+				std::make_format_args(aBonus.purplePityPlantings));
+		if (aBonus.jackpotPercent > 0)
+			aDescription += " " + std::vformat(theApp->GetString("RELAY_PERK_SLOT_MACHINE_JACKPOT",
+				"Each roll has a {}% chance at 777. That card costs 0 sun and the slot refreshes immediately after planting."),
+				std::make_format_args(aBonus.jackpotPercent));
+		return aDescription;
 	}
 	if (thePerk.effect == RelayPerkEffect::FamilyCritical)
 	{
@@ -316,6 +338,20 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	};
 	switch (thePerk.effect)
 	{
+	case RelayPerkEffect::Reserve:
+	{
+		const int initial = thePerk.Percent(theQuality);
+		const int tier = std::clamp(static_cast<int>(theQuality), 1, 3);
+		const int supply = RelayPerkNumber(thePerk.id, "flagSun." + std::to_string(tier), 50 * tier, 0, 9990);
+		if (supply == 0)
+		{
+			const auto text = theApp->GetString("RELAY_PERK_RESERVE_OPENING_ONLY", "+{0} starting sun each stage.");
+			return std::vformat(text, std::make_format_args(initial));
+		}
+		return aFormatRules(initial, supply);
+	}
+	case RelayPerkEffect::DoubleMagazine:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "max_charges", 2, 1, 2));
 	case RelayPerkEffect::SuperGlove:
 		return aFormatRules(SuperGloveCooldownTicks() / 100.0);
 	case RelayPerkEffect::Hoarding:
@@ -381,6 +417,13 @@ int RelayPerkDefinition::Percent(RelayPerkQuality theQuality) const
 	return RelayPerkNumber(id, "percentPerLevel", percentPerLevel, 0, aLimit);
 }
 
+RelayPerkQuality RelayPerkDefinition::OfferQuality() const
+{
+	return effect == RelayPerkEffect::DoubleMagazine
+		? static_cast<RelayPerkQuality>(RelayPerkNumber(id, "quality", static_cast<int>(quality), 1, 3))
+		: quality;
+}
+
 int RelayPerkDefinition::Weight() const { return RelayPerkNumber(id, "weight", 1, 0, 10000); }
 int RelayPerkDefinition::MaxLevel() const
 {
@@ -423,6 +466,9 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
 	const int aMaxLevel = thePerk.MaxLevel();
+	if (thePerk.effect == RelayPerkEffect::Reserve &&
+		ReserveOpeningSun() >= ActiveGameConfig::Int("openingSun.hexCap", 300, 0, 5000))
+		return false;
 	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || thePerk.Weight() == 0 || (aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return false;
 	if (!thePerk.plants.empty() && !std::ranges::any_of(theOwnedSeeds, [&thePerk](SeedType thePlant) {
@@ -519,17 +565,49 @@ RelaySlotMachineBonus RelayPerkState::SlotMachineBonus(int theSlot) const
 {
 	for (const auto& aPerk : mHeldPerks)
 	{
-		if (aPerk.definition->effect == RelayPerkEffect::SlotMachine && theSlot >= 0 &&
-			theSlot < static_cast<int>(aPerk.quality))
-			return SlotMachineBonusForQuality(*aPerk.definition, aPerk.quality);
+		if (aPerk.definition->effect != RelayPerkEffect::SlotMachine)
+			continue;
+		const auto aBonus = SlotMachineBonusForQuality(*aPerk.definition, aPerk.quality);
+		if (theSlot >= 0 && theSlot < aBonus.slotCount)
+			return aBonus;
 	}
 	return {};
+}
+
+int RelayPerkState::ReserveOpeningSun() const
+{
+	const int cap = ActiveGameConfig::Int("openingSun.hexCap", 300, 0, 5000);
+	int total = 0;
+	for (const auto& perk : mHeldPerks)
+		if (perk.definition->effect == RelayPerkEffect::Reserve)
+			total += perk.definition->Percent(perk.quality) * perk.level;
+	return std::min(total, cap);
+}
+
+int RelayPerkState::ReserveFlagSun() const
+{
+	int total = 0;
+	for (const auto& perk : mHeldPerks)
+	{
+		if (perk.definition->effect != RelayPerkEffect::Reserve)
+			continue;
+		const int tier = static_cast<int>(perk.quality);
+		total += RelayPerkNumber(perk.definition->id, "flagSun." + std::to_string(tier), 50 * tier, 0, 9990) * perk.level;
+	}
+	return std::min(total, 9990);
+}
+
+int RelayPerkState::MagazineCapacity(int slot, int totalSlots) const
+{
+	if (slot != std::max(0, totalSlots - 2) || !HasEffect(RelayPerkEffect::DoubleMagazine, SEED_NONE))
+		return 1;
+	return RelayPerkNumber("double_magazine", "max_charges", 2, 1, 2);
 }
 
 void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
 	const int aMaxLevel = thePerk.MaxLevel();
-	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.quality != theQuality) ||
+	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.OfferQuality() != theQuality) ||
 		(aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return;
 	if (thePerk.effect == RelayPerkEffect::Transmutation)
@@ -561,7 +639,7 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 			? 1 + Sexy::Rand(3) : static_cast<int>(theQuality) + 1);
 		std::vector<const RelayPerkDefinition*> aPool;
 		for (const auto& aCandidate : GetRelayPerkDefinitions())
-			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.quality == aQuality) &&
+			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.OfferQuality() == aQuality) &&
 				CanOffer(aCandidate, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
 				aPool.push_back(&aCandidate);
 		const auto* aReward = PickWeightedRelayPerk(aPool);
@@ -692,7 +770,7 @@ int RelayPerkState::ProjectileSpeedBasisPoints(int theChosenSpeedPercent) const
 }
 
 int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent,
-	int theSlotReducePercent, int theChosenReducePercent) const
+	int theSlotReducePercent, int theChosenReducePercent, int theStageReducePercent) const
 {
 	double aRemainingRatio = 1.0;
 	for (const auto& anEntry : mHeldPerks)
@@ -709,6 +787,8 @@ int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraRed
 		aRemainingRatio *= (100.0 - std::min(theSlotReducePercent, 99)) / 100.0;
 	if (theChosenReducePercent > 0)
 		aRemainingRatio *= (100.0 - theChosenReducePercent) / 100.0;
+	if (theStageReducePercent > 0)
+		aRemainingRatio *= (100.0 - std::min(theStageReducePercent, 99)) / 100.0;
 	const int aCooldown = aRemainingRatio == 1.0 ? theBase : AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
 	return thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
 		? aCooldown + RelayPerkNumber("hypno-shroom-genetic-mutation", "extraCooldownTicks", 2500, 0, 100000) : aCooldown;

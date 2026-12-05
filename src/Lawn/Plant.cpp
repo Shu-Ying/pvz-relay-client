@@ -1939,7 +1939,7 @@ void Plant::UpdateProductionPlant()
 	}
 }
 
-void Plant::TriggerProductionEvent(bool thePeriodic)
+void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 {
 	const bool aFixedCycle = mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER;
 	mLaunchCounter = aFixedCycle ? mLaunchRate : RandRangeInt(mLaunchRate - 150, mLaunchRate);
@@ -1949,11 +1949,12 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 
 	int64_t aSunflowerProduced = 0;
 	int64_t aSunshroomProduced = 0;
-	const auto* aCrits = thePeriodic && MakesSun() && mApp->mPlayerInfo ? &mApp->mPlayerInfo->mPlantCriticalHits : nullptr;
+	const auto* aCrits = theAllowSunCrit && MakesSun() && mApp->mPlayerInfo ? &mApp->mPlayerInfo->mPlantCriticalHits : nullptr;
 	int aBonusSun = 0;
 	bool aRolled = false;
 	const auto aDropPlantSun = [&](CoinType theType, int theAmount, bool theCustomValue = false)
 	{
+		int aDropAmount = theAmount;
 		if (aCrits && !aRolled)
 		{
 			aRolled = true;
@@ -1969,11 +1970,13 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 					const int aMinUnits = ActiveGameConfig::Int("sun_crit.rewardMinUnits", 1, 1, 40);
 					const int aMaxUnits = ActiveGameConfig::Int("sun_crit.rewardMaxUnits", 4, aMinUnits, 40);
 					aBonusSun = 25 * RandRangeInt(aMinUnits, aMaxUnits);
+					aDropAmount += aBonusSun;
 				}
 			}
 		}
-		mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT, theCustomValue ? theAmount : 0);
-		return theAmount;
+		mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT,
+			theCustomValue || aDropAmount != theAmount ? aDropAmount : 0);
+		return aDropAmount;
 	};
 	if (mSeedType == SeedType::SEED_SUNSHROOM)
 	{
@@ -2073,11 +2076,6 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 
 	if (aBonusSun > 0)
 	{
-		mBoard->AddSunMoney(aBonusSun);
-		if (mSeedType == SEED_SUNSHROOM)
-			aSunshroomProduced += aBonusSun;
-		else
-			aSunflowerProduced += aBonusSun;
 		if (auto* aSpark = mApp->AddPvzpParticle(mX + mWidth * 0.5f, mY + mHeight * 0.5f,
 			mRenderOrder + 1, ParticleEffect::PARTICLE_STARBURST))
 		{
@@ -2283,7 +2281,7 @@ void Plant::GrabTangleKelpTarget(Zombie* theZombie)
 	if (Reanimation* aGrabReanim = theZombie->AddAttachedReanim(aVinesPosX, aVinesPosY, ReanimationType::REANIM_TANGLEKELP))
 	{
 		aGrabReanim->SetFramesForLayer("anim_grab");
-		aGrabReanim->mAnimRate = 24.0f;
+		aGrabReanim->mAnimRate = mBoard->HasFullPool() ? 2400.0f / PlantInterval(100, RateAuraPercent()) : 24.0f;
 		aGrabReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD;
 	}
 }
@@ -2298,7 +2296,7 @@ void Plant::UpdateTanglekelp()
 
 		mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
 		mState = PlantState::STATE_TANGLEKELP_GRABBING;
-		mStateCountdown = 100;
+		mStateCountdown = mBoard->HasFullPool() ? PlantInterval(100, RateAuraPercent()) : 100;
 		mTargetZombieID = mBoard->ZombieGetID(aPrimary);
 		GrabTangleKelpTarget(aPrimary);
 
@@ -2351,7 +2349,8 @@ void Plant::UpdateTanglekelp()
 	}
 	else
 	{
-		if (mStateCountdown == 50)
+		const int aSplashTick = mBoard->HasFullPool() ? PlantInterval(50, RateAuraPercent()) : 50;
+		if (mStateCountdown == aSplashTick)
 		{
 			for (ZombieID anId : {mTargetZombieID, mKelpSecondTargetID})
 			{
@@ -3928,6 +3927,7 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite)
 {
+	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	if (theDamage <= 0 || mDead || mSquished || IsSquashInvulnerable() || (mBoard && mBoard->IsGoldenFlowerPot(this)))
 		return 0;
 	if (mSeedType != SeedType::SEED_PUMPKINSHELL && IsInPlay())
@@ -4653,6 +4653,7 @@ void Plant::UpdateReanim(bool theAdvanceAnimation)
 
 void Plant::Update()
 {
+	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	bool doUpdate = false;
 	if (IsOnBoard() && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && mApp->IsWallnutBowlingLevel())
 		doUpdate = true;
@@ -4665,6 +4666,8 @@ void Plant::Update()
 
 	if (doUpdate)
 	{
+		if (IsOnBoard() && mBoard->IsSnowPlantFrozen(this) && mPlantHealth > 0)
+			return;
 		if (mSeedType == SEED_REPEATER && mRepeaterKillCount > RepeaterMaxSpeedKills() &&
 			mPlantHealth > 0 && !mSquished && mOnBungeeState == PlantOnBungeeState::NOT_ON_BUNGEE &&
 			mApp->GetRelayPerks().HasEffect(RelayPerkEffect::RepeaterGatlingRehearsal, mSeedType))
@@ -5012,9 +5015,16 @@ void Plant::UpdateShooting()
 
 	if (mSeedType == SEED_CABBAGEPULT && mCabbageExtraDelay > 0 && --mCabbageExtraDelay == 0)
 	{
-		const ZombieID anId = mCabbageExtraTarget;
+		ZombieID anId = mCabbageExtraTarget;
 		mCabbageExtraTarget = ZombieID::ZOMBIEID_NULL;
 		Zombie* aTarget = mBoard->ZombieTryToGet(anId);
+		const int owner = mBoard->SnowPlantOwner(this);
+		if (anId == ZombieID::ZOMBIEID_NULL && owner > 0 && !mBoard->IsLocalPlantOwner(owner))
+		{
+			aTarget = FindTargetZombie(mRow);
+			if (aTarget)
+				anId = mBoard->ZombieGetID(aTarget);
+		}
 		if (mPlantHealth > 0 && aTarget && !aTarget->mDead && (aTarget->mRow == mRow || aTarget->mZombieType == ZombieType::ZOMBIE_BOSS) &&
 			!aTarget->mBlowingAway && !aTarget->IsTangleKelpTarget() && aTarget->EffectedByDamage(GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY)) &&
 			(!mApp->mRelay || !mApp->mRelay->IsTransferring(anId)))
@@ -6139,6 +6149,7 @@ void Plant::KillAllPlantsNearDoom()
 
 void Plant::DoSpecial()
 {
+	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	int aPosX = mX + mWidth / 2;
 	int aPosY = mY + mHeight / 2;
 	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
@@ -6156,6 +6167,7 @@ void Plant::DoSpecial()
 	}
 	case SeedType::SEED_CHERRYBOMB:
 	{
+		mBoard->TriggerLocalLightningFlash();
 		mApp->PlayFoley(FoleyType::FOLEY_CHERRYBOMB);
 		mApp->PlayFoley(FoleyType::FOLEY_JUICY);
 
@@ -6195,6 +6207,7 @@ void Plant::DoSpecial()
 	}
 	case SeedType::SEED_DOOMSHROOM:
 	{
+		mBoard->TriggerLocalLightningFlash();
 		mApp->PlaySample(SOUND_DOOMSHROOM);
 
 		const auto& aDefinition = GetPlantDefinition(mSeedType);
@@ -6220,6 +6233,7 @@ void Plant::DoSpecial()
 	}
 	case SeedType::SEED_JALAPENO:
 	{
+		mBoard->TriggerLocalLightningFlash();
 		mApp->PlayFoley(FoleyType::FOLEY_JALAPENO_IGNITE);
 		mApp->PlayFoley(FoleyType::FOLEY_JUICY);
 
@@ -7045,6 +7059,7 @@ int Plant::DistanceToClosestZombie()
 
 void Plant::Die()
 {
+	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	if (mBoard && mBoard->IsGoldenFlowerPot(this))
 		return;
 	if (IsOnBoard() && mSeedType == SeedType::SEED_TANGLEKELP && mState == PlantState::STATE_TANGLEKELP_GRABBING)

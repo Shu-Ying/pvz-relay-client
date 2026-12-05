@@ -1098,6 +1098,11 @@ void SexyAppBase::WriteToRegistry()
 	RegistryWriteInteger("ScreenMode", mIsWindowed ? 0 : 1);
 	RegistryWriteInteger("PreferredX", mPreferredX);
 	RegistryWriteInteger("PreferredY", mPreferredY);
+	if (!mRecordingDemoBuffer && !mPlayingDemoBuffer && mWindowedWidth > 0 && mWindowedHeight > 0)
+	{
+		RegistryWriteInteger("WindowedWidth", mWindowedWidth);
+		RegistryWriteInteger("WindowedHeight", mWindowedHeight);
+	}
 	RegistryWriteInteger("CustomCursors", mCustomCursorsEnabled ? 1 : 0);
 	RegistryWriteInteger("InProgress", 0);
 	RegistryWriteBoolean("WaitForVSync", mWaitForVSync);
@@ -1357,6 +1362,11 @@ void SexyAppBase::ReadFromRegistry()
 
 	RegistryReadInteger("PreferredX", &mPreferredX);
 	RegistryReadInteger("PreferredY", &mPreferredY);
+	if (!mRecordingDemoBuffer && !mPlayingDemoBuffer)
+	{
+		RegistryReadInteger("WindowedWidth", &mWindowedWidth);
+		RegistryReadInteger("WindowedHeight", &mWindowedHeight);
+	}
 
 	if (RegistryReadInteger("CustomCursors", &anInt))
 		EnableCustomCursors(anInt != 0);

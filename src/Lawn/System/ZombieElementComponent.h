@@ -152,6 +152,24 @@ struct ZombieElementComponent
 		return gaugeBp == FullGauge;
 	}
 
+	static constexpr float DecayGaugePercent(float theGauge)
+	{
+		return std::max(0.0f, theGauge - DecayPerTick / 100.0f);
+	}
+
+	constexpr void AdvanceIceLifecycle()
+	{
+		if (state == ElementState::Idle)
+			AdvanceGauge();
+		else if (ticks > 0 && --ticks == 0)
+		{
+			if (state == ElementState::Active)
+				End();
+			else
+				state = ElementState::Idle;
+		}
+	}
+
 	constexpr void AdvanceGauge()
 	{
 		if (decayTicks > 0)

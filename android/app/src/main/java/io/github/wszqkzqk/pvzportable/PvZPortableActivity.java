@@ -155,6 +155,7 @@ public class PvZPortableActivity extends SDLActivity {
                 }
                 resourceDir = saveDir;
             }
+            GameLaunchActivity.installModImages(this, resourceDir);
         } catch (IOException | PackageManager.NameNotFoundException e) {
             Log.e(TAG, "Cannot start game; external directory: " + saveDir
                 + "; internal directory: " + getNoBackupFilesDir(), e);

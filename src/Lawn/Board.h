@@ -44,7 +44,7 @@
 #include "System/PlantStatusView.h"
 #include "System/AcidRain.h"
 
-namespace LawnEnvironment { struct Fog; struct Rain; }
+namespace LawnEnvironment { struct Fog; struct Rain; struct Snow; }
 
 using namespace Sexy;
 
@@ -305,6 +305,8 @@ public:
 	std::vector<ReactionVfx>         mReactionVfxs;
 	int32_t							mMeltedIceColumns[MAX_GRID_SIZE_Y]{};
 	std::unique_ptr<Challenge>			mChallenge;
+	int                             mRelaySupplySun = 0;
+	uint32_t                        mRelaySupplyTick = 0;
 	bool							mPaused;
 	GridSquareType					mGridSquareType[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
 	int32_t							mGridCelLook[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
@@ -320,6 +322,9 @@ public:
 	int32_t							mBonusLawnMowersRemaining;
 	uint32_t						mRelayLightningSeq = 0;
 	int32_t							mRelayLightningFlashTicks = 0;
+	int mLocalLightningFlashTicks = 0;
+	int mLocalLightningFlashDuration = 0;
+	int mTestLightningCountdown = 0;
 	SeedType                        mChosenPlant = SEED_NONE;
 	int                             mChosenSeedSlot = -1;
 	int32_t							mIceMinX[MAX_GRID_SIZE_Y];
@@ -445,7 +450,62 @@ public:
 	void                    ApplyAcidRainPulse();
 	void                    DrawAcidRain(Graphics* g);
 	LawnEnvironment::Rain   AcidRainVisual() const;
+	struct DriftwoodVisual { float x, y, angle; int kind, value; };
+	struct Driftwood { float x; int row, age, hit; };
+	struct DriftSplinter { float x, y, vx, vy, waterY, angle, spin; int cel, splashTicks; };
+	std::vector<Driftwood> mDriftwood;
+	std::vector<DriftSplinter> mDriftSplinters;
+	std::unique_ptr<Sexy::GLImage> mDriftwoodImage;
+	std::unique_ptr<Sexy::GLImage> mDriftwoodSplintersImage;
+	int mDriftwoodCountdown = 0;
+	bool mDriftwoodArtLoaded = false;
+	LawnEnvironment::Snow   SnowVisual();
+	bool                    HasSnowSkating() const;
+	bool                    HasFrozenPool() const;
+	bool                    IsSnowPlantFrozen(Plant* thePlant);
+	const ZombieElementComponent* PlantElementStatus(Plant* thePlant);
+	Point                   PlantHealthBarPosition(Plant* thePlant);
+	float                   SnowSlideOffset(Plant* thePlant);
+	float                   SnowSlideOffset(Zombie* theZombie);
+	void                    UpdateSnowSkating();
+	void                    SlideSnowColumns(int theMask);
+	void                    SyncSnowPlantTransfers();
+	std::string             TakeSnowPlantStack(int column, int row);
+	bool                    IsGridCellSlideAnchored(int column, int row);
+	bool                    IsSnowSlideCellOccupied(int column, int row);
+	void                    ReceiveSnowPlantStack(int column, int source, const std::string& payload);
+	int                     SnowPlantOwner(Plant* plant);
+	struct SnowOutgoing { uint32_t event; int column; std::string payload; };
+	std::vector<SnowOutgoing> mSnowOutgoing;
+	std::unordered_map<PlantID, int> mSnowPlantOwners;
+	std::array<uint32_t, MAX_GRID_SIZE_X> mSnowDelivered{};
+	int mSnowAwaitingColumns = 0;
+	int mSnowUpstreamSeat = 0;
+	std::vector<Sexy::Point> SnowWarmCells();
+	int mSnowAge = 0;
+	int mSnowTicksLeft = 0;
+	int mSnowFadeTicks = 0;
+	int mSnowSlideTicks = 0;
+	int mSnowSlideColumns = 0;
+	int mSnowCountdown = 7000;
+	uint32_t mSnowSequence = 0;
+	bool mSnowCycleEnded = true;
+	std::unordered_map<PlantID, ZombieElementComponent> mSnowPlantElements;
+	std::unordered_map<PlantID, int> mSnowSlidingPlants;
+	std::unordered_map<ZombieID, float> mSnowSlidingZombies;
+	bool                    HasFullPool() const;
+	void                    UpdateDriftwood();
+	Rect                    DriftwoodHitRect(const Driftwood& theLog);
+	bool                    IsDriftwoodUnderPointer(int theX, int theY);
+	bool                    SmashDriftwood(int theX, int theY);
+	std::vector<DriftwoodVisual> DriftwoodVisuals();
+	void                    DrawDriftwood(Graphics* g, std::span<const DriftwoodVisual> theVisuals, bool theLocal);
+	int                     StageLockedSlot(int theSlots) const;
+	bool                    HasLightningNight() const;
+	bool                    IsStageLockedSeed(SeedType theSeed) const;
+	void                    TriggerLocalLightningFlash();
 	int                     RelayLightningDarkAlpha() const;
+	std::vector<Sexy::Point> LightningLightCenters();
 	bool                    CanAcidRainHitPlant(Plant* thePlant);
 	bool                    CanAcidRainHitZombie(Zombie* theZombie);
 	bool                    IsGoldenSunflower(Plant* thePlant);
@@ -466,6 +526,7 @@ public:
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
 	void                            ApplyRelayOpeningResources();
+	int                             RelaySupplyTicks() const;
 	int                             ChosenPlantBonusPercent(SeedType thePlant) const;
 	void                            SelectChosenPlant();
 	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;
@@ -652,6 +713,7 @@ public:
 	void					ShakeBoard(int theShakeAmountX, int theShakeAmountY);
 	int								CountUntriggerLawnMowers();
 	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
+	Zombie* AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
 	Zombie* AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);
 	Zombie* AddBlindBoxZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);
 	bool					IsPoolSquare(int theGridX, int theGridY);

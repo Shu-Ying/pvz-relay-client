@@ -16,7 +16,6 @@
 namespace
 {
 constexpr int Rows = 5;
-constexpr int LoadoutLimit = 6;
 Rect TabButton(int i) { return Rect(29 + i * 160, 61, 152, 38); }
 Rect ListRow(int i) { return Rect(34, 148 + i * 49, 644, 44); }
 Rect RemoveStackButton(int i) { return Rect(534, ListRow(i).mY, 46, 44); }
@@ -28,13 +27,13 @@ const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(5
 const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
 const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
 const Rect NoSeedCooldown(34, 377, 294, 39);
-constexpr int StageRows = 5;
-Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 136 + (i % StageRows) * 48, 312, 42); }
-const Rect MovePortals(366, 336, 312, 48);
+constexpr int StageRows = 6;
+Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 136 + (i % StageRows) * 42, 312, 38); }
+const Rect MovePortals(366, 349, 312, 48);
 constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
 	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
 	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox,
-	AugmentTestStage::GiantTossArena};
+	AugmentTestStage::GiantTossArena, AugmentTestStage::LightningNight, AugmentTestStage::FullPool, AugmentTestStage::SnowSkating};
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -88,6 +87,9 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::VaseDrop: return app.GetString("RELAY_MUTATOR_VASE_DROP", "Mystery Vase Drop");
 	case AugmentTestStage::RandomProjectiles: return app.GetString("RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles");
 	case AugmentTestStage::BlindBox: return app.GetString("RELAY_MUTATOR_BLIND_BOX", "Zombie Blind Box");
+	case AugmentTestStage::SnowSkating: return app.GetString("RELAY_MUTATOR_SNOW_SKATING", "Snow Skating");
+	case AugmentTestStage::FullPool: return app.GetString("RELAY_MUTATOR_FULL_POOL", "Full Pool");
+	case AugmentTestStage::LightningNight: return app.GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
 	case AugmentTestStage::GiantTossArena: return app.GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion");
 	}
 	return {};
@@ -105,7 +107,7 @@ std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerks() const
 {
 	std::vector<const RelayPerkDefinition*> aPerks;
 	for (const auto& aPerk : GetRelayPerkDefinitions())
-		if (aPerk.IsCommon() || aPerk.quality == mQuality)
+		if (aPerk.IsCommon() || aPerk.OfferQuality() == mQuality)
 			aPerks.push_back(&aPerk);
 	return aPerks;
 }
@@ -212,7 +214,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 		else
 		{
 			const int aCount = static_cast<int>(aSetup.seeds.size());
-			aText(std::vformat(mApp->GetString("HEX_TEST_LOADOUT", "Selected plants {}/6"), std::make_format_args(aCount)), 35, 130);
+			aText(std::vformat(mApp->GetString("HEX_TEST_LOADOUT", "Selected plants {}/{}"),
+				std::make_format_args(aCount, SEEDBANK_MAX)), 35, 130);
 		}
 		for (int i = 0; i < Rows && mPage * Rows + i < ItemCount(); ++i)
 		{
@@ -438,7 +441,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			else if (aLeft)
 			{
 				const auto aSeed = static_cast<SeedType>(anIndex);
-				if (!std::erase(aSetup.seeds, aSeed) && aSetup.seeds.size() < LoadoutLimit)
+				if (!std::erase(aSetup.seeds, aSeed) && aSetup.seeds.size() < SEEDBANK_MAX)
 					aSetup.seeds.push_back(aSeed);
 			}
 			break;

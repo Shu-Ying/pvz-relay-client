@@ -11,7 +11,7 @@ namespace PlantStatusView
 enum class Kind : uint8_t
 {
 	Caffeine, Wind, Plantern, Pumpkin, Lily, WaterSupply, FlowerPot, Armor, CrushCharge,
-	Imitater, Sunflower, Repeater, TapDance, Star, Perk, Count,
+	Imitater, Sunflower, Repeater, TapDance, Star, Perk, SlotMachine, Count,
 };
 enum class Layer : uint8_t { Main, Pumpkin, Support };
 

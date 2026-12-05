@@ -196,7 +196,7 @@ public:
 	bool                    ConvertToFireball(int theGridX, int theTorchwoodDirectPercent = 0, bool theBlueFire = false);
 	bool                    IsSplashDamage(Zombie* theZombie/* = nullptr*/);
 	void                    PlayImpactSound(Zombie* theZombie);
-	bool                    IsZombieHitBySplash(Zombie* theZombie);
+	bool                    IsZombieHitBySplash(Zombie* theZombie, int theSplashCenterX);
 	bool                    PeaAboutToHitTorchwood();
 
 };

@@ -201,6 +201,7 @@ android {
 
     sourceSets {
         main {
+            assets.srcDir rootProject.file('../assets')
             java.srcDirs = [
                 'src/main/java',
                 sdlJavaDir

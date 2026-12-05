@@ -262,6 +262,7 @@ public:
 	void InitializeEnemyHexArmor();
 	void ApplyRelayStageBodyHealth();
 	double RelayFlagHealthBonus() const;
+	double RelayWaveSpeedBonus() const;
 	void UpdateEnemyHexes();
 	void ApplyEnemyHexArrival();
 	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash);

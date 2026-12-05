@@ -213,6 +213,10 @@ endif()
 
 set(RELAY_SERVER_DIR "${PROJECT_SOURCE_DIR}/../server")
 if (WIN32)
+	add_custom_command(TARGET pvz-portable POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${CMAKE_CURRENT_SOURCE_DIR}/assets/mod_assets" "$<TARGET_FILE_DIR:pvz-portable>/mod_assets"
+		VERBATIM)
 	if(MSVC)
 		target_compile_options(pvz-portable PRIVATE /utf-8)
 	endif()

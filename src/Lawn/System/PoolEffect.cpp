@@ -136,10 +136,15 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight)
 	PoolEffectDraw(g, theIsNight, mPoolCounter);
 }
 
-void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int thePoolCounter)
+void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int thePoolCounter, bool theFullPool)
 {
 	if (!mApp->Is3DAccelerated())
 	{
+		if (theFullPool)
+		{
+			g->DrawImage(theIsNight ? IMAGE_POOL_NIGHT : IMAGE_POOL, 0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+			return;
+		}
 		//skip if using software rendering, never true in this port
 		if (theIsNight)
 		{
@@ -230,7 +235,12 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 						pVert->u = aOffsetArray[2][aIndexX][aIndexY][0] + aIndexX / 15.0f;
 						pVert->v = aOffsetArray[2][aIndexX][aIndexY][1] + aIndexY / 5.0f;
 						//use correct colors depending on the scene
-						if (!g->mClipRect.Contains(pVert->x, pVert->y))
+						if (theFullPool)
+						{
+							pVert->x = (pVert->x - 35.0f) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
+							pVert->y = (pVert->y - 279.0f) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
+						}
+						if (!theFullPool && !g->mClipRect.Contains(pVert->x, pVert->y))
 						{
 							pVert->color = 0x00FFFFFFUL;
 						}
@@ -255,7 +265,12 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 						pVert->y = aIndexY * aGridSquareY + 279.0f;
 						pVert->u = aOffsetArray[aLayer][aIndexX][aIndexY][0] + aIndexX / 15.0f;
 						pVert->v = aOffsetArray[aLayer][aIndexX][aIndexY][1] + aIndexY / 5.0f;
-						if (!g->mClipRect.Contains(pVert->x, pVert->y))
+						if (theFullPool)
+						{
+							pVert->x = (pVert->x - 35.0f) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
+							pVert->y = (pVert->y - 279.0f) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
+						}
+						if (!theFullPool && !g->mClipRect.Contains(pVert->x, pVert->y))
 						{
 							pVert->color = 0x00FFFFFFUL;
 						}

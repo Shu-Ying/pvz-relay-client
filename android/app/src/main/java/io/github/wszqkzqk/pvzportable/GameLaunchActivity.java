@@ -14,12 +14,14 @@ import android.system.StructStat;
 import android.util.Log;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.zip.ZipEntry;
@@ -196,6 +198,44 @@ public class GameLaunchActivity extends Activity {
         }
         Log.e(TAG, "Resource preparation failed at " + root + "; entries=" + Arrays.toString(root.list())
             + "; properties=" + Arrays.toString(new File(root, "properties").list()), error);
+    }
+
+    private static byte[] readImage(InputStream stream) throws IOException {
+        ByteArrayOutputStream data = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int count;
+        while ((count = stream.read(buffer)) != -1) {
+            if (data.size() + count > 1_048_576) throw new IOException("Oversized mod image");
+            data.write(buffer, 0, count);
+        }
+        return data.toByteArray();
+    }
+
+    static void installModImages(Context context, File root) {
+        String[] images = {"mod_assets/images/driftwood.png", "mod_assets/images/driftwood_splinters.png"};
+        synchronized (GameLaunchActivity.class) {
+            for (String name : images) {
+                File target = new File(root, name);
+                File pending = new File(root, name + ".pending");
+                try (InputStream asset = context.getAssets().open(name)) {
+                    byte[] expected = readImage(asset);
+                    if (expected.length == 0) throw new IOException("Empty bundled image: " + name);
+                    if (target.isFile() && target.length() == expected.length) {
+                        try (FileInputStream installed = new FileInputStream(target)) {
+                            if (Arrays.equals(expected, readImage(installed))) continue;
+                        }
+                    }
+                    makeDirectory(target.getParentFile());
+                    try (FileOutputStream out = new FileOutputStream(pending)) {
+                        out.write(expected);
+                    }
+                    rename(pending, target);
+                    requireNonEmpty(target);
+                } catch (IOException e) {
+                    Log.w(TAG, "Image unavailable, using the game fallback: " + name, e);
+                }
+            }
+        }
     }
 
     private static void unpackResources(Context context, File staging) throws IOException {

@@ -583,6 +583,9 @@ void CutScene::PlaceStreetZombies()
 		aPreviewCapacity = 18;
 	}
 
+	// Preview-only zombies can be present even when the wave list is empty.
+	const int aPreviewWeightTotal = std::max(1, aTotalZombieCount);
+
 	// Place larger zombies first, then smaller ones
 	for (ZombieType aZombieType = ZombieType::ZOMBIE_NORMAL; aZombieType < ZombieType::NUM_ZOMBIE_TYPES; aZombieType = static_cast<ZombieType>(static_cast<int>(aZombieType) + 1))
 	{
@@ -596,7 +599,7 @@ void CutScene::PlaceStreetZombies()
 		if (aZombieTypeCount[aZombieType] && !Is2x2Zombie(aZombieType) && aZombieType != ZombieType::ZOMBIE_ZAMBONI)
 		{
 			int aZombieNumInWave = aZombieTypeCount[aZombieType];
-			int aZombiePreviewNum = aZombieNumInWave * aPreviewCapacity / aTotalZombieCount;
+			int aZombiePreviewNum = aZombieNumInWave * aPreviewCapacity / aPreviewWeightTotal;
 			aZombiePreviewNum = std::clamp(aZombiePreviewNum, 1, aZombieNumInWave);
 			for (int i = 0; i < aZombiePreviewNum; i++)
 			{
@@ -1389,7 +1392,7 @@ bool CutScene::AdvanceMutatorReveal()
 	if (mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
-			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator()))
+			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating()))
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)
@@ -1514,7 +1517,7 @@ void CutScene::Update()
 
 namespace
 {
-enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, MutatorCardCount };
+enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, MutatorCardCount };
 
 struct MutatorCardText
 {
@@ -1532,6 +1535,9 @@ constexpr MutatorCardText MutatorText[] = {
 	{"RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles", "RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster."},
 	{"RELAY_MUTATOR_BLIND_BOX", "Zombie Blind Box", "RELAY_MUTATOR_BLIND_BOX_RULE", "Zombies arrive inside mystery vases; break them to reveal what is inside."},
 	{"RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion", "RELAY_MUTATOR_GIANT_TOSS_ARENA_RULE", "Gargantuars spawn with escorts. Imps move and bite faster. The last slot holds Blover or Umbrella Leaf."},
+	{"RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night", "RELAY_MUTATOR_LIGHTNING_NIGHT_RULE", "Lightning briefly lights the lawn. The last slot is locked to Plantern."},
+	{"RELAY_MUTATOR_FULL_POOL", "Full Pool", "RELAY_MUTATOR_FULL_POOL_RULE", "All lanes are water. Slot 4 holds Lily Pad. Smash driftwood for a free plant."},
+	{"RELAY_MUTATOR_SNOW_SKATING", "Snow Skating", "RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water."},
 };
 static_assert(std::size(MutatorText) == MutatorCardCount);
 
@@ -1596,6 +1602,15 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 		drawCentered(IMAGE_SCARY_POT, Rect(IMAGE_SCARY_POT->GetCelWidth() * 2, IMAGE_SCARY_POT->GetCelHeight(),
 			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
 		break;
+	case SnowSkating:
+		SeedPacketDrawSeed(&g, x - 25.0f, y - 25.0f, SEED_SNOWPEA, SEED_NONE, 0.0f, 0.0f, 0.65f);
+		break;
+	case FullPool:
+		SeedPacketDrawSeed(&g, x - 25.0f, y - 25.0f, SEED_LILYPAD, SEED_NONE, 0.0f, 0.0f, 0.65f);
+		break;
+	case LightningNight:
+		SeedPacketDrawSeed(&g, x - 25.0f, y - 25.0f, SEED_PLANTERN, SEED_NONE, 0.0f, 0.0f, 0.65f);
+		break;
 	case GiantTossArena:
 		drawCentered(IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD2, Rect(0, 0, IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD2->mWidth,
 			IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD2->mHeight), x, y, 48);
@@ -1618,6 +1633,9 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
 		mBoard->HasBlindBoxMutator() ? BlindBox :
 		mBoard->HasGiantTossArenaMutator() ? GiantTossArena :
+		mBoard->HasLightningNight() ? LightningNight :
+		mBoard->HasFullPool() ? FullPool :
+		mBoard->HasSnowSkating() ? SnowSkating :
 		mBoard->HasRandomProjectilesMutator() ? Projectiles : Portal;
 	constexpr int centerX = BOARD_WIDTH / 2;
 	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;

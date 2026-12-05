@@ -21,6 +21,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -56,12 +57,24 @@ void SexyAppBase::MakeWindow()
 		SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE
 			| SDL_WINDOW_HIGH_PIXEL_DENSITY | (!mIsWindowed ? SDL_WINDOW_FULLSCREEN : 0);
 
+		int aWindowWidth = mWidth;
+		int aWindowHeight = mHeight;
+		if (mWindowedWidth > 0 && mWindowedHeight > 0)
+		{
+			SDL_Rect aWorkArea{};
+			if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &aWorkArea) && aWorkArea.w > 0 && aWorkArea.h > 0)
+			{
+				aWindowWidth = std::min(mWindowedWidth, aWorkArea.w);
+				aWindowHeight = std::min(mWindowedHeight, aWorkArea.h);
+			}
+		}
+
 		// Try OpenGL ES 2.0 first (Linux, most Windows drivers, ANGLE, etc.)
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 
-		SDLWindowPtr window(SDL_CreateWindow(mTitle.c_str(), mWidth, mHeight, winFlags), &SDL_DestroyWindow);
+		SDLWindowPtr window(SDL_CreateWindow(mTitle.c_str(), aWindowWidth, aWindowHeight, winFlags), &SDL_DestroyWindow);
 		SDLGLContextPtr context(nullptr, &SDL_GL_DestroyContext);
 
 		if (window)
@@ -90,7 +103,7 @@ void SexyAppBase::MakeWindow()
 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
 			SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 
-			window.reset(SDL_CreateWindow(mTitle.c_str(), mWidth, mHeight, winFlags));
+			window.reset(SDL_CreateWindow(mTitle.c_str(), aWindowWidth, aWindowHeight, winFlags));
 
 			if (window)
 				context.reset(SDL_GL_CreateContext(window.get()));

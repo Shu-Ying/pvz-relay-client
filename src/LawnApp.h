@@ -140,7 +140,22 @@ public:
 	void							ConfirmRelayReady();
 	void							CancelRelayReady() { mRelayPickedSeeds = false; }
 	void							SendRelayReady();
-	const RelayPerkState&           GetRelayPerks() const { return mRelayPerks; }
+	const RelayPerkState&           GetRelayPerks() const;
+	int                             mPlantCombatOwner = 0;
+	class PlantOwnerScope
+	{
+		LawnApp& app;
+		int previous;
+	public:
+		PlantOwnerScope(LawnApp& theApp, int owner) : app(theApp), previous(app.mPlantCombatOwner)
+		{
+			if (owner > 0)
+				app.mPlantCombatOwner = owner;
+		}
+		~PlantOwnerScope() { app.mPlantCombatOwner = previous; }
+		PlantOwnerScope(const PlantOwnerScope&) = delete;
+		PlantOwnerScope& operator=(const PlantOwnerScope&) = delete;
+	};
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
 	std::vector<RelayPerkState::HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds)
 	{ return mRelayPerks.ResolveTransmutation(thePerk, theQuality, theOwnedSeeds, this); }

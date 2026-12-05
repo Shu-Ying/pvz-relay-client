@@ -12,7 +12,10 @@ enum class AugmentTestStage
 	VaseDrop,
 	RandomProjectiles,
 	BlindBox,
-	GiantTossArena
+	GiantTossArena,
+	LightningNight,
+	FullPool,
+	SnowSkating
 };
 
 inline constexpr bool IsGiantTossCounterSeed(SeedType theSeed)

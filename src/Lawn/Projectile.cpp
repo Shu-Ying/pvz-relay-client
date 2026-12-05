@@ -82,7 +82,7 @@ void Projectile::CaptureSourceStats()
 	mSourceChosenBonus = aChosenBonus;
 	mStarLevelOverride = static_cast<int8_t>(mBoard->ActivePlantStarLevel(mSourcePlant, mStarLevelOverride));
 	mSourceDamageBonusPercent = aPerks.DamageBonusPercent(mSourcePlant) + aChosenBonus +
-		(mBoard->IsLocalPlantOwner(mSourceSeat) ? aPerks.SlowTempoDamagePercent() : 0);
+		aPerks.SlowTempoDamagePercent();
 	mSourceLocalDamageBonusPercent = mBoard->ProjectileLocalDamageBonus(this);
 	mFinalExecutionDamagePenalty = aPerks.HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
 	if (mSourcePlant == SEED_SNOWPEA)
@@ -627,7 +627,7 @@ int Projectile::GetElementBuildupPercent() const
 	return GetProjectileDef().mDirectElementBuildupPercent;
 }
 
-bool Projectile::IsZombieHitBySplash(Zombie* theZombie)
+bool Projectile::IsZombieHitBySplash(Zombie* theZombie, int theSplashCenterX)
 {
 	if (mSourcePlant == SEED_REPEATER && mPiercedZombieIds[0] == mBoard->ZombieGetID(theZombie))
 		return false;
@@ -640,6 +640,14 @@ bool Projectile::IsZombieHitBySplash(Zombie* theZombie)
 
 	int aRowDeviation = theZombie->mRow - mRow;
 	Rect aZombieRect = theZombie->GetZombieRect();
+	if (IsFamilyMeteor())
+	{
+		const int aTargetX = aZombieRect.mX + aZombieRect.mWidth / 2;
+		return aRowDeviation == 0 &&
+			std::abs(aTargetX - theSplashCenterX) <= LAWN_TILE_WIDTH / 2 &&
+			theZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags));
+	}
+
 	if (theZombie->IsFireResistant() && mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
 	{
 		return false;
@@ -680,13 +688,15 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 {
 	const ProjectileDefinition& aProjectileDef = GetProjectileDef();
 	const bool aMelon = IsMelonProjectile();
+	const Rect aSplashCenter = theZombie ? theZombie->GetZombieRect() : GetProjectileRect();
+	const int aSplashCenterX = aSplashCenter.mX + aSplashCenter.mWidth / 2;
 
 	int aZombiesGetSplashed = 0;
 	if (!aMelon)
 	{
 		for (Zombie* aZombie : mBoard->mZombies)
 		{
-			if (!aZombie->mDead && aZombie != theZombie && IsZombieHitBySplash(aZombie))
+			if (!aZombie->mDead && aZombie != theZombie && IsZombieHitBySplash(aZombie, aSplashCenterX))
 				++aZombiesGetSplashed;
 		}
 	}
@@ -736,7 +746,8 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
 		if (!aZombie || aZombie->mDead)
 			continue;
-		if ((aZombie == theZombie && (aMelon || aZombie->IsVaseDropTarget())) || IsZombieHitBySplash(aZombie))
+		if ((aZombie == theZombie && (aMelon || aZombie->IsVaseDropTarget())) ||
+			IsZombieHitBySplash(aZombie, aSplashCenterX))
 		{
 			unsigned int aDamageFlags = GetDamageFlags(aZombie);
 			if (aZombie == theZombie)
@@ -1576,6 +1587,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 
 void Projectile::Update()
 {
+	LawnApp::PlantOwnerScope aScope(*mApp, mSourceSeat);
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mBoard->mCutScene->ShouldRunUpsellBoard())
 	{
 		++mProjectileAge;
@@ -1583,7 +1595,7 @@ void Projectile::Update()
 	}
 
 	// Advance the original trajectory in full steps so collision checks and landing times stay aligned.
-	const int aSpeed = mSourcePlant != SEED_NONE && mBoard->IsLocalPlantOwner(mSourceSeat) ?
+	const int aSpeed = mSourcePlant != SEED_NONE ?
 		mApp->GetRelayPerks().ProjectileSpeedBasisPoints(mSourceStatsCaptured ? mSourceChosenBonus : mBoard->ChosenPlantBonusPercent(mSourcePlant)) : 10000;
 	mFlightStepRemainder += aSpeed;
 	const int aSteps = mFlightStepRemainder / 10000;
