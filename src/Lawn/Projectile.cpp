@@ -497,7 +497,16 @@ void Projectile::CheckForHighGround()
 
 	float aShadowDelta = mShadowY - mPosY;
 
-	if (mProjectileType == ProjectileType::PROJECTILE_PEA ||
+	// Random shots from puff shooters still travel at spore height.
+	if (mMotionType == MOTION_PUFF || mProjectileType == PROJECTILE_PUFF)
+	{
+		if (aShadowDelta < 0.0f)
+		{
+			DoImpact(nullptr);
+			return;
+		}
+	}
+	else if (mProjectileType == ProjectileType::PROJECTILE_PEA ||
 		mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
 		mProjectileType == ProjectileType::PROJECTILE_FIREBALL ||
 		mProjectileType == ProjectileType::PROJECTILE_SPIKE ||
@@ -515,13 +524,7 @@ void Projectile::CheckForHighGround()
 		}
 	}
 
-	if (mProjectileType == ProjectileType::PROJECTILE_PUFF && aShadowDelta < 0.0f)
-	{
-		DoImpact(nullptr);
-		return;
-	}
-
-	if (mProjectileType == ProjectileType::PROJECTILE_STAR && aShadowDelta < 23.0f)
+	else if (mProjectileType == ProjectileType::PROJECTILE_STAR && aShadowDelta < 23.0f)
 	{
 		DoImpact(nullptr);
 		return;
@@ -1072,7 +1075,8 @@ void Projectile::UpdateNormalMotion()
 		ApplyFriendlyIceBoost();
 		CheckForCollision();
 	}
-	CheckForHighGround();
+	if (!mDead)
+		CheckForHighGround();
 }
 
 void Projectile::UpdateMotion()

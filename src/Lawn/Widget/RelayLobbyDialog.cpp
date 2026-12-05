@@ -713,7 +713,15 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		DrawClippedLine(g, aPrompt, FONT_BRIANNETOD16, Gold, aTextLeft, thePanel.mY + 243, aCenter + thePanel.mWidth / 2 - 13 - aTextLeft);
 	}
 	const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
-	PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, ErrorColor, DS_ALIGN_CENTER);
+	if (aNotice.empty() && !mLeavingRoom && !mConfirmKick && !mInspectedSeat && !theRoom.swapFrom &&
+		mApp->mRelay->IsRoomConnected() &&
+		std::ranges::any_of(theRoom.members, [&](const auto& member) { return member.seat != theRoom.self && member.online; }))
+	{
+		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_SWAP_HINT", "Select a teammate's seat to request a swap."),
+			aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+	}
+	else
+		PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, ErrorColor, DS_ALIGN_CENTER);
 }
 
 void RelayLobbyDialog::DrawMemberProfile(Graphics* g, const Rect& thePanel, const RelayClient::RoomMember& theMember)

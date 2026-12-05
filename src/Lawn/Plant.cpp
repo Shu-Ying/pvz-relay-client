@@ -193,7 +193,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mWallnutArmorRegenTimer = 0;
 	mWallnutThornsDamage = 0;
 	mWallnutThornsCooldown = 0;
-	mSunCritMisses = mCriticalRhythmStacks = mCriticalRhythmTicks = 0;
+	mSunCritChargePercent = mSunCritMisses = mCriticalRhythmStacks = mCriticalRhythmTicks = 0;
 	mSkipStarArmor = false;
 	mIsMiniCherry = false;
 	mAttackCount = 0;
@@ -1950,9 +1950,7 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 	int64_t aSunflowerProduced = 0;
 	int64_t aSunshroomProduced = 0;
 	const auto* aCrits = thePeriodic && MakesSun() && mApp->mPlayerInfo ? &mApp->mPlayerInfo->mPlantCriticalHits : nullptr;
-	bool aCriticalRound = false;
-	std::array<int, 2> aCriticalSunAmounts{};
-	size_t aCriticalSunCount = 0;
+	int aBonusSun = 0;
 	bool aRolled = false;
 	const auto aDropPlantSun = [&](CoinType theType, int theAmount, bool theCustomValue = false)
 	{
@@ -1960,25 +1958,21 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 		{
 			aRolled = true;
 			const int aBonus = ChosenBonus() + mApp->GetRelayPerks().CriticalRatePercent(mSeedType);
-			aCriticalRound = aCrits->TrySunCrit(mSeedType, aBonus / 100.0,
-				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 50, 0, 10000), mSunCritMisses);
-			if (aCriticalRound)
-				RecordCriticalRhythm();
-		}
-		if (aCriticalRound)
-			theAmount *= 2;
-		const bool aCritical = aCriticalRound;
-		const Coin* aCoin = mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT,
-			aCritical || theCustomValue ? theAmount : 0);
-		if (aCritical)
-		{
-			if (auto* aSpark = mApp->AddPvzpParticle(aCoin->mPosX + aCoin->mWidth * 0.5f,
-				aCoin->mPosY + aCoin->mHeight * 0.5f, aCoin->mRenderOrder + 1, ParticleEffect::PARTICLE_STARBURST))
+			if (aCrits->TrySunCrit(mSeedType, aBonus / 100.0,
+				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 50, 0, 10000), mSunCritMisses))
 			{
-				aSpark->OverrideScale(nullptr, 0.3f);
+				RecordCriticalRhythm();
+				mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 25, 1, 100);
+				if (mSunCritChargePercent >= 100)
+				{
+					mSunCritChargePercent = 0;
+					const int aMinUnits = ActiveGameConfig::Int("sun_crit.rewardMinUnits", 1, 1, 40);
+					const int aMaxUnits = ActiveGameConfig::Int("sun_crit.rewardMaxUnits", 4, aMinUnits, 40);
+					aBonusSun = 25 * RandRangeInt(aMinUnits, aMaxUnits);
+				}
 			}
-			aCriticalSunAmounts[aCriticalSunCount++] = theAmount;
 		}
+		mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT, theCustomValue ? theAmount : 0);
 		return theAmount;
 	};
 	if (mSeedType == SeedType::SEED_SUNSHROOM)
@@ -2077,6 +2071,20 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 		}
 	}
 
+	if (aBonusSun > 0)
+	{
+		mBoard->AddSunMoney(aBonusSun);
+		if (mSeedType == SEED_SUNSHROOM)
+			aSunshroomProduced += aBonusSun;
+		else
+			aSunflowerProduced += aBonusSun;
+		if (auto* aSpark = mApp->AddPvzpParticle(mX + mWidth * 0.5f, mY + mHeight * 0.5f,
+			mRenderOrder + 1, ParticleEffect::PARTICLE_STARBURST))
+		{
+			aSpark->OverrideScale(nullptr, 0.3f);
+		}
+	}
+
 	if (aSunflowerProduced > 0)
 	{
 		mApp->RecordPlantStat(SeedType::SEED_SUNFLOWER, PlantStarStat::SunProduced, aSunflowerProduced);
@@ -2085,12 +2093,8 @@ void Plant::TriggerProductionEvent(bool thePeriodic)
 	{
 		mApp->RecordPlantStat(SeedType::SEED_SUNSHROOM, PlantStarStat::SunProduced, aSunshroomProduced);
 	}
-	if (aCrits && aCrits->OnSunCrit)
-	{
-		const auto aCallback = aCrits->OnSunCrit;
-		for (size_t i = 0; i < aCriticalSunCount; ++i)
-			aCallback(*this, aCriticalSunAmounts[i]);
-	}
+	if (aBonusSun > 0 && aCrits->OnSunCrit)
+		aCrits->OnSunCrit(*this, aBonusSun);
 }
 
 void Plant::UpdateSunShroom()

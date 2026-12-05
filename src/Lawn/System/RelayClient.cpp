@@ -331,10 +331,12 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 		(charm.helmMax < helmHp || charm.extraMax < extraHelmHp || charm.shieldMax < shieldHp))
 		return false;
 	const bool relayArmor = charm.relayArmor || (enemyHex && enemyHex->lethalBuffed);
-	const auto maxArmor = [&](int hp) { return enemyHex || charm.mindControlled ? (hp * 5 + 2) / 4 : hp; };
-	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType)) ||
+	const auto maxArmor = [&](int hp, int carriedMax) {
+		return hp > 0 && enemyHex ? carriedMax : charm.mindControlled ? (hp * 5 + 2) / 4 : hp;
+	};
+	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
 		(Zombie::SupportsLayeredArmor(static_cast<ZombieType>(kind)) ?
-			(helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType)) || shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType)) ||
+			(helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) || shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType), enemyHex ? enemyHex->shieldMax : 0) ||
 				(kind == ZOMBIE_DUCKY_TUBE && (shieldHp > 0 || enraged != 0)) ||
 				(shield == SHIELDTYPE_NEWSPAPER && enraged != 0)) :
 			((extraHelmHp > 0 && (!relayArmor || extraType != HELMTYPE_PAIL)) ||
@@ -2177,6 +2179,28 @@ struct RelayClient::State
 			room.stage.waves[static_cast<size_t>(waveIndex - 1)] = std::move(zombies);
 			return true;
 		}
+		if (line.starts_with("HELD_AUGMENTS "))
+		{
+			std::istringstream input(line.substr(14));
+			uint64_t aMatch, aMemberId;
+			if (!(input >> aMatch >> aMemberId) || aMatch != room.match || room.phase != 'C')
+				return false;
+			auto aMember = std::ranges::find(room.members, aMemberId, &RoomMember::id);
+			if (aMember == room.members.end())
+				return false;
+			const auto aDefinitions = GetRelayPerkDefinitions();
+			std::string aToken;
+			while (input >> aToken)
+			{
+				if (aToken.size() < 3 || aToken.size() > 66 || aToken[1] != ':' || aToken[0] < '1' || aToken[0] > '3')
+					return false;
+				const auto anId = std::string_view(aToken).substr(2);
+				const auto aPerk = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
+				if (aPerk != aDefinitions.end())
+					aMember->heldAugments.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aToken[0] - '0'));
+			}
+			return true;
+		}
 		if (line.starts_with("AUGMENT "))
 		{
 			std::istringstream input(line.substr(8));
@@ -2543,14 +2567,32 @@ struct RelayClient::State
 				deliveries.clear();
 			return true;
 		}
-		if (roomMode && command == "KILLED")
+		if (roomMode && command == "KILLRESYNC")
+		{
+			uint64_t sequence, next;
+			std::string extra;
+			if (!(input >> sequence >> next) || next == 0 || next >= sequence || (input >> extra))
+				return false;
+			if (sentKills && !pendingKills.empty() && pendingKills.front().sequence == sequence)
+			{
+				nextKillSequence = next;
+				for (auto& kill : pendingKills)
+					kill.sequence = nextKillSequence++;
+				sentKills = 0;
+			}
+			return true;
+		}
+		if (roomMode && (command == "KILLED" || command == "KILLSKIPPED"))
 		{
 			uint64_t sequence;
 			std::string extra;
 			if (!(input >> sequence) || !sequence || (input >> extra))
 				return false;
-			if (sentKills && pendingKills.front().sequence == sequence)
+			if (sentKills && !pendingKills.empty() && pendingKills.front().sequence == sequence)
 			{
+				if (command == "KILLSKIPPED")
+					SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Relay kill %llu had invalid experience data.",
+						static_cast<unsigned long long>(sequence));
 				pendingKills.pop_front();
 				--sentKills;
 			}
@@ -3458,7 +3500,7 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	command += std::format(" ARMOR {} {} {} {} {} {}", static_cast<int>(helm),
 		static_cast<int>(zombie.mExtraHelmType), zombie.mExtraHelmHealth, static_cast<int>(shield),
 		zombie.mIsEnraged || zombie.mZombiePhase == PHASE_NEWSPAPER_MAD ? 1 : 0, zombie.mInitialArmorExperience);
-	if (mState->roomMode && (theBounce || !mState->room.activeEnemyHexes.empty()) && !zombie.mMindControlled)
+	if (mState->roomMode && (theBounce || mState->room.difficulty >= 2 || !mState->room.activeEnemyHexes.empty()) && !zombie.mMindControlled)
 		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {}",
 			std::max(zombie.mBodyHealth, zombie.mBodyMaxHealth), zombie.mHelmMaxHealth,
 			zombie.ExtraHelmMaxHealth(), zombie.mShieldMaxHealth, zombie.mEnemyHexInitialPoints,

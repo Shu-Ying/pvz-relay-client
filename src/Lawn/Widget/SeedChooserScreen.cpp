@@ -724,7 +724,7 @@ bool SeedChooserScreen::CanCancelRelayReady() const
 bool SeedChooserScreen::HasRelayAugmentButton() const
 {
 	return mApp->IsRelayRoomMatch() && mMouseVisible && !mApp->IsLeavingRelayRoom() &&
-		!mRelayWatchedMember && mRelayOpeningStage != RelayOpeningStage::EnemyVote;
+		(mRelayWatchedMember || mRelayOpeningStage != RelayOpeningStage::EnemyVote);
 }
 
 bool SeedChooserScreen::IsRelayDraft() const
@@ -1380,6 +1380,7 @@ bool SeedChooserScreen::HandleRelayAugmentObserver(int x, int y)
 	if (const auto aMember = RelaySetupMemberAt(x, y))
 	{
 		mRelayWatchedMember = aMember;
+		mRelayAugmentPage = -1;
 		mRelayPressedOption = -1;
 		RemoveToolTip();
 		MarkDirty();
@@ -1502,6 +1503,8 @@ void SeedChooserScreen::Draw(Graphics* g)
 		DrawRelayAugmentObserver(g);
 		DrawRelaySetupAvatars(g);
 		mMenuButton->Draw(g);
+		if (HasRelayAugmentButton())
+			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY, mRelayWatchedMember);
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::EnemyVote)
@@ -1701,7 +1704,7 @@ void SeedChooserScreen::LandFlyingSeed(ChosenSeed& theChosenSeed)
 void SeedChooserScreen::UpdateCursor()
 {
 	if (mApp->GetDialogCount() || mBoard->mCutScene->IsInShovelTutorial() || mApp->mGameMode == GAMEMODE_UPSELL) return;
-	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY))
+	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY, mRelayWatchedMember))
 	{
 		mApp->SetCursor(CURSOR_HAND);
 		return;
@@ -1779,7 +1782,10 @@ void SeedChooserScreen::Update()
 		SyncRelayLoadoutPreview();
 		const auto& aMembers = mApp->mRelay->GetRoom().members;
 		if (mRelayWatchedMember && std::ranges::find(aMembers, mRelayWatchedMember, &RelayClient::RoomMember::id) == aMembers.end())
+		{
 			mRelayWatchedMember = 0;
+			mRelayAugmentPage = -1;
+		}
 	}
 	if (IsRelayDraft())
 	{
@@ -1791,7 +1797,7 @@ void SeedChooserScreen::Update()
 				(anAction < RelayOpeningRefreshFirst || (HasRelayOpeningReplacement(anAction - RelayOpeningRefreshFirst) &&
 					mApp->GetCoinBalance() >= GetRelayOpeningRefreshCost(anAction - RelayOpeningRefreshFirst)));
 			if (mRelayWatchedMember || RelaySetupMemberAt(mLastMouseX - mX, mLastMouseY - mY) ||
-				(HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY)))
+				(HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY, mRelayWatchedMember)))
 				UpdateCursor();
 			else
 				mApp->SetCursor(!mApp->IsLeavingRelayRoom() && (aOverOption || mMenuButton->IsMouseOver()) ? CURSOR_HAND : CURSOR_POINTER);
@@ -2289,7 +2295,7 @@ void SeedChooserScreen::CancelLawnView()
 
 void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 {
-	if (HasRelayAugmentButton() && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
+	if (HasRelayAugmentButton() && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount, mRelayWatchedMember))
 	{
 		mRelayPressedOption = -1;
 		RemoveToolTip();
@@ -2353,7 +2359,7 @@ void SeedChooserScreen::UpdateImitaterButton()
 
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
-	if (mRelayAugmentPage >= 0 || (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y)))
+	if (mRelayAugmentPage >= 0 || (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y, mRelayWatchedMember)))
 		return;
 	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(x, y)))
 	{
@@ -2510,7 +2516,7 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 {
 	if (mApp->IsRelayRoomMatch())
 	{
-		if (theKey == KEYCODE_ESCAPE && !mRelayWatchedMember && mRelayAugmentPage >= 0)
+		if (theKey == KEYCODE_ESCAPE && mRelayAugmentPage >= 0)
 		{
 			mRelayAugmentPage = -1;
 			MarkDirty();

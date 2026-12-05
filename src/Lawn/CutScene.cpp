@@ -1623,6 +1623,8 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;
 	const Color gold(255, 221, 135);
 	Graphics draw(*g);
+	// The reveal stays centered in the viewport while the board is parked or panning.
+	draw.Translate(-mBoard->mX, -mBoard->mY);
 	draw.SetColor(Color(16, 20, 11, 116 * std::min(mMutatorRevealTicks, 12) / 12));
 	draw.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 

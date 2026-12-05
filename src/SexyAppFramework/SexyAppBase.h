@@ -438,6 +438,7 @@ public:
 	virtual void			PreTerminate();
 	virtual void			LoadingThreadProc();
 	virtual void			WriteToRegistry();
+	void					SaveAudioVolumes();
 	virtual void			ReadFromRegistry();
 	virtual Dialog*			NewDialog(int theDialogId, bool isModal, const std::string& theDialogHeader, const std::string& theDialogLines, const std::string& theDialogFooter, int theButtonMode);
 	virtual void			PreDisplayHook();

@@ -545,6 +545,7 @@ public:
 	void							SpawnZombiesFromGraves();
 	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType, bool theCheckCobFootprint = true,
 		const PlantsOnLawn* theMoveOccupants = nullptr);
+	int mSuperGloveCooldown = 0;
 	bool							HasSuperGlove();
 	Point							SuperGloveTarget(int theX, int theY);
 	bool							MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview = false);
@@ -663,9 +664,9 @@ public:
 	void							DrawRelayFinish(Graphics* g);
 	void							UpdateRelayDefeatScene();
 	void							DrawRelaySupport(Graphics* g);
-	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY);
-	bool							RelayAugmentsContains(int thePage, int x, int y) const;
-	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount);
+	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);
+	bool							RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId = 0) const;
+	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId = 0);
 	bool							HasBattleAugmentButton() const;
 	void							DrawRelayProgress(Graphics* g);
 	void							DrawCharmArrivalPulses(Graphics* g);

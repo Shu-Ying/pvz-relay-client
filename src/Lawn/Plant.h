@@ -314,6 +314,7 @@ public:
 	int32_t                 mWallnutThornsDamage = 0;
 	int32_t                 mWallnutThornsCooldown = 0;
 	int32_t                 mSunCritMisses = 0;
+	int32_t                 mSunCritChargePercent = 0;
 	int32_t                 mCriticalRhythmStacks = 0;
 	int32_t                 mCriticalRhythmTicks = 0;
 

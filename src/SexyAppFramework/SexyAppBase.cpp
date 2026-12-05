@@ -33,6 +33,7 @@
 #include <math.h>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
@@ -1084,10 +1085,15 @@ bool SexyAppBase::RegistryWriteData(const std::string& theValueName, const uint8
 	return RegistryWrite(theValueName, regemu::REGEMU_BINARY, theValue, theLength);
 }
 
+void SexyAppBase::SaveAudioVolumes()
+{
+	RegistryWriteInteger("MusicVolume", static_cast<int>(std::lround(mMusicVolume * 100)));
+	RegistryWriteInteger("SfxVolume", static_cast<int>(std::lround(mSfxVolume * 100)));
+}
+
 void SexyAppBase::WriteToRegistry()
 {
-	RegistryWriteInteger("MusicVolume", static_cast<int>(mMusicVolume * 100));
-	RegistryWriteInteger("SfxVolume", static_cast<int>(mSfxVolume * 100));
+	SaveAudioVolumes();
 	RegistryWriteInteger("Muted", (mMuteCount - mAutoMuteCount > 0) ? 1 : 0);
 	RegistryWriteInteger("ScreenMode", mIsWindowed ? 0 : 1);
 	RegistryWriteInteger("PreferredX", mPreferredX);

@@ -148,8 +148,8 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_LOBBER_SHOCK", "Lobber family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Shock},
 	{"family-lobber-meteor-rain", "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME", "Lobber Family: Meteor Rain",
-	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "On a Lobber family critical hit, drop three smaller projectiles around the target. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
-	 RelayPerkEffect::FamilyCritical, 50, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
+	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "Lobber family plants gain {0} percentage points of critical hit chance. On a critical hit, two smaller projectiles of the same type fall around the target, each dealing {1}% of the original damage.",
+	 RelayPerkEffect::FamilyCritical, 30, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
 	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
 	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Fire},
@@ -166,7 +166,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_WALLNUT_THORNS", "After taking {0} damage, Wall-nut deals {2} area damage up to {1} tile(s) ahead. Internal cooldown: {3}s. Each hit can trigger this at most once.",
 	 RelayPerkEffect::WallnutThorns, 0, 1, WallnutSeeds, {}, RelayPerkQuality::Gold},
 	{"super-glove", "RELAY_PERK_SUPER_GLOVE_NAME", "Super Glove",
-	 "RELAY_PERK_SUPER_GLOVE", "Replace the shovel with a glove. Move a plant and its whole stack to any valid spot on your lawn.",
+	 "RELAY_PERK_SUPER_GLOVE", "Move a plant and its Pumpkin to a valid tile. Occupied Flower Pots and Lily Pads stay behind. After a move, the shovel returns for {0}s.",
 	 RelayPerkEffect::SuperGlove, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"critical-rhythm", "RELAY_PERK_CRITICAL_RHYTHM_NAME", "Critical Rhythm",
 	 "RELAY_PERK_CRITICAL_RHYTHM", "Plants gain {0} percentage points of critical chance. Each critical hit or critical sun production grants that plant {1}% attack and production speed, up to {2} stacks. All stacks expire after {3}s without a critical.",
@@ -183,7 +183,7 @@ int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality th
 		return 0;
 	const auto aKey = std::to_string(aTier);
 	constexpr std::array aCooldown{7, 10, 15};
-	constexpr std::array anElement{3, 5, 7};
+	constexpr std::array anElement{1, 3, 5};
 	if (thePerk.effect == RelayPerkEffect::Haste)
 		return RelayPerkNumber(thePerk.id, "cooldownReducePercent." + aKey, aCooldown[aTier - 1], 0, 99);
 	return RelayPerkNumber(thePerk.id, "elementBuildupPercent." + aKey, anElement[aTier - 1], 0, 100);
@@ -316,6 +316,8 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	};
 	switch (thePerk.effect)
 	{
+	case RelayPerkEffect::SuperGlove:
+		return aFormatRules(SuperGloveCooldownTicks() / 100.0);
 	case RelayPerkEffect::Hoarding:
 		return aFormatRules(RelayPerkNumber(thePerk.id, "intervalTicks", 300, 1, 10000) / 100.0,
 			RelayPerkNumber(thePerk.id, "moneyBonusPercent", 10, 0, 1000));
@@ -363,6 +365,11 @@ WallnutThornsRules GetWallnutThornsRules()
 		RelayPerkNumber(anId, "rangeTiles", 1, 1, 9),
 		RelayPerkNumber(anId, "cooldownTicks", 100, 1, 10000)
 	};
+}
+
+int SuperGloveCooldownTicks()
+{
+	return RelayPerkNumber("super-glove", "cooldownTicks", 500, 1, 10000);
 }
 
 int RelayPerkDefinition::Percent(RelayPerkQuality theQuality) const

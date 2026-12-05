@@ -4212,7 +4212,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 
 bool Board::HasSuperGlove()
 {
-	return mShowShovel && mApp->UsesRelayCombatRules() &&
+	return mSuperGloveCooldown == 0 && mShowShovel && mApp->UsesRelayCombatRules() &&
 		mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SuperGlove, SEED_NONE);
 }
 
@@ -4254,6 +4254,8 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 	for (int i = 0; i < aWidth; ++i)
 	{
 		GetPlantsOnLawn(anOldCol + i, anOldRow, &aSource[i]);
+		if (aWidth == 2 || aSource[i].mNormalPlant || aSource[i].mPumpkinPlant)
+			aSource[i].mUnderPlant = nullptr;
 		for (auto aLayer : aLayers)
 		{
 			Plant* aPlant = aSource[i].*aLayer;
@@ -4343,6 +4345,7 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 	RefreshPlanternAuras();
 	for (Plant* aPlant : aStack)
 		aPlant->UpdateReanim(false);
+	mSuperGloveCooldown = SuperGloveCooldownTicks();
 	return true;
 }
 
@@ -5434,6 +5437,8 @@ void Board::MouseDownWithTool(int x, int y, int theClickCount, CursorType theCur
 			auto* aMain = GetTopPlantAt(aPlant->mPlantCol, aPlant->mRow, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
 			if (aMain)
 				aPlant = aMain;
+			else if (auto* aPumpkin = GetTopPlantAt(aPlant->mPlantCol, aPlant->mRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN))
+				aPlant = aPumpkin;
 		}
 		if (!aPlant || !MoveSuperGloveStack(aPlant, aPlant->mPlantCol, aPlant->mRow, true))
 		{
@@ -5859,7 +5864,20 @@ const Rect SpectatorResume(100, 107, 268, 44);
 #else
 const Rect SpectatorResume(516, 107, 268, 44);
 #endif
-const Rect SpectatorSupportGift(12, 458, 205, 44);
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
+Rect SpectatorSupportGiftRect(Board& board, const RelayClient& relay, int seat)
+{
+	const auto teammates = relay.Teammates();
+	const auto target = std::ranges::find_if(teammates, [seat](const auto& teammate) { return teammate.seat == seat; });
+	if (target == teammates.end())
+		return Rect(0, 0, 0, 0);
+	const auto portrait = RelayPortraitRect(board, static_cast<int>(target - teammates.begin()));
+	const auto label = board.mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun");
+	const int height = IMAGE_BUTTON_LEFT->GetHeight();
+	return Rect(portrait.mX + portrait.mWidth + 6, portrait.mY + (portrait.mHeight - height) / 2,
+		GetStoneButtonWidth(112, label), height);
+}
+#endif
 
 Rect SpectatorResumeRect(const Board& board)
 {
@@ -5918,8 +5936,14 @@ const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int s
 	return member != members.end() ? &*member : nullptr;
 }
 
-std::span<const RelayPerkState::HeldPerk> DisplayedRelayAugments(const LawnApp& theApp)
+std::span<const RelayPerkState::HeldPerk> DisplayedRelayAugments(const LawnApp& theApp, uint64_t theMemberId)
 {
+	if (theMemberId && theApp.mRelay)
+	{
+		const auto& aMembers = theApp.mRelay->GetRoom().members;
+		const auto aMember = std::ranges::find(aMembers, theMemberId, &RelayClient::RoomMember::id);
+		return aMember == aMembers.end() ? std::span<const RelayPerkState::HeldPerk>{} : aMember->heldAugments.HeldPerks();
+	}
 	if (theApp.mRelay && theApp.mRelay->SpectatorTarget())
 	{
 		const auto* aSnapshot = theApp.mRelay->SpectatorSnapshot();
@@ -5969,18 +5993,18 @@ bool Board::HasBattleAugmentButton() const
 		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None && !mApp->IsLeavingRelayRoom();
 }
 
-bool Board::RelayAugmentsContains(int thePage, int x, int y) const
+bool Board::RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId) const
 {
 	const auto aLabel = mApp->GetString("RELAY_AUGMENT_LIST", "Augments");
 	if (AugmentButtonRect(aLabel).Contains(x, y))
 		return true;
-	const auto aHeld = DisplayedRelayAugments(*mApp);
+	const auto aHeld = DisplayedRelayAugments(*mApp, theMemberId);
 	return thePage >= 0 && AugmentPanelLayout(thePage, static_cast<int>(aHeld.size())).panel.Contains(x, y);
 }
 
-bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount)
+bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
 {
-	if (mApp->IsLeavingRelayRoom() || mApp->GetDialogCount() > 0 || !RelayAugmentsContains(thePage, x, y))
+	if (mApp->IsLeavingRelayRoom() || mApp->GetDialogCount() > 0 || !RelayAugmentsContains(thePage, x, y, theMemberId))
 		return false;
 	if (theClickCount <= 0)
 		return true;
@@ -5993,7 +6017,7 @@ bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCoun
 		return true;
 	}
 
-	const AugmentPanelLayout aLayout(thePage, static_cast<int>(DisplayedRelayAugments(*mApp).size()));
+	const AugmentPanelLayout aLayout(thePage, static_cast<int>(DisplayedRelayAugments(*mApp, theMemberId).size()));
 	const auto aPrevious = mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous");
 	const auto aNext = mApp->GetString("RELAY_ROOMS_NEXT", "Next");
 	if (aLayout.previous && aLayout.PageButton(false, aPrevious).Contains(x, y))
@@ -6057,11 +6081,14 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 		const auto& members = relay.GetRoom().members;
 		const auto member = std::find_if(members.begin(), members.end(),
 			[this](const auto& member) { return member.id == mRelaySupportMember; });
-		if (SpectatorSupportGift.Contains(x, y) && member != members.end() &&
-			!relay.GiftSun(*this, member->seat))
+		if (!relay.BlocksBattle() && member != members.end() && member->online &&
+			SpectatorSupportGiftRect(*this, relay, member->seat).Contains(x, y))
+		{
+			if (relay.GiftSun(*this, member->seat))
+				mRelaySupportMember = 0;
 			return true;
+		}
 		mRelaySupportMember = 0;
-		return true;
 	}
 #endif
 	const auto teammates = relay.Teammates();
@@ -7592,6 +7619,9 @@ int Board::PortalMowerOriginRow(LawnMower* theMower)
 
 void Board::UpdateGameObjects()
 {
+	if (!mPaused && mApp->mGameScene == SCENE_PLAYING && mSuperGloveCooldown > 0 &&
+		--mSuperGloveCooldown == 0 && HasSuperGlove() && mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL)
+		mCursorObject->mCursorType = CURSOR_TYPE_GLOVE;
 	if (mApp->IsRelayRoomMatch() && !mPaused)
 	{
 		const auto& aRoom = mApp->mRelay->GetRoom();
@@ -10313,14 +10343,20 @@ void Board::DrawDebugObjectRects(Graphics* g)
 	}
 }
 
-static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor, bool theFromRelay = false)
+static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor, bool theFromRelay = false, int theExecutePercent = 0)
 {
 	constexpr int aBarWidth = 36;
-	int aFilledWidth = std::max(1, std::min(theHealth, theMaxHealth) * aBarWidth / theMaxHealth);
+	int aFilledWidth = std::max(theHealth > 0 ? 1 : 0, std::min(theHealth, theMaxHealth) * aBarWidth / theMaxHealth);
 	g->SetColor(Color(26, 25, 30));
 	g->FillRect(theX - aBarWidth / 2 - 1, theY - 1, aBarWidth + 2, 5);
 	g->SetColor(theColor);
 	g->FillRect(theX - aBarWidth / 2, theY, aFilledWidth, 3);
+	if (theExecutePercent > 0 && aFilledWidth > 0)
+	{
+		const int aThresholdWidth = std::max(1, aBarWidth * theExecutePercent / 100);
+		g->SetColor(Color(196, 120, 255));
+		g->FillRect(theX - aBarWidth / 2, theY, std::min(aThresholdWidth, aFilledWidth), 3);
+	}
 	if (theFromRelay)
 	{
 		const int aMarkerX = theX - aBarWidth / 2 - 14;
@@ -10345,14 +10381,14 @@ void Board::DrawHealthBars(Graphics* g)
 	int aLabelX = 0;
 	int aLabelY = 0;
 	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor,
-		int theArmor = 0, int theMaxArmor = 0, bool theFromRelay = false)
+		int theArmor = 0, int theMaxArmor = 0, bool theFromRelay = false, int theExecutePercent = 0)
 	{
 		if (theHealth <= 0 || theMaxHealth <= 0 || !aLawnRect.Intersects(theBounds))
 		{
 			return;
 		}
 		int aCenterX = theBounds.mX + theBounds.mWidth / 2;
-		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor, theFromRelay);
+		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor, theFromRelay, theExecutePercent);
 		bool aHasArmor = theArmor > 0 && theMaxArmor > 0;
 		if (aHasArmor)
 		{
@@ -10385,6 +10421,11 @@ void Board::DrawHealthBars(Graphics* g)
 			aBarY = aBounds.mY + aBounds.mHeight - 8;
 		}
 		aAddMeter(aBounds, aBarY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth, Color(126, 227, 106), aPlant->mArmorHealth, aPlant->mArmorMaxHealth);
+		if (aPlant->MakesSun() && aPlant->mPlantHealth > 0 && aLawnRect.Intersects(aBounds))
+		{
+			DrawHealthBar(&aGraphics, aBounds.mX + aBounds.mWidth / 2, aBarY + 5,
+				aPlant->mSunCritChargePercent, 100, Color(255, 220, 70));
+		}
 		if (!mAcidRainPlants.empty())
 		{
 			const auto anExposure = mAcidRainPlants.find(static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
@@ -10410,8 +10451,11 @@ void Board::DrawHealthBars(Graphics* g)
 			int aArmor = std::max(aZombie->mHelmHealth, 0) + aZombie->mExtraHelmHealth + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
 			int aMaxArmor = aZombie->mHelmMaxHealth + Zombie::LayeredHelmHealth(aZombie->mExtraHelmType) + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
 			const bool aFromRelay = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
+			const bool aShowsExecution = aZombie->mDeathMarks > 0 ||
+				mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
+			const int anExecutePercent = aShowsExecution ? aZombie->FinalExecutionThresholdPercent() : 0;
 			const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
-			aAddMeter(aBounds, aBarY, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay);
+			aAddMeter(aBounds, aBarY, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay, anExecutePercent);
 			std::array<ZombieStatusMeter::Meter, 2> aMeters{};
 			const int aMeterCount = ZombieStatusMeter::ReadDual(*aZombie, aMeters);
 			if (aMeterCount > 0 && aLawnRect.Intersects(aBounds))
@@ -11074,7 +11118,7 @@ void Board::DrawRelaySupport(Graphics* g)
 	}
 }
 
-void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY)
+void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId)
 {
 	Graphics aDraw(*g);
 	const bool aCanHover = mApp->mActive && mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
@@ -11088,7 +11132,7 @@ void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMo
 	if (thePage < 0)
 		return;
 
-	const auto aHeld = DisplayedRelayAugments(*mApp);
+	const auto aHeld = DisplayedRelayAugments(*mApp, theMemberId);
 	const AugmentPanelLayout aLayout(thePage, static_cast<int>(aHeld.size()));
 	const Rect& aPanel = aLayout.panel;
 	aDraw.SetColor(Color(48, 43, 58, 246));
@@ -11247,8 +11291,10 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 			[this](const auto& member) { return member.id == mRelaySupportMember; });
 		if (member != members.end() && member->online)
 		{
-			button(SpectatorSupportGift, mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun"),
-				relay.CanGiftSun(*this, member->seat));
+			const Rect aGift = SpectatorSupportGiftRect(*this, relay, member->seat);
+			if (aGift.mWidth > 0)
+				button(aGift, mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun"),
+					relay.CanGiftSun(*this, member->seat));
 		}
 	}
 #endif

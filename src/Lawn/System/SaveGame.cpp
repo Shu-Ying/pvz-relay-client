@@ -584,6 +584,7 @@ static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_FAMILY = 130U;
 static constexpr uint32_t PORTABLE_FIELD_ZOMBIE_THROW = 131U;
 static constexpr uint32_t PORTABLE_FIELD_WALLNUT_THORNS = 132U;
 static constexpr uint32_t PORTABLE_FIELD_PLANT_CRITICAL_STATE = 133U;
+static constexpr uint32_t PORTABLE_FIELD_PLANT_SUN_CRIT_CHARGE = 134U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -2223,8 +2224,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mWallnutThornsDamage > 0 || anItem.mWallnutThornsCooldown > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_WALLNUT_THORNS, [&](PortableSaveContext& c){ SyncWallnutThorns(c, anItem); });
 			if constexpr (std::is_same_v<T, Plant>)
+			{
 				if (anItem.mSunCritMisses > 0 || anItem.mCriticalRhythmTicks > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_CRITICAL_STATE, [&](PortableSaveContext& c){ SyncPlantCriticalState(c, anItem); });
+				if (anItem.mSunCritChargePercent > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_SUN_CRIT_CHARGE,
+						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mSunCritChargePercent); });
+			}
 		},
 		[&](uint32_t aFieldId, const uint8_t* aData, size_t aSize, T& anItem)
 		{
@@ -2481,6 +2487,14 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_PLANT_SUN_CRIT_CHARGE:
+				if constexpr (std::is_same_v<T, Plant>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncInt32(anItem.mSunCritChargePercent); }))
+						theContext.mFailed = true;
+					anItem.mSunCritChargePercent = std::clamp(anItem.mSunCritChargePercent, 0, 99);
+				}
+				break;
 			case PORTABLE_FIELD_PLANT_CRITICAL_STATE:
 				if constexpr (std::is_same_v<T, Plant>)
 				{
@@ -2630,6 +2644,7 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_ELEMENT_MIST,
 	BOARD_FIELD_FRIENDLY_ICE,
 	BOARD_FIELD_HOARDING_COIN_REMAINDER,
+	BOARD_FIELD_SUPER_GLOVE_COOLDOWN,
 	BOARD_FIELD_COUNT
 };
 
@@ -2862,6 +2877,11 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 		c.SyncInt32(theBoard->mHoardingCoinRemainder);
 		if (c.mReading)
 			theBoard->mHoardingCoinRemainder = std::clamp(theBoard->mHoardingCoinRemainder, 0, 99);
+	} },
+	{ BOARD_FIELD_SUPER_GLOVE_COOLDOWN, [](PortableSaveContext& c, Board* theBoard){
+		c.SyncInt32(theBoard->mSuperGloveCooldown);
+		if (c.mReading)
+			theBoard->mSuperGloveCooldown = std::clamp(theBoard->mSuperGloveCooldown, 0, 10000);
 	} },
 };
 

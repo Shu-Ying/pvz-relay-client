@@ -69,6 +69,7 @@ public:
 		std::string name;
 		int loadoutSlots = 0;
 		bool loadoutReady = false;
+		RelayPerkState heldAugments;
 		std::string loadoutPreview;
 		std::vector<SeedType> loadoutPool;
 		std::vector<std::pair<SeedType, SeedType>> loadoutCards;

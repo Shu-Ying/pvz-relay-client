@@ -128,6 +128,7 @@ struct RelayPerkDefinition
 
 std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
 const RelayPerkDefinition* PickWeightedRelayPerk(std::span<const RelayPerkDefinition* const> thePool);
+int SuperGloveCooldownTicks();
 int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax);
 struct WallnutThornsRules
 {

@@ -261,6 +261,7 @@ public:
 	void InitializeEnemyHexes();
 	void InitializeEnemyHexArmor();
 	void ApplyRelayStageBodyHealth();
+	double RelayFlagHealthBonus() const;
 	void UpdateEnemyHexes();
 	void ApplyEnemyHexArrival();
 	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash);
@@ -307,6 +308,7 @@ public:
 	bool                            HasFinalExecution(SeedType theSource, unsigned int theDamageFlags, int theOwnerPlayerId, const Projectile* theProjectile = nullptr) const;
 	bool                            IsEliteOrGiant() const;
 	int                             DeathMarkThresholdCap() const;
+	int                             FinalExecutionThresholdPercent(SeedType theSource = SEED_NONE) const;
 	void                            TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId);
 	void                            CheckIfPreyCaught();
 	void                            EatZombie(Zombie* theZombie);

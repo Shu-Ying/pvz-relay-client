@@ -151,6 +151,7 @@ LawnApp::LawnApp()
 	mMuteSoundsForCutscene = false;
 	mMusicVolume = 0.85;
 	mSfxVolume = 0.5525;
+	mRegKey = "SteamPopCap\\PlantsVsZombies";
 	mAutoStartLoadingThread = false;
 	mDebugKeysEnabled = false;
 	mProdName = "io.github.wszqkzqk.pvz-portable";

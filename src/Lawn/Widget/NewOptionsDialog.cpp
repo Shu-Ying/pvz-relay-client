@@ -235,6 +235,8 @@ void NewOptionsDialog::SliderVal(int theId, double theVal)
 	case NewOptionsDialog::NewOptionsDialog_MusicVolume:
 		mApp->SetMusicVolume(theVal);
 		mApp->mSoundSystem->RehookupSoundWithMusicVolume();
+		if (!mMusicVolumeSlider->mDragging && !mApp->mRecordingDemoBuffer && !mApp->mPlayingDemoBuffer)
+			mApp->SaveAudioVolumes();
 		break;
 
 	case NewOptionsDialog::NewOptionsDialog_SoundVolume:
@@ -242,6 +244,8 @@ void NewOptionsDialog::SliderVal(int theId, double theVal)
 		mApp->mSoundSystem->RehookupSoundWithMusicVolume();
 		if (!mSfxVolumeSlider->mDragging)
 		{
+			if (!mApp->mRecordingDemoBuffer && !mApp->mPlayingDemoBuffer)
+				mApp->SaveAudioVolumes();
 			mApp->PlaySample(SOUND_BUTTONCLICK);
 		}
 		break;
