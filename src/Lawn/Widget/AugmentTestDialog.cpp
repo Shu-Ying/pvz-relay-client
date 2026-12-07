@@ -27,13 +27,15 @@ const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(5
 const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
 const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
 const Rect NoSeedCooldown(34, 377, 294, 39);
-constexpr int StageRows = 6;
-Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 136 + (i % StageRows) * 42, 312, 38); }
-const Rect MovePortals(366, 349, 312, 48);
+const Rect DeployMowers(352, 377, 326, 39);
+constexpr int StageRows = 7;
+Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 130 + (i % StageRows) * 38, 312, 34); }
+const Rect MovePortals(366, 358, 312, 36);
 constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
 	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
 	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox,
-	AugmentTestStage::GiantTossArena, AugmentTestStage::LightningNight, AugmentTestStage::FullPool, AugmentTestStage::SnowSkating};
+	AugmentTestStage::GiantTossArena, AugmentTestStage::LightningNight, AugmentTestStage::FullPool,
+	AugmentTestStage::SnowSkating, AugmentTestStage::BossZomboss};
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -91,6 +93,7 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::FullPool: return app.GetString("RELAY_MUTATOR_FULL_POOL", "Full Pool");
 	case AugmentTestStage::LightningNight: return app.GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
 	case AugmentTestStage::GiantTossArena: return app.GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion");
+	case AugmentTestStage::BossZomboss: return app.GetString("HEX_TEST_STAGE_BOSS_ZOMBOSS", "Dr. Zomboss");
 	}
 	return {};
 }
@@ -184,6 +187,10 @@ void AugmentTestDialog::Draw(Graphics* g)
 		aButton(NoSeedCooldown, aSetup.noSeedCooldown ?
 			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_ON", "No seed cooldown: On") :
 			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_OFF", "No seed cooldown: Off"));
+		if (!aLan)
+			aButton(DeployMowers, aSetup.deployMowers ?
+				mApp->GetString("HEX_TEST_MOWERS_ON", "Deploy mowers: On") :
+				mApp->GetString("HEX_TEST_MOWERS_OFF", "Deploy mowers: Off"));
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
 			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
 	}
@@ -402,6 +409,8 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			aSetup.graveColumn = aCycle(aSetup.graveColumn, MAX_GRID_SIZE_X);
 		else if (aLeft && (aSolo || aLan) && SpawnGrave.Contains(p))
 			SpawnGravestone();
+		else if (aLeft && !aLan && DeployMowers.Contains(p))
+			aSetup.deployMowers = !aSetup.deployMowers;
 		else if (aLeft && NoSeedCooldown.Contains(p))
 		{
 			aSetup.noSeedCooldown = !aSetup.noSeedCooldown;

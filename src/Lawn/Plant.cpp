@@ -177,6 +177,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mIsImitaterBoosted = theImitaterBoosted;
 	mStarLevelOverride = theStarLevelOverride;
 	mImitaterTargetStarLevel = theImitaterTargetStarLevel;
+	mPlantedSunCost = 0;
 	mImitaterPaidSun = 0;
 	mImitaterMorphDuration = 0;
 	mRepeaterKillCount = 0;
@@ -6378,6 +6379,8 @@ void Plant::ImitaterMorph()
 	const bool aCountTransform = IsImitaterBattle();
 	Die();
 	Plant* aPlant = mBoard->AddPlant(mPlantCol, mRow, mImitaterType, SEED_IMITATER, mSkipStarArmor, aBoosted, aTargetStarLevel, -1, mSlotMachinePercent, mGiftChosen);
+	if (aPlant)
+		aPlant->mPlantedSunCost = mPlantedSunCost;
 	if (aCountTransform)
 		mApp->RecordPlantStat(SEED_IMITATER, PlantStarStat::ImitaterTransforms, 1);
 
@@ -6870,6 +6873,7 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		AttachmentDie(aProjectile->mAttachmentID);
 		aProjectile->AttachFirePeaAnimation();
 	}
+	aProjectile->ConfigurePeaBarrage();
 }
 
 Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool theFocusThreepeater, const Zombie* theExcludedZombie)

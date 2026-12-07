@@ -93,7 +93,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 28;
+constexpr int RelayRoomHandshakeVersion = 29;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -177,6 +177,20 @@ bool ReadRelayReactions(std::istream& input, ZombieElementReactions& reactions)
 	if ((next == '-' || (next >= '0' && next <= '9')) && !(input >> reactions.mShockCdTimer))
 		return false;
 	return reactions.IsValid();
+}
+
+bool ReadRelayElementResistance(std::istream& input, ZombieElementResistance& resistance)
+{
+	input >> std::ws;
+	if (input.peek() != 'W')
+		return true;
+	std::string tag;
+	if (!(input >> tag) || tag != "WARD")
+		return false;
+	for (auto& timer : resistance.ticks)
+		if (!(input >> timer))
+			return false;
+	return resistance.IsValid();
 }
 
 struct RelayBlindBox
@@ -647,6 +661,7 @@ struct RelayClient::State
 		ZombieElementComponent element;
 		std::array<RelayElementSlot, 2> elementSlots;
 		ZombieElementReactions reactions;
+		ZombieElementResistance resistance;
 		int sun = 0;
 		int seed = SEED_NONE, imitater = SEED_NONE;
 		int starLevel = -1, imitaterStarLevel = -1;
@@ -675,7 +690,8 @@ struct RelayClient::State
 
 	std::map<uint64_t, Request> pending;
 	std::deque<Kill> pendingKills;
-	uint64_t nextKillSequence = 1;
+	uint64_t nextKillSequence = 1, nextBossDmgSequence = 1;
+	std::map<uint64_t, uint64_t> pendingBossDmgByAction;
 	// Prefix of pendingKills sent on the current connection and awaiting acknowledgment.
 	size_t sentKills = 0;
 	std::set<uint64_t> acceptedGifts;
@@ -719,7 +735,6 @@ struct RelayClient::State
 	std::size_t configLength = 0;
 	std::deque<std::string> roomErrors;
 	RoomInfo room;
-	int initialMatchPlayers = 0;
 	std::vector<RoomMember> memberUpdates;
 	// The main thread owns the displayed frame and consumes audio. The online
 	// worker hands off stamped packets through the transport's locked mailbox.
@@ -1326,10 +1341,11 @@ struct RelayClient::State
 		damage = {};
 		finishUpdate = {};
 		finishDeadline = 0;
-		initialMatchPlayers = 0;
 		pending.clear();
 		pendingKills.clear();
 		nextKillSequence = 1;
+		nextBossDmgSequence = 1;
+		pendingBossDmgByAction.clear();
 		sentKills = 0;
 		acceptedGifts.clear();
 		nextSunGiftAt = 0;
@@ -2024,8 +2040,6 @@ struct RelayClient::State
 				ClearSpectator();
 			if (room.phase == 'P')
 			{
-				if (!initialMatchPlayers)
-					initialMatchPlayers = static_cast<int>(room.members.size());
 				const auto newTarget = SpectatorMember();
 				if (!targetWasOnline && newTarget != room.members.end() && newTarget->online)
 					RequestSpectatorTarget(spectator.pendingTarget, spectator.pendingPeerId, now);
@@ -2142,6 +2156,11 @@ struct RelayClient::State
 			if (mutatorId.size() > 128 || mutatorId.find_first_not_of(
 				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
 				return false;
+			if (!room.hasStage || room.stage.index != stageIndex)
+			{
+				room.stage.boss = {};
+				pendingBossDmgByAction.clear();
+			}
 			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
 				room.stage.waves.assign(static_cast<size_t>(waveCount), {});
 			room.hasStage = true;
@@ -2166,6 +2185,30 @@ struct RelayClient::State
 			room.stage.augmentRounds = augmentRounds;
 			room.stage.activeMutatorId = mutatorId.empty() || mutatorId == "-" ? std::nullopt
 				: std::optional<std::string>(std::move(mutatorId));
+			return true;
+		}
+		if (line.starts_with("BOSS "))
+		{
+			std::istringstream input(line.substr(5));
+			uint64_t match = 0;
+			int active = 0;
+			StageInfo::BossInfo boss{};
+			int isFire = 0;
+			std::string extra;
+			if (!(input >> match >> active >> boss.maxHp >> boss.hp >> boss.phase >>
+				boss.action >> boss.actionSeq >> boss.actionRow >> boss.actionCol >>
+				isFire >> boss.actionRemainingMs >> boss.hijackMutator >> boss.hijackRemainingMs >>
+				boss.bgWaveSeq) ||
+				(input >> extra) || match != room.match ||
+				(active != 0 && active != 1) || (isFire != 0 && isFire != 1) ||
+				boss.maxHp > static_cast<uint64_t>(INT_MAX) || boss.hp > boss.maxHp ||
+				boss.phase > 3 || boss.action > 6)
+				return false;
+			boss.active = active != 0;
+			boss.actionIsFire = isFire != 0;
+			if (boss.hijackMutator == "-")
+				boss.hijackMutator.clear();
+			room.stage.boss = std::move(boss);
 			return true;
 		}
 		if (line.starts_with("SNOWSTACK ") || line.starts_with("SNOWSENT "))
@@ -2529,6 +2572,7 @@ struct RelayClient::State
 					}
 					zombie->RestoreElement(delivery.element);
 					zombie->mElementReactions = delivery.reactions;
+					zombie->mElementResistance = delivery.resistance;
 					if (roomMode && delivery.reactions.IsPyroDotActive() &&
 						delivery.reactions.mPyroSource >= 0 && delivery.reactions.mPyroOwner > 0)
 						incomingPyro.insert_or_assign(board.ZombieGetID(zombie),
@@ -2786,7 +2830,7 @@ struct RelayClient::State
 				if (!(input >> retiredGauge >> retiredImmunity >> delivery.shield >> delivery.flags) ||
 					retiredGauge != 0 || retiredImmunity != 0 || delivery.shield < 0 ||
 					!ReadRelayElement(input, delivery.element) || !ReadRelayElementSlots(input, delivery.elementSlots) ||
-					!ReadRelayReactions(input, delivery.reactions) ||
+					!ReadRelayReactions(input, delivery.reactions) || !ReadRelayElementResistance(input, delivery.resistance) ||
 					(delivery.element.gaugeBp > 0 && delivery.element.state == ElementState::Idle &&
 						(delivery.elementSlots[0].type != ElementType::None || delivery.elementSlots[1].type != ElementType::None)))
 					return false;
@@ -3317,9 +3361,32 @@ void RelayClient::PollRoom(Board* board)
 		(*cardSeats & (1U << (state.room.self - 1))) == 0 &&
 		!state.Queue(state.BattleLine(state.room.cardHexSeats ? "CARDREADY HEX" : "CARDREADY"), now))
 		return;
+	if (!state.pendingBossDmgByAction.empty() && state.roomMode && state.room.phase == 'P' &&
+		state.room.hasStage && state.room.stage.boss.active)
+	{
+		for (auto it = state.pendingBossDmgByAction.begin(); it != state.pendingBossDmgByAction.end(); )
+		{
+			if (it->second == 0)
+			{
+				it = state.pendingBossDmgByAction.erase(it);
+				continue;
+			}
+			const uint32_t amount = static_cast<uint32_t>(std::min<uint64_t>(it->second, UINT32_MAX));
+			const uint64_t seq = state.nextBossDmgSequence++;
+			if (!state.Queue(state.BattleLine(std::format("BOSS_DMG {} {} {}", seq, amount, it->first)), now))
+				break;
+			it->second -= amount;
+			if (it->second == 0)
+				it = state.pendingBossDmgByAction.erase(it);
+			else
+				break;
+		}
+	}
+	const bool aBossStage = state.room.hasStage && state.room.stage.boss.active;
+	const bool aBossClearReady = !aBossStage || state.room.stage.boss.hp == 0;
 	const bool aSunflowerStage = board && board->HasProtectSunflowerMutator();
 	if (board && board->mSnowOutgoing.empty() && !board->mSnowAwaitingColumns && (!aSunflowerStage || state.damage.epoch != 0) &&
-		!BlocksBattle() && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen() &&
+		!BlocksBattle() && aBossClearReady && (aBossStage || (board->mNumWaves > 0 && board->mCurrentWave >= board->mNumWaves && !board->AreEnemyZombiesOnScreen())) &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
 		if (!state.QueueClear(now, aSunflowerStage ? std::optional(board->IsGoldenSunflowerAlive()) : std::nullopt))
@@ -3572,6 +3639,12 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 			if (zombie.mElementReactions.mShockCdTimer > 0)
 				command += std::format(" {}", zombie.mElementReactions.mShockCdTimer);
 		}
+		if (zombie.mElementResistance.HasEffects())
+		{
+			command += " WARD";
+			for (const auto timer : zombie.mElementResistance.ticks)
+				command += std::format(" {}", timer);
+		}
 	}
 	const auto helm = zombie.mHelmHealth > 0 ? zombie.mHelmType : HELMTYPE_NONE;
 	const auto shield = shieldHp > 0 ? zombie.mShieldType : SHIELDTYPE_NONE;
@@ -3726,6 +3799,20 @@ void RelayClient::ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat)
 		state.Queue(request->second.line);
 }
 
+void RelayClient::ReportBossDamage(uint32_t theAmount)
+{
+	if (!mState->roomMode || theAmount == 0)
+		return;
+	mState->pendingBossDmgByAction[mState->room.stage.boss.actionSeq] += theAmount;
+}
+
+void RelayClient::ReportBossInterrupt(uint64_t theActionSeq)
+{
+	if (!mState->roomMode || !mState->joined || mState->replayAfter)
+		return;
+	mState->Queue(mState->BattleLine(std::format("BOSS_INT {}", theActionSeq)));
+}
+
 void RelayClient::RecordZombieDamage(uint32_t amount)
 {
 	if (mState->RecordsDamage())
@@ -3873,11 +3960,6 @@ void RelayClient::UpdateSpectatorAudio(LawnApp& app)
 	}
 	state.spectator.pendingAudio.clear();
 	state.spectator.audioIdentity = {};
-}
-
-int RelayClient::MatchPlayerCount() const
-{
-	return mState->initialMatchPlayers;
 }
 
 RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const

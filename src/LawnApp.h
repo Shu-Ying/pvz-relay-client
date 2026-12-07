@@ -129,6 +129,7 @@ public:
 	int								LanAugmentTestFlags() const;
 	AugmentTestSetup				mAugmentTest;
 	bool							mAugmentTestEnabled = false;
+	bool							mAugmentTestButtonHidden = false;
 	bool							mAugmentTestActive = false;
 	bool							mAugmentTestPaused = false;
 	bool							mAugmentTestStep = false;

@@ -116,7 +116,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
 	 "RELAY_PERK_SLOT_MACHINE", "The first {1} slots reroll after planting or {4:g}s ready and idle. Plants gain +{0}% damage, cooldown is {2}% shorter, and sun costs {3}% less.",
-	 RelayPerkEffect::SlotMachine, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 40}},
+	 RelayPerkEffect::SlotMachine, 10, 1, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
 	{"transmutation", "RELAY_PERK_TRANSMUTATION_NAME", "Transmutation",
 	 "RELAY_PERK_TRANSMUTATION_GOLD", "Transform into a random Prismatic augment.",
 	 RelayPerkEffect::Transmutation, 0, 1, {}, {}, RelayPerkQuality::None},
@@ -132,8 +132,8 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"family-pea-shock", "RELAY_PERK_FAMILY_PEA_SHOCK_NAME", "Pea Family: Shock",
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
-	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Pea Family: Barrage Storm",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea family shots gain +{0}% critical hit chance. Each critical shot releases five extra shots from its impact point, dealing {1}% damage each.",
+	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Ground-Skimming Impact",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea shots gain +{0}% critical hit chance. Except for Frost Rail's exploding ice lances, they hug the ground and ignore roof slopes. Critical ground shots become giant energy peas that hit up to {2} targets. Each hit sends out a shockwave dealing {1}% of that critical hit to nearby zombies.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -179,8 +179,14 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 RelayPerkEffect::DoubleMagazine, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"reserve", "RELAY_PERK_RESERVE_NAME", "Reserve",
 	 "RELAY_PERK_RESERVE", "+{0} starting sun each stage. Gain {1} extra sun when each flag wave arrives.",
-	 RelayPerkEffect::Reserve, 50, 0, {}, {}, RelayPerkQuality::None, {50, 100, 150}},
+	 RelayPerkEffect::Reserve, 25, 0, {}, {}, RelayPerkQuality::None, {25, 50, 100}},
 };
+
+bool IsUniqueReserve(const RelayPerkDefinition& thePerk)
+{
+	return thePerk.effect == RelayPerkEffect::Reserve &&
+		ActiveGameConfig::Flag("perks.reserve.uniquePerQuality", true);
+}
 
 int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
@@ -199,8 +205,7 @@ RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& theP
 {
 	constexpr std::array aCooldownPercents{20, 35, 50};
 	constexpr std::array aDiscountPercents{30, 50, 70};
-	constexpr std::array aPityPlantings{0, 4, 3};
-	constexpr std::array aJackpotPercents{0, 0, 25};
+	constexpr std::array aJackpotPercents{0, 0, 15};
 	const auto aTier = static_cast<std::size_t>(theQuality);
 	if (aTier == 0 || aTier > aCooldownPercents.size())
 		return {};
@@ -210,8 +215,8 @@ RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& theP
 		RelayPerkNumber(thePerk.id, "sunDiscountPercent." + aTierKey, aDiscountPercents[aTier - 1], 0, 100),
 		RelayPerkNumber(thePerk.id, "slotCount." + aTierKey, static_cast<int>(aTier), 1, 3),
 		static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
-			"perks.slot-machine.idleRerollSeconds." + aTierKey, 8.0, 0.01, 600.0))),
-		RelayPerkNumber(thePerk.id, "purplePityPlantings." + aTierKey, aPityPlantings[aTier - 1], 0, 100),
+			"perks.slot-machine.idleRerollSeconds." + aTierKey, 15.0, 0.01, 600.0))),
+		RelayPerkNumber(thePerk.id, "purplePityPlantings." + aTierKey, 0, 0, 100),
 		RelayPerkNumber(thePerk.id, "jackpotPercent." + aTierKey, aJackpotPercents[aTier - 1], 0, 100)};
 }
 
@@ -311,7 +316,7 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 				std::make_format_args(aBonus.purplePityPlantings));
 		if (aBonus.jackpotPercent > 0)
 			aDescription += " " + std::vformat(theApp->GetString("RELAY_PERK_SLOT_MACHINE_JACKPOT",
-				"Each roll has a {}% chance at 777. That card costs 0 sun and the slot refreshes immediately after planting."),
+				"Each roll independently has a {}% chance at 777. That card costs 0 sun and the slot refreshes immediately after planting."),
 				std::make_format_args(aBonus.jackpotPercent));
 		return aDescription;
 	}
@@ -319,6 +324,12 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	{
 		const int aPercent = RelayPerkNumber(thePerk.id, "damagePercent", thePerk.percentPerLevel, 0, 100);
 		const int aCritRate = RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100);
+		if (thePerk.family == PlantFamily::Pea)
+		{
+			const int aHitCount = GetPeaBarrageRules().pierceCount + 1;
+			const auto aFormat = aText.find("{2}") == std::string::npos ? thePerk.description : std::string_view(aText);
+			return std::vformat(aFormat, std::make_format_args(aCritRate, aPercent, aHitCount));
+		}
 		return std::vformat(aText.find("{0}") == std::string::npos || aText.find("{1}") == std::string::npos ?
 			thePerk.description : std::string_view(aText), std::make_format_args(aCritRate, aPercent));
 	}
@@ -343,12 +354,12 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		const int initial = thePerk.Percent(theQuality);
 		const int tier = std::clamp(static_cast<int>(theQuality), 1, 3);
 		const int supply = RelayPerkNumber(thePerk.id, "flagSun." + std::to_string(tier), 50 * tier, 0, 9990);
-		if (supply == 0)
-		{
-			const auto text = theApp->GetString("RELAY_PERK_RESERVE_OPENING_ONLY", "+{0} starting sun each stage.");
-			return std::vformat(text, std::make_format_args(initial));
-		}
-		return aFormatRules(initial, supply);
+		std::string text = supply == 0
+			? std::vformat(theApp->GetString("RELAY_PERK_RESERVE_OPENING_ONLY", "+{0} starting sun each stage."), std::make_format_args(initial))
+			: aFormatRules(initial, supply);
+		if (IsUniqueReserve(thePerk))
+			text += theApp->GetString("RELAY_PERK_RESERVE_UNIQUE_PER_QUALITY", " Once per quality.");
+		return text;
 	}
 	case RelayPerkEffect::DoubleMagazine:
 		return aFormatRules(RelayPerkNumber(thePerk.id, "max_charges", 2, 1, 2));
@@ -463,11 +474,13 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 	return MatchesPlant(thePerk, thePlant);
 }
 
-bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
+bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality,
+	std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
 	const int aMaxLevel = thePerk.MaxLevel();
-	if (thePerk.effect == RelayPerkEffect::Reserve &&
-		ReserveOpeningSun() >= ActiveGameConfig::Int("openingSun.hexCap", 300, 0, 5000))
+	if (IsUniqueReserve(thePerk) && std::ranges::any_of(mHeldPerks, [&](const HeldPerk& theHeld) {
+		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality;
+	}))
 		return false;
 	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || thePerk.Weight() == 0 || (aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return false;
@@ -525,6 +538,16 @@ const RelayPerkDefinition* RelayPerkState::FamilyCritical(SeedType thePlant) con
 	return nullptr;
 }
 
+PeaBarrageRules GetPeaBarrageRules()
+{
+	return {
+		RelayPerkNumber("family-pea-barrage", "pierceCount", 3, 0, PeaBarrageRules::MaxPierces),
+		RelayPerkNumber("family-pea-barrage", "damagePercent", 40, 0, 100),
+		RelayPerkNumber("family-pea-barrage", "shockwaveRadiusPx", 75, 1, 200),
+		ActiveGameConfig::Number("perks.family-pea-barrage.shockwaveElementRatio", 0.5, 0.0, 1.0)
+	};
+}
+
 int RelayPerkState::FamilyCriticalRatePercent(SeedType thePlant) const
 {
 	const auto* aPerk = FamilyCritical(thePlant);
@@ -576,7 +599,7 @@ RelaySlotMachineBonus RelayPerkState::SlotMachineBonus(int theSlot) const
 
 int RelayPerkState::ReserveOpeningSun() const
 {
-	const int cap = ActiveGameConfig::Int("openingSun.hexCap", 300, 0, 5000);
+	const int cap = ActiveGameConfig::Int("openingSun.hexCap", 175, 0, 5000);
 	int total = 0;
 	for (const auto& perk : mHeldPerks)
 		if (perk.definition->effect == RelayPerkEffect::Reserve)
@@ -620,7 +643,7 @@ void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuali
 	});
 	if (anEntry == mHeldPerks.end())
 		mHeldPerks.push_back({&thePerk, theQuality, 1});
-	else if (anEntry->level < std::numeric_limits<int>::max())
+	else if (!IsUniqueReserve(thePerk) && anEntry->level < std::numeric_limits<int>::max())
 		++anEntry->level;
 }
 
@@ -628,7 +651,7 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 	RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp)
 {
 	if (thePerk.effect != RelayPerkEffect::Transmutation || theQuality == RelayPerkQuality::None ||
-		!CanOffer(thePerk, theOwnedSeeds, theApp))
+		!CanOffer(thePerk, theQuality, theOwnedSeeds, theApp))
 		return {};
 	AddLevel(thePerk, theQuality);
 	std::vector<HeldPerk> aRewards;
@@ -640,7 +663,7 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 		std::vector<const RelayPerkDefinition*> aPool;
 		for (const auto& aCandidate : GetRelayPerkDefinitions())
 			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.OfferQuality() == aQuality) &&
-				CanOffer(aCandidate, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
+				CanOffer(aCandidate, aQuality, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
 				aPool.push_back(&aCandidate);
 		const auto* aReward = PickWeightedRelayPerk(aPool);
 		if (!aReward)

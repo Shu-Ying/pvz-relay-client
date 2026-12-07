@@ -295,6 +295,7 @@ public:
 	int32_t                 mGarlicOutOfCombatTimer = GarlicStars::OutOfCombatDuration;
 	int32_t                 mGarlicRegenTickTimer = GarlicStars::RegenInterval;
 	int32_t                 mMelonThrowCounter = 0;
+	int32_t                 mPlantedSunCost = 0;
 	int32_t                 mImitaterPaidSun = 0;
 	int32_t                 mImitaterMorphDuration = 0;
 	bool                    mIsImitaterBoosted = false;

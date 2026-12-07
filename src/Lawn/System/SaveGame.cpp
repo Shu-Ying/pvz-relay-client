@@ -585,6 +585,9 @@ static constexpr uint32_t PORTABLE_FIELD_ZOMBIE_THROW = 131U;
 static constexpr uint32_t PORTABLE_FIELD_WALLNUT_THORNS = 132U;
 static constexpr uint32_t PORTABLE_FIELD_PLANT_CRITICAL_STATE = 133U;
 static constexpr uint32_t PORTABLE_FIELD_PLANT_SUN_CRIT_CHARGE = 134U;
+static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE = 135U;
+static constexpr uint32_t PORTABLE_FIELD_ELEMENT_RESISTANCE = 136U;
+static constexpr uint32_t PORTABLE_FIELD_PLANT_SUN_COST = 137U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1720,6 +1723,46 @@ static void SyncProjectileFamily(PortableSaveContext& theContext, Projectile& th
 	}
 }
 
+static void SyncElementResistance(PortableSaveContext& theContext, ZombieElementResistance& theResistance)
+{
+	for (auto& aTimer : theResistance.ticks)
+		theContext.SyncInt32(aTimer);
+	if (theContext.mReading && !theResistance.IsValid())
+		theContext.mFailed = true;
+}
+
+static void SyncPeaBarrageProjectile(PortableSaveContext& theContext, Projectile& theProjectile, bool theHasCritRoll = true)
+{
+	// The original field also carried a separate tint element. The family field now supplies it.
+	int32_t anElement = static_cast<int32_t>(theProjectile.mFamilyElement.type);
+	theContext.SyncInt32(anElement);
+	theContext.SyncInt32(theProjectile.mBarrageHitsLeft);
+	int aHitCount = 0;
+	for (auto& anId : theProjectile.mBarrageHitIds)
+	{
+		uint32_t aValue = anId;
+		theContext.SyncUInt32(aValue);
+		anId = static_cast<ZombieID>(aValue);
+		aHitCount += anId != ZOMBIEID_NULL;
+	}
+	if (theHasCritRoll)
+		theContext.SyncUInt32(theProjectile.mDamageCrit.fixedRoll);
+	if (theContext.mReading)
+	{
+		theProjectile.mGroundPea = true;
+		if (anElement < 0 || anElement > static_cast<int32_t>(ElementType::Shock) ||
+			(theProjectile.mDamageCrit.fixedRoll != PlantDamageCritSnapshot::UnsetRoll &&
+				theProjectile.mDamageCrit.fixedRoll > Sexy::SEXY_RAND_MAX) ||
+			theProjectile.mBarrageHitsLeft < 0 ||
+			theProjectile.mBarrageHitsLeft > PeaBarrageRules::MaxPierces + 1 - aHitCount ||
+			(theProjectile.mBarrageHitsLeft == 0 && aHitCount != 0) ||
+			GetPlantFamily(theProjectile.mSourcePlant) != PlantFamily::Pea ||
+			(theProjectile.mProjectileType != PROJECTILE_PEA && theProjectile.mProjectileType != PROJECTILE_SNOWPEA &&
+				theProjectile.mProjectileType != PROJECTILE_FIREBALL))
+			theContext.mFailed = true;
+	}
+}
+
 static void SyncProjectileSourceStats(PortableSaveContext& theContext, Projectile& theProjectile)
 {
 	int32_t aStarLevel = theProjectile.mStarLevelOverride;
@@ -1752,7 +1795,8 @@ static void SyncProjectileSourceStats(PortableSaveContext& theContext, Projectil
 			return;
 		}
 		theProjectile.mStarLevelOverride = static_cast<int8_t>(aStarLevel);
-		theProjectile.mDamageCrit = {aCritChance, aCritMultiplier};
+		theProjectile.mDamageCrit.chance = aCritChance;
+		theProjectile.mDamageCrit.multiplier = aCritMultiplier;
 	}
 }
 
@@ -2109,6 +2153,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mElementReactions.HasEffects())
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ELEMENT_REACTIONS,
 						[&](PortableSaveContext& c){ SyncZombieReactions(c, anItem.mElementReactions); });
+				if (anItem.mElementResistance.HasEffects())
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_ELEMENT_RESISTANCE,
+						[&](PortableSaveContext& c){ SyncElementResistance(c, anItem.mElementResistance); });
 				if (anItem.mElementReactions.mShockCdTimer > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_SHOCK_COOLDOWN,
 						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mElementReactions.mShockCdTimer); });
@@ -2147,6 +2194,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mFamilyElement.type != ElementType::None || anItem.mFamilyDamagePercent > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_FAMILY,
 						[&](PortableSaveContext& c){ SyncProjectileFamily(c, anItem); });
+				if (anItem.mGroundPea)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE,
+						[&](PortableSaveContext& c){ SyncPeaBarrageProjectile(c, anItem); });
 				if (anItem.mSourceStatsCaptured || anItem.mStarLevelOverride != -1)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_SOURCE_STATS,
 						[&](PortableSaveContext& c){ SyncProjectileSourceStats(c, anItem); });
@@ -2197,8 +2247,12 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mProjectileType == ProjectileType::PROJECTILE_MELON)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_MELON_COMBAT, [&](PortableSaveContext& c){ SyncMelonCombat(c, anItem); });
 			if constexpr (std::is_same_v<T, Plant>)
+			{
 				if (anItem.mSeedType == SEED_IMITATER || anItem.mIsImitaterBoosted)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_IMITATER_COMBAT, [&](PortableSaveContext& c){ SyncImitaterCombat(c, anItem); });
+				if (anItem.mPlantedSunCost > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_SUN_COST, [&](PortableSaveContext& c){ c.SyncInt32(anItem.mPlantedSunCost); });
+			}
 			if constexpr (std::is_same_v<T, Projectile>)
 				if (anItem.mFromBoostedImitater)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_IMITATER_COMBAT, [&](PortableSaveContext& c){ SyncImitaterCombat(c, anItem); });
@@ -2323,6 +2377,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_ELEMENT_RESISTANCE:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncElementResistance(c, anItem.mElementResistance); }))
+						theContext.mFailed = true;
+				}
+				break;
 			case PORTABLE_FIELD_SHOCK_COOLDOWN:
 				if constexpr (std::is_same_v<T, Zombie>)
 				{
@@ -2372,6 +2433,15 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Projectile>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncFriendlyIceProjectile(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE:
+				if constexpr (std::is_same_v<T, Projectile>)
+				{
+					const size_t aLegacySize = (2 + anItem.mBarrageHitIds.size()) * sizeof(uint32_t);
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c)
+						{ SyncPeaBarrageProjectile(c, anItem, aSize > aLegacySize); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -2466,6 +2536,14 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_PLANT_SUN_COST:
+				if constexpr (std::is_same_v<T, Plant>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncInt32(anItem.mPlantedSunCost); }) ||
+						anItem.mPlantedSunCost < 0)
+						theContext.mFailed = true;
+				}
+				break;
 			case PORTABLE_FIELD_GATLING_TWIN_COMBAT:
 				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
 				{
@@ -2514,6 +2592,17 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 		},
 		[&](T& anItem)
 		{
+			if constexpr (std::is_same_v<T, Projectile>)
+			{
+				// Keep lances saved by earlier barrage builds on the ice blast path.
+				if (anItem.IsIceLance() && anItem.mGroundPea)
+				{
+					anItem.mGroundPea = false;
+					anItem.mBarrageHitsLeft = 0;
+					anItem.mBarrageHitIds.fill(ZOMBIEID_NULL);
+					anItem.mDamageCrit.fixedRoll = PlantDamageCritSnapshot::UnsetRoll;
+				}
+			}
 			if constexpr (std::is_same_v<T, Zombie>)
 			{
 				if (!aHasElement)

@@ -510,7 +510,7 @@ void CutScene::PlaceStreetZombies()
 		return;
 
 	mPlacedZombies = true;
-	if (mApp->IsFinalBossLevel() || mBoard->HasBlindBoxMutator())
+	if (mApp->IsFinalBossLevel() || mBoard->HasBlindBoxMutator() || mBoard->IsRelayZombossStage())
 		return;
 
 	// Count previewable zombies of each type in the wave list

@@ -48,6 +48,23 @@ public:
 		int augmentRounds = 1;
 		std::optional<std::string> activeMutatorId;
 		std::vector<std::vector<ZombieSpawn>> waves;
+		struct BossInfo
+		{
+			bool active = false;
+			uint32_t maxHp = 0;
+			uint32_t hp = 0;
+			int phase = 1;
+			int action = 0;
+			uint64_t actionSeq = 0;
+			int actionRow = 0;
+			int actionCol = 0;
+			bool actionIsFire = false;
+			uint64_t actionRemainingMs = 0;
+			std::string hijackMutator;
+			uint64_t hijackRemainingMs = 0;
+			uint64_t bgWaveSeq = 0;
+		};
+		BossInfo boss;
 	};
 	struct Teammate
 	{
@@ -202,6 +219,8 @@ public:
 	void ReportPyroKill(Board& theBoard, const Zombie& theZombie, ZombieID theId, SeedType theSource, int theOwner, bool theDefeated);
 	void ReportKill(const Zombie& theZombie);
 	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat);
+	void ReportBossDamage(uint32_t theAmount);
+	void ReportBossInterrupt(uint64_t theActionSeq);
 	void RecordZombieDamage(uint32_t theAmount);
 	void RecordTransferredElementDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount, bool thePyroTick);
 	void RecordRemoteIceDamage(int theOwnerPlayerId, uint64_t theSequence, uint32_t theAmount);
@@ -216,7 +235,6 @@ public:
 	void RecordBattleAudio(uint8_t theCode);
 	void UpdateSpectatorAudio(LawnApp& theApp);
 	int SpectatorTarget() const;
-	int MatchPlayerCount() const;
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
 	uint64_t SpectatorDisplayMember() const;

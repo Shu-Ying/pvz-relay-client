@@ -17,19 +17,26 @@ struct PlantCritSource
 
 struct PlantDamageCritSnapshot
 {
+	static constexpr uint32_t UnsetRoll = UINT32_MAX;
 	double chance = 0.0;
 	double multiplier = 1.0;
+	uint32_t fixedRoll = UnsetRoll;
 
-	static constexpr PlantDamageCritSnapshot Resolve(double theChance, double theMultiplier)
+	static constexpr PlantDamageCritSnapshot Resolve(double theChance, double theMultiplier, uint32_t theFixedRoll = UnsetRoll)
 	{
 		const double aChance = std::clamp(theChance, 0.0, 1.0);
 		const double anOverflow = std::max(0.0, theChance - 1.0);
-		return {aChance, theMultiplier + anOverflow * (theMultiplier - 1.0)};
+		return {aChance, theMultiplier + anOverflow * (theMultiplier - 1.0), theFixedRoll};
+	}
+
+	bool RollHit() const
+	{
+		return fixedRoll == UnsetRoll ? Roll(chance) : fixedRoll / (Sexy::SEXY_RAND_MAX + 1.0) < chance;
 	}
 
 	bool TryApply(int& theDamage) const
 	{
-		if (theDamage <= 0 || !Roll(chance))
+		if (theDamage <= 0 || !RollHit())
 			return false;
 		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, multiplier);
 		return true;

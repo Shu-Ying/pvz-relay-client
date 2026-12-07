@@ -358,6 +358,8 @@ void SeedChooserScreen::InitRelayOpening()
 		mRelayLockedSeed = SEED_LILYPAD;
 	else if (mBoard->HasLightningNight())
 		mRelayLockedSeed = SEED_PLANTERN;
+	else if (mBoard->IsRelayZombossStage() && ActiveGameConfig::Flag("boss_zomboss.lockFlowerPotSlot4", false))
+		mRelayLockedSeed = SEED_FLOWERPOT;
 	else if (mBoard->HasGiantTossArenaMutator())
 	{
 		const bool aHasBlover = std::ranges::find(aSavedOwned, SEED_BLOVER) != aSavedOwned.end();
@@ -477,7 +479,7 @@ void SeedChooserScreen::BeginRelayAugment()
 	}
 	for (const auto& aPerk : GetRelayPerkDefinitions())
 		if ((aPerk.IsCommon() || aPerk.OfferQuality() == mRelayPerkQuality) &&
-			mApp->GetRelayPerks().CanOffer(aPerk, mRelayOwnedSeeds, mApp))
+			mApp->GetRelayPerks().CanOffer(aPerk, mRelayPerkQuality, mRelayOwnedSeeds, mApp))
 			mRelayPerkPool.push_back(&aPerk);
 	int aCount = 0;
 	for (size_t i = 0; i < mRelayPerkOptions.size(); ++i)

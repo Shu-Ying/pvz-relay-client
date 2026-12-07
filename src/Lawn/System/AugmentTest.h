@@ -15,7 +15,8 @@ enum class AugmentTestStage
 	GiantTossArena,
 	LightningNight,
 	FullPool,
-	SnowSkating
+	SnowSkating,
+	BossZomboss
 };
 
 inline constexpr bool IsGiantTossCounterSeed(SeedType theSeed)
@@ -32,6 +33,7 @@ struct AugmentTestSetup
 	int sun = 3000;
 	int stars = 0;
 	bool noSeedCooldown = false;
+	bool deployMowers = false;
 	int zombie = 0;
 	int row = 0;
 	int graveColumn = 6;

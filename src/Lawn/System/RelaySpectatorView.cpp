@@ -45,7 +45,7 @@ static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 29;
+constexpr uint8_t Version = 30;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
@@ -68,7 +68,7 @@ intptr_t* const BattleSamples[] = {
 };
 static_assert(SampleCodeBase + std::size(BattleSamples) <= 256);
 
-enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon, DeathMark, FreeCard };
+enum class Kind : uint8_t { Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon, DeathMark, FreeCard, PeaShockwave };
 using Meter = ZombieStatusMeter::Kind;
 enum class Sprite : uint8_t
 {
@@ -651,6 +651,11 @@ bool ReadDrawable(Reader& reader, Drawable& item)
         item.b = static_cast<float>(secondCel);
         break;
     }
+    case Kind::PeaShockwave:
+        item.cel = reader.Byte();
+        if (item.type != 0 || item.cel == 0 || item.cel > 200)
+            return false;
+        break;
     case Kind::FreeCard:
         if (item.type >= SEED_IMITATER)
             return false;
@@ -962,7 +967,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
     zombie.GetDrawPos(position);
     const float knockbackOffset = zombie.GetKnockbackDrawOffset();
     const float drawX = zombie.mX + knockbackOffset;
-    if (zombie.mDeathMarks > 0 && !zombie.IsDeadOrDying())
+    if (zombie.mZombieType != ZOMBIE_BOSS && zombie.mDeathMarks > 0 && !zombie.IsDeadOrDying())
     {
         const auto bounds = zombie.GetZombieRect();
         Drawable mark;
@@ -1025,6 +1030,11 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
         list.AddAnimation(body, zombie.mRenderOrder, drawX, static_cast<float>(zombie.mY), 0, &tint, clip,
             -1, false, -1, nullptr, helmOverlay, bodyAdditive);
     }
+    if (zombie.mZombieType == ZOMBIE_BOSS)
+    {
+        if (auto* fireball = board.mApp->ReanimationTryToGet(zombie.mBossFireBallReanimID))
+            list.AddAnimation(fireball, zombie.mRenderOrder, 0.0f, 0.0f, RENDER_GROUP_NORMAL);
+    }
     SexyTransform2D vase;
     if (zombie.mIsBlindBox && zombie.GetBlindBoxVaseTransform(vase))
     {
@@ -1053,7 +1063,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie)
             list.AddSprite(zombie.mRenderOrder + 1, Sprite::Star, x + knockbackOffset, y, Zombie::PlantStunStarScale);
     }
 
-    if (!zombie.IsDeadOrDying() && zombie.IsOnBoard())
+    if (zombie.mZombieType != ZOMBIE_BOSS && !zombie.IsDeadOrDying() && zombie.IsOnBoard())
     {
         Rect bounds = zombie.GetZombieRect();
         bounds.mX += static_cast<int>(std::lround(knockbackOffset));
@@ -1104,7 +1114,8 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile)
         list.AddSprite(Board::MakeRenderOrder(RENDER_LAYER_GROUND, projectile.mRow, 3), Sprite::ProjectileShadow,
             projectile.mPosX + 3.0f, projectile.mShadowY, shadowScale, 0, list.board.StageIsNight() ? 1 : 0);
     }
-    list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
+    if (!(projectile.mGroundPea && projectile.mProjectileType == PROJECTILE_FIREBALL))
+        list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
 
     float scale;
     Color tint;
@@ -1593,6 +1604,43 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     for (Projectile* projectile : board.mProjectiles)
         if (projectile->mVisible && !projectile->mDead)
             CaptureProjectile(list, *projectile);
+    for (const auto& wave : board.mPeaShockwaves)
+    {
+        const int radius = wave.DrawRadius(board.mMainCounter);
+        if (radius == 0)
+            continue;
+        Drawable item;
+        item.kind = Kind::PeaShockwave;
+        item.order = Board::MakeRenderOrder(RENDER_LAYER_GROUND, 0, 4);
+        item.x = static_cast<float>(wave.x);
+        item.y = static_cast<float>(wave.y);
+        item.cel = static_cast<uint8_t>(radius);
+        item.tint = wave.DrawColor(board.mMainCounter);
+        list.Add(std::move(item));
+    }
+    int peaTrailSprites = Projectile::GroundPeaFrameSpriteLimit;
+    for (Projectile* projectile : board.mProjectiles)
+    {
+        if (peaTrailSprites <= 0)
+            break;
+        if (!projectile->mVisible || projectile->mDead || !projectile->mGroundPea)
+            continue;
+        const bool giant = projectile->IsBarragePea();
+        Color tint = projectile->GroundPeaColor();
+        for (int index = projectile->GroundPeaTrailCount() - 1; index >= 0 && peaTrailSprites > 0; --index)
+        {
+            const auto [x, y] = projectile->GroundPeaTrailPosition(index);
+            tint.mAlpha = (giant ? 174 : 106) - index * 27;
+            list.AddSprite(projectile->mRenderOrder - 1, Sprite::Pea, x, y, projectile->GroundPeaTrailScale(index), 0, 0, tint);
+            --peaTrailSprites;
+        }
+        if (giant && peaTrailSprites > 0)
+        {
+            list.AddSprite(projectile->mRenderOrder + 1, Sprite::Pea, projectile->mPosX, projectile->mPosY,
+                0.56f, 0, 0, Color(255, 255, 255, 180));
+            --peaTrailSprites;
+        }
+    }
     for (GridItem* item : board.mGridItems)
         if (!item->mDead)
             CaptureGridItem(list, *item);
@@ -1990,6 +2038,9 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
         }
         case Kind::Sprite:
             DrawSprite(&itemGraphics, item);
+            break;
+        case Kind::PeaShockwave:
+            PeaShockwave::Draw(&itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel, item.tint);
             break;
         case Kind::PlantCel:
         {

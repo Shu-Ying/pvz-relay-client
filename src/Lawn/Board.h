@@ -23,6 +23,8 @@
 #define __BOARD_H__
 
 #include "System/EnemyHex.h"
+#include "System/RelayClient.h"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -147,6 +149,20 @@ struct DoomRadiationField
 	int64_t mDamageBonusPercent;
 };
 
+struct PeaShockwave
+{
+	static constexpr uint32_t Duration = 28;
+	int x = 0;
+	int y = 0;
+	int radius = 0;
+	uint32_t startTick = 0;
+	Color color;
+
+	int DrawRadius(uint32_t theTick) const;
+	Color DrawColor(uint32_t theTick) const;
+	static void Draw(Graphics* g, int theX, int theY, int theRadius, const Color& theColor);
+};
+
 struct PotatoScorchField
 {
 	static constexpr Color Tint{220, 115, 62};
@@ -206,7 +222,6 @@ public:
 	std::unique_ptr<GameButton>			mMenuButton;
 	std::unique_ptr<GameButton>			mStoreButton;
 	bool							mIgnoreMouseUp;
-	bool							mRelayGiftListOpen = false;
 	int								mSpectatorGiftSlot = -1;
 	int								mSpectatorGiftView = 0;
 	int								mSpectatorGiftX = 0, mSpectatorGiftY = 0;
@@ -253,6 +268,9 @@ public:
 	int								bloverHasteTimer = 0;
 	std::vector<DoomRadiationField>  mDoomRadiationFields;
 	std::vector<PotatoScorchField>   mPotatoScorchFields;
+	std::array<PeaShockwave, 32>     mPeaShockwaves{};
+	std::size_t                     mNextPeaShockwave = 0;
+	void                            AddPeaShockwave(int theX, int theY, int theRadius, const Color& theColor);
 	std::vector<ElementMistField>    mElementMistFields;
 	struct AbsoluteZeroField
 	{
@@ -444,6 +462,35 @@ public:
 	bool                    HasRandomProjectilesMutator() const;
 	bool                    HasBlindBoxMutator() const;
 	bool                    HasGiantTossArenaMutator() const;
+	bool                    IsBossTestStage() const;
+	bool                    IsRelayZombossStage() const;
+	const RelayClient::StageInfo::BossInfo& ActiveBossInfo() const;
+	void                    InitTestZomboss();
+	void                    UpdateTestZomboss();
+	void                    ReportBossDamageLocal(uint32_t theAmount);
+	void                    ReportBossInterruptLocal(uint64_t theActionSeq);
+	void                    TriggerBossElementReactionFlash(ElementType theType);
+	void                    SpawnBossBackgroundWave(int thePhase);
+	RelayClient::StageInfo::BossInfo mTestBoss{};
+	uint64_t                mTestBossCooldownMs = 0;
+	uint64_t                mTestBossBgCooldownMs = 0;
+	uint32_t                mTestBossHeadDownDamage = 0;
+	ZombieID                mBossZombieId = ZombieID::ZOMBIEID_NULL;
+	uint32_t                mBossLastHp = 0;
+	int                     mBossLastPhase = 1;
+	int                     mBossHitstopTicks = 0;
+	int                     mBossRedFlashTicks = 0;
+	int                     mBossBarFlashTicks = 0;
+	int                     mBossBarShakeTicks = 0;
+	int                     mBossBarFlashFromBp = 0;
+	int                     mBossBarFlashToBp = 0;
+	int                     mBossReactionFlashTicks = 0;
+	Color                   mBossReactionFlashColor = Color::White;
+	uint64_t                mBossLastBgWaveSeq = 0;
+	std::string             mBossHijackLastMutator;
+	void                    UpdateRelayZomboss();
+	void                    DrawRelayZombossWarnings(Graphics* g);
+	void                    DrawRelayZombossUI(Graphics* g);
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -661,7 +708,7 @@ public:
 	void							MouseDownWithTool(int x, int y, int theClickCount, CursorType theCursorType);
 //	inline void						MouseDownNormal(int x, int y, int theClickCount) { /* not found */; }
 	bool							CanInteractWithBoardButtons();
-	bool                            HasAugmentTestButton() const;
+	bool                            HasAugmentTestControls() const;
 	bool							HasNextWaveButton();
 	bool							CanCallNextWave();
 	void							CallNextWave();

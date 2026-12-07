@@ -79,6 +79,7 @@ void SeedPacket::ResetRelaySlotMachine()
 
 void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple)
 {
+	const bool aGuaranteedPurple = theBonus.purplePityPlantings > 0 && theGuaranteedPurple;
 	const bool aPool = mBoard->StageHasPool();
 	const bool aFog = mBoard->StageHasFog();
 	const bool aRoof = mBoard->StageHasRoof();
@@ -103,7 +104,7 @@ void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, b
 			(!aRoof && aSeed == SEED_FLOWERPOT) ||
 			(aRoof && (aSeed == SEED_SPIKEWEED || aSeed == SEED_SPIKEROCK)) ||
 			(!aSleepingMushroom && aSeed == SEED_INSTANT_COFFEE) ||
-			(theGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
+			(aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
 			continue;
 		if (aSeed != mPacketType)
 			aCandidates[aCount++] = aSeed;
@@ -119,8 +120,20 @@ void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, b
 	mSlotMachineFlipTicks = RelaySlotMachineFlipDuration;
 	mPacketType = aNewSeed;
 	mImitaterType = SEED_NONE;
-	mSlotMachineGuaranteedPurple = theGuaranteedPurple;
-	mSlotMachineJackpot = theBonus.jackpotPercent > 0 && Rand(100) < theBonus.jackpotPercent;
+	mSlotMachineGuaranteedPurple = aGuaranteedPurple;
+	mSlotMachineJackpot = false;
+	if (theBonus.jackpotPercent > 0)
+	{
+		// Use a whole number of 100-value buckets for an unbiased percent roll.
+		constexpr auto aRange = SEXY_RAND_MAX + 1;
+		constexpr auto aLimit = aRange - aRange % 100;
+		unsigned long aRoll;
+		do
+		{
+			aRoll = Rand();
+		} while (aRoll >= aLimit);
+		mSlotMachineJackpot = aRoll % 100 < static_cast<unsigned long>(theBonus.jackpotPercent);
+	}
 }
 
 constexpr const int CONVEYOR_SPEED = 4;
@@ -1291,12 +1304,15 @@ void SeedPacket::WasPlanted(bool thePlantedOnLawn)
 		if (aBonus.slotCount == 0)
 			return;
 
-		auto& aPlantings = mBoard->mSeedBank->mSlotMachinePlantings;
-		const bool aGuaranteedPurple = thePlantedOnLawn && aBonus.purplePityPlantings > 0 &&
-			++aPlantings >= aBonus.purplePityPlantings;
-		if (aGuaranteedPurple)
-			aPlantings = 0;
-		RerollRelaySlotMachine(aBonus, aGuaranteedPurple || (!thePlantedOnLawn && mSlotMachineGuaranteedPurple));
+		bool aGuaranteedPurple = !thePlantedOnLawn && mSlotMachineGuaranteedPurple;
+		if (thePlantedOnLawn && aBonus.purplePityPlantings > 0)
+		{
+			auto& aPlantings = mBoard->mSeedBank->mSlotMachinePlantings;
+			aGuaranteedPurple = ++aPlantings >= aBonus.purplePityPlantings;
+			if (aGuaranteedPurple)
+				aPlantings = 0;
+		}
+		RerollRelaySlotMachine(aBonus, aGuaranteedPurple);
 	}
 }
 

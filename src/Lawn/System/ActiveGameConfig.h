@@ -13,6 +13,8 @@ void Reset();
 std::uint64_t Revision();
 bool HasOverrides();
 std::string LanHostRequest();
+int SeatOpeningSun(std::size_t seatIndex);
+bool ElementResistanceEnabled(int difficulty);
 int Int(std::string_view path, int fallback, int minimum, int maximum);
 std::int64_t Counter(std::string_view path, std::int64_t fallback);
 double Number(std::string_view path, double fallback, double minimum, double maximum);

@@ -92,6 +92,17 @@ constexpr PlantFamily GetPlantFamily(SeedType thePlant)
 	}
 }
 
+struct PeaBarrageRules
+{
+	static constexpr int MaxPierces = 8;
+	int pierceCount;
+	int damagePercent;
+	int radiusPx;
+	double elementRatio;
+};
+
+PeaBarrageRules GetPeaBarrageRules();
+
 struct FamilyElementHit
 {
 	ElementType type{};
@@ -151,7 +162,7 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 class RelayPerkState
 {
 public:
-	bool CanOffer(const RelayPerkDefinition& thePerk, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp = nullptr) const;
+	bool CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp = nullptr) const;
 	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
 	std::int64_t DamageBonusPercent(SeedType thePlant) const;

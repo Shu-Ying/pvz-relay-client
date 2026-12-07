@@ -225,6 +225,7 @@ public:
 	int                             spikeSlowTimer = 0;
 	int                             mPlantStunTimer = 0;
 	ZombieElementReactions          mElementReactions;
+	ZombieElementResistance         mElementResistance;
 	int                             tidalKnockbackCooldown = 0;
 	int                             bloverKnockbackCooldown = 0;
 	int                             splitRearKnockbackCooldown = 0;
@@ -281,6 +282,9 @@ public:
 	HelmType                        mBlindBoxRealExtraHelmType = HelmType::HELMTYPE_NONE;
 	ShieldType                      mBlindBoxRealShieldType = ShieldType::SHIELDTYPE_NONE;
 	int                             mBlindBoxRealBodyMaxHealth = 0;
+	uint64_t                        mBossActionSeq = 0;
+	int                             mBossExecuteCooldown = 0;
+	int                             mBossInterruptBuildup = 0;
 
 	void                            ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp = 0, int theRealBodyMaxHealth = 0);
 	bool                            GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const;
@@ -322,7 +326,7 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0, double theElementBuildupRatio = 1.0);
 	bool                            TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
 		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, int theSourcePlantId = -1);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);
@@ -462,7 +466,8 @@ public:
 	void                            StartTimedFreeze(int theDuration, bool theRestored = false);
 	void                            FinishFreeze(bool theDispatchAftershock = true);
 	bool                            AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
-		bool theExtendPoison = false, bool theEnvironmental = false, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL);
+		bool theExtendPoison = false, bool theEnvironmental = false, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL,
+		double theBuildupRatio = 1.0, bool theAllowShockChains = true);
 	int                             FindElementSlot(ElementType theType) const;
 	static constexpr int            GetOtherSlotIndex(int theIdx) { return theIdx == 0 ? 1 : 0; }
 	void                            ClearElementSlot(int theIdx);
@@ -475,7 +480,7 @@ public:
 	void                            ApplySuperconductArmorDamage(int theBaseDamage);
 	int                             CountAliveMetalArmor() const;
 	float                           ShockConductivityMultiplier() const;
-	void                            TriggerShockOverload(SeedType theSource, int theOwnerPlayerId);
+	void                            TriggerShockOverload(SeedType theSource, int theOwnerPlayerId, int theBuildupPercent, double theBuildupRatio, bool theAllowChains);
 	void                            MigrateLegacyElementSlot();
 	void                            RestoreElement(const ZombieElementComponent& theElement);
 	void                            UpdateElement();
@@ -563,7 +568,7 @@ public:
 	void                            BossStompContact();
 	bool                            BossAreBungeesDone();
 	void                            BossBungeeSpawn();
-	void                            BossSpawnAttack();
+	void                            BossSpawnAttack(int theTargetRow = -1);
 	void                            BossBungeeAttack();
 	void                            BossRVAttack();
 	void                            BossSpawnContact();

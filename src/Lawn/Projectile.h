@@ -22,6 +22,7 @@
 #ifndef __PROJECTILE_H__
 #define __PROJECTILE_H__
 
+#include <array>
 #include <cstdint>
 #include <utility>
 #include "../ConstEnums.h"
@@ -155,6 +156,19 @@ public:
 	uint16_t                mPuffBoostedSteps = 0;
 	bool                    mFinalExecutionDamagePenalty = false;
 	PlantDamageCritSnapshot mDamageCrit;
+	bool                    mGroundPea = false;
+	int                     mBarrageHitsLeft = 0;
+	std::array<ZombieID, PeaBarrageRules::MaxPierces + 1> mBarrageHitIds{};
+	bool                    IsBarragePea() const { return mBarrageHitsLeft > 0; }
+	void                    ConfigurePeaBarrage();
+	void                    RefreshPeaBarrage();
+	void                    FollowPeaGround();
+	void                    EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage) const;
+	Color                   GroundPeaColor() const;
+	static constexpr int    GroundPeaFrameSpriteLimit = 240;
+	int                     GroundPeaTrailCount() const { return IsBarragePea() ? 5 : 2; }
+	std::pair<float, float> GroundPeaTrailPosition(int theIndex) const;
+	float                   GroundPeaTrailScale(int theIndex) const;
 
 public:
 	Projectile();
@@ -167,7 +181,7 @@ public:
 	void                    DrawIceLance(Graphics* g);
 	const PlantDamageCritSnapshot* GetDamageCritSnapshot() const;
 	void                    Update();
-	void                    Draw(Graphics* g);
+	void                    Draw(Graphics* g, int& thePeaSpritesLeft);
 	void                    DrawShadow(Graphics* g);
 	Image*                  GetDrawAppearance(float& theScale, Color& theTint) const;
 	void                    Die();

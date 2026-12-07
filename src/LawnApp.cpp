@@ -2454,6 +2454,8 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
 	mBoard->mCutScene->PreloadResources();
 	mBoard->RemoveCutsceneZombies();
+	if (mAugmentTest.deployMowers)
+		mBoard->InitLawnMowers();
 	if (mAugmentTest.stage == AugmentTestStage::Standard)
 		StartPlaying();
 	else

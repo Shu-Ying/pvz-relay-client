@@ -4,9 +4,36 @@
 
 #include "../../ConstEnums.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 
 enum class ElementType : uint8_t { None, Ice, Fire, Poison, Shock };
+
+struct ZombieElementResistance
+{
+	static constexpr int MaxTicks = 6000;
+	// Wire and save order: Ice, Fire, Poison, Shock.
+	std::array<int32_t, 4> ticks{};
+
+	int32_t& Timer(ElementType type) { return ticks[static_cast<std::size_t>(type) - 1]; }
+
+	bool IsValid() const
+	{
+		return std::ranges::all_of(ticks, [](int value) { return value >= 0 && value <= MaxTicks; });
+	}
+
+	bool HasEffects() const
+	{
+		return std::ranges::any_of(ticks, [](int value) { return value > 0; });
+	}
+
+	void Tick()
+	{
+		for (auto& timer : ticks)
+			if (timer > 0)
+				--timer;
+	}
+};
 
 struct ZombieElementReactions
 {
