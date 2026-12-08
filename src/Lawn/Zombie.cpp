@@ -3101,9 +3101,9 @@ void Zombie::BurnRow(int theRow)
 	}
 
 	Zombie* aBossZombie = mBoard->GetBossZombie();
-	if (aBossZombie && aBossZombie->mFireballRow == theRow)
+	if (aBossZombie)
 	{
-		aBossZombie->BossDestroyIceballInRow();
+		aBossZombie->BossDestroyIceballInRow(theRow);
 	}
 }
 
@@ -11624,8 +11624,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
 		mBoard->ActiveBossInfo().phase >= 2 &&
 		(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT ||
-			mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT) &&
-		mApp->ReanimationTryToGet(mBossFireBallReanimID) == nullptr)
+			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT && !mBossSpitContacted)))
 	{
 		const bool aCounterHit = (mIsFireBall && theType == ElementType::Ice) ||
 			(!mIsFireBall && theType == ElementType::Fire);
@@ -13151,9 +13150,11 @@ void Zombie::DrawBossFireBall(Graphics* g)
 {
 	MakeParentGraphicsFrame(g);
 
-	Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireBallReanim)
+	for (const auto& aBall : mBossFireballs)
 	{
+		Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(aBall.reanimId);
+		if (!aFireBallReanim)
+			continue;
 		aFireBallReanim->DrawRenderGroup(g, RENDER_GROUP_NORMAL);
 
 		g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
@@ -13449,13 +13450,7 @@ void Zombie::BossHeadAttack()
 
 void Zombie::BossHeadSpit()
 {
-	Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireBallReanim)
-	{
-		aFireBallReanim->ReanimationDie();
-		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
-	}
-
+	mBossSpitContacted = false;
 	mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_SPIT;
 	const bool aRelayBoss = mBoard && mBoard->IsRelayZombossStage();
 	if (!aRelayBoss)
@@ -13492,43 +13487,64 @@ void Zombie::BossHeadSpit()
 	aHeadReanim->PlayReanim("anim_drive", ReanimLoopType::REANIM_LOOP, 20, 36.0f);
 }
 
-void Zombie::BossDestroyIceballInRow()
+void Zombie::BossDestroyIceballInRow(int theRow)
 {
-	//if (theRow != mFireballRow)  // the row check happens at the call site, so theRow is no longer a parameter
-	//    return;
-
-	Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireBallReanim && !mIsFireBall)
+	bool aRemovedAny = false;
+	for (auto it = mBossFireballs.begin(); it != mBossFireballs.end(); )
 	{
-		float aPosX = aFireBallReanim->mOverlayMatrix.m02 + 80.0f;
-		float aPosY = aFireBallReanim->mOverlayMatrix.m12 + 80.0f;
-		mApp->AddPvzpParticle(aPosX, aPosY, 400000, ParticleEffect::PARTICLE_ICEBALL_DEATH);
-
-		aFireBallReanim->ReanimationDie();
-		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
+		if (it->isFire || (theRow >= 0 && it->row != theRow))
+		{
+			++it;
+			continue;
+		}
+		if (Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(it->reanimId))
+		{
+			float aPosX = aFireBallReanim->mOverlayMatrix.m02 + 80.0f;
+			float aPosY = aFireBallReanim->mOverlayMatrix.m12 + 80.0f;
+			mApp->AddPvzpParticle(aPosX, aPosY, 400000, ParticleEffect::PARTICLE_ICEBALL_DEATH);
+			aFireBallReanim->ReanimationDie();
+		}
+		it = mBossFireballs.erase(it);
+		aRemovedAny = true;
+	}
+	if (aRemovedAny)
+	{
 		mBoard->RemoveParticleByType(ParticleEffect::PARTICLE_ICEBALL_TRAIL);
+		mBossFireBallReanimID = mBossFireballs.empty() ? ReanimationID::REANIMATIONID_NULL : mBossFireballs.back().reanimId;
 	}
 }
 
 void Zombie::BossDestroyFireball()
 {
-	Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireBallReanim && mIsFireBall)
+	bool aRemovedAny = false;
+	for (auto it = mBossFireballs.begin(); it != mBossFireballs.end(); )
 	{
-		float aPosX = aFireBallReanim->mOverlayMatrix.m02 + 80.0f;
-		float aPosY = aFireBallReanim->mOverlayMatrix.m12 + 40.0f;
-		for (int i = 0; i < 6; i++)
+		if (!it->isFire)
 		{
-			float aAngle = 2 * PI * i / 6 + PI / 2;
-			Reanimation* aReanim = mApp->AddReanimation(aPosX + 60.0f * sin(aAngle), aPosY + 60.0f * cos(aAngle), 400000, ReanimationType::REANIM_JALAPENO_FIRE);
-			aReanim->mAnimTime = 0.2f;
-			aReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
-			aReanim->mAnimRate = RandRangeFloat(20.0f, 25.0f);
+			++it;
+			continue;
 		}
-
-		aFireBallReanim->ReanimationDie();
-		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
+		if (Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(it->reanimId))
+		{
+			float aPosX = aFireBallReanim->mOverlayMatrix.m02 + 80.0f;
+			float aPosY = aFireBallReanim->mOverlayMatrix.m12 + 40.0f;
+			for (int i = 0; i < 6; i++)
+			{
+				float aAngle = 2 * PI * i / 6 + PI / 2;
+				Reanimation* aReanim = mApp->AddReanimation(aPosX + 60.0f * sin(aAngle), aPosY + 60.0f * cos(aAngle), 400000, ReanimationType::REANIM_JALAPENO_FIRE);
+				aReanim->mAnimTime = 0.2f;
+				aReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
+				aReanim->mAnimRate = RandRangeFloat(20.0f, 25.0f);
+			}
+			aFireBallReanim->ReanimationDie();
+		}
+		it = mBossFireballs.erase(it);
+		aRemovedAny = true;
+	}
+	if (aRemovedAny)
+	{
 		mBoard->RemoveParticleByType(ParticleEffect::PARTICLE_FIREBALL_TRAIL);
+		mBossFireBallReanimID = mBossFireballs.empty() ? ReanimationID::REANIMATIONID_NULL : mBossFireballs.back().reanimId;
 	}
 }
 
@@ -13564,8 +13580,6 @@ void Zombie::BossHeadSpitEffect()
 
 void Zombie::BossHeadSpitContact()
 {
-	PVZP_ASSERT(!mApp->ReanimationTryToGet(mBossFireBallReanimID));
-
 	float aPosY = mBoard->GetPosYBasedOnRow(550.0f, mFireballRow) - 90.0f;
 	Reanimation* aFireBallReanim;
 	if (mIsFireBall)
@@ -13584,76 +13598,88 @@ void Zombie::BossHeadSpitContact()
 		aFireBallReanim->AssignRenderGroupToTrack("ice_highlight", RENDER_GROUP_BOSS_FIREBALL_ADDITIVE);
 	}
 
-	mBossFireBallReanimID = mApp->ReanimationGetID(aFireBallReanim);
+	const ReanimationID aNewId = mApp->ReanimationGetID(aFireBallReanim);
+	mBossFireBallReanimID = aNewId;
+	mBossSpitContacted = true;
+	mBossFireballs.push_back({aNewId, mFireballRow, mIsFireBall});
 	mApp->ReanimationTryToGet(mSpecialHeadReanimID)->PlayReanim("anim_laugh", ReanimLoopType::REANIM_LOOP, 20, 18.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);
 }
 
 void Zombie::UpdateBossFireball()
 {
-	Reanimation* aFireballReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireballReanim == nullptr)
-		return;
-
-	float aSpeed = aFireballReanim->GetTrackVelocity("_ground");
-	aFireballReanim->mOverlayMatrix.m02 -= aSpeed;
-	float aPosX = aFireballReanim->mOverlayMatrix.m02;
-	float aPosY = mBoard->GetPosYBasedOnRow(aPosX + 75.0f, mFireballRow) - 90.0f;
-	aFireballReanim->mOverlayMatrix.m12 = aPosY;
-
-	if (aPosX < -180.0f)
+	for (auto it = mBossFireballs.begin(); it != mBossFireballs.end(); )
 	{
-		aFireballReanim->ReanimationDie();
-		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
-	}
-
-	SquishAllInSquare(mBoard->PixelToGridX(aPosX + 75, aPosY), mFireballRow, ZombieAttackType::ATTACKTYPE_DRIVE_OVER);
-
-	for (LawnMower* aLawnMower : mBoard->mLawnMowers)
-	{
-		if (aLawnMower->mDead)
+		Reanimation* aFireballReanim = mApp->ReanimationTryToGet(it->reanimId);
+		if (aFireballReanim == nullptr)
+		{
+			it = mBossFireballs.erase(it);
 			continue;
-		if (aLawnMower->mMowerState != LawnMowerState::MOWER_SQUISHED && aLawnMower->mRow == mFireballRow &&
-			aLawnMower->mPosX > aPosX && aLawnMower->mPosX < aPosX + 50.0f)
-		{
-			aLawnMower->SquishMower();
 		}
+
+		float aSpeed = aFireballReanim->GetTrackVelocity("_ground");
+		aFireballReanim->mOverlayMatrix.m02 -= aSpeed;
+		float aPosX = aFireballReanim->mOverlayMatrix.m02;
+		float aPosY = mBoard->GetPosYBasedOnRow(aPosX + 75.0f, it->row) - 90.0f;
+		aFireballReanim->mOverlayMatrix.m12 = aPosY;
+
+		if (aPosX < -180.0f)
+		{
+			aFireballReanim->ReanimationDie();
+			it = mBossFireballs.erase(it);
+			continue;
+		}
+
+		SquishAllInSquare(mBoard->PixelToGridX(aPosX + 75, aPosY), it->row, ZombieAttackType::ATTACKTYPE_DRIVE_OVER);
+
+		for (LawnMower* aLawnMower : mBoard->mLawnMowers)
+		{
+			if (aLawnMower->mDead)
+				continue;
+			if (aLawnMower->mMowerState != LawnMowerState::MOWER_SQUISHED && aLawnMower->mRow == it->row &&
+				aLawnMower->mPosX > aPosX && aLawnMower->mPosX < aPosX + 50.0f)
+			{
+				aLawnMower->SquishMower();
+			}
+		}
+
+		if (it->isFire)
+		{
+			if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD && aFireballReanim->mLoopCount > 0)
+			{
+				aFireballReanim->PlayReanim("anim_role", ReanimLoopType::REANIM_LOOP, 0, 2.0f);
+				aFireballReanim->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, it->row, 0);
+			}
+
+			if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_LOOP && Rand(10) == 0)
+			{
+				float aBallPosX = aPosX + 100.0f + RandRangeFloat(0.0f, 20.0f);
+				float aBallPosY = mBoard->GetPosYBasedOnRow(aBallPosX - 40.0f, it->row) + 90.0f + RandRangeFloat(-50.0f, 0.0f);
+				int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, it->row, 6);
+				mApp->AddPvzpParticle(aBallPosX, aBallPosY, aRenderPosition, ParticleEffect::PARTICLE_FIREBALL_TRAIL);
+			}
+		}
+		else
+		{
+			if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD && aFireballReanim->mLoopCount > 0)
+			{
+				aFireballReanim->PlayReanim("anim_role", ReanimLoopType::REANIM_LOOP, 0, 2.0f);
+				aFireballReanim->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, it->row, 0);
+			}
+
+			if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_LOOP && Rand(10) == 0)
+			{
+				float aBallPosX = aPosX + 100.0f + RandRangeFloat(0.0f, 20.0f);
+				float aBallPosY = mBoard->GetPosYBasedOnRow(aBallPosX - 40.0f, it->row) + 90.0f + RandRangeFloat(-50.0f, 0.0f);
+				int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, it->row, 6);
+				mApp->AddPvzpParticle(aBallPosX, aBallPosY, aRenderPosition, ParticleEffect::PARTICLE_ICEBALL_TRAIL);
+			}
+		}
+
+		aFireballReanim->Update();
+		++it;
 	}
-
-	if (mIsFireBall)
-	{
-		if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD && aFireballReanim->mLoopCount > 0)
-		{
-			aFireballReanim->PlayReanim("anim_role", ReanimLoopType::REANIM_LOOP, 0, 2.0f);
-			aFireballReanim->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mFireballRow, 0);
-		}
-
-		if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_LOOP && Rand(10) == 0)
-		{
-			float aBallPosX = aPosX + 100.0f + RandRangeFloat(0.0f, 20.0f);
-			float aBallPosY = mBoard->GetPosYBasedOnRow(aBallPosX - 40.0f, mFireballRow) + 90.0f + RandRangeFloat(-50.0f, 0.0f);
-			int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, mFireballRow, 6);
-			mApp->AddPvzpParticle(aBallPosX, aBallPosY, aRenderPosition, ParticleEffect::PARTICLE_FIREBALL_TRAIL);
-		}
-	}
-	else
-	{
-		if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD && aFireballReanim->mLoopCount > 0)
-		{
-			aFireballReanim->PlayReanim("anim_role", ReanimLoopType::REANIM_LOOP, 0, 2.0f);
-			aFireballReanim->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mFireballRow, 0);
-		}
-
-		if (aFireballReanim->mLoopType == ReanimLoopType::REANIM_LOOP && Rand(10) == 0)
-		{
-			float aBallPosX = aPosX + 100.0f + RandRangeFloat(0.0f, 20.0f);
-			float aBallPosY = mBoard->GetPosYBasedOnRow(aBallPosX - 40.0f, mFireballRow) + 90.0f + RandRangeFloat(-50.0f, 0.0f);
-			int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, mFireballRow, 6);
-			mApp->AddPvzpParticle(aBallPosX, aBallPosY, aRenderPosition, ParticleEffect::PARTICLE_ICEBALL_TRAIL);
-		}
-	}
-
-	aFireballReanim->Update();
+	mBossFireBallReanimID = mBossFireballs.empty() ? ReanimationID::REANIMATIONID_NULL : mBossFireballs.back().reanimId;
 }
 
 void Zombie::BossStartDeath()
@@ -13701,8 +13727,8 @@ void Zombie::UpdateBoss()
 		if (aBoss.action == 0 &&
 			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER ||
 				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT ||
-				(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT &&
-					mApp->ReanimationTryToGet(mBossFireBallReanimID) == nullptr)))
+				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT ||
+				(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT && !mBossSpitContacted)))
 		{
 			mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_LEAVE;
 			PlayZombieReanim("anim_head_leave", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 12.0f);
@@ -13742,7 +13768,7 @@ void Zombie::UpdateBoss()
 				mZombiePhase = ZombiePhase::PHASE_BOSS_DROP_RV;
 				mTargetRow = std::clamp(aBoss.actionRow, 0, 3);
 				mTargetCol = std::clamp(aBoss.actionCol, 0, 2);
-				PlayZombieReanim("anim_RV_1", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 4.0f);
+				PlayZombieReanim("anim_RV_1", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 16.0f);
 				mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);
 				break;
 			case 6:
@@ -13926,7 +13952,7 @@ void Zombie::UpdateBoss()
 		{
 			mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT;
 			PlayZombieReanim("anim_head_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
-			mPhaseCounter = 500;
+			mPhaseCounter = aRelayBoss ? 220 : 500;
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT)
@@ -13935,17 +13961,9 @@ void Zombie::UpdateBoss()
 		{
 			BossStartDeath();
 		}
-		else if (mPhaseCounter == 0)
+		else if (mPhaseCounter == 0 || (aRelayBoss && mBoard->ActiveBossInfo().actionRemainingMs <= 3500))
 		{
-			if (aRelayBoss && mBoard->ActiveBossInfo().phase <= 1)
-			{
-				mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT;
-				mPhaseCounter = 180;
-			}
-			else
-			{
-				BossHeadSpit();
-			}
+			BossHeadSpit();
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT)
@@ -14011,14 +14029,12 @@ void Zombie::BossDie()
 	if (!IsOnBoard())
 		return;
 
-	Reanimation* aFireBallReanim = mApp->ReanimationTryToGet(mBossFireBallReanimID);
-	if (aFireBallReanim)
+	if (!mBossFireballs.empty())
 	{
-		aFireBallReanim->ReanimationDie();
-		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
-
-		BossDestroyIceballInRow();
+		BossDestroyIceballInRow(-1);
 		BossDestroyFireball();
+		mBossFireballs.clear();
+		mBossFireBallReanimID = ReanimationID::REANIMATIONID_NULL;
 	}
 
 	mApp->mMusic->FadeOut(200);

@@ -33,8 +33,20 @@ struct PlantEntry
 	int16_t x;
 	int16_t y;
 	uint16_t criticalRateBasisPoints;
+	int32_t health = 0;
+	int32_t maxHealth = 0;
+	int16_t healthBonusPercent = 0;
+	int16_t damageBonusPercent = 0;
+	int16_t speedBonusPercent = 0;
+	uint16_t projectileSpeedPercent = 0;
+	int16_t elementBuildupPercent = 0;
+	uint8_t statFlags = 0;
 	std::vector<Effect> effects;
 };
+
+inline constexpr uint8_t StatFlagAttacks = 1 << 0;
+inline constexpr uint8_t StatFlagProduces = 1 << 1;
+inline constexpr uint8_t StatFlagFinalExecution = 1 << 2;
 
 inline constexpr unsigned MaxCriticalRateBasisPoints = 10000;
 inline constexpr unsigned MaxPlants = 9 * 6 * 3;

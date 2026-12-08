@@ -80,31 +80,13 @@ void SeedPacket::ResetRelaySlotMachine()
 void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple)
 {
 	const bool aGuaranteedPurple = theBonus.purplePityPlantings > 0 && theGuaranteedPurple;
-	const bool aPool = mBoard->StageHasPool();
-	const bool aFog = mBoard->StageHasFog();
-	const bool aRoof = mBoard->StageHasRoof();
-	const bool aGraves = mBoard->StageHasGraveStones() || mBoard->GetGraveStoneCount() > 0;
-	bool aSleepingMushroom = false;
-	for (Plant* aPlant : mBoard->mPlants)
-	{
-		if (aPlant->mIsAsleep && mBoard->CoffeeTargetAt(aPlant->mPlantCol, aPlant->mRow) == aPlant)
-		{
-			aSleepingMushroom = true;
-			break;
-		}
-	}
 
 	std::array<SeedType, NUM_SEEDS_IN_CHOOSER> aCandidates{};
 	int aCount = 0;
 	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (aSeed == SEED_IMITATER || (!aPool && (Plant::IsAquatic(aSeed) || aSeed == SEED_CATTAIL)) ||
-			(!aGraves && aSeed == SEED_GRAVEBUSTER) || (!aFog && aSeed == SEED_PLANTERN) ||
-			(!aRoof && aSeed == SEED_FLOWERPOT) ||
-			(aRoof && (aSeed == SEED_SPIKEWEED || aSeed == SEED_SPIKEROCK)) ||
-			(!aSleepingMushroom && aSeed == SEED_INSTANT_COFFEE) ||
-			(aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
+		if (aSeed == SEED_IMITATER || (aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
 			continue;
 		if (aSeed != mPacketType)
 			aCandidates[aCount++] = aSeed;
@@ -923,7 +905,7 @@ void SeedPacket::Draw(Graphics* g)
 		}
 		const bool aSlotMachine = GetRelaySlotMachineBonus().slotCount > 0;
 		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
-			mBoard->mChosenSeedSlot == mIndex && mBoard->ChosenPlantBonusPercent(aUseSeedType) > 0,
+			mBoard->ChosenSlotBonusPercent(mIndex) > 0,
 			aSlotMachine, aSlotMachine && mSlotMachineJackpot);
 		if (aMagazine)
 			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
@@ -1287,8 +1269,7 @@ void SeedPacket::WasPlanted(bool thePlantedOnLawn)
 			return;
 		}
 		const auto aBonus = GetRelaySlotMachineBonus();
-		const bool aJackpot = thePlantedOnLawn && aBonus.slotCount > 0 && mSlotMachineJackpot;
-		if (mApp->HasAugmentTestNoSeedCooldown() || aJackpot)
+		if (mApp->HasAugmentTestNoSeedCooldown())
 		{
 			mRefreshing = false;
 			mRefreshCounter = mRefreshTime = 0;

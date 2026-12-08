@@ -35,7 +35,7 @@ constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::
 	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
 	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox,
 	AugmentTestStage::GiantTossArena, AugmentTestStage::LightningNight, AugmentTestStage::FullPool,
-	AugmentTestStage::SnowSkating, AugmentTestStage::BossZomboss};
+	AugmentTestStage::SnowSkating, AugmentTestStage::BossZomboss, AugmentTestStage::Column};
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -94,6 +94,7 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::LightningNight: return app.GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
 	case AugmentTestStage::GiantTossArena: return app.GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion");
 	case AugmentTestStage::BossZomboss: return app.GetString("HEX_TEST_STAGE_BOSS_ZOMBOSS", "Dr. Zomboss");
+	case AugmentTestStage::Column: return app.GetString("RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM", "Column Like You See 'Em");
 	}
 	return {};
 }

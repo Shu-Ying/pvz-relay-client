@@ -2423,18 +2423,21 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	const bool aReservedFourthSlot = mBoard->HasFullPool() || mBoard->HasFrozenPool();
 	if (aReservedFourthSlot)
 		std::erase(aTestSeeds, mBoard->HasFrozenPool() ? SEED_FLOWERPOT : SEED_LILYPAD);
-	for (int i = 0; i < static_cast<int>(aTestSeeds.size()); ++i)
+	if (!mBoard->HasConveyorBeltSeedBank())
 	{
-		const int aSlot = i + (aReservedFourthSlot && i >= 3);
-		if (aSlot >= mBoard->mSeedBank->mNumPackets)
-			break;
-		const auto aSeed = aTestSeeds[i];
-		Plant::PreloadPlantResources(aSeed);
-		const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
-		if (anImitater != SEED_NONE)
-			Plant::PreloadPlantResources(anImitater);
-		mBoard->mSeedBank->mSeedPackets[aSlot].SetPacketType(aSeed, anImitater);
-		mBoard->mSeedBank->mSeedPackets[aSlot].Activate();
+		for (int i = 0; i < static_cast<int>(aTestSeeds.size()); ++i)
+		{
+			const int aSlot = i + (aReservedFourthSlot && i >= 3);
+			if (aSlot >= mBoard->mSeedBank->mNumPackets)
+				break;
+			const auto aSeed = aTestSeeds[i];
+			Plant::PreloadPlantResources(aSeed);
+			const auto anImitater = aSeed == SEED_IMITATER ? mAugmentTest.imitater : SEED_NONE;
+			if (anImitater != SEED_NONE)
+				Plant::PreloadPlantResources(anImitater);
+			mBoard->mSeedBank->mSeedPackets[aSlot].SetPacketType(aSeed, anImitater);
+			mBoard->mSeedBank->mSeedPackets[aSlot].Activate();
+		}
 	}
 	if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool())
 	{
@@ -2656,13 +2659,6 @@ void LawnApp::UpdateRelayRoom()
 
 	if (aReconnected && aRoom.phase == 'P' && IsLanAugmentTest())
 		mRelay->QueueLanAugmentTestFlags(LanAugmentTestFlags());
-
-	if (aRoom.phase == 'P' && mBoard && mGameScene == SCENE_PLAYING &&
-		mBoard->mSeedBank->mNumPackets < mBoard->GetNumSeedsInBank())
-	{
-		mBoard->mSeedBank->UpdateWidth();
-		mBoard->MarkDirty();
-	}
 
 	if (!mRelayMowersGranted && aRoom.phase != 'F' &&
 		std::none_of(aRoom.members.begin(), aRoom.members.end(), [&aRoom](const RelayClient::RoomMember& member) {
@@ -2980,6 +2976,8 @@ void LawnApp::CenterDialog(Dialog* theDialog, int theWidth, int theHeight)
 
 void LawnApp::PlayFoley(FoleyType theFoleyType)
 {
+	if (mBoard && !mBoard->AllowFoleyThisTick(static_cast<int>(theFoleyType)))
+		return;
 	if (!mMuteSoundsForCutscene && !RouteRelayBattleFoley(theFoleyType))
 	{
 		mSoundSystem->PlayFoley(theFoleyType);
@@ -2988,6 +2986,8 @@ void LawnApp::PlayFoley(FoleyType theFoleyType)
 
 void LawnApp::PlayFoleyPitch(FoleyType theFoleyType, float thePitch)
 {
+	if (mBoard && !mBoard->AllowFoleyThisTick(static_cast<int>(theFoleyType)))
+		return;
 	if (!mMuteSoundsForCutscene && !RouteRelayBattleFoley(theFoleyType))
 	{
 		mSoundSystem->PlayFoleyPitch(theFoleyType, thePitch);

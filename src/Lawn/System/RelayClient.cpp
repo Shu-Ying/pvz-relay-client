@@ -93,7 +93,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 29;
+constexpr int RelayRoomHandshakeVersion = 30;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -2198,7 +2198,7 @@ struct RelayClient::State
 			if (!(input >> match >> active >> boss.maxHp >> boss.hp >> boss.phase >>
 				boss.action >> boss.actionSeq >> boss.actionRow >> boss.actionCol >>
 				isFire >> boss.actionRemainingMs >> boss.hijackMutator >> boss.hijackRemainingMs >>
-				boss.bgWaveSeq) ||
+				boss.bgWaveSeq >> boss.bgSurgeSeq) ||
 				(input >> extra) || match != room.match ||
 				(active != 0 && active != 1) || (isFire != 0 && isFire != 1) ||
 				boss.maxHp > static_cast<uint64_t>(INT_MAX) || boss.hp > boss.maxHp ||
@@ -4097,7 +4097,7 @@ bool RelayClient::GiftPlant(Board& board, int seat, int spectatorSlot)
 	const bool hex = (hexSeats & (1U << (seat - 1))) && mState->room.self > 0 &&
 		(hexSeats & (1U << (mState->room.self - 1)));
 	const int slotDamage = hex ? packet.GetRelaySlotMachineBonus().damagePercent : 0;
-	const int chosen = board.ChosenPlantBonusPercent(targetSeed);
+	const int chosen = board.ChosenSlotBonusPercent(slot);
 	const auto command = hex ? std::format("GIFTCARDHEX {} {} {} {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
 		static_cast<int>(imitater), cost, targetStars,
 		seed == SEED_IMITATER ? std::to_string(board.ActivePlantStarLevel(SEED_IMITATER)) : "-",

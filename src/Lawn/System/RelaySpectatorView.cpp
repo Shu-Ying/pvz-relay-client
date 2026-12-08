@@ -45,7 +45,7 @@ static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 30;
+constexpr uint8_t Version = 31;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
@@ -191,7 +191,7 @@ struct Environment
     LawnEnvironment::FogLooks fogLooks{};
     LawnEnvironment::Rain rain;
     int darkAlpha = -1;
-    std::vector<Point> lights;
+    std::vector<LawnEnvironment::LightSource> lights;
     bool fullPool = false;
     std::optional<LawnEnvironment::Snow> snow;
     std::vector<Board::DriftwoodVisual> driftwood;
@@ -238,8 +238,9 @@ void WriteEnvironment(Writer& writer, Board& board)
         writer.Byte(lights.size());
         for (const auto& light : lights)
         {
-            writer.Word(light.mX);
-            writer.Word(light.mY);
+            writer.Word(light.x);
+            writer.Word(light.y);
+            writer.Word(light.radiusPx);
         }
     }
     if (fullPool)
@@ -315,9 +316,10 @@ bool ReadEnvironment(Reader& reader, Environment& environment)
         {
             const int x = reader.Word();
             const int y = reader.Word();
-            if (x > BOARD_WIDTH || y > BOARD_HEIGHT)
+            const int radiusPx = reader.Word();
+            if (x > BOARD_WIDTH || y > BOARD_HEIGHT || radiusPx > BOARD_WIDTH)
                 return false;
-            lights.emplace_back(x, y);
+            lights.push_back({x, y, radiusPx});
         }
     }
     fullPool = (flags & EnvFullPool) != 0;
@@ -367,6 +369,16 @@ void WritePlantStatus(Writer& writer, const PlantStatusView::PlantEntry& plant)
     writer.Word(static_cast<uint16_t>(plant.x));
     writer.Word(static_cast<uint16_t>(plant.y));
     writer.Word(plant.criticalRateBasisPoints);
+    writer.Word(static_cast<uint16_t>(plant.health));
+    writer.Word(static_cast<uint16_t>(static_cast<uint32_t>(plant.health) >> 16));
+    writer.Word(static_cast<uint16_t>(plant.maxHealth));
+    writer.Word(static_cast<uint16_t>(static_cast<uint32_t>(plant.maxHealth) >> 16));
+    writer.Word(static_cast<uint16_t>(plant.healthBonusPercent));
+    writer.Word(static_cast<uint16_t>(plant.damageBonusPercent));
+    writer.Word(static_cast<uint16_t>(plant.speedBonusPercent));
+    writer.Word(plant.projectileSpeedPercent);
+    writer.Word(static_cast<uint16_t>(plant.elementBuildupPercent));
+    writer.Byte(plant.statFlags);
     writer.Byte(static_cast<unsigned>(plant.effects.size()));
     for (const auto& effect : plant.effects)
     {
@@ -391,11 +403,23 @@ bool ReadPlantStatus(Reader& reader, PlantStatusView::PlantEntry& plant)
     plant.x = static_cast<int16_t>(reader.Word());
     plant.y = static_cast<int16_t>(reader.Word());
     plant.criticalRateBasisPoints = reader.Word();
+    const uint32_t hpLow = reader.Word();
+    plant.health = static_cast<int32_t>(hpLow | (static_cast<uint32_t>(reader.Word()) << 16));
+    const uint32_t maxHpLow = reader.Word();
+    plant.maxHealth = static_cast<int32_t>(maxHpLow | (static_cast<uint32_t>(reader.Word()) << 16));
+    plant.healthBonusPercent = static_cast<int16_t>(reader.Word());
+    plant.damageBonusPercent = static_cast<int16_t>(reader.Word());
+    plant.speedBonusPercent = static_cast<int16_t>(reader.Word());
+    plant.projectileSpeedPercent = reader.Word();
+    plant.elementBuildupPercent = static_cast<int16_t>(reader.Word());
+    plant.statFlags = reader.Byte();
     const unsigned count = reader.Byte();
     if (!reader.valid || !plant.id || seed >= NUM_SEED_TYPES || plant.column >= MAX_GRID_SIZE_X ||
         plant.row >= MAX_GRID_SIZE_Y || layer > static_cast<unsigned>(Layer::Support) ||
         plant.x < -160 || plant.x > WIDE_BOARD_WIDTH + 160 || plant.y < -160 || plant.y > BOARD_HEIGHT + 160 ||
-        plant.criticalRateBasisPoints > MaxCriticalRateBasisPoints || count > MaxEffects || count > reader.remaining.size() / 7)
+        plant.criticalRateBasisPoints > MaxCriticalRateBasisPoints || plant.health < 0 || plant.maxHealth < 0 ||
+        (plant.statFlags & ~(StatFlagAttacks | StatFlagProduces | StatFlagFinalExecution)) != 0 ||
+        count > MaxEffects || count > reader.remaining.size() / 7)
         return false;
     plant.seed = static_cast<SeedType>(seed);
     plant.layer = static_cast<Layer>(layer);
@@ -1471,7 +1495,7 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
     DrawRelaySunSupply(&bank, frame.supplySun, frame.supplyTicks);
 }
 
-void DrawWaveProgress(Graphics* graphics, const Frame& frame)
+void DrawWaveProgress(Board& board, Graphics* graphics, const Frame& frame)
 {
     if (!IMAGE_FLAGMETER || frame.waveCount == 0)
         return;
@@ -1487,6 +1511,17 @@ void DrawWaveProgress(Graphics* graphics, const Frame& frame)
         const Rect source(width - portion - 7, height, portion, height);
         const Rect destination(x + source.mX, y, portion, height);
         graphics->DrawImage(IMAGE_FLAGMETER, destination, source);
+    }
+    if (board.mApp->IsRelayRoomMatch() && board.mApp->mRelay->GetRoom().hasStage)
+    {
+        const auto& stage = board.mApp->mRelay->GetRoom().stage;
+        const std::string stageStr = std::format("{} {}/{}",
+            board.mApp->GetString("RELAY_STAGE_PROGRESS", "Stage"), stage.index, stage.total);
+        const int textWidth = FONT_DWARVENTODCRAFT12->StringWidth(stageStr);
+        graphics->SetColor(Color(28, 22, 16, 185));
+        graphics->FillRect(x + width / 2 - textWidth / 2 - 6, 541, textWidth + 12, 16);
+        PvzpDrawString(graphics, stageStr, x + width / 2, 554, FONT_DWARVENTODCRAFT12,
+            Color(255, 235, 176), DS_ALIGN_CENTER);
     }
     PvzpDrawString(graphics, std::to_string(frame.wave) + "/" + std::to_string(frame.waveCount),
         x + width / 2, y + 14, FONT_DWARVENTODCRAFT12, Color(255, 235, 176), DS_ALIGN_CENTER);
@@ -1732,7 +1767,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         seedSlots.Word(cost);
         const auto actualSeed = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
         const bool slotMachine = validPacket && packet.GetRelaySlotMachineBonus().slotCount > 0;
-        seedSlots.Byte((board.mChosenSeedSlot == i && board.ChosenPlantBonusPercent(actualSeed) > 0 ? 1 : 0) |
+        seedSlots.Byte((board.ChosenSlotBonusPercent(i) > 0 ? 1 : 0) |
             (slotMachine ? 2 : 0) | (slotMachine && packet.mSlotMachineJackpot ? 4 : 0));
         seedSlots.Byte(packet.mSlotMachinePreviousSeed == SEED_NONE ? EmptySeedByte : packet.mSlotMachinePreviousSeed);
         seedSlots.Byte(packet.mSlotMachinePreviousImitater == SEED_NONE ? EmptySeedByte : packet.mSlotMachinePreviousImitater);
@@ -2119,6 +2154,6 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
     if (environment.fullPool)
         board.DrawDriftwood(&lawn, environment.driftwood, false);
     DrawSeedBank(board, &lawn, *snapshot.frame);
-    DrawWaveProgress(&lawn, *snapshot.frame);
+    DrawWaveProgress(board, &lawn, *snapshot.frame);
 }
 }

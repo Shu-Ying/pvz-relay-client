@@ -1375,6 +1375,45 @@ void Board::InitZombieWaves()
 				mZombiesInWave[i][aOut] = ZOMBIE_INVALID;
 			}
 		}
+		else if (HasColumnMutator())
+		{
+			mNumWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.waveCount", 25, 20, 30);
+			for (int w = 1; w <= mNumWaves; ++w)
+			{
+				int aCount = w <= 2 ? RandRangeInt(6, 12)
+					: w <= 7 ? RandRangeInt(18, 28)
+					: w == 8 ? RandRangeInt(100, 115)
+					: w <= 15 ? RandRangeInt(32, 42)
+					: w == 16 ? RandRangeInt(130, 145)
+					: w < mNumWaves ? RandRangeInt(40, 50)
+					: RandRangeInt(160, 180);
+				aCount = std::min(aCount, MAX_ZOMBIES_IN_WAVE - 1);
+				int aOut = 0;
+				for (int j = 0; j < aCount; ++j)
+				{
+					const int aRoll = Rand(100);
+					ZombieType aKind = ZOMBIE_NORMAL;
+					if (w <= 2)
+						aKind = aRoll < 60 ? ZOMBIE_NORMAL : ZOMBIE_TRAFFIC_CONE;
+					else if (w <= 7)
+						aKind = aRoll < 40 ? ZOMBIE_NORMAL : aRoll < 75 ? ZOMBIE_TRAFFIC_CONE : aRoll < 90 ? ZOMBIE_PAIL : (Rand(2) == 0 ? ZOMBIE_LADDER : ZOMBIE_POGO);
+					else if (w == 8)
+						aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 93 ? ZOMBIE_LADDER : ZOMBIE_POGO;
+					else if (w <= 15)
+						aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 83 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_POGO : ZOMBIE_ZAMBONI;
+					else if (w == 16)
+						aKind = aRoll < 20 ? ZOMBIE_NORMAL : aRoll < 45 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 92 ? ZOMBIE_LADDER : aRoll < 97 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+					else if (w < mNumWaves)
+						aKind = aRoll < 30 ? ZOMBIE_TRAFFIC_CONE : aRoll < 70 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+					else
+						aKind = aRoll < 32 ? ZOMBIE_TRAFFIC_CONE : aRoll < 72 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 89 ? ZOMBIE_LADDER : aRoll < 94 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_GARGANTUAR : ZOMBIE_REDEYE_GARGANTUAR;
+					mZombiesInWave[w - 1][aOut++] = aKind;
+					mZombieAllowed[aKind] = true;
+					Zombie::PreloadZombieResources(aKind);
+				}
+				mZombiesInWave[w - 1][aOut] = ZOMBIE_INVALID;
+			}
+		}
 		else
 		{
 			constexpr ZombieType aFirstLevelWaves[][4] = {
@@ -1617,7 +1656,7 @@ void Board::InitLevel()
 	if (mApp->mAugmentTestActive)
 	{
 		constexpr int aTestLevels[] = {7, 11, 21, 31, 41};
-		mLevel = HasFullPool() ? 21 : IsBossTestStage() ? 41 : aTestLevels[mApp->mAugmentTest.map];
+		mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[mApp->mAugmentTest.map];
 	}
 	else if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
 	{
@@ -1699,6 +1738,9 @@ void Board::InitLevel()
 		mSunCountDown = RandRangeInt(425, 700) * (StageIsNight() ? 2 : 1);
 	}
 	memset(mHelpDisplayed, 0, sizeof(mHelpDisplayed));
+	mRelayStageSeedSlots = 0;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->GetRoom().hasProgress)
+		mRelayStageSeedSlots = std::min(SEEDBANK_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
 	mSeedBank->mNumPackets = GetNumSeedsInBank();
 	mSeedBank->UpdateWidth();
 	for (int i = 0; i < SEEDBANK_MAX; i++)
@@ -2025,12 +2067,19 @@ void Board::SelectChosenPlant()
 	mChosenPlant = aPacket.mPacketType == SEED_IMITATER ? aPacket.mImitaterType : aPacket.mPacketType;
 }
 
-int Board::ChosenPlantBonusPercent(SeedType thePlant) const
+int Board::ChosenSlotBonusPercent(int theSlot) const
 {
-	return thePlant != SEED_NONE && thePlant == mChosenPlant ? RelayPerkNumber("chosen-one", "bonusPercent", ChosenOneRules::BonusPercent, 0, 1000) : 0;
+	return theSlot >= 0 && theSlot == mChosenSeedSlot
+		? RelayPerkNumber("chosen-one", "bonusPercent", ChosenOneRules::BonusPercent, 0, 1000)
+		: 0;
 }
 
-static bool FullPoolBoostsPlant(SeedType theSeed)
+int Board::ChosenPlantBonusPercent(SeedType) const
+{
+	return 0;
+}
+
+bool Board::FullPoolBoostsPlant(SeedType theSeed)
 {
 	return theSeed == SEED_SEASHROOM || theSeed == SEED_TANGLEKELP || theSeed == SEED_CATTAIL;
 }
@@ -2912,7 +2961,7 @@ int Board::RelaySeedCooldown(int theTicks, SeedType thePlant, bool theImitater, 
 	const int anImitaterReduction = theImitater ? ActivePlantStarEffects(SEED_IMITATER).cooldownReducePercent : 0;
 	return mApp->GetRelayPerks().SeedCooldown(theTicks, thePlant, ActivePlantStarEffects(thePlant).cooldownReducePercent,
 		anImitaterReduction, theSlotReducePercent,
-		theSlot >= 0 && theSlot == mChosenSeedSlot && thePlant == mChosenPlant ?
+		theSlot >= 0 && theSlot == mChosenSeedSlot ?
 			RelayPerkNumber("chosen-one", "cooldownReducePercent", 15, 0, 99) : 0, aPoolReduction);
 }
 
@@ -5366,10 +5415,29 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 		const int aSlot = mCursorObject->mSeedBankIndex;
 		auto& aPacket = mSeedBank->mSeedPackets[aSlot];
 		const auto aBonus = aPacket.GetRelaySlotMachineBonus();
+		const int aChosenBonus = ChosenSlotBonusPercent(aSlot);
 		Plant* aPlant = aRepairedPlant ? aRepairedPlant :
-			AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid, false, -1, -1, aBonus.damagePercent);
+			AddPlant(aGridX, aGridY, mCursorObject->mType, mCursorObject->mImitaterType, aWallnutFirstAid, false, -1, -1, aBonus.damagePercent, aChosenBonus);
 		if (aRepairedPlant)
+		{
 			aPlant->mSlotMachinePercent = std::max(aPlant->mSlotMachinePercent, aBonus.damagePercent);
+			if (aChosenBonus > aPlant->mGiftChosen)
+			{
+				aPlant->mGiftChosen = aChosenBonus;
+				if (aPlant->mBaseBodyHealth > 0)
+				{
+					int aPotHealthPercent = 0;
+					if (aPlant->mSeedType != SEED_IMITATER)
+					{
+						if (const Plant* aPot = mPlants.DataArrayTryToGet(static_cast<unsigned int>(aPlant->mSupportingFlowerPot)))
+							aPotHealthPercent = aPot->ActiveStarEffects().potCarriedHealthPercent;
+					}
+					aPlant->mPlantMaxHealth = aPlant->PlantHealth(aPlant->mBaseBodyHealth,
+						aPlant->ImitaterBoostPercent() + aPotHealthPercent);
+					aPlant->mPlantHealth = aPlant->mPlantMaxHealth;
+				}
+			}
+		}
 
 		if (aPlant)
 		{
@@ -5389,7 +5457,7 @@ void Board::MouseDownWithPlant(int x, int y, int theClickCount)
 	}
 
 	// Column levels plant a whole column at once
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN)
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN || HasColumnMutator())
 	{
 		for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; aRow++)
 		{
@@ -6998,14 +7066,17 @@ void Board::SpawnZombieWave()
 						AddZombieInRow(aZombieType, aGroupRow, mCurrentWave);
 					continue;
 				}
+				Zombie* aSpawned = nullptr;
 				if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
 				{
 					const bool aLandOnly = aZombieType == ZOMBIE_NORMAL &&
 						(aSpawn->extraHelm != HELMTYPE_NONE || aSpawn->shield != SHIELDTYPE_NONE);
-					AddZombieInRow(*aSpawn, PickRowForNewZombie(aZombieType, aLandOnly), mCurrentWave);
+					aSpawned = AddZombieInRow(*aSpawn, PickRowForNewZombie(aZombieType, aLandOnly), mCurrentWave);
 				}
 				else
-					AddZombie(aZombieType, mCurrentWave);
+					aSpawned = AddZombie(aZombieType, mCurrentWave);
+				if (aSpawned && HasColumnMutator())
+					aSpawned->mPosX += RandRangeFloat(0.0f, 110.0f);
 			}
 		}
 	}
@@ -7367,6 +7438,40 @@ bool Board::HasGiantTossArenaMutator() const
 		mApp->mRelay->GetRoom().stage.activeMutatorId == "giant_toss_arena";
 }
 
+bool Board::HasColumnMutator() const
+{
+	if (mApp->mAugmentTestActive)
+		return mApp->mAugmentTest.stage == AugmentTestStage::Column;
+	return mApp->IsRelayRoomMatch() && mApp->mRelay &&
+		mApp->mRelay->GetRoom().stage.activeMutatorId == "column_like_you_see_em";
+}
+
+bool Board::AllowFoleyThisTick(int theFoleyType)
+{
+	if (theFoleyType < 0 || static_cast<size_t>(theFoleyType) >= mFoleyTickCounts.size())
+		return true;
+	switch (static_cast<FoleyType>(theFoleyType))
+	{
+	case FoleyType::FOLEY_SPLAT:
+	case FoleyType::FOLEY_CHOMP:
+	case FoleyType::FOLEY_CHERRYBOMB:
+	case FoleyType::FOLEY_MELONIMPACT:
+	case FoleyType::FOLEY_JUICY:
+	case FoleyType::FOLEY_BONK:
+	case FoleyType::FOLEY_SHIELD_HIT:
+	case FoleyType::FOLEY_PLASTIC_HIT:
+	case FoleyType::FOLEY_SQUASH_HMM:
+	case FoleyType::FOLEY_THUMP:
+	case FoleyType::FOLEY_JALAPENO_IGNITE:
+		if (mFoleyTickCounts[static_cast<size_t>(theFoleyType)] >= 2)
+			return false;
+		++mFoleyTickCounts[static_cast<size_t>(theFoleyType)];
+		return true;
+	default:
+		return true;
+	}
+}
+
 bool Board::HasBlindBoxMutator() const
 {
 	if (IsBossTestStage())
@@ -7416,7 +7521,9 @@ void Board::InitTestZomboss()
 	mTestBoss.phase = 1;
 	mTestBossCooldownMs = 2500;
 	mTestBossBgCooldownMs = static_cast<uint64_t>(std::lround(
-		ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.intervalSecByPhase.1", 8.0, 1.0, 60.0) * 1000.0));
+		ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.phases.1.intervalSec", 7.5, 1.0, 60.0) * 1000.0));
+	mTestBossSurgeCooldownMs = static_cast<uint64_t>(std::lround(
+		ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2P3", 25.0, 5.0, 120.0) * 1000.0));
 	mTestBossHeadDownDamage = 0;
 	mBossZombieId = ZombieID::ZOMBIEID_NULL;
 	mBossLastHp = 0;
@@ -7427,6 +7534,7 @@ void Board::InitTestZomboss()
 	mBossBarShakeTicks = 0;
 	mBossReactionFlashTicks = 0;
 	mBossLastBgWaveSeq = 0;
+	mBossLastBgSurgeSeq = 0;
 }
 
 void Board::UpdateTestZomboss()
@@ -7449,12 +7557,25 @@ void Board::UpdateTestZomboss()
 		else
 		{
 			++mTestBoss.bgWaveSeq;
-			const char* aPhaseKey = mTestBoss.phase >= 3 ? "boss_zomboss.backgroundSpawner.intervalSecByPhase.3"
-				: mTestBoss.phase == 2 ? "boss_zomboss.backgroundSpawner.intervalSecByPhase.2"
-				: "boss_zomboss.backgroundSpawner.intervalSecByPhase.1";
-			const double aDefaultSec = mTestBoss.phase >= 3 ? 4.5 : mTestBoss.phase == 2 ? 6.0 : 8.0;
+			const char* aPhaseKey = mTestBoss.phase >= 3 ? "boss_zomboss.backgroundSpawner.phases.3.intervalSec"
+				: mTestBoss.phase == 2 ? "boss_zomboss.backgroundSpawner.phases.2.intervalSec"
+				: "boss_zomboss.backgroundSpawner.phases.1.intervalSec";
+			const double aDefaultSec = mTestBoss.phase >= 3 ? 4.5 : mTestBoss.phase == 2 ? 6.0 : 7.5;
 			mTestBossBgCooldownMs = static_cast<uint64_t>(std::lround(
 				ActiveGameConfig::Number(aPhaseKey, aDefaultSec, 1.0, 60.0) * 1000.0));
+		}
+		if (mTestBoss.phase >= 2 && ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.surge.enabled", true))
+		{
+			if (mTestBossSurgeCooldownMs > kMs)
+			{
+				mTestBossSurgeCooldownMs -= kMs;
+			}
+			else
+			{
+				++mTestBoss.bgSurgeSeq;
+				mTestBossSurgeCooldownMs = static_cast<uint64_t>(std::lround(
+					ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2P3", 25.0, 5.0, 120.0) * 1000.0));
+			}
 		}
 	}
 	if (mTestBoss.action != 0)
@@ -7480,9 +7601,9 @@ void Board::UpdateTestZomboss()
 	if (mTestBoss.phase == 1)
 		aNext = aRoll < 40 ? 2 : aRoll < 75 ? 1 : 3;
 	else if (mTestBoss.phase == 2)
-		aNext = aRoll < 30 ? 2 : aRoll < 58 ? 1 : aRoll < 74 ? 3 : aRoll < 88 ? 4 : 5;
+		aNext = aRoll < 28 ? 2 : aRoll < 56 ? 1 : aRoll < 70 ? 3 : aRoll < 82 ? 4 : 5;
 	else
-		aNext = aRoll < 26 ? 2 : aRoll < 60 ? 1 : aRoll < 74 ? 3 : aRoll < 86 ? 4 : 5;
+		aNext = aRoll < 24 ? 2 : aRoll < 54 ? 1 : aRoll < 68 ? 3 : aRoll < 80 ? 4 : 5;
 	mTestBoss.action = aNext;
 	switch (aNext)
 	{
@@ -7491,7 +7612,7 @@ void Board::UpdateTestZomboss()
 		mTestBoss.actionRow = Rand(5);
 		mTestBoss.actionCol = 0;
 		mTestBoss.actionIsFire = Rand(2) == 0;
-		mTestBoss.actionRemainingMs = mTestBoss.phase >= 3 ? 7500 : 8500;
+		mTestBoss.actionRemainingMs = 12000;
 		break;
 	case 2:
 		mTestBoss.actionRow = Rand(5);
@@ -7561,6 +7682,7 @@ void Board::ReportBossDamageLocal(uint32_t theAmount)
 		mTestBoss.hijackRemainingMs = static_cast<uint64_t>(std::lround(
 			ActiveGameConfig::Number("boss_zomboss.mutatorHijack.durationSec", 20.0, 1.0, 120.0) * 1000.0));
 	};
+	const int aPrevPhase = mTestBoss.phase;
 	if (mTestBoss.phase == 1 && aRatio <= aP2)
 	{
 		mTestBoss.phase = 2;
@@ -7578,6 +7700,15 @@ void Board::ReportBossDamageLocal(uint32_t theAmount)
 		mTestBoss.actionRemainingMs = 0;
 		mTestBoss.hijackRemainingMs = 0;
 		mTestBoss.hijackMutator.clear();
+	}
+	else if (mTestBoss.phase > aPrevPhase &&
+		ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.enabled", true) &&
+		ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.surge.enabled", true) &&
+		ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.surge.triggerOnPhaseChange", true))
+	{
+		++mTestBoss.bgSurgeSeq;
+		mTestBossSurgeCooldownMs = static_cast<uint64_t>(std::lround(
+			ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2P3", 25.0, 5.0, 120.0) * 1000.0));
 	}
 }
 
@@ -7603,47 +7734,194 @@ void Board::TriggerBossElementReactionFlash(ElementType theType)
 	mBossReactionFlashColor = ZombieStatusMeter::MeterColor(ZombieStatusMeter::ElementKindToMeter(theType));
 }
 
-void Board::SpawnBossBackgroundWave(int thePhase)
+void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 {
 	if (!ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.enabled", true))
 		return;
-	const char* aBudgetKey = thePhase >= 3 ? "boss_zomboss.backgroundSpawner.budgetByPhase.3"
-		: thePhase == 2 ? "boss_zomboss.backgroundSpawner.budgetByPhase.2"
-		: "boss_zomboss.backgroundSpawner.budgetByPhase.1";
-	const double aDefaultBudget = thePhase >= 3 ? 15.0 : thePhase == 2 ? 10.0 : 6.0;
-	double aBudget = ActiveGameConfig::Number(aBudgetKey, aDefaultBudget, 1.0, 100.0);
-	while (aBudget >= 1.0)
+	const int aPhase = std::clamp(thePhase, 1, 3);
+	const char* aDiffKey = "normal";
+	double aDefaultDiffMult = 1.0;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
 	{
+		switch (mApp->mRelay->GetRoom().difficulty)
+		{
+		case 0: aDiffKey = "fast"; aDefaultDiffMult = 0.6; break;
+		case 2: aDiffKey = "hard"; aDefaultDiffMult = 1.2; break;
+		case 3: aDiffKey = "extreme"; aDefaultDiffMult = 2.0; break;
+		default: aDiffKey = "normal"; aDefaultDiffMult = 1.0; break;
+		}
+	}
+	const bool aScaleDiff = ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.scaleWithDifficultyWaveMultiplier", true);
+	const double aDiffMult = aScaleDiff
+		? ActiveGameConfig::Number(std::format("waves.difficulty.{}.budgetMultiplier", aDiffKey), aDefaultDiffMult, 0.1, 10.0)
+		: 1.0;
+	const double aDefaultBase = aPhase == 3 ? 60.0 : aPhase == 2 ? 40.0 : 24.0;
+	const double aBaseBudget = ActiveGameConfig::Number(
+		std::format("boss_zomboss.backgroundSpawner.phases.{}.baseBudget", aPhase), aDefaultBase, 1.0, 500.0);
+	double aBudget = aBaseBudget * aDiffMult;
+	if (theIsSurge)
+		aBudget *= ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.budgetMultiplier", 2.0, 1.0, 10.0);
+
+	std::array<int, 5> aRowOrder{0, 1, 2, 3, 4};
+	int aRowCursor = 5;
+	auto nextRow = [&]() {
+		if (aRowCursor >= 5)
+		{
+			for (int i = 4; i > 0; --i)
+				std::swap(aRowOrder[i], aRowOrder[Rand(i + 1)]);
+			aRowCursor = 0;
+		}
+		return aRowOrder[aRowCursor++];
+	};
+	auto spawnUnit = [&](const ZombieSpawn& theSpawn) {
+		if (Zombie* aZombie = AddZombieInRow(theSpawn, nextRow(), 0))
+			aZombie->mPosX = static_cast<float>(RandRangeInt(760, 815));
+	};
+
+	auto zombieCost = [](ZombieType theType) -> double {
+		switch (theType)
+		{
+		case ZOMBIE_REDEYE_GARGANTUAR: return 15.0;
+		case ZOMBIE_GARGANTUAR: return 10.0;
+		case ZOMBIE_ZAMBONI: return 7.0;
+		case ZOMBIE_FOOTBALL:
+		case ZOMBIE_JACK_IN_THE_BOX:
+		case ZOMBIE_POGO:
+		case ZOMBIE_DIGGER:
+		case ZOMBIE_LADDER:
+		case ZOMBIE_CATAPULT:
+		case ZOMBIE_BUNGEE: return 6.0;
+		case ZOMBIE_DANCER:
+		case ZOMBIE_BALLOON: return 5.0;
+		default: return 4.0;
+		}
+	};
+
+	auto spawnVariantInRange = [&](int theMin, int theMax, double& ioBudget) -> bool {
+		struct VariantDef { int kind; int helm; int extra; int shield; double cost; };
+		static constexpr VariantDef kDefaults[] = {
+			{0, 1, 0, 2, 3.0}, // 1
+			{0, 1, 1, 0, 4.0}, // 2
+			{0, 1, 0, 1, 4.0}, // 3
+			{0, 2, 1, 0, 4.0}, // 4
+			{10, 2, 1, 0, 4.0}, // 5
+			{0, 2, 0, 2, 5.0}, // 6
+			{0, 2, 0, 1, 5.0}, // 7
+			{0, 2, 2, 0, 5.0}, // 8
+			{10, 2, 2, 0, 5.0}, // 9
+			{0, 3, 0, 1, 6.0}, // 10
+			{10, 3, 3, 0, 7.0}, // 11
+			{0, 2, 2, 2, 7.0}, // 12
+			{0, 2, 2, 1, 8.0}, // 13
+			{0, 3, 3, 2, 9.0}, // 14
+			{0, 3, 3, 1, 10.0}, // 15
+		};
+		const int aLo = std::clamp(theMin, 1, 15);
+		const int aHi = std::clamp(std::max(theMin, theMax), aLo, 15);
+		struct Candidate { int kind; int helm; int extra; int shield; double cost; };
+		std::vector<Candidate> aAffordable;
+		for (int aId = aLo; aId <= aHi; ++aId)
+		{
+			const auto& aDef = kDefaults[aId - 1];
+			const int aKind = ActiveGameConfig::Int(std::format("variants.{}.kind", aId), aDef.kind, 0, 32);
+			const int aHelm = ActiveGameConfig::Int(std::format("variants.{}.helm", aId), aDef.helm, 0, 3);
+			const int aExtra = ActiveGameConfig::Int(std::format("variants.{}.extraHelm", aId), aDef.extra, 0, 3);
+			const int aShield = ActiveGameConfig::Int(std::format("variants.{}.shield", aId), aDef.shield, 0, 2);
+			const double aCost = ActiveGameConfig::Number(std::format("variants.{}.cost", aId), aDef.cost, 1.0, 50.0);
+			if (aCost <= ioBudget)
+				aAffordable.push_back({aKind, aHelm, aExtra, aShield, aCost});
+		}
+		if (aAffordable.empty())
+			return false;
+		const auto& aPick = aAffordable[Rand(static_cast<int>(aAffordable.size()))];
 		ZombieSpawn aSpawn{};
-		double aCost = 1.0;
-		const int aRoll = Rand(100);
-		if (thePhase <= 1)
+		aSpawn.kind = (aPick.kind == ZOMBIE_DUCKY_TUBE) ? ZOMBIE_NORMAL : static_cast<ZombieType>(aPick.kind);
+		aSpawn.helm = static_cast<HelmType>(aPick.helm);
+		aSpawn.extraHelm = static_cast<HelmType>(aPick.extra);
+		aSpawn.shield = static_cast<ShieldType>(aPick.shield);
+		spawnUnit(aSpawn);
+		ioBudget -= aPick.cost;
+		return true;
+	};
+
+	if (theIsSurge)
+	{
+		const int aMinGarg = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minGargantuars", 2, 0, 20);
+		const bool aPreferRedeye = ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.surge.preferGigaGargantuarInP3", true);
+		const ZombieType aGargType = (aPhase >= 3 && aPreferRedeye) ? ZOMBIE_REDEYE_GARGANTUAR : ZOMBIE_GARGANTUAR;
+		const double aGargCost = zombieCost(aGargType);
+		for (int i = 0; i < aMinGarg; ++i)
 		{
-			if (aRoll < 40 || aBudget < 2.0) { aSpawn.kind = ZOMBIE_NORMAL; aCost = 1.0; }
-			else if (aRoll < 75 || aBudget < 3.0) { aSpawn.kind = ZOMBIE_TRAFFIC_CONE; aCost = 2.0; }
-			else { aSpawn.kind = ZOMBIE_PAIL; aCost = 3.0; }
+			spawnUnit({aGargType});
+			aBudget = std::max(0.0, aBudget - aGargCost);
 		}
-		else if (thePhase == 2)
+		const int aMinJacks = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minJackInTheBox", 3, 0, 20);
+		const double aJackCost = zombieCost(ZOMBIE_JACK_IN_THE_BOX);
+		for (int i = 0; i < aMinJacks; ++i)
 		{
-			if (aRoll < 25 && aBudget >= 5.0) { aSpawn = {ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_DOOR}; aCost = 5.0; }
-			else if (aRoll < 45 && aBudget >= 5.0) { aSpawn = {ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_NONE}; aCost = 5.0; }
-			else if (aRoll < 70 && aBudget >= 4.0) { aSpawn.kind = ZOMBIE_FOOTBALL; aCost = 4.0; }
-			else if (aRoll < 88 && aBudget >= 3.0) { aSpawn.kind = ZOMBIE_LADDER; aCost = 3.0; }
-			else if (aBudget >= 2.0) { aSpawn.kind = ZOMBIE_TRAFFIC_CONE; aCost = 2.0; }
-			else { aSpawn.kind = ZOMBIE_NORMAL; aCost = 1.0; }
+			spawnUnit({ZOMBIE_JACK_IN_THE_BOX});
+			aBudget = std::max(0.0, aBudget - aJackCost);
 		}
+	}
+
+	struct PoolEntry { int type; int varMin; int varMax; int weight; };
+	static constexpr std::array<std::array<PoolEntry, 5>, 3> kDefaultPools{{
+		{{{15, 0, 0, 25}, {7, 0, 0, 20}, {21, 0, 0, 15}, {22, 0, 0, 15}, {-1, 4, 9, 25}}},
+		{{{23, 0, 0, 25}, {15, 0, 0, 25}, {16, 0, 0, 12}, {22, 0, 0, 13}, {-1, 10, 13, 25}}},
+		{{{32, 0, 0, 28}, {23, 0, 0, 20}, {15, 0, 0, 22}, {7, 0, 0, 10}, {-1, 12, 15, 20}}},
+	}};
+	std::array<PoolEntry, 5> aPool = kDefaultPools[aPhase - 1];
+	for (int i = 0; i < 5; ++i)
+	{
+		const std::string aPrefix = std::format("boss_zomboss.backgroundSpawner.phases.{}.pool.{}", aPhase, i);
+		aPool[i].weight = ActiveGameConfig::Int(aPrefix + ".weight", aPool[i].weight, 0, 1000);
+		if (aPool[i].type >= 0)
+			aPool[i].type = ActiveGameConfig::Int(aPrefix + ".type", aPool[i].type, 0, 32);
 		else
 		{
-			if (aRoll < 20 && aBudget >= 8.0) { aSpawn.kind = ZOMBIE_REDEYE_GARGANTUAR; aCost = 8.0; }
-			else if (aRoll < 45 && aBudget >= 6.0) { aSpawn.kind = ZOMBIE_GARGANTUAR; aCost = 6.0; }
-			else if (aRoll < 75 && aBudget >= 5.0) { aSpawn = {ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL, SHIELDTYPE_DOOR}; aCost = 5.0; }
-			else if (aBudget >= 4.0) { aSpawn = {ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_NEWSPAPER}; aCost = 4.0; }
-			else if (aBudget >= 2.0) { aSpawn.kind = ZOMBIE_TRAFFIC_CONE; aCost = 2.0; }
-			else { aSpawn.kind = ZOMBIE_NORMAL; aCost = 1.0; }
+			aPool[i].varMin = ActiveGameConfig::Int(aPrefix + ".variantRange.0", aPool[i].varMin, 1, 15);
+			aPool[i].varMax = ActiveGameConfig::Int(aPrefix + ".variantRange.1", aPool[i].varMax, 1, 15);
 		}
-		if (Zombie* aZombie = AddZombieInRow(aSpawn, Rand(5), 0))
-			aZombie->mPosX = static_cast<float>(RandRangeInt(760, 805));
-		aBudget -= aCost;
+	}
+
+	for (int aGuard = 0; aGuard < 80 && aBudget >= 4.0; ++aGuard)
+	{
+		int aTotalWeight = 0;
+		for (const auto& anEntry : aPool)
+		{
+			const double aMinCost = anEntry.type >= 0 ? zombieCost(static_cast<ZombieType>(anEntry.type)) : 4.0;
+			if (anEntry.weight > 0 && aMinCost <= aBudget)
+				aTotalWeight += anEntry.weight;
+		}
+		if (aTotalWeight <= 0)
+			break;
+		int aPick = Rand(aTotalWeight);
+		const PoolEntry* aChosen = &aPool[0];
+		for (const auto& anEntry : aPool)
+		{
+			const double aMinCost = anEntry.type >= 0 ? zombieCost(static_cast<ZombieType>(anEntry.type)) : 4.0;
+			if (anEntry.weight <= 0 || aMinCost > aBudget)
+				continue;
+			if (aPick < anEntry.weight)
+			{
+				aChosen = &anEntry;
+				break;
+			}
+			aPick -= anEntry.weight;
+		}
+		if (aChosen->type >= 0)
+		{
+			const ZombieType aType = static_cast<ZombieType>(aChosen->type);
+			const double aCost = zombieCost(aType);
+			if (aCost > aBudget)
+				break;
+			spawnUnit({aType});
+			aBudget -= aCost;
+		}
+		else if (!spawnVariantInRange(aChosen->varMin, aChosen->varMax, aBudget))
+		{
+			continue;
+		}
 	}
 }
 
@@ -7738,14 +8016,21 @@ void Board::UpdateRelayZomboss()
 		if (mRelayLightningSeq != aRoom.stage.lightningSeq)
 		{
 			mRelayLightningSeq = aRoom.stage.lightningSeq;
-			mRelayLightningFlashTicks = std::max(1, aRoom.stage.lightningFlashMs / 10);
+			mRelayLightningFlashTicks = std::max(1, aRoom.stage.lightningFlashMs / 10) + 150;
 		}
 	}
 
 	if (aBoss.bgWaveSeq > mBossLastBgWaveSeq && aBoss.hp > 0 && aBoss.action != 6)
 	{
 		mBossLastBgWaveSeq = aBoss.bgWaveSeq;
-		SpawnBossBackgroundWave(aBoss.phase);
+		SpawnBossBackgroundWave(aBoss.phase, false);
+	}
+	if (aBoss.bgSurgeSeq > mBossLastBgSurgeSeq && aBoss.hp > 0 && aBoss.action != 6)
+	{
+		mBossLastBgSurgeSeq = aBoss.bgSurgeSeq;
+		SpawnBossBackgroundWave(aBoss.phase, true);
+		mApp->PlaySample(Sexy::SOUND_HUGE_WAVE);
+		DisplayAdviceAgain("[ADVICE_HUGE_WAVE]", MessageStyle::MESSAGE_STYLE_HUGE_WAVE, AdviceType::ADVICE_HUGE_WAVE);
 	}
 }
 
@@ -7781,9 +8066,9 @@ void Board::DrawRelayZombossWarnings(Graphics* g)
 		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 2600.0f, 0.0f, 1.0f);
 		drawWarningTiles(5, 4, aBoss.actionRow, 2, aProgress);
 	}
-	else if (aBoss.action == 1 && aBoss.phase >= 2)
+	else if (aBoss.action == 1)
 	{
-		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 8500.0f, 0.0f, 1.0f);
+		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 12000.0f, 0.0f, 1.0f);
 		drawWarningTiles(0, MAX_GRID_SIZE_X, aBoss.actionRow, 1, aProgress);
 	}
 	else if (aBoss.action == 5)
@@ -8234,14 +8519,14 @@ void Board::UpdateGameObjects()
 			if (aStage.lightningSeq != mRelayLightningSeq)
 			{
 				mRelayLightningSeq = aStage.lightningSeq;
-				mRelayLightningFlashTicks = (aStage.lightningFlashMs + 9) / 10;
+				mRelayLightningFlashTicks = (aStage.lightningFlashMs + 9) / 10 + 150;
 				mApp->PlayFoley(FoleyType::FOLEY_THUNDER);
 			}
 		}
 		else if (--mTestLightningCountdown <= 0)
 		{
 			mTestLightningCountdown = RandRangeInt(800, 1200);
-			mRelayLightningFlashTicks = 150;
+			mRelayLightningFlashTicks = 450;
 			mApp->PlayFoley(FoleyType::FOLEY_THUNDER);
 		}
 	}
@@ -8582,7 +8867,7 @@ void Board::NextWaveComing()
 
 void Board::UpdateZombieSpawning()
 {
-	if (mApp->mAugmentTestActive || mApp->IsLanAugmentTest())
+	if ((mApp->mAugmentTestActive && !HasColumnMutator()) || mApp->IsLanAugmentTest())
 		return;
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_UPSELL || mApp->mGameMode == GameMode::GAMEMODE_INTRO)
@@ -8734,7 +9019,11 @@ void Board::UpdateZombieSpawning()
 		else
 		{
 			mZombieHealthToNextWave = RandRangeFloat(0.5f, 0.65f) * mZombieHealthWaveStart;
-			if (mApp->IsLittleTroubleLevel() || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND)
+			if (HasColumnMutator())
+			{
+				mZombieCountDown = mCurrentWave <= 2 ? 1500 : 750;
+			}
+			else if (mApp->IsLittleTroubleLevel() || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND)
 			{
 				mZombieCountDown = 750;
 			}
@@ -9143,6 +9432,7 @@ void Board::Update()
 {
 	PvzpHesitationBracket aHesitation("Board::Update");
 
+	mFoleyTickCounts.fill(0);
 	Widget::Update();
 	MarkDirty();
 	if (mApp->mAugmentTestActive && mApp->mAugmentTestPaused)
@@ -9699,7 +9989,15 @@ void Board::AddBossRenderItem(RenderItem* theRenderList, int& theCurRenderItem, 
 	aItem->mBossPart = BossPart::BOSS_PART_BACK_ARM;
 	theCurRenderItem++;
 
-	Reanimation* aBallReanim = mApp->ReanimationTryToGet(theBossZombie->mBossFireBallReanimID);
+	Reanimation* aBallReanim = nullptr;
+	for (const auto& aBall : theBossZombie->mBossFireballs)
+	{
+		if (Reanimation* aCandidate = mApp->ReanimationTryToGet(aBall.reanimId))
+		{
+			aBallReanim = aCandidate;
+			break;
+		}
+	}
 	if (aBallReanim)
 	{
 		RenderItem* aItem = &theRenderList[theCurRenderItem];
@@ -10492,6 +10790,17 @@ void Board::DrawProgressMeter(Graphics* g)
 	}
 
 	g->DrawImage(Sexy::IMAGE_FLAGMETERLEVELPROGRESS, 638, 589);
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
+	{
+		const auto& aStage = mApp->mRelay->GetRoom().stage;
+		const std::string aStageStr = std::format("{} {}/{}",
+			mApp->GetString("RELAY_STAGE_PROGRESS", "Stage"), aStage.index, aStage.total);
+		const int aTextWidth = Sexy::FONT_DWARVENTODCRAFT12->StringWidth(aStageStr);
+		g->SetColor(Color(28, 22, 16, 185));
+		g->FillRect(aPosX - aTextWidth / 2 - 6, 541, aTextWidth + 12, 16);
+		PvzpDrawString(g, aStageStr, aPosX, 554, Sexy::FONT_DWARVENTODCRAFT12,
+			Color(255, 235, 176), DrawStringJustification::DS_ALIGN_CENTER);
+	}
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST ||
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM ||
@@ -10535,7 +10844,46 @@ void Board::DrawLevel(Graphics* g)
 	std::string aLevelStr;
 	if (mApp->IsRelayRoomMatch())
 	{
-		aLevelStr = mApp->GetString("RELAY_MATCH_LAWN", "Day Lawn");
+		if (mApp->mRelay->GetRoom().hasStage)
+		{
+			const auto& aStage = mApp->mRelay->GetRoom().stage;
+			if (IsRelayZombossStage())
+			{
+				aLevelStr = mApp->GetString("RELAY_MATCH_ZOMBOSS", "Dr. Zomboss");
+			}
+			else if (aStage.lightning)
+			{
+				aLevelStr = mApp->GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
+			}
+			else
+			{
+				switch (aStage.map)
+				{
+				case RelayClient::StageMap::Day:
+					aLevelStr = mApp->GetString("HEX_TEST_MAP_DAY", "Day Lawn");
+					break;
+				case RelayClient::StageMap::Night:
+					aLevelStr = mApp->GetString("HEX_TEST_MAP_NIGHT", "Night Lawn");
+					break;
+				case RelayClient::StageMap::Pool:
+					aLevelStr = mApp->GetString("HEX_TEST_MAP_POOL", "Pool");
+					break;
+				case RelayClient::StageMap::Fog:
+					aLevelStr = mApp->GetString("HEX_TEST_MAP_FOG", "Fog");
+					break;
+				case RelayClient::StageMap::Roof:
+					aLevelStr = mApp->GetString("HEX_TEST_MAP_ROOF", "Roof");
+					break;
+				default:
+					aLevelStr = mApp->GetString("RELAY_MATCH_LAWN", "Day Lawn");
+					break;
+				}
+			}
+		}
+		else
+		{
+			aLevelStr = mApp->GetString("RELAY_MATCH_LAWN", "Day Lawn");
+		}
 	}
 	else if (mApp->IsAdventureMode())
 	{
@@ -13174,10 +13522,9 @@ int Board::RelayLightningDarkAlpha() const
 {
 	if (!HasLightningNight() || mApp->mGameScene != SCENE_PLAYING)
 		return -1;
-	const int aGlobalFade = mApp->IsRelayRoomMatch()
-		? std::min(30, (mApp->mRelay->GetRoom().stage.lightningFlashMs + 9) / 10) : 30;
-	const int aGlobalDark = LawnEnvironment::LightningDarkAlpha *
-		(aGlobalFade - std::min(mRelayLightningFlashTicks, aGlobalFade)) / aGlobalFade;
+	constexpr int kGlobalFadeTicks = 150;
+	const int aGlobalDark = mRelayLightningFlashTicks > kGlobalFadeTicks ? 0 :
+		LawnEnvironment::LightningDarkAlpha * (kGlobalFadeTicks - mRelayLightningFlashTicks) / kGlobalFadeTicks;
 	const int aLocalDark = mLocalLightningFlashTicks > 0
 		? LawnEnvironment::LightningDarkAlpha * (mLocalLightningFlashDuration - mLocalLightningFlashTicks) /
 			mLocalLightningFlashDuration
@@ -13185,20 +13532,44 @@ int Board::RelayLightningDarkAlpha() const
 	return std::min(aGlobalDark, aLocalDark);
 }
 
-std::vector<Sexy::Point> Board::LightningLightCenters()
+std::vector<LawnEnvironment::LightSource> Board::LightningLightCenters()
 {
-	std::vector<Sexy::Point> aLights;
+	std::vector<LawnEnvironment::LightSource> aLights;
 	for (Plant* aPlant : mPlants)
 	{
-		if (aPlant->mSeedType != SEED_PLANTERN || !aPlant->mVisible || !aPlant->IsInPlay() || aPlant->NotOnGround())
+		if (!aPlant->mVisible || !aPlant->IsInPlay() || aPlant->NotOnGround())
 			continue;
-		aLights.emplace_back(GridToPixelX(aPlant->mPlantCol, aPlant->mRow) + LAWN_TILE_WIDTH / 2,
-			GridToPixelY(aPlant->mPlantCol, aPlant->mRow) + 45);
+		int aRadiusPx = 0;
+		switch (aPlant->mSeedType)
+		{
+		case SEED_PLANTERN:
+			aRadiusPx = 4 * LAWN_TILE_WIDTH;
+			break;
+		case SEED_TORCHWOOD:
+			aRadiusPx = 3 * LAWN_TILE_WIDTH;
+			break;
+		case SEED_TWINSUNFLOWER:
+			aRadiusPx = 2 * LAWN_TILE_WIDTH;
+			break;
+		case SEED_SUNFLOWER:
+			aRadiusPx = LAWN_TILE_WIDTH * 3 / 2;
+			break;
+		case SEED_SUNSHROOM:
+			aRadiusPx = aPlant->mState == PlantState::STATE_SUNSHROOM_BIG ? (LAWN_TILE_WIDTH * 3 / 2) : LAWN_TILE_WIDTH;
+			break;
+		default:
+			continue;
+		}
+		aLights.push_back({
+			GridToPixelX(aPlant->mPlantCol, aPlant->mRow) + LAWN_TILE_WIDTH / 2,
+			GridToPixelY(aPlant->mPlantCol, aPlant->mRow) + 45,
+			aRadiusPx
+		});
 	}
 	return aLights;
 }
 
-void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const Sexy::Point> lights)
+void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const LightSource> lights)
 {
 	if (darkAlpha <= 0)
 		return;
@@ -13210,7 +13581,7 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 		return;
 	}
 
-	// Sweep the edges of concentric ellipses. Overlapping lights use the brightest band.
+	// Sweep the edges of concentric circles. Overlapping lights use the brightest band.
 	constexpr int aBandCount = 8;
 	constexpr int aStripHeight = 3;
 	struct Edge { int x; int band; int delta; };
@@ -13221,16 +13592,15 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 		anEdges.clear();
 		for (const auto& aLight : lights)
 		{
-			const int dy = y + aStripHeight / 2 - aLight.mY;
+			const int dy = y + aStripHeight / 2 - aLight.y;
 			for (int band = 0; band < aBandCount; ++band)
 			{
-				const int radiusY = 130 + band * 4;
-				if (std::abs(dy) >= radiusY)
+				const int radius = aLight.radiusPx + band * 4;
+				if (std::abs(dy) >= radius)
 					continue;
-				const int radiusX = 108 + band * 5;
-				const int dx = static_cast<int>(radiusX * std::sqrt(1.0 - static_cast<double>(dy * dy) / (radiusY * radiusY)));
-				const int left = std::clamp(aLight.mX - dx, 0, BOARD_WIDTH);
-				const int right = std::clamp(aLight.mX + dx, 0, BOARD_WIDTH);
+				const int dx = static_cast<int>(std::sqrt(static_cast<double>(radius * radius - dy * dy)));
+				const int left = std::clamp(aLight.x - dx, 0, BOARD_WIDTH);
+				const int right = std::clamp(aLight.x + dx, 0, BOARD_WIDTH);
 				if (left < right)
 				{
 					anEdges.push_back({left, band, 1});
@@ -14806,6 +15176,8 @@ int Board::GetNumSeedsInBank()
 
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (mRelayStageSeedSlots > 0)
+			return mRelayStageSeedSlots;
 		if (mApp->mRelay && mApp->mRelay->GetRoom().hasProgress)
 			return std::min(SEEDBANK_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
 		return RoomLegacySeedSlots;
@@ -14942,148 +15314,8 @@ bool Board::StageIsDayWithPool() {
 int Board::LeftFogColumn()
 {
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_AIR_RAID)		return 6;
-	if (!mApp->IsAdventureMode())										return 5;
-	if (mLevel == 31)													return 6;
-	if (mLevel >= 32 && mLevel <= 36)									return 5;
-	if (mLevel >= 37 && mLevel <= 40)									return 4;
-	PVZP_ASSERT(false);
-
-	unreachable();
+	return 4;
 }
-
-int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
-{
-	if (mApp->IsSlotMachineLevel())			return theIndex * 59 + 247;
-	if (HasConveyorBeltSeedBank())			return theIndex * 50 + 91;
-
-	const int aCount = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
-	if (aCount <= 7)		return theIndex * 59 + 85;
-	else if (aCount == 8)	return theIndex * 54 + 81;
-	else if (aCount == 9)	return theIndex * 52 + 80;
-	else									return theIndex * 51 + 79;
-}
-
-int Board::GetSeedBankExtraWidth(int thePacketCount)
-{
-	const int aNumPackets = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
-	return aNumPackets <= 6 ? 0 : aNumPackets == 7 ? 60 : aNumPackets == 8 ? 76 : aNumPackets == 9 ? 112 : 153;
-}
-
-void Board::OffsetYForPlanting(int& theY, SeedType theSeedType)
-{
-	if (Plant::IsFlying(theSeedType) || theSeedType == SeedType::SEED_GRAVEBUSTER)
-	{
-		theY += 15;
-	}
-	if (theSeedType == SeedType::SEED_SPIKEWEED || theSeedType == SeedType::SEED_SPIKEROCK)
-	{
-		theY -= 15;
-	}
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mBackground == BackgroundType::BACKGROUND_GREENHOUSE)
-	{
-		theY -= 25;
-	}
-}
-
-int Board::PlantingPixelToGridX(int theX, int theY, SeedType theSeedType)
-{
-	OffsetYForPlanting(theY, theSeedType);
-	return PixelToGridX(theX, theY);
-}
-
-int Board::PlantingPixelToGridY(int theX, int theY, SeedType theSeedType)
-{
-	OffsetYForPlanting(theY, theSeedType);
-
-	int aGridY = PixelToGridY(theX, theY);
-	if (theSeedType == SeedType::SEED_INSTANT_COFFEE)
-	{
-		int aGridX = PixelToGridX(theX, theY);
-
-		if (CoffeeTargetAt(aGridX, aGridY))
-		{
-			return aGridY;
-		}
-
-		int aGridYDown = PixelToGridY(theX, theY + 30);
-		if (aGridYDown != aGridY)
-		{
-			if (CoffeeTargetAt(aGridX, aGridYDown))
-			{
-				return aGridYDown;
-			}
-		}
-
-		int aGridYUp = PixelToGridY(theX, theY - 50);
-		if (aGridYUp != aGridY)
-		{
-			if (CoffeeTargetAt(aGridX, aGridYUp))
-			{
-				return aGridYUp;
-			}
-		}
-	}
-	return aGridY;
-}
-
-int Board::PixelToGridX(int theX, int theY)
-{
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
-	{
-		if (mBackground == BackgroundType::BACKGROUND_GREENHOUSE ||
-			mBackground == BackgroundType::BACKGROUND_MUSHROOM_GARDEN ||
-			mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
-		{
-			return mApp->mZenGarden->PixelToGridX(theX, theY);
-		}
-	}
-
-	if (theX < LAWN_XMIN)
-		return -1;
-
-	return std::clamp((theX - LAWN_XMIN) / LAWN_TILE_WIDTH, 0, MAX_GRID_SIZE_X - 1);
-}
-
-int Board::PixelToGridXKeepOnBoard(int theX, int theY)
-{
-	int aGridX = PixelToGridX(theX, theY);
-	return std::max(aGridX, 0);
-}
-
-int Board::PixelToGridY(int theX, int theY)
-{
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
-	{
-		if (mBackground == BackgroundType::BACKGROUND_GREENHOUSE ||
-			mBackground == BackgroundType::BACKGROUND_MUSHROOM_GARDEN ||
-			mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
-		{
-			return mApp->mZenGarden->PixelToGridY(theX, theY);
-		}
-	}
-
-	int aGridX = PixelToGridX(theX, theY);
-	if (aGridX == -1 || theY < LAWN_YMIN)
-		return -1;
-
-	if (StageHasRoof())
-	{
-		if (aGridX < 5)
-		{
-			theY -= (4 - aGridX) * 20;
-		}
-		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 2);
-	}
-	else if (StageHasPool())
-	{
-		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 1);
-	}
-	else
-	{
-		return std::clamp((theY - LAWN_YMIN) / 100, 0, MAX_GRID_SIZE_Y - 2);
-	}
-}
-
 int Board::PixelToGridYKeepOnBoard(int theX, int theY)
 {
 	int aGridY = PixelToGridY(std::max(theX, 80), theY);
@@ -15370,7 +15602,7 @@ void Board::DropLootPiece(int thePosX, int thePosY, int theDropFactor)
 	{
 		aDropHit = 1000;
 	}
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN)
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN || HasColumnMutator())
 	{
 		aDropHit *= 5;
 	}

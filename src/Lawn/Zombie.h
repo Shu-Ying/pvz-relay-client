@@ -203,6 +203,14 @@ public:
 	ReanimationID                   mSpecialHeadReanimID;
 	int32_t                         mFireballRow;
 	bool                            mIsFireBall;
+	bool                            mBossSpitContacted = false;
+	struct BossFireballInstance
+	{
+		ReanimationID reanimId = ReanimationID::REANIMATIONID_NULL;
+		int row = 0;
+		bool isFire = false;
+	};
+	std::vector<BossFireballInstance> mBossFireballs;
 	ReanimationID                   mMoweredReanimID;
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
@@ -581,7 +589,7 @@ public:
 	void                            BossHeadSpit();
 	void                            UpdateBossFireball();
 	void                            BossDestroyFireball();
-	void                            BossDestroyIceballInRow();
+	void                            BossDestroyIceballInRow(int theRow = -1);
 	void                            DiggerLoseAxe();
 	void                            BungeeDropZombie(Zombie* theDroppedZombie, int theGridX, int theGridY);
 	void                            ShowYuckyFace(bool theShow);

@@ -46,13 +46,13 @@
 #include "System/PlantStatusView.h"
 #include "System/AcidRain.h"
 
-namespace LawnEnvironment { struct Fog; struct Rain; struct Snow; }
+namespace LawnEnvironment { struct Fog; struct Rain; struct Snow; struct LightSource; }
 
 using namespace Sexy;
 
 constexpr const int MAX_GRID_SIZE_X = 9;
 constexpr const int MAX_GRID_SIZE_Y = 6;
-constexpr const int MAX_ZOMBIES_IN_WAVE = 160;
+constexpr const int MAX_ZOMBIES_IN_WAVE = 200;
 constexpr const int MAX_ZOMBIE_WAVES = 100;
 constexpr const int MAX_GRAVE_STONES = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 constexpr const int MAX_POOL_GRID_SIZE = 10;
@@ -345,6 +345,7 @@ public:
 	int mTestLightningCountdown = 0;
 	SeedType                        mChosenPlant = SEED_NONE;
 	int                             mChosenSeedSlot = -1;
+	int                             mRelayStageSeedSlots = 0;
 	int32_t							mIceMinX[MAX_GRID_SIZE_Y];
 	int32_t							mIceTimer[MAX_GRID_SIZE_Y];
 	ParticleSystemID				mIceParticleID[MAX_GRID_SIZE_Y];
@@ -462,6 +463,9 @@ public:
 	bool                    HasRandomProjectilesMutator() const;
 	bool                    HasBlindBoxMutator() const;
 	bool                    HasGiantTossArenaMutator() const;
+	bool                    HasColumnMutator() const;
+	bool                    AllowFoleyThisTick(int theFoleyType);
+	std::array<uint8_t, 128> mFoleyTickCounts{};
 	bool                    IsBossTestStage() const;
 	bool                    IsRelayZombossStage() const;
 	const RelayClient::StageInfo::BossInfo& ActiveBossInfo() const;
@@ -470,10 +474,11 @@ public:
 	void                    ReportBossDamageLocal(uint32_t theAmount);
 	void                    ReportBossInterruptLocal(uint64_t theActionSeq);
 	void                    TriggerBossElementReactionFlash(ElementType theType);
-	void                    SpawnBossBackgroundWave(int thePhase);
+	void                    SpawnBossBackgroundWave(int thePhase, bool theIsSurge = false);
 	RelayClient::StageInfo::BossInfo mTestBoss{};
 	uint64_t                mTestBossCooldownMs = 0;
 	uint64_t                mTestBossBgCooldownMs = 0;
+	uint64_t                mTestBossSurgeCooldownMs = 0;
 	uint32_t                mTestBossHeadDownDamage = 0;
 	ZombieID                mBossZombieId = ZombieID::ZOMBIEID_NULL;
 	uint32_t                mBossLastHp = 0;
@@ -487,6 +492,7 @@ public:
 	int                     mBossReactionFlashTicks = 0;
 	Color                   mBossReactionFlashColor = Color::White;
 	uint64_t                mBossLastBgWaveSeq = 0;
+	uint64_t                mBossLastBgSurgeSeq = 0;
 	std::string             mBossHijackLastMutator;
 	void                    UpdateRelayZomboss();
 	void                    DrawRelayZombossWarnings(Graphics* g);
@@ -541,6 +547,7 @@ public:
 	std::unordered_map<PlantID, int> mSnowSlidingPlants;
 	std::unordered_map<ZombieID, float> mSnowSlidingZombies;
 	bool                    HasFullPool() const;
+	static bool             FullPoolBoostsPlant(SeedType theSeed);
 	void                    UpdateDriftwood();
 	Rect                    DriftwoodHitRect(const Driftwood& theLog);
 	bool                    IsDriftwoodUnderPointer(int theX, int theY);
@@ -552,7 +559,7 @@ public:
 	bool                    IsStageLockedSeed(SeedType theSeed) const;
 	void                    TriggerLocalLightningFlash();
 	int                     RelayLightningDarkAlpha() const;
-	std::vector<Sexy::Point> LightningLightCenters();
+	std::vector<LawnEnvironment::LightSource> LightningLightCenters();
 	bool                    CanAcidRainHitPlant(Plant* thePlant);
 	bool                    CanAcidRainHitZombie(Zombie* theZombie);
 	bool                    IsGoldenSunflower(Plant* thePlant);
@@ -574,6 +581,7 @@ public:
 	void							StartLevel();
 	void                            ApplyRelayOpeningResources();
 	int                             RelaySupplyTicks() const;
+	int                             ChosenSlotBonusPercent(int theSlot) const;
 	int                             ChosenPlantBonusPercent(SeedType thePlant) const;
 	void                            SelectChosenPlant();
 	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;

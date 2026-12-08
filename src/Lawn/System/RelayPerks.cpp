@@ -112,7 +112,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_COB_CANNON_COMPRESSION", "Cob Cannons now occupy only one tile.",
 	 RelayPerkEffect::CobCannonCompression, 0, 1, CobCannonSeeds, {}, RelayPerkQuality::Prismatic},
 	{"chosen-one", "RELAY_PERK_CHOSEN_ONE_NAME", "The Chosen One",
-	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random equipped plant gains +{0}% health, attack speed, damage, projectile speed and production speed, plus {0} percentage points of critical chance. The selected packet has {1}% less cooldown while it holds that plant.",
+	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random seed slot becomes Chosen. Plants from that slot gain +{0}% health, attack speed, damage, projectile speed and production speed, plus {0} percentage points of critical chance, and that slot has {1}% less cooldown.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
 	 "RELAY_PERK_SLOT_MACHINE", "The first {1} slots reroll after planting or {4:g}s ready and idle. Plants gain +{0}% damage, cooldown is {2}% shorter, and sun costs {3}% less.",
@@ -133,7 +133,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
 	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Ground-Skimming Impact",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea shots gain +{0}% critical hit chance. Except for Frost Rail's exploding ice lances, they hug the ground and ignore roof slopes. Critical ground shots become giant energy peas that hit up to {2} targets. Each hit sends out a shockwave dealing {1}% of that critical hit to nearby zombies.",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea family shots gain +{0}% critical hit chance. Critical shots become giant energy peas that hug the ground and hit up to {2} targets, and each hit triggers a shockwave dealing {1}% of that critical hit to nearby zombies.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -204,8 +204,9 @@ int SecondaryPerkPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality th
 RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
 {
 	constexpr std::array aCooldownPercents{20, 35, 50};
-	constexpr std::array aDiscountPercents{30, 50, 70};
-	constexpr std::array aJackpotPercents{0, 0, 15};
+	constexpr std::array aDiscountPercents{30, 40, 50};
+	constexpr std::array aIdleSeconds{45.0, 35.0, 25.0};
+	constexpr std::array aJackpotPercents{0, 0, 5};
 	const auto aTier = static_cast<std::size_t>(theQuality);
 	if (aTier == 0 || aTier > aCooldownPercents.size())
 		return {};
@@ -215,7 +216,7 @@ RelaySlotMachineBonus SlotMachineBonusForQuality(const RelayPerkDefinition& theP
 		RelayPerkNumber(thePerk.id, "sunDiscountPercent." + aTierKey, aDiscountPercents[aTier - 1], 0, 100),
 		RelayPerkNumber(thePerk.id, "slotCount." + aTierKey, static_cast<int>(aTier), 1, 3),
 		static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
-			"perks.slot-machine.idleRerollSeconds." + aTierKey, 15.0, 0.01, 600.0))),
+			"perks.slot-machine.idleRerollSeconds." + aTierKey, aIdleSeconds[aTier - 1], 0.01, 600.0))),
 		RelayPerkNumber(thePerk.id, "purplePityPlantings." + aTierKey, 0, 0, 100),
 		RelayPerkNumber(thePerk.id, "jackpotPercent." + aTierKey, aJackpotPercents[aTier - 1], 0, 100)};
 }
@@ -316,7 +317,7 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 				std::make_format_args(aBonus.purplePityPlantings));
 		if (aBonus.jackpotPercent > 0)
 			aDescription += " " + std::vformat(theApp->GetString("RELAY_PERK_SLOT_MACHINE_JACKPOT",
-				"Each roll independently has a {}% chance at 777. That card costs 0 sun and the slot refreshes immediately after planting."),
+				"Each roll independently has a {}% chance at 777 (0 sun for this card)."),
 				std::make_format_args(aBonus.jackpotPercent));
 		return aDescription;
 	}
@@ -712,9 +713,21 @@ std::int64_t RelayPerkState::SnowPeaChilledDamageBonusPercent() const
 	return SumPercent(RelayPerkEffect::SnowPeaIcebreaker, SEED_SNOWPEA);
 }
 
+std::int64_t RelayPerkState::HealthBonusPercent(SeedType thePlant) const
+{
+	return SumPercent(RelayPerkEffect::PlantHealth, thePlant);
+}
+
+std::int64_t RelayPerkState::RateBonusPercent(RelayPerkEffect theEffect, SeedType thePlant) const
+{
+	const auto aPlantBonus = theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_PUFFSHROOM
+		? SumPercent(RelayPerkEffect::PuffNightRaid, thePlant) : 0;
+	return SumPercent(theEffect, thePlant) + aPlantBonus;
+}
+
 int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPercent) const
 {
-	const auto aPercent = SumPercent(RelayPerkEffect::PlantHealth, thePlant) + theExtraPercent;
+	const auto aPercent = HealthBonusPercent(thePlant) + theExtraPercent;
 	return AttributeResolution::ResolveAdditiveValue(
 		theBase,
 		0.0,
@@ -723,9 +736,7 @@ int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPerc
 
 int RelayPerkState::Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant, int theExtraPercent, int theMinInterval) const
 {
-	const auto aPlantBonus = theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_PUFFSHROOM
-		? SumPercent(RelayPerkEffect::PuffNightRaid, thePlant) : 0;
-	const auto aPercent = SumPercent(theEffect, thePlant) + theExtraPercent + aPlantBonus;
+	const auto aPercent = RateBonusPercent(theEffect, thePlant) + theExtraPercent;
 	if (aPercent == 0)
 		return theBase;
 	return AttributeResolution::ResolveInterval(theBase, static_cast<double>(aPercent) / 100.0, theMinInterval);

@@ -1392,7 +1392,7 @@ bool CutScene::AdvanceMutatorReveal()
 	if (mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
-			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating()))
+			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator()))
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)

@@ -6089,9 +6089,9 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 	}
 
 	Zombie* aBossZombie = mBoard->GetBossZombie();
-	if (aBossZombie && aBossZombie->mFireballRow == theRow)
+	if (aBossZombie)
 	{
-		aBossZombie->BossDestroyIceballInRow();
+		aBossZombie->BossDestroyIceballInRow(theRow);
 	}
 }
 

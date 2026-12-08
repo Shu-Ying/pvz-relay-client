@@ -166,6 +166,8 @@ public:
 	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
 	std::int64_t DamageBonusPercent(SeedType thePlant) const;
+	std::int64_t HealthBonusPercent(SeedType thePlant) const;
+	std::int64_t RateBonusPercent(RelayPerkEffect theEffect, SeedType thePlant) const;
 	std::int64_t SnowPeaChilledDamageBonusPercent() const;
 	int PlantHealth(int theBase, SeedType thePlant, int theExtraPercent = 0) const;
 	int Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant = SEED_NONE, int theExtraPercent = 0, int theMinInterval = 12) const;

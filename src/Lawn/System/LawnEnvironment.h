@@ -55,9 +55,16 @@ struct Rain
     int ticksLeft = 0;
 };
 
+struct LightSource
+{
+    int x = 0;
+    int y = 0;
+    int radiusPx = 320;
+};
+
 int FogMaxAlpha(int column, int left);
 void ClearFogAroundPlant(FogGrid& grid, const Fog& fog, SeedType seed, int column, int row, int bonus, int amount);
 void DrawFog(Sexy::Graphics* g, const Fog& fog, const FogGrid& grid, const FogLooks& looks, bool accelerated);
 void DrawAcidRain(Sexy::Graphics* g, const Rain& rain);
-void DrawLightning(Sexy::Graphics* g, int darkAlpha, std::span<const Sexy::Point> lights);
+void DrawLightning(Sexy::Graphics* g, int darkAlpha, std::span<const LightSource> lights);
 }

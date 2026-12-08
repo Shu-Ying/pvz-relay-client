@@ -7,6 +7,7 @@
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../PvzpLib/PvzpStringFile.h"
+#include "ActiveGameConfig.h"
 #include "PlayerInfo.h"
 #include "RelayClient.h"
 #include "RelayPerks.h"
@@ -80,17 +81,73 @@ std::vector<PlantEntry> Capture(Board& board)
 			const double bonus = (plant->ChosenBonus() + perks.CriticalRatePercent(seed)) / 100.0;
 			criticalRate = makesSun ? criticalHits.SunCritRate(seed, bonus) : criticalHits.SnapshotDamageCrit(seed, bonus).chance;
 		}
-		PlantEntry entry{board.mPlants.DataArrayGetID(plant), seed, static_cast<uint8_t>(plant->mPlantCol),
-			static_cast<uint8_t>(plant->mRow), layer, static_cast<int16_t>(plant->mX + 59),
+		const bool attacks = UsesAttackRate(*plant);
+		const bool produces = makesSun || seed == SEED_MARIGOLD;
+		const bool firesProjectile = (GetPlantDefinition(seed).mSubClass == SUBCLASS_SHOOTER &&
+			seed != SEED_FUMESHROOM && seed != SEED_GLOOMSHROOM) || seed == SEED_COBCANNON;
+		const auto clampPercent = [](std::int64_t value) {
+			return static_cast<int16_t>(std::clamp<std::int64_t>(value, -32768, 32767));
+		};
+		int potHealthPercent = 0;
+		if (seed != SEED_IMITATER)
+		{
+			if (const Plant* pot = board.mPlants.DataArrayTryToGet(static_cast<unsigned int>(plant->mSupportingFlowerPot)))
+				potHealthPercent = pot->ActiveStarEffects().potCarriedHealthPercent;
+		}
+		const std::int64_t healthBonus = perks.HealthBonusPercent(seed) +
+			board.ActivePlantStarEffects(seed, plant->mStarLevelOverride).healthPercent +
+			plant->ChosenBonus() + plant->ImitaterBoostPercent() + potHealthPercent;
+		const std::int64_t damageBonus = perks.DamageBonusPercent(seed) +
+			board.StarDamagePercent(seed, plant->mStarLevelOverride) +
+			plant->ChosenBonus() + plant->LocalDamageBonusPercent() +
+			(firesProjectile ? perks.SlowTempoDamagePercent() : 0);
+		std::int64_t speedBonus = 0;
+		if (attacks)
+		{
+			const int haste = board.bloverHasteTimer > 0 ? BloverStars::HastePercent : 0;
+			const int poolRate = board.HasFullPool() && board.FullPoolBoostsPlant(seed)
+				? ActiveGameConfig::Int("stage_mutators.full_pool.aquaticRatePercent", 25, 0, 100) : 0;
+			speedBonus = perks.RateBonusPercent(RelayPerkEffect::PlantRate, seed) +
+				board.StarRatePercent(seed, plant->mStarLevelOverride) +
+				plant->ChosenBonus() + plant->RateAuraPercent(true) + haste + poolRate;
+		}
+		else if (produces)
+		{
+			const auto prodEffect = Plant::ProducesSun(seed) ? RelayPerkEffect::SunProductionRate : RelayPerkEffect::ProductionOnly;
+			const int sunflowerSpeed = seed == SEED_SUNFLOWER ? board.SunflowerProductionSpeedPercent() : 0;
+			speedBonus = perks.RateBonusPercent(prodEffect, seed) +
+				board.StarRatePercent(seed, plant->mStarLevelOverride) +
+				plant->ChosenBonus() + plant->SunAuraPercent() + sunflowerSpeed;
+		}
+		const uint16_t projSpeed = firesProjectile ? static_cast<uint16_t>(std::clamp(perks.ProjectileSpeedBasisPoints(plant->ChosenBonus()) / 100, 1, 65535)) : 0;
+		const int16_t elemBuildup = clampPercent(perks.ElementBuildupBonusPercent());
+		const uint8_t statFlags = (attacks ? StatFlagAttacks : 0) |
+			(produces ? StatFlagProduces : 0) |
+			(perks.HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE) ? StatFlagFinalExecution : 0);
+		PlantEntry entry{
+			board.mPlants.DataArrayGetID(plant),
+			seed,
+			static_cast<uint8_t>(plant->mPlantCol),
+			static_cast<uint8_t>(plant->mRow),
+			layer,
+			static_cast<int16_t>(plant->mX + 59),
 			static_cast<int16_t>(plant->mY + 5 + height),
-			static_cast<uint16_t>(std::lround(criticalRate * MaxCriticalRateBasisPoints)), {}};
+			static_cast<uint16_t>(std::lround(criticalRate * MaxCriticalRateBasisPoints)),
+			std::max(0, plant->mPlantHealth),
+			std::max(0, plant->mPlantMaxHealth),
+			clampPercent(healthBonus),
+			clampPercent(damageBonus),
+			clampPercent(speedBonus),
+			projSpeed,
+			elemBuildup,
+			statFlags,
+			{}
+		};
 		auto add = [&](Kind kind, int value, int extra = 0, int ticks = 0)
 		{
 			if (entry.effects.size() < MaxEffects)
 				entry.effects.push_back({kind, StatusNumber(value), StatusNumber(extra), StatusNumber(ticks)});
 		};
-		const bool attacks = UsesAttackRate(*plant);
-		const bool produces = makesSun || seed == SEED_MARIGOLD;
 		if (plant->caffeineTimer > 0)
 			add(Caffeine, CoffeeBeanStars::RatePercent, plant->CaffeineDamagePercent(), plant->caffeineTimer);
 		if (attacks && board.bloverHasteTimer > 0)
@@ -171,7 +228,7 @@ Rect CellTarget(const PlantEntry& plant)
 Rect Panel(const Board& board, const PlantEntry& plant)
 {
 	constexpr int width = 320;
-	constexpr int height = 218;
+	constexpr int height = 278;
 	const int x = plant.x + 24 + width < board.mWidth ? plant.x + 24 : plant.x - width - 42;
 	return Rect(std::clamp(x, 3, std::max(3, board.mWidth - width - 3)),
 		std::clamp(static_cast<int>(plant.y) - 40, 94, BOARD_HEIGHT - height - 8), width, height);
@@ -393,13 +450,75 @@ Rect Tab(const Rect& panel, Layer layer)
 }
 
 Rect Close(const Rect& panel) { return Rect(panel.mX + 283, panel.mY + 3, 30, 26); }
-Rect Toggle(const Rect& panel) { return Rect(panel.mX + 9, panel.mY + 181, 170, 30); }
-Rect Previous(const Rect& panel) { return Rect(panel.mX + 188, panel.mY + 181, 56, 30); }
-Rect Next(const Rect& panel) { return Rect(panel.mX + 250, panel.mY + 181, 60, 30); }
+Rect Toggle(const Rect& panel) { return Rect(panel.mX + 9, panel.mY + 241, 170, 30); }
+Rect Previous(const Rect& panel) { return Rect(panel.mX + 188, panel.mY + 241, 56, 30); }
+Rect Next(const Rect& panel) { return Rect(panel.mX + 250, panel.mY + 241, 60, 30); }
 
 Rect EffectRow(const Rect& panel, int row)
 {
-	return Rect(panel.mX + 10, panel.mY + 58 + row * 37, panel.mWidth - 20, 35);
+	return Rect(panel.mX + 10, panel.mY + 118 + row * 37, panel.mWidth - 20, 35);
+}
+
+std::string FormatSignedPercent(int value)
+{
+	return value >= 0 ? std::format("+{}%", value) : std::format("{}%", value);
+}
+
+void DrawStatSummary(Graphics& draw, LawnApp& app, const Rect& panel, const PlantEntry& plant, const Color& ink)
+{
+	const Rect box(panel.mX + 10, panel.mY + 57, panel.mWidth - 20, 56);
+	draw.SetColor(Color(237, 195, 133));
+	draw.FillRect(box);
+	draw.SetColor(Color(198, 151, 93));
+	draw.DrawRect(box);
+
+	const int col0 = panel.mX + 16;
+	const int col1 = panel.mX + 166;
+	const int row0 = panel.mY + 72;
+	const int row1 = panel.mY + 89;
+	const int row2 = panel.mY + 106;
+
+	const auto hpText = std::vformat(app.GetString("PLANT_STATUS_STAT_HP", "HP {}/{}"),
+		std::make_format_args(plant.health, plant.maxHealth));
+	const auto hpBonusStr = FormatSignedPercent(plant.healthBonusPercent);
+	const auto hpBonusText = std::vformat(app.GetString("PLANT_STATUS_STAT_HP_BONUS", "Max HP {}"),
+		std::make_format_args(hpBonusStr));
+
+	auto dmgStr = FormatSignedPercent(plant.damageBonusPercent);
+	if ((plant.statFlags & StatFlagFinalExecution) != 0)
+	{
+		const int reduction = ActiveGameConfig::Int("perks.final-execution.directDamageReductionPercent", 10, 0, 90);
+		dmgStr += std::format(" x{:g}", (100 - reduction) / 100.0);
+	}
+	const auto dmgText = std::vformat(app.GetString("PLANT_STATUS_STAT_DAMAGE", "Damage {}"),
+		std::make_format_args(dmgStr));
+
+	std::string speedText;
+	const auto speedStr = FormatSignedPercent(plant.speedBonusPercent);
+	if ((plant.statFlags & StatFlagAttacks) != 0)
+		speedText = std::vformat(app.GetString("PLANT_STATUS_STAT_ATTACK_SPEED", "Atk Spd {}"),
+			std::make_format_args(speedStr));
+	else if ((plant.statFlags & StatFlagProduces) != 0)
+		speedText = std::vformat(app.GetString("PLANT_STATUS_STAT_PROD_SPEED", "Prod Spd {}"),
+			std::make_format_args(speedStr));
+	else
+		speedText = app.GetString("PLANT_STATUS_STAT_SPEED_NA", "Speed --");
+
+	const auto projText = plant.projectileSpeedPercent > 0
+		? std::vformat(app.GetString("PLANT_STATUS_STAT_PROJ_SPEED", "Proj Spd {}%"),
+			std::make_format_args(plant.projectileSpeedPercent))
+		: app.GetString("PLANT_STATUS_STAT_PROJ_SPEED_NA", "Proj Spd --");
+
+	const auto elemStr = FormatSignedPercent(plant.elementBuildupPercent);
+	const auto elemText = std::vformat(app.GetString("PLANT_STATUS_STAT_ELEMENT", "Elem {}"),
+		std::make_format_args(elemStr));
+
+	PvzpDrawString(&draw, hpText, col0, row0, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	PvzpDrawString(&draw, hpBonusText, col1, row0, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	PvzpDrawString(&draw, dmgText, col0, row1, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	PvzpDrawString(&draw, speedText, col1, row1, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	PvzpDrawString(&draw, projText, col0, row2, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	PvzpDrawString(&draw, elemText, col1, row2, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 }
 
 void DrawStatusButton(Graphics& g, const Rect& bounds, const Point& mouse, const std::string& label, bool selected = false)
@@ -483,32 +602,36 @@ void Board::DrawPlantStatus(Graphics* g)
 	{
 		const auto text = Describe(*mApp, *selected, **detail);
 		PvzpDrawStringWrapped(&draw, text.title + "\n" + text.details,
-			Rect(panel.mX + 12, panel.mY + 58, panel.mWidth - 24, 115), FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+			Rect(panel.mX + 12, panel.mY + 58, panel.mWidth - 24, 166), FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 		DrawStatusButton(draw, Previous(panel), mouse, mApp->GetString("PLANT_STATUS_BACK", "Back"));
-	}
-	else if (rows.empty())
-	{
-		PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_EMPTY", "No effects"), panel.mX + 12, panel.mY + 79,
-			FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 	}
 	else
 	{
-		for (int i = 0; i < RowsPerPage; ++i)
+		DrawStatSummary(draw, *mApp, panel, *selected, ink);
+		if (rows.empty())
 		{
-			const size_t index = mPlantStatusPage * RowsPerPage + i;
-			if (index >= rows.size())
-				break;
-			const auto bounds = EffectRow(panel, i);
-			draw.SetColor(bounds.Contains(mouse.mX, mouse.mY) ? Color(229, 180, 116) : Color(237, 195, 133));
-			draw.FillRect(bounds);
-			const auto text = Describe(*mApp, *selected, *rows[index], false);
-			PvzpDrawStringWrapped(&draw, text.title, Rect(bounds.mX + 6, bounds.mY + 2, bounds.mWidth - 12, bounds.mHeight),
+			PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_EMPTY", "No effects"), panel.mX + 12, panel.mY + 139,
 				FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 		}
-		if (mPlantStatusPage > 0)
-			DrawStatusButton(draw, Previous(panel), mouse, "<");
-		if (mPlantStatusPage < LastPage(rows))
-			DrawStatusButton(draw, Next(panel), mouse, ">");
+		else
+		{
+			for (int i = 0; i < RowsPerPage; ++i)
+			{
+				const size_t index = mPlantStatusPage * RowsPerPage + i;
+				if (index >= rows.size())
+					break;
+				const auto bounds = EffectRow(panel, i);
+				draw.SetColor(bounds.Contains(mouse.mX, mouse.mY) ? Color(229, 180, 116) : Color(237, 195, 133));
+				draw.FillRect(bounds);
+				const auto text = Describe(*mApp, *selected, *rows[index], false);
+				PvzpDrawStringWrapped(&draw, text.title, Rect(bounds.mX + 6, bounds.mY + 2, bounds.mWidth - 12, bounds.mHeight),
+					FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+			}
+			if (mPlantStatusPage > 0)
+				DrawStatusButton(draw, Previous(panel), mouse, "<");
+			if (mPlantStatusPage < LastPage(rows))
+				DrawStatusButton(draw, Next(panel), mouse, ">");
+		}
 	}
 	DrawStatusButton(draw, Toggle(panel), mouse, mApp->mClientSettings.mShowPlantStatusHints ?
 		mApp->GetString("PLANT_STATUS_HINTS_ON", "Status hints: On") : mApp->GetString("PLANT_STATUS_HINTS_OFF", "Status hints: Off"));
@@ -516,7 +639,7 @@ void Board::DrawPlantStatus(Graphics* g)
 		mApp->mRelay->GetSpectatorStatus() != RelayClient::SpectatorStatus::Watching)
 	{
 		PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_STALE", "Last received frame"), panel.mX + 13,
-			panel.mY + 177, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+			panel.mY + 237, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 	}
 }
 

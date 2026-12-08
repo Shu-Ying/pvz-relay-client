@@ -115,8 +115,7 @@ constexpr float PeaGroundOffset = 42.0f;
 
 void Projectile::ConfigurePeaBarrage()
 {
-	if (IsIceLance() ||
-		(mProjectileType != PROJECTILE_PEA && mProjectileType != PROJECTILE_SNOWPEA && mProjectileType != PROJECTILE_FIREBALL) ||
+	if ((mProjectileType != PROJECTILE_PEA && mProjectileType != PROJECTILE_SNOWPEA && mProjectileType != PROJECTILE_FIREBALL) ||
 		(mMotionType != MOTION_STRAIGHT && mMotionType != MOTION_BACKWARDS && mMotionType != MOTION_THREEPEATER) ||
 		GetPlantFamily(mSourcePlant) != PlantFamily::Pea || !mBoard->IsLocalPlantOwner(mSourceSeat) ||
 		!mApp->GetRelayPerks().FamilyCritical(mSourcePlant))
@@ -125,12 +124,15 @@ void Projectile::ConfigurePeaBarrage()
 	mGroundPea = true;
 	if (mProjectileType == PROJECTILE_FIREBALL)
 		AttachmentDie(mAttachmentID);
-	RefreshPeaBarrage();
+	if (!IsIceLance())
+		RefreshPeaBarrage();
 	FollowPeaGround();
 }
 
 void Projectile::RefreshPeaBarrage()
 {
+	if (IsIceLance())
+		return;
 	// Ice can raise the chance in flight. The same roll also resolves critical damage.
 	if (mDamageCrit.fixedRoll == PlantDamageCritSnapshot::UnsetRoll)
 		mDamageCrit.fixedRoll = static_cast<uint32_t>(Sexy::Rand());

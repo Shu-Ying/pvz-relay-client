@@ -63,6 +63,7 @@ public:
 			std::string hijackMutator;
 			uint64_t hijackRemainingMs = 0;
 			uint64_t bgWaveSeq = 0;
+			uint64_t bgSurgeSeq = 0;
 		};
 		BossInfo boss;
 	};

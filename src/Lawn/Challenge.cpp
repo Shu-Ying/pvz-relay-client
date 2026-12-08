@@ -29,6 +29,7 @@
 #include "ZenGarden.h"
 #include "LawnMower.h"
 #include "Challenge.h"
+#include "System/ActiveGameConfig.h"
 #include "System/RelayClient.h"
 #include "SeedPacket.h"
 #include "Projectile.h"
