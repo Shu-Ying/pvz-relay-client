@@ -15316,6 +15316,139 @@ int Board::LeftFogColumn()
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_AIR_RAID)		return 6;
 	return 4;
 }
+int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
+{
+	if (mApp->IsSlotMachineLevel())			return theIndex * 59 + 247;
+	if (HasConveyorBeltSeedBank())			return theIndex * 50 + 91;
+
+	const int aCount = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	if (aCount <= 7)		return theIndex * 59 + 85;
+	else if (aCount == 8)	return theIndex * 54 + 81;
+	else if (aCount == 9)	return theIndex * 52 + 80;
+	else									return theIndex * 51 + 79;
+}
+
+int Board::GetSeedBankExtraWidth(int thePacketCount)
+{
+	const int aNumPackets = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	return aNumPackets <= 6 ? 0 : aNumPackets == 7 ? 60 : aNumPackets == 8 ? 76 : aNumPackets == 9 ? 112 : 153;
+}
+
+void Board::OffsetYForPlanting(int& theY, SeedType theSeedType)
+{
+	if (Plant::IsFlying(theSeedType) || theSeedType == SeedType::SEED_GRAVEBUSTER)
+	{
+		theY += 15;
+	}
+	if (theSeedType == SeedType::SEED_SPIKEWEED || theSeedType == SeedType::SEED_SPIKEROCK)
+	{
+		theY -= 15;
+	}
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mBackground == BackgroundType::BACKGROUND_GREENHOUSE)
+	{
+		theY -= 25;
+	}
+}
+
+int Board::PlantingPixelToGridX(int theX, int theY, SeedType theSeedType)
+{
+	OffsetYForPlanting(theY, theSeedType);
+	return PixelToGridX(theX, theY);
+}
+
+int Board::PlantingPixelToGridY(int theX, int theY, SeedType theSeedType)
+{
+	OffsetYForPlanting(theY, theSeedType);
+
+	int aGridY = PixelToGridY(theX, theY);
+	if (theSeedType == SeedType::SEED_INSTANT_COFFEE)
+	{
+		int aGridX = PixelToGridX(theX, theY);
+
+		if (CoffeeTargetAt(aGridX, aGridY))
+		{
+			return aGridY;
+		}
+
+		int aGridYDown = PixelToGridY(theX, theY + 30);
+		if (aGridYDown != aGridY)
+		{
+			if (CoffeeTargetAt(aGridX, aGridYDown))
+			{
+				return aGridYDown;
+			}
+		}
+
+		int aGridYUp = PixelToGridY(theX, theY - 50);
+		if (aGridYUp != aGridY)
+		{
+			if (CoffeeTargetAt(aGridX, aGridYUp))
+			{
+				return aGridYUp;
+			}
+		}
+	}
+	return aGridY;
+}
+
+int Board::PixelToGridX(int theX, int theY)
+{
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
+	{
+		if (mBackground == BackgroundType::BACKGROUND_GREENHOUSE ||
+			mBackground == BackgroundType::BACKGROUND_MUSHROOM_GARDEN ||
+			mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
+		{
+			return mApp->mZenGarden->PixelToGridX(theX, theY);
+		}
+	}
+
+	if (theX < LAWN_XMIN)
+		return -1;
+
+	return std::clamp((theX - LAWN_XMIN) / LAWN_TILE_WIDTH, 0, MAX_GRID_SIZE_X - 1);
+}
+
+int Board::PixelToGridXKeepOnBoard(int theX, int theY)
+{
+	int aGridX = PixelToGridX(theX, theY);
+	return std::max(aGridX, 0);
+}
+
+int Board::PixelToGridY(int theX, int theY)
+{
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
+	{
+		if (mBackground == BackgroundType::BACKGROUND_GREENHOUSE ||
+			mBackground == BackgroundType::BACKGROUND_MUSHROOM_GARDEN ||
+			mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
+		{
+			return mApp->mZenGarden->PixelToGridY(theX, theY);
+		}
+	}
+
+	int aGridX = PixelToGridX(theX, theY);
+	if (aGridX == -1 || theY < LAWN_YMIN)
+		return -1;
+
+	if (StageHasRoof())
+	{
+		if (aGridX < 5)
+		{
+			theY -= (4 - aGridX) * 20;
+		}
+		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 2);
+	}
+	else if (StageHasPool())
+	{
+		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 1);
+	}
+	else
+	{
+		return std::clamp((theY - LAWN_YMIN) / 100, 0, MAX_GRID_SIZE_Y - 2);
+	}
+}
+
 int Board::PixelToGridYKeepOnBoard(int theX, int theY)
 {
 	int aGridY = PixelToGridY(std::max(theX, 80), theY);
