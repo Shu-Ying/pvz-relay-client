@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <string>
 #include "GameObject.h"
+#include "ReflectedProjectileStatus.h"
 #include "System/PlantStars.h"
 
 constexpr const int MAX_MAGNET_ITEMS = 5;
@@ -175,6 +176,7 @@ public:
 	int32_t                 mPlantHealth;
 	int32_t                 mPlantMaxHealth;
 	int32_t                 mArmorHealth;
+	ReflectedProjectileStatus mReflectedStatus{};
 	int32_t                 mArmorMaxHealth;
 	int32_t                 mSubclass;
 	int32_t                 mDisappearCountdown;
@@ -311,6 +313,7 @@ public:
 	PlantID                 mCoffeeTarget = PlantID::PLANTID_NULL;
 	bool                    mCoffeeTargetLoaded = false;
 	int8_t                  mStarLevelOverride = -1;
+	uint8_t                 mCoopOperator = 0;
 	int8_t                  mImitaterTargetStarLevel = -1;
 	int32_t                 mWallnutThornsDamage = 0;
 	int32_t                 mWallnutThornsCooldown = 0;
@@ -343,7 +346,7 @@ public:
 	bool                    IsSquashInvulnerable() const;
 	void                    RecordDamageTakenStat(int theAmount);
 	void                    TryWallnutThorns(int theDamageTaken);
-	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr, bool theIsBite = false);
+	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr, bool theIsBite = false, bool theOnTarget = false);
 	void                    BreakArmor(Zombie* theAttacker = nullptr);
 	void                    OnArmorBroken(Zombie* theAttacker = nullptr);
 	void                    UpdateWallnutArmorRegen();
@@ -386,7 +389,7 @@ public:
 	static bool  IsAquatic(SeedType theSeedType);
 	static bool  IsFlying(SeedType theSeedtype);
 	static bool  IsUpgrade(SeedType theSeedtype);
-	void                    UpdateAbilities();
+	void                    UpdateAbilities(bool theRateTick, bool theParalyzed);
 	void                    UpdateGarlicRegen();
 	void                    Squish(const Zombie* theAttacker = nullptr);
 	void                    DoRowAreaDamage(int theDamage, unsigned int theDamageFlags);

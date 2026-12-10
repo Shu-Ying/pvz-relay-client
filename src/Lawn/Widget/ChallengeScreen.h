@@ -33,6 +33,8 @@ constexpr const int NUM_CHALLENGE_MODES = static_cast<int>(GameMode::NUM_GAME_MO
 class LawnApp;
 class ToolTipWidget;
 class NewLawnButton;
+class ChallengeScreen;
+class ChallengeViewportWidget;
 class ChallengeScreen : public Widget, public ButtonListener
 {
 private:
@@ -47,6 +49,7 @@ public:
 	std::unique_ptr<NewLawnButton>                                 mBackButton;
 	std::array<std::unique_ptr<ButtonWidget>, MAX_CHALLANGE_PAGES> mPageButton;
 	std::array<std::unique_ptr<ButtonWidget>, NUM_CHALLENGE_MODES> mChallengeButtons;
+	std::unique_ptr<ChallengeViewportWidget>                       mViewport;
 	LawnApp*                    mApp;
 	std::unique_ptr<ToolTipWidget>                                 mToolTip;
 	ChallengePage               mPageIndex;
@@ -69,6 +72,7 @@ public:
 	int                         AccomplishmentsNeeded(int theChallengeIndex);
 	void                        DrawButton(Graphics* g, int theChallengeIndex);
 	void                        Draw(Graphics* g) override;
+	void                        DrawAll(ModalFlags* theFlags, Graphics* g) override;
 	void                        Update() override;
 	void                        AddedToManager(WidgetManager* theWidgetManager) override;
 	void                        RemovedFromManager(WidgetManager* theWidgetManager) override;
@@ -81,6 +85,7 @@ public:
 	void                        KeyDown(KeyCode theKey) override;
 	void                        UpdateToolTip();
 	void                        MouseDown(int x, int y, int theClickCount) override;
+	void                        MouseWheel(int theDelta) override;
 //  virtual void                KeyChar(char theChar);
 
 	bool             IsScaryPotterLevel(GameMode theGameMode);

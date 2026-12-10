@@ -51,7 +51,7 @@ void LawnMower::LawnMowerInitialize(int theRow)
 		aReanimType = ReanimationType::REANIM_ROOF_CLEANER;
 	}
 	else if (mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL &&
-		(mApp->UsesRelayCombatRules() || mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER]))
+		(mApp->UsesRelayCombatRules() || mApp->IsCustomMinigame() || mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER]))
 	{
 		mMowerType = LawnMowerType::LAWNMOWER_POOL;
 		aReanimType = ReanimationType::REANIM_POOL_CLEANER;
@@ -226,7 +226,12 @@ void LawnMower::Update()
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 			int aOverlap = GetRectOverlap(aAttackRect, aZombieRect);
-			if (aOverlap > (aZombie->mZombieType == ZombieType::ZOMBIE_BALLOON ? 20 : 0))
+			const bool aSnowAntiTunnel = mMowerState == LawnMowerState::MOWER_READY &&
+				mBoard->HasSnowSkating() &&
+				aZombie->mZombieType != ZombieType::ZOMBIE_BALLOON &&
+				aZombieRect.mX < aAttackRect.mX + aAttackRect.mWidth &&
+				aZombieRect.mX + aZombieRect.mWidth >= aZombie->HouseBreachX() - 40;
+			if (aOverlap > (aZombie->mZombieType == ZombieType::ZOMBIE_BALLOON ? 20 : 0) || aSnowAntiTunnel)
 			{
 				// bungee zombies and dead zombies cannot trigger the mower themselves
 				if (mMowerState != LawnMowerState::MOWER_READY || (aZombie->mZombieType != ZombieType::ZOMBIE_BUNGEE && aZombie->mHasHead))

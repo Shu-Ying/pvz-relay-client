@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "../Board.h"
 #include "../Plant.h"
 #include "GameButton.h"
 #include "../SeedPacket.h"
@@ -182,7 +183,9 @@ void ImitaterDialog::MouseDown(int x, int y, int theClickCount)
 		SeedChooserScreen* aSeedChooser = mApp->mSeedChooserScreen.get();
 		if (!aSeedChooser->SeedNotAllowedToPick(aSeedType))
 		{
-			ChosenSeed& aImitater = aSeedChooser->mChosenSeeds[SeedType::SEED_IMITATER];
+			auto& aStoredImitater = aSeedChooser->mChosenSeeds[SeedType::SEED_IMITATER];
+			auto aCoopSelection = aStoredImitater;
+			ChosenSeed& aImitater = mApp->mBoard && mApp->mBoard->IsCoopHost() ? aCoopSelection : aStoredImitater;
 			aImitater.mSeedState = ChosenSeedState::SEED_IN_CHOOSER;
 			aImitater.mImitaterType = aSeedType;
 			aImitater.mX = aSeedChooser->mImitaterButton->mX;

@@ -2217,7 +2217,7 @@ PlantingReason Challenge::CanPlantAt(int theGridX, int theGridY, SeedType theSee
 
 		if (theSeedType == SEED_ZOMBIE_BUNGEE)
 		{
-			return theGridX < aLimit ? PLANTING_OK : PLANTING_NOT_HERE;
+			return theGridX > 0 && theGridX < aLimit ? PLANTING_OK : PLANTING_NOT_HERE;
 		}
 		else if (IsZombieSeedType(theSeedType))
 		{
@@ -4014,13 +4014,18 @@ ZombieType Challenge::IZombieSeedTypeToZombieType(SeedType theSeedType)
 void Challenge::IZombiePlaceZombie(ZombieType theZombieType, int theGridX, int theGridY)
 {
 	Zombie* aZombie = mBoard->AddZombieInRow(theZombieType, theGridY, 0);
+	if (!aZombie)
+		return;
 	if (theZombieType == ZOMBIE_BUNGEE)
 	{
 		aZombie->mTargetCol = theGridX;
 		aZombie->SetRow(theGridY);
 		aZombie->mPosX = mBoard->GridToPixelX(theGridX, theGridY);
+		aZombie->mX = static_cast<int>(aZombie->mPosX);
 		aZombie->mPosY = aZombie->GetPosYBasedOnRow(theGridY);
+		aZombie->mY = static_cast<int>(aZombie->mPosY);
 		aZombie->mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_GRAVE_STONE, theGridY, 7);
+		aZombie->UpdateReanim();
 	}
 	else
 	{

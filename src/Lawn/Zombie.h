@@ -25,6 +25,7 @@
 #include "System/EnemyHex.h"
 #include <cstdint>
 #include "GameObject.h"
+#include "ReflectedProjectileStatus.h"
 #include "../GameConstants.h"
 #include "System/ZombieElementComponent.h"
 
@@ -183,6 +184,8 @@ public:
 	int32_t                         mFlyingMaxHealth;
 	bool                            mDead;
 	ZombieID                        mRelatedZombieID;
+	ZombieID                        mBungeePayloadID = ZombieID::ZOMBIEID_NULL;
+	bool                            mAirdropped = false;
 	ZombieID                        mFollowerZombieID[MAX_ZOMBIE_FOLLOWERS];
 	bool                            mPlayingSong;
 	int32_t                         mParticleOffsetX;
@@ -215,6 +218,8 @@ public:
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
 	bool                            mHasIceShroomAftershock = false;
+	uint8_t                         mGarlicCoopOperator = 0;
+	uint8_t                         mHypnoCoopOperator = 0;
 	ZombieElementComponent          mElement;
 	struct ElementSlot
 	{
@@ -224,6 +229,7 @@ public:
 	};
 	ElementSlot                     mElementSlots[2]{};
 	int32_t                         mIceShroomOwnerPlayerId = -1;
+	uint8_t                         mIceShroomCoopOperator = 0;
 	int64_t                         mIceShroomDamageBonusPercent = 0;
 	uint64_t                        mIceShroomRelaySequence = 0;
 	int32_t                         mFrostPulseCooldown = 0;
@@ -232,6 +238,8 @@ public:
 	int                             kelpSlowTimer = 0;
 	int                             spikeSlowTimer = 0;
 	int                             mPlantStunTimer = 0;
+	int32_t                         mDoorReflectionHits = 0;
+	ReflectedProjectileStatus       mReflectedStatus{};
 	ZombieElementReactions          mElementReactions;
 	ZombieElementResistance         mElementResistance;
 	int                             tidalKnockbackCooldown = 0;
@@ -241,6 +249,10 @@ public:
 	uint32_t                        mKnockbackStartTick = 0;
 	PlantID                         mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
 	int                             mTorchwoodBiteTicks = 0;
+	int                             mNewspaperBiteStacks = 0;
+	float                           mNewspaperBiteProgress = 0.0f;
+	PlantID                         mNewspaperPlantTarget = PlantID::PLANTID_NULL;
+	ZombieID                        mNewspaperZombieTarget = ZombieID::ZOMBIEID_NULL;
 	bool                            mInstantKillImmune = false;
 	int                             mDeathMarks = 0;
 	HelmType                        mExtraHelmType = HELMTYPE_NONE;
@@ -353,7 +365,9 @@ public:
 	void                            UpdateZombiePolevaulter();
 	void                            UpdateZombieDolphinRider();
 	void                            PickBungeeZombieTarget(int theColumn);
-	int                             CountBungeesTargetingSunFlowers();
+	bool                            HasPendingBungeePayload() const;
+	Zombie*                         GetBungeePayload() const;
+	float                           BungeePayloadDrawOffsetY(const Zombie& thePayload) const;
 	Plant*                          FindPlantTarget(ZombieAttackType theAttackType);
 	void                            CheckSquish(ZombieAttackType theAttackType);
 	void                            RiseFromGrave(int theCol, int theRow);
@@ -386,6 +400,9 @@ public:
 	void                            UpdateZombieFlyer();
 	void                            UpdateZombiePogo();
 	void                            UpdateZombieNewspaper();
+	void                            CheckNewspaperBite();
+	void                            AddNewspaperBiteStack();
+	int                             ResolveNewspaperBiteDamage(double theBonus = 0.0);
 	void                            LandFlyer(unsigned int theDamageFlags);
 	void                            UpdateZombieDigger();
 	bool                            IsWalkingBackwards();
@@ -396,15 +413,16 @@ public:
 	ZombieID                        SummonBackupDancer(int theRow, int thePosX);
 	void                            SummonBackupDancers();
 	int                             GetDancerFrame();
-	void                            BungeeStealTarget();
-	void                            BungeeLiftTarget();
+	void                            CreateBungeePayload();
+	void                            ReleaseBungeePayload(bool theIntercepted);
+	bool                            CheckBungeeUmbrella();
 	void                            UpdateYuckyFace();
 	void                            DrawIceTrap(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theFront);
 	void                            DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	bool                            GetIceTrapDrawInfo(const ZombieDrawPosition& theDrawPos, float& theX, float& theY, float& theScale) const;
 	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock, int theFreezeBuildupPercent, uint64_t theRelayIceSequence, int theSourcePlantId);
 	void                            MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
-	bool                            CanReceiveMushroomDamage();
+	bool                            CanReceiveMushroomDamage(bool theCanFreezeJack = false);
 	int                             GetHelmDamageIndex();
 	int                             GetExtraHelmDamageIndex() const;
 	static int                      LayeredHelmHealth(HelmType theType);
@@ -458,7 +476,16 @@ public:
 	bool                            CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType);
 	void                            UpdateZombieCatapult();
 	Plant*                          FindCatapultTarget();
-	void                            ZombieCatapultFire(Plant* thePlant);
+	void                            ZombieCatapultFire(Plant* thePlant, Zombie* theZombie);
+	Zombie*                         FindCatapultZombieTarget();
+	void                            UseCarriedLadder();
+	void                            BeginJackCountdown();
+	int32_t                         mPoleRunTicks = 0;
+	int32_t                         mCarriedLadders = 0;
+	int32_t                         mJackRiskTicks = 0;
+	float                           mJackDistance = 0.0f;
+	float                           mDolphinJumpTraveled = 0.0f;
+	int32_t                         mDolphinJumpStartCol = -1;
 	void                            UpdateClimbingLadder();
 	void                            UpdateZombieGargantuar();
 	int                             GetBodyDamageIndex();
@@ -541,6 +568,8 @@ public:
 	void                            SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackType);
 	void                            RemoveIceTrap();
 	bool                            IsBouncingPogo();
+	float                           PogoBouncePeakHeight() const;
+	bool                            IsPogoAboveProjectile();
 	int                             GetBobsledPosition();
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
@@ -591,7 +620,6 @@ public:
 	void                            BossDestroyFireball();
 	void                            BossDestroyIceballInRow(int theRow = -1);
 	void                            DiggerLoseAxe();
-	void                            BungeeDropZombie(Zombie* theDroppedZombie, int theGridX, int theGridY);
 	void                            ShowYuckyFace(bool theShow);
 	void                            AnimateChewSound();
 	void                            AnimateChewEffect();
@@ -626,7 +654,7 @@ public:
 	void                 EnableMustache(bool theEnableMustache);
 	void                 EnableFuture(bool theEnableFuture);
 	void                 EnableDance();
-	void                            BungeeDropPlant();
+	void                            LayZamboniIce(int theIceX);
 	void                            RemoveButter();
 	void                            BalloonPropellerHatSpin(bool theSpinning);
 	void                            DoDaisies();

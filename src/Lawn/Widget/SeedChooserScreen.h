@@ -188,7 +188,27 @@ public:
 	bool         SeedNotAllowedDuringTrial(SeedType theSeedType);
 	void                    Draw(Graphics* g) override;
 	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
+	RelayCoop::Result       ApplyCoopPerkVote(std::string_view thePayload);
+	RelayCoop::Result       ApplyCoopLoadoutInput(std::string_view thePayload);
+	void                    FillCoopVoteHud(RelayCoop::DualHudState& theHud) const;
+	void                    FillCoopLoadoutHud(RelayCoop::DualHudState& theHud);
+	bool                    IsRelayDraftOpen() const
+	{
+		return mRelayOpeningStage == RelayOpeningStage::Perk || mRelayOpeningStage == RelayOpeningStage::Plant ||
+			mRelayOpeningStage == RelayOpeningStage::EnemyVote;
+	}
 	void                    UpdateViewLawn();
+	uint32_t                mCoopVoteRevision = 0;
+	uint64_t                mCoopVoteDeadline = 0;
+	std::array<int, 2>      mCoopVotes{-1, -1};
+	void                    ResolveCoopVote(bool theDeadline);
+	uint32_t                mCoopLoadoutRevision = 0;
+	uint8_t                 mCoopReadyMask = 0;
+	int                     CoopFreeSlot(int theOperator);
+	bool                    CoopCanReady(int theOperator) const;
+	RelayCoop::Result       ChooseCoopCard(SeedType theSeed, SeedType theImitater, int theOperator);
+	RelayCoop::Result       RemoveCoopCard(SeedType theSeed, int theOperator);
+	void                    ConfirmCoopLoadout();
 	void                    LandFlyingSeed(ChosenSeed& theChosenSeed);
 	void                    UpdateCursor();
 	void                    Update() override;

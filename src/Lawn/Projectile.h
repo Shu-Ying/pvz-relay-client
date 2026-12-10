@@ -33,6 +33,11 @@
 class Plant;
 class Zombie;
 
+enum class ReflectedProjectileKind : int32_t
+{
+	None, Normal, Cold, Fire, Poison, Shock, Ground, GroundFire, Frost
+};
+
 // Shared forward speed for straight projectiles; puff lifetime extensions
 // must divide the range bonus by this value to stay in sync with motion.
 constexpr float FORWARD_PROJECTILE_SPEED = 3.33f;
@@ -88,6 +93,8 @@ public:
 	float                   mCobTargetX;
 	int32_t                 mCobTargetRow;
 	ZombieID                mTargetZombieID;
+	PlantID                 mBasketballPlantTarget = PLANTID_NULL;
+	static constexpr int    BasketballFlightTicks = 120;
 	int32_t                 mLastPortalX;
 	bool                    mIsBigPea;
 	SeedType                mSourcePlant = SEED_NONE;
@@ -100,6 +107,7 @@ public:
 	bool                    mIsSniper = false;
 	float                   mOriginX = 0.0f;
 	alignas(void*) int32_t  mRicochetDamage = 0;
+	uint8_t                 mCoopOperator = 0;
 	bool                    mIsRicochet = false;
 	int32_t                 mTorchwoodDirectPercent = 0;
 	bool                    mIsBlueFire = false;
@@ -159,6 +167,12 @@ public:
 	bool                    mGroundPea = false;
 	int                     mBarrageHitsLeft = 0;
 	std::array<ZombieID, PeaBarrageRules::MaxPierces + 1> mBarrageHitIds{};
+	ReflectedProjectileKind  mReflectedKind = ReflectedProjectileKind::None;
+	bool                    mReflectedFromAlly = false;
+	int32_t                 mReflectionHitsLeft = 0;
+	std::array<uint32_t, 16> mReflectionHitIds{};
+	uint32_t                mReflectionZombieHitSlots = 0;
+	uint32_t                mReflectionPumpkinColumns = 0;
 	bool                    IsBarragePea() const { return mBarrageHitsLeft > 0; }
 	void                    ConfigurePeaBarrage();
 	void                    RefreshPeaBarrage();
@@ -188,6 +202,13 @@ public:
 	void                    DoImpact(Zombie* theZombie);
 	void                    UpdateMotion();
 	void                    UpdateFlightStep();
+	bool                    IsReflected() const { return mReflectedKind != ReflectedProjectileKind::None; }
+	bool                    IsReflectedGround() const { return mReflectedKind >= ReflectedProjectileKind::Ground; }
+	bool                    IsReflectedFrost() const { return mReflectedKind == ReflectedProjectileKind::Frost; }
+	bool                    HasDirectProjectilePath() const;
+	bool                    CanReflectFromDoor(const Zombie& theZombie) const;
+	void                    ReflectFromDoor(Zombie& theZombie) const;
+	void                    UpdateReflected();
 	void                    CheckForCollision();
 	Zombie*                 FindCollisionTarget();
 	void                    UpdateLobMotion();

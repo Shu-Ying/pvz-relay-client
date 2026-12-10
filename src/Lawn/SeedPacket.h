@@ -64,6 +64,7 @@ public:
 	int                 mMaxCharges = 1;
 	int                 mMagazineSlideTicks = 0;
 	int                 mMagazineBurstTicks = 0;
+	uint32_t            mCoopSlotVersion = 0;
 
 public:
 	SeedPacket();

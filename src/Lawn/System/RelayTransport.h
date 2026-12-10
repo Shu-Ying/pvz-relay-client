@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RelayCoop.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -39,6 +41,7 @@ public:
 	virtual void UpdateOnlineSpectator(std::uint64_t, std::uint8_t, std::uint32_t, std::uint64_t, std::uint64_t) {}
 	virtual SpectatorLimits GetOnlineSpectatorLimits() const { return {}; }
 	virtual OnlineSpectatorRead PollOnlineSpectator(std::span<char>) { return {}; }
+	virtual std::unique_ptr<RelayCoop::Channel> OpenCoop(bool, std::string_view, std::string_view, unsigned short) { return {}; }
 	virtual std::string_view Error() const { return {}; }
 };
 

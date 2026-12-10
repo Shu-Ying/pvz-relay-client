@@ -23,6 +23,7 @@
 #define __BOARD_H__
 
 #include "System/EnemyHex.h"
+#include "System/RelayCoopFrameMath.h"
 #include "System/RelayClient.h"
 #include <array>
 #include <cstdint>
@@ -133,12 +134,6 @@ struct PlantsOnLawn
 	Plant*							mNormalPlant;
 };
 
-struct BungeeDropGrid
-{
-	PvzpWeightedGridArray			mGridArray[MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y];
-	int								mGridArrayCount;
-};
-
 struct DoomRadiationField
 {
 	int32_t mCenterRow;
@@ -147,6 +142,7 @@ struct DoomRadiationField
 	int32_t mTickTimer;
 	int32_t mOwnerPlayerId;
 	int64_t mDamageBonusPercent;
+	uint8_t mCoopOperator = 0;
 };
 
 struct PeaShockwave
@@ -171,6 +167,7 @@ struct PotatoScorchField
 	int mRemainingTicks;
 	int mOwnerPlayerId;
 	int64_t mDamageBonusPercent;
+	uint8_t mCoopOperator = 0;
 };
 
 struct ElementMistField
@@ -189,6 +186,7 @@ struct IceShroomCast
 	bool mAbsoluteZero;
 	uint64_t mRelaySequence = 0;
 	int mSourcePlantId = -1;
+	uint8_t mCoopOperator = 0;
 };
 
 class Board : public Widget, public ButtonListener
@@ -207,6 +205,12 @@ class Board : public Widget, public ButtonListener
 	void                            UpdateTapDance();
 
 public:
+	// Live cooperation state sits outside the legacy game-save byte range.
+	int                             mCoopSun[2]{};
+	std::optional<std::array<uint8_t, NUM_SEEDS_IN_CHOOSER>> mCoopPartnerStars;
+	int                             mCoopButterCooldown = 0;
+	uint64_t                        mNextDriftwoodNetId = 1;
+	uint32_t                        mCoopGrabbedSlotVersion = 0;
 	int                             mHoardingCoinRemainder = 0;
 	LawnApp*						mApp;
 	DataArray<Zombie>				mZombies;
@@ -244,6 +248,7 @@ public:
 		bool growing = false;
 		unsigned int ownerProjectileId = 0;
 		uint64_t order = 0;
+		bool fromAlly = false;
 	};
 	struct IceBlastEffect
 	{
@@ -252,6 +257,7 @@ public:
 		int timer = 0;
 	};
 	std::array<std::array<FriendlyIceSegment, 4>, MAX_GRID_SIZE_Y> mFriendlyIce{};
+	decltype(mFriendlyIce) mReflectedIce{};
 	std::array<IceBlastEffect, 8> mIceBlasts{};
 	uint64_t mFriendlyIceOrder = 0;
 	int mVaseDropCountdown = 0;
@@ -459,6 +465,20 @@ public:
 	void                    SetVaseDropHaste(Zombie* theZombie, int theTicks);
 	int                     VaseDropHasteTicks(Zombie* theZombie);
 	float                   VaseDropMoveMultiplier(Zombie* theZombie);
+	enum StageModifierFlags : uint32_t
+	{
+		STAGE_MOD_NONE = 0,
+		STAGE_MOD_COLUMN = 1U << 0,
+		STAGE_MOD_SNOW_SKATING = 1U << 1,
+		STAGE_MOD_FULL_POOL = 1U << 2,
+		STAGE_MOD_RANDOM_PROJECTILES = 1U << 3,
+		STAGE_MOD_GIANT_TOSS_ARENA = 1U << 4,
+		STAGE_MOD_MULTI_ARMOR = 1U << 5
+	};
+	uint32_t mStageModifiers = STAGE_MOD_NONE;
+	std::vector<std::vector<ZombieSpawn>> mCustomWaveSpawns;
+	void                    InitStageModifiers();
+	bool                    HasMultiArmorModifier() const { return (mStageModifiers & STAGE_MOD_MULTI_ARMOR) != 0; }
 	bool                    HasAcidRainMutator() const;
 	bool                    HasRandomProjectilesMutator() const;
 	bool                    HasBlindBoxMutator() const;
@@ -504,7 +524,7 @@ public:
 	void                    DrawAcidRain(Graphics* g);
 	LawnEnvironment::Rain   AcidRainVisual() const;
 	struct DriftwoodVisual { float x, y, angle; int kind, value; };
-	struct Driftwood { float x; int row, age, hit; };
+	struct Driftwood { float x; int row, age, hit; uint64_t netId; };
 	struct DriftSplinter { float x, y, vx, vy, waterY, angle, spin; int cel, splashTicks; };
 	std::vector<Driftwood> mDriftwood;
 	std::vector<DriftSplinter> mDriftSplinters;
@@ -548,10 +568,13 @@ public:
 	std::unordered_map<ZombieID, float> mSnowSlidingZombies;
 	bool                    HasFullPool() const;
 	static bool             FullPoolBoostsPlant(SeedType theSeed);
+	bool                    IsRelayStageClear() const;
 	void                    UpdateDriftwood();
 	Rect                    DriftwoodHitRect(const Driftwood& theLog);
 	bool                    IsDriftwoodUnderPointer(int theX, int theY);
 	bool                    SmashDriftwood(int theX, int theY);
+	bool                    SmashDriftwoodById(uint64_t theId);
+	bool                    BreakDriftwood(Driftwood& theLog);
 	std::vector<DriftwoodVisual> DriftwoodVisuals();
 	void                    DrawDriftwood(Graphics* g, std::span<const DriftwoodVisual> theVisuals, bool theLocal);
 	int                     StageLockedSlot(int theSlots) const;
@@ -580,6 +603,33 @@ public:
 	void							DisplayAdvice(std::string_view theAdvice, MessageStyle theMessageStyle, AdviceType theHelpIndex);
 	void							StartLevel();
 	void                            ApplyRelayOpeningResources();
+	bool                            IsCoopHost() const;
+	int                             CoopStarLevel(SeedType theSeed, int theOperator) const;
+	int                             SunBalance(int theOperator = 0) const;
+	void                            ChangeSunBalance(int theAmount, int theOperator = 0);
+	void                            AddSharedSunPickup(int theAmount);
+	static constexpr int CoopButterCooldown = 4500;
+	static constexpr int CoopPartnerBankX = 368;
+	static constexpr int CoopBankPanelWidth = 294;
+	static constexpr int CoopFirstCardX = 42;
+	RelayCoop::Result               ApplyCoopBattleInput(std::string_view thePayload);
+	RelayCoop::DualHudState         CoopHud();
+	void                            DrawCoopBattleHud(Graphics* g);
+	RelayCoop::CursorState          CoopLocalCursor();
+	struct CoopHotspot
+	{
+		RelayCoop::InputAction action;
+		uint64_t netId;
+		int x, y, radius;
+	};
+	std::vector<CoopHotspot>        CoopHotspots();
+	void                            RecordCoopHotspotSnapshot(uint32_t theFrameSeq, uint64_t theCapturedAtMs, std::vector<RelayCoopFrame::HotspotEntry> theHotspots);
+	RelayCoopFrame::HotspotHistory  mCoopHotspotHistory;
+	bool                            CoopPartnerTakeover() const;
+	bool                            TryFireCobCannon(Plant* thePlant, int theX, int theY, int theOperator);
+	bool                            TryShovelPlant(Plant* thePlant, int theOperator);
+	bool                            CommitPlanting(CursorObject& theCursor, int theOperator, int theCol, int theRow,
+		SeedType theSeed, int theX, int theY);
 	int                             RelaySupplyTicks() const;
 	int                             ChosenSlotBonusPercent(int theSlot) const;
 	int                             ChosenPlantBonusPercent(SeedType thePlant) const;
@@ -687,8 +737,8 @@ public:
 	void							ButtonMouseLeave(int) override{}
 	void							ButtonMouseMove(int, int, int) override{}
 	void					AddSunMoney(int theAmount);
-	bool							TakeSunMoney(int theAmount);
-	bool					CanTakeSunMoney(int theAmount);
+	bool							TakeSunMoney(int theAmount, int theOperator = 0);
+	bool					CanTakeSunMoney(int theAmount, int theOperator = 0);
 	void					Pause(bool thePause);
 	inline bool						MakeEasyZombieType() { /* not found */return false; }
 	void							TryToSaveGame();
@@ -715,7 +765,7 @@ public:
 	void							MouseDownWithPlant(int x, int y, int theClickCount);
 	void							MouseDownWithTool(int x, int y, int theClickCount, CursorType theCursorType);
 //	inline void						MouseDownNormal(int x, int y, int theClickCount) { /* not found */; }
-	bool							CanInteractWithBoardButtons();
+	bool							CanInteractWithBoardButtons(bool theCheckLocalCursor = true);
 	bool                            HasAugmentTestControls() const;
 	bool							HasNextWaveButton();
 	bool							CanCallNextWave();
@@ -751,6 +801,7 @@ public:
 	void                            ExtendFriendlyIce(Projectile* theProjectile);
 	void                            UpdateFriendlyIce();
 	bool                            HasFriendlyIceAt(int theRow, float theX) const;
+	bool                            HasReflectedIceAt(int theRow, float theX, bool theMindControlled = false) const;
 	void                            DrawFriendlyIce(Graphics* g, int theRow);
 	void                            AddIceBlast(float theX, float theY, int theRow);
 	void                            DrawIceBlasts(Graphics* g);
@@ -880,8 +931,6 @@ public:
 	void							TutorialArrowShow(int theX, int theY);
 	void							TutorialArrowRemove();
 	int								CountCoinsBeingCollected();
-	void							BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, const ZombieSpawn& theSpawn);
-	void							SetupBungeeDrop(BungeeDropGrid* theBungeeDropGrid);
 	void					PutZombieInWave(ZombieType theZombieType, int theWaveNumber, ZombiePicker* theZombiePicker);
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect();

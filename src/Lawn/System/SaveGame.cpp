@@ -49,6 +49,7 @@
 #include <cstdint>
 #include <memory>
 #include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 static constexpr const char* FILE_COMPILE_TIME_STRING = "Jul  2 201011:47:03"; // save files are tied to this exact timestamp string
@@ -588,6 +589,12 @@ static constexpr uint32_t PORTABLE_FIELD_PLANT_SUN_CRIT_CHARGE = 134U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE = 135U;
 static constexpr uint32_t PORTABLE_FIELD_ELEMENT_RESISTANCE = 136U;
 static constexpr uint32_t PORTABLE_FIELD_PLANT_SUN_COST = 137U;
+static constexpr uint32_t PORTABLE_FIELD_REFLECTED_PROJECTILE = 138U;
+static constexpr uint32_t PORTABLE_FIELD_REFLECTED_STATUS = 139U;
+static constexpr uint32_t PORTABLE_FIELD_ZOMBIE_MOVEMENT_MECHANICS = 140U;
+static constexpr uint32_t PORTABLE_FIELD_BASKETBALL_TARGET = 143U;
+static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
+static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1569,6 +1576,14 @@ static void SyncVaseArmor(PortableSaveContext& theContext, GridItem& theItem)
 	SyncEnum32(theContext, theItem.mVaseZombieSpawn.shield);
 }
 
+static void SyncNewspaperBite(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	theContext.SyncInt32(theZombie.mNewspaperBiteStacks);
+	theContext.SyncFloat(theZombie.mNewspaperBiteProgress);
+	theContext.SyncEnum(theZombie.mNewspaperPlantTarget);
+	theContext.SyncEnum(theZombie.mNewspaperZombieTarget);
+}
+
 static void SyncZombieArmor(PortableSaveContext& theContext, Zombie& theZombie)
 {
 	SyncEnum32(theContext, theZombie.mExtraHelmType);
@@ -1611,6 +1626,24 @@ static void SyncZombieReactions(PortableSaveContext& theContext, ZombieElementRe
 		ZombieElementReactions::Fields(theReactions));
 	if (theContext.mReading && !theReactions.IsValid())
 		theContext.mFailed = true;
+}
+
+static void SyncZombieMovementMechanics(PortableSaveContext& theContext, Zombie& theZombie)
+{
+	theContext.SyncInt32(theZombie.mPoleRunTicks);
+	theContext.SyncInt32(theZombie.mCarriedLadders);
+	theContext.SyncInt32(theZombie.mJackRiskTicks);
+	theContext.SyncFloat(theZombie.mJackDistance);
+	theContext.SyncFloat(theZombie.mDolphinJumpTraveled);
+	theContext.SyncInt32(theZombie.mDolphinJumpStartCol);
+	if (theContext.mReading && (theZombie.mPoleRunTicks < 0 || theZombie.mPoleRunTicks > 6000 ||
+		theZombie.mCarriedLadders < 0 || theZombie.mCarriedLadders > 2 || theZombie.mJackRiskTicks < 0 ||
+		!std::isfinite(theZombie.mJackDistance) || theZombie.mJackDistance < 0.0f ||
+		!std::isfinite(theZombie.mDolphinJumpTraveled) || theZombie.mDolphinJumpTraveled < 0.0f ||
+		theZombie.mDolphinJumpStartCol < -1 || theZombie.mDolphinJumpStartCol >= MAX_GRID_SIZE_X))
+	{
+		theContext.mFailed = true;
+	}
 }
 
 static void SyncZombieThrow(PortableSaveContext& theContext, Zombie& theZombie)
@@ -1679,6 +1712,46 @@ static void SyncZombieElementSlots(PortableSaveContext& theContext, Zombie& theZ
 	}
 	if (theContext.mReading && theZombie.mElementSlots[0].mType != ElementType::None &&
 		theZombie.mElementSlots[0].mType == theZombie.mElementSlots[1].mType)
+		theContext.mFailed = true;
+}
+
+static void SyncReflectedProjectile(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	SyncEnum32(theContext, theProjectile.mReflectedKind);
+	theContext.SyncBool(theProjectile.mReflectedFromAlly);
+	theContext.SyncInt32(theProjectile.mReflectionHitsLeft);
+	theContext.SyncUInt32(theProjectile.mReflectionPumpkinColumns);
+	theContext.SyncUInt32(theProjectile.mReflectionZombieHitSlots);
+	for (auto& anId : theProjectile.mReflectionHitIds)
+		theContext.SyncUInt32(anId);
+	if (theContext.mReading &&
+		(!theProjectile.IsReflected() || theProjectile.mReflectedKind > ReflectedProjectileKind::Frost ||
+			theProjectile.mReflectedKind < ReflectedProjectileKind::None ||
+			theProjectile.mReflectionHitsLeft <= 0 ||
+			theProjectile.mReflectionHitsLeft > static_cast<int>(theProjectile.mReflectionHitIds.size()) ||
+			!std::isfinite(theProjectile.mVelX) || !std::isfinite(theProjectile.mVelY) ||
+			(theProjectile.mReflectedFromAlly ? theProjectile.mVelX <= 0.0f : theProjectile.mVelX >= 0.0f)))
+		theContext.mFailed = true;
+}
+
+static void SyncReflectedStatus(PortableSaveContext& theContext, ReflectedProjectileStatus& theStatus)
+{
+	theContext.SyncInt32(theStatus.slowTicks);
+	theContext.SyncInt32(theStatus.paralysisTicks);
+	theContext.SyncInt32(theStatus.slowProgress);
+	const auto aSyncDot = [&](ReflectedProjectileStatus::DamageOverTime& theDot)
+	{
+		theContext.SyncInt32(theDot.ticks);
+		theContext.SyncInt32(theDot.remainder);
+		if (theContext.mReading && (theDot.ticks < 0 || theDot.ticks > 10000 || theDot.remainder < 0 || theDot.remainder >= 100))
+			theContext.mFailed = true;
+	};
+	aSyncDot(theStatus.burn);
+	for (auto& aStack : theStatus.poison)
+		aSyncDot(aStack);
+	if (theContext.mReading &&
+		(theStatus.slowTicks < 0 || theStatus.slowTicks > 10000 || theStatus.paralysisTicks < 0 ||
+			theStatus.paralysisTicks > 10000 || theStatus.slowProgress < 0 || theStatus.slowProgress >= 400))
 		theContext.mFailed = true;
 }
 
@@ -2138,6 +2211,26 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			if constexpr (std::is_base_of_v<GameObject, T>)
 				WriteGameObjectField(aOut, 1U, anItem);
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
+			if constexpr (std::is_same_v<T, Plant>)
+			{
+				if (anItem.mReflectedStatus.IsActive())
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_REFLECTED_STATUS,
+						[&](PortableSaveContext& c){ SyncReflectedStatus(c, anItem.mReflectedStatus); });
+			}
+			if constexpr (std::is_same_v<T, Zombie>)
+			{
+				if (anItem.mDoorReflectionHits > 0 || anItem.mReflectedStatus.IsActive())
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_REFLECTED_STATUS, [&](PortableSaveContext& c){
+						c.SyncInt32(anItem.mDoorReflectionHits);
+						SyncReflectedStatus(c, anItem.mReflectedStatus);
+					});
+			}
+			if constexpr (std::is_same_v<T, Projectile>)
+			{
+				if (anItem.IsReflected())
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_REFLECTED_PROJECTILE,
+						[&](PortableSaveContext& c){ SyncReflectedProjectile(c, anItem); });
+			}
 			if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_PLANT_STAR_COMBAT,
 					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
@@ -2166,12 +2259,24 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mMindControlled)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_HYPNO_SNAPSHOT,
 						[&](PortableSaveContext& c){ SyncZombieHypnoSnapshot(c, anItem); });
+				if (anItem.mAirdropped || anItem.mBungeePayloadID != ZOMBIEID_NULL)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BUNGEE_PAYLOAD, [&](PortableSaveContext& c) {
+						SyncEnumU32(c, anItem.mBungeePayloadID);
+						c.SyncBool(anItem.mAirdropped);
+					});
 				if (anItem.mExtraHelmHealth > 0 || anItem.mIsEnraged)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ZOMBIE_ARMOR,
 						[&](PortableSaveContext& c){ SyncZombieArmor(c, anItem); });
 				if (anItem.mInitialArmorExperience > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ZOMBIE_ARMOR_XP,
 						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mInitialArmorExperience); });
+				if (anItem.mPoleRunTicks || anItem.mCarriedLadders || anItem.mJackRiskTicks || anItem.mJackDistance ||
+					anItem.mDolphinJumpTraveled || anItem.mDolphinJumpStartCol >= 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_ZOMBIE_MOVEMENT_MECHANICS,
+						[&](PortableSaveContext& c){ SyncZombieMovementMechanics(c, anItem); });
+				if (anItem.mZombiePhase == PHASE_NEWSPAPER_MAD && anItem.mIsEating)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_NEWSPAPER_BITE,
+						[&](PortableSaveContext& c){ SyncNewspaperBite(c, anItem); });
 			}
 			if constexpr (std::is_same_v<T, GridItem>)
 			{
@@ -2194,6 +2299,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mFamilyElement.type != ElementType::None || anItem.mFamilyDamagePercent > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_FAMILY,
 						[&](PortableSaveContext& c){ SyncProjectileFamily(c, anItem); });
+				if (anItem.mBasketballPlantTarget != PLANTID_NULL)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BASKETBALL_TARGET,
+						[&](PortableSaveContext& c){ SyncEnumU32(c, anItem.mBasketballPlantTarget); });
 				if (anItem.mGroundPea)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE,
 						[&](PortableSaveContext& c){ SyncPeaBarrageProjectile(c, anItem); });
@@ -2340,6 +2448,16 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_NEWSPAPER_BITE:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncNewspaperBite(c, anItem); }) ||
+						anItem.mNewspaperBiteStacks < 0 || anItem.mNewspaperBiteStacks > 100000 ||
+						!std::isfinite(anItem.mNewspaperBiteProgress) ||
+						anItem.mNewspaperBiteProgress < 0.0f || anItem.mNewspaperBiteProgress > 1.0f)
+						theContext.mFailed = true;
+				}
+				break;
 			case PORTABLE_FIELD_VASE_ARMOR:
 				if constexpr (std::is_same_v<T, GridItem>)
 				{
@@ -2407,10 +2525,34 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_ZOMBIE_MOVEMENT_MECHANICS:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieMovementMechanics(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_BASKETBALL_TARGET:
+				if constexpr (std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncEnumU32(c, anItem.mBasketballPlantTarget); }))
+						theContext.mFailed = true;
+				}
+				break;
 			case PORTABLE_FIELD_HYPNO_SNAPSHOT:
 				if constexpr (std::is_same_v<T, Zombie>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieHypnoSnapshot(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_BUNGEE_PAYLOAD:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c) {
+						SyncEnumU32(c, anItem.mBungeePayloadID);
+						c.SyncBool(anItem.mAirdropped);
+					}))
 						theContext.mFailed = true;
 				}
 				break;
@@ -2433,6 +2575,29 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Projectile>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncFriendlyIceProjectile(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_REFLECTED_PROJECTILE:
+				if constexpr (std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncReflectedProjectile(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_REFLECTED_STATUS:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){
+						if constexpr (std::is_same_v<T, Zombie>)
+						{
+							c.SyncInt32(anItem.mDoorReflectionHits);
+							if (anItem.mDoorReflectionHits < 0 || anItem.mDoorReflectionHits >= 1000 ||
+								(anItem.mDoorReflectionHits > 0 && anItem.mShieldType != SHIELDTYPE_DOOR))
+								c.mFailed = true;
+						}
+						SyncReflectedStatus(c, anItem.mReflectedStatus);
+					}))
 						theContext.mFailed = true;
 				}
 				break;
@@ -2734,6 +2899,7 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_FRIENDLY_ICE,
 	BOARD_FIELD_HOARDING_COIN_REMAINDER,
 	BOARD_FIELD_SUPER_GLOVE_COOLDOWN,
+	BOARD_FIELD_REFLECTED_ICE,
 	BOARD_FIELD_COUNT
 };
 
@@ -2743,10 +2909,12 @@ struct BoardBaseFieldEntry
 	void		(*mSync)(PortableSaveContext&, Board*);
 };
 
-static void SyncFriendlyIce(PortableSaveContext& theContext, Board* theBoard)
+static void SyncIceSegments(PortableSaveContext& theContext, Board* theBoard, bool theReflected)
 {
-	theContext.SyncUInt64(theBoard->mFriendlyIceOrder);
-	for (auto& aRow : theBoard->mFriendlyIce)
+	if (!theReflected)
+		theContext.SyncUInt64(theBoard->mFriendlyIceOrder);
+	auto& aTrails = theReflected ? theBoard->mReflectedIce : theBoard->mFriendlyIce;
+	for (auto& aRow : aTrails)
 		for (auto& aSegment : aRow)
 		{
 			theContext.SyncFloat(aSegment.startX);
@@ -2755,13 +2923,16 @@ static void SyncFriendlyIce(PortableSaveContext& theContext, Board* theBoard)
 			theContext.SyncBool(aSegment.growing);
 			theContext.SyncUInt32(aSegment.ownerProjectileId);
 			theContext.SyncUInt64(aSegment.order);
+			if (theReflected)
+				theContext.SyncBool(aSegment.fromAlly);
 			if (theContext.mReading &&
 				(!std::isfinite(aSegment.startX) || !std::isfinite(aSegment.endX) ||
-					aSegment.startX < 0.0f || aSegment.endX > WIDE_BOARD_WIDTH || aSegment.endX < aSegment.startX ||
+					aSegment.startX < 0.0f || aSegment.endX < 0.0f || aSegment.startX > WIDE_BOARD_WIDTH ||
+					aSegment.endX > WIDE_BOARD_WIDTH || (!theReflected && aSegment.endX < aSegment.startX) ||
 					aSegment.timer < 0 || aSegment.timer > Board::FriendlyIceLifetime ||
 					aSegment.growing != (aSegment.ownerProjectileId != 0) ||
 					(aSegment.growing && aSegment.timer != Board::FriendlyIceLifetime) ||
-					aSegment.order > theBoard->mFriendlyIceOrder))
+					(!theReflected && aSegment.order > theBoard->mFriendlyIceOrder)))
 				theContext.mFailed = true;
 		}
 }
@@ -2961,7 +3132,7 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 			theBoard->bloverHasteTimer = std::clamp(theBoard->bloverHasteTimer, 0, BloverStars::HasteDuration);
 	} },
 	{ BOARD_FIELD_ELEMENT_MIST, SyncElementMist },
-	{ BOARD_FIELD_FRIENDLY_ICE, SyncFriendlyIce },
+	{ BOARD_FIELD_FRIENDLY_ICE, [](PortableSaveContext& c, Board* theBoard){ SyncIceSegments(c, theBoard, false); } },
 	{ BOARD_FIELD_HOARDING_COIN_REMAINDER, [](PortableSaveContext& c, Board* theBoard){
 		c.SyncInt32(theBoard->mHoardingCoinRemainder);
 		if (c.mReading)
@@ -2972,6 +3143,7 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 		if (c.mReading)
 			theBoard->mSuperGloveCooldown = std::clamp(theBoard->mSuperGloveCooldown, 0, 10000);
 	} },
+	{ BOARD_FIELD_REFLECTED_ICE, [](PortableSaveContext& c, Board* theBoard){ SyncIceSegments(c, theBoard, true); } },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.
@@ -3005,7 +3177,8 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 			{
 				const BoardBaseFieldEntry& aField = gBoardBaseFields[aFieldId - 1];
 				if (!ApplyFieldWithSync(aFieldData, aFieldSize, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); }) &&
-					(aFieldId == BOARD_FIELD_ELEMENT_MIST || aFieldId == BOARD_FIELD_FRIENDLY_ICE))
+					(aFieldId == BOARD_FIELD_ELEMENT_MIST || aFieldId == BOARD_FIELD_FRIENDLY_ICE ||
+						aFieldId == BOARD_FIELD_REFLECTED_ICE))
 					theContext.mFailed = true;
 			}
 		}
@@ -3381,11 +3554,19 @@ static bool ReadChunkV4(uint32_t theChunkType, const uint8_t* theData, size_t th
 
 static void FixBoardAfterLoad(Board* theBoard)
 {
+	theBoard->InitStageModifiers();
 	{
 		for (Plant* aPlant : theBoard->mPlants)
 		{
 			aPlant->mApp = theBoard->mApp;
 			aPlant->mBoard = theBoard;
+			if (aPlant->mOnBungeeState != NOT_ON_BUNGEE)
+			{
+				aPlant->mOnBungeeState = NOT_ON_BUNGEE;
+				auto* aBody = theBoard->mApp->ReanimationTryToGet(aPlant->mBodyReanimID);
+				if (aBody && aBody->mAnimRate == 0.1f)
+					aBody->mAnimRate = 12.0f;
+			}
 			if (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_MARIGOLD || aPlant->mSeedType == SEED_TWINSUNFLOWER)
 				aPlant->mLaunchRate = GetPlantDefinition(aPlant->mSeedType).mLaunchRate;
 			if (aPlant->mIsAsleep && (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_SEASHROOM ||
@@ -3398,10 +3579,27 @@ static void FixBoardAfterLoad(Board* theBoard)
 		}
 	}
 	{
+		std::unordered_set<ZombieID> aCarriedZombies;
 		for (Zombie* aZombie : theBoard->mZombies)
 		{
 			aZombie->mApp = theBoard->mApp;
 			aZombie->mBoard = theBoard;
+			if (aZombie->mZombieType == ZOMBIE_BUNGEE)
+			{
+				aZombie->mTargetPlantID = PLANTID_NULL;
+				if (aZombie->mBungeePayloadID == ZOMBIEID_NULL)
+				{
+					auto* aLegacyPayload = theBoard->ZombieTryToGet(aZombie->mRelatedZombieID);
+					if (aLegacyPayload && aLegacyPayload->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
+					{
+						aZombie->mBungeePayloadID = aZombie->mRelatedZombieID;
+						aZombie->mRelatedZombieID = ZOMBIEID_NULL;
+						aLegacyPayload->mAirdropped = true;
+					}
+				}
+				if (aZombie->GetBungeePayload())
+					aCarriedZombies.insert(aZombie->mBungeePayloadID);
+			}
 			aZombie->MigrateLegacyElementSlot();
 			for (auto& aSlot : aZombie->mElementSlots)
 			{
@@ -3514,6 +3712,17 @@ static void FixBoardAfterLoad(Board* theBoard)
 			default:
 				break;
 			}
+		}
+		// Older saves could lose the carrier's link when it was hit by butter.
+		for (auto* aZombie : theBoard->mZombies)
+		{
+			if (aZombie->mDead || aZombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED ||
+				aCarriedZombies.contains(theBoard->ZombieGetID(aZombie)))
+				continue;
+			aZombie->mAirdropped = true;
+			aZombie->mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			aZombie->StartWalkAnim(0);
+			aZombie->UpdateReanim();
 		}
 	}
 	{

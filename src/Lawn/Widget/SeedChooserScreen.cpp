@@ -492,6 +492,55 @@ void SeedChooserScreen::BeginRelayAugment()
 	}
 	RollRelayAugmentReplacements();
 	QueueRelayAugment(RelayClient::AugmentStatus::Choosing);
+	if (mBoard->IsCoopHost())
+	{
+		++mCoopVoteRevision;
+		mCoopVotes.fill(-1);
+		mCoopVoteDeadline = SDL_GetTicks() + 20000;
+	}
+}
+
+void SeedChooserScreen::FillCoopVoteHud(RelayCoop::DualHudState& theHud) const
+{
+	if (!mCoopVoteDeadline || mRelayOpeningStage != RelayOpeningStage::Perk)
+		return;
+	theHud.voteRevision = mCoopVoteRevision;
+	theHud.voteRemainingMs = static_cast<uint32_t>(mCoopVoteDeadline - std::min<uint64_t>(mCoopVoteDeadline, SDL_GetTicks()));
+	theHud.p1Vote = static_cast<uint8_t>(mCoopVotes[0]);
+	theHud.p2Vote = static_cast<uint8_t>(mCoopVotes[1]);
+	for (const auto* option : mRelayPerkOptions)
+		if (option)
+			theHud.voteOptions.emplace_back(option->id);
+}
+
+RelayCoop::Result SeedChooserScreen::ApplyCoopPerkVote(std::string_view thePayload)
+{
+	using namespace RelayCoop;
+	if (thePayload.size() != 6)
+		return Result::Unsupported;
+	if (!mBoard->IsCoopHost() || !mCoopVoteDeadline || mRelayOpeningStage != RelayOpeningStage::Perk ||
+		ReadLE<uint32_t>(thePayload.substr(1)) != mCoopVoteRevision || SDL_GetTicks() >= mCoopVoteDeadline)
+		return Result::StalePhase;
+	const auto option = static_cast<uint8_t>(thePayload[5]);
+	if (option >= mRelayPerkOptions.size() || !mRelayPerkOptions[option])
+		return Result::InvalidTarget;
+	mCoopVotes[1] = option;
+	ResolveCoopVote(false);
+	MarkDirty();
+	return Result::Applied;
+}
+
+void SeedChooserScreen::ResolveCoopVote(bool theDeadline)
+{
+	const auto [p1, p2] = mCoopVotes;
+	const int winner = RelayCoop::ResolvePerkVote(p1, p2, !mBoard->CoopPartnerTakeover(), theDeadline,
+		RelayOpeningOptionCount(), [](int count) { return Rand(count); });
+	if (winner < 0)
+		return;
+
+	mCoopVoteDeadline = 0;
+	mRelaySelectedPerk = mRelayPerkOptions[winner];
+	FinishRelayAugment(RelayClient::AugmentStatus::Selected);
 }
 
 void SeedChooserScreen::QueueRelayAugment(RelayClient::AugmentStatus theStatus)
@@ -663,7 +712,8 @@ void SeedChooserScreen::BeginRelayLoadout()
 		ShowRelayReady();
 		return;
 	}
-	if (!HasSeedForChooser(SEED_IMITATER) && mRelayOwnedSeeds.size() + aTemporarySeed <= static_cast<size_t>(aBank.mNumPackets))
+	if (!mBoard->IsCoopHost() && !HasSeedForChooser(SEED_IMITATER) &&
+		mRelayOwnedSeeds.size() + aTemporarySeed <= static_cast<size_t>(aBank.mNumPackets))
 	{
 		int aSlot = 0;
 		for (const auto aSeed : mRelayOwnedSeeds)
@@ -685,12 +735,158 @@ void SeedChooserScreen::BeginRelayLoadout()
 	mStartButton->SetLabel(mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
 	PlaceRelayLockedSeed();
 	UpdateImitaterButton();
+	if (mBoard->IsCoopHost())
+		++mCoopLoadoutRevision;
+}
+
+int SeedChooserScreen::CoopFreeSlot(int theOperator)
+{
+	for (int i = theOperator; i < mBoard->mSeedBank->mNumPackets; i += 2)
+		if (FindSeedInBank(i) == SEED_NONE)
+			return i;
+	return -1;
+}
+
+bool SeedChooserScreen::CoopCanReady(int theOperator) const
+{
+	const int slots = mBoard->mSeedBank->mNumPackets;
+	const int quota = (slots + 1 - theOperator) / 2;
+	const auto count = std::ranges::count_if(std::span(mChosenSeeds).first(NUM_SEEDS_IN_CHOOSER), [theOperator](const ChosenSeed& card) {
+		return card.mSeedState == SEED_IN_BANK && card.mSeedIndexInBank % 2 == theOperator;
+	});
+	return count == quota;
+}
+
+RelayCoop::Result SeedChooserScreen::ChooseCoopCard(SeedType theSeed, SeedType theImitater, int theOperator)
+{
+	using RelayCoop::Result;
+	if (mRelayOpeningStage != RelayOpeningStage::Equip || (mCoopReadyMask & (1 << theOperator)))
+		return Result::NotReady;
+	if (theSeed < SEED_PEASHOOTER || theSeed >= NUM_SEEDS_IN_CHOOSER || !HasSeedForChooser(theSeed) ||
+		SeedNotAllowedToPick(theSeed))
+		return Result::InvalidTarget;
+	const auto effective = theSeed == SEED_IMITATER ? theImitater : theSeed;
+	if (effective < SEED_PEASHOOTER || effective >= SEED_IMITATER ||
+		(theSeed == SEED_IMITATER && (!HasSeedForChooser(effective) || SeedNotAllowedToPick(effective))))
+		return Result::InvalidTarget;
+
+	for (const auto& card : std::span(mChosenSeeds).first(NUM_SEEDS_IN_CHOOSER))
+	{
+		if (card.mSeedState == SEED_IN_BANK && (card.mSeedType == theSeed ||
+			(card.mSeedType == SEED_IMITATER ? card.mImitaterType : card.mSeedType) == effective))
+			return Result::CardAlreadyChosen;
+	}
+	const int slot = CoopFreeSlot(theOperator);
+	if (slot < 0)
+		return Result::NotReady;
+
+	auto& chosen = mChosenSeeds[theSeed];
+	chosen.mImitaterType = theSeed == SEED_IMITATER ? theImitater : SEED_NONE;
+	chosen.mSeedIndexInBank = slot;
+	chosen.mSeedState = SEED_IN_BANK;
+	GetSeedPositionInBank(slot, chosen.mX, chosen.mY);
+	++mSeedsInBank;
+	++mCoopLoadoutRevision;
+	UpdateImitaterButton();
+	MarkDirty();
+	return Result::Applied;
+}
+
+RelayCoop::Result SeedChooserScreen::RemoveCoopCard(SeedType theSeed, int theOperator)
+{
+	using RelayCoop::Result;
+	if (mRelayOpeningStage != RelayOpeningStage::Equip || (mCoopReadyMask & (1 << theOperator)))
+		return Result::NotReady;
+	if (theSeed < SEED_PEASHOOTER || theSeed >= NUM_SEEDS_IN_CHOOSER || theSeed == mRelayLockedSeed)
+		return Result::InvalidTarget;
+	auto& chosen = mChosenSeeds[theSeed];
+	if (chosen.mSeedState != SEED_IN_BANK || chosen.mSeedIndexInBank % 2 != theOperator)
+		return Result::WrongOwner;
+	chosen.mSeedState = theSeed == SEED_IMITATER ? SEED_PACKET_HIDDEN : SEED_IN_CHOOSER;
+	chosen.mImitaterType = SEED_NONE;
+	GetSeedPositionInChooser(theSeed, chosen.mX, chosen.mY);
+	--mSeedsInBank;
+	++mCoopLoadoutRevision;
+	UpdateImitaterButton();
+	MarkDirty();
+	return Result::Applied;
+}
+
+RelayCoop::Result SeedChooserScreen::ApplyCoopLoadoutInput(std::string_view thePayload)
+{
+	using namespace RelayCoop;
+	if (thePayload.size() < 5 || !mBoard->IsCoopHost())
+		return Result::Unsupported;
+	if (mRelayOpeningStage != RelayOpeningStage::Equip || ReadLE<uint32_t>(thePayload.substr(1)) != mCoopLoadoutRevision)
+		return Result::StalePhase;
+	switch (static_cast<InputAction>(thePayload[0]))
+	{
+	case InputAction::ChooseCard:
+		if (thePayload.size() == 7)
+			return ChooseCoopCard(static_cast<SeedType>(static_cast<uint8_t>(thePayload[5])),
+				static_cast<SeedType>(static_cast<uint8_t>(thePayload[6])), 1);
+		break;
+	case InputAction::RemoveCard:
+		if (thePayload.size() == 6)
+			return RemoveCoopCard(static_cast<SeedType>(static_cast<uint8_t>(thePayload[5])), 1);
+		break;
+	case InputAction::Ready:
+		if (thePayload.size() != 6 || (thePayload[5] != 0 && thePayload[5] != 1))
+			break;
+		if (thePayload[5] && !CoopCanReady(1))
+			return Result::NotReady;
+		mCoopReadyMask = static_cast<uint8_t>((mCoopReadyMask & 1) | (thePayload[5] ? 2 : 0));
+		++mCoopLoadoutRevision;
+		return Result::Applied;
+	default:
+		break;
+	}
+	return Result::Unsupported;
+}
+
+void SeedChooserScreen::FillCoopLoadoutHud(RelayCoop::DualHudState& theHud)
+{
+	if (mRelayOpeningStage != RelayOpeningStage::Equip)
+		return;
+	theHud.loadoutRevision = mCoopLoadoutRevision;
+	theHud.readyMask = mCoopReadyMask;
+	for (const auto seed : mRelayOwnedSeeds)
+		theHud.seedPool.push_back(static_cast<uint8_t>(seed));
+	if (mRelayLockedSeed != SEED_NONE && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end())
+		theHud.seedPool.push_back(static_cast<uint8_t>(mRelayLockedSeed));
+	for (auto& slot : theHud.slots)
+	{
+		const auto seed = FindSeedInBank(slot.slotId);
+		slot.seed = static_cast<uint8_t>(seed);
+		slot.imitater = static_cast<uint8_t>(seed == SEED_IMITATER ? mChosenSeeds[seed].mImitaterType : SEED_NONE);
+		slot.flags = seed != SEED_NONE && seed == mRelayLockedSeed ? 8 : 0;
+	}
+}
+
+void SeedChooserScreen::ConfirmCoopLoadout()
+{
+	if (mRelayOpeningStage != RelayOpeningStage::Equip || mCoopReadyMask != 3 ||
+		!mRelayDraftPending.empty() || !CanChooseRelayOpeningOption() ||
+		(!mBoard->mCoopPartnerStars && !mBoard->CoopPartnerTakeover()))
+		return;
+	auto& bank = *mBoard->mSeedBank;
+	for (int i = 0; i < bank.mNumPackets; ++i)
+	{
+		const auto seed = FindSeedInBank(i);
+		bank.mSeedPackets[i].SetPacketType(seed, seed == SEED_IMITATER ? mChosenSeeds[seed].mImitaterType : SEED_NONE);
+	}
+	ShowRelayReady();
+	mRelayLoadoutSendAt = 0;
+	SyncRelayLoadoutPreview();
+	mApp->ConfirmRelayReady();
 }
 
 bool SeedChooserScreen::CanConfirmRelayLoadout() const
 {
 	if (mRelayOpeningStage != RelayOpeningStage::Equip || mSeedsInFlight != 0)
 		return false;
+	if (mBoard->IsCoopHost())
+		return (mCoopReadyMask & 1) || CoopCanReady(0);
 
 	int aRequiredSeeds = static_cast<int>(mRelayOwnedSeeds.size());
 	if (mRelayLockedSeed != SEED_NONE && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end())
@@ -713,6 +909,8 @@ void SeedChooserScreen::ShowRelayReady()
 
 void SeedChooserScreen::ReopenRelayLoadout()
 {
+	mCoopReadyMask = 0;
+	++mCoopLoadoutRevision;
 	mRelayOpeningStage = RelayOpeningStage::Equip;
 	mStartButton->SetLabel(mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
 	mStartButton->mDrawStoneButton = false;
@@ -868,6 +1066,11 @@ void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayAugmentRefreshCosts) - 1));
 		RollRelayAugmentReplacements();
 		QueueRelayAugment(RelayClient::AugmentStatus::Choosing);
+		if (mCoopVoteDeadline)
+		{
+			++mCoopVoteRevision;
+			mCoopVotes.fill(-1);
+		}
 	}
 	else
 	{
@@ -908,6 +1111,15 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	case RelayOpeningStage::Perk:
 		if (mRelayPerkQuality == RelayPerkQuality::None)
 			return;
+		if (mBoard->IsCoopHost())
+		{
+			if (!aFooter && mCoopVoteDeadline && SDL_GetTicks() < mCoopVoteDeadline)
+			{
+				mCoopVotes[0] = theOption;
+				ResolveCoopVote(false);
+			}
+			break;
+		}
 		mRelaySelectedPerk = aFooter ? nullptr : mRelayPerkOptions[theOption];
 		FinishRelayAugment(aFooter ? RelayClient::AugmentStatus::Skipped : RelayClient::AugmentStatus::Selected);
 		break;
@@ -1019,6 +1231,12 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		{
 			DrawRelayAugmentCard(g, mApp, aCard, *mRelayPerkOptions[i], mRelayPerkQuality,
 				aHovered == i, aHovered == i && mRelayPressedOption == i);
+			if (mCoopVoteDeadline)
+			{
+				const auto votes = std::string(mCoopVotes[0] == i ? "1P " : "") + (mCoopVotes[1] == i ? "2P" : "");
+				PvzpDrawString(g, votes, aCard.mX + aCard.mWidth / 2, aCard.mY + aCard.mHeight - 10,
+					FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
+			}
 		}
 		else
 		{
@@ -1069,6 +1287,12 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	const Rect aFooter = RelayOpeningFooterRect(mWidth);
 	if (!aStatus.empty())
 		PvzpDrawString(g, aStatus, aCenter, aFooter.mY + 29, FONT_DWARVENTODCRAFT15, aText, DS_ALIGN_CENTER);
+	else if (mCoopVoteDeadline)
+	{
+		const auto now = SDL_GetTicks();
+		PvzpDrawString(g, std::to_string((mCoopVoteDeadline - std::min<uint64_t>(now, mCoopVoteDeadline) + 999) / 1000),
+			aCenter, aFooter.mY + 29, FONT_DWARVENTODCRAFT15, aText, DS_ALIGN_CENTER);
+	}
 	else if (mRelayOpeningStage != RelayOpeningStage::Plant)
 	{
 		DrawStoneButton(g, aFooter.mX, aFooter.mY, aFooter.mWidth, aFooter.mHeight,
@@ -1678,6 +1902,12 @@ void SeedChooserScreen::Draw(Graphics* g)
 				mBoard->mSeedBank->mSeedPackets[aChosenSeed.mSeedIndexInBank].MagazineCapacity() == 2;
 			DrawSeedPacket(g, aPosX, aPosY, aChosenSeed.mSeedType, aChosenSeed.mImitaterType,
 				0, aGrayed ? 115 : 255, true, false, 0, -1, aMagazine);
+			if (mBoard->IsCoopHost() && aSeedState == SEED_IN_BANK)
+			{
+				const auto owner = RelayCoop::SlotOwner(aChosenSeed.mSeedIndexInBank);
+				PvzpDrawString(g, owner == RelayCoop::Role::P1 ? "1P" : "2P", aPosX + 3,
+					aPosY + 14, FONT_BRIANNETOD12, Color::White, DS_ALIGN_LEFT);
+			}
 			if (aMagazine)
 				DrawMagazineDetails(g, aPosX, aPosY, 0, 0, 0, 0);
 		}
@@ -1836,6 +2066,10 @@ void SeedChooserScreen::Update()
 	mLastMouseY = mApp->mWidgetManager->mLastMouseY;
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (mCoopVoteDeadline)
+			ResolveCoopVote(SDL_GetTicks() >= mCoopVoteDeadline);
+		if (mBoard->IsCoopHost())
+			ConfirmCoopLoadout();
 		if (!mTransmutationRewards.empty() && mTransmutationTicks < TransmutationDuration)
 			++mTransmutationTicks;
 		if (mRelayOpeningStage == RelayOpeningStage::Perk && mRelayPerkQuality == RelayPerkQuality::None)
@@ -1899,6 +2133,9 @@ void SeedChooserScreen::Update()
 		if (mRelayOpeningStage == RelayOpeningStage::Ready)
 			mStartButton->SetLabel(mApp->IsRelayReady() || mRelayCancelReadyPending
 				? mApp->GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : mApp->GetString("RELAY_ROOM_READY", "Ready"));
+		else if (mRelayOpeningStage == RelayOpeningStage::Equip && mBoard->IsCoopHost())
+			mStartButton->SetLabel(mCoopReadyMask & 1 ? mApp->GetString("RELAY_ROOM_UNREADY", "Cancel Ready")
+				: mApp->GetString("RELAY_MATCH_PICK_CONFIRM", "Confirm"));
 		EnableStartButton(CanCancelRelayReady() || (CanChooseRelayOpeningOption() &&
 			((mRelayOpeningStage == RelayOpeningStage::Ready && mRelayDraftPending.empty()) || CanConfirmRelayLoadout())));
 	}
@@ -2021,6 +2258,16 @@ void SeedChooserScreen::OnStartButton()
 		}
 		if (!CanConfirmRelayLoadout())
 			return;
+		if (mBoard->IsCoopHost())
+		{
+			if (mBoard->CoopPartnerTakeover() && CoopCanReady(0) && CoopCanReady(1))
+				mCoopReadyMask = 3;
+			else
+				mCoopReadyMask ^= 1;
+			++mCoopLoadoutRevision;
+			ConfirmCoopLoadout();
+			return;
+		}
 		SeedBank& aBank = *mBoard->mSeedBank;
 		for (int i = 0; i < aBank.mNumPackets; ++i)
 		{
@@ -2220,6 +2467,13 @@ void SeedChooserScreen::EnableStartButton(bool theEnabled)
 
 void SeedChooserScreen::ClickedSeedInBank(ChosenSeed& theChosenSeed)
 {
+	if (mBoard->IsCoopHost())
+	{
+		const int owner = theChosenSeed.mSeedIndexInBank % 2;
+		if (owner == 0 || mBoard->CoopPartnerTakeover())
+			RemoveCoopCard(theChosenSeed.mSeedType, owner);
+		return;
+	}
 	if (theChosenSeed.mSeedType == mRelayLockedSeed)
 	{
 		mApp->PlaySample(Sexy::SOUND_BUZZER);
@@ -2261,6 +2515,17 @@ void SeedChooserScreen::ClickedSeedInBank(ChosenSeed& theChosenSeed)
 
 void SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
 {
+	if (mBoard->IsCoopHost())
+	{
+		const int owner = mBoard->CoopPartnerTakeover() && CoopFreeSlot(0) < 0 ? 1 : 0;
+		if (ChooseCoopCard(theChosenSeed.mSeedType, theChosenSeed.mImitaterType, owner) != RelayCoop::Result::Applied)
+		{
+			if (theChosenSeed.mSeedType == SEED_IMITATER && theChosenSeed.mSeedState != SEED_IN_BANK)
+				theChosenSeed.mSeedState = SEED_PACKET_HIDDEN;
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+		}
+		return;
+	}
 	if (mSeedsInBank == mBoard->mSeedBank->mNumPackets)
 		return;
 

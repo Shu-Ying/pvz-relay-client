@@ -6,9 +6,11 @@
 #include <string>
 #include <string_view>
 #include "PlantStatusView.h"
+#include "RelayCoopFrameMath.h"
 #include "RelayPerks.h"
 
 class Board;
+class LawnApp;
 enum FoleyType : int32_t;
 
 namespace Sexy
@@ -19,11 +21,47 @@ class Graphics;
 namespace RelaySpectatorView
 {
 struct Frame;
+struct CoopCaptureData;
+struct CoopRenderData;
 
 struct Snapshot
 {
     std::shared_ptr<const Frame> frame;
 };
+
+struct CoopPackStats
+{
+    uint16_t truncatedCritical = 0;
+    uint16_t truncatedDecorative = 0;
+    size_t rawBytes = 0;
+    size_t encodedBytes = 0;
+};
+
+struct CoopRawFrame
+{
+    uint64_t boardEpoch = 0;
+    uint32_t hostTick = 0;
+    uint32_t frameSeq = 0;
+    std::vector<RelayCoopFrame::HotspotEntry> hotspots;
+    std::vector<RelayCoopFrame::AudioEvent> audio;
+    std::shared_ptr<const CoopCaptureData> capture;
+};
+
+struct CoopFrame
+{
+    uint64_t boardEpoch = 0;
+    uint32_t hostTick = 0;
+    uint32_t frameSeq = 0;
+    uint64_t receivedAtMs = 0;
+    uint16_t truncatedCritical = 0;
+    uint16_t truncatedDecorative = 0;
+    std::vector<RelayCoopFrame::HotspotEntry> hotspots;
+    std::vector<RelayCoopFrame::AudioEvent> audio;
+    std::shared_ptr<const CoopRenderData> render;
+};
+
+inline constexpr uint8_t CoopVersion = 1;
+inline constexpr size_t MaxCoopPayloadBytes = 32936;
 
 enum class DecodeResult { Success, Invalid, VersionMismatch };
 
@@ -43,4 +81,22 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot);
 std::span<const PlantStatusView::PlantEntry> PlantStatuses(const Snapshot& snapshot);
 std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot);
 void Draw(Board& board, Sexy::Graphics* graphics, const Snapshot& snapshot);
+
+CoopRawFrame CaptureCoopRaw(
+    Board& board,
+    uint64_t boardEpoch,
+    uint32_t frameSeq,
+    std::span<const RelayCoopFrame::AudioEvent> audio);
+std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats = nullptr);
+DecodeResult DecodeCoop(std::string_view payload, uint64_t receivedAtMs, CoopFrame& outFrame);
+void DrawCoop(
+    LawnApp& app,
+    Sexy::Graphics* graphics,
+    const CoopFrame* prevFrame,
+    const CoopFrame& currFrame,
+    uint64_t nowMs,
+    double renderDelayMs,
+    bool* outClamped = nullptr);
+void ResetRendererCache();
+void StopCoopLoopingAudio(LawnApp& app);
 }

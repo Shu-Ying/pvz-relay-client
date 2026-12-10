@@ -22,6 +22,7 @@ public:
 	void Draw(Graphics* g) override;
 	void Update() override;
 	void ButtonDepress(int theId) override;
+	void MouseDown(int x, int y, int theClickCount) override;
 	void KeyDown(KeyCode theKey) override;
 	void KeyDown(KeyCode theKey, bool theIsRepeat) override;
 	void BeginRoomConnection(bool theHost);
@@ -68,6 +69,7 @@ private:
 	std::unique_ptr<LawnStoneButton> mOtherSeatActionButton;
 	std::array<std::unique_ptr<LawnStoneButton>, RoomRowCount> mRoomRows;
 	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mSeatButtons;
+	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mCoopAvatarButtons;
 	std::vector<RoomListing> mRooms;
 	std::string mSelectedRoomId;
 	std::string mSelectedRoomAddress;

@@ -11,7 +11,6 @@ struct ParsedGameConfig;
 extern "C" ParsedGameConfig* pvz_game_config_open(const void*, std::size_t, const char*);
 extern "C" void pvz_game_config_free(ParsedGameConfig*);
 extern "C" std::uint8_t pvz_game_config_element_resistance_enabled(const ParsedGameConfig*, std::uint8_t);
-extern "C" int pvz_game_config_seat_opening_sun(const ParsedGameConfig*, std::size_t);
 extern "C" double pvz_game_config_number(const ParsedGameConfig*, const char*, std::size_t, double, double, double, std::uint8_t);
 #endif
 
@@ -98,16 +97,6 @@ bool ElementResistanceEnabled(int difficulty)
 		pvz_game_config_element_resistance_enabled(gConfig.get(), static_cast<std::uint8_t>(difficulty)) != 0;
 #else
 	return difficulty == 2 || difficulty == 3;
-#endif
-}
-
-int SeatOpeningSun(std::size_t seatIndex)
-{
-#ifdef PVZ_RELAY_ONLINE
-	return pvz_game_config_seat_opening_sun(gConfig.get(), seatIndex);
-#else
-	constexpr int bonuses[] = {0, 15, 20, 25};
-	return 50 + bonuses[std::min(seatIndex, std::size_t{3})];
 #endif
 }
 

@@ -4,6 +4,9 @@
 #endif
 
 #include "RelayTransport.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <string>
 
 #ifdef _WIN32
@@ -29,6 +32,7 @@ public:
 		if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
 			return false;
 		mWinsock = true;
+		mHost = host;
 		mAddress.sin_family = AF_INET;
 		mAddress.sin_port = htons(static_cast<unsigned short>(port));
 		return inet_pton(AF_INET, std::string(host).c_str(), &mAddress.sin_addr) == 1;
@@ -58,6 +62,13 @@ public:
 	}
 
 	bool IsActive() const override { return mSocket != INVALID_SOCKET; }
+	std::unique_ptr<RelayCoop::Channel> OpenCoop(bool frame, std::string_view room, std::string_view ticket, unsigned short port) override;
+
+	void StartCoopUdp(unsigned short port)
+	{
+		mUdpOnly = true;
+		SetSpectatorPort(port);
+	}
 
 	std::size_t Poll(std::span<char> buffer) override
 	{
@@ -120,7 +131,7 @@ public:
 
 	bool SendSpectator(std::string_view packet) override
 	{
-		if (!IsActive() || !mSpectatorPort)
+		if ((!IsActive() && !mUdpOnly) || !mSpectatorPort)
 			return false;
 		if (mSpectatorSocket == INVALID_SOCKET)
 		{
@@ -164,6 +175,8 @@ public:
 	}
 
 private:
+	std::string mHost;
+	bool mUdpOnly = false;
 	sockaddr_in mAddress{};
 	SOCKET mSocket = INVALID_SOCKET;
 	SOCKET mSpectatorSocket = INVALID_SOCKET;
@@ -172,6 +185,212 @@ private:
 	bool mConnecting = false;
 	std::string mOutgoing;
 };
+
+class LanCoopChannel final : public RelayCoop::Channel
+{
+	using Clock = std::chrono::steady_clock;
+	static constexpr size_t TokenBytes = 16;
+	static constexpr size_t DatagramBytes = 1200;
+	static constexpr size_t FragmentHeader = 23;
+	static constexpr size_t FragmentBytes = DatagramBytes - FragmentHeader;
+	static constexpr size_t FragmentLimit = 28;
+
+public:
+	LanCoopChannel(std::unique_ptr<TcpRelayTransport> transport, bool frame, std::string ticket)
+		: mTransport(std::move(transport)), mFrame(frame), mToken(std::move(ticket)),
+		mDeadline(Clock::now() + std::chrono::seconds(5)) {}
+
+	bool Active() const override
+	{
+		return mFrame ? Clock::now() < mDeadline : mTransport->IsActive() && (mGeneration || Clock::now() < mDeadline);
+	}
+	uint64_t Generation() const override { return mGeneration; }
+
+	bool Send(std::string_view bytes) override
+	{
+		if (!Active() || !mGeneration || bytes.empty())
+			return false;
+		if (mFrame)
+		{
+			if (bytes.size() > RelayCoop::MaxFrameBytes)
+				return false;
+			mLatestUpload.assign(bytes);
+			return true;
+		}
+		if (bytes.size() > RelayCoop::MaxControlBytes)
+			return false;
+		std::string packet;
+		RelayCoop::AppendLE(packet, static_cast<uint32_t>(bytes.size()));
+		packet.append(bytes);
+		if (mTransport->TrySend(packet) == RelayTransport::SendResult::Queued)
+			return true;
+		mTransport->Close();
+		return false;
+	}
+
+	size_t Poll(std::span<char> bytes) override
+	{
+		return mFrame ? PollFrame(bytes) : PollControl(bytes);
+	}
+
+private:
+	size_t PollControl(std::span<char> bytes)
+	{
+		std::array<char, RelayCoop::MaxControlBytes + 4> buffer{};
+		const auto now = Clock::now();
+		if (mGeneration && now >= mHeartbeat)
+		{
+			mTransport->TrySend(std::string_view("\0\0\0\0", 4));
+			mHeartbeat = now + std::chrono::seconds(2);
+		}
+		if (mRead.size() < buffer.size() + 13)
+			mRead.append(buffer.data(), mTransport->Poll(buffer));
+		if (!mGeneration)
+		{
+			if (mRead.size() < 13)
+				return 0;
+			if (mRead[0] != RelayCoop::Version || !(RelayCoop::ReadLE<uint32_t>(std::string_view(mRead).substr(1)) & RelayCoop::Capabilities))
+			{
+				mTransport->Close();
+				return 0;
+			}
+			mGeneration = RelayCoop::ReadLE<uint64_t>(std::string_view(mRead).substr(5));
+			mRead.erase(0, 13);
+			if (!mGeneration)
+			{
+				mTransport->Close();
+				return 0;
+			}
+		}
+		if (mRead.size() < 4)
+			return 0;
+		const auto length = RelayCoop::ReadLE<uint32_t>(mRead);
+		if (length < RelayCoop::HeaderBytes || length > RelayCoop::MaxControlBytes || length > bytes.size())
+		{
+			mTransport->Close();
+			return 0;
+		}
+		if (mRead.size() < length + 4)
+			return 0;
+		std::copy_n(mRead.data() + 4, length, bytes.data());
+		mRead.erase(0, length + 4);
+		return length;
+	}
+
+	size_t PollFrame(std::span<char> bytes)
+	{
+		const auto now = Clock::now();
+		if (now >= mHeartbeat)
+		{
+			mTransport->SendSpectator(std::string(1, '\4') + mToken);
+			mHeartbeat = now + std::chrono::milliseconds(500);
+		}
+		std::array<char, DatagramBytes + 1> buffer{};
+		std::string latest;
+		for (int i = 0; i < 32; ++i)
+		{
+			const auto count = mTransport->PollSpectator(buffer);
+			if (count == 0)
+				break;
+			const std::string_view packet(buffer.data(), count);
+			if (count < TokenBytes + 1 || count > DatagramBytes || packet.substr(1, TokenBytes) != mToken)
+				continue;
+			if (packet[0] == 6 && count == TokenBytes + 1)
+			{
+				mDeadline = now + std::chrono::seconds(4);
+				mGeneration = 1;
+				continue;
+			}
+			if (packet[0] != 7 || count <= FragmentHeader)
+				continue;
+			const uint32_t sequence = RelayCoop::ReadLE<uint32_t>(packet.substr(17));
+			const size_t index = static_cast<unsigned char>(packet[21]);
+			const size_t parts = static_cast<unsigned char>(packet[22]);
+			if (!sequence || sequence < mSequence || sequence == mCompleted || index >= parts || parts > FragmentLimit ||
+				(index + 1 < parts && count != DatagramBytes))
+				continue;
+			if (sequence != mSequence)
+			{
+				mSequence = sequence;
+				mParts = parts;
+				mReceived = 0;
+				mFragments = {};
+			}
+			if (parts != mParts || !mFragments[index].empty())
+				continue;
+			mFragments[index] = packet.substr(FragmentHeader);
+			if (++mReceived == parts)
+			{
+				latest.clear();
+				for (size_t j = 0; j < parts; ++j)
+					latest += mFragments[j];
+				mCompleted = sequence;
+			}
+		}
+		for (int i = 0; mGeneration && i < 8; ++i)
+		{
+			if (mUpload.empty())
+			{
+				if (mLatestUpload.size() < 21)
+					break;
+				mUpload.swap(mLatestUpload);
+				mOffset = 0;
+			}
+			const auto length = std::min(FragmentBytes, mUpload.size() - mOffset);
+			auto packet = std::string(1, '\5') + mToken + mUpload.substr(16, 4);
+			packet.push_back(static_cast<char>(mOffset / FragmentBytes));
+			packet.push_back(static_cast<char>((mUpload.size() + FragmentBytes - 1) / FragmentBytes));
+			packet.append(mUpload, mOffset, length);
+			mOffset += length;
+			if (!mTransport->SendSpectator(packet) || mOffset == mUpload.size())
+				mUpload.clear();
+		}
+		if (latest.size() > bytes.size())
+			return 0;
+		std::copy(latest.begin(), latest.end(), bytes.begin());
+		return latest.size();
+	}
+
+	std::unique_ptr<TcpRelayTransport> mTransport;
+	bool mFrame;
+	std::string mToken;
+	Clock::time_point mDeadline, mHeartbeat{};
+	uint64_t mGeneration = 0;
+	std::string mRead, mUpload, mLatestUpload;
+	size_t mOffset = 0, mParts = 0, mReceived = 0;
+	uint32_t mSequence = 0, mCompleted = 0;
+	std::array<std::string, FragmentLimit> mFragments;
+};
+
+std::unique_ptr<RelayCoop::Channel> TcpRelayTransport::OpenCoop(
+	bool frame, std::string_view, std::string_view ticket, unsigned short port)
+{
+	auto transport = std::make_unique<TcpRelayTransport>();
+	if (!transport->SetAddress(mHost, ntohs(mAddress.sin_port)) || ticket.size() != 32)
+		return {};
+	std::string token;
+	if (frame)
+	{
+		if (!port)
+			return {};
+		for (size_t i = 0; i < ticket.size(); i += 2)
+		{
+			const auto value = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+			const int high = value(ticket[i]), low = value(ticket[i + 1]);
+			if (high < 0 || low < 0)
+				return {};
+			token.push_back(static_cast<char>(high * 16 + low));
+		}
+		transport->StartCoopUdp(port);
+	}
+	else
+	{
+		if (!transport->Start() ||
+			transport->TrySend("COOP_BIND 1 1 " + std::string(ticket) + "\n") != SendResult::Queued)
+			return {};
+	}
+	return std::make_unique<LanCoopChannel>(std::move(transport), frame, std::move(token));
+}
 }
 #endif
 

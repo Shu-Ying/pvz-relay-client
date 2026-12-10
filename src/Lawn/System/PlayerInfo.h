@@ -33,6 +33,7 @@ constexpr const int MAX_ZOMBATAR_HEADS = 100;
 #include "../../ConstEnums.h"
 #include "../../SexyAppFramework/Common.h"
 #include "PlantStarSave.h"
+#include "CustomMinigameSave.h"
 #include "PlantCriticalHits.h"
 
 class PottedPlant
@@ -123,12 +124,16 @@ public:
 	int                 LoadRelayAvatarId() const;
 	void                SaveRelayAvatarId(int theAvatarId) const;
 	PlantStarSave&      GetPlantStarSave();
+	uint32_t            GetCustomMinigameRecord(GameMode theGameMode) const;
+	void                IncrementCustomMinigameRecord(GameMode theGameMode);
+	void                ResetCustomMinigameRecord(GameMode theGameMode);
 	inline int          GetLevel() const { return mLevel; }
 	inline void         SetLevel(int theLevel) { mLevel = theLevel; }
 	void     ResetChallengeRecord(GameMode theGameMode);
 
 private:
 	PlantStarSave mPlantStarSave;
+	CustomMinigameSave mCustomMinigameSave;
 };
 
 #endif

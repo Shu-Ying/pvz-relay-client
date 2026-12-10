@@ -47,10 +47,32 @@ static std::string PlantStarFileName(uint32_t theProfileId)
 	return GetAppDataPath(std::format("userdata/relay-stars-{}.json", theProfileId));
 }
 
+static std::string CustomMinigameFileName(uint32_t theProfileId)
+{
+	return GetAppDataPath(std::format("userdata/custom-minigames-{}.json", theProfileId));
+}
+
 PlantStarSave& PlayerInfo::GetPlantStarSave()
 {
 	mPlantStarSave.Load(PathFromU8(PlantStarFileName(mId)));
 	return mPlantStarSave;
+}
+
+uint32_t PlayerInfo::GetCustomMinigameRecord(GameMode theGameMode) const
+{
+	return mCustomMinigameSave.GetRecord(theGameMode);
+}
+
+void PlayerInfo::IncrementCustomMinigameRecord(GameMode theGameMode)
+{
+	mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
+	mCustomMinigameSave.IncrementRecord(theGameMode);
+}
+
+void PlayerInfo::ResetCustomMinigameRecord(GameMode theGameMode)
+{
+	mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
+	mCustomMinigameSave.ResetRecord(theGameMode);
 }
 
 // Convert PottedPlant between little-endian file format and native byte order.
@@ -239,6 +261,7 @@ void PlayerInfo::LoadDetails()
 		std::string aFileName = GetAppDataPath(std::format("userdata/user{}.dat", mId));
 		if (!gSexyAppBase->ReadBufferFromFile(aFileName, &aBuffer, false))
 		{
+			mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
 			return;
 		}
 
@@ -246,6 +269,7 @@ void PlayerInfo::LoadDetails()
 		aReader.OpenMemory(aBuffer.GetDataPtr(), aBuffer.GetDataLen(), false);
 		DataSync aSync(aReader);
 		SyncDetails(aSync);
+		mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
 	}
 	catch (DataReaderException&)
 	{
@@ -256,6 +280,8 @@ void PlayerInfo::LoadDetails()
 
 bool PlayerInfo::SaveDetails(bool theAtomic)
 {
+	mCustomMinigameSave.Save();
+
 	DataWriter aWriter;
 	aWriter.OpenMemory();
 	DataSync aSync(aWriter);
@@ -307,6 +333,9 @@ void PlayerInfo::DeleteUserFiles()
 	const auto aPlantStarFile = PlantStarFileName(mId);
 	for (const auto* aSuffix : {"", ".bak", ".tmp", ".bak.tmp"})
 		gSexyAppBase->EraseFile(aPlantStarFile + aSuffix);
+	const auto aCustomMinigameFile = CustomMinigameFileName(mId);
+	for (const auto* aSuffix : {"", ".bak", ".tmp", ".bak.tmp"})
+		gSexyAppBase->EraseFile(aCustomMinigameFile + aSuffix);
 	gSexyAppBase->RegistryEraseValue(std::format("RelayAvatar.{}", mId));
 
 	for (int i = 0; i < static_cast<int>(GameMode::NUM_GAME_MODES); i++)
@@ -354,6 +383,7 @@ void PlayerInfo::Reset()
 	mZombatarHeadCount = 0;
 	mZombatarData.clear();
 	mZombatarCreatedBefore = 0;
+	mCustomMinigameSave.Reset();
 }
 
 void PlayerInfo::AddCoins(int theAmount)
@@ -364,6 +394,11 @@ void PlayerInfo::AddCoins(int theAmount)
 
 void PlayerInfo::ResetChallengeRecord(GameMode theGameMode)
 {
+	if (CustomMinigameSave::ModeToSlot(theGameMode) >= 0)
+	{
+		ResetCustomMinigameRecord(theGameMode);
+		return;
+	}
 	int aGameMode = static_cast<int>(theGameMode) - static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1);
 	PVZP_ASSERT(aGameMode >= 0 && aGameMode <= NUM_CHALLENGE_MODES);
 	mChallengeRecords[aGameMode] = 0;

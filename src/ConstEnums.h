@@ -261,7 +261,9 @@ enum DamageFlags : int32_t
 	DAMAGE_CAN_PLANT_CRIT = 11,
 	DAMAGE_AREA_OR_PIERCING = 12,
 	DAMAGE_PYRO_TICK = 13,
-	DAMAGE_SOURCE_RESOLVED = 14 // The original hit already resolved its crit and source damage multiplier.
+	DAMAGE_SOURCE_RESOLVED = 14, // The original hit already resolved its crit and source damage multiplier.
+	DAMAGE_EXACT_ARMOR_LOSS = 15, // Armor removal or synchronization with an authoritative health value.
+	DAMAGE_DANCER_SHARE = 16
 };
 enum class DamageTag : int32_t
 {
@@ -474,6 +476,11 @@ enum GameMode : int32_t
 	GAMEMODE_PUZZLE_I_ZOMBIE_ENDLESS,
 	GAMEMODE_UPSELL,
 	GAMEMODE_INTRO,
+	GAMEMODE_CHALLENGE_NEW_COLUMN,
+	GAMEMODE_CHALLENGE_SNOW_SKATING,
+	GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD,
+	GAMEMODE_CHALLENGE_RANDOM_PROJECTILES,
+	GAMEMODE_CHALLENGE_GARGANTUAR_LEGION,
 	NUM_GAME_MODES
 };
 enum GameObjectType : int32_t

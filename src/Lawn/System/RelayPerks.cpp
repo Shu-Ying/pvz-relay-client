@@ -804,9 +804,9 @@ int RelayPerkState::ProjectileSpeedBasisPoints(int theChosenSpeedPercent) const
 }
 
 int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent,
-	int theSlotReducePercent, int theChosenReducePercent, int theStageReducePercent) const
+	int theSlotReducePercent, int theChosenReducePercent, int theStageReducePercent, double theSeatReduction) const
 {
-	double aRemainingRatio = 1.0;
+	double aRemainingRatio = 1.0 - theSeatReduction;
 	for (const auto& anEntry : mHeldPerks)
 	{
 		const auto& aPerk = *anEntry.definition;
@@ -823,9 +823,10 @@ int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraRed
 		aRemainingRatio *= (100.0 - theChosenReducePercent) / 100.0;
 	if (theStageReducePercent > 0)
 		aRemainingRatio *= (100.0 - std::min(theStageReducePercent, 99)) / 100.0;
-	const int aCooldown = aRemainingRatio == 1.0 ? theBase : AttributeResolution::ResolveSeedCooldown(theBase, aRemainingRatio);
-	return thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
-		? aCooldown + RelayPerkNumber("hypno-shroom-genetic-mutation", "extraCooldownTicks", 2500, 0, 100000) : aCooldown;
+	const int aCooldown = AttributeResolution::ResolveSeedCooldown(std::max(1, theBase), aRemainingRatio);
+	const int anExtraCooldown = thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)
+		? RelayPerkNumber("hypno-shroom-genetic-mutation", "extraCooldownTicks", 2500, 0, 100000) : 0;
+	return aCooldown + std::min(anExtraCooldown, std::numeric_limits<int>::max() - aCooldown);
 }
 
 int RelayPerkState::ArmTime(int theBase, int theReducePercent) const

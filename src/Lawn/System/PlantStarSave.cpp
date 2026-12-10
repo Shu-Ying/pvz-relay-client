@@ -19,7 +19,7 @@
 namespace
 {
 namespace fs = std::filesystem;
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
 enum class ReadResult { Valid, Missing, Corrupt, Unsupported, IoError };
 
 constexpr std::string_view kPlantKeys[] = {
@@ -44,17 +44,25 @@ bool KnownStatKey(std::string_view theKey)
 	return std::ranges::find(kStatKeys, theKey) != std::end(kStatKeys);
 }
 
+bool ValidCoopRoom(std::string_view room)
+{
+	return !room.empty() && room.size() <= 128 &&
+		room.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") == std::string_view::npos;
+}
+
 class SaveReader
 {
 public:
 	explicit SaveReader(std::string_view theText) : mRest(theText) {}
 
-	ReadResult Read(PlantStarSave::Counters& theCounters, std::optional<bool>& theMaxStarsEnabled)
+	ReadResult Read(PlantStarSave::Counters& theCounters, std::optional<bool>& theMaxStarsEnabled,
+		PlantStarSave::CoopReceipts& theCoopReceipts)
 	{
 		int64_t aVersion = 0;
 		bool aHasVersion = false;
 		bool aHasCounters = false;
 		bool aHasMaxStars = false;
+		bool hasCoopReceipts = false;
 		bool aValid = true;
 		const bool aParsed = Object([&](std::string_view theKey)
 		{
@@ -81,6 +89,17 @@ public:
 					aValid = false;
 				return SkipValue(0);
 			}
+			if (theKey == "coop_receipts")
+			{
+				if (hasCoopReceipts)
+					return false;
+				hasCoopReceipts = true;
+				return Object([&](std::string_view room) {
+					int64_t batch = 0;
+					return ValidCoopRoom(room) && Integer(batch) && batch > 0 &&
+						theCoopReceipts.emplace(room, batch).second;
+				});
+			}
 			if (theKey != "counters")
 			{
 				aValid = false;
@@ -99,7 +118,7 @@ public:
 		Space();
 		if (!aParsed || !aValid || !aHasVersion || !aHasCounters || !mRest.empty() ||
 			(aVersion == 1 && theMaxStarsEnabled.has_value()) ||
-			(aVersion == 2 && !theMaxStarsEnabled.has_value()))
+			(aVersion == 2 && !theMaxStarsEnabled.has_value()) || (hasCoopReceipts && aVersion < 4))
 			return ReadResult::Corrupt;
 		mRest = mCounterText;
 		return Object([&](std::string_view thePlant)
@@ -269,7 +288,7 @@ FILE* OpenFile(const fs::path& thePath, bool theWrite)
 }
 
 ReadResult ReadFile(const fs::path& thePath, std::string& theBytes, PlantStarSave::Counters& theCounters,
-	std::optional<bool>* theMaxStarsEnabled = nullptr)
+	std::optional<bool>* theMaxStarsEnabled = nullptr, PlantStarSave::CoopReceipts* theCoopReceipts = nullptr)
 {
 	FILE* aFile = OpenFile(thePath, false);
 	if (!aFile)
@@ -291,9 +310,12 @@ ReadResult ReadFile(const fs::path& thePath, std::string& theBytes, PlantStarSav
 		return ReadResult::IoError;
 	}
 	std::optional<bool> aMaxStarsEnabled;
-	const auto aResult = SaveReader(theBytes).Read(theCounters, aMaxStarsEnabled);
+	PlantStarSave::CoopReceipts receipts;
+	const auto aResult = SaveReader(theBytes).Read(theCounters, aMaxStarsEnabled, receipts);
 	if (aResult == ReadResult::Valid && theMaxStarsEnabled)
 		*theMaxStarsEnabled = aMaxStarsEnabled;
+	if (aResult == ReadResult::Valid && theCoopReceipts)
+		theCoopReceipts->swap(receipts);
 	if (aResult == ReadResult::Unsupported)
 		PvzpLogLn("Plant star save: unsupported newer schema_version");
 	return aResult;
@@ -371,9 +393,10 @@ bool IsBlocked(ReadResult theResult)
 	return theResult == ReadResult::IoError || theResult == ReadResult::Unsupported;
 }
 
-std::string Serialize(const PlantStarSave::Counters& theCounters, std::optional<bool> theMaxStarsEnabled = std::nullopt)
+std::string Serialize(const PlantStarSave::Counters& theCounters, std::optional<bool> theMaxStarsEnabled = std::nullopt,
+	const PlantStarSave::CoopReceipts& theCoopReceipts = {})
 {
-	std::string aJson = "{\"schema_version\":" + std::to_string(kSchemaVersion);
+	std::string aJson = "{\"schema_version\":" + std::to_string(theCoopReceipts.empty() ? 3 : kSchemaVersion);
 	if (theMaxStarsEnabled.has_value())
 		aJson += *theMaxStarsEnabled ? ",\"max_stars_enabled\":true" : ",\"max_stars_enabled\":false";
 	aJson += ",\"counters\":{";
@@ -394,7 +417,21 @@ std::string Serialize(const PlantStarSave::Counters& theCounters, std::optional<
 		}
 		aJson += '}';
 	}
-	return aJson + "}}\n";
+	aJson += '}';
+	if (!theCoopReceipts.empty())
+	{
+		aJson += ",\"coop_receipts\":{";
+		bool first = true;
+		for (const auto& [room, batch] : theCoopReceipts)
+		{
+			if (!first)
+				aJson += ',';
+			first = false;
+			aJson += "\"" + room + "\":" + std::to_string(batch);
+		}
+		aJson += '}';
+	}
+	return aJson + "}\n";
 }
 }
 
@@ -406,11 +443,12 @@ void PlantStarSave::Load(const fs::path& thePath)
 	mWritable = false;
 	mDirty = false;
 	mCounters.clear();
+	mCoopReceipts.clear();
 	mMaxStarsEnabled.reset();
 
 	std::string aBytes;
 	Counters aCounters;
-	const auto aMainResult = ReadFile(mPath, aBytes, aCounters, &mMaxStarsEnabled);
+	const auto aMainResult = ReadFile(mPath, aBytes, aCounters, &mMaxStarsEnabled, &mCoopReceipts);
 	if (IsBlocked(aMainResult))
 		return;
 	if (aMainResult == ReadResult::Valid)
@@ -429,7 +467,7 @@ void PlantStarSave::Load(const fs::path& thePath)
 
 	aBytes.clear();
 	aCounters.clear();
-	const auto aBackupResult = ReadFile(WithSuffix(mPath, ".bak"), aBytes, aCounters, &mMaxStarsEnabled);
+	const auto aBackupResult = ReadFile(WithSuffix(mPath, ".bak"), aBytes, aCounters, &mMaxStarsEnabled, &mCoopReceipts);
 	if (IsBlocked(aBackupResult))
 		return;
 	mWritable = true;
@@ -484,12 +522,41 @@ bool PlantStarSave::WriteState(std::optional<bool> theMaxStarsEnabled)
 		Counters anOriginalCounters;
 		const auto anOriginalResult = ReadFile(anOriginalPath, anOriginalBytes, anOriginalCounters);
 		if (anOriginalResult != ReadResult::Valid &&
-			(anOriginalResult != ReadResult::Missing || !WriteFile(anOriginalPath, Serialize(mCounters))))
+			(anOriginalResult != ReadResult::Missing || !WriteFile(anOriginalPath, Serialize(mCounters, std::nullopt, mCoopReceipts))))
 			return false;
 	}
 	if (aMainResult == ReadResult::Valid && !WriteFile(aBackupPath, aBytes))
 		return false;
-	return WriteFile(mPath, Serialize(mCounters, theMaxStarsEnabled));
+	return WriteFile(mPath, Serialize(mCounters, theMaxStarsEnabled, mCoopReceipts));
+}
+
+bool PlantStarSave::ApplyCoopBatch(std::string_view theRoom, int64_t theBatch, const Counters& theDeltas)
+{
+	if (!mWritable || !ValidCoopRoom(theRoom) || theBatch <= 0)
+		return false;
+	const std::string room(theRoom);
+	const auto receipt = mCoopReceipts.find(room);
+	if (receipt != mCoopReceipts.end() && receipt->second >= theBatch)
+		return true;
+	const auto previousBatch = receipt == mCoopReceipts.end() ? 0 : receipt->second;
+	auto previousCounters = mCounters;
+	const bool wasDirty = mDirty;
+	for (const auto& [plant, stats] : theDeltas)
+		for (const auto& [stat, delta] : stats)
+			RecordStat(plant, stat, delta);
+	mCoopReceipts[room] = theBatch;
+	if (WriteState(mMaxStarsEnabled))
+	{
+		mDirty = false;
+		return true;
+	}
+	mCounters.swap(previousCounters);
+	if (previousBatch)
+		mCoopReceipts[room] = previousBatch;
+	else
+		mCoopReceipts.erase(room);
+	mDirty = wasDirty;
+	return false;
 }
 
 void PlantStarSave::RecordStat(std::string_view thePlant, std::string_view theStat, int64_t theAmount)

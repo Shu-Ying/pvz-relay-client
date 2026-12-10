@@ -930,7 +930,7 @@ void CutScene::StartLevelIntro()
 		}
 		else
 		{
-			aHouseMessage = mApp->GetCurrentChallengeDef().mChallengeName;
+			aHouseMessage = mApp->GetChallengeDisplayName(mApp->mGameMode);
 		}
 	}
 
@@ -1389,7 +1389,7 @@ void CutScene::StartAugmentTestIntro()
 
 bool CutScene::AdvanceMutatorReveal()
 {
-	if (mMutatorRevealTicks >= MutatorRevealEndTick ||
+	if (!mApp->UsesRelayCombatRules() || mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
 			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator()))

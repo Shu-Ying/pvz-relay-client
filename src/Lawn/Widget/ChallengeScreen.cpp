@@ -108,7 +108,307 @@ constinit const ChallengeDefinition gChallengeDefs[NUM_CHALLENGE_MODES] = {
 	{ .mChallengeMode = GameMode::GAMEMODE_PUZZLE_I_ZOMBIE_9, .mChallengeIconIndex = 11, .mPage = ChallengePage::CHALLENGE_PAGE_PUZZLE, .mRow = 3, .mCol = 3, .mChallengeName = "[I_ZOMBIE_9]" },
 	{ .mChallengeMode = GameMode::GAMEMODE_PUZZLE_I_ZOMBIE_ENDLESS, .mChallengeIconIndex = 11, .mPage = ChallengePage::CHALLENGE_PAGE_PUZZLE, .mRow = 3, .mCol = 4, .mChallengeName = "[I_ZOMBIE_ENDLESS]" },
 	{ .mChallengeMode = GameMode::GAMEMODE_UPSELL, .mChallengeIconIndex = 10, .mPage = ChallengePage::CHALLENGE_PAGE_LIMBO, .mRow = 3, .mCol = 4, .mChallengeName = "Upsell" },
-	{ .mChallengeMode = GameMode::GAMEMODE_INTRO, .mChallengeIconIndex = 10, .mPage = ChallengePage::CHALLENGE_PAGE_LIMBO, .mRow = 2, .mCol = 3, .mChallengeName = "Intro" }
+	{ .mChallengeMode = GameMode::GAMEMODE_INTRO, .mChallengeIconIndex = 10, .mPage = ChallengePage::CHALLENGE_PAGE_LIMBO, .mRow = 2, .mCol = 3, .mChallengeName = "Intro" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN, .mChallengeIconIndex = 4, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 0, .mChallengeName = "[CUSTOM_MINIGAME_NEW_COLUMN]" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_SNOW_SKATING, .mChallengeIconIndex = 17, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 1, .mChallengeName = "[CUSTOM_MINIGAME_SNOW_SKATING]" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD, .mChallengeIconIndex = 12, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 2, .mChallengeName = "[CUSTOM_MINIGAME_FULL_POOL_DRIFTWOOD]" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES, .mChallengeIconIndex = 2, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 3, .mChallengeName = "[CUSTOM_MINIGAME_RANDOM_PROJECTILES]" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION, .mChallengeIconIndex = 19, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 4, .mChallengeName = "[CUSTOM_MINIGAME_GARGANTUAR_LEGION]" }
+};
+
+namespace
+{
+constexpr int kViewportX = 0;
+constexpr int kViewportY = 86;
+constexpr int kViewportW = BOARD_WIDTH;
+constexpr int kViewportH = 476;
+constexpr int kButtonW = 104;
+constexpr int kButtonH = 115;
+constexpr int kCustomSectionHeaderY = 486;
+constexpr int kCustomRowBaseY = 522;
+constexpr int kCustomContentHeight = kCustomRowBaseY + kButtonH + 16;
+constexpr int kDragThresholdPx = 11;
+constexpr int kWheelStepPx = 48;
+constexpr int kScrollbarX = kViewportW - 14;
+constexpr int kScrollbarW = 8;
+constexpr int kScrollbarPadY = 6;
+}
+
+class ChallengeViewportWidget : public Widget
+{
+public:
+	ChallengeScreen* mScreen = nullptr;
+	int mScrollY = 0;
+	int mMaxScrollY = 0;
+	bool mDragPending = false;
+	bool mDragging = false;
+	bool mThumbDragging = false;
+	int mDragStartY = 0;
+	int mDragStartScrollY = 0;
+
+	explicit ChallengeViewportWidget(ChallengeScreen* theScreen) : mScreen(theScreen)
+	{
+		mClip = true;
+		Resize(kViewportX, kViewportY, kViewportW, kViewportH);
+	}
+
+	void ResetScroll()
+	{
+		mScrollY = 0;
+		mDragPending = false;
+		mDragging = false;
+		mThumbDragging = false;
+		UpdateContentMetrics();
+		LayoutButtons();
+	}
+
+	void UpdateContentMetrics()
+	{
+		if (mScreen->mPageIndex == CHALLENGE_PAGE_CHALLENGE)
+			mMaxScrollY = std::max(0, kCustomContentHeight - mHeight);
+		else
+			mMaxScrollY = 0;
+		mScrollY = std::clamp(mScrollY, 0, mMaxScrollY);
+	}
+
+	void LayoutButtons()
+	{
+		for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
+		{
+			const ChallengeDefinition& aChlDef = GetChallengeDefinition(aChallengeMode);
+			ButtonWidget* aButton = mScreen->mChallengeButtons[aChallengeMode].get();
+			const int aX = 38 + aChlDef.mCol * 155;
+			int aBaseY = 7 + aChlDef.mRow * 119;
+			if (aChlDef.mPage == CHALLENGE_PAGE_SURVIVAL)
+				aBaseY = 39 + aChlDef.mRow * 145;
+			else if (aChlDef.mPage == CHALLENGE_PAGE_CHALLENGE && aChlDef.mRow >= 4)
+				aBaseY = kCustomRowBaseY + (aChlDef.mRow - 4) * 119;
+
+			const int aLocalY = aBaseY - mScrollY;
+			aButton->Resize(aX, aLocalY, kButtonW, kButtonH);
+
+			const bool aOnPage = aChlDef.mPage == mScreen->mPageIndex;
+			aButton->SetVisible(aOnPage);
+			const bool aInBounds = aOnPage && (aLocalY + kButtonH > 0) && (aLocalY < mHeight);
+			aButton->mMouseVisible = aInBounds;
+			if (aInBounds)
+			{
+				const int aClipTop = std::max(0, -aLocalY);
+				const int aClipBottom = std::max(0, aLocalY + kButtonH - mHeight);
+				aButton->mMouseInsets = Insets(0, aClipTop, 0, aClipBottom);
+			}
+			else
+			{
+				aButton->mMouseInsets = Insets();
+			}
+		}
+		MarkDirty();
+	}
+
+	void ScrollBy(int theDeltaY)
+	{
+		if (mMaxScrollY <= 0)
+			return;
+		const int aNext = std::clamp(mScrollY + theDeltaY, 0, mMaxScrollY);
+		if (aNext != mScrollY)
+		{
+			mScrollY = aNext;
+			LayoutButtons();
+		}
+	}
+
+	Rect ScrollbarTrackRect() const
+	{
+		return Rect(kScrollbarX, kScrollbarPadY, kScrollbarW, mHeight - kScrollbarPadY * 2);
+	}
+
+	Rect ScrollbarThumbRect() const
+	{
+		const Rect aTrack = ScrollbarTrackRect();
+		if (mMaxScrollY <= 0)
+			return aTrack;
+		const int aContentH = mHeight + mMaxScrollY;
+		const int aThumbH = std::max(36, aTrack.mHeight * mHeight / aContentH);
+		const int aTravel = std::max(1, aTrack.mHeight - aThumbH);
+		const int aThumbY = aTrack.mY + aTravel * mScrollY / mMaxScrollY;
+		return Rect(aTrack.mX, aThumbY, aTrack.mWidth, aThumbH);
+	}
+
+	void BeginPointerDrag(int theViewportY)
+	{
+		mDragPending = mMaxScrollY > 0;
+		mDragging = false;
+		mThumbDragging = false;
+		mDragStartY = theViewportY;
+		mDragStartScrollY = mScrollY;
+	}
+
+	bool UpdatePointerDrag(int theViewportY, ButtonWidget* theButton)
+	{
+		if (!mDragPending)
+			return false;
+		const int aDeltaY = theViewportY - mDragStartY;
+		if (!mDragging && std::abs(aDeltaY) < kDragThresholdPx)
+			return false;
+		if (!mDragging)
+		{
+			mDragging = true;
+			if (theButton)
+			{
+				theButton->mIsDown = false;
+				theButton->mIsOver = false;
+				theButton->MarkDirty();
+			}
+		}
+		const int aNext = std::clamp(mDragStartScrollY - aDeltaY, 0, mMaxScrollY);
+		if (aNext != mScrollY)
+		{
+			mScrollY = aNext;
+			LayoutButtons();
+		}
+		return true;
+	}
+
+	bool EndPointerDrag()
+	{
+		const bool aWasDragging = mDragging;
+		mDragPending = false;
+		mDragging = false;
+		mThumbDragging = false;
+		return aWasDragging;
+	}
+
+	void MouseWheel(int theDelta) override
+	{
+		ScrollBy(-theDelta * kWheelStepPx);
+	}
+
+	void MouseDown(int x, int y, int theBtnNum, int theClickCount) override
+	{
+		Widget::MouseDown(x, y, theBtnNum, theClickCount);
+		if (mMaxScrollY > 0 && x >= kScrollbarX - 8)
+		{
+			const Rect aTrack = ScrollbarTrackRect();
+			const Rect aThumb = ScrollbarThumbRect();
+			if (aThumb.Contains(x, y))
+			{
+				mThumbDragging = true;
+				mDragStartY = y;
+				mDragStartScrollY = mScrollY;
+				return;
+			}
+			if (aTrack.Contains(x, y))
+			{
+				const int aTravel = std::max(1, aTrack.mHeight - aThumb.mHeight);
+				const int aTarget = std::clamp(y - aTrack.mY - aThumb.mHeight / 2, 0, aTravel);
+				mScrollY = aTarget * mMaxScrollY / aTravel;
+				LayoutButtons();
+				mThumbDragging = true;
+				mDragStartY = y;
+				mDragStartScrollY = mScrollY;
+				return;
+			}
+		}
+		BeginPointerDrag(y);
+		mScreen->MouseDown(x + mX, y + mY, theClickCount);
+	}
+
+	void MouseDrag(int x, int y) override
+	{
+		if (mThumbDragging && mMaxScrollY > 0)
+		{
+			const Rect aTrack = ScrollbarTrackRect();
+			const Rect aThumb = ScrollbarThumbRect();
+			const int aTravel = std::max(1, aTrack.mHeight - aThumb.mHeight);
+			const int aDeltaY = y - mDragStartY;
+			mScrollY = std::clamp(mDragStartScrollY + aDeltaY * mMaxScrollY / aTravel, 0, mMaxScrollY);
+			LayoutButtons();
+			return;
+		}
+		UpdatePointerDrag(y, nullptr);
+	}
+
+	void MouseUp(int x, int y, int theBtnNum, int theClickCount) override
+	{
+		EndPointerDrag();
+		Widget::MouseUp(x, y, theBtnNum, theClickCount);
+	}
+
+	void Draw(Graphics* g) override
+	{
+		if (mScreen->mPageIndex == CHALLENGE_PAGE_CHALLENGE)
+		{
+			const int aHeaderY = kCustomSectionHeaderY - mScrollY;
+			if (aHeaderY + 34 > 0 && aHeaderY < mHeight)
+			{
+				g->SetColor(Color(118, 98, 72, 160));
+				g->FillRect(38, aHeaderY + 2, BOARD_WIDTH - 84, 2);
+
+				const int aGot = mScreen->mApp->GetNumCustomMinigameTrophies();
+				const std::string aSection = std::format("{} ({}/5)",
+					mScreen->mApp->GetString("CUSTOM_MINIGAME_SECTION", "Custom Minigames"), aGot);
+				PvzpDrawString(g, aSection, 42, aHeaderY + 22, Sexy::FONT_BRIANNETOD12, Color(64, 48, 28), DS_ALIGN_LEFT);
+			}
+		}
+
+		for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
+			mScreen->DrawButton(g, aChallengeMode);
+
+		if (mMaxScrollY > 0)
+		{
+			const Rect aTrack = ScrollbarTrackRect();
+			const Rect aThumb = ScrollbarThumbRect();
+			g->SetColor(Color(40, 32, 24, 96));
+			g->FillRect(aTrack);
+			g->SetColor(Color(186, 158, 108, 220));
+			g->FillRect(aThumb);
+			g->SetColor(Color(240, 220, 172, 230));
+			g->DrawRect(aThumb);
+		}
+	}
+};
+
+class ChallengeModeButton : public ButtonWidget
+{
+public:
+	ChallengeViewportWidget* mViewport = nullptr;
+
+	ChallengeModeButton(int theId, ButtonListener* theListener, ChallengeViewportWidget* theViewport)
+		: ButtonWidget(theId, theListener), mViewport(theViewport)
+	{
+	}
+
+	void MouseDown(int theX, int theY, int theBtnNum, int theClickCount) override
+	{
+		if (mViewport)
+			mViewport->BeginPointerDrag(theY + mY);
+		ButtonWidget::MouseDown(theX, theY, theBtnNum, theClickCount);
+	}
+
+	void MouseDrag(int theX, int theY) override
+	{
+		if (mViewport && mViewport->UpdatePointerDrag(theY + mY, this))
+			return;
+		ButtonWidget::MouseDrag(theX, theY);
+	}
+
+	void MouseUp(int theX, int theY, int theBtnNum, int theClickCount) override
+	{
+		if (mViewport && mViewport->EndPointerDrag())
+		{
+			mIsDown = false;
+			mIsOver = false;
+			MarkDirty();
+			return;
+		}
+		ButtonWidget::MouseUp(theX, theY, theBtnNum, theClickCount);
+	}
+
+	void MouseWheel(int theDelta) override
+	{
+		if (mViewport)
+			mViewport->MouseWheel(theDelta);
+	}
 };
 
 ChallengeScreen::ChallengeScreen(LawnApp* theApp, ChallengePage thePage)
@@ -156,17 +456,15 @@ ChallengeScreen::ChallengeScreen(LawnApp* theApp, ChallengePage thePage)
 		aPageButton->Resize(200 + 100 * aPageIdx, 540, 100, 75);
 	}
 
+	mViewport = std::make_unique<ChallengeViewportWidget>(this);
+
 	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
 	{
-		const ChallengeDefinition& aChlDef = GetChallengeDefinition(aChallengeMode);
-		mChallengeButtons[aChallengeMode] = std::make_unique<ButtonWidget>(ChallengeScreen::ChallengeScreen_Mode + aChallengeMode, this);
+		mChallengeButtons[aChallengeMode] = std::make_unique<ChallengeModeButton>(
+			ChallengeScreen::ChallengeScreen_Mode + aChallengeMode, this, mViewport.get());
 		ButtonWidget* aChallengeButton = mChallengeButtons[aChallengeMode].get();
 		aChallengeButton->mDoFinger = true;
 		aChallengeButton->mFrameNoDraw = true;
-		if (aChlDef.mPage == CHALLENGE_PAGE_CHALLENGE || aChlDef.mPage == CHALLENGE_PAGE_LIMBO || aChlDef.mPage == CHALLENGE_PAGE_PUZZLE)
-			aChallengeButton->Resize(38 + aChlDef.mCol * 155, 93 + aChlDef.mRow * 119, 104, 115);
-		else
-			aChallengeButton->Resize(38 + aChlDef.mCol * 155, 125 + aChlDef.mRow * 145, 104, 115);
 		if (MoreTrophiesNeeded(aChallengeMode))
 		{
 			aChallengeButton->mDoFinger = false;
@@ -254,6 +552,10 @@ void ChallengeScreen::SetUnlockChallengeIndex(ChallengePage thePage, bool theIsI
 int ChallengeScreen::MoreTrophiesNeeded(int theChallengeIndex)
 {
 	const ChallengeDefinition& aDef = GetChallengeDefinition(theChallengeIndex);
+	if (LawnApp::IsCustomMinigame(aDef.mChallengeMode))
+	{
+		return 0;
+	}
 	if (mApp->mGameMode == GAMEMODE_UPSELL && mApp->mGameScene == SCENE_LEVEL_INTRO)
 	{
 		return aDef.mChallengeMode == GAMEMODE_CHALLENGE_FINAL_BOSS ? 1 : 0;
@@ -354,11 +656,8 @@ int ChallengeScreen::MoreTrophiesNeeded(int theChallengeIndex)
 
 void ChallengeScreen::UpdateButtons()
 {
-	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
-	{
-		mChallengeButtons[aChallengeMode]->SetVisible(
-			GetChallengeDefinition(aChallengeMode).mPage == mPageIndex);
-	}
+	if (mViewport)
+		mViewport->ResetScroll();
 
 	const bool aCheatPagingEnabled =
 		mApp->mCheatKeys &&
@@ -442,7 +741,7 @@ void ChallengeScreen::DrawButton(Graphics* g, int theChallengeIndex)
 
 			// draw the challenge name
 			Color aTextColor = aHighLight ? Color(250, 40, 40) : Color(42, 42, 90);
-			std::string aName(PvzpStringTranslate(aDef.mChallengeName));
+			std::string aName = mApp->GetChallengeDisplayName(aDef.mChallengeMode);
 			if (aChallengeButton->mDisabled || (theChallengeIndex == mUnlockChallengeIndex && mUnlockState == UNLOCK_SHAKING))
 			{
 				aName = "?";
@@ -518,7 +817,9 @@ void ChallengeScreen::DrawButton(Graphics* g, int theChallengeIndex)
 			}
 
 			// draw the lock or completion images and the best record text
-			uint32_t aRecord = mApp->mPlayerInfo->mChallengeRecords[theChallengeIndex];
+			uint32_t aRecord = LawnApp::IsCustomMinigame(aDef.mChallengeMode)
+				? mApp->mPlayerInfo->GetCustomMinigameRecord(aDef.mChallengeMode)
+				: mApp->mPlayerInfo->mChallengeRecords[theChallengeIndex];
 			if (theChallengeIndex == mUnlockChallengeIndex)
 			{
 				Image* aLockImage = Sexy::IMAGE_LOCK;
@@ -581,11 +882,13 @@ void ChallengeScreen::Draw(Graphics* g)
 		PvzpDrawString(g, aTrophyString, 739, 73, Sexy::FONT_DWARVENTODCRAFT15, Color(255, 240, 0), DS_ALIGN_CENTER);
 	}
 	PvzpDrawImageScaledF(g, Sexy::IMAGE_TROPHY, 718, 26, 0.5f, 0.5f);
+}
 
-	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
-		DrawButton(g, aChallengeMode);
-
-	mToolTip->Draw(g);
+void ChallengeScreen::DrawAll(ModalFlags* theFlags, Graphics* g)
+{
+	Widget::DrawAll(theFlags, g);
+	if (mToolTip && mToolTip->mVisible)
+		mToolTip->Draw(g);
 }
 
 void ChallengeScreen::Update()
@@ -623,21 +926,25 @@ void ChallengeScreen::Update()
 void ChallengeScreen::AddedToManager(WidgetManager* theWidgetManager)
 {
 	Widget::AddedToManager(theWidgetManager);
+	AddWidget(mViewport.get());
+	for (const std::unique_ptr<ButtonWidget>& aButton : mChallengeButtons) mViewport->AddWidget(aButton.get());
 	AddWidget(mBackButton.get());
 	for (const std::unique_ptr<ButtonWidget>& aButton : mPageButton) AddWidget(aButton.get());
-	for (const std::unique_ptr<ButtonWidget>& aButton : mChallengeButtons) AddWidget(aButton.get());
 }
 
 void ChallengeScreen::RemovedFromManager(WidgetManager* theWidgetManager)
 {
 	Widget::RemovedFromManager(theWidgetManager);
+	for (const std::unique_ptr<ButtonWidget>& aButton : mChallengeButtons) mViewport->RemoveWidget(aButton.get());
+	RemoveWidget(mViewport.get());
 	RemoveWidget(mBackButton.get());
 	for (const std::unique_ptr<ButtonWidget>& aButton : mPageButton) RemoveWidget(aButton.get());
-	for (const std::unique_ptr<ButtonWidget>& aButton : mChallengeButtons) RemoveWidget(aButton.get());
 }
 
 void ChallengeScreen::ButtonPress([[maybe_unused]] int theId)
 {
+	if (theId >= ChallengeScreen_Mode && theId < ChallengeScreen_Mode + NUM_CHALLENGE_MODES)
+		return;
 	mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 }
 
@@ -652,6 +959,7 @@ void ChallengeScreen::ButtonDepress(int theId)
 	int aChallengeMode = theId - ChallengeScreen::ChallengeScreen_Mode;
 	if (aChallengeMode >= 0 && aChallengeMode < NUM_CHALLENGE_MODES)
 	{
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 		mApp->KillChallengeScreen();
 		mApp->PreNewGame((GameMode)(aChallengeMode + 1), true);
 	}
@@ -674,22 +982,32 @@ void ChallengeScreen::KeyDown(KeyCode theKey)
 
 void ChallengeScreen::UpdateToolTip()
 {
-	if (!mApp->mWidgetManager->mMouseIn || !mApp->mActive)
+	if (!mApp->mWidgetManager->mMouseIn || !mApp->mActive || !mViewport)
 	{
 		mToolTip->mVisible = false;
 		return;
 	}
+
+	const int aMouseX = mApp->mWidgetManager->mLastMouseX;
+	const int aMouseY = mApp->mWidgetManager->mLastMouseY;
+	if (!Rect(mViewport->mX, mViewport->mY, mViewport->mWidth, mViewport->mHeight).Contains(aMouseX, aMouseY))
+	{
+		mToolTip->mVisible = false;
+		return;
+	}
+	const int aLocalMouseX = aMouseX - mViewport->mX;
+	const int aLocalMouseY = aMouseY - mViewport->mY;
 
 	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
 	{
 		const ChallengeDefinition& aDef = GetChallengeDefinition(aChallengeMode);
 		ButtonWidget* aChallengeButton = mChallengeButtons[aChallengeMode].get();
 		if (aChallengeButton->mVisible && aChallengeButton->mDisabled &&
-			aChallengeButton->Contains(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY) &&
+			aChallengeButton->GetInsetRect().Contains(aLocalMouseX, aLocalMouseY) &&
 			AccomplishmentsNeeded(aChallengeMode) <= 1)
 		{
-			mToolTip->mX = aChallengeButton->mWidth / 2 + aChallengeButton->mX;
-			mToolTip->mY = aChallengeButton->mY;
+			mToolTip->mX = mViewport->mX + aChallengeButton->mWidth / 2 + aChallengeButton->mX;
+			mToolTip->mY = mViewport->mY + aChallengeButton->mY;
 			if (MoreTrophiesNeeded(aChallengeMode) > 0)
 			{
 				std::string aLabel;
@@ -766,4 +1084,10 @@ void ChallengeScreen::MouseDown(int x, int y, int theClickCount)
 		mLimboPageUnlocked = true;
 		UpdateButtons();
 	}
+}
+
+void ChallengeScreen::MouseWheel(int theDelta)
+{
+	if (mViewport)
+		mViewport->MouseWheel(theDelta);
 }

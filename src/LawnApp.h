@@ -54,6 +54,7 @@ class PlayerInfo;
 class Music;
 class TitleScreen;
 class ChallengeScreen;
+class CoopStageWidget;
 class StoreScreen;
 class AlmanacDialog;
 class TypingCheck;
@@ -109,6 +110,8 @@ public:
 	std::string						mRelayLobbyNotice;
 	void							ShowRelayDialog();
 	void							ShowRelayLobby();
+	void							ShowCoopStage();
+	void							KillCoopStage();
 	void							ShowRelayUpdateDialog();
 	RelayUpdate::Manager&			GetRelayUpdate();
 	const RelayUpdate::Manager&		GetRelayUpdate() const;
@@ -156,6 +159,20 @@ public:
 		~PlantOwnerScope() { app.mPlantCombatOwner = previous; }
 		PlantOwnerScope(const PlantOwnerScope&) = delete;
 		PlantOwnerScope& operator=(const PlantOwnerScope&) = delete;
+	};
+	int mCoopOperator = 0;
+	class CoopOperatorScope
+	{
+		LawnApp& mApp;
+		int mPrevious;
+	public:
+		CoopOperatorScope(LawnApp& app, int coopOperator) : mApp(app), mPrevious(app.mCoopOperator)
+		{
+			mApp.mCoopOperator = coopOperator;
+		}
+		~CoopOperatorScope() { mApp.mCoopOperator = mPrevious; }
+		CoopOperatorScope(const CoopOperatorScope&) = delete;
+		CoopOperatorScope& operator=(const CoopOperatorScope&) = delete;
 	};
 	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
 	std::vector<RelayPerkState::HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds)
@@ -210,6 +227,7 @@ public:
 	std::unique_ptr<AwardScreen>	mAwardScreen;
 	std::unique_ptr<CreditScreen>	mCreditScreen;
 	std::unique_ptr<ChallengeScreen>	mChallengeScreen;
+	std::unique_ptr<CoopStageWidget>	mCoopStageWidget;
 	std::unique_ptr<PvzpFoley>		mSoundSystem;
 	std::string						mReferId;
 	std::string						mRegisterLink;
@@ -436,6 +454,10 @@ public:
 	void							KillCreditScreen();
 	static std::string				Pluralize(int theCount, const char* theSingular, const char* thePlural);
 	int								GetNumTrophies(ChallengePage thePage);
+	int								GetNumCustomMinigameTrophies();
+	static bool						IsCustomMinigame(GameMode theGameMode);
+	bool							IsCustomMinigame() const { return IsCustomMinigame(mGameMode); }
+	std::string						GetChallengeDisplayName(GameMode theGameMode);
 	bool					EarnedGoldTrophy();
 	inline bool						IsRegistered() { return false; }
 	inline bool						IsExpired() { return false; }

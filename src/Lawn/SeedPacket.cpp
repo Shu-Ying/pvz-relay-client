@@ -44,6 +44,13 @@ int SeedPacket::RelaySlotMachineFlipOffset() const
 }
 RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
 {
+	if (mBoard && mBoard->IsCoopHost())
+	{
+		if (mIndex < 0 || RelayCoop::SlotOwner(mIndex) != RelayCoop::Role::P1 ||
+			(mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) && mBoard->IsStageLockedSeed(mPacketType)))
+			return {};
+		return mApp->GetRelayPerks().SlotMachineBonus(RelayCoop::SlotDisplayOrder(mIndex));
+	}
 	if (mIndex < 0 || mIndex >= 3 || !mApp->UsesRelayCombatRules() ||
 		(mIndex == mBoard->mSeedBank->mNumPackets - 1 &&
 		(mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight())))
@@ -101,6 +108,7 @@ void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, b
 	mSlotMachinePreviousImitater = mImitaterType;
 	mSlotMachineFlipTicks = RelaySlotMachineFlipDuration;
 	mPacketType = aNewSeed;
+	++mCoopSlotVersion;
 	mImitaterType = SEED_NONE;
 	mSlotMachineGuaranteedPurple = aGuaranteedPurple;
 	mSlotMachineJackpot = false;
@@ -224,6 +232,11 @@ void SeedPacket::Activate()
 
 int SeedPacket::MagazineCapacity() const
 {
+	if (mBoard->IsCoopHost())
+	{
+		const int count = mBoard->mSeedBank->mNumPackets;
+		return mIndex == RelayCoop::LastP2Slot(count) ? mApp->GetRelayPerks().MagazineCapacity(count - 2, count) : 1;
+	}
 	if (mIndex == 3 && (mBoard->HasFullPool() || mBoard->HasFrozenPool()))
 		return 1;
 	return mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().MagazineCapacity(mIndex, mBoard->mSeedBank->mNumPackets) : 1;
@@ -879,7 +892,7 @@ void SeedPacket::Draw(Graphics* g)
 		{
 			aPercentDark = 0.0f;
 		}
-		else if ((aDrawCost && !mBoard->CanTakeSunMoney(PlantingCost())) ||
+		else if ((aDrawCost && !mBoard->CanTakeSunMoney(PlantingCost(), mBoard->IsCoopHost() ? mIndex % 2 : 0)) ||
 			aPercentDark > 1.0f || !PlantingRequirementsMet())
 		{
 			aGrayness = 128;
@@ -1116,6 +1129,10 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 		return;
 	}
 
+	const bool aPartnerSlot = mBoard->IsCoopHost() && RelayCoop::SlotOwner(mIndex) == RelayCoop::Role::P2;
+	if (aPartnerSlot && !mBoard->CoopPartnerTakeover())
+		return;
+
 	if (mApp->IsSlotMachineLevel())
 	{
 		if (!mBoard->mAdvice->IsBeingDisplayed())
@@ -1145,7 +1162,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 		}
 
 		int aCost = PlantingCost();
-		if (!mBoard->CanTakeSunMoney(aCost) && !mBoard->HasConveyorBeltSeedBank())
+		if (!mBoard->CanTakeSunMoney(aCost, aPartnerSlot ? 1 : 0) && !mBoard->HasConveyorBeltSeedBank())
 		{
 			mApp->PlaySample(SOUND_BUZZER);
 			mBoard->mOutOfMoneyCounter = 70;
@@ -1197,6 +1214,7 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 		mBoard->mCursorObject->mImitaterType = mImitaterType;
 		mBoard->mCursorObject->mCursorType = CursorType::CURSOR_TYPE_PLANT_FROM_BANK;
 		mBoard->mCursorObject->mSeedBankIndex = mIndex;
+		mBoard->mCoopGrabbedSlotVersion = mCoopSlotVersion;
 		mApp->PlaySample(SOUND_SEEDLIFT);
 
 		if (mBoard->mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PICK_UP_PEASHOOTER)
@@ -1352,7 +1370,19 @@ void SeedBank::Draw(Graphics* g)
 		g->mTransY -= mBoard->mY;
 	}
 
-	if (mApp->IsSlotMachineLevel())
+	const bool coop = mBoard->IsCoopHost();
+	if (coop)
+	{
+		for (const int x : {0, Board::CoopPartnerBankX})
+		{
+			Graphics bank(*g);
+			bank.ClipRect(x, 0, Board::CoopBankPanelWidth, mHeight);
+			bank.DrawImage(IMAGE_SEEDBANK, x, 0);
+			bank.SetColor(Color(63, 46, 33));
+			bank.FillRect(x + 5, 28, Board::CoopFirstCardX - 7, 54);
+		}
+	}
+	else if (mApp->IsSlotMachineLevel())
 	{
 		g->DrawImage(IMAGE_SUNBANK, 0, 0);
 	}
@@ -1376,9 +1406,12 @@ void SeedBank::Draw(Graphics* g)
 		DrawRelaySunSupply(g, mBoard->mRelaySupplySun, mBoard->RelaySupplyTicks());
 	if (mApp->UsesRelayCombatRules() && mApp->mGameScene == GameScenes::SCENE_PLAYING && mNumPackets > 0)
 	{
-		const auto& aMagazine = mSeedPackets[std::max(0, mNumPackets - 2)];
-		if (aMagazine.MagazineCapacity() == 2)
-			DrawMagazineBase(g, aMagazine.mX, aMagazine.mY);
+		for (int i = 0; i < mNumPackets; ++i)
+		{
+			const auto& packet = mSeedPackets[i];
+			if (packet.MagazineCapacity() == 2)
+				DrawMagazineBase(g, packet.mX, packet.mY);
+		}
 	}
 	for (int i = 0; i < mNumPackets; i++)
 	{
@@ -1395,7 +1428,8 @@ void SeedBank::Draw(Graphics* g)
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
-			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
+			if (aShowShortcuts && (!coop || i % 2 == 0 || mBoard->CoopPartnerTakeover()) &&
+				(!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
 				i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
 			{
@@ -1414,7 +1448,17 @@ void SeedBank::Draw(Graphics* g)
 		g->DrawImage(IMAGE_SLOTMACHINE_OVERLAY, 189, -2);
 	}
 
-	if (!mBoard->HasConveyorBeltSeedBank())
+	if (coop)
+	{
+		for (int i = 0; i < 2; ++i)
+		{
+			const int x = 22 + i * Board::CoopPartnerBankX;
+			PvzpDrawString(g, i == 0 ? "1P" : "2P", x, 52, FONT_CONTINUUMBOLD14, Color(245, 232, 188), DS_ALIGN_CENTER);
+			PvzpDrawString(g, std::to_string(std::max(0, mBoard->SunBalance(i))), x, 78,
+				FONT_CONTINUUMBOLD14, Color(255, 232, 139), DS_ALIGN_CENTER);
+		}
+	}
+	else if (!mBoard->HasConveyorBeltSeedBank())
 	{
 		std::string aMoneyLabel = std::to_string(std::max(mBoard->mSunMoney, 0));
 		Color aMoneyColor(0, 0, 0);
@@ -1547,6 +1591,7 @@ int SeedBank::CountOfTypeOnConveyorBelt(SeedType theSeedType)
 
 void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 {
+	++mCoopSlotVersion;
 	ResetRelaySlotMachine();
 	mCharges = mMaxCharges = 1;
 	mMagazineSlideTicks = mMagazineBurstTicks = 0;
@@ -1612,7 +1657,8 @@ void SeedBank::UpdateConveyorBelt()
 void SeedBank::UpdateWidth()
 {
 	mNumPackets = mBoard->GetNumSeedsInBank();
-	mWidth = IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
+	mWidth = mBoard->IsCoopHost() ? Board::CoopPartnerBankX + Board::CoopBankPanelWidth + 4 :
+		IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		mSeedPackets[i].mX = mBoard->GetSeedPacketPositionX(i);

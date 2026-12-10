@@ -51,6 +51,7 @@ struct ZombieElementReactions
 	int32_t mPyroPoisonDotAccum = 0;
 	int32_t mPyroSource = -1;
 	int32_t mPyroOwner = -1;
+	uint8_t mPyroCoopOperator = 0;
 
 	static auto Fields(auto& state)
 	{
@@ -85,6 +86,7 @@ struct ZombieElementReactions
 	{
 		mPyroPoisonDotTimer = mPyroPoisonDotAccum = 0;
 		mPyroSource = mPyroOwner = -1;
+		mPyroCoopOperator = 0;
 	}
 };
 enum class ElementState : uint8_t { Idle, Active, Fatigue };
@@ -146,6 +148,7 @@ struct ZombieElementComponent
 	int64_t dotRemainingScaled = 0;
 	SeedType triggerPlant = SEED_NONE;
 	int owner = -1;
+	uint8_t coopOperator = 0;
 	int64_t dotRateScaled = 0;
 	int dotCarryScaled = 0;
 	bool frostbite = false;

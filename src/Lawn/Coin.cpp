@@ -455,8 +455,8 @@ void Coin::ScoreCoin()
 
 	if (IsSun())
 	{
-		int aSunValue = GetSunValue();
-		mBoard->AddSunMoney(aSunValue);
+		if (!mBoard->IsCoopHost())
+			mBoard->AddSunMoney(GetSunValue());
 	}
 	else if (IsMoney())
 	{
@@ -1082,9 +1082,15 @@ void Coin::Collect()
 	if (mDead)
 		return;
 
+	const bool aSharedSun = IsSun() && mBoard && mBoard->IsCoopHost();
+	if (aSharedSun && mIsBeingCollected)
+		return;
+
 	mCollectX = mPosX;
 	mCollectY = mPosY;
 	mIsBeingCollected = true;
+	if (aSharedSun)
+		mBoard->AddSharedSunPickup(GetSunValue());
 
 	bool aIsEndlessAward = false;
 	if ((mApp->IsEndlessIZombie(mApp->mGameMode) || mApp->IsEndlessScaryPotter(mApp->mGameMode)) && IsLevelAward())

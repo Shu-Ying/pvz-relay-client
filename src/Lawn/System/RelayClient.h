@@ -4,6 +4,8 @@
 #include "../ZombieSpawn.h"
 #include "RelayPerks.h"
 #include "EnemyHex.h"
+#include "RelayCoop.h"
+#include "CoopFramePipeline.h"
 #include "misc/KeyCodes.h"
 #include <array>
 #include <cstdint>
@@ -15,6 +17,7 @@
 #include <vector>
 
 class Board;
+enum class PlantStarStat;
 struct IceShroomCast;
 class Zombie;
 namespace RelaySpectatorView { struct Snapshot; }
@@ -85,6 +88,19 @@ public:
 		bool crossNetwork = false;
 		bool started = false;
 	};
+	struct SeatModifiers
+	{
+		double budgetMult = 1.0, eliteWeightMult = 1.0;
+		int bonusSun = 0;
+		double seedCooldownReduction = 0.0;
+	};
+	struct CoopPartner
+	{
+		uint64_t id = 0;
+		bool online = false, takeover = false;
+		int avatar = 0;
+		std::string name;
+	};
 	struct RoomMember
 	{
 		int seat = 0;
@@ -92,6 +108,9 @@ public:
 		bool online = false, ready = false;
 		int avatar = 0;
 		std::string name;
+		std::optional<SeatModifiers> seatModifiers;
+		bool coopCapable = false;
+		std::optional<CoopPartner> coopPartner;
 		int loadoutSlots = 0;
 		bool loadoutReady = false;
 		RelayPerkState heldAugments;
@@ -152,6 +171,11 @@ public:
 		bool hasProgress = false;
 		bool hasStage = false;
 		std::optional<int> openingSun;
+		std::optional<RelayCoop::OpeningSun> coopOpeningSun;
+		RelayCoop::Role coopRole = RelayCoop::Role::Solo;
+		uint64_t coopOutgoing = 0, coopIncoming = 0;
+		bool coopSupported = false;
+		double seedCooldownReduction = 0.0;
 		StageInfo stage;
 		std::vector<SnowStack> snowStacks;
 		std::vector<std::pair<uint32_t, int>> snowSent;
@@ -198,6 +222,32 @@ public:
 	bool IsRoomConnected() const;
 	bool IsRoomClosed() const;
 	const RoomInfo& GetRoom() const;
+	void UpdateCoop(RelayCoop::Phase phase, Board* theBoard, LawnApp& theApp);
+	std::optional<RelayCoop::Phase> CoopPhase() const;
+	RelayCoop::PauseState CoopPause() const;
+	bool RequestCoopPause(bool paused);
+	bool SendCoopInput(std::string_view payload);
+	const std::optional<RelayCoop::DualHudState>& CoopHud() const;
+	void SetCoopCursor(RelayCoop::CursorState cursor);
+	const std::optional<RelayCoop::CursorState>& CoopPeerCursor() const;
+	struct CoopInputReceipt
+	{
+		RelayCoop::InputAction action;
+		RelayCoop::Result result;
+		uint64_t sequence, stateVersion;
+	};
+	std::optional<CoopInputReceipt> TakeCoopInputReceipt();
+	void RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, int64_t amount);
+	bool SendCoopFrame(std::string_view frame);
+	std::string TakeCoopFrame();
+	bool CoopDecodedFrames(
+		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
+		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
+		double& outAdaptiveDelayMs) const;
+	CoopPerfSnapshot CoopPerfStats() const;
+	void RecordCoopDrawTimeUs(uint64_t drawUs);
+	void RecordCoopHotspotAttempt(bool hit);
+	uint64_t CoopNextCmdSequence() const;
 	uint64_t GetFinishRemainingMs() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);

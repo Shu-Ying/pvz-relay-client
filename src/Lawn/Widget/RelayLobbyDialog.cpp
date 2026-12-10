@@ -39,8 +39,10 @@ constexpr int OtherSeatActionButtonId = 1126;
 constexpr int ProfileButtonId = 1127;
 constexpr int FirstRoomRowId = 1130;
 constexpr int FirstSeatButtonId = 1140;
+constexpr int FirstCoopAvatarButtonId = 1160;
 constexpr int LanPanelHeight = 277;
 constexpr Color ErrorColor(255, 175, 146);
+
 #endif
 #ifdef PVZ_RELAY_ONLINE
 constexpr int ServerButtonId = 1150;
@@ -58,6 +60,33 @@ void DrawRoomPanel(Graphics* g, const Rect& theRect, const Color& theBackground)
 }
 
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+bool CanInviteCoop(const RelayClient::RoomInfo& room, const RelayClient::RoomMember* member)
+{
+	return room.coopSupported && room.coopRole == RelayCoop::Role::Solo && !room.coopIncoming && !room.coopOutgoing &&
+		member && member->seat != room.self && member->online && member->coopCapable && !member->coopPartner;
+}
+
+std::string CoopPhaseLabel(LawnApp& app, const RelayClient& client)
+{
+	using RelayCoop::Phase;
+	const auto phase = client.CoopPhase();
+	if (!phase)
+		return app.GetString("RELAY_ROOM_COOP_CONNECTING", "Connecting to your partner...");
+	if (client.CoopPause().paused)
+		return app.GetString("RELAY_ROOM_COOP_PAUSED", "Co-op paused");
+	switch (*phase)
+	{
+	case Phase::Loading: return app.GetString("RELAY_ROOM_COOP_LOADING", "Loading co-op...");
+	case Phase::Choosing: return app.GetString("RELAY_ROOM_COOP_CHOOSING", "Choosing cards...");
+	case Phase::Draft: return app.GetString("RELAY_ROOM_COOP_DRAFT", "Choosing rewards...");
+	case Phase::Intro: return app.GetString("RELAY_ROOM_COOP_INTRO", "Getting ready...");
+	case Phase::Playing: return app.GetString("RELAY_ROOM_COOP_PLAYING", "Partner is playing");
+	case Phase::Settling: return app.GetString("RELAY_ROOM_COOP_SETTLING", "Finishing the stage...");
+	case Phase::Transition: return app.GetString("RELAY_ROOM_COOP_TRANSITION", "Preparing the next stage...");
+	}
+	return {};
+}
+
 const RelayClient::RoomMember* SeatMember(const RelayClient::RoomInfo& theRoom, int theSeat)
 {
 	const auto aMember = std::find_if(theRoom.members.begin(), theRoom.members.end(),
@@ -138,6 +167,8 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	{
 		mSeatButtons[i] = MakeButton(FirstSeatButtonId + i, this, "");
 		mSeatButtons[i]->mBtnNoDraw = true;
+		mCoopAvatarButtons[i] = MakeButton(FirstCoopAvatarButtonId + i, this, "");
+		mCoopAvatarButtons[i]->mBtnNoDraw = true;
 	}
 #endif
 	mAvatarButton = MakeButton(AvatarButtonId, this, mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"));
@@ -178,6 +209,8 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 		AddWidget(aRow.get());
 	for (const auto& aSeat : mSeatButtons)
 		AddWidget(aSeat.get());
+	for (const auto& avatar : mCoopAvatarButtons)
+		AddWidget(avatar.get());
 	for (auto* aButton : {mJoinButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
 		AddWidget(aButton);
 #endif
@@ -198,6 +231,8 @@ void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	for (auto* aButton : {mJoinButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
 		RemoveWidget(aButton);
+	for (const auto& avatar : mCoopAvatarButtons)
+		RemoveWidget(avatar.get());
 	for (const auto& aSeat : mSeatButtons)
 		RemoveWidget(aSeat.get());
 	for (const auto& aRow : mRoomRows)
@@ -247,7 +282,12 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 #endif
 	const int aSeatWidth = (aWidth - 8) / 2;
 	for (int i = 0; i < MaxSeats; ++i)
-		mSeatButtons[i]->Resize(aLeft + i % 2 * (aSeatWidth + 8), aTop + 52 + i / 2 * 66, aSeatWidth, 60);
+	{
+		const int x = aLeft + i % 2 * (aSeatWidth + 8);
+		const int y = aTop + 48 + i / 2 * 71;
+		mSeatButtons[i]->Resize(x, y, aSeatWidth, 67);
+		mCoopAvatarButtons[i]->Resize(x + 5, y + 2, 38, 38);
+	}
 #else
 	constexpr int ButtonGap = 12;
 	const int aButtonCount = mDirectButton ? 3 : 2;
@@ -694,6 +734,22 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		aPrompt = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
 	else if (!mApp->mRelay->IsRoomConnected())
 		aPrompt = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+	else if (theRoom.coopRole == RelayCoop::Role::P2 && theRoom.phase != 'W')
+		aPrompt = CoopPhaseLabel(*mApp, *mApp->mRelay);
+	else if (theRoom.coopIncoming)
+	{
+		const auto inviter = std::ranges::find(theRoom.members, theRoom.coopIncoming, &RelayClient::RoomMember::id);
+		if (inviter != theRoom.members.end())
+		{
+			const auto name = PlayerName(*mApp, *inviter);
+			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_COOP_RECEIVED", "{} invites you to share a seat."),
+				std::make_format_args(name));
+		}
+	}
+	else if (theRoom.coopOutgoing)
+		aPrompt = mApp->GetString("RELAY_ROOM_COOP_SENT", "Waiting for your co-op partner...");
+	else if (theRoom.coopRole == RelayCoop::Role::P2)
+		aPrompt = mApp->GetString("RELAY_ROOM_COOP_GUEST_WAIT", "Your 1P partner controls this seat.");
 	else if (mConfirmKick)
 		aPrompt = mApp->GetString("RELAY_ROOM_KICK_CONFIRM", "Remove this player from the room?");
 	else if (theRoom.swapFrom == theRoom.self && theRoom.swapTo)
@@ -724,8 +780,14 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		DrawClippedLine(g, aPrompt, FONT_BRIANNETOD16, Gold, aTextLeft, thePanel.mY + 243, aCenter + thePanel.mWidth / 2 - 13 - aTextLeft);
 	}
 	const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
-	if (aNotice.empty() && !mLeavingRoom && !mConfirmKick && !mInspectedSeat && !theRoom.swapFrom &&
-		mApp->mRelay->IsRoomConnected() &&
+	if (aNotice.empty() && theRoom.phase == 'W' && !mLeavingRoom && mApp->mRelay->IsRoomConnected() &&
+		std::ranges::any_of(theRoom.members, [&](const auto& member) { return CanInviteCoop(theRoom, &member); }))
+	{
+		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_COOP_HINT", "Select a portrait to invite a co-op partner."),
+			aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+	}
+	else if (aNotice.empty() && theRoom.phase == 'W' && !mLeavingRoom && !mConfirmKick && !mInspectedSeat &&
+		!theRoom.swapFrom && theRoom.coopRole != RelayCoop::Role::P2 && mApp->mRelay->IsRoomConnected() &&
 		std::ranges::any_of(theRoom.members, [&](const auto& member) { return member.seat != theRoom.self && member.online; }))
 	{
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_SWAP_HINT", "Select a teammate's seat to request a swap."),
@@ -765,29 +827,89 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 		g->SetColor(Gold);
 		g->DrawRect(aTile.mX, aTile.mY, aTile.mWidth - 1, aTile.mHeight - 1);
 	}
-	const int anAvatarWidth = 47;
-	const auto aPortrait = Rect(aTile.mX + 7, aTile.mY + 6, anAvatarWidth, anAvatarWidth);
-	DrawRoomPanel(g, aPortrait, Color(46, 42, 26));
-	if (aMember)
-		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPortrait.mX + 2, aPortrait.mY + 2, anAvatarWidth - 4, anAvatarWidth - 4), aMember->avatar);
+	const int anAvatarWidth = 32;
+	const bool paired = aMember && aMember->coopPartner;
+	const Rect aPortrait(aTile.mX + 7, aTile.mY + 5, anAvatarWidth, paired ? 30 : anAvatarWidth);
+	const auto drawAvatar = [&](const Rect& rect, int avatar, std::string_view role, bool online) {
+		DrawRoomPanel(g, rect, Color(46, 42, 26));
+		if (avatar >= 0)
+			mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(rect.mX + 3, rect.mY + 1, rect.mWidth - 6,
+				paired ? rect.mHeight - 7 : rect.mHeight - 3), avatar);
+		if (!role.empty())
+			PvzpDrawString(g, std::string(role), rect.mX + rect.mWidth / 2, rect.mY + rect.mHeight - 1,
+				FONT_BRIANNETOD12, online ? Parchment : ErrorColor, DS_ALIGN_CENTER);
+	};
+	drawAvatar(aPortrait, aMember ? aMember->avatar : -1,
+		paired ? mApp->GetString("RELAY_ROOM_COOP_P1", "1P") : "", aMember && aMember->online);
+	if (paired)
+		drawAvatar(Rect(aPortrait.mX + anAvatarWidth + 2, aPortrait.mY, anAvatarWidth, aPortrait.mHeight),
+			aMember->coopPartner->avatar, mApp->GetString("RELAY_ROOM_COOP_P2", "2P"), aMember->coopPartner->online);
 
-	const int aLeft = aPortrait.mX + anAvatarWidth + 9;
-	const int aWidth = aTile.mX + aTile.mWidth - aLeft - 6;
+	const int aLeft = aPortrait.mX + (paired ? 2 * anAvatarWidth + 2 : anAvatarWidth) + 9;
+	const int aRight = aTile.mX + aTile.mWidth - 7;
 	const auto aSeatName = std::vformat(mApp->GetString("RELAY_ROOM_SEAT", "Seat {}"),
 		std::make_format_args(theSeat));
-	const auto aRole = isHost ? (isSelf ? mApp->GetString("RELAY_LOBBY_HOST", "Host (you)")
-		: mApp->GetString("RELAY_ROOM_HOST", "Host")) : isSelf ? mApp->GetString("RELAY_ROOM_YOU", "You") : "";
-	DrawClippedLine(g, aRole.empty() ? aSeatName : std::format("{}   {}", aSeatName, aRole),
-		FONT_BRIANNETOD12, Gold, aLeft, aTile.mY + 15, aWidth);
-	const auto aName = aMember ? PlayerName(*mApp, *aMember) : mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty");
-	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aLeft, aTile.mY + 33, aWidth);
+	const bool isSelfPrimary = isSelf && theRoom.coopRole != RelayCoop::Role::P2;
+	const auto aRole = isHost ? (isSelfPrimary ? mApp->GetString("RELAY_LOBBY_HOST", "Host (you)")
+		: mApp->GetString("RELAY_ROOM_HOST", "Host")) : isSelfPrimary ? mApp->GetString("RELAY_ROOM_YOU", "You") : "";
 	const auto aState = !aMember ? mApp->GetString("RELAY_ROOM_CLICK_MOVE", "Click to move here")
 		: !aMember->online ? mApp->GetString("RELAY_ROOM_OFFLINE", "Disconnected")
+		: paired && aMember->coopPartner->takeover ? mApp->GetString("RELAY_ROOM_COOP_TAKEOVER", "1P in control")
+		: paired && !aMember->coopPartner->online ? mApp->GetString("RELAY_ROOM_COOP_OFFLINE", "2P offline")
 		: isHost ? mApp->GetString("RELAY_ROOM_ONLINE", "Online")
 		: aMember->ready ? mApp->GetString("RELAY_ROOM_READY", "Ready")
 		: mApp->GetString("RELAY_ROOM_NOT_READY", "Not ready");
+	const int aStateWidth = FONT_BRIANNETOD12->StringWidth(aState);
+	DrawClippedLine(g, aRole.empty() ? aSeatName : std::format("{}  {}", aSeatName, aRole),
+		FONT_BRIANNETOD12, Gold, aLeft, aTile.mY + 15, aRight - aLeft - aStateWidth - 8);
 	DrawClippedLine(g, aState, FONT_BRIANNETOD12, (aMember && aMember->online && (isHost || aMember->ready)) ? Moss : Gold,
-		aLeft, aTile.mY + 49, aWidth);
+		aRight - aStateWidth, aTile.mY + 15, aStateWidth);
+	auto aName = aMember ? PlayerName(*mApp, *aMember) : mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty");
+	if (paired)
+		aName += " / " + aMember->coopPartner->name;
+	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aLeft, aTile.mY + 33, aRight - aLeft);
+
+	if (!aMember || !aMember->seatModifiers)
+		return;
+	const auto& aModifiers = *aMember->seatModifiers;
+	const bool isStandard = aModifiers.budgetMult == 1.0 && aModifiers.eliteWeightMult == 1.0 &&
+		aModifiers.bonusSun == 0 && aModifiers.seedCooldownReduction == 0.0;
+	const bool isLast = std::ranges::none_of(theRoom.members, [theSeat](const auto& member) { return member.seat > theSeat; });
+	const int aLabelLeft = aTile.mX + 7;
+	const int aLabelWidth = aRight - aLabelLeft;
+	if (isLast && isStandard)
+	{
+		DrawClippedLine(g, mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_ANCHOR", "Anchor / Standard 1.0x"),
+			FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 55, aLabelWidth);
+		return;
+	}
+
+	const auto aMultiplier = [](double value) {
+		auto aNumber = std::format("{}", value);
+		if (aNumber.find_first_of(".e") == std::string::npos)
+			aNumber += ".0";
+		return aNumber;
+	};
+	const auto aBudget = aMultiplier(aModifiers.budgetMult);
+	const auto anElite = aMultiplier(aModifiers.eliteWeightMult);
+	const auto aPressure = std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_PRESSURE", "Mobs {}x  Elite {}x"),
+		std::make_format_args(aBudget, anElite));
+	DrawClippedLine(g, aPressure, FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 48, aLabelWidth);
+
+	std::string aBonus;
+	if (aModifiers.bonusSun > 0)
+		aBonus = std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_SUN", "+{} sun"),
+			std::make_format_args(aModifiers.bonusSun));
+	if (aModifiers.seedCooldownReduction > 0.0)
+	{
+		if (!aBonus.empty())
+			aBonus += "  ";
+		const auto aPercent = std::format("{:.8g}", aModifiers.seedCooldownReduction * 100.0);
+		aBonus += std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_COOLDOWN", "CD-{}%"),
+			std::make_format_args(aPercent));
+	}
+	if (!aBonus.empty())
+		DrawClippedLine(g, aBonus, FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 62, aLabelWidth);
 }
 
 const RelayLobbyDialog::RoomInfo* RelayLobbyDialog::WaitingRoom() const
@@ -814,7 +936,8 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool isViewingProfile = hasSelection && mShowingProfile;
 	const int aOffset = mRoomPage * RoomRowCount;
 	const bool isInRoom = aRoom != nullptr;
-	const bool isHost = isInRoom && aRoom->self == aRoom->host;
+	const bool isPartner = isInRoom && aRoom->coopRole == RelayCoop::Role::P2;
+	const bool isHost = isInRoom && !isPartner && aRoom->self == aRoom->host;
 	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
 	const bool isBrowsing = !mApp->mRelay && !mAvatarPickerOpen;
 	const bool canJoin = aListing && !aListing->started && aListing->occupied < aListing->capacity;
@@ -846,7 +969,13 @@ void RelayLobbyDialog::UpdateRoomControls()
 	for (int i = 0; i < RoomRowCount; ++i)
 		ShowButton(*mRoomRows[i], !isInRoom && !mAvatarPickerOpen && aOffset + i < static_cast<int>(mRooms.size()), isBrowsing);
 	for (int i = 0; i < MaxSeats; ++i)
-		ShowButton(*mSeatButtons[i], isInRoom && i < aRoom->capacity && !isViewingProfile && !mAvatarPickerOpen, isConnected);
+	{
+		ShowButton(*mSeatButtons[i], isInRoom && i < aRoom->capacity && !isViewingProfile && !mAvatarPickerOpen &&
+			(!isPartner || aRoom->phase == 'W'), isConnected && !isPartner);
+		const bool canInvite = isConnected && !isViewingProfile && !mAvatarPickerOpen && !mConfirmKick &&
+			CanInviteCoop(*aRoom, SeatMember(*aRoom, i + 1));
+		ShowButton(*mCoopAvatarButtons[i], canInvite, canInvite);
+	}
 	ShowButton(*mProfileButton, hasSelection && !isViewingProfile && !mConfirmKick && !mAvatarPickerOpen, isConnected);
 	if (isViewingProfile || mAvatarPickerOpen)
 	{
@@ -874,9 +1003,36 @@ void RelayLobbyDialog::UpdateRoomControls()
 		&& std::all_of(aRoom->members.begin(), aRoom->members.end(), [aRoom](const auto& theMember) {
 			return theMember.online && (theMember.seat == aRoom->host || theMember.ready);
 		});
-	ShowButton(*mLawnYesButton, true, isBrowsing || (isConnected && (!isHost || canStart)));
+	ShowButton(*mLawnYesButton, !isPartner, isBrowsing || (isConnected && (!isHost || canStart)));
 
-	if (mConfirmKick)
+	if (isPartner && aRoom->phase != 'W')
+	{
+		const bool canPause = mApp->mRelay->IsRoomConnected() && mApp->mRelay->CoopPhase() == RelayCoop::Phase::Playing;
+		LabelButton(*mSeatActionButton, mApp->mRelay->CoopPause().paused
+			? mApp->GetString("RELAY_ROOM_COOP_RESUME", "Resume") : mApp->GetString("RELAY_ROOM_COOP_PAUSE", "Pause"));
+		ShowButton(*mSeatActionButton, canPause, canPause);
+		ShowButton(*mOtherSeatActionButton, false);
+	}
+	else if (isInRoom && aRoom->coopIncoming)
+	{
+		LabelButton(*mSeatActionButton, mApp->GetString("RELAY_ROOM_COOP_ACCEPT", "Accept Co-op"));
+		LabelButton(*mOtherSeatActionButton, mApp->GetString("RELAY_ROOM_COOP_DECLINE", "Decline"));
+		ShowButton(*mSeatActionButton, true, isConnected);
+		ShowButton(*mOtherSeatActionButton, true, isConnected);
+	}
+	else if (isInRoom && aRoom->coopOutgoing)
+	{
+		LabelButton(*mSeatActionButton, mApp->GetString("RELAY_ROOM_COOP_CANCEL", "Cancel Invite"));
+		ShowButton(*mSeatActionButton, true, isConnected);
+		ShowButton(*mOtherSeatActionButton, false);
+	}
+	else if (isInRoom && aRoom->coopRole != RelayCoop::Role::Solo && (!mInspectedSeat || mInspectedSeat == aRoom->self))
+	{
+		LabelButton(*mSeatActionButton, mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op"));
+		ShowButton(*mSeatActionButton, true, isConnected);
+		ShowButton(*mOtherSeatActionButton, false);
+	}
+	else if (mConfirmKick)
 	{
 		LabelButton(*mSeatActionButton, mApp->GetString("RELAY_ROOM_KICK", "Kick Player"));
 		LabelButton(*mOtherSeatActionButton, mApp->GetString("BUTTON_CANCEL", "Cancel"));
@@ -1007,11 +1163,23 @@ void RelayLobbyDialog::SelectSeat(int theSeat)
 void RelayLobbyDialog::ActivateRoomChoice(bool theSecond)
 {
 	const auto* aRoom = WaitingRoom();
-	if (!aRoom || !mApp->mRelay->IsRoomConnected() || mLeavingRoom || aRoom->phase != 'W')
+	if (!aRoom || !mApp->mRelay->IsRoomConnected() || mLeavingRoom)
 		return;
+	if (aRoom->phase != 'W')
+	{
+		if (!theSecond && aRoom->coopRole == RelayCoop::Role::P2 && mApp->mRelay->CoopPhase() == RelayCoop::Phase::Playing)
+			mApp->mRelay->RequestCoopPause(!mApp->mRelay->CoopPause().paused);
+		return;
+	}
 	mRoomStatus.clear();
 	mApp->mRelayLobbyNotice.clear();
-	if (mConfirmKick)
+	if (aRoom->coopIncoming)
+		mApp->mRelay->SendRoomCommand(std::format("COOP_REPLY {} {}", theSecond ? 0 : 1, aRoom->coopIncoming));
+	else if (aRoom->coopOutgoing)
+		mApp->mRelay->SendRoomCommand("COOP_CANCEL");
+	else if ((!mInspectedSeat || mInspectedSeat == aRoom->self) && aRoom->coopRole != RelayCoop::Role::Solo)
+		mApp->mRelay->SendRoomCommand("COOP_LEAVE");
+	else if (mConfirmKick)
 	{
 		const auto* aMember = SeatMember(*aRoom, mInspectedSeat);
 		if (!theSecond && aMember && aMember->id == mInspectedMember)
@@ -1077,6 +1245,11 @@ void RelayLobbyDialog::DrawPlayerCard(Graphics* g, const Rect& theCard, const st
 	}
 }
 
+void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
+{
+	LawnDialog::MouseDown(x, y, theClickCount);
+}
+
 void RelayLobbyDialog::ButtonDepress(int theId)
 {
 	if (mAvatarPickerOpen)
@@ -1099,6 +1272,18 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		return;
 	}
 	const auto* aRoom = WaitingRoom();
+	if (theId >= FirstCoopAvatarButtonId && theId < FirstCoopAvatarButtonId + MaxSeats)
+	{
+		const int target = theId - FirstCoopAvatarButtonId + 1;
+		const auto* member = aRoom ? SeatMember(*aRoom, target) : nullptr;
+		if (aRoom && aRoom->phase == 'W' && CanInviteCoop(*aRoom, member))
+		{
+			ClearSeatSelection();
+			mRoomStatus.clear();
+			mApp->mRelay->SendRoomCommand(std::format("COOP_INVITE {} {}", target, member->id));
+		}
+		return;
+	}
 	switch (theId)
 	{
 #ifdef PVZ_RELAY_ONLINE

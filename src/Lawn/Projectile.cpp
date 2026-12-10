@@ -232,6 +232,12 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mGroundPea = false;
 	mBarrageHitsLeft = 0;
 	mBarrageHitIds.fill(ZOMBIEID_NULL);
+	mReflectedKind = ReflectedProjectileKind::None;
+	mReflectedFromAlly = false;
+	mReflectionHitsLeft = 0;
+	mReflectionHitIds.fill(0);
+	mReflectionZombieHitSlots = 0;
+	mReflectionPumpkinColumns = 0;
 	mIceLaneBoosted = false;
 	mPuffBoostedSteps = 0;
 	mMotionType = ProjectileMotion::MOTION_STRAIGHT;
@@ -244,6 +250,7 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
 	mCobTargetRow = 0;
 	mTargetZombieID = ZombieID::ZOMBIEID_NULL;
+	mBasketballPlantTarget = PLANTID_NULL;
 	mOnHighGround = mBoard->mGridSquareType[aGridX][theRow] == GridSquareType::GRIDSQUARE_HIGH_GROUND;
 	if (mBoard->StageHasRoof() && theX < 480)
 	{
@@ -264,6 +271,7 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mSourceChosenBonus = 0;
 	mSourcePlantId = -1;
 	mStarLevelOverride = -1;
+	mCoopOperator = 0;
 	mBurstId = 0;
 	mPuffMaxAge = 75;
 	mIsSniper = theIsSniper;
@@ -407,7 +415,7 @@ void Projectile::SetRadialMotion(float theVelX, float theVelY)
 
 bool Projectile::CanPassTorchwood() const
 {
-	return !IsIceLance() && !mIsRicochet &&
+	return !IsReflected() && !IsIceLance() && !mIsRicochet &&
 		(mProjectileType == PROJECTILE_PEA || mProjectileType == PROJECTILE_SNOWPEA) &&
 		mMotionType != MOTION_LOBBED && mMotionType != MOTION_HOMING;
 }
@@ -440,6 +448,260 @@ bool Projectile::PeaAboutToHitTorchwood()
 	return false;
 }
 
+bool Projectile::HasDirectProjectilePath() const
+{
+	return mMotionType != MOTION_LOBBED && mMotionType != MOTION_HOMING &&
+		mMotionType != MOTION_FLOAT_OVER && !IsSporeWave() && mSourcePlant != SEED_CATTAIL;
+}
+
+bool Projectile::CanReflectFromDoor(const Zombie& theZombie) const
+{
+	if (!HasDirectProjectilePath())
+		return false;
+
+	switch (mProjectileType)
+	{
+	case PROJECTILE_PEA:
+	case PROJECTILE_ZOMBIE_PEA:
+	case PROJECTILE_SNOWPEA:
+	case PROJECTILE_FIREBALL:
+	case PROJECTILE_PUFF:
+	case PROJECTILE_SPIKE:
+	case PROJECTILE_STAR:
+		break;
+	default:
+		return false;
+	}
+
+	const float aDirection = IsReflected() || mMotionType == MOTION_STAR || mProjectileType == PROJECTILE_STAR ? mVelX
+		: (mMotionType == MOTION_BACKWARDS || mMotionType == MOTION_BEE_BACKWARDS) ? -1.0f : 1.0f;
+	return theZombie.mMindControlled ? aDirection < 0.0f : aDirection > 0.0f;
+}
+
+void Projectile::ReflectFromDoor(Zombie& theZombie) const
+{
+	using Kind = ReflectedProjectileKind;
+	Kind aKind = Kind::Normal;
+	const bool aGround = IsBarragePea();
+	const bool aFire = mFamilyElement.type == ElementType::Fire ||
+		(mFamilyElement.type == ElementType::None && mProjectileType == PROJECTILE_FIREBALL);
+	if (IsReflected())
+		aKind = mReflectedKind;
+	else if (IsIceLance())
+		aKind = Kind::Frost;
+	else if (aGround)
+		aKind = aFire ? Kind::GroundFire : Kind::Ground;
+	else if (aFire)
+		aKind = Kind::Fire;
+	else if (mFamilyElement.type == ElementType::Ice ||
+		(mFamilyElement.type == ElementType::None && mProjectileType == PROJECTILE_SNOWPEA))
+		aKind = Kind::Cold;
+	else if (mFamilyElement.type == ElementType::Poison)
+		aKind = Kind::Poison;
+	else if (mProjectileType == PROJECTILE_STAR || mFamilyElement.type == ElementType::Shock)
+		aKind = Kind::Shock;
+
+	const bool aStar = mProjectileType == PROJECTILE_STAR;
+	const bool anAlly = theZombie.mMindControlled;
+	const Rect aShieldBounds = theZombie.GetZombieRect();
+	const int aRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, theZombie.mRow, 0);
+	const int aStartX = anAlly ? aShieldBounds.mX + aShieldBounds.mWidth - 20 : aShieldBounds.mX - 20;
+	const auto aType = mProjectileType == PROJECTILE_ZOMBIE_PEA ? PROJECTILE_PEA : mProjectileType;
+	auto* aReflection = mBoard->AddProjectile(aStartX, static_cast<int>(mPosY), aRenderOrder, theZombie.mRow, aType);
+	aReflection->mReflectedKind = aKind;
+	aReflection->mReflectedFromAlly = anAlly;
+	aReflection->mReflectionHitsLeft = aKind == Kind::Ground || aKind == Kind::GroundFire
+		? ActiveGameConfig::Int("zombie_mechanics.iron_door.ground_max_hits", 4, 1, aReflection->mReflectionHitIds.size()) : 1;
+	aReflection->mMotionType = aStar ? MOTION_STAR : anAlly ? MOTION_STRAIGHT : MOTION_BACKWARDS;
+	aReflection->mVelX = aStar ? -mVelX : anAlly ? FORWARD_PROJECTILE_SPEED : -FORWARD_PROJECTILE_SPEED;
+	aReflection->mVelY = aStar ? mVelY : 0.0f;
+	aReflection->mDamageRangeFlags = (1U << DAMAGES_GROUND) | (1U << DAMAGES_OFF_GROUND);
+	if (aReflection->IsReflectedGround())
+		aReflection->FollowPeaGround();
+	if (aReflection->IsReflectedFrost())
+		mBoard->StartFriendlyIce(aReflection, aReflection->mPosX);
+	mApp->PlayFoley(FOLEY_SHIELD_HIT);
+}
+
+namespace
+{
+int ReflectedDamage(ReflectedProjectileKind theKind)
+{
+	using Kind = ReflectedProjectileKind;
+	switch (theKind)
+	{
+	case Kind::Cold: return ActiveGameConfig::Int("zombie_mechanics.iron_door.cold_damage", 40, 0, 100000);
+	case Kind::Fire: return ActiveGameConfig::Int("zombie_mechanics.iron_door.fire_damage", 55, 0, 100000);
+	case Kind::Poison: return ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_damage", 35, 0, 100000);
+	case Kind::Shock: return ActiveGameConfig::Int("zombie_mechanics.iron_door.shock_damage", 40, 0, 100000);
+	case Kind::Ground:
+	case Kind::GroundFire: return ActiveGameConfig::Int("zombie_mechanics.iron_door.ground_damage", 60, 0, 100000);
+	case Kind::Frost: return ActiveGameConfig::Int("zombie_mechanics.iron_door.frost_damage", 55, 0, 100000);
+	default: return ActiveGameConfig::Int("zombie_mechanics.iron_door.normal_damage", 40, 0, 100000);
+	}
+}
+
+void ApplyReflectedStatus(ReflectedProjectileStatus& theStatus, ReflectedProjectileKind theKind)
+{
+	using Kind = ReflectedProjectileKind;
+	switch (theKind)
+	{
+	case Kind::Frost:
+	case Kind::Cold:
+		theStatus.slowTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.slow_ticks", 300, 0, 10000);
+		break;
+	case Kind::GroundFire:
+	case Kind::Fire:
+		theStatus.burn.ticks = ActiveGameConfig::Int("zombie_mechanics.iron_door.burn_ticks", 300, 0, 10000);
+		break;
+	case Kind::Poison:
+		theStatus.AddPoison(ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_ticks", 400, 0, 10000));
+		break;
+	case Kind::Shock:
+		theStatus.paralysisTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.paralysis_ticks", 80, 0, 10000);
+		break;
+	default:
+		break;
+	}
+}
+}
+
+void Projectile::UpdateReflected()
+{
+	const bool aStar = mProjectileType == PROJECTILE_STAR;
+	const bool aGround = IsReflectedGround();
+	const float anOldFloor = mBoard->GetPosYBasedOnRow(mPosX, mRow);
+	mPosX += mVelX;
+	const float aSlope = mBoard->GetPosYBasedOnRow(mPosX, mRow) - anOldFloor;
+	mPosY += aStar ? mVelY : aSlope;
+	mShadowY += aStar ? mVelY : aSlope;
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY);
+	if (aGround)
+		FollowPeaGround();
+	if (IsReflectedFrost())
+		mBoard->ExtendFriendlyIce(this);
+	if (mPosX >= WIDE_BOARD_WIDTH || mPosX + mWidth <= 0.0f ||
+		(aStar && (mPosY + mHeight <= 0.0f || mPosY >= BOARD_HEIGHT)))
+	{
+		Die();
+		return;
+	}
+	if (aStar)
+	{
+		mRow = mBoard->PixelToGridYKeepOnBoard(mPosX, mPosY + mHeight / 2.0f);
+		mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, mRow, 0);
+	}
+
+	// Track entity IDs across updates and keep a pumpkin's cell protected after it breaks.
+	static_assert(MAX_GRID_SIZE_X <= 32);
+	const Rect aShot(mX, mY, aGround ? 48 : 26, aGround ? 22 : 26);
+	const auto anOverlaps = [&](const Rect& theBounds) {
+		return GetRectOverlap(aShot, theBounds) > 0 &&
+			(!aStar || (aShot.mY < theBounds.mY + theBounds.mHeight &&
+				theBounds.mY < aShot.mY + aShot.mHeight));
+	};
+	const auto aNewHit = [&](uint32_t theId, bool theZombie) {
+		for (size_t i = 0; i < mReflectionHitIds.size(); ++i)
+			if (mReflectionHitIds[i] == theId && ((mReflectionZombieHitSlots & (1U << i)) != 0) == theZombie)
+				return false;
+		return true;
+	};
+	while (mReflectionHitsLeft > 0)
+	{
+		Plant* aPlant = nullptr;
+		Zombie* aZombie = nullptr;
+		uint32_t aHitId = 0;
+		int aBestPosition = 0;
+		if (!mReflectedFromAlly)
+		{
+			for (auto* aTarget : mBoard->mPlants)
+			{
+				if (!aTarget->IsInPlay() || aTarget->NotOnGround() || (!aStar && aTarget->mRow != mRow) ||
+					aTarget->mSeedType == SEED_FLOWERPOT || aTarget->mSeedType == SEED_LILYPAD ||
+					Plant::IsFlying(aTarget->mSeedType) ||
+					(!aGround && (aTarget->IsSpiky() || aTarget->mSeedType == SEED_PUFFSHROOM ||
+						aTarget->mSeedType == SEED_SUNSHROOM || aTarget->mSeedType == SEED_POTATOMINE)))
+					continue;
+				const Rect aBounds = aTarget->GetPlantRect();
+				if (!anOverlaps(aBounds))
+					continue;
+				const uint32_t aColumn = 1U << aTarget->mPlantCol;
+				if ((mReflectionPumpkinColumns & aColumn) != 0)
+					continue;
+				if (auto* aPumpkin = mBoard->LivePumpkinAt(aTarget->mPlantCol, aTarget->mRow))
+					aTarget = aPumpkin;
+				const auto anId = mBoard->mPlants.DataArrayGetID(aTarget);
+				if (aNewHit(anId, false) && (!aPlant || aBounds.mX + aBounds.mWidth > aBestPosition))
+				{
+					aPlant = aTarget;
+					aHitId = anId;
+					aBestPosition = aBounds.mX + aBounds.mWidth;
+				}
+			}
+		}
+		const unsigned int aZombieFlags = mReflectedFromAlly ? mDamageRangeFlags
+			: mDamageRangeFlags | (1U << DAMAGES_ONLY_MINDCONTROLLED);
+		for (auto* aTarget : mBoard->mZombies)
+		{
+			if ((!mReflectedFromAlly && (aTarget->mShieldType != SHIELDTYPE_DOOR || !CanReflectFromDoor(*aTarget))) ||
+				!aTarget->EffectedByDamage(aZombieFlags) ||
+				(!aStar && aTarget->mRow != mRow) ||
+				((!aStar || mVelY == 0.0f) && aTarget->IsPogoAboveProjectile()))
+				continue;
+			const auto anId = static_cast<uint32_t>(mBoard->ZombieGetID(aTarget));
+			const auto aBounds = aTarget->GetZombieRect();
+			const int aPosition = mReflectedFromAlly ? aBounds.mX : aBounds.mX + aBounds.mWidth;
+			const bool aCloser = (!aPlant && !aZombie) ||
+				(mReflectedFromAlly ? aPosition < aBestPosition : aPosition > aBestPosition);
+			if (aCloser && aNewHit(anId, true) && anOverlaps(aBounds))
+			{
+				aPlant = nullptr;
+				aZombie = aTarget;
+				aHitId = anId;
+				aBestPosition = aPosition;
+			}
+		}
+		if (!aPlant && !aZombie)
+			return;
+
+		const int aDamage = ReflectedDamage(mReflectedKind);
+		if (aPlant)
+		{
+			if (aPlant->mSeedType == SEED_PUMPKINSHELL)
+				mReflectionPumpkinColumns |= 1U << aPlant->mPlantCol;
+			aPlant->TakeDamage(aDamage, nullptr);
+			if (!aPlant->mDead && aPlant->mPlantHealth > 0)
+				ApplyReflectedStatus(aPlant->mReflectedStatus, mReflectedKind);
+		}
+		else
+		{
+			const int aBefore = aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mExtraHelmHealth;
+			aZombie->TakeDamage(aDamage, 1U << DAMAGE_SOURCE_RESOLVED, SEED_NONE, DamageTag::Normal, -1, 0, 0,
+				-1, 0, false, -1, 0, false, nullptr, this);
+			const int aAfter = aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mExtraHelmHealth;
+			if (!aZombie->IsDeadOrDying() && aAfter < aBefore)
+			{
+				ApplyReflectedStatus(aZombie->mReflectedStatus, mReflectedKind);
+				if (aZombie->mReflectedStatus.slowTicks > 0)
+					aZombie->ApplyChillForTicks(aZombie->mReflectedStatus.slowTicks);
+				if (aZombie->mReflectedStatus.paralysisTicks > 0)
+					aZombie->ApplyPlantStun(aZombie->mReflectedStatus.paralysisTicks, false);
+				aZombie->mReflectedStatus.slowTicks = aZombie->mReflectedStatus.paralysisTicks = 0;
+			}
+		}
+		mApp->PlayFoley(FOLEY_SPLAT);
+		if (auto aSlot = std::ranges::find(mReflectionHitIds, 0U); aSlot != mReflectionHitIds.end())
+		{
+			*aSlot = aHitId;
+			if (aZombie)
+				mReflectionZombieHitSlots |= 1U << (aSlot - mReflectionHitIds.begin());
+		}
+		if (--mReflectionHitsLeft == 0)
+			Die();
+	}
+}
+
 Zombie* Projectile::FindCollisionTarget()
 {
 	if (PeaAboutToHitTorchwood())  // a pea about to hit a torchwood skips zombie collision ("torchwood clip" trick)
@@ -456,6 +718,9 @@ Zombie* Projectile::FindCollisionTarget()
 	{
 		if (aZombie->mDead || (IsIceLance() && mApp->mRelay &&
 			mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
+			continue;
+		if (HasDirectProjectilePath() && (mMotionType != MOTION_STAR || mVelY == 0.0f) &&
+			aZombie->IsPogoAboveProjectile())
 			continue;
 		if (IsBarragePea())
 		{
@@ -573,6 +838,30 @@ void Projectile::CheckForCollision()
 	if (mProjectileType == ProjectileType::PROJECTILE_ZOMBIE_PEA)
 	{
 		Plant* aPlant = FindCollisionTargetPlant();
+		Zombie* aDoor = nullptr;
+		const auto aShot = GetProjectileRect();
+		int aBestRight = aPlant ? aPlant->GetPlantRect().mX + aPlant->GetPlantRect().mWidth : 0;
+		for (auto* aTarget : mBoard->mZombies)
+		{
+			if (aTarget->mRow != mRow || aTarget->mShieldType != SHIELDTYPE_DOOR || aTarget->mShieldHealth <= 0 ||
+				!aTarget->EffectedByDamage((1U << DAMAGES_GROUND) | (1U << DAMAGES_ONLY_MINDCONTROLLED)) ||
+				!CanReflectFromDoor(*aTarget))
+				continue;
+			const auto aBounds = aTarget->GetZombieRect();
+			const int aRight = aBounds.mX + aBounds.mWidth;
+			if (((!aPlant && !aDoor) || aRight > aBestRight) && GetRectOverlap(aShot, aBounds) > 8)
+			{
+				aDoor = aTarget;
+				aBestRight = aRight;
+			}
+		}
+		if (aDoor)
+		{
+			aDoor->TakeDamage(GetProjectileDef().mDamage, 0U, SEED_NONE, DamageTag::Normal, -1, 0, 0, -1, 0,
+				false, -1, 0, false, nullptr, this);
+			Die();
+			return;
+		}
 		if (aPlant)
 		{
 			const ProjectileDefinition& aProjectileDef = GetProjectileDef();
@@ -679,7 +968,7 @@ bool Projectile::IsSplashDamage(Zombie* theZombie)
 	return IsMelonProjectile() || mProjectileType == ProjectileType::PROJECTILE_FIREBALL;
 }
 
-unsigned int Projectile::GetDamageFlags(Zombie*)
+unsigned int Projectile::GetDamageFlags(Zombie* theZombie)
 {
 	unsigned int aDamageFlags = 0U;
 	if (mSourcePlantId != -1)
@@ -710,6 +999,8 @@ unsigned int Projectile::GetDamageFlags(Zombie*)
 
 	if (IsBarragePea())
 		SetBit(aDamageFlags, DAMAGE_AREA_OR_PIERCING, true);
+	if (theZombie && theZombie->mShieldType == SHIELDTYPE_DOOR && CanReflectFromDoor(*theZombie))
+		SetBit(aDamageFlags, DAMAGE_BYPASSES_SHIELD, false);
 	return mFamilyElement.DamageFlags(aDamageFlags);
 }
 
@@ -964,26 +1255,31 @@ void Projectile::UpdateLobMotion()
 		return;
 	}
 
-	mVelZ += mAccZ;
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_HIGH_GRAVITY)
+	const bool anAimedBasketball = mProjectileType == PROJECTILE_BASKETBALL &&
+		(mBasketballPlantTarget != PLANTID_NULL || mTargetZombieID != ZOMBIEID_NULL);
+	if (!anAimedBasketball || mProjectileAge <= BasketballFlightTicks)
 	{
 		mVelZ += mAccZ;
+		if (mApp->mGameMode == GAMEMODE_CHALLENGE_HIGH_GRAVITY)
+			mVelZ += mAccZ;
+		mPosX += mVelX;
+		mPosY += mVelY;
+		mPosZ += mVelZ;
 	}
-	mPosX += mVelX;
-	mPosY += mVelY;
-	mPosZ += mVelZ;
 	if (mProjectileType == ProjectileType::PROJECTILE_COBBIG)
 	{
 		mRotation = -atan2(mVelZ, mVelX);
 	}
 
 	bool isRising = mVelZ < 0.0f;
-	if (isRising && mProjectileType == ProjectileType::PROJECTILE_BASKETBALL)
+	if (anAimedBasketball && mProjectileAge < BasketballFlightTicks)
+		return;
+	if (!anAimedBasketball && isRising && mProjectileType == ProjectileType::PROJECTILE_BASKETBALL)
 	{
 		return;
 	}
 	constexpr int aCollisionStartAge = 20;
-	if (static_cast<int64_t>(mProjectileAge) * (100 + mLobFlightPercent) > aCollisionStartAge * 100)
+	if (!anAimedBasketball && static_cast<int64_t>(mProjectileAge) * (100 + mLobFlightPercent) > aCollisionStartAge * 100)
 	{
 		if (isRising)
 		{
@@ -1016,7 +1312,20 @@ void Projectile::UpdateLobMotion()
 
 	Plant* aPlant = nullptr;
 	Zombie* aZombie = nullptr;
-	if (mProjectileType == ProjectileType::PROJECTILE_BASKETBALL || mProjectileType == ProjectileType::PROJECTILE_ZOMBIE_PEA)
+	if (anAimedBasketball)
+	{
+		aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mBasketballPlantTarget));
+		if (aPlant && (aPlant->mDead || aPlant->NotOnGround()))
+			aPlant = nullptr;
+		Zombie* aLockedZombie = mBoard->ZombieTryToGet(mTargetZombieID);
+		if (aLockedZombie && aLockedZombie->mRow == mRow &&
+			aLockedZombie->EffectedByDamage((1U << DAMAGES_GROUND) | (1U << DAMAGES_OFF_GROUND)))
+		{
+			const SeedType aSource = mApp->IsRelayRoomMatch() ? SEED_HYPNOSHROOM : SEED_NONE;
+			aLockedZombie->TakeDamage(GetProjectileDef().mDamage, 0U, aSource, DamageTag::Normal, mSourceSeat);
+		}
+	}
+	else if (mProjectileType == ProjectileType::PROJECTILE_BASKETBALL || mProjectileType == ProjectileType::PROJECTILE_ZOMBIE_PEA)
 	{
 		aPlant = FindCollisionTargetPlant();
 	}
@@ -1026,7 +1335,7 @@ void Projectile::UpdateLobMotion()
 	}
 
 	const bool hitGround = mPosZ > 80.0f;
-	if (aZombie == nullptr && aPlant == nullptr && !hitGround)
+	if (aZombie == nullptr && aPlant == nullptr && !hitGround && !anAimedBasketball)
 	{
 		return;
 	}
@@ -1357,6 +1666,7 @@ void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 	aChild->mDamageRangeFlags = mDamageRangeFlags;
 	aChild->mSourcePlantId = mSourcePlantId;
 	aChild->mSourceSeat = mSourceSeat;
+	aChild->mCoopOperator = mCoopOperator;
 	aChild->mIsBlueFire = mIsBlueFire;
 	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
 		aChild->AttachFirePeaAnimation();
@@ -1533,7 +1843,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 	else if (theZombie)
 	{
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
-		if (aVolleyPierce)
+		if (aVolleyPierce && !(theZombie->mShieldType == SHIELDTYPE_DOOR && CanReflectFromDoor(*theZombie)))
 			SetBit(aDamageFlags, DAMAGE_BYPASSES_SHIELD, true);
 		const bool aKernelBurst = mFamilyDamagePercent == 0 && mProjectileType == ProjectileType::PROJECTILE_KERNEL && mSourcePlant == SEED_KERNELPULT &&
 			theZombie->mButteredCounter > 0;
@@ -1728,6 +2038,7 @@ void Projectile::DoImpact(Zombie* theZombie)
 
 void Projectile::Update()
 {
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	LawnApp::PlantOwnerScope aScope(*mApp, mSourceSeat);
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mBoard->mCutScene->ShouldRunUpsellBoard())
 	{
@@ -1774,7 +2085,7 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 	mBoard->AddIceBlast(aHitX, mPosY + 20.0f, mRow);
 	mApp->PlayFoley(FOLEY_SNOW_PEA_SPARKLES);
 
-	const unsigned int aFlags = GetDamageFlags(thePrimary) | (1U << DAMAGE_BYPASSES_SHIELD) |
+	const unsigned int aBlastFlags = GetDamageFlags(thePrimary) | (1U << DAMAGE_BYPASSES_SHIELD) |
 		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_NO_CHILL);
 	std::vector<ZombieID> aTargets;
 	for (Zombie* aTarget : mBoard->mZombies)
@@ -1792,6 +2103,8 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 		if (!aTarget || aTarget->mDead)
 			continue;
 		const bool aPrimary = aTarget == thePrimary;
+		const unsigned int aFlags = aPrimary && aTarget->mShieldType == SHIELDTYPE_DOOR && CanReflectFromDoor(*aTarget)
+			? aBlastFlags & ~(1U << DAMAGE_BYPASSES_SHIELD) : aBlastFlags;
 		const int aLanceDamage = RelayPerkNumber("snow-pea-frost-rail", "lanceDamage", 60, 0, 100000);
 		const int aBase = aTarget->IsVaseDropTarget() ? aLanceDamage :
 			mBoard->RelayProjectileDamage(aLanceDamage, this, aPrimary, aTarget, false, aFlags);
@@ -1845,6 +2158,11 @@ void Projectile::UpdateSporeWave()
 void Projectile::UpdateFlightStep()
 {
 	++mProjectileAge;
+	if (IsReflected())
+	{
+		UpdateReflected();
+		return;
+	}
 	if (IsSporeWave())
 	{
 		UpdateSporeWave();
@@ -1902,7 +2220,7 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		aImage = IMAGE_PROJECTILESNOWPEA;
 		break;
 	case ProjectileType::PROJECTILE_FIREBALL:
-		aImage = (mGroundPea || (mFamilyElement.type != ElementType::None && mFamilyElement.type != ElementType::Fire))
+		aImage = (IsReflected() || mGroundPea || (mFamilyElement.type != ElementType::None && mFamilyElement.type != ElementType::Fire))
 			? IMAGE_PROJECTILEPEA : nullptr;
 		break;
 	case ProjectileType::PROJECTILE_SPIKE:
@@ -1969,10 +2287,25 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		aScale = 0.48f;
 	if (IsBarragePea() && aImage)
 		aScale *= 2.5f;
+	if (IsReflectedGround())
+		aScale = 2.5f;
 	theScale = aScale;
 	theTint = mIsGoldStar ? Color(255, 229, 112)
 		: (mGroundPea && mProjectileType == PROJECTILE_FIREBALL && mFamilyElement.type == ElementType::None
 			? GroundPeaColor() : FamilyElementTint());
+	if (IsReflected())
+	{
+		switch (mReflectedKind)
+		{
+		case ReflectedProjectileKind::Cold:
+		case ReflectedProjectileKind::Frost: theTint = Color(165, 198, 255); break;
+		case ReflectedProjectileKind::Fire:
+		case ReflectedProjectileKind::GroundFire: theTint = Color(255, 137, 64); break;
+		case ReflectedProjectileKind::Poison: theTint = Color(195, 125, 255); break;
+		case ReflectedProjectileKind::Shock: theTint = Color(239, 175, 255); break;
+		default: theTint = Color(255, 125, 165); break;
+		}
+	}
 	return aImage;
 }
 
@@ -2053,7 +2386,7 @@ void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 				PvzpBltMatrix(g, aImage, aTransform, g->mClipRect, aTint, g->mDrawMode, aSrcRect);
 			}
 		}
-		else if (FloatApproxEqual(mRotation, 0.0f) && FloatApproxEqual(aScale, 1.0f))
+		else if (!IsReflected() && FloatApproxEqual(mRotation, 0.0f) && FloatApproxEqual(aScale, 1.0f))
 		{
 			Rect aDestRect(0, 0, aCelWidth, aCelHeight);
 			const bool aMirror = mMotionType == ProjectileMotion::MOTION_BEE_BACKWARDS;
@@ -2072,7 +2405,8 @@ void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 			float aOffsetX = mPosX + aCelWidth * 0.5f;
 			float aOffsetY = mPosZ + mPosY + aCelHeight * 0.5f;
 			SexyTransform2D aTransform;
-			PvzpScaleRotateTransformMatrix(aTransform, aOffsetX + mBoard->mX, aOffsetY + mBoard->mY, mRotation, aScale, aScale);
+			const float aScaleX = IsReflected() && mVelX < 0.0f ? -aScale : aScale;
+			PvzpScaleRotateTransformMatrix(aTransform, aOffsetX + mBoard->mX, aOffsetY + mBoard->mY, mRotation, aScaleX, aScale);
 			PvzpBltMatrix(g, aImage, aTransform, g->mClipRect, aTint, g->mDrawMode, aSrcRect);
 		}
 	}

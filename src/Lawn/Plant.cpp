@@ -149,6 +149,7 @@ int Plant::PlantRadius(int theBaseRadius) const
 
 void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted, int8_t theStarLevelOverride, int8_t theImitaterTargetStarLevel, int theSlotMachinePercent, int theGiftChosen)
 {
+	mReflectedStatus = {};
 	mSlotMachinePercent = theSlotMachinePercent;
 	mGiftChosen = theGiftChosen;
 	mPlantCol = theGridX;
@@ -1942,6 +1943,7 @@ void Plant::UpdateProductionPlant()
 
 void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 {
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	const bool aFixedCycle = mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER;
 	mLaunchCounter = aFixedCycle ? mLaunchRate : RandRangeInt(mLaunchRate - 150, mLaunchRate);
 	if (MakesSun() || mSeedType == SEED_MARIGOLD)
@@ -3285,6 +3287,8 @@ void Plant::UpdateChomper()
 		else
 		{
 			aZombie->RecordStarKill(mSeedType);
+			if (aZombie->mZombieType == ZOMBIE_BUNGEE)
+				aZombie->ReleaseBungeePayload(true);
 			aZombie->DieWithLoot();
 			mState = PlantState::STATE_CHOMPER_BITING_GOT_ONE;
 		}
@@ -3397,7 +3401,7 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	{
 		int aDamageIndex = theZombie->GetShieldDamageIndex();
 
-		theZombie->DetachShield();
+		theZombie->UseCarriedLadder();
 
 		aMagnetItem->mPosX = theZombie->mPosX + 31.0f;
 		aMagnetItem->mPosY = theZombie->mPosY + 20.0f;
@@ -3430,7 +3434,8 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 			aMagnetItem->mPosY -= 60.0f;
 		}
 
-		constexpr unsigned aFlags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH);
+		constexpr unsigned aFlags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH) |
+			(1U << DAMAGE_EXACT_ARMOR_LOSS);
 		if (anExtra)
 			theZombie->TakeExtraHelmDamage(theZombie->mExtraHelmHealth, aFlags);
 		else
@@ -3877,6 +3882,7 @@ void Plant::RecordDamageTakenStat(int theAmount)
 {
 	if (theAmount <= 0 || !mApp || !mBoard || mApp->IsIZombieLevel())
 		return;
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	const int anOldRate = mSeedType == SEED_PUMPKINSHELL ? mBoard->ActivePlantStarEffects(SEED_PUMPKINSHELL).pumpkinAuraPercent : 0;
 	mApp->RecordPlantStat(mSeedType, PlantStarStat::DamageTaken, theAmount);
 	if (mSeedType == SEED_PUMPKINSHELL && mBoard->ActivePlantStarEffects(SEED_PUMPKINSHELL).pumpkinAuraPercent != anOldRate)
@@ -3926,12 +3932,13 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 	}
 }
 
-int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite)
+int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool theOnTarget)
 {
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (theDamage <= 0 || mDead || mSquished || IsSquashInvulnerable() || (mBoard && mBoard->IsGoldenFlowerPot(this)))
 		return 0;
-	if (mSeedType != SeedType::SEED_PUMPKINSHELL && IsInPlay())
+	if (!theOnTarget && mSeedType != SeedType::SEED_PUMPKINSHELL && IsInPlay())
 	{
 		if (Plant* aPumpkin = mBoard->LivePumpkinAt(mPlantCol, mRow))
 			return aPumpkin->TakeDamage(theDamage, theAttacker, theIsBite);
@@ -4309,7 +4316,7 @@ void Plant::UpdateWallnutArmorRegen()
 		mWallnutArmorRegenTimer = RelayPerkNumber("wallnut-self-repair", "intervalTicks", WallnutSelfRepairInterval, 1, 10000);
 }
 
-void Plant::UpdateAbilities()
+void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 {
 	if (!IsInPlay())
 		return;
@@ -4362,9 +4369,13 @@ void Plant::UpdateAbilities()
 
 	if (postBreakDRTimer > 0)
 		--postBreakDRTimer;
-	UpdateShooting();
+	const bool aShooter = mSubclass == PlantSubClass::SUBCLASS_SHOOTER || mSeedType == SEED_COBCANNON ||
+		mSeedType == SEED_CACTUS || mSeedType == SEED_SCAREDYSHROOM;
+	const bool aShooterTick = !aShooter || (theRateTick && !theParalyzed);
+	if (aShooterTick)
+		UpdateShooting();
 
-	if (mStateCountdown > 0)
+	if (mStateCountdown > 0 && aShooterTick)
 		mStateCountdown--;
 
 	if (mApp->IsWallnutBowlingLevel())
@@ -4383,21 +4394,29 @@ void Plant::UpdateAbilities()
 	else if (mSeedType == SeedType::SEED_IMITATER)                                              UpdateImitater();
 	else if (mSeedType == SeedType::SEED_INSTANT_COFFEE)                                        UpdateCoffeeBean();
 	else if (mSeedType == SeedType::SEED_UMBRELLA)                                              UpdateUmbrella();
-	else if (mSeedType == SeedType::SEED_COBCANNON)                                             UpdateCobCannon();
-	else if (mSeedType == SeedType::SEED_CACTUS)                                                UpdateCactus();
+	else if (mSeedType == SeedType::SEED_COBCANNON && aShooterTick)                                             UpdateCobCannon();
+	else if (mSeedType == SeedType::SEED_CACTUS && aShooterTick)                                                UpdateCactus();
 	else if (mSeedType == SeedType::SEED_MAGNETSHROOM)                                          UpdateMagnetShroom();
 	else if (mSeedType == SeedType::SEED_GOLD_MAGNET)                                           UpdateGoldMagnetShroom();
-	else if (mSeedType == SeedType::SEED_SUNSHROOM)                                             UpdateSunShroom();
-	else if (MakesSun() || mSeedType == SeedType::SEED_MARIGOLD)                                UpdateProductionPlant();
+	else if (mSeedType == SeedType::SEED_SUNSHROOM)
+	{
+		if (theRateTick)
+			UpdateSunShroom();
+	}
+	else if (MakesSun() || mSeedType == SeedType::SEED_MARIGOLD)
+	{
+		if (theRateTick)
+			UpdateProductionPlant();
+	}
 	else if (mSeedType == SeedType::SEED_GRAVEBUSTER)                                           UpdateGraveBuster();
 	else if (mSeedType == SeedType::SEED_TORCHWOOD)                                             UpdateTorchwood();
 	else if (mSeedType == SeedType::SEED_PLANTERN)                                              UpdatePlantern();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            UpdatePotato();
-	else if (mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK)    UpdateSpikeweed();
+	else if ((mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK) && theRateTick && !theParalyzed)    UpdateSpikeweed();
 	else if (mSeedType == SeedType::SEED_TANGLEKELP)                                            UpdateTanglekelp();
-	else if (mSeedType == SeedType::SEED_SCAREDYSHROOM)                                         UpdateScaredyShroom();
+	else if (mSeedType == SeedType::SEED_SCAREDYSHROOM && aShooterTick)                                         UpdateScaredyShroom();
 
-	if (mSubclass == PlantSubClass::SUBCLASS_SHOOTER)
+	if (mSubclass == PlantSubClass::SUBCLASS_SHOOTER && aShooterTick)
 	{
 		UpdateShooter();
 	}
@@ -4465,6 +4484,14 @@ void Plant::UpdateReanimColor()
 		aColorOverride = Color(255, 248, 205);
 	if (mBoard->IsGoldenSunflower(this) || mBoard->IsGoldenFlowerPot(this))
 		aColorOverride = Color(255, 216, 91);
+	if (mReflectedStatus.paralysisTicks > 0)
+		aColorOverride = GetFlashingColor(mBoard->mMainCounter, 20);
+	else if (mReflectedStatus.slowTicks > 0)
+		aColorOverride = Color(152, 201, 255);
+	else if (mReflectedStatus.burn.ticks > 0)
+		aColorOverride = Color(255, 170, 112);
+	else if (mReflectedStatus.IsActive())
+		aColorOverride = Color(204, 156, 240);
 	aBodyReanim->mColorOverride = aColorOverride;
 
 	if (mHighlighted)
@@ -4655,6 +4682,7 @@ void Plant::UpdateReanim(bool theAdvanceAnimation)
 void Plant::Update()
 {
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	bool doUpdate = false;
 	if (IsOnBoard() && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && mApp->IsWallnutBowlingLevel())
 		doUpdate = true;
@@ -4667,6 +4695,29 @@ void Plant::Update()
 
 	if (doUpdate)
 	{
+		if (const int aDamage = mReflectedStatus.AdvanceDamage(); aDamage > 0)
+		{
+			if (TakeDamage(aDamage, nullptr, false, true) > 0 && mPlantHealth <= 0)
+			{
+				Die();
+				return;
+			}
+		}
+		const bool aParalyzed = mReflectedStatus.paralysisTicks > 0;
+		if (aParalyzed)
+			--mReflectedStatus.paralysisTicks;
+		bool aRateTick = true;
+		if (mReflectedStatus.slowTicks > 0)
+		{
+			const int anInterval = 100 + ActiveGameConfig::Int(
+				"zombie_mechanics.iron_door.slow_interval_percent", 35, 0, 300);
+			mReflectedStatus.slowProgress += 100;
+			aRateTick = mReflectedStatus.slowProgress >= anInterval;
+			if (aRateTick)
+				mReflectedStatus.slowProgress %= anInterval;
+			if (--mReflectedStatus.slowTicks == 0)
+				mReflectedStatus.slowProgress = 0;
+		}
 		if (IsOnBoard() && mBoard->IsSnowPlantFrozen(this) && mPlantHealth > 0)
 			return;
 		if (mSeedType == SEED_REPEATER && mRepeaterKillCount > RepeaterMaxSpeedKills() &&
@@ -4676,14 +4727,14 @@ void Plant::Update()
 			EvolveRepeater();
 			return;
 		}
-		UpdateAbilities();
+		UpdateAbilities(aRateTick, aParalyzed);
 		Animate();
 
 		if (mPlantHealth < 0 || (mPlantHealth == 0 &&
 			(mSeedType == SeedType::SEED_PUMPKINSHELL || mSeedType == SeedType::SEED_MAGNETSHROOM || mSeedType == SEED_FLOWERPOT || mSeedType == SEED_IMITATER)))
 			Die();
 
-		UpdateReanim();
+		UpdateReanim(aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD));
 	}
 }
 
@@ -6011,7 +6062,7 @@ void Plant::DrawSeedType(Graphics* g, SeedType theSeedType, SeedType theImitater
 
 void Plant::MouseDown(int x, int y, int theClickCount)
 {
-	if (theClickCount < 0)
+	if (theClickCount < 0 || mReflectedStatus.paralysisTicks > 0)
 		return;
 
 	if (mState == PlantState::STATE_COBCANNON_READY)
@@ -6036,7 +6087,7 @@ void Plant::IceZombies()
 	const auto& aPerks = mApp->GetRelayPerks();
 	const IceShroomCast aCast{mBoard->LocalPlantOwnerId(), aDamageBonus, aStar.damageFlat, aStar.iceShroomAftershock,
 		aPerks.HasEffect(RelayPerkEffect::IceShroomAbsoluteZero, mSeedType), 0,
-		static_cast<int>(mBoard->mPlants.DataArrayGetID(this))};
+		static_cast<int>(mBoard->mPlants.DataArrayGetID(this)), mCoopOperator};
 	mBoard->StartIceShroomCast(aCast);
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && aPerks.HasEffect(RelayPerkEffect::IceShroomGlacialEpoch, mSeedType))
 		mApp->mRelay->ShareIceShroomCast(aCast);
@@ -6112,6 +6163,7 @@ void Plant::BlowAwayFliers()
 			continue;
 		if (aZombie->mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING)
 		{
+			aZombie->StopEating();
 			aZombie->mBlowingAway = true;
 		}
 		else if (aOnLawn && aStar.bloverGustDamage > 0 && aZombie->IsBloverGustTarget())
@@ -6151,6 +6203,7 @@ void Plant::KillAllPlantsNearDoom()
 void Plant::DoSpecial()
 {
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	int aPosX = mX + mWidth / 2;
 	int aPosY = mY + mHeight / 2;
 	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
@@ -6369,11 +6422,17 @@ void Plant::RefundImitaterSun(const Zombie* theAttacker)
 		ImitaterStars::RefundStep;
 	mImitaterPaidSun = 0;
 	if (aRefund > 0)
-		mBoard->AddSunMoney(aRefund);
+	{
+		if (mCoopOperator == 1)
+			mBoard->ChangeSunBalance(aRefund, 1);
+		else
+			mBoard->AddSunMoney(aRefund);
+	}
 }
 
 void Plant::ImitaterMorph()
 {
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	const bool aBoosted = ActiveStarEffects().imitaterBoost;
 	const int8_t aTargetStarLevel = mImitaterTargetStarLevel;
 	const bool aCountTransform = IsImitaterBattle();
@@ -6445,6 +6504,8 @@ void Plant::UpdateImitater()
 void Plant::CobCannonFire(int theTargetX, int theTargetY)
 {
 	PVZP_ASSERT(mState == PlantState::STATE_COBCANNON_READY);
+	if (mReflectedStatus.paralysisTicks > 0)
+		return;
 
 	mState = PlantState::STATE_COBCANNON_FIRING;
 	mShootingCounter = 206;
@@ -7064,6 +7125,7 @@ int Plant::DistanceToClosestZombie()
 void Plant::Die()
 {
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (mBoard && mBoard->IsGoldenFlowerPot(this))
 		return;
 	if (IsOnBoard() && mSeedType == SeedType::SEED_TANGLEKELP && mState == PlantState::STATE_TANGLEKELP_GRABBING)

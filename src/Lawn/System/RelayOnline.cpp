@@ -12,6 +12,12 @@ extern "C"
 {
 	struct PvzOnlinePeer;
 	struct PvzOnlineQuery;
+	struct PvzCoopPeer;
+	PvzCoopPeer* pvz_coop_open(const char*, bool, const char*, const char*, bool);
+	void pvz_coop_close(PvzCoopPeer*);
+	bool pvz_coop_status(const PvzCoopPeer*, std::uint64_t*);
+	bool pvz_coop_send(const PvzCoopPeer*, const unsigned char*, std::size_t);
+	std::size_t pvz_coop_poll(const PvzCoopPeer*, unsigned char*, std::size_t);
 	PvzOnlinePeer* pvz_online_peer_open(const char* address, const char* password, bool allowInsecure, const char* cachePath);
 	void pvz_online_peer_free(PvzOnlinePeer* peer);
 	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
@@ -112,6 +118,33 @@ bool DecodeHex(std::string_view input, std::string& output)
 	return true;
 }
 
+class OnlineCoopChannel final : public RelayCoop::Channel
+{
+public:
+	explicit OnlineCoopChannel(PvzCoopPeer* peer) : mPeer(peer, pvz_coop_close) {}
+	bool Active() const override
+	{
+		uint64_t generation = 0;
+		return pvz_coop_status(mPeer.get(), &generation);
+	}
+	uint64_t Generation() const override
+	{
+		uint64_t generation = 0;
+		return pvz_coop_status(mPeer.get(), &generation) ? generation : 0;
+	}
+	bool Send(std::string_view bytes) override
+	{
+		return pvz_coop_send(mPeer.get(), reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
+	}
+	size_t Poll(std::span<char> bytes) override
+	{
+		return pvz_coop_poll(mPeer.get(), reinterpret_cast<unsigned char*>(bytes.data()), bytes.size());
+	}
+
+private:
+	std::unique_ptr<PvzCoopPeer, decltype(&pvz_coop_close)> mPeer;
+};
+
 class OnlineTransport final : public RelayTransport
 {
 public:
@@ -138,6 +171,13 @@ public:
 	}
 
 	std::size_t SendCapacity() const override { return mPeer ? pvz_online_peer_capacity(mPeer.get()) : 0; }
+
+	std::unique_ptr<RelayCoop::Channel> OpenCoop(bool frame, std::string_view room, std::string_view ticket, unsigned short) override
+	{
+		auto* peer = pvz_coop_open(mServer.address.c_str(), mServer.allowInsecure,
+			std::string(room).c_str(), std::string(ticket).c_str(), frame);
+		return peer ? std::make_unique<OnlineCoopChannel>(peer) : nullptr;
+	}
 
 	SendResult TrySend(std::string_view bytes) override
 	{

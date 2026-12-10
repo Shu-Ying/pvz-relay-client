@@ -33,7 +33,9 @@
 #include "misc/PerfTimer.h"
 #include "graphics/MemoryImage.h"
 #include <algorithm>
+#include <cmath>
 #include <format>
+#include <string_view>
 
 constexpr const int NO_BASE_POSE = -2;
 
@@ -550,6 +552,87 @@ void BlendTransform(ReanimatorTransform* theResult, const ReanimatorTransform& t
 	theResult->mImage = theTransform1.mImage;
 }
 
+bool Reanimation::IsNewspaperLungePose() const
+{
+	return mReanimationType == REANIM_ZOMBIE_NEWSPAPER &&
+		mLoopType == REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD && mFrameCount == 1;
+}
+
+void Reanimation::PlayNewspaperLungePose()
+{
+	// Hold the first no-paper pose and use anim time for the procedural joint motion.
+	// Frame range, loop mode and phase already travel together in spectator snapshots.
+	PlayReanim("anim_eat_nopaper", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 0.0f);
+	mFrameCount = 1;
+	mAnimRate = 0.0f;
+	mAnimTime = 0.0f;
+	for (int i = 0; i < mDefinition->mTracks.count; ++i)
+		mTrackInstances[i].mBlendCounter = 0;
+}
+
+static void RotateNewspaperJoint(ReanimatorTransform& theTransform, float theX, float theY, float theDegrees)
+{
+	const float anAngle = DEG_TO_RAD(theDegrees);
+	const float aCos = std::cos(anAngle);
+	const float aSin = std::sin(anAngle);
+	const float anX = theTransform.mTransX - theX;
+	const float aY = theTransform.mTransY - theY;
+	theTransform.mTransX = theX + aCos * anX - aSin * aY;
+	theTransform.mTransY = theY + aSin * anX + aCos * aY;
+	theTransform.mSkewX += theDegrees;
+	theTransform.mSkewY += theDegrees;
+}
+
+static void ApplyNewspaperLungePose(std::string_view theTrack, float thePhase, ReanimatorTransform& theTransform)
+{
+	const float aStage = thePhase * 3.0f;
+	const float aWindup = std::clamp(aStage, 0.0f, 1.0f);
+	const float anAir = std::clamp((aStage - 1.0f) * 5.0f, 0.0f, 1.0f);
+	const float aLanding = std::clamp(aStage - 2.0f, 0.0f, 1.0f);
+	const auto Pose = [&](float theCrouch, float theReach, float theRecover)
+	{
+		return FloatLerp(FloatLerp(theCrouch * aWindup, theReach, anAir), theRecover, aLanding);
+	};
+	const float aLean = Pose(-18.0f, -35.0f, -12.0f);
+	const float aKneeBend = Pose(-32.0f, 8.0f, -4.0f) - 22.0f * aLanding * (1.0f - aLanding);
+
+	const bool aRightLeg = theTrack.starts_with("Zombie_paper_rightleg_") || theTrack == "Zombie_paper_rightfoot";
+	const bool aLeftLeg = theTrack.starts_with("Zombie_paper_leftleg_") || theTrack == "Zombie_paper_leftfoot";
+	if (aRightLeg || aLeftLeg)
+	{
+		if (!theTrack.ends_with("_upper"))
+			RotateNewspaperJoint(theTransform, aRightLeg ? 49.0f : 69.0f, 106.0f, aKneeBend);
+		RotateNewspaperJoint(theTransform, aRightLeg ? 54.0f : 73.0f, 98.0f, Pose(14.0f, -33.0f, 0.0f));
+		return;
+	}
+
+	const bool aRightArm = theTrack.starts_with("Zombie_paper_rightarm_") || theTrack == "Zombie_paper_hands2";
+	const bool aLeftArm = theTrack.starts_with("Zombie_paper_leftarm_") || theTrack == "Zombie_paper_hands";
+	if (aRightArm || aLeftArm)
+	{
+		if (!theTrack.ends_with("_upper"))
+			RotateNewspaperJoint(theTransform, aRightArm ? 17.0f : 52.0f, aRightArm ? 64.0f : 73.0f,
+				Pose(-8.0f, aRightArm ? 10.0f : -27.0f, -16.0f));
+		RotateNewspaperJoint(theTransform, aRightArm ? 34.0f : 58.0f, aRightArm ? 60.0f : 53.0f,
+			Pose(-19.0f, aRightArm ? 79.0f : 110.0f, 16.0f));
+	}
+	else if (theTrack.starts_with("anim_head") || theTrack.starts_with("anim_hair"))
+	{
+		if (theTrack == "anim_head_jaw")
+			RotateNewspaperJoint(theTransform, 29.0f, 48.0f, Pose(-24.0f, -28.0f, -5.0f));
+		// Counter-rotate the head as the shoulders pitch and keep the jaw attached.
+		RotateNewspaperJoint(theTransform, 29.0f, 53.0f, Pose(15.0f, 39.0f, 12.0f));
+		theTransform.mTransX += Pose(-4.0f, -6.0f, 0.0f);
+	}
+	else if (theTrack != "Zombie_paper_body" && !theTrack.starts_with("Zombie_paper_lowerbody"))
+	{
+		return;
+	}
+
+	RotateNewspaperJoint(theTransform, 51.0f, 91.0f, aLean);
+	theTransform.mTransY += Pose(7.0f, 0.0f, 0.0f) + 14.0f * aLanding * (1.0f - aLanding);
+}
+
 void Reanimation::GetCurrentTransform(int theTrackIndex, ReanimatorTransform* theTransformCurrent, ReanimatorFrameTime* theFrameTime)
 {
 	ReanimatorFrameTime aFrameTime;
@@ -566,6 +649,8 @@ void Reanimation::GetCurrentTransform(int theTrackIndex, ReanimatorTransform* th
 		float aBlendFactor = aTrack->mBlendCounter / static_cast<float>(aTrack->mBlendTime);
 		BlendTransform(theTransformCurrent, *theTransformCurrent, aTrack->mBlendTransform, aBlendFactor);  // blend with the recorded source transform
 	}
+	if (IsNewspaperLungePose())
+		ApplyNewspaperLungePose(mDefinition->mTracks.tracks[theTrackIndex].mName, mAnimTime, *theTransformCurrent);
 }
 
 void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* theTransform, ReanimatorFrameTime* theFrameTime)

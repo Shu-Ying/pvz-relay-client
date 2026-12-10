@@ -63,6 +63,14 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 		theError == "NO_SERVER" || theError == "CREATE_UNCERTAIN" || theError == "VERSION_OUTDATED")
 		return RelayServerError(theApp, theError);
 #endif
+	if (theError == "COOP_INVITE")
+		return theApp.GetString("RELAY_ROOM_ERR_COOP_INVITE", "That co-op invitation is no longer available.");
+	if (theError == "COOP_PAIR")
+		return theApp.GetString("RELAY_ROOM_ERR_COOP_PAIR", "That seat is unavailable for co-op.");
+	if (theError == "COOP_ROLE")
+		return theApp.GetString("RELAY_ROOM_ERR_COOP_ROLE", "Your partner controls this seat.");
+	if (theError == "COOP_DISABLED" || theError == "COOP_VERSION")
+		return theApp.GetString("RELAY_ROOM_ERR_COOP_DISABLED", "Co-op is unavailable in this room.");
 	if (theError == "FULL")
 		return theApp.GetString("RELAY_ROOM_ERR_FULL", "The room is full.");
 	if (theError == "STARTED")

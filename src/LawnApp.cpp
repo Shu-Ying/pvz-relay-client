@@ -58,6 +58,7 @@
 #include "Lawn/Widget/CheatDialog.h"
 #include "Lawn/Widget/GameSelector.h"
 #include "Lawn/Widget/CreditScreen.h"
+#include "Lawn/Widget/CoopStageWidget.h"
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/FilterEffect.h"
 #include "graphics/Graphics.h"
@@ -259,6 +260,8 @@ void LawnApp::Shutdown()
 
 void LawnApp::ShutdownHook()
 {
+	KillCoopStage();
+	RelaySpectatorView::ResetRendererCache();
 	if (mBoard)
 		SavePlantStars();
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.
@@ -435,6 +438,12 @@ void LawnApp::RecordPlantStat(SeedType thePlant, PlantStarStat theStat, int64_t 
 	const auto aPlantKey = PlantStarPlantKey(thePlant);
 	if (aPlantKey.empty())
 		return;
+	if (mCoopOperator != 0)
+	{
+		if (mCoopOperator == 1 && mBoard && mBoard->IsCoopHost())
+			mRelay->RecordCoopPartnerPlantStat(thePlant, theStat, theAmount);
+		return;
+	}
 	if (auto* aSave = GetPlantStarSave())
 		aSave->RecordStat(aPlantKey, PlantStarStatKey(theStat), theAmount);
 }
@@ -1225,6 +1234,9 @@ void LawnApp::FinishRestartConfirmDialog()
 
 void LawnApp::DoCheatDialog()
 {
+	if (IsRelayRoomMatch() && mRelay && mRelay->GetRoom().coopRole == RelayCoop::Role::P1)
+		return;
+
 	KillDialog(Dialogs::DIALOG_CHEAT);
 
 	CheatDialog* aDialog = new CheatDialog(this);
@@ -1856,6 +1868,11 @@ bool LawnApp::UpdatePlayerProfileForFinishingLevel()
 			}
 		}
 	}
+	else if (IsCustomMinigame(mGameMode))
+	{
+		aUnlockedNewChallenge = !HasBeatenChallenge(mGameMode);
+		mPlayerInfo->IncrementCustomMinigameRecord(mGameMode);
+	}
 	else
 	{
 		aUnlockedNewChallenge = !HasBeatenChallenge(mGameMode);
@@ -2249,6 +2266,30 @@ void LawnApp::ShowRelayLobby()
 	mWidgetManager->SetFocus(aDialog);
 }
 
+void LawnApp::ShowCoopStage()
+{
+	if (!mCoopStageWidget)
+	{
+		mCoopStageWidget = std::make_unique<CoopStageWidget>(this);
+		mWidgetManager->AddWidget(mCoopStageWidget.get());
+	}
+	if (auto* aLobby = GetDialog(DIALOG_RELAY_LOBBY))
+		aLobby->SetVisible(false);
+	mWidgetManager->BringToFront(mCoopStageWidget.get());
+	mWidgetManager->SetFocus(mCoopStageWidget.get());
+}
+
+void LawnApp::KillCoopStage()
+{
+	if (mCoopStageWidget)
+	{
+		mWidgetManager->RemoveWidget(mCoopStageWidget.get());
+		mCoopStageWidget.reset();
+	}
+	if (auto* aLobby = GetDialog(DIALOG_RELAY_LOBBY))
+		aLobby->SetVisible(true);
+}
+
 void LawnApp::ShowRelayUpdateDialog()
 {
 	if (GetDialog(DIALOG_RELAY_UPDATE))
@@ -2476,7 +2517,7 @@ void LawnApp::LeaveRelayRoom()
 		return;
 
 	const auto& aRoom = mRelay->GetRoom();
-	const bool aHost = aRoom.self != 0 && aRoom.self == aRoom.host;
+	const bool aHost = aRoom.coopRole != RelayCoop::Role::P2 && aRoom.self != 0 && aRoom.self == aRoom.host;
 	const bool aLocalHost = aHost && aRoom.serverAddress.empty();
 	if (aLocalHost && (aRoom.phase == 'L' || aRoom.phase == 'C'))
 	{
@@ -2556,7 +2597,7 @@ void LawnApp::LoadRelayRoomMatch()
 	const auto aMenuLabel = aRoom.self == aRoom.host && aRoom.serverAddress.empty()
 		? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
-	const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
+	const int aMenuWidth = GetStoneButtonWidth(mBoard->IsCoopHost() ? 126 : 158, aMenuLabel);
 	mBoard->mMenuButton->SetLabel(aMenuLabel);
 	mBoard->mMenuButton->Resize(mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
 	mBoard->mCutScene->PreloadResources();
@@ -2597,6 +2638,8 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 				aCoin->ScoreCoin();
 	}
 	KillBoard();
+	KillCoopStage();
+	RelaySpectatorView::ResetRendererCache();
 	RestoreRelayPlayerInfo();
 	mBoardResult = BOARDRESULT_NONE;
 	mRelayMatchId = 0;
@@ -2622,19 +2665,34 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 void LawnApp::UpdateRelayRoom()
 {
 	// The app loop dispatches pending keyboard and mouse input before UpdateFrames.
-	mRelay->PollRoom(mRelayMatchPhase == 'P' ? mBoard : nullptr);
+	mRelay->PollRoom(mBoard);
 	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
 	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
 	mRelayRoomWasConnected = aConnected;
 	const auto& aRoom = mRelay->GetRoom();
+	using CoopPhase = RelayCoop::Phase;
+	CoopPhase aCoopPhase = CoopPhase::Loading;
+	if (aRoom.phase == 'C')
+		aCoopPhase = mSeedChooserScreen && mSeedChooserScreen->IsRelayDraftOpen() ? CoopPhase::Draft : CoopPhase::Choosing;
+	else if (aRoom.phase == 'P')
+		aCoopPhase = mRelayMatchId == aRoom.match && mGameScene == SCENE_PLAYING ? CoopPhase::Playing : CoopPhase::Intro;
+	else if (aRoom.phase == 'F')
+		aCoopPhase = aRoom.finish == RelayClient::FinishKind::StageClear && mRelay->GetFinishRemainingMs() < 250
+			? CoopPhase::Transition : CoopPhase::Settling;
+	mRelay->UpdateCoop(aCoopPhase, mRelayMatchId == aRoom.match ? mBoard : nullptr, *this);
 	if (mRelay->IsRoomClosed() || aRoom.phase == 'X')
 	{
+		KillCoopStage();
 		if (IsRelayRoomMatch() || mRelayLeavingRoom)
 			EndRelayRoomMatch(true);
 		return;
 	}
-	if (!aConnected || mRelayLeavingRoom)
+	if (aConnected && !mRelayLeavingRoom && aRoom.coopRole == RelayCoop::Role::P2 && aRoom.phase != 'W')
+		ShowCoopStage();
+	else
+		KillCoopStage();
+	if (!aConnected || mRelayLeavingRoom || aRoom.coopRole == RelayCoop::Role::P2)
 		return;
 	if (aRoom.phase != 'F' && mRelayVictoryFoleyPlayed)
 	{
@@ -3560,10 +3618,42 @@ bool LawnApp::CanSpawnYetis()
 	return HasFinishedAdventure() && (mPlayerInfo->mFinishedAdventure >= 2 || mPlayerInfo->mLevel >= aZombieDef.mStartingLevel);
 }
 
+bool LawnApp::IsCustomMinigame(GameMode theGameMode)
+{
+	return theGameMode >= GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN &&
+		theGameMode <= GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION;
+}
+
+std::string LawnApp::GetChallengeDisplayName(GameMode theGameMode)
+{
+	switch (theGameMode)
+	{
+	case GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN:
+		return GetString("CUSTOM_MINIGAME_NEW_COLUMN", "Column Like You See 'Em+");
+	case GameMode::GAMEMODE_CHALLENGE_SNOW_SKATING:
+		return GetString("CUSTOM_MINIGAME_SNOW_SKATING", "Snow Skating");
+	case GameMode::GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD:
+		return GetString("CUSTOM_MINIGAME_FULL_POOL_DRIFTWOOD", "Full Pool Driftwood");
+	case GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES:
+		return GetString("CUSTOM_MINIGAME_RANDOM_PROJECTILES", "Random Projectiles");
+	case GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION:
+		return GetString("CUSTOM_MINIGAME_GARGANTUAR_LEGION", "Gargantuar Legion");
+	default:
+		break;
+	}
+	const int aChallengeIndex = static_cast<int>(theGameMode) - static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1);
+	if (aChallengeIndex >= 0 && aChallengeIndex < NUM_CHALLENGE_MODES)
+		return std::string(PvzpStringTranslate(GetChallengeDefinition(aChallengeIndex).mChallengeName));
+	return {};
+}
+
 bool LawnApp::HasBeatenChallenge(GameMode theGameMode)
 {
 	if (mPlayerInfo == nullptr)
 		return false;
+
+	if (IsCustomMinigame(theGameMode))
+		return mPlayerInfo->GetCustomMinigameRecord(theGameMode) > 0;
 
 	int aChallengeIndex = theGameMode - GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1;
 	PVZP_ASSERT(aChallengeIndex >= 0 && aChallengeIndex < NUM_CHALLENGE_MODES);
@@ -4220,12 +4310,26 @@ int LawnApp::GetNumTrophies(ChallengePage thePage)
 	for (int i = 0; i < NUM_CHALLENGE_MODES; i++)
 	{
 		const ChallengeDefinition& aDef = GetChallengeDefinition(i);
+		if (IsCustomMinigame(aDef.mChallengeMode))
+			continue;
 		if (aDef.mPage == thePage && HasBeatenChallenge(aDef.mChallengeMode))
 		{
 			aNumTrophies++;
 		}
 	}
 
+	return aNumTrophies;
+}
+
+int LawnApp::GetNumCustomMinigameTrophies()
+{
+	int aNumTrophies = 0;
+	for (int i = 0; i < NUM_CHALLENGE_MODES; i++)
+	{
+		const ChallengeDefinition& aDef = GetChallengeDefinition(i);
+		if (IsCustomMinigame(aDef.mChallengeMode) && HasBeatenChallenge(aDef.mChallengeMode))
+			aNumTrophies++;
+	}
 	return aNumTrophies;
 }
 
@@ -4317,7 +4421,7 @@ std::string LawnGetCurrentLevelName()
 		return std::format("F{}", gLawnApp->GetStageString(gLawnApp->mBoard->mLevel));
 	}
 
-	return gLawnApp->GetCurrentChallengeDef().mChallengeName;
+	return gLawnApp->GetChallengeDisplayName(gLawnApp->mGameMode);
 }
 
 bool LawnApp::CanDoPinataMode()
