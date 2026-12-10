@@ -32,12 +32,23 @@
 namespace ImageLib
 {
 
+struct TextureSource
+{
+	std::string mRgbPath;
+	std::string mAlphaPath;
+	uint32_t mAlphaColor = 0xFFFFFF;
+	int mAlphaCols = 1;
+	int mAlphaRows = 1;
+	bool mExplicitAlpha = false;
+};
+
 class Image
 {
 public:
 	int						mWidth;
 	int						mHeight;
 	std::unique_ptr<uint32_t[]>	mBits;
+	TextureSource mTextureSource;
 
 public:
 	Image();
@@ -56,6 +67,9 @@ extern bool gAutoLoadAlpha;
 extern bool gIgnoreJPEG2000Alpha;  // I've noticed alpha in jpeg2000's that shouldn't have alpha so this defaults to true
 
 Image* GetImage(const std::string& theFileName, bool lookForAlphaImage = true);
+bool InitHdOverrides(bool theEnabled);
+bool HasHdOverride(const TextureSource& theSource);
+std::unique_ptr<Image> LoadHdOverride(const TextureSource& theSource, int theWidth, int theHeight);
 
 }
 

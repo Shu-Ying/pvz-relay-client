@@ -2900,6 +2900,7 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_HOARDING_COIN_REMAINDER,
 	BOARD_FIELD_SUPER_GLOVE_COOLDOWN,
 	BOARD_FIELD_REFLECTED_ICE,
+	BOARD_FIELD_CUSTOM_WAVE_SPAWNS,
 	BOARD_FIELD_COUNT
 };
 
@@ -3008,6 +3009,52 @@ static void SyncDoomRadiation(PortableSaveContext& theContext, Board* theBoard)
 }
 
 // Single source of truth for Board base fields: field order is the write order.
+static void SyncCustomWaveSpawns(PortableSaveContext& theContext, Board* theBoard)
+{
+	auto& waves = theBoard->mCustomWaveSpawns;
+	uint32_t waveCount = static_cast<uint32_t>(std::min<size_t>(waves.size(), MAX_ZOMBIE_WAVES));
+	theContext.SyncUInt32(waveCount);
+	if (theContext.mFailed || waveCount > MAX_ZOMBIE_WAVES)
+	{
+		theContext.mFailed = true;
+		return;
+	}
+	if (theContext.mReading)
+		waves.resize(waveCount);
+
+	for (uint32_t waveIndex = 0; waveIndex < waveCount; ++waveIndex)
+	{
+		auto& wave = waves[waveIndex];
+		uint32_t spawnCount = static_cast<uint32_t>(std::min<size_t>(wave.size(), MAX_ZOMBIES_IN_WAVE - 1));
+		theContext.SyncUInt32(spawnCount);
+		if (theContext.mFailed || spawnCount >= MAX_ZOMBIES_IN_WAVE)
+		{
+			theContext.mFailed = true;
+			return;
+		}
+		if (theContext.mReading)
+			wave.resize(spawnCount);
+
+		for (uint32_t spawnIndex = 0; spawnIndex < spawnCount; ++spawnIndex)
+		{
+			auto& spawn = wave[spawnIndex];
+			SyncEnum32(theContext, spawn.kind);
+			SyncEnum32(theContext, spawn.helm);
+			SyncEnum32(theContext, spawn.extraHelm);
+			SyncEnum32(theContext, spawn.shield);
+			if (theContext.mReading && (theContext.mFailed ||
+				spawn.kind < ZOMBIE_NORMAL || spawn.kind >= NUM_ZOMBIE_TYPES ||
+				spawn.helm < HELMTYPE_NONE || spawn.helm > HELMTYPE_TALLNUT ||
+				spawn.extraHelm < HELMTYPE_NONE || spawn.extraHelm > HELMTYPE_TALLNUT ||
+				spawn.shield < SHIELDTYPE_NONE || spawn.shield > SHIELDTYPE_LADDER))
+			{
+				theContext.mFailed = true;
+				return;
+			}
+		}
+	}
+}
+
 static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 	{ BOARD_FIELD_PAUSED, [](PortableSaveContext& c, Board* theBoard){ c.SyncBool(theBoard->mPaused); } },
 	{ BOARD_FIELD_GRID_SQUARE_TYPE, [](PortableSaveContext& c, Board* theBoard){ SyncEnum32Array(c, &theBoard->mGridSquareType[0][0], MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y); } },
@@ -3144,6 +3191,7 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 			theBoard->mSuperGloveCooldown = std::clamp(theBoard->mSuperGloveCooldown, 0, 10000);
 	} },
 	{ BOARD_FIELD_REFLECTED_ICE, [](PortableSaveContext& c, Board* theBoard){ SyncIceSegments(c, theBoard, true); } },
+	{ BOARD_FIELD_CUSTOM_WAVE_SPAWNS, SyncCustomWaveSpawns },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.
@@ -3178,7 +3226,7 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 				const BoardBaseFieldEntry& aField = gBoardBaseFields[aFieldId - 1];
 				if (!ApplyFieldWithSync(aFieldData, aFieldSize, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); }) &&
 					(aFieldId == BOARD_FIELD_ELEMENT_MIST || aFieldId == BOARD_FIELD_FRIENDLY_ICE ||
-						aFieldId == BOARD_FIELD_REFLECTED_ICE))
+						aFieldId == BOARD_FIELD_REFLECTED_ICE || aFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS))
 					theContext.mFailed = true;
 			}
 		}
@@ -3187,7 +3235,11 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 	{
 		std::vector<uint8_t> aBlob;
 		for (const BoardBaseFieldEntry& aField : gBoardBaseFields)
+		{
+			if (aField.mFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS && theBoard->mCustomWaveSpawns.empty())
+				continue;
 			AppendFieldWithSync(aBlob, aField.mFieldId, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); });
+		}
 		WriteTLVBlob(theContext, aBlob);
 	}
 }

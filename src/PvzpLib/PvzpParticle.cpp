@@ -1015,7 +1015,7 @@ void RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColo
 		Color anOldColor = g->GetColor();
 		int anOldDrawMode = g->GetDrawMode();
 		g->SetColor(theColor);
-		g->FillRect(-g->mTransX, -g->mTransY, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 		g->SetColor(anOldColor);
 		g->SetDrawMode(anOldDrawMode);
 	}

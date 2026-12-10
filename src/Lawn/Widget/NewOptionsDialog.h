@@ -49,6 +49,7 @@ protected:
 		NewOptionsDialog_SoundVolume,
 		NewOptionsDialog_Fullscreen,
 		NewOptionsDialog_HardwareAcceleration,
+		NewOptionsDialog_Sharpen,
 		NewOptionsDialog_HideForSpectating,
 		NewOptionsDialog_Shortcuts,
 	};
@@ -59,6 +60,7 @@ public:
 	std::unique_ptr<Sexy::Slider>		mSfxVolumeSlider;
 	std::unique_ptr<Sexy::Checkbox>		mFullscreenCheckbox;
 	std::unique_ptr<Sexy::Checkbox>		mHardwareAccelerationCheckbox;
+	std::unique_ptr<Sexy::Checkbox>		mSharpenCheckbox;
 	std::unique_ptr<LawnStoneButton>	mAlmanacButton;
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;

@@ -33,6 +33,7 @@
 #include "graphics/GLImage.h"
 #include "graphics/Graphics.h"
 #include "graphics/ImageFont.h"
+#include "graphics/SysFont.h"
 #include "graphics/MemoryImage.h"
 #include "misc/PerfTimer.h"
 #include "misc/SexyMatrix.h"
@@ -430,8 +431,14 @@ void PvzpDrawStringMatrix(Graphics* g, const _Font* theFont, const SexyMatrix3& 
 
 	memset(gRenderTail, 0, sizeof(gRenderTail));
 	memset(gRenderHead, 0, sizeof(gRenderHead));
-	ImageFont* aFont = reinterpret_cast<ImageFont*>(const_cast<_Font*>(theFont));
-	if (!aFont->mFontData->mInitialized)
+	auto* aMutableFont = const_cast<_Font*>(theFont);
+	if (auto* aVectorFont = dynamic_cast<SysFont*>(aMutableFont))
+	{
+		aVectorFont->DrawTransformed(g, theMatrix, aFinalString, theColor);
+		return;
+	}
+	auto* aFont = dynamic_cast<ImageFont*>(aMutableFont);
+	if (!aFont || !aFont->mFontData->mInitialized)
 		return;
 
 	aFont->Prepare();
@@ -519,14 +526,18 @@ void PvzpDrawStringMatrix(Graphics* g, const _Font* theFont, const SexyMatrix3& 
 				break;
 
 			RenderCommand* aRenderCommand = &gRenderCommandPool[aCurPoolIdx++];
-			aRenderCommand->mImage = aKernItr->mScaledImage;
+			Rect aSource = aRectItr->second;
+			aRenderCommand->mImage = aFont->mForceScaledImagesWhite ? aKernItr->mScaledImage :
+				aKernItr->GetGlyphImage(g, *aCharData, aSource);
 			aRenderCommand->mColor = aColor;
 			aRenderCommand->mDest[0] = anImageX;
 			aRenderCommand->mDest[1] = anImageY;
-			aRenderCommand->mSrc[0] = aRectItr->second.mX;
-			aRenderCommand->mSrc[1] = aRectItr->second.mY;
-			aRenderCommand->mSrc[2] = aRectItr->second.mWidth;
-			aRenderCommand->mSrc[3] = aRectItr->second.mHeight;
+			aRenderCommand->mDest[2] = aRectItr->second.mWidth;
+			aRenderCommand->mDest[3] = aRectItr->second.mHeight;
+			aRenderCommand->mSrc[0] = aSource.mX;
+			aRenderCommand->mSrc[1] = aSource.mY;
+			aRenderCommand->mSrc[2] = aSource.mWidth;
+			aRenderCommand->mSrc[3] = aSource.mHeight;
 			aRenderCommand->mMode = aLayer->mDrawMode;
 			aRenderCommand->mUseAlphaCorrection = aLayer->mUseAlphaCorrection;
 			aRenderCommand->mNext = nullptr;
@@ -572,8 +583,12 @@ void PvzpDrawStringMatrix(Graphics* g, const _Font* theFont, const SexyMatrix3& 
 			{
 				Rect aSrcRect(aRenderCommand->mSrc[0], aRenderCommand->mSrc[1], aRenderCommand->mSrc[2], aRenderCommand->mSrc[3]);
 				SexyTransform2D aTransform;
-				float aPosX = aSrcRect.mWidth * 0.5f + aRenderCommand->mDest[0];
-				float aPosY = aSrcRect.mHeight * 0.5f + aRenderCommand->mDest[1];
+				const int aWidth = aRenderCommand->mDest[2], aHeight = aRenderCommand->mDest[3];
+				if (aSrcRect.mWidth > 0 && aSrcRect.mHeight > 0)
+					aTransform.Scale(static_cast<float>(aWidth) / aSrcRect.mWidth,
+						static_cast<float>(aHeight) / aSrcRect.mHeight);
+				float aPosX = aWidth * 0.5f + aRenderCommand->mDest[0];
+				float aPosY = aHeight * 0.5f + aRenderCommand->mDest[1];
 				SexyMatrix3Translation(aTransform, aPosX, aPosY);
 				SexyMatrix3Multiply(aTransform, theMatrix, aTransform);
 				PvzpBltMatrix(g, aRenderCommand->mImage, aTransform, g->mClipRect, aRenderCommand->mColor, aDrawMode, aSrcRect);
@@ -894,6 +909,7 @@ void FixPixelsOnAlphaEdgeForBlending(Image* theImage)
 	}
 
 	aImage->mFilePath.clear();
+	aImage->mTextureSource = {};
 }
 
 void SexyMatrix3Transpose(const SexyMatrix3& m, SexyMatrix3 &r)

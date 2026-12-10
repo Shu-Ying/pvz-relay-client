@@ -1396,7 +1396,10 @@ bool CutScene::AdvanceMutatorReveal()
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)
+	{
 		Plant::PreloadPlantResources(SEED_UMBRELLA);
+		Plant::PreloadPlantResources(SEED_FLOWERPOT);
+	}
 	if (mMutatorRevealTicks == MutatorSpinTicks)
 		mApp->PlaySample(SOUND_GRAVEBUTTON);
 	return true;
@@ -1517,7 +1520,7 @@ void CutScene::Update()
 
 namespace
 {
-enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, MutatorCardCount };
+enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, Column, MutatorCardCount };
 
 struct MutatorCardText
 {
@@ -1538,6 +1541,7 @@ constexpr MutatorCardText MutatorText[] = {
 	{"RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night", "RELAY_MUTATOR_LIGHTNING_NIGHT_RULE", "Lightning briefly lights the lawn. The last slot is locked to Plantern."},
 	{"RELAY_MUTATOR_FULL_POOL", "Full Pool", "RELAY_MUTATOR_FULL_POOL_RULE", "All lanes are water. Slot 4 holds Lily Pad. Smash driftwood for a free plant."},
 	{"RELAY_MUTATOR_SNOW_SKATING", "Snow Skating", "RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water."},
+	{"RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM", "Column Like You See 'Em", "RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM_RULE", "Plant entire columns at once. Choose your seeds and face massive waves on the roof."},
 };
 static_assert(std::size(MutatorText) == MutatorCardCount);
 
@@ -1602,6 +1606,10 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 		drawCentered(IMAGE_SCARY_POT, Rect(IMAGE_SCARY_POT->GetCelWidth() * 2, IMAGE_SCARY_POT->GetCelHeight(),
 			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
 		break;
+	case Column:
+		for (int row = -1; row <= 1; ++row)
+			SeedPacketDrawSeed(&g, x - 15.0f, y - 16.0f + row * 15.0f, SEED_FLOWERPOT, SEED_NONE, 0.0f, 0.0f, 0.4f);
+		break;
 	case SnowSkating:
 		SeedPacketDrawSeed(&g, x - 25.0f, y - 25.0f, SEED_SNOWPEA, SEED_NONE, 0.0f, 0.0f, 0.65f);
 		break;
@@ -1623,32 +1631,43 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 }
 }
 
-void CutScene::DrawMutatorReveal(Graphics* g)
+int CutScene::MutatorRevealCard() const
 {
-	if (mApp->mGameScene != SCENE_LEVEL_INTRO || mMutatorRevealTicks <= 0 ||
-		mMutatorRevealTicks >= MutatorRevealEndTick)
-		return;
-
-	const int winner = mBoard->HasProtectSunflowerMutator() ? Sunflower :
+	return mBoard->HasProtectSunflowerMutator() ? Sunflower :
 		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
 		mBoard->HasBlindBoxMutator() ? BlindBox :
 		mBoard->HasGiantTossArenaMutator() ? GiantTossArena :
 		mBoard->HasLightningNight() ? LightningNight :
 		mBoard->HasFullPool() ? FullPool :
 		mBoard->HasSnowSkating() ? SnowSkating :
+		mBoard->HasColumnMutator() ? Column :
 		mBoard->HasRandomProjectilesMutator() ? Projectiles : Portal;
+}
+
+void CutScene::DrawMutatorReveal(Graphics* g)
+{
+	if (mApp->mGameScene != SCENE_LEVEL_INTRO)
+		return;
+	Graphics viewport(*g);
+	viewport.Translate(-mBoard->mX, -mBoard->mY);
+	DrawMutatorReveal(&viewport, *mApp, mMutatorRevealTicks, MutatorRevealCard());
+}
+
+void CutScene::DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winner)
+{
+	if (ticks <= 0 || ticks >= MutatorRevealEndTick || winner < 0 || winner >= MutatorCardCount)
+		return;
+
 	constexpr int centerX = BOARD_WIDTH / 2;
 	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;
 	const Color gold(255, 221, 135);
 	Graphics draw(*g);
-	// The reveal stays centered in the viewport while the board is parked or panning.
-	draw.Translate(-mBoard->mX, -mBoard->mY);
-	draw.SetColor(Color(16, 20, 11, 116 * std::min(mMutatorRevealTicks, 12) / 12));
-	draw.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	draw.SetColor(Color(16, 20, 11, 116 * std::min(ticks, 12) / 12));
+	draw.FillFullScreenRect();
 
-	if (mMutatorRevealTicks < MutatorSpinTicks)
+	if (ticks < MutatorSpinTicks)
 	{
-		const float remaining = 1.0f - mMutatorRevealTicks / static_cast<float>(MutatorSpinTicks);
+		const float remaining = 1.0f - ticks / static_cast<float>(MutatorSpinTicks);
 		const int travel = static_cast<int>(9 * pitch * remaining * remaining);
 		Graphics cards(draw);
 		cards.ClipRect(centerX - 324, top - 12, 648, cardHeight + 24);
@@ -1662,7 +1681,7 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 			DrawMutatorStone(cards, card);
 			DrawMutatorEmblem(cards, kind, x, y + 43);
 			const auto& text = MutatorText[kind];
-			PvzpDrawStringWrapped(&cards, mApp->GetString(text.nameKey, text.name), Rect(card.mX + 10, y + 69, cardWidth - 20, 40),
+			PvzpDrawStringWrapped(&cards, app.GetString(text.nameKey, text.name), Rect(card.mX + 10, y + 69, cardWidth - 20, 40),
 				FONT_BRIANNETOD16, selected ? gold : Color(235, 229, 207), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 		}
 		draw.SetColor(gold);
@@ -1671,13 +1690,13 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 		return;
 	}
 
-	const float expand = std::min(1.0f, (mMutatorRevealTicks - MutatorSpinTicks) / 16.0f);
+	const float expand = std::min(1.0f, (ticks - MutatorSpinTicks) / 16.0f);
 	const float eased = expand * (2.0f - expand);
 	const int width = cardWidth + static_cast<int>((492 - cardWidth) * eased);
 	const Rect result(centerX - width / 2, top - 6, width, cardHeight);
 	DrawMutatorStone(draw, result);
 	const auto& text = MutatorText[winner];
-	const auto name = mApp->GetString(text.nameKey, text.name);
+	const auto name = app.GetString(text.nameKey, text.name);
 	if (expand < 1.0f)
 	{
 		DrawMutatorEmblem(draw, winner, centerX - static_cast<int>(170 * eased), result.mY + 43 + static_cast<int>(19 * eased));
@@ -1690,7 +1709,7 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 	const int textWidth = result.mWidth - 144;
 	PvzpDrawStringWrapped(&draw, name, Rect(textX, result.mY + 14, textWidth, 40),
 		FONT_DWARVENTODCRAFT18YELLOW, gold, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
-	PvzpDrawStringWrapped(&draw, mApp->GetString(text.ruleKey, text.rule), Rect(textX, result.mY + 54, textWidth, 54),
+	PvzpDrawStringWrapped(&draw, app.GetString(text.ruleKey, text.rule), Rect(textX, result.mY + 54, textWidth, 54),
 		FONT_BRIANNETOD16, Color(240, 232, 206), DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 }
 
@@ -2512,7 +2531,7 @@ void CutScene::DrawIntro(Graphics* g)
 	if (mCutsceneTime <= TimeIntro_PanRightStart || mCutsceneTime > TimeIntro_FadeOutEnd)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(-mBoard->mX, -mBoard->mY, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 	}
 
 	// Draw the "PopCap Games presents" text
@@ -2550,7 +2569,7 @@ void CutScene::DrawIntro(Graphics* g)
 	if (mCutsceneTime > TimeIntro_FadeOut && mCutsceneTime <= TimeIntro_FadeOutEnd)
 	{
 		g->SetColor(Color(0, 0, 0, PvzpAnimateCurve(TimeIntro_FadeOut, TimeIntro_FadeOutEnd, mCutsceneTime, 0, 255, PvzpCurves::CURVE_LINEAR)));
-		g->FillRect(-mBoard->mX, -mBoard->mY, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 	}
 }
 

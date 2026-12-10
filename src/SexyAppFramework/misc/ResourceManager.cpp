@@ -32,6 +32,7 @@
 #include "graphics/GLImage.h"
 #include "graphics/GLInterface.h"
 #include "graphics/ImageFont.h"
+#include "graphics/SysFont.h"
 #include "imagelib/ImageLib.h"
 //#define SEXY_PERF_ENABLED
 #include "PerfTimer.h"
@@ -643,7 +644,14 @@ bool ResourceManager::LoadAlphaGridImage(ImageRes *theRes, GLImage *theImage)
 		aMasterRowPtr += aCelHeight*theImage->mWidth;
 	}
 
+	auto aSource = std::move(theImage->mTextureSource);
 	theImage->BitsChanged();
+	aSource.mAlphaPath = anAlphaImage->mTextureSource.mRgbPath;
+	aSource.mAlphaCols = aNumCols;
+	aSource.mAlphaRows = aNumRows;
+	aSource.mExplicitAlpha = true;
+	if (!aSource.mRgbPath.empty() && !aSource.mAlphaPath.empty())
+		theImage->mTextureSource = std::move(aSource);
 	return true;
 }
 
@@ -672,7 +680,14 @@ bool ResourceManager::LoadAlphaImage(ImageRes *theRes, GLImage *theImage)
 		++aBits2;
 	}
 
+	auto aSource = std::move(theImage->mTextureSource);
 	theImage->BitsChanged();
+	aSource.mAlphaPath = anAlphaImage->mTextureSource.mRgbPath;
+	aSource.mAlphaCols = 1;
+	aSource.mAlphaRows = 1;
+	aSource.mExplicitAlpha = true;
+	if (!aSource.mRgbPath.empty() && !aSource.mAlphaPath.empty())
+		theImage->mTextureSource = std::move(aSource);
 	return true;
 }
 
@@ -809,7 +824,10 @@ bool ResourceManager::DoLoadFont(FontRes* theRes)
 
 	if (theRes->mSysFont)
 	{
-		// System fonts not supported
+		aFont = SysFont::Load(mApp, theRes->mPath, theRes->mSize,
+			theRes->mBold, theRes->mItalic, theRes->mShadow, theRes->mUnderline);
+		if (!aFont)
+			return Fail(std::format("Failed to load vector font: {}", theRes->mPath));
 	}
 	else if (theRes->mImagePath.empty())
 	{

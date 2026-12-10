@@ -449,7 +449,7 @@ void AwardScreen::Draw(Graphics* g)
 
 	int aFadeInAlpha = PvzpAnimateCurve(180, 0, mFadeInCounter, 255, 0, CURVE_LINEAR);
 	g->SetColor(IsPaperNote() ? Color(0, 0, 0, aFadeInAlpha) : Color(255, 255, 255, aFadeInAlpha));
-	g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	g->FillFullScreenRect();
 }
 
 void AwardScreen::Update()

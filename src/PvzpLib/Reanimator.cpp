@@ -390,7 +390,7 @@ void ReanimationPreload(ReanimationType theReanimationType)
 
 	ReanimatorDefinition* aReanimDef = &gReanimatorDefArray[theReanimationType];
 	ReanimationCreateAtlas(aReanimDef, theReanimationType);
-	if (aReanimDef->mReanimAtlas)
+	if (aReanimDef->mReanimAtlas && aReanimDef->mReanimAtlas->mMemoryImage)
 	{
 		PvzpSandImageIfNeeded(aReanimDef->mReanimAtlas->mMemoryImage.get());
 	}
@@ -904,7 +904,7 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 	{
 		Color aOldColor = g->GetColor();
 		g->SetColor(aColor);
-		g->FillRect(-g->mTransX, -g->mTransY, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 		g->SetColor(aOldColor);
 	}
 	return true;

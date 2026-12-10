@@ -73,6 +73,7 @@ using namespace Sexy;
 
 struct ClientSettings
 {
+	enum class SharpenMode { Auto, On, Off };
 	using KeyBinding = std::array<KeyCode, 2>;
 	static constexpr int NUM_SEED_SLOT_SHORTCUTS = 10;
 	static constexpr int SHORTCUT_SPECTATOR_RETURN = NUM_SEED_SLOT_SHORTCUTS + 2;
@@ -84,12 +85,15 @@ struct ClientSettings
 	KeyBinding mSpectatorReturnKeys{KEYCODE_SPACE, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
 	bool mShowPlantStatusHints = true;
+	SharpenMode mSharpenMode = SharpenMode::Auto;
+	bool mHdTextures = true;
 
 	ClientSettings();
 	void Load();
 	KeyBinding& ShortcutBinding(int theIndex);
 	static bool CanBindShortcutKey(KeyCode theKey, bool theAllowSpace = false);
 	bool SaveShortcuts();
+	bool SaveSharpenMode(SharpenMode theMode);
 };
 
 class LevelStats
@@ -228,6 +232,7 @@ public:
 	std::unique_ptr<CreditScreen>	mCreditScreen;
 	std::unique_ptr<ChallengeScreen>	mChallengeScreen;
 	std::unique_ptr<CoopStageWidget>	mCoopStageWidget;
+	std::array<std::unique_ptr<Widget>, 2> mWideHud;
 	std::unique_ptr<PvzpFoley>		mSoundSystem;
 	std::string						mReferId;
 	std::string						mRegisterLink;

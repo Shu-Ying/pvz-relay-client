@@ -67,6 +67,8 @@ public:
 	void                        CancelIntro();
 	void                        Update();
 	void                        DrawMutatorReveal(Graphics* g);
+	int                         MutatorRevealCard() const;
+	static void                 DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winner);
 	bool                        AdvanceMutatorReveal();
 	void                        PlayReadySetPlant();
 	void                        AnimateBoard();

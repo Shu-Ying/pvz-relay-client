@@ -24,6 +24,10 @@ def androidNdkVersion = androidNdk ? new File(androidNdk).name : null
 def sdlJavaDir = layout.buildDirectory.dir('sdl3-src/android-project/app/src/main/java').get().asFile
 def sdlVersionFile = new File(sdlJavaDir, '.pvz-version')
 def gameResources = providers.gradleProperty('pvzGameResources').map { file(it) }.orNull
+def includeHdTextures = providers.gradleProperty('pvzIncludeHdTextures').map { it.toBoolean() }.getOrElse(false)
+if (includeHdTextures && gameResources == null) {
+    throw new GradleException('pvzIncludeHdTextures requires pvzGameResources')
+}
 
 tasks.register('downloadSdl3Java') {
     def config = new JsonSlurper().parseText(file("${rootDir}/../vcpkg-configuration.json").text)
@@ -148,6 +152,7 @@ android {
                     def args = ["-DCMAKE_BUILD_TYPE=Release"]
                     if (vcpkgRoot) {
                         args.add("-DCMAKE_TOOLCHAIN_FILE=${vcpkgRoot}/scripts/buildsystems/vcpkg.cmake")
+                        args.add("-DVCPKG_MANIFEST_INSTALL:BOOL=ON")
                         args.add("-DVCPKG_OVERLAY_TRIPLETS=${rootDir}/../CMake/triplets")
                         args.add("-DVCPKG_TARGET_TRIPLET=arm64-android")
                         if (androidNdk) {
@@ -220,7 +225,9 @@ android {
 }
 
 if (gameResources != null) {
-    ['main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml'].each { path ->
+    def requiredResources = ['main.pak', 'properties/default.xml', 'properties/LawnStrings.txt', 'properties/pvz-portable.xml']
+    if (includeHdTextures) requiredResources.add('hd.pak')
+    requiredResources.each { path ->
         def resource = new File(gameResources, path)
         if (!resource.isFile() || resource.length() == 0) {
             throw new GradleException("Missing or empty game resource: $resource")
@@ -230,6 +237,7 @@ if (gameResources != null) {
         def bundleResources = tasks.register("bundle${variant.name.capitalize()}GameResources", GameResourcesZip) {
             from(gameResources) {
                 include 'main.pak', 'properties/**', 'data/**'
+                if (includeHdTextures) include 'hd.pak'
             }
             archiveFileName.set('pvz-game-resources.zip')
             destinationDirectory.set(assetsDirectory)

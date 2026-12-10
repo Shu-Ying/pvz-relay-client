@@ -187,7 +187,9 @@ void ReanimAtlas::ArrangeImages(int& theAtlasWidth, int& theAtlasHeight)
 
 void ReanimAtlas::AddImage(Image* theImage)
 {
-	if (theImage->mNumCols == 1 && theImage->mNumRows == 1)
+	const auto* anImage = dynamic_cast<const MemoryImage*>(theImage);
+	if (theImage->mNumCols == 1 && theImage->mNumRows == 1 &&
+		(!anImage || !ImageLib::HasHdOverride(anImage->mTextureSource)))
 	{
 		auto& aImage = mImageArray.emplace_back();
 		aImage.mHeight = theImage->mHeight;
@@ -221,6 +223,8 @@ void ReanimAtlas::ReanimAtlasCreate(ReanimatorDefinition* theReanimDef)
 		}
 	}
 
+	if (mImageArray.empty())
+		return;
 	int aAtlasWidth, aAtlasHeight;
 	ArrangeImages(aAtlasWidth, aAtlasHeight);
 

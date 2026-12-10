@@ -138,7 +138,10 @@ Widget* WidgetContainer::GetWidgetAtHelper(int x, int y, int theFlags, bool* fou
 		ModFlags(aCurFlags, aWidget->mWidgetFlagsMod);
 		if (belowModal) ModFlags(aCurFlags, mWidgetManager->mBelowModalFlagsMod);
 
-		if (aCurFlags & WIDGETFLAGS_ALLOW_MOUSE)
+		// Only the top-level walk separates the side panels from core widgets.
+		const bool aPointInWidgetRegion = this != mWidgetManager ||
+			aWidget->mWideScreenOverlay == !mWidgetManager->IsCorePoint(x, y);
+		if ((aCurFlags & WIDGETFLAGS_ALLOW_MOUSE) && aPointInWidgetRegion)
 		{
 			if (aWidget->mVisible)
 			{

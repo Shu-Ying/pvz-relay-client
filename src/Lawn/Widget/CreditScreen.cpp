@@ -727,7 +727,7 @@ void CreditScreen::DrawOverlay(Graphics* g)
 		if (aFadeAlpha > 0)
 		{
 			g->SetColor(Color(0, 0, 0, aFadeAlpha));
-			g->FillRect(0, 0, mWidth, mHeight);
+			g->FillFullScreenRect();
 		}
 	}
 }
@@ -827,7 +827,7 @@ void CreditScreen::Draw(Graphics* g)
 	if (!mPreloaded)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(0, 0, mWidth, mHeight);
+		g->FillFullScreenRect();
 		mDrawCount = 1;
 		return;
 	}
@@ -847,7 +847,7 @@ void CreditScreen::Draw(Graphics* g)
 		DrawReanimToPreload(g, ReanimationType::REANIM_SUNFLOWER);
 	}
 	g->SetColor(Color::Black);
-	g->FillRect(0, 0, mWidth, mHeight);
+	g->FillFullScreenRect();
 
 	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
 	int aFrameCount = aCreditsReanim->mDefinition->mTracks.tracks->mTransforms.count - 1;

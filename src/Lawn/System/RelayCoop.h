@@ -32,7 +32,7 @@ enum class Result : uint8_t
 enum class InputAction : uint8_t
 {
 	Probe = 0, Pause, ButterRain, PickUp, SmashDriftwood, FireCannon, Plant, VotePerk,
-	ChooseCard, RemoveCard, Ready, StatsSaved
+	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant
 };
 inline constexpr uint8_t StatsSnapshotKind = 1;
 inline constexpr size_t StatsSnapshotHeaderBytes = 11;
@@ -122,6 +122,17 @@ struct CursorState
 	uint32_t slotVersion = 0;
 	bool operator==(const CursorState&) const = default;
 };
+
+// Receivers echo voteRevision verbatim. Tag new revisions with quality without changing the HUD payload.
+constexpr uint32_t PackVoteRevision(uint32_t revision, uint8_t quality)
+{
+	return 0x80000000u | ((revision & 0x1fffffffu) << 2) | (quality & 3u);
+}
+
+constexpr uint8_t VoteRevisionQuality(uint32_t revision)
+{
+	return (revision & 0x80000000u) ? static_cast<uint8_t>(revision & 3u) : 0;
+}
 
 struct DualHudState
 {

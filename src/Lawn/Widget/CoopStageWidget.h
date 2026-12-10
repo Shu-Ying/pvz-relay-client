@@ -58,7 +58,7 @@ public:
 private:
 	Sexy::Rect PauseButtonRect() const;
 	Sexy::Rect LeaveButtonRect() const;
-	bool ScreenToGrid(int x, int y, bool hasPool, uint8_t& outCol, uint8_t& outRow) const;
+	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
 	void ShowNotice(const std::string& text);
 	void ClearSelection();
 
@@ -67,8 +67,9 @@ private:
 	bool mChooseImitater = false;
 	uint32_t mAimingCannonId = 0;
 	uint32_t mAimingFrameSeq = 0;
-	int mHoverOption = -1;
-	int mHoverSeed = -1;
+	int mRelayAugmentPage = -1;
+	int mLoadedStageMap = -1;
+	Sexy::Image* mStageBackground = nullptr;
 	int mMouseX = -1;
 	int mMouseY = -1;
 	std::deque<PendingGhost> mPendingGhosts;

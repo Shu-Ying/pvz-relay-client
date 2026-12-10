@@ -64,6 +64,8 @@ public class ResourceImportActivity extends AppCompatActivity {
     private ProgressBar progressBar;
     private Button btnPickZip;
     private Button btnPickDir;
+    private Button btnImportHd;
+    private Button btnRemoveHd;
     private Button btnExportSave;
     private Button btnExportNetworkLog;
     private Button btnImportSaveZip;
@@ -73,6 +75,11 @@ public class ResourceImportActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String[]> zipPicker =
         registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
             if (uri != null) importFromZip(uri);
+        });
+
+    private final ActivityResultLauncher<String[]> hdPicker =
+        registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri != null) updateHdPak(uri);
         });
 
     private final ActivityResultLauncher<Uri> dirPicker =
@@ -121,6 +128,8 @@ public class ResourceImportActivity extends AppCompatActivity {
         progressBar   = findViewById(R.id.progress_bar);
         btnPickZip    = findViewById(R.id.btn_pick_zip);
         btnPickDir    = findViewById(R.id.btn_pick_dir);
+        btnImportHd   = findViewById(R.id.btn_import_hd);
+        btnRemoveHd   = findViewById(R.id.btn_remove_hd);
         btnExportSave = findViewById(R.id.btn_export_save);
         btnExportNetworkLog = findViewById(R.id.btn_export_network_log);
         btnImportSaveZip = findViewById(R.id.btn_import_save_zip);
@@ -137,6 +146,8 @@ public class ResourceImportActivity extends AppCompatActivity {
         btnPickDir.setOnClickListener(v ->
             dirPicker.launch(null)
         );
+        btnImportHd.setOnClickListener(v -> hdPicker.launch(new String[]{"*/*"}));
+        btnRemoveHd.setOnClickListener(v -> updateHdPak(null));
         btnExportSave.setOnClickListener(v ->
             saveExporter.launch("pvz-portable-savedata.zip")
         );
@@ -176,6 +187,8 @@ public class ResourceImportActivity extends AppCompatActivity {
             statusText.setText(R.string.status_missing);
             btnLaunchGame.setEnabled(false);
         }
+        btnImportHd.setEnabled(ready);
+        btnRemoveHd.setEnabled(hasHdPak());
         btnExportSave.setEnabled(hasSaveData());
         btnExportNetworkLog.setEnabled(hasNetworkLog());
         progressBar.setVisibility(View.GONE);
@@ -185,6 +198,68 @@ public class ResourceImportActivity extends AppCompatActivity {
         Intent intent = new Intent(this, GameLaunchActivity.class);
         startActivity(intent);
         finish();
+    }
+
+    private File installedHdPak() {
+        File root = BuildConfig.BUNDLED_GAME_RESOURCES ?
+            GameLaunchActivity.bundledResourcesDirectory(this) : gameDir;
+        return root == null ? null : new File(root, "hd.pak");
+    }
+
+    private boolean hasHdPak() {
+        File pack = installedHdPak();
+        return (pack != null && pack.isFile()) || (gameDir != null && new File(gameDir, "hd.pak").isFile()) ||
+            new File(getFilesDir(), "hd.pak").isFile();
+    }
+
+    private static void removeHdPak(File pak) throws IOException {
+        if (pak != null && pak.isFile() && !pak.delete()) throw new IOException("Could not remove " + pak);
+    }
+
+    private void updateHdPak(Uri uri) {
+        setWorking(true);
+        new Thread(() -> {
+            final int message = uri == null ? R.string.hd_removed : R.string.hd_imported;
+            File pending = null;
+            try {
+                if (uri == null) {
+                    removeHdPak(installedHdPak());
+                    if (gameDir != null) removeHdPak(new File(gameDir, "hd.pak"));
+                    removeHdPak(new File(getFilesDir(), "hd.pak"));
+                } else {
+                    File root = BuildConfig.BUNDLED_GAME_RESOURCES ?
+                        GameLaunchActivity.installBundledResources(this) : gameDir;
+                    if (root == null) throw new IOException("Resource directory unavailable");
+                    pending = File.createTempFile(".hd-", ".pending", root);
+                    try (InputStream input = getContentResolver().openInputStream(uri);
+                         OutputStream output = new BufferedOutputStream(new FileOutputStream(pending), BUFFER_SIZE)) {
+                        if (input == null) throw new IOException("Could not open selected file");
+                        byte[] buffer = new byte[64 * 1024];
+                        long size = 0;
+                        int count;
+                        while ((count = input.read(buffer)) != -1) {
+                            size += count;
+                            if (size > Integer.MAX_VALUE) throw new IOException("Oversized HD PAK");
+                            output.write(buffer, 0, count);
+                        }
+                    }
+                    GameLaunchActivity.checkHdPak(pending);
+                    GameLaunchActivity.rename(pending, new File(root, "hd.pak"));
+                }
+                runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                Log.e(TAG, "HD pack operation failed", e);
+                runOnUiThread(() -> Toast.makeText(this, R.string.hd_operation_failed, Toast.LENGTH_LONG).show());
+            } finally {
+                if (pending != null && pending.exists() && !pending.delete()) {
+                    Log.w(TAG, "Could not remove pending HD pack: " + pending);
+                }
+                runOnUiThread(() -> {
+                    setWorking(false);
+                    refreshStatus();
+                });
+            }
+        }).start();
     }
 
     private void importFromZip(Uri uri) {
@@ -247,7 +322,8 @@ public class ResourceImportActivity extends AppCompatActivity {
     }
 
     private static boolean isKnownTopLevel(String name) {
-        return name.startsWith("main.pak") || name.startsWith("properties/") ||
+        return name.equals("hd.pak") || name.startsWith("hd_override/") ||
+               name.startsWith("main.pak") || name.startsWith("properties/") ||
                name.startsWith("Properties/") || name.startsWith("data/") ||
                name.startsWith("images/") || name.startsWith("particles/") ||
                name.startsWith("reanim/") || name.startsWith("sounds/") ||
@@ -458,6 +534,8 @@ public class ResourceImportActivity extends AppCompatActivity {
         progressBar.setVisibility(working ? View.VISIBLE : View.GONE);
         btnPickZip.setEnabled(!working);
         btnPickDir.setEnabled(!working);
+        btnImportHd.setEnabled(!working && canLaunchGame());
+        btnRemoveHd.setEnabled(!working && hasHdPak());
         btnExportSave.setEnabled(!working && hasSaveData());
         btnExportNetworkLog.setEnabled(!working && hasNetworkLog());
         btnImportSaveZip.setEnabled(!working);

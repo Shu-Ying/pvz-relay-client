@@ -134,6 +134,8 @@ public:
 	void					MousePosition(int x, int y);
 	void					RehupMouse();
 	void					RemapMouse(int& theX, int& theY);
+	Point					MapWindowPoint(float theX, float theY) const;
+	bool					IsCorePoint(int theX, int theY) const;
 	bool					MouseUp(int x, int y, int theClickCount);
 	bool					MouseDown(int x, int y, int theClickCount);
 	bool					MouseMove(int x, int y);

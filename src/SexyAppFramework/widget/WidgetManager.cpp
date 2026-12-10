@@ -28,6 +28,8 @@
 #include "graphics/Image.h"
 #include "misc/KeyCodes.h"
 #include "graphics/GLImage.h"
+#include "graphics/GLInterface.h"
+#include <cmath>
 #include "SexyAppBase.h"
 #include "misc/PerfTimer.h"
 #include "misc/Debug.h"
@@ -109,6 +111,9 @@ int WidgetManager::GetWidgetFlags()
 
 Widget* WidgetManager::GetAnyWidgetAt(int x, int y, int* theWidgetX, int* theWidgetY)
 {
+	const auto* aDisplay = mApp->mGLInterface.get();
+	if (aDisplay && !aDisplay->GetLogicalViewport().Contains(x, y))
+		return nullptr;
 	bool found;
 	return GetWidgetAtHelper(x, y, GetWidgetFlags(), &found, theWidgetX, theWidgetY);
 }
@@ -214,8 +219,24 @@ void WidgetManager::DoMouseUps(Widget* theWidget, ulong theDownCode)
 
 void WidgetManager::RemapMouse(int& theX, int& theY)
 {
-	theX = ( theX - mMouseSourceRect.mX ) * mMouseDestRect.mWidth / mMouseSourceRect.mWidth + mMouseDestRect.mX;
-	theY = ( theY - mMouseSourceRect.mY ) * mMouseDestRect.mHeight / mMouseSourceRect.mHeight + mMouseDestRect.mY;
+	const Point aPoint = MapWindowPoint(static_cast<float>(theX), static_cast<float>(theY));
+	theX = aPoint.mX;
+	theY = aPoint.mY;
+}
+
+Point WidgetManager::MapWindowPoint(float theX, float theY) const
+{
+	if (mApp->mGLInterface)
+		return mApp->mGLInterface->MapWindowPoint(theX, theY);
+
+	return Point(
+		static_cast<int>(std::floor((theX - mMouseSourceRect.mX) * mMouseDestRect.mWidth / mMouseSourceRect.mWidth)) + mMouseDestRect.mX,
+		static_cast<int>(std::floor((theY - mMouseSourceRect.mY) * mMouseDestRect.mHeight / mMouseSourceRect.mHeight)) + mMouseDestRect.mY);
+}
+
+bool WidgetManager::IsCorePoint(int theX, int theY) const
+{
+	return mMouseDestRect.Contains(theX, theY);
 }
 
 void WidgetManager::MouseEnter(Widget* theWidget)
@@ -402,7 +423,7 @@ void WidgetManager::DrawWidgetsTo(Graphics* g)
 	{
 		Widget* aWidget = *anItr;
 
-		if (aWidget->mVisible)
+		if (aWidget->mVisible && !aWidget->mWideScreenOverlay)
 		{
 			Graphics aClipG(*g);
 			aClipG.SetFastStretch(true);
@@ -448,33 +469,58 @@ bool WidgetManager::DrawScreen()
 		Graphics g(aScrG);
 		g.Translate(-mMouseDestRect.mX, -mMouseDestRect.mY);
 		bool is3D = mApp->Is3DAccelerated();
+		auto* aDisplay = mApp->mGLInterface.get();
+		const bool aWide = aDisplay && aDisplay->mPadLeft > 0.0f;
+		const Rect aViewport = aWide ? aDisplay->GetLogicalViewport() : mMouseDestRect;
+		// The default framebuffer gets cleared after a swap. Repaint both wings on every wide frame.
+		if (aWide)
+			aDisplay->SetScreenClip(&mMouseDestRect);
 
 		WidgetList::iterator anItr = mWidgets.begin();
 		while (anItr != mWidgets.end())
 		{
 			Widget* aWidget = *anItr;
 
-			if (aWidget == mWidgetManager->mBaseModalWidget)
+			if (aWidget == mBaseModalWidget)
+			{
 				aModalFlags.mIsOver = true;
+				if (aWide && aWidget->mVisible)
+				{
+					Graphics aShade(g);
+					aShade.SetColor(Color(0, 0, 0, 96));
+					aShade.FillFullScreenRect();
+				}
+			}
 
-			if ((aWidget->mDirty) && (aWidget->mVisible))
+			if ((aWidget->mDirty || aWide) && aWidget->mVisible &&
+				(aWide || !aWidget->mWideScreenOverlay))
 			{
 				Graphics aClipG(g);
+				if (aWide && aWidget->mWideScreenOverlay)
+				{
+					aClipG.mClipRect = aViewport;
+					aDisplay->SetScreenClip(nullptr);
+				}
 				aClipG.SetFastStretch(!is3D);
 				aClipG.SetLinearBlend(is3D);
 				aClipG.Translate(aWidget->mX, aWidget->mY);
 				aWidget->DrawAll(&aModalFlags, &aClipG);
+				if (aWide && aWidget->mWideScreenOverlay)
+					aDisplay->SetScreenClip(&mMouseDestRect);
 
-				aDirtyCount++;
 				drewStuff = true;
 				aWidget->mDirty = false;
 			}
 
+			if (!aWide && aWidget->mWideScreenOverlay)
+				aWidget->mDirty = false;
 			++anItr;
 		}
-	}
 
-	FlushDeferredOverlayWidgets(0x7FFFFFFF);
+		FlushDeferredOverlayWidgets(0x7FFFFFFF);
+		if (aWide)
+			aDisplay->SetScreenClip(nullptr);
+	}
 
 	mCurG = nullptr;
 
@@ -629,9 +675,14 @@ bool WidgetManager::MouseDown(int x, int y, int theClickCount)
 	int aWidgetY;
 	Widget* aWidget = GetWidgetAt(x, y, &aWidgetX, &aWidgetY);
 
-	// This code passes all button downs to the mLastDownWidget
+	// Additional buttons go to the widget that already has the capture.
 	if (mLastDownWidget != nullptr)
+	{
 		aWidget = mLastDownWidget;
+		const Point anAbsPos = aWidget->GetAbsPos();
+		aWidgetX = x - anAbsPos.mX;
+		aWidgetY = y - anAbsPos.mY;
+	}
 
 	if (theClickCount < 0)
 	{

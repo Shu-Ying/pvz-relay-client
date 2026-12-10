@@ -64,6 +64,7 @@ public:
 	_Font*					mFont;
 	int						mDrawMode;
 	bool					mColorizeImages;
+	bool					mAllowWideScreenEffects = true;
 	bool					mFastStretch;
 	bool					mWriteColoredString;
 	bool					mLinearBlend;
@@ -129,6 +130,8 @@ public:
 
 	void					FillRect(int theX, int theY, int theWidth, int theHeight);
 	void					FillRect(const Rect& theRect);
+	void					FillFullScreenRect();
+	void					FillFullScreenRect(const Rect& theCoreRect);
 	void					DrawRect(int theX, int theY, int theWidth, int theHeight);
 	void					DrawRect(const Rect& theRect);
 	void					ClearRect(int theX, int theY, int theWidth, int theHeight);

@@ -1,5 +1,6 @@
 {
   "dependencies": [
+    { "name": "freetype", "default-features": false },
     "libjpeg-turbo",
     "libopenmpt",
     "libpng",

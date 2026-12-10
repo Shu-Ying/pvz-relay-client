@@ -25,6 +25,8 @@
 #ifndef __MEMORYIMAGE_H__
 #define __MEMORYIMAGE_H__
 
+#include "imagelib/ImageLib.h"
+
 #include <memory>
 
 #include "Image.h"
@@ -59,6 +61,7 @@ public:
 	bool					mHasAlpha;
 	bool					mIsVolatile;
 	bool					mPurgeBits;
+	ImageLib::TextureSource mTextureSource;
 	bool					mWantPal;
 
 	std::unique_ptr<uint32_t[]>		mNativeAlphaData;

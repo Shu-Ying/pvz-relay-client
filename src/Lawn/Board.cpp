@@ -2133,7 +2133,8 @@ RelayCoop::CursorState Board::CoopLocalCursor()
 	const auto x = mApp->mWidgetManager->mLastMouseX - mX;
 	const auto y = mApp->mWidgetManager->mLastMouseY - mY;
 	const auto col = PixelToGridX(x, y), row = PixelToGridY(x, y);
-	if (mApp->mWidgetManager->mMouseIn && y >= 85 && col >= 0 && col < MAX_GRID_SIZE_X &&
+	if (mApp->mWidgetManager->mMouseIn &&
+		mApp->mWidgetManager->IsCorePoint(x + mX, y + mY) && y >= 85 && col >= 0 && col < MAX_GRID_SIZE_X &&
 		row >= 0 && row < MAX_GRID_SIZE_Y)
 	{
 		cursor.col = static_cast<uint8_t>(col);
@@ -2189,6 +2190,24 @@ void Board::RecordCoopHotspotSnapshot(
 	std::vector<RelayCoopFrame::HotspotEntry> theHotspots)
 {
 	mCoopHotspotHistory.Record(theFrameSeq, theCapturedAtMs, std::move(theHotspots));
+}
+
+void Board::DrawCoopSoloHud(Graphics* g)
+{
+	const auto* relay = mApp->mRelay.get();
+	if (!relay || relay->GetRoom().coopRole != RelayCoop::Role::Solo)
+		return;
+	const auto& coopHud = relay->CoopHud();
+	if (!coopHud)
+		return;
+
+	CoopHudView::DualHudDrawContext ctx;
+	ctx.p2Cursor = relay->CoopPeerCursor();
+	ctx.hasPool = StageHasPool();
+	ctx.hasRoof = StageHasRoof();
+	CoopHudView::DrawDualHud(*mApp, g, *coopHud, ctx);
+	if (relay->CoopPhase() == RelayCoop::Phase::Draft && !coopHud->voteOptions.empty())
+		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *coopHud, false, -1);
 }
 
 void Board::DrawCoopBattleHud(Graphics* g)
@@ -6529,31 +6548,41 @@ bool Board::HasBattleAugmentButton() const
 
 bool Board::RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId) const
 {
-	const auto aLabel = mApp->GetString("RELAY_AUGMENT_LIST", "Augments");
+	return RelayAugmentsContains(*mApp, thePage, x, y, theMemberId);
+}
+
+bool Board::RelayAugmentsContains(LawnApp& app, int thePage, int x, int y, uint64_t theMemberId)
+{
+	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
 	if (AugmentButtonRect(aLabel).Contains(x, y))
 		return true;
-	const auto aHeld = DisplayedRelayAugments(*mApp, theMemberId);
+	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
 	return thePage >= 0 && AugmentPanelLayout(thePage, static_cast<int>(aHeld.size())).panel.Contains(x, y);
 }
 
 bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
 {
-	if (mApp->IsLeavingRelayRoom() || mApp->GetDialogCount() > 0 || !RelayAugmentsContains(thePage, x, y, theMemberId))
+	return mApp->GetDialogCount() == 0 && HandleRelayAugmentClick(*mApp, thePage, x, y, theClickCount, theMemberId);
+}
+
+bool Board::HandleRelayAugmentClick(LawnApp& app, int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
+{
+	if (app.IsLeavingRelayRoom() || !RelayAugmentsContains(app, thePage, x, y, theMemberId))
 		return false;
 	if (theClickCount <= 0)
 		return true;
 
-	const auto aLabel = mApp->GetString("RELAY_AUGMENT_LIST", "Augments");
+	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
 	if (AugmentButtonRect(aLabel).Contains(x, y))
 	{
 		thePage = thePage < 0 ? 0 : -1;
-		mApp->PlaySample(SOUND_GRAVEBUTTON);
+		app.PlaySample(SOUND_GRAVEBUTTON);
 		return true;
 	}
 
-	const AugmentPanelLayout aLayout(thePage, static_cast<int>(DisplayedRelayAugments(*mApp, theMemberId).size()));
-	const auto aPrevious = mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous");
-	const auto aNext = mApp->GetString("RELAY_ROOMS_NEXT", "Next");
+	const AugmentPanelLayout aLayout(thePage, static_cast<int>(DisplayedRelayAugments(app, theMemberId).size()));
+	const auto aPrevious = app.GetString("RELAY_ROOMS_PREVIOUS", "Previous");
+	const auto aNext = app.GetString("RELAY_ROOMS_NEXT", "Next");
 	if (aLayout.previous && aLayout.PageButton(false, aPrevious).Contains(x, y))
 		thePage = aLayout.first / AugmentsPerPage - 1;
 	else if (aLayout.next && aLayout.PageButton(true, aNext).Contains(x, y))
@@ -9226,7 +9255,7 @@ void Board::NextWaveComing()
 
 void Board::UpdateZombieSpawning()
 {
-	if ((mApp->mAugmentTestActive && !HasColumnMutator()) || mApp->IsLanAugmentTest())
+	if (mApp->mAugmentTestActive || mApp->IsLanAugmentTest())
 		return;
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_UPSELL || mApp->mGameMode == GameMode::GAMEMODE_INTRO)
@@ -11932,7 +11961,7 @@ void Board::DrawFadeOut(Graphics* g)
 	{
 		g->SetColor(Color(255, 255, 255, anAlpha));
 	}
-	g->FillRect(0, 0, mWidth, mHeight);
+	g->FillFullScreenRect(Rect(0, 0, mWidth, mHeight));
 }
 
 void Board::DrawTopRightUI(Graphics* g)
@@ -12040,17 +12069,7 @@ void Board::DrawUIBottom(Graphics* g)
 	DrawCoopBattleHud(g);
 	if (!StageHasFog())
 	{
-		if (const auto& coopHud = mApp->mRelay->CoopHud();
-			coopHud && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::Solo)
-		{
-			CoopHudView::DualHudDrawContext ctx;
-			ctx.p2Cursor = mApp->mRelay->CoopPeerCursor();
-			ctx.hasPool = StageHasPool();
-			ctx.hasRoof = StageHasRoof();
-			CoopHudView::DrawDualHud(*mApp, g, *coopHud, ctx);
-			if (mApp->mRelay->CoopPhase() == RelayCoop::Phase::Draft && !coopHud->voteOptions.empty())
-				CoopHudView::DrawPerkVoteOverlay(*mApp, g, *coopHud, false, -1);
-		}
+		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
 	}
 }
@@ -12558,19 +12577,25 @@ void Board::DrawRelaySupport(Graphics* g)
 
 void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId)
 {
+	const bool hover = mApp->GetDialogCount() == 0;
+	DrawRelayAugments(*mApp, g, thePage, hover ? theMouseX : -1, hover ? theMouseY : -1, theMemberId);
+}
+
+void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId)
+{
 	Graphics aDraw(*g);
-	const bool aCanHover = mApp->mActive && mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+	const bool aCanHover = app.mActive && app.mWidgetManager->mMouseIn;
 	const auto aButton = [&](const Rect& theRect, const std::string& theLabel)
 	{
 		DrawStoneButton(&aDraw, theRect.mX, theRect.mY, theRect.mWidth, theRect.mHeight,
 			false, aCanHover && theRect.Contains(theMouseX, theMouseY), theLabel);
 	};
-	const auto aLabel = mApp->GetString("RELAY_AUGMENT_LIST", "Augments");
+	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
 	aButton(AugmentButtonRect(aLabel), aLabel);
 	if (thePage < 0)
 		return;
 
-	const auto aHeld = DisplayedRelayAugments(*mApp, theMemberId);
+	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
 	const AugmentPanelLayout aLayout(thePage, static_cast<int>(aHeld.size()));
 	const Rect& aPanel = aLayout.panel;
 	aDraw.SetColor(Color(48, 43, 58, 246));
@@ -12580,9 +12605,9 @@ void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMo
 	const Color aText(255, 246, 220);
 	if (aHeld.empty())
 	{
-		const auto aEmpty = mApp->mRelay->SpectatorTarget() && !mApp->mRelay->SpectatorSnapshot()
-			? mApp->GetString("RELAY_SPECTATOR_WAIT", "Waiting for the teammate view...")
-			: mApp->GetString("RELAY_AUGMENT_LIST_EMPTY", "No augments acquired this run.");
+		const auto aEmpty = app.mRelay->SpectatorTarget() && !app.mRelay->SpectatorSnapshot()
+			? app.GetString("RELAY_SPECTATOR_WAIT", "Waiting for the teammate view...")
+			: app.GetString("RELAY_AUGMENT_LIST_EMPTY", "No augments acquired this run.");
 		PvzpDrawString(&aDraw, aEmpty,
 			aPanel.mX + aPanel.mWidth / 2, aPanel.mY + aPanel.mHeight / 2 + 6, FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
 		return;
@@ -12594,26 +12619,26 @@ void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMo
 	{
 		const auto& aPerk = aHeld[aLayout.first + i];
 		const int aY = aPanel.mY + 8 + i * AugmentRowHeight;
-		const auto aName = mApp->GetString(aPerk.definition->nameKey, aPerk.definition->name);
-		const auto aStacks = std::vformat(mApp->GetString("RELAY_AUGMENT_LIST_STACKS", "Stacks: {}"), std::make_format_args(aPerk.level));
+		const auto aName = app.GetString(aPerk.definition->nameKey, aPerk.definition->name);
+		const auto aStacks = std::vformat(app.GetString("RELAY_AUGMENT_LIST_STACKS", "Stacks: {}"), std::make_format_args(aPerk.level));
 		const Color aQuality = aPerk.quality == RelayPerkQuality::Gold ? Color(248, 201, 97) :
 			aPerk.quality == RelayPerkQuality::Prismatic ? Color(215, 181, 255) : Color(211, 225, 237);
 		aDraw.SetColor(Color(68, 61, 79));
 		aDraw.FillRect(aPanel.mX + 8, aY, aPanel.mWidth - 16, AugmentRowHeight - 4);
 		PvzpDrawString(&aDraw, aName, aTextX, aY + 23, FONT_DWARVENTODCRAFT15, aText, DS_ALIGN_LEFT);
-		PvzpDrawString(&aDraw, RelayQualityLabel(mApp, aPerk.quality), aTextX, aY + 42, FONT_BRIANNETOD16, aQuality, DS_ALIGN_LEFT);
+		PvzpDrawString(&aDraw, RelayQualityLabel(&app, aPerk.quality), aTextX, aY + 42, FONT_BRIANNETOD16, aQuality, DS_ALIGN_LEFT);
 		PvzpDrawString(&aDraw, aStacks, aTextX + aTextWidth, aY + 42, FONT_BRIANNETOD16, aText, DS_ALIGN_RIGHT);
-		PvzpDrawStringWrapped(&aDraw, RelayPerkDescription(mApp, *aPerk.definition, aPerk.quality),
+		PvzpDrawStringWrapped(&aDraw, RelayPerkDescription(&app, *aPerk.definition, aPerk.quality),
 			Rect(aTextX, aY + 49, aTextWidth, AugmentRowHeight - 54), FONT_BRIANNETOD16, aText, DS_ALIGN_LEFT);
 	}
 	if (aLayout.previous)
 	{
-		const auto aPrevious = mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous");
+		const auto aPrevious = app.GetString("RELAY_ROOMS_PREVIOUS", "Previous");
 		aButton(aLayout.PageButton(false, aPrevious), aPrevious);
 	}
 	if (aLayout.next)
 	{
-		const auto aNext = mApp->GetString("RELAY_ROOMS_NEXT", "Next");
+		const auto aNext = app.GetString("RELAY_ROOMS_NEXT", "Next");
 		aButton(aLayout.PageButton(true, aNext), aNext);
 	}
 }
@@ -14154,24 +14179,14 @@ void Board::DrawUITop(Graphics* g)
 
 	if (aShowingLocalLawn && StageHasFog())
 	{
-		if (const auto& coopHud = mApp->mRelay->CoopHud();
-			coopHud && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::Solo)
-		{
-			CoopHudView::DualHudDrawContext ctx;
-			ctx.p2Cursor = mApp->mRelay->CoopPeerCursor();
-			ctx.hasPool = StageHasPool();
-			ctx.hasRoof = StageHasRoof();
-			CoopHudView::DrawDualHud(*mApp, g, *coopHud, ctx);
-			if (mApp->mRelay->CoopPhase() == RelayCoop::Phase::Draft && !coopHud->voteOptions.empty())
-				CoopHudView::DrawPerkVoteOverlay(*mApp, g, *coopHud, false, -1);
-		}
+		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
 	}
 
 	if (aShowingLocalLawn && mTimeStopCounter > 0)
 	{
 		g->SetColor(Color(200, 200, 200, 210));
-		g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
 	}
 
 	if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -14191,7 +14206,7 @@ void Board::DrawUITop(Graphics* g)
 	if ((mApp->mGameMode == GameMode::GAMEMODE_UPSELL || mApp->mGameMode == GameMode::GAMEMODE_INTRO) && mCutScene->mUpsellHideBoard)
 	{
 		g->SetColor(Color(0, 0, 0));
-		g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_UPSELL)
@@ -14262,7 +14277,9 @@ void Board::Draw(Graphics* g)
 	mDrawCount++;
 	if (const auto* snapshot = mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr)
 	{
-		RelaySpectatorView::Draw(*this, g, *snapshot);
+		Graphics aSpectator(*g);
+		aSpectator.mAllowWideScreenEffects = false;
+		RelaySpectatorView::Draw(*this, &aSpectator, *snapshot);
 		Graphics aSeedBankGraphics(*g);
 		aSeedBankGraphics.Translate(0, SpectatorSeedBankOffsetY(*this));
 		if (mSeedBank->BeginDraw(&aSeedBankGraphics))
@@ -14270,17 +14287,7 @@ void Board::Draw(Graphics* g)
 			mSeedBank->Draw(&aSeedBankGraphics);
 			mSeedBank->EndDraw(&aSeedBankGraphics);
 		}
-		if (const auto& coopHud = mApp->mRelay->CoopHud();
-			coopHud && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::Solo)
-		{
-			CoopHudView::DualHudDrawContext ctx;
-			ctx.p2Cursor = mApp->mRelay->CoopPeerCursor();
-			ctx.hasPool = StageHasPool();
-			ctx.hasRoof = StageHasRoof();
-			CoopHudView::DrawDualHud(*mApp, g, *coopHud, ctx);
-			if (mApp->mRelay->CoopPhase() == RelayCoop::Phase::Draft && !coopHud->voteOptions.empty())
-				CoopHudView::DrawPerkVoteOverlay(*mApp, g, *coopHud, false, -1);
-		}
+		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
 		DrawUITop(g);
 	}
@@ -15904,22 +15911,10 @@ int Board::PixelToGridY(int theX, int theY)
 	if (aGridX == -1 || theY < LAWN_YMIN)
 		return -1;
 
-	if (StageHasRoof())
-	{
-		if (aGridX < 5)
-		{
-			theY -= (4 - aGridX) * 20;
-		}
-		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 2);
-	}
-	else if (StageHasPool())
-	{
-		return std::clamp((theY - LAWN_YMIN) / 85, 0, MAX_GRID_SIZE_Y - 1);
-	}
-	else
-	{
-		return std::clamp((theY - LAWN_YMIN) / 100, 0, MAX_GRID_SIZE_Y - 2);
-	}
+	const bool aRoof = StageHasRoof();
+	const bool aPool = StageHasPool();
+	const int aRow = (theY - LawnEnvironment::GridHitTopY(aGridX, aRoof)) / LawnEnvironment::GridRowHeight(aPool, aRoof);
+	return std::clamp(aRow, 0, MAX_GRID_SIZE_Y - (aPool && !aRoof ? 1 : 2));
 }
 
 int Board::PixelToGridYKeepOnBoard(int theX, int theY)
@@ -15975,28 +15970,7 @@ int Board::GridToPixelY(int theGridX, int theGridY)
 		}
 	}
 
-	int aY;
-	if (StageHasRoof())
-	{
-		int aSlopeOffset;
-		if (theGridX < 5)
-		{
-			aSlopeOffset = (5 - theGridX) * 20;
-		}
-		else
-		{
-			aSlopeOffset = 0;
-		}
-		aY = theGridY * 85 + aSlopeOffset + LAWN_YMIN - 10;
-	}
-	else if (StageHasPool())
-	{
-		aY = theGridY * 85 + LAWN_YMIN;
-	}
-	else
-	{
-		aY = theGridY * 100 + LAWN_YMIN;
-	}
+	int aY = LawnEnvironment::GridDrawY(theGridX, theGridY, StageHasPool(), StageHasRoof());
 
 	if (theGridX != -1 && mGridSquareType[theGridX][theGridY] == GridSquareType::GRIDSQUARE_HIGH_GROUND)
 	{

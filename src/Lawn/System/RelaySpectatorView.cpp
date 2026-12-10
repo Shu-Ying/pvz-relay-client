@@ -7,6 +7,7 @@
 #include "Resources.h"
 #include "Lawn/Board.h"
 #include "Lawn/CursorObject.h"
+#include "Lawn/CutScene.h"
 #include "Lawn/Coin.h"
 #include "Lawn/GridItem.h"
 #include "Lawn/LawnMower.h"
@@ -14,6 +15,7 @@
 #include "Lawn/Projectile.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/Zombie.h"
+#include "Lawn/Widget/SeedChooserScreen.h"
 #include "LawnEnvironment.h"
 #include "PvzpLib/Attachment.h"
 #include "PvzpLib/EffectSystem.h"
@@ -2427,7 +2429,9 @@ struct CoopRenderData
 
 namespace
 {
-constexpr size_t CoopHeaderBytes = 33; // 'C','F',CoopVersion + 30 header bytes
+constexpr size_t CoopHeaderBytes = 33;
+constexpr uint8_t CoopIntroVersion = CoopVersion + 1;
+constexpr size_t CoopIntroBytes = 6;
 
 uint16_t ComputeAnimKey(const Drawable& item)
 {
@@ -2595,6 +2599,13 @@ CoopRawFrame CaptureCoopRaw(
     raw.boardEpoch = boardEpoch;
     raw.hostTick = static_cast<uint32_t>(board.mMainCounter);
     raw.frameSeq = frameSeq;
+    if (board.mApp->mGameScene == SCENE_LEVEL_INTRO)
+    {
+        const auto& chooser = board.mApp->mSeedChooserScreen;
+        raw.intro = CoopIntroFrame{static_cast<int16_t>(board.mX),
+            static_cast<uint16_t>(board.mCutScene->mMutatorRevealTicks),
+            static_cast<uint8_t>(board.mCutScene->MutatorRevealCard()), chooser && chooser->mMouseVisible};
+    }
 
     const auto boardHotspots = board.CoopHotspots();
     raw.hotspots.reserve(boardHotspots.size());
@@ -2898,8 +2909,9 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
         audioWriter.Byte(raw.audio[i].code);
     }
 
-    const size_t fixedBytes = CoopHeaderBytes + data.environmentBytes.size() +
-        hotspotsWriter.bytes.size() + audioWriter.bytes.size();
+    const size_t fixedBytes = CoopHeaderBytes + (raw.intro ? CoopIntroBytes : 0) +
+        data.environmentBytes.size() + hotspotsWriter.bytes.size() + audioWriter.bytes.size();
+    const uint8_t version = raw.intro ? CoopIntroVersion : CoopVersion;
     const size_t remainingBudget = fixedBytes < MaxCoopPayloadBytes ? (MaxCoopPayloadBytes - fixedBytes) : 0;
 
     std::vector<std::string> itemBytes;
@@ -2930,7 +2942,7 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
     writer.bytes.reserve(fixedBytes + budget.usedBytes);
     writer.Byte('C');
     writer.Byte('F');
-    writer.Byte(CoopVersion);
+    writer.Byte(version);
     RelayCoop::AppendLE(writer.bytes, raw.boardEpoch);
     RelayCoop::AppendLE(writer.bytes, raw.hostTick);
     RelayCoop::AppendLE(writer.bytes, raw.frameSeq);
@@ -2945,6 +2957,13 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
     writer.Byte(static_cast<uint8_t>(hotspotCount));
     writer.Byte(static_cast<uint8_t>(audioCount));
     writer.Word(static_cast<uint16_t>(accepted.size()));
+    if (raw.intro)
+    {
+        writer.Word(static_cast<uint16_t>(raw.intro->boardX));
+        writer.Word(raw.intro->revealTick);
+        writer.Byte(raw.intro->revealCard);
+        writer.Byte(raw.intro->chooserVisible);
+    }
     writer.bytes += data.environmentBytes;
     writer.bytes += hotspotsWriter.bytes;
     writer.bytes += audioWriter.bytes;
@@ -2961,7 +2980,7 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
     Writer compressed;
     compressed.Byte('C');
     compressed.Byte('Z');
-    compressed.Byte(CoopVersion);
+    compressed.Byte(version);
     compressed.Word(static_cast<uint16_t>(writer.bytes.size()));
     const size_t header = compressed.bytes.size();
     if (writer.bytes.size() > header)
@@ -2987,11 +3006,13 @@ DecodeResult DecodeCoop(std::string_view payload, uint64_t receivedAtMs, CoopFra
     if (payload.size() < 5 || payload.size() > MaxCoopPayloadBytes)
         return DecodeResult::Invalid;
 
+    const auto version = static_cast<uint8_t>(payload[2]);
+    if (version != CoopVersion && version != CoopIntroVersion)
+        return DecodeResult::VersionMismatch;
+
     std::string decompressed;
     if (payload[0] == 'C' && payload[1] == 'Z')
     {
-        if (static_cast<uint8_t>(payload[2]) != CoopVersion)
-            return DecodeResult::VersionMismatch;
         Reader envReader(payload.substr(3));
         const uint16_t expected = envReader.Word();
         if (!envReader.valid || expected < CoopHeaderBytes || expected > MaxCoopPayloadBytes)
@@ -3007,8 +3028,8 @@ DecodeResult DecodeCoop(std::string_view payload, uint64_t receivedAtMs, CoopFra
 
     if (payload.size() < CoopHeaderBytes || payload[0] != 'C' || payload[1] != 'F')
         return DecodeResult::Invalid;
-    if (static_cast<uint8_t>(payload[2]) != CoopVersion)
-        return DecodeResult::VersionMismatch;
+    if (static_cast<uint8_t>(payload[2]) != version)
+        return DecodeResult::Invalid;
 
     Reader reader(payload.substr(3));
     const auto readU32 = [&]() -> uint32_t {
@@ -3043,6 +3064,18 @@ DecodeResult DecodeCoop(std::string_view payload, uint64_t receivedAtMs, CoopFra
     const size_t hotspotCount = reader.Byte();
     const size_t audioCount = reader.Byte();
     const size_t drawableCount = reader.Word();
+    if (version == CoopIntroVersion)
+    {
+        CoopIntroFrame intro;
+        intro.boardX = static_cast<int16_t>(reader.Word());
+        intro.revealTick = reader.Word();
+        intro.revealCard = reader.Byte();
+        const auto chooserVisible = reader.Byte();
+        if (intro.boardX < -BOARD_IMAGE_WIDTH_OFFSET || intro.boardX > BOARD_OFFSET || chooserVisible > 1)
+            return DecodeResult::Invalid;
+        intro.chooserVisible = chooserVisible == 1;
+        frame.intro = intro;
+    }
     if (!reader.valid || data->wave > data->waveCount || data->waveCount > MAX_ZOMBIE_WAVES ||
         data->waveProgress > PROGRESS_METER_COUNTER || !ReadEnvironment(reader, data->environment))
         return DecodeResult::Invalid;
@@ -3116,11 +3149,27 @@ void DrawCoop(
     lawn.ClipRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     lawn.SetLinearBlend(true);
 
+    const auto drawFrame = [&](const std::vector<Drawable>& items, float alpha)
+    {
+        Graphics world(lawn);
+        if (currFrame.intro)
+        {
+            int x = currFrame.intro->boardX;
+            if (prevFrame && prevFrame->intro && prevFrame->boardEpoch == currFrame.boardEpoch)
+                x = static_cast<int>(std::lround(std::lerp(static_cast<float>(prevFrame->intro->boardX),
+                    static_cast<float>(x), std::min(alpha, 1.0f))));
+            world.Translate(x, 0);
+        }
+        DrawRenderDataFrame(app, world, currData.background, currData.poolCounter,
+            currData.wave, currFrame.intro ? 0 : currData.waveCount, currData.waveProgress, currData.environment, items);
+        if (currFrame.intro)
+            CutScene::DrawMutatorReveal(&lawn, app, currFrame.intro->revealTick, currFrame.intro->revealCard);
+    };
+
     if (!prevFrame || !prevFrame->render || prevFrame->boardEpoch != currFrame.boardEpoch ||
         currFrame.receivedAtMs <= prevFrame->receivedAtMs)
     {
-        DrawRenderDataFrame(app, lawn, currData.background, currData.poolCounter,
-            currData.wave, currData.waveCount, currData.waveProgress, currData.environment, currData.items);
+        drawFrame(currData.items, 1.0f);
         return;
     }
 
@@ -3174,8 +3223,7 @@ void DrawCoop(
         }
     }
 
-    DrawRenderDataFrame(app, lawn, currData.background, currData.poolCounter,
-        currData.wave, currData.waveCount, currData.waveProgress, currData.environment, blended);
+    drawFrame(blended, alpha);
 }
 
 void ResetRendererCache()

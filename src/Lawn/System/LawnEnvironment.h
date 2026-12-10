@@ -9,6 +9,22 @@ namespace Sexy { class Graphics; }
 
 namespace LawnEnvironment
 {
+inline constexpr int GridRowHeight(bool hasPool, bool hasRoof)
+{
+    return hasPool || hasRoof ? 85 : 100;
+}
+
+inline constexpr int GridHitTopY(int column, bool hasRoof)
+{
+    return LAWN_YMIN + (hasRoof && column < 4 ? (4 - column) * 20 : 0);
+}
+
+inline constexpr int GridDrawY(int column, int row, bool hasPool, bool hasRoof)
+{
+    const int roofOffset = hasRoof ? (column < 5 ? (5 - column) * 20 : 0) - 10 : 0;
+    return LAWN_YMIN + row * GridRowHeight(hasPool, hasRoof) + roofOffset;
+}
+
 inline constexpr int FogPeriod = 4500; // LCM of the two fog animation periods.
 inline constexpr int FogLeftMin = 4;
 inline constexpr int FogLeftMax = 6;

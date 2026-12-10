@@ -60,6 +60,8 @@ struct TextureDataPiece
 {
 	GLuint mTexture;
 	int mWidth,mHeight;
+	int mGutterX = 0;
+	int mGutterY = 0;
 };
 
 enum PixelFormat
@@ -154,6 +156,7 @@ public:
 	int mWidth,mHeight;
 	int mTexVecWidth, mTexVecHeight;
 	int mTexPieceWidth, mTexPieceHeight;
+	int mTextureScale = 1;
 	int mBitsChangedCount;
 	int mTexMemSize;
 	float mMaxTotalU, mMaxTotalV;
@@ -166,9 +169,10 @@ public:
 	void ReleaseTextures();
 
 	void CreateTextureDimensions(MemoryImage *theImage);
+	bool CreateHdTextures(MemoryImage* theImage);
 	void CreateTextures(MemoryImage *theImage);
 	void CheckCreateTextures(MemoryImage *theImage);
-	GLuint& GetTexture(int x, int y, int &width, int &height, float &u1, float &v1, float &u2, float &v2, float *uvBounds);
+	const TextureDataPiece& GetTexture(int x, int y, int &width, int &height, float &u1, float &v1, float &u2, float &v2, float *uvBounds, const Rect& theSrcRect);
 	GLuint& GetTextureF(float x, float y, float &width, float &height, float &u1, float &v1, float &u2, float &v2, float *uvBounds);
 
 	void Blt(float theX, float theY, const Rect& theSrcRect, const Color& theColor);
@@ -179,6 +183,8 @@ public:
 class GLInterface : public NativeDisplay
 {
 public:
+	static constexpr int MAX_LOGICAL_WIDTH = 1340;
+
 	SexyAppBase*			mApp;
 
 	std::mutex				mCritSect;
@@ -188,6 +194,15 @@ public:
 	int						mDisplayHeight;
 
 	Rect					mPresentationRect;
+	Rect					mPixelViewport;
+	float					mLogicalWidth = 0.0f;
+	float					mPadLeft = 0.0f;
+	float					mPadRight = 0.0f;
+	int						mDrawableWidth = 0;
+	int						mDrawableHeight = 0;
+	int						mWindowWidth = 0;
+	int						mWindowHeight = 0;
+	bool					mSharpenTextures = true;
 	int						mRefreshRate;
 	int						mMillisecondsPerFrame;
 
@@ -207,6 +222,11 @@ public:
 
 	void					SetDrawMode(int theDrawMode);
 
+private:
+	bool					mViewportInitialized = false;
+	void					FillRectF(float x, float y, float width, float height, const Color& theColor,
+								int theDrawMode, bool theApplyTransform);
+
 public:
 	void					AddGLImage(GLImage* theDDImage);
 	void					RemoveGLImage(GLImage* theDDImage);
@@ -218,6 +238,12 @@ public:
 
 	GLImage*				GetScreenImage();
 	void					UpdateViewport();
+	Rect					GetLogicalViewport() const;
+	Rect					GetSafeLogicalArea() const;
+	FRect					GetWindowViewport() const;
+	Point					MapWindowPoint(float theX, float theY) const;
+	void					SetScreenClip(const Rect* theClip);
+	void					FillFullScreenRect(const Color& theColor, int theDrawMode);
 	int						Init(bool IsWindowed);
 	bool					Redraw(Rect* theClipRect = nullptr);
 	void					SetVideoOnlyDraw(bool videoOnly);

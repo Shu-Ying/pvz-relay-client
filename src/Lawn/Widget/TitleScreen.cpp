@@ -89,7 +89,7 @@ void TitleScreen::Draw(Graphics* g)
 	if (mTitleState == TitleState::TITLESTATE_WAITING_FOR_FIRST_DRAW)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(0, 0, mWidth, mHeight);
+		g->FillFullScreenRect();
 
 		if (!mDrawnYet)
 		{
@@ -103,7 +103,7 @@ void TitleScreen::Draw(Graphics* g)
 	if (mTitleState == TitleState::TITLESTATE_POPCAP_LOGO)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(0, 0, mWidth, mHeight);
+		g->FillFullScreenRect();
 
 		int anAlpha = 255;
 		if (mTitleStateCounter < mTitleStateDuration - 50)
@@ -128,7 +128,7 @@ void TitleScreen::Draw(Graphics* g)
 	if (mTitleState == TitleState::TITLESTATE_PARTNER_LOGO)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(0, 0, mWidth, mHeight);
+		g->FillFullScreenRect();
 
 		g->SetColorizeImages(true);
 		int anAlpha = 255;
@@ -152,7 +152,7 @@ void TitleScreen::Draw(Graphics* g)
 	if (!mLoaderScreenIsLoaded)
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(0, 0, mWidth, mHeight);
+		g->FillFullScreenRect();
 		return;
 	}
 

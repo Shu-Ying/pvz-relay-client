@@ -62,6 +62,8 @@
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/FilterEffect.h"
 #include "graphics/Graphics.h"
+#include "imagelib/ImageLib.h"
+#include "graphics/GLInterface.h"
 #include "PvzpLib/PvzpStringFile.h"
 #include "Lawn/System/RelayClient.h"
 #include "Lawn/System/RelaySpectatorView.h"
@@ -95,6 +97,112 @@ bool gSlowMo = false;
 bool gFastMo = false;
 LawnApp* gLawnApp = nullptr;
 int gSlowMoCounter = 0;
+
+namespace
+{
+class WideHudPanel final : public Widget
+{
+	LawnApp& mApp;
+	bool mLeft;
+
+	Rect PanelRect() const
+	{
+		const Rect aViewport = mApp.mGLInterface->GetLogicalViewport();
+		const Rect aPanel(mX, mY, mWidth, mHeight);
+		return aPanel.Intersection(aViewport);
+	}
+
+	Rect ButtonRect() const
+	{
+		if (!mLeft || !IMAGE_BUTTON_LEFT || !IMAGE_BUTTON_MIDDLE || !IMAGE_BUTTON_RIGHT ||
+			!IMAGE_BUTTON_DOWN_LEFT || !IMAGE_BUTTON_DOWN_MIDDLE || !IMAGE_BUTTON_DOWN_RIGHT ||
+			!FONT_DWARVENTODCRAFT18GREENINSET || !FONT_DWARVENTODCRAFT18BRIGHTGREENINSET ||
+			mApp.mTitleScreen || mApp.mPlayingDemoBuffer || mApp.mRecordingDemoBuffer)
+			return Rect();
+		if (!CanOpenMenu())
+			return Rect();
+
+		const Rect aPanel = PanelRect();
+		const Rect aContent(aPanel.mX + 24, 24, std::max(0, aPanel.mWidth - 34), BOARD_HEIGHT - 48);
+		const Rect aSafe = aContent.Intersection(mApp.mGLInterface->GetSafeLogicalArea());
+		constexpr int aTouchHeight = 44;
+		const int anEndWidth = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
+		const int aTileWidth = IMAGE_BUTTON_MIDDLE->mWidth;
+		const int aWidth = anEndWidth + (std::min(aSafe.mWidth - 1, 132) - anEndWidth) / aTileWidth * aTileWidth;
+		if (aWidth < 76 || aSafe.mHeight < aTouchHeight || aWidth >= aSafe.mWidth)
+			return Rect();
+
+		return Rect(aSafe.mX - mX + (aSafe.mWidth - aWidth) / 2, aSafe.mY - mY, aWidth, aTouchHeight);
+	}
+
+	bool CanOpenMenu() const
+	{
+		if (mApp.mGameSelector)
+			return true;
+		return mApp.mBoard && mApp.mGameScene == SCENE_PLAYING && mApp.mBoard->CanInteractWithBoardButtons() &&
+			mApp.mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp.mGameMode != GAMEMODE_TREE_OF_WISDOM &&
+			mApp.mGameMode != GAMEMODE_UPSELL && !mApp.mBoard->mMenuButton->mBtnNoDraw;
+	}
+
+public:
+	WideHudPanel(LawnApp& theApp, bool theLeft) : mApp(theApp), mLeft(theLeft)
+	{
+		constexpr int aMaxPad = (GLInterface::MAX_LOGICAL_WIDTH - BOARD_WIDTH) / 2;
+		mWideScreenOverlay = true;
+		mWidgetFlagsMod.mRemoveFlags = WIDGETFLAGS_UPDATE | WIDGETFLAGS_MARK_DIRTY;
+		mMouseVisible = mLeft;
+		mDoFinger = mLeft;
+		mZOrder = -1;
+		Resize(mLeft ? -aMaxPad : BOARD_WIDTH, 0, aMaxPad, BOARD_HEIGHT);
+	}
+
+	bool IsPointVisible(int theX, int theY) override
+	{
+		return ButtonRect().Contains(theX, theY);
+	}
+
+	void Draw(Graphics* g) override
+	{
+		const Rect aPanel = PanelRect();
+		if (aPanel.mWidth == 0)
+			return;
+
+		// Shade toward the physical edge. Keep the solid rail at the join with the lawn.
+		constexpr int aBands = 12;
+		for (int i = 0; i < aBands; ++i)
+		{
+			const int aShade = mLeft ? i : aBands - 1 - i;
+			const int aStart = aPanel.mWidth * i / aBands;
+			const int anEnd = aPanel.mWidth * (i + 1) / aBands;
+			g->SetColor(Color(17 + aShade, 22 + aShade, 19 + aShade / 2));
+			g->FillRect(aPanel.mX - mX + aStart, 0, anEnd - aStart, BOARD_HEIGHT);
+		}
+		g->SetColor(Color(52, 61, 47));
+		g->FillRect(mLeft ? -mX - 1 : 0, 0, 1, BOARD_HEIGHT);
+
+		const Rect aButton = ButtonRect();
+		if (aButton.mWidth == 0)
+			return;
+		const std::string aLabel = mApp.GetString("WIDESCREEN_MENU", "Menu");
+		const int aHeight = IMAGE_BUTTON_LEFT->mHeight;
+		DrawStoneButton(g, aButton.mX, aButton.mY + (aButton.mHeight - aHeight) / 2,
+			aButton.mWidth, aHeight, mIsDown && mIsOver, mIsOver, aLabel);
+	}
+
+	void MouseEnter() override { MarkDirty(); }
+	void MouseLeave() override { MarkDirty(); }
+	void MouseDown(int, int, int) override { MarkDirty(); }
+
+	void MouseUp(int theX, int theY, int theClickCount) override
+	{
+		MarkDirty();
+		if (theClickCount <= 0 || theClickCount == 3 || !IsPointVisible(theX, theY))
+			return;
+		mApp.PlaySample(SOUND_PAUSE);
+		mApp.DoNewOptions(mApp.mGameSelector != nullptr);
+	}
+};
+}
 
 static bool HasUnshownAchievements(PlayerInfo* thePlayerInfo)
 {
@@ -227,6 +335,10 @@ LawnApp::~LawnApp()
 	{
 		mWidgetManager->RemoveWidget(mCreditScreen.get());
 	}
+
+	for (auto& aPanel : mWideHud)
+		if (aPanel)
+			mWidgetManager->RemoveWidget(aPanel.get());
 
 	// Must die before the definition tables and allocators are freed below.
 	mGameSelector.reset();
@@ -794,13 +906,14 @@ void LawnApp::DoConfirmBackToMain()
 	std::string aBody(mRelay || mAugmentTestActive ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
 		: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."));
 	std::string aConfirm(PvzpStringTranslate("[LEAVE_BUTTON]"));
-	if (IsRelayRoomMatch())
+	const bool aCoopPartner = mRelay && mRelay->IsRoom() && mRelay->GetRoom().coopRole == RelayCoop::Role::P2;
+	if (IsRelayRoomMatch() || aCoopPartner)
 	{
 		if (mRelayLeavingRoom || mRelayCancelStart)
 			return;
 		const auto& aRoom = mRelay->GetRoom();
-		const bool aBeforePlay = aRoom.phase == 'L' || aRoom.phase == 'C';
-		if (aRoom.self == aRoom.host && aRoom.serverAddress.empty())
+		const bool aBeforePlay = !aCoopPartner && (aRoom.phase == 'L' || aRoom.phase == 'C');
+		if (!aCoopPartner && aRoom.self == aRoom.host && aRoom.serverAddress.empty())
 		{
 			aHeader = aBeforePlay ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 				: GetString("RELAY_DISSOLVE_ROOM", "Close Room");
@@ -1523,7 +1636,7 @@ static void WriteClientShortcuts(std::ostream& theOut, ClientSettings& theSettin
 	}
 }
 
-bool ClientSettings::SaveShortcuts()
+static bool SaveClientSettingsSection(std::string_view theSection, auto theOwnsKey, auto theWriteSettings)
 {
 	const auto aPath = PathFromU8(GetAppDataPath("client.ini"));
 	std::ifstream anInput(aPath, std::ios::binary);
@@ -1531,17 +1644,13 @@ bool ClientSettings::SaveShortcuts()
 	if (!anInput && (std::filesystem::exists(aPath, anError) || anError))
 		return false;
 
-	std::array<std::string, NUM_SHORTCUTS> aNames;
-	for (int i = 0; i < NUM_SHORTCUTS; ++i)
-		aNames[i] = ClientShortcutName(i);
-
 	auto aTemporary = aPath;
 	aTemporary += std::format(".{}.tmp", std::chrono::steady_clock::now().time_since_epoch().count());
 	std::ofstream anOutput(aTemporary, std::ios::binary | std::ios::trunc);
 	if (!anOutput)
 		return false;
 	bool aWritten = false;
-	bool anInShortcuts = false;
+	bool anInSection = false;
 	for (std::string aLine; std::getline(anInput, aLine);)
 	{
 		auto aSetting = TrimSetting(aLine);
@@ -1549,25 +1658,24 @@ bool ClientSettings::SaveShortcuts()
 			aSetting = TrimSetting(aSetting.substr(3));
 		if (aSetting.starts_with('[') && aSetting.ends_with(']'))
 		{
-			anInShortcuts = TrimSetting(aSetting.substr(1, aSetting.size() - 2)) == "Shortcuts";
+			anInSection = TrimSetting(aSetting.substr(1, aSetting.size() - 2)) == theSection;
 			anOutput << aLine << '\n';
-			if (anInShortcuts && !aWritten)
+			if (anInSection && !aWritten)
 			{
-				WriteClientShortcuts(anOutput, *this);
+				theWriteSettings(anOutput);
 				aWritten = true;
 			}
 			continue;
 		}
 		const auto aSeparator = aSetting.find('=');
-		if (anInShortcuts && aSeparator != std::string_view::npos &&
-			std::ranges::find(aNames, TrimSetting(aSetting.substr(0, aSeparator))) != aNames.end())
+		if (anInSection && aSeparator != std::string_view::npos && theOwnsKey(TrimSetting(aSetting.substr(0, aSeparator))))
 			continue;
 		anOutput << aLine << '\n';
 	}
 	if (!aWritten)
 	{
-		anOutput << "\n[Shortcuts]\n";
-		WriteClientShortcuts(anOutput, *this);
+		anOutput << "\n[" << theSection << "]\n";
+		theWriteSettings(anOutput);
 	}
 	anOutput.close();
 	const bool aReadFailed = anInput.is_open() && (anInput.bad() || !anInput.eof());
@@ -1580,6 +1688,28 @@ bool ClientSettings::SaveShortcuts()
 	}
 	std::filesystem::remove(aTemporary, anError);
 	return false;
+}
+
+bool ClientSettings::SaveShortcuts()
+{
+	std::array<std::string, NUM_SHORTCUTS> aNames;
+	for (int i = 0; i < NUM_SHORTCUTS; ++i)
+		aNames[i] = ClientShortcutName(i);
+	return SaveClientSettingsSection("Shortcuts",
+		[&aNames](std::string_view theKey) { return std::ranges::find(aNames, theKey) != aNames.end(); },
+		[this](std::ostream& theOut) { WriteClientShortcuts(theOut, *this); });
+}
+
+bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
+{
+	const std::string_view aValue = theMode == SharpenMode::On ? "on" : theMode == SharpenMode::Off ? "off" : "auto";
+	if (!SaveClientSettingsSection("Display",
+		[](std::string_view theKey) { return theKey == "sharpen_mode" || theKey == "sharpenTextures"; },
+		[aValue](std::ostream& theOut) { theOut << "sharpen_mode=" << aValue << '\n'; }))
+		return false;
+
+	mSharpenMode = theMode;
+	return true;
 }
 
 void ClientSettings::Load()
@@ -1598,10 +1728,12 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nshowPlantStatusHints=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nshowPlantStatusHints=true\nsharpen_mode=auto\nhd_textures=true\n";
 		return;
 	}
 
+	bool aHasSharpenMode = false;
+	SharpenMode aLegacySharpenMode = SharpenMode::Auto;
 	std::string aSection;
 	std::string aLine;
 	while (std::getline(aFile, aLine))
@@ -1631,15 +1763,33 @@ void ClientSettings::Load()
 				!ParseShortcut(aValue, *aBinding->second, aName == "spectatorReturn"))
 				PvzpLogLn("Invalid client shortcut for {} in client.ini", aName);
 		}
-		else if (aSection == "Display" && (aName == "showHealthBars" || aName == "showPlantStatusHints"))
+		else if (aSection == "Display")
 		{
-			bool& aSetting = aName == "showHealthBars" ? mShowHealthBars : mShowPlantStatusHints;
-			if (aValue == "true" || aValue == "1")
-				aSetting = true;
-			else if (aValue == "false" || aValue == "0")
-				aSetting = false;
+			if (aName == "sharpen_mode")
+			{
+				if (aValue == "on" || aValue == "off" || aValue == "auto")
+				{
+					mSharpenMode = aValue == "on" ? SharpenMode::On : aValue == "off" ? SharpenMode::Off : SharpenMode::Auto;
+					aHasSharpenMode = true;
+				}
+				continue;
+			}
+			const bool aTrue = aValue == "true" || aValue == "1";
+			if (!aTrue && aValue != "false" && aValue != "0")
+				continue;
+			if (aName == "showHealthBars")
+				mShowHealthBars = aTrue;
+			else if (aName == "showPlantStatusHints")
+				mShowPlantStatusHints = aTrue;
+			else if (aName == "sharpenTextures")
+				// The old INI wrote true even when the player had never chosen a value.
+				aLegacySharpenMode = aTrue ? SharpenMode::Auto : SharpenMode::Off;
+			else if (aName == "hd_textures")
+				mHdTextures = aTrue;
 		}
 	}
+	if (!aHasSharpenMode)
+		mSharpenMode = aLegacySharpenMode;
 }
 
 void LawnApp::Init()
@@ -1666,6 +1816,10 @@ void LawnApp::Init()
 
 	Sexy::MkDir(Sexy::GetAppDataPath("userdata"));
 	mClientSettings.Load();
+	const bool aHasHdPack = ImageLib::InitHdOverrides(mClientSettings.mHdTextures);
+	const auto aSharpenMode = mClientSettings.mSharpenMode;
+	mGLInterface->mSharpenTextures = aSharpenMode == ClientSettings::SharpenMode::On ||
+		(aSharpenMode == ClientSettings::SharpenMode::Auto && !aHasHdPack);
 #ifdef PVZ_DEBUG
 	Sexy::RegisterLogFileSink(Sexy::GetAppDataPath("userdata/") + "log.txt");
 	PvzpLogLn("Started {}", static_cast<uint64_t>(std::time(nullptr)));
@@ -1706,6 +1860,10 @@ void LawnApp::Init()
 	mTitleScreen->Resize(0, 0, mWidth, mHeight);
 	mWidgetManager->AddWidget(mTitleScreen.get());
 	mWidgetManager->SetFocus(mTitleScreen.get());
+	mWideHud[0] = std::make_unique<WideHudPanel>(*this, true);
+	mWideHud[1] = std::make_unique<WideHudPanel>(*this, false);
+	for (const auto& aPanel : mWideHud)
+		mWidgetManager->AddWidget(aPanel.get());
 
 #ifdef PVZ_DEBUG
 	int aDuration = mTimer.GetDuration();
@@ -2268,15 +2426,20 @@ void LawnApp::ShowRelayLobby()
 
 void LawnApp::ShowCoopStage()
 {
+	auto* aLobby = GetDialog(DIALOG_RELAY_LOBBY);
+	auto* aModal = mWidgetManager->mBaseModalWidget;
+	const bool aDialogOpen = aModal && aModal != aLobby;
 	if (!mCoopStageWidget)
 	{
+		if (aLobby)
+			aLobby->SetVisible(false);
 		mCoopStageWidget = std::make_unique<CoopStageWidget>(this);
 		mWidgetManager->AddWidget(mCoopStageWidget.get());
+		if (aDialogOpen)
+			mWidgetManager->PutBehind(mCoopStageWidget.get(), aModal);
 	}
-	if (auto* aLobby = GetDialog(DIALOG_RELAY_LOBBY))
-		aLobby->SetVisible(false);
-	mWidgetManager->BringToFront(mCoopStageWidget.get());
-	mWidgetManager->SetFocus(mCoopStageWidget.get());
+	if (!aDialogOpen)
+		mWidgetManager->SetFocus(mCoopStageWidget.get());
 }
 
 void LawnApp::KillCoopStage()
@@ -2924,13 +3087,15 @@ void LawnApp::ButtonDepress(int theId)
 
 		case Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN:
 			KillDialog(Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN);
-			if (IsRelayRoomMatch())
+			if (IsRelayRoomMatch() ||
+				(mRelay && mRelay->IsRoom() && mRelay->GetRoom().coopRole == RelayCoop::Role::P2))
 			{
 				LeaveRelayRoom();
 				return;
 			}
 			mBoardResult = BoardResult::BOARDRESULT_QUIT;
-			mBoard->TryToSaveGame();
+			if (mBoard)
+				mBoard->TryToSaveGame();
 			DoBackToMain();
 			return;
 

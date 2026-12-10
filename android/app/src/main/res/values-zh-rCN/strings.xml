@@ -23,4 +23,9 @@
     <string name="no_save_data">没有可导出的存档。</string>
     <string name="shortcut_manage_data">管理数据</string>
     <string name="shortcut_manage_data_long">管理资源和存档</string>
+    <string name="btn_import_hd">导入高清包</string>
+    <string name="btn_remove_hd">删除高清包</string>
+    <string name="hd_imported">高清包已导入，下次启动生效。</string>
+    <string name="hd_removed">高清包已删除，下次启动生效。</string>
+    <string name="hd_operation_failed">无法更新高清包，请检查选择的文件和可用存储空间。</string>
 </resources>

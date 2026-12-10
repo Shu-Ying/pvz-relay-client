@@ -185,26 +185,26 @@ Demo files (`.dmo`) record deterministic input and RNG state for debugging and r
 
 - **Build System:** `CMake` (>= 3.12), `Ninja`
 - **Compiler:** C++20-capable compiler and standard library (`GCC`, `Clang`, or `MSVC`)
-- **Libraries:** `SDL3` (>= 3.2.12), `SDL3_mixer`, `libopenmpt`, `libpng`, `libjpeg-turbo`, `zlib`
+- **Libraries:** `SDL3` (>= 3.2.12), `SDL3_mixer`, `libopenmpt`, `libpng`, `libjpeg-turbo`, `FreeType`, `zlib`
 - **Graphics API:** `OpenGL ES 2.0` or `OpenGL 2.1+` headers/drivers
 
 Install dependencies for your platform:
 
 - **Arch Linux:**
   ```bash
-  sudo pacman -S --needed base-devel cmake libjpeg-turbo libopenmpt libpng ninja sdl3 sdl3_mixer
+  sudo pacman -S --needed base-devel cmake freetype2 libjpeg-turbo libopenmpt libpng ninja sdl3 sdl3_mixer
   ```
 - **Debian / Ubuntu:**
   ```bash
-  sudo apt install cmake ninja-build libjpeg-dev libopenmpt-dev libpng-dev libsdl3-dev libsdl3-mixer-dev
+  sudo apt install cmake ninja-build libfreetype-dev libjpeg-dev libopenmpt-dev libpng-dev libsdl3-dev libsdl3-mixer-dev
   ```
 - **Windows (MSYS2 UCRT64):**
   ```bash
-  pacman -S --needed base-devel mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-libopenmpt mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-sdl3-mixer
+  pacman -S --needed base-devel mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-libopenmpt mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-sdl3-mixer
   ```
 - **macOS (Homebrew):**
   ```bash
-  brew install cmake dylibbundler jpeg-turbo libopenmpt libpng ninja sdl3 sdl3_mixer
+  brew install cmake dylibbundler freetype jpeg-turbo libopenmpt libpng ninja sdl3 sdl3_mixer
   ```
 
 ### Compiling

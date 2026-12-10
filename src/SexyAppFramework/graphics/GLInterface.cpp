@@ -29,9 +29,14 @@
 #include "graphics/Graphics.h"
 #include "graphics/MemoryImage.h"
 #include "SexyAppBase.h"
+#include "widget/WidgetManager.h"
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <vector>
 
 constexpr const int MAX_VERTICES = 16384;
@@ -75,6 +80,7 @@ static int gSupportedPixelFormats;
 static bool gTextureSizeMustBePow2;
 static int MAX_TEXTURE_SIZE;
 static bool gLinearFilter = false;
+static bool gSharpenTextures = false;
 
 static std::vector<GLVertex> gVertices;
 static int gNumVertices;
@@ -83,6 +89,7 @@ static GLenum gVertexMode;
 static GLuint gProgram;
 static GLuint gVbo;
 static GLint gUfViewProjMtx, gUfTexture, gUfUseTexture, gUfUvBounds, gUfClampUvEnabled, gUfMixedBlend;
+static GLint gUfSharpenTexel;
 
 struct GfxDrawState
 {
@@ -94,6 +101,8 @@ struct GfxDrawState
 	GLint clampUv = 1;
 	GLint mixedBlend = 0;
 	float uvBounds[4] = {};
+	float sharpenTexel[2] = {};
+	std::optional<Rect> scissor;
 };
 
 struct GfxDrawCommand
@@ -129,6 +138,18 @@ static void SetMixedBlendMode(bool theEnabled)
 
 static void GfxApplyState(const GfxDrawState& state)
 {
+	if (!gAppliedStateValid || gAppliedState.scissor != state.scissor)
+	{
+		if (state.scissor)
+		{
+			const Rect& aClip = *state.scissor;
+			glEnable(GL_SCISSOR_TEST);
+			glScissor(aClip.mX, aClip.mY, aClip.mWidth, aClip.mHeight);
+		}
+		else
+			glDisable(GL_SCISSOR_TEST);
+		gAppliedState.scissor = state.scissor;
+	}
 	if (!gAppliedStateValid || gAppliedState.blendSrc != state.blendSrc || gAppliedState.blendDst != state.blendDst)
 		glBlendFunc(state.blendSrc, state.blendDst);
 	if (!gAppliedStateValid || gAppliedState.useTexture != state.useTexture)
@@ -151,6 +172,9 @@ static void GfxApplyState(const GfxDrawState& state)
 		if (!gAppliedTextureValid || memcmp(gAppliedState.uvBounds, state.uvBounds, sizeof(state.uvBounds)) != 0)
 			glUniform4fv(gUfUvBounds, 1, state.uvBounds);
 
+		if (!gAppliedTextureValid || memcmp(gAppliedState.sharpenTexel, state.sharpenTexel, sizeof(state.sharpenTexel)) != 0)
+			glUniform2fv(gUfSharpenTexel, 1, state.sharpenTexel);
+		memcpy(gAppliedState.sharpenTexel, state.sharpenTexel, sizeof(state.sharpenTexel));
 		gAppliedState.texture = state.texture;
 		gAppliedState.filter = state.filter;
 		gAppliedState.clampUv = state.clampUv;
@@ -272,11 +296,34 @@ V2F float v_additive;
 	uniform vec4 u_uvBounds;
 	uniform int u_clampUvEnabled;
 	uniform int u_mixedBlend;
+	uniform vec2 u_sharpenTexel;
+
+	vec4 SampleBounded(vec2 uv) {
+		return TEX2D(u_texture, clamp(uv, u_uvBounds.xy, u_uvBounds.zw));
+	}
+
+	vec4 Sharpen(vec2 uv, vec4 center) {
+		vec4 left  = SampleBounded(uv - vec2(u_sharpenTexel.x, 0.0));
+		vec4 right = SampleBounded(uv + vec2(u_sharpenTexel.x, 0.0));
+		vec4 up    = SampleBounded(uv - vec2(0.0, u_sharpenTexel.y));
+		vec4 down  = SampleBounded(uv + vec2(0.0, u_sharpenTexel.y));
+		// Only sharpen opaque neighborhoods. Transparent sprite edges keep their original RGB and alpha.
+		float opaque = smoothstep(0.75, 1.0, min(center.a, min(min(left.a, right.a), min(up.a, down.a))));
+		vec3 low  = min(center.rgb, min(min(left.rgb, right.rgb), min(up.rgb, down.rgb)));
+		vec3 high = max(center.rgb, max(max(left.rgb, right.rgb), max(up.rgb, down.rgb)));
+		vec3 detail = center.rgb - 0.25 * (left.rgb + right.rgb + up.rgb + down.rgb);
+		vec3 gain = 0.24 * opaque * (1.0 - 0.6 * (high - low));
+		return vec4(clamp(center.rgb + detail * gain, low, high), center.a);
+	}
+
 	void main() {
 		vec4 fragColor = v_color;
 		if (u_useTexture != 0) {
 			vec2 uv = (u_clampUvEnabled != 0) ? clamp(v_uv, u_uvBounds.xy, u_uvBounds.zw) : v_uv;
-			fragColor = TEX2D(u_texture, uv) * v_color;
+			vec4 sampleColor = TEX2D(u_texture, uv);
+			if (u_sharpenTexel.x > 0.0)
+				sampleColor = Sharpen(uv, sampleColor);
+			fragColor = sampleColor * v_color;
 		}
 		if (u_mixedBlend != 0) {
 			// Premultiplied normal uses the source alpha; additive clears it to keep the destination.
@@ -699,13 +746,99 @@ void TextureData::CreateTextureDimensions(MemoryImage *theImage)
 	mMaxTotalV = aHeight / (float)mTexPieceHeight;
 }
 
+bool TextureData::CreateHdTextures(MemoryImage* theImage)
+{
+	const bool aRepeat = (theImage->mRenderFlags & RenderImageFlag_Repeat) != 0;
+	const int aWidth = theImage->mWidth * 2;
+	const int aHeight = theImage->mHeight * 2;
+	if (aRepeat && (aWidth > gMaxTextureWidth || aHeight > gMaxTextureHeight ||
+		!IsPowerOf2(aWidth) || !IsPowerOf2(aHeight)))
+		return false;
+
+	auto anImage = ImageLib::LoadHdOverride(theImage->mTextureSource, theImage->mWidth, theImage->mHeight);
+	if (!anImage)
+		return false;
+
+	ReleaseTextures();
+	mImageFlags = theImage->mRenderFlags & RenderImageFlag_TextureMask;
+	mTextureScale = anImage->mWidth / theImage->mWidth;
+	// A split texture carries one texel from its neighbor on each side of the split.
+	// Keep the payload even so a tile never bisects a 1x pixel or a sprite cell.
+	const int aGutterX = aWidth > gMaxTextureWidth ? 1 : 0;
+	const int aGutterY = aHeight > gMaxTextureHeight ? 1 : 0;
+	mTexPieceWidth = aGutterX ? (gMaxTextureWidth - 2) & ~1 : aWidth;
+	mTexPieceHeight = aGutterY ? (gMaxTextureHeight - 2) & ~1 : aHeight;
+	mTexVecWidth = (aWidth + mTexPieceWidth - 1) / mTexPieceWidth;
+	mTexVecHeight = (aHeight + mTexPieceHeight - 1) / mTexPieceHeight;
+	mMaxTotalU = aWidth / static_cast<float>(mTexPieceWidth);
+	mMaxTotalV = aHeight / static_cast<float>(mTexPieceHeight);
+	mTextures.reserve(mTexVecWidth * mTexVecHeight);
+
+	auto aPixels = std::span(anImage->GetBits(), static_cast<size_t>(aWidth) * aHeight);
+	for (auto& aPixel : aPixels)
+		aPixel = ArgbToRgba(aPixel);
+
+	glActiveTexture(GL_TEXTURE0);
+	glGetError();
+	std::vector<uint32_t> aTile;
+	for (int y = 0; y < aHeight; y += mTexPieceHeight)
+	{
+		for (int x = 0; x < aWidth; x += mTexPieceWidth)
+		{
+			auto& aPiece = mTextures.emplace_back(TextureDataPiece{
+				0, std::min(mTexPieceWidth, aWidth - x) + 2 * aGutterX,
+				std::min(mTexPieceHeight, aHeight - y) + 2 * aGutterY, aGutterX, aGutterY});
+			const uint32_t* aData = aPixels.data();
+			if (aGutterX || aGutterY)
+			{
+				aTile.resize(aPiece.mWidth * aPiece.mHeight);
+				for (int row = 0; row < aPiece.mHeight; ++row)
+				{
+					const int aSourceY = std::clamp(y + row - aGutterY, 0, aHeight - 1);
+					for (int col = 0; col < aPiece.mWidth; ++col)
+					{
+						const int aSourceX = std::clamp(x + col - aGutterX, 0, aWidth - 1);
+						aTile[row * aPiece.mWidth + col] = aPixels[aSourceY * aWidth + aSourceX];
+					}
+				}
+				aData = aTile.data();
+			}
+			glGenTextures(1, &aPiece.mTexture);
+			glBindTexture(GL_TEXTURE_2D, aPiece.mTexture);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, aRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, aRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, aPiece.mWidth, aPiece.mHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, aData);
+			if (glGetError() != GL_NO_ERROR)
+			{
+				ReleaseTextures();
+				mTextureScale = 1;
+				mPixelFormat = PixelFormat_Unknown;
+				return false;
+			}
+			mTexMemSize += aPiece.mWidth * aPiece.mHeight * sizeof(uint32_t);
+		}
+	}
+
+	mWidth = theImage->mWidth;
+	mHeight = theImage->mHeight;
+	mBitsChangedCount = theImage->mBitsChangedCount;
+	mPixelFormat = PixelFormat_A8R8G8B8;
+	gAppliedTextureValid = false;
+	return true;
+}
+
 void TextureData::CreateTextures(MemoryImage *theImage)
 {
 	GfxFlush();
 	theImage->DeleteSWBuffers();
+	theImage->CommitBits();
+
+	if (ImageLib::HasHdOverride(theImage->mTextureSource) && CreateHdTextures(theImage))
+		return;
 
 	PixelFormat aFormat = PixelFormat_A8R8G8B8;
-	theImage->CommitBits();
 
 	if (!theImage->mHasAlpha && !theImage->mHasTrans
 		&& (gSupportedPixelFormats & PixelFormat_R5G6B5)
@@ -721,11 +854,12 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 		aFormat = PixelFormat_A4R4G4B4;
 
 	bool createTextures = false;
-	if (mWidth != theImage->mWidth || mHeight != theImage->mHeight
+	if (mTextureScale != 1 || mWidth != theImage->mWidth || mHeight != theImage->mHeight
 		|| aFormat != mPixelFormat
 		|| (theImage->mRenderFlags & RenderImageFlag_TextureMask) != mImageFlags)
 	{
 		ReleaseTextures();
+		mTextureScale = 1;
 		mPixelFormat = aFormat;
 		mImageFlags  = theImage->mRenderFlags & RenderImageFlag_TextureMask;
 		CreateTextureDimensions(theImage);
@@ -774,28 +908,38 @@ void TextureData::CheckCreateTextures(MemoryImage *theImage)
 		theImage->PurgeBits();
 }
 
-GLuint& TextureData::GetTexture(int x, int y, int &width, int &height,
+const TextureDataPiece& TextureData::GetTexture(int x, int y, int &width, int &height,
 								float &u1, float &v1, float &u2, float &v2,
-								float *uvBounds)
+								float *uvBounds, const Rect& theSrcRect)
 {
-	int tx = x / mTexPieceWidth, ty = y / mTexPieceHeight;
-	TextureDataPiece &p = mTextures[ty * mTexVecWidth + tx];
+	const int aPhysicalX = x * mTextureScale;
+	const int aPhysicalY = y * mTextureScale;
+	const int aTileX = aPhysicalX / mTexPieceWidth;
+	const int aTileY = aPhysicalY / mTexPieceHeight;
+	const auto& aPiece = mTextures[aTileY * mTexVecWidth + aTileX];
 
-	int left = x % mTexPieceWidth, top = y % mTexPieceHeight;
-	int right  = std::min(left + width,  p.mWidth);
-	int bottom = std::min(top  + height, p.mHeight);
-	width  = right - left;
-	height = bottom - top;
+	const int aLeft = aPhysicalX % mTexPieceWidth + aPiece.mGutterX;
+	const int aTop = aPhysicalY % mTexPieceHeight + aPiece.mGutterY;
+	const int aRight = std::min(aLeft + width * mTextureScale, aPiece.mWidth - aPiece.mGutterX);
+	const int aBottom = std::min(aTop + height * mTextureScale, aPiece.mHeight - aPiece.mGutterY);
+	width = (aRight - aLeft) / mTextureScale;
+	height = (aBottom - aTop) / mTextureScale;
 
-	u1 = (float)left  / p.mWidth;  v1 = (float)top    / p.mHeight;
-	u2 = (float)right / p.mWidth;  v2 = (float)bottom / p.mHeight;
+	u1 = static_cast<float>(aLeft) / aPiece.mWidth;
+	v1 = static_cast<float>(aTop) / aPiece.mHeight;
+	u2 = static_cast<float>(aRight) / aPiece.mWidth;
+	v2 = static_cast<float>(aBottom) / aPiece.mHeight;
 
-	// Half-texel inset for shader UV clamping; midpoint fallback guarantees min <= max.
-	float halfU = 0.5f / p.mWidth, halfV = 0.5f / p.mHeight;
-	float midU = (u1 + u2) * 0.5f, midV = (v1 + v2) * 0.5f;
-	uvBounds[0] = std::min(u1 + halfU, midU);  uvBounds[1] = std::min(v1 + halfV, midV);
-	uvBounds[2] = std::max(u2 - halfU, midU);  uvBounds[3] = std::max(v2 - halfV, midV);
-	return p.mTexture;
+	// Clamp at sprite-cell edges. A tile boundary inside a cell may sample its gutter.
+	const float aHalfU = 0.5f / aPiece.mWidth;
+	const float aHalfV = 0.5f / aPiece.mHeight;
+	const float aMidU = (u1 + u2) * 0.5f;
+	const float aMidV = (v1 + v2) * 0.5f;
+	uvBounds[0] = std::min(u1 + ((aPiece.mGutterX && x > theSrcRect.mX) ? -aHalfU : aHalfU), aMidU);
+	uvBounds[1] = std::min(v1 + ((aPiece.mGutterY && y > theSrcRect.mY) ? -aHalfV : aHalfV), aMidV);
+	uvBounds[2] = std::max(u2 + ((aPiece.mGutterX && x + width < theSrcRect.mX + theSrcRect.mWidth) ? aHalfU : -aHalfU), aMidU);
+	uvBounds[3] = std::max(v2 + ((aPiece.mGutterY && y + height < theSrcRect.mY + theSrcRect.mHeight) ? aHalfV : -aHalfV), aMidV);
+	return aPiece;
 }
 
 GLuint& TextureData::GetTextureF(float x, float y, float &width, float &height,
@@ -827,12 +971,14 @@ static void SetLinearFilter(bool linear)
 	gLinearFilter = linear;
 }
 
-static constexpr float kDefaultUvBounds[4] = { 0.f, 0.f, 1.f, 1.f };
-
-static void GfxBindTexture(GLuint tex, const float *uvBounds = kDefaultUvBounds, bool clampUv = true)
+static void GfxBindTexture(const TextureDataPiece& thePiece, const float* uvBounds, bool clampUv, bool theHd)
 {
-	gDrawState.texture = tex;
-	gDrawState.filter = gLinearFilter ? GL_LINEAR : GL_NEAREST;
+	gDrawState.texture = thePiece.mTexture;
+	const bool aLinear = gLinearFilter || theHd;
+	const bool aSharpen = gSharpenTextures && aLinear && clampUv;
+	gDrawState.sharpenTexel[0] = aSharpen ? 1.0f / thePiece.mWidth : 0.0f;
+	gDrawState.sharpenTexel[1] = aSharpen ? 1.0f / thePiece.mHeight : 0.0f;
+	gDrawState.filter = aLinear ? GL_LINEAR : GL_NEAREST;
 	gDrawState.clampUv = clampUv ? 1 : 0;
 	memcpy(gDrawState.uvBounds, uvBounds, sizeof(gDrawState.uvBounds));
 }
@@ -862,7 +1008,7 @@ void TextureData::Blt(float theX, float theY, const Rect& theSrcRect, const Colo
 		while (srcX < srcRight)
 		{
 			w = srcRight - srcX; h = srcBottom - srcY;
-			GLuint &tex = GetTexture(srcX, srcY, w, h, u1, v1, u2, v2, uvb);
+			const auto& piece = GetTexture(srcX, srcY, w, h, u1, v1, u2, v2, uvb, theSrcRect);
 			float x = dstX, y = dstY;
 
 			GLVertex v[4] = {
@@ -871,7 +1017,7 @@ void TextureData::Blt(float theX, float theY, const Rect& theSrcRect, const Colo
 				{ x + w, y,     0, aColor, u2, v1 },
 				{ x + w, y + h, 0, aColor, u2, v2 },
 			};
-			GfxBindTexture(tex, uvb);
+			GfxBindTexture(piece, uvb, true, mTextureScale != 1);
 			GfxBegin(GL_TRIANGLE_STRIP);
 			GfxAddVertices(v, 4);
 			GfxEnd();
@@ -1011,7 +1157,7 @@ void TextureData::BltTransformed(const SexyMatrix3 &theTrans, const Rect& theSrc
 		while (srcX < srcRight)
 		{
 			w = srcRight - srcX; h = srcBottom - srcY;
-			GLuint &tex = GetTexture(srcX, srcY, w, h, u1, v1, u2, v2, uvb);
+			const auto& piece = GetTexture(srcX, srcY, w, h, u1, v1, u2, v2, uvb, theSrcRect);
 
 			float x = dstX, y = dstY;
 			SexyVector2 p[4] = { {x, y}, {x, y+h}, {x+w, y}, {x+w, y+h} };
@@ -1039,7 +1185,7 @@ void TextureData::BltTransformed(const SexyMatrix3 &theTrans, const Rect& theSrc
 				{ tp[2].x, tp[2].y, 0, aColor, u2, v1 },
 				{ tp[3].x, tp[3].y, 0, aColor, u2, v2 },
 			};
-			GfxBindTexture(tex, uvb);
+			GfxBindTexture(piece, uvb, true, mTextureScale != 1);
 
 			if (!clipped)
 			{
@@ -1080,7 +1226,7 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 			std::max(mMaxTotalV - halfV, midV)
 		};
 		glActiveTexture(GL_TEXTURE0);
-		GfxBindTexture(piece.mTexture, uvb, clampUv);
+		GfxBindTexture(piece, uvb, clampUv, mTextureScale != 1);
 
 		GfxBegin(GL_TRIANGLES);
 		GfxAddVertices(theVertices, theNumTriangles, theColor, tx, ty, mMaxTotalU, mMaxTotalV, theDrawModes);
@@ -1132,18 +1278,29 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 				{
 					vl[k].tu -= j;
 					vl[k].tv -= i;
-					if (i == mTexVecHeight - 1)
-						vl[k].tv *= (float)std0.mHeight / piece.mHeight;
-					if (j == mTexVecWidth - 1)
-						vl[k].tu *= (float)std0.mWidth / piece.mWidth;
+					if (mTextureScale == 1)
+					{
+						if (i == mTexVecHeight - 1)
+							vl[k].tv *= static_cast<float>(std0.mHeight) / piece.mHeight;
+						if (j == mTexVecWidth - 1)
+							vl[k].tu *= static_cast<float>(std0.mWidth) / piece.mWidth;
+					}
 				}
 				DoPolyTextureClip(vl);
+				if (mTextureScale != 1)
+				{
+					for (int k = 0; k < static_cast<int>(vl.size()); ++k)
+					{
+						vl[k].tu = (vl[k].tu * mTexPieceWidth + piece.mGutterX) / piece.mWidth;
+						vl[k].tv = (vl[k].tv * mTexPieceHeight + piece.mGutterY) / piece.mHeight;
+					}
+				}
 				if (vl.size() >= 3)
 				{
 					if (theDrawModes != nullptr && theDrawModes[tri] == Graphics::DRAWMODE_ADDITIVE)
 						for (int k = 0; k < (int)vl.size(); k++)
 							vl[k].sz = 1.0f;
-					GfxBindTexture(piece.mTexture, uvb, clampUv);
+					GfxBindTexture(piece, uvb, clampUv, mTextureScale != 1);
 					GfxBegin(GL_TRIANGLE_FAN);
 					GfxAddVertices(vl);
 					GfxEnd();
@@ -1160,7 +1317,10 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 	mHeight = mApp->mHeight;
 	mDisplayWidth  = mWidth;
 	mDisplayHeight = mHeight;
-	mPresentationRect = Rect(0, 0, mWidth, mHeight);
+	mLogicalWidth = static_cast<float>(mWidth);
+	mWindowWidth = mDrawableWidth = mWidth;
+	mWindowHeight = mDrawableHeight = mHeight;
+	mPixelViewport = mPresentationRect = Rect(0, 0, mWidth, mHeight);
 	mRefreshRate = 60;
 	mMillisecondsPerFrame = 1000 / mRefreshRate;
 	mNextCursorX = mNextCursorY = 0;
@@ -1220,45 +1380,134 @@ GLImage* GLInterface::GetScreenImage() { return mScreenImage.get(); }
 
 void GLInterface::UpdateViewport()
 {
-	GfxFlush();
-	int vx = 0, vy = 0, vw, vh;
-
 #ifdef __SWITCH__
 	int width = 1280, height = 720;
-#else
-	int width, height;
-	SDL_GetWindowSizeInPixels(mApp->mWindow.get(), &width, &height);
-#endif
-	if (width <= 0 || height <= 0)
-		return;
-
 	int windowWidth = width, windowHeight = height;
-#ifndef __SWITCH__
+#else
+	int width = 0, height = 0, windowWidth = 0, windowHeight = 0;
+	SDL_GetWindowSizeInPixels(mApp->mWindow.get(), &width, &height);
 	SDL_GetWindowSize(mApp->mWindow.get(), &windowWidth, &windowHeight);
 #endif
-	if (windowWidth <= 0 || windowHeight <= 0)
+	if (width <= 0 || height <= 0 || windowWidth <= 0 || windowHeight <= 0)
+		return;
+	if (mViewportInitialized && width == mDrawableWidth && height == mDrawableHeight &&
+		windowWidth == mWindowWidth && windowHeight == mWindowHeight)
 		return;
 
-	vw = width; vh = height;
+	GfxFlush();
+	mViewportInitialized = true;
+	mDrawableWidth = width;
+	mDrawableHeight = height;
+	mWindowWidth = windowWidth;
+	mWindowHeight = windowHeight;
+	const double aFitWidth = static_cast<double>(mHeight) * width / height;
+#ifdef __SWITCH__
+	const double aMaximumLogicalWidth = mWidth;
+#else
+	constexpr double aMaximumLogicalWidth = MAX_LOGICAL_WIDTH;
+#endif
+	mLogicalWidth = static_cast<float>(std::clamp(aFitWidth, static_cast<double>(mWidth), aMaximumLogicalWidth));
+	mPadLeft = (mLogicalWidth - mWidth) * 0.5f;
+	mPadRight = mLogicalWidth - mWidth - mPadLeft;
 
-	// Letterbox to 4:3
-	if (width * 3 > height * 4)
+	const int aViewportWidth = aFitWidth > aMaximumLogicalWidth
+		? std::max(1, static_cast<int>(static_cast<double>(height) * mLogicalWidth / mHeight)) : width;
+	const int aViewportHeight = aFitWidth < mWidth ?
+		std::max(1, static_cast<int>(static_cast<double>(width) * mHeight / mWidth)) : height;
+	mPixelViewport = Rect((width - aViewportWidth) / 2, (height - aViewportHeight) / 2,
+		aViewportWidth, aViewportHeight);
+
+	glViewport(mPixelViewport.mX, height - mPixelViewport.mY - aViewportHeight, aViewportWidth, aViewportHeight);
+	glDisable(GL_SCISSOR_TEST);
+	gAppliedStateValid = false;
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	float anOrtho[16];
+	MakeOrthoMatrix(-mPadLeft, mWidth + mPadRight, static_cast<float>(mHeight), 0, -10, 10, anOrtho);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, anOrtho);
+
+	const FRect aViewport = GetWindowViewport();
+	mPresentationRect = Rect(static_cast<int>(aViewport.mX), static_cast<int>(aViewport.mY),
+		std::max(1, static_cast<int>(aViewport.mWidth)), std::max(1, static_cast<int>(aViewport.mHeight)));
+	mApp->mWidgetManager->MarkAllDirty();
+}
+
+Rect GLInterface::GetLogicalViewport() const
+{
+	const int aLeft = static_cast<int>(std::ceil(mPadLeft));
+	return Rect(-aLeft, 0, aLeft + mWidth + static_cast<int>(std::ceil(mPadRight)), mHeight);
+}
+
+FRect GLInterface::GetWindowViewport() const
+{
+	const double aScaleX = static_cast<double>(mWindowWidth) / mDrawableWidth;
+	const double aScaleY = static_cast<double>(mWindowHeight) / mDrawableHeight;
+	return FRect(mPixelViewport.mX * aScaleX, mPixelViewport.mY * aScaleY,
+		mPixelViewport.mWidth * aScaleX, mPixelViewport.mHeight * aScaleY);
+}
+
+Point GLInterface::MapWindowPoint(float theX, float theY) const
+{
+	const FRect aViewport = GetWindowViewport();
+	const double aLogicalX = (theX - aViewport.mX) * mLogicalWidth / aViewport.mWidth - mPadLeft;
+	const double aLogicalY = (theY - aViewport.mY) * mHeight / aViewport.mHeight;
+	int x = static_cast<int>(std::floor(aLogicalX));
+	const int y = static_cast<int>(std::floor(aLogicalY));
+
+	// A fractional logical edge can share an integer coordinate with the black bar.
+	const Rect aLogical = GetLogicalViewport();
+	if (theX < aViewport.mX)
+		x = std::min(x, aLogical.mX - 1);
+	else if (theX >= aViewport.mX + aViewport.mWidth)
+		x = std::max(x, aLogical.mX + aLogical.mWidth);
+	return Point(x, y);
+}
+
+Rect GLInterface::GetSafeLogicalArea() const
+{
+	const Rect aViewport = GetLogicalViewport();
+#if defined(__ANDROID__) || defined(__IPHONEOS__)
+	SDL_Rect aSafe{};
+	if (SDL_GetWindowSafeArea(mApp->mWindow.get(), &aSafe))
 	{
-		vw = height * 4 / 3;
-		vx = (width - vw) / 2;
+		const FRect aWindowViewport = GetWindowViewport();
+		const double aScaleX = mLogicalWidth / aWindowViewport.mWidth;
+		const double aScaleY = mHeight / aWindowViewport.mHeight;
+		const int aLeft = static_cast<int>(std::ceil((aSafe.x - aWindowViewport.mX) * aScaleX - mPadLeft));
+		const int aTop = static_cast<int>(std::ceil((aSafe.y - aWindowViewport.mY) * aScaleY));
+		const int aRight = static_cast<int>(std::floor((aSafe.x + aSafe.w - aWindowViewport.mX) * aScaleX - mPadLeft));
+		const int aBottom = static_cast<int>(std::floor((aSafe.y + aSafe.h - aWindowViewport.mY) * aScaleY));
+		return aViewport.Intersection(Rect(aLeft, aTop, aRight - aLeft, aBottom - aTop));
 	}
-	else if (width * 3 < height * 4)
+#endif
+	return aViewport;
+}
+
+void GLInterface::SetScreenClip(const Rect* theClip)
+{
+	if (theClip == nullptr)
 	{
-		vh = width * 3 / 4;
-		vy = (height - vh) / 2;
+		gDrawState.scissor.reset();
+		return;
 	}
 
-	glViewport(vx, vy, vw, vh);
-	mPresentationRect = Rect(
-		windowWidth * vx / width,
-		windowHeight * vy / height,
-		windowWidth * vw / width,
-		windowHeight * vh / height);
+	const double aScaleX = mPixelViewport.mWidth / static_cast<double>(mLogicalWidth);
+	const double aScaleY = mPixelViewport.mHeight / static_cast<double>(mHeight);
+	const Rect aClip = theClip->Intersection(GetLogicalViewport());
+	const int aLeft = std::clamp(static_cast<int>(std::lround((aClip.mX + mPadLeft) * aScaleX)), 0, mPixelViewport.mWidth);
+	const int aRight = std::clamp(static_cast<int>(std::lround((aClip.mX + aClip.mWidth + mPadLeft) * aScaleX)), aLeft, mPixelViewport.mWidth);
+	const int aTop = std::clamp(static_cast<int>(std::lround(aClip.mY * aScaleY)), 0, mPixelViewport.mHeight);
+	const int aBottom = std::clamp(static_cast<int>(std::lround((aClip.mY + aClip.mHeight) * aScaleY)), aTop, mPixelViewport.mHeight);
+	gDrawState.scissor = Rect(mPixelViewport.mX + aLeft, mDrawableHeight - mPixelViewport.mY - aBottom,
+		aRight - aLeft, aBottom - aTop);
+}
+
+void GLInterface::FillFullScreenRect(const Color& theColor, int theDrawMode)
+{
+	const auto aPreviousClip = gDrawState.scissor;
+	SetScreenClip(nullptr);
+	FillRectF(-mPadLeft, 0, mLogicalWidth, static_cast<float>(mHeight), theColor, theDrawMode, false);
+	gDrawState.scissor = aPreviousClip;
 }
 
 int GLInterface::Init(bool IsWindowed)
@@ -1275,6 +1524,7 @@ int GLInterface::Init(bool IsWindowed)
 	gUfUvBounds    = glGetUniformLocation(gProgram, "u_uvBounds");
 	gUfClampUvEnabled = glGetUniformLocation(gProgram, "u_clampUvEnabled");
 	gUfMixedBlend  = glGetUniformLocation(gProgram, "u_mixedBlend");
+	gUfSharpenTexel = glGetUniformLocation(gProgram, "u_sharpenTexel");
 
 	glGenBuffers(1, &gVbo);
 	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
@@ -1328,6 +1578,8 @@ int GLInterface::Init(bool IsWindowed)
 	mBlueMask  = 0xFFu << mBlueShift;
 
 	SetVideoOnlyDraw(false);
+	mViewportInitialized = false;
+	UpdateViewport();
 	return 1;
 }
 
@@ -1353,6 +1605,7 @@ void GLInterface::SetCursorPos(int x, int y)
 
 bool GLInterface::PreDraw()
 {
+	gSharpenTextures = mSharpenTextures;
 	SetMixedBlendMode(false);
 	SetBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	return true;
@@ -1366,6 +1619,8 @@ void GLInterface::Flush()
 #else
 	SDL_GL_SwapWindow(mApp->mWindow.get());
 #endif
+	glDisable(GL_SCISSOR_TEST);
+	gAppliedStateValid = false;
 #ifndef __EMSCRIPTEN__
 	// Clear back buffer after swap (content undefined)
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -1394,7 +1649,7 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 	if (!theImage->mRenderData) return false;
 
 	TextureData* data = theImage->mRenderData;
-	if (data->mBitsChangedCount != theImage->mBitsChangedCount) return false;
+	if (data->mTextureScale != 1 || data->mBitsChangedCount != theImage->mBitsChangedCount) return false;
 	if (data->mPixelFormat != PixelFormat_A8R8G8B8 && !theImage->mFilePath.empty()) return false;
 
 	for (int row = 0; row < data->mTexVecHeight; row++)
@@ -1589,11 +1844,14 @@ void GLInterface::DrawLine(double x1, double y1, double x2, double y2,
 
 void GLInterface::FillRect(const Rect& theRect, const Color& theColor, int theDrawMode)
 {
+	FillRectF(static_cast<float>(theRect.mX), static_cast<float>(theRect.mY),
+		static_cast<float>(theRect.mWidth), static_cast<float>(theRect.mHeight), theColor, theDrawMode, true);
+}
+
+void GLInterface::FillRectF(float x, float y, float w, float h, const Color& theColor, int theDrawMode, bool theApplyTransform)
+{
 	if (!PreDraw()) return;
 	SetDrawMode(theDrawMode);
-
-	float x = theRect.mX, y = theRect.mY;
-	float w = theRect.mWidth,     h = theRect.mHeight;
 	uint32_t c = theColor.ToGLColor();
 
 	GLVertex v[4] = {
@@ -1603,7 +1861,7 @@ void GLInterface::FillRect(const Rect& theRect, const Color& theColor, int theDr
 		{ x + w, y + h, 0, c, 0, 0 },
 	};
 
-	if (!mTransformStack.empty())
+	if (theApplyTransform && !mTransformStack.empty())
 	{
 		SexyVector2 p[4] = { {x, y}, {x, y+h}, {x+w, y}, {x+w, y+h} };
 		for (int i = 0; i < 4; i++)

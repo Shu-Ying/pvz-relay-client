@@ -614,6 +614,7 @@ public:
 	static constexpr int CoopFirstCardX = 42;
 	RelayCoop::Result               ApplyCoopBattleInput(std::string_view thePayload);
 	RelayCoop::DualHudState         CoopHud();
+	void                            DrawCoopSoloHud(Graphics* g);
 	void                            DrawCoopBattleHud(Graphics* g);
 	RelayCoop::CursorState          CoopLocalCursor();
 	struct CoopHotspot
@@ -835,6 +836,9 @@ public:
 	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);
 	bool							RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId = 0) const;
 	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId = 0);
+	static void                     DrawRelayAugments(LawnApp& app, Graphics* g, int page, int mouseX, int mouseY, uint64_t memberId);
+	static bool                     RelayAugmentsContains(LawnApp& app, int page, int x, int y, uint64_t memberId);
+	static bool                     HandleRelayAugmentClick(LawnApp& app, int& page, int x, int y, int clickCount, uint64_t memberId);
 	bool							HasBattleAugmentButton() const;
 	void							DrawRelayProgress(Graphics* g);
 	void							DrawCharmArrivalPulses(Graphics* g);

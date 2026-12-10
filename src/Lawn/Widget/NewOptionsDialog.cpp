@@ -34,6 +34,7 @@
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
 #include "widget/Checkbox.h"
+#include "graphics/GLInterface.h"
 #include "widget/WidgetManager.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 
@@ -92,6 +93,7 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 
 	mFullscreenCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_Fullscreen, this, !theApp->mIsWindowed);
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
+	mSharpenCheckbox = MakeNewCheckbox(NewOptionsDialog_Sharpen, this, theApp->mGLInterface->mSharpenTextures);
 
 	if (mFromGameSelector)
 	{
@@ -132,7 +134,7 @@ NewOptionsDialog::~NewOptionsDialog() = default;
 
 int NewOptionsDialog::GetPreferredHeight([[maybe_unused]] int theWidth)
 {
-	return IMAGE_OPTIONS_MENUBACK->mWidth;
+	return IMAGE_OPTIONS_MENUBACK->mHeight;
 }
 
 void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
@@ -145,6 +147,7 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mSfxVolumeSlider.get());
 	AddWidget(mHardwareAccelerationCheckbox.get());
 	AddWidget(mFullscreenCheckbox.get());
+	AddWidget(mSharpenCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
 		AddWidget(mHideForSpectatingButton.get());
@@ -159,6 +162,7 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mMusicVolumeSlider.get());
 	RemoveWidget(mSfxVolumeSlider.get());
 	RemoveWidget(mFullscreenCheckbox.get());
+	RemoveWidget(mSharpenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
@@ -172,60 +176,69 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	Dialog::Resize(theX, theY, theWidth, theHeight);
-	mMusicVolumeSlider->Resize(199, 116, 135, 40);
-	mSfxVolumeSlider->Resize(199, 143, 135, 40);
-	mHardwareAccelerationCheckbox->Resize(283, 175, 46, 45);
-	mFullscreenCheckbox->Resize(284, 206, 46, 45);
-	mAlmanacButton->Resize(107, 241, 209, 46);
+	mMusicVolumeSlider->Resize(199, 108, 135, 29);
+	mSfxVolumeSlider->Resize(199, 137, 135, 29);
+
+	constexpr int aCheckboxX = 283;
+	constexpr int aCheckboxWidth = 46;
+	const int aCheckboxHeight = std::max(IMAGE_OPTIONS_CHECKBOX0->GetHeight(), IMAGE_OPTIONS_CHECKBOX1->GetHeight());
+	mHardwareAccelerationCheckbox->Resize(aCheckboxX, 169, aCheckboxWidth, aCheckboxHeight);
+	mFullscreenCheckbox->Resize(aCheckboxX, 169 + aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
+	mSharpenCheckbox->Resize(aCheckboxX, 169 + 2 * aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
+
+	// Two action rows leave room for the new graphic option and the original footer art.
+	constexpr int aFirstActionY = 286;
+	constexpr int aSecondActionY = 334;
+	constexpr int aWideButtonX = 107;
+	constexpr int aWideButtonWidth = 209;
+	constexpr int anActionHeight = 46;
+	if (mAlmanacButton->mVisible && mRestartButton->mVisible)
+	{
+		mAlmanacButton->Resize(71, aFirstActionY, 138, anActionHeight);
+		mRestartButton->Resize(214, aFirstActionY, 138, anActionHeight);
+	}
+	else
+	{
+		mAlmanacButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
+		mRestartButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
+	}
+
 	if (mHideForSpectatingButton)
-		mHideForSpectatingButton->Resize(107, 241, 209, 46);
-	mRestartButton->Resize(mAlmanacButton->mX, mAlmanacButton->mY + 43, 209, 46);
-	mBackToMainButton->Resize(mRestartButton->mX, mRestartButton->mY + 43, 209, 46);
+		mHideForSpectatingButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
+	if (mShortcutsButton)
+		mShortcutsButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
+	const bool aHasFirstAction = mAlmanacButton->mVisible || mRestartButton->mVisible ||
+		mHideForSpectatingButton || mShortcutsButton;
+	mBackToMainButton->Resize(aWideButtonX, aHasFirstAction ? aSecondActionY : aFirstActionY,
+		aWideButtonWidth, anActionHeight);
 	mBackToGameButton->Resize(30, 381, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
-
-	if (mFromGameSelector)
-	{
-		mMusicVolumeSlider->mY += 5;
-		mSfxVolumeSlider->mY += 10;
-		mHardwareAccelerationCheckbox->mY += 15;
-		mFullscreenCheckbox->mY += 20;
-		mShortcutsButton->Resize(107, 284, 209, 46);
-	}
-
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
-	{
-		mAlmanacButton->mY += 43;
-	}
 }
 
 void NewOptionsDialog::Draw(Sexy::Graphics* g)
 {
 	g->DrawImage(IMAGE_OPTIONS_MENUBACK, 0, 0);
 
-	int aMusicOffset = 0;
-	int aSfxOffset = 0;
-	int a3DAccelOffset = 0;
-	int aFullScreenOffset = 0;
-	if (mFromGameSelector)
-	{
-		aMusicOffset = 5;
-		aSfxOffset = 10;
-		a3DAccelOffset = 15;
-		aFullScreenOffset = 20;
-	}
-	Sexy::Color aTextColor(107, 109, 145);
+	const Color aTextColor(107, 109, 145);
+	const int aSliderLabelsX = mApp->GetInteger("OPTION_DLG_SLIDER_LABELS_OFFSET_X", 186);
+	const int aCheckboxLabelsX = mApp->GetInteger("OPTION_DLG_CHECKBOX_LABELS_OFFSET_X", 274);
+	const float aFontScale = static_cast<float>(mApp->GetDouble("OPTION_DLG_LABEL_FONT_SCALE", 1.0));
 
-	int aSliderLabelsX = mApp->GetInteger("OPTION_DLG_SLIDER_LABELS_OFFSET_X", 186);
-	int aCheckboxLabelsX = mApp->GetInteger("OPTION_DLG_CHECKBOX_LABELS_OFFSET_X", 274);
-	float aFontScale = static_cast<float>(mApp->GetDouble("OPTION_DLG_LABEL_FONT_SCALE", 1.0));
-	if (aFontScale != 1.0f)
-		g->SetScale(aFontScale, aFontScale, 0.0f, 0.0f);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_MUSIC_LABEL", "Music"), aSliderLabelsX, 140 + aMusicOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_SOUNDFX", "Sound FX"), aSliderLabelsX, 167 + aSfxOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_3D_ACCELERATION", "3D Acceleration"), aCheckboxLabelsX, 197 + a3DAccelOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	PvzpDrawString(g, mApp->GetString("OPTIONS_FULL_SCREEN", "Full Screen"), aCheckboxLabelsX, 229 + aFullScreenOffset, FONT_DWARVENTODCRAFT18, aTextColor, DrawStringJustification::DS_ALIGN_RIGHT);
-	if (aFontScale != 1.0f)
-		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);
+	// Keep the alignment point fixed when a localization uses a smaller font scale.
+	auto drawLabel = [&](std::string_view theKey, std::string_view theDefault, int theX, const Widget& theControl)
+	{
+		const int aBaseline = theControl.mY + theControl.mHeight / 2 + 5;
+		Graphics aLabel(*g);
+		if (aFontScale != 1.0f)
+			aLabel.SetScale(aFontScale, aFontScale, static_cast<float>(theX + aLabel.mTransX),
+				static_cast<float>(aBaseline + aLabel.mTransY));
+		PvzpDrawString(&aLabel, mApp->GetString(theKey, theDefault), theX, aBaseline,
+			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_RIGHT);
+	};
+	drawLabel("OPTIONS_MUSIC_LABEL", "Music", aSliderLabelsX, *mMusicVolumeSlider);
+	drawLabel("OPTIONS_SOUNDFX", "Sound FX", aSliderLabelsX, *mSfxVolumeSlider);
+	drawLabel("OPTIONS_3D_ACCELERATION", "3D Acceleration", aCheckboxLabelsX, *mHardwareAccelerationCheckbox);
+	drawLabel("OPTIONS_FULL_SCREEN", "Full Screen", aCheckboxLabelsX, *mFullscreenCheckbox);
+	drawLabel("OPTIONS_SHARPEN", "Image Sharpening", aCheckboxLabelsX, *mSharpenCheckbox);
 }
 
 void NewOptionsDialog::SliderVal(int theId, double theVal)
@@ -272,6 +285,26 @@ void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 			);
 
 			mFullscreenCheckbox->SetChecked(true, false);
+		}
+		break;
+
+	case NewOptionsDialog_Sharpen:
+		if (mApp->mPlayingDemoBuffer)
+		{
+			mSharpenCheckbox->SetChecked(mApp->mGLInterface->mSharpenTextures, false);
+			break;
+		}
+		if (mApp->mClientSettings.SaveSharpenMode(checked ? ClientSettings::SharpenMode::On : ClientSettings::SharpenMode::Off))
+		{
+			mApp->mGLInterface->mSharpenTextures = checked;
+			mApp->mWidgetManager->MarkAllDirty();
+		}
+		else
+		{
+			mSharpenCheckbox->SetChecked(mApp->mGLInterface->mSharpenTextures, false);
+			mApp->DoDialog(Dialogs::DIALOG_INFO, true, mApp->GetString("DIALOG_WARNING", "Warning"),
+				mApp->GetString("OPTIONS_SHARPEN_SAVE_ERROR", "Could not save image sharpening. Check write access to the save folder."),
+				"[DIALOG_BUTTON_OK]", Dialog::BUTTONS_FOOTER);
 		}
 		break;
 

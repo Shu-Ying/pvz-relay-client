@@ -237,7 +237,7 @@ PFILE* PakInterface::FOpen(const char* theFileName, const char* anAccess)
 
 int PakInterface::FClose(PFILE* theFile)
 {
-	if (theFile->mRecord == nullptr)
+	if (theFile->mFP != nullptr)
 		fclose(theFile->mFP);
 	delete theFile;
 	return 0;
@@ -260,13 +260,21 @@ int PakInterface::FSeek(PFILE* theFile, long theOffset, int theOrigin)
 #endif
 		return 0;
 	}
-	else
-		return fseek(theFile->mFP, theOffset, theOrigin);
+	if (!theFile->mEntryBytes.empty())
+	{
+		const long aSize = static_cast<long>(theFile->mEntryBytes.size());
+		const long aBase = theOrigin == SEEK_SET ? 0 : theOrigin == SEEK_CUR ? theFile->mPos : aSize;
+		if (theOffset < -aBase || theOffset > aSize - aBase)
+			return -1;
+		theFile->mPos = aBase + theOffset;
+		return 0;
+	}
+	return fseek(theFile->mFP, theOffset, theOrigin);
 }
 
 int PakInterface::FTell(PFILE* theFile)
 {
-	if (theFile->mRecord != nullptr)
+	if (theFile->mRecord != nullptr || !theFile->mEntryBytes.empty())
 		return theFile->mPos;
 	else
 		return ftell(theFile->mFP);
@@ -318,6 +326,17 @@ static size_t ReadRecordBytes(PFILE* theFile, void* thePtr, int theSize)
 
 size_t PakInterface::FRead(void* thePtr, int theElemSize, int theCount, PFILE* theFile)
 {
+	if (theElemSize <= 0 || theCount <= 0)
+		return 0;
+	if (!theFile->mEntryBytes.empty())
+	{
+		const auto anAvailable = theFile->mEntryBytes.size() - theFile->mPos;
+		const auto anItems = std::min(static_cast<size_t>(theCount), anAvailable / theElemSize);
+		const auto aBytes = anItems * theElemSize;
+		memcpy(thePtr, theFile->mEntryBytes.data() + theFile->mPos, aBytes);
+		theFile->mPos += static_cast<int>(aBytes);
+		return anItems;
+	}
 	if (theFile->mRecord != nullptr)
 		return ReadRecordBytes(theFile, thePtr, theElemSize*theCount) / theElemSize;
 
@@ -326,6 +345,9 @@ size_t PakInterface::FRead(void* thePtr, int theElemSize, int theCount, PFILE* t
 
 int PakInterface::FGetC(PFILE* theFile)
 {
+	if (!theFile->mEntryBytes.empty())
+		return static_cast<size_t>(theFile->mPos) < theFile->mEntryBytes.size() ?
+			theFile->mEntryBytes[theFile->mPos++] : EOF;
 	if (theFile->mRecord != nullptr)
 	{
 		for (;;)
@@ -345,7 +367,7 @@ int PakInterface::FGetC(PFILE* theFile)
 
 int PakInterface::UnGetC(int theChar, PFILE* theFile)
 {
-	if (theFile->mRecord != nullptr)
+	if (theFile->mRecord != nullptr || !theFile->mEntryBytes.empty())
 	{
 		// This won't work if we're not pushing the same chars back in the stream
 		theFile->mPos = std::max(theFile->mPos - 1, 0);

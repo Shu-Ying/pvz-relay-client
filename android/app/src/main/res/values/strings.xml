@@ -29,4 +29,9 @@
     <string name="no_save_data">No save data found to export.</string>
     <string name="shortcut_manage_data">Manage Data</string>
     <string name="shortcut_manage_data_long">Manage Resources &amp; Saves</string>
+    <string name="btn_import_hd">Import HD pack</string>
+    <string name="btn_remove_hd">Remove HD pack</string>
+    <string name="hd_imported">HD pack imported. Applies on next launch.</string>
+    <string name="hd_removed">HD pack removed. Applies on next launch.</string>
+    <string name="hd_operation_failed">Could not update the HD pack. Check the selected file and available storage.</string>
 </resources>

@@ -190,6 +190,14 @@ public:
 	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
 	RelayCoop::Result       ApplyCoopPerkVote(std::string_view thePayload);
 	RelayCoop::Result       ApplyCoopLoadoutInput(std::string_view thePayload);
+	static Sexy::Rect       RelaySeedRect(SeedType theSeed);
+	static Sexy::Rect       RelayDraftCardRect(int theWidth, int theCount, int theIndex);
+	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
+	static void             DrawSeedChooserBackground(Graphics* g, bool theHasImitater);
+	static void             DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Sexy::Rect& theRect,
+		const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked);
+	uint32_t                CoopVoteRevision() const;
+	RelayCoop::Result       ApplyCoopOpeningPlant(std::string_view thePayload);
 	void                    FillCoopVoteHud(RelayCoop::DualHudState& theHud) const;
 	void                    FillCoopLoadoutHud(RelayCoop::DualHudState& theHud);
 	bool                    IsRelayDraftOpen() const
@@ -203,6 +211,7 @@ public:
 	std::array<int, 2>      mCoopVotes{-1, -1};
 	void                    ResolveCoopVote(bool theDeadline);
 	uint32_t                mCoopLoadoutRevision = 0;
+	uint32_t                mCoopLoadoutStartRevision = 0;
 	uint8_t                 mCoopReadyMask = 0;
 	int                     CoopFreeSlot(int theOperator);
 	bool                    CoopCanReady(int theOperator) const;

@@ -91,6 +91,7 @@ struct PFILE
 	const PakRecord*		mRecord;
 	int						mPos;
 	FILE*					mFP;
+	std::span<const uint8_t>	mEntryBytes;
 #ifdef LOW_MEMORY
 	static constexpr int	BUFFER_SIZE = 8192;
 	std::array<uint8_t, BUFFER_SIZE>	mBuffer;

@@ -37,6 +37,14 @@ struct CoopPackStats
     size_t encodedBytes = 0;
 };
 
+struct CoopIntroFrame
+{
+    int16_t boardX = 0;
+    uint16_t revealTick = 0;
+    uint8_t revealCard = 0;
+    bool chooserVisible = false;
+};
+
 struct CoopRawFrame
 {
     uint64_t boardEpoch = 0;
@@ -45,6 +53,7 @@ struct CoopRawFrame
     std::vector<RelayCoopFrame::HotspotEntry> hotspots;
     std::vector<RelayCoopFrame::AudioEvent> audio;
     std::shared_ptr<const CoopCaptureData> capture;
+    std::optional<CoopIntroFrame> intro;
 };
 
 struct CoopFrame
@@ -58,6 +67,7 @@ struct CoopFrame
     std::vector<RelayCoopFrame::HotspotEntry> hotspots;
     std::vector<RelayCoopFrame::AudioEvent> audio;
     std::shared_ptr<const CoopRenderData> render;
+    std::optional<CoopIntroFrame> intro;
 };
 
 inline constexpr uint8_t CoopVersion = 1;

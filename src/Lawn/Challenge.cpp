@@ -2768,10 +2768,10 @@ void Challenge::DrawStormFlash(Graphics* g, int theTime, int theMaxAmount)
 	MTRand aDrawRand = MTRand(mBoard->mMainCounter / 6);
 	int aDarkness = PvzpAnimateCurve(150, 0, theTime, 255 - theMaxAmount, 255, CURVE_LINEAR) + aDrawRand.NextNoAssert((unsigned long)64) - 32;
 	g->SetColor(Color(0, 0, 0, std::clamp(aDarkness, 0, 255)));
-	g->FillRect(-1000, -1000, 2800, 2600);
+	g->FillFullScreenRect();
 
 	g->SetColor(Color(255, 255, 255, PvzpAnimateCurve(150, 75, theTime, theMaxAmount, 0, CURVE_LINEAR)));
-	g->FillRect(-1000, -1000, 2800, 2600);
+	g->FillFullScreenRect();
 }
 
 void Challenge::DrawWeather(Graphics* g)
@@ -2857,7 +2857,7 @@ void Challenge::DrawStormNight(Graphics* g)
 	else
 	{
 		g->SetColor(Color::Black);
-		g->FillRect(-1000, -1000, BOARD_WIDTH + 2000, BOARD_HEIGHT + 2000);
+		g->FillFullScreenRect();
 	}
 
 	mBoard->DrawUIBottom(g);

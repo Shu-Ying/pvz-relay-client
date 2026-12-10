@@ -142,6 +142,7 @@ public:
 	ActiveFontLayer(const ActiveFontLayer& theActiveFontLayer);
 	ActiveFontLayer& operator=(const ActiveFontLayer& theActiveFontLayer) = delete;
 	virtual ~ActiveFontLayer();
+	Image* GetGlyphImage(Graphics* theGraphics, const CharData& theChar, Rect& theSource) const;
 };
 
 typedef std::list<ActiveFontLayer> ActiveFontLayerList;
@@ -150,7 +151,7 @@ class RenderCommand
 {
 public:
 	Image*					mImage;
-	int						mDest[2];
+	int						mDest[4];
 	int						mSrc[4];
 	int						mMode;
 	Color					mColor;

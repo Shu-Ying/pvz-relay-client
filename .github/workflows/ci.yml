@@ -36,6 +36,7 @@ jobs:
         pacman -Syu --noconfirm
         pacman -S --noconfirm \
           cmake \
+          freetype2 \
           libjpeg-turbo \
           libopenmpt \
           libpng \
@@ -168,7 +169,7 @@ jobs:
       with:
         path: ~/pvz-deps
         # Bump the -vN suffix when the dep build recipe changes
-        key: linux-static-deps-lto-v7-${{ env.SDL3_TAG }}-${{ env.SDL3_MIXER_TAG }}-${{ env.OGG_TAG }}-${{ env.VORBIS_TAG }}-${{ env.OPENMPT_TAG }}-${{ env.LIBPNG_VERSION }}-${{ env.JPEG_TURBO_VERSION }}
+        key: linux-static-deps-lto-v8-${{ env.SDL3_TAG }}-${{ env.SDL3_MIXER_TAG }}-${{ env.OGG_TAG }}-${{ env.VORBIS_TAG }}-${{ env.OPENMPT_TAG }}-${{ env.LIBPNG_VERSION }}-${{ env.JPEG_TURBO_VERSION }}
 
     - name: Build SDL3 (static)
       if: steps.deps-cache.outputs.cache-hit != 'true'
@@ -287,13 +288,26 @@ jobs:
         cmake --build build-jpeg -j$(nproc)
         cmake --install build-jpeg
 
+        git clone --depth=1 --branch VER-2-14-3 https://github.com/freetype/freetype.git freetype-src
+        cmake -G Ninja -B build-freetype freetype-src  \
+          -DCMAKE_BUILD_TYPE=Release  \
+          -DCMAKE_INSTALL_PREFIX="$HOME/pvz-deps"  \
+          -DBUILD_SHARED_LIBS=OFF  \
+          -DFT_DISABLE_ZLIB=ON  \
+          -DFT_DISABLE_BZIP2=ON  \
+          -DFT_DISABLE_PNG=ON  \
+          -DFT_DISABLE_HARFBUZZ=ON  \
+          -DFT_DISABLE_BROTLI=ON
+        cmake --build build-freetype -j$(nproc)
+        cmake --install build-freetype
+
     # Skipped on failure, so partial deps never poison the cache.
     - name: Save Source-Built Deps Cache
       if: steps.deps-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ~/pvz-deps
-        key: linux-static-deps-lto-v7-${{ env.SDL3_TAG }}-${{ env.SDL3_MIXER_TAG }}-${{ env.OGG_TAG }}-${{ env.VORBIS_TAG }}-${{ env.OPENMPT_TAG }}-${{ env.LIBPNG_VERSION }}-${{ env.JPEG_TURBO_VERSION }}
+        key: linux-static-deps-lto-v8-${{ env.SDL3_TAG }}-${{ env.SDL3_MIXER_TAG }}-${{ env.OGG_TAG }}-${{ env.VORBIS_TAG }}-${{ env.OPENMPT_TAG }}-${{ env.LIBPNG_VERSION }}-${{ env.JPEG_TURBO_VERSION }}
 
     - name: Build PvZ-Portable
       run: |
@@ -330,6 +344,7 @@ jobs:
           base-devel
           mingw-w64-ucrt-x86_64-cmake
           mingw-w64-ucrt-x86_64-gcc
+          mingw-w64-ucrt-x86_64-freetype
           mingw-w64-ucrt-x86_64-libjpeg-turbo
           mingw-w64-ucrt-x86_64-libopenmpt
           mingw-w64-ucrt-x86_64-libpng
@@ -396,7 +411,7 @@ jobs:
     - name: Compile PvZ-Portable for Windows (MSVC)
       shell: pwsh
       run: |
-        cmake -G "Ninja" -B build -DCMAKE_BUILD_TYPE=Release -DCONSOLE=OFF -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+        cmake -G "Ninja" -B build -DCMAKE_BUILD_TYPE=Release -DCONSOLE=OFF -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_INSTALL:BOOL=ON
         cmake --build build
 
         New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -453,7 +468,7 @@ jobs:
     - name: Compile PvZ-Portable for Windows (MSVC)
       shell: pwsh
       run: |
-        cmake -G "Ninja" -B build -DCMAKE_BUILD_TYPE=Release -DCONSOLE=OFF -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x86-windows-static
+        cmake -G "Ninja" -B build -DCMAKE_BUILD_TYPE=Release -DCONSOLE=OFF -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x86-windows-static -DVCPKG_MANIFEST_INSTALL:BOOL=ON
         cmake --build build
 
         New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -606,6 +621,7 @@ jobs:
         brew update
         brew install cmake \
           dylibbundler \
+          freetype \
           jpeg-turbo \
           libopenmpt \
           libpng \
@@ -762,6 +778,7 @@ jobs:
 
         cmake -B $BUILD_DIR \
           -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake \
+          -DVCPKG_MANIFEST_INSTALL:BOOL=ON \
           -DVCPKG_OVERLAY_TRIPLETS=$GITHUB_WORKSPACE/CMake/triplets \
           -DVCPKG_TARGET_TRIPLET=arm64-ios \
           -DCMAKE_SYSTEM_NAME=iOS \

@@ -25,6 +25,7 @@
 #include "../Board.h"
 #include "../Plant.h"
 #include "../SeedPacket.h"
+#include "../System/LawnEnvironment.h"
 #include "../System/RelayClient.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
@@ -34,6 +35,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <format>
 
@@ -41,6 +43,17 @@ using namespace Sexy;
 
 namespace
 {
+const RelayClient::RoomMember* CoopTeamMember(const RelayClient::RoomInfo& room)
+{
+	const auto member = std::ranges::find(room.members, room.self, &RelayClient::RoomMember::seat);
+	return member == room.members.end() ? nullptr : &*member;
+}
+
+bool IsSetupPhase(RelayCoop::Phase phase)
+{
+	return phase == RelayCoop::Phase::Choosing || phase == RelayCoop::Phase::Draft;
+}
+
 std::string CoopRejectMessage(LawnApp& app, RelayCoop::Result result)
 {
 	using RelayCoop::Result;
@@ -78,12 +91,12 @@ CoopStageWidget::CoopStageWidget(LawnApp* theApp) : mApp(theApp)
 
 Rect CoopStageWidget::PauseButtonRect() const
 {
-	return Rect(BOARD_WIDTH - 166, 8, 76, 28);
+	return Rect(BOARD_WIDTH - 202, 8, 76, 28);
 }
 
 Rect CoopStageWidget::LeaveButtonRect() const
 {
-	return Rect(BOARD_WIDTH - 84, 8, 76, 28);
+	return Rect(BOARD_WIDTH - 120, 8, 112, 28);
 }
 
 void CoopStageWidget::ShowNotice(const std::string& text)
@@ -101,15 +114,15 @@ void CoopStageWidget::ClearSelection()
 	mAimingFrameSeq = 0;
 }
 
-bool CoopStageWidget::ScreenToGrid(int x, int y, bool hasPool, uint8_t& outCol, uint8_t& outRow) const
+bool CoopStageWidget::ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const
 {
 	if (x < LAWN_XMIN || y < LAWN_YMIN)
 		return false;
 	const int col = (x - LAWN_XMIN) / LAWN_TILE_WIDTH;
-	const int rowH = hasPool ? 85 : 100;
-	const int maxRows = hasPool ? 6 : 5;
-	const int row = (y - LAWN_YMIN) / rowH;
-	if (col < 0 || col >= MAX_GRID_SIZE_X || row < 0 || row >= maxRows)
+	const int rowH = LawnEnvironment::GridRowHeight(hasPool, hasRoof);
+	const int maxRows = hasPool && !hasRoof ? MAX_GRID_SIZE_Y : MAX_GRID_SIZE_Y - 1;
+	const int row = std::max(0, (y - LawnEnvironment::GridHitTopY(col, hasRoof)) / rowH);
+	if (col >= MAX_GRID_SIZE_X || row >= maxRows)
 		return false;
 	outCol = static_cast<uint8_t>(col);
 	outRow = static_cast<uint8_t>(row);
@@ -123,6 +136,34 @@ void CoopStageWidget::Update()
 		return;
 
 	auto& relay = *mApp->mRelay;
+	const auto& room = relay.GetRoom();
+	const int stageMap = static_cast<int>(room.hasStage ? room.stage.map : RelayClient::StageMap::Day);
+	if (stageMap != mLoadedStageMap)
+	{
+		// The guest has no local Board to preload the stage resources.
+		static constexpr std::array backgrounds{
+			std::pair{"DelayLoad_Background1", &IMAGE_BACKGROUND1},
+			std::pair{"DelayLoad_Background2", &IMAGE_BACKGROUND2},
+			std::pair{"DelayLoad_Background3", &IMAGE_BACKGROUND3},
+			std::pair{"DelayLoad_Background4", &IMAGE_BACKGROUND4},
+			std::pair{"DelayLoad_Background5", &IMAGE_BACKGROUND5},
+		};
+		mLoadedStageMap = stageMap;
+		const auto& [resource, image] = backgrounds[stageMap];
+		PvzpLoadResources(resource);
+		mStageBackground = *image;
+	}
+	const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
+	if (phase != RelayCoop::Phase::Choosing)
+		mChooseImitater = false;
+	if (!IsSetupPhase(phase))
+		mRelayAugmentPage = -1;
+	if (phase == RelayCoop::Phase::Draft && !IMAGE_AWARDSCREEN_BACK)
+	{
+		const auto* member = CoopTeamMember(room);
+		if (member && !member->plantDraftCandidates.empty())
+			PvzpLoadResources("DelayLoad_AwardScreen");
+	}
 	const auto now = SDL_GetTicks();
 	std::erase_if(mPendingGhosts, [now](const PendingGhost& g) { return now - g.createdAtMs > 1800; });
 
@@ -132,7 +173,10 @@ void CoopStageWidget::Update()
 		if (receipt->result != RelayCoop::Result::Applied)
 		{
 			mApp->PlaySample(Sexy::SOUND_BUZZER);
-			ShowNotice(CoopRejectMessage(*mApp, receipt->result));
+			if (receipt->action == RelayCoop::InputAction::Ready && receipt->result == RelayCoop::Result::NotReady)
+				ShowNotice(mApp->GetString("RELAY_ROOM_COOP_LOADOUT_INCOMPLETE", "Fill your seed slots before confirming."));
+			else
+				ShowNotice(CoopRejectMessage(*mApp, receipt->result));
 		}
 	}
 
@@ -162,6 +206,9 @@ void CoopStageWidget::Draw(Graphics* g)
 	const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
 	const auto& room = relay.GetRoom();
 	const auto& hud = relay.CoopHud();
+	const auto* team = IsSetupPhase(phase) ? CoopTeamMember(room) : nullptr;
+	const int hoverX = mRelayAugmentPage < 0 ? mMouseX : -1;
+	const int hoverY = mRelayAugmentPage < 0 ? mMouseY : -1;
 	const bool hasPool = room.hasStage &&
 		(room.stage.map == RelayClient::StageMap::Pool || room.stage.map == RelayClient::StageMap::Fog);
 	const bool hasRoof = room.hasStage && room.stage.map == RelayClient::StageMap::Roof;
@@ -169,13 +216,20 @@ void CoopStageWidget::Draw(Graphics* g)
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> prevFrame;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> currFrame;
 	double adaptiveDelayMs = 45.0;
+	const auto now = SDL_GetTicks();
 	const bool hasFrames = relay.CoopDecodedFrames(prevFrame, currFrame, adaptiveDelayMs);
-	mLastCurrFrame = currFrame;
+	const bool isSetup = IsSetupPhase(phase);
+	const bool livePreview = hasFrames && currFrame && currFrame->intro && now - currFrame->receivedAtMs < 1000;
+	const bool drawFrame = hasFrames && currFrame && (!isSetup || livePreview);
+	mLastCurrFrame = drawFrame ? currFrame : nullptr;
+	const bool introShowing = livePreview && !currFrame->intro->chooserVisible;
 
-	if (hasFrames && currFrame)
+	if (drawFrame)
 	{
 		const auto t0 = std::chrono::steady_clock::now();
-		RelaySpectatorView::DrawCoop(*mApp, g, prevFrame.get(), *currFrame, SDL_GetTicks(), adaptiveDelayMs);
+		Graphics aSpectator(*g);
+		aSpectator.mAllowWideScreenEffects = false;
+		RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs);
 		const auto t1 = std::chrono::steady_clock::now();
 		const uint64_t drawUs = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -183,17 +237,32 @@ void CoopStageWidget::Draw(Graphics* g)
 	}
 	else
 	{
-		if (IMAGE_BACKGROUND1)
-			g->DrawImage(IMAGE_BACKGROUND1, -BOARD_OFFSET, 0);
+		g->SetColor(Color(20, 27, 17));
+		g->FillFullScreenRect();
+		if (mStageBackground)
+		{
+			const bool preview = IsSetupPhase(phase);
+			const int x = (preview ? BOARD_WIDTH - BOARD_IMAGE_WIDTH_OFFSET : 0) - BOARD_OFFSET;
+			g->DrawImage(mStageBackground, x, 0);
+		}
 	}
 
-	if (phase == RelayCoop::Phase::Choosing && hud)
+	if (!introShowing && phase == RelayCoop::Phase::Choosing && hud && hud->loadoutRevision)
 	{
-		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, true, mChooseImitater, mHoverSeed);
+		const int hoverSeed = CoopHudView::HitTestChoosingSeed(*hud, hoverX, hoverY);
+		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, mChooseImitater, hoverSeed, hoverX, hoverY);
 	}
-	else if (phase == RelayCoop::Phase::Draft && hud && !hud->voteOptions.empty())
+	else if (!introShowing && phase == RelayCoop::Phase::Draft && hud && !hud->voteOptions.empty())
 	{
-		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *hud, true, mHoverOption);
+		const int hoverOption = CoopHudView::HitTestPerkVoteOption(*hud, hoverX, hoverY);
+		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *hud, true, hoverOption);
+	}
+	else if (!introShowing && phase == RelayCoop::Phase::Draft && hud && team && IMAGE_AWARDSCREEN_BACK &&
+		!team->plantDraftCandidates.empty())
+	{
+		const auto& options = team->plantDraftCandidates;
+		const int hoverOption = CoopHudView::HitTestDraftOption(static_cast<int>(options.size()), hoverX, hoverY);
+		CoopHudView::DrawPlantDraft(*mApp, g, *hud, options, team->plantDraftRound, team->plantDraftTotal, hoverOption);
 	}
 	else if (hud && (phase == RelayCoop::Phase::Playing || phase == RelayCoop::Phase::Intro ||
 		phase == RelayCoop::Phase::Settling || phase == RelayCoop::Phase::Transition))
@@ -210,13 +279,13 @@ void CoopStageWidget::Draw(Graphics* g)
 
 		if (phase == RelayCoop::Phase::Playing)
 		{
-			const int tileH = hasPool ? 85 : 100;
+			const int tileH = LawnEnvironment::GridRowHeight(hasPool, hasRoof);
 			for (const auto& ghost : mPendingGhosts)
 			{
 				if (ghost.col >= MAX_GRID_SIZE_X || ghost.row >= MAX_GRID_SIZE_Y)
 					continue;
 				const int gx = LAWN_XMIN + ghost.col * LAWN_TILE_WIDTH;
-				const int gy = LAWN_YMIN + ghost.row * tileH;
+				const int gy = LawnEnvironment::GridDrawY(ghost.col, ghost.row, hasPool, hasRoof);
 				g->SetColor(Color(120, 236, 255, 110));
 				g->FillRect(gx + 4, gy + 4, LAWN_TILE_WIDTH - 8, tileH - 8);
 				if (ghost.seed < NUM_SEEDS_IN_CHOOSER)
@@ -240,10 +309,10 @@ void CoopStageWidget::Draw(Graphics* g)
 			}
 		}
 	}
-	else if (phase == RelayCoop::Phase::Loading)
+	else if (!introShowing && (phase == RelayCoop::Phase::Loading || IsSetupPhase(phase)))
 	{
 		g->SetColor(Color(16, 20, 14, 180));
-		g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_COOP_LOADING", "Synchronizing Co-op stage..."),
 			BOARD_WIDTH / 2, BOARD_HEIGHT / 2, FONT_HOUSEOFTERROR28, Color(255, 232, 164), DS_ALIGN_CENTER);
 	}
@@ -252,7 +321,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	if (pauseState.paused)
 	{
 		g->SetColor(Color(0, 0, 0, 120));
-		g->FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		g->FillFullScreenRect();
 		PvzpDrawString(g, mApp->GetString("RELAY_PAUSED", "Game Paused"),
 			BOARD_WIDTH / 2, BOARD_HEIGHT / 2 - 20, FONT_HOUSEOFTERROR28, Color(255, 240, 180), DS_ALIGN_CENTER);
 	}
@@ -266,7 +335,9 @@ void CoopStageWidget::Draw(Graphics* g)
 			pauseState.paused ? mApp->GetString("RESUME_GAME", "Resume") : mApp->GetString("PAUSE_GAME", "Pause"));
 	}
 	DrawStoneButton(g, leaveRect.mX, leaveRect.mY, leaveRect.mWidth, leaveRect.mHeight,
-		false, leaveRect.Contains(mMouseX, mMouseY), mApp->GetString("LEAVE_GAME", "Leave"));
+		false, leaveRect.Contains(mMouseX, mMouseY), mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
+	if (team && !introShowing)
+		Board::DrawRelayAugments(*mApp, g, mRelayAugmentPage, mMouseX, mMouseY, team->id);
 
 	if (!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs)
 	{
@@ -285,15 +356,12 @@ void CoopStageWidget::MouseMove(int x, int y)
 	if (!mApp || !mApp->mRelay)
 		return;
 	const auto phase = mApp->mRelay->CoopPhase().value_or(RelayCoop::Phase::Loading);
-	const auto& hud = mApp->mRelay->CoopHud();
-	mHoverOption = (phase == RelayCoop::Phase::Draft && hud) ? CoopHudView::HitTestPerkVoteOption(*hud, x, y) : -1;
-	mHoverSeed = (phase == RelayCoop::Phase::Choosing && hud) ? CoopHudView::HitTestChoosingSeed(*hud, x, y) : -1;
-
 	const auto& room = mApp->mRelay->GetRoom();
 	const bool hasPool = room.hasStage &&
 		(room.stage.map == RelayClient::StageMap::Pool || room.stage.map == RelayClient::StageMap::Fog);
+	const bool hasRoof = room.hasStage && room.stage.map == RelayClient::StageMap::Roof;
 	uint8_t col = 255, row = 255;
-	if (ScreenToGrid(x, y, hasPool, col, row))
+	if (ScreenToGrid(x, y, hasPool, hasRoof, col, row))
 	{
 		mCursor.col = col;
 		mCursor.row = row;
@@ -316,6 +384,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	if (theBtnNum == 1 || theBtnNum < 0)
 	{
 		ClearSelection();
+		mChooseImitater = false;
 		return;
 	}
 	if (LeaveButtonRect().Contains(x, y))
@@ -329,19 +398,49 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	}
 
+	const bool isSetup = IsSetupPhase(phase);
+	if (isSetup && mLastCurrFrame && mLastCurrFrame->intro && !mLastCurrFrame->intro->chooserVisible)
+		return;
+
+	const auto* team = isSetup ? CoopTeamMember(relay.GetRoom()) : nullptr;
+	if (team && (Board::HandleRelayAugmentClick(*mApp, mRelayAugmentPage, x, y, theClickCount, team->id) ||
+		mRelayAugmentPage >= 0))
+		return;
+
 	const auto& hud = relay.CoopHud();
 	if (!hud)
 		return;
 
+	const auto sendSetup = [&](std::string_view payload) {
+		if (relay.SendCoopInput(payload))
+		{
+			mApp->PlaySample(SOUND_TAP);
+			return true;
+		}
+		ShowNotice(mApp->GetString("RELAY_ROOM_COOP_CONNECTING", "Connecting to your co-op partner..."));
+		return false;
+	};
 	if (phase == RelayCoop::Phase::Draft)
 	{
-		const int opt = CoopHudView::HitTestPerkVoteOption(*hud, x, y);
-		if (opt >= 0 && hud->voteRemainingMs > 0)
+		using RelayCoop::InputAction;
+		if (!hud->voteOptions.empty())
 		{
-			std::string payload(1, static_cast<char>(RelayCoop::InputAction::VotePerk));
-			RelayCoop::AppendLE(payload, hud->voteRevision);
-			payload.push_back(static_cast<char>(opt));
-			relay.SendCoopInput(payload);
+			const int opt = CoopHudView::HitTestPerkVoteOption(*hud, x, y);
+			if (opt >= 0 && hud->voteRemainingMs > 0)
+			{
+				std::string payload(1, static_cast<char>(InputAction::VotePerk));
+				RelayCoop::AppendLE(payload, hud->voteRevision);
+				payload.push_back(static_cast<char>(opt));
+				sendSetup(payload);
+			}
+		}
+		else if (team && IMAGE_AWARDSCREEN_BACK && theClickCount == 1)
+		{
+			const auto& options = team->plantDraftCandidates;
+			const int opt = CoopHudView::HitTestDraftOption(static_cast<int>(options.size()), x, y);
+			if (opt >= 0)
+				sendSetup(std::string{static_cast<char>(InputAction::ChooseOpeningPlant),
+					static_cast<char>(team->plantDraftRound), static_cast<char>(options[opt])});
 		}
 		return;
 	}
@@ -355,7 +454,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			payload.push_back(static_cast<char>(seed));
 			if (action == InputAction::ChooseCard)
 				payload.push_back(static_cast<char>(imitater));
-			return relay.SendCoopInput(payload);
+			return sendSetup(payload);
 		};
 		if (CoopHudView::ChoosingReadyRect().Contains(x, y))
 		{
@@ -365,25 +464,25 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 				send(InputAction::Ready, (hud->readyMask & 2) ? 0 : 1);
 			return;
 		}
+		if (!mChooseImitater)
+		{
+			if (const auto* slot = CoopHudView::HitTestChoosingP2Bank(*hud, x, y))
+			{
+				send(InputAction::RemoveCard, slot->seed);
+				return;
+			}
+		}
 		const int idx = CoopHudView::HitTestChoosingSeed(*hud, x, y);
 		if (idx >= 0)
 		{
 			const uint8_t seed = hud->seedPool[static_cast<size_t>(idx)];
-			const RelayCoop::SlotState* chosen = nullptr;
-			for (const auto& s : hud->slots)
-			{
-				if (s.seed == seed || (s.seed == SEED_IMITATER && s.imitater == seed))
-				{
-					chosen = &s;
-					break;
-				}
-			}
+			const auto* chosen = CoopHudView::ChoosingSlotForSeed(*hud, seed);
 			if (mChooseImitater && seed != SEED_IMITATER)
 			{
 				if (!chosen && send(InputAction::ChooseCard, SEED_IMITATER, seed))
 					mChooseImitater = false;
 			}
-			else if (chosen && chosen->owner == RelayCoop::Role::P2)
+			else if (chosen && chosen->owner == RelayCoop::Role::P2 && !(chosen->flags & 8))
 			{
 				send(InputAction::RemoveCard, chosen->seed);
 			}
@@ -498,8 +597,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	const auto& room = relay.GetRoom();
 	const bool hasPool = room.hasStage &&
 		(room.stage.map == RelayClient::StageMap::Pool || room.stage.map == RelayClient::StageMap::Fog);
+	const bool hasRoof = room.hasStage && room.stage.map == RelayClient::StageMap::Roof;
 	uint8_t col = 255, row = 255;
-	if (ScreenToGrid(x, y, hasPool, col, row) && (mCursor.tool == 2 || mCursor.slotId != 255))
+	if (ScreenToGrid(x, y, hasPool, hasRoof, col, row) && (mCursor.tool == 2 || mCursor.slotId != 255))
 	{
 		using RelayCoop::InputAction;
 		const bool butter = mCursor.tool == 2;
@@ -531,7 +631,11 @@ void CoopStageWidget::KeyDown(KeyCode theKey)
 {
 	if (theKey == KEYCODE_ESCAPE)
 	{
-		if (mAimingCannonId != 0 || mCursor.slotId != 255 || mCursor.tool != 0)
+		if (mRelayAugmentPage >= 0)
+			mRelayAugmentPage = -1;
+		else if (mChooseImitater)
+			mChooseImitater = false;
+		else if (mAimingCannonId != 0 || mCursor.slotId != 255 || mCursor.tool != 0)
 			ClearSelection();
 		else if (mApp)
 			mApp->DoConfirmBackToMain();

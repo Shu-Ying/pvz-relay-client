@@ -3582,28 +3582,35 @@ void Zombie::UpdateZombieSquashHead()
 
 void Zombie::BobsledCrash()
 {
+	if (mHelmType == HELMTYPE_BOBSLED)
+	{
+		mHelmType = HELMTYPE_NONE;
+		mHelmHealth = mHelmMaxHealth = 0;
+	}
 	mAltitude = 0.0f;
 	mZombieRect = Rect(36, 0, 42, 115);
 	mZombiePhase = ZombiePhase::PHASE_BOBSLED_CRASHING;
 	mPhaseCounter = BOBSLED_CRASH_TIME;
 	StartWalkAnim(0);
 
-	Reanimation* aLeaderReanim = mApp->ReanimationGet(mBodyReanimID);
+	Reanimation* aLeaderReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	for (int i = 0; i < NUM_BOBSLED_FOLLOWERS; i++)
 	{
-		Zombie* aFollowerZombie = mBoard->ZombieGet(mFollowerZombieID[i]);
+		Zombie* aFollowerZombie = mBoard->ZombieTryToGet(mFollowerZombieID[i]);
+		if (!aFollowerZombie || aFollowerZombie->IsDeadOrDying())
+			continue;
 		aFollowerZombie->mZombiePhase = ZombiePhase::PHASE_BOBSLED_CRASHING;
 		aFollowerZombie->mPhaseCounter = BOBSLED_CRASH_TIME;
 		aFollowerZombie->mPosY = GetPosYBasedOnRow(mRow);
 		aFollowerZombie->mAltitude = 0.0f;
 		aFollowerZombie->StartWalkAnim(0);
 
-		Reanimation* aFollowerReanim = mApp->ReanimationGet(aFollowerZombie->mBodyReanimID);
-		if (aFollowerReanim)
+		aFollowerZombie->mVelX = mVelX;
+		if (auto* aFollowerReanim = mApp->ReanimationTryToGet(aFollowerZombie->mBodyReanimID))
 		{
-			aFollowerZombie->mVelX = mVelX;
 			aFollowerReanim->mAnimTime = RandRangeFloat(0.0f, 1.0f);
-			aFollowerReanim->mAnimRate = aLeaderReanim->mAnimRate;
+			if (aLeaderReanim && !aFollowerZombie->IsImmobilizied())
+				aFollowerReanim->mAnimRate = aLeaderReanim->mAnimRate;
 		}
 	}
 }
@@ -3612,22 +3619,62 @@ void Zombie::UpdateZombieBobsled()
 {
 	if (mZombiePhase == ZombiePhase::PHASE_BOBSLED_CRASHING)
 	{
-		if (mPhaseCounter == 0)
+		// The leader completes the crash for all attached riders. Detached riders
+		// (for example after Jalapeno) complete their own crash.
+		if (mPhaseCounter != 0 || mBoard->ZombieTryToGet(mRelatedZombieID))
+			return;
+
+		mRelatedZombieID = ZombieID::ZOMBIEID_NULL;
+		mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+		for (int i = 0; i < NUM_BOBSLED_FOLLOWERS; ++i)
 		{
-			mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
-			if (GetBobsledPosition() == 0)
+			auto* aRider = mBoard->ZombieTryToGet(mFollowerZombieID[i]);
+			mFollowerZombieID[i] = ZombieID::ZOMBIEID_NULL;
+			if (!aRider)
+				continue;
+			aRider->mRelatedZombieID = ZombieID::ZOMBIEID_NULL;
+			if (aRider->IsDeadOrDying())
+				continue;
+			aRider->mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+			aRider->mPhaseCounter = 0;
+			aRider->PickRandomSpeed();
+		}
+		PickRandomSpeed();
+		return;
+	}
+
+	if (mZombiePhase != ZombiePhase::PHASE_BOBSLED_SLIDING &&
+		mZombiePhase != ZombiePhase::PHASE_BOBSLED_BOARDING)
+		return;
+
+	const int aPosition = GetBobsledPosition();
+	const bool aSnowSkating = mBoard->HasSnowSkating();
+	if (aPosition == 0)
+	{
+		if (mHelmType != HELMTYPE_BOBSLED || mHelmHealth <= 0 || (aSnowSkating && mPosX < 135.0f))
+		{
+			BobsledCrash();
+			return;
+		}
+
+		if (!mMindControlled)
+		{
+			// The long sled hitbox covers the riders, but only the front can strike a plant.
+			Rect aFront = GetZombieRect();
+			const int aFrontWidth = std::min(aFront.mWidth, LAWN_TILE_WIDTH / 2);
+			if (IsWalkingBackwards())
+				aFront.mX += aFront.mWidth - aFrontWidth;
+			aFront.mWidth = aFrontWidth;
+			for (Plant* aPlant : mBoard->mPlants)
 			{
-				for (int i = 0; i < NUM_BOBSLED_FOLLOWERS; i++)
+				if (aPlant->mRow == mRow && !aPlant->NotOnGround() && aPlant->IsOnHighGround() == mOnHighGround &&
+					GetRectOverlap(aFront, aPlant->GetPlantRect()) > 0)
 				{
-					Zombie* aZombie = mBoard->ZombieGet(mFollowerZombieID[i]);
-					aZombie->mRelatedZombieID = ZombieID::ZOMBIEID_NULL;
-					mFollowerZombieID[i] = ZombieID::ZOMBIEID_NULL;
-					aZombie->PickRandomSpeed();
+					BobsledCrash();
+					return;
 				}
-				PickRandomSpeed();
 			}
 		}
-		return;
 	}
 
 	if (mZombiePhase == ZombiePhase::PHASE_BOBSLED_SLIDING)
@@ -3640,12 +3687,8 @@ void Zombie::UpdateZombieBobsled()
 	}
 	else
 	{
-		if (mZombiePhase != ZombiePhase::PHASE_BOBSLED_BOARDING)
-			return;
-
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 		int aCounter = aBodyReanim->mAnimTime * 50.0f;
-		int aPosition = GetBobsledPosition();
 		if (aPosition == 1 || aPosition == 3)
 		{
 			mAltitude = PvzpAnimateCurveFloat(0, 50, aCounter, 8.0f, 18.0f, PvzpCurves::CURVE_LINEAR);
@@ -3656,13 +3699,14 @@ void Zombie::UpdateZombieBobsled()
 		}
 	}
 
-	if (!mBoard->HasSnowSkating())
-		mBoard->mIceTimer[mRow] = std::max(500, mBoard->mIceTimer[mRow]);
+	if (aSnowSkating)
+		return;
+
+	mBoard->mIceTimer[mRow] = std::max(500, mBoard->mIceTimer[mRow]);
 	const int aSledCol = mBoard->PixelToGridX(static_cast<int>(mPosX + 10.0f), mY);
 	const bool aMeltedTile = aSledCol >= 0 && aSledCol < MAX_GRID_SIZE_X &&
 		(mBoard->mMeltedIceColumns[mRow] & (1 << aSledCol));
-	if (((!mBoard->HasSnowSkating() && (mPosX + 10.0f < mBoard->mIceMinX[mRow] || aMeltedTile)) ||
-		(mBoard->HasSnowSkating() && mPosX < 135.0f)) && GetBobsledPosition() == 0)
+	if (aPosition == 0 && (mPosX + 10.0f < mBoard->mIceMinX[mRow] || aMeltedTile))
 	{
 		TakeDamage(6, 8U);
 	}
@@ -9226,7 +9270,7 @@ void Zombie::EatZombie(Zombie* theZombie)
 
 bool Zombie::TrySpawnLevelAward()
 {
-	if (mApp->mRelay)
+	if (mApp->mRelay || mApp->mAugmentTestActive)
 		return false;
 
 	if (!IsOnBoard() || mBoard->HasLevelAwardDropped() || mBoard->mLevelComplete || mDroppedLoot)

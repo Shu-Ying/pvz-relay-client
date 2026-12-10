@@ -22,9 +22,11 @@
 #pragma once
 
 #include "../System/RelayCoop.h"
+#include "../../ConstEnums.h"
 #include "graphics/Graphics.h"
 
 #include <optional>
+#include <span>
 
 class LawnApp;
 
@@ -48,8 +50,8 @@ Sexy::Rect P2BankRect();
 Sexy::Rect P2SlotRect(int displayOrder);
 Sexy::Rect ButterRainButtonRect();
 Sexy::Rect ChoosingReadyRect();
-Sexy::Rect ChoosingSeedRect(int poolIndex);
-Sexy::Rect PerkVoteCardRect(int optionIndex);
+const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& hud, uint8_t seed);
+const RelayCoop::SlotState* HitTestChoosingP2Bank(const RelayCoop::DualHudState& hud, int x, int y);
 
 int HitTestP2Slot(const RelayCoop::DualHudState& hud, int x, int y);
 int HitTestChoosingSeed(const RelayCoop::DualHudState& hud, int x, int y);
@@ -60,6 +62,16 @@ void DrawDualHud(
 	Sexy::Graphics* g,
 	const RelayCoop::DualHudState& hud,
 	const DualHudDrawContext& ctx);
+
+int HitTestDraftOption(int count, int x, int y);
+void DrawPlantDraft(
+	LawnApp& app,
+	Sexy::Graphics* g,
+	const RelayCoop::DualHudState& hud,
+	std::span<const SeedType> options,
+	int round,
+	int total,
+	int hoverOption);
 
 void DrawPerkVoteOverlay(
 	LawnApp& app,
@@ -72,7 +84,8 @@ void DrawChoosingOverlay(
 	LawnApp& app,
 	Sexy::Graphics* g,
 	const RelayCoop::DualHudState& hud,
-	bool interactive,
 	bool choosingImitater,
-	int hoverIndex);
+	int hoverIndex,
+	int mouseX,
+	int mouseY);
 } // namespace CoopHudView

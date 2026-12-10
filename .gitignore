@@ -405,6 +405,8 @@ FodyWeavers.xsd
 gdb_run
 gdb_run-start
 main.pak
+hd.pak
+hd_override/
 main.unpak
 tools/res/
 tools/res-bak/

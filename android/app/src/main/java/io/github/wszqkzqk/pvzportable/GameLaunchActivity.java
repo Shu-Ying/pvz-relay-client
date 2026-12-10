@@ -24,6 +24,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -49,12 +52,16 @@ public class GameLaunchActivity extends Activity {
         return directory;
     }
 
+    static File bundledResourcesDirectory(Context context) {
+        return new File(context.getNoBackupFilesDir(), "pvz-game-resources");
+    }
+
     static File installBundledResources(Context context) throws IOException, PackageManager.NameNotFoundException {
         synchronized (GameLaunchActivity.class) {
             File root = context.getNoBackupFilesDir();
             if (root == null) throw new IOException("getNoBackupFilesDir() returned null");
             makeDirectory(root);
-            File installed = new File(root, "pvz-game-resources");
+            File installed = bundledResourcesDirectory(context);
             long apkUpdateTime = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
             String marker = ".apk-" + apkUpdateTime;
             if (new File(installed, marker).isFile()) {
@@ -98,6 +105,9 @@ public class GameLaunchActivity extends Activity {
                 throw e;
             }
             try {
+                File oldHd = new File(previous, "hd.pak");
+                File installedHd = new File(installed, "hd.pak");
+                if (oldHd.isFile() && !installedHd.exists()) rename(oldHd, installedHd);
                 deleteTree(previous);
             } catch (IOException e) {
                 Log.w(TAG, "Could not clean up old resources: " + previous, e);
@@ -136,6 +146,16 @@ public class GameLaunchActivity extends Activity {
         if (!new File(root, "properties").isDirectory()) {
             throw new IOException("Missing resource directory: " + new File(root, "properties"));
         }
+        long manifestLength = checkPakIndex(pakFile, false);
+        if (manifestLength == 0) throw new IOException("Empty " + MANIFEST + " in " + pakFile);
+        if (manifestLength < 0) requireNonEmpty(new File(root, MANIFEST));
+    }
+
+    static void checkHdPak(File pakFile) throws IOException {
+        checkPakIndex(pakFile, true);
+    }
+
+    private static long checkPakIndex(File pakFile, boolean hd) throws IOException {
         // Native PakInterface looks in the archive before falling back to loose files.
         try (FileInputStream stream = new FileInputStream(pakFile);
              DataInputStream pak = new DataInputStream(new BufferedInputStream(stream))) {
@@ -147,6 +167,7 @@ public class GameLaunchActivity extends Activity {
             long payloadLength = 0;
             long indexLength = 9; // Magic, version and the final record flag.
             long manifestLength = -1;
+            Set<String> hdNames = hd ? new HashSet<>() : null;
             while (((pak.readUnsignedByte() ^ 0xF7) & 0x80) == 0) {
                 byte[] name = new byte[pak.readUnsignedByte() ^ 0xF7];
                 pak.readFully(name);
@@ -159,10 +180,17 @@ public class GameLaunchActivity extends Activity {
                     throw new IOException("Truncated PAK payload: " + pakFile);
                 }
                 String path = new String(name, StandardCharsets.US_ASCII).replace('\\', '/');
+                if (hd && (path.isEmpty() || path.startsWith("/") || path.indexOf(':') >= 0 ||
+                    path.indexOf('\0') >= 0 || Arrays.asList(path.split("/")).contains("..") ||
+                    hdNames.size() >= 65_536 || !hdNames.add(path.toLowerCase(Locale.ROOT)))) {
+                    throw new IOException("Invalid HD PAK index");
+                }
                 if (manifestLength < 0 && MANIFEST.equalsIgnoreCase(path)) manifestLength = length;
             }
-            if (manifestLength == 0) throw new IOException("Empty " + MANIFEST + " in " + pakFile);
-            if (manifestLength < 0) requireNonEmpty(new File(root, MANIFEST));
+            if (hd && (hdNames.isEmpty() || payloadLength != archiveLength - indexLength)) {
+                throw new IOException("Invalid HD PAK length");
+            }
+            return manifestLength;
         } catch (EOFException e) {
             throw new IOException("Truncated PAK index: " + pakFile, e);
         }
@@ -183,7 +211,7 @@ public class GameLaunchActivity extends Activity {
         }
     }
 
-    private static void rename(File from, File to) throws IOException {
+    static void rename(File from, File to) throws IOException {
         try {
             Os.rename(from.getPath(), to.getPath());
         } catch (ErrnoException e) {

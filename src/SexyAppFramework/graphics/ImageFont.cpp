@@ -29,6 +29,7 @@
 #include "MemoryImage.h"
 #include "FileSystem.h"
 #include "graphics/GLImage.h"
+#include "graphics/GLInterface.h"
 #include <algorithm>
 #include <mutex>
 #include <format>
@@ -1138,6 +1139,25 @@ ActiveFontLayer::ActiveFontLayer(const ActiveFontLayer& theActiveFontLayer) :
 
 ActiveFontLayer::~ActiveFontLayer() = default;
 
+Image* ActiveFontLayer::GetGlyphImage(Graphics* theGraphics, const CharData& theChar, Rect& theSource) const
+{
+	// Unscaled fonts already use the original image. Keep the 1x scaled cache for software and fallbacks.
+	if (!mOwnedScaledImage || !theGraphics->Is3D())
+		return mScaledImage;
+
+	auto* anImage = static_cast<MemoryImage*>(mBaseFontLayer->mImage);
+	auto* anApp = mBaseFontLayer->mFontData->mApp;
+	auto* aDisplay = anApp ? anApp->mGLInterface.get() : nullptr;
+	if (anImage && aDisplay &&
+		ImageLib::HasHdOverride(anImage->mTextureSource) && aDisplay->CreateImageTexture(anImage) &&
+		anImage->mRenderData->mTextureScale > 1)
+	{
+		theSource = theChar.mImageRect;
+		return anImage;
+	}
+	return mScaledImage;
+}
+
 ImageFont::ImageFont(SexyAppBase* theSexyApp, const std::string& theFontDescFileName)
 {
 	mScale = 1.0;
@@ -1547,14 +1567,18 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 
 			RenderCommand* aRenderCommand = &gRenderCommandPool[aCurPoolIdx++];
 
-			aRenderCommand->mImage = anActiveFontLayer->mScaledImage;
+			Rect aSource = aScaledCharRect;
+			aRenderCommand->mImage = mForceScaledImagesWhite ? anActiveFontLayer->mScaledImage :
+				anActiveFontLayer->GetGlyphImage(g, *aCharData, aSource);
 			aRenderCommand->mColor = aColor;
 			aRenderCommand->mDest[0] = anImageX;
 			aRenderCommand->mDest[1] = anImageY;
-			aRenderCommand->mSrc[0] = aScaledCharRect.mX;
-			aRenderCommand->mSrc[1] = aScaledCharRect.mY;
-			aRenderCommand->mSrc[2] = aScaledCharRect.mWidth;
-			aRenderCommand->mSrc[3] = aScaledCharRect.mHeight;
+			aRenderCommand->mDest[2] = aScaledCharRect.mWidth;
+			aRenderCommand->mDest[3] = aScaledCharRect.mHeight;
+			aRenderCommand->mSrc[0] = aSource.mX;
+			aRenderCommand->mSrc[1] = aSource.mY;
+			aRenderCommand->mSrc[2] = aSource.mWidth;
+			aRenderCommand->mSrc[3] = aSource.mHeight;
 			aRenderCommand->mMode = anActiveFontLayer->mBaseFontLayer->mDrawMode;
 			aRenderCommand->mNext = nullptr;
 
@@ -1608,8 +1632,23 @@ void ImageFont::DrawStringEx(Graphics* g, int theX, int theY, std::string_view t
 			if (aRenderCommand->mMode != -1)
 				g->SetDrawMode(aRenderCommand->mMode);
 			g->SetColor(Color(aRenderCommand->mColor));
-			if (aRenderCommand->mImage != nullptr)
-				g->DrawImage(aRenderCommand->mImage, aRenderCommand->mDest[0], aRenderCommand->mDest[1], Rect(aRenderCommand->mSrc[0], aRenderCommand->mSrc[1], aRenderCommand->mSrc[2], aRenderCommand->mSrc[3]));
+			const auto* aDest = aRenderCommand->mDest;
+			const auto* aSrc = aRenderCommand->mSrc;
+			if (aRenderCommand->mImage && aDest[2] > 0 && aDest[3] > 0 && aSrc[2] > 0 && aSrc[3] > 0)
+			{
+				const Rect aSource(aSrc[0], aSrc[1], aSrc[2], aSrc[3]);
+				if (aDest[2] == aSrc[2] && aDest[3] == aSrc[3])
+					g->DrawImage(aRenderCommand->mImage, aDest[0], aDest[1], aSource);
+				else
+				{
+					const Rect aTarget(
+						g->mScaleOrigX + std::floor((aDest[0] + g->mTransX - g->mScaleOrigX) * g->mScaleX),
+						g->mScaleOrigY + std::floor((aDest[1] + g->mTransY - g->mScaleOrigY) * g->mScaleY),
+						std::ceil(aDest[2] * g->mScaleX), std::ceil(aDest[3] * g->mScaleY));
+					g->mDestImage->StretchBlt(aRenderCommand->mImage, aTarget, aSource, g->mClipRect,
+						aRenderCommand->mColor, g->GetDrawMode(), false);
+				}
+			}
 			g->SetDrawMode(anOldDrawMode);
 
 			aRenderCommand = aRenderCommand->mNext;

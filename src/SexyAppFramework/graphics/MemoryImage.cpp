@@ -84,6 +84,7 @@ void MemoryImage::BitsChanged()
 	mBitsChanged = true;
 	mBitsChangedCount++;
 	mFilePath.clear();
+	mTextureSource = {};
 
 	mNativeAlphaData.reset();
 	mRLAlphaData.reset();
@@ -1007,7 +1008,7 @@ void MemoryImage::PurgeBits()
 	{
 		// Due to potential render backend threading issues we have to defer the texture creation
 		//  and therefore the actual purging
-		if (mRenderData == nullptr)
+		if (mRenderData == nullptr || (mRenderData->mTextureScale != 1 && mTextureSource.mExplicitAlpha))
 			return;
 	}
 	else

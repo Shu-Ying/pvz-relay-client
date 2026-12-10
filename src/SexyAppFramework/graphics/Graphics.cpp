@@ -26,6 +26,8 @@
 #include "Image.h"
 #include "Font.h"
 #include "GLImage.h"
+#include "GLInterface.h"
+#include "SexyAppBase.h"
 #include "MemoryImage.h"
 #include "misc/Rect.h"
 #include "misc/Debug.h"
@@ -50,6 +52,7 @@ void GraphicsState::CopyStateFrom(const GraphicsState* theState)
 	mColor = theState->mColor;
 	mDrawMode = theState->mDrawMode;
 	mColorizeImages = theState->mColorizeImages;
+	mAllowWideScreenEffects = theState->mAllowWideScreenEffects;
 	mFastStretch = theState->mFastStretch;
 	mWriteColoredString = theState->mWriteColoredString;
 	mLinearBlend = theState->mLinearBlend;
@@ -197,6 +200,22 @@ void Graphics::FillRect(int theX, int theY, int theWidth, int theHeight)
 
 	Rect aDestRect = Rect(theX + mTransX, theY + mTransY, theWidth, theHeight).Intersection(mClipRect);
 	mDestImage->FillRect(aDestRect, mColor, mDrawMode);
+}
+
+void Graphics::FillFullScreenRect()
+{
+	FillFullScreenRect(Rect(-mTransX, -mTransY, mDestImage->GetWidth(), mDestImage->GetHeight()));
+}
+
+void Graphics::FillFullScreenRect(const Rect& theCoreRect)
+{
+	auto* aDisplay = gSexyAppBase ? gSexyAppBase->mGLInterface.get() : nullptr;
+	if (mAllowWideScreenEffects && aDisplay && mDestImage == aDisplay->GetScreenImage() && aDisplay->mPadLeft > 0.0f)
+	{
+		aDisplay->FillFullScreenRect(mColor, mDrawMode);
+		return;
+	}
+	FillRect(theCoreRect);
 }
 
 void Graphics::FillRect(const Rect& theRect)

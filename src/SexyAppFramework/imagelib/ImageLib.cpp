@@ -35,6 +35,12 @@
 #include <memory>
 #include <string_view>
 #include "paklib/PakInterface.h"
+#include <SDL3/SDL_system.h>
+#include <algorithm>
+#include <climits>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
 extern "C"
 {
@@ -86,25 +92,25 @@ static void png_pak_read_data(png_structp png_ptr, png_bytep data, png_size_t le
 	}
 }
 
-Image* GetPNGImage(const std::string& theFileName)
+static Image* GetPNGImage(PFILE* fp, int theExpectedWidth, int theExpectedHeight)
 {
 	png_structp png_ptr;
 	png_infop info_ptr;
 	png_uint_32 width, height;
-	PFILE *fp;
-
-	if ((fp = p_fopen(theFileName.c_str(), "rb")) == nullptr)
-		return nullptr;
 
 	png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING,
 	  nullptr, nullptr, nullptr);
-	png_set_read_fn(png_ptr, (png_voidp)fp, png_pak_read_data);
-
 	if (png_ptr == nullptr)
 	{
 		p_fclose(fp);
 		return nullptr;
 	}
+
+	if (theExpectedWidth > 0)
+		png_set_error_fn(png_ptr, nullptr,
+			[](png_structp thePng, png_const_charp) { png_longjmp(thePng, 1); },
+			[](png_structp, png_const_charp) {});
+	png_set_read_fn(png_ptr, (png_voidp)fp, png_pak_read_data);
 
 	/* Allocate/initialize the memory for image information.  REQUIRED. */
 	info_ptr = png_create_info_struct(png_ptr);
@@ -139,6 +145,11 @@ Image* GetPNGImage(const std::string& theFileName)
 	png_get_IHDR(png_ptr, info_ptr, &width, &height, nullptr, nullptr,
 	   nullptr, nullptr, nullptr);
 
+	if (theExpectedWidth > 0 &&
+		(width != static_cast<unsigned>(theExpectedWidth) || height != static_cast<unsigned>(theExpectedHeight)))
+		png_error(png_ptr, "Unexpected override dimensions");
+
+	png_set_strip_16(png_ptr);
 	png_set_expand(png_ptr);
 	if constexpr (std::endian::native == std::endian::big)
 	{
@@ -151,6 +162,10 @@ Image* GetPNGImage(const std::string& theFileName)
 	}
 	png_set_palette_to_rgb(png_ptr);
 	png_set_gray_to_rgb(png_ptr);
+	png_set_interlace_handling(png_ptr);
+	png_read_update_info(png_ptr, info_ptr);
+	if (png_get_rowbytes(png_ptr, info_ptr) != static_cast<size_t>(width) * 4)
+		png_error(png_ptr, "Unexpected image row size");
 
 	row_pointers = new png_bytep[height];
 	aBits = new uint32_t[width*height];
@@ -178,11 +193,13 @@ Image* GetPNGImage(const std::string& theFileName)
 	return anImage;
 }
 
-Image* GetTGAImage(const std::string& theFileName)
+static Image* GetTGAImage(PFILE* aTGAFile, int theExpectedWidth, int theExpectedHeight)
 {
-	PFILE* aTGAFile = p_fopen(theFileName.c_str(), "rb");
-	if (aTGAFile == nullptr)
+	if (!aTGAFile->mEntryBytes.empty() && aTGAFile->mEntryBytes.size() < 18)
+	{
+		p_fclose(aTGAFile);
 		return nullptr;
+	}
 
 	uint8_t aHeaderIDLen;
 	p_fread(&aHeaderIDLen, sizeof(uint8_t), 1, aTGAFile);
@@ -212,11 +229,11 @@ Image* GetTGAImage(const std::string& theFileName)
 	p_fread(&aYOrigin, sizeof(uint16_t), 1, aTGAFile);
 	aYOrigin = Sexy::FromLE16(aYOrigin);
 
-	uint16_t anImageWidth;
+	uint16_t anImageWidth = 0;
 	p_fread(&anImageWidth, sizeof(uint16_t), 1, aTGAFile);
 	anImageWidth = Sexy::FromLE16(anImageWidth);
 
-	uint16_t anImageHeight;
+	uint16_t anImageHeight = 0;
 	p_fread(&anImageHeight, sizeof(uint16_t), 1, aTGAFile);
 	anImageHeight = Sexy::FromLE16(anImageHeight);
 
@@ -226,8 +243,11 @@ Image* GetTGAImage(const std::string& theFileName)
 	uint8_t anImageDescriptor = 8 | (1<<5);
 	p_fread(&anImageDescriptor, sizeof(uint8_t), 1, aTGAFile);
 
-	if ((aBitCount != 32) ||
-		(anImageDescriptor != (8 | (1<<5))))
+	if (anImageWidth == 0 || anImageHeight == 0 || (aBitCount != 32) ||
+		(anImageDescriptor != (8 | (1<<5))) ||
+		(theExpectedWidth > 0 &&
+		 (anImageWidth != theExpectedWidth || anImageHeight != theExpectedHeight ||
+		  aHeaderIDLen != 0 || aColorMapType != 0 || anImageType != 2)))
 	{
 		p_fclose(aTGAFile);
 		return nullptr;
@@ -239,7 +259,13 @@ Image* GetTGAImage(const std::string& theFileName)
 	anImage->mHeight = anImageHeight;
 	anImage->mBits = std::make_unique<uint32_t[]>(anImageWidth*anImageHeight);
 
-	p_fread(anImage->mBits.get(), 4, anImage->mWidth*anImage->mHeight, aTGAFile);
+	const int aPixelCount = anImageWidth * anImageHeight;
+	if (p_fread(anImage->mBits.get(), 4, aPixelCount, aTGAFile) != static_cast<size_t>(aPixelCount))
+	{
+		p_fclose(aTGAFile);
+		delete anImage;
+		return nullptr;
+	}
 
 	// TGA stores BGRA in LE; on BE need to byteswap each pixel
 	if constexpr (std::endian::native == std::endian::big)
@@ -257,12 +283,12 @@ Image* GetTGAImage(const std::string& theFileName)
 int ReadBlobBlock(PFILE* fp, uint8_t* data)
 {
 	uint8_t aCount = 0;
-	p_fread(&aCount, sizeof(uint8_t), 1, fp);
-	p_fread(data, sizeof(uint8_t), aCount, fp);
-	return aCount;
+	if (p_fread(&aCount, sizeof(uint8_t), 1, fp) != 1)
+		return 0;
+	return static_cast<int>(p_fread(data, sizeof(uint8_t), aCount, fp));
 }
 
-Image* GetGIFImage(const std::string& theFileName)
+static Image* GetGIFImage(PFILE* theFile, int theExpectedWidth, int theExpectedHeight)
 {
 	#define BitSet(byte,bit)  (((byte) & (bit)) == (bit))
 	#define LSBFirstOrder(x,y)  (((y) << 8) | (x))
@@ -290,14 +316,12 @@ Image* GetGIFImage(const std::string& theFileName)
 	Open image file.
 	*/
 
-	std::unique_ptr<PFILE, decltype(&p_fclose)> fp(p_fopen(theFileName.c_str(), "rb"), &p_fclose);
-
-	if (fp == nullptr)
-		return nullptr;
+	std::unique_ptr<PFILE, decltype(&p_fclose)> fp(theFile, &p_fclose);
 	/*
 	Determine if this is a GIF file.
 	*/
-	p_fread(magick, sizeof(uint8_t), 6, fp.get());
+	if (p_fread(magick, sizeof(uint8_t), 6, fp.get()) != 6)
+		return nullptr;
 
 	// a valid GIF file starts with a "GIF87" or "GIF89" signature
 	if (((strncmp((char*)magick, "GIF87", 5) != 0) && (strncmp((char*)magick, "GIF89", 5) != 0)))
@@ -305,8 +329,8 @@ Image* GetGIFImage(const std::string& theFileName)
 
 	global_colors = 0;
 
-	uint16_t pw;  // image width
-	uint16_t ph;  // image height
+	uint16_t pw = 0;  // image width
+	uint16_t ph = 0;  // image height
 
 	// read the 7-byte logical screen descriptor
 	p_fread(&pw, sizeof(short), 1, fp.get());
@@ -407,7 +431,8 @@ Image* GetGIFImage(const std::string& theFileName)
 
 		interlaced = BitSet(flag, 0x40);
 
-		if ((width == 0) || (height == 0))
+		if (width == 0 || height == 0 ||
+			(theExpectedWidth > 0 && (width != theExpectedWidth || height != theExpectedHeight)))
 			return nullptr;
 		if (!BitSet(flag, 0x80))
 		{
@@ -496,8 +521,7 @@ constexpr const int NullCode = -1;
 		/*
 		Initialize GIF data stream decoder.
 		*/
-		p_fread(&data_size, sizeof(uint8_t), 1, fp.get());
-		if (data_size < 2 || data_size > 11)
+		if (p_fread(&data_size, sizeof(uint8_t), 1, fp.get()) != 1 || data_size < 2 || data_size > 8)
 			return nullptr;
 		clear = 1 << data_size;
 		end_of_information = clear + 1;
@@ -522,13 +546,15 @@ constexpr const int NullCode = -1;
 		pass = 0;
 		top_stack = pixel_stack.get();
 
-		uint32_t* aBits = new uint32_t[width * height];
+		auto aBits = std::make_unique_for_overwrite<uint32_t[]>(static_cast<size_t>(width) * height);
+		constexpr int aInterlaceStart[] = {0, 4, 2, 1};
+		constexpr int aInterlaceStep[] = {8, 8, 4, 2};
 
 		uint8_t* c = nullptr;
 
 		for (y = 0; y < (int)height; y++)
 		{
-			uint32_t* q = aBits + offset * width;
+			uint32_t* q = aBits.get() + static_cast<size_t>(offset) * width;
 
 
 
@@ -583,6 +609,8 @@ constexpr const int NullCode = -1;
 					}
 					if (old_code == NullCode)
 					{
+						if (code >= clear)
+							return nullptr;
 						*top_stack++ = suffix[code];
 						old_code = code;
 						first = (uint8_t)code;
@@ -596,6 +624,8 @@ constexpr const int NullCode = -1;
 					}
 					while (code >= clear)
 					{
+						if (code >= available || top_stack >= pixel_stack.get() + MaxStackSize)
+							return nullptr;
 						*top_stack++ = suffix[code];
 						code = prefix[code];
 					}
@@ -622,7 +652,8 @@ constexpr const int NullCode = -1;
 				top_stack--;
 
 				int index = (*top_stack);
-
+				if (index >= colors)
+					return nullptr;
 				*q = colortable[index];
 
 				if (index == opacity)
@@ -632,60 +663,23 @@ constexpr const int NullCode = -1;
 				q++;
 			}
 
+			if (x < width)
+				return nullptr;
 			if (!interlaced)
 				offset++;
 			else
 			{
-				switch (pass)
-				{
-				case 0:
-				default:
-				{
-					offset += 8;
-					if (offset >= height)
-					{
-						pass++;
-						offset = 4;
-					}
-					break;
-				}
-				case 1:
-				{
-					offset += 8;
-					if (offset >= height)
-					{
-						pass++;
-						offset = 2;
-					}
-					break;
-				}
-				case 2:
-				{
-					offset += 4;
-					if (offset >= height)
-					{
-						pass++;
-						offset = 1;
-					}
-					break;
-				}
-				case 3:
-				{
-					offset += 2;
-					break;
-				}
-				}
+				offset += aInterlaceStep[pass];
+				while (offset >= height && pass < 3)
+					offset = aInterlaceStart[++pass];
 			}
-
-			if (x < width)
-				break;
 		}
 
 		Image* anImage = new Image();
 
 		anImage->mWidth = width;
 		anImage->mHeight = height;
-		anImage->mBits.reset(aBits);
+		anImage->mBits = std::move(aBits);
 
 		//TODO: Change for animation crap
 		return anImage;
@@ -1029,12 +1023,8 @@ void jpeg_pak_src (j_decompress_ptr cinfo, PFILE* infile)
 }
 
 
-Image* GetJPEGImage(const std::string& theFileName)
+static Image* GetJPEGImage(PFILE* fp, int theExpectedWidth, int theExpectedHeight)
 {
-	PFILE *fp;
-
-	if ((fp = p_fopen(theFileName.c_str(), "rb")) == nullptr)
-		return nullptr;
 
 	struct jpeg_decompress_struct cinfo{};
 	struct my_error_mgr jerr;
@@ -1061,6 +1051,14 @@ Image* GetJPEGImage(const std::string& theFileName)
 	jpeg_create_decompress(&cinfo);
 	jpeg_pak_src(&cinfo, fp);
 	jpeg_read_header(&cinfo, TRUE);
+	if (theExpectedWidth > 0 &&
+		(cinfo.image_width != static_cast<unsigned>(theExpectedWidth) ||
+		 cinfo.image_height != static_cast<unsigned>(theExpectedHeight)))
+	{
+		jpeg_destroy_decompress(&cinfo);
+		p_fclose(fp);
+		return nullptr;
+	}
 	jpeg_start_decompress(&cinfo);
 	int row_stride = cinfo.output_width * cinfo.output_components;
 
@@ -1120,7 +1118,7 @@ int ImageLib::gAlphaComposeColor = 0xFFFFFF;
 bool ImageLib::gAutoLoadAlpha = true;
 bool ImageLib::gIgnoreJPEG2000Alpha = true;
 
-using ImageLoader = Image* (*)(const std::string&);
+using ImageLoader = Image* (*)(PFILE*, int, int);
 using ImageExtEntry = std::pair<std::string_view, ImageLoader>;
 static constexpr std::array<ImageExtEntry, 4> kImageExts = {
 	ImageExtEntry{ ".png"sv, GetPNGImage },
@@ -1184,8 +1182,15 @@ static Image* TryLoadByExt(const std::string& theBaseName, std::string_view theE
 	{
 		if (theExt.empty() || EqualsIgnoreCase(theExt, aKnownExt))
 		{
-			if (Image* aImage = aLoader(theBaseName + std::string(aKnownExt)))
-				return aImage;
+			const auto aPath = theBaseName + std::string(aKnownExt);
+			if (PFILE* aFile = p_fopen(aPath.c_str(), "rb"))
+			{
+				if (Image* anImage = aLoader(aFile, 0, 0))
+				{
+					anImage->mTextureSource.mRgbPath = PakInterface::NormalizePakPath(aPath);
+					return anImage;
+				}
+			}
 		}
 	}
 	return nullptr;
@@ -1261,14 +1266,281 @@ Image* ImageLib::GetImage(const std::string& theFilename, bool lookForAlphaImage
 	{
 		if (anImage)
 		{
+			if (anImage->mWidth == anAlphaImage->mWidth && anImage->mHeight == anAlphaImage->mHeight)
+				anImage->mTextureSource.mAlphaPath = anAlphaImage->mTextureSource.mRgbPath;
 			ComposeAlpha(anImage, anAlphaImage.get());
 		}
 		else
 		{
 			anImage = anAlphaImage.release();
+			anImage->mTextureSource.mAlphaPath = std::move(anImage->mTextureSource.mRgbPath);
+			anImage->mTextureSource.mRgbPath.clear();
+			anImage->mTextureSource.mAlphaColor = static_cast<uint32_t>(gAlphaComposeColor);
 			ApplyAlphaAsImage(anImage, static_cast<uint32_t>(gAlphaComposeColor));
 		}
 	}
 
 	return anImage;
+}
+
+
+namespace
+{
+using FilePtr = std::unique_ptr<FILE, decltype(&fclose)>;
+
+struct HdEntry
+{
+	long mOffset;
+	uint32_t mSize;
+};
+
+using HdPakIndex = std::unordered_map<std::string, HdEntry, Sexy::CaseInsensitiveHash, Sexy::CaseInsensitiveEqual>;
+using HdDirectoryIndex = std::unordered_map<std::string, std::filesystem::path, Sexy::CaseInsensitiveHash, Sexy::CaseInsensitiveEqual>;
+
+FilePtr gHdPakFile(nullptr, &fclose);
+std::mutex gHdPakMutex;
+HdPakIndex gHdPakIndex;
+HdDirectoryIndex gHdDirectoryIndex;
+
+bool ReadPakBytes(FILE* theFile, void* theData, size_t theSize)
+{
+	if (fread(theData, 1, theSize, theFile) != theSize)
+		return false;
+	for (auto& aByte : std::span{static_cast<uint8_t*>(theData), theSize})
+		aByte ^= 0xF7;
+	return true;
+}
+
+bool IndexHdPak(const std::filesystem::path& thePak)
+{
+	FilePtr aFile(Sexy::OpenDiskFile(thePak, "rb"), &fclose);
+	if (!aFile || fseek(aFile.get(), 0, SEEK_END) != 0)
+		return false;
+	const long aSize = ftell(aFile.get());
+	if (aSize < 9 || aSize > INT_MAX || fseek(aFile.get(), 0, SEEK_SET) != 0)
+		return false;
+
+	uint32_t aHeader[2]{};
+	if (!ReadPakBytes(aFile.get(), aHeader, sizeof(aHeader)) ||
+		Sexy::FromLE32(aHeader[0]) != 0xBAC04AC0 || aHeader[1] != 0)
+		return false;
+
+	HdPakIndex anIndex;
+	long aPayloadSize = 0;
+	for (;;)
+	{
+		uint8_t aFlags, aNameSize;
+		if (!ReadPakBytes(aFile.get(), &aFlags, 1))
+			return false;
+		if (aFlags & 0x80)
+			break;
+		char aName[255];
+		uint32_t anEntrySize;
+		uint64_t aTimestamp;
+		if (!ReadPakBytes(aFile.get(), &aNameSize, 1) || aNameSize == 0 ||
+			!ReadPakBytes(aFile.get(), aName, aNameSize) ||
+			!ReadPakBytes(aFile.get(), &anEntrySize, sizeof(anEntrySize)) ||
+			!ReadPakBytes(aFile.get(), &aTimestamp, sizeof(aTimestamp)))
+			return false;
+		anEntrySize = Sexy::FromLE32(anEntrySize);
+		if (anEntrySize > static_cast<unsigned long>(aSize - aPayloadSize) || anIndex.size() >= 65536)
+			return false;
+		const auto aPath = Sexy::CanonicalizePath(std::string_view(aName, aNameSize));
+		if (!Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
+			!anIndex.try_emplace(aPath, HdEntry{aPayloadSize, anEntrySize}).second)
+			return false;
+		aPayloadSize += anEntrySize;
+	}
+
+	const long anIndexEnd = ftell(aFile.get());
+	if (anIndex.empty() || anIndexEnd < 0 || aPayloadSize != aSize - anIndexEnd)
+		return false;
+	for (auto& [aPath, anEntry] : anIndex)
+		anEntry.mOffset += anIndexEnd;
+	gHdPakFile = std::move(aFile);
+	gHdPakIndex = std::move(anIndex);
+	Sexy::LogInfoLn("[HD] override pak found: {}, indexed {} files", Sexy::PathToU8(thePak), gHdPakIndex.size());
+	return true;
+}
+
+void IndexHdDirectory(const std::filesystem::path& theDir, std::string_view thePrefix = {})
+{
+	namespace fs = std::filesystem;
+	std::error_code anError;
+	if (!fs::is_directory(theDir, anError))
+		return;
+	const auto aPreviousCount = gHdDirectoryIndex.size();
+	for (fs::recursive_directory_iterator anItem(theDir, fs::directory_options::skip_permission_denied, anError), anEnd;
+		!anError && anItem != anEnd; anItem.increment(anError))
+	{
+		std::error_code aStatusError;
+		const std::string anExt = Sexy::PathToU8(anItem->path().extension());
+		if (anItem->is_regular_file(aStatusError) && std::ranges::any_of(kImageExts,
+			[&anExt](const auto& theFormat) { return EqualsIgnoreCase(anExt, theFormat.first); }))
+		{
+			const auto aRelativePath = anItem->path().lexically_relative(theDir);
+			gHdDirectoryIndex.try_emplace(
+				Sexy::CanonicalizePath(std::string(thePrefix) + Sexy::PathToU8(aRelativePath)), anItem->path());
+		}
+	}
+	Sexy::LogInfoLn("[HD] override dir found: {}, indexed {} files", Sexy::PathToU8(theDir),
+		gHdDirectoryIndex.size() - aPreviousCount);
+}
+
+std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, const HdEntry* theEntry,
+	std::string_view theExt, int theWidth, int theHeight)
+{
+	const auto aLoader = std::ranges::find_if(kImageExts,
+		[theExt](const ImageExtEntry& theItem) { return EqualsIgnoreCase(theExt, theItem.first); });
+	if (aLoader == kImageExts.end())
+		return nullptr;
+	constexpr long aMaxEntryBytes = 64 * 1024 * 1024;
+	std::vector<uint8_t> aBytes;
+	if (theEntry)
+	{
+		if (theEntry->mSize == 0 || theEntry->mSize > aMaxEntryBytes)
+			return nullptr;
+		aBytes.resize(theEntry->mSize);
+		// Keep the startup archive open even when Android replaces its directory entry.
+		std::scoped_lock aLock(gHdPakMutex);
+		if (fseek(gHdPakFile.get(), theEntry->mOffset, SEEK_SET) != 0 ||
+			!ReadPakBytes(gHdPakFile.get(), aBytes.data(), aBytes.size()))
+			return nullptr;
+	}
+	else
+	{
+		FilePtr aFile(Sexy::OpenDiskFile(theFileName, "rb"), &fclose);
+		if (!aFile || fseek(aFile.get(), 0, SEEK_END) != 0)
+			return nullptr;
+		const long aSize = ftell(aFile.get());
+		if (aSize <= 0 || aSize > aMaxEntryBytes || fseek(aFile.get(), 0, SEEK_SET) != 0)
+			return nullptr;
+		aBytes.resize(static_cast<size_t>(aSize));
+		if (fread(aBytes.data(), 1, aBytes.size(), aFile.get()) != aBytes.size())
+			return nullptr;
+	}
+
+	auto* aStream = new PFILE{};
+	aStream->mEntryBytes = aBytes;
+	std::unique_ptr<Image> anImage(aLoader->second(aStream, theWidth, theHeight));
+	if (!anImage || anImage->mWidth != theWidth || anImage->mHeight != theHeight)
+		return nullptr;
+	return anImage;
+}
+
+bool HasHdEntry(const std::string& thePath)
+{
+	return !thePath.empty() && (gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
+}
+
+std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, int theHeight, bool theUsePak)
+{
+	const auto aDot = thePath.rfind('.');
+	if (aDot == std::string::npos)
+		return nullptr;
+	const std::string_view anExt = std::string_view(thePath).substr(aDot);
+	if (theUsePak)
+	{
+		if (const auto anEntry = gHdPakIndex.find(thePath); anEntry != gHdPakIndex.end())
+			return DecodeHdEntry({}, &anEntry->second, anExt, theWidth, theHeight);
+	}
+	else if (const auto anEntry = gHdDirectoryIndex.find(thePath); anEntry != gHdDirectoryIndex.end())
+		return DecodeHdEntry(anEntry->second, nullptr, anExt, theWidth, theHeight);
+	return nullptr;
+}
+}
+
+bool ImageLib::InitHdOverrides(bool theEnabled)
+{
+	gHdPakFile.reset();
+	gHdPakIndex.clear();
+	gHdDirectoryIndex.clear();
+	if (!theEnabled)
+		return false;
+
+	std::vector<std::filesystem::path> aRoots{Sexy::PathFromU8(Sexy::GetResourceFolder())};
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+	if (const char* anExternal = SDL_GetAndroidExternalStoragePath())
+		aRoots.push_back(Sexy::PathFromU8(anExternal));
+	if (const char* anInternal = SDL_GetAndroidInternalStoragePath())
+		aRoots.push_back(Sexy::PathFromU8(anInternal));
+#endif
+	for (auto& aRoot : aRoots)
+	{
+		std::error_code anError;
+		aRoot = std::filesystem::weakly_canonical(aRoot.empty() ? "." : aRoot, anError);
+	}
+	for (size_t i = 0; i < aRoots.size(); ++i)
+	{
+		const auto& aRoot = aRoots[i];
+		if (aRoot.empty() || std::find(aRoots.begin(), aRoots.begin() + i, aRoot) != aRoots.begin() + i)
+			continue;
+		if (!gHdPakFile)
+			IndexHdPak(aRoot / "hd.pak");
+		IndexHdDirectory(aRoot / "hd_override");
+	}
+	// The generated Chinese font sheets are fallback assets, not an external HD pack.
+	const bool aHasHdPack = gHdPakFile || !gHdDirectoryIndex.empty();
+	for (size_t i = 0; i < aRoots.size(); ++i)
+	{
+		const auto& aRoot = aRoots[i];
+		if (!aRoot.empty() && std::find(aRoots.begin(), aRoots.begin() + i, aRoot) == aRoots.begin() + i)
+			IndexHdDirectory(aRoot / "data" / "hd-fonts", "data/");
+	}
+	return aHasHdPack;
+}
+
+bool ImageLib::HasHdOverride(const TextureSource& theSource)
+{
+	return (theSource.mRgbPath.empty() ? HasHdEntry(theSource.mAlphaPath) : HasHdEntry(theSource.mRgbPath)) &&
+		(theSource.mAlphaPath.empty() || HasHdEntry(theSource.mAlphaPath));
+}
+
+std::unique_ptr<Image> ImageLib::LoadHdOverride(const TextureSource& theSource, int theWidth, int theHeight)
+{
+	constexpr int aMaxPhysicalPixels = 16 * 1024 * 1024;
+	if (!HasHdOverride(theSource) || theWidth <= 0 || theHeight <= 0 ||
+		static_cast<int64_t>(theWidth) * theHeight > aMaxPhysicalPixels / 4)
+		return nullptr;
+	const int aWidth = theWidth * 2;
+	const int aHeight = theHeight * 2;
+
+	// RGB and mask must be a complete pair from the same source.
+	for (bool usePak : {true, false})
+	{
+		std::unique_ptr<Image> anImage, anAlpha;
+		if (!theSource.mRgbPath.empty())
+		{
+			anImage = DecodeHdImage(theSource.mRgbPath, aWidth, aHeight, usePak);
+			if (!anImage)
+				continue;
+		}
+		if (!theSource.mAlphaPath.empty())
+		{
+			const int anAlphaWidth = (theWidth / theSource.mAlphaCols) * 2;
+			const int anAlphaHeight = (theHeight / theSource.mAlphaRows) * 2;
+			anAlpha = DecodeHdImage(theSource.mAlphaPath, anAlphaWidth, anAlphaHeight, usePak);
+			if (!anAlpha)
+				continue;
+			if (!anImage)
+			{
+				ApplyAlphaAsImage(anAlpha.get(), theSource.mAlphaColor);
+				return anAlpha;
+			}
+			if (theSource.mAlphaCols == 1 && theSource.mAlphaRows == 1)
+				ComposeAlpha(anImage.get(), anAlpha.get());
+			else
+			{
+				for (int y = 0; y < anAlphaHeight * theSource.mAlphaRows; ++y)
+					for (int x = 0; x < anAlphaWidth * theSource.mAlphaCols; ++x)
+					{
+						auto& aPixel = anImage->mBits[y * aWidth + x];
+						const uint32_t anOpacity = anAlpha->mBits[(y % anAlphaHeight) * anAlphaWidth + x % anAlphaWidth];
+						aPixel = (aPixel & 0x00FFFFFF) | ((anOpacity & 0xFF) << 24);
+					}
+			}
+		}
+		return anImage;
+	}
+	return nullptr;
 }

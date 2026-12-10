@@ -42,6 +42,7 @@ class Widget : public WidgetContainer
 public:
 	bool					mVisible;
 	bool					mMouseVisible;
+	bool					mWideScreenOverlay = false;
 	bool					mDisabled;
 	bool					mHasFocus;
 	bool					mIsDown;

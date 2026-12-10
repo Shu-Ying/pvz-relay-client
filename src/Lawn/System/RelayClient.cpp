@@ -763,6 +763,7 @@ struct RelayClient::State
 			RelayCoop::Header header;
 			std::string payload;
 			uint64_t sentGeneration = 0;
+			uint64_t expiresAt = 0;
 		};
 		struct Ack
 		{
@@ -775,7 +776,7 @@ struct RelayClient::State
 		int seat = 0;
 		RelayCoop::Role role = RelayCoop::Role::Solo;
 		std::optional<RelayCoop::Phase> phase;
-		bool boundState = false, sendSnapshot = false, testedLink = false, partnerPauseHeld = false;
+		bool boundState = false, sendSnapshot = false, partnerPauseHeld = false;
 		RelayCoop::PauseState pause;
 		std::optional<Input> pendingInput;
 		std::deque<Input> queuedInputs;
@@ -922,18 +923,23 @@ struct RelayClient::State
 
 	bool QueueCoopInput(std::string payload)
 	{
-		if (coop.role != RelayCoop::Role::P2 || !coop.phase || !coop.generation || coop.queuedInputs.size() >= 16)
+		if (coop.role != RelayCoop::Role::P2 || !coop.phase || !coop.generation ||
+			!coop.control.peer || !coop.control.peer->Active() || coop.queuedInputs.size() >= 16)
 			return false;
 		coop.queuedInputs.push_back({{RelayCoop::Kind::InputCmd, *coop.phase, coop.match, coop.match,
-			coop.revision, coop.generation, coop.nextSequence++}, std::move(payload)});
+			coop.revision, coop.generation, coop.nextSequence++}, std::move(payload), 0, SDL_GetTicks() + 6000});
 		return true;
 	}
 
 	void ApplyCoopInput(const RelayCoop::Header& header, std::string_view payload, RelayCoop::Phase desired, Board* board)
 	{
 		using namespace RelayCoop;
-		if (!header.cmdSeq || header.connGen != coop.partnerGeneration)
+		if (!header.cmdSeq || !header.connGen || header.connGen < coop.partnerGeneration)
 			return;
+		// Only the room service can forward InputCmd to P1, after checking the current P2 connection.
+		// A command from a newer connection can arrive before P1 has recorded its resync notification.
+		if (header.match == coop.match && header.boardEpoch == coop.match)
+			coop.partnerGeneration = header.connGen;
 		auto ack = CoopState::Ack{header.cmdSeq, coop.stateVersion, Result::Unsupported};
 		if (header.match != coop.match || header.boardEpoch != coop.match)
 			ack.result = Result::StaleBoard;
@@ -970,10 +976,15 @@ struct RelayClient::State
 				}
 			}
 			else if (header.kind == Kind::InputCmd && header.phase == Phase::Draft && board &&
-				board->mApp->mSeedChooserScreen && !payload.empty() &&
-				static_cast<InputAction>(payload[0]) == InputAction::VotePerk)
+				board->mApp->mSeedChooserScreen && !payload.empty())
 			{
-				ack.result = board->mApp->mSeedChooserScreen->ApplyCoopPerkVote(payload);
+				auto& chooser = *board->mApp->mSeedChooserScreen;
+				switch (static_cast<InputAction>(payload[0]))
+				{
+				case InputAction::VotePerk: ack.result = chooser.ApplyCoopPerkVote(payload); break;
+				case InputAction::ChooseOpeningPlant: ack.result = chooser.ApplyCoopOpeningPlant(payload); break;
+				default: break;
+				}
 				if (ack.result == Result::Applied)
 					ack.version = ++coop.stateVersion;
 			}
@@ -1018,7 +1029,8 @@ struct RelayClient::State
 			}
 			if (header->kind == Kind::ResyncRequest && header->cmdSeq == 0 && payload.size() == 1)
 			{
-				if (payload[0] == static_cast<char>(Role::P2))
+				if (payload[0] == static_cast<char>(Role::P2) && header->match == coop.match &&
+					header->boardEpoch == coop.match && header->connGen >= coop.partnerGeneration)
 				{
 					coop.partnerGeneration = header->connGen;
 					coop.peerCursor.reset();
@@ -1176,7 +1188,6 @@ struct RelayClient::State
 		{
 			coop.generation = generation;
 			coop.boundState = false;
-			coop.testedLink = false;
 			coop.partnerGeneration = 0;
 			coop.sentHud.clear();
 			coop.nextStarsAt = 0;
@@ -1230,6 +1241,27 @@ struct RelayClient::State
 						app.PlaySpectatorBattleSample(*sample);
 				}
 			}
+		}
+		const auto expireInput = [&](const CoopState::Input& input)
+		{
+			const auto action = static_cast<InputAction>(input.payload[0]);
+			if (action == InputAction::StatsSaved)
+			{
+				if (!coop.savedStatsBatch)
+					coop.savedStatsBatch = ReadLE<uint64_t>(std::string_view(input.payload).substr(1));
+			}
+			else if (action != InputAction::Pause)
+				coop.lastInputReceipt = CoopInputReceipt{action, Result::Expired, input.header.cmdSeq, coop.stateVersion};
+		};
+		if (coop.pendingInput && now >= coop.pendingInput->expiresAt)
+		{
+			expireInput(*coop.pendingInput);
+			coop.pendingInput.reset();
+		}
+		while (!coop.queuedInputs.empty() && now >= coop.queuedInputs.front().expiresAt)
+		{
+			expireInput(coop.queuedInputs.front());
+			coop.queuedInputs.pop_front();
 		}
 		if (!coop.generation || !coop.control.peer)
 			return;
@@ -1309,10 +1341,6 @@ struct RelayClient::State
 				if (QueueCoopInput(std::move(receipt)))
 					coop.savedStatsBatch = 0;
 			}
-			if (!coop.testedLink && !coop.pendingInput && coop.queuedInputs.empty())
-			{
-				coop.testedLink = QueueCoopInput(std::string(1, 0));
-			}
 			if (!coop.pendingInput && !coop.queuedInputs.empty())
 			{
 				coop.pendingInput = std::move(coop.queuedInputs.front());
@@ -1337,8 +1365,8 @@ struct RelayClient::State
 			coop.sentCursor = coop.cursor;
 			coop.nextCursorAt = now + 50;
 		}
-		const bool streamingPhase = coop.phase == Phase::Intro || coop.phase == Phase::Playing ||
-			coop.phase == Phase::Settling || coop.phase == Phase::Transition;
+		const bool setupPreview = coop.phase == Phase::Choosing || coop.phase == Phase::Draft;
+		const bool streamingPhase = coop.phase && *coop.phase >= Phase::Choosing;
 		if (role == Role::P1 && coop.encoder && board && streamingPhase &&
 			coop.frame.peer && coop.frame.peer->Active())
 		{
@@ -1357,7 +1385,8 @@ struct RelayClient::State
 				const uint64_t capUs = static_cast<uint64_t>(
 					std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
 				coop.captureSamplesUs.Add(capUs);
-				board->RecordCoopHotspotSnapshot(seq, now, raw.hotspots);
+				if (!setupPreview)
+					board->RecordCoopHotspotSnapshot(seq, now, raw.hotspots);
 				coop.encoder->Submit(std::move(raw));
 
 				const bool isOnline = !room.serverAddress.empty();
@@ -1374,7 +1403,7 @@ struct RelayClient::State
 					const double lanInterval = 16.0 + (coop.ewmaEncodedBytes / static_cast<double>(MaxFrameBytes)) * 17.0;
 					intervalMs = static_cast<uint64_t>(std::clamp(std::lround(lanInterval), 16L, 33L));
 				}
-				coop.nextCaptureAt = now + intervalMs;
+				coop.nextCaptureAt = now + (setupPreview ? std::max<uint64_t>(intervalMs, 42) : intervalMs);
 			}
 			while (auto ready = coop.encoder->TakeReady())
 			{
@@ -4377,10 +4406,7 @@ void RelayClient::RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, 
 bool RelayClient::SendCoopFrame(std::string_view frame)
 {
 	auto& coop = mState->coop;
-	const bool streamingPhase = coop.phase == RelayCoop::Phase::Intro ||
-		coop.phase == RelayCoop::Phase::Playing ||
-		coop.phase == RelayCoop::Phase::Settling ||
-		coop.phase == RelayCoop::Phase::Transition;
+	const bool streamingPhase = coop.phase && *coop.phase >= RelayCoop::Phase::Choosing;
 	if (coop.role != RelayCoop::Role::P1 || !streamingPhase ||
 		!coop.frame.peer || !coop.frame.peer->Active() || frame.empty() ||
 		frame.size() > RelayCoop::MaxFrameBytes - 20 || coop.publishSequence == UINT32_MAX)
