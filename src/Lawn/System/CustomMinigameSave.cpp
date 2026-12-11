@@ -47,7 +47,8 @@ constexpr std::array<std::string_view, CustomMinigameSave::kNumCustomMinigames> 
 	"snow_skating",
 	"full_pool_driftwood",
 	"random_projectiles",
-	"gargantuar_legion"
+	"gargantuar_legion",
+	"waterway_tracks"
 };
 
 enum class ReadResult { Valid, Missing, Corrupt, Unsupported, IoError };
@@ -357,6 +358,7 @@ int CustomMinigameSave::ModeToSlot(GameMode theGameMode)
 	case GameMode::GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD: return 2;
 	case GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES: return 3;
 	case GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION: return 4;
+	case GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS: return 5;
 	default: return -1;
 	}
 }

@@ -31,6 +31,7 @@
 #include "Resources.h"
 #include "Lawn/LawnCommon.h"
 #include "Lawn/Board.h"
+#include "Lawn/Widget/CoopHudView.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Cutscene.h"
@@ -98,110 +99,12 @@ bool gFastMo = false;
 LawnApp* gLawnApp = nullptr;
 int gSlowMoCounter = 0;
 
-namespace
+bool LawnApp::UsesPanoramicViewport()
 {
-class WideHudPanel final : public Widget
-{
-	LawnApp& mApp;
-	bool mLeft;
-
-	Rect PanelRect() const
-	{
-		const Rect aViewport = mApp.mGLInterface->GetLogicalViewport();
-		const Rect aPanel(mX, mY, mWidth, mHeight);
-		return aPanel.Intersection(aViewport);
-	}
-
-	Rect ButtonRect() const
-	{
-		if (!mLeft || !IMAGE_BUTTON_LEFT || !IMAGE_BUTTON_MIDDLE || !IMAGE_BUTTON_RIGHT ||
-			!IMAGE_BUTTON_DOWN_LEFT || !IMAGE_BUTTON_DOWN_MIDDLE || !IMAGE_BUTTON_DOWN_RIGHT ||
-			!FONT_DWARVENTODCRAFT18GREENINSET || !FONT_DWARVENTODCRAFT18BRIGHTGREENINSET ||
-			mApp.mTitleScreen || mApp.mPlayingDemoBuffer || mApp.mRecordingDemoBuffer)
-			return Rect();
-		if (!CanOpenMenu())
-			return Rect();
-
-		const Rect aPanel = PanelRect();
-		const Rect aContent(aPanel.mX + 24, 24, std::max(0, aPanel.mWidth - 34), BOARD_HEIGHT - 48);
-		const Rect aSafe = aContent.Intersection(mApp.mGLInterface->GetSafeLogicalArea());
-		constexpr int aTouchHeight = 44;
-		const int anEndWidth = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
-		const int aTileWidth = IMAGE_BUTTON_MIDDLE->mWidth;
-		const int aWidth = anEndWidth + (std::min(aSafe.mWidth - 1, 132) - anEndWidth) / aTileWidth * aTileWidth;
-		if (aWidth < 76 || aSafe.mHeight < aTouchHeight || aWidth >= aSafe.mWidth)
-			return Rect();
-
-		return Rect(aSafe.mX - mX + (aSafe.mWidth - aWidth) / 2, aSafe.mY - mY, aWidth, aTouchHeight);
-	}
-
-	bool CanOpenMenu() const
-	{
-		if (mApp.mGameSelector)
-			return true;
-		return mApp.mBoard && mApp.mGameScene == SCENE_PLAYING && mApp.mBoard->CanInteractWithBoardButtons() &&
-			mApp.mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp.mGameMode != GAMEMODE_TREE_OF_WISDOM &&
-			mApp.mGameMode != GAMEMODE_UPSELL && !mApp.mBoard->mMenuButton->mBtnNoDraw;
-	}
-
-public:
-	WideHudPanel(LawnApp& theApp, bool theLeft) : mApp(theApp), mLeft(theLeft)
-	{
-		constexpr int aMaxPad = (GLInterface::MAX_LOGICAL_WIDTH - BOARD_WIDTH) / 2;
-		mWideScreenOverlay = true;
-		mWidgetFlagsMod.mRemoveFlags = WIDGETFLAGS_UPDATE | WIDGETFLAGS_MARK_DIRTY;
-		mMouseVisible = mLeft;
-		mDoFinger = mLeft;
-		mZOrder = -1;
-		Resize(mLeft ? -aMaxPad : BOARD_WIDTH, 0, aMaxPad, BOARD_HEIGHT);
-	}
-
-	bool IsPointVisible(int theX, int theY) override
-	{
-		return ButtonRect().Contains(theX, theY);
-	}
-
-	void Draw(Graphics* g) override
-	{
-		const Rect aPanel = PanelRect();
-		if (aPanel.mWidth == 0)
-			return;
-
-		// Shade toward the physical edge. Keep the solid rail at the join with the lawn.
-		constexpr int aBands = 12;
-		for (int i = 0; i < aBands; ++i)
-		{
-			const int aShade = mLeft ? i : aBands - 1 - i;
-			const int aStart = aPanel.mWidth * i / aBands;
-			const int anEnd = aPanel.mWidth * (i + 1) / aBands;
-			g->SetColor(Color(17 + aShade, 22 + aShade, 19 + aShade / 2));
-			g->FillRect(aPanel.mX - mX + aStart, 0, anEnd - aStart, BOARD_HEIGHT);
-		}
-		g->SetColor(Color(52, 61, 47));
-		g->FillRect(mLeft ? -mX - 1 : 0, 0, 1, BOARD_HEIGHT);
-
-		const Rect aButton = ButtonRect();
-		if (aButton.mWidth == 0)
-			return;
-		const std::string aLabel = mApp.GetString("WIDESCREEN_MENU", "Menu");
-		const int aHeight = IMAGE_BUTTON_LEFT->mHeight;
-		DrawStoneButton(g, aButton.mX, aButton.mY + (aButton.mHeight - aHeight) / 2,
-			aButton.mWidth, aHeight, mIsDown && mIsOver, mIsOver, aLabel);
-	}
-
-	void MouseEnter() override { MarkDirty(); }
-	void MouseLeave() override { MarkDirty(); }
-	void MouseDown(int, int, int) override { MarkDirty(); }
-
-	void MouseUp(int theX, int theY, int theClickCount) override
-	{
-		MarkDirty();
-		if (theClickCount <= 0 || theClickCount == 3 || !IsPointVisible(theX, theY))
-			return;
-		mApp.PlaySample(SOUND_PAUSE);
-		mApp.DoNewOptions(mApp.mGameSelector != nullptr);
-	}
-};
+	if (GetDialog(DIALOG_STORE) || GetDialog(DIALOG_ALMANAC))
+		return false;
+	return mCoopStageWidget || (mBoard && mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN &&
+		mGameMode != GAMEMODE_TREE_OF_WISDOM && mGameMode != GAMEMODE_CHALLENGE_ZOMBIQUARIUM);
 }
 
 static bool HasUnshownAchievements(PlayerInfo* thePlayerInfo)
@@ -336,10 +239,6 @@ LawnApp::~LawnApp()
 		mWidgetManager->RemoveWidget(mCreditScreen.get());
 	}
 
-	for (auto& aPanel : mWideHud)
-		if (aPanel)
-			mWidgetManager->RemoveWidget(aPanel.get());
-
 	// Must die before the definition tables and allocators are freed below.
 	mGameSelector.reset();
 	mEffectSystem.reset();
@@ -470,6 +369,10 @@ void LawnApp::GotFocus()
 
 void LawnApp::LostFocus()
 {
+	if (mBoard)
+		mBoard->ReleaseWaterwayTracks(1);
+	if (mCoopStageWidget)
+		mCoopStageWidget->CancelTrackDrag();
 #if (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__)
 	if (!mCheatKeys && CanPauseNow())
 	{
@@ -480,6 +383,10 @@ void LawnApp::LostFocus()
 
 void LawnApp::ApplicationBackgrounded()
 {
+	if (mBoard)
+		mBoard->ReleaseWaterwayTracks(1);
+	if (mCoopStageWidget)
+		mCoopStageWidget->CancelTrackDrag();
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (mRelay)
 		mRelay->SuspendRoom();
@@ -1860,10 +1767,6 @@ void LawnApp::Init()
 	mTitleScreen->Resize(0, 0, mWidth, mHeight);
 	mWidgetManager->AddWidget(mTitleScreen.get());
 	mWidgetManager->SetFocus(mTitleScreen.get());
-	mWideHud[0] = std::make_unique<WideHudPanel>(*this, true);
-	mWideHud[1] = std::make_unique<WideHudPanel>(*this, false);
-	for (const auto& aPanel : mWideHud)
-		mWidgetManager->AddWidget(aPanel.get());
 
 #ifdef PVZ_DEBUG
 	int aDuration = mTimer.GetDuration();
@@ -2614,24 +2517,32 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	mBoard->mBoardRandSeed = 9467;
 	mBoard->InitLevel();
 	auto aTestSeeds = mAugmentTest.seeds;
+	SeedType aLockedSeed = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD :
+		mBoard->HasLightningNight() ? SEED_PLANTERN : SEED_NONE;
 	if (mBoard->HasGiantTossArenaMutator())
 	{
 		const bool aHasBlover = std::ranges::find(aTestSeeds, SEED_BLOVER) != aTestSeeds.end();
 		const bool aHasUmbrella = std::ranges::find(aTestSeeds, SEED_UMBRELLA) != aTestSeeds.end();
 		const auto aCounter = (aHasBlover == aHasUmbrella ? Rand(2) == 0 : aHasBlover) ? SEED_BLOVER : SEED_UMBRELLA;
 		std::erase(aTestSeeds, aCounter);
-		if (aTestSeeds.size() == SEEDBANK_MAX)
-			aTestSeeds.pop_back();
-		aTestSeeds.push_back(aCounter);
+		if (mBoard->BonusSlotIndex() >= 0)
+			aLockedSeed = aCounter;
+		else
+		{
+			const auto aSlotCount = static_cast<size_t>(mBoard->mSeedBank->mNumPackets);
+			if (aTestSeeds.size() >= aSlotCount)
+				aTestSeeds.resize(aSlotCount - 1);
+			aTestSeeds.push_back(aCounter);
+		}
 	}
-	const bool aReservedFourthSlot = mBoard->HasFullPool() || mBoard->HasFrozenPool();
-	if (aReservedFourthSlot)
-		std::erase(aTestSeeds, mBoard->HasFrozenPool() ? SEED_FLOWERPOT : SEED_LILYPAD);
+	const int aLockedSlot = aLockedSeed == SEED_NONE ? -1 : mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets);
+	if (aLockedSlot >= 0)
+		std::erase(aTestSeeds, aLockedSeed);
 	if (!mBoard->HasConveyorBeltSeedBank())
 	{
 		for (int i = 0; i < static_cast<int>(aTestSeeds.size()); ++i)
 		{
-			const int aSlot = i + (aReservedFourthSlot && i >= 3);
+			const int aSlot = i + (aLockedSlot >= 0 && i >= aLockedSlot);
 			if (aSlot >= mBoard->mSeedBank->mNumPackets)
 				break;
 			const auto aSeed = aTestSeeds[i];
@@ -2643,17 +2554,12 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 			mBoard->mSeedBank->mSeedPackets[aSlot].Activate();
 		}
 	}
-	if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool())
+	if (aLockedSlot >= 0)
 	{
-		const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD : SEED_PLANTERN;
-		auto& aBank = *mBoard->mSeedBank;
-		for (int i = 0; i < aBank.mNumPackets; ++i)
-			if (aBank.mSeedPackets[i].mPacketType == aCounter)
-				aBank.mSeedPackets[i].SetPacketType(SEED_NONE, SEED_NONE);
-		Plant::PreloadPlantResources(aCounter);
-		auto& aLastPacket = aBank.mSeedPackets[mBoard->StageLockedSlot(aBank.mNumPackets)];
-		aLastPacket.SetPacketType(aCounter, SEED_NONE);
-		aLastPacket.Activate();
+		Plant::PreloadPlantResources(aLockedSeed);
+		auto& aPacket = mBoard->mSeedBank->mSeedPackets[aLockedSlot];
+		aPacket.SetPacketType(aLockedSeed, SEED_NONE);
+		aPacket.Activate();
 	}
 	mBoard->ApplyRelayOpeningResources();
 	mBoard->mSodPosition = 1000;
@@ -2745,7 +2651,6 @@ void LawnApp::LoadRelayRoomMatch()
 		mAugmentTestStars = mAugmentTest.stars;
 		mLanAugmentTestNoSeedCooldown = mAugmentTest.noSeedCooldown;
 		mRelayOwnedSeeds = mAugmentTest.seeds;
-		ApplyAugmentTestPerks();
 	}
 
 	mGameMode = GAMEMODE_ADVENTURE;
@@ -2753,6 +2658,8 @@ void LawnApp::LoadRelayRoomMatch()
 	mGameScene = SCENE_LEVEL_INTRO;
 	MakeNewBoard();
 	mRelay->NotifyBoardRebuilt();
+	if (IsLanAugmentTest())
+		ApplyAugmentTestPerks();
 	mBoard->InitLevel();
 	mBoard->mSodPosition = 1000;
 	mBoard->mSunMoney = 0;
@@ -2760,9 +2667,18 @@ void LawnApp::LoadRelayRoomMatch()
 	const auto aMenuLabel = aRoom.self == aRoom.host && aRoom.serverAddress.empty()
 		? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 		: GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
-	const int aMenuWidth = GetStoneButtonWidth(mBoard->IsCoopHost() ? 126 : 158, aMenuLabel);
-	mBoard->mMenuButton->SetLabel(aMenuLabel);
-	mBoard->mMenuButton->Resize(mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
+	if (mBoard->IsCoopHost())
+	{
+		const auto menu = CoopHudView::MenuRect(*this);
+		mBoard->mMenuButton->SetLabel("[MENU_BUTTON]");
+		mBoard->mMenuButton->Resize(menu.mX, menu.mY, menu.mWidth, menu.mHeight);
+	}
+	else
+	{
+		const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
+		mBoard->mMenuButton->SetLabel(aMenuLabel);
+		mBoard->mMenuButton->Resize(mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
+	}
 	mBoard->mCutScene->PreloadResources();
 	mRelayMowersGranted = false;
 }
@@ -3786,7 +3702,7 @@ bool LawnApp::CanSpawnYetis()
 bool LawnApp::IsCustomMinigame(GameMode theGameMode)
 {
 	return theGameMode >= GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN &&
-		theGameMode <= GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION;
+		theGameMode <= GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS;
 }
 
 std::string LawnApp::GetChallengeDisplayName(GameMode theGameMode)
@@ -3803,6 +3719,8 @@ std::string LawnApp::GetChallengeDisplayName(GameMode theGameMode)
 		return GetString("CUSTOM_MINIGAME_RANDOM_PROJECTILES", "Random Projectiles");
 	case GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION:
 		return GetString("CUSTOM_MINIGAME_GARGANTUAR_LEGION", "Gargantuar Legion");
+	case GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS:
+		return GetString("CUSTOM_MINIGAME_WATERWAY_TRACKS", "Waterway Switch");
 	default:
 		break;
 	}

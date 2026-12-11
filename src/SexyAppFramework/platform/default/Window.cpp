@@ -59,6 +59,10 @@ void SexyAppBase::MakeWindow()
 
 		int aWindowWidth = mWidth;
 		int aWindowHeight = mHeight;
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+		SDL_Rect aDefaultWorkArea{};
+		bool aCenterDefaultWindow = false;
+#endif
 		if (mWindowedWidth > 0 && mWindowedHeight > 0)
 		{
 			SDL_Rect aWorkArea{};
@@ -68,6 +72,34 @@ void SexyAppBase::MakeWindow()
 				aWindowHeight = std::min(mWindowedHeight, aWorkArea.h);
 			}
 		}
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+		else if (mIsWindowed)
+		{
+			aWindowWidth = 1280;
+			aWindowHeight = 720;
+
+			float aMouseX = 0;
+			float aMouseY = 0;
+			SDL_GetGlobalMouseState(&aMouseX, &aMouseY);
+			const SDL_Point aMousePosition{static_cast<int>(aMouseX), static_cast<int>(aMouseY)};
+			SDL_DisplayID aDisplay = SDL_GetDisplayForPoint(&aMousePosition);
+			if (!aDisplay)
+				aDisplay = SDL_GetPrimaryDisplay();
+
+			aCenterDefaultWindow = SDL_GetDisplayUsableBounds(aDisplay, &aDefaultWorkArea)
+				&& aDefaultWorkArea.w > 0 && aDefaultWorkArea.h > 0;
+			if (aCenterDefaultWindow && (aWindowWidth > aDefaultWorkArea.w * 90LL / 100
+				|| aWindowHeight > aDefaultWorkArea.h * 90LL / 100))
+			{
+				constexpr int aWidthRatio = 16;
+				constexpr int aHeightRatio = 9;
+				const auto aScale = std::max(1LL, std::min(aDefaultWorkArea.w * 85LL / (100 * aWidthRatio),
+					aDefaultWorkArea.h * 85LL / (100 * aHeightRatio)));
+				aWindowWidth = static_cast<int>(aScale * aWidthRatio);
+				aWindowHeight = static_cast<int>(aScale * aHeightRatio);
+			}
+		}
+#endif
 
 		// Try OpenGL ES 2.0 first (Linux, most Windows drivers, ANGLE, etc.)
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
@@ -115,6 +147,12 @@ void SexyAppBase::MakeWindow()
 			}
 
 			gDesktopGLFallback = true;
+		}
+
+		if (aCenterDefaultWindow)
+		{
+			SDL_SetWindowPosition(window.get(), aDefaultWorkArea.x + (aDefaultWorkArea.w - aWindowWidth) / 2,
+				aDefaultWorkArea.y + (aDefaultWorkArea.h - aWindowHeight) / 2);
 		}
 #endif
 

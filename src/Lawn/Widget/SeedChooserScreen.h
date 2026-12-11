@@ -102,6 +102,7 @@ private:
 	std::vector<SeedType> mRelayOwnedSeeds;
 	SeedType mRelayLockedSeed = SEED_NONE;
 	void PlaceRelayLockedSeed();
+	void RefreshBottomlessPocket();
 	int mRelayPressedOption = -1;
 	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;
@@ -187,6 +188,9 @@ public:
 	bool         SeedNotAllowedToPick(SeedType theSeedType);
 	bool         SeedNotAllowedDuringTrial(SeedType theSeedType);
 	void                    Draw(Graphics* g) override;
+	bool                    WantsWideMouse(int x, int y) override;
+	void                    UpdateTopHudLayout();
+	int                     mMenuSlideOffset = 0;
 	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
 	RelayCoop::Result       ApplyCoopPerkVote(std::string_view thePayload);
 	RelayCoop::Result       ApplyCoopLoadoutInput(std::string_view thePayload);
@@ -194,6 +198,10 @@ public:
 	static Sexy::Rect       RelayDraftCardRect(int theWidth, int theCount, int theIndex);
 	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
 	static void             DrawSeedChooserBackground(Graphics* g, bool theHasImitater);
+	static void             DrawTransmutationCards(Graphics* g, LawnApp& app, int width,
+		const RelayPerkDefinition& selected, RelayPerkQuality quality,
+		std::span<const RelayPerkState::HeldPerk> rewards, int ticks);
+	static constexpr int TransmutationAnimationTicks = 42;
 	static void             DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Sexy::Rect& theRect,
 		const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked);
 	uint32_t                CoopVoteRevision() const;

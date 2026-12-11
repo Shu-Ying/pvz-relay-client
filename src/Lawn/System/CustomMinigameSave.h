@@ -31,7 +31,7 @@
 class CustomMinigameSave
 {
 public:
-	static constexpr size_t kNumCustomMinigames = 5;
+	static constexpr size_t kNumCustomMinigames = 6;
 
 	void Load(const std::filesystem::path& thePath);
 	void Save();

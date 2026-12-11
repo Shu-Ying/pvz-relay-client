@@ -110,7 +110,9 @@ public:
 };
 
 void				    SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float theOffsetX, float theOffsetY, float theScale);
-void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0, int theCostOverride = -1, bool theMagazineTexture = false, bool theFreeSeedDrop = false);
+void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0, int theCostOverride = -1, bool theMagazineTexture = false, bool theFreeSeedDrop = false, bool theUseLocalBoardArt = true, int thePocketTick = -1, bool thePocketDim = false);
+inline constexpr int PocketSlotLightPeriodTicks = 450;
+void DrawPocketSlotLight(Graphics* g, int x, int y, int theTick, bool theDim);
 
 
 void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick, bool chosen, bool slotMachine, bool jackpot = false);

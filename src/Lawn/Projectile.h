@@ -35,7 +35,7 @@ class Zombie;
 
 enum class ReflectedProjectileKind : int32_t
 {
-	None, Normal, Cold, Fire, Poison, Shock, Ground, GroundFire, Frost
+	None, Normal, Cold, Fire, Poison, Shock
 };
 
 // Shared forward speed for straight projectiles; puff lifetime extensions
@@ -169,10 +169,6 @@ public:
 	std::array<ZombieID, PeaBarrageRules::MaxPierces + 1> mBarrageHitIds{};
 	ReflectedProjectileKind  mReflectedKind = ReflectedProjectileKind::None;
 	bool                    mReflectedFromAlly = false;
-	int32_t                 mReflectionHitsLeft = 0;
-	std::array<uint32_t, 16> mReflectionHitIds{};
-	uint32_t                mReflectionZombieHitSlots = 0;
-	uint32_t                mReflectionPumpkinColumns = 0;
 	bool                    IsBarragePea() const { return mBarrageHitsLeft > 0; }
 	void                    ConfigurePeaBarrage();
 	void                    RefreshPeaBarrage();
@@ -203,9 +199,8 @@ public:
 	void                    UpdateMotion();
 	void                    UpdateFlightStep();
 	bool                    IsReflected() const { return mReflectedKind != ReflectedProjectileKind::None; }
-	bool                    IsReflectedGround() const { return mReflectedKind >= ReflectedProjectileKind::Ground; }
-	bool                    IsReflectedFrost() const { return mReflectedKind == ReflectedProjectileKind::Frost; }
 	bool                    HasDirectProjectilePath() const;
+	bool                    HitsDoorFromFront(const Zombie& theZombie) const;
 	bool                    CanReflectFromDoor(const Zombie& theZombie) const;
 	void                    ReflectFromDoor(Zombie& theZombie) const;
 	void                    UpdateReflected();

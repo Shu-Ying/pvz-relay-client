@@ -35,6 +35,7 @@
 #include "../../Lawn/Plant.h"
 #include "../ToolTipWidget.h"
 #include "SeedChooserScreen.h"
+#include "CoopHudView.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
 #include "../System/RelayClient.h"
@@ -45,6 +46,8 @@
 #include "misc/MTRand.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "widget/WidgetManager.h"
+#include "graphics/GLInterface.h"
+#include "graphics/GLImage.h"
 #include <algorithm>
 #include <format>
 #include <vector>
@@ -54,7 +57,8 @@ namespace
 constexpr int RelayOpeningFooter = 4;
 constexpr int TransmutationCollapseTicks = 18;
 constexpr int TransmutationRevealTicks = 24;
-constexpr int TransmutationDuration = TransmutationCollapseTicks + TransmutationRevealTicks;
+constexpr int TransmutationDuration = SeedChooserScreen::TransmutationAnimationTicks;
+static_assert(TransmutationDuration == TransmutationCollapseTicks + TransmutationRevealTicks);
 constexpr int RelayOpeningRefreshFirst = 5;
 constexpr SeedType RelayStarterSeeds[] = {SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT, SEED_POTATOMINE};
 constexpr size_t RelayOpeningPlantPicks = 4;
@@ -357,9 +361,18 @@ SeedChooserScreen::SeedChooserScreen()
 		const auto aMenuLabel = aRoom.self == aRoom.host && aRoom.serverAddress.empty()
 			? mApp->GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 			: mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room");
-		const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
-		mMenuButton->SetLabel(aMenuLabel);
-		mMenuButton->Resize(mApp->mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
+		if (mBoard->IsCoopHost())
+		{
+			const auto menu = CoopHudView::MenuRect(*mApp);
+			mMenuButton->SetLabel("[MENU_BUTTON]");
+			mMenuButton->Resize(menu.mX, menu.mY, menu.mWidth, menu.mHeight);
+		}
+		else
+		{
+			const int aMenuWidth = GetStoneButtonWidth(158, aMenuLabel);
+			mMenuButton->SetLabel(aMenuLabel);
+			mMenuButton->Resize(mApp->mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
+		}
 		InitRelayOpening();
 	}
 	else if (mApp->IsAdventureMode() && !mApp->IsFirstTimeAdventureMode())
@@ -390,7 +403,10 @@ void SeedChooserScreen::InitRelayOpening()
 		const auto aSelf = std::ranges::find(aRoom.members, aRoom.self, &RelayClient::RoomMember::seat);
 		if (aSelf != aRoom.members.end() && !aSelf->loadoutCards.empty())
 		{
-			const auto aPrevious = aSelf->loadoutCards.back().first;
+			const auto aLast = aSelf->loadoutCards.size() - 1;
+			const auto aCardIndex = mBoard->BonusSlotIndex() >= 0
+				? std::min(static_cast<size_t>(mBoard->StageLockedSlot(aSelf->loadoutSlots)), aLast) : aLast;
+			const auto aPrevious = aSelf->loadoutCards[aCardIndex].first;
 			if (aPrevious == SEED_BLOVER || aPrevious == SEED_UMBRELLA)
 				mRelayLockedSeed = aPrevious;
 		}
@@ -421,6 +437,12 @@ void SeedChooserScreen::InitRelayOpening()
 			mRelayPlantPool.push_back(aSeed);
 	}
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
+	if (mBoard->IsCoopHost() && mRelayPlantPicksRemaining > 0 && !mRelayPlantPool.empty())
+	{
+		++mCoopVoteRevision;
+		mCoopVotes.fill(-1);
+		mCoopVoteDeadline = SDL_GetTicks() + 20000;
+	}
 	if (mRelayPlantPicksRemaining <= 0 || mRelayPlantPool.empty())
 	{
 		mRelayOpeningStage = RelayOpeningStage::Perk;
@@ -529,12 +551,20 @@ uint32_t SeedChooserScreen::CoopVoteRevision() const
 
 void SeedChooserScreen::FillCoopVoteHud(RelayCoop::DualHudState& theHud) const
 {
-	if (!mCoopVoteDeadline || mRelayOpeningStage != RelayOpeningStage::Perk)
+	if (!mCoopVoteDeadline || (mRelayOpeningStage != RelayOpeningStage::Perk && mRelayOpeningStage != RelayOpeningStage::Plant))
 		return;
 	theHud.voteRevision = CoopVoteRevision();
 	theHud.voteRemainingMs = static_cast<uint32_t>(mCoopVoteDeadline - std::min<uint64_t>(mCoopVoteDeadline, SDL_GetTicks()));
 	theHud.p1Vote = static_cast<uint8_t>(mCoopVotes[0]);
 	theHud.p2Vote = static_cast<uint8_t>(mCoopVotes[1]);
+	if (mRelayOpeningStage == RelayOpeningStage::Plant)
+	{
+		theHud.plantRound = mRelayPlantPicksTotal - mRelayPlantPicksRemaining + 1;
+		theHud.plantRounds = mRelayPlantPicksTotal;
+		for (const auto seed : std::span(mRelayPlantOptions).first(RelayOpeningOptionCount()))
+			theHud.plantOptions.push_back(static_cast<uint8_t>(seed));
+		return;
+	}
 	for (const auto* option : mRelayPerkOptions)
 		if (option)
 			theHud.voteOptions.emplace_back(option->id);
@@ -560,21 +590,21 @@ RelayCoop::Result SeedChooserScreen::ApplyCoopPerkVote(std::string_view thePaylo
 RelayCoop::Result SeedChooserScreen::ApplyCoopOpeningPlant(std::string_view thePayload)
 {
 	using RelayCoop::Result;
-	if (thePayload.size() != 3)
+	if (thePayload.size() != 6)
 		return Result::Unsupported;
-	const int round = mRelayPlantPicksTotal - mRelayPlantPicksRemaining + 1;
-	if (!mBoard->IsCoopHost() || mRelayOpeningStage != RelayOpeningStage::Plant ||
-		static_cast<uint8_t>(thePayload[1]) != round || mApp->IsLeavingRelayRoom())
+	if (!mBoard->IsCoopHost() || mRelayOpeningStage != RelayOpeningStage::Plant || !mCoopVoteDeadline ||
+		RelayCoop::ReadLE<uint32_t>(thePayload.substr(1)) != CoopVoteRevision() || SDL_GetTicks() >= mCoopVoteDeadline ||
+		mApp->IsLeavingRelayRoom())
 		return Result::StalePhase;
 
-	const auto seed = static_cast<SeedType>(static_cast<uint8_t>(thePayload[2]));
-	const auto options = std::span(mRelayPlantOptions).first(RelayOpeningOptionCount());
-	if (std::ranges::find(options, seed) == options.end())
+	const auto option = static_cast<uint8_t>(thePayload[5]);
+	if (option >= RelayOpeningOptionCount())
 		return Result::InvalidTarget;
 
 	mRelayPressedOption = -1;
 	mApp->PlaySample(SOUND_TAP);
-	AddRelayOpeningPlant(seed);
+	mCoopVotes[1] = option;
+	ResolveCoopVote(false);
 	MarkDirty();
 	return Result::Applied;
 }
@@ -588,6 +618,11 @@ void SeedChooserScreen::ResolveCoopVote(bool theDeadline)
 		return;
 
 	mCoopVoteDeadline = 0;
+	if (mRelayOpeningStage == RelayOpeningStage::Plant)
+	{
+		AddRelayOpeningPlant(mRelayPlantOptions[winner]);
+		return;
+	}
 	mRelaySelectedPerk = mRelayPerkOptions[winner];
 	FinishRelayAugment(RelayClient::AugmentStatus::Selected);
 }
@@ -676,13 +711,17 @@ void SeedChooserScreen::FinishRelayAugment(RelayClient::AugmentStatus theStatus)
 	if (mRelaySelectedPerk && mRelaySelectedPerk->effect == RelayPerkEffect::Transmutation)
 	{
 		mTransmutationRewards = mApp->ResolveTransmutation(*mRelaySelectedPerk, mRelayPerkQuality, mRelayOwnedSeeds);
+		RefreshBottomlessPocket();
 		mTransmutationTicks = 0;
 		QueueRelayAugment(theStatus);
 		return;
 	}
 	QueueRelayAugment(theStatus);
 	if (mRelaySelectedPerk)
+	{
 		mApp->AddRelayPerk(*mRelaySelectedPerk, mRelayPerkQuality);
+		RefreshBottomlessPocket();
+	}
 	AdvanceRelayAugment();
 }
 
@@ -719,6 +758,12 @@ void SeedChooserScreen::AddRelayOpeningPlant(SeedType theSeed)
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
 	mRelayRefreshSaveFailed = false;
 	mRelayOpeningStage = RelayOpeningStage::Plant;
+	if (mBoard->IsCoopHost())
+	{
+		++mCoopVoteRevision;
+		mCoopVotes.fill(-1);
+		mCoopVoteDeadline = SDL_GetTicks() + 20000;
+	}
 }
 
 void SeedChooserScreen::PlaceRelayLockedSeed()
@@ -732,8 +777,31 @@ void SeedChooserScreen::PlaceRelayLockedSeed()
 	++mSeedsInBank;
 }
 
+void SeedChooserScreen::RefreshBottomlessPocket()
+{
+	if (mApp->mRelay->GetRoom().phase != 'C' || !mBoard->ActivateBottomlessPocket())
+		return;
+	mBoard->mSeedBank->UpdateWidth();
+	for (auto& aCard : std::span(mChosenSeeds).first(NUM_SEEDS_IN_CHOOSER))
+	{
+		if (aCard.mSeedState == SEED_IN_BANK)
+			GetSeedPositionInBank(aCard.mSeedIndexInBank, aCard.mX, aCard.mY);
+		else if (aCard.mSeedState == SEED_FLYING_TO_BANK)
+			GetSeedPositionInBank(aCard.mSeedIndexInBank, aCard.mEndX, aCard.mEndY);
+	}
+	if (mBoard->IsCoopHost() && mRelayOpeningStage == RelayOpeningStage::Equip)
+	{
+		const int anOwner = mBoard->BonusSlotIndex() % 2;
+		mCoopReadyMask &= ~(1 << anOwner);
+		++mCoopLoadoutRevision;
+	}
+	mRelayLoadoutSendAt = 0;
+	MarkDirty();
+}
+
 void SeedChooserScreen::BeginRelayLoadout()
 {
+	RefreshBottomlessPocket();
 	SeedBank& aBank = *mBoard->mSeedBank;
 	const bool aLockedSeed = mRelayLockedSeed != SEED_NONE;
 	const bool aTemporarySeed = aLockedSeed && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end();
@@ -909,9 +977,14 @@ void SeedChooserScreen::FillCoopLoadoutHud(RelayCoop::DualHudState& theHud)
 	for (auto& slot : theHud.slots)
 	{
 		const auto seed = FindSeedInBank(slot.slotId);
+		const auto imitater = seed == SEED_IMITATER ? mChosenSeeds[seed].mImitaterType : SEED_NONE;
 		slot.seed = static_cast<uint8_t>(seed);
-		slot.imitater = static_cast<uint8_t>(seed == SEED_IMITATER ? mChosenSeeds[seed].mImitaterType : SEED_NONE);
-		slot.flags = seed != SEED_NONE && seed == mRelayLockedSeed ? 8 : 0;
+		slot.imitater = static_cast<uint8_t>(imitater);
+		if (seed == SEED_NONE)
+			continue;
+		slot.price = static_cast<uint16_t>(std::clamp(mBoard->GetCurrentPlantCost(seed, imitater), 0, 65535));
+		slot.flags = 1 | (seed == mRelayLockedSeed ? 8 : 0) |
+			(std::clamp(mBoard->CoopStarLevel(seed, slot.owner == RelayCoop::Role::P2), 0, 3) << 4);
 	}
 }
 
@@ -1127,6 +1200,11 @@ void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 	else
 	{
 		mRelayPlantOptions[theIndex] = aReplacementSeed;
+		if (mCoopVoteDeadline)
+		{
+			++mCoopVoteRevision;
+			mCoopVotes.fill(-1);
+		}
 		auto& aCount = mRelayPlantRefreshCounts[theIndex];
 		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayRefreshCosts) - 1));
 	}
@@ -1178,6 +1256,15 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	case RelayOpeningStage::Plant:
 		if (aFooter)
 			break;
+		if (mBoard->IsCoopHost())
+		{
+			if (mCoopVoteDeadline && SDL_GetTicks() < mCoopVoteDeadline)
+			{
+				mCoopVotes[0] = theOption;
+				ResolveCoopVote(false);
+			}
+			break;
+		}
 		AddRelayOpeningPlant(mRelayPlantOptions[theOption]);
 		break;
 	case RelayOpeningStage::EnemyVote:
@@ -1188,36 +1275,43 @@ void SeedChooserScreen::ChooseRelayOpeningOption(int theOption)
 	MarkDirty();
 }
 
-void SeedChooserScreen::DrawTransmutation(Graphics* g)
+void SeedChooserScreen::DrawTransmutationCards(Graphics* g, LawnApp& app, int width,
+	const RelayPerkDefinition& selected, RelayPerkQuality quality,
+	std::span<const RelayPerkState::HeldPerk> rewards, int ticks)
 {
-	const bool aCollapsing = mTransmutationTicks < TransmutationCollapseTicks;
-	const int aCount = aCollapsing ? 1 : static_cast<int>(mTransmutationRewards.size());
+	const bool aCollapsing = ticks < TransmutationCollapseTicks;
+	const int aCount = aCollapsing ? 1 : static_cast<int>(rewards.size());
 	const auto aTitle = aCollapsing
-		? mApp->GetString("RELAY_PERK_TRANSMUTATION_NAME", "Transmutation")
-		: mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
-	PvzpDrawString(g, aTitle, mWidth / 2, 151, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 246, 207), DS_ALIGN_CENTER);
+		? app.GetString("RELAY_PERK_TRANSMUTATION_NAME", "Transmutation")
+		: app.GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
+	PvzpDrawString(g, aTitle, width / 2, 151, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 246, 207), DS_ALIGN_CENTER);
 	for (int i = 0; i < aCount; ++i)
 	{
-		const auto aRect = RelayDraftCardRect(mWidth, aCount, i);
+		const auto aRect = RelayDraftCardRect(width, aCount, i);
 		const int aWidth = aCollapsing
-			? aRect.mWidth * (TransmutationCollapseTicks - mTransmutationTicks) / TransmutationCollapseTicks
-			: aRect.mWidth * (mTransmutationTicks - TransmutationCollapseTicks) / TransmutationRevealTicks;
+			? aRect.mWidth * (TransmutationCollapseTicks - ticks) / TransmutationCollapseTicks
+			: aRect.mWidth * (ticks - TransmutationCollapseTicks) / TransmutationRevealTicks;
 		const int aCenter = aRect.mX + aRect.mWidth / 2;
 		if (aWidth > 0)
 		{
 			Graphics aCard(*g);
 			aCard.ClipRect(aCenter - aWidth / 2, aRect.mY, aWidth, aRect.mHeight);
-			const auto& aPerk = aCollapsing ? *mRelaySelectedPerk : *mTransmutationRewards[i].definition;
-			const auto aQuality = aCollapsing ? mRelayPerkQuality : mTransmutationRewards[i].quality;
-			DrawRelayAugmentCard(&aCard, mApp, aRect, aPerk, aQuality, false, true);
+			const auto& aPerk = aCollapsing ? selected : *rewards[i].definition;
+			const auto aQuality = aCollapsing ? quality : rewards[i].quality;
+			DrawRelayAugmentCard(&aCard, &app, aRect, aPerk, aQuality, false, true);
 		}
-		const int aFlash = std::abs(mTransmutationTicks - TransmutationCollapseTicks);
+		const int aFlash = std::abs(ticks - TransmutationCollapseTicks);
 		if (aFlash < 8)
 		{
 			g->SetColor(Color(244, 208, 255, (8 - aFlash) * 22));
 			g->FillRect(aCenter - 2, aRect.mY, 4, aRect.mHeight);
 		}
 	}
+}
+
+void SeedChooserScreen::DrawTransmutation(Graphics* g)
+{
+	DrawTransmutationCards(g, *mApp, mWidth, *mRelaySelectedPerk, mRelayPerkQuality, mTransmutationRewards, mTransmutationTicks);
 	if (mTransmutationTicks >= TransmutationDuration)
 	{
 		const auto aRect = RelayOpeningFooterRect(mWidth);
@@ -1289,6 +1383,12 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		{
 			const SeedType aSeed = mRelayPlantOptions[i];
 			AwardScreen::DrawPlantRewardCard(g, aCard, aSeed);
+			if (mCoopVoteDeadline)
+			{
+				const auto votes = std::string(mCoopVotes[0] == i ? "1P " : "") + (mCoopVotes[1] == i ? "2P" : "");
+				PvzpDrawString(g, votes, aCard.mX + aCard.mWidth / 2, aCard.mY + aCard.mHeight - 10,
+					FONT_BRIANNETOD16, aText, DS_ALIGN_CENTER);
+			}
 			if (aHovered == i)
 			{
 				g->SetColor(mRelayPressedOption == i ? Color(255, 249, 208) : Color(230, 194, 120));
@@ -1439,12 +1539,12 @@ void SeedChooserScreen::GetSeedPositionInChooser(int theIndex, int& x, int& y)
 	if (mApp->IsRelayRoomMatch() && theIndex != SEED_IMITATER)
 	{
 		const auto rect = RelaySeedRect(static_cast<SeedType>(theIndex));
-		x = rect.mX;
+		x = rect.mX + (mBoard->IsCoopHost() ? CoopHudView::GetLayout(*mApp).coopX : 0);
 		y = rect.mY;
 	}
 	else if (theIndex == SEED_IMITATER)
 	{
-		x = mImitaterButton->mX;
+		x = 464 + (mBoard->IsCoopHost() ? CoopHudView::GetLayout(*mApp).coopX : 0);
 		y = mImitaterButton->mY;
 	}
 	else
@@ -1466,7 +1566,7 @@ void SeedChooserScreen::GetSeedPositionInChooser(int theIndex, int& x, int& y)
 
 void SeedChooserScreen::GetSeedPositionInBank(int theIndex, int& x, int& y)
 {
-	x = mBoard->mSeedBank->mX - mX + mBoard->GetSeedPacketPositionX(theIndex);
+	x = mBoard->GetSeedBankHudX() - mX + mBoard->GetSeedPacketPositionX(theIndex);
 	y = mBoard->mSeedBank->mY - mY + 8;
 }
 
@@ -1545,7 +1645,9 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
 	const auto& aCards = theMember.loadoutCards;
 	const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
-	const int aLockSlot = mBoard->StageLockedSlot(theMember.loadoutSlots);
+	const int aBonusSlot = theMember.loadoutSlots > 0 && mBoard->CanOfferBottomlessPocket() &&
+		theMember.heldAugments.HasEffect(RelayPerkEffect::BottomlessPocket, SEED_NONE) ? theMember.loadoutSlots - 1 : -1;
+	const int aLockSlot = mBoard->StageLockedSlot(theMember.loadoutSlots, aBonusSlot, theMember.coopPartner.has_value());
 	const auto aLockCard = std::ranges::find_if(aCards, [this](const auto& card) {
 		return mBoard->IsStageLockedSeed(card.first);
 	});
@@ -1567,12 +1669,17 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 		if (static_cast<size_t>(aCardIndex) < aCards.size())
 		{
 			const auto [aSeed, anImitater] = aCards[aCardIndex];
-			DrawSeedPacket(g, x, 8, aSeed, anImitater, 0, 255, true, false, 0, -1, aMagazine);
+			DrawSeedPacket(g, x, 8, aSeed, anImitater, 0, 255, true, false, 0, -1, aMagazine, false, true,
+				i == aBonusSlot ? static_cast<int>(anEffectTick) : -1);
 			if (aMagazine)
 				DrawMagazineDetails(g, x, 8, anEffectTick, 0, 0, 0);
 		}
 		else if (!aMagazine)
+		{
 			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, x, 8);
+			if (i == aBonusSlot)
+				DrawPocketSlotLight(g, x, 8, static_cast<int>(anEffectTick), true);
+		}
 		const bool aReservedSlot = (mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight()) && i == aLockSlot;
 		const bool aSlotMachine = !aReservedSlot && theMember.heldAugments.SlotMachineBonus(i).slotCount > 0;
 		DrawRelaySeedPacketEffects(g, x, 8, anEffectTick, false, aSlotMachine, false);
@@ -1837,10 +1944,58 @@ void SeedChooserScreen::DrawEnemyHexLoadoutFade(Graphics* g)
 	g->FillFullScreenRect(Rect(0, 0, mWidth, mHeight));
 }
 
+void SeedChooserScreen::UpdateTopHudLayout()
+{
+	const auto layout = CoopHudView::GetLayout(*mApp);
+	mMenuButton->mX = layout.RightAnchor(BOARD_WIDTH - 2) - mMenuButton->mWidth;
+	mMenuButton->mY = mBoard->GetTopHudMenuY(mMenuButton->mWidth) + mMenuSlideOffset;
+	if (mBoard->IsCoopHost())
+	{
+		mImitaterButton->mX = 464 + layout.coopX;
+		if (mRelayOpeningStage == RelayOpeningStage::Equip)
+			mStartButton->mX = CoopHudView::ChoosingReadyRect(layout).mX;
+	}
+}
+
+bool SeedChooserScreen::WantsWideMouse(int x, int y)
+{
+	const auto layout = CoopHudView::GetLayout(*mApp);
+	if (!layout.IsWide())
+		return false;
+	UpdateTopHudLayout();
+	if (!mMenuButton->mBtnNoDraw &&
+		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY))
+		return true;
+	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y, mRelayWatchedMember))
+		return true;
+	const int globalX = x + mX;
+	if (globalX >= 0)
+		return false;
+	if (mBoard->IsCoopHost())
+		return mRelayOpeningStage == RelayOpeningStage::Equip && globalX >= layout.coopX && y >= 0 && y < BOARD_HEIGHT;
+	if (!mBoard->mCutScene->mSeedChoosing || mBoard->mSeedBank->mNumPackets == 0)
+		return false;
+	int firstX, firstY, lastX, lastY;
+	GetSeedPositionInBank(0, firstX, firstY);
+	GetSeedPositionInBank(mBoard->mSeedBank->mNumPackets - 1, lastX, lastY);
+	return Rect(firstX, firstY, lastX - firstX + SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT).Contains(x, y);
+}
+
 void SeedChooserScreen::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(DIALOG_STORE) || mApp->GetDialog(DIALOG_ALMANAC))
 		return;
+	UpdateTopHudLayout();
+
+	Graphics hudGraphics(*g);
+	std::optional<GLInterface::ScopedScreenClip> hudClip;
+	if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
+		g->mDestImage == display->GetScreenImage())
+	{
+		hudClip.emplace(*display, nullptr);
+		hudGraphics.mClipRect = display->GetLogicalViewport();
+		g = &hudGraphics;
+	}
 	if (mApp->IsRelayRoomMatch() && mRelayWatchedMember)
 	{
 		DrawRelayAugmentObserver(g);
@@ -1886,9 +2041,22 @@ void SeedChooserScreen::Draw(Graphics* g)
 	if (!mBoard->ChooseSeedsOnCurrentLevel() || (mBoard->mCutScene && mBoard->mCutScene->IsBeforePreloading()))
 		return;
 
-	DrawSeedChooserBackground(g, HasSeedForChooser(SEED_IMITATER));
+	const auto layout = CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets);
+	const bool coop = mBoard->IsCoopHost();
+	const int panelX = coop ? layout.coopX : 0;
+	Graphics panel(*g);
+	panel.Translate(panelX, 0);
+	DrawSeedChooserBackground(&panel, HasSeedForChooser(SEED_IMITATER));
 	// the localization key name is wrong
-	PvzpDrawString(g, "[CHOOSE_YOUR_PLANTS]", 229, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+	PvzpDrawString(g, "[CHOOSE_YOUR_PLANTS]", 229 + panelX, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+	const auto scaleBankCard = [&](Graphics& card, int x, int y)
+	{
+		if (coop && layout.cardPitch < CoopHudLayout::CardWidth)
+		{
+			card.ClipRect(x, y, layout.cardPitch, CoopHudLayout::CardHeight);
+			card.SetScale(static_cast<float>(layout.cardPitch) / CoopHudLayout::CardWidth, 1.0f, x, y);
+		}
+	};
 
 	int aNumSeeds = Has7Rows() ? 48 : 40;
 	for (SeedType aSeedShadow = SEED_PEASHOOTER; aSeedShadow < aNumSeeds; aSeedShadow = (SeedType)(aSeedShadow + 1))
@@ -1915,19 +2083,32 @@ void SeedChooserScreen::Draw(Graphics* g)
 	}
 
 	int aNumSeedsInBank = mBoard->mSeedBank->mNumPackets;
+	const int aBonusSlot = mBoard->BonusSlotIndex();
+	const int aBonusLightTick = static_cast<int>((SDL_GetTicks() / 10) % PocketSlotLightPeriodTicks);
+	const auto isPocketSlot = [&](int theIndex)
+	{
+		return theIndex == aBonusSlot && theIndex >= 0 &&
+			mBoard->mSeedBank->mSeedPackets[theIndex].GetRelaySlotMachineBonus().slotCount == 0;
+	};
 	for (int anIndex = 0; anIndex < aNumSeedsInBank; anIndex++)
 	{
 		if (mBoard->mSeedBank->mSeedPackets[anIndex].MagazineCapacity() == 2)
 		{
 			int x, y;
 			GetSeedPositionInBank(anIndex, x, y);
-			DrawMagazineBase(g, x, y);
+			Graphics card(*g);
+			scaleBankCard(card, x, y);
+			DrawMagazineBase(&card, x, y);
 		}
 		else if (FindSeedInBank(anIndex) == SEED_NONE)
 		{
 			int x, y;
 			GetSeedPositionInBank(anIndex, x, y);
-			g->DrawImage(Sexy::IMAGE_SEEDPACKETSILHOUETTE, x, y);
+			Graphics card(*g);
+			scaleBankCard(card, x, y);
+			card.DrawImage(Sexy::IMAGE_SEEDPACKETSILHOUETTE, x, y);
+			if (isPocketSlot(anIndex))
+				DrawPocketSlotLight(&card, x, y, aBonusLightTick, true);
 		}
 	}
 
@@ -1945,24 +2126,28 @@ void SeedChooserScreen::Draw(Graphics* g)
 
 			int aPosX = aChosenSeed.mX;
 			int aPosY = aChosenSeed.mY;
+			Graphics card(*g);
 			if (aSeedState == SEED_IN_BANK)
 			{
-				aPosX -= mX;
-				aPosY -= mY;
+				GetSeedPositionInBank(aChosenSeed.mSeedIndexInBank, aPosX, aPosY);
+				scaleBankCard(card, aPosX, aPosY);
 			}
+			else
+				GetSeedPositionInChooser(aChosenSeed.mSeedType, aPosX, aPosY);
 			const bool aMagazine = aSeedState == SEED_IN_BANK &&
 				mApp->UsesRelayCombatRules() &&
 				mBoard->mSeedBank->mSeedPackets[aChosenSeed.mSeedIndexInBank].MagazineCapacity() == 2;
-			DrawSeedPacket(g, aPosX, aPosY, aChosenSeed.mSeedType, aChosenSeed.mImitaterType,
-				0, aGrayed ? 115 : 255, true, false, 0, -1, aMagazine);
+			DrawSeedPacket(&card, aPosX, aPosY, aChosenSeed.mSeedType, aChosenSeed.mImitaterType,
+				0, aGrayed ? 115 : 255, true, false, 0, -1, aMagazine, false, true,
+				aSeedState == SEED_IN_BANK && isPocketSlot(aChosenSeed.mSeedIndexInBank) ? aBonusLightTick : -1);
 			if (mBoard->IsCoopHost() && aSeedState == SEED_IN_BANK)
 			{
 				const auto owner = RelayCoop::SlotOwner(aChosenSeed.mSeedIndexInBank);
-				PvzpDrawString(g, owner == RelayCoop::Role::P1 ? "1P" : "2P", aPosX + 3,
+				PvzpDrawString(&card, owner == RelayCoop::Role::P1 ? "1P" : "2P", aPosX + 3,
 					aPosY + 14, FONT_BRIANNETOD12, Color::White, DS_ALIGN_LEFT);
 			}
 			if (aMagazine)
-				DrawMagazineDetails(g, aPosX, aPosY, 0, 0, 0, 0);
+				DrawMagazineDetails(&card, aPosX, aPosY, 0, 0, 0, 0);
 		}
 	}
 
@@ -1986,7 +2171,9 @@ void SeedChooserScreen::Draw(Graphics* g)
 				continue;
 			int x, y;
 			GetSeedPositionInBank(i, x, y);
-			DrawRelaySeedPacketEffects(g, x, y, anEffectTick, false, true, false);
+			Graphics card(*g);
+			scaleBankCard(card, x, y);
+			DrawRelaySeedPacketEffects(&card, x, y, anEffectTick, false, true, false);
 		}
 	}
 	mStartButton->Draw(g);
@@ -2001,7 +2188,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	mToolTip->Draw(g);
 	if (mApp->IsRelayRoomMatch())
 	{
-		PvzpDrawString(g, GetRelayOpeningStatus(), 400, 570, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_LEFT);
+		PvzpDrawString(g, GetRelayOpeningStatus(), 400 + panelX, 570, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_LEFT);
 		mBoard->DrawEnemyHexStatus(g, 8, 478, mLastMouseX - mX, mLastMouseY - mY,
 			mWidgetManager->mDownButtons != 0);
 		DrawEnemyHexLoadoutFade(g);
@@ -2095,7 +2282,7 @@ void SeedChooserScreen::UpdateCursor()
 		mApp->SetCursor(aOverButton ? CURSOR_HAND : CURSOR_POINTER);
 		return;
 	}
-	SeedType aMouseSeedType = SeedHitTest(mLastMouseX, mLastMouseY);
+	SeedType aMouseSeedType = SeedHitTest(mLastMouseX - mX, mLastMouseY - mY);
 	if (aMouseSeedType != SEED_NONE)
 	{
 		ChosenSeed& aMouseChosenSeed = mChosenSeeds[aMouseSeedType];
@@ -2114,11 +2301,14 @@ void SeedChooserScreen::UpdateCursor()
 void SeedChooserScreen::Update()
 {
 	Widget::Update();
+	UpdateTopHudLayout();
 
 	mLastMouseX = mApp->mWidgetManager->mLastMouseX;
 	mLastMouseY = mApp->mWidgetManager->mLastMouseY;
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (mRelayOpeningStage == RelayOpeningStage::Equip)
+			RefreshBottomlessPocket();
 		if (mCoopVoteDeadline)
 			ResolveCoopVote(SDL_GetTicks() >= mCoopVoteDeadline);
 		if (mBoard->IsCoopHost())
@@ -2201,8 +2391,16 @@ void SeedChooserScreen::Update()
 		if (HasSeedForChooser(aSeedType))
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
-			if (aChosenSeed.mSeedState == SEED_FLYING_TO_BANK || aChosenSeed.mSeedState == SEED_FLYING_TO_CHOOSER)
+			if (aChosenSeed.mSeedState == SEED_IN_BANK)
+				GetSeedPositionInBank(aChosenSeed.mSeedIndexInBank, aChosenSeed.mX, aChosenSeed.mY);
+			else if (aChosenSeed.mSeedState == SEED_IN_CHOOSER)
+				GetSeedPositionInChooser(aSeedType, aChosenSeed.mX, aChosenSeed.mY);
+			else if (aChosenSeed.mSeedState == SEED_FLYING_TO_BANK || aChosenSeed.mSeedState == SEED_FLYING_TO_CHOOSER)
 			{
+				if (aChosenSeed.mSeedState == SEED_FLYING_TO_BANK)
+					GetSeedPositionInBank(aChosenSeed.mSeedIndexInBank, aChosenSeed.mEndX, aChosenSeed.mEndY);
+				else
+					GetSeedPositionInChooser(aSeedType, aChosenSeed.mEndX, aChosenSeed.mEndY);
 				int aTimeStart = aChosenSeed.mTimeStartMotion;
 				int aTimeEnd = aChosenSeed.mTimeEndMotion;
 				aChosenSeed.mX = PvzpAnimateCurve(aTimeStart, aTimeEnd, mSeedChooserAge, aChosenSeed.mStartX, aChosenSeed.mEndX, CURVE_EASE_IN_OUT);
@@ -2361,7 +2559,7 @@ void SeedChooserScreen::OnStartButton()
 			return;
 		}
 	}
-	if (mBoard->StageHasPool() && !PickedPlantType(SEED_LILYPAD) && !PickedPlantType(SEED_SEASHROOM) && !PickedPlantType(SEED_TANGLEKELP) && !mBoard->mCutScene->IsSurvivalRepick())
+	if (mBoard->HasWaterTerrain() && !PickedPlantType(SEED_LILYPAD) && !PickedPlantType(SEED_SEASHROOM) && !PickedPlantType(SEED_TANGLEKELP) && !mBoard->mCutScene->IsSurvivalRepick())
 	{
 		if (mApp->IsFirstTimeAdventureMode() && mBoard->mLevel == 21)
 		{
@@ -2492,7 +2690,18 @@ SeedType SeedChooserScreen::SeedHitTest(int x, int y)
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 			if (!HasSeedForChooser(aSeedType) || aChosenSeed.mSeedState == SEED_PACKET_HIDDEN) continue;
-			if (Rect(aChosenSeed.mX, aChosenSeed.mY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT).Contains(x, y)) return aSeedType;
+			int seedX = aChosenSeed.mX, seedY = aChosenSeed.mY;
+			int width = SEED_PACKET_WIDTH;
+			if (aChosenSeed.mSeedState == SEED_IN_BANK)
+			{
+				GetSeedPositionInBank(aChosenSeed.mSeedIndexInBank, seedX, seedY);
+				if (mBoard->IsCoopHost())
+					width = CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets).cardPitch;
+			}
+			else if (aChosenSeed.mSeedState == SEED_IN_CHOOSER)
+				GetSeedPositionInChooser(aSeedType, seedX, seedY);
+			if (Rect(seedX, seedY, width, SEED_PACKET_HEIGHT).Contains(x, y))
+				return aSeedType;
 		}
 	}
 	return SEED_NONE;
@@ -2622,7 +2831,7 @@ void SeedChooserScreen::ShowToolTip()
 		}
 		else
 		{
-			SeedType aSeedType = SeedHitTest(mLastMouseX, mLastMouseY);
+			SeedType aSeedType = SeedHitTest(mLastMouseX - mX, mLastMouseY - mY);
 			if (aSeedType == SEED_NONE)
 			{
 				RemoveToolTip();
@@ -2836,7 +3045,7 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	{
 		if (!mBoard->mSeedBank->ContainsPoint(x, y) && !mAlmanacButton->IsMouseOver() && !mStoreButton->IsMouseOver() && mApp->CanShowAlmanac())
 		{
-			Zombie* aZombie = mBoard->ZombieHitTest(x - mBoard->mX, y - mBoard->mY);
+			Zombie* aZombie = mBoard->ZombieHitTest(x - mBoard->GetCameraDrawX(), y - mBoard->mY);
 			if (aZombie && aZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE && aZombie->mZombieType != ZOMBIE_REDEYE_GARGANTUAR)
 			{
 				mApp->PlaySample(Sexy::SOUND_TAP);

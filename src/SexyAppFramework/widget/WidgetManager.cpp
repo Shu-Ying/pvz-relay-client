@@ -423,7 +423,7 @@ void WidgetManager::DrawWidgetsTo(Graphics* g)
 	{
 		Widget* aWidget = *anItr;
 
-		if (aWidget->mVisible && !aWidget->mWideScreenOverlay)
+		if (aWidget->mVisible)
 		{
 			Graphics aClipG(*g);
 			aClipG.SetFastStretch(true);
@@ -444,6 +444,10 @@ bool WidgetManager::DrawScreen()
 	ModalFlags aModalFlags;
 	InitModalFlags(&aModalFlags);
 
+	auto* aDisplay = mApp->mGLInterface.get();
+	if (aDisplay)
+		aDisplay->RefreshViewportMode();
+	const bool aWide = aDisplay && aDisplay->mPadLeft > 0.0f;
 	bool drewStuff = false;
 
 	int aDirtyCount = 0;
@@ -469,12 +473,12 @@ bool WidgetManager::DrawScreen()
 		Graphics g(aScrG);
 		g.Translate(-mMouseDestRect.mX, -mMouseDestRect.mY);
 		bool is3D = mApp->Is3DAccelerated();
-		auto* aDisplay = mApp->mGLInterface.get();
-		const bool aWide = aDisplay && aDisplay->mPadLeft > 0.0f;
-		const Rect aViewport = aWide ? aDisplay->GetLogicalViewport() : mMouseDestRect;
-		// The default framebuffer gets cleared after a swap. Repaint both wings on every wide frame.
 		if (aWide)
+		{
+			if (!aDisplay->HasPanoramicViewport())
+				aDisplay->DrawWideBackdrop();
 			aDisplay->SetScreenClip(&mMouseDestRect);
+		}
 
 		WidgetList::iterator anItr = mWidgets.begin();
 		while (anItr != mWidgets.end())
@@ -492,28 +496,18 @@ bool WidgetManager::DrawScreen()
 				}
 			}
 
-			if ((aWidget->mDirty || aWide) && aWidget->mVisible &&
-				(aWide || !aWidget->mWideScreenOverlay))
+			if ((aWidget->mDirty || aWide) && aWidget->mVisible)
 			{
 				Graphics aClipG(g);
-				if (aWide && aWidget->mWideScreenOverlay)
-				{
-					aClipG.mClipRect = aViewport;
-					aDisplay->SetScreenClip(nullptr);
-				}
 				aClipG.SetFastStretch(!is3D);
 				aClipG.SetLinearBlend(is3D);
 				aClipG.Translate(aWidget->mX, aWidget->mY);
 				aWidget->DrawAll(&aModalFlags, &aClipG);
-				if (aWide && aWidget->mWideScreenOverlay)
-					aDisplay->SetScreenClip(&mMouseDestRect);
 
 				drewStuff = true;
 				aWidget->mDirty = false;
 			}
 
-			if (!aWide && aWidget->mWideScreenOverlay)
-				aWidget->mDirty = false;
 			++anItr;
 		}
 

@@ -7,6 +7,7 @@
 #include <string_view>
 #include "PlantStatusView.h"
 #include "RelayCoopFrameMath.h"
+#include "WaterwayTracks.h"
 #include "RelayPerks.h"
 
 class Board;
@@ -68,6 +69,8 @@ struct CoopFrame
     std::vector<RelayCoopFrame::AudioEvent> audio;
     std::shared_ptr<const CoopRenderData> render;
     std::optional<CoopIntroFrame> intro;
+    bool readySetPlant = false;
+    std::optional<WaterwayTracks::Visuals> waterwayTracks;
 };
 
 inline constexpr uint8_t CoopVersion = 1;

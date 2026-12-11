@@ -768,6 +768,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 
 	case ZombieType::ZOMBIE_DOLPHIN_RIDER:
 		mBodyHealth = 500;
+		mHasObject = mBoard && mBoard->mHasWaterwayMap;
 		mAnimTicksPerFrame = 6;
 		mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING;
 		mVariant = false;
@@ -859,6 +860,8 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		mZombieAttackRect = Rect(-5, 0, 55, 115);
 		SetupWaterTrack("Zombie_snorkle_whitewater");
 		SetupWaterTrack("Zombie_snorkle_whitewater2");
+		if (mBoard && mBoard->mHasWaterwayMap)
+			ReanimShowPrefix("Zombie_snorkle_whitewater", RENDER_GROUP_HIDDEN);
 		mVariant = false;
 		mZombiePhase = ZombiePhase::PHASE_SNORKEL_WALKING;
 		break;
@@ -1407,6 +1410,8 @@ void Zombie::LoadPlainZombieReanim()
 		ReanimIgnoreClipRect("Zombie_innerarm3", true);
 		SetupWaterTrack("Zombie_whitewater");
 		SetupWaterTrack("Zombie_whitewater2");
+		if (mBoard && mBoard->mHasWaterwayMap)
+			ReanimShowPrefix("Zombie_whitewater", RENDER_GROUP_HIDDEN);
 	}
 }
 
@@ -2404,15 +2409,130 @@ bool Zombie::IsTanglekelpTarget()
 	return false;
 }
 
+int Zombie::WaterwayColumn(float theAhead)
+{
+	return mBoard->WaterwayColumn(mPosX + 60.0f + (IsWalkingBackwards() ? theAhead : -theAhead));
+}
+
+ZombiePhase Zombie::WaterwaySwimmingPhase() const
+{
+	if (mZombieType == ZOMBIE_DOLPHIN_RIDER)
+		return mHasObject ? PHASE_DOLPHIN_RIDING : PHASE_DOLPHIN_WALKING_IN_POOL;
+	if (mZombieType == ZOMBIE_SNORKEL)
+		return PHASE_SNORKEL_WALKING_IN_POOL;
+	return PHASE_ZOMBIE_NORMAL;
+}
+
+bool Zombie::TryWaterwayTurn()
+{
+	const int aCol = WaterwayColumn();
+	if (!mInPool || !mBoard->IsPoolSquare(aCol, mRow) || mIsEating || IsTangleKelpTarget() ||
+		mBoard->IsPoolSquare(WaterwayColumn(LAWN_TILE_WIDTH * 0.5f), mRow))
+		return false;
+	const auto aFlow = mBoard->mWaterways.flow[mRow][aCol];
+	if (aFlow != Board::WaterFlowDir::UP && aFlow != Board::WaterFlowDir::DOWN)
+		return false;
+	mTargetRow = mRow + (aFlow == Board::WaterFlowDir::UP ? -1 : 1);
+	mZombiePhase = PHASE_DOLPHIN_TURNING;
+	return true;
+}
+
+void Zombie::UpdateWaterwayTurn()
+{
+	const float aTargetY = GetPosYBasedOnRow(mTargetRow);
+	const float aDistance = aTargetY - mPosY;
+	const float aMoveRatio = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_SPEED_FACTOR) : 1.0f;
+	const float aStep = 1.5f * aMoveRatio * GroundSlowMultiplier(aMoveRatio);
+	mPosY += std::clamp(aDistance, -aStep, aStep);
+	if (mRow != mTargetRow && std::abs(aTargetY - mPosY) <= std::abs(aTargetY - GetPosYBasedOnRow(mRow)) * 0.5f)
+	{
+		mRow = mTargetRow;
+		mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, mRow, 4);
+	}
+	if (std::abs(aDistance) <= aStep)
+	{
+		mPosY = aTargetY;
+		mTargetRow = -1;
+		mZombiePhase = WaterwaySwimmingPhase();
+	}
+}
+
+void Zombie::SetWaterwayPool(bool theInPool, bool theSplash)
+{
+	const bool aChanged = mInPool != theInPool;
+	mInPool = theInPool;
+	if (aChanged && theSplash)
+	{
+		mX = static_cast<int>(mPosX);
+		PoolSplash(theInPool);
+	}
+	if (mZombieType == ZOMBIE_DUCKY_TUBE)
+		ReanimShowPrefix("Zombie_whitewater", theInPool ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN);
+	else if (mZombieType == ZOMBIE_SNORKEL)
+		ReanimShowPrefix("Zombie_snorkle_whitewater", theInPool ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN);
+	if (theInPool && UsesLayeredArmor() && mShieldHealth > 0)
+		DetachShield();
+	if (mZombieType == ZOMBIE_DOLPHIN_RIDER)
+	{
+		mZombiePhase = theInPool ? WaterwaySwimmingPhase() :
+			mHasObject ? PHASE_DOLPHIN_WALKING : PHASE_DOLPHIN_WALKING_WITHOUT_DOLPHIN;
+		mZombieAttackRect = mZombiePhase == PHASE_DOLPHIN_RIDING ? Rect(-29, 0, 70, 115) : Rect(30, 0, 30, 115);
+	}
+	else if (mZombieType == ZOMBIE_SNORKEL)
+	{
+		mZombiePhase = theInPool ? PHASE_SNORKEL_WALKING_IN_POOL : PHASE_SNORKEL_WALKING;
+	}
+	if (mZombiePhase == PHASE_DOLPHIN_RIDING)
+	{
+		PlayZombieReanim("anim_ride", REANIM_LOOP_FULL_LAST_FRAME, 0, 12.0f);
+		PickRandomSpeed();
+	}
+	else if (!mIsEating)
+	{
+		StartWalkAnim(0);
+	}
+	if (mZombieType != ZOMBIE_DOLPHIN_RIDER && mZombieType != ZOMBIE_SNORKEL)
+		mAltitude = theInPool ? -40.0f * mScaleZombie : 0.0f;
+}
+
+void Zombie::RefreshWaterwayAfterDisplacement()
+{
+	if (!mBoard || !mBoard->mHasWaterwayMap || IsFlying() || IsDeadOrDying())
+		return;
+	const bool aPool = mBoard->IsPoolSquare(WaterwayColumn(), mRow);
+	const bool aTurning = mZombiePhase == PHASE_DOLPHIN_TURNING;
+	if (aTurning || (mZombiePhase == PHASE_DOLPHIN_WALKING && !mHasObject) ||
+		mZombiePhase == PHASE_DOLPHIN_INTO_POOL || mZombiePhase == PHASE_DOLPHIN_IN_JUMP ||
+		mZombiePhase == PHASE_SNORKEL_INTO_POOL || (aPool != mInPool && ZombieTypeCanGoInPool(mZombieType)))
+	{
+		if (mZombiePhase == PHASE_DOLPHIN_IN_JUMP)
+		{
+			mHasObject = false;
+			mTargetCol = -1;
+		}
+		if (aTurning)
+			mTargetRow = -1;
+		mPosY = GetPosYBasedOnRow(mRow);
+		mY = static_cast<int>(mPosY);
+		mAltitude = 0.0f;
+		mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+		StopEating();
+		SetWaterwayPool(aPool, false);
+	}
+}
+
 void Zombie::UpdateZombieDolphinRider()
 {
 	if (IsTangleKelpTarget())
 		return;
 
+	const bool aWaterway = mBoard->mHasWaterwayMap && IsOnBoard();
 	bool aBackwards = IsWalkingBackwards();
-	if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING && !aBackwards)
+	if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING)
 	{
-		if (mX > 700 && mX <= 720)
+		if (aWaterway && (mIsEating || !mHasHead))
+			return;
+		if (aWaterway ? mBoard->IsPoolSquare(WaterwayColumn(20.0f), mRow) : !aBackwards && mX > 700 && mX <= 720)
 		{
 			mZombiePhase = ZombiePhase::PHASE_DOLPHIN_INTO_POOL;
 			PlayZombieReanim("anim_jumpinpool", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 16.0f);
@@ -2421,6 +2541,23 @@ void Zombie::UpdateZombieDolphinRider()
 	else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_INTO_POOL)
 	{
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+		if (aWaterway)
+		{
+			if (!mInPool && (aBodyReanim->mAnimTime >= 0.56f || aBodyReanim->mLoopCount > 0))
+			{
+				const int aCol = WaterwayColumn(20.0f);
+				if (mBoard->IsPoolSquare(aCol, mRow))
+				{
+					mPosX = mBoard->GridToPixelX(aCol, mRow) + (aBackwards ? 10.0f : LAWN_TILE_WIDTH - 10.0f) - 60.0f;
+					mX = static_cast<int>(mPosX);
+					mInPool = true;
+					PoolSplash(true);
+				}
+			}
+			if (aBodyReanim->mLoopCount > 0)
+				SetWaterwayPool(mInPool, false);
+			return;
+		}
 		if (aBodyReanim->ShouldTriggerTimedEvent(0.56f))
 		{
 			Reanimation* aSplashReanim = mApp->AddReanimation(mX - 83, mY + 73, mRenderOrder + 1, ReanimationType::REANIM_SPLASH);
@@ -2440,7 +2577,7 @@ void Zombie::UpdateZombieDolphinRider()
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING)
 	{
-		if ((mX <= 10 && !aBackwards) || (mX > 680 && aBackwards))
+		if (!aWaterway && ((mX <= 10 && !aBackwards) || (mX > 680 && aBackwards)))
 		{
 			mAltitude = -40.0f;
 			mZombieHeight = ZombieHeight::HEIGHT_OUT_OF_POOL;
@@ -2452,11 +2589,19 @@ void Zombie::UpdateZombieDolphinRider()
 			return;
 		}
 
-		if (mHasHead && !IsTanglekelpTarget())
+		if (mHasHead && (!aWaterway || mInPool) && !IsTanglekelpTarget())
 		{
 			Plant* aPlant = mMindControlled ? nullptr : FindPlantTarget(ATTACKTYPE_VAULT);
 			Zombie* aZombie = mMindControlled ? FindZombieTarget() : nullptr;
-			if (aPlant || aZombie)
+			const bool aJumpAtTarget = aPlant || aZombie;
+			if (aWaterway && !aJumpAtTarget && TryWaterwayTurn())
+				return;
+			const int aCol = aWaterway ? WaterwayColumn() : -1;
+			const bool aJumpAtShore = aWaterway && mInPool && mBoard->IsPoolSquare(aCol, mRow) &&
+				!mBoard->IsPoolSquare(WaterwayColumn(LAWN_TILE_WIDTH * 0.5f), mRow) &&
+				(mBoard->mWaterways.flow[mRow][aCol] == Board::WaterFlowDir::END ||
+					(aCol == 0 && !aBackwards && mBoard->mWaterways.flow[mRow][aCol] == Board::WaterFlowDir::LEFT));
+			if (aJumpAtTarget || aJumpAtShore)
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_DOLPHIN_BEFORE_JUMPING);
 				mApp->PlayFoley(FoleyType::FOLEY_PLANT_WATER);
@@ -2466,6 +2611,17 @@ void Zombie::UpdateZombieDolphinRider()
 				mPhaseCounter = DOLPHIN_JUMP_TIME;
 				mDolphinJumpTraveled = 0.0f;
 				mDolphinJumpStartCol = aPlant ? aPlant->mPlantCol : -1;
+				if (aWaterway)
+				{
+					mInPool = false;
+					mHasObject = false;
+					// -1 is a regular jump. -2 is a beach landing beyond the left edge.
+					mTargetCol = aJumpAtTarget ? -1 : aCol + (aBackwards ? 1 : -1);
+					if (!aJumpAtTarget && mTargetCol == -1)
+						mTargetCol = -2;
+					if (!aPlant && !mMindControlled)
+						mDolphinJumpStartCol = mBoard->PixelToGridXKeepOnBoard(static_cast<int>(mPosX + 60.0f), mY);
+				}
 				PlayZombieReanim("anim_dolphinjump", REANIM_PLAY_ONCE_AND_HOLD, 0, 10.0f);
 			}
 		}
@@ -2475,7 +2631,16 @@ void Zombie::UpdateZombieDolphinRider()
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 		const int aTiles = ActiveGameConfig::Int("zombie_mechanics.dolphin_jump_tiles", 2, 1, MAX_GRID_SIZE_X);
 		const float aProgress = std::clamp(1.0f - static_cast<float>(mPhaseCounter) / DOLPHIN_JUMP_TIME, 0.0f, 1.0f);
-		const float aTravel = aProgress * aTiles * LAWN_TILE_WIDTH;
+		float aJumpDistance = static_cast<float>(aTiles * LAWN_TILE_WIDTH);
+		if (aWaterway && mTargetCol != -1)
+		{
+			const float aDirection = aBackwards ? 1.0f : -1.0f;
+			const float aStartX = mPosX + 60.0f - aDirection * mDolphinJumpTraveled;
+			const int aLandingCol = mTargetCol == -2 ? -1 : mTargetCol;
+			const float aLandingX = LAWN_XMIN + (aLandingCol + 0.5f) * LAWN_TILE_WIDTH;
+			aJumpDistance = std::max(0.0f, (aLandingX - aStartX) * aDirection);
+		}
+		const float aTravel = aProgress * aJumpDistance;
 		if (mDolphinJumpStartCol < 0 && mDolphinJumpTraveled == 0.0f && mPhaseCounter < DOLPHIN_JUMP_TIME - 1)
 		{
 			// Older saves have the jump timer and position but no trajectory state.
@@ -2489,15 +2654,19 @@ void Zombie::UpdateZombieDolphinRider()
 		mDolphinJumpTraveled = aTravel;
 		mVelX = 0.0f;
 		Plant* aBlocker = nullptr;
-		if (!mMindControlled && mDolphinJumpStartCol >= 0)
+		if (!mMindControlled && (aWaterway || mDolphinJumpStartCol >= 0))
 		{
 			const Rect aAttack = GetZombieAttackRect();
-			for (int i = 0; i < aTiles; ++i)
+			const int aLeft = mBoard->PixelToGridXKeepOnBoard(aAttack.mX, mY);
+			const int aRight = mBoard->PixelToGridXKeepOnBoard(aAttack.mX + aAttack.mWidth - 1, mY);
+			const int aStart = aWaterway ? (aBackwards ? aLeft : aRight) : mDolphinJumpStartCol;
+			const int aScanCount = aWaterway ? aRight - aLeft + 1 : aTiles;
+			for (int i = 0; i < aScanCount; ++i)
 			{
-				const int aCol = mDolphinJumpStartCol + (aBackwards ? i : -i);
+				const int aCol = aStart + (aBackwards ? i : -i);
 				Plant* aPlant = mBoard->GetTopPlantAt(aCol, mRow, TOPPLANT_ONLY_NORMAL_POSITION);
 				if (aPlant && aPlant->mSeedType == SEED_TALLNUT &&
-					(GetRectOverlap(aAttack, aPlant->GetPlantRect()) > 0 || aProgress == 1.0f))
+					(GetRectOverlap(aAttack, aPlant->GetPlantRect()) > 0 || (!aWaterway && aProgress == 1.0f)))
 				{
 					aBlocker = aPlant;
 					break;
@@ -2512,7 +2681,7 @@ void Zombie::UpdateZombieDolphinRider()
 			mPosX = aBlocker->mX + (aBackwards ? -25.0f : 25.0f);
 			mAltitude = 30.0f;
 		}
-		else if (aBodyReanim->ShouldTriggerTimedEvent(0.49f))
+		else if (!aWaterway && aBodyReanim->ShouldTriggerTimedEvent(0.49f))
 		{
 			Reanimation* aSplashReanim = mApp->AddReanimation(mX - 63, mY + 73, mRenderOrder + 1, ReanimationType::REANIM_SPLASH);
 			aSplashReanim->OverrideScale(1.2f, 0.8f);
@@ -2527,14 +2696,22 @@ void Zombie::UpdateZombieDolphinRider()
 			mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL;
 			mDolphinJumpStartCol = -1;
 			mDolphinJumpTraveled = 0.0f;
-			StartWalkAnim(0);
+			if (aWaterway)
+			{
+				mTargetCol = -1;
+				SetWaterwayPool(mBoard->IsPoolSquare(WaterwayColumn(), mRow), true);
+			}
+			else
+				StartWalkAnim(0);
 			if (aBlocker && !aBlocker->mDead)
 				OnTallnutIntercept(aBlocker);
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING_IN_POOL)
 	{
-		if ((mX <= 10 && !aBackwards) || (mX > 680 && aBackwards))
+		if (aWaterway)
+			TryWaterwayTurn();
+		else if ((mX <= 10 && !aBackwards) || (mX > 680 && aBackwards))
 		{
 			mAltitude = -40.0f;
 			mZombieHeight = ZombieHeight::HEIGHT_OUT_OF_POOL;
@@ -2549,8 +2726,9 @@ void Zombie::UpdateZombieDolphinRider()
 
 void Zombie::UpdateZombieSnorkel()
 {
+	const bool aWaterway = mBoard->mHasWaterwayMap && IsOnBoard();
 	bool aBackwards = IsWalkingBackwards();
-	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING && !aBackwards)
+	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING && !aBackwards && !aWaterway)
 	{
 		if (mX > 700 && mX <= 720)
 		{
@@ -2562,6 +2740,12 @@ void Zombie::UpdateZombieSnorkel()
 	else if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL)
 	{
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+		if (aWaterway)
+		{
+			if (aBodyReanim->mLoopCount > 0)
+				SetWaterwayPool(true, false);
+			return;
+		}
 		mAltitude = PvzpAnimateCurveFloat(0, 1000, aBodyReanim->mAnimTime * 1000, 0.0f, 10.0f, PvzpCurves::CURVE_LINEAR);
 
 		if (aBodyReanim->ShouldTriggerTimedEvent(0.83f))
@@ -2585,7 +2769,11 @@ void Zombie::UpdateZombieSnorkel()
 		{
 			TakeDamage(1800, 9U);
 		}
-		else if (mX <= 25 && !aBackwards)
+		else if (aWaterway && TryWaterwayTurn())
+		{
+			return;
+		}
+		else if (!aWaterway && mX <= 25 && !aBackwards)
 		{
 			mAltitude = -90.0f;
 			mPosX -= 15.0f;
@@ -2595,7 +2783,7 @@ void Zombie::UpdateZombieSnorkel()
 			PoolSplash(false);
 			StartWalkAnim(0);
 		}
-		else if (mX > 640 && aBackwards)
+		else if (!aWaterway && mX > 640 && aBackwards)
 		{
 			mAltitude = -90.0f;
 			mPosX += 15.0f;
@@ -3196,6 +3384,7 @@ void Zombie::UpdateThrownZombie()
 		mThrowMotion = ZombieThrowMotion::None;
 		mBounceSource = ZombieBounceSource::None;
 		mZombiePhase = mPhaseBeforeThrow;
+		RefreshWaterwayAfterDisplacement();
 		StartWalkAnim(0);
 		if (mPlantStunTimer == 0)
 			CheckIfPreyCaught();
@@ -4998,7 +5187,9 @@ float Zombie::ZombieTargetLeadX(float theTime)
 
 bool Zombie::ZombieNotWalking()
 {
-	if (mIsEating || IsImmobilizied())
+	if (mIsEating || IsImmobilizied() || mZombiePhase == PHASE_DOLPHIN_TURNING ||
+		(mBoard && mBoard->mHasWaterwayMap &&
+			(mZombiePhase == PHASE_DOLPHIN_INTO_POOL || mZombiePhase == PHASE_SNORKEL_INTO_POOL)))
 	{
 		return true;
 	}
@@ -5202,14 +5393,11 @@ void Zombie::UpdateZombieWalking()
 	const double aFrozenPoolBoost = mBoard && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
 		? ActiveGameConfig::Int("stage_mutators.snow_skating.iceMoveBonusPercent", 35, 0, 300) / 100.0 : 0.0;
 	double anIceTrackBoost = 0.0;
-	double aReflectedFrostBoost = 0.0;
 	if (mBoard && IsOnBoard() && !IsFlying() && mZombiePhase != PHASE_DIGGER_TUNNELING &&
 		mZombieHeight == HEIGHT_ZOMBIE_NORMAL && mAltitude <= (mOnHighGround ? HIGH_GROUND_HEIGHT : 0.0f) + 1.0f)
 	{
 		const int aCenterX = static_cast<int>(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f);
 		const int aCol = mBoard->PixelToGridX(aCenterX, mY);
-		if (mBoard->HasReflectedIceAt(mRow, static_cast<float>(aCenterX), mMindControlled))
-			aReflectedFrostBoost = ActiveGameConfig::Int("zombie_mechanics.iron_door.frost_trail_speed_percent", 35, 0, 300) / 100.0;
 		if (aCenterX >= mBoard->mIceMinX[mRow] &&
 			aCenterX < mBoard->GridToPixelX(MAX_GRID_SIZE_X - 1, mRow) + LAWN_TILE_WIDTH &&
 			mBoard->IsIceAt(aCol, mRow))
@@ -5223,7 +5411,7 @@ void Zombie::UpdateZombieWalking()
 		? ActiveGameConfig::Int("zombie_mechanics.ladder_climb_speed_percent", 50, 0, 300) / 100.0 : 0.0;
 	const float aVaseSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
-		0.0, aFrozenPoolBoost + anIceTrackBoost, (1.0 + aReflectedFrostBoost) * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
+		0.0, aFrozenPoolBoost + anIceTrackBoost, (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim)
 	{
@@ -5382,7 +5570,8 @@ void Zombie::CheckForZombieStep()
 void Zombie::UpdateZombiePosition()
 {
 	if (mZombieType == ZombieType::ZOMBIE_BUNGEE || mZombieType == ZombieType::ZOMBIE_BOSS ||
-		mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE || mZombieHeight == ZombieHeight::HEIGHT_ZOMBIQUARIUM)
+		mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE || mZombieHeight == ZombieHeight::HEIGHT_ZOMBIQUARIUM ||
+		mZombiePhase == PHASE_DOLPHIN_TURNING)
 		return;
 
 	const float anOldX = mPosX;
@@ -5585,6 +5774,16 @@ void Zombie::UpdateClimbingLadder()
 
 void Zombie::UpdateActions()
 {
+	if (mZombiePhase == PHASE_DOLPHIN_TURNING)
+	{
+		if (mZombieHeight == HEIGHT_DRAGGED_UNDER)
+			UpdateZombiePool();
+		else if (!IsTangleKelpTarget())
+			UpdateWaterwayTurn();
+		return;
+	}
+	if (mBoard->mHasWaterwayMap && mZombieType == ZOMBIE_DUCKY_TUBE && TryWaterwayTurn())
+		return;
 	if (mZombieHeight == ZombieHeight::HEIGHT_UP_LADDER)
 	{
 		UpdateClimbingLadder();
@@ -5905,11 +6104,19 @@ void Zombie::UpdatePlaying()
 
 	if (!IsImmobilizied())
 	{
+		const bool aBiteBeforeEntry = mBoard->mHasWaterwayMap && !mInPool &&
+			(mZombiePhase == PHASE_DOLPHIN_WALKING || mZombiePhase == PHASE_DOLPHIN_WALKING_WITHOUT_DOLPHIN ||
+				mZombiePhase == PHASE_SNORKEL_WALKING || mZombieType == ZOMBIE_DUCKY_TUBE);
+		if (aBiteBeforeEntry)
+			CheckIfPreyCaught();
 		UpdateActions();
 		UpdateZombiePosition();
-		CheckIfPreyCaught();
+		if (!aBiteBeforeEntry)
+			CheckIfPreyCaught();
 		UpdateTorchwoodBiteDamage();
 		CheckForPool();
+		if (mDead)
+			return;
 		CheckForHighGround();
 		CheckForBoardEdge();
 	}
@@ -6048,28 +6255,17 @@ void Zombie::UpdateYuckyFace()
 
 		bool aCanGoUp = true;
 		bool aCanGoDown = true;
-		bool aIsPool = mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL;
-		if (!mBoard->RowCanHaveZombies(mRow - 1))
+		const auto aRowPool = [&](int aRow)
+		{
+			return mBoard->mHasWaterwayMap ? mBoard->IsPoolSquare(WaterwayColumn(), aRow) :
+				mBoard->mPlantRow[aRow] == PLANTROW_POOL;
+		};
+		const bool aIsPool = aRowPool(mRow);
+		if (!mBoard->RowCanHaveZombies(mRow - 1) || (!mBoard->mHasWaterwayMap && aRowPool(mRow - 1) != aIsPool))
 		{
 			aCanGoUp = false;
 		}
-		else if (mBoard->mPlantRow[mRow - 1] == PlantRowType::PLANTROW_POOL && !aIsPool)
-		{
-			aCanGoUp = false;
-		}
-		else if (mBoard->mPlantRow[mRow - 1] != PlantRowType::PLANTROW_POOL && aIsPool)
-		{
-			aCanGoUp = false;
-		}
-		if (!mBoard->RowCanHaveZombies(mRow + 1))
-		{
-			aCanGoDown = false;
-		}
-		else if (mBoard->mPlantRow[mRow + 1] == PlantRowType::PLANTROW_POOL && !aIsPool)
-		{
-			aCanGoDown = false;
-		}
-		else if (mBoard->mPlantRow[mRow + 1] != PlantRowType::PLANTROW_POOL && aIsPool)
+		if (!mBoard->RowCanHaveZombies(mRow + 1) || (!mBoard->mHasWaterwayMap && aRowPool(mRow + 1) != aIsPool))
 		{
 			aCanGoDown = false;
 		}
@@ -6079,6 +6275,7 @@ void Zombie::UpdateYuckyFace()
 
 		const bool aGoDown = aCanGoDown && (!aCanGoUp || Rand(2) == 0);
 		SetRow(mRow + (aGoDown ? 1 : -1));
+		RefreshWaterwayAfterDisplacement();
 		if (!mApp->IsIZombieLevel() && !mMindControlled && !IsDeadOrDying())
 		{
 			if (mGarlicWeaknessPending)
@@ -7771,7 +7968,22 @@ void Zombie::GetDrawPos(ZombieDrawPosition& theDrawPos)
 		theDrawPos.mBodyY = -mAltitude;
 		theDrawPos.mClipHeight = CLIP_HEIGHT_OFF;
 
-		if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_INTO_POOL)
+		if (mBoard && mBoard->mHasWaterwayMap && IsOnBoard())
+		{
+			if (mInPool)
+			{
+				if (mHasObject)
+					theDrawPos.mClipHeight = -mAltitude - 10.0f;
+				else
+				{
+					theDrawPos.mImageOffsetY += 50.0f;
+					theDrawPos.mClipHeight = -mAltitude + 36.0f;
+				}
+			}
+			if (mZombiePhase == PHASE_DOLPHIN_IN_JUMP)
+				theDrawPos.mImageOffsetX += mAltitude;
+		}
+		else if (mZombiePhase == ZombiePhase::PHASE_DOLPHIN_INTO_POOL)
 		{
 			Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 
@@ -7838,7 +8050,7 @@ void Zombie::GetDrawPos(ZombieDrawPosition& theDrawPos)
 		theDrawPos.mBodyY = -mAltitude;
 		theDrawPos.mClipHeight = CLIP_HEIGHT_OFF;
 
-		if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL)
+		if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL && !(mBoard && mBoard->mHasWaterwayMap))
 		{
 			Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 			if (aBodyReanim->mAnimTime >= 0.8f)  // after entering the water
@@ -8742,9 +8954,11 @@ void Zombie::StartEating()
 	}
 	else
 	{
-		if (mZombieType != ZombieType::ZOMBIE_SNORKEL)
+		if (mZombieType != ZombieType::ZOMBIE_SNORKEL || (mBoard->mHasWaterwayMap && !mInPool))
 		{
 			PlayZombieReanim("anim_eat", ReanimLoopType::REANIM_LOOP, 20, 0.0f);
+			if (mZombiePhase == PHASE_DOLPHIN_WALKING && mBoard->mHasWaterwayMap)
+				ReanimShowPrefix("Zombie_dolphinrider_dolphin", RENDER_GROUP_HIDDEN);
 		}
 
 		if (mShieldType == SHIELDTYPE_DOOR || (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER))
@@ -8764,6 +8978,15 @@ void Zombie::StartWalkAnim(int theBlendTime)
 	if (mZombiePhase == PHASE_BALLOON_FLYING)
 	{
 		PlayZombieReanim("anim_idle", REANIM_LOOP, theBlendTime, 0.0f);
+	}
+	else if (mZombiePhase == PHASE_DOLPHIN_RIDING && mBoard && mBoard->mHasWaterwayMap)
+	{
+		PlayZombieReanim("anim_ride", REANIM_LOOP_FULL_LAST_FRAME, theBlendTime, 12.0f);
+	}
+	else if (mZombiePhase == PHASE_DOLPHIN_WALKING && mBoard && mBoard->mHasWaterwayMap)
+	{
+		ReanimShowPrefix("Zombie_dolphinrider_dolphin", RENDER_GROUP_NORMAL);
+		PlayZombieReanim("anim_walkdolphin", REANIM_LOOP, theBlendTime, 0.0f);
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_LADDER_CARRYING)
 	{
@@ -8821,7 +9044,7 @@ void Zombie::StopEating()
 	if (mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING)
 		return;
 
-	if (aBodyReanim && mZombieType != ZombieType::ZOMBIE_SNORKEL)
+	if (aBodyReanim && (mZombieType != ZombieType::ZOMBIE_SNORKEL || (mBoard->mHasWaterwayMap && !mInPool)))
 	{
 		StartWalkAnim(20);
 	}
@@ -8896,13 +9119,13 @@ void Zombie::CheckIfPreyCaught()
 		mZombiePhase == ZombiePhase::PHASE_DANCER_SNAPPING_FINGERS ||
 		mZombiePhase == ZombiePhase::PHASE_DANCER_SNAPPING_FINGERS_WITH_LIGHT ||
 		mZombiePhase == ZombiePhase::PHASE_DANCER_SNAPPING_FINGERS_HOLD ||
-		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING ||
-		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_WALKING_WITHOUT_DOLPHIN ||
+		(!mBoard->mHasWaterwayMap && (mZombiePhase == PHASE_DOLPHIN_WALKING ||
+			mZombiePhase == PHASE_DOLPHIN_WALKING_WITHOUT_DOLPHIN || mZombiePhase == PHASE_SNORKEL_WALKING)) ||
 		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_INTO_POOL ||
 		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
 		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_IN_JUMP ||
 		mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL ||
-		mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING ||
+		mZombiePhase == PHASE_DOLPHIN_TURNING ||
 		mZombiePhase == ZombiePhase::PHASE_LADDER_PLACING ||
 		mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
 		mZombieHeight == ZombieHeight::HEIGHT_UP_LADDER ||
@@ -8997,6 +9220,36 @@ void Zombie::PoolSplash(bool theInToPoolSound)
 
 void Zombie::CheckForPool()
 {
+	if (mBoard->mHasWaterwayMap && IsOnBoard())
+	{
+		if (IsFlying() || IsDeadOrDying() || IsTangleKelpTarget() ||
+			mZombiePhase == PHASE_DOLPHIN_TURNING || mZombiePhase == PHASE_DOLPHIN_INTO_POOL ||
+			mZombiePhase == PHASE_DOLPHIN_IN_JUMP || mZombiePhase == PHASE_SNORKEL_INTO_POOL)
+			return;
+		const bool aPool = mBoard->IsPoolSquare(WaterwayColumn(), mRow);
+		if (aPool && (mZombieType == ZOMBIE_ZAMBONI ||
+			(mZombieType == ZOMBIE_DIGGER && IsWalkingBackwards()) ||
+			(mZombieType == ZOMBIE_POLEVAULTER && mZombiePhase != PHASE_POLEVAULTER_IN_VAULT && mZombieHeight != HEIGHT_FALLING)))
+		{
+			mX = static_cast<int>(mPosX);
+			PoolSplash(true);
+			if (mZombieType == ZOMBIE_ZAMBONI)
+				mApp->AddPvzpParticle(mPosX + 80.0f, mPosY + 60.0f, mRenderOrder + 1, PARTICLE_ZAMBONI_EXPLOSION);
+			DieWithLoot();
+			return;
+		}
+		if (aPool != mInPool && ZombieTypeCanGoInPool(mZombieType))
+		{
+			StopEating();
+			SetWaterwayPool(aPool, true);
+			if (aPool && mZombieType == ZOMBIE_SNORKEL)
+			{
+				mZombiePhase = PHASE_SNORKEL_INTO_POOL;
+				PlayZombieReanim("anim_jumpinpool", REANIM_PLAY_ONCE_AND_HOLD, 20, 16.0f);
+			}
+		}
+		return;
+	}
 	if (!Zombie::ZombieTypeCanGoInPool(mZombieType) || IsFlying())
 	{
 		return;
@@ -10538,6 +10791,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	const bool aBypassesShield = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD));
 	const bool aHitsShieldAndBody = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY));
 	const bool anIceHit = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE));
+	const int anIceDuration = anIceHit && theSource == SEED_ICESHROOM && !theIceTrapChill
+		? IceShroomFreezeDuration() : ZombieElementComponent::IceDuration;
 	const bool aFlying = IsFlying();
 	const auto anElement = anIceHit ? ElementType::Ice : theDamageTag == DamageTag::Fire ? ElementType::Fire :
 		theDamageTag == DamageTag::Poison ? ElementType::Poison :
@@ -10689,7 +10944,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 
 	if (anIceHit && (aReachedTarget || aShieldBreakFreezePercent > 0) && !theIceTrapChill && !aIceShroomFireSlotMelt)
 		aNewFreeze = AddElement(ElementType::Ice, (aReachedTarget ? theFreezeBuildupPercent : 0) + aShieldBreakFreezePercent,
-			theSource, theOwnerPlayerId, false, false, ZOMBIEID_NULL, theElementBuildupRatio);
+			theSource, theOwnerPlayerId, false, false, ZOMBIEID_NULL, theElementBuildupRatio, true, anIceDuration);
 	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison || anElement == ElementType::Shock) && !aJalapenoIceSlotMelt)
 		AddElement(anElement, theElementBuildupPercent, theSource, theOwnerPlayerId,
 			anElement == ElementType::Poison, false, theReactionOrigin, theElementBuildupRatio);
@@ -10968,7 +11223,7 @@ void Zombie::RiseFromGrave(int theCol, int theRow)
 	mZombiePhase = ZombiePhase::PHASE_RISING_FROM_GRAVE;
 	mPhaseCounter = 150;
 
-	if (mBoard->StageHasPool())
+	if (mBoard->IsPoolSquare(theCol, theRow))
 	{
 		mAltitude = -150.0f;
 		mInPool = true;
@@ -11171,6 +11426,13 @@ bool Zombie::CanReceiveMushroomDamage(bool theCanFreezeJack)
 		!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))) && EffectedByDamage(127U);
 }
 
+int Zombie::IceShroomFreezeDuration()
+{
+	const bool aSlowed = IsMovingAtChilledSpeed() || kelpSlowTimer > 0 || spikeSlowTimer > 0 || mElement.mistSlowTicks > 0;
+	return ActiveGameConfig::Int(aSlowed ? "ice_shroom.chilled_freeze_ticks" : "ice_shroom.freeze_ticks",
+		aSlowed ? 300 : 450, 1, ZombieElementComponent::MaxIceShroomFreezeDuration);
+}
+
 bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent,
 	bool theAftershock, int theFreezeBuildupPercent, uint64_t theRelayIceSequence, int theSourcePlantId)
 {
@@ -11184,12 +11446,13 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 	const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, theFlatDamage, aBonus / 100.0);
 	const bool aReaction = mElement.IsActive(ElementType::Fire) ||
 		(FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f);
+	const int aFreezeTicks = IceShroomFreezeDuration();
 	TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal,
 		theOwnerPlayerId, 0, theFreezeBuildupPercent, -1, 0, true, theSourcePlantId, theRelayIceSequence);
 	const bool aNewFreeze = !aReaction && !mInPool && CanBeFrozen() && !mIceTrapCounter;
 	if (aNewFreeze)
 	{
-		StartTimedFreeze(ZombieElementComponent::IceDuration);
+		StartTimedFreeze(aFreezeTicks);
 	}
 	if (aNewFreeze && theAftershock && mIceTrapCounter > 0 && !IsDeadOrDying())
 		MarkIceShroomAftershock(theOwnerPlayerId, theDamageBonusPercent, theRelayIceSequence);
@@ -11391,7 +11654,7 @@ void Zombie::MowDown()
 		aPuffReanim->SetFramesForLayer("anim_puff");
 		mApp->AddPvzpParticle(mPosX + 110.0f, mPosY + 0.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_MOWER_CLOUD);
 
-		if (mBoard->mPlantRow[mRow] != PlantRowType::PLANTROW_POOL)
+		if (!mInPool)
 		{
 			DropHead(0U);
 			DropArm(0U);
@@ -11501,6 +11764,7 @@ void Zombie::ApplyKnockback(float theDestination)
 	}
 	mPosX = theDestination;
 	mX = static_cast<int>(mPosX);
+	RefreshWaterwayAfterDisplacement();
 }
 
 float Zombie::GetKnockbackDrawOffset() const
@@ -11899,6 +12163,7 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 				{
 					aTarget->mPosX = std::min(aTarget->mPosX + 35.0f, 800.0f);
 					aTarget->mX = static_cast<int>(aTarget->mPosX);
+					aTarget->RefreshWaterwayAfterDisplacement();
 				}
 			}
 		}
@@ -12136,7 +12401,8 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 }
 
 bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
-	bool theExtendPoison, bool theEnvironmental, ZombieID theReactionOrigin, double theBuildupRatio, bool theAllowShockChains)
+	bool theExtendPoison, bool theEnvironmental, ZombieID theReactionOrigin, double theBuildupRatio, bool theAllowShockChains,
+	int theIceDuration)
 {
 	using Rules = ZombieElementComponent;
 	if (theType == ElementType::None || IsVaseDropTarget() || thePercent <= 0 || theBuildupRatio <= 0.0 || mBodyHealth <= 0 || IsDeadOrDying() || !mHasHead || (mMindControlled && !theEnvironmental) ||
@@ -12175,7 +12441,8 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		const int aMetalHelms = aHasMetalHelm(mHelmType, mHelmHealth) + aHasMetalHelm(mExtraHelmType, mExtraHelmHealth);
 		anIncrease = Rules::ScalePoisonBuildup(anIncrease, aMetalHelms);
 	}
-	if (HasEnemyHex(EnemyHex::ElementalWard))
+	const bool aFixedSnowBuildup = theEnvironmental && theType == ElementType::Ice;
+	if (!aFixedSnowBuildup && HasEnemyHex(EnemyHex::ElementalWard))
 		anIncrease = anIncrease * 3 / 4;
 	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
@@ -12206,14 +12473,14 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		aDeltaGauge *= ShockConductivityMultiplier();
 	const int aDifficulty = mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().difficulty : 1;
 	auto& aResistanceTimer = mElementResistance.Timer(theType);
-	if (aResistanceTimer > 0 && ActiveGameConfig::ElementResistanceEnabled(aDifficulty))
+	if (!aFixedSnowBuildup && aResistanceTimer > 0 && ActiveGameConfig::ElementResistanceEnabled(aDifficulty))
 	{
 		const int anEfficiency = IsEliteOrGiant()
 			? ActiveGameConfig::Int("element_resistance.eliteEfficiencyPercent", 50, 0, 100)
 			: ActiveGameConfig::Int("element_resistance.normalEfficiencyPercent", 75, 0, 100);
 		aDeltaGauge *= anEfficiency / 100.0f;
 	}
-	if (mZombieType == ZombieType::ZOMBIE_BOSS)
+	if (!aFixedSnowBuildup && mZombieType == ZombieType::ZOMBIE_BOSS)
 		aDeltaGauge *= static_cast<float>(ActiveGameConfig::Number("boss_zomboss.elementBuildupMultiplier", 0.5, 0.0, 2.0));
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
@@ -12251,7 +12518,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		mElement.coopOperator = theEnvironmental ? 0 : static_cast<uint8_t>(mApp->mCoopOperator);
 		if (theType == ElementType::Ice)
 		{
-			mElement.ticks = Rules::IceDuration;
+			mElement.ticks = mZombieType == ZOMBIE_BOSS ? Rules::IceDuration : theIceDuration;
 			mElement.dotRemainingScaled = 0;
 			mElement.dotRateScaled = 0;
 			if (mZombieType != ZombieType::ZOMBIE_BOSS)
@@ -12988,7 +13255,7 @@ void Zombie::DoDaisies()
 	if (IsWalkingBackwards())
 		return;
 
-	if (mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL)
+	if (mInPool)
 		return;
 
 	if (mZombieType == ZombieType::ZOMBIE_BOBSLED || mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_CATAPULT)
@@ -14826,7 +15093,7 @@ static int FindBlindBoxPoolRow(Board& theBoard, int theRow)
 	int aPoolRow = -1;
 	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
 	{
-		if (theBoard.RowCanHaveZombies(aRow) && theBoard.mPlantRow[aRow] == PLANTROW_POOL &&
+		if (theBoard.RowCanHaveZombieType(aRow, ZOMBIE_DUCKY_TUBE) &&
 			(aPoolRow < 0 || std::abs(aRow - theRow) < std::abs(aPoolRow - theRow)))
 			aPoolRow = aRow;
 	}
@@ -14977,8 +15244,11 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 		aReal->mY = static_cast<int>(aReal->mPosY);
 		const bool aNeedsPoolEntry = aRevealType == ZOMBIE_DOLPHIN_RIDER || aRevealType == ZOMBIE_SNORKEL;
 		// A rider revealed past its entry trigger must start in its swimming phase.
-		aReal->mInPool = (!aPoolOnly || aPoolRow >= 0) &&
-			((aRevealRow == aRow && aInPool) || (aNeedsPoolEntry && aPosX <= 700.0f));
+		if (mBoard->mHasWaterwayMap)
+			aReal->RefreshWaterwayAfterDisplacement();
+		else
+			aReal->mInPool = (!aPoolOnly || aPoolRow >= 0) &&
+				((aRevealRow == aRow && aInPool) || (aNeedsPoolEntry && aPosX <= 700.0f));
 		aReal->mOnHighGround = aRevealRow == aRow && aOnHighGround;
 		aReal->mMindControlled = aMindControlled;
 		aReal->mCharmOwnerSeat = aCharmOwnerSeat;
@@ -15024,12 +15294,12 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 					aDirtReanim->mAnimRate = 24.0f;
 			}
 		}
-		else if (aReal->mInPool && aRevealType == ZombieType::ZOMBIE_SNORKEL)
+		else if (!mBoard->mHasWaterwayMap && aReal->mInPool && aRevealType == ZombieType::ZOMBIE_SNORKEL)
 		{
 			aReal->mZombiePhase = ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL;
 			aReal->StartWalkAnim(0);
 		}
-		else if (aReal->mInPool && aRevealType == ZombieType::ZOMBIE_DOLPHIN_RIDER)
+		else if (!mBoard->mHasWaterwayMap && aReal->mInPool && aRevealType == ZombieType::ZOMBIE_DOLPHIN_RIDER)
 		{
 			aReal->mZombieAttackRect = Rect(30, 0, 30, 115);
 			aReal->mZombieRect = Rect(20, 0, 42, 115);

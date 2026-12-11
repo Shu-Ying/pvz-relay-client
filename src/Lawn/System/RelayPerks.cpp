@@ -5,6 +5,7 @@
 #include "AttributeResolution.h"
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
+#include "../Board.h"
 #include "PlantStars.h"
 #include "Common.h"
 
@@ -114,6 +115,9 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"chosen-one", "RELAY_PERK_CHOSEN_ONE_NAME", "The Chosen One",
 	 "RELAY_PERK_CHOSEN_ONE", "Each battle, one random seed slot becomes Chosen. Plants from that slot gain +{0}% health, attack speed, damage, projectile speed and production speed, plus {0} percentage points of critical chance, and that slot has {1}% less cooldown.",
 	 RelayPerkEffect::ChosenOne, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
+	{"bottomless-pocket", "RELAY_PERK_BOTTOMLESS_POCKET_NAME", "Bottomless Pocket",
+	 "RELAY_PERK_BOTTOMLESS_POCKET", "Gain 1 extra seed slot.",
+	 RelayPerkEffect::BottomlessPocket, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"slot-machine", "RELAY_PERK_SLOT_MACHINE_NAME", "Slot Machine",
 	 "RELAY_PERK_SLOT_MACHINE", "The first {1} slots reroll after planting or {4:g}s ready and idle. Plants gain +{0}% damage, cooldown is {2}% shorter, and sun costs {3}% less.",
 	 RelayPerkEffect::SlotMachine, 10, 1, {}, {}, RelayPerkQuality::None, {10, 15, 20}},
@@ -236,7 +240,7 @@ constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 		theEffect == RelayPerkEffect::FinalExecution || theEffect == RelayPerkEffect::CobCannonCompression ||
 		theEffect == RelayPerkEffect::ChosenOne || theEffect == RelayPerkEffect::SnowPeaFrostRail ||
 		theEffect == RelayPerkEffect::SuperGlove || theEffect == RelayPerkEffect::CriticalRhythm ||
-		theEffect == RelayPerkEffect::SlowTempo;
+		theEffect == RelayPerkEffect::SlowTempo || theEffect == RelayPerkEffect::BottomlessPocket;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -439,7 +443,8 @@ RelayPerkQuality RelayPerkDefinition::OfferQuality() const
 int RelayPerkDefinition::Weight() const { return RelayPerkNumber(id, "weight", 1, 0, 10000); }
 int RelayPerkDefinition::MaxLevel() const
 {
-	return family != PlantFamily::None ? 1 : RelayPerkNumber(id, "maxLevel", maxLevel, 0, 100);
+	return family != PlantFamily::None || effect == RelayPerkEffect::BottomlessPocket
+		? 1 : RelayPerkNumber(id, "maxLevel", maxLevel, 0, 100);
 }
 
 bool RelayPerkDefinition::Enabled() const
@@ -478,6 +483,9 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality,
 	std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
+	if (thePerk.effect == RelayPerkEffect::BottomlessPocket &&
+		(!theApp || !theApp->mBoard || !theApp->mBoard->CanOfferBottomlessPocket()))
+		return false;
 	const int aMaxLevel = thePerk.MaxLevel();
 	if (IsUniqueReserve(thePerk) && std::ranges::any_of(mHeldPerks, [&](const HeldPerk& theHeld) {
 		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality;

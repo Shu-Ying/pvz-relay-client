@@ -37,7 +37,8 @@ constexpr int LAWN_TILE_WIDTH = 80;
 constexpr const int LAWN_YMIN = 80;
 constexpr const int HIGH_GROUND_HEIGHT = 30;
 
-constexpr const int SEEDBANK_MAX = 10;
+constexpr int SEEDBANK_BASE_MAX = 10;
+constexpr int SEEDBANK_MAX = SEEDBANK_BASE_MAX + 1;
 constexpr const int SEED_BANK_OFFSET_X = 0;
 constexpr const int SEED_BANK_OFFSET_X_END = 10;
 constexpr const int SEED_CHOOSER_OFFSET_Y = 516;

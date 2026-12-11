@@ -11,6 +11,7 @@ struct ParsedGameConfig;
 extern "C" ParsedGameConfig* pvz_game_config_open(const void*, std::size_t, const char*);
 extern "C" void pvz_game_config_free(ParsedGameConfig*);
 extern "C" std::uint8_t pvz_game_config_element_resistance_enabled(const ParsedGameConfig*, std::uint8_t);
+extern "C" std::uint8_t pvz_game_config_day_waterways(const ParsedGameConfig*, std::uint8_t*);
 extern "C" double pvz_game_config_number(const ParsedGameConfig*, const char*, std::size_t, double, double, double, std::uint8_t);
 #endif
 
@@ -118,6 +119,16 @@ double Number(std::string_view path, double fallback, double minimum, double max
 bool Flag(std::string_view path, bool fallback)
 {
 	return Read(path, fallback, 0, 1, 2) != 0;
+}
+
+bool DayWaterways(std::uint8_t (&cells)[5][9])
+{
+#ifdef PVZ_RELAY_ONLINE
+	return pvz_game_config_day_waterways(gConfig.get(), &cells[0][0]) != 0;
+#else
+	(void)cells;
+	return false;
+#endif
 }
 
 }

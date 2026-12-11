@@ -15,6 +15,13 @@
 
 namespace
 {
+int SeedLimit(const AugmentTestSetup& theSetup)
+{
+	return std::ranges::any_of(theSetup.perks, [](const auto& aHeld) {
+		return aHeld.definition->effect == RelayPerkEffect::BottomlessPocket && aHeld.definition->Enabled();
+	}) ? SEEDBANK_MAX : SEEDBANK_BASE_MAX;
+}
+
 constexpr int Rows = 5;
 Rect TabButton(int i) { return Rect(29 + i * 160, 61, 152, 38); }
 Rect ListRow(int i) { return Rect(34, 148 + i * 49, 644, 44); }
@@ -136,7 +143,15 @@ void AugmentTestDialog::ChangeStack(const RelayPerkDefinition& thePerk, int theD
 	const int aMax = thePerk.maxLevel > 0 ? thePerk.maxLevel : 99;
 	aMatch->level = std::clamp(aMatch->level + theDelta, 0, aMax);
 	if (aMatch->level == 0)
+	{
 		aPerks.erase(aMatch);
+		if (thePerk.effect == RelayPerkEffect::BottomlessPocket)
+		{
+			auto& aSeeds = mApp->mAugmentTest.seeds;
+			if (aSeeds.size() > SEEDBANK_BASE_MAX)
+				aSeeds.resize(SEEDBANK_BASE_MAX);
+		}
+	}
 }
 
 void AugmentTestDialog::Draw(Graphics* g)
@@ -222,8 +237,9 @@ void AugmentTestDialog::Draw(Graphics* g)
 		else
 		{
 			const int aCount = static_cast<int>(aSetup.seeds.size());
+			const int aLimit = SeedLimit(aSetup);
 			aText(std::vformat(mApp->GetString("HEX_TEST_LOADOUT", "Selected plants {}/{}"),
-				std::make_format_args(aCount, SEEDBANK_MAX)), 35, 130);
+				std::make_format_args(aCount, aLimit)), 35, 130);
 		}
 		for (int i = 0; i < Rows && mPage * Rows + i < ItemCount(); ++i)
 		{
@@ -451,7 +467,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			else if (aLeft)
 			{
 				const auto aSeed = static_cast<SeedType>(anIndex);
-				if (!std::erase(aSetup.seeds, aSeed) && aSetup.seeds.size() < SEEDBANK_MAX)
+				if (!std::erase(aSetup.seeds, aSeed) && aSetup.seeds.size() < static_cast<size_t>(SeedLimit(aSetup)))
 					aSetup.seeds.push_back(aSeed);
 			}
 			break;

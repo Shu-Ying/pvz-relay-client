@@ -1101,7 +1101,7 @@ int Challenge::MouseDown(int x, int y, int theClickCount, HitResult* theHitResul
 
 Rect Challenge::SlotMachineGetHandleRect()
 {
-	return Rect(mBoard->mSeedBank->mX + 473, mBoard->mSeedBank->mY, 55, 80);
+	return Rect(mBoard->GetSeedBankHudX() + 473, mBoard->mSeedBank->mY, 55, 80);
 }
 
 int Challenge::MouseUp([[maybe_unused]] int x, [[maybe_unused]] int y)
@@ -2131,7 +2131,7 @@ void Challenge::DrawSlotMachine(Graphics* g)
 		gBoardParent.SetColor(GetFlashingColor(mBoard->mMainCounter, 75));
 		gBoardParent.SetColorizeImages(true);
 	}
-	gBoardParent.mTransX = mBoard->mSeedBank->mX - mBoard->mX;
+	gBoardParent.mTransX = mBoard->GetSeedBankHudX() - mBoard->mX;
 	gBoardParent.mTransY = mBoard->mSeedBank->mY - mBoard->mY;
 	mApp->ReanimationGet(mReanimChallenge)->Draw(&gBoardParent);
 }
@@ -2918,6 +2918,7 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 				aZombie->SetRow(anOtherPortal->mGridY);
 				aZombie->mY = aZombie->GetPosYBasedOnRow(anOtherPortal->mGridY);
 				aZombie->mPosY = aZombie->mY;
+				aZombie->RefreshWaterwayAfterDisplacement();
 
 				aZombie->mLastPortalX = anOtherPortal->mGridX;
 			}
@@ -3388,7 +3389,7 @@ void Challenge::ZombiquariumUpdate()
 	if (aScore >= 110 && mBoard->mTutorialState == TUTORIAL_OFF)
 	{
 		mBoard->mTutorialState = TUTORIAL_ZOMBIQUARIUM_BUY_SNORKEL;
-		float aPosX = mBoard->mSeedBank->mX + mBoard->mSeedBank->mSeedPackets[0].mX;
+		float aPosX = mBoard->GetSeedBankHudX() + mBoard->mSeedBank->mSeedPackets[0].mX;
 		float aPosY = mBoard->mSeedBank->mY + mBoard->mSeedBank->mSeedPackets[0].mY;
 		mBoard->TutorialArrowShow(aPosX, aPosY);
 		mBoard->DisplayAdvice("[ADVICE_ZOMBIQUARIUM_BUY_SNORKEL]", MESSAGE_STYLE_HINT_TALL_FAST, ADVICE_ZOMBIQUARIUM_BUY_SNORKEL);
@@ -3402,7 +3403,7 @@ void Challenge::ZombiquariumUpdate()
 	if (aScore >= ZOMBIQUARIUM_WINNING_SCORE && mBoard->mTutorialState == TUTORIAL_ZOMBIQUARIUM_BOUGHT_SNORKEL)
 	{
 		mBoard->mTutorialState = TUTORIAL_ZOMBIQUARIUM_CLICK_TROPHY;
-		float aPosX = mBoard->mSeedBank->mX + mBoard->mSeedBank->mSeedPackets[1].mX;
+		float aPosX = mBoard->GetSeedBankHudX() + mBoard->mSeedBank->mSeedPackets[1].mX;
 		float aPosY = mBoard->mSeedBank->mY + mBoard->mSeedBank->mSeedPackets[1].mY;
 		mBoard->TutorialArrowShow(aPosX, aPosY);
 		mBoard->DisplayAdvice("[ADVICE_ZOMBIQUARIUM_CLICK_TROPHY]", MESSAGE_STYLE_HINT_TALL_FAST, ADVICE_ZOMBIQUARIUM_CLICK_TROPHY);

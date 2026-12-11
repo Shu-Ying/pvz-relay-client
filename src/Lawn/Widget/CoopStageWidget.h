@@ -23,12 +23,14 @@
 
 #include "widget/Widget.h"
 #include "../System/RelayCoop.h"
+#include "../System/RelayPerks.h"
 #include "../System/RelaySpectatorView.h"
 
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <string>
+#include <array>
 
 class LawnApp;
 
@@ -51,19 +53,32 @@ public:
 
 	void Update() override;
 	void Draw(Sexy::Graphics* g) override;
+	bool WantsWideMouse(int x, int y) override;
 	void MouseMove(int x, int y) override;
+	void MouseDrag(int x, int y) override;
 	void MouseDown(int x, int y, int theBtnNum, int theClickCount) override;
+	void MouseUp(int x, int y, int theBtnNum, int theClickCount) override;
 	void KeyDown(Sexy::KeyCode theKey) override;
+	void CancelTrackDrag();
 
 private:
-	Sexy::Rect PauseButtonRect() const;
-	Sexy::Rect LeaveButtonRect() const;
+	bool mMenuOpen = false;
 	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
 	void ShowNotice(const std::string& text);
 	void ClearSelection();
+	bool ShowTransmutation(uint64_t now, RelayCoop::Phase phase) const;
 
 	LawnApp* mApp = nullptr;
 	RelayCoop::CursorState mCursor;
+	uint64_t mSelectionFirstSequence = 0;
+	uint64_t mReadySetPlantAudioEpoch = 0;
+	uint64_t mTransmutationMatch = 0;
+	uint64_t mTransmutationStartedAt = 0;
+	int mTransmutationRound = 0;
+	const RelayPerkDefinition* mTransmutationSelected = nullptr;
+	RelayPerkQuality mTransmutationQuality = RelayPerkQuality::None;
+	std::array<RelayPerkState::HeldPerk, 2> mTransmutationRewards{};
+	size_t mTransmutationRewardCount = 0;
 	bool mChooseImitater = false;
 	uint32_t mAimingCannonId = 0;
 	uint32_t mAimingFrameSeq = 0;
@@ -72,6 +87,9 @@ private:
 	Sexy::Image* mStageBackground = nullptr;
 	int mMouseX = -1;
 	int mMouseY = -1;
+	int mTrackDrag = -1;
+	int mTrackStartY = 0;
+	uint64_t mTrackStartMs = 0;
 	std::deque<PendingGhost> mPendingGhosts;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mLastCurrFrame;
 	std::string mNotice;

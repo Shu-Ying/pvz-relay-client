@@ -43,6 +43,8 @@ void LawnMower::LawnMowerInitialize(int theRow)
 	mRollingInCounter = 0;
 	mSquishedCounter = 0;
 	mLastPortalX = -1;
+	mAltitude = 0.0f;
+	mMowerHeight = MOWER_HEIGHT_LAND;
 
 	ReanimationType aReanimType;
 	if (mBoard->StageHasRoof())
@@ -50,8 +52,9 @@ void LawnMower::LawnMowerInitialize(int theRow)
 		mMowerType = LawnMowerType::LAWNMOWER_ROOF;
 		aReanimType = ReanimationType::REANIM_ROOF_CLEANER;
 	}
-	else if (mBoard->mPlantRow[mRow] == PlantRowType::PLANTROW_POOL &&
-		(mApp->UsesRelayCombatRules() || mApp->IsCustomMinigame() || mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER]))
+	else if (mBoard->IsPoolSquare(0, mRow) &&
+		(mBoard->mHasWaterwayMap || mApp->UsesRelayCombatRules() || mApp->IsCustomMinigame() ||
+			mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_POOL_CLEANER]))
 	{
 		mMowerType = LawnMowerType::LAWNMOWER_POOL;
 		aReanimType = ReanimationType::REANIM_POOL_CLEANER;
@@ -89,7 +92,8 @@ void LawnMower::LawnMowerInitialize(int theRow)
 void LawnMower::UpdatePool()
 {
 	bool isPoolRange = false;
-	if (mPosX > 26.0f && mPosX < 660.0f)
+	if (mBoard->mHasWaterwayMap ? mBoard->IsPoolSquare(mBoard->WaterwayColumn(mPosX + 40.0f), mRow) :
+		mPosX > 26.0f && mPosX < 660.0f)
 	{
 		isPoolRange = true;
 	}
@@ -260,6 +264,22 @@ void LawnMower::Update()
 	mPosX += aSpeed;
 	mPosY = mBoard->GetPosYBasedOnRow(mPosX + 40.0f, mRow) + 23.0f;
 
+	if (mBoard->mHasWaterwayMap)
+	{
+		const int aCol = mBoard->WaterwayColumn(mPosX + 40.0f);
+		const bool aCleaner = mMowerType == LAWNMOWER_POOL;
+		if (aCol >= 0 && aCleaner != mBoard->IsPoolSquare(aCol, mRow))
+		{
+			if (aCleaner)
+				mApp->AddPvzpParticle(mPosX + 40.0f, mPosY + 40.0f, mRenderOrder + 1, PARTICLE_MOWER_CLOUD);
+			else
+				mApp->AddPvzpParticle(mPosX + 40.0f, mPosY + 40.0f, mRenderOrder + 1, PARTICLE_PLANTING_POOL);
+			mApp->mSoundSystem->StopFoley(aCleaner ? FOLEY_POOL_CLEANER : FOLEY_LAWNMOWER);
+			mApp->PlayFoley(aCleaner ? FOLEY_SQUISH : FOLEY_ZOMBIESPLASH);
+			FinishMowing();
+			return;
+		}
+	}
 	if (mMowerType == LawnMowerType::LAWNMOWER_POOL)
 	{
 		UpdatePool();
@@ -272,12 +292,12 @@ void LawnMower::Update()
 		mApp->PlaySample(SOUND_ZOMBIE_ENTERING_WATER);
 		mApp->mSoundSystem->StopFoley(FoleyType::FOLEY_LAWNMOWER);
 		Die();
+		return;
 	}
 	if (mPosX > WIDE_BOARD_WIDTH)
 	{
-		if (mApp->IsRelayRoomMatch())
-			mApp->mRelay->RecordMowerExited(mBoard->PortalMowerOriginRow(this), mBoard->StageHas6Rows());
-		Die();
+		FinishMowing();
+		return;
 	}
 
 	mApp->ReanimationGet(mReanimID)->Update();
@@ -375,6 +395,13 @@ void LawnMower::Draw(Graphics* g)
 		}
 		mApp->mReanimatorCache->DrawCachedMower(&aMowerGraphics, 0.0f, 19.0f, aMowerType);
 	}
+}
+
+void LawnMower::FinishMowing()
+{
+	if (mApp->IsRelayRoomMatch())
+		mApp->mRelay->RecordMowerExited(mBoard->PortalMowerOriginRow(this), mBoard->StageHas6Rows());
+	Die();
 }
 
 void LawnMower::Die()

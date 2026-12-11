@@ -3518,6 +3518,8 @@ struct RelayClient::State
 					if (delivery.bounceSource != ZombieBounceSource::None)
 						zombie->StartBounceArrival(delivery.bounceSource, delivery.bounceColumn,
 							(delivery.flags & (RelayZombieDiggerWithoutAxe | RelayZombieJackWithoutBox)) != 0);
+					else
+						zombie->RefreshWaterwayAfterDisplacement();
 					zombie->UpdateAnimSpeed();
 					spawnedZombies.insert(delivery.id);
 				}

@@ -50,7 +50,8 @@ enum class RelayPerkEffect
 	FamilyCritical,
 	WallnutThorns,
 	SuperGlove,
-	Stats, Production, Haste, Intensity, CriticalRhythm, SlowTempo, SunProductionRate, ProductionOnly
+	Stats, Production, Haste, Intensity, CriticalRhythm, SlowTempo, SunProductionRate, ProductionOnly,
+	BottomlessPocket
 };
 
 namespace ChosenOneRules

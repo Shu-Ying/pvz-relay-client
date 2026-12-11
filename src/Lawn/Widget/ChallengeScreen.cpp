@@ -113,7 +113,8 @@ constinit const ChallengeDefinition gChallengeDefs[NUM_CHALLENGE_MODES] = {
 	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_SNOW_SKATING, .mChallengeIconIndex = 17, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 1, .mChallengeName = "[CUSTOM_MINIGAME_SNOW_SKATING]" },
 	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD, .mChallengeIconIndex = 12, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 2, .mChallengeName = "[CUSTOM_MINIGAME_FULL_POOL_DRIFTWOOD]" },
 	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES, .mChallengeIconIndex = 2, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 3, .mChallengeName = "[CUSTOM_MINIGAME_RANDOM_PROJECTILES]" },
-	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION, .mChallengeIconIndex = 19, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 4, .mChallengeName = "[CUSTOM_MINIGAME_GARGANTUAR_LEGION]" }
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION, .mChallengeIconIndex = 19, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 4, .mCol = 4, .mChallengeName = "[CUSTOM_MINIGAME_GARGANTUAR_LEGION]" },
+	{ .mChallengeMode = GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS, .mChallengeIconIndex = 12, .mPage = ChallengePage::CHALLENGE_PAGE_CHALLENGE, .mRow = 5, .mCol = 0, .mChallengeName = "[CUSTOM_MINIGAME_WATERWAY_TRACKS]" }
 };
 
 namespace
@@ -126,7 +127,7 @@ constexpr int kButtonW = 104;
 constexpr int kButtonH = 115;
 constexpr int kCustomSectionHeaderY = 486;
 constexpr int kCustomRowBaseY = 522;
-constexpr int kCustomContentHeight = kCustomRowBaseY + kButtonH + 16;
+constexpr int kCustomContentHeight = kCustomRowBaseY + 119 + kButtonH + 16;
 constexpr int kDragThresholdPx = 11;
 constexpr int kWheelStepPx = 48;
 constexpr int kScrollbarX = kViewportW - 14;

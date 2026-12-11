@@ -4720,6 +4720,8 @@ void Plant::Update()
 		}
 		if (IsOnBoard() && mBoard->IsSnowPlantFrozen(this) && mPlantHealth > 0)
 			return;
+		if (IsOnBoard() && mBoard->IsWaterwayPlantMoving(this) && mPlantHealth > 0)
+			return;
 		if (mSeedType == SEED_REPEATER && mRepeaterKillCount > RepeaterMaxSpeedKills() &&
 			mPlantHealth > 0 && !mSquished && mOnBungeeState == PlantOnBungeeState::NOT_ON_BUNGEE &&
 			mApp->GetRelayPerks().HasEffect(RelayPerkEffect::RepeaterGatlingRehearsal, mSeedType))

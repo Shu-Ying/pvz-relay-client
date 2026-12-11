@@ -22,6 +22,7 @@
 #pragma once
 
 #include "../System/RelayCoop.h"
+#include "CoopHudLayout.h"
 #include "../../ConstEnums.h"
 #include "graphics/Graphics.h"
 
@@ -29,32 +30,38 @@
 #include <span>
 
 class LawnApp;
+class Board;
 
 namespace CoopHudView
 {
 struct DualHudDrawContext
 {
+	Board* hostBoard = nullptr;
 	std::optional<RelayCoop::CursorState> p1Cursor;
 	std::optional<RelayCoop::CursorState> p2Cursor;
 	uint8_t localSelectedSlot = 255;
 	uint8_t localSelectedTool = 0; // 0=none, 1=shovel, 2=butter rain
 	bool hasPool = false;
 	bool hasRoof = false;
-	bool drawP1Bar = true;
-	bool drawP2Bar = true;
+	bool drawTools = true;
+	bool drawCards = true;
+	bool shovelVisible = true;
+	bool superGlove = false;
 	bool drawLawnCursors = true;
+	bool drawProgress = true;
 };
 
-Sexy::Rect P1BankRect();
-Sexy::Rect P2BankRect();
-Sexy::Rect P2SlotRect(int displayOrder);
-Sexy::Rect ButterRainButtonRect();
-Sexy::Rect ChoosingReadyRect();
+CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots = 0);
+Sexy::Rect SlotRect(const CoopHudLayout::TopHudLayout& layout, int owner, int displayOrder);
+Sexy::Rect ToolRect(const CoopHudLayout::TopHudLayout& layout, int owner);
+Sexy::Rect MenuRect(const LawnApp& app);
+void DrawProgress(LawnApp& app, Sexy::Graphics* g, const RelayCoop::DualHudState::Progress& progress);
+Sexy::Rect ChoosingReadyRect(const CoopHudLayout::TopHudLayout& layout);
 const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& hud, uint8_t seed);
-const RelayCoop::SlotState* HitTestChoosingP2Bank(const RelayCoop::DualHudState& hud, int x, int y);
+const RelayCoop::SlotState* HitTestChoosingP2Bank(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
 
-int HitTestP2Slot(const RelayCoop::DualHudState& hud, int x, int y);
-int HitTestChoosingSeed(const RelayCoop::DualHudState& hud, int x, int y);
+int HitTestP2Slot(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
+int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
 int HitTestPerkVoteOption(const RelayCoop::DualHudState& hud, int x, int y);
 
 void DrawDualHud(

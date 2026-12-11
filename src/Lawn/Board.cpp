@@ -48,6 +48,7 @@
 #include "Widget/StoreScreen.h"
 #include "Widget/AwardScreen.h"
 #include "../PvzpLib/Trail.h"
+#include "graphics/GLInterface.h"
 #include "Widget/ChallengeScreen.h"
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpFoley.h"
@@ -845,6 +846,8 @@ void Board::LoadBackgroundImages()
 	{
 	case BackgroundType::BACKGROUND_1_DAY:
 		mLoadedResourceNames.push_back("DelayLoad_Background1");
+		if (mHasWaterwayMap)
+			mLoadedResourceNames.push_back("DelayLoad_Background3");
 		if ((mApp->IsAdventureMode() && mLevel <= 4) || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_RESODDED)
 		{
 			mLoadedResourceNames.push_back("DelayLoad_BackgroundUnsodded");
@@ -955,6 +958,7 @@ void Board::PickBackground()
 	case GameMode::GAMEMODE_CHALLENGE_SQUIRREL:
 	case GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES:
 	case GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION:
+	case GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS:
 		mBackground = BackgroundType::BACKGROUND_1_DAY;
 		break;
 
@@ -1045,6 +1049,18 @@ void Board::PickBackground()
 		PVZP_ASSERT(false);
 		break;
 	}
+	std::uint8_t aWaterways[5][9]{};
+	mHasWaterwayMap = mBackground == BACKGROUND_1_DAY && mApp->IsRelayRoomMatch() &&
+		ActiveGameConfig::DayWaterways(aWaterways);
+	if (HasWaterwayTracks())
+	{
+		mHasWaterwayMap = true;
+		std::memcpy(aWaterways, WaterwayTracks::Map, sizeof(aWaterways));
+	}
+	mWaterwayTracks = {};
+	mWaterwayDragTrack = -1;
+	mWaterwayPreviewRow = -1;
+	mWaterways = {};
 	LoadBackgroundImages();
 
 	if (mBackground == BackgroundType::BACKGROUND_1_DAY || mBackground == BackgroundType::BACKGROUND_GREENHOUSE || mBackground == BackgroundType::BACKGROUND_TREEOFWISDOM)
@@ -1131,6 +1147,20 @@ void Board::PickBackground()
 				mGridSquareType[x][y] = GridSquareType::GRIDSQUARE_HIGH_GROUND;
 			}
 		}
+	}
+
+	if (mHasWaterwayMap)
+	{
+		for (int y = 0; y < 5; ++y)
+			for (int x = 0; x < 9; ++x)
+			{
+				const auto aTerrain = aWaterways[y][x] == 0 ? TileTerrain::LAND : TileTerrain::POOL;
+				mWaterways.terrain[y][x] = aTerrain;
+				const bool aPool = aTerrain == TileTerrain::POOL;
+				mWaterways.flow[y][x] = aPool ? static_cast<WaterFlowDir>(aWaterways[y][x]) : WaterFlowDir::END;
+				mWaterways.rowHasPool[y] |= aPool;
+				mGridSquareType[x][y] = aPool ? GRIDSQUARE_POOL : GRIDSQUARE_GRASS;
+			}
 	}
 
 	MTRand aLevelRNG(GetLevelRandSeed());
@@ -1578,14 +1608,11 @@ void Board::InitSurvivalStage()
 
 Rect Board::GetShovelButtonRect()
 {
-	Rect aRect(GetSeedBankExtraWidth() + 456, 0, Sexy::IMAGE_SHOVELBANK->GetWidth(), Sexy::IMAGE_SHOVELBANK->GetHeight());
+	const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
 	if (IsCoopHost())
-		aRect.mX = CoopBankPanelWidth;
-	if (mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel())
-	{
-		aRect.mX = 600;
-	}
-	return aRect;
+		return CoopHudView::ToolRect(layout, 0);
+	const int x = mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel() ? 600 : GetSeedBankExtraWidth() + 456;
+	return Rect(x + layout.SoloShift(), 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight());
 }
 
 void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
@@ -1770,7 +1797,9 @@ void Board::InitLevel()
 	memset(mHelpDisplayed, 0, sizeof(mHelpDisplayed));
 	mRelayStageSeedSlots = 0;
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->GetRoom().hasProgress)
-		mRelayStageSeedSlots = std::min(SEEDBANK_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
+		mRelayStageSeedSlots = std::min(SEEDBANK_BASE_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
+	mBonusSlotIndex = -1;
+	ActivateBottomlessPocket();
 	mSeedBank->mNumPackets = GetNumSeedsInBank();
 	mSeedBank->UpdateWidth();
 	for (int i = 0; i < SEEDBANK_MAX; i++)
@@ -2005,7 +2034,7 @@ void Board::InitLawnMowers(unsigned theUsedRows)
 		(StageHasRoof() && !mApp->UsesRelayCombatRules() && !mApp->IsCustomMinigame() && !mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_ROOF_CLEANER]))
 		return;
 
-	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; aRow++)
+	for (int aRow = 0; aRow < (mHasWaterwayMap ? 5 : MAX_GRID_SIZE_Y); aRow++)
 	{
 		if (mApp->IsRelayRoomMatch())
 		{
@@ -2033,12 +2062,6 @@ void Board::InitLawnMowers(unsigned theUsedRows)
 
 bool Board::ChooseSeedsOnCurrentLevel()
 {
-	if (mApp->mAugmentTestActive)
-		return true;
-
-	if (mApp->IsRelayRoomMatch())
-		return true;
-
 	if (mApp->IsChallengeWithoutSeedBank() || HasConveyorBeltSeedBank())
 		return false;
 
@@ -2051,7 +2074,7 @@ bool Board::ChooseSeedsOnCurrentLevel()
 	if (mApp->IsIZombieLevel() || mApp->IsSlotMachineLevel())
 		return false;
 
-	return (!mApp->IsFirstTimeAdventureMode() || mLevel > 7);
+	return mApp->UsesRelayCombatRules() || !mApp->IsFirstTimeAdventureMode() || mLevel > 7;
 }
 
 static constexpr int MAX_SUN_MONEY = 9990;
@@ -2100,6 +2123,7 @@ RelayCoop::DualHudState Board::CoopHud()
 {
 	using namespace RelayCoop;
 	DualHudState hud;
+	hud.bonusSlotIndex = BonusSlotIndex();
 	hud.p1Sun = static_cast<uint16_t>(std::max(0, mCoopSun[0]));
 	hud.p2Sun = static_cast<uint16_t>(std::max(0, mCoopSun[1]));
 	hud.butterCooldownTicks = static_cast<uint16_t>(mCoopButterCooldown);
@@ -2114,7 +2138,10 @@ RelayCoop::DualHudState Board::CoopHud()
 			packet.mCharges > 0 && packet.PlantingRequirementsMet() &&
 			CanTakeSunMoney(packet.PlantingCost(), i % 2);
 		const uint8_t flags = (available ? 1 : 0) | (packet.mRefreshing ? 2 : 0) |
-			(packet.GetRelaySlotMachineBonus().slotCount > 0 ? 4 : 0);
+			(packet.GetRelaySlotMachineBonus().slotCount > 0 ? 4 : 0) |
+			(hasCard && i == StageLockedSlot(mSeedBank->mNumPackets) && IsStageLockedSeed(packet.mPacketType) ? 8 : 0) |
+			((hasCard ? std::clamp(CoopStarLevel(packet.mPacketType, i % 2), 0, 3) : 0) << 4) |
+			(i == mChosenSeedSlot ? 64 : 0) | (packet.mSlotMachineJackpot ? 128 : 0);
 		hud.slots.push_back({static_cast<uint16_t>(i), SlotOwner(i), static_cast<uint8_t>(SlotDisplayOrder(i)),
 			static_cast<uint8_t>(packet.mPacketType), static_cast<uint8_t>(packet.mImitaterType),
 			static_cast<uint8_t>(packet.mCharges), static_cast<uint8_t>(packet.mMaxCharges),
@@ -2124,6 +2151,17 @@ RelayCoop::DualHudState Board::CoopHud()
 	}
 	if (mApp->mSeedChooserScreen)
 		mApp->mSeedChooserScreen->FillCoopLoadoutHud(hud);
+	if (mApp->mGameScene == SCENE_PLAYING && HasProgressMeter() && mNumWaves > 0)
+	{
+		const auto& stage = mApp->mRelay->GetRoom().stage;
+		hud.progress = DualHudState::Progress{
+			static_cast<uint8_t>(std::clamp(mCurrentWave, 0, mNumWaves)), static_cast<uint8_t>(mNumWaves),
+			static_cast<uint8_t>(ProgressMeterHasFlags() ? GetNumWavesPerFlag() : 0),
+			static_cast<uint8_t>(std::clamp(mProgressMeterWidth, 0, PROGRESS_METER_COUNTER)),
+			static_cast<uint8_t>(std::clamp(mFlagRaiseCounter, 0, 100)), static_cast<uint8_t>(stage.map),
+			static_cast<uint8_t>((stage.lightning ? 1 : 0) | (IsRelayZombossStage() ? 2 : 0)),
+			static_cast<uint16_t>(stage.index), static_cast<uint16_t>(stage.total)};
+	}
 	return hud;
 }
 
@@ -2133,7 +2171,7 @@ RelayCoop::CursorState Board::CoopLocalCursor()
 	const auto x = mApp->mWidgetManager->mLastMouseX - mX;
 	const auto y = mApp->mWidgetManager->mLastMouseY - mY;
 	const auto col = PixelToGridX(x, y), row = PixelToGridY(x, y);
-	if (mApp->mWidgetManager->mMouseIn &&
+	if (mWaterwayDragTrack < 0 && mApp->mWidgetManager->mMouseIn &&
 		mApp->mWidgetManager->IsCorePoint(x + mX, y + mY) && y >= 85 && col >= 0 && col < MAX_GRID_SIZE_X &&
 		row >= 0 && row < MAX_GRID_SIZE_Y)
 	{
@@ -2195,7 +2233,7 @@ void Board::RecordCoopHotspotSnapshot(
 void Board::DrawCoopSoloHud(Graphics* g)
 {
 	const auto* relay = mApp->mRelay.get();
-	if (!relay || relay->GetRoom().coopRole != RelayCoop::Role::Solo)
+	if (!relay || !relay->SpectatorTarget() || relay->GetRoom().coopRole != RelayCoop::Role::Solo)
 		return;
 	const auto& coopHud = relay->CoopHud();
 	if (!coopHud)
@@ -2214,32 +2252,17 @@ void Board::DrawCoopBattleHud(Graphics* g)
 {
 	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING)
 		return;
-	const Rect tool(685, 39, 105, 39);
-	const auto label = mApp->GetString("RELAY_ROOM_COOP_BUTTER_RAIN", "Butter Rain");
-	DrawStoneButton(g, tool.mX, tool.mY, tool.mWidth, tool.mHeight, false, false,
-		mCoopButterCooldown ? std::to_string((mCoopButterCooldown + 99) / 100) : label);
-	if (mCoopButterCooldown)
-	{
-		g->SetColor(Color(0, 0, 0, 100));
-		const int height = tool.mHeight * mCoopButterCooldown / CoopButterCooldown;
-		g->FillRect(tool.mX, tool.mY + tool.mHeight - height, tool.mWidth, height);
-	}
-	const auto& cursor = mApp->mRelay->CoopPeerCursor();
-	if (!cursor || cursor->col >= MAX_GRID_SIZE_X || cursor->row >= MAX_GRID_SIZE_Y)
-		return;
-	const auto x = GridToPixelX(cursor->col, cursor->row), y = GridToPixelY(cursor->col, cursor->row);
-	g->SetColor(Color(108, 220, 248, 190));
-	g->DrawRect(x + 3, y + 3, LAWN_TILE_WIDTH - 6, 72);
-	if (cursor->slotId >= mSeedBank->mNumPackets || RelayCoop::SlotOwner(cursor->slotId) != RelayCoop::Role::P2)
-		return;
-	const auto& packet = mSeedBank->mSeedPackets[cursor->slotId];
-	if (packet.mPacketType != SEED_NONE && packet.mCoopSlotVersion == cursor->slotVersion)
-	{
-		Graphics preview(*g);
-		preview.SetColorizeImages(true);
-		preview.SetColor(Color(155, 234, 255, 128));
-		SeedPacketDrawSeed(&preview, x + 6.0f, y + 5.0f, packet.mPacketType, packet.mImitaterType, 0, 0, 1.0f);
-	}
+	CoopHudView::DualHudDrawContext ctx;
+	ctx.hostBoard = this;
+	ctx.localSelectedSlot = CoopLocalCursor().slotId;
+	ctx.p2Cursor = mApp->mRelay->CoopPeerCursor();
+	ctx.hasPool = StageHasPool();
+	ctx.hasRoof = StageHasRoof();
+	ctx.shovelVisible = mShowShovel && mCursorObject->mCursorType != CURSOR_TYPE_SHOVEL &&
+		mCursorObject->mCursorType != CURSOR_TYPE_GLOVE && mCursorObject->mCursorType != CURSOR_TYPE_PLANT_FROM_GLOVE;
+	ctx.superGlove = HasSuperGlove();
+	ctx.drawProgress = false;
+	CoopHudView::DrawDualHud(*mApp, g, CoopHud(), ctx);
 }
 
 void Board::SelectChosenPlant()
@@ -2476,7 +2499,14 @@ Plant* Board::CoffeeTargetAt(int theCol, int theRow)
 	GetPlantsOnLawn(theCol, theRow, &aTile);
 	if (aTile.mNormalPlant && aTile.mNormalPlant->CanReceiveCaffeine())
 		return aTile.mNormalPlant;
-	return aTile.mPumpkinPlant && aTile.mPumpkinPlant->CanReceiveCaffeine() ? aTile.mPumpkinPlant : nullptr;
+	if (aTile.mPumpkinPlant && aTile.mPumpkinPlant->CanReceiveCaffeine())
+		return aTile.mPumpkinPlant;
+	if (HasWaterwayTracks() && theCol >= WaterwayTracks::FirstCol && theCol < WaterwayTracks::FirstCol + 2)
+		for (Plant* plant : mPlants)
+			if (!plant->mDead && plant->mPlantCol == theCol && plant->mRow == theRow &&
+				(plant->mSeedType == SEED_DOOMSHROOM || plant->mSeedType == SEED_ICESHROOM) && plant->CanReceiveCaffeine())
+				return plant;
+	return nullptr;
 }
 
 int Board::ProjectileCaffeineDamage(const Projectile* theProjectile)
@@ -2669,10 +2699,12 @@ void Board::ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePe
 	{
 		if (!aZombie->CanReceiveMushroomDamage(true) || aZombie->mElement.IsActive(ElementType::Fire))
 			continue;
+		const int aFreezeTicks = theFreezePercent > 0 ? aZombie->IceShroomFreezeDuration() : 0;
 		if (theRefreshChill)
 			aZombie->ApplyChillForTicks(AbsoluteZeroPulseInterval + 1);
 		if (aZombie->mElement.state == ElementState::Idle &&
-			aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId))
+			aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId,
+				false, false, ZOMBIEID_NULL, 1.0, true, aFreezeTicks))
 		{
 			++aFrozenCount;
 			if (theCast.mAftershock)
@@ -3623,12 +3655,15 @@ void Board::RefreshSeedPacketFromCursor()
 
 bool Board::IsPoolSquare(int theGridX, int theGridY)
 {
-	if (theGridX >= 0 && theGridY >= 0)
-	{
-		PVZP_ASSERT(theGridX < MAX_GRID_SIZE_X && theGridY < MAX_GRID_SIZE_Y);
-		return mGridSquareType[theGridX][theGridY] == GridSquareType::GRIDSQUARE_POOL;
-	}
-	return false;
+	return theGridX >= 0 && theGridX < MAX_GRID_SIZE_X && theGridY >= 0 && theGridY < MAX_GRID_SIZE_Y &&
+		mGridSquareType[theGridX][theGridY] == GRIDSQUARE_POOL;
+}
+
+int Board::WaterwayColumn(float theX) const
+{
+	if (theX < LAWN_XMIN || theX >= LAWN_XMIN + 9 * LAWN_TILE_WIDTH)
+		return -1;
+	return static_cast<int>(theX - LAWN_XMIN) / LAWN_TILE_WIDTH;
 }
 
 Plant* Board::NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted, int8_t theStarLevelOverride, int8_t theImitaterTargetStarLevel, int theSlotMachinePercent, int theGiftChosen)
@@ -3803,6 +3838,12 @@ Plant* Board::GetFlowerPotAt(int theGridX, int theGridY)
 	return nullptr;
 }
 
+static bool IsTrackInstantPlant(SeedType theSeed)
+{
+	return theSeed == SEED_CHERRYBOMB || theSeed == SEED_JALAPENO || theSeed == SEED_DOOMSHROOM ||
+		theSeed == SEED_ICESHROOM || theSeed == SEED_BLOVER;
+}
+
 void Board::GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn, std::span<Plant* const> theIgnored)
 {
 	thePlantOnLawn->mUnderPlant = nullptr;
@@ -3826,6 +3867,9 @@ void Board::GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOn
 		{
 			aSeedType = aPlant->mImitaterType;
 		}
+		if (HasWaterwayTracks() && theGridX >= WaterwayTracks::FirstCol && theGridX < WaterwayTracks::FirstCol + 2 &&
+			IsTrackInstantPlant(aSeedType))
+			continue;
 
 		if (aPlant->NotOnGround())
 		{
@@ -4135,6 +4179,14 @@ bool Board::RowCanHaveZombieType(int theRow, ZombieType theZombieType)
 	if (HasFullPool())
 		return IsZombieTypePoolOnly(theZombieType) || theZombieType == ZOMBIE_BALLOON;
 
+	if (mHasWaterwayMap)
+	{
+		if (IsZombieTypePoolOnly(theZombieType))
+			return mWaterways.rowHasPool[theRow];
+		if (theZombieType == ZOMBIE_DIGGER)
+			return !IsPoolSquare(0, theRow);
+	}
+
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_RESODDED && mPlantRow[theRow] == PlantRowType::PLANTROW_DIRT && mCurrentWave < 5)
 	{
 		return false;
@@ -4187,7 +4239,8 @@ int Board::PickRowForNewZombie(ZombieType theZombieType, bool theLandOnly)
 {
 	auto aCanSpawn = [&](int theRow)
 	{
-		return RowCanHaveZombieType(theRow, theZombieType) && (!theLandOnly || mPlantRow[theRow] != PLANTROW_POOL);
+		return RowCanHaveZombieType(theRow, theZombieType) &&
+			(!theLandOnly || mPlantRow[theRow] != PLANTROW_POOL);
 	};
 	// A rake that is attracting a zombie pulls the new zombie into its row
 	GridItem* aRake = GetRake();
@@ -4370,6 +4423,8 @@ void Board::RemoveCutsceneZombies()
 bool Board::IsIceAt(int theGridX, int theGridY)
 {
 	PVZP_ASSERT(theGridY >= 0 && theGridY < MAX_GRID_SIZE_Y);
+	if (mHasWaterwayMap && IsPoolSquare(theGridX, theGridY))
+		return false;
 	if (theGridX < 0 || mIceTimer[theGridY] == 0 || mIceMinX[theGridY] > 750)
 		return false;
 
@@ -4396,6 +4451,19 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	}
 
 	if (theGridY == 0 && (mSnowAwaitingColumns & (1 << theGridX)))
+		return PLANTING_NOT_HERE;
+	const int aTrack = theGridX - WaterwayTracks::FirstCol;
+	const bool onTrack = HasWaterwayTracks() && aTrack >= 0 && aTrack < 2;
+	if (onTrack)
+	{
+		const auto& track = mWaterwayTracks[aTrack];
+		if (track.row != theGridY || track.Moving() || Plant::IsAquatic(theSeedType) ||
+			theSeedType == SEED_FLOWERPOT || theSeedType == SEED_COBCANNON ||
+			theSeedType == SEED_SPIKEWEED || theSeedType == SEED_SPIKEROCK ||
+			theSeedType == SEED_POTATOMINE || theSeedType == SEED_GRAVEBUSTER)
+			return PLANTING_NOT_HERE;
+	}
+	if (HasWaterwayTracks() && theSeedType == SEED_COBCANNON && theGridX + 1 == WaterwayTracks::FirstCol)
 		return PLANTING_NOT_HERE;
 	PlantingReason aReason = mChallenge->CanPlantAt(theGridX, theGridY, theSeedType);
 	if (aReason != PlantingReason::PLANTING_OK || Challenge::IsZombieSeedType(theSeedType))
@@ -4498,7 +4566,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	}
 	// non-aquatic plants need a lily pad on water, but a pumpkin shell may go on a cattail
 	Plant* aPumpkinPlant = aPlantOnLawn.mPumpkinPlant;
-	if (aGridSquare == GridSquareType::GRIDSQUARE_POOL && !aHasLilypad && theSeedType != SeedType::SEED_CATTAIL)
+	if (aGridSquare == GridSquareType::GRIDSQUARE_POOL && !onTrack && !aHasLilypad && theSeedType != SeedType::SEED_CATTAIL)
 	{
 		if (!aNormalPlant || aNormalPlant->mSeedType != SeedType::SEED_CATTAIL || theSeedType != SeedType::SEED_PUMPKINSHELL)
 		{
@@ -4609,12 +4677,255 @@ Point Board::SuperGloveTarget(int theX, int theY)
 	return Point(-1, -1);
 }
 
+bool Board::HasWaterwayTracks() const
+{
+	return mApp->mGameMode == GAMEMODE_CHALLENGE_WATERWAY_TRACKS ||
+		(mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage &&
+			mApp->mRelay->GetRoom().stage.activeMutatorId == "waterway_tracks");
+}
+
+bool Board::IsWaterwayPlantMoving(const Plant* thePlant) const
+{
+	const int index = thePlant->mPlantCol - WaterwayTracks::FirstCol;
+	if (!HasWaterwayTracks() || index < 0 || index >= 2)
+		return false;
+	const auto& track = mWaterwayTracks[index];
+	const auto seed = thePlant->mSeedType == SEED_IMITATER ? thePlant->mImitaterType : thePlant->mSeedType;
+	return track.Moving() && track.row == thePlant->mRow && !IsTrackInstantPlant(seed);
+}
+
+RelayCoop::Result Board::LockWaterwayTrack(int theTrack, int theSeat)
+{
+	using namespace RelayCoop;
+	if (!HasWaterwayTracks() || theTrack < 0 || theTrack >= 2)
+		return Result::InvalidTarget;
+	if (!CanInteractWithBoardButtons(false) || mApp->mGameScene != SCENE_PLAYING || mLevelComplete ||
+		HasLevelAwardDropped() || IsRelayStageClear())
+		return Result::StalePhase;
+	auto& track = mWaterwayTracks[theTrack];
+	if (track.Moving() || track.cooldown > 0)
+		return Result::ToolCoolingDown;
+	const uint64_t now = SDL_GetTicks();
+	if (track.lockOwnerSeat != 0 && now < track.lockExpireTimer)
+	{
+		if (track.lockOwnerSeat == theSeat)
+			return Result::Applied;
+		if (track.lockFrame != mMainCounter || track.lockOwnerSeat < theSeat)
+			return Result::WrongOwner;
+	}
+	track.lockOwnerSeat = theSeat;
+	track.lockExpireTimer = now + WaterwayTracks::LockMs;
+	track.lockFrame = mMainCounter;
+	track.pendingRow = -1;
+	return Result::Applied;
+}
+
+RelayCoop::Result Board::QueueWaterwayMove(WaterwayTracks::CartMoveCmd theCmd)
+{
+	using namespace RelayCoop;
+	if (theCmd.targetRow < 0 || theCmd.targetRow >= WaterwayTracks::RowCount)
+		return Result::InvalidTarget;
+	const auto result = LockWaterwayTrack(theCmd.trackId, theCmd.seatId);
+	if (result == Result::Applied)
+		mWaterwayTracks[theCmd.trackId].pendingRow = theCmd.targetRow;
+	return result;
+}
+
+void Board::ReleaseWaterwayTracks(int theSeat)
+{
+	for (auto& track : mWaterwayTracks)
+	{
+		if (track.lockOwnerSeat != theSeat)
+			continue;
+		track.lockOwnerSeat = 0;
+		track.lockExpireTimer = 0;
+		track.pendingRow = -1;
+	}
+	if (theSeat == 1)
+	{
+		mWaterwayDragTrack = -1;
+		mWaterwayPreviewRow = -1;
+	}
+}
+
+static bool PlantLocksWaterwayTrack(Plant* thePlant)
+{
+	return thePlant && (thePlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
+		thePlant->IsSquashInvulnerable() || thePlant->mState == STATE_CHOMPER_BITING ||
+		thePlant->mState == STATE_CHOMPER_BITING_GOT_ONE || thePlant->mState == STATE_CHOMPER_SWALLOWING);
+}
+
+void Board::UpdateWaterwayTracks()
+{
+	if (!HasWaterwayTracks() || mPaused || mApp->mGameScene != SCENE_PLAYING)
+		return;
+	for (int index = 0; index < 2; ++index)
+	{
+		auto& track = mWaterwayTracks[index];
+		const int col = WaterwayTracks::FirstCol + index;
+		if (track.lockOwnerSeat != 0 && SDL_GetTicks() >= track.lockExpireTimer)
+		{
+			track.lockOwnerSeat = 0;
+			track.pendingRow = -1;
+			if (mWaterwayDragTrack == index)
+				mWaterwayDragTrack = mWaterwayPreviewRow = -1;
+		}
+		if (track.cooldown > 0)
+			--track.cooldown;
+		PlantsOnLawn occupants;
+		GetPlantsOnLawn(col, track.row, &occupants);
+		if (track.pendingRow >= 0)
+		{
+			bool locked = false;
+			for (Plant* plant : mPlants)
+				if (!plant->mDead && plant->mPlantCol == col && plant->mStartRow == track.row &&
+					PlantLocksWaterwayTrack(plant))
+				{
+					locked = true;
+					break;
+				}
+			if (track.pendingRow != track.row && !locked)
+			{
+				track.moveOwnerSeat = track.lockOwnerSeat;
+				track.targetRow = track.pendingRow;
+				track.speed = 2;
+				for (Zombie* zombie : mZombies)
+					if (!zombie->mDead && zombie->mRow == track.row && zombie->mIsEating &&
+						(occupants.mNormalPlant || occupants.mPumpkinPlant))
+					{
+						auto* prey = zombie->FindPlantTarget(ATTACKTYPE_CHEW);
+						if (prey && (prey == occupants.mNormalPlant || prey == occupants.mPumpkinPlant))
+						{
+							track.speed = 1;
+							break;
+						}
+					}
+			}
+			track.lockOwnerSeat = 0;
+			track.pendingRow = -1;
+		}
+		if (!track.Moving())
+			continue;
+		const int oldRow = track.row;
+		const int goal = track.targetRow * WaterwayTracks::CellUnits;
+		track.position += std::clamp(goal - track.position, -track.speed, track.speed);
+		track.row = (track.position + WaterwayTracks::CellUnits / 2) / WaterwayTracks::CellUnits;
+		const int y = GridToPixelY(col, 0) +
+			track.position * LawnEnvironment::GridRowHeight(false, false) / WaterwayTracks::CellUnits;
+		// Occupancy queries use plants' row and column. Change the full stack before any query or effect.
+		const std::array stack{occupants.mNormalPlant, occupants.mPumpkinPlant, occupants.mFlyingPlant};
+		std::array<int, stack.size()> previousY{};
+		for (size_t i = 0; i < stack.size(); ++i)
+		{
+			Plant* plant = stack[i];
+			if (!plant)
+				continue;
+			previousY[i] = plant->mY;
+			plant->mRow = plant->mStartRow = track.row;
+			plant->mY = y;
+		}
+		for (size_t i = 0; i < stack.size(); ++i)
+		{
+			Plant* plant = stack[i];
+			if (!plant)
+				continue;
+			const int dy = y - previousY[i];
+			const int oldOrder = plant->mRenderOrder;
+			plant->mRenderOrder = plant->CalcRenderOrder();
+			if (auto* sleep = mApp->ReanimationTryToGet(plant->mSleepingReanimID))
+			{
+				sleep->mOverlayMatrix.m12 += dy;
+				sleep->mRenderOrder += plant->mRenderOrder - oldOrder;
+			}
+			if (plant->mSeedType == SEED_PLANTERN)
+				if (auto* light = mApp->ParticleTryToGet(plant->mParticleID))
+					light->SystemMove(plant->mX + 40.0f, y + 40.0f);
+			if (oldRow != track.row && plant->mSeedType == SEED_THREEPEATER)
+			{
+				plant->mThreepeaterLaneMask = 0;
+				plant->mBurstShotsRemaining = 0;
+				plant->mShootingCounter = 0;
+			}
+			plant->UpdateReanim(false);
+		}
+		if (oldRow != track.row)
+		{
+			RefreshPumpkinAuraAt(col, oldRow);
+			RefreshPumpkinAuraAt(col, track.row);
+			RefreshLilypadAurasAround(col, oldRow);
+			RefreshLilypadAurasAround(col, track.row);
+			RefreshPlanternAuras();
+		}
+		if (!track.Moving())
+		{
+			track.cooldown = WaterwayTracks::CooldownTicks;
+			track.moveOwnerSeat = 0;
+		}
+	}
+}
+
+void Board::DrawWaterwayTracks(Graphics* g)
+{
+	WaterwayTracks::Visuals visuals;
+	for (int index = 0; index < 2; ++index)
+	{
+		const auto& track = mWaterwayTracks[index];
+		visuals[index] = {track.position, track.moveOwnerSeat ? track.moveOwnerSeat : track.lockOwnerSeat};
+	}
+	DrawWaterwayTrackLayout(g, visuals);
+	if (mWaterwayDragTrack >= 0 && mWaterwayPreviewRow >= 0)
+		DrawWaterwayTrackPreview(g, mWaterwayDragTrack, mWaterwayPreviewRow, 1);
+}
+
+void Board::DrawWaterwayTrackPreview(Graphics* g, int theTrack, int theRow, int theSeat)
+{
+	g->SetColor(theSeat == 1 ? Color(79, 183, 255, 115) : Color(250, 149, 60, 115));
+	g->FillRect(LAWN_XMIN + (WaterwayTracks::FirstCol + theTrack) * LAWN_TILE_WIDTH + 6,
+		LAWN_YMIN + theRow * LawnEnvironment::GridRowHeight(false, false) + 25, 68, 65);
+}
+
+void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& theTracks)
+{
+	for (int index = 0; index < 2; ++index)
+	{
+		const auto& track = theTracks[index];
+		const int col = WaterwayTracks::FirstCol + index;
+		const int x = LAWN_XMIN + col * LAWN_TILE_WIDTH;
+		const int top = LAWN_YMIN;
+		const int height = LawnEnvironment::GridRowHeight(false, false);
+		for (int row = 0; row < WaterwayTracks::RowCount; ++row)
+		{
+			const int y = top + row * height;
+			const bool water = WaterwayTracks::Map[row][col] != 0;
+			g->SetColor(water ? Color(126, 89, 54) : Color(81, 86, 76));
+			for (int step = 8; step < height; step += 16)
+				g->FillRect(x + 22, y + step, 36, 5);
+			g->SetColor(water ? Color(198, 159, 95) : Color(157, 160, 149));
+			g->FillRect(x + 27, y, 4, height);
+			g->FillRect(x + 49, y, 4, height);
+		}
+		const int y = top + track.position * height / WaterwayTracks::CellUnits + 25;
+		const int owner = track.owner;
+		const Color border = owner == 1 ? Color(70, 164, 249) :
+			owner == 2 ? Color(250, 149, 60) : Color(192, 162, 100);
+		g->SetColor(Color(93, 66, 41));
+		g->FillRect(x + 6, y, 68, 65);
+		g->SetColor(border);
+		g->DrawRect(x + 6, y, 68, 65);
+		g->DrawRect(x + 8, y + 2, 64, 61);
+		if (owner)
+			PvzpDrawString(g, owner == 1 ? "1P" : "2P", x + 66, y + 14, FONT_DWARVENTODCRAFT12, border, DS_ALIGN_RIGHT);
+	}
+}
+
 bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview)
 {
 	if (!HasSuperGlove() || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;
+	if (HasWaterwayTracks() && ((anOldCol >= 3 && anOldCol <= 4) || (theCol >= 3 && theCol <= 4)))
+		return false;
 	const int anOldRow = theAnchor->mRow;
 	const int aWidth = theAnchor->mSeedType == SEED_COBCANNON && !IsCobCannonCompressed() ? 2 : 1;
 	if (theCol < 0 || theCol + aWidth > MAX_GRID_SIZE_X || theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
@@ -4853,6 +5164,8 @@ void Board::MouseMove(int x, int y)
 void Board::MouseDrag(int x, int y)
 {
 	Widget::MouseDrag(x, y);
+	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
+		mWaterwayPreviewRow = std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4);
 	if (mSpectatorGiftSlot >= 0 &&
 		(std::abs(x - mSpectatorGiftX) >= 6 || std::abs(y - mSpectatorGiftY) >= 6))
 		mSpectatorGiftDragged = true;
@@ -5355,7 +5668,7 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 		}
 	}
 
-	mToolTip->mX = (SEED_PACKET_WIDTH - mToolTip->mWidth) / 2 + mSeedBank->mX + aSeedPacket->mOffsetX + aSeedPacket->mX;
+	mToolTip->mX = (SEED_PACKET_WIDTH - mToolTip->mWidth) / 2 + GetSeedBankHudX() + aSeedPacket->mOffsetX + GetSeedPacketPositionX(aSeedPacket->mIndex);
 	mToolTip->mY = mSeedBank->mY + aSeedPacket->mY + 70;
 	mToolTip->mVisible = true;
 }
@@ -5394,11 +5707,28 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 	using namespace RelayCoop;
 	if (thePayload.empty())
 		return Result::Unsupported;
+	const auto action = static_cast<InputAction>(thePayload[0]);
+	if (action == InputAction::ReleaseCarts && thePayload.size() == 1 && IsCoopHost())
+	{
+		ReleaseWaterwayTracks(2);
+		return Result::Applied;
+	}
 	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused ||
 		!CanInteractWithBoardButtons(false) || mLevelComplete || HasLevelAwardDropped() || IsRelayStageClear())
 		return Result::StalePhase;
 
-	const auto action = static_cast<InputAction>(thePayload[0]);
+	if (action == InputAction::LockCart && thePayload.size() == 2)
+		return LockWaterwayTrack(static_cast<uint8_t>(thePayload[1]), 2);
+	if ((action == InputAction::MoveCart || action == InputAction::CommitCartDrag) && thePayload.size() == 3)
+	{
+		const int index = static_cast<uint8_t>(thePayload[1]);
+		if (index >= 2)
+			return Result::InvalidTarget;
+		const auto& track = mWaterwayTracks[index];
+		if (action == InputAction::CommitCartDrag && (track.lockOwnerSeat != 2 || SDL_GetTicks() >= track.lockExpireTimer))
+			return Result::Expired;
+		return QueueWaterwayMove({index, static_cast<uint8_t>(thePayload[2]), 2});
+	}
 	if (action == InputAction::Plant && thePayload.size() == 8)
 	{
 		const int index = static_cast<uint8_t>(thePayload[1]);
@@ -6460,15 +6790,19 @@ Rect SpectatorResumeRect(const Board& board)
 constexpr int AugmentsPerPage = 3;
 constexpr int AugmentRowHeight = 116;
 
-int AugmentRowY()
+int AugmentRowY(const LawnApp& app)
 {
-	return std::max(42, IMAGE_SHOVELBANK->GetHeight() + 4);
+	const int belowTools = IMAGE_SHOVELBANK->GetHeight() + 4;
+	const auto* board = app.mBoard;
+	const int belowMenu = board ? board->GetTopHudMenuY(board->mMenuButton->mWidth) + board->mMenuButton->mHeight + 6 : 42;
+	return std::max(belowTools, belowMenu);
 }
 
-Rect AugmentButtonRect(const std::string& theLabel)
+Rect AugmentButtonRect(const LawnApp& app, const std::string& theLabel)
 {
 	const int aWidth = GetStoneButtonWidth(104, theLabel);
-	return Rect(BOARD_WIDTH - 2 - aWidth, AugmentRowY(), aWidth, IMAGE_BUTTON_LEFT->GetHeight());
+	return Rect(CoopHudView::GetLayout(app).RightAnchor(BOARD_WIDTH - 2) - aWidth,
+		AugmentRowY(app), aWidth, IMAGE_BUTTON_LEFT->GetHeight());
 }
 
 struct AugmentPanelLayout
@@ -6479,13 +6813,16 @@ struct AugmentPanelLayout
 	bool next;
 	Rect panel;
 
-	AugmentPanelLayout(int thePage, int theTotal)
+	AugmentPanelLayout(LawnApp& app, int thePage, int theTotal)
 		: first(std::min(thePage, std::max(0, theTotal - 1) / AugmentsPerPage) * AugmentsPerPage),
 		  count(std::min(AugmentsPerPage, theTotal - first)),
 		  previous(first > 0), next(first + count < theTotal),
-		  panel(BOARD_WIDTH - 426, AugmentRowY() + IMAGE_BUTTON_LEFT->GetHeight() + 6, 424,
+		  panel(CoopHudView::GetLayout(app).RightAnchor(BOARD_WIDTH - 2) - 424,
+			  AugmentRowY(app) + IMAGE_BUTTON_LEFT->GetHeight() + 6, 424,
 			  16 + std::max(1, count) * AugmentRowHeight + (previous || next ? 52 : 0))
 	{
+		if (CoopHudView::GetLayout(app).IsWide() && app.IsLanAugmentTest())
+			panel.mX -= GetStoneButtonWidth(104, app.GetString("HEX_TEST_TOUCH", "Test")) + 6;
 	}
 
 	Rect PageButton(bool theNext, const std::string& theLabel) const
@@ -6522,10 +6859,9 @@ std::span<const RelayPerkState::HeldPerk> DisplayedRelayAugments(const LawnApp& 
 	return theApp.GetRelayPerks().HeldPerks();
 }
 
-#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 Rect SpectatorGiftRect(LawnApp* theApp)
 {
-	const auto anAugment = AugmentButtonRect(theApp->GetString("RELAY_AUGMENT_LIST", "Augments"));
+	const auto anAugment = AugmentButtonRect(*theApp, theApp->GetString("RELAY_AUGMENT_LIST", "Augments"));
 	const int aWidth = GetStoneButtonWidth(112, theApp->GetString("RELAY_GIFT_TOUCH", "Gift"));
 	return Rect(anAugment.mX - aWidth - 6, anAugment.mY, aWidth, anAugment.mHeight);
 }
@@ -6536,7 +6872,6 @@ int SpectatorSunGiftTarget(const RelayClient& relay)
 		return relay.SpectatorTarget();
 	return 0;
 }
-#endif
 }
 
 bool Board::HasBattleAugmentButton() const
@@ -6554,10 +6889,10 @@ bool Board::RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberI
 bool Board::RelayAugmentsContains(LawnApp& app, int thePage, int x, int y, uint64_t theMemberId)
 {
 	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
-	if (AugmentButtonRect(aLabel).Contains(x, y))
+	if (AugmentButtonRect(app, aLabel).Contains(x, y))
 		return true;
 	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
-	return thePage >= 0 && AugmentPanelLayout(thePage, static_cast<int>(aHeld.size())).panel.Contains(x, y);
+	return thePage >= 0 && AugmentPanelLayout(app, thePage, static_cast<int>(aHeld.size())).panel.Contains(x, y);
 }
 
 bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
@@ -6573,14 +6908,14 @@ bool Board::HandleRelayAugmentClick(LawnApp& app, int& thePage, int x, int y, in
 		return true;
 
 	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
-	if (AugmentButtonRect(aLabel).Contains(x, y))
+	if (AugmentButtonRect(app, aLabel).Contains(x, y))
 	{
 		thePage = thePage < 0 ? 0 : -1;
 		app.PlaySample(SOUND_GRAVEBUTTON);
 		return true;
 	}
 
-	const AugmentPanelLayout aLayout(thePage, static_cast<int>(DisplayedRelayAugments(app, theMemberId).size()));
+	const AugmentPanelLayout aLayout(app, thePage, static_cast<int>(DisplayedRelayAugments(app, theMemberId).size()));
 	const auto aPrevious = app.GetString("RELAY_ROOMS_PREVIOUS", "Previous");
 	const auto aNext = app.GetString("RELAY_ROOMS_NEXT", "Next");
 	if (aLayout.previous && aLayout.PageButton(false, aPrevious).Contains(x, y))
@@ -6608,14 +6943,13 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 		relay.SetManualPause(false);
 		return true;
 	}
-#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (const int target = SpectatorSunGiftTarget(relay); left && target && SpectatorGiftRect(mApp).Contains(x, y))
 	{
 		if (relay.GiftSun(*this, target))
 			mRelayAugmentPage = -1;
 		return true;
 	}
-#else
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 	if (mRelaySupportMember && left)
 	{
 		const auto& members = relay.GetRoom().members;
@@ -6693,10 +7027,18 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount)
 
 static Rect AugmentTestButtonRect(LawnApp& theApp)
 {
+	const auto layout = CoopHudView::GetLayout(theApp);
 	if (!theApp.IsLanAugmentTest())
-		return Rect(682, 41, 114, 44);
+	{
+		const auto* board = theApp.mBoard;
+		const int y = board ? std::max(41, board->GetTopHudMenuY(board->mMenuButton->mWidth) +
+			board->mMenuButton->mHeight + 5) : 41;
+		return Rect(layout.RightAnchor(796) - 114, y, 114, 44);
+	}
 	const int aWidth = GetStoneButtonWidth(104, theApp.GetString("HEX_TEST_TOUCH", "Test"));
-	const auto aNeighbor = AugmentButtonRect(theApp.GetString("RELAY_AUGMENT_LIST", "Augments"));
+	const auto aNeighbor = AugmentButtonRect(theApp, theApp.GetString("RELAY_AUGMENT_LIST", "Augments"));
+	if (layout.IsWide())
+		return Rect(layout.RightAnchor(798) - aWidth, aNeighbor.mY + aNeighbor.mHeight + 6, aWidth, aNeighbor.mHeight);
 	return Rect(aNeighbor.mX - aWidth - 6, aNeighbor.mY, aWidth, aNeighbor.mHeight);
 }
 
@@ -6707,8 +7049,55 @@ bool Board::HasAugmentTestControls() const
 			!mApp->mRelay->BlocksBattle())) && !mLevelComplete;
 }
 
+int Board::GetTopHudMenuY(int theWidth) const
+{
+	if (IsCoopHost())
+		return -10;
+	const auto layout = CoopHudView::GetLayout(*mApp);
+	const int x = layout.RightAnchor(BOARD_WIDTH - 2) - theWidth;
+	const int toolRight = mShowShovel ? GetSeedBankExtraWidth() + 456 + layout.SoloShift() + IMAGE_SHOVELBANK->GetWidth() : 0;
+	int bankRight = GetSeedBankHudX() + mSeedBank->mWidth;
+	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
+	{
+		const auto& hud = mApp->mRelay->CoopHud();
+		if (hud && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::Solo)
+			bankRight = std::max(bankRight, CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size())).End() + 12);
+	}
+	return std::max(toolRight, bankRight) > x ? IMAGE_SHOVELBANK->GetHeight() + 4 : -10;
+}
+
+void Board::UpdateTopHudMenu()
+{
+	if (mApp->mGameMode == GAMEMODE_UPSELL || mApp->mGameMode == GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		mApp->mGameMode == GAMEMODE_TREE_OF_WISDOM)
+		return;
+	mMenuButton->mX = CoopHudView::GetLayout(*mApp).RightAnchor(BOARD_WIDTH - 2) - mMenuButton->mWidth;
+	mMenuButton->mY = GetTopHudMenuY(mMenuButton->mWidth);
+}
+
+bool Board::WantsWideMouse(int x, int y)
+{
+	if (!CoopHudView::GetLayout(*mApp).IsWide())
+		return false;
+	UpdateTopHudMenu();
+	if (!mMenuButton->mBtnNoDraw &&
+		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY))
+		return true;
+	if (HasBattleAugmentButton() && RelayAugmentsContains(mRelayAugmentPage, x, y))
+		return true;
+	if (mApp->mRelay && SpectatorSunGiftTarget(*mApp->mRelay) && SpectatorGiftRect(mApp).Contains(x, y))
+		return true;
+	if (!mApp->mAugmentTestButtonHidden && HasAugmentTestControls() && AugmentTestButtonRect(*mApp).Contains(x, y))
+		return true;
+	if (mShowShovel && GetShovelButtonRect().Contains(x, y))
+		return true;
+	HitResult hit;
+	return mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &hit);
+}
+
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+	UpdateTopHudMenu();
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
 	if (mApp->mGameScene == SCENE_PLAYING && mApp->GetDialogCount() == 0 && EnemyHexStatusContains(x, y))
@@ -6737,7 +7126,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 		const Rect menu(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight);
-		if (theClickCount > 0 && !mMenuButton->mBtnNoDraw && menu.Contains(x, y))
+		if (theClickCount > 0 && !mMenuButton->mBtnNoDraw && menu.Contains(x + mX, y + mY))
 		{
 			mIgnoreMouseUp = true;
 			mRelaySupportMember = 0;
@@ -6887,6 +7276,25 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		}
 		UpdateCursor();
 		return;
+	}
+
+	if (HasWaterwayTracks() && aCursor == CURSOR_TYPE_NORMAL && theClickCount > 0 &&
+		(aHitResult.mObjectType == OBJECT_TYPE_NONE || aHitResult.mObjectType == OBJECT_TYPE_PLANT))
+	{
+		const Point tile = SuperGloveTarget(x, y);
+		const int index = tile.mX - WaterwayTracks::FirstCol;
+		if (index >= 0 && index < 2 && tile.mY >= 0)
+		{
+			if (mWaterwayTracks[index].row != tile.mY)
+				QueueWaterwayMove({index, tile.mY, 1});
+			else if (LockWaterwayTrack(index, 1) == RelayCoop::Result::Applied)
+			{
+				mWaterwayDragTrack = index;
+				mWaterwayDragStartY = y;
+				mWaterwayPreviewRow = tile.mY;
+			}
+			return;
+		}
 	}
 
 	if (aCursor == CursorType::CURSOR_TYPE_SHOVEL ||
@@ -7041,6 +7449,18 @@ bool Board::CanInteractWithBoardButtons(bool theCheckLocalCursor)
 
 void Board::MouseUp(int x, int y, int theClickCount)
 {
+	if (mWaterwayDragTrack >= 0)
+	{
+		const int index = mWaterwayDragTrack;
+		mWaterwayDragTrack = mWaterwayPreviewRow = -1;
+		if (theClickCount > 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold &&
+			mWaterwayTracks[index].lockOwnerSeat == 1 && SDL_GetTicks() < mWaterwayTracks[index].lockExpireTimer)
+			QueueWaterwayMove({index,
+				std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4), 1});
+		else
+			ReleaseWaterwayTracks(1);
+		return;
+	}
 	if (mSpectatorGiftSlot >= 0)
 	{
 		const int aSlot = mSpectatorGiftSlot;
@@ -7156,6 +7576,11 @@ void Board::Pause(bool thePause)
 		return;
 
 	mPaused = thePause;
+	if (thePause)
+	{
+		ReleaseWaterwayTracks(1);
+		ReleaseWaterwayTracks(2);
+	}
 	if (thePause && mApp->mPlayerInfo->mCoins > 0)
 	{
 		ShowCoinBank();
@@ -7527,7 +7952,7 @@ constexpr SeedType GreenVaseSeeds[] = {
 	SEED_ICESHROOM, SEED_WINTERMELON, SEED_GLOOMSHROOM,
 };
 
-ZombieSpawn PickVaseZombie(Board& theBoard, bool thePool)
+ZombieSpawn PickVaseZombie(Board& theBoard, bool thePool, int theRow)
 {
 	const bool aRelay = theBoard.mApp->IsRelayRoomMatch();
 	const int aStage = aRelay ? theBoard.mApp->mRelay->GetRoom().stage.index : 2;
@@ -7541,7 +7966,8 @@ ZombieSpawn PickVaseZombie(Board& theBoard, bool thePool)
 	{
 		const auto& anEntry = aPool[i];
 		if (aStage < anEntry.minStage || aDifficulty < anEntry.minDifficulty ||
-			(aRoof && anEntry.spawn.kind == ZOMBIE_ZAMBONI))
+			(aRoof && anEntry.spawn.kind == ZOMBIE_ZAMBONI) ||
+			(theBoard.mHasWaterwayMap && anEntry.spawn.kind == ZOMBIE_DIGGER && theBoard.IsPoolSquare(0, theRow)))
 			continue;
 		aCandidates[aCount].mItem = static_cast<int>(i);
 		aCandidates[aCount++].mWeight = static_cast<float>(anEntry.weight);
@@ -7567,7 +7993,7 @@ void Board::PreloadVaseDropResources()
 	Zombie::PreloadZombieResources(ZOMBIE_BUNGEE);
 	for (const auto& anEntry : LandVaseZombies)
 		Zombie::PreloadZombieResources(anEntry.spawn.kind);
-	if (StageHasPool())
+	if (HasWaterTerrain())
 	{
 		for (const auto& anEntry : PoolVaseZombies)
 			Zombie::PreloadZombieResources(anEntry.spawn.kind);
@@ -7629,7 +8055,7 @@ void Board::UpdateVaseDrop()
 		else if (aRoll < aZombieWeight)
 		{
 			aVase->mScaryPotType = SCARYPOT_ZOMBIE;
-			aVase->mVaseZombieSpawn = PickVaseZombie(*this, IsPoolSquare(aCol, aRow));
+			aVase->mVaseZombieSpawn = PickVaseZombie(*this, IsPoolSquare(aCol, aRow), aRow);
 			aVase->mZombieType = aVase->mVaseZombieSpawn.kind;
 		}
 		else
@@ -7714,7 +8140,9 @@ void Board::BreakDroppedVase(Zombie* theTarget)
 		aZombie->mPosY = aZombie->GetPosYBasedOnRow(aRow);
 		aZombie->mX = static_cast<int>(aZombie->mPosX);
 		aZombie->mY = static_cast<int>(aZombie->mPosY);
-		if (IsPoolSquare(aCol, aRow))
+		if (mHasWaterwayMap)
+			aZombie->RefreshWaterwayAfterDisplacement();
+		else if (IsPoolSquare(aCol, aRow))
 		{
 			// Plain, cone and bucket zombies use their ducky-tube tracks in pool rows.
 			aZombie->mInPool = true;
@@ -8894,6 +9322,7 @@ int Board::PortalMowerOriginRow(LawnMower* theMower)
 
 void Board::UpdateGameObjects()
 {
+	UpdateWaterwayTracks();
 	if (!mPaused && mApp->mGameScene == SCENE_PLAYING && mSuperGloveCooldown > 0 &&
 		--mSuperGloveCooldown == 0 && HasSuperGlove() && mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL)
 		mCursorObject->mCursorType = CURSOR_TYPE_GLOVE;
@@ -9545,7 +9974,7 @@ void Board::UpdateTutorial()
 	if (mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PICK_UP_PEASHOOTER && mTutorialTimer == 0)
 	{
 		DisplayAdvice("[ADVICE_CLICK_PEASHOOTER]", MessageStyle::MESSAGE_STYLE_TUTORIAL_LEVEL1_STAY, AdviceType::ADVICE_NONE);
-		TutorialArrowShow(mSeedBank->mX + mSeedBank->mSeedPackets[0].mX, mSeedBank->mY + mSeedBank->mSeedPackets[0].mY);
+		TutorialArrowShow(GetSeedBankHudX() + mSeedBank->mSeedPackets[0].mX, mSeedBank->mY + mSeedBank->mSeedPackets[0].mY);
 		mTutorialTimer = -1;
 	}
 	else if (mTutorialState == TutorialState::TUTORIAL_LEVEL_2_PICK_UP_SUNFLOWER ||
@@ -9591,7 +10020,7 @@ void Board::SetTutorialState(TutorialState theTutorialState)
 	case TutorialState::TUTORIAL_LEVEL_1_PICK_UP_PEASHOOTER:
 		if (mPlants.mSize == 0)
 		{
-			float aPosX = mSeedBank->mX + mSeedBank->mSeedPackets[0].mX;
+			float aPosX = GetSeedBankHudX() + mSeedBank->mSeedPackets[0].mX;
 			float aPosY = mSeedBank->mY + mSeedBank->mSeedPackets[0].mY;
 			TutorialArrowShow(aPosX, aPosY);
 			DisplayAdvice("[ADVICE_CLICK_SEED_PACKET]", MessageStyle::MESSAGE_STYLE_TUTORIAL_LEVEL1_STAY, AdviceType::ADVICE_NONE);
@@ -9629,7 +10058,7 @@ void Board::SetTutorialState(TutorialState theTutorialState)
 
 	case TutorialState::TUTORIAL_LEVEL_2_PICK_UP_SUNFLOWER:
 	case TutorialState::TUTORIAL_MORESUN_PICK_UP_SUNFLOWER:
-		TutorialArrowShow(mSeedBank->mX + mSeedBank->mSeedPackets[1].mX, mSeedBank->mY + mSeedBank->mSeedPackets[1].mY);
+		TutorialArrowShow(GetSeedBankHudX() + mSeedBank->mSeedPackets[1].mX, mSeedBank->mY + mSeedBank->mSeedPackets[1].mY);
 		break;
 
 	case TutorialState::TUTORIAL_LEVEL_2_PLANT_SUNFLOWER:
@@ -9811,6 +10240,18 @@ void Board::Update()
 
 	mFoleyTickCounts.fill(0);
 	Widget::Update();
+	if (HasWaterwayTracks())
+	{
+		if (!mWidgetManager->mHasFocus || mApp->GetDialogCount() != 0)
+			ReleaseWaterwayTracks(1);
+		if (IsCoopHost())
+		{
+			const auto& room = mApp->mRelay->GetRoom();
+			const auto host = std::ranges::find(room.members, room.self, &RelayClient::RoomMember::seat);
+			if (host == room.members.end() || !host->coopPartner || !host->coopPartner->online || host->coopPartner->takeover)
+				ReleaseWaterwayTracks(2);
+		}
+	}
 	MarkDirty();
 	if (mApp->mAugmentTestActive && mApp->mAugmentTestPaused)
 	{
@@ -9839,6 +10280,7 @@ void Board::Update()
 
 	mBoardUpdateCounter++;
 	mCutScene->Update();
+	UpdateTopHudMenu();
 	UpdateMousePosition();
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
@@ -9932,7 +10374,7 @@ void Board::Update()
 	std::erase_if(mReactionVfxs, [](const ReactionVfx& theVfx) {
 		return theVfx.timer <= 0;
 	});
-	if (StageHasPool() && !HasFrozenPool() && !mIceTrapCounter && mApp->mGameScene != GameScenes::SCENE_ZOMBIES_WON && !mCutScene->IsSurvivalRepick())
+	if (HasWaterTerrain() && !HasFrozenPool() && !mIceTrapCounter && mApp->mGameScene != GameScenes::SCENE_ZOMBIES_WON && !mCutScene->IsSurvivalRepick())
 	{
 		mApp->mPoolEffect->mPoolCounter++;
 	}
@@ -9994,50 +10436,44 @@ constexpr int IceBlastLifetime = 25;
 void Board::ClearFriendlyIce()
 {
 	mFriendlyIce = {};
-	mReflectedIce = {};
 	mIceBlasts = {};
 	mFriendlyIceOrder = 0;
 }
 
 void Board::StartFriendlyIce(Projectile* theProjectile, float theStartX)
 {
-	const bool aReflected = theProjectile->IsReflectedFrost();
-	if (aReflected)
-		theStartX = std::clamp(theStartX, 0.0f, static_cast<float>(WIDE_BOARD_WIDTH));
-	auto& aRow = (aReflected ? mReflectedIce : mFriendlyIce)[theProjectile->mRow];
+	auto& aRow = mFriendlyIce[theProjectile->mRow];
 	auto* aSlot = &*std::ranges::min_element(aRow, [](const auto& a, const auto& b) {
 		if (a.growing != b.growing)
 			return !a.growing;
 		return a.growing ? a.order < b.order : a.timer < b.timer;
 	});
 	*aSlot = {theStartX, theStartX, FriendlyIceLifetime, true,
-		mProjectiles.DataArrayGetID(theProjectile), ++mFriendlyIceOrder, aReflected && theProjectile->mReflectedFromAlly};
+		mProjectiles.DataArrayGetID(theProjectile), ++mFriendlyIceOrder};
 }
 
 void Board::ExtendFriendlyIce(Projectile* theProjectile)
 {
 	const auto anId = mProjectiles.DataArrayGetID(theProjectile);
-	const bool aReflected = theProjectile->IsReflectedFrost();
-	auto& aRow = (aReflected ? mReflectedIce : mFriendlyIce)[theProjectile->mRow];
+	auto& aRow = mFriendlyIce[theProjectile->mRow];
 	for (auto& aSegment : aRow)
 		if (aSegment.growing && aSegment.ownerProjectileId == anId)
 		{
 			const float anEnd = std::min(theProjectile->mPosX, static_cast<float>(WIDE_BOARD_WIDTH));
-			aSegment.endX = aReflected && !aSegment.fromAlly ? std::max(0.0f, anEnd) : std::max(aSegment.endX, anEnd);
+			aSegment.endX = std::max(aSegment.endX, anEnd);
 		}
 }
 
 void Board::UpdateFriendlyIce()
 {
-	for (auto* aTrails : {&mFriendlyIce, &mReflectedIce})
-	for (auto& aRow : *aTrails)
+	for (auto& aRow : mFriendlyIce)
 	{
 		for (auto& aSegment : aRow)
 		{
 			if (aSegment.growing)
 			{
 				const Projectile* aProjectile = mProjectiles.DataArrayTryToGet(aSegment.ownerProjectileId);
-				if (!aProjectile || aProjectile->mDead || !(aProjectile->IsIceLance() || aProjectile->IsReflectedFrost()))
+				if (!aProjectile || aProjectile->mDead || !aProjectile->IsIceLance())
 				{
 					aSegment.growing = false;
 					aSegment.ownerProjectileId = 0;
@@ -10062,23 +10498,10 @@ bool Board::HasFriendlyIceAt(int theRow, float theX) const
 	});
 }
 
-bool Board::HasReflectedIceAt(int theRow, float theX, bool theMindControlled) const
-{
-	if (theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
-		return false;
-	return std::ranges::any_of(mReflectedIce[theRow], [theX, theMindControlled](const auto& aSegment) {
-		const auto [aStart, anEnd] = std::minmax(aSegment.startX, aSegment.endX);
-		return aSegment.timer > 0 && aSegment.fromAlly == theMindControlled &&
-			aStart < anEnd && aStart <= theX && theX <= anEnd;
-	});
-}
-
 void Board::DrawFriendlyIce(Graphics* g, int theRow)
 {
-	std::array<FriendlyIceSegment, 8> aRow{};
-	std::ranges::copy(mFriendlyIce[theRow], aRow.begin());
-	std::ranges::copy(mReflectedIce[theRow], aRow.begin() + mFriendlyIce[theRow].size());
-	std::array<int, 16> aBoundaries{};
+	const auto& aRow = mFriendlyIce[theRow];
+	std::array<int, 2 * std::tuple_size_v<decltype(mFriendlyIce)::value_type>> aBoundaries{};
 	int aCount = 0;
 	for (const auto& aSegment : aRow)
 	{
@@ -10186,7 +10609,11 @@ void Board::DrawIceBlasts(Graphics* g)
 
 void Board::DrawIce(Graphics* g, int theGridY)
 {
-	const int aMeltedMask = mMeltedIceColumns[theGridY];
+	int aMeltedMask = mMeltedIceColumns[theGridY];
+	if (mHasWaterwayMap)
+		for (int aCol = 0; aCol < MAX_GRID_SIZE_X; ++aCol)
+			if (IsPoolSquare(aCol, theGridY))
+				aMeltedMask |= 1 << aCol;
 	if (aMeltedMask == 0)
 	{
 		DrawIceStrip(g, theGridY);
@@ -10316,6 +10743,10 @@ void Board::DrawBackdrop(Graphics* g)
 	mChallenge->DrawBackdrop(g);
 	if (HasSnowSkating())
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
+	if (mHasWaterwayMap)
+		mApp->mPoolEffect->DrawWaterway(g, *this);
+	if (HasWaterwayTracks())
+		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
 	{
 		Graphics aScorchGraphics(*g);
@@ -10561,7 +10992,7 @@ void Board::AddPeaShockwave(int theX, int theY, int theRadius, const Color& theC
 	mNextPeaShockwave = (mNextPeaShockwave + 1) % mPeaShockwaves.size();
 }
 
-void Board::DrawGameObjects(Graphics* g)
+void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 {
 	RenderItem aRenderList[MAX_RENDER_ITEMS];
 	int aRenderItemCount = 0;
@@ -10718,8 +11149,7 @@ void Board::DrawGameObjects(Graphics* g)
 	}
 	for (int i = 0; i < MAX_GRID_SIZE_Y; i++)
 	{
-		if (mIceTimer[i] || std::ranges::any_of(mFriendlyIce[i], &FriendlyIceSegment::timer) ||
-			std::ranges::any_of(mReflectedIce[i], &FriendlyIceSegment::timer))
+		if (mIceTimer[i] || std::ranges::any_of(mFriendlyIce[i], &FriendlyIceSegment::timer))
 		{
 			RenderItem& aRenderItem = aRenderList[aRenderItemCount];
 			aRenderItem.mRenderObjectType = RenderObjectType::RENDER_ITEM_ICE;
@@ -10825,9 +11255,26 @@ void Board::DrawGameObjects(Graphics* g)
 			DrawLightningArcs(g);
 			DrawReactionVfxs(g);
 			DrawPlantingStars(g);
-			DrawPlantStatus(g);
+			DrawPlantStatus(theHud);
 			if (aDarkAlpha > 0)
 				LawnEnvironment::DrawLightning(g, aDarkAlpha, LightningLightCenters());
+		}
+		std::optional<GLInterface::ScopedScreenClip> aHudClip;
+		if (thePanoramic)
+		{
+			switch (aRenderItem.mRenderObjectType)
+			{
+			case RenderObjectType::RENDER_ITEM_COIN:
+			case RenderObjectType::RENDER_ITEM_COIN_BANK:
+			case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
+			case RenderObjectType::RENDER_ITEM_TOP_UI:
+			case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
+			case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
+				aHudClip.emplace(*mApp->mGLInterface, &theHud->mClipRect);
+				break;
+			default:
+				break;
+			}
 		}
 		switch (aRenderItem.mRenderObjectType)
 		{
@@ -10876,6 +11323,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_ZOMBIE:
 		{
 			Zombie* aZombie = aRenderItem.mZombie;
+			const float anOpacity = thePanoramic && aZombie->IsOnBoard() ? GLInterface::StreetOpacity(aZombie->mPosX) : 1.0f;
+			if (anOpacity <= 0.0f)
+				break;
+			GLInterface::ScopedOpacity aFade(anOpacity);
 			const float offset = SnowSlideOffset(aZombie);
 			Graphics aDraw(*g);
 			if (offset != 0.0f && IMAGE_DUST_PUFFS)
@@ -10898,6 +11349,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_ZOMBIE_SHADOW:
 		{
 			Zombie* aZombie = aRenderItem.mZombie;
+			const float anOpacity = thePanoramic && aZombie->IsOnBoard() ? GLInterface::StreetOpacity(aZombie->mPosX) : 1.0f;
+			if (anOpacity <= 0.0f)
+				break;
+			GLInterface::ScopedOpacity aFade(anOpacity);
 			Graphics aDraw(*g);
 			aDraw.Translate(0, SnowSlideOffset(aZombie));
 			if (aZombie->BeginDraw(&aDraw))
@@ -10929,10 +11384,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_COIN:
 		{
 			Coin* aCoin = aRenderItem.mCoin;
-			if (aCoin->BeginDraw(g))
+			if (aCoin->BeginDraw(theHud))
 			{
-				aCoin->Draw(g);
-				aCoin->EndDraw(g);
+				aCoin->Draw(theHud);
+				aCoin->EndDraw(theHud);
 			}
 			break;
 		}
@@ -10940,6 +11395,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_PROJECTILE:
 		{
 			Projectile* aProjectile = aRenderItem.mProjectile;
+			const float anOpacity = thePanoramic ? GLInterface::ProjectileEdgeOpacity(aProjectile->mPosX) : 1.0f;
+			if (anOpacity <= 0.0f)
+				break;
+			GLInterface::ScopedOpacity aFade(anOpacity);
 			if (aProjectile->BeginDraw(g))
 			{
 				aProjectile->Draw(g, aPeaSpritesLeft);
@@ -10951,6 +11410,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_PROJECTILE_SHADOW:
 		{
 			Projectile* aProjectile = aRenderItem.mProjectile;
+			const float anOpacity = thePanoramic ? GLInterface::ProjectileEdgeOpacity(aProjectile->mPosX) : 1.0f;
+			if (anOpacity <= 0.0f)
+				break;
+			GLInterface::ScopedOpacity aFade(anOpacity);
 			if (aProjectile->BeginDraw(g))
 			{
 				aProjectile->DrawShadow(g);
@@ -10962,10 +11425,10 @@ void Board::DrawGameObjects(Graphics* g)
 		case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
 		{
 			CursorPreview* aCursorPreview = aRenderItem.mCursorPreview;
-			if (aCursorPreview->BeginDraw(g))
+			if (aCursorPreview->BeginDraw(theHud))
 			{
-				aCursorPreview->Draw(g);
-				aCursorPreview->EndDraw(g);
+				aCursorPreview->Draw(theHud);
+				aCursorPreview->EndDraw(theHud);
 			}
 			break;
 		}
@@ -11005,7 +11468,7 @@ void Board::DrawGameObjects(Graphics* g)
 		}
 
 		case RenderObjectType::RENDER_ITEM_COIN_BANK:
-			DrawUICoinBank(g);
+			DrawUICoinBank(theHud);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
@@ -11021,15 +11484,15 @@ void Board::DrawGameObjects(Graphics* g)
 			break;
 
 		case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
-			DrawUIBottom(g);
+			DrawUIBottom(theHud);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
-			DrawUITop(g);
+			DrawUITop(theHud);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
-			DrawHealthBars(g);
+			DrawHealthBars(theHud);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_FOG:
@@ -11966,6 +12429,7 @@ void Board::DrawFadeOut(Graphics* g)
 
 void Board::DrawTopRightUI(Graphics* g)
 {
+	UpdateTopHudMenu();
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
 		if (mChallenge->mChallengeState == STATECHALLENGE_ZEN_FADING)
@@ -11985,7 +12449,10 @@ void Board::DrawTopRightUI(Graphics* g)
 		g->SetColorizeImages(true);
 		g->SetColor(GetFlashingColor(mMainCounter, 75));
 	}
-	mMenuButton->Draw(g);
+	Graphics menuGraphics(*g);
+	if (CoopHudView::GetLayout(*mApp).IsWide())
+		menuGraphics.Translate(-mX, -mY);
+	mMenuButton->Draw(&menuGraphics);
 	g->SetColorizeImages(false);
 
 	if (mStoreButton && mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_LAST_STAND)
@@ -12065,7 +12532,8 @@ void Board::DrawUIBottom(Graphics* g)
 		}
 	}
 
-	DrawShovel(g);
+	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING)
+		DrawShovel(g);
 	DrawCoopBattleHud(g);
 	if (!StageHasFog())
 	{
@@ -12477,7 +12945,7 @@ void Board::DrawRelayProgress(Graphics* g)
 	const int level = room.level;
 	const bool atMax = level >= RelayClient::MaxLevel;
 	const int requiredExperience = atMax ? 0 : RelayClient::ExperienceRequiredForLevel(room.difficulty, level);
-	const Rect track(mSeedBank->mX, mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 7);
+	const Rect track(GetSeedBankHudX(), mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 7);
 	const Rect bar(track.mX + 1, track.mY + 1, track.mWidth - 2, track.mHeight - 2);
 	Graphics display(*g);
 	display.SetColor(Color(23, 37, 15));
@@ -12591,12 +13059,12 @@ void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMou
 			false, aCanHover && theRect.Contains(theMouseX, theMouseY), theLabel);
 	};
 	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
-	aButton(AugmentButtonRect(aLabel), aLabel);
+	aButton(AugmentButtonRect(app, aLabel), aLabel);
 	if (thePage < 0)
 		return;
 
 	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
-	const AugmentPanelLayout aLayout(thePage, static_cast<int>(aHeld.size()));
+	const AugmentPanelLayout aLayout(app, thePage, static_cast<int>(aHeld.size()));
 	const Rect& aPanel = aLayout.panel;
 	aDraw.SetColor(Color(48, 43, 58, 246));
 	aDraw.FillRect(aPanel);
@@ -12722,7 +13190,7 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 			const auto& aActiveHexes = relay.GetRoom().activeEnemyHexes;
 			const int aMinLeft = aActiveHexes.empty() ? 8 : 8 + 8 + 24 * static_cast<int>(aActiveHexes.size()) + 8;
 			const int aMaxRight = BOARD_WIDTH - 8;
-			const int aPreferredX = mSeedBank->mX + (mSeedBank->mWidth - aHintWidth) / 2;
+			const int aPreferredX = GetSeedBankHudX() + (mSeedBank->mWidth - aHintWidth) / 2;
 			const int aHintX = std::clamp(aPreferredX, aMinLeft, std::max(aMinLeft, aMaxRight - aHintWidth));
 			Graphics hint(*g);
 			hint.SetColor(Color(44, 31, 22, 220));
@@ -12736,10 +13204,9 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 	if (relay.HoldsManualPause() && !mApp->GetDialog(Dialogs::DIALOG_NEWOPTIONS))
 		button(SpectatorResumeRect(*this), mApp->GetString("RELAY_SPECTATOR_RESUME", "Resume Game"));
 
-#if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	if (const int target = SpectatorSunGiftTarget(relay))
 		button(SpectatorGiftRect(mApp), mApp->GetString("RELAY_GIFT_TOUCH", "Gift"), relay.CanGiftSun(*this, target));
-#else
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 	if (mRelaySupportMember && !relay.BlocksBattle())
 	{
 		const auto& members = relay.GetRoom().members;
@@ -13870,6 +14337,13 @@ void Board::UpdateSnowSkating()
 		return;
 
 	const auto aWarm = aPulse ? SnowWarmCells() : std::vector<Sexy::Point>{};
+	if (aPulse)
+	{
+		const int aBuildup = ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
+		for (auto* aZombie : mZombies)
+			if (aZombie->mElement.state == ElementState::Idle && aZombie->EffectedByDamage(127U))
+				aZombie->AddElement(ElementType::Ice, aBuildup, SEED_NONE, -1, false, true);
+	}
 	for (auto* aPlant : mPlants)
 	{
 		if (!aPlant->IsInPlay() || aPlant->NotOnGround() || aPlant->mPlantHealth <= 0)
@@ -13919,11 +14393,17 @@ bool Board::HasFullPool() const
 
 int Board::StageLockedSlot(int theSlots) const
 {
-	if (IsCoopHost())
-		return RelayCoop::LastP1Slot(theSlots);
+	return StageLockedSlot(theSlots, mBonusSlotIndex, IsCoopHost());
+}
+
+int Board::StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) const
+{
+	const int aBaseSlots = theBonusSlotIndex >= 0 && theBonusSlotIndex == theSlots - 1 ? theBonusSlotIndex : theSlots;
+	if (theCoop)
+		return RelayCoop::LastP1Slot(aBaseSlots);
 	return (HasFullPool() || HasFrozenPool() ||
 		(IsRelayZombossStage() && ActiveGameConfig::Flag("boss_zomboss.lockFlowerPotSlot4", false)))
-		? 3 : theSlots - 1;
+		? 3 : aBaseSlots - 1;
 }
 
 bool Board::HasLightningNight() const
@@ -14193,8 +14673,16 @@ void Board::DrawUITop(Graphics* g)
 	{
 		if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
 		{
-			DrawProgressMeter(g);
-			DrawLevel(g);
+			if (IsCoopHost())
+			{
+				if (const auto progress = CoopHud().progress)
+					CoopHudView::DrawProgress(*mApp, g, *progress);
+			}
+			else
+			{
+				DrawProgressMeter(g);
+				DrawLevel(g);
+			}
 		}
 		DrawNextWaveButton(g);
 	}
@@ -14246,11 +14734,25 @@ void Board::DrawUITop(Graphics* g)
 	DrawDebugObjectRects(g);
 }
 
+int Board::GetCameraDrawX() const
+{
+	return mApp->mGLInterface ? mApp->mGLInterface->GetPanoramicCameraX(mX) : mX;
+}
+
 void Board::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
 
+	Graphics hudGraphics(*g);
+	std::optional<GLInterface::ScopedScreenClip> hudClip;
+	if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
+		g->mDestImage == display->GetScreenImage())
+	{
+		hudClip.emplace(*display, nullptr);
+		hudGraphics.mClipRect = display->GetLogicalViewport();
+		g = &hudGraphics;
+	}
 	g->SetLinearBlend(true);
 
 	if (mDrawCount && mCutScene->mPreloaded)
@@ -14293,12 +14795,24 @@ void Board::Draw(Graphics* g)
 	}
 	else
 	{
-		DrawGameObjects(g);
+		auto* aDisplay = mApp->mGLInterface.get();
+		const bool aPanoramic = aDisplay && aDisplay->HasPanoramicViewport() &&
+			g->mDestImage == aDisplay->GetScreenImage();
+		Graphics aWorld(*g);
+		std::optional<GLInterface::ScopedScreenClip> aWorldClip;
+		if (aPanoramic)
+		{
+			aWorldClip.emplace(*aDisplay, nullptr);
+			aWorld.mClipRect = aDisplay->GetLogicalViewport();
+			aWorld.Translate(GetCameraDrawX() - mX, 0);
+		}
+		Graphics* aScene = aPanoramic ? &aWorld : g;
+		DrawGameObjects(aScene, g, aPanoramic);
 		if (RelayLightningDarkAlpha() < 0)
-			DrawIceBlasts(g);
-		DrawAcidRain(g);
+			DrawIceBlasts(aScene);
+		DrawAcidRain(aScene);
 		if (HasFullPool())
-			DrawDriftwood(g, DriftwoodVisuals(), true);
+			DrawDriftwood(aScene, DriftwoodVisuals(), true);
 	}
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)
 	{
@@ -14522,7 +15036,7 @@ bool Board::PickUpShovelWithShortcut()
 
 void Board::SelectSeedPacketByIndex(int theIndex)
 {
-	if (theIndex >= mSeedBank->mNumPackets || mApp->IsSlotMachineLevel())
+	if (theIndex < 0 || theIndex >= SEEDBANK_BASE_MAX || theIndex >= mSeedBank->mNumPackets || mApp->IsSlotMachineLevel())
 		return;
 
 	CursorType aCursor = mCursorObject->mCursorType;
@@ -14538,7 +15052,7 @@ void Board::SelectSeedPacketByIndex(int theIndex)
 
 	if (aPacket.CanPickUp() && aCursor != CursorType::CURSOR_TYPE_NORMAL && aCursor != CursorType::CURSOR_TYPE_HAMMER)
 		RefreshSeedPacketFromCursor();
-	aPacket.MouseDown(mSeedBank->mX + aPacketX, mSeedBank->mY + aPacket.mY, 1);
+	aPacket.MouseDown(GetSeedBankHudX() + aPacketX, mSeedBank->mY + aPacket.mY, 1);
 	UpdateMousePosition();
 }
 
@@ -15646,17 +16160,40 @@ bool Board::HasConveyorBeltSeedBank()
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL;
 }
 
+bool Board::CanOfferBottomlessPocket()
+{
+	if (!mApp->UsesRelayCombatRules() || !ChooseSeedsOnCurrentLevel() ||
+		mApp->IsScaryPotterLevel() || mApp->IsWhackAZombieLevel())
+		return false;
+	const int aBaseSlots = GetBaseNumSeedsInBank();
+	return aBaseSlots > 0 && aBaseSlots < SEEDBANK_MAX;
+}
+
+bool Board::ActivateBottomlessPocket()
+{
+	if (mBonusSlotIndex >= 0 || !CanOfferBottomlessPocket() ||
+		!mApp->GetRelayPerks().HasEffect(RelayPerkEffect::BottomlessPocket, SEED_NONE))
+		return false;
+	mBonusSlotIndex = GetBaseNumSeedsInBank();
+	return true;
+}
+
 int Board::GetNumSeedsInBank()
 {
+	return mBonusSlotIndex >= 0 ? mBonusSlotIndex + 1 : GetBaseNumSeedsInBank();
+}
+
+int Board::GetBaseNumSeedsInBank()
+{
 	if (mApp->mAugmentTestActive || mApp->IsLanAugmentTest())
-		return SEEDBANK_MAX;
+		return SEEDBANK_BASE_MAX;
 
 	if (mApp->IsRelayRoomMatch())
 	{
 		if (mRelayStageSeedSlots > 0)
 			return mRelayStageSeedSlots;
 		if (mApp->mRelay && mApp->mRelay->GetRoom().hasProgress)
-			return std::min(SEEDBANK_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
+			return std::min(SEEDBANK_BASE_MAX, RoomInitialSeedSlots + mApp->mRelay->GetRoom().level - 1);
 		return RoomLegacySeedSlots;
 	}
 	if (mApp->IsScaryPotterLevel())
@@ -15673,7 +16210,7 @@ int Board::GetNumSeedsInBank()
 	}
 	if (HasConveyorBeltSeedBank())
 	{
-		return 10;
+		return SEEDBANK_BASE_MAX;
 	}
 	if (mApp->IsSlotMachineLevel())
 	{
@@ -15754,6 +16291,11 @@ bool Board::StageHasPool()
 	return (mBackground == BackgroundType::BACKGROUND_3_POOL || mBackground == BackgroundType::BACKGROUND_4_FOG);
 }
 
+bool Board::HasWaterTerrain()
+{
+	return StageHasPool() || (mHasWaterwayMap && std::ranges::any_of(mWaterways.rowHasPool, [](bool aPool) { return aPool; }));
+}
+
 bool Board::StageHas6Rows()
 {
 	return (mBackground == BackgroundType::BACKGROUND_3_POOL || mBackground == BackgroundType::BACKGROUND_4_FOG);
@@ -15793,11 +16335,19 @@ int Board::LeftFogColumn()
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_AIR_RAID)		return 6;
 	return 4;
 }
+int Board::GetSeedBankHudX() const
+{
+	const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
+	return IsCoopHost() ? layout.BankX(0) : mSeedBank->mX + layout.SoloShift();
+}
+
 int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
 {
 	if (thePacketCount == 0 && IsCoopHost())
-		return CoopFirstCardX + (RelayCoop::SlotOwner(theIndex) == RelayCoop::Role::P2 ? CoopPartnerBankX : 0) +
-			RelayCoop::SlotDisplayOrder(theIndex) * SEED_PACKET_WIDTH;
+	{
+		const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
+		return layout.CardX(theIndex % 2, RelayCoop::SlotDisplayOrder(theIndex)) - layout.BankX(0);
+	}
 	if (mApp->IsSlotMachineLevel())			return theIndex * 59 + 247;
 	if (HasConveyorBeltSeedBank())			return theIndex * 50 + 91;
 
@@ -15808,9 +16358,11 @@ int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
 	else									return theIndex * 51 + 79;
 }
 
-int Board::GetSeedBankExtraWidth(int thePacketCount)
+int Board::GetSeedBankExtraWidth(int thePacketCount) const
 {
 	const int aNumPackets = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	if (aNumPackets > SEEDBANK_BASE_MAX)
+		return 153 + 51 * (aNumPackets - SEEDBANK_BASE_MAX);
 	return aNumPackets <= 6 ? 0 : aNumPackets == 7 ? 60 : aNumPackets == 8 ? 76 : aNumPackets == 9 ? 112 : 153;
 }
 
@@ -16118,7 +16670,7 @@ unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_ON_ROOF, true);
 	}
-	if (!StageHasPool() && Plant::IsAquatic(theSeedType) && theSeedType != SEED_CATTAIL)
+	if (!HasWaterTerrain() && Plant::IsAquatic(theSeedType) && theSeedType != SEED_CATTAIL)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NEEDS_POOL, true);
 	}

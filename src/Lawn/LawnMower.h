@@ -64,6 +64,7 @@ public:
 	void                Update();
 	void                Draw(Graphics* g);
 	void                Die();
+	void                FinishMowing();
 	Rect                GetLawnMowerAttackRect();
 	void                UpdatePool();
 	void                MowZombie(Zombie* theZombie);

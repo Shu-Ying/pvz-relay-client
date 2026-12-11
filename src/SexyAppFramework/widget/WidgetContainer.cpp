@@ -138,10 +138,10 @@ Widget* WidgetContainer::GetWidgetAtHelper(int x, int y, int theFlags, bool* fou
 		ModFlags(aCurFlags, aWidget->mWidgetFlagsMod);
 		if (belowModal) ModFlags(aCurFlags, mWidgetManager->mBelowModalFlagsMod);
 
-		// Only the top-level walk separates the side panels from core widgets.
-		const bool aPointInWidgetRegion = this != mWidgetManager ||
-			aWidget->mWideScreenOverlay == !mWidgetManager->IsCorePoint(x, y);
-		if ((aCurFlags & WIDGETFLAGS_ALLOW_MOUSE) && aPointInWidgetRegion)
+		const bool aPointInWidgetRegion = this != mWidgetManager || mWidgetManager->IsCorePoint(x, y);
+		const bool aWideHit = !aPointInWidgetRegion && aWidget->mVisible && (aCurFlags & WIDGETFLAGS_ALLOW_MOUSE) &&
+			aWidget->WantsWideMouse(x - aWidget->mX, y - aWidget->mY);
+		if ((aCurFlags & WIDGETFLAGS_ALLOW_MOUSE) && (aPointInWidgetRegion || aWideHit))
 		{
 			if (aWidget->mVisible)
 			{
@@ -153,7 +153,7 @@ Widget* WidgetContainer::GetWidgetAtHelper(int x, int y, int theFlags, bool* fou
 					return aCheckWidget;
 				}
 
-				if ((aWidget->mMouseVisible) && (aWidget->GetInsetRect().Contains(x, y)))
+				if (aWidget->mMouseVisible && (aWideHit || aWidget->GetInsetRect().Contains(x, y)))
 				{
 					*found = true;
 

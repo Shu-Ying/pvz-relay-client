@@ -29,8 +29,10 @@
 #include "graphics/Graphics.h"
 #include "graphics/MemoryImage.h"
 #include "SexyAppBase.h"
+#include "GameConstants.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -114,6 +116,14 @@ struct GfxDrawCommand
 };
 
 static GfxDrawState gDrawState, gAppliedState;
+static float gDrawOpacity = 1.0f;
+
+static uint32_t ApplyDrawOpacity(uint32_t theColor)
+{
+	const uint32_t aColor = FromLE32(theColor);
+	const auto anAlpha = static_cast<uint32_t>(std::lround((aColor >> 24) * gDrawOpacity));
+	return ToLE32((aColor & 0x00FFFFFFu) | (anAlpha << 24));
+}
 static bool gAppliedStateValid = false;
 static bool gAppliedTextureValid = false;
 static std::vector<GfxDrawCommand> gDrawCommands;
@@ -235,7 +245,11 @@ static void GfxAddVertices(const GLVertex *arr, int arrCount)
 	GfxEnsureSpace(arrCount);
 	if (arrCount > MAX_VERTICES)
 		gVertices.resize(arrCount);
-	memcpy(gVertices.data() + gNumVertices, arr, sizeof(GLVertex) * arrCount);
+	GLVertex* aDest = gVertices.data() + gNumVertices;
+	memcpy(aDest, arr, sizeof(GLVertex) * arrCount);
+	if (gDrawOpacity != 1.0f)
+		for (int i = 0; i < arrCount; ++i)
+			aDest[i].color = ApplyDrawOpacity(aDest[i].color);
 	gNumVertices += arrCount;
 }
 
@@ -263,7 +277,8 @@ static void GfxAddVertices(const TriVertex arr[][3], int arrCount, unsigned int 
 			dst[i].sx    = v[i].x + tx;
 			dst[i].sy    = v[i].y + ty;
 			dst[i].sz    = theDrawModes != nullptr && theDrawModes[tri] == Graphics::DRAWMODE_ADDITIVE ? 1.0f : 0.0f;
-			dst[i].color = GetColorFromTriVertex(v[i], theColor);
+			const uint32_t aColor = GetColorFromTriVertex(v[i], theColor);
+			dst[i].color = gDrawOpacity == 1.0f ? aColor : ApplyDrawOpacity(aColor);
 			dst[i].tu    = v[i].u * aMaxTotalU;
 			dst[i].tv    = v[i].v * aMaxTotalV;
 		}
@@ -364,10 +379,6 @@ static GLuint shaderCompile(const char *src, uint32_t srcLen, GLenum type)
 		Sexy::LogInfoLn("Shader error: {}\n{}{}{}", log, strings[0], strings[1], strings[2]);
 		free(log);
 		glDeleteShader(shader);
-		if (gSexyAppBase != nullptr)
-			gSexyAppBase->Shutdown();
-		else
-			exit(1);
 		return 0;
 	}
 	return shader;
@@ -397,8 +408,70 @@ static GLuint shaderLoad(const char *src)
 	glLinkProgram(prog);
 	glDeleteShader(vert);
 	glDeleteShader(frag);
+	GLint linked = GL_FALSE;
+	glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+	if (linked == GL_FALSE)
+	{
+		GLchar log[512] = {};
+		glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+		Sexy::LogInfoLn("Shader link error: {}", log);
+		glDeleteProgram(prog);
+		return 0;
+	}
 	return prog;
 }
+
+constexpr int WideBlurSize = 128;
+static constexpr char WIDE_BACKDROP_SHADER[] = R"GLSL(
+#ifdef GL_ES
+precision mediump float;
+#endif
+V2F vec2 v_uv;
+V2F vec2 v_edge;
+
+#ifdef VERTEX
+VERT_IN vec3 a_position;
+VERT_IN vec4 a_color;
+VERT_IN vec2 a_uv;
+void main()
+{
+	gl_Position = vec4(a_position.xy, 0.0, 1.0);
+	v_uv = a_uv;
+	v_edge = vec2(a_position.z, a_color.r);
+}
+#endif
+
+#ifdef FRAGMENT
+uniform sampler2D u_texture;
+uniform int u_pass;
+uniform vec2 u_step;
+void main()
+{
+	if (u_pass == 0) {
+		vec3 sum = TEX2D(u_texture, v_uv + u_step).rgb
+			+ TEX2D(u_texture, v_uv - u_step).rgb
+			+ TEX2D(u_texture, v_uv + vec2(u_step.x, -u_step.y)).rgb
+			+ TEX2D(u_texture, v_uv + vec2(-u_step.x, u_step.y)).rgb;
+		FRAG_OUT = vec4(0.25 * sum, 1.0);
+	} else if (u_pass == 1) {
+		vec3 sum = 0.227027 * TEX2D(u_texture, v_uv).rgb;
+		sum += 0.194595 * (TEX2D(u_texture, v_uv - u_step).rgb + TEX2D(u_texture, v_uv + u_step).rgb);
+		sum += 0.121622 * (TEX2D(u_texture, v_uv - 2.0 * u_step).rgb + TEX2D(u_texture, v_uv + 2.0 * u_step).rgb);
+		sum += 0.054054 * (TEX2D(u_texture, v_uv - 3.0 * u_step).rgb + TEX2D(u_texture, v_uv + 3.0 * u_step).rgb);
+		sum += 0.016216 * (TEX2D(u_texture, v_uv - 4.0 * u_step).rgb + TEX2D(u_texture, v_uv + 4.0 * u_step).rgb);
+		FRAG_OUT = vec4(sum, 1.0);
+	} else {
+		vec3 color = TEX2D(u_texture, v_uv).rgb;
+		float gray = dot(color, vec3(0.2126, 0.7152, 0.0722));
+		color = mix(color, vec3(gray), 0.12);
+		float shade = mix(0.52, 0.30, smoothstep(0.0, 1.0, v_edge.y));
+		// Black source-over on the opaque blurred color.
+		float shadow = 0.55 * (1.0 - smoothstep(0.0, 28.0, v_edge.x));
+		FRAG_OUT = vec4(color * shade * (1.0 - shadow), 1.0);
+	}
+}
+#endif
+)GLSL";
 
 // Orthographic projection
 static void MakeOrthoMatrix(float l, float r, float b, float t, float n, float f, float* m)
@@ -1336,6 +1409,8 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 
 GLInterface::~GLInterface()
 {
+	mWideBackdropPending = false;
+	ReleaseWideBackdrop();
 	mScreenImage.reset();
 	Flush();
 	for (auto *img : mImageSet)
@@ -1390,24 +1465,33 @@ void GLInterface::UpdateViewport()
 #endif
 	if (width <= 0 || height <= 0 || windowWidth <= 0 || windowHeight <= 0)
 		return;
+	const bool aPanoramic = mApp->UsesPanoramicViewport();
 	if (mViewportInitialized && width == mDrawableWidth && height == mDrawableHeight &&
-		windowWidth == mWindowWidth && windowHeight == mWindowHeight)
+		windowWidth == mWindowWidth && windowHeight == mWindowHeight && aPanoramic == mPanoramicViewport)
 		return;
 
 	GfxFlush();
+	mWideBackdropPending = false;
+	mWideBackdrop.mUnavailable = false;
+	if (mWideBackdrop.mCapture && (width != mDrawableWidth || height != mDrawableHeight))
+	{
+		glDeleteTextures(1, &mWideBackdrop.mCapture);
+		mWideBackdrop.mCapture = 0;
+		mWideBackdrop.mCaptureWidth = 0;
+		mWideBackdrop.mCaptureHeight = 0;
+	}
 	mViewportInitialized = true;
 	mDrawableWidth = width;
 	mDrawableHeight = height;
 	mWindowWidth = windowWidth;
 	mWindowHeight = windowHeight;
 	const double aFitWidth = static_cast<double>(mHeight) * width / height;
-#ifdef __SWITCH__
-	const double aMaximumLogicalWidth = mWidth;
-#else
-	constexpr double aMaximumLogicalWidth = MAX_LOGICAL_WIDTH;
-#endif
+	constexpr double aMaximumLogicalWidth = BOARD_OFFSET + BOARD_IMAGE_WIDTH_OFFSET;
 	mLogicalWidth = static_cast<float>(std::clamp(aFitWidth, static_cast<double>(mWidth), aMaximumLogicalWidth));
+	mPanoramicViewport = aPanoramic;
 	mPadLeft = (mLogicalWidth - mWidth) * 0.5f;
+	if (mPanoramicViewport)
+		mPadLeft = std::min(mPadLeft, static_cast<float>(BOARD_OFFSET));
 	mPadRight = mLogicalWidth - mWidth - mPadLeft;
 
 	const int aViewportWidth = aFitWidth > aMaximumLogicalWidth
@@ -1430,6 +1514,39 @@ void GLInterface::UpdateViewport()
 	mPresentationRect = Rect(static_cast<int>(aViewport.mX), static_cast<int>(aViewport.mY),
 		std::max(1, static_cast<int>(aViewport.mWidth)), std::max(1, static_cast<int>(aViewport.mHeight)));
 	mApp->mWidgetManager->MarkAllDirty();
+}
+
+void GLInterface::RefreshViewportMode()
+{
+	if (mPanoramicViewport != mApp->UsesPanoramicViewport())
+		UpdateViewport();
+}
+
+int GLInterface::GetPanoramicCameraX(int theOriginalX) const
+{
+	if (!HasPanoramicViewport())
+		return theOriginalX;
+
+	// Compress the existing camera motion into the part of the backdrop still off screen.
+	constexpr int aStreetWidth = BOARD_IMAGE_WIDTH_OFFSET - BOARD_WIDTH;
+	const int aNativeDistance = theOriginalX > 0 ? BOARD_OFFSET : aStreetWidth;
+	const int anUnusedWidth = aNativeDistance - static_cast<int>(std::ceil(theOriginalX > 0 ? mPadLeft : mPadRight));
+	const float aProgress = std::clamp(static_cast<float>(theOriginalX) / aNativeDistance, -1.0f, 1.0f);
+	return static_cast<int>(std::lround(aProgress * std::max(0, anUnusedWidth)));
+}
+
+static constexpr float StreetFadeWidth = 60.0f;
+
+float GLInterface::StreetOpacity(float theX)
+{
+	const float t = std::clamp((theX - BOARD_WIDTH) / StreetFadeWidth, 0.0f, 1.0f);
+	return 1.0f - t * t * (3.0f - 2.0f * t);
+}
+
+float GLInterface::ProjectileEdgeOpacity(float theX)
+{
+	// Shots are removed at x=800, so the visible fade must finish by that point.
+	return StreetOpacity(theX + StreetFadeWidth);
 }
 
 Rect GLInterface::GetLogicalViewport() const
@@ -1483,6 +1600,28 @@ Rect GLInterface::GetSafeLogicalArea() const
 	return aViewport;
 }
 
+GLInterface::ScopedScreenClip::ScopedScreenClip(GLInterface& theDisplay, const Rect* theClip)
+	: mPreviousClip(gDrawState.scissor)
+{
+	theDisplay.SetScreenClip(theClip);
+}
+
+GLInterface::ScopedScreenClip::~ScopedScreenClip()
+{
+	gDrawState.scissor = mPreviousClip;
+}
+
+GLInterface::ScopedOpacity::ScopedOpacity(float theOpacity)
+	: mPreviousOpacity(gDrawOpacity)
+{
+	gDrawOpacity *= theOpacity;
+}
+
+GLInterface::ScopedOpacity::~ScopedOpacity()
+{
+	gDrawOpacity = mPreviousOpacity;
+}
+
 void GLInterface::SetScreenClip(const Rect* theClip)
 {
 	if (theClip == nullptr)
@@ -1491,15 +1630,263 @@ void GLInterface::SetScreenClip(const Rect* theClip)
 		return;
 	}
 
+	gDrawState.scissor = GetPixelClip(*theClip);
+}
+
+Rect GLInterface::GetPixelClip(const Rect& theClip) const
+{
 	const double aScaleX = mPixelViewport.mWidth / static_cast<double>(mLogicalWidth);
 	const double aScaleY = mPixelViewport.mHeight / static_cast<double>(mHeight);
-	const Rect aClip = theClip->Intersection(GetLogicalViewport());
+	const Rect aClip = theClip.Intersection(GetLogicalViewport());
 	const int aLeft = std::clamp(static_cast<int>(std::lround((aClip.mX + mPadLeft) * aScaleX)), 0, mPixelViewport.mWidth);
 	const int aRight = std::clamp(static_cast<int>(std::lround((aClip.mX + aClip.mWidth + mPadLeft) * aScaleX)), aLeft, mPixelViewport.mWidth);
 	const int aTop = std::clamp(static_cast<int>(std::lround(aClip.mY * aScaleY)), 0, mPixelViewport.mHeight);
 	const int aBottom = std::clamp(static_cast<int>(std::lround((aClip.mY + aClip.mHeight) * aScaleY)), aTop, mPixelViewport.mHeight);
-	gDrawState.scissor = Rect(mPixelViewport.mX + aLeft, mDrawableHeight - mPixelViewport.mY - aBottom,
+	return Rect(mPixelViewport.mX + aLeft, mDrawableHeight - mPixelViewport.mY - aBottom,
 		aRight - aLeft, aBottom - aTop);
+}
+
+void GLInterface::DrawWideBackdrop()
+{
+	mWideBackdropPending = true;
+	if (!PreDraw())
+		return;
+
+	ScopedScreenClip aClip(*this, nullptr);
+	SetDrawMode(Graphics::DRAWMODE_NORMAL);
+	gDrawState.useTexture = 0;
+	GfxBegin(GL_TRIANGLES);
+	constexpr uint32_t anOuter = 0xFF151311u;
+	constexpr uint32_t anInner = 0xFF302821u;
+	const auto aBand = [&](float theLeft, float theRight, uint32_t theLeftColor, uint32_t theRightColor)
+	{
+		const float aBottom = static_cast<float>(mHeight);
+		const TriVertex aTopLeft(theLeft, 0.0f, 0.0f, 0.0f, theLeftColor);
+		const TriVertex aBottomLeft(theLeft, aBottom, 0.0f, 0.0f, theLeftColor);
+		const TriVertex aTopRight(theRight, 0.0f, 0.0f, 0.0f, theRightColor);
+		const TriVertex aBottomRight(theRight, aBottom, 0.0f, 0.0f, theRightColor);
+		const TriVertex aTriangles[2][3] = {{aTopLeft, aBottomLeft, aTopRight}, {aTopRight, aBottomLeft, aBottomRight}};
+		GfxAddVertices(aTriangles, 2, 0, 0, 0, 1, 1);
+	};
+	aBand(-mPadLeft, 0, anOuter, anInner);
+	aBand(0, static_cast<float>(mWidth), anInner, anInner);
+	aBand(static_cast<float>(mWidth), mWidth + mPadRight, anInner, anOuter);
+	GfxEnd();
+}
+
+namespace
+{
+// The compositor shares the batch VBO and its vertex attribute layout. It leaves the
+// blend factors, scissor box, active texture unit and attribute bindings untouched.
+struct WideBackdropGLState
+{
+	GLint mFramebuffer;
+	GLint mViewport[4];
+	GLint mProgram;
+	GLint mTexture;
+	GLboolean mBlend;
+	GLboolean mScissor;
+
+	WideBackdropGLState()
+	{
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mFramebuffer);
+		glGetIntegerv(GL_VIEWPORT, mViewport);
+		glGetIntegerv(GL_CURRENT_PROGRAM, &mProgram);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &mTexture);
+		mBlend = glIsEnabled(GL_BLEND);
+		mScissor = glIsEnabled(GL_SCISSOR_TEST);
+		glDisable(GL_BLEND);
+		glDisable(GL_SCISSOR_TEST);
+	}
+
+	~WideBackdropGLState()
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, mFramebuffer);
+		glViewport(mViewport[0], mViewport[1], mViewport[2], mViewport[3]);
+		glUseProgram(mProgram);
+		glBindTexture(GL_TEXTURE_2D, mTexture);
+		if (mBlend)
+			glEnable(GL_BLEND);
+		if (mScissor)
+			glEnable(GL_SCISSOR_TEST);
+	}
+};
+
+void AllocateBackdropTexture(GLuint theTexture, GLenum theFormat, int theWidth, int theHeight)
+{
+	glBindTexture(GL_TEXTURE_2D, theTexture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	// GLES 2.0 takes an unsized internal format. GL_RGBA with unsigned bytes gives RGBA8 storage.
+	glTexImage2D(GL_TEXTURE_2D, 0, theFormat, theWidth, theHeight, 0, theFormat, GL_UNSIGNED_BYTE, nullptr);
+}
+}
+
+bool GLInterface::PrepareWideBackdrop(const Rect& theCore)
+{
+	auto& aBackdrop = mWideBackdrop;
+	if (theCore.mWidth > MAX_TEXTURE_SIZE || theCore.mHeight > MAX_TEXTURE_SIZE || WideBlurSize > MAX_TEXTURE_SIZE)
+		return false;
+
+	if (!aBackdrop.mProgram)
+	{
+		aBackdrop.mProgram = shaderLoad(WIDE_BACKDROP_SHADER);
+		if (!aBackdrop.mProgram)
+			return false;
+
+		glUseProgram(aBackdrop.mProgram);
+		glUniform1i(glGetUniformLocation(aBackdrop.mProgram, "u_texture"), 0);
+		aBackdrop.mPass = glGetUniformLocation(aBackdrop.mProgram, "u_pass");
+		aBackdrop.mStep = glGetUniformLocation(aBackdrop.mProgram, "u_step");
+
+		glGenFramebuffers(2, aBackdrop.mFramebuffers);
+		glGenTextures(2, aBackdrop.mTextures);
+		for (int i = 0; i < 2; ++i)
+		{
+			if (!aBackdrop.mFramebuffers[i] || !aBackdrop.mTextures[i])
+				return false;
+			AllocateBackdropTexture(aBackdrop.mTextures[i], GL_RGBA, WideBlurSize, WideBlurSize);
+			glBindFramebuffer(GL_FRAMEBUFFER, aBackdrop.mFramebuffers[i]);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aBackdrop.mTextures[i], 0);
+			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+				return false;
+		}
+	}
+	if (!aBackdrop.mCapture)
+	{
+		glGenTextures(1, &aBackdrop.mCapture);
+		if (!aBackdrop.mCapture)
+			return false;
+	}
+
+	if (theCore.mWidth != aBackdrop.mCaptureWidth || theCore.mHeight != aBackdrop.mCaptureHeight)
+	{
+		AllocateBackdropTexture(aBackdrop.mCapture, GL_RGB, theCore.mWidth, theCore.mHeight);
+		if (glGetError() != GL_NO_ERROR)
+			return false;
+		aBackdrop.mCaptureWidth = theCore.mWidth;
+		aBackdrop.mCaptureHeight = theCore.mHeight;
+	}
+	return true;
+}
+
+void GLInterface::CompositeWideBackdrop()
+{
+	if (mWideBackdrop.mUnavailable || !glBindFramebuffer || !glGenFramebuffers || !glDeleteFramebuffers ||
+		!glFramebufferTexture2D || !glCheckFramebufferStatus)
+		return;
+
+	const Rect aCore = GetPixelClip(Rect(0, 0, mWidth, mHeight));
+	const int aLeftPixels = aCore.mX - mPixelViewport.mX;
+	const int aRightPixels = mPixelViewport.mWidth - aLeftPixels - aCore.mWidth;
+	if (aCore.mWidth <= 0 || aCore.mHeight <= 0 || (aLeftPixels == 0 && aRightPixels == 0))
+		return;
+
+	WideBackdropGLState aSavedState;
+	if (!PrepareWideBackdrop(aCore))
+	{
+		ReleaseWideBackdrop();
+		mWideBackdrop.mUnavailable = true;
+		return;
+	}
+
+	auto& aBackdrop = mWideBackdrop;
+	glBindFramebuffer(GL_FRAMEBUFFER, aSavedState.mFramebuffer);
+	glBindTexture(GL_TEXTURE_2D, aBackdrop.mCapture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, aCore.mX, aCore.mY, aCore.mWidth, aCore.mHeight);
+	if (glGetError() != GL_NO_ERROR)
+		return;
+
+	const auto vertex = [](float x, float y, float distance, bool outer, float u, float v)
+	{
+		const uint32_t color = outer ? 0xFFFFFFFFu : 0xFF000000u;
+		return GLVertex{x, y, distance, ArgbToRgba(color), u, v};
+	};
+	// Snap to the same framebuffer columns used by the core scissor.
+	const float aLeft = -1.0f + 2.0f * aLeftPixels / mPixelViewport.mWidth;
+	const float aRight = 1.0f - 2.0f * aRightPixels / mPixelViewport.mWidth;
+
+	const std::array<GLVertex, 12> aVertices = {{
+		vertex(-1.0f, -1.0f, 0.0f, false, 0.0f, 0.0f),
+		vertex( 1.0f, -1.0f, 0.0f, false, 1.0f, 0.0f),
+		vertex(-1.0f,  1.0f, 0.0f, false, 0.0f, 1.0f),
+		vertex( 1.0f,  1.0f, 0.0f, false, 1.0f, 1.0f),
+
+		vertex(-1.0f, -1.0f, mPadLeft, true, mPadLeft / mWidth, 0.0f),
+		vertex(aLeft, -1.0f, 0.0f, false, 0.0f, 0.0f),
+		vertex(-1.0f,  1.0f, mPadLeft, true, mPadLeft / mWidth, 1.0f),
+		vertex(aLeft,  1.0f, 0.0f, false, 0.0f, 1.0f),
+
+		vertex(aRight, -1.0f, 0.0f, false, 1.0f, 0.0f),
+		vertex(  1.0f, -1.0f, mPadRight, true, 1.0f - mPadRight / mWidth, 0.0f),
+		vertex(aRight,  1.0f, 0.0f, false, 1.0f, 1.0f),
+		vertex(  1.0f,  1.0f, mPadRight, true, 1.0f - mPadRight / mWidth, 1.0f),
+	}};
+	glBufferData(GL_ARRAY_BUFFER, sizeof(aVertices), aVertices.data(), GL_DYNAMIC_DRAW);
+	glUseProgram(aBackdrop.mProgram);
+	glViewport(0, 0, WideBlurSize, WideBlurSize);
+	glBindFramebuffer(GL_FRAMEBUFFER, aBackdrop.mFramebuffers[0]);
+	glUniform1i(aBackdrop.mPass, 0);
+	glUniform2f(aBackdrop.mStep, 0.25f / WideBlurSize, 0.25f / WideBlurSize);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+	constexpr float aBlurStep = 2.0f / WideBlurSize;
+	glUniform1i(aBackdrop.mPass, 1);
+	for (int i = 0; i < 2; ++i)
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, aBackdrop.mFramebuffers[1]);
+		glBindTexture(GL_TEXTURE_2D, aBackdrop.mTextures[0]);
+		glUniform2f(aBackdrop.mStep, aBlurStep, 0.0f);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		glBindFramebuffer(GL_FRAMEBUFFER, aBackdrop.mFramebuffers[0]);
+		glBindTexture(GL_TEXTURE_2D, aBackdrop.mTextures[1]);
+		glUniform2f(aBackdrop.mStep, 0.0f, aBlurStep);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, aSavedState.mFramebuffer);
+	glViewport(mPixelViewport.mX, aCore.mY, mPixelViewport.mWidth, mPixelViewport.mHeight);
+	glBindTexture(GL_TEXTURE_2D, aBackdrop.mTextures[0]);
+	glUniform1i(aBackdrop.mPass, 2);
+	glDrawArrays(GL_TRIANGLE_STRIP, 4, 4);
+	glDrawArrays(GL_TRIANGLE_STRIP, 8, 4);
+}
+
+void GLInterface::ReleaseWideBackdrop()
+{
+	if (mWideBackdrop.mProgram)
+		glDeleteProgram(mWideBackdrop.mProgram);
+	if (mWideBackdrop.mFramebuffers[0] || mWideBackdrop.mFramebuffers[1])
+		glDeleteFramebuffers(2, mWideBackdrop.mFramebuffers);
+	if (mWideBackdrop.mTextures[0] || mWideBackdrop.mTextures[1])
+		glDeleteTextures(2, mWideBackdrop.mTextures);
+	if (mWideBackdrop.mCapture)
+		glDeleteTextures(1, &mWideBackdrop.mCapture);
+	mWideBackdrop = {};
+}
+
+void GLInterface::DiscardLostContext()
+{
+	gDrawCommands.clear();
+	gNumVertices = 0;
+	gVertexMode = static_cast<GLenum>(-1);
+	gAppliedStateValid = false;
+	gAppliedTextureValid = false;
+	mWideBackdrop = {};
+	mWideBackdropPending = false;
+
+	// Old texture names belong to the lost GL namespace. The existing image
+	// sources and CPU-side caches can upload again on their next draw.
+	std::scoped_lock lock(mCritSect);
+	for (auto* image : mImageSet)
+	{
+		image->mRenderData->mTextures.clear();
+		delete image->mRenderData;
+		image->mRenderData = nullptr;
+	}
+	mImageSet.clear();
 }
 
 void GLInterface::FillFullScreenRect(const Color& theColor, int theDrawMode)
@@ -1513,11 +1900,15 @@ void GLInterface::FillFullScreenRect(const Color& theColor, int theDrawMode)
 int GLInterface::Init(bool IsWindowed)
 {
 	GfxFlush();
+	ReleaseWideBackdrop();
 	PlatformGLInit();
 
 	gProgram = shaderLoad(SHADER_CODE);
 	if (gProgram == 0)
+	{
+		mApp->Shutdown();
 		return 0;
+	}
 	gUfViewProjMtx = glGetUniformLocation(gProgram, "u_viewProj");
 	gUfTexture     = glGetUniformLocation(gProgram, "u_texture");
 	gUfUseTexture  = glGetUniformLocation(gProgram, "u_useTexture");
@@ -1614,6 +2005,12 @@ bool GLInterface::PreDraw()
 void GLInterface::Flush()
 {
 	GfxFlush();
+	if (mWideBackdropPending)
+	{
+		mWideBackdropPending = false;
+		if (!mPanoramicViewport && (mPadLeft > 0.0f || mPadRight > 0.0f))
+			CompositeWideBackdrop();
+	}
 #ifdef __SWITCH__
 	eglSwapBuffers(mApp->mWindow, mApp->mSurface);
 #else

@@ -23,6 +23,8 @@
 #define __POOLEFFECT_H__
 
 #include <memory>
+#include <array>
+#include <cstdint>
 #include <vector>
 #include "../../ConstEnums.h"
 
@@ -33,6 +35,7 @@ namespace Sexy
 };
 
 class LawnApp;
+class Board;
 class PoolEffect
 {
 public:
@@ -45,6 +48,8 @@ public:
 	void				PoolEffectInitialize();
 	void				PoolEffectDraw(Sexy::Graphics* g, bool theIsNight);
 	void				PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int thePoolCounter, bool theFullPool = false);
+	void				DrawWaterway(Sexy::Graphics* g, Board& theBoard);
+	void				DrawWaterway(Sexy::Graphics* g, bool theNight, unsigned int theCounter, const std::array<uint16_t, 5>& theMask);
 	void				UpdateWaterEffect(unsigned int thePoolCounter);
 	unsigned int		BilinearLookupFixedPoint(unsigned int u, unsigned int v);
 	//unsigned int		BilinearLookup(float u, float v);

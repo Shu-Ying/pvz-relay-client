@@ -486,6 +486,12 @@ public:
 	float                           mJackDistance = 0.0f;
 	float                           mDolphinJumpTraveled = 0.0f;
 	int32_t                         mDolphinJumpStartCol = -1;
+	int                             WaterwayColumn(float theAhead = 0.0f);
+	bool                            TryWaterwayTurn();
+	void                            UpdateWaterwayTurn();
+	void                            SetWaterwayPool(bool theInPool, bool theSplash);
+	void                            RefreshWaterwayAfterDisplacement();
+	ZombiePhase                     WaterwaySwimmingPhase() const;
 	void                            UpdateClimbingLadder();
 	void                            UpdateZombieGargantuar();
 	int                             GetBodyDamageIndex();
@@ -499,10 +505,12 @@ public:
 	void                            ApplyHypnoStarSnapshot(int theHealthPercent, int theDamagePercent, int theOwnerPlayerId, bool theCanSpread);
 	void                            TryHypnoContagion();
 	void                            StartTimedFreeze(int theDuration, bool theRestored = false);
+	int                             IceShroomFreezeDuration();
 	void                            FinishFreeze(bool theDispatchAftershock = true);
 	bool                            AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
 		bool theExtendPoison = false, bool theEnvironmental = false, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL,
-		double theBuildupRatio = 1.0, bool theAllowShockChains = true);
+		double theBuildupRatio = 1.0, bool theAllowShockChains = true,
+		int theIceDuration = ZombieElementComponent::IceDuration);
 	int                             FindElementSlot(ElementType theType) const;
 	static constexpr int            GetOtherSlotIndex(int theIdx) { return theIdx == 0 ? 1 : 0; }
 	void                            ClearElementSlot(int theIdx);

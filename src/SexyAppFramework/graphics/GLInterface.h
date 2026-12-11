@@ -26,6 +26,7 @@
 #define __GLINTERFACE_H__
 
 #include <mutex>
+#include <optional>
 #include <set>
 #include "Common.h"
 #include "graphics/GLPlatform.h"
@@ -183,7 +184,27 @@ public:
 class GLInterface : public NativeDisplay
 {
 public:
-	static constexpr int MAX_LOGICAL_WIDTH = 1340;
+	class ScopedScreenClip
+	{
+		std::optional<Rect> mPreviousClip;
+
+	public:
+		ScopedScreenClip(GLInterface& theDisplay, const Rect* theClip);
+		~ScopedScreenClip();
+		ScopedScreenClip(const ScopedScreenClip&) = delete;
+		ScopedScreenClip& operator=(const ScopedScreenClip&) = delete;
+	};
+
+	class ScopedOpacity
+	{
+		float mPreviousOpacity;
+
+	public:
+		explicit ScopedOpacity(float theOpacity);
+		~ScopedOpacity();
+		ScopedOpacity(const ScopedOpacity&) = delete;
+		ScopedOpacity& operator=(const ScopedOpacity&) = delete;
+	};
 
 	SexyAppBase*			mApp;
 
@@ -198,6 +219,7 @@ public:
 	float					mLogicalWidth = 0.0f;
 	float					mPadLeft = 0.0f;
 	float					mPadRight = 0.0f;
+	bool mPanoramicViewport = false;
 	int						mDrawableWidth = 0;
 	int						mDrawableHeight = 0;
 	int						mWindowWidth = 0;
@@ -224,6 +246,24 @@ public:
 
 private:
 	bool					mViewportInitialized = false;
+	struct WideBackdropResources
+	{
+		GLuint mProgram = 0;
+		GLint mPass = -1;
+		GLint mStep = -1;
+		GLuint mCapture = 0;
+		GLuint mTextures[2] = {};
+		GLuint mFramebuffers[2] = {};
+		int mCaptureWidth = 0;
+		int mCaptureHeight = 0;
+		bool mUnavailable = false;
+	};
+	WideBackdropResources mWideBackdrop;
+	bool mWideBackdropPending = false;
+	Rect GetPixelClip(const Rect& theClip) const;
+	bool PrepareWideBackdrop(const Rect& theCore);
+	void CompositeWideBackdrop();
+	void ReleaseWideBackdrop();
 	void					FillRectF(float x, float y, float width, float height, const Color& theColor,
 								int theDrawMode, bool theApplyTransform);
 
@@ -238,6 +278,13 @@ public:
 
 	GLImage*				GetScreenImage();
 	void					UpdateViewport();
+	void RefreshViewportMode();
+	bool HasPanoramicViewport() const { return mPanoramicViewport && mPadLeft > 0.0f; }
+	int GetPanoramicCameraX(int theOriginalX) const;
+	static float StreetOpacity(float theX);
+	static float ProjectileEdgeOpacity(float theX);
+	void DrawWideBackdrop();
+	void DiscardLostContext();
 	Rect					GetLogicalViewport() const;
 	Rect					GetSafeLogicalArea() const;
 	FRect					GetWindowViewport() const;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../GameConstants.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -32,7 +33,7 @@ enum class Result : uint8_t
 enum class InputAction : uint8_t
 {
 	Probe = 0, Pause, ButterRain, PickUp, SmashDriftwood, FireCannon, Plant, VotePerk,
-	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant
+	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant, LockCart, MoveCart, ReleaseCarts, CommitCartDrag
 };
 inline constexpr uint8_t StatsSnapshotKind = 1;
 inline constexpr size_t StatsSnapshotHeaderBytes = 11;
@@ -136,6 +137,12 @@ constexpr uint8_t VoteRevisionQuality(uint32_t revision)
 
 struct DualHudState
 {
+	struct Progress
+	{
+		uint8_t wave = 0, waves = 0, wavesPerFlag = 0, width = 0, flagRaise = 0;
+		uint8_t map = 0, flags = 0; // bit 0: lightning, bit 1: Zomboss
+		uint16_t stage = 0, stages = 0;
+	};
 	uint64_t stateVersion = 0;
 	uint16_t p1Sun = 0, p2Sun = 0, butterCooldownTicks = 0;
 	uint32_t voteRemainingMs = 0;
@@ -146,6 +153,10 @@ struct DualHudState
 	uint32_t loadoutRevision = 0;
 	uint8_t readyMask = 0;
 	std::vector<uint8_t> seedPool;
+	std::optional<Progress> progress;
+	int bonusSlotIndex = -1;
+	uint8_t plantRound = 0, plantRounds = 0;
+	std::vector<uint8_t> plantOptions;
 };
 
 struct Header
@@ -186,7 +197,7 @@ inline std::optional<CursorState> DecodeCursor(std::string_view data)
 	CursorState cursor{static_cast<uint8_t>(data[0]), static_cast<uint8_t>(data[1]),
 		static_cast<uint8_t>(data[2]), static_cast<uint8_t>(data[3]), ReadLE<uint32_t>(data.substr(4))};
 	if (((cursor.col >= 9 || cursor.row >= 6) && (cursor.col != 255 || cursor.row != 255)) ||
-		(cursor.slotId >= 10 && cursor.slotId != 255) || cursor.tool > 2 ||
+		(cursor.slotId >= SEEDBANK_MAX && cursor.slotId != 255) || cursor.tool > 2 ||
 		(cursor.slotId != 255 && cursor.tool))
 		return std::nullopt;
 	return cursor;
@@ -231,6 +242,26 @@ inline std::string EncodeHud(const DualHudState& hud)
 	data.push_back(static_cast<char>(hud.seedPool.size()));
 	for (const auto seed : hud.seedPool)
 		data.push_back(static_cast<char>(seed));
+	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0)
+		data.push_back(static_cast<char>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
+			(hud.bonusSlotIndex >= 0 ? 4 : 0)));
+	if (hud.progress)
+	{
+		const auto& p = *hud.progress;
+		for (const auto value : {p.wave, p.waves, p.wavesPerFlag, p.width, p.flagRaise, p.map, p.flags})
+			data.push_back(static_cast<char>(value));
+		AppendLE(data, p.stage);
+		AppendLE(data, p.stages);
+	}
+	if (hud.bonusSlotIndex >= 0)
+		data.push_back(static_cast<char>(hud.bonusSlotIndex));
+	if (!hud.plantOptions.empty())
+	{
+		data.push_back(static_cast<char>(hud.plantRound));
+		data.push_back(static_cast<char>(hud.plantRounds));
+		for (const auto plant : hud.plantOptions)
+			data.push_back(static_cast<char>(plant));
+	}
 	return data;
 }
 
@@ -248,8 +279,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	hud.p1Vote = static_cast<uint8_t>(data[22]);
 	hud.p2Vote = static_cast<uint8_t>(data[23]);
 	const auto options = static_cast<uint8_t>(data[24]);
-	if (options > 3 || (hud.p1Vote != 255 && hud.p1Vote >= options) ||
-		(hud.p2Vote != 255 && hud.p2Vote >= options) || hud.butterCooldownTicks > 4500)
+	if (options > 3 || hud.butterCooldownTicks > 4500)
 		return std::nullopt;
 	data.remove_prefix(25);
 	for (int i = 0; i < options; ++i)
@@ -267,7 +297,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	const auto slots = static_cast<uint8_t>(data.front());
 	data.remove_prefix(1);
 	constexpr size_t slotBytes = 21;
-	if (slots > 10 || data.size() < slots * slotBytes + 6)
+	if (slots > SEEDBANK_MAX || data.size() < slots * slotBytes + 6)
 		return std::nullopt;
 	for (int i = 0; i < slots; ++i)
 	{
@@ -289,15 +319,63 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	hud.readyMask = static_cast<uint8_t>(data[4]);
 	const auto poolSize = static_cast<uint8_t>(data[5]);
 	data.remove_prefix(6);
-	if (hud.readyMask > 3 || poolSize > 49 || data.size() != poolSize)
+	if (hud.readyMask > 3 || poolSize > 49 || data.size() < poolSize)
 		return std::nullopt;
-	for (const auto value : data)
+	for (const auto value : data.substr(0, poolSize))
 	{
 		const auto seed = static_cast<uint8_t>(value);
 		if (seed > 48)
 			return std::nullopt;
 		hud.seedPool.push_back(seed);
 	}
+	data.remove_prefix(poolSize);
+	uint8_t extensions = 0;
+	if (!data.empty())
+	{
+		extensions = static_cast<uint8_t>(data.front());
+		data.remove_prefix(1);
+		if (!extensions || extensions > 7)
+			return std::nullopt;
+	}
+	if (extensions & 1)
+	{
+		if (data.size() < 11)
+			return std::nullopt;
+		const auto byte = [&](size_t offset) { return static_cast<uint8_t>(data[offset]); };
+		DualHudState::Progress p{byte(0), byte(1), byte(2), byte(3), byte(4), byte(5), byte(6),
+			ReadLE<uint16_t>(data.substr(7)), ReadLE<uint16_t>(data.substr(9))};
+		if (p.wave > p.waves || p.width > 150 || p.flagRaise > 100 || p.map > 4 || p.flags > 3 || p.stage > p.stages)
+			return std::nullopt;
+		hud.progress = p;
+		data.remove_prefix(11);
+	}
+	if (extensions & 4)
+	{
+		if (data.empty() || static_cast<uint8_t>(data.front()) >= slots)
+			return std::nullopt;
+		hud.bonusSlotIndex = static_cast<uint8_t>(data.front());
+		data.remove_prefix(1);
+	}
+	if (extensions & 2)
+	{
+		if (options || data.size() < 3 || data.size() > 5)
+			return std::nullopt;
+		hud.plantRound = static_cast<uint8_t>(data[0]);
+		hud.plantRounds = static_cast<uint8_t>(data[1]);
+		if (!hud.plantRound || hud.plantRound > hud.plantRounds)
+			return std::nullopt;
+		for (char value : data.substr(2))
+		{
+			if (static_cast<uint8_t>(value) > 48)
+				return std::nullopt;
+			hud.plantOptions.push_back(static_cast<uint8_t>(value));
+		}
+		data = {};
+	}
+	const auto voteCount = options + hud.plantOptions.size();
+	if (!data.empty() || (hud.p1Vote != 255 && hud.p1Vote >= voteCount) ||
+		(hud.p2Vote != 255 && hud.p2Vote >= voteCount))
+		return std::nullopt;
 	return hud;
 }
 

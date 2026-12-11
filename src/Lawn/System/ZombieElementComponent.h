@@ -99,6 +99,7 @@ struct ZombieElementComponent
 	static constexpr int MaxSlotAge = DecayDelay + 1000;
 	static constexpr int DecayPerTick = 10;
 	static constexpr int IceDuration = 200;
+	static constexpr int MaxIceShroomFreezeDuration = 1000;
 	static constexpr int FireDuration = 300;
 	static constexpr int PoisonDuration = 600;
 	static constexpr int PoisonExtension = 50;
@@ -240,7 +241,8 @@ struct ZombieElementComponent
 			if (gaugeBp != FullGauge || ticks == 0 || decayTicks != 0 || type == ElementType::None)
 				return false;
 			if (type == ElementType::Ice)
-				return ticks <= (frostbite ? FrostbiteDuration : IceDuration) && !poisonExtendedTicks && !aHasDot;
+				return ticks <= (frostbite ? FrostbiteDuration :
+					triggerPlant == SEED_ICESHROOM ? MaxIceShroomFreezeDuration : IceDuration) && !poisonExtendedTicks && !aHasDot;
 			if (type == ElementType::Fire)
 				return ticks <= FireDuration && !frostbite && !poisonExtendedTicks;
 			return ticks <= PoisonDuration + poisonExtendedTicks && !frostbite;

@@ -560,6 +560,7 @@ public:
 	virtual std::string		NotifyCrashHook(); // return file name that you want to upload
 
 	virtual bool			DrawDirtyStuff();
+	virtual bool UsesPanoramicViewport() { return false; }
 	virtual void			Redraw(Rect* theClipRect);
 
 	// Properties access methods

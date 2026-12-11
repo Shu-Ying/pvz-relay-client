@@ -24,17 +24,20 @@
 #include "GameButton.h"
 #include "SeedChooserScreen.h"
 #include "../Board.h"
+#include "../LawnCommon.h"
 #include "../SeedPacket.h"
 #include "../System/LawnEnvironment.h"
 #include "../System/RelayPerks.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../GameConstants.h"
+#include "graphics/GLInterface.h"
 #include "../../PvzpLib/PvzpCommon.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 
 #include <algorithm>
 #include <format>
+#include <SDL3/SDL_timer.h>
 
 using namespace Sexy;
 
@@ -42,63 +45,92 @@ namespace CoopHudView
 {
 namespace
 {
-constexpr int kSlotW = 48;
-constexpr int kSlotH = 66;
-constexpr int kSlotPitch = 50;
-constexpr int kLeftBarX = 6;
-constexpr int kLeftBarY = 4;
-constexpr int kRightBarX = 336;
-constexpr int kRightBarY = 4;
-constexpr int kSunBoxW = 54;
-
-void DrawCompactSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool selected, bool isP1)
+void DrawSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool selected, int thePocketTick)
 {
-	const bool ready = (slot.flags & 1) != 0;
-	const bool cooling = (slot.flags & 2) != 0;
-	const bool slotMachine = (slot.flags & 4) != 0;
-	const bool forced = (slot.flags & 8) != 0;
-
-	g->SetColor(selected ? Color(49, 108, 120, 235) : ready ? Color(78, 56, 33, 225) : Color(48, 38, 28, 225));
-	g->FillRect(r);
-	g->SetColor(selected ? Color(128, 238, 255) : isP1 ? Color(242, 196, 104) : Color(108, 210, 240));
-	g->DrawRect(r);
-
-	if (slot.seed < NUM_SEEDS_IN_CHOOSER)
+	Graphics card(*g);
+	card.ClipRect(r);
+	if (r.mWidth < CoopHudLayout::CardWidth)
+		card.SetScale(static_cast<float>(r.mWidth) / CoopHudLayout::CardWidth, 1.0f, r.mX, r.mY);
+	if (slot.seed >= NUM_SEEDS_IN_CHOOSER)
 	{
-		const auto seed = static_cast<SeedType>(slot.seed);
-		const auto imitater = slot.imitater < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(slot.imitater) : SEED_NONE;
-		Graphics icon(*g);
-		if (!ready)
-		{
-			icon.SetColorizeImages(true);
-			icon.SetColor(Color(150, 150, 150, 220));
-		}
-		SeedPacketDrawSeed(&icon, static_cast<float>(r.mX + 3), static_cast<float>(r.mY + 6), seed, imitater, 0.0f, 0.0f, 0.85f);
+		card.DrawImage(IMAGE_SEEDPACKETSILHOUETTE, r.mX, r.mY);
+		if (thePocketTick >= 0)
+			DrawPocketSlotLight(&card, r.mX, r.mY, thePocketTick, true);
+		return;
 	}
+	const auto seed = static_cast<SeedType>(slot.seed);
+	const auto imitater = slot.imitater < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(slot.imitater) : SEED_NONE;
+	const bool magazine = slot.maxCharges > 1;
+	const float recharge = slot.cooldownTotalTicks
+		? std::clamp(static_cast<float>(slot.cooldownTicks) / slot.cooldownTotalTicks, 0.0f, 1.0f) : 0.0f;
+	const bool usable = (slot.flags & 1) || selected;
+	const float shade = magazine && slot.charges > 0 ? 0.0f : recharge;
+	if (magazine)
+		DrawMagazineCardBack(&card, r.mX, r.mY, seed, imitater, slot.charges, 0, 0);
+	DrawSeedPacket(&card, r.mX, r.mY, seed, imitater, shade, usable ? 255 : 128,
+		true, false, 0, slot.price, magazine, false, false, thePocketTick, shade > 0.0f || !(slot.flags & 1));
+	DrawRelaySeedPacketEffects(&card, r.mX, r.mY, slot.cooldownTicks,
+		slot.flags & 64, slot.flags & 4, slot.flags & 128);
+	if (magazine)
+		DrawMagazineDetails(&card, r.mX, r.mY, slot.cooldownTicks, slot.charges,
+			static_cast<int>((1.0f - recharge) * 100), 0);
+	if (slot.cooldownTicks && (!magazine || !slot.charges))
+		DrawSeedCooldown(&card, r.mX, r.mY, (slot.cooldownTicks + 9) / 10);
 
-	if (cooling && slot.cooldownTotalTicks > 0 && slot.cooldownTicks > 0)
+	const int stars = (slot.flags >> 4) & 3;
+	if (stars && IMAGE_PROJECTILE_STAR)
 	{
-		const int darkH = std::clamp(r.mHeight * static_cast<int>(slot.cooldownTicks) / static_cast<int>(slot.cooldownTotalTicks), 1, r.mHeight);
-		g->SetColor(Color(0, 0, 0, 130));
-		g->FillRect(r.mX, r.mY, r.mWidth, darkH);
+		const int x = r.mX + (slot.flags & 8 ? 15 : 3);
+		PvzpDrawImageScaledF(&card, IMAGE_PROJECTILE_STAR, x, r.mY + 3, 0.4f, 0.4f);
+		PvzpDrawString(&card, std::to_string(stars), x + 10, r.mY + 12,
+			FONT_BRIANNETOD12, Color(255, 236, 151), DS_ALIGN_LEFT);
 	}
+	if ((slot.flags & 8) && IMAGE_LOCK)
+		PvzpDrawImageScaledF(&card, IMAGE_LOCK, r.mX + 3, r.mY + 3,
+			12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
+}
 
-	if (slot.maxCharges > 1)
-	{
-		PvzpDrawString(g, std::format("x{}", slot.charges), r.mX + r.mWidth - 3, r.mY + 13,
-			FONT_BRIANNETOD12, Color(140, 245, 190), DS_ALIGN_RIGHT);
-	}
-	if (slotMachine)
-	{
-		PvzpDrawString(g, "*", r.mX + 4, r.mY + 13, FONT_BRIANNETOD12, Color(255, 220, 96), DS_ALIGN_LEFT);
-	}
-	if (forced)
-	{
-		PvzpDrawString(g, "L", r.mX + 4, r.mY + 13, FONT_BRIANNETOD12, Color(255, 160, 120), DS_ALIGN_LEFT);
-	}
+void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner)
+{
+	using namespace CoopHudLayout;
+	const int height = IMAGE_SEEDBANK->GetHeight();
+	const int width = IMAGE_SEEDBANK->GetWidth();
+	const int middle = cards * pitch;
+	g->DrawImage(IMAGE_SEEDBANK, Rect(x, 0, SunWidth, height), Rect(0, 0, 74, height));
+	if (middle > 0)
+		g->DrawImage(IMAGE_SEEDBANK, Rect(x + SunWidth, 0, middle, height),
+			Rect(85, 0, std::min(cards * CardWidth, width - 85 - EndCapWidth), height));
+	g->DrawImage(IMAGE_SEEDBANK, x + SunWidth + middle, 0, Rect(width - EndCapWidth, 0, EndCapWidth, height));
+	PvzpDrawString(g, owner ? "2P" : "1P", x + 25, 13, FONT_BRIANNETOD12, Color(255, 236, 174), DS_ALIGN_CENTER);
+	PvzpDrawString(g, std::to_string(sun), x + 25, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
+}
 
-	PvzpDrawString(g, std::to_string(slot.price), r.mX + r.mWidth / 2, r.mY + r.mHeight - 4,
-		FONT_BRIANNETOD12, ready ? Color(255, 245, 196) : Color(176, 176, 176), DS_ALIGN_CENTER);
+void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool selected, int cooldown)
+{
+	Graphics tool(*g);
+	if (selected)
+	{
+		tool.SetColorizeImages(true);
+		tool.SetColor(Color(255, 239, 169));
+	}
+	tool.DrawImage(IMAGE_SHOVELBANK, r, Rect(0, 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight()));
+	tool.SetColorizeImages(false);
+	if (icon)
+	{
+		const float scale = std::min({1.0f, (r.mWidth - 8.0f) / icon->GetWidth(), 42.0f / icon->GetHeight()});
+		PvzpDrawImageScaledF(&tool, icon, r.mX + (r.mWidth - scale * icon->GetWidth()) / 2,
+			r.mY + 18 + (42 - scale * icon->GetHeight()) / 2, scale, scale);
+	}
+	if (cooldown > 0)
+	{
+		tool.SetColor(Color(0, 0, 0, 120));
+		const int h = (r.mHeight - 17) * std::min(cooldown, 4500) / 4500;
+		tool.FillRect(r.mX + 4, r.mY + r.mHeight - h - 4, r.mWidth - 8, h);
+		PvzpDrawString(&tool, std::to_string((cooldown + 99) / 100), r.mX + r.mWidth / 2, r.mY + 51,
+			FONT_CONTINUUMBOLD14, Color::White, DS_ALIGN_CENTER);
+	}
+	PvzpDrawString(&tool, owner ? "2P" : "1P", r.mX + r.mWidth / 2, r.mY + 13,
+		FONT_BRIANNETOD12, Color(255, 235, 169), DS_ALIGN_CENTER);
 }
 
 int TileX(int col)
@@ -106,66 +138,45 @@ int TileX(int col)
 	return LAWN_XMIN + col * LAWN_TILE_WIDTH;
 }
 
-Rect ChoosingBankSlotRect(const RelayCoop::SlotState& slot)
+void DrawChoosingBanks(LawnApp& app, Graphics* g, const RelayCoop::DualHudState& hud)
 {
-	const int bankX = slot.owner == RelayCoop::Role::P2 ? Board::CoopPartnerBankX : 0;
-	return Rect(bankX + Board::CoopFirstCardX + slot.displayOrder * SEED_PACKET_WIDTH, 8,
-		SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
-}
-
-void DrawChoosingBanks(Graphics* g, const RelayCoop::DualHudState& hud)
-{
-	for (const int x : {0, Board::CoopPartnerBankX})
-	{
-		Graphics bank(*g);
-		bank.ClipRect(x, 0, Board::CoopBankPanelWidth, IMAGE_SEEDBANK->mHeight);
-		bank.DrawImage(IMAGE_SEEDBANK, x, 0);
-		bank.SetColor(Color(63, 46, 33));
-		bank.FillRect(x + 5, 28, Board::CoopFirstCardX - 7, 54);
-		const bool p2 = x != 0;
-		PvzpDrawString(&bank, p2 ? "2P" : "1P", x + 22, 52, FONT_CONTINUUMBOLD14,
-			Color(245, 232, 188), DS_ALIGN_CENTER);
-		PvzpDrawString(&bank, std::to_string(p2 ? hud.p2Sun : hud.p1Sun), x + 22, 78,
-			FONT_CONTINUUMBOLD14, Color(255, 232, 139), DS_ALIGN_CENTER);
-	}
-
-	for (const auto& slot : hud.slots)
-	{
-		const Rect r = ChoosingBankSlotRect(slot);
-		if (slot.seed >= NUM_SEEDS_IN_CHOOSER)
-			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, r.mX, r.mY);
-		else
-			DrawSeedPacket(g, r.mX, r.mY, static_cast<SeedType>(slot.seed),
-				slot.imitater < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(slot.imitater) : SEED_NONE,
-				0, 255, true, false);
-	}
+	DualHudDrawContext context;
+	context.drawLawnCursors = false;
+	DrawDualHud(app, g, hud, context);
 }
 
 } // namespace
 
-Rect P1BankRect()
+CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots)
 {
-	return Rect(kLeftBarX, kLeftBarY, kSunBoxW + 5 * kSlotPitch + 44, kSlotH + 8);
+	const auto* display = app.mGLInterface.get();
+	if (display && display->HasPanoramicViewport())
+	{
+		const auto viewport = display->GetLogicalViewport();
+		return CoopHudLayout::ForViewport(slots, viewport.mX, viewport.mX + viewport.mWidth);
+	}
+	return CoopHudLayout::ForViewport(slots, 0, BOARD_WIDTH);
 }
 
-Rect P2BankRect()
+Rect SlotRect(const CoopHudLayout::TopHudLayout& layout, int owner, int order)
 {
-	return Rect(kRightBarX, kRightBarY, kSunBoxW + 5 * kSlotPitch + 86, kSlotH + 8);
+	return Rect(layout.CardX(owner, order), 8, layout.cardPitch, CoopHudLayout::CardHeight);
 }
 
-Rect P2SlotRect(int displayOrder)
+Rect ToolRect(const CoopHudLayout::TopHudLayout& layout, int owner)
 {
-	return Rect(kRightBarX + kSunBoxW + 6 + displayOrder * kSlotPitch, kRightBarY + 4, kSlotW, kSlotH);
+	return Rect(layout.ToolX(owner), 0, CoopHudLayout::ToolWidth, 78);
 }
 
-Rect ButterRainButtonRect()
+Rect MenuRect(const LawnApp& app)
 {
-	return Rect(kRightBarX + kSunBoxW + 6 + 5 * kSlotPitch + 4, kRightBarY + 12, 76, 48);
+	return Rect(GetLayout(app).RightAnchor(CoopHudLayout::MenuX + CoopHudLayout::MenuWidth) - CoopHudLayout::MenuWidth,
+		-10, CoopHudLayout::MenuWidth, 46);
 }
 
-Rect ChoosingReadyRect()
+Rect ChoosingReadyRect(const CoopHudLayout::TopHudLayout& layout)
 {
-	return Rect(154, 545, 156, 42);
+	return Rect(154 + layout.coopX, 545, 156, 42);
 }
 
 const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& hud, uint8_t seed)
@@ -176,31 +187,31 @@ const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& h
 	return slot != hud.slots.end() ? &*slot : nullptr;
 }
 
-const RelayCoop::SlotState* HitTestChoosingP2Bank(const RelayCoop::DualHudState& hud, int x, int y)
+const RelayCoop::SlotState* HitTestChoosingP2Bank(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y)
 {
-	const auto slot = std::ranges::find_if(hud.slots, [x, y](const RelayCoop::SlotState& slot) {
+	const auto slot = std::ranges::find_if(hud.slots, [&](const RelayCoop::SlotState& slot) {
 		return slot.owner == RelayCoop::Role::P2 && slot.seed < NUM_SEEDS_IN_CHOOSER &&
-			!(slot.flags & 8) && ChoosingBankSlotRect(slot).Contains(x, y);
+			!(slot.flags & 8) && SlotRect(layout, 1, slot.displayOrder).Contains(x, y);
 	});
 	return slot != hud.slots.end() ? &*slot : nullptr;
 }
 
-int HitTestP2Slot(const RelayCoop::DualHudState& hud, int x, int y)
+int HitTestP2Slot(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y)
 {
 	for (const auto& slot : hud.slots)
 	{
-		if (slot.owner == RelayCoop::Role::P2 && P2SlotRect(slot.displayOrder).Contains(x, y))
+		if (slot.owner == RelayCoop::Role::P2 && SlotRect(layout, 1, slot.displayOrder).Contains(x, y))
 			return static_cast<int>(slot.slotId);
 	}
 	return -1;
 }
 
-int HitTestChoosingSeed(const RelayCoop::DualHudState& hud, int x, int y)
+int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y)
 {
 	for (int i = 0; i < static_cast<int>(hud.seedPool.size()); ++i)
 	{
 		const auto seed = hud.seedPool[static_cast<size_t>(i)];
-		if (seed < NUM_SEEDS_IN_CHOOSER && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x, y))
+		if (seed < NUM_SEEDS_IN_CHOOSER && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x - layout.coopX, y))
 			return i;
 	}
 	return -1;
@@ -227,69 +238,62 @@ void DrawDualHud(
 	const RelayCoop::DualHudState& hud,
 	const DualHudDrawContext& ctx)
 {
-	if (ctx.drawP1Bar)
+	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
+	if (IMAGE_SEEDBANK)
 	{
-		const Rect p1Bar = P1BankRect();
-		g->SetColor(Color(42, 31, 20, 210));
-		g->FillRect(p1Bar);
-		g->SetColor(Color(232, 186, 94, 230));
-		g->DrawRect(p1Bar);
-
-		if (IMAGE_SUNBANK)
-			g->DrawImage(IMAGE_SUNBANK, p1Bar.mX + 4, p1Bar.mY + 4, Rect(0, 0, kSunBoxW - 6, kSlotH));
-		PvzpDrawString(g, "1P", p1Bar.mX + 27, p1Bar.mY + 20, FONT_BRIANNETOD12, Color(255, 224, 128), DS_ALIGN_CENTER);
-		PvzpDrawString(g, std::to_string(hud.p1Sun), p1Bar.mX + 27, p1Bar.mY + 56, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
-
+		DrawWoodenBank(g, layout.BankX(0), layout.p1Count, layout.cardPitch, hud.p1Sun, 0);
+		DrawWoodenBank(g, layout.BankX(1), layout.p2Count, layout.cardPitch, hud.p2Sun, 1);
+	}
+	if (ctx.drawCards)
+	{
+		const bool hostTakeover = ctx.hostBoard && ctx.hostBoard->CoopPartnerTakeover();
+		const auto& keys = app.mClientSettings.mSeedSlotKeys;
 		for (const auto& slot : hud.slots)
 		{
-			if (slot.owner != RelayCoop::Role::P1)
-				continue;
-			const Rect sr(p1Bar.mX + kSunBoxW + 4 + slot.displayOrder * kSlotPitch, p1Bar.mY + 4, kSlotW, kSlotH);
-			const bool sel = ctx.p1Cursor && ctx.p1Cursor->slotId == slot.slotId;
-			DrawCompactSlot(g, sr, slot, sel, true);
-		}
-		if (IMAGE_SHOVEL)
-			PvzpDrawImageScaledF(g, IMAGE_SHOVEL, static_cast<float>(p1Bar.mX + kSunBoxW + 4 + 5 * kSlotPitch + 2),
-				static_cast<float>(p1Bar.mY + 14), 0.72f, 0.72f);
-	}
+			const bool partner = slot.owner == RelayCoop::Role::P2;
+			const auto& cursor = partner ? ctx.p2Cursor : ctx.p1Cursor;
+			const bool selected = ctx.localSelectedSlot == slot.slotId || (cursor && cursor->slotId == slot.slotId);
+			const int aPocketTick = slot.slotId == hud.bonusSlotIndex && !(slot.flags & 4)
+				? static_cast<int>(SDL_GetTicks() / 10 % PocketSlotLightPeriodTicks) : -1;
+			const auto rect = SlotRect(layout, partner, slot.displayOrder);
+			auto* packet = ctx.hostBoard && slot.slotId < ctx.hostBoard->mSeedBank->mNumPackets
+				? &ctx.hostBoard->mSeedBank->mSeedPackets[slot.slotId] : nullptr;
+			if (packet && packet->mSlotMachineFlipTicks > 0)
+			{
+				Graphics reel(*g);
+				reel.ClipRect(rect);
+				reel.Translate(rect.mX, rect.mY);
+				if (rect.mWidth < CoopHudLayout::CardWidth)
+					reel.SetScale(static_cast<float>(rect.mWidth) / CoopHudLayout::CardWidth, 1.0f, 0, 0);
+				packet->Draw(&reel);
+			}
+			else
+				DrawSlot(g, rect, slot, selected, aPocketTick);
 
-	if (ctx.drawP2Bar)
+			if (packet && slot.seed < NUM_SEEDS_IN_CHOOSER && (!partner || hostTakeover) &&
+				slot.slotId < SEEDBANK_BASE_MAX && slot.slotId < keys.size() && packet->mSlotMachineCountDown == 0)
+			{
+				const int bottom = std::min(rect.mY + rect.mHeight + 7, ctx.hostBoard->mSeedBank->mHeight - 2);
+				DrawShortcutLabel(g, app.GetClientShortcutLabel(keys[slot.slotId]),
+					rect.mX + rect.mWidth - 2, bottom, rect.mWidth - 4);
+			}
+		}
+	}
+	if (ctx.drawTools && IMAGE_SHOVELBANK)
 	{
-		const Rect p2Bar = P2BankRect();
-		g->SetColor(Color(24, 38, 48, 215));
-		g->FillRect(p2Bar);
-		g->SetColor(Color(108, 210, 240, 230));
-		g->DrawRect(p2Bar);
-
-		if (IMAGE_SUNBANK)
-			g->DrawImage(IMAGE_SUNBANK, p2Bar.mX + 4, p2Bar.mY + 4, Rect(0, 0, kSunBoxW - 6, kSlotH));
-		PvzpDrawString(g, "2P", p2Bar.mX + 27, p2Bar.mY + 20, FONT_BRIANNETOD12, Color(148, 235, 255), DS_ALIGN_CENTER);
-		PvzpDrawString(g, std::to_string(hud.p2Sun), p2Bar.mX + 27, p2Bar.mY + 56, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
-
-		for (const auto& slot : hud.slots)
-		{
-			if (slot.owner != RelayCoop::Role::P2)
-				continue;
-			const Rect sr = P2SlotRect(slot.displayOrder);
-			const bool sel = ctx.localSelectedSlot == slot.slotId ||
-				(ctx.p2Cursor && ctx.p2Cursor->slotId == slot.slotId);
-			DrawCompactSlot(g, sr, slot, sel, false);
-		}
-
-		const Rect butter = ButterRainButtonRect();
-		const auto butterLabel = app.GetString("RELAY_ROOM_COOP_BUTTER_RAIN", "Butter Rain");
-		const std::string text = hud.butterCooldownTicks > 0
-			? std::to_string((hud.butterCooldownTicks + 99) / 100)
-			: butterLabel;
-		DrawStoneButton(g, butter.mX, butter.mY, butter.mWidth, butter.mHeight,
-			ctx.localSelectedTool == 2, false, text);
-		if (hud.butterCooldownTicks > 0)
-		{
-			const int darkH = std::clamp(butter.mHeight * static_cast<int>(hud.butterCooldownTicks) / 4500, 1, butter.mHeight);
-			g->SetColor(Color(0, 0, 0, 115));
-			g->FillRect(butter.mX, butter.mY + butter.mHeight - darkH, butter.mWidth, darkH);
-		}
+		if (!IMAGE_REANIM_CORNPULT_BUTTER)
+			Plant::PreloadPlantResources(SEED_KERNELPULT);
+		auto* shovel = ctx.shovelVisible ? (ctx.superGlove ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL) : nullptr;
+		const auto shovelRect = ToolRect(layout, 0);
+		DrawWoodenTool(g, shovelRect, 0, shovel, ctx.p1Cursor && ctx.p1Cursor->tool == 1, 0);
+		if (ctx.hostBoard && ctx.hostBoard->mShowShovel)
+			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
+				shovelRect.mX + shovelRect.mWidth - 3, shovelRect.mY + shovelRect.mHeight - 4, shovelRect.mWidth - 6);
+		DrawWoodenTool(g, ToolRect(layout, 1), 1, IMAGE_REANIM_CORNPULT_BUTTER,
+			ctx.localSelectedTool == 2 || (ctx.p2Cursor && ctx.p2Cursor->tool == 2), hud.butterCooldownTicks);
 	}
+	if (ctx.drawProgress && hud.progress)
+		DrawProgress(app, g, *hud.progress);
 
 	if (ctx.drawLawnCursors)
 	{
@@ -320,6 +324,57 @@ void DrawDualHud(
 	}
 }
 
+void DrawProgress(LawnApp& app, Graphics* g, const RelayCoop::DualHudState::Progress& p)
+{
+	if (!p.waves || !IMAGE_FLAGMETER || !IMAGE_FLAGMETERPARTS || !IMAGE_FLAGMETERLEVELPROGRESS)
+		return;
+	constexpr int x = 600, y = 575;
+	const int width = IMAGE_FLAGMETER->GetCelWidth(), height = IMAGE_FLAGMETER->GetCelHeight();
+	g->DrawImageCel(IMAGE_FLAGMETER, x, y, 0);
+	const int fill = PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, p.width, 0, 143, CURVE_LINEAR);
+	if (fill > 0)
+	{
+		const int left = width - fill - 7;
+		g->DrawImage(IMAGE_FLAGMETER, Rect(x + left, y, fill, height), Rect(left, height, fill, height));
+	}
+	if (p.wavesPerFlag)
+	{
+		for (int wave = p.wavesPerFlag; wave <= p.waves; wave += p.wavesPerFlag)
+		{
+			const int raise = wave < p.wave ? 14 : wave == p.wave
+				? PvzpAnimateCurve(100, 0, p.flagRaise, 0, 14, CURVE_LINEAR) : 0;
+			const int flagX = PvzpAnimateCurve(0, p.waves, wave, 590 + width, 606, CURVE_LINEAR);
+			g->DrawImageCel(IMAGE_FLAGMETERPARTS, flagX, 571, 1, 0);
+			g->DrawImageCel(IMAGE_FLAGMETERPARTS, flagX, 572 - raise, 2, 0);
+		}
+	}
+	g->DrawImage(IMAGE_FLAGMETERLEVELPROGRESS, 638, 589);
+	const int head = PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, p.width, 0, 135, CURVE_LINEAR);
+	g->DrawImageCel(IMAGE_FLAGMETERPARTS, width - head + 580, 572, 0, 0);
+	if (p.stages)
+	{
+		const auto stage = std::format("{} {}/{}", app.GetString("RELAY_STAGE_PROGRESS", "Stage"), p.stage, p.stages);
+		PvzpDrawString(g, stage, x + width / 2, 554, FONT_DWARVENTODCRAFT12, Color(255, 235, 176), DS_ALIGN_CENTER);
+	}
+	std::string map;
+	if (p.flags & 2)
+		map = app.GetString("RELAY_MATCH_ZOMBOSS", "Dr. Zomboss");
+	else if (p.flags & 1)
+		map = app.GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
+	else
+	{
+		switch (p.map)
+		{
+		case 1: map = app.GetString("HEX_TEST_MAP_NIGHT", "Night Lawn"); break;
+		case 2: map = app.GetString("HEX_TEST_MAP_POOL", "Pool"); break;
+		case 3: map = app.GetString("HEX_TEST_MAP_FOG", "Fog"); break;
+		case 4: map = app.GetString("HEX_TEST_MAP_ROOF", "Roof"); break;
+		default: map = app.GetString("HEX_TEST_MAP_DAY", "Day Lawn"); break;
+		}
+	}
+	PvzpDrawString(g, map, 593, 595, FONT_HOUSEOFTERROR16, Color(224, 187, 98), DS_ALIGN_RIGHT);
+}
+
 void DrawPlantDraft(
 	LawnApp& app,
 	Graphics* g,
@@ -329,7 +384,7 @@ void DrawPlantDraft(
 	int total,
 	int hoverOption)
 {
-	DrawChoosingBanks(g, hud);
+	DrawChoosingBanks(app, g, hud);
 	const auto title = std::vformat(app.GetString("RELAY_OPENING_PLANT_TITLE", "Choose a plant to add ({}/{})"),
 		std::make_format_args(round, total));
 	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH, title);
@@ -338,12 +393,17 @@ void DrawPlantDraft(
 	{
 		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
 		AwardScreen::DrawPlantRewardCard(g, card, options[i]);
+		const auto votes = std::string(hud.p1Vote == i ? "1P " : "") + (hud.p2Vote == i ? "2P" : "");
+		PvzpDrawString(g, votes, card.mX + card.mWidth / 2, card.mY + card.mHeight - 10,
+			FONT_BRIANNETOD16, Color(255, 236, 174), DS_ALIGN_CENTER);
 		if (hoverOption == i)
 		{
 			g->SetColor(Color(230, 194, 120));
 			g->DrawRect(card.mX, card.mY, card.mWidth - 1, card.mHeight - 1);
 		}
 	}
+	PvzpDrawString(g, std::to_string((hud.voteRemainingMs + 999) / 1000), BOARD_WIDTH / 2, 492,
+		FONT_DWARVENTODCRAFT18YELLOW, Color(255, 236, 174), DS_ALIGN_CENTER);
 }
 
 void DrawPerkVoteOverlay(
@@ -357,7 +417,7 @@ void DrawPerkVoteOverlay(
 	g->FillFullScreenRect();
 
 	if (interactive)
-		DrawChoosingBanks(g, hud);
+		DrawChoosingBanks(app, g, hud);
 	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH,
 		app.GetString("RELAY_ROOM_COOP_VOTE_TITLE", "Co-op Hex Vote"));
 	const Color text(255, 246, 207);
@@ -396,10 +456,13 @@ void DrawChoosingOverlay(
 	Graphics chooser(*g);
 	chooser.SetLinearBlend(true);
 	const bool hasImitater = std::ranges::find(hud.seedPool, SEED_IMITATER) != hud.seedPool.end();
-	SeedChooserScreen::DrawSeedChooserBackground(&chooser, hasImitater);
-	DrawChoosingBanks(&chooser, hud);
+	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
+	Graphics panel(chooser);
+	panel.Translate(layout.coopX, 0);
+	SeedChooserScreen::DrawSeedChooserBackground(&panel, hasImitater);
+	DrawChoosingBanks(app, &chooser, hud);
 	PvzpDrawString(&chooser, app.GetString("RELAY_ROOM_COOP_CHOOSE_TITLE", "Co-op Seed Selection"),
-		229, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+		229 + layout.coopX, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 
 	const int hoveredSeed = hoverIndex >= 0 && hoverIndex < static_cast<int>(hud.seedPool.size())
 		? hud.seedPool[static_cast<size_t>(hoverIndex)] : -1;
@@ -408,7 +471,8 @@ void DrawChoosingOverlay(
 		const auto seed = static_cast<SeedType>(i);
 		if (seed == SEED_IMITATER && !hasImitater)
 			continue;
-		const Rect r = SeedChooserScreen::RelaySeedRect(seed);
+		Rect r = SeedChooserScreen::RelaySeedRect(seed);
+		r.mX += layout.coopX;
 		const bool available = std::ranges::find(hud.seedPool, seed) != hud.seedPool.end();
 		const auto* chosen = available ? ChoosingSlotForSeed(hud, static_cast<uint8_t>(seed)) : nullptr;
 		if (seed == SEED_IMITATER)
@@ -432,7 +496,7 @@ void DrawChoosingOverlay(
 	}
 
 	const bool ready = (hud.readyMask & 2) != 0;
-	const Rect button = ChoosingReadyRect();
+	const Rect button = ChoosingReadyRect(layout);
 	chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON, button.mX, button.mY);
 	if (button.Contains(mouseX, mouseY))
 		chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON_GLOW, button.mX, button.mY);

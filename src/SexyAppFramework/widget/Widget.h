@@ -42,7 +42,6 @@ class Widget : public WidgetContainer
 public:
 	bool					mVisible;
 	bool					mMouseVisible;
-	bool					mWideScreenOverlay = false;
 	bool					mDisabled;
 	bool					mHasFocus;
 	bool					mIsDown;
@@ -97,6 +96,7 @@ public:
 	virtual void			MouseDrag(int x, int y);
 	virtual void			MouseWheel(int theDelta);
 	virtual bool			IsPointVisible(int x, int y);
+	virtual bool			WantsWideMouse(int, int) { return false; }
 
 	// Helper functions
 

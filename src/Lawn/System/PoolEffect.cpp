@@ -21,6 +21,8 @@
 
 #include <memory>
 #include "PoolEffect.h"
+#include "../Board.h"
+#include "LawnEnvironment.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../GameConstants.h"
@@ -302,4 +304,75 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 void PoolEffect::PoolEffectUpdate()
 {
 	++mPoolCounter;
+}
+
+void PoolEffect::DrawWaterway(Graphics* g, Board& theBoard)
+{
+	std::array<uint16_t, 5> mask{};
+	for (int row = 0; row < 5; ++row)
+		for (int col = 0; col < 9; ++col)
+			if (theBoard.IsPoolSquare(col, row))
+				mask[row] |= 1 << col;
+	DrawWaterway(g, theBoard.StageIsNight(), mPoolCounter, mask);
+}
+
+void PoolEffect::DrawWaterway(Graphics* g, bool aNight, unsigned int theCounter, const std::array<uint16_t, 5>& theMask)
+{
+	const int aHeight = LawnEnvironment::GridRowHeight(false, false);
+	const float aPhase = (theCounter % 720u) * PI / 360.0f;
+	const auto pool = [&](int col, int row)
+	{
+		return row >= 0 && row < 5 && col >= 0 && col < 9 && (theMask[row] & (1 << col));
+	};
+	UpdateWaterEffect(theCounter);
+	for (int aRow = 0; aRow < 5; ++aRow)
+	{
+		if (theMask[aRow] == 0)
+			continue;
+		for (int aCol = 0; aCol < 9; ++aCol)
+		{
+			if (!pool(aCol, aRow))
+				continue;
+			const int aX = LAWN_XMIN + aCol * LAWN_TILE_WIDTH;
+			const int aY = LAWN_YMIN + aRow * aHeight;
+			Graphics aTile(*g);
+			aTile.ClipRect(aX, aY, LAWN_TILE_WIDTH, aHeight);
+			aTile.SetColor(aNight ? Color(27, 65, 91) : Color(38, 142, 178));
+			aTile.FillRect(aX, aY, LAWN_TILE_WIDTH, aHeight);
+			constexpr int aCorners[2][3][2] = {{{0, 0}, {0, 1}, {1, 1}}, {{0, 0}, {1, 1}, {1, 0}}};
+			TriVertex aBase[2][3]{};
+			TriVertex aCaustics[2][3]{};
+			for (int aTri = 0; aTri < 2; ++aTri)
+				for (int aVert = 0; aVert < 3; ++aVert)
+				{
+					const int dx = aCorners[aTri][aVert][0];
+					const int dy = aCorners[aTri][aVert][1];
+					auto& aVertex = aBase[aTri][aVert];
+					aVertex.x = static_cast<float>(aX + dx * LAWN_TILE_WIDTH);
+					aVertex.y = static_cast<float>(aY + dy * aHeight);
+					aVertex.u = 0.08f + (aCol + dx) * 0.09f + 0.008f * std::sin(aPhase + aRow + dy);
+					aVertex.v = 0.18f + (aRow + dy) * 0.12f + 0.02f * std::sin(aPhase + aCol + dx);
+					aVertex.color = 0xFFFFFFFFu;
+					auto& aCaustic = aCaustics[aTri][aVert];
+					aCaustic = aVertex;
+					aCaustic.u *= 2.0f;
+					aCaustic.v *= 2.0f;
+					aCaustic.color = aNight ? 0x40FFFFFFu : 0xA0FFFFFFu;
+				}
+			aTile.DrawTrianglesTex(aNight ? IMAGE_POOL_BASE_NIGHT : IMAGE_POOL_BASE, aBase, 2);
+			aTile.DrawTrianglesTex(mCausticImage.get(), aCaustics, 2);
+			const bool aShore[] = {
+				!pool(aCol - 1, aRow), !pool(aCol + 1, aRow),
+				!pool(aCol, aRow - 1), !pool(aCol, aRow + 1)
+			};
+			for (int aInset = 0; aInset < 5; ++aInset)
+			{
+				aTile.SetColor(Color(31, 50, 31, 150 - aInset * 30));
+				if (aShore[0]) aTile.FillRect(aX + aInset, aY, 1, aHeight);
+				if (aShore[1]) aTile.FillRect(aX + LAWN_TILE_WIDTH - 1 - aInset, aY, 1, aHeight);
+				if (aShore[2]) aTile.FillRect(aX, aY + aInset, LAWN_TILE_WIDTH, 1);
+				if (aShore[3]) aTile.FillRect(aX, aY + aHeight - 1 - aInset, LAWN_TILE_WIDTH, 1);
+			}
+		}
+	}
 }

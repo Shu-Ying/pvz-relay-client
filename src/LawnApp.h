@@ -232,7 +232,6 @@ public:
 	std::unique_ptr<CreditScreen>	mCreditScreen;
 	std::unique_ptr<ChallengeScreen>	mChallengeScreen;
 	std::unique_ptr<CoopStageWidget>	mCoopStageWidget;
-	std::array<std::unique_ptr<Widget>, 2> mWideHud;
 	std::unique_ptr<PvzpFoley>		mSoundSystem;
 	std::string						mReferId;
 	std::string						mRegisterLink;
@@ -297,6 +296,7 @@ public:
 public:
 	LawnApp();
 	~LawnApp() override;
+	bool UsesPanoramicViewport() override;
 
 	bool							KillNewOptionsDialog();
 	void							HideRelayOptions();

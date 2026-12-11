@@ -742,6 +742,8 @@ static void SyncMessageWidgetTailPortable(PortableSaveContext& theContext, Messa
 static void SyncSeedBankTailPortable(PortableSaveContext& theContext, SeedBank& theSeedBank)
 {
 	theContext.SyncInt32(theSeedBank.mNumPackets);
+	if (theContext.mReading)
+		theSeedBank.mNumPackets = std::clamp(theSeedBank.mNumPackets, 0, SEEDBANK_MAX);
 	theContext.SyncInt32(theSeedBank.mCutSceneDarken);
 	theContext.SyncInt32(theSeedBank.mConveyorBeltCounter);
 }
@@ -1666,7 +1668,7 @@ static void SyncZombieThrow(PortableSaveContext& theContext, Zombie& theZombie)
 	{
 		if (aMotion < 0 || aMotion > static_cast<int32_t>(ZombieThrowMotion::Grabbed) ||
 			aSource < 0 || aSource > static_cast<int32_t>(ZombieBounceSource::Blover) ||
-			theZombie.mPhaseBeforeThrow < PHASE_ZOMBIE_NORMAL || theZombie.mPhaseBeforeThrow > PHASE_SQUASH_DONE_FALLING ||
+			theZombie.mPhaseBeforeThrow < PHASE_ZOMBIE_NORMAL || theZombie.mPhaseBeforeThrow > PHASE_DOLPHIN_TURNING ||
 			theZombie.mThrowMotionTicks < 0 || theZombie.mAllyThrowCount < 0 || theZombie.mAllyThrowCount > 2 ||
 			theZombie.mAllyThrowCooldown < 0 || theZombie.mAllyThrowCooldown > 6000 ||
 			!std::isfinite(theZombie.mThrowStartX) || !std::isfinite(theZombie.mThrowLandX))
@@ -1719,18 +1721,22 @@ static void SyncReflectedProjectile(PortableSaveContext& theContext, Projectile&
 {
 	SyncEnum32(theContext, theProjectile.mReflectedKind);
 	theContext.SyncBool(theProjectile.mReflectedFromAlly);
-	theContext.SyncInt32(theProjectile.mReflectionHitsLeft);
-	theContext.SyncUInt32(theProjectile.mReflectionPumpkinColumns);
-	theContext.SyncUInt32(theProjectile.mReflectionZombieHitSlots);
-	for (auto& anId : theProjectile.mReflectionHitIds)
-		theContext.SyncUInt32(anId);
-	if (theContext.mReading &&
-		(!theProjectile.IsReflected() || theProjectile.mReflectedKind > ReflectedProjectileKind::Frost ||
-			theProjectile.mReflectedKind < ReflectedProjectileKind::None ||
-			theProjectile.mReflectionHitsLeft <= 0 ||
-			theProjectile.mReflectionHitsLeft > static_cast<int>(theProjectile.mReflectionHitIds.size()) ||
-			!std::isfinite(theProjectile.mVelX) || !std::isfinite(theProjectile.mVelY) ||
-			(theProjectile.mReflectedFromAlly ? theProjectile.mVelX <= 0.0f : theProjectile.mVelX >= 0.0f)))
+	if (!theContext.mReading)
+		return;
+
+	const int aKind = static_cast<int>(theProjectile.mReflectedKind);
+	// Test-period saves may still contain in-flight shots from the retired kinds.
+	if (aKind >= 6 && aKind <= 8)
+	{
+		theProjectile.mReflectedKind = ReflectedProjectileKind::None;
+		theProjectile.mDead = true;
+		return;
+	}
+
+	if (!theProjectile.IsReflected() || theProjectile.mReflectedKind > ReflectedProjectileKind::Shock ||
+		theProjectile.mReflectedKind < ReflectedProjectileKind::None ||
+		!std::isfinite(theProjectile.mVelX) || !std::isfinite(theProjectile.mVelY) ||
+		(theProjectile.mReflectedFromAlly ? theProjectile.mVelX <= 0.0f : theProjectile.mVelX >= 0.0f))
 		theContext.mFailed = true;
 }
 
@@ -2899,8 +2905,10 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_FRIENDLY_ICE,
 	BOARD_FIELD_HOARDING_COIN_REMAINDER,
 	BOARD_FIELD_SUPER_GLOVE_COOLDOWN,
-	BOARD_FIELD_REFLECTED_ICE,
+	BOARD_FIELD_RETIRED_REFLECTED_ICE,
 	BOARD_FIELD_CUSTOM_WAVE_SPAWNS,
+	BOARD_FIELD_WATERWAY_TRACKS,
+	BOARD_FIELD_BONUS_SEED_SLOT,
 	BOARD_FIELD_COUNT
 };
 
@@ -2910,12 +2918,10 @@ struct BoardBaseFieldEntry
 	void		(*mSync)(PortableSaveContext&, Board*);
 };
 
-static void SyncIceSegments(PortableSaveContext& theContext, Board* theBoard, bool theReflected)
+static void SyncFriendlyIce(PortableSaveContext& theContext, Board* theBoard)
 {
-	if (!theReflected)
-		theContext.SyncUInt64(theBoard->mFriendlyIceOrder);
-	auto& aTrails = theReflected ? theBoard->mReflectedIce : theBoard->mFriendlyIce;
-	for (auto& aRow : aTrails)
+	theContext.SyncUInt64(theBoard->mFriendlyIceOrder);
+	for (auto& aRow : theBoard->mFriendlyIce)
 		for (auto& aSegment : aRow)
 		{
 			theContext.SyncFloat(aSegment.startX);
@@ -2924,16 +2930,14 @@ static void SyncIceSegments(PortableSaveContext& theContext, Board* theBoard, bo
 			theContext.SyncBool(aSegment.growing);
 			theContext.SyncUInt32(aSegment.ownerProjectileId);
 			theContext.SyncUInt64(aSegment.order);
-			if (theReflected)
-				theContext.SyncBool(aSegment.fromAlly);
 			if (theContext.mReading &&
 				(!std::isfinite(aSegment.startX) || !std::isfinite(aSegment.endX) ||
 					aSegment.startX < 0.0f || aSegment.endX < 0.0f || aSegment.startX > WIDE_BOARD_WIDTH ||
-					aSegment.endX > WIDE_BOARD_WIDTH || (!theReflected && aSegment.endX < aSegment.startX) ||
+					aSegment.endX > WIDE_BOARD_WIDTH || aSegment.endX < aSegment.startX ||
 					aSegment.timer < 0 || aSegment.timer > Board::FriendlyIceLifetime ||
 					aSegment.growing != (aSegment.ownerProjectileId != 0) ||
 					(aSegment.growing && aSegment.timer != Board::FriendlyIceLifetime) ||
-					(!theReflected && aSegment.order > theBoard->mFriendlyIceOrder)))
+					aSegment.order > theBoard->mFriendlyIceOrder))
 				theContext.mFailed = true;
 		}
 }
@@ -3179,7 +3183,7 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 			theBoard->bloverHasteTimer = std::clamp(theBoard->bloverHasteTimer, 0, BloverStars::HasteDuration);
 	} },
 	{ BOARD_FIELD_ELEMENT_MIST, SyncElementMist },
-	{ BOARD_FIELD_FRIENDLY_ICE, [](PortableSaveContext& c, Board* theBoard){ SyncIceSegments(c, theBoard, false); } },
+	{ BOARD_FIELD_FRIENDLY_ICE, SyncFriendlyIce },
 	{ BOARD_FIELD_HOARDING_COIN_REMAINDER, [](PortableSaveContext& c, Board* theBoard){
 		c.SyncInt32(theBoard->mHoardingCoinRemainder);
 		if (c.mReading)
@@ -3190,8 +3194,37 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 		if (c.mReading)
 			theBoard->mSuperGloveCooldown = std::clamp(theBoard->mSuperGloveCooldown, 0, 10000);
 	} },
-	{ BOARD_FIELD_REFLECTED_ICE, [](PortableSaveContext& c, Board* theBoard){ SyncIceSegments(c, theBoard, true); } },
+	{ BOARD_FIELD_RETIRED_REFLECTED_ICE, nullptr },
 	{ BOARD_FIELD_CUSTOM_WAVE_SPAWNS, SyncCustomWaveSpawns },
+	{ BOARD_FIELD_WATERWAY_TRACKS, [](PortableSaveContext& c, Board* board)
+	{
+		for (auto& track : board->mWaterwayTracks)
+		{
+			c.SyncInt32(track.position);
+			c.SyncInt32(track.targetRow);
+			c.SyncInt32(track.speed);
+			c.SyncInt32(track.cooldown);
+			c.SyncInt32(track.moveOwnerSeat);
+			if (c.mReading)
+			{
+				if (track.position < 0 || track.position > 4 * WaterwayTracks::CellUnits || track.targetRow < 0 ||
+					track.targetRow >= WaterwayTracks::RowCount || track.speed < 1 || track.speed > 2 ||
+					track.cooldown < 0 || track.cooldown > WaterwayTracks::CooldownTicks ||
+					track.moveOwnerSeat < 0 || track.moveOwnerSeat > 2)
+				{
+					c.mFailed = true;
+					return;
+				}
+				track.row = (track.position + WaterwayTracks::CellUnits / 2) / WaterwayTracks::CellUnits;
+			}
+		}
+	} },
+	{ BOARD_FIELD_BONUS_SEED_SLOT, [](PortableSaveContext& c, Board* board)
+	{
+		c.SyncInt32(board->mBonusSlotIndex);
+		if (c.mReading && (board->mBonusSlotIndex < 0 || board->mBonusSlotIndex >= SEEDBANK_MAX))
+			c.mFailed = true;
+	} },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.
@@ -3224,9 +3257,12 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 			if (aFieldId >= 1 && aFieldId <= sizeof(gBoardBaseFields) / sizeof(gBoardBaseFields[0]))
 			{
 				const BoardBaseFieldEntry& aField = gBoardBaseFields[aFieldId - 1];
+				if (!aField.mSync)
+					continue;
 				if (!ApplyFieldWithSync(aFieldData, aFieldSize, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); }) &&
 					(aFieldId == BOARD_FIELD_ELEMENT_MIST || aFieldId == BOARD_FIELD_FRIENDLY_ICE ||
-						aFieldId == BOARD_FIELD_REFLECTED_ICE || aFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS))
+						aFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS || aFieldId == BOARD_FIELD_WATERWAY_TRACKS ||
+						aFieldId == BOARD_FIELD_BONUS_SEED_SLOT))
 					theContext.mFailed = true;
 			}
 		}
@@ -3236,7 +3272,9 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 		std::vector<uint8_t> aBlob;
 		for (const BoardBaseFieldEntry& aField : gBoardBaseFields)
 		{
-			if (aField.mFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS && theBoard->mCustomWaveSpawns.empty())
+			if (!aField.mSync || (aField.mFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS && theBoard->mCustomWaveSpawns.empty()) ||
+				(aField.mFieldId == BOARD_FIELD_WATERWAY_TRACKS && !theBoard->HasWaterwayTracks()) ||
+				(aField.mFieldId == BOARD_FIELD_BONUS_SEED_SLOT && theBoard->mBonusSlotIndex < 0))
 				continue;
 			AppendFieldWithSync(aBlob, aField.mFieldId, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); });
 		}
@@ -4335,8 +4373,9 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 	constexpr auto aPacketPrefix = offsetof(SeedPacket, mCharges);
 	constexpr auto aLegacyStride = (aPacketPrefix + alignof(SeedPacket) - 1) / alignof(SeedPacket) * alignof(SeedPacket);
 	theContext.SyncBytes(&aBank, offsetof(SeedBank, mSeedPackets));
-	for (auto& aPacket : aBank.mSeedPackets)
+	for (int i = 0; i < SEEDBANK_BASE_MAX; ++i)
 	{
+		auto& aPacket = aBank.mSeedPackets[i];
 		theContext.SyncBytes(&aPacket, aPacketPrefix);
 		if constexpr (aLegacyStride > aPacketPrefix)
 		{

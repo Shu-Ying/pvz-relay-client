@@ -60,6 +60,17 @@ inline void PlatformGLInit()
 	gladLoadGLES2((GLADloadfunc)eglGetProcAddress);
 #else
 	gladLoadGLES2((GLADloadfunc)SDL_GL_GetProcAddress);
+	if (gDesktopGLFallback &&
+		(!glBindFramebuffer || !glGenFramebuffers || !glDeleteFramebuffers ||
+		 !glFramebufferTexture2D || !glCheckFramebufferStatus) &&
+		SDL_GL_ExtensionSupported("GL_EXT_framebuffer_object"))
+	{
+		glBindFramebuffer = reinterpret_cast<PFNGLBINDFRAMEBUFFERPROC>(SDL_GL_GetProcAddress("glBindFramebufferEXT"));
+		glGenFramebuffers = reinterpret_cast<PFNGLGENFRAMEBUFFERSPROC>(SDL_GL_GetProcAddress("glGenFramebuffersEXT"));
+		glDeleteFramebuffers = reinterpret_cast<PFNGLDELETEFRAMEBUFFERSPROC>(SDL_GL_GetProcAddress("glDeleteFramebuffersEXT"));
+		glFramebufferTexture2D = reinterpret_cast<PFNGLFRAMEBUFFERTEXTURE2DPROC>(SDL_GL_GetProcAddress("glFramebufferTexture2DEXT"));
+		glCheckFramebufferStatus = reinterpret_cast<PFNGLCHECKFRAMEBUFFERSTATUSPROC>(SDL_GL_GetProcAddress("glCheckFramebufferStatusEXT"));
+	}
 #endif
 }
 

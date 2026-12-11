@@ -22,6 +22,7 @@
 #include <array>
 #include <format>
 #include "Board.h"
+#include "Widget/CoopHudView.h"
 #include "Cutscene.h"
 #include "Challenge.h"
 #include "LawnCommon.h"
@@ -207,7 +208,7 @@ void SeedPacket::FlashIfReady()
 	if (!mBoard->HasConveyorBeltSeedBank())
 	{
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_UI_BOTTOM, 0, 2);
-		mApp->AddPvzpParticle(mX + mBoard->mSeedBank->mX, mY + mBoard->mSeedBank->mY, aRenderPosition, ParticleEffect::PARTICLE_SEED_PACKET_FLASH);
+		mApp->AddPvzpParticle((mBoard->IsCoopHost() ? mBoard->GetSeedPacketPositionX(mIndex) : mX) + mBoard->GetSeedBankHudX(), mY + mBoard->mSeedBank->mY, aRenderPosition, ParticleEffect::PARTICLE_SEED_PACKET_FLASH);
 	}
 
 	if (mBoard->mTutorialState == TutorialState::TUTORIAL_LEVEL_1_REFRESH_PEASHOOTER)
@@ -451,7 +452,34 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 	}
 }
 
-void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost, int theCostOverride, bool theMagazineTexture, bool theFreeSeedDrop)
+void DrawPocketSlotLight(Graphics* g, int x, int y, int theTick, bool theDim)
+{
+	constexpr int aSweepTicks = 65;
+	constexpr int aBandHalfWidth = 11; // A diagonal band is narrower than its horizontal projection.
+	const int aPhase = theTick % PocketSlotLightPeriodTicks;
+	const int anAlphaDivisor = theDim ? 2 : 1;
+	g->PushState();
+	g->ClipRect(x + 2, y + 2, SEED_PACKET_WIDTH - 4, SEED_PACKET_HEIGHT - 4);
+	g->SetColor(Color(139, 178, 201, 29 / anAlphaDivisor));
+	g->FillRect(x, y, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
+	if (aPhase < aSweepTicks)
+	{
+		const int aDistance = SEED_PACKET_WIDTH + SEED_PACKET_HEIGHT + aBandHalfWidth * 2;
+		const int aCenter = -aBandHalfWidth + aDistance * aPhase / (aSweepTicks - 1);
+		const int aFade = std::min({aPhase, aSweepTicks - 1 - aPhase, 8});
+		for (int offset = -aBandHalfWidth; offset <= aBandHalfWidth; ++offset)
+		{
+			const int anAlpha = 80 * (aBandHalfWidth + 1 - std::abs(offset)) * aFade /
+				((aBandHalfWidth + 1) * 8 * anAlphaDivisor);
+			const int aLine = aCenter + offset;
+			g->SetColor(Color(168 + 3 * std::max(0, offset), 204, 222 + std::max(0, offset), anAlpha));
+			g->DrawLineAA(x + aLine, y, x + aLine - SEED_PACKET_HEIGHT, y + SEED_PACKET_HEIGHT);
+		}
+	}
+	g->PopState();
+}
+
+void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost, int theCostOverride, bool theMagazineTexture, bool theFreeSeedDrop, bool theUseLocalBoardArt, int thePocketTick, bool thePocketDim)
 {
 	SeedType aSeedType = theSeedType;
 	if (aSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
@@ -706,7 +734,7 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	default:
 		break;
 	}
-	if (((LawnApp*)gSexyAppBase)->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME)
+	if (theUseLocalBoardArt && ((LawnApp*)gSexyAppBase)->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME)
 	{
 		if (aSeedType == SeedType::SEED_WALLNUT || aSeedType == SeedType::SEED_SUNFLOWER || aSeedType == SeedType::SEED_MARIGOLD)
 		{
@@ -726,6 +754,9 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 	{
 		SeedPacketDrawSeed(g, x, y, theSeedType, theImitaterType, aOffsetX, aOffsetY, aScale);
 	}
+
+	if (thePocketTick >= 0)
+		DrawPocketSlotLight(g, FloatRoundToInt(x), FloatRoundToInt(y), thePocketTick, thePocketDim);
 
 	if (thePercentDark > 0.0f)
 	{
@@ -856,6 +887,10 @@ void SeedPacket::Draw(Graphics* g)
 		}
 		const auto* aRelay = mApp->mRelay.get();
 		const int aGiftTarget = aRelay ? aRelay->SpectatorTarget() : 0;
+		const bool aSlotMachine = GetRelaySlotMachineBonus().slotCount > 0;
+		const int aPocketTick = !aSlotMachine && mIndex == mBoard->BonusSlotIndex() ? mBoard->mMainCounter : -1;
+		const bool aPocketDim = mApp->mGameScene == SCENE_PLAYING &&
+			(aPercentDark > 0.0f || !mBoard->CanTakeSunMoney(PlantingCost(), mBoard->IsCoopHost() ? mIndex % 2 : 0));
 
 		int aGrayness = 255;
 		if (aGiftTarget)
@@ -914,9 +949,8 @@ void SeedPacket::Draw(Graphics* g)
 				DrawMagazineCardBack(g, mOffsetX, 0, mPacketType, mImitaterType, mCharges, mMagazineSlideTicks, mMagazineBurstTicks);
 			DrawSeedPacket(g, mOffsetX, aMagazine && mMagazineBurstTicks > 14 ? -1.0f : 0.0f,
 				mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine);
+				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine, false, true, aPocketTick, aPocketDim);
 		}
-		const bool aSlotMachine = GetRelaySlotMachineBonus().slotCount > 0;
 		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
 			mBoard->ChosenSlotBonusPercent(mIndex) > 0,
 			aSlotMachine, aSlotMachine && mSlotMachineJackpot);
@@ -1364,25 +1398,31 @@ void SeedBank::Draw(Graphics* g)
 		return;
 	}
 
+	Graphics bankGraphics(*g);
+	const auto viewportClip = g->mClipRect;
+	g = &bankGraphics;
+	g->Translate(mBoard->IsCoopHost() ? -mX : mBoard->GetSeedBankHudX() - mX, 0);
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING)
 	{
 		g->mTransX -= mBoard->mX;
 		g->mTransY -= mBoard->mY;
 	}
 
-	const bool coop = mBoard->IsCoopHost();
-	if (coop)
+	if (mBoard->IsCoopHost())
 	{
-		for (const int x : {0, Board::CoopPartnerBankX})
+		const bool choosing = mApp->mGameScene != SCENE_PLAYING;
+		if (choosing || (mApp->mRelay && mApp->mRelay->SpectatorSnapshot()))
 		{
-			Graphics bank(*g);
-			bank.ClipRect(x, 0, Board::CoopBankPanelWidth, mHeight);
-			bank.DrawImage(IMAGE_SEEDBANK, x, 0);
-			bank.SetColor(Color(63, 46, 33));
-			bank.FillRect(x + 5, 28, Board::CoopFirstCardX - 7, 54);
+			CoopHudView::DualHudDrawContext context;
+			context.drawTools = false;
+			context.drawCards = !mBoard->mCutScene || !mBoard->mCutScene->mSeedChoosing;
+			context.drawLawnCursors = false;
+			context.drawProgress = false;
+			CoopHudView::DrawDualHud(*mApp, g, mBoard->CoopHud(), context);
 		}
+		return;
 	}
-	else if (mApp->IsSlotMachineLevel())
+	if (mApp->IsSlotMachineLevel())
 	{
 		g->DrawImage(IMAGE_SUNBANK, 0, 0);
 	}
@@ -1425,12 +1465,14 @@ void SeedBank::Draw(Graphics* g)
 			aSlot.SetColor(Color(213, 198, 163, 110));
 			aSlot.DrawRect(aRect);
 		}
+		if (aSeedPacket->mPacketType == SEED_NONE && i == mBoard->BonusSlotIndex() &&
+			(!mBoard->mCutScene || !mBoard->mCutScene->mSeedChoosing))
+			DrawPocketSlotLight(g, aSeedPacket->mX, aSeedPacket->mY, mBoard->mMainCounter, true);
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
 			aSeedPacket->Draw(g);
-			if (aShowShortcuts && (!coop || i % 2 == 0 || mBoard->CoopPartnerTakeover()) &&
-				(!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
-				i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
+			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
+				i < SEEDBANK_BASE_MAX && i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
 			{
 				// The tab straddles the packet's bottom edge, below the price.
@@ -1442,23 +1484,13 @@ void SeedBank::Draw(Graphics* g)
 		}
 	}
 
-	g->ClearClipRect();
+	g->mClipRect = viewportClip;
 	if (mApp->IsSlotMachineLevel() && mY > -IMAGE_SEEDBANK->GetHeight())
 	{
 		g->DrawImage(IMAGE_SLOTMACHINE_OVERLAY, 189, -2);
 	}
 
-	if (coop)
-	{
-		for (int i = 0; i < 2; ++i)
-		{
-			const int x = 22 + i * Board::CoopPartnerBankX;
-			PvzpDrawString(g, i == 0 ? "1P" : "2P", x, 52, FONT_CONTINUUMBOLD14, Color(245, 232, 188), DS_ALIGN_CENTER);
-			PvzpDrawString(g, std::to_string(std::max(0, mBoard->SunBalance(i))), x, 78,
-				FONT_CONTINUUMBOLD14, Color(255, 232, 139), DS_ALIGN_CENTER);
-		}
-	}
-	else if (!mBoard->HasConveyorBeltSeedBank())
+	if (!mBoard->HasConveyorBeltSeedBank())
 	{
 		std::string aMoneyLabel = std::to_string(std::max(mBoard->mSunMoney, 0));
 		Color aMoneyColor(0, 0, 0);
@@ -1470,22 +1502,30 @@ void SeedBank::Draw(Graphics* g)
 		PvzpDrawString(g, aMoneyLabel, 34, 78, FONT_CONTINUUMBOLD14, aMoneyColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
 
-	if (mApp->mGameScene != GameScenes::SCENE_PLAYING)
-	{
-		g->mTransX += mBoard->mX;
-		g->mTransY += mBoard->mY;
-	}
 }
 
 bool SeedBank::MouseHitTest(int x, int y, HitResult* theHitResult)
 {
-	if (x - mX <= mWidth - 5 && mNumPackets > 0)
+	if (mBoard->IsCoopHost())
 	{
-		for (SeedPacket& aSeedPacket : mSeedPackets)
+		const auto layout = CoopHudView::GetLayout(*mApp, mNumPackets);
+		for (int i = 0; i < mNumPackets; ++i)
 		{
-			if (aSeedPacket.MouseHitTest(x - mX, y - mY, theHitResult))
-			{
+			auto& packet = mSeedPackets[i];
+			if (CoopHudView::SlotRect(layout, i % 2, RelayCoop::SlotDisplayOrder(i)).Contains(x, y - mY) &&
+				packet.MouseHitTest(packet.mX + packet.mOffsetX, packet.mY, theHitResult))
 				return true;
+		}
+	}
+	else
+	{
+		const int bankX = mBoard->GetSeedBankHudX();
+		if (x - bankX <= mWidth - 5)
+		{
+			for (int i = 0; i < mNumPackets; ++i)
+			{
+				if (mSeedPackets[i].MouseHitTest(x - bankX, y - mY, theHitResult))
+					return true;
 			}
 		}
 	}
@@ -1497,7 +1537,10 @@ bool SeedBank::MouseHitTest(int x, int y, HitResult* theHitResult)
 
 bool SeedBank::ContainsPoint(int theX, int theY)
 {
-	return theX >= mX && theX < mX + mWidth && theY >= mY && theY < mY + mHeight;
+	const int bankX = mBoard->GetSeedBankHudX();
+	const int width = mBoard->IsCoopHost() ?
+		CoopHudView::GetLayout(*mApp, mNumPackets).End() - bankX : mWidth;
+	return Rect(bankX, mY, width, mHeight).Contains(theX, theY);
 }
 
 void SeedBank::AddSeed(SeedType theSeedType, bool thePlaceOnLeft)
@@ -1657,8 +1700,13 @@ void SeedBank::UpdateConveyorBelt()
 void SeedBank::UpdateWidth()
 {
 	mNumPackets = mBoard->GetNumSeedsInBank();
-	mWidth = mBoard->IsCoopHost() ? Board::CoopPartnerBankX + Board::CoopBankPanelWidth + 4 :
-		IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
+	if (mBoard->IsCoopHost())
+	{
+		const auto layout = CoopHudView::GetLayout(*mApp, mNumPackets);
+		mWidth = layout.End() - layout.BankX(0) + 5;
+	}
+	else
+		mWidth = IMAGE_SEEDBANK->GetWidth() + mBoard->GetSeedBankExtraWidth();
 	for (int i = 0; i < mNumPackets; i++)
 	{
 		mSeedPackets[i].mX = mBoard->GetSeedPacketPositionX(i);

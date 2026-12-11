@@ -584,6 +584,25 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 	SDL_Event event;
 	if (SDL_PollEvent(&event))
 	{
+#if defined(__ANDROID__)
+		if (event.type == SDL_EVENT_RENDER_DEVICE_RESET && mGLInterface &&
+			event.render.windowID == SDL_GetWindowID(mWindow.get()))
+		{
+			if (SDL_GLContext context = SDL_GL_GetCurrentContext())
+			{
+				if (context != mContext.get())
+					mContext.reset(context);
+				mGLInterface->DiscardLostContext();
+				if (mGLInterface->Init(mIsPhysWindowed))
+				{
+					mWidgetManager->mImage = mGLInterface->GetScreenImage();
+					mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
+					mWidgetManager->MarkAllDirty();
+				}
+			}
+			return SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+		}
+#endif
 		if ((mRecordingDemoBuffer) && (!mShutdown))
 			RecordDemoEvent(this, event);
 

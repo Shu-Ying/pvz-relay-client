@@ -18,4 +18,5 @@ int Int(std::string_view path, int fallback, int minimum, int maximum);
 std::int64_t Counter(std::string_view path, std::int64_t fallback);
 double Number(std::string_view path, double fallback, double minimum, double maximum);
 bool Flag(std::string_view path, bool fallback);
+bool DayWaterways(std::uint8_t (&cells)[5][9]);
 }

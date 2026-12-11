@@ -25,6 +25,7 @@
 #include "System/EnemyHex.h"
 #include "System/RelayCoopFrameMath.h"
 #include "System/RelayClient.h"
+#include "System/WaterwayTracks.h"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -248,7 +249,6 @@ public:
 		bool growing = false;
 		unsigned int ownerProjectileId = 0;
 		uint64_t order = 0;
-		bool fromAlly = false;
 	};
 	struct IceBlastEffect
 	{
@@ -257,7 +257,6 @@ public:
 		int timer = 0;
 	};
 	std::array<std::array<FriendlyIceSegment, 4>, MAX_GRID_SIZE_Y> mFriendlyIce{};
-	decltype(mFriendlyIce) mReflectedIce{};
 	std::array<IceBlastEffect, 8> mIceBlasts{};
 	uint64_t mFriendlyIceOrder = 0;
 	int mVaseDropCountdown = 0;
@@ -330,8 +329,24 @@ public:
 	int32_t							mMeltedIceColumns[MAX_GRID_SIZE_Y]{};
 	std::unique_ptr<Challenge>			mChallenge;
 	int                             mRelaySupplySun = 0;
+	// Fixed for the battle once the seed loadout is chosen.
+	int                             mBonusSlotIndex = -1;
 	uint32_t                        mRelaySupplyTick = 0;
 	bool							mPaused;
+	enum class TileTerrain : uint8_t { LAND, POOL };
+	enum class WaterFlowDir : uint8_t { END = 1, LEFT, UP, DOWN };
+	struct WaterwayMap
+	{
+		TileTerrain terrain[5][9]{};
+		WaterFlowDir flow[5][9]{};
+		bool rowHasPool[5]{};
+	};
+	WaterwayMap						mWaterways;
+	std::array<WaterwayTracks::Track, 2> mWaterwayTracks{};
+	int								mWaterwayDragTrack = -1;
+	int								mWaterwayDragStartY = 0;
+	int								mWaterwayPreviewRow = -1;
+	bool							mHasWaterwayMap = false;
 	GridSquareType					mGridSquareType[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
 	int32_t							mGridCelLook[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y];
 	int32_t							mGridCelOffset[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y][2];
@@ -450,7 +465,8 @@ public:
 
 	void							DisposeBoard();
 	int								CountSunBeingCollected();
-	void							DrawGameObjects(Graphics* g);
+	void							DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic);
+	int GetCameraDrawX() const;
 	void                            DrawPlantingStars(Graphics* g) const;
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
@@ -578,6 +594,7 @@ public:
 	std::vector<DriftwoodVisual> DriftwoodVisuals();
 	void                    DrawDriftwood(Graphics* g, std::span<const DriftwoodVisual> theVisuals, bool theLocal);
 	int                     StageLockedSlot(int theSlots) const;
+	int                     StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) const;
 	bool                    HasLightningNight() const;
 	bool                    IsStageLockedSeed(SeedType theSeed) const;
 	void                    TriggerLocalLightningFlash();
@@ -609,9 +626,6 @@ public:
 	void                            ChangeSunBalance(int theAmount, int theOperator = 0);
 	void                            AddSharedSunPickup(int theAmount);
 	static constexpr int CoopButterCooldown = 4500;
-	static constexpr int CoopPartnerBankX = 368;
-	static constexpr int CoopBankPanelWidth = 294;
-	static constexpr int CoopFirstCardX = 42;
 	RelayCoop::Result               ApplyCoopBattleInput(std::string_view thePayload);
 	RelayCoop::DualHudState         CoopHud();
 	void                            DrawCoopSoloHud(Graphics* g);
@@ -730,6 +744,10 @@ public:
 	void							Update() override;
 	void							UpdateLayers();
 	void							Draw(Graphics* g) override;
+	bool							WantsWideMouse(int x, int y) override;
+	void							UpdateTopHudMenu();
+	int								GetTopHudMenuY(int theWidth) const;
+	int								GetSeedBankHudX() const;
 	void							DrawBackdrop(Graphics* g);
 	void							ButtonPress  	(int) override{}
 	void							ButtonDepress	(int) override{}
@@ -747,9 +765,24 @@ public:
 	bool					RowCanHaveZombies(int theRow);
 	void							ProcessDeleteQueue();
 	bool							ChooseSeedsOnCurrentLevel();
+	bool                            CanOfferBottomlessPocket();
+	bool                            ActivateBottomlessPocket();
+	int                             BonusSlotIndex() const { return mBonusSlotIndex; }
+	int                             GetBaseNumSeedsInBank();
 	int								GetNumSeedsInBank();
 	bool					StageIsNight();
 	bool					StageHasPool();
+	bool					HasWaterTerrain();
+	bool					HasWaterwayTracks() const;
+	bool					IsWaterwayPlantMoving(const Plant* thePlant) const;
+	RelayCoop::Result		LockWaterwayTrack(int theTrack, int theSeat);
+	RelayCoop::Result		QueueWaterwayMove(WaterwayTracks::CartMoveCmd theCmd);
+	void					ReleaseWaterwayTracks(int theSeat);
+	void					UpdateWaterwayTracks();
+	void					DrawWaterwayTracks(Graphics* g);
+	static void				DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& theTracks);
+	static void				DrawWaterwayTrackPreview(Graphics* g, int theTrack, int theRow, int theSeat);
+	int					WaterwayColumn(float theX) const;
 	bool					StageHas6Rows();
 	bool					StageHasFog();
 	bool					StageIsDayWithoutPool();
@@ -802,7 +835,6 @@ public:
 	void                            ExtendFriendlyIce(Projectile* theProjectile);
 	void                            UpdateFriendlyIce();
 	bool                            HasFriendlyIceAt(int theRow, float theX) const;
-	bool                            HasReflectedIceAt(int theRow, float theX, bool theMindControlled = false) const;
 	void                            DrawFriendlyIce(Graphics* g, int theRow);
 	void                            AddIceBlast(float theX, float theY, int theRow);
 	void                            DrawIceBlasts(Graphics* g);
@@ -922,7 +954,7 @@ public:
 	bool							PlantingRequirementsMet(SeedType theSeedType);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
 	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr, int theOwnerPlayerId = -1);
-	int					GetSeedBankExtraWidth(int thePacketCount = 0);
+	int					GetSeedBankExtraWidth(int thePacketCount = 0) const;
 	bool							IsFlagWave(int theWaveNumber);
 	void							DrawHouseDoorTop(Graphics* g);
 	void							DrawHouseDoorBottom(Graphics* g);

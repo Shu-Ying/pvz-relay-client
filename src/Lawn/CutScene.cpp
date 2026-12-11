@@ -76,6 +76,19 @@ static const int	TimeReadySetPlantStart			= 6000;
 static const int	TimeReadySetPlantEnd			= 7830;
 static constexpr int MutatorSpinTicks = 96;
 static constexpr int MutatorRevealEndTick = 240;
+static constexpr int SnowSkatingRevealLeadMs = 3000;
+static constexpr int SnowSkatingRevealExtraTicks = 300;
+
+namespace
+{
+enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, Column, WaterwaySwitch, MutatorCardCount };
+
+constexpr int RevealEndTick(int theCard)
+{
+	return MutatorRevealEndTick + (theCard == SnowSkating ? SnowSkatingRevealExtraTicks : 0);
+}
+}
+
 static const int	TimeFogRollIn					= 5950;
 //static const int	TimeCrazyDaveEnterStart			= 6500;
 //static const int	TimeCrazyDaveEnterEnd			= 7250;
@@ -399,7 +412,7 @@ void CutScene::PreloadResources()
 	{
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_LAWNMOWER, true);
 	}
-	if (mBoard->StageHasPool())
+	if (mBoard->HasWaterTerrain())
 	{
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_SPLASH, true);
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_POOL_CLEANER, true);
@@ -1167,7 +1180,7 @@ void CutScene::AnimateBoard()
 		if (mCutsceneTime > aTimeSeedChoserSlideOnStart && mCutsceneTime <= aTimeSeedChoserSlideOnEnd)
 		{
 			aSeedChoser->Move(0, CalcPosition(aTimeSeedChoserSlideOnStart, aTimeSeedChoserSlideOnEnd, SEED_CHOOSER_OFFSET_Y, 0));
-			aSeedChoser->mMenuButton->mY = CalcPosition(aTimeSeedChoserSlideOnStart, aTimeSeedChoserSlideOnEnd, -50, -10);
+			aSeedChoser->mMenuSlideOffset = CalcPosition(aTimeSeedChoserSlideOnStart, aTimeSeedChoserSlideOnEnd, -40, 0);
 			aSeedChoser->mMenuButton->mBtnNoDraw = false;
 		}
 		// Seed chooser slides off
@@ -1389,10 +1402,10 @@ void CutScene::StartAugmentTestIntro()
 
 bool CutScene::AdvanceMutatorReveal()
 {
-	if (!mApp->UsesRelayCombatRules() || mMutatorRevealTicks >= MutatorRevealEndTick ||
+	if ((!mApp->UsesRelayCombatRules() && !mBoard->HasWaterwayTracks()) || mMutatorRevealTicks >= RevealEndTick(MutatorRevealCard()) ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
-			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator()))
+			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator() && !mBoard->HasWaterwayTracks()))
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)
@@ -1489,7 +1502,9 @@ void CutScene::Update()
 		const int aReadyTime = TimeReadySetPlantStart + mLawnMowerTime + mSodTime + mGraveStoneTime +
 			mCrazyDaveTime + mFogTime + mBossTime;
 		const bool aRevealBeforeChoosing = mApp->IsRelayRoomMatch() && mBoard->ChooseSeedsOnCurrentLevel();
-		const int aRevealTime = aRevealBeforeChoosing ? TimePanRightStart + mCrazyDaveTime : aReadyTime;
+		const int aDefaultRevealTime = aRevealBeforeChoosing ? TimePanRightStart + mCrazyDaveTime : aReadyTime;
+		const int aRevealTime = MutatorRevealCard() == SnowSkating
+			? std::max(10, aDefaultRevealTime - SnowSkatingRevealLeadMs) : aDefaultRevealTime;
 		if ((aRevealBeforeChoosing || mReadySetPlantTime > 0) &&
 			mCutsceneTime + 10 == aRevealTime && AdvanceMutatorReveal())
 			return;
@@ -1520,8 +1535,6 @@ void CutScene::Update()
 
 namespace
 {
-enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, Column, MutatorCardCount };
-
 struct MutatorCardText
 {
 	const char* nameKey;
@@ -1542,6 +1555,7 @@ constexpr MutatorCardText MutatorText[] = {
 	{"RELAY_MUTATOR_FULL_POOL", "Full Pool", "RELAY_MUTATOR_FULL_POOL_RULE", "All lanes are water. Slot 4 holds Lily Pad. Smash driftwood for a free plant."},
 	{"RELAY_MUTATOR_SNOW_SKATING", "Snow Skating", "RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water."},
 	{"RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM", "Column Like You See 'Em", "RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM_RULE", "Plant entire columns at once. Choose your seeds and face massive waves on the roof."},
+	{"RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch", "RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the two platforms between lanes. Plants on a moving platform pause their attacks and production."},
 };
 static_assert(std::size(MutatorText) == MutatorCardCount);
 
@@ -1606,6 +1620,15 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 		drawCentered(IMAGE_SCARY_POT, Rect(IMAGE_SCARY_POT->GetCelWidth() * 2, IMAGE_SCARY_POT->GetCelHeight(),
 			IMAGE_SCARY_POT->GetCelWidth(), IMAGE_SCARY_POT->GetCelHeight()), x, y, 46);
 		break;
+	case WaterwaySwitch:
+		g.SetColor(Color(83, 198, 235));
+		g.DrawLine(x - 21, y - 15, x + 5, y);
+		g.DrawLine(x - 21, y + 15, x + 5, y);
+		g.DrawLine(x + 5, y, x + 22, y);
+		g.SetColor(Color(196, 154, 91));
+		g.FillRect(x - 5, y - 23, 4, 46);
+		g.FillRect(x + 8, y - 23, 4, 46);
+		break;
 	case Column:
 		for (int row = -1; row <= 1; ++row)
 			SeedPacketDrawSeed(&g, x - 15.0f, y - 16.0f + row * 15.0f, SEED_FLOWERPOT, SEED_NONE, 0.0f, 0.0f, 0.4f);
@@ -1633,7 +1656,8 @@ void DrawMutatorEmblem(Graphics& g, int kind, int x, int y)
 
 int CutScene::MutatorRevealCard() const
 {
-	return mBoard->HasProtectSunflowerMutator() ? Sunflower :
+	return mBoard->HasWaterwayTracks() ? WaterwaySwitch :
+		mBoard->HasProtectSunflowerMutator() ? Sunflower :
 		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
 		mBoard->HasBlindBoxMutator() ? BlindBox :
 		mBoard->HasGiantTossArenaMutator() ? GiantTossArena :
@@ -1655,7 +1679,7 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 
 void CutScene::DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winner)
 {
-	if (ticks <= 0 || ticks >= MutatorRevealEndTick || winner < 0 || winner >= MutatorCardCount)
+	if (ticks <= 0 || winner < 0 || winner >= MutatorCardCount || ticks >= RevealEndTick(winner))
 		return;
 
 	constexpr int centerX = BOARD_WIDTH / 2;

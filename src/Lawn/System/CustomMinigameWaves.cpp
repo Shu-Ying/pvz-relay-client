@@ -337,6 +337,7 @@ void GenerateCustomMinigameWaves(GameMode theGameMode, std::vector<std::vector<Z
 		GenerateSnowSkatingWaves(theOutWaves);
 		break;
 	case GameMode::GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD:
+	case GameMode::GAMEMODE_CHALLENGE_WATERWAY_TRACKS:
 		GenerateFullPoolDriftwoodWaves(theOutWaves);
 		break;
 	case GameMode::GAMEMODE_CHALLENGE_RANDOM_PROJECTILES:
