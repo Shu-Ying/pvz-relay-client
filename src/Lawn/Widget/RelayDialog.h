@@ -15,7 +15,8 @@ class RelayDialog : public LawnDialog, public EditListener
 {
 public:
 	enum class Mode { Direct, Discovered, Settings, CreateLan, CreateOnline, Invitation };
-	explicit RelayDialog(LawnApp* theApp, Mode theMode = Mode::Direct, const RelayClient::RoomListing* theRoom = nullptr);
+	explicit RelayDialog(LawnApp* theApp, Mode theMode = Mode::Direct, const RelayClient::RoomListing* theRoom = nullptr,
+		bool theWatch = false);
 	~RelayDialog() override;
 
 	void AddedToManager(WidgetManager* theManager) override;
@@ -34,20 +35,25 @@ private:
 	void Submit();
 	void SetChoiceLabels();
 	bool HasVisiblePort() const;
+	bool UsesPlaintextRoomConnection() const;
 	bool HasPlaintextRoomPassword() const;
 	bool HasPlaintextServerPassword() const;
 	void ShowError(std::string theText, Field theField = FieldCount);
 
 	Mode mMode;
+	bool mWatch;
 	std::array<std::unique_ptr<LawnEditWidget>, FieldCount> mFields;
 	std::unique_ptr<LawnStoneButton> mCapacityButton;
 	std::unique_ptr<LawnStoneButton> mDifficultyButton;
 	std::string mRoomId;
 	std::string mRoomName;
 	std::string mAddress;
+#ifdef PVZ_RELAY_ONLINE
+	std::string mOnlineWebSocketBase;
+#endif
 	std::string mStatus;
 	int mPort = 27015;
-	int mCapacity = 2;
+	int mCapacity = 4;
 	int mDifficulty = 1;
 	bool mCrossNetwork = false;
 	bool mRegisteringRoom = false;

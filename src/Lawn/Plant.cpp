@@ -3820,6 +3820,8 @@ void Plant::UpdateGoldMagnetShroom()
 
 				int aValue = Coin::GetCoinValue(aCoinType);
 				mApp->CreditCoins(aValue);
+				if (aCoinType == CoinType::COIN_SILVER)
+					mBoard->ShareSilverPickup(aValue);
 				mBoard->mCoinsCollected += aValue;
 				mApp->PlayFoley(FoleyType::FOLEY_COIN);
 
@@ -6062,12 +6064,15 @@ void Plant::DrawSeedType(Graphics* g, SeedType theSeedType, SeedType theImitater
 	}
 }
 
+bool Plant::CanAimCobCannon()
+{
+	return mSeedType == SEED_COBCANNON && mState == STATE_COBCANNON_READY && mPlantHealth > 0 &&
+		!NotOnGround() && mReflectedStatus.paralysisTicks <= 0;
+}
+
 void Plant::MouseDown(int x, int y, int theClickCount)
 {
-	if (theClickCount < 0 || mReflectedStatus.paralysisTicks > 0)
-		return;
-
-	if (mState == PlantState::STATE_COBCANNON_READY)
+	if (theClickCount >= 0 && CanAimCobCannon())
 	{
 		mBoard->ClearCursor();
 		mBoard->mCursorObject->mType = SeedType::SEED_NONE;

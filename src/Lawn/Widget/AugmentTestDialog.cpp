@@ -35,14 +35,41 @@ const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
 const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
 const Rect NoSeedCooldown(34, 377, 294, 39);
 const Rect DeployMowers(352, 377, 326, 39);
-constexpr int StageRows = 7;
-Rect StageOption(int i) { return Rect(34 + (i / StageRows) * 332, 130 + (i % StageRows) * 38, 312, 34); }
-const Rect MovePortals(366, 358, 312, 36);
-constexpr std::array StageOptions{AugmentTestStage::Standard, AugmentTestStage::Portal,
-	AugmentTestStage::PortalHard, AugmentTestStage::ProtectSunflower, AugmentTestStage::AcidRain,
-	AugmentTestStage::RandomProjectiles, AugmentTestStage::VaseDrop, AugmentTestStage::BlindBox,
-	AugmentTestStage::GiantTossArena, AugmentTestStage::LightningNight, AugmentTestStage::FullPool,
-	AugmentTestStage::SnowSkating, AugmentTestStage::BossZomboss, AugmentTestStage::Column};
+constexpr int StageColumns = 2;
+constexpr int StageRowHeight = 42;
+constexpr int StageViewHeight = 6 * StageRowHeight;
+constexpr int StageDragThreshold = 6;
+const Rect StageList(34, 130, 620, StageViewHeight);
+const Rect StageTrack(662, 130, 16, StageViewHeight);
+const Rect MovePortals(366, 410, 312, 36);
+constexpr std::array StageOptions{
+	AugmentTestStage::Standard, AugmentTestStage::BlindBox,
+	AugmentTestStage::Portal, AugmentTestStage::GiantTossArena,
+	AugmentTestStage::PortalHard, AugmentTestStage::LightningNight,
+	AugmentTestStage::ProtectSunflower, AugmentTestStage::FullPool,
+	AugmentTestStage::AcidRain, AugmentTestStage::SnowSkating,
+	AugmentTestStage::RandomProjectiles, AugmentTestStage::BossZomboss,
+	AugmentTestStage::VaseDrop, AugmentTestStage::Column,
+	AugmentTestStage::WaterwayTracks};
+constexpr int StageOptionCount = static_cast<int>(StageOptions.size());
+constexpr int StageContentHeight = (StageOptionCount + StageColumns - 1) / StageColumns * StageRowHeight;
+constexpr int StageMaxScroll = std::max(0, StageContentHeight - StageViewHeight);
+
+Rect StageOption(int i, int theScroll)
+{
+	return Rect(StageList.mX + i % StageColumns * 320,
+		StageList.mY + i / StageColumns * StageRowHeight - theScroll, 300, StageRowHeight);
+}
+
+Rect StageThumb(int theScroll)
+{
+	if (StageMaxScroll == 0)
+		return StageTrack;
+	const int aHeight = std::max(36, StageViewHeight * StageViewHeight / StageContentHeight);
+	const int aTravel = StageViewHeight - aHeight;
+	return Rect(StageTrack.mX, StageTrack.mY + aTravel * theScroll / StageMaxScroll, StageTrack.mWidth, aHeight);
+}
+
 struct ZombieOption
 {
 	ZombieSpawn spawn;
@@ -102,6 +129,7 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	case AugmentTestStage::GiantTossArena: return app.GetString("RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion");
 	case AugmentTestStage::BossZomboss: return app.GetString("HEX_TEST_STAGE_BOSS_ZOMBOSS", "Dr. Zomboss");
 	case AugmentTestStage::Column: return app.GetString("RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM", "Column Like You See 'Em");
+	case AugmentTestStage::WaterwayTracks: return app.GetString("RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch");
 	}
 	return {};
 }
@@ -161,14 +189,18 @@ void AugmentTestDialog::Draw(Graphics* g)
 	const bool aLan = mApp->IsLanAugmentTest();
 	const bool aSolo = mApp->mAugmentTestActive;
 	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	const auto aButton = [&](const Rect& aRect, const std::string& aLabel, bool anEnabled = true) {
+	const auto aButton = [&](const Rect& aRect, const std::string& aLabel, bool anEnabled = true,
+		const Rect* aClip = nullptr) {
 		Graphics aDraw(*g);
+		if (aClip)
+			aDraw.ClipRect(*aClip);
 		if (!anEnabled)
 		{
 			aDraw.SetColorizeImages(true);
 			aDraw.SetColor(Color(156, 156, 156));
 		}
-		DrawStoneButton(&aDraw, aRect.mX, aRect.mY, aRect.mWidth, aRect.mHeight, false, anEnabled && aRect.Contains(aMouse), aLabel);
+		const bool aHover = anEnabled && aRect.Contains(aMouse) && (!aClip || aClip->Contains(aMouse));
+		DrawStoneButton(&aDraw, aRect.mX, aRect.mY, aRect.mWidth, aRect.mHeight, false, aHover, aLabel);
 	};
 	const auto aText = [&](const std::string& aLabel, int x, int y, Color aColor = Color(255, 235, 176)) {
 		PvzpDrawString(g, aLabel, x, y, FONT_BRIANNETOD16, aColor, DS_ALIGN_LEFT);
@@ -184,7 +216,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 		const auto& anOption = Zombies[aSetup.zombie];
 		const auto aZombie = anOption.key ? mApp->GetString(anOption.key, anOption.name) :
 			std::string(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(anOption.spawn.kind).mZombieName)));
-		aButton(Map, MapName(*mApp, aSetup.map), !aLan);
+		const bool aWaterwayTracks = !aLan && aSetup.stage == AugmentTestStage::WaterwayTracks;
+		aButton(Map, MapName(*mApp, aWaterwayTracks ? 0 : aSetup.map), !aLan && !aWaterwayTracks);
 		aButton(Sun, std::vformat(mApp->GetString("HEX_TEST_SUN", "Starting sun {}"), std::make_format_args(aSetup.sun)));
 		aButton(Stars, std::vformat(mApp->GetString("HEX_TEST_STARS", "Plant stars {}"), std::make_format_args(aSetup.stars)));
 		const auto aCopy = Plant::GetNameString(aSetup.imitater);
@@ -214,15 +247,27 @@ void AugmentTestDialog::Draw(Graphics* g)
 	{
 		aText(aSolo ? mApp->GetString("HEX_TEST_STAGE_RESTART_HELP", "Choose a rule to restart this lawn.") :
 			mApp->GetString("HEX_TEST_STAGE_START_HELP", "Choose a rule, then start the test."), 35, 124);
-		for (int i = 0; i < static_cast<int>(StageOptions.size()); ++i)
+		for (int i = 0; i < StageOptionCount; ++i)
 		{
+			const Rect aRect = StageOption(i, mStageScroll);
+			if (!aRect.Intersects(StageList))
+				continue;
 			const auto aStage = StageOptions[i];
-			const auto aLabel = StageName(*mApp, aStage);
-			aButton(StageOption(i), aLabel, aSolo ? !aSetup.seeds.empty() : aSetup.stage != aStage);
+			aButton(aRect, StageName(*mApp, aStage), aSolo ? !aSetup.seeds.empty() : aSetup.stage != aStage, &StageList);
+		}
+		if (StageMaxScroll > 0)
+		{
+			const Rect aThumb = StageThumb(mStageScroll);
+			g->SetColor(Color(40, 32, 24, 96));
+			g->FillRect(StageTrack);
+			g->SetColor(Color(186, 158, 108, 220));
+			g->FillRect(aThumb);
+			g->SetColor(Color(240, 220, 172, 230));
+			g->DrawRect(aThumb);
 		}
 		const auto aSelected = StageName(*mApp, aSetup.stage);
 		aText(std::vformat(mApp->GetString("HEX_TEST_STAGE_SELECTED", "Selected: {}"),
-			std::make_format_args(aSelected)), 35, 413);
+			std::make_format_args(aSelected)), 35, 402);
 		if (aSolo && mApp->mBoard->HasRelayPortalMutator())
 			aButton(MovePortals, mApp->GetString("HEX_TEST_STAGE_MOVE_PORTALS", "Simulate flag-wave relocation"));
 	}
@@ -386,7 +431,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (mTab == Tab::Stage)
 	{
-		if (!aLeft || aLan)
+		if (!aLeft || theClickCount == 3 || aLan || mStageDrag != StageDrag::None)
 			return;
 		if (aSolo && mApp->mBoard->HasRelayPortalMutator() && MovePortals.Contains(p))
 		{
@@ -394,21 +439,22 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			mApp->KillDialog(DIALOG_AUGMENT_TEST);
 			return;
 		}
-		for (int i = 0; i < static_cast<int>(StageOptions.size()); ++i)
+		if (StageMaxScroll > 0 && StageTrack.Contains(p))
 		{
-			if (!StageOption(i).Contains(p))
-				continue;
-			if (aSolo && aSetup.seeds.empty())
-				return;
-			aSetup.stage = StageOptions[i];
-			if (aSolo)
-				mApp->StartAugmentTest(mApp->mAugmentTestBaseline);
-			return;
+			const Rect aThumb = StageThumb(mStageScroll);
+			if (!aThumb.Contains(p))
+				SetStageScroll((y - StageTrack.mY - aThumb.mHeight / 2) * StageMaxScroll /
+					(StageViewHeight - aThumb.mHeight));
+			mStageDrag = StageDrag::Scrollbar;
 		}
+		else if (StageList.Contains(p))
+			mStageDrag = StageDrag::PendingClick;
+		mStageDragStart = p;
+		mStageDragStartScroll = mStageScroll;
 	}
 	else if (mTab == Tab::Battle)
 	{
-		if (!aLan && Map.Contains(p))
+		if (!aLan && aSetup.stage != AugmentTestStage::WaterwayTracks && Map.Contains(p))
 			aSetup.map = aCycle(aSetup.map, 5);
 		else if (Sun.Contains(p))
 			aSetup.sun = std::clamp(aSetup.sun + aDelta * 500, 0, 9500);
@@ -473,6 +519,72 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			break;
 		}
 	}
+}
+
+void AugmentTestDialog::SetStageScroll(int theScroll)
+{
+	const int aScroll = std::clamp(theScroll, 0, StageMaxScroll);
+	if (mStageScroll != aScroll)
+	{
+		mStageScroll = aScroll;
+		MarkDirty();
+	}
+}
+
+void AugmentTestDialog::MouseWheel(int theDelta)
+{
+	if (mTab == Tab::Stage && mStageDrag == StageDrag::None)
+		SetStageScroll(mStageScroll - theDelta * StageRowHeight);
+}
+
+void AugmentTestDialog::MouseDrag(int x, int y)
+{
+	const int aDeltaY = y - mStageDragStart.mY;
+	if (mStageDrag == StageDrag::Scrollbar)
+	{
+		const int aTravel = StageViewHeight - StageThumb(mStageScroll).mHeight;
+		SetStageScroll(mStageDragStartScroll + aDeltaY * StageMaxScroll / aTravel);
+		return;
+	}
+	if (mStageDrag == StageDrag::PendingClick &&
+		(std::abs(aDeltaY) >= StageDragThreshold || std::abs(x - mStageDragStart.mX) >= StageDragThreshold))
+		mStageDrag = StageDrag::List;
+	if (mStageDrag == StageDrag::List)
+		SetStageScroll(mStageDragStartScroll - aDeltaY);
+}
+
+void AugmentTestDialog::MouseUp(int x, int y, int theClickCount)
+{
+	if (theClickCount <= 0 || theClickCount == 3)
+		return;
+	const bool aClick = mStageDrag == StageDrag::PendingClick &&
+		std::abs(x - mStageDragStart.mX) < StageDragThreshold &&
+		std::abs(y - mStageDragStart.mY) < StageDragThreshold;
+	mStageDrag = StageDrag::None;
+	if (!aClick || !StageList.Contains(x, y))
+		return;
+
+	auto& aSetup = mApp->mAugmentTest;
+	const bool aSolo = mApp->mAugmentTestActive;
+	if (aSolo && aSetup.seeds.empty())
+		return;
+	for (int i = 0; i < StageOptionCount; ++i)
+	{
+		const Rect aRect = StageOption(i, mStageScroll);
+		if (!aRect.Contains(mStageDragStart) || !aRect.Contains(x, y))
+			continue;
+		aSetup.stage = StageOptions[i];
+		MarkDirty();
+		if (aSolo)
+			mApp->StartAugmentTest(mApp->mAugmentTestBaseline);
+		return;
+	}
+}
+
+void AugmentTestDialog::LostFocus()
+{
+	mStageDrag = StageDrag::None;
+	LawnDialog::LostFocus();
 }
 
 void AugmentTestDialog::KeyDown(KeyCode theKey)

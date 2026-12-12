@@ -29,6 +29,8 @@ public:
 	void CancelRoomConnection();
 	int GetSelectedAvatar() const { return mSelectedAvatar; }
 #ifdef PVZ_RELAY_ONLINE
+	void RefreshOnlineServers();
+	std::string_view OnlineConnectionError(std::string_view theAddress) const;
 	void SelectOnlineServer(const RelayOnline::Server& theServer);
 	void JoinInvitation(const RelayOnline::Server& theServer, const std::string& theRoom);
 #endif
@@ -53,7 +55,7 @@ private:
 	void UpdateRoomControls();
 	void ChangeRoomPage(int theStep);
 	void OpenRoomForm(bool theSettings);
-	void JoinSelectedRoom();
+	void JoinSelectedRoom(bool theWatch = false);
 	void SelectRoomRow(int theRow);
 	void SelectSeat(int theSeat);
 	void ActivateRoomChoice(bool theSecond);
@@ -62,6 +64,7 @@ private:
 	void ClearSeatSelection();
 
 	std::unique_ptr<LawnStoneButton> mJoinButton;
+	std::unique_ptr<LawnStoneButton> mWatchButton;
 	std::unique_ptr<LawnStoneButton> mPreviousButton;
 	std::unique_ptr<LawnStoneButton> mNextButton;
 	std::unique_ptr<LawnStoneButton> mProfileButton;
@@ -70,6 +73,7 @@ private:
 	std::array<std::unique_ptr<LawnStoneButton>, RoomRowCount> mRoomRows;
 	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mSeatButtons;
 	std::array<std::unique_ptr<LawnStoneButton>, MaxSeats> mCoopAvatarButtons;
+	std::array<std::unique_ptr<LawnStoneButton>, 2> mObserverButtons;
 	std::vector<RoomListing> mRooms;
 	std::string mSelectedRoomId;
 	std::string mSelectedRoomAddress;
@@ -89,6 +93,10 @@ private:
 #ifdef PVZ_RELAY_ONLINE
 	void OpenOnlineDialog(bool theInvitation);
 	void SetOnlineBrowsing(bool theOnline);
+	void UpdateOnlineDiscovery(std::uint64_t theTime);
+	void PrepareOfficialCandidates();
+	bool NextOfficialCandidate();
+	bool IsOnlineHealthBlocked() const;
 	bool IsOnlineProtocolIncompatible() const;
 	std::unique_ptr<LawnStoneButton> mServerButton;
 	std::unique_ptr<LawnStoneButton> mInviteButton;
@@ -96,6 +104,13 @@ private:
 	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
 	RelayOnline::Server mOnlineServer;
 	std::unique_ptr<RelayOnline::Probe> mOnlineHealthProbe;
+	std::vector<RelayOnline::Server> mOfficialCandidates;
+	std::size_t mNextOfficialCandidate = 0;
+	std::uint64_t mDirectoryVersion = 0;
+	std::string mPreferredOfficial;
+	std::string mOnlineHealthError;
+	bool mOfficialHealthy = false;
+	unsigned mRoomListFailures = 0;
 	uint64_t mNextOnlineHealthCheck = 0;
 	int mOnlineProtocol = 0;
 	std::string mPublicError;

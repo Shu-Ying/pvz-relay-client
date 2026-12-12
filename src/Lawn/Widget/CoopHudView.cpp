@@ -77,14 +77,7 @@ void DrawSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool
 	if (slot.cooldownTicks && (!magazine || !slot.charges))
 		DrawSeedCooldown(&card, r.mX, r.mY, (slot.cooldownTicks + 9) / 10);
 
-	const int stars = (slot.flags >> 4) & 3;
-	if (stars && IMAGE_PROJECTILE_STAR)
-	{
-		const int x = r.mX + (slot.flags & 8 ? 15 : 3);
-		PvzpDrawImageScaledF(&card, IMAGE_PROJECTILE_STAR, x, r.mY + 3, 0.4f, 0.4f);
-		PvzpDrawString(&card, std::to_string(stars), x + 10, r.mY + 12,
-			FONT_BRIANNETOD12, Color(255, 236, 151), DS_ALIGN_LEFT);
-	}
+	DrawSeedStarBadge(&card, r.mX, r.mY, (slot.flags >> 4) & 3, (slot.flags & 8) != 0);
 	if ((slot.flags & 8) && IMAGE_LOCK)
 		PvzpDrawImageScaledF(&card, IMAGE_LOCK, r.mX + 3, r.mY + 3,
 			12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
@@ -239,6 +232,7 @@ void DrawDualHud(
 	const DualHudDrawContext& ctx)
 {
 	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
+	const auto localRole = ctx.hostBoard ? RelayCoop::Role::P1 : ctx.localRole;
 	if (IMAGE_SEEDBANK)
 	{
 		DrawWoodenBank(g, layout.BankX(0), layout.p1Count, layout.cardPitch, hud.p1Sun, 0);
@@ -246,7 +240,6 @@ void DrawDualHud(
 	}
 	if (ctx.drawCards)
 	{
-		const bool hostTakeover = ctx.hostBoard && ctx.hostBoard->CoopPartnerTakeover();
 		const auto& keys = app.mClientSettings.mSeedSlotKeys;
 		for (const auto& slot : hud.slots)
 		{
@@ -270,11 +263,11 @@ void DrawDualHud(
 			else
 				DrawSlot(g, rect, slot, selected, aPocketTick);
 
-			if (packet && slot.seed < NUM_SEEDS_IN_CHOOSER && (!partner || hostTakeover) &&
-				slot.slotId < SEEDBANK_BASE_MAX && slot.slotId < keys.size() && packet->mSlotMachineCountDown == 0)
+			if (IMAGE_SEEDBANK && slot.owner == localRole && slot.seed < NUM_SEEDS_IN_CHOOSER &&
+				slot.displayOrder < keys.size() && (!packet || packet->mSlotMachineCountDown == 0))
 			{
-				const int bottom = std::min(rect.mY + rect.mHeight + 7, ctx.hostBoard->mSeedBank->mHeight - 2);
-				DrawShortcutLabel(g, app.GetClientShortcutLabel(keys[slot.slotId]),
+				const int bottom = std::min(rect.mY + rect.mHeight + 7, IMAGE_SEEDBANK->GetHeight() - 2);
+				DrawShortcutLabel(g, app.GetClientShortcutLabel(keys[slot.displayOrder]),
 					rect.mX + rect.mWidth - 2, bottom, rect.mWidth - 4);
 			}
 		}
@@ -289,8 +282,12 @@ void DrawDualHud(
 		if (ctx.hostBoard && ctx.hostBoard->mShowShovel)
 			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
 				shovelRect.mX + shovelRect.mWidth - 3, shovelRect.mY + shovelRect.mHeight - 4, shovelRect.mWidth - 6);
-		DrawWoodenTool(g, ToolRect(layout, 1), 1, IMAGE_REANIM_CORNPULT_BUTTER,
+		const auto butterRect = ToolRect(layout, 1);
+		DrawWoodenTool(g, butterRect, 1, IMAGE_REANIM_CORNPULT_BUTTER,
 			ctx.localSelectedTool == 2 || (ctx.p2Cursor && ctx.p2Cursor->tool == 2), hud.butterCooldownTicks);
+		if (localRole == RelayCoop::Role::P2)
+			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
+				butterRect.mX + butterRect.mWidth - 3, butterRect.mY + butterRect.mHeight - 4, butterRect.mWidth - 6);
 	}
 	if (ctx.drawProgress && hud.progress)
 		DrawProgress(app, g, *hud.progress);
@@ -302,9 +299,14 @@ void DrawDualHud(
 				return;
 			const int x = TileX(cur->col);
 			const int y = LawnEnvironment::GridDrawY(cur->col, cur->row, ctx.hasPool, ctx.hasRoof);
+			const int rowHeight = LawnEnvironment::GridRowHeight(ctx.hasPool, ctx.hasRoof);
+			const int top = LawnEnvironment::GridHitTopY(cur->col, ctx.hasRoof) + cur->row * rowHeight;
+			const int lastRow = ctx.hasPool && !ctx.hasRoof ? MAX_GRID_SIZE_Y - 1 : MAX_GRID_SIZE_Y - 2;
+			const int bottom = cur->row == lastRow ? BOARD_HEIGHT : std::min(top + rowHeight, BOARD_HEIGHT);
+			if (cur->row > lastRow || bottom <= top + 8)
+				return;
 			g->SetColor(boxColor);
-			g->DrawRect(x + 3, y + 3, LAWN_TILE_WIDTH - 6, 72);
-			g->DrawRect(x + 4, y + 4, LAWN_TILE_WIDTH - 8, 70);
+			g->DrawRect(x + 2, top + 2, LAWN_TILE_WIDTH - 4, bottom - top - 4);
 			if (cur->slotId < hud.slots.size())
 			{
 				const auto& slot = hud.slots[cur->slotId];
@@ -402,7 +404,7 @@ void DrawPlantDraft(
 			g->DrawRect(card.mX, card.mY, card.mWidth - 1, card.mHeight - 1);
 		}
 	}
-	PvzpDrawString(g, std::to_string((hud.voteRemainingMs + 999) / 1000), BOARD_WIDTH / 2, 492,
+	PvzpDrawString(g, std::to_string((hud.voteRemainingMs + 999) / 1000), BOARD_WIDTH / 2, hud.refreshCosts ? 543 : 492,
 		FONT_DWARVENTODCRAFT18YELLOW, Color(255, 236, 174), DS_ALIGN_CENTER);
 }
 
@@ -419,7 +421,7 @@ void DrawPerkVoteOverlay(
 	if (interactive)
 		DrawChoosingBanks(app, g, hud);
 	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH,
-		app.GetString("RELAY_ROOM_COOP_VOTE_TITLE", "Co-op Hex Vote"));
+		app.GetString("RELAY_OPENING_PERK_TITLE", "Choose an Augment"));
 	const Color text(255, 246, 207);
 
 	const auto definitions = GetRelayPerkDefinitions();
@@ -434,14 +436,11 @@ void DrawPerkVoteOverlay(
 
 		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
 		SeedChooserScreen::DrawRelayAugmentCard(g, &app, card, *perk, quality,
-			interactive && hoverOption == i, hud.p2Vote == i);
-		const auto votes = std::string(hud.p1Vote == i ? "1P " : "") + (hud.p2Vote == i ? "2P" : "");
-		PvzpDrawString(g, votes, card.mX + card.mWidth / 2, card.mY + card.mHeight - 10,
-			FONT_BRIANNETOD16, text, DS_ALIGN_CENTER);
+			interactive && hoverOption == i, false);
 	}
 
 	PvzpDrawString(g, std::to_string((std::min<uint32_t>(hud.voteRemainingMs, 20000) + 999) / 1000),
-		BOARD_WIDTH / 2, 492, FONT_DWARVENTODCRAFT18YELLOW, text, DS_ALIGN_CENTER);
+		BOARD_WIDTH / 2, interactive && hud.refreshCosts ? 543 : 492, FONT_DWARVENTODCRAFT18YELLOW, text, DS_ALIGN_CENTER);
 }
 
 void DrawChoosingOverlay(

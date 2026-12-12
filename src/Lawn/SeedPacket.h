@@ -122,5 +122,6 @@ void DrawRelaySeedPacketEffects(Graphics* graphics, int x, int y, unsigned tick,
 void DrawRelaySunSupply(Graphics* g, int amount, int ticks);
 void DrawMagazineBase(Graphics* g, int x, int y);
 void DrawMagazineCardBack(Graphics* g, int x, int y, SeedType seed, SeedType imitater, int charges, int slide, int burst);
+void DrawSeedStarBadge(Graphics* g, int x, int y, int stars, bool locked = false);
 void DrawSeedCooldown(Graphics* g, int x, int y, int tenths);
 void DrawMagazineDetails(Graphics* g, int x, int y, unsigned tick, int charges, int progress, int burst);

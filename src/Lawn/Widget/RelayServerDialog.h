@@ -81,6 +81,7 @@ private:
 	mutable std::string mDraftInput;
 	mutable std::string mDraftAddress;
 	mutable std::string mDraftError;
+	std::uint64_t mDirectoryVersion = 0;
 	int mFirstServer = 0;
 	int mFocusedServer = -1;
 	bool mConfirmRemove = false;

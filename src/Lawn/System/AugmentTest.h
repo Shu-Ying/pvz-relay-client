@@ -17,7 +17,8 @@ enum class AugmentTestStage
 	FullPool,
 	SnowSkating,
 	BossZomboss,
-	Column
+	Column,
+	WaterwayTracks
 };
 
 inline constexpr bool IsGiantTossCounterSeed(SeedType theSeed)

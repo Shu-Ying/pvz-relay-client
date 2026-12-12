@@ -4,6 +4,8 @@
 
 namespace RelayOnline
 {
+struct Server;
+
 enum class LocalPermission { Granted, Resolving, Pending, Denied };
 
 inline bool IsLocalPermissionPending(LocalPermission permission)
@@ -23,4 +25,5 @@ inline std::string_view LocalPermissionStatus(LocalPermission permission)
 }
 
 LocalPermission EnsureLocalPermission(std::string_view address, bool request);
+LocalPermission EnsureLocalPermission(const Server& server, bool request);
 }

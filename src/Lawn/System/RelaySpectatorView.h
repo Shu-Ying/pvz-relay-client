@@ -13,10 +13,12 @@
 class Board;
 class LawnApp;
 enum FoleyType : int32_t;
+enum BackgroundType : int32_t;
 
 namespace Sexy
 {
 class Graphics;
+class Image;
 }
 
 namespace RelaySpectatorView
@@ -53,6 +55,7 @@ struct CoopRawFrame
     uint32_t frameSeq = 0;
     std::vector<RelayCoopFrame::HotspotEntry> hotspots;
     std::vector<RelayCoopFrame::AudioEvent> audio;
+    uint8_t loopedFoley = 0;
     std::shared_ptr<const CoopCaptureData> capture;
     std::optional<CoopIntroFrame> intro;
 };
@@ -60,6 +63,7 @@ struct CoopRawFrame
 struct CoopFrame
 {
     uint64_t boardEpoch = 0;
+    BackgroundType background{};
     uint32_t hostTick = 0;
     uint32_t frameSeq = 0;
     uint64_t receivedAtMs = 0;
@@ -67,13 +71,15 @@ struct CoopFrame
     uint16_t truncatedDecorative = 0;
     std::vector<RelayCoopFrame::HotspotEntry> hotspots;
     std::vector<RelayCoopFrame::AudioEvent> audio;
+    uint8_t loopedFoley = 0;
     std::shared_ptr<const CoopRenderData> render;
     std::optional<CoopIntroFrame> intro;
     bool readySetPlant = false;
+    bool hugeWaveWarning = false;
     std::optional<WaterwayTracks::Visuals> waterwayTracks;
 };
 
-inline constexpr uint8_t CoopVersion = 1;
+inline constexpr uint8_t CoopVersion = 7;
 inline constexpr size_t MaxCoopPayloadBytes = 32936;
 
 enum class DecodeResult { Success, Invalid, VersionMismatch };
@@ -93,7 +99,9 @@ std::string Capture(Board& board, std::span<const AudioCue> audio);
 DecodeResult Decode(std::string_view payload, Snapshot& snapshot);
 std::span<const PlantStatusView::PlantEntry> PlantStatuses(const Snapshot& snapshot);
 std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot);
+Sexy::Image* LoadSceneBackground(BackgroundType background);
 void Draw(Board& board, Sexy::Graphics* graphics, const Snapshot& snapshot);
+void Draw(LawnApp& app, Sexy::Graphics* graphics, const Snapshot& snapshot, Board* board = nullptr);
 
 CoopRawFrame CaptureCoopRaw(
     Board& board,
@@ -111,5 +119,5 @@ void DrawCoop(
     double renderDelayMs,
     bool* outClamped = nullptr);
 void ResetRendererCache();
-void StopCoopLoopingAudio(LawnApp& app);
+void SyncCoopLoopingAudio(LawnApp& app, uint8_t mask);
 }

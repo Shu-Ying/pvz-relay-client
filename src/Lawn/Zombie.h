@@ -94,6 +94,17 @@ public:
 	float                           mClipHeight;
 };
 
+struct BobsledDrawInfo
+{
+	float x = 0.0f;
+	float y = 0.0f;
+	int damageStage = 0;
+	int flash = 0;
+	Color tint = Color::White;
+	bool drawBack = false;
+	bool drawFront = false;
+};
+
 class Plant;
 class Projectile;
 class Reanimation;
@@ -217,6 +228,7 @@ public:
 	ReanimationID                   mMoweredReanimID;
 	ReanimationID                   mZombatarHeadReanimID;
 	int32_t                         mLastPortalX;
+	uint8_t                         mRelayPortalVisits = 0;
 	bool                            mHasIceShroomAftershock = false;
 	uint8_t                         mGarlicCoopOperator = 0;
 	uint8_t                         mHypnoCoopOperator = 0;
@@ -303,6 +315,9 @@ public:
 	ShieldType                      mBlindBoxRealShieldType = ShieldType::SHIELDTYPE_NONE;
 	int                             mBlindBoxRealBodyMaxHealth = 0;
 	uint64_t                        mBossActionSeq = 0;
+	uint64_t                        mBossLastBend = 0;
+	bool                            mBossDeathStarted = false;
+	int                             mBossSmokeLevel = 0;
 	int                             mBossExecuteCooldown = 0;
 	int                             mBossInterruptBuildup = 0;
 
@@ -579,6 +594,7 @@ public:
 	float                           PogoBouncePeakHeight() const;
 	bool                            IsPogoAboveProjectile();
 	int                             GetBobsledPosition();
+	BobsledDrawInfo                 GetBobsledDrawInfo(const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
 	void                            BobsledBurn(SeedType theSource = SEED_NONE);
@@ -593,6 +609,9 @@ public:
 	void                            DrawDancerReanim(Graphics* g);
 	void                            DrawBungeeReanim(Graphics* g);
 	void                            DrawBungeeTarget(Graphics* g);
+	bool                            GetBungeeTarget(float& x, float& y);
+	int                             GetBungeeCordClip();
+	bool                            GetDancerSpotlight(Color& color);
 	void                            BungeeDie();
 	void                            ZamboniDeath(unsigned int theDamageFlags);
 	void                            CatapultDeath(unsigned int theDamageFlags);
@@ -647,6 +666,7 @@ public:
 	void                            BossStartDeath();
 	void                            RemoveColdEffects();
 	void                            BossHeadSpitEffect();
+	static constexpr int            BossFireballAdditiveGroup = 7;
 	void                            DrawBossFireBall(Graphics* g);
 	void                            UpdateZombiePeaHead();
 	void                            UpdateZombieJalapenoHead();

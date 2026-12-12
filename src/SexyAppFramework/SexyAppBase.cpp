@@ -1095,7 +1095,11 @@ void SexyAppBase::WriteToRegistry()
 {
 	SaveAudioVolumes();
 	RegistryWriteInteger("Muted", (mMuteCount - mAutoMuteCount > 0) ? 1 : 0);
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	SaveDisplayMode();
+#else
 	RegistryWriteInteger("ScreenMode", mIsWindowed ? 0 : 1);
+#endif
 	RegistryWriteInteger("PreferredX", mPreferredX);
 	RegistryWriteInteger("PreferredY", mPreferredY);
 	if (!mRecordingDemoBuffer && !mPlayingDemoBuffer && mWindowedWidth > 0 && mWindowedHeight > 0)
@@ -1107,6 +1111,15 @@ void SexyAppBase::WriteToRegistry()
 	RegistryWriteInteger("InProgress", 0);
 	RegistryWriteBoolean("WaitForVSync", mWaitForVSync);
 }
+
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+void SexyAppBase::SaveDisplayMode()
+{
+	if (!mRecordingDemoBuffer && !mPlayingDemoBuffer)
+		RegistryWriteInteger("DisplayMode", static_cast<int>(mDisplayMode));
+	RegistryWriteInteger("ScreenMode", mIsWindowed ? 0 : 1);
+}
+#endif
 
 bool SexyAppBase::RegistryEraseKey(const std::string& _theKeyName)
 {
@@ -1359,6 +1372,25 @@ void SexyAppBase::ReadFromRegistry()
 		mIsWindowed = anInt == 0;
 #endif
 	}
+
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	else if (!mRecordingDemoBuffer && !mPlayingDemoBuffer)
+	{
+		bool aFullscreen;
+		if (!RegistryReadBoolean("IsWindowed", &mIsWindowed) && RegistryReadBoolean("Fullscreen", &aFullscreen))
+			mIsWindowed = !aFullscreen;
+	}
+
+	mDisplayMode = mIsWindowed ? DisplayMode::Windowed : DisplayMode::BorderlessFullscreen;
+	// Keep the demo registry command sequence compatible with recordings that predate DisplayMode.
+	if (!mRecordingDemoBuffer && !mPlayingDemoBuffer && RegistryReadInteger("DisplayMode", &anInt) &&
+		anInt >= static_cast<int>(DisplayMode::Windowed) &&
+		anInt <= static_cast<int>(DisplayMode::ExclusiveFullscreen))
+	{
+		mDisplayMode = static_cast<DisplayMode>(anInt);
+	}
+	mIsWindowed = mDisplayMode == DisplayMode::Windowed;
+#endif
 
 	RegistryReadInteger("PreferredX", &mPreferredX);
 	RegistryReadInteger("PreferredY", &mPreferredY);
@@ -1649,7 +1681,11 @@ void SexyAppBase::UpdateFrames()
 {
 	mUpdateCount++;
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	if (!mMinimized || UpdateWidgetsWhileMinimized())
+#else
 	if (!mMinimized)
+#endif
 		mWidgetManager->UpdateFrame();
 
 	mMusicInterface->Update();
@@ -1658,7 +1694,11 @@ void SexyAppBase::UpdateFrames()
 
 void SexyAppBase::DoUpdateFramesF(float theFrac)
 {
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	if (mVSyncUpdates && (!mMinimized || UpdateWidgetsWhileMinimized()))
+#else
 	if ((mVSyncUpdates) && (!mMinimized))
+#endif
 		mWidgetManager->UpdateFrameF(theFrac);
 }
 
@@ -2181,7 +2221,11 @@ void SexyAppBase::ProcessDemo()
 						mDemoLoadingComplete = true;
 						break;
 					case DEMO_VIDEO_DATA:
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+						SetDisplayMode(mDemoBuffer.ReadBoolean() ? DisplayMode::Windowed : mLastFullscreenMode);
+#else
 						mIsWindowed = mDemoBuffer.ReadBoolean();
+#endif
 						mSyncRefreshRate = mDemoBuffer.ReadByte();
 						break;
 					case DEMO_IDLE:
@@ -2341,6 +2385,10 @@ void SexyAppBase::StartCursorThread()
 
 void SexyAppBase::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)
 {
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	Set3DAcclerated(is3d, !force);
+	SetDisplayMode(wantWindowed ? DisplayMode::Windowed : mLastFullscreenMode);
+#else
 #if defined(__IPHONEOS__) || (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__SWITCH__)
 	// Mobile/console platforms are always fullscreen; skip mode switching entirely.
 	Set3DAcclerated(is3d);
@@ -2383,6 +2431,7 @@ void SexyAppBase::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)
 	}
 
 	mLastTime = SDL_GetTicks();
+#endif
 }
 
 void SexyAppBase::SwitchScreenMode(bool wantWindowed)
@@ -3474,7 +3523,14 @@ void SexyAppBase::Init()
 	PreDisplayHook();
 
 	if (mForceWindowed && !mForceFullscreen && !mPlayingDemoBuffer)
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	{
+		mDisplayMode = DisplayMode::Windowed;
 		mIsWindowed = true;
+	}
+#else
+		mIsWindowed = true;
+#endif
 
 	mWidgetManager->Resize(Rect(0, 0, mWidth, mHeight), Rect(0, 0, mWidth, mHeight));
 
@@ -3497,7 +3553,11 @@ void SexyAppBase::Init()
 		DBG_ASSERTE(!mDemoIsShortCmd);
 		DBG_ASSERTE(mDemoCmdNum == DEMO_VIDEO_DATA);
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		SetDisplayMode(mDemoBuffer.ReadBoolean() ? DisplayMode::Windowed : mLastFullscreenMode);
+#else
 		mIsWindowed = mDemoBuffer.ReadBoolean();
+#endif
 		mSyncRefreshRate = mDemoBuffer.ReadByte();
 	}
 

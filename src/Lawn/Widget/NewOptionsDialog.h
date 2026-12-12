@@ -22,6 +22,7 @@
 #ifndef __NEWOPTIONSDIALOG_H__
 #define __NEWOPTIONSDIALOG_H__
 
+#include "SexyAppBase.h"
 #include "widget/Dialog.h"
 #include "widget/SliderListener.h"
 #include "widget/CheckboxListener.h"
@@ -47,18 +48,29 @@ protected:
 		NewOptionsDialog_Update,
 		NewOptionsDialog_MusicVolume,
 		NewOptionsDialog_SoundVolume,
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		NewOptionsDialog_DisplayMode,
+#else
 		NewOptionsDialog_Fullscreen,
+#endif
 		NewOptionsDialog_HardwareAcceleration,
 		NewOptionsDialog_Sharpen,
 		NewOptionsDialog_HideForSpectating,
 		NewOptionsDialog_Shortcuts,
 	};
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	bool mExclusiveUnavailable = false;
+#endif
 
 public:
 	LawnApp*							mApp;
 	std::unique_ptr<Sexy::Slider>		mMusicVolumeSlider;
 	std::unique_ptr<Sexy::Slider>		mSfxVolumeSlider;
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	std::unique_ptr<LawnStoneButton>		mDisplayModeButton;
+#else
 	std::unique_ptr<Sexy::Checkbox>		mFullscreenCheckbox;
+#endif
 	std::unique_ptr<Sexy::Checkbox>		mHardwareAccelerationCheckbox;
 	std::unique_ptr<Sexy::Checkbox>		mSharpenCheckbox;
 	std::unique_ptr<LawnStoneButton>	mAlmanacButton;
@@ -72,6 +84,9 @@ public:
 public:
 	NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector);
 	~NewOptionsDialog() override;
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	void RefreshDisplayModeLabel();
+#endif
 
 	int						GetPreferredHeight(int theWidth) override;
 	void					AddedToManager(Sexy::WidgetManager* theWidgetManager) override;

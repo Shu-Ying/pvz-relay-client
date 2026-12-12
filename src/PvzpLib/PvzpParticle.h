@@ -27,6 +27,7 @@
 #include "PvzpList.h"
 #include "DataArray.h"
 #include "misc/SexyVector.h"
+#include "misc/Rect.h"
 namespace Sexy
 {
 	class Image;
@@ -362,6 +363,7 @@ public:
 	void							DeleteNonCrossFading();
 };
 float                    CrossFadeLerp(float theFrom, float theTo, bool theFromIsSet, bool theToIsSet, float theFraction);
+Sexy::Image*              GetParticleImageAndRect(PvzpParticle* theParticle, ParticleRenderParams& theParams, Sexy::Rect& theSrcRect);
 void								RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColor, ParticleRenderParams* theParams, PvzpTriangleGroup* theTriangleGroup);
 
 class PvzpParticleSystem

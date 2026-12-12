@@ -27,6 +27,7 @@
 #include "System/PlayerInfo.h"
 
 class HitResult;
+class CursorObject;
 namespace Sexy
 {
 	class Graphics;
@@ -58,6 +59,7 @@ public:
 	bool                    mIsRelayGiftCard = false;
 	bool                    mIsVaseDropCard = false;
 	bool                    mVaseDropCardPickedUp = false;
+	bool                    mCoopPartnerCredited = false;
 	int8_t                  mGiftStarLevel = -1;
 	int                     mGiftSlotDamage = 0;
 	int                     mGiftChosen = -1;
@@ -85,6 +87,7 @@ public:
 	void                    Collect();
 	int          GetSunValue();
 	static int   GetCoinValue(CoinType theCoinType);
+	int          GetMoneyValue() const;
 	void                    UpdateFade();
 	void                    UpdateFall();
 	void                    ScoreCoin();
@@ -102,6 +105,7 @@ public:
 	int                     GetDisappearTime();
 	void                    DroppedUsableSeed();
 	void                    PlayCollectSound();
+	void                    SetUsableSeedCursor(CursorObject& theCursor);
 	void                    TryAutoCollectAfterLevelAward();
 	bool                    IsPresentWithAdvice();
 	void                    PlayLaunchSound();

@@ -957,13 +957,13 @@ bool PvzpParticleEmitter::GetRenderParams(PvzpParticle* theParticle, ParticleRen
 	return true;
 }
 
-void RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColor, ParticleRenderParams* theParams, PvzpTriangleGroup* theTriangleGroup)
+Image* GetParticleImageAndRect(PvzpParticle* theParticle, ParticleRenderParams& theParams, Rect& theSrcRect)
 {
 	PvzpParticleEmitter* aEmitter = theParticle->mParticleEmitter;
 	PvzpEmitterDefinition* aEmitterDef = aEmitter->mEmitterDef;
 	Image* aImage = aEmitter->mImageOverride != nullptr ? aEmitter->mImageOverride : aEmitterDef->mImage;
 	if (aImage == nullptr)
-		return;
+		return nullptr;
 
 	int aCelWidth = aImage->GetCelWidth();
 	int aCelHeight = aImage->GetCelHeight();
@@ -990,8 +990,8 @@ void RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColo
 	PVZP_ASSERT(aClipBottom >= 0.0f && aClipBottom <= 1.0f);
 	PVZP_ASSERT(aClipLeft >= 0.0f && aClipLeft <= 1.0f);
 	PVZP_ASSERT(aClipRight >= 0.0f && aClipRight <= 1.0f);
-	theParams->mPosX += aClipLeft * aCelWidth;
-	theParams->mPosY += aClipTop * aCelHeight;
+	theParams.mPosX += aClipLeft * aCelWidth;
+	theParams.mPosY += aClipTop * aCelHeight;
 	aSrcRect.mX += FloatRoundToInt(aClipLeft * aCelWidth);
 	aSrcRect.mY += FloatRoundToInt(aClipTop * aCelHeight);
 	aSrcRect.mWidth -= FloatRoundToInt(aCelWidth * (aClipLeft + aClipRight));
@@ -1003,9 +1003,21 @@ void RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColo
 
 	if (TestBit(aEmitterDef->mParticleFlags, static_cast<int>(ParticleFlags::PARTICLE_ALIGN_TO_PIXELS)))
 	{
-		theParams->mPosX = FloatRoundToInt(theParams->mPosX);
-		theParams->mPosY = FloatRoundToInt(theParams->mPosY);
+		theParams.mPosX = FloatRoundToInt(theParams.mPosX);
+		theParams.mPosY = FloatRoundToInt(theParams.mPosY);
 	}
+	theSrcRect = aSrcRect;
+	return aImage;
+}
+
+void RenderParticle(Graphics* g, PvzpParticle* theParticle, const Color& theColor, ParticleRenderParams* theParams, PvzpTriangleGroup* theTriangleGroup)
+{
+	Rect aSrcRect;
+	Image* aImage = GetParticleImageAndRect(theParticle, *theParams, aSrcRect);
+	if (!aImage)
+		return;
+	const auto* aEmitter = theParticle->mParticleEmitter;
+	const auto* aEmitterDef = aEmitter->mEmitterDef;
 	int aDrawMode = g->mDrawMode;
 	if (TestBit(aEmitterDef->mParticleFlags, static_cast<int>(ParticleFlags::PARTICLE_ADDITIVE)))
 		aDrawMode = Graphics::DRAWMODE_ADDITIVE;

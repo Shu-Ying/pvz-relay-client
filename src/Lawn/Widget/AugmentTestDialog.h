@@ -9,15 +9,25 @@ public:
 	explicit AugmentTestDialog(LawnApp* theApp);
 	void Draw(Graphics* g) override;
 	void MouseDown(int x, int y, int theClickCount) override;
+	void MouseUp(int x, int y, int theClickCount) override;
+	void MouseDrag(int x, int y) override;
+	void MouseWheel(int theDelta) override;
+	void LostFocus() override;
 	void KeyDown(KeyCode theKey) override;
 
 private:
 	enum class Tab { Perks, Plants, Battle, Stage };
+	enum class StageDrag { None, PendingClick, List, Scrollbar };
 	Tab mTab = Tab::Perks;
 	RelayPerkQuality mQuality = RelayPerkQuality::Silver;
 	int mPage = 0;
+	int mStageScroll = 0;
+	StageDrag mStageDrag = StageDrag::None;
+	Point mStageDragStart;
+	int mStageDragStartScroll = 0;
 	std::string mNotice;
 
+	void SetStageScroll(int theScroll);
 	std::vector<const RelayPerkDefinition*> VisiblePerks() const;
 	int ItemCount() const;
 	void ChangeStack(const RelayPerkDefinition& thePerk, int theDelta);

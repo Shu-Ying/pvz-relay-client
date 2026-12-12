@@ -595,6 +595,7 @@ static constexpr uint32_t PORTABLE_FIELD_ZOMBIE_MOVEMENT_MECHANICS = 140U;
 static constexpr uint32_t PORTABLE_FIELD_BASKETBALL_TARGET = 143U;
 static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
 static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
+static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1630,6 +1631,31 @@ static void SyncZombieReactions(PortableSaveContext& theContext, ZombieElementRe
 		theContext.mFailed = true;
 }
 
+static void SyncBossFireballs(PortableSaveContext& context, Zombie& boss)
+{
+	uint32_t count = static_cast<uint32_t>(boss.mBossFireballs.size());
+	context.SyncUInt32(count);
+	context.SyncBool(boss.mBossSpitContacted);
+	if (context.mFailed || count > 1024)
+	{
+		context.mFailed = true;
+		return;
+	}
+	if (context.mReading)
+		boss.mBossFireballs.resize(count);
+	for (auto& ball : boss.mBossFireballs)
+	{
+		SyncEnumU32(context, ball.reanimId);
+		context.SyncInt32(ball.row);
+		context.SyncBool(ball.isFire);
+		if (ball.row < 0 || ball.row >= MAX_GRID_SIZE_Y || ball.reanimId == ReanimationID::REANIMATIONID_NULL)
+		{
+			context.mFailed = true;
+			return;
+		}
+	}
+}
+
 static void SyncZombieMovementMechanics(PortableSaveContext& theContext, Zombie& theZombie)
 {
 	theContext.SyncInt32(theZombie.mPoleRunTicks);
@@ -2280,6 +2306,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 					anItem.mDolphinJumpTraveled || anItem.mDolphinJumpStartCol >= 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ZOMBIE_MOVEMENT_MECHANICS,
 						[&](PortableSaveContext& c){ SyncZombieMovementMechanics(c, anItem); });
+				if (anItem.mZombieType == ZombieType::ZOMBIE_BOSS)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BOSS_FIREBALLS,
+						[&](PortableSaveContext& c){ SyncBossFireballs(c, anItem); });
 				if (anItem.mZombiePhase == PHASE_NEWSPAPER_MAD && anItem.mIsEating)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_NEWSPAPER_BITE,
 						[&](PortableSaveContext& c){ SyncNewspaperBite(c, anItem); });
@@ -2528,6 +2557,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Zombie>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncZombieThrow(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_BOSS_FIREBALLS:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncBossFireballs(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -3775,6 +3811,26 @@ static void FixBoardAfterLoad(Board* theBoard)
 
 			case ZombieType::ZOMBIE_BOSS:
 			{
+				// Older saves only retained the last animation handle and spit row.
+				auto& balls = aZombie->mBossFireballs;
+				if (balls.empty() && aZombie->mBossFireBallReanimID != ReanimationID::REANIMATIONID_NULL &&
+					aZombie->mFireballRow >= 0 && aZombie->mFireballRow < MAX_GRID_SIZE_Y)
+					balls.push_back({aZombie->mBossFireBallReanimID, aZombie->mFireballRow, aZombie->mIsFireBall});
+				std::unordered_set<ReanimationID> restored;
+				for (auto it = balls.begin(); it != balls.end(); )
+				{
+					const auto* anim = theBoard->mApp->ReanimationTryToGet(it->reanimId);
+					if (!anim || (anim->mReanimationType != ReanimationType::REANIM_BOSS_FIREBALL &&
+						anim->mReanimationType != ReanimationType::REANIM_BOSS_ICEBALL) ||
+						!restored.insert(it->reanimId).second)
+					{
+						it = balls.erase(it);
+						continue;
+					}
+					it->isFire = anim->mReanimationType == ReanimationType::REANIM_BOSS_FIREBALL;
+					++it;
+				}
+				aZombie->mBossFireBallReanimID = balls.empty() ? ReanimationID::REANIMATIONID_NULL : balls.back().reanimId;
 				Reanimation* aBodyReanim = theBoard->mApp->ReanimationGet(aZombie->mBodyReanimID);
 				if (aBodyReanim)
 				{

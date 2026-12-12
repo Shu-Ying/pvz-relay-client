@@ -235,8 +235,10 @@ int SeedPacket::MagazineCapacity() const
 {
 	if (mBoard->IsCoopHost())
 	{
-		const int count = mBoard->mSeedBank->mNumPackets;
-		return mIndex == RelayCoop::LastP2Slot(count) ? mApp->GetRelayPerks().MagazineCapacity(count - 2, count) : 1;
+		if (RelayCoop::SlotOwner(mIndex) != RelayCoop::Role::P2)
+			return 1;
+		const int partnerSlots = mBoard->mSeedBank->mNumPackets / 2;
+		return mApp->GetRelayPerks().MagazineCapacity(RelayCoop::SlotDisplayOrder(mIndex), partnerSlots);
 	}
 	if (mIndex == 3 && (mBoard->HasFullPool() || mBoard->HasFrozenPool()))
 		return 1;
@@ -832,6 +834,17 @@ int SeedPacket::CooldownTenths() const
 	return remaining / 10 + (remaining % 10 != 0);
 }
 
+void DrawSeedStarBadge(Graphics* g, int x, int y, int stars, bool locked)
+{
+	if (stars <= 0 || !IMAGE_PROJECTILE_STAR)
+		return;
+	Graphics card(*g);
+	x += locked ? 15 : 3;
+	PvzpDrawImageScaledF(&card, IMAGE_PROJECTILE_STAR, x, y + 3, 0.4f, 0.4f);
+	PvzpDrawString(&card, std::to_string(stars), x + 10, y + 12,
+		FONT_BRIANNETOD12, Color(255, 236, 151), DS_ALIGN_LEFT);
+}
+
 void DrawSeedCooldown(Graphics* g, int x, int y, int tenths)
 {
 	if (tenths <= 0)
@@ -958,6 +971,8 @@ void SeedPacket::Draw(Graphics* g)
 			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
 		if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
+		if (mApp->UsesRelayCombatRules() && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0)
+			DrawSeedStarBadge(g, mOffsetX, 0, mBoard->ActivePlantStarLevel(mPacketType));
 	}
 }
 

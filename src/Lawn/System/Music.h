@@ -113,6 +113,7 @@ public:
 	void						StopAllMusic();
 	void				PlayMusic(MusicTune theMusicTune, int theOffset = -1, int theDrumsOffset = -1);
 	void						StartGameMusic();
+	void						StartLawnMusic(bool theNight, bool thePool, bool theRoof);
 	void				LoadSong(MusicFile theMusicFile, std::string_view theFileName);
 	void						UpdateMusicBurst();
 	void				StartBurst();

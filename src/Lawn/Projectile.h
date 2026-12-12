@@ -188,7 +188,7 @@ public:
 	void                    CaptureSourceStats();
 	void                    ApplyFriendlyIceBoost();
 	void                    DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier);
-	void                    DrawIceLance(Graphics* g);
+	static void             DrawIceLance(Graphics* g);
 	const PlantDamageCritSnapshot* GetDamageCritSnapshot() const;
 	void                    Update();
 	void                    Draw(Graphics* g, int& thePeaSpritesLeft);

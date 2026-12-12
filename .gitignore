@@ -460,3 +460,7 @@ AGENTS.md
 
 # Game recordings
 *.dmo
+
+# Downloaded official node directory
+relay-official-servers-cache.json
+relay-official-servers-cache.*.tmp

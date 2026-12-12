@@ -33,6 +33,7 @@
 #include <array>
 
 class LawnApp;
+class MessageWidget;
 
 class CoopStageWidget : public Sexy::Widget
 {
@@ -49,7 +50,7 @@ public:
 	};
 
 	explicit CoopStageWidget(LawnApp* theApp);
-	~CoopStageWidget() override = default;
+	~CoopStageWidget() override;
 
 	void Update() override;
 	void Draw(Sexy::Graphics* g) override;
@@ -58,19 +59,30 @@ public:
 	void MouseDrag(int x, int y) override;
 	void MouseDown(int x, int y, int theBtnNum, int theClickCount) override;
 	void MouseUp(int x, int y, int theBtnNum, int theClickCount) override;
-	void KeyDown(Sexy::KeyCode theKey) override;
+	void KeyDown(Sexy::KeyCode theKey, bool theIsRepeat) override;
 	void CancelTrackDrag();
+	void MouseLeave() override;
 
 private:
+	void DrawObserver(Sexy::Graphics* g);
 	bool mMenuOpen = false;
 	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
 	void ShowNotice(const std::string& text);
 	void ClearSelection();
+	bool HasFreshBattleFrame() const;
+	void SelectSeedSlot(const RelayCoop::SlotState& slot);
+	void ToggleButter(const RelayCoop::DualHudState& hud);
+	bool DrawButterCursor(RelayCoop::Phase phase) const;
 	bool ShowTransmutation(uint64_t now, RelayCoop::Phase phase) const;
+	bool ShowEnemyHexVote(RelayCoop::Phase phase) const;
 
 	LawnApp* mApp = nullptr;
 	RelayCoop::CursorState mCursor;
+	uint32_t mDropCardId = 0;
+	SeedType mDropCardSeed = SEED_NONE;
+	SeedType mDropCardImitater = SEED_NONE;
 	uint64_t mSelectionFirstSequence = 0;
+	uint64_t mRefreshSequence = 0;
 	uint64_t mReadySetPlantAudioEpoch = 0;
 	uint64_t mTransmutationMatch = 0;
 	uint64_t mTransmutationStartedAt = 0;
@@ -83,8 +95,6 @@ private:
 	uint32_t mAimingCannonId = 0;
 	uint32_t mAimingFrameSeq = 0;
 	int mRelayAugmentPage = -1;
-	int mLoadedStageMap = -1;
-	Sexy::Image* mStageBackground = nullptr;
 	int mMouseX = -1;
 	int mMouseY = -1;
 	int mTrackDrag = -1;
@@ -92,6 +102,7 @@ private:
 	uint64_t mTrackStartMs = 0;
 	std::deque<PendingGhost> mPendingGhosts;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mLastCurrFrame;
+	std::unique_ptr<MessageWidget> mHugeWaveWarning;
 	std::string mNotice;
 	uint64_t mNoticeUntilMs = 0;
 };

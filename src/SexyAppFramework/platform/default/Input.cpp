@@ -454,7 +454,9 @@ static void RecordDemoEvent(SexyAppBase* theApp, const SDL_Event& theEvent)
 		case SDL_EVENT_KEY_DOWN:
 		{
 			if (theApp->mAllowAltEnter &&
+#ifndef SEXY_DESKTOP_DISPLAY_MODES
 				!theEvent.key.repeat &&
+#endif
 				(theEvent.key.key == SDLK_RETURN || theEvent.key.key == SDLK_KP_ENTER) &&
 				(theEvent.key.mod & SDL_KMOD_ALT))
 				break; // screen-mode toggle, not delivered to the widget manager
@@ -606,6 +608,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 		if ((mRecordingDemoBuffer) && (!mShutdown))
 			RecordDemoEvent(this, event);
 
+		auto updateWindowViewport = [this]()
+		{
+			mGLInterface->UpdateViewport();
+			mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
+			mWidgetManager->MarkAllDirty();
+		};
+
 		if (mPlayingDemoBuffer)
 		{
 			// Input is replayed from the demo stream; only window-management events are handled
@@ -618,9 +627,11 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 
 				case SDL_EVENT_WINDOW_RESIZED:
 				case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-					mGLInterface->UpdateViewport();
-					mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
-					mWidgetManager->MarkAllDirty();
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+				case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+				case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+#endif
+					updateWindowViewport();
 					break;
 			}
 
@@ -647,10 +658,25 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				mWidgetManager->MarkAllDirty();
 				break;
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+			case SDL_EVENT_WINDOW_MOVED:
+				if (mIsWindowed)
+					SaveWindowBounds();
+				break;
+			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+				SyncDisplayMode();
+				updateWindowViewport();
+				break;
+#endif
 			case SDL_EVENT_WINDOW_RESIZED:
 			case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
 			case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+				if (event.type == SDL_EVENT_WINDOW_RESIZED && mIsWindowed)
+					SaveWindowBounds();
+#else
 				if (event.type == SDL_EVENT_WINDOW_RESIZED && mIsWindowed && !mRecordingDemoBuffer &&
 					event.window.data1 > 0 && event.window.data2 > 0 &&
 					!(SDL_GetWindowFlags(mWindow.get()) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED)))
@@ -658,9 +684,8 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 					mWindowedWidth = event.window.data1;
 					mWindowedHeight = event.window.data2;
 				}
-				mGLInterface->UpdateViewport();
-				mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
-				mWidgetManager->MarkAllDirty();
+#endif
+				updateWindowViewport();
 				break;
 
 			case SDL_EVENT_WINDOW_MINIMIZED:
@@ -671,7 +696,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 			case SDL_EVENT_WINDOW_RESTORED:
 				mMinimized = false;
 				RehupFocus();
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+				if (mIsWindowed)
+					SaveWindowBounds();
+				updateWindowViewport();
+#else
 				mWidgetManager->MarkAllDirty();
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -764,11 +795,18 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 				mLastUserInputTick = mLastTimerTime;
 
 				if (mAllowAltEnter &&
+#ifndef SEXY_DESKTOP_DISPLAY_MODES
 					!event.key.repeat &&
+#endif
 					(event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) &&
 					(event.key.mod & SDL_KMOD_ALT))
 				{
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+					if (!event.key.repeat)
+						SetDisplayMode(mIsWindowed ? mLastFullscreenMode : DisplayMode::Windowed);
+#else
 					SwitchScreenMode(!mIsWindowed);
+#endif
 					break;
 				}
 

@@ -89,6 +89,7 @@ std::optional<CoopFrameEncoder::EncodedFrame> CoopFrameEncoder::TakeReady()
 void CoopFrameEncoder::Reset()
 {
 	std::lock_guard lock(mMutex);
+	++mResetGen;
 	mPending.reset();
 	mReady.reset();
 	mReplaced = 0;
@@ -105,6 +106,7 @@ void CoopFrameEncoder::WorkerLoop()
 	while (true)
 	{
 		RelaySpectatorView::CoopRawFrame raw;
+		uint64_t resetGen = 0;
 		{
 			std::unique_lock lock(mMutex);
 			mCv.wait(lock, [this]() { return mStop || mPending.has_value(); });
@@ -112,6 +114,7 @@ void CoopFrameEncoder::WorkerLoop()
 				return;
 			raw = std::move(*mPending);
 			mPending.reset();
+			resetGen = mResetGen;
 		}
 
 		const auto t0 = std::chrono::steady_clock::now();
@@ -133,6 +136,8 @@ void CoopFrameEncoder::WorkerLoop()
 
 		{
 			std::lock_guard lock(mMutex);
+			if (resetGen != mResetGen)
+				continue;
 			if (mReady.has_value())
 				++mReplaced;
 			mReady = std::move(ready);
@@ -168,11 +173,13 @@ void CoopFrameDecoder::Submit(std::string packet, uint64_t receivedAtMs)
 void CoopFrameDecoder::Reset(uint64_t boardEpoch)
 {
 	std::lock_guard lock(mMutex);
+	++mResetGen;
 	mEpoch = boardEpoch;
 	mPending.reset();
 	mPrev.reset();
 	mCurr.reset();
 	mPendingAudio.clear();
+	mQueuedAudio.Clear();
 	mDecodeSamplesUs.Clear();
 	mReceivedCount = 0;
 	mStatsSinceMs = 0;
@@ -232,6 +239,7 @@ void CoopFrameDecoder::WorkerLoop()
 	while (true)
 	{
 		RawPacket packet;
+		uint64_t resetGen = 0;
 		{
 			std::unique_lock lock(mMutex);
 			mCv.wait(lock, [this]() { return mStop || mPending.has_value(); });
@@ -239,6 +247,7 @@ void CoopFrameDecoder::WorkerLoop()
 				return;
 			packet = std::move(*mPending);
 			mPending.reset();
+			resetGen = mResetGen;
 		}
 
 		const auto t0 = std::chrono::steady_clock::now();
@@ -254,7 +263,7 @@ void CoopFrameDecoder::WorkerLoop()
 		auto sharedDecoded = std::make_shared<const RelaySpectatorView::CoopFrame>(std::move(decoded));
 
 		std::lock_guard lock(mMutex);
-		if (mEpoch != 0 && sharedDecoded->boardEpoch != mEpoch)
+		if (resetGen != mResetGen || (mEpoch != 0 && sharedDecoded->boardEpoch != mEpoch))
 			continue;
 		if (mStatsSinceMs == 0)
 			mStatsSinceMs = packet.receivedAtMs;
@@ -276,12 +285,17 @@ void CoopFrameDecoder::WorkerLoop()
 			mPendingAudio.clear();
 		}
 
+		mQueuedAudio.ResetIfEpochChanged(sharedDecoded->boardEpoch);
 		for (const auto& ev : sharedDecoded->audio)
-			mPendingAudio.push_back(ev);
+			if (mQueuedAudio.Accept(sharedDecoded->boardEpoch, ev.eventId))
+				mPendingAudio.push_back(ev);
 		if (mPendingAudio.size() > 64)
 			mPendingAudio.erase(mPendingAudio.begin(), mPendingAudio.begin() + (mPendingAudio.size() - 64));
 
-		mPrev = mCurr;
+		if (mCurr && mCurr->boardEpoch == sharedDecoded->boardEpoch)
+			mPrev = mCurr;
+		else
+			mPrev.reset();
 		mCurr = std::move(sharedDecoded);
 	}
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <span>
 
 #include "Lawn/Board.h"
@@ -23,6 +24,17 @@ inline constexpr int GridDrawY(int column, int row, bool hasPool, bool hasRoof)
 {
     const int roofOffset = hasRoof ? (column < 5 ? (5 - column) * 20 : 0) - 10 : 0;
     return LAWN_YMIN + row * GridRowHeight(hasPool, hasRoof) + roofOffset;
+}
+
+inline constexpr bool IsLawnColumn(int x)
+{
+    return x >= LAWN_XMIN && x < LAWN_XMIN + MAX_GRID_SIZE_X * LAWN_TILE_WIDTH;
+}
+
+inline constexpr int GridRowAt(int y, int column, bool hasPool, bool hasRoof)
+{
+    const int row = (y - GridHitTopY(column, hasRoof)) / GridRowHeight(hasPool, hasRoof);
+    return std::clamp(row, 0, MAX_GRID_SIZE_Y - (hasPool && !hasRoof ? 1 : 2));
 }
 
 inline constexpr int FogPeriod = 4500; // LCM of the two fog animation periods.

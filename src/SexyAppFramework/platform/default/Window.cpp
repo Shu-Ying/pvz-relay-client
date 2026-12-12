@@ -33,16 +33,223 @@
 
 using namespace Sexy;
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+namespace
+{
+DisplayMode GetSDLDisplayMode(SDL_Window* theWindow)
+{
+	if (!(SDL_GetWindowFlags(theWindow) & SDL_WINDOW_FULLSCREEN))
+		return DisplayMode::Windowed;
+	return SDL_GetWindowFullscreenMode(theWindow) ? DisplayMode::ExclusiveFullscreen : DisplayMode::BorderlessFullscreen;
+}
+
+bool IsWindowPositionVisible(const SDL_Point& thePosition)
+{
+	int aCount = 0;
+	SDL_DisplayID* aDisplays = SDL_GetDisplays(&aCount);
+	bool aVisible = false;
+	for (int i = 0; i < aCount && !aVisible; ++i)
+	{
+		SDL_Rect aDisplayBounds{};
+		aVisible = SDL_GetDisplayBounds(aDisplays[i], &aDisplayBounds) &&
+			SDL_PointInRect(&thePosition, &aDisplayBounds);
+	}
+	SDL_free(aDisplays);
+	return aVisible;
+}
+}
+
+void SexyAppBase::SaveWindowBounds()
+{
+	SDL_Window* aWindow = mWindow.get();
+	const SDL_WindowFlags aFlags = SDL_GetWindowFlags(aWindow);
+	if (aFlags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))
+		return;
+
+	mSavedWindowBounds.maximized = (aFlags & SDL_WINDOW_MAXIMIZED) != 0;
+	if (mSavedWindowBounds.maximized && mSavedWindowBounds.valid)
+		return;
+
+	SDL_Rect aBounds{};
+	if (SDL_GetWindowPosition(aWindow, &aBounds.x, &aBounds.y) &&
+		SDL_GetWindowSize(aWindow, &aBounds.w, &aBounds.h) && aBounds.w > 0 && aBounds.h > 0)
+	{
+		mSavedWindowBounds = {true, aBounds.x, aBounds.y, aBounds.w, aBounds.h, mSavedWindowBounds.maximized};
+		if (!mRecordingDemoBuffer && !mPlayingDemoBuffer)
+		{
+			mWindowedWidth = aBounds.w;
+			mWindowedHeight = aBounds.h;
+		}
+	}
+}
+
+void SexyAppBase::RestoreWindowBounds()
+{
+	const auto& aBounds = mSavedWindowBounds;
+	if (!aBounds.valid)
+		return;
+
+	SDL_Window* aWindow = mWindow.get();
+#ifdef _WIN32
+	// SDL already restores a maximized window when leaving fullscreen.
+	// Restoring and maximizing again would expose an intermediate size.
+	if (aBounds.maximized && (SDL_GetWindowFlags(aWindow) & SDL_WINDOW_MAXIMIZED))
+		return;
+#endif
+	if (SDL_GetWindowFlags(aWindow) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))
+	{
+		if (!SDL_RestoreWindow(aWindow) || !SDL_SyncWindow(aWindow))
+		{
+			LogErrorLn("Could not restore the SDL window: {}", SDL_GetError());
+			return;
+		}
+	}
+
+	const bool aVisible = IsWindowPositionVisible({aBounds.x, aBounds.y});
+	if (!SDL_SetWindowSize(aWindow, aBounds.w, aBounds.h))
+		LogErrorLn("Could not restore the SDL window size: {}", SDL_GetError());
+	if (!SDL_SetWindowPosition(aWindow, aVisible ? aBounds.x : SDL_WINDOWPOS_CENTERED,
+		aVisible ? aBounds.y : SDL_WINDOWPOS_CENTERED))
+		LogErrorLn("Could not restore the SDL window position: {}", SDL_GetError());
+	if (aBounds.maximized && (!SDL_SyncWindow(aWindow) || !SDL_MaximizeWindow(aWindow)))
+		LogErrorLn("Could not maximize the SDL window: {}", SDL_GetError());
+}
+
+bool SexyAppBase::ApplyDisplayMode(DisplayMode theMode)
+{
+	SDL_Window* aWindow = mWindow.get();
+	SDL_ClearError();
+	if (theMode == DisplayMode::ExclusiveFullscreen)
+	{
+		SDL_DisplayID aDisplay = SDL_GetDisplayForWindow(aWindow);
+		if (!aDisplay)
+			aDisplay = SDL_GetPrimaryDisplay();
+		const SDL_DisplayMode* aDesktop = SDL_GetDesktopDisplayMode(aDisplay);
+		SDL_DisplayMode aClosest{};
+		if (!aDesktop || !SDL_GetClosestFullscreenDisplayMode(aDisplay, aDesktop->w, aDesktop->h,
+			aDesktop->refresh_rate, true, &aClosest))
+			return false;
+		if (aClosest.w != aDesktop->w || aClosest.h != aDesktop->h || aClosest.pixel_density < aDesktop->pixel_density)
+			return SDL_SetError("No exclusive fullscreen mode at the desktop resolution");
+		if (!SDL_SetWindowFullscreenMode(aWindow, &aClosest))
+			return false;
+	}
+	else if (theMode == DisplayMode::BorderlessFullscreen && !SDL_SetWindowFullscreenMode(aWindow, nullptr))
+	{
+		return false;
+	}
+
+	// SDL queues fullscreen requests while hidden and applies them when the window is shown.
+	if (!SDL_SetWindowFullscreen(aWindow, theMode != DisplayMode::Windowed) ||
+		((SDL_GetWindowFlags(aWindow) & SDL_WINDOW_HIDDEN) && !SDL_ShowWindow(aWindow)) ||
+		!SDL_SyncWindow(aWindow))
+		return false;
+
+	if (GetSDLDisplayMode(aWindow) != theMode)
+	{
+		if (*SDL_GetError() == '\0')
+			SDL_SetError("The window system did not apply the requested display mode");
+		return false;
+	}
+	return true;
+}
+
+void SexyAppBase::SetDisplayMode(DisplayMode theMode)
+{
+	if (!mWindow || (mForceFullscreen && theMode == DisplayMode::Windowed && mInitialized))
+		return;
+
+	const bool aStarting = (SDL_GetWindowFlags(mWindow.get()) & SDL_WINDOW_HIDDEN) != 0;
+	if (mForceFullscreen && theMode == DisplayMode::Windowed)
+		theMode = mLastFullscreenMode;
+	const DisplayMode aPreviousMode = GetSDLDisplayMode(mWindow.get());
+	if (!aStarting && theMode == mDisplayMode && theMode == aPreviousMode)
+		return;
+
+	if (aPreviousMode == DisplayMode::Windowed)
+		SaveWindowBounds();
+
+	if (!ApplyDisplayMode(theMode))
+	{
+		LogErrorLn("Could not set SDL display mode {}: {}", static_cast<int>(theMode), SDL_GetError());
+		if (theMode == DisplayMode::ExclusiveFullscreen && !ApplyDisplayMode(DisplayMode::BorderlessFullscreen))
+			LogErrorLn("Could not fall back to borderless fullscreen: {}", SDL_GetError());
+		if (SDL_GetWindowFlags(mWindow.get()) & SDL_WINDOW_HIDDEN)
+		{
+			if (!ApplyDisplayMode(DisplayMode::Windowed))
+				LogErrorLn("Could not show the SDL window: {}", SDL_GetError());
+		}
+	}
+
+	const DisplayMode anActualMode = GetSDLDisplayMode(mWindow.get());
+	if (anActualMode == DisplayMode::Windowed && aPreviousMode != DisplayMode::Windowed)
+		RestoreWindowBounds();
+	const bool aStartupFallback = aStarting && anActualMode != mDisplayMode && !mForceFullscreen;
+	CommitDisplayMode(anActualMode);
+	if (aStartupFallback && !mRecordingDemoBuffer && !mPlayingDemoBuffer)
+		SaveDisplayMode();
+}
+
+void SexyAppBase::CommitDisplayMode(DisplayMode theMode)
+{
+	mDisplayMode = theMode;
+	mIsWindowed = mDisplayMode == DisplayMode::Windowed;
+	if (!mIsWindowed)
+		mLastFullscreenMode = mDisplayMode;
+	DisplayModeChanged();
+#ifdef _WIN32
+	// Present at the new size before saving settings or waiting for queued resize events.
+	if (mInitialized && mGLInterface && !mIsDrawing && !mShutdown &&
+		!(SDL_GetWindowFlags(mWindow.get()) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)))
+	{
+		mGLInterface->UpdateViewport();
+		mWidgetManager->Resize(mScreenBounds, mGLInterface->mPresentationRect);
+		mWidgetManager->MarkAllDirty();
+		mNextDrawTick = SDL_GetTicks();
+		DrawDirtyStuff();
+	}
+#endif
+	if (mInitialized && !mRecordingDemoBuffer && !mPlayingDemoBuffer)
+		SaveDisplayMode();
+}
+
+void SexyAppBase::SyncDisplayMode()
+{
+	SDL_Window* aWindow = mWindow.get();
+	if (SDL_GetWindowFlags(aWindow) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))
+		return;
+
+	const DisplayMode anActualMode = GetSDLDisplayMode(aWindow);
+	if (anActualMode != mDisplayMode)
+	{
+		if (anActualMode == DisplayMode::Windowed)
+			RestoreWindowBounds();
+		CommitDisplayMode(anActualMode);
+	}
+}
+#endif
+
 void SexyAppBase::MakeWindow()
 {
 	if (mWindow)
 	{
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		SetDisplayMode(mDisplayMode);
+#else
 		SDL_SetWindowFullscreen(mWindow.get(), !mIsWindowed);
+#endif
 	}
 	else
 	{
 		// For Wayland's icon support on the game window
 		SDL_SetHint(SDL_HINT_APP_ID, "io.github.wszqkzqk.pvz-portable");
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "auto");
+#ifdef _WIN32
+		// SDL's Win32 backend reads this at creation to avoid SWP_NOCOPYBITS on resize.
+		SDL_SetHint("SDL_WINDOW_RETAIN_CONTENT", "1");
+#endif
+#endif
 
 #if (defined(__ANDROID__) && !defined(__TERMUX__)) || defined(__IPHONEOS__)
 		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -55,7 +262,13 @@ void SexyAppBase::MakeWindow()
 		}
 
 		SDL_WindowFlags winFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE
-			| SDL_WINDOW_HIGH_PIXEL_DENSITY | (!mIsWindowed ? SDL_WINDOW_FULLSCREEN : 0);
+			| SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		winFlags |= SDL_WINDOW_HIDDEN;
+#else
+		if (!mIsWindowed)
+			winFlags |= SDL_WINDOW_FULLSCREEN;
+#endif
 
 		int aWindowWidth = mWidth;
 		int aWindowHeight = mHeight;
@@ -73,7 +286,11 @@ void SexyAppBase::MakeWindow()
 			}
 		}
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		else
+#else
 		else if (mIsWindowed)
+#endif
 		{
 			aWindowWidth = 1280;
 			aWindowHeight = 720;
@@ -160,6 +377,9 @@ void SexyAppBase::MakeWindow()
 
 		mWindow = std::move(window);
 		mContext = std::move(context);
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		SetDisplayMode(mDisplayMode);
+#endif
 	}
 
 	if (mGLInterface == nullptr)

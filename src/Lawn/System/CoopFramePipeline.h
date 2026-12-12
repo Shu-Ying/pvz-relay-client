@@ -95,6 +95,7 @@ private:
 	bool mStop = false;
 	std::optional<RelaySpectatorView::CoopRawFrame> mPending;
 	std::optional<EncodedFrame> mReady;
+	uint64_t mResetGen = 0;
 	uint32_t mReplaced = 0;
 	std::thread mThread;
 };
@@ -132,6 +133,7 @@ private:
 	std::condition_variable mCv;
 	bool mStop = false;
 	uint64_t mEpoch = 0;
+	uint64_t mResetGen = 0;
 	std::optional<RawPacket> mPending;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mPrev;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mCurr;
@@ -141,5 +143,6 @@ private:
 	uint32_t mReceivedCount = 0;
 	uint64_t mStatsSinceMs = 0;
 	std::vector<RelayCoopFrame::AudioEvent> mPendingAudio;
+	RelayCoopFrame::AudioEpochTracker mQueuedAudio;
 	std::thread mThread;
 };

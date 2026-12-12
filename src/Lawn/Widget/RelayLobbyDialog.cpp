@@ -37,10 +37,13 @@ constexpr int NextButtonId = 1124;
 constexpr int SeatActionButtonId = 1125;
 constexpr int OtherSeatActionButtonId = 1126;
 constexpr int ProfileButtonId = 1127;
+constexpr int WatchButtonId = 1128;
 constexpr int FirstRoomRowId = 1130;
 constexpr int FirstSeatButtonId = 1140;
 constexpr int FirstCoopAvatarButtonId = 1160;
+constexpr int FirstObserverButtonId = 1170;
 constexpr int LanPanelHeight = 277;
+constexpr int ObserverRowsHeight = 38;
 constexpr Color ErrorColor(255, 175, 146);
 
 #endif
@@ -144,6 +147,7 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	mDirectButton = MakeButton(DirectButtonId, this, mApp->GetString("RELAY_DIRECT_CONNECT", "Direct Connect"));
 	mJoinButton = MakeButton(JoinButtonId, this, mApp->GetString("RELAY_ROOM_JOIN", "Join Room"));
+	mWatchButton = MakeButton(WatchButtonId, this, mApp->GetString("RELAY_ROOM_WATCH_JOIN", "Spectate"));
 	mPreviousButton = MakeButton(PreviousButtonId, this, mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"));
 	mNextButton = MakeButton(NextButtonId, this, mApp->GetString("RELAY_ROOMS_NEXT", "Next"));
 	mProfileButton = MakeButton(ProfileButtonId, this, mApp->GetString("RELAY_ROOM_VIEW_PROFILE", "View Profile"));
@@ -157,6 +161,8 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	mBrowseModeButton = MakeButton(BrowseModeButtonId, this, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"));
 #endif
 	mOnlineServer = RelayOnline::Selected();
+	mPreferredOfficial = mOnlineServer.id;
+	RelayOnline::RefreshDirectory();
 #endif
 	for (int i = 0; i < RoomRowCount; ++i)
 	{
@@ -169,6 +175,11 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 		mSeatButtons[i]->mBtnNoDraw = true;
 		mCoopAvatarButtons[i] = MakeButton(FirstCoopAvatarButtonId + i, this, "");
 		mCoopAvatarButtons[i]->mBtnNoDraw = true;
+	}
+	for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
+	{
+		mObserverButtons[i] = MakeButton(FirstObserverButtonId + i, this, "");
+		mObserverButtons[i]->mBtnNoDraw = true;
 	}
 #endif
 	mAvatarButton = MakeButton(AvatarButtonId, this, mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"));
@@ -186,7 +197,7 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	mLawnYesButton->SetLabel(mApp->GetString("RELAY_SOLO_ADVENTURE", "Solo Adventure"));
 	mLawnNoButton->SetLabel(mApp->GetString("RELAY_LOBBY_BACK", "Back"));
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-	CalcSize(560 - mHeaderFont->StringWidth(mDialogHeader), 326);
+	CalcSize(560 - mHeaderFont->StringWidth(mDialogHeader), 326 + ObserverRowsHeight);
 	UpdateRoomControls();
 #else
 	CalcSize(405, 220);
@@ -211,7 +222,9 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 		AddWidget(aSeat.get());
 	for (const auto& avatar : mCoopAvatarButtons)
 		AddWidget(avatar.get());
-	for (auto* aButton : {mJoinButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
+	for (const auto& observer : mObserverButtons)
+		AddWidget(observer.get());
+	for (auto* aButton : {mJoinButton.get(), mWatchButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
 		AddWidget(aButton);
 #endif
 #ifdef PVZ_RELAY_ONLINE
@@ -229,10 +242,12 @@ void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 			RemoveWidget(aButton);
 #endif
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-	for (auto* aButton : {mJoinButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
+	for (auto* aButton : {mJoinButton.get(), mWatchButton.get(), mPreviousButton.get(), mNextButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
 		RemoveWidget(aButton);
 	for (const auto& avatar : mCoopAvatarButtons)
 		RemoveWidget(avatar.get());
+	for (const auto& observer : mObserverButtons)
+		RemoveWidget(observer.get());
 	for (const auto& aSeat : mSeatButtons)
 		RemoveWidget(aSeat.get());
 	for (const auto& aRow : mRoomRows)
@@ -259,6 +274,7 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	const int anActionWidth = (aWidth - 3 * 8) / 4;
 	mRoomButton->Resize(aLeft, anActionY, anActionWidth, aButtonHeight);
 	mJoinButton->Resize(aLeft + anActionWidth + 8, anActionY, anActionWidth, aButtonHeight);
+	mWatchButton->Resize(aLeft, aTop + 276, anActionWidth, aButtonHeight);
 	mDirectButton->Resize(aLeft + 2 * (anActionWidth + 8), anActionY, anActionWidth, aButtonHeight);
 	const int anAvatarY = WaitingRoom() ? aTop + std::min(4, AvatarChoiceTop - aButtonHeight) : anActionY;
 	mAvatarButton->Resize(aLeft + 3 * (anActionWidth + 8), anAvatarY, anActionWidth, aButtonHeight);
@@ -288,6 +304,8 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		mSeatButtons[i]->Resize(x, y, aSeatWidth, 67);
 		mCoopAvatarButtons[i]->Resize(x + 5, y + 2, 38, 38);
 	}
+	for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
+		mObserverButtons[i]->Resize(mSeatButtons[i]->mX, aTop + 189, aSeatWidth, 34);
 #else
 	constexpr int ButtonGap = 12;
 	const int aButtonCount = mDirectButton ? 3 : 2;
@@ -312,7 +330,9 @@ void RelayLobbyDialog::Draw(Graphics* g)
 {
 	LawnDialog::Draw(g);
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20, LanPanelHeight);
+	const auto* room = WaitingRoom();
+	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
+		LanPanelHeight + (!room || room->observerSeatsAvailable ? ObserverRowsHeight : 0));
 	DrawRoomPanel(g, aPanel, Color(73, 48, 32));
 	if (mAvatarPickerOpen)
 	{
@@ -421,26 +441,22 @@ void RelayLobbyDialog::Update()
 
 	const auto aTime = SDL_GetTicks();
 #ifdef PVZ_RELAY_ONLINE
-	if (mBrowseOnline && !mApp->mRelay && !mOnlineServer.address.empty())
-	{
-		RelayOnline::Health aHealth;
-		if (mOnlineHealthProbe && mOnlineHealthProbe->Poll(aHealth))
-		{
-			mOnlineProtocol = aHealth.error.empty() ? aHealth.protocolVersion : 0;
-			mOnlineHealthProbe.reset();
-			mNextOnlineHealthCheck = aTime + 5000;
-			mLastDiscovery = 0;
-		}
-		if (!mOnlineHealthProbe && aTime >= mNextOnlineHealthCheck &&
-			RelayOnline::EnsureLocalPermission(mOnlineServer.address, false) == RelayOnline::LocalPermission::Granted)
-			mOnlineHealthProbe = std::make_unique<RelayOnline::Probe>(mOnlineServer);
-	}
+	if (mBrowseOnline && !mApp->mRelay)
+		UpdateOnlineDiscovery(aTime);
 #endif
 	if (!mApp->mRelay && !mAvatarPickerOpen && (!mLastDiscovery || aTime - mLastDiscovery >= 300))
 	{
 		mLastDiscovery = aTime;
 #ifdef PVZ_RELAY_ONLINE
-		if (IsOnlineProtocolIncompatible())
+		if (mBrowseOnline && (mOnlineServer.address.empty() || IsOnlineHealthBlocked()))
+		{
+			mRooms.clear();
+			mPublicUnavailable = true;
+			mPublicError = !mOnlineHealthError.empty() ? mOnlineHealthError
+				: RelayOnline::DirectoryPending() ? "FETCHING_OFFICIAL_LIST"
+				: mOnlineServer.address.empty() ? "OFFICIAL_LIST_UNAVAILABLE" : "CHECKING_SERVER";
+		}
+		else if (IsOnlineProtocolIncompatible())
 		{
 			mRooms.clear();
 			mPublicUnavailable = true;
@@ -448,7 +464,7 @@ void RelayLobbyDialog::Update()
 		}
 		else
 		{
-			const auto aPermission = mBrowseOnline ? RelayOnline::EnsureLocalPermission(mOnlineServer.address, false)
+			const auto aPermission = mBrowseOnline ? RelayOnline::EnsureLocalPermission(mOnlineServer, false)
 				: RelayOnline::LocalPermission::Granted;
 			if (aPermission != RelayOnline::LocalPermission::Granted)
 			{
@@ -458,7 +474,22 @@ void RelayLobbyDialog::Update()
 			}
 			else
 			{
-				mRooms = RelayClient::DiscoverRooms(mPublicUnavailable, &mPublicError, mBrowseOnline);
+				bool completed = false;
+				mRooms = RelayClient::DiscoverRooms(mPublicUnavailable, &mPublicError, mBrowseOnline, &completed);
+				if (completed && mOnlineServer.IsOfficial())
+				{
+					// Count completed WebSocket requests, not polls of the cached result.
+					const bool transportFailure = mPublicError == "UNAVAILABLE" || mPublicError == "TIMEOUT" ||
+						mPublicError == "TLS" || mPublicError == "SERVER_RETIRED";
+					mRoomListFailures = transportFailure ? mRoomListFailures + 1 : 0;
+					if (mRoomListFailures >= 2 || mPublicError == "SERVER_RETIRED")
+					{
+						mOfficialHealthy = false;
+						mOnlineHealthProbe.reset();
+						mOnlineHealthError = mPublicError;
+						mNextOnlineHealthCheck = aTime + 15000;
+					}
+				}
 				std::erase_if(mRooms, [this](const auto& theRoom) { return theRoom.crossNetwork != mBrowseOnline; });
 			}
 		}
@@ -514,11 +545,155 @@ void RelayLobbyDialog::CancelRoomConnection()
 }
 
 #ifdef PVZ_RELAY_ONLINE
+std::string_view RelayLobbyDialog::OnlineConnectionError(std::string_view theAddress) const
+{
+	if (theAddress != mOnlineServer.address)
+		return "OFFICIAL_NODE_MISSING";
+	if (IsOnlineHealthBlocked())
+		return mOnlineHealthError.empty() ? std::string_view{"CHECKING_SERVER"} : mOnlineHealthError;
+	if (IsOnlineProtocolIncompatible())
+		return "VERSION";
+	return {};
+}
+
+void RelayLobbyDialog::RefreshOnlineServers()
+{
+	mApp->mRelayLobbyNotice.clear();
+	RelayOnline::RefreshDirectory();
+	if (!mOnlineServer.IsOfficial() && !mOnlineServer.address.empty())
+		mNextOnlineHealthCheck = 0;
+	mLastDiscovery = 0;
+}
+
+void RelayLobbyDialog::PrepareOfficialCandidates()
+{
+	mOfficialCandidates = RelayOnline::OfficialServers();
+	const auto preferred = std::ranges::find(mOfficialCandidates, mPreferredOfficial, &RelayOnline::Server::id);
+	if (preferred != mOfficialCandidates.end())
+		std::rotate(mOfficialCandidates.begin(), preferred, preferred + 1);
+	mNextOfficialCandidate = 0;
+	mOnlineHealthProbe.reset();
+	mOnlineProtocol = 0;
+	mOfficialHealthy = false;
+	mOnlineHealthError.clear();
+	mNextOnlineHealthCheck = 0;
+	mLastDiscovery = 0;
+	if (!NextOfficialCandidate())
+	{
+		mOnlineServer = {};
+		RelayOnline::Select(mOnlineServer);
+	}
+}
+
+bool RelayLobbyDialog::NextOfficialCandidate()
+{
+	if (mNextOfficialCandidate >= mOfficialCandidates.size())
+		return false;
+	auto candidate = mOfficialCandidates[mNextOfficialCandidate++];
+	if (candidate.id == mOnlineServer.id && candidate.address == mOnlineServer.address &&
+		candidate.wsAddress == mOnlineServer.wsAddress)
+		candidate.password = mOnlineServer.password;
+	mRoomListFailures = 0;
+	mOnlineServer = std::move(candidate);
+	RelayOnline::Select(mOnlineServer);
+	RelayOnline::EnsureLocalPermission(mOnlineServer, true);
+	return true;
+}
+
+bool RelayLobbyDialog::IsOnlineHealthBlocked() const
+{
+	return mBrowseOnline && mOnlineServer.IsOfficial() && !mOfficialHealthy;
+}
+
+void RelayLobbyDialog::UpdateOnlineDiscovery(std::uint64_t theTime)
+{
+	const bool dialogOpen = mApp->GetDialog(DIALOG_RELAY) != nullptr;
+	if (!dialogOpen && mDirectoryVersion != RelayOnline::DirectoryVersion())
+	{
+		mDirectoryVersion = RelayOnline::DirectoryVersion();
+		if (mOnlineServer.IsOfficial() || mOnlineServer.address.empty())
+			PrepareOfficialCandidates();
+	}
+	if (mOnlineServer.address.empty())
+		return;
+
+	RelayOnline::Health health;
+	if (mOnlineHealthProbe && mOnlineHealthProbe->Poll(health))
+	{
+		mOnlineHealthProbe.reset();
+		mNextOnlineHealthCheck = theTime + 5000;
+		mLastDiscovery = 0;
+		mOnlineProtocol = health.error.empty() ? health.protocolVersion : 0;
+		if (health.error.empty() && mApp->mRelayLobbyNotice == RelayServerError(*mApp, "SERVER_RETIRED"))
+			mApp->mRelayLobbyNotice.clear();
+		if (mOnlineServer.IsOfficial())
+		{
+			if (health.error.empty() && IsOnlineProtocolIncompatible())
+				health.error = "VERSION";
+			mOfficialHealthy = health.error.empty();
+			mOnlineHealthError = std::move(health.error);
+			if (!mOfficialHealthy)
+			{
+				if (!dialogOpen && NextOfficialCandidate())
+				{
+					mOnlineHealthError.clear();
+					mOnlineProtocol = 0;
+					mNextOnlineHealthCheck = 0;
+				}
+				else
+					mNextOnlineHealthCheck = theTime + 15000;
+			}
+		}
+	}
+	if (!dialogOpen && mOnlineServer.IsOfficial() && !mOfficialHealthy && !mOnlineHealthError.empty())
+	{
+		if (NextOfficialCandidate())
+		{
+			mOnlineHealthError.clear();
+			mOnlineProtocol = 0;
+			mNextOnlineHealthCheck = 0;
+			mLastDiscovery = 0;
+		}
+		else if (theTime >= mNextOnlineHealthCheck && !mOfficialCandidates.empty())
+		{
+			mNextOfficialCandidate = 0;
+			if (NextOfficialCandidate())
+			{
+				mOnlineHealthError.clear();
+				mOnlineProtocol = 0;
+				mNextOnlineHealthCheck = 0;
+				mLastDiscovery = 0;
+			}
+		}
+	}
+	if (mOnlineHealthProbe || theTime < mNextOnlineHealthCheck ||
+		(mOnlineServer.IsOfficial() && !mOnlineHealthError.empty()))
+		return;
+	const auto permission = RelayOnline::EnsureLocalPermission(mOnlineServer, false);
+	if (permission == RelayOnline::LocalPermission::Granted)
+		mOnlineHealthProbe = std::make_unique<RelayOnline::Probe>(mOnlineServer);
+	else if (permission == RelayOnline::LocalPermission::Denied && mOnlineServer.IsOfficial())
+	{
+		mOfficialHealthy = false;
+		if (!dialogOpen && NextOfficialCandidate())
+			mOnlineHealthError.clear();
+		else
+		{
+			mOnlineHealthError = "LOCAL_PERMISSION";
+			mNextOnlineHealthCheck = theTime + 15000;
+		}
+		mLastDiscovery = 0;
+	}
+}
+
 void RelayLobbyDialog::SelectOnlineServer(const RelayOnline::Server& theServer)
 {
 	mOnlineServer = theServer;
+	mPreferredOfficial = theServer.id;
 	RelayOnline::Select(mOnlineServer);
 	SetOnlineBrowsing(true);
+	if (mOnlineServer.IsOfficial() || mOnlineServer.address.empty())
+		PrepareOfficialCandidates();
 }
 
 void RelayLobbyDialog::JoinInvitation(const RelayOnline::Server& theServer, const std::string& theRoom)
@@ -530,7 +705,14 @@ void RelayLobbyDialog::JoinInvitation(const RelayOnline::Server& theServer, cons
 	aListing.id = theRoom;
 	aListing.crossNetwork = true;
 	aListing.locked = true;
-	SelectOnlineServer(theServer);
+	if (theServer.IsOfficial() && mBrowseOnline && mOfficialHealthy && theServer.id == mOnlineServer.id &&
+		theServer.address == mOnlineServer.address && theServer.wsAddress == mOnlineServer.wsAddress)
+	{
+		mOnlineServer.password = theServer.password;
+		RelayOnline::Select(mOnlineServer);
+	}
+	else
+		SelectOnlineServer(theServer);
 	mApp->KillDialog(DIALOG_RELAY);
 	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Invitation, &aListing);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
@@ -540,12 +722,15 @@ void RelayLobbyDialog::JoinInvitation(const RelayOnline::Server& theServer, cons
 
 void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 {
+	mRoomListFailures = 0;
 	mBrowseOnline = theOnline;
 	mOnlineHealthProbe.reset();
 	mOnlineProtocol = 0;
+	mOnlineHealthError.clear();
+	mOfficialHealthy = false;
 	mNextOnlineHealthCheck = 0;
 	if (mBrowseOnline && !mOnlineServer.address.empty())
-		RelayOnline::EnsureLocalPermission(mOnlineServer.address, true);
+		RelayOnline::EnsureLocalPermission(mOnlineServer, true);
 	mLastDiscovery = 0;
 	mRoomPage = 0;
 	mRooms.clear();
@@ -584,12 +769,12 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 	auto aHint = mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
 	if (mBrowseOnline)
 	{
-		aHeading = mOnlineServer.address.empty()
+		const auto aServerName = mOnlineServer.Label();
+		aHeading = aServerName.empty()
 			? mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms")
-			: std::vformat(mApp->GetString("RELAY_ONLINE_ACTIVE_SERVER", "Server {}"), std::make_format_args(mOnlineServer.address));
+			: std::vformat(mApp->GetString("RELAY_ONLINE_ACTIVE_SERVER", "Server {}"), std::make_format_args(aServerName));
 		aHint = mOnlineServer.address.empty()
-			? mApp->GetString("RELAY_ONLINE_NO_SERVER", "Choose a server to find or create rooms.")
-			: mApp->GetString("RELAY_ONLINE_ROOM_HINT", "Create a room or join from an invitation.");
+			? std::string{} : mApp->GetString("RELAY_ONLINE_ROOM_HINT", "Create a room or join from an invitation.");
 	}
 	const int aHeadingRight = mBrowseModeButton ? mBrowseModeButton->mX - 8 : thePanel.mX + thePanel.mWidth - 13;
 	DrawClippedLine(g, aHeading, FONT_DWARVENTODCRAFT15, Parchment, aLeft, thePanel.mY + 20, aHeadingRight - aLeft);
@@ -672,7 +857,12 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		else if (mBrowseOnline && mPublicUnavailable && mPublicError != "NO_SERVER" && !mPublicError.empty())
 		{
 			aNotice = RelayServerError(*mApp, mPublicError);
-			isError = mPublicError != "LOCAL_PERMISSION_PENDING" && mPublicError != "CHECKING_SERVER";
+			isError = mPublicError != "LOCAL_PERMISSION_PENDING" && mPublicError != "CHECKING_SERVER" &&
+				mPublicError != "FETCHING_OFFICIAL_LIST";
+			const auto aName = mOnlineServer.Label();
+			if (isError && !aName.empty())
+				aNotice = std::vformat(mApp->GetString("RELAY_ONLINE_NODE_FAILURE", "{}: {}"),
+					std::make_format_args(aName, aNotice));
 		}
 #else
 
@@ -681,7 +871,7 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 #ifdef PVZ_RELAY_ONLINE
 	if (mBrowseOnline)
 	{
-		if (RelayUsesPlaintext(mOnlineServer.address) && !mOnlineServer.password.empty())
+		if (RelayUsesPlaintext(mOnlineServer.WebSocketBase()) && !mOnlineServer.password.empty())
 			DrawClippedLine(g, mApp->GetString("RELAY_ONLINE_PLAINTEXT_SERVER_PASSWORD", "Your server password will be sent unencrypted."),
 				FONT_BRIANNETOD12, ErrorColor, aLeft, thePanel.mY + 250, mInviteButton->mX - 13 - aLeft);
 		DrawClippedLine(g, aNotice, FONT_BRIANNETOD12, isError ? ErrorColor : Gold, aLeft,
@@ -720,7 +910,7 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	auto aDetails = std::format("{}/{}   {}   {}", theRoom.members.size(), theRoom.capacity, aDifficulty, aLocked);
 #ifdef PVZ_RELAY_ONLINE
 	if (isOnline)
-		aDetails += std::format("   {}", theRoom.serverAddress);
+		aDetails += std::format("   {}", mOnlineServer.Label());
 	else
 #endif
 		aDetails += std::format("   {} {}", aPort, theRoom.port);
@@ -728,6 +918,27 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		thePanel.mX + thePanel.mWidth - 13 - aLeft);
 	for (int i = 0; i < theRoom.capacity && i < MaxSeats; ++i)
 		DrawRoomSeat(g, theRoom, *mSeatButtons[i], i + 1);
+	const int observerOffset = theRoom.observerSeatsAvailable ? ObserverRowsHeight : 0;
+	if (theRoom.observerSeatsAvailable)
+	{
+		for (int i = 0; i < static_cast<int>(theRoom.observers.size()); ++i)
+		{
+			auto& button = *mObserverButtons[i];
+			const auto& observer = theRoom.observers[i];
+			const Rect tile(button.mX, button.mY, button.mWidth, button.mHeight);
+			const int number = i + 1;
+			const auto title = std::vformat(mApp->GetString("RELAY_ROOM_WATCH_SEAT", "Spectator {}"), std::make_format_args(number));
+			if (!button.mDisabled)
+			{
+				DrawStoneButton(g, tile.mX, tile.mY, tile.mWidth, tile.mHeight, button.IsButtonDown(), button.mIsOver, title);
+				continue;
+			}
+			DrawRoomPanel(g, tile, theRoom.observerSeat == i + 1 ? Color(75, 84, 43) : Color(60, 43, 31));
+			const auto label = observer.id ? PlayerName(*mApp, observer) : mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty");
+			DrawClippedLine(g, title + "  " + label, FONT_BRIANNETOD16, observer.online ? Parchment : Gold,
+				tile.mX + 9, tile.mY + 23, tile.mWidth - 18);
+		}
+	}
 
 	std::string aPrompt;
 	if (mLeavingRoom)
@@ -745,11 +956,20 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_COOP_RECEIVED", "{} invites you to share a seat."),
 				std::make_format_args(name));
 		}
+		else if (const auto observer = std::ranges::find(theRoom.observers, theRoom.coopIncoming, &RelayClient::RoomMember::id);
+			observer != theRoom.observers.end())
+		{
+			const auto name = PlayerName(*mApp, *observer);
+			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_WATCH_REQUESTED", "{} asks to join your seat as 2P."),
+				std::make_format_args(name));
+		}
 	}
 	else if (theRoom.coopOutgoing)
 		aPrompt = mApp->GetString("RELAY_ROOM_COOP_SENT", "Waiting for your co-op partner...");
 	else if (theRoom.coopRole == RelayCoop::Role::P2)
 		aPrompt = mApp->GetString("RELAY_ROOM_COOP_GUEST_WAIT", "Your 1P partner controls this seat.");
+	else if (theRoom.observerSeat)
+		aPrompt = mApp->GetString("RELAY_ROOM_WATCH_WAIT", "Spectating. The lawn opens when the match starts.");
 	else if (mConfirmKick)
 		aPrompt = mApp->GetString("RELAY_ROOM_KICK_CONFIRM", "Remove this player from the room?");
 	else if (theRoom.swapFrom == theRoom.self && theRoom.swapTo)
@@ -777,24 +997,25 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	{
 		const int aPromptWidth = FONT_BRIANNETOD16->StringWidth(aPrompt);
 		const int aTextLeft = std::max(aLeft, aCenter - aPromptWidth / 2);
-		DrawClippedLine(g, aPrompt, FONT_BRIANNETOD16, Gold, aTextLeft, thePanel.mY + 243, aCenter + thePanel.mWidth / 2 - 13 - aTextLeft);
+		DrawClippedLine(g, aPrompt, FONT_BRIANNETOD16, Gold, aTextLeft, thePanel.mY + 243 + observerOffset, aCenter + thePanel.mWidth / 2 - 13 - aTextLeft);
 	}
 	const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
 	if (aNotice.empty() && theRoom.phase == 'W' && !mLeavingRoom && mApp->mRelay->IsRoomConnected() &&
 		std::ranges::any_of(theRoom.members, [&](const auto& member) { return CanInviteCoop(theRoom, &member); }))
 	{
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_COOP_HINT", "Select a portrait to invite a co-op partner."),
-			aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+		PvzpDrawString(g, theRoom.observerSeat ? mApp->GetString("RELAY_ROOM_WATCH_HINT", "Select a player to request co-op.")
+			: mApp->GetString("RELAY_ROOM_COOP_HINT", "Select a portrait to invite a co-op partner."),
+			aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
 	}
-	else if (aNotice.empty() && theRoom.phase == 'W' && !mLeavingRoom && !mConfirmKick && !mInspectedSeat &&
+	else if (aNotice.empty() && !theRoom.observerSeat && theRoom.phase == 'W' && !mLeavingRoom && !mConfirmKick && !mInspectedSeat &&
 		!theRoom.swapFrom && theRoom.coopRole != RelayCoop::Role::P2 && mApp->mRelay->IsRoomConnected() &&
 		std::ranges::any_of(theRoom.members, [&](const auto& member) { return member.seat != theRoom.self && member.online; }))
 	{
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_SWAP_HINT", "Select a teammate's seat to request a swap."),
-			aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+			aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
 	}
 	else
-		PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 264, FONT_BRIANNETOD12, ErrorColor, DS_ALIGN_CENTER);
+		PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, ErrorColor, DS_ALIGN_CENTER);
 }
 
 void RelayLobbyDialog::DrawMemberProfile(Graphics* g, const Rect& thePanel, const RelayClient::RoomMember& theMember)
@@ -936,6 +1157,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool isViewingProfile = hasSelection && mShowingProfile;
 	const int aOffset = mRoomPage * RoomRowCount;
 	const bool isInRoom = aRoom != nullptr;
+	const bool isObserver = isInRoom && aRoom->observerSeat != 0;
 	const bool isPartner = isInRoom && aRoom->coopRole == RelayCoop::Role::P2;
 	const bool isHost = isInRoom && !isPartner && aRoom->self == aRoom->host;
 	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
@@ -943,11 +1165,14 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool canJoin = aListing && !aListing->started && aListing->occupied < aListing->capacity;
 	const bool isLoading = mApp->mRelay && !isInRoom;
 	const bool hasPages = static_cast<int>(mRooms.size()) > RoomRowCount;
-	const int anAvatarY = isInRoom ? GetTop() + std::min(4, AvatarChoiceTop - mAvatarButton->mHeight) : mOtherSeatActionButton->mY;
+	const int actionY = GetTop() + 193 + (isInRoom && aRoom->observerSeatsAvailable ? ObserverRowsHeight : 0);
+	for (auto* button : {mRoomButton.get(), mProfileButton.get(), mSeatActionButton.get(), mOtherSeatActionButton.get()})
+		button->Move(button->mX, actionY);
+	const int anAvatarY = isInRoom ? GetTop() + std::min(4, AvatarChoiceTop - mAvatarButton->mHeight) : actionY;
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
-	const bool onlineBlocked = IsOnlineProtocolIncompatible();
+	const bool onlineBlocked = IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked();
 	const bool canCreate = !mBrowseOnline || (!mOnlineServer.address.empty() && !onlineBlocked);
 	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, (isBrowsing && canCreate) || isConnected);
 	ShowButton(*mDirectButton, !mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
@@ -963,6 +1188,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	ShowButton(*mDirectButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
 #endif
 	ShowButton(*mJoinButton, !isInRoom && !mAvatarPickerOpen, isBrowsing && canJoin && !onlineBlocked);
+	ShowButton(*mWatchButton, isBrowsing && aListing, !onlineBlocked);
 	ShowButton(*mAvatarButton, !isViewingProfile, mAvatarPickerOpen || (isInRoom ? isConnected : !isLoading));
 	ShowButton(*mPreviousButton, isBrowsing && hasPages, mRoomPage > 0);
 	ShowButton(*mNextButton, isBrowsing && hasPages, aOffset + RoomRowCount < static_cast<int>(mRooms.size()));
@@ -975,6 +1201,14 @@ void RelayLobbyDialog::UpdateRoomControls()
 		const bool canInvite = isConnected && !isViewingProfile && !mAvatarPickerOpen && !mConfirmKick &&
 			CanInviteCoop(*aRoom, SeatMember(*aRoom, i + 1));
 		ShowButton(*mCoopAvatarButtons[i], canInvite, canInvite);
+	}
+	const auto* aSelf = isInRoom ? SeatMember(*aRoom, aRoom->self) : nullptr;
+	for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
+	{
+		const bool show = isInRoom && aRoom->observerSeatsAvailable && !isViewingProfile && !mAvatarPickerOpen;
+		const bool canMove = show && isConnected && aSelf && !isHost && !isPartner && !aSelf->ready &&
+			!aSelf->coopPartner && !aRoom->observers[i].id;
+		ShowButton(*mObserverButtons[i], show, canMove);
 	}
 	ShowButton(*mProfileButton, hasSelection && !isViewingProfile && !mConfirmKick && !mAvatarPickerOpen, isConnected);
 	if (isViewingProfile || mAvatarPickerOpen)
@@ -994,7 +1228,6 @@ void RelayLobbyDialog::UpdateRoomControls()
 		: mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room")) : isLoading ? mApp->GetString("BUTTON_CANCEL", "Cancel")
 		: mApp->GetString("RELAY_LOBBY_BACK", "Back"));
 	ShowButton(*mLawnNoButton, true, !mLeavingRoom);
-	const auto* aSelf = isInRoom ? SeatMember(*aRoom, aRoom->self) : nullptr;
 	LabelButton(*mLawnYesButton, !isInRoom ? mApp->GetString("RELAY_SOLO_ADVENTURE", "Solo Adventure")
 		: isHost ? mApp->GetString("RELAY_ROOM_START", "Start Match")
 		: aSelf && aSelf->ready
@@ -1003,7 +1236,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 		&& std::all_of(aRoom->members.begin(), aRoom->members.end(), [aRoom](const auto& theMember) {
 			return theMember.online && (theMember.seat == aRoom->host || theMember.ready);
 		});
-	ShowButton(*mLawnYesButton, !isPartner, isBrowsing || (isConnected && (!isHost || canStart)));
+	ShowButton(*mLawnYesButton, !isPartner && !isObserver, isBrowsing || (isConnected && (!isHost || canStart)));
 
 	if (isPartner && aRoom->phase != 'W')
 	{
@@ -1080,7 +1313,7 @@ void RelayLobbyDialog::OpenRoomForm(bool theSettings)
 	mApp->mRelayLobbyNotice.clear();
 	auto aMode = RelayDialog::Mode::CreateLan;
 #ifdef PVZ_RELAY_ONLINE
-	if (!theSettings && mBrowseOnline && (mOnlineServer.address.empty() || IsOnlineProtocolIncompatible()))
+	if (!theSettings && mBrowseOnline && (mOnlineServer.address.empty() || IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked()))
 		return;
 	aMode = mBrowseOnline ? RelayDialog::Mode::CreateOnline : RelayDialog::Mode::CreateLan;
 #endif
@@ -1094,16 +1327,16 @@ void RelayLobbyDialog::OpenRoomForm(bool theSettings)
 #endif
 }
 
-void RelayLobbyDialog::JoinSelectedRoom()
+void RelayLobbyDialog::JoinSelectedRoom(bool theWatch)
 {
 #ifdef PVZ_RELAY_ONLINE
-	if (IsOnlineProtocolIncompatible())
+	if (IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked())
 		return;
 #endif
 	const auto* aRoom = SelectedRoom();
-	if (mApp->mRelay || !aRoom || aRoom->started || aRoom->occupied >= aRoom->capacity)
+	if (mApp->mRelay || !aRoom || (!theWatch && (aRoom->started || aRoom->occupied >= aRoom->capacity)))
 		return;
-	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Discovered, aRoom);
+	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Discovered, aRoom, theWatch);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	mApp->AddDialog(DIALOG_RELAY, aDialog);
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
@@ -1142,6 +1375,17 @@ void RelayLobbyDialog::SelectSeat(int theSeat)
 	mRoomStatus.clear();
 	mApp->mRelayLobbyNotice.clear();
 	ClearSeatSelection();
+	if (aRoom->observerSeat)
+	{
+		if (const auto* member = SeatMember(*aRoom, theSeat))
+		{
+			if (CanInviteCoop(*aRoom, member))
+				mApp->mRelay->SendRoomCommand(std::format("COOP_INVITE {} {}", theSeat, member->id));
+		}
+		else
+			mApp->mRelay->SendRoomCommand(std::format("WATCH_PLAY {}", theSeat));
+		return;
+	}
 	if (const auto* aMember = SeatMember(*aRoom, theSeat))
 	{
 		mInspectedSeat = theSeat;
@@ -1272,6 +1516,15 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		return;
 	}
 	const auto* aRoom = WaitingRoom();
+	if (const int index = theId - FirstObserverButtonId; index >= 0 && index < static_cast<int>(mObserverButtons.size()))
+	{
+		if (aRoom && !mObserverButtons[index]->mDisabled)
+		{
+			ClearSeatSelection();
+			mApp->mRelay->SendRoomCommand(std::format("WATCH_MOVE {}", index + 1));
+		}
+		return;
+	}
 	if (theId >= FirstCoopAvatarButtonId && theId < FirstCoopAvatarButtonId + MaxSeats)
 	{
 		const int target = theId - FirstCoopAvatarButtonId + 1;
@@ -1294,12 +1547,16 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		return;
 	case BrowseModeButtonId:
 		if (!mApp->mRelay)
+		{
 			SetOnlineBrowsing(!mBrowseOnline);
+			if (mBrowseOnline && (mOnlineServer.IsOfficial() || mOnlineServer.address.empty()))
+				PrepareOfficialCandidates();
+		}
 		return;
 	case CopyInviteButtonId:
 		if (aRoom && !aRoom->serverAddress.empty())
 		{
-			const auto anInvitation = RelayOnline::MakeInvite(aRoom->serverAddress, aRoom->id);
+			const auto anInvitation = RelayOnline::MakeInvite(mOnlineServer, aRoom->id);
 			mRoomStatus = !anInvitation.empty() && SDL_SetClipboardText(anInvitation.c_str())
 				? mApp->GetString("RELAY_ONLINE_INVITE_COPIED", "Invitation copied.")
 				: mApp->GetString("RELAY_ONLINE_INVITE_COPY_FAILED", "Could not copy the invitation.");
@@ -1315,6 +1572,9 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		return;
 	case JoinButtonId:
 		JoinSelectedRoom();
+		return;
+	case WatchButtonId:
+		JoinSelectedRoom(true);
 		return;
 	case PreviousButtonId:
 		ChangeRoomPage(-1);

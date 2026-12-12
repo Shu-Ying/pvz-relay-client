@@ -29,6 +29,9 @@ constexpr const int MAX_ZOMBATAR_HEADS = 100;
 
 #include <cstdint>
 #include <ctime>
+#include <map>
+#include <set>
+#include <string_view>
 #include <vector>
 #include "../../ConstEnums.h"
 #include "../../SexyAppFramework/Common.h"
@@ -113,6 +116,7 @@ public:
 
 public:
 	PlayerInfo();
+	static constexpr int MaxCoins = 99999;
 
 	void                Reset();
 	void     AddCoins(int theAmount);
@@ -121,6 +125,13 @@ public:
 	void                DeleteUserFiles();
 	void                LoadDetails();
 	bool                SaveDetails(bool theAtomic = false);
+	bool                ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
+	struct CoopRefreshPayment { uint64_t match, sequence; int32_t cost; bool prepaid; };
+	const CoopRefreshPayment* PendingCoopRefresh(std::string_view room) const;
+	bool BeginCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence, int cost);
+	bool FinishCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence, bool applied);
+	bool CoopRefreshApplied(std::string_view room, uint64_t match, uint64_t sequence) const;
+	void RecordAppliedCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence);
 	int                 LoadRelayAvatarId() const;
 	void                SaveRelayAvatarId(int theAvatarId) const;
 	PlantStarSave&      GetPlantStarSave();
@@ -132,6 +143,10 @@ public:
 	void     ResetChallengeRecord(GameMode theGameMode);
 
 private:
+	void SyncCoopCoinReceipts(DataSync& theSync);
+	std::map<std::string, uint64_t, std::less<>> mCoopCoinReceipts;
+	std::map<std::string, CoopRefreshPayment, std::less<>> mCoopRefreshPayments;
+	std::map<std::string, std::set<std::pair<uint64_t, uint64_t>>, std::less<>> mCoopAppliedRefreshes;
 	PlantStarSave mPlantStarSave;
 	CustomMinigameSave mCustomMinigameSave;
 };

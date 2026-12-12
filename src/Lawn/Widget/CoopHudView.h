@@ -37,6 +37,7 @@ namespace CoopHudView
 struct DualHudDrawContext
 {
 	Board* hostBoard = nullptr;
+	RelayCoop::Role localRole = RelayCoop::Role::Solo;
 	std::optional<RelayCoop::CursorState> p1Cursor;
 	std::optional<RelayCoop::CursorState> p2Cursor;
 	uint8_t localSelectedSlot = 255;

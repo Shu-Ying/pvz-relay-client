@@ -561,16 +561,22 @@ void Music::StartGameMusic()
 		StopAllMusic();
 	else if (mApp->IsScaryPotterLevel() || mApp->IsIZombieLevel())
 		MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_PUZZLE_CEREBRAWL);
-	else if (mApp->mBoard->StageIsNight())
+	else
+		StartLawnMusic(mApp->mBoard->StageIsNight(), mApp->mBoard->StageHas6Rows(), mApp->mBoard->StageHasRoof());
+}
+
+void Music::StartLawnMusic(bool theNight, bool thePool, bool theRoof)
+{
+	if (theNight)
 	{
-		if (mApp->mBoard->StageHasPool())
+		if (thePool)
 			MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_FOG_RIGORMORMIST);
 		else
 			MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_NIGHT_MOONGRAINS);
 	}
-	else if (mApp->mBoard->StageHas6Rows())
+	else if (thePool)
 		MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_POOL_WATERYGRAVES);
-	else if (mApp->mBoard->StageHasRoof())
+	else if (theRoof)
 		MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_ROOF_GRAZETHEROOF);
 	else
 		MakeSureMusicIsPlaying(MusicTune::MUSIC_TUNE_DAY_GRASSWALK);

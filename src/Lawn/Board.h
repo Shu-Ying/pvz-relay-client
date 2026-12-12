@@ -241,6 +241,9 @@ public:
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
 	std::unordered_map<unsigned int, int> mPortalMowerRows;
 	static constexpr int FriendlyIceLifetime = 450;
+	static constexpr int IceBlastLifetime = 25;
+	static constexpr int FriendlyIceSegmentsPerRow = 4;
+	static constexpr int MaxIceBlasts = 8;
 	struct FriendlyIceSegment
 	{
 		float startX = 0.0f;
@@ -256,8 +259,8 @@ public:
 		float y = 0.0f;
 		int timer = 0;
 	};
-	std::array<std::array<FriendlyIceSegment, 4>, MAX_GRID_SIZE_Y> mFriendlyIce{};
-	std::array<IceBlastEffect, 8> mIceBlasts{};
+	std::array<std::array<FriendlyIceSegment, FriendlyIceSegmentsPerRow>, MAX_GRID_SIZE_Y> mFriendlyIce{};
+	std::array<IceBlastEffect, MaxIceBlasts> mIceBlasts{};
 	uint64_t mFriendlyIceOrder = 0;
 	int mVaseDropCountdown = 0;
 	std::unordered_map<ZombieID, uint32_t> mVaseDropHasteUntil;
@@ -470,6 +473,7 @@ public:
 	void                            DrawPlantingStars(Graphics* g) const;
 	void							ClearCursor();
 	bool					AreEnemyZombiesOnScreen();
+	bool					RelayWavesCleared();
 	bool                    HasRelayPortalMutator() const;
 	bool                    HasProtectSunflowerMutator() const;
 	bool                    HasVaseDropMutator() const;
@@ -507,17 +511,20 @@ public:
 	const RelayClient::StageInfo::BossInfo& ActiveBossInfo() const;
 	void                    InitTestZomboss();
 	void                    UpdateTestZomboss();
-	void                    ReportBossDamageLocal(uint32_t theAmount);
-	void                    ReportBossInterruptLocal(uint64_t theActionSeq);
+	void                    ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType theSource);
+	void                    ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal);
 	void                    TriggerBossElementReactionFlash(ElementType theType);
 	void                    SpawnBossBackgroundWave(int thePhase, bool theIsSurge = false);
 	RelayClient::StageInfo::BossInfo mTestBoss{};
 	uint64_t                mTestBossCooldownMs = 0;
 	uint64_t                mTestBossBgCooldownMs = 0;
 	uint64_t                mTestBossSurgeCooldownMs = 0;
+	uint64_t                mTestBossBend = 0;
 	uint32_t                mTestBossHeadDownDamage = 0;
 	ZombieID                mBossZombieId = ZombieID::ZOMBIEID_NULL;
 	uint32_t                mBossLastHp = 0;
+	bool                    mBossDeathComplete = false;
+	int                     mBossWaveDelay = 0;
 	int                     mBossLastPhase = 1;
 	int                     mBossHitstopTicks = 0;
 	int                     mBossRedFlashTicks = 0;
@@ -533,6 +540,9 @@ public:
 	void                    UpdateRelayZomboss();
 	void                    DrawRelayZombossWarnings(Graphics* g);
 	void                    DrawRelayZombossUI(Graphics* g);
+	static void             DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
+		uint32_t ticks, Board* board = nullptr);
+	static void             DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& boss, Board* board = nullptr);
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -540,14 +550,18 @@ public:
 	void                    DrawAcidRain(Graphics* g);
 	LawnEnvironment::Rain   AcidRainVisual() const;
 	struct DriftwoodVisual { float x, y, angle; int kind, value; };
+	struct DriftwoodArt
+	{
+		std::unique_ptr<Sexy::GLImage> log;
+		std::unique_ptr<Sexy::GLImage> splinters;
+		bool loaded = false;
+	};
 	struct Driftwood { float x; int row, age, hit; uint64_t netId; };
 	struct DriftSplinter { float x, y, vx, vy, waterY, angle, spin; int cel, splashTicks; };
 	std::vector<Driftwood> mDriftwood;
 	std::vector<DriftSplinter> mDriftSplinters;
-	std::unique_ptr<Sexy::GLImage> mDriftwoodImage;
-	std::unique_ptr<Sexy::GLImage> mDriftwoodSplintersImage;
+	DriftwoodArt mDriftwoodArt;
 	int mDriftwoodCountdown = 0;
-	bool mDriftwoodArtLoaded = false;
 	LawnEnvironment::Snow   SnowVisual();
 	bool                    HasSnowSkating() const;
 	bool                    HasFrozenPool() const;
@@ -557,6 +571,7 @@ public:
 	float                   SnowSlideOffset(Plant* thePlant);
 	float                   SnowSlideOffset(Zombie* theZombie);
 	void                    UpdateSnowSkating();
+	void                    ApplySnowPulse(bool aPulse, bool aDamagePulse);
 	void                    SlideSnowColumns(int theMask);
 	void                    SyncSnowPlantTransfers();
 	std::string             TakeSnowPlantStack(int column, int row);
@@ -569,6 +584,8 @@ public:
 	std::unordered_map<PlantID, int> mSnowPlantOwners;
 	std::array<uint32_t, MAX_GRID_SIZE_X> mSnowDelivered{};
 	int mSnowAwaitingColumns = 0;
+	int mSnowReservationTicks = 0;
+	int mNextSnowDiagnostic = 0;
 	int mSnowUpstreamSeat = 0;
 	std::vector<Sexy::Point> SnowWarmCells();
 	int mSnowAge = 0;
@@ -593,6 +610,8 @@ public:
 	bool                    BreakDriftwood(Driftwood& theLog);
 	std::vector<DriftwoodVisual> DriftwoodVisuals();
 	void                    DrawDriftwood(Graphics* g, std::span<const DriftwoodVisual> theVisuals, bool theLocal);
+	static void             DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const DriftwoodVisual> theVisuals,
+		DriftwoodArt& theArt, const Point* theMouse = nullptr);
 	int                     StageLockedSlot(int theSlots) const;
 	int                     StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) const;
 	bool                    HasLightningNight() const;
@@ -641,6 +660,7 @@ public:
 	void                            RecordCoopHotspotSnapshot(uint32_t theFrameSeq, uint64_t theCapturedAtMs, std::vector<RelayCoopFrame::HotspotEntry> theHotspots);
 	RelayCoopFrame::HotspotHistory  mCoopHotspotHistory;
 	bool                            CoopPartnerTakeover() const;
+    void                            ShareSilverPickup(int amount);
 	bool                            TryFireCobCannon(Plant* thePlant, int theX, int theY, int theOperator);
 	bool                            TryShovelPlant(Plant* thePlant, int theOperator);
 	bool                            CommitPlanting(CursorObject& theCursor, int theOperator, int theCol, int theRow,
@@ -836,8 +856,14 @@ public:
 	void                            UpdateFriendlyIce();
 	bool                            HasFriendlyIceAt(int theRow, float theX) const;
 	void                            DrawFriendlyIce(Graphics* g, int theRow);
+	static void                     DrawFriendlyIce(Graphics* g, std::span<const FriendlyIceSegment> theSegments, float theGroundY, bool theRoof);
 	void                            AddIceBlast(float theX, float theY, int theRow);
 	void                            DrawIceBlasts(Graphics* g);
+	static void                     DrawIceBlasts(Graphics* g, std::span<const IceBlastEffect> theEffects);
+	static void                     DrawPlantingStars(Graphics* g, std::span<const PlantingStars> stars, uint32_t tick);
+	static void                     DrawLightningArcs(Graphics* g, std::span<const LightningArcVfx> arcs, uint32_t tick);
+	static void                     DrawReactionVfxs(Graphics* g, std::span<const ReactionVfx> reactions);
+	static void                     DrawCharmPulse(Graphics* g, int top, int height, bool fromLeft, uint32_t elapsed);
 	void							DrawIceStrip(Graphics* g, int theGridY);
 	void							MeltIceRow(int theRow);
 	bool							IsIceAt(int theGridX, int theGridY);
@@ -863,6 +889,7 @@ public:
 	void							DrawUIBottom(Graphics* g);
 	void							DrawUITop(Graphics* g);
 	void							DrawRelayFinish(Graphics* g);
+	static void                     DrawRelayFinish(LawnApp& app, Graphics* g, Board* board = nullptr);
 	void							UpdateRelayDefeatScene();
 	void							DrawRelaySupport(Graphics* g);
 	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);
@@ -873,6 +900,7 @@ public:
 	static bool                     HandleRelayAugmentClick(LawnApp& app, int& page, int x, int y, int clickCount, uint64_t memberId);
 	bool							HasBattleAugmentButton() const;
 	void							DrawRelayProgress(Graphics* g);
+	static void                     DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered);
 	void							DrawCharmArrivalPulses(Graphics* g);
 	void							AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks = 18);
 	void							DrawLightningArcs(Graphics* g);
@@ -883,7 +911,7 @@ public:
 	void							ReportRelayKill(Zombie* theZombie);
 	void							ReportRelayCharmKill(Zombie* theZombie, int theOwnerSeat);
 	void							DrawRelaySpectatorControls(Graphics* g);
-	bool							HandleRelaySpectatorClick(int x, int y, int theClickCount);
+	bool							HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePortrait);
 	void							DrawPlantStatus(Graphics* g);
 	bool							HandlePlantStatusClick(int x, int y, bool theAllowInspect);
 	bool							FinishPlantStatusPress(int x, int y);
@@ -990,7 +1018,7 @@ public:
 	void							HighlightPlantsForMouse(int theMouseX, int theMouseY, const HitResult* theHitResult);
 	LawnEnvironment::Fog			FogVisual();
 	bool							HasVisibleFog();
-	void					RemoveParticleByType(ParticleEffect theEffectType);
+	void					RemoveParticleByType(ParticleEffect theEffectType, int theRenderOrder = -1);
 	GridItem*			GetScaryPotAt(int theGridX, int theGridY);
 	void							PuzzleSaveStreak();
 	void					ClearAdviceImmediately();
@@ -1020,6 +1048,7 @@ public:
 	void							DrawZenWheelBarrowButton(Graphics* g, int theOffsetY);
 	void							DrawZenButtons(Graphics* g);
 	void					OffsetYForPlanting(int& theY, SeedType theSeedType);
+	static int              PlantingSeedYOffset(SeedType theSeedType);
 	void							SetDanceMode(bool theEnableDance);
 	void							SetFutureMode(bool theEnableFuture);
 	void							SetPinataMode(bool theEnablePinata);

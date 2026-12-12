@@ -150,6 +150,7 @@ private:
 	bool HasRelayOpeningReplacement(int theIndex = -1) const;
 	int GetRelayOpeningRefreshCost(int theIndex) const;
 	void RefreshRelayOpeningOption(int theIndex);
+	void ReplaceRelayOpeningOption(int theIndex);
 
 public:
 	bool HasSeedForChooser(SeedType theSeedType) const;
@@ -197,6 +198,8 @@ public:
 	static Sexy::Rect       RelaySeedRect(SeedType theSeed);
 	static Sexy::Rect       RelayDraftCardRect(int theWidth, int theCount, int theIndex);
 	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
+	static void             DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, int width, int height, int mouseX, int mouseY,
+		int localVote = -1, uint64_t confirmUntil = 0);
 	static void             DrawSeedChooserBackground(Graphics* g, bool theHasImitater);
 	static void             DrawTransmutationCards(Graphics* g, LawnApp& app, int width,
 		const RelayPerkDefinition& selected, RelayPerkQuality quality,
@@ -205,13 +208,16 @@ public:
 	static void             DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Sexy::Rect& theRect,
 		const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked);
 	uint32_t                CoopVoteRevision() const;
+	static Sexy::Rect       RelayRefreshButtonRect(int theWidth, int theCount, int theIndex);
+	void                    StartCoopDraftClock();
+	RelayCoop::Result       ApplyCoopOpeningRefresh(std::string_view thePayload);
 	RelayCoop::Result       ApplyCoopOpeningPlant(std::string_view thePayload);
 	void                    FillCoopVoteHud(RelayCoop::DualHudState& theHud) const;
 	void                    FillCoopLoadoutHud(RelayCoop::DualHudState& theHud);
 	bool                    IsRelayDraftOpen() const
 	{
-		return mRelayOpeningStage == RelayOpeningStage::Perk || mRelayOpeningStage == RelayOpeningStage::Plant ||
-			mRelayOpeningStage == RelayOpeningStage::EnemyVote;
+		return mMouseVisible && (mRelayOpeningStage == RelayOpeningStage::Perk || mRelayOpeningStage == RelayOpeningStage::Plant ||
+			mRelayOpeningStage == RelayOpeningStage::EnemyVote);
 	}
 	void                    UpdateViewLawn();
 	uint32_t                mCoopVoteRevision = 0;

@@ -2910,6 +2910,14 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 			int aPortalX = thePortal->mGridX * 80 + 25;
 			if (abs(aZombieX - aPortalX) <= 45)
 			{
+				if (mBoard->HasRelayPortalMutator())
+				{
+					// Displacements can send a zombie back through an already traversed pair.
+					const uint8_t aPair = thePortal->mGridItemType == GRIDITEM_PORTAL_CIRCLE ? 1 : 2;
+					if (aZombie->mRelayPortalVisits & aPair)
+						continue;
+					aZombie->mRelayPortalVisits |= aPair;
+				}
 				int aDiffX = aZombieX - aZombie->mX;
 				if (aZombie->IsWalkingBackwards()) aDiffX -= 60;
 				aZombie->mX = anOtherPortal->mGridX * 80 - aDiffX;

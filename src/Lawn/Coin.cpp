@@ -75,6 +75,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mIsRelayGiftCard = false;
 	mIsVaseDropCard = false;
 	mVaseDropCardPickedUp = false;
+	mCoopPartnerCredited = false;
 	mGiftStarLevel = -1;
 	mGiftSlotDamage = 0;
 	mGiftChosen = -1;
@@ -460,13 +461,14 @@ void Coin::ScoreCoin()
 	}
 	else if (IsMoney())
 	{
-		int aCoinValue = Coin::GetCoinValue(mType) + std::max(0, mSunValueOrSeedDropCount);
-		mApp->CreditCoins(aCoinValue);
+		const int aCoinValue = GetMoneyValue();
+		if (!mCoopPartnerCredited)
+			mApp->CreditCoins(aCoinValue);
 		if (mBoard)
 		{
 			mBoard->mCoinsCollected += aCoinValue;
 
-			if (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD) {
+			if (!mCoopPartnerCredited && (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD)) {
 				mBoard->mLevelCoinsCollected++;
 				if (mBoard->mLevelCoinsCollected == 30 && mApp->GetCoinBalance() != 0)
 					ReportAchievement::GiveAchievement(mApp, PennyPincher, true);
@@ -1083,7 +1085,7 @@ void Coin::Collect()
 		return;
 
 	const bool aSharedSun = IsSun() && mBoard && mBoard->IsCoopHost();
-	if (aSharedSun && mIsBeingCollected)
+	if ((aSharedSun || IsMoney()) && mIsBeingCollected)
 		return;
 
 	mCollectX = mPosX;
@@ -1091,6 +1093,8 @@ void Coin::Collect()
 	mIsBeingCollected = true;
 	if (aSharedSun)
 		mBoard->AddSharedSunPickup(GetSunValue());
+	else if (mBoard && mType == CoinType::COIN_SILVER)
+		mBoard->ShareSilverPickup(GetMoneyValue());
 
 	bool aIsEndlessAward = false;
 	if ((mApp->IsEndlessIZombie(mApp->mGameMode) || mApp->IsEndlessScaryPotter(mApp->mGameMode)) && IsLevelAward())
@@ -1290,14 +1294,7 @@ void Coin::Collect()
 		PVZP_ASSERT(mBoard);
 
 		mVaseDropCardPickedUp = mIsVaseDropCard;
-		mBoard->mCursorObject->mType = mUsableSeedType;
-		mBoard->mCursorObject->mImitaterType = mUsableSeedImitater;
-		mBoard->mCursorObject->mGiftStarLevel = mGiftStarLevel;
-		mBoard->mCursorObject->mGiftSlotDamage = mGiftSlotDamage;
-		mBoard->mCursorObject->mGiftChosen = mGiftChosen;
-		mBoard->mCursorObject->mGiftImitaterStarLevel = mGiftImitaterStarLevel;
-		mBoard->mCursorObject->mCursorType = CursorType::CURSOR_TYPE_PLANT_FROM_USABLE_COIN;
-		mBoard->mCursorObject->mCoinID = static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this));
+		SetUsableSeedCursor(*mBoard->mCursorObject);
 
 		mGroundY = static_cast<int>(mPosY);
 		mFadeCount = 0;
@@ -1356,6 +1353,11 @@ int Coin::GetSunValue()
 int Coin::GetCoinValue(CoinType theCoinType)
 {
 	return theCoinType == CoinType::COIN_SILVER ? 1 : theCoinType == CoinType::COIN_GOLD ? 5 : theCoinType == CoinType::COIN_DIAMOND ? 100 : 0;
+}
+
+int Coin::GetMoneyValue() const
+{
+	return GetCoinValue(mType) + std::max(0, mSunValueOrSeedDropCount);
 }
 
 void Coin::PlayLaunchSound()
@@ -1420,6 +1422,18 @@ void Coin::PlayCollectSound()
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_SUN);
 	}
+}
+
+void Coin::SetUsableSeedCursor(CursorObject& theCursor)
+{
+	theCursor.mType = mUsableSeedType;
+	theCursor.mImitaterType = mUsableSeedImitater;
+	theCursor.mGiftStarLevel = mGiftStarLevel;
+	theCursor.mGiftSlotDamage = mGiftSlotDamage;
+	theCursor.mGiftChosen = mGiftChosen;
+	theCursor.mGiftImitaterStarLevel = mGiftImitaterStarLevel;
+	theCursor.mCursorType = CURSOR_TYPE_PLANT_FROM_USABLE_COIN;
+	theCursor.mCoinID = static_cast<CoinID>(mBoard->mCoins.DataArrayGetID(this));
 }
 
 void Coin::DroppedUsableSeed()

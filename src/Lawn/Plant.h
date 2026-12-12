@@ -452,6 +452,7 @@ public:
 	void                    UpdateReanimColor();
 	bool                    IsUpgradableTo(SeedType theUpgradedType);
 	void                    UpdateCobCannon();
+	bool                    CanAimCobCannon();
 	void                    CobCannonFire(int theTargetX, int theTargetY);
 	void                    UpdateGoldMagnetShroom();
 	bool         IsOnBoard();

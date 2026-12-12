@@ -1,7 +1,7 @@
 #include "RelayOnlinePermission.h"
+#include "RelayOnline.h"
 
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
-#include "RelayOnline.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
@@ -80,4 +80,27 @@ RelayOnline::LocalPermission RelayOnline::EnsureLocalPermission(std::string_view
 	(void)request;
 #endif
 	return LocalPermission::Granted;
+}
+
+RelayOnline::LocalPermission RelayOnline::EnsureLocalPermission(const Server& server, bool request)
+{
+	const auto permission = EnsureLocalPermission(server.address, request);
+	if (server.wsAddress.empty())
+		return permission;
+
+	const auto authority = [](std::string_view url) {
+		const auto sep = url.find("://");
+		return sep == std::string_view::npos ? url : url.substr(sep + 3);
+	};
+	const auto httpAuthority = authority(server.address);
+	const auto wsAuthority = authority(server.wsAddress);
+	if (httpAuthority == wsAuthority)
+		return permission;
+	// Record the request for both addresses before either asynchronous lookup completes.
+	const auto wsPermission = EnsureLocalPermission(server.wsAddress, request);
+	if (IsLocalPermissionPending(permission))
+		return permission;
+	if (IsLocalPermissionPending(wsPermission))
+		return wsPermission;
+	return permission == LocalPermission::Granted ? wsPermission : permission;
 }

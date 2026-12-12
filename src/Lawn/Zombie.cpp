@@ -59,7 +59,7 @@ constexpr const int RENDER_GROUP_ZOMBATAR_HEAD = 3;
 constexpr const int RENDER_GROUP_BOSS_BACK_LEG = 4;
 constexpr const int RENDER_GROUP_BOSS_FRONT_LEG = 5;
 constexpr const int RENDER_GROUP_BOSS_BACK_ARM = 6;
-constexpr const int RENDER_GROUP_BOSS_FIREBALL_ADDITIVE = 7;
+constexpr const int RENDER_GROUP_BOSS_FIREBALL_ADDITIVE = Zombie::BossFireballAdditiveGroup;
 constexpr const int RENDER_GROUP_BOSS_FIREBALL_TOP = 8;
 constexpr const int ZOMBIE_LIMP_SPEED_FACTOR = 2;
 constexpr const int POGO_BOUNCE_TIME = 80;
@@ -237,7 +237,7 @@ double Zombie::RelayWaveSpeedBonus() const
 	if (aDifficulty == 2)
 		return mFromWave * ActiveGameConfig::Number("waves.speedBonus.hardPerWave", 0.01, 0.0, 1.0);
 	if (aDifficulty == 3)
-		return mFromWave * ActiveGameConfig::Number("waves.speedBonus.extremePerWave", 0.03, 0.0, 1.0);
+		return mFromWave * ActiveGameConfig::Number("waves.speedBonus.extremePerWave", 0.02, 0.0, 1.0);
 	return 0.0;
 }
 
@@ -250,7 +250,7 @@ double Zombie::RelayFlagHealthBonus() const
 	if (aDifficulty == 2)
 		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.hardPerFlag", 0.03, 0.0, 1.0);
 	if (aDifficulty == 3)
-		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.extremePerFlag", 0.05, 0.0, 1.0);
+		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.extremePerFlag", 0.04, 0.0, 1.0);
 	return 0.0;
 }
 
@@ -491,6 +491,9 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mKnockbackDrawOffset = 0.0f;
 	mKnockbackStartTick = 0;
 	mBossActionSeq = 0;
+	mBossLastBend = 0;
+	mBossDeathStarted = false;
+	mBossSmokeLevel = 0;
 	mBossExecuteCooldown = 0;
 	mBossInterruptBuildup = 0;
 	mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
@@ -601,6 +604,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
 	mZombatarHeadReanimID = ReanimationID::REANIMATIONID_NULL;
 	mLastPortalX = -1;
+	mRelayPortalVisits = 0;
 	for (int i = 0; i < MAX_ZOMBIE_FOLLOWERS; i++)
 	{
 		mFollowerZombieID[i] = ZombieID::ZOMBIEID_NULL;
@@ -1460,6 +1464,15 @@ bool BungeePayloadFits(Board& theBoard, ZombieType theType, int theCol, int theR
 std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 {
 	std::array<bool, NUM_ZOMBIE_TYPES> aPool{};
+	if (theBoard.IsRelayZombossStage())
+	{
+		// The final stage has no normal waves. Use the same tier-weighted pool in test and room play.
+		const int phase = theBoard.ActiveBossInfo().phase;
+		aPool[ZOMBIE_NORMAL] = aPool[ZOMBIE_TRAFFIC_CONE] = aPool[ZOMBIE_PAIL] = true;
+		aPool[ZOMBIE_DOOR] = aPool[ZOMBIE_FOOTBALL] = phase >= 2;
+		aPool[ZOMBIE_JACK_IN_THE_BOX] = phase >= 3;
+		return aPool;
+	}
 	std::copy_n(theBoard.mZombieAllowed, NUM_ZOMBIE_TYPES, aPool.begin());
 	if (theBoard.mApp->IsIZombieLevel())
 	{
@@ -1473,7 +1486,7 @@ std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 	aPool[ZOMBIE_BUNGEE] = false;
 	aPool[ZOMBIE_BOSS] = false;
 	if (std::ranges::none_of(aPool, std::identity{}) &&
-		(theBoard.mApp->mAugmentTestActive || theBoard.IsRelayZombossStage()))
+		theBoard.mApp->mAugmentTestActive)
 	{
 		for (const ZombieType aFallback : {ZOMBIE_NORMAL, ZOMBIE_TRAFFIC_CONE, ZOMBIE_PAIL,
 			ZOMBIE_DOOR, ZOMBIE_FOOTBALL, ZOMBIE_JACK_IN_THE_BOX})
@@ -2432,13 +2445,24 @@ bool Zombie::TryWaterwayTurn()
 	const auto aFlow = mBoard->mWaterways.flow[mRow][aCol];
 	if (aFlow != Board::WaterFlowDir::UP && aFlow != Board::WaterFlowDir::DOWN)
 		return false;
-	mTargetRow = mRow + (aFlow == Board::WaterFlowDir::UP ? -1 : 1);
+	const int aTargetRow = mRow + (aFlow == Board::WaterFlowDir::UP ? -1 : 1);
+	if (aTargetRow < 0 || aTargetRow >= WaterwayTracks::RowCount)
+		return false;
+	mTargetRow = aTargetRow;
 	mZombiePhase = PHASE_DOLPHIN_TURNING;
 	return true;
 }
 
 void Zombie::UpdateWaterwayTurn()
 {
+	if (mTargetRow < 0 || mTargetRow >= WaterwayTracks::RowCount)
+	{
+		mTargetRow = -1;
+		mZombiePhase = WaterwaySwimmingPhase();
+		mPosY = GetPosYBasedOnRow(mRow);
+		SetWaterwayPool(mBoard->IsPoolSquare(WaterwayColumn(), mRow), false);
+		return;
+	}
 	const float aTargetY = GetPosYBasedOnRow(mTargetRow);
 	const float aDistance = aTargetY - mPosY;
 	const float aMoveRatio = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_SPEED_FACTOR) : 1.0f;
@@ -2511,7 +2535,10 @@ void Zombie::RefreshWaterwayAfterDisplacement()
 			mTargetCol = -1;
 		}
 		if (aTurning)
+		{
 			mTargetRow = -1;
+			mZombiePhase = WaterwaySwimmingPhase();
+		}
 		mPosY = GetPosYBasedOnRow(mRow);
 		mY = static_cast<int>(mPosY);
 		mAltitude = 0.0f;
@@ -5392,6 +5419,8 @@ void Zombie::UpdateZombieWalking()
 		mBoard && mBoard->HasRandomProjectilesMutator() ? 1.5 : 1.0, 0.0, GiantTossImpSpeedBonus() + RelayWaveSpeedBonus()));
 	const double aFrozenPoolBoost = mBoard && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
 		? ActiveGameConfig::Int("stage_mutators.snow_skating.iceMoveBonusPercent", 35, 0, 300) / 100.0 : 0.0;
+	const double aSnowSkatingRatio = mBoard && mBoard->HasSnowSkating()
+		? 1.0 - ActiveGameConfig::Int("stage_mutators.snow_skating.moveSlowPercent", 15, 0, 100) / 100.0 : 1.0;
 	double anIceTrackBoost = 0.0;
 	if (mBoard && IsOnBoard() && !IsFlying() && mZombiePhase != PHASE_DIGGER_TUNNELING &&
 		mZombieHeight == HEIGHT_ZOMBIE_NORMAL && mAltitude <= (mOnHighGround ? HIGH_GROUND_HEIGHT : 0.0f) + 1.0f)
@@ -5411,7 +5440,7 @@ void Zombie::UpdateZombieWalking()
 		? ActiveGameConfig::Int("zombie_mechanics.ladder_climb_speed_percent", 50, 0, 300) / 100.0 : 0.0;
 	const float aVaseSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
-		0.0, aFrozenPoolBoost + anIceTrackBoost, (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
+		0.0, aFrozenPoolBoost + anIceTrackBoost, aSnowSkatingRatio * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim)
 	{
@@ -6926,7 +6955,7 @@ void Zombie::UpdateReanim()
 	aBodyReanim->PropogateColorToAttachments();
 }
 
-void Zombie::DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie)
+BobsledDrawInfo Zombie::GetBobsledDrawInfo(const ZombieDrawPosition& theDrawPos, bool theBeforeZombie)
 {
 	int aPosition = GetBobsledPosition();
 	bool aDrawFront = false;
@@ -6940,7 +6969,7 @@ void Zombie::DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos
 	{
 		if (aPosition == -1)
 		{
-			return;
+			return {};
 		}
 		if (aPosition == 0)
 		{
@@ -7000,76 +7029,59 @@ void Zombie::DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos
 		}
 	}
 
-	float aOffsetX = aZombieLeader->mPosX + theDrawPos.mImageOffsetX - mPosX - 76.0f;
-	float aOffsetY = 15.0f;
-	int aBobsledDamageStatus;
+	if (!aDrawFront && !aDrawBack)
+		return {};
+
+	BobsledDrawInfo info;
+	info.x = aZombieLeader->mPosX + theDrawPos.mImageOffsetX - mPosX - 76.0f;
+	info.y = 15.0f;
+	info.drawFront = aDrawFront;
+	info.flash = aZombieLeader->mJustGotShotCounter * 10;
 	if (mZombiePhase == ZombiePhase::PHASE_BOBSLED_CRASHING)
 	{
-		aBobsledDamageStatus = 3;
-		int aAlpha = PvzpAnimateCurve(30, 0, mPhaseCounter, 255, 0, PvzpCurves::CURVE_LINEAR);
-		aOffsetX += (BOBSLED_CRASH_TIME - mPhaseCounter) * mVelX / ZOMBIE_LIMP_SPEED_FACTOR;  // rewind to the position where the crash started
-		aOffsetX -= PvzpAnimateCurveFloat(BOBSLED_CRASH_TIME, 0, mPhaseCounter, 0.0f, 50.0f, PvzpCurves::CURVE_EASE_OUT);  // horizontal slide from the sled's momentum
-		aOffsetY += PvzpAnimateCurveFloat(BOBSLED_CRASH_TIME, 75, mPhaseCounter, 5.0f, 10.0f, PvzpCurves::CURVE_LINEAR);
-		if (aAlpha != 255)
-		{
-			g->SetColorizeImages(true);
-			g->SetColor(Color(255, 255, 255, aAlpha));
-		}
+		info.damageStage = 3;
+		info.tint.mAlpha = PvzpAnimateCurve(30, 0, mPhaseCounter, 255, 0, PvzpCurves::CURVE_LINEAR);
+		info.x += (BOBSLED_CRASH_TIME - mPhaseCounter) * mVelX / ZOMBIE_LIMP_SPEED_FACTOR;  // rewind to the position where the crash started
+		info.x -= PvzpAnimateCurveFloat(BOBSLED_CRASH_TIME, 0, mPhaseCounter, 0.0f, 50.0f, PvzpCurves::CURVE_EASE_OUT);  // horizontal slide from the sled's momentum
+		info.y += PvzpAnimateCurveFloat(BOBSLED_CRASH_TIME, 75, mPhaseCounter, 5.0f, 10.0f, PvzpCurves::CURVE_LINEAR);
 	}
 	else
 	{
-		aBobsledDamageStatus = aZombieLeader->GetHelmDamageIndex();
+		info.damageStage = std::min(aZombieLeader->GetHelmDamageIndex(), 3);
 	}
-
-	Image* aImage;
-	if (aBobsledDamageStatus == 0)
-	{
-		aImage = IMAGE_ZOMBIE_BOBSLED1;
-	}
-	else if (aBobsledDamageStatus == 1)
-	{
-		aImage = IMAGE_ZOMBIE_BOBSLED2;
-	}
-	else if (aBobsledDamageStatus == 2)
-	{
-		aImage = IMAGE_ZOMBIE_BOBSLED3;
-	}
-	else
-	{
-		aImage = IMAGE_ZOMBIE_BOBSLED4;
-	}
-
+	info.drawBack = aDrawBack && info.damageStage != 3;
 	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED)
+		info.tint = Color::Black;
+	return info;
+}
+
+void Zombie::DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie)
+{
+	const auto info = GetBobsledDrawInfo(theDrawPos, theBeforeZombie);
+	if (!info.drawBack && !info.drawFront)
+		return;
+	Image* const fronts[] = { IMAGE_ZOMBIE_BOBSLED1, IMAGE_ZOMBIE_BOBSLED2, IMAGE_ZOMBIE_BOBSLED3, IMAGE_ZOMBIE_BOBSLED4 };
+	const auto drawSled = [&]
+	{
+		if (info.drawBack)
+			g->DrawImageF(IMAGE_ZOMBIE_BOBSLED_INSIDE, info.x, info.y);
+		if (info.drawFront)
+			g->DrawImageF(fronts[info.damageStage], info.x, info.y);
+	};
+
+	if (info.tint != Color::White)
 	{
 		g->SetColorizeImages(true);
-		g->SetColor(Color::Black);
+		g->SetColor(info.tint);
 	}
+	drawSled();
 
-	if (aDrawBack && aBobsledDamageStatus != 3)
-	{
-		g->DrawImageF(IMAGE_ZOMBIE_BOBSLED_INSIDE, aOffsetX, aOffsetY);
-	}
-	if (aDrawFront)
-	{
-		g->DrawImageF(aImage, aOffsetX, aOffsetY);
-	}
-
-	if (aZombieLeader->mJustGotShotCounter > 0)
+	if (info.flash > 0)
 	{
 		g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
 		g->SetColorizeImages(true);
-		int aGrayness = aZombieLeader->mJustGotShotCounter * 10;
-		g->SetColor(Color(aGrayness, aGrayness, aGrayness, 255));
-
-		if (aDrawBack && aBobsledDamageStatus != 3)
-		{
-			g->DrawImageF(IMAGE_ZOMBIE_BOBSLED_INSIDE, aOffsetX, aOffsetY);
-		}
-		if (aDrawFront)
-		{
-			g->DrawImageF(aImage, aOffsetX, aOffsetY);
-		}
-
+		g->SetColor(Color(info.flash, info.flash, info.flash, 255));
+		drawSled();
 		g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
 	}
 
@@ -7098,56 +7110,54 @@ void Zombie::DrawBungeeReanim(Graphics* g)
 
 void Zombie::DrawBungeeTarget(Graphics* g)
 {
+	float x, y;
+	if (GetBungeeTarget(x, y))
+		g->DrawImageF(IMAGE_BUNGEETARGET, x, y);
+}
+
+bool Zombie::GetBungeeTarget(float& aTargetX, float& aTargetY)
+{
 	if (!IsOnBoard() || mApp->IsFinalBossLevel())
-		return;
+		return false;
 
 	if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_HIT_OUCHY || mZombiePhase == ZombiePhase::PHASE_BUNGEE_RISING)
-		return;
+		return false;
 
 	if (mTargetCol < 1)
-		return;
+		return false;
 
 	ZombieDrawPosition aDrawPos;
 	GetDrawPos(aDrawPos);
-	float aTargetX = mX + 10.0f;
-	float aTargetY = mY + 60.0f + aDrawPos.mBodyY + aDrawPos.mImageOffsetY;
+	aTargetX = mX + 10.0f;
+	aTargetY = mY + 60.0f + aDrawPos.mBodyY + aDrawPos.mImageOffsetY;
 	if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_DIVING || mZombiePhase == ZombiePhase::PHASE_BUNGEE_DIVING_SCREAMING)
 	{
 		aTargetX += PvzpAnimateCurveFloat(BUNGEE_ZOMBIE_HEIGHT, BUNGEE_ZOMBIE_HEIGHT - 400, static_cast<int>(mAltitude), 30.0f, 0.0f, PvzpCurves::CURVE_LINEAR);
 		aTargetY += PvzpAnimateCurveFloat(BUNGEE_ZOMBIE_HEIGHT, BUNGEE_ZOMBIE_HEIGHT - 400, static_cast<int>(mAltitude), -600.0f, 0.0f, PvzpCurves::CURVE_LINEAR);
 	}
 
-	g->DrawImageF(IMAGE_BUNGEETARGET, aTargetX, aTargetY + mAltitude);
+	aTargetY += mAltitude;
+	return true;
+}
+
+bool Zombie::GetDancerSpotlight(Color& color)
+{
+	if (mZombiePhase == PHASE_DANCER_DANCING_IN || mZombiePhase == PHASE_DANCER_SNAPPING_FINGERS ||
+		mZombiePhase == PHASE_ZOMBIE_NORMAL || mZombiePhase == PHASE_ZOMBIE_DYING || mApp->mGameScene == SCENE_ZOMBIES_WON)
+		return false;
+	static const Color colors[] = {
+		Color(250, 250, 160), Color(114, 234, 170), Color(216, 126, 202), Color(90, 110, 140), Color(240, 90, 130)
+	};
+	color = colors[mZombieAge >= 700 ? mZombieAge / 100 * 7 % 5 : 0];
+	return true;
 }
 
 void Zombie::DrawDancerReanim(Graphics* g)
 {
 	Color aSpotLightColor;
-	bool aDrawSpotLight = false;
-	if (mZombiePhase != ZombiePhase::PHASE_DANCER_DANCING_IN && mZombiePhase != ZombiePhase::PHASE_DANCER_SNAPPING_FINGERS &&
-		mZombiePhase != ZombiePhase::PHASE_ZOMBIE_NORMAL && mZombiePhase != ZombiePhase::PHASE_ZOMBIE_DYING && mApp->mGameScene != GameScenes::SCENE_ZOMBIES_WON)
+	const bool aDrawSpotLight = GetDancerSpotlight(aSpotLightColor);
+	if (aDrawSpotLight)
 	{
-		aDrawSpotLight = true;
-
-		switch (mZombieAge >= 700 ? mZombieAge / 100 * 7 % 5 : 0)
-		{
-		case 0:
-			aSpotLightColor = Color(250, 250, 160);
-			break;
-		case 1:
-			aSpotLightColor = Color(114, 234, 170);
-			break;
-		case 2:
-			aSpotLightColor = Color(216, 126, 202);
-			break;
-		case 3:
-			aSpotLightColor = Color(90, 110, 140);
-			break;
-		case 4:
-			aSpotLightColor = Color(240, 90, 130);
-			break;
-		}
-
 		g->SetColorizeImages(true);
 		g->SetColor(aSpotLightColor);
 		PvzpDrawImageScaledF(g, IMAGE_SPOTLIGHT2, -30.0f, 60.0f, 4.0f, 4.0f);
@@ -7797,13 +7807,8 @@ int Zombie::GetShieldDamageIndex()
 	return ArmorDamageIndex(mShieldHealth, mShieldMaxHealth);
 }
 
-void Zombie::DrawBungeeCord(Graphics* g, int theOffsetX)
+int Zombie::GetBungeeCordClip()
 {
-	int aCordCelHeight = IMAGE_BUNGEECORD->GetCelHeight() * mScaleZombie;
-	float aPosX, aPosY;
-	GetTrackPosition("Zombie_bungi_body", aPosX, aPosY);
-
-	bool aSetClip = false;
 	if (Zombie* aBoss = IsOnBoard() && mApp->IsFinalBossLevel() ? mBoard->GetBossZombie() : nullptr)
 	{
 		int aClipAmount = 55;
@@ -7814,18 +7819,27 @@ void Zombie::DrawBungeeCord(Graphics* g, int theOffsetX)
 		}
 
 		if (mTargetCol > aBoss->mTargetCol)
-		{
-			g->SetClipRect(Rect(-g->mTransX, aClipAmount - g->mTransY, BOARD_WIDTH, BOARD_HEIGHT));
-			aSetClip = true;
-		}
+			return aClipAmount;
 	}
+	return 0;
+}
+
+void Zombie::DrawBungeeCord(Graphics* g, int theOffsetX)
+{
+	int aCordCelHeight = IMAGE_BUNGEECORD->GetCelHeight() * mScaleZombie;
+	float aPosX, aPosY;
+	GetTrackPosition("Zombie_bungi_body", aPosX, aPosY);
+
+	const int clip = GetBungeeCordClip();
+	if (clip)
+		g->SetClipRect(Rect(-g->mTransX, clip - g->mTransY, BOARD_WIDTH, BOARD_HEIGHT));
 
 	for (float y = aPosY - aCordCelHeight; y > -aCordCelHeight; y -= aCordCelHeight)
 	{
 		PvzpDrawImageScaledF(g, IMAGE_BUNGEECORD, theOffsetX + 61.0f - 4.0f / mScaleZombie, y - mPosY, mScaleZombie, mScaleZombie);
 	}
 
-	if (aSetClip)
+	if (clip)
 	{
 		g->ClearClipRect();
 	}
@@ -9313,6 +9327,7 @@ void Zombie::StartMindControlled()
 	mCharmOwnerSeat = (mBoard && mApp && mApp->IsRelayRoomMatch())
 		? (mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId()) : -1;
 	mLastPortalX = -1;
+	mRelayPortalVisits = 0;
 
 	if (mZombieType == ZombieType::ZOMBIE_DANCER)
 	{
@@ -9799,7 +9814,7 @@ void Zombie::DieNoLoot()
 	{
 		BungeeDie();
 	}
-	if (mZombieType == ZombieType::ZOMBIE_BOSS)
+	if (mZombieType == ZombieType::ZOMBIE_BOSS && !mBossDeathStarted)
 	{
 		BossDie();
 	}
@@ -10426,7 +10441,9 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 
 	int aBodyHealthOrigin = mBodyHealth;
 	int aDamageIndexBeforeDamage = GetBodyDamageIndex();
-	if (!IsDeadOrDying())
+	// Shared boss damage enters the results only through the server's capped receipt.
+	if (!IsDeadOrDying() && !(mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
+		mBoard->IsLocalPlantOwner(theOwnerPlayerId)))
 	{
 		const int aRemaining = mZombieType == ZOMBIE_BOSS ? aBodyHealthOrigin - 1 : aBodyHealthOrigin;
 		RecordRelayDamage(std::min(theDamage, aRemaining), theSource, theOwnerPlayerId, theRelayIceSequence,
@@ -10442,7 +10459,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
 		theDamage > 0 && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 	{
-		mBoard->ReportBossDamageLocal(static_cast<uint32_t>(theDamage));
+		mBoard->ReportBossDamageLocal(static_cast<uint32_t>(theDamage), mBossLastBend,
+			theSource == SEED_REPEATER ? theSourcePlantId : -1, theSource);
 	}
 	if (mBodyHealth <= 0 && mZombieType != ZombieType::ZOMBIE_BOSS && !IsDeadOrDying() && !mMindControlled)
 		RecordStarKill(theSource, theOwnerPlayerId);
@@ -10573,7 +10591,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	}
 
 	// Relay clearance treats a zombie that has lost its head as defeated immediately.
-	const bool aBossDefeated = mZombieType == ZOMBIE_BOSS && aBodyHealthOrigin > 1 && mBodyHealth == 1;
+	const bool aBossDefeated = mZombieType == ZOMBIE_BOSS && aBodyHealthOrigin > 1 && mBodyHealth == 1 &&
+		(!mBoard || !mBoard->IsRelayZombossStage());
 	if (theSource != SEED_NONE && mBoard && aWasEnemyWithHead &&
 		(!mHasHead || mBodyHealth <= 0 || IsDeadOrDying() || aBossDefeated))
 	{
@@ -12445,28 +12464,20 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	if (!aFixedSnowBuildup && HasEnemyHex(EnemyHex::ElementalWard))
 		anIncrease = anIncrease * 3 / 4;
 	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;
-	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
-		mBoard->ActiveBossInfo().phase >= 2 &&
-		(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT ||
-			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT && !mBossSpitContacted)))
+	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
+		mZombiePhase == PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT && aDeltaGauge > 0.0f)
 	{
-		const bool aCounterHit = (mIsFireBall && theType == ElementType::Ice) ||
+		const auto& boss = mBoard->ActiveBossInfo();
+		const bool counter = (mIsFireBall && theType == ElementType::Ice) ||
 			(!mIsFireBall && theType == ElementType::Fire);
-		if (aCounterHit)
+		if (counter && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.phase >= 2 &&
+			boss.action == 1 && boss.actionSeq == mBossActionSeq &&
+			boss.actionRemainingMs > 3500)
 		{
-			mBossInterruptBuildup += std::max(1, static_cast<int>(std::lround(aDeltaGauge)));
-			const int aThreshold = ActiveGameConfig::Int("boss_zomboss.iceFireBallElementInterruptThreshold", 100, 1, 1000);
-			if (mBossInterruptBuildup >= aThreshold)
-			{
-				mBossInterruptBuildup = 0;
-				mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT;
-				mPhaseCounter = 60;
-				PlayZombieReanim("anim_head_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
-				if (Reanimation* aHeadReanim = mApp->ReanimationTryToGet(mSpecialHeadReanimID))
-					aHeadReanim->PlayReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 20, 18.0f);
-				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
-				mBoard->ReportBossInterruptLocal(mBossActionSeq);
-			}
+			// Interrupt points are independent of the boss's regular element slots.
+			mBossInterruptBuildup = std::min(1000, mBossInterruptBuildup +
+				std::max(1, static_cast<int>(std::lround(aDeltaGauge))));
+			mBoard->ReportBossInterruptLocal(mBossActionSeq, mBossInterruptBuildup);
 		}
 	}
 	if (theType == ElementType::Shock)
@@ -12742,7 +12753,8 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 
 	// The boss enters its scripted defeat at one health.
 	const bool aBoss = mZombieType == ZombieType::ZOMBIE_BOSS;
-	const bool aDefeated = aBoss ? mBodyHealth > 1 && theDamage >= mBodyHealth - 1 : theDamage >= mBodyHealth;
+	const bool aDefeated = aBoss ? (!mBoard || !mBoard->IsRelayZombossStage()) &&
+		mBodyHealth > 1 && theDamage >= mBodyHealth - 1 : theDamage >= mBodyHealth;
 	const bool aCanCredit = !mMindControlled && theSource != SEED_NONE && mBoard;
 	const bool aRemoteOwner = aCanCredit && mApp->mRelay && !mBoard->IsLocalPlantOwner(theOwnerPlayerId);
 	const bool aHadHead = mHasHead;
@@ -14337,7 +14349,8 @@ void Zombie::BossDestroyIceballInRow(int theRow)
 	}
 	if (aRemovedAny)
 	{
-		mBoard->RemoveParticleByType(ParticleEffect::PARTICLE_ICEBALL_TRAIL);
+		mBoard->RemoveParticleByType(ParticleEffect::PARTICLE_ICEBALL_TRAIL,
+			theRow < 0 ? -1 : Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, theRow, 6));
 		mBossFireBallReanimID = mBossFireballs.empty() ? ReanimationID::REANIMATIONID_NULL : mBossFireballs.back().reanimId;
 	}
 }
@@ -14535,9 +14548,23 @@ void Zombie::UpdateBoss()
 		return;
 	}
 
+	const bool aRelayBoss = mBoard && mBoard->IsRelayZombossStage();
+	if (aRelayBoss && !mBoard->ActiveBossInfo().hp)
+	{
+		// Death preempts hitstop, a previous head-leave animation and all ball collisions.
+		if (!mBossDeathStarted)
+		{
+			mBossDeathStarted = true;
+			BossStartDeath();
+		}
+		else if (!aBodyReanim || aBodyReanim->mLoopCount > 0)
+			mBoard->mBossDeathComplete = true;
+		else if (aBodyReanim->mAnimRate == 0.0f)
+			aBodyReanim->mAnimRate = 24.0f;
+		return;
+	}
 	Reanimation* aHeadReanim = mApp->ReanimationGet(mSpecialHeadReanimID);
 	UpdateBossFireball();
-	const bool aRelayBoss = mBoard && mBoard->IsRelayZombossStage();
 	if (aRelayBoss)
 	{
 		if (mBoard->mBossHitstopTicks > 0)
@@ -14570,6 +14597,7 @@ void Zombie::UpdateBoss()
 			switch (aBoss.action)
 			{
 			case 1:
+				mBossLastBend = aBoss.actionSeq;
 				BossHeadAttack();
 				mFireballRow = std::clamp(aBoss.actionRow, 0, 4);
 				mIsFireBall = aBoss.actionIsFire;
@@ -14789,7 +14817,9 @@ void Zombie::UpdateBoss()
 		{
 			BossStartDeath();
 		}
-		else if (mPhaseCounter == 0 || (aRelayBoss && mBoard->ActiveBossInfo().actionRemainingMs <= 3500))
+		else if (aRelayBoss ? (mBoard->ActiveBossInfo().action == 1 &&
+			mBoard->ActiveBossInfo().actionSeq == mBossActionSeq &&
+			mBoard->ActiveBossInfo().actionRemainingMs <= 3500) : mPhaseCounter == 0)
 		{
 			BossHeadSpit();
 		}
@@ -14842,7 +14872,7 @@ void Zombie::UpdateBoss()
 
 		if (aBodyReanim->mLoopCount > 0)
 		{
-			ApplyBossSmokeParticles(false);
+			ApplyBossSmokeParticles(aRelayBoss && mBossMode >= 2);
 			BossPlayIdle();
 		}
 	}
@@ -14969,6 +14999,10 @@ void Zombie::PreloadZombieResources(ZombieType theZombieType)
 
 void Zombie::ApplyBossSmokeParticles(bool theEnable)
 {
+	const int level = !theEnable ? 0 : mBodyHealth < mBodyMaxHealth / BOSS_FLASH_HEALTH_FRACTION ? 3 : 2;
+	if (mBossSmokeLevel == level)
+		return;
+	mBossSmokeLevel = level;
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	ReanimatorTrackInstance* aTrackInstance = aBodyReanim->GetTrackInstanceByName("Boss_head");
 	AttachmentDetachCrossFadeParticleType(aTrackInstance->mAttachmentID, ParticleEffect::PARTICLE_ZAMBONI_SMOKE, nullptr);

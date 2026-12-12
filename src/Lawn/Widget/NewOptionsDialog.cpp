@@ -40,6 +40,25 @@
 
 using namespace Sexy;
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+namespace
+{
+std::string DisplayModeLabel(LawnApp& theApp, DisplayMode theMode)
+{
+	switch (theMode)
+	{
+	case DisplayMode::BorderlessFullscreen:
+		return theApp.GetString("OPTIONS_DISPLAY_MODE_BORDERLESS", "Display: Borderless Fullscreen");
+	case DisplayMode::ExclusiveFullscreen:
+		return theApp.GetString("OPTIONS_DISPLAY_MODE_EXCLUSIVE", "Display: Exclusive Fullscreen");
+	case DisplayMode::Windowed:
+		return theApp.GetString("OPTIONS_DISPLAY_MODE_WINDOWED", "Display: Windowed");
+	}
+	return {};
+}
+}
+#endif
+
 NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	Dialog(nullptr, nullptr, Dialogs::DIALOG_NEWOPTIONS, true, "Options", "", "", Dialog::BUTTONS_NONE)
 {
@@ -91,7 +110,11 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	mSfxVolumeSlider = std::make_unique<Slider>(IMAGE_OPTIONS_SLIDERSLOT, IMAGE_OPTIONS_SLIDERKNOB2, NewOptionsDialog::NewOptionsDialog_SoundVolume, this);
 	mSfxVolumeSlider->SetValue(theApp->GetSfxVolume() / 0.65);
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	mDisplayModeButton = MakeButton(NewOptionsDialog_DisplayMode, this, DisplayModeLabel(*mApp, mApp->GetDisplayMode()));
+#else
 	mFullscreenCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_Fullscreen, this, !theApp->mIsWindowed);
+#endif
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
 	mSharpenCheckbox = MakeNewCheckbox(NewOptionsDialog_Sharpen, this, theApp->mGLInterface->mSharpenTextures);
 
@@ -132,6 +155,15 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 
 NewOptionsDialog::~NewOptionsDialog() = default;
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+void NewOptionsDialog::RefreshDisplayModeLabel()
+{
+	mExclusiveUnavailable = false;
+	mDisplayModeButton->SetLabel(DisplayModeLabel(*mApp, mApp->GetDisplayMode()));
+	mDisplayModeButton->MarkDirty();
+}
+#endif
+
 int NewOptionsDialog::GetPreferredHeight([[maybe_unused]] int theWidth)
 {
 	return IMAGE_OPTIONS_MENUBACK->mHeight;
@@ -146,7 +178,11 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mMusicVolumeSlider.get());
 	AddWidget(mSfxVolumeSlider.get());
 	AddWidget(mHardwareAccelerationCheckbox.get());
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	AddWidget(mDisplayModeButton.get());
+#else
 	AddWidget(mFullscreenCheckbox.get());
+#endif
 	AddWidget(mSharpenCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
@@ -161,7 +197,11 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mAlmanacButton.get());
 	RemoveWidget(mMusicVolumeSlider.get());
 	RemoveWidget(mSfxVolumeSlider.get());
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	RemoveWidget(mDisplayModeButton.get());
+#else
 	RemoveWidget(mFullscreenCheckbox.get());
+#endif
 	RemoveWidget(mSharpenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
@@ -183,12 +223,28 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	constexpr int aCheckboxWidth = 46;
 	const int aCheckboxHeight = std::max(IMAGE_OPTIONS_CHECKBOX0->GetHeight(), IMAGE_OPTIONS_CHECKBOX1->GetHeight());
 	mHardwareAccelerationCheckbox->Resize(aCheckboxX, 169, aCheckboxWidth, aCheckboxHeight);
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	mSharpenCheckbox->Resize(aCheckboxX, 169 + aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
+	const int aDisplayModeWidth = std::max({
+		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::Windowed)),
+		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::BorderlessFullscreen)),
+		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::ExclusiveFullscreen))});
+	mDisplayModeButton->Resize((IMAGE_OPTIONS_MENUBACK->mWidth - aDisplayModeWidth) / 2,
+		169 + 2 * aCheckboxHeight + 4, aDisplayModeWidth, IMAGE_BUTTON_LEFT->mHeight);
+#else
 	mFullscreenCheckbox->Resize(aCheckboxX, 169 + aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
 	mSharpenCheckbox->Resize(aCheckboxX, 169 + 2 * aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
+#endif
 
-	// Two action rows leave room for the new graphic option and the original footer art.
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	constexpr int aFirstActionY = 300;
+	constexpr int aSecondActionY = 347;
+	constexpr int aBackToGameY = 394;
+#else
 	constexpr int aFirstActionY = 286;
 	constexpr int aSecondActionY = 334;
+	constexpr int aBackToGameY = 381;
+#endif
 	constexpr int aWideButtonX = 107;
 	constexpr int aWideButtonWidth = 209;
 	constexpr int anActionHeight = 46;
@@ -211,7 +267,7 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		mHideForSpectatingButton || mShortcutsButton;
 	mBackToMainButton->Resize(aWideButtonX, aHasFirstAction ? aSecondActionY : aFirstActionY,
 		aWideButtonWidth, anActionHeight);
-	mBackToGameButton->Resize(30, 381, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
+	mBackToGameButton->Resize(30, aBackToGameY, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
 }
 
 void NewOptionsDialog::Draw(Sexy::Graphics* g)
@@ -237,7 +293,9 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	drawLabel("OPTIONS_MUSIC_LABEL", "Music", aSliderLabelsX, *mMusicVolumeSlider);
 	drawLabel("OPTIONS_SOUNDFX", "Sound FX", aSliderLabelsX, *mSfxVolumeSlider);
 	drawLabel("OPTIONS_3D_ACCELERATION", "3D Acceleration", aCheckboxLabelsX, *mHardwareAccelerationCheckbox);
+#ifndef SEXY_DESKTOP_DISPLAY_MODES
 	drawLabel("OPTIONS_FULL_SCREEN", "Full Screen", aCheckboxLabelsX, *mFullscreenCheckbox);
+#endif
 	drawLabel("OPTIONS_SHARPEN", "Image Sharpening", aCheckboxLabelsX, *mSharpenCheckbox);
 }
 
@@ -269,6 +327,7 @@ void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 {
 	switch (theId)
 	{
+#ifndef SEXY_DESKTOP_DISPLAY_MODES
 	case NewOptionsDialog::NewOptionsDialog_Fullscreen:
 		if (!checked && mApp->mForceFullscreen)
 		{
@@ -287,6 +346,7 @@ void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 			mFullscreenCheckbox->SetChecked(true, false);
 		}
 		break;
+#endif
 
 	case NewOptionsDialog_Sharpen:
 		if (mApp->mPlayingDemoBuffer)
@@ -374,6 +434,30 @@ void NewOptionsDialog::ButtonDepress(int theId)
 
 	switch (theId)
 	{
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	case NewOptionsDialog_DisplayMode:
+		switch (mApp->GetDisplayMode())
+		{
+		case DisplayMode::Windowed:
+			mApp->SetDisplayMode(DisplayMode::BorderlessFullscreen);
+			break;
+		case DisplayMode::BorderlessFullscreen:
+			if (mExclusiveUnavailable)
+			{
+				mApp->SetDisplayMode(DisplayMode::Windowed);
+			}
+			else
+			{
+				mApp->SetDisplayMode(DisplayMode::ExclusiveFullscreen);
+				mExclusiveUnavailable = mApp->GetDisplayMode() == DisplayMode::BorderlessFullscreen;
+			}
+			break;
+		case DisplayMode::ExclusiveFullscreen:
+			mApp->SetDisplayMode(DisplayMode::Windowed);
+			break;
+		}
+		return;
+#endif
 	case NewOptionsDialog_Shortcuts:
 	{
 		if (mApp->GetDialog(DIALOG_CLIENT_SHORTCUTS))

@@ -51,6 +51,17 @@ namespace ImageLib
 namespace Sexy
 {
 
+#if !defined(__ANDROID__) && !defined(__IPHONEOS__) && !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+#define SEXY_DESKTOP_DISPLAY_MODES
+
+enum class DisplayMode : int
+{
+	Windowed = 0,
+	BorderlessFullscreen = 1,
+	ExclusiveFullscreen = 2
+};
+#endif
+
 class WidgetManager;
 class GLInterface;
 class Image;
@@ -362,6 +373,30 @@ public:
 	std::unique_ptr<ResourceManager>	mResourceManager;
 
 protected:
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	struct SavedWindowBounds
+	{
+		bool valid = false;
+		int x = SDL_WINDOWPOS_CENTERED;
+		int y = SDL_WINDOWPOS_CENTERED;
+		int w = 0;
+		int h = 0;
+		bool maximized = false;
+	};
+
+	DisplayMode mDisplayMode = DisplayMode::Windowed;
+	DisplayMode mLastFullscreenMode = DisplayMode::BorderlessFullscreen;
+	SavedWindowBounds mSavedWindowBounds;
+	void SaveDisplayMode();
+	void SaveWindowBounds();
+	void RestoreWindowBounds();
+	bool ApplyDisplayMode(DisplayMode theMode);
+	void CommitDisplayMode(DisplayMode theMode);
+	void SyncDisplayMode();
+	virtual void DisplayModeChanged() {}
+	virtual bool UpdateWidgetsWhileMinimized() const { return false; }
+#endif
+
 	void					RehupFocus();
 	void					ClearKeysDown();
 	bool					ProcessDeferredMessages(bool singleMessage);
@@ -526,6 +561,10 @@ public:
 	virtual void			SwitchScreenMode();
 	virtual void			SwitchScreenMode(bool wantWindowed);
 	virtual void			SwitchScreenMode(bool wantWindowed, bool is3d, bool force = false);
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	DisplayMode GetDisplayMode() const { return mDisplayMode; }
+	void SetDisplayMode(DisplayMode theMode);
+#endif
 	virtual void			SetAlphaDisabled(bool isDisabled);
 
 	virtual Dialog*			DoDialog(int theDialogId, bool isModal, const std::string& theDialogHeader, const std::string& theDialogLines, const std::string& theDialogFooter, int theButtonMode);

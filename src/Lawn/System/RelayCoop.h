@@ -1,6 +1,9 @@
 #pragma once
 
 #include "../../GameConstants.h"
+#include "RelayPerks.h"
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -33,17 +36,20 @@ enum class Result : uint8_t
 enum class InputAction : uint8_t
 {
 	Probe = 0, Pause, ButterRain, PickUp, SmashDriftwood, FireCannon, Plant, VotePerk,
-	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant, LockCart, MoveCart, ReleaseCarts, CommitCartDrag
+	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant, LockCart, MoveCart, ReleaseCarts, CommitCartDrag,
+	RefreshOpeningOption, SelectableDropCard, PlantDropCard, RefreshReceipt
 };
 inline constexpr uint8_t StatsSnapshotKind = 1;
 inline constexpr size_t StatsSnapshotHeaderBytes = 11;
 inline constexpr size_t StatsEntryBytes = 10;
 inline constexpr size_t MaxStatsEntries = 64;
+inline constexpr std::string_view CoinCreditCapability = "room-coins";
+inline constexpr std::string_view HeldAugmentsCapability = "held-augments";
 
 constexpr Role SlotOwner(int index) { return index % 2 == 0 ? Role::P1 : Role::P2; }
 constexpr int SlotDisplayOrder(int index) { return index / 2; }
+constexpr int SlotIndex(Role owner, int displayOrder) { return displayOrder * 2 + (owner == Role::P2); }
 constexpr int LastP1Slot(int count) { return (count - 1) / 2 * 2; }
-constexpr int LastP2Slot(int count) { return count / 2 * 2 - 1; }
 static_assert(LastP1Slot(6) == 4 && LastP1Slot(7) == 6 && LastP1Slot(8) == 6 &&
 	LastP1Slot(9) == 8 && LastP1Slot(10) == 8);
 
@@ -157,6 +163,8 @@ struct DualHudState
 	int bonusSlotIndex = -1;
 	uint8_t plantRound = 0, plantRounds = 0;
 	std::vector<uint8_t> plantOptions;
+	std::optional<std::array<uint16_t, 3>> refreshCosts; // zero means no replacement
+	std::optional<std::vector<RelayPerkState::HeldPerk>> heldAugments;
 };
 
 struct Header
@@ -242,9 +250,9 @@ inline std::string EncodeHud(const DualHudState& hud)
 	data.push_back(static_cast<char>(hud.seedPool.size()));
 	for (const auto seed : hud.seedPool)
 		data.push_back(static_cast<char>(seed));
-	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0)
+	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts || hud.heldAugments)
 		data.push_back(static_cast<char>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
-			(hud.bonusSlotIndex >= 0 ? 4 : 0)));
+			(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0)));
 	if (hud.progress)
 	{
 		const auto& p = *hud.progress;
@@ -255,6 +263,23 @@ inline std::string EncodeHud(const DualHudState& hud)
 	}
 	if (hud.bonusSlotIndex >= 0)
 		data.push_back(static_cast<char>(hud.bonusSlotIndex));
+	if (hud.refreshCosts)
+		for (const auto cost : *hud.refreshCosts)
+			AppendLE(data, cost);
+	if (hud.heldAugments)
+	{
+		const auto definitions = GetRelayPerkDefinitions();
+		const auto& perks = *hud.heldAugments;
+		const auto count = std::min<size_t>(perks.size(), 255);
+		data.push_back(static_cast<char>(count));
+		for (size_t i = 0; i < count; ++i)
+		{
+			const auto& perk = perks[i];
+			AppendLE(data, static_cast<uint16_t>(perk.definition - definitions.data()));
+			data.push_back(static_cast<char>(perk.quality));
+			AppendLE(data, static_cast<uint16_t>(std::clamp(perk.level, 1, 65535)));
+		}
+	}
 	if (!hud.plantOptions.empty())
 	{
 		data.push_back(static_cast<char>(hud.plantRound));
@@ -334,7 +359,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	{
 		extensions = static_cast<uint8_t>(data.front());
 		data.remove_prefix(1);
-		if (!extensions || extensions > 7)
+		if (!extensions || extensions > 31)
 			return std::nullopt;
 	}
 	if (extensions & 1)
@@ -355,6 +380,41 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 			return std::nullopt;
 		hud.bonusSlotIndex = static_cast<uint8_t>(data.front());
 		data.remove_prefix(1);
+	}
+	if (extensions & 8)
+	{
+		if (data.size() < 6)
+			return std::nullopt;
+		auto& costs = hud.refreshCosts.emplace();
+		for (auto& cost : costs)
+		{
+			cost = ReadLE<uint16_t>(data);
+			data.remove_prefix(2);
+		}
+	}
+	if (extensions & 16)
+	{
+		constexpr size_t entryBytes = 5;
+		if (data.empty())
+			return std::nullopt;
+		const auto count = static_cast<uint8_t>(data.front());
+		data.remove_prefix(1);
+		if (data.size() < count * entryBytes)
+			return std::nullopt;
+		const auto definitions = GetRelayPerkDefinitions();
+		auto& perks = hud.heldAugments.emplace();
+		perks.reserve(count);
+		for (int i = 0; i < count; ++i)
+		{
+			const auto definition = ReadLE<uint16_t>(data);
+			const auto quality = static_cast<RelayPerkQuality>(data[2]);
+			const auto level = ReadLE<uint16_t>(data.substr(3));
+			if (definition >= definitions.size() || quality < RelayPerkQuality::Silver ||
+				quality > RelayPerkQuality::Prismatic || !level)
+				return std::nullopt;
+			perks.push_back({&definitions[definition], quality, level});
+			data.remove_prefix(entryBytes);
+		}
 	}
 	if (extensions & 2)
 	{

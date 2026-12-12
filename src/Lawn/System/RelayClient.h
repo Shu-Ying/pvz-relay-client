@@ -47,6 +47,7 @@ public:
 		int lightningLocalFlashMs = 500;
 		int snowTicks = 0;
 		int snowColumns = 0;
+		int snowUpstream = -1, snowDownstream = -1; // -1 for legacy rooms, 0 for a cancelled/absent edge.
 		int plantPicks = 4;
 		int augmentRounds = 1;
 		std::optional<std::string> activeMutatorId;
@@ -67,6 +68,7 @@ public:
 			uint64_t hijackRemainingMs = 0;
 			uint64_t bgWaveSeq = 0;
 			uint64_t bgSurgeSeq = 0;
+			uint64_t phase1Waves = 0, phase2Waves = 0, phase2Surges = 0;
 		};
 		BossInfo boss;
 	};
@@ -167,6 +169,9 @@ public:
 		std::optional<unsigned> cardHexSeats;
 		int capacity = 0, difficulty = 1, port = 27015;
 		int self = 0, host = 0, swapFrom = 0, swapTo = 0;
+		int observerSeat = 0;
+		bool observerSeatsAvailable = false;
+		std::array<RoomMember, 2> observers;
 		int level = 1, experience = 0;
 		bool hasProgress = false;
 		bool hasStage = false;
@@ -206,10 +211,10 @@ public:
 		int theAvatar, std::string_view theName);
 	static std::unique_ptr<RelayClient> ConnectRoom(std::string_view theAddress, int thePort,
 		std::string_view theRoomId, std::string_view theIdentity, int theAvatar, std::string_view theName,
-		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false);
+		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false, bool theWatch = false);
 	static std::string LocalIdentity();
 	static std::vector<RoomListing> DiscoverRooms(bool& thePublicUnavailable, std::string* thePublicError = nullptr,
-		bool theIncludeOnline = true);
+		bool theIncludeOnline = true, bool* theQueryCompleted = nullptr);
 	~RelayClient();
 
 	Status PollJoin();
@@ -224,6 +229,7 @@ public:
 	const RoomInfo& GetRoom() const;
 	void UpdateCoop(RelayCoop::Phase phase, Board* theBoard, LawnApp& theApp);
 	std::optional<RelayCoop::Phase> CoopPhase() const;
+	bool CoopOpeningStreamReady() const;
 	RelayCoop::PauseState CoopPause() const;
 	bool RequestCoopPause(bool paused);
 	bool SendCoopInput(std::string_view payload);
@@ -238,6 +244,7 @@ public:
 	};
 	std::optional<CoopInputReceipt> TakeCoopInputReceipt();
 	void RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, int64_t amount);
+	bool RecordCoopPartnerCoins(int amount, bool shared);
 	bool SendCoopFrame(std::string_view frame);
 	std::string TakeCoopFrame();
 	bool CoopDecodedFrames(
@@ -251,6 +258,7 @@ public:
 	uint64_t GetFinishRemainingMs() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);
+	int CastEnemyHexVote(int card);
 	bool QueueLanAugmentTestFlags(int theFlags);
 	void ChangeRoomAvatar(int theAvatar);
 	void ChangeRoomSettings(const RoomSettings& theSettings);
@@ -270,8 +278,8 @@ public:
 	void ReportPyroKill(Board& theBoard, const Zombie& theZombie, ZombieID theId, SeedType theSource, int theOwner, bool theDefeated);
 	void ReportKill(const Zombie& theZombie);
 	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat);
-	void ReportBossDamage(uint32_t theAmount);
-	void ReportBossInterrupt(uint64_t theActionSeq);
+	void ReportBossDamage(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType source, int coopOperator);
+	void ReportBossInterrupt(uint64_t theActionSeq, int theTotal);
 	void RecordZombieDamage(uint32_t theAmount);
 	void RecordTransferredElementDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount, bool thePyroTick);
 	void RecordRemoteIceDamage(int theOwnerPlayerId, uint64_t theSequence, uint32_t theAmount);
@@ -286,6 +294,7 @@ public:
 	void RecordBattleAudio(uint8_t theCode);
 	void UpdateSpectatorAudio(LawnApp& theApp);
 	int SpectatorTarget() const;
+	void AutoWatchTeammate(LawnApp& app);
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
 	uint64_t SpectatorDisplayMember() const;

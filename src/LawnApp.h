@@ -185,6 +185,8 @@ public:
 	const std::vector<SeedType>&    RelayOwnedSeeds() const { return mRelayOwnedSeeds; }
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
+	bool                            ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
+	PlayerInfo*                     CoopPaymentProfile() const { return CoinProfile(); }
 	void                            RecordSunflowerSun();
 	std::optional<int64_t>          GetSunflowerSun();
 	PlantStarSave*                  GetPlantStarSave();
@@ -198,6 +200,7 @@ public:
 
 private:
 	uint64_t						mRelayMatchId = 0;
+	uint64_t						mRelayCoopOpeningWaitUntil = 0;
 	char							mRelayMatchPhase = 'W';
 	bool							mRelayVictoryFoleyPlayed = false;
 	bool							mRelayRoomWasConnected = false;
@@ -209,6 +212,7 @@ private:
 	std::vector<SeedType>           mRelayOwnedSeeds;
 	bool							mRelayMowersGranted = false;
 	int								mSpectatorAudioSeat = 0;
+	uint64_t                        mCoopFinishAudioMatch = 0;
 	std::vector<Sexy::SoundInstance*>	mRelayBattleSamples;
 	std::array<Sexy::SoundInstance*, 32> mSpectatorBattleSamples{};
 	size_t mNextSpectatorBattleSample = 0;
@@ -494,7 +498,12 @@ public:
 	bool					CanDoPinataMode();
 	bool					CanDoDanceMode();
 	bool					CanDoDaisyMode();
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	void							DisplayModeChanged() override;
+	bool							UpdateWidgetsWhileMinimized() const override;
+#else
 	void							SwitchScreenMode(bool wantWindowed, bool is3d, bool force = false) override;
+#endif
 	static void			CenterDialog(Dialog* theDialog, int theWidth, int theHeight);
 };
 

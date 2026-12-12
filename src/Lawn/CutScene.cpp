@@ -1377,6 +1377,7 @@ void CutScene::StartSeedChooser()
 {
 	mApp->mSeedChooserScreen->mMouseVisible = true;
 	mSeedChoosing = true;
+	mApp->mSeedChooserScreen->StartCoopDraftClock();
 	mApp->mWidgetManager->SetFocus(mApp->mSeedChooserScreen.get());
 }
 

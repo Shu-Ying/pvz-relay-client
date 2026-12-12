@@ -237,7 +237,7 @@ void MessageWidget::LayoutReanimText()
 
 void MessageWidget::Update()
 {
-	if (!mApp->mBoard || mApp->mBoard->mPaused)
+	if (mApp->mBoard && mApp->mBoard->mPaused)
 		return;
 
 	// count down the remaining time and switch to the next message

@@ -77,6 +77,7 @@
 #include "Lawn/Widget/ContinueDialog.h"
 #include "Lawn/Widget/RelayDialog.h"
 #include "Lawn/Widget/RelayLobbyDialog.h"
+#include "Lawn/Widget/RelayServerDialog.h"
 #include "Lawn/Widget/RelayUpdateDialog.h"
 #include "Lawn/System/RelayOnline.h"
 #include "Lawn/System/RelayUpdate.h"
@@ -281,10 +282,13 @@ void LawnApp::ShutdownHook()
 		mBoardResult = BoardResult::BOARDRESULT_QUIT_APP;
 		mBoard->TryToSaveGame();
 	}
-	if (mRelay && mRelay->IsRoom() && !mRelay->GetRoom().serverAddress.empty())
+	if (mRelay && mRelay->IsRoom() && (!mRelay->GetRoom().serverAddress.empty() ||
+		(mRelay->IsRoomConnected() && (mRelay->GetRoom().coopRole == RelayCoop::Role::P1 || mRelay->GetRoom().coopRole == RelayCoop::Role::P2))))
 	{
+		const auto& room = mRelay->GetRoom();
+		const bool localHost = room.serverAddress.empty() && room.self == room.host && room.coopRole != RelayCoop::Role::P2;
 		mRelay->ResumeRoom();
-		mRelay->SendRoomCommand("LEAVE");
+		mRelay->SendRoomCommand(localHost ? "CLOSE" : "LEAVE");
 		const auto aDeadline = SDL_GetTicks() + 2000;
 		while (!mRelay->IsRoomClosed() && SDL_GetTicks() < aDeadline)
 		{
@@ -523,14 +527,14 @@ void LawnApp::CreditCoins(int theAmount)
 	if (PlayerInfo* aProfile = CoinProfile())
 	{
 		aProfile->AddCoins(theAmount);
-		if (IsRelayRoomMatch() && !aProfile->SaveDetails(true))
+		if ((IsRelayRoomMatch() || mCoopStageWidget) && !aProfile->SaveDetails(true))
 			PvzpLogLn("Could not save relay coin balance");
 	}
 }
 
 bool LawnApp::TrySpendRelayCoins(int theAmount)
 {
-	PlayerInfo* aProfile = mRelaySoloPlayerInfo;
+	PlayerInfo* aProfile = mCoopStageWidget ? CoinProfile() : mRelaySoloPlayerInfo;
 	if (!aProfile || theAmount <= 0 || aProfile->mCoins < theAmount)
 		return false;
 
@@ -539,6 +543,13 @@ bool LawnApp::TrySpendRelayCoins(int theAmount)
 		return true;
 	aProfile->AddCoins(theAmount);
 	return false;
+}
+
+bool LawnApp::ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount)
+{
+	if (auto* aProfile = CoinProfile())
+		return aProfile->ApplyCoopCoinBatch(theRoom, theBatch, theAmount);
+	return mAugmentTestActive;
 }
 
 void LawnApp::PreNewGame(GameMode theGameMode, bool theLookForSavedGame)
@@ -813,14 +824,15 @@ void LawnApp::DoConfirmBackToMain()
 	std::string aBody(mRelay || mAugmentTestActive ? GetString("RELAY_LEAVE", "Leave this match and return to the main menu?")
 		: GetString("LEAVE_GAME", "Do you want to return\nto the main menu?\n\nYour game will be saved."));
 	std::string aConfirm(PvzpStringTranslate("[LEAVE_BUTTON]"));
-	const bool aCoopPartner = mRelay && mRelay->IsRoom() && mRelay->GetRoom().coopRole == RelayCoop::Role::P2;
-	if (IsRelayRoomMatch() || aCoopPartner)
+	const bool aGuestView = mRelay && mRelay->IsRoom() &&
+		(mRelay->GetRoom().coopRole == RelayCoop::Role::P2 || mRelay->GetRoom().observerSeat);
+	if (IsRelayRoomMatch() || aGuestView)
 	{
 		if (mRelayLeavingRoom || mRelayCancelStart)
 			return;
 		const auto& aRoom = mRelay->GetRoom();
-		const bool aBeforePlay = !aCoopPartner && (aRoom.phase == 'L' || aRoom.phase == 'C');
-		if (!aCoopPartner && aRoom.self == aRoom.host && aRoom.serverAddress.empty())
+		const bool aBeforePlay = !aGuestView && (aRoom.phase == 'L' || aRoom.phase == 'C');
+		if (!aGuestView && aRoom.self == aRoom.host && aRoom.serverAddress.empty())
 		{
 			aHeader = aBeforePlay ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
 				: GetString("RELAY_DISSOLVE_ROOM", "Close Room");
@@ -1314,9 +1326,13 @@ bool LawnApp::KillNewOptionsDialog()
 	if (aNewOptionsDialog == nullptr)
 		return false;
 
-	bool wantWindowed = !aNewOptionsDialog->mFullscreenCheckbox->IsChecked();
 	bool want3D = aNewOptionsDialog->mHardwareAccelerationCheckbox->IsChecked();
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+	Set3DAcclerated(want3D);
+#else
+	bool wantWindowed = !aNewOptionsDialog->mFullscreenCheckbox->IsChecked();
 	SwitchScreenMode(wantWindowed, want3D, false);
+#endif
 
 	KillDialog(Dialogs::DIALOG_NEWOPTIONS);
 	ClearUpdateBacklog();
@@ -2133,6 +2149,12 @@ void LawnApp::UpdateFrames()
 	if (mRelayUpdate)
 		mRelayUpdate->Poll();
 
+#ifdef PVZ_RELAY_ONLINE
+	if (RelayOnline::RefreshAfterRetired())
+		mRelayLobbyNotice = RelayServerError(*this, "SERVER_RETIRED");
+	RelayOnline::UpdateDirectory();
+#endif
+
 	if (mRelay && mRelay->IsRoom())
 		UpdateRelayRoom();
 
@@ -2349,8 +2371,18 @@ void LawnApp::KillCoopStage()
 {
 	if (mCoopStageWidget)
 	{
+		StopSpectatorBattleSamples();
+		RelaySpectatorView::SyncCoopLoopingAudio(*this, 0);
+		if (mCoopFinishAudioMatch)
+		{
+			mSoundSystem->StopFoleyImmediately(FOLEY_WINMUSIC);
+			mCoopFinishAudioMatch = 0;
+		}
+		SetCursor(CURSOR_POINTER);
 		mWidgetManager->RemoveWidget(mCoopStageWidget.get());
 		mCoopStageWidget.reset();
+		if (!mShutdown && mGameSelector)
+			mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_TITLE_CRAZY_DAVE_MAIN_THEME);
 	}
 	if (auto* aLobby = GetDialog(DIALOG_RELAY_LOBBY))
 		aLobby->SetVisible(true);
@@ -2618,6 +2650,7 @@ void LawnApp::SendRelayReady()
 
 void LawnApp::LoadRelayRoomMatch()
 {
+	mRelayCoopOpeningWaitUntil = 0;
 	KillDialog(DIALOG_RELAY);
 	KillDialog(DIALOG_RELAY_LOBBY);
 	KillGameSelector();
@@ -2762,13 +2795,73 @@ void LawnApp::UpdateRelayRoom()
 	mRelay->UpdateCoop(aCoopPhase, mRelayMatchId == aRoom.match ? mBoard : nullptr, *this);
 	if (mRelay->IsRoomClosed() || aRoom.phase == 'X')
 	{
-		KillCoopStage();
-		if (IsRelayRoomMatch() || mRelayLeavingRoom)
+		if (IsRelayRoomMatch() || mRelayLeavingRoom || mCoopStageWidget)
 			EndRelayRoomMatch(true);
+		else
+			KillCoopStage();
 		return;
 	}
-	if (aConnected && !mRelayLeavingRoom && aRoom.coopRole == RelayCoop::Role::P2 && aRoom.phase != 'W')
+	if (aRoom.observerSeat)
+	{
+		if (!mRelayLeavingRoom && (aRoom.phase == 'P' || aRoom.phase == 'F'))
+		{
+			ShowCoopStage();
+			if (aRoom.phase == 'P')
+				mRelay->AutoWatchTeammate(*this);
+			if (mMusic->mCurMusicTune != MUSIC_TUNE_NONE)
+				mMusic->StopAllMusic();
+		}
+		else
+			KillCoopStage();
+		return;
+	}
+	if ((aConnected || mCoopStageWidget) && !mRelayLeavingRoom && aRoom.coopRole == RelayCoop::Role::P2 && aRoom.phase != 'W')
+	{
 		ShowCoopStage();
+		if (mCoopFinishAudioMatch && mCoopFinishAudioMatch != aRoom.match)
+		{
+			mSoundSystem->StopFoleyImmediately(FOLEY_WINMUSIC);
+			mCoopFinishAudioMatch = 0;
+		}
+		if (aRoom.phase == 'F' && !mCoopFinishAudioMatch)
+		{
+			using Finish = RelayClient::FinishKind;
+			if (aRoom.finish == Finish::Victory || (aRoom.finish == Finish::StageClear && mRelay->GetFinishRemainingMs() > 250))
+			{
+				PlayFoley(FOLEY_WINMUSIC);
+				mCoopFinishAudioMatch = aRoom.match;
+			}
+			else if (aRoom.finish == Finish::DefeatPending || aRoom.finish == Finish::Defeat)
+			{
+				PlaySpectatorBattleSample(SOUND_LOSEMUSIC);
+				mCoopFinishAudioMatch = aRoom.match;
+			}
+		}
+		const auto aGuestPhase = mRelay->CoopPhase();
+		if (aRoom.phase == 'P' && aGuestPhase == CoopPhase::Playing)
+		{
+			if (aRoom.hasStage && aRoom.stage.boss.active)
+				mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_FINAL_BOSS_BRAINIAC_MANIAC);
+			else
+			{
+				using StageMap = RelayClient::StageMap;
+				const auto aMap = aRoom.hasStage ? aRoom.stage.map : StageMap::Day;
+				mMusic->StartLawnMusic(aMap == StageMap::Night || aMap == StageMap::Fog,
+					aMap == StageMap::Pool || aMap == StageMap::Fog, aMap == StageMap::Roof);
+			}
+			mMusic->GameMusicPause(mRelay->CoopPause().paused);
+		}
+		else if ((aRoom.phase == 'C' || aRoom.phase == 'P') &&
+			(aGuestPhase == CoopPhase::Choosing || aGuestPhase == CoopPhase::Draft || aGuestPhase == CoopPhase::Intro))
+		{
+			mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+			mMusic->GameMusicPause(false);
+		}
+		else if (mMusic->mCurMusicTune != MUSIC_TUNE_NONE)
+		{
+			mMusic->StopAllMusic();
+		}
+	}
 	else
 		KillCoopStage();
 	if (!aConnected || mRelayLeavingRoom || aRoom.coopRole == RelayCoop::Role::P2)
@@ -2813,6 +2906,14 @@ void LawnApp::UpdateRelayRoom()
 	{
 		if (mRelayMatchPhase != 'C')
 		{
+			if (mBoard->IsCoopHost() && !mBoard->CoopPartnerTakeover() && !mRelay->CoopOpeningStreamReady())
+			{
+				const auto now = SDL_GetTicks();
+				if (!mRelayCoopOpeningWaitUntil)
+					mRelayCoopOpeningWaitUntil = now + 5000;
+				if (now < mRelayCoopOpeningWaitUntil)
+					return;
+			}
 			KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
 			ShowSeedChooserScreen();
 			mWidgetManager->BringToFront(mSeedChooserScreen.get());
@@ -3004,7 +3105,8 @@ void LawnApp::ButtonDepress(int theId)
 		case Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN:
 			KillDialog(Dialogs::DIALOG_CONFIRM_BACK_TO_MAIN);
 			if (IsRelayRoomMatch() ||
-				(mRelay && mRelay->IsRoom() && mRelay->GetRoom().coopRole == RelayCoop::Role::P2))
+				(mRelay && mRelay->IsRoom() &&
+					(mRelay->GetRoom().coopRole == RelayCoop::Role::P2 || mRelay->GetRoom().observerSeat)))
 			{
 				LeaveRelayRoom();
 				return;
@@ -3135,7 +3237,10 @@ void LawnApp::PlayFoleyPitch(FoleyType theFoleyType, float thePitch)
 
 bool LawnApp::RouteRelayBattleFoley(FoleyType theType)
 {
-	if (!IsRelayRoomMatch() || mGameScene != SCENE_PLAYING || !RelaySpectatorView::IsBattleFoley(theType))
+	const bool aCoopCutscene = (mGameScene == SCENE_LEVEL_INTRO || mGameScene == SCENE_ZOMBIES_WON) &&
+		mBoard && mBoard->IsCoopHost();
+	if (!IsRelayRoomMatch() || !RelaySpectatorView::IsBattleFoley(theType) ||
+		(mGameScene != SCENE_PLAYING && !aCoopCutscene))
 		return false;
 	mRelay->RecordBattleAudio(static_cast<uint8_t>(theType));
 	return mRelay->IsSpectateViewActive();
@@ -4535,7 +4640,8 @@ void LawnApp::PlaySample(intptr_t theSoundNum)
 {
 	if (mMuteSoundsForCutscene)
 		return;
-	if (IsRelayRoomMatch() && mGameScene == SCENE_PLAYING)
+	if (IsRelayRoomMatch() && (mGameScene == SCENE_PLAYING ||
+		(mGameScene == SCENE_LEVEL_INTRO && mBoard && mBoard->IsCoopHost())))
 	{
 		if (const auto aCode = RelaySpectatorView::SampleCode(theSoundNum))
 		{
@@ -4548,6 +4654,18 @@ void LawnApp::PlaySample(intptr_t theSoundNum)
 	SexyAppBase::PlaySample(theSoundNum);
 }
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+void LawnApp::DisplayModeChanged()
+{
+	if (auto* aDialog = static_cast<NewOptionsDialog*>(GetDialog(Dialogs::DIALOG_NEWOPTIONS)))
+		aDialog->RefreshDisplayModeLabel();
+}
+
+bool LawnApp::UpdateWidgetsWhileMinimized() const
+{
+	return mRelay || mCoopStageWidget;
+}
+#else
 void LawnApp::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)
 {
 	SexyAppBase::SwitchScreenMode(wantWindowed, is3d, force);
@@ -4558,6 +4676,7 @@ void LawnApp::SwitchScreenMode(bool wantWindowed, bool is3d, bool force)
 		aNewOptionsDialog->mFullscreenCheckbox->SetChecked(!mIsWindowed);
 	}
 }
+#endif
 
 void LawnApp::DoHighScoreDialog()
 {

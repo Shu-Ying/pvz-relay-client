@@ -37,11 +37,6 @@ void Label(LawnStoneButton& theButton, const std::string& theText)
 		theButton.SetLabel(theText);
 }
 
-std::string DefaultServerName(std::string_view theAddress)
-{
-	const auto aHost = theAddress.substr(theAddress.find("://") + 3);
-	return std::string(aHost.substr(0, 128));
-}
 }
 
 bool RelayUsesPlaintext(std::string_view theAddress)
@@ -51,6 +46,24 @@ bool RelayUsesPlaintext(std::string_view theAddress)
 
 std::string RelayServerError(LawnApp& theApp, std::string_view theError)
 {
+	if (theError == "OFFICIAL_LIST_UNAVAILABLE")
+		return theApp.GetString("RELAY_ONLINE_ERR_OFFICIAL_LIST_UNAVAILABLE",
+			"Could not load the official server list. Check your network, retry, or enter a server address.");
+	if (theError == "OFFICIAL_NODE_MISSING")
+		return theApp.GetString("RELAY_ONLINE_ERR_OFFICIAL_NODE_MISSING", "This official node is unavailable. Refresh the server list.");
+	if (theError == "FETCHING_OFFICIAL_LIST")
+		return theApp.GetString("RELAY_ONLINE_FETCHING_OFFICIAL_LIST", "Loading the official server list...");
+	if (theError == "SERVER_RETIRED")
+		return theApp.GetString("RELAY_ONLINE_ERR_SERVER_RETIRED", "This server entry has been retired (HTTP 410). Refresh or choose a server.");
+	if (theError == "CONNECTION_REFUSED")
+		return theApp.GetString("RELAY_ONLINE_ERR_CONNECTION_REFUSED", "The server refused the connection. Try again later.");
+	if (theError.starts_with("HTTP_") && theError.size() == 8 &&
+		theError.substr(5).find_first_not_of("0123456789") == std::string_view::npos)
+	{
+		const auto aStatus = theError.substr(5);
+		return std::vformat(theApp.GetString("RELAY_ONLINE_ERR_HTTP_STATUS", "HTTP {}. Try again later."),
+			std::make_format_args(aStatus));
+	}
 	if (theError == "INVALID_SERVER")
 		return theApp.GetString("RELAY_ONLINE_ERR_ADDRESS", "Enter a server address with an optional port.");
 	if (theError == "INSECURE")
@@ -115,7 +128,7 @@ RelayServerDialog::RelayServerDialog(LawnApp* theApp, RelayLobbyDialog& theLobby
 	mAddButton = MakeButton(Add, this, mApp->GetString("RELAY_ONLINE_ADD_SERVER", "Add Server"));
 	mEditButton = MakeButton(Edit, this, mApp->GetString("RELAY_ONLINE_EDIT_SERVER", "Edit"));
 	mRemoveButton = MakeButton(Remove, this, mApp->GetString("RELAY_ONLINE_REMOVE_SERVER", "Remove"));
-	mCheckButton = MakeButton(Check, this, mApp->GetString("RELAY_ONLINE_CHECK_SERVER", "Check Again"));
+	mCheckButton = MakeButton(Check, this, mApp->GetString("RELAY_ONLINE_REFRESH_LIST", "Refresh List"));
 	mPreviousButton = MakeButton(Previous, this, mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"));
 	mNextButton = MakeButton(Next, this, mApp->GetString("RELAY_ROOMS_NEXT", "Next"));
 	mAllowButton = MakeButton(Allow, this, "");
@@ -218,7 +231,8 @@ void RelayServerDialog::DrawServers(Graphics* g)
 		const auto& anEntry = mServers[mFirstServer + i];
 		const auto& aRow = *mServerRows[i];
 		const bool isFocused = mFirstServer + i == mFocusedServer;
-		const bool isSelected = anEntry.server.address == aSelected.address;
+		const bool isSelected = anEntry.server.address == aSelected.address &&
+			anEntry.server.IsOfficial() == aSelected.IsOfficial();
 		g->SetColor(isFocused || aRow.mIsOver ? Color(75, 79, 43) : Color(58, 40, 27));
 		g->FillRect(aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight);
 		if (isFocused)
@@ -227,15 +241,16 @@ void RelayServerDialog::DrawServers(Graphics* g)
 			g->DrawRect(aRow.mX, aRow.mY, aRow.mWidth - 1, aRow.mHeight - 1);
 		}
 		DrawLine(g, anEntry.name, aLeft + 9, aRow.mY + 16, aWidth - (isSelected ? 98 : 18), FONT_DWARVENTODCRAFT15, Parchment);
-		DrawLine(g, anEntry.server.address, aLeft + 9, aRow.mY + 33, aWidth - 18, FONT_BRIANNETOD12, Gold);
+		DrawLine(g, anEntry.server.IsOfficial() ? anEntry.server.id : "", aLeft + 9, aRow.mY + 33, aWidth - 18, FONT_BRIANNETOD12, Gold);
 		if (isSelected)
 			PvzpDrawString(g, aUsing, aLeft + aWidth - 9, aRow.mY + 16, FONT_BRIANNETOD12, Moss, DS_ALIGN_RIGHT);
 	}
 	const auto* aServer = FocusedServer();
 	if (!aServer)
 	{
-		DrawLine(g, mApp->GetString("RELAY_ONLINE_NO_SAVED_SERVERS", "Add a server to play online."),
-			aLeft, aTop + 36, aWidth, FONT_DWARVENTODCRAFT15, Parchment);
+		DrawLine(g, RelayServerError(*mApp, RelayOnline::DirectoryPending()
+			? "FETCHING_OFFICIAL_LIST" : "OFFICIAL_LIST_UNAVAILABLE"),
+			aLeft, aTop + 36, aWidth, FONT_BRIANNETOD12, Parchment);
 		return;
 	}
 
@@ -266,7 +281,7 @@ void RelayServerDialog::DrawServers(Graphics* g)
 		aColor = Warning;
 	}
 	DrawLine(g, aState, aLeft, aTop + 195, aWidth, FONT_BRIANNETOD12, aColor);
-	if (RelayUsesPlaintext(aServer->server.address) && !PasswordFor(*aServer).empty())
+	if (RelayUsesPlaintext(aServer->server.WebSocketBase()) && !PasswordFor(*aServer).empty())
 		DrawLine(g, mApp->GetString("RELAY_ONLINE_PLAINTEXT_SERVER_PASSWORD", "Your server password will be sent unencrypted."),
 			aLeft, aTop + 213, aWidth, FONT_BRIANNETOD12, Warning);
 }
@@ -300,8 +315,8 @@ void RelayServerDialog::DrawForm(Graphics* g)
 	}
 	else
 	{
-		aText(mApp->GetString("RELAY_ONLINE_SERVER_ADDRESS", "Server address"), 13);
-		std::string_view aRemaining = mInvitedServer.address;
+		aText(mApp->GetString("RELAY_ONLINE_SERVER_NAME", "Server name"), 13);
+		std::string_view aRemaining = mInvitedServer.Label();
 		for (int i = 0; i < 4 && !aRemaining.empty(); ++i)
 		{
 			auto aLength = aRemaining.size();
@@ -316,7 +331,7 @@ void RelayServerDialog::DrawForm(Graphics* g)
 	}
 
 	std::string anAddress, anError;
-	const bool aPlaintext = mPage == Page::Review ? RelayUsesPlaintext(mInvitedServer.address)
+	const bool aPlaintext = mPage == Page::Review ? RelayUsesPlaintext(mInvitedServer.WebSocketBase())
 		: mPage == Page::Edit && DraftAddress(anAddress, anError) && RelayUsesPlaintext(anAddress);
 	if (aPlaintext)
 	{
@@ -336,14 +351,20 @@ const RelayOnline::SavedServer* RelayServerDialog::FocusedServer() const
 std::string RelayServerDialog::PasswordFor(const RelayOnline::SavedServer& theEntry) const
 {
 	const auto aSelected = RelayOnline::Selected();
-	return aSelected.address == theEntry.server.address ? aSelected.password : theEntry.server.password;
+	const auto& aListed = theEntry.server;
+	return aSelected.address == aListed.address && aSelected.wsAddress == aListed.wsAddress &&
+		aSelected.id == aListed.id ? aSelected.password : aListed.password;
 }
 
 void RelayServerDialog::ReloadServers(std::string_view theFocus)
 {
 	std::string anError;
+	mDirectoryVersion = RelayOnline::DirectoryVersion();
+	mServers.clear();
 	if (!RelayOnline::Load(mServers, anError))
 		SetError(anError);
+	for (const auto& aNode : RelayOnline::OfficialServers())
+		mServers.push_back({aNode.name, aNode});
 	const auto anEntry = std::find_if(mServers.begin(), mServers.end(), [&](const auto& theServer)
 	{
 		return theServer.server.address == theFocus;
@@ -378,7 +399,7 @@ void RelayServerDialog::CheckServer(bool theRequestPermission)
 	const auto* aServer = FocusedServer();
 	if (!aServer)
 		return;
-	auto aPermission = RelayOnline::EnsureLocalPermission(aServer->server.address, theRequestPermission);
+	auto aPermission = RelayOnline::EnsureLocalPermission(aServer->server, theRequestPermission);
 	if (aPermission == RelayOnline::LocalPermission::Granted)
 		mProbe = std::make_unique<RelayOnline::Probe>(aServer->server);
 	else
@@ -420,6 +441,8 @@ void RelayServerDialog::ChangePage(Page thePage)
 void RelayServerDialog::EditServer(bool theExisting)
 {
 	const auto* anEntry = theExisting ? FocusedServer() : nullptr;
+	if (anEntry && anEntry->server.IsOfficial())
+		return;
 	mOriginalAddress = anEntry ? anEntry->server.address : "";
 	mPasswordAddress = mOriginalAddress;
 	mPermissionAddress = anEntry && anEntry->server.allowInsecure ? anEntry->server.address : "";
@@ -452,9 +475,9 @@ void RelayServerDialog::UpdateControls()
 	const bool isReview = mPage == Page::Review;
 	const auto* aServer = FocusedServer();
 	Show(*mAddButton, isList);
-	Show(*mEditButton, isList && aServer);
-	Show(*mRemoveButton, isList && aServer);
-	Show(*mCheckButton, isList && aServer);
+	Show(*mEditButton, isList && aServer && !aServer->server.IsOfficial());
+	Show(*mRemoveButton, isList && aServer && !aServer->server.IsOfficial());
+	Show(*mCheckButton, isList);
 	Show(*mPreviousButton, isList && mServers.size() > ServerRowCount);
 	Show(*mNextButton, isList && mServers.size() > ServerRowCount);
 	mPreviousButton->SetDisabled(mFirstServer == 0);
@@ -480,7 +503,7 @@ void RelayServerDialog::UpdateControls()
 		Label(*mRememberButton, mRememberPassword
 			? mApp->GetString("RELAY_ONLINE_REMEMBER_PASSWORD_ON", "Remember password: On")
 			: mApp->GetString("RELAY_ONLINE_REMEMBER_PASSWORD_OFF", "Remember password: Off"));
-	if (Show(*mSaveInviteButton, isReview && mOriginalAddress.empty()))
+	if (Show(*mSaveInviteButton, isReview && !mInvitedServer.IsOfficial() && mOriginalAddress.empty()))
 		Label(*mSaveInviteButton, mSaveInviteServer
 			? mApp->GetString("RELAY_ONLINE_SAVE_INVITE_ON", "Save server: On")
 			: mApp->GetString("RELAY_ONLINE_SAVE_INVITE_OFF", "Save server: Off"));
@@ -500,10 +523,15 @@ void RelayServerDialog::UpdateControls()
 void RelayServerDialog::Update()
 {
 	LawnDialog::Update();
+	if (mPage == Page::Servers && mDirectoryVersion != RelayOnline::DirectoryVersion())
+	{
+		const auto aFocus = FocusedServer() ? FocusedServer()->server.address : RelayOnline::Selected().address;
+		ReloadServers(aFocus);
+	}
 	if (mPage == Page::Edit)
 		DiscardPreviousPassword();
 	if (mWaitingPermission && FocusedServer() && !RelayOnline::IsLocalPermissionPending(
-		RelayOnline::EnsureLocalPermission(FocusedServer()->server.address, false)))
+		RelayOnline::EnsureLocalPermission(FocusedServer()->server, false)))
 		CheckServer(false);
 	if (mProbe && mProbe->Poll(mHealth))
 	{
@@ -553,10 +581,13 @@ void RelayServerDialog::ButtonDepress(int theId)
 		EditServer(theId == Edit);
 		break;
 	case Remove:
+		if (!FocusedServer() || FocusedServer()->server.IsOfficial())
+			break;
 		mConfirmRemove = true;
 		mStatus = mApp->GetString("RELAY_ONLINE_CONFIRM_REMOVE", "Remove this server from your list?");
 		break;
 	case Check:
+		mLobby.RefreshOnlineServers();
 		mStatus.clear();
 		mConfirmRemove = false;
 		CheckServer(true);
@@ -679,6 +710,7 @@ void RelayServerDialog::SaveServer()
 		return;
 	}
 	anEntry.name = mFields[Name]->mString;
+	anEntry.server.name = anEntry.name;
 	anEntry.server.password = mFields[Password]->mString;
 	if (!RelayOnline::Save(mOriginalAddress, anEntry, mRememberPassword, anError))
 	{
@@ -692,6 +724,25 @@ void RelayServerDialog::SaveServer()
 void RelayServerDialog::ReviewInvitation()
 {
 	std::string anAddress, aRoom, anError;
+	RelayOnline::Server anOfficial;
+	if (RelayOnline::ParseOfficialInvite(mFields[Invitation]->mString, anOfficial, aRoom, anError))
+	{
+		if (!anError.empty())
+		{
+			SetError(anError);
+			return;
+		}
+		mInvitedServer = std::move(anOfficial);
+		mInviteRoom = std::move(aRoom);
+		const auto aSelected = RelayOnline::Selected();
+		mFields[Password]->SetText(aSelected.id == mInvitedServer.id &&
+			aSelected.address == mInvitedServer.address && aSelected.wsAddress == mInvitedServer.wsAddress
+			? aSelected.password : "", true);
+		mSaveInviteServer = false;
+		mRememberPassword = false;
+		ChangePage(Page::Review);
+		return;
+	}
 	if (!RelayOnline::ParseInvite(mFields[Invitation]->mString, true, anAddress, aRoom, anError))
 	{
 		SetError(anError);
@@ -699,7 +750,7 @@ void RelayServerDialog::ReviewInvitation()
 	}
 	const auto anEntry = std::find_if(mServers.begin(), mServers.end(), [&](const auto& theServer)
 	{
-		return theServer.server.address == anAddress;
+		return !theServer.server.IsOfficial() && theServer.server.address == anAddress;
 	});
 	const bool isSaved = anEntry != mServers.end();
 	const bool aPermit = mPermissionAddress == anAddress || (isSaved && anEntry->server.allowInsecure);
@@ -710,10 +761,10 @@ void RelayServerDialog::ReviewInvitation()
 	}
 	mInviteRoom = aRoom;
 	mOriginalAddress = isSaved ? anAddress : "";
-	const auto aSelected = RelayOnline::Selected();
-	const auto aPassword = aSelected.address == anAddress ? aSelected.password
-		: isSaved ? anEntry->server.password : "";
-	mInvitedServer = {anAddress, "", aPermit};
+	const auto aPassword = isSaved ? PasswordFor(*anEntry) : std::string{};
+	mInvitedServer = isSaved ? anEntry->server : RelayOnline::Server{anAddress, "", aPermit};
+	if (mInvitedServer.name.empty())
+		mInvitedServer.name = mApp->GetString("RELAY_ONLINE_CUSTOM_SERVER", "Custom server");
 	mFields[Password]->SetText(aPassword, true);
 	mSaveInviteServer = false;
 	mRememberPassword = false;
@@ -726,7 +777,7 @@ void RelayServerDialog::JoinInvitation()
 	if (mSaveInviteServer)
 	{
 		std::string anError;
-		RelayOnline::SavedServer anEntry{DefaultServerName(mInvitedServer.address), mInvitedServer};
+		RelayOnline::SavedServer anEntry{mInvitedServer.name, mInvitedServer};
 		if (!RelayOnline::Save({}, anEntry, mRememberPassword, anError))
 		{
 			SetError(anError);
@@ -739,7 +790,7 @@ void RelayServerDialog::JoinInvitation()
 void RelayServerDialog::RemoveServer()
 {
 	const auto* anEntry = FocusedServer();
-	if (!anEntry)
+	if (!anEntry || anEntry->server.IsOfficial())
 		return;
 	const auto anAddress = anEntry->server.address;
 	std::string anError;
@@ -749,10 +800,10 @@ void RelayServerDialog::RemoveServer()
 		return;
 	}
 	const auto aSelected = RelayOnline::Selected();
-	if (aSelected.address == anAddress)
+	if (aSelected.address == anAddress && !aSelected.IsOfficial())
 		mLobby.SelectOnlineServer({});
 	mStatus.clear();
-	ReloadServers(aSelected.address);
+	ReloadServers(RelayOnline::Selected().address);
 }
 
 bool RelayServerDialog::DraftAddress(std::string& theAddress, std::string& theError) const

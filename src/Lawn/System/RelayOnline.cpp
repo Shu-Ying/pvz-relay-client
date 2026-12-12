@@ -3,22 +3,34 @@
 
 #include "Common.h"
 #include "FileSystem.h"
+#include <algorithm>
 #include <optional>
 #include <sstream>
 #include <utility>
 
 #ifdef PVZ_RELAY_ONLINE
+#include <SDL3/SDL.h>
+
 extern "C"
 {
 	struct PvzOnlinePeer;
 	struct PvzOnlineQuery;
 	struct PvzCoopPeer;
-	PvzCoopPeer* pvz_coop_open(const char*, bool, const char*, const char*, bool);
+	struct PvzRelayEndpoint
+	{
+		const char *address, *ws, *id, *name;
+		std::uint8_t source;
+	};
+	PvzOnlineQuery* pvz_online_directory_open(const char* cachePath);
+	bool pvz_online_take_retired();
+	void pvz_online_set_cutover_logger(void (*logger)(const char*));
+	void pvz_online_log_selection(const PvzRelayEndpoint*, bool);
+	PvzCoopPeer* pvz_coop_open(const PvzRelayEndpoint*, bool, const char*, const char*, bool);
 	void pvz_coop_close(PvzCoopPeer*);
 	bool pvz_coop_status(const PvzCoopPeer*, std::uint64_t*);
 	bool pvz_coop_send(const PvzCoopPeer*, const unsigned char*, std::size_t);
 	std::size_t pvz_coop_poll(const PvzCoopPeer*, unsigned char*, std::size_t);
-	PvzOnlinePeer* pvz_online_peer_open(const char* address, const char* password, bool allowInsecure, const char* cachePath);
+	PvzOnlinePeer* pvz_online_peer_open(const PvzRelayEndpoint* endpoint, const char* password, bool allowInsecure, const char* cachePath);
 	void pvz_online_peer_free(PvzOnlinePeer* peer);
 	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
 	std::ptrdiff_t pvz_online_peer_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
@@ -31,7 +43,7 @@ extern "C"
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
 		std::uint64_t* epoch, std::uint64_t* peerId);
-	PvzOnlineQuery* pvz_online_query_open(const char* address, const char* password, bool allowInsecure,
+	PvzOnlineQuery* pvz_online_query_open(const PvzRelayEndpoint* endpoint, const char* password, bool allowInsecure,
 		std::uint8_t operation);
 	void pvz_online_query_free(PvzOnlineQuery* query);
 	std::ptrdiff_t pvz_online_query_poll(PvzOnlineQuery* query, unsigned char* buffer, std::size_t length);
@@ -53,6 +65,10 @@ namespace
 {
 std::optional<Server> gSelected;
 std::uint64_t gSelectionVersion = 0;
+std::vector<Server> gOfficialServers;
+std::unique_ptr<Query> gDirectoryQuery;
+std::uint64_t gDirectoryVersion = 0;
+bool gRetiredRefreshAttempted = false;
 
 bool ReadResponse(std::string_view response, std::string_view& value, std::string& error)
 {
@@ -74,6 +90,22 @@ bool ReadResponse(std::string_view response, std::string_view& value, std::strin
 }
 
 #ifdef PVZ_RELAY_ONLINE
+extern "C" void RelayCutoverLog(const char* message)
+{
+	SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", message);
+}
+
+void RegisterCutoverLogger()
+{
+	pvz_online_set_cutover_logger(RelayCutoverLog);
+}
+
+PvzRelayEndpoint EndpointInput(const Server& server)
+{
+	return {server.address.c_str(), server.wsAddress.c_str(), server.id.c_str(), server.name.c_str(),
+		static_cast<std::uint8_t>(server.source)};
+}
+
 std::string ServersPath()
 {
 	return Sexy::GetAppDataFolder().empty() ? std::string{} : Sexy::GetAppDataPath("relay-servers.json");
@@ -153,7 +185,8 @@ public:
 	bool Start() override
 	{
 		mCreateStarted = false;
-		mPeer.reset(pvz_online_peer_open(mServer.address.c_str(), mServer.password.c_str(), mServer.allowInsecure,
+		const auto endpoint = EndpointInput(mServer);
+		mPeer.reset(pvz_online_peer_open(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
 			Sexy::GetAppDataFolder().empty() ? nullptr : Sexy::GetAppDataPath("relay-config-cache").c_str()));
 		return IsActive();
 	}
@@ -174,7 +207,8 @@ public:
 
 	std::unique_ptr<RelayCoop::Channel> OpenCoop(bool frame, std::string_view room, std::string_view ticket, unsigned short) override
 	{
-		auto* peer = pvz_coop_open(mServer.address.c_str(), mServer.allowInsecure,
+		const auto endpoint = EndpointInput(mServer);
+		auto* peer = pvz_coop_open(&endpoint, mServer.allowInsecure,
 			std::string(room).c_str(), std::string(ticket).c_str(), frame);
 		return peer ? std::make_unique<OnlineCoopChannel>(peer) : nullptr;
 	}
@@ -270,6 +304,7 @@ bool Load(std::vector<SavedServer>& entries, std::string& error)
 			return false;
 		}
 		entry.server.allowInsecure = allowInsecure != 0;
+		entry.server.name = entry.name;
 		loaded.push_back(std::move(entry));
 	}
 	entries = std::move(loaded);
@@ -365,17 +400,19 @@ bool ParseInvite(std::string_view invite, bool allowInsecure, std::string& addre
 #endif
 }
 
-std::string MakeInvite(std::string_view address, std::string_view room)
+std::string MakeInvite(const Server& server, std::string_view room)
 {
 #ifdef PVZ_RELAY_ONLINE
-	const std::string inputAddress(address), inputRoom(room);
+	if (server.IsOfficial())
+		return "pvz-relay://join?node=" + server.id + "&room=" + std::string(room);
+	const std::string inputRoom(room);
 	std::string invite, error;
 	Invoke([&](auto* buffer, auto length) {
-		return pvz_online_make_invite(inputAddress.c_str(), inputRoom.c_str(), buffer, length);
+		return pvz_online_make_invite(server.address.c_str(), inputRoom.c_str(), buffer, length);
 	}, invite, error);
 	return invite;
 #else
-	(void)address; (void)room;
+	(void)server; (void)room;
 	return {};
 #endif
 }
@@ -386,6 +423,12 @@ void Select(const Server& server)
 	{
 		gSelected = server;
 		++gSelectionVersion;
+#ifdef PVZ_RELAY_ONLINE
+		RegisterCutoverLogger();
+		const auto endpoint = EndpointInput(server);
+		if (!server.address.empty())
+			pvz_online_log_selection(&endpoint, server.allowInsecure);
+#endif
 	}
 }
 
@@ -417,12 +460,23 @@ struct Query::State
 Query::Query(const Server& server, Operation operation) : mState(std::make_unique<State>())
 {
 #ifdef PVZ_RELAY_ONLINE
-	mState->handle.reset(pvz_online_query_open(server.address.c_str(), server.password.c_str(), server.allowInsecure,
+	const auto endpoint = EndpointInput(server);
+	mState->handle.reset(pvz_online_query_open(&endpoint, server.password.c_str(), server.allowInsecure,
 		static_cast<std::uint8_t>(operation)));
 	if (mState->handle)
 		mState->buffer.resize(operation == Operation::Rooms ? 256 * 1024 : 256);
 #else
 	(void)server; (void)operation;
+#endif
+}
+
+Query::Query(const std::string& directoryCachePath) : mState(std::make_unique<State>())
+{
+#ifdef PVZ_RELAY_ONLINE
+	mState->handle.reset(pvz_online_directory_open(directoryCachePath.c_str()));
+	mState->buffer.resize(128 * 1024);
+#else
+	(void)directoryCachePath;
 #endif
 }
 
@@ -450,6 +504,99 @@ bool Query::Poll(std::string& response)
 #endif
 		response = "ERR UNAVAILABLE\n";
 	mState->finished = true;
+	return true;
+}
+
+void RefreshDirectory()
+{
+	gRetiredRefreshAttempted = false;
+#ifdef PVZ_RELAY_ONLINE
+	RegisterCutoverLogger();
+	if (!gDirectoryQuery)
+		gDirectoryQuery = std::make_unique<Query>(Sexy::GetAppDataFolder().empty()
+			? std::string{} : Sexy::GetAppDataPath("relay-official-servers-cache.json"));
+#endif
+}
+
+void UpdateDirectory()
+{
+#ifdef PVZ_RELAY_ONLINE
+	std::string response;
+	if (!gDirectoryQuery || !gDirectoryQuery->Poll(response))
+		return;
+	gDirectoryQuery.reset();
+	++gDirectoryVersion;
+	gOfficialServers.clear();
+	std::string_view value;
+	std::string error;
+	if (!ReadResponse(response, value, error))
+		return;
+	std::istringstream lines{std::string(value)};
+	std::vector<Server> nodes;
+	for (std::string line; std::getline(lines, line);)
+	{
+		std::istringstream fields(std::move(line));
+		std::string name, extra;
+		int source = 0;
+		Server server;
+		if (!(fields >> server.id >> name >> server.address >> server.wsAddress >> source) ||
+			(fields >> extra) || (source != 1 && source != 2) || !DecodeHex(name, server.name))
+			return;
+		server.source = static_cast<Source>(source);
+		server.allowInsecure = true;
+		nodes.push_back(std::move(server));
+	}
+	gOfficialServers = std::move(nodes);
+#endif
+}
+
+bool DirectoryPending() { return gDirectoryQuery != nullptr; }
+std::uint64_t DirectoryVersion() { return gDirectoryVersion; }
+const std::vector<Server>& OfficialServers() { return gOfficialServers; }
+
+bool RefreshAfterRetired()
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (pvz_online_take_retired() && !gRetiredRefreshAttempted)
+	{
+		RefreshDirectory();
+		gRetiredRefreshAttempted = true;
+		return true;
+	}
+#endif
+	return false;
+}
+
+bool ParseOfficialInvite(std::string_view invite, Server& server, std::string& room, std::string& error)
+{
+	while (!invite.empty() && (invite.front() == ' ' || invite.front() == '\t' || invite.front() == '\r' || invite.front() == '\n'))
+		invite.remove_prefix(1);
+	while (!invite.empty() && (invite.back() == ' ' || invite.back() == '\t' || invite.back() == '\r' || invite.back() == '\n'))
+		invite.remove_suffix(1);
+	constexpr std::string_view prefix = "pvz-relay://join?node=";
+	if (!invite.starts_with(prefix))
+		return false;
+	invite.remove_prefix(prefix.size());
+	const auto split = invite.find("&room=");
+	const auto id = invite.substr(0, split);
+	const auto found = std::ranges::find(gOfficialServers, id, &Server::id);
+	if (split == invite.npos)
+		error = "INVALID_INVITE";
+	else if (found == gOfficialServers.end())
+		error = DirectoryPending() ? "FETCHING_OFFICIAL_LIST" : "OFFICIAL_NODE_MISSING";
+	else
+	{
+		const auto token = invite.substr(split + 6);
+		if (token.empty() || token.size() > 128 || token.find_first_not_of(
+			"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != token.npos)
+			error = "INVALID_INVITE";
+		else
+		{
+			server = *found;
+			room = token;
+			error.clear();
+		}
+	}
 	return true;
 }
 

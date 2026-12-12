@@ -219,7 +219,9 @@ void PlayerInfo::SyncDetails(DataSync& theSync)
 			mZombatarHeadCount = 0;
 			mZombatarData.clear();
 			mZombatarCreatedBefore = 0;
+			return;
 		}
+		SyncCoopCoinReceipts(theSync);
 		return;
 	}
 
@@ -251,6 +253,105 @@ void PlayerInfo::SyncDetails(DataSync& theSync)
 	uint8_t aZombatarCreatedBefore = mZombatarCreatedBefore ? 1 : 0;
 	theSync.SyncUInt8(aZombatarCreatedBefore);
 	mZombatarCreatedBefore = aZombatarCreatedBefore;
+	SyncCoopCoinReceipts(theSync);
+}
+
+void PlayerInfo::SyncCoopCoinReceipts(DataSync& theSync)
+{
+	// Optional tail. The coin balance and its receipts are replaced together.
+	constexpr uint32_t aReceiptTag = 0x314E4F43; // CON1
+	if (auto* aReader = theSync.GetReader())
+	{
+		mCoopCoinReceipts.clear();
+		mCoopRefreshPayments.clear();
+		mCoopAppliedRefreshes.clear();
+		try
+		{
+			if (aReader->ReadUInt32() != aReceiptTag)
+				return;
+			const auto aCount = aReader->ReadUInt32();
+			decltype(mCoopCoinReceipts) someReceipts;
+			for (uint32_t i = 0; i < aCount; ++i)
+			{
+				std::string aRoom;
+				aReader->ReadString(aRoom);
+				const uint64_t aBatch = aReader->ReadUInt64();
+				if (aRoom.empty() || aRoom.size() > 128 || !aBatch || !someReceipts.emplace(std::move(aRoom), aBatch).second)
+					return;
+			}
+			mCoopCoinReceipts.swap(someReceipts);
+			const auto aPaymentsCount = aReader->ReadUInt32();
+			decltype(mCoopRefreshPayments) somePayments;
+			for (uint32_t i = 0; i < aPaymentsCount; ++i)
+			{
+				std::string aRoom;
+				aReader->ReadString(aRoom);
+				const auto aMatch = aReader->ReadUInt64();
+				const auto aSequence = aReader->ReadUInt64();
+				const auto aCost = aReader->ReadUInt32();
+				if (aRoom.empty() || aRoom.size() > 128 || !aMatch || !aSequence || !aCost || aCost > MaxCoins ||
+					!somePayments.emplace(std::move(aRoom), CoopRefreshPayment{aMatch, aSequence, static_cast<int32_t>(aCost), true}).second)
+					return;
+			}
+			mCoopRefreshPayments.swap(somePayments);
+			const auto aHostRoomCount = aReader->ReadUInt32();
+			decltype(mCoopAppliedRefreshes) someApplied;
+			for (uint32_t i = 0; i < aHostRoomCount; ++i)
+			{
+				std::string aRoom;
+				aReader->ReadString(aRoom);
+				const auto count = aReader->ReadUInt32();
+				if (aRoom.empty() || aRoom.size() > 128 || someApplied.contains(aRoom))
+					return;
+				auto& entries = someApplied[std::move(aRoom)];
+				for (uint32_t j = 0; j < count; ++j)
+				{
+					const auto match = aReader->ReadUInt64();
+					const auto sequence = aReader->ReadUInt64();
+					if (!match || !sequence || !entries.emplace(match, sequence).second)
+						return;
+				}
+			}
+			mCoopAppliedRefreshes.swap(someApplied);
+		}
+		catch (const DataReaderException&)
+		{
+			// Legacy profiles end before the receipt tag.
+		}
+	}
+	else if (!mCoopCoinReceipts.empty() || !mCoopRefreshPayments.empty() || !mCoopAppliedRefreshes.empty())
+	{
+		auto* aWriter = theSync.GetWriter();
+		aWriter->WriteUInt32(aReceiptTag);
+		aWriter->WriteUInt32(static_cast<uint32_t>(mCoopCoinReceipts.size()));
+		for (const auto& [room, batch] : mCoopCoinReceipts)
+		{
+			aWriter->WriteString(room);
+			aWriter->WriteUInt64(batch);
+		}
+		const auto aPrepaid = std::ranges::count_if(mCoopRefreshPayments, [](const auto& entry) { return entry.second.prepaid; });
+		aWriter->WriteUInt32(static_cast<uint32_t>(aPrepaid));
+		for (const auto& [room, payment] : mCoopRefreshPayments)
+		{
+			if (!payment.prepaid)
+				continue;
+			aWriter->WriteString(room);
+			aWriter->WriteUInt64(payment.match);
+			aWriter->WriteUInt64(payment.sequence);
+			aWriter->WriteUInt32(static_cast<uint32_t>(payment.cost));
+		}
+		aWriter->WriteUInt32(static_cast<uint32_t>(mCoopAppliedRefreshes.size()));
+		for (const auto& [room, entries] : mCoopAppliedRefreshes)
+		{
+			aWriter->WriteString(room);
+			aWriter->WriteUInt32(static_cast<uint32_t>(entries.size()));
+			for (const auto& [match, sequence] : entries)
+			{
+				aWriter->WriteUInt64(match);
+				aWriter->WriteUInt64(sequence);
+			}
+		}
+	}
 }
 
 void PlayerInfo::LoadDetails()
@@ -270,6 +371,20 @@ void PlayerInfo::LoadDetails()
 		DataSync aSync(aReader);
 		SyncDetails(aSync);
 		mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
+		if (!mCoopRefreshPayments.empty())
+		{
+			// A loaded profile has no live room session with which to settle old prepayments.
+			decltype(mCoopRefreshPayments) somePrepayments;
+			somePrepayments.swap(mCoopRefreshPayments);
+			const int anOldBalance = mCoins;
+			for (const auto& entry : somePrepayments)
+				AddCoins(entry.second.cost);
+			if (!SaveDetails(true))
+			{
+				mCoins = anOldBalance;
+				mCoopRefreshPayments.swap(somePrepayments);
+			}
+		}
 	}
 	catch (DataReaderException&)
 	{
@@ -352,6 +467,9 @@ void PlayerInfo::Reset()
 	mPlantCriticalHits = {};
 	mLevel = 1;
 	mCoins = 0;
+	mCoopCoinReceipts.clear();
+	mCoopRefreshPayments.clear();
+	mCoopAppliedRefreshes.clear();
 	mFinishedAdventure = 0;
 	memset(mChallengeRecords, 0, sizeof(mChallengeRecords));
 	memset(mPurchases, 0, sizeof(mPurchases));
@@ -389,7 +507,75 @@ void PlayerInfo::Reset()
 void PlayerInfo::AddCoins(int theAmount)
 {
 	mCoins += theAmount;
-	mCoins = std::clamp(mCoins, 0, 99999);
+	mCoins = std::clamp(mCoins, 0, MaxCoins);
+}
+
+bool PlayerInfo::ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount)
+{
+	if (theRoom.empty() || theRoom.size() > 128 || !theBatch || theAmount <= 0 || theAmount > MaxCoins)
+		return false;
+	auto [aReceipt, anInserted] = mCoopCoinReceipts.try_emplace(std::string(theRoom), 0);
+	if (aReceipt->second >= theBatch)
+		return true;
+	const auto anOldBatch = aReceipt->second;
+	const int anOldBalance = mCoins;
+	aReceipt->second = theBatch;
+	AddCoins(theAmount);
+	if (SaveDetails(true))
+		return true;
+	mCoins = anOldBalance;
+	if (anInserted)
+		mCoopCoinReceipts.erase(aReceipt);
+	else
+		aReceipt->second = anOldBatch;
+	return false;
+}
+
+const PlayerInfo::CoopRefreshPayment* PlayerInfo::PendingCoopRefresh(std::string_view room) const
+{
+	const auto it = mCoopRefreshPayments.find(room);
+	return it == mCoopRefreshPayments.end() ? nullptr : &it->second;
+}
+
+bool PlayerInfo::BeginCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence, int cost)
+{
+	if (room.empty() || room.size() > 128 || !match || !sequence || cost <= 0 || cost > mCoins)
+		return false;
+	return mCoopRefreshPayments.try_emplace(std::string(room), CoopRefreshPayment{match, sequence, cost, false}).second;
+}
+
+bool PlayerInfo::FinishCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence, bool applied)
+{
+	const auto it = mCoopRefreshPayments.find(room);
+	if (it == mCoopRefreshPayments.end() || it->second.match != match || it->second.sequence != sequence)
+		return true;
+	const int oldBalance = mCoins;
+	auto payment = mCoopRefreshPayments.extract(it);
+	if (!applied && !payment.mapped().prepaid)
+		return true;
+	if (applied && !payment.mapped().prepaid)
+		AddCoins(-payment.mapped().cost);
+	else if (!applied && payment.mapped().prepaid)
+		AddCoins(payment.mapped().cost);
+	if (SaveDetails(true))
+		return true;
+	mCoins = oldBalance;
+	mCoopRefreshPayments.insert(std::move(payment));
+	return false;
+}
+
+bool PlayerInfo::CoopRefreshApplied(std::string_view room, uint64_t match, uint64_t sequence) const
+{
+	const auto it = mCoopAppliedRefreshes.find(room);
+	return it != mCoopAppliedRefreshes.end() && it->second.contains({match, sequence});
+}
+
+void PlayerInfo::RecordAppliedCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence)
+{
+	if (room.empty() || room.size() > 128 || !match || !sequence)
+		return;
+	if (mCoopAppliedRefreshes[std::string(room)].emplace(match, sequence).second && !SaveDetails(true))
+		PvzpLogLn("Could not save an applied co-op refresh receipt");
 }
 
 void PlayerInfo::ResetChallengeRecord(GameMode theGameMode)
