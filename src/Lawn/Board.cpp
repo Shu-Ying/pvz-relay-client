@@ -65,6 +65,7 @@
 #include "System/RelaySpectatorView.h"
 #include "System/ReanimationLawn.h"
 #include "System/ZombieStatusMeter.h"
+#include "System/BattleHud.h"
 #include "graphics/ImageFont.h"
 #include "sound/SoundManager.h"
 #include "widget/ButtonWidget.h"
@@ -2218,7 +2219,22 @@ RelayCoop::CursorState Board::CoopLocalCursor()
 		cursor.slotVersion = mCoopGrabbedSlotVersion;
 	}
 	else if (mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL)
-		cursor.tool = 1;
+	{
+		cursor.tool = RelayCoop::CursorToolShovel;
+	}
+	else if (mCursorObject->mCursorType == CURSOR_TYPE_GLOVE)
+	{
+		cursor.tool = RelayCoop::CursorToolGloveIdle;
+	}
+	else if (mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE)
+	{
+		cursor.tool = RelayCoop::CursorToolGloveHolding;
+		const uint8_t aHeldSeed = mCursorObject->mType >= 0 && mCursorObject->mType < NUM_SEEDS_IN_CHOOSER
+			? static_cast<uint8_t>(mCursorObject->mType) : 255;
+		const uint8_t aHeldImitater = mCursorObject->mImitaterType >= 0 && mCursorObject->mImitaterType < NUM_SEEDS_IN_CHOOSER
+			? static_cast<uint8_t>(mCursorObject->mImitaterType) : 255;
+		cursor.slotVersion = RelayCoop::PackGlovePlant(aHeldSeed, aHeldImitater);
+	}
 	return cursor;
 }
 
@@ -2310,7 +2326,29 @@ void Board::DrawCoopBattleHud(Graphics* g)
 	ctx.shovelVisible = mShowShovel && mCursorObject->mCursorType != CURSOR_TYPE_SHOVEL &&
 		mCursorObject->mCursorType != CURSOR_TYPE_GLOVE && mCursorObject->mCursorType != CURSOR_TYPE_PLANT_FROM_GLOVE;
 	ctx.superGlove = HasSuperGlove();
+	ctx.drawLawnCursors = false; // Drawn above plants/zombies in world coordinates via DrawCoopLawnCursors.
 	ctx.drawProgress = false;
+	CoopHudView::DrawDualHud(*mApp, g, CoopHud(), ctx);
+}
+
+void Board::DrawCoopLawnCursors(Graphics* g)
+{
+	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING)
+		return;
+	CoopHudView::DualHudDrawContext ctx;
+	ctx.hostBoard = this;
+	ctx.p1Cursor = CoopLocalCursor();
+	ctx.localSelectedSlot = ctx.p1Cursor->slotId;
+	ctx.p1Cursor->slotId = 255; // The local held plant is already drawn by the board.
+	ctx.p2Cursor = mApp->mRelay->CoopPeerCursor();
+	ctx.hasPool = StageHasPool();
+	ctx.hasRoof = StageHasRoof();
+	ctx.superGlove = HasSuperGlove();
+	ctx.drawBanks = false;
+	ctx.drawCards = false;
+	ctx.drawTools = false;
+	ctx.drawProgress = false;
+	ctx.drawLawnCursors = true;
 	CoopHudView::DrawDualHud(*mApp, g, CoopHud(), ctx);
 }
 
@@ -3049,7 +3087,7 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 	if (theProjectile && theProjectile->mIsRicochet)
 		anIndependentMultiplier *= ThreepeaterStars::RicochetDamageMultiplier;
 	if (theProjectile && theProjectile->mFamilyDamagePercent > 0)
-		anIndependentMultiplier *= theProjectile->mFamilyDamagePercent / 100.0;
+		anIndependentMultiplier *= theProjectile->FamilyDamageMultiplier();
 	const auto aSourceBonus = aCaptured ? theProjectile->mSourceDamageBonusPercent :
 		mApp->GetRelayPerks().DamageBonusPercent(aSource) + ChosenPlantBonusPercent(aSource) +
 		(theProjectile && aSource != SEED_NONE && IsLocalPlantOwner(theProjectile->mSourceSeat) ?
@@ -5822,6 +5860,28 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		!CanInteractWithBoardButtons(false) || mLevelComplete || HasLevelAwardDropped() || IsRelayStageClear())
 		return Result::StalePhase;
 
+	if (action == InputAction::GiftSun && thePayload.size() == 2)
+	{
+		if (!CanTakeSunMoney(RelayClient::SunGiftCost, 1))
+			return Result::InsufficientSun;
+		return mApp->mRelay->GiftSun(*this, static_cast<uint8_t>(thePayload[1]), 1)
+			? Result::Applied : Result::InvalidTarget;
+	}
+	if (action == InputAction::GiftCard && thePayload.size() == 7)
+	{
+		const int slot = static_cast<uint8_t>(thePayload[2]);
+		if (slot >= mSeedBank->mNumPackets || SlotOwner(slot) != Role::P2)
+			return Result::WrongOwner;
+		const auto& packet = mSeedBank->mSeedPackets[slot];
+		if (packet.mCoopSlotVersion != ReadLE<uint32_t>(thePayload.substr(3)))
+			return Result::StaleSlot;
+		if (packet.mPacketType == SEED_NONE || !packet.mActive)
+			return Result::CardUnavailable;
+		if (!CanTakeSunMoney(packet.PlantingCost() + RelayClient::PlantGiftFee, 1))
+			return Result::InsufficientSun;
+		return mApp->mRelay->GiftPlant(*this, static_cast<uint8_t>(thePayload[1]), slot, 1)
+			? Result::Applied : Result::CardUnavailable;
+	}
 	if (action == InputAction::LockCart && thePayload.size() == 2)
 		return LockWaterwayTrack(static_cast<uint8_t>(thePayload[1]), 2);
 	if ((action == InputAction::MoveCart || action == InputAction::CommitCartDrag) && thePayload.size() == 3)
@@ -5833,6 +5893,19 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		if (action == InputAction::CommitCartDrag && (track.lockOwnerSeat != 2 || SDL_GetTicks() >= track.lockExpireTimer))
 			return Result::Expired;
 		return QueueWaterwayMove({index, static_cast<uint8_t>(thePayload[2]), 2});
+	}
+	// Stamped commands append the originating frame plus one format byte.
+	// Retries already applied are answered from the receipt cache before reaching here.
+	if (action == InputAction::Plant || action == InputAction::PlantDropCard)
+	{
+		const size_t base = action == InputAction::Plant ? 8 : 7;
+		if (thePayload.size() == base + 5 || thePayload.size() == base + 9)
+		{
+			if (thePayload.back() != 1 || !mCoopHotspotHistory.IsRecentFrame(
+				ReadLE<uint32_t>(thePayload.substr(thePayload.size() - 5)), SDL_GetTicks()))
+				return Result::Expired;
+			thePayload.remove_suffix(5);
+		}
 	}
 	const auto plantingRow = [&](SeedType seed, int col, int row, size_t baseSize)
 	{
@@ -6980,13 +7053,16 @@ static Rect NextWaveButtonRect(bool theRelay)
 {
 	const int aWidth = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_MIDDLE->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
 	const int aHeight = IMAGE_BUTTON_LEFT->GetHeight();
+	// Progress bar starts at x = 600; anchor Next Wave 10px to its left so they never overlap.
+	constexpr int aProgressLeftX = 600;
+	constexpr int aButtonRightX = aProgressLeftX - 10;
 	if (theRelay)
 	{
 		const int aMeterHeight = IMAGE_FLAGMETER->GetCelHeight();
 		const int aCompactWidth = (aWidth * aMeterHeight + aHeight - 1) / aHeight;
-		return Rect(584 - aCompactWidth, WaveProgressMeterY, aCompactWidth, aMeterHeight);
+		return Rect(aButtonRightX - aCompactWidth, WaveProgressMeterY, aCompactWidth, aMeterHeight);
 	}
-	return Rect(584 - aWidth, BOARD_HEIGHT - 4 - aHeight, aWidth, aHeight);
+	return Rect(aButtonRightX - aWidth, BOARD_HEIGHT - 4 - aHeight, aWidth, aHeight);
 }
 
 namespace
@@ -9161,42 +9237,205 @@ void Board::DrawRelayZombossWarnings(Graphics* g)
 
 void Board::DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, uint32_t ticks, Board* board)
 {
-	auto drawWarningTiles = [&](int theColStart, int theColCount, int theRowStart, int theRowCount, float theProgress) {
-		const int aAlpha = 55 + static_cast<int>(45.0f * std::sin(ticks * 0.25f));
-		const int aInset = std::clamp(static_cast<int>(theProgress * 12.0f), 0, 12);
-		for (int r = theRowStart; r < theRowStart + theRowCount; ++r)
+	if (aBoss.action != 1 && aBoss.action != 3 && aBoss.action != 5)
+		return;
+
+	Graphics warnG(*g);
+	g = &warnG;
+
+	constexpr int aTileH = 85;
+	constexpr int aTileInset = 3;
+	const float aTimeSec = static_cast<float>(ticks) / 100.0f;
+	const float aRemainSec = static_cast<float>(aBoss.actionRemainingMs) / 1000.0f;
+	const bool anUrgent = aRemainSec <= 1.0f;
+	const float aPulse = 0.5f + 0.5f * std::sin(aTimeSec * (anUrgent ? 14.0f : 6.0f));
+
+	// When drawn underneath plants (board != nullptr), use [22, 48]; over snapshot (Co-op guest), keep [20, 35].
+	const int aBaseAlpha = board
+		? (22 + static_cast<int>(std::lround(26.0f * aPulse)))
+		: (20 + static_cast<int>(std::lround(15.0f * aPulse)));
+	const int anEdgeAlpha = 70 + static_cast<int>(std::lround(25.0f * aPulse));
+	const int aBracketAlpha = 185 + static_cast<int>(std::lround(70.0f * aPulse));
+
+	auto aTileRect = [&](int c, int r) -> Rect {
+		const int x = board ? board->GridToPixelX(c, r) : LAWN_XMIN + c * LAWN_TILE_WIDTH;
+		const int y = board ? board->GridToPixelY(c, r) : LawnEnvironment::GridDrawY(c, r, false, true);
+		return Rect(x + aTileInset, y + aTileInset, LAWN_TILE_WIDTH - 2 * aTileInset, aTileH - 2 * aTileInset);
+	};
+
+	auto aDrawCountdownBar = [&](int centerX, int bottomY, int innerW, float remainRatio, const Color& fillCol) {
+		const int frameW = innerW + 2;
+		constexpr int innerH = 3;
+		constexpr int frameH = innerH + 2;
+		const int frameX = centerX - frameW / 2;
+		const int frameY = bottomY - 4 - frameH;
+		BattleHud::DrawBeveledRect(g, frameX, frameY, frameW, frameH, 1, BattleHud::COLOR_HUD_FRAME);
+		BattleHud::DrawHBarFill(g, frameX + 1, frameY + 1, innerW, innerH, remainRatio, fillCol);
+	};
+
+	if (aBoss.action == 1)
+	{
+		// Iceball / Fireball: full-row rolling warning with right-to-left sweeping light band.
+		const int r = aBoss.actionRow;
+		if (r < 0 || r >= 5)
+			return;
+		const Color aMainCol = aBoss.actionIsFire ? BattleHud::COLOR_ELEM_FIRE : BattleHud::COLOR_ELEM_ICE;
+		const Color aHiCol = aBoss.actionIsFire ? BattleHud::COLOR_WARN_FIRE_HI : BattleHud::COLOR_WARN_ICE_HI;
+		const Color aFillCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, aBaseAlpha);
+		const Color anEdgeCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, anEdgeAlpha);
+		const Color aBracketCol = BattleHud::BlendToWhite(aHiCol, anUrgent ? 0.30f : 0.0f, aBracketAlpha);
+		const Color aSweepCol(aHiCol.mRed, aHiCol.mGreen, aHiCol.mBlue, 65);
+
+		const Rect aFirstTile = aTileRect(0, r);
+		const Rect aLastTile = aTileRect(MAX_GRID_SIZE_X - 1, r);
+		const int aRowLeft = aFirstTile.mX;
+		const int aRowRight = aLastTile.mX + aLastTile.mWidth;
+		constexpr int aSweepW = 14;
+		const float aPeriodSec = anUrgent ? 0.45f : 0.90f;
+		const float aPhase = std::fmod(aTimeSec / aPeriodSec, 1.0f);
+		const int aSweepX = static_cast<int>(std::lround(aRowRight - aPhase * (aRowRight - aRowLeft + aSweepW)));
+
+		for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+		{
+			const Rect t = aTileRect(c, r);
+			BattleHud::DrawBeveledRect(g, t.mX, t.mY, t.mWidth, t.mHeight, 2, aFillCol);
+			BattleHud::DrawBeveledOutline(g, t.mX, t.mY, t.mWidth, t.mHeight, 2, anEdgeCol);
+
+			// Clip sweeping light band cleanly to this tile's roof-sloped height.
+			const int sLeft = std::max(t.mX + 1, aSweepX);
+			const int sRight = std::min(t.mX + t.mWidth - 1, aSweepX + aSweepW);
+			if (sLeft < sRight)
+			{
+				g->SetColor(aSweepCol);
+				g->FillRect(sLeft, t.mY + 1, sRight - sLeft, t.mHeight - 2);
+			}
+
+			BattleHud::DrawLCornerBrackets(g, t.mX, t.mY, t.mWidth, t.mHeight, 8, aBracketCol, BattleHud::COLOR_WARN_SHADOW);
+		}
+	}
+	else if (aBoss.action == 3)
+	{
+		// Stomp: local target tiles with inset beveled glow, L-brackets, shrinking inner frame, and 3px countdown bar.
+		const float aRemainRatio = std::clamp(static_cast<float>(aBoss.actionRemainingMs) / 2600.0f, 0.0f, 1.0f);
+		const float aProgress = 1.0f - aRemainRatio;
+		const Color aMainCol = BattleHud::COLOR_PLANT_HP_LOW; // #EB5757
+		const Color aHiCol = BattleHud::COLOR_BOSS_TICK;      // #F2D06B
+		const Color aFillCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, aBaseAlpha);
+		const Color anEdgeCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, anEdgeAlpha);
+		const Color aBracketCol = BattleHud::BlendToWhite(aHiCol, anUrgent ? 0.30f : 0.0f, aBracketAlpha);
+		const Color aShrinkCol(aHiCol.mRed, aHiCol.mGreen, aHiCol.mBlue, 140);
+
+		bool aHasBounds = false;
+		int aMinX = 0, aMaxX = 0, aMaxY = 0;
+		for (int r = aBoss.actionRow; r < aBoss.actionRow + 2; ++r)
 		{
 			if (r < 0 || r >= 5)
 				continue;
-			for (int c = theColStart; c < theColStart + theColCount; ++c)
+			for (int c = 5; c < 9; ++c)
 			{
-				if (c < 0 || c >= MAX_GRID_SIZE_X)
-					continue;
-				const int x = board ? board->GridToPixelX(c, r) : LAWN_XMIN + c * LAWN_TILE_WIDTH;
-				const int y = board ? board->GridToPixelY(c, r) : LawnEnvironment::GridDrawY(c, r, false, true);
-				constexpr int aTileH = 85;
-				g->SetColor(Color(255, 45, 45, aAlpha));
-				g->FillRect(x + 2, y + 6, LAWN_TILE_WIDTH - 4, aTileH - 8);
-				g->SetColor(Color(255, 90, 90, 210));
-				g->DrawRect(x + 2 + aInset, y + 6 + aInset, LAWN_TILE_WIDTH - 5 - 2 * aInset, aTileH - 9 - 2 * aInset);
+				const Rect t = aTileRect(c, r);
+				if (!aHasBounds)
+				{
+					aMinX = t.mX;
+					aMaxX = t.mX + t.mWidth;
+					aMaxY = t.mY + t.mHeight;
+					aHasBounds = true;
+				}
+				else
+				{
+					aMinX = std::min(aMinX, t.mX);
+					aMaxX = std::max(aMaxX, t.mX + t.mWidth);
+					aMaxY = std::max(aMaxY, t.mY + t.mHeight);
+				}
+
+				BattleHud::DrawBeveledRect(g, t.mX, t.mY, t.mWidth, t.mHeight, 2, aFillCol);
+				BattleHud::DrawBeveledOutline(g, t.mX, t.mY, t.mWidth, t.mHeight, 2, anEdgeCol);
+				const int aShrink = static_cast<int>(std::lround(std::min(t.mWidth, t.mHeight) * 0.25f * aProgress));
+				if (t.mWidth - 2 * aShrink > 6 && t.mHeight - 2 * aShrink > 6)
+				{
+					BattleHud::DrawBeveledOutline(g, t.mX + aShrink, t.mY + aShrink,
+						t.mWidth - 2 * aShrink, t.mHeight - 2 * aShrink, 2, aShrinkCol);
+				}
+				BattleHud::DrawLCornerBrackets(g, t.mX, t.mY, t.mWidth, t.mHeight, 8, aBracketCol, BattleHud::COLOR_WARN_SHADOW);
 			}
 		}
-	};
-
-	if (aBoss.action == 3)
-	{
-		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 2600.0f, 0.0f, 1.0f);
-		drawWarningTiles(5, 4, aBoss.actionRow, 2, aProgress);
-	}
-	else if (aBoss.action == 1)
-	{
-		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 12000.0f, 0.0f, 1.0f);
-		drawWarningTiles(0, MAX_GRID_SIZE_X, aBoss.actionRow, 1, aProgress);
+		if (aHasBounds)
+		{
+			aDrawCountdownBar((aMinX + aMaxX) / 2, aMaxY, 40, aRemainRatio, aHiCol);
+		}
 	}
 	else if (aBoss.action == 5)
 	{
-		const float aProgress = 1.0f - std::clamp(aBoss.actionRemainingMs / 3200.0f, 0.0f, 1.0f);
-		drawWarningTiles(aBoss.actionCol, 3, aBoss.actionRow, 2, aProgress);
+		// RV drop: unified outer bounding box with faint internal grid dividers, large L-brackets, shrinking frame, and 64px countdown bar.
+		const float aRemainRatio = std::clamp(static_cast<float>(aBoss.actionRemainingMs) / 3200.0f, 0.0f, 1.0f);
+		const float aProgress = 1.0f - aRemainRatio;
+		const Color aMainCol = BattleHud::COLOR_BOSS_P3;  // #FF3B5C
+		const Color aHiCol = BattleHud::COLOR_BOSS_TICK;  // #F2D06B
+		const Color aFillCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, aBaseAlpha);
+		const Color anEdgeCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, anEdgeAlpha);
+		const Color aGridCol(aMainCol.mRed, aMainCol.mGreen, aMainCol.mBlue, 35);
+		const Color aBracketCol = BattleHud::BlendToWhite(aHiCol, anUrgent ? 0.30f : 0.0f, aBracketAlpha);
+		const Color aShrinkCol(aHiCol.mRed, aHiCol.mGreen, aHiCol.mBlue, 140);
+
+		bool aHasBounds = false;
+		int aMinX = 0, aMinY = 0, aMaxX = 0, aMaxY = 0;
+		const int aColEnd = std::min(MAX_GRID_SIZE_X, aBoss.actionCol + 3);
+		const int aRowEnd = std::min(5, aBoss.actionRow + 2);
+		for (int r = std::max(0, aBoss.actionRow); r < aRowEnd; ++r)
+		{
+			for (int c = std::max(0, aBoss.actionCol); c < aColEnd; ++c)
+			{
+				const Rect t = aTileRect(c, r);
+				if (!aHasBounds)
+				{
+					aMinX = t.mX;
+					aMinY = t.mY;
+					aMaxX = t.mX + t.mWidth;
+					aMaxY = t.mY + t.mHeight;
+					aHasBounds = true;
+				}
+				else
+				{
+					aMinX = std::min(aMinX, t.mX);
+					aMinY = std::min(aMinY, t.mY);
+					aMaxX = std::max(aMaxX, t.mX + t.mWidth);
+					aMaxY = std::max(aMaxY, t.mY + t.mHeight);
+				}
+			}
+		}
+		if (!aHasBounds)
+			return;
+
+		const int aBoxW = aMaxX - aMinX;
+		const int aBoxH = aMaxY - aMinY;
+		BattleHud::DrawBeveledRect(g, aMinX, aMinY, aBoxW, aBoxH, 2, aFillCol);
+		BattleHud::DrawBeveledOutline(g, aMinX, aMinY, aBoxW, aBoxH, 2, anEdgeCol);
+
+		// Faint internal grid dividers (alpha 35) to keep multi-tile area clean.
+		g->SetColor(aGridCol);
+		for (int c = std::max(0, aBoss.actionCol) + 1; c < aColEnd; ++c)
+		{
+			const int aDivX = (board ? board->GridToPixelX(c, std::max(0, aBoss.actionRow)) : LAWN_XMIN + c * LAWN_TILE_WIDTH);
+			g->FillRect(aDivX, aMinY + 4, 1, std::max(0, aBoxH - 8));
+		}
+		for (int r = std::max(0, aBoss.actionRow) + 1; r < aRowEnd; ++r)
+		{
+			const int aDivY = (board ? board->GridToPixelY(std::max(0, aBoss.actionCol), r) : LawnEnvironment::GridDrawY(std::max(0, aBoss.actionCol), r, false, true));
+			if (aDivY > aMinY + 4 && aDivY < aMaxY - 4)
+				g->FillRect(aMinX + 4, aDivY, std::max(0, aBoxW - 8), 1);
+		}
+
+		// Unified inward-shrinking determination frame.
+		const int aShrink = static_cast<int>(std::lround(std::min(aBoxW, aBoxH) * 0.25f * aProgress));
+		if (aBoxW - 2 * aShrink > 8 && aBoxH - 2 * aShrink > 8)
+		{
+			BattleHud::DrawBeveledOutline(g, aMinX + aShrink, aMinY + aShrink,
+				aBoxW - 2 * aShrink, aBoxH - 2 * aShrink, 2, aShrinkCol);
+		}
+
+		// Large 12px L-corner brackets on outer corners + 64px centered countdown bar.
+		BattleHud::DrawLCornerBrackets(g, aMinX, aMinY, aBoxW, aBoxH, 12, aBracketCol, BattleHud::COLOR_WARN_SHADOW);
+		aDrawCountdownBar(aMinX + aBoxW / 2, aMaxY, 64, aRemainRatio, aHiCol);
 	}
 }
 
@@ -9209,83 +9448,192 @@ void Board::DrawRelayZombossUI(Graphics* g)
 
 void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board)
 {
-
+	Graphics bossG(*g);
+	g = &bossG;
 	if (board && board->mBossRedFlashTicks > 0)
 	{
 		const int aAlpha = std::min(160, board->mBossRedFlashTicks * 4);
+		const int aViewLeft = g->mClipRect.mWidth > 0 ? static_cast<int>(std::floor(g->mClipRect.mX - g->mTransX)) : 0;
+		const int aViewTop = g->mClipRect.mHeight > 0 ? static_cast<int>(std::floor(g->mClipRect.mY - g->mTransY)) : 0;
+		const int aViewW = g->mClipRect.mWidth > 0 ? g->mClipRect.mWidth : BOARD_WIDTH;
+		const int aViewH = g->mClipRect.mHeight > 0 ? g->mClipRect.mHeight : BOARD_HEIGHT;
 		g->SetColor(Color(220, 20, 20, aAlpha));
-		g->FillRect(0, 0, BOARD_WIDTH, 16);
-		g->FillRect(0, BOARD_HEIGHT - 16, BOARD_WIDTH, 16);
-		g->FillRect(0, 16, 16, BOARD_HEIGHT - 32);
-		g->FillRect(BOARD_WIDTH - 16, 16, 16, BOARD_HEIGHT - 32);
+		g->FillRect(aViewLeft, aViewTop, aViewW, 16);
+		g->FillRect(aViewLeft, aViewTop + aViewH - 16, aViewW, 16);
+		g->FillRect(aViewLeft, aViewTop + 16, 16, std::max(0, aViewH - 32));
+		g->FillRect(aViewLeft + aViewW - 16, aViewTop + 16, 16, std::max(0, aViewH - 32));
 	}
 
-	// Vertical shared HP bar on the right edge (below top SeedBank/Sun UI).
+	// Right-side 3-phase vertical HP bar (Plan A: 12px inner + 2px dark metallic frame = 16px outer).
 	const int aJitterX = board && board->mBossBarShakeTicks > 0 ? ((board->mBossBarShakeTicks % 2 == 0) ? 2 : -2) : 0;
-	const int aBarX = BOARD_WIDTH - 28 + aJitterX;
-	constexpr int aBarY = 112;
-	constexpr int aBarW = 16;
-	constexpr int aBarH = 420;
-	g->SetColor(Color(20, 20, 24, 210));
-	g->FillRect(aBarX - 2, aBarY - 2, aBarW + 4, aBarH + 4);
-	g->SetColor(Color(55, 25, 25, 220));
-	g->FillRect(aBarX, aBarY, aBarW, aBarH);
+	constexpr int aBarInnerW = 12;
+	constexpr int aFrameW = aBarInnerW + 4; // 16px
+	constexpr int aBarInnerH = 420;
+	constexpr int aFrameH = aBarInnerH + 4; // 424px
+	const int aFrameX = BOARD_WIDTH - 24 + aJitterX;
+	constexpr int aFrameY = 110;
+	const int aBarInnerX = aFrameX + 2;
+	constexpr int aBarInnerY = aFrameY + 2;
 
-	if (aBoss.maxHp > 0 && aBoss.hp > 0)
+	BattleHud::DrawBeveledRect(g, aFrameX, aFrameY, aFrameW, aFrameH, 2, BattleHud::COLOR_BOSS_FRAME);
+	g->SetColor(BattleHud::COLOR_HUD_TROUGH);
+	g->FillRect(aBarInnerX - 1, aBarInnerY - 1, aBarInnerW + 2, aBarInnerH + 2);
+
+	const double aHpRatio = (aBoss.maxHp > 0 && aBoss.hp > 0)
+		? std::clamp(static_cast<double>(aBoss.hp) / static_cast<double>(aBoss.maxHp), 0.0, 1.0)
+		: 0.0;
+
+	if (aHpRatio > 0.0)
 	{
-		const int aFillH = std::max(1, static_cast<int>(std::lround(static_cast<double>(aBarH) * aBoss.hp / aBoss.maxHp)));
-		const Color aFillColor = aBoss.phase >= 3 ? Color(220, 40, 40) : aBoss.phase == 2 ? Color(235, 130, 35) : Color(205, 55, 55);
-		g->SetColor(aFillColor);
-		g->FillRect(aBarX, aBarY + aBarH - aFillH, aBarW, aFillH);
+		const int aFillH = std::clamp(std::max(1, static_cast<int>(std::lround(aBarInnerH * aHpRatio))), 1, aBarInnerH);
+		const int aFillY = aBarInnerY + aBarInnerH - aFillH;
+		g->SetColor(BattleHud::BossPhaseColor(aBoss.phase));
+		g->FillRect(aBarInnerX, aFillY, aBarInnerW, aFillH);
+		// 3D glass-tube highlight (left 2px) and shadow edge (right 1px).
+		g->SetColor(Color(255, 255, 255, 65));
+		g->FillRect(aBarInnerX, aFillY, 2, aFillH);
+		g->SetColor(Color(0, 0, 0, 60));
+		g->FillRect(aBarInnerX + aBarInnerW - 1, aFillY, 1, aFillH);
 	}
+
 	if (board && board->mBossBarFlashTicks > 0 && board->mBossBarFlashFromBp > board->mBossBarFlashToBp)
 	{
-		const int aTopH = static_cast<int>(std::lround(aBarH * board->mBossBarFlashFromBp / 10000.0));
-		const int aBotH = static_cast<int>(std::lround(aBarH * board->mBossBarFlashToBp / 10000.0));
+		const int aTopH = static_cast<int>(std::lround(aBarInnerH * board->mBossBarFlashFromBp / 10000.0));
+		const int aBotH = static_cast<int>(std::lround(aBarInnerH * board->mBossBarFlashToBp / 10000.0));
 		g->SetColor(Color(255, 255, 255, std::min(255, board->mBossBarFlashTicks * 15)));
-		g->FillRect(aBarX, aBarY + aBarH - aTopH, aBarW, std::max(2, aTopH - aBotH));
+		g->FillRect(aBarInnerX, aBarInnerY + aBarInnerH - aTopH, aBarInnerW, std::max(2, aTopH - aBotH));
 	}
 
+	// 3-phase threshold notches & protruding golden tick ears.
 	const double aP2 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.65, 0.05, 0.99);
 	const double aP3 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.30, 0.01, 0.95);
 	for (const double aThreshold : {aP2, aP3})
 	{
-		const int aTickY = aBarY + aBarH - static_cast<int>(std::lround(aBarH * aThreshold));
-		g->SetColor(Color(255, 235, 160));
-		g->FillRect(aBarX - 3, aTickY - 1, aBarW + 6, 2);
+		const int aTickY = aBarInnerY + aBarInnerH - static_cast<int>(std::lround(aBarInnerH * aThreshold));
+		g->SetColor(Color(20, 18, 18, 220));
+		g->FillRect(aBarInnerX, aTickY - 1, aBarInnerW, 2);
+		const int anEarAlpha = aHpRatio >= aThreshold ? 255 : 110;
+		g->SetColor(Color(BattleHud::COLOR_BOSS_TICK.mRed, BattleHud::COLOR_BOSS_TICK.mGreen, BattleHud::COLOR_BOSS_TICK.mBlue, anEarAlpha));
+		g->FillRect(aFrameX - 2, aTickY - 1, 4, 2);
+		g->FillRect(aFrameX + aFrameW - 2, aTickY - 1, 4, 2);
 	}
-	g->SetColor(Color(210, 185, 120));
-	g->DrawRect(aBarX - 2, aBarY - 2, aBarW + 3, aBarH + 3);
+
 	if (board && board->mBossReactionFlashTicks > 0)
 	{
 		Color aFlash = board->mBossReactionFlashColor;
 		aFlash.mAlpha = std::min(255, board->mBossReactionFlashTicks * 10);
-		g->SetColor(aFlash);
-		g->DrawRect(aBarX - 4, aBarY - 4, aBarW + 7, aBarH + 7);
-		g->DrawRect(aBarX - 3, aBarY - 3, aBarW + 5, aBarH + 5);
+		BattleHud::DrawBeveledOutline(g, aFrameX - 2, aFrameY - 2, aFrameW + 4, aFrameH + 4, 2, aFlash);
+		BattleHud::DrawBeveledOutline(g, aFrameX - 1, aFrameY - 1, aFrameW + 2, aFrameH + 2, 2, aFlash);
 	}
 
-	const bool aSpectating = !board || (board->mApp->mRelay && board->mApp->mRelay->SpectatorTarget());
-	if (const Zombie* aBossZombie = aSpectating ? nullptr : board->ZombieTryToGet(board->mBossZombieId))
+	// Bottom compact label (4px below the vertical bar, r=2 beveled card).
+	Rect aLabelRect{};
 	{
-		std::array<ZombieStatusMeter::Meter, 2> aMeters{};
-		const int aMeterCount = ZombieStatusMeter::ReadDual(*aBossZombie, aMeters);
-		constexpr int aElemW = 6;
-		for (int i = 0; i < 2; ++i)
+		_Font* aFont = FONT_PICO129;
+		const int aPhaseNum = std::clamp(aBoss.phase, 1, 3);
+		const std::string aPhaseStr = "P" + std::to_string(aPhaseNum);
+		const std::string aHpStr = std::to_string(std::max<int64_t>(0, aBoss.hp));
+		constexpr int aPadX = 5;
+		constexpr int aPadY = 2;
+		constexpr int aDotGap = 4;
+		constexpr int aDotSize = 2;
+		const int aPhaseW = aFont->StringWidth(aPhaseStr);
+		const int aHpW = aFont->StringWidth(aHpStr);
+		const int aLabelW = aPadX * 2 + aPhaseW + aDotGap * 2 + aDotSize + aHpW;
+		const int aLabelH = aFont->GetHeight() + aPadY * 2;
+		const int aLabelX = std::clamp(aFrameX + (aFrameW - aLabelW) / 2, 4, BOARD_WIDTH - aLabelW - 4);
+		const int aLabelY = aFrameY + aFrameH + 4;
+		aLabelRect = Rect(aLabelX, aLabelY, aLabelW, aLabelH);
+
+		BattleHud::DrawBeveledRect(g, aLabelX, aLabelY, aLabelW, aLabelH, 2, BattleHud::COLOR_CARD_BG);
+		BattleHud::DrawBeveledOutline(g, aLabelX, aLabelY, aLabelW, aLabelH, 2, BattleHud::COLOR_CARD_BORDER);
+
+		Graphics aLabelG(*g);
+		aLabelG.SetFont(aFont);
+		const int aBaseline = aLabelY + aPadY + aFont->GetAscent();
+		aLabelG.SetColor(BattleHud::COLOR_BOSS_TICK);
+		aLabelG.DrawString(aPhaseStr, aLabelX + aPadX, aBaseline);
+		aLabelG.SetColor(Color(185, 165, 145, 200));
+		aLabelG.FillRect(aLabelX + aPadX + aPhaseW + aDotGap, aLabelY + (aLabelH - aDotSize) / 2, aDotSize, aDotSize);
+		aLabelG.SetColor(BattleHud::COLOR_CARD_TEXT);
+		aLabelG.DrawString(aHpStr, aLabelX + aPadX + aPhaseW + aDotGap * 2 + aDotSize, aBaseline);
+	}
+
+	// Left compact short vertical element slots (Plan A: zero-value hidden, 38% height, bottom-aligned).
+	const bool aSpectating = !board || (board->mApp->mRelay && board->mApp->mRelay->SpectatorTarget());
+	Zombie* aBossZombie = aSpectating ? nullptr : board->ZombieTryToGet(board->mBossZombieId);
+	std::array<BattleHud::ElementReadout, 2> aElems{};
+	const int aElemCount = aBossZombie ? BattleHud::ReadZombieElements(*aBossZombie, aElems) : 0;
+	int aLeftMostX = aFrameX;
+
+	if (aElemCount > 0)
+	{
+		const int anElemInnerH = static_cast<int>(std::lround(aBarInnerH * 0.38));
+		constexpr int anElemInnerW = 5;
+		constexpr int anElemFrameW = anElemInnerW + 2; // 7px
+		const int anElemFrameH = anElemInnerH + 2;
+		const int anElemFrameY = aFrameY + aFrameH - anElemFrameH;
+
+		for (int i = 0; i < aElemCount; ++i)
 		{
-			const int aElemX = aBarX - 10 - i * 10;
-			g->SetColor(Color(20, 20, 24, 210));
-			g->FillRect(aElemX - 1, aBarY - 1, aElemW + 2, aBarH + 2);
-			g->SetColor(Color(38, 40, 46, 220));
-			g->FillRect(aElemX, aBarY, aElemW, aBarH);
-			if (i < aMeterCount && aMeters[i].kind != ZombieStatusMeter::Kind::None && aMeters[i].filled > 0)
+			const int anElemFrameX = aFrameX - 3 - anElemFrameW - i * (anElemFrameW + 2);
+			aLeftMostX = std::min(aLeftMostX, anElemFrameX);
+			BattleHud::DrawBeveledRect(g, anElemFrameX, anElemFrameY, anElemFrameW, anElemFrameH, 1, BattleHud::COLOR_HUD_FRAME);
+			const int anElemInnerX = anElemFrameX + 1;
+			const int anElemInnerY = anElemFrameY + 1;
+			g->SetColor(BattleHud::COLOR_HUD_TROUGH);
+			g->FillRect(anElemInnerX, anElemInnerY, anElemInnerW, anElemInnerH);
+
+			if (aElems[i].ratio > 0.0f)
 			{
-				const int aElemFillH = std::max(2, static_cast<int>(std::lround(
-					static_cast<double>(aBarH) * aMeters[i].filled / ZombieStatusMeter::Width)));
-				const Color aElemColor = ZombieStatusMeter::MeterColor(aMeters[i].kind);
-				g->SetColor(aElemColor);
-				g->FillRect(aElemX, aBarY + aBarH - aElemFillH, aElemW, aElemFillH);
-				g->FillRect(aElemX - 1, aBarY + aBarH + 5, aElemW + 2, 7);
+				const int aFillH = std::clamp(std::max(1, static_cast<int>(std::lround(anElemInnerH * aElems[i].ratio))), 1, anElemInnerH);
+				const int aFillY = anElemInnerY + anElemInnerH - aFillH;
+				g->SetColor(BattleHud::ElementColor(aElems[i].type));
+				g->FillRect(anElemInnerX, aFillY, anElemInnerW, aFillH);
+				g->SetColor(Color(255, 255, 255, 75));
+				g->FillRect(anElemInnerX, aFillY, 1, aFillH);
+			}
+
+			// 35% reaction trigger threshold tick on secondary slot.
+			if (i == 1)
+			{
+				const int aTickY = std::clamp(
+					anElemInnerY + anElemInnerH - static_cast<int>(std::lround(anElemInnerH * 0.35)),
+					anElemInnerY, anElemInnerY + anElemInnerH - 1);
+				g->SetColor(BattleHud::COLOR_BOSS_REACTION_TICK);
+				g->FillRect(anElemInnerX, aTickY, anElemInnerW, 1);
+			}
+		}
+	}
+
+	// Hover detection for Zomboss vertical bar or boss body -> Mode A tooltip on the left of the bar.
+	if (board && board->mWidgetManager->mMouseIn && board->mApp->GetDialogCount() == 0)
+	{
+		const Point aMouse(board->mWidgetManager->mLastMouseX - board->mX, board->mWidgetManager->mLastMouseY - board->mY);
+		const Rect aBarHitRect(aLeftMostX - 2, aFrameY - 2, aFrameX + aFrameW - aLeftMostX + 4, aFrameH + 4);
+		bool aBossHovered = aBarHitRect.Contains(aMouse.mX, aMouse.mY) || aLabelRect.Contains(aMouse.mX, aMouse.mY);
+		if (!aBossHovered && aBossZombie && aBossZombie->mVisible && !aBossZombie->IsDeadOrDying())
+		{
+			aBossHovered = aBossZombie->GetZombieRect().Contains(aMouse.mX, aMouse.mY);
+		}
+		if (aBossHovered)
+		{
+			BattleHud::DrawBeveledOutline(g, aFrameX, aFrameY, aFrameW, aFrameH, 2, BattleHud::COLOR_HOVER_HIGHLIGHT);
+			board->mPendingHudHover.Clear();
+			board->mPendingHudHover.active = true;
+			board->mPendingHudHover.placeLeftOfAnchor = true;
+			board->mPendingHudHover.leftAnchorX = aLeftMostX;
+			board->mPendingHudHover.leftAnchorCenterY = std::clamp(aMouse.mY, aFrameY + 24, aFrameY + aFrameH - 24);
+			board->mPendingHudHover.rows.push_back({
+				BattleHud::BossPhaseColor(aBoss.phase),
+				std::to_string(std::max<int64_t>(0, aBoss.hp)) + "/" + std::to_string(std::max<int64_t>(0, aBoss.maxHp))
+			});
+			for (int i = 0; i < aElemCount; ++i)
+			{
+				board->mPendingHudHover.rows.push_back({
+					BattleHud::ElementColor(aElems[i].type),
+					std::to_string(aElems[i].percent) + "%"
+				});
 			}
 		}
 	}
@@ -11538,10 +11886,15 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	mPendingHudHover.Clear();
 	if (mApp->mClientSettings.mShowHealthBars && mApp->mGameScene == GameScenes::SCENE_PLAYING && !HasLevelAwardDropped() &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
 		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_HEALTH_BARS, MakeRenderOrder(RenderLayer::RENDER_LAYER_FOG, 0, -1));
+	}
+	else
+	{
+		mDockedPlantHud.Clear();
 	}
 	if (StageHasFog())
 	{
@@ -11810,6 +12163,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
+			if (mApp->mGameScene == SCENE_PLAYING)
+				DrawRelayZombossWarnings(g);
 			DrawElementMist(g);
 			for (const auto& aWave : mPeaShockwaves)
 				if (const int aRadius = aWave.DrawRadius(mMainCounter); aRadius > 0)
@@ -11830,6 +12185,12 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 
 		case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
 			DrawHealthBars(theHud);
+			// Let the actual moving fog and cleared cells mask inspection values too.
+			if (StageHasFog() && mPendingHudHover.active && !mPendingHudHover.isPlantCell)
+			{
+				BattleHud::DrawHoverTooltip(theHud, mPendingHudHover, mWidth, mHeight);
+				mPendingHudHover.Clear();
+			}
 			break;
 
 		case RenderObjectType::RENDER_ITEM_FOG:
@@ -11997,11 +12358,8 @@ void Board::DrawProgressMeter(Graphics* g)
 		const auto& aStage = mApp->mRelay->GetRoom().stage;
 		const std::string aStageStr = std::format("{} {}/{}",
 			mApp->GetString("RELAY_STAGE_PROGRESS", "Stage"), aStage.index, aStage.total);
-		const int aTextWidth = Sexy::FONT_DWARVENTODCRAFT12->StringWidth(aStageStr);
-		g->SetColor(Color(28, 22, 16, 185));
-		g->FillRect(aPosX - aTextWidth / 2 - 6, 541, aTextWidth + 12, 16);
-		PvzpDrawString(g, aStageStr, aPosX, 554, Sexy::FONT_DWARVENTODCRAFT12,
-			Color(255, 235, 176), DrawStringJustification::DS_ALIGN_CENTER);
+		BattleHud::DrawOutlinedString(g, aStageStr, aPosX, 553, Sexy::FONT_DWARVENTODCRAFT12,
+			Color(255, 235, 176), 1);
 	}
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
 		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST ||
@@ -12121,19 +12479,23 @@ void Board::DrawLevel(Graphics* g)
 
 	int aPosX = 780;
 	int aPosY = 595;
-	if (HasNextWaveButton())
+	int anAlign = 2; // right
+	if (HasProgressMeter())
+	{
+		// Place level name cleanly 3px above the progress bar so it never collides with Next Wave button.
+		aPosX = 600 + Sexy::IMAGE_FLAGMETER->GetCelWidth() / 2;
+		aPosY = WaveProgressMeterY - 3;
+		anAlign = 1; // center
+	}
+	else if (HasNextWaveButton())
 	{
 		aPosX = NextWaveButtonRect(mApp->mRelay != nullptr).mX - 12;
-	}
-	else if (HasProgressMeter())
-	{
-		aPosX = 593;
 	}
 	if (mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_ZEN_FADING)
 	{
 		aPosY += PvzpAnimateCurve(50, 0, mChallenge->mChallengeStateCounter, 0, 50, PvzpCurves::CURVE_EASE_IN_OUT);
 	}
-	PvzpDrawString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), DrawStringJustification::DS_ALIGN_RIGHT);
+	BattleHud::DrawOutlinedString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), anAlign);
 }
 
 void Board::DrawNextWaveButton(Graphics* g)
@@ -12603,30 +12965,473 @@ void Board::DrawDebugObjectRects(Graphics* g)
 	}
 }
 
-static void DrawHealthBar(Graphics* g, int theX, int theY, int theHealth, int theMaxHealth, const Color& theColor, bool theFromRelay = false, int theExecutePercent = 0)
+namespace
 {
-	constexpr int aBarWidth = 36;
-	int aFilledWidth = std::max(theHealth > 0 ? 1 : 0, std::min(theHealth, theMaxHealth) * aBarWidth / theMaxHealth);
-	g->SetColor(Color(26, 25, 30));
-	g->FillRect(theX - aBarWidth / 2 - 1, theY - 1, aBarWidth + 2, 5);
-	g->SetColor(theColor);
-	g->FillRect(theX - aBarWidth / 2, theY, aFilledWidth, 3);
-	if (theExecutePercent > 0 && aFilledWidth > 0)
+struct CellHudSlot
+{
+	Plant* carrier = nullptr;
+	Plant* pumpkin = nullptr;
+	Plant* main = nullptr;
+};
+
+struct ZombieArmorSegment
+{
+	int hp = 0;
+	int maxHp = 0;
+};
+}
+
+std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
+{
+	std::vector<BattleHud::PlantCell> cells;
+	cells.reserve(std::min<size_t>(mPlants.mSize, MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y));
+	const Rect aLawnRect(0, 0, mWidth, mHeight);
+	std::array<std::array<CellHudSlot, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> aGrid{};
+
+	for (Plant* aPlant : mPlants)
 	{
-		const int aThresholdWidth = std::max(1, aBarWidth * theExecutePercent / 100);
-		g->SetColor(Color(196, 120, 255));
-		g->FillRect(theX - aBarWidth / 2, theY, std::min(aThresholdWidth, aFilledWidth), 3);
+		if (aPlant->mDead || aPlant->mSquished || !aPlant->mVisible || !aPlant->mIsOnBoard ||
+			aPlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
+			aPlant->mPlantHealth <= 0 || aPlant->mPlantMaxHealth <= 0)
+		{
+			continue;
+		}
+		if (aPlant->mRow < 0 || aPlant->mRow >= MAX_GRID_SIZE_Y ||
+			aPlant->mPlantCol < 0 || aPlant->mPlantCol >= MAX_GRID_SIZE_X)
+		{
+			continue;
+		}
+
+		const SeedType aSeed = (aPlant->mSeedType == SeedType::SEED_IMITATER && aPlant->mImitaterType != SeedType::SEED_NONE)
+			? aPlant->mImitaterType
+			: aPlant->mSeedType;
+		if (aSeed == SeedType::SEED_INSTANT_COFFEE)
+			continue;
+
+		CellHudSlot& aSlot = aGrid[aPlant->mRow][aPlant->mPlantCol];
+		if (aSeed == SeedType::SEED_FLOWERPOT || aSeed == SeedType::SEED_LILYPAD)
+		{
+			if (!aSlot.carrier)
+				aSlot.carrier = aPlant;
+		}
+		else if (aSeed == SeedType::SEED_PUMPKINSHELL)
+		{
+			if (!aSlot.pumpkin)
+				aSlot.pumpkin = aPlant;
+		}
+		else
+		{
+			if (!aSlot.main)
+				aSlot.main = aPlant;
+		}
 	}
-	if (theFromRelay)
+
+	auto aCollectPlantElements = [&](const CellHudSlot& theSlot, std::array<BattleHud::ElementReadout, 2>& theOut) -> int {
+		int aCount = 0;
+		auto aTryAdd = [&](const ZombieElementComponent& theElem) {
+			if (aCount >= 2)
+				return;
+			BattleHud::ElementReadout aReadout{};
+			if (!BattleHud::ReadElementComponent(theElem, aReadout))
+				return;
+			if (aCount == 1 && theOut[0].type == aReadout.type)
+				return;
+			theOut[aCount++] = aReadout;
+		};
+		auto aInspectPlant = [&](Plant* thePlant) {
+			if (!thePlant || aCount >= 2)
+				return;
+			const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(thePlant));
+			if (const auto aSnow = mSnowPlantElements.find(anId); aSnow != mSnowPlantElements.end())
+				aTryAdd(aSnow->second);
+			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end())
+				aTryAdd(aRain->second.element);
+		};
+		aInspectPlant(theSlot.pumpkin);
+		aInspectPlant(theSlot.main);
+		aInspectPlant(theSlot.carrier);
+		return aCount;
+	};
+
+	constexpr int aInnerW = 42;
+	constexpr int aFrameW = aInnerW + 2;
+
+	for (int aRow = 0; aRow < MAX_GRID_SIZE_Y; ++aRow)
 	{
-		const int aMarkerX = theX - aBarWidth / 2 - 14;
-		const int aMarkerY = theY + 1;
-		g->SetColor(Color(26, 25, 30));
-		g->FillRect(aMarkerX, aMarkerY - 4, 11, 9);
-		g->SetColor(Color(255, 203, 106));
-		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 8, aMarkerY);
-		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY - 3);
-		g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY + 3);
+		for (int aCol = 0; aCol < MAX_GRID_SIZE_X; ++aCol)
+		{
+			const CellHudSlot& aSlot = aGrid[aRow][aCol];
+			if (!aSlot.carrier && !aSlot.pumpkin && !aSlot.main)
+				continue;
+
+			Plant* aBase = aSlot.carrier ? aSlot.carrier : (aSlot.main ? aSlot.main : aSlot.pumpkin);
+			const int aBaseSlideY = FloatRoundToInt(SnowSlideOffset(aBase));
+			Rect aBaseRect = aBase->GetPlantRect();
+			aBaseRect.mY += aBaseSlideY;
+
+			// Compute full tile + plant union hit bounds across all plants in this cell.
+			Rect aCellBounds(aBase->mX, aBase->mY + aBaseSlideY, aBase->mWidth, aBase->mHeight);
+			auto aExpandBounds = [&](Plant* thePlant) {
+				if (!thePlant)
+					return;
+				Rect r = thePlant->GetPlantRect();
+				r.mY += FloatRoundToInt(SnowSlideOffset(thePlant));
+				const int x1 = std::min(aCellBounds.mX, r.mX);
+				const int y1 = std::min(aCellBounds.mY, r.mY);
+				const int x2 = std::max(aCellBounds.mX + aCellBounds.mWidth, r.mX + r.mWidth);
+				const int y2 = std::max(aCellBounds.mY + aCellBounds.mHeight, r.mY + r.mHeight);
+				aCellBounds = Rect(x1, y1, x2 - x1, y2 - y1);
+			};
+			aExpandBounds(aSlot.carrier);
+			aExpandBounds(aSlot.main);
+			aExpandBounds(aSlot.pumpkin);
+			if (!aLawnRect.Intersects(aCellBounds))
+				continue;
+
+			int aCenterX = aBase->mX + aBase->mWidth / 2;
+			if (aSlot.main && aSlot.main->mSeedType == SeedType::SEED_COBCANNON)
+			{
+				const Rect aCobRect = aSlot.main->GetPlantRect();
+				aCenterX = aCobRect.mX + aCobRect.mWidth / 2;
+			}
+			const int anAnchorY = aBaseRect.mY + aBaseRect.mHeight - 6;
+
+			std::array<BattleHud::ElementReadout, 2> aElems{};
+			const int aElemCount = aCollectPlantElements(aSlot, aElems);
+
+			auto aPlantFull = [](Plant* p) {
+				if (!p)
+					return true;
+				if (p->mPlantHealth < p->mPlantMaxHealth)
+					return false;
+				if (p->mArmorMaxHealth > 0 && p->mArmorHealth < p->mArmorMaxHealth)
+					return false;
+				return true;
+			};
+			const bool aHasSunCharge = aSlot.main && aSlot.main->MakesSun() && aSlot.main->mSunCritChargePercent > 0;
+			const bool aAllFull = aPlantFull(aSlot.carrier) && aPlantFull(aSlot.main) && aPlantFull(aSlot.pumpkin) && !aHasSunCharge;
+
+			// Assemble tracks top-to-bottom.
+			std::array<BattleHud::PlantTrack, 4> aTracks{};
+			int aTrackCount = 0;
+			const bool aCarrierDamaged = aSlot.carrier && aSlot.carrier->mPlantHealth < aSlot.carrier->mPlantMaxHealth;
+
+			if (aSlot.pumpkin)
+			{
+				const float aPumpkinRatio = static_cast<float>(aSlot.pumpkin->mPlantHealth) / static_cast<float>(aSlot.pumpkin->mPlantMaxHealth);
+				if (aSlot.main)
+				{
+					aTracks[aTrackCount++] = {3, aPumpkinRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
+					const float aMainRatio = static_cast<float>(aSlot.main->mPlantHealth) / static_cast<float>(aSlot.main->mPlantMaxHealth);
+					aTracks[aTrackCount++] = {4, aMainRatio, BattleHud::PlantHpColor(aMainRatio)};
+				}
+				else
+				{
+					aTracks[aTrackCount++] = {4, aPumpkinRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
+				}
+				if (aCarrierDamaged)
+				{
+					const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
+					aTracks[aTrackCount++] = {2, aCarrierRatio, BattleHud::COLOR_CARRIER_WARN};
+				}
+			}
+			else if (aSlot.main)
+			{
+				if (aSlot.main->mArmorHealth > 0 && aSlot.main->mArmorMaxHealth > 0)
+				{
+					const float anArmorRatio = static_cast<float>(aSlot.main->mArmorHealth) / static_cast<float>(aSlot.main->mArmorMaxHealth);
+					aTracks[aTrackCount++] = {3, anArmorRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
+				}
+				const float aMainRatio = static_cast<float>(aSlot.main->mPlantHealth) / static_cast<float>(aSlot.main->mPlantMaxHealth);
+				aTracks[aTrackCount++] = {4, aMainRatio, BattleHud::PlantHpColor(aMainRatio)};
+				if (aCarrierDamaged)
+				{
+					const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
+					aTracks[aTrackCount++] = {2, aCarrierRatio, BattleHud::COLOR_CARRIER_WARN};
+				}
+			}
+			else if (aSlot.carrier)
+			{
+				const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
+				aTracks[aTrackCount++] = {4, aCarrierRatio, BattleHud::PlantHpColor(aCarrierRatio)};
+			}
+
+			if (aHasSunCharge && aTrackCount < 4)
+			{
+				aTracks[aTrackCount++] = {2, static_cast<float>(aSlot.main->mSunCritChargePercent) / 100.0f, BattleHud::COLOR_SUN_CRIT};
+			}
+
+			if (aTrackCount <= 0)
+				continue;
+
+			int aSumTrackH = 0;
+			for (int i = 0; i < aTrackCount; ++i)
+				aSumTrackH += aTracks[i].height;
+			const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
+			const int aFrameX = aCenterX - aFrameW / 2;
+			const int aFrameY = anAnchorY - aFrameH;
+			cells.push_back({aRow, aCol, aCellBounds, Rect(aFrameX, aFrameY, aFrameW, aFrameH),
+				aAllFull, aSlot.carrier, aSlot.pumpkin, aSlot.main, aTracks, aTrackCount, aElems, aElemCount});
+		}
+	}
+	return cells;
+}
+
+void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue)
+{
+	const bool aAlwaysShowFull = mApp->mClientSettings.mAlwaysShowFullHpBars;
+	const BattleHud::DockedPlantButtonState aPrevDocked = mDockedPlantHud;
+	bool aDirectPlantHover = false;
+	Rect aHoveredCellBounds{};
+	for (const auto& aSlot : CollectPlantHud())
+	{
+		const auto& [aRow, aCol, aCellBounds, frame, aAllFull, carrier, pumpkin, main,
+			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
+		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth, aFrameH = frame.mHeight;
+		const int aInnerW = aFrameW - 2, aCenterX = aFrameX + aFrameW / 2, anAnchorY = aFrameY + aFrameH;
+		const int aElemTopY = aElemCount > 0 ? (aFrameY - 7) : aFrameY;
+		const Rect aHudHitRect(aFrameX, aElemTopY, aFrameW, anAnchorY - aElemTopY);
+		const bool aDirectHit = theCanShowValue &&
+			(aCellBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY));
+		const bool aBridgeHit = theCanShowValue && aPrevDocked.active &&
+			aPrevDocked.row == aRow && aPrevDocked.col == aCol &&
+			(aPrevDocked.buttonRect.Contains(theMouse.mX, theMouse.mY) ||
+			 aPrevDocked.cardRect.Contains(theMouse.mX, theMouse.mY) ||
+			 aPrevDocked.bridgeRect.Contains(theMouse.mX, theMouse.mY));
+		const bool aHovered = aDirectHit || (aBridgeHit && !aDirectPlantHover);
+
+		if (!aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered)
+			continue;
+
+		BattleHud::DrawBeveledRect(g, aFrameX, aFrameY, aFrameW, aFrameH, 1, BattleHud::COLOR_HUD_FRAME);
+		int aCursorY = aFrameY + 1;
+		for (int i = 0; i < aTrackCount; ++i)
+		{
+			BattleHud::DrawHBarFill(g, aFrameX + 1, aCursorY, aInnerW, aTracks[i].height, aTracks[i].ratio, aTracks[i].color);
+			aCursorY += aTracks[i].height + 1;
+		}
+
+		const int aTopSlotY = BattleHud::DrawDualElementBar(g, aFrameX, aFrameY, aInnerW,
+			std::span<const BattleHud::ElementReadout>(aElems.data(), static_cast<size_t>(aElemCount)));
+
+		if (aHovered)
+		{
+			if (aDirectHit)
+				aDirectPlantHover = true;
+			aHoveredCellBounds = aCellBounds;
+			mPendingHudHover.Clear();
+			mPendingHudHover.active = true;
+			mPendingHudHover.isPlantCell = true;
+			mPendingHudHover.plantRow = aRow;
+			mPendingHudHover.plantCol = aCol;
+			mPendingHudHover.anchorCenterX = aCenterX;
+			mPendingHudHover.topSlotY = aTopSlotY;
+			mPendingHudHover.mainFrameBottomY = aFrameY + aFrameH;
+			mPendingHudHover.highlightFrame = Rect(aFrameX, aFrameY, aFrameW, aFrameH);
+			mPendingHudHover.highlightRadius = 1;
+
+			if (aSlot.pumpkin)
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(aSlot.pumpkin->mPlantHealth)});
+			else if (aSlot.main && aSlot.main->mArmorHealth > 0)
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(aSlot.main->mArmorHealth)});
+
+			if (aSlot.main)
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_PLANT_HP_HIGH, std::to_string(aSlot.main->mPlantHealth)});
+
+			if (aSlot.carrier && (!aSlot.main || aSlot.carrier->mPlantHealth < aSlot.carrier->mPlantMaxHealth))
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_CARRIER_WARN, std::to_string(aSlot.carrier->mPlantHealth)});
+
+			for (int i = 0; i < aElemCount; ++i)
+				mPendingHudHover.rows.push_back({BattleHud::ElementColor(aElems[i].type), std::to_string(aElems[i].percent) + "%"});
+		}
+	}
+
+	if (mPendingHudHover.active && mPendingHudHover.isPlantCell)
+	{
+		const Rect aCardRect = BattleHud::ComputeHoverCardRect(mPendingHudHover, mWidth, mHeight);
+		const Rect aBtnRect = BattleHud::ComputeDockedInfoButtonRect(aCardRect, mWidth, mHeight);
+		const int aBridgeLeft = std::min({aCardRect.mX, aBtnRect.mX, aHoveredCellBounds.mX});
+		const int aBridgeRight = std::max({aCardRect.mX + aCardRect.mWidth, aBtnRect.mX + aBtnRect.mWidth, aHoveredCellBounds.mX + aHoveredCellBounds.mWidth});
+		const int aBridgeTop = std::min(aCardRect.mY, aBtnRect.mY);
+		const int aBridgeBottom = std::max({aCardRect.mY + aCardRect.mHeight, aBtnRect.mY + aBtnRect.mHeight, aHoveredCellBounds.mY + aHoveredCellBounds.mHeight});
+		mDockedPlantHud.active = true;
+		mDockedPlantHud.row = mPendingHudHover.plantRow;
+		mDockedPlantHud.col = mPendingHudHover.plantCol;
+		mDockedPlantHud.cardRect = aCardRect;
+		mDockedPlantHud.buttonRect = aBtnRect;
+		mDockedPlantHud.bridgeRect = Rect(aBridgeLeft, aBridgeTop, aBridgeRight - aBridgeLeft, aBridgeBottom - aBridgeTop);
+	}
+	else
+	{
+		mDockedPlantHud.Clear();
+	}
+}
+
+void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowValue)
+{
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
+		return;
+
+	const Rect aLawnRect(0, 0, mWidth, mHeight);
+	const bool aHasFinalExecution = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
+	const auto fog = FogVisual();
+	const auto obscured = [&](int x, int y) {
+		if (!fog.left)
+			return false;
+		const bool accelerated = mApp->Is3DAccelerated();
+		const float first = LawnEnvironment::FogColumnX(fog, fog.left, accelerated);
+		if (x < first)
+			return false;
+		const int col = std::min(MAX_GRID_SIZE_X - 1, fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
+		const int row = std::clamp((y - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
+		return mGridCelFog[col][row] > 0;
+	};
+
+	for (Zombie* aZombie : mZombies)
+	{
+		if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
+			aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
+			aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
+		{
+			continue;
+		}
+
+		Rect aBounds = aZombie->GetZombieRect();
+		aBounds.mY += FloatRoundToInt(SnowSlideOffset(aZombie));
+		aBounds.mX += static_cast<int>(std::lround(aZombie->GetKnockbackDrawOffset()));
+		if (!aLawnRect.Intersects(aBounds))
+			continue;
+
+		const bool aIsLarge = aZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT;
+		const int aInnerW = aIsLarge ? 48 : 44;
+		const int aFrameW = aInnerW + 2;
+		const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+		const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
+
+		// Collect Type-1 headgear armor slots (inner-left -> outer-right so damage drains right-to-left).
+		std::array<ZombieArmorSegment, 3> aT1Segs{};
+		int aT1Count = 0;
+		if (aZombie->mHelmHealth > 0 && aZombie->mHelmMaxHealth > 0)
+			aT1Segs[aT1Count++] = {aZombie->mHelmHealth, aZombie->mHelmMaxHealth};
+		if (aZombie->mExtraHelmHealth > 0)
+		{
+			const int aExtraMax = std::max(aZombie->mExtraHelmHealth, aZombie->ExtraHelmMaxHealth());
+			if (aExtraMax > 0)
+				aT1Segs[aT1Count++] = {aZombie->mExtraHelmHealth, aExtraMax};
+		}
+		if (aZombie->mFlyingHealth > 0 && aZombie->mFlyingMaxHealth > 0)
+			aT1Segs[aT1Count++] = {aZombie->mFlyingHealth, aZombie->mFlyingMaxHealth};
+
+		// Type-2 handheld armor (newspaper, screen door, ladder).
+		const bool aHasT2 = aZombie->mShieldHealth > 0 && aZombie->mShieldMaxHealth > 0;
+
+		int aTrackCount = 1; // Bottom body HP track is always present.
+		int aSumTrackH = 4;
+		if (aT1Count > 0)
+		{
+			++aTrackCount;
+			aSumTrackH += 3;
+		}
+		if (aHasT2)
+		{
+			++aTrackCount;
+			aSumTrackH += 3;
+		}
+
+		const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
+		const int aFrameX = aCenterX - aFrameW / 2;
+		const int aFrameBottomY = aBarY + 4;
+		const int aFrameY = aFrameBottomY - aFrameH;
+
+		BattleHud::DrawBeveledRect(g, aFrameX, aFrameY, aFrameW, aFrameH, 1, BattleHud::COLOR_HUD_FRAME);
+		const int aInnerX = aFrameX + 1;
+		int aCursorY = aFrameY + 1;
+
+		// Top track: Type-2 handheld armor.
+		if (aHasT2)
+		{
+			const float aT2Ratio = static_cast<float>(aZombie->mShieldHealth) / static_cast<float>(aZombie->mShieldMaxHealth);
+			BattleHud::DrawHBarFill(g, aInnerX, aCursorY, aInnerW, 3, aT2Ratio, BattleHud::COLOR_ARMOR_T2);
+			aCursorY += 4;
+		}
+
+		// Middle track: Type-1 headgear segmented armor.
+		if (aT1Count > 0)
+		{
+			std::array<float, 3> ratios{};
+			for (int i = 0; i < aT1Count; ++i)
+				ratios[i] = static_cast<float>(aT1Segs[i].hp) / aT1Segs[i].maxHp;
+			BattleHud::DrawHelmetSegments(g, aInnerX, aCursorY, aInnerW, std::span(ratios).first(aT1Count));
+			aCursorY += 4;
+		}
+
+		// Bottom track: Body HP + optional FinalExecution threshold overlay.
+		const bool aShowsExecution = aZombie->mDeathMarks > 0 || aHasFinalExecution;
+		const int anExecutePercent = aShowsExecution ? aZombie->FinalExecutionThresholdPercent() : 0;
+		const float aBodyRatio = static_cast<float>(aZombie->mBodyHealth) / static_cast<float>(aZombie->mBodyMaxHealth);
+		BattleHud::DrawHBarFill(g, aInnerX, aCursorY, aInnerW, 4, aBodyRatio, BattleHud::COLOR_ZOMBIE_HP, anExecutePercent);
+
+		// Incoming relay zombie marker on the left of the frame.
+		if (mIncomingRelayZombies.contains(ZombieGetID(aZombie)))
+		{
+			const int aMarkerX = aFrameX - 13;
+			const int aMarkerY = aFrameBottomY - 5;
+			BattleHud::DrawBeveledRect(g, aMarkerX, aMarkerY - 4, 11, 9, 1, BattleHud::COLOR_HUD_FRAME);
+			g->SetColor(BattleHud::COLOR_ARMOR_T2);
+			g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 8, aMarkerY);
+			g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY - 3);
+			g->DrawLine(aMarkerX + 2, aMarkerY, aMarkerX + 5, aMarkerY + 3);
+		}
+
+		// Floating dual element bar above the main frame.
+		std::array<BattleHud::ElementReadout, 2> aElems{};
+		const int aElemCount = BattleHud::ReadZombieElements(*aZombie, aElems);
+		const int aTopSlotY = BattleHud::DrawDualElementBar(g, aFrameX, aFrameY, aInnerW,
+			std::span<const BattleHud::ElementReadout>(aElems.data(), static_cast<size_t>(aElemCount)));
+
+		// Shock vulnerability icon on the right of the frame.
+		if (aZombie->mElementReactions.mShockedVulnTimer > 0)
+		{
+			ZombieStatusMeter::DrawShockIcon(*g, aFrameX + aFrameW + 3, aFrameBottomY - 8);
+		}
+
+		const Rect aHudHitRect(aFrameX, aTopSlotY, aFrameW, aFrameBottomY - aTopSlotY);
+		const bool aPlantBtnFocused = mDockedPlantHud.active &&
+			(mDockedPlantHud.buttonRect.Contains(theMouse.mX, theMouse.mY) ||
+			 mDockedPlantHud.cardRect.Contains(theMouse.mX, theMouse.mY));
+		if (theCanShowValue && !aPlantBtnFocused && !obscured(aCenterX, aBounds.mY + aBounds.mHeight / 2) &&
+			(aBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY)))
+		{
+			mDockedPlantHud.Clear();
+			mPendingHudHover.Clear();
+			mPendingHudHover.active = true;
+			mPendingHudHover.anchorCenterX = aCenterX;
+			mPendingHudHover.topSlotY = aTopSlotY;
+			mPendingHudHover.mainFrameBottomY = aFrameBottomY;
+			mPendingHudHover.highlightFrame = Rect(aFrameX, aFrameY, aFrameW, aFrameH);
+			mPendingHudHover.highlightRadius = 1;
+
+			if (aHasT2)
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_ARMOR_T2, std::to_string(aZombie->mShieldHealth)});
+			if (aT1Count > 0)
+			{
+				std::string aT1Text;
+				for (int i = 0; i < aT1Count; ++i)
+				{
+					if (i > 0)
+						aT1Text += '+';
+					aT1Text += std::to_string(aT1Segs[i].hp);
+				}
+				mPendingHudHover.rows.push_back({BattleHud::COLOR_ARMOR_T1, std::move(aT1Text)});
+			}
+			mPendingHudHover.rows.push_back({BattleHud::COLOR_ZOMBIE_HP, std::to_string(aZombie->mBodyHealth)});
+			for (int i = 0; i < aElemCount; ++i)
+				mPendingHudHover.rows.push_back({BattleHud::ElementColor(aElems[i].type), std::to_string(aElems[i].percent) + "%"});
+		}
 	}
 }
 
@@ -12635,115 +13440,17 @@ void Board::DrawHealthBars(Graphics* g)
 	Graphics aGraphics(*g);
 	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
-	const Rect aLawnRect(0, 0, mWidth, mHeight);
-	std::string aHealthLabel;
-	std::string aArmorLabel;
-	int aLabelX = 0;
-	int aLabelY = 0;
-	auto aAddMeter = [&](const Rect& theBounds, int theY, int theHealth, int theMaxHealth, const Color& theColor,
-		int theArmor = 0, int theMaxArmor = 0, bool theFromRelay = false, int theExecutePercent = 0)
-	{
-		if (theHealth <= 0 || theMaxHealth <= 0 || !aLawnRect.Intersects(theBounds))
-		{
-			return;
-		}
-		int aCenterX = theBounds.mX + theBounds.mWidth / 2;
-		DrawHealthBar(&aGraphics, aCenterX, theY, theHealth, theMaxHealth, theColor, theFromRelay, theExecutePercent);
-		bool aHasArmor = theArmor > 0 && theMaxArmor > 0;
-		if (aHasArmor)
-		{
-			DrawHealthBar(&aGraphics, aCenterX, theY - 5, theArmor, theMaxArmor, Color(255, 203, 106));
-		}
-		if (aCanShowValue && (theBounds.Contains(aMouse.mX, aMouse.mY) || Rect(aCenterX - 19, theY - 6, 38, 10).Contains(aMouse.mX, aMouse.mY)))
-		{
-			aHealthLabel = std::to_string(theHealth);
-			aArmorLabel = aHasArmor ? std::to_string(theArmor) : std::string{};
-			aLabelX = aCenterX;
-			aLabelY = theY - (aHasArmor ? 8 : 3);
-		}
-	};
 
-	for (Plant* aPlant : mPlants)
-	{
-		if (aPlant->mDead || aPlant->mSquished || !aPlant->mVisible || !aPlant->mIsOnBoard ||
-			aPlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE)
-		{
-			continue;
-		}
-		Rect aBounds = aPlant->GetPlantRect();
-		aBounds.mY += FloatRoundToInt(SnowSlideOffset(aPlant));
-		const auto bar = PlantHealthBarPosition(aPlant);
-		aAddMeter(aBounds, bar.mY, aPlant->mPlantHealth, aPlant->mPlantMaxHealth,
-			Color(126, 227, 106), aPlant->mArmorHealth, aPlant->mArmorMaxHealth);
-		if (!aLawnRect.Intersects(aBounds))
-			continue;
-		if (aPlant->MakesSun() && aPlant->mPlantHealth > 0 && aPlant->mSunCritChargePercent > 0)
-			DrawHealthBar(&aGraphics, bar.mX, bar.mY + 5, aPlant->mSunCritChargePercent, 100, Color(255, 220, 70));
-		if (const auto* element = PlantElementStatus(aPlant))
-			ZombieStatusMeter::Draw(aGraphics, bar.mX, bar.mY - (aPlant->mArmorHealth > 0 ? 9 : 4),
-				ZombieStatusMeter::Read(*element));
-	}
+	mPendingHudHover.Clear();
+	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
+	DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
 
-	if (mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
+	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
-		for (Zombie* aZombie : mZombies)
-		{
-			if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
-				aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
-				aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
-			{
-				continue;
-			}
-			Rect aBounds = aZombie->GetZombieRect();
-			aBounds.mY += FloatRoundToInt(SnowSlideOffset(aZombie));
-			aBounds.mX += static_cast<int>(std::lround(aZombie->GetKnockbackDrawOffset()));
-			int aArmor = std::max(aZombie->mHelmHealth, 0) + aZombie->mExtraHelmHealth + std::max(aZombie->mShieldHealth, 0) + std::max(aZombie->mFlyingHealth, 0);
-			int aMaxArmor = aZombie->mHelmMaxHealth + Zombie::LayeredHelmHealth(aZombie->mExtraHelmType) + aZombie->mShieldMaxHealth + aZombie->mFlyingMaxHealth;
-			const bool aFromRelay = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
-			const bool aShowsExecution = aZombie->mDeathMarks > 0 ||
-				mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
-			const int anExecutePercent = aShowsExecution ? aZombie->FinalExecutionThresholdPercent() : 0;
-			const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
-			aAddMeter(aBounds, aBarY, aZombie->mBodyHealth, aZombie->mBodyMaxHealth, Color(255, 115, 114), aArmor, aMaxArmor, aFromRelay, anExecutePercent);
-			std::array<ZombieStatusMeter::Meter, 2> aMeters{};
-			const int aMeterCount = ZombieStatusMeter::ReadDual(*aZombie, aMeters);
-			if (aMeterCount > 0 && aLawnRect.Intersects(aBounds))
-			{
-				const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
-				ZombieStatusMeter::DrawDual(aGraphics, aCenterX, aBarY + 5,
-					std::span<const ZombieStatusMeter::Meter>(aMeters.data(), static_cast<size_t>(aMeterCount)));
-			}
-			if (aZombie->mElementReactions.mShockedVulnTimer > 0 && aLawnRect.Intersects(aBounds))
-			{
-				const int anIconX = aBounds.mX + aBounds.mWidth / 2 + ZombieStatusMeter::Width / 2 + 4;
-				ZombieStatusMeter::DrawShockIcon(aGraphics, anIconX, aBarY + 2);
-			}
-		}
-	}
-
-	if (!aHealthLabel.empty())
-	{
-		_Font* aFont = FONT_CONTINUUMBOLD14;
-		const bool aHasArmorLabel = !aArmorLabel.empty();
-		const float aFontScale = aHasArmorLabel ? 0.75f : 1.0f;
-		const int aTextWidth = std::max(aFont->StringWidth(aHealthLabel), aFont->StringWidth(aArmorLabel));
-		const int aLineHeight = aFont->GetHeight();
-		const int aFontAscent = aFont->GetAscent();
-		const int aLabelWidth = static_cast<int>(std::ceil(aTextWidth * aFontScale)) + 8;
-		const int aLabelHeight = static_cast<int>(std::lround(aLineHeight * aFontScale * (aHasArmorLabel ? 2 : 1)));
-		const int aLabelTop = aLabelY - aFontAscent + aLineHeight - aLabelHeight;
-		aLabelX = std::clamp(aLabelX, aLabelWidth / 2, mWidth - (aLabelWidth + 1) / 2);
-		aGraphics.SetColor(Color(26, 25, 30));
-		aGraphics.FillRect(aLabelX - aLabelWidth / 2, aLabelTop, aLabelWidth, aLabelHeight);
-
-		int aBaseline = aLabelTop + aFontAscent;
-		if (aHasArmorLabel)
-		{
-			aGraphics.SetScale(aFontScale, aFontScale, aLabelX, aLabelTop);
-			PvzpDrawString(&aGraphics, aArmorLabel, aLabelX, aBaseline, aFont, Color::White, DrawStringJustification::DS_ALIGN_CENTER);
-			aBaseline += aLineHeight;
-		}
-		PvzpDrawString(&aGraphics, aHealthLabel, aLabelX, aBaseline, aFont, Color::White, DrawStringJustification::DS_ALIGN_CENTER);
+		BattleHud::DrawBeveledOutline(&aGraphics,
+			mPendingHudHover.highlightFrame.mX, mPendingHudHover.highlightFrame.mY,
+			mPendingHudHover.highlightFrame.mWidth, mPendingHudHover.highlightFrame.mHeight,
+			mPendingHudHover.highlightRadius, BattleHud::COLOR_HOVER_HIGHLIGHT);
 	}
 }
 
@@ -12861,6 +13568,12 @@ void Board::DrawUIBottom(Graphics* g)
 		{
 			mSeedBank->Draw(g);
 			mSeedBank->EndDraw(g);
+			if (mApp->mRelay && mApp->IsRelayRoomMatch())
+			{
+				const auto& aRoom = mApp->mRelay->GetRoom();
+				if (aRoom.finish == RelayClient::FinishKind::None && (aRoom.phase == 'P' || aRoom.phase == 'F'))
+					DrawRelayProgress(g, true, false);
+			}
 		}
 
 		if (mAdvice->mMessageStyle == MessageStyle::MESSAGE_STYLE_SLOT_MACHINE)
@@ -13311,19 +14024,24 @@ void Board::DrawCharmPulse(Graphics* g, int aTopY, int aRowHeight, bool fromLeft
 	}
 }
 
-void Board::DrawRelayProgress(Graphics* g)
+void Board::DrawRelayProgress(Graphics* g, bool theDrawBar, bool theDrawTooltip)
 {
 	const auto& relay = *mApp->mRelay;
 	if (mApp->mGameScene != SCENE_PLAYING || relay.SpectatorTarget())
 		return;
 
-	const Rect track(GetSeedBankHudX(), mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 7);
-	const bool hovered = mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0 &&
+	Rect track(GetSeedBankHudX(), mSeedBank->mY + mSeedBank->mHeight, mSeedBank->mWidth, 7);
+	if (IsCoopHost() && IMAGE_SEEDBANK)
+	{
+		const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
+		track = Rect(layout.BankX(0), IMAGE_SEEDBANK->GetHeight(), layout.BankWidth(0), 7);
+	}
+	const bool hovered = theDrawTooltip && mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0 &&
 		track.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	DrawRelayProgress(*mApp, g, track, hovered);
+	DrawRelayProgress(*mApp, g, track, hovered, theDrawBar, theDrawTooltip);
 }
 
-void Board::DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered)
+void Board::DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered, bool theDrawBar, bool theDrawTooltip)
 {
 	const auto& room = app.mRelay->GetRoom();
 	if (!room.hasProgress)
@@ -13332,17 +14050,20 @@ void Board::DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool
 	const int level = room.level;
 	const bool atMax = level >= RelayClient::MaxLevel;
 	const int requiredExperience = atMax ? 0 : RelayClient::ExperienceRequiredForLevel(room.difficulty, level);
-	const Rect bar(track.mX + 1, track.mY + 1, track.mWidth - 2, track.mHeight - 2);
-	Graphics display(*g);
-	display.SetColor(Color(23, 37, 15));
-	display.FillRect(track);
-	display.SetColor(Color(63, 79, 37));
-	display.FillRect(bar);
-	display.SetColor(Color(139, 203, 67));
-	const int filled = atMax ? bar.mWidth : bar.mWidth * room.experience / requiredExperience;
-	display.FillRect(bar.mX, bar.mY, filled, bar.mHeight);
+	if (theDrawBar)
+	{
+		const Rect bar(track.mX + 1, track.mY + 1, track.mWidth - 2, track.mHeight - 2);
+		Graphics display(*g);
+		display.SetColor(Color(23, 37, 15));
+		display.FillRect(track);
+		display.SetColor(Color(63, 79, 37));
+		display.FillRect(bar);
+		display.SetColor(Color(139, 203, 67));
+		const int filled = atMax ? bar.mWidth : bar.mWidth * room.experience / requiredExperience;
+		display.FillRect(bar.mX, bar.mY, filled, bar.mHeight);
+	}
 
-	if (hovered)
+	if (theDrawTooltip && hovered)
 	{
 		const auto levelLabel = std::vformat(app.GetString("RELAY_PLAYER_LEVEL", "Level {}"), std::make_format_args(level));
 		const auto progressLabel = atMax ? app.GetString("RELAY_PLAYER_MAX_LEVEL", "Max Level") :
@@ -13350,6 +14071,56 @@ void Board::DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool
 				std::make_format_args(room.experience, requiredExperience));
 		DrawRelayTooltip(g, track, levelLabel + "  " + progressLabel, RelayTooltipSide::Below);
 	}
+}
+
+static std::string RelaySeatName(LawnApp& app, const RelayClient::RoomMember& member)
+{
+	std::string name = member.name.empty() ? app.GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : member.name;
+	if (member.coopPartner)
+	{
+		name += " / ";
+		name += member.coopPartner->name.empty() ? app.GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : member.coopPartner->name;
+	}
+	return name;
+}
+
+// P2 receives MEMBER snapshots but no combat STATE roster or gift shortcuts.
+int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof)
+{
+	const auto& room = app.mRelay->GetRoom();
+	int index = 0;
+	int target = 0;
+	for (const auto& member : room.members)
+	{
+		if (member.seat == room.self)
+			continue;
+		const int row = pool ? index * 2 : index;
+		++index;
+		const int gap = LawnEnvironment::GridDrawY(0, row, pool, roof) + LawnEnvironment::GridRowHeight(pool, roof) / 2;
+		const int center = std::min(440, gap + (roof ? 75 : pool && row == 2 ? 72 : 80));
+		const Rect rect(6, center - 17, 34, 34);
+		const bool hover = rect.Contains(mouseX, mouseY);
+		if (hover && member.online)
+			target = member.seat;
+		if (!g)
+			continue;
+		const bool watching = app.mRelay->SpectatorTarget() == member.seat;
+		g->SetColor(watching ? Color(224, 255, 138) : hover ? Color(255, 235, 176) : Color(44, 31, 22, 220));
+		g->FillRect(rect);
+		Graphics portrait(*g);
+		portrait.ClipRect(rect);
+		portrait.SetColorizeImages(!member.online);
+		portrait.SetColor(Color(255, 255, 255, 128));
+		app.mReanimatorCache->DrawRelayAvatar(&portrait, Rect(rect.mX + 2, rect.mY + 2, 30, 30), member.avatar);
+		const Rect badge(rect.mX + 20, rect.mY, 14, 14);
+		g->SetColor(Color(44, 31, 22, 220));
+		g->FillRect(badge);
+		DrawRelayPortraitLabel(g, badge, std::to_string(member.seat), FONT_DWARVENTODCRAFT15,
+			member.online ? Color(255, 235, 176) : Color(160, 160, 160), 1.0f);
+		if (hover)
+			DrawRelayTooltip(g, rect, RelaySeatName(app, member), RelayTooltipSide::Right);
+	}
+	return target;
 }
 
 void Board::DrawRelaySupport(Graphics* g)
@@ -13461,7 +14232,7 @@ void Board::DrawRelaySupport(Graphics* g)
 					std::make_format_args(aTotal, aFee)), RelayTooltipSide::Right, layout.safeArea);
 				continue;
 			}
-			const auto aName = aMember != aMembers.end() && !aMember->name.empty() ? aMember->name
+			const auto aName = aMember != aMembers.end() ? RelaySeatName(*mApp, *aMember)
 				: mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
 			DrawRelayTooltip(g, rect, aName, RelayTooltipSide::Right, layout.safeArea);
 		}
@@ -13630,13 +14401,15 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 		button(SpectatorResumeRect(*this), mApp->GetString("RELAY_SPECTATOR_RESUME", "Resume Game"));
 
 	if (const int target = SpectatorSunGiftTarget(relay))
-		button(SpectatorGiftRect(mApp), mApp->GetString("RELAY_GIFT_TOUCH", "Gift"), relay.CanGiftSun(*this, target));
+		button(SpectatorGiftRect(mApp), RelayClient::SunGiftLabel(*mApp, relay.SunGiftWaitSeconds(),
+			mApp->GetString("RELAY_GIFT_TOUCH", "Gift")), relay.CanGiftSun(*this, target));
 #if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 	if (const auto* member = OpenSupportGiftMember(relay, mRelaySupportMember))
 	{
 		const Rect aGift = SpectatorSupportGiftRect(*this, relay, member->seat);
 		if (aGift.mWidth > 0)
-			button(aGift, mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun"),
+			button(aGift, RelayClient::SunGiftLabel(*mApp, relay.SunGiftWaitSeconds(),
+				mApp->GetString("RELAY_SPECTATOR_GIVE_SUN", "Gift Sun")),
 				relay.CanGiftSun(*this, member->seat));
 	}
 #endif
@@ -13666,7 +14439,10 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 		g->SetColor(theColor);
 		g->FillRect(theRect);
 	};
-	const Rect aScreen(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	const auto aFillScreen = [g](const Color& theColor) {
+		g->SetColor(theColor);
+		g->FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
+	};
 	const Color aGold(255, 233, 171);
 	if (aRoom.finish == RelayClient::FinishKind::StageClear)
 	{
@@ -13694,13 +14470,13 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 			FONT_BRIANNETOD12, Color(aGold.mRed, aGold.mGreen, aGold.mBlue, anAlpha), DS_ALIGN_CENTER);
 		constexpr int aFadeMs = 450;
 		if (aRemaining < aFadeMs)
-			aFill(aScreen, Color(0, 0, 0, 255 * (aFadeMs - static_cast<int>(aRemaining)) / aFadeMs));
+			aFillScreen(Color(0, 0, 0, 255 * (aFadeMs - static_cast<int>(aRemaining)) / aFadeMs));
 		return;
 	}
 
 	if (aRoom.finish == RelayClient::FinishKind::DefeatPending)
 	{
-		aFill(aScreen, Color(18, 14, 10, 192));
+		aFillScreen(Color(18, 14, 10, 192));
 		PvzpDrawString(g, app.GetString("RELAY_RESULT_DEFEAT", "Defeat"), BOARD_WIDTH / 2, BOARD_HEIGHT / 2,
 			FONT_DWARVENTODCRAFT18YELLOW, aGold, DS_ALIGN_CENTER);
 		return;
@@ -13717,7 +14493,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 	const int aLeft = (BOARD_WIDTH - aPanelWidth) / 2;
 	const int aTop = (BOARD_HEIGHT - aPanelHeight) / 2;
 	const int aMiddle = BOARD_WIDTH / 2;
-	aFill(aScreen, aTint(Color(12, 9, 7, 187)));
+	aFillScreen(aTint(Color(12, 9, 7, 187)));
 	aFill(Rect(aLeft, aTop, aPanelWidth, aPanelHeight), aTint(Color(46, 32, 21, 249)));
 	g->SetColor(aTint(Color(169, 129, 74)));
 	g->DrawRect(aLeft, aTop, aPanelWidth - 1, aPanelHeight - 1);
@@ -14079,7 +14855,7 @@ void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const S
 	const int height = pool ? 85 : 100;
 	Graphics background(*g);
 	background.SetColor(night ? Color(110, 155, 215, 56) : Color(215, 238, 255, 71));
-	background.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	background.FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
 	if (snow.frozenPool)
 		DrawFrozenPool(*g, night);
 	for (const auto& cell : snow.warmCells)
@@ -15019,11 +15795,17 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 	aMask.SetColor(Color(0, 0, 0, darkAlpha));
 	if (lights.empty())
 	{
-		aMask.FillRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		aMask.FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
 		return;
 	}
 
-	// Sweep the edges of concentric circles. Overlapping lights use the brightest band.
+	// Sweep the edges of concentric circles across the full visible viewport width.
+	const int aMinX = aMask.mClipRect.mWidth > 0
+		? std::min(0, static_cast<int>(std::floor(aMask.mClipRect.mX - aMask.mTransX)))
+		: 0;
+	const int aMaxX = aMask.mClipRect.mWidth > 0
+		? std::max(BOARD_WIDTH, static_cast<int>(std::ceil(aMask.mClipRect.mX + aMask.mClipRect.mWidth - aMask.mTransX)))
+		: BOARD_WIDTH;
 	constexpr int aBandCount = 8;
 	constexpr int aStripHeight = 3;
 	struct Edge { int x; int band; int delta; };
@@ -15041,8 +15823,8 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 				if (std::abs(dy) >= radius)
 					continue;
 				const int dx = static_cast<int>(std::sqrt(static_cast<double>(radius * radius - dy * dy)));
-				const int left = std::clamp(aLight.x - dx, 0, BOARD_WIDTH);
-				const int right = std::clamp(aLight.x + dx, 0, BOARD_WIDTH);
+				const int left = std::clamp(aLight.x - dx, aMinX, aMaxX);
+				const int right = std::clamp(aLight.x + dx, aMinX, aMaxX);
 				if (left < right)
 				{
 					anEdges.push_back({left, band, 1});
@@ -15053,7 +15835,7 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 		std::ranges::sort(anEdges, {}, &Edge::x);
 		std::array<int, aBandCount + 1> aCoverage{};
 		aCoverage.back() = 1;
-		int aLeft = 0;
+		int aLeft = aMinX;
 		int band = aBandCount;
 		const auto aDrawStrip = [&](int right)
 		{
@@ -15075,7 +15857,7 @@ void LawnEnvironment::DrawLightning(Graphics* g, int darkAlpha, std::span<const 
 				band = nextBand;
 			}
 		}
-		aDrawStrip(BOARD_WIDTH);
+		aDrawStrip(aMaxX);
 	}
 }
 
@@ -15098,7 +15880,7 @@ void Board::DrawUITop(Graphics* g)
 		const bool aRoomMatch = mApp->IsRelayRoomMatch();
 		const char aPhase = aRoomMatch ? aRelay.GetRoom().phase : 'P';
 		if (aRoomMatch && (aPhase == 'P' || aPhase == 'F'))
-			DrawRelayProgress(g);
+			DrawRelayProgress(g, false, true);
 		std::string aStatus;
 		std::string aDetail;
 		if (aRoomMatch && mApp->IsLeavingRelayRoom())
@@ -15260,6 +16042,7 @@ int Board::GetCameraDrawX() const
 
 void Board::Draw(Graphics* g)
 {
+	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
 
@@ -15327,6 +16110,7 @@ void Board::Draw(Graphics* g)
 		}
 		Graphics* aScene = aPanoramic ? &aWorld : g;
 		DrawGameObjects(aScene, g, aPanoramic);
+		DrawCoopLawnCursors(aScene);
 		if (RelayLightningDarkAlpha() < 0)
 			DrawIceBlasts(aScene);
 		DrawAcidRain(aScene);
@@ -15354,10 +16138,10 @@ void Board::Draw(Graphics* g)
 		DrawRelayAugments(g, mRelayAugmentPage, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	if (mApp->mGameScene == SCENE_PLAYING)
 	{
-		DrawRelayZombossWarnings(g);
 		DrawEnemyHexStatus(g, 8, 478, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY,
 			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
+		BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 	}
 	DrawMaintenance(*mApp, g);
 }
@@ -16622,7 +17406,7 @@ bool Board::TakeSunMoney(int theAmount, int theOperator)
 
 bool Board::CanTakeSunMoney(int theAmount, int theOperator)
 {
-	const int reserved = theOperator == 0 && mApp->mRelay ? mApp->mRelay->ReservedSun() : 0;
+	const int reserved = mApp->mRelay ? mApp->mRelay->ReservedSun(theOperator) : 0;
 	return theAmount == 0 || (theAmount > 0 && theAmount <= SunBalance(theOperator) + CountSunBeingCollected() - reserved);
 }
 
@@ -17106,7 +17890,7 @@ int GetRectOverlap(const Rect& rect1, const Rect& rect2)
 		std::max(rect1.mX, rect2.mX);
 }
 
-bool GetCircleRectOverlap(int theCircleX, int theCircleY, int theRadius, const Rect& theRect)
+bool GetCircleRectOverlap(int theCircleX, int theCircleY, double theRadius, const Rect& theRect)
 {
 	int aNearX = std::clamp(theCircleX, theRect.mX, theRect.mX + theRect.mWidth);
 	int aNearY = std::clamp(theCircleY, theRect.mY, theRect.mY + theRect.mHeight);
@@ -17191,7 +17975,7 @@ void Board::SquishPlantsInTiles(const Rect& theTiles, Zombie* theAttacker)
 unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 {
 	unsigned int aNotRec = 0;
-	if (Plant::IsNocturnal(theSeedType) && !StageIsNight())
+	if (Plant::IsNocturnal(theSeedType) && !StageIsNight() && !mApp->IsSoloAdventurePuffShroom(theSeedType))
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NOCTURNAL, true);
 	}

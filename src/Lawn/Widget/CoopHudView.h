@@ -44,6 +44,8 @@ struct DualHudDrawContext
 	uint8_t localSelectedTool = 0; // 0=none, 1=shovel, 2=butter rain
 	bool hasPool = false;
 	bool hasRoof = false;
+	bool giftBank = false;
+	bool drawBanks = true;
 	bool drawTools = true;
 	bool drawCards = true;
 	bool shovelVisible = true;
@@ -81,6 +83,7 @@ void DrawPlantDraft(
 	int total,
 	int hoverOption);
 
+void DrawDraftVotes(LawnApp& app, Sexy::Graphics* g, const Sexy::Rect& card, int index, int p1, int p2);
 void DrawPerkVoteOverlay(
 	LawnApp& app,
 	Sexy::Graphics* g,

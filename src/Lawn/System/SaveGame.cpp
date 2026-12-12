@@ -596,6 +596,7 @@ static constexpr uint32_t PORTABLE_FIELD_BASKETBALL_TARGET = 143U;
 static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
 static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
+static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1836,6 +1837,44 @@ static void SyncElementResistance(PortableSaveContext& theContext, ZombieElement
 		theContext.mFailed = true;
 }
 
+static void SyncProjectileWave(PortableSaveContext& c, Projectile& shot)
+{
+	c.SyncInt32(shot.mSporeRadius);
+	c.SyncInt32(shot.mSporeDuration);
+	c.SyncInt32(shot.mSporeConvergence);
+	uint32_t size = shot.mWaveHits ? static_cast<uint32_t>(shot.mWaveHits->size()) : 0;
+	c.SyncUInt32(size);
+	if (c.mReading)
+	{
+		if (shot.mSporeRadius < 1 || shot.mSporeRadius > 1000 || shot.mSporeDuration < 1 ||
+			shot.mSporeDuration > 600 || shot.mSporeConvergence < 1 || shot.mSporeConvergence > 100)
+		{
+			c.mFailed = true;
+			return;
+		}
+		auto& hits = shot.mWaveHits.emplace();
+		for (uint32_t i = 0; i < size && !c.mFailed; ++i)
+		{
+			uint32_t id = 0;
+			int32_t count = 0;
+			c.SyncUInt32(id);
+			c.SyncInt32(count);
+			if (id == ZOMBIEID_NULL || count < 1 || count > PeaBarrageRules::MaxPierces + 1 ||
+				!hits.emplace(static_cast<ZombieID>(id), count).second)
+				c.mFailed = true;
+		}
+	}
+	else if (shot.mWaveHits)
+	{
+		for (auto [id, count] : *shot.mWaveHits)
+		{
+			uint32_t value = id;
+			c.SyncUInt32(value);
+			c.SyncInt32(count);
+		}
+	}
+}
+
 static void SyncPeaBarrageProjectile(PortableSaveContext& theContext, Projectile& theProjectile, bool theHasCritRoll = true)
 {
 	// The original field also carried a separate tint element. The family field now supplies it.
@@ -2334,6 +2373,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mFamilyElement.type != ElementType::None || anItem.mFamilyDamagePercent > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_FAMILY,
 						[&](PortableSaveContext& c){ SyncProjectileFamily(c, anItem); });
+				if (anItem.IsSporeWave() || anItem.mWaveHits)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_WAVE,
+						[&](PortableSaveContext& c){ SyncProjectileWave(c, anItem); });
 				if (anItem.mBasketballPlantTarget != PLANTID_NULL)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_BASKETBALL_TARGET,
 						[&](PortableSaveContext& c){ SyncEnumU32(c, anItem.mBasketballPlantTarget); });
@@ -2640,6 +2682,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						}
 						SyncReflectedStatus(c, anItem.mReflectedStatus);
 					}))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_PROJECTILE_WAVE:
+				if constexpr (std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncProjectileWave(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -3361,6 +3410,13 @@ static void SyncPlantsPortable(PortableSaveContext& theContext, Board* theBoard)
 static void SyncProjectilesPortable(PortableSaveContext& theContext, Board* theBoard)
 {
 	SyncDataArrayObjectsTLV(theContext, theBoard->mProjectiles, SyncProjectileTailPortable, SyncProjectileStarCombat);
+	if (theContext.mReading && !theContext.mFailed)
+	{
+		// Legacy rings dealt no damage before their last tick. Preserve one pending expansion.
+		for (Projectile* shot : theBoard->mProjectiles)
+			if (shot->IsSporeWave() && !shot->mWaveHits)
+				shot->mProjectileAge = std::clamp(shot->mProjectileAge, 0, shot->mSporeDuration - 1);
+	}
 }
 
 static void SyncCoinsPortable(PortableSaveContext& theContext, Board* theBoard)
@@ -3695,7 +3751,8 @@ static void FixBoardAfterLoad(Board* theBoard)
 			}
 			if (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_MARIGOLD || aPlant->mSeedType == SEED_TWINSUNFLOWER)
 				aPlant->mLaunchRate = GetPlantDefinition(aPlant->mSeedType).mLaunchRate;
-			if (aPlant->mIsAsleep && (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_SEASHROOM ||
+			if (aPlant->mIsAsleep && (theBoard->mApp->IsSoloAdventurePuffShroom(aPlant->mSeedType) ||
+				aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_SEASHROOM ||
 				aPlant->mSeedType == SEED_MAGNETSHROOM || aPlant->mSeedType == SEED_GLOOMSHROOM ||
 				aPlant->mSeedType == SEED_ICESHROOM || aPlant->mSeedType == SEED_DOOMSHROOM))
 			{

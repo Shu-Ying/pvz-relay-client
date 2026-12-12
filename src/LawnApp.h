@@ -84,6 +84,7 @@ struct ClientSettings
 	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
 	KeyBinding mSpectatorReturnKeys{KEYCODE_SPACE, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
+	bool mAlwaysShowFullHpBars = false;
 	bool mShowPlantStatusHints = true;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;
@@ -386,6 +387,8 @@ public:
 	bool							UpdateAppStep(bool* updated) override;
 	bool							UpdateApp() override;
 	bool					IsAdventureMode();
+	bool					IsSoloAdventure() { return IsAdventureMode() && !UsesRelayCombatRules(); }
+	bool					IsSoloAdventurePuffShroom(SeedType seed) { return seed == SEED_PUFFSHROOM && IsSoloAdventure(); }
 	bool					IsSurvivalMode();
 	bool							IsContinuousChallenge();
 	bool					IsArtChallenge();

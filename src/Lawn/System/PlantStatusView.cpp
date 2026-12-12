@@ -1,4 +1,5 @@
 #include "PlantStatusView.h"
+#include "BattleHud.h"
 
 #include "../Board.h"
 #include "../CursorObject.h"
@@ -217,7 +218,18 @@ bool SameCell(const PlantEntry& a, const PlantEntry& b)
 
 Rect Badge(const PlantEntry& plant)
 {
-	return Rect(plant.x, plant.y, 21, 20);
+	return Rect(plant.x + 3, plant.y + 41, BattleHud::InfoButtonSize, BattleHud::InfoButtonSize);
+}
+
+Rect BadgeForCell(const Board& board, const PlantEntry& plant)
+{
+	if (board.mDockedPlantHud.active &&
+		board.mDockedPlantHud.row == plant.row &&
+		board.mDockedPlantHud.col == plant.column)
+	{
+		return board.mDockedPlantHud.buttonRect;
+	}
+	return Badge(plant);
 }
 
 Rect CellTarget(const PlantEntry& plant)
@@ -555,16 +567,18 @@ void Board::DrawPlantStatus(Graphics* g)
 	{
 		const auto cell = TakeCell(remaining);
 		const auto& plant = cell.front();
+		const bool isDocked = mDockedPlantHud.active &&
+			mDockedPlantHud.row == plant.row &&
+			mDockedPlantHud.col == plant.column;
+		const auto badge = BadgeForCell(*this, plant);
+		const bool isActive = selected && SameCell(plant, *selected);
+		const bool isBtnHovered = mWidgetManager->mMouseIn && !aDriftwoodHovered && badge.Contains(mouse.mX, mouse.mY);
+		const bool aUseFallbackHover = !mApp->mClientSettings.mShowHealthBars && CellTarget(plant).Contains(mouse.mX, mouse.mY);
 		if ((mApp->mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
-			(mWidgetManager->mMouseIn && !aDriftwoodHovered && CellTarget(plant).Contains(mouse.mX, mouse.mY)) ||
-			(selected && SameCell(plant, *selected)))
+			(mWidgetManager->mMouseIn && !aDriftwoodHovered && (isDocked || isBtnHovered || aUseFallbackHover)) ||
+			isActive)
 		{
-			const auto badge = Badge(plant);
-			draw.SetColor(Color(69, 48, 32, 235));
-			draw.FillRect(badge);
-			draw.SetColor(Color(225, 184, 98));
-			draw.DrawRect(badge);
-			PvzpDrawString(&draw, "i", badge.mX + 10, badge.mY + 15, FONT_BRIANNETOD12, Color(255, 236, 178), DS_ALIGN_CENTER);
+			BattleHud::DrawInfoButton(&draw, badge, isBtnHovered, isActive);
 		}
 	}
 	if (!selected || aDriftwoodHovered)
@@ -695,7 +709,7 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 	{
 		const auto cell = TakeCell(remaining);
 		const auto& plant = cell.front();
-		if (Badge(plant).Contains(x, y))
+		if (BadgeForCell(*this, plant).Contains(x, y))
 		{
 			SelectPlant(*this, plant);
 			return true;

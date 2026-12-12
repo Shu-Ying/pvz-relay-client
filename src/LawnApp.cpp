@@ -1651,7 +1651,7 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nshowPlantStatusHints=true\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nshowPlantStatusHints=true\nsharpen_mode=auto\nhd_textures=true\n";
 		return;
 	}
 
@@ -1702,6 +1702,8 @@ void ClientSettings::Load()
 				continue;
 			if (aName == "showHealthBars")
 				mShowHealthBars = aTrue;
+			else if (aName == "alwaysShowFullHpBars")
+				mAlwaysShowFullHpBars = aTrue;
 			else if (aName == "showPlantStatusHints")
 				mShowPlantStatusHints = aTrue;
 			else if (aName == "sharpenTextures")

@@ -23,6 +23,8 @@
 #define __PROJECTILE_H__
 
 #include <array>
+#include <map>
+#include <optional>
 #include <cstdint>
 #include <utility>
 #include "../ConstEnums.h"
@@ -141,6 +143,14 @@ public:
 	Color                    FamilyElementTint() const;
 	int32_t                  mFamilyDamagePercent = 0;
 	int32_t                  mSporeWaveBaseDamage = 0;
+	int32_t                  mSporeRadius = 170;
+	int32_t                  mSporeDuration = 15;
+	int32_t                  mSporeConvergence = 1;
+	// Lazily allocated per projectile. Spore waves only use the first hit.
+	mutable std::optional<std::map<ZombieID, int32_t>> mWaveHits;
+	double                   FamilyDamageMultiplier() const { return mFamilyDamagePercent * mSporeConvergence / 100.0; }
+	void                     InitSporeWave(int theBaseDamage);
+	bool                     CanHitSporeTarget(Zombie& theZombie, float theRadius) const;
 	bool                     IsSporeWave() const { return mSporeWaveBaseDamage > 0; }
 	bool                     IsFamilyMeteor() const { return mFamilyDamagePercent > 0 && mMotionType == MOTION_LOBBED; }
 	static constexpr int     SporeWaveSpriteCount = 16;

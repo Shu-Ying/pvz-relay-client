@@ -222,6 +222,7 @@ public:
 	bool mPanoramicViewport = false;
 	int						mDrawableWidth = 0;
 	int						mDrawableHeight = 0;
+	int						mVisibleDrawableHeight = 0;
 	int						mWindowWidth = 0;
 	int						mWindowHeight = 0;
 	bool					mSharpenTextures = true;

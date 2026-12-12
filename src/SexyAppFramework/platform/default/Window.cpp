@@ -38,9 +38,15 @@ namespace
 {
 DisplayMode GetSDLDisplayMode(SDL_Window* theWindow)
 {
-	if (!(SDL_GetWindowFlags(theWindow) & SDL_WINDOW_FULLSCREEN))
-		return DisplayMode::Windowed;
-	return SDL_GetWindowFullscreenMode(theWindow) ? DisplayMode::ExclusiveFullscreen : DisplayMode::BorderlessFullscreen;
+	const SDL_WindowFlags aFlags = SDL_GetWindowFlags(theWindow);
+	if (aFlags & SDL_WINDOW_FULLSCREEN)
+		return SDL_GetWindowFullscreenMode(theWindow) ? DisplayMode::ExclusiveFullscreen : DisplayMode::BorderlessFullscreen;
+#ifdef _WIN32
+	// A queued LEAVE_FULLSCREEN can arrive after the borderless window is already in place.
+	if (aFlags & SDL_WINDOW_BORDERLESS)
+		return DisplayMode::BorderlessFullscreen;
+#endif
+	return DisplayMode::Windowed;
 }
 
 bool IsWindowPositionVisible(const SDL_Point& thePosition)
@@ -119,6 +125,36 @@ bool SexyAppBase::ApplyDisplayMode(DisplayMode theMode)
 {
 	SDL_Window* aWindow = mWindow.get();
 	SDL_ClearError();
+#ifdef _WIN32
+	if (theMode == DisplayMode::BorderlessFullscreen)
+	{
+		// Keep DWM compositing the GL window by extending it one row past the display.
+		if ((SDL_GetWindowFlags(aWindow) & SDL_WINDOW_FULLSCREEN) &&
+			(!SDL_SetWindowFullscreen(aWindow, false) || !SDL_SyncWindow(aWindow)))
+			return false;
+
+		SDL_Rect aBounds{};
+		if (!SDL_GetDisplayBounds(SDL_GetDisplayForWindow(aWindow), &aBounds))
+			return false;
+		if ((SDL_GetWindowFlags(aWindow) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED)) &&
+			!SDL_RestoreWindow(aWindow))
+			return false;
+		if (!SDL_SetWindowBordered(aWindow, false) || !SDL_SetWindowResizable(aWindow, false) ||
+			!SDL_SetWindowPosition(aWindow, aBounds.x, aBounds.y) ||
+			!SDL_SetWindowSize(aWindow, aBounds.w, aBounds.h + 1) ||
+			((SDL_GetWindowFlags(aWindow) & SDL_WINDOW_HIDDEN) && !SDL_ShowWindow(aWindow)))
+			return false;
+		return true;
+	}
+	const SDL_WindowFlags aFlags = SDL_GetWindowFlags(aWindow);
+	if (!(aFlags & SDL_WINDOW_FULLSCREEN) && ((aFlags & SDL_WINDOW_BORDERLESS) || !(aFlags & SDL_WINDOW_RESIZABLE)))
+	{
+		if (!SDL_SetWindowBordered(aWindow, true) || !SDL_SetWindowResizable(aWindow, true))
+			return false;
+	}
+	if (theMode == DisplayMode::Windowed && !(aFlags & SDL_WINDOW_FULLSCREEN))
+		return !(aFlags & SDL_WINDOW_HIDDEN) || SDL_ShowWindow(aWindow);
+#endif
 	if (theMode == DisplayMode::ExclusiveFullscreen)
 	{
 		SDL_DisplayID aDisplay = SDL_GetDisplayForWindow(aWindow);
@@ -164,25 +200,35 @@ void SexyAppBase::SetDisplayMode(DisplayMode theMode)
 		theMode = mLastFullscreenMode;
 	const DisplayMode aPreviousMode = GetSDLDisplayMode(mWindow.get());
 	if (!aStarting && theMode == mDisplayMode && theMode == aPreviousMode)
+	{
+		EnforceCursor();
 		return;
+	}
 
 	if (aPreviousMode == DisplayMode::Windowed)
 		SaveWindowBounds();
 
+	bool aRestoreBounds = aPreviousMode != DisplayMode::Windowed;
 	if (!ApplyDisplayMode(theMode))
 	{
 		LogErrorLn("Could not set SDL display mode {}: {}", static_cast<int>(theMode), SDL_GetError());
-		if (theMode == DisplayMode::ExclusiveFullscreen && !ApplyDisplayMode(DisplayMode::BorderlessFullscreen))
+		const bool aFallback = theMode == DisplayMode::ExclusiveFullscreen &&
+			ApplyDisplayMode(DisplayMode::BorderlessFullscreen);
+		if (theMode == DisplayMode::ExclusiveFullscreen && !aFallback)
 			LogErrorLn("Could not fall back to borderless fullscreen: {}", SDL_GetError());
-		if (SDL_GetWindowFlags(mWindow.get()) & SDL_WINDOW_HIDDEN)
-		{
-			if (!ApplyDisplayMode(DisplayMode::Windowed))
-				LogErrorLn("Could not show the SDL window: {}", SDL_GetError());
-		}
+#ifdef _WIN32
+		// A failed style/geometry change can leave even a visible window partially resized.
+		const bool aRecoverWindow = !aFallback;
+		aRestoreBounds |= aRecoverWindow;
+#else
+		const bool aRecoverWindow = (SDL_GetWindowFlags(mWindow.get()) & SDL_WINDOW_HIDDEN) != 0;
+#endif
+		if (aRecoverWindow && !ApplyDisplayMode(DisplayMode::Windowed))
+			LogErrorLn("Could not restore the SDL window: {}", SDL_GetError());
 	}
 
 	const DisplayMode anActualMode = GetSDLDisplayMode(mWindow.get());
-	if (anActualMode == DisplayMode::Windowed && aPreviousMode != DisplayMode::Windowed)
+	if (anActualMode == DisplayMode::Windowed && aRestoreBounds)
 		RestoreWindowBounds();
 	const bool aStartupFallback = aStarting && anActualMode != mDisplayMode && !mForceFullscreen;
 	CommitDisplayMode(anActualMode);
@@ -197,6 +243,7 @@ void SexyAppBase::CommitDisplayMode(DisplayMode theMode)
 	if (!mIsWindowed)
 		mLastFullscreenMode = mDisplayMode;
 	DisplayModeChanged();
+	EnforceCursor();
 #ifdef _WIN32
 	// Present at the new size before saving settings or waiting for queued resize events.
 	if (mInitialized && mGLInterface && !mIsDrawing && !mShutdown &&

@@ -37,13 +37,15 @@ enum class InputAction : uint8_t
 {
 	Probe = 0, Pause, ButterRain, PickUp, SmashDriftwood, FireCannon, Plant, VotePerk,
 	ChooseCard, RemoveCard, Ready, StatsSaved, ChooseOpeningPlant, LockCart, MoveCart, ReleaseCarts, CommitCartDrag,
-	RefreshOpeningOption, SelectableDropCard, PlantDropCard, RefreshReceipt
+	RefreshOpeningOption, SelectableDropCard, PlantDropCard, RefreshReceipt, GiftSun, GiftCard
 };
 inline constexpr uint8_t StatsSnapshotKind = 1;
 inline constexpr size_t StatsSnapshotHeaderBytes = 11;
 inline constexpr size_t StatsEntryBytes = 10;
 inline constexpr size_t MaxStatsEntries = 64;
 inline constexpr std::string_view CoinCreditCapability = "room-coins";
+inline constexpr std::string_view BattleSyncCapability = "battle-sync-v1";
+inline constexpr std::string_view SuperGloveCapability = "super-glove";
 inline constexpr std::string_view HeldAugmentsCapability = "held-augments";
 
 constexpr Role SlotOwner(int index) { return index % 2 == 0 ? Role::P1 : Role::P2; }
@@ -125,10 +127,32 @@ struct PartnerStarEntry
 
 struct CursorState
 {
+	// tool: 0=None/PlantCard, 1=Shovel, 2=Butter, 3=GloveIdle, 4=GloveHoldingPlant (seed/imitater packed in slotVersion)
 	uint8_t col = 255, row = 255, slotId = 255, tool = 0;
 	uint32_t slotVersion = 0;
 	bool operator==(const CursorState&) const = default;
 };
+
+constexpr uint8_t CursorToolNone = 0;
+constexpr uint8_t CursorToolShovel = 1;
+constexpr uint8_t CursorToolButter = 2;
+constexpr uint8_t CursorToolGloveIdle = 3;
+constexpr uint8_t CursorToolGloveHolding = 4;
+
+constexpr uint32_t PackGlovePlant(uint8_t seed, uint8_t imitater)
+{
+	return static_cast<uint32_t>(seed) | (static_cast<uint32_t>(imitater) << 16);
+}
+
+constexpr uint8_t UnpackGloveSeed(uint32_t packed)
+{
+	return static_cast<uint8_t>(packed & 0xffu);
+}
+
+constexpr uint8_t UnpackGloveImitater(uint32_t packed)
+{
+	return static_cast<uint8_t>((packed >> 16) & 0xffu);
+}
 
 // Receivers echo voteRevision verbatim. Tag new revisions with quality without changing the HUD payload.
 constexpr uint32_t PackVoteRevision(uint32_t revision, uint8_t quality)
@@ -151,6 +175,9 @@ struct DualHudState
 	};
 	uint64_t stateVersion = 0;
 	uint16_t p1Sun = 0, p2Sun = 0, butterCooldownTicks = 0;
+	bool superGloveReady = false;
+	// Presence negotiates frame-stamped planting. 255 means a pending sun gift.
+	std::optional<uint8_t> giftWaitSeconds;
 	uint32_t voteRemainingMs = 0;
 	uint32_t voteRevision = 0;
 	uint8_t p1Vote = 255, p2Vote = 255;
@@ -205,7 +232,7 @@ inline std::optional<CursorState> DecodeCursor(std::string_view data)
 	CursorState cursor{static_cast<uint8_t>(data[0]), static_cast<uint8_t>(data[1]),
 		static_cast<uint8_t>(data[2]), static_cast<uint8_t>(data[3]), ReadLE<uint32_t>(data.substr(4))};
 	if (((cursor.col >= 9 || cursor.row >= 6) && (cursor.col != 255 || cursor.row != 255)) ||
-		(cursor.slotId >= SEEDBANK_MAX && cursor.slotId != 255) || cursor.tool > 2 ||
+		(cursor.slotId >= SEEDBANK_MAX && cursor.slotId != 255) || cursor.tool > CursorToolGloveHolding ||
 		(cursor.slotId != 255 && cursor.tool))
 		return std::nullopt;
 	return cursor;
@@ -250,9 +277,10 @@ inline std::string EncodeHud(const DualHudState& hud)
 	data.push_back(static_cast<char>(hud.seedPool.size()));
 	for (const auto seed : hud.seedPool)
 		data.push_back(static_cast<char>(seed));
-	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts || hud.heldAugments)
+	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts || hud.heldAugments || hud.superGloveReady || hud.giftWaitSeconds)
 		data.push_back(static_cast<char>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
-			(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0)));
+			(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0) |
+			(hud.superGloveReady ? 32 : 0) | (hud.giftWaitSeconds ? 64 : 0)));
 	if (hud.progress)
 	{
 		const auto& p = *hud.progress;
@@ -266,6 +294,8 @@ inline std::string EncodeHud(const DualHudState& hud)
 	if (hud.refreshCosts)
 		for (const auto cost : *hud.refreshCosts)
 			AppendLE(data, cost);
+	if (hud.giftWaitSeconds)
+		data.push_back(static_cast<char>(*hud.giftWaitSeconds));
 	if (hud.heldAugments)
 	{
 		const auto definitions = GetRelayPerkDefinitions();
@@ -359,9 +389,10 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	{
 		extensions = static_cast<uint8_t>(data.front());
 		data.remove_prefix(1);
-		if (!extensions || extensions > 31)
+		if (!extensions || extensions > 127)
 			return std::nullopt;
 	}
+	hud.superGloveReady = (extensions & 32) != 0;
 	if (extensions & 1)
 	{
 		if (data.size() < 11)
@@ -391,6 +422,13 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 			cost = ReadLE<uint16_t>(data);
 			data.remove_prefix(2);
 		}
+	}
+	if (extensions & 64)
+	{
+		if (data.empty())
+			return std::nullopt;
+		hud.giftWaitSeconds = static_cast<uint8_t>(data.front());
+		data.remove_prefix(1);
 	}
 	if (extensions & 16)
 	{

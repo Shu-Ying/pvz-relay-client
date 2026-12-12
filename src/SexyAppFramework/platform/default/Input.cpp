@@ -608,6 +608,13 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 		if ((mRecordingDemoBuffer) && (!mShutdown))
 			RecordDemoEvent(this, event);
 
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
+		// Native focus and fullscreen changes can reset the OS cursor even during replay.
+		if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED || event.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN ||
+			event.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)
+			EnforceCursor();
+#endif
+
 		auto updateWindowViewport = [this]()
 		{
 			mGLInterface->UpdateViewport();

@@ -138,7 +138,7 @@ android {
         minSdk 24
         targetSdk 37
         // Increase this value for every published Android release.
-        versionCode 2
+        versionCode 3
         versionName appVersionName
         buildConfigField 'boolean', 'BUNDLED_GAME_RESOURCES', (gameResources != null).toString()
 

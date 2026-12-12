@@ -311,7 +311,8 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mBlinkCountdown = 400 + Sexy::Rand(400);
 	}
 
-	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->UsesRelayCombatRules())
+	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->UsesRelayCombatRules() &&
+		!mApp->IsSoloAdventurePuffShroom(mSeedType))
 		SetSleeping(true);
 
 	if (mLaunchRate > 0)
@@ -7250,6 +7251,8 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 	default:
 	{
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
+		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
+			return 0;
 		return gLawnApp->GetRelayPerks().SeedCost(GetPlantDefinition(aPlant).mSeedCost, aPlant);
 	}
 	}

@@ -46,6 +46,7 @@
 #include "GridItem.h"
 #include "System/PlantStars.h"
 #include "System/PlantStatusView.h"
+#include "System/BattleHud.h"
 #include "System/AcidRain.h"
 
 namespace LawnEnvironment { struct Fog; struct Rain; struct Snow; struct LightSource; }
@@ -649,6 +650,7 @@ public:
 	RelayCoop::DualHudState         CoopHud();
 	void                            DrawCoopSoloHud(Graphics* g);
 	void                            DrawCoopBattleHud(Graphics* g);
+	void                            DrawCoopLawnCursors(Graphics* g);
 	RelayCoop::CursorState          CoopLocalCursor();
 	struct CoopHotspot
 	{
@@ -893,6 +895,7 @@ public:
 	static void                     DrawRelayFinish(LawnApp& app, Graphics* g, Board* board = nullptr);
 	void							UpdateRelayDefeatScene();
 	void							DrawRelaySupport(Graphics* g);
+	static int                      CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof);
 	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);
 	bool							RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId = 0) const;
 	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId = 0);
@@ -900,8 +903,9 @@ public:
 	static bool                     RelayAugmentsContains(LawnApp& app, int page, int x, int y, uint64_t memberId);
 	static bool                     HandleRelayAugmentClick(LawnApp& app, int& page, int x, int y, int clickCount, uint64_t memberId);
 	bool							HasBattleAugmentButton() const;
-	void							DrawRelayProgress(Graphics* g);
-	static void                     DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered);
+	void							DrawRelayProgress(Graphics* g, bool theDrawBar = true, bool theDrawTooltip = true);
+	static void                     DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered,
+		bool theDrawBar = true, bool theDrawTooltip = true);
 	void							DrawCharmArrivalPulses(Graphics* g);
 	void							AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks = 18);
 	void							DrawLightningArcs(Graphics* g);
@@ -924,6 +928,11 @@ public:
 	uint64_t						mPlantStatusSource = 0;
 	int								mPlantStatusPage = 0;
 	int								mPlantStatusDetail = -1;
+	BattleHud::HoverTooltipState	mPendingHudHover;
+	BattleHud::DockedPlantButtonState mDockedPlantHud;
+	std::vector<BattleHud::PlantCell> CollectPlantHud();
+	void							DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
+	void							DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker, int theDamage = 0);
@@ -1070,7 +1079,7 @@ public:
 extern bool gShownMoreSunTutorial;
 
 int									GetRectOverlap(const Rect& rect1, const Rect& rect2);
-bool								GetCircleRectOverlap(int theCircleX, int theCircleY, int theRadius, const Rect& theRect);
+bool								GetCircleRectOverlap(int theCircleX, int theCircleY, double theRadius, const Rect& theRect);
 void						BoardInitForPlayer();
 
 #endif // __BOARD_H__

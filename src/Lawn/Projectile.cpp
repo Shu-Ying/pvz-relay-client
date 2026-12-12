@@ -186,8 +186,7 @@ void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage
 	mBoard->AddPeaShockwave(anX, aY, aRules.radiusPx, GroundPeaColor());
 	theDirectTarget->mJustGotShotCounter = std::max(theDirectTarget->mJustGotShotCounter, 12);
 
-	const int aDamage = AttributeResolution::ApplyIndependentMultiplier(theCriticalDamage, aRules.damagePercent / 100.0);
-	if (aDamage <= 0)
+	if (theCriticalDamage <= 0 || aRules.damagePercent == 0)
 		return;
 	const auto anElement = aRules.elementRatio > 0.0 ? mFamilyElement : FamilyElementHit{};
 	const int aBuildup = anElement.buildupPercent;
@@ -206,6 +205,13 @@ void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage
 		const Rect aFootprint(aTargetBounds.mX, aGroundY - 25, aTargetBounds.mWidth, 50);
 		if (!GetCircleRectOverlap(anX, aY, aRules.radiusPx, aFootprint))
 			continue;
+		if (!mWaveHits)
+			mWaveHits.emplace();
+		auto& aCount = (*mWaveHits)[anId];
+		const double aMultiplier = aRules.ShockwaveMultiplier(aCount++);
+		if (aMultiplier <= 0.0)
+			continue;
+		const int aDamage = AttributeResolution::ApplyIndependentMultiplier(theCriticalDamage, aMultiplier);
 		aTarget->TakeDamage(aDamage, aFlags, mSourcePlant, anElement.Tag(), mSourceSeat, 0,
 			anElement.type == ElementType::Ice ? aBuildup : 0, mStarLevelOverride, aBuildup,
 			false, mSourcePlantId, 0, true, nullptr, nullptr, ZOMBIEID_NULL, 0, aRules.elementRatio);
@@ -228,6 +234,8 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mFamilyElement = {};
 	mFamilyDamagePercent = 0;
 	mSporeWaveBaseDamage = 0;
+	mSporeConvergence = 1;
+	mWaveHits.reset();
 	mHexTraitFlags = 0;
 	mGroundPea = false;
 	mBarrageHitsLeft = 0;
@@ -1998,7 +2006,15 @@ void Projectile::Update()
 	LawnApp::PlantOwnerScope aScope(*mApp, mSourceSeat);
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mBoard->mCutScene->ShouldRunUpsellBoard())
 	{
-		++mProjectileAge;
+		if (!IsSporeWave())
+			++mProjectileAge;
+		return;
+	}
+
+	// Waves advance once per simulation tick regardless of projectile speed.
+	if (IsSporeWave())
+	{
+		UpdateSporeWave();
 		return;
 	}
 
@@ -2071,15 +2087,32 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 	mBoard->RecordProjectileBurstHit(this, thePrimary);
 }
 
-namespace
+bool Projectile::CanHitSporeTarget(Zombie& theZombie, float theRadius) const
 {
-constexpr int SporeWaveTicks = 22;
-constexpr float SporeWaveMaxRadius = 105.0f;
+	return !theZombie.IsDeadOrDying() && theZombie.mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
+		theZombie.EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) &&
+		GetCircleRectOverlap(mX, mY, theRadius, theZombie.GetZombieRect()) &&
+		!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(&theZombie)));
+}
+
+void Projectile::InitSporeWave(int theBaseDamage)
+{
+	constexpr auto id = "family-mushroom-spore-burst";
+	mSporeWaveBaseDamage = theBaseDamage;
+	mSporeRadius = RelayPerkNumber(id, "radiusPx", 170, 1, 1000);
+	mSporeDuration = RelayPerkNumber(id, "durationTicks", 15, 1, 600);
+	int targets = 0;
+	for (Zombie* zombie : mBoard->mZombies)
+		if (CanHitSporeTarget(*zombie, static_cast<float>(mSporeRadius)) && ++targets == 3)
+			break; // All larger populations use the same tier.
+	mSporeConvergence = targets <= 1 ? RelayPerkNumber(id, "soloMultiplier", 4, 1, 100) :
+		targets == 2 ? RelayPerkNumber(id, "pairMultiplier", 2, 1, 100) :
+		RelayPerkNumber(id, "crowdMultiplier", 1, 1, 100);
 }
 
 float Projectile::SporeWaveRadius() const
 {
-	return SporeWaveMaxRadius * std::min(mProjectileAge, SporeWaveTicks) / SporeWaveTicks;
+	return static_cast<float>(mSporeRadius) * std::min(mProjectileAge, mSporeDuration) / mSporeDuration;
 }
 
 std::pair<float, float> Projectile::SporeWaveSpritePosition(int theIndex) const
@@ -2091,24 +2124,30 @@ std::pair<float, float> Projectile::SporeWaveSpritePosition(int theIndex) const
 
 void Projectile::UpdateSporeWave()
 {
-	if (mProjectileAge < SporeWaveTicks)
+	// Leave the final radius visible for the frame that resolved it.
+	if (mProjectileAge >= mSporeDuration)
+	{
+		Die();
 		return;
+	}
+	++mProjectileAge;
+	const float aRadius = SporeWaveRadius();
+	if (!mWaveHits)
+		mWaveHits.emplace();
 
 	const auto aFlags = mFamilyElement.DamageFlags((1U << DAMAGE_BYPASSES_SHIELD) |
 		(1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING));
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
-		if (!aZombie || aZombie->IsDeadOrDying() || !aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)))
+		if (!aZombie || mWaveHits->contains(anId) || !CanHitSporeTarget(*aZombie, aRadius))
 			continue;
-		if (!GetCircleRectOverlap(mX, mY, static_cast<int>(SporeWaveMaxRadius), aZombie->GetZombieRect()))
-			continue;
+		mWaveHits->emplace(anId, 1);
 		aZombie->TakeDamage(mBoard->RelayProjectileDamage(mSporeWaveBaseDamage, this, true, aZombie, false, aFlags),
 			aFlags, mSourcePlant, mFamilyElement.Tag(), mSourceSeat, 0,
 			mFamilyElement.type == ElementType::Ice ? mFamilyElement.buildupPercent : 0,
 			mStarLevelOverride, mFamilyElement.buildupPercent, false, mSourcePlantId, 0, true, GetDamageCritSnapshot(), this);
 	}
-	Die();
 }
 
 void Projectile::UpdateFlightStep()
@@ -2117,11 +2156,6 @@ void Projectile::UpdateFlightStep()
 	if (IsReflected())
 	{
 		UpdateReflected();
-		return;
-	}
-	if (IsSporeWave())
-	{
-		UpdateSporeWave();
 		return;
 	}
 	// Early barrage saves recorded the chance but didn't store the roll.

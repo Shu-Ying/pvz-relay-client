@@ -27,7 +27,9 @@
 #include "../LawnCommon.h"
 #include "../SeedPacket.h"
 #include "../System/LawnEnvironment.h"
+#include "../System/RelayClient.h"
 #include "../System/RelayPerks.h"
+#include "../System/BattleHud.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../GameConstants.h"
@@ -89,12 +91,16 @@ void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner
 	const int height = IMAGE_SEEDBANK->GetHeight();
 	const int width = IMAGE_SEEDBANK->GetWidth();
 	const int middle = cards * pitch;
+	const int totalW = SunWidth + middle + EndCapWidth;
 	g->DrawImage(IMAGE_SEEDBANK, Rect(x, 0, SunWidth, height), Rect(0, 0, 74, height));
 	if (middle > 0)
 		g->DrawImage(IMAGE_SEEDBANK, Rect(x + SunWidth, 0, middle, height),
 			Rect(85, 0, std::min(cards * CardWidth, width - 85 - EndCapWidth), height));
 	g->DrawImage(IMAGE_SEEDBANK, x + SunWidth + middle, 0, Rect(width - EndCapWidth, 0, EndCapWidth, height));
-	PvzpDrawString(g, owner ? "2P" : "1P", x + 25, 13, FONT_BRIANNETOD12, Color(255, 236, 174), DS_ALIGN_CENTER);
+	const int playerNum = owner ? 2 : 1;
+	g->SetColor(BattleHud::PlayerIdentityColor(playerNum));
+	g->FillRect(x + 2, 0, std::max(0, totalW - 4), 2);
+	BattleHud::DrawPlayerBadge(g, x + 13, 3, playerNum, false);
 	PvzpDrawString(g, std::to_string(sun), x + 25, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
 }
 
@@ -108,6 +114,9 @@ void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool sel
 	}
 	tool.DrawImage(IMAGE_SHOVELBANK, r, Rect(0, 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight()));
 	tool.SetColorizeImages(false);
+	const int playerNum = owner ? 2 : 1;
+	tool.SetColor(BattleHud::PlayerIdentityColor(playerNum));
+	tool.FillRect(r.mX + 2, r.mY, std::max(0, r.mWidth - 4), 2);
 	if (icon)
 	{
 		const float scale = std::min({1.0f, (r.mWidth - 8.0f) / icon->GetWidth(), 42.0f / icon->GetHeight()});
@@ -122,8 +131,7 @@ void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool sel
 		PvzpDrawString(&tool, std::to_string((cooldown + 99) / 100), r.mX + r.mWidth / 2, r.mY + 51,
 			FONT_CONTINUUMBOLD14, Color::White, DS_ALIGN_CENTER);
 	}
-	PvzpDrawString(&tool, owner ? "2P" : "1P", r.mX + r.mWidth / 2, r.mY + 13,
-		FONT_BRIANNETOD12, Color(255, 235, 169), DS_ALIGN_CENTER);
+	BattleHud::DrawPlayerBadge(&tool, r.mX + (r.mWidth - 20) / 2, r.mY + 3, playerNum, true);
 }
 
 int TileX(int col)
@@ -175,7 +183,7 @@ Rect ChoosingReadyRect(const CoopHudLayout::TopHudLayout& layout)
 const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& hud, uint8_t seed)
 {
 	const auto slot = std::ranges::find_if(hud.slots, [seed](const RelayCoop::SlotState& slot) {
-		return slot.seed == seed || (slot.seed == SEED_IMITATER && slot.imitater == seed);
+		return slot.seed == seed;
 	});
 	return slot != hud.slots.end() ? &*slot : nullptr;
 }
@@ -231,9 +239,11 @@ void DrawDualHud(
 	const RelayCoop::DualHudState& hud,
 	const DualHudDrawContext& ctx)
 {
+	Graphics hudG(*g);
+	g = &hudG;
 	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
 	const auto localRole = ctx.hostBoard ? RelayCoop::Role::P1 : ctx.localRole;
-	if (IMAGE_SEEDBANK)
+	if (ctx.drawBanks && IMAGE_SEEDBANK)
 	{
 		DrawWoodenBank(g, layout.BankX(0), layout.p1Count, layout.cardPitch, hud.p1Sun, 0);
 		DrawWoodenBank(g, layout.BankX(1), layout.p2Count, layout.cardPitch, hud.p2Sun, 1);
@@ -263,6 +273,16 @@ void DrawDualHud(
 			else
 				DrawSlot(g, rect, slot, selected, aPocketTick);
 
+			if (ctx.giftBank)
+			{
+				if (slot.owner != localRole || !(slot.flags & 1) ||
+					(partner ? hud.p2Sun : hud.p1Sun) < slot.price + RelayClient::PlantGiftFee)
+				{
+					g->SetColor(Color(0, 0, 0, 120));
+					g->FillRect(rect);
+				}
+				continue;
+			}
 			if (IMAGE_SEEDBANK && slot.owner == localRole && slot.seed < NUM_SEEDS_IN_CHOOSER &&
 				slot.displayOrder < keys.size() && (!packet || packet->mSlotMachineCountDown == 0))
 			{
@@ -278,7 +298,11 @@ void DrawDualHud(
 			Plant::PreloadPlantResources(SEED_KERNELPULT);
 		auto* shovel = ctx.shovelVisible ? (ctx.superGlove ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL) : nullptr;
 		const auto shovelRect = ToolRect(layout, 0);
-		DrawWoodenTool(g, shovelRect, 0, shovel, ctx.p1Cursor && ctx.p1Cursor->tool == 1, 0);
+		const bool p1ToolActive = ctx.p1Cursor &&
+			(ctx.p1Cursor->tool == RelayCoop::CursorToolShovel ||
+			 ctx.p1Cursor->tool == RelayCoop::CursorToolGloveIdle ||
+			 ctx.p1Cursor->tool == RelayCoop::CursorToolGloveHolding);
+		DrawWoodenTool(g, shovelRect, 0, shovel, p1ToolActive, 0);
 		if (ctx.hostBoard && ctx.hostBoard->mShowShovel)
 			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
 				shovelRect.mX + shovelRect.mWidth - 3, shovelRect.mY + shovelRect.mHeight - 4, shovelRect.mWidth - 6);
@@ -294,7 +318,7 @@ void DrawDualHud(
 
 	if (ctx.drawLawnCursors)
 	{
-		const auto drawCursor = [&](const std::optional<RelayCoop::CursorState>& cur, const Color& boxColor, const Color& ghostTint) {
+		const auto drawCursor = [&](const std::optional<RelayCoop::CursorState>& cur, int playerNum) {
 			if (!cur || cur->col >= MAX_GRID_SIZE_X || cur->row >= MAX_GRID_SIZE_Y)
 				return;
 			const int x = TileX(cur->col);
@@ -305,8 +329,86 @@ void DrawDualHud(
 			const int bottom = cur->row == lastRow ? BOARD_HEIGHT : std::min(top + rowHeight, BOARD_HEIGHT);
 			if (cur->row > lastRow || bottom <= top + 8)
 				return;
-			g->SetColor(boxColor);
-			g->DrawRect(x + 2, top + 2, LAWN_TILE_WIDTH - 4, bottom - top - 4);
+
+			const Color idCol = BattleHud::PlayerIdentityColor(playerNum);
+			const int boxX = x + 2;
+			const int boxY = top + 2;
+			const int boxW = LAWN_TILE_WIDTH - 4;
+			const int boxH = bottom - top - 4;
+			const bool isPeer = (playerNum == 1 && localRole != RelayCoop::Role::P1) ||
+				(playerNum == 2 && localRole != RelayCoop::Role::P2);
+
+			// Shovel warning tint on target tile when peer hovers with shovel.
+			if (isPeer && cur->tool == RelayCoop::CursorToolShovel)
+			{
+				bool hasPlant = true;
+				if (ctx.hostBoard)
+				{
+					PlantsOnLawn lawn{};
+					ctx.hostBoard->GetPlantsOnLawn(cur->col, cur->row, &lawn);
+					hasPlant = lawn.mNormalPlant || lawn.mPumpkinPlant || lawn.mUnderPlant || lawn.mFlyingPlant;
+				}
+				if (hasPlant)
+					BattleHud::DrawBeveledRect(g, boxX, boxY, boxW, boxH, 2, Color(235, 87, 87, 35));
+			}
+
+			// Faint connecting outline + crisp L-corner brackets with dark brown backing.
+			BattleHud::DrawBeveledOutline(g, boxX, boxY, boxW, boxH, 2, Color(idCol.mRed, idCol.mGreen, idCol.mBlue, 45));
+			BattleHud::DrawLCornerBrackets(g, boxX, boxY, boxW, boxH, 10, idCol, Color(24, 16, 12, 180));
+
+			// Draw peer held tool / plant ghost (Alpha 195 for tool sprite, Alpha 140 for held plant ghost) + mini badge.
+			auto drawToolSprite = [&](Image* sprite) {
+				if (!sprite)
+					return;
+				const int sw = sprite->GetWidth();
+				const int sh = sprite->GetHeight();
+				const float scale = std::min({1.0f, 44.0f / std::max(1, sw), 44.0f / std::max(1, sh)});
+				const int drawW = static_cast<int>(std::lround(sw * scale));
+				const int drawH = static_cast<int>(std::lround(sh * scale));
+				const int drawX = boxX + (boxW - drawW) / 2;
+				const int drawY = boxY + (boxH - drawH) / 2;
+				Graphics toolG(*g);
+				toolG.SetColorizeImages(true);
+				toolG.SetColor(Color(255, 255, 255, 195));
+				PvzpDrawImageScaledF(&toolG, sprite, static_cast<float>(drawX), static_cast<float>(drawY), scale, scale);
+				BattleHud::DrawPlayerBadge(g, std::min(drawX + drawW - 6, boxX + boxW - 20),
+					std::min(drawY + drawH - 6, boxY + boxH - 12), playerNum, true);
+			};
+
+			if (isPeer && cur->tool != RelayCoop::CursorToolNone)
+			{
+				if (cur->tool == RelayCoop::CursorToolShovel)
+				{
+					drawToolSprite(ctx.superGlove && IMAGE_ZEN_GARDENGLOVE ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL);
+				}
+				else if (cur->tool == RelayCoop::CursorToolButter)
+				{
+					if (!IMAGE_REANIM_CORNPULT_BUTTER)
+						Plant::PreloadPlantResources(SEED_KERNELPULT);
+					BattleHud::DrawBeveledRect(g, boxX, boxY, boxW, boxH, 2, Color(idCol.mRed, idCol.mGreen, idCol.mBlue, 28));
+					drawToolSprite(IMAGE_REANIM_CORNPULT_BUTTER);
+				}
+				else if (cur->tool == RelayCoop::CursorToolGloveIdle)
+				{
+					drawToolSprite(IMAGE_ZEN_GARDENGLOVE);
+				}
+				else if (cur->tool == RelayCoop::CursorToolGloveHolding)
+				{
+					const uint8_t heldSeed = RelayCoop::UnpackGloveSeed(cur->slotVersion);
+					const uint8_t heldImitater = RelayCoop::UnpackGloveImitater(cur->slotVersion);
+					if (heldSeed < NUM_SEEDS_IN_CHOOSER)
+					{
+						Graphics ghostG(*g);
+						ghostG.SetColorizeImages(true);
+						ghostG.SetColor(Color(255, 255, 255, 140));
+						const auto seed = static_cast<SeedType>(heldSeed);
+						const auto imitater = heldImitater < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(heldImitater) : SEED_NONE;
+						SeedPacketDrawSeed(&ghostG, static_cast<float>(x + 6), static_cast<float>(y + 5), seed, imitater, 0.0f, 0.0f, 1.0f);
+					}
+					drawToolSprite(IMAGE_ZEN_GARDENGLOVE);
+				}
+			}
+
 			if (cur->slotId < hud.slots.size())
 			{
 				const auto& slot = hud.slots[cur->slotId];
@@ -314,15 +416,17 @@ void DrawDualHud(
 				{
 					Graphics preview(*g);
 					preview.SetColorizeImages(true);
-					preview.SetColor(ghostTint);
+					preview.SetColor(Color(idCol.mRed, idCol.mGreen, idCol.mBlue, 145));
 					const auto seed = static_cast<SeedType>(slot.seed);
 					const auto imitater = slot.imitater < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(slot.imitater) : SEED_NONE;
 					SeedPacketDrawSeed(&preview, static_cast<float>(x + 6), static_cast<float>(y + 5), seed, imitater, 0.0f, 0.0f, 1.0f);
+					if (isPeer)
+						BattleHud::DrawPlayerBadge(g, boxX + boxW - 22, boxY + boxH - 14, playerNum, true);
 				}
 			}
 		};
-		drawCursor(ctx.p1Cursor, Color(248, 198, 92, 200), Color(255, 224, 160, 128));
-		drawCursor(ctx.p2Cursor, Color(108, 220, 248, 200), Color(155, 234, 255, 128));
+		drawCursor(ctx.p1Cursor, 1);
+		drawCursor(ctx.p2Cursor, 2);
 	}
 }
 
@@ -356,7 +460,7 @@ void DrawProgress(LawnApp& app, Graphics* g, const RelayCoop::DualHudState::Prog
 	if (p.stages)
 	{
 		const auto stage = std::format("{} {}/{}", app.GetString("RELAY_STAGE_PROGRESS", "Stage"), p.stage, p.stages);
-		PvzpDrawString(g, stage, x + width / 2, 554, FONT_DWARVENTODCRAFT12, Color(255, 235, 176), DS_ALIGN_CENTER);
+		BattleHud::DrawOutlinedString(g, stage, x + width / 2, 553, FONT_DWARVENTODCRAFT12, Color(255, 235, 176), 1);
 	}
 	std::string map;
 	if (p.flags & 2)
@@ -374,7 +478,7 @@ void DrawProgress(LawnApp& app, Graphics* g, const RelayCoop::DualHudState::Prog
 		default: map = app.GetString("HEX_TEST_MAP_DAY", "Day Lawn"); break;
 		}
 	}
-	PvzpDrawString(g, map, 593, 595, FONT_HOUSEOFTERROR16, Color(224, 187, 98), DS_ALIGN_RIGHT);
+	BattleHud::DrawOutlinedString(g, map, x + width / 2, y - 3, FONT_HOUSEOFTERROR16, Color(224, 187, 98), 1);
 }
 
 void DrawPlantDraft(
@@ -395,17 +499,38 @@ void DrawPlantDraft(
 	{
 		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
 		AwardScreen::DrawPlantRewardCard(g, card, options[i]);
-		const auto votes = std::string(hud.p1Vote == i ? "1P " : "") + (hud.p2Vote == i ? "2P" : "");
-		PvzpDrawString(g, votes, card.mX + card.mWidth / 2, card.mY + card.mHeight - 10,
-			FONT_BRIANNETOD16, Color(255, 236, 174), DS_ALIGN_CENTER);
+		DrawDraftVotes(app, g, card, i, hud.p1Vote, hud.p2Vote);
 		if (hoverOption == i)
 		{
-			g->SetColor(Color(230, 194, 120));
-			g->DrawRect(card.mX, card.mY, card.mWidth - 1, card.mHeight - 1);
+			BattleHud::DrawBeveledOutline(g, card.mX, card.mY, card.mWidth, card.mHeight, 2, BattleHud::COLOR_HOVER_HIGHLIGHT);
 		}
 	}
-	PvzpDrawString(g, std::to_string((hud.voteRemainingMs + 999) / 1000), BOARD_WIDTH / 2, hud.refreshCosts ? 543 : 492,
-		FONT_DWARVENTODCRAFT18YELLOW, Color(255, 236, 174), DS_ALIGN_CENTER);
+	const int seconds = static_cast<int>((hud.voteRemainingMs + 999) / 1000);
+	const float ratio = std::clamp(static_cast<float>(hud.voteRemainingMs) / 20000.0f, 0.0f, 1.0f);
+	const std::string label = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"), std::make_format_args(seconds));
+	BattleHud::DrawCountdownCapsule(g, BOARD_WIDTH / 2, hud.refreshCosts ? 525 : 476, seconds, ratio, label);
+}
+
+void DrawDraftVotes(LawnApp& app, Graphics* g, const Rect& card, int index, int p1, int p2)
+{
+	(void)app;
+	const bool v1 = p1 == index;
+	const bool v2 = p2 == index;
+	if (!v1 && !v2)
+		return;
+	const int badgeY = card.mY + card.mHeight - 19;
+	if (v1 && v2)
+	{
+		const int totalW = 24 + 4 + 24;
+		const int startX = card.mX + (card.mWidth - totalW) / 2;
+		BattleHud::DrawPlayerBadge(g, startX, badgeY, 1, false);
+		BattleHud::DrawPlayerBadge(g, startX + 28, badgeY, 2, false);
+	}
+	else
+	{
+		const int startX = card.mX + (card.mWidth - 24) / 2;
+		BattleHud::DrawPlayerBadge(g, startX, badgeY, v2 ? 2 : 1, false);
+	}
 }
 
 void DrawPerkVoteOverlay(
@@ -415,14 +540,10 @@ void DrawPerkVoteOverlay(
 	bool interactive,
 	int hoverOption)
 {
-	g->SetColor(Color(14, 18, 12, 132));
-	g->FillFullScreenRect();
-
 	if (interactive)
 		DrawChoosingBanks(app, g, hud);
 	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH,
 		app.GetString("RELAY_OPENING_PERK_TITLE", "Choose an Augment"));
-	const Color text(255, 246, 207);
 
 	const auto definitions = GetRelayPerkDefinitions();
 	const auto quality = static_cast<RelayPerkQuality>(RelayCoop::VoteRevisionQuality(hud.voteRevision));
@@ -437,10 +558,14 @@ void DrawPerkVoteOverlay(
 		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
 		SeedChooserScreen::DrawRelayAugmentCard(g, &app, card, *perk, quality,
 			interactive && hoverOption == i, false);
+		DrawDraftVotes(app, g, card, i, hud.p1Vote, hud.p2Vote);
 	}
 
-	PvzpDrawString(g, std::to_string((std::min<uint32_t>(hud.voteRemainingMs, 20000) + 999) / 1000),
-		BOARD_WIDTH / 2, interactive && hud.refreshCosts ? 543 : 492, FONT_DWARVENTODCRAFT18YELLOW, text, DS_ALIGN_CENTER);
+	const uint32_t remainMs = std::min<uint32_t>(hud.voteRemainingMs, 20000);
+	const int seconds = static_cast<int>((remainMs + 999) / 1000);
+	const float ratio = std::clamp(static_cast<float>(remainMs) / 20000.0f, 0.0f, 1.0f);
+	const std::string label = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"), std::make_format_args(seconds));
+	BattleHud::DrawCountdownCapsule(g, BOARD_WIDTH / 2, interactive && hud.refreshCosts ? 525 : 476, seconds, ratio, label);
 }
 
 void DrawChoosingOverlay(
@@ -477,15 +602,14 @@ void DrawChoosingOverlay(
 		if (seed == SEED_IMITATER)
 			chooser.DrawImage(chosen ? IMAGE_IMITATERSEEDDISABLED : IMAGE_IMITATERSEED, r.mX, r.mY);
 		else if (available)
-			DrawSeedPacket(&chooser, r.mX, r.mY, seed, SEED_NONE, 0, chosen ? 55 : 255, true, false);
+			DrawSeedPacket(&chooser, r.mX, r.mY, seed, SEED_NONE, 0, chosen && !choosingImitater ? 55 : 255, true, false);
 		else
 			chooser.DrawImage(IMAGE_SEEDPACKETSILHOUETTE, r.mX, r.mY);
 
 		if (chosen)
 		{
 			const bool p2 = chosen->owner == RelayCoop::Role::P2;
-			PvzpDrawString(&chooser, p2 ? "2P" : "1P", r.mX + 4, r.mY + 15, FONT_BRIANNETOD12,
-				p2 ? Color(128, 236, 255) : Color(255, 220, 128), DS_ALIGN_LEFT);
+			BattleHud::DrawPlayerBadge(&chooser, r.mX + 2, r.mY + 2, p2 ? 2 : 1, true);
 		}
 		if (i == hoveredSeed || (seed == SEED_IMITATER && choosingImitater))
 		{
@@ -495,26 +619,64 @@ void DrawChoosingOverlay(
 	}
 
 	const bool ready = (hud.readyMask & 2) != 0;
+	const bool p2Full = std::ranges::all_of(hud.slots, [](const RelayCoop::SlotState& slot) {
+		return slot.owner != RelayCoop::Role::P2 || slot.seed < NUM_SEEDS_IN_CHOOSER;
+	});
+	const bool btnClickable = choosingImitater || ready || p2Full;
 	const Rect button = ChoosingReadyRect(layout);
-	chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON, button.mX, button.mY);
-	if (button.Contains(mouseX, mouseY))
+	chooser.DrawImage(btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, button.mX, button.mY);
+	if (btnClickable && button.Contains(mouseX, mouseY))
 		chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON_GLOW, button.mX, button.mY);
+	if (btnClickable)
+		BattleHud::DrawBeveledOutline(&chooser, button.mX, button.mY, button.mWidth, button.mHeight, 2, BattleHud::COLOR_BOSS_TICK);
 	const auto label = choosingImitater ? std::string("[DIALOG_BUTTON_CANCEL]") :
 		ready ? app.GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : app.GetString("RELAY_ROOM_READY", "Ready");
 	PvzpDrawString(&chooser, label, button.mX + button.mWidth / 2, button.mY + 28,
-		FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+		FONT_DWARVENTODCRAFT18YELLOW, btnClickable ? Color::White : Color(160, 155, 145), DS_ALIGN_CENTER);
 
+	// Docked status capsule centered cleanly below the seed chooser panel (no overlap with zombies/edges).
+	constexpr int capH = 22;
+	constexpr int capY = 576;
 	if (choosingImitater)
-		PvzpDrawString(&chooser, app.GetString("RELAY_ROOM_COOP_IMITATER_TARGET", "Choose an Imitater target"),
-			632, 567, FONT_DWARVENTODCRAFT15, Color::White, DS_ALIGN_CENTER);
+	{
+		const std::string text = app.GetString("RELAY_ROOM_COOP_IMITATER_TARGET", "Choose an Imitater target");
+		_Font* font = FONT_BRIANNETOD12;
+		const int capW = font->StringWidth(text) + 20;
+		const int capX = std::clamp(229 + layout.coopX - capW / 2, 8, std::max(8, BOARD_WIDTH - capW - 8));
+		BattleHud::DrawBeveledRect(&chooser, capX, capY, capW, capH, 2, Color(20, 16, 14, 210));
+		BattleHud::DrawBeveledOutline(&chooser, capX, capY, capW, capH, 2, BattleHud::COLOR_CARD_BORDER);
+		PvzpDrawString(&chooser, text, capX + capW / 2, capY + 15, font, BattleHud::COLOR_CARD_TEXT, DS_ALIGN_CENTER);
+	}
 	else
 	{
-		const auto status = [&](uint8_t mask) {
+		const auto statusStr = [&](uint8_t mask) {
 			return (hud.readyMask & mask) ? app.GetString("RELAY_ROOM_READY", "Ready") :
 				app.GetString("RELAY_ROOM_COOP_CHOOSING", "Choosing cards...");
 		};
-		PvzpDrawString(&chooser, std::format("1P {}    2P {}", status(1), status(2)),
-			632, 567, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+		const std::string s1 = statusStr(1);
+		const std::string s2 = statusStr(2);
+		_Font* font = FONT_BRIANNETOD12;
+		const int w1 = font->StringWidth(s1);
+		const int w2 = font->StringWidth(s2);
+		constexpr int pad = 8;
+		constexpr int badgeW = 20;
+		constexpr int gap = 4;
+		constexpr int sepW = 13;
+		const int capW = pad * 2 + badgeW + gap + w1 + sepW + badgeW + gap + w2;
+		const int capX = std::clamp(229 + layout.coopX - capW / 2, 8, std::max(8, BOARD_WIDTH - capW - 8));
+		BattleHud::DrawBeveledRect(&chooser, capX, capY, capW, capH, 2, Color(20, 16, 14, 210));
+		BattleHud::DrawBeveledOutline(&chooser, capX, capY, capW, capH, 2, BattleHud::COLOR_CARD_BORDER);
+		int cx = capX + pad;
+		BattleHud::DrawPlayerBadge(&chooser, cx, capY + 5, 1, true);
+		cx += badgeW + gap;
+		PvzpDrawString(&chooser, s1, cx, capY + 15, font, BattleHud::COLOR_P1, DS_ALIGN_LEFT);
+		cx += w1 + 6;
+		chooser.SetColor(BattleHud::COLOR_CARD_BORDER);
+		chooser.FillRect(cx, capY + 5, 1, 12);
+		cx += 7;
+		BattleHud::DrawPlayerBadge(&chooser, cx, capY + 5, 2, true);
+		cx += badgeW + gap;
+		PvzpDrawString(&chooser, s2, cx, capY + 15, font, BattleHud::COLOR_P2, DS_ALIGN_LEFT);
 	}
 }
 } // namespace CoopHudView

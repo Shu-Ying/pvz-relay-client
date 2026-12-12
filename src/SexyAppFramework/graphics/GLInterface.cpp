@@ -1392,7 +1392,7 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 	mDisplayHeight = mHeight;
 	mLogicalWidth = static_cast<float>(mWidth);
 	mWindowWidth = mDrawableWidth = mWidth;
-	mWindowHeight = mDrawableHeight = mHeight;
+	mWindowHeight = mVisibleDrawableHeight = mDrawableHeight = mHeight;
 	mPixelViewport = mPresentationRect = Rect(0, 0, mWidth, mHeight);
 	mRefreshRate = 60;
 	mMillisecondsPerFrame = 1000 / mRefreshRate;
@@ -1465,15 +1465,28 @@ void GLInterface::UpdateViewport()
 #endif
 	if (width <= 0 || height <= 0 || windowWidth <= 0 || windowHeight <= 0)
 		return;
+	const int aDrawableHeight = height;
+#if defined(_WIN32) && defined(SEXY_DESKTOP_DISPLAY_MODES)
+	// Exclude the off-screen row from fitting and input. GL still measures from
+	// the bottom of the full framebuffer, including the extra physical pixels.
+	if (mApp->GetDisplayMode() == DisplayMode::BorderlessFullscreen && windowHeight > 1 &&
+		!(SDL_GetWindowFlags(mApp->mWindow.get()) & SDL_WINDOW_FULLSCREEN))
+	{
+		height = std::max(1, static_cast<int>(std::lround(
+			static_cast<double>(aDrawableHeight) * (windowHeight - 1) / windowHeight)));
+		--windowHeight;
+	}
+#endif
 	const bool aPanoramic = mApp->UsesPanoramicViewport();
-	if (mViewportInitialized && width == mDrawableWidth && height == mDrawableHeight &&
+	if (mViewportInitialized && width == mDrawableWidth && aDrawableHeight == mDrawableHeight &&
+		height == mVisibleDrawableHeight &&
 		windowWidth == mWindowWidth && windowHeight == mWindowHeight && aPanoramic == mPanoramicViewport)
 		return;
 
 	GfxFlush();
 	mWideBackdropPending = false;
 	mWideBackdrop.mUnavailable = false;
-	if (mWideBackdrop.mCapture && (width != mDrawableWidth || height != mDrawableHeight))
+	if (mWideBackdrop.mCapture && (width != mDrawableWidth || height != mVisibleDrawableHeight))
 	{
 		glDeleteTextures(1, &mWideBackdrop.mCapture);
 		mWideBackdrop.mCapture = 0;
@@ -1482,7 +1495,8 @@ void GLInterface::UpdateViewport()
 	}
 	mViewportInitialized = true;
 	mDrawableWidth = width;
-	mDrawableHeight = height;
+	mDrawableHeight = aDrawableHeight;
+	mVisibleDrawableHeight = height;
 	mWindowWidth = windowWidth;
 	mWindowHeight = windowHeight;
 	const double aFitWidth = static_cast<double>(mHeight) * width / height;
@@ -1501,7 +1515,7 @@ void GLInterface::UpdateViewport()
 	mPixelViewport = Rect((width - aViewportWidth) / 2, (height - aViewportHeight) / 2,
 		aViewportWidth, aViewportHeight);
 
-	glViewport(mPixelViewport.mX, height - mPixelViewport.mY - aViewportHeight, aViewportWidth, aViewportHeight);
+	glViewport(mPixelViewport.mX, mDrawableHeight - mPixelViewport.mY - aViewportHeight, aViewportWidth, aViewportHeight);
 	glDisable(GL_SCISSOR_TEST);
 	gAppliedStateValid = false;
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -1558,7 +1572,7 @@ Rect GLInterface::GetLogicalViewport() const
 FRect GLInterface::GetWindowViewport() const
 {
 	const double aScaleX = static_cast<double>(mWindowWidth) / mDrawableWidth;
-	const double aScaleY = static_cast<double>(mWindowHeight) / mDrawableHeight;
+	const double aScaleY = static_cast<double>(mWindowHeight) / mVisibleDrawableHeight;
 	return FRect(mPixelViewport.mX * aScaleX, mPixelViewport.mY * aScaleY,
 		mPixelViewport.mWidth * aScaleX, mPixelViewport.mHeight * aScaleY);
 }

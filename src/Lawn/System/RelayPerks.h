@@ -100,6 +100,14 @@ struct PeaBarrageRules
 	int damagePercent;
 	int radiusPx;
 	double elementRatio;
+	int secondHitPercent;
+	int laterHitPercent;
+
+	double ShockwaveMultiplier(int previousHits) const
+	{
+		const int scale = previousHits == 0 ? 100 : previousHits == 1 ? secondHitPercent : laterHitPercent;
+		return damagePercent * scale / 10000.0;
+	}
 };
 
 PeaBarrageRules GetPeaBarrageRules();

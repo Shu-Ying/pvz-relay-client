@@ -137,7 +137,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
 	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Ground-Skimming Impact",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea family shots gain +{0}% critical hit chance. Critical shots become giant energy peas that hug the ground and hit up to {2} targets, and each hit triggers a shockwave dealing {1}% of that critical hit to nearby zombies.",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea crit +{0}%. Critical shots hit up to {2} targets. Waves hit other zombies within {3}px for {1}% / {4}% / {5}% of crit damage on the first / second / later hits per shot.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -152,7 +152,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_LOBBER_SHOCK", "Lobber family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Shock},
 	{"family-lobber-meteor-rain", "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME", "Lobber Family: Meteor Rain",
-	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "Lobber family plants gain {0} percentage points of critical hit chance. On a critical hit, two smaller projectiles of the same type fall around the target, each dealing {1}% of the original damage.",
+	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "Lobber crit +{0}%. A direct critical hit drops two meteors, each dealing {1}% damage. Splash crits do not trigger meteors.",
 	 RelayPerkEffect::FamilyCritical, 30, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
 	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
 	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
@@ -164,7 +164,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_MUSHROOM_SHOCK", "Mushroom family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Shock},
 	{"family-mushroom-spore-burst", "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST_NAME", "Mushroom Family: Spore Burst",
-	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "On a Mushroom family critical hit, release a piercing ring of spores around the target. Gain +{0}% critical hit chance. Extra attacks deal {1}% damage.",
+	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "Mushroom crit +{0}%. Crits release a spore ring. Damage by targets within {4}px at release: 0-1 = {1}%, 2 = {2}%, 3+ = {3}%.",
 	 RelayPerkEffect::FamilyCritical, 45, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Mushroom},
 	{"wallnut-thorns", "RELAY_PERK_WALLNUT_THORNS_NAME", "Thorn Armor",
 	 "RELAY_PERK_WALLNUT_THORNS", "After taking {0} damage, Wall-nut deals {2} area damage up to {1} tile(s) ahead. Internal cooldown: {3}s. Each hit can trigger this at most once.",
@@ -331,9 +331,21 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		const int aCritRate = RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100);
 		if (thePerk.family == PlantFamily::Pea)
 		{
-			const int aHitCount = GetPeaBarrageRules().pierceCount + 1;
-			const auto aFormat = aText.find("{2}") == std::string::npos ? thePerk.description : std::string_view(aText);
-			return std::vformat(aFormat, std::make_format_args(aCritRate, aPercent, aHitCount));
+			const auto rules = GetPeaBarrageRules();
+			const int hits = rules.pierceCount + 1;
+			const double second = aPercent * rules.secondHitPercent / 100.0;
+			const double later = aPercent * rules.laterHitPercent / 100.0;
+			const auto format = aText.find("{5}") == std::string::npos ? thePerk.description : std::string_view(aText);
+			return std::vformat(format, std::make_format_args(aCritRate, aPercent, hits, rules.radiusPx, second, later));
+		}
+		if (thePerk.family == PlantFamily::Mushroom)
+		{
+			const int solo = aPercent * RelayPerkNumber(thePerk.id, "soloMultiplier", 4, 1, 100);
+			const int pair = aPercent * RelayPerkNumber(thePerk.id, "pairMultiplier", 2, 1, 100);
+			const int crowd = aPercent * RelayPerkNumber(thePerk.id, "crowdMultiplier", 1, 1, 100);
+			const int radius = RelayPerkNumber(thePerk.id, "radiusPx", 170, 1, 1000);
+			const auto format = aText.find("{4}") == std::string::npos ? thePerk.description : std::string_view(aText);
+			return std::vformat(format, std::make_format_args(aCritRate, solo, pair, crowd, radius));
 		}
 		return std::vformat(aText.find("{0}") == std::string::npos || aText.find("{1}") == std::string::npos ?
 			thePerk.description : std::string_view(aText), std::make_format_args(aCritRate, aPercent));
@@ -552,8 +564,10 @@ PeaBarrageRules GetPeaBarrageRules()
 	return {
 		RelayPerkNumber("family-pea-barrage", "pierceCount", 3, 0, PeaBarrageRules::MaxPierces),
 		RelayPerkNumber("family-pea-barrage", "damagePercent", 40, 0, 100),
-		RelayPerkNumber("family-pea-barrage", "shockwaveRadiusPx", 75, 1, 200),
-		ActiveGameConfig::Number("perks.family-pea-barrage.shockwaveElementRatio", 0.5, 0.0, 1.0)
+		RelayPerkNumber("family-pea-barrage", "shockwaveRadiusPx", 115, 1, 200),
+		ActiveGameConfig::Number("perks.family-pea-barrage.shockwaveElementRatio", 0.5, 0.0, 1.0),
+		RelayPerkNumber("family-pea-barrage", "secondHitPercent", 60, 0, 100),
+		RelayPerkNumber("family-pea-barrage", "laterHitPercent", 40, 0, 100)
 	};
 }
 

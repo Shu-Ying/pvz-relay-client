@@ -366,7 +366,7 @@ public:
 		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, int theSourcePlantId = -1);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);
 	void                            LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
-		const Projectile* theProjectile, int theAreaBaseDamage);
+		const Projectile* theProjectile, int theAreaBaseDamage, unsigned int theDamageFlags);
 	void                            RecordStarKill(SeedType theSource, int theOwnerPlayerId = -1);
 	SeedType                        RelayHypnotizedAttackSource() const;
 	void                 SetRow(int theRow);

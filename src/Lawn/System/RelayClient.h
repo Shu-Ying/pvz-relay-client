@@ -9,6 +9,7 @@
 #include "misc/KeyCodes.h"
 #include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -151,7 +152,8 @@ public:
 		int tier = 0;
 		bool ready = false;
 		std::array<int, 2> candidates{-1, -1};
-		std::array<int, 4> votes{-1, -1, -1, -1};
+		std::map<uint64_t, int> votes;
+		bool playerVotes = false;
 		uint64_t endsAt = 0;
 		int selected = -1;
 	};
@@ -310,13 +312,15 @@ public:
 	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;
-	bool CanGiftSun(const Board& theBoard, int theSeat) const;
-	bool GiftSun(Board& theBoard, int theSeat);
+	uint8_t SunGiftWaitSeconds() const;
+	static std::string SunGiftLabel(LawnApp& app, int wait, std::string ready);
+	bool CanGiftSun(const Board& theBoard, int theSeat, int sender = 0) const;
+	bool GiftSun(Board& theBoard, int theSeat, int sender = 0);
 	void ShareColonySun();
 	void ShareIceShroomCast(const IceShroomCast& theCast);
-	bool CanGiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1) const;
-	bool GiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1);
-	int ReservedSun() const;
+	bool CanGiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1, int sender = 0) const;
+	bool GiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1, int sender = 0);
+	int ReservedSun(int sender = -1) const;
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;
 

@@ -851,9 +851,8 @@ void DrawSeedCooldown(Graphics* g, int x, int y, int tenths)
 		return;
 	const auto text = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
 	const int center = x + SEED_PACKET_WIDTH / 2;
-	const int baseline = y + SEED_PACKET_HEIGHT / 2 + 5;
-	PvzpDrawString(g, text, center + 1, baseline + 1, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
-	PvzpDrawString(g, text, center, baseline, FONT_CONTINUUMBOLD14, Color::White, DS_ALIGN_CENTER);
+	const int baseline = y + SEED_PACKET_HEIGHT / 2 + 1; // shifted up 4px to avoid overlapping sun price
+	BattleHud::DrawOutlinedString(g, text, center, baseline, FONT_CONTINUUMBOLD14, Color::White, 1);
 }
 
 void SeedPacket::Draw(Graphics* g)
@@ -971,7 +970,7 @@ void SeedPacket::Draw(Graphics* g)
 			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
 		if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
-		if (mApp->UsesRelayCombatRules() && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0)
+		if ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0)
 			DrawSeedStarBadge(g, mOffsetX, 0, mBoard->ActivePlantStarLevel(mPacketType));
 	}
 }
@@ -1303,6 +1302,8 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 
 void SeedPacket::WasPlanted(bool thePlantedOnLawn)
 {
+	if (mBoard->IsCoopHost())
+		++mCoopSlotVersion;
 	PVZP_ASSERT(mPacketType != SeedType::SEED_NONE);
 
 	if (mBoard->HasConveyorBeltSeedBank())
@@ -1430,6 +1431,8 @@ void SeedBank::Draw(Graphics* g)
 		{
 			CoopHudView::DualHudDrawContext context;
 			context.drawTools = false;
+			context.giftBank = !choosing;
+			context.localRole = RelayCoop::Role::P1;
 			context.drawCards = !mBoard->mCutScene || !mBoard->mCutScene->mSeedChoosing;
 			context.drawLawnCursors = false;
 			context.drawProgress = false;

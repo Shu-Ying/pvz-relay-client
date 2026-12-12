@@ -6,6 +6,7 @@
 #include "ProjectVersion.h"
 #include "Resources.h"
 #include "Lawn/Board.h"
+#include "widget/WidgetManager.h"
 #include "Lawn/CursorObject.h"
 #include "Lawn/Cutscene.h"
 #include "Lawn/Coin.h"
@@ -1151,7 +1152,7 @@ struct CaptureList
         Add(std::move(item));
     }
 
-    void AddMeter(Meter meter, int x, int y, int filled)
+    void AddMeter(Meter meter, int x, int y, int filled, Color tint = Color::White)
     {
         if (meters.size() >= MaxDrawables)
             return;
@@ -1159,6 +1160,7 @@ struct CaptureList
         item.order = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 0);
         item.kind = Kind::Meter;
         item.type = static_cast<uint8_t>(meter);
+        item.tint = tint;
         item.cel = static_cast<uint8_t>(std::clamp(filled, 1, MeterWidth));
         item.x = static_cast<float>(x);
         item.y = static_cast<float>(y);
@@ -1334,28 +1336,22 @@ struct Frame
 
 namespace
 {
-void CaptureArmor(CaptureList& list, const Rect& bounds, int y, int armor, int maximum)
+// Meters already carry an unused RGBA tint. White keeps the legacy layout.
+// Red identifies the track, green/blue carry flags or additional helmet fills.
+enum class Track : uint8_t { Plant, Pumpkin, Carrier, Sun, Helmet, Shield, Body, Elements };
+Color TrackTint(Track track, int green = 0, int blue = 0)
 {
-    if (armor > 0 && maximum > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
-    {
-        const int filled = static_cast<int>(static_cast<int64_t>(std::min(armor, maximum)) * MeterWidth / maximum);
-        list.AddMeter(Meter::Armor, bounds.mX + bounds.mWidth / 2, y, filled);
-    }
+    return Color(static_cast<int>(track), green, blue, 255);
+}
+
+int MeterFill(float ratio)
+{
+    return std::clamp(static_cast<int>(ratio * MeterWidth), 1, MeterWidth);
 }
 
 void CapturePlant(CaptureList& list, Plant& plant)
 {
     Board& board = list.board;
-    if (!plant.mSquished && plant.mIsOnBoard && plant.mPlantHealth > 0 && plant.mArmorHealth > 0)
-    {
-        const Rect bounds = plant.GetPlantRect();
-        int y = bounds.mY + 2;
-        if (plant.mSeedType == SEED_PUMPKINSHELL)
-            y = bounds.mY + bounds.mHeight - 16;
-        else if (plant.mSeedType == SEED_LILYPAD || plant.mSeedType == SEED_FLOWERPOT)
-            y = bounds.mY + bounds.mHeight - 8;
-        CaptureArmor(list, bounds, y - 5, plant.mArmorHealth, plant.mArmorMaxHealth);
-    }
     const auto* body = board.mApp->ReanimationTryToGet(plant.mBodyReanimID);
     const float yOffset = PlantDrawHeightOffset(&board, &plant, plant.mSeedType, plant.mPlantCol, plant.mRow);
     if (!plant.mSquished && plant.mSeedType != SEED_LILYPAD && plant.mSeedType != SEED_STARFRUIT &&
@@ -1401,41 +1397,91 @@ void CapturePlant(CaptureList& list, Plant& plant)
     list.Add(std::move(item));
 }
 
-void CapturePlantMeters(CaptureList& list, Plant& plant)
+void CapturePlantMeters(CaptureList& list)
 {
-    Board& board = list.board;
-    if (board.mApp->mGameScene != SCENE_PLAYING || plant.mSquished || !plant.mIsOnBoard ||
-        plant.mPlantHealth <= 0 || plant.mPlantMaxHealth <= 0)
+    if (list.board.mApp->mGameScene != SCENE_PLAYING)
         return;
-
-    const auto bar = board.PlantHealthBarPosition(&plant);
-    const auto addMeter = [&](Meter type, int filled, int y)
+    for (const auto& cell : list.board.CollectPlantHud())
     {
-        Drawable meter;
-        meter.order = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 0);
-        meter.kind = Kind::Meter;
-        meter.aboveLightning = true;
-        meter.type = static_cast<uint8_t>(type);
-        meter.cel = static_cast<uint8_t>(filled);
-        meter.x = static_cast<float>(bar.mX);
-        meter.y = static_cast<float>(y);
-        list.Add(std::move(meter));
-    };
-    const auto filled = [](int value, int maximum) {
-        return static_cast<int>(std::clamp<int64_t>(int64_t{value} * MeterWidth / maximum, 1, MeterWidth));
-    };
-    addMeter(Meter::PlantHealth, filled(plant.mPlantHealth, plant.mPlantMaxHealth), bar.mY);
-    const bool hasArmor = plant.mArmorHealth > 0 && plant.mArmorMaxHealth > 0;
-    if (hasArmor)
-        addMeter(Meter::Armor, filled(plant.mArmorHealth, plant.mArmorMaxHealth), bar.mY - 5);
-    if (const auto* element = board.PlantElementStatus(&plant))
-    {
-        const auto meter = ZombieStatusMeter::Read(*element);
-        if (meter.kind != Meter::None)
-            addMeter(meter.kind, meter.filled, bar.mY - (hasArmor ? 9 : 4));
+        const int x = cell.frame.mX + cell.frame.mWidth / 2;
+        int y = cell.frame.mY + 1;
+        for (int i = 0; i < cell.trackCount; ++i)
+        {
+            const auto& bar = cell.tracks[i];
+            const auto style = bar.color == BattleHud::COLOR_PUMPKIN_ARMOR ? Track::Pumpkin :
+                bar.color == BattleHud::COLOR_CARRIER_WARN ? Track::Carrier :
+                bar.color == BattleHud::COLOR_SUN_CRIT ? Track::Sun : Track::Plant;
+            const auto type = style == Track::Pumpkin ? Meter::Armor :
+                style == Track::Sun ? Meter::SunCharge : Meter::PlantHealth;
+            list.AddMeter(type, x, y, MeterFill(bar.ratio),
+                TrackTint(style, cell.full && !cell.elementCount, bar.height));
+            y += bar.height + 1;
+        }
+        if (!cell.elementCount || list.meters.size() >= MaxDrawables)
+            continue;
+        const auto& first = cell.elements[0];
+        const auto& second = cell.elements[1];
+        const auto type = ZombieStatusMeter::ElementKindToMeter(first.type);
+        if (cell.elementCount == 2)
+            list.AddDualMeter(type, MeterFill(first.ratio), ZombieStatusMeter::ElementKindToMeter(second.type),
+                MeterFill(second.ratio), x, cell.frame.mY - 6);
+        else
+            list.AddMeter(type, x, cell.frame.mY - 6, MeterFill(first.ratio));
+        list.meters.back().tint = TrackTint(Track::Elements, 42);
     }
-    if (plant.MakesSun() && plant.mSunCritChargePercent > 0)
-        addMeter(Meter::SunCharge, filled(plant.mSunCritChargePercent, 100), bar.mY + 5);
+}
+
+void DrawRemoteMeter(LawnApp& app, Graphics& g, const Drawable& item)
+{
+    using namespace BattleHud;
+    const int x = static_cast<int>(item.x), y = static_cast<int>(item.y);
+    const auto style = static_cast<Track>(item.tint.mRed);
+    const int green = item.tint.mGreen, blue = item.tint.mBlue;
+    const float ratio = static_cast<float>(item.cel) / MeterWidth;
+    if (style == Track::Elements)
+    {
+        const auto read = [](int kind, int filled) {
+            const auto type = kind == static_cast<int>(Meter::Ice) ? ElementType::Ice :
+                kind == static_cast<int>(Meter::Fire) ? ElementType::Fire :
+                kind == static_cast<int>(Meter::Poison) ? ElementType::Poison : ElementType::Shock;
+            return ElementReadout{type, static_cast<float>(filled) / MeterWidth, 0};
+        };
+        const std::array elements{read(item.type, item.cel), read(static_cast<int>(item.a), static_cast<int>(item.b))};
+        const int w = std::clamp(green, 42, 48);
+        DrawDualElementBar(&g, x - w / 2 - 1, y + 6, w, std::span(elements).first(item.kind == Kind::DualMeter ? 2 : 1));
+        return;
+    }
+    if (style > Track::Body)
+    {
+        const std::array legacy{ZombieStatusMeter::Meter{static_cast<Meter>(item.type), item.cel},
+            ZombieStatusMeter::Meter{static_cast<Meter>(static_cast<uint8_t>(item.a)), static_cast<int>(item.b)}};
+        if (item.kind == Kind::DualMeter)
+            ZombieStatusMeter::DrawDual(g, x, y, legacy);
+        else
+            ZombieStatusMeter::Draw(g, x, y, legacy.front());
+        return;
+    }
+    const bool plant = style <= Track::Sun;
+    if (plant && green && !app.mClientSettings.mAlwaysShowFullHpBars)
+    {
+        const auto* mouse = app.mWidgetManager.get();
+        if (!mouse || !mouse->mMouseIn || !Rect(x - 40, y - 70, 80, 90).Contains(mouse->mLastMouseX, mouse->mLastMouseY))
+            return;
+    }
+    const int width = plant ? 42 : item.tint.mAlpha == 254 ? 48 : 44;
+    const int height = plant ? std::clamp(blue, 2, 4) : style == Track::Body ? 4 : 3;
+    const int left = x - width / 2;
+    DrawBeveledRect(&g, left - 1, y - 1, width + 2, height + 2, 1, COLOR_HUD_FRAME);
+    if (style == Track::Helmet)
+    {
+        const std::array fills{ratio, static_cast<float>(green) / MeterWidth, static_cast<float>(blue) / MeterWidth};
+        DrawHelmetSegments(&g, left, y, width, std::span(fills).first(blue ? 3 : green ? 2 : 1));
+        return;
+    }
+    const auto color = style == Track::Plant ? PlantHpColor(ratio) : style == Track::Pumpkin ? COLOR_PUMPKIN_ARMOR :
+        style == Track::Sun ? COLOR_SUN_CRIT : style == Track::Carrier ? COLOR_CARRIER_WARN :
+        style == Track::Shield ? COLOR_ARMOR_T2 : COLOR_ZOMBIE_HP;
+    DrawHBarFill(&g, left, y, width, height, ratio, color, style == Track::Body ? std::min(green, 100) : 0);
 }
 
 void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
@@ -1593,25 +1639,49 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
     {
         Rect bounds = zombie.GetZombieRect();
         bounds.mX += static_cast<int>(std::lround(knockbackOffset));
-        const int armor = std::max(zombie.mHelmHealth, 0) + zombie.mExtraHelmHealth + std::max(zombie.mShieldHealth, 0) + std::max(zombie.mFlyingHealth, 0);
-        const int maximum = zombie.mHelmMaxHealth + Zombie::LayeredHelmHealth(zombie.mExtraHelmType) + zombie.mShieldMaxHealth + zombie.mFlyingMaxHealth;
-        const int barY = zombie.GetHealthBarY(bounds.mY - 6);
-        CaptureArmor(list, bounds, barY - 5, armor, maximum);
+        const int barY = zombie.GetHealthBarY(bounds.mY - 6) + FloatRoundToInt(board.SnowSlideOffset(&zombie));
+        const int centerX = bounds.mX + bounds.mWidth / 2;
+        const bool large = zombie.mZombieType == ZOMBIE_GARGANTUAR || zombie.mZombieType == ZOMBIE_REDEYE_GARGANTUAR ||
+            zombie.mZombieType == ZOMBIE_ZAMBONI || zombie.mZombieType == ZOMBIE_CATAPULT;
         if (zombie.mBodyMaxHealth > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
         {
-            const int filled = static_cast<int>(static_cast<int64_t>(zombie.mBodyHealth) * MeterWidth / zombie.mBodyMaxHealth);
-            list.AddMeter(Meter::Health, bounds.mX + bounds.mWidth / 2, barY, std::clamp(filled, 1, MeterWidth));
-        }
-        std::array<ZombieStatusMeter::Meter, 2> dualMeters{};
-        const int meterCount = ZombieStatusMeter::ReadDual(zombie, dualMeters);
-        if (meterCount > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
-        {
-            const int centerX = bounds.mX + bounds.mWidth / 2;
-            if (meterCount == 1)
-                list.AddMeter(dualMeters[0].kind, centerX, barY + 5, dualMeters[0].filled);
-            else
-                list.AddDualMeter(dualMeters[0].kind, dualMeters[0].filled,
-                    dualMeters[1].kind, dualMeters[1].filled, centerX, barY + 5);
+            const auto tint = [large](Track style, int a = 0, int b = 0) {
+                auto color = TrackTint(style, a, b);
+                color.mAlpha = large ? 254 : 255;
+                return color;
+            };
+            const int execute = zombie.mDeathMarks || board.mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE)
+                ? zombie.FinalExecutionThresholdPercent() : 0;
+            int top = barY - 1;
+            list.AddMeter(Meter::Health, centerX, top, MeterFill(float(zombie.mBodyHealth) / zombie.mBodyMaxHealth),
+                tint(Track::Body, execute));
+            std::array<int, 3> layers{};
+            int count = 0;
+            const auto layer = [&](int hp, int maxHp) {
+                if (hp > 0 && maxHp > 0)
+                    layers[count++] = MeterFill(float(hp) / maxHp);
+            };
+            layer(zombie.mHelmHealth, zombie.mHelmMaxHealth);
+            if (zombie.mExtraHelmHealth > 0)
+                layer(zombie.mExtraHelmHealth, std::max(zombie.mExtraHelmHealth, zombie.ExtraHelmMaxHealth()));
+            layer(zombie.mFlyingHealth, zombie.mFlyingMaxHealth);
+            if (count)
+                list.AddMeter(Meter::Armor, centerX, top -= 4, layers[0], tint(Track::Helmet, layers[1], layers[2]));
+            if (zombie.mShieldHealth > 0 && zombie.mShieldMaxHealth > 0)
+                list.AddMeter(Meter::Armor, centerX, top -= 4, MeterFill(float(zombie.mShieldHealth) / zombie.mShieldMaxHealth),
+                    tint(Track::Shield));
+            std::array<BattleHud::ElementReadout, 2> elements{};
+            const int n = BattleHud::ReadZombieElements(zombie, elements);
+            if (n && list.meters.size() < MaxDrawables)
+            {
+                const auto type = ZombieStatusMeter::ElementKindToMeter(elements[0].type);
+                if (n == 1)
+                    list.AddMeter(type, centerX, top - 7, MeterFill(elements[0].ratio));
+                else
+                    list.AddDualMeter(type, MeterFill(elements[0].ratio), ZombieStatusMeter::ElementKindToMeter(elements[1].type),
+                        MeterFill(elements[1].ratio), centerX, top - 7);
+                list.meters.back().tint = TrackTint(Track::Elements, large ? 48 : 44);
+            }
         }
         if (zombie.mElementReactions.mShockedVulnTimer > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
             list.AddShockIcon(bounds.mX + bounds.mWidth / 2 + MeterWidth / 2 + 4, barY + 2);
@@ -2361,8 +2431,8 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
             const float offset = board.SnowSlideOffset(plant);
             for (size_t index = first; index < list.items.size(); ++index)
                 list.items[index].y += offset;
-            CapturePlantMeters(list, *plant);
         }
+    CapturePlantMeters(list);
     for (Zombie* zombie : board.mZombies)
         if (zombie->mVisible && !zombie->mDead && zombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED)
         {
@@ -2917,22 +2987,9 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             app.mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
             break;
         case Kind::Meter:
-            if (app.mClientSettings.mShowHealthBars)
-            {
-                ZombieStatusMeter::Draw(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y),
-                    {static_cast<Meter>(item.type), item.cel});
-            }
-            break;
         case Kind::DualMeter:
             if (app.mClientSettings.mShowHealthBars)
-            {
-                const std::array<ZombieStatusMeter::Meter, 2> dual{
-                    ZombieStatusMeter::Meter{static_cast<Meter>(item.type), item.cel},
-                    ZombieStatusMeter::Meter{static_cast<Meter>(static_cast<uint8_t>(std::lround(item.a))),
-                        static_cast<int>(std::lround(item.b))},
-                };
-                ZombieStatusMeter::DrawDual(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), dual);
-            }
+                DrawRemoteMeter(app, itemGraphics, item);
             break;
         case Kind::FreeCard:
             DrawDropCard(&itemGraphics, item, environment.fullPool);
@@ -3154,20 +3211,9 @@ void DrawRenderDataFrame(
             app.mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
             break;
         case Kind::Meter:
-            if (app.mClientSettings.mShowHealthBars)
-                ZombieStatusMeter::Draw(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y),
-                    {static_cast<Meter>(item.type), item.cel});
-            break;
         case Kind::DualMeter:
             if (app.mClientSettings.mShowHealthBars)
-            {
-                const std::array<ZombieStatusMeter::Meter, 2> dual{
-                    ZombieStatusMeter::Meter{static_cast<Meter>(item.type), item.cel},
-                    ZombieStatusMeter::Meter{static_cast<Meter>(static_cast<uint8_t>(std::lround(item.a))),
-                        static_cast<int>(std::lround(item.b))},
-                };
-                ZombieStatusMeter::DrawDual(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), dual);
-            }
+                DrawRemoteMeter(app, itemGraphics, item);
             break;
         case Kind::FreeCard:
             DrawDropCard(&itemGraphics, item, environment.fullPool);
@@ -3310,11 +3356,11 @@ CoopRawFrame CaptureCoopRaw(
             const float offset = board.SnowSlideOffset(plant);
             for (size_t index = first; index < list.items.size(); ++index)
                 list.items[index].y += offset;
-            CapturePlantMeters(list, *plant);
             const uint32_t entityId = 0x10000000u | (board.mPlants.DataArrayGetID(plant) & 0x0FFFFFFFu);
             TagDrawableRange(list.items, first, RelayCoopFrame::Priority::High, entityId, offset != 0.0f);
         }
 
+    CapturePlantMeters(list);
     for (Zombie* zombie : board.mZombies)
         if (zombie->mVisible && !zombie->mDead && zombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED)
         {

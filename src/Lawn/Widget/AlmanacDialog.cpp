@@ -920,7 +920,8 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 
 	if (mSelectedSeed != SeedType::SEED_IMITATER)
 	{
-		std::string aCostStr = PvzpReplaceString(std::format("{{KEYWORD}}{{COST}}:{{STAT}} {}", aPlantDef.mSeedCost), "{COST}", "[COST]");
+		const int aCost = mApp->mBoard && mApp->IsSoloAdventure() ? Plant::GetCost(mSelectedSeed, SEED_NONE) : aPlantDef.mSeedCost;
+		std::string aCostStr = PvzpReplaceString(std::format("{{KEYWORD}}{{COST}}:{{STAT}} {}", aCost), "{COST}", "[COST]");
 		PvzpDrawStringWrapped(g, aCostStr, Rect(485, 520, 134, 50), Sexy::FONT_BRIANNETOD12, Color::White, DS_ALIGN_LEFT);
 
 		std::string aRecharge = aPlantDef.mRefreshTime == 750 ? "[WAIT_TIME_SHORT]" :

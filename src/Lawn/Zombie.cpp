@@ -10664,11 +10664,13 @@ void Zombie::NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int
 }
 
 void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId,
-	const Projectile* theProjectile, int theAreaBaseDamage)
+	const Projectile* theProjectile, int theAreaBaseDamage, unsigned int theDamageFlags)
 {
 	const auto& aPerks = mApp->GetRelayPerks();
 	const auto* aPerk = aPerks.FamilyCritical(theSource);
+	// Melon splash keeps its own crit roll, but only the direct hit can spawn meteors.
 	if (!aPerk || aPerk->family == PlantFamily::Pea ||
+		(aPerk->family == PlantFamily::Lobber && (!theProjectile || TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING))) ||
 		(theProjectile ? theProjectile->mFamilyDamagePercent > 0 : theAreaBaseDamage <= 0))
 		return;
 	const int aDamagePercent = RelayPerkNumber(aPerk->id, "damagePercent", aPerk->percentPerLevel, 0, 100);
@@ -10683,11 +10685,13 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 	auto anElement = aPerks.FamilyElement(theSource);
 	const auto aShotType = theProjectile && aFamily != PlantFamily::Mushroom ?
 		theProjectile->mProjectileType : PROJECTILE_PUFF;
-	if (aFamily == PlantFamily::Mushroom && anElement.type == ElementType::None)
+	if (aFamily == PlantFamily::Mushroom)
 	{
-		const int aPoison = theProjectile ? gProjectileDefinition[PROJECTILE_PUFF].mDirectElementBuildupPercent :
-			theSource == SEED_FUMESHROOM ? ZombieElementComponent::FumeSprayPercent : 3;
-		anElement = {ElementType::Poison, aPoison, 0};
+		if (anElement.type == ElementType::None)
+			anElement.type = ElementType::Poison;
+		anElement.buildupPercent = theSource == SEED_FUMESHROOM ? RelayPerkNumber(aPerk->id, "fumeBuildupPercent", 16, 1, 100) :
+			theSource == SEED_GLOOMSHROOM ? RelayPerkNumber(aPerk->id, "gloomBuildupPercent", 6, 1, 100) :
+			RelayPerkNumber(aPerk->id, "puffBuildupPercent", 12, 1, 100);
 	}
 
 	const auto aSpawn = [&](int theX, int theY, int theRow) -> Projectile* {
@@ -10747,7 +10751,7 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 	{
 		if (auto* aWave = aSpawn(aCenterX, aCenterY, mRow))
 		{
-			aWave->mSporeWaveBaseDamage = theProjectile ? theProjectile->GetProjectileDef().mDamage : theAreaBaseDamage;
+			aWave->InitSporeWave(theProjectile ? theProjectile->GetProjectileDef().mDamage : theAreaBaseDamage);
 			AttachmentDie(aWave->mAttachmentID);
 		}
 	}
@@ -10786,7 +10790,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		if (theProjectile && theProjectile->IsBarragePea())
 			theProjectile->EmitPeaShockwave(this, theDamage);
 		else
-			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, theFamilyAreaBaseDamage);
+			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, theFamilyAreaBaseDamage, theDamageFlags);
 		NotifyPlantDamageCrit(theSource, theSourcePlantId, theDamage);
 	};
 
@@ -12810,7 +12814,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 				theSourcePlantId, theProjectile, true);
 			if (aCritical)
 			{
-				LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+				LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0, theDamageFlags);
 				NotifyPlantDamageCrit(theSource, theSourcePlantId, aDirectDamage);
 			}
 			return;
@@ -12819,7 +12823,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile, theReactionOrigin);
 		if (aCritical)
 		{
-			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0, theDamageFlags);
 			NotifyPlantDamageCrit(theSource, theSourcePlantId, aDirectDamage);
 		}
 		return;
@@ -12843,7 +12847,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 			0, 0, -1, theBurnBuildupPercent, false, theSourcePlantId, 0, true, nullptr, theProjectile, theReactionOrigin);
 		if (aCritical)
 		{
-			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0, theDamageFlags);
 			NotifyPlantDamageCrit(theSource, theSourcePlantId, aFinalDamage);
 		}
 		return;
@@ -13026,7 +13030,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	}
 	if (aCritical)
 	{
-		LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0);
+		LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, 0, theDamageFlags);
 		NotifyPlantDamageCrit(theSource, theSourcePlantId, aFinalDamage);
 	}
 }

@@ -140,7 +140,8 @@ inline bool ShouldSnapEntity(
 class HotspotHistory
 {
 public:
-	static constexpr size_t MaxFrames = 16;
+	// Cover the full 600 ms lookup window at the 60 FPS online capture rate.
+	static constexpr size_t MaxFrames = 40;
 
 	struct FrameRecord
 	{
@@ -164,6 +165,17 @@ public:
 		mHead = (mHead + 1) % MaxFrames;
 		if (mCount < MaxFrames)
 			++mCount;
+	}
+
+	bool IsRecentFrame(uint32_t seq, uint64_t nowMs) const
+	{
+		for (size_t i = 0; i < mCount; ++i)
+		{
+			const auto& frame = mRing[i];
+			if (frame.frameSeq == seq)
+				return nowMs >= frame.capturedAtMs && nowMs - frame.capturedAtMs <= 600;
+		}
+		return false;
 	}
 
 	const HotspotEntry* Find(
