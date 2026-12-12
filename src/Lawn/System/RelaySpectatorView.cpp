@@ -7,7 +7,7 @@
 #include "Resources.h"
 #include "Lawn/Board.h"
 #include "Lawn/CursorObject.h"
-#include "Lawn/CutScene.h"
+#include "Lawn/Cutscene.h"
 #include "Lawn/Coin.h"
 #include "Lawn/GridItem.h"
 #include "Lawn/LawnMower.h"
