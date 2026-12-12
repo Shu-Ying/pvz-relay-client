@@ -17,6 +17,7 @@
 #include <vector>
 
 class Board;
+class LawnApp;
 enum class PlantStarStat;
 struct IceShroomCast;
 class Zombie;
@@ -256,6 +257,15 @@ public:
 	void RecordCoopHotspotAttempt(bool hit);
 	uint64_t CoopNextCmdSequence() const;
 	uint64_t GetFinishRemainingMs() const;
+	struct ServerStatus
+	{
+		int online = -1, rooms = 0, step = 0;
+		std::string target;
+		uint64_t deadline = 0, noticeUntil = 0;
+		bool Read(const std::string& line, uint64_t now);
+		std::string Notice(LawnApp& app, uint64_t now) const;
+	};
+	const ServerStatus& GetServerStatus() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);
 	int CastEnemyHexVote(int card);

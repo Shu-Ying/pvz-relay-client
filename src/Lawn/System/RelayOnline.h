@@ -54,7 +54,7 @@ std::uint64_t SelectionVersion();
 class Query
 {
 public:
-	enum class Operation : std::uint8_t { Health, Rooms, LocalNetwork };
+	enum class Operation : std::uint8_t { Health, Rooms, LocalNetwork, Status };
 	Query(const Server& server, Operation operation);
 	explicit Query(const std::string& directoryCachePath);
 	~Query();

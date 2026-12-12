@@ -15359,6 +15359,22 @@ void Board::Draw(Graphics* g)
 			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
 	}
+	DrawMaintenance(*mApp, g);
+}
+
+void Board::DrawMaintenance(LawnApp& app, Graphics* g)
+{
+	if (!app.mRelay)
+		return;
+	const auto& status = app.mRelay->GetServerStatus();
+	const auto now = SDL_GetTicks();
+	if (now >= status.noticeUntil)
+		return;
+	const auto text = status.Notice(app, now);
+	Graphics banner(*g);
+	banner.SetColor(Color(75, 33, 20, 220));
+	banner.FillRect(160, 91, 480, 26);
+	PvzpDrawString(&banner, text, 400, 110, FONT_BRIANNETOD12, Color(255, 228, 155), DS_ALIGN_CENTER);
 }
 
 void Board::SetMustacheMode(bool theEnableMustache)

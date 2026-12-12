@@ -454,13 +454,14 @@ struct Query::State
 	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
 	std::string buffer;
 #endif
-	bool finished = false;
+	bool finished = false, streaming = false;
 };
 
 Query::Query(const Server& server, Operation operation) : mState(std::make_unique<State>())
 {
 #ifdef PVZ_RELAY_ONLINE
 	const auto endpoint = EndpointInput(server);
+	mState->streaming = operation == Operation::Status;
 	mState->handle.reset(pvz_online_query_open(&endpoint, server.password.c_str(), server.allowInsecure,
 		static_cast<std::uint8_t>(operation)));
 	if (mState->handle)
@@ -498,6 +499,8 @@ bool Query::Poll(std::string& response)
 			response.assign(buffer.data(), static_cast<std::size_t>(count));
 		else
 			response = count == -1 ? "ERR UNAVAILABLE\n" : "ERR INVALID_RESPONSE\n";
+		if (mState->streaming && count > 0)
+			return true;
 		mState->handle.reset();
 	}
 	else

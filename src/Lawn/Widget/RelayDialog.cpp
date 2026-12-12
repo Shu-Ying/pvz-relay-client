@@ -56,6 +56,10 @@ bool ParsePort(std::string_view theText, int& thePort)
 
 std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 {
+	if (theError == "MAINTENANCE_DRAINING")
+		return theApp.GetString("RELAY_ONLINE_MAINTENANCE_DRAINING", "Maintenance starts soon. New rooms are disabled.");
+	if (theError == "MAINTENANCE")
+		return theApp.GetString("RELAY_ONLINE_MAINTENANCE_OFFLINE", "Server maintenance in progress. Please reconnect later.");
 	if (theError == "WATCH_FULL")
 		return theApp.GetString("RELAY_ROOM_ERR_WATCH_FULL", "Both spectator seats are occupied.");
 	if (theError == "WATCH_ROLE")

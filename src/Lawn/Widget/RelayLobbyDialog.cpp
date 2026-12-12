@@ -328,7 +328,29 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 
 void RelayLobbyDialog::Draw(Graphics* g)
 {
-	LawnDialog::Draw(g);
+#ifdef PVZ_RELAY_ONLINE
+	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
+	if (status.online >= 0 && (mBrowseOnline || mApp->mRelay))
+	{
+		std::string title;
+		title.swap(mDialogHeader);
+		LawnDialog::Draw(g);
+		title.swap(mDialogHeader);
+		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
+			std::make_format_args(status.online, status.rooms));
+		const auto notice = status.Notice(*mApp, SDL_GetTicks());
+		const int y = GetTop() - (notice.empty() ? 20 : 33);
+		PvzpDrawString(g, stats, mWidth / 2, y, FONT_DWARVENTODCRAFT15, Parchment, DS_ALIGN_CENTER);
+		if (!notice.empty())
+		{
+			g->SetColor(Color(108, 39, 22, 235));
+			g->FillRect(GetLeft() + 10, y + 5, GetWidth() - 20, 25);
+			PvzpDrawString(g, notice, mWidth / 2, y + 23, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+		}
+	}
+	else
+#endif
+		LawnDialog::Draw(g);
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	const auto* room = WaitingRoom();
 	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
@@ -442,7 +464,35 @@ void RelayLobbyDialog::Update()
 	const auto aTime = SDL_GetTicks();
 #ifdef PVZ_RELAY_ONLINE
 	if (mBrowseOnline && !mApp->mRelay)
+	{
 		UpdateOnlineDiscovery(aTime);
+		if (!mStatusStream && mOnlineProtocol > 0 && !IsOnlineProtocolIncompatible() && aTime >= mStatusRetry)
+			mStatusStream = std::make_unique<RelayOnline::Query>(mOnlineServer, RelayOnline::Query::Operation::Status);
+		std::string line;
+		if (mStatusStream && mStatusStream->Poll(line))
+		{
+			if (mServerStatus.Read(line, aTime))
+			{
+				if (!mServerStatus.target.empty() || mApp->mRelayLobbyNotice != RelayRoomError(*mApp, "MAINTENANCE"))
+					mMaintenanceRecovered = 0;
+				else if (!mMaintenanceRecovered)
+					mMaintenanceRecovered = aTime;
+				else if (aTime - mMaintenanceRecovered >= 5000)
+					mApp->mRelayLobbyNotice.clear();
+			}
+			else
+			{
+				if (!mServerStatus.target.empty())
+					mApp->mRelayLobbyNotice = RelayRoomError(*mApp, "MAINTENANCE");
+				mStatusStream.reset();
+				mServerStatus = {};
+				mMaintenanceRecovered = 0;
+				mStatusRetry = aTime + 5000;
+			}
+		}
+	}
+	else
+		mStatusStream.reset();
 #endif
 	if (!mApp->mRelay && !mAvatarPickerOpen && (!mLastDiscovery || aTime - mLastDiscovery >= 300))
 	{
@@ -572,6 +622,8 @@ void RelayLobbyDialog::PrepareOfficialCandidates()
 	if (preferred != mOfficialCandidates.end())
 		std::rotate(mOfficialCandidates.begin(), preferred, preferred + 1);
 	mNextOfficialCandidate = 0;
+	mStatusStream.reset();
+	mServerStatus = {};
 	mOnlineHealthProbe.reset();
 	mOnlineProtocol = 0;
 	mOfficialHealthy = false;
@@ -594,6 +646,8 @@ bool RelayLobbyDialog::NextOfficialCandidate()
 		candidate.wsAddress == mOnlineServer.wsAddress)
 		candidate.password = mOnlineServer.password;
 	mRoomListFailures = 0;
+	mStatusStream.reset();
+	mServerStatus = {};
 	mOnlineServer = std::move(candidate);
 	RelayOnline::Select(mOnlineServer);
 	RelayOnline::EnsureLocalPermission(mOnlineServer, true);
@@ -723,6 +777,8 @@ void RelayLobbyDialog::JoinInvitation(const RelayOnline::Server& theServer, cons
 void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 {
 	mRoomListFailures = 0;
+	mStatusStream.reset();
+	mServerStatus = {};
 	mBrowseOnline = theOnline;
 	mOnlineHealthProbe.reset();
 	mOnlineProtocol = 0;

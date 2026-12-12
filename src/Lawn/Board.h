@@ -889,6 +889,7 @@ public:
 	void							DrawUIBottom(Graphics* g);
 	void							DrawUITop(Graphics* g);
 	void							DrawRelayFinish(Graphics* g);
+	static void                     DrawMaintenance(LawnApp& app, Graphics* g);
 	static void                     DrawRelayFinish(LawnApp& app, Graphics* g, Board* board = nullptr);
 	void							UpdateRelayDefeatScene();
 	void							DrawRelaySupport(Graphics* g);

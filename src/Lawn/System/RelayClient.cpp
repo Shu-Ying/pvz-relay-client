@@ -609,6 +609,37 @@ struct RelayDiscovery
 #endif
 }
 
+bool RelayClient::ServerStatus::Read(const std::string& line, uint64_t now)
+{
+	std::istringstream fields(line);
+	std::string prefix, version, extra;
+	int clients, count, seconds, stage;
+	if (!(fields >> prefix >> clients >> count >> seconds >> version >> stage) || prefix != "PVZ" ||
+		(fields >> extra) || clients < 0 || count < 0 || seconds < 0 || seconds > 86400 ||
+		version.size() > 48 || stage < 0 || stage > 5)
+		return false;
+	if (version == "-")
+		version.clear();
+	if (target != version || step != stage || (!version.empty() && now + seconds * 1000ULL > deadline + 10000))
+		noticeUntil = now + 5000;
+	target = version;
+	step = stage;
+	online = clients;
+	rooms = count;
+	deadline = now + seconds * 1000ULL;
+	return true;
+}
+
+std::string RelayClient::ServerStatus::Notice(LawnApp& app, uint64_t now) const
+{
+	if (target.empty())
+		return now < noticeUntil ? app.GetString("RELAY_ONLINE_MAINTENANCE_CANCEL", "Maintenance cancelled.") : "";
+	const auto seconds = deadline > now ? (deadline - now + 999) / 1000 : 0;
+	const auto time = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
+	return std::vformat(app.GetString("RELAY_ONLINE_MAINTENANCE_COUNTDOWN", "Maintenance in {} (update to {})"),
+		std::make_format_args(time, target));
+}
+
 struct RelayClient::State
 {
 	struct Request
@@ -752,6 +783,7 @@ struct RelayClient::State
 	std::string roomHello, expectedRoom, departing;
 	std::string configHash, configJson, activeConfigHash;
 	std::size_t configLength = 0;
+	ServerStatus serverStatus;
 	std::deque<std::string> roomErrors;
 	RoomInfo room;
 	std::vector<RoomMember> memberUpdates;
@@ -2364,6 +2396,10 @@ struct RelayClient::State
 
 	void RoomError(std::string code)
 	{
+		if (!serverStatus.target.empty() && (code == "DISCONNECTED" || code == "TIMEOUT" ||
+			code == "UNAVAILABLE" || code == "CONNECTION_REFUSED" || code == "SESSION" || code == "NOT_FOUND" ||
+			(joinedBefore && (code == "VERSION" || code == "VERSION_OUTDATED"))))
+			code = "MAINTENANCE";
 		if (roomErrors.size() < 16)
 			roomErrors.push_back(std::move(code));
 	}
@@ -2627,6 +2663,8 @@ struct RelayClient::State
 
 	bool HandleRoomLine(Board* board, const std::string& line, uint64_t now)
 	{
+		if (IsOnlineRoom() && line.starts_with("PVZ "))
+			return serverStatus.Read(line, now);
 		if (line.starts_with("ERR "))
 		{
 			const auto code = line == "ERR JOIN" && !joined ? "VERSION" : line.substr(4);
@@ -4886,6 +4924,11 @@ uint64_t RelayClient::GetFinishRemainingMs() const
 {
 	const auto now = SDL_GetTicks();
 	return mState->finishDeadline > now ? mState->finishDeadline - now : 0;
+}
+
+const RelayClient::ServerStatus& RelayClient::GetServerStatus() const
+{
+	return mState->serverStatus;
 }
 
 std::string RelayClient::TakeRoomError()

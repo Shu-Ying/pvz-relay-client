@@ -422,6 +422,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	if (room.observerSeat)
 	{
 		DrawObserver(g);
+		Board::DrawMaintenance(*mApp, g);
 		return;
 	}
 	const auto& hud = relay.CoopHud();
@@ -713,6 +714,7 @@ void CoopStageWidget::Draw(Graphics* g)
 				seed, imitater, 0, 0, 1.0f);
 		}
 	}
+	Board::DrawMaintenance(*mApp, g);
 }
 
 void CoopStageWidget::DrawObserver(Graphics* g)

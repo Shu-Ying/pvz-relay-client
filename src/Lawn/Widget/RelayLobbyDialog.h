@@ -102,6 +102,9 @@ private:
 	std::unique_ptr<LawnStoneButton> mInviteButton;
 	std::unique_ptr<LawnStoneButton> mCopyInviteButton;
 	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
+	RelayClient::ServerStatus mServerStatus;
+	std::unique_ptr<RelayOnline::Query> mStatusStream;
+	uint64_t mStatusRetry = 0, mMaintenanceRecovered = 0;
 	RelayOnline::Server mOnlineServer;
 	std::unique_ptr<RelayOnline::Probe> mOnlineHealthProbe;
 	std::vector<RelayOnline::Server> mOfficialCandidates;
