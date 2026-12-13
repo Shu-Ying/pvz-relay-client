@@ -65,7 +65,8 @@ void DrawStoneButton(Graphics* g, int x, int y, int theWidth, int theHeight, boo
 		aImageX++;
 	}
 
-	int aRepeat = (theWidth - aLeftImage->mWidth - aRightImage->mWidth) / aMiddleImage->mWidth;
+	int aRepeat = std::max(0, (theWidth - aLeftImage->mWidth - aRightImage->mWidth) / aMiddleImage->mWidth);
+	const int aDrawnWidth = aLeftImage->mWidth + aRepeat * aMiddleImage->mWidth + aRightImage->mWidth;
 	g->DrawImage(aLeftImage, aImageX, y);
 	aImageX += aLeftImage->mWidth;
 	while (aRepeat > 0)
@@ -76,11 +77,22 @@ void DrawStoneButton(Graphics* g, int x, int y, int theWidth, int theHeight, boo
 	}
 	g->DrawImage(aRightImage, aImageX, y);
 
-	g->SetFont(isHighLighted ? Sexy::FONT_DWARVENTODCRAFT18BRIGHTGREENINSET : Sexy::FONT_DWARVENTODCRAFT18GREENINSET);
-	aFontX += (theWidth - Sexy::FONT_DWARVENTODCRAFT18GREENINSET->StringWidth(theLabel)) / 2 + 1;
-	aFontY += (theHeight - Sexy::FONT_DWARVENTODCRAFT18GREENINSET->GetAscent() / 6 - 1 + Sexy::FONT_DWARVENTODCRAFT18GREENINSET->GetAscent()) / 2 - 4;
-	g->SetColor(Color::White);
-	g->DrawString(theLabel, aFontX, aFontY);
+	if (!theLabel.empty())
+	{
+		Sexy::_Font* aFont = isHighLighted ? Sexy::FONT_DWARVENTODCRAFT18BRIGHTGREENINSET : Sexy::FONT_DWARVENTODCRAFT18GREENINSET;
+		const int aTextWidth = aFont->StringWidth(theLabel);
+		const int aMaxTextWidth = std::max(12, aDrawnWidth - 20); // >= 10px left/right safe padding
+		const float aScale = aTextWidth > aMaxTextWidth ? static_cast<float>(aMaxTextWidth) / static_cast<float>(aTextWidth) : 1.0f;
+		const int aCenterX = aFontX + aDrawnWidth / 2;
+		const int aBaseline = aFontY + (theHeight - aFont->GetAscent() / 6 - 1 + aFont->GetAscent()) / 2 - 4;
+
+		Graphics aTextG(*g);
+		aTextG.SetFont(aFont);
+		aTextG.SetColor(Color::White);
+		if (aScale < 0.999f)
+			aTextG.SetScale(aScale, aScale, static_cast<float>(aCenterX), static_cast<float>(aBaseline - aFont->GetAscent() / 2));
+		aTextG.DrawString(theLabel, aCenterX - aTextWidth / 2, aBaseline);
+	}
 }
 
 GameButton::GameButton(int theId)

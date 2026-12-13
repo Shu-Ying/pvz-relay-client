@@ -574,6 +574,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mZombieAttackRect = Rect(50, 0, 20, 115);
 	mPlayingSong = false;
 	mZombieFade = -1;
+	mWidescreenSpawnFadeState = 0;
 	mFlatTires = false;
 	mScaleZombie = 1.0f;
 	mUseLadderCol = -1;
@@ -7288,12 +7289,58 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 	g->ClearClipRect();
 }
 
+int Zombie::GetWidescreenSpawnFadeAlpha() const
+{
+	if (!mBoard || !mBoard->IsWidescreenNonBushFadeActive() || !IsOnBoard())
+		return 255;
+	constexpr int kFadeTicks = 35; // 0.35s at 100Hz
+	if (mZombieAge >= kFadeTicks)
+	{
+		mWidescreenSpawnFadeState = 2;
+		return 255;
+	}
+	if (mWidescreenSpawnFadeState == 2)
+		return 255;
+	if (mWidescreenSpawnFadeState == 0)
+	{
+		const bool aSpecialEntry =
+			mZombieAge > 2 ||
+			mPosX <= 780.0f ||
+			mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE ||
+			mFromWave == Zombie::ZOMBIE_WAVE_UI ||
+			mFromWave == Zombie::ZOMBIE_WAVE_WINNER ||
+			mZombieType == ZombieType::ZOMBIE_BOSS ||
+			mZombieType == ZombieType::ZOMBIE_BUNGEE ||
+			mZombieType == ZombieType::ZOMBIE_DIGGER ||
+			mAirdropped ||
+			mInPool ||
+			mZombieHeight != ZombieHeight::HEIGHT_ZOMBIE_NORMAL ||
+			mZombiePhase == ZombiePhase::PHASE_RISING_FROM_GRAVE ||
+			mZombiePhase == ZombiePhase::PHASE_DANCER_RISING ||
+			mZombiePhase == ZombiePhase::PHASE_DIGGER_TUNNELING ||
+			mZombiePhase == ZombiePhase::PHASE_IMP_GETTING_THROWN;
+		mWidescreenSpawnFadeState = aSpecialEntry ? 2 : 1;
+		if (aSpecialEntry)
+			return 255;
+	}
+	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING ||
+		mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED ||
+		mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED)
+		return 255;
+	return std::clamp(mZombieAge * 255 / kFadeTicks, 0, 255);
+}
+
 void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor, bool& aEnableExtraAdditiveDraw)
 {
 	int aFadeAlpha = 255;
 	if (mZombieFade >= 0)
 	{
 		aFadeAlpha = std::clamp(255 * mZombieFade / 10, 0, 255);
+	}
+	const int aSpawnFadeAlpha = GetWidescreenSpawnFadeAlpha();
+	if (aSpawnFadeAlpha < aFadeAlpha)
+	{
+		aFadeAlpha = aSpawnFadeAlpha;
 	}
 
 	aColorOverride = Color(255, 255, 255, aFadeAlpha);
@@ -13835,13 +13882,22 @@ void Zombie::DrawShadow(Graphics* g)
 		}
 	}
 
+	const int aShadowFadeAlpha = GetWidescreenSpawnFadeAlpha();
+	if (aShadowFadeAlpha <= 0)
+		return;
+	Graphics aShadowG(*g);
+	if (aShadowFadeAlpha < 255)
+	{
+		aShadowG.SetColorizeImages(true);
+		aShadowG.SetColor(Color(255, 255, 255, aShadowFadeAlpha));
+	}
 	if (mInPool)
 	{
-		PvzpDrawImageCenterScaledF(g, IMAGE_WHITEWATER_SHADOW, aShadowOffsetX, aShadowOffsetY + 67.0f, aScale, aScale);
+		PvzpDrawImageCenterScaledF(&aShadowG, IMAGE_WHITEWATER_SHADOW, aShadowOffsetX, aShadowOffsetY + 67.0f, aScale, aScale);
 	}
 	else
 	{
-		PvzpDrawImageCenterScaledF(g, aShadowType == 0 ? IMAGE_PLANTSHADOW : IMAGE_PLANTSHADOW2, aShadowOffsetX, aShadowOffsetY + 92.0f, aScale, aScale);
+		PvzpDrawImageCenterScaledF(&aShadowG, aShadowType == 0 ? IMAGE_PLANTSHADOW : IMAGE_PLANTSHADOW2, aShadowOffsetX, aShadowOffsetY + 92.0f, aScale, aScale);
 	}
 
 	g->ClearClipRect();

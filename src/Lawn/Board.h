@@ -47,6 +47,7 @@
 #include "System/PlantStars.h"
 #include "System/PlantStatusView.h"
 #include "System/BattleHud.h"
+#include "System/WidescreenBush.h"
 #include "System/AcidRain.h"
 
 namespace LawnEnvironment { struct Fog; struct Rain; struct Snow; struct LightSource; }
@@ -928,6 +929,13 @@ public:
 	uint64_t						mPlantStatusSource = 0;
 	int								mPlantStatusPage = 0;
 	int								mPlantStatusDetail = -1;
+	WidescreenBush::BushController	mWidescreenBush;
+	bool							IsWidescreenBushActive() const;
+	bool							IsWidescreenBushActiveForRow(int theRow) const;
+	bool							ShouldHideWidescreenBush() const;
+	bool							IsWidescreenNonBushFadeActive() const;
+	void							UpdateWidescreenBush();
+	void							DrawWidescreenBush(Graphics* g);
 	BattleHud::HoverTooltipState	mPendingHudHover;
 	BattleHud::DockedPlantButtonState mDockedPlantHud;
 	std::vector<BattleHud::PlantCell> CollectPlantHud();

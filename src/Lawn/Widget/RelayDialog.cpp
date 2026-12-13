@@ -10,6 +10,7 @@
 #include "../../Resources.h"
 #include "GameButton.h"
 #include "RelayLobbyDialog.h"
+#include "../System/BattleHud.h"
 #include "graphics/Font.h"
 #include "graphics/Graphics.h"
 #include "widget/WidgetManager.h"
@@ -277,7 +278,14 @@ void RelayDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 
 void RelayDialog::Draw(Graphics* g)
 {
+	{
+		Graphics scrim(*g);
+		scrim.SetColor(Color(0, 0, 0, 145));
+		scrim.FillFullScreenRect();
+	}
 	LawnDialog::Draw(g);
+	const int aLabelWidth = mCrossNetwork && !mAddress.empty() ? 193 : 167;
+	const int aLabelRight = GetLeft() + aLabelWidth - 10;
 	const std::array aLabels{
 		mApp->GetString("RELAY_ADDRESS", "Server IPv4"),
 		mApp->GetString("RELAY_PORT", "Port"),
@@ -291,8 +299,19 @@ void RelayDialog::Draw(Graphics* g)
 		const auto& aField = mFields[i];
 		if (!aField || !aField->mVisible)
 			continue;
-		PvzpDrawString(g, aLabels[i], GetLeft() + 9, aField->mY + 20, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
+		PvzpDrawString(g, aLabels[i], aLabelRight, aField->mY + 20, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_RIGHT);
 		DrawEditBox(g, aField.get());
+		if (mWidgetManager && mWidgetManager->mFocusWidget == aField.get())
+		{
+			BattleHud::DrawBeveledOutline(g, aField->mX - 2, aField->mY - 2, aField->mWidth + 4, aField->mHeight + 4, 1, BattleHud::COLOR_BOSS_TICK);
+		}
+		if (i == Name && aField->mString.empty())
+		{
+			Graphics phG(*g);
+			phG.ClipRect(aField->mX + 6, aField->mY, aField->mWidth - 12, aField->mHeight);
+			PvzpDrawString(&phG, mApp->GetString("RELAY_ROOM_NAME_PLACEHOLDER", "Leave blank for default name"),
+				aField->mX + 8, aField->mY + 20, FONT_BRIANNETOD12, Color(155, 145, 130, 180), DS_ALIGN_LEFT);
+		}
 	}
 
 	if (mCapacityButton)
@@ -310,9 +329,9 @@ void RelayDialog::Draw(Graphics* g)
 #endif
 		}
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_CAPACITY", "Capacity"),
-			aLeft, mCapacityButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
+			aLabelRight, mCapacityButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_RIGHT);
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_DIFFICULTY", "Difficulty"),
-			aLeft, mDifficultyButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_LEFT);
+			aLabelRight, mDifficultyButton->mY + 24, FONT_DWARVENTODCRAFT15, LabelColor, DS_ALIGN_RIGHT);
 	}
 	else if (mMode == Mode::Discovered || mMode == Mode::Invitation)
 	{

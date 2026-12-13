@@ -85,6 +85,7 @@ struct ClientSettings
 	KeyBinding mSpectatorReturnKeys{KEYCODE_SPACE, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
 	bool mAlwaysShowFullHpBars = false;
+	bool mEnableWidescreenBush = true;
 	bool mShowPlantStatusHints = true;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;

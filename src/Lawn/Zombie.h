@@ -148,6 +148,7 @@ public:
 	int32_t                         mFromWave;
 	bool                            mDroppedLoot;
 	int32_t                         mZombieFade;
+	mutable uint8_t                 mWidescreenSpawnFadeState = 0; // Client-only visual fade state (0=init, 1=fading, 2=off)
 	bool                            mFlatTires;
 	int32_t                         mUseLadderCol;
 	int32_t                         mTargetCol;
@@ -357,6 +358,7 @@ public:
 	void                            DieNoLoot();
 	void                 DieWithLoot();
 	void                            Draw(Graphics* g);
+	int                             GetWidescreenSpawnFadeAlpha() const;
 //  void                            DrawZombie(Graphics* g, const ZombieDrawPosition& theDrawPos);
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);

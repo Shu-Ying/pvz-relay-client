@@ -240,29 +240,47 @@ public class GameLaunchActivity extends Activity {
     }
 
     static void installModImages(Context context, File root) {
-        String[] images = {"mod_assets/images/driftwood.png", "mod_assets/images/driftwood_splinters.png"};
+        String[] modImages = {"mod_assets/images/driftwood.png", "mod_assets/images/driftwood_splinters.png"};
+        String[] bushImages = {
+            "widescreen_bush/bush_cover.png", "widescreen_bush/bush_cover_night.png",
+            "widescreen_bush/bush_base.png", "widescreen_bush/b3_1.png", "widescreen_bush/b3_2.png",
+            "widescreen_bush/b3_3.png", "widescreen_bush/b3_4.png", "widescreen_bush/b3_5.png",
+            "widescreen_bush/b3_6.png", "widescreen_bush/b3_7.png", "widescreen_bush/b4_1.png",
+            "widescreen_bush/b4_2.png", "widescreen_bush/b4_3.png", "widescreen_bush/leaf.png",
+            "widescreen_bush/nbush_base.png", "widescreen_bush/nb3_1.png", "widescreen_bush/nb3_2.png",
+            "widescreen_bush/nb3_3.png", "widescreen_bush/nb3_4.png", "widescreen_bush/nb3_5.png",
+            "widescreen_bush/nb3_6.png", "widescreen_bush/nb3_7.png", "widescreen_bush/nb4_1.png",
+            "widescreen_bush/nb4_2.png", "widescreen_bush/nleaf.png"
+        };
         synchronized (GameLaunchActivity.class) {
-            for (String name : images) {
-                File target = new File(root, name);
-                File pending = new File(root, name + ".pending");
-                try (InputStream asset = context.getAssets().open(name)) {
-                    byte[] expected = readImage(asset);
-                    if (expected.length == 0) throw new IOException("Empty bundled image: " + name);
-                    if (target.isFile() && target.length() == expected.length) {
-                        try (FileInputStream installed = new FileInputStream(target)) {
-                            if (Arrays.equals(expected, readImage(installed))) continue;
-                        }
-                    }
-                    makeDirectory(target.getParentFile());
-                    try (FileOutputStream out = new FileOutputStream(pending)) {
-                        out.write(expected);
-                    }
-                    rename(pending, target);
-                    requireNonEmpty(target);
-                } catch (IOException e) {
-                    Log.w(TAG, "Image unavailable, using the game fallback: " + name, e);
+            for (String name : modImages) {
+                installAssetImage(context, root, name, name);
+            }
+            for (String name : bushImages) {
+                installAssetImage(context, root, name, "assets/" + name);
+            }
+        }
+    }
+
+    private static void installAssetImage(Context context, File root, String assetName, String targetRelPath) {
+        File target = new File(root, targetRelPath);
+        File pending = new File(root, targetRelPath + ".pending");
+        try (InputStream asset = context.getAssets().open(assetName)) {
+            byte[] expected = readImage(asset);
+            if (expected.length == 0) throw new IOException("Empty bundled image: " + assetName);
+            if (target.isFile() && target.length() == expected.length) {
+                try (FileInputStream installed = new FileInputStream(target)) {
+                    if (Arrays.equals(expected, readImage(installed))) return;
                 }
             }
+            makeDirectory(target.getParentFile());
+            try (FileOutputStream out = new FileOutputStream(pending)) {
+                out.write(expected);
+            }
+            rename(pending, target);
+            requireNonEmpty(target);
+        } catch (IOException e) {
+            Log.w(TAG, "Image unavailable, using the game fallback: " + assetName, e);
         }
     }
 

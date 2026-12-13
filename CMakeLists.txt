@@ -219,6 +219,8 @@ if (WIN32)
 	add_custom_command(TARGET pvz-portable POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${CMAKE_CURRENT_SOURCE_DIR}/assets/mod_assets" "$<TARGET_FILE_DIR:pvz-portable>/mod_assets"
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${CMAKE_CURRENT_SOURCE_DIR}/assets/widescreen_bush" "$<TARGET_FILE_DIR:pvz-portable>/assets/widescreen_bush"
 		VERBATIM)
 	if(MSVC)
 		target_compile_options(pvz-portable PRIVATE /utf-8)

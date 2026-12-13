@@ -23,6 +23,7 @@ public:
 	void Update() override;
 	void ButtonDepress(int theId) override;
 	void MouseDown(int x, int y, int theClickCount) override;
+	void MouseWheel(int theDelta) override;
 	void KeyDown(KeyCode theKey) override;
 	void KeyDown(KeyCode theKey, bool theIsRepeat) override;
 	void BeginRoomConnection(bool theHost);
@@ -37,11 +38,23 @@ public:
 
 private:
 	static constexpr int AvatarPresetCount = 5;
+	static constexpr int AvatarGridCols = 5;
+	static constexpr int AvatarGridRows = 2;
+	static constexpr int AvatarsPerPage = AvatarGridCols * AvatarGridRows;
 	void SetRoomOpen(bool theOpen);
 	void SetAvatarPickerOpen(bool theOpen);
 	void SelectAvatar(int theIndex);
 	void DrawAvatarPicker(Graphics* g, const Rect& thePanel);
 	void DrawPlayerCard(Graphics* g, const Rect& theCard, const std::string& theHeading);
+	Rect AvatarConfirmRect();
+	Rect AvatarCancelRect();
+	Rect LobbyPlayerCardRect();
+	Rect LobbyPublicTabRect();
+	Rect LobbyLanTabRect();
+	Rect LobbyServerPillRect();
+	Rect LobbyRefreshPillRect();
+	Rect RoomRowJoinRect(int theRow);
+	Rect RoomRowWatchRect(int theRow);
 
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	using RoomInfo = RelayClient::RoomInfo;
@@ -126,6 +139,8 @@ private:
 	std::array<std::unique_ptr<LawnStoneButton>, AvatarPresetCount> mAvatarChoices;
 	int mSelectedAvatar = 0;
 	int mFocusedAvatar = 0;
+	int mAvatarPage = 0;
+	int mAvatarCategory = 0; // 0=All, 1=Plants, 2=Zombies
 	bool mRoomOpen = false;
 	bool mAvatarPickerOpen = false;
 };

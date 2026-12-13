@@ -3,6 +3,7 @@
 #ifdef PVZ_RELAY_ONLINE
 #include "GameButton.h"
 #include "RelayLobbyDialog.h"
+#include "../System/BattleHud.h"
 #include "../LawnCommon.h"
 #include "../System/RelayOnlinePermission.h"
 #include "../../LawnApp.h"
@@ -211,6 +212,11 @@ void RelayServerDialog::DrawLine(Graphics* g, std::string_view theText, int theX
 
 void RelayServerDialog::Draw(Graphics* g)
 {
+	{
+		Graphics scrim(*g);
+		scrim.SetColor(Color(0, 0, 0, 145));
+		scrim.FillFullScreenRect();
+	}
 	LawnDialog::Draw(g);
 	if (mPage == Page::Servers)
 		DrawServers(g);
@@ -226,6 +232,12 @@ void RelayServerDialog::DrawServers(Graphics* g)
 	const int aWidth = GetWidth() - 24;
 	const auto aSelected = RelayOnline::Selected();
 	const auto aUsing = mApp->GetString("RELAY_ONLINE_SERVER_IN_USE", "In use");
+
+	// Recessed dark beveled container for server list.
+	const Rect aListBox(aLeft - 4, aTop - 4, aWidth + 8, ServerRowCount * RowSpacing + 4);
+	BattleHud::DrawBeveledRect(g, aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight, 2, Color(24, 18, 14, 190));
+	BattleHud::DrawBeveledOutline(g, aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight, 2, Color(165, 140, 115, 95));
+
 	for (int i = 0; i < ServerRowCount && mFirstServer + i < static_cast<int>(mServers.size()); ++i)
 	{
 		const auto& anEntry = mServers[mFirstServer + i];
@@ -233,17 +245,33 @@ void RelayServerDialog::DrawServers(Graphics* g)
 		const bool isFocused = mFirstServer + i == mFocusedServer;
 		const bool isSelected = anEntry.server.address == aSelected.address &&
 			anEntry.server.IsOfficial() == aSelected.IsOfficial();
-		g->SetColor(isFocused || aRow.mIsOver ? Color(75, 79, 43) : Color(58, 40, 27));
-		g->FillRect(aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight);
+		BattleHud::DrawBeveledRect(g, aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight, 2,
+			isFocused || aRow.mIsOver ? Color(68, 62, 38, 225) : Color(40, 30, 22, 200));
 		if (isFocused)
-		{
-			g->SetColor(Gold);
-			g->DrawRect(aRow.mX, aRow.mY, aRow.mWidth - 1, aRow.mHeight - 1);
-		}
-		DrawLine(g, anEntry.name, aLeft + 9, aRow.mY + 16, aWidth - (isSelected ? 98 : 18), FONT_DWARVENTODCRAFT15, Parchment);
-		DrawLine(g, anEntry.server.IsOfficial() ? anEntry.server.id : "", aLeft + 9, aRow.mY + 33, aWidth - 18, FONT_BRIANNETOD12, Gold);
+			BattleHud::DrawBeveledOutline(g, aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight, 2, BattleHud::COLOR_BOSS_TICK);
+
+		int aRightUsed = 10;
 		if (isSelected)
-			PvzpDrawString(g, aUsing, aLeft + aWidth - 9, aRow.mY + 16, FONT_BRIANNETOD12, Moss, DS_ALIGN_RIGHT);
+		{
+			const int aBadgeW = FONT_BRIANNETOD12->StringWidth(aUsing) + 12;
+			const int aBadgeX = aRow.mX + aRow.mWidth - aBadgeW - 8;
+			const int aBadgeY = aRow.mY + 4;
+			BattleHud::DrawBeveledRect(g, aBadgeX, aBadgeY, aBadgeW, 16, 1, Color(24, 46, 26, 220));
+			BattleHud::DrawBeveledOutline(g, aBadgeX, aBadgeY, aBadgeW, 16, 1, BattleHud::COLOR_PLANT_HP_HIGH);
+			PvzpDrawString(g, aUsing, aBadgeX + aBadgeW / 2, aBadgeY + 12, FONT_BRIANNETOD12, BattleHud::COLOR_PLANT_HP_HIGH, DS_ALIGN_CENTER);
+			aRightUsed = aBadgeW + 16;
+		}
+		if (isFocused && mHealthKnown && mHealth.error.empty())
+		{
+			const std::string aLatStr = std::format("{}ms", mHealth.latencyMs);
+			const Color aLatCol = mHealth.latencyMs < 80 ? BattleHud::COLOR_PLANT_HP_HIGH
+				: mHealth.latencyMs <= 180 ? BattleHud::COLOR_PLANT_HP_MID : BattleHud::COLOR_PLANT_HP_LOW;
+			const int aLatW = FONT_BRIANNETOD12->StringWidth(aLatStr);
+			PvzpDrawString(g, aLatStr, aRow.mX + aRow.mWidth - aRightUsed - 4, aRow.mY + 16, FONT_BRIANNETOD12, aLatCol, DS_ALIGN_RIGHT);
+			aRightUsed += aLatW + 12;
+		}
+		DrawLine(g, anEntry.name, aLeft + 9, aRow.mY + 16, std::max(40, aWidth - aRightUsed - 12), FONT_DWARVENTODCRAFT15, Parchment);
+		DrawLine(g, anEntry.server.IsOfficial() ? anEntry.server.id : "", aLeft + 9, aRow.mY + 33, aWidth - 18, FONT_BRIANNETOD12, Gold);
 	}
 	const auto* aServer = FocusedServer();
 	if (!aServer)

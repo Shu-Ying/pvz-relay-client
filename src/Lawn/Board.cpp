@@ -10817,6 +10817,7 @@ void Board::UpdateGame()
 		UpdateVaseDrop();
 	if (mAcidRainUntilStart > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear)
 		UpdateAcidRain();
+	UpdateWidescreenBush();
 	if (mNextWaveCooldown > 0)
 		mNextWaveCooldown--;
 	UpdateSunSpawning();
@@ -11886,6 +11887,10 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	if (IsWidescreenBushActive())
+	{
+		AddUIRenderItem(aRenderList, aRenderItemCount, RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0));
+	}
 	mPendingHudHover.Clear();
 	if (mApp->mClientSettings.mShowHealthBars && mApp->mGameScene == GameScenes::SCENE_PLAYING && !HasLevelAwardDropped() &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
@@ -12181,6 +12186,10 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
 			DrawUITop(theHud);
+			break;
+
+		case RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH:
+			DrawWidescreenBush(g);
 			break;
 
 		case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
@@ -13296,6 +13305,10 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		{
 			continue;
 		}
+		if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
+			continue;
+		if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
+			continue;
 
 		Rect aBounds = aZombie->GetZombieRect();
 		aBounds.mY += FloatRoundToInt(SnowSlideOffset(aZombie));
@@ -13454,6 +13467,112 @@ void Board::DrawHealthBars(Graphics* g)
 	}
 }
 
+bool Board::IsWidescreenBushActive() const
+{
+	if (!mApp || !mApp->mClientSettings.mEnableWidescreenBush)
+		return false;
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
+		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
+		return false;
+	auto* display = mApp->mGLInterface.get();
+	if (!display || !display->HasPanoramicViewport() || display->mLogicalWidth <= static_cast<float>(BOARD_WIDTH))
+		return false;
+	return WidescreenBush::BushController::SupportsBackground(mBackground, HasFullPool());
+}
+
+bool Board::IsWidescreenBushActiveForRow(int theRow) const
+{
+	return IsWidescreenBushActive() && WidescreenBush::BushController::IsLandRow(mBackground, theRow);
+}
+
+bool Board::ShouldHideWidescreenBush() const
+{
+	if (!mApp)
+		return true;
+	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO)
+		return true;
+	if (mCutScene && mCutScene->mSeedChoosing)
+		return true;
+	if (mApp->mSeedChooserScreen && mApp->mSeedChooserScreen->mMouseVisible)
+		return true;
+	if (mShakeCounter <= 0 && std::abs(mX) > 2)
+		return true;
+	return false;
+}
+
+bool Board::IsWidescreenNonBushFadeActive() const
+{
+	if (!mApp || mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return false;
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
+		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
+		return false;
+	auto* display = mApp->mGLInterface.get();
+	if (!display || !display->HasPanoramicViewport() || display->mLogicalWidth <= static_cast<float>(BOARD_WIDTH))
+		return false;
+	return !WidescreenBush::BushController::SupportsBackground(mBackground, HasFullPool());
+}
+
+void Board::UpdateWidescreenBush()
+{
+	if (!IsWidescreenBushActive())
+		return;
+	mWidescreenBush.Configure(mBackground, HasFullPool());
+	const bool aHide = ShouldHideWidescreenBush();
+	mWidescreenBush.UpdateVisibility(0.01f, aHide);
+	mWidescreenBush.UpdateTimers(0.01f);
+
+	if (mApp->mGameScene != GameScenes::SCENE_PLAYING || aHide)
+		return;
+
+	for (Zombie* aZombie : mZombies)
+	{
+		if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
+			aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
+			continue;
+		if (!mWidescreenBush.IsRowActive(aZombie->mRow))
+			continue;
+		if (aZombie->mPosX >= 775.0f && aZombie->mPosX <= 825.0f)
+		{
+			const uint32_t aId = static_cast<uint32_t>(mZombies.DataArrayGetID(aZombie));
+			if (mWidescreenBush.mTriggeredZombies.insert(aId).second)
+			{
+				bool aPlaySound = false;
+				mWidescreenBush.TriggerRustle(aZombie->mRow, aPlaySound);
+				if (aPlaySound)
+				{
+					// Placeholder sound using FOLEY_GRASSSTEP; reserved for dedicated SOUND_BUSH_RUSTLE.
+					mApp->PlayFoley(FoleyType::FOLEY_GRASSSTEP);
+				}
+			}
+		}
+	}
+	if (mWidescreenBush.mTriggeredZombies.size() > 128)
+	{
+		std::erase_if(mWidescreenBush.mTriggeredZombies, [this](uint32_t id) {
+			Zombie* z = ZombieTryToGet(static_cast<ZombieID>(id));
+			return !z || z->IsDeadOrDying() || z->mPosX < 760.0f;
+		});
+	}
+}
+
+void Board::DrawWidescreenBush(Graphics* g)
+{
+	if (!IsWidescreenBushActive())
+		return;
+	mWidescreenBush.Configure(mBackground, HasFullPool());
+	if (ShouldHideWidescreenBush())
+	{
+		mWidescreenBush.mVisibilityAlpha = 0.0f;
+		return;
+	}
+	const float aViewportRightX = static_cast<float>(g->mClipRect.mX + g->mClipRect.mWidth) - g->mTransX;
+	mWidescreenBush.Draw(*mApp, g, aViewportRightX);
+}
+
 void Board::DrawFadeOut(Graphics* g)
 {
 	if (mBoardFadeOutCounter < 0 || IsSurvivalStageWithRepick())
@@ -13585,7 +13704,7 @@ void Board::DrawUIBottom(Graphics* g)
 	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING)
 		DrawShovel(g);
 	DrawCoopBattleHud(g);
-	if (!StageHasFog())
+	if (!StageHasFog() && !IsWidescreenBushActive())
 	{
 		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
@@ -15958,7 +16077,7 @@ void Board::DrawUITop(Graphics* g)
 		}
 	}
 
-	if (aShowingLocalLawn && StageHasFog())
+	if (aShowingLocalLawn && (StageHasFog() || IsWidescreenBushActive()))
 	{
 		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
