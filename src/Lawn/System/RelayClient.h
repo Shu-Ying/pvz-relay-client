@@ -235,7 +235,7 @@ public:
 	bool CoopOpeningStreamReady() const;
 	RelayCoop::PauseState CoopPause() const;
 	bool RequestCoopPause(bool paused);
-	bool SendCoopInput(std::string_view payload);
+	bool SendCoopInput(std::string_view payload, bool* limited = nullptr);
 	const std::optional<RelayCoop::DualHudState>& CoopHud() const;
 	void SetCoopCursor(RelayCoop::CursorState cursor);
 	const std::optional<RelayCoop::CursorState>& CoopPeerCursor() const;
@@ -306,6 +306,7 @@ public:
 	void RecordBattleAudio(uint8_t theCode);
 	void UpdateSpectatorAudio(LawnApp& theApp);
 	int SpectatorTarget() const;
+	bool TakeCoopViewUnavailable();
 	void AutoWatchTeammate(LawnApp& app);
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
