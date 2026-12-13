@@ -248,9 +248,9 @@ double Zombie::RelayFlagHealthBonus() const
 	const int aDifficulty = mApp->mRelay->GetRoom().difficulty;
 	const int aCompletedFlags = mFromWave / mBoard->GetNumWavesPerFlag();
 	if (aDifficulty == 2)
-		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.hardPerFlag", 0.03, 0.0, 1.0);
+		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.hardPerFlag", 0.06, 0.0, 1.0);
 	if (aDifficulty == 3)
-		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.extremePerFlag", 0.04, 0.0, 1.0);
+		return aCompletedFlags * ActiveGameConfig::Number("waves.flagHealthBonus.extremePerFlag", 0.08, 0.0, 1.0);
 	return 0.0;
 }
 
@@ -347,7 +347,7 @@ void Zombie::ApplyEnemyHexArrival()
 		else if (mExtraHelmHealth <= 0)
 		{
 			mExtraHelmType = HELMTYPE_PAIL;
-			mEnemyHexExtraMaxOverride = mExtraHelmHealth = 1100;
+			mEnemyHexExtraMaxOverride = mExtraHelmHealth = LayeredHelmHealth(HELMTYPE_PAIL);
 		}
 		else if (mShieldHealth > 0)
 			mShieldHealth = mShieldMaxHealth;
@@ -659,15 +659,15 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		break;
 
 	case ZombieType::ZOMBIE_YETI:
-		mBodyHealth = 1350;
+		mBodyHealth = 1500;
 		mPhaseCounter = RandRangeInt(1500, 2000);
 		mHasObject = true;
 		mZombieAttackRect = Rect(20, 0, 50, 115);
 		break;
 
 	case ZombieType::ZOMBIE_LADDER:
-		mBodyHealth = 500;
-		mShieldHealth = 500;
+		mBodyHealth = 600;
+		mShieldHealth = 650;
 		mShieldType = ShieldType::SHIELDTYPE_LADDER;
 		mCarriedLadders = ActiveGameConfig::Int("zombie_mechanics.ladder_count", 2, 1, 2);
 		mZombieAttackRect = Rect(10, 0, 50, 115);
@@ -714,6 +714,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	}
 
 	case ZombieType::ZOMBIE_FOOTBALL:
+		mBodyHealth = 450;
 		mZombieRect = Rect(50, 0, 57, 115);
 		ReanimShowPrefix("anim_hair", RENDER_GROUP_HIDDEN);
 		mHelmType = HelmType::HELMTYPE_FOOTBALL;
@@ -750,7 +751,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	}
 
 	case ZombieType::ZOMBIE_POLEVAULTER:
-		mBodyHealth = 500;
+		mBodyHealth = 550;
 		mAnimTicksPerFrame = 6;
 		mZombiePhase = ZombiePhase::PHASE_POLEVAULTER_PRE_VAULT;
 		mHasObject = true;
@@ -772,7 +773,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		break;
 
 	case ZombieType::ZOMBIE_DOLPHIN_RIDER:
-		mBodyHealth = 500;
+		mBodyHealth = 550;
 		mHasObject = mBoard && mBoard->mHasWaterwayMap;
 		mAnimTicksPerFrame = 6;
 		mZombiePhase = ZombiePhase::PHASE_DOLPHIN_WALKING;
@@ -791,7 +792,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	{
 		mWidth = 180;
 		mHeight = 180;
-		mBodyHealth = 3000;
+		mBodyHealth = 3800;
 		mAnimFrames = 24;
 		mAnimTicksPerFrame = 8;
 		mPosX = WIDE_BOARD_WIDTH + 45 + Rand(10);
@@ -825,14 +826,14 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		if (mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
 		{
 			aBodyReanim->SetImageOverride("anim_head1", IMAGE_REANIM_ZOMBIE_GARGANTUAR_HEAD_REDEYE);
-			mBodyHealth = 6000;
+			mBodyHealth = 7500;
 		}
 
 		break;
 	}
 
 	case ZombieType::ZOMBIE_ZAMBONI:
-		mBodyHealth = 1350;
+		mBodyHealth = 1650;
 		mAnimFrames = 2;
 		mAnimTicksPerFrame = 8;
 		mPosX = WIDE_BOARD_WIDTH + Rand(10);
@@ -844,7 +845,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		break;
 
 	case ZombieType::ZOMBIE_CATAPULT:
-		mBodyHealth = 850;
+		mBodyHealth = 1100;
 		mPosX = WIDE_BOARD_WIDTH + 25 + Rand(10);
 		mSummonCounter = 20;
 		if (IsOnBoard())
@@ -929,7 +930,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 			mPosX = WIDE_BOARD_WIDTH + 80;
 			mZombieRect = Rect(-50, 0, 275, 115);
 			mHelmType = HelmType::HELMTYPE_BOBSLED;
-			mHelmHealth = 300;
+			mHelmHealth = 350;
 			mAltitude = -10.0f;
 		}
 
@@ -975,7 +976,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		mZombiePhase = ZombiePhase::PHASE_POGO_BOUNCING;
 		mPhaseCounter = Rand(POGO_BOUNCE_TIME) + 1;
 		mHasObject = true;
-		mBodyHealth = 500;
+		mBodyHealth = 550;
 		mZombieAttackRect = Rect(10, 0, 30, 115);
 		PlayZombieReanim("anim_pogo", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 40.0f);
 		mApp->ReanimationGet(mBodyReanimID)->mAnimTime = 1.0f;
@@ -1033,7 +1034,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 			mPhaseCounter = 300 + Rand(12);
 			PlayZombieReanim("anim_moonwalk", ReanimLoopType::REANIM_LOOP, 0, 24.0f);
 		}
-		mBodyHealth = 500;
+		mBodyHealth = 550;
 		mVariant = false;
 		break;
 
@@ -1123,7 +1124,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		PvzpScaleRotateTransformMatrix(aAttachEffect->mOffset, 50.0f, 0.0f, 0.2f, -0.8f, 0.8f);
 
 		mHelmType = HelmType::HELMTYPE_WALLNUT;
-		mHelmHealth = 1100;
+		mHelmHealth = 1300;
 		mVariant = false;
 		break;
 	}
@@ -1145,7 +1146,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		PvzpScaleRotateTransformMatrix(aAttachEffect->mOffset, 37.0f, 0.0f, 0.2f, -0.8f, 0.8f);
 
 		mHelmType = HelmType::HELMTYPE_TALLNUT;
-		mHelmHealth = 2200;
+		mHelmHealth = 2600;
 		mVariant = false;
 		mPosX += 30.0f;
 		break;
@@ -1168,7 +1169,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		PvzpScaleRotateTransformMatrix(aAttachEffect->mOffset, 55.0f, -5.0f, 0.2f, -1.0f, 1.0f);
 
 		mVariant = false;
-		mBodyHealth = 500;
+		mBodyHealth = 550;
 		int aDistance = 275 + Rand(175);
 		mPhaseCounter = static_cast<int>(aDistance / mVelX) * ZOMBIE_LIMP_SPEED_FACTOR;
 		break;
@@ -7428,9 +7429,9 @@ int Zombie::LayeredHelmHealth(HelmType theType)
 {
 	switch (theType)
 	{
-	case HELMTYPE_TRAFFIC_CONE: return ActiveGameConfig::Int("armor.helm.1", 370, 1, 8000);
-	case HELMTYPE_PAIL: return ActiveGameConfig::Int("armor.helm.2", 1100, 1, 8000);
-	case HELMTYPE_FOOTBALL: return ActiveGameConfig::Int("armor.helm.3", 1400, 1, 8000);
+	case HELMTYPE_TRAFFIC_CONE: return ActiveGameConfig::Int("armor.helm.1", 420, 1, 8000);
+	case HELMTYPE_PAIL: return ActiveGameConfig::Int("armor.helm.2", 1300, 1, 8000);
+	case HELMTYPE_FOOTBALL: return ActiveGameConfig::Int("armor.helm.3", 1700, 1, 8000);
 	default: return 0;
 	}
 }
@@ -7439,8 +7440,8 @@ int Zombie::LayeredShieldHealth(ShieldType theType)
 {
 	switch (theType)
 	{
-	case SHIELDTYPE_DOOR: return ActiveGameConfig::Int("armor.shield.1", 1100, 1, 8000);
-	case SHIELDTYPE_NEWSPAPER: return ActiveGameConfig::Int("armor.shield.2", 150, 1, 8000);
+	case SHIELDTYPE_DOOR: return ActiveGameConfig::Int("armor.shield.1", 1300, 1, 8000);
+	case SHIELDTYPE_NEWSPAPER: return ActiveGameConfig::Int("armor.shield.2", 180, 1, 8000);
 	default: return 0;
 	}
 }

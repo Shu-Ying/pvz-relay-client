@@ -176,6 +176,7 @@ void CoopFrameDecoder::Reset(uint64_t boardEpoch)
 	++mResetGen;
 	mEpoch = boardEpoch;
 	mPending.reset();
+	mOlder.reset();
 	mPrev.reset();
 	mCurr.reset();
 	mPendingAudio.clear();
@@ -183,21 +184,22 @@ void CoopFrameDecoder::Reset(uint64_t boardEpoch)
 	mDecodeSamplesUs.Clear();
 	mReceivedCount = 0;
 	mStatsSinceMs = 0;
-	mIntervalEwmaMs = 45.0;
-	mJitterEwmaMs = 6.0;
+	mClock = {};
 }
 
 bool CoopFrameDecoder::GetRenderFrames(
 	std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
 	std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
-	double& outAdaptiveDelayMs) const
+	double& outAdaptiveDelayMs, uint64_t renderNowMs) const
 {
 	std::lock_guard lock(mMutex);
 	if (!mCurr)
 		return false;
-	outPrev = mPrev;
-	outCurr = mCurr;
-	outAdaptiveDelayMs = std::clamp(mIntervalEwmaMs + mJitterEwmaMs * 1.5, 16.0, 95.0);
+	outAdaptiveDelayMs = mClock.Delay();
+	// Input freshness and audio always query the newest decoded frame.
+	const bool earlier = renderNowMs && mOlder && mPrev && mClock.EarlierPair(static_cast<double>(renderNowMs), mPrev->playbackMs);
+	outPrev = earlier ? mOlder : mPrev;
+	outCurr = earlier ? mPrev : mCurr;
 	return true;
 }
 
@@ -260,30 +262,33 @@ void CoopFrameDecoder::WorkerLoop()
 		if (result != RelaySpectatorView::DecodeResult::Success)
 			continue;
 
-		auto sharedDecoded = std::make_shared<const RelaySpectatorView::CoopFrame>(std::move(decoded));
-
 		std::lock_guard lock(mMutex);
-		if (resetGen != mResetGen || (mEpoch != 0 && sharedDecoded->boardEpoch != mEpoch))
+		if (resetGen != mResetGen || (mEpoch != 0 && decoded.boardEpoch != mEpoch))
 			continue;
+		const bool sameBoard = mCurr && mCurr->boardEpoch == decoded.boardEpoch;
+		if (sameBoard && decoded.frameSeq <= mCurr->frameSeq)
+			continue;
+		const auto gap = sameBoard ? decoded.receivedAtMs - mCurr->receivedAtMs : 0;
+		if (!sameBoard || gap > 250 || mCurr->background != decoded.background ||
+			mCurr->intro.has_value() != decoded.intro.has_value())
+		{
+			mOlder.reset();
+			mPrev.reset();
+			mCurr.reset();
+			mClock = {};
+			mPendingAudio.clear();
+			decoded.playbackMs = static_cast<double>(decoded.receivedAtMs);
+		}
+		else
+		{
+			decoded.playbackMs = mClock.Advance(mCurr->playbackMs, static_cast<double>(decoded.receivedAtMs),
+				static_cast<double>(gap), decoded.hostTick - mCurr->hostTick, decoded.frameSeq - mCurr->frameSeq);
+		}
+		auto sharedDecoded = std::make_shared<const RelaySpectatorView::CoopFrame>(std::move(decoded));
 		if (mStatsSinceMs == 0)
 			mStatsSinceMs = packet.receivedAtMs;
 		++mReceivedCount;
 		mDecodeSamplesUs.Add(decodeUs);
-
-		if (mCurr && mCurr->boardEpoch == sharedDecoded->boardEpoch &&
-			sharedDecoded->receivedAtMs > mCurr->receivedAtMs)
-		{
-			const double dt = static_cast<double>(sharedDecoded->receivedAtMs - mCurr->receivedAtMs);
-			const double clampedDt = std::clamp(dt, 8.0, 150.0);
-			const double diff = std::abs(clampedDt - mIntervalEwmaMs);
-			mIntervalEwmaMs = mIntervalEwmaMs * 0.8 + clampedDt * 0.2;
-			mJitterEwmaMs = mJitterEwmaMs * 0.8 + diff * 0.2;
-		}
-		else if (!mCurr || mCurr->boardEpoch != sharedDecoded->boardEpoch)
-		{
-			mPrev.reset();
-			mPendingAudio.clear();
-		}
 
 		mQueuedAudio.ResetIfEpochChanged(sharedDecoded->boardEpoch);
 		for (const auto& ev : sharedDecoded->audio)
@@ -292,10 +297,8 @@ void CoopFrameDecoder::WorkerLoop()
 		if (mPendingAudio.size() > 64)
 			mPendingAudio.erase(mPendingAudio.begin(), mPendingAudio.begin() + (mPendingAudio.size() - 64));
 
-		if (mCurr && mCurr->boardEpoch == sharedDecoded->boardEpoch)
-			mPrev = mCurr;
-		else
-			mPrev.reset();
+		mOlder = std::move(mPrev);
+		mPrev = std::move(mCurr);
 		mCurr = std::move(sharedDecoded);
 	}
 }

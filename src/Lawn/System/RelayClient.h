@@ -247,13 +247,13 @@ public:
 	};
 	std::optional<CoopInputReceipt> TakeCoopInputReceipt();
 	void RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, int64_t amount);
-	bool RecordCoopPartnerCoins(int amount, bool shared);
+	bool RecordCoopPartnerCoins(int amount);
 	bool SendCoopFrame(std::string_view frame);
 	std::string TakeCoopFrame();
 	bool CoopDecodedFrames(
 		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
 		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
-		double& outAdaptiveDelayMs) const;
+		double& outAdaptiveDelayMs, uint64_t renderNowMs = 0) const;
 	CoopPerfSnapshot CoopPerfStats() const;
 	void RecordCoopDrawTimeUs(uint64_t drawUs);
 	void RecordCoopHotspotAttempt(bool hit);

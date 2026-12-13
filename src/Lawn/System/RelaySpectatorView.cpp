@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -83,7 +84,8 @@ static_assert(CoopLoopCodeBase + (1u << std::size(CoopLoopedFoley)) <= 256);
 enum class Kind : uint8_t
 {
     Animation, Sprite, PlantCel, SquishedPlant, Mower, Meter, DualMeter, ShockIcon,
-    DeathMark, FreeCard, PeaShockwave, ReflectedProjectile, RetiredReflectedFrost, BlastParticle, IceLance
+    DeathMark, FreeCard, PeaShockwave, ReflectedProjectile, RetiredReflectedFrost, BlastParticle, IceLance,
+    HudHover
 };
 // Exclude the garden, menu and credits from battle snapshots.
 constexpr bool IsBattleParticle(unsigned type)
@@ -209,11 +211,22 @@ struct Drawable
     ZombieHelmVisual helms;
     std::vector<uint8_t> groups;
     std::vector<std::pair<uint8_t, uint8_t>> overrides;
+    Rect hoverHitRect;
+    Rect hoverFrameRect;
+    int16_t hoverTopSlotY = 0;
+    std::vector<BattleHud::HoverRow> hoverRows;
 };
 
 constexpr uint32_t DefeatZombieEntityClass = 0x60000000u;
 
-float PanoramaItemOpacity(const Drawable& item, bool intro)
+struct DrawPose
+{
+    float x, y;
+    uint16_t phase;
+    DrawPose(const Drawable& item) : x(item.x), y(item.y), phase(item.phase) {}
+};
+
+float PanoramaItemOpacity(const Drawable& item, bool intro, DrawPose pose)
 {
     if (item.kind == Kind::BlastParticle)
         return 1.0f;
@@ -221,9 +234,9 @@ float PanoramaItemOpacity(const Drawable& item, bool intro)
     if (entityClass == 0x50000000u || item.kind == Kind::ReflectedProjectile || item.kind == Kind::IceLance ||
         (item.kind == Kind::Sprite && (item.type <= static_cast<uint8_t>(Sprite::Butter) ||
             item.type == static_cast<uint8_t>(Sprite::ProjectileShadow))))
-        return GLInterface::ProjectileEdgeOpacity(item.x);
+        return GLInterface::ProjectileEdgeOpacity(pose.x);
     if (!intro && (entityClass == 0x20000000u || (entityClass == 0 && !item.aboveLightning)))
-        return GLInterface::StreetOpacity(item.x);
+        return GLInterface::StreetOpacity(pose.x);
     return 1.0f;
 }
 
@@ -919,6 +932,30 @@ void WriteDrawable(Writer& writer, const Drawable& item)
             writer.Word(item.particleSource.mHeight);
             writer.Byte((item.particleImage << 1) | (item.particleExtraAdditive ? 1 : 0));
         }
+        else if (item.kind == Kind::HudHover)
+        {
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverHitRect.mX, -1000, 2000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverHitRect.mY, -1000, 2000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverHitRect.mWidth, 0, 1000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverHitRect.mHeight, 0, 1000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverFrameRect.mX, -1000, 2000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverFrameRect.mY, -1000, 2000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverFrameRect.mWidth, 0, 1000)));
+            writer.Word(static_cast<uint16_t>(std::clamp(item.hoverFrameRect.mHeight, 0, 1000)));
+            writer.Word(static_cast<uint16_t>(std::clamp<int>(item.hoverTopSlotY, -1000, 2000)));
+            const size_t rowCount = std::min<size_t>(item.hoverRows.size(), 8);
+            writer.Byte(static_cast<unsigned>(rowCount));
+            for (size_t i = 0; i < rowCount; ++i)
+            {
+                const auto& row = item.hoverRows[i];
+                writer.Byte(row.swatch.mRed);
+                writer.Byte(row.swatch.mGreen);
+                writer.Byte(row.swatch.mBlue);
+                const size_t len = std::min<size_t>(row.text.size(), 24);
+                writer.Byte(static_cast<unsigned>(len));
+                writer.bytes.append(row.text.data(), len);
+            }
+        }
     }
     writer.Byte(item.tint.mRed);
     writer.Byte(item.tint.mGreen);
@@ -1112,6 +1149,38 @@ bool ReadDrawable(Reader& reader, Drawable& item, bool coopIntro = false)
         item.particleExtraAdditive = (flags & 1) != 0;
         break;
     }
+    case Kind::HudHover:
+    {
+        item.cel = reader.Byte(); // bit 0: isPlantCell
+        const int hx = static_cast<int16_t>(reader.Word());
+        const int hy = static_cast<int16_t>(reader.Word());
+        const int hw = reader.Word();
+        const int hh = reader.Word();
+        const int fx = static_cast<int16_t>(reader.Word());
+        const int fy = static_cast<int16_t>(reader.Word());
+        const int fw = reader.Word();
+        const int fh = reader.Word();
+        item.hoverHitRect = Rect(hx, hy, hw, hh);
+        item.hoverFrameRect = Rect(fx, fy, fw, fh);
+        item.hoverTopSlotY = static_cast<int16_t>(reader.Word());
+        const size_t rowCount = reader.Byte();
+        if (!reader.valid || rowCount > 8)
+            return false;
+        item.hoverRows.reserve(rowCount);
+        for (size_t i = 0; i < rowCount; ++i)
+        {
+            const int r = reader.Byte();
+            const int g = reader.Byte();
+            const int b = reader.Byte();
+            const size_t len = reader.Byte();
+            if (!reader.valid || len > 24 || reader.remaining.size() < len)
+                return false;
+            std::string text(reader.remaining.data(), len);
+            reader.remaining.remove_prefix(len);
+            item.hoverRows.push_back({Color(r, g, b), std::move(text)});
+        }
+        break;
+    }
     default:
         return false;
     }
@@ -1130,6 +1199,24 @@ struct CaptureList
     std::vector<Drawable> meters;
     bool coopIntro = false;
     bool includeBobsled = false;
+    bool coop = false;
+    int hoverX = -1, hoverY = -1;
+    struct HoverSlot { size_t index = 0; int score = INT_MAX; };
+    std::array<HoverSlot, 2> nearest{};
+
+    // Keep a real hit ahead of tolerance-only candidates. Ordinary spectators keep all rows.
+    bool WantsHover(const Rect& hit, const Rect& frame, int top) const
+    {
+        if (!coop)
+            return true;
+        if (hoverX < 0 || hoverY < 0)
+            return false;
+        const auto near = [&](int x, int y, int right, int bottom) {
+            return hoverX >= x - 24 && hoverX < right + 24 && hoverY >= y - 24 && hoverY < bottom + 24;
+        };
+        return near(hit.mX, hit.mY, hit.mX + hit.mWidth, hit.mY + hit.mHeight) ||
+            near(frame.mX, top, frame.mX + frame.mWidth, frame.mY + frame.mHeight);
+    }
 
     void Add(Drawable item)
     {
@@ -1192,6 +1279,42 @@ struct CaptureList
         item.b = static_cast<float>(std::clamp(f1, 1, MeterWidth));
         item.x = static_cast<float>(x);
         item.y = static_cast<float>(y);
+        meters.push_back(std::move(item));
+    }
+
+    void AddHudHover(bool isPlantCell, const Rect& hitRect, const Rect& frameRect, int topSlotY,
+        std::vector<BattleHud::HoverRow> rows)
+    {
+        if (meters.size() >= MaxDrawables || rows.empty())
+            return;
+        Drawable item;
+        item.order = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, isPlantCell ? 1 : 2);
+        item.kind = Kind::HudHover;
+        item.cel = isPlantCell ? 1 : 0;
+        item.x = static_cast<float>(frameRect.mX + frameRect.mWidth / 2);
+        item.y = static_cast<float>(frameRect.mY);
+        item.hoverHitRect = hitRect;
+        item.hoverFrameRect = frameRect;
+        item.hoverTopSlotY = static_cast<int16_t>(topSlotY);
+        item.hoverRows = std::move(rows);
+        if (coop)
+        {
+            const Rect bar(frameRect.mX, topSlotY, frameRect.mWidth, frameRect.mY + frameRect.mHeight - topSlotY);
+            const int dx = hoverX - (hitRect.mX + hitRect.mWidth / 2);
+            const int dy = hoverY - (hitRect.mY + hitRect.mHeight / 2);
+            const int score = dx * dx + dy * dy +
+                (hitRect.Contains(hoverX, hoverY) || bar.Contains(hoverX, hoverY) ? 0 : 2'000'000);
+            auto& worst = nearest[0].score >= nearest[1].score ? nearest[0] : nearest[1];
+            if (score > worst.score)
+                return;
+            if (worst.score != INT_MAX)
+            {
+                meters[worst.index] = std::move(item);
+                worst.score = score;
+                return;
+            }
+            worst = {meters.size(), score};
+        }
         meters.push_back(std::move(item));
     }
 
@@ -1417,17 +1540,34 @@ void CapturePlantMeters(CaptureList& list)
                 TrackTint(style, cell.full && !cell.elementCount, bar.height));
             y += bar.height + 1;
         }
-        if (!cell.elementCount || list.meters.size() >= MaxDrawables)
+        if (cell.elementCount && list.meters.size() < MaxDrawables)
+        {
+            const auto& first = cell.elements[0];
+            const auto& second = cell.elements[1];
+            const auto type = ZombieStatusMeter::ElementKindToMeter(first.type);
+            if (cell.elementCount == 2)
+                list.AddDualMeter(type, MeterFill(first.ratio), ZombieStatusMeter::ElementKindToMeter(second.type),
+                    MeterFill(second.ratio), x, cell.frame.mY - 6);
+            else
+                list.AddMeter(type, x, cell.frame.mY - 6, MeterFill(first.ratio));
+            list.meters.back().tint = TrackTint(Track::Elements, 42);
+        }
+
+        const int topSlotY = cell.elementCount > 0 ? (cell.frame.mY - 7) : cell.frame.mY;
+        if (!list.WantsHover(cell.bounds, cell.frame, topSlotY))
             continue;
-        const auto& first = cell.elements[0];
-        const auto& second = cell.elements[1];
-        const auto type = ZombieStatusMeter::ElementKindToMeter(first.type);
-        if (cell.elementCount == 2)
-            list.AddDualMeter(type, MeterFill(first.ratio), ZombieStatusMeter::ElementKindToMeter(second.type),
-                MeterFill(second.ratio), x, cell.frame.mY - 6);
-        else
-            list.AddMeter(type, x, cell.frame.mY - 6, MeterFill(first.ratio));
-        list.meters.back().tint = TrackTint(Track::Elements, 42);
+        std::vector<BattleHud::HoverRow> rows;
+        if (cell.pumpkin)
+            rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(cell.pumpkin->mPlantHealth)});
+        else if (cell.main && cell.main->mArmorHealth > 0)
+            rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(cell.main->mArmorHealth)});
+        if (cell.main)
+            rows.push_back({BattleHud::COLOR_PLANT_HP_HIGH, std::to_string(cell.main->mPlantHealth)});
+        if (cell.carrier && (!cell.main || cell.carrier->mPlantHealth < cell.carrier->mPlantMaxHealth))
+            rows.push_back({BattleHud::COLOR_CARRIER_WARN, std::to_string(cell.carrier->mPlantHealth)});
+        for (int i = 0; i < cell.elementCount; ++i)
+            rows.push_back({BattleHud::ElementColor(cell.elements[i].type), std::to_string(cell.elements[i].percent) + "%"});
+        list.AddHudHover(true, cell.bounds, cell.frame, topSlotY, std::move(rows));
     }
 }
 
@@ -1635,7 +1775,9 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
             list.AddSprite(zombie.mRenderOrder + 1, Sprite::Star, x + knockbackOffset, y, Zombie::PlantStunStarScale);
     }
 
-    if (!carried && zombie.mZombieType != ZOMBIE_BOSS && !zombie.IsDeadOrDying() && zombie.IsOnBoard())
+    if (!carried && zombie.mZombieType != ZOMBIE_BOSS && !zombie.IsDeadOrDying() && zombie.IsOnBoard() &&
+        !(board.IsWidescreenBushActiveForRow(zombie.mRow) && zombie.mPosX > WidescreenBush::kHudSuppressX) &&
+        zombie.GetWidescreenSpawnFadeAlpha() >= 180)
     {
         Rect bounds = zombie.GetZombieRect();
         bounds.mX += static_cast<int>(std::lround(knockbackOffset));
@@ -1653,13 +1795,19 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
             const int execute = zombie.mDeathMarks || board.mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE)
                 ? zombie.FinalExecutionThresholdPercent() : 0;
             int top = barY - 1;
+            const int innerW = large ? 48 : 44;
+            const int frameBottomY = top + 5;
             list.AddMeter(Meter::Health, centerX, top, MeterFill(float(zombie.mBodyHealth) / zombie.mBodyMaxHealth),
                 tint(Track::Body, execute));
             std::array<int, 3> layers{};
+            std::array<int, 3> layerHps{};
             int count = 0;
             const auto layer = [&](int hp, int maxHp) {
                 if (hp > 0 && maxHp > 0)
+                {
+                    layerHps[count] = hp;
                     layers[count++] = MeterFill(float(hp) / maxHp);
+                }
             };
             layer(zombie.mHelmHealth, zombie.mHelmMaxHealth);
             if (zombie.mExtraHelmHealth > 0)
@@ -1667,7 +1815,8 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
             layer(zombie.mFlyingHealth, zombie.mFlyingMaxHealth);
             if (count)
                 list.AddMeter(Meter::Armor, centerX, top -= 4, layers[0], tint(Track::Helmet, layers[1], layers[2]));
-            if (zombie.mShieldHealth > 0 && zombie.mShieldMaxHealth > 0)
+            const bool hasShield = zombie.mShieldHealth > 0 && zombie.mShieldMaxHealth > 0;
+            if (hasShield)
                 list.AddMeter(Meter::Armor, centerX, top -= 4, MeterFill(float(zombie.mShieldHealth) / zombie.mShieldMaxHealth),
                     tint(Track::Shield));
             std::array<BattleHud::ElementReadout, 2> elements{};
@@ -1680,7 +1829,31 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
                 else
                     list.AddDualMeter(type, MeterFill(elements[0].ratio), ZombieStatusMeter::ElementKindToMeter(elements[1].type),
                         MeterFill(elements[1].ratio), centerX, top - 7);
-                list.meters.back().tint = TrackTint(Track::Elements, large ? 48 : 44);
+                list.meters.back().tint = TrackTint(Track::Elements, innerW);
+            }
+
+            const Rect frameRect(centerX - innerW / 2 - 1, top - 1, innerW + 2, frameBottomY - (top - 1));
+            const int topSlotY = n > 0 ? (top - 8) : frameRect.mY;
+            if (list.WantsHover(bounds, frameRect, topSlotY))
+            {
+                std::vector<BattleHud::HoverRow> rows;
+                if (hasShield)
+                    rows.push_back({BattleHud::COLOR_ARMOR_T2, std::to_string(zombie.mShieldHealth)});
+                if (count > 0)
+                {
+                    std::string t1Text;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        if (i > 0)
+                            t1Text += '+';
+                        t1Text += std::to_string(layerHps[i]);
+                    }
+                    rows.push_back({BattleHud::COLOR_ARMOR_T1, std::move(t1Text)});
+                }
+                rows.push_back({BattleHud::COLOR_ZOMBIE_HP, std::to_string(zombie.mBodyHealth)});
+                for (int i = 0; i < n; ++i)
+                    rows.push_back({BattleHud::ElementColor(elements[i].type), std::to_string(elements[i].percent) + "%"});
+                list.AddHudHover(false, bounds, frameRect, topSlotY, std::move(rows));
             }
         }
         if (zombie.mElementReactions.mShockedVulnTimer > 0 && Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Intersects(bounds))
@@ -1736,13 +1909,13 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
     }
 }
 
-void CaptureProjectile(CaptureList& list, Projectile& projectile)
+void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShadow = false)
 {
     const int type = projectile.mProjectileType;
     if (type < 0 || type >= NUM_PROJECTILES)
         return;
 
-    if (type != PROJECTILE_PUFF)
+    if (type != PROJECTILE_PUFF && (!skipShadow || projectile.mMotionType == MOTION_LOBBED || projectile.IsIceLance()))
     {
         const bool lobbed = projectile.mMotionType == MOTION_LOBBED;
         const float altitude = std::clamp(-projectile.mPosZ, 0.0f, 200.0f);
@@ -1943,7 +2116,7 @@ Image* BattleSpriteImage(Sprite sprite)
     return nullptr;
 }
 
-void CaptureBattleParticles(CaptureList& list)
+void CaptureBattleParticles(CaptureList& list, size_t budget = 320)
 {
     auto& app = *list.board.mApp;
     auto& holder = *app.mEffectSystem->mParticleHolder;
@@ -1951,6 +2124,8 @@ void CaptureBattleParticles(CaptureList& list)
     // Sample across simultaneous bursts before spending the budget on dense emitters.
     struct Sample { Drawable item; unsigned rank; };
     std::vector<Sample> samples;
+    const bool pressured = budget < 320;
+    size_t ordinary = 0;
     for (auto* system : holder.mParticleSystems)
     {
         const auto effect = system->mEffectType;
@@ -1967,7 +2142,17 @@ void CaptureBattleParticles(CaptureList& list)
         const auto& definition = *system->mParticleDef;
         const std::span emitters(definition.mEmitterDefs, static_cast<size_t>(definition.mEmitterDefCount));
         const unsigned first = static_cast<unsigned>(samples.size());
+        if (pressured && samples.size() >= budget * 2)
+            break;
         int systemBudget = ambient ? 12 : 80;
+        if (pressured)
+        {
+            if (!impact && ordinary >= budget)
+                continue;
+            const auto remaining = impact ? budget * 2 - samples.size() :
+                std::min(budget - ordinary, budget * 2 - samples.size());
+            systemBudget = std::min<int>(impact ? 32 : ambient ? 4 : 8, static_cast<int>(remaining));
+        }
         for (auto* emitterNode = system->mEmitterList.mHead; emitterNode && systemBudget > 0; emitterNode = emitterNode->mNext)
         {
             auto* emitter = holder.mEmitters.DataArrayTryToGet(static_cast<unsigned>(emitterNode->mValue));
@@ -2028,13 +2213,14 @@ void CaptureBattleParticles(CaptureList& list)
                 item.particleSource = sourceRect;
                 item.particleExtraAdditive = sourceEmitter->mExtraAdditiveDrawOverride;
                 const unsigned rank = (ambient ? 256u : 0u) + index + emitterSample++ * (impact ? 1u : 3u);
-                samples.push_back({std::move(item), rank});
+                samples.push_back({std::move(item), rank + (pressured && !impact ? 128u : 0u)});
+                if (!impact)
+                    ++ordinary;
                 --systemBudget;
             }
         }
     }
 
-    constexpr size_t budget = 320;
     if (samples.size() > budget)
     {
         // Sort indices only. Preserve the original layering of the selected particles.
@@ -2087,17 +2273,17 @@ void DrawBlastParticle(Graphics* graphics, const Drawable& item)
     }
 }
 
-void DrawSprite(Graphics* graphics, const Drawable& item)
+void DrawSprite(Graphics* graphics, const Drawable& item, DrawPose pose)
 {
     if (item.type == static_cast<uint8_t>(Sprite::Vase))
     {
         SexyTransform2D matrix;
         matrix.m00 = item.a;
         matrix.m01 = item.b;
-        matrix.m02 = item.x;
+        matrix.m02 = pose.x;
         matrix.m10 = item.c;
         matrix.m11 = item.d;
-        matrix.m12 = item.y;
+        matrix.m12 = pose.y;
         if (item.clipBottom != std::numeric_limits<int16_t>::max())
             graphics->ClipRect(0, 0, BOARD_WIDTH, item.clipBottom);
         Zombie::DrawBlindBoxVase(graphics, matrix, item.tint, item.additive);
@@ -2111,7 +2297,7 @@ void DrawSprite(Graphics* graphics, const Drawable& item)
     if (item.type == static_cast<uint8_t>(Sprite::DroppedVase))
     {
         if (image->mNumRows > 1)
-            graphics->DrawImageCel(image, FloatRoundToInt(item.x), FloatRoundToInt(item.y),
+            graphics->DrawImageCel(image, FloatRoundToInt(pose.x), FloatRoundToInt(pose.y),
                 std::min<int>(item.cel, image->mNumCols - 1), 1);
         return;
     }
@@ -2119,18 +2305,18 @@ void DrawSprite(Graphics* graphics, const Drawable& item)
     {
         graphics->SetColorizeImages(true);
         graphics->SetColor(item.tint);
-        graphics->DrawImageF(image, item.x, item.y);
+        graphics->DrawImageF(image, pose.x, pose.y);
         if (item.cel > 0) // The sled uses one image per damage stage. This byte carries the hit flash.
         {
             graphics->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
             graphics->SetColor(Color(item.cel, item.cel, item.cel, 255));
-            graphics->DrawImageF(image, item.x, item.y);
+            graphics->DrawImageF(image, pose.x, pose.y);
         }
         return;
     }
     if (item.type == static_cast<uint8_t>(Sprite::IceBack) || item.type == static_cast<uint8_t>(Sprite::IceFront))
     {
-        PvzpDrawImageScaledF(graphics, image, item.x, item.y, item.a, item.b);
+        PvzpDrawImageScaledF(graphics, image, pose.x, pose.y, item.a, item.b);
         return;
     }
     const int width = image->GetCelWidth();
@@ -2142,25 +2328,25 @@ void DrawSprite(Graphics* graphics, const Drawable& item)
     {
         SexyTransform2D transform;
         const float scaleX = item.b < 0.0f ? -item.a : item.a;
-        PvzpScaleRotateTransformMatrix(transform, item.x + width * 0.5f, item.y + height * 0.5f, 0.0f, scaleX, item.a);
+        PvzpScaleRotateTransformMatrix(transform, pose.x + width * 0.5f, pose.y + height * 0.5f, 0.0f, scaleX, item.a);
         graphics->DrawImageMatrix(image, transform, rect);
         return;
     }
     if (item.a == 1.0f && item.b == 1.0f && item.c == 0.0f)
     {
-        graphics->DrawImageF(image, item.x, item.y, rect);
+        graphics->DrawImageF(image, pose.x, pose.y, rect);
         return;
     }
     if (item.a == 0.0f || item.b == 0.0f)
         return;
     SexyTransform2D transform;
-    PvzpScaleRotateTransformMatrix(transform, item.x + width * 0.5f, item.y + height * 0.5f, item.c, item.a, item.b);
+    PvzpScaleRotateTransformMatrix(transform, pose.x + width * 0.5f, pose.y + height * 0.5f, item.c, item.a, item.b);
     graphics->DrawImageMatrix(image, transform, rect);
 }
 
-void DrawIceLance(Graphics* graphics, const Drawable& item)
+void DrawIceLance(Graphics* graphics, DrawPose pose)
 {
-    graphics->Translate(FloatRoundToInt(item.x), FloatRoundToInt(item.y));
+    graphics->Translate(FloatRoundToInt(pose.x), FloatRoundToInt(pose.y));
     Projectile::DrawIceLance(graphics);
 }
 
@@ -2174,7 +2360,7 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
             Board::DrawFriendlyIce(graphics, row.segments, row.groundY, roof);
 }
 
-void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
+void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
 {
     const auto& definition = *anim.mDefinition;
     const auto trackCount = static_cast<int>(item.groups.size());
@@ -2183,7 +2369,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
         frameEnd > definition.mTracks.tracks[0].mTransforms.count)
         return;
 
-    anim.mAnimTime = item.phase / 65535.0f;
+    anim.mAnimTime = pose.phase / 65535.0f;
     anim.mFrameStart = item.frameStart;
     anim.mFrameCount = item.frameCount;
     anim.mLoopType = static_cast<ReanimLoopType>(item.loop);
@@ -2193,10 +2379,10 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
     anim.mExtraAdditiveColor = item.additive;
     anim.mOverlayMatrix.m00 = item.a;
     anim.mOverlayMatrix.m01 = item.b;
-    anim.mOverlayMatrix.m02 = item.x;
+    anim.mOverlayMatrix.m02 = pose.x;
     anim.mOverlayMatrix.m10 = item.c;
     anim.mOverlayMatrix.m11 = item.d;
-    anim.mOverlayMatrix.m12 = item.y;
+    anim.mOverlayMatrix.m12 = pose.y;
     unsigned visibleGroups = 0;
     for (int index = 0; index < trackCount; ++index)
     {
@@ -2235,7 +2421,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim)
         }
 }
 
-void DrawDropCard(Graphics* graphics, const Drawable& item, bool fullPool)
+void DrawDropCard(Graphics* graphics, const Drawable& item, bool fullPool, DrawPose pose)
 {
     const auto seed = static_cast<SeedType>(item.type);
     const auto imitater = seed == SEED_IMITATER && item.tint.mRed < SEED_IMITATER
@@ -2245,7 +2431,7 @@ void DrawDropCard(Graphics* graphics, const Drawable& item, bool fullPool)
     const bool freePoolDrop = fullPool && item.tint.mGreen == 255;
     graphics->SetColor(Color::White);
     graphics->SetColorizeImages(false);
-    DrawSeedPacket(graphics, item.x, item.y, seed, imitater, 0.0f, item.cel,
+    DrawSeedPacket(graphics, pose.x, pose.y, seed, imitater, 0.0f, item.cel,
         freePoolDrop, false, 0, 0, false, freePoolDrop);
 }
 
@@ -2856,6 +3042,8 @@ struct RendererCache
 {
     std::array<std::unique_ptr<Reanimation>, NUM_REANIMS> animations;
     Board::DriftwoodArt driftwoodArt;
+    WidescreenBush::BushController widescreenBush;
+    uint64_t lastBushTickMs = 0;
 
     Reanimation* Get(uint8_t type)
     {
@@ -2875,10 +3063,122 @@ struct RendererCache
         for (auto& anim : animations)
             anim.reset();
         driftwoodArt = {};
+        widescreenBush.Reset();
+        lastBushTickMs = 0;
     }
 };
 
 RendererCache gRendererCache;
+
+void DrawRemoteWidescreenBush(
+    LawnApp& app,
+    Graphics& lawn,
+    BackgroundType scene,
+    bool fullPool,
+    const std::vector<Drawable>& items,
+    bool panoramic,
+    bool hideBush)
+{
+    if (!panoramic || !app.mClientSettings.mEnableWidescreenBush)
+        return;
+    if (!WidescreenBush::BushController::SupportsBackground(scene, fullPool))
+        return;
+
+    auto& bush = gRendererCache.widescreenBush;
+    bush.Configure(scene, fullPool);
+
+    const uint64_t nowMs = SDL_GetTicks();
+    float dt = 0.016f;
+    if (gRendererCache.lastBushTickMs != 0 && nowMs >= gRendererCache.lastBushTickMs)
+        dt = std::clamp(static_cast<float>(nowMs - gRendererCache.lastBushTickMs) / 1000.0f, 0.0f, 0.05f);
+    gRendererCache.lastBushTickMs = nowMs;
+
+    bush.UpdateVisibility(dt, hideBush);
+    bush.UpdateTimers(dt);
+    if (hideBush)
+        return;
+
+    for (const auto& item : items)
+    {
+        if ((item.entityId & 0xF0000000u) != 0x20000000u)
+            continue;
+        if (item.x < 775.0f || item.x > 825.0f)
+            continue;
+        const int row = std::clamp(static_cast<int>((item.y - static_cast<float>(LAWN_YMIN)) / 100.0f), 0, 4);
+        if (!bush.IsRowActive(row))
+            continue;
+        if (bush.mTriggeredZombies.insert(item.entityId).second)
+        {
+            bool playSound = false;
+            bush.TriggerRustle(row, playSound);
+            if (playSound)
+                app.PlayFoley(FoleyType::FOLEY_GRASSSTEP);
+        }
+    }
+    if (bush.mTriggeredZombies.size() > 128)
+        bush.mTriggeredZombies.clear();
+
+    const float viewportRightX = static_cast<float>(lawn.mClipRect.mX + lawn.mClipRect.mWidth) - lawn.mTransX;
+    bush.Draw(app, &lawn, viewportRightX);
+}
+
+void DrawRemoteHudHover(
+    LawnApp& app,
+    Graphics& lawn,
+    const Environment& environment,
+    const std::vector<Drawable>& items,
+    bool hideHover)
+{
+    if (hideHover || !app.mClientSettings.mShowHealthBars || !app.mWidgetManager ||
+        !app.mWidgetManager->mMouseIn || app.GetDialogCount() != 0)
+        return;
+
+    const Point mouse(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY);
+    const auto obscured = [&](int x, int y) {
+        if (!environment.fog.left)
+            return false;
+        const bool accelerated = app.Is3DAccelerated();
+        const float first = LawnEnvironment::FogColumnX(environment.fog, environment.fog.left, accelerated);
+        if (x < first)
+            return false;
+        const int col = std::min(MAX_GRID_SIZE_X - 1, environment.fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
+        const int row = std::clamp((y - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
+        return environment.fogGrid[col][row] > 0;
+    };
+
+    BattleHud::HoverTooltipState tip;
+    for (const auto& item : items)
+    {
+        if (item.kind != Kind::HudHover || item.hoverRows.empty())
+            continue;
+        const bool isPlant = (item.cel & 1) != 0;
+        const Rect hudHitRect(item.hoverFrameRect.mX, item.hoverTopSlotY,
+            item.hoverFrameRect.mWidth,
+            std::max(1, (item.hoverFrameRect.mY + item.hoverFrameRect.mHeight) - item.hoverTopSlotY));
+        if (!item.hoverHitRect.Contains(mouse.mX, mouse.mY) && !hudHitRect.Contains(mouse.mX, mouse.mY))
+            continue;
+        if (!isPlant && obscured(item.hoverHitRect.mX + item.hoverHitRect.mWidth / 2,
+            item.hoverHitRect.mY + item.hoverHitRect.mHeight / 2))
+            continue;
+        tip.Clear();
+        tip.active = true;
+        tip.isPlantCell = isPlant;
+        tip.anchorCenterX = item.hoverFrameRect.mX + item.hoverFrameRect.mWidth / 2;
+        tip.topSlotY = item.hoverTopSlotY;
+        tip.mainFrameBottomY = item.hoverFrameRect.mY + item.hoverFrameRect.mHeight;
+        tip.highlightFrame = item.hoverFrameRect;
+        tip.highlightRadius = 1;
+        tip.rows = item.hoverRows;
+    }
+
+    if (!tip.active)
+        return;
+    BattleHud::DrawBeveledOutline(&lawn,
+        tip.highlightFrame.mX, tip.highlightFrame.mY,
+        tip.highlightFrame.mWidth, tip.highlightFrame.mHeight,
+        tip.highlightRadius, BattleHud::COLOR_HOVER_HIGHLIGHT);
+    BattleHud::DrawHoverTooltip(&lawn, tip, BOARD_WIDTH, BOARD_HEIGHT);
+}
 }
 
 void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
@@ -2933,7 +3233,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     DrawFriendlyIceRows(&lawn, environment, scene);
     const auto drawItem = [&](const Drawable& item)
     {
-        const float opacity = panoramic ? PanoramaItemOpacity(item, false) : 1.0f;
+        const float opacity = panoramic ? PanoramaItemOpacity(item, false, item) : 1.0f;
         if (opacity <= 0.0f)
             return;
         GLInterface::ScopedOpacity fade(opacity);
@@ -2949,12 +3249,12 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         case Kind::Animation:
         {
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&itemGraphics, item, *animation);
+                DrawAnimation(&itemGraphics, item, *animation, item);
             break;
         }
         case Kind::Sprite:
         case Kind::ReflectedProjectile:
-            DrawSprite(&itemGraphics, item);
+            DrawSprite(&itemGraphics, item, item);
             break;
         case Kind::IceLance:
             DrawIceLance(&itemGraphics, item);
@@ -2992,7 +3292,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
                 DrawRemoteMeter(app, itemGraphics, item);
             break;
         case Kind::FreeCard:
-            DrawDropCard(&itemGraphics, item, environment.fullPool);
+            DrawDropCard(&itemGraphics, item, environment.fullPool, item);
             break;
         case Kind::ShockIcon:
             if (app.mClientSettings.mShowHealthBars)
@@ -3000,6 +3300,8 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             break;
         case Kind::DeathMark:
             ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel);
+            break;
+        case Kind::HudHover:
             break;
         }
     };
@@ -3014,6 +3316,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         for (const auto& item : snapshot.frame->items)
             if (!weather || !aboveWeather(item))
                 drawItem(item);
+    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, snapshot.frame->items, panoramic, false);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
     if (lightning && board)
@@ -3041,6 +3344,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         else
             Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
     }
+    DrawRemoteHudHover(app, lawn, environment, snapshot.frame->items, false);
     worldClip.reset();
     if (!app.mRelay || !app.mRelay->CoopHud())
     {
@@ -3117,7 +3421,35 @@ void TagDrawableRange(
     }
 }
 
+struct FrameBlend
+{
+    const std::vector<Drawable>* previous;
+    const RelayCoopFrame::FrameMatchCache& cache;
+    float alpha;
+
+    DrawPose At(const Drawable& item, size_t index) const
+    {
+        DrawPose pose(item);
+        if (!previous || cache.prevIndexForCurr[index] < 0)
+            return pose;
+        const auto& prev = (*previous)[cache.prevIndexForCurr[index]];
+        if (RelayCoopFrame::ShouldSnapEntity(prev.x, prev.y, item.x, item.y,
+            (item.entityFlags & 2) != 0, prev.animKey, item.animKey))
+            return pose;
+        pose.x = std::lerp(prev.x, item.x, alpha);
+        pose.y = std::lerp(prev.y, item.y, alpha);
+        if (item.kind == Kind::Animation)
+        {
+            const bool looping = item.loop == REANIM_LOOP || item.loop == REANIM_LOOP_FULL_LAST_FRAME;
+            const auto time = RelayCoopFrame::InterpolateAnimTime(prev.phase / 65535.0f, item.phase / 65535.0f, looping, alpha);
+            pose.phase = static_cast<uint16_t>(std::clamp(time, 0.0f, 1.0f) * 65535.0f);
+        }
+        return pose;
+    }
+};
+
 void DrawRenderDataFrame(
+    const FrameBlend& blend,
     LawnApp& app,
     Graphics& lawn,
     BackgroundType scene,
@@ -3155,7 +3487,8 @@ void DrawRenderDataFrame(
         if (item.kind == Kind::Animation && (item.type == REANIM_READYSETPLANT || item.type == REANIM_FINAL_WAVE ||
             item.type == REANIM_ZOMBIES_WON))
             return;
-        const float opacity = panoramic ? PanoramaItemOpacity(item, intro) : 1.0f;
+        const auto pose = blend.At(item, static_cast<size_t>(&item - items.data()));
+        const float opacity = panoramic ? PanoramaItemOpacity(item, intro, pose) : 1.0f;
         if (opacity <= 0.0f)
             return;
         GLInterface::ScopedOpacity fade(opacity);
@@ -3176,39 +3509,39 @@ void DrawRenderDataFrame(
         {
         case Kind::Animation:
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&itemGraphics, item, *animation);
+                DrawAnimation(&itemGraphics, item, *animation, pose);
             break;
         case Kind::Sprite:
         case Kind::ReflectedProjectile:
-            DrawSprite(&itemGraphics, item);
+            DrawSprite(&itemGraphics, item, pose);
             break;
         case Kind::IceLance:
-            DrawIceLance(&itemGraphics, item);
+            DrawIceLance(&itemGraphics, pose);
             break;
         case Kind::BlastParticle:
             DrawBlastParticle(&itemGraphics, item);
             break;
         case Kind::PeaShockwave:
-            PeaShockwave::Draw(&itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel, item.tint);
+            PeaShockwave::Draw(&itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y), item.cel, item.tint);
             break;
         case Kind::PlantCel:
         {
             const auto seed = static_cast<SeedType>(item.type);
             Image* image = Plant::GetImage(seed);
             if (image && image->mNumCols > 0)
-                PvzpDrawImageCelF(&itemGraphics, image, item.x, item.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
+                PvzpDrawImageCelF(&itemGraphics, image, pose.x, pose.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
             break;
         }
         case Kind::SquishedPlant:
         {
             const auto seed = static_cast<SeedType>(item.type);
-            const float x = item.x;
-            itemGraphics.SetScale(1.0f, 0.25f, x, item.y + 60.0f);
-            Plant::DrawSeedType(&itemGraphics, seed, SEED_NONE, VARIATION_NORMAL, x, item.y + 60.0f);
+            const float x = pose.x;
+            itemGraphics.SetScale(1.0f, 0.25f, x, pose.y + 60.0f);
+            Plant::DrawSeedType(&itemGraphics, seed, SEED_NONE, VARIATION_NORMAL, x, pose.y + 60.0f);
             break;
         }
         case Kind::Mower:
-            app.mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
+            app.mReanimatorCache->DrawCachedMower(&itemGraphics, pose.x, pose.y, static_cast<LawnMowerType>(item.type));
             break;
         case Kind::Meter:
         case Kind::DualMeter:
@@ -3216,14 +3549,16 @@ void DrawRenderDataFrame(
                 DrawRemoteMeter(app, itemGraphics, item);
             break;
         case Kind::FreeCard:
-            DrawDropCard(&itemGraphics, item, environment.fullPool);
+            DrawDropCard(&itemGraphics, item, environment.fullPool, pose);
             break;
         case Kind::ShockIcon:
             if (app.mClientSettings.mShowHealthBars)
-                ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y));
+                ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y));
             break;
         case Kind::DeathMark:
-            ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel);
+            ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y), item.cel);
+            break;
+        case Kind::HudHover:
             break;
         }
     };
@@ -3239,6 +3574,7 @@ void DrawRenderDataFrame(
         for (const auto& item : items)
             if (!weather || !aboveWeather(item))
                 drawItem(item);
+    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, items, panoramic, intro);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
     if (lightning && app.mBoard)
@@ -3260,11 +3596,12 @@ void DrawRenderDataFrame(
         environment.battle.Draw(&lawn);
     LawnEnvironment::DrawAcidRain(&lawn, environment.rain);
     Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
+    DrawRemoteHudHover(app, lawn, environment, items, intro);
 
     for (const auto& item : items)
         if (item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON)
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&lawn, item, *animation);
+                DrawAnimation(&lawn, item, *animation, item);
 }
 } // namespace
 
@@ -3272,7 +3609,8 @@ CoopRawFrame CaptureCoopRaw(
     Board& board,
     uint64_t boardEpoch,
     uint32_t frameSeq,
-    std::span<const RelayCoopFrame::AudioEvent> audio)
+    std::span<const RelayCoopFrame::AudioEvent> audio,
+    int hoverX, int hoverY)
 {
     CoopRawFrame raw;
     raw.boardEpoch = boardEpoch;
@@ -3320,6 +3658,10 @@ CoopRawFrame CaptureCoopRaw(
     data->environmentBytes = std::move(envWriter.bytes);
 
     CaptureList list{board, {}, {}, raw.intro.has_value()};
+    list.coop = true;
+    list.hoverX = hoverX;
+    list.hoverY = hoverY;
+    unsigned coreCount = 0, zombieCount = 0;
     list.includeBobsled = true;
     if (defeat)
         if (const auto* title = board.mApp->ReanimationTryToGet(board.mCutScene->mZombiesWonReanimID))
@@ -3352,6 +3694,7 @@ CoopRawFrame CaptureCoopRaw(
         if (plant->mVisible && !plant->mDead && plant->mOnBungeeState == NOT_ON_BUNGEE)
         {
             const auto first = list.items.size();
+            ++coreCount;
             CapturePlant(list, *plant);
             const float offset = board.SnowSlideOffset(plant);
             for (size_t index = first; index < list.items.size(); ++index)
@@ -3367,6 +3710,7 @@ CoopRawFrame CaptureCoopRaw(
             const bool enteringHouse = defeat && zombie->mFromWave == Zombie::ZOMBIE_WAVE_WINNER;
             if (enteringHouse && !board.mCutScene->ShowZombieWalking())
                 continue;
+            ++zombieCount;
             const auto first = list.items.size();
             CaptureZombie(list, *zombie);
             if (auto* payload = zombie->GetBungeePayload())
@@ -3412,11 +3756,17 @@ CoopRawFrame CaptureCoopRaw(
             ? RelayCoopFrame::Priority::Critical : RelayCoopFrame::Priority::Medium, entityId);
     }
 
+    coreCount += zombieCount;
+    for (Projectile* projectile : board.mProjectiles)
+        if (projectile->mVisible && !projectile->mDead)
+            ++coreCount;
+    const bool pressured = zombieCount > 50 || coreCount > 160;
+    const bool extreme = zombieCount > 120 || coreCount > 300;
     for (Projectile* projectile : board.mProjectiles)
         if (projectile->mVisible && !projectile->mDead)
         {
             const auto first = list.items.size();
-            CaptureProjectile(list, *projectile);
+            CaptureProjectile(list, *projectile, pressured);
             const uint32_t entityId = 0x50000000u | (board.mProjectiles.DataArrayGetID(projectile) & 0x0FFFFFFFu);
             TagDrawableRange(list.items, first, projectile->IsIceLance()
                 ? RelayCoopFrame::Priority::High : RelayCoopFrame::Priority::Medium, entityId, projectile->IsSporeWave());
@@ -3520,11 +3870,11 @@ CoopRawFrame CaptureCoopRaw(
 
     for (auto& meter : list.meters)
     {
-        meter.priority = RelayCoopFrame::Priority::High;
+        meter.priority = meter.kind == Kind::HudHover ? RelayCoopFrame::Priority::Low : RelayCoopFrame::Priority::High;
         list.Add(std::move(meter));
     }
 
-    CaptureBattleParticles(list);
+    CaptureBattleParticles(list, extreme ? 96 : pressured ? 160 : 320);
     data->items = std::move(list.items);
     raw.capture = std::move(data);
     return raw;
@@ -3799,6 +4149,7 @@ void DrawCoop(
     const CoopFrame& currFrame,
     uint64_t nowMs,
     double renderDelayMs,
+    RelayCoopFrame::FrameMatchCache& cache,
     bool* outClamped)
 {
     if (!currFrame.render)
@@ -3833,7 +4184,8 @@ void DrawCoop(
                     static_cast<float>(x), std::min(alpha, 1.0f))));
             world.Translate(panoramic ? display->GetPanoramicCameraX(x) : x, 0);
         }
-        DrawRenderDataFrame(app, world, currFrame.background, currData.poolCounter,
+        const FrameBlend blend{cache.prevIndexForCurr.empty() ? nullptr : &prevFrame->render->items, cache, alpha};
+        DrawRenderDataFrame(blend, app, world, currFrame.background, currData.poolCounter,
             currData.environment, items, panoramic, currFrame.intro.has_value());
         worldClip.reset();
         if (currFrame.intro)
@@ -3845,75 +4197,37 @@ void DrawCoop(
                 if (item.kind != Kind::Animation || item.type != REANIM_READYSETPLANT)
                     continue;
                 if (auto* animation = gRendererCache.Get(item.type))
-                    DrawAnimation(&lawn, item, *animation);
+                    DrawAnimation(&lawn, item, *animation, item);
                 break;
             }
         }
         for (const auto& item : items)
             if (item.kind == Kind::Animation && item.type == REANIM_FINAL_WAVE)
                 if (auto* animation = gRendererCache.Get(item.type))
-                    DrawAnimation(&lawn, item, *animation);
+                    DrawAnimation(&lawn, item, *animation, item);
     };
 
     if (!prevFrame || !prevFrame->render || prevFrame->boardEpoch != currFrame.boardEpoch ||
         prevFrame->background != currFrame.background ||
-        currFrame.receivedAtMs <= prevFrame->receivedAtMs)
+        currFrame.playbackMs <= prevFrame->playbackMs)
     {
+        cache.Clear();
         drawFrame(currData.items, 1.0f);
         return;
     }
 
-    const double intervalMs = std::max(1.0, static_cast<double>(currFrame.receivedAtMs - prevFrame->receivedAtMs));
-    const double targetMs = static_cast<double>(nowMs) - renderDelayMs;
-    double rawAlpha = (targetMs - static_cast<double>(prevFrame->receivedAtMs)) / intervalMs;
-    if (rawAlpha > 1.25)
-    {
-        rawAlpha = 1.25;
-        if (outClamped)
-            *outClamped = true;
-    }
-    const float alpha = static_cast<float>(std::clamp(rawAlpha, 0.0, 1.25));
-
-    const auto& prevItems = prevFrame->render->items;
-    std::unordered_map<uint64_t, const Drawable*> prevLookup;
-    prevLookup.reserve(prevItems.size());
-    for (const auto& p : prevItems)
-    {
-        if (p.entityId == 0)
-            continue;
-        const uint64_t key = (static_cast<uint64_t>(p.entityId) << 16) |
-            (static_cast<uint64_t>(static_cast<uint8_t>(p.kind)) << 8) | p.type;
-        prevLookup.try_emplace(key, &p);
-    }
-
-    std::vector<Drawable> blended = currData.items;
-    for (auto& item : blended)
-    {
-        if (item.entityId == 0)
-            continue;
-        const uint64_t key = (static_cast<uint64_t>(item.entityId) << 16) |
-            (static_cast<uint64_t>(static_cast<uint8_t>(item.kind)) << 8) | item.type;
-        const auto it = prevLookup.find(key);
-        if (it == prevLookup.end())
-            continue;
-        const auto& prev = *it->second;
-        const bool discontinuous = (item.entityFlags & 2) != 0;
-        if (RelayCoopFrame::ShouldSnapEntity(prev.x, prev.y, item.x, item.y, discontinuous, prev.animKey, item.animKey))
-            continue;
-
-        item.x = prev.x + (item.x - prev.x) * alpha;
-        item.y = prev.y + (item.y - prev.y) * alpha;
-        if (item.kind == Kind::Animation)
-        {
-            const bool looping = item.loop == REANIM_LOOP || item.loop == REANIM_LOOP_FULL_LAST_FRAME;
-            const float pTime = prev.phase / 65535.0f;
-            const float cTime = item.phase / 65535.0f;
-            const float interpTime = RelayCoopFrame::InterpolateAnimTime(pTime, cTime, looping, std::clamp(alpha, 0.0f, 1.0f));
-            item.phase = static_cast<uint16_t>(std::clamp(interpTime, 0.0f, 1.0f) * 65535.0f);
-        }
-    }
-
-    drawFrame(blended, alpha);
+    const double target = static_cast<double>(nowMs) - renderDelayMs;
+    const double alpha = RelayCoopFrame::PlaybackClock::Alpha(prevFrame->playbackMs, currFrame.playbackMs, target);
+    if (outClamped)
+        *outClamped = target > std::lerp(prevFrame->playbackMs, currFrame.playbackMs, alpha) + 0.001;
+    cache.Match(currFrame.boardEpoch, prevFrame->frameSeq, currFrame.frameSeq,
+        prevFrame->render->items, currData.items, [](const Drawable& item) -> uint64_t {
+            if (!item.entityId)
+                return 0;
+            return (static_cast<uint64_t>(item.entityId) << 16) |
+                (static_cast<uint64_t>(item.kind) << 8) | item.type;
+        });
+    drawFrame(currData.items, static_cast<float>(alpha));
 }
 
 void ResetRendererCache()

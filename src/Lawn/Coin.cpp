@@ -75,7 +75,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mIsRelayGiftCard = false;
 	mIsVaseDropCard = false;
 	mVaseDropCardPickedUp = false;
-	mCoopPartnerCredited = false;
+	mMoneyCredited = false;
 	mGiftStarLevel = -1;
 	mGiftSlotDamage = 0;
 	mGiftChosen = -1;
@@ -462,13 +462,13 @@ void Coin::ScoreCoin()
 	else if (IsMoney())
 	{
 		const int aCoinValue = GetMoneyValue();
-		if (!mCoopPartnerCredited)
+		if (!mMoneyCredited)
 			mApp->CreditCoins(aCoinValue);
 		if (mBoard)
 		{
 			mBoard->mCoinsCollected += aCoinValue;
 
-			if (!mCoopPartnerCredited && (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD)) {
+			if (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD) {
 				mBoard->mLevelCoinsCollected++;
 				if (mBoard->mLevelCoinsCollected == 30 && mApp->GetCoinBalance() != 0)
 					ReportAchievement::GiveAchievement(mApp, PennyPincher, true);
@@ -1093,8 +1093,12 @@ void Coin::Collect()
 	mIsBeingCollected = true;
 	if (aSharedSun)
 		mBoard->AddSharedSunPickup(GetSunValue());
-	else if (mBoard && mType == CoinType::COIN_SILVER)
-		mBoard->ShareSilverPickup(GetMoneyValue());
+	else if (IsMoney() && mBoard && mBoard->IsCoopHost())
+	{
+		// Settle both shares before a stage transition can discard the flight animation.
+		mMoneyCredited = true;
+		mBoard->CreditMoneyPickup(GetMoneyValue());
+	}
 
 	bool aIsEndlessAward = false;
 	if ((mApp->IsEndlessIZombie(mApp->mGameMode) || mApp->IsEndlessScaryPotter(mApp->mGameMode)) && IsLevelAward())

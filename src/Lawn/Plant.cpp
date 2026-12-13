@@ -3820,9 +3820,7 @@ void Plant::UpdateGoldMagnetShroom()
 				}
 
 				int aValue = Coin::GetCoinValue(aCoinType);
-				mApp->CreditCoins(aValue);
-				if (aCoinType == CoinType::COIN_SILVER)
-					mBoard->ShareSilverPickup(aValue);
+				mBoard->CreditMoneyPickup(aValue);
 				mBoard->mCoinsCollected += aValue;
 				mApp->PlayFoley(FoleyType::FOLEY_COIN);
 

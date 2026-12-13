@@ -28,6 +28,7 @@ extern "C"
 	PvzCoopPeer* pvz_coop_open(const PvzRelayEndpoint*, bool, const char*, const char*, bool);
 	void pvz_coop_close(PvzCoopPeer*);
 	bool pvz_coop_status(const PvzCoopPeer*, std::uint64_t*);
+	std::uint16_t pvz_coop_upload_spacing_ms(const PvzCoopPeer*, std::uint16_t*);
 	bool pvz_coop_send(const PvzCoopPeer*, const unsigned char*, std::size_t);
 	std::size_t pvz_coop_poll(const PvzCoopPeer*, unsigned char*, std::size_t);
 	PvzOnlinePeer* pvz_online_peer_open(const PvzRelayEndpoint* endpoint, const char* password, bool allowInsecure, const char* cachePath);
@@ -163,6 +164,10 @@ public:
 	{
 		uint64_t generation = 0;
 		return pvz_coop_status(mPeer.get(), &generation) ? generation : 0;
+	}
+	uint16_t UploadSpacingMs(uint16_t& serverMs) const override
+	{
+		return pvz_coop_upload_spacing_ms(mPeer.get(), &serverMs);
 	}
 	bool Send(std::string_view bytes) override
 	{

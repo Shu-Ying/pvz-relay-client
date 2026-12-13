@@ -102,6 +102,7 @@ private:
 	uint64_t mTrackStartMs = 0;
 	std::deque<PendingGhost> mPendingGhosts;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mLastCurrFrame;
+	RelayCoopFrame::FrameMatchCache mMatchCache;
 	std::unique_ptr<MessageWidget> mHugeWaveWarning;
 	std::string mNotice;
 	uint64_t mNoticeUntilMs = 0;

@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include <unordered_map>
 
 namespace RelayCoopFrame
 {
@@ -136,6 +137,93 @@ inline bool ShouldSnapEntity(
 	const float dy = currY - prevY;
 	return (dx * dx + dy * dy) > (maxStepPx * maxStepPx);
 }
+
+// Build a chain per (entity, kind, type) in draw order. Consuming its head
+// gives a stable occurrence index without allocating a vector per component.
+struct FrameMatchCache
+{
+	uint64_t epoch = 0;
+	uint32_t prevSeq = 0, currSeq = 0;
+	std::vector<int> prevIndexForCurr;
+	std::vector<int> next;
+	std::unordered_map<uint64_t, int> heads;
+
+	void Clear()
+	{
+		epoch = 0;
+		prevSeq = currSeq = 0;
+		prevIndexForCurr.clear();
+	}
+
+	template<class Items, class Key>
+	void Match(uint64_t board, uint32_t prev, uint32_t curr, const Items& before, const Items& after, Key key)
+	{
+		if (epoch == board && prevSeq == prev && currSeq == curr && prevIndexForCurr.size() == after.size())
+			return;
+		epoch = board;
+		prevSeq = prev;
+		currSeq = curr;
+		heads.clear();
+		heads.reserve(before.size());
+		next.resize(before.size());
+		for (size_t i = before.size(); i-- > 0;)
+		{
+			const auto id = key(before[i]);
+			if (!id)
+				continue;
+			auto& head = heads.try_emplace(id, -1).first->second;
+			next[i] = head;
+			head = static_cast<int>(i);
+		}
+		prevIndexForCurr.assign(after.size(), -1);
+		for (size_t i = 0; i < after.size(); ++i)
+		{
+			const auto it = heads.find(key(after[i]));
+			if (it != heads.end() && it->second >= 0)
+			{
+				prevIndexForCurr[i] = it->second;
+				it->second = next[it->second];
+			}
+		}
+	}
+};
+
+// LAN ingress reserves a full 1200 bytes per fragment, including the short tail.
+constexpr uint16_t LanBudgetMs(uint32_t encodedBytes)
+{
+	const auto parts = (encodedBytes + 20 + 1176) / 1177;
+	return static_cast<uint16_t>((parts * 1'200'000ULL + 368639) / 368640);
+}
+
+struct PlaybackClock
+{
+	double interval = 17.0, jitter = 0.0;
+
+	double Delay() const { return std::clamp(interval + 1.5 * jitter, 16.0, 120.0); }
+
+	// Host simulation ticks are nominally 10 ms. Use them only for plausible
+	// deltas, since paused boards and speed changes do not follow wall time.
+	double Advance(double previous, double arrival, double dt, uint32_t ticks, uint32_t seqGap)
+	{
+		const double expected = interval * std::clamp(seqGap, 1u, 4u);
+		const double host = ticks * 10.0;
+		const double baseline = host > 0 && host <= 150 && std::abs(host - dt) < 40 ?
+			host : (std::abs(expected - dt) < 20 ? expected : dt);
+		const double sample = std::clamp(0.65 * baseline + 0.35 * dt, 8.0, 150.0);
+		jitter += 0.2 * (std::abs(dt - interval) - jitter);
+		interval += 0.2 * (sample - interval);
+		const double predicted = previous + sample;
+		return std::max(previous + 1.0, predicted + std::clamp((arrival - predicted) * 0.2, -5.0, 5.0));
+	}
+
+	bool EarlierPair(double now, double middle) const { return now - Delay() < middle; }
+
+	static double Alpha(double prev, double curr, double target)
+	{
+		const double span = std::max(1.0, curr - prev);
+		return std::clamp((target - prev) / span, 0.0, 1.0 + std::min(0.25, 25.0 / span));
+	}
+};
 
 class HotspotHistory
 {

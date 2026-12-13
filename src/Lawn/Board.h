@@ -544,7 +544,8 @@ public:
 	void                    DrawRelayZombossUI(Graphics* g);
 	static void             DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
 		uint32_t ticks, Board* board = nullptr);
-	static void             DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& boss, Board* board = nullptr);
+	static void             DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
+		Board* board = nullptr, const Point* remoteMouse = nullptr);
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -663,7 +664,7 @@ public:
 	void                            RecordCoopHotspotSnapshot(uint32_t theFrameSeq, uint64_t theCapturedAtMs, std::vector<RelayCoopFrame::HotspotEntry> theHotspots);
 	RelayCoopFrame::HotspotHistory  mCoopHotspotHistory;
 	bool                            CoopPartnerTakeover() const;
-    void                            ShareSilverPickup(int amount);
+    void                            CreditMoneyPickup(int amount);
 	bool                            TryFireCobCannon(Plant* thePlant, int theX, int theY, int theOperator);
 	bool                            TryShovelPlant(Plant* thePlant, int theOperator);
 	bool                            CommitPlanting(CursorObject& theCursor, int theOperator, int theCol, int theRow,

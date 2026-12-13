@@ -67,6 +67,7 @@ struct CoopFrame
     uint32_t hostTick = 0;
     uint32_t frameSeq = 0;
     uint64_t receivedAtMs = 0;
+    double playbackMs = 0; // local timeline only, never serialized
     uint16_t truncatedCritical = 0;
     uint16_t truncatedDecorative = 0;
     std::vector<RelayCoopFrame::HotspotEntry> hotspots;
@@ -107,7 +108,8 @@ CoopRawFrame CaptureCoopRaw(
     Board& board,
     uint64_t boardEpoch,
     uint32_t frameSeq,
-    std::span<const RelayCoopFrame::AudioEvent> audio);
+    std::span<const RelayCoopFrame::AudioEvent> audio,
+    int hoverX = -1, int hoverY = -1);
 std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats = nullptr);
 DecodeResult DecodeCoop(std::string_view payload, uint64_t receivedAtMs, CoopFrame& outFrame);
 void DrawCoop(
@@ -117,6 +119,7 @@ void DrawCoop(
     const CoopFrame& currFrame,
     uint64_t nowMs,
     double renderDelayMs,
+    RelayCoopFrame::FrameMatchCache& cache,
     bool* outClamped = nullptr);
 void ResetRendererCache();
 void SyncCoopLoopingAudio(LawnApp& app, uint8_t mask);

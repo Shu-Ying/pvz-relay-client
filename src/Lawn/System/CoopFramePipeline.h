@@ -114,7 +114,7 @@ public:
 	bool GetRenderFrames(
 		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
 		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
-		double& outAdaptiveDelayMs) const;
+		double& outAdaptiveDelayMs, uint64_t renderNowMs = 0) const;
 	void DrainAudioEvents(
 		uint64_t expectedEpoch,
 		std::vector<RelayCoopFrame::AudioEvent>& outAudio);
@@ -135,10 +135,9 @@ private:
 	uint64_t mEpoch = 0;
 	uint64_t mResetGen = 0;
 	std::optional<RawPacket> mPending;
-	std::shared_ptr<const RelaySpectatorView::CoopFrame> mPrev;
+	std::shared_ptr<const RelaySpectatorView::CoopFrame> mOlder, mPrev;
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mCurr;
-	double mIntervalEwmaMs = 45.0;
-	double mJitterEwmaMs = 6.0;
+	RelayCoopFrame::PlaybackClock mClock;
 	CoopSampleRing mDecodeSamplesUs;
 	uint32_t mReceivedCount = 0;
 	uint64_t mStatsSinceMs = 0;

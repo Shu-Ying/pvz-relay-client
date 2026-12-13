@@ -843,12 +843,14 @@ struct RelayClient::State
 		uint64_t nextStarsAt = 0;
 		uint64_t savedStatsBatch = 0;
 		uint64_t nextRefreshQueryAt = 0;
-		bool partnerCoinCredit = false;
 		bool partnerHeldAugments = false;
 		bool partnerSuperGlove = false, partnerBattleSync = false;
 		RelayCoop::CursorState cursor;
 		std::optional<RelayCoop::CursorState> sentCursor, peerCursor;
-		uint64_t nextCursorAt = 0;
+		uint64_t nextCursorAt = 0, refreshCursorAt = 0, peerCursorAt = 0;
+		bool pixelCursor = false, peerHasPixels = false;
+		uint16_t spacingMs = 17, serverSpacingMs = 0;
+		uint32_t lastEncodedBytes = 0;
 		std::string latestFrame;
 		std::unique_ptr<CoopFrameEncoder> encoder;
 		std::unique_ptr<CoopFrameDecoder> decoder;
@@ -884,7 +886,6 @@ struct RelayClient::State
 	{
 		uint64_t batch;
 		int amount;
-		bool shared;
 		bool sent = false;
 	};
 	std::deque<CoinTransfer> coinTransfers;
@@ -893,8 +894,8 @@ struct RelayClient::State
 
 	std::string CoinLine(const CoinTransfer& transfer) const
 	{
-		return std::format("COOP_COINS {} {} {}{}\n", coopStatsPartner, transfer.batch,
-			transfer.amount, transfer.shared ? " SHARED" : "");
+		return std::format("COOP_COINS {} {} {} SHARED\n", coopStatsPartner, transfer.batch,
+			transfer.amount);
 	}
 
 	void PumpDeparture(uint64_t now)
@@ -931,7 +932,6 @@ struct RelayClient::State
 			coopPendingStats.clear();
 			coinTransfers.clear();
 			coopStatsPayload.clear();
-			coop.partnerCoinCredit = false;
 			nextCoopStatsAt = 0;
 			coopStatsPartner = partner;
 		}
@@ -953,11 +953,6 @@ struct RelayClient::State
 		if (payload == RelayCoop::HeldAugmentsCapability)
 		{
 			coop.partnerHeldAugments = true;
-			return;
-		}
-		if (payload == RelayCoop::CoinCreditCapability)
-		{
-			coop.partnerCoinCredit = TrackCoopStatsPartner();
 			return;
 		}
 		if (payload.size() != NUM_SEEDS_IN_CHOOSER)
@@ -1228,7 +1223,11 @@ struct RelayClient::State
 			else if (header->kind == Kind::CursorSync && header->connGen == coop.partnerGeneration &&
 				header->match == coop.match && header->boardEpoch == coop.match && header->phase == Phase::Playing &&
 				header->roundRevision == coop.revision)
+			{
 				coop.peerCursor = DecodeCursor(payload);
+				coop.peerCursorAt = SDL_GetTicks();
+				coop.peerHasPixels = payload.size() == 12;
+			}
 			else if (header->kind == Kind::ResyncRequest && header->connGen == coop.partnerGeneration)
 				coop.sendSnapshot = true;
 			else if (header->kind == Kind::InputCmd && coop.phase)
@@ -1256,7 +1255,10 @@ struct RelayClient::State
 		}
 		else if (header->kind == Kind::CursorSync && header->phase == coop.phase &&
 			header->roundRevision == coop.revision)
+		{
 			coop.peerCursor = DecodeCursor(payload);
+			coop.pixelCursor = header->cmdSeq == PixelCursorCapability;
+		}
 		else if (header->kind == Kind::ResyncSnapshot && payload.size() > 11 && coop.role == Role::P2)
 			SaveCoopStats(app, payload);
 		else if ((header->kind == Kind::ResyncSnapshot || header->kind == Kind::PauseSync) && payload.size() == 11)
@@ -1433,6 +1435,7 @@ struct RelayClient::State
 			coop.partnerGeneration = 0;
 			coop.sentHud.clear();
 			coop.nextStarsAt = 0;
+			coop.pixelCursor = false;
 			coop.sentCursor.reset();
 			coop.peerCursor.reset();
 			coop.sendSnapshot = role == Role::P1;
@@ -1689,11 +1692,17 @@ struct RelayClient::State
 				input.retryAt = now + (freshBattleFrame || input.header.phase != Phase::Playing ? 350 : 700);
 			}
 		}
+		const bool pixels = role == Role::P2 && coop.pixelCursor;
+		auto cursor = coop.cursor;
+		if (!pixels)
+			cursor.x = cursor.y = 0xffff;
 		if (controlReady && (role == Role::P1 || role == Role::P2) && coop.phase == Phase::Playing && now >= coop.nextCursorAt &&
-			coop.sentCursor != coop.cursor && SendCoop(Kind::CursorSync, EncodeCursor(coop.cursor),
-				role == Role::P2 ? coop.nextSequence++ : 0))
+			(coop.sentCursor != cursor || (pixels && now >= coop.refreshCursorAt)) &&
+			SendCoop(Kind::CursorSync, EncodeCursor(cursor, pixels),
+				role == Role::P2 ? coop.nextSequence++ : PixelCursorCapability))
 		{
-			coop.sentCursor = coop.cursor;
+			coop.sentCursor = cursor;
+			coop.refreshCursorAt = now + 400;
 			coop.nextCursorAt = now + (IsOnlineRoom() ? 33 : 16);
 		}
 		const bool setupPreview = coop.phase == Phase::Choosing || coop.phase == Phase::Draft;
@@ -1703,6 +1712,12 @@ struct RelayClient::State
 		{
 			const bool online = !room.serverAddress.empty();
 			const auto nowNs = SDL_GetTicksNS();
+			if (online)
+			{
+				coop.spacingMs = coop.frame.peer->UploadSpacingMs(coop.serverSpacingMs);
+				if (setupPreview)
+					coop.spacingMs = std::max<uint16_t>(coop.spacingMs, 42);
+			}
 			if (online ? nowNs >= coop.onlineNextCaptureNs : now >= coop.nextCaptureAt)
 			{
 				const uint32_t seq = ++coop.captureSeq;
@@ -1713,7 +1728,26 @@ struct RelayClient::State
 				for (const auto& entry : coop.pendingCaptureAudio)
 					audioSlice.push_back(entry.event);
 				const auto t0 = std::chrono::steady_clock::now();
-				auto raw = RelaySpectatorView::CaptureCoopRaw(*board, coop.match, seq, audioSlice);
+				int hoverX = -1, hoverY = -1;
+				if (coop.phase == Phase::Playing && coop.peerCursor)
+				{
+					const auto& peer = *coop.peerCursor;
+					if (coop.peerHasPixels)
+					{
+						if (now <= coop.peerCursorAt + 1200 && peer.x < BOARD_WIDTH && peer.y < BOARD_HEIGHT)
+						{
+							hoverX = peer.x;
+							hoverY = peer.y;
+						}
+					}
+					else if (peer.col < 9 && peer.row < 6)
+					{
+						// Legacy guests send only cell changes, with no stationary refresh.
+						hoverX = board->GridToPixelX(peer.col, peer.row) + 40;
+						hoverY = board->GridToPixelY(peer.col, peer.row) + 45;
+					}
+				}
+				auto raw = RelaySpectatorView::CaptureCoopRaw(*board, coop.match, seq, audioSlice, hoverX, hoverY);
 				const auto t1 = std::chrono::steady_clock::now();
 				const uint64_t capUs = static_cast<uint64_t>(
 					std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -1724,7 +1758,8 @@ struct RelayClient::State
 
 				if (online)
 				{
-					constexpr auto period = (SpectatorSecondNs + 59) / 60;
+					const auto period = std::max<uint64_t>((SpectatorSecondNs + 59) / 60,
+						static_cast<uint64_t>(coop.spacingMs) * 1'000'000);
 					coop.onlineNextCaptureNs = coop.onlineNextCaptureNs + period > nowNs
 						? coop.onlineNextCaptureNs + period : nowNs + period;
 				}
@@ -1732,7 +1767,12 @@ struct RelayClient::State
 				{
 					const double lanInterval = 16.0 + (coop.ewmaEncodedBytes / static_cast<double>(MaxFrameBytes)) * 17.0;
 					const auto interval = static_cast<uint64_t>(std::clamp(std::lround(lanInterval), 16L, 33L));
-					coop.nextCaptureAt = now + (setupPreview ? std::max<uint64_t>(interval, 42) : interval);
+					const auto bytes = std::max(coop.lastEncodedBytes, static_cast<uint32_t>(std::ceil(coop.ewmaEncodedBytes)));
+					const auto budgetMs = RelayCoopFrame::LanBudgetMs(bytes);
+					coop.spacingMs = static_cast<uint16_t>(std::max<uint64_t>(budgetMs,
+						setupPreview ? std::max<uint64_t>(interval, 42) : interval));
+					coop.serverSpacingMs = 0;
+					coop.nextCaptureAt = now + coop.spacingMs;
 				}
 			}
 			while (auto ready = coop.encoder->TakeReady())
@@ -1747,6 +1787,7 @@ struct RelayClient::State
 				if (coop.frame.peer->Send(data))
 				{
 					const uint32_t sz = static_cast<uint32_t>(ready->bytes.size());
+					coop.lastEncodedBytes = sz;
 					coop.ewmaEncodedBytes = coop.ewmaEncodedBytes * 0.8 + static_cast<double>(sz) * 0.2;
 					coop.encodedBytesSum += sz;
 					++coop.encodedFrameCount;
@@ -1775,11 +1816,12 @@ struct RelayClient::State
 			const double hitRate = coop.hotspotAttempts > 0
 				? (100.0 * static_cast<double>(coop.hotspotHits) / static_cast<double>(coop.hotspotAttempts)) : 100.0;
 			SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-				"Relay coop host capture_p95_us=%llu compress_p95_us=%llu mean_bytes=%u peak_bytes=%u trunc_crit=%u trunc_dec=%u replaced=%u hotspot_hit=%.1f%% (%u/%u)",
+				"Relay coop host capture_p95_us=%llu compress_p95_us=%llu mean_bytes=%u peak_bytes=%u trunc_crit=%u trunc_dec=%u replaced=%u hotspot_hit=%.1f%% (%u/%u) spacing_ms=%u server_spacing_ms=%u",
 				static_cast<unsigned long long>(coop.captureSamplesUs.P95()),
 				static_cast<unsigned long long>(coop.compressSamplesUs.P95()),
 				meanBytes, coop.encodedPeakBytes, coop.truncatedCritical, coop.truncatedDecorative,
-				replaced, hitRate, coop.hotspotHits, coop.hotspotAttempts);
+				replaced, hitRate, coop.hotspotHits, coop.hotspotAttempts,
+				static_cast<unsigned>(coop.spacingMs), static_cast<unsigned>(coop.serverSpacingMs));
 		}
 		else if (coop.role == Role::P2 && coop.decoder)
 		{
@@ -4913,26 +4955,26 @@ void RelayClient::RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, 
 	total += std::min<uint64_t>(amount, INT64_MAX - total);
 }
 
-bool RelayClient::RecordCoopPartnerCoins(int amount, bool shared)
+bool RelayClient::RecordCoopPartnerCoins(int amount)
 {
 	auto& state = *mState;
 	if (amount <= 0 || amount > PlayerInfo::MaxCoins || !state.room.match || state.roomClosed ||
 		!state.departing.empty() || state.room.coopRole != RelayCoop::Role::P1 ||
-		!state.TrackCoopStatsPartner() || (!shared && !state.coop.partnerCoinCredit))
+		!state.TrackCoopStatsPartner())
 		return false;
 
 	// Once sent, a batch must keep the same amount through retries and reconnects.
 	if (!state.coinTransfers.empty())
 	{
 		auto& last = state.coinTransfers.back();
-		if (!last.sent && last.shared == shared && last.amount <= PlayerInfo::MaxCoins - amount)
+		if (!last.sent && last.amount <= PlayerInfo::MaxCoins - amount)
 		{
 			last.amount += amount;
 			return true;
 		}
 	}
 	state.coinBatch = std::max<uint64_t>(state.coinBatch + 1, (state.room.match << 32) + 1);
-	state.coinTransfers.push_back({state.coinBatch, amount, shared});
+	state.coinTransfers.push_back({state.coinBatch, amount});
 	return true;
 }
 
@@ -4960,11 +5002,11 @@ std::string RelayClient::TakeCoopFrame()
 bool RelayClient::CoopDecodedFrames(
 	std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
 	std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
-	double& outAdaptiveDelayMs) const
+	double& outAdaptiveDelayMs, uint64_t renderNowMs) const
 {
 	if (!mState->coop.decoder)
 		return false;
-	return mState->coop.decoder->GetRenderFrames(outPrev, outCurr, outAdaptiveDelayMs);
+	return mState->coop.decoder->GetRenderFrames(outPrev, outCurr, outAdaptiveDelayMs, renderNowMs);
 }
 
 CoopPerfSnapshot RelayClient::CoopPerfStats() const

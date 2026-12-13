@@ -130,6 +130,8 @@ struct CursorState
 	// tool: 0=None/PlantCard, 1=Shovel, 2=Butter, 3=GloveIdle, 4=GloveHoldingPlant (seed/imitater packed in slotVersion)
 	uint8_t col = 255, row = 255, slotId = 255, tool = 0;
 	uint32_t slotVersion = 0;
+	// Optional logical pixels, negotiated by the host's CursorSync cmdSeq.
+	uint16_t x = 0xffff, y = 0xffff;
 	bool operator==(const CursorState&) const = default;
 };
 
@@ -217,17 +219,23 @@ template<class Integer> inline void AppendLE(std::string& bytes, Integer value)
 		bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
 }
 
-inline std::string EncodeCursor(CursorState cursor)
+inline constexpr uint64_t PixelCursorCapability = 0x435001;
+inline std::string EncodeCursor(CursorState cursor, bool pixels = false)
 {
 	std::string data{static_cast<char>(cursor.col), static_cast<char>(cursor.row),
 		static_cast<char>(cursor.slotId), static_cast<char>(cursor.tool)};
 	AppendLE(data, cursor.slotVersion);
+	if (pixels)
+	{
+		AppendLE(data, cursor.x);
+		AppendLE(data, cursor.y);
+	}
 	return data;
 }
 
 inline std::optional<CursorState> DecodeCursor(std::string_view data)
 {
-	if (data.size() != 8)
+	if (data.size() != 8 && data.size() != 12)
 		return std::nullopt;
 	CursorState cursor{static_cast<uint8_t>(data[0]), static_cast<uint8_t>(data[1]),
 		static_cast<uint8_t>(data[2]), static_cast<uint8_t>(data[3]), ReadLE<uint32_t>(data.substr(4))};
@@ -235,6 +243,13 @@ inline std::optional<CursorState> DecodeCursor(std::string_view data)
 		(cursor.slotId >= SEEDBANK_MAX && cursor.slotId != 255) || cursor.tool > CursorToolGloveHolding ||
 		(cursor.slotId != 255 && cursor.tool))
 		return std::nullopt;
+	if (data.size() == 12)
+	{
+		cursor.x = ReadLE<uint16_t>(data.substr(8));
+		cursor.y = ReadLE<uint16_t>(data.substr(10));
+		if ((cursor.x >= 800 || cursor.y >= 600) && (cursor.x != 0xffff || cursor.y != 0xffff))
+			return std::nullopt;
+	}
 	return cursor;
 }
 
@@ -506,6 +521,7 @@ public:
 	virtual ~Channel() = default;
 	virtual bool Active() const = 0;
 	virtual uint64_t Generation() const = 0;
+	virtual uint16_t UploadSpacingMs(uint16_t& serverMs) const { serverMs = 0; return 17; }
 	virtual bool Send(std::string_view bytes) = 0;
 	virtual size_t Poll(std::span<char> bytes) = 0;
 };

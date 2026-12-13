@@ -2136,10 +2136,11 @@ bool Board::IsCoopHost() const
 	return mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::P1;
 }
 
-void Board::ShareSilverPickup(int amount)
+void Board::CreditMoneyPickup(int amount)
 {
+	mApp->CreditCoins(amount);
 	if (IsCoopHost() && !CoopPartnerTakeover())
-		mApp->mRelay->RecordCoopPartnerCoins(amount, true);
+		mApp->mRelay->RecordCoopPartnerCoins(amount);
 }
 
 bool Board::CoopPartnerTakeover() const
@@ -2276,7 +2277,7 @@ std::vector<Board::CoopHotspot> Board::CoopHotspots()
 	}
 	for (auto* plant : mPlants)
 	{
-		if (plant->mCoopOperator != 1 || !plant->CanAimCobCannon())
+		if (!plant->CanAimCobCannon())
 			continue;
 		const Rect bounds = plant->GetPlantRect();
 		hotspots.push_back({InputAction::FireCannon, mPlants.DataArrayGetID(plant),
@@ -5795,9 +5796,8 @@ bool Board::TryFireCobCannon(Plant* thePlant, int theX, int theY, int theOperato
 {
 	if (!thePlant || !thePlant->CanAimCobCannon())
 		return false;
-	// The host can aim any ready cannon. Remote commands remain limited to the
-	// partner's plants, and firing never transfers the plant's stats or ownership.
-	if (theOperator != 0 && (!IsCoopHost() || theOperator != 1 || thePlant->mCoopOperator != 1 || CoopPartnerTakeover()))
+	// Both players can aim the same cannon. Its planter retains stats and ownership.
+	if (theOperator != 0 && (!IsCoopHost() || theOperator != 1 || CoopPartnerTakeover()))
 		return false;
 	thePlant->CobCannonFire(theX, theY);
 	if (thePlant->mState != STATE_COBCANNON_FIRING)
@@ -6019,12 +6019,6 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		}
 		if (coin->IsMoney() && CoopPartnerTakeover())
 			return Result::StalePhase;
-		if (coin->IsMoney() && coin->mType != CoinType::COIN_SILVER)
-		{
-			if (!mApp->mRelay->RecordCoopPartnerCoins(coin->GetMoneyValue(), false))
-				return Result::StalePhase;
-			coin->mCoopPartnerCredited = true;
-		}
 		coin->PlayCollectSound();
 		coin->Collect();
 		if (mApp->mRelay)
@@ -8665,7 +8659,7 @@ const RelayClient::StageInfo::BossInfo& Board::ActiveBossInfo() const
 static uint64_t BossSurgeIntervalMs(int phase)
 {
 	const double fallback = ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2P3",
-		phase >= 3 ? 22.0 : 30.0, 5.0, 120.0);
+		phase >= 3 ? 32.0 : 42.0, 5.0, 120.0);
 	const auto key = phase >= 3 ? "boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP3" :
 		"boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2";
 	return static_cast<uint64_t>(std::lround(ActiveGameConfig::Number(key, fallback, 5.0, 120.0) * 1000.0));
@@ -8684,8 +8678,10 @@ void Board::InitTestZomboss()
 	mTestBoss.hp = mTestBoss.maxHp;
 	mTestBoss.phase = 1;
 	mTestBossCooldownMs = 2500;
-	mTestBossBgCooldownMs = static_cast<uint64_t>(std::lround(
-		ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.phases.1.intervalSec", 7.5, 1.0, 60.0) * 1000.0));
+	const double aDelay = ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.initialDelaySec", 20.0,
+		std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
+	const double aDelayMs = std::round(std::max(0.0, aDelay) * 1000.0);
+	mTestBossBgCooldownMs = aDelayMs >= static_cast<double>(UINT64_MAX) ? UINT64_MAX : static_cast<uint64_t>(aDelayMs);
 	mTestBossSurgeCooldownMs = BossSurgeIntervalMs(mTestBoss.phase);
 	mTestBossBend = 0;
 	mTestBossHeadDownDamage = 0;
@@ -8724,7 +8720,7 @@ void Board::UpdateTestZomboss()
 			const char* aPhaseKey = mTestBoss.phase >= 3 ? "boss_zomboss.backgroundSpawner.phases.3.intervalSec"
 				: mTestBoss.phase == 2 ? "boss_zomboss.backgroundSpawner.phases.2.intervalSec"
 				: "boss_zomboss.backgroundSpawner.phases.1.intervalSec";
-			const double aDefaultSec = mTestBoss.phase >= 3 ? 4.5 : mTestBoss.phase == 2 ? 6.0 : 7.5;
+			const double aDefaultSec = mTestBoss.phase >= 3 ? 7.5 : mTestBoss.phase == 2 ? 9.5 : 15.0;
 			mTestBossBgCooldownMs = static_cast<uint64_t>(std::lround(
 				ActiveGameConfig::Number(aPhaseKey, aDefaultSec, 1.0, 60.0) * 1000.0));
 		}
@@ -8913,27 +8909,27 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 		return;
 	const int aPhase = std::clamp(thePhase, 1, 3);
 	const char* aDiffKey = "normal";
-	double aDefaultDiffMult = 1.0;
+	double aDefaultDiffMult = 0.95;
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
 	{
 		switch (mApp->mRelay->GetRoom().difficulty)
 		{
-		case 0: aDiffKey = "fast"; aDefaultDiffMult = 0.6; break;
-		case 2: aDiffKey = "hard"; aDefaultDiffMult = 1.2; break;
-		case 3: aDiffKey = "extreme"; aDefaultDiffMult = 2.0; break;
-		default: aDiffKey = "normal"; aDefaultDiffMult = 1.0; break;
+		case 0: aDiffKey = "fast"; aDefaultDiffMult = 0.70; break;
+		case 2: aDiffKey = "hard"; aDefaultDiffMult = 1.15; break;
+		case 3: aDiffKey = "extreme"; aDefaultDiffMult = 1.50; break;
+		default: aDiffKey = "normal"; aDefaultDiffMult = 0.95; break;
 		}
 	}
 	const bool aScaleDiff = ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.scaleWithDifficultyWaveMultiplier", true);
 	const double aDiffMult = aScaleDiff
 		? ActiveGameConfig::Number(std::format("waves.difficulty.{}.budgetMultiplier", aDiffKey), aDefaultDiffMult, 0.1, 10.0)
 		: 1.0;
-	const double aDefaultBase = aPhase == 3 ? 60.0 : aPhase == 2 ? 40.0 : 24.0;
+	const double aDefaultBase = aPhase == 3 ? 38.0 : aPhase == 2 ? 24.0 : 9.0;
 	const double aBaseBudget = ActiveGameConfig::Number(
 		std::format("boss_zomboss.backgroundSpawner.phases.{}.baseBudget", aPhase), aDefaultBase, 1.0, 500.0);
 	double aBudget = aBaseBudget * aDiffMult;
 	if (theIsSurge)
-		aBudget *= ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.budgetMultiplier", 2.0, 1.0, 10.0);
+		aBudget *= ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.budgetMultiplier", 1.7, 1.0, 10.0);
 
 	std::array<int, 5> aRowOrder{0, 1, 2, 3, 4};
 	int aRowCursor = 5;
@@ -8954,8 +8950,8 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 	auto zombieCost = [](ZombieType theType) -> double {
 		switch (theType)
 		{
-		case ZOMBIE_REDEYE_GARGANTUAR: return 15.0;
-		case ZOMBIE_GARGANTUAR: return 10.0;
+		case ZOMBIE_REDEYE_GARGANTUAR: return 13.0;
+		case ZOMBIE_GARGANTUAR: return 9.0;
 		case ZOMBIE_ZAMBONI: return 7.0;
 		case ZOMBIE_FOOTBALL:
 		case ZOMBIE_JACK_IN_THE_BOX:
@@ -9019,7 +9015,7 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 
 	if (theIsSurge)
 	{
-		const int aMinGarg = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minGargantuars", 2, 0, 20);
+		const int aMinGarg = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minGargantuars", 1, 0, 20);
 		const bool aPreferRedeye = ActiveGameConfig::Flag("boss_zomboss.backgroundSpawner.surge.preferGigaGargantuarInP3", true);
 		const ZombieType aGargType = (aPhase >= 3 && aPreferRedeye) ? ZOMBIE_REDEYE_GARGANTUAR : ZOMBIE_GARGANTUAR;
 		const double aGargCost = zombieCost(aGargType);
@@ -9028,7 +9024,7 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 			spawnUnit({aGargType});
 			aBudget = std::max(0.0, aBudget - aGargCost);
 		}
-		const int aMinJacks = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minJackInTheBox", 3, 0, 20);
+		const int aMinJacks = ActiveGameConfig::Int("boss_zomboss.backgroundSpawner.surge.minJackInTheBox", 2, 0, 20);
 		const double aJackCost = zombieCost(ZOMBIE_JACK_IN_THE_BOX);
 		for (int i = 0; i < aMinJacks; ++i)
 		{
@@ -9038,22 +9034,27 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 	}
 
 	struct PoolEntry { int type; int varMin; int varMax; int weight; };
-	static constexpr std::array<std::array<PoolEntry, 5>, 3> kDefaultPools{{
-		{{{15, 0, 0, 25}, {7, 0, 0, 20}, {21, 0, 0, 15}, {22, 0, 0, 15}, {-1, 4, 9, 25}}},
-		{{{23, 0, 0, 25}, {15, 0, 0, 25}, {16, 0, 0, 12}, {22, 0, 0, 13}, {-1, 10, 13, 25}}},
-		{{{32, 0, 0, 28}, {23, 0, 0, 20}, {15, 0, 0, 22}, {7, 0, 0, 10}, {-1, 12, 15, 20}}},
+	static constexpr std::array<std::array<PoolEntry, 6>, 3> kDefaultPools{{
+		{{{0, 0, 0, 30}, {2, 0, 0, 35}, {4, 0, 0, 20}, {21, 0, 0, 5}, {-1, 1, 3, 10}}},
+		{{{23, 0, 0, 15}, {15, 0, 0, 15}, {7, 0, 0, 20}, {16, 0, 0, 10}, {22, 0, 0, 15}, {-1, 6, 10, 25}}},
+		{{{32, 0, 0, 24}, {23, 0, 0, 20}, {15, 0, 0, 18}, {7, 0, 0, 14}, {-1, 11, 15, 24}}},
 	}};
-	std::array<PoolEntry, 5> aPool = kDefaultPools[aPhase - 1];
-	for (int i = 0; i < 5; ++i)
+	auto aPool = kDefaultPools[aPhase - 1];
+	const auto aPoolKey = std::format("boss_zomboss.backgroundSpawner.phases.{}.pool.", aPhase);
+	// Older P2 pools end at index 4 with a variant, not a fixed zombie.
+	if (ActiveGameConfig::Int(aPoolKey + "0.weight", -1, 0, 1000) >= 0)
 	{
-		const std::string aPrefix = std::format("boss_zomboss.backgroundSpawner.phases.{}.pool.{}", aPhase, i);
-		aPool[i].weight = ActiveGameConfig::Int(aPrefix + ".weight", aPool[i].weight, 0, 1000);
-		if (aPool[i].type >= 0)
-			aPool[i].type = ActiveGameConfig::Int(aPrefix + ".type", aPool[i].type, 0, 32);
-		else
+		for (size_t i = 0; i < aPool.size(); ++i)
 		{
-			aPool[i].varMin = ActiveGameConfig::Int(aPrefix + ".variantRange.0", aPool[i].varMin, 1, 15);
-			aPool[i].varMax = ActiveGameConfig::Int(aPrefix + ".variantRange.1", aPool[i].varMax, 1, 15);
+			const auto aPrefix = aPoolKey + std::to_string(i);
+			auto& entry = aPool[i];
+			entry.weight = ActiveGameConfig::Int(aPrefix + ".weight", 0, 0, 1000);
+			entry.type = ActiveGameConfig::Int(aPrefix + ".type", -1, 0, 32);
+			if (entry.weight && entry.type < 0)
+			{
+				entry.varMin = ActiveGameConfig::Int(aPrefix + ".variantRange.0", 1, 1, 15);
+				entry.varMax = ActiveGameConfig::Int(aPrefix + ".variantRange.1", 15, 1, 15);
+			}
 		}
 	}
 
@@ -9446,7 +9447,7 @@ void Board::DrawRelayZombossUI(Graphics* g)
 	DrawRelayZombossUI(g, ActiveBossInfo(), this);
 }
 
-void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board)
+void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board, const Point* remoteMouse)
 {
 	Graphics bossG(*g);
 	g = &bossG;
@@ -9607,9 +9608,13 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 	}
 
 	// Hover detection for Zomboss vertical bar or boss body -> Mode A tooltip on the left of the bar.
-	if (board && board->mWidgetManager->mMouseIn && board->mApp->GetDialogCount() == 0)
+	const bool aLocalHover = board && board->mWidgetManager->mMouseIn && board->mApp->GetDialogCount() == 0;
+	const bool aRemoteHover = !board && remoteMouse != nullptr;
+	if (aLocalHover || aRemoteHover)
 	{
-		const Point aMouse(board->mWidgetManager->mLastMouseX - board->mX, board->mWidgetManager->mLastMouseY - board->mY);
+		const Point aMouse = aLocalHover
+			? Point(board->mWidgetManager->mLastMouseX - board->mX, board->mWidgetManager->mLastMouseY - board->mY)
+			: *remoteMouse;
 		const Rect aBarHitRect(aLeftMostX - 2, aFrameY - 2, aFrameX + aFrameW - aLeftMostX + 4, aFrameH + 4);
 		bool aBossHovered = aBarHitRect.Contains(aMouse.mX, aMouse.mY) || aLabelRect.Contains(aMouse.mX, aMouse.mY);
 		if (!aBossHovered && aBossZombie && aBossZombie->mVisible && !aBossZombie->IsDeadOrDying())
@@ -9619,22 +9624,26 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 		if (aBossHovered)
 		{
 			BattleHud::DrawBeveledOutline(g, aFrameX, aFrameY, aFrameW, aFrameH, 2, BattleHud::COLOR_HOVER_HIGHLIGHT);
-			board->mPendingHudHover.Clear();
-			board->mPendingHudHover.active = true;
-			board->mPendingHudHover.placeLeftOfAnchor = true;
-			board->mPendingHudHover.leftAnchorX = aLeftMostX;
-			board->mPendingHudHover.leftAnchorCenterY = std::clamp(aMouse.mY, aFrameY + 24, aFrameY + aFrameH - 24);
-			board->mPendingHudHover.rows.push_back({
+			BattleHud::HoverTooltipState aTip;
+			aTip.active = true;
+			aTip.placeLeftOfAnchor = true;
+			aTip.leftAnchorX = aLeftMostX;
+			aTip.leftAnchorCenterY = std::clamp(aMouse.mY, aFrameY + 24, aFrameY + aFrameH - 24);
+			aTip.rows.push_back({
 				BattleHud::BossPhaseColor(aBoss.phase),
 				std::to_string(std::max<int64_t>(0, aBoss.hp)) + "/" + std::to_string(std::max<int64_t>(0, aBoss.maxHp))
 			});
 			for (int i = 0; i < aElemCount; ++i)
 			{
-				board->mPendingHudHover.rows.push_back({
+				aTip.rows.push_back({
 					BattleHud::ElementColor(aElems[i].type),
 					std::to_string(aElems[i].percent) + "%"
 				});
 			}
+			if (board)
+				board->mPendingHudHover = std::move(aTip);
+			else
+				BattleHud::DrawHoverTooltip(g, aTip, BOARD_WIDTH, BOARD_HEIGHT);
 		}
 	}
 }
@@ -10456,7 +10465,7 @@ void Board::UpdateZombieSpawning()
 		return ActiveGameConfig::Int("waves.timing.intervalTicks", ZOMBIE_COUNTDOWN, 10, 100000);
 	};
 	const auto anEarlyWaveCount = [] {
-		return ActiveGameConfig::Int("waves.seatBuffer.earlyWaveCount", 5, 0, 60);
+		return ActiveGameConfig::Int("waves.seatBuffer.earlyWaveCount", 4, 0, 60);
 	};
 	if (mZombieCountDown > 200 && mZombieCountDownStart - mZombieCountDown > 400 &&
 		TotalZombiesHealthInWave(mCurrentWave - 1) <= mZombieHealthToNextWave)
@@ -10510,11 +10519,11 @@ void Board::UpdateZombieSpawning()
 					if (aWaveNumber > anEarlyCount)
 					{
 						const double aProgress = std::clamp(static_cast<double>(mApp->mRelay->GetRoom().stage.progress), 0.0, 1.0);
-						const double aMinProgress = static_cast<float>(ActiveGameConfig::Number("waves.lateAssault.minProgress", 0.55, 0.0, 1.0));
+						const double aMinProgress = static_cast<float>(ActiveGameConfig::Number("waves.lateAssault.minProgress", 0.45, 0.0, 1.0));
 						if (aProgress >= aMinProgress)
 						{
 							const double aRamp = aMinProgress == 1.0 ? 1.0 : (aProgress - aMinProgress) / (1.0 - aMinProgress);
-							const double aReduction = ActiveGameConfig::Number("waves.lateAssault.intervalReduceMaxPercent", 20, 0, 90);
+							const double aReduction = ActiveGameConfig::Number("waves.lateAssault.intervalReduceMaxPercent", 25, 0, 90);
 							anInterval = static_cast<int>(anInterval * (1.0 - aRamp * aReduction / 100.0) + 0.5);
 						}
 					}
@@ -17502,7 +17511,7 @@ int Board::CountCoinsBeingCollected()
 	{
 		if (aCoin->mDead)
 			continue;
-		if (aCoin->mIsBeingCollected && aCoin->IsMoney())
+		if (aCoin->mIsBeingCollected && aCoin->IsMoney() && !aCoin->mMoneyCredited)
 		{
 			aCount += aCoin->GetCoinValue(aCoin->mType);
 		}

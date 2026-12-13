@@ -164,11 +164,17 @@ void RelayUpdateDialog::ButtonDepress(int theId)
 	if (theId == Dialog::ID_YES)
 	{
 #ifdef _WIN32
-		const auto& url = updater.GetManifest().windowsUrl;
-		constexpr std::string_view prefix = "https://pvz.diuse.work/releases/";
+		const auto& manifest = updater.GetManifest();
+		const auto& url = manifest.windowsUrl;
+		const auto& version = manifest.latestVersion;
+		constexpr std::string_view legacy = "https://pvz.diuse.work/releases/";
 		constexpr std::string_view file = "/pvz-relay-windows-x64-full.zip";
-		if (url.starts_with(prefix) && url.ends_with(file) &&
-			url.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./-", prefix.size()) == std::string::npos &&
+		const bool officialRelease = !version.empty() && version.front() >= '0' && version.front() <= '9' &&
+			version.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.-") == std::string::npos &&
+			url == std::format("https://cnb.cool/pvz-relay/pvz-releases/-/releases/download/v{}{}", version, file);
+		const bool legacyRelease = url.starts_with(legacy) && url.ends_with(file) &&
+			url.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./-", legacy.size()) == std::string::npos;
+		if ((officialRelease || legacyRelease) &&
 			SDL_OpenURL(url.c_str()))
 			Close();
 		else

@@ -215,6 +215,7 @@ void CoopStageWidget::MouseLeave()
 {
 	mMouseX = mMouseY = -1;
 	mCursor.col = mCursor.row = 255;
+	mCursor.x = mCursor.y = 0xffff;
 	if (mApp->mRelay)
 		mApp->mRelay->SetCoopCursor(mCursor);
 	if (mCursor.tool == 2)
@@ -450,12 +451,14 @@ void CoopStageWidget::Draw(Graphics* g)
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> currFrame;
 	double adaptiveDelayMs = 45.0;
 	const auto now = SDL_GetTicks();
-	const bool hasFrames = relay.CoopDecodedFrames(prevFrame, currFrame, adaptiveDelayMs) &&
+	const bool hasFrames = relay.CoopDecodedFrames(prevFrame, currFrame, adaptiveDelayMs, now) &&
 		currFrame->boardEpoch == room.match;
 	const bool isSetup = IsSetupPhase(phase);
 	const bool livePreview = hasFrames && currFrame && currFrame->intro && now - currFrame->receivedAtMs < 1000;
 	const bool drawFrame = hasFrames && currFrame && (!isSetup || livePreview);
 	mLastCurrFrame = drawFrame ? currFrame : nullptr;
+	if (!drawFrame || !prevFrame)
+		mMatchCache.Clear();
 	// The host may fire the same cannon while this player is choosing a target.
 	if (mAimingCannonId && HasFreshBattleFrame() && mLastCurrFrame->frameSeq != mAimingFrameSeq &&
 		std::ranges::none_of(mLastCurrFrame->hotspots, [this](const auto& h) {
@@ -478,7 +481,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		const auto t0 = std::chrono::steady_clock::now();
 		Graphics aSpectator(*g);
 		aSpectator.mAllowWideScreenEffects = false;
-		RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs);
+		RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs, mMatchCache);
 		const auto t1 = std::chrono::steady_clock::now();
 		const uint64_t drawUs = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -632,7 +635,9 @@ void CoopStageWidget::Draw(Graphics* g)
 	else if (phase == RelayCoop::Phase::Playing && !waitingForBattleFrame && room.hasStage && room.stage.boss.active)
 	{
 		Board::DrawRelayZombossWarnings(g, room.stage.boss, currFrame->hostTick);
-		Board::DrawRelayZombossUI(g, room.stage.boss);
+		const bool canHoverBoss = !mMenuOpen && mRelayAugmentPage < 0 && mApp->mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+		const Point bossMouse(hoverX, hoverY);
+		Board::DrawRelayZombossUI(g, room.stage.boss, nullptr, canHoverBoss ? &bossMouse : nullptr);
 	}
 
 	const auto menu = CoopHudView::MenuRect(*mApp);
@@ -850,8 +855,13 @@ void CoopStageWidget::MouseMove(int x, int y)
 	const auto& room = mApp->mRelay->GetRoom();
 	const auto [hasPool, hasRoof] = GetCoopGridTerrain(room, mApp->mRelay->CoopHud(), mLastCurrFrame.get());
 	uint8_t col = 255, row = 255;
-	if (phase == RelayCoop::Phase::Playing && !mApp->mRelay->SpectatorTarget() && HasFreshBattleFrame() && mTrackDrag < 0 && !mMenuOpen && mRelayAugmentPage < 0 &&
-		ScreenToGrid(x, y, hasPool, hasRoof, col, row))
+	const bool playing = phase == RelayCoop::Phase::Playing && !mApp->mRelay->SpectatorTarget() &&
+		HasFreshBattleFrame() && mTrackDrag < 0 && !mMenuOpen && mRelayAugmentPage < 0;
+	const bool onBoard = playing &&
+		x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT && mWidgetManager && mWidgetManager->mMouseIn;
+	mCursor.x = onBoard ? static_cast<uint16_t>(x) : 0xffff;
+	mCursor.y = onBoard ? static_cast<uint16_t>(y) : 0xffff;
+	if (playing && ScreenToGrid(x, y, hasPool, hasRoof, col, row))
 	{
 		mCursor.col = col;
 		mCursor.row = row;
@@ -1123,12 +1133,18 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 
 	if (mAimingCannonId != 0)
 	{
+		if (x < 0 || x >= BOARD_WIDTH || y < 80 || y >= BOARD_HEIGHT)
+			return;
 		std::string payload(1, static_cast<char>(RelayCoop::InputAction::FireCannon));
 		RelayCoop::AppendLE(payload, mAimingCannonId);
-		RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(x, 0, BOARD_WIDTH)));
-		RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(y, 0, BOARD_HEIGHT)));
+		RelayCoop::AppendLE(payload, static_cast<uint16_t>(x));
+		RelayCoop::AppendLE(payload, static_cast<uint16_t>(y));
 		RelayCoop::AppendLE(payload, mAimingFrameSeq);
-		relay.SendCoopInput(payload);
+		if (!relay.SendCoopInput(payload))
+		{
+			ShowNotice(mApp->GetString("RELAY_ROOM_COOP_CONNECTING", "Connecting to your co-op partner..."));
+			return;
+		}
 		mAimingCannonId = 0;
 		mAimingFrameSeq = 0;
 		return;

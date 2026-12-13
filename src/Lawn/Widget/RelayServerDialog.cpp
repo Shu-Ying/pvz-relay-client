@@ -85,8 +85,10 @@ std::string RelayServerError(LawnApp& theApp, std::string_view theError)
 		return theApp.GetString("RELAY_ONLINE_ERR_PASSWORD_FORMAT", "Enter a valid server password of up to 128 bytes.");
 	if (theError == "SERVER_PASSWORD")
 		return theApp.GetString("RELAY_ONLINE_ERR_SERVER_PASSWORD", "The server password is missing or incorrect.");
-	if (theError == "SERVER_BUSY" || theError == "SERVER_FULL" || theError == "BUSY")
-		return theApp.GetString("RELAY_ONLINE_ERR_BUSY", "The server is full or busy. Try again later.");
+	if (theError == "SERVER_FULL")
+		return theApp.GetString("RELAY_ONLINE_ERR_SERVER_FULL", "Server room limit reached. Try again later.");
+	if (theError == "SERVER_BUSY" || theError == "BUSY")
+		return theApp.GetString("RELAY_ONLINE_ERR_BUSY", "The server is busy. Try again later.");
 	if (theError == "VERSION_OUTDATED")
 		return theApp.GetString("RELAY_ONLINE_ERR_VERSION_OUTDATED", "Your client version is outdated. Please update to play online.");
 	if (theError == "VERSION")

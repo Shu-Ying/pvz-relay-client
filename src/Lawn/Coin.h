@@ -59,7 +59,7 @@ public:
 	bool                    mIsRelayGiftCard = false;
 	bool                    mIsVaseDropCard = false;
 	bool                    mVaseDropCardPickedUp = false;
-	bool                    mCoopPartnerCredited = false;
+	bool                    mMoneyCredited = false;
 	int8_t                  mGiftStarLevel = -1;
 	int                     mGiftSlotDamage = 0;
 	int                     mGiftChosen = -1;
