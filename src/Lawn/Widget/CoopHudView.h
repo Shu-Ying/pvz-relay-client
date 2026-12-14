@@ -64,7 +64,7 @@ const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& h
 const RelayCoop::SlotState* HitTestChoosingP2Bank(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
 
 int HitTestP2Slot(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
-int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
+int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y, bool extension);
 int HitTestPerkVoteOption(const RelayCoop::DualHudState& hud, int x, int y);
 
 void DrawDualHud(
@@ -95,7 +95,7 @@ void DrawChoosingOverlay(
 	LawnApp& app,
 	Sexy::Graphics* g,
 	const RelayCoop::DualHudState& hud,
-	bool choosingImitater,
+	bool extension,
 	int hoverIndex,
 	int mouseX,
 	int mouseY);

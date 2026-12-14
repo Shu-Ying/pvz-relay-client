@@ -1,3 +1,4 @@
+#include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
@@ -311,8 +312,9 @@ void LawnApp::ShutdownHook()
 
 void LawnApp::KillBoard()
 {
-	for (auto* aSample : mRelayBattleSamples)
-		aSample->Release();
+	for (auto& voice : mRelayBattleSamples)
+		voice.sample->Release();
+	mLocalAudioUntil = {};
 	mRelayBattleSamples.clear();
 	StopSpectatorBattleSamples();
 	mSpectatorAudioSeat = 0;
@@ -2150,6 +2152,12 @@ void LawnApp::UpdatePlayTimeStats()
 
 void LawnApp::UpdateFrames()
 {
+	// Offline games have no relay update to reclaim completed voices.
+	std::erase_if(mRelayBattleSamples, [](const BattleVoice& voice) {
+		if (voice.sample->IsPlaying()) return false;
+		voice.sample->Release();
+		return true;
+	});
 	if (mRelayUpdate)
 		mRelayUpdate->Poll();
 
@@ -2373,6 +2381,7 @@ void LawnApp::ShowCoopStage()
 
 void LawnApp::KillCoopStage()
 {
+	KillDialog(Dialogs::DIALOG_IMITATER);
 	if (mCoopStageWidget)
 	{
 		StopSpectatorBattleSamples();
@@ -3256,18 +3265,18 @@ void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
 	if (theSeat != mSpectatorAudioSeat || !thePlaying)
 		StopSpectatorBattleSamples();
 	else
-		for (auto*& aSample : mSpectatorBattleSamples)
-			if (aSample && !aSample->IsPlaying())
+		for (auto& voice : mSpectatorBattleSamples)
+			if (voice.sample && !voice.sample->IsPlaying())
 			{
-				aSample->Release();
-				aSample = nullptr;
+				voice.sample->Release();
+				voice = {};
 			}
-	std::erase_if(mRelayBattleSamples, [aEnteredSpectatorView](auto* aSample) {
-		if (!aEnteredSpectatorView && aSample->IsPlaying())
-			return false;
-		aSample->Release();
-		return true;
-	});
+	if (aEnteredSpectatorView)
+	{
+		for (auto& voice : mRelayBattleSamples)
+			voice.sample->Release();
+		mRelayBattleSamples.clear();
+	}
 	if (aEnteredSpectatorView)
 		for (int aIndex = 0; aIndex < NUM_FOLEY; ++aIndex)
 		{
@@ -3290,51 +3299,98 @@ void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
 	mSpectatorAudioSeat = theSeat;
 }
 
-void LawnApp::PlayRelayBattleSample(intptr_t theSample)
+void LawnApp::PlayExtensionAudio(ExtensionAudio::Slot slot)
 {
-	if (mMuteSoundsForCutscene || theSample < 0 || mRelayBattleSamples.size() >= 32)
-		return;
-	if (auto* aSample = mSoundManager->GetSoundInstance(theSample))
+	const size_t index = static_cast<size_t>(slot);
+	if (mMuteSoundsForCutscene || index >= ExtensionAudio::Actions.size()) return;
+	const auto& action = ExtensionAudio::Actions[index];
+	const auto now = SDL_GetTicks();
+	if (now < mLocalAudioUntil[index]) return;
+	mLocalAudioUntil[index] = now + action.cooldownMs;
+	const auto code = static_cast<uint8_t>(action.firstCode + SDL_rand(action.variants));
+	if (IsRelayRoomMatch() && mGameScene == SCENE_PLAYING)
 	{
-		if (aSample->Play(false, false))
-			mRelayBattleSamples.push_back(aSample);
-		else
-			aSample->Release();
+		mRelay->RecordBattleAudio(code);
+		if (mRelay->IsSpectateViewActive()) return;
 	}
+	if (auto fallback = RelaySpectatorView::AudioSample({code, code}))
+		PlayBattleVoice(*fallback, false, code);
+}
+
+void LawnApp::PlayReceivedAudio(uint32_t sequence, uint8_t code)
+{
+	const auto sample = RelaySpectatorView::AudioSample({sequence, code});
+	if (!sample) return;
+	const auto slot = ExtensionAudio::Lookup(code);
+	if (slot != ExtensionAudio::Slot::Count)
+	{
+		const size_t index = static_cast<size_t>(slot);
+		const auto now = SDL_GetTicks();
+		if (now < mRemoteAudioUntil[index]) return;
+		mRemoteAudioUntil[index] = now + ExtensionAudio::Actions[index].cooldownMs;
+	}
+	PlayBattleVoice(*sample, true, code);
 }
 
 void LawnApp::StopSpectatorBattleSamples()
 {
-	for (auto*& aSample : mSpectatorBattleSamples)
-		if (aSample)
+	for (auto& voice : mSpectatorBattleSamples)
+		if (voice.sample)
 		{
-			aSample->Release();
-			aSample = nullptr;
+			voice.sample->Release();
+			voice = {};
 		}
+	mRemoteAudioUntil = {};
 	mNextSpectatorBattleSample = 0;
 }
 
-void LawnApp::PlaySpectatorBattleSample(intptr_t theSample)
+void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 {
-	if (mMuteSoundsForCutscene || theSample < 0)
-		return;
-	auto*& aSlot = mSpectatorBattleSamples[mNextSpectatorBattleSample];
-	if (aSlot)
+	if (mMuteSoundsForCutscene || !mSoundManager || !mSoundManager->Initialized() ||
+		(!remote && mRelayBattleSamples.size() >= 32)) return;
+
+	double gain = 1.0;
+	const auto slot = ExtensionAudio::Lookup(code);
+	if (slot != ExtensionAudio::Slot::Count)
 	{
-		aSlot->Release();
-		aSlot = nullptr;
-	}
-	if (auto* aSample = mSoundManager->GetSoundInstance(theSample))
-	{
-		// Keep ownership of the channel until pruning or exit. Auto-release could
-		// let the manager recycle the handle before the next update.
-		if (aSample->Play(false, false))
+		const auto& action = ExtensionAudio::Actions[static_cast<size_t>(slot)];
+		const auto active = [slot](const BattleVoice& voice) {
+			return voice.slot == slot && voice.sample && voice.sample->IsPlaying();
+		};
+		const auto count = remote ? std::ranges::count_if(mSpectatorBattleSamples, active)
+			: std::ranges::count_if(mRelayBattleSamples, active);
+		if (count >= action.maxVoices) return;
+		const auto path = std::string(action.prefix) + (action.variants == 1 ? "" : std::to_string(code - action.firstCode + 1));
+		if (ImageLib::HasExtension(path + ".wav"))
 		{
-			aSlot = aSample;
+			const auto id = mSoundManager->LoadSound(path);
+			if (id >= 0)
+			{
+				sample = id;
+				gain = action.gain;
+			}
+		}
+	}
+	if (sample < 0) return;
+	auto& next = mSpectatorBattleSamples[mNextSpectatorBattleSample];
+	if (remote && next.sample)
+	{
+		next.sample->Release();
+		next = {};
+	}
+	// Non-auto-release keeps all handles valid until explicit pruning or exit.
+	if (auto* instance = mSoundManager->GetSoundInstance(sample))
+	{
+		instance->SetVolume(gain);
+		if (!instance->Play(false, false))
+			instance->Release();
+		else if (remote)
+		{
+			next = {instance, slot};
 			mNextSpectatorBattleSample = (mNextSpectatorBattleSample + 1) % mSpectatorBattleSamples.size();
 		}
 		else
-			aSample->Release();
+			mRelayBattleSamples.push_back({instance, slot});
 	}
 }
 
@@ -3627,7 +3683,7 @@ SeedType LawnApp::GetAwardSeedForLevel(int theLevel)
 int LawnApp::GetSeedsAvailable()
 {
 	if (IsRelayRoomMatch())
-		return RoomSeedPoolSize;
+		return SEED_IMITATER + 1;
 	return GetProfileSeedsAvailable(*mPlayerInfo);
 }
 
@@ -3640,18 +3696,19 @@ int LawnApp::GetProfileSeedsAvailable(const PlayerInfo& theProfile)
 	}
 
 	SeedType aSeedTypeMax = GetAwardSeedForLevel(aLevel);
-	return std::min(NUM_SEEDS_IN_CHOOSER, aSeedTypeMax);
+	return std::min(SEED_LOADOUT_EMPTY, aSeedTypeMax);
 }
 
 bool LawnApp::HasSeedType(SeedType theSeedType)
 {
 	if (IsRelayRoomMatch())
-		return theSeedType >= SEED_PEASHOOTER && theSeedType < RoomSeedPoolSize;
+		return IsChooserSeed(theSeedType) && (theSeedType < SEED_EXT_FIRST || ExtensionPlants::Available(theSeedType));
 	return ProfileHasSeedType(*mPlayerInfo, theSeedType);
 }
 
 bool LawnApp::ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType)
 {
+	if (theSeedType >= SEED_EXT_FIRST) return ExtensionPlants::Available(theSeedType);
 	if (IsTrialStageLocked() && theSeedType >= SeedType::SEED_JALAPENO)
 		return false;
 

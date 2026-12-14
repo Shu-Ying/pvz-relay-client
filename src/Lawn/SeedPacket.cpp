@@ -19,6 +19,9 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
+#include "graphics/MemoryImage.h"
+#include "imagelib/ImageLib.h"
 #include <array>
 #include <format>
 #include "Board.h"
@@ -94,7 +97,7 @@ void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, b
 	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (aSeed == SEED_IMITATER || (aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
+		if (!IsChooserSeed(i) || (i >= SEED_EXT_FIRST && !mApp->HasSeedType(aSeed)) || aSeed == SEED_IMITATER || (aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
 			continue;
 		if (aSeed != mPacketType)
 			aCandidates[aCount++] = aSeed;
@@ -393,6 +396,20 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 		aImage = FilterEffectGetImage(aImage, aFilterEffect);
 	}
 
+	if (const int index = ExtensionPlants::Index(aSeedType); index >= 0)
+	{
+		if (auto* icon = ImageLib::ExtensionImage(ExtensionPlants::Units[index].icon))
+		{
+			// ExtensionImage already exposes logical dimensions. Center on the
+			// original card face above its cost strip, applying only the HUD scale.
+			const float dx = (SEED_PACKET_WIDTH - icon->mWidth) * 0.5f;
+			const float dy = (54 - icon->mHeight) * 0.5f;
+			PvzpDrawImageCelScaledF(g, icon, x + dx * g->mScaleX, y + dy * g->mScaleY, 0, 0, g->mScaleX, g->mScaleY);
+		}
+		else
+			PvzpDrawImageCelScaledF(g, aImage, x, y, 0, 0, g->mScaleX, g->mScaleY);
+		return;
+	}
 	if (aSeedType == SeedType::SEED_POTATOMINE && g->mScaleX <= 1.0f)
 	{
 		PvzpDrawImageCelScaledF(g, aImage, x, y, 0, 0, g->mScaleX, g->mScaleY);

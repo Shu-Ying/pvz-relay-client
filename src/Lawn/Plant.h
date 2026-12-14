@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include "GameObject.h"
@@ -98,7 +99,9 @@ enum PlantState : int32_t
 	STATE_ZEN_GARDEN_HAPPY,
 	STATE_MARIGOLD_ENDING,
 	STATE_FLOWERPOT_INVULNERABLE,
-	STATE_LILYPAD_INVULNERABLE
+	STATE_LILYPAD_INVULNERABLE,
+	STATE_ICEBERG_WINDUP,
+	STATE_ICEBERG_RELEASE
 };
 
 enum PLANT_LAYER : int32_t
@@ -321,6 +324,7 @@ public:
 	int32_t                 mSunCritChargePercent = 0;
 	int32_t                 mCriticalRhythmStacks = 0;
 	int32_t                 mCriticalRhythmTicks = 0;
+	bool                    mIcebergHit = false;
 
 public:
 	Plant();
@@ -428,6 +432,10 @@ public:
 	void                    UpdateDoomShroom();
 	void                    UpdateIceShroom();
 	void                    UpdatePotato();
+	void                    UpdateIceberg();
+	bool                    TriggerIceberg(Zombie* target);
+	int                     IcebergZone(Zombie& target) const;
+	void                    IcebergBlast(Zombie& target);
 	int                     CalcRenderOrder();
 	void                    AnimateNuts();
 	void                    SetSleeping(bool theIsAsleep);
@@ -515,6 +523,6 @@ public:
 	int                     mFogHorizontalRadius = 0;
 	int                     mFogVerticalRadius = 0;
 };
-extern const PlantDefinition gPlantDefs[SeedType::NUM_SEED_TYPES];
+extern const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs;
 
 const PlantDefinition& GetPlantDefinition(SeedType theSeedType);

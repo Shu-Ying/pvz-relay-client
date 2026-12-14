@@ -102,7 +102,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 30;
+constexpr int RelayRoomHandshakeVersion = 32;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -116,7 +116,7 @@ bool ReadRelayElement(std::istream& input, ZombieElementComponent& element)
 		>> element.dotRateScaled >> element.dotCarryScaled >> frostbite >> element.corrosionTicks
 		>> element.mistSlowTicks) || tag != "ELEMENT" ||
 		type < 0 || type > 255 || state < 0 || state > 255 || triggerPlant < SEED_NONE ||
-		triggerPlant >= NUM_SEEDS_IN_CHOOSER || (frostbite != 0 && frostbite != 1))
+		(triggerPlant != SEED_NONE && !IsChooserSeed(triggerPlant)) || (frostbite != 0 && frostbite != 1))
 		return false;
 	element.type = static_cast<decltype(element.type)>(type);
 	element.state = static_cast<decltype(element.state)>(state);
@@ -744,6 +744,7 @@ struct RelayClient::State
 	std::deque<BossDamageBatch> bossDamage;
 	uint64_t interruptAction = 0;
 	int interruptTotal = 0;
+	uint64_t counteredBall = 0;
 	// Prefix of pendingKills sent on the current connection and awaiting acknowledgment.
 	size_t sentKills = 0;
 	std::set<uint64_t> acceptedGifts;
@@ -1030,7 +1031,7 @@ struct RelayClient::State
 			const auto seed = static_cast<uint8_t>(payload[0]), stat = static_cast<uint8_t>(payload[1]);
 			const auto delta = ReadLE<uint64_t>(payload.substr(2));
 			payload.remove_prefix(StatsEntryBytes);
-			if (seed >= NUM_SEEDS_IN_CHOOSER || stat > static_cast<uint8_t>(PlantStarStat::SunProductionRounds) ||
+			if (!IsChooserSeed(seed) || stat > static_cast<uint8_t>(PlantStarStat::SunProductionRounds) ||
 				!delta || delta > INT64_MAX)
 				return;
 			const auto plant = PlantStarPlantKey(static_cast<SeedType>(seed));
@@ -1618,8 +1619,7 @@ struct RelayClient::State
 					continue;
 				if ((live || defeatCutscene) && now >= coop.muteHistoryUntil)
 				{
-					if (const auto sample = RelaySpectatorView::AudioSample({ev.eventId, ev.code}))
-						app.PlaySpectatorBattleSample(*sample);
+					app.PlayReceivedAudio(ev.eventId, ev.code);
 				}
 			}
 		}
@@ -2617,6 +2617,7 @@ struct RelayClient::State
 		pendingKills.clear();
 		nextKillSequence = 1;
 		interruptTotal = 0;
+		counteredBall = 0;
 		nextBossDmgSequence = 1;
 		bossDamage.clear();
 		sentKills = 0;
@@ -3264,7 +3265,7 @@ struct RelayClient::State
 			std::string operatorTag, extra;
 			if (!(input >> matchId >> from >> sequence) ||
 				(anInheritedCredit && (!(input >> child) || !child)) || !(input >> source) || !matchId || !sequence ||
-				from < 1 || from > 4 || source < SEED_PEASHOOTER || source >= NUM_SEEDS_IN_CHOOSER)
+				from < 1 || from > 4 || !IsChooserSeed(source))
 				return false;
 			const bool fromPartner = bool(input >> operatorTag);
 			if (fromPartner && (operatorTag != "2" || (input >> extra)))
@@ -3379,7 +3380,7 @@ struct RelayClient::State
 						const auto end = token.data() + token.size();
 						const auto parsed = std::from_chars(token.data(), end, seed);
 						if (parsed.ec != std::errc{} || parsed.ptr != end || seed < 0 ||
-							seed > NUM_SEEDS_IN_CHOOSER || seeds.size() >= limit)
+							(!IsChooserSeed(seed) && seed != SEED_LOADOUT_EMPTY) || seeds.size() >= limit)
 							return false;
 						seeds.push_back(static_cast<SeedType>(seed));
 						if (comma == std::string_view::npos)
@@ -3391,12 +3392,12 @@ struct RelayClient::State
 				std::vector<SeedType> cards;
 				if (!readSeeds(pool, member.loadoutPool, NUM_SEEDS_IN_CHOOSER) ||
 					!readSeeds(picked, cards, member.loadoutSlots * 2) || cards.size() % 2 != 0 ||
-					std::ranges::find(member.loadoutPool, NUM_SEEDS_IN_CHOOSER) != member.loadoutPool.end())
+					std::ranges::find(member.loadoutPool, SEED_LOADOUT_EMPTY) != member.loadoutPool.end())
 					return false;
 				for (size_t i = 0; i < cards.size(); i += 2)
 				{
 					const auto seed = cards[i], imitater = cards[i + 1];
-					if (seed >= NUM_SEEDS_IN_CHOOSER || (seed == SEED_IMITATER ? imitater >= SEED_IMITATER : imitater != NUM_SEEDS_IN_CHOOSER))
+					if (!IsChooserSeed(seed) || (seed == SEED_IMITATER ? imitater >= SEED_IMITATER : imitater != SEED_LOADOUT_EMPTY))
 						return false;
 					member.loadoutCards.emplace_back(seed, seed == SEED_IMITATER ? imitater : SEED_NONE);
 				}
@@ -3701,6 +3702,7 @@ struct RelayClient::State
 			{
 				room.stage.boss = {};
 				bossDamage.clear();
+				counteredBall = 0;
 				interruptTotal = 0;
 			}
 			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
@@ -3858,7 +3860,7 @@ struct RelayClient::State
 			auto& aCandidates = aMember->plantDraftCandidates;
 			while (input >> aSeed)
 			{
-				if (aSeed < 0 || aSeed > SEED_IMITATER || aCandidates.size() >= 3 ||
+				if (!IsChooserSeed(aSeed) || aCandidates.size() >= 3 ||
 					std::ranges::find(aCandidates, static_cast<SeedType>(aSeed)) != aCandidates.end())
 					return false;
 				aCandidates.push_back(static_cast<SeedType>(aSeed));
@@ -4485,7 +4487,7 @@ struct RelayClient::State
 		if (roomMode && (command == "CARD" || command == "CARDHEX") &&
 			(input >> delivery.id.first >> delivery.id.second >> delivery.seed >> delivery.imitater) &&
 			delivery.id.first >= 1 && delivery.id.first <= room.capacity &&
-			((delivery.seed >= SEED_PEASHOOTER && delivery.seed < SEED_IMITATER && delivery.imitater == SEED_NONE) ||
+			((IsChooserSeed(delivery.seed) && delivery.seed != SEED_IMITATER && delivery.imitater == SEED_NONE) ||
 				(delivery.seed == SEED_IMITATER && delivery.imitater >= SEED_PEASHOOTER && delivery.imitater < SEED_IMITATER)))
 		{
 			if (command == "CARDHEX")
@@ -4987,6 +4989,12 @@ void RelayClient::PollRoom(Board* board)
 	const bool aBossStage = state.room.hasStage && boss.active;
 	if (aBossStage && state.room.phase == 'P' && boss.hp)
 	{
+		if (state.counteredBall)
+		{
+			if (!state.Queue(state.BattleLine(std::format("BOSS_INT {} 0", state.counteredBall)), now))
+				return;
+			state.counteredBall = 0;
+		}
 		if (state.interruptTotal > 0 && !state.Queue(state.BattleLine(std::format(
 			"BOSS_INT {} {}", state.interruptAction, state.interruptTotal)), now))
 			return;
@@ -5123,7 +5131,7 @@ std::optional<RelayClient::CoopInputReceipt> RelayClient::TakeCoopInputReceipt()
 
 void RelayClient::RecordCoopPartnerPlantStat(SeedType seed, PlantStarStat stat, int64_t amount)
 {
-	if (seed < SEED_PEASHOOTER || seed >= NUM_SEEDS_IN_CHOOSER || amount <= 0 || !mState->TrackCoopStatsPartner())
+	if (!IsChooserSeed(seed) || amount <= 0 || !mState->TrackCoopStatsPartner())
 		return;
 	auto& total = mState->coopPendingStats[{seed, stat}];
 	total += std::min<uint64_t>(amount, INT64_MAX - total);
@@ -5649,6 +5657,11 @@ void RelayClient::ReportBossDamage(uint32_t theAmount, uint64_t theBend, int the
 
 void RelayClient::ReportBossInterrupt(uint64_t theActionSeq, int theTotal)
 {
+	if (!theTotal)
+	{
+		mState->counteredBall = theActionSeq;
+		return;
+	}
 	mState->interruptAction = theActionSeq;
 	mState->interruptTotal = theTotal;
 }
@@ -5841,8 +5854,7 @@ void RelayClient::UpdateSpectatorAudio(LawnApp& app)
 		state.spectator.audioIdentity == state.CurrentSpectateIdentity())
 	{
 		for (const auto& cue : state.spectator.pendingAudio)
-			if (const auto sample = RelaySpectatorView::AudioSample(cue))
-				app.PlaySpectatorBattleSample(*sample);
+			app.PlayReceivedAudio(cue.sequence, cue.code);
 	}
 	state.spectator.pendingAudio.clear();
 	state.spectator.audioIdentity = {};

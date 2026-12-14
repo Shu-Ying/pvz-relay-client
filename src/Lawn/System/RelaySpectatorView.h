@@ -58,6 +58,7 @@ struct CoopRawFrame
     uint8_t loopedFoley = 0;
     std::shared_ptr<const CoopCaptureData> capture;
     std::optional<CoopIntroFrame> intro;
+    std::vector<PlantStatusView::PlantEntry> plantStatuses;
 };
 
 struct CoopFrame
@@ -78,9 +79,10 @@ struct CoopFrame
     bool readySetPlant = false;
     bool hugeWaveWarning = false;
     std::optional<WaterwayTracks::Visuals> waterwayTracks;
+    std::vector<PlantStatusView::PlantEntry> plantStatuses;
 };
 
-inline constexpr uint8_t CoopVersion = 7;
+inline constexpr uint8_t CoopVersion = 9;
 inline constexpr size_t MaxCoopPayloadBytes = 32936;
 
 enum class DecodeResult { Success, Invalid, VersionMismatch };

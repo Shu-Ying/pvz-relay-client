@@ -356,6 +356,12 @@ void ReanimatorCache::ReanimatorCacheDispose()
 void ReanimatorCache::DrawCachedPlant(Graphics* g, float thePosX, float thePosY, SeedType theSeedType, DrawVariation theDrawVariation)
 {
 	PVZP_ASSERT(theSeedType >= 0 && theSeedType < SeedType::NUM_SEED_TYPES);
+	// Extension parts have no CPU-side 1x bitmap to composite into the cache.
+	if (theSeedType >= SEED_EXT_FIRST)
+	{
+		DrawReanimatorFrame(g, thePosX, thePosY, GetPlantDefinition(theSeedType).mReanimationType, "anim_idle", theDrawVariation);
+		return;
+	}
 
 	MemoryImage* aImage = nullptr;
 	if (theDrawVariation != DrawVariation::VARIATION_NORMAL)

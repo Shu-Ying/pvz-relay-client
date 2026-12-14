@@ -19,11 +19,13 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
 #include "CoopStageWidget.h"
 #include "graphics/GLImage.h"
 #include "graphics/GLInterface.h"
 #include "widget/WidgetManager.h"
 #include "CoopHudView.h"
+#include "ImitaterDialog.h"
 #include "SeedChooserScreen.h"
 #include "GameButton.h"
 #include "../Board.h"
@@ -305,8 +307,25 @@ void CoopStageWidget::Update()
 	if (mTrackDrag >= 0 && (!mWidgetManager->mHasFocus || phase != RelayCoop::Phase::Playing ||
 		!HasFreshBattleFrame() || relay.CoopPause().paused || SDL_GetTicks() - mTrackStartMs >= WaterwayTracks::LockMs))
 		CancelTrackDrag();
+	if (phase != RelayCoop::Phase::Playing || room.finish != RelayClient::FinishKind::None || !HasFreshBattleFrame())
+	{
+		mPlantStatus.selected = 0;
+		mPlantStatus.selectedCol = -1;
+		mPlantStatus.selectedRow = -1;
+		mPlantStatus.entries.clear();
+	}
 	if (phase != RelayCoop::Phase::Choosing)
-		mChooseImitater = false;
+	{
+		mExtensionPage = false;
+		mApp->KillDialog(Dialogs::DIALOG_IMITATER);
+	}
+	else if (mApp->GetDialog(Dialogs::DIALOG_IMITATER))
+	{
+		const auto& hud = relay.CoopHud();
+		if (!hud || !hud->loadoutRevision || (hud->readyMask & 2) ||
+			CoopHudView::ChoosingSlotForSeed(*hud, SEED_IMITATER) != nullptr)
+			mApp->KillDialog(Dialogs::DIALOG_IMITATER);
+	}
 	if (phase == RelayCoop::Phase::Loading)
 		mRelayAugmentPage = -1;
 	if (phase == RelayCoop::Phase::Draft && !IMAGE_AWARDSCREEN_BACK)
@@ -546,8 +565,8 @@ void CoopStageWidget::Draw(Graphics* g)
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Choosing && hud && hud->loadoutRevision)
 	{
 		const int hoverSeed = CoopHudView::HitTestChoosingSeed(CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size())),
-			*hud, hoverX, hoverY);
-		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, mChooseImitater, hoverSeed, hoverX, hoverY);
+			*hud, hoverX, hoverY, mExtensionPage);
+		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, mExtensionPage, hoverSeed, hoverX, hoverY);
 	}
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && !hud->voteOptions.empty())
 	{
@@ -590,6 +609,11 @@ void CoopStageWidget::Draw(Graphics* g)
 		{
 			if (room.finish == RelayClient::FinishKind::None)
 				Board::CoopTeammateAt(*mApp, g, hoverX, hoverY, hasPool, hasRoof);
+			if (room.finish == RelayClient::FinishKind::None && !waitingForBattleFrame && mLastCurrFrame)
+			{
+				const bool mouseIn = !mMenuOpen && mRelayAugmentPage < 0 && mWidgetManager->mMouseIn;
+				PlantStatusView::DrawRemote(*mApp, g, mPlantStatus, &mLastCurrFrame->plantStatuses, hoverX, hoverY, mouseIn);
+			}
 			const int tileH = LawnEnvironment::GridRowHeight(hasPool, hasRoof);
 			for (const auto& ghost : mPendingGhosts)
 			{
@@ -921,7 +945,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	{
 		CancelTrackDrag();
 		ClearSelection();
-		mChooseImitater = false;
+		mPlantStatus.selected = 0;
+		mPlantStatus.selectedCol = -1;
+		mPlantStatus.selectedRow = -1;
 		return;
 	}
 	if (CoopHudView::MenuRect(*mApp).Contains(x, y))
@@ -1051,37 +1077,39 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		};
 		if (CoopHudView::ChoosingReadyRect(layout).Contains(x, y))
 		{
-			if (mChooseImitater)
-				mChooseImitater = false;
-			else
-				send(InputAction::Ready, (hud->readyMask & 2) ? 0 : 1);
+			send(InputAction::Ready, (hud->readyMask & 2) ? 0 : 1);
 			return;
 		}
-		if (!mChooseImitater)
+		if (const auto* slot = CoopHudView::HitTestChoosingP2Bank(layout, *hud, x, y))
 		{
-			if (const auto* slot = CoopHudView::HitTestChoosingP2Bank(layout, *hud, x, y))
-			{
-				send(InputAction::RemoveCard, slot->seed);
-				return;
-			}
+			send(InputAction::RemoveCard, slot->seed);
+			return;
 		}
-		const int idx = CoopHudView::HitTestChoosingSeed(layout, *hud, x, y);
+		if (SeedChooserScreen::PageButton(layout.coopX).Contains(x, y) &&
+			ExtensionPlants::InPool(hud->seedPool))
+		{
+			mExtensionPage = !mExtensionPage;
+			return;
+		}
+		const int idx = CoopHudView::HitTestChoosingSeed(layout, *hud, x, y, mExtensionPage);
 		if (idx >= 0)
 		{
 			const uint8_t seed = hud->seedPool[static_cast<size_t>(idx)];
 			const auto* chosen = CoopHudView::ChoosingSlotForSeed(*hud, seed);
-			if (mChooseImitater && seed != SEED_IMITATER)
-			{
-				if (send(InputAction::ChooseCard, SEED_IMITATER, seed))
-					mChooseImitater = false;
-			}
-			else if (chosen && chosen->owner == RelayCoop::Role::P2 && !(chosen->flags & 8))
+			if (chosen && chosen->owner == RelayCoop::Role::P2 && !(chosen->flags & 8))
 			{
 				send(InputAction::RemoveCard, chosen->seed);
 			}
 			else if (!chosen && seed == SEED_IMITATER)
 			{
-				mChooseImitater = !mChooseImitater;
+				if (!(hud->readyMask & 2) && !mApp->GetDialog(Dialogs::DIALOG_IMITATER))
+				{
+					mApp->PlaySample(Sexy::SOUND_TAP);
+					auto* aDialog = new ImitaterDialog(true);
+					mApp->AddDialog(aDialog->mId, aDialog);
+					mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+					mApp->mWidgetManager->SetFocus(aDialog);
+				}
 			}
 			else if (!chosen)
 			{
@@ -1092,6 +1120,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	}
 
 	if (phase != RelayCoop::Phase::Playing || relay.GetRoom().finish != RelayClient::FinishKind::None || !HasFreshBattleFrame())
+		return;
+
+	if (theBtnNum == 0 && theClickCount > 0 && PlantStatusView::HandleRemoteClick(*mApp, mPlantStatus, x, y))
 		return;
 
 	if (mAimingCannonId != 0)
@@ -1165,7 +1196,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 				const auto id = static_cast<uint32_t>(best->stableId);
 				const auto seed = static_cast<SeedType>((best->stableId >> 32) & 0xff);
 				const auto imitater = static_cast<SeedType>((best->stableId >> 40) & 0xff);
-				if (!id || seed > SEED_IMITATER || (seed == SEED_IMITATER && imitater >= SEED_IMITATER))
+				if (!id || !IsChooserSeed(seed) || (seed == SEED_IMITATER && imitater >= SEED_IMITATER))
 					return;
 				CancelTrackDrag();
 				ClearSelection();
@@ -1304,8 +1335,6 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 			mMenuOpen = false;
 		else if (mRelayAugmentPage >= 0)
 			mRelayAugmentPage = -1;
-		else if (mChooseImitater)
-			mChooseImitater = false;
 		else if (mAimingCannonId != 0 || mCursor.slotId != 255 || mCursor.tool != 0 || mDropCardId)
 			ClearSelection();
 		else if (mApp)
@@ -1347,4 +1376,31 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 		if (static_cast<size_t>(index) < hud->slots.size())
 			SelectSeedSlot(hud->slots[index]);
 	}
+}
+
+bool CoopStageWidget::SendCoopImitaterChoice(SeedType theImitaterType)
+{
+	if (!mApp || !mApp->mRelay || mApp->IsLeavingRelayRoom() ||
+		theImitaterType < SEED_PEASHOOTER || theImitaterType >= SEED_IMITATER || !IsChooserSeed(theImitaterType))
+		return false;
+	auto& relay = *mApp->mRelay;
+	const auto& hud = relay.CoopHud();
+	if (relay.CoopPhase() != RelayCoop::Phase::Choosing || !hud || !hud->loadoutRevision ||
+		(hud->readyMask & 2) || CoopHudView::ChoosingSlotForSeed(*hud, SEED_IMITATER) != nullptr ||
+		std::ranges::find(hud->seedPool, static_cast<uint8_t>(theImitaterType)) == hud->seedPool.end())
+		return false;
+
+	std::string payload(1, static_cast<char>(RelayCoop::InputAction::ChooseCard));
+	RelayCoop::AppendLE(payload, hud->loadoutRevision);
+	payload.push_back(static_cast<char>(SEED_IMITATER));
+	payload.push_back(static_cast<char>(theImitaterType));
+	bool limited = false;
+	if (!relay.SendCoopInput(payload, &limited))
+	{
+		if (!limited)
+			ShowNotice(mApp->GetString("RELAY_ROOM_COOP_CONNECTING", "Connecting to your co-op partner..."));
+		return false;
+	}
+	mApp->PlaySample(SOUND_TAP);
+	return true;
 }

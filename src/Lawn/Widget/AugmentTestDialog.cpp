@@ -1,3 +1,4 @@
+#include "Lawn/System/ExtensionPlants.h"
 #include "AugmentTestDialog.h"
 
 #include "../../LawnApp.h"
@@ -153,7 +154,7 @@ std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerks() const
 
 int AugmentTestDialog::ItemCount() const
 {
-	return mTab == Tab::Perks ? static_cast<int>(VisiblePerks().size()) : static_cast<int>(NUM_SEEDS_IN_CHOOSER);
+	return mTab == Tab::Perks ? static_cast<int>(VisiblePerks().size()) : (SEED_IMITATER + 1 + ExtensionPlants::AvailableCount());
 }
 
 void AugmentTestDialog::ChangeStack(const RelayPerkDefinition& thePerk, int theDelta)
@@ -305,7 +306,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 			}
 			else
 			{
-				const auto aSeed = static_cast<SeedType>(anIndex);
+				const auto aSeed = anIndex > SEED_IMITATER ? ExtensionPlants::At(anIndex - SEED_IMITATER - 1) : static_cast<SeedType>(anIndex);
 				const auto aSlot = std::ranges::find(aSetup.seeds, aSeed);
 				aText(Plant::GetNameString(aSeed), aRect.mX + 10, aRect.mY + 27);
 				if (aSlot != aSetup.seeds.end())
@@ -512,7 +513,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				ChangeStack(*VisiblePerks()[anIndex], RemoveStackButton(i).Contains(p) ? -1 : aDelta);
 			else if (aLeft)
 			{
-				const auto aSeed = static_cast<SeedType>(anIndex);
+				const auto aSeed = anIndex > SEED_IMITATER ? ExtensionPlants::At(anIndex - SEED_IMITATER - 1) : static_cast<SeedType>(anIndex);
 				if (!std::erase(aSetup.seeds, aSeed) && aSetup.seeds.size() < static_cast<size_t>(SeedLimit(aSetup)))
 					aSetup.seeds.push_back(aSeed);
 			}

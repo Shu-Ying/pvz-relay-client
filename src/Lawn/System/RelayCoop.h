@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ConstEnums.h"
 #include "../../GameConstants.h"
 #include "RelayPerks.h"
 #include <algorithm>
@@ -374,7 +375,10 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 		const auto id = ReadLE<uint16_t>(data);
 		const auto owner = static_cast<Role>(data[2]);
 		const auto order = static_cast<uint8_t>(data[3]);
-		if (id != i || owner != SlotOwner(i) || order != SlotDisplayOrder(i))
+		const auto seed = static_cast<uint8_t>(data[4]);
+		const auto imitater = static_cast<uint8_t>(data[5]);
+		if ((seed != 255 && !IsChooserSeed(seed)) || (imitater != 255 && imitater >= SEED_IMITATER) ||
+			id != i || owner != SlotOwner(i) || order != SlotDisplayOrder(i))
 			return std::nullopt;
 		hud.slots.push_back({
 			id, owner, order, static_cast<uint8_t>(data[4]), static_cast<uint8_t>(data[5]),
@@ -389,12 +393,12 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	hud.readyMask = static_cast<uint8_t>(data[4]);
 	const auto poolSize = static_cast<uint8_t>(data[5]);
 	data.remove_prefix(6);
-	if (hud.readyMask > 3 || poolSize > 49 || data.size() < poolSize)
+	if (hud.readyMask > 3 || poolSize > NUM_SEEDS_IN_CHOOSER || data.size() < poolSize)
 		return std::nullopt;
 	for (const auto value : data.substr(0, poolSize))
 	{
 		const auto seed = static_cast<uint8_t>(value);
-		if (seed > 48)
+		if (!IsChooserSeed(seed))
 			return std::nullopt;
 		hud.seedPool.push_back(seed);
 	}
@@ -479,7 +483,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 			return std::nullopt;
 		for (char value : data.substr(2))
 		{
-			if (static_cast<uint8_t>(value) > 48)
+			if (!IsChooserSeed(static_cast<uint8_t>(value)))
 				return std::nullopt;
 			hud.plantOptions.push_back(static_cast<uint8_t>(value));
 		}

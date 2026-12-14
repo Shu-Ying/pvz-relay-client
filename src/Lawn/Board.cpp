@@ -3071,7 +3071,9 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		MelonPultStars::GiantDamageMultiplier : 1.0;
 	if (theDirectHit && theProjectile)
 	{
-		if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_KERNEL &&
+		if (theProjectile->mProjectileType == PROJECTILE_BLOOMERANG && theProjectile->mReturning)
+			anIndependentMultiplier = 1.0 + theProjectile->mReturnBonus / 100.0;
+		else if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_KERNEL &&
 			aStar.kernelBurstDamage > 0 && theTarget && theTarget->mButteredCounter > 0)
 			anIndependentMultiplier = KernelPultStars::BurstDirectMultiplier;
 		else if (theProjectile->mIsBigPea || theProjectile->mIsSniper)
@@ -5959,7 +5961,7 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 			return Result::CardUnavailable;
 		const int col = static_cast<uint8_t>(thePayload[5]);
 		const auto seed = coin->mUsableSeedType == SEED_IMITATER ? coin->mUsableSeedImitater : coin->mUsableSeedType;
-		if (seed < 0 || seed >= SEED_IMITATER)
+		if (!IsChooserSeed(seed) || seed == SEED_IMITATER)
 			return Result::CardUnavailable;
 		const int row = plantingRow(seed, col, static_cast<uint8_t>(thePayload[6]), 7);
 		if (CheckPlantingClick(*this, col, row, seed) != PLANTING_OK)
@@ -8659,10 +8661,29 @@ const RelayClient::StageInfo::BossInfo& Board::ActiveBossInfo() const
 static uint64_t BossSurgeIntervalMs(int phase)
 {
 	const double fallback = ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2P3",
-		phase >= 3 ? 32.0 : 42.0, 5.0, 120.0);
+		phase >= 3 ? 28.0 : 42.0, 5.0, 120.0);
 	const auto key = phase >= 3 ? "boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP3" :
 		"boss_zomboss.backgroundSpawner.surge.periodicIntervalSecInP2";
 	return static_cast<uint64_t>(std::lround(ActiveGameConfig::Number(key, fallback, 5.0, 120.0) * 1000.0));
+}
+
+static uint64_t BossDelayMs(std::string_view key, double fallback)
+{
+	const double seconds = ActiveGameConfig::Number(key, fallback,
+		std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
+	const double ms = std::ceil(std::max(0.0, seconds) * 1000.0);
+	return ms >= static_cast<double>(UINT64_MAX) ? UINT64_MAX : static_cast<uint64_t>(ms);
+}
+
+void Board::EndTestBossBend(bool phaseChange)
+{
+	if (mTestBoss.actionCol == 0 && mTestBoss.actionRemainingMs > 1500)
+		mTestBossBallEnd = mTestBossElapsedMs;
+	const uint64_t recovery = phaseChange ? 2500 : 2000;
+	mTestBossRisenAt = mTestBossElapsedMs + recovery;
+	mTestBoss.action = 0;
+	mTestBoss.actionRemainingMs = recovery;
+	mTestBossCooldownMs = std::max<uint64_t>(recovery, mTestBoss.phase >= 3 ? 1800 : 2800);
 }
 
 void Board::InitTestZomboss()
@@ -8678,10 +8699,9 @@ void Board::InitTestZomboss()
 	mTestBoss.hp = mTestBoss.maxHp;
 	mTestBoss.phase = 1;
 	mTestBossCooldownMs = 2500;
-	const double aDelay = ActiveGameConfig::Number("boss_zomboss.backgroundSpawner.initialDelaySec", 20.0,
-		std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
-	const double aDelayMs = std::round(std::max(0.0, aDelay) * 1000.0);
-	mTestBossBgCooldownMs = aDelayMs >= static_cast<double>(UINT64_MAX) ? UINT64_MAX : static_cast<uint64_t>(aDelayMs);
+	mTestBossElapsedMs = mTestBossRisenAt = mTestBossBallEnd = mTestBossLastBall = 0;
+	mTestBossLastFire = mTestBossCountered = false;
+	mTestBossBgCooldownMs = BossDelayMs("boss_zomboss.backgroundSpawner.initialDelaySec", 20.0);
 	mTestBossSurgeCooldownMs = BossSurgeIntervalMs(mTestBoss.phase);
 	mTestBossBend = 0;
 	mTestBossHeadDownDamage = 0;
@@ -8702,6 +8722,7 @@ void Board::UpdateTestZomboss()
 	if (!mTestBoss.active || mTestBoss.hp == 0 || mTestBoss.action == 6)
 		return;
 	constexpr uint64_t kMs = 10;
+	mTestBossElapsedMs += kMs;
 	if (mTestBoss.hijackRemainingMs > 0)
 	{
 		mTestBoss.hijackRemainingMs = mTestBoss.hijackRemainingMs > kMs ? mTestBoss.hijackRemainingMs - kMs : 0;
@@ -8720,7 +8741,7 @@ void Board::UpdateTestZomboss()
 			const char* aPhaseKey = mTestBoss.phase >= 3 ? "boss_zomboss.backgroundSpawner.phases.3.intervalSec"
 				: mTestBoss.phase == 2 ? "boss_zomboss.backgroundSpawner.phases.2.intervalSec"
 				: "boss_zomboss.backgroundSpawner.phases.1.intervalSec";
-			const double aDefaultSec = mTestBoss.phase >= 3 ? 7.5 : mTestBoss.phase == 2 ? 9.5 : 15.0;
+			const double aDefaultSec = mTestBoss.phase >= 3 ? 6.5 : mTestBoss.phase == 2 ? 9.5 : 15.0;
 			mTestBossBgCooldownMs = static_cast<uint64_t>(std::lround(
 				ActiveGameConfig::Number(aPhaseKey, aDefaultSec, 1.0, 60.0) * 1000.0));
 		}
@@ -8740,6 +8761,22 @@ void Board::UpdateTestZomboss()
 	if (mTestBoss.action != 0)
 	{
 		mTestBoss.actionRemainingMs = mTestBoss.actionRemainingMs > kMs ? mTestBoss.actionRemainingMs - kMs : 0;
+		if (mTestBoss.action == 1)
+		{
+			// Same 2 s spit track and 42% contact event as the authoritative clock.
+			const auto remaining = mTestBoss.actionRemainingMs;
+			if (mTestBoss.actionCol == 0 && remaining == 2660)
+			{
+				mTestBossLastBall = mTestBoss.actionSeq;
+				mTestBossLastFire = mTestBoss.actionIsFire;
+				mTestBossCountered = false;
+			}
+			if (mTestBoss.actionCol == 0 && remaining == 1500)
+				mTestBossBallEnd = mTestBossElapsedMs;
+			if (!remaining || (mTestBoss.actionCol != 0 && remaining <= 3500))
+				EndTestBossBend();
+			return;
+		}
 		if (mTestBoss.actionRemainingMs == 0)
 		{
 			mTestBoss.action = 0;
@@ -8748,6 +8785,7 @@ void Board::UpdateTestZomboss()
 		}
 		return;
 	}
+	mTestBoss.actionRemainingMs = mTestBoss.actionRemainingMs > kMs ? mTestBoss.actionRemainingMs - kMs : 0;
 	if (mTestBossCooldownMs > kMs)
 	{
 		mTestBossCooldownMs -= kMs;
@@ -8763,17 +8801,32 @@ void Board::UpdateTestZomboss()
 		aNext = aRoll < 28 ? 2 : aRoll < 56 ? 1 : aRoll < 70 ? 3 : aRoll < 82 ? 4 : 5;
 	else
 		aNext = aRoll < 24 ? 2 : aRoll < 54 ? 1 : aRoll < 68 ? 3 : aRoll < 80 ? 4 : 5;
+	const auto prefix = std::format("boss_zomboss.actions.phases.{}.", mTestBoss.phase);
+	const bool allowRv = ActiveGameConfig::Flag(prefix + "allowRvThrow", mTestBoss.phase != 1);
+	const auto bendMs = BossDelayMs(prefix + "minBendCooldownSec", mTestBoss.phase == 1 ? 26 : mTestBoss.phase == 2 ? 20 : 15);
+	if (aNext == 1 && mTestBossRisenAt && (mTestBossElapsedMs < mTestBossRisenAt || mTestBossElapsedMs - mTestBossRisenAt < bendMs))
+		aNext = 2;
+	if (aNext == 5 && !allowRv)
+		aNext = 4;
+	if (mTestBoss.phase == 1 && allowRv && aRoll >= 90)
+		aNext = 5;
 	mTestBoss.action = aNext;
 	switch (aNext)
 	{
 	case 1:
+	{
+		const auto ballMs = BossDelayMs(prefix + "minIceFireBallCooldownSec", mTestBoss.phase == 1 ? 55 : mTestBoss.phase == 2 ? 38 : 26);
+		const bool ball = mTestBossElapsedMs >= BossDelayMs("boss_zomboss.actions.initialIceFireBallDelaySec", 45) &&
+			(!mTestBossBallEnd || mTestBossElapsedMs - mTestBossBallEnd >= ballMs);
 		mTestBossBend = mTestBoss.actionSeq;
 		mTestBossHeadDownDamage = 0;
 		mTestBoss.actionRow = Rand(5);
-		mTestBoss.actionCol = 0;
-		mTestBoss.actionIsFire = Rand(2) == 0;
+		mTestBoss.actionCol = ball ? 0 : 1;
+		mTestBoss.actionIsFire = ball && (mTestBossLastBall && ActiveGameConfig::Flag(
+			"boss_zomboss.actions.preventConsecutiveSameBall", true) ? !mTestBossLastFire : Rand(2) == 0);
 		mTestBoss.actionRemainingMs = 12000;
 		break;
+	}
 	case 2:
 		mTestBoss.actionRow = Rand(5);
 		mTestBoss.actionCol = 0;
@@ -8813,28 +8866,17 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 	}
 	if (!mTestBoss.active || mTestBoss.hp == 0 || mTestBoss.action == 6 || theAmount == 0)
 		return;
-	uint32_t anEffective = theAmount;
 	if (!theBend || theBend != mTestBossBend)
 		return;
-	{
-		const int aCapPct = ActiveGameConfig::Int("boss_zomboss.maxDamagePercentPerBend", 25, 1, 100);
-		const uint32_t aCap = static_cast<uint32_t>(std::max<uint64_t>(1, static_cast<uint64_t>(mTestBoss.maxHp) * aCapPct / 100));
-		const uint32_t aRem = mTestBossHeadDownDamage < aCap ? aCap - mTestBossHeadDownDamage : 0;
-		anEffective = std::min(theAmount, aRem);
-		mTestBossHeadDownDamage += anEffective;
-		if (mTestBoss.action == 1 && mTestBossHeadDownDamage >= aCap && mTestBoss.hp > anEffective)
-		{
-			mTestBoss.action = 0;
-			mTestBoss.actionRemainingMs = 0;
-			mTestBossCooldownMs = mTestBoss.phase >= 3 ? 1800 : 2800;
-		}
-	}
-	if (anEffective == 0)
-		return;
-	mTestBoss.hp = mTestBoss.hp > anEffective ? mTestBoss.hp - anEffective : 0;
-	const double aRatio = mTestBoss.maxHp > 0 ? static_cast<double>(mTestBoss.hp) / mTestBoss.maxHp : 0.0;
-	const double aP2 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.65, 0.05, 0.99);
-	const double aP3 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.30, 0.01, 0.95);
+	const int aCapPct = ActiveGameConfig::Int("boss_zomboss.maxDamagePercentPerBend", 20, 1, 100);
+	const uint32_t aCap = static_cast<uint32_t>(std::max<uint64_t>(1, static_cast<uint64_t>(mTestBoss.maxHp) * aCapPct / 100));
+	const double threshold = mTestBoss.phase == 1 ? ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.80, 0.05, 0.99)
+		: mTestBoss.phase == 2 ? ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.25, 0.01, 0.95) : 0.0;
+	const auto floorHp = static_cast<uint32_t>(std::ceil(mTestBoss.maxHp * threshold));
+	const auto effective = std::min({theAmount, aCap - std::min(aCap, mTestBossHeadDownDamage),
+		mTestBoss.hp - std::min(mTestBoss.hp, floorHp)});
+	mTestBossHeadDownDamage += effective;
+	mTestBoss.hp -= effective;
 	auto triggerHijack = [&]() {
 		if (!ActiveGameConfig::Flag("boss_zomboss.mutatorHijack.enabled", true))
 			return;
@@ -8844,18 +8886,24 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 			ActiveGameConfig::Number("boss_zomboss.mutatorHijack.durationSec", 20.0, 1.0, 120.0) * 1000.0));
 	};
 	const int aPrevPhase = mTestBoss.phase;
-	if (mTestBoss.phase == 1 && aRatio <= aP2)
+	if (mTestBoss.phase == 1 && mTestBoss.hp <= floorHp)
 	{
 		mTestBoss.phase1Waves = mTestBoss.bgWaveSeq;
 		mTestBoss.phase = 2;
 		triggerHijack();
 	}
-	if (mTestBoss.phase <= 2 && aRatio <= aP3)
+	else if (mTestBoss.phase == 2 && mTestBoss.hp <= floorHp)
 	{
 		mTestBoss.phase2Waves = mTestBoss.bgWaveSeq;
 		mTestBoss.phase2Surges = mTestBoss.bgSurgeSeq;
 		mTestBoss.phase = 3;
 		triggerHijack();
+	}
+	if (mTestBoss.phase != aPrevPhase || mTestBossHeadDownDamage >= aCap)
+	{
+		mTestBossBend = 0;
+		if (mTestBoss.action == 1)
+			EndTestBossBend(mTestBoss.phase != aPrevPhase);
 	}
 	if (mTestBoss.hp == 0)
 	{
@@ -8887,13 +8935,17 @@ void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal)
 			mApp->mRelay->ReportBossInterrupt(theActionSeq, theTotal);
 		return;
 	}
+	if (!theTotal && theActionSeq == mTestBossLastBall && !mTestBossCountered)
+	{
+		mTestBossCountered = true;
+		mTestBossBallEnd = mTestBossElapsedMs;
+		return;
+	}
 	if (mTestBoss.action == 1 && mTestBoss.actionSeq == theActionSeq && mTestBoss.hp > 0 &&
-		mTestBoss.phase >= 2 && mTestBoss.actionRemainingMs > 3500 &&
+		mTestBoss.actionCol == 0 && mTestBoss.actionRemainingMs > 3500 &&
 		theTotal >= ActiveGameConfig::Int("boss_zomboss.iceFireBallElementInterruptThreshold", 100, 1, 1000))
 	{
-		mTestBoss.action = 0;
-		mTestBoss.actionRemainingMs = 0;
-		mTestBossCooldownMs = mTestBoss.phase >= 3 ? 1800 : 2800;
+		EndTestBossBend();
 	}
 }
 
@@ -8924,7 +8976,7 @@ void Board::SpawnBossBackgroundWave(int thePhase, bool theIsSurge)
 	const double aDiffMult = aScaleDiff
 		? ActiveGameConfig::Number(std::format("waves.difficulty.{}.budgetMultiplier", aDiffKey), aDefaultDiffMult, 0.1, 10.0)
 		: 1.0;
-	const double aDefaultBase = aPhase == 3 ? 38.0 : aPhase == 2 ? 24.0 : 9.0;
+	const double aDefaultBase = aPhase == 3 ? 42.0 : aPhase == 2 ? 24.0 : 9.0;
 	const double aBaseBudget = ActiveGameConfig::Number(
 		std::format("boss_zomboss.backgroundSpawner.phases.{}.baseBudget", aPhase), aDefaultBase, 1.0, 500.0);
 	double aBudget = aBaseBudget * aDiffMult;
@@ -9238,7 +9290,7 @@ void Board::DrawRelayZombossWarnings(Graphics* g)
 
 void Board::DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, uint32_t ticks, Board* board)
 {
-	if (aBoss.action != 1 && aBoss.action != 3 && aBoss.action != 5)
+	if ((aBoss.action != 1 || aBoss.actionCol != 0) && aBoss.action != 3 && aBoss.action != 5)
 		return;
 
 	Graphics warnG(*g);
@@ -9506,8 +9558,8 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 	}
 
 	// 3-phase threshold notches & protruding golden tick ears.
-	const double aP2 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.65, 0.05, 0.99);
-	const double aP3 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.30, 0.01, 0.95);
+	const double aP2 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.80, 0.05, 0.99);
+	const double aP3 = ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.25, 0.01, 0.95);
 	for (const double aThreshold : {aP2, aP3})
 	{
 		const int aTickY = aBarInnerY + aBarInnerH - static_cast<int>(std::lround(aBarInnerH * aThreshold));
@@ -13476,23 +13528,29 @@ void Board::DrawHealthBars(Graphics* g)
 	}
 }
 
+WidescreenBush::BushContext Board::MakeWidescreenBushContext() const
+{
+	return {
+		mBackground,
+		mApp ? mApp->mGameMode : GameMode::GAMEMODE_ADVENTURE,
+		HasFullPool(),
+		HasSnowSkating(),
+	};
+}
+
 bool Board::IsWidescreenBushActive() const
 {
 	if (!mApp || !mApp->mClientSettings.mEnableWidescreenBush)
 		return false;
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
-		mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
-		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
-		return false;
 	auto* display = mApp->mGLInterface.get();
 	if (!display || !display->HasPanoramicViewport() || display->mLogicalWidth <= static_cast<float>(BOARD_WIDTH))
 		return false;
-	return WidescreenBush::BushController::SupportsBackground(mBackground, HasFullPool());
+	return WidescreenBush::GetWidescreenBushProfile(MakeWidescreenBushContext()).IsEnabled();
 }
 
 bool Board::IsWidescreenBushActiveForRow(int theRow) const
 {
-	return IsWidescreenBushActive() && WidescreenBush::BushController::IsLandRow(mBackground, theRow);
+	return IsWidescreenBushActive() && WidescreenBush::BushController::IsLandRow(MakeWidescreenBushContext(), theRow);
 }
 
 bool Board::ShouldHideWidescreenBush() const
@@ -13521,14 +13579,14 @@ bool Board::IsWidescreenNonBushFadeActive() const
 	auto* display = mApp->mGLInterface.get();
 	if (!display || !display->HasPanoramicViewport() || display->mLogicalWidth <= static_cast<float>(BOARD_WIDTH))
 		return false;
-	return !WidescreenBush::BushController::SupportsBackground(mBackground, HasFullPool());
+	return !WidescreenBush::GetWidescreenBushProfile(MakeWidescreenBushContext()).IsEnabled();
 }
 
 void Board::UpdateWidescreenBush()
 {
 	if (!IsWidescreenBushActive())
 		return;
-	mWidescreenBush.Configure(mBackground, HasFullPool());
+	mWidescreenBush.Configure(MakeWidescreenBushContext());
 	const bool aHide = ShouldHideWidescreenBush();
 	mWidescreenBush.UpdateVisibility(0.01f, aHide);
 	mWidescreenBush.UpdateTimers(0.01f);
@@ -13572,7 +13630,7 @@ void Board::DrawWidescreenBush(Graphics* g)
 {
 	if (!IsWidescreenBushActive())
 		return;
-	mWidescreenBush.Configure(mBackground, HasFullPool());
+	mWidescreenBush.Configure(MakeWidescreenBushContext());
 	if (ShouldHideWidescreenBush())
 	{
 		mWidescreenBush.mVisibilityAlpha = 0.0f;
@@ -14814,15 +14872,27 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 		theArt.loaded = true;
 		const auto aLoad = [&theApp](const char* path, int w, int h) -> std::unique_ptr<GLImage> {
 			std::unique_ptr<GLImage> anImage(theApp.GetImage(path));
+			const char* aBase = nullptr;
 #ifndef __ANDROID__
 			if (!anImage)
-				if (const char* aBase = SDL_GetBasePath())
+				if ((aBase = SDL_GetBasePath()))
 					anImage.reset(theApp.GetImage(std::string(aBase) + path));
 #endif
-			if (anImage && anImage->mWidth == w && anImage->mHeight == h)
-				return anImage;
-			SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Could not load %s. Using driftwood fallback.", path);
-			return {};
+			if (!anImage)
+			{
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+					"Could not load %s (file not found or decode failed; resdir='%s', base='%s'). Using driftwood fallback.",
+					path, Sexy::GetResourceFolder().c_str(), aBase ? aBase : "");
+				return {};
+			}
+			if (anImage->mWidth != w || anImage->mHeight != h)
+			{
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+					"Could not load %s (unexpected size %dx%d, expected %dx%d). Using driftwood fallback.",
+					path, anImage->mWidth, anImage->mHeight, w, h);
+				return {};
+			}
+			return anImage;
 		};
 		theArt.log = aLoad("mod_assets/images/driftwood.png", 80, 60);
 		theArt.splinters = aLoad("mod_assets/images/driftwood_splinters.png", 64, 64);
@@ -15193,7 +15263,10 @@ bool Board::IsGridCellSlideAnchored(int column, int row)
 		if (plant->mDead || !plant->mIsOnBoard || plant->mRow != row)
 			continue;
 		const SeedType seed = plant->mSeedType == SEED_IMITATER ? plant->mImitaterType : plant->mSeedType;
-		if ((seed == SEED_PUMPKINSHELL && plant->mPlantCol == column) ||
+		// Keep the mist on its original tile while its pulses are active.
+		if ((seed == SEED_ICEBERG_LETTUCE && plant->mPlantCol == column &&
+				(plant->mState == STATE_ICEBERG_WINDUP || plant->mState == STATE_ICEBERG_RELEASE)) ||
+			(seed == SEED_PUMPKINSHELL && plant->mPlantCol == column) ||
 			(seed == SEED_COBCANNON && plant->OccupiesColumn(column)))
 			return true;
 	}
@@ -15304,8 +15377,8 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 		if (r.hasProgress)
 			r.VisitProgress(readField);
 		const float splitProgress = std::bit_cast<float>(r.splitProgressBits);
-		if (!valid || field != fields.end() || r.seed < SEED_PEASHOOTER || r.seed >= NUM_SEED_TYPES ||
-			r.imitater < SEED_NONE || r.imitater >= NUM_SEEDS_IN_CHOOSER || r.owner <= 0 || r.owner > source ||
+		if (!valid || field != fields.end() || !IsPlantSeed(r.seed) ||
+			(r.imitater != SEED_NONE && !IsPlantSeed(r.imitater)) || r.owner <= 0 || r.owner > source ||
 			r.star < 0 || r.star > 3 || r.chosen < 0 || r.chosen > 1000 ||
 			r.mImitaterTargetStarLevel < -1 || r.mImitaterTargetStarLevel > 3 ||
 			r.mPlantHealth <= 0 || r.mPlantMaxHealth < r.mPlantHealth ||

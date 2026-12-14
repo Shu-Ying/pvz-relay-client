@@ -440,6 +440,9 @@ void Zombie::EndEnemyHexElement()
 
 void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
+	mIcebergFields.clear();
+	mIcebergEventPending = false;
+	mIcebergEventDepth = 0;
 	mDoorReflectionHits = 0;
 	mReflectedStatus = {};
 	PVZP_ASSERT(theType >= 0 && theType <= ZombieType::NUM_ZOMBIE_TYPES);
@@ -7822,6 +7825,8 @@ int Zombie::GetBodyDamageIndex()
 {
 	if (mZombieType == ZombieType::ZOMBIE_BOSS)
 	{
+		if (mBoard && mBoard->IsRelayZombossStage())
+			return std::max(0, mBoard->ActiveBossInfo().phase - 1);
 		if (mBodyHealth < mBodyMaxHealth / 2)
 		{
 			return 2;
@@ -8459,6 +8464,9 @@ void Zombie::Draw(Graphics* g)
 
 bool Zombie::CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType)
 {
+	if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE &&
+		(thePlant->mState == STATE_ICEBERG_WINDUP || thePlant->mState == STATE_ICEBERG_RELEASE))
+		return false;
 	if (mBoard->IsGoldenFlowerPot(thePlant))
 		return false;
 	if (mApp->IsWallnutBowlingLevel() && theAttackType != ZombieAttackType::ATTACKTYPE_VAULT)
@@ -9434,6 +9442,11 @@ void Zombie::AddNewspaperBiteStack()
 
 void Zombie::EatPlant(Plant* thePlant)
 {
+	if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))
+	{
+		StopEating();
+		return;
+	}
 	if (mZombiePhase == ZombiePhase::PHASE_DANCER_DANCING_IN)
 	{
 		mPhaseCounter = 1;
@@ -9948,13 +9961,13 @@ void Zombie::ApplyChill(bool theIsIceTrap)
 	ApplyChillForTicks(theIsIceTrap ? ZombieElementComponent::IceDuration : 1000);
 }
 
-void Zombie::ApplyChillForTicks(int theTicks)
+void Zombie::ApplyChillForTicks(int theTicks, bool playSound)
 {
 	if (!CanBeChilled() || theTicks <= 0)
 		return;
 	theTicks = EnemyHexControlDuration(theTicks);
 
-	if (mChilledCounter == 0)
+	if (playSound && mChilledCounter == 0)
 	{
 		mApp->PlayFoley(FoleyType::FOLEY_FROZEN);
 	}
@@ -10512,6 +10525,9 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	}
 	if (mBodyHealth <= 0 && mZombieType != ZombieType::ZOMBIE_BOSS && !IsDeadOrDying() && !mMindControlled)
 		RecordStarKill(theSource, theOwnerPlayerId);
+	// Do not let an uncapped local hit trigger later executes or damage art before the receipt.
+	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage())
+		mBodyHealth = std::max(1, static_cast<int>(mBoard->ActiveBossInfo().hp));
 	int aDamageIndexAfterDamage = GetBodyDamageIndex();
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI)
 	{
@@ -10599,27 +10615,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 			mApp->PlayFoley(FoleyType::FOLEY_SHIELD_HIT);
 		}
 
-		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 		if (aDamageIndexBeforeDamage != aDamageIndexAfterDamage)
-		{
-			if (aDamageIndexAfterDamage == 1)
-			{
-				aBodyReanim->SetImageOverride("Boss_head", IMAGE_REANIM_ZOMBIE_BOSS_HEAD_DAMAGE1);
-				aBodyReanim->SetImageOverride("Boss_jaw", IMAGE_REANIM_ZOMBIE_BOSS_JAW_DAMAGE1);
-				aBodyReanim->SetImageOverride("Boss_outerarm_hand", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_HAND_DAMAGE1);
-				aBodyReanim->SetImageOverride("Boss_outerarm_thumb2", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_THUMB_DAMAGE1);
-				aBodyReanim->SetImageOverride("Boss_innerleg_foot", IMAGE_REANIM_ZOMBIE_BOSS_FOOT_DAMAGE1);
-			}
-			else if (aDamageIndexAfterDamage == 2)
-			{
-				aBodyReanim->SetImageOverride("Boss_head", IMAGE_REANIM_ZOMBIE_BOSS_HEAD_DAMAGE2);
-				aBodyReanim->SetImageOverride("Boss_jaw", IMAGE_REANIM_ZOMBIE_BOSS_JAW_DAMAGE2);
-				aBodyReanim->SetImageOverride("Boss_outerarm_hand", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_HAND_DAMAGE2);
-				aBodyReanim->SetImageOverride("Boss_outerarm_thumb2", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_THUMB_DAMAGE2);
-				aBodyReanim->SetImageOverride("Boss_outerleg_foot", IMAGE_REANIM_ZOMBIE_BOSS_FOOT_DAMAGE2);
-				ApplyBossSmokeParticles(true);
-			}
-		}
+			ApplyBossDamageArt(aDamageIndexAfterDamage);
 
 		if (aBodyHealthOrigin >= mBodyMaxHealth / BOSS_FLASH_HEALTH_FRACTION && mBodyHealth < mBodyMaxHealth / BOSS_FLASH_HEALTH_FRACTION)
 		{
@@ -10805,8 +10802,64 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 	}
 }
 
+namespace
+{
+// Coalesce a full slot and its secondary reaction into one event per hit.
+// Nested damage must finish before the field can damage this zombie again.
+struct IcebergEventScope
+{
+	Zombie& target;
+	const bool suppress;
+	const bool pendingBefore;
+	explicit IcebergEventScope(Zombie& z, bool blast = false)
+		: target(z), suppress(blast), pendingBefore(z.mIcebergEventPending)
+	{
+		++target.mIcebergEventDepth;
+	}
+	~IcebergEventScope()
+	{
+		if (suppress) target.mIcebergEventPending = pendingBefore;
+		if (--target.mIcebergEventDepth || !target.mIcebergEventPending) return;
+		target.mIcebergEventPending = false;
+		if (!suppress && !target.mIcebergFields.empty()) target.DispatchIcebergEvent();
+	}
+};
+}
+
+void Zombie::DispatchIcebergEvent()
+{
+	if (!mBoard) return;
+	const auto fields = mIcebergFields; // A blast may remove a plant during damage callbacks.
+	for (const auto field : fields)
+	{
+		auto* plant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(field));
+		if (plant && plant->mSeedType == SEED_ICEBERG_LETTUCE) plant->IcebergBlast(*this);
+	}
+}
+
+void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
+{
+	IcebergEventScope event(*this);
+	// This is a contact effect. Do not fake direct damage to reach the slots.
+	const auto previous = mElement;
+	if (previous.IsActive(ElementType::Fire))
+	{
+		EndEnemyHexElement();
+		ResolveElementReaction(previous, ElementType::Ice, SEED_ICEBERG_LETTUCE, owner);
+		mIcebergEventPending = true;
+		return;
+	}
+	ApplyChillForTicks(chill, false);
+	if (previous.IsActive(ElementType::Poison) && !previous.frostbite)
+		TryTriggerReactionPair(ElementType::Poison, ElementType::Ice, ElementType::Ice, false, SEED_ICEBERG_LETTUCE, owner);
+	if (mElementReactions.mShockedVulnTimer > 0)
+		TryTriggerReactionPair(ElementType::Shock, ElementType::Ice, ElementType::Ice, false, SEED_ICEBERG_LETTUCE, owner);
+	AddElement(ElementType::Ice, percent, SEED_ICEBERG_LETTUCE, owner);
+}
+
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio)
 {
+	IcebergEventScope event(*this, theSource == SEED_ICEBERG_LETTUCE && TestBit(theDamageFlags, DAMAGE_FREEZE));
 	const auto* plant = mBoard && theSourcePlantId != -1 ? mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(theSourcePlantId)) : nullptr;
 	LawnApp::CoopOperatorScope coopScope(*mApp, theProjectile ? theProjectile->mCoopOperator :
 		plant ? plant->mCoopOperator : mApp->mCoopOperator);
@@ -10894,6 +10947,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f;
 	const bool aIsMeltPair = (aPrevious.type == ElementType::Ice && anElement == ElementType::Fire) ||
 		(aPrevious.type == ElementType::Fire && anElement == ElementType::Ice);
+	if ((aReacts && aIsMeltPair) || aJalapenoIceSlotMelt || aIceShroomFireSlotMelt)
+		mIcebergEventPending = true;
 	if (aReacts && aIsMeltPair)
 	{
 		if (aPrevious.type == ElementType::Ice)
@@ -12188,6 +12243,7 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 		IsVaseDropTarget() || IsDeadOrDying() || !mHasHead || mBodyHealth <= 0 || mMindControlled)
 		return false;
 
+	IcebergEventScope event(*this);
 	const auto aHasPair = [&](ElementType x, ElementType y) {
 		return (theElemA == x && theElemB == y) || (theElemA == y && theElemB == x);
 	};
@@ -12200,6 +12256,7 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 	{
 		if (mElementReactions.mSuperconductCd > 0)
 			return false;
+		mIcebergEventPending = true;
 		mElementReactions.mSuperconductCd = 350; // 3.5s
 		ApplySuperconductArmorDamage(100);
 		mElementReactions.mShockedVulnTimer = std::max(mElementReactions.mShockedVulnTimer, 500); // 5.0s
@@ -12275,6 +12332,7 @@ bool Zombie::TryTriggerReactionPair(ElementType theElemA, ElementType theElemB, 
 	{
 		if (mElementReactions.mFrostPoisonCd > 0)
 			return false;
+		mIcebergEventPending = true;
 		mElementReactions.mFrostPoisonCd = 350; // 3.5s
 		const int aDmg = 45 + std::min(200, mBodyMaxHealth * 5 / 100);
 		TakeDamage(aDmg, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
@@ -12487,7 +12545,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		mElement.dotRemainingScaled += mElement.dotRateScaled * aTicks;
 		return false;
 	}
-	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 || (!CanBeFrozen() && mZombieType != ZombieType::ZOMBIE_BOSS)))
+	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 || (!CanBeFrozen() && mZombieType != ZOMBIE_BOSS)))
 		return false;
 	if (theType == ElementType::Shock && mElementReactions.mShockCdTimer > 0)
 		return false;
@@ -12516,22 +12574,6 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	if (!aFixedSnowBuildup && HasEnemyHex(EnemyHex::ElementalWard))
 		anIncrease = anIncrease * 3 / 4;
 	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;
-	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
-		mZombiePhase == PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT && aDeltaGauge > 0.0f)
-	{
-		const auto& boss = mBoard->ActiveBossInfo();
-		const bool counter = (mIsFireBall && theType == ElementType::Ice) ||
-			(!mIsFireBall && theType == ElementType::Fire);
-		if (counter && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.phase >= 2 &&
-			boss.action == 1 && boss.actionSeq == mBossActionSeq &&
-			boss.actionRemainingMs > 3500)
-		{
-			// Interrupt points are independent of the boss's regular element slots.
-			mBossInterruptBuildup = std::min(1000, mBossInterruptBuildup +
-				std::max(1, static_cast<int>(std::lround(aDeltaGauge))));
-			mBoard->ReportBossInterruptLocal(mBossActionSeq, mBossInterruptBuildup);
-		}
-	}
 	if (theType == ElementType::Shock)
 		aDeltaGauge *= ShockConductivityMultiplier();
 	const int aDifficulty = mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().difficulty : 1;
@@ -12545,9 +12587,28 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	}
 	if (!aFixedSnowBuildup && mZombieType == ZombieType::ZOMBIE_BOSS)
 		aDeltaGauge *= static_cast<float>(ActiveGameConfig::Number("boss_zomboss.elementBuildupMultiplier", 0.5, 0.0, 2.0));
+	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
+		mZombiePhase == PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT && aDeltaGauge > 0.0f)
+	{
+		const auto& boss = mBoard->ActiveBossInfo();
+		const bool counter = (mIsFireBall && theType == ElementType::Ice) ||
+			(!mIsFireBall && theType == ElementType::Fire);
+		if (counter && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.actionCol == 0 &&
+			boss.action == 1 && boss.actionSeq == mBossActionSeq &&
+			boss.actionRemainingMs > 3500)
+		{
+			// Keep half-points from outer mist pulses until reporting the cumulative total.
+			const int previous = static_cast<int>(mBossInterruptBuildup);
+			mBossInterruptBuildup = std::min(1000.0f, mBossInterruptBuildup + aDeltaGauge);
+			if (static_cast<int>(mBossInterruptBuildup) > previous)
+				mBoard->ReportBossInterruptLocal(mBossActionSeq, static_cast<int>(mBossInterruptBuildup));
+		}
+	}
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
 		return false;
+	IcebergEventScope event(*this);
+	if (theType == ElementType::Ice) mIcebergEventPending = true;
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard)
 		mBoard->TriggerBossElementReactionFlash(theType);
 
@@ -12652,7 +12713,7 @@ void Zombie::RestoreElement(const ZombieElementComponent& theElement)
 	mElementSlots[1] = {};
 	MigrateLegacyElementSlot();
 	LimitRestoredPoisonDamage();
-	if (mElement.IsActive(ElementType::Ice))
+	if (mElement.IsActive(ElementType::Ice) && mZombieType != ZOMBIE_BOSS)
 		StartTimedFreeze(mElement.ticks, true);
 }
 
@@ -12684,7 +12745,12 @@ void Zombie::UpdateElement()
 		return;
 	}
 	if (mElement.type == ElementType::Ice)
-		return; // The freeze animation and element timer advance together below.
+	{
+		// The boss has no hard-freeze counter to advance its full ice slot.
+		if (mZombieType == ZOMBIE_BOSS && mIceTrapCounter == 0 && --mElement.ticks <= 0)
+			EndEnemyHexElement();
+		return;
+	}
 
 	const bool anEnded = --mElement.ticks == 0;
 	const int64_t aScheduled = anEnded ? mElement.dotRemainingScaled :
@@ -14340,6 +14406,28 @@ bool Zombie::BossAreBungeesDone()
 	return true;
 }
 
+void Zombie::ApplyBossDamageArt(int index)
+{
+	Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+	if (index == 1)
+	{
+		aBodyReanim->SetImageOverride("Boss_head", IMAGE_REANIM_ZOMBIE_BOSS_HEAD_DAMAGE1);
+		aBodyReanim->SetImageOverride("Boss_jaw", IMAGE_REANIM_ZOMBIE_BOSS_JAW_DAMAGE1);
+		aBodyReanim->SetImageOverride("Boss_outerarm_hand", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_HAND_DAMAGE1);
+		aBodyReanim->SetImageOverride("Boss_outerarm_thumb2", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_THUMB_DAMAGE1);
+		aBodyReanim->SetImageOverride("Boss_innerleg_foot", IMAGE_REANIM_ZOMBIE_BOSS_FOOT_DAMAGE1);
+	}
+	else if (index == 2)
+	{
+		aBodyReanim->SetImageOverride("Boss_head", IMAGE_REANIM_ZOMBIE_BOSS_HEAD_DAMAGE2);
+		aBodyReanim->SetImageOverride("Boss_jaw", IMAGE_REANIM_ZOMBIE_BOSS_JAW_DAMAGE2);
+		aBodyReanim->SetImageOverride("Boss_outerarm_hand", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_HAND_DAMAGE2);
+		aBodyReanim->SetImageOverride("Boss_outerarm_thumb2", IMAGE_REANIM_ZOMBIE_BOSS_OUTERARM_THUMB_DAMAGE2);
+		aBodyReanim->SetImageOverride("Boss_outerleg_foot", IMAGE_REANIM_ZOMBIE_BOSS_FOOT_DAMAGE2);
+		ApplyBossSmokeParticles(true);
+	}
+}
+
 void Zombie::BossHeadAttack()
 {
 	mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_ENTER;
@@ -14405,6 +14493,8 @@ void Zombie::BossDestroyIceballInRow(int theRow)
 			mApp->AddPvzpParticle(aPosX, aPosY, 400000, ParticleEffect::PARTICLE_ICEBALL_DEATH);
 			aFireBallReanim->ReanimationDie();
 		}
+		if (it->actionSeq && mBoard->IsRelayZombossStage() && mBoard->ActiveBossInfo().hp)
+			mBoard->ReportBossInterruptLocal(it->actionSeq, 0);
 		it = mBossFireballs.erase(it);
 		aRemovedAny = true;
 	}
@@ -14440,6 +14530,8 @@ void Zombie::BossDestroyFireball()
 			}
 			aFireBallReanim->ReanimationDie();
 		}
+		if (it->actionSeq && mBoard->IsRelayZombossStage() && mBoard->ActiveBossInfo().hp)
+			mBoard->ReportBossInterruptLocal(it->actionSeq, 0);
 		it = mBossFireballs.erase(it);
 		aRemovedAny = true;
 	}
@@ -14503,7 +14595,7 @@ void Zombie::BossHeadSpitContact()
 	const ReanimationID aNewId = mApp->ReanimationGetID(aFireBallReanim);
 	mBossFireBallReanimID = aNewId;
 	mBossSpitContacted = true;
-	mBossFireballs.push_back({aNewId, mFireballRow, mIsFireBall});
+	mBossFireballs.push_back({aNewId, mFireballRow, mIsFireBall, mBossActionSeq});
 	mApp->ReanimationTryToGet(mSpecialHeadReanimID)->PlayReanim("anim_laugh", ReanimLoopType::REANIM_LOOP, 20, 18.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);
 }
@@ -14532,7 +14624,8 @@ void Zombie::UpdateBossFireball()
 			continue;
 		}
 
-		SquishAllInSquare(mBoard->PixelToGridX(aPosX + 75, aPosY), it->row, ZombieAttackType::ATTACKTYPE_DRIVE_OVER);
+		const int col = mBoard->PixelToGridX(aPosX + 75, aPosY);
+		SquishAllInSquare(col, it->row, ZombieAttackType::ATTACKTYPE_DRIVE_OVER);
 
 		for (LawnMower* aLawnMower : mBoard->mLawnMowers)
 		{
@@ -14637,20 +14730,26 @@ void Zombie::UpdateBoss()
 		if (aBodyReanim->mAnimRate == 0.0f)
 			aBodyReanim->mAnimRate = 12.0f;
 		const auto& aBoss = mBoard->ActiveBossInfo();
-		mBossMode = std::max(0, aBoss.phase - 1);
+		const int mode = std::max(0, aBoss.phase - 1);
+		if (mBossMode != mode)
+			ApplyBossDamageArt(mode);
+		mBossMode = mode;
 		if (mBossMode >= 2)
 			ApplyBossSmokeParticles(true);
-		if (aBoss.action == 0 &&
+		if (aBoss.action != 1 &&
 			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER ||
 				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT ||
 				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT ||
-				(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT && !mBossSpitContacted)))
+				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT))
 		{
 			mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_LEAVE;
 			PlayZombieReanim("anim_head_leave", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 12.0f);
-			if (Reanimation* aHeadReanim = mApp->ReanimationTryToGet(mSpecialHeadReanimID))
-				aHeadReanim->PlayReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 20, 18.0f);
+			if (Reanimation* head = mApp->ReanimationTryToGet(mSpecialHeadReanimID))
+				head->PlayReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 20, 18.0f);
 		}
+		// Keep the relay tracks on the same clock as the server even after chill or hitstop.
+		if (mZombiePhase == PHASE_BOSS_HEAD_LEAVE || mZombiePhase == PHASE_BOSS_HEAD_SPIT)
+			aBodyReanim->mAnimRate = aBodyReanim->mFrameCount / 2.0f;
 		if (aBoss.actionSeq != mBossActionSeq && mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_LEAVE)
 		{
 			mBossActionSeq = aBoss.actionSeq;
@@ -14878,11 +14977,13 @@ void Zombie::UpdateBoss()
 		{
 			BossStartDeath();
 		}
-		else if (aRelayBoss ? (mBoard->ActiveBossInfo().action == 1 &&
+		else if (aRelayBoss ? (mBoard->ActiveBossInfo().action == 1 && mBoard->ActiveBossInfo().actionCol == 0 &&
 			mBoard->ActiveBossInfo().actionSeq == mBossActionSeq &&
 			mBoard->ActiveBossInfo().actionRemainingMs <= 3500) : mPhaseCounter == 0)
 		{
 			BossHeadSpit();
+			if (aRelayBoss)
+				aBodyReanim->mAnimRate = aBodyReanim->mFrameCount / 2.0f;
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_SPIT)
@@ -14892,7 +14993,8 @@ void Zombie::UpdateBoss()
 			BossHeadSpitEffect();
 		}
 
-		if (aBodyReanim->ShouldTriggerTimedEvent(0.42f))
+		if (aRelayBoss ? (!mBossSpitContacted && mBoard->ActiveBossInfo().actionRemainingMs <= 2660)
+			: aBodyReanim->ShouldTriggerTimedEvent(0.42f))
 		{
 			BossHeadSpitContact();
 		}
@@ -14912,7 +15014,7 @@ void Zombie::UpdateBoss()
 		{
 			BossStartDeath();
 		}
-		else if (mPhaseCounter == 0)
+		else if (!aRelayBoss && mPhaseCounter == 0)
 		{
 			mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_LEAVE;
 			PlayZombieReanim("anim_head_leave", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 12.0f);

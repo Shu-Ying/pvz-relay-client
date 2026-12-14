@@ -105,9 +105,11 @@ public class GameLaunchActivity extends Activity {
                 throw e;
             }
             try {
-                File oldHd = new File(previous, "hd.pak");
-                File installedHd = new File(installed, "hd.pak");
-                if (oldHd.isFile() && !installedHd.exists()) rename(oldHd, installedHd);
+                for (String name : new String[]{"hd.pak", "ext_plants.pak"}) {
+                    File oldPack = new File(previous, name);
+                    File newPack = new File(installed, name);
+                    if (oldPack.isFile() && !newPack.exists()) rename(oldPack, newPack);
+                }
                 deleteTree(previous);
             } catch (IOException e) {
                 Log.w(TAG, "Could not clean up old resources: " + previous, e);
@@ -151,8 +153,8 @@ public class GameLaunchActivity extends Activity {
         if (manifestLength < 0) requireNonEmpty(new File(root, MANIFEST));
     }
 
-    static void checkHdPak(File pakFile) throws IOException {
-        checkPakIndex(pakFile, true);
+    static String optionalPakName(File pakFile) throws IOException {
+        return checkPakIndex(pakFile, true) == -2 ? "ext_plants.pak" : "hd.pak";
     }
 
     private static long checkPakIndex(File pakFile, boolean hd) throws IOException {
@@ -190,6 +192,7 @@ public class GameLaunchActivity extends Activity {
             if (hd && (hdNames.isEmpty() || payloadLength != archiveLength - indexLength)) {
                 throw new IOException("Invalid HD PAK length");
             }
+            if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_plants/"))) return -2;
             return manifestLength;
         } catch (EOFException e) {
             throw new IOException("Truncated PAK index: " + pakFile, e);
@@ -250,7 +253,7 @@ public class GameLaunchActivity extends Activity {
             "widescreen_bush/nbush_base.png", "widescreen_bush/nb3_1.png", "widescreen_bush/nb3_2.png",
             "widescreen_bush/nb3_3.png", "widescreen_bush/nb3_4.png", "widescreen_bush/nb3_5.png",
             "widescreen_bush/nb3_6.png", "widescreen_bush/nb3_7.png", "widescreen_bush/nb4_1.png",
-            "widescreen_bush/nb4_2.png", "widescreen_bush/nleaf.png"
+            "widescreen_bush/nb4_2.png", "widescreen_bush/nb4_3.png", "widescreen_bush/nleaf.png"
         };
         synchronized (GameLaunchActivity.class) {
             for (String name : modImages) {

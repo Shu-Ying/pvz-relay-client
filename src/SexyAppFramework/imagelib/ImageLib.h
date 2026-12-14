@@ -29,6 +29,7 @@
 #include <memory>
 #include <string>
 
+namespace Sexy { class MemoryImage; }
 namespace ImageLib
 {
 
@@ -67,6 +68,10 @@ extern bool gAutoLoadAlpha;
 extern bool gIgnoreJPEG2000Alpha;  // I've noticed alpha in jpeg2000's that shouldn't have alpha so this defaults to true
 
 Image* GetImage(const std::string& theFileName, bool lookForAlphaImage = true);
+bool HasExtension(const std::string& path);
+std::string ReadExtension(const std::string& path, size_t prefix = 0, size_t maxBytes = 16 * 1024 * 1024);
+Sexy::MemoryImage* ExtensionImage(const std::string& path);
+void ClearExtensionImages();
 bool InitHdOverrides(bool theEnabled);
 bool HasHdOverride(const TextureSource& theSource);
 std::unique_ptr<Image> LoadHdOverride(const TextureSource& theSource, int theWidth, int theHeight);

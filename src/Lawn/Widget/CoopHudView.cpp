@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
 #include "CoopHudView.h"
 #include "AwardScreen.h"
 #include "GameButton.h"
@@ -67,14 +68,15 @@ void DrawSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool
 		? std::clamp(static_cast<float>(slot.cooldownTicks) / slot.cooldownTotalTicks, 0.0f, 1.0f) : 0.0f;
 	const bool usable = (slot.flags & 1) || selected;
 	const float shade = magazine && slot.charges > 0 ? 0.0f : recharge;
+	const unsigned effectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
 	if (magazine)
 		DrawMagazineCardBack(&card, r.mX, r.mY, seed, imitater, slot.charges, 0, 0);
 	DrawSeedPacket(&card, r.mX, r.mY, seed, imitater, shade, usable ? 255 : 128,
 		true, false, 0, slot.price, magazine, false, false, thePocketTick, shade > 0.0f || !(slot.flags & 1));
-	DrawRelaySeedPacketEffects(&card, r.mX, r.mY, slot.cooldownTicks,
+	DrawRelaySeedPacketEffects(&card, r.mX, r.mY, effectTick,
 		slot.flags & 64, slot.flags & 4, slot.flags & 128);
 	if (magazine)
-		DrawMagazineDetails(&card, r.mX, r.mY, slot.cooldownTicks, slot.charges,
+		DrawMagazineDetails(&card, r.mX, r.mY, effectTick, slot.charges,
 			static_cast<int>((1.0f - recharge) * 100), 0);
 	if (slot.cooldownTicks && (!magazine || !slot.charges))
 		DrawSeedCooldown(&card, r.mX, r.mY, (slot.cooldownTicks + 9) / 10);
@@ -207,12 +209,12 @@ int HitTestP2Slot(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::Du
 	return -1;
 }
 
-int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y)
+int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y, bool extension)
 {
 	for (int i = 0; i < static_cast<int>(hud.seedPool.size()); ++i)
 	{
 		const auto seed = hud.seedPool[static_cast<size_t>(i)];
-		if (seed < NUM_SEEDS_IN_CHOOSER && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x - layout.coopX, y))
+		if (IsChooserSeed(seed) && (!extension || ExtensionPlants::Available(seed)) && (seed >= SEED_EXT_FIRST) == extension && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x - layout.coopX, y))
 			return i;
 	}
 	return -1;
@@ -572,7 +574,7 @@ void DrawChoosingOverlay(
 	LawnApp& app,
 	Graphics* g,
 	const RelayCoop::DualHudState& hud,
-	bool choosingImitater,
+	bool extension,
 	int hoverIndex,
 	int mouseX,
 	int mouseY)
@@ -584,16 +586,18 @@ void DrawChoosingOverlay(
 	Graphics panel(chooser);
 	panel.Translate(layout.coopX, 0);
 	SeedChooserScreen::DrawSeedChooserBackground(&panel, hasImitater);
+	const bool pages = ExtensionPlants::InPool(hud.seedPool);
+	if (pages) SeedChooserScreen::DrawPageButton(app, &chooser, layout.coopX, extension);
 	DrawChoosingBanks(app, &chooser, hud);
 	PvzpDrawString(&chooser, app.GetString("RELAY_ROOM_COOP_CHOOSE_TITLE", "Co-op Seed Selection"),
-		229 + layout.coopX, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+		(pages ? 169 : 229) + layout.coopX, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 
 	const int hoveredSeed = hoverIndex >= 0 && hoverIndex < static_cast<int>(hud.seedPool.size())
 		? hud.seedPool[static_cast<size_t>(hoverIndex)] : -1;
 	for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto seed = static_cast<SeedType>(i);
-		if (seed == SEED_IMITATER && !hasImitater)
+		if (!IsChooserSeed(i) || (extension && !ExtensionPlants::Available(i)) || (seed >= SEED_EXT_FIRST) != extension || (seed == SEED_IMITATER && !hasImitater))
 			continue;
 		Rect r = SeedChooserScreen::RelaySeedRect(seed);
 		r.mX += layout.coopX;
@@ -602,7 +606,7 @@ void DrawChoosingOverlay(
 		if (seed == SEED_IMITATER)
 			chooser.DrawImage(chosen ? IMAGE_IMITATERSEEDDISABLED : IMAGE_IMITATERSEED, r.mX, r.mY);
 		else if (available)
-			DrawSeedPacket(&chooser, r.mX, r.mY, seed, SEED_NONE, 0, chosen && !choosingImitater ? 55 : 255, true, false);
+			DrawSeedPacket(&chooser, r.mX, r.mY, seed, SEED_NONE, 0, chosen ? 55 : 255, true, false);
 		else
 			chooser.DrawImage(IMAGE_SEEDPACKETSILHOUETTE, r.mX, r.mY);
 
@@ -611,7 +615,7 @@ void DrawChoosingOverlay(
 			const bool p2 = chosen->owner == RelayCoop::Role::P2;
 			BattleHud::DrawPlayerBadge(&chooser, r.mX + 2, r.mY + 2, p2 ? 2 : 1, true);
 		}
-		if (i == hoveredSeed || (seed == SEED_IMITATER && choosingImitater))
+		if (i == hoveredSeed)
 		{
 			chooser.SetColor(Color(255, 223, 124));
 			chooser.DrawRect(r.mX, r.mY, r.mWidth - 1, r.mHeight - 1);
@@ -622,32 +626,20 @@ void DrawChoosingOverlay(
 	const bool p2Full = std::ranges::all_of(hud.slots, [](const RelayCoop::SlotState& slot) {
 		return slot.owner != RelayCoop::Role::P2 || slot.seed < NUM_SEEDS_IN_CHOOSER;
 	});
-	const bool btnClickable = choosingImitater || ready || p2Full;
+	const bool btnClickable = ready || p2Full;
 	const Rect button = ChoosingReadyRect(layout);
 	chooser.DrawImage(btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, button.mX, button.mY);
 	if (btnClickable && button.Contains(mouseX, mouseY))
 		chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON_GLOW, button.mX, button.mY);
 	if (btnClickable)
 		BattleHud::DrawBeveledOutline(&chooser, button.mX, button.mY, button.mWidth, button.mHeight, 2, BattleHud::COLOR_BOSS_TICK);
-	const auto label = choosingImitater ? std::string("[DIALOG_BUTTON_CANCEL]") :
-		ready ? app.GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : app.GetString("RELAY_ROOM_READY", "Ready");
+	const auto label = ready ? app.GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : app.GetString("RELAY_ROOM_READY", "Ready");
 	PvzpDrawString(&chooser, label, button.mX + button.mWidth / 2, button.mY + 28,
 		FONT_DWARVENTODCRAFT18YELLOW, btnClickable ? Color::White : Color(160, 155, 145), DS_ALIGN_CENTER);
 
 	// Docked status capsule centered cleanly below the seed chooser panel (no overlap with zombies/edges).
 	constexpr int capH = 22;
 	constexpr int capY = 576;
-	if (choosingImitater)
-	{
-		const std::string text = app.GetString("RELAY_ROOM_COOP_IMITATER_TARGET", "Choose an Imitater target");
-		_Font* font = FONT_BRIANNETOD12;
-		const int capW = font->StringWidth(text) + 20;
-		const int capX = std::clamp(229 + layout.coopX - capW / 2, 8, std::max(8, BOARD_WIDTH - capW - 8));
-		BattleHud::DrawBeveledRect(&chooser, capX, capY, capW, capH, 2, Color(20, 16, 14, 210));
-		BattleHud::DrawBeveledOutline(&chooser, capX, capY, capW, capH, 2, BattleHud::COLOR_CARD_BORDER);
-		PvzpDrawString(&chooser, text, capX + capW / 2, capY + 15, font, BattleHud::COLOR_CARD_TEXT, DS_ALIGN_CENTER);
-	}
-	else
 	{
 		const auto statusStr = [&](uint8_t mask) {
 			return (hud.readyMask & mask) ? app.GetString("RELAY_ROOM_READY", "Ready") :

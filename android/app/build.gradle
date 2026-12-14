@@ -206,7 +206,8 @@ android {
 
     sourceSets {
         main {
-            assets.srcDir rootProject.file('../assets')
+            def rootAssets = rootProject.file('../../assets')
+            assets.srcDir(rootAssets.exists() ? rootAssets : rootProject.file('../assets'))
             java.srcDirs = [
                 'src/main/java',
                 sdlJavaDir

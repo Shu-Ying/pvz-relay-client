@@ -28,14 +28,17 @@
 class ToolTipWidget;
 class ImitaterDialog : public LawnDialog
 {
-	bool ShowsSeed(SeedType theSeedType) const;
+	bool                    mCoopGuest = false;
+	bool                    ShowsSeed(SeedType theSeedType) const;
+	bool                    IsSeedNotAllowed(SeedType theSeedType) const;
+	unsigned int            GetSeedNotRecommendedFlags(SeedType theSeedType) const;
 
 public:
 	std::unique_ptr<ToolTipWidget> mToolTip;
 	SeedType                mToolTipSeed;
 
 public:
-	ImitaterDialog();
+	explicit ImitaterDialog(bool theCoopGuest = false);
 	~ImitaterDialog() override;
 
 	SeedType                SeedHitTest(int x, int y);

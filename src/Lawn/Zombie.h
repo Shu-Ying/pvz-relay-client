@@ -224,6 +224,7 @@ public:
 		ReanimationID reanimId = ReanimationID::REANIMATIONID_NULL;
 		int row = 0;
 		bool isFire = false;
+		uint64_t actionSeq = 0;
 	};
 	std::vector<BossFireballInstance> mBossFireballs;
 	ReanimationID                   mMoweredReanimID;
@@ -231,6 +232,11 @@ public:
 	int32_t                         mLastPortalX;
 	uint8_t                         mRelayPortalVisits = 0;
 	bool                            mHasIceShroomAftershock = false;
+	std::vector<PlantID> mIcebergFields;
+	bool mIcebergEventPending = false;
+	int mIcebergEventDepth = 0;
+	void ApplyIcebergPulse(int percent, int chill, int owner);
+	void DispatchIcebergEvent();
 	uint8_t                         mGarlicCoopOperator = 0;
 	uint8_t                         mHypnoCoopOperator = 0;
 	ZombieElementComponent          mElement;
@@ -320,7 +326,7 @@ public:
 	bool                            mBossDeathStarted = false;
 	int                             mBossSmokeLevel = 0;
 	int                             mBossExecuteCooldown = 0;
-	int                             mBossInterruptBuildup = 0;
+	float                           mBossInterruptBuildup = 0;
 
 	void                            ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp = 0, int theRealBodyMaxHealth = 0);
 	bool                            GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const;
@@ -374,7 +380,7 @@ public:
 	void                 SetRow(int theRow);
 	float                           GetPosYBasedOnRow(int theRow);
 	void                            ApplyChill(bool theIsIceTrap);
-	void                            ApplyChillForTicks(int theTicks);
+	void                            ApplyChillForTicks(int theTicks, bool playSound = true);
 	void                            UpdateZombieBungee();
 	void                            BungeeLanding();
 	bool                            EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders = false);
@@ -642,6 +648,7 @@ public:
 	void                            BossStompAttack();
 	bool                            BossCanStompRow(int theRow);
 	void                            BossDie();
+	void                            ApplyBossDamageArt(int theIndex);
 	void                            BossHeadAttack();
 	void                            BossHeadSpitContact();
 	void                            BossHeadSpit();

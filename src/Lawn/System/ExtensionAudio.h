@@ -1,0 +1,46 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include "PvzpLib/PvzpFoley.h"
+
+namespace ExtensionAudio
+{
+// Wire codes are stable across installations, even with no local expansion.
+// Allocate contiguous variants per action, below the co-op loop mask (248).
+enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, Count };
+struct Action
+{
+	uint8_t firstCode;
+	uint8_t variants;
+	const char* prefix;
+	uint16_t cooldownMs;
+	uint8_t maxVoices;
+	double gain;
+	FoleyType fallback;
+};
+inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
+	{160, 3, "ext_plants/bloomerang/sounds/throw_", 90, 3, 0.55, FOLEY_THROW},
+	{163, 2, "ext_plants/bloomerang/sounds/hit_", 55, 3, 0.45, FOLEY_SPLAT},
+	{165, 1, "ext_plants/iceberg/sounds/freeze", 150, 2, 0.65, FOLEY_FROZEN},
+}};
+static_assert([] {
+	unsigned next = 160;
+	for (const auto& action : Actions)
+	{
+		if (action.firstCode < next || !action.variants) return false;
+		next = action.firstCode + action.variants;
+	}
+	return next <= 248;
+}());
+
+constexpr Slot Lookup(uint8_t code)
+{
+	for (size_t i = 0; i < Actions.size(); ++i)
+		if (code >= Actions[i].firstCode && code < Actions[i].firstCode + Actions[i].variants)
+			return static_cast<Slot>(i);
+	return Slot::Count;
+}
+using Cooldowns = std::array<uint64_t, Actions.size()>;
+}

@@ -22,7 +22,8 @@ class LawnApp;
 namespace WidescreenBush
 {
 inline constexpr float kBaseScale = 600.0f / 720.0f;
-inline constexpr float kBushLeftX = 780.0f;
+inline constexpr float kColumn9RightX = static_cast<float>(LAWN_XMIN + 9 * LAWN_TILE_WIDTH); // 760.0f
+inline constexpr float kBushLeftX = kColumn9RightX + 20.0f;                                   // 780.0f
 inline constexpr float kCoverLogicalW = 483.0f * kBaseScale; // 402.5 -> ~403px
 inline constexpr float kCoverLogicalH = 691.0f * kBaseScale; // 575.8 -> ~576px
 inline constexpr float kBaseLogicalW = 329.0f * kBaseScale;  // 274.2px
@@ -33,9 +34,94 @@ inline constexpr float kRustleDuration = 0.55f;
 inline constexpr float kSoundCooldownSec = 0.25f;
 inline constexpr float kBushFadeInDuration = 0.35f;
 inline constexpr float kCoverStartOffsetX = -72.0f; // Aligns main opaque foliage left edge (~92px) near x=800
+inline constexpr float kBushCoverOffsetX = 0.0f;    // Fine-tune X offset for lawn bush_cover / bush_cover_night
+inline constexpr float kPoolWallOffsetX = 0.0f;     // Fine-tune X offset for Pool / Fog wall
+inline constexpr float kFullPoolWallOffsetX = 0.0f; // Fine-tune X offset for Full Pool wall
+inline constexpr float kSnowWallOffsetX = 0.0f;     // Fine-tune X offset for Snow Skating wall
+inline constexpr float kBushFrontOffsetX = 72.0f;   // Shifts b3/b4 foreground clusters right of column 9 (x=760)
 inline constexpr float kCoverTileStepX = 160.0f;    // Ensures dense foliage overlap across 16:9 and 21:9+
 inline constexpr float kHudSuppressX = kBushLeftX + 18.0f;   // 798px
 inline constexpr int kMaxRows = 6;
+
+enum class BushMode : uint8_t
+{
+	Disabled = 0,
+	WallOnly, // Cover wall + falling rustle leaves, no b3/b4 foreground clusters
+	Full,     // Cover wall + shifted b3/b4 foreground clusters + falling rustle leaves
+};
+
+struct BushContext
+{
+	BackgroundType background = BackgroundType::BACKGROUND_1_DAY;
+	GameMode gameMode = GameMode::GAMEMODE_ADVENTURE;
+	bool fullPool = false;
+	bool snowSkating = false;
+};
+
+struct BushProfile
+{
+	BushMode mode = BushMode::Disabled;
+	bool useNightTexture = false;
+	float wallOffsetX = 0.0f;
+	Sexy::Color tintColor = Sexy::Color::White;
+
+	bool IsEnabled() const { return mode != BushMode::Disabled; }
+	bool DrawsFrontClusters() const { return mode == BushMode::Full; }
+};
+
+inline BushProfile GetWidescreenBushProfile(const BushContext& ctx)
+{
+	if (ctx.gameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+		ctx.gameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
+		ctx.gameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
+	{
+		return {};
+	}
+
+	switch (ctx.background)
+	{
+	case BackgroundType::BACKGROUND_5_ROOF:
+	case BackgroundType::BACKGROUND_6_BOSS:
+	case BackgroundType::BACKGROUND_MUSHROOM_GARDEN:
+	case BackgroundType::BACKGROUND_GREENHOUSE:
+	case BackgroundType::BACKGROUND_ZOMBIQUARIUM:
+	case BackgroundType::BACKGROUND_TREEOFWISDOM:
+		return {};
+	default:
+		break;
+	}
+
+	const bool night =
+		ctx.background == BackgroundType::BACKGROUND_2_NIGHT ||
+		ctx.background == BackgroundType::BACKGROUND_4_FOG;
+
+	if (ctx.fullPool)
+	{
+		return { BushMode::WallOnly, night, kFullPoolWallOffsetX, Sexy::Color::White };
+	}
+
+	if (ctx.snowSkating)
+	{
+		const Sexy::Color snowTint = night
+			? Sexy::Color(190, 215, 250, 255)
+			: Sexy::Color(220, 236, 255, 255);
+		return { BushMode::WallOnly, night, kSnowWallOffsetX, snowTint };
+	}
+
+	if (ctx.background == BackgroundType::BACKGROUND_3_POOL ||
+		ctx.background == BackgroundType::BACKGROUND_4_FOG)
+	{
+		return { BushMode::WallOnly, night, kPoolWallOffsetX, Sexy::Color::White };
+	}
+
+	if (ctx.background == BackgroundType::BACKGROUND_1_DAY ||
+		ctx.background == BackgroundType::BACKGROUND_2_NIGHT)
+	{
+		return { BushMode::Full, night, kBushCoverOffsetX, Sexy::Color::White };
+	}
+
+	return {};
+}
 
 struct LogicalSize
 {
@@ -57,7 +143,7 @@ inline constexpr std::array<LogicalSize, 10> kDayClusterSizes{{
 	{194.0f * kBaseScale, 123.0f * kBaseScale}, // b4_3
 }};
 
-inline constexpr std::array<LogicalSize, 9> kNightClusterSizes{{
+inline constexpr std::array<LogicalSize, 10> kNightClusterSizes{{
 	{86.0f * kBaseScale, 66.0f * kBaseScale},   // nb3_1
 	{137.0f * kBaseScale, 75.0f * kBaseScale},  // nb3_2
 	{110.0f * kBaseScale, 85.0f * kBaseScale},  // nb3_3
@@ -67,6 +153,7 @@ inline constexpr std::array<LogicalSize, 9> kNightClusterSizes{{
 	{84.0f * kBaseScale, 75.0f * kBaseScale},   // nb3_7
 	{203.0f * kBaseScale, 129.0f * kBaseScale}, // nb4_1
 	{228.0f * kBaseScale, 182.0f * kBaseScale}, // nb4_2
+	{194.0f * kBaseScale, 123.0f * kBaseScale}, // nb4_3
 }};
 
 struct BushAssets
@@ -79,7 +166,7 @@ struct BushAssets
 	std::unique_ptr<Sexy::GLImage> dayLeaf;
 	std::unique_ptr<Sexy::GLImage> nightLeaf;
 	std::array<std::unique_ptr<Sexy::GLImage>, 10> dayClusters;
-	std::array<std::unique_ptr<Sexy::GLImage>, 9> nightClusters;
+	std::array<std::unique_ptr<Sexy::GLImage>, 10> nightClusters;
 
 	template <typename AppT>
 	void EnsureLoaded(AppT& app)
@@ -123,12 +210,12 @@ struct BushAssets
 		for (size_t i = 0; i < dayPaths.size(); ++i)
 			dayClusters[i] = loadPng(dayPaths[i]);
 
-		constexpr std::array<const char*, 9> nightPaths{{
+		constexpr std::array<const char*, 10> nightPaths{{
 			"assets/widescreen_bush/nb3_1.png", "assets/widescreen_bush/nb3_2.png",
 			"assets/widescreen_bush/nb3_3.png", "assets/widescreen_bush/nb3_4.png",
 			"assets/widescreen_bush/nb3_5.png", "assets/widescreen_bush/nb3_6.png",
 			"assets/widescreen_bush/nb3_7.png", "assets/widescreen_bush/nb4_1.png",
-			"assets/widescreen_bush/nb4_2.png",
+			"assets/widescreen_bush/nb4_2.png", "assets/widescreen_bush/nb4_3.png",
 		}};
 		for (size_t i = 0; i < nightPaths.size(); ++i)
 			nightClusters[i] = loadPng(nightPaths[i]);
@@ -197,28 +284,31 @@ public:
 	std::vector<LeafParticle> mLeaves;
 	std::unordered_set<uint32_t> mTriggeredZombies;
 	BackgroundType mConfiguredBg = BackgroundType::BACKGROUND_1_DAY;
+	GameMode mConfiguredGameMode = GameMode::GAMEMODE_ADVENTURE;
 	bool mConfiguredFullPool = false;
+	bool mConfiguredSnowSkating = false;
+	BushProfile mProfile{};
 	bool mInitialized = false;
 	float mElapsedSec = 0.0f;
 	float mVisibilityAlpha = 0.0f;
 	uint32_t mRngState = 0x5A17C0DEu;
 
-	static bool SupportsBackground(BackgroundType bg, bool fullPool)
+	static bool IsPoolTheme(BackgroundType bg)
 	{
-		if (fullPool)
+		return bg == BackgroundType::BACKGROUND_3_POOL ||
+			bg == BackgroundType::BACKGROUND_4_FOG;
+	}
+
+	static bool IsLandRow(const BushContext& ctx, int row)
+	{
+		const BushProfile profile = GetWidescreenBushProfile(ctx);
+		if (!profile.IsEnabled())
 			return false;
-		return bg == BackgroundType::BACKGROUND_1_DAY ||
-			bg == BackgroundType::BACKGROUND_2_NIGHT;
-	}
-
-	static bool IsNightTheme(BackgroundType bg)
-	{
-		return bg == BackgroundType::BACKGROUND_2_NIGHT;
-	}
-
-	static bool IsLandRow(BackgroundType bg, int row)
-	{
-		return SupportsBackground(bg, false) && row >= 0 && row < 5;
+		if (ctx.fullPool)
+			return row >= 0 && row < kMaxRows;
+		if (IsPoolTheme(ctx.background))
+			return row >= 0 && row < kMaxRows && row != 2 && row != 3;
+		return row >= 0 && row < 5;
 	}
 
 	void Reset()
@@ -236,28 +326,38 @@ public:
 		}
 	}
 
-	void Configure(BackgroundType bg, bool fullPool)
+	void Configure(const BushContext& ctx)
 	{
-		if (mInitialized && mConfiguredBg == bg && mConfiguredFullPool == fullPool)
+		if (mInitialized &&
+			mConfiguredBg == ctx.background &&
+			mConfiguredGameMode == ctx.gameMode &&
+			mConfiguredFullPool == ctx.fullPool &&
+			mConfiguredSnowSkating == ctx.snowSkating)
+		{
 			return;
-		mConfiguredBg = bg;
-		mConfiguredFullPool = fullPool;
+		}
+		mConfiguredBg = ctx.background;
+		mConfiguredGameMode = ctx.gameMode;
+		mConfiguredFullPool = ctx.fullPool;
+		mConfiguredSnowSkating = ctx.snowSkating;
+		mProfile = GetWidescreenBushProfile(ctx);
 		mInitialized = true;
 		mVisibilityAlpha = 0.0f;
 		mLeaves.clear();
 		mTriggeredZombies.clear();
 
-		const bool night = IsNightTheme(bg);
-		const int spriteCount = night ? 9 : 10;
-		constexpr float rowH = 100.0f;
+		const bool night = mProfile.useNightTexture;
+		const bool pool = IsPoolTheme(ctx.background) || ctx.fullPool;
+		constexpr int spriteCount = 10;
+		const float rowH = pool ? 85.0f : 100.0f;
 
 		for (int r = 0; r < kMaxRows; ++r)
 		{
 			auto& row = mRows[r];
 			row = {};
-			row.enabled = SupportsBackground(bg, fullPool) && IsLandRow(bg, r);
+			row.enabled = IsLandRow(ctx, r);
 			row.centerY = static_cast<float>(LAWN_YMIN) + (static_cast<float>(r) + 0.5f) * rowH;
-			if (!row.enabled)
+			if (!row.enabled || !mProfile.DrawsFrontClusters())
 				continue;
 
 			// Deterministic pseudo-random staggered foliage clusters per land row.
@@ -373,32 +473,35 @@ public:
 	template <typename AppT>
 	void Draw(AppT& app, Sexy::Graphics* g, float viewportRightX)
 	{
-		if (!SupportsBackground(mConfiguredBg, mConfiguredFullPool) || viewportRightX <= static_cast<float>(BOARD_WIDTH))
+		if (!mProfile.IsEnabled() || viewportRightX <= static_cast<float>(BOARD_WIDTH))
 			return;
 		if (mVisibilityAlpha <= 0.001f)
 			return;
 		mAssets.EnsureLoaded(app);
 
-		const bool night = IsNightTheme(mConfiguredBg);
+		const bool night = mProfile.useNightTexture;
 		Sexy::GLImage* cover = night ? mAssets.nightCover.get() : mAssets.dayCover.get();
 		Sexy::GLImage* leafImg = night ? mAssets.nightLeaf.get() : mAssets.dayLeaf.get();
 		const int globalAlpha = std::clamp(static_cast<int>(std::lround(mVisibilityAlpha * 255.0f)), 0, 255);
 		if (globalAlpha <= 0)
 			return;
 
+		const Sexy::Color& tint = mProfile.tintColor;
+		const bool needsColorize = (globalAlpha < 255) ||
+			(tint.mRed != 255 || tint.mGreen != 255 || tint.mBlue != 255 || tint.mAlpha != 255);
 		Sexy::Graphics draw(*g);
 		draw.SetLinearBlend(true);
-		if (globalAlpha < 255)
+		if (needsColorize)
 		{
 			draw.SetColorizeImages(true);
-			draw.SetColor(Sexy::Color(255, 255, 255, globalAlpha));
+			draw.SetColor(Sexy::Color(tint.mRed, tint.mGreen, tint.mBlue, (tint.mAlpha * globalAlpha) / 255));
 		}
 
 		// 1. Static background bush cover wall (overlapping horizontally-flipped, vertically-staggered tiles).
 		// Note: bush_base / nbush_base is intentionally not drawn over bush_cover to prevent a flat green band.
 		if (cover)
 		{
-			float leftX = kBushLeftX + kCoverStartOffsetX;
+			float leftX = kBushLeftX + kCoverStartOffsetX + mProfile.wallOffsetX;
 			int tileIdx = 0;
 			const float baseCenterY = static_cast<float>(BOARD_HEIGHT) * 0.5f;
 			while (leftX < viewportRightX + 40.0f)
@@ -413,33 +516,37 @@ public:
 			}
 		}
 
-		// 2. Per-row foreground damped rustling foliage clusters along the left entry edge.
-		for (int r = 0; r < kMaxRows; ++r)
+		// 2. Per-row foreground damped rustling foliage clusters along the left entry edge (Full mode only).
+		if (mProfile.DrawsFrontClusters())
 		{
-			const auto& row = mRows[r];
-			if (!row.enabled)
-				continue;
-
-			const float decay = row.shakeTimer > 0.0f ? (row.shakeTimer / kRustleDuration) * row.shakeIntensity : 0.0f;
-			for (const auto& p : row.pieces)
+			for (int r = 0; r < kMaxRows; ++r)
 			{
-				Sexy::GLImage* img = night
-					? mAssets.nightClusters[static_cast<size_t>(p.spriteIndex % 9)].get()
-					: mAssets.dayClusters[static_cast<size_t>(p.spriteIndex % 10)].get();
-				if (!img)
+				const auto& row = mRows[r];
+				if (!row.enabled)
 					continue;
-				const LogicalSize sz = night
-					? kNightClusterSizes[static_cast<size_t>(p.spriteIndex % 9)]
-					: kDayClusterSizes[static_cast<size_t>(p.spriteIndex % 10)];
 
-				float dx = 0.0f, dy = 0.0f, rotDeg = 0.0f;
-				if (decay > 0.001f)
+				const float decay = row.shakeTimer > 0.0f ? (row.shakeTimer / kRustleDuration) * row.shakeIntensity : 0.0f;
+				for (const auto& p : row.pieces)
 				{
-					dx = std::sin(mElapsedSec * 36.0f + p.phaseOffset) * 4.0f * p.ampWeight * decay;
-					dy = std::cos(mElapsedSec * 28.0f + p.phaseOffset) * 2.0f * p.ampWeight * decay;
-					rotDeg = std::sin(mElapsedSec * 32.0f + p.phaseOffset) * 7.5f * p.ampWeight * decay;
+					const size_t idx = static_cast<size_t>(p.spriteIndex % 10);
+					Sexy::GLImage* img = night
+						? mAssets.nightClusters[idx].get()
+						: mAssets.dayClusters[idx].get();
+					if (!img)
+						continue;
+					const LogicalSize sz = night
+						? kNightClusterSizes[idx]
+						: kDayClusterSizes[idx];
+
+					float dx = 0.0f, dy = 0.0f, rotDeg = 0.0f;
+					if (decay > 0.001f)
+					{
+						dx = std::sin(mElapsedSec * 36.0f + p.phaseOffset) * 4.0f * p.ampWeight * decay;
+						dy = std::cos(mElapsedSec * 28.0f + p.phaseOffset) * 2.0f * p.ampWeight * decay;
+						rotDeg = std::sin(mElapsedSec * 32.0f + p.phaseOffset) * 7.5f * p.ampWeight * decay;
+					}
+					DrawLogicalSprite(&draw, img, p.offsetX + kBushFrontOffsetX + dx, p.offsetY + dy, sz.w, sz.h, rotDeg, p.flipX, p.baseScale);
 				}
-				DrawLogicalSprite(&draw, img, p.offsetX + dx, p.offsetY + dy, sz.w, sz.h, rotDeg, p.flipX, p.baseScale);
 			}
 		}
 
@@ -452,10 +559,10 @@ public:
 			{
 				const float remain = leaf.life - leaf.age;
 				const float alphaF = (remain < 0.35f ? std::clamp(remain / 0.35f, 0.0f, 1.0f) : 1.0f) * mVisibilityAlpha;
-				const int alpha = static_cast<int>(std::lround(alphaF * 255.0f));
+				const int alpha = (tint.mAlpha * static_cast<int>(std::lround(alphaF * 255.0f))) / 255;
 				if (alpha <= 0)
 					continue;
-				leafG.SetColor(Sexy::Color(255, 255, 255, alpha));
+				leafG.SetColor(Sexy::Color(tint.mRed, tint.mGreen, tint.mBlue, alpha));
 				DrawLogicalSprite(&leafG, leafImg, leaf.x, leaf.y, kLeafLogicalW, kLeafLogicalH, leaf.rotDeg, false, leaf.scale);
 			}
 		}

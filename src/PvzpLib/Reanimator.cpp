@@ -19,6 +19,8 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
+#include "imagelib/ImageLib.h"
 #include "PvzpDebug.h"
 #include "PvzpCommon.h"
 #include "Definition.h"
@@ -189,6 +191,10 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ .mReanimationType = ReanimationType::REANIM_CREDITS_DISCOLIGHTS, .mReanimFileName = "reanim/Credits_DiscoLights.reanim", .mReanimParamFlags = 1 },
 	{ .mReanimationType = ReanimationType::REANIM_FLAG, .mReanimFileName = "reanim/Zombie_FlagPole.reanim", .mReanimParamFlags = 0 },
 	{ .mReanimationType = ReanimationType::REANIM_ZOMBATAR_HEAD, .mReanimFileName = "reanim/zombatar_zombie_head.reanim", .mReanimParamFlags = 0 },
+	{ REANIM_BLOOMERANG, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].body, 1 << REANIM_NO_ATLAS },
+	{ REANIM_BLOOMERANG_PROJ, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].projectile, 1 << REANIM_NO_ATLAS },
+	{ REANIM_BLOOMERANG_HIT, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].hit, 1 << REANIM_NO_ATLAS },
+	{ REANIM_ICEBERG_LETTUCE, ExtensionPlants::Units[ExtensionPlants::Index(SEED_ICEBERG_LETTUCE)].body, 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -672,7 +678,10 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 	theTransform->mFont = aTransBefore.mFont;
 	theTransform->mText = aTransBefore.mText;
 
-	if (aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f && theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
+	// PAM removes the old layer at the next integer frame. Truncating it
+	// at the first fractional tick would erase single-frame throwing smears.
+	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+		theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
 		theTransform->mFrame = -1.0f;  // cut the transition to a blank frame when the track truncates disappearing frames
 	else
 		theTransform->mFrame = aTransBefore.mFrame;
@@ -1282,7 +1291,11 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 	PerfTimer aTimer;
 	aTimer.Start();
 	PvzpHesitationBracket aHesitation("Load Reanim '{}'", aReanimParams->mReanimFileName);
-	if (!ReanimationLoadDefinition(aReanimParams->mReanimFileName, aReanimDef))
+	const auto path = std::string(aReanimParams->mReanimFileName);
+	// A saved game or a remote snapshot can outlive an optional pack.
+	const bool missing = path.starts_with("ext_plants/") && !ImageLib::HasExtension(path);
+	if (missing) PvzpLogLn("[ext_plants] Missing {}, using fallback", path);
+	if (!ReanimationLoadDefinition(missing ? "reanim/PeaShooterSingle.reanim" : path, aReanimDef))
 	{
 		PvzpErrorMessageBox(std::format("Failed to load reanim '{}'", aReanimParams->mReanimFileName), "Error");
 	}
@@ -1315,6 +1328,7 @@ void ReanimatorFreeDefinitions()
 		ReanimationFreeDefinition(&gReanimatorDefArray[i]);
 
 	gReanimatorDefArray.reset();
+	ImageLib::ClearExtensionImages();
 	gReanimatorDefCount = 0;
 	gReanimationParamArray = nullptr;
 	gReanimationParamArraySize = 0;

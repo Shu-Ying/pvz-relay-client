@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 constexpr const int NUM_ALMANAC_SEEDS = 49;
 constexpr const int NUM_ALMANAC_ZOMBIES = 26;
@@ -60,6 +61,17 @@ private:
 		ALMANAC_BUTTON_STAR_EFFECTS = 4
 	};
 	std::unique_ptr<LawnStoneButton> mStarEffectsButton;
+	std::vector<SeedType> mGridSeeds;
+	int mPlantScroll = 0;
+	int mMaxPlantScroll = 0;
+	int mDragStartScroll = 0;
+	std::optional<int> mDragStartY;
+	bool mGridDragged = false;
+	SeedType mPressedSeed = SEED_NONE;
+	void SetPlantScroll(int offset);
+	void SelectPlant(SeedType seed);
+	void MouseWheel(int delta) override;
+	void UpdatePlantPage();
 	TypingCheck mMaxUnlockedStarsCode;
 	std::optional<uint64_t> mTitlePressStart;
 	bool mTitlePressed = false;

@@ -5,6 +5,8 @@
 #include <vector>
 
 class Board;
+class LawnApp;
+namespace Sexy { class Graphics; }
 
 namespace PlantStatusView
 {
@@ -51,5 +53,20 @@ inline constexpr uint8_t StatFlagFinalExecution = 1 << 2;
 inline constexpr unsigned MaxCriticalRateBasisPoints = 10000;
 inline constexpr unsigned MaxPlants = 9 * 6 * 3;
 inline constexpr unsigned MaxEffects = 48;
+
+struct RemoteState
+{
+	uint32_t selected = 0;
+	int detail = -1;
+	int page = 0;
+	int selectedCol = -1;
+	int selectedRow = -1;
+	std::vector<PlantEntry> entries;
+};
+
 std::vector<PlantEntry> Capture(Board& board);
+std::vector<PlantEntry> CaptureAt(Board& board, int x, int y);
+void DrawRemote(LawnApp& app, Sexy::Graphics* g, RemoteState& state,
+	const std::vector<PlantEntry>* frameEntries, int mouseX, int mouseY, bool mouseIn);
+bool HandleRemoteClick(LawnApp& app, RemoteState& state, int x, int y);
 }

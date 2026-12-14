@@ -19,6 +19,8 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "graphics/MemoryImage.h"
+#include "imagelib/ImageLib.h"
 #include "PvzpCommon.h"
 #include "PvzpParticle.h"
 #include "Trail.h"
@@ -341,6 +343,11 @@ bool DefinitionLoadImage(Image** theImage, const std::string& theName)
 		return true;
 	}
 
+	if (theName.starts_with("ext_plants/"))
+	{
+		*theImage = ImageLib::ExtensionImage(theName + ".png");
+		return *theImage != nullptr;
+	}
 	Image* anImage = (Image*)gSexyAppBase->mResourceManager->LoadImage(theName);
 	if (anImage)
 	{
@@ -1354,6 +1361,16 @@ bool DefinitionCompileFile(const std::string& theXMLFilePath, const std::string&
 
 bool DefinitionCompileAndLoad(const std::string& theXMLFilePath, const DefMap* theDefMap, void* theDefinition)
 {
+	if (theXMLFilePath.starts_with("ext_plants/"))
+	{
+		auto xml = ImageLib::ReadExtension(theXMLFilePath);
+		if (xml.empty()) return false;
+		XMLParser parser;
+		parser.SetStringSource(xml);
+		const bool loaded = DefinitionLoadMap(&parser, theDefMap, theDefinition);
+		PvzpLogLn("[ext_plants] {}: {}", theXMLFilePath, loaded ? "all image references bound" : "definition load failed");
+		return loaded;
+	}
 #ifdef PVZ_DEBUG
 	const bool aRequireCompiledUpToDate = true;
 #else

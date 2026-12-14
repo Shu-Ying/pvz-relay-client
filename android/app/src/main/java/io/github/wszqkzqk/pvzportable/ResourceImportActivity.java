@@ -243,8 +243,8 @@ public class ResourceImportActivity extends AppCompatActivity {
                             output.write(buffer, 0, count);
                         }
                     }
-                    GameLaunchActivity.checkHdPak(pending);
-                    GameLaunchActivity.rename(pending, new File(root, "hd.pak"));
+                    String name = GameLaunchActivity.optionalPakName(pending);
+                    GameLaunchActivity.rename(pending, new File(root, name));
                 }
                 runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
@@ -322,7 +322,7 @@ public class ResourceImportActivity extends AppCompatActivity {
     }
 
     private static boolean isKnownTopLevel(String name) {
-        return name.equals("hd.pak") || name.startsWith("hd_override/") ||
+        return name.equals("ext_plants.pak") || name.equals("hd.pak") || name.startsWith("hd_override/") ||
                name.startsWith("main.pak") || name.startsWith("properties/") ||
                name.startsWith("Properties/") || name.startsWith("data/") ||
                name.startsWith("images/") || name.startsWith("particles/") ||

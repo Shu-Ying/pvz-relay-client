@@ -21,8 +21,12 @@
 
 #include "../Board.h"
 #include "../Plant.h"
+#include "../System/BattleHud.h"
+#include "CoopHudView.h"
+#include "CoopStageWidget.h"
 #include "GameButton.h"
 #include "../SeedPacket.h"
+#include "../System/RelayClient.h"
 #include "../../LawnApp.h"
 #include "ImitaterDialog.h"
 #include "SeedChooserScreen.h"
@@ -30,19 +34,22 @@
 #include "../../GameConstants.h"
 #include "widget/WidgetManager.h"
 
+#include <algorithm>
+
 constexpr const int IMITATER_DIALOG_WIDTH = 500;
 constexpr const int IMITATER_DIALOG_HEIGHT = 600;
 
-ImitaterDialog::ImitaterDialog() :
+ImitaterDialog::ImitaterDialog(bool theCoopGuest) :
 	LawnDialog(gLawnApp, Dialogs::DIALOG_IMITATER, true, "[CHOOSE_SEED_TO_COPY]", "",
-		gLawnApp->IsRelayRoomMatch() ? gLawnApp->GetString("RELAY_LOBBY_BACK", "Back") : "[DIALOG_BUTTON_OK]",
-		gLawnApp->IsRelayRoomMatch() ? Dialog::BUTTONS_FOOTER : Dialog::BUTTONS_YES_NO)
+		(theCoopGuest || gLawnApp->IsRelayRoomMatch()) ? gLawnApp->GetString("RELAY_LOBBY_BACK", "Back") : "[DIALOG_BUTTON_OK]",
+		(theCoopGuest || gLawnApp->IsRelayRoomMatch()) ? Dialog::BUTTONS_FOOTER : Dialog::BUTTONS_YES_NO),
+	mCoopGuest(theCoopGuest)
 {
 	CalcSize(IMITATER_DIALOG_WIDTH - mWidth, IMITATER_DIALOG_HEIGHT - mHeight);
 	mToolTip = std::make_unique<ToolTipWidget>();
 	mClip = false;
 	mToolTipSeed = SeedType::SEED_NONE;
-	if (!mApp->IsRelayRoomMatch())
+	if (!mCoopGuest && !mApp->IsRelayRoomMatch())
 	{
 		mLawnYesButton->mBtnNoDraw = true;
 		mLawnYesButton->mMouseVisible = false;
@@ -55,14 +62,42 @@ ImitaterDialog::~ImitaterDialog() = default;
 
 bool ImitaterDialog::ShowsSeed(SeedType theSeedType) const
 {
+	if (mCoopGuest)
+	{
+		if (!IsChooserSeed(theSeedType) || theSeedType >= SeedType::SEED_IMITATER)
+			return false;
+		const auto& hud = mApp->mRelay ? mApp->mRelay->CoopHud() : std::nullopt;
+		return hud && std::ranges::find(hud->seedPool, static_cast<uint8_t>(theSeedType)) != hud->seedPool.end() &&
+			!IsSeedNotAllowed(theSeedType);
+	}
+	if (!mApp->mSeedChooserScreen)
+		return false;
 	SeedChooserScreen& aChooser = *mApp->mSeedChooserScreen;
 	return aChooser.HasSeedForChooser(theSeedType) &&
 		(!mApp->IsRelayRoomMatch() || !aChooser.SeedNotAllowedToPick(theSeedType));
 }
 
+bool ImitaterDialog::IsSeedNotAllowed(SeedType theSeedType) const
+{
+	if (mCoopGuest)
+	{
+		return mApp->mGameMode == GAMEMODE_CHALLENGE_LAST_STAND && (theSeedType == SEED_SUNFLOWER ||
+			theSeedType == SEED_SUNSHROOM || theSeedType == SEED_TWINSUNFLOWER ||
+			theSeedType == SEED_SEASHROOM || theSeedType == SEED_PUFFSHROOM);
+	}
+	return mApp->mSeedChooserScreen && mApp->mSeedChooserScreen->SeedNotAllowedToPick(theSeedType);
+}
+
+unsigned int ImitaterDialog::GetSeedNotRecommendedFlags(SeedType theSeedType) const
+{
+	if (mCoopGuest || !mApp->mSeedChooserScreen)
+		return 0;
+	return mApp->mSeedChooserScreen->SeedNotRecommendedToPick(theSeedType);
+}
+
 SeedType ImitaterDialog::SeedHitTest(int x, int y)
 {
-	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_GATLINGPEA; aSeedType = (SeedType)(aSeedType + 1))
+	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_IMITATER; aSeedType = (SeedType)(aSeedType + 1))
 	{
 		if (ShowsSeed(aSeedType))
 		{
@@ -80,8 +115,8 @@ SeedType ImitaterDialog::SeedHitTest(int x, int y)
 void ImitaterDialog::UpdateCursor()
 {
 	SeedType aSeedType = SeedHitTest(mApp->mWidgetManager->mLastMouseX - mX, mApp->mWidgetManager->mLastMouseY - mY);
-	if ((aSeedType != SeedType::SEED_NONE && !mApp->mSeedChooserScreen->SeedNotAllowedToPick(aSeedType)) ||
-		(mApp->IsRelayRoomMatch() && mLawnYesButton->mIsOver))
+	if ((aSeedType != SeedType::SEED_NONE && !IsSeedNotAllowed(aSeedType)) ||
+		((mCoopGuest || mApp->IsRelayRoomMatch()) && mLawnYesButton && mLawnYesButton->mIsOver))
 	{
 		mApp->SetCursor(CURSOR_HAND);
 	}
@@ -94,6 +129,23 @@ void ImitaterDialog::UpdateCursor()
 void ImitaterDialog::Update()
 {
 	LawnDialog::Update();
+	if (mCoopGuest)
+	{
+		const auto* relay = mApp->mRelay.get();
+		const auto& hud = relay ? relay->CoopHud() : std::nullopt;
+		if (!mApp->mCoopStageWidget || !relay || relay->CoopPhase() != RelayCoop::Phase::Choosing ||
+			!hud || !hud->loadoutRevision || (hud->readyMask & 2) ||
+			CoopHudView::ChoosingSlotForSeed(*hud, SEED_IMITATER) != nullptr)
+		{
+			mApp->KillDialog(mId);
+			return;
+		}
+	}
+	else if (!mApp->mSeedChooserScreen)
+	{
+		mApp->KillDialog(mId);
+		return;
+	}
 	ShowToolTip();
 	UpdateCursor();
 }
@@ -101,21 +153,34 @@ void ImitaterDialog::Update()
 void ImitaterDialog::GetSeedPosition(int theIndex, int& x, int& y)
 {
 	x = (theIndex % 8) * (SEED_PACKET_WIDTH + 1) + mWidth / 2 - 210;
-	y = (theIndex / 8) * (SEED_PACKET_HEIGHT + 1) + 112;
+	y = (theIndex / 8) * 68 + 106;
 }
 
 void ImitaterDialog::Draw(Graphics* g)
 {
 	LawnDialog::Draw(g);
 	g->SetLinearBlend(true);
-	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_GATLINGPEA; aSeedType = (SeedType)(aSeedType + 1))
+	const auto& hud = mCoopGuest && mApp->mRelay ? mApp->mRelay->CoopHud() : std::nullopt;
+	const bool aIsCoopHost = !mCoopGuest && mApp->mBoard && mApp->mBoard->IsCoopHost() && mApp->mSeedChooserScreen;
+	for (SeedType aSeedType = (SeedType)0; aSeedType < SeedType::SEED_IMITATER; aSeedType = (SeedType)(aSeedType + 1))
 	{
 		if (ShowsSeed(aSeedType))
 		{
 			int aSeedX, aSeedY;
 			GetSeedPosition(aSeedType, aSeedX, aSeedY);
-			bool aGrayed = mApp->mSeedChooserScreen->SeedNotAllowedToPick(aSeedType) || mApp->mSeedChooserScreen->SeedNotRecommendedToPick(aSeedType);
+			bool aGrayed = IsSeedNotAllowed(aSeedType) || GetSeedNotRecommendedFlags(aSeedType) != 0;
 			DrawSeedPacket(g, aSeedX, aSeedY, SeedType::SEED_IMITATER, aSeedType, 0, aGrayed ? 115 : 255, true, false);
+			if (mCoopGuest && hud)
+			{
+				if (const auto* chosen = CoopHudView::ChoosingSlotForSeed(*hud, static_cast<uint8_t>(aSeedType)))
+					BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, chosen->owner == RelayCoop::Role::P2 ? 2 : 1, true);
+			}
+			else if (aIsCoopHost)
+			{
+				const auto& chosen = mApp->mSeedChooserScreen->mChosenSeeds[aSeedType];
+				if (chosen.mSeedState == ChosenSeedState::SEED_IN_BANK)
+					BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, (chosen.mSeedIndexInBank % 2) ? 2 : 1, true);
+			}
 		}
 	}
 	mToolTip->Draw(g);
@@ -137,8 +202,8 @@ void ImitaterDialog::ShowToolTip()
 	else if (aSeedType != mToolTipSeed)
 	{
 		RemoveToolTip();
-		uint aRecFlags = mApp->mSeedChooserScreen->SeedNotRecommendedToPick(aSeedType);
-		if (mApp->mSeedChooserScreen->SeedNotAllowedToPick(aSeedType))
+		uint aRecFlags = GetSeedNotRecommendedFlags(aSeedType);
+		if (IsSeedNotAllowed(aSeedType))
 		{
 			mToolTip->SetWarningText("[NOT_ALLOWED_ON_THIS_LEVEL]");
 		}
@@ -177,22 +242,36 @@ void ImitaterDialog::RemoveToolTip()
 
 void ImitaterDialog::MouseDown(int x, int y, int theClickCount)
 {
+	if (theClickCount < 0)
+	{
+		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+		mApp->KillDialog(mId);
+		return;
+	}
 	SeedType aSeedType = SeedHitTest(x, y);
 	if (aSeedType != SeedType::SEED_NONE)
 	{
-		SeedChooserScreen* aSeedChooser = mApp->mSeedChooserScreen.get();
-		if (!aSeedChooser->SeedNotAllowedToPick(aSeedType))
+		if (!IsSeedNotAllowed(aSeedType))
 		{
-			auto& aStoredImitater = aSeedChooser->mChosenSeeds[SeedType::SEED_IMITATER];
-			auto aCoopSelection = aStoredImitater;
-			ChosenSeed& aImitater = mApp->mBoard && mApp->mBoard->IsCoopHost() ? aCoopSelection : aStoredImitater;
-			aImitater.mSeedState = ChosenSeedState::SEED_IN_CHOOSER;
-			aImitater.mImitaterType = aSeedType;
-			aImitater.mX = aSeedChooser->mImitaterButton->mX;
-			aImitater.mY = aSeedChooser->mImitaterButton->mY;
-			aSeedChooser->ClickedSeedInChooser(aImitater);
-			aSeedChooser->UpdateImitaterButton();
-			mApp->KillDialog(mId);
+			if (mCoopGuest)
+			{
+				if (mApp->mCoopStageWidget && mApp->mCoopStageWidget->SendCoopImitaterChoice(aSeedType))
+					mApp->KillDialog(mId);
+			}
+			else if (mApp->mSeedChooserScreen)
+			{
+				SeedChooserScreen* aSeedChooser = mApp->mSeedChooserScreen.get();
+				auto& aStoredImitater = aSeedChooser->mChosenSeeds[SeedType::SEED_IMITATER];
+				auto aCoopSelection = aStoredImitater;
+				ChosenSeed& aImitater = mApp->mBoard && mApp->mBoard->IsCoopHost() ? aCoopSelection : aStoredImitater;
+				aImitater.mSeedState = ChosenSeedState::SEED_IN_CHOOSER;
+				aImitater.mImitaterType = aSeedType;
+				aImitater.mX = aSeedChooser->mImitaterButton->mX;
+				aImitater.mY = aSeedChooser->mImitaterButton->mY;
+				aSeedChooser->ClickedSeedInChooser(aImitater);
+				aSeedChooser->UpdateImitaterButton();
+				mApp->KillDialog(mId);
+			}
 		}
 	}
 	else

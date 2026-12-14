@@ -84,6 +84,8 @@ struct PlantStarTier
 	int planternFogBonusTiles = 0;
 	int cactusFallDamage = 0;
 	int cactusPierces = 0;
+	int extraPassHits = 0;
+	int returnDamagePercent = 0;
 	int bloverFogDurationPercent = 0;
 	int bloverGustDamage = 0;
 	int splitRearDamagePercent = 0;
@@ -125,6 +127,9 @@ struct PlantStarTier
 	int spikeRockHeavyDamagePercent = 0;
 	int spikeRockReboundDamage = 0;
 	int cobFlightReducePercent = 0;
+	int icebergOuterPercent = 0;
+	int icebergBuildupBonusPercent = 0;
+	int icebergBlastDamage = 0;
 	bool imitaterBoost = false;
 	bool garlicWeakness = false;
 	bool garlicRegen = false;

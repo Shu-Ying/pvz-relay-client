@@ -50,7 +50,8 @@
 #include <format>
 #include <iterator>
 
-constinit const PlantDefinition gPlantDefs[SeedType::NUM_SEED_TYPES] = {
+constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
+	constexpr PlantDefinition definitions[] = {
 	{ .mSeedType = SeedType::SEED_PEASHOOTER,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_PEASHOOTER,    .mPacketIndex = 0,  .mSeedCost = 100, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "PEASHOOTER" },
 	{ .mSeedType = SeedType::SEED_SUNFLOWER,         .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_SUNFLOWER,     .mPacketIndex = 1,  .mSeedCost = 50,  .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 2500, .mPlantName = "SUNFLOWER" },
 	{ .mSeedType = SeedType::SEED_CHERRYBOMB,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_CHERRYBOMB,    .mPacketIndex = 3,  .mSeedCost = 150, .mRefreshTime = 5000,   .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "CHERRY_BOMB" },
@@ -105,8 +106,18 @@ constinit const PlantDefinition gPlantDefs[SeedType::NUM_SEED_TYPES] = {
 	{ .mSeedType = SeedType::SEED_EXPLODE_O_NUT,     .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_WALLNUT,       .mPacketIndex = 2,  .mSeedCost = 0,   .mRefreshTime = 3000,   .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "EXPLODE_O_NUT" },
 	{ .mSeedType = SeedType::SEED_GIANT_WALLNUT,     .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_WALLNUT,       .mPacketIndex = 2,  .mSeedCost = 0,   .mRefreshTime = 3000,   .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "GIANT_WALLNUT" },
 	{ .mSeedType = SeedType::SEED_SPROUT,            .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_ZENGARDEN_SPROUT, .mPacketIndex = 33, .mSeedCost = 0,   .mRefreshTime = 3000,   .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "SPROUT" },
-	{ .mSeedType = SeedType::SEED_LEFTPEATER,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_REPEATER,      .mPacketIndex = 5,  .mSeedCost = 200, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "REPEATER" }
-};
+	{ .mSeedType = SeedType::SEED_LEFTPEATER,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_REPEATER,      .mPacketIndex = 5,  .mSeedCost = 200, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "REPEATER" },
+	{ .mSeedType = SEED_BLOOMERANG, .mPlantImage = nullptr, .mReanimationType = REANIM_BLOOMERANG,
+	  .mPacketIndex = 0, .mSeedCost = 175, .mRefreshTime = 750, .mSubClass = SUBCLASS_SHOOTER,
+	  .mLaunchRate = 285, .mPlantName = "BLOOMERANG" },
+	{ .mSeedType = SEED_ICEBERG_LETTUCE, .mPlantImage = nullptr, .mReanimationType = REANIM_ICEBERG_LETTUCE,
+	  .mPacketIndex = 0, .mSeedCost = 0, .mRefreshTime = 2000, .mSubClass = SUBCLASS_NORMAL,
+	  .mLaunchRate = 0, .mPlantName = "ICEBERG_LETTUCE" }
+	};
+	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
+	for (const auto& def : definitions) result[def.mSeedType] = def;
+	return result;
+}();
 
 Plant::Plant()
 {
@@ -282,7 +293,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mWakeUpCounter = 0;
 	mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
 	mPottedPlantIndex = -1;
-	mLaunchRate = aPlantDef.mLaunchRate;
+	mLaunchRate = theSeedType == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.interval_ticks", 285, 12, 6000) : aPlantDef.mLaunchRate;
 	mSubclass = aPlantDef.mSubClass;
 	mRenderOrder = CalcRenderOrder();
 
@@ -292,7 +303,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		float aOffsetY = PlantDrawHeightOffset(mBoard, this, mSeedType, mPlantCol, mRow);
 		aBodyReanim = mApp->AddReanimation(0.0f, aOffsetY, mRenderOrder + 1, aPlantDef.mReanimationType);
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aBodyReanim->mAnimRate = RandRangeFloat(10.0f, 15.0f);
+		aBodyReanim->mAnimRate = mSeedType == SEED_ICEBERG_LETTUCE ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
 		if (aBodyReanim->TrackExists("anim_idle"))
 			aBodyReanim->SetFramesForLayer("anim_idle");
@@ -1038,6 +1049,11 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 
 		switch (mSeedType)
 		{
+		case SEED_BLOOMERANG:
+			// Frame 18 of the attack is the first release smear.
+			mShootingCounter = std::clamp(mLaunchCounter, 2, 53);
+			aBodyReanim->mAnimRate = 1800.0f / std::max(1, mShootingCounter - 1);
+			break;
 		case SeedType::SEED_FUMESHROOM:     mShootingCounter = 50;  break;
 		case SeedType::SEED_PUFFSHROOM:     mShootingCounter = 29;  break;
 		case SeedType::SEED_SCAREDYSHROOM:  mShootingCounter = 25;  break;
@@ -1706,7 +1722,7 @@ void Plant::UpdateShooter()
 		// new rate, centered so the mean interval lands on the configured rate.
 		const int aJitter = mSeedType == SeedType::SEED_SCAREDYSHROOM ? mLaunchRate / 10 : 15;
 		int aBaseInterval = mLaunchRate;
-		if (mSeedType != SEED_GATLINGPEA && !aGloom && !aCattail)
+		if (mSeedType != SEED_BLOOMERANG && mSeedType != SEED_GATLINGPEA && !aGloom && !aCattail)
 			aBaseInterval += (mSeedType == SEED_SCAREDYSHROOM ? aJitter / 2 : 0) - Sexy::Rand(aJitter);
 		mLaunchCounter = PlantInterval(aBaseInterval, RateAuraPercent());
 		if (mSeedType == SEED_CABBAGEPULT)
@@ -2203,6 +2219,154 @@ void Plant::PlayBodyReanim(const char* theTrackName, ReanimLoopType theLoopType,
 	aBodyReanim->mLoopType = theLoopType;
 	aBodyReanim->mLoopCount = 0;
 	aBodyReanim->SetFramesForLayer(theTrackName);
+}
+
+namespace
+{
+bool IcebergTarget(Zombie* z)
+{
+	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->mIsBlindBox && !z->IsVaseDropTarget() &&
+		z->mHasHead && !z->IsFlying() && z->EffectedByDamage(1U << DAMAGES_GROUND);
+}
+}
+
+// 1 = same tile, 2 = adjacent tile. Use logical hit boxes, including on slopes.
+int Plant::IcebergZone(Zombie& target) const
+{
+	const auto r = target.GetZombieRect();
+	if (target.mZombieType == ZOMBIE_BOSS)
+	{
+		// Test tiles against the lowered head, never the boss's anchor row.
+		auto overlaps = [&](int col, int row) {
+			const int x = mBoard->GridToPixelX(col, row), y = mBoard->GridToPixelY(col, row);
+			return r.mX < x + mWidth && r.mX + r.mWidth > x && r.mY < y + mHeight && r.mY + r.mHeight > y;
+		};
+		if (overlaps(mPlantCol, mRow)) return 1;
+		const int lastRow = mBoard->StageHas6Rows() ? 5 : 4;
+		for (int row = std::max(0, mRow - 1); row <= std::min(lastRow, mRow + 1); ++row)
+			for (int col = std::max(0, mPlantCol - 1); col <= std::min(MAX_GRID_SIZE_X - 1, mPlantCol + 1); ++col)
+				if (overlaps(col, row)) return 2;
+		return 0;
+	}
+	if (target.mRow == mRow && r.mX < mX + mWidth && r.mX + r.mWidth > mX) return 1;
+	if (std::abs(target.mRow - mRow) > 1) return 0;
+	const int radius = ActiveGameConfig::Int("iceberg_lettuce.radius_px", 90, 1, 800);
+	const int center = mX + mWidth / 2;
+	const int x = r.mX + r.mWidth / 2;
+	return std::abs(x - center) <= radius ? 2 : 0;
+}
+
+bool Plant::TriggerIceberg(Zombie* target)
+{
+	if (mSeedType != SEED_ICEBERG_LETTUCE || mDead || mSquished || !IsInPlay()) return false;
+	if (mState == STATE_ICEBERG_WINDUP || mState == STATE_ICEBERG_RELEASE) return true;
+	if (!IcebergTarget(target)) return false;
+	const int zone = IcebergZone(*target);
+	if (zone != 1 && !(zone == 2 && target->mZombieType == ZOMBIE_BOSS && ActiveStarEffects().icebergOuterPercent > 0))
+		return false;
+
+	mState = STATE_ICEBERG_WINDUP;
+	mIcebergHit = false;
+	const int fps = ActiveGameConfig::Int("iceberg_lettuce.windup_fps", 48, 1, 100);
+	const int burst = ActiveGameConfig::Int("iceberg_lettuce.burst_frame", 17, 1, 43);
+	mStateCountdown = (100 * burst + fps - 1) / fps;
+	if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->TrackExists("anim_shooting"))
+		PlayBodyReanim("anim_shooting", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0,
+			100.0f * burst / mStateCountdown);
+	return true;
+}
+
+void Plant::UpdateIceberg()
+{
+	if (mState != STATE_ICEBERG_WINDUP && mState != STATE_ICEBERG_RELEASE)
+	{
+		for (Zombie* z : mBoard->mZombies)
+			if ((z->mRow == mRow || z->mZombieType == ZOMBIE_BOSS) && TriggerIceberg(z)) break;
+		return;
+	}
+	// UpdateAbilities decrements this saved countdown once per simulation tick.
+	if (mState == STATE_ICEBERG_WINDUP && mStateCountdown > 0) return;
+	const int duration = ActiveGameConfig::Int("iceberg_lettuce.mist_ticks", 150, 1, 6000);
+	const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
+	if (mState == STATE_ICEBERG_WINDUP)
+	{
+		mState = STATE_ICEBERG_RELEASE;
+		mStateCountdown = duration;
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::IcebergFreeze);
+	}
+	if (mStateCountdown <= 0)
+	{
+		if (mIcebergHit && CountsActiveBattleTime() && mBoard->IsLocalPlantOwner(owner))
+			mApp->RecordPlantStat(mSeedType, PlantStarStat::EffectiveCasts, 1);
+		Die();
+		return;
+	}
+
+	const int elapsed = std::max(0, duration - mStateCountdown);
+	if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->mFrameCount == 45)
+	{
+		// Ease out of the windup over five ticks. Normalize the curve so the
+		// final frame is held through the last tick even at non-default speeds.
+		const int burst = ActiveGameConfig::Int("iceberg_lettuce.burst_frame", 17, 1, 43);
+		const float ramp = static_cast<float>(std::min(5, duration));
+		const float speed = ActiveGameConfig::Int("iceberg_lettuce.windup_fps", 48, 1, 100) / 100.0f;
+		const float tail = std::max(0.0f, (45 - burst - speed * ramp / 2) / (duration - ramp / 2));
+		const auto frame = [&](float tick) {
+			const float t = std::min(tick, ramp);
+			return std::min(45.0f, burst + tail * tick + (speed - tail) * t * (1 - t / (2 * ramp)));
+		};
+		body->mAnimTime = frame(static_cast<float>(elapsed)) / 45;
+		body->mAnimRate = 100 * (frame(elapsed + 1.0f) - frame(static_cast<float>(elapsed)));
+	}
+
+	const int interval = ActiveGameConfig::Int("iceberg_lettuce.pulse_ticks", 15, 1, 6000);
+	if (elapsed % interval != 0) return;
+	const int chill = ActiveGameConfig::Int("iceberg_lettuce.chill_ticks", 400, 0, 6000);
+	const int inner = ActiveGameConfig::Int("iceberg_lettuce.buildup_percent", 10, 1, 100);
+	const auto star = ActiveStarEffects();
+	const auto field = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
+	for (const auto id : mBoard->SnapshotZombieIds())
+	{
+		auto* z = mBoard->ZombieTryToGet(id);
+		if (!IcebergTarget(z)) continue;
+		const int zone = IcebergZone(*z);
+		const int base = zone == 1 ? inner : zone == 2 ? star.icebergOuterPercent : 0;
+		if (!base) continue;
+		mIcebergHit = true;
+		if (star.icebergBlastDamage && std::ranges::find(z->mIcebergFields, field) == z->mIcebergFields.end())
+			z->mIcebergFields.push_back(field);
+		const int buildup = AttributeResolution::ResolveAdditiveValue(base, 0, star.icebergBuildupBonusPercent / 100.0);
+		z->ApplyIcebergPulse(buildup, chill, owner);
+	}
+}
+
+void Plant::IcebergBlast(Zombie& target)
+{
+	if (mDead || mState != STATE_ICEBERG_RELEASE || mStateCountdown <= 0 || !IsInPlay()) return;
+	const int transferredOwner = mBoard->SnowPlantOwner(this);
+	const int owner = transferredOwner > 0 ? transferredOwner : mBoard->LocalPlantOwnerId();
+	LawnApp::PlantOwnerScope ownerScope(*mApp, owner);
+	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
+	const auto star = ActiveStarEffects();
+	const int zone = IcebergZone(target);
+	if (!star.icebergBlastDamage || !zone || (zone == 2 && !star.icebergOuterPercent)) return;
+	const auto r = target.GetZombieRect();
+	const int x = r.mX + r.mWidth / 2, y = r.mY + r.mHeight / 2;
+	const int radius = ActiveGameConfig::Int("iceberg_lettuce.blast_radius_px", 75, 1, 800);
+	mBoard->AddIceBlast(x, y, target.mRow);
+	constexpr unsigned flags = (1U << DAMAGE_FREEZE) | (1U << DAMAGE_BYPASSES_SHIELD) |
+		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_PLANT_DIRECT) | (1U << DAMAGE_NO_CHILL);
+	const int source = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+	for (const auto id : mBoard->SnapshotZombieIds())
+	{
+		auto* z = mBoard->ZombieTryToGet(id);
+		if (!IcebergTarget(z)) continue;
+		const auto hit = z->GetZombieRect();
+		const int dx = hit.mX + hit.mWidth / 2 - x, dy = hit.mY + hit.mHeight / 2 - y;
+		if (dx * dx + dy * dy > radius * radius) continue;
+		z->TakeDamage(ResolveDamage(star.icebergBlastDamage, 1.0, z, flags), flags,
+			mSeedType, DamageTag::Normal, owner, 0, 0, mStarLevelOverride, 0, false, source);
+	}
 }
 
 void Plant::UpdatePotato()
@@ -3935,6 +4099,7 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool theOnTarget)
 {
+	if (theIsBite && mSeedType == SEED_ICEBERG_LETTUCE && TriggerIceberg(theAttacker)) return 0;
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (theDamage <= 0 || mDead || mSquished || IsSquashInvulnerable() || (mBoard && mBoard->IsGoldenFlowerPot(this)))
@@ -4412,6 +4577,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SeedType::SEED_GRAVEBUSTER)                                           UpdateGraveBuster();
 	else if (mSeedType == SeedType::SEED_TORCHWOOD)                                             UpdateTorchwood();
 	else if (mSeedType == SeedType::SEED_PLANTERN)                                              UpdatePlantern();
+	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            UpdatePotato();
 	else if ((mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK) && theRateTick && !theParalyzed)    UpdateSpikeweed();
 	else if (mSeedType == SeedType::SEED_TANGLEKELP)                                            UpdateTanglekelp();
@@ -4737,7 +4903,7 @@ void Plant::Update()
 			(mSeedType == SeedType::SEED_PUMPKINSHELL || mSeedType == SeedType::SEED_MAGNETSHROOM || mSeedType == SEED_FLOWERPOT || mSeedType == SEED_IMITATER)))
 			Die();
 
-		UpdateReanim(aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD));
+		UpdateReanim(mSeedType == SEED_ICEBERG_LETTUCE || (aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD)));
 	}
 }
 
@@ -5109,6 +5275,21 @@ void Plant::UpdateShooting()
 
 	mShootingCounter--;
 
+	if (mSeedType == SEED_BLOOMERANG && mShootingCounter == 1)
+	{
+		auto* p = mBoard->AddProjectile(mX + 40, mY + 32, mRenderOrder + 1, mRow, PROJECTILE_BLOOMERANG, mSeedType);
+		p->mDamageRangeFlags = GetDamageRangeFlags(WEAPON_PRIMARY);
+		p->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+		p->mSlotMachinePercent = mSlotMachinePercent;
+		p->mStarLevelOverride = mStarLevelOverride;
+		p->mSupportingFlowerPot = mSupportingFlowerPot;
+		p->CaptureSourceStats();
+		const auto star = ActiveStarEffects();
+		p->mPassLimit = std::min(8, ActiveGameConfig::Int("bloomerang.pass_hits", 3, 1, 8) + star.extraPassHits);
+		p->mReturnBonus = star.returnDamagePercent;
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangThrow);
+		return;
+	}
 	if (mSeedType == SeedType::SEED_FUMESHROOM && mShootingCounter == 15)
 	{
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
@@ -7134,6 +7315,12 @@ void Plant::Die()
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (mBoard && mBoard->IsGoldenFlowerPot(this))
 		return;
+	if (IsOnBoard() && mSeedType == SEED_ICEBERG_LETTUCE && mState == STATE_ICEBERG_RELEASE)
+	{
+		const auto field = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
+		for (auto* z : mBoard->mZombies)
+			std::erase(z->mIcebergFields, field);
+	}
 	if (IsOnBoard() && mSeedType == SeedType::SEED_TANGLEKELP && mState == PlantState::STATE_TANGLEKELP_GRABBING)
 	{
 		const ZombieID aTargets[] = {mTargetZombieID, mKelpSecondTargetID};
@@ -7193,8 +7380,8 @@ void Plant::Die()
 
 const PlantDefinition& GetPlantDefinition(SeedType theSeedType)
 {
+	PVZP_ASSERT(IsPlantSeed(theSeedType));
 	PVZP_ASSERT(gPlantDefs[theSeedType].mSeedType == theSeedType);
-	PVZP_ASSERT(theSeedType >= 0 && theSeedType < static_cast<int>(SeedType::NUM_SEED_TYPES));
 
 	return gPlantDefs[theSeedType];
 }
@@ -7251,13 +7438,16 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return gLawnApp->GetRelayPerks().SeedCost(GetPlantDefinition(aPlant).mSeedCost, aPlant);
+		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_ICEBERG_LETTUCE ?
+			ActiveGameConfig::Int("iceberg_lettuce.cost", 0, 0, 9999) : aPlant == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.cost", 175, 0, 9999) : GetPlantDefinition(aPlant).mSeedCost, aPlant);
 	}
 	}
 }
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_ICEBERG_LETTUCE) return gLawnApp->GetString("ICEBERG_LETTUCE", "Iceberg Lettuce");
+	if (theSeedType == SEED_BLOOMERANG) return gLawnApp->GetString("BLOOMERANG", "Bloomerang");
 	const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);
 	std::string aName = std::format("[{}]", aPlantDef.mPlantName);
 	std::string aTranslatedName(PvzpStringTranslate(aName));
@@ -7275,6 +7465,10 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_ICEBERG_LETTUCE)
+		return gLawnApp->GetString("ICEBERG_LETTUCE_TOOLTIP", "On contact, releases mist for 1.5s. Every 0.15s it bypasses shields, adds 10% ice buildup and chills zombies on its tile for 4s.");
+	if (theSeedType == SEED_BLOOMERANG)
+		return gLawnApp->GetString("BLOOMERANG_TOOLTIP", "Hits up to three targets each way and bypasses front shields.");
 	if (theSeedType == SEED_INSTANT_COFFEE)
 		return gLawnApp->GetString("COFFEE_BEAN_CAFFEINE_TOOLTIP", "Gives a compatible plant a temporary boost to attack and sun production speed.");
 	if (theSeedType == SEED_GATLINGPEA)
@@ -7319,6 +7513,8 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else
 	{
+		if (theSeedType == SEED_ICEBERG_LETTUCE) return ActiveGameConfig::Int("iceberg_lettuce.cooldown_ticks", 2000, 1, 60000);
+		if (theSeedType == SEED_BLOOMERANG) return ActiveGameConfig::Int("bloomerang.cooldown_ticks", 750, 1, 60000);
 		const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);
 		return aPlantDef.mRefreshTime;
 	}
@@ -7431,6 +7627,8 @@ Rect Plant::GetPlantAttackRect(PlantWeapon thePlantWeapon)
 
 void Plant::PreloadPlantResources(SeedType theSeedType)
 {
+	// Extension XML and texture descriptors are created on first use.
+	if (theSeedType >= SEED_EXT_FIRST) return;
 	const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);
 	if (aPlantDef.mReanimationType != ReanimationType::REANIM_NONE)
 	{

@@ -513,11 +513,18 @@ public:
 	const RelayClient::StageInfo::BossInfo& ActiveBossInfo() const;
 	void                    InitTestZomboss();
 	void                    UpdateTestZomboss();
+	void                    EndTestBossBend(bool phaseChange = false);
 	void                    ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType theSource);
 	void                    ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal);
 	void                    TriggerBossElementReactionFlash(ElementType theType);
 	void                    SpawnBossBackgroundWave(int thePhase, bool theIsSurge = false);
 	RelayClient::StageInfo::BossInfo mTestBoss{};
+	uint64_t                mTestBossElapsedMs = 0;
+	uint64_t                mTestBossRisenAt = 0;
+	uint64_t                mTestBossBallEnd = 0;
+	uint64_t                mTestBossLastBall = 0;
+	bool                    mTestBossLastFire = false;
+	bool                    mTestBossCountered = false;
 	uint64_t                mTestBossCooldownMs = 0;
 	uint64_t                mTestBossBgCooldownMs = 0;
 	uint64_t                mTestBossSurgeCooldownMs = 0;
@@ -931,6 +938,7 @@ public:
 	int								mPlantStatusPage = 0;
 	int								mPlantStatusDetail = -1;
 	WidescreenBush::BushController	mWidescreenBush;
+	WidescreenBush::BushContext		MakeWidescreenBushContext() const;
 	bool							IsWidescreenBushActive() const;
 	bool							IsWidescreenBushActiveForRow(int theRow) const;
 	bool							ShouldHideWidescreenBush() const;

@@ -237,14 +237,71 @@ Rect CellTarget(const PlantEntry& plant)
 	return Rect(plant.x - 59, plant.y - 5, 80, 80);
 }
 
-Rect Panel(const Board& board, const PlantEntry& plant)
+Rect PanelForWidth(int boardWidth, const PlantEntry& plant)
 {
 	constexpr int width = 320;
 	constexpr int height = 278;
-	const int x = plant.x + 24 + width < board.mWidth ? plant.x + 24 : plant.x - width - 42;
-	return Rect(std::clamp(x, 3, std::max(3, board.mWidth - width - 3)),
+	const int x = plant.x + 24 + width < boardWidth ? plant.x + 24 : plant.x - width - 42;
+	return Rect(std::clamp(x, 3, std::max(3, boardWidth - width - 3)),
 		std::clamp(static_cast<int>(plant.y) - 40, 94, BOARD_HEIGHT - height - 8), width, height);
 }
+
+Rect Panel(const Board& board, const PlantEntry& plant)
+{
+	return PanelForWidth(board.mWidth, plant);
+}
+
+std::span<const PlantEntry> TakeCell(std::span<const PlantEntry>& remaining)
+{
+	const auto end = std::ranges::find_if_not(remaining, [&](const auto& plant) { return SameCell(plant, remaining.front()); });
+	const auto cell = remaining.subspan(0, static_cast<size_t>(end - remaining.begin()));
+	remaining = remaining.subspan(cell.size());
+	return cell;
+}
+}
+
+namespace PlantStatusView
+{
+std::vector<PlantEntry> CaptureAt(Board& board, int x, int y)
+{
+	if (x < 0 || y < 0)
+		return {};
+	auto all = Capture(board);
+	if (all.empty())
+		return {};
+	int bestDist = INT_MAX;
+	int hitCol = -1;
+	int hitRow = -1;
+	std::span<const PlantEntry> remaining(all);
+	while (!remaining.empty())
+	{
+		const auto cell = TakeCell(remaining);
+		const auto& front = cell.front();
+		const Rect target = CellTarget(front);
+		const Rect badge = BadgeForCell(board, front);
+		const bool exact = target.Contains(x, y) || badge.Contains(x, y);
+		const Rect padded(target.mX - 24, target.mY - 24, target.mWidth + 48, target.mHeight + 48);
+		if (!exact && !padded.Contains(x, y))
+			continue;
+		const int cx = target.mX + target.mWidth / 2;
+		const int cy = target.mY + target.mHeight / 2;
+		const int score = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (exact ? 0 : 2'000'000);
+		if (score < bestDist)
+		{
+			bestDist = score;
+			hitCol = front.column;
+			hitRow = front.row;
+		}
+	}
+	if (hitCol < 0)
+		return {};
+	std::erase_if(all, [&](const PlantEntry& e) { return e.column != hitCol || e.row != hitRow; });
+	return all;
+}
+}
+
+namespace
+{
 
 std::span<const PlantEntry> VisibleEntries(Board& board)
 {
@@ -278,15 +335,6 @@ bool CellHasHint(std::span<const PlantEntry> cell)
 			return effect.kind != Star && effect.kind != Perk && effect.kind != Imitater;
 		});
 	});
-}
-
-std::span<const PlantEntry> TakeCell(std::span<const PlantEntry>& remaining)
-{
-	const auto end = std::ranges::find_if_not(remaining, [&](const auto& plant) { return SameCell(plant, remaining.front()); });
-	const auto size = static_cast<size_t>(end - remaining.begin());
-	const auto cell = remaining.first(size);
-	remaining = remaining.subspan(size);
-	return cell;
 }
 
 void SelectPlant(Board& board, const PlantEntry& plant)
@@ -545,6 +593,133 @@ void DrawStatusButton(Graphics& g, const Rect& bounds, const Point& mouse, const
 	PvzpDrawString(&g, label, bounds.mX + bounds.mWidth / 2, bounds.mY + bounds.mHeight / 2 + 4,
 		FONT_BRIANNETOD12, hovered || selected ? Color(218, 246, 153) : Color(174, 214, 110), DS_ALIGN_CENTER);
 }
+
+void DrawPanelContent(
+	LawnApp& app,
+	Graphics& draw,
+	const Rect& panel,
+	const Point& mouse,
+	std::span<const PlantEntry> entries,
+	const PlantEntry* selected,
+	int& detailId,
+	int& page,
+	bool showStale)
+{
+	draw.SetColor(Color(96, 63, 35));
+	draw.FillRect(panel);
+	draw.SetColor(Color(247, 212, 154));
+	draw.FillRect(panel.mX + 3, panel.mY + 3, panel.mWidth - 6, panel.mHeight - 6);
+	const Color ink(68, 45, 32);
+	PvzpDrawString(&draw, Plant::GetNameString(selected->seed, SEED_NONE), panel.mX + 11, panel.mY + 20,
+		FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	const auto rate = selected->criticalRateBasisPoints;
+	const auto rateText = rate % 100 == 0 ? std::to_string(rate / 100) : std::format("{:.2f}", rate / 100.0);
+	const auto criticalRateLabel = std::vformat(app.GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"),
+		std::make_format_args(rateText));
+	PvzpDrawString(&draw, criticalRateLabel, Close(panel).mX - 7, panel.mY + 20, FONT_BRIANNETOD12, ink, DS_ALIGN_RIGHT);
+	DrawStatusButton(draw, Close(panel), mouse, "X");
+	for (const auto& entry : entries)
+	{
+		if (!SameCell(entry, *selected))
+			continue;
+		const auto label = entry.layer == Layer::Main ? app.GetString("PLANT_STATUS_MAIN", "Plant") :
+			entry.layer == Layer::Pumpkin ? app.GetString("PLANT_STATUS_GUARD", "Pumpkin") :
+			app.GetString("PLANT_STATUS_BASE", "Support");
+		DrawStatusButton(draw, Tab(panel, entry.layer), mouse, label, entry.id == selected->id);
+	}
+	const auto rows = EffectRows(*selected);
+	const auto detail = std::ranges::find_if(rows, [&](const Effect* row) { return EffectKey(*row) == detailId; });
+	if (detail == rows.end())
+		detailId = -1;
+	page = std::clamp(page, 0, LastPage(rows));
+	if (detailId >= 0)
+	{
+		const auto text = Describe(app, *selected, **detail);
+		PvzpDrawStringWrapped(&draw, text.title + "\n" + text.details,
+			Rect(panel.mX + 12, panel.mY + 58, panel.mWidth - 24, 166), FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+		DrawStatusButton(draw, Previous(panel), mouse, app.GetString("PLANT_STATUS_BACK", "Back"));
+	}
+	else
+	{
+		DrawStatSummary(draw, app, panel, *selected, ink);
+		if (rows.empty())
+		{
+			PvzpDrawString(&draw, app.GetString("PLANT_STATUS_EMPTY", "No effects"), panel.mX + 12, panel.mY + 139,
+				FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+		}
+		else
+		{
+			for (int i = 0; i < RowsPerPage; ++i)
+			{
+				const size_t index = page * RowsPerPage + i;
+				if (index >= rows.size())
+					break;
+				const auto bounds = EffectRow(panel, i);
+				draw.SetColor(bounds.Contains(mouse.mX, mouse.mY) ? Color(229, 180, 116) : Color(237, 195, 133));
+				draw.FillRect(bounds);
+				const auto text = Describe(app, *selected, *rows[index], false);
+				PvzpDrawStringWrapped(&draw, text.title, Rect(bounds.mX + 6, bounds.mY + 2, bounds.mWidth - 12, bounds.mHeight),
+					FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+			}
+			if (page > 0)
+				DrawStatusButton(draw, Previous(panel), mouse, "<");
+			if (page < LastPage(rows))
+				DrawStatusButton(draw, Next(panel), mouse, ">");
+		}
+	}
+	DrawStatusButton(draw, Toggle(panel), mouse, app.mClientSettings.mShowPlantStatusHints ?
+		app.GetString("PLANT_STATUS_HINTS_ON", "Status hints: On") : app.GetString("PLANT_STATUS_HINTS_OFF", "Status hints: Off"));
+	if (showStale)
+	{
+		PvzpDrawString(&draw, app.GetString("PLANT_STATUS_STALE", "Last received frame"), panel.mX + 13,
+			panel.mY + 237, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
+	}
+}
+
+void HandlePanelClick(
+	LawnApp& app,
+	const Rect& panel,
+	std::span<const PlantEntry> entries,
+	const PlantEntry* selected,
+	uint32_t& selectedId,
+	int& detailId,
+	int& page,
+	int x,
+	int y)
+{
+	const auto rows = EffectRows(*selected);
+	page = std::clamp(page, 0, LastPage(rows));
+	if (Close(panel).Contains(x, y))
+		selectedId = 0;
+	else if (Toggle(panel).Contains(x, y))
+		app.mClientSettings.mShowPlantStatusHints = !app.mClientSettings.mShowPlantStatusHints;
+	else if (Previous(panel).Contains(x, y))
+	{
+		if (detailId >= 0)
+			detailId = -1;
+		else
+			page = std::max(0, page - 1);
+	}
+	else if (Next(panel).Contains(x, y) && detailId < 0)
+		page = std::min(LastPage(rows), page + 1);
+	else
+	{
+		for (const auto& entry : entries)
+			if (SameCell(*selected, entry) && Tab(panel, entry.layer).Contains(x, y))
+			{
+				selectedId = entry.id;
+				detailId = -1;
+				page = 0;
+				return;
+			}
+		for (int i = 0; detailId < 0 && i < RowsPerPage; ++i)
+		{
+			const auto index = static_cast<size_t>(page * RowsPerPage + i);
+			if (index < rows.size() && EffectRow(panel, i).Contains(x, y))
+				detailId = EffectKey(*rows[index]);
+		}
+	}
+}
 }
 
 bool Board::CanShowPlantStatus()
@@ -585,76 +760,9 @@ void Board::DrawPlantStatus(Graphics* g)
 		return;
 	const auto cell = std::ranges::find_if(entries, [&](const auto& entry) { return SameCell(*selected, entry); });
 	const auto panel = Panel(*this, *cell);
-	draw.SetColor(Color(96, 63, 35));
-	draw.FillRect(panel);
-	draw.SetColor(Color(247, 212, 154));
-	draw.FillRect(panel.mX + 3, panel.mY + 3, panel.mWidth - 6, panel.mHeight - 6);
-	const Color ink(68, 45, 32);
-	PvzpDrawString(&draw, Plant::GetNameString(selected->seed, SEED_NONE), panel.mX + 11, panel.mY + 20,
-		FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
-	const auto rate = selected->criticalRateBasisPoints;
-	const auto rateText = rate % 100 == 0 ? std::to_string(rate / 100) : std::format("{:.2f}", rate / 100.0);
-	const auto criticalRateLabel = std::vformat(mApp->GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"),
-		std::make_format_args(rateText));
-	PvzpDrawString(&draw, criticalRateLabel, Close(panel).mX - 7, panel.mY + 20, FONT_BRIANNETOD12, ink, DS_ALIGN_RIGHT);
-	DrawStatusButton(draw, Close(panel), mouse, "X");
-	for (const auto& entry : entries)
-	{
-		if (!SameCell(entry, *selected))
-			continue;
-		const auto label = entry.layer == Layer::Main ? mApp->GetString("PLANT_STATUS_MAIN", "Plant") :
-			entry.layer == Layer::Pumpkin ? mApp->GetString("PLANT_STATUS_GUARD", "Pumpkin") :
-			mApp->GetString("PLANT_STATUS_BASE", "Support");
-		DrawStatusButton(draw, Tab(panel, entry.layer), mouse, label, entry.id == selected->id);
-	}
-	const auto rows = EffectRows(*selected);
-	const auto detail = std::ranges::find_if(rows, [&](const Effect* row) { return EffectKey(*row) == mPlantStatusDetail; });
-	if (detail == rows.end())
-		mPlantStatusDetail = -1;
-	mPlantStatusPage = std::clamp(mPlantStatusPage, 0, LastPage(rows));
-	if (mPlantStatusDetail >= 0)
-	{
-		const auto text = Describe(*mApp, *selected, **detail);
-		PvzpDrawStringWrapped(&draw, text.title + "\n" + text.details,
-			Rect(panel.mX + 12, panel.mY + 58, panel.mWidth - 24, 166), FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
-		DrawStatusButton(draw, Previous(panel), mouse, mApp->GetString("PLANT_STATUS_BACK", "Back"));
-	}
-	else
-	{
-		DrawStatSummary(draw, *mApp, panel, *selected, ink);
-		if (rows.empty())
-		{
-			PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_EMPTY", "No effects"), panel.mX + 12, panel.mY + 139,
-				FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
-		}
-		else
-		{
-			for (int i = 0; i < RowsPerPage; ++i)
-			{
-				const size_t index = mPlantStatusPage * RowsPerPage + i;
-				if (index >= rows.size())
-					break;
-				const auto bounds = EffectRow(panel, i);
-				draw.SetColor(bounds.Contains(mouse.mX, mouse.mY) ? Color(229, 180, 116) : Color(237, 195, 133));
-				draw.FillRect(bounds);
-				const auto text = Describe(*mApp, *selected, *rows[index], false);
-				PvzpDrawStringWrapped(&draw, text.title, Rect(bounds.mX + 6, bounds.mY + 2, bounds.mWidth - 12, bounds.mHeight),
-					FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
-			}
-			if (mPlantStatusPage > 0)
-				DrawStatusButton(draw, Previous(panel), mouse, "<");
-			if (mPlantStatusPage < LastPage(rows))
-				DrawStatusButton(draw, Next(panel), mouse, ">");
-		}
-	}
-	DrawStatusButton(draw, Toggle(panel), mouse, mApp->mClientSettings.mShowPlantStatusHints ?
-		mApp->GetString("PLANT_STATUS_HINTS_ON", "Status hints: On") : mApp->GetString("PLANT_STATUS_HINTS_OFF", "Status hints: Off"));
-	if (mApp->mRelay && mApp->mRelay->SpectatorSnapshot() &&
-		mApp->mRelay->GetSpectatorStatus() != RelayClient::SpectatorStatus::Watching)
-	{
-		PvzpDrawString(&draw, mApp->GetString("PLANT_STATUS_STALE", "Last received frame"), panel.mX + 13,
-			panel.mY + 237, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
-	}
+	DrawPanelContent(*mApp, draw, panel, mouse, entries, selected, mPlantStatusDetail, mPlantStatusPage,
+		mApp->mRelay && mApp->mRelay->SpectatorSnapshot() &&
+		mApp->mRelay->GetSpectatorStatus() != RelayClient::SpectatorStatus::Watching);
 }
 
 bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
@@ -669,36 +777,7 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 		const auto panel = Panel(*this, *cell);
 		if (theAllowInspect && panel.Contains(x, y))
 		{
-			const auto rows = EffectRows(*selected);
-			mPlantStatusPage = std::clamp(mPlantStatusPage, 0, LastPage(rows));
-			if (Close(panel).Contains(x, y))
-				mPlantStatusSelected = 0;
-			else if (Toggle(panel).Contains(x, y))
-				mApp->mClientSettings.mShowPlantStatusHints = !mApp->mClientSettings.mShowPlantStatusHints;
-			else if (Previous(panel).Contains(x, y))
-			{
-				if (mPlantStatusDetail >= 0)
-					mPlantStatusDetail = -1;
-				else
-					mPlantStatusPage = std::max(0, mPlantStatusPage - 1);
-			}
-			else if (Next(panel).Contains(x, y) && mPlantStatusDetail < 0)
-				mPlantStatusPage = std::min(LastPage(rows), mPlantStatusPage + 1);
-			else
-			{
-				for (const auto& entry : entries)
-					if (SameCell(*selected, entry) && Tab(panel, entry.layer).Contains(x, y))
-					{
-						SelectPlant(*this, entry);
-						return true;
-					}
-				for (int i = 0; mPlantStatusDetail < 0 && i < RowsPerPage; ++i)
-				{
-					const auto index = static_cast<size_t>(mPlantStatusPage * RowsPerPage + i);
-					if (index < rows.size() && EffectRow(panel, i).Contains(x, y))
-						mPlantStatusDetail = EffectKey(*rows[index]);
-				}
-			}
+			HandlePanelClick(*mApp, panel, entries, selected, mPlantStatusSelected, mPlantStatusDetail, mPlantStatusPage, x, y);
 			return true;
 		}
 		mPlantStatusSelected = 0;
@@ -740,4 +819,113 @@ bool Board::FinishPlantStatusPress(int x, int y)
 		return false;
 	SelectPlant(*this, *entry);
 	return true;
+}
+
+namespace PlantStatusView
+{
+void DrawRemote(LawnApp& app, Graphics* g, RemoteState& state,
+	const std::vector<PlantEntry>* frameEntries, int mouseX, int mouseY, bool mouseIn)
+{
+	if (app.GetDialogCount() != 0)
+		return;
+	if (frameEntries && !frameEntries->empty())
+	{
+		if (state.selected == 0 ||
+			(frameEntries->front().column == state.selectedCol && frameEntries->front().row == state.selectedRow))
+		{
+			state.entries = *frameEntries;
+		}
+	}
+	else if (state.selected == 0)
+	{
+		state.entries.clear();
+	}
+	if (state.entries.empty())
+	{
+		state.selected = 0;
+		return;
+	}
+
+	const Point mouse(mouseX, mouseY);
+	const PlantEntry* selected = nullptr;
+	if (state.selected != 0)
+	{
+		const auto it = std::ranges::find(state.entries, state.selected, &PlantEntry::id);
+		if (it != state.entries.end())
+			selected = &*it;
+		else
+		{
+			state.selected = 0;
+			state.selectedCol = -1;
+			state.selectedRow = -1;
+		}
+	}
+
+	Graphics draw(*g);
+	std::span<const PlantEntry> remaining(state.entries);
+	while (!remaining.empty())
+	{
+		const auto cell = TakeCell(remaining);
+		const auto& plant = cell.front();
+		const auto badge = Badge(plant);
+		const bool isActive = selected && SameCell(plant, *selected);
+		const bool isBtnHovered = mouseIn && badge.Contains(mouse.mX, mouse.mY);
+		const bool useFallbackHover = !app.mClientSettings.mShowHealthBars && CellTarget(plant).Contains(mouse.mX, mouse.mY);
+		if ((app.mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
+			(mouseIn && (isBtnHovered || useFallbackHover || CellTarget(plant).Contains(mouse.mX, mouse.mY))) ||
+			isActive)
+		{
+			BattleHud::DrawInfoButton(&draw, badge, isBtnHovered, isActive);
+		}
+	}
+	if (!selected)
+		return;
+	const auto cell = std::ranges::find_if(state.entries, [&](const auto& entry) { return SameCell(*selected, entry); });
+	const auto panel = PanelForWidth(BOARD_WIDTH, *cell);
+	DrawPanelContent(app, draw, panel, mouse, state.entries, selected, state.detail, state.page, false);
+}
+
+bool HandleRemoteClick(LawnApp& app, RemoteState& state, int x, int y)
+{
+	if (app.GetDialogCount() != 0 || state.entries.empty())
+		return false;
+	if (state.selected != 0)
+	{
+		const auto it = std::ranges::find(state.entries, state.selected, &PlantEntry::id);
+		if (it != state.entries.end())
+		{
+			const auto cell = std::ranges::find_if(state.entries, [&](const auto& entry) { return SameCell(*it, entry); });
+			const auto panel = PanelForWidth(BOARD_WIDTH, *cell);
+			if (panel.Contains(x, y))
+			{
+				HandlePanelClick(app, panel, state.entries, &*it, state.selected, state.detail, state.page, x, y);
+				if (state.selected == 0)
+				{
+					state.selectedCol = -1;
+					state.selectedRow = -1;
+				}
+				return true;
+			}
+		}
+		state.selected = 0;
+		state.selectedCol = -1;
+		state.selectedRow = -1;
+	}
+	std::span<const PlantEntry> remaining(state.entries);
+	while (!remaining.empty())
+	{
+		const auto cell = TakeCell(remaining);
+		const auto& plant = cell.front();
+		if (Badge(plant).Contains(x, y))
+		{
+			state.selected = plant.id;
+			state.selectedCol = plant.column;
+			state.selectedRow = plant.row;
+			state.detail = -1;
+			state.page = 0;
+			return true;
+		}
+	}
+	return false;
+}
 }

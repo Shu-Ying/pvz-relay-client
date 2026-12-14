@@ -464,3 +464,14 @@ AGENTS.md
 # Downloaded official node directory
 relay-official-servers-cache.json
 relay-official-servers-cache.*.tmp
+
+ext_plants.pak
+ext_plants/
+*.wav
+*.wem
+*.ogg
+*.reanim
+**/parts_1x/
+**/parts_2x/
+**/bloomerang/**/*.png
+/pack_staging/

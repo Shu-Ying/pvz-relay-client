@@ -107,6 +107,10 @@ public:
 	int32_t                 mBurstId;
 	int32_t                 mPuffMaxAge = 75;
 	bool                    mIsSniper = false;
+	std::array<ZombieID, 8> mHitSetOut{}, mHitSetBack{};
+	int                     mPassLimit = 3, mReturnBonus = 0, mTurnX = 800, mPassDamage = 20;
+	bool                    mReturning = false;
+	void                    UpdateBloomerang();
 	float                   mOriginX = 0.0f;
 	alignas(void*) int32_t  mRicochetDamage = 0;
 	uint8_t                 mCoopOperator = 0;

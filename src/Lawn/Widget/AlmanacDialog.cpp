@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
 #include <format>
 #include <algorithm>
 #include <SDL3/SDL_timer.h>
@@ -42,6 +43,9 @@ bool gZombieDefeated[NUM_ZOMBIE_TYPES] = { false };
 
 namespace
 {
+	constexpr int PlantColumns = 8, PlantRows = 6, PlantPitch = 78;
+	const Rect PlantGrid(26, 92, PlantColumns * 52, (PlantRows - 1) * PlantPitch + SEED_PACKET_HEIGHT);
+	const Rect ImitaterCard(20, 23, 34, 46);
 	const Rect PlantPageTitle(64, 14, BOARD_WIDTH - 128, 52);
 	constexpr uint64_t MaxStarsHoldMs = 10000;
 
@@ -73,6 +77,14 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_ICEBERG_LETTUCE:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_ONE", "Quick Freeze - 15% shorter recharge")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_TWO", "Spreading Mist - 3x3 area. Outer tiles gain 5% ice and 4s chill per pulse")
+				: theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_THREE", "Deep Freeze - 40% more buildup. Full ice gauges and ice reactions in mist deal 80 area ice damage");
+		case SEED_BLOOMERANG:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_BLOOMERANG_ONE", "+12% attack speed")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_BLOOMERANG_TWO", "+1 target each way")
+				: theApp->GetString("ALMANAC_STAR_BLOOMERANG_THREE", "+50% return damage");
 		case SEED_PEASHOOTER:
 			return theStars == 0
 				? theApp->GetString("ALMANAC_STAR_PEASHOOTER_ONE", "+12% attack speed")
@@ -635,10 +647,41 @@ void AlmanacDialog::SetupZombie()
 	mZombie->mPosY = ALMANAC_ZOMBIE_POSITION_Y;
 }
 
+void AlmanacDialog::SetPlantScroll(int offset)
+{
+	mPlantScroll = std::clamp(offset, 0, mMaxPlantScroll);
+	MarkDirty();
+}
+
+void AlmanacDialog::UpdatePlantPage()
+{
+	mDragStartY.reset();
+	if (mOpenPage != ALMANAC_PAGE_PLANTS) return;
+
+	mGridSeeds.clear();
+	for (int i = 0; i < SEED_IMITATER; ++i)
+		mGridSeeds.push_back(static_cast<SeedType>(i));
+	for (const auto& unit : ExtensionPlants::Units)
+		if (unit.Available()) mGridSeeds.push_back(unit.seed);
+
+	const int rows = (static_cast<int>(mGridSeeds.size()) + PlantColumns - 1) / PlantColumns;
+	mMaxPlantScroll = std::max(0, rows - PlantRows) * PlantPitch;
+	if (mSelectedSeed != SEED_IMITATER && std::ranges::find(mGridSeeds, mSelectedSeed) == mGridSeeds.end())
+		mSelectedSeed = SEED_PEASHOOTER;
+
+	// Reveal a plant opened directly from another screen.
+	int x, y;
+	GetSeedPosition(mSelectedSeed, x, y);
+	const int top = PlantGrid.mY;
+	const int last = top + (PlantRows - 1) * PlantPitch;
+	SetPlantScroll(mPlantScroll + y - std::clamp(y, top, last));
+}
+
 void AlmanacDialog::SetPage(AlmanacPage thePage)
 {
 	mTitlePressStart.reset();
 	mOpenPage = thePage;
+	UpdatePlantPage();
 	ClearPlantsAndZombies();
 
 	if (mOpenPage == AlmanacPage::ALMANAC_PAGE_INDEX)
@@ -805,28 +848,38 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	PvzpDrawString(g, "[SUBURBAN_ALMANAC_PLANTS]", BOARD_WIDTH / 2, 48, Sexy::FONT_HOUSEOFTERROR20, Color(213, 159, 43), DrawStringJustification::DS_ALIGN_CENTER);
 
 	SeedType aSeedMouseOn = SeedHitTest(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY);
-	for (SeedType aSeedType = SeedType::SEED_PEASHOOTER; aSeedType < NUM_ALMANAC_SEEDS; aSeedType = (SeedType)(aSeedType + 1))
+	g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, ImitaterCard.mX, ImitaterCard.mY);
+	g->PushState();
+	g->ClipRect(PlantGrid);
+	for (int slot = 0; slot < static_cast<int>(mGridSeeds.size()); ++slot)
 	{
-		int aPosX, aPosY;
-		GetSeedPosition(aSeedType, aPosX, aPosY);
-		if (aSeedType == SeedType::SEED_IMITATER)
+		const SeedType aSeedType = mGridSeeds[slot];
+		const int aPosX = PlantGrid.mX + slot % PlantColumns * 52;
+		const int aPosY = PlantGrid.mY + slot / PlantColumns * PlantPitch - mPlantScroll;
+		if (aPosY + SEED_PACKET_HEIGHT <= PlantGrid.mY || aPosY >= PlantGrid.mY + PlantGrid.mHeight)
+			continue;
+		DrawSeedPacket(g, aPosX, aPosY, aSeedType, SeedType::SEED_NONE, 0, 255, true, false);
+		if (aSeedType == aSeedMouseOn || aSeedType == mSelectedSeed)
+			g->DrawImage(Sexy::IMAGE_SEEDPACKETFLASH, aPosX, aPosY);
+		if (const auto* aLine = FindPlantStarLine(aSeedType))
 		{
-			if (aSeedType == aSeedMouseOn)
-				g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, aPosX, aPosY);
-			g->DrawImage(Sexy::IMAGE_ALMANAC_IMITATER, aPosX, aPosY);
+			const auto aValue = mApp->GetPlantStatOptional(aSeedType, aLine->stat);
+			if (aValue && PlantStarLevel(*aLine, *aValue) == static_cast<int>(aLine->tiers.size()))
+				DrawAlmanacStar(g, aPosX + 41, aPosY + 13, true);
 		}
-		else
-		{
-			DrawSeedPacket(g, aPosX, aPosY, aSeedType, SeedType::SEED_NONE, 0, 255, true, false);
-			if (aSeedType == aSeedMouseOn)
-				g->DrawImage(Sexy::IMAGE_SEEDPACKETFLASH, aPosX, aPosY);
-			if (const auto* aLine = FindPlantStarLine(aSeedType))
-			{
-				const auto aValue = mApp->GetPlantStatOptional(aSeedType, aLine->stat);
-				if (aValue && PlantStarLevel(*aLine, *aValue) == static_cast<int>(aLine->tiers.size()))
-					DrawAlmanacStar(g, aPosX + 41, aPosY + 13, true);
-			}
-		}
+	}
+	g->PopState();
+	if (mMaxPlantScroll > 0)
+	{
+		const int h = PlantGrid.mHeight;
+		const int thumb = std::max(24, h * h / (h + mMaxPlantScroll));
+		const int y = PlantGrid.mY + (h - thumb) * mPlantScroll / mMaxPlantScroll;
+		g->PushState();
+		g->SetColor(Color(62, 46, 30, 175));
+		g->FillRect(14, PlantGrid.mY, 7, h);
+		g->SetColor(Color(222, 183, 100));
+		g->FillRect(15, y + 1, 5, thumb - 2);
+		g->PopState();
 	}
 
 	if (mSelectedSeed == SeedType::SEED_LILYPAD || mSelectedSeed == SeedType::SEED_TANGLEKELP ||
@@ -866,6 +919,10 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
+	case SEED_ICEBERG_LETTUCE:
+	case SEED_BLOOMERANG:
+		aDescription = Plant::GetToolTip(mSelectedSeed);
+		break;
 	case SEED_SPIKEROCK:
 	case SEED_COBCANNON:
 	case SEED_WINTERMELON:
@@ -920,13 +977,18 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 
 	if (mSelectedSeed != SeedType::SEED_IMITATER)
 	{
-		const int aCost = mApp->mBoard && mApp->IsSoloAdventure() ? Plant::GetCost(mSelectedSeed, SEED_NONE) : aPlantDef.mSeedCost;
+		const int aCost = mSelectedSeed >= SEED_EXT_FIRST || (mApp->mBoard && mApp->IsSoloAdventure()) ? Plant::GetCost(mSelectedSeed, SEED_NONE) : aPlantDef.mSeedCost;
 		std::string aCostStr = PvzpReplaceString(std::format("{{KEYWORD}}{{COST}}:{{STAT}} {}", aCost), "{COST}", "[COST]");
 		PvzpDrawStringWrapped(g, aCostStr, Rect(485, 520, 134, 50), Sexy::FONT_BRIANNETOD12, Color::White, DS_ALIGN_LEFT);
 
 		std::string aRecharge = aPlantDef.mRefreshTime == 750 ? "[WAIT_TIME_SHORT]" :
 			aPlantDef.mRefreshTime == 3000 ? "[WAIT_TIME_LONG]" : "[WAIT_TIME_VERY_LONG]";
-		if (mSelectedSeed == SEED_ICESHROOM || mSelectedSeed == SEED_DOOMSHROOM ||
+		if (mSelectedSeed >= SEED_EXT_FIRST)
+		{
+			const auto seconds = std::format("{:.4g}", Plant::GetRefreshTime(mSelectedSeed) / 100.0);
+			aRecharge = PvzpReplaceString(mApp->GetString("ALMANAC_RECHARGE_SECONDS", "{SECONDS}s"), "{SECONDS}", seconds);
+		}
+		else if (mSelectedSeed == SEED_ICESHROOM || mSelectedSeed == SEED_DOOMSHROOM ||
 			mSelectedSeed == SEED_JALAPENO || mSelectedSeed == SEED_INSTANT_COFFEE)
 		{
 			aRecharge = PvzpReplaceString(mApp->GetString("ALMANAC_RECHARGE_SECONDS", "{SECONDS}s"),
@@ -1110,31 +1172,32 @@ void AlmanacDialog::Draw(Graphics* g)
 
 void AlmanacDialog::GetSeedPosition(SeedType theSeedType, int& x, int& y)
 {
-	if (theSeedType == SeedType::SEED_IMITATER)
-		x = 20, y = 23;
-	else
+	if (theSeedType == SEED_IMITATER)
 	{
-		x = theSeedType % 8 * 52 + 26;
-		y = theSeedType / 8 * 78 + 92;
+		x = ImitaterCard.mX;
+		y = ImitaterCard.mY;
+		return;
 	}
+	const auto found = std::ranges::find(mGridSeeds, theSeedType);
+	if (found == mGridSeeds.end())
+	{
+		x = y = -1000;
+		return;
+	}
+	const int slot = static_cast<int>(found - mGridSeeds.begin());
+	x = PlantGrid.mX + slot % PlantColumns * 52;
+	y = PlantGrid.mY + slot / PlantColumns * PlantPitch - mPlantScroll;
 }
 
 SeedType AlmanacDialog::SeedHitTest(int x, int y)
 {
-	if (mMouseVisible && mOpenPage == AlmanacPage::ALMANAC_PAGE_PLANTS)
-	{
-		for (SeedType aSeedType = SeedType::SEED_PEASHOOTER; aSeedType < NUM_ALMANAC_SEEDS; aSeedType = (SeedType)(aSeedType + 1))
-		{
-			int aSeedX, aSeedY;
-			GetSeedPosition(aSeedType, aSeedX, aSeedY);
-			const Rect aSeedRect = aSeedType == SeedType::SEED_IMITATER
-				? Rect(aSeedX, aSeedY, 34, 46)
-				: Rect(aSeedX, aSeedY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
-			if (aSeedRect.Contains(x, y))
-				return aSeedType;
-		}
-	}
-	return SeedType::SEED_NONE;
+	if (!mMouseVisible || mOpenPage != ALMANAC_PAGE_PLANTS) return SEED_NONE;
+	if (ImitaterCard.Contains(x, y)) return SEED_IMITATER;
+	if (!PlantGrid.Contains(x, y)) return SEED_NONE;
+	const int dx = x - PlantGrid.mX, dy = y - PlantGrid.mY + mPlantScroll;
+	if (dx % 52 >= SEED_PACKET_WIDTH || dy % PlantPitch >= SEED_PACKET_HEIGHT) return SEED_NONE;
+	const int slot = dy / PlantPitch * PlantColumns + dx / 52;
+	return slot < static_cast<int>(mGridSeeds.size()) ? mGridSeeds[slot] : SEED_NONE;
 }
 
 bool AlmanacDialog::ZombieHasSilhouette(ZombieType theZombieType)
@@ -1225,8 +1288,31 @@ ZombieType AlmanacDialog::ZombieHitTest(int x, int y)
 	return ZombieType::ZOMBIE_INVALID;
 }
 
+void AlmanacDialog::MouseWheel(int delta)
+{
+	if (mOpenPage == ALMANAC_PAGE_PLANTS && !mDragStartY)
+		SetPlantScroll(mPlantScroll - delta * PlantPitch);
+}
+
+void AlmanacDialog::SelectPlant(SeedType seed)
+{
+	if (seed == SEED_NONE || seed == mSelectedSeed) return;
+	mSelectedSeed = seed;
+	SetupPlant();
+	UpdateStarEffectsButton();
+	mApp->PlaySample(Sexy::SOUND_TAP);
+}
+
 void AlmanacDialog::MouseUp(int x, int y, [[maybe_unused]] int theClickCount)
 {
+	if (mDragStartY)
+	{
+		MouseDrag(x, y);
+		mDragStartY.reset();
+		if (!mGridDragged && mPressedSeed == SeedHitTest(x, y))
+			SelectPlant(mPressedSeed);
+		return;
+	}
 	if (mTitlePressed)
 	{
 		if (PlantPageTitle.Contains(x, y))
@@ -1258,14 +1344,15 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 	if (mZombieButton->IsMouseOver())
 		mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
 
-	SeedType aSeedType = SeedHitTest(x, y);
-	if (aSeedType != SeedType::SEED_NONE && aSeedType != mSelectedSeed)
+	if (mOpenPage == ALMANAC_PAGE_PLANTS && mMaxPlantScroll > 0 && PlantGrid.Contains(x, y))
 	{
-		mSelectedSeed = aSeedType;
-		SetupPlant();
-		UpdateStarEffectsButton();
-		mApp->PlaySample(Sexy::SOUND_TAP);
+		mDragStartY = y;
+		mDragStartScroll = mPlantScroll;
+		mGridDragged = false;
+		mPressedSeed = SeedHitTest(x, y);
+		return;
 	}
+	SelectPlant(SeedHitTest(x, y));
 	ZombieType aZombieType = ZombieHitTest(x, y);
 	if (aZombieType != ZombieType::ZOMBIE_INVALID && aZombieType != mSelectedZombie)
 	{
@@ -1277,6 +1364,13 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 
 void AlmanacDialog::MouseDrag(int x, int y)
 {
+	if (mDragStartY)
+	{
+		const int delta = *mDragStartY - y;
+		if (std::abs(delta) >= 5) mGridDragged = true;
+		if (mGridDragged) SetPlantScroll(mDragStartScroll + delta);
+		return;
+	}
 	if (mTitlePressed)
 	{
 		if (!PlantPageTitle.Contains(x, y))
@@ -1288,6 +1382,7 @@ void AlmanacDialog::MouseDrag(int x, int y)
 
 void AlmanacDialog::LostFocus()
 {
+	mDragStartY.reset();
 	mTitlePressStart.reset();
 	LawnDialog::LostFocus();
 }

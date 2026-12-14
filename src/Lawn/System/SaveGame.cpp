@@ -597,6 +597,7 @@ static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
 static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
+static constexpr uint32_t PORTABLE_FIELD_ICEBERG_MIST = 147U; // 146 was the retired thaw effect.
 
 template <typename TEnum>
 static void SyncEnum32(PortableSaveContext& theContext, TEnum& theValue)
@@ -1515,6 +1516,19 @@ static void SyncDataArrayPortableTLV(PortableSaveContext& theContext, DataArray<
 	}
 }
 
+static void SyncIcebergFields(PortableSaveContext& c, Zombie& z)
+{
+	int32_t count = static_cast<int32_t>(z.mIcebergFields.size());
+	c.SyncInt32(count);
+	if (count < 0 || count > 1024)
+	{
+		c.mFailed = true;
+		return;
+	}
+	if (c.mReading) z.mIcebergFields.resize(count);
+	for (auto& id : z.mIcebergFields) SyncEnumU32(c, id);
+}
+
 static void SyncZombieMushroomCombat(PortableSaveContext& theContext, Zombie& theZombie)
 {
 	theContext.SyncBool(theZombie.mHasIceShroomAftershock);
@@ -2284,6 +2298,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Plant>)
 			{
+				if (anItem.mSeedType == SEED_ICEBERG_LETTUCE && anItem.mIcebergHit)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_ICEBERG_MIST,
+						[&](PortableSaveContext& c){ c.SyncBool(anItem.mIcebergHit); });
 				if (anItem.mReflectedStatus.IsActive())
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_REFLECTED_STATUS,
 						[&](PortableSaveContext& c){ SyncReflectedStatus(c, anItem.mReflectedStatus); });
@@ -2307,6 +2324,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Zombie>)
 			{
+				if (!anItem.mIcebergFields.empty())
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_ICEBERG_MIST,
+						[&](PortableSaveContext& c){ SyncIcebergFields(c, anItem); });
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_MUSHROOM_COMBAT,
 					[&](PortableSaveContext& c){ SyncZombieMushroomCombat(c, anItem); });
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_ELEMENT,
@@ -2500,6 +2520,18 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				else if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ theCombatSync(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_ICEBERG_MIST:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncIcebergFields(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				else if constexpr (std::is_same_v<T, Plant>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncBool(anItem.mIcebergHit); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -3395,6 +3427,18 @@ static void SyncProjectileStarCombat(PortableSaveContext& theContext, Projectile
 	theContext.SyncInt32(theProjectile.mSourcePlantId);
 	theContext.SyncInt32(theProjectile.mBurstId);
 	theContext.SyncInt32(theProjectile.mPuffMaxAge);
+	if (theProjectile.mProjectileType == PROJECTILE_BLOOMERANG)
+	{
+		theContext.SyncFloat(theProjectile.mOriginX);
+		theContext.SyncBool(theProjectile.mReturning);
+		theContext.SyncInt32(theProjectile.mPassLimit);
+		theContext.SyncInt32(theProjectile.mPassDamage);
+		theContext.SyncInt32(theProjectile.mReturnBonus);
+		theContext.SyncInt32(theProjectile.mTurnX);
+		theProjectile.mPassLimit = std::clamp(theProjectile.mPassLimit, 1, 8);
+		for (auto& id : theProjectile.mHitSetOut) SyncEnumU32(theContext, id);
+		for (auto& id : theProjectile.mHitSetBack) SyncEnumU32(theContext, id);
+	}
 }
 
 static void SyncZombiesPortable(PortableSaveContext& theContext, Board* theBoard)

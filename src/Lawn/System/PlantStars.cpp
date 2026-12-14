@@ -8,6 +8,17 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_ICEBERG_LETTUCE, PlantStarStat::EffectiveCasts, {{
+		{.threshold = 80, .cooldownReducePercent = 15},
+		{.threshold = 320, .cooldownReducePercent = 15, .icebergOuterPercent = 5},
+		{.threshold = 1200, .cooldownReducePercent = 15, .icebergOuterPercent = 5,
+			.icebergBuildupBonusPercent = 40, .icebergBlastDamage = 80},
+	}}},
+	{SEED_BLOOMERANG, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .extraPassHits = 1},
+		{.threshold = 25000, .ratePercent = 12, .extraPassHits = 1, .returnDamagePercent = 50},
+	}}},
 	{SEED_SPIKEROCK, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1500, .cooldownReducePercent = 15},
 		{.threshold = 7500, .ratePercent = 10, .damagePercent = 15, .cooldownReducePercent = 15},
@@ -409,6 +420,8 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_ICEBERG_LETTUCE: return "iceberg_lettuce";
+	case SEED_BLOOMERANG: return "bloomerang";
 	case SeedType::SEED_PEASHOOTER:
 		return "peashooter";
 	case SeedType::SEED_REPEATER:
@@ -506,6 +519,11 @@ constexpr StarIntField StarIntFields[] = {
 	{"tallnutBreakReductionPercent", &PlantStarTier::tallnutBreakReductionPercent, 99},
 	{"planternFogBonusTiles", &PlantStarTier::planternFogBonusTiles, 100000},
 	{"cactusFallDamage", &PlantStarTier::cactusFallDamage, 100000},
+	{"icebergOuterPercent", &PlantStarTier::icebergOuterPercent, 100},
+	{"icebergBuildupBonusPercent", &PlantStarTier::icebergBuildupBonusPercent, 1000},
+	{"icebergBlastDamage", &PlantStarTier::icebergBlastDamage, 100000},
+	{"extraPassHits", &PlantStarTier::extraPassHits, 7},
+	{"returnDamagePercent", &PlantStarTier::returnDamagePercent, 1000},
 	{"cactusPierces", &PlantStarTier::cactusPierces, CactusStars::MaxPierces},
 	{"bloverFogDurationPercent", &PlantStarTier::bloverFogDurationPercent, 1000},
 	{"bloverGustDamage", &PlantStarTier::bloverGustDamage, 100000},

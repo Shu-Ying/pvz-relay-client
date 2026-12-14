@@ -1,3 +1,4 @@
+#include "Lawn/System/ExtensionPlants.h"
 #include "../System/ActiveGameConfig.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
@@ -73,12 +74,28 @@ Rect RelayOpeningFooterRect(int theWidth)
 	return Rect(theWidth / 2 - 120, 514, 240, 46);
 }
 
+int DraftWeight(SeedType seed)
+{
+	const int i = ExtensionPlants::Index(seed);
+	return i >= 0 ? ActiveGameConfig::Int(ExtensionPlants::Units[i].weightKey, 100, 0, 10000) : 100;
+}
+
+size_t DrawSeedIndex(const std::vector<SeedType>& pool, size_t start)
+{
+	int total = 0;
+	for (size_t i = start; i < pool.size(); ++i) total += DraftWeight(pool[i]);
+	int roll = Rand(std::max(1, total));
+	for (size_t i = start; i < pool.size(); ++i)
+		if ((roll -= DraftWeight(pool[i])) < 0) return i;
+	return start;
+}
+
 template <typename Option, size_t Size>
 void RollRelayOptions(std::vector<Option> thePool, std::array<Option, Size>& theOptions)
 {
 	for (size_t i = 0; i < std::min(Size, thePool.size()); ++i)
 	{
-		std::swap(thePool[i], thePool[i + Rand(static_cast<int>(thePool.size() - i))]);
+		std::swap(thePool[i], thePool[DrawSeedIndex(thePool, i)]);
 		theOptions[i] = thePool[i];
 	}
 }
@@ -89,7 +106,7 @@ Option RollRelayReplacement(std::vector<Option> thePool, const std::array<Option
 	std::erase_if(thePool, [&theOptions](Option theOption) {
 		return std::find(theOptions.begin(), theOptions.end(), theOption) != theOptions.end();
 	});
-	return thePool[Rand(static_cast<int>(thePool.size()))];
+	return thePool[DrawSeedIndex(thePool, 0)];
 }
 
 void DrawRelaySlab(Graphics* g, const Rect& theRect, bool theHovered, bool thePressed)
@@ -210,11 +227,20 @@ void SeedChooserScreen::DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const
 	}
 }
 
+void SeedChooserScreen::DrawPageButton(LawnApp& app, Graphics* g, int offset, bool extension)
+{
+	const Rect r = PageButton(offset);
+	DrawStoneButton(g, r.mX, r.mY, r.mWidth, r.mHeight, false, false,
+		extension ? app.GetString("RELAY_ROOM_COOP_CHOOSE_CLASSIC", "Classic") :
+			app.GetString("RELAY_ROOM_COOP_CHOOSE_EXT", "Extra"));
+}
+
 Rect SeedChooserScreen::RelaySeedRect(SeedType theSeed)
 {
 	if (theSeed == SEED_IMITATER)
 		return Rect(464, 515, IMAGE_IMITATERSEED->mWidth, IMAGE_IMITATERSEED->mHeight);
-	return Rect(theSeed % 8 * 53 + 22, theSeed / 8 * 70 + 123, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
+	const int index = theSeed >= SEED_EXT_FIRST ? ExtensionPlants::Index(theSeed) : int(theSeed);
+	return Rect(index % 8 * 53 + 22, index / 8 * 70 + 123, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
 }
 
 SeedChooserScreen::SeedChooserScreen()
@@ -456,7 +482,7 @@ void SeedChooserScreen::InitRelayOpening()
 	for (int i = SEED_PEASHOOTER; i < RoomSeedPoolSize; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (!HasSeedForChooser(aSeed))
+		if (mApp->HasSeedType(aSeed) && DraftWeight(aSeed) > 0 && !HasSeedForChooser(aSeed))
 			mRelayPlantPool.push_back(aSeed);
 	}
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
@@ -937,7 +963,7 @@ RelayCoop::Result SeedChooserScreen::ChooseCoopCard(SeedType theSeed, SeedType t
 		SeedNotAllowedToPick(theSeed))
 		return Result::InvalidTarget;
 	const auto effective = theSeed == SEED_IMITATER ? theImitater : theSeed;
-	if (effective < SEED_PEASHOOTER || effective >= SEED_IMITATER ||
+	if (!IsChooserSeed(effective) || effective == SEED_IMITATER || (theSeed == SEED_IMITATER && effective >= SEED_EXT_FIRST) ||
 		(theSeed == SEED_IMITATER && (!HasSeedForChooser(effective) || SeedNotAllowedToPick(effective))))
 		return Result::InvalidTarget;
 
@@ -1140,8 +1166,16 @@ bool SeedChooserScreen::IsRelayDraft() const
 	return mApp->IsRelayRoomMatch() && mRelayOpeningStage != RelayOpeningStage::Equip && mRelayOpeningStage != RelayOpeningStage::Ready;
 }
 
+bool SeedChooserScreen::HasExtensionPage() const
+{
+	for (const auto& unit : ExtensionPlants::Units)
+		if (HasSeedForChooser(unit.seed)) return true;
+	return false;
+}
+
 bool SeedChooserScreen::HasSeedForChooser(SeedType theSeedType) const
 {
+	if (!IsChooserSeed(theSeedType) || (theSeedType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theSeedType))) return false;
 	if (mApp->IsRelayRoomMatch())
 		return (mRelayLockedSeed != SEED_NONE && theSeedType == mRelayLockedSeed) ||
 			std::ranges::find(mRelayOwnedSeeds, theSeedType) != mRelayOwnedSeeds.end();
@@ -1600,6 +1634,7 @@ void SeedChooserScreen::GetSeedPositionInChooser(int theIndex, int& x, int& y)
 	}
 	else
 	{
+		if (theIndex >= SEED_EXT_FIRST) theIndex = ExtensionPlants::Index(theIndex);
 		int aRow = theIndex / 8;
 		int aCol = theIndex % 8;
 
@@ -1674,7 +1709,7 @@ void SeedChooserScreen::SyncRelayLoadoutPreview()
 		if (aSeed == SEED_NONE)
 			continue;
 		append(aPicked, aSeed);
-		append(aPicked, anImitater == SEED_NONE ? NUM_SEEDS_IN_CHOOSER : anImitater);
+		append(aPicked, anImitater == SEED_NONE ? SEED_LOADOUT_EMPTY : anImitater);
 	}
 	const auto aPreview = std::format("{} {} {}", aBank.mNumPackets,
 		aPool.empty() ? "-" : aPool, aPicked.empty() ? "-" : aPicked);
@@ -1738,12 +1773,16 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 	const auto aTitle = std::vformat(mApp->GetString("RELAY_LOADOUT_WATCH", "{}'s plant selection"),
 		std::make_format_args(theMember.name));
 	Graphics aTitleGraphics(*g);
-	aTitleGraphics.ClipRect(58, 91, 342, 27);
-	PvzpDrawString(&aTitleGraphics, aTitle, 229, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+	const bool pages = ExtensionPlants::InPool(theMember.loadoutPool);
+	const bool extra = pages && mWatchExtensionPage;
+	if (pages) DrawPageButton(*mApp, g, 0, extra);
+	aTitleGraphics.ClipRect(58, 91, pages ? 250 : 342, 27);
+	PvzpDrawString(&aTitleGraphics, aTitle, pages ? 180 : 229, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 
 	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
+		if (!IsChooserSeed(i) || (i >= SEED_EXT_FIRST) != extra || (extra && !ExtensionPlants::Available(i))) continue;
 		int x, y;
 		GetSeedPositionInChooser(aSeed, x, y);
 		const bool aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first) !=
@@ -2117,12 +2156,14 @@ void SeedChooserScreen::Draw(Graphics* g)
 	Graphics panel(*g);
 	panel.Translate(panelX, 0);
 	DrawSeedChooserBackground(&panel, HasSeedForChooser(SEED_IMITATER));
+	const bool pages = HasExtensionPage();
+	if (pages) DrawPageButton(*mApp, g, panelX, mExtensionPage);
 	// the localization key name is wrong
 	if (coop)
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_COOP_CHOOSE_TITLE", "Co-op Seed Selection"),
-			229 + panelX, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+			(pages ? 169 : 229) + panelX, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 	else
-		PvzpDrawString(g, "[CHOOSE_YOUR_PLANTS]", 229 + panelX, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+		PvzpDrawString(g, "[CHOOSE_YOUR_PLANTS]", (pages ? 169 : 229) + panelX, 110, Sexy::FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
 	const auto scaleBankCard = [&](Graphics& card, int x, int y)
 	{
 		if (coop && layout.cardPitch < CoopHudLayout::CardWidth)
@@ -2132,10 +2173,11 @@ void SeedChooserScreen::Draw(Graphics* g)
 		}
 	};
 
-	int aNumSeeds = Has7Rows() ? 48 : 40;
-	for (SeedType aSeedShadow = SEED_PEASHOOTER; aSeedShadow < aNumSeeds; aSeedShadow = (SeedType)(aSeedShadow + 1))
+	int aNumSeeds = mExtensionPage ? int(NUM_SEED_TYPES) : (Has7Rows() ? 48 : 40);
+	for (SeedType aSeedShadow = mExtensionPage ? SEED_EXT_FIRST : SEED_PEASHOOTER; aSeedShadow < aNumSeeds; aSeedShadow = (SeedType)(aSeedShadow + 1))
 	{
 		int x, y;
+		if (mExtensionPage && !ExtensionPlants::Available(aSeedShadow)) continue;
 		GetSeedPositionInChooser(aSeedShadow, x, y);
 		if (aSeedShadow == SEED_IMITATER)
 		{
@@ -2195,6 +2237,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	{
 		ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 		ChosenSeedState aSeedState = aChosenSeed.mSeedState;
+		if (aSeedState == SEED_IN_CHOOSER && (aSeedType >= SEED_EXT_FIRST) != mExtensionPage) continue;
 		if (HasSeedForChooser(aSeedType) && aSeedState != SEED_FLYING_TO_BANK && aSeedState != SEED_FLYING_TO_CHOOSER &&
 			aSeedState != SEED_PACKET_HIDDEN && (aSeedState == SEED_IN_CHOOSER || mBoard->mCutScene->mSeedChoosing))
 		{
@@ -2399,6 +2442,14 @@ void SeedChooserScreen::Update()
 	mLastMouseY = mApp->mWidgetManager->mLastMouseY;
 	if (mApp->IsRelayRoomMatch())
 	{
+		if (mApp->GetDialog(Dialogs::DIALOG_IMITATER) &&
+			(mRelayOpeningStage != RelayOpeningStage::Equip ||
+			 mChosenSeeds[SEED_IMITATER].mSeedState != SEED_PACKET_HIDDEN ||
+			 (mBoard->IsCoopHost() && (mCoopReadyMask & 1) && !mBoard->CoopPartnerTakeover()) ||
+			 !mApp->mRelay || !mApp->mRelay->IsRoomConnected()))
+		{
+			mApp->KillDialog(Dialogs::DIALOG_IMITATER);
+		}
 		if (mRelayOpeningStage == RelayOpeningStage::Equip)
 			RefreshBottomlessPocket();
 		if (mCoopVoteDeadline)
@@ -2782,6 +2833,7 @@ SeedType SeedChooserScreen::SeedHitTest(int x, int y)
 		{
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 			if (!HasSeedForChooser(aSeedType) || aChosenSeed.mSeedState == SEED_PACKET_HIDDEN) continue;
+			if (aChosenSeed.mSeedState == SEED_IN_CHOOSER && (aSeedType >= SEED_EXT_FIRST) != mExtensionPage) continue;
 			int seedX = aChosenSeed.mX, seedY = aChosenSeed.mY;
 			int width = SEED_PACKET_WIDTH;
 			if (aChosenSeed.mSeedState == SEED_IN_BANK)
@@ -3017,6 +3069,14 @@ void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 	}
 	if (mRelayAugmentPage >= 0)
 		return;
+	if (theClickCount == 1 && mRelayWatchedMember && PageButton(0).Contains(x, y))
+	{
+		if (const auto* target = RelayWatchedMember(); target && target->loadoutSlots && ExtensionPlants::InPool(target->loadoutPool))
+		{
+			mWatchExtensionPage = !mWatchExtensionPage;
+			return;
+		}
+	}
 	if (theClickCount == 1 && HandleRelayAugmentObserver(x, y))
 		return;
 	if (mRelayWatchedMember)
@@ -3081,6 +3141,12 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	}
 	if (mApp->IsRelayRoomMatch() && !IsRelayDraft() && mBoard->EnemyHexStatusContains(x, y))
 		return;
+	if (!IsRelayDraft() && !mSeedsInFlight && HasExtensionPage() &&
+		PageButton(mBoard->IsCoopHost() ? CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets).coopX : 0).Contains(x, y))
+	{
+		mExtensionPage = !mExtensionPage;
+		return;
+	}
 	Widget::MouseDown(x, y, theClickCount);
 	if (IsRelayDraft())
 	{
@@ -3124,7 +3190,8 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (mImitaterButton->IsMouseOver())
 	{
-		if (mSeedsInBank != mBoard->mSeedBank->mNumPackets)
+		if (mSeedsInBank != mBoard->mSeedBank->mNumPackets && !mImitaterButton->mDisabled &&
+			!mApp->GetDialog(Dialogs::DIALOG_IMITATER))
 		{
 			mApp->PlaySample(Sexy::SOUND_TAP);
 			ImitaterDialog* aDialog = new ImitaterDialog();

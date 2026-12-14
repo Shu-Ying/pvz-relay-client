@@ -23,6 +23,7 @@
 
 #include "widget/Widget.h"
 #include "../System/RelayCoop.h"
+#include "../System/PlantStatusView.h"
 #include "../System/RelayPerks.h"
 #include "../System/RelaySpectatorView.h"
 
@@ -62,6 +63,7 @@ public:
 	void KeyDown(Sexy::KeyCode theKey, bool theIsRepeat) override;
 	void CancelTrackDrag();
 	void MouseLeave() override;
+	bool SendCoopImitaterChoice(SeedType theImitaterType);
 
 private:
 	void DrawObserver(Sexy::Graphics* g);
@@ -91,7 +93,7 @@ private:
 	RelayPerkQuality mTransmutationQuality = RelayPerkQuality::None;
 	std::array<RelayPerkState::HeldPerk, 2> mTransmutationRewards{};
 	size_t mTransmutationRewardCount = 0;
-	bool mChooseImitater = false;
+	bool mExtensionPage = false;
 	uint32_t mAimingCannonId = 0;
 	uint32_t mAimingFrameSeq = 0;
 	int mRelayAugmentPage = -1;
@@ -104,6 +106,7 @@ private:
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> mLastCurrFrame;
 	RelayCoopFrame::FrameMatchCache mMatchCache;
 	std::unique_ptr<MessageWidget> mHugeWaveWarning;
+	PlantStatusView::RemoteState mPlantStatus;
 	std::string mNotice;
 	uint64_t mNoticeUntilMs = 0;
 };

@@ -19,6 +19,9 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/ExtensionPlants.h"
+#include "Lawn/System/ActiveGameConfig.h"
+#include "imagelib/ImageLib.h"
 #include "Board.h"
 #include "Plant.h"
 #include "Zombie.h"
@@ -58,7 +61,8 @@ constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_COBBIG, .mImageRow = 0, .mDamage = 1800 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_BUTTER, .mImageRow = 0, .mDamage = 40 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_ZOMBIE_PEA, .mImageRow = 0, .mDamage = 20 },
-	{ .mProjectileType = ProjectileType::PROJECTILE_MAGNET_SCRAP, .mImageRow = 0, .mDamage = 0 }
+	{ .mProjectileType = ProjectileType::PROJECTILE_MAGNET_SCRAP, .mImageRow = 0, .mDamage = 0 },
+	{ .mProjectileType = PROJECTILE_BLOOMERANG, .mImageRow = 0, .mDamage = 20 }
 };
 
 Projectile::Projectile()
@@ -307,6 +311,19 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 
 	switch (mProjectileType)
 	{
+	case PROJECTILE_BLOOMERANG:
+	{
+		mOriginX = mPosX;
+		mTurnX = std::max(theX, ActiveGameConfig::Int("bloomerang.turn_x", 800, 80, 800));
+		mPassDamage = ActiveGameConfig::Int("bloomerang.damage", 20, 1, 100000);
+		mVelX = 5.0f;
+		auto* spin = mApp->AddReanimation(mPosX, mPosY, 0, REANIM_BLOOMERANG_PROJ);
+		spin->mLoopType = REANIM_LOOP;
+		spin->mAnimRate = 30;
+		spin->OverrideScale(0.65f, 0.65f);
+		AttachReanim(mAttachmentID, spin, 0, 0);
+		break;
+	}
 	case ProjectileType::PROJECTILE_CABBAGE:
 	case ProjectileType::PROJECTILE_BUTTER:
 		mRotation = -7 * PI / 25;  // DEG_TO_RAD(-50.4f);
@@ -864,6 +881,8 @@ bool Projectile::CantHitHighGround()
 	return !mOnHighGround;
 }
 
+static constexpr float StraightShotGroundClearance = 28.0f;
+
 void Projectile::CheckForHighGround()
 {
 	if (mGroundPea)
@@ -893,7 +912,7 @@ void Projectile::CheckForHighGround()
 		mProjectileType == ProjectileType::PROJECTILE_MELON ||
 		mProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
 	{
-		if (aShadowDelta < 28.0f)
+		if (aShadowDelta < StraightShotGroundClearance)
 		{
 			DoImpact(nullptr);
 			return;
@@ -2000,6 +2019,64 @@ void Projectile::DoImpact(Zombie* theZombie)
 		Die();
 }
 
+void Projectile::UpdateBloomerang()
+{
+	++mProjectileAge;
+	if (mReturning)
+	{
+		const bool wasOutbound = mVelX >= 0;
+		mVelX = std::max(-5.0f, mVelX - 0.65f);
+		if (wasOutbound && mVelX < 0)
+			if (auto* spin = FindReanimAttachment(mAttachmentID)) spin->OverrideScale(-0.65f, 0.65f);
+	}
+	else
+		mVelX = std::clamp((mTurnX - mPosX) * 0.25f, 1.0f, 5.0f);
+	mPosX = std::min(static_cast<float>(mTurnX), mPosX + mVelX);
+	// Keep the launch height on both passes. Only the shadow follows the roof.
+	mShadowY = mBoard->GetPosYBasedOnRow(mPosX, mRow) + 67.0f;
+	if (mBoard->StageHasRoof() && mShadowY - mPosY < StraightShotGroundClearance)
+	{
+		Die();
+		return;
+	}
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY);
+	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY);
+	// After the last outbound hit, coast briefly without starting a second hit pass.
+	if (mReturning && mVelX >= 0) return;
+	auto& hits = mReturning ? mHitSetBack : mHitSetOut;
+	auto end = hits.begin() + mPassLimit;
+	auto next = std::find(hits.begin(), end, ZOMBIEID_NULL);
+	for (Zombie* z : mBoard->mZombies)
+	{
+		if (next == end) break;
+		if (z->mRow != mRow || z->mDead || (!z->IsVaseDropTarget() && z->IsDeadOrDying()) || z->mBlowingAway || z->IsTangleKelpTarget() ||
+			(!z->EffectedByDamage(mDamageRangeFlags) && !z->CanHitVaseDrop(mDamageRangeFlags))) continue;
+		const auto id = mBoard->ZombieGetID(z);
+		const auto box = z->GetZombieRect();
+		if (mPosX + 12 < box.mX || mPosX - 12 > box.mX + box.mWidth ||
+			(mApp->mRelay && mApp->mRelay->IsTransferring(id)) || std::find(hits.begin(), next, id) != next) continue;
+		*next++ = id;
+		constexpr unsigned flags = (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_AREA_OR_PIERCING);
+		const int damage = mBoard->RelayProjectileDamage(mPassDamage, this, true, z, false, flags);
+		z->TakeDamage(damage, flags, mSourcePlant, DamageTag::Normal, mSourceSeat, 0, 0, mStarLevelOverride, 0,
+			false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangHit);
+		if (ImageLib::HasExtension(ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].hit))
+		{
+			auto* hit = mApp->AddReanimation(mPosX, mPosY, mRenderOrder + 1, REANIM_BLOOMERANG_HIT);
+			hit->mLoopType = REANIM_PLAY_ONCE_FULL_LAST_FRAME;
+			hit->OverrideScale(0.5f, 0.5f);
+		}
+	}
+	if (!mReturning && (next == end || mPosX >= mTurnX))
+	{
+		mReturning = true;
+		if (mPosX >= mTurnX) mVelX = 0;
+	}
+	else if (mReturning && mPosX <= mOriginX) Die();
+}
+
 void Projectile::Update()
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
@@ -2011,6 +2088,11 @@ void Projectile::Update()
 		return;
 	}
 
+	if (mProjectileType == PROJECTILE_BLOOMERANG)
+	{
+		UpdateBloomerang();
+		return;
+	}
 	// Waves advance once per simulation tick regardless of projectile speed.
 	if (IsSporeWave())
 	{
@@ -2325,6 +2407,13 @@ void Projectile::DrawIceLance(Graphics* g)
 
 void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 {
+	if (mProjectileType == PROJECTILE_BLOOMERANG)
+	{
+		Graphics frame(*g);
+		MakeParentGraphicsFrame(&frame);
+		AttachmentDraw(mAttachmentID, &frame, false);
+		return;
+	}
 	if (mGroundPea && !IsIceLance() && thePeaSpritesLeft > 0)
 	{
 		Graphics aTrail(*g);

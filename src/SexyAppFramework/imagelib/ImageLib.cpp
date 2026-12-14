@@ -24,6 +24,7 @@
 
 #define XMD_H
 
+#include "graphics/MemoryImage.h"
 #include "Common.h"
 #include "FileSystem.h"
 #include "ImageLib.h"
@@ -36,6 +37,7 @@
 #include <string_view>
 #include "paklib/PakInterface.h"
 #include <SDL3/SDL_system.h>
+#include <SDL3/SDL_filesystem.h>
 #include <algorithm>
 #include <climits>
 #include <mutex>
@@ -1299,7 +1301,9 @@ using HdDirectoryIndex = std::unordered_map<std::string, std::filesystem::path, 
 
 FilePtr gHdPakFile(nullptr, &fclose);
 std::mutex gHdPakMutex;
-HdPakIndex gHdPakIndex;
+HdPakIndex gHdPakIndex, gExtIndex;
+FilePtr gExtFile(nullptr, &fclose);
+std::unordered_map<std::string, std::unique_ptr<Sexy::MemoryImage>> gExtImages;
 HdDirectoryIndex gHdDirectoryIndex;
 
 bool ReadPakBytes(FILE* theFile, void* theData, size_t theSize)
@@ -1311,19 +1315,25 @@ bool ReadPakBytes(FILE* theFile, void* theData, size_t theSize)
 	return true;
 }
 
-bool IndexHdPak(const std::filesystem::path& thePak)
+bool IndexHdPak(const std::filesystem::path& thePak, FilePtr& file, HdPakIndex& index)
 {
 	FilePtr aFile(Sexy::OpenDiskFile(thePak, "rb"), &fclose);
 	if (!aFile || fseek(aFile.get(), 0, SEEK_END) != 0)
 		return false;
 	const long aSize = ftell(aFile.get());
 	if (aSize < 9 || aSize > INT_MAX || fseek(aFile.get(), 0, SEEK_SET) != 0)
+	{
+		Sexy::LogErrorLn("[HD] invalid pak size: {}", Sexy::PathToU8(thePak));
 		return false;
+	}
 
 	uint32_t aHeader[2]{};
 	if (!ReadPakBytes(aFile.get(), aHeader, sizeof(aHeader)) ||
 		Sexy::FromLE32(aHeader[0]) != 0xBAC04AC0 || aHeader[1] != 0)
+	{
+		Sexy::LogErrorLn("[HD] invalid pak header: {}", Sexy::PathToU8(thePak));
 		return false;
+	}
 
 	HdPakIndex anIndex;
 	long aPayloadSize = 0;
@@ -1331,7 +1341,10 @@ bool IndexHdPak(const std::filesystem::path& thePak)
 	{
 		uint8_t aFlags, aNameSize;
 		if (!ReadPakBytes(aFile.get(), &aFlags, 1))
+		{
+			Sexy::LogErrorLn("[HD] truncated pak index: {}", Sexy::PathToU8(thePak));
 			return false;
+		}
 		if (aFlags & 0x80)
 			break;
 		char aName[255];
@@ -1341,25 +1354,37 @@ bool IndexHdPak(const std::filesystem::path& thePak)
 			!ReadPakBytes(aFile.get(), aName, aNameSize) ||
 			!ReadPakBytes(aFile.get(), &anEntrySize, sizeof(anEntrySize)) ||
 			!ReadPakBytes(aFile.get(), &aTimestamp, sizeof(aTimestamp)))
+		{
+			Sexy::LogErrorLn("[HD] malformed pak entry: {}", Sexy::PathToU8(thePak));
 			return false;
+		}
 		anEntrySize = Sexy::FromLE32(anEntrySize);
 		if (anEntrySize > static_cast<unsigned long>(aSize - aPayloadSize) || anIndex.size() >= 65536)
+		{
+			Sexy::LogErrorLn("[HD] invalid pak entry size: {}", Sexy::PathToU8(thePak));
 			return false;
+		}
 		const auto aPath = Sexy::CanonicalizePath(std::string_view(aName, aNameSize));
-		if (!Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
+		if ((&index == &gExtIndex && !aPath.starts_with("ext_plants/")) || !Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
 			!anIndex.try_emplace(aPath, HdEntry{aPayloadSize, anEntrySize}).second)
+		{
+			Sexy::LogErrorLn("[HD] rejected pak entry '{}' in {}", aPath, Sexy::PathToU8(thePak));
 			return false;
+		}
 		aPayloadSize += anEntrySize;
 	}
 
 	const long anIndexEnd = ftell(aFile.get());
 	if (anIndex.empty() || anIndexEnd < 0 || aPayloadSize != aSize - anIndexEnd)
+	{
+		Sexy::LogErrorLn("[HD] pak payload size mismatch: {}", Sexy::PathToU8(thePak));
 		return false;
+	}
 	for (auto& [aPath, anEntry] : anIndex)
 		anEntry.mOffset += anIndexEnd;
-	gHdPakFile = std::move(aFile);
-	gHdPakIndex = std::move(anIndex);
-	Sexy::LogInfoLn("[HD] override pak found: {}, indexed {} files", Sexy::PathToU8(thePak), gHdPakIndex.size());
+	file = std::move(aFile);
+	index = std::move(anIndex);
+	Sexy::LogInfoLn("[HD] override pak found: {}, indexed {} files", Sexy::PathToU8(thePak), index.size());
 	return true;
 }
 
@@ -1388,7 +1413,7 @@ void IndexHdDirectory(const std::filesystem::path& theDir, std::string_view theP
 }
 
 std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, const HdEntry* theEntry,
-	std::string_view theExt, int theWidth, int theHeight)
+	std::string_view theExt, int theWidth, int theHeight, FILE* archive = nullptr)
 {
 	const auto aLoader = std::ranges::find_if(kImageExts,
 		[theExt](const ImageExtEntry& theItem) { return EqualsIgnoreCase(theExt, theItem.first); });
@@ -1403,8 +1428,8 @@ std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, c
 		aBytes.resize(theEntry->mSize);
 		// Keep the startup archive open even when Android replaces its directory entry.
 		std::scoped_lock aLock(gHdPakMutex);
-		if (fseek(gHdPakFile.get(), theEntry->mOffset, SEEK_SET) != 0 ||
-			!ReadPakBytes(gHdPakFile.get(), aBytes.data(), aBytes.size()))
+		if (fseek(archive, theEntry->mOffset, SEEK_SET) != 0 ||
+			!ReadPakBytes(archive, aBytes.data(), aBytes.size()))
 			return nullptr;
 	}
 	else
@@ -1430,7 +1455,7 @@ std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, c
 
 bool HasHdEntry(const std::string& thePath)
 {
-	return !thePath.empty() && (gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
+	return !thePath.empty() && (gExtIndex.contains(thePath) || gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
 }
 
 std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, int theHeight, bool theUsePak)
@@ -1441,8 +1466,14 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 	const std::string_view anExt = std::string_view(thePath).substr(aDot);
 	if (theUsePak)
 	{
+		if (const auto entry = gExtIndex.find(thePath); entry != gExtIndex.end())
+		{
+			auto image = DecodeHdEntry({}, &entry->second, anExt, theWidth, theHeight, gExtFile.get());
+			if (!image) Sexy::LogErrorLn("[ext_plants] Texture decode failed: {}", thePath);
+			return image;
+		}
 		if (const auto anEntry = gHdPakIndex.find(thePath); anEntry != gHdPakIndex.end())
-			return DecodeHdEntry({}, &anEntry->second, anExt, theWidth, theHeight);
+			return DecodeHdEntry({}, &anEntry->second, anExt, theWidth, theHeight, gHdPakFile.get());
 	}
 	else if (const auto anEntry = gHdDirectoryIndex.find(thePath); anEntry != gHdDirectoryIndex.end())
 		return DecodeHdEntry(anEntry->second, nullptr, anExt, theWidth, theHeight);
@@ -1450,13 +1481,60 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 }
 }
 
+bool ImageLib::HasExtension(const std::string& path)
+{
+	return path.starts_with("ext_plants/") && gExtIndex.contains(path);
+}
+
+std::string ImageLib::ReadExtension(const std::string& path, size_t prefix, size_t maxBytes)
+{
+	if (!HasExtension(path)) return {};
+	const auto& entry = gExtIndex.at(path);
+	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
+	std::string bytes(prefix ? prefix : entry.mSize, 0);
+	std::scoped_lock lock(gHdPakMutex);
+	if (fseek(gExtFile.get(), entry.mOffset, SEEK_SET) || !ReadPakBytes(gExtFile.get(), bytes.data(), bytes.size()))
+		return {};
+	return bytes;
+}
+
+Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
+{
+	// Keep only a logical image descriptor. GL reads the 2x payload on upload.
+	if (auto it = gExtImages.find(path); it != gExtImages.end()) return it->second.get();
+	const auto header = ReadExtension(path, 24);
+	if (header.size() != 24 || header.substr(1, 3) != "PNG")
+	{
+		Sexy::LogErrorLn("[ext_plants] Missing or invalid PNG: {}", path);
+		return nullptr;
+	}
+	auto dimension = [&](int n) {
+		auto p = reinterpret_cast<const unsigned char*>(header.data() + n);
+		return p[0] || p[1] ? 0 : p[2] * 256 + p[3];
+	};
+	const int w = dimension(16), h = dimension(20);
+	if (!w || !h || w > 4096 || h > 4096 || (w | h) & 1)
+	{
+		Sexy::LogErrorLn("[ext_plants] Invalid 2x dimensions for {}: {}x{}", path, w, h);
+		return nullptr;
+	}
+	auto image = std::make_unique<Sexy::MemoryImage>();
+	image->mWidth = w / 2;
+	image->mHeight = h / 2;
+	image->mHasAlpha = image->mHasTrans = true;
+	image->mTextureSource.mRgbPath = path;
+	return (gExtImages[path] = std::move(image)).get();
+}
+
+void ImageLib::ClearExtensionImages() { gExtImages.clear(); }
+
 bool ImageLib::InitHdOverrides(bool theEnabled)
 {
 	gHdPakFile.reset();
 	gHdPakIndex.clear();
 	gHdDirectoryIndex.clear();
-	if (!theEnabled)
-		return false;
+	gExtIndex.clear();
+	gExtFile.reset();
 
 	std::vector<std::filesystem::path> aRoots{Sexy::PathFromU8(Sexy::GetResourceFolder())};
 #if defined(__ANDROID__) && !defined(__TERMUX__)
@@ -1475,10 +1553,21 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 		const auto& aRoot = aRoots[i];
 		if (aRoot.empty() || std::find(aRoots.begin(), aRoots.begin() + i, aRoot) != aRoots.begin() + i)
 			continue;
+		if (!gExtFile)
+			IndexHdPak(aRoot / "ext_plants.pak", gExtFile, gExtIndex);
+		if (!theEnabled) continue;
 		if (!gHdPakFile)
-			IndexHdPak(aRoot / "hd.pak");
+			IndexHdPak(aRoot / "hd.pak", gHdPakFile, gHdPakIndex);
 		IndexHdDirectory(aRoot / "hd_override");
 	}
+#ifdef _WIN32
+	if (!gExtFile)
+		if (const auto* base = SDL_GetBasePath())
+			IndexHdPak(Sexy::PathFromU8(base) / "ext_plants.pak", gExtFile, gExtIndex);
+#endif
+	if (!gExtFile)
+		Sexy::LogInfoLn("[ext_plants] ext_plants.pak not found in resource/base roots");
+	if (!theEnabled) return false;
 	// The generated Chinese font sheets are fallback assets, not an external HD pack.
 	const bool aHasHdPack = gHdPakFile || !gHdDirectoryIndex.empty();
 	for (size_t i = 0; i < aRoots.size(); ++i)

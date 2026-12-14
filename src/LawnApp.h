@@ -23,6 +23,7 @@
 #define __LAWNAPP_H__
 
 #include "ConstEnums.h"
+#include "Lawn/System/ExtensionAudio.h"
 #include "Lawn/System/PlantStars.h"
 #include "Lawn/System/RelayPerks.h"
 #include "Lawn/System/AugmentTest.h"
@@ -215,8 +216,14 @@ private:
 	bool							mRelayMowersGranted = false;
 	int								mSpectatorAudioSeat = 0;
 	uint64_t                        mCoopFinishAudioMatch = 0;
-	std::vector<Sexy::SoundInstance*>	mRelayBattleSamples;
-	std::array<Sexy::SoundInstance*, 32> mSpectatorBattleSamples{};
+	struct BattleVoice
+	{
+		Sexy::SoundInstance* sample = nullptr;
+		ExtensionAudio::Slot slot = ExtensionAudio::Slot::Count;
+	};
+	std::vector<BattleVoice> mRelayBattleSamples;
+	std::array<BattleVoice, 32> mSpectatorBattleSamples{};
+	ExtensionAudio::Cooldowns mLocalAudioUntil{}, mRemoteAudioUntil{};
 	size_t mNextSpectatorBattleSample = 0;
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
@@ -401,8 +408,11 @@ public:
 	void							PlayFoleyPitch(FoleyType theFoleyType, float thePitch);
 	void							PlaySample(intptr_t theSoundNum) override;
 	void							SyncSpectatorAudio(int theSeat, bool thePlaying);
-	void							PlayRelayBattleSample(intptr_t theSample);
-	void							PlaySpectatorBattleSample(intptr_t theSample);
+	void PlayExtensionAudio(ExtensionAudio::Slot slot);
+	void PlayReceivedAudio(uint32_t sequence, uint8_t code);
+	void PlayBattleVoice(intptr_t sample, bool remote, uint8_t code = 0);
+	void PlayRelayBattleSample(intptr_t sample) { PlayBattleVoice(sample, false); }
+	void PlaySpectatorBattleSample(intptr_t sample) { PlayBattleVoice(sample, true); }
 	void							StopSpectatorBattleSamples();
 	bool							RouteRelayBattleFoley(FoleyType theType);
 	void							FastLoad(GameMode theGameMode);

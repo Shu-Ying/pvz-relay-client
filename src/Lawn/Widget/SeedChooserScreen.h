@@ -167,6 +167,8 @@ public:
 	Board*                  mBoard;
 	int                     mNumSeedsToChoose;
 	int                     mSeedChooserAge;
+	bool                    mExtensionPage = false;
+	bool                    mWatchExtensionPage = false;
 	int                     mSeedsInFlight;
 	int                     mSeedsInBank;
 	std::unique_ptr<ToolTipWidget> mToolTip;
@@ -200,6 +202,9 @@ public:
 	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
 	static void             DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, int width, int height, int mouseX, int mouseY,
 		int localVote = -1, uint64_t confirmUntil = 0);
+	bool                    HasExtensionPage() const;
+	static Sexy::Rect       PageButton(int offset) { return Sexy::Rect(offset + 318, 84, 125, 34); }
+	static void             DrawPageButton(LawnApp& app, Sexy::Graphics* g, int offset, bool extension);
 	static void             DrawSeedChooserBackground(Graphics* g, bool theHasImitater);
 	static void             DrawTransmutationCards(Graphics* g, LawnApp& app, int width,
 		const RelayPerkDefinition& selected, RelayPerkQuality quality,
