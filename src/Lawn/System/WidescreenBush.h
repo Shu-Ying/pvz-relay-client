@@ -24,8 +24,6 @@ namespace WidescreenBush
 inline constexpr float kBaseScale = 600.0f / 720.0f;
 inline constexpr float kColumn9RightX = static_cast<float>(LAWN_XMIN + 9 * LAWN_TILE_WIDTH); // 760.0f
 inline constexpr float kBushLeftX = kColumn9RightX + 20.0f;                                   // 780.0f
-inline constexpr float kCoverLogicalW = 483.0f * kBaseScale; // 402.5 -> ~403px
-inline constexpr float kCoverLogicalH = 691.0f * kBaseScale; // 575.8 -> ~576px
 inline constexpr float kBaseLogicalW = 329.0f * kBaseScale;  // 274.2px
 inline constexpr float kBaseLogicalH = 210.0f * kBaseScale;  // 175.0px
 inline constexpr float kLeafLogicalW = 24.0f * kBaseScale;   // 20.0px
@@ -497,20 +495,20 @@ public:
 			draw.SetColor(Sexy::Color(tint.mRed, tint.mGreen, tint.mBlue, (tint.mAlpha * globalAlpha) / 255));
 		}
 
-		// 1. Static background bush cover wall (overlapping horizontally-flipped, vertically-staggered tiles).
+		// 1. Static background bush cover wall (overlapping horizontally-flipped tiles anchored at y=0).
 		// Note: bush_base / nbush_base is intentionally not drawn over bush_cover to prevent a flat green band.
 		if (cover)
 		{
+			const float coverW = static_cast<float>(cover->GetWidth()) * kBaseScale;
+			const float coverH = static_cast<float>(cover->GetHeight()) * kBaseScale;
 			float leftX = kBushLeftX + kCoverStartOffsetX + mProfile.wallOffsetX;
 			int tileIdx = 0;
-			const float baseCenterY = static_cast<float>(BOARD_HEIGHT) * 0.5f;
+			const float centerY = coverH * 0.5f;
 			while (leftX < viewportRightX + 40.0f)
 			{
 				const bool flip = (tileIdx % 2) == 1;
-				const float yOffset = flip ? 16.0f : -12.0f; // 28px vertical stagger covers full 0..600 height
-				const float centerX = leftX + kCoverLogicalW * 0.5f;
-				const float centerY = baseCenterY + yOffset;
-				DrawLogicalSprite(&draw, cover, centerX, centerY, kCoverLogicalW, kCoverLogicalH, 0.0f, flip, 1.0f);
+				const float centerX = leftX + coverW * 0.5f;
+				DrawLogicalSprite(&draw, cover, centerX, centerY, coverW, coverH, 0.0f, flip, 1.0f);
 				leftX += kCoverTileStepX;
 				++tileIdx;
 			}
