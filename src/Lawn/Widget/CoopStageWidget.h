@@ -77,8 +77,10 @@ private:
 	bool DrawButterCursor(RelayCoop::Phase phase) const;
 	bool ShowTransmutation(uint64_t now, RelayCoop::Phase phase) const;
 	bool ShowEnemyHexVote(RelayCoop::Phase phase) const;
+	void TrySwipeCollectCoin(int x, int y);
 
 	LawnApp* mApp = nullptr;
+	RelayCoopFrame::SwipeCollectLimiter mSwipeLimiter;
 	RelayCoop::CursorState mCursor;
 	uint32_t mDropCardId = 0;
 	SeedType mDropCardSeed = SEED_NONE;

@@ -117,6 +117,7 @@ public:
 
 	virtual void			Clear();
 	virtual void			SetBits(uint32_t* theBits, int theWidth, int theHeight, bool commitBits = true);
+	void					AdoptBits(std::unique_ptr<uint32_t[]>&& theBits, int theWidth, int theHeight, bool commitBits = true);
 	virtual void			Create(int theWidth, int theHeight);
 	virtual uint32_t*		GetBits();
 

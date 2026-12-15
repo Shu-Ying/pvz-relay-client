@@ -322,7 +322,8 @@ public:
 	template <typename TEnum>
 	void SyncEnum(TEnum& theEnum)
 	{
-		int32_t aValue = static_cast<int32_t>(theEnum);
+		static_assert(std::is_enum_v<TEnum> && sizeof(TEnum) == sizeof(int32_t));
+		int32_t aValue = mReading ? 0 : static_cast<int32_t>(theEnum);
 		SyncInt32(aValue);
 		if (mReading)
 			theEnum = static_cast<TEnum>(aValue);
@@ -474,8 +475,8 @@ static void SyncImagePortable(PortableSaveContext& theContext, Image*& theImage)
 {
 	if (theContext.mReading)
 	{
-		ResourceId aResID;
-		theContext.SyncInt32(reinterpret_cast<int32_t&>(aResID));
+		ResourceId aResID = Sexy::ResourceId::RESOURCE_ID_MAX;
+		theContext.SyncEnum(aResID);
 		if (aResID == Sexy::ResourceId::RESOURCE_ID_MAX)
 		{
 			theImage = nullptr;
@@ -496,7 +497,7 @@ static void SyncImagePortable(PortableSaveContext& theContext, Image*& theImage)
 		{
 			aResID = Sexy::ResourceId::RESOURCE_ID_MAX;
 		}
-		theContext.SyncInt32(reinterpret_cast<int32_t&>(aResID));
+		theContext.SyncEnum(aResID);
 	}
 }
 
@@ -1196,7 +1197,7 @@ static void SyncReanimTrackInstancePortable(PortableSaveContext& theContext, Rea
 	theContext.SyncFloat(theTrackInstance.mShakeOverride);
 	theContext.SyncFloat(theTrackInstance.mShakeX);
 	theContext.SyncFloat(theTrackInstance.mShakeY);
-	theContext.SyncInt32(reinterpret_cast<int32_t&>(theTrackInstance.mAttachmentID));
+	theContext.SyncEnum(theTrackInstance.mAttachmentID);
 	SyncImagePortable(theContext, theTrackInstance.mImageOverride);
 	theContext.SyncInt32(theTrackInstance.mRenderGroup);
 	SyncColorPortable(theContext, theTrackInstance.mTrackColor);
@@ -1280,9 +1281,7 @@ static void SyncReanimationPortable(Board* theBoard, Reanimation* theReanimation
 		}
 		if (aUseTemp)
 		{
-			std::vector<ReanimatorTrackInstance> aTemp;
-			aTemp.resize(aCount);
-			memset(aTemp.data(), 0, sizeof(ReanimatorTrackInstance) * aCount);
+			std::vector<ReanimatorTrackInstance> aTemp(aCount);
 			for (int aTrackIndex = 0; aTrackIndex < aCount; aTrackIndex++)
 			{
 				SyncReanimTrackInstancePortable(theContext, aTemp[aTrackIndex]);
@@ -1310,7 +1309,7 @@ static void SyncParticlePortable(PvzpParticle* theParticle, PortableSaveContext&
 	theContext.SyncInt32(theParticle->mImageFrame);
 	theContext.SyncFloat(theParticle->mSpinPosition);
 	theContext.SyncFloat(theParticle->mSpinVelocity);
-	theContext.SyncInt32(reinterpret_cast<int32_t&>(theParticle->mCrossFadeParticleID));
+	theContext.SyncEnum(theParticle->mCrossFadeParticleID);
 	theContext.SyncInt32(theParticle->mCrossFadeDuration);
 	for (int i = 0; i < ParticleTracks::NUM_PARTICLE_TRACKS; i++)
 		theContext.SyncFloat(theParticle->mParticleInterp[i]);
@@ -1350,7 +1349,7 @@ static void SyncParticleEmitterPortable(PvzpParticleSystem* theParticleSystem, P
 	theContext.SyncBool(theParticleEmitter->mDead);
 	theContext.SyncBool(theParticleEmitter->mExtraAdditiveDrawOverride);
 	theContext.SyncFloat(theParticleEmitter->mScaleOverride);
-	theContext.SyncInt32(reinterpret_cast<int32_t&>(theParticleEmitter->mCrossFadeEmitterID));
+	theContext.SyncEnum(theParticleEmitter->mCrossFadeEmitterID);
 	theContext.SyncInt32(theParticleEmitter->mEmitterCrossFadeCountDown);
 	theContext.SyncInt32(theParticleEmitter->mFrameOverride);
 	for (int i = 0; i < ParticleSystemTracks::NUM_SYSTEM_TRACKS; i++)
@@ -4095,7 +4094,7 @@ public:
 	void			SyncUInt32(uint32_t& theUInt32);
 	inline void		SyncInt(int& theInt)
 	{
-		int32_t aValue = theInt;
+		int32_t aValue = mReading ? 0 : theInt;
 		SyncInt32(aValue);
 		if (mReading)
 			theInt = aValue;
@@ -4183,7 +4182,7 @@ void SaveGameContext::SyncReanimationDef(ReanimatorDefinition*& theDefinition)
 {
 	if (mReading)
 	{
-		int aReanimType;
+		int aReanimType = 0;
 		SyncInt(aReanimType);
 		if (aReanimType == static_cast<int>(ReanimationType::REANIM_NONE))
 		{
@@ -4219,7 +4218,7 @@ void SaveGameContext::SyncParticleDef(PvzpParticleDefinition*& theDefinition)
 {
 	if (mReading)
 	{
-		int aParticleType;
+		int aParticleType = 0;
 		SyncInt(aParticleType);
 		if (aParticleType == static_cast<int>(ParticleEffect::PARTICLE_NONE))
 		{
@@ -4254,7 +4253,7 @@ void SaveGameContext::SyncTrailDef(TrailDefinition*& theDefinition)
 {
 	if (mReading)
 	{
-		int aTrailType;
+		int aTrailType = 0;
 		SyncInt(aTrailType);
 		if (aTrailType == TrailType::TRAIL_NONE)
 		{
@@ -4289,15 +4288,15 @@ void SaveGameContext::SyncImage(Image*& theImage)
 {
 	if (mReading)
 	{
-		ResourceId aResID;
-		SyncInt((int&)aResID);
-		if (aResID == Sexy::ResourceId::RESOURCE_ID_MAX)
+		int aResID = 0;
+		SyncInt(aResID);
+		if (aResID == static_cast<int>(Sexy::ResourceId::RESOURCE_ID_MAX))
 		{
 			theImage = nullptr;
 		}
 		else
 		{
-			theImage = GetImageById(aResID);
+			theImage = GetImageById(static_cast<ResourceId>(aResID));
 		}
 	}
 	else
@@ -4311,7 +4310,8 @@ void SaveGameContext::SyncImage(Image*& theImage)
 		{
 			aResID = Sexy::ResourceId::RESOURCE_ID_MAX;
 		}
-		SyncInt((int&)aResID);
+		int aResIDValue = static_cast<int>(aResID);
+		SyncInt(aResIDValue);
 	}
 }
 
@@ -4329,11 +4329,11 @@ static void SyncDataIDList(PvzpList<uint32_t>* theDataIDList, SaveGameContext& t
 				theDataIDList->SetAllocator(theAllocator);
 			}
 
-			int aCount;
+			int aCount = 0;
 			theContext.SyncInt(aCount);
 			for (int i = 0; i < aCount; i++)
 			{
-				uint32_t aDataID;
+				uint32_t aDataID = 0;
 				theContext.SyncBytes(&aDataID, sizeof(aDataID));
 				theDataIDList->AddTail(aDataID);
 			}

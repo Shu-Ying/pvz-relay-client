@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 #include <unordered_map>
 
@@ -367,5 +368,54 @@ public:
 private:
 	uint64_t mEpoch = 0;
 	uint32_t mLastEventId = 0;
+};
+
+class SwipeCollectLimiter
+{
+public:
+	static constexpr uint64_t DefaultDedupTtlMs = 400;
+	static constexpr uint64_t DefaultSendIntervalMs = 50;
+
+	void Reset()
+	{
+		mRecentIds.clear();
+		mNextSendAtMs = 0;
+	}
+
+	bool TryAcquire(
+		uint64_t coinId,
+		uint64_t nowMs,
+		uint64_t dedupTtlMs = DefaultDedupTtlMs,
+		uint64_t sendIntervalMs = DefaultSendIntervalMs)
+	{
+		if (coinId == 0)
+			return false;
+		Prune(nowMs, dedupTtlMs);
+		if (nowMs < mNextSendAtMs)
+			return false;
+		const auto it = mRecentIds.find(coinId);
+		if (it != mRecentIds.end() && nowMs >= it->second && (nowMs - it->second) < dedupTtlMs)
+			return false;
+		mRecentIds[coinId] = nowMs;
+		mNextSendAtMs = nowMs + sendIntervalMs;
+		return true;
+	}
+
+	size_t ActiveCount() const { return mRecentIds.size(); }
+
+private:
+	void Prune(uint64_t nowMs, uint64_t dedupTtlMs)
+	{
+		for (auto it = mRecentIds.begin(); it != mRecentIds.end();)
+		{
+			if (nowMs >= it->second && (nowMs - it->second) >= dedupTtlMs)
+				it = mRecentIds.erase(it);
+			else
+				++it;
+		}
+	}
+
+	std::unordered_map<uint64_t, uint64_t> mRecentIds;
+	uint64_t mNextSendAtMs = 0;
 };
 } // namespace RelayCoopFrame

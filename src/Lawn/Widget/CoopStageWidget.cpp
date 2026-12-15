@@ -281,6 +281,7 @@ void CoopStageWidget::Update()
 		mMatchCache.Clear();
 		mHugeWaveWarning.reset();
 		mPendingGhosts.clear();
+		mSwipeLimiter.Reset();
 		ClearSelection();
 		mApp->SetCursor(CURSOR_POINTER);
 		while (relay.TakeCoopInputReceipt()) {} // Discard old battle feedback, never replay it on return.
@@ -310,6 +311,7 @@ void CoopStageWidget::Update()
 		CancelTrackDrag();
 	if (phase != RelayCoop::Phase::Playing || room.finish != RelayClient::FinishKind::None || !HasFreshBattleFrame())
 	{
+		mSwipeLimiter.Reset();
 		mPlantStatus.selected = 0;
 		mPlantStatus.selectedCol = -1;
 		mPlantStatus.selectedRow = -1;
@@ -338,6 +340,7 @@ void CoopStageWidget::Update()
 	const auto now = SDL_GetTicks();
 	if (room.match != mTransmutationMatch)
 	{
+		mSwipeLimiter.Reset();
 		mRefreshSequence = 0;
 		mTransmutationMatch = room.match;
 		mTransmutationRound = 0;
@@ -589,7 +592,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		CoopHudView::DualHudDrawContext ctx;
 		if (phase == RelayCoop::Phase::Playing)
 			ctx.localRole = RelayCoop::Role::P2;
-		ctx.p1Cursor = relay.CoopPeerCursor();
+		ctx.p1Cursor = mApp->mClientSettings.mShowCoopPartnerCursor ? relay.CoopPeerCursor() : std::nullopt;
 		ctx.superGlove = hud->superGloveReady;
 		ctx.p2Cursor = mCursor;
 		ctx.p2Cursor->slotId = 255; // The local held plant is drawn over the controls.
@@ -862,12 +865,62 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 		false, ObserverLeaveRect.Contains(mMouseX, mMouseY), mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
 }
 
+void CoopStageWidget::TrySwipeCollectCoin(int x, int y)
+{
+	if (!mApp || !mApp->mRelay || !mApp->mClientSettings.mSwipeCollectCoins)
+		return;
+	auto& relay = *mApp->mRelay;
+	const auto& room = relay.GetRoom();
+	if (room.observerSeat || relay.SpectatorTarget() ||
+		relay.CoopPhase() != RelayCoop::Phase::Playing ||
+		relay.CoopPause().paused ||
+		mApp->GetDialogCount() != 0 ||
+		mMenuOpen || mRelayAugmentPage >= 0 || mTrackDrag >= 0 || mAimingCannonId != 0 ||
+		y < 85 || !mLastCurrFrame)
+		return;
+	if (Chat::IsOpen() || Chat::Captured(false) || Chat::Hit(*mApp, x, y))
+		return;
+
+	const RelayCoopFrame::HotspotEntry* best = nullptr;
+	int64_t bestDistSq = INT64_MAX;
+	for (const auto& h : mLastCurrFrame->hotspots)
+	{
+		if (static_cast<RelayCoop::InputAction>(h.action) != RelayCoop::InputAction::PickUp)
+			continue;
+		const int64_t limit = static_cast<int64_t>(h.radius) + 10;
+		const int64_t dx = static_cast<int64_t>(x) - h.x;
+		const int64_t dy = static_cast<int64_t>(y) - h.y;
+		const int64_t d2 = dx * dx + dy * dy;
+		if (d2 <= limit * limit && d2 < bestDistSq)
+		{
+			bestDistSq = d2;
+			best = &h;
+		}
+	}
+	if (!best)
+		return;
+
+	const uint64_t now = SDL_GetTicks();
+	if (!mSwipeLimiter.TryAcquire(best->stableId, now))
+		return;
+
+	std::string payload(1, static_cast<char>(RelayCoop::InputAction::PickUp));
+	RelayCoop::AppendLE(payload, static_cast<uint32_t>(best->stableId));
+	RelayCoop::AppendLE(payload, mLastCurrFrame->frameSeq);
+	RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(x, 0, BOARD_WIDTH)));
+	RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(y, 0, BOARD_HEIGHT)));
+	relay.SendCoopInput(payload);
+}
+
 void CoopStageWidget::MouseMove(int x, int y)
 {
 	mMouseX = x;
 	mMouseY = y;
 	if (!mApp || !mApp->mRelay || mApp->mRelay->GetRoom().observerSeat)
 		return;
+#ifndef __ANDROID__
+	TrySwipeCollectCoin(x, y);
+#endif
 	const auto phase = mApp->mRelay->CoopPhase().value_or(RelayCoop::Phase::Loading);
 	const auto& room = mApp->mRelay->GetRoom();
 	const auto [hasPool, hasRoof] = GetCoopGridTerrain(room, mApp->mRelay->CoopHud(), mLastCurrFrame.get());
@@ -895,6 +948,7 @@ void CoopStageWidget::MouseDrag(int x, int y)
 {
 	if (Chat::Captured(false)) return;
 	MouseMove(x, y);
+	TrySwipeCollectCoin(x, y);
 }
 
 void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)

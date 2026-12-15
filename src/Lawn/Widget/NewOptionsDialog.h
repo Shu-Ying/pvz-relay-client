@@ -56,6 +56,7 @@ protected:
 		NewOptionsDialog_HardwareAcceleration,
 		NewOptionsDialog_Sharpen,
 		NewOptionsDialog_HideForSpectating,
+		NewOptionsDialog_MoreSettings,
 		NewOptionsDialog_Shortcuts,
 	};
 #ifdef SEXY_DESKTOP_DISPLAY_MODES
@@ -77,6 +78,7 @@ public:
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;
 	std::unique_ptr<LawnStoneButton>	mHideForSpectatingButton;
+	std::unique_ptr<LawnStoneButton>	mMoreSettingsButton;
 	std::unique_ptr<LawnStoneButton>	mShortcutsButton;
 	std::unique_ptr<NewLawnButton>		mBackToGameButton;
 	bool								mFromGameSelector;

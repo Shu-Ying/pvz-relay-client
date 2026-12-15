@@ -1090,6 +1090,22 @@ void MemoryImage::SetBits(uint32_t* theBits, int theWidth, int theHeight, bool c
 	}
 }
 
+void MemoryImage::AdoptBits(std::unique_ptr<uint32_t[]>&& theBits, int theWidth, int theHeight, bool commitBits)
+{
+	mColorIndices.reset();
+	mColorTable.reset();
+
+	mBits = std::move(theBits);
+	mWidth = theWidth;
+	mHeight = theHeight;
+	if (mBits != nullptr)
+		mBits[static_cast<size_t>(mWidth) * mHeight] = MEMORYCHECK_ID;
+
+	BitsChanged();
+	if (commitBits)
+		CommitBits();
+}
+
 void MemoryImage::Create(int theWidth, int theHeight)
 {
 	mBits.reset();
@@ -1155,7 +1171,7 @@ uint32_t* MemoryImage::GetBits()
 		{
 			std::unique_ptr<ImageLib::Image> aLoadedImage;
 			if (!mFilePath.empty())
-				aLoadedImage.reset(ImageLib::GetImage(mFilePath, true));
+				aLoadedImage.reset(ImageLib::GetImage(mFilePath, true, mTextureSource.mAlphaColor));
 
 			if (aLoadedImage != nullptr && aLoadedImage->GetWidth() == mWidth && aLoadedImage->GetHeight() == mHeight)
 				memcpy(mBits.get(), aLoadedImage->GetBits(), aSize*sizeof(uint32_t));

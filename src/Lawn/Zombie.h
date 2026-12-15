@@ -605,6 +605,7 @@ public:
 	BobsledDrawInfo                 GetBobsledDrawInfo(const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
+	void                            PlayCharredAnimation();
 	void                            BobsledBurn(SeedType theSource = SEED_NONE);
 	bool                            IsBobsledTeamWithSled();
 	bool                            CanBeFrozen();

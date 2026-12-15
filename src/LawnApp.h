@@ -88,6 +88,11 @@ struct ClientSettings
 	bool mAlwaysShowFullHpBars = false;
 	bool mEnableWidescreenBush = true;
 	bool mShowPlantStatusHints = true;
+	bool mShowElementAndTooltip = true;
+	bool mSwipeCollectCoins = true;
+	bool mReduceHighWaveEffects = false;
+	bool mShowCoopPartnerCursor = true;
+	bool mShowInGameChat = true;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;
 
@@ -97,6 +102,7 @@ struct ClientSettings
 	static bool CanBindShortcutKey(KeyCode theKey, bool theAllowSpace = false);
 	bool SaveShortcuts();
 	bool SaveSharpenMode(SharpenMode theMode);
+	bool SaveDisplayOptions();
 };
 
 class LevelStats

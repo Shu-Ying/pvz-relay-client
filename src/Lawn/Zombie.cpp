@@ -9864,6 +9864,89 @@ void Zombie::BobsledDie()
 	}
 }
 
+void Zombie::PlayCharredAnimation()
+{
+	ReanimationType aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED;
+	float aCharredPosX = mPosX + 22.0f;
+	float aCharredPosY = mPosY - 10.0f;
+	if (mZombieType == ZombieType::ZOMBIE_BALLOON)
+	{
+		aCharredPosY += 31.0f;
+	}
+	if (mZombieType == ZombieType::ZOMBIE_IMP)
+	{
+		aCharredPosX -= 6.0f;
+		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_IMP;
+	}
+	if (mZombieType == ZombieType::ZOMBIE_DIGGER)
+	{
+		if (IsWalkingBackwards())
+		{
+			aCharredPosX += 14.0f;
+		}
+		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_DIGGER;
+	}
+	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI)
+	{
+		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_ZAMBONI;
+		aCharredPosX += 61.0f;
+		aCharredPosY -= 16.0f;
+	}
+	if (mZombieType == ZombieType::ZOMBIE_CATAPULT)
+	{
+		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_CATAPULT;
+		aCharredPosX -= 36.0f;
+		aCharredPosY -= 20.0f;
+	}
+	if (mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
+	{
+		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_GARGANTUAR;
+		aCharredPosX -= 15.0f;
+		aCharredPosY -= 10.0f;
+	}
+
+	if (Reanimation* aCharredReanim = mApp->AddReanimation(aCharredPosX, aCharredPosY, mRenderOrder, aReanimType))
+	{
+		// Extra team visuals must not advance the gameplay random stream.
+		if (mZombieType != ZOMBIE_BOBSLED || !IsBobsledTeamWithSled())
+			aCharredReanim->mAnimRate *= RandRangeFloat(0.9f, 1.1f);
+		if (mZombiePhase == ZombiePhase::PHASE_DIGGER_WALKING_WITHOUT_AXE)
+		{
+			aCharredReanim->SetFramesForLayer("anim_crumble_noaxe");
+		}
+		else if (mZombieType == ZombieType::ZOMBIE_DIGGER)
+		{
+			aCharredReanim->SetFramesForLayer("anim_crumble");
+		}
+		else if ((mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR) && !mHasObject)
+		{
+			aCharredReanim->SetImageOverride("impblink", IMAGE_BLANK);
+			aCharredReanim->SetImageOverride("imphead", IMAGE_BLANK);
+		}
+
+		float aCharredScale = mScaleZombie;
+		if (mZombieType == ZombieType::ZOMBIE_DANCER || mZombieType == ZombieType::ZOMBIE_BACKUP_DANCER)
+		{
+			aCharredScale = 1.0f;
+		}
+
+		if (aCharredScale != 1.0f)
+		{
+			aCharredReanim->mOverlayMatrix.m00 = aCharredScale;
+			aCharredReanim->mOverlayMatrix.m11 = aCharredScale;
+			aCharredReanim->mOverlayMatrix.m02 += 20.0f - aCharredScale * 20.0f;
+			aCharredReanim->mOverlayMatrix.m12 += 120.0f - aCharredScale * 120.0f;
+			aCharredReanim->OverrideScale(aCharredScale, aCharredScale);
+		}
+
+		if (IsWalkingBackwards())
+		{
+			aCharredReanim->OverrideScale(-aCharredScale, aCharredScale);
+			aCharredReanim->mOverlayMatrix.m02 += 60.0f * aCharredScale;
+		}
+	}
+}
+
 void Zombie::BobsledBurn(SeedType theSource)
 {
 	if (!IsBobsledTeamWithSled())
@@ -9876,21 +9959,30 @@ void Zombie::BobsledBurn(SeedType theSource)
 	}
 	else
 	{
-		aLeaderZombie = mBoard->ZombieGet(mRelatedZombieID);
+		aLeaderZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
+		if (!aLeaderZombie)
+			return;
 	}
 
 	aLeaderZombie->ApplyBurn(1800, theSource);
 	for (int i = 0; i < NUM_BOBSLED_FOLLOWERS; i++)
 	{
-		Zombie* aFollower = mBoard->ZombieGet(aLeaderZombie->mFollowerZombieID[i]);
-		if (theSource != SEED_NONE && aFollower->mHasHead && !aFollower->IsDeadOrDying())
+		Zombie* aFollower = mBoard->ZombieTryToGet(aLeaderZombie->mFollowerZombieID[i]);
+		if (!aFollower || aFollower->IsDeadOrDying())
+			continue;
+		if (theSource != SEED_NONE && aFollower->mHasHead)
 			mBoard->ReportRelayKill(aFollower);
+		// Keep the no-loot team kill. ApplyBurn would run damage and team resolution again.
+		aFollower->PlayCharredAnimation();
 		aFollower->DieNoLoot();
 	}
 }
 
 void Zombie::BungeeDie()
 {
+	if (!mBoard)
+		return;
+
 	auto* aPayload = GetBungeePayload();
 	mBungeePayloadID = ZOMBIEID_NULL;
 	if (aPayload)
@@ -13107,83 +13199,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	}
 	else
 	{
-		ReanimationType aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED;
-		float aCharredPosX = mPosX + 22.0f;
-		float aCharredPosY = mPosY - 10.0f;
-		if (mZombieType == ZombieType::ZOMBIE_BALLOON)
-		{
-			aCharredPosY += 31.0f;
-		}
-		if (mZombieType == ZombieType::ZOMBIE_IMP)
-		{
-			aCharredPosX -= 6.0f;
-			aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_IMP;
-		}
-		if (mZombieType == ZombieType::ZOMBIE_DIGGER)
-		{
-			if (IsWalkingBackwards())
-			{
-				aCharredPosX += 14.0f;
-			}
-			aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_DIGGER;
-		}
-		if (mZombieType == ZombieType::ZOMBIE_ZAMBONI)
-		{
-			aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_ZAMBONI;
-			aCharredPosX += 61.0f;
-			aCharredPosY -= 16.0f;
-		}
-		if (mZombieType == ZombieType::ZOMBIE_CATAPULT)
-		{
-			aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_CATAPULT;
-			aCharredPosX -= 36.0f;
-			aCharredPosY -= 20.0f;
-		}
-		if (mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
-		{
-			aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_GARGANTUAR;
-			aCharredPosX -= 15.0f;
-			aCharredPosY -= 10.0f;
-		}
-
-		if (Reanimation* aCharredReanim = mApp->AddReanimation(aCharredPosX, aCharredPosY, mRenderOrder, aReanimType))
-		{
-			aCharredReanim->mAnimRate *= RandRangeFloat(0.9f, 1.1f);
-			if (mZombiePhase == ZombiePhase::PHASE_DIGGER_WALKING_WITHOUT_AXE)
-			{
-				aCharredReanim->SetFramesForLayer("anim_crumble_noaxe");
-			}
-			else if (mZombieType == ZombieType::ZOMBIE_DIGGER)
-			{
-				aCharredReanim->SetFramesForLayer("anim_crumble");
-			}
-			else if ((mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR) && !mHasObject)
-			{
-				aCharredReanim->SetImageOverride("impblink", IMAGE_BLANK);
-				aCharredReanim->SetImageOverride("imphead", IMAGE_BLANK);
-			}
-
-			float aCharredScale = mScaleZombie;
-			if (mZombieType == ZombieType::ZOMBIE_DANCER || mZombieType == ZombieType::ZOMBIE_BACKUP_DANCER)
-			{
-				aCharredScale = 1.0f;
-			}
-
-			if (aCharredScale != 1.0f)
-			{
-				aCharredReanim->mOverlayMatrix.m00 = aCharredScale;
-				aCharredReanim->mOverlayMatrix.m11 = aCharredScale;
-				aCharredReanim->mOverlayMatrix.m02 += 20.0f - aCharredScale * 20.0f;
-				aCharredReanim->mOverlayMatrix.m12 += 120.0f - aCharredScale * 120.0f;
-				aCharredReanim->OverrideScale(aCharredScale, aCharredScale);
-			}
-
-			if (IsWalkingBackwards())
-			{
-				aCharredReanim->OverrideScale(-aCharredScale, aCharredScale);
-				aCharredReanim->mOverlayMatrix.m02 += 60.0f * aCharredScale;
-			}
-		}
+		PlayCharredAnimation();
 
 		RecordStarKill(aKillSource, theOwnerPlayerId);
 		DieWithLoot();
@@ -13223,6 +13239,7 @@ void Zombie::AttachShield()
 	else
 	{
 		PVZP_ASSERT(false);
+		return;
 	}
 
 	aBodyReanim->AssignRenderGroupToTrack(aTrackName,
@@ -14381,7 +14398,7 @@ void Zombie::BossStompAttack()
 	case 1:     aTrackName = "anim_stomp_2";    break;
 	case 2:     aTrackName = "anim_stomp_3";    break;
 	case 3:     aTrackName = "anim_stomp_4";    break;
-	default:    PVZP_ASSERT(false);                   break;
+	default:    PVZP_ASSERT(false);                   return;
 	}
 	PlayZombieReanim(aTrackName, ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);

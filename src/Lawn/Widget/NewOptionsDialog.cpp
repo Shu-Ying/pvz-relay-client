@@ -30,6 +30,7 @@
 #include "../../Resources.h"
 #include "NewOptionsDialog.h"
 #include "ShortcutDialog.h"
+#include "MoreSettingsDialog.h"
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
@@ -121,7 +122,8 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	if (mFromGameSelector)
 	{
 		mRestartButton->SetVisible(false);
-		mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_TITLE", "Keyboard Shortcuts"));
+		mMoreSettingsButton = MakeButton(NewOptionsDialog_MoreSettings, this, mApp->GetString("MORE_SETTINGS_TITLE", "More Settings"));
+		mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_BUTTON", "Shortcuts"));
 		mBackToGameButton->SetLabel("[DIALOG_BUTTON_OK]");
 		if (mApp->HasFinishedAdventure() && !mApp->IsTrialStageLocked())
 		{
@@ -187,6 +189,8 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
 		AddWidget(mHideForSpectatingButton.get());
+	if (mMoreSettingsButton)
+		AddWidget(mMoreSettingsButton.get());
 	if (mShortcutsButton)
 		AddWidget(mShortcutsButton.get());
 }
@@ -209,6 +213,8 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 	RemoveWidget(mRestartButton.get());
 	if (mHideForSpectatingButton)
 		RemoveWidget(mHideForSpectatingButton.get());
+	if (mMoreSettingsButton)
+		RemoveWidget(mMoreSettingsButton.get());
 	if (mShortcutsButton)
 		RemoveWidget(mShortcutsButton.get());
 }
@@ -261,10 +267,26 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 
 	if (mHideForSpectatingButton)
 		mHideForSpectatingButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
-	if (mShortcutsButton)
+	if (mMoreSettingsButton && mShortcutsButton)
+	{
+		constexpr int aGap = 6;
+		const int aMaxPairWidth = IMAGE_OPTIONS_MENUBACK->mWidth - 96;
+		int aLeftW = GetStoneButtonWidth(138, mMoreSettingsButton->mLabel);
+		int aRightW = GetStoneButtonWidth(138, mShortcutsButton->mLabel);
+		if (aLeftW + aRightW + aGap > aMaxPairWidth)
+		{
+			const int aHalf = (aMaxPairWidth - aGap) / 2;
+			aLeftW = std::min(aLeftW, aHalf);
+			aRightW = std::min(aRightW, aHalf);
+		}
+		const int aStartX = (IMAGE_OPTIONS_MENUBACK->mWidth - (aLeftW + aRightW + aGap)) / 2;
+		mMoreSettingsButton->Resize(aStartX, aFirstActionY, aLeftW, anActionHeight);
+		mShortcutsButton->Resize(aStartX + aLeftW + aGap, aFirstActionY, aRightW, anActionHeight);
+	}
+	else if (mShortcutsButton)
 		mShortcutsButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
 	const bool aHasFirstAction = mAlmanacButton->mVisible || mRestartButton->mVisible ||
-		mHideForSpectatingButton || mShortcutsButton;
+		mHideForSpectatingButton || mMoreSettingsButton || mShortcutsButton;
 	mBackToMainButton->Resize(aWideButtonX, aHasFirstAction ? aSecondActionY : aFirstActionY,
 		aWideButtonWidth, anActionHeight);
 	mBackToGameButton->Resize(30, aBackToGameY, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
@@ -458,6 +480,16 @@ void NewOptionsDialog::ButtonDepress(int theId)
 		}
 		return;
 #endif
+	case NewOptionsDialog_MoreSettings:
+	{
+		if (mApp->GetDialog(DIALOG_MORE_SETTINGS))
+			return;
+		auto* aDialog = new MoreSettingsDialog(mApp);
+		mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+		mApp->AddDialog(DIALOG_MORE_SETTINGS, aDialog);
+		mApp->mWidgetManager->SetFocus(aDialog);
+		return;
+	}
 	case NewOptionsDialog_Shortcuts:
 	{
 		if (mApp->GetDialog(DIALOG_CLIENT_SHORTCUTS))

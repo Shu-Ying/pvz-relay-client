@@ -20,4 +20,5 @@ bool Receive(std::string_view);
 bool Hit(View, int, int);
 bool Down(View, int, int);
 bool Captured(bool release);
+bool IsOpen();
 }

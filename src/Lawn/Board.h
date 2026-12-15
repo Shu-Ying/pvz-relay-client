@@ -643,6 +643,7 @@ public:
 	void                    RememberPortalMowerRow(LawnMower* theMower);
 	int                     PortalMowerOriginRow(LawnMower* theMower);
 	LawnMower*						FindLawnMowerInRow(int theRow);
+	void							TrySwipeCollectCoin(int x, int y);
 //  inline bool						SyncState(DataSync& theDataSync) { /* not found */return true; }
 	void					SaveGame(const std::string& theFileName);
 	bool							LoadGame(const std::string& theFileName);

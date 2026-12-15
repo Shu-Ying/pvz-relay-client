@@ -1702,6 +1702,17 @@ void CapturePlantMeters(CaptureList& list)
     }
 }
 
+bool IsRemoteElementMeter(const Drawable& item)
+{
+    const auto style = static_cast<Track>(item.tint.mRed);
+    if (style == Track::Elements)
+        return true;
+    if (style <= Track::Body)
+        return false;
+    return item.kind == Kind::DualMeter ||
+        (item.type >= static_cast<uint8_t>(Meter::Ice) && item.type <= static_cast<uint8_t>(Meter::Shock));
+}
+
 void DrawRemoteMeter(LawnApp& app, Graphics& g, const Drawable& item)
 {
     using namespace BattleHud;
@@ -3473,7 +3484,7 @@ void DrawRemoteHudHover(
     const std::vector<Drawable>& items,
     bool hideHover)
 {
-    if (hideHover || !app.mClientSettings.mShowHealthBars || !app.mWidgetManager ||
+    if (hideHover || !app.mClientSettings.mShowElementAndTooltip || !app.mWidgetManager ||
         !app.mWidgetManager->mMouseIn || app.GetDialogCount() != 0)
         return;
 
@@ -3633,14 +3644,20 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             break;
         case Kind::Meter:
         case Kind::DualMeter:
-            if (app.mClientSettings.mShowHealthBars)
+        {
+            const bool isElement = IsRemoteElementMeter(item);
+            const bool show = isElement
+                ? app.mClientSettings.mShowElementAndTooltip
+                : app.mClientSettings.mShowHealthBars;
+            if (show)
                 DrawRemoteMeter(app, itemGraphics, item);
             break;
+        }
         case Kind::FreeCard:
             DrawDropCard(&itemGraphics, item, environment.fullPool, item);
             break;
         case Kind::ShockIcon:
-            if (app.mClientSettings.mShowHealthBars)
+            if (app.mClientSettings.mShowElementAndTooltip)
                 ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y));
             break;
         case Kind::DeathMark:
@@ -3893,14 +3910,20 @@ void DrawRenderDataFrame(
             break;
         case Kind::Meter:
         case Kind::DualMeter:
-            if (app.mClientSettings.mShowHealthBars)
+        {
+            const bool isElement = IsRemoteElementMeter(item);
+            const bool show = isElement
+                ? app.mClientSettings.mShowElementAndTooltip
+                : app.mClientSettings.mShowHealthBars;
+            if (show)
                 DrawRemoteMeter(app, itemGraphics, item);
             break;
+        }
         case Kind::FreeCard:
             DrawDropCard(&itemGraphics, item, environment.fullPool, pose);
             break;
         case Kind::ShockIcon:
-            if (app.mClientSettings.mShowHealthBars)
+            if (app.mClientSettings.mShowElementAndTooltip)
                 ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y));
             break;
         case Kind::DeathMark:

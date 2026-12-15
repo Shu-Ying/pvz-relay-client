@@ -170,7 +170,7 @@ static Image* GetPNGImage(PFILE* fp, int theExpectedWidth, int theExpectedHeight
 		png_error(png_ptr, "Unexpected image row size");
 
 	row_pointers = new png_bytep[height];
-	aBits = new uint32_t[width*height];
+	aBits = new uint32_t[static_cast<size_t>(width) * height + 1];
 	for (uint i = 0; i < height; i++)
 	{
 		row_pointers[i] = (png_bytep)(aBits + i*width);
@@ -259,7 +259,7 @@ static Image* GetTGAImage(PFILE* aTGAFile, int theExpectedWidth, int theExpected
 
 	anImage->mWidth = anImageWidth;
 	anImage->mHeight = anImageHeight;
-	anImage->mBits = std::make_unique<uint32_t[]>(anImageWidth*anImageHeight);
+	anImage->mBits = std::make_unique<uint32_t[]>(static_cast<size_t>(anImageWidth) * anImageHeight + 1);
 
 	const int aPixelCount = anImageWidth * anImageHeight;
 	if (p_fread(anImage->mBits.get(), 4, aPixelCount, aTGAFile) != static_cast<size_t>(aPixelCount))
@@ -548,7 +548,7 @@ constexpr const int NullCode = -1;
 		pass = 0;
 		top_stack = pixel_stack.get();
 
-		auto aBits = std::make_unique_for_overwrite<uint32_t[]>(static_cast<size_t>(width) * height);
+		auto aBits = std::make_unique_for_overwrite<uint32_t[]>(static_cast<size_t>(width) * height + 1);
 		constexpr int aInterlaceStart[] = {0, 4, 2, 1};
 		constexpr int aInterlaceStep[] = {8, 8, 4, 2};
 
@@ -1067,7 +1067,7 @@ static Image* GetJPEGImage(PFILE* fp, int theExpectedWidth, int theExpectedHeigh
 	uint8_t** buffer = (*cinfo.mem->alloc_sarray)
 		((j_common_ptr) &cinfo, JPOOL_IMAGE, row_stride, 1);
 
-	aBits = new uint32_t[cinfo.output_width*cinfo.output_height];
+	aBits = new uint32_t[static_cast<size_t>(cinfo.output_width) * cinfo.output_height + 1];
 	uint32_t* q = aBits;
 
 	if (cinfo.output_components==1)
@@ -1116,7 +1116,6 @@ static Image* GetJPEGImage(PFILE* fp, int theExpectedWidth, int theExpectedHeigh
 	return anImage;
 }
 
-int ImageLib::gAlphaComposeColor = 0xFFFFFF;
 bool ImageLib::gAutoLoadAlpha = true;
 bool ImageLib::gIgnoreJPEG2000Alpha = true;
 
@@ -1221,7 +1220,7 @@ static void ApplyAlphaAsImage(Image* theImage, uint32_t theBaseColor)
 		aBits[i] = theBaseColor | ((aBits[i] & 0xFF) << 24);
 }
 
-Image* ImageLib::GetImage(const std::string& theFilename, bool lookForAlphaImage)
+Image* ImageLib::GetImage(const std::string& theFilename, bool lookForAlphaImage, uint32_t theAlphaComposeColor)
 {
 	if (!gAutoLoadAlpha)
 		lookForAlphaImage = false;
@@ -1277,8 +1276,8 @@ Image* ImageLib::GetImage(const std::string& theFilename, bool lookForAlphaImage
 			anImage = anAlphaImage.release();
 			anImage->mTextureSource.mAlphaPath = std::move(anImage->mTextureSource.mRgbPath);
 			anImage->mTextureSource.mRgbPath.clear();
-			anImage->mTextureSource.mAlphaColor = static_cast<uint32_t>(gAlphaComposeColor);
-			ApplyAlphaAsImage(anImage, static_cast<uint32_t>(gAlphaComposeColor));
+			anImage->mTextureSource.mAlphaColor = theAlphaComposeColor;
+			ApplyAlphaAsImage(anImage, theAlphaComposeColor);
 		}
 	}
 

@@ -1639,6 +1639,32 @@ bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
 	return true;
 }
 
+bool ClientSettings::SaveDisplayOptions()
+{
+	constexpr std::array<std::string_view, 6> aKeys = {
+		"showHealthBars",
+		"showElementAndTooltip",
+		"swipeCollectCoins",
+		"reduceHighWaveEffects",
+		"showCoopPartnerCursor",
+		"showInGameChat"
+	};
+	const bool aSaved = SaveClientSettingsSection("Display",
+		[&aKeys](std::string_view theKey) { return std::ranges::find(aKeys, theKey) != aKeys.end(); },
+		[this](std::ostream& theOut)
+		{
+			const auto b = [](bool v) { return v ? "true" : "false"; };
+			theOut << "showHealthBars=" << b(mShowHealthBars) << '\n';
+			theOut << "showElementAndTooltip=" << b(mShowElementAndTooltip) << '\n';
+			theOut << "swipeCollectCoins=" << b(mSwipeCollectCoins) << '\n';
+			theOut << "reduceHighWaveEffects=" << b(mReduceHighWaveEffects) << '\n';
+			theOut << "showCoopPartnerCursor=" << b(mShowCoopPartnerCursor) << '\n';
+			theOut << "showInGameChat=" << b(mShowInGameChat) << '\n';
+		});
+	PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
+	return aSaved;
+}
+
 void ClientSettings::Load()
 {
 	auto aPath = PathFromU8(GetAppDataPath("client.ini"));
@@ -1655,7 +1681,8 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nsharpen_mode=auto\nhd_textures=true\n";
+		PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 		return;
 	}
 
@@ -1712,6 +1739,16 @@ void ClientSettings::Load()
 				mEnableWidescreenBush = aTrue;
 			else if (aName == "showPlantStatusHints")
 				mShowPlantStatusHints = aTrue;
+			else if (aName == "showElementAndTooltip")
+				mShowElementAndTooltip = aTrue;
+			else if (aName == "swipeCollectCoins")
+				mSwipeCollectCoins = aTrue;
+			else if (aName == "reduceHighWaveEffects")
+				mReduceHighWaveEffects = aTrue;
+			else if (aName == "showCoopPartnerCursor")
+				mShowCoopPartnerCursor = aTrue;
+			else if (aName == "showInGameChat")
+				mShowInGameChat = aTrue;
 			else if (aName == "sharpenTextures")
 				// The old INI wrote true even when the player had never chosen a value.
 				aLegacySharpenMode = aTrue ? SharpenMode::Auto : SharpenMode::Off;
@@ -1721,6 +1758,7 @@ void ClientSettings::Load()
 	}
 	if (!aHasSharpenMode)
 		mSharpenMode = aLegacySharpenMode;
+	PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 }
 
 void LawnApp::Init()

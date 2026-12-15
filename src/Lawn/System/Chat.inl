@@ -193,6 +193,11 @@ static void pop(std::string &str) {
 bool Event(const SDL_Event &ev) {
   if (!s.focus || !s.owner)
     return false;
+  if (!s.owner->mClientSettings.mShowInGameChat) {
+    s.open = false;
+    blur();
+    return false;
+  }
   if (s.owner->GetDialogCount() || ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
     blur();
     return false;
@@ -251,11 +256,14 @@ static Layout layout(View b) {
           std::max(1, (w - 64) / 50)};
 }
 bool Hit(View b, int x, int y) {
+  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat)
+    return false;
   if ((b.board && b.mApp->mGameScene != SCENE_PLAYING))
     return false;
   auto l = layout(b);
   return (s.open ? l.panel : l.entry).Contains(x, y);
 }
+bool IsOpen() { return s.open; }
 bool Captured(bool release) {
   bool result = s.captured;
   if (release)
@@ -263,6 +271,11 @@ bool Captured(bool release) {
   return result;
 }
 bool Down(View b, int x, int y) {
+  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat) {
+    s.open = false;
+    blur();
+    return false;
+  }
   if ((b.board && b.mApp->mGameScene != SCENE_PLAYING) ||
       b.mApp->GetDialogCount())
     return false;
@@ -308,8 +321,13 @@ bool Down(View b, int x, int y) {
   return true;
 }
 void Draw(View b, Graphics *g) {
-  auto now = SDL_GetTicks();
   auto app = b.mApp;
+  if (!app || !app->mClientSettings.mShowInGameChat) {
+    s.open = false;
+    blur();
+    return;
+  }
+  auto now = SDL_GetTicks();
   s.owner = b.mApp;
   if (now >= s.nextCatalog) {
     Start();

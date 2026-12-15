@@ -3638,15 +3638,15 @@ void SexyAppBase::EnableCustomCursors(bool enabled)
 	EnforceCursor();
 }
 
-Sexy::GLImage* SexyAppBase::GetImage(const std::string& theFileName, bool commitBits)
+Sexy::GLImage* SexyAppBase::GetImage(const std::string& theFileName, bool commitBits, uint32_t theAlphaComposeColor)
 {
-	std::unique_ptr<ImageLib::Image> aLoadedImage(ImageLib::GetImage(theFileName, true));
+	std::unique_ptr<ImageLib::Image> aLoadedImage(ImageLib::GetImage(theFileName, true, theAlphaComposeColor));
 
 	if (aLoadedImage == nullptr)
 		return nullptr;
 
 	GLImage* anImage = new GLImage(mGLInterface.get());
-	anImage->SetBits(aLoadedImage->GetBits(), aLoadedImage->GetWidth(), aLoadedImage->GetHeight(), commitBits);
+	anImage->AdoptBits(std::move(aLoadedImage->mBits), aLoadedImage->GetWidth(), aLoadedImage->GetHeight(), commitBits);
 	anImage->mFilePath = theFileName;
 	anImage->mTextureSource = std::move(aLoadedImage->mTextureSource);
 #ifdef LOW_MEMORY
@@ -4259,7 +4259,7 @@ SharedImageRef SexyAppBase::SetSharedImage(const std::string& theFileName, const
 	return aSharedImageRef;
 }
 
-SharedImageRef SexyAppBase::GetSharedImage(const std::string& theFileName, const std::string& theVariant, bool* isNew)
+SharedImageRef SexyAppBase::GetSharedImage(const std::string& theFileName, const std::string& theVariant, bool* isNew, uint32_t theAlphaComposeColor)
 {
 	std::string anUpperFileName = StringToUpper(theFileName);
 	std::string anUpperVariant = StringToUpper(theVariant);
@@ -4285,7 +4285,7 @@ SharedImageRef SexyAppBase::GetSharedImage(const std::string& theFileName, const
 		if ((theFileName.length() > 0) && (theFileName[0] == '!'))
 			aSharedImageRef.mSharedImage->mImage = new GLImage(mGLInterface.get());
 		else
-			aSharedImageRef.mSharedImage->mImage = GetImage(theFileName,false);
+			aSharedImageRef.mSharedImage->mImage = GetImage(theFileName, false, theAlphaComposeColor);
 	}
 
 	return aSharedImageRef;

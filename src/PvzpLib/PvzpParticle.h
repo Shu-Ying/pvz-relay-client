@@ -237,15 +237,6 @@ enum ParticleTracks : int32_t
 	NUM_PARTICLE_TRACKS
 };
 
-// Cached values depend only on the seed, not on the particle occupying the slot.
-struct PvzpParticleShakeCache
-{
-	unsigned int mSeed = 0;
-	int mRandomX = 0;
-	int mRandomY = 0;
-	bool mValid = false;
-};
-
 class PvzpParticleSystem;
 class PvzpParticleEmitter;
 class PvzpParticle;
@@ -257,7 +248,6 @@ public:
 	DataArray<PvzpParticle>			mParticles;
 	PvzpAllocator					mParticleListNodeAllocator;
 	PvzpAllocator					mEmitterListNodeAllocator;
-	std::unique_ptr<PvzpParticleShakeCache[]>	mShakeCache;
 
 public:
 	~PvzpParticleHolder();
@@ -267,11 +257,8 @@ public:
 	PvzpParticleSystem*				AllocParticleSystemFromDef(float theX, float theY, int theRenderOrder, PvzpParticleDefinition* theDefinition, ParticleEffect theParticleEffect);
 	PvzpParticleSystem*				AllocParticleSystem(float theX, float theY, int theRenderOrder, ParticleEffect theParticleEffect);
 	bool					IsOverLoaded();
-
-	PvzpParticleShakeCache& GetShakeCache(const PvzpParticle* theParticle)
-	{
-		return mShakeCache[mParticles.DataArrayGetIndex(theParticle)];
-	}
+	static bool				sReducedEffectMode;
+	static void				SetReducedEffectMode(bool theReduced) { sReducedEffectMode = theReduced; }
 };
 
 class ParticleRenderParams

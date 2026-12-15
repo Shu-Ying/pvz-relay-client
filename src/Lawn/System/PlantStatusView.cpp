@@ -756,6 +756,8 @@ void Board::DrawPlantStatus(Graphics* g)
 			BattleHud::DrawInfoButton(&draw, badge, isBtnHovered, isActive);
 		}
 	}
+	if (!mApp->mClientSettings.mShowElementAndTooltip)
+		return;
 	if (!selected || aDriftwoodHovered)
 		return;
 	const auto cell = std::ranges::find_if(entries, [&](const auto& entry) { return SameCell(*selected, entry); });
@@ -878,6 +880,8 @@ void DrawRemote(LawnApp& app, Graphics* g, RemoteState& state,
 			BattleHud::DrawInfoButton(&draw, badge, isBtnHovered, isActive);
 		}
 	}
+	if (!app.mClientSettings.mShowElementAndTooltip)
+		return;
 	if (!selected)
 		return;
 	const auto cell = std::ranges::find_if(state.entries, [&](const auto& entry) { return SameCell(*selected, entry); });

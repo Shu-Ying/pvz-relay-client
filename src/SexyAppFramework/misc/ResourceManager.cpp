@@ -701,9 +701,7 @@ bool ResourceManager::DoLoadImage(ImageRes *theRes)
 	//SEXY_PERF_END("ResourceManager:GetImage");
 
 	bool isNew;
-	ImageLib::gAlphaComposeColor = theRes->mAlphaColor;
-	SharedImageRef aSharedImageRef = gSexyAppBase->GetSharedImage(theRes->mPath, theRes->mVariant, &isNew);
-	ImageLib::gAlphaComposeColor = 0xFFFFFF;
+	SharedImageRef aSharedImageRef = gSexyAppBase->GetSharedImage(theRes->mPath, theRes->mVariant, &isNew, theRes->mAlphaColor);
 
 	GLImage* aGLImage = (GLImage*) aSharedImageRef;
 
