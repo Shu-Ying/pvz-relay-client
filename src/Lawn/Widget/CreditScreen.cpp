@@ -518,7 +518,14 @@ void CreditScreen::PreLoadCredits()
 
 void CreditScreen::GetTiming(CreditsTiming** theBeforeTiming, CreditsTiming** theAfterTiming, float* theFraction)
 {
-	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+	Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+	if (!aCreditsReanim)
+	{
+		*theBeforeTiming = nullptr;
+		*theAfterTiming = &gCreditsTiming[0];
+		*theFraction = 0.0f;
+		return;
+	}
 	float aFrameCount = aCreditsReanim->mDefinition->mTracks.tracks->mTransforms.count * aCreditsReanim->mAnimTime - 1.0f;
 	if (mCreditsPhase == CreditsPhase::CREDITS_MAIN1)
 	{
@@ -575,11 +582,14 @@ Reanimation* CreditScreen::PlayReanim(int aIndex)
 	if (aCreditsReanim)
 	{
 		aCreditsReanim->ReanimationDie();
+		mCreditsReanimID = REANIMATIONID_NULL;
 	}
 
 	if (aIndex == 1)
 	{
 		aCreditsReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CREDITS_MAIN);
+		if (!aCreditsReanim)
+			return nullptr;
 		aCreditsReanim->AssignRenderGroupToPrefix("Background", 1);
 		aCreditsReanim->AssignRenderGroupToPrefix("attacher__Zombie", 2);
 		aCreditsReanim->AssignRenderGroupToPrefix("Words", 3);
@@ -588,6 +598,8 @@ Reanimation* CreditScreen::PlayReanim(int aIndex)
 	else if (aIndex == 2)
 	{
 		aCreditsReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CREDITS_MAIN2);
+		if (!aCreditsReanim)
+			return nullptr;
 		aCreditsReanim->AssignRenderGroupToPrefix("Background", 1);
 		aCreditsReanim->AssignRenderGroupToPrefix("attacher__Zombie", 2);
 		aCreditsReanim->AssignRenderGroupToPrefix("Words", 3);
@@ -597,6 +609,8 @@ Reanimation* CreditScreen::PlayReanim(int aIndex)
 	else if (aIndex == 3)
 	{
 		aCreditsReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CREDITS_MAIN3);
+		if (!aCreditsReanim)
+			return nullptr;
 		aCreditsReanim->AssignRenderGroupToPrefix("Background", 1);
 		aCreditsReanim->AssignRenderGroupToPrefix("attacher__Zombie", 2);
 		aCreditsReanim->AssignRenderGroupToPrefix("attacher__DiscoLights", 2);
@@ -679,7 +693,9 @@ void DrawDisco(Graphics* g, float aCenterX, float aCenterY, float theTime)
 
 void CreditScreen::DrawFogEffect(Graphics* g, float theTime)
 {
-	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+	Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+	if (!aCreditsReanim)
+		return;
 	Image* aFogImage = mApp->Is3DAccelerated() ? IMAGE_FOG : IMAGE_FOG_SOFTWARE;
 	int aFadeAmount = theTime * 255.0f;
 
@@ -849,7 +865,9 @@ void CreditScreen::Draw(Graphics* g)
 	g->SetColor(Color::Black);
 	g->FillFullScreenRect();
 
-	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+	Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+	if (!aCreditsReanim)
+		return;
 	int aFrameCount = aCreditsReanim->mDefinition->mTracks.tracks->mTransforms.count - 1;
 	float aFrameFactor = 1.0f / aFrameCount;
 	int aBackground1Index = aCreditsReanim->FindTrackIndex("Background");
@@ -1099,7 +1117,9 @@ void CreditScreen::UpdateBlink()
 	}
 
 	mBlinkCountdown = 700;
-	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+	Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+	if (!aCreditsReanim)
+		return;
 	Reanimation* aSunFlowerReanim = FindSubReanim(aCreditsReanim, ReanimationType::REANIM_SUNFLOWER);
 	if (aSunFlowerReanim)
 	{
@@ -1114,6 +1134,8 @@ void CreditScreen::UpdateBlink()
 		}
 
 		Reanimation* aBlinkReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_SUNFLOWER);
+		if (!aBlinkReanim)
+			return;
 		aBlinkReanim->SetFramesForLayer("anim_blink");
 		aBlinkReanim->mAnimRate = 15.0f;
 		aBlinkReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
@@ -1154,7 +1176,9 @@ void CreditScreen::Update()
 		}
 		else
 		{
-			Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+			Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+			if (!aCreditsReanim)
+				return;
 			int aDurationSinceStart = mTimerSinceStart.GetDuration();
 			int aDurationReanimation = (aCreditsReanim->mDefinition->mTracks.tracks->mTransforms.count * aCreditsReanim->mAnimTime / aCreditsReanim->mAnimRate) * 1000.0f;
 			if (mCreditsPhase == CreditsPhase::CREDITS_MAIN2)
@@ -1198,7 +1222,9 @@ void CreditScreen::UpdateMovie()
 {
 	UpdateBlink();
 
-	Reanimation* aCreditsReanim = mApp->ReanimationGet(mCreditsReanimID);
+	Reanimation* aCreditsReanim = mApp->ReanimationTryToGet(mCreditsReanimID);
+	if (!aCreditsReanim)
+		return;
 	float aFrameFactor = 1.0f / (aCreditsReanim->mDefinition->mTracks.tracks->mTransforms.count - 1);
 
 	aCreditsReanim->Update();
@@ -1209,11 +1235,15 @@ void CreditScreen::UpdateMovie()
 	if (mCreditsPhase == CreditsPhase::CREDITS_MAIN1 && aCreditsReanim->mLoopCount > 0)
 	{
 		aCreditsReanim = PlayReanim(2);
+		if (!aCreditsReanim)
+			return;
 		mCreditsPhase = CreditsPhase::CREDITS_MAIN2;
 	}
 	else if (mCreditsPhase == CreditsPhase::CREDITS_MAIN2 && aCreditsReanim->mLoopCount > 0)
 	{
 		aCreditsReanim = PlayReanim(3);
+		if (!aCreditsReanim)
+			return;
 		mCreditsPhase = CreditsPhase::CREDITS_MAIN3;
 	}
 	else if (mCreditsPhase == CreditsPhase::CREDITS_MAIN3 && aCreditsReanim->mLoopCount > 0)
@@ -1534,6 +1564,8 @@ void CreditScreen::JumpToFrame(CreditsPhase thePhase, float theFrame)
 		aReanim = PlayReanim(static_cast<int>(thePhase) + 1);
 	}
 
+	if (!aReanim)
+		return;
 	float aFrameFactor = 1.0f / (aReanim->mDefinition->mTracks.tracks->mTransforms.count - 1);
 	int aMusicOffset = theFrame * 12142.0f;
 	int aJumpMilliseconds = theFrame * 1000.0f / 7.0f;

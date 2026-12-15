@@ -79,6 +79,7 @@ public class GameLaunchActivity extends Activity {
                 deleteTree(staging);
                 makeDirectory(staging);
                 unpackResources(context, staging);
+                unpackOptionalPlants(context, staging);
                 checkBundledResources(staging);
                 File readyMarker = new File(staging, marker);
                 if (!readyMarker.createNewFile()) {
@@ -284,6 +285,27 @@ public class GameLaunchActivity extends Activity {
             requireNonEmpty(target);
         } catch (IOException e) {
             Log.w(TAG, "Image unavailable, using the game fallback: " + assetName, e);
+        }
+    }
+
+    private static void unpackOptionalPlants(Context context, File staging) throws IOException {
+        InputStream asset;
+        try {
+            asset = context.getAssets().open("ext_plants.pak");
+        } catch (java.io.FileNotFoundException missing) {
+            return;
+        }
+        // Keep the imported pack at the resource root across APK updates.
+        try (InputStream source = asset) {
+            File bundled = new File(staging, "bundled");
+            makeDirectory(bundled);
+            try (FileOutputStream target = new FileOutputStream(new File(bundled, "ext_plants.pak"))) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = source.read(buffer)) != -1) {
+                    target.write(buffer, 0, count);
+                }
+            }
         }
     }
 

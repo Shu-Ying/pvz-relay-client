@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/Chat.h"
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -586,6 +587,7 @@ bool SexyAppBase::ProcessDeferredMessages(bool singleMessage)
 	SDL_Event event;
 	if (SDL_PollEvent(&event))
 	{
+		if (Chat::Event(event)) return SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
 #if defined(__ANDROID__)
 		if (event.type == SDL_EVENT_RENDER_DEVICE_RESET && mGLInterface &&
 			event.render.windowID == SDL_GetWindowID(mWindow.get()))

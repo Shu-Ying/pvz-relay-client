@@ -680,7 +680,8 @@ AttachmentHolder::~AttachmentHolder()
 
 void AttachmentHolder::InitializeHolder()
 {
-	mAttachments.DataArrayInitialize(1024U, "attachments");
+	// At most one live attachment per animation, particle system or trail.
+	mAttachments.DataArrayInitialize(4096U + 1024U + 1024U, "attachments");
 }
 
 void AttachmentHolder::DisposeHolder()
@@ -702,7 +703,7 @@ Attachment* AttachmentHolder::AllocAttachment()
 		}
 	}
 
-	return mAttachments.DataArrayAlloc();
+	return mAttachments.TryAlloc();
 }
 
 void AttachmentUpdateAndSetMatrix(AttachmentID& theAttachmentID, SexyTransform2D& theMatrix)
@@ -953,10 +954,13 @@ AttachEffect* CreateEffectAttachment(AttachmentID& theAttachmentID, EffectType t
 	if (aAttachment == nullptr || aAttachment->mDead)
 	{
 		aAttachment = gEffectSystem->mAttachmentHolder->AllocAttachment();
+		if (!aAttachment)
+			return nullptr;
 		theAttachmentID = (AttachmentID)gEffectSystem->mAttachmentHolder->mAttachments.DataArrayGetID(aAttachment);
 	}
 
-	PVZP_ASSERT(aAttachment->mNumEffects < MAX_EFFECTS_PER_ATTACHMENT);
+	if (aAttachment->mNumEffects >= MAX_EFFECTS_PER_ATTACHMENT)
+		return nullptr;
 	PVZP_ASSERT(!aAttachment->mDead);
 
 	AttachEffect* aAttachEffect = &aAttachment->mEffectArray[aAttachment->mNumEffects];
@@ -972,9 +976,16 @@ AttachEffect* CreateEffectAttachment(AttachmentID& theAttachmentID, EffectType t
 
 AttachEffect* AttachReanim(AttachmentID& theAttachmentID, Reanimation* theReanimation, float theOffsetX, float theOffsetY)
 {
+	if (!theReanimation)
+		return nullptr;
 	unsigned int aReanimId = gEffectSystem->mReanimationHolder->mReanimations.DataArrayGetID(theReanimation);
 	AttachEffect* aAttachEffect = CreateEffectAttachment(theAttachmentID, EffectType::EFFECT_REANIM, aReanimId, theOffsetX, theOffsetY);
 
+	if (!aAttachEffect)
+	{
+		theReanimation->ReanimationDie();
+		return nullptr;
+	}
 	PVZP_ASSERT(!theReanimation->mIsAttachment);
 	theReanimation->mIsAttachment = true;
 
@@ -989,6 +1000,11 @@ AttachEffect* AttachParticle(AttachmentID& theAttachmentID, PvzpParticleSystem* 
 	unsigned int aParticleId = gEffectSystem->mParticleHolder->mParticleSystems.DataArrayGetID(theParticleSystem);
 	AttachEffect* aAttachEffect = CreateEffectAttachment(theAttachmentID, EffectType::EFFECT_PARTICLE, aParticleId, theOffsetX, theOffsetY);
 
+	if (!aAttachEffect)
+	{
+		theParticleSystem->ParticleSystemDie();
+		return nullptr;
+	}
 	PVZP_ASSERT(!theParticleSystem->mIsAttachment);
 	theParticleSystem->mIsAttachment = true;
 
@@ -997,9 +1013,16 @@ AttachEffect* AttachParticle(AttachmentID& theAttachmentID, PvzpParticleSystem* 
 
 AttachEffect* AttachTrail(AttachmentID& theAttachmentID, Trail* theTrail, float theOffsetX, float theOffsetY)
 {
+	if (!theTrail)
+		return nullptr;
 	unsigned int aTrailId = gEffectSystem->mTrailHolder->mTrails.DataArrayGetID(theTrail);
 	AttachEffect* aAttachEffect = CreateEffectAttachment(theAttachmentID, EffectType::EFFECT_TRAIL, aTrailId, theOffsetX, theOffsetY);
 
+	if (!aAttachEffect)
+	{
+		theTrail->mDead = true;
+		return nullptr;
+	}
 	PVZP_ASSERT(!theTrail->mIsAttachment);
 	theTrail->mIsAttachment = true;
 

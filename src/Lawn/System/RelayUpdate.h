@@ -32,6 +32,7 @@ enum class Status
 enum class InstallState
 {
 	Idle,
+	Verifying,
 	Downloading,
 	Failed
 };

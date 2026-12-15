@@ -21,11 +21,13 @@
 
 package io.github.wszqkzqk.pvzportable;
 
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -50,6 +52,7 @@ public class PvZPortableActivity extends SDLActivity {
     private OnBackInvokedCallback mBackCallback;
     private File resourceDir;
     private File saveDir;
+    private String pendingInstallApkPath;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,6 +66,19 @@ public class PvZPortableActivity extends SDLActivity {
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                 mBackCallback
             );
+        }
+        AppUpdateHelper.cleanupOnStartupAsync(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (pendingInstallApkPath != null) {
+            String apkPath = pendingInstallApkPath;
+            pendingInstallApkPath = null;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
+                installApk(apkPath);
+            }
         }
     }
 
@@ -181,11 +197,28 @@ public class PvZPortableActivity extends SDLActivity {
     }
 
     public String getUpdateCacheDir() {
-        File dir = getExternalCacheDir();
-        if (dir == null) {
-            dir = getCacheDir();
-        }
+        File dir = AppUpdateHelper.getBaseCacheDir(this);
         return dir != null ? dir.getAbsolutePath() : "";
+    }
+
+    public String getUpdateTargetApkPath(String version) {
+        return AppUpdateHelper.getTargetApkPath(this, version);
+    }
+
+    public boolean startVerifyCachedApk(String apkPath, String expectedSha256) {
+        return AppUpdateHelper.startVerifyCachedApk(this, apkPath, expectedSha256);
+    }
+
+    public int pollVerifyCachedApkResult() {
+        return AppUpdateHelper.pollVerifyResult();
+    }
+
+    public void cancelVerifyCachedApk() {
+        AppUpdateHelper.cancelVerify();
+    }
+
+    public void cleanupOldUpdates(String keepApkPath) {
+        AppUpdateHelper.cleanupOldUpdatesAsync(this, keepApkPath);
     }
 
     public boolean installApk(String apkPath) {
@@ -196,6 +229,21 @@ public class PvZPortableActivity extends SDLActivity {
             File apkFile = new File(apkPath);
             if (!apkFile.isFile()) {
                 return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                try {
+                    pendingInstallApkPath = apkPath;
+                    Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())
+                    );
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(settingsIntent);
+                    return true;
+                } catch (ActivityNotFoundException e) {
+                    pendingInstallApkPath = null;
+                    Log.w(TAG, "Manage unknown app sources settings unavailable, falling back to installer", e);
+                }
             }
             Uri apkUri = FileProvider.getUriForFile(
                 this, getPackageName() + ".fileprovider", apkFile);

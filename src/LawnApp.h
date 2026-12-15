@@ -426,6 +426,7 @@ public:
 	AlmanacDialog*					DoAlmanacDialog(SeedType theSeedType = SeedType::SEED_NONE, ZombieType theZombieType = ZombieType::ZOMBIE_INVALID);
 	bool							KillAlmanacDialog();
 	int								GetSeedsAvailable();
+	bool                            CanAddReanimations(unsigned int count) const;
 	Reanimation*					AddReanimation(float theX, float theY, int theRenderOrder, ReanimationType theReanimationType);
 	PvzpParticleSystem*				AddPvzpParticle(float theX, float theY, int theRenderOrder, ParticleEffect theEffect);
 	ParticleSystemID		ParticleGetID(PvzpParticleSystem* theParticle);

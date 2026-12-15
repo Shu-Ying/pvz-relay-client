@@ -215,7 +215,8 @@ void CursorObject::Draw(Graphics* g)
 	}
 
 	case CursorType::CURSOR_TYPE_HAMMER:
-		mApp->ReanimationGet(mReanimCursorID)->Draw(g);
+		if (auto* reanim = mApp->ReanimationTryToGet(mReanimCursorID))
+			reanim->Draw(g);
 		break;
 
 	case CursorType::CURSOR_TYPE_COBCANNON_TARGET:

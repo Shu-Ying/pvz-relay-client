@@ -1467,9 +1467,19 @@ static void SyncDataArrayPortableTLV(PortableSaveContext& theContext, DataArray<
 	theContext.SyncUInt32(theDataArray.mNextKey);
 	uint32_t aMaxSize = theDataArray.mMaxSize;
 	theContext.SyncUInt32(aMaxSize);
-	if (theContext.mReading && aMaxSize != theDataArray.mMaxSize)
+	// Older projectile, animation and attachment saves use the same slot IDs and a smaller pool.
+	const bool legacyPool = (std::is_same_v<T, Projectile> || std::is_same_v<T, Reanimation> ||
+		std::is_same_v<T, Attachment>) &&
+		aMaxSize == 1024U &&
+		theDataArray.mMaxSize >= aMaxSize;
+	if (theContext.mReading && (theContext.mFailed ||
+		(aMaxSize != theDataArray.mMaxSize && !legacyPool) ||
+		theDataArray.mMaxUsedCount > aMaxSize || theDataArray.mSize > theDataArray.mMaxUsedCount ||
+		theDataArray.mFreeListHead > theDataArray.mMaxUsedCount))
 	{
 		theContext.mFailed = true;
+		theDataArray.mFreeListHead = theDataArray.mMaxUsedCount = theDataArray.mSize = 0;
+		return;
 	}
 
 	for (uint32_t i = 0; i < theDataArray.mMaxUsedCount; i++)

@@ -99,10 +99,12 @@ Challenge::Challenge()
 	{
 		Rect aHandleRect = SlotMachineGetHandleRect();
 		ReanimatorEnsureDefinitionLoaded(REANIM_SLOT_MACHINE_HANDLE, true);
-		Reanimation* aHandleReanim = mApp->AddReanimation(aHandleRect.mX - 377, aHandleRect.mY - 20, 0, REANIM_SLOT_MACHINE_HANDLE);
-		aHandleReanim->mIsAttachment = true;
-		aHandleReanim->mAnimRate = 0;
-		mReanimChallenge = mApp->ReanimationGetID(aHandleReanim);
+		if (Reanimation* aHandleReanim = mApp->AddReanimation(aHandleRect.mX - 377, aHandleRect.mY - 20, 0, REANIM_SLOT_MACHINE_HANDLE))
+		{
+			aHandleReanim->mIsAttachment = true;
+			aHandleReanim->mAnimRate = 0;
+			mReanimChallenge = mApp->ReanimationGetID(aHandleReanim);
+		}
 	}
 }
 
@@ -194,11 +196,13 @@ void Challenge::StartLevel()
 
 		ReanimatorEnsureDefinitionLoaded(ReanimationType::REANIM_HAMMER, true);
 		mApp->RemoveReanimation(mBoard->mCursorObject->mReanimCursorID);
-		Reanimation* aHammerReanim = mApp->AddReanimation(-25.0f, 16.0f, 0, ReanimationType::REANIM_HAMMER);
-		aHammerReanim->mIsAttachment = true;
-		aHammerReanim->PlayReanim("anim_whack_zombie", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-		aHammerReanim->mAnimTime = 1.0f;
-		mBoard->mCursorObject->mReanimCursorID = mApp->ReanimationGetID(aHammerReanim);
+		if (Reanimation* aHammerReanim = mApp->AddReanimation(-25.0f, 16.0f, 0, ReanimationType::REANIM_HAMMER))
+		{
+			aHammerReanim->mIsAttachment = true;
+			aHammerReanim->PlayReanim("anim_whack_zombie", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+			aHammerReanim->mAnimTime = 1.0f;
+			mBoard->mCursorObject->mReanimCursorID = mApp->ReanimationGetID(aHammerReanim);
+		}
 	}
 	if (mApp->IsStormyNightLevel())
 	{
@@ -807,7 +811,8 @@ void Challenge::BeghouledCreatePlants(BeghouledBoardState* theOldBoardState, Beg
 			if (theOldBoardState->mSeedType[aCol][aRow] == SEED_NONE && aSeedType != SEED_NONE)
 			{
 				aFallY -= 100;
-				mBoard->NewPlant(aCol, aRow, aSeedType, SEED_NONE)->mY = aFallY;
+				if (auto* plant = mBoard->NewPlant(aCol, aRow, aSeedType, SEED_NONE))
+					plant->mY = aFallY;
 				BeghouledStartFalling(STATECHALLENGE_BEGHOULED_FALLING);
 			}
 		}
@@ -946,7 +951,8 @@ int Challenge::UpdateToolTip(int theX, int theY, const HitResult* theHitResult)
 
 void Challenge::MouseDownWhackAZombie(int theX, int theY)
 {
-	mApp->ReanimationTryToGet(mBoard->mCursorObject->mReanimCursorID)->mAnimTime = 0.2f;
+	if (auto* reanim = mApp->ReanimationTryToGet(mBoard->mCursorObject->mReanimCursorID))
+		reanim->mAnimTime = 0.2f;
 	mApp->PlayFoley(FOLEY_SWING);
 
 	Zombie* aTopZombie = nullptr;
@@ -1061,7 +1067,8 @@ int Challenge::MouseDown(int x, int y, int theClickCount, HitResult* theHitResul
 				mBoard->mSeedBank->mSeedPackets[i].SlotMachineStart();
 			}
 
-			mApp->ReanimationGet(mReanimChallenge)->PlayReanim("anim_pull", REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+			if (auto* reanim = mApp->ReanimationTryToGet(mReanimChallenge))
+				reanim->PlayReanim("anim_pull", REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
 			mChallengeState = STATECHALLENGE_SLOT_MACHINE_ROLLING;
 			mBoard->SetTutorialState(TUTORIAL_SLOT_MACHINE_COMPLETED);
 			mBoard->ClearAdvice(ADVICE_NONE);
@@ -1688,6 +1695,8 @@ void Challenge::UpdateRainingSeeds()
 	mChallengeStateCounter = RandRangeInt(500, 999);
 
 	Coin* aCoin = mBoard->AddCoin(RandRangeInt(100, 649), 60, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_SKY_SLOW);
+	if (!aCoin)
+		return;
 
 	SeedType aSeedType;
 	do
@@ -1790,7 +1799,8 @@ void Challenge::UpdateSlotMachine()
 	}
 	else if (mBoard->mSeedBank->mSeedPackets[0].mSlotMachineCountDown <= 0)
 	{
-		mApp->ReanimationGet(mReanimChallenge)->PlayReanim("anim_return", REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+		if (auto* reanim = mApp->ReanimationTryToGet(mReanimChallenge))
+			reanim->PlayReanim("anim_return", REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
 		mChallengeState = STATECHALLENGE_NORMAL;
 
 		SeedType aPacket1 = mBoard->mSeedBank->mSeedPackets[0].mPacketType;
@@ -1818,7 +1828,8 @@ void Challenge::UpdateSlotMachine()
 				else
 				{
 					mBoard->DisplayAdvice("[ADVICE_SLOT_MACHINE_2_OF_A_KIND]", MESSAGE_STYLE_SLOT_MACHINE, ADVICE_NONE);
-					mBoard->AddCoin(360, 85, COIN_USABLE_SEED_PACKET, COIN_MOTION_COIN)->mUsableSeedType = aSeedType;
+					if (auto* coin = mBoard->AddCoin(360, 85, COIN_USABLE_SEED_PACKET, COIN_MOTION_COIN))
+						coin->mUsableSeedType = aSeedType;
 				}
 			}
 		}
@@ -1846,7 +1857,8 @@ void Challenge::UpdateSlotMachine()
 				mBoard->DisplayAdvice("[ADVICE_SLOT_MACHINE_3_OF_A_KIND]", MESSAGE_STYLE_SLOT_MACHINE, ADVICE_NONE);
 				for (int i = 0; i < 3; i++)
 				{
-					mBoard->AddCoin(320 + i * 20, 85, COIN_USABLE_SEED_PACKET, COIN_MOTION_COIN)->mUsableSeedType = aPacket1;
+					if (auto* coin = mBoard->AddCoin(320 + i * 20, 85, COIN_USABLE_SEED_PACKET, COIN_MOTION_COIN))
+						coin->mUsableSeedType = aPacket1;
 				}
 			}
 		}
@@ -2016,6 +2028,8 @@ void Challenge::SpawnLevelAward(int theGridX, int theGridY)
 	mApp->mBoardResult = BOARDRESULT_WON;
 	mApp->PlayFoley(FOLEY_SPAWN_SUN);
 	Coin* aCoin = mBoard->AddCoin(aPosX, aPosY, aCoinType, COIN_MOTION_COIN);
+	if (!aCoin)
+		return;
 	mApp->AddPvzpParticle(BOARD_WIDTH / 2, BOARD_HEIGHT / 2, RENDER_LAYER_TOP, PARTICLE_SCREEN_FLASH);
 
 	if (mApp->mGameMode == GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
@@ -2133,7 +2147,8 @@ void Challenge::DrawSlotMachine(Graphics* g)
 	}
 	gBoardParent.mTransX = mBoard->GetSeedBankHudX() - mBoard->mX;
 	gBoardParent.mTransY = mBoard->mSeedBank->mY - mBoard->mY;
-	mApp->ReanimationGet(mReanimChallenge)->Draw(&gBoardParent);
+	if (auto* reanim = mApp->ReanimationTryToGet(mReanimChallenge))
+		reanim->Draw(&gBoardParent);
 }
 
 void Challenge::DrawBackdrop(Graphics* g)
@@ -2871,7 +2886,9 @@ void Challenge::PlayBossEnter()
 
 GridItem* Challenge::CreatePortal(GridItemType theType, int theCol, int theRow)
 {
-	GridItem* aPortal = mBoard->mGridItems.DataArrayAlloc();
+	GridItem* aPortal = mBoard->mGridItems.TryAlloc();
+	if (!aPortal)
+		return nullptr;
 	aPortal->mGridItemType = theType;
 	aPortal->mGridX = theCol;
 	aPortal->mGridY = theRow;
@@ -3304,6 +3321,8 @@ int Challenge::BeghouledCanClearCrater()
 Zombie* Challenge::ZombiquariumSpawnSnorkle()
 {
 	Zombie* aZombie = mBoard->AddZombieInRow(ZOMBIE_SNORKEL, 0, 0);
+	if (!aZombie)
+		return nullptr;
 	aZombie->mPosX = RandRangeFloat(50, 650);
 	aZombie->mPosY = RandRangeFloat(100, 400);
 	return aZombie;
@@ -3327,6 +3346,8 @@ void Challenge::ZombiquariumPacketClicked(SeedPacket* theSeedPacket)
 			}
 
 			Zombie* aZombie = ZombiquariumSpawnSnorkle();
+			if (!aZombie)
+				return;
 			mApp->PlayFoley(FOLEY_ZOMBIESPLASH);
 			mApp->AddPvzpParticle(aZombie->mPosX + 60.0f, aZombie->mPosY + 20.0f, RENDER_LAYER_TOP, PARTICLE_PLANTING_POOL);
 		}
@@ -3343,7 +3364,9 @@ void Challenge::ZombiquariumPacketClicked(SeedPacket* theSeedPacket)
 void Challenge::ZombiquariumDropBrain(int x, int y)
 {
 	mBoard->ClearAdvice(ADVICE_ZOMBIQUARIUM_CLICK_TO_FEED);
-	GridItem* aBrain = mBoard->mGridItems.DataArrayAlloc();
+	GridItem* aBrain = mBoard->mGridItems.TryAlloc();
+	if (!aBrain)
+		return;
 	aBrain->mGridItemType = GRIDITEM_BRAIN;
 	aBrain->mRenderOrder = 400000;
 	aBrain->mGridX = 0;
@@ -3468,6 +3491,8 @@ void Challenge::ScaryPotterFillColumnWithPlant(int theCol, SeedType theSeedType,
 	for (int i = 0; i < MAX_GRID_SIZE_Y - 1; i++)
 	{
 		Plant* aPlant = mBoard->NewPlant(theCol, i, theSeedType, SeedType::SEED_NONE);
+		if (!aPlant)
+			continue;
 		if (theSeedType == SeedType::SEED_POTATOMINE)
 		{
 			aPlant->mStateCountdown = 10;
@@ -3482,7 +3507,9 @@ void Challenge::ScaryPotterPlacePot(ScaryPotType theScaryPotType, ZombieType the
 	{
 		PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(theGridArray, theGridArrayCount);
 
-		GridItem* aScaryPot = mBoard->mGridItems.DataArrayAlloc();
+		GridItem* aScaryPot = mBoard->mGridItems.TryAlloc();
+		if (!aScaryPot)
+			return;
 		aScaryPot->mGridItemType = GRIDITEM_SCARY_POT;
 		aScaryPot->mGridItemState = GRIDITEM_STATE_SCARY_POT_QUESTION;
 		aScaryPot->mGridX = aGrid->mX;
@@ -3778,7 +3805,9 @@ void Challenge::ScaryPotterUpdate()
 {
 	if (mChallengeState == STATECHALLENGE_SCARY_POTTER_MALLETING)
 	{
-		Reanimation* aMalletReanim = mApp->ReanimationGet(mReanimChallenge);
+		Reanimation* aMalletReanim = mApp->ReanimationTryToGet(mReanimChallenge);
+		if (!aMalletReanim)
+			return;
 		if (aMalletReanim->mLoopCount > 0)
 		{
 			GridItem* aScaryPot = mBoard->GetGridItemAt(GRIDITEM_SCARY_POT, mChallengeGridX, mChallengeGridY);
@@ -3803,6 +3832,8 @@ void Challenge::ScaryPotterMalletPot(GridItem* theScaryPot)
 	int aXPos = mBoard->GridToPixelX(theScaryPot->mGridX, theScaryPot->mGridY);
 	int aYPos = mBoard->GridToPixelY(theScaryPot->mGridX, theScaryPot->mGridY);
 	Reanimation* aMalletReanim = mApp->AddReanimation(aXPos, aYPos, RENDER_LAYER_TOP, REANIM_HAMMER);
+	if (!aMalletReanim)
+		return;
 	aMalletReanim->PlayReanim("anim_pot_open", REANIM_PLAY_ONCE_AND_HOLD, 0, 40.0f);
 	mReanimChallenge = mApp->ReanimationGetID(aMalletReanim);
 	mChallengeState = STATECHALLENGE_SCARY_POTTER_MALLETING;
@@ -3874,10 +3905,12 @@ void Challenge::ScaryPotterOpenPot(GridItem* theScaryPot)
 	switch (theScaryPot->mScaryPotType)
 	{
 	case SCARYPOT_SEED:
-		mBoard->AddCoin(aXPos + 20, aYPos, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_PLANT)->mUsableSeedType = theScaryPot->mSeedType;
+		if (auto* coin = mBoard->AddCoin(aXPos + 20, aYPos, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_PLANT))
+			coin->mUsableSeedType = theScaryPot->mSeedType;
 		break;
 	case SCARYPOT_ZOMBIE:
-		mBoard->AddZombieInRow(theScaryPot->mZombieType, theScaryPot->mGridY, 0)->mPosX = aXPos;
+		if (auto* zombie = mBoard->AddZombieInRow(theScaryPot->mZombieType, theScaryPot->mGridY, 0))
+			zombie->mPosX = aXPos;
 		break;
 	case SCARYPOT_SUN:
 	{
@@ -4111,7 +4144,8 @@ void Challenge::IZombiePlacePlantInSquare(SeedType theSeedType, int theGridX, in
 {
 	if (mBoard->CanPlantAt(theGridX, theGridY, theSeedType) == PLANTING_OK)
 	{
-		IZombieSetupPlant(mBoard->NewPlant(theGridX, theGridY, theSeedType));
+		if (auto* plant = mBoard->NewPlant(theGridX, theGridY, theSeedType))
+			IZombieSetupPlant(plant);
 	}
 }
 
@@ -4179,7 +4213,9 @@ void Challenge::IZombieInitLevel()
 	mChallengeScore = 0;
 	for (int aRow = 0; aRow < I_ZOMBIE_WINNING_SCORE; aRow++)
 	{
-		GridItem* aBrain = mBoard->mGridItems.DataArrayAlloc();
+		GridItem* aBrain = mBoard->mGridItems.TryAlloc();
+		if (!aBrain)
+			break;
 		aBrain->mGridItemType = GRIDITEM_IZOMBIE_BRAIN;
 		aBrain->mGridX = 0;
 		aBrain->mGridY = aRow;
@@ -4657,7 +4693,9 @@ void Challenge::SquirrelStart()
 		PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(aPicks, aPicksCount);
 		aGrid->mWeight = 0;
 
-		GridItem* aSquirrel = mBoard->mGridItems.DataArrayAlloc();
+		GridItem* aSquirrel = mBoard->mGridItems.TryAlloc();
+		if (!aSquirrel)
+			return;
 		aSquirrel->mGridItemType = GRIDITEM_SQUIRREL;
 		aSquirrel->mGridItemState = GRIDITEM_STATE_SQUIRREL_WAITING;
 		aSquirrel->mGridX = aGrid->mX;
@@ -4675,7 +4713,9 @@ void Challenge::SquirrelStart()
 	}
 
 	PvzpWeightedGridArray* aZombieGrid = PvzpPickFromWeightedGridArray(aPicks, aPicksCount);
-	GridItem* aZombieSquirrel = mBoard->mGridItems.DataArrayAlloc();
+	GridItem* aZombieSquirrel = mBoard->mGridItems.TryAlloc();
+	if (!aZombieSquirrel)
+		return;
 	aZombieSquirrel->mGridItemType = GRIDITEM_SQUIRREL;
 	aZombieSquirrel->mGridItemState = GRIDITEM_STATE_SQUIRREL_ZOMBIE;
 	aZombieSquirrel->mGridX = aZombieGrid->mX;
@@ -4710,6 +4750,8 @@ void Challenge::SquirrelFound(GridItem* theSquirrel)
 	if (theSquirrel->mGridItemState == GRIDITEM_STATE_SQUIRREL_ZOMBIE)
 	{
 		Zombie* aZombie = mBoard->AddZombieInRow(ZOMBIE_NORMAL, theSquirrel->mGridY, 0);
+		if (!aZombie)
+			return;
 		aZombie->mPosX = mBoard->GridToPixelX(theSquirrel->mGridX, theSquirrel->mGridY);
 		theSquirrel->GridItemDie();
 		mBoard->DisplayAdvice("[ADVICE_SQUIRREL_ZOMBIE]", MESSAGE_STYLE_HINT_FAST, ADVICE_NONE);
@@ -4832,6 +4874,8 @@ void Challenge::UpdateRain()
 		float aPosX = RandRangeFloat(40.0f, 740.0f);
 		float aPosY = RandRangeFloat(90.0f, 240.0f);
 		Reanimation* aSplashReanim = mApp->AddReanimation(aPosX, aPosY, RENDER_LAYER_GROUND, REANIM_RAIN_SPLASH);
+		if (!aSplashReanim)
+			return;
 		aSplashReanim->mColorOverride = Color(255, 255, 255, RandRangeInt(100, 200));
 		float aScale = RandRangeFloat(0.7f, 1.2f);
 		aSplashReanim->OverrideScale(aScale, aScale);
@@ -4845,7 +4889,9 @@ void Challenge::UpdateRain()
 
 		aPosX = RandRangeFloat(40.0f, 740.0f);
 		aPosY = RandRangeFloat(450.0f, 580.0f);
-		mApp->AddReanimation(aPosX, aPosY, RENDER_LAYER_GROUND, REANIM_RAIN_SPLASH);
+		aSplashReanim = mApp->AddReanimation(aPosX, aPosY, RENDER_LAYER_GROUND, REANIM_RAIN_SPLASH);
+		if (!aSplashReanim)
+			return;
 		aSplashReanim->mColorOverride = Color(255, 255, 255, RandRangeInt(100, 200));
 		aScale = RandRangeFloat(0.7f, 1.2f);
 		aSplashReanim->OverrideScale(aScale, aScale);
@@ -4938,12 +4984,15 @@ void Challenge::TreeOfWisdomDraw(Graphics* g)
 {
 	int aMouseOn = TreeOfWisdomMouseOn(mApp->mWidgetManager->mLastMouseX - mBoard->mX, mApp->mWidgetManager->mLastMouseY - mBoard->mY);
 
-	Reanimation* aReanimTree = mApp->ReanimationGet(mReanimChallenge);
+	Reanimation* aReanimTree = mApp->ReanimationTryToGet(mReanimChallenge);
+	if (!aReanimTree)
+		return;
 	aReanimTree->mEnableExtraOverlayDraw = false;
 	aReanimTree->DrawRenderGroup(g, 0);  // draw the background
 	for (int i = 0; i < 6; i++)
 	{
-		mApp->ReanimationGet(mReanimClouds[i])->DrawRenderGroup(g, 0);
+		if (auto* reanim = mApp->ReanimationTryToGet(mReanimClouds[i]))
+			reanim->DrawRenderGroup(g, 0);
 	}
 
 	int aHeight = TreeOfWisdomGetSize();
@@ -5023,6 +5072,8 @@ void Challenge::TreeOfWisdomInit()
 {
 	ReanimatorEnsureDefinitionLoaded(REANIM_TREEOFWISDOM, true);
 	Reanimation* aReanimTree = mApp->AddReanimation(0.5f, 0.5f, 0, REANIM_TREEOFWISDOM);
+	if (!aReanimTree)
+		return;
 	aReanimTree->mIsAttachment = true;
 	aReanimTree->AssignRenderGroupToPrefix("bg", 0);
 	aReanimTree->AssignRenderGroupToPrefix("tree", 2);
@@ -5048,6 +5099,8 @@ void Challenge::TreeOfWisdomInit()
 	for (int i = 0; i < 6; i++)
 	{
 		Reanimation* aReanimCloud = mApp->AddReanimation(0, 0, 0, REANIM_TREEOFWISDOM_CLOUDS);
+		if (!aReanimCloud)
+			continue;
 		aReanimCloud->PlayReanim(std::format("Cloud{}", i + 1).c_str(), REANIM_PLAY_ONCE_AND_HOLD, 0, 0);
 		mReanimClouds[i] = mApp->ReanimationGetID(aReanimCloud);
 
@@ -5073,7 +5126,8 @@ void Challenge::TreeOfWisdomGrow()
 {
 	mApp->mPlayerInfo->mChallengeRecords[mApp->GetCurrentChallengeIndex()]++;
 	int aTreeSize = TreeOfWisdomGetSize();
-	mApp->ReanimationGet(mReanimChallenge)->PlayReanim(std::format("anim_grow{}", std::clamp(aTreeSize, 1, 51)).c_str(), REANIM_PLAY_ONCE_AND_HOLD, 0, 8.0f);
+	if (auto* reanim = mApp->ReanimationTryToGet(mReanimChallenge))
+		reanim->PlayReanim(std::format("anim_grow{}", std::clamp(aTreeSize, 1, 51)).c_str(), REANIM_PLAY_ONCE_AND_HOLD, 0, 8.0f);
 	mApp->PlayFoley(FOLEY_PLANTGROW);
 
 	if (aTreeSize > 1)
@@ -5092,7 +5146,9 @@ void Challenge::TreeOfWisdomGrow()
 
 void Challenge::TreeOfWisdomFertilize()
 {
-	GridItem* aTreeFood = mBoard->mGridItems.DataArrayAlloc();
+	GridItem* aTreeFood = mBoard->mGridItems.TryAlloc();
+	if (!aTreeFood)
+		return;
 	aTreeFood->mPosX = 340.0f;
 	aTreeFood->mPosY = 300.0f;
 	aTreeFood->mGridItemType = GRIDITEM_ZEN_TOOL;
@@ -5100,6 +5156,11 @@ void Challenge::TreeOfWisdomFertilize()
 	aTreeFood->mGridY = 0;
 	aTreeFood->mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ABOVE_UI, 0, 0);
 	Reanimation* aReanim = mApp->AddReanimation(340.0f, 300.0f, 0, REANIM_TREEOFWISDOM_TREEFOOD);
+	if (!aReanim)
+	{
+		mBoard->mGridItems.DataArrayFree(aTreeFood);
+		return;
+	}
 	aReanim->mLoopType = REANIM_PLAY_ONCE_AND_HOLD;
 	aTreeFood->mGridItemReanimID = mApp->ReanimationGetID(aReanim);
 	aTreeFood->mGridItemState = GRIDITEM_STATE_ZEN_TOOL_FERTILIZER;
@@ -5235,7 +5296,9 @@ void Challenge::TreeOfWisdomUpdate()
 
 	for (int i = 5; i >= 0; i--) // Off by one error!
 	{
-		Reanimation* aReanimCloud = mApp->ReanimationGet(mReanimClouds[i]);
+		Reanimation* aReanimCloud = mApp->ReanimationTryToGet(mReanimClouds[i]);
+		if (!aReanimCloud)
+			continue;
 		if (mCloudsCounter[i] > 0)
 		{
 			mCloudsCounter[i]--;

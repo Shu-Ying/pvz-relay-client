@@ -381,12 +381,13 @@ void AugmentTestDialog::SpawnGravestone()
 		mNotice = mApp->GetString("HEX_TEST_INVALID_GRAVE_TILE", "Choose an empty land or roof tile for the gravestone.");
 		return;
 	}
-	if (aBoard.mGridItems.mSize >= aBoard.mGridItems.mMaxSize)
+	if (!aBoard.mGridItems.HasCapacity())
 	{
 		mNotice = mApp->GetString("HEX_TEST_GRAVE_FULL", "There is no room for another lawn object.");
 		return;
 	}
-	aBoard.AddAGraveStone(x, y)->mGridItemCounter = 100;
+	if (auto* grave = aBoard.AddAGraveStone(x, y))
+		grave->mGridItemCounter = 100;
 	mApp->KillDialog(DIALOG_AUGMENT_TEST);
 }
 

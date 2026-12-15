@@ -317,11 +317,13 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 		mTurnX = std::max(theX, ActiveGameConfig::Int("bloomerang.turn_x", 800, 80, 800));
 		mPassDamage = ActiveGameConfig::Int("bloomerang.damage", 20, 1, 100000);
 		mVelX = 5.0f;
-		auto* spin = mApp->AddReanimation(mPosX, mPosY, 0, REANIM_BLOOMERANG_PROJ);
-		spin->mLoopType = REANIM_LOOP;
-		spin->mAnimRate = 30;
-		spin->OverrideScale(0.65f, 0.65f);
-		AttachReanim(mAttachmentID, spin, 0, 0);
+		if (auto* spin = mApp->AddReanimation(mPosX, mPosY, 0, REANIM_BLOOMERANG_PROJ))
+		{
+			spin->mLoopType = REANIM_LOOP;
+			spin->mAnimRate = 30;
+			spin->OverrideScale(0.65f, 0.65f);
+			AttachReanim(mAttachmentID, spin, 0, 0);
+		}
 		break;
 	}
 	case ProjectileType::PROJECTILE_CABBAGE:
@@ -355,7 +357,7 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	case ProjectileType::PROJECTILE_PUFF:
 	{
 		PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(mPosX + 13.0f, mPosY + 13.0f, 400000, ParticleEffect::PARTICLE_PUFFSHROOM_TRAIL);
-		if (mIsSniper)
+		if (aParticle && mIsSniper)
 		{
 			// Brighter purple trail so sniper spores read differently in flight.
 			aParticle->OverrideColor(nullptr, Color(230, 170, 255, 255));
@@ -530,6 +532,8 @@ void Projectile::ReflectFromDoor(Zombie& theZombie) const
 	const int aStartX = anAlly ? aShieldBounds.mX + aShieldBounds.mWidth - 20 : aShieldBounds.mX - 20;
 	const auto aType = mProjectileType == PROJECTILE_ZOMBIE_PEA ? PROJECTILE_PEA : mProjectileType;
 	auto* aReflection = mBoard->AddProjectile(aStartX, static_cast<int>(mPosY), aRenderOrder, theZombie.mRow, aType);
+	if (!aReflection)
+		return;
 	aReflection->mReflectedKind = aKind;
 	aReflection->mReflectedFromAlly = anAlly;
 	aReflection->mMotionType = aStar ? MOTION_STAR : anAlly ? MOTION_STRAIGHT : MOTION_BACKWARDS;
@@ -1607,6 +1611,8 @@ void Projectile::TryRicochet(Zombie* theZombie, unsigned int theDamageFlags)
 	Projectile* aChild = mBoard->AddProjectile(static_cast<int>(mPosX), static_cast<int>(mPosY + mPosZ),
 		mRenderOrder, mRow,
 		mProjectileType == ProjectileType::PROJECTILE_FIREBALL ? ProjectileType::PROJECTILE_PEA : mProjectileType, mSourcePlant);
+	if (!aChild)
+		return;
 	aChild->mProjectileType = mProjectileType;
 	aChild->mStarLevelOverride = mStarLevelOverride;
 	aChild->mIsRicochet = true;
@@ -1945,12 +1951,14 @@ void Projectile::DoImpact(Zombie* theZombie)
 	{
 		if (IsSplashDamage(theZombie))
 		{
-			Reanimation* aFireReanim = mApp->AddReanimation(mPosX + 38.0f, mPosY - 20.0f, mRenderOrder + 1, ReanimationType::REANIM_JALAPENO_FIRE);
-			aFireReanim->mAnimTime = 0.25f;
-			aFireReanim->mAnimRate = 24.0f;
-			aFireReanim->OverrideScale(0.7f, 0.4f);
-			if (mIsBlueFire)
-				aFireReanim->mColorOverride = Color(75, 160, 255);
+			if (Reanimation* aFireReanim = mApp->AddReanimation(mPosX + 38.0f, mPosY - 20.0f, mRenderOrder + 1, ReanimationType::REANIM_JALAPENO_FIRE))
+			{
+				aFireReanim->mAnimTime = 0.25f;
+				aFireReanim->mAnimRate = 24.0f;
+				aFireReanim->OverrideScale(0.7f, 0.4f);
+				if (mIsBlueFire)
+					aFireReanim->mColorOverride = Color(75, 160, 255);
+			}
 		}
 		break;
 	}
@@ -2064,9 +2072,11 @@ void Projectile::UpdateBloomerang()
 		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangHit);
 		if (ImageLib::HasExtension(ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].hit))
 		{
-			auto* hit = mApp->AddReanimation(mPosX, mPosY, mRenderOrder + 1, REANIM_BLOOMERANG_HIT);
-			hit->mLoopType = REANIM_PLAY_ONCE_FULL_LAST_FRAME;
-			hit->OverrideScale(0.5f, 0.5f);
+			if (auto* hit = mApp->AddReanimation(mPosX, mPosY, mRenderOrder + 1, REANIM_BLOOMERANG_HIT))
+			{
+				hit->mLoopType = REANIM_PLAY_ONCE_FULL_LAST_FRAME;
+				hit->OverrideScale(0.5f, 0.5f);
+			}
 		}
 	}
 	if (!mReturning && (next == end || mPosX >= mTurnX))
@@ -2685,6 +2695,8 @@ void Projectile::AttachFirePeaAnimation()
 	float aOffsetX = -25.0f;
 	float aOffsetY = -25.0f;
 	Reanimation* aFirePeaReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_FIRE_PEA);
+	if (!aFirePeaReanim)
+		return;
 	if (mIsBlueFire)
 	{
 		aFirePeaReanim->mColorOverride = Color(70, 155, 255);

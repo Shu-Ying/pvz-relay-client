@@ -220,6 +220,8 @@ Plant* ZenGarden::PlacePottedPlant(intptr_t thePottedPlantIndex)
 	if (needPot)
 	{
 		Plant* aPot = mBoard->NewPlant(aPottedPlant->mX, aPottedPlant->mY, SeedType::SEED_FLOWERPOT, SeedType::SEED_NONE);
+		if (!aPot)
+			return nullptr;
 		aPot->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PLANT, 0, aPot->mY);
 		aPot->mStateCountdown = 0;
 
@@ -235,6 +237,8 @@ Plant* ZenGarden::PlacePottedPlant(intptr_t thePottedPlantIndex)
 	}
 
 	Plant* aPlant = mBoard->NewPlant(aPottedPlant->mX, aPottedPlant->mY, aSeedType, SeedType::SEED_NONE);
+	if (!aPlant)
+		return nullptr;
 	aPlant->mPottedPlantIndex = thePottedPlantIndex;
 	aPlant->mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PLANT, 0, aPlant->mY + 1);
 	aPlant->mStateCountdown = 0;
@@ -397,6 +401,8 @@ void ZenGarden::AddPottedPlant(PottedPlant* thePottedPlant)
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mBoard && aPottedPlant->mWhichZenGarden == mGardenType)
 	{
 		Plant* aPlant = PlacePottedPlant(aPottedPlantIndex);
+		if (!aPlant)
+			return;
 		if (mApp->GetDialog(Dialogs::DIALOG_STORE) == nullptr)
 		{
 			mBoard->DoPlantingEffects(aPottedPlant->mX, aPottedPlant->mY, aPlant);
@@ -480,8 +486,8 @@ void ZenGarden::MouseDownWithMoneySign(Plant* thePlant)
 	aMessageText = PvzpReplaceString(aMessageText, "{PLANT_TYPE}", aPlantName);
 
 	mApp->CrazyDaveTalkMessage(aMessageText);
-	Reanimation* aCrazyDaveReanim = mApp->ReanimationGet(mApp->mCrazyDaveReanimID);
-	aCrazyDaveReanim->PlayReanim("anim_blahblah", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
+	if (Reanimation* aCrazyDaveReanim = mApp->ReanimationTryToGet(mApp->mCrazyDaveReanimID))
+		aCrazyDaveReanim->PlayReanim("anim_blahblah", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 
 	PlantID aPlantID = (PlantID)mBoard->mPlants.DataArrayGetID(thePlant);
 	Dialog* aDialog = mApp->DoDialog(Dialogs::DIALOG_ZEN_SELL, true, aHeader, aLines, "", Dialog::BUTTONS_YES_NO);
@@ -539,6 +545,8 @@ void ZenGarden::PlantFertilized(Plant* thePlant)
 		PlantID aOldPlantID = (PlantID)mBoard->mPlants.DataArrayGetID(thePlant);
 		RemovePottedPlant(thePlant);
 		Plant* aNewPlant = PlacePottedPlant(thePlant->mPottedPlantIndex);
+		if (!aNewPlant)
+			return;
 		if (mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_GLOVE &&
 			mBoard->mCursorObject->mGlovePlantID == aOldPlantID)
 		{
@@ -949,7 +957,9 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 
 	if (aPlantToFeed)
 	{
-		GridItem* aZenTool = mBoard->mGridItems.DataArrayAlloc();
+		GridItem* aZenTool = mBoard->mGridItems.TryAlloc();
+		if (!aZenTool)
+			return;
 		aZenTool->mGridItemType = GridItemType::GRIDITEM_ZEN_TOOL;
 		aZenTool->mGridX = aPlantToFeed->mPlantCol;
 		aZenTool->mGridY = aPlantToFeed->mRow;
@@ -964,6 +974,11 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 				aZenTool->mPosX = x;
 				aZenTool->mPosY = y;
 				Reanimation* aWateringCanReanim = mApp->AddReanimation(x, y, 0, ReanimationType::REANIM_ZENGARDEN_WATERINGCAN);
+				if (!aWateringCanReanim)
+				{
+					mBoard->mGridItems.DataArrayFree(aZenTool);
+					return;
+				}
 				aWateringCanReanim->PlayReanim("anim_water_area", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 8.0f);
 				aZenTool->mGridItemReanimID = mApp->ReanimationGetID(aWateringCanReanim);
 				aZenTool->mGridItemState = GridItemState::GRIDITEM_STATE_ZEN_TOOL_GOLD_WATERING_CAN;
@@ -972,6 +987,11 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 			else
 			{
 				Reanimation* aWateringCanReanim = mApp->AddReanimation(aPlantToFeed->mX + 32, aPlantToFeed->mY, 0, ReanimationType::REANIM_ZENGARDEN_WATERINGCAN);
+				if (!aWateringCanReanim)
+				{
+					mBoard->mGridItems.DataArrayFree(aZenTool);
+					return;
+				}
 				aWateringCanReanim->PlayReanim("anim_water", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 0.0f);
 				aZenTool->mGridItemReanimID = mApp->ReanimationGetID(aWateringCanReanim);
 				aZenTool->mGridItemState = GridItemState::GRIDITEM_STATE_ZEN_TOOL_WATERING_CAN;
@@ -981,6 +1001,11 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 		else if (theCursorType == CursorType::CURSOR_TYPE_FERTILIZER)
 		{
 			Reanimation* aFertilizerReanim = mApp->AddReanimation(aPlantToFeed->mX, aPlantToFeed->mY, 0, ReanimationType::REANIM_ZENGARDEN_FERTILIZER);
+			if (!aFertilizerReanim)
+			{
+				mBoard->mGridItems.DataArrayFree(aZenTool);
+				return;
+			}
 			aFertilizerReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD;
 			aZenTool->mGridItemReanimID = mApp->ReanimationGetID(aFertilizerReanim);
 			aZenTool->mGridItemState = GridItemState::GRIDITEM_STATE_ZEN_TOOL_FERTILIZER;
@@ -992,6 +1017,11 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 		else if (theCursorType == CursorType::CURSOR_TYPE_BUG_SPRAY)
 		{
 			Reanimation* aBugSprayReanim = mApp->AddReanimation(aPlantToFeed->mX + 54, aPlantToFeed->mY, 0, ReanimationType::REANIM_ZENGARDEN_BUGSPRAY);
+			if (!aBugSprayReanim)
+			{
+				mBoard->mGridItems.DataArrayFree(aZenTool);
+				return;
+			}
 			aBugSprayReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD;
 			aZenTool->mGridItemReanimID = mApp->ReanimationGetID(aBugSprayReanim);
 			aZenTool->mGridItemState = GridItemState::GRIDITEM_STATE_ZEN_TOOL_BUG_SPRAY;
@@ -1003,6 +1033,11 @@ void ZenGarden::MouseDownWithFeedingTool(int x, int y, CursorType theCursorType)
 		else if (theCursorType == CursorType::CURSOR_TYPE_PHONOGRAPH)
 		{
 			Reanimation* aPhonographReanim = mApp->AddReanimation(aPlantToFeed->mX + 20, aPlantToFeed->mY + 34, 0, ReanimationType::REANIM_ZENGARDEN_PHONOGRAPH);
+			if (!aPhonographReanim)
+			{
+				mBoard->mGridItems.DataArrayFree(aZenTool);
+				return;
+			}
 			aPhonographReanim->mAnimRate = 20.0f;
 			aPhonographReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
 			aZenTool->mGridItemReanimID = mApp->ReanimationGetID(aPhonographReanim);
@@ -1296,13 +1331,20 @@ void ZenGarden::AddStinky()
 		mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_STINKY_THE_SNAIL] = aTime;
 	}
 
-	GridItem* aStinky = mBoard->mGridItems.DataArrayAlloc();
+	GridItem* aStinky = mBoard->mGridItems.TryAlloc();
+	if (!aStinky)
+		return;
 	aStinky->mGridItemType = GridItemType::GRIDITEM_STINKY;
 	aStinky->mPosX = mApp->mPlayerInfo->mStinkyPosX;
 	aStinky->mPosY = mApp->mPlayerInfo->mStinkyPosY;
 	aStinky->mGoalX = aStinky->mPosX;
 	aStinky->mGoalY = aStinky->mPosY;
 	Reanimation* aReanimStinky = mApp->AddReanimation(aStinky->mPosX, aStinky->mPosY, 0, ReanimationType::REANIM_STINKY);
+	if (!aReanimStinky)
+	{
+		mBoard->mGridItems.DataArrayFree(aStinky);
+		return;
+	}
 	aReanimStinky->OverrideScale(0.8f, 0.8f);
 	aStinky->mGridItemReanimID = mApp->ReanimationGetID(aReanimStinky);
 
@@ -1451,6 +1493,8 @@ void ZenGarden::StinkyFinishFallingAsleep(GridItem* theStinky, int theBlendTime)
 	aStinkyReanim->mAnimRate = 0.0f;
 
 	Reanimation* aSleepingReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_SLEEPING);
+	if (!aSleepingReanim)
+		return;
 	aSleepingReanim->mAnimRate = 3.0f;
 	aSleepingReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
 	AttachReanim(aStinkyReanim->GetTrackInstanceByName("shell")->mAttachmentID, aSleepingReanim, 34.0f, 39.0f);
@@ -1944,6 +1988,8 @@ void ZenGarden::MouseDownWithFullWheelBarrow(int x, int y)
 	intptr_t aPottedPlantIndex = (reinterpret_cast<intptr_t>(aPottedPlant) -
 		reinterpret_cast<intptr_t>(mApp->mPlayerInfo->mPottedPlant)) / static_cast<intptr_t>(sizeof(PottedPlant));
 	Plant* aPlant = PlacePottedPlant(aPottedPlantIndex);
+	if (!aPlant)
+		return;
 	mBoard->DoPlantingEffects(aPottedPlant->mX, aPottedPlant->mY, aPlant);
 }
 

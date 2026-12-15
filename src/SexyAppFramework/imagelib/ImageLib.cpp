@@ -1481,6 +1481,36 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 }
 }
 
+uint64_t ImageLib::ExtensionFingerprint(const std::string& prefix)
+{
+	// Hash the decoded files in stable order, independent of pack offsets and timestamps.
+	std::vector<std::string> paths;
+	for (const auto& [path, entry] : gExtIndex)
+		if (path.starts_with(prefix)) paths.push_back(path);
+	if (paths.empty()) return 0;
+	std::sort(paths.begin(), paths.end());
+	uint64_t hash = 14695981039346656037ULL;
+	auto add = [&](unsigned char byte) { hash = (hash ^ byte) * 1099511628211ULL; };
+	std::scoped_lock lock(gHdPakMutex);
+	unsigned char buffer[16384];
+	for (const auto& path : paths)
+	{
+		const auto& entry = gExtIndex.at(path);
+		for (unsigned char byte : path) add(byte);
+		add(0);
+		for (int shift = 0; shift < 32; shift += 8) add(static_cast<unsigned char>(entry.mSize >> shift));
+		if (fseek(gExtFile.get(), entry.mOffset, SEEK_SET)) return 0;
+		for (size_t left = entry.mSize; left; )
+		{
+			const size_t count = std::min(left, sizeof(buffer));
+			if (!ReadPakBytes(gExtFile.get(), buffer, count)) return 0;
+			for (size_t i = 0; i < count; ++i) add(buffer[i]);
+			left -= count;
+		}
+	}
+	return hash ? hash : 1;
+}
+
 bool ImageLib::HasExtension(const std::string& path)
 {
 	return path.starts_with("ext_plants/") && gExtIndex.contains(path);
@@ -1560,6 +1590,10 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 			IndexHdPak(aRoot / "hd.pak", gHdPakFile, gHdPakIndex);
 		IndexHdDirectory(aRoot / "hd_override");
 	}
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+	if (!gExtFile)
+		IndexHdPak(aRoots.front() / "bundled" / "ext_plants.pak", gExtFile, gExtIndex);
+#endif
 #ifdef _WIN32
 	if (!gExtFile)
 		if (const auto* base = SDL_GetBasePath())

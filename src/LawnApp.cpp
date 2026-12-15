@@ -1,3 +1,4 @@
+#include "Lawn/System/Chat.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
 /*
@@ -201,6 +202,7 @@ LawnApp::LawnApp()
 
 LawnApp::~LawnApp()
 {
+	Chat::Reset();
 	while (!mDialogMap.empty())
 	{
 		KillDialog(mDialogMap.begin()->first);
@@ -3737,6 +3739,11 @@ bool LawnApp::ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedT
 	}
 }
 
+bool LawnApp::CanAddReanimations(unsigned int count) const
+{
+	return mEffectSystem->mReanimationHolder->mReanimations.HasCapacity(count);
+}
+
 Reanimation* LawnApp::AddReanimation(float theX, float theY, int theRenderOrder, ReanimationType theReanimationType)
 {
 	return mEffectSystem->mReanimationHolder->AllocReanimation(theX, theY, theRenderOrder, theReanimationType);
@@ -3937,6 +3944,8 @@ void LawnApp::CrazyDaveEnter()
 	PVZP_ASSERT(!ReanimationTryToGet(mCrazyDaveReanimID));
 
 	Reanimation* aCrazyDaveReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CRAZY_DAVE);
+	if (!aCrazyDaveReanim)
+		return;
 	aCrazyDaveReanim->mIsAttachment = true;
 	aCrazyDaveReanim->SetBasePoseFromAnim("anim_idle_handing");
 	mCrazyDaveReanimID = ReanimationGetID(aCrazyDaveReanim);
@@ -4000,7 +4009,9 @@ void LawnApp::CrazyDaveTalkIndex(int theMessageIndex)
 
 void LawnApp::CrazyDaveDoneHanding()
 {
-	Reanimation* aCrazyDaveReanim = ReanimationGet(mCrazyDaveReanimID);
+	Reanimation* aCrazyDaveReanim = ReanimationTryToGet(mCrazyDaveReanimID);
+	if (!aCrazyDaveReanim)
+		return;
 	ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
 	AttachmentDie(aHandTrackInstance->mAttachmentID);
 
@@ -4017,7 +4028,9 @@ void LawnApp::CrazyDaveStopSound()
 
 void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 {
-	Reanimation* aCrazyDaveReanim = ReanimationGet(mCrazyDaveReanimID);
+	Reanimation* aCrazyDaveReanim = ReanimationTryToGet(mCrazyDaveReanimID);
+	if (!aCrazyDaveReanim)
+		return;
 
 	bool doHanding = false;
 	if (theMessage.find("{HANDING}") != std::string::npos)
@@ -4120,14 +4133,19 @@ void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 		{
 			aCrazyDaveReanim->PlayReanim("anim_talk_handing", ReanimLoopType::REANIM_LOOP, 50, 12.0f);
 
-			Reanimation* aWallnutReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_WALLNUT);
-			aWallnutReanim->PlayReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
-			PvzpLogLn("Handed");
+			if (Reanimation* aWallnutReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_WALLNUT))
+			{
+				aWallnutReanim->PlayReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
+				PvzpLogLn("Handed");
 
-			ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
-			AttachEffect* aAttachEffect = AttachReanim(aHandTrackInstance->mAttachmentID, aWallnutReanim, 100.0f, 393.0f);
-			aAttachEffect->mOffset.m00 = 1.2f;
-			aAttachEffect->mOffset.m11 = 1.2f;
+				ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
+				AttachEffect* aAttachEffect = AttachReanim(aHandTrackInstance->mAttachmentID, aWallnutReanim, 100.0f, 393.0f);
+				if (aAttachEffect)
+				{
+					aAttachEffect->mOffset.m00 = 1.2f;
+					aAttachEffect->mOffset.m11 = 1.2f;
+				}
+			}
 
 			aCrazyDaveReanim->Update();
 
@@ -4142,14 +4160,19 @@ void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 		{
 			aCrazyDaveReanim->PlayReanim("anim_talk_handing", ReanimLoopType::REANIM_LOOP, 50, 12.0f);
 
-			Reanimation* aHammerReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_HAMMER);
-			aHammerReanim->PlayReanim("anim_whack_zombie", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-			aHammerReanim->mAnimTime = 1.0f;
+			if (Reanimation* aHammerReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_HAMMER))
+			{
+				aHammerReanim->PlayReanim("anim_whack_zombie", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+				aHammerReanim->mAnimTime = 1.0f;
 
-			ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
-			AttachEffect* aAttachEffect = AttachReanim(aHandTrackInstance->mAttachmentID, aHammerReanim, 62.0f, 445.0f);
-			aAttachEffect->mOffset.m00 = 1.5f;
-			aAttachEffect->mOffset.m11 = 1.5f;
+				ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
+				AttachEffect* aAttachEffect = AttachReanim(aHandTrackInstance->mAttachmentID, aHammerReanim, 62.0f, 445.0f);
+				if (aAttachEffect)
+				{
+					aAttachEffect->mOffset.m00 = 1.5f;
+					aAttachEffect->mOffset.m11 = 1.5f;
+				}
+			}
 
 			aCrazyDaveReanim->Update();
 
@@ -4164,12 +4187,14 @@ void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 		{
 			aCrazyDaveReanim->PlayReanim("anim_talk_handing", ReanimLoopType::REANIM_LOOP, 50, 12.0f);
 
-			Reanimation* aFertilizerReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_ZENGARDEN_FERTILIZER);
-			aFertilizerReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-			aFertilizerReanim->mAnimRate = 0.0f;
+			if (Reanimation* aFertilizerReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_ZENGARDEN_FERTILIZER))
+			{
+				aFertilizerReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+				aFertilizerReanim->mAnimRate = 0.0f;
 
-			ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
-			AttachReanim(aHandTrackInstance->mAttachmentID, aFertilizerReanim, 102.0f, 412.0f);
+				ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
+				AttachReanim(aHandTrackInstance->mAttachmentID, aFertilizerReanim, 102.0f, 412.0f);
+			}
 			aCrazyDaveReanim->Update();
 
 			if (doSound)
@@ -4183,12 +4208,14 @@ void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 		{
 			aCrazyDaveReanim->PlayReanim("anim_talk_handing", ReanimLoopType::REANIM_LOOP, 50, 12.0f);
 
-			Reanimation* aTreeFoodReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_TREEOFWISDOM_TREEFOOD);
-			aTreeFoodReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-			aTreeFoodReanim->mAnimRate = 0.0f;
+			if (Reanimation* aTreeFoodReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_TREEOFWISDOM_TREEFOOD))
+			{
+				aTreeFoodReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+				aTreeFoodReanim->mAnimRate = 0.0f;
 
-			ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
-			AttachReanim(aHandTrackInstance->mAttachmentID, aTreeFoodReanim, 102.0f, 412.0f);
+				ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
+				AttachReanim(aHandTrackInstance->mAttachmentID, aTreeFoodReanim, 102.0f, 412.0f);
+			}
 			aCrazyDaveReanim->Update();
 
 			if (doSound)
@@ -4202,13 +4229,15 @@ void LawnApp::CrazyDaveTalkMessage(const std::string& theMessage)
 		{
 			aCrazyDaveReanim->PlayReanim("anim_talk_handing", ReanimLoopType::REANIM_LOOP, 50, 12.0f);
 
-			Reanimation* aMoneyBagReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_ZENGARDEN_FERTILIZER);
-			aMoneyBagReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
-			aMoneyBagReanim->mAnimRate = 0.0f;
-			aMoneyBagReanim->SetImageOverride("bag", IMAGE_MONEYBAG);
+			if (Reanimation* aMoneyBagReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_ZENGARDEN_FERTILIZER))
+			{
+				aMoneyBagReanim->PlayReanim("bag", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 24.0f);
+				aMoneyBagReanim->mAnimRate = 0.0f;
+				aMoneyBagReanim->SetImageOverride("bag", IMAGE_MONEYBAG);
 
-			ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
-			AttachReanim(aHandTrackInstance->mAttachmentID, aMoneyBagReanim, 90.0f, 405.0f);
+				ReanimatorTrackInstance* aHandTrackInstance = aCrazyDaveReanim->GetTrackInstanceByName("Dave_handinghand");
+				AttachReanim(aHandTrackInstance->mAttachmentID, aMoneyBagReanim, 90.0f, 405.0f);
+			}
 			aCrazyDaveReanim->Update();
 			if (doSound)
 			{
@@ -4270,7 +4299,9 @@ void LawnApp::CrazyDaveStopTalking()
 		CrazyDaveDoneHanding();
 	}
 
-	Reanimation* aCrazyDaveReanim = ReanimationGet(mCrazyDaveReanimID);
+	Reanimation* aCrazyDaveReanim = ReanimationTryToGet(mCrazyDaveReanimID);
+	if (!aCrazyDaveReanim)
+		return;
 	aCrazyDaveReanim->SetImageOverride("Dave_mouths", nullptr);
 	if (mCrazyDaveState == CrazyDaveState::CRAZY_DAVE_HANDING_TALKING && !aDoneHanding)
 	{
@@ -4342,14 +4373,16 @@ void LawnApp::UpdateCrazyDave()
 		if (mCrazyDaveBlinkCounter <= 0)
 		{
 			mCrazyDaveBlinkCounter = RandRangeInt(400, 800);
-			Reanimation* aBlinkReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CRAZY_DAVE);
-			aBlinkReanim->SetFramesForLayer("anim_blink");
-			aBlinkReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
-			aBlinkReanim->mAnimRate = 15.0f;
-			aBlinkReanim->AttachToAnotherReanimation(aCrazyDaveReanim, "Dave_head");
-			aBlinkReanim->mColorOverride = aCrazyDaveReanim->mColorOverride;
-			aCrazyDaveReanim->AssignRenderGroupToTrack("Dave_eye", RENDER_GROUP_HIDDEN);
-			mCrazyDaveBlinkReanimID = ReanimationGetID(aBlinkReanim);
+			if (Reanimation* aBlinkReanim = AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_CRAZY_DAVE))
+			{
+				aBlinkReanim->SetFramesForLayer("anim_blink");
+				aBlinkReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
+				aBlinkReanim->mAnimRate = 15.0f;
+				aBlinkReanim->AttachToAnotherReanimation(aCrazyDaveReanim, "Dave_head");
+				aBlinkReanim->mColorOverride = aCrazyDaveReanim->mColorOverride;
+				aCrazyDaveReanim->AssignRenderGroupToTrack("Dave_eye", RENDER_GROUP_HIDDEN);
+				mCrazyDaveBlinkReanimID = ReanimationGetID(aBlinkReanim);
+			}
 		}
 	}
 
@@ -4609,6 +4642,7 @@ bool LawnApp::IsTrialStageLocked()
 
 void LawnApp::InitHook()
 {
+	Chat::Start();
 	mTrialType = TrialType::TRIALTYPE_NONE;
 	RelayClient::StartHostService();
 }

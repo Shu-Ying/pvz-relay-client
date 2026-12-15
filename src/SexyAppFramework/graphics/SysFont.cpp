@@ -35,6 +35,7 @@ struct Glyph
 
 struct GlyphPage
 {
+	uint64_t mLastUse = 0;
 	std::unique_ptr<MemoryImage> mImage;
 	int mX = 1;
 	int mY = 1;
@@ -56,6 +57,7 @@ struct GlyphPage
 struct GlyphCache
 {
 	int mScaleSteps = 4;
+	uint64_t mClock = 0;
 	std::unordered_map<FT_UInt, Glyph> mGlyphs;
 	std::vector<GlyphPage> mPages;
 
@@ -283,6 +285,13 @@ void SysFont::DrawGlyphs(Graphics* g, int theX, int theY, std::string_view theSt
 	if (!mFace->SetPixelSize(aRasterSize))
 		return;
 
+	// Evict whole atlas pages between strings, never during layout or drawing.
+	while (aCache.mPages.size() > 6)
+	{
+		auto oldest = std::ranges::min_element(aCache.mPages, {}, &GlyphPage::mLastUse);
+		std::erase_if(aCache.mGlyphs, [&](const auto& item) { return item.second.mImage == oldest->mImage.get(); });
+		aCache.mPages.erase(oldest);
+	}
 	// Finish writing each page before sending any drawing commands for this string.
 	for (const auto& [anIndex, aX] : aLayout)
 	{
@@ -290,6 +299,9 @@ void SysFont::DrawGlyphs(Graphics* g, int theX, int theY, std::string_view theSt
 		if (anInserted && mFace->LoadGlyph(anIndex) &&
 			FT_Render_Glyph(mFace->mFont->glyph, FT_RENDER_MODE_NORMAL) == 0)
 			anEntry->second = aCache.Add(mFace->mApp, mFace->mFont->glyph);
+		for (auto& page : aCache.mPages)
+			if (page.mImage.get() == anEntry->second.mImage)
+				page.mLastUse = ++aCache.mClock;
 	}
 	aCache.Commit();
 

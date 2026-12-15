@@ -2,4 +2,5 @@
 <paths>
     <external-files-path name="game_data" path="." />
     <external-cache-path name="update_cache" path="." />
+    <cache-path name="update_internal_cache" path="." />
 </paths>

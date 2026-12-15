@@ -302,6 +302,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	{
 		float aOffsetY = PlantDrawHeightOffset(mBoard, this, mSeedType, mPlantCol, mRow);
 		aBodyReanim = mApp->AddReanimation(0.0f, aOffsetY, mRenderOrder + 1, aPlantDef.mReanimationType);
+		if (!aBodyReanim)
+		{
+			mDead = true;
+			return;
+		}
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aBodyReanim->mAnimRate = mSeedType == SEED_ICEBERG_LETTUCE ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
@@ -380,6 +385,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		{
 			aBodyReanim->mAnimRate = RandRangeFloat(15.0f, 20.0f);
 			Reanimation* aHeadReanim = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+			if (!aHeadReanim)
+			{
+				mDead = true;
+				return;
+			}
 			aHeadReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
 			aHeadReanim->mAnimRate = aBodyReanim->mAnimRate;
 			aHeadReanim->SetFramesForLayer("anim_head_idle");
@@ -397,6 +407,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 
 		aBodyReanim->mAnimRate = RandRangeFloat(15.0f, 20.0f);
 		Reanimation* aHeadReanim1 = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+		if (!aHeadReanim1)
+		{
+			mDead = true;
+			return;
+		}
 		aHeadReanim1->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aHeadReanim1->mAnimRate = aBodyReanim->mAnimRate;
 		aHeadReanim1->SetFramesForLayer("anim_head_idle");
@@ -404,6 +419,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mHeadReanimID = mApp->ReanimationGetID(aHeadReanim1);
 
 		Reanimation* aHeadReanim2 = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+		if (!aHeadReanim2)
+		{
+			mDead = true;
+			return;
+		}
 		aHeadReanim2->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aHeadReanim2->mAnimRate = aBodyReanim->mAnimRate;
 		aHeadReanim2->SetFramesForLayer("anim_splitpea_idle");
@@ -418,6 +438,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 
 		aBodyReanim->mAnimRate = RandRangeFloat(15.0f, 20.0f);
 		Reanimation* aHeadReanim1 = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+		if (!aHeadReanim1)
+		{
+			mDead = true;
+			return;
+		}
 		aHeadReanim1->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aHeadReanim1->mAnimRate = aBodyReanim->mAnimRate;
 		aHeadReanim1->SetFramesForLayer("anim_head_idle1");
@@ -425,6 +450,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mHeadReanimID = mApp->ReanimationGetID(aHeadReanim1);
 
 		Reanimation* aHeadReanim2 = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+		if (!aHeadReanim2)
+		{
+			mDead = true;
+			return;
+		}
 		aHeadReanim2->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aHeadReanim2->mAnimRate = aBodyReanim->mAnimRate;
 		aHeadReanim2->SetFramesForLayer("anim_head_idle2");
@@ -432,6 +462,11 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mHeadReanimID2 = mApp->ReanimationGetID(aHeadReanim2);
 
 		Reanimation* aHeadReanim3 = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, aPlantDef.mReanimationType);
+		if (!aHeadReanim3)
+		{
+			mDead = true;
+			return;
+		}
 		aHeadReanim3->mLoopType = ReanimLoopType::REANIM_LOOP;
 		aHeadReanim3->mAnimRate = aBodyReanim->mAnimRate;
 		aHeadReanim3->SetFramesForLayer("anim_head_idle3");
@@ -726,11 +761,13 @@ void Plant::SetSleeping(bool theIsAsleep)
 		else if (mSeedType == SeedType::SEED_GLOOMSHROOM)
 			aPosY -= 12.0f;
 
-		Reanimation* aSleepReanim = mApp->AddReanimation(aPosX, aPosY, mRenderOrder + 2, ReanimationType::REANIM_SLEEPING);
-		aSleepReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aSleepReanim->mAnimRate = RandRangeFloat(6.0f, 8.0f);
-		aSleepReanim->mAnimTime = RandRangeFloat(0.0f, 0.9f);
-		mSleepingReanimID = mApp->ReanimationGetID(aSleepReanim);
+		if (Reanimation* aSleepReanim = mApp->AddReanimation(aPosX, aPosY, mRenderOrder + 2, ReanimationType::REANIM_SLEEPING))
+		{
+			aSleepReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
+			aSleepReanim->mAnimRate = RandRangeFloat(6.0f, 8.0f);
+			aSleepReanim->mAnimTime = RandRangeFloat(0.0f, 0.9f);
+			mSleepingReanimID = mApp->ReanimationGetID(aSleepReanim);
+		}
 	}
 	else
 	{
@@ -1296,10 +1333,10 @@ void Plant::StarFruitFire(bool theGoldShot)
 	const int aShotCount = static_cast<int>(std::size(aDirections)) - (theGoldShot ? 0 : 1);
 	for (int i = 0; i < aShotCount; ++i)
 	{
-		if (mBoard->mProjectiles.mSize >= mBoard->mProjectiles.mMaxSize)
-			break;
 		const ProjectileType aProjectileType = aRandomProjectiles ? RollRandomMutatorProjectile() : ProjectileType::PROJECTILE_STAR;
 		Projectile* aProjectile = mBoard->AddProjectile(mX + 25, mY + 25, mRenderOrder - 1, mRow, aProjectileType, mSeedType);
+		if (!aProjectile)
+			break;
 		aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
 		aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 		aProjectile->mSlotMachinePercent = mSlotMachinePercent;
@@ -1479,9 +1516,13 @@ void Plant::RecordRepeaterKill()
 void Plant::EvolveRepeater()
 {
 	PreloadPlantResources(SEED_GATLINGPEA);
+	if (!mBoard->mPlants.HasCapacity() || !mApp->CanAddReanimations(4))
+		return;
 	Die();
 	Plant* aGatling = mBoard->AddPlant(mPlantCol, mRow, SEED_GATLINGPEA, SEED_NONE,
 		false, false, -1, -1, mSlotMachinePercent, mGiftChosen);
+	if (!aGatling)
+		return;
 	aGatling->mRepeaterKillCount = RepeaterMaxSpeedKills();
 	aGatling->RescaleRateTimers(0, RepeaterMaxSpeedKills() * RepeaterKillSpeedPercent(), true);
 }
@@ -2006,7 +2047,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		const bool anInRelayRoom = mApp->IsRelayRoomMatch() && mApp->mRelay;
 		const int ColonyProductionInterval = RelayPerkNumber("sun-shroom-colony-resonance", "dropsPerGift", 6, 1, 200);
 		const bool aLocalColonyDrop = aColonyResonance && !anInRelayRoom && mSunProductionRoundCounter >= ColonyProductionInterval - 1;
-		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < (aLocalColonyDrop ? 2U : 1U))
+		if (!mBoard->mCoins.HasCapacity(aLocalColonyDrop ? 2U : 1U))
 		{
 			mLaunchCounter = 1;
 			return;
@@ -2036,7 +2077,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 	else if (mSeedType == SeedType::SEED_SUNFLOWER)
 	{
 		const unsigned int aSunCount = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME ? 2 : 1;
-		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < aSunCount)
+		if (!mBoard->mCoins.HasCapacity(aSunCount))
 		{
 			mLaunchCounter = 1;
 			return;
@@ -2046,7 +2087,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 	}
 	else if (mSeedType == SeedType::SEED_TWINSUNFLOWER)
 	{
-		if (mBoard->mCoins.mMaxSize - mBoard->mCoins.mSize < 2)
+		if (!mBoard->mCoins.HasCapacity(2))
 		{
 			mLaunchCounter = 1;
 			return;
@@ -2061,7 +2102,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 	}
 	else if (mSeedType == SeedType::SEED_MARIGOLD)
 	{
-		if (mBoard->mCoins.mSize >= mBoard->mCoins.mMaxSize)
+		if (!mBoard->mCoins.HasCapacity())
 			return;
 		const auto aStar = ActiveStarEffects();
 		const double aGoldChance = AttributeResolution::ResolveChance(
@@ -2088,7 +2129,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		{
 			aSunflowerProduced += aDropPlantSun(CoinType::COIN_SUN, 25);
 		}
-		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.mSize < mBoard->mCoins.mMaxSize)
+		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.HasCapacity())
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
 		}
@@ -2197,7 +2238,7 @@ void Plant::UpdateGraveBuster()
 				if (mBoard->CanPlantAt(mPlantCol, mRow, aType) == PLANTING_OK)
 					aCandidates.push_back(aType);
 			}
-			if (!aCandidates.empty() && mBoard->mPlants.mSize < mBoard->mPlants.mMaxSize)
+			if (!aCandidates.empty() && mBoard->mPlants.HasCapacity())
 			{
 				const SeedType aReward = aCandidates[Sexy::Rand(static_cast<int>(aCandidates.size()))];
 				PreloadPlantResources(aReward);
@@ -2390,15 +2431,17 @@ void Plant::UpdatePotato()
 			float aRate = RandRangeFloat(12.0f, 15.0f);
 			PlayBodyReanim("anim_armed", ReanimLoopType::REANIM_LOOP, 0, aRate);
 
-			Reanimation* aLightReanim = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, GetPlantDefinition(mSeedType).mReanimationType);
-			aLightReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-			aLightReanim->mAnimRate = aRate - 2.0f;
-			aLightReanim->SetFramesForLayer("anim_glow");
-			aLightReanim->mFrameCount = 10;
-			aLightReanim->ShowOnlyTrack("anim_glow");
-			aLightReanim->SetTruncateDisappearingFrames("anim_glow", false);
-			mLightReanimID = mApp->ReanimationGetID(aLightReanim);
-			aLightReanim->AttachToAnotherReanimation(aBodyReanim, "anim_light");
+			if (Reanimation* aLightReanim = mApp->AddReanimation(0.0f, 0.0f, mRenderOrder + 2, GetPlantDefinition(mSeedType).mReanimationType))
+			{
+				aLightReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
+				aLightReanim->mAnimRate = aRate - 2.0f;
+				aLightReanim->SetFramesForLayer("anim_glow");
+				aLightReanim->mFrameCount = 10;
+				aLightReanim->ShowOnlyTrack("anim_glow");
+				aLightReanim->SetTruncateDisappearingFrames("anim_glow", false);
+				mLightReanimID = mApp->ReanimationGetID(aLightReanim);
+				aLightReanim->AttachToAnotherReanimation(aBodyReanim, "anim_light");
+			}
 
 			mState = PlantState::STATE_POTATO_ARMED;
 			mBlinkCountdown = 400 + Sexy::Rand(4000);
@@ -2534,8 +2577,8 @@ void Plant::UpdateTanglekelp()
 		if (mStateCountdown == 20)
 		{
 			int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
-			Reanimation* aSplashReanim = mApp->AddReanimation(mX - 23, mY + 7, aRenderPosition, ReanimationType::REANIM_SPLASH);
-			aSplashReanim->OverrideScale(1.3f, 1.3f);
+			if (Reanimation* aSplashReanim = mApp->AddReanimation(mX - 23, mY + 7, aRenderPosition, ReanimationType::REANIM_SPLASH))
+				aSplashReanim->OverrideScale(1.3f, 1.3f);
 
 			mApp->AddPvzpParticle(mX + 31, mY + 64, aRenderPosition, ParticleEffect::PARTICLE_PLANTING_POOL);
 			mApp->PlayFoley(FoleyType::FOLEY_ZOMBIE_ENTERING_WATER);
@@ -3688,6 +3731,8 @@ void Plant::FinishMagnetDigestion()
 	if (!aTarget)
 		return;
 	Projectile* aScrap = mBoard->AddProjectile(mX + 50, mY + 20, mRenderOrder - 1, mRow, ProjectileType::PROJECTILE_MAGNET_SCRAP, mSeedType);
+	if (!aScrap)
+		return;
 	aScrap->mSupportingFlowerPot = mSupportingFlowerPot;
 	aScrap->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 	aScrap->mSlotMachinePercent = mSlotMachinePercent;
@@ -5013,6 +5058,8 @@ Reanimation* Plant::AttachBlinkAnim(Reanimation* theReanimBody)
 		return nullptr;
 
 	Reanimation* aBlinkReanim = aApp->mEffectSystem->mReanimationHolder->AllocReanimation(0.0f, 0.0f, 0, aPlantDef.mReanimationType);
+	if (!aBlinkReanim)
+		return nullptr;
 	aBlinkReanim->SetFramesForLayer(aTrackToPlay);
 	aBlinkReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
 	aBlinkReanim->mAnimRate = 15.0f;
@@ -5278,6 +5325,8 @@ void Plant::UpdateShooting()
 	if (mSeedType == SEED_BLOOMERANG && mShootingCounter == 1)
 	{
 		auto* p = mBoard->AddProjectile(mX + 40, mY + 32, mRenderOrder + 1, mRow, PROJECTILE_BLOOMERANG, mSeedType);
+		if (!p)
+			return;
 		p->mDamageRangeFlags = GetDamageRangeFlags(WEAPON_PRIMARY);
 		p->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 		p->mSlotMachinePercent = mSlotMachinePercent;
@@ -6434,6 +6483,8 @@ void Plant::DoSpecial()
 			if (Sexy::Rand(10000) < static_cast<int>(std::lround(aChance * 10000.0)))
 			{
 				Plant* aMini = mBoard->NewPlant(aCol, aRow, SeedType::SEED_CHERRYBOMB, SeedType::SEED_NONE, mIsImitaterBoosted, aStarOverride, -1, mSlotMachinePercent, mGiftChosen);
+				if (!aMini)
+					break;
 				aMini->mIsMiniCherry = true;
 				const int aInitialFuse = aMini->mDoSpecialCountdown > 0 ? aMini->mDoSpecialCountdown : 100;
 				aMini->mDoSpecialCountdown = 150;
@@ -6459,8 +6510,9 @@ void Plant::DoSpecial()
 		KillAllPlantsNearDoom();
 
 		mApp->AddPvzpParticle(aPosX, aPosY, static_cast<int>(RenderLayer::RENDER_LAYER_TOP), ParticleEffect::PARTICLE_DOOM);
-		mBoard->AddACrater(mPlantCol, mRow)->mGridItemCounter = AttributeResolution::ResolveReducedDuration(
-			aDefinition.mCraterDuration, (100.0 - aStar.craterDurationReducePercent) / 100.0,
+		if (auto* crater = mBoard->AddACrater(mPlantCol, mRow))
+			crater->mGridItemCounter = AttributeResolution::ResolveReducedDuration(
+				aDefinition.mCraterDuration, (100.0 - aStar.craterDurationReducePercent) / 100.0,
 			AttributeResolution::MIN_CRATER_DURATION_RATIO);
 		if (aStar.doomShroomRadiation)
 		{
@@ -6623,6 +6675,8 @@ void Plant::ImitaterMorph()
 	const bool aBoosted = ActiveStarEffects().imitaterBoost;
 	const int8_t aTargetStarLevel = mImitaterTargetStarLevel;
 	const bool aCountTransform = IsImitaterBattle();
+	if (!mBoard->mPlants.HasCapacity() || !mApp->CanAddReanimations(4))
+		return;
 	Die();
 	Plant* aPlant = mBoard->AddPlant(mPlantCol, mRow, mImitaterType, SEED_IMITATER, mSkipStarArmor, aBoosted, aTargetStarLevel, -1, mSlotMachinePercent, mGiftChosen);
 	if (aPlant)
@@ -6937,6 +6991,8 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 
 	Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder - 1, theRow, aProjectileType, mSeedType,
 		mSeedType == SeedType::SEED_SCAREDYSHROOM && mNextShotSniper);
+	if (!aProjectile)
+		return;
 	aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon);
 	if (aProjectileType == ProjectileType::PROJECTILE_SPIKE)
 		aProjectile->mDamageRangeFlags |= 2;

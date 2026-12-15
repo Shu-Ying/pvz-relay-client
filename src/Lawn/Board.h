@@ -60,7 +60,6 @@ constexpr const int MAX_ZOMBIES_IN_WAVE = 200;
 constexpr const int MAX_ZOMBIE_WAVES = 100;
 constexpr const int MAX_GRAVE_STONES = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 constexpr const int MAX_POOL_GRID_SIZE = 10;
-constexpr const int MAX_RENDER_ITEMS = 2048;
 constexpr const int PROGRESS_METER_COUNTER = 150;
 constexpr int RoomInitialSeedSlots = 6;
 constexpr int RoomLegacySeedSlots = 5;
@@ -238,6 +237,8 @@ public:
 	std::unique_ptr<ToolTipWidget>		mToolTip;
 	std::unique_ptr<CutScene>			mCutScene;
 	// Keep new state before the raw legacy save region starting at mPaused.
+	std::vector<RenderItem>         mRenderItems;
+	std::optional<uint32_t>         mLastProjectileLimitLog;
 	int32_t							mNextWaveCooldown = 0;
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
@@ -1034,7 +1035,7 @@ public:
 	int								GetLiveGargantuarCount();
 	int					GetNumWavesPerSurvivalStage();
 	int								GetLevelRandSeed();
-	void							AddBossRenderItem(RenderItem* theRenderList, int& theCurRenderItem, Zombie* theBossZombie);
+	void							AddBossRenderItem(std::vector<RenderItem>& theRenderList, Zombie* theBossZombie);
 	GridItem*			GetCraterAt(int theGridX, int theGridY);
 	GridItem*			GetGraveStoneAt(int theGridX, int theGridY);
 	GridItem*			GetLadderAt(int theGridX, int theGridY);

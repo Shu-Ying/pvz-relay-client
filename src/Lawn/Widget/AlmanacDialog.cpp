@@ -628,6 +628,8 @@ void AlmanacDialog::SetupPlant()
 	else if (mSelectedSeed == SEED_INSTANT_COFFEE)	aPosY += 20;
 	else if (mSelectedSeed == SEED_GRAVEBUSTER)		aPosY += 55;
 
+	if (!mApp->CanAddReanimations(4))
+		return;
 	mPlant = std::make_unique<Plant>();
 	mPlant->mBoard = nullptr;
 	mPlant->mIsOnBoard = false;
@@ -640,6 +642,8 @@ void AlmanacDialog::SetupZombie()
 {
 	ClearPlantsAndZombies();
 
+	if (!mApp->CanAddReanimations(2))
+		return;
 	mZombie = std::make_unique<Zombie>();
 	mZombie->mBoard = nullptr;
 	mZombie->ZombieInitialize(0, mSelectedZombie, false, nullptr, Zombie::ZOMBIE_WAVE_UI);
@@ -686,6 +690,8 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 
 	if (mOpenPage == AlmanacPage::ALMANAC_PAGE_INDEX)
 	{
+		if (!mApp->CanAddReanimations(4))
+			return;
 		mPlant = std::make_unique<Plant>();
 		mPlant->mBoard = nullptr;
 		mPlant->mIsOnBoard = false;
@@ -693,6 +699,8 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 		mPlant->mX = ALMANAC_INDEXPLANT_POSITION_X;
 		mPlant->mY = ALMANAC_INDEXPLANT_POSITION_Y;
 
+		if (!mApp->CanAddReanimations(2))
+			return;
 		mZombie = std::make_unique<Zombie>();
 		mZombie->mBoard = nullptr;
 		mZombie->ZombieInitialize(0, ZombieType::ZOMBIE_NORMAL, false, nullptr, Zombie::ZOMBIE_WAVE_UI);
@@ -1084,7 +1092,7 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 		}
 	}
 
-	g->DrawImage(mZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombie->mZombieType == ZombieType::ZOMBIE_BOBSLED ?
+	g->DrawImage(mSelectedZombie == ZombieType::ZOMBIE_ZAMBONI || mSelectedZombie == ZombieType::ZOMBIE_BOBSLED ?
 		Sexy::IMAGE_ALMANAC_GROUNDICE : Sexy::IMAGE_ALMANAC_GROUNDDAY, 518, 110);
 	if (mZombie && !ZombieHasSilhouette(mZombie->mZombieType))
 	{

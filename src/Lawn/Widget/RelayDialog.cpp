@@ -78,6 +78,8 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_PAIR", "That seat is unavailable for co-op.");
 	if (theError == "COOP_ROLE")
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_ROLE", "Your partner controls this seat.");
+	if (theError == "EXTENSIONS")
+		return theApp.GetString("RELAY_ROOM_ERR_EXTENSIONS", "Install the same extra plants as the players and restart the game.");
 	if (theError == "COOP_VERSION")
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_VERSION", "Co-op requires compatible client and room service versions.");
 	if (theError == "COOP_DISABLED")

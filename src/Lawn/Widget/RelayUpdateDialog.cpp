@@ -56,7 +56,8 @@ void RelayUpdateDialog::RefreshButtons()
 {
 	const auto& updater = mApp->GetRelayUpdate();
 	const auto installState = updater.GetInstallState();
-	const bool busy = installState == RelayUpdate::InstallState::Downloading;
+	const bool busy = installState == RelayUpdate::InstallState::Verifying ||
+		installState == RelayUpdate::InstallState::Downloading;
 
 	if (busy)
 		mLawnYesButton->SetLabel(mApp->GetString("RELAY_UPDATE_WORKING", "Updating..."));
@@ -71,7 +72,7 @@ void RelayUpdateDialog::RefreshButtons()
 
 	mLawnYesButton->SetDisabled(busy);
 
-	if (installState == RelayUpdate::InstallState::Downloading)
+	if (busy)
 		mLawnNoButton->SetLabel(mApp->GetString("BUTTON_CANCEL", "Cancel"));
 	else
 		mLawnNoButton->SetLabel(mApp->GetString("RELAY_UPDATE_LATER", "Later"));
@@ -82,6 +83,8 @@ std::string RelayUpdateDialog::StatusLine() const
 	const auto& updater = mApp->GetRelayUpdate();
 	switch (updater.GetInstallState())
 	{
+	case RelayUpdate::InstallState::Verifying:
+		return mApp->GetString("RELAY_UPDATE_WORKING", "Updating...");
 	case RelayUpdate::InstallState::Downloading:
 	{
 		const auto downloaded = updater.DownloadedBytes();
@@ -188,7 +191,8 @@ void RelayUpdateDialog::ButtonDepress(int theId)
 	}
 	if (theId == Dialog::ID_NO)
 	{
-		if (updater.GetInstallState() == RelayUpdate::InstallState::Downloading)
+		if (updater.GetInstallState() == RelayUpdate::InstallState::Verifying ||
+			updater.GetInstallState() == RelayUpdate::InstallState::Downloading)
 		{
 			updater.CancelInstall();
 			RefreshButtons();

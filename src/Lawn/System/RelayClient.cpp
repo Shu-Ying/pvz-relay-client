@@ -1,10 +1,12 @@
 #include "ActiveGameConfig.h"
+#include "ExtensionPlants.h"
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
 
 #include "RelayClient.h"
+#include "Chat.h"
 #include "RelayOnline.h"
 #include "RelayTransport.h"
 #include "RelaySpectatorView.h"
@@ -102,7 +104,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 32;
+constexpr int RelayRoomHandshakeVersion = 33;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -790,6 +792,14 @@ struct RelayClient::State
 	int pendingPort = 0;
 	std::optional<int> roomAvatar;
 	std::string roomHello, expectedRoom, departing;
+	std::optional<ExtensionPlants::Versions> localExtensions;
+	std::optional<ExtensionPlants::Versions> pendingExtensions;
+	std::string RoomHandshake(std::string hello)
+	{
+		if (!localExtensions) localExtensions = ExtensionPlants::LocalVersions();
+		hello.pop_back(); // Replace the terminating newline.
+		return hello + std::format(" ext={},{}\n", (*localExtensions)[0], (*localExtensions)[1]);
+	}
 	std::string configHash, configJson, activeConfigHash;
 	std::size_t configLength = 0;
 	ServerStatus serverStatus;
@@ -2719,6 +2729,7 @@ struct RelayClient::State
 		spectator.nextQuery = spectator.nextHeartbeat = 0;
 		RequestSpectatorTarget(spectator.pendingTarget, spectator.pendingPeerId, now);
 		hasRoomSnapshot = false;
+		pendingExtensions.reset();
 		memberUpdates.clear();
 		finishUpdate = {};
 		// A queued report may not have reached the server. Totals can be replayed safely.
@@ -2820,6 +2831,7 @@ struct RelayClient::State
 			{
 				auto hello = roomMode ? (joinedBefore ? std::format("RESUME {} {} {}\n", RelayRoomHandshakeVersion, expectedRoom, token) : roomHello) :
 					std::format("{} 3 {} {}\n", joinedBefore ? "RESUME" : "JOIN", seat, token);
+				if (roomMode) hello = RoomHandshake(std::move(hello));
 				if (roomMode && !joinedBefore && !departing.empty())
 					hello += departing + '\n';
 				if (!Queue(hello, now))
@@ -2832,8 +2844,8 @@ struct RelayClient::State
 		{
 			// A cancelled JOIN may already have allocated a seat even if its reply was lost.
 			const bool resumeToLeave = !departing.empty() && roomHelloQueued && !token.empty();
-			const auto hello = joinedBefore || resumeToLeave
-				? std::format("RESUME {} {} {}\n", RelayRoomHandshakeVersion, expectedRoom, token) : roomHello;
+			const auto hello = RoomHandshake(joinedBefore || resumeToLeave
+				? std::format("RESUME {} {} {}\n", RelayRoomHandshakeVersion, expectedRoom, token) : roomHello);
 			// The worker may already have rejected the connection and buffered the error.
 			if (transport->TrySend(hello) == RelayTransport::SendResult::Queued)
 				onlineHelloQueued = roomHelloQueued = true;
@@ -2947,7 +2959,7 @@ struct RelayClient::State
 				Disconnect(now);
 				return true;
 			}
-			if (!joined || code == "KICKED" || code == "CLOSED")
+			if (!joined || code == "KICKED" || code == "CLOSED" || code == "EXTENSIONS")
 			{
 				roomErrors.clear();
 				roomClosed = true;
@@ -2984,6 +2996,7 @@ struct RelayClient::State
 			configJson += *decoded;
 			return true;
 		}
+		if (joined && Chat::Receive(line)) return true;
 		if (line.starts_with("JOINED ") && !joined)
 		{
 			std::string id = line.substr(7);
@@ -3022,6 +3035,7 @@ struct RelayClient::State
 			nextHeartbeat = now + RelayHeartbeatMs;
 			if (departing.empty())
 			{
+				Queue("CHAT SYNC\n", now);
 				coopProbe = Queue("COOP_CAP 1 2\n", now);
 				watchProbe = Queue("WATCH_CAP\n", now);
 			}
@@ -3422,6 +3436,17 @@ struct RelayClient::State
 			memberUpdates.push_back(std::move(member));
 			return true;
 		}
+		if (line.starts_with("EXTENSIONS "))
+		{
+			std::istringstream fields(line.substr(11));
+			ExtensionPlants::Versions required{};
+			std::string extra;
+			if (!localExtensions || !(fields >> required[0] >> required[1]) || (fields >> extra)) return false;
+			for (size_t i = 0; i < required.size(); ++i)
+				if (required[i] && required[i] != (*localExtensions)[i]) return false;
+			pendingExtensions = required;
+			return true;
+		}
 		if (line.starts_with("ROOM "))
 		{
 			std::istringstream input(line.substr(5));
@@ -3535,6 +3560,9 @@ struct RelayClient::State
 			tcpPort = update.port;
 			if (update.port == pendingPort)
 				pendingPort = 0;
+			if (update.phase != 'W' && update.phase != 'X' && !pendingExtensions) return false;
+			ExtensionPlants::roomVersions = pendingExtensions;
+			pendingExtensions.reset();
 			room = std::move(update);
 			if (room.coopRole == RelayCoop::Role::P2 || room.observerSeat)
 			{
@@ -4005,9 +4033,11 @@ struct RelayClient::State
 				{
 					if (delivery.seed != SEED_NONE)
 					{
-						if (board.mCoins.mSize >= board.mCoins.mMaxSize)
+						if (!board.mCoins.HasCapacity())
 							continue;
 						auto* card = board.AddCoin(190 + from * 100, 100, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_SKY);
+						if (!card)
+							continue;
 						card->mUsableSeedType = static_cast<SeedType>(delivery.seed);
 						card->mUsableSeedImitater = static_cast<SeedType>(delivery.imitater);
 						card->mIsRelayGiftCard = true;
@@ -4534,7 +4564,10 @@ RelayClient::RelayClient(std::unique_ptr<State> theState) : mState(std::move(the
 RelayClient::~RelayClient()
 {
 	if (!mState->activeConfigHash.empty())
+	{
+		ExtensionPlants::roomVersions.reset();
 		ActiveGameConfig::Reset();
+	}
 }
 
 void RelayClient::StartHostService()
@@ -5994,6 +6027,8 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 	if (board.IsCoopHost() && RelayCoop::SlotOwner(slot) != (sender == 1 ? RelayCoop::Role::P2 : RelayCoop::Role::P1))
 		return false;
 	const auto& packet = board.mSeedBank->mSeedPackets[slot];
+	if (packet.mPacketType >= SEED_EXT_FIRST && !ExtensionPlants::Available(packet.mPacketType))
+		return false;
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0 ||
 		(board.IsCoopHost() && (packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0))))
 		return false;

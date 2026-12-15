@@ -123,55 +123,148 @@ static_assert(ComparePrerelease("rc.1", "rc1") < 0);
 static_assert(ComparePrerelease("rc10", "rc2") < 0);
 static_assert(ComparePrerelease("rc.10", "") < 0);
 
-#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
-std::string AndroidGetUpdateCacheDir()
+constexpr bool IsHexDigit(char value)
 {
-	auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-	auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
-	if (!env || !activity)
-		return {};
-	jclass clazz = env->GetObjectClass(activity);
-	jmethodID method = env->GetMethodID(clazz, "getUpdateCacheDir", "()Ljava/lang/String;");
-	if (!method)
+	return (value >= '0' && value <= '9') ||
+		(value >= 'a' && value <= 'f') ||
+		(value >= 'A' && value <= 'F');
+}
+
+std::string_view TrimAscii(std::string_view value)
+{
+	while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front())))
+		value.remove_prefix(1);
+	while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back())))
+		value.remove_suffix(1);
+	return value;
+}
+
+bool IsValidSha256Hex(std::string_view value)
+{
+	value = TrimAscii(value);
+	return value.size() == 64 && std::all_of(value.begin(), value.end(), IsHexDigit);
+}
+
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+struct AndroidJniActivity
+{
+	JNIEnv* env = nullptr;
+	jobject activity = nullptr;
+	jclass clazz = nullptr;
+
+	AndroidJniActivity()
 	{
-		env->DeleteLocalRef(clazz);
-		env->DeleteLocalRef(activity);
-		return {};
+		env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+		activity = static_cast<jobject>(SDL_GetAndroidActivity());
+		if (env && activity)
+			clazz = env->GetObjectClass(activity);
 	}
-	auto resultStr = static_cast<jstring>(env->CallObjectMethod(activity, method));
-	std::string path;
+
+	~AndroidJniActivity()
+	{
+		if (env)
+		{
+			if (clazz)
+				env->DeleteLocalRef(clazz);
+			if (activity)
+				env->DeleteLocalRef(activity);
+		}
+	}
+
+	explicit operator bool() const { return env && activity && clazz; }
+};
+
+std::string AndroidCallStringMethod(const char* methodName, const char* arg)
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return {};
+	jmethodID method = jni.env->GetMethodID(jni.clazz, methodName, "(Ljava/lang/String;)Ljava/lang/String;");
+	if (!method)
+		return {};
+	jstring jArg = jni.env->NewStringUTF(arg);
+	auto resultStr = static_cast<jstring>(jni.env->CallObjectMethod(jni.activity, method, jArg));
+	jni.env->DeleteLocalRef(jArg);
+	std::string result;
 	if (resultStr)
 	{
-		const char* utf = env->GetStringUTFChars(resultStr, nullptr);
+		const char* utf = jni.env->GetStringUTFChars(resultStr, nullptr);
 		if (utf)
 		{
-			path = utf;
-			env->ReleaseStringUTFChars(resultStr, utf);
+			result = utf;
+			jni.env->ReleaseStringUTFChars(resultStr, utf);
 		}
-		env->DeleteLocalRef(resultStr);
+		jni.env->DeleteLocalRef(resultStr);
 	}
-	env->DeleteLocalRef(clazz);
-	env->DeleteLocalRef(activity);
-	return path;
+	return result;
+}
+
+std::string AndroidGetUpdateTargetApkPath(const std::string& version)
+{
+	return AndroidCallStringMethod("getUpdateTargetApkPath", version.c_str());
+}
+
+bool AndroidStartVerifyCachedApk(const std::string& apkPath, const std::string& expectedSha256)
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return false;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "startVerifyCachedApk", "(Ljava/lang/String;Ljava/lang/String;)Z");
+	if (!method)
+		return false;
+	jstring jPath = jni.env->NewStringUTF(apkPath.c_str());
+	jstring jSha = jni.env->NewStringUTF(expectedSha256.c_str());
+	const bool started = jni.env->CallBooleanMethod(jni.activity, method, jPath, jSha) == JNI_TRUE;
+	jni.env->DeleteLocalRef(jSha);
+	jni.env->DeleteLocalRef(jPath);
+	return started;
+}
+
+int AndroidPollVerifyCachedApkResult()
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return 2;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "pollVerifyCachedApkResult", "()I");
+	if (!method)
+		return 2;
+	return static_cast<int>(jni.env->CallIntMethod(jni.activity, method));
+}
+
+void AndroidCancelVerifyCachedApk()
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "cancelVerifyCachedApk", "()V");
+	if (method)
+		jni.env->CallVoidMethod(jni.activity, method);
+}
+
+void AndroidCleanupOldUpdates(const std::string& keepApkPath)
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "cleanupOldUpdates", "(Ljava/lang/String;)V");
+	if (!method)
+		return;
+	jstring jKeep = jni.env->NewStringUTF(keepApkPath.c_str());
+	jni.env->CallVoidMethod(jni.activity, method, jKeep);
+	jni.env->DeleteLocalRef(jKeep);
 }
 
 bool AndroidInstallApk(const std::string& apkPath)
 {
-	auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
-	auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
-	if (!env || !activity)
+	AndroidJniActivity jni;
+	if (!jni)
 		return false;
-	jclass clazz = env->GetObjectClass(activity);
-	jmethodID method = env->GetMethodID(clazz, "installApk", "(Ljava/lang/String;)Z");
-	bool ok = false;
-	if (method)
-	{
-		jstring jPath = env->NewStringUTF(apkPath.c_str());
-		ok = env->CallBooleanMethod(activity, method, jPath) == JNI_TRUE;
-		env->DeleteLocalRef(jPath);
-	}
-	env->DeleteLocalRef(clazz);
-	env->DeleteLocalRef(activity);
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "installApk", "(Ljava/lang/String;)Z");
+	if (!method)
+		return false;
+	jstring jPath = jni.env->NewStringUTF(apkPath.c_str());
+	const bool ok = jni.env->CallBooleanMethod(jni.activity, method, jPath) == JNI_TRUE;
+	jni.env->DeleteLocalRef(jPath);
 	return ok;
 }
 #endif
@@ -212,6 +305,35 @@ struct Manager::State
 	std::string checkBuffer;
 #endif
 	std::string destPath;
+	std::string installUrl;
+	std::string installSha;
+
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+	bool BeginDownload(std::string& error, InstallState& installState, std::string& installError,
+		std::uint64_t& downloadedBytes, std::uint64_t& totalBytes)
+	{
+		if (!IsValidSha256Hex(installSha))
+		{
+			error = "INVALID_MANIFEST";
+			installError = error;
+			installState = InstallState::Failed;
+			return false;
+		}
+		installError.clear();
+		downloadedBytes = 0;
+		totalBytes = 0;
+		download.reset(pvz_online_update_download_open(installUrl.c_str(), destPath.c_str(), installSha.c_str()));
+		if (!download)
+		{
+			error = "UNAVAILABLE";
+			installError = error;
+			installState = InstallState::Failed;
+			return false;
+		}
+		installState = InstallState::Downloading;
+		return true;
+	}
+#endif
 };
 
 Manager::Manager() : mState(std::make_unique<State>()) {}
@@ -266,9 +388,21 @@ void Manager::Poll()
 					parsed.androidSha256 = std::move(apkSha);
 					mManifest = std::move(parsed);
 					if (CompareVersions(mLocalVersion, mManifest.latestVersion) < 0)
+					{
 						mStatus = Status::OptionalAvailable;
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+						if (mInstallState != InstallState::Verifying && mInstallState != InstallState::Downloading)
+							AndroidCleanupOldUpdates(AndroidGetUpdateTargetApkPath(mManifest.latestVersion));
+#endif
+					}
 					else
+					{
 						mStatus = Status::UpToDate;
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+						if (mInstallState != InstallState::Verifying && mInstallState != InstallState::Downloading)
+							AndroidCleanupOldUpdates("");
+#endif
+					}
 				}
 				else
 					mStatus = Status::CheckFailed;
@@ -282,6 +416,29 @@ void Manager::Poll()
 
 #endif
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+	if (mInstallState == InstallState::Verifying)
+	{
+		const int verifyResult = AndroidPollVerifyCachedApkResult();
+		if (verifyResult == 1)
+		{
+			AndroidCleanupOldUpdates(mState->destPath);
+			if (AndroidInstallApk(mState->destPath))
+			{
+				mInstallState = InstallState::Idle;
+			}
+			else
+			{
+				mInstallError = "INSTALL_FAILED";
+				mInstallState = InstallState::Failed;
+			}
+		}
+		else if (verifyResult == 2)
+		{
+			std::string error;
+			mState->BeginDownload(error, mInstallState, mInstallError, mDownloadedBytes, mTotalBytes);
+		}
+	}
+
 	if (mInstallState == InstallState::Downloading && mState->download)
 	{
 		pvz_online_update_download_progress(mState->download.get(), &mDownloadedBytes, &mTotalBytes);
@@ -298,6 +455,7 @@ void Manager::Poll()
 
 			if (response == "OK\n")
 			{
+				AndroidCleanupOldUpdates(mState->destPath);
 				if (AndroidInstallApk(mState->destPath))
 				{
 					mInstallState = InstallState::Idle;
@@ -326,12 +484,12 @@ void Manager::Poll()
 bool Manager::StartInstall(std::string& error)
 {
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
-	if (mInstallState == InstallState::Downloading)
+	if (mInstallState == InstallState::Verifying || mInstallState == InstallState::Downloading)
 		return true;
 
 	const auto& url = mManifest.PlatformUrl();
-	const auto& sha = mManifest.PlatformSha256();
-	if (url.empty() || sha.size() != 64)
+	const auto sha = TrimAscii(mManifest.PlatformSha256());
+	if (url.empty())
 	{
 		error = "INVALID_MANIFEST";
 		mInstallError = error;
@@ -339,29 +497,28 @@ bool Manager::StartInstall(std::string& error)
 		return false;
 	}
 
-	const auto cacheDir = AndroidGetUpdateCacheDir();
-	if (cacheDir.empty())
+	const auto destPath = AndroidGetUpdateTargetApkPath(mManifest.latestVersion);
+	if (destPath.empty())
 	{
 		error = "IO";
 		mInstallError = error;
 		mInstallState = InstallState::Failed;
 		return false;
 	}
-	mState->destPath = cacheDir + "/pvz-relay-update.apk";
+	mState->destPath = destPath;
+	mState->installUrl = url;
+	mState->installSha = std::string(sha);
 
-	mInstallError.clear();
-	mDownloadedBytes = 0;
-	mTotalBytes = 0;
-	mState->download.reset(pvz_online_update_download_open(url.c_str(), mState->destPath.c_str(), sha.c_str()));
-	if (!mState->download)
+	if (IsValidSha256Hex(sha) && AndroidStartVerifyCachedApk(mState->destPath, mState->installSha))
 	{
-		error = "UNAVAILABLE";
-		mInstallError = error;
-		mInstallState = InstallState::Failed;
-		return false;
+		mInstallError.clear();
+		mDownloadedBytes = 0;
+		mTotalBytes = 0;
+		mInstallState = InstallState::Verifying;
+		return true;
 	}
-	mInstallState = InstallState::Downloading;
-	return true;
+
+	return mState->BeginDownload(error, mInstallState, mInstallError, mDownloadedBytes, mTotalBytes);
 #else
 	error = "UNAVAILABLE";
 	mInstallError = error;
@@ -372,6 +529,15 @@ bool Manager::StartInstall(std::string& error)
 
 void Manager::CancelInstall()
 {
+#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+	if (mInstallState == InstallState::Verifying)
+	{
+		AndroidCancelVerifyCachedApk();
+		mInstallState = InstallState::Idle;
+		mInstallError.clear();
+		return;
+	}
+#endif
 #ifdef PVZ_RELAY_ONLINE
 	if (mInstallState == InstallState::Downloading)
 	{

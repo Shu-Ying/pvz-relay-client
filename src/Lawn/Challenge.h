@@ -78,7 +78,7 @@ public:
 	int32_t                 mSurvivalStage;
 	int32_t                 mSlotMachineRollCount;
 	ReanimationID           mReanimChallenge;
-	ReanimationID           mReanimClouds[6];
+	ReanimationID           mReanimClouds[6]{};
 	int32_t                 mCloudsCounter[6];
 	int32_t                 mChallengeGridX;
 	int32_t                 mChallengeGridY;

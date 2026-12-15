@@ -3,8 +3,10 @@
 #include "ConstEnums.h"
 #include "imagelib/ImageLib.h"
 
+#include <array>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 
 namespace ExtensionPlants
 {
@@ -41,23 +43,45 @@ constexpr int Index(int seed)
 	return -1;
 }
 
+// ID order is part of the room protocol, independent of the chooser layout.
+inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE };
+static_assert(std::size(WireSeeds) == std::size(Units));
+using Versions = std::array<uint64_t, std::size(WireSeeds)>;
+inline Versions LocalVersions()
+{
+	Versions versions{};
+	for (size_t i = 0; i < versions.size(); ++i)
+	{
+		const auto& unit = Units[Index(WireSeeds[i])];
+		if (!unit.Available() || !ImageLib::HasExtension(unit.icon)) continue;
+		const std::string body(unit.body);
+		versions[i] = ImageLib::ExtensionFingerprint(body.substr(0, body.rfind('/') + 1));
+	}
+	return versions;
+}
+
+inline std::optional<Versions> roomVersions;
 inline bool Available(int seed)
 {
 	const int index = Index(seed);
-	return index >= 0 && Units[index].Available();
+	if (index < 0 || !Units[index].Available()) return false;
+	if (!roomVersions) return true;
+	for (size_t i = 0; i < roomVersions->size(); ++i)
+		if (WireSeeds[i] == seed) return (*roomVersions)[i] != 0;
+	return false;
 }
 
 inline int AvailableCount()
 {
 	int count = 0;
-	for (const auto& unit : Units) count += unit.Available();
+	for (const auto& unit : Units) count += Available(unit.seed);
 	return count;
 }
 
 inline SeedType At(int index)
 {
 	for (const auto& unit : Units)
-		if (unit.Available() && index-- == 0) return unit.seed;
+		if (Available(unit.seed) && index-- == 0) return unit.seed;
 	return SEED_NONE;
 }
 

@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/Chat.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "CoopStageWidget.h"
 #include "graphics/GLImage.h"
@@ -135,7 +136,7 @@ CoopStageWidget::CoopStageWidget(LawnApp* theApp) : mApp(theApp)
 	Resize(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 }
 
-CoopStageWidget::~CoopStageWidget() = default;
+CoopStageWidget::~CoopStageWidget() { if(mApp) Chat::Close(*mApp); }
 
 static Rect CoopMenuEntry(const LawnApp& app, int index)
 {
@@ -468,6 +469,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		room.phase == 'P' && room.finish == RelayClient::FinishKind::None))
 	{
 		DrawObserver(g);
+		if (room.phase == 'P') Chat::Draw(*mApp, g);
 		Board::DrawMaintenance(*mApp, g);
 		return;
 	}
@@ -778,6 +780,7 @@ void CoopStageWidget::Draw(Graphics* g)
 				seed, imitater, 0, 0, 1.0f);
 		}
 	}
+	if (battleActive && !mMenuOpen) Chat::Draw(*mApp, g);
 	Board::DrawMaintenance(*mApp, g);
 }
 
@@ -890,11 +893,13 @@ void CoopStageWidget::MouseMove(int x, int y)
 
 void CoopStageWidget::MouseDrag(int x, int y)
 {
+	if (Chat::Captured(false)) return;
 	MouseMove(x, y);
 }
 
 void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 {
+	if (mApp && mApp->mRelay && mApp->mRelay->GetRoom().phase == 'P' && !mMenuOpen && Chat::Down(*mApp,x,y)) return;
 	Widget::MouseDown(x, y, theBtnNum, theClickCount);
 	if (!mApp || !mApp->mRelay)
 		return;
@@ -1297,6 +1302,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 
 void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 {
+	if (Chat::Captured(true)) return;
 	Widget::MouseUp(x, y, theBtnNum, theClickCount);
 	if (mApp && mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{

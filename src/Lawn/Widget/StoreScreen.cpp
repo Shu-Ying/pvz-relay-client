@@ -1113,10 +1113,12 @@ void StoreScreen::AdvanceCrazyDaveDialog()
 	}
 	else if (aMessage == 603)
 	{
+		Coin* aCoin = mCoins.TryAlloc();
+		if (!aCoin)
+			return;
 		mApp->mPlayerInfo->mNeedsMagicTacoReward = false;
 		mApp->WriteCurrentUserConfig();
 		mApp->PlaySample(Sexy::SOUND_DIAMOND);
-		Coin* aCoin = mCoins.DataArrayAlloc();
 		aCoin->CoinInitialize(80, 520, COIN_DIAMOND, COIN_MOTION_FROM_PRESENT);
 		aCoin->mVelX = 0;
 		aCoin->mVelY = -5;

@@ -45,7 +45,7 @@ public:
 	int32_t             mRenderOrder;
 	int32_t             mRow;
 	int32_t             mAnimTicksPerFrame;
-	ReanimationID       mReanimID;
+	ReanimationID       mReanimID{};
 	int32_t             mChompCounter;
 	int32_t             mRollingInCounter;
 	int32_t             mSquishedCounter;

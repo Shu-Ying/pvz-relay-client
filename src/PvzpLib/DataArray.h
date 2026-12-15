@@ -22,6 +22,7 @@
 #ifndef __DATAARRAY_H__
 #define __DATAARRAY_H__
 
+#include <chrono>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -156,6 +157,28 @@ public:
 	std::default_sentinel_t end() const
 	{
 		return std::default_sentinel;
+	}
+
+	// Check before spending resources or starting a multi-slot operation.
+	bool HasCapacity(unsigned int count = 1) const
+	{
+		if (mSize <= mMaxSize && count <= mMaxSize - mSize)
+			return true;
+
+		using Clock = std::chrono::steady_clock;
+		static thread_local auto nextLog = Clock::time_point::min();
+		const auto now = Clock::now();
+		if (now >= nextLog)
+		{
+			nextLog = now + std::chrono::seconds(5);
+			PvzpLogLn("Pool capacity exceeded: {} used={} capacity={} requested={}", mName, mSize, mMaxSize, count);
+		}
+		return false;
+	}
+
+	[[nodiscard]] T* TryAlloc()
+	{
+		return HasCapacity() ? DataArrayAlloc() : nullptr;
 	}
 
 	T* DataArrayAlloc()

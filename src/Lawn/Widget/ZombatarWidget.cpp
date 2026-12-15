@@ -907,7 +907,7 @@ void ZombatarWidget::DrawColorSwatches(Graphics* g, int thePaletteBase, int theC
 
 void ZombatarWidget::CreatePreviewZombie()
 {
-	if (mPreviewZombie)
+	if (mPreviewZombie || !mApp->CanAddReanimations(2))
 		return;
 
 	mPreviewZombie = std::make_unique<Zombie>();

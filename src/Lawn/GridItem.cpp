@@ -457,6 +457,8 @@ void GridItem::OpenPortal()
 	{
 		const auto aReanimType = aSquare ? REANIM_PORTAL_SQUARE : REANIM_PORTAL_CIRCLE;
 		aPortalReanim = mApp->AddReanimation(aXPos, aYPos, 0, aReanimType);
+		if (!aPortalReanim)
+			return;
 		aPortalReanim->mIsAttachment = true;
 		mGridItemReanimID = mApp->ReanimationGetID(aPortalReanim);
 	}
@@ -502,7 +504,12 @@ bool GridItem::IsOpenPortal()
 
 void GridItem::UpdatePortal()
 {
-	Reanimation* aPortalReanim = mApp->ReanimationGet(mGridItemReanimID);
+	Reanimation* aPortalReanim = mApp->ReanimationTryToGet(mGridItemReanimID);
+	if (!aPortalReanim)
+	{
+		GridItemDie();
+		return;
+	}
 	if (mGridItemState == GridItemState::GRIDITEM_STATE_PORTAL_CLOSED)
 	{
 		if (aPortalReanim->mLoopCount > 0)

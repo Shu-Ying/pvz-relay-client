@@ -307,49 +307,57 @@ GameSelector::GameSelector(LawnApp* theApp)
 	mTrophyParticleID = ParticleSystemID::PARTICLESYSTEMID_NULL;
 	mShowStartButton = false;
 
-	Reanimation* aSelectorReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
-	aSelectorReanim->PlayReanim("anim_open", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 30.0f);
-	aSelectorReanim->AssignRenderGroupToPrefix("flower", RENDER_GROUP_HIDDEN);
-	aSelectorReanim->AssignRenderGroupToPrefix("leaf", RENDER_GROUP_HIDDEN);
-	aSelectorReanim->AssignRenderGroupToTrack("SelectorScreen_BG", 1);
-	mSelectorReanimID = mApp->ReanimationGetID(aSelectorReanim);
-	mSelectorState = SelectorAnimState::SELECTOR_OPEN;
-	int aFrameStart, aFrameCount;
-	aSelectorReanim->GetFramesForLayer("anim_sign", aFrameStart, aFrameCount);
-	aSelectorReanim->mFrameBasePose = aFrameStart + aFrameCount - 1;
-
-	for (int i = 0; i < 6; i++)
+	if (Reanimation* aSelectorReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN))
 	{
-		Reanimation* aCloudReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
-		std::string aAnimName = std::format("anim_cloud{}", (i > 1 ? i + 2 : i + 1));
-		aCloudReanim->PlayReanim(aAnimName.c_str(), ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 0.0f);
-		mCloudReanimID[i] = mApp->ReanimationGetID(aCloudReanim);
-		mCloudCounter[i] = RandRangeInt(-6000, 2000);
-		if (mCloudCounter[i] < 0)
+		aSelectorReanim->PlayReanim("anim_open", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 30.0f);
+		aSelectorReanim->AssignRenderGroupToPrefix("flower", RENDER_GROUP_HIDDEN);
+		aSelectorReanim->AssignRenderGroupToPrefix("leaf", RENDER_GROUP_HIDDEN);
+		aSelectorReanim->AssignRenderGroupToTrack("SelectorScreen_BG", 1);
+		mSelectorReanimID = mApp->ReanimationGetID(aSelectorReanim);
+		mSelectorState = SelectorAnimState::SELECTOR_OPEN;
+		int aFrameStart, aFrameCount;
+		aSelectorReanim->GetFramesForLayer("anim_sign", aFrameStart, aFrameCount);
+		aSelectorReanim->mFrameBasePose = aFrameStart + aFrameCount - 1;
+
+		for (int i = 0; i < 6; i++)
 		{
-			aCloudReanim->mAnimTime = -mCloudCounter[i] / 6000.0f;
-			aCloudReanim->mAnimRate = 0.5f;
-			mCloudCounter[i] = 0;
+			Reanimation* aCloudReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
+			if (!aCloudReanim)
+				continue;
+			std::string aAnimName = std::format("anim_cloud{}", (i > 1 ? i + 2 : i + 1));
+			aCloudReanim->PlayReanim(aAnimName.c_str(), ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 0.0f);
+			mCloudReanimID[i] = mApp->ReanimationGetID(aCloudReanim);
+			mCloudCounter[i] = RandRangeInt(-6000, 2000);
+			if (mCloudCounter[i] < 0)
+			{
+				aCloudReanim->mAnimTime = -mCloudCounter[i] / 6000.0f;
+				aCloudReanim->mAnimRate = 0.5f;
+				mCloudCounter[i] = 0;
+			}
+			else
+				aCloudReanim->mAnimRate = 0.0f;
 		}
-		else
-			aCloudReanim->mAnimRate = 0.0f;
-	}
 
-	for (int i = 0; i < 3; i++)
+		for (int i = 0; i < 3; i++)
+		{
+			Reanimation* aFlowerReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
+			if (!aFlowerReanim)
+				continue;
+			std::string aAnimName = std::format("anim_flower{}", i + 1);
+			aFlowerReanim->PlayReanim(aAnimName.c_str(), ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 0.0f);
+			aFlowerReanim->mAnimRate = 0.0f;
+			aFlowerReanim->AttachToAnotherReanimation(aSelectorReanim, "SelectorScreen_BG_Right");
+			aFlowerReanim->mIsAttachment = false;
+			mFlowerReanimID[i] = mApp->ReanimationGetID(aFlowerReanim);
+		}
+
+	}
+	if (Reanimation* aLeafReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN))
 	{
-		Reanimation* aFlowerReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
-		std::string aAnimName = std::format("anim_flower{}", i + 1);
-		aFlowerReanim->PlayReanim(aAnimName.c_str(), ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 0.0f);
-		aFlowerReanim->mAnimRate = 0.0f;
-		aFlowerReanim->AttachToAnotherReanimation(aSelectorReanim, "SelectorScreen_BG_Right");
-		aFlowerReanim->mIsAttachment = false;
-		mFlowerReanimID[i] = mApp->ReanimationGetID(aFlowerReanim);
+		aLeafReanim->PlayReanim("anim_grass", ReanimLoopType::REANIM_LOOP, 0, 6.0f);
+		aLeafReanim->mAnimRate = 0.0f;
+		mLeafReanimID = mApp->ReanimationGetID(aLeafReanim);
 	}
-
-	Reanimation* aLeafReanim = mApp->AddReanimation(0.5f, 0.5f, 0, ReanimationType::REANIM_SELECTOR_SCREEN);
-	aLeafReanim->PlayReanim("anim_grass", ReanimLoopType::REANIM_LOOP, 0, 6.0f);
-	aLeafReanim->mAnimRate = 0.0f;
-	mLeafReanimID = mApp->ReanimationGetID(aLeafReanim);
 	mLeafCounter = 50;
 
 	SyncProfile(false);
@@ -399,7 +407,9 @@ void GameSelector::SyncButtons()
 	mZombatarButton->mDisabled = false;
 	mZombatarButton->mVisible = true;
 
-	Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+	if (!aSelectorReanim)
+		return;
 	if (aAlmanacAvailable)
 	{
 		aSelectorReanim->AssignRenderGroupToPrefix("almanac_key_shadow", RENDER_GROUP_NORMAL);
@@ -563,10 +573,13 @@ void GameSelector::Draw(Graphics* g)
 		return;
 
 	g->SetLinearBlend(true);
-	Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+	if (!aSelectorReanim)
+		return;
 	aSelectorReanim->DrawRenderGroup(g, 1);  // "SelectorScreen_BG"
 	for (int i = 0; i < 6; i++)
-		mApp->ReanimationGet(mCloudReanimID[i])->Draw(g);
+		if (auto* reanim = mApp->ReanimationTryToGet(mCloudReanimID[i]))
+			reanim->Draw(g);
 	aSelectorReanim->DrawRenderGroup(g, RENDER_GROUP_NORMAL);
 
 	if (mSelectorState == SelectorAnimState::SELECTOR_OPEN)
@@ -654,7 +667,9 @@ void GameSelector::DrawOverlay(Graphics* g)
 			aOffsetY = 0;
 		}
 
-		Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+		Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+		if (!aSelectorReanim)
+			return;
 		int aRightIdx = aSelectorReanim->FindTrackIndex("SelectorScreen_BG_Right");
 		ReanimatorTransform aTransform;
 		aSelectorReanim->GetCurrentTransform(aRightIdx, &aTransform);
@@ -714,12 +729,16 @@ void GameSelector::DrawOverlay(Graphics* g)
 		aHandReanim->Draw(g);
 		g->ClearClipRect();
 	}
-	mApp->ReanimationGet(mLeafReanimID)->Draw(g);
+	if (auto* reanim = mApp->ReanimationTryToGet(mLeafReanimID))
+		reanim->Draw(g);
 	for (int i = 0; i < 3; i++)
-		mApp->ReanimationGet(mFlowerReanimID[i])->Draw(g);
+		if (auto* reanim = mApp->ReanimationTryToGet(mFlowerReanimID[i]))
+			reanim->Draw(g);
 
 	// @Minerscale: Trophy needs to draw in the DrawOverlay
-	Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+	if (!aSelectorReanim)
+		return;
 
 	int aLeftIdx = aSelectorReanim->FindTrackIndex("SelectorScreen_BG_Left");
 	ReanimatorTransform aTransformLeft;
@@ -839,7 +858,9 @@ void GameSelector::Update()
 			mApp->PlaySample(Sexy::SOUND_EVILLAUGH);
 	}
 
-	Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+	if (!aSelectorReanim)
+		return;
 	switch (mSelectorState)
 	{
 	case SelectorAnimState::SELECTOR_OPEN:
@@ -925,7 +946,9 @@ void GameSelector::Update()
 
 	for (int i = 0; i < 6; i++)
 	{
-		Reanimation* aCloudReanim = mApp->ReanimationGet(mCloudReanimID[i]);
+		Reanimation* aCloudReanim = mApp->ReanimationTryToGet(mCloudReanimID[i]);
+		if (!aCloudReanim)
+			continue;
 		if (mCloudCounter[i] > 0)
 		{
 			if (--mCloudCounter[i] == 0)
@@ -940,21 +963,24 @@ void GameSelector::Update()
 	}
 	aSelectorReanim->Update();
 
-	Reanimation* aLeafReanim = mApp->ReanimationGet(mLeafReanimID);
-	aLeafReanim->Update();
-	int aLeafTrackIndex = aSelectorReanim->FindTrackIndex("SelectorScreen_BG_Right");
-	ReanimatorTransform aLeafTransform;
-	aSelectorReanim->GetCurrentTransform(aLeafTrackIndex, &aLeafTransform);
-	aLeafReanim->SetPosition(aLeafTransform.mTransX - 71.0f, aLeafTransform.mTransY - 41.0f);
-	if (--mLeafCounter == 0)
+	if (Reanimation* aLeafReanim = mApp->ReanimationTryToGet(mLeafReanimID))
 	{
-		float aRate = RandRangeFloat(3.0f, 12.0f);
-		aLeafReanim->PlayReanim("anim_grass", ReanimLoopType::REANIM_LOOP, 20, aRate);
-		mLeafCounter = RandRangeInt(200, 400);
+		aLeafReanim->Update();
+		int aLeafTrackIndex = aSelectorReanim->FindTrackIndex("SelectorScreen_BG_Right");
+		ReanimatorTransform aLeafTransform;
+		aSelectorReanim->GetCurrentTransform(aLeafTrackIndex, &aLeafTransform);
+		aLeafReanim->SetPosition(aLeafTransform.mTransX - 71.0f, aLeafTransform.mTransY - 41.0f);
+		if (--mLeafCounter == 0)
+		{
+			float aRate = RandRangeFloat(3.0f, 12.0f);
+			aLeafReanim->PlayReanim("anim_grass", ReanimLoopType::REANIM_LOOP, 20, aRate);
+			mLeafCounter = RandRangeInt(200, 400);
+		}
 	}
 
 	for (int i = 0; i < 6; i++)
-		mApp->ReanimationGet(mCloudReanimID[i])->Update();
+		if (auto* reanim = mApp->ReanimationTryToGet(mCloudReanimID[i]))
+			reanim->Update();
 	Reanimation* aHandReanim = mApp->ReanimationTryToGet(mHandReanimID);
 	if (aHandReanim)
 		aHandReanim->Update();
@@ -978,7 +1004,9 @@ void GameSelector::Update()
 
 void GameSelector::TrackButton(DialogButton* theButton, const char* theTrackName, float theOffsetX, float theOffsetY)
 {
-	Reanimation* aSelectorReanim = mApp->ReanimationGet(mSelectorReanimID);
+	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
+	if (!aSelectorReanim)
+		return;
 	int aTrackIndex = aSelectorReanim->FindTrackIndex(theTrackName);
 	ReanimatorTransform aTransform;
 	aSelectorReanim->GetCurrentTransform(aTrackIndex, &aTransform);
@@ -1226,7 +1254,9 @@ void GameSelector::MouseDown(int x, int y, int theClickCount)
 	}
 	for (int i = 0; i < 3; i++)
 	{
-		Reanimation* aFlowerReanim = mApp->ReanimationGet(mFlowerReanimID[i]);
+		Reanimation* aFlowerReanim = mApp->ReanimationTryToGet(mFlowerReanimID[i]);
+		if (!aFlowerReanim)
+			continue;
 		if (aFlowerReanim->mAnimRate <= 0.0f && Distance2D(x, y, gFlowerCenter[i][0], gFlowerCenter[i][1]) < 20.0f)
 		{
 			aFlowerReanim->mAnimRate = 24.0f;
@@ -1299,6 +1329,8 @@ void GameSelector::ClickedAdventure()
 	mAchievementsButton->SetDisabled(true);
 
 	Reanimation* aHandReanim = mApp->AddReanimation(-70.0f, 10.0f, 0, ReanimationType::REANIM_ZOMBIE_HAND);
+	if (!aHandReanim)
+		return;
 	aHandReanim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD;
 	mHandReanimID = mApp->ReanimationGetID(aHandReanim);
 	mApp->PlayFoley(FoleyType::FOLEY_DIRT_RISE);
