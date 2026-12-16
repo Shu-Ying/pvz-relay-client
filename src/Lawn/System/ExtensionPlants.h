@@ -3,7 +3,7 @@
 #include "ConstEnums.h"
 #include "imagelib/ImageLib.h"
 
-#include <array>
+#include <vector>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -33,6 +33,10 @@ inline constexpr Unit Units[] = {
 		"ext_plants/bloomerang/icon.png", "bloomerang.draft_weight" },
 	{ SEED_ICEBERG_LETTUCE, "ext_plants/iceberg/IcebergLettuce.reanim", nullptr, nullptr,
 		"ext_plants/iceberg/icon.png", "iceberg_lettuce.draft_weight" },
+	{ SEED_PRIMAL_SUNFLOWER, "ext_plants/primalsunflower/PrimalSunflower.reanim", nullptr, nullptr,
+		"ext_plants/primalsunflower/icon.png", "primal_sunflower.draft_weight" },
+	{ SEED_PRIMAL_PEASHOOTER, "ext_plants/primalpeashooter/PrimalPeashooter.reanim", nullptr, nullptr,
+		"ext_plants/primalpeashooter/icon.png", "primal_peashooter.draft_weight" },
 };
 static_assert(std::size(Units) <= 40);
 
@@ -44,12 +48,14 @@ constexpr int Index(int seed)
 }
 
 // ID order is part of the room protocol, independent of the chooser layout.
-inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE };
+inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER };
 static_assert(std::size(WireSeeds) == std::size(Units));
-using Versions = std::array<uint64_t, std::size(WireSeeds)>;
+inline constexpr size_t MaxFingerprints = 64;
+static_assert(std::size(WireSeeds) <= MaxFingerprints);
+using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {
-	Versions versions{};
+	Versions versions(std::size(WireSeeds));
 	for (size_t i = 0; i < versions.size(); ++i)
 	{
 		const auto& unit = Units[Index(WireSeeds[i])];
@@ -57,6 +63,7 @@ inline Versions LocalVersions()
 		const std::string body(unit.body);
 		versions[i] = ImageLib::ExtensionFingerprint(body.substr(0, body.rfind('/') + 1));
 	}
+	while (!versions.empty() && !versions.back()) versions.pop_back();
 	return versions;
 }
 
@@ -66,7 +73,7 @@ inline bool Available(int seed)
 	const int index = Index(seed);
 	if (index < 0 || !Units[index].Available()) return false;
 	if (!roomVersions) return true;
-	for (size_t i = 0; i < roomVersions->size(); ++i)
+	for (size_t i = 0; i < std::size(WireSeeds) && i < roomVersions->size(); ++i)
 		if (WireSeeds[i] == seed) return (*roomVersions)[i] != 0;
 	return false;
 }

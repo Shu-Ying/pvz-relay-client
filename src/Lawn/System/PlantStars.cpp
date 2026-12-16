@@ -8,6 +8,18 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_PRIMAL_PEASHOOTER, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .rockControlBonus = 15, .rockHeavyDamagePercent = 20},
+		{.threshold = 25000, .ratePercent = 12, .rockControlBonus = 15, .rockHeavyDamagePercent = 20,
+			.rockEvery = 3, .rockDirectPercent = 150, .rockSplashPercent = 40, .rockRadiusPx = 60},
+	}}},
+	{SEED_PRIMAL_SUNFLOWER, PlantStarStat::SunProductionRounds, {{
+		{.threshold = 300, .ratePercent = 12},
+		{.threshold = 1200, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15},
+		{.threshold = 5000, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15,
+			.giantSunChancePercent = 25, .lossRefundTicks = 1000, .lossRefundCap = 50},
+	}}},
 	{SEED_ICEBERG_LETTUCE, PlantStarStat::EffectiveCasts, {{
 		{.threshold = 80, .cooldownReducePercent = 15},
 		{.threshold = 320, .cooldownReducePercent = 15, .icebergOuterPercent = 5},
@@ -420,6 +432,8 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_PRIMAL_PEASHOOTER: return "primal_peashooter";
+	case SEED_PRIMAL_SUNFLOWER: return "primal_sunflower";
 	case SEED_ICEBERG_LETTUCE: return "iceberg_lettuce";
 	case SEED_BLOOMERANG: return "bloomerang";
 	case SeedType::SEED_PEASHOOTER:
@@ -519,6 +533,15 @@ constexpr StarIntField StarIntFields[] = {
 	{"tallnutBreakReductionPercent", &PlantStarTier::tallnutBreakReductionPercent, 99},
 	{"planternFogBonusTiles", &PlantStarTier::planternFogBonusTiles, 100000},
 	{"cactusFallDamage", &PlantStarTier::cactusFallDamage, 100000},
+	{"rockControlBonus", &PlantStarTier::rockControlBonus, 100},
+	{"rockHeavyDamagePercent", &PlantStarTier::rockHeavyDamagePercent, 1000},
+	{"rockEvery", &PlantStarTier::rockEvery, 100},
+	{"rockDirectPercent", &PlantStarTier::rockDirectPercent, 1000},
+	{"rockSplashPercent", &PlantStarTier::rockSplashPercent, 1000},
+	{"rockRadiusPx", &PlantStarTier::rockRadiusPx, 800},
+	{"giantSunChancePercent", &PlantStarTier::giantSunChancePercent, 100},
+	{"lossRefundTicks", &PlantStarTier::lossRefundTicks, 60000},
+	{"lossRefundCap", &PlantStarTier::lossRefundCap, 9999},
 	{"icebergOuterPercent", &PlantStarTier::icebergOuterPercent, 100},
 	{"icebergBuildupBonusPercent", &PlantStarTier::icebergBuildupBonusPercent, 1000},
 	{"icebergBlastDamage", &PlantStarTier::icebergBlastDamage, 100000},

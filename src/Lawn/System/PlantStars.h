@@ -130,6 +130,15 @@ struct PlantStarTier
 	int icebergOuterPercent = 0;
 	int icebergBuildupBonusPercent = 0;
 	int icebergBlastDamage = 0;
+	int giantSunChancePercent = 0;
+	int lossRefundTicks = 0;
+	int lossRefundCap = 0;
+	int rockControlBonus = 0;
+	int rockHeavyDamagePercent = 0;
+	int rockEvery = 0;
+	int rockDirectPercent = 0;
+	int rockSplashPercent = 0;
+	int rockRadiusPx = 0;
 	bool imitaterBoost = false;
 	bool garlicWeakness = false;
 	bool garlicRegen = false;

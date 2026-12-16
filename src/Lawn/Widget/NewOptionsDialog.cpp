@@ -26,11 +26,11 @@
 #include "../LawnCommon.h"
 #include "../../LawnApp.h"
 #include "../System/Music.h"
+#include "../System/Chat.h"
 #include "../System/RelayClient.h"
 #include "../../Resources.h"
 #include "NewOptionsDialog.h"
 #include "ShortcutDialog.h"
-#include "MoreSettingsDialog.h"
 #include "../../ConstEnums.h"
 #include "../../PvzpLib/PvzpFoley.h"
 #include "widget/Slider.h"
@@ -38,12 +38,170 @@
 #include "graphics/GLInterface.h"
 #include "widget/WidgetManager.h"
 #include "../../PvzpLib/PvzpStringFile.h"
+#include <algorithm>
+#include <vector>
 
 using namespace Sexy;
 
-#ifdef SEXY_DESKTOP_DISPLAY_MODES
 namespace
 {
+constexpr int kWidenedDialogWidth = 640;
+constexpr int kSingleRowDialogHeight = 546;
+constexpr int kTwoRowDialogHeight = 580;
+
+constexpr int kLeftColCenterX = 192;
+constexpr int kRightColCenterX = 446;
+constexpr int kRightLabelX = 334;
+constexpr int kRightCheckboxX = 510;
+constexpr int kRightStartY = 136;
+
+struct FeatureOptionDef
+{
+	const char* key;
+	const char* fallback;
+	bool ClientSettings::* field;
+	bool defaultValue;
+};
+
+constexpr std::array<FeatureOptionDef, NewOptionsDialog::kFeatureOptionCount> kFeatureOptions = {{
+	{"MORE_SETTINGS_HEALTH_BARS", "Plant & Zombie HP", &ClientSettings::mShowHealthBars, true},
+	{"MORE_SETTINGS_ELEMENT_TOOLTIP", "Element Gauge & Tooltips", &ClientSettings::mShowElementAndTooltip, true},
+	{"MORE_SETTINGS_SWIPE_COLLECT", "Swipe Collect Sun & Coins", &ClientSettings::mSwipeCollectCoins, true},
+	{"MORE_SETTINGS_REDUCE_EFFECTS", "Reduce High-Wave Effects", &ClientSettings::mReduceHighWaveEffects, false},
+	{"MORE_SETTINGS_COOP_CURSOR", "Show Co-op Partner Cursor", &ClientSettings::mShowCoopPartnerCursor, true},
+	{"MORE_SETTINGS_INGAME_CHAT", "Show In-Game Chat", &ClientSettings::mShowInGameChat, true},
+}};
+
+int AlignStoneButtonWidthDown(int theMaxWidth)
+{
+	const int aCapWidth = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
+	const int aTileWidth = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
+	if (theMaxWidth <= aCapWidth)
+		return aCapWidth;
+	const int aTiles = (theMaxWidth - aCapWidth) / aTileWidth;
+	return aCapWidth + aTiles * aTileWidth;
+}
+
+void LayoutStoneButtonRow(const std::vector<LawnStoneButton*>& theButtons, int theCenterX, int theY, int theHeight, int theMaxRowWidth, int theMinButtonWidth)
+{
+	if (theButtons.empty())
+		return;
+
+	constexpr int aGap = 8;
+	const int aCount = static_cast<int>(theButtons.size());
+	std::vector<int> aWidths;
+	aWidths.reserve(theButtons.size());
+
+	int aTotalWidth = aGap * (aCount - 1);
+	for (LawnStoneButton* aBtn : theButtons)
+	{
+		const int aW = GetStoneButtonWidth(theMinButtonWidth, aBtn->mLabel);
+		aWidths.push_back(aW);
+		aTotalWidth += aW;
+	}
+
+	if (aTotalWidth > theMaxRowWidth)
+	{
+		const int aPerBtnMax = AlignStoneButtonWidthDown((theMaxRowWidth - aGap * (aCount - 1)) / aCount);
+		aTotalWidth = aGap * (aCount - 1);
+		for (int& aW : aWidths)
+		{
+			aW = std::min(aW, aPerBtnMax);
+			aTotalWidth += aW;
+		}
+	}
+
+	int aX = theCenterX - aTotalWidth / 2;
+	for (size_t i = 0; i < theButtons.size(); ++i)
+	{
+		theButtons[i]->Resize(aX, theY, aWidths[i], theHeight);
+		aX += aWidths[i] + aGap;
+	}
+}
+
+void DrawHorizontalThreeSliceBand(Graphics* g, Image* theImage, int theSrcY, int theSrcH, int theDstY, int theDstH, int theDstW, int theSideL, int theSideR)
+{
+	const int aSrcW = theImage->mWidth;
+	const int aMidSrcW = aSrcW - theSideL - theSideR;
+	const int aMidDstW = theDstW - theSideL - theSideR;
+	if (theSrcH <= 0 || theDstH <= 0)
+		return;
+
+	g->DrawImage(theImage, Rect(0, theDstY, theSideL, theDstH), Rect(0, theSrcY, theSideL, theSrcH));
+	g->DrawImage(theImage, Rect(theSideL, theDstY, aMidDstW, theDstH), Rect(theSideL, theSrcY, aMidSrcW, theSrcH));
+	g->DrawImage(theImage, Rect(theDstW - theSideR, theDstY, theSideR, theDstH), Rect(aSrcW - theSideR, theSrcY, theSideR, theSrcH));
+}
+
+void DrawWidenedMenuBack(Graphics* g, Image* theImage, int theDstW, int theDstH)
+{
+	const int aSrcW = theImage->mWidth;
+	const int aSrcH = theImage->mHeight;
+	if (theDstW <= aSrcW && theDstH <= aSrcH)
+	{
+		g->DrawImage(theImage, 0, 0);
+		return;
+	}
+
+	constexpr int aTopH = 106;
+	constexpr int aSideL = 74;
+	constexpr int aSideR = 74;
+	constexpr int aBridgeSrcW = 8;
+	constexpr int aVMidTop = 240;
+	constexpr int aVMidBot = 330;
+
+	if (aSrcW <= aSideL + aSideR + aBridgeSrcW || aSrcH <= aVMidBot)
+	{
+		g->DrawImage(theImage, Rect(0, 0, theDstW, theDstH), Rect(0, 0, aSrcW, aSrcH));
+		return;
+	}
+
+	// 1. Top band (skull & engraved title): keep center unstretched, bridge left/right stone edges.
+	const int aBadgeW = aSrcW - aSideL - aSideR;
+	const int aBadgeDstX = (theDstW - aBadgeW) / 2;
+	const int aLeftBridgeW = std::max(0, aBadgeDstX - aSideL);
+	const int aRightBridgeX = aBadgeDstX + aBadgeW;
+	const int aRightBridgeW = std::max(0, (theDstW - aSideR) - aRightBridgeX);
+
+	g->DrawImage(theImage, Rect(0, 0, aSideL, aTopH), Rect(0, 0, aSideL, aTopH));
+	if (aLeftBridgeW > 0)
+		g->DrawImage(theImage, Rect(aSideL, 0, aLeftBridgeW, aTopH), Rect(aSideL - 6, 0, aBridgeSrcW, aTopH));
+	g->DrawImage(theImage, Rect(aBadgeDstX, 0, aBadgeW, aTopH), Rect(aSideL, 0, aBadgeW, aTopH));
+	if (aRightBridgeW > 0)
+		g->DrawImage(theImage, Rect(aRightBridgeX, 0, aRightBridgeW, aTopH), Rect(aSrcW - aSideR - 2, 0, aBridgeSrcW, aTopH));
+	g->DrawImage(theImage, Rect(theDstW - aSideR, 0, aSideR, aTopH), Rect(aSrcW - aSideR, 0, aSideR, aTopH));
+
+	// 2. Body & stone base: horizontal 3-slice, with optional vertical mid-slate extension.
+	const int aExtraH = std::max(0, theDstH - aSrcH);
+	if (aExtraH == 0)
+	{
+		DrawHorizontalThreeSliceBand(g, theImage, aTopH, aSrcH - aTopH, aTopH, aSrcH - aTopH, theDstW, aSideL, aSideR);
+	}
+	else
+	{
+		DrawHorizontalThreeSliceBand(g, theImage, aTopH, aVMidTop - aTopH, aTopH, aVMidTop - aTopH, theDstW, aSideL, aSideR);
+		DrawHorizontalThreeSliceBand(g, theImage, aVMidTop, aVMidBot - aVMidTop, aVMidTop, (aVMidBot - aVMidTop) + aExtraH, theDstW, aSideL, aSideR);
+		DrawHorizontalThreeSliceBand(g, theImage, aVMidBot, aSrcH - aVMidBot, aVMidBot + aExtraH, aSrcH - aVMidBot, theDstW, aSideL, aSideR);
+	}
+}
+
+void DrawFittedString(Graphics* g, const std::string& theText, int theX, int theBaselineY, int theMaxWidth,
+	_Font* theFont, const Color& theColor, DrawStringJustification theJustify, float theBaseScale)
+{
+	if (theText.empty() || !theFont)
+		return;
+	const int aRawWidth = theFont->StringWidth(theText);
+	float aScale = theBaseScale;
+	if (aRawWidth > 0 && theMaxWidth > 0 && static_cast<float>(aRawWidth) * aScale > static_cast<float>(theMaxWidth))
+		aScale = static_cast<float>(theMaxWidth) / static_cast<float>(aRawWidth);
+
+	Graphics aDraw(*g);
+	if (aScale < 0.999f || aScale > 1.001f)
+		aDraw.SetScale(aScale, aScale, static_cast<float>(theX + aDraw.mTransX),
+			static_cast<float>(theBaselineY + aDraw.mTransY));
+	PvzpDrawString(&aDraw, theText, theX, theBaselineY, theFont, theColor, theJustify);
+}
+
+#ifdef SEXY_DESKTOP_DISPLAY_MODES
 std::string DisplayModeLabel(LawnApp& theApp, DisplayMode theMode)
 {
 	switch (theMode)
@@ -57,8 +215,8 @@ std::string DisplayModeLabel(LawnApp& theApp, DisplayMode theMode)
 	}
 	return {};
 }
-}
 #endif
+} // namespace
 
 NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 	Dialog(nullptr, nullptr, Dialogs::DIALOG_NEWOPTIONS, true, "Options", "", "", Dialog::BUTTONS_NONE)
@@ -118,12 +276,18 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 #endif
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
 	mSharpenCheckbox = MakeNewCheckbox(NewOptionsDialog_Sharpen, this, theApp->mGLInterface->mSharpenTextures);
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		const bool aChecked = theApp->mClientSettings.*(kFeatureOptions[static_cast<size_t>(i)].field);
+		mFeatureCheckboxes[static_cast<size_t>(i)] = MakeNewCheckbox(NewOptionsDialog_FeatureOptionBase + i, this, aChecked);
+	}
+
+	mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_BUTTON", "Shortcuts"));
+	mResetDefaultsButton = MakeButton(NewOptionsDialog_ResetDefaults, this, mApp->GetString("OPTIONS_RESET_DEFAULTS", "Reset Defaults"));
 
 	if (mFromGameSelector)
 	{
 		mRestartButton->SetVisible(false);
-		mMoreSettingsButton = MakeButton(NewOptionsDialog_MoreSettings, this, mApp->GetString("MORE_SETTINGS_TITLE", "More Settings"));
-		mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_BUTTON", "Shortcuts"));
 		mBackToGameButton->SetLabel("[DIALOG_BUTTON_OK]");
 		if (mApp->HasFinishedAdventure() && !mApp->IsTrialStageLocked())
 		{
@@ -166,9 +330,21 @@ void NewOptionsDialog::RefreshDisplayModeLabel()
 }
 #endif
 
+int NewOptionsDialog::GetPreferredWidth() const
+{
+	return std::max(IMAGE_OPTIONS_MENUBACK->mWidth, kWidenedDialogWidth);
+}
+
+bool NewOptionsDialog::HasInGameActionRow() const
+{
+	return !mFromGameSelector &&
+		(mAlmanacButton->mVisible || mRestartButton->mVisible || mHideForSpectatingButton || mBackToMainButton->mVisible);
+}
+
 int NewOptionsDialog::GetPreferredHeight([[maybe_unused]] int theWidth)
 {
-	return IMAGE_OPTIONS_MENUBACK->mHeight;
+	const int aTargetHeight = HasInGameActionRow() ? kTwoRowDialogHeight : kSingleRowDialogHeight;
+	return std::max(IMAGE_OPTIONS_MENUBACK->mHeight, aTargetHeight);
 }
 
 void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
@@ -186,13 +362,15 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mFullscreenCheckbox.get());
 #endif
 	AddWidget(mSharpenCheckbox.get());
+	for (auto& aCheckbox : mFeatureCheckboxes)
+		AddWidget(aCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
 		AddWidget(mHideForSpectatingButton.get());
-	if (mMoreSettingsButton)
-		AddWidget(mMoreSettingsButton.get());
 	if (mShortcutsButton)
 		AddWidget(mShortcutsButton.get());
+	if (mResetDefaultsButton)
+		AddWidget(mResetDefaultsButton.get());
 }
 
 void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
@@ -208,117 +386,133 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 #endif
 	RemoveWidget(mSharpenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
+	for (auto& aCheckbox : mFeatureCheckboxes)
+		RemoveWidget(aCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
 	RemoveWidget(mRestartButton.get());
 	if (mHideForSpectatingButton)
 		RemoveWidget(mHideForSpectatingButton.get());
-	if (mMoreSettingsButton)
-		RemoveWidget(mMoreSettingsButton.get());
 	if (mShortcutsButton)
 		RemoveWidget(mShortcutsButton.get());
+	if (mResetDefaultsButton)
+		RemoveWidget(mResetDefaultsButton.get());
 }
 
 void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	Dialog::Resize(theX, theY, theWidth, theHeight);
-	mMusicVolumeSlider->Resize(199, 108, 135, 29);
-	mSfxVolumeSlider->Resize(199, 137, 135, 29);
 
-	constexpr int aCheckboxX = 283;
-	constexpr int aCheckboxWidth = 46;
-	const int aCheckboxHeight = std::max(IMAGE_OPTIONS_CHECKBOX0->GetHeight(), IMAGE_OPTIONS_CHECKBOX1->GetHeight());
-	mHardwareAccelerationCheckbox->Resize(aCheckboxX, 169, aCheckboxWidth, aCheckboxHeight);
+	const int aCheckboxW = std::max(IMAGE_OPTIONS_CHECKBOX0->GetWidth(), IMAGE_OPTIONS_CHECKBOX1->GetWidth());
+	const int aCheckboxH = std::max(IMAGE_OPTIONS_CHECKBOX0->GetHeight(), IMAGE_OPTIONS_CHECKBOX1->GetHeight());
+
+	// Left column: Audio & Video
+	mMusicVolumeSlider->Resize(168, 140, 135, 29);
+	mSfxVolumeSlider->Resize(168, 174, 135, 29);
+
+	constexpr int aLeftCheckboxX = 261;
+	mHardwareAccelerationCheckbox->Resize(aLeftCheckboxX, 210, aCheckboxW, aCheckboxH);
 #ifdef SEXY_DESKTOP_DISPLAY_MODES
-	mSharpenCheckbox->Resize(aCheckboxX, 169 + aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
-	const int aDisplayModeWidth = std::max({
-		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::Windowed)),
-		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::BorderlessFullscreen)),
-		GetStoneButtonWidth(250, DisplayModeLabel(*mApp, DisplayMode::ExclusiveFullscreen))});
-	mDisplayModeButton->Resize((IMAGE_OPTIONS_MENUBACK->mWidth - aDisplayModeWidth) / 2,
-		169 + 2 * aCheckboxHeight + 4, aDisplayModeWidth, IMAGE_BUTTON_LEFT->mHeight);
+	mSharpenCheckbox->Resize(aLeftCheckboxX, 210 + aCheckboxH, aCheckboxW, aCheckboxH);
+	const int aIdealDisplayModeW = std::max({
+		GetStoneButtonWidth(180, DisplayModeLabel(*mApp, DisplayMode::Windowed)),
+		GetStoneButtonWidth(180, DisplayModeLabel(*mApp, DisplayMode::BorderlessFullscreen)),
+		GetStoneButtonWidth(180, DisplayModeLabel(*mApp, DisplayMode::ExclusiveFullscreen))});
+	const int aMaxDisplayModeW = AlignStoneButtonWidthDown(224);
+	const int aDisplayModeW = std::min(aIdealDisplayModeW, aMaxDisplayModeW);
+	mDisplayModeButton->Resize(kLeftColCenterX - aDisplayModeW / 2,
+		210 + 2 * aCheckboxH + 8, aDisplayModeW, IMAGE_BUTTON_LEFT->mHeight);
 #else
-	mFullscreenCheckbox->Resize(aCheckboxX, 169 + aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
-	mSharpenCheckbox->Resize(aCheckboxX, 169 + 2 * aCheckboxHeight, aCheckboxWidth, aCheckboxHeight);
+	mFullscreenCheckbox->Resize(aLeftCheckboxX, 210 + aCheckboxH, aCheckboxW, aCheckboxH);
+	mSharpenCheckbox->Resize(aLeftCheckboxX, 210 + 2 * aCheckboxH, aCheckboxW, aCheckboxH);
 #endif
 
-#ifdef SEXY_DESKTOP_DISPLAY_MODES
-	constexpr int aFirstActionY = 300;
-	constexpr int aSecondActionY = 347;
-	constexpr int aBackToGameY = 394;
-#else
-	constexpr int aFirstActionY = 286;
-	constexpr int aSecondActionY = 334;
-	constexpr int aBackToGameY = 381;
-#endif
-	constexpr int aWideButtonX = 107;
-	constexpr int aWideButtonWidth = 209;
+	// Right column: Gameplay & Online (6 native checkboxes)
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+		mFeatureCheckboxes[static_cast<size_t>(i)]->Resize(kRightCheckboxX, kRightStartY + i * aCheckboxH, aCheckboxW, aCheckboxH);
+
+	// Bottom action area
 	constexpr int anActionHeight = 46;
-	if (mAlmanacButton->mVisible && mRestartButton->mVisible)
+	const int aCenterX = mWidth / 2;
+	const int aMaxRowWidth = mWidth - 176;
+	const int aBackToGameY = mHeight - 104;
+	const int aUtilityRowY = aBackToGameY - 56;
+
+	std::vector<LawnStoneButton*> aUtilityRow;
+	if (mShortcutsButton)
+		aUtilityRow.push_back(mShortcutsButton.get());
+	if (mResetDefaultsButton)
+		aUtilityRow.push_back(mResetDefaultsButton.get());
+	if (mFromGameSelector && mBackToMainButton->mVisible)
+		aUtilityRow.push_back(mBackToMainButton.get());
+	LayoutStoneButtonRow(aUtilityRow, aCenterX, aUtilityRowY, anActionHeight, aMaxRowWidth, 148);
+
+	if (HasInGameActionRow())
 	{
-		mAlmanacButton->Resize(71, aFirstActionY, 138, anActionHeight);
-		mRestartButton->Resize(214, aFirstActionY, 138, anActionHeight);
-	}
-	else
-	{
-		mAlmanacButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
-		mRestartButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
+		std::vector<LawnStoneButton*> anInGameRow;
+		if (mAlmanacButton->mVisible)
+			anInGameRow.push_back(mAlmanacButton.get());
+		if (mRestartButton->mVisible)
+			anInGameRow.push_back(mRestartButton.get());
+		if (mHideForSpectatingButton && mHideForSpectatingButton->mVisible)
+			anInGameRow.push_back(mHideForSpectatingButton.get());
+		if (mBackToMainButton->mVisible)
+			anInGameRow.push_back(mBackToMainButton.get());
+		LayoutStoneButtonRow(anInGameRow, aCenterX, aUtilityRowY - anActionHeight - 4, anActionHeight, aMaxRowWidth, 138);
 	}
 
-	if (mHideForSpectatingButton)
-		mHideForSpectatingButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
-	if (mMoreSettingsButton && mShortcutsButton)
-	{
-		constexpr int aGap = 6;
-		const int aMaxPairWidth = IMAGE_OPTIONS_MENUBACK->mWidth - 96;
-		int aLeftW = GetStoneButtonWidth(138, mMoreSettingsButton->mLabel);
-		int aRightW = GetStoneButtonWidth(138, mShortcutsButton->mLabel);
-		if (aLeftW + aRightW + aGap > aMaxPairWidth)
-		{
-			const int aHalf = (aMaxPairWidth - aGap) / 2;
-			aLeftW = std::min(aLeftW, aHalf);
-			aRightW = std::min(aRightW, aHalf);
-		}
-		const int aStartX = (IMAGE_OPTIONS_MENUBACK->mWidth - (aLeftW + aRightW + aGap)) / 2;
-		mMoreSettingsButton->Resize(aStartX, aFirstActionY, aLeftW, anActionHeight);
-		mShortcutsButton->Resize(aStartX + aLeftW + aGap, aFirstActionY, aRightW, anActionHeight);
-	}
-	else if (mShortcutsButton)
-		mShortcutsButton->Resize(aWideButtonX, aFirstActionY, aWideButtonWidth, anActionHeight);
-	const bool aHasFirstAction = mAlmanacButton->mVisible || mRestartButton->mVisible ||
-		mHideForSpectatingButton || mMoreSettingsButton || mShortcutsButton;
-	mBackToMainButton->Resize(aWideButtonX, aHasFirstAction ? aSecondActionY : aFirstActionY,
-		aWideButtonWidth, anActionHeight);
-	mBackToGameButton->Resize(30, aBackToGameY, mBackToGameButton->mWidth, mBackToGameButton->mHeight);
+	mBackToGameButton->Resize((mWidth - mBackToGameButton->mWidth) / 2, aBackToGameY,
+		mBackToGameButton->mWidth, mBackToGameButton->mHeight);
 }
 
 void NewOptionsDialog::Draw(Sexy::Graphics* g)
 {
-	g->DrawImage(IMAGE_OPTIONS_MENUBACK, 0, 0);
+	DrawWidenedMenuBack(g, IMAGE_OPTIONS_MENUBACK, mWidth, mHeight);
 
+	// Vertical engraved stone divider between left & right columns
+	const int aSepX = mWidth / 2;
+	constexpr int aSepTop = 114;
+	constexpr int aSepHeight = 254;
+	g->SetColor(Color(32, 34, 46, 185));
+	g->FillRect(aSepX - 1, aSepTop, 2, aSepHeight);
+	g->SetColor(Color(118, 122, 148, 95));
+	g->FillRect(aSepX + 1, aSepTop, 1, aSepHeight);
+
+	const Color aSectionColor(172, 176, 210);
 	const Color aTextColor(107, 109, 145);
-	const int aSliderLabelsX = mApp->GetInteger("OPTION_DLG_SLIDER_LABELS_OFFSET_X", 186);
-	const int aCheckboxLabelsX = mApp->GetInteger("OPTION_DLG_CHECKBOX_LABELS_OFFSET_X", 274);
 	const float aFontScale = static_cast<float>(mApp->GetDouble("OPTION_DLG_LABEL_FONT_SCALE", 1.0));
 
-	// Keep the alignment point fixed when a localization uses a smaller font scale.
-	auto drawLabel = [&](std::string_view theKey, std::string_view theDefault, int theX, const Widget& theControl)
+	DrawFittedString(g, mApp->GetString("OPTIONS_SECTION_AUDIO_VIDEO", "Audio & Video"),
+		kLeftColCenterX, 128, 210, FONT_DWARVENTODCRAFT18, aSectionColor, DS_ALIGN_CENTER, 0.86f * aFontScale);
+	DrawFittedString(g, mApp->GetString("OPTIONS_SECTION_FEATURES_ONLINE", "Gameplay & Online"),
+		kRightColCenterX, 128, 210, FONT_DWARVENTODCRAFT18, aSectionColor, DS_ALIGN_CENTER, 0.86f * aFontScale);
+
+	auto drawLeftLabel = [&](std::string_view theKey, std::string_view theDefault, int theRightX, int theMaxWidth, const Widget& theControl)
 	{
 		const int aBaseline = theControl.mY + theControl.mHeight / 2 + 5;
-		Graphics aLabel(*g);
-		if (aFontScale != 1.0f)
-			aLabel.SetScale(aFontScale, aFontScale, static_cast<float>(theX + aLabel.mTransX),
-				static_cast<float>(aBaseline + aLabel.mTransY));
-		PvzpDrawString(&aLabel, mApp->GetString(theKey, theDefault), theX, aBaseline,
-			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_RIGHT);
+		DrawFittedString(g, mApp->GetString(theKey, theDefault), theRightX, aBaseline, theMaxWidth,
+			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_RIGHT, aFontScale);
 	};
-	drawLabel("OPTIONS_MUSIC_LABEL", "Music", aSliderLabelsX, *mMusicVolumeSlider);
-	drawLabel("OPTIONS_SOUNDFX", "Sound FX", aSliderLabelsX, *mSfxVolumeSlider);
-	drawLabel("OPTIONS_3D_ACCELERATION", "3D Acceleration", aCheckboxLabelsX, *mHardwareAccelerationCheckbox);
+
+	const int aSliderLabelX = mMusicVolumeSlider->mX - 8;
+	const int aLeftCheckboxLabelX = mHardwareAccelerationCheckbox->mX - 8;
+	drawLeftLabel("OPTIONS_MUSIC_LABEL", "Music", aSliderLabelX, 96, *mMusicVolumeSlider);
+	drawLeftLabel("OPTIONS_SOUNDFX", "Sound FX", aSliderLabelX, 96, *mSfxVolumeSlider);
+	drawLeftLabel("OPTIONS_3D_ACCELERATION", "3D Acceleration", aLeftCheckboxLabelX, 174, *mHardwareAccelerationCheckbox);
 #ifndef SEXY_DESKTOP_DISPLAY_MODES
-	drawLabel("OPTIONS_FULL_SCREEN", "Full Screen", aCheckboxLabelsX, *mFullscreenCheckbox);
+	drawLeftLabel("OPTIONS_FULL_SCREEN", "Full Screen", aLeftCheckboxLabelX, 174, *mFullscreenCheckbox);
 #endif
-	drawLabel("OPTIONS_SHARPEN", "Image Sharpening", aCheckboxLabelsX, *mSharpenCheckbox);
+	drawLeftLabel("OPTIONS_SHARPEN", "Image Sharpening", aLeftCheckboxLabelX, 174, *mSharpenCheckbox);
+
+	const int aRightMaxLabelW = kRightCheckboxX - kRightLabelX - 8;
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
+		const Widget& aCheckbox = *mFeatureCheckboxes[static_cast<size_t>(i)];
+		const int aBaseline = aCheckbox.mY + aCheckbox.mHeight / 2 + 5;
+		DrawFittedString(g, mApp->GetString(anOpt.key, anOpt.fallback), kRightLabelX, aBaseline, aRightMaxLabelW,
+			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_LEFT, aFontScale);
+	}
 }
 
 void NewOptionsDialog::SliderVal(int theId, double theVal)
@@ -345,8 +539,41 @@ void NewOptionsDialog::SliderVal(int theId, double theVal)
 	}
 }
 
+void NewOptionsDialog::ResetFeatureOptionsToDefault()
+{
+	auto& aSettings = mApp->mClientSettings;
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
+		aSettings.*(anOpt.field) = anOpt.defaultValue;
+		mFeatureCheckboxes[static_cast<size_t>(i)]->SetChecked(anOpt.defaultValue, false);
+	}
+	aSettings.SaveDisplayOptions();
+	if (!aSettings.mShowInGameChat && mApp->mBoard)
+		Chat::Close(*mApp->mBoard);
+	else if (!aSettings.mShowInGameChat)
+		Chat::Close(*mApp);
+	MarkDirty();
+}
+
 void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 {
+	if (theId >= NewOptionsDialog_FeatureOptionBase &&
+		theId < NewOptionsDialog_FeatureOptionBase + kFeatureOptionCount)
+	{
+		const size_t anIndex = static_cast<size_t>(theId - NewOptionsDialog_FeatureOptionBase);
+		auto& aSettings = mApp->mClientSettings;
+		aSettings.*(kFeatureOptions[anIndex].field) = checked;
+		aSettings.SaveDisplayOptions();
+		if (!aSettings.mShowInGameChat && mApp->mBoard)
+			Chat::Close(*mApp->mBoard);
+		else if (!aSettings.mShowInGameChat)
+			Chat::Close(*mApp);
+		mApp->PlaySample(SOUND_BUTTONCLICK);
+		MarkDirty();
+		return;
+	}
+
 	switch (theId)
 	{
 #ifndef SEXY_DESKTOP_DISPLAY_MODES
@@ -480,16 +707,9 @@ void NewOptionsDialog::ButtonDepress(int theId)
 		}
 		return;
 #endif
-	case NewOptionsDialog_MoreSettings:
-	{
-		if (mApp->GetDialog(DIALOG_MORE_SETTINGS))
-			return;
-		auto* aDialog = new MoreSettingsDialog(mApp);
-		mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
-		mApp->AddDialog(DIALOG_MORE_SETTINGS, aDialog);
-		mApp->mWidgetManager->SetFocus(aDialog);
+	case NewOptionsDialog_ResetDefaults:
+		ResetFeatureOptionsToDefault();
 		return;
-	}
 	case NewOptionsDialog_Shortcuts:
 	{
 		if (mApp->GetDialog(DIALOG_CLIENT_SHORTCUTS))

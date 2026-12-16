@@ -99,6 +99,10 @@ public:
 	static constexpr int    BasketballFlightTicks = 120;
 	int32_t                 mLastPortalX;
 	bool                    mIsBigPea;
+	bool                    mSpikedRock = false;
+	void                    RockImpact(Zombie& primary, int damage);
+	static Image*           RockImage(int variant);
+	int                     RockVariant() const { return IsBarragePea() ? 2 : mSpikedRock ? 1 : 0; }
 	SeedType                mSourcePlant = SEED_NONE;
 	int32_t                 mSourceSeat = -1;
 	int                     mSlotMachinePercent = 0;

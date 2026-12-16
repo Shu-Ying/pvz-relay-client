@@ -29,6 +29,8 @@ class ToolTipWidget;
 class ImitaterDialog : public LawnDialog
 {
 	bool                    mCoopGuest = false;
+	bool                    mHasExtensionPage = false;
+	bool                    mExtensionPage = false;
 	bool                    ShowsSeed(SeedType theSeedType) const;
 	bool                    IsSeedNotAllowed(SeedType theSeedType) const;
 	unsigned int            GetSeedNotRecommendedFlags(SeedType theSeedType) const;
@@ -38,7 +40,7 @@ public:
 	SeedType                mToolTipSeed;
 
 public:
-	explicit ImitaterDialog(bool theCoopGuest = false);
+	explicit ImitaterDialog(bool theCoopGuest = false, bool theExtensionPage = false);
 	~ImitaterDialog() override;
 
 	SeedType                SeedHitTest(int x, int y);

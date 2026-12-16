@@ -393,12 +393,16 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 		if (theImitaterType == SeedType::SEED_HYPNOSHROOM || theImitaterType == SeedType::SEED_SQUASH || theImitaterType == SeedType::SEED_POTATOMINE ||
 			theImitaterType == SeedType::SEED_GARLIC || theImitaterType == SeedType::SEED_LILYPAD)
 			aFilterEffect = FilterEffect::FILTER_EFFECT_LESS_WASHED_OUT;
-		aImage = FilterEffectGetImage(aImage, aFilterEffect);
+		if (ExtensionPlants::Index(aSeedType) < 0)
+			aImage = FilterEffectGetImage(aImage, aFilterEffect);
 	}
 
 	if (const int index = ExtensionPlants::Index(aSeedType); index >= 0)
 	{
-		if (auto* icon = ImageLib::ExtensionImage(ExtensionPlants::Units[index].icon))
+		Image* icon = ImageLib::ExtensionImage(ExtensionPlants::Units[index].icon);
+		if (icon && theSeedType == SEED_IMITATER)
+			icon = FilterEffectGetImage(icon, FilterEffect::FILTER_EFFECT_WASHED_OUT);
+		if (icon)
 		{
 			// ExtensionImage already exposes logical dimensions. Center on the
 			// original card face above its cost strip, applying only the HUD scale.
@@ -517,8 +521,8 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 		g->SetColorizeImages(true);
 	}
 
-	int aPacketBackground = theFreeSeedDrop ? 2 :
-		theSeedType == SeedType::SEED_IMITATER ? 0 :
+	int aPacketBackground = theSeedType == SeedType::SEED_IMITATER ? 0 :
+		theFreeSeedDrop ? 2 :
 		(Plant::IsUpgrade(aSeedType) || aSeedType == SEED_GATLINGPEA || aSeedType == SEED_TWINSUNFLOWER ||
 			aSeedType == SEED_GLOOMSHROOM || aSeedType == SEED_CATTAIL || aSeedType == SEED_WINTERMELON ||
 			aSeedType == SEED_SPIKEROCK || aSeedType == SEED_COBCANNON) ? 1 :
@@ -529,7 +533,7 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 		theSeedType == SeedType::SEED_ZOMBIQUARIUM_SNORKLE ? 7 :
 		theSeedType == SeedType::SEED_ZOMBIQUARIUM_TROPHY ? 8 : 2;
 
-	if (g->mScaleX > 1)
+	if (g->mScaleX > 1 && theSeedType != SEED_IMITATER)
 	{
 		PvzpDrawImageCelScaledF(g, Sexy::IMAGE_SEEDPACKET_LARGER, x, y, 0, 0, g->mScaleX * 0.5f, g->mScaleY * 0.5f);
 	}
@@ -1626,12 +1630,14 @@ void SeedBank::RemoveSeed(int theIndex)
 		if (i == mNumPackets - 1)
 		{
 			aSeedPacket->mPacketType = SeedType::SEED_NONE;
+			aSeedPacket->mImitaterType = SEED_NONE;
 			aSeedPacket->mOffsetX = 0;
 		}
 		else
 		{
 			SeedPacket* aNextPacket = &mSeedPackets[i + 1];
 			aSeedPacket->mPacketType = aNextPacket->mPacketType;
+			aSeedPacket->mImitaterType = aNextPacket->mImitaterType;
 			aSeedPacket->mOffsetX = aNextPacket->mOffsetX + SEED_PACKET_WIDTH + 1;
 		}
 

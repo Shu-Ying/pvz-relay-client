@@ -122,7 +122,7 @@ enum class Sprite : uint8_t
     MagnetDoor1, MagnetDoor2, MagnetDoor3, MagnetPogo, MagnetLadder1, MagnetLadder2, MagnetLadder3,
     MagnetJackBox, MagnetPickAxe,
     IceBack, IceFront, Vase, LandingDust, JackDebris, JackSmoke, JackSproing, ButterSplat,
-    BobsledBack, BobsledFront, BobsledDamaged1, BobsledDamaged2, BobsledCrashed, DroppedVase, BungeeCord, BungeeTarget, SpotlightBack, SpotlightFront, Count
+    BobsledBack, BobsledFront, BobsledDamaged1, BobsledDamaged2, BobsledCrashed, DroppedVase, BungeeCord, BungeeTarget, SpotlightBack, SpotlightFront, Rock, RockSpike, RockTrail, RockChip, Count
 };
 
 // Peer indices may only select an image from these tables.
@@ -148,7 +148,7 @@ Image** const SpriteImages[] = {
     &IMAGE_ZOMBIE_BOBSLED3, &IMAGE_ZOMBIE_BOBSLED4, &IMAGE_SCARY_POT, &IMAGE_BUNGEECORD,
     &IMAGE_BUNGEETARGET, &IMAGE_SPOTLIGHT2, &IMAGE_SPOTLIGHT
 };
-static_assert(std::size(SpriteImages) == static_cast<size_t>(Sprite::Count));
+static_assert(std::size(SpriteImages) == static_cast<size_t>(Sprite::Rock));
 
 Image** const OverrideImages[] = {
     &IMAGE_REANIM_WALLNUT_CRACKED1, &IMAGE_REANIM_WALLNUT_CRACKED2,
@@ -876,7 +876,7 @@ bool IsLawnAnimation(unsigned type, bool coopIntro = false)
     if (type == REANIM_READYSETPLANT || type == REANIM_ZOMBIES_WON)
         return coopIntro;
     // The gameplay animation range is followed by the menu, garden and credits assets.
-    return (type >= REANIM_BLOOMERANG && type <= REANIM_ICEBERG_LETTUCE) ||
+    return (type >= REANIM_BLOOMERANG && type <= REANIM_PRIMAL_PEASHOOTER) ||
         (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE) ||
         type == REANIM_SODROLL || type == REANIM_HAMMER || type == REANIM_RAIN_CIRCLE ||
         type == REANIM_RAIN_SPLASH || type == REANIM_ZOMBIE_SURPRISE ||
@@ -2106,6 +2106,20 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
     }
 }
 
+void CaptureRockChips(CaptureList& list, const Board& board)
+{
+    for (const auto& chip : board.mRockChips)
+    {
+        float x, y, angle;
+        Color tint;
+        if (!chip.Pose(board.mMainCounter, x, y, angle, tint)) continue;
+        auto* image = Projectile::RockImage(3);
+        list.AddSprite(Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, 5, 1), Sprite::RockChip,
+            x - image->GetCelWidth() * 0.5f, y - image->GetCelHeight() * 0.5f,
+            10.0f / image->GetCelWidth(), angle, 0, tint);
+    }
+}
+
 void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShadow = false)
 {
     const int type = projectile.mProjectileType;
@@ -2136,7 +2150,15 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShado
 
     float scale;
     Color tint;
-    const auto* image = projectile.GetDrawAppearance(scale, tint);
+    auto* image = projectile.GetDrawAppearance(scale, tint);
+    if (type == PROJECTILE_PRIMAL_PEA)
+    {
+        list.AddSprite(projectile.mRenderOrder, static_cast<Sprite>(static_cast<int>(Sprite::Rock) + projectile.RockVariant()),
+            projectile.mPosX + (projectile.IsBarragePea() ? 0 : 20) - image->GetCelWidth() * 0.5f,
+            projectile.mPosY + projectile.mPosZ + 20 - image->GetCelHeight() * 0.5f,
+            scale, std::remainder(projectile.mRotation, 6.2831853f), 0, tint);
+        return;
+    }
     const auto sprite = std::find_if(std::begin(SpriteImages), std::end(SpriteImages),
         [image](Image** candidate) { return image && *candidate == image; });
     if (sprite == std::end(SpriteImages))
@@ -2179,6 +2201,16 @@ void CaptureCoin(CaptureList& list, Coin& coin)
 {
     if (coin.mType != COIN_USABLE_SEED_PACKET && list.AddAttachments(coin.mAttachmentID, coin.mRenderOrder, 0, 0))
         return;
+    // Match Coin::Draw when the reanimation pool is exhausted. The temporary
+    // pose has no persistent attachment ID and consumes one normal drawable.
+    if (coin.IsSun() && list.items.size() < MaxDrawables)
+    {
+        Reanimation sun;
+        sun.ReanimationInitializeType(coin.mPosX + coin.mWidth / 2, coin.mPosY + coin.mHeight / 2, REANIM_SUN);
+        sun.OverrideScale(coin.mScale, coin.mScale);
+        list.AddAnimation(&sun, coin.mRenderOrder, 0, 0);
+        return;
+    }
     switch (coin.mType)
     {
     case COIN_USABLE_SEED_PACKET:
@@ -2331,6 +2363,8 @@ void CaptureGridItem(CaptureList& list, GridItem& item)
 
 Image* BattleSpriteImage(Sprite sprite)
 {
+    if (sprite >= Sprite::Rock && sprite < Sprite::Count)
+        return Projectile::RockImage(static_cast<int>(sprite) - static_cast<int>(Sprite::Rock));
     if (sprite != Sprite::JackSmoke && sprite != Sprite::JackSproing)
         return *SpriteImages[static_cast<size_t>(sprite)];
     if (!gParticleDefArray || PARTICLE_JACKEXPLODE >= gParticleDefCount)
@@ -2704,7 +2738,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, 
     const auto& definition = *anim.mDefinition;
     const auto trackCount = static_cast<int>(item.groups.size());
     const int frameEnd = item.frameStart + item.frameCount;
-    if (item.type == REANIM_ICEBERG_LETTUCE && definition.mTracks.count != trackCount)
+    if ((item.type == REANIM_ICEBERG_LETTUCE || item.type == REANIM_PRIMAL_SUNFLOWER || item.type == REANIM_PRIMAL_PEASHOOTER) && definition.mTracks.count != trackCount)
     {
         // An older local pak can lack this plant. Never apply foreign track indices.
         Plant::DrawSeedType(graphics, SEED_PEASHOOTER, SEED_NONE, VARIATION_NORMAL, pose.x, pose.y);
@@ -2769,7 +2803,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, 
 void DrawDropCard(Graphics* graphics, const Drawable& item, bool fullPool, DrawPose pose)
 {
     const auto seed = static_cast<SeedType>(item.type);
-    const auto imitater = seed == SEED_IMITATER && item.tint.mRed < SEED_IMITATER
+    const auto imitater = seed == SEED_IMITATER && IsImitaterTarget(item.tint.mRed)
         ? static_cast<SeedType>(item.tint.mRed) : SEED_NONE;
     if (seed == SEED_IMITATER && imitater == SEED_NONE)
         return;
@@ -3004,6 +3038,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     for (Projectile* projectile : board.mProjectiles)
         if (projectile->mVisible && !projectile->mDead)
             CaptureProjectile(list, *projectile);
+    CaptureRockChips(list, board);
     for (const auto& wave : board.mPeaShockwaves)
     {
         const int radius = wave.DrawRadius(board.mMainCounter);
@@ -3034,7 +3069,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
             list.AddSprite(projectile->mRenderOrder - 1, Sprite::Pea, x, y, projectile->GroundPeaTrailScale(index), 0, 0, tint);
             --peaTrailSprites;
         }
-        if (giant && peaTrailSprites > 0)
+        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA && peaTrailSprites > 0)
         {
             list.AddSprite(projectile->mRenderOrder + 1, Sprite::Pea, projectile->mPosX, projectile->mPosY,
                 0.56f, 0, 0, Color(255, 255, 255, 180));
@@ -4143,6 +4178,9 @@ CoopRawFrame CaptureCoopRaw(
                 ? RelayCoopFrame::Priority::High : RelayCoopFrame::Priority::Medium, entityId, projectile->IsSporeWave());
         }
 
+    const auto firstChip = list.items.size();
+    CaptureRockChips(list, board);
+    TagDrawableRange(list.items, firstChip, RelayCoopFrame::Priority::Low, 0);
     for (const auto& wave : board.mPeaShockwaves)
     {
         const int radius = wave.DrawRadius(board.mMainCounter);
@@ -4176,7 +4214,7 @@ CoopRawFrame CaptureCoopRaw(
             list.AddSprite(projectile->mRenderOrder - 1, Sprite::Pea, x, y, projectile->GroundPeaTrailScale(index), 0, 0, tint);
             --peaTrailSprites;
         }
-        if (giant && peaTrailSprites > 0)
+        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA && peaTrailSprites > 0)
         {
             list.AddSprite(projectile->mRenderOrder + 1, Sprite::Pea, projectile->mPosX, projectile->mPosY,
                 0.56f, 0, 0, Color(255, 255, 255, 180));

@@ -878,7 +878,7 @@ void CoopStageWidget::TrySwipeCollectCoin(int x, int y)
 		mMenuOpen || mRelayAugmentPage >= 0 || mTrackDrag >= 0 || mAimingCannonId != 0 ||
 		y < 85 || !mLastCurrFrame)
 		return;
-	if (Chat::IsOpen() || Chat::Captured(false) || Chat::Hit(*mApp, x, y))
+	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y))
 		return;
 
 	const RelayCoopFrame::HotspotEntry* best = nullptr;
@@ -946,14 +946,13 @@ void CoopStageWidget::MouseMove(int x, int y)
 
 void CoopStageWidget::MouseDrag(int x, int y)
 {
-	if (Chat::Captured(false)) return;
+	if (Chat::Captured()) return;
 	MouseMove(x, y);
 	TrySwipeCollectCoin(x, y);
 }
 
 void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 {
-	if (mApp && mApp->mRelay && mApp->mRelay->GetRoom().phase == 'P' && !mMenuOpen && Chat::Down(*mApp,x,y)) return;
 	Widget::MouseDown(x, y, theBtnNum, theClickCount);
 	if (!mApp || !mApp->mRelay)
 		return;
@@ -1164,7 +1163,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 				if (!(hud->readyMask & 2) && !mApp->GetDialog(Dialogs::DIALOG_IMITATER))
 				{
 					mApp->PlaySample(Sexy::SOUND_TAP);
-					auto* aDialog = new ImitaterDialog(true);
+					auto* aDialog = new ImitaterDialog(true, mExtensionPage);
 					mApp->AddDialog(aDialog->mId, aDialog);
 					mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 					mApp->mWidgetManager->SetFocus(aDialog);
@@ -1255,7 +1254,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 				const auto id = static_cast<uint32_t>(best->stableId);
 				const auto seed = static_cast<SeedType>((best->stableId >> 32) & 0xff);
 				const auto imitater = static_cast<SeedType>((best->stableId >> 40) & 0xff);
-				if (!id || !IsChooserSeed(seed) || (seed == SEED_IMITATER && imitater >= SEED_IMITATER))
+				if (!id || !IsChooserSeed(seed) || (seed == SEED_IMITATER && !IsImitaterTarget(imitater)))
 					return;
 				CancelTrackDrag();
 				ClearSelection();
@@ -1356,7 +1355,6 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 
 void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 {
-	if (Chat::Captured(true)) return;
 	Widget::MouseUp(x, y, theBtnNum, theClickCount);
 	if (mApp && mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
@@ -1441,7 +1439,7 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 bool CoopStageWidget::SendCoopImitaterChoice(SeedType theImitaterType)
 {
 	if (!mApp || !mApp->mRelay || mApp->IsLeavingRelayRoom() ||
-		theImitaterType < SEED_PEASHOOTER || theImitaterType >= SEED_IMITATER || !IsChooserSeed(theImitaterType))
+		!IsImitaterTarget(theImitaterType) || (theImitaterType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theImitaterType)))
 		return false;
 	auto& relay = *mApp->mRelay;
 	const auto& hud = relay.CoopHud();

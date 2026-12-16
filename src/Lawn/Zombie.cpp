@@ -492,6 +492,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	tidalKnockbackCooldown = 0;
 	bloverKnockbackCooldown = 0;
 	splitRearKnockbackCooldown = 0;
+	primalControlCooldown = 0;
 	mKnockbackDrawOffset = 0.0f;
 	mKnockbackStartTick = 0;
 	mBossActionSeq = 0;
@@ -11006,7 +11007,7 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 	AddElement(ElementType::Ice, percent, SEED_ICEBERG_LETTUCE, owner);
 }
 
-bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio)
+bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
 	IcebergEventScope event(*this, theSource == SEED_ICEBERG_LETTUCE && TestBit(theDamageFlags, DAMAGE_FREEZE));
 	const auto* plant = mBoard && theSourcePlantId != -1 ? mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(theSourcePlantId)) : nullptr;
@@ -11019,6 +11020,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	{
 		if (mDead || theDamage <= 0)
 			return false;
+		if (resolvedDirect) *resolvedDirect = theDamage;
 		mBodyHealth -= theDamage;
 		if (mBodyHealth <= 0)
 			mBoard->BreakDroppedVase(this);
@@ -11036,6 +11038,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	if (!aSourceResolved && (theProjectile ? HasFinalExecution(theSource, theDamageFlags, theOwnerPlayerId, theProjectile) : aFinalExecution))
 		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier());
 
+	if (resolvedDirect) *resolvedDirect = theDamage;
 	const auto aNotifyCritical = [&] {
 		if (theProjectile && theProjectile->IsBarragePea())
 			theProjectile->EmitPeaShockwave(this, theDamage);
@@ -12011,12 +12014,30 @@ bool Zombie::IsBloverGustTarget()
 		EffectedByDamage(aGround, true);
 }
 
-bool Zombie::TryClampedKnockback(float theDistance)
+void Zombie::ApplyRockImpact(bool guaranteed, int bonus)
+{
+	if (primalControlCooldown || mDead || mIsBlindBox || IsVaseDropTarget() || IsDeadOrDying() ||
+		mMindControlled || IsFlying() || mBlowingAway || IsTangleKelpTarget() || IsBobsledTeamWithSled() ||
+		mZombieType == ZOMBIE_BOSS || mZombieType == ZOMBIE_ZAMBONI || mZombieType == ZOMBIE_CATAPULT ||
+		mZombieType == ZOMBIE_BUNGEE || HasEnemyHex(EnemyHex::UnyieldingMarch) ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))) return;
+	const double chance = AttributeResolution::ResolveChance(
+		ActiveGameConfig::Int("primal_peashooter.control_percent", 50, 0, 100) / 100.0, bonus / 100.0);
+	if (!guaranteed && Sexy::Rand(10000) >= std::lround(chance * 10000)) return;
+	const bool giant = mZombieType == ZOMBIE_GARGANTUAR || mZombieType == ZOMBIE_REDEYE_GARGANTUAR;
+	const int distance = giant ? ActiveGameConfig::Int("primal_peashooter.giant_knockback_px", 28, 0, 800)
+		: ActiveGameConfig::Int("primal_peashooter.knockback_px", 60, 0, 800);
+	primalControlCooldown = ActiveGameConfig::Int("primal_peashooter.control_cooldown_ticks", 200, 1, 60000);
+	TryClampedKnockback(static_cast<float>(distance), true);
+	ApplyPlantStun(ActiveGameConfig::Int("primal_peashooter.stun_ticks", 50, 0, 6000));
+}
+
+bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 {
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || IsVaseDropTarget() || IsDeadOrDying() || mMindControlled || IsFlying() ||
 		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_BUNGEE ||
 		mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_CATAPULT ||
-		mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+		(!allowGiant && (mZombieType == ZOMBIE_GARGANTUAR || mZombieType == ZOMBIE_REDEYE_GARGANTUAR)) ||
 		IsBobsledTeamWithSled() || IsTangleKelpTarget() ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;

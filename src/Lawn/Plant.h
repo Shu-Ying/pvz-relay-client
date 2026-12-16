@@ -474,7 +474,7 @@ public:
 	void                    ImitaterMorph();
 	void                    UpdateImitater();
 	bool                    IsImitaterBattle();
-	void                    RefundImitaterSun(const Zombie* theAttacker);
+	void                    RefundDestroyedPlantSun(const Zombie* theAttacker);
 	int                     ImitaterBoostPercent() const;
 	int                     RepeaterKillRatePercent() const;
 	int                     LocalDamageBonusPercent() const;

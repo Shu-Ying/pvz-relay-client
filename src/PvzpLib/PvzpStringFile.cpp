@@ -489,6 +489,13 @@ int PvzpDrawStringWrappedHelper(Graphics* g, const std::string& theText, const R
 void PvzpDrawStringWrapped(Graphics* g, std::string_view theText, const Rect& theRect, _Font* theFont, const Color& theColor, DrawStringJustification theJustification)
 {
 	std::string aTextFinal(PvzpStringTranslate(theText));
+	// Fallback for legacy localized resources: the XML layer normally decodes the
+	// "&cr;" entity into '\n', but double-escaped overrides ("&amp;cr;") can reach
+	// here as literal "&cr;" text. Normalize it so it still forces a line break
+	// instead of being drawn verbatim. New-style strings already contain '\n'
+	// and are left untouched.
+	for (size_t aPos = aTextFinal.find("&cr;"); aPos != std::string::npos; aPos = aTextFinal.find("&cr;", aPos + 1))
+		aTextFinal.replace(aPos, 4, 1, '\n');
 	Rect aRectPvzpUse = theRect;
 	if (theJustification == DrawStringJustification::DS_ALIGN_LEFT_VERTICAL_MIDDLE ||
 		theJustification == DrawStringJustification::DS_ALIGN_RIGHT_VERTICAL_MIDDLE ||

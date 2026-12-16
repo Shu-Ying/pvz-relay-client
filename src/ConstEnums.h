@@ -345,7 +345,6 @@ enum Dialogs : int32_t
 	DIALOG_ALMANAC_STAR_EFFECTS,
 	DIALOG_AUGMENT_TEST,
 	DIALOG_CLIENT_SHORTCUTS,
-	DIALOG_MORE_SETTINGS,
 	NUM_DIALOGS
 };
 enum DebugTextMode : int32_t
@@ -849,6 +848,7 @@ enum ProjectileType : int32_t
 	PROJECTILE_ZOMBIE_PEA = 13,
 	PROJECTILE_MAGNET_SCRAP = 14,
 	PROJECTILE_BLOOMERANG = 15,
+	PROJECTILE_PRIMAL_PEA = 16,
 	NUM_PROJECTILES
 };
 enum ReanimationType : uint32_t {
@@ -1001,6 +1001,8 @@ enum ReanimationType : uint32_t {
 	REANIM_BLOOMERANG_PROJ,
 	REANIM_BLOOMERANG_HIT,
 	REANIM_ICEBERG_LETTUCE,
+	REANIM_PRIMAL_SUNFLOWER,
+	REANIM_PRIMAL_PEASHOOTER,
 	NUM_REANIMS
 };
 enum ReanimLoopType : int32_t
@@ -1152,6 +1154,8 @@ enum SeedType : int32_t
 	SEED_ZOMBIE_GARGANTUAR,
 	SEED_ZOMBIE_IMP,
 	SEED_ICEBERG_LETTUCE = 75,
+	SEED_PRIMAL_SUNFLOWER = 76,
+	SEED_PRIMAL_PEASHOOTER = 77,
 	NUM_SEED_TYPES,
 	SEED_EXT_FIRST = SEED_BLOOMERANG,
 	NUM_SEEDS_IN_CHOOSER = NUM_SEED_TYPES,
@@ -1161,13 +1165,18 @@ enum SeedType : int32_t
 // Minigame packets keep their original IDs and are not plant definitions.
 constexpr bool IsPlantSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE;
+	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER;
 }
 
 constexpr bool IsChooserSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE;
+	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER;
 }
+constexpr bool IsImitaterTarget(int seed)
+{
+	return IsChooserSeed(seed) && seed != SEED_IMITATER;
+}
+
 enum ShieldType : int32_t
 {
 	SHIELDTYPE_NONE,

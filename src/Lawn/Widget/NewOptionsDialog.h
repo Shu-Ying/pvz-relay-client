@@ -26,6 +26,7 @@
 #include "widget/Dialog.h"
 #include "widget/SliderListener.h"
 #include "widget/CheckboxListener.h"
+#include <array>
 #include <memory>
 
 class LawnApp;
@@ -39,6 +40,9 @@ namespace Sexy
 
 class NewOptionsDialog : public Sexy::Dialog, public Sexy::SliderListener, public Sexy::CheckboxListener
 {
+public:
+	static constexpr int kFeatureOptionCount = 6;
+
 protected:
 	enum
 	{
@@ -56,8 +60,9 @@ protected:
 		NewOptionsDialog_HardwareAcceleration,
 		NewOptionsDialog_Sharpen,
 		NewOptionsDialog_HideForSpectating,
-		NewOptionsDialog_MoreSettings,
 		NewOptionsDialog_Shortcuts,
+		NewOptionsDialog_ResetDefaults,
+		NewOptionsDialog_FeatureOptionBase,
 	};
 #ifdef SEXY_DESKTOP_DISPLAY_MODES
 	bool mExclusiveUnavailable = false;
@@ -74,12 +79,13 @@ public:
 #endif
 	std::unique_ptr<Sexy::Checkbox>		mHardwareAccelerationCheckbox;
 	std::unique_ptr<Sexy::Checkbox>		mSharpenCheckbox;
+	std::array<std::unique_ptr<Sexy::Checkbox>, kFeatureOptionCount> mFeatureCheckboxes;
 	std::unique_ptr<LawnStoneButton>	mAlmanacButton;
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;
 	std::unique_ptr<LawnStoneButton>	mHideForSpectatingButton;
-	std::unique_ptr<LawnStoneButton>	mMoreSettingsButton;
 	std::unique_ptr<LawnStoneButton>	mShortcutsButton;
+	std::unique_ptr<LawnStoneButton>	mResetDefaultsButton;
 	std::unique_ptr<NewLawnButton>		mBackToGameButton;
 	bool								mFromGameSelector;
 
@@ -89,6 +95,7 @@ public:
 #ifdef SEXY_DESKTOP_DISPLAY_MODES
 	void RefreshDisplayModeLabel();
 #endif
+	int						GetPreferredWidth() const;
 
 	int						GetPreferredHeight(int theWidth) override;
 	void					AddedToManager(Sexy::WidgetManager* theWidgetManager) override;
@@ -100,6 +107,10 @@ public:
 	void					ButtonPress(int theId) override;
 	void					ButtonDepress(int theId) override;
 	void					KeyDown(Sexy::KeyCode theKey) override;
+
+private:
+	bool					HasInGameActionRow() const;
+	void					ResetFeatureOptionsToDefault();
 };
 
 #endif

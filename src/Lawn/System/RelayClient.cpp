@@ -105,7 +105,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 33;
+constexpr int RelayRoomHandshakeVersion = 34;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -800,7 +800,12 @@ struct RelayClient::State
 	{
 		if (!localExtensions) localExtensions = ExtensionPlants::LocalVersions();
 		hello.pop_back(); // Replace the terminating newline.
-		return hello + std::format(" ext={},{}\n", (*localExtensions)[0], (*localExtensions)[1]);
+		for (size_t i = 0; i < localExtensions->size(); ++i)
+		{
+			hello += i ? "," : " ext=";
+			hello += std::to_string((*localExtensions)[i]);
+		}
+		return hello + '\n';
 	}
 	std::string configHash, configJson, activeConfigHash;
 	std::size_t configLength = 0;
@@ -1007,10 +1012,10 @@ struct RelayClient::State
 			coop.partnerHeldAugments = true;
 			return;
 		}
-		if (payload.size() != NUM_SEEDS_IN_CHOOSER)
+		if (payload.size() > NUM_SEEDS_IN_CHOOSER || payload.size() < SEED_PRIMAL_SUNFLOWER)
 			return;
 		std::array<uint8_t, NUM_SEEDS_IN_CHOOSER> stars{};
-		for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+		for (int i = 0; i < static_cast<int>(payload.size()); ++i)
 		{
 			const auto* line = FindPlantStarLine(static_cast<SeedType>(i));
 			const auto level = static_cast<uint8_t>(payload[i]);
@@ -1764,8 +1769,11 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, BattleSyncCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, SuperGloveCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
-				std::string table(NUM_SEEDS_IN_CHOOSER, 0);
-				for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+				// Keep the two-extension table length for mixed-version rooms.
+				const int count = ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(NUM_SEEDS_IN_CHOOSER) :
+					ExtensionPlants::Available(SEED_PRIMAL_SUNFLOWER) ? int(SEED_PRIMAL_PEASHOOTER) : int(SEED_PRIMAL_SUNFLOWER);
+				std::string table(count, 0);
+				for (int i = 0; i < count; ++i)
 				{
 					const auto seed = static_cast<SeedType>(i);
 					if (const auto* line = FindPlantStarLine(seed))
@@ -2663,8 +2671,7 @@ struct RelayClient::State
 	void RoomError(std::string code)
 	{
 		if (!serverStatus.target.empty() && (code == "DISCONNECTED" || code == "TIMEOUT" ||
-			code == "UNAVAILABLE" || code == "CONNECTION_REFUSED" || code == "SESSION" || code == "NOT_FOUND" ||
-			(joinedBefore && (code == "VERSION" || code == "VERSION_OUTDATED"))))
+			code == "UNAVAILABLE" || code == "CONNECTION_REFUSED" || code == "SESSION" || code == "NOT_FOUND"))
 			code = "MAINTENANCE";
 		if (roomErrors.size() < 16)
 			roomErrors.push_back(std::move(code));
@@ -2875,10 +2882,14 @@ struct RelayClient::State
 		if (count && !roomMode)
 			lastContact = now;
 		incoming.append(buffer, count);
+		const auto lineLimit = [&]() -> size_t {
+			if (!roomMode) return 256;
+			return incoming.starts_with("EXTENSIONS ") ? 11 + 21 * ExtensionPlants::MaxFingerprints : 1024;
+		};
 		size_t newline;
 		while ((newline = incoming.find('\n')) != std::string::npos)
 		{
-			if (newline >= (roomMode ? 1024 : 256))
+			if (newline >= lineLimit())
 			{
 				Disconnect(now);
 				return;
@@ -2911,7 +2922,7 @@ struct RelayClient::State
 			if (!HasTransport())
 				return;
 		}
-		if (incoming.size() > (roomMode ? 1024 : 256))
+		if (incoming.size() > lineLimit())
 		{
 			Disconnect(now);
 			return;
@@ -2961,7 +2972,8 @@ struct RelayClient::State
 				Disconnect(now);
 				return true;
 			}
-			if (!joined || code == "KICKED" || code == "CLOSED" || code == "EXTENSIONS")
+			if (!joined || code == "KICKED" || code == "CLOSED" || code == "EXTENSIONS" ||
+				code == "VERSION" || code == "VERSION_OUTDATED")
 			{
 				roomErrors.clear();
 				roomClosed = true;
@@ -3413,7 +3425,7 @@ struct RelayClient::State
 				for (size_t i = 0; i < cards.size(); i += 2)
 				{
 					const auto seed = cards[i], imitater = cards[i + 1];
-					if (!IsChooserSeed(seed) || (seed == SEED_IMITATER ? imitater >= SEED_IMITATER : imitater != SEED_LOADOUT_EMPTY))
+					if (!IsChooserSeed(seed) || (seed == SEED_IMITATER ? !IsImitaterTarget(imitater) : imitater != SEED_LOADOUT_EMPTY))
 						return false;
 					member.loadoutCards.emplace_back(seed, seed == SEED_IMITATER ? imitater : SEED_NONE);
 				}
@@ -3438,15 +3450,23 @@ struct RelayClient::State
 			memberUpdates.push_back(std::move(member));
 			return true;
 		}
-		if (line.starts_with("EXTENSIONS "))
+		if (line == "EXTENSIONS" || line.starts_with("EXTENSIONS "))
 		{
-			std::istringstream fields(line.substr(11));
-			ExtensionPlants::Versions required{};
-			std::string extra;
-			if (!localExtensions || !(fields >> required[0] >> required[1]) || (fields >> extra)) return false;
-			for (size_t i = 0; i < required.size(); ++i)
-				if (required[i] && required[i] != (*localExtensions)[i]) return false;
-			pendingExtensions = required;
+			if (!localExtensions) return false;
+			std::istringstream fields(line.substr(10));
+			ExtensionPlants::Versions required;
+			for (std::string token; fields >> token;)
+			{
+				const size_t i = required.size();
+				if (i >= ExtensionPlants::MaxFingerprints) return false;
+				uint64_t value = 0;
+				const auto end = token.data() + token.size();
+				const auto parsed = std::from_chars(token.data(), end, value);
+				if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
+				if (value && (i >= localExtensions->size() || value != (*localExtensions)[i])) return false;
+				required.push_back(value);
+			}
+			pendingExtensions = std::move(required);
 			return true;
 		}
 		if (line.starts_with("ROOM "))
@@ -4522,7 +4542,7 @@ struct RelayClient::State
 			(input >> delivery.id.first >> delivery.id.second >> delivery.seed >> delivery.imitater) &&
 			delivery.id.first >= 1 && delivery.id.first <= room.capacity &&
 			((IsChooserSeed(delivery.seed) && delivery.seed != SEED_IMITATER && delivery.imitater == SEED_NONE) ||
-				(delivery.seed == SEED_IMITATER && delivery.imitater >= SEED_PEASHOOTER && delivery.imitater < SEED_IMITATER)))
+				(delivery.seed == SEED_IMITATER && IsImitaterTarget(delivery.imitater))))
 		{
 			if (command == "CARDHEX")
 			{
@@ -6037,7 +6057,8 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 	if (board.IsCoopHost() && RelayCoop::SlotOwner(slot) != (sender == 1 ? RelayCoop::Role::P2 : RelayCoop::Role::P1))
 		return false;
 	const auto& packet = board.mSeedBank->mSeedPackets[slot];
-	if (packet.mPacketType >= SEED_EXT_FIRST && !ExtensionPlants::Available(packet.mPacketType))
+	const auto target = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
+	if (!IsImitaterTarget(target) || (target >= SEED_EXT_FIRST && !ExtensionPlants::Available(target)))
 		return false;
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0 ||
 		(board.IsCoopHost() && (packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0))))

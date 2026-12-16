@@ -10,7 +10,7 @@ class RelayTransport;
 
 namespace RelayOnline
 {
-inline constexpr int ProtocolVersion = 27;
+int ProtocolVersion() noexcept;
 
 enum class Source : std::uint8_t { Manual, Remote, Cached };
 

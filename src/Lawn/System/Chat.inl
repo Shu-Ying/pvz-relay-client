@@ -1,7 +1,8 @@
 // Included after the shared portrait geometry in Board.cpp.
 #ifdef PVZ_RELAY_ONLINE
-extern "C" size_t pvz_chat_catalog(const char *, char *, size_t);
+extern "C" size_t pvz_chat_catalog(const char *, char *, size_t, bool);
 #endif
+#include "ChatEditor.h"
 namespace Chat {
 View::View(Board &b) : mApp(b.mApp), board(&b) {}
 struct Message {
@@ -11,46 +12,75 @@ struct Message {
   uint64_t at = 0;
 };
 struct Pack {
-  std::string id, path;
+  std::string id, path, label, cacheKey;
   int frames, fps;
 };
 struct State {
   LawnApp *owner = nullptr;
-  bool open = false, focus = false, captured = false, unread = false,
+  bool open = false, focus = false, grid = false, unread = false,
        snapshot = false;
-  uint64_t self = 0, opened = 0, until[2]{}, nextCatalog = 0, noticeUntil = 0;
+  Board *board = nullptr;
+  unsigned captures = 0;
+  SDL_FingerID finger = 0;
+  int dragY = 0, cell = -1;
+  // Visual feedback only. HUD events never reach the widget hover tracker.
+  int pointerX = -1, pointerY = -1, pressX = -1, pressY = -1;
+  bool draggingGrid = false, draggingLog = false, moved = false;
+  std::string pressedId;
+  uint64_t self = 0, until[2]{}, nextCatalog = 0, noticeUntil = 0;
   std::deque<Message> history, local;
   std::deque<bool> pending;
-  std::string draft, editing, notice, catalog;
+  Editor editor;
+  uint64_t blinkStart = 0;
+  Rect imeRect{};
+  std::string notice, catalog;
   int page = 0, scroll = 0;
   std::vector<Pack> packs;
   std::list<std::pair<std::string, std::unique_ptr<GLImage>>> images;
   std::unique_ptr<SysFont> font;
 };
 static State s;
-void Start() {
+static void catalog(bool force) {
 #ifdef PVZ_RELAY_ONLINE
-  if (GetAppDataFolder().empty())
+#ifdef _WIN32
+  const std::string dir =
+      std::string(SDL_GetBasePath() ? SDL_GetBasePath() : "") +
+      "cache/chat_emojis";
+#elif defined(__ANDROID__)
+  auto pref = SDL_GetPrefPath("io.github.wszqkzqk", "PvZPortable");
+  if (!pref)
     return;
-  std::string list(131072, 0);
-  list.resize(pvz_chat_catalog(GetAppDataPath("chat_emojis").c_str(),
-                               list.data(), list.size()));
-  if (list == s.catalog)
+  const std::string dir = std::string(pref) + "chat_emojis";
+  SDL_free(pref);
+#else
+  const auto dir = GetAppDataPath("chat_emojis");
+#endif
+  std::string list(262144, 0);
+  list.resize(pvz_chat_catalog(dir.c_str(), list.data(), list.size(), force));
+  if (list == s.catalog && !force)
     return;
   s.catalog = list;
-  s.images.clear();
+  if (force)
+    s.images.clear();
   s.packs.clear();
-  s.page = 0;
   std::istringstream input(list);
-  Pack p;
-  uint64_t version;
-  std::string hash;
-  input >> version;
-  while (input >> p.id >> hash >> p.frames >> p.fps &&
-         std::getline(input >> std::ws, p.path))
-    s.packs.push_back(p);
+  std::string line;
+  std::getline(input, line);
+  while (std::getline(input, line)) {
+    Pack p;
+    std::string hash;
+    std::istringstream row(line);
+    if (row >> p.id >> hash >> p.frames >> p.fps && row.get() == '\t' &&
+        std::getline(row, p.label, '\t')) {
+      std::getline(row, p.path);
+      p.cacheKey = p.id + " " + hash + " " + p.path;
+      s.packs.push_back(std::move(p));
+    }
+  }
+  s.page = std::min(s.page, std::max(0, int(s.packs.size()) - 1) / 12);
 #endif
 }
+void Start() { catalog(false); }
 void Reset() { s = State{}; }
 static bool online(View b) {
   return b.mApp->mRelay && b.mApp->mRelay->IsRoom();
@@ -59,20 +89,24 @@ static void blur() {
   if (s.focus && s.owner)
     s.owner->StopTextInput();
   s.focus = false;
-  s.editing.clear();
+  s.editor.mCompositionText.clear();
+  s.editor.compositionCaret = 0;
+  s.imeRect = {};
 }
 void Close(View b) {
   if (s.owner != b.mApp)
     return;
   blur();
   s.owner = nullptr;
-  s.open = s.captured = s.unread = false;
+  s.board = nullptr;
+  s.captures = 0;
+  s.open = s.grid = s.unread = false;
   s.local.clear();
   s.until[0] = s.until[1] = 0;
   s.noticeUntil = 0;
   s.images.clear();
   s.font.reset();
-  s.draft.clear();
+  s.editor = {};
   s.scroll = 0;
 }
 static void append(std::deque<Message> &q, Message m) {
@@ -142,9 +176,9 @@ static void send(View b, const std::string *id = nullptr) {
   bool e = id != nullptr;
   auto now = SDL_GetTicks();
   if (now < s.until[e] ||
-      (!e && s.draft.find_first_not_of(" \t") == std::string::npos))
+      (!e && s.editor.mInputText.find_first_not_of(" \t") == std::string::npos))
     return;
-  std::string body = e ? *id : s.draft;
+  std::string body = e ? *id : s.editor.mInputText;
   if (online(b)) {
     if (!b.mApp->mRelay->IsRoomConnected())
       return;
@@ -179,18 +213,11 @@ static void send(View b, const std::string *id = nullptr) {
   }
   s.until[e] = now + (e ? 5000 : 3000);
   if (!e)
-    s.draft.clear();
+    s.editor = {};
   s.scroll = 0;
 }
-static void pop(std::string &str) {
-  if (str.empty())
-    return;
-  size_t i = str.size() - 1;
-  while (i && ((str[i] & 0xc0) == 0x80))
-    --i;
-  str.resize(i);
-}
-bool Event(const SDL_Event &ev) {
+static void resetBlink() { s.blinkStart = SDL_GetTicks(); }
+static bool keyboard(const SDL_Event &ev) {
   if (!s.focus || !s.owner)
     return false;
   if (!s.owner->mClientSettings.mShowInGameChat) {
@@ -202,122 +229,309 @@ bool Event(const SDL_Event &ev) {
     blur();
     return false;
   }
+  auto &e = s.editor;
   switch (ev.type) {
   case SDL_EVENT_TEXT_EDITING:
-    s.editing = ev.edit.text;
+    e.mCompositionText = ev.edit.text ? ev.edit.text : "";
+    e.compositionCaret =
+        ev.edit.start < 0 ? e.mCompositionText.size()
+                          : Sexy::UTF8ByteOffsetForCodePoint(e.mCompositionText,
+                                                             ev.edit.start);
+    resetBlink();
     return true;
   case SDL_EVENT_TEXT_INPUT:
-    if (s.draft.size() + strlen(ev.text.text) <= 192)
-      s.draft += ev.text.text;
-    s.editing.clear();
+    if (ev.text.text)
+      e.commit(ev.text.text);
+    resetBlink();
     return true;
   case SDL_EVENT_KEY_UP:
     return true;
   case SDL_EVENT_KEY_DOWN:
-    if (ev.key.key == SDLK_ESCAPE)
+    // SDL has already offered these keys to the native IME.
+    if (!e.mCompositionText.empty())
+      return true;
+    switch (ev.key.key) {
+    case SDLK_ESCAPE:
       blur();
-    else if (s.editing.empty()) {
-      if (ev.key.key == SDLK_BACKSPACE)
-        pop(s.draft);
-      if (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER)
-        send(*s.owner);
+      break;
+    case SDLK_LEFT:
+      e.left();
+      break;
+    case SDLK_RIGHT:
+      e.right();
+      break;
+    case SDLK_HOME:
+      e.mCursorPos = 0;
+      break;
+    case SDLK_END:
+      e.mCursorPos = e.mInputText.size();
+      break;
+    case SDLK_BACKSPACE:
+      e.backspace();
+      break;
+    case SDLK_DELETE:
+      e.eraseNext();
+      break;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+      send(*s.owner);
+      break;
+    default:
+      break;
     }
+    resetBlink();
     return true;
   default:
     return false;
   }
 }
 struct Layout {
-  Rect entry, panel, input, send, prev, next, older, newer;
-  int slots;
+  Rect entry, panel, input, send, toggle, refresh, close, grid, log;
   Rect icon(int i) const {
-    return Rect(panel.mX + 32 + 50 * i, input.mY - 56, 48, 48);
+    return {grid.mX + 14 + i % 4 * 56, grid.mY + 10 + i / 4 * 56, 52, 52};
   }
 };
 static Layout layout(View b) {
-  auto *display = b.mApp->mGLInterface.get();
-  Rect r(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
-  if (display)
-    r = (display->HasPanoramicViewport() ? display->GetLogicalViewport() : r)
-            .Intersection(display->GetSafeLogicalArea());
-  int right = r.mX + r.mWidth - 8, bottom = r.mY + r.mHeight - 8,
-      w = r.mWidth * 34 / 100;
-  int x = right - w +
-          int(w * (1 - std::min(1.0, (SDL_GetTicks() - s.opened) / 180.0)));
-  int y = bottom - 48;
-  return {{right - 80, bottom - 38, 80, 38},
-          {x, r.mY + 62, w, bottom - r.mY - 62},
-          {x + 8, y, w - 90, 38},
-          {right - 74 + (x + w - right), y, 66, 38},
-          {x + 2, y - 56, 28, 48},
-          {x + w - 30, y - 56, 28, 48},
-          {x + 8, r.mY + 68, 40, 30},
-          {x + 54, r.mY + 68, 40, 30},
-          std::max(1, (w - 64) / 50)};
+  auto &app = *b.mApp;
+  auto *display = app.mGLInterface.get();
+  Rect safe = display ? display->GetSafeLogicalArea()
+                      : Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+  int right = safe.mX + safe.mWidth;
+  int top = safe.mY;
+  auto below = [&](Rect r) { top = std::max(top, r.mY + r.mHeight); };
+  if (b.board) {
+    auto &menu = *b.board->mMenuButton;
+    if (!menu.mBtnNoDraw)
+      below(Rect(menu.mX, menu.mY, menu.mWidth, menu.mHeight));
+    if (!app.mAugmentTestButtonHidden && b.board->HasAugmentTestControls())
+      below(AugmentTestButtonRect(app));
+  } else
+    below(CoopHudView::MenuRect(app));
+  if (!b.board || b.board->HasBattleAugmentButton())
+    below(AugmentButtonRect(app,
+                            app.GetString("RELAY_AUGMENT_LIST", "Augments")));
+  top += 8;
+  int bottom = std::min(536, safe.mY + safe.mHeight - 8);
+  int x = right - 278, y = bottom - 44;
+  return {{right - 62, std::min(470, bottom - 48), 48, 48},
+          {x, top, 268, bottom - top},
+          {x + 50, y, 146, 36},
+          {x + 202, y, 58, 36},
+          {x + 8, y, 36, 36},
+          {x + 194, top, 36, 32},
+          {x + 230, top, 36, 32},
+          {x + 10, y - 202, 248, 196},
+          {x + 8, top + 36, 252, y - top - 40}};
 }
 bool Hit(View b, int x, int y) {
-  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat)
-    return false;
-  if ((b.board && b.mApp->mGameScene != SCENE_PLAYING))
+  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat ||
+      (b.board && b.mApp->mGameScene != SCENE_PLAYING))
     return false;
   auto l = layout(b);
   return (s.open ? l.panel : l.entry).Contains(x, y);
 }
 bool IsOpen() { return s.open; }
-bool Captured(bool release) {
-  bool result = s.captured;
-  if (release)
-    s.captured = false;
-  return result;
+bool Captured() { return s.captures != 0; }
+static void scroll(View b, bool grid, int delta) {
+  if (grid)
+    s.page = std::clamp(s.page + delta, 0,
+                        std::max(0, int(s.packs.size()) - 1) / 12);
+  else
+    s.scroll = std::clamp(
+        s.scroll + delta, 0,
+        std::max(0, int((online(b) ? s.history : s.local).size()) - 1));
 }
-bool Down(View b, int x, int y) {
-  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat) {
-    s.open = false;
-    blur();
-    return false;
-  }
-  if ((b.board && b.mApp->mGameScene != SCENE_PLAYING) ||
-      b.mApp->GetDialogCount())
-    return false;
-  if (!s.open && !Hit(b, x, y))
-    return false;
-  s.owner = b.mApp;
-  s.captured = true;
+static Rect inputArea(Rect r) {
+  return {r.mX + 6, r.mY + 3, r.mWidth - 12, r.mHeight - 6};
+}
+static Sexy::_Font *inputFont() {
+  return s.font ? static_cast<Sexy::_Font *>(s.font.get())
+                : Sexy::FONT_DWARVENTODCRAFT15;
+}
+static void down(View b, const Layout &l, int x, int y) {
+  s.draggingGrid = s.draggingLog = s.moved = false;
+  s.cell = -1;
+  s.dragY = y;
   if (!s.open) {
+    s.grid = false;
     s.open = true;
-    s.opened = SDL_GetTicks();
     s.unread = false;
+    return;
+  }
+  if (l.input.Contains(x, y)) {
+    s.grid = false;
+    auto &e = s.editor;
+    e.place(x - inputArea(l.input).mX, [](std::string_view part) {
+      return inputFont()->StringWidth(part);
+    });
+    if (!s.focus) {
+      s.focus = true;
+      if (b.mApp->StartTextInput(e.mInputText))
+        e.mCursorPos = e.mInputText.size();
+    }
+    resetBlink();
+    return;
+  }
+  blur();
+  if (!l.panel.Contains(x, y) || l.close.Contains(x, y))
+    s.open = s.grid = false;
+  else if (l.refresh.Contains(x, y))
+    catalog(true);
+  else if (l.toggle.Contains(x, y))
+    s.grid = !s.grid;
+  else if (l.send.Contains(x, y))
+    send(b);
+  else if (s.grid && l.grid.Contains(x, y)) {
+    s.draggingGrid = true;
+    for (int i = 0; i < 12; ++i) {
+      int n = s.page * 12 + i;
+      if (n < int(s.packs.size()) && l.icon(i).Contains(x, y)) {
+        s.cell = i;
+        s.pressedId = s.packs[n].id;
+        break;
+      }
+    }
+  } else if (s.grid)
+    s.grid = false;
+  else
+    s.draggingLog = l.log.Contains(x, y);
+}
+// SDL may deliver both the native finger and its synthesized mouse stream,
+// in either order. Capture both, but perform the gesture only once.
+bool Event(const SDL_Event &ev) {
+  if (ev.type == SDL_EVENT_WINDOW_RESIZED ||
+      ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+      ev.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
+    s.imeRect = {};
+  if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+    s.captures = 0;
+  auto app = s.owner;
+  if (!app || !app->mWidgetManager)
+    return keyboard(ev);
+  View b(*app);
+  b.board = s.board;
+  bool active =
+      app->mClientSettings.mShowInGameChat && !app->GetDialogCount() &&
+      (b.board
+           ? app->mBoard == b.board && app->mGameScene == SCENE_PLAYING &&
+                 (!app->IsRelayRoomMatch() || app->mRelay->GetRoom().finish ==
+                                                  RelayClient::FinishKind::None)
+           : app->mCoopStageWidget && !app->mCoopStageWidget->ChatMenuOpen() &&
+                 app->mRelay && app->mRelay->GetRoom().phase == 'P');
+  if (!active) {
+    blur();
+    s.open = s.grid = false;
+    if (!Captured())
+      return false;
+  }
+  bool press = false, release = false, wheel = false;
+  unsigned source = 1;
+  float wx, wy;
+  switch (ev.type) {
+  case SDL_EVENT_FINGER_DOWN:
+  case SDL_EVENT_FINGER_UP:
+  case SDL_EVENT_FINGER_MOTION:
+  case SDL_EVENT_FINGER_CANCELED: {
+    if (ev.tfinger.touchID == SDL_MOUSE_TOUCHID)
+      return false;
+    source = 4;
+    if ((s.captures & source) && ev.tfinger.fingerID != s.finger)
+      return true;
+    press = ev.type == SDL_EVENT_FINGER_DOWN;
+    release =
+        ev.type == SDL_EVENT_FINGER_UP || ev.type == SDL_EVENT_FINGER_CANCELED;
+    int w, h;
+#ifndef __SWITCH__
+    if (!SDL_GetWindowSize(app->mWindow.get(), &w, &h))
+#else
+    if (!SDL_GetWindowSize(SDL_GetWindowFromID(ev.tfinger.windowID), &w, &h))
+#endif
+      return false;
+    wx = ev.tfinger.x * w;
+    wy = ev.tfinger.y * h;
+    break;
+  }
+  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+  case SDL_EVENT_MOUSE_BUTTON_UP:
+    if (ev.button.which == SDL_TOUCH_MOUSEID)
+      source = 2;
+    press = ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+    release = !press;
+    wx = ev.button.x;
+    wy = ev.button.y;
+    break;
+  case SDL_EVENT_MOUSE_MOTION:
+    if (ev.motion.which == SDL_TOUCH_MOUSEID)
+      source = 2;
+    wx = ev.motion.x;
+    wy = ev.motion.y;
+    break;
+  case SDL_EVENT_MOUSE_WHEEL:
+    wheel = true;
+    wx = ev.wheel.mouse_x;
+    wy = ev.wheel.mouse_y;
+    break;
+  default:
+    return keyboard(ev);
+  }
+  auto [x, y] = app->mWidgetManager->MapWindowPoint(wx, wy);
+  s.pointerX = x;
+  s.pointerY = release && source != 1 ? -1 : y;
+  if (press && !Captured()) {
+    s.pressX = x;
+    s.pressY = y;
+  }
+  if (!active) {
+    if (release)
+      s.captures &= ~source;
     return true;
   }
   auto l = layout(b);
-  if (l.input.Contains(x, y)) {
-    s.focus = true;
-    b.mApp->StartTextInput(s.draft);
-    b.mApp->SetTextInputRect(l.input);
+  bool hit = (s.open ? l.panel : l.entry).Contains(x, y);
+  if (wheel) {
+    if (!hit)
+      return false;
+    int dy = ev.wheel.integer_y;
+    if (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+      dy = -dy;
+    if (s.open && dy)
+      scroll(b, s.grid, s.grid ? (dy > 0 ? -1 : 1) : dy);
     return true;
   }
-  blur();
-  if (!l.panel.Contains(x, y))
-    s.open = false;
-  else if (l.send.Contains(x, y))
-    send(b);
-  else if (l.prev.Contains(x, y))
-    s.page = std::max(0, s.page - 1);
-  else if (l.next.Contains(x, y) &&
-           size_t((s.page + 1) * l.slots) < s.packs.size())
-    ++s.page;
-  else if (l.older.Contains(x, y))
-    s.scroll = std::min(
-        s.scroll + 1,
-        std::max(0, int((online(b) ? s.history : s.local).size()) - 1));
-  else if (l.newer.Contains(x, y))
-    s.scroll = std::max(0, s.scroll - 1);
-  else
-    for (int i = 0; i < l.slots; ++i) {
-      size_t n = s.page * l.slots + i;
-      if (n < s.packs.size() && l.icon(i).Contains(x, y))
-        send(b, &s.packs[n].id);
+  if (press) {
+    if (!Captured() && ((!hit && !s.open) || app->mWidgetManager->mDownButtons))
+      return false;
+    if (source == 4)
+      s.finger = ev.tfinger.fingerID;
+    if (!Captured())
+      down(b, l, x, y);
+    s.captures |= source;
+    return true;
+  }
+  if (!(s.captures & source))
+    return !release &&
+           (Captured() || (hit && !app->mWidgetManager->mDownButtons));
+  int dy = y - s.dragY;
+  if (ev.type == SDL_EVENT_FINGER_CANCELED) {
+    s.captures &= ~(2u | 4u);
+    s.moved = true;
+    return true;
+  }
+  if (s.draggingGrid && !s.moved && std::abs(dy) >= 18) {
+    scroll(b, true, dy < 0 ? 1 : -1);
+    s.moved = true;
+  } else if (s.draggingLog && std::abs(dy) >= 22) {
+    scroll(b, false, dy / 22);
+    s.dragY = y;
+  }
+  if (release) {
+    s.captures &= ~source;
+    if (!Captured() && s.open && s.grid && !s.moved && s.cell >= 0 &&
+        l.icon(s.cell).Contains(x, y) && SDL_GetTicks() >= s.until[1]) {
+      send(b, &s.pressedId);
+      s.grid = false;
     }
+  }
   return true;
 }
 void Draw(View b, Graphics *g) {
@@ -327,11 +541,17 @@ void Draw(View b, Graphics *g) {
     blur();
     return;
   }
+  Graphics hud(*g);
+  hud.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+  hud.SetColorizeImages(false);
+  hud.SetColor(Color::White);
+  g = &hud;
   auto now = SDL_GetTicks();
   s.owner = b.mApp;
+  s.board = b.board;
   if (now >= s.nextCatalog) {
     Start();
-    s.nextCatalog = now + 2000;
+    s.nextCatalog = now + 750;
   }
   if (!s.font && (s.open || !(online(b) ? s.history : s.local).empty())) {
     for (auto path :
@@ -340,34 +560,143 @@ void Draw(View b, Graphics *g) {
           "/system/fonts/NotoSansCJK-Regular.ttc",
           "/system/fonts/NotoSansSC-Regular.otf", "C:/Windows/Fonts/arial.ttf",
           "/system/fonts/Roboto-Regular.ttf"}) {
-      s.font = SysFont::Load(app, path, 15, false, false, false, false);
+      s.font = SysFont::Load(app, path, 15, true, false, false, false);
       if (s.font)
         break;
     }
   }
   auto l = layout(b);
   auto &q = online(b) ? s.history : s.local;
-  auto box = [&](Rect r, int a) {
-    BattleHud::DrawBeveledRect(g, r.mX, r.mY, r.mWidth, r.mHeight, 5,
-                               Color(18, 34, 37, a));
+  auto fill = [&](Rect r, Color c, int radius = 5) {
+    BattleHud::DrawBeveledRect(g, r.mX, r.mY, r.mWidth, r.mHeight, radius, c);
   };
-  auto text = [&](Rect r, std::string str, int alpha = 255) {
-    if (!s.font)
-      return;
-    s.font->DrawString(g, r.mX + 4, r.mY + r.mHeight / 2 + 6, str,
-                       Color(249, 245, 209, alpha),
-                       r.Intersection(g->mClipRect));
+  auto inset = [](Rect r, int n) {
+    return Rect(r.mX + n, r.mY + n, r.mWidth - 2 * n, r.mHeight - 2 * n);
+  };
+  const Color ink(38, 23, 12), wood(140, 90, 50), shade(74, 43, 19),
+      hollow(43, 28, 18);
+  const Color gold(255, 215, 94), ivory(255, 246, 210), mint(158, 242, 91);
+  auto hovered = [&](Rect r) { return r.Contains(s.pointerX, s.pointerY); };
+  auto pressed = [&](Rect r) {
+    return Captured() && r.Contains(s.pressX, s.pressY) && hovered(r);
+  };
+  // Leave all relief inside the HUD bounds. The dialog's normal content
+  // insets are wider than the available eight pixels.
+  auto relief = [&](Rect r, int edge, int lip, Color border, Color light,
+                    Color dark, Color face) {
+    fill(r, border);
+    auto rail = inset(r, edge);
+    fill(rail, dark);
+    rail.mWidth -= lip;
+    rail.mHeight -= lip;
+    fill(rail, light);
+    fill(inset(r, edge + lip), face);
+  };
+  auto frame = [&](Rect r) {
+    relief(r, 3, 5, ink, wood, shade, hollow);
+    auto inner = inset(r, 8);
+    fill(inner, Color(21, 12, 6));
+    fill({inner.mX + 2, inner.mY + 2, inner.mWidth - 2, inner.mHeight - 2},
+         hollow);
+    // Split highlights on the wooden rails.
+    for (int dy : {12, r.mHeight / 2 + 7}) {
+      fill({r.mX + 4, r.mY + dy, 2, 18}, Color(183, 123, 67), 1);
+      fill({r.mX + r.mWidth - 6, r.mY + dy + 8, 2, 12}, ink, 1);
+    }
+  };
+  // DrawStoneButton tiles at native size. Fit its three slices exactly
+  // to the smaller chat controls, including their pressed variants.
+  auto stone = [&](Rect r, bool down) {
+    auto left = down ? Sexy::IMAGE_BUTTON_DOWN_LEFT : Sexy::IMAGE_BUTTON_LEFT;
+    auto middle =
+        down ? Sexy::IMAGE_BUTTON_DOWN_MIDDLE : Sexy::IMAGE_BUTTON_MIDDLE;
+    auto right =
+        down ? Sexy::IMAGE_BUTTON_DOWN_RIGHT : Sexy::IMAGE_BUTTON_RIGHT;
+    if (down) {
+      ++r.mY;
+      --r.mHeight;
+    }
+    int cap = r.mWidth / 3;
+    g->DrawImage(left, r.mX, r.mY, cap, r.mHeight);
+    g->DrawImage(middle, r.mX + cap, r.mY, r.mWidth - 2 * cap, r.mHeight);
+    g->DrawImage(right, r.mX + r.mWidth - cap, r.mY, cap, r.mHeight);
+  };
+  auto ui = [&](Rect r, const std::string &str, Sexy::_Font *font, Color color,
+                bool center = false, int pad = 4) {
+    Graphics d(*g);
+    d.mClipRect = r.Intersection(g->mClipRect);
+    d.SetFont(font);
+    int w = font->StringWidth(str), ascent = font->GetAscent();
+    int x = center ? r.mX + r.mWidth / 2 : r.mX + pad;
+    int baseline = r.mY + (r.mHeight - ascent / 6 - 1 + ascent) / 2 - 4;
+    float scale = std::min(1.f, float(r.mWidth - 2 * pad) / std::max(1, w));
+    if (scale < 1)
+      d.SetScale(scale, scale, float(x), float(baseline - ascent / 2));
+    if (center)
+      x -= w / 2;
+    if (font != FONT_DWARVENTODCRAFT18GREENINSET &&
+        font != FONT_DWARVENTODCRAFT18BRIGHTGREENINSET) {
+      d.SetColor(Color::Black);
+      d.DrawString(str, x + 1, baseline + 1);
+    }
+    d.SetColor(color);
+    d.DrawString(str, x, baseline);
+  };
+  auto text = [&](Rect r, const std::string &str, Color col,
+                  bool center = false) {
+    auto font = inputFont();
+    int x = r.mX + (center ? (r.mWidth - font->StringWidth(str)) / 2 : 4);
+    int y = r.mY + r.mHeight / 2 + 6;
+    Graphics clipped(*g);
+    clipped.mClipRect = r.Intersection(g->mClipRect);
+    auto clip = clipped.mClipRect;
+    font->DrawString(&clipped, x + 1, y + 1, str, Color(0, 0, 0, col.mAlpha),
+                     clip);
+    font->DrawString(&clipped, x, y, str, col, clip);
+  };
+  auto disk = [&](int x, int y, int radius, Color c) {
+    for (int i = -radius; i <= radius; ++i) {
+      int dx = int(std::sqrt(radius * radius - i * i));
+      fill({x - dx, y + i, 2 * dx + 1, 1}, c, 0);
+    }
+  };
+  auto stroke = [&](int x, int y, int u, int v, Color c) {
+    Graphics d(*g);
+    d.SetColor(c);
+    for (int i = -1; i <= 1; ++i) {
+      if (std::abs(u - x) >= std::abs(v - y))
+        d.DrawLineAA(x, y + i, u, v + i);
+      else
+        d.DrawLineAA(x + i, y, u + i, v);
+    }
+  };
+  auto arc = [&](int x, int y, int radius, int start, int end, Color c) {
+    for (int i = start; i < end; ++i) {
+      auto px = [&](int j) {
+        return x + int(std::round(radius * cos(j * 0.26179939)));
+      };
+      auto py = [&](int j) {
+        return y + int(std::round(radius * sin(j * 0.26179939)));
+      };
+      stroke(px(i), py(i), px(i + 1), py(i + 1), c);
+    }
   };
   auto icon = [&](Rect r, const std::string &id, int alpha = 255) {
+    std::string label = id;
     for (auto &p : s.packs)
       if (p.id == id) {
-        auto it = std::find_if(s.images.begin(), s.images.end(),
-                               [&](auto &item) { return item.first == id; });
+        if (!p.label.empty())
+          label = p.label;
+        if (p.path.empty())
+          break;
+        auto it =
+            std::find_if(s.images.begin(), s.images.end(),
+                         [&](auto &item) { return item.first == p.cacheKey; });
         if (it == s.images.end()) {
-          if (s.images.size() >= 8)
+          if (s.images.size() >= 24)
             s.images.pop_back();
           s.images.emplace_front(
-              id, std::unique_ptr<GLImage>(app->GetImage(p.path)));
+              p.cacheKey, std::unique_ptr<GLImage>(app->GetImage(p.path)));
         } else
           s.images.splice(s.images.begin(), s.images, it);
         auto img = s.images.front().second.get();
@@ -383,61 +712,149 @@ void Draw(View b, Graphics *g) {
         }
         break;
       }
-    text(Rect(r.mX, r.mY, 76, r.mHeight),
-         app->GetString("RELAY_CHAT_EMOJI", "[Emoji]"), alpha);
+    label = "[" + label + "]";
+    Rect area(r.mX + r.mWidth / 2 - 26, r.mY, 52, r.mHeight);
+    std::vector<std::string> lines;
+    std::string part;
+    for (size_t i = 0; i < label.size();) {
+      size_t j = i + 1;
+      while (j < label.size() && (label[j] & 0xc0) == 0x80)
+        ++j;
+      auto ch = label.substr(i, j - i);
+      if (inputFont()->StringWidth(part + ch) > 52) {
+        lines.push_back(part);
+        part.clear();
+      }
+      part += ch;
+      i = j;
+    }
+    lines.push_back(part);
+    int count = std::min(3, int(lines.size()));
+    for (int i = 0; i < count; ++i)
+      text({area.mX, area.mY + area.mHeight / 2 - count * 8 + 16 * i, 52, 16},
+           lines[i], Color(255, 235, 183, alpha), true);
   };
-  auto cd = [&](int e) {
-    return s.until[e] > now
-               ? std::to_string((s.until[e] - now + 999) / 1000) + "s"
+  auto cd = [&](int i) {
+    return now < s.until[i]
+               ? std::to_string((s.until[i] - now + 999) / 1000) + "s"
                : std::string{};
   };
   if (!s.open) {
     auto r = l.entry;
-    DrawStoneButton(g, r.mX, r.mY, r.mWidth, r.mHeight, false, false,
-                    app->GetString("RELAY_CHAT", "Chat"));
-    if (s.unread)
-      BattleHud::DrawBeveledRect(g, r.mX + 68, r.mY, 12, 12, 4,
-                                 Color(255, 55, 47));
+    stone(r, false);
+    int x = r.mX + 24, y = r.mY + 22;
+    fill({x - 14, y - 10, 28, 21}, Color(20, 13, 7));
+    fill({x - 11, y - 7, 22, 15}, hovered(r) ? gold : ivory);
+    for (int i = 0; i < 6; ++i) {
+      fill({x - 8, y + 10 + i, 9 - i, 1}, Color(20, 13, 7), 0);
+      fill({x - 5, y + 7 + i, 6 - i, 1}, hovered(r) ? gold : ivory, 0);
+    }
+    for (int dx : {-6, 0, 6})
+      disk(x + dx, y, 2, ink);
+    if (s.unread) {
+      int bx = r.mX + 39, by = r.mY + 8;
+      disk(bx + 1, by + 2, 8, ink);
+      disk(bx, by, 8, Color(255, 255, 255));
+      disk(bx, by, 6, Color(226, 32, 19));
+      disk(bx - 2, by - 2, 2, Color(255, 155, 112));
+    }
   } else {
-    box(l.panel, 224);
-    box(l.input, 230);
-    for (auto [r, label] : {std::pair{l.prev, "<"}, std::pair{l.next, ">"},
-                            std::pair{l.older, "^"}, std::pair{l.newer, "v"}}) {
-      box(r, 200);
-      text(r, label);
-    }
-    text(Rect(l.panel.mX + 100, l.older.mY, l.panel.mWidth - 104, 30),
-         now < s.noticeUntil
-             ? (s.notice == "MUTED"
-                    ? app->GetString("RELAY_CHAT_MUTED", "Muted")
-                    : app->GetString("RELAY_CHAT_BLOCKED", "Not sent"))
-             : app->GetString("RELAY_CHAT", "Chat"));
-    auto input = s.draft + s.editing + (s.focus ? "|" : "");
-    while (s.font && !input.empty() &&
-           s.font->StringWidth(input) > l.input.mWidth - 6) {
-      input.erase(0, 1);
-      while (!input.empty() && (input[0] & 0xc0) == 0x80)
-        input.erase(0, 1);
-    }
-    text(l.input, input);
-    DrawStoneButton(g, l.send.mX, l.send.mY, 66, 38, false, false,
-                    cd(0).empty() ? app->GetString("RELAY_CHAT_SEND", "Send")
-                                  : cd(0));
-    for (int i = 0; i < l.slots; ++i) {
-      size_t n = s.page * l.slots + i;
-      if (n < s.packs.size()) {
-        icon(l.icon(i), s.packs[n].id);
-        if (!cd(1).empty()) {
-          box(l.icon(i), 170);
-          text(l.icon(i), cd(1));
+    frame(l.panel);
+    int x = l.panel.mX, y = l.panel.mY;
+    relief({x + 6, y + 3, 256, 31}, 2, 3, ink, Color(163, 100, 49), shade,
+           Color(91, 53, 26));
+    ui({x + 12, y + 2, 178, 30},
+       now < s.noticeUntil
+           ? (s.notice == "MUTED"
+                  ? app->GetString("RELAY_CHAT_MUTED", "Muted")
+                  : app->GetString("RELAY_CHAT_BLOCKED", "Not sent"))
+           : (online(b) ? app->GetString("RELAY_CHAT_TEAM", "Team chat")
+                        : app->GetString("RELAY_CHAT_LOCAL", "In-game chat")),
+       FONT_DWARVENTODCRAFT18, ivory);
+    auto tool = [&](Rect r, bool close) {
+      bool down = pressed(r);
+      Rect body(r.mX + 1, r.mY + 4, 31, 28);
+      stone(body, down);
+      for (int shadow : {1, 0}) {
+        int cx = body.mX + 15 + shadow, cy = body.mY + 13 + shadow + int(down);
+        Color paint = shadow ? Color(0, 0, 0) : hovered(r) ? gold : ivory;
+        if (close) {
+          stroke(cx - 5, cy - 5, cx + 5, cy + 5, paint);
+          stroke(cx - 5, cy + 5, cx + 5, cy - 5, paint);
+        } else {
+          arc(cx, cy, 6, 1, 21, paint);
+          stroke(cx + 5, cy - 4, cx + 5, cy - 9, paint);
+          stroke(cx + 5, cy - 4, cx, cy - 4, paint);
         }
       }
+    };
+    tool(l.refresh, false);
+    tool(l.close, true);
+    bool smiling = s.grid || pressed(l.toggle);
+    stone(l.toggle, smiling);
+    int cx = l.toggle.mX + 18, cy = l.toggle.mY + 17 + int(smiling);
+    disk(cx + 1, cy + 1, 12, Color(0, 0, 0));
+    disk(cx, cy, 12, ink);
+    disk(cx, cy, 10, Color(233, 146, 25));
+    disk(cx, cy - 1, 9,
+         hovered(l.toggle) || smiling ? Color(255, 240, 111) : gold);
+    for (int dx : {-4, 4})
+      fill({cx + dx - 1, cy - 5, 3, 5}, ink, 1);
+    arc(cx, cy, 6, 2, 10, ink);
+    fill(l.input, Color(177, 115, 65));
+    fill({l.input.mX, l.input.mY, l.input.mWidth, l.input.mHeight - 1},
+         Color(22, 12, 6));
+    fill(inset(l.input, 2), Color(57, 35, 20));
+    auto &e = s.editor;
+    auto area = inputArea(l.input);
+    auto font = inputFont();
+    std::string input = e.mInputText;
+    input.insert(e.mCursorPos, e.mCompositionText);
+    auto prefix = [&](size_t pos) {
+      return font->StringWidth(std::string_view(input).substr(0, pos));
+    };
+    int caret = prefix(e.mCursorPos + e.compositionCaret);
+    e.reveal(caret, area.mWidth - 2, font->StringWidth(input));
+    int origin = area.mX - e.mScrollOffsetX;
+    int baseline = area.mY + area.mHeight / 2 + 6;
+    Graphics field(*g);
+    field.mClipRect = area.Intersection(g->mClipRect);
+    if (input.empty() && !s.focus)
+      ui(l.input, app->GetString("RELAY_CHAT_HINT", "Tap to type..."),
+         FONT_DWARVENTODCRAFT15, Color(226, 201, 161), false, 6);
+    else {
+      font->DrawString(&field, origin + 1, baseline + 1, input, Color::Black,
+                       field.mClipRect);
+      font->DrawString(&field, origin, baseline, input, ivory, field.mClipRect);
     }
-    if (s.packs.empty())
-      text(Rect(l.icon(0).mX, l.icon(0).mY, 90, 48),
-           app->GetString("RELAY_CHAT_EMOJI", "[Emoji]"));
+    if (!e.mCompositionText.empty()) {
+      int start = prefix(e.mCursorPos);
+      field.SetColor(gold);
+      field.FillRect(origin + start, baseline + 3,
+                     prefix(e.mCursorPos + e.mCompositionText.size()) - start,
+                     2);
+    }
+    if (s.focus) {
+      Rect cursor(origin + caret, l.input.mY + 8, 2, 20);
+      if (cursor != s.imeRect) {
+        app->SetTextInputRect(cursor);
+        s.imeRect = cursor;
+      }
+      if ((now - s.blinkStart) / 500 % 2 == 0) {
+        field.SetColor(mint);
+        field.FillRect(cursor);
+      }
+    }
+    bool sending = pressed(l.send);
+    stone(l.send, sending);
+    auto label = l.send;
+    label.mY += int(sending) - 1;
+    ui(label, cd(0).empty() ? app->GetString("RELAY_CHAT_SEND", "Send") : cd(0),
+       hovered(l.send) ? FONT_DWARVENTODCRAFT18BRIGHTGREENINSET
+                       : FONT_DWARVENTODCRAFT18GREENINSET,
+       Color::White, true, 10);
   }
-  int y = s.open ? l.input.mY - 64 : l.entry.mY - 4;
+  int y = s.open ? l.input.mY - 4 : l.entry.mY - 6;
   for (int i = s.open ? s.scroll : 0; i < int(q.size()) && (s.open || i < 2);
        ++i) {
     auto &m = q[q.size() - 1 - i];
@@ -445,44 +862,77 @@ void Draw(View b, Graphics *g) {
     if (!s.open && (!m.at || age >= 4000))
       continue;
     int a = s.open ? 255 : std::min(235, int(4000 - age) * 235 / 700);
+    bool mine = !online(b) || m.sender == s.self;
+    Color tag = mine                       ? Color(128, 241, 180, a)
+                : m.label.ends_with("-2P") ? Color(132, 209, 255, a)
+                                           : Color(245, 213, 145, a);
     std::vector<std::string> lines;
-    if (s.open && !m.emoji && s.font) {
-      std::string line = m.label + "  ";
+    std::string row;
+    if (!m.emoji) {
       for (size_t pos = 0; pos < m.body.size();) {
         size_t end = pos + 1;
         while (end < m.body.size() && (m.body[end] & 0xc0) == 0x80)
           ++end;
         auto ch = m.body.substr(pos, end - pos);
-        if (s.font->StringWidth(line + ch) > l.panel.mWidth - 26) {
-          lines.push_back(line);
-          line.clear();
+        if (inputFont()->StringWidth(row + ch) > 235) {
+          if (!s.open)
+            break;
+          lines.push_back(row);
+          row.clear();
         }
-        line += ch;
+        row += ch;
         pos = end;
       }
-      lines.push_back(line);
+      lines.push_back(row);
     }
-    int h = s.open && m.emoji ? 52 : 25 * std::max(1, int(lines.size()));
-    y -= h + 3;
-    if (s.open && y < l.older.mY + 32)
+    int h = m.emoji ? 56 : 24 + 19 * int(lines.size());
+    y -= h + 4;
+    if (y < l.log.mY)
       break;
-    Rect r(s.open ? l.panel.mX + 8 : l.entry.mX - 190, y,
-           s.open ? l.panel.mWidth - 16 : 270, h);
-    box(r, a / 2);
-    if (!lines.empty()) {
-      for (auto &line : lines) {
-        text(Rect(r.mX, r.mY, r.mWidth, 25), line);
-        r.mY += 25;
-      }
-    } else if (s.open && m.emoji) {
-      text(r, m.label);
-      icon(Rect(r.mX + 65, y, 48, 48), m.body);
-    } else
-      text(r,
-           m.label + "  " +
-               (m.emoji ? app->GetString("RELAY_CHAT_EMOJI", "[Emoji]")
-                        : m.body),
-           a);
+    Rect r(l.log.mX, y, 246, h);
+    fill(r, s.open ? Color(72, 45, 26) : Color(43, 28, 18, a * 9 / 10));
+    text({r.mX, y, m.emoji ? 170 : 246, m.emoji ? h : 22}, m.label, tag);
+    if (m.emoji)
+      icon({r.mX + 180, y + 8, 40, 40}, m.body, a);
+    int ty = y + 21;
+    for (auto &str : lines) {
+      text({r.mX, ty, 246, 19}, str, Color(245, 241, 222, a));
+      ty += 19;
+    }
+  }
+  if (s.open && q.size() > 1) {
+    auto r = l.log;
+    int h = std::max(18, r.mHeight / int(q.size()));
+    fill({r.mX + 249, r.mY, 3, r.mHeight}, ink, 1);
+    fill({r.mX + 249,
+          r.mY + r.mHeight - h - (r.mHeight - h) * s.scroll / int(q.size() - 1),
+          3, h},
+         gold, 1);
+  }
+  if (s.open && s.grid) {
+    frame(l.grid);
+    for (int i = 0; i < 12; ++i) {
+      auto r = l.icon(i);
+      int n = s.page * 12 + i;
+      bool hot = n < int(s.packs.size()) && hovered(r);
+      relief(r, 3, 3, hot ? gold : ink,
+             hot ? Color(255, 236, 146) : Color(171, 112, 58),
+             hot ? Color(183, 108, 24) : shade,
+             hot ? Color(117, 72, 31) : Color(65, 40, 22));
+      if (n < int(s.packs.size()))
+        icon(inset(r, 6), s.packs[n].id);
+    }
+    if (s.packs.empty()) {
+      fill({l.grid.mX + 10, l.grid.mY + 82, 228, 32}, hollow);
+      ui(l.grid, app->GetString("RELAY_CHAT_EMPTY", "No emoji. Tap refresh"),
+         FONT_DWARVENTODCRAFT15, gold, true);
+    }
+    fill({l.grid.mX + 82, l.grid.mY + 175, 84, 18}, ink);
+    ui({l.grid.mX, l.grid.mY + 174, 248, 19},
+       cd(1).empty() ? std::format("{}/{}", s.page + 1,
+                                   std::max(1, (int(s.packs.size()) + 11) / 12))
+                     : cd(1),
+       FONT_DWARVENTODCRAFT15, gold, true);
   }
   std::vector<int> anchors;
   for (auto it = q.rbegin(); it != q.rend(); ++it) {
@@ -517,7 +967,7 @@ void Draw(View b, Graphics *g) {
             ? 48
             : int(48 * (0.6 + 0.4 * age / 200.0 + 0.24 * sin(age * 0.015708)));
     int a = std::min(255, int(4000 - age) * 255 / 700);
-    box(Rect(x - 3, by - 3, 54, 54), a * 3 / 4);
+    fill(Rect(x - 3, by - 3, 54, 54), Color(43, 28, 18, a * 9 / 10));
     icon(Rect(x + 24 - size / 2, by + 24 - size / 2, size, size), m.body, a);
   }
 }

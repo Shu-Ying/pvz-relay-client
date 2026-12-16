@@ -52,6 +52,7 @@ public:
 
 	explicit CoopStageWidget(LawnApp* theApp);
 	~CoopStageWidget() override;
+    bool ChatMenuOpen() const { return mMenuOpen; }
 
 	void Update() override;
 	void Draw(Sexy::Graphics* g) override;

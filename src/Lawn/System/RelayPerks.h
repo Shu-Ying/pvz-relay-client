@@ -80,7 +80,7 @@ constexpr PlantFamily GetPlantFamily(SeedType thePlant)
 {
 	switch (thePlant)
 	{
-	case SEED_PEASHOOTER: case SEED_SNOWPEA: case SEED_REPEATER:
+	case SEED_PRIMAL_PEASHOOTER: case SEED_PEASHOOTER: case SEED_SNOWPEA: case SEED_REPEATER:
 	case SEED_THREEPEATER: case SEED_SPLITPEA: case SEED_GATLINGPEA:
 		return PlantFamily::Pea;
 	case SEED_CABBAGEPULT: case SEED_KERNELPULT: case SEED_MELONPULT: case SEED_WINTERMELON:

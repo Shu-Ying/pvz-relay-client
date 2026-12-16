@@ -874,7 +874,8 @@ void LawnApp::DoNewOptions(bool theFromGameSelector)
 		mRelay->SetManualPause(true);
 
 	NewOptionsDialog* aDialog = new NewOptionsDialog(this, theFromGameSelector);
-	CenterDialog(aDialog, IMAGE_OPTIONS_MENUBACK->mWidth, IMAGE_OPTIONS_MENUBACK->mHeight);
+	const int aWidth = aDialog->GetPreferredWidth();
+	CenterDialog(aDialog, aWidth, aDialog->GetPreferredHeight(aWidth));
 	AddDialog(Dialogs::DIALOG_NEWOPTIONS, aDialog);
 	mWidgetManager->SetFocus(aDialog);
 }

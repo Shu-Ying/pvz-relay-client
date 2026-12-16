@@ -385,6 +385,7 @@ SeedChooserScreen::SeedChooserScreen()
 		for (int anIdx = 0; anIdx < mBoard->mSeedBank->mNumPackets; anIdx++)
 		{
 			SeedPacket* aSeedPacket = &mBoard->mSeedBank->mSeedPackets[anIdx];
+			if (!IsChooserSeed(aSeedPacket->mPacketType)) continue;
 			ChosenSeed& aChosenSeed = mChosenSeeds[aSeedPacket->mPacketType];
 			aChosenSeed.mRefreshing = aSeedPacket->mRefreshing;
 			aChosenSeed.mRefreshCounter = aSeedPacket->mRefreshCounter;
@@ -963,7 +964,7 @@ RelayCoop::Result SeedChooserScreen::ChooseCoopCard(SeedType theSeed, SeedType t
 		SeedNotAllowedToPick(theSeed))
 		return Result::InvalidTarget;
 	const auto effective = theSeed == SEED_IMITATER ? theImitater : theSeed;
-	if (!IsChooserSeed(effective) || effective == SEED_IMITATER || (theSeed == SEED_IMITATER && effective >= SEED_EXT_FIRST) ||
+	if (!IsImitaterTarget(effective) ||
 		(theSeed == SEED_IMITATER && (!HasSeedForChooser(effective) || SeedNotAllowedToPick(effective))))
 		return Result::InvalidTarget;
 
@@ -1129,7 +1130,9 @@ void SeedChooserScreen::ReopenRelayLoadout()
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
 		auto& aPacket = aBank.mSeedPackets[i];
-		if (aPacket.mPacketType != SEED_NONE && aPacket.mPacketType != mRelayLockedSeed)
+		if (HasSeedForChooser(aPacket.mPacketType) && aPacket.mPacketType != mRelayLockedSeed &&
+			(aPacket.mPacketType != SEED_IMITATER || (IsImitaterTarget(aPacket.mImitaterType) &&
+				HasSeedForChooser(aPacket.mImitaterType) && !SeedNotAllowedToPick(aPacket.mImitaterType))))
 		{
 			auto& aChosen = mChosenSeeds[aPacket.mPacketType];
 			aChosen.mSeedState = SEED_IN_BANK;
@@ -1665,8 +1668,7 @@ unsigned int SeedChooserScreen::SeedNotRecommendedToPick(SeedType theSeedType)
 
 bool SeedChooserScreen::SeedNotAllowedToPick(SeedType theSeedType)
 {
-	return mApp->mGameMode == GAMEMODE_CHALLENGE_LAST_STAND && (theSeedType == SEED_SUNFLOWER || theSeedType == SEED_SUNSHROOM ||
-		theSeedType == SEED_TWINSUNFLOWER || theSeedType == SEED_SEASHROOM || theSeedType == SEED_PUFFSHROOM);
+	return mApp->mGameMode == GAMEMODE_CHALLENGE_LAST_STAND && (Plant::ProducesSun(theSeedType) || theSeedType == SEED_SEASHROOM || theSeedType == SEED_PUFFSHROOM);
 }
 
 bool SeedChooserScreen::SeedNotAllowedDuringTrial(SeedType theSeedType)
@@ -1782,7 +1784,7 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (!IsChooserSeed(i) || (i >= SEED_EXT_FIRST) != extra || (extra && !ExtensionPlants::Available(i))) continue;
+		if (!IsChooserSeed(i) || (i != SEED_IMITATER && ((i >= SEED_EXT_FIRST) != extra || (extra && !ExtensionPlants::Available(i))))) continue;
 		int x, y;
 		GetSeedPositionInChooser(aSeed, x, y);
 		const bool aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first) !=
@@ -2687,7 +2689,7 @@ void SeedChooserScreen::OnStartButton()
 			return;
 		}
 	}
-	if (!PickedPlantType(SEED_SUNFLOWER) && !PickedPlantType(SEED_TWINSUNFLOWER) && !PickedPlantType(SEED_SUNSHROOM) &&
+	if (!PickedPlantType(SEED_PRIMAL_SUNFLOWER) && !PickedPlantType(SEED_SUNFLOWER) && !PickedPlantType(SEED_TWINSUNFLOWER) && !PickedPlantType(SEED_SUNSHROOM) &&
 		!mBoard->mCutScene->IsSurvivalRepick() && mApp->mGameMode != GAMEMODE_CHALLENGE_LAST_STAND)
 	{
 		if (mApp->IsFirstTimeAdventureMode() && mBoard->mLevel == 11)
@@ -3145,6 +3147,8 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 		PageButton(mBoard->IsCoopHost() ? CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets).coopX : 0).Contains(x, y))
 	{
 		mExtensionPage = !mExtensionPage;
+		RemoveToolTip();
+		UpdateImitaterButton();
 		return;
 	}
 	Widget::MouseDown(x, y, theClickCount);
@@ -3194,7 +3198,7 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 			!mApp->GetDialog(Dialogs::DIALOG_IMITATER))
 		{
 			mApp->PlaySample(Sexy::SOUND_TAP);
-			ImitaterDialog* aDialog = new ImitaterDialog();
+			ImitaterDialog* aDialog = new ImitaterDialog(false, mExtensionPage);
 			mApp->AddDialog(aDialog->mId, aDialog);
 			aDialog->Resize((mWidth - aDialog->mWidth) / 2, (mHeight - aDialog->mHeight) / 2, aDialog->mWidth, aDialog->mHeight);
 			mApp->mWidgetManager->SetFocus(aDialog);
@@ -3278,6 +3282,7 @@ void SeedChooserScreen::CloseSeedChooser()
 	for (int anIndex = 0; anIndex < mBoard->mSeedBank->mNumPackets; anIndex++)
 	{
 		SeedType aSeedType = FindSeedInBank(anIndex);
+		if (!IsChooserSeed(aSeedType)) return;
 		ChosenSeed& aChosenSeed = mChosenSeeds[aSeedType];
 		SeedPacket& aSeedPacket = mBoard->mSeedBank->mSeedPackets[anIndex];
 		aSeedPacket.SetPacketType(aSeedType, aChosenSeed.mImitaterType);

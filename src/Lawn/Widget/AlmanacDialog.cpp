@@ -77,6 +77,14 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_PRIMAL_PEASHOOTER:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_PRIMAL_PEASHOOTER_ONE", "Primal Volley - 12% faster attacks")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_PRIMAL_PEASHOOTER_TWO", "Heavy Impact - +15% control chance and +20% damage to armored or heavy targets")
+				: theApp->GetString("ALMANAC_STAR_PRIMAL_PEASHOOTER_THREE", "Spiked Boulder - Every third shot deals 150% damage, guarantees impact when eligible and splashes 40% to nearby enemies.");
+		case SEED_PRIMAL_SUNFLOWER:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_ONE", "First Bloom - 12% faster sun production")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_TWO", "Deep Roots - 15% shorter recharge and 50% more health")
+				: theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_THREE", "Solar Echo - 25% chance of 75 sun. After 10s, enemy kills refund up to 50 sun, capped at cost paid.");
 		case SEED_ICEBERG_LETTUCE:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_ONE", "Quick Freeze - 15% shorter recharge")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_TWO", "Spreading Mist - 3x3 area. Outer tiles gain 5% ice and 4s chill per pulse")
@@ -927,47 +935,71 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
-	case SEED_ICEBERG_LETTUCE:
-	case SEED_BLOOMERANG:
-		aDescription = Plant::GetToolTip(mSelectedSeed);
+	case SEED_PRIMAL_PEASHOOTER:
+		aDescription = mApp->GetString("PRIMAL_PEASHOOTER_DESCRIPTION",
+			"Primal Peashooters hurl heavy stone peas that knock back and stun zombies.\n{SHORTLINE}\n"
+			"{KEYWORD}Damage:{STAT} high\n{KEYWORD}Special:{STAT} stone peas knock back and control zombies\n{SHORTLINE}\n"
+			"{FLAVOR}The Primal Peashooter never studied aerodynamics. Bigger rocks simply hit harder.");
 		break;
-	case SEED_SPIKEROCK:
-	case SEED_COBCANNON:
-	case SEED_WINTERMELON:
-	case SEED_GLOOMSHROOM:
-	case SEED_CATTAIL:
-	case SEED_GATLINGPEA:
-	case SEED_TWINSUNFLOWER:
-		aDescription = Plant::GetToolTip(mSelectedSeed);
+	case SEED_PRIMAL_SUNFLOWER:
+		aDescription = mApp->GetString("PRIMAL_SUNFLOWER_DESCRIPTION",
+			"Primal Sunflowers are hardy producers of high-value sun.\n{SHORTLINE}\n"
+			"{KEYWORD}Sun production:{STAT} high (large sun each round)\n{KEYWORD}Special:{STAT} prolific ancient producer\n{SHORTLINE}\n"
+			"{FLAVOR}Even before sun had a name, the Primal Sunflower was already making warmth in bigger chunks.");
+		break;
+	case SEED_ICEBERG_LETTUCE:
+		aDescription = mApp->GetString("ICEBERG_LETTUCE_DESCRIPTION",
+			"Iceberg Lettuce is ready on planting and releases a chilling mist when a zombie steps onto its tile.\n{SHORTLINE}\n"
+			"{KEYWORD}Effect:{STAT} 1.5-second mist, chills through shields and builds freeze until frozen\n{KEYWORD}Usage:{STAT} single use, contact triggered\n{SHORTLINE}\n"
+			"{FLAVOR}Do not stare at Iceberg Lettuce too long, or you will start to shiver too.");
+		break;
+	case SEED_BLOOMERANG:
+		aDescription = mApp->GetString("BLOOMERANG_DESCRIPTION",
+			"Bloomerangs throw a returning boomerang that strikes zombies on both legs of its flight.\n{SHORTLINE}\n"
+			"{KEYWORD}Damage:{STAT} medium, bypasses front shields\n{KEYWORD}Special:{STAT} up to three targets each way\n{SHORTLINE}\n"
+			"{FLAVOR}Everyone says the Bloomerang is cool. Really, he just likes catching what he throws.");
 		break;
 	case SEED_SUNSHROOM:
-		aDescription = mApp->GetString("ALMANAC_RELAY_SUNSHROOM_DESCRIPTION",
-			"Sun-shrooms produce small sun at first and normal sun when grown.\n{SHORTLINE}\n"
-			"{KEYWORD}Sun production:{STAT} low, then normal\n{KEYWORD}Active:{STAT} day and night");
+		aDescription = mApp->GetString("SUN_SHROOM_DESCRIPTION",
+			"Sun-shrooms produce a little sun at first, then settle into normal production.\n{SHORTLINE}\n"
+			"{KEYWORD}Sun production:{STAT} low at first, then normal\n{KEYWORD}Special:{STAT} active day and night\n{SHORTLINE}\n"
+			"{FLAVOR}Sun-shrooms hate sun. The moment they make a little, they spit it out as fast as they can.");
 		break;
 	case SEED_SEASHROOM:
-		aDescription = mApp->GetString("ALMANAC_SEASHROOM_DESCRIPTION",
-			"Sea-shrooms fire short-range spores.\n{SHORTLINE}\n{KEYWORD}Placement:{STAT} water only\n{KEYWORD}Active:{STAT} day and night");
+		aDescription = mApp->GetString("SEA_SHROOM_DESCRIPTION",
+			"Sea-shrooms are aquatic plants that fire short-range spores.\n{SHORTLINE}\n"
+			"{KEYWORD}Damage:{STAT} normal\n{KEYWORD}Range:{STAT} short\n{KEYWORD}Special:{STAT} water only; active day and night\n{SHORTLINE}\n"
+			"{FLAVOR}Sea-shrooms have never seen the sea, though it is right there in their name.");
 		break;
 	case SEED_INSTANT_COFFEE:
-		aDescription = mApp->GetString("ALMANAC_COFFEE_DESCRIPTION",
-			"Plant on a compatible ally for 15 seconds of caffeine. Attack and sun production speed increase by 30%. Works day and night.");
+		aDescription = mApp->GetString("COFFEE_BEAN_DESCRIPTION",
+			"Coffee Beans can be planted on a friendly plant for a short caffeine boost.\n{SHORTLINE}\n"
+			"{KEYWORD}Effect:{STAT} +30% attack and sun production speed for 15 seconds\n{KEYWORD}Usage:{STAT} single use, planted on a non-instant ally\n{SHORTLINE}\n"
+			"{FLAVOR}Coffee Beans are easy to excite. Just ask anyone about a lion.");
 		break;
 	case SEED_MAGNETSHROOM:
-		aDescription = mApp->GetString("ALMANAC_MAGNETSHROOM_DESCRIPTION",
-			"Pulls metal armor and equipment away from zombies.\n{SHORTLINE}\n{KEYWORD}Active:{STAT} day and night");
+		aDescription = mApp->GetString("MAGNET_SHROOM_DESCRIPTION",
+			"Magnet-shrooms pull helmets and other metal gear off zombies.\n{SHORTLINE}\n"
+			"{KEYWORD}Range:{STAT} nearby zombies\n{KEYWORD}Special:{STAT} removes metal armor and items; active day and night\n{SHORTLINE}\n"
+			"{FLAVOR}Magnetism is a powerful force. Sometimes it scares even Magnet-shroom.");
 		break;
 	case SEED_SNOWPEA:
 		aDescription = mApp->GetString("ALMANAC_SNOWPEA_DESCRIPTION",
 			"Fires ice peas that slow zombies. At rank 0, each eligible hit adds 5% freeze buildup. A full meter freezes the target for 2 seconds.");
 		break;
 	case SEED_ICESHROOM:
-		aDescription = mApp->GetString("ALMANAC_ICE_SHROOM_DESCRIPTION",
-			"After a short fuse, damages zombies across the lawn and chills them for 2 seconds. Eligible zombies on land freeze for 4.5 seconds, or 3 seconds if already slowed. Works day and night.");
+		aDescription = mApp->GetString("ICE_SHROOM_DESCRIPTION",
+			"Ice-shrooms temporarily immobilize every zombie on the screen.\n{SHORTLINE}\n"
+			"{KEYWORD}Damage:{STAT} very light, immobilizes zombies\n{KEYWORD}Range:{STAT} every zombie on the screen\n"
+			"{KEYWORD}Special:{STAT} single use, instant; active day and night\n{SHORTLINE}\n"
+			"{FLAVOR}Ice-shroom frowns not out of anger, but from a childhood facial paralysis.");
 		break;
 	case SEED_DOOMSHROOM:
-		aDescription = mApp->GetString("ALMANAC_DOOM_SHROOM_DESCRIPTION",
-			"A large blast damages nearby zombies and leaves a crater on its tile. The crater blocks planting until it disappears. Works day and night.");
+		aDescription = mApp->GetString("DOOM_SHROOM_DESCRIPTION",
+			"Doom-shrooms wipe out zombies in a wide area and leave a crater that cannot be planted on.\n{SHORTLINE}\n"
+			"{KEYWORD}Damage:{STAT} massive\n{KEYWORD}Range:{STAT} every zombie in a wide area\n"
+			"{KEYWORD}Special:{STAT} single use, leaves a crater; active day and night\n{SHORTLINE}\n"
+			"{FLAVOR}You are lucky Doom-shroom is on your side; it can destroy anything you treasure.");
 		break;
 	case SEED_JALAPENO:
 		aDescription = PvzpReplaceString(

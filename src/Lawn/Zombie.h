@@ -264,6 +264,8 @@ public:
 	int                             tidalKnockbackCooldown = 0;
 	int                             bloverKnockbackCooldown = 0;
 	int                             splitRearKnockbackCooldown = 0;
+	int                             primalControlCooldown = 0;
+	void                            ApplyRockImpact(bool guaranteed, int bonus);
 	float                           mKnockbackDrawOffset = 0.0f;
 	uint32_t                        mKnockbackStartTick = 0;
 	PlantID                         mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
@@ -343,7 +345,7 @@ public:
 	void                            Animate();
 	void                            TryTidalKnockback();
 	void                            TrySplitRearKnockback();
-	bool                            TryClampedKnockback(float theDistance);
+	bool                            TryClampedKnockback(float theDistance, bool allowGiant = false);
 	void                            ApplyKnockback(float theDestination);
 	float                           GetKnockbackDrawOffset() const;
 	bool                            IsBloverGustTarget();
@@ -372,7 +374,7 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0, double theElementBuildupRatio = 1.0);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0, double theElementBuildupRatio = 1.0, int* resolvedDirect = nullptr);
 	bool                            TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
 		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, int theSourcePlantId = -1);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);

@@ -463,7 +463,13 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		else if (Stars.Contains(p))
 			aSetup.stars = aCycle(aSetup.stars, 4);
 		else if (Imitater.Contains(p) && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end())
-			aSetup.imitater = static_cast<SeedType>(aCycle(aSetup.imitater, SEED_IMITATER));
+		{
+			int next = aSetup.imitater;
+			do {
+				next = aCycle(next, int(NUM_SEEDS_IN_CHOOSER));
+			} while (!IsImitaterTarget(next) || (next >= SEED_EXT_FIRST && !ExtensionPlants::Available(next)));
+			aSetup.imitater = static_cast<SeedType>(next);
+		}
 		else if (ZombieChoice.Contains(p))
 			aSetup.zombie = aCycle(aSetup.zombie, static_cast<int>(std::size(Zombies)));
 		else if (RowChoice.Contains(p))

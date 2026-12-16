@@ -214,7 +214,7 @@ int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCo
 	for (int i = 0; i < static_cast<int>(hud.seedPool.size()); ++i)
 	{
 		const auto seed = hud.seedPool[static_cast<size_t>(i)];
-		if (IsChooserSeed(seed) && (!extension || ExtensionPlants::Available(seed)) && (seed >= SEED_EXT_FIRST) == extension && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x - layout.coopX, y))
+		if (IsChooserSeed(seed) && (seed == SEED_IMITATER || ((!extension || ExtensionPlants::Available(seed)) && (seed >= SEED_EXT_FIRST) == extension)) && SeedChooserScreen::RelaySeedRect(static_cast<SeedType>(seed)).Contains(x - layout.coopX, y))
 			return i;
 	}
 	return -1;
@@ -597,7 +597,7 @@ void DrawChoosingOverlay(
 	for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto seed = static_cast<SeedType>(i);
-		if (!IsChooserSeed(i) || (extension && !ExtensionPlants::Available(i)) || (seed >= SEED_EXT_FIRST) != extension || (seed == SEED_IMITATER && !hasImitater))
+		if (!IsChooserSeed(i) || (seed == SEED_IMITATER ? !hasImitater : (extension && !ExtensionPlants::Available(i)) || (seed >= SEED_EXT_FIRST) != extension))
 			continue;
 		Rect r = SeedChooserScreen::RelaySeedRect(seed);
 		r.mX += layout.coopX;

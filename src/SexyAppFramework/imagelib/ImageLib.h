@@ -41,6 +41,8 @@ struct TextureSource
 	int mAlphaCols = 1;
 	int mAlphaRows = 1;
 	bool mExplicitAlpha = false;
+	// Optional ARGB transform applied to decoded physical pixels before upload.
+	uint32_t (*mPixelFilter)(uint32_t) = nullptr;
 };
 
 class Image

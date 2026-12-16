@@ -21,6 +21,7 @@ extern "C"
 		const char *address, *ws, *id, *name;
 		std::uint8_t source;
 	};
+	std::uint32_t pvz_online_protocol_version();
 	PvzOnlineQuery* pvz_online_directory_open(const char* cachePath);
 	bool pvz_online_take_retired();
 	void pvz_online_set_cutover_logger(void (*logger)(const char*));
@@ -62,6 +63,15 @@ extern "C"
 
 namespace RelayOnline
 {
+int ProtocolVersion() noexcept
+{
+#ifdef PVZ_RELAY_ONLINE
+	return static_cast<int>(pvz_online_protocol_version());
+#else
+	return 0;
+#endif
+}
+
 namespace
 {
 std::optional<Server> gSelected;

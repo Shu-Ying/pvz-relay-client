@@ -95,7 +95,7 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 	if (theError == "CLOSED")
 		return theApp.GetString("RELAY_ROOM_ERR_CLOSED", "The host closed the room.");
 	if (theError == "VERSION")
-		return theApp.GetString("RELAY_ROOM_ERR_VERSION", "The room uses an incompatible game version.");
+		return theApp.GetString("RELAY_ROOM_ERR_VERSION", "Client and server versions are incompatible. Please update.");
 	if (theError == "PORT")
 		return theApp.GetString("RELAY_ROOM_ERR_PORT", "The port is in use or unavailable.");
 	if (theError == "HOST_BUSY")

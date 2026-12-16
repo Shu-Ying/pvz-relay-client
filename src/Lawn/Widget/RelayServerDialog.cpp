@@ -92,7 +92,7 @@ std::string RelayServerError(LawnApp& theApp, std::string_view theError)
 	if (theError == "VERSION_OUTDATED")
 		return theApp.GetString("RELAY_ONLINE_ERR_VERSION_OUTDATED", "Your client version is outdated. Please update to play online.");
 	if (theError == "VERSION")
-		return theApp.GetString("RELAY_ONLINE_ERR_VERSION", "The server uses an incompatible online protocol.");
+		return theApp.GetString("RELAY_ONLINE_ERR_VERSION", "Client and server versions are incompatible. Please update.");
 	if (theError == "TLS")
 		return theApp.GetString("RELAY_ONLINE_ERR_TLS", "Could not establish a secure connection to the server.");
 	if (theError == "TIMEOUT")
@@ -295,7 +295,7 @@ void RelayServerDialog::DrawServers(Graphics* g)
 		const auto aPassword = mHealth.requiresPassword
 			? mApp->GetString("RELAY_ONLINE_SERVER_PASSWORD_REQUIRED", "Server password required")
 			: mApp->GetString("RELAY_ONLINE_NO_SERVER_PASSWORD", "No server password");
-		const bool anIncompatible = aVersion != RelayOnline::ProtocolVersion;
+		const bool anIncompatible = aVersion != RelayOnline::ProtocolVersion();
 		aState = std::vformat(anIncompatible
 			? mApp->GetString("RELAY_ONLINE_HEALTH_INCOMPATIBLE", "Online  |  {} ms  |  v{} incompatible  |  {}")
 			: mApp->GetString("RELAY_ONLINE_HEALTH", "Online  |  {} ms  |  v{}  |  {}"),

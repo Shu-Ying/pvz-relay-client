@@ -112,7 +112,13 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	  .mLaunchRate = 285, .mPlantName = "BLOOMERANG" },
 	{ .mSeedType = SEED_ICEBERG_LETTUCE, .mPlantImage = nullptr, .mReanimationType = REANIM_ICEBERG_LETTUCE,
 	  .mPacketIndex = 0, .mSeedCost = 0, .mRefreshTime = 2000, .mSubClass = SUBCLASS_NORMAL,
-	  .mLaunchRate = 0, .mPlantName = "ICEBERG_LETTUCE" }
+	  .mLaunchRate = 0, .mPlantName = "ICEBERG_LETTUCE" },
+	{ .mSeedType = SEED_PRIMAL_SUNFLOWER, .mPlantImage = nullptr, .mReanimationType = REANIM_PRIMAL_SUNFLOWER,
+	  .mPacketIndex = 0, .mSeedCost = 75, .mRefreshTime = 1000, .mSubClass = SUBCLASS_NORMAL,
+	  .mLaunchRate = 3200, .mPlantName = "PRIMAL_SUNFLOWER" },
+	{ .mSeedType = SEED_PRIMAL_PEASHOOTER, .mPlantImage = nullptr, .mReanimationType = REANIM_PRIMAL_PEASHOOTER,
+	  .mPacketIndex = 0, .mSeedCost = 175, .mRefreshTime = 750, .mSubClass = SUBCLASS_SHOOTER,
+	  .mLaunchRate = 285, .mPlantName = "PRIMAL_PEASHOOTER" }
 	};
 	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
 	for (const auto& def : definitions) result[def.mSeedType] = def;
@@ -293,7 +299,9 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mWakeUpCounter = 0;
 	mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
 	mPottedPlantIndex = -1;
-	mLaunchRate = theSeedType == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.interval_ticks", 285, 12, 6000) : aPlantDef.mLaunchRate;
+	mLaunchRate = theSeedType == SEED_PRIMAL_PEASHOOTER ? ActiveGameConfig::Int("primal_peashooter.interval_ticks", 285, 12, 60000) :
+		theSeedType == SEED_PRIMAL_SUNFLOWER ? ActiveGameConfig::Int("primal_sunflower.interval_ticks", 3200, 12, 60000) :
+		theSeedType == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.interval_ticks", 285, 12, 6000) : aPlantDef.mLaunchRate;
 	mSubclass = aPlantDef.mSubClass;
 	mRenderOrder = CalcRenderOrder();
 
@@ -308,7 +316,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 			return;
 		}
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aBodyReanim->mAnimRate = mSeedType == SEED_ICEBERG_LETTUCE ? 30.0f : RandRangeFloat(10.0f, 15.0f);
+		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
 		if (aBodyReanim->TrackExists("anim_idle"))
 			aBodyReanim->SetFramesForLayer("anim_idle");
@@ -335,6 +343,13 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	{
 		if (mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER)
 			mLaunchCounter = mLaunchRate;
+		else if (mSeedType == SEED_PRIMAL_SUNFLOWER)
+		{
+			const int first = ActiveGameConfig::Int("primal_sunflower.first_min_ticks", 600, 1, 60000);
+			mLaunchCounter = RandRangeInt(first, ActiveGameConfig::Int("primal_sunflower.first_max_ticks", 1200, first, 60000));
+			// This saved, unscaled battle timer gates enemy destruction refunds.
+			mStateCountdown = ActiveStarEffects().lossRefundTicks;
+		}
 		else if (MakesSun())
 			mLaunchCounter = RandRangeInt(300, mLaunchRate / 2);
 		else
@@ -351,7 +366,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		aLayerType != SeedType::SEED_LILYPAD && aLayerType != SeedType::SEED_FLOWERPOT && !IsFlying(aLayerType)
 		? mBoard->PumpkinRateAt(theGridX, theGridY) : 0;
 	const bool aProducesResources = MakesSun() || mSeedType == SEED_MARIGOLD;
-	if (mBoard && (aProducesResources || aPlantDef.mSubClass == PlantSubClass::SUBCLASS_SHOOTER))
+	if (mBoard && mSeedType != SEED_PRIMAL_SUNFLOWER && (aProducesResources || aPlantDef.mSubClass == PlantSubClass::SUBCLASS_SHOOTER))
 		mLaunchCounter = aProducesResources
 			? PlantInterval(mLaunchCounter, SunAuraPercent(), false)
 			: PlantInterval(mLaunchCounter, RateAuraPercent());
@@ -1082,10 +1097,17 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 	}
 	else if (aBodyReanim && aBodyReanim->TrackExists("anim_shooting"))
 	{
-		PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
+		if (mSeedType != SEED_PRIMAL_PEASHOOTER)
+			PlayBodyReanim("anim_shooting", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
 
 		switch (mSeedType)
 		{
+		case SEED_PRIMAL_PEASHOOTER:
+			// Fit the entire 31-frame action into short, buffed attack intervals.
+			mShootingCounter = std::clamp(mLaunchCounter * 16 / 31, 2, 54) + 1;
+			PlayBodyReanim("anim_shooting", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0,
+				1600.0f / (mShootingCounter - 1));
+			break;
 		case SEED_BLOOMERANG:
 			// Frame 18 of the attack is the first release smear.
 			mShootingCounter = std::clamp(mLaunchCounter, 2, 53);
@@ -1763,7 +1785,7 @@ void Plant::UpdateShooter()
 		// new rate, centered so the mean interval lands on the configured rate.
 		const int aJitter = mSeedType == SeedType::SEED_SCAREDYSHROOM ? mLaunchRate / 10 : 15;
 		int aBaseInterval = mLaunchRate;
-		if (mSeedType != SEED_BLOOMERANG && mSeedType != SEED_GATLINGPEA && !aGloom && !aCattail)
+		if (mSeedType != SEED_BLOOMERANG && mSeedType != SEED_PRIMAL_PEASHOOTER && mSeedType != SEED_GATLINGPEA && !aGloom && !aCattail)
 			aBaseInterval += (mSeedType == SEED_SCAREDYSHROOM ? aJitter / 2 : 0) - Sexy::Rand(aJitter);
 		mLaunchCounter = PlantInterval(aBaseInterval, RateAuraPercent());
 		if (mSeedType == SEED_CABBAGEPULT)
@@ -1955,7 +1977,7 @@ void Plant::RecordBurstHit(int theBurstId, int theZombieId)
 
 bool Plant::ProducesSun(SeedType theSeed)
 {
-	return theSeed == SEED_SUNFLOWER || theSeed == SEED_TWINSUNFLOWER || theSeed == SEED_SUNSHROOM;
+	return theSeed == SEED_PRIMAL_SUNFLOWER || theSeed == SEED_SUNFLOWER || theSeed == SEED_TWINSUNFLOWER || theSeed == SEED_SUNSHROOM;
 }
 
 bool Plant::MakesSun()
@@ -1987,6 +2009,31 @@ void Plant::UpdateProductionPlant()
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT)
 		return;
 
+	if (mSeedType == SEED_PRIMAL_SUNFLOWER)
+	{
+		// Only production ticks reach this point. Keep the peak at frame 22
+		// even when an aura rescales the remaining interval during windup.
+		constexpr int windup = 74; // 22 frames at 30 fps
+		auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+		if (body && body->mLoopType == REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD &&
+			body->mLoopCount > 0 && body->TrackExists("anim_idle"))
+			PlayBodyReanim("anim_idle", REANIM_LOOP, 0, 30.0f);
+		if (mLaunchCounter <= windup && body && body->TrackExists("anim_shooting"))
+		{
+			if (body->mLoopType != REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD)
+				PlayBodyReanim("anim_shooting", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30.0f);
+			body->mAnimTime = (windup - std::max(0, mLaunchCounter)) * 0.3f / 51.0f;
+		}
+		if (--mLaunchCounter <= 0)
+		{
+			if (mBoard->mCoins.HasCapacity(2))
+				TriggerProductionEvent(true);
+			else
+				mLaunchCounter = 1;
+		}
+		return;
+	}
+
 	mLaunchCounter--;
 	if (mLaunchCounter <= PRODUCTION_FLASH_TICKS)
 	{
@@ -2002,7 +2049,7 @@ void Plant::UpdateProductionPlant()
 void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
-	const bool aFixedCycle = mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER;
+	const bool aFixedCycle = mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_MARIGOLD || mSeedType == SEED_TWINSUNFLOWER;
 	mLaunchCounter = aFixedCycle ? mLaunchRate : RandRangeInt(mLaunchRate - 150, mLaunchRate);
 	if (MakesSun() || mSeedType == SEED_MARIGOLD)
 		mLaunchCounter = PlantInterval(mLaunchCounter, SunAuraPercent(), false);
@@ -2024,14 +2071,23 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 50, 0, 10000), mSunCritMisses))
 			{
 				RecordCriticalRhythm();
-				mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 25, 1, 100);
-				if (mSunCritChargePercent >= 100)
+				if (mSeedType == SEED_PRIMAL_SUNFLOWER)
 				{
-					mSunCritChargePercent = 0;
-					const int aMinUnits = ActiveGameConfig::Int("sun_crit.rewardMinUnits", 1, 1, 40);
-					const int aMaxUnits = ActiveGameConfig::Int("sun_crit.rewardMaxUnits", 4, aMinUnits, 40);
-					aBonusSun = 25 * RandRangeInt(aMinUnits, aMaxUnits);
-					aDropAmount += aBonusSun;
+					// Double the already upgraded denomination, without charging a second reward.
+					aBonusSun = theAmount;
+					mBoard->AddCoin(mX, mY, theType, COIN_MOTION_FROM_PLANT, theAmount);
+				}
+				else
+				{
+					mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 25, 1, 100);
+					if (mSunCritChargePercent >= 100)
+					{
+						mSunCritChargePercent = 0;
+						const int aMinUnits = ActiveGameConfig::Int("sun_crit.rewardMinUnits", 1, 1, 40);
+						const int aMaxUnits = ActiveGameConfig::Int("sun_crit.rewardMaxUnits", 4, aMinUnits, 40);
+						aBonusSun = 25 * RandRangeInt(aMinUnits, aMaxUnits);
+						aDropAmount += aBonusSun;
+					}
 				}
 			}
 		}
@@ -2073,6 +2129,15 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 				mBoard->AddSunDrop(mX, mY, RelayClient::ColonySunAmount, COIN_SMALLSUN, COIN_MOTION_FROM_PLANT);
 			mSunProductionRoundCounter = 0;
 		}
+	}
+	else if (mSeedType == SEED_PRIMAL_SUNFLOWER)
+	{
+		const double chance = AttributeResolution::ResolveChance(0.0, ActiveStarEffects().giantSunChancePercent / 100.0);
+		const int amount = chance > 0.0 && Sexy::Rand(10000) < chance * 10000.0
+			? ActiveGameConfig::Int("primal_sunflower.giant_value", 75, 1, 9999)
+			: ActiveGameConfig::Int("primal_sunflower.sun_value", 50, 1, 9999);
+		aDropPlantSun(COIN_LARGESUN, amount, true);
+		mApp->RecordPlantStat(mSeedType, PlantStarStat::SunProductionRounds, 1);
 	}
 	else if (mSeedType == SeedType::SEED_SUNFLOWER)
 	{
@@ -4212,7 +4277,7 @@ int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool t
 	RecordDamageTakenStat(aAbsorbed);
 	mPlantHealth -= theDamage;
 	if (mPlantHealth <= 0 && aAbsorbed > 0)
-		RefundImitaterSun(theAttacker);
+		RefundDestroyedPlantSun(theAttacker);
 	if (mSeedType == SeedType::SEED_PUMPKINSHELL && mPlantHealth <= 0 && IsInPlay())
 		mBoard->RefreshPumpkinAuraAt(mPlantCol, mRow);
 	if (mSeedType == SeedType::SEED_FLOWERPOT && mPlantHealth <= 0 && IsInPlay())
@@ -4319,7 +4384,7 @@ void Plant::Squish(const Zombie* theAttacker)
 
 	mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, mRow, 8);
 	if (theAttacker)
-		RefundImitaterSun(theAttacker);
+		RefundDestroyedPlantSun(theAttacker);
 	mSquished = true;
 	mDisappearCountdown = 500;
 	mApp->PlayFoley(FoleyType::FOLEY_SQUISH);
@@ -5320,6 +5385,16 @@ void Plant::UpdateShooting()
 	if (mShootingCounter == 0)
 		return;
 
+	// A slowed shooter can skip logic ticks while its body continues to animate.
+	if (mSeedType == SEED_PRIMAL_PEASHOOTER && mShootingCounter > 1)
+	{
+		auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+		if (body && body->mLoopType == REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD)
+		{
+			if (!body->mLoopCount && body->mAnimTime < 16.0f / 31.0f) return;
+			mShootingCounter = 2;
+		}
+	}
 	mShootingCounter--;
 
 	if (mSeedType == SEED_BLOOMERANG && mShootingCounter == 1)
@@ -6651,8 +6726,24 @@ bool Plant::IsImitaterBattle()
 			mBoard->mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT);
 }
 
-void Plant::RefundImitaterSun(const Zombie* theAttacker)
+void Plant::RefundDestroyedPlantSun(const Zombie* theAttacker)
 {
+	if (mSeedType == SEED_PRIMAL_SUNFLOWER)
+	{
+		if (!theAttacker || theAttacker->mMindControlled || mDead || mSquished || !IsInPlay() ||
+			mStateCountdown > 0 || mPlantedSunCost <= 0 || mApp->mGameScene != SCENE_PLAYING ||
+			mBoard->mLevelComplete || mBoard->HasLevelAwardDropped()) return;
+		LawnApp::PlantOwnerScope owner(*mApp, mBoard->SnowPlantOwner(this));
+		LawnApp::CoopOperatorScope op(*mApp, mCoopOperator);
+		const int amount = std::min(mPlantedSunCost, ActiveStarEffects().lossRefundCap);
+		if (amount <= 0) return;
+		mPlantedSunCost = 0;
+		if (mBoard->mCoins.HasCapacity())
+			mBoard->AddCoin(mX, mY, amount >= 50 ? COIN_LARGESUN : COIN_SUN, COIN_MOTION_FROM_PLANT, amount);
+		else
+			mBoard->AddSharedSunPickup(amount);
+		return;
+	}
 	if (mSeedType != SEED_IMITATER || mImitaterPaidSun <= 0 || mDead || mSquished ||
 		(theAttacker && theAttacker->mMindControlled) || !IsImitaterBattle())
 		return;
@@ -6679,8 +6770,8 @@ void Plant::ImitaterMorph()
 		return;
 	Die();
 	Plant* aPlant = mBoard->AddPlant(mPlantCol, mRow, mImitaterType, SEED_IMITATER, mSkipStarArmor, aBoosted, aTargetStarLevel, -1, mSlotMachinePercent, mGiftChosen);
-	if (aPlant)
-		aPlant->mPlantedSunCost = mPlantedSunCost;
+	if (!aPlant) return;
+	aPlant->mPlantedSunCost = mPlantedSunCost;
 	if (aCountTransform)
 		mApp->RecordPlantStat(SEED_IMITATER, PlantStarStat::ImitaterTransforms, 1);
 
@@ -6711,7 +6802,7 @@ void Plant::ImitaterMorph()
 
 void Plant::UpdateImitater()
 {
-	if (mPlantHealth <= 0 || mImitaterType == SEED_NONE)
+	if (mPlantHealth <= 0 || !IsImitaterTarget(mImitaterType))
 		return;
 	if (mState != PlantState::STATE_IMITATER_MORPHING)
 	{
@@ -6782,6 +6873,9 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	ProjectileType aProjectileType = ProjectileType::PROJECTILE_PEA;
 	switch (mSeedType)
 	{
+	case SEED_PRIMAL_PEASHOOTER:
+		aProjectileType = PROJECTILE_PRIMAL_PEA;
+		break;
 	case SeedType::SEED_PEASHOOTER:
 	case SeedType::SEED_REPEATER:
 	case SeedType::SEED_THREEPEATER:
@@ -6844,14 +6938,21 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 			Sexy::Rand(100) < RelayPerkNumber("snow-pea-frost-rail", "chancePercent", 20, 0, 100);
 		mFrostRailMissCount = anIceLance ? 0 : mFrostRailMissCount + 1;
 	}
-	if (anIceLance)
+	// The per-plant attack counter is already persisted and carried by snow transfers.
+	const int rockEvery = mSeedType == SEED_PRIMAL_PEASHOOTER ? ActiveStarEffects().rockEvery : 0;
+	auto& primalShotCounter = mAttackCount;
+	const bool spiked = rockEvery > 0 && primalShotCounter >= rockEvery - 1;
+	if (spiked)
+		aProjectileType = PROJECTILE_PRIMAL_PEA;
+	else if (anIceLance)
 		aProjectileType = PROJECTILE_SNOWPEA;
 	else if (aChaosShot)
 		aProjectileType = Sexy::Rand(2) == 0 ? PROJECTILE_FIREBALL : PROJECTILE_SNOWPEA;
 	else if (aUseRandomProjectile)
 		aProjectileType = RollRandomMutatorProjectile();
 
-	mApp->PlayFoley(FoleyType::FOLEY_THROW);
+	if (aProjectileType != PROJECTILE_PRIMAL_PEA)
+		mApp->PlayFoley(FoleyType::FOLEY_THROW);
 	if (aChaosShot && aProjectileType == PROJECTILE_FIREBALL)
 		mApp->PlayFoley(FOLEY_FIREPEA);
 	if (aProjectileType == ProjectileType::PROJECTILE_SNOWPEA || mSeedType == SeedType::SEED_WINTERMELON)
@@ -6898,6 +6999,11 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	{
 		aOriginX = mX + 12;
 		aOriginY = mY - 56;
+	}
+	else if (mSeedType == SEED_PRIMAL_PEASHOOTER)
+	{
+		aOriginX = mX + 55;
+		aOriginY = mY + 8;
 	}
 	else if (mSeedType == SeedType::SEED_PEASHOOTER || mSeedType == SeedType::SEED_SNOWPEA || mSeedType == SeedType::SEED_REPEATER)
 	{
@@ -7002,7 +7108,14 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
 	aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
 	aProjectile->CaptureSourceStats();
-	if (!anIceLance && !aChaosShot && !aUseRandomProjectile)
+	if (rockEvery > 0)
+		primalShotCounter = spiked ? 0 : primalShotCounter + 1;
+	if (aProjectileType == PROJECTILE_PRIMAL_PEA)
+	{
+		aProjectile->mSpikedRock = spiked;
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::RockShoot);
+	}
+	if (!anIceLance && !aChaosShot && (!aUseRandomProjectile || spiked))
 		aProjectile->SetFamilyElement(mApp->GetRelayPerks().FamilyElement(mSeedType));
 	aProjectile->mBurstId = mCurrentBurstId;
 	if (anIceLance)
@@ -7494,7 +7607,9 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_ICEBERG_LETTUCE ?
+		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_PRIMAL_PEASHOOTER ?
+			ActiveGameConfig::Int("primal_peashooter.cost", 175, 0, 9999) : aPlant == SEED_PRIMAL_SUNFLOWER ?
+			ActiveGameConfig::Int("primal_sunflower.cost", 75, 0, 9999) : aPlant == SEED_ICEBERG_LETTUCE ?
 			ActiveGameConfig::Int("iceberg_lettuce.cost", 0, 0, 9999) : aPlant == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.cost", 175, 0, 9999) : GetPlantDefinition(aPlant).mSeedCost, aPlant);
 	}
 	}
@@ -7502,6 +7617,8 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_PRIMAL_PEASHOOTER) return gLawnApp->GetString("PRIMAL_PEASHOOTER", "Primal Peashooter");
+	if (theSeedType == SEED_PRIMAL_SUNFLOWER) return gLawnApp->GetString("PRIMAL_SUNFLOWER", "Primal Sunflower");
 	if (theSeedType == SEED_ICEBERG_LETTUCE) return gLawnApp->GetString("ICEBERG_LETTUCE", "Iceberg Lettuce");
 	if (theSeedType == SEED_BLOOMERANG) return gLawnApp->GetString("BLOOMERANG", "Bloomerang");
 	const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);
@@ -7510,10 +7627,8 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 	if (theSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
 	{
-		const PlantDefinition& aImitaterDef = GetPlantDefinition(theImitaterType);
-		std::string aImitaterName = std::format("[{}]", aImitaterDef.mPlantName);
-		std::string aTranslatedImitaterName(PvzpStringTranslate(aImitaterName));
-		return std::format("{} {}", aTranslatedName, aTranslatedImitaterName);
+		if (IsImitaterTarget(theImitaterType))
+			return std::format("{} {}", aTranslatedName, GetNameString(theImitaterType, SEED_NONE));
 	}
 
 	return aTranslatedName;
@@ -7521,6 +7636,10 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_PRIMAL_PEASHOOTER)
+		return gLawnApp->GetString("PRIMAL_PEASHOOTER_TOOLTIP", "Rock peas have a 50% chance to push enemies back and stun for 0.5s. Each target has a 2s cooldown. Vehicles and Zomboss are immune.");
+	if (theSeedType == SEED_PRIMAL_SUNFLOWER)
+		return gLawnApp->GetString("PRIMAL_SUNFLOWER_TOOLTIP", "Produces 50 sun day or night, first after 6 to 12 seconds, then every 32 seconds. Critical hits give a second sun of the same value.");
 	if (theSeedType == SEED_ICEBERG_LETTUCE)
 		return gLawnApp->GetString("ICEBERG_LETTUCE_TOOLTIP", "On contact, releases mist for 1.5s. Every 0.15s it bypasses shields, adds 10% ice buildup and chills zombies on its tile for 4s.");
 	if (theSeedType == SEED_BLOOMERANG)
@@ -7564,11 +7683,12 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 
 	if (theSeedType == SeedType::SEED_IMITATER && theImitaterType != SeedType::SEED_NONE)
 	{
-		const PlantDefinition& aPlantDef = GetPlantDefinition(theImitaterType);
-		return aPlantDef.mRefreshTime;
+		return IsImitaterTarget(theImitaterType) ? GetRefreshTime(theImitaterType, SEED_NONE) : 0;
 	}
 	else
 	{
+		if (theSeedType == SEED_PRIMAL_PEASHOOTER) return ActiveGameConfig::Int("primal_peashooter.cooldown_ticks", 750, 1, 60000);
+		if (theSeedType == SEED_PRIMAL_SUNFLOWER) return ActiveGameConfig::Int("primal_sunflower.cooldown_ticks", 1000, 1, 60000);
 		if (theSeedType == SEED_ICEBERG_LETTUCE) return ActiveGameConfig::Int("iceberg_lettuce.cooldown_ticks", 2000, 1, 60000);
 		if (theSeedType == SEED_BLOOMERANG) return ActiveGameConfig::Int("bloomerang.cooldown_ticks", 750, 1, 60000);
 		const PlantDefinition& aPlantDef = GetPlantDefinition(theSeedType);

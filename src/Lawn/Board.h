@@ -147,6 +147,13 @@ struct DoomRadiationField
 	uint8_t mCoopOperator = 0;
 };
 
+struct RockChip
+{
+	float x{}, y{}, vx{}, lift{};
+	uint32_t born{};
+	bool Pose(uint32_t tick, float& px, float& py, float& angle, Color& tint) const;
+};
+
 struct PeaShockwave
 {
 	static constexpr uint32_t Duration = 28;
@@ -279,6 +286,9 @@ public:
 	int								bloverHasteTimer = 0;
 	std::vector<DoomRadiationField>  mDoomRadiationFields;
 	std::vector<PotatoScorchField>   mPotatoScorchFields;
+	std::array<RockChip, 64>        mRockChips{};
+	std::size_t                     mNextRockChip = 0;
+	void                            AddRockChips(float x, float y);
 	std::array<PeaShockwave, 32>     mPeaShockwaves{};
 	std::size_t                     mNextPeaShockwave = 0;
 	void                            AddPeaShockwave(int theX, int theY, int theRadius, const Color& theColor);

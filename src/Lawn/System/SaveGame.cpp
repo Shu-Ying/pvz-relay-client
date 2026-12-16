@@ -598,6 +598,7 @@ static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
 static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
+static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_ICEBERG_MIST = 147U; // 146 was the retired thaw effect.
 
 template <typename TEnum>
@@ -1924,7 +1925,7 @@ static void SyncPeaBarrageProjectile(PortableSaveContext& theContext, Projectile
 			theProjectile.mBarrageHitsLeft > PeaBarrageRules::MaxPierces + 1 - aHitCount ||
 			(theProjectile.mBarrageHitsLeft == 0 && aHitCount != 0) ||
 			GetPlantFamily(theProjectile.mSourcePlant) != PlantFamily::Pea ||
-			(theProjectile.mProjectileType != PROJECTILE_PEA && theProjectile.mProjectileType != PROJECTILE_SNOWPEA &&
+			(theProjectile.mProjectileType != PROJECTILE_PRIMAL_PEA && theProjectile.mProjectileType != PROJECTILE_PEA && theProjectile.mProjectileType != PROJECTILE_SNOWPEA &&
 				theProjectile.mProjectileType != PROJECTILE_FIREBALL))
 			theContext.mFailed = true;
 	}
@@ -2333,6 +2334,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Zombie>)
 			{
+				if (anItem.primalControlCooldown > 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PRIMAL_ROCK,
+						[&](PortableSaveContext& c){ c.SyncInt32(anItem.primalControlCooldown); });
 				if (!anItem.mIcebergFields.empty())
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ICEBERG_MIST,
 						[&](PortableSaveContext& c){ SyncIcebergFields(c, anItem); });
@@ -2408,6 +2412,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mBasketballPlantTarget != PLANTID_NULL)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_BASKETBALL_TARGET,
 						[&](PortableSaveContext& c){ SyncEnumU32(c, anItem.mBasketballPlantTarget); });
+				if (anItem.mSpikedRock)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PRIMAL_ROCK,
+						[&](PortableSaveContext& c){ c.SyncBool(anItem.mSpikedRock); });
 				if (anItem.mGroundPea)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_PEA_BARRAGE,
 						[&](PortableSaveContext& c){ SyncPeaBarrageProjectile(c, anItem); });
@@ -2529,6 +2536,19 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				else if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ theCombatSync(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_PRIMAL_ROCK:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncInt32(anItem.primalControlCooldown); }))
+						theContext.mFailed = true;
+					anItem.primalControlCooldown = std::clamp(anItem.primalControlCooldown, 0, 60000);
+				}
+				else if constexpr (std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncBool(anItem.mSpikedRock); }))
 						theContext.mFailed = true;
 				}
 				break;

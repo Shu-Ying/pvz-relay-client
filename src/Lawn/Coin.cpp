@@ -20,6 +20,7 @@
  */
 
 #include "Coin.h"
+#include "System/ActiveGameConfig.h"
 #include "Board.h"
 #include <algorithm>
 #include "Cutscene.h"
@@ -414,7 +415,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	}
 	else if (mType == CoinType::COIN_LARGESUN)
 	{
-		aScale = 2.0f;
+		aScale = GetSunScale();
 	}
 	else
 	{
@@ -803,6 +804,14 @@ void Coin::Update()
 		AttachmentUpdateAndMove(mAttachmentID, mPosX + aOffsetX, mPosY + aOffsetY);
 		AttachmentOverrideColor(mAttachmentID, GetColor());
 		AttachmentOverrideScale(mAttachmentID, mScale);
+		if (mType == COIN_LARGESUN && GetSunScale() > 2.0f)
+		{
+			if (auto* sun = FindReanimAttachment(mAttachmentID))
+			{
+				sun->mEnableExtraAdditiveDraw = true;
+				sun->mExtraAdditiveColor = Color(255, 185, 55, 48);
+			}
+		}
 
 		if ((!mHitGround || mIsBeingCollected) && (mType == CoinType::COIN_SILVER || mType == CoinType::COIN_GOLD))
 		{
@@ -1361,6 +1370,9 @@ void Coin::Collect()
 
 float Coin::GetSunScale()
 {
+	if (mType == COIN_LARGESUN && mSunValueOrSeedDropCount > 0 &&
+		mSunValueOrSeedDropCount == ActiveGameConfig::Int("primal_sunflower.giant_value", 75, 1, 9999))
+		return 2.3f;
 	// Slightly enlarge custom-value suns (e.g. sun-shroom mature bloom 30).
 	if (mType == CoinType::COIN_SUN && mSunValueOrSeedDropCount > 25)
 		return 1.08f;

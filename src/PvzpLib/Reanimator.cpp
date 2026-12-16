@@ -195,6 +195,8 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ REANIM_BLOOMERANG_PROJ, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].projectile, 1 << REANIM_NO_ATLAS },
 	{ REANIM_BLOOMERANG_HIT, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].hit, 1 << REANIM_NO_ATLAS },
 	{ REANIM_ICEBERG_LETTUCE, ExtensionPlants::Units[ExtensionPlants::Index(SEED_ICEBERG_LETTUCE)].body, 1 << REANIM_NO_ATLAS },
+	{ REANIM_PRIMAL_SUNFLOWER, ExtensionPlants::Units[ExtensionPlants::Index(SEED_PRIMAL_SUNFLOWER)].body, 1 << REANIM_NO_ATLAS },
+	{ REANIM_PRIMAL_PEASHOOTER, ExtensionPlants::Units[ExtensionPlants::Index(SEED_PRIMAL_PEASHOOTER)].body, 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -230,6 +232,14 @@ bool ReanimationLoadDefinition(const std::string& theFileName, ReanimatorDefinit
 {
 	if (!DefinitionLoadXML(theFileName, &gReanimatorDefMap, theDefinition))
 		return false;
+
+	if (theFileName.starts_with("ext_plants/"))
+	{
+		const auto& tracks = theDefinition->mTracks;
+		if (!tracks.count || !tracks.tracks[0].mTransforms.count) return false;
+		for (int i = 1; i < tracks.count; ++i)
+			if (tracks.tracks[i].mTransforms.count != tracks.tracks[0].mTransforms.count) return false;
+	}
 
 	for (int aTrackIndex = 0; aTrackIndex < theDefinition->mTracks.count; aTrackIndex++)
 	{
@@ -680,7 +690,7 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 
 	// PAM removes the old layer at the next integer frame. Truncating it
 	// at the first fractional tick would erase single-frame throwing smears.
-	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
 		theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
 		theTransform->mFrame = -1.0f;  // cut the transition to a blank frame when the track truncates disappearing frames
 	else
@@ -1294,9 +1304,17 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 	PvzpHesitationBracket aHesitation("Load Reanim '{}'", aReanimParams->mReanimFileName);
 	const auto path = std::string(aReanimParams->mReanimFileName);
 	// A saved game or a remote snapshot can outlive an optional pack.
-	const bool missing = path.starts_with("ext_plants/") && !ImageLib::HasExtension(path);
-	if (missing) PvzpLogLn("[ext_plants] Missing {}, using fallback", path);
-	if (!ReanimationLoadDefinition(missing ? "reanim/PeaShooterSingle.reanim" : path, aReanimDef))
+	const bool extension = path.starts_with("ext_plants/");
+	bool loaded = (!extension || ImageLib::HasExtension(path)) && ReanimationLoadDefinition(path, aReanimDef);
+	if (extension && !loaded)
+	{
+		PvzpLogLn("[ext_plants] Missing or invalid {}, using fallback", path);
+		// Parsing can stop at a missing part before transform inheritance runs.
+		DefinitionFreeMap(&gReanimatorDefMap, aReanimDef);
+		*aReanimDef = ReanimatorDefinition{};
+		loaded = ReanimationLoadDefinition("reanim/PeaShooterSingle.reanim", aReanimDef);
+	}
+	if (!loaded)
 	{
 		PvzpErrorMessageBox(std::format("Failed to load reanim '{}'", aReanimParams->mReanimFileName), "Error");
 	}

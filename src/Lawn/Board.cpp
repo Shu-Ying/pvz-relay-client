@@ -68,6 +68,7 @@
 #include "System/ZombieStatusMeter.h"
 #include "System/BattleHud.h"
 #include "System/Chat.h"
+#include "Widget/CoopStageWidget.h"
 #include "graphics/SysFont.h"
 #include "FileSystem.h"
 #include <list>
@@ -1597,6 +1598,8 @@ void Board::InitSurvivalStage()
 	mTapDance.clear();
 	mDoomRadiationFields.clear();
 	mPotatoScorchFields.clear();
+	mRockChips.fill({});
+	mNextRockChip = 0;
 	mPeaShockwaves.fill({});
 	mNextPeaShockwave = 0;
 	mAbsoluteZeroFields.clear();
@@ -1621,6 +1624,7 @@ void Board::InitSurvivalStage()
 		SeedPacket* aPacket = &mSeedBank->mSeedPackets[i];
 		aPacket->mX = GetSeedPacketPositionX(i);
 		aPacket->mPacketType = SeedType::SEED_NONE;
+		aPacket->mImitaterType = SEED_NONE;
 	}
 
 	if (StageHasFog())
@@ -1724,6 +1728,8 @@ void Board::InitLevel()
 	mLightningArcs.clear();
 	mThrowLandingVisuals.clear();
 	mReactionVfxs.clear();
+	mRockChips.fill({});
+	mNextRockChip = 0;
 	mPeaShockwaves.fill({});
 	mNextPeaShockwave = 0;
 	mMainCounter = 0;
@@ -1846,6 +1852,7 @@ void Board::InitLevel()
 		aPacket->mX = GetSeedPacketPositionX(i);
 		aPacket->mY = 8;
 		aPacket->mPacketType = SeedType::SEED_NONE;
+		aPacket->mImitaterType = SEED_NONE;
 	}
 	if (mApp->mRelay && !mApp->IsRelayRoomMatch())
 	{
@@ -3043,6 +3050,16 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 	if (theDirectHit)
 	{
 		aExtraPercent += aStar.damagePercent;
+		if (theProjectile && theProjectile->mProjectileType == PROJECTILE_PRIMAL_PEA)
+		{
+			theDamage = ActiveGameConfig::Int("primal_peashooter.damage", 50, 1, 100000);
+			if (theTarget && (theTarget->mHelmHealth > 0 || theTarget->mExtraHelmHealth > 0 ||
+				theTarget->mShieldHealth > 0 || theTarget->mZombieType == ZOMBIE_GARGANTUAR ||
+				theTarget->mZombieType == ZOMBIE_REDEYE_GARGANTUAR || theTarget->mZombieType == ZOMBIE_ZAMBONI ||
+				theTarget->mZombieType == ZOMBIE_CATAPULT || theTarget->mZombieType == ZOMBIE_BOSS ||
+				theTarget->mZombieType == ZOMBIE_BOBSLED))
+				aExtraPercent += aStar.rockHeavyDamagePercent;
+		}
 		if (theProjectile)
 		{
 			aExtraPercent += theProjectile->mSplitRearDamagePercent;
@@ -3094,7 +3111,9 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		MelonPultStars::GiantDamageMultiplier : 1.0;
 	if (theDirectHit && theProjectile)
 	{
-		if (theProjectile->mProjectileType == PROJECTILE_BLOOMERANG && theProjectile->mReturning)
+		if (theProjectile->mSpikedRock && aStar.rockDirectPercent > 0)
+			anIndependentMultiplier = aStar.rockDirectPercent / 100.0;
+		else if (theProjectile->mProjectileType == PROJECTILE_BLOOMERANG && theProjectile->mReturning)
 			anIndependentMultiplier = 1.0 + theProjectile->mReturnBonus / 100.0;
 		else if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_KERNEL &&
 			aStar.kernelBurstDamage > 0 && theTarget && theTarget->mButteredCounter > 0)
@@ -3908,7 +3927,7 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 		}
 	}
 
-	int aSunPlantsCount = CountPlantByType(SeedType::SEED_SUNSHROOM) + CountPlantByType(SeedType::SEED_SUNFLOWER);
+	int aSunPlantsCount = CountPlantByType(SEED_PRIMAL_SUNFLOWER) + CountPlantByType(SeedType::SEED_SUNSHROOM) + CountPlantByType(SeedType::SEED_SUNFLOWER);
 	if (aSunPlantsCount > mMaxSunPlants)
 	{
 		mMaxSunPlants = aSunPlantsCount;  //mMaxSunPlants = max(aSunPlantsCount, mMaxSunPlants);
@@ -5316,7 +5335,7 @@ void Board::TrySwipeCollectCoin(int x, int y)
 		mWaterwayDragTrack >= 0 || mSpectatorGiftSlot >= 0 || mRelayAugmentPage >= 0 ||
 		y < 85)
 		return;
-	if (Chat::IsOpen() || Chat::Captured(false) || Chat::Hit(*this, x, y))
+	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x, y))
 		return;
 	if ((mMenuButton && !mMenuButton->mBtnNoDraw && Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x, y)) ||
 		(mStoreButton && !mStoreButton->mBtnNoDraw && Rect(mStoreButton->mX, mStoreButton->mY, mStoreButton->mWidth, mStoreButton->mHeight).Contains(x, y)))
@@ -5354,7 +5373,7 @@ void Board::MouseMove(int x, int y)
 
 void Board::MouseDrag(int x, int y)
 {
-	if (Chat::Captured(false)) return;
+	if (Chat::Captured()) return;
 	Widget::MouseDrag(x, y);
 	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
 		mWaterwayPreviewRow = std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4);
@@ -7158,7 +7177,6 @@ int HitRelayPortrait(Board& board, const RelayClient& relay, int x, int y)
 }
 }
 
-#include "System/Chat.inl"
 
 constexpr int WaveProgressMeterY = 575;
 
@@ -7493,6 +7511,8 @@ bool Board::HasAugmentTestControls() const
 			!mApp->mRelay->BlocksBattle())) && !mLevelComplete;
 }
 
+#include "System/Chat.inl"
+
 int Board::GetTopHudMenuY(int theWidth) const
 {
 	if (IsCoopHost())
@@ -7550,7 +7570,6 @@ bool Board::WantsWideMouse(int x, int y)
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
-	if (Chat::Down(*this,x,y)) return;
 	UpdateTopHudMenu();
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
@@ -7902,7 +7921,6 @@ bool Board::CanInteractWithBoardButtons(bool theCheckLocalCursor)
 
 void Board::MouseUp(int x, int y, int theClickCount)
 {
-	if (Chat::Captured(true)) return;
 	if (mWaterwayDragTrack >= 0)
 	{
 		const int index = mWaterwayDragTrack;
@@ -10243,6 +10261,8 @@ void Board::UpdateGameObjects()
 			--aZombie->tidalKnockbackCooldown;
 		if (aZombie->bloverKnockbackCooldown > 0)
 			--aZombie->bloverKnockbackCooldown;
+		if (aZombie->primalControlCooldown > 0)
+			--aZombie->primalControlCooldown;
 		if (aZombie->splitRearKnockbackCooldown > 0)
 			--aZombie->splitRearKnockbackCooldown;
 	}
@@ -11871,6 +11891,29 @@ void PeaShockwave::Draw(Graphics* g, int theX, int theY, int theRadius, const Co
 	}
 }
 
+bool RockChip::Pose(uint32_t tick, float& px, float& py, float& angle, Color& tint) const
+{
+	const auto age = tick - born;
+	if (!lift || age >= 32) return false;
+	const float t = static_cast<float>(age);
+	px = x + vx * t;
+	py = y + (t < 21 ? t * (1.5f - lift * (21 - t)) : 31.5f - 0.28f * (t - 21) * (32 - t));
+	angle = vx * t * 0.08f;
+	tint = Color(255, 255, 255, std::min(255, 16 * (32 - static_cast<int>(age))));
+	return true;
+}
+
+void Board::AddRockChips(float x, float y)
+{
+	const int count = RandRangeInt(3, 5);
+	for (int i = 0; i < count; ++i)
+	{
+		const float vx = (i % 2 ? -1 : 1) * RandRangeFloat(0.5f, 1.8f);
+		mRockChips[mNextRockChip] = {x, y, vx, RandRangeFloat(0.15f, 0.28f), mMainCounter};
+		mNextRockChip = (mNextRockChip + 1) % mRockChips.size();
+	}
+}
+
 void Board::AddPeaShockwave(int theX, int theY, int theRadius, const Color& theColor)
 {
 	mPeaShockwaves[mNextPeaShockwave] = {theX, theY, theRadius, mMainCounter, theColor};
@@ -12384,6 +12427,18 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			break;
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
+			for (const auto& chip : mRockChips)
+			{
+				float x, y, angle;
+				Color tint;
+				if (!chip.Pose(mMainCounter, x, y, angle, tint)) continue;
+				Image* image = Projectile::RockImage(3);
+				const float scale = 10.0f / image->GetCelWidth();
+				SexyTransform2D transform;
+				PvzpScaleRotateTransformMatrix(transform, x + mX, y + mY, angle, scale, scale);
+				PvzpBltMatrix(g, image, transform, g->mClipRect, tint, g->mDrawMode,
+					Rect(0, 0, image->GetCelWidth(), image->GetCelHeight()));
+			}
 			DrawUITop(theHud);
 			break;
 
@@ -16500,7 +16555,9 @@ void Board::Draw(Graphics* g)
 		DrawEnemyHexStatus(g, 8, 478, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY,
 			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
-		Chat::Draw(*this,g);
+		Graphics chatHud(*g);
+		chatHud.Translate(-mX, -mY);
+		Chat::Draw(*this, &chatHud);
 		if (mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 	}
@@ -18285,7 +18342,7 @@ static void ResolvePlantBlast(Board& theBoard, const std::vector<Plant*>& theHit
 		{
 			theBoard.mPlantsEaten++;
 			if (theAttacker)
-				aPlant->RefundImitaterSun(theAttacker);
+				aPlant->RefundDestroyedPlantSun(theAttacker);
 			aPlant->Die();
 		}
 	}
@@ -18774,9 +18831,10 @@ bool Board::PlantUsesAcceleratedPricing(SeedType theSeedType)
 int Board::GetCurrentPlantCost(SeedType theSeedType, SeedType theImitaterType)
 {
 	int aCost = Plant::GetCost(theSeedType, theImitaterType);
-	if (PlantUsesAcceleratedPricing(theSeedType))
+	const auto target = theSeedType == SEED_IMITATER && IsImitaterTarget(theImitaterType) ? theImitaterType : theSeedType;
+	if (PlantUsesAcceleratedPricing(target))
 	{
-		aCost += CountPlantByType(theSeedType) * 50;
+		aCost += CountPlantByType(target) * 50;
 	}
 	return aCost;
 }

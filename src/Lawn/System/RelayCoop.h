@@ -377,7 +377,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 		const auto order = static_cast<uint8_t>(data[3]);
 		const auto seed = static_cast<uint8_t>(data[4]);
 		const auto imitater = static_cast<uint8_t>(data[5]);
-		if ((seed != 255 && !IsChooserSeed(seed)) || (imitater != 255 && imitater >= SEED_IMITATER) ||
+		if ((seed != 255 && !IsChooserSeed(seed)) || (seed == SEED_IMITATER ? !IsImitaterTarget(imitater) : imitater != 255) ||
 			id != i || owner != SlotOwner(i) || order != SlotDisplayOrder(i))
 			return std::nullopt;
 		hud.slots.push_back({

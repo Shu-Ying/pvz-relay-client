@@ -527,7 +527,7 @@ void RelayLobbyDialog::Update()
 			if (!mLeavingRoom)
 			{
 #ifdef PVZ_RELAY_ONLINE
-				if (!aRelay.GetRoom().serverAddress.empty() && (anError == "VERSION" || anError == "TIMEOUT"))
+				if (!aRelay.GetRoom().serverAddress.empty() && (anError == "VERSION" || anError == "VERSION_OUTDATED" || anError == "TIMEOUT"))
 					mApp->mRelayLobbyNotice = RelayServerError(*mApp, anError);
 				else
 #endif
@@ -910,7 +910,7 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 
 bool RelayLobbyDialog::IsOnlineProtocolIncompatible() const
 {
-	return mBrowseOnline && mOnlineProtocol != 0 && mOnlineProtocol != RelayOnline::ProtocolVersion;
+	return mBrowseOnline && mOnlineProtocol != 0 && mOnlineProtocol != RelayOnline::ProtocolVersion();
 }
 
 void RelayLobbyDialog::OpenOnlineDialog(bool theInvitation)

@@ -103,28 +103,25 @@ void FilterEffectDisposeForApp()
 	}
 }
 
+static uint32_t FilterLumSat(uint32_t pixel, float theLum, float theSat)
+{
+	float b = static_cast<float>(pixel & 255) / 255;
+	float g = static_cast<float>(pixel >> 8 & 255) / 255;
+	float r = static_cast<float>(pixel >> 16 & 255) / 255;
+
+	float h, s, l;
+	RGB_to_HSL(r, g, b, h, s, l);
+	s *= theSat;
+	l *= theLum;
+	HSL_to_RGB(h, s, l, r, g, b);
+
+	return pixel & 0xFF000000u | std::clamp(static_cast<int>(r * 255), 0, 255) << 16 | std::clamp(static_cast<int>(g * 255), 0, 255) << 8 | std::clamp(static_cast<int>(b * 255), 0, 255);
+}
+
 void FilterEffectDoLumSat(MemoryImage* theImage, float theLum, float theSat)
 {
-	uint32_t* ptr = theImage->mBits.get();
-	for (int y = 0; y < theImage->mHeight; y++)
-	{
-		for (int x = 0; x < theImage->mWidth; x++)
-		{
-			float b = static_cast<float>(*ptr & 255) / 255;
-			float g = static_cast<float>(*ptr >> 8 & 255) / 255;
-			float r = static_cast<float>(*ptr >> 16 & 255) / 255;
-			int a = *ptr >> 24 & 255;
-
-			float h, s, l;
-			RGB_to_HSL(r, g, b, h, s, l);
-			s *= theSat;
-			l *= theLum;
-			HSL_to_RGB(h, s, l, r, g, b);
-
-			*ptr = a << 24 | std::clamp(static_cast<int>(r * 255), 0, 255) << 16 | std::clamp(static_cast<int>(g * 255), 0, 255) << 8 | std::clamp(static_cast<int>(b * 255), 0, 255);
-			ptr++;
-		}
-	}
+	for (int i = 0; i < theImage->mWidth * theImage->mHeight; ++i)
+		theImage->mBits[i] = FilterLumSat(theImage->mBits[i], theLum, theSat);
 }
 
 void FilterEffectDoWashedOut(MemoryImage* theImage)
@@ -150,6 +147,24 @@ MemoryImage* FilterEffectCreateImage(Image* theImage, FilterEffect theFilterEffe
 	MemoryImage* aImage = new MemoryImage();
 	aImage->mWidth = theImage->mWidth;
 	aImage->mHeight = theImage->mHeight;
+	// Extension images have logical dimensions but no 1x CPU bitmap.
+	// Keep their 2x source and apply the same filter when the texture is decoded.
+	if (auto* source = dynamic_cast<MemoryImage*>(theImage);
+		source && source->mTextureSource.mRgbPath.starts_with("ext_plants/"))
+	{
+		aImage->mNumCols = source->mNumCols;
+		aImage->mNumRows = source->mNumRows;
+		aImage->mHasAlpha = aImage->mHasTrans = true;
+		aImage->mTextureSource = source->mTextureSource;
+		auto& filter = aImage->mTextureSource.mPixelFilter;
+		if (theFilterEffect == FILTER_EFFECT_WHITE)
+			filter = [](uint32_t p) { return p | 0x00FFFFFFu; };
+		else if (theFilterEffect == FILTER_EFFECT_LESS_WASHED_OUT)
+			filter = [](uint32_t p) { return FilterLumSat(p, 1.2f, 0.3f); };
+		else
+			filter = [](uint32_t p) { return FilterLumSat(p, 1.8f, 0.2f); };
+		return aImage;
+	}
 	int aNumBits = theImage->mWidth * theImage->mHeight;
 	aImage->mBits = std::make_unique<uint32_t[]>(aNumBits + 1);
 	aImage->mHasTrans = true;
@@ -179,6 +194,7 @@ MemoryImage* FilterEffectCreateImage(Image* theImage, FilterEffect theFilterEffe
 
 Image* FilterEffectGetImage(Image* theImage, FilterEffect theFilterEffect)
 {
+	if (!theImage) return nullptr;
 	PVZP_ASSERT(theFilterEffect >= 0 && theFilterEffect < FilterEffect::NUM_FILTER_EFFECTS);
 
 	ImageFilterMap& aFilterMap = gFilterMap[theFilterEffect];
