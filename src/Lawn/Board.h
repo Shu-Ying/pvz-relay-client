@@ -516,12 +516,17 @@ public:
 	void                    UpdateTestZomboss();
 	void                    EndTestBossBend(bool phaseChange = false);
 	void                    ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType theSource);
-	void                    ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal);
+	void                    ReportBossInterruptLocal(uint64_t theActionSeq, int rawMilli);
 	void                    TriggerBossElementReactionFlash(ElementType theType);
 	void                    SpawnBossBackgroundWave(int thePhase, bool theIsSurge = false);
 	RelayClient::StageInfo::BossInfo mTestBoss{};
 	uint64_t                mTestBossElapsedMs = 0;
 	uint64_t                mTestBossRisenAt = 0;
+	uint64_t                mTestBossNextRv = 0;
+	uint64_t                mTestBossNextBungee = 0;
+	int                     mTestBossLastAction = 0;
+	int                     mTestBossInterruptCount = 0;
+	int                     mTestBossThreshold = 0;
 	uint64_t                mTestBossBallEnd = 0;
 	uint64_t                mTestBossLastBall = 0;
 	bool                    mTestBossLastFire = false;

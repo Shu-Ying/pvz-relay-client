@@ -1,4 +1,5 @@
 #include "System/ActiveGameConfig.h"
+#include "System/BossActionRules.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -498,7 +499,10 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mBossDeathStarted = false;
 	mBossSmokeLevel = 0;
 	mBossExecuteCooldown = 0;
-	mBossInterruptBuildup = 0;
+	mChargeInterruptProgress = 0;
+	mBossBungeeCount = NUM_BOSS_BUNGEES;
+	mBossBungeeMinCol = 1;
+	mBungeeAllowHeavy = true;
 	mTorchwoodBiteTarget = PlantID::PLANTID_NULL;
 	mTorchwoodBiteTicks = 0;
 	mNewspaperBiteStacks = 0;
@@ -1537,7 +1541,7 @@ void Zombie::PickBungeeZombieTarget(int theColumn)
 	PvzpWeightedGridArray aPicks[MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y];
 	int aPickCount = 0;
 	int anAvailableCells = 0;
-	for (int aCol = 1; aCol < MAX_GRID_SIZE_X; ++aCol)
+	for (int aCol = mBossBungeeMinCol; aCol < MAX_GRID_SIZE_X; ++aCol)
 	{
 		if (theColumn >= 1 && theColumn != aCol)
 			continue;
@@ -1620,6 +1624,15 @@ void Zombie::CreateBungeePayload()
 	}
 	if (aCount == 0)
 		return;
+	if (!mBungeeAllowHeavy)
+	{
+		// Weighted selection normalizes the retained entries. Preserve an all-heavy fallback.
+		const auto end = std::stable_partition(aPicks, aPicks + aCount, [](const auto& pick) {
+			return GetZombieDefinition(static_cast<ZombieType>(pick.mItem)).mZombieValue <= 5;
+		});
+		if (end != aPicks)
+			aCount = static_cast<int>(end - aPicks);
+	}
 	const auto aType = static_cast<ZombieType>(PvzpPickFromWeightedArray(aPicks, aCount));
 	PreloadZombieResources(aType);
 	auto* aPayload = mBoard->AddUnboxedZombieInRow(aType, mRow, mFromWave, aType == ZOMBIE_BOBSLED);
@@ -12726,25 +12739,25 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 			: ActiveGameConfig::Int("element_resistance.normalEfficiencyPercent", 75, 0, 100);
 		aDeltaGauge *= anEfficiency / 100.0f;
 	}
-	if (!aFixedSnowBuildup && mZombieType == ZombieType::ZOMBIE_BOSS)
-		aDeltaGauge *= static_cast<float>(ActiveGameConfig::Number("boss_zomboss.elementBuildupMultiplier", 0.5, 0.0, 2.0));
 	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
 		mZombiePhase == PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT && aDeltaGauge > 0.0f)
 	{
 		const auto& boss = mBoard->ActiveBossInfo();
 		const bool counter = (mIsFireBall && theType == ElementType::Ice) ||
 			(!mIsFireBall && theType == ElementType::Fire);
-		if (counter && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.actionCol == 0 &&
+		if (counter && !theEnvironmental && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.actionCol == 0 &&
 			boss.action == 1 && boss.actionSeq == mBossActionSeq &&
 			boss.actionRemainingMs > 3500)
 		{
-			// Keep half-points from outer mist pulses until reporting the cumulative total.
-			const int previous = static_cast<int>(mBossInterruptBuildup);
-			mBossInterruptBuildup = std::min(1000.0f, mBossInterruptBuildup + aDeltaGauge);
-			if (static_cast<int>(mBossInterruptBuildup) > previous)
-				mBoard->ReportBossInterruptLocal(mBossActionSeq, static_cast<int>(mBossInterruptBuildup));
+			// Keep fractional hits. The room applies the boss multiplier to the cumulative report.
+			mChargeInterruptProgress = std::min(INT_MAX / 1000.0, mChargeInterruptProgress + aDeltaGauge);
+			const int milli = static_cast<int>(std::lround(mChargeInterruptProgress * 1000));
+			if (milli > 0)
+				mBoard->ReportBossInterruptLocal(mBossActionSeq, milli);
 		}
 	}
+	if (!aFixedSnowBuildup && mZombieType == ZombieType::ZOMBIE_BOSS)
+		aDeltaGauge *= static_cast<float>(BossActionRules::BuildupMultiplier());
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
 		return false;
@@ -14443,12 +14456,14 @@ void Zombie::BossBungeeSpawn()
 {
 	mZombiePhase = ZombiePhase::PHASE_BOSS_BUNGEES_DROP;
 
-	for (int i = 0; i < NUM_BOSS_BUNGEES; i++)
+	for (int i = 0; i < mBossBungeeCount; i++)
 	{
 		mFollowerZombieID[i] = ZOMBIEID_NULL;
 		Zombie* aZombie = mBoard->AddUnboxedZombieInRow(ZOMBIE_BUNGEE, 0, mFromWave);
 		if (!aZombie)
 			continue;
+		aZombie->mBossBungeeMinCol = mBossBungeeMinCol;
+		aZombie->mBungeeAllowHeavy = mBungeeAllowHeavy;
 		aZombie->mTargetCol = -1;
 		aZombie->PickBungeeZombieTarget(mTargetCol + i);
 		if (aZombie->mTargetCol < 1)
@@ -14467,7 +14482,7 @@ void Zombie::BossBungeeLeave()
 
 bool Zombie::BossAreBungeesDone()
 {
-	for (int i = 0; i < NUM_BOSS_BUNGEES; ++i)
+	for (int i = 0; i < mBossBungeeCount; ++i)
 	{
 		auto* aZombie = mBoard->ZombieTryToGet(mFollowerZombieID[i]);
 		if (aZombie && !aZombie->IsDeadOrDying() && aZombie->HasPendingBungeePayload())
@@ -14812,6 +14827,8 @@ void Zombie::UpdateBoss()
 		mBossMode = mode;
 		if (mBossMode >= 2)
 			ApplyBossSmokeParticles(true);
+		if (aBoss.action != 1 || aBoss.actionRemainingMs <= 3500)
+			mChargeInterruptProgress = 0;
 		if (aBoss.action != 1 &&
 			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER ||
 				mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT ||
@@ -14829,7 +14846,7 @@ void Zombie::UpdateBoss()
 		if (aBoss.actionSeq != mBossActionSeq && mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_LEAVE)
 		{
 			mBossActionSeq = aBoss.actionSeq;
-			mBossInterruptBuildup = 0;
+			mChargeInterruptProgress = 0;
 			switch (aBoss.action)
 			{
 			case 1:
@@ -14852,14 +14869,25 @@ void Zombie::UpdateBoss()
 				break;
 			}
 			case 4:
+			{
 				BossBungeeAttack();
-				mTargetCol = 1 + std::clamp(aBoss.actionCol, 0, 2);
+				// Legacy servers sent row zero and a zero-based column offset.
+				const bool legacy = aBoss.actionRow == 0;
+				mBossBungeeMinCol = BossActionRules::BungeeMinCol(aBoss.phase);
+				mBossBungeeCount = legacy ? BossActionRules::BungeeCount(aBoss.phase,
+					BossActionRules::Load(mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().difficulty : 1).countDelta)
+					: std::clamp(aBoss.actionRow, 1, MAX_ZOMBIE_FOLLOWERS);
+				mBungeeAllowHeavy = legacy ? ActiveGameConfig::Flag(BossActionRules::Phase(aBoss.phase) +
+					"bungeeAllowHeavy", aBoss.phase != 1) : aBoss.actionIsFire;
+				mTargetCol = legacy ? std::max(mBossBungeeMinCol, 1 + std::clamp(aBoss.actionCol, 0, 2))
+					: std::clamp(aBoss.actionCol, mBossBungeeMinCol, MAX_GRID_SIZE_X - 1);
 				break;
+			}
 			case 5:
 				RemoveColdEffects();
 				mZombiePhase = ZombiePhase::PHASE_BOSS_DROP_RV;
 				mTargetRow = std::clamp(aBoss.actionRow, 0, 3);
-				mTargetCol = std::clamp(aBoss.actionCol, 0, 2);
+				mTargetCol = std::clamp(aBoss.actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
 				PlayZombieReanim("anim_RV_1", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 16.0f);
 				mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);
 				break;
@@ -15042,6 +15070,7 @@ void Zombie::UpdateBoss()
 
 		if (aBodyReanim->mLoopCount > 0)
 		{
+			mChargeInterruptProgress = 0;
 			mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT;
 			PlayZombieReanim("anim_head_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
 			mPhaseCounter = aRelayBoss ? 220 : 500;

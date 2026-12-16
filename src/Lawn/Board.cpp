@@ -1,4 +1,5 @@
 #include "System/ActiveGameConfig.h"
+#include "System/BossActionRules.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -8825,6 +8826,9 @@ void Board::InitTestZomboss()
 	mTestBossCooldownMs = 2500;
 	mTestBossElapsedMs = mTestBossRisenAt = mTestBossBallEnd = mTestBossLastBall = 0;
 	mTestBossLastFire = mTestBossCountered = false;
+	mTestBossNextRv = 0;
+	mTestBossNextBungee = BossDelayMs("boss_zomboss.actions.initialBungeeDelaySec", 30);
+	mTestBossLastAction = mTestBossInterruptCount = mTestBossThreshold = 0;
 	mTestBossBgCooldownMs = BossDelayMs("boss_zomboss.backgroundSpawner.initialDelaySec", 20.0);
 	mTestBossSurgeCooldownMs = BossSurgeIntervalMs(mTestBoss.phase);
 	mTestBossBend = 0;
@@ -8903,6 +8907,18 @@ void Board::UpdateTestZomboss()
 		}
 		if (mTestBoss.actionRemainingMs == 0)
 		{
+			if (mTestBoss.action == 4 || mTestBoss.action == 5)
+			{
+				const auto rates = BossActionRules::Load(1); // Test stage is solo Normal.
+				const int phase = mTestBoss.phase;
+				const auto prefix = BossActionRules::Phase(phase);
+				const bool rv = mTestBoss.action == 5;
+				const double seconds = rv
+					? BossActionRules::Number(prefix + "minRvThrowCooldownSec", phase == 1 ? 0 : phase == 2 ? 60 : 48, 0, 86400)
+					: BossActionRules::Number(prefix + "minBungeeCooldownSec", phase == 1 ? 48 : phase == 2 ? 42 : 34, 0, 86400);
+				auto& next = rv ? mTestBossNextRv : mTestBossNextBungee;
+				next = std::max(next, mTestBossElapsedMs + BossActionRules::CeilProduct(seconds * (rv ? rates.rvCooldown : rates.bungeeCooldown) * 1000));
+			}
 			mTestBoss.action = 0;
 			mTestBossCooldownMs = mTestBoss.phase == 1 ? RandRangeInt(2600, 3800) :
 				mTestBoss.phase == 2 ? RandRangeInt(2000, 3200) : RandRangeInt(1200, 2200);
@@ -8917,23 +8933,24 @@ void Board::UpdateTestZomboss()
 	}
 	mTestBossCooldownMs = 0;
 	++mTestBoss.actionSeq;
-	const int aRoll = Rand(100);
-	int aNext = 1;
-	if (mTestBoss.phase == 1)
-		aNext = aRoll < 40 ? 2 : aRoll < 75 ? 1 : 3;
-	else if (mTestBoss.phase == 2)
-		aNext = aRoll < 28 ? 2 : aRoll < 56 ? 1 : aRoll < 70 ? 3 : aRoll < 82 ? 4 : 5;
-	else
-		aNext = aRoll < 24 ? 2 : aRoll < 54 ? 1 : aRoll < 68 ? 3 : aRoll < 80 ? 4 : 5;
-	const auto prefix = std::format("boss_zomboss.actions.phases.{}.", mTestBoss.phase);
-	const bool allowRv = ActiveGameConfig::Flag(prefix + "allowRvThrow", mTestBoss.phase != 1);
-	const auto bendMs = BossDelayMs(prefix + "minBendCooldownSec", mTestBoss.phase == 1 ? 26 : mTestBoss.phase == 2 ? 20 : 15);
+	const int phase = mTestBoss.phase;
+	const auto prefix = BossActionRules::Phase(phase);
+	const auto rates = BossActionRules::Load(1);
+	const bool rv = BossActionRules::AllowRv(phase) && mTestBossElapsedMs >= mTestBossNextRv &&
+		(mTestBossLastAction != 5 || !ActiveGameConfig::Flag("boss_zomboss.actions.preventConsecutiveRvThrow", true));
+	const bool bungee = ActiveGameConfig::Flag(prefix + "allowBungee", true) && mTestBossElapsedMs >= mTestBossNextBungee &&
+		(mTestBossLastAction != 4 || !ActiveGameConfig::Flag("boss_zomboss.actions.preventConsecutiveBungee", true));
+	const double spawnEnd = phase == 1 ? 40 : phase == 2 ? 28 : 24;
+	const double bendEnd = phase == 1 ? 75 : phase == 2 ? 56 : 54;
+	const double stompEnd = phase == 1 ? 100 : phase == 2 ? 70 : 68;
+	const double bungeeEnd = stompEnd + (bungee ? 12 * rates.bungeeWeight : 0);
+	const double total = bungeeEnd + (rv ? (phase == 1 ? 10 : phase == 2 ? 18 : 20) * rates.rvWeight : 0);
+	const double roll = Rand(1000000) * total / 1000000.0;
+	int aNext = roll < spawnEnd ? 2 : roll < bendEnd ? 1 : roll < stompEnd ? 3 : roll < bungeeEnd ? 4 : 5;
+	const auto bendMs = BossDelayMs(prefix + "minBendCooldownSec", phase == 1 ? 26 : phase == 2 ? 20 : 15);
 	if (aNext == 1 && mTestBossRisenAt && (mTestBossElapsedMs < mTestBossRisenAt || mTestBossElapsedMs - mTestBossRisenAt < bendMs))
 		aNext = 2;
-	if (aNext == 5 && !allowRv)
-		aNext = 4;
-	if (mTestBoss.phase == 1 && allowRv && aRoll >= 90)
-		aNext = 5;
+	mTestBossLastAction = aNext;
 	mTestBoss.action = aNext;
 	switch (aNext)
 	{
@@ -8942,6 +8959,7 @@ void Board::UpdateTestZomboss()
 		const auto ballMs = BossDelayMs(prefix + "minIceFireBallCooldownSec", mTestBoss.phase == 1 ? 55 : mTestBoss.phase == 2 ? 38 : 26);
 		const bool ball = mTestBossElapsedMs >= BossDelayMs("boss_zomboss.actions.initialIceFireBallDelaySec", 45) &&
 			(!mTestBossBallEnd || mTestBossElapsedMs - mTestBossBallEnd >= ballMs);
+		mTestBossThreshold = BossActionRules::Threshold(1, rates.interrupt, mTestBossInterruptCount);
 		mTestBossBend = mTestBoss.actionSeq;
 		mTestBossHeadDownDamage = 0;
 		mTestBoss.actionRow = Rand(5);
@@ -8964,14 +8982,15 @@ void Board::UpdateTestZomboss()
 		mTestBoss.actionRemainingMs = 2600;
 		break;
 	case 4:
-		mTestBoss.actionRow = 0;
-		mTestBoss.actionCol = Rand(3);
-		mTestBoss.actionIsFire = false;
+		mTestBoss.actionRow = BossActionRules::BungeeCount(phase, rates.countDelta);
+		mTestBoss.actionCol = BossActionRules::BungeeMinCol(phase);
+		mTestBoss.actionCol += Rand(1 + std::clamp(9 - mTestBoss.actionRow - mTestBoss.actionCol, 0, 2));
+		mTestBoss.actionIsFire = ActiveGameConfig::Flag(prefix + "bungeeAllowHeavy", phase != 1);
 		mTestBoss.actionRemainingMs = 5500;
 		break;
 	case 5:
 		mTestBoss.actionRow = Rand(4);
-		mTestBoss.actionCol = Rand(3);
+		mTestBoss.actionCol = RandRangeInt(BossActionRules::RvMinCol(), std::max(2, BossActionRules::RvMinCol()));
 		mTestBoss.actionIsFire = false;
 		mTestBoss.actionRemainingMs = 3200;
 		break;
@@ -9023,6 +9042,11 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 		mTestBoss.phase = 3;
 		triggerHijack();
 	}
+	if (mTestBoss.phase != aPrevPhase && !BossActionRules::AllowRv(aPrevPhase) && BossActionRules::AllowRv(mTestBoss.phase))
+	{
+		const auto grace = BossDelayMs("boss_zomboss.actions.rvTransitionGraceSec", 18);
+		mTestBossNextRv = std::max(mTestBossNextRv, mTestBossElapsedMs + std::min(grace, UINT64_MAX - mTestBossElapsedMs));
+	}
 	if (mTestBoss.phase != aPrevPhase || mTestBossHeadDownDamage >= aCap)
 	{
 		mTestBossBend = 0;
@@ -9051,15 +9075,15 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 	}
 }
 
-void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal)
+void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int rawMilli)
 {
 	if (!IsBossTestStage())
 	{
 		if (mApp->mRelay)
-			mApp->mRelay->ReportBossInterrupt(theActionSeq, theTotal);
+			mApp->mRelay->ReportBossInterrupt(theActionSeq, rawMilli);
 		return;
 	}
-	if (!theTotal && theActionSeq == mTestBossLastBall && !mTestBossCountered)
+	if (!rawMilli && theActionSeq == mTestBossLastBall && !mTestBossCountered)
 	{
 		mTestBossCountered = true;
 		mTestBossBallEnd = mTestBossElapsedMs;
@@ -9067,8 +9091,9 @@ void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int theTotal)
 	}
 	if (mTestBoss.action == 1 && mTestBoss.actionSeq == theActionSeq && mTestBoss.hp > 0 &&
 		mTestBoss.actionCol == 0 && mTestBoss.actionRemainingMs > 3500 &&
-		theTotal >= ActiveGameConfig::Int("boss_zomboss.iceFireBallElementInterruptThreshold", 100, 1, 1000))
+		rawMilli > 0 && rawMilli / 1000.0 * BossActionRules::BuildupMultiplier() >= mTestBossThreshold)
 	{
+		++mTestBossInterruptCount;
 		EndTestBossBend();
 	}
 }
@@ -9556,11 +9581,12 @@ void Board::DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::
 
 		bool aHasBounds = false;
 		int aMinX = 0, aMinY = 0, aMaxX = 0, aMaxY = 0;
-		const int aColEnd = std::min(MAX_GRID_SIZE_X, aBoss.actionCol + 3);
+		const int rvCol = std::clamp(aBoss.actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
+		const int aColEnd = rvCol + 3;
 		const int aRowEnd = std::min(5, aBoss.actionRow + 2);
 		for (int r = std::max(0, aBoss.actionRow); r < aRowEnd; ++r)
 		{
-			for (int c = std::max(0, aBoss.actionCol); c < aColEnd; ++c)
+			for (int c = rvCol; c < aColEnd; ++c)
 			{
 				const Rect t = aTileRect(c, r);
 				if (!aHasBounds)
@@ -9590,14 +9616,14 @@ void Board::DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::
 
 		// Faint internal grid dividers (alpha 35) to keep multi-tile area clean.
 		g->SetColor(aGridCol);
-		for (int c = std::max(0, aBoss.actionCol) + 1; c < aColEnd; ++c)
+		for (int c = rvCol + 1; c < aColEnd; ++c)
 		{
 			const int aDivX = (board ? board->GridToPixelX(c, std::max(0, aBoss.actionRow)) : LAWN_XMIN + c * LAWN_TILE_WIDTH);
 			g->FillRect(aDivX, aMinY + 4, 1, std::max(0, aBoxH - 8));
 		}
 		for (int r = std::max(0, aBoss.actionRow) + 1; r < aRowEnd; ++r)
 		{
-			const int aDivY = (board ? board->GridToPixelY(std::max(0, aBoss.actionCol), r) : LawnEnvironment::GridDrawY(std::max(0, aBoss.actionCol), r, false, true));
+			const int aDivY = (board ? board->GridToPixelY(rvCol, r) : LawnEnvironment::GridDrawY(rvCol, r, false, true));
 			if (aDivY > aMinY + 4 && aDivY < aMaxY - 4)
 				g->FillRect(aMinX + 4, aDivY, std::max(0, aBoxW - 8), 1);
 		}

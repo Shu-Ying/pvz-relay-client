@@ -291,7 +291,7 @@ public:
 	void ReportKill(const Zombie& theZombie);
 	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat);
 	void ReportBossDamage(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType source, int coopOperator);
-	void ReportBossInterrupt(uint64_t theActionSeq, int theTotal);
+	void ReportBossInterrupt(uint64_t theActionSeq, int rawMilli);
 	void RecordZombieDamage(uint32_t theAmount);
 	void RecordTransferredElementDamage(ZombieID theZombie, SeedType theSource, int theOwnerPlayerId, uint32_t theAmount, bool thePyroTick);
 	void RecordRemoteIceDamage(int theOwnerPlayerId, uint64_t theSequence, uint32_t theAmount);

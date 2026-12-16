@@ -326,7 +326,10 @@ public:
 	bool                            mBossDeathStarted = false;
 	int                             mBossSmokeLevel = 0;
 	int                             mBossExecuteCooldown = 0;
-	float                           mBossInterruptBuildup = 0;
+	double                          mChargeInterruptProgress = 0;
+	int                             mBossBungeeCount = NUM_BOSS_BUNGEES;
+	int                             mBossBungeeMinCol = 1;
+	bool                            mBungeeAllowHeavy = true;
 
 	void                            ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp = 0, int theRealBodyMaxHealth = 0);
 	bool                            GetBlindBoxVaseTransform(SexyMatrix3& theMatrix) const;

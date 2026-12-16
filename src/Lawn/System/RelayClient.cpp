@@ -1,4 +1,5 @@
 #include "ActiveGameConfig.h"
+#include "BossActionRules.h"
 #include "ExtensionPlants.h"
 #ifdef _WIN32
 #include <winsock2.h>
@@ -691,6 +692,7 @@ struct RelayClient::State
 		DefeatScene defeatScene;
 	} finishUpdate;
 	uint64_t finishDeadline = 0;
+	bool supportsRawBossInterrupt = false;
 	bool supportsResults = false;
 	bool supportsDefeatScene = false;
 
@@ -745,7 +747,7 @@ struct RelayClient::State
 	};
 	std::deque<BossDamageBatch> bossDamage;
 	uint64_t interruptAction = 0;
-	int interruptTotal = 0;
+	int interruptRawMilli = 0;
 	uint64_t counteredBall = 0;
 	// Prefix of pendingKills sent on the current connection and awaiting acknowledgment.
 	size_t sentKills = 0;
@@ -2626,7 +2628,7 @@ struct RelayClient::State
 		pending.clear();
 		pendingKills.clear();
 		nextKillSequence = 1;
-		interruptTotal = 0;
+		interruptRawMilli = 0;
 		counteredBall = 0;
 		nextBossDmgSequence = 1;
 		bossDamage.clear();
@@ -3449,6 +3451,7 @@ struct RelayClient::State
 		}
 		if (line.starts_with("ROOM "))
 		{
+			supportsRawBossInterrupt = false;
 			std::istringstream input(line.substr(5));
 			RoomInfo update;
 			std::optional<unsigned> mowerRows;
@@ -3503,6 +3506,7 @@ struct RelayClient::State
 										if (!(input >> hexSeats) || hexSeats >= (1U << update.capacity))
 											return false;
 										update.cardHexSeats = hexSeats;
+										supportsRawBossInterrupt = (input >> capability) && capability == "BOSS_RAW";
 									}
 								}
 							}
@@ -3731,7 +3735,7 @@ struct RelayClient::State
 				room.stage.boss = {};
 				bossDamage.clear();
 				counteredBall = 0;
-				interruptTotal = 0;
+				interruptRawMilli = 0;
 			}
 			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
 				room.stage.waves.assign(static_cast<size_t>(waveCount), {});
@@ -3810,7 +3814,7 @@ struct RelayClient::State
 			if (!boss.hp)
 				bossDamage.clear();
 			if (boss.action != 1 || boss.actionSeq != interruptAction || boss.actionRemainingMs <= 3500)
-				interruptTotal = 0;
+				interruptRawMilli = 0;
 			room.stage.boss = std::move(boss);
 			return true;
 		}
@@ -5028,9 +5032,15 @@ void RelayClient::PollRoom(Board* board)
 				return;
 			state.counteredBall = 0;
 		}
-		if (state.interruptTotal > 0 && !state.Queue(state.BattleLine(std::format(
-			"BOSS_INT {} {}", state.interruptAction, state.interruptTotal)), now))
-			return;
+		if (state.interruptRawMilli > 0)
+		{
+			const bool raw = state.supportsRawBossInterrupt;
+			const int total = raw ? state.interruptRawMilli :
+				static_cast<int>(state.interruptRawMilli / 1000.0 * BossActionRules::BuildupMultiplier());
+			if (total > 0 && !state.Queue(state.BattleLine(std::format("{} {} {}",
+				raw ? "BOSS_RAW" : "BOSS_INT", state.interruptAction, total)), now))
+				return;
+		}
 		if (!state.bossDamage.empty())
 		{
 			auto& batch = state.bossDamage.front();
@@ -5688,15 +5698,15 @@ void RelayClient::ReportBossDamage(uint32_t theAmount, uint64_t theBend, int the
 		batch.hitEnds.push_back({batch.amount, theRepeater, source, coopOperator});
 }
 
-void RelayClient::ReportBossInterrupt(uint64_t theActionSeq, int theTotal)
+void RelayClient::ReportBossInterrupt(uint64_t theActionSeq, int rawMilli)
 {
-	if (!theTotal)
+	if (!rawMilli)
 	{
 		mState->counteredBall = theActionSeq;
 		return;
 	}
 	mState->interruptAction = theActionSeq;
-	mState->interruptTotal = theTotal;
+	mState->interruptRawMilli = rawMilli;
 }
 
 void RelayClient::RecordZombieDamage(uint32_t amount)
