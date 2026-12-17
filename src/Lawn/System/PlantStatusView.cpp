@@ -570,7 +570,7 @@ void DrawStatSummary(Graphics& draw, LawnApp& app, const Rect& panel, const Plan
 		: app.GetString("PLANT_STATUS_STAT_PROJ_SPEED_NA", "Proj Spd --");
 
 	const auto elemStr = FormatSignedPercent(plant.elementBuildupPercent);
-	const auto elemText = std::vformat(app.GetString("PLANT_STATUS_STAT_ELEMENT", "Elem {}"),
+	const auto elemText = std::vformat(app.GetString("PLANT_STATUS_STAT_ELEMENT", "Elem Rate {}"),
 		std::make_format_args(elemStr));
 
 	PvzpDrawString(&draw, hpText, col0, row0, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);

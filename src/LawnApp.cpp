@@ -2422,9 +2422,10 @@ void LawnApp::ShowCoopStage()
 
 void LawnApp::KillCoopStage()
 {
-	KillDialog(Dialogs::DIALOG_IMITATER);
 	if (mCoopStageWidget)
 	{
+		// The local chooser shares this dialog ID and survives non-P2 room updates.
+		KillDialog(Dialogs::DIALOG_IMITATER);
 		StopSpectatorBattleSamples();
 		RelaySpectatorView::SyncCoopLoopingAudio(*this, 0);
 		if (mCoopFinishAudioMatch)

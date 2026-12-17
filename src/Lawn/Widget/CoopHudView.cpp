@@ -209,6 +209,15 @@ int HitTestP2Slot(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::Du
 	return -1;
 }
 
+bool CanChooseImitater(const RelayCoop::DualHudState& hud)
+{
+	return !(hud.readyMask & 2) && !ChoosingSlotForSeed(hud, SEED_IMITATER) &&
+		std::ranges::find(hud.seedPool, SEED_IMITATER) != hud.seedPool.end() &&
+		std::ranges::any_of(hud.slots, [](const auto& slot) {
+			return slot.owner == RelayCoop::Role::P2 && slot.seed == 255;
+		});
+}
+
 int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y, bool extension)
 {
 	for (int i = 0; i < static_cast<int>(hud.seedPool.size()); ++i)
@@ -604,7 +613,7 @@ void DrawChoosingOverlay(
 		const bool available = std::ranges::find(hud.seedPool, seed) != hud.seedPool.end();
 		const auto* chosen = available ? ChoosingSlotForSeed(hud, static_cast<uint8_t>(seed)) : nullptr;
 		if (seed == SEED_IMITATER)
-			chooser.DrawImage(chosen ? IMAGE_IMITATERSEEDDISABLED : IMAGE_IMITATERSEED, r.mX, r.mY);
+			chooser.DrawImage(CanChooseImitater(hud) ? IMAGE_IMITATERSEED : IMAGE_IMITATERSEEDDISABLED, r.mX, r.mY);
 		else if (available)
 			DrawSeedPacket(&chooser, r.mX, r.mY, seed, SEED_NONE, 0, chosen ? 55 : 255, true, false);
 		else

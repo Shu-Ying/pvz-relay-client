@@ -130,9 +130,12 @@ void DrawRelaySlab(Graphics* g, const Rect& theRect, bool theHovered, bool thePr
 	g->DrawLine(x + 20, y + 67, x + w - 21, y + 67);
 }
 
-Rect RelayAugmentAvatarRect(int theWidth, int theSeat)
+Rect RelayAugmentAvatarRect(int theWidth, int theSeat, int theSelf)
 {
-	return Rect(theWidth / 2 - 132 + 68 * (theSeat - 1), 560, 60, 40);
+	// Reserve three teammate slots below the observer back button, skipping our own seat.
+	const int index = theSeat - 1 - (theSeat > theSelf ? 1 : 0);
+	const int right = theWidth - 28;
+	return Rect(right - 60 - (2 - index) * 68, 560, 60, 40);
 }
 }
 
@@ -243,6 +246,14 @@ Rect SeedChooserScreen::RelaySeedRect(SeedType theSeed)
 	return Rect(index % 8 * 53 + 22, index / 8 * 70 + 123, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT);
 }
 
+Rect SeedChooserScreen::ImitaterRect() const
+{
+	auto rect = RelaySeedRect(SEED_IMITATER);
+	if (mBoard->IsCoopHost())
+		rect.mX += CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets).coopX;
+	return rect;
+}
+
 SeedChooserScreen::SeedChooserScreen()
 {
 	mApp = (LawnApp*)gSexyAppBase;
@@ -346,7 +357,6 @@ SeedChooserScreen::SeedChooserScreen()
 	mImitaterButton->mOverImage = Sexy::IMAGE_IMITATERSEED;
 	mImitaterButton->mDownImage = Sexy::IMAGE_IMITATERSEED;
 	mImitaterButton->mDisabledImage = Sexy::IMAGE_IMITATERSEEDDISABLED;
-	mImitaterButton->Resize(464, 515, Sexy::IMAGE_IMITATERSEED->mWidth, Sexy::IMAGE_IMITATERSEED->mHeight);
 	mImitaterButton->mParentWidget = this;
 
 	if (mApp->IsRelayRoomMatch() || !mApp->CanShowAlmanac())
@@ -964,7 +974,7 @@ RelayCoop::Result SeedChooserScreen::ChooseCoopCard(SeedType theSeed, SeedType t
 		SeedNotAllowedToPick(theSeed))
 		return Result::InvalidTarget;
 	const auto effective = theSeed == SEED_IMITATER ? theImitater : theSeed;
-	if (!IsImitaterTarget(effective) ||
+	if (!ExtensionPlants::CanBeImitated(effective) ||
 		(theSeed == SEED_IMITATER && (!HasSeedForChooser(effective) || SeedNotAllowedToPick(effective))))
 		return Result::InvalidTarget;
 
@@ -1131,7 +1141,7 @@ void SeedChooserScreen::ReopenRelayLoadout()
 	{
 		auto& aPacket = aBank.mSeedPackets[i];
 		if (HasSeedForChooser(aPacket.mPacketType) && aPacket.mPacketType != mRelayLockedSeed &&
-			(aPacket.mPacketType != SEED_IMITATER || (IsImitaterTarget(aPacket.mImitaterType) &&
+			(aPacket.mPacketType != SEED_IMITATER || (ExtensionPlants::CanBeImitated(aPacket.mImitaterType) &&
 				HasSeedForChooser(aPacket.mImitaterType) && !SeedNotAllowedToPick(aPacket.mImitaterType))))
 		{
 			auto& aChosen = mChosenSeeds[aPacket.mPacketType];
@@ -1632,8 +1642,9 @@ void SeedChooserScreen::GetSeedPositionInChooser(int theIndex, int& x, int& y)
 	}
 	else if (theIndex == SEED_IMITATER)
 	{
-		x = 464 + (mBoard->IsCoopHost() ? CoopHudView::GetLayout(*mApp).coopX : 0);
-		y = mImitaterButton->mY;
+		const auto rect = ImitaterRect();
+		x = rect.mX;
+		y = rect.mY;
 	}
 	else
 	{
@@ -1906,7 +1917,7 @@ void SeedChooserScreen::DrawRelaySetupAvatars(Graphics* g)
 	{
 		if (aMember.seat == aRoom.self)
 			continue;
-		const Rect aFrame = RelayAugmentAvatarRect(mWidth, aMember.seat);
+		const Rect aFrame = RelayAugmentAvatarRect(mWidth, aMember.seat, aRoom.self);
 		g->SetColor(Color(29, 27, 31, 235));
 		g->FillRect(aFrame);
 		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aFrame.mX + 10, aFrame.mY + 3, 40, 36), aMember.avatar);
@@ -1941,7 +1952,7 @@ uint64_t SeedChooserScreen::RelaySetupMemberAt(int x, int y) const
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();
 	for (const auto& aMember : aRoom.members)
-		if (aMember.seat != aRoom.self && RelayAugmentAvatarRect(mWidth, aMember.seat).Contains(x, y))
+		if (aMember.seat != aRoom.self && RelayAugmentAvatarRect(mWidth, aMember.seat, aRoom.self).Contains(x, y))
 			return aMember.id;
 	return 0;
 }
@@ -2058,11 +2069,11 @@ void SeedChooserScreen::DrawEnemyHexLoadoutFade(Graphics* g)
 void SeedChooserScreen::UpdateTopHudLayout()
 {
 	const auto layout = CoopHudView::GetLayout(*mApp);
+	UpdateImitaterButton();
 	mMenuButton->mX = layout.RightAnchor(BOARD_WIDTH - 2) - mMenuButton->mWidth;
 	mMenuButton->mY = mBoard->GetTopHudMenuY(mMenuButton->mWidth) + mMenuSlideOffset;
 	if (mBoard->IsCoopHost())
 	{
-		mImitaterButton->mX = 464 + layout.coopX;
 		if (mRelayOpeningStage == RelayOpeningStage::Equip)
 			mStartButton->mX = CoopHudView::ChoosingReadyRect(layout).mX;
 	}
@@ -2080,6 +2091,8 @@ bool SeedChooserScreen::WantsWideMouse(int x, int y)
 	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y, mRelayWatchedMember))
 		return true;
 	const int globalX = x + mX;
+	if (!mImitaterButton->mBtnNoDraw && ImitaterRect().Contains(x, y))
+		return true;
 	if (globalX >= 0)
 		return false;
 	if (mBoard->IsCoopHost())
@@ -2921,21 +2934,20 @@ void SeedChooserScreen::ClickedSeedInBank(ChosenSeed& theChosenSeed)
 	mApp->PlaySample(Sexy::SOUND_TAP);
 }
 
-void SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
+bool SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
 {
 	if (mBoard->IsCoopHost())
 	{
-		const int owner = mBoard->CoopPartnerTakeover() && CoopFreeSlot(0) < 0 ? 1 : 0;
+		const int owner = mBoard->CoopPartnerTakeover() && ((mCoopReadyMask & 1) || CoopFreeSlot(0) < 0) ? 1 : 0;
 		if (ChooseCoopCard(theChosenSeed.mSeedType, theChosenSeed.mImitaterType, owner) != RelayCoop::Result::Applied)
 		{
-			if (theChosenSeed.mSeedType == SEED_IMITATER && theChosenSeed.mSeedState != SEED_IN_BANK)
-				theChosenSeed.mSeedState = SEED_PACKET_HIDDEN;
 			mApp->PlaySample(Sexy::SOUND_BUZZER);
+			return false;
 		}
-		return;
+		return true;
 	}
-	if (mSeedsInBank == mBoard->mSeedBank->mNumPackets)
-		return;
+	if (mSeedsInBank >= mBoard->mSeedBank->mNumPackets)
+		return false;
 
 	theChosenSeed.mTimeStartMotion = mSeedChooserAge;
 	theChosenSeed.mTimeEndMotion = mSeedChooserAge + 25;
@@ -2954,6 +2966,7 @@ void SeedChooserScreen::ClickedSeedInChooser(ChosenSeed& theChosenSeed)
 	mApp->PlaySample(Sexy::SOUND_TAP);
 	if (mSeedsInBank == mBoard->mSeedBank->mNumPackets)
 		EnableStartButton(true);
+	return true;
 }
 
 void SeedChooserScreen::ShowToolTip()
@@ -3120,6 +3133,8 @@ void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 
 void SeedChooserScreen::UpdateImitaterButton()
 {
+	const auto rect = ImitaterRect();
+	mImitaterButton->Resize(rect.mX, rect.mY, rect.mWidth, rect.mHeight);
 	if (!HasSeedForChooser(SEED_IMITATER))
 	{
 		mImitaterButton->mBtnNoDraw = true;
@@ -3128,7 +3143,12 @@ void SeedChooserScreen::UpdateImitaterButton()
 	else
 	{
 		mImitaterButton->mBtnNoDraw = false;
-		mImitaterButton->mDisabled = mChosenSeeds[SEED_IMITATER].mSeedState != SEED_PACKET_HIDDEN;
+		const bool full = mBoard->IsCoopHost()
+			? (CoopCanReady(0) || (mCoopReadyMask & 1)) &&
+				(!mBoard->CoopPartnerTakeover() || CoopCanReady(1) || (mCoopReadyMask & 2))
+			: mSeedsInBank >= mBoard->mSeedBank->mNumPackets;
+		mImitaterButton->mDisabled = full || mChosenSeeds[SEED_IMITATER].mSeedState != SEED_PACKET_HIDDEN ||
+			(mApp->IsRelayRoomMatch() && mRelayOpeningStage != RelayOpeningStage::Equip);
 	}
 }
 
@@ -3170,6 +3190,20 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 		}
 	}
 
+	UpdateImitaterButton();
+	if (mChooseState != CHOOSE_VIEW_LAWN && !mImitaterButton->mBtnNoDraw && ImitaterRect().Contains(x, y))
+	{
+		if (!mImitaterButton->mDisabled && !mApp->GetDialogCount())
+		{
+			mApp->PlaySample(SOUND_TAP);
+			auto* dialog = new ImitaterDialog(false, mExtensionPage);
+			mApp->AddDialog(dialog->mId, dialog);
+			mApp->CenterDialog(dialog, dialog->mWidth, dialog->mHeight);
+			mApp->mWidgetManager->SetFocus(dialog);
+		}
+		return;
+	}
+
 	if (mChooseState == CHOOSE_VIEW_LAWN)
 	{
 		CancelLawnView();
@@ -3191,18 +3225,6 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	else if (mStartButton->IsMouseOver() || mAlmanacButton->IsMouseOver() || mStoreButton->IsMouseOver())
 	{
 		mApp->PlaySample(Sexy::SOUND_TAP);
-	}
-	else if (mImitaterButton->IsMouseOver())
-	{
-		if (mSeedsInBank != mBoard->mSeedBank->mNumPackets && !mImitaterButton->mDisabled &&
-			!mApp->GetDialog(Dialogs::DIALOG_IMITATER))
-		{
-			mApp->PlaySample(Sexy::SOUND_TAP);
-			ImitaterDialog* aDialog = new ImitaterDialog(false, mExtensionPage);
-			mApp->AddDialog(aDialog->mId, aDialog);
-			aDialog->Resize((mWidth - aDialog->mWidth) / 2, (mHeight - aDialog->mHeight) / 2, aDialog->mWidth, aDialog->mHeight);
-			mApp->mWidgetManager->SetFocus(aDialog);
-		}
 	}
 	else
 	{

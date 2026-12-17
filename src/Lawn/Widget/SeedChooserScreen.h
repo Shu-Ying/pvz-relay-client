@@ -197,6 +197,7 @@ public:
 	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
 	RelayCoop::Result       ApplyCoopPerkVote(std::string_view thePayload);
 	RelayCoop::Result       ApplyCoopLoadoutInput(std::string_view thePayload);
+	Sexy::Rect              ImitaterRect() const;
 	static Sexy::Rect       RelaySeedRect(SeedType theSeed);
 	static Sexy::Rect       RelayDraftCardRect(int theWidth, int theCount, int theIndex);
 	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
@@ -251,7 +252,7 @@ public:
 	SeedType                FindSeedInBank(int theIndexInBank);
 	void         EnableStartButton(bool theEnabled);
 	void                    ClickedSeedInBank(ChosenSeed& theChosenSeed);
-	void                    ClickedSeedInChooser(ChosenSeed& theChosenSeed);
+	bool                    ClickedSeedInChooser(ChosenSeed& theChosenSeed);
 	void                    ShowToolTip();
 	void         RemoveToolTip();
 	void         CancelLawnView();

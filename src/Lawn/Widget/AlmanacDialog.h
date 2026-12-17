@@ -49,6 +49,7 @@ std::string GetAlmanacStarRewardText(LawnApp* theApp, SeedType theSeed, int theT
 class GameButton;
 class LawnStoneButton;
 class Reanimation;
+class AlmanacHexPage;
 class AlmanacDialog : public LawnDialog
 {
 private:
@@ -58,9 +59,17 @@ private:
 		ALMANAC_BUTTON_PLANT = 1,
 		ALMANAC_BUTTON_ZOMBIE = 2,
 		ALMANAC_BUTTON_INDEX = 3,
-		ALMANAC_BUTTON_STAR_EFFECTS = 4
+		ALMANAC_BUTTON_STAR_EFFECTS = 4,
+		ALMANAC_BUTTON_HEX = 5,
+		ALMANAC_BUTTON_RELATED_HEX = 6,
+		ALMANAC_BUTTON_RELATED_PLANT = 7,
+		ALMANAC_BUTTON_RETURN_PLANT = 8
 	};
 	std::unique_ptr<LawnStoneButton> mStarEffectsButton;
+	std::unique_ptr<LawnStoneButton> mRelatedHexButton;
+	std::unique_ptr<LawnStoneButton> mRelatedPlantButton;
+	std::unique_ptr<LawnStoneButton> mReturnToPlantButton;
+	std::unique_ptr<AlmanacHexPage> mHexPage;
 	std::vector<SeedType> mGridSeeds;
 	int mPlantScroll = 0;
 	int mMaxPlantScroll = 0;
@@ -77,6 +86,9 @@ private:
 	bool mTitlePressed = false;
 	void CheckTitleHold();
 	void UpdateStarEffectsButton();
+	void UpdateHexNavigationButtons();
+	void OpenHexPage();
+	void OpenHexPageForPlant(SeedType theSeed);
 	void ShowStarEffects();
 
 public:
@@ -85,6 +97,7 @@ public:
 	std::unique_ptr<GameButton>	mIndexButton;
 	std::unique_ptr<GameButton>	mPlantButton;
 	std::unique_ptr<GameButton>	mZombieButton;
+	std::unique_ptr<GameButton>	mHexButton;
 	AlmanacPage					mOpenPage;
 	Reanimation*				mReanim[4];
 	SeedType					mSelectedSeed;

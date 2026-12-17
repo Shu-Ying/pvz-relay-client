@@ -60,6 +60,7 @@ Sexy::Rect ToolRect(const CoopHudLayout::TopHudLayout& layout, int owner);
 Sexy::Rect MenuRect(const LawnApp& app);
 void DrawProgress(LawnApp& app, Sexy::Graphics* g, const RelayCoop::DualHudState::Progress& progress);
 Sexy::Rect ChoosingReadyRect(const CoopHudLayout::TopHudLayout& layout);
+bool CanChooseImitater(const RelayCoop::DualHudState& hud);
 const RelayCoop::SlotState* ChoosingSlotForSeed(const RelayCoop::DualHudState& hud, uint8_t seed);
 const RelayCoop::SlotState* HitTestChoosingP2Bank(const CoopHudLayout::TopHudLayout& layout, const RelayCoop::DualHudState& hud, int x, int y);
 

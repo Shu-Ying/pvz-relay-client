@@ -24,10 +24,13 @@
 
 #include "LawnDialog.h"
 #include <memory>
+#include <vector>
 
 class ToolTipWidget;
 class ImitaterDialog : public LawnDialog
 {
+	std::vector<SeedType>   mPageSeeds;
+	void                    RebuildPage();
 	bool                    mCoopGuest = false;
 	bool                    mHasExtensionPage = false;
 	bool                    mExtensionPage = false;

@@ -1160,7 +1160,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			}
 			else if (!chosen && seed == SEED_IMITATER)
 			{
-				if (!(hud->readyMask & 2) && !mApp->GetDialog(Dialogs::DIALOG_IMITATER))
+				if (CoopHudView::CanChooseImitater(*hud) && !mApp->GetDialog(Dialogs::DIALOG_IMITATER))
 				{
 					mApp->PlaySample(Sexy::SOUND_TAP);
 					auto* aDialog = new ImitaterDialog(true, mExtensionPage);
@@ -1439,12 +1439,12 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 bool CoopStageWidget::SendCoopImitaterChoice(SeedType theImitaterType)
 {
 	if (!mApp || !mApp->mRelay || mApp->IsLeavingRelayRoom() ||
-		!IsImitaterTarget(theImitaterType) || (theImitaterType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theImitaterType)))
+		!ExtensionPlants::CanBeImitated(theImitaterType) || (theImitaterType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theImitaterType)))
 		return false;
 	auto& relay = *mApp->mRelay;
 	const auto& hud = relay.CoopHud();
 	if (relay.CoopPhase() != RelayCoop::Phase::Choosing || !hud || !hud->loadoutRevision ||
-		(hud->readyMask & 2) || CoopHudView::ChoosingSlotForSeed(*hud, SEED_IMITATER) != nullptr ||
+		!CoopHudView::CanChooseImitater(*hud) ||
 		std::ranges::find(hud->seedPool, static_cast<uint8_t>(theImitaterType)) == hud->seedPool.end())
 		return false;
 

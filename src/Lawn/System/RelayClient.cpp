@@ -5056,7 +5056,7 @@ void RelayClient::PollRoom(Board* board)
 		{
 			const bool raw = state.supportsRawBossInterrupt;
 			const int total = raw ? state.interruptRawMilli :
-				static_cast<int>(state.interruptRawMilli / 1000.0 * BossActionRules::BuildupMultiplier());
+				static_cast<int>(state.interruptRawMilli / 1000.0 * BossActionRules::InterruptBuildupMultiplier());
 			if (total > 0 && !state.Queue(state.BattleLine(std::format("{} {} {}",
 				raw ? "BOSS_RAW" : "BOSS_INT", state.interruptAction, total)), now))
 				return;

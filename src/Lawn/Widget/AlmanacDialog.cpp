@@ -30,6 +30,8 @@
 #include "../SeedPacket.h"
 #include "../../LawnApp.h"
 #include "AlmanacDialog.h"
+#include "AlmanacHexPage.h"
+#include "../System/BattleHud.h"
 #include "../../Resources.h"
 #include "../System/Music.h"
 #include "../../GameConstants.h"
@@ -47,6 +49,8 @@ namespace
 	const Rect PlantGrid(26, 92, PlantColumns * 52, (PlantRows - 1) * PlantPitch + SEED_PACKET_HEIGHT);
 	const Rect ImitaterCard(20, 23, 34, 46);
 	const Rect PlantPageTitle(64, 14, BOARD_WIDTH - 128, 52);
+	constexpr int IndexCardsShiftY = 22;
+	const Rect IndexHexBanner(24, 424, 752, 86);
 	constexpr uint64_t MaxStarsHoldMs = 10000;
 
 	void DrawAlmanacStar(Graphics* g, int x, int y, bool theReached)
@@ -556,21 +560,39 @@ AlmanacDialog::AlmanacDialog(LawnApp* theApp) : LawnDialog(theApp, DIALOG_ALMANA
 	mPlantButton->SetFont(Sexy::FONT_DWARVENTODCRAFT18YELLOW);
 	mPlantButton->SetLabelColor(Color::White);
 	mPlantButton->SetLabelHiliteColor(Color::White);
-	mPlantButton->Resize(130, 345, 156, 42);
+	mPlantButton->Resize(130, 345 - IndexCardsShiftY, 156, 42);
 	mPlantButton->mTextOffsetY = -1;
 	mPlantButton->mParentWidget = this;
 
 	mZombieButton = std::make_unique<GameButton>(AlmanacDialog::ALMANAC_BUTTON_ZOMBIE);
 	mZombieButton->SetLabel("[VIEW_ZOMBIES]");
-	mZombieButton->Resize(487, 345, 210, 48);
+	mZombieButton->Resize(487, 345 - IndexCardsShiftY, 210, 48);
 	mZombieButton->mDrawStoneButton = true;
 	mZombieButton->mParentWidget = this;
 
-	mStarEffectsButton = MakeButton(ALMANAC_BUTTON_STAR_EFFECTS, this, mApp->GetString("ALMANAC_STAR_EFFECTS", "Star Effects"));
-	const int aButtonWidth = GetStoneButtonWidth(150, mStarEffectsButton->mLabel);
+	mHexButton = std::make_unique<GameButton>(AlmanacDialog::ALMANAC_BUTTON_HEX);
+	mHexButton->SetLabel(mApp->GetString("ALMANAC_HEX_VIEW_BUTTON", "View Hexes"));
+	const int aHexBtnWidth = GetStoneButtonWidth(156, mHexButton->mLabel);
 	const int aButtonHeight = Sexy::IMAGE_BUTTON_LEFT->mHeight;
-	mStarEffectsButton->Resize(mCloseButton->mX - aButtonWidth - 12, BOARD_HEIGHT - aButtonHeight - 2,
-		aButtonWidth, aButtonHeight);
+	mHexButton->Resize(IndexHexBanner.mX + IndexHexBanner.mWidth - aHexBtnWidth - 22,
+		IndexHexBanner.mY + (IndexHexBanner.mHeight - aButtonHeight) / 2,
+		aHexBtnWidth, aButtonHeight);
+	mHexButton->mDrawStoneButton = true;
+	mHexButton->mParentWidget = this;
+
+	mStarEffectsButton = MakeButton(ALMANAC_BUTTON_STAR_EFFECTS, this, mApp->GetString("ALMANAC_STAR_EFFECTS", "Star Effects"));
+	mRelatedHexButton = MakeButton(ALMANAC_BUTTON_RELATED_HEX, this, mApp->GetString("ALMANAC_HEX_RELATED_BUTTON", "Related Hexes"));
+	constexpr int aRelatedHexWidth = 108;
+	constexpr int aStarEffectsWidth = 100;
+	constexpr int aPlantBtnGap = 8;
+	const int aRelatedHexX = mCloseButton->mX - aRelatedHexWidth - 10;
+	const int aStarEffectsX = aRelatedHexX - aPlantBtnGap - aStarEffectsWidth;
+	mRelatedHexButton->Resize(aRelatedHexX, BOARD_HEIGHT - aButtonHeight - 2, aRelatedHexWidth, aButtonHeight);
+	mStarEffectsButton->Resize(aStarEffectsX, BOARD_HEIGHT - aButtonHeight - 2, aStarEffectsWidth, aButtonHeight);
+
+	mRelatedPlantButton = MakeButton(ALMANAC_BUTTON_RELATED_PLANT, this, mApp->GetString("ALMANAC_HEX_RELATED_PLANT_BUTTON", "Related Plant"));
+	mReturnToPlantButton = MakeButton(ALMANAC_BUTTON_RETURN_PLANT, this, mApp->GetString("ALMANAC_HEX_RETURN_PLANT_BUTTON", "Back to Plant"));
+	mHexPage = std::make_unique<AlmanacHexPage>(theApp);
 
 #if !defined(__ANDROID__) && !defined(__IPHONEOS__)
 	for (const KeyCode aKey : {KEYCODE_UP, KEYCODE_DOWN, KEYCODE_UP, KEYCODE_DOWN,
@@ -615,11 +637,17 @@ void AlmanacDialog::AddedToManager(WidgetManager* theWidgetManager)
 {
 	LawnDialog::AddedToManager(theWidgetManager);
 	AddWidget(mStarEffectsButton.get());
+	AddWidget(mRelatedHexButton.get());
+	AddWidget(mRelatedPlantButton.get());
+	AddWidget(mReturnToPlantButton.get());
 }
 
 void AlmanacDialog::RemovedFromManager(WidgetManager* theWidgetManager)
 {
 	RemoveWidget(mStarEffectsButton.get());
+	RemoveWidget(mRelatedHexButton.get());
+	RemoveWidget(mRelatedPlantButton.get());
+	RemoveWidget(mReturnToPlantButton.get());
 	LawnDialog::RemovedFromManager(theWidgetManager);
 	ClearPlantsAndZombies();
 }
@@ -705,7 +733,7 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 		mPlant->mIsOnBoard = false;
 		mPlant->PlantInitialize(0, 0, SeedType::SEED_SUNFLOWER, SeedType::SEED_NONE);
 		mPlant->mX = ALMANAC_INDEXPLANT_POSITION_X;
-		mPlant->mY = ALMANAC_INDEXPLANT_POSITION_Y;
+		mPlant->mY = ALMANAC_INDEXPLANT_POSITION_Y - IndexCardsShiftY;
 
 		if (!mApp->CanAddReanimations(2))
 			return;
@@ -713,11 +741,12 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 		mZombie->mBoard = nullptr;
 		mZombie->ZombieInitialize(0, ZombieType::ZOMBIE_NORMAL, false, nullptr, Zombie::ZOMBIE_WAVE_UI);
 		mZombie->mPosX = ALMANAC_INDEXZOMBIE_POSITION_X;
-		mZombie->mPosY = ALMANAC_INDEXZOMBIE_POSITION_Y;
+		mZombie->mPosY = ALMANAC_INDEXZOMBIE_POSITION_Y - IndexCardsShiftY;
 
 		mIndexButton->mBtnNoDraw = true;
 		mPlantButton->mBtnNoDraw = false;
 		mZombieButton->mBtnNoDraw = false;
+		mHexButton->mBtnNoDraw = false;
 	}
 	else
 	{
@@ -725,18 +754,81 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 			SetupPlant();
 		else if (mOpenPage == AlmanacPage::ALMANAC_PAGE_ZOMBIES)
 			SetupZombie();
-		else return;
+		else if (mOpenPage != AlmanacPage::ALMANAC_PAGE_HEX)
+			return;
 
 		mIndexButton->mBtnNoDraw = false;
 		mPlantButton->mBtnNoDraw = true;
 		mZombieButton->mBtnNoDraw = true;
+		mHexButton->mBtnNoDraw = true;
 	}
 	UpdateStarEffectsButton();
+	UpdateHexNavigationButtons();
 }
 
 void AlmanacDialog::UpdateStarEffectsButton()
 {
 	mStarEffectsButton->SetVisible(mOpenPage == ALMANAC_PAGE_PLANTS && FindPlantStarLine(mSelectedSeed));
+	const bool aOnPlants = (mOpenPage == ALMANAC_PAGE_PLANTS);
+	mRelatedHexButton->SetVisible(aOnPlants);
+	if (aOnPlants)
+		mRelatedHexButton->SetDisabled(!AlmanacHexPage::HasPlantRelatedPerks(mSelectedSeed));
+}
+
+void AlmanacDialog::UpdateHexNavigationButtons()
+{
+	const bool aOnHex = (mOpenPage == ALMANAC_PAGE_HEX && mHexPage);
+	const bool aShowReturn = aOnHex && mHexPage->ReturnToPlantSeed().has_value();
+	const bool aShowRelatedPlant = aOnHex && mHexPage->SelectedExclusivePlant().has_value();
+
+	mReturnToPlantButton->SetVisible(aShowReturn);
+	mRelatedPlantButton->SetVisible(aShowRelatedPlant);
+	if (!aOnHex)
+		return;
+
+	const int aBtnH = Sexy::IMAGE_BUTTON_LEFT->mHeight;
+	const int aBtnY = BOARD_HEIGHT - aBtnH - 2; // matches Star Effects baseline
+	// Align with the right wood detail card (x=466..782, center=624) while staying >=12px clear of Close X (x=676)
+	constexpr int aRightSlotLeft = 466;
+	const int aRightSlotRight = mCloseButton->mX - 12; // 664
+	const int aRightSlotWidth = aRightSlotRight - aRightSlotLeft; // 198
+	constexpr int aRightCardCenter = 624;
+	constexpr int aGap = 8;
+
+	if (aShowReturn && aShowRelatedPlant)
+	{
+		const int aEachW = (aRightSlotWidth - aGap) / 2; // 95
+		mReturnToPlantButton->Resize(aRightSlotLeft, aBtnY, aEachW, aBtnH);
+		mRelatedPlantButton->Resize(aRightSlotLeft + aEachW + aGap, aBtnY, aEachW, aBtnH);
+	}
+	else if (aShowReturn)
+	{
+		const int aReturnW = std::min(aRightSlotWidth, GetStoneButtonWidth(120, mReturnToPlantButton->mLabel));
+		const int aX = std::clamp(aRightCardCenter - aReturnW / 2, aRightSlotLeft, aRightSlotRight - aReturnW);
+		mReturnToPlantButton->Resize(aX, aBtnY, aReturnW, aBtnH);
+	}
+	else if (aShowRelatedPlant)
+	{
+		const int aPlantW = std::min(aRightSlotWidth, GetStoneButtonWidth(120, mRelatedPlantButton->mLabel));
+		const int aX = std::clamp(aRightCardCenter - aPlantW / 2, aRightSlotLeft, aRightSlotRight - aPlantW);
+		mRelatedPlantButton->Resize(aX, aBtnY, aPlantW, aBtnH);
+	}
+}
+
+void AlmanacDialog::OpenHexPage()
+{
+	if (mHexPage)
+		mHexPage->OpenDefault();
+	SetPage(ALMANAC_PAGE_HEX);
+}
+
+void AlmanacDialog::OpenHexPageForPlant(SeedType theSeed)
+{
+	if (!AlmanacHexPage::HasPlantRelatedPerks(theSeed))
+		return;
+	if (mHexPage)
+		mHexPage->OpenForPlant(theSeed);
+	SetPage(ALMANAC_PAGE_HEX);
 }
 
 void AlmanacDialog::ShowStarEffects()
@@ -787,7 +879,7 @@ void AlmanacDialog::ShowPlant(SeedType theSeedType)
 
 void AlmanacDialog::ShowZombie(ZombieType theZombieType)
 {
-	mSelectedZombie = theZombieType;
+	mSelectedZombie = ZombieIsShown(theZombieType) ? theZombieType : ZombieType::ZOMBIE_NORMAL;
 	SetPage(ALMANAC_PAGE_ZOMBIES);
 }
 
@@ -807,6 +899,7 @@ void AlmanacDialog::Update()
 	mIndexButton->Update();
 	mPlantButton->Update();
 	mZombieButton->Update();
+	mHexButton->Update();
 	if (mPlant) mPlant->Update();
 	if (mZombie) mZombie->Update();
 	for (const std::unique_ptr<Zombie>& aZombie : mZombiePerfTest)
@@ -819,9 +912,15 @@ void AlmanacDialog::Update()
 
 	int aMouseX = mApp->mWidgetManager->mLastMouseX;
 	int aMouseY = mApp->mWidgetManager->mLastMouseY;
+	const bool aHexHover = (mOpenPage == ALMANAC_PAGE_HEX && mHexPage && mHexPage->IsMouseOverInteractive(aMouseX, aMouseY)) ||
+		(mOpenPage == ALMANAC_PAGE_INDEX && IndexHexBanner.Contains(aMouseX, aMouseY));
 	if (SeedHitTest(aMouseX, aMouseY) != SeedType::SEED_NONE || ZombieHitTest(aMouseX, aMouseY) != ZombieType::ZOMBIE_INVALID ||
 		mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver() || mPlantButton->IsMouseOver() || mZombieButton->IsMouseOver() ||
-		(mStarEffectsButton->mVisible && mStarEffectsButton->mIsOver))
+		mHexButton->IsMouseOver() || aHexHover ||
+		(mStarEffectsButton->mVisible && mStarEffectsButton->mIsOver) ||
+		(mRelatedHexButton->mVisible && !mRelatedHexButton->mDisabled && mRelatedHexButton->mIsOver) ||
+		(mRelatedPlantButton->mVisible && mRelatedPlantButton->mIsOver) ||
+		(mReturnToPlantButton->mVisible && mReturnToPlantButton->mIsOver))
 	{
 		mApp->SetCursor(CURSOR_HAND);
 	}
@@ -841,7 +940,14 @@ ZombieType AlmanacDialog::GetZombieType(int theIndex)
 
 void AlmanacDialog::DrawIndex(Graphics* g)
 {
-	g->DrawImage(Sexy::IMAGE_ALMANAC_INDEXBACK, 0, 0);
+	// Shift the original Plant / Zombie frames slightly upward by IndexCardsShiftY (22px)
+	// to make room for the full-width Hex Almanac stone banner card below them.
+	g->DrawImage(Sexy::IMAGE_ALMANAC_INDEXBACK, Rect(0, 0, BOARD_WIDTH, 144), Rect(0, 0, BOARD_WIDTH, 144));
+	g->DrawImage(Sexy::IMAGE_ALMANAC_INDEXBACK, Rect(0, 144, BOARD_WIDTH, 260), Rect(0, 144 + IndexCardsShiftY, BOARD_WIDTH, 260));
+	g->DrawImage(Sexy::IMAGE_ALMANAC_INDEXBACK, Rect(0, 404, BOARD_WIDTH, IndexCardsShiftY), Rect(0, 440, BOARD_WIDTH, IndexCardsShiftY));
+	g->DrawImage(Sexy::IMAGE_ALMANAC_INDEXBACK, Rect(0, 404 + IndexCardsShiftY, BOARD_WIDTH, BOARD_HEIGHT - (404 + IndexCardsShiftY)),
+		Rect(0, 404 + IndexCardsShiftY, BOARD_WIDTH, BOARD_HEIGHT - (404 + IndexCardsShiftY)));
+
 	PvzpDrawString(g, "[SUBURBAN_ALMANAC_INDEX]", BOARD_WIDTH / 2, 60, Sexy::FONT_HOUSEOFTERROR28, Color(220, 220, 220), DrawStringJustification::DS_ALIGN_CENTER);
 
 	if (mPlant)
@@ -856,6 +962,38 @@ void AlmanacDialog::DrawIndex(Graphics* g)
 		mZombie->BeginDraw(&aZombieGraphics);
 		mZombie->Draw(&aZombieGraphics);
 	}
+
+	// Full-width tactile warm stone banner card for Hex Almanac (harmonized with wood & stone frames above)
+	const int aMouseX = mApp->mWidgetManager->mLastMouseX;
+	const int aMouseY = mApp->mWidgetManager->mLastMouseY;
+	const bool aBannerHover = IndexHexBanner.Contains(aMouseX, aMouseY);
+	BattleHud::DrawBeveledRect(g, IndexHexBanner.mX, IndexHexBanner.mY, IndexHexBanner.mWidth, IndexHexBanner.mHeight, 4,
+		aBannerHover ? Color(0x88, 0x7E, 0x72) : Color(0x7A, 0x72, 0x68));
+	g->SetColor(Color(0xB6, 0xAE, 0xA2));
+	g->FillRect(IndexHexBanner.mX + 4, IndexHexBanner.mY + 1, IndexHexBanner.mWidth - 8, 2);
+	g->SetColor(Color(0x4A, 0x43, 0x3B));
+	g->FillRect(IndexHexBanner.mX + 4, IndexHexBanner.mY + IndexHexBanner.mHeight - 3, IndexHexBanner.mWidth - 8, 2);
+	BattleHud::DrawBeveledOutline(g, IndexHexBanner.mX, IndexHexBanner.mY, IndexHexBanner.mWidth, IndexHexBanner.mHeight, 4,
+		aBannerHover ? Color(0xFC, 0xE7, 0x9C) : Color(0x3B, 0x34, 0x2D));
+	BattleHud::DrawBeveledOutline(g, IndexHexBanner.mX + 3, IndexHexBanner.mY + 3, IndexHexBanner.mWidth - 6, IndexHexBanner.mHeight - 6, 3,
+		Color(0x5A, 0x52, 0x48));
+
+	// Decorative left 6px tri-tier color strip (silver / gold / prismatic)
+	const int aStripH = IndexHexBanner.mHeight - 16;
+	const int aSeg = aStripH / 3;
+	g->SetColor(Color(0xCF, 0xD8, 0xE3));
+	g->FillRect(IndexHexBanner.mX + 12, IndexHexBanner.mY + 8, 6, aSeg);
+	g->SetColor(Color(0xFF, 0xD4, 0x5C));
+	g->FillRect(IndexHexBanner.mX + 12, IndexHexBanner.mY + 8 + aSeg, 6, aSeg);
+	g->SetColor(Color(0xE4, 0x56, 0xC2));
+	g->FillRect(IndexHexBanner.mX + 12, IndexHexBanner.mY + 8 + 2 * aSeg, 6, aStripH - 2 * aSeg);
+
+	const int aTextCenterX = IndexHexBanner.mX + (IndexHexBanner.mWidth - mHexButton->mWidth - 28) / 2;
+	const std::string aHexTitle = mApp->GetString("ALMANAC_HEX_INDEX_TITLE", "Hex Almanac");
+	PvzpDrawString(g, aHexTitle, aTextCenterX + 1, IndexHexBanner.mY + 39, Sexy::FONT_HOUSEOFTERROR20, Color(0x2E, 0x1A, 0x08), DS_ALIGN_CENTER);
+	PvzpDrawString(g, aHexTitle, aTextCenterX, IndexHexBanner.mY + 38, Sexy::FONT_HOUSEOFTERROR20, Color(0xFC, 0xE7, 0x9C), DS_ALIGN_CENTER);
+	PvzpDrawString(g, mApp->GetString("ALMANAC_HEX_INDEX_SUBTITLE", "Player Hexes · Enemy Hexes · Stage Variants"),
+		aTextCenterX, IndexHexBanner.mY + 66, Sexy::FONT_BRIANNETOD16, Color(0xF2, 0xEA, 0xD8), DS_ALIGN_CENTER);
 }
 
 void AlmanacDialog::DrawPlants(Graphics* g)
@@ -1169,16 +1307,8 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 	{
 		if (TestBit(aFormat.mFormatFlags, PvzpStringFormatFlag::PVZP_FORMAT_HIDE_UNTIL_MAGNETSHROOM))
 		{
-			if (mApp->HasSeedType(SeedType::SEED_MAGNETSHROOM))
-			{
-				aFormat.mNewColor.mAlpha = 255;
-				aFormat.mLineSpacingOffset = 0;
-			}
-			else
-			{
-				aFormat.mNewColor.mAlpha = 0;
-				aFormat.mLineSpacingOffset = -17;
-			}
+			aFormat.mNewColor.mAlpha = 255;
+			aFormat.mLineSpacingOffset = 0;
 		}
 	}
 	// todo: fix stuff that have another formatter after them, ex: "{KEYWORD}Weakness:{STAT} fume-shroom{METAL} and magnet-shroom{KEYWORD}" (magnet-shroom will show with the {KEYWORD} colors)
@@ -1193,6 +1323,10 @@ void AlmanacDialog::Draw(Graphics* g)
 	case AlmanacPage::ALMANAC_PAGE_INDEX:	DrawIndex(g);	break;
 	case AlmanacPage::ALMANAC_PAGE_PLANTS:	DrawPlants(g);	break;
 	case AlmanacPage::ALMANAC_PAGE_ZOMBIES:	DrawZombies(g);	break;
+	case AlmanacPage::ALMANAC_PAGE_HEX:
+		if (mHexPage)
+			mHexPage->Draw(g, mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY);
+		break;
 	}
 
 	for (const std::unique_ptr<Zombie>& aZombie : mZombiePerfTest)
@@ -1208,6 +1342,7 @@ void AlmanacDialog::Draw(Graphics* g)
 	mIndexButton->Draw(g);
 	mPlantButton->Draw(g);
 	mZombieButton->Draw(g);
+	mHexButton->Draw(g);
 }
 
 void AlmanacDialog::GetSeedPosition(SeedType theSeedType, int& x, int& y)
@@ -1240,62 +1375,22 @@ SeedType AlmanacDialog::SeedHitTest(int x, int y)
 	return slot < static_cast<int>(mGridSeeds.size()) ? mGridSeeds[slot] : SEED_NONE;
 }
 
-bool AlmanacDialog::ZombieHasSilhouette(ZombieType theZombieType)
+bool AlmanacDialog::ZombieHasSilhouette([[maybe_unused]] ZombieType theZombieType)
 {
-	// only the Yeti can be a silhouette, and not once it can spawn
-	if (theZombieType != ZombieType::ZOMBIE_YETI || mApp->CanSpawnYetis())
-		return false;
-
-	// the silhouette shows once adventure is finished or the Yeti's debut level is passed
-	return mApp->HasFinishedAdventure() || mApp->mPlayerInfo->GetLevel() > GetZombieDefinition(ZombieType::ZOMBIE_YETI).mStartingLevel;
+	// All standard Almanac zombies are directly visible without silhouette gating.
+	return false;
 }
 
 bool AlmanacDialog::ZombieIsShown(ZombieType theZombieType)
 {
-	// trial mode only shows zombies up to the Snorkel Zombie
-	if (mApp->IsTrialStageLocked() && theZombieType > ZombieType::ZOMBIE_SNORKEL)
-		return false;
-
-	// the Yeti is shown once it can spawn, or earlier as a silhouette
-	if (theZombieType == ZombieType::ZOMBIE_YETI)
-		return mApp->CanSpawnYetis() || ZombieHasSilhouette(ZombieType::ZOMBIE_YETI);
-
-	// zombies encountered in adventure mode
-	if (theZombieType <= ZombieType::ZOMBIE_BOSS)
-	{
-		// once adventure is finished, every zombie is shown
-		if (mApp->HasFinishedAdventure())
-			return true;
-
-		int aLevel = mApp->mPlayerInfo->GetLevel();
-		int aStart = GetZombieDefinition(theZombieType).mStartingLevel;
-		// must have reached the zombie's debut level; spawn-only zombies also require passing it or defeating the zombie once
-		return aStart <= aLevel && (aStart != aLevel || !Board::IsZombieTypeSpawnedOnly(theZombieType) || gZombieDefeated[theZombieType]);
-	}
-
-	return false;
+	// Unlock all 26 standard Almanac zombies (ZOMBIE_NORMAL .. ZOMBIE_BOSS) at the display layer
+	// without exposing internal/derived zombie enums outside the Almanac grid.
+	return theZombieType >= ZombieType::ZOMBIE_NORMAL && theZombieType <= ZombieType::ZOMBIE_BOSS;
 }
 
 bool AlmanacDialog::ZombieHasDescription(ZombieType theZombieType)
 {
-	int aLevel = mApp->mPlayerInfo->GetLevel();
-	int aStart = GetZombieDefinition(theZombieType).mStartingLevel;
-
-	if (theZombieType == ZombieType::ZOMBIE_YETI)
-	{
-		// no description until the Yeti can spawn
-		if (!mApp->CanSpawnYetis())
-			return false;
-		// from the third playthrough on, the description always shows
-		if (mApp->mPlayerInfo->mFinishedAdventure >= 2)
-			return true;
-	}
-	// other zombies always show their description once adventure is finished
-	else if (mApp->HasFinishedAdventure())
-		return true;
-
-	// otherwise require reaching the zombie's debut level, plus passing it or defeating the zombie
-	return aStart <= aLevel && (aStart != aLevel || gZombieDefeated[theZombieType]);
+	return ZombieIsShown(theZombieType);
 }
 
 void AlmanacDialog::GetZombiePosition(ZombieType theZombieType, int& x, int& y)
@@ -1332,6 +1427,11 @@ void AlmanacDialog::MouseWheel(int delta)
 {
 	if (mOpenPage == ALMANAC_PAGE_PLANTS && !mDragStartY)
 		SetPlantScroll(mPlantScroll - delta * PlantPitch);
+	else if (mOpenPage == ALMANAC_PAGE_HEX && mHexPage)
+	{
+		if (mHexPage->MouseWheel(mApp->mWidgetManager->mLastMouseX, mApp->mWidgetManager->mLastMouseY, delta))
+			MarkDirty();
+	}
 }
 
 void AlmanacDialog::SelectPlant(SeedType seed)
@@ -1343,8 +1443,17 @@ void AlmanacDialog::SelectPlant(SeedType seed)
 	mApp->PlaySample(Sexy::SOUND_TAP);
 }
 
-void AlmanacDialog::MouseUp(int x, int y, [[maybe_unused]] int theClickCount)
+void AlmanacDialog::MouseUp(int x, int y, int theClickCount)
 {
+	if (mOpenPage == ALMANAC_PAGE_HEX && mHexPage)
+	{
+		if (mHexPage->MouseUp(x, y, theClickCount))
+		{
+			UpdateHexNavigationButtons();
+			MarkDirty();
+			return;
+		}
+	}
 	if (mDragStartY)
 	{
 		MouseDrag(x, y);
@@ -1364,12 +1473,21 @@ void AlmanacDialog::MouseUp(int x, int y, [[maybe_unused]] int theClickCount)
 
 	if (mPlantButton->IsMouseOver())		SetPage(ALMANAC_PAGE_PLANTS);
 	else if (mZombieButton->IsMouseOver())	SetPage(ALMANAC_PAGE_ZOMBIES);
+	else if (mHexButton->IsMouseOver() || (mOpenPage == ALMANAC_PAGE_INDEX && IndexHexBanner.Contains(x, y)))
+		OpenHexPage();
 	else if (mCloseButton->IsMouseOver())	mApp->KillAlmanacDialog();
 	else if (mIndexButton->IsMouseOver())	SetPage(ALMANAC_PAGE_INDEX);
 }
 
-void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
+void AlmanacDialog::MouseDown(int x, int y, int theClickCount)
 {
+	if (theClickCount < 0 && mOpenPage == ALMANAC_PAGE_HEX)
+	{
+		mApp->PlaySample(Sexy::SOUND_TAP);
+		SetPage(ALMANAC_PAGE_INDEX);
+		return;
+	}
+
 #if defined(__ANDROID__)
 	if ((theClickCount == 1 || theClickCount == 2) && mOpenPage == ALMANAC_PAGE_PLANTS && PlantPageTitle.Contains(x, y))
 	{
@@ -1381,8 +1499,19 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 
 	if (mPlantButton->IsMouseOver() || mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver())
 		mApp->PlaySample(Sexy::SOUND_TAP);
-	if (mZombieButton->IsMouseOver())
+	if (mZombieButton->IsMouseOver() || mHexButton->IsMouseOver() ||
+		(mOpenPage == ALMANAC_PAGE_INDEX && IndexHexBanner.Contains(x, y)))
 		mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
+
+	if (mOpenPage == ALMANAC_PAGE_HEX && mHexPage)
+	{
+		if (mHexPage->MouseDown(x, y, theClickCount))
+		{
+			UpdateHexNavigationButtons();
+			MarkDirty();
+			return;
+		}
+	}
 
 	if (mOpenPage == ALMANAC_PAGE_PLANTS && mMaxPlantScroll > 0 && PlantGrid.Contains(x, y))
 	{
@@ -1404,6 +1533,11 @@ void AlmanacDialog::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 
 void AlmanacDialog::MouseDrag(int x, int y)
 {
+	if (mOpenPage == ALMANAC_PAGE_HEX && mHexPage && mHexPage->MouseDrag(x, y))
+	{
+		MarkDirty();
+		return;
+	}
 	if (mDragStartY)
 	{
 		const int delta = *mDragStartY - y;
@@ -1424,6 +1558,8 @@ void AlmanacDialog::LostFocus()
 {
 	mDragStartY.reset();
 	mTitlePressStart.reset();
+	if (mHexPage)
+		mHexPage->LostFocus();
 	LawnDialog::LostFocus();
 }
 
@@ -1459,6 +1595,24 @@ void AlmanacDialog::ButtonDepress(int theId)
 {
 	if (theId == ALMANAC_BUTTON_STAR_EFFECTS)
 		ShowStarEffects();
+	else if (theId == ALMANAC_BUTTON_RELATED_HEX)
+		OpenHexPageForPlant(mSelectedSeed);
+	else if (theId == ALMANAC_BUTTON_RELATED_PLANT)
+	{
+		if (mHexPage)
+		{
+			if (const auto aSeed = mHexPage->SelectedExclusivePlant())
+				ShowPlant(*aSeed);
+		}
+	}
+	else if (theId == ALMANAC_BUTTON_RETURN_PLANT)
+	{
+		if (mHexPage)
+		{
+			if (const auto aSeed = mHexPage->ReturnToPlantSeed())
+				ShowPlant(*aSeed);
+		}
+	}
 	else
 		LawnDialog::ButtonDepress(theId);
 }

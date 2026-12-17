@@ -47,6 +47,21 @@ constexpr int Index(int seed)
 	return -1;
 }
 
+constexpr bool CanBeImitated(SeedType seed)
+{
+	// Upgrades are legal targets. Placement rules still apply to the copied seed.
+	return IsImitaterTarget(seed) && (seed < SEED_IMITATER || Index(seed) >= 0);
+}
+
+static_assert(CanBeImitated(SEED_PEASHOOTER) && CanBeImitated(SEED_GATLINGPEA));
+static_assert(!CanBeImitated(SEED_IMITATER) && !CanBeImitated(SEED_NONE));
+static_assert(!CanBeImitated(static_cast<SeedType>(49)));
+static_assert([] {
+	for (const auto& unit : Units)
+		if (!CanBeImitated(unit.seed)) return false;
+	return true;
+}());
+
 // ID order is part of the room protocol, independent of the chooser layout.
 inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER };
 static_assert(std::size(WireSeeds) == std::size(Units));

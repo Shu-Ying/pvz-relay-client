@@ -24,9 +24,18 @@ inline int CeilProduct(double value)
 	return static_cast<int>(std::ceil(value - value * (4 * std::numeric_limits<double>::epsilon())));
 }
 
+// Boss-only element slot buildup efficiency (0.05 = 95% resistance).
 inline double BuildupMultiplier()
 {
-	return ActiveGameConfig::Number("boss_zomboss.elementBuildupMultiplier", 0.5, 0.0, 2.0);
+	return ActiveGameConfig::Number("boss_zomboss.elementBuildupMultiplier", 0.05, 0.0, 1.0);
+}
+
+// Charge-interrupt accumulation, independent of the element slot resistance.
+// Modern clients send raw BOSS_RAW and the server applies this multiplier; this
+// value is only used for the legacy BOSS_INT fallback and the local test boss.
+inline double InterruptBuildupMultiplier()
+{
+	return ActiveGameConfig::Number("boss_zomboss.elementInterruptBuildupMultiplier", 0.5, 0.0, 2.0);
 }
 
 inline int RvMinCol()
@@ -77,6 +86,14 @@ inline int Threshold(int players, double difficulty, int count)
 	const int cap = Integer("boss_zomboss.iceFireBallInterruptEscalationMaxPercent", 100, 0, 1000);
 	return CeilProduct(base * scale * difficulty * (1.0 + std::min(count * step, cap) / 100.0));
 }
+
+inline int MinBendRemainingMs()
+{
+	return static_cast<int>(std::lround(Number("boss_zomboss.minBendRemainingSecAfterInterrupt", 6.0, 0.0, 20.0) * 1000.0));
+}
+
+// HeadDown column used when a charging ball was cancelled: still head-down, no ball.
+inline constexpr int kBendBallCancelledCol = 2;
 
 inline bool AllowRv(int phase)
 {

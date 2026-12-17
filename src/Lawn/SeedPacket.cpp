@@ -410,8 +410,8 @@ void SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, See
 			const float dy = (54 - icon->mHeight) * 0.5f;
 			PvzpDrawImageCelScaledF(g, icon, x + dx * g->mScaleX, y + dy * g->mScaleY, 0, 0, g->mScaleX, g->mScaleY);
 		}
-		else
-			PvzpDrawImageCelScaledF(g, aImage, x, y, 0, 0, g->mScaleX, g->mScaleY);
+		else if (IMAGE_SEEDPACKETSILHOUETTE)
+			PvzpDrawImageCelScaledF(g, IMAGE_SEEDPACKETSILHOUETTE, x, y, 0, 0, g->mScaleX, g->mScaleY);
 		return;
 	}
 	if (aSeedType == SeedType::SEED_POTATOMINE && g->mScaleX <= 1.0f)

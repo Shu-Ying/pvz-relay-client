@@ -1032,11 +1032,21 @@ DamageTag Projectile::GetDirectDamageTag() const
 	return mFamilyElement.type == ElementType::None ? GetProjectileDef().mDirectDamageTag : mFamilyElement.Tag();
 }
 
-int Projectile::GetFreezeBuildupPercent() const
+int Projectile::GetFreezeBuildupPercent(bool theDirectHit) const
 {
 	if (mFamilyElement.type != ElementType::None)
 		return mFamilyElement.type == ElementType::Ice ? mFamilyElement.buildupPercent : 0;
-	return GetProjectileDef().mFreezeBuildupPercent;
+	if (mProjectileType == ProjectileType::PROJECTILE_SNOWPEA && mSourcePlant == SEED_SNOWPEA && mBoard)
+	{
+		const int aStarBuildup = mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).freezeBuildupPercent;
+		if (aStarBuildup > 0)
+			return aStarBuildup;
+	}
+	int aPercent = GetProjectileDef().mFreezeBuildupPercent;
+	if (theDirectHit && mProjectileType == ProjectileType::PROJECTILE_WINTERMELON &&
+		mSourcePlant == SEED_WINTERMELON && mBoard)
+		aPercent += mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).directFreezeBonusPercent;
+	return aPercent;
 }
 
 int Projectile::GetElementBuildupPercent() const
@@ -1203,7 +1213,7 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 					mBoard->RelayProjectileSource(this),
 					aFamilySplash ? aDirectTag : DamageTag::Normal, mSourceSeat, 0,
 					aFamilySplash ? (mFamilyElement.type == ElementType::Ice ? mFamilyElement.splashPercent : 0) :
-						GetFreezeBuildupPercent(), mStarLevelOverride,
+						GetFreezeBuildupPercent(false), mStarLevelOverride,
 					aFamilySplash ? mFamilyElement.splashPercent : 0, false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
 			}
 		}

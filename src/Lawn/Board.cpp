@@ -8829,6 +8829,15 @@ void Board::EndTestBossBend(bool phaseChange)
 	mTestBossCooldownMs = std::max<uint64_t>(recovery, mTestBoss.phase >= 3 ? 1800 : 2800);
 }
 
+static uint32_t TestBossPhaseStartHp(uint32_t maxHp, int phase)
+{
+	if (phase == 1)
+		return maxHp;
+	const double ratio = phase == 2 ? ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.80, 0.05, 0.99)
+		: ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.25, 0.01, 0.95);
+	return static_cast<uint32_t>(std::ceil(maxHp * ratio));
+}
+
 void Board::InitTestZomboss()
 {
 	mBossDeathComplete = false;
@@ -8839,8 +8848,8 @@ void Board::InitTestZomboss()
 	const double aScale = ActiveGameConfig::Number("boss_zomboss.playerHealthScale.0", 1.0, 0.1, 10.0);
 	const double aDiffMult = ActiveGameConfig::Number("boss_zomboss.difficultyHealthMultiplier.normal", 1.0, 0.1, 20.0);
 	mTestBoss.maxHp = static_cast<uint32_t>(std::max<long>(1000L, std::lround(aBaseHp * aScale * aDiffMult)));
-	mTestBoss.hp = mTestBoss.maxHp;
-	mTestBoss.phase = 1;
+	mTestBoss.phase = std::clamp(mApp->mAugmentTest.bossStartPhase, 1, 3);
+	mTestBoss.hp = TestBossPhaseStartHp(mTestBoss.maxHp, mTestBoss.phase);
 	mTestBossCooldownMs = 2500;
 	mTestBossElapsedMs = mTestBossRisenAt = mTestBossBallEnd = mTestBossLastBall = 0;
 	mTestBossLastFire = mTestBossCountered = false;
@@ -8919,7 +8928,10 @@ void Board::UpdateTestZomboss()
 			}
 			if (mTestBoss.actionCol == 0 && remaining == 1500)
 				mTestBossBallEnd = mTestBossElapsedMs;
-			if (!remaining || (mTestBoss.actionCol != 0 && remaining <= 3500))
+			// A cancelled ball keeps the head down for the full (possibly extended)
+			// window, matching the relay server. Only a plain no-ball bend (col==1)
+			// ends early at SPIT_MS.
+			if (!remaining || (mTestBoss.actionCol == 1 && remaining <= 3500))
 				EndTestBossBend();
 			return;
 		}
@@ -9031,9 +9043,7 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 		return;
 	const int aCapPct = ActiveGameConfig::Int("boss_zomboss.maxDamagePercentPerBend", 20, 1, 100);
 	const uint32_t aCap = static_cast<uint32_t>(std::max<uint64_t>(1, static_cast<uint64_t>(mTestBoss.maxHp) * aCapPct / 100));
-	const double threshold = mTestBoss.phase == 1 ? ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p2", 0.80, 0.05, 0.99)
-		: mTestBoss.phase == 2 ? ActiveGameConfig::Number("boss_zomboss.phaseThresholds.p3", 0.25, 0.01, 0.95) : 0.0;
-	const auto floorHp = static_cast<uint32_t>(std::ceil(mTestBoss.maxHp * threshold));
+	const auto floorHp = mTestBoss.phase >= 3 ? 0u : TestBossPhaseStartHp(mTestBoss.maxHp, mTestBoss.phase + 1);
 	const auto effective = std::min({theAmount, aCap - std::min(aCap, mTestBossHeadDownDamage),
 		mTestBoss.hp - std::min(mTestBoss.hp, floorHp)});
 	mTestBossHeadDownDamage += effective;
@@ -9109,10 +9119,16 @@ void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int rawMilli)
 	}
 	if (mTestBoss.action == 1 && mTestBoss.actionSeq == theActionSeq && mTestBoss.hp > 0 &&
 		mTestBoss.actionCol == 0 && mTestBoss.actionRemainingMs > 3500 &&
-		rawMilli > 0 && rawMilli / 1000.0 * BossActionRules::BuildupMultiplier() >= mTestBossThreshold)
+		rawMilli > 0 && rawMilli / 1000.0 * BossActionRules::InterruptBuildupMultiplier() >= mTestBossThreshold)
 	{
 		++mTestBossInterruptCount;
-		EndTestBossBend();
+		// Cancel only the ball; keep the head down and extend the remaining window.
+		// Switching off column 0 stops the warning box and prevents a spit.
+		mTestBossBallEnd = mTestBossElapsedMs;
+		mTestBoss.actionCol = BossActionRules::kBendBallCancelledCol;
+		const auto aFloor = static_cast<uint64_t>(BossActionRules::MinBendRemainingMs());
+		if (mTestBoss.actionRemainingMs < aFloor)
+			mTestBoss.actionRemainingMs = aFloor;
 	}
 }
 

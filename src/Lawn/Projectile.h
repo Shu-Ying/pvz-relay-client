@@ -235,7 +235,7 @@ public:
 	const ProjectileDefinition&   GetProjectileDef() const;
 	bool                    IsCobCannonArtillery() const { return mProjectileType == ProjectileType::PROJECTILE_COBBIG && mSourcePlant == SeedType::SEED_COBCANNON; }
 	unsigned int            GetDamageFlags(Zombie* theZombie/* = nullptr*/);
-	int                     GetFreezeBuildupPercent() const;
+	int                     GetFreezeBuildupPercent(bool theDirectHit = true) const;
 	int                     GetElementBuildupPercent() const;
 	bool                    IsMelonProjectile() const;
 	Rect                    GetProjectileRect();

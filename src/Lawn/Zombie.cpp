@@ -12734,9 +12734,13 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	const int aBonus = !theEnvironmental && theSource >= 0 && theSource < NUM_SEED_TYPES &&
 		mBoard && (mBoard->IsLocalPlantOwner(theOwnerPlayerId) || mApp->mPlantCombatOwner == theOwnerPlayerId)
 		? mApp->GetRelayPerks().ElementBuildupBonusPercent() : 0;
-	const int aPercent = static_cast<int>(std::min<int64_t>(static_cast<int64_t>(thePercent) + aBonus, 100));
-	int anIncrease = theEnvironmental ? aPercent * 100 :
-		static_cast<int>(aPercent * aSusceptibility * anIceSusceptibility * theBuildupRatio / 100.0);
+	// "Intensity" scales elemental buildup multiplicatively before every
+	// resistance and armor multiplier. Keep hundredths of a percent so
+	// fractional results such as 1% * 1.30 = 1.3% stay exact.
+	const int64_t anEffectivePercentBp = std::min<int64_t>(
+		static_cast<int64_t>(thePercent) * (100 + aBonus), 10000);
+	int anIncrease = theEnvironmental ? static_cast<int>(anEffectivePercentBp) :
+		static_cast<int>(anEffectivePercentBp * aSusceptibility * anIceSusceptibility * theBuildupRatio / 10000.0);
 	if (theType == ElementType::Poison && mElementReactions.mShockedVulnTimer <= 0)
 	{
 		const auto aHasMetalHelm = [](HelmType theHelm, int theHealth) {
@@ -12777,7 +12781,10 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 				mBoard->ReportBossInterruptLocal(mBossActionSeq, milli);
 		}
 	}
-	if (!aFixedSnowBuildup && mZombieType == ZombieType::ZOMBIE_BOSS)
+	// Boss element-slot resistance applies even to environmental ice (snow), so a
+	// fixed-snow hit cannot bypass the 95% resistance and fill a slot outright.
+	// Normal zombies keep the original aFixedSnowBuildup behaviour untouched.
+	if (mZombieType == ZombieType::ZOMBIE_BOSS)
 		aDeltaGauge *= static_cast<float>(BossActionRules::BuildupMultiplier());
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
@@ -14883,7 +14890,9 @@ void Zombie::UpdateBoss()
 		mBossMode = mode;
 		if (mBossMode >= 2)
 			ApplyBossSmokeParticles(true);
-		if (aBoss.action != 1 || aBoss.actionRemainingMs <= 3500)
+		// A cancelled ball (column != 0) is no longer charging; drop stale accumulation
+		// so it cannot leak into a later ball or keep a warning countdown alive.
+		if (aBoss.action != 1 || aBoss.actionCol != 0 || aBoss.actionRemainingMs <= 3500)
 			mChargeInterruptProgress = 0;
 		if (aBoss.action != 1 &&
 			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER ||

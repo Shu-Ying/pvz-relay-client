@@ -42,7 +42,7 @@ constexpr const int IMITATER_DIALOG_HEIGHT = 600;
 
 static Rect CopyPageButton()
 {
-	return Rect(472, 136, 125, 34);
+	return SeedChooserScreen::PageButton(154);
 }
 
 ImitaterDialog::ImitaterDialog(bool theCoopGuest, bool theExtensionPage) :
@@ -55,6 +55,7 @@ ImitaterDialog::ImitaterDialog(bool theCoopGuest, bool theExtensionPage) :
 		return ShowsSeed(unit.seed);
 	});
 	mExtensionPage = mHasExtensionPage && theExtensionPage;
+	RebuildPage();
 	CalcSize(IMITATER_DIALOG_WIDTH + (mHasExtensionPage ? 140 : 0) - mWidth, IMITATER_DIALOG_HEIGHT - mHeight);
 	mContentInsets.mTop = 16;
 	mToolTip = std::make_unique<ToolTipWidget>();
@@ -73,7 +74,7 @@ ImitaterDialog::~ImitaterDialog() = default;
 
 bool ImitaterDialog::ShowsSeed(SeedType theSeedType) const
 {
-	if (!IsImitaterTarget(theSeedType) || (theSeedType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theSeedType)))
+	if (!ExtensionPlants::CanBeImitated(theSeedType) || (theSeedType >= SEED_EXT_FIRST && !ExtensionPlants::Available(theSeedType)))
 		return false;
 	if (mCoopGuest)
 	{
@@ -105,22 +106,35 @@ unsigned int ImitaterDialog::GetSeedNotRecommendedFlags(SeedType theSeedType) co
 	return mApp->mSeedChooserScreen->SeedNotRecommendedToPick(theSeedType);
 }
 
-SeedType ImitaterDialog::SeedHitTest(int x, int y)
+void ImitaterDialog::RebuildPage()
 {
-	for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+	mPageSeeds.clear();
+	if (mExtensionPage)
 	{
-		const auto aSeedType = static_cast<SeedType>(i);
-		if ((i >= SEED_EXT_FIRST) == mExtensionPage && ShowsSeed(aSeedType))
+		for (const auto& unit : ExtensionPlants::Units)
+			if (ShowsSeed(unit.seed)) mPageSeeds.push_back(unit.seed);
+	}
+	else
+	{
+		for (int id = SEED_PEASHOOTER; id < SEED_IMITATER; ++id)
 		{
-			int aSeedX, aSeedY;
-			GetSeedPosition(aSeedType, aSeedX, aSeedY);
-			if (Rect(aSeedX, aSeedY, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT).Contains(x, y))
-			{
-				return aSeedType;
-			}
+			const auto seed = static_cast<SeedType>(id);
+			if (ShowsSeed(seed)) mPageSeeds.push_back(seed);
 		}
 	}
-	return SeedType::SEED_NONE;
+}
+
+SeedType ImitaterDialog::SeedHitTest(int x, int y)
+{
+	int index = 0;
+	for (const auto seed : mPageSeeds)
+	{
+		int sx, sy;
+		GetSeedPosition(index++, sx, sy);
+		if (Rect(sx, sy, SEED_PACKET_WIDTH, SEED_PACKET_HEIGHT).Contains(x, y) && ShowsSeed(seed))
+			return seed;
+	}
+	return SEED_NONE;
 }
 
 void ImitaterDialog::UpdateCursor()
@@ -164,7 +178,7 @@ void ImitaterDialog::Update()
 
 void ImitaterDialog::GetSeedPosition(int theIndex, int& x, int& y)
 {
-	const int index = theIndex >= SEED_EXT_FIRST ? ExtensionPlants::Index(theIndex) : theIndex;
+	const int index = theIndex;
 	const int bottom = (mCoopGuest || mApp->IsRelayRoomMatch()) && mLawnYesButton ? mLawnYesButton->mY : mHeight - 50;
 	x = 40 + (index % 8) * (SEED_PACKET_WIDTH + 1);
 	y = std::min(100, bottom - 6 * SEED_PACKET_HEIGHT - 4) + (index / 8) * SEED_PACKET_HEIGHT;
@@ -174,35 +188,27 @@ void ImitaterDialog::Draw(Graphics* g)
 {
 	LawnDialog::Draw(g);
 	if (mHasExtensionPage)
-	{
-		const auto r = CopyPageButton();
-		DrawStoneButton(g, r.mX, r.mY, r.mWidth, r.mHeight, false, false,
-			mExtensionPage ? mApp->GetString("RELAY_ROOM_COOP_CHOOSE_CLASSIC", "Classic") :
-				mApp->GetString("RELAY_ROOM_COOP_CHOOSE_EXT", "Extra"));
-	}
+		SeedChooserScreen::DrawPageButton(*mApp, g, 154, mExtensionPage);
 	g->SetLinearBlend(true);
 	const auto& hud = mCoopGuest && mApp->mRelay ? mApp->mRelay->CoopHud() : std::nullopt;
 	const bool aIsCoopHost = !mCoopGuest && mApp->mBoard && mApp->mBoard->IsCoopHost() && mApp->mSeedChooserScreen;
-	for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+	int index = 0;
+	for (const auto aSeedType : mPageSeeds)
 	{
-		const auto aSeedType = static_cast<SeedType>(i);
-		if ((i >= SEED_EXT_FIRST) == mExtensionPage && ShowsSeed(aSeedType))
+		int aSeedX, aSeedY;
+		GetSeedPosition(index++, aSeedX, aSeedY);
+		bool aGrayed = IsSeedNotAllowed(aSeedType) || GetSeedNotRecommendedFlags(aSeedType) != 0;
+		DrawSeedPacket(g, aSeedX, aSeedY, SeedType::SEED_IMITATER, aSeedType, 0, aGrayed ? 115 : 255, true, false);
+		if (mCoopGuest && hud)
 		{
-			int aSeedX, aSeedY;
-			GetSeedPosition(aSeedType, aSeedX, aSeedY);
-			bool aGrayed = IsSeedNotAllowed(aSeedType) || GetSeedNotRecommendedFlags(aSeedType) != 0;
-			DrawSeedPacket(g, aSeedX, aSeedY, SeedType::SEED_IMITATER, aSeedType, 0, aGrayed ? 115 : 255, true, false);
-			if (mCoopGuest && hud)
-			{
-				if (const auto* chosen = CoopHudView::ChoosingSlotForSeed(*hud, static_cast<uint8_t>(aSeedType)))
-					BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, chosen->owner == RelayCoop::Role::P2 ? 2 : 1, true);
-			}
-			else if (aIsCoopHost)
-			{
-				const auto& chosen = mApp->mSeedChooserScreen->mChosenSeeds[aSeedType];
-				if (chosen.mSeedState == ChosenSeedState::SEED_IN_BANK)
-					BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, (chosen.mSeedIndexInBank % 2) ? 2 : 1, true);
-			}
+			if (const auto* chosen = CoopHudView::ChoosingSlotForSeed(*hud, static_cast<uint8_t>(aSeedType)))
+				BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, chosen->owner == RelayCoop::Role::P2 ? 2 : 1, true);
+		}
+		else if (aIsCoopHost)
+		{
+			const auto& chosen = mApp->mSeedChooserScreen->mChosenSeeds[aSeedType];
+			if (chosen.mSeedState == ChosenSeedState::SEED_IN_BANK)
+				BattleHud::DrawPlayerBadge(g, aSeedX + 2, aSeedY + 2, (chosen.mSeedIndexInBank % 2) ? 2 : 1, true);
 		}
 	}
 	mToolTip->Draw(g);
@@ -248,7 +254,7 @@ void ImitaterDialog::ShowToolTip()
 		mToolTip->SetLabel(Plant::GetToolTip(aSeedType));
 
 		int aSeedX, aSeedY;
-		GetSeedPosition(aSeedType, aSeedX, aSeedY);
+		GetSeedPosition(static_cast<int>(std::ranges::find(mPageSeeds, aSeedType) - mPageSeeds.begin()), aSeedX, aSeedY);
 		mToolTip->mX = (SEED_PACKET_WIDTH - mToolTip->mWidth) / 2 + aSeedX;
 		mToolTip->mY = SEED_PACKET_HEIGHT + aSeedY;
 		mToolTip->mVisible = true;
@@ -273,6 +279,7 @@ void ImitaterDialog::MouseDown(int x, int y, int theClickCount)
 	if (mHasExtensionPage && CopyPageButton().Contains(x, y))
 	{
 		mExtensionPage = !mExtensionPage;
+		RebuildPage();
 		RemoveToolTip();
 		mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
 		return;
@@ -284,20 +291,25 @@ void ImitaterDialog::MouseDown(int x, int y, int theClickCount)
 		{
 			if (mCoopGuest)
 			{
-				if (mApp->mCoopStageWidget && mApp->mCoopStageWidget->SendCoopImitaterChoice(aSeedType))
-					mApp->KillDialog(mId);
+				// Sending is asynchronous. Update closes the dialog when the host publishes the slot.
+				if (mApp->mCoopStageWidget)
+					mApp->mCoopStageWidget->SendCoopImitaterChoice(aSeedType);
 			}
 			else if (mApp->mSeedChooserScreen)
 			{
 				SeedChooserScreen* aSeedChooser = mApp->mSeedChooserScreen.get();
 				auto& aStoredImitater = aSeedChooser->mChosenSeeds[SeedType::SEED_IMITATER];
-				auto aCoopSelection = aStoredImitater;
-				ChosenSeed& aImitater = mApp->mBoard && mApp->mBoard->IsCoopHost() ? aCoopSelection : aStoredImitater;
+				if (aStoredImitater.mSeedState != ChosenSeedState::SEED_PACKET_HIDDEN)
+					return;
+				auto aImitater = aStoredImitater;
 				aImitater.mSeedState = ChosenSeedState::SEED_IN_CHOOSER;
 				aImitater.mImitaterType = aSeedType;
-				aImitater.mX = aSeedChooser->mImitaterButton->mX;
-				aImitater.mY = aSeedChooser->mImitaterButton->mY;
-				aSeedChooser->ClickedSeedInChooser(aImitater);
+				aSeedChooser->GetSeedPositionInChooser(SEED_IMITATER, aImitater.mX, aImitater.mY);
+				if (!aSeedChooser->ClickedSeedInChooser(aImitater))
+					return;
+				// ChooseCoopCard already committed the authoritative slot on the host.
+				if (!mApp->mBoard->IsCoopHost())
+					aStoredImitater = aImitater;
 				aSeedChooser->UpdateImitaterButton();
 				mApp->KillDialog(mId);
 			}

@@ -39,5 +39,6 @@ struct AugmentTestSetup
 	int zombie = 0;
 	int row = 0;
 	int graveColumn = 6;
+	int bossStartPhase = 1;
 	AugmentTestStage stage = AugmentTestStage::Standard;
 };

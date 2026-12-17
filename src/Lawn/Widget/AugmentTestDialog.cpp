@@ -62,6 +62,11 @@ Rect StageOption(int i, int theScroll)
 		StageList.mY + i / StageColumns * StageRowHeight - theScroll, 300, StageRowHeight);
 }
 
+Rect BossPhaseButton(const Rect& row)
+{
+	return Rect(row.mX + 172, row.mY, row.mWidth - 172, row.mHeight);
+}
+
 Rect StageThumb(int theScroll)
 {
 	if (StageMaxScroll == 0)
@@ -254,7 +259,15 @@ void AugmentTestDialog::Draw(Graphics* g)
 			if (!aRect.Intersects(StageList))
 				continue;
 			const auto aStage = StageOptions[i];
-			aButton(aRect, StageName(*mApp, aStage), aSolo ? !aSetup.seeds.empty() : aSetup.stage != aStage, &StageList);
+			Rect aRule = aRect;
+			if (aStage == AugmentTestStage::BossZomboss)
+			{
+				const Rect aPhase = BossPhaseButton(aRect);
+				aRule.mWidth = aPhase.mX - aRect.mX - 4;
+				aButton(aPhase, std::vformat(mApp->GetString("HEX_TEST_STAGE_BOSS_ZOMBOSS_PHASE", "Phase {}"),
+					std::make_format_args(aSetup.bossStartPhase)), true, &StageList);
+			}
+			aButton(aRule, StageName(*mApp, aStage), aSolo ? !aSetup.seeds.empty() : aSetup.stage != aStage, &StageList);
 		}
 		if (StageMaxScroll > 0)
 		{
@@ -574,13 +587,25 @@ void AugmentTestDialog::MouseUp(int x, int y, int theClickCount)
 
 	auto& aSetup = mApp->mAugmentTest;
 	const bool aSolo = mApp->mAugmentTestActive;
-	if (aSolo && aSetup.seeds.empty())
-		return;
 	for (int i = 0; i < StageOptionCount; ++i)
 	{
 		const Rect aRect = StageOption(i, mStageScroll);
 		if (!aRect.Contains(mStageDragStart) || !aRect.Contains(x, y))
 			continue;
+		if (StageOptions[i] == AugmentTestStage::BossZomboss)
+		{
+			const Rect aPhase = BossPhaseButton(aRect);
+			if (aPhase.Contains(mStageDragStart) && aPhase.Contains(x, y))
+			{
+				aSetup.bossStartPhase = aSetup.bossStartPhase % 3 + 1;
+				MarkDirty();
+				return;
+			}
+			if (mStageDragStart.mX >= aPhase.mX - 4 || x >= aPhase.mX - 4)
+				return;
+		}
+		if (aSolo && aSetup.seeds.empty())
+			return;
 		aSetup.stage = StageOptions[i];
 		MarkDirty();
 		if (aSolo)
