@@ -84,7 +84,7 @@ namespace
 		case SEED_PRIMAL_SUNFLOWER:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_ONE", "First Bloom - 12% faster sun production")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_TWO", "Deep Roots - 15% shorter recharge and 50% more health")
-				: theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_THREE", "Solar Echo - 25% chance of 75 sun. After 10s, enemy kills refund up to 50 sun, capped at cost paid.");
+				: theApp->GetString("ALMANAC_STAR_PRIMAL_SUNFLOWER_THREE", "Solar Echo - 25% chance of 75 sun. Enemy kills within 10s of planting refund up to 50 sun, capped at cost paid.");
 		case SEED_ICEBERG_LETTUCE:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_ONE", "Quick Freeze - 15% shorter recharge")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_ICEBERG_LETTUCE_TWO", "Spreading Mist - 3x3 area. Outer tiles gain 5% ice and 4s chill per pulse")

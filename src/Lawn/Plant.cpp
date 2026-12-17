@@ -2026,7 +2026,7 @@ void Plant::UpdateProductionPlant()
 		}
 		if (--mLaunchCounter <= 0)
 		{
-			if (mBoard->mCoins.HasCapacity(2))
+			if (mBoard->mCoins.HasCapacity())
 				TriggerProductionEvent(true);
 			else
 				mLaunchCounter = 1;
@@ -2067,28 +2067,22 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		{
 			aRolled = true;
 			const int aBonus = ChosenBonus() + mApp->GetRelayPerks().CriticalRatePercent(mSeedType);
+			mSunCritChargePercent = std::clamp(mSunCritChargePercent, 0, 99)
+				+ ActiveGameConfig::Int("sun_crit.baseChargePercent", 20, 0, 100);
 			if (aCrits->TrySunCrit(mSeedType, aBonus / 100.0,
-				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 50, 0, 10000), mSunCritMisses))
+				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 200, 0, 10000), mSunCritMisses))
 			{
 				RecordCriticalRhythm();
-				if (mSeedType == SEED_PRIMAL_SUNFLOWER)
-				{
-					// Double the already upgraded denomination, without charging a second reward.
-					aBonusSun = theAmount;
-					mBoard->AddCoin(mX, mY, theType, COIN_MOTION_FROM_PLANT, theAmount);
-				}
-				else
-				{
-					mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 25, 1, 100);
-					if (mSunCritChargePercent >= 100)
-					{
-						mSunCritChargePercent = 0;
-						const int aMinUnits = ActiveGameConfig::Int("sun_crit.rewardMinUnits", 1, 1, 40);
-						const int aMaxUnits = ActiveGameConfig::Int("sun_crit.rewardMaxUnits", 4, aMinUnits, 40);
-						aBonusSun = 25 * RandRangeInt(aMinUnits, aMaxUnits);
-						aDropAmount += aBonusSun;
-					}
-				}
+				mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 50, 0, 100);
+			}
+			if (PlantCriticalHits::SpendSunCharge(mSunCritChargePercent))
+			{
+				const bool aPrimal = mSeedType == SEED_PRIMAL_SUNFLOWER;
+				const int aMinUnits = ActiveGameConfig::Int(aPrimal ? "sun_crit.primalRewardMinUnits" : "sun_crit.rewardMinUnits", 1, 1, 40);
+				const int aMaxUnits = std::max(aMinUnits, ActiveGameConfig::Int(
+					aPrimal ? "sun_crit.primalRewardMaxUnits" : "sun_crit.rewardMaxUnits", aPrimal ? 2 : 4, aMinUnits, 40));
+				aBonusSun = (aPrimal ? theAmount : 25) * RandRangeInt(aMinUnits, aMaxUnits);
+				aDropAmount += aBonusSun;
 			}
 		}
 		mBoard->AddCoin(mX, mY, theType, CoinMotion::COIN_MOTION_FROM_PLANT,
@@ -7640,7 +7634,7 @@ std::string Plant::GetToolTip(SeedType theSeedType)
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER)
 		return gLawnApp->GetString("PRIMAL_PEASHOOTER_TOOLTIP", "Rock peas have a 50% chance to push enemies back and stun for 0.5s. Each target has a 2s cooldown. Vehicles and Zomboss are immune.");
 	if (theSeedType == SEED_PRIMAL_SUNFLOWER)
-		return gLawnApp->GetString("PRIMAL_SUNFLOWER_TOOLTIP", "Produces 50 sun day or night, first after 6 to 12 seconds, then every 32 seconds. Critical hits give a second sun of the same value.");
+		return gLawnApp->GetString("PRIMAL_SUNFLOWER_TOOLTIP", "Produces 50 sun day or night, first after 6 to 12 seconds, then every 32 seconds. Each cycle charges 20%, plus 50% on a crit. Full charge adds 1 to 2 times this cycle's sun value.");
 	if (theSeedType == SEED_ICEBERG_LETTUCE)
 		return gLawnApp->GetString("ICEBERG_LETTUCE_TOOLTIP", "On contact, releases mist for 1.5s. Every 0.15s it bypasses shields, adds 10% ice buildup and chills zombies on its tile for 4s.");
 	if (theSeedType == SEED_BLOOMERANG)

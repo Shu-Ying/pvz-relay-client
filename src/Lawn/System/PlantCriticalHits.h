@@ -84,15 +84,17 @@ public:
 		return AttributeResolution::ResolveChance(0.0, RawChance(thePlant, theBonusRate));
 	}
 
+	static constexpr bool SpendSunCharge(int& theCharge)
+	{
+		if (theCharge < 100)
+			return false;
+		theCharge = std::min(theCharge - 100, 99);
+		return true;
+	}
+
 	bool TrySunCrit(SeedType thePlant, double theBonusRate, int theMissBonusBasisPoints, int& theMisses) const
 	{
 		const double aBaseChance = SunCritRate(thePlant, theBonusRate);
-		if (aBaseChance <= 0.0)
-		{
-			theMisses = 0;
-			return false;
-		}
-
 		const double aChance = AttributeResolution::ResolveChance(aBaseChance,
 			theMisses * theMissBonusBasisPoints / 10000.0);
 		if (PlantDamageCritSnapshot::Roll(aChance))
