@@ -1758,11 +1758,15 @@ constexpr bool CanProjectilePierce(ProjectileType theType, uint32_t theTraits)
 }
 }
 
-void Projectile::RockImpact(Zombie& primary, int damage)
+void Projectile::RockImpact(Zombie& primary, int damage, bool allowControl)
 {
 	const auto star = mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride);
 	const Rect bounds = primary.GetZombieRect();
-	primary.ApplyRockImpact(mSpikedRock, star.rockControlBonus);
+	// A live secondary front armor (door / newspaper / ladder) absorbs the direct hit.
+	// Such a hit must neither knock back nor stun, and must not spend the control cooldown.
+	// The 3-star spiked-rock splash and base damage are unaffected.
+	if (allowControl)
+		primary.ApplyRockImpact(mSpikedRock, star.rockControlBonus);
 	if (!mSpikedRock || star.rockSplashPercent <= 0) return;
 
 	// Use the pre-knockback centre. Crit and source bonuses are already in damage.
@@ -1915,7 +1919,17 @@ void Projectile::DoImpact(Zombie* theZombie)
 			GetFreezeBuildupPercent(), mStarLevelOverride, GetElementBuildupPercent(),
 			false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this, ZOMBIEID_NULL, 0, 1.0, &resolved);
 		if (resolved > 0 && mProjectileType == PROJECTILE_PRIMAL_PEA)
-			RockImpact(*theZombie, resolved);
+		{
+			// A hit absorbed by a live secondary front armor (door / newspaper / ladder)
+			// counts as blocked by armor: no knockback, no stun, and no control cooldown.
+			// A hit that reaches body or helmet (helmet alone, or armor already gone)
+			// keeps the normal control roll.
+			const bool aPrimalBlockedByFrontArmor = aHadShield &&
+				!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
+				!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)) &&
+				(theZombie->mBodyHealth + theZombie->mHelmHealth + theZombie->mExtraHelmHealth >= aBodyHelmBefore);
+			RockImpact(*theZombie, resolved, !aPrimalBlockedByFrontArmor);
+		}
 		aButterBlockedByShield = aHadShield &&
 			!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD)) &&
 			!TestBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY)) &&
@@ -2116,9 +2130,15 @@ void Projectile::UpdateBloomerang()
 		if (mPosX + 12 < box.mX || mPosX - 12 > box.mX + box.mWidth ||
 			(mApp->mRelay && mApp->mRelay->IsTransferring(id)) || std::find(hits.begin(), next, id) != next) continue;
 		*next++ = id;
-		constexpr unsigned flags = (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_AREA_OR_PIERCING);
+		// Reuse the common projectile flag setup so both the outbound and return hit
+		// go through the shared damage hooks. In particular DAMAGE_PLANT_ATTACK gates
+		// 终焉处刑/斩杀 (HasFinalExecution + ResolveExecuteDamage) and DAMAGE_CAN_PLANT_CRIT
+		// gates 暴击率/暴伤 (TryPlantDamageCrit). Keep the bloomerang-specific pierce flags.
+		unsigned int flags = GetDamageFlags(z);
+		SetBit(flags, DAMAGE_BYPASSES_SHIELD, true);
+		SetBit(flags, DAMAGE_AREA_OR_PIERCING, true);
 		const int damage = mBoard->RelayProjectileDamage(mPassDamage, this, true, z, false, flags);
-		z->TakeDamage(damage, flags, mSourcePlant, DamageTag::Normal, mSourceSeat, 0, 0, mStarLevelOverride, 0,
+		z->TakeDamage(damage, flags, mSourcePlant, GetDirectDamageTag(), mSourceSeat, 0, 0, mStarLevelOverride, 0,
 			false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
 		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangHit);
 		if (ImageLib::HasExtension(ExtensionPlants::Units[ExtensionPlants::Index(SEED_BLOOMERANG)].hit))

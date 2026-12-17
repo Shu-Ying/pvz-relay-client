@@ -2461,7 +2461,8 @@ void Plant::IcebergBlast(Zombie& target)
 	const int radius = ActiveGameConfig::Int("iceberg_lettuce.blast_radius_px", 75, 1, 800);
 	mBoard->AddIceBlast(x, y, target.mRow);
 	constexpr unsigned flags = (1U << DAMAGE_FREEZE) | (1U << DAMAGE_BYPASSES_SHIELD) |
-		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_PLANT_DIRECT) | (1U << DAMAGE_NO_CHILL);
+		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_PLANT_DIRECT) | (1U << DAMAGE_NO_CHILL) |
+		(1U << DAMAGE_CAN_PLANT_CRIT);
 	const int source = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 	for (const auto id : mBoard->SnapshotZombieIds())
 	{

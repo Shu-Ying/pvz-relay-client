@@ -100,7 +100,7 @@ public:
 	int32_t                 mLastPortalX;
 	bool                    mIsBigPea;
 	bool                    mSpikedRock = false;
-	void                    RockImpact(Zombie& primary, int damage);
+	void                    RockImpact(Zombie& primary, int damage, bool allowControl = true);
 	static Image*           RockImage(int variant);
 	int                     RockVariant() const { return IsBarragePea() ? 2 : mSpikedRock ? 1 : 0; }
 	SeedType                mSourcePlant = SEED_NONE;
