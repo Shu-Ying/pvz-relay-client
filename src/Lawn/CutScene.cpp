@@ -76,7 +76,7 @@ static const int	TimeReadySetPlantStart			= 6000;
 static const int	TimeReadySetPlantEnd			= 7830;
 static constexpr int MutatorSpinTicks = 125;
 static constexpr int MutatorExpandTicks = 25;
-static constexpr int MutatorHoldTicks = 500;
+static constexpr int MutatorHoldTicks = 350;
 static constexpr int MutatorRevealEndTick = MutatorSpinTicks + MutatorExpandTicks + MutatorHoldTicks;
 
 namespace

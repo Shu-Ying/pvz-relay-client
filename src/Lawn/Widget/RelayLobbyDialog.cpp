@@ -63,24 +63,14 @@ constexpr int CloudResumeButtonId = 1154;
 void DrawRoomPanel(Graphics* g, const Rect& theRect, const Color& theBackground)
 {
 	BattleHud::DrawBeveledRect(g, theRect.mX, theRect.mY, theRect.mWidth, theRect.mHeight, 2, theBackground);
-	BattleHud::DrawBeveledOutline(g, theRect.mX, theRect.mY, theRect.mWidth, theRect.mHeight, 2, Color(165, 140, 115, 95));
+	g->SetColor(RelaySlateUi::Colors::PanelInnerShadow);
+	g->FillRect(theRect.mX + 2, theRect.mY + 1, std::max(0, theRect.mWidth - 4), 1);
+	BattleHud::DrawBeveledOutline(g, theRect.mX, theRect.mY, theRect.mWidth, theRect.mHeight, 2, RelaySlateUi::Colors::PanelBorder);
 }
 
 void DrawMiniPillButton(Graphics* g, const Rect& r, const std::string& label, bool active, bool hovered, bool enabled = true)
 {
-	const Color bg = !enabled ? Color(30, 24, 20, 140)
-		: active ? Color(92, 68, 30, 235)
-		: hovered ? Color(68, 52, 36, 230) : Color(36, 28, 22, 215);
-	const Color border = !enabled ? Color(110, 95, 80, 90)
-		: (active || hovered) ? BattleHud::COLOR_BOSS_TICK : Color(165, 140, 115, 120);
-	const Color textCol = !enabled ? Color(145, 135, 125)
-		: active ? Color::White : Parchment;
-	BattleHud::DrawBeveledRect(g, r.mX, r.mY, r.mWidth, r.mHeight, 1, bg);
-	BattleHud::DrawBeveledOutline(g, r.mX, r.mY, r.mWidth, r.mHeight, 1, border);
-	Graphics textG(*g);
-	textG.ClipRect(r.mX + 3, r.mY, std::max(1, r.mWidth - 6), r.mHeight);
-	PvzpDrawString(&textG, label, r.mX + r.mWidth / 2, r.mY + (r.mHeight + FONT_BRIANNETOD12->GetAscent()) / 2 - 2,
-		FONT_BRIANNETOD12, textCol, DS_ALIGN_CENTER);
+	RelaySlateUi::DrawSlateButton(g, {r.mX, r.mY, r.mWidth, r.mHeight}, label, active, hovered, enabled);
 }
 
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
@@ -160,6 +150,13 @@ bool IsValidResumedSeat(const RelayClient::RoomInfo& room, int seatId)
 	if (!room.cloudRoomState.isResumedRoom)
 		return true;
 	return FindSeatPreview(room.cloudRoomState, seatId) != nullptr;
+}
+
+std::string RelayPerkDisplayName(LawnApp& app, std::string_view id)
+{
+	const auto defs = GetRelayPerkDefinitions();
+	const auto it = std::ranges::find(defs, id, &RelayPerkDefinition::id);
+	return it != defs.end() ? app.GetString(it->nameKey, it->name) : std::string(id);
 }
 
 std::string FormatSeatCoreHexes(LawnApp& app, const std::vector<std::pair<int, std::string>>& hexes)
@@ -427,22 +424,22 @@ Rect RelayLobbyDialog::LobbyPlayerCardRect()
 {
 	const int aLeft = GetLeft() + 18;
 	const int aWidth = GetWidth() - 36;
-	return Rect(aLeft, GetTop() + 6, aWidth * 52 / 100, 44);
+	return Rect(aLeft, GetTop() + 5, aWidth * 51 / 100, 46);
 }
 
 Rect RelayLobbyDialog::LobbyPublicTabRect()
 {
 	const Rect card = LobbyPlayerCardRect();
-	const int rightX = card.mX + card.mWidth + 8;
+	const int rightX = card.mX + card.mWidth + 10;
 	const int rightW = GetLeft() + GetWidth() - 18 - rightX;
-	return Rect(rightX, GetTop() + 6, (rightW - 4) / 2, 20);
+	return Rect(rightX, GetTop() + 5, (rightW - 6) / 2, 20);
 }
 
 Rect RelayLobbyDialog::LobbyLanTabRect()
 {
 	const Rect pub = LobbyPublicTabRect();
 	const int rightEdge = GetLeft() + GetWidth() - 18;
-	return Rect(pub.mX + pub.mWidth + 4, pub.mY, rightEdge - (pub.mX + pub.mWidth + 4), pub.mHeight);
+	return Rect(pub.mX + pub.mWidth + 6, pub.mY, rightEdge - (pub.mX + pub.mWidth + 6), pub.mHeight);
 }
 
 Rect RelayLobbyDialog::LobbyServerPillRect()
@@ -450,11 +447,11 @@ Rect RelayLobbyDialog::LobbyServerPillRect()
 	const Rect pub = LobbyPublicTabRect();
 	const int rightEdge = GetLeft() + GetWidth() - 18;
 #ifdef PVZ_RELAY_ONLINE
-	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 24, rightEdge,
+	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 26, rightEdge,
 		mBrowseOnline && mOnlineCloudSaveEnabled);
 	return Rect(pills.serverPill.x, pills.serverPill.y, pills.serverPill.w, pills.serverPill.h);
 #else
-	return Rect(pub.mX, pub.mY + 24, rightEdge - pub.mX, 20);
+	return Rect(pub.mX, pub.mY + 26, rightEdge - pub.mX, 20);
 #endif
 }
 
@@ -463,7 +460,7 @@ Rect RelayLobbyDialog::LobbyCloudSavePillRect()
 #ifdef PVZ_RELAY_ONLINE
 	const Rect pub = LobbyPublicTabRect();
 	const int rightEdge = GetLeft() + GetWidth() - 18;
-	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 24, rightEdge,
+	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 26, rightEdge,
 		mBrowseOnline && mOnlineCloudSaveEnabled);
 	return Rect(pills.cloudPill.x, pills.cloudPill.y, pills.cloudPill.w, pills.cloudPill.h);
 #else
@@ -505,40 +502,67 @@ Rect RelayLobbyDialog::AvatarCancelRect()
 
 void RelayLobbyDialog::Draw(Graphics* g)
 {
-#ifdef PVZ_RELAY_ONLINE
-	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
-	if (status.online >= 0 && (mBrowseOnline || mApp->mRelay))
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	const auto* activeRoom = WaitingRoom();
+	if (activeRoom)
 	{
-		LawnDialog::Draw(g);
-		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
-			std::make_format_args(status.online, status.rooms));
-		const auto notice = status.Notice(*mApp, SDL_GetTicks());
-		const int capY = GetTop() - (notice.empty() ? 24 : 36);
-		const int textW = FONT_BRIANNETOD12->StringWidth(stats);
-		const int capW = textW + 24;
-		const int capX = (mWidth - capW) / 2;
-		BattleHud::DrawBeveledRect(g, capX, capY, capW, 18, 2, Color(20, 16, 14, 210));
-		BattleHud::DrawBeveledOutline(g, capX, capY, capW, 18, 2, Color(165, 140, 115, 110));
-		{
-			Graphics dotG(*g);
-			dotG.SetColor(BattleHud::COLOR_PLANT_HP_HIGH);
-			dotG.FillRect(capX + 8, capY + 6, 6, 6);
-		}
-		PvzpDrawString(g, stats, capX + 19, capY + 13, FONT_BRIANNETOD12, Parchment, DS_ALIGN_LEFT);
-		if (!notice.empty())
-		{
-			BattleHud::DrawBeveledRect(g, GetLeft() + 10, capY + 20, GetWidth() - 20, 18, 1, Color(108, 39, 22, 235));
-			PvzpDrawString(g, notice, mWidth / 2, capY + 33, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
-		}
+		const bool isOnlineRoom = activeRoom->crossNetwork || !activeRoom->serverAddress.empty();
+		mDialogHeader = isOnlineRoom
+			? mApp->GetString("RELAY_ROOM_TITLE_ONLINE", "Online Room")
+			: mApp->GetString("RELAY_ROOM_TITLE_LAN", "LAN Room");
 	}
 	else
+	{
+		mDialogHeader = mApp->GetString("RELAY_LOBBY_TITLE", "Multiplayer Lobby");
+	}
 #endif
-		LawnDialog::Draw(g);
+	LawnDialog::Draw(g);
+#ifdef PVZ_RELAY_ONLINE
+	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
+	const bool showOnlinePill = status.online >= 0 && (mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty())));
+	if (showOnlinePill)
+	{
+		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
+			std::make_format_args(status.online, status.rooms));
+		const std::string srvName = RelaySlateUi::TruncateUtf8(mOnlineServer.Label(), RelaySlateUi::BodyFont(), 150);
+		const std::string pillText = srvName.empty() ? stats
+			: std::vformat(mApp->GetString("RELAY_ONLINE_STATUS_PILL", "Server: {} · {}"),
+				std::make_format_args(srvName, stats));
+		const auto notice = status.Notice(*mApp, SDL_GetTicks());
+		const int capY = GetTop() - (notice.empty() ? 24 : 36);
+		const int textW = RelaySlateUi::BodyFont()->StringWidth(pillText);
+		const int capW = std::min(GetWidth() - 24, textW + 34);
+		const int capX = (mWidth - capW) / 2;
+		RelaySlateUi::DrawStatusPill(g, {capX, capY, capW, 20}, pillText, true);
+		if (!notice.empty())
+		{
+			BattleHud::DrawBeveledRect(g, GetLeft() + 10, capY + 21, GetWidth() - 20, 17, 1, Color(108, 39, 22, 235));
+			RelaySlateUi::DrawTextClipped(g, notice, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+				{GetLeft() + 14, capY + 21, GetWidth() - 28, 17}, DS_ALIGN_CENTER);
+		}
+	}
+	else if (activeRoom && !activeRoom->crossNetwork && activeRoom->serverAddress.empty())
+	{
+		const std::string pillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
+			std::make_format_args(activeRoom->port));
+		const int capW = std::min(GetWidth() - 24, RelaySlateUi::BodyFont()->StringWidth(pillText) + 28);
+		RelaySlateUi::DrawStatusPill(g, {(mWidth - capW) / 2, GetTop() - 24, capW, 20}, pillText, true);
+	}
+#elif defined(_WIN32)
+	if (activeRoom)
+	{
+		const std::string pillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
+			std::make_format_args(activeRoom->port));
+		const int capW = std::min(GetWidth() - 24, RelaySlateUi::BodyFont()->StringWidth(pillText) + 28);
+		RelaySlateUi::DrawStatusPill(g, {(mWidth - capW) / 2, GetTop() - 24, capW, 20}, pillText, true);
+	}
+#endif
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	const auto* room = WaitingRoom();
+	const bool showObsHeight = !room || (room->observerSeatsAvailable && room->allowSpectate);
 	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
-		LanPanelHeight + (!room || room->observerSeatsAvailable ? ObserverRowsHeight : 0));
-	DrawRoomPanel(g, aPanel, Color(62, 42, 28, 235));
+		LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
+	DrawRoomPanel(g, aPanel, RelaySlateUi::Colors::PanelBg);
 	if (mAvatarPickerOpen)
 	{
 		DrawAvatarPicker(g, aPanel);
@@ -1038,6 +1062,8 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 
 void RelayLobbyDialog::RefreshCloudSaveStatus()
 {
+	if (mCloudAuthQuery)
+		return;
 	if (!mBrowseOnline || !mOnlineCloudSaveEnabled || mOnlineServer.address.empty() || !RelayOnline::HasCloudSaveKey())
 	{
 		mCloudAuthQuery.reset();
@@ -1075,6 +1101,7 @@ void RelayLobbyDialog::OpenCloudResumeDialog()
 	auto* aDialog = new RelayCloudResumeDialog(mApp);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	mApp->AddDialog(DIALOG_RELAY, aDialog);
+	SetVisible(false);
 	mWidgetManager->SetFocus(aDialog);
 }
 
@@ -1101,40 +1128,75 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 	const int aMouseX = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int aMouseY = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
 
-	// 1. Top dual-zone compact function bar: Left = local player card; Right = [Public | LAN] + Server pill.
+	// 1. Top dual-zone compact function bar: Left = local player card; Right = [Public | LAN] + Server / Cloud pills.
 	const Rect aPlayerCard = LobbyPlayerCardRect();
-	const bool aPlayerHovered = aPlayerCard.Contains(aMouseX, aMouseY);
-	BattleHud::DrawBeveledRect(g, aPlayerCard.mX, aPlayerCard.mY, aPlayerCard.mWidth, aPlayerCard.mHeight, 2,
-		aPlayerHovered ? Color(48, 38, 26, 225) : Color(32, 24, 18, 210));
-	BattleHud::DrawBeveledOutline(g, aPlayerCard.mX, aPlayerCard.mY, aPlayerCard.mWidth, aPlayerCard.mHeight, 2,
-		aPlayerHovered ? BattleHud::COLOR_BOSS_TICK : Color(165, 140, 115, 95));
+	const RelaySlateUi::Box playerBox{aPlayerCard.mX, aPlayerCard.mY, aPlayerCard.mWidth, aPlayerCard.mHeight};
+	RelaySlateUi::DrawSecondaryPanel(g, playerBox, false);
+
 	const Rect aThumb(aPlayerCard.mX + 5, aPlayerCard.mY + 5, 34, 34);
-	BattleHud::DrawBeveledRect(g, aThumb.mX, aThumb.mY, aThumb.mWidth, aThumb.mHeight, 1, Color(46, 54, 30, 220));
+	BattleHud::DrawBeveledRect(g, aThumb.mX, aThumb.mY, aThumb.mWidth, aThumb.mHeight, 1, Color(18, 24, 36, 235));
+	BattleHud::DrawBeveledOutline(g, aThumb.mX, aThumb.mY, aThumb.mWidth, aThumb.mHeight, 1, RelaySlateUi::Colors::StatusPillBorder);
 	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aThumb.mX + 2, aThumb.mY + 2, aThumb.mWidth - 4, aThumb.mHeight - 4), mSelectedAvatar);
+
 	const Rect aChangePill(aPlayerCard.mX + aPlayerCard.mWidth - 68, aPlayerCard.mY + 11, 62, 22);
-	DrawMiniPillButton(g, aChangePill, mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"),
+	RelaySlateUi::DrawSlateButton(g, {aChangePill.mX, aChangePill.mY, aChangePill.mWidth, aChangePill.mHeight},
+		mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"),
 		false, aChangePill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+
 	const int aNameX = aThumb.mX + aThumb.mWidth + 8;
 	const int aNameW = std::max(24, aChangePill.mX - aNameX - 6);
-	DrawClippedLine(g, mApp->GetString("RELAY_LOBBY_LOCAL_PLAYER", "Local player"), FONT_BRIANNETOD12, Gold, aNameX, aPlayerCard.mY + 17, aNameW);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_LOCAL_PLAYER", "Local player"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+		{aNameX, aPlayerCard.mY + 4, aNameW, 16}, DS_ALIGN_LEFT);
 	if (mApp->mPlayerInfo)
-		DrawClippedLine(g, mApp->mPlayerInfo->mName, FONT_DWARVENTODCRAFT15, Moss, aNameX, aPlayerCard.mY + 36, aNameW);
+		RelaySlateUi::DrawTextClipped(g, mApp->mPlayerInfo->mName,
+			RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+			{aNameX, aPlayerCard.mY + 20, aNameW, 20}, DS_ALIGN_LEFT);
 
 #ifdef PVZ_RELAY_ONLINE
+	const auto drawModeTab = [&](const Rect& r, const std::string& label, bool active) {
+		const bool enabled = !mApp->mRelay;
+		const bool hovered = enabled && r.Contains(aMouseX, aMouseY);
+		const Color bg = !enabled ? RelaySlateUi::Colors::DisabledBg
+			: active ? RelaySlateUi::Colors::SelectedCardBg
+			: hovered ? Color(42, 52, 72, 245) : RelaySlateUi::Colors::CardBg;
+		const Color border = !enabled ? RelaySlateUi::Colors::DisabledBorder
+			: active ? RelaySlateUi::Colors::GoldBorder : RelaySlateUi::Colors::CardBorder;
+		const Color textCol = !enabled ? RelaySlateUi::Colors::DisabledText
+			: active ? RelaySlateUi::Colors::TextTitle : RelaySlateUi::Colors::MutedLightText;
+		BattleHud::DrawBeveledRect(g, r.mX, r.mY, r.mWidth, r.mHeight, 2, bg);
+		BattleHud::DrawBeveledOutline(g, r.mX, r.mY, r.mWidth, r.mHeight, 2, border);
+		if (enabled && active)
+			BattleHud::DrawBeveledOutline(g, r.mX + 1, r.mY + 1, std::max(0, r.mWidth - 2), std::max(0, r.mHeight - 2), 1,
+				Color(232, 186, 84, 185));
+		RelaySlateUi::DrawTextClipped(g, label, RelaySlateUi::BodyFont(), textCol,
+			{r.mX + 4, r.mY, std::max(1, r.mWidth - 8), r.mHeight}, DS_ALIGN_CENTER, enabled && active);
+	};
 	const Rect aPubTab = LobbyPublicTabRect();
 	const Rect aLanTab = LobbyLanTabRect();
-	DrawMiniPillButton(g, aPubTab, mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"),
-		mBrowseOnline, aPubTab.Contains(aMouseX, aMouseY), !mApp->mRelay);
+	drawModeTab(aPubTab, mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"), mBrowseOnline);
 #ifdef _WIN32
-	DrawMiniPillButton(g, aLanTab, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"),
-		!mBrowseOnline, aLanTab.Contains(aMouseX, aMouseY), !mApp->mRelay);
+	drawModeTab(aLanTab, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"), !mBrowseOnline);
 #endif
+	// Server info capsule (cool slate, unified colon format, never warm gold border)
 	const Rect aServerPill = LobbyServerPillRect();
 	const auto aServerName = mOnlineServer.Label();
 	const std::string aServerLabel = aServerName.empty()
 		? mApp->GetString("RELAY_ONLINE_SERVERS", "Servers")
-		: std::vformat(mApp->GetString("RELAY_ONLINE_ACTIVE_SERVER", "Server {}"), std::make_format_args(aServerName));
-	DrawMiniPillButton(g, aServerPill, aServerLabel, false, aServerPill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+		: std::vformat(mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"), std::make_format_args(aServerName));
+	{
+		const bool enabled = !mApp->mRelay;
+		const bool hovered = enabled && aServerPill.Contains(aMouseX, aMouseY);
+		const Color bg = !enabled ? RelaySlateUi::Colors::DisabledBg
+			: hovered ? Color(46, 58, 80, 245) : RelaySlateUi::Colors::StatusPillBg;
+		const Color border = !enabled ? RelaySlateUi::Colors::DisabledBorder : RelaySlateUi::Colors::StatusPillBorder;
+		const Color textCol = !enabled ? RelaySlateUi::Colors::DisabledText : RelaySlateUi::Colors::StatusText;
+		RelaySlateUi::DrawClosedBeveledBox(g, {aServerPill.mX, aServerPill.mY, aServerPill.mWidth, aServerPill.mHeight},
+			2, bg, border, 1, false);
+		RelaySlateUi::DrawTextClipped(g, aServerLabel, RelaySlateUi::BodyFont(), textCol,
+			{aServerPill.mX + 4, aServerPill.mY, std::max(1, aServerPill.mWidth - 8), aServerPill.mHeight}, DS_ALIGN_CENTER);
+	}
+	// Cloud Save status capsule (green when bound, cool slate when unbound, never warm gold border)
 	const Rect aCloudPill = LobbyCloudSavePillRect();
 	if (aCloudPill.mWidth > 0)
 	{
@@ -1157,30 +1219,60 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 				std::make_format_args(used, maxSlots));
 			aCloudActive = true;
 		}
-		DrawMiniPillButton(g, aCloudPill, aCloudLabel, aCloudActive, aCloudPill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+		const bool enabled = !mApp->mRelay;
+		const bool hovered = enabled && aCloudPill.Contains(aMouseX, aMouseY);
+		Color bg, border, textCol;
+		if (!enabled)
+		{
+			bg = RelaySlateUi::Colors::DisabledBg;
+			border = RelaySlateUi::Colors::DisabledBorder;
+			textCol = RelaySlateUi::Colors::DisabledText;
+		}
+		else if (aCloudActive)
+		{
+			bg = hovered ? Color(34, 60, 48, 245) : Color(26, 46, 38, 235);
+			border = hovered ? Color(92, 224, 122, 255) : Color(72, 158, 104, 255);
+			textCol = Color(124, 232, 154, 255);
+		}
+		else
+		{
+			bg = hovered ? Color(46, 58, 80, 245) : RelaySlateUi::Colors::StatusPillBg;
+			border = hovered ? Color(120, 140, 174, 255) : RelaySlateUi::Colors::StatusPillBorder;
+			textCol = RelaySlateUi::Colors::TextSecondary;
+		}
+		RelaySlateUi::DrawClosedBeveledBox(g, {aCloudPill.mX, aCloudPill.mY, aCloudPill.mWidth, aCloudPill.mHeight},
+			2, bg, border, 1, false);
+		RelaySlateUi::DrawTextClipped(g, aCloudLabel, RelaySlateUi::BodyFont(), textCol,
+			{aCloudPill.mX + 4, aCloudPill.mY, std::max(1, aCloudPill.mWidth - 8), aCloudPill.mHeight}, DS_ALIGN_CENTER);
 	}
 #endif
 
-	// 2. Middle recessed dark room list container.
-	const Rect aListBox(aLeft, GetTop() + 54, aWidth, 162);
-	BattleHud::DrawBeveledRect(g, aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight, 2, Color(24, 18, 14, 190));
-	BattleHud::DrawBeveledOutline(g, aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight, 2, Color(165, 140, 115, 95));
+	// 2. Middle recessed dark-slate room list container.
+	const Rect aListBox(aLeft, GetTop() + 56, aWidth, 160);
+	RelaySlateUi::DrawSecondaryPanel(g, {aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight}, false);
 
 	// Fixed table header row.
-	const int aHeaderY = aListBox.mY + 15;
+	{
+		g->SetColor(Color(30, 39, 56, 245));
+		g->FillRect(aListBox.mX + 2, aListBox.mY + 2, std::max(0, aListBox.mWidth - 4), 18);
+	}
 	const int aRowLeft = aLeft + 6;
 	const int aRowW = aWidth - 12;
 	const int aColNameW = aRowW * 30 / 100;
 	const int aColHostW = aRowW * 20 / 100;
 	const int aColInfoX = aRowLeft + aColNameW + aColHostW;
-	DrawClippedLine(g, mApp->GetString("RELAY_LOBBY_COL_ROOM", "Room"), FONT_BRIANNETOD12, Gold, aRowLeft + 6, aHeaderY, aColNameW - 8);
-	DrawClippedLine(g, mApp->GetString("RELAY_LOBBY_COL_HOST", "Host"), FONT_BRIANNETOD12, Gold, aRowLeft + aColNameW, aHeaderY, aColHostW - 6);
-	DrawClippedLine(g, mApp->GetString("RELAY_LOBBY_COL_INFO", "Players / Mode"), FONT_BRIANNETOD12, Gold, aColInfoX, aHeaderY, 110);
-	PvzpDrawString(g, mApp->GetString("RELAY_LOBBY_COL_ACTIONS", "Actions"), aRowLeft + aRowW - 58, aHeaderY, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_ROOM", "Room"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + 6, aListBox.mY + 2, aColNameW - 8, 18}, DS_ALIGN_LEFT);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_HOST", "Host"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + aColNameW, aListBox.mY + 2, aColHostW - 6, 18}, DS_ALIGN_LEFT);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_INFO", "Players / Mode"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aColInfoX, aListBox.mY + 2, 130, 18}, DS_ALIGN_LEFT);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_ACTIONS", "Actions"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + aRowW - 114, aListBox.mY + 2, 110, 18}, DS_ALIGN_CENTER);
 	{
 		Graphics divG(*g);
-		divG.SetColor(Color(165, 140, 115, 65));
-		divG.FillRect(aListBox.mX + 6, aListBox.mY + 19, aListBox.mWidth - 12, 1);
+		divG.SetColor(Color(68, 82, 108, 220));
+		divG.FillRect(aListBox.mX + 2, aListBox.mY + 20, std::max(0, aListBox.mWidth - 4), 1);
 	}
 
 	auto aHint = mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
@@ -1192,9 +1284,11 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 
 	if (mRooms.empty())
 	{
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOMS_NONE", "No rooms found"), aCenter, aListBox.mY + 76,
-			FONT_DWARVENTODCRAFT18, Parchment, DS_ALIGN_CENTER);
-		PvzpDrawString(g, aHint, aCenter, aListBox.mY + 100, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOMS_NONE", "No rooms found"),
+			RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+			{aListBox.mX + 12, aListBox.mY + 60, aListBox.mWidth - 24, 24}, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, aHint, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+			{aListBox.mX + 12, aListBox.mY + 88, aListBox.mWidth - 24, 20}, DS_ALIGN_CENTER);
 	}
 	else
 	{
@@ -1206,52 +1300,84 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			const auto& aRoom = mRooms[i];
 			const auto& aButton = *mRoomRows[rowIdx];
 			const Rect aRow(aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight);
-			const bool isSelected = aRoom.id == mSelectedRoomId && aRoom.address == mSelectedRoomAddress;
-			BattleHud::DrawBeveledRect(g, aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight, 1,
-				isSelected || aButton.mIsOver ? Color(68, 62, 36, 225) : Color(40, 30, 22, 200));
-			if (isSelected)
-				BattleHud::DrawBeveledOutline(g, aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight, 1, BattleHud::COLOR_BOSS_TICK);
+			const bool rowHovered = aRow.Contains(aMouseX, aMouseY);
+			const Color rowBg = rowHovered ? Color(48, 62, 86, 235)
+				: (rowIdx % 2 == 0) ? Color(28, 36, 52, 220) : Color(34, 44, 62, 220);
+			BattleHud::DrawBeveledRect(g, aRow.mX, aRow.mY, aRow.mWidth, aRow.mHeight, 1, rowBg);
+			g->SetColor(Color(56, 68, 92, 160));
+			g->FillRect(aRow.mX, aRow.mY + aRow.mHeight - 1, aRow.mWidth, 1);
 
-			const int aTextY = aRow.mY + 18;
-			const auto aDefaultName = aRoom.crossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
-				: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room");
-			const auto aName = aRoom.name.empty() ? aDefaultName : aRoom.name;
 			const auto aHost = aRoom.host.empty() ? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : aRoom.host;
-			DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aRow.mX + 6, aTextY, aColNameW - 10);
-			DrawClippedLine(g, aHost, FONT_BRIANNETOD12, Gold, aRow.mX + aColNameW, aTextY, aColHostW - 6);
+			const auto aName = !aRoom.name.empty() ? aRoom.name
+				: std::vformat(mApp->GetString("RELAY_ROOM_DEFAULT_NAMED", "{}'s Room"), std::make_format_args(aHost));
+			RelaySlateUi::DrawTextClipped(g, aName, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
+				{aRow.mX + 6, aRow.mY, aColNameW - 10, aRow.mHeight}, DS_ALIGN_LEFT);
+			RelaySlateUi::DrawTextClipped(g, aHost, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
+				{aRow.mX + aColNameW, aRow.mY, aColHostW - 6, aRow.mHeight}, DS_ALIGN_LEFT);
 
 			const auto aLock = aRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
 				: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-			const std::string aModeStr = aRoom.crossNetwork ? aDefaultName : RelayDifficultyName(*mApp, aRoom.difficulty);
-			const std::string aDetails = std::format("{}/{} {} {}", aRoom.occupied, aRoom.capacity, aModeStr, aLock);
+			const std::string aDiffStr = RelayDifficultyName(*mApp, aRoom.difficulty);
+			const std::string aDetails = std::format("{}/{} · {} · {}", aRoom.occupied, aRoom.capacity, aDiffStr, aLock);
 			const Rect aJoinRect = RoomRowJoinRect(rowIdx);
 			const Rect aWatchRect = RoomRowWatchRect(rowIdx);
-			DrawClippedLine(g, aDetails, FONT_BRIANNETOD12, Gold, aColInfoX, aTextY, std::max(20, aJoinRect.mX - aColInfoX - 6));
+			RelaySlateUi::DrawTextClipped(g, aDetails, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
+				{aColInfoX, aRow.mY, std::max(20, aJoinRect.mX - aColInfoX - 6), aRow.mHeight}, DS_ALIGN_LEFT);
 
-			const bool canJoin = !aRoom.started && aRoom.occupied < aRoom.capacity;
+			const bool canJoin = !aRoom.started && aRoom.occupied < aRoom.capacity && !mApp->mRelay;
 			const std::string aJoinLabel = aRoom.locked
 				? mApp->GetString("RELAY_LOBBY_ENTER_PASSWORD", "Password")
 				: mApp->GetString("RELAY_LOBBY_QUICK_JOIN", "Join");
-			DrawMiniPillButton(g, aJoinRect, aJoinLabel, canJoin && aJoinRect.Contains(aMouseX, aMouseY),
-				aJoinRect.Contains(aMouseX, aMouseY), canJoin && !mApp->mRelay);
-			DrawMiniPillButton(g, aWatchRect, mApp->GetString("RELAY_ROOM_WATCH_JOIN", "Spectate"),
-				false, aWatchRect.Contains(aMouseX, aMouseY), !mApp->mRelay);
+			RelaySlateUi::DrawSlateButton(g, {aJoinRect.mX, aJoinRect.mY, aJoinRect.mWidth, aJoinRect.mHeight},
+				aJoinLabel, true, canJoin && aJoinRect.Contains(aMouseX, aMouseY), canJoin, RelaySlateUi::BodyFont());
+			const bool canWatch = aRoom.allowSpectate && !mApp->mRelay;
+			RelaySlateUi::DrawSlateButton(g, {aWatchRect.mX, aWatchRect.mY, aWatchRect.mWidth, aWatchRect.mHeight},
+				mApp->GetString("RELAY_ROOM_WATCH_JOIN", "Spectate"),
+				false, canWatch && aWatchRect.Contains(aMouseX, aMouseY), canWatch, RelaySlateUi::BodyFont());
 		}
 	}
 
 	// List footer bar: hint on left, page indicator in center, compact Refresh button on right.
-	const int aFooterY = aListBox.mY + aListBox.mHeight - 7;
 	const Rect aRefreshRect = LobbyRefreshPillRect();
-	DrawClippedLine(g, mApp->GetString("RELAY_LOBBY_ROW_HINT", "Click Join or Spectate directly on a room"),
-		FONT_BRIANNETOD12, Color(185, 165, 145), aListBox.mX + 8, aFooterY, aRefreshRect.mX - aListBox.mX - 16);
+	RelaySlateUi::DrawTextClipped(g,
+		mApp->GetString("RELAY_LOBBY_ROW_HINT_BUTTONS", "Click Join or Spectate to enter a room"),
+		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+		{aListBox.mX + 8, aRefreshRect.mY, std::max(20, aRefreshRect.mX - aListBox.mX - 16), aRefreshRect.mHeight}, DS_ALIGN_LEFT);
 	if (static_cast<int>(mRooms.size()) > RoomRowCount)
 	{
 		const int aPage = mRoomPage + 1;
 		const int aPages = (static_cast<int>(mRooms.size()) + RoomRowCount - 1) / RoomRowCount;
-		PvzpDrawString(g, std::format("{}/{}", aPage, aPages), aCenter, aFooterY, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, std::format("{}/{}", aPage, aPages), RelaySlateUi::BodyFont(),
+			RelaySlateUi::Colors::MutedLightText, {aCenter - 36, aRefreshRect.mY, 72, aRefreshRect.mHeight}, DS_ALIGN_CENTER);
 	}
-	DrawMiniPillButton(g, aRefreshRect, mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh"),
-		false, aRefreshRect.Contains(aMouseX, aMouseY), !mApp->mRelay);
+	RelaySlateUi::DrawSlateButton(g, {aRefreshRect.mX, aRefreshRect.mY, aRefreshRect.mWidth, aRefreshRect.mHeight},
+		mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh"),
+		false, aRefreshRect.Contains(aMouseX, aMouseY), !mApp->mRelay, RelaySlateUi::BodyFont());
+
+	// Middle bottom row: Create Room (unique warm-gold primary button) + native stone buttons with #F2F6FC text
+	if (mRoomButton && mRoomButton->mVisible && mRoomButton->mWidth > 0)
+	{
+		RelaySlateUi::DrawSlateButton(g,
+			{mRoomButton->mX, mRoomButton->mY, mRoomButton->mWidth, mRoomButton->mHeight},
+			mRoomButton->mLabel, true, mRoomButton->mIsOver, !mRoomButton->mDisabled,
+			RelaySlateUi::HeadingFont(), mRoomButton->IsButtonDown());
+	}
+	const auto drawWhiteStoneButton = [&](const std::unique_ptr<LawnStoneButton>& btn) {
+		if (!btn || !btn->mVisible || btn->mWidth <= 0)
+			return;
+		const bool isDown = btn->IsButtonDown();
+		DrawStoneButton(g, btn->mX, btn->mY, btn->mWidth, btn->mHeight, isDown, btn->mIsOver, "");
+		const Color textCol = btn->mDisabled ? RelaySlateUi::Colors::DisabledText : RelaySlateUi::Colors::TextPrimary;
+		RelaySlateUi::DrawTextClipped(g, btn->mLabel, RelaySlateUi::HeadingFont(), textCol,
+			{btn->mX + 6, btn->mY + (isDown ? 1 : 0), std::max(1, btn->mWidth - 12), btn->mHeight},
+			DS_ALIGN_CENTER, !btn->mDisabled);
+	};
+#ifdef PVZ_RELAY_ONLINE
+	drawWhiteStoneButton(mCloudResumeButton);
+	drawWhiteStoneButton(mInviteButton);
+	drawWhiteStoneButton(mServerButton);
+#endif
+	drawWhiteStoneButton(mDirectButton);
 
 	std::string aNotice = mApp->mRelayLobbyNotice;
 	bool isError = !aNotice.empty();
@@ -1287,6 +1413,139 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		DrawClippedLine(g, aNotice, FONT_BRIANNETOD12, isError ? ErrorColor : Gold, aLeft, GetTop() + 230, aWidth);
 }
 
+RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(const Rect& thePanel, const RoomInfo& theRoom) const
+{
+	WaitingRoomLayout out;
+	const int left = thePanel.mX + 12;
+	const int w = thePanel.mWidth - 24;
+	const int right = left + w;
+	int y = thePanel.mY + 8;
+
+	// Row 1: Top action bar (room name left, compact dark-slate buttons right, zero overlap)
+	constexpr int topH = 30;
+	constexpr int btnGap = 6;
+	constexpr int avatarW = 84;
+	constexpr int inviteW = 84;
+	constexpr int settingsW = 84;
+	const bool isPartner = theRoom.coopRole == RelayCoop::Role::P2;
+	const bool isHost = !isPartner && theRoom.self == theRoom.host;
+	const bool isOnline = !theRoom.serverAddress.empty();
+
+	int btnRight = right;
+	out.avatarBtn = {btnRight - avatarW, y, avatarW, topH};
+	btnRight = out.avatarBtn.x - btnGap;
+	if (isOnline)
+	{
+		out.copyInviteBtn = {btnRight - inviteW, y, inviteW, topH};
+		btnRight = out.copyInviteBtn.x - btnGap;
+	}
+	if (isHost)
+	{
+		out.settingsBtn = {btnRight - settingsW, y, settingsW, topH};
+		btnRight = out.settingsBtn.x - btnGap;
+	}
+	out.headerName = {left, y, std::max(60, btnRight - left - 4), topH};
+	y += topH + 8;
+
+	// Row 2: Dedicated full-width 4-pill room info bar (auto-fitted widths, never truncated)
+	out.infoBar = {left, y, w, 26};
+	y = out.infoBar.Bottom() + 6;
+
+	// Optional Row 2b: Cloud-resume info bar directly below room info bar
+	const bool isResumed = theRoom.cloudRoomState.isResumedRoom;
+	if (isResumed)
+	{
+		out.cloudInfoBar = {left, y, w, 30};
+		constexpr int copyW = 52;
+		constexpr int copyH = 22;
+		out.copyCodeBtn = {out.cloudInfoBar.Right() - 6 - copyW, out.cloudInfoBar.y + (out.cloudInfoBar.h - copyH) / 2, copyW, copyH};
+		y = out.cloudInfoBar.Bottom() + 6;
+	}
+
+	// Row 3: Dynamic main seat cards (1 / 2 / 3-4)
+	const int cap = std::clamp(theRoom.capacity, 1, MaxSeats);
+	constexpr int seatGapX = 10;
+	constexpr int seatGapY = 6;
+	int seatsBottom = y;
+	if (cap == 1)
+	{
+		const int cardH = isResumed ? 92 : 96;
+		out.seatCards[0] = {left, y, w, cardH};
+		seatsBottom = out.seatCards[0].Bottom();
+	}
+	else if (cap == 2)
+	{
+		const int cardW = (w - seatGapX) / 2;
+		const int cardH = isResumed ? 86 : 92;
+		out.seatCards[0] = {left, y, cardW, cardH};
+		out.seatCards[1] = {left + cardW + seatGapX, y, w - cardW - seatGapX, cardH};
+		seatsBottom = out.seatCards[0].Bottom();
+	}
+	else
+	{
+		const int cardW = (w - seatGapX) / 2;
+		const int cardH = isResumed ? 64 : 68;
+		for (int i = 0; i < cap; ++i)
+		{
+			const int col = i % 2;
+			const int row = i / 2;
+			const int cx = col == 0 ? left : (left + cardW + seatGapX);
+			const int cw = col == 0 ? cardW : (w - cardW - seatGapX);
+			out.seatCards[i] = {cx, y + row * (cardH + seatGapY), cw, cardH};
+		}
+		seatsBottom = out.seatCards[cap - 1].Bottom();
+	}
+	for (int i = 0; i < cap; ++i)
+	{
+		const auto& sc = out.seatCards[i];
+		if (sc.Empty())
+			continue;
+		if (isResumed)
+			out.seatBuildBars[i] = {sc.x + 6, sc.Bottom() - 22, sc.w - 12, 18};
+
+		const int seatNum = i + 1;
+		// Compact "Leave Co-op" button inside paired seat card bottom-right
+		if (theRoom.coopRole != RelayCoop::Role::Solo && seatNum == theRoom.self)
+		{
+			const std::string splitLabel = mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op");
+			const int btnW = std::clamp(RelaySlateUi::BodyFont()->StringWidth(splitLabel) + 16, 66, 96);
+			const int btnH = 22;
+			const int btnY = isResumed ? (sc.y + 42) : (sc.Bottom() - btnH - 5);
+			out.splitCoopBtn = {sc.Right() - 8 - btnW, btnY, btnW, btnH};
+		}
+		// Compact "Request 2P" button inside occupied main seat card when current player is an observer
+		else if (theRoom.observerSeat != 0 && CanInviteCoop(theRoom, SeatMember(theRoom, seatNum)))
+		{
+			const std::string applyLabel = mApp->GetString("RELAY_ROOM_APPLY_2P", "Request 2P");
+			const int btnW = std::clamp(RelaySlateUi::BodyFont()->StringWidth(applyLabel) + 16, 66, 96);
+			const int btnH = 22;
+			const int btnY = isResumed ? (sc.y + 42) : (sc.Bottom() - btnH - 5);
+			out.seatApply2pBtns[i] = {sc.Right() - 8 - btnW, btnY, btnW, btnH};
+		}
+	}
+	y = seatsBottom + 8;
+
+	// Row 4: Observer cards (1x2) ONLY when observerSeatsAvailable && allowSpectate
+	if (theRoom.observerSeatsAvailable && theRoom.allowSpectate)
+	{
+		const int obsW = (w - seatGapX) / 2;
+		constexpr int obsH = 38;
+		out.observerCards[0] = {left, y, obsW, obsH};
+		out.observerCards[1] = {left + obsW + seatGapX, y, w - obsW - seatGapX, obsH};
+		y = out.observerCards[0].Bottom() + 6;
+	}
+
+	// Missing extensions warning or seat action / prompt area
+	if (!theRoom.cloudRoomState.missingExtensions.empty())
+	{
+		out.missingBox = {left, std::min(y, thePanel.mY + thePanel.mHeight - 40), w, 36};
+	}
+	out.seatActionY = std::min(y, thePanel.mY + thePanel.mHeight - 48);
+	out.promptY = thePanel.mY + thePanel.mHeight - 24;
+	out.noticeY = thePanel.mY + thePanel.mHeight - 8;
+	return out;
+}
+
 void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const RoomInfo& theRoom)
 {
 	if (const auto* aMember = SeatMember(theRoom, mInspectedSeat);
@@ -1296,160 +1555,187 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		return;
 	}
 
-	const auto aLeft = thePanel.mX + 13;
-	const auto aCenter = thePanel.mX + thePanel.mWidth / 2;
-	int aHeaderWidth = mAvatarButton->mX - aLeft - 8;
-#ifdef PVZ_RELAY_ONLINE
-	const bool isOnline = !theRoom.serverAddress.empty();
-	if (isOnline)
-		aHeaderWidth = mCopyInviteButton->mX - aLeft - 8;
-#endif
-	const auto aDefaultName = theRoom.crossNetwork ? mApp->GetString("RELAY_ROOM_WAN", "Online Room")
-		: mApp->GetString("RELAY_ROOM_DEFAULT_NAME", "LAN Room");
-	const auto aName = theRoom.name.empty() ? aDefaultName : theRoom.name;
-	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT18, Parchment, aLeft, thePanel.mY + 24, aHeaderWidth);
-	const auto aDifficulty = RelayDifficultyName(*mApp, theRoom.difficulty);
-	const auto aLocked = theRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
-		: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-	const auto aPort = mApp->GetString("RELAY_PORT", "Port");
-	std::vector<std::string> aPills{
-		std::format("{}/{}", theRoom.members.size(), theRoom.capacity),
-		aDifficulty,
-		aLocked
-	};
-#ifdef PVZ_RELAY_ONLINE
-	if (isOnline && !mOnlineServer.Label().empty())
-		aPills.push_back(std::string(mOnlineServer.Label()));
-	else
-#endif
-		aPills.push_back(std::format("{} {}", aPort, theRoom.port));
-	int aPillX = aLeft;
-	const int aPillMaxX = aLeft + aHeaderWidth;
-#ifdef PVZ_RELAY_ONLINE
-	if (theRoom.cloudRoomState.isResumedRoom)
+	const auto layout = ComputeWaitingRoomLayout(thePanel, theRoom);
+	const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
+	const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+	const bool isConnected = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && theRoom.phase == 'W';
+	const auto* hostMember = SeatMember(theRoom, theRoom.host);
+	const std::string hostName = hostMember ? PlayerName(*mApp, *hostMember)
+		: mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+	const auto aName = !theRoom.name.empty() ? theRoom.name
+		: std::vformat(mApp->GetString("RELAY_ROOM_DEFAULT_NAMED", "{}'s Room"), std::make_format_args(hostName));
+
+	// Row 1: Room name + top action buttons
+	RelaySlateUi::DrawTextClipped(g, aName, RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+		layout.headerName, DS_ALIGN_LEFT, true);
+	if (!layout.settingsBtn.Empty())
 	{
-		const RelayCloudSaveLayout::Box panelBox{thePanel.mX, thePanel.mY, thePanel.mWidth, thePanel.mHeight};
-		const auto bar = RelayCloudSaveLayout::ComputeWaitingRoomCloudBar(panelBox, !theRoom.cloudRoomState.missingExtensions.empty());
-		const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
-		const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
-		BattleHud::DrawBeveledRect(g, bar.banner.x, bar.banner.y, bar.banner.w, bar.banner.h, 1, Color(34, 48, 28, 225));
-		BattleHud::DrawBeveledOutline(g, bar.banner.x, bar.banner.y, bar.banner.w, bar.banner.h, 1, BattleHud::COLOR_BOSS_TICK);
+		RelaySlateUi::DrawSlateButton(g, layout.settingsBtn,
+			mApp->GetString("RELAY_ROOM_SETTINGS", "Room Settings"),
+			false, isConnected && layout.settingsBtn.Contains(mx, my), isConnected);
+	}
+	if (!layout.copyInviteBtn.Empty())
+	{
+		RelaySlateUi::DrawSlateButton(g, layout.copyInviteBtn,
+			mApp->GetString("RELAY_ONLINE_COPY_INVITE", "Copy Invite"),
+			false, isConnected && layout.copyInviteBtn.Contains(mx, my), isConnected);
+	}
+	if (!layout.avatarBtn.Empty())
+	{
+		RelaySlateUi::DrawSlateButton(g, layout.avatarBtn,
+			mApp->GetString("RELAY_LOBBY_AVATAR", "Avatar"),
+			false, isConnected && layout.avatarBtn.Contains(mx, my), isConnected);
+	}
+
+	// Row 2: Dedicated full-width 4-pill room info bar (auto-fitted widths, never truncated)
+	const auto aDifficulty = RelayDifficultyName(*mApp, theRoom.difficulty);
+	{
+		const std::size_t occ = theRoom.members.size();
+		const std::string pPlayers = std::vformat(
+			mApp->GetString("RELAY_ROOM_PILL_PLAYERS", "Players: {}/{}"), std::make_format_args(occ, theRoom.capacity));
+		const std::string pDiff = std::vformat(
+			mApp->GetString("RELAY_ROOM_PILL_DIFFICULTY", "Difficulty: {}"), std::make_format_args(aDifficulty));
+		const std::string pPass = theRoom.locked
+			? mApp->GetString("RELAY_ROOM_PILL_PASS_LOCKED", "Password: Locked")
+			: mApp->GetString("RELAY_ROOM_PILL_PASS_OPEN", "Password: None");
+		const std::string pSpec = theRoom.allowSpectate
+			? mApp->GetString("RELAY_ROOM_PILL_SPEC_ON", "Spectate: On")
+			: mApp->GetString("RELAY_ROOM_PILL_SPEC_OFF", "Spectate: Off");
+		const std::array<std::string, 4> pills{pPlayers, pDiff, pPass, pSpec};
+		int px = layout.infoBar.x;
+		for (const auto& pill : pills)
+		{
+			const int pw = RelaySlateUi::BodyFont()->StringWidth(pill) + 18;
+			if (px + pw > layout.infoBar.Right() + 2)
+				break;
+			RelaySlateUi::DrawStatusPill(g, {px, layout.infoBar.y + 1, pw, layout.infoBar.h - 2}, pill, false);
+			px += pw + 8;
+		}
+	}
+
+	// Optional Row 2b: Dedicated full-width cloud-resume bar
+#ifdef PVZ_RELAY_ONLINE
+	if (theRoom.cloudRoomState.isResumedRoom && !layout.cloudInfoBar.Empty())
+	{
+		RelaySlateUi::DrawSecondaryPanel(g, layout.cloudInfoBar, true);
+		const bool readOnly = theRoom.cloudSaveSlot == 0;
+		const std::string tagText = readOnly
+			? mApp->GetString("RELAY_CLOUD_READONLY_TAG", "Cloud Read-Only")
+			: mApp->GetString("RELAY_CLOUD_RESUME_TAG", "Cloud Resume");
+		const int tagW = std::min(104, RelaySlateUi::BodyFont()->StringWidth(tagText) + 14);
+		const RelaySlateUi::Box tagBox{layout.cloudInfoBar.x + 6, layout.cloudInfoBar.y + 5, tagW, 20};
+		RelaySlateUi::DrawGoldBadge(g, tagBox, tagText);
+
 		const std::string aCode = !theRoom.cloudRoomState.resumeSaveCode.empty()
 			? theRoom.cloudRoomState.resumeSaveCode : theRoom.cloudSaveCode;
-		const std::string aBannerText = std::vformat(
-			mApp->GetString("RELAY_CLOUD_RESUMED_BANNER", "Cloud Resume · {} · Stage {}/{} · Mowers {}/{} · Code: {}"),
-			std::make_format_args(aDifficulty, theRoom.cloudRoomState.resumeStageIndex,
-				theRoom.cloudRoomState.resumeTotalStages, theRoom.cloudRoomState.resumeMowersRemaining,
-				theRoom.cloudRoomState.resumeMowersTotal, aCode));
-		DrawClippedLine(g, aBannerText, FONT_BRIANNETOD12, Parchment, bar.banner.x + 6, bar.banner.y + 14,
-			std::max(40, bar.copyCodePill.x - bar.banner.x - 10));
 		const bool copied = SDL_GetTicks() < mCopySaveCodeFeedbackUntil;
 		const std::string copyLabel = copied
 			? mApp->GetString("RELAY_CLOUD_COPIED", "Copied")
-			: mApp->GetString("RELAY_CLOUD_COPY_CODE", "Copy Code");
-		DrawMiniPillButton(g, Rect(bar.copyCodePill.x, bar.copyCodePill.y, bar.copyCodePill.w, bar.copyCodePill.h),
-			copyLabel, copied, bar.copyCodePill.Contains(mx, my), !aCode.empty());
+			: mApp->GetString("RELAY_CLOUD_COPY_SHORT", "Copy");
+		RelaySlateUi::DrawSlateButton(g, layout.copyCodeBtn, copyLabel,
+			true, layout.copyCodeBtn.Contains(mx, my), !aCode.empty());
+
+		const std::string codeLabel = std::vformat(
+			mApp->GetString("RELAY_CLOUD_CODE_INLINE", "Code: {}"), std::make_format_args(aCode));
+		const int codeW = std::min(140, RelaySlateUi::BodyFont()->StringWidth(codeLabel) + 6);
+		const RelaySlateUi::Box codeBox{layout.copyCodeBtn.x - 8 - codeW, layout.cloudInfoBar.y, codeW, layout.cloudInfoBar.h};
+		RelaySlateUi::DrawTextClipped(g, codeLabel, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
+			codeBox, DS_ALIGN_RIGHT);
+
+		const std::string summary = std::vformat(
+			mApp->GetString("RELAY_CLOUD_BAR_SUMMARY", "{} · Stage {}/{} · Mowers {}/{}"),
+			std::make_format_args(aDifficulty, theRoom.cloudRoomState.resumeStageIndex,
+				theRoom.cloudRoomState.resumeTotalStages, theRoom.cloudRoomState.resumeMowersRemaining,
+				theRoom.cloudRoomState.resumeMowersTotal));
+		const int sumX = tagBox.Right() + 8;
+		RelaySlateUi::DrawTextClipped(g, summary, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
+			{sumX, layout.cloudInfoBar.y, std::max(30, codeBox.x - sumX - 8), layout.cloudInfoBar.h}, DS_ALIGN_LEFT);
 	}
-	else
 #endif
-	for (const auto& aPill : aPills)
-	{
-		const int aPillW = FONT_BRIANNETOD12->StringWidth(aPill) + 12;
-		if (aPillX + aPillW > aPillMaxX)
-			break;
-		BattleHud::DrawBeveledRect(g, aPillX, thePanel.mY + 31, aPillW, 17, 1, Color(24, 18, 14, 200));
-		BattleHud::DrawBeveledOutline(g, aPillX, thePanel.mY + 31, aPillW, 17, 1, Color(165, 140, 115, 95));
-		PvzpDrawString(g, aPill, aPillX + aPillW / 2, thePanel.mY + 43, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
-		aPillX += aPillW + 5;
-	}
+
+	// Row 3: Dynamic main seat cards (only 0..capacity-1)
+	int hoveredTooltipSeat = 0;
 	for (int i = 0; i < theRoom.capacity && i < MaxSeats; ++i)
+	{
 		DrawRoomSeat(g, theRoom, *mSeatButtons[i], i + 1);
-	const int observerOffset = theRoom.observerSeatsAvailable ? ObserverRowsHeight : 0;
-	if (theRoom.observerSeatsAvailable)
+		if (!layout.seatBuildBars[i].Empty() && layout.seatBuildBars[i].Contains(mx, my))
+			hoveredTooltipSeat = i + 1;
+	}
+	// Draw compact "Leave Co-op" button inside paired seat card
+	if (!layout.splitCoopBtn.Empty())
+	{
+		RelaySlateUi::DrawDangerButton(g, layout.splitCoopBtn,
+			mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op"),
+			isConnected && layout.splitCoopBtn.Contains(mx, my), isConnected);
+	}
+	// Draw compact "Request 2P" buttons inside occupied main seats for observers
+	for (int i = 0; i < theRoom.capacity && i < MaxSeats; ++i)
+	{
+		if (!layout.seatApply2pBtns[i].Empty())
+		{
+			RelaySlateUi::DrawSlateButton(g, layout.seatApply2pBtns[i],
+				mApp->GetString("RELAY_ROOM_APPLY_2P", "Request 2P"),
+				true, isConnected && layout.seatApply2pBtns[i].Contains(mx, my), isConnected);
+		}
+	}
+
+	// Row 4: Observer cards (1x2) ONLY when allowed
+	if (theRoom.observerSeatsAvailable && theRoom.allowSpectate)
 	{
 		for (int i = 0; i < static_cast<int>(theRoom.observers.size()); ++i)
 		{
 			auto& button = *mObserverButtons[i];
 			const auto& observer = theRoom.observers[i];
-			const Rect tile(button.mX, button.mY, button.mWidth, button.mHeight);
+			const RelaySlateUi::Box tile{button.mX, button.mY, button.mWidth, button.mHeight};
 			const int number = i + 1;
 			const auto title = std::vformat(mApp->GetString("RELAY_ROOM_WATCH_SEAT", "Spectator {}"), std::make_format_args(number));
-			if (!button.mDisabled)
+			const bool isSelfObs = theRoom.observerSeat == i + 1;
+			const bool clickable = !button.mDisabled;
+			RelaySlateUi::DrawCard(g, tile, isSelfObs, clickable && tile.Contains(mx, my), true);
+
+			// Auto-fitted badge width so "观战席 1" / "观战席 2" is NEVER truncated
+			const int badgeW = RelaySlateUi::BodyFont()->StringWidth(title) + 16;
+			RelaySlateUi::DrawStatusPill(g, {tile.x + 8, tile.y + (tile.h - 22) / 2, badgeW, 22}, title, false);
+
+			int contentX = tile.x + 8 + badgeW + 8;
+			if (observer.id)
 			{
-				DrawStoneButton(g, tile.mX, tile.mY, tile.mWidth, tile.mHeight, button.IsButtonDown(), button.mIsOver, title);
-				continue;
+				// Small observer avatar thumbnail
+				const int avSize = 24;
+				const int avY = tile.y + (tile.h - avSize) / 2;
+				RelaySlateUi::DrawClosedBeveledBox(g, {contentX, avY, avSize, avSize}, 1,
+					Color(18, 24, 36, 235), RelaySlateUi::Colors::StatusPillBorder, 1, false);
+				if (observer.avatar >= 0)
+					mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(contentX + 2, avY + 2, avSize - 4, avSize - 4), observer.avatar);
+				contentX += avSize + 6;
+				std::string obsLabel = PlayerName(*mApp, observer);
+				if (isSelfObs)
+					obsLabel += mApp->GetString("RELAY_ROOM_SELF_SUFFIX", " (you)");
+				RelaySlateUi::DrawTextClipped(g, obsLabel, RelaySlateUi::BodyFont(),
+					observer.online ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::TextCoral,
+					{contentX, tile.y, std::max(20, tile.Right() - contentX - 8), tile.h}, DS_ALIGN_LEFT);
 			}
-			DrawRoomPanel(g, tile, theRoom.observerSeat == i + 1 ? Color(75, 84, 43) : Color(60, 43, 31));
-			const auto label = observer.id ? PlayerName(*mApp, observer) : mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty");
-			DrawClippedLine(g, title + "  " + label, FONT_BRIANNETOD16, observer.online ? Parchment : Gold,
-				tile.mX + 9, tile.mY + 23, tile.mWidth - 18);
+			else
+			{
+				// Empty observer seat: only "Empty" (never misleading 2P text here)
+				RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty"),
+					RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+					{contentX, tile.y, std::max(20, tile.Right() - contentX - 8), tile.h}, DS_ALIGN_LEFT);
+			}
 		}
 	}
 
-	std::string aPrompt;
-	if (mLeavingRoom)
-		aPrompt = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
-	else if (!mApp->mRelay->IsRoomConnected())
-		aPrompt = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
-	else if (theRoom.coopRole == RelayCoop::Role::P2 && theRoom.phase != 'W')
-		aPrompt = CoopPhaseLabel(*mApp, *mApp->mRelay);
-	else if (theRoom.coopIncoming)
+	// Missing-extensions coral warning
+	if (!theRoom.cloudRoomState.missingExtensions.empty() && !layout.missingBox.Empty())
 	{
-		const auto inviter = std::ranges::find(theRoom.members, theRoom.coopIncoming, &RelayClient::RoomMember::id);
-		if (inviter != theRoom.members.end())
-		{
-			const auto name = PlayerName(*mApp, *inviter);
-			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_COOP_RECEIVED", "{} invites you to share a seat."),
-				std::make_format_args(name));
-		}
-		else if (const auto observer = std::ranges::find(theRoom.observers, theRoom.coopIncoming, &RelayClient::RoomMember::id);
-			observer != theRoom.observers.end())
-		{
-			const auto name = PlayerName(*mApp, *observer);
-			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_WATCH_REQUESTED", "{} asks to join your seat as 2P."),
-				std::make_format_args(name));
-		}
-	}
-	else if (theRoom.coopOutgoing)
-		aPrompt = mApp->GetString("RELAY_ROOM_COOP_SENT", "Waiting for your co-op partner...");
-	else if (theRoom.coopRole == RelayCoop::Role::P2)
-		aPrompt = mApp->GetString("RELAY_ROOM_COOP_GUEST_WAIT", "Your 1P partner controls this seat.");
-	else if (theRoom.observerSeat)
-		aPrompt = mApp->GetString("RELAY_ROOM_WATCH_WAIT", "Spectating. The lawn opens when the match starts.");
-	else if (mConfirmKick)
-		aPrompt = mApp->GetString("RELAY_ROOM_KICK_CONFIRM", "Remove this player from the room?");
-	else if (theRoom.swapFrom == theRoom.self && theRoom.swapTo)
-		aPrompt = mApp->GetString("RELAY_ROOM_SWAP_SENT", "Waiting for a reply to your swap request.");
-	else if (theRoom.swapTo == theRoom.self && theRoom.swapFrom)
-	{
-		const auto* aRequester = SeatMember(theRoom, theRoom.swapFrom);
-		if (aRequester)
-		{
-			const auto aRequesterName = PlayerName(*mApp, *aRequester);
-			aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_SWAP_RECEIVED", "{} wants to swap seats with you."),
-				std::make_format_args(aRequesterName));
-		}
-	}
-	else if (const auto* aMember = SeatMember(theRoom, mInspectedSeat))
-		aPrompt = PlayerName(*mApp, *aMember);
-	else if (theRoom.self == theRoom.host)
-		aPrompt = mApp->GetString("RELAY_ROOM_START_RULE", "Start when all teammates are online and ready.");
-	else if (const auto* aSelf = SeatMember(theRoom, theRoom.self); aSelf && aSelf->ready)
-		aPrompt = mApp->GetString("RELAY_ROOM_WAIT_HOST", "Waiting for the host to start the match...");
-	else
-		aPrompt = mApp->GetString("RELAY_ROOM_READY_HINT", "Ready up when you are ready to play.");
-
-	if (!theRoom.cloudRoomState.missingExtensions.empty())
-	{
-		const int boxY = thePanel.mY + 234 + observerOffset;
-		const int boxW = thePanel.mWidth - 26;
-		BattleHud::DrawBeveledRect(g, aLeft, boxY, boxW, 38, 1, Color(78, 22, 22, 230));
-		BattleHud::DrawBeveledOutline(g, aLeft, boxY, boxW, 38, 1, Color(235, 95, 85, 220));
+		const auto& mb = layout.missingBox;
+		BattleHud::DrawBeveledRect(g, mb.x, mb.y, mb.w, mb.h, 2, Color(72, 24, 28, 235));
+		BattleHud::DrawBeveledOutline(g, mb.x, mb.y, mb.w, mb.h, 2, RelaySlateUi::Colors::TextCoral);
 		std::string details;
 		for (const auto& miss : theRoom.cloudRoomState.missingExtensions)
 		{
 			if (!details.empty())
-				details += "  |  ";
+				details += " | ";
 			std::string plants;
 			for (int slot : miss.missingSlots)
 			{
@@ -1460,34 +1746,134 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			const std::string pName = miss.isCoopPartner ? (miss.playerName + "(2P)") : miss.playerName;
 			details += std::format("{}: {}", pName, plants);
 		}
-		DrawClippedLine(g, mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extra plants (Start blocked):"),
-			FONT_BRIANNETOD12, Color(255, 190, 180), aLeft + 6, boxY + 14, boxW - 12);
-		DrawClippedLine(g, details, FONT_BRIANNETOD12, Color(255, 225, 215), aLeft + 6, boxY + 31, boxW - 12);
-		return;
-	}
-	if (!aPrompt.empty())
-	{
-		const int aPromptWidth = FONT_BRIANNETOD16->StringWidth(aPrompt);
-		const int aTextLeft = std::max(aLeft, aCenter - aPromptWidth / 2);
-		DrawClippedLine(g, aPrompt, FONT_BRIANNETOD16, Gold, aTextLeft, thePanel.mY + 243 + observerOffset, aCenter + thePanel.mWidth / 2 - 13 - aTextLeft);
-	}
-	const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
-	if (aNotice.empty() && theRoom.phase == 'W' && !mLeavingRoom && mApp->mRelay->IsRoomConnected() &&
-		std::ranges::any_of(theRoom.members, [&](const auto& member) { return CanInviteCoop(theRoom, &member); }))
-	{
-		PvzpDrawString(g, theRoom.observerSeat ? mApp->GetString("RELAY_ROOM_WATCH_HINT", "Select a player to request co-op.")
-			: mApp->GetString("RELAY_ROOM_COOP_HINT", "Select a portrait to invite a co-op partner."),
-			aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
-	}
-	else if (aNotice.empty() && !theRoom.observerSeat && theRoom.phase == 'W' && !mLeavingRoom && !mConfirmKick && !mInspectedSeat &&
-		!theRoom.swapFrom && theRoom.coopRole != RelayCoop::Role::P2 && mApp->mRelay->IsRoomConnected() &&
-		std::ranges::any_of(theRoom.members, [&](const auto& member) { return member.seat != theRoom.self && member.online; }))
-	{
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_SWAP_HINT", "Select a teammate's seat to request a swap."),
-			aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, Gold, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g,
+			mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extra plants (Start blocked):"),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
+			{mb.x + 8, mb.y + 2, mb.w - 16, 16}, DS_ALIGN_LEFT);
+		RelaySlateUi::DrawTextClipped(g, details, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
+			{mb.x + 8, mb.y + 18, mb.w - 16, 16}, DS_ALIGN_LEFT);
 	}
 	else
-		PvzpDrawString(g, aNotice, aCenter, thePanel.mY + 264 + observerOffset, FONT_BRIANNETOD12, ErrorColor, DS_ALIGN_CENTER);
+	{
+		std::string aPrompt;
+		if (mLeavingRoom)
+			aPrompt = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
+		else if (!mApp->mRelay->IsRoomConnected())
+			aPrompt = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+		else if (theRoom.coopRole == RelayCoop::Role::P2 && theRoom.phase != 'W')
+			aPrompt = CoopPhaseLabel(*mApp, *mApp->mRelay);
+		else if (theRoom.coopIncoming)
+		{
+			const auto inviter = std::ranges::find(theRoom.members, theRoom.coopIncoming, &RelayClient::RoomMember::id);
+			if (inviter != theRoom.members.end())
+			{
+				const auto name = PlayerName(*mApp, *inviter);
+				aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_COOP_RECEIVED", "{} invites you to share a seat."),
+					std::make_format_args(name));
+			}
+			else if (const auto observer = std::ranges::find(theRoom.observers, theRoom.coopIncoming, &RelayClient::RoomMember::id);
+				observer != theRoom.observers.end())
+			{
+				const auto name = PlayerName(*mApp, *observer);
+				aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_WATCH_REQUESTED", "{} asks to join your seat as 2P."),
+					std::make_format_args(name));
+			}
+		}
+		else if (theRoom.coopOutgoing)
+			aPrompt = mApp->GetString("RELAY_ROOM_COOP_SENT", "Waiting for your co-op partner...");
+		else if (theRoom.coopRole == RelayCoop::Role::P2)
+			aPrompt = mApp->GetString("RELAY_ROOM_COOP_GUEST_WAIT", "Your 1P partner controls this seat.");
+		else if (theRoom.observerSeat)
+			aPrompt = mApp->GetString("RELAY_ROOM_WATCH_WAIT", "Spectating. The lawn opens when the match starts.");
+		else if (mConfirmKick)
+			aPrompt = mApp->GetString("RELAY_ROOM_KICK_CONFIRM", "Remove this player from the room?");
+		else if (theRoom.swapFrom == theRoom.self && theRoom.swapTo)
+			aPrompt = mApp->GetString("RELAY_ROOM_SWAP_SENT", "Waiting for a reply to your swap request.");
+		else if (theRoom.swapTo == theRoom.self && theRoom.swapFrom)
+		{
+			const auto* aRequester = SeatMember(theRoom, theRoom.swapFrom);
+			if (aRequester)
+			{
+				const auto aRequesterName = PlayerName(*mApp, *aRequester);
+				aPrompt = std::vformat(mApp->GetString("RELAY_ROOM_SWAP_RECEIVED", "{} wants to swap seats with you."),
+					std::make_format_args(aRequesterName));
+			}
+		}
+		else if (const auto* aMember = SeatMember(theRoom, mInspectedSeat))
+			aPrompt = PlayerName(*mApp, *aMember);
+		else if (theRoom.self == theRoom.host)
+			aPrompt = mApp->GetString("RELAY_ROOM_START_RULE", "Start when all teammates are online and ready.");
+		else if (const auto* aSelf = SeatMember(theRoom, theRoom.self); aSelf && aSelf->ready)
+			aPrompt = mApp->GetString("RELAY_ROOM_WAIT_HOST", "Waiting for the host to start the match...");
+		else
+			aPrompt = mApp->GetString("RELAY_ROOM_READY_HINT", "Ready up when you are ready to play.");
+
+		const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
+		const std::string lineText = !aNotice.empty() ? aNotice : aPrompt;
+		const Color lineCol = !aNotice.empty() ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextSecondary;
+		if (!lineText.empty())
+		{
+			RelaySlateUi::DrawTextClipped(g, lineText, RelaySlateUi::BodyFont(), lineCol,
+				{thePanel.mX + 12, layout.promptY - 4, thePanel.mWidth - 24, 20}, DS_ALIGN_CENTER);
+		}
+	}
+
+	// Floating hex/build tooltip (PC hover or Android tap)
+	const int tooltipSeat = hoveredTooltipSeat ? hoveredTooltipSeat : mPinnedHexTooltipSeat;
+	if (tooltipSeat >= 1 && tooltipSeat <= theRoom.capacity && theRoom.cloudRoomState.isResumedRoom)
+		DrawSeatHexTooltip(g, thePanel, theRoom, tooltipSeat);
+
+	// Bottom stone buttons in Waiting Room (#F5D76E warm gold for Start/Ready, #F2F6FC white for Leave)
+	RelaySlateUi::DrawCustomStoneButton(g, mLawnYesButton, true);
+	RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false);
+}
+
+void RelayLobbyDialog::DrawSeatHexTooltip(Graphics* g, const Rect& thePanel, const RoomInfo& theRoom, int theSeat) const
+{
+	const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat);
+	if (!preview)
+		return;
+	std::vector<std::string> lines;
+	const std::string header = std::vformat(
+		mApp->GetString("RELAY_CLOUD_TOOLTIP_HEADER", "Seat {} · Lv.{} · {} slots · {} plants"),
+		std::make_format_args(theSeat, preview->level, preview->cardSlotLimit, preview->unlockedPlantCount));
+	lines.push_back(header);
+	if (preview->coreHexes.empty())
+	{
+		lines.push_back(mApp->GetString("RELAY_CLOUD_TOOLTIP_NO_HEX", "No hexes yet"));
+	}
+	else
+	{
+		std::string cur;
+		for (const auto& [tier, hexId] : preview->coreHexes)
+		{
+			const std::string name = RelayPerkDisplayName(*mApp, hexId);
+			if (cur.empty())
+				cur = name;
+			else if (RelaySlateUi::BodyFont()->StringWidth(cur + " · " + name) <= 300)
+				cur += " · " + name;
+			else
+			{
+				lines.push_back(cur);
+				cur = name;
+			}
+		}
+		if (!cur.empty())
+			lines.push_back(cur);
+	}
+	const int tipW = std::min(thePanel.mWidth - 24, 340);
+	const int tipH = 14 + static_cast<int>(lines.size()) * 17;
+	const int tipX = thePanel.mX + (thePanel.mWidth - tipW) / 2;
+	const int tipY = std::max(thePanel.mY + 42, thePanel.mY + thePanel.mHeight - tipH - 12);
+	const RelaySlateUi::Box tipBox{tipX, tipY, tipW, tipH};
+	BattleHud::DrawBeveledRect(g, tipBox.x, tipBox.y, tipBox.w, tipBox.h, 2, Color(16, 22, 34, 248));
+	BattleHud::DrawBeveledOutline(g, tipBox.x, tipBox.y, tipBox.w, tipBox.h, 2, RelaySlateUi::Colors::GoldBorder);
+	for (std::size_t i = 0; i < lines.size(); ++i)
+	{
+		RelaySlateUi::DrawTextClipped(g, lines[i], RelaySlateUi::BodyFont(),
+			i == 0 ? RelaySlateUi::Colors::TextTitle : RelaySlateUi::Colors::TextPrimary,
+			{tipBox.x + 10, tipBox.y + 7 + static_cast<int>(i) * 17, tipBox.w - 20, 16}, DS_ALIGN_LEFT);
+	}
 }
 
 void RelayLobbyDialog::DrawMemberProfile(Graphics* g, const Rect& thePanel, const RelayClient::RoomMember& theMember)
@@ -1512,123 +1898,194 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 	const bool isSelf = theSeat == theRoom.self;
 	const bool isHost = theSeat == theRoom.host;
 	const bool isSelected = theSeat == mInspectedSeat;
-	const Rect aTile(theTile.mX, theTile.mY, theTile.mWidth, theTile.mHeight);
-	const Color aBg = !aMember ? Color(24, 18, 14, 170)
-		: (isSelected || theTile.mIsOver) ? Color(78, 70, 38, 230)
-		: isSelf ? Color(48, 56, 34, 225) : Color(42, 31, 22, 215);
-	const Color aBorder = (isSelected || mSeatCursor == theSeat) ? BattleHud::COLOR_BOSS_TICK
-		: isSelf ? BattleHud::COLOR_PLANT_HP_HIGH : Color(165, 140, 115, 100);
-	BattleHud::DrawBeveledRect(g, aTile.mX, aTile.mY, aTile.mWidth, aTile.mHeight, 2, aBg);
-	BattleHud::DrawBeveledOutline(g, aTile.mX, aTile.mY, aTile.mWidth, aTile.mHeight, 2, aBorder);
+	const RelaySlateUi::Box aTile{theTile.mX, theTile.mY, theTile.mWidth, theTile.mHeight};
+
+	// Dark blue-gray slate card
+	RelaySlateUi::DrawCard(g, aTile, isSelected, theTile.mIsOver && aMember != nullptr, true);
+	if (aMember && (isSelf || isHost))
+	{
+		g->SetColor(isSelf ? RelaySlateUi::Colors::TextGreen : RelaySlateUi::Colors::TextTitle);
+		g->FillRect(aTile.x + 1, aTile.y + 3, 3, std::max(0, aTile.h - 6));
+	}
+
+	const auto aSeatName = std::vformat(mApp->GetString("RELAY_ROOM_SEAT", "Seat {}"), std::make_format_args(theSeat));
+	const auto drawBuildSubBar = [&](const RelayCloudSave::SeatSummary& preview) {
+		const RelaySlateUi::Box bar{aTile.x + 6, aTile.Bottom() - 23, aTile.w - 12, 19};
+		BattleHud::DrawBeveledRect(g, bar.x, bar.y, bar.w, bar.h, 1, Color(16, 22, 34, 235));
+		BattleHud::DrawBeveledOutline(g, bar.x, bar.y, bar.w, bar.h, 1, Color(52, 66, 90, 210));
+		const std::string stats = std::vformat(
+			mApp->GetString("RELAY_CLOUD_SEAT_BUILD", "Lv.{} · {} slots"),
+			std::make_format_args(preview.level, preview.cardSlotLimit));
+		const int statsW = RelaySlateUi::BodyFont()->StringWidth(stats);
+		RelaySlateUi::DrawTextClipped(g, stats, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextGreen,
+			{bar.x + 6, bar.y, std::min(statsW + 4, bar.w - 12), bar.h}, DS_ALIGN_LEFT);
+
+		int chipX = bar.x + 6 + statsW + 8;
+		const int maxChipRight = bar.Right() - 4;
+		const std::size_t totalHex = preview.coreHexes.size();
+		for (std::size_t idx = 0; idx < totalHex; ++idx)
+		{
+			const std::string hexName = RelayPerkDisplayName(*mApp, preview.coreHexes[idx].second);
+			const int chipW = RelaySlateUi::BodyFont()->StringWidth(hexName) + 10;
+			const int remaining = static_cast<int>(totalHex - idx);
+			const std::string moreLabel = std::vformat(
+				mApp->GetString("RELAY_CLOUD_HEX_MORE", "+{}"), std::make_format_args(remaining));
+			const int moreW = RelaySlateUi::BodyFont()->StringWidth(moreLabel) + 10;
+			const bool needReserveMore = idx + 1 < totalHex;
+			if (chipX + chipW + (needReserveMore ? (moreW + 4) : 0) > maxChipRight)
+			{
+				if (chipX + moreW <= maxChipRight)
+				{
+					BattleHud::DrawBeveledRect(g, chipX, bar.y + 2, moreW, bar.h - 4, 1, Color(64, 54, 34, 235));
+					BattleHud::DrawBeveledOutline(g, chipX, bar.y + 2, moreW, bar.h - 4, 1, RelaySlateUi::Colors::GoldBorder);
+					RelaySlateUi::DrawTextClipped(g, moreLabel, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+						{chipX + 2, bar.y + 2, moreW - 4, bar.h - 4}, DS_ALIGN_CENTER);
+				}
+				break;
+			}
+			BattleHud::DrawBeveledRect(g, chipX, bar.y + 2, chipW, bar.h - 4, 1, Color(38, 48, 68, 240));
+			BattleHud::DrawBeveledOutline(g, chipX, bar.y + 2, chipW, bar.h - 4, 1, Color(84, 102, 134, 220));
+			RelaySlateUi::DrawTextClipped(g, hexName, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
+				{chipX + 3, bar.y + 2, chipW - 6, bar.h - 4}, DS_ALIGN_CENTER);
+			chipX += chipW + 4;
+		}
+	};
+
 	if (!aMember)
 	{
-		PvzpDrawString(g, std::vformat(mApp->GetString("RELAY_ROOM_SEAT", "Seat {}"), std::make_format_args(theSeat)),
-			aTile.mX + 10, aTile.mY + 18, FONT_BRIANNETOD12, Gold, DS_ALIGN_LEFT);
+		const int badgeW = std::min(68, RelaySlateUi::BodyFont()->StringWidth(aSeatName) + 12);
+		RelaySlateUi::DrawGoldBadge(g, {aTile.x + 8, aTile.y + 7, badgeW, 17}, aSeatName);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty"),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+			{aTile.x + 8 + badgeW + 8, aTile.y + 7, aTile.w - badgeW - 24, 17}, DS_ALIGN_LEFT);
 		if (theRoom.cloudRoomState.isResumedRoom)
 		{
-			const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat);
-			if (!preview)
+			if (const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat))
 			{
-				PvzpDrawString(g, mApp->GetString("RELAY_CLOUD_SEAT_UNAVAILABLE", "Unavailable in this save"),
-					aTile.mX + aTile.mWidth / 2, aTile.mY + 42, FONT_BRIANNETOD12, Color(145, 130, 120), DS_ALIGN_CENTER);
-				return;
+				std::string origOwner = preview->lastNickname.empty()
+					? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : preview->lastNickname;
+				if (!preview->coopPartnerNickname.empty())
+					origOwner += std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_COOP_TAG", " (+2P {})"),
+						std::make_format_args(preview->coopPartnerNickname));
+				const std::string origLine = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_ORIGINAL", "Original: {}"),
+					std::make_format_args(origOwner));
+				RelaySlateUi::DrawTextClipped(g, origLine, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+					{aTile.x + 8, aTile.y + 28, aTile.w - 16, 18}, DS_ALIGN_LEFT);
+				drawBuildSubBar(*preview);
 			}
-			std::string origOwner = preview->lastNickname.empty()
-				? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : preview->lastNickname;
-			if (!preview->coopPartnerNickname.empty())
-				origOwner += std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_COOP_TAG", " (+2P {})"),
-					std::make_format_args(preview->coopPartnerNickname));
-			const std::string line1 = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_ORIGINAL", "Original: {}"),
-				std::make_format_args(origOwner));
-			const std::string hexSummary = FormatSeatCoreHexes(*mApp, preview->coreHexes);
-			std::string line2 = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_BUILD", "Lv.{} · {} slots"),
-				std::make_format_args(preview->level, preview->cardSlotLimit));
-			if (!hexSummary.empty())
-				line2 += " · " + hexSummary;
-			DrawClippedLine(g, line1, FONT_BRIANNETOD12, Color(210, 195, 165, 210), aTile.mX + 10, aTile.mY + 38, aTile.mWidth - 20);
-			DrawClippedLine(g, line2, FONT_BRIANNETOD12, Color(180, 170, 145, 200), aTile.mX + 10, aTile.mY + 55, aTile.mWidth - 20);
 			return;
 		}
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_CLICK_MOVE", "Click to move here"),
-			aTile.mX + aTile.mWidth / 2, aTile.mY + 42, FONT_BRIANNETOD12, Color(185, 165, 145), DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_CLICK_MOVE", "Click to move here"),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+			{aTile.x + 8, aTile.y + 30, aTile.w - 16, 20}, DS_ALIGN_CENTER);
 		return;
 	}
-	if (theRoom.swapFrom == theRoom.self && theRoom.swapTo == theSeat)
-	{
-		BattleHud::DrawBeveledRect(g, aTile.mX + 4, aTile.mY + aTile.mHeight - 16, aTile.mWidth - 8, 13, 1, Color(76, 54, 24, 220));
-		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_SWAP_SENT", "Swap requested..."),
-			aTile.mX + aTile.mWidth / 2, aTile.mY + aTile.mHeight - 6, FONT_BRIANNETOD12, BattleHud::COLOR_BOSS_TICK, DS_ALIGN_CENTER);
-	}
-	const int anAvatarWidth = 32;
-	const bool paired = aMember && aMember->coopPartner;
-	const Rect aPortrait(aTile.mX + 7, aTile.mY + 5, anAvatarWidth, paired ? 30 : anAvatarWidth);
+
+	const int anAvatarWidth = 34;
+	const bool paired = aMember->coopPartner.has_value();
+	const Rect aPortrait(aTile.x + 9, aTile.y + 6, anAvatarWidth, anAvatarWidth);
 	const auto drawAvatar = [&](const Rect& rect, int avatar, std::string_view role, bool online) {
-		DrawRoomPanel(g, rect, Color(46, 42, 26));
+		RelaySlateUi::DrawClosedBeveledBox(g, {rect.mX, rect.mY, rect.mWidth, rect.mHeight}, 1,
+			Color(20, 26, 38, 245), RelaySlateUi::Colors::CardBorder, 1, false);
+		const int imgH = role.empty() ? (rect.mHeight - 4) : (rect.mHeight - 13);
 		if (avatar >= 0)
-			mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(rect.mX + 3, rect.mY + 1, rect.mWidth - 6,
-				paired ? rect.mHeight - 7 : rect.mHeight - 3), avatar);
+			mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(rect.mX + 2, rect.mY + 2, rect.mWidth - 4, std::max(12, imgH)), avatar);
 		if (!role.empty())
-			PvzpDrawString(g, std::string(role), rect.mX + rect.mWidth / 2, rect.mY + rect.mHeight - 1,
-				FONT_BRIANNETOD12, online ? Parchment : ErrorColor, DS_ALIGN_CENTER);
+		{
+			g->SetColor(Color(12, 16, 24, 215));
+			g->FillRect(rect.mX + 1, rect.mY + rect.mHeight - 12, rect.mWidth - 2, 11);
+			RelaySlateUi::DrawTextClipped(g, role, RelaySlateUi::BodyFont(),
+				online ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::TextCoral,
+				{rect.mX + 1, rect.mY + rect.mHeight - 13, rect.mWidth - 2, 12}, DS_ALIGN_CENTER);
+		}
 	};
-	drawAvatar(aPortrait, aMember ? aMember->avatar : -1,
-		paired ? mApp->GetString("RELAY_ROOM_COOP_P1", "1P") : "", aMember && aMember->online);
+	drawAvatar(aPortrait, aMember->avatar,
+		paired ? mApp->GetString("RELAY_ROOM_COOP_P1", "1P") : "", aMember->online);
 	if (paired)
-		drawAvatar(Rect(aPortrait.mX + anAvatarWidth + 2, aPortrait.mY, anAvatarWidth, aPortrait.mHeight),
+		drawAvatar(Rect(aPortrait.mX + anAvatarWidth + 4, aPortrait.mY, anAvatarWidth, aPortrait.mHeight),
 			aMember->coopPartner->avatar, mApp->GetString("RELAY_ROOM_COOP_P2", "2P"), aMember->coopPartner->online);
 
-	const int aLeft = aPortrait.mX + (paired ? 2 * anAvatarWidth + 2 : anAvatarWidth) + 9;
-	const int aRight = aTile.mX + aTile.mWidth - 7;
-	const auto aSeatName = std::vformat(mApp->GetString("RELAY_ROOM_SEAT", "Seat {}"),
-		std::make_format_args(theSeat));
+	const int aLeft = aPortrait.mX + (paired ? 2 * anAvatarWidth + 4 : anAvatarWidth) + 8;
+	const int aRight = aTile.Right() - 8;
 	const bool isSelfPrimary = isSelf && theRoom.coopRole != RelayCoop::Role::P2;
 	const auto aRole = isHost ? (isSelfPrimary ? mApp->GetString("RELAY_LOBBY_HOST", "Host (you)")
 		: mApp->GetString("RELAY_ROOM_HOST", "Host")) : isSelfPrimary ? mApp->GetString("RELAY_ROOM_YOU", "You") : "";
-	const auto aState = !aMember ? mApp->GetString("RELAY_ROOM_CLICK_MOVE", "Click to move here")
-		: !aMember->online ? mApp->GetString("RELAY_ROOM_OFFLINE", "Disconnected")
+	const auto aState = !aMember->online ? mApp->GetString("RELAY_ROOM_OFFLINE", "Disconnected")
 		: paired && aMember->coopPartner->takeover ? mApp->GetString("RELAY_ROOM_COOP_TAKEOVER", "1P in control")
 		: paired && !aMember->coopPartner->online ? mApp->GetString("RELAY_ROOM_COOP_OFFLINE", "2P offline")
 		: isHost ? mApp->GetString("RELAY_ROOM_ONLINE", "Online")
 		: aMember->ready ? mApp->GetString("RELAY_ROOM_READY", "Ready")
 		: mApp->GetString("RELAY_ROOM_NOT_READY", "Not ready");
-	const int aStateWidth = FONT_BRIANNETOD12->StringWidth(aState);
-	DrawClippedLine(g, aRole.empty() ? aSeatName : std::format("{}  {}", aSeatName, aRole),
-		FONT_BRIANNETOD12, Gold, aLeft, aTile.mY + 15, aRight - aLeft - aStateWidth - 8);
-	DrawClippedLine(g, aState, FONT_BRIANNETOD12, (aMember && aMember->online && (isHost || aMember->ready)) ? Moss : Gold,
-		aRight - aStateWidth, aTile.mY + 15, aStateWidth);
-	auto aName = aMember ? PlayerName(*mApp, *aMember) : mApp->GetString("RELAY_LOBBY_EMPTY_SEAT", "Empty");
+	const bool statePositive = aMember->online && (isHost || aMember->ready);
+	const int aStateTextW = RelaySlateUi::BodyFont()->StringWidth(aState);
+	const int aStateTotalW = aStateTextW + (statePositive ? 12 : 2);
+	const int aStateLeftX = aRight - aStateTotalW;
+
+	const int badgeW = std::min(62, RelaySlateUi::BodyFont()->StringWidth(aSeatName) + 12);
+	RelaySlateUi::DrawGoldBadge(g, {aLeft, aTile.y + 6, badgeW, 17}, aSeatName);
+	if (!aRole.empty())
+	{
+		const int roleX = aLeft + badgeW + 6;
+		RelaySlateUi::DrawTextClipped(g, aRole, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+			{roleX, aTile.y + 6, std::max(10, aStateLeftX - roleX - 8), 17}, DS_ALIGN_LEFT);
+	}
+	if (statePositive)
+	{
+		RelaySlateUi::DrawFilledDot6(g, aStateLeftX, aTile.y + 6 + (17 - 6) / 2, RelaySlateUi::Colors::TextGreen);
+		RelaySlateUi::DrawTextClipped(g, aState, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextGreen,
+			{aStateLeftX + 10, aTile.y + 6, aStateTextW + 2, 17}, DS_ALIGN_LEFT);
+	}
+	else
+	{
+		RelaySlateUi::DrawTextClipped(g, aState, RelaySlateUi::BodyFont(),
+			!aMember->online ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextSecondary,
+			{aStateLeftX, aTile.y + 6, aStateTotalW, 17}, DS_ALIGN_RIGHT);
+	}
+
+	auto aName = PlayerName(*mApp, *aMember);
 	if (paired)
 		aName += " / " + aMember->coopPartner->name;
-	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aLeft, aTile.mY + 33, aRight - aLeft);
+	// Strictly reserve 8px clearance from right-hand status area
+	const int nameMaxW = std::max(24, aRight - aLeft);
+	RelaySlateUi::DrawTextClipped(g, aName, RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+		{aLeft, aTile.y + 24, nameMaxW, 20}, DS_ALIGN_LEFT);
+
+	if (theRoom.swapFrom == theRoom.self && theRoom.swapTo == theSeat)
+	{
+		BattleHud::DrawBeveledRect(g, aTile.x + 6, aTile.Bottom() - 18, aTile.w - 12, 14, 1, Color(76, 54, 24, 225));
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_SWAP_SENT", "Swap requested..."),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+			{aTile.x + 8, aTile.Bottom() - 18, aTile.w - 16, 14}, DS_ALIGN_CENTER);
+		return;
+	}
 
 	if (theRoom.cloudRoomState.isResumedRoom)
 	{
 		if (const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat))
 		{
-			const std::string hexSummary = FormatSeatCoreHexes(*mApp, preview->coreHexes);
-			std::string buildLine = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_BUILD", "Lv.{} · {} slots"),
-				std::make_format_args(preview->level, preview->cardSlotLimit));
-			if (!hexSummary.empty())
-				buildLine += " · " + hexSummary;
-			DrawClippedLine(g, buildLine, FONT_BRIANNETOD12, Moss, aTile.mX + 7, aTile.mY + 56, aRight - (aTile.mX + 7));
+			drawBuildSubBar(*preview);
 			return;
 		}
 	}
-	if (!aMember || !aMember->seatModifiers)
+
+	if (!aMember->seatModifiers)
 		return;
 	const auto& aModifiers = *aMember->seatModifiers;
 	const bool isStandard = aModifiers.budgetMult == 1.0 && aModifiers.eliteWeightMult == 1.0 &&
 		aModifiers.bonusSun == 0 && aModifiers.seedCooldownReduction == 0.0;
 	const bool isLast = std::ranges::none_of(theRoom.members, [theSeat](const auto& member) { return member.seat > theSeat; });
-	const int aLabelLeft = aTile.mX + 7;
-	const int aLabelWidth = aRight - aLabelLeft;
+	const int aLabelLeft = aTile.x + 8;
+	const bool hasRightInlineBtn = (theRoom.coopRole != RelayCoop::Role::Solo && theSeat == theRoom.self)
+		|| (theRoom.observerSeat != 0 && CanInviteCoop(theRoom, aMember));
+	const int aLabelWidth = std::max(30, aRight - aLabelLeft - (hasRightInlineBtn ? 104 : 0));
+	const int aBottomY = std::max(aPortrait.mY + aPortrait.mHeight + 5, aTile.Bottom() - 22);
 	if (isLast && isStandard)
 	{
-		DrawClippedLine(g, mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_ANCHOR", "Anchor / Standard 1.0x"),
-			FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 55, aLabelWidth);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_ANCHOR", "Anchor / Standard 1.0x"),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+			{aLabelLeft, aBottomY, aLabelWidth, 18}, DS_ALIGN_LEFT);
 		return;
 	}
-
 	const auto aMultiplier = [](double value) {
 		auto aNumber = std::format("{}", value);
 		if (aNumber.find_first_of(".e") == std::string::npos)
@@ -1637,24 +2094,19 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 	};
 	const auto aBudget = aMultiplier(aModifiers.budgetMult);
 	const auto anElite = aMultiplier(aModifiers.eliteWeightMult);
-	const auto aPressure = std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_PRESSURE", "Mobs {}x  Elite {}x"),
+	std::string modLine = std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_PRESSURE", "Mobs {}x  Elite {}x"),
 		std::make_format_args(aBudget, anElite));
-	DrawClippedLine(g, aPressure, FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 48, aLabelWidth);
-
-	std::string aBonus;
 	if (aModifiers.bonusSun > 0)
-		aBonus = std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_SUN", "+{} sun"),
+		modLine += " · " + std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_SUN", "+{} sun"),
 			std::make_format_args(aModifiers.bonusSun));
 	if (aModifiers.seedCooldownReduction > 0.0)
 	{
-		if (!aBonus.empty())
-			aBonus += "  ";
 		const auto aPercent = std::format("{:.8g}", aModifiers.seedCooldownReduction * 100.0);
-		aBonus += std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_COOLDOWN", "CD-{}%"),
+		modLine += " · " + std::vformat(mApp->GetString("RELAY_ROOM_SEAT_MODIFIERS_COOLDOWN", "CD-{}%"),
 			std::make_format_args(aPercent));
 	}
-	if (!aBonus.empty())
-		DrawClippedLine(g, aBonus, FONT_BRIANNETOD12, Parchment, aLabelLeft, aTile.mY + 62, aLabelWidth);
+	RelaySlateUi::DrawTextClipped(g, modLine, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+		{aLabelLeft, aBottomY, aLabelWidth, 18}, DS_ALIGN_LEFT);
 }
 
 const RelayLobbyDialog::RoomInfo* RelayLobbyDialog::WaitingRoom() const
@@ -1699,14 +2151,38 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const int aCenterBtnX = aLeft + (aWidth - aTripleW) / 2;
 	const int aRightBtnX = aLeft + aWidth - aTripleW;
 	const int aLobbyActionY = GetTop() + 236;
-	const int aRoomActionY = GetTop() + 202 + (isInRoom && aRoom->observerSeatsAvailable ? ObserverRowsHeight : 0);
 	if (isInRoom)
 	{
-		const int anActionW = (aWidth - 3 * 8) / 4;
-		mRoomButton->Resize(aLeft, aRoomActionY, anActionW, aButtonHeight);
-		mProfileButton->Resize(aLeft + anActionW + 8, aRoomActionY, anActionW, aButtonHeight);
-		mSeatActionButton->Resize(aLeft + 2 * (anActionW + 8), aRoomActionY, anActionW, aButtonHeight);
-		mOtherSeatActionButton->Resize(aLeft + 3 * (anActionW + 8), aRoomActionY, anActionW, aButtonHeight);
+		const bool showObsHeight = aRoom->observerSeatsAvailable && aRoom->allowSpectate;
+		const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
+			LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
+		const auto layout = ComputeWaitingRoomLayout(aPanel, *aRoom);
+		for (int i = 0; i < MaxSeats; ++i)
+		{
+			const auto& sc = layout.seatCards[i];
+			if (i < aRoom->capacity && !sc.Empty())
+			{
+				mSeatButtons[i]->Resize(sc.x, sc.y, sc.w, sc.h);
+				mCoopAvatarButtons[i]->Resize(sc.x + 8, sc.y + 5, 36, 36);
+			}
+			else
+			{
+				mSeatButtons[i]->Resize(0, 0, 0, 0);
+				mCoopAvatarButtons[i]->Resize(0, 0, 0, 0);
+			}
+		}
+		for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
+		{
+			const auto& oc = layout.observerCards[i];
+			if (showObsHeight && !oc.Empty())
+				mObserverButtons[i]->Resize(oc.x, oc.y, oc.w, oc.h);
+			else
+				mObserverButtons[i]->Resize(0, 0, 0, 0);
+		}
+		const int anActionW = (aWidth - 2 * 8) / 3;
+		mProfileButton->Resize(aLeft, layout.seatActionY, anActionW, aButtonHeight);
+		mSeatActionButton->Resize(aLeft + anActionW + 8, layout.seatActionY, anActionW, aButtonHeight);
+		mOtherSeatActionButton->Resize(aLeft + 2 * (anActionW + 8), layout.seatActionY, anActionW, aButtonHeight);
 	}
 	else
 	{
@@ -1740,32 +2216,40 @@ void RelayLobbyDialog::UpdateRoomControls()
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
-	const bool isResumedRoom = isInRoom && aRoom->cloudRoomState.isResumedRoom;
 	const bool onlineBlocked = IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked();
 	const bool canCreate = !mBrowseOnline || (!mOnlineServer.address.empty() && !onlineBlocked);
-	ShowButton(*mRoomButton, (isBrowsing || (isHost && !isResumedRoom)) && !isViewingProfile && !mAvatarPickerOpen,
-		(isBrowsing && canCreate) || (isConnected && !isResumedRoom));
+	// In waiting room, Room Settings / Copy Invite / Avatar are drawn as crisp dark-slate buttons in the top action bar.
+	// In lobby, Create Room is rendered in DrawRooms as the unique warm-gold primary button, and the other 3 keep native stone texture with #F2F6FC text.
+	ShowButton(*mRoomButton, isBrowsing && !isViewingProfile && !mAvatarPickerOpen, isBrowsing && canCreate);
+	mRoomButton->mBtnNoDraw = isBrowsing;
 	ShowButton(*mCloudResumeButton, mBrowseOnline && mOnlineCloudSaveEnabled && !isInRoom && !mAvatarPickerOpen,
 		isBrowsing && canCreate);
+	mCloudResumeButton->mBtnNoDraw = !isInRoom;
 	ShowButton(*mDirectButton, !mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
+	mDirectButton->mBtnNoDraw = !isInRoom;
 	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
+	mServerButton->mBtnNoDraw = !isInRoom;
 	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
-	ShowButton(*mCopyInviteButton, isOnlineRoom && !isViewingProfile && !mAvatarPickerOpen, isConnected);
+	mInviteButton->mBtnNoDraw = !isInRoom;
+	ShowButton(*mCopyInviteButton, false, false);
 	if (mBrowseModeButton)
 		ShowButton(*mBrowseModeButton, false, false);
 #else
 	constexpr bool isOnlineRoom = false;
 	constexpr bool onlineBlocked = false;
-	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, isBrowsing || isConnected);
+	ShowButton(*mRoomButton, isBrowsing && !isViewingProfile && !mAvatarPickerOpen, isBrowsing);
+	mRoomButton->mBtnNoDraw = isBrowsing;
 	ShowButton(*mDirectButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
+	mDirectButton->mBtnNoDraw = !isInRoom;
 #endif
 	ShowButton(*mJoinButton, false, false);
 	ShowButton(*mWatchButton, false, false);
-	ShowButton(*mAvatarButton, isInRoom && !isViewingProfile && !mAvatarPickerOpen, isConnected);
+	ShowButton(*mAvatarButton, false, false);
 	ShowButton(*mPreviousButton, isBrowsing && hasPages, mRoomPage > 0);
 	ShowButton(*mNextButton, isBrowsing && hasPages, aOffset + RoomRowCount < static_cast<int>(mRooms.size()));
+	// Disable room-row blank area clicks (anti-Android scroll misclick); Join & Spectate rects handle clicks in MouseDown
 	for (int i = 0; i < RoomRowCount; ++i)
-		ShowButton(*mRoomRows[i], !isInRoom && !mAvatarPickerOpen && aOffset + i < static_cast<int>(mRooms.size()), isBrowsing);
+		ShowButton(*mRoomRows[i], false, false);
 	for (int i = 0; i < MaxSeats; ++i)
 	{
 		const bool seatAllowed = !isInRoom || IsValidResumedSeat(*aRoom, i + 1);
@@ -1778,7 +2262,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const auto* aSelf = isInRoom ? SeatMember(*aRoom, aRoom->self) : nullptr;
 	for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
 	{
-		const bool show = isInRoom && aRoom->observerSeatsAvailable && !isViewingProfile && !mAvatarPickerOpen;
+		const bool show = isInRoom && aRoom->observerSeatsAvailable && aRoom->allowSpectate && !isViewingProfile && !mAvatarPickerOpen;
 		const bool canMove = show && isConnected && aSelf && !isHost && !isPartner && !aSelf->ready &&
 			!aSelf->coopPartner && !aRoom->observers[i].id;
 		ShowButton(*mObserverButtons[i], show, canMove);
@@ -1810,7 +2294,28 @@ void RelayLobbyDialog::UpdateRoomControls()
 		&& std::all_of(aRoom->members.begin(), aRoom->members.end(), [aRoom](const auto& theMember) {
 			return theMember.online && (theMember.seat == aRoom->host || theMember.ready);
 		});
-	ShowButton(*mLawnYesButton, !isPartner && !isObserver, isBrowsing || (isConnected && (!isHost || canStart)));
+	const bool showYes = !isPartner && !isObserver;
+	ShowButton(*mLawnYesButton, showYes, isBrowsing || (isConnected && (!isHost || canStart)));
+	mLawnYesButton->mBtnNoDraw = isInRoom;
+	mLawnNoButton->mBtnNoDraw = isInRoom;
+	// Position footer stone buttons: center Leave Room when it's the only button in waiting room
+	if (mLawnYesButton && mLawnNoButton)
+	{
+		const int btnY = mLawnNoButton->mY;
+		const int btnH = mLawnNoButton->mHeight;
+		if (isInRoom && !showYes)
+		{
+			const int btnW = std::min(220, std::max(150, aWidth / 2));
+			mLawnNoButton->Resize(aLeft + (aWidth - btnW) / 2, btnY, btnW, btnH);
+		}
+		else
+		{
+			constexpr int btnGap = 16;
+			const int btnW = (aWidth - btnGap) / 2;
+			mLawnYesButton->Resize(aLeft, btnY, btnW, btnH);
+			mLawnNoButton->Resize(aLeft + btnW + btnGap, btnY, aWidth - btnW - btnGap, btnH);
+		}
+	}
 
 	if (isPartner && aRoom->phase != 'W')
 	{
@@ -1835,8 +2340,8 @@ void RelayLobbyDialog::UpdateRoomControls()
 	}
 	else if (isInRoom && aRoom->coopRole != RelayCoop::Role::Solo && (!mInspectedSeat || mInspectedSeat == aRoom->self))
 	{
-		LabelButton(*mSeatActionButton, mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op"));
-		ShowButton(*mSeatActionButton, true, isConnected);
+		// Leave Co-op is now rendered as a compact danger button inside the paired seat card bottom-right
+		ShowButton(*mSeatActionButton, false, false);
 		ShowButton(*mOtherSeatActionButton, false);
 	}
 	else if (mConfirmKick)
@@ -1894,6 +2399,7 @@ void RelayLobbyDialog::OpenRoomForm(bool theSettings)
 	auto* aDialog = new RelayDialog(mApp, theSettings ? RelayDialog::Mode::Settings : aMode);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	mApp->AddDialog(DIALOG_RELAY, aDialog);
+	SetVisible(false);
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	mWidgetManager->SetFocus(aDialog);
 #else
@@ -1910,9 +2416,58 @@ void RelayLobbyDialog::JoinSelectedRoom(bool theWatch)
 	const auto* aRoom = SelectedRoom();
 	if (mApp->mRelay || !aRoom || (!theWatch && (aRoom->started || aRoom->occupied >= aRoom->capacity)))
 		return;
+	if (theWatch && !aRoom->allowSpectate)
+		return;
+
+	// Option A: Unlocked rooms connect directly with zero confirmation dialog
+	if (!aRoom->locked)
+	{
+#ifdef PVZ_RELAY_ONLINE
+		if (aRoom->crossNetwork && !aRoom->address.empty())
+		{
+			const auto aServer = RelayOnline::Selected();
+			if (aServer.address != aRoom->address)
+			{
+				mApp->mRelayLobbyNotice = RelayServerError(*mApp, "OFFICIAL_NODE_MISSING");
+				MarkDirty();
+				return;
+			}
+			const auto anError = OnlineConnectionError(aRoom->address);
+			if (!anError.empty())
+			{
+				mApp->mRelayLobbyNotice = RelayServerError(*mApp, anError);
+				MarkDirty();
+				return;
+			}
+			const auto aPermission = RelayOnline::EnsureLocalPermission(aServer, true);
+			if (aPermission != RelayOnline::LocalPermission::Granted)
+			{
+				mApp->mRelayLobbyNotice = RelayServerError(*mApp, RelayOnline::LocalPermissionStatus(aPermission));
+				MarkDirty();
+				return;
+			}
+		}
+#endif
+		const std::string aNickname = mApp->mPlayerInfo ? mApp->mPlayerInfo->mName : "";
+		auto aConnection = RelayClient::ConnectRoom(aRoom->address, aRoom->port, aRoom->id,
+			RelayClient::LocalIdentity(), GetSelectedAvatar(), aNickname, "", false, aRoom->crossNetwork, theWatch);
+		if (!aConnection)
+		{
+			mApp->mRelayLobbyNotice = RelayRoomError(*mApp, aRoom->crossNetwork ? "CONNECT" : "MISSING");
+			MarkDirty();
+			return;
+		}
+		mApp->mRelayLobbyNotice.clear();
+		mApp->mRelay = std::move(aConnection);
+		BeginRoomConnection(false);
+		return;
+	}
+
+	// Locked room: open compact "Enter Room Password" dialog and hide lobby behind it
 	auto* aDialog = new RelayDialog(mApp, RelayDialog::Mode::Discovered, aRoom, theWatch);
 	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	mApp->AddDialog(DIALOG_RELAY, aDialog);
+	SetVisible(false);
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 	mWidgetManager->SetFocus(aDialog);
 #else
@@ -2122,13 +2677,56 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 		}
 	}
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-#ifdef PVZ_RELAY_ONLINE
-	else if (const auto* aRoom = WaitingRoom(); aRoom && !mShowingProfile && aRoom->cloudRoomState.isResumedRoom)
+	else if (const auto* aRoom = WaitingRoom(); aRoom && !mShowingProfile)
 	{
-		const RelayCloudSaveLayout::Box panelBox{GetLeft() + 10, GetTop(), GetWidth() - 20,
-			LanPanelHeight + (aRoom->observerSeatsAvailable ? ObserverRowsHeight : 0)};
-		const auto bar = RelayCloudSaveLayout::ComputeWaitingRoomCloudBar(panelBox, !aRoom->cloudRoomState.missingExtensions.empty());
-		if (bar.copyCodePill.Contains(x, y))
+		const bool showObsHeight = aRoom->observerSeatsAvailable && aRoom->allowSpectate;
+		const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
+			LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
+		const auto layout = ComputeWaitingRoomLayout(aPanel, *aRoom);
+		const bool isConnected = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
+		if (isConnected && layout.settingsBtn.Contains(x, y))
+		{
+			OpenRoomForm(true);
+			return;
+		}
+#ifdef PVZ_RELAY_ONLINE
+		if (isConnected && layout.copyInviteBtn.Contains(x, y))
+		{
+			ButtonDepress(CopyInviteButtonId);
+			return;
+		}
+#endif
+		if (isConnected && layout.avatarBtn.Contains(x, y))
+		{
+			SetAvatarPickerOpen(true);
+			return;
+		}
+		if (isConnected && !layout.splitCoopBtn.Empty() && layout.splitCoopBtn.Contains(x, y))
+		{
+			mRoomStatus.clear();
+			mApp->mRelayLobbyNotice.clear();
+			mApp->mRelay->SendRoomCommand("COOP_LEAVE");
+			return;
+		}
+		if (isConnected && aRoom->observerSeat != 0)
+		{
+			for (int i = 0; i < aRoom->capacity && i < MaxSeats; ++i)
+			{
+				if (!layout.seatApply2pBtns[i].Empty() && layout.seatApply2pBtns[i].Contains(x, y))
+				{
+					if (const auto* member = SeatMember(*aRoom, i + 1); member && CanInviteCoop(*aRoom, member))
+					{
+						ClearSeatSelection();
+						mRoomStatus.clear();
+						mApp->mRelay->SendRoomCommand(std::format("COOP_INVITE {} {}", member->seat, member->id));
+						MarkDirty();
+					}
+					return;
+				}
+			}
+		}
+#ifdef PVZ_RELAY_ONLINE
+		if (aRoom->cloudRoomState.isResumedRoom && layout.copyCodeBtn.Contains(x, y))
 		{
 			const std::string aCode = !aRoom->cloudRoomState.resumeSaveCode.empty()
 				? aRoom->cloudRoomState.resumeSaveCode : aRoom->cloudSaveCode;
@@ -2139,8 +2737,25 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 			}
 			return;
 		}
-	}
 #endif
+		if (aRoom->cloudRoomState.isResumedRoom)
+		{
+			for (int i = 0; i < aRoom->capacity && i < MaxSeats; ++i)
+			{
+				if (layout.seatBuildBars[i].Contains(x, y))
+				{
+					mPinnedHexTooltipSeat = (mPinnedHexTooltipSeat == i + 1) ? 0 : (i + 1);
+					MarkDirty();
+					return;
+				}
+			}
+			if (mPinnedHexTooltipSeat != 0)
+			{
+				mPinnedHexTooltipSeat = 0;
+				MarkDirty();
+			}
+		}
+	}
 	else if (!WaitingRoom() && !mApp->mRelay)
 	{
 		if (LobbyPlayerCardRect().Contains(x, y))
@@ -2196,6 +2811,8 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 			}
 			if (RoomRowWatchRect(i).Contains(x, y))
 			{
+				if (aStart + i < static_cast<int>(mRooms.size()) && !mRooms[aStart + i].allowSpectate)
+					return;
 				SelectRoomRow(i);
 				JoinSelectedRoom(true);
 				return;

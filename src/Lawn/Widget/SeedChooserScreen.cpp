@@ -36,6 +36,7 @@
 #include "../../Lawn/Plant.h"
 #include "../ToolTipWidget.h"
 #include "SeedChooserScreen.h"
+#include "../../PvzpLib/PvzpDebug.h"
 #include "CoopHudView.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
@@ -780,6 +781,8 @@ void SeedChooserScreen::SyncRelayAugment()
 		mRelayDraftPending.pop_front();
 		mRelayDraftSendAt = 0;
 	}
+	if (mRelayOpeningStage == RelayOpeningStage::Equip || mRelayOpeningStage == RelayOpeningStage::Ready)
+		ReportCloudLoadout();
 	const auto aNow = SDL_GetTicks();
 	if (aNow < mRelayDraftSendAt)
 		return;
@@ -901,35 +904,44 @@ void SeedChooserScreen::RefreshBottomlessPocket()
 	MarkDirty();
 }
 
+void SeedChooserScreen::ReportCloudLoadout()
+{
+	// The FFI sends directly. Wait until SYNC acknowledges the final AUGMENT.
+	if (!mApp->mRelay || !mRelayDraftPending.empty())
+		return;
+	const auto& aRoom = mApp->mRelay->GetRoom();
+	if (!aRoom.serverAddress.empty() &&
+		aRoom.coopRole != RelayCoop::Role::P2 && !aRoom.observerSeat &&
+		!aRoom.cloudRunId.empty() && aRoom.cloudRunStageIndex >= 0 &&
+		mApp->ShouldReportCloudLoadout(aRoom.cloudRunId, aRoom.cloudRunStageIndex))
+	{
+		std::vector<std::int32_t> aSeeds;
+		aSeeds.reserve(mApp->RelayOwnedSeeds().size());
+		for (const auto aSeed : mApp->RelayOwnedSeeds())
+		{
+			const auto aVal = static_cast<std::int32_t>(aSeed);
+			if (std::ranges::find(aSeeds, aVal) == aSeeds.end())
+				aSeeds.push_back(aVal);
+		}
+		const auto aBaseSlots = static_cast<std::uint8_t>(std::clamp(mBoard->GetBaseNumSeedsInBank(), 6, SEEDBANK_BASE_MAX));
+		const std::int32_t aBonusSlot = mBoard->BonusSlotIndex();
+		const bool queued = !aSeeds.empty() && mApp->mRelay->SendLoadoutReady(
+			aRoom.cloudRunId, static_cast<std::size_t>(aRoom.cloudRunStageIndex),
+			aSeeds, mApp->GetRelayPerks().TransmutationUsed(), aBaseSlots, aBonusSlot);
+		PvzpLogLn("[cloud] LOADOUT_READY seat={} stage={} seeds={} used={} base={} bonus={} queued={}",
+			aRoom.self, aRoom.cloudRunStageIndex, aSeeds.size(), mApp->GetRelayPerks().TransmutationUsed(),
+			aBaseSlots, aBonusSlot, queued);
+		if (queued)
+		{
+			mApp->MarkCloudLoadoutReported(aRoom.cloudRunId, aRoom.cloudRunStageIndex);
+		}
+	}
+}
+
 void SeedChooserScreen::BeginRelayLoadout()
 {
 	RefreshBottomlessPocket();
-	if (mApp->mRelay)
-	{
-		const auto& aRoom = mApp->mRelay->GetRoom();
-		if (!aRoom.serverAddress.empty() &&
-			aRoom.coopRole != RelayCoop::Role::P2 && !aRoom.observerSeat &&
-			!aRoom.cloudRunId.empty() && aRoom.cloudRunStageIndex >= 0 &&
-			mApp->ShouldReportCloudLoadout(aRoom.cloudRunId, aRoom.cloudRunStageIndex))
-		{
-			std::vector<std::int32_t> aSeeds;
-			aSeeds.reserve(mApp->RelayOwnedSeeds().size());
-			for (const auto aSeed : mApp->RelayOwnedSeeds())
-			{
-				const auto aVal = static_cast<std::int32_t>(aSeed);
-				if (std::ranges::find(aSeeds, aVal) == aSeeds.end())
-					aSeeds.push_back(aVal);
-			}
-			const auto aBaseSlots = static_cast<std::uint8_t>(std::clamp(mBoard->GetBaseNumSeedsInBank(), 6, SEEDBANK_BASE_MAX));
-			const std::int32_t aBonusSlot = mBoard->BonusSlotIndex();
-			if (!aSeeds.empty() && mApp->mRelay->SendLoadoutReady(
-				aRoom.cloudRunId, static_cast<std::size_t>(aRoom.cloudRunStageIndex),
-				aSeeds, mApp->GetRelayPerks().TransmutationUsed(), aBaseSlots, aBonusSlot))
-			{
-				mApp->MarkCloudLoadoutReported(aRoom.cloudRunId, aRoom.cloudRunStageIndex);
-			}
-		}
-	}
+	ReportCloudLoadout();
 	SeedBank& aBank = *mBoard->mSeedBank;
 	const bool aLockedSeed = mRelayLockedSeed != SEED_NONE;
 	const bool aTemporarySeed = aLockedSeed && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end();

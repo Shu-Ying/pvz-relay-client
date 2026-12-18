@@ -1,5 +1,7 @@
 #include "RelayOnline.h"
 #include "RelayTransport.h"
+#include "../../PvzpLib/PvzpDebug.h"
+#include <functional>
 
 #include "Common.h"
 #include "FileSystem.h"
@@ -211,7 +213,7 @@ public:
 		const std::uint8_t slot = sendCreateCloud ? mCloud.cloudSaveSlot : 0;
 		const char* codePtr = sendCreateCloud && !mCloud.resumeCode.empty() ? mCloud.resumeCode.c_str() : nullptr;
 		mPeer.reset(pvz_online_create_room_ex(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
-			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr));
+			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr, mCloud.allowSpectate));
 		return IsActive();
 	}
 
@@ -688,9 +690,25 @@ bool Probe::Poll(Health& out)
 	return true;
 }
 
+#ifdef PVZ_RELAY_ONLINE
+namespace
+{
+	// Shared by lobby, creation, resume and key dialogs on the UI thread.
+	struct AuthRejection
+	{
+		std::string endpoint;
+		std::size_t keyHash = 0;
+		std::uint64_t until = 0;
+		std::string error;
+	};
+	AuthRejection gRejectedAuth;
+}
+#endif
+
 struct CloudAuthQuery::State
 {
 #ifdef PVZ_RELAY_ONLINE
+	AuthRejection attempt;
 	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
 	std::string buffer;
 #endif
@@ -701,6 +719,16 @@ CloudAuthQuery::CloudAuthQuery(const Server& server, std::string_view key) : mSt
 {
 #ifdef PVZ_RELAY_ONLINE
 	const auto endpoint = EndpointInput(server);
+	auto& attempt = mState->attempt;
+	attempt.endpoint = server.WebSocketBase();
+	attempt.keyHash = std::hash<std::string_view>{}(key);
+	if (SDL_GetTicks() < gRejectedAuth.until && attempt.endpoint == gRejectedAuth.endpoint &&
+		attempt.keyHash == gRejectedAuth.keyHash)
+	{
+		attempt.error = gRejectedAuth.error;
+		return;
+	}
+	PvzpLogLn("[cloud] auth begin");
 	const std::string keyStr(key);
 	mState->handle.reset(pvz_online_cloud_auth_open(&endpoint, server.password.c_str(), server.allowInsecure,
 		keyStr.empty() ? nullptr : keyStr.c_str()));
@@ -718,6 +746,13 @@ bool CloudAuthQuery::Poll(RelayCloudSave::AuthResult& out)
 	if (mState->finished)
 		return false;
 #ifdef PVZ_RELAY_ONLINE
+	if (!mState->attempt.error.empty())
+	{
+		out = {};
+		out.error = mState->attempt.error;
+		mState->finished = true;
+		return true;
+	}
 	if (mState->handle)
 	{
 		auto& buffer = mState->buffer;
@@ -748,6 +783,15 @@ bool CloudAuthQuery::Poll(RelayCloudSave::AuthResult& out)
 			out.valid = false;
 			out.error = count == -1 ? "UNAVAILABLE" : "INVALID_RESPONSE";
 		}
+		if (!out.valid && (out.error == "CLOUD_SAVE_INVALID_KEY" || out.error == "CLOUD_SAVE_FORBIDDEN"))
+		{
+			gRejectedAuth = mState->attempt;
+			gRejectedAuth.error = out.error;
+			gRejectedAuth.until = SDL_GetTicks() + 30000;
+			PvzpLogLn("[cloud] auth rejected, cooldown=30s");
+		}
+		else if (out.valid)
+			PvzpLogLn("[cloud] auth succeeded");
 		mState->handle.reset();
 		mState->finished = true;
 		return true;

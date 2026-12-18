@@ -876,7 +876,7 @@ bool IsLawnAnimation(unsigned type, bool coopIntro = false)
     if (type == REANIM_READYSETPLANT || type == REANIM_ZOMBIES_WON)
         return coopIntro;
     // The gameplay animation range is followed by the menu, garden and credits assets.
-    return (type >= REANIM_BLOOMERANG && type <= REANIM_PRIMAL_PEASHOOTER) ||
+    return (type >= REANIM_BLOOMERANG && type <= REANIM_BONKCHOY) ||
         (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE) ||
         type == REANIM_SODROLL || type == REANIM_HAMMER || type == REANIM_RAIN_CIRCLE ||
         type == REANIM_RAIN_SPLASH || type == REANIM_ZOMBIE_SURPRISE ||
@@ -1389,7 +1389,7 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
 {
     if (!anim || anim->mDead || !anim->mTrackInstances || !IsLawnAnimation(anim->mReanimationType, coopIntro) ||
         anim->mFrameCount <= 0 || anim->mFrameCount > 65535 || anim->mFrameStart < 0 || anim->mFrameStart > 65535 ||
-        anim->mDefinition->mTracks.count > MaxTracks || depth > MaxAttachmentDepth || items.size() >= MaxDrawables)
+        (anim->mDefinition->mTracks.count > MaxTracks && anim->mReanimationType != REANIM_BONKCHOY) || depth > MaxAttachmentDepth || items.size() >= MaxDrawables)
         return false;
 
     Drawable item;
@@ -1421,7 +1421,9 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
     item.filter = static_cast<uint8_t>(anim->mFilterEffect + 1);
     item.clipBottom = clipBottom;
 
-    const int trackCount = anim->mDefinition->mTracks.count;
+    // Bonk Choy is a single render group with frame visibility baked into the file.
+    // Send one group byte for all 400 tracks, preserving the normal frame budget.
+    const int trackCount = anim->mReanimationType == REANIM_BONKCHOY ? 1 : anim->mDefinition->mTracks.count;
     item.groups.reserve(trackCount);
     for (int index = 0; index < trackCount; ++index)
     {
@@ -1668,7 +1670,7 @@ void CapturePlantMeters(CaptureList& list)
             const auto type = style == Track::Pumpkin ? Meter::Armor :
                 style == Track::Sun ? Meter::SunCharge : Meter::PlantHealth;
             list.AddMeter(type, x, y, MeterFill(bar.ratio),
-                TrackTint(style, cell.full && !cell.elementCount, bar.height));
+                TrackTint(style, style != Track::Sun && cell.full && !cell.elementCount, bar.height));
             y += bar.height + 1;
         }
         if (cell.elementCount && list.meters.size() < MaxDrawables)
@@ -1761,7 +1763,7 @@ void DrawRemoteMeter(LawnApp& app, Graphics& g, const Drawable& item)
         return;
     }
     const auto color = style == Track::Plant ? PlantHpColor(ratio) : style == Track::Pumpkin ? COLOR_PUMPKIN_ARMOR :
-        style == Track::Sun ? COLOR_SUN_CRIT : style == Track::Carrier ? COLOR_CARRIER_WARN :
+        style == Track::Sun ? (height == 3 ? Color(255, 255, 210) : COLOR_SUN_CRIT) : style == Track::Carrier ? COLOR_CARRIER_WARN :
         style == Track::Shield ? COLOR_ARMOR_T2 : COLOR_ZOMBIE_HP;
     DrawHBarFill(&g, left, y, width, height, ratio, color, style == Track::Body ? std::min(green, 100) : 0);
 }
@@ -2736,9 +2738,12 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
 void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
 {
     const auto& definition = *anim.mDefinition;
-    const auto trackCount = static_cast<int>(item.groups.size());
+    const bool sharedGroup = item.type == REANIM_BONKCHOY && item.groups.size() == 1;
+    const int trackCount = sharedGroup ? anim.mDefinition->mTracks.count : static_cast<int>(item.groups.size());
     const int frameEnd = item.frameStart + item.frameCount;
-    if ((item.type == REANIM_ICEBERG_LETTUCE || item.type == REANIM_PRIMAL_SUNFLOWER || item.type == REANIM_PRIMAL_PEASHOOTER) && definition.mTracks.count != trackCount)
+    if ((item.type == REANIM_BONKCHOY && (!sharedGroup || !anim.TrackExists("anim_ult_loop"))) ||
+        ((item.type == REANIM_ICEBERG_LETTUCE || item.type == REANIM_PRIMAL_SUNFLOWER ||
+          item.type == REANIM_PRIMAL_PEASHOOTER) && definition.mTracks.count != trackCount))
     {
         // An older local pak can lack this plant. Never apply foreign track indices.
         Plant::DrawSeedType(graphics, SEED_PEASHOOTER, SEED_NONE, VARIATION_NORMAL, pose.x, pose.y);
@@ -2765,7 +2770,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, 
     unsigned visibleGroups = 0;
     for (int index = 0; index < trackCount; ++index)
     {
-        const auto group = item.groups[index];
+        const auto group = item.groups[sharedGroup ? 0 : index];
         if (group != HiddenTrack)
         {
             if (definition.mTracks.tracks[index].mTransforms.count < frameEnd)

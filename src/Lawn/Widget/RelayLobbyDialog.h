@@ -2,6 +2,7 @@
 #define PVZ_RELAY_LOBBY_DIALOG_H
 
 #include "LawnDialog.h"
+#include "RelaySlateUi.h"
 #include "../System/RelayClient.h"
 #include <array>
 #ifdef PVZ_RELAY_ONLINE
@@ -103,6 +104,28 @@ private:
 	bool mConfirmKick = false;
 	bool mJoiningHost = false;
 	bool mLeavingRoom = false;
+	struct WaitingRoomLayout
+	{
+		RelaySlateUi::Box headerName;
+		RelaySlateUi::Box settingsBtn;
+		RelaySlateUi::Box copyInviteBtn;
+		RelaySlateUi::Box avatarBtn;
+		RelaySlateUi::Box infoBar;
+		RelaySlateUi::Box cloudInfoBar;
+		RelaySlateUi::Box copyCodeBtn;
+		std::array<RelaySlateUi::Box, MaxSeats> seatCards;
+		std::array<RelaySlateUi::Box, MaxSeats> seatBuildBars;
+		std::array<RelaySlateUi::Box, MaxSeats> seatApply2pBtns;
+		RelaySlateUi::Box splitCoopBtn;
+		std::array<RelaySlateUi::Box, 2> observerCards;
+		RelaySlateUi::Box missingBox;
+		int seatActionY = 0;
+		int promptY = 0;
+		int noticeY = 0;
+	};
+	WaitingRoomLayout ComputeWaitingRoomLayout(const Rect& thePanel, const RoomInfo& theRoom) const;
+	void DrawSeatHexTooltip(Graphics* g, const Rect& thePanel, const RoomInfo& theRoom, int theSeat) const;
+	int mPinnedHexTooltipSeat = 0;
 	bool mPublicUnavailable = false;
 #endif
 

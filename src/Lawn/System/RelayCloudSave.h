@@ -31,7 +31,7 @@ extern "C"
     // Opens a peer. Send the normal CREATE / JOIN / RESUME line afterwards.
     PvzOnlinePeer* pvz_online_create_room_ex(const PvzRelayEndpoint*, const char* password,
         bool allowInsecure, const char* cachePath, const char* uid, const char* key,
-        std::uint8_t slot, const char* resumeCode);
+        std::uint8_t slot, const char* resumeCode, bool allowSpectate);
     bool pvz_online_loadout_ready(PvzOnlinePeer*, const char* runId, std::size_t stageIndex,
         const std::int32_t* seeds, std::size_t count, bool transmutationUsed,
         std::uint8_t baseSlots, std::int32_t bonusSlotIndex);

@@ -118,7 +118,10 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	  .mLaunchRate = 3200, .mPlantName = "PRIMAL_SUNFLOWER" },
 	{ .mSeedType = SEED_PRIMAL_PEASHOOTER, .mPlantImage = nullptr, .mReanimationType = REANIM_PRIMAL_PEASHOOTER,
 	  .mPacketIndex = 0, .mSeedCost = 175, .mRefreshTime = 750, .mSubClass = SUBCLASS_SHOOTER,
-	  .mLaunchRate = 285, .mPlantName = "PRIMAL_PEASHOOTER" }
+	  .mLaunchRate = 285, .mPlantName = "PRIMAL_PEASHOOTER" },
+	{ .mSeedType = SEED_BONKCHOY, .mPlantImage = nullptr, .mReanimationType = REANIM_BONKCHOY,
+	  .mPacketIndex = 0, .mSeedCost = 150, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
+	  .mLaunchRate = 0, .mPlantName = "BONKCHOY", .mBaseHealth = 350 }
 	};
 	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
 	for (const auto& def : definitions) result[def.mSeedType] = def;
@@ -216,6 +219,8 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mSkipStarArmor = false;
 	mIsMiniCherry = false;
 	mAttackCount = 0;
+	mBonkAction = BonkIdle;
+	mBonkEnergy = mBonkElapsed = mBonkDuration = mBonkSpeedTicks = 0;
 	mCurrentBurstId = 0;
 	mBurstShotsRemaining = 0;
 	mThreepeaterLaneMask = 0;
@@ -316,7 +321,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 			return;
 		}
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
+		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER || mSeedType == SEED_BONKCHOY) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
 		if (aBodyReanim->TrackExists("anim_idle"))
 			aBodyReanim->SetFramesForLayer("anim_idle");
@@ -1516,7 +1521,8 @@ int Plant::RateAuraPercent(bool theIsAttack) const
 		(caffeineTimer > 0 ? CoffeeBeanStars::RatePercent : 0) +
 		(theIsAttack && mLilyCarrierAttackPercent > 0 && mApp->UsesRelayCombatRules() ? mLilyCarrierAttackPercent : 0) +
 		(theIsAttack ? mBoard->TapDanceAttackPercent(*this) : 0) +
-		RepeaterKillRatePercent() + CriticalRhythmSpeedPercent();
+		RepeaterKillRatePercent() + CriticalRhythmSpeedPercent() +
+		(theIsAttack && mBonkSpeedTicks > 0 ? ActiveStarEffects().bonkSpeedPercent : 0);
 }
 
 int Plant::RepeaterKillRatePercent() const
@@ -2378,6 +2384,204 @@ bool Plant::TriggerIceberg(Zombie* target)
 		PlayBodyReanim("anim_shooting", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0,
 			100.0f * burst / mStateCountdown);
 	return true;
+}
+
+void Plant::BonkHit(Zombie& target, bool upper, bool area)
+{
+	const auto id = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
+	const bool vase = target.IsVaseDropTarget() || target.mIsBlindBox;
+	if (area)
+		// A delayed kill from this flurry must not cash in an earlier punch.
+		std::erase_if(target.mBonkAssists, [id](const auto& mark) { return mark.plant == id; });
+	else if (!vase)
+	{
+		auto& marks = target.mBonkAssists;
+		auto it = std::ranges::find(marks, id, &Zombie::BonkAssist::plant);
+		const int ticks = ActiveGameConfig::Int("bonkchoy.assist_ticks", 300, 1, 60000);
+		if (it == marks.end()) marks.push_back({id, ticks});
+		else it->ticks = ticks;
+	}
+
+	const auto element = mApp->GetRelayPerks().FamilyElement(mSeedType);
+	unsigned flags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_CAN_PLANT_CRIT);
+	if (area) flags |= (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_AREA_OR_PIERCING);
+	flags = element.DamageFlags(flags);
+	const int base = area ? ActiveGameConfig::Int("bonkchoy.ult_damage", 65, 1, 100000)
+		: ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 100000);
+	const bool finisher = upper && target.BonkUppercutReady();
+	const bool heavy = finisher && (!target.CanLoseBodyParts() || target.ResistsInstantKill());
+	const double multiplier = heavy ? ActiveGameConfig::Int("bonkchoy.heavy_percent", 250, 100, 1000) / 100.0 : 1.0;
+	int damage = ResolveDamage(base, multiplier, &target, flags);
+	// Let normal body damage trigger the native head loss, execute and damage caps.
+	if (finisher && !heavy)
+		damage = std::max(damage, target.mBodyHealth - std::max(1, target.mBodyMaxHealth / 3 - 1));
+	const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
+	const double ratio = area ? ActiveGameConfig::Number("bonkchoy.ult_element_ratio", 0.25, 0, 1) : 1.0;
+	const bool hadHead = target.mHasHead;
+	target.TakeDamage(damage, flags, mSeedType, element.Tag(), owner, 0,
+		element.type == ElementType::Ice ? element.buildupPercent : 0, mStarLevelOverride, element.buildupPercent,
+		false, static_cast<int>(id), 0, false, nullptr, nullptr, ZOMBIEID_NULL, 0, ratio);
+	if (!vase && hadHead && !target.mHasHead && !target.IsDeadOrDying() && target.mBodyHealth > 0)
+	{
+		target.mBonkOwner = owner;
+		target.mBonkOperator = mCoopOperator;
+		if (finisher && !heavy)
+			target.mBonkBleed = ActiveGameConfig::Int("bonkchoy.bleed_ticks", 50, 1, 6000);
+	}
+}
+
+namespace
+{
+struct BonkReach
+{
+	int back, front;
+
+	// Distances from the plant center to the edges of the horizontal hit box.
+	bool overlaps(int center, const Rect& target) const
+	{
+		return target.mWidth > 0 && target.mX < center + front && target.mX + target.mWidth > center - back;
+	}
+
+	static BonkReach punch()
+	{
+		// Plain zombie left edges at first bite are +106 and +126 for the two nuts.
+		return {ActiveGameConfig::Int("bonkchoy.back_range_px", 100, 1, 800),
+			ActiveGameConfig::Int("bonkchoy.range_px", 116, 1, 800)};
+	}
+
+	static BonkReach trigger()
+	{
+		return {ActiveGameConfig::Int("bonkchoy.ult_range_px", 56, 1, 800),
+			ActiveGameConfig::Int("bonkchoy.ult_front_range_px", 116, 1, 800)};
+	}
+
+	static BonkReach flurry()
+	{
+		return {ActiveGameConfig::Int("bonkchoy.ult_area_back_px", 120, 1, 800),
+			ActiveGameConfig::Int("bonkchoy.ult_area_front_px", 150, 1, 800)};
+	}
+};
+}
+
+void Plant::UpdateBonk(bool advance)
+{
+	if (mBonkSpeedTicks > 0) --mBonkSpeedTicks;
+	if (!BonkActive() && !advance) return;
+	const auto play = [&](BonkAction action, int duration) {
+		static constexpr const char* tracks[] = {"anim_idle", "anim_shooting", "anim_shooting_back",
+			"anim_shooting_both", "anim_uppercut", "anim_uppercut_back", "anim_ult_on", "anim_ult_loop", "anim_ult_off"};
+		static constexpr int frames[] = {30, 10, 10, 20, 15, 15, 30, 30, 10};
+		mBonkAction = action;
+		mBonkElapsed = 0;
+		mBonkDuration = duration;
+		auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+		if (!body || !body->TrackExists(tracks[action])) return;
+		const bool loop = action == BonkIdle || action == Flurry;
+		PlayBodyReanim(tracks[action], loop ? REANIM_LOOP : REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD,
+			0, loop ? 30.0f : 100.0f * frames[action] / duration);
+	};
+	const auto valid = [&](Zombie* z) {
+		return z && !z->IsDeadOrDying() && !z->mMindControlled && !z->mBlowingAway && !z->IsFlying() &&
+			!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(z))) &&
+			!z->IsTangleKelpTarget() && (z->CanHitVaseDrop(1U << DAMAGES_GROUND) ||
+			(z->mHasHead && z->EffectedByDamage(1U << DAMAGES_GROUND)));
+	};
+	const int center = mX + mWidth / 2;
+	if (!BonkActive())
+	{
+		const bool swinging = mBonkAction != BonkIdle && ++mBonkElapsed < mBonkDuration;
+		const bool both = mBonkAction == PunchBoth;
+		const bool second = both && mBonkElapsed == (mBonkDuration * 12 + 19) / 20;
+		const bool strike = second || mBonkElapsed == (both ? (mBonkDuration + 9) / 10 : (mBonkDuration + 3) / 4);
+		if (swinging && !strike && mBonkEnergy < 10000) return;
+		const auto punch = BonkReach::punch();
+		const auto trigger = BonkReach::trigger();
+		bool triggerUlt = false;
+		Zombie* right = nullptr;
+		Zombie* left = nullptr;
+		int front = 0, back = 0;
+		for (Zombie* z : mBoard->mZombies)
+		{
+			if ((z->mRow != mRow && z->mZombieType != ZOMBIE_BOSS) || !valid(z)) continue;
+			const auto r = z->GetZombieRect();
+			if (z->mZombieType == ZOMBIE_BOSS && (r.mY >= mY + mHeight || r.mY + r.mHeight <= mY)) continue;
+			if (mBonkEnergy >= 10000 && trigger.overlaps(center, r) && !z->IsVaseDropTarget() && !z->mIsBlindBox)
+			{
+				triggerUlt = true;
+				break;
+			}
+			if (!punch.overlaps(center, r)) continue;
+			// A straddling target belongs to just one fist. Rank by the nearest edge.
+			if (z->mZombieType == ZOMBIE_BOSS || r.mX + r.mWidth / 2 >= center)
+			{
+				if (!right || r.mX < front) { right = z; front = r.mX; }
+			}
+			else if (!left || r.mX + r.mWidth > back) { left = z; back = r.mX + r.mWidth; }
+		}
+		if (triggerUlt)
+		{
+			mBonkEnergy = 0;
+			play(FlurryStart, ActiveGameConfig::Int("bonkchoy.ult_start_ticks", 35, 1, 6000));
+			return;
+		}
+		if (swinging)
+		{
+			if (!strike) return;
+			Zombie* z = second || mBonkAction == PunchLeft || mBonkAction == UpperLeft ? left : right;
+			if (z)
+			{
+				const bool upper = (mBonkAction == UpperLeft || mBonkAction == UpperRight) && z->BonkUppercutReady();
+				mApp->PlayExtensionAudio(upper ? ExtensionAudio::Slot::BonkUppercut : ExtensionAudio::Slot::BonkPunch);
+				BonkHit(*z, upper, false);
+			}
+			return;
+		}
+		if (!right && !left)
+		{
+			if (mBonkAction != BonkIdle) play(BonkIdle, 0);
+			return;
+		}
+		const int interval = PlantInterval(ActiveGameConfig::Int("bonkchoy.interval_ticks", 28, 12, 60000), RateAuraPercent());
+		if (right && right->BonkUppercutReady()) play(UpperRight, interval);
+		else if (left && left->BonkUppercutReady()) play(UpperLeft, interval);
+		else play(right && left ? PunchBoth : right ? PunchRight : PunchLeft, interval);
+		return;
+	}
+
+	if (++mBonkElapsed >= mBonkDuration)
+	{
+		if (mBonkAction == FlurryStart)
+			play(Flurry, ActiveGameConfig::Int("bonkchoy.ult_ticks", 150, 1, 6000));
+		else if (mBonkAction == Flurry)
+			play(FlurryEnd, ActiveGameConfig::Int("bonkchoy.ult_end_ticks", 33, 1, 6000));
+		else
+		{
+			const auto star = ActiveStarEffects();
+			if (mPlantHealth > 0)
+				mPlantHealth = std::min(mPlantMaxHealth, mPlantHealth + mPlantMaxHealth * star.bonkHealPercent / 100);
+			mBonkSpeedTicks = star.bonkSpeedTicks;
+			play(BonkIdle, 0);
+		}
+	}
+	if (mBonkAction != Flurry || mBonkElapsed % ActiveGameConfig::Int("bonkchoy.ult_step_ticks", 15, 1, 6000)) return;
+	mApp->PlayExtensionAudio(ExtensionAudio::Slot::BonkFlurry);
+	const auto area = BonkReach::flurry();
+	for (auto id : mBoard->SnapshotZombieIds())
+	{
+		auto* z = mBoard->ZombieTryToGet(id);
+		if (!valid(z) || z->IsVaseDropTarget() || z->mIsBlindBox) continue;
+		const auto r = z->GetZombieRect();
+		if (!area.overlaps(center, r)) continue;
+		if (z->mZombieType == ZOMBIE_BOSS)
+		{
+			// The lowered head spans several lanes independently of the boss anchor.
+			const int top = mBoard->GridToPixelY(mPlantCol, std::max(0, mRow - 1));
+			const int bottom = mBoard->GridToPixelY(mPlantCol, std::min(mBoard->StageHas6Rows() ? 5 : 4, mRow + 1)) + mHeight;
+			if (r.mY >= bottom || r.mY + r.mHeight <= top) continue;
+		}
+		else if (std::abs(z->mRow - mRow) > 1) continue;
+		BonkHit(*z, false, true);
+	}
 }
 
 void Plant::UpdateIceberg()
@@ -4208,6 +4412,7 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool theOnTarget)
 {
+	if (theIsBite && BonkActive()) return 0;
 	if (theIsBite && mSeedType == SEED_ICEBERG_LETTUCE && TriggerIceberg(theAttacker)) return 0;
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
@@ -4686,6 +4891,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SeedType::SEED_GRAVEBUSTER)                                           UpdateGraveBuster();
 	else if (mSeedType == SeedType::SEED_TORCHWOOD)                                             UpdateTorchwood();
 	else if (mSeedType == SeedType::SEED_PLANTERN)                                              UpdatePlantern();
+	else if (mSeedType == SEED_BONKCHOY && !mSquished) UpdateBonk(theRateTick && !theParalyzed);
 	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            UpdatePotato();
 	else if ((mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK) && theRateTick && !theParalyzed)    UpdateSpikeweed();
@@ -5012,7 +5218,7 @@ void Plant::Update()
 			(mSeedType == SeedType::SEED_PUMPKINSHELL || mSeedType == SeedType::SEED_MAGNETSHROOM || mSeedType == SEED_FLOWERPOT || mSeedType == SEED_IMITATER)))
 			Die();
 
-		UpdateReanim(mSeedType == SEED_ICEBERG_LETTUCE || (aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD)));
+		UpdateReanim(BonkActive() || mSeedType == SEED_ICEBERG_LETTUCE || (aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD)));
 	}
 }
 
@@ -7607,7 +7813,8 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_PRIMAL_PEASHOOTER ?
+		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_BONKCHOY ?
+			ActiveGameConfig::Int("bonkchoy.cost", 150, 0, 9999) : aPlant == SEED_PRIMAL_PEASHOOTER ?
 			ActiveGameConfig::Int("primal_peashooter.cost", 175, 0, 9999) : aPlant == SEED_PRIMAL_SUNFLOWER ?
 			ActiveGameConfig::Int("primal_sunflower.cost", 75, 0, 9999) : aPlant == SEED_ICEBERG_LETTUCE ?
 			ActiveGameConfig::Int("iceberg_lettuce.cost", 0, 0, 9999) : aPlant == SEED_BLOOMERANG ? ActiveGameConfig::Int("bloomerang.cost", 175, 0, 9999) : GetPlantDefinition(aPlant).mSeedCost, aPlant);
@@ -7617,6 +7824,7 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_BONKCHOY) return gLawnApp->GetString("BONKCHOY", "Bonk Choy");
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER) return gLawnApp->GetString("PRIMAL_PEASHOOTER", "Primal Peashooter");
 	if (theSeedType == SEED_PRIMAL_SUNFLOWER) return gLawnApp->GetString("PRIMAL_SUNFLOWER", "Primal Sunflower");
 	if (theSeedType == SEED_ICEBERG_LETTUCE) return gLawnApp->GetString("ICEBERG_LETTUCE", "Iceberg Lettuce");
@@ -7636,6 +7844,8 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_BONKCHOY)
+		return gLawnApp->GetString("BONKCHOY_TOOLTIP", "Punches both ways and finishes weakened foes. Kills and assists charge a flurry triggered by nearby enemies.");
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER)
 		return gLawnApp->GetString("PRIMAL_PEASHOOTER_TOOLTIP", "Rock peas have a 50% chance to push enemies back and stun for 0.5s. Each target has a 2s cooldown. Vehicles and Zomboss are immune.");
 	if (theSeedType == SEED_PRIMAL_SUNFLOWER)
@@ -7687,6 +7897,7 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else
 	{
+		if (theSeedType == SEED_BONKCHOY) return ActiveGameConfig::Int("bonkchoy.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_PRIMAL_PEASHOOTER) return ActiveGameConfig::Int("primal_peashooter.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_PRIMAL_SUNFLOWER) return ActiveGameConfig::Int("primal_sunflower.cooldown_ticks", 1000, 1, 60000);
 		if (theSeedType == SEED_ICEBERG_LETTUCE) return ActiveGameConfig::Int("iceberg_lettuce.cooldown_ticks", 2000, 1, 60000);

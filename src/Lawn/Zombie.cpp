@@ -493,6 +493,9 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	bloverKnockbackCooldown = 0;
 	splitRearKnockbackCooldown = 0;
 	primalControlCooldown = 0;
+	mBonkAssists.clear();
+	mBonkOwner = -1;
+	mBonkBleed = mBonkOperator = 0;
 	mKnockbackDrawOffset = 0.0f;
 	mKnockbackStartTick = 0;
 	mBossActionSeq = 0;
@@ -6232,7 +6235,7 @@ void Zombie::UpdatePlaying()
 			}
 		}
 
-		if (isDying)
+		if (isDying && mBonkBleed == 0)
 		{
 			int aDamage = 1;
 			if (mZombieType == ZombieType::ZOMBIE_YETI)
@@ -8521,6 +8524,10 @@ void Zombie::Draw(Graphics* g)
 
 bool Zombie::CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType)
 {
+	// Smash targeting also uses ATTACKTYPE_CHEW.
+	if (thePlant && theAttackType == ATTACKTYPE_CHEW && thePlant->BonkActive() &&
+		mZombieType != ZOMBIE_GARGANTUAR && mZombieType != ZOMBIE_REDEYE_GARGANTUAR &&
+		mZombieType != ZOMBIE_ZAMBONI && mZombieType != ZOMBIE_CATAPULT && mZombieType != ZOMBIE_BOSS) return false;
 	if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE &&
 		(thePlant->mState == STATE_ICEBERG_WINDUP || thePlant->mState == STATE_ICEBERG_RELEASE))
 		return false;
@@ -9500,7 +9507,7 @@ void Zombie::AddNewspaperBiteStack()
 
 void Zombie::EatPlant(Plant* thePlant)
 {
-	if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))
+	if (thePlant && (thePlant->BonkActive() || (thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))))
 	{
 		StopEating();
 		return;
@@ -9843,6 +9850,7 @@ void Zombie::DropLoot()
 
 void Zombie::DieWithLoot()
 {
+	if (!mDead) AwardBonkEnergy();
 	if (IsVaseDropTarget())
 		return;
 	DieNoLoot();
@@ -11271,8 +11279,56 @@ void Zombie::RecordRelayDamage(int theDamage, SeedType theSource, int theOwnerPl
 		mApp->mRelay->RecordRemoteIceDamage(theOwnerPlayerId, theRelayIceSequence, static_cast<uint32_t>(theDamage));
 }
 
+bool Zombie::BonkUppercutReady()
+{
+	if (IsVaseDropTarget() || mIsBlindBox || !mHasHead || mBodyHealth <= 0 || mBodyHealth >= mBodyMaxHealth ||
+		mShieldHealth > 0 || mExtraHelmHealth > 0 || mHelmHealth > 0) return false;
+	return int64_t{mBodyHealth} * 100 <= int64_t{mBodyMaxHealth} *
+		ActiveGameConfig::Int("bonkchoy.uppercut_health_percent", 35, 0, 100);
+}
+
+void Zombie::AwardBonkEnergy()
+{
+	if (mBonkAssists.empty() || !mBoard || mMindControlled || IsVaseDropTarget() || mIsBlindBox) return;
+	const int base = IsEliteOrGiant() ? ActiveGameConfig::Int("bonkchoy.elite_energy", 30, 0, 100)
+		: ActiveGameConfig::Int("bonkchoy.energy", 15, 0, 100);
+	const int percent = mZombieType == ZOMBIE_IMP || mZombieType == ZOMBIE_BACKUP_DANCER
+		? ActiveGameConfig::Int("bonkchoy.summon_percent", 50, 0, 100) : 100;
+	for (auto mark : mBonkAssists)
+	{
+		auto* plant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(mark.plant));
+		if (!plant || plant->mDead || plant->mSquished || plant->mSeedType != SEED_BONKCHOY || plant->BonkActive()) continue;
+		LawnApp::PlantOwnerScope owner(*mApp, mBoard->SnowPlantOwner(plant));
+		LawnApp::CoopOperatorScope op(*mApp, plant->mCoopOperator);
+		const int gain = (base * percent * (100 + plant->ActiveStarEffects().bonkEnergyPercent) + 50) / 100;
+		plant->mBonkEnergy = std::min(10000, plant->mBonkEnergy + gain);
+	}
+	mBonkAssists.clear();
+}
+
+void Zombie::UpdateBonkEffects()
+{
+	if (IsDeadOrDying() || mMindControlled) return;
+	if (!mBonkAssists.empty())
+		std::erase_if(mBonkAssists, [](BonkAssist& mark) { return --mark.ticks <= 0; });
+	if (mBonkBleed <= 0 || mHasHead || mBodyHealth <= 0) return;
+	const int drain = (mBodyHealth + mBonkBleed - 1) / mBonkBleed;
+	--mBonkBleed;
+	LawnApp::CoopOperatorScope op(*mApp, mBonkOperator);
+	// Bleeding is individual health loss, never redirect it to backup dancers.
+	TakeBodyDamage(drain, (1U << DAMAGE_DOESNT_CAUSE_FLASH) | (1U << DAMAGE_DANCER_SHARE), SEED_BONKCHOY, mBonkOwner);
+}
+
 void Zombie::RecordStarKill(SeedType theSource, int theOwnerPlayerId)
 {
+	if (IsVaseDropTarget()) return;
+	if (!mDead) AwardBonkEnergy();
+	if (theSource == SEED_NONE && !mHasHead && mBonkOwner >= 0)
+	{
+		LawnApp::CoopOperatorScope op(*mApp, mBonkOperator);
+		RecordStarKill(SEED_BONKCHOY, mBonkOwner);
+		return;
+	}
 	// mDead guard: kelp/chomper kill paths can run twice for the same zombie.
 	if (theSource == SEED_NONE || !mBoard || mDead || mApp->IsIZombieLevel())
 		return;

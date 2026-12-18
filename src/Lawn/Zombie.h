@@ -265,6 +265,14 @@ public:
 	int                             bloverKnockbackCooldown = 0;
 	int                             splitRearKnockbackCooldown = 0;
 	int                             primalControlCooldown = 0;
+	struct BonkAssist { PlantID plant; int ticks; };
+	std::vector<BonkAssist> mBonkAssists;
+	int mBonkBleed = 0;
+	int mBonkOwner = -1;
+	int mBonkOperator = 0;
+	void AwardBonkEnergy();
+	void UpdateBonkEffects();
+	bool BonkUppercutReady();
 	void                            ApplyRockImpact(bool guaranteed, int bonus);
 	float                           mKnockbackDrawOffset = 0.0f;
 	uint32_t                        mKnockbackStartTick = 0;

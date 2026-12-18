@@ -102,6 +102,7 @@ inline RetryButtonLayout ComputeInGameCloudHud(int logicalWidth, int logicalHeig
 
 struct ResumeDialogLayout
 {
+	Box statusPill;
 	Box topSection;
 	std::array<Box, 3> slotCards;
 	std::array<Box, 3> slotResumeButtons;
@@ -109,44 +110,109 @@ struct ResumeDialogLayout
 	Box bottomSection;
 	Box codeField;
 	Box pasteCodeButton;
-	Box saveProgressToggle;
-	std::array<Box, 3> targetSlotPills;
 	Box loadCreateButton;
+	Box saveProgressCheckVisual;
+	Box saveProgressToggle;
+	Box saveProgressSuffix;
+	Box spectateLabel;
+	Box spectateCheckVisual;
+	Box spectateCheckHit;
+	Box spectateHint;
 	Box statusArea;
+	int totalHeight = 0;
 };
 
-inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int contentTop, int contentWidth, bool showTargetSlots)
+inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int contentTop, int contentWidth,
+	bool hasBoundKey, bool hasStatus)
 {
 	ResumeDialogLayout out;
-	const int left = contentLeft + 10;
-	const int w = contentWidth - 20;
-	out.topSection = {left, contentTop + 4, w, 152};
-	out.bindKeyButton = {left + w - 122, out.topSection.y + 42, 112, 26};
-	for (int i = 0; i < 3; ++i)
-	{
-		const int cardY = out.topSection.y + 24 + i * 41;
-		out.slotCards[i] = {left + 8, cardY, w - 16, 37};
-		out.slotResumeButtons[i] = {out.slotCards[i].Right() - 68, cardY + 6, 60, 25};
-	}
+	const int left = contentLeft + 8;
+	const int w = std::max(360, contentWidth - 16);
+	int y = contentTop;
 
-	out.bottomSection = {left, out.topSection.Bottom() + 8, w, 134};
-	const int codeY = out.bottomSection.y + 26;
-	const int pasteW = 76;
-	const int loadW = 120;
-	out.loadCreateButton = {left + w - 8 - loadW, codeY, loadW, 28};
-	out.pasteCodeButton = {out.loadCreateButton.x - 6 - pasteW, codeY, pasteW, 28};
-	out.codeField = {left + 8, codeY, std::max(80, out.pasteCodeButton.x - (left + 8) - 6), 28};
+	// Server status pill
+	const int pillW = std::min(280, w);
+	out.statusPill = {left + (w - pillW) / 2, y, pillW, 24};
+	y = out.statusPill.Bottom() + 10;
 
-	out.saveProgressToggle = {left + 8, codeY + 36, w - 16, 22};
-	if (showTargetSlots)
+	// Top section: My Cloud Saves (3 horizontal cards when bound, compact 46px banner when unbound)
+	if (hasBoundKey)
 	{
-		const int pillY = out.saveProgressToggle.Bottom() + 6;
-		const int pillGap = 6;
-		const int pillW = (w - 16 - 2 * pillGap) / 3;
+		constexpr int pad = 12;
+		constexpr int titleH = 20;
+		constexpr int cardH = 112;
+		constexpr int cardGap = 10;
+		out.topSection = {left, y, w, pad + titleH + 8 + cardH + pad};
+		const int innerX = left + pad;
+		const int innerW = w - pad * 2;
+		const int cardsY = out.topSection.y + pad + titleH + 8;
+		const int cardW = (innerW - cardGap * 2) / 3;
 		for (int i = 0; i < 3; ++i)
-			out.targetSlotPills[i] = {left + 8 + i * (pillW + pillGap), pillY, pillW, 24};
+		{
+			const int cx = innerX + i * (cardW + cardGap);
+			const int cw = (i == 2) ? (innerX + innerW - cx) : cardW;
+			out.slotCards[i] = {cx, cardsY, cw, cardH};
+			constexpr int btnW = 64;
+			constexpr int btnH = 26;
+			out.slotResumeButtons[i] = {cx + (cw - btnW) / 2, cardsY + cardH - btnH - 8, btnW, btnH};
+		}
+		out.bindKeyButton = {out.topSection.Right() - 12 - 76, out.topSection.y + 8, 76, 26};
 	}
-	out.statusArea = {left, out.bottomSection.Bottom() + 6, w, 24};
+	else
+	{
+		out.topSection = {left, y, w, 46};
+		constexpr int bindW = 76;
+		constexpr int bindH = 30;
+		out.bindKeyButton = {out.topSection.Right() - 12 - bindW,
+			out.topSection.y + (out.topSection.h - bindH) / 2, bindW, bindH};
+	}
+	y = out.topSection.Bottom() + 10;
+
+	// Bottom section: Resume by Save Code
+	{
+		constexpr int pad = 12;
+		constexpr int titleH = 20;
+		constexpr int inputH = 34;
+		constexpr int toggleH = 30;
+		out.bottomSection = {left, y, w, pad + titleH + 8 + inputH + 10 + toggleH + pad - 4};
+		const int innerX = left + pad;
+		const int innerW = w - pad * 2;
+		const int row1Y = out.bottomSection.y + pad + titleH + 8;
+		constexpr int pasteW = 84;
+		constexpr int loadW = 112;
+		constexpr int gap = 8;
+		out.loadCreateButton = {innerX + innerW - loadW, row1Y, loadW, inputH};
+		out.pasteCodeButton = {out.loadCreateButton.x - gap - pasteW, row1Y, pasteW, inputH};
+		out.codeField = {innerX, row1Y, std::max(80, out.pasteCodeButton.x - innerX - gap), inputH};
+
+		const int row2Y = row1Y + inputH + 10;
+		out.saveProgressCheckVisual = {innerX, row2Y + (toggleH - 20) / 2, 20, 20};
+		out.saveProgressToggle = {innerX, row2Y, 210, toggleH};
+		out.saveProgressSuffix = {out.saveProgressToggle.Right() + 4, row2Y,
+			std::max(0, innerX + innerW - (out.saveProgressToggle.Right() + 4)), toggleH};
+	}
+	y = out.bottomSection.Bottom() + 10;
+
+	// Spectate permission row
+	{
+		constexpr int labelW = 76;
+		constexpr int rowH = 30;
+		out.spectateLabel = {left, y, labelW - 6, rowH};
+		const int ctrlX = left + labelW;
+		out.spectateCheckVisual = {ctrlX, y + (rowH - 20) / 2, 20, 20};
+		out.spectateCheckHit = {ctrlX, y, 20 + 8 + 92, rowH};
+		out.spectateHint = {out.spectateCheckHit.Right() + 4, y,
+			std::max(0, left + w - (out.spectateCheckHit.Right() + 4)), rowH};
+		y += rowH;
+	}
+
+	if (hasStatus)
+	{
+		y += 6;
+		out.statusArea = {left, y, w, 20};
+		y = out.statusArea.Bottom();
+	}
+	out.totalHeight = (y - contentTop) + 14;
 	return out;
 }
 

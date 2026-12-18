@@ -10277,6 +10277,8 @@ void Board::UpdateGameObjects()
 			--aZombie->tidalKnockbackCooldown;
 		if (aZombie->bloverKnockbackCooldown > 0)
 			--aZombie->bloverKnockbackCooldown;
+		if (aZombie->mBonkBleed > 0 || !aZombie->mBonkAssists.empty())
+			aZombie->UpdateBonkEffects();
 		if (aZombie->primalControlCooldown > 0)
 			--aZombie->primalControlCooldown;
 		if (aZombie->splitRearKnockbackCooldown > 0)
@@ -13387,20 +13389,25 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 					return false;
 				return true;
 			};
+			const bool bonk = aSlot.main && aSlot.main->mSeedType == SEED_BONKCHOY;
 			const bool aHasSunCharge = aSlot.main && aSlot.main->MakesSun() && aSlot.main->mSunCritChargePercent > 0;
 			const bool aAllFull = aPlantFull(aSlot.carrier) && aPlantFull(aSlot.main) && aPlantFull(aSlot.pumpkin) && !aHasSunCharge;
 
 			// Assemble tracks top-to-bottom.
-			std::array<BattleHud::PlantTrack, 4> aTracks{};
+			std::array<BattleHud::PlantTrack, 6> aTracks{};
 			int aTrackCount = 0;
 			const bool aCarrierDamaged = aSlot.carrier && aSlot.carrier->mPlantHealth < aSlot.carrier->mPlantMaxHealth;
 
 			if (aSlot.pumpkin)
 			{
+				if (bonk && aSlot.pumpkin->mArmorHealth > 0 && aSlot.pumpkin->mArmorMaxHealth > 0)
+					aTracks[aTrackCount++] = {3, float(aSlot.pumpkin->mArmorHealth) / aSlot.pumpkin->mArmorMaxHealth, BattleHud::COLOR_PUMPKIN_ARMOR};
 				const float aPumpkinRatio = static_cast<float>(aSlot.pumpkin->mPlantHealth) / static_cast<float>(aSlot.pumpkin->mPlantMaxHealth);
 				if (aSlot.main)
 				{
 					aTracks[aTrackCount++] = {3, aPumpkinRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
+					if (bonk && aSlot.main->mArmorHealth > 0 && aSlot.main->mArmorMaxHealth > 0)
+						aTracks[aTrackCount++] = {3, float(aSlot.main->mArmorHealth) / aSlot.main->mArmorMaxHealth, BattleHud::COLOR_PUMPKIN_ARMOR};
 					const float aMainRatio = static_cast<float>(aSlot.main->mPlantHealth) / static_cast<float>(aSlot.main->mPlantMaxHealth);
 					aTracks[aTrackCount++] = {4, aMainRatio, BattleHud::PlantHpColor(aMainRatio)};
 				}
@@ -13435,6 +13442,12 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 				aTracks[aTrackCount++] = {4, aCarrierRatio, BattleHud::PlantHpColor(aCarrierRatio)};
 			}
 
+			if (bonk && aSlot.main->mBonkEnergy > 0)
+			{
+				const int energy = aSlot.main->mBonkEnergy;
+				const bool pulse = energy >= 10000 && mMainCounter % 60 < 30;
+				aTracks[aTrackCount++] = {pulse ? 3 : 2, energy / 10000.0f, BattleHud::COLOR_SUN_CRIT};
+			}
 			if (aHasSunCharge && aTrackCount < 4)
 			{
 				aTracks[aTrackCount++] = {2, static_cast<float>(aSlot.main->mSunCritChargePercent) / 100.0f, BattleHud::COLOR_SUN_CRIT};
@@ -13479,19 +13492,25 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 			 aPrevDocked.bridgeRect.Contains(theMouse.mX, theMouse.mY));
 		const bool aHovered = aDirectHit || (aBridgeHit && !aDirectPlantHover);
 
-		if (!aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered)
+		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
+		const bool aHideHealth = !aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered;
+		// Charge is the bottom track. Keep it visible without exposing full HP or armor.
+		const int aFirstTrack = aHideHealth ? aTrackCount - 1 : 0;
+		if (aHideHealth && aTracks[aFirstTrack].color != BattleHud::COLOR_SUN_CRIT)
 			continue;
 
-		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
 		const bool aShowElemTip = mApp->mClientSettings.mShowElementAndTooltip;
 
 		if (aShowHp)
 		{
-			BattleHud::DrawBeveledRect(g, aFrameX, aFrameY, aFrameW, aFrameH, 1, BattleHud::COLOR_HUD_FRAME);
-			int aCursorY = aFrameY + 1;
-			for (int i = 0; i < aTrackCount; ++i)
+			const int aVisibleH = aHideHealth ? aTracks[aFirstTrack].height + 2 : aFrameH;
+			const int aVisibleY = anAnchorY - aVisibleH;
+			BattleHud::DrawBeveledRect(g, aFrameX, aVisibleY, aFrameW, aVisibleH, 1, BattleHud::COLOR_HUD_FRAME);
+			int aCursorY = aVisibleY + 1;
+			for (int i = aFirstTrack; i < aTrackCount; ++i)
 			{
-				BattleHud::DrawHBarFill(g, aFrameX + 1, aCursorY, aInnerW, aTracks[i].height, aTracks[i].ratio, aTracks[i].color);
+				BattleHud::DrawHBarFill(g, aFrameX + 1, aCursorY, aInnerW, aTracks[i].height, aTracks[i].ratio,
+					aTracks[i].height == 3 && aTracks[i].color == BattleHud::COLOR_SUN_CRIT ? Color(255, 255, 210) : aTracks[i].color);
 				aCursorY += aTracks[i].height + 1;
 			}
 		}
@@ -15437,6 +15456,8 @@ float Board::SnowSlideOffset(Plant* thePlant)
 	F(mAttackBurstCounter) F(mFrostRailMissCount) F(mWallnutArmorRegenTimer) F(igniteCounter) \
 	F(mSeaShotCounter) F(mSeaShotPending) F(frontAssistCounter) F(starShotCounter)
 
+#define SNOW_BONK_FIELDS(F) F(mBonkEnergy) F(mBonkSpeedTicks) F(mBonkAction) F(mBonkElapsed) F(mBonkDuration)
+
 // Extension fields follow the original record, so the reader can still accept it.
 #define SNOW_PLANT_PROGRESS_FIELDS(F) \
 	F(mAnimCounter) F(mFrame) F(mAnimPing) F(mBlinkCountdown) F(mRecentlyEatenCountdown) \
@@ -15455,6 +15476,7 @@ struct SnowPlantRecord
 #define SNOW_PLANT_FIELD(member) int member = 0;
 	SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
 	SNOW_PLANT_PROGRESS_FIELDS(SNOW_PLANT_FIELD)
+	SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 #undef SNOW_PLANT_FIELD
 	bool hasProgress = false;
 	int splitProgressBits = 0, threepeaterRowOffset = 0;
@@ -15481,6 +15503,12 @@ struct SnowPlantRecord
 		visit(splitProgressBits);
 		visit(threepeaterRowOffset);
 		visit(animLoopType); visit(animLoopCount); visit(animLastTime);
+		if (seed == SEED_BONKCHOY)
+		{
+#define SNOW_BONK_VISIT(member) visit(member);
+			SNOW_BONK_FIELDS(SNOW_BONK_VISIT)
+#undef SNOW_BONK_VISIT
+		}
 		if (seed == SEED_MAGNETSHROOM || seed == SEED_GOLD_MAGNET)
 			for (auto& item : magnetItems)
 				for (auto& value : item)
@@ -15542,6 +15570,7 @@ std::string Board::TakeSnowPlantStack(int column, int row)
 		record.chosen = plant->ChosenBonus();
 #define SNOW_PLANT_FIELD(member) record.member = plant->member;
 		SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
+		SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 		SNOW_PLANT_PROGRESS_FIELDS(SNOW_PLANT_FIELD)
 #undef SNOW_PLANT_FIELD
 		record.splitProgressBits = std::bit_cast<int32_t>(plant->mSplitAttackProgress);
@@ -15623,6 +15652,9 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 			r.star < 0 || r.star > 3 || r.chosen < 0 || r.chosen > 1000 ||
 			r.mImitaterTargetStarLevel < -1 || r.mImitaterTargetStarLevel > 3 ||
 			r.mPlantHealth <= 0 || r.mPlantMaxHealth < r.mPlantHealth ||
+			r.mBonkEnergy < 0 || r.mBonkEnergy > 10000 || r.mBonkSpeedTicks < 0 || r.mBonkSpeedTicks > 60000 ||
+			r.mBonkAction < 0 || r.mBonkAction > Plant::FlurryEnd || r.mBonkElapsed < 0 ||
+			r.mBonkDuration > 60000 || r.mBonkElapsed > r.mBonkDuration ||
 			r.mArmorHealth < 0 || r.mArmorMaxHealth < r.mArmorHealth ||
 			r.mState < STATE_NOTREADY || r.mState > STATE_LILYPAD_INVULNERABLE ||
 			r.freezeState < 0 || r.freezeState > static_cast<int>(ElementState::Fatigue) ||
@@ -15678,6 +15710,7 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 		plant->SetSleeping(r.mIsAsleep != 0);
 #define SNOW_PLANT_FIELD(member) plant->member = static_cast<decltype(plant->member)>(r.member);
 		SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
+		SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 		if (r.hasProgress)
 		{
 			SNOW_PLANT_PROGRESS_FIELDS(SNOW_PLANT_FIELD)
@@ -15742,6 +15775,7 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 	RefreshPlanternAuras();
 }
 
+#undef SNOW_BONK_FIELDS
 #undef SNOW_PLANT_PROGRESS_FIELDS
 #undef SNOW_PLANT_FIELDS
 

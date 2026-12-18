@@ -598,6 +598,7 @@ static constexpr uint32_t PORTABLE_FIELD_NEWSPAPER_BITE = 141U;
 static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
+static constexpr uint32_t PORTABLE_FIELD_BONK = 150U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
 static constexpr uint32_t PORTABLE_FIELD_ICEBERG_MIST = 147U; // 146 was the retired thaw effect.
@@ -1543,6 +1544,40 @@ static void SyncDataArrayPortableTLV(PortableSaveContext& theContext, DataArray<
 	}
 }
 
+static void SyncBonk(PortableSaveContext& c, Plant& p)
+{
+	c.SyncInt32(p.mBonkEnergy);
+	c.SyncInt32(p.mBonkSpeedTicks);
+	c.SyncInt32(p.mBonkAction);
+	c.SyncInt32(p.mBonkElapsed);
+	c.SyncInt32(p.mBonkDuration);
+	if (p.mBonkEnergy < 0 || p.mBonkEnergy > 10000 || p.mBonkSpeedTicks < 0 || p.mBonkSpeedTicks > 60000 ||
+		p.mBonkAction < 0 || p.mBonkAction > Plant::FlurryEnd || p.mBonkElapsed < 0 ||
+		p.mBonkElapsed > p.mBonkDuration || p.mBonkDuration > 60000) c.mFailed = true;
+}
+
+static void SyncBonk(PortableSaveContext& c, Zombie& z)
+{
+	c.SyncInt32(z.mBonkBleed);
+	c.SyncInt32(z.mBonkOwner);
+	c.SyncInt32(z.mBonkOperator);
+	int count = static_cast<int>(z.mBonkAssists.size());
+	c.SyncInt32(count);
+	if (count < 0 || count > 1024 || z.mBonkBleed < 0 || z.mBonkBleed > 6000 ||
+		z.mBonkOperator < 0 || z.mBonkOperator > 2 || z.mBonkOwner < -1 || z.mBonkOwner > 4)
+	{
+		c.mFailed = true;
+		return;
+	}
+	if (c.mReading) z.mBonkAssists.resize(count);
+	for (auto& mark : z.mBonkAssists)
+	{
+		SyncEnumU32(c, mark.plant);
+		c.SyncInt32(mark.ticks);
+		if (mark.ticks < 1 || mark.ticks > 60000) c.mFailed = true;
+	}
+}
+
 static void SyncIcebergFields(PortableSaveContext& c, Zombie& z)
 {
 	int32_t count = static_cast<int32_t>(z.mIcebergFields.size());
@@ -2325,6 +2360,8 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Plant>)
 			{
+				if (anItem.mSeedType == SEED_BONKCHOY)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BONK, [&](PortableSaveContext& c){ SyncBonk(c, anItem); });
 				if (anItem.mSeedType == SEED_ICEBERG_LETTUCE && anItem.mIcebergHit)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ICEBERG_MIST,
 						[&](PortableSaveContext& c){ c.SyncBool(anItem.mIcebergHit); });
@@ -2351,6 +2388,8 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 					[&](PortableSaveContext& c){ theCombatSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Zombie>)
 			{
+				if (!anItem.mBonkAssists.empty() || anItem.mBonkOwner >= 0)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_BONK, [&](PortableSaveContext& c){ SyncBonk(c, anItem); });
 				if (anItem.primalControlCooldown > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PRIMAL_ROCK,
 						[&](PortableSaveContext& c){ c.SyncInt32(anItem.primalControlCooldown); });
@@ -2557,6 +2596,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				else if constexpr (!std::is_same_v<TCombatSync, std::nullptr_t>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ theCombatSync(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_BONK:
+				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncBonk(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;

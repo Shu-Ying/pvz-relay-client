@@ -103,6 +103,7 @@ struct CreateOptions
 	std::string cloudSaveKey;
 	std::uint8_t cloudSaveSlot = 0;
 	std::string resumeCode;
+	bool allowSpectate = true;
 };
 
 enum class StatusKind : std::uint8_t

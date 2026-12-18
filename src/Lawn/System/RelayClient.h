@@ -83,6 +83,7 @@ public:
 	struct RoomSettings
 	{
 		int capacity = 2, difficulty = 1, port = 27015;
+		bool allowSpectate = true;
 		std::string name, password;
 	};
 	struct RoomListing
@@ -92,6 +93,7 @@ public:
 		bool locked = false;
 		bool crossNetwork = false;
 		bool started = false;
+		bool allowSpectate = true;
 	};
 	struct SeatModifiers
 	{
@@ -190,6 +192,7 @@ public:
 		std::vector<std::pair<uint32_t, int>> snowSent;
 		bool locked = false;
 		bool crossNetwork = false;
+		bool allowSpectate = true;
 		std::string name, id, password, serverAddress;
 		std::vector<RoomMember> members;
 		std::vector<AugmentDraft> augments;

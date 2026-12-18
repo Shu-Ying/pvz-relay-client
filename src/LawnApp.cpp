@@ -3587,6 +3587,15 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 	if (auto* instance = mSoundManager->GetSoundInstance(sample))
 	{
 		instance->SetVolume(gain);
+		if (slot != ExtensionAudio::Slot::Count)
+		{
+			const auto& action = ExtensionAudio::Actions[static_cast<size_t>(slot)];
+			if (action.pitch != 1.0 || action.jitter > 0)
+			{
+				const auto jitter = static_cast<float>(action.jitter);
+				instance->AdjustPitch(12.0 * std::log2(action.pitch + (jitter > 0 ? RandRangeFloat(-jitter, jitter) : 0.0f)));
+			}
+		}
 		if (!instance->Play(false, false))
 			instance->Release();
 		else if (remote)

@@ -325,6 +325,15 @@ public:
 	int32_t                 mCriticalRhythmStacks = 0;
 	int32_t                 mCriticalRhythmTicks = 0;
 	bool                    mIcebergHit = false;
+	enum BonkAction { BonkIdle, PunchRight, PunchLeft, PunchBoth, UpperRight, UpperLeft, FlurryStart, Flurry, FlurryEnd };
+	int                     mBonkAction = BonkIdle;
+	int                     mBonkElapsed = 0;
+	int                     mBonkDuration = 0;
+	int                     mBonkEnergy = 0; // hundredths of a point
+	int                     mBonkSpeedTicks = 0;
+	bool                    BonkActive() const { return mSeedType == SEED_BONKCHOY && mBonkAction >= FlurryStart; }
+	void                    UpdateBonk(bool advance);
+	void                    BonkHit(Zombie& target, bool upper, bool area);
 
 public:
 	Plant();

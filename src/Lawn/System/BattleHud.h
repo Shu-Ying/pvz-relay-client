@@ -358,7 +358,7 @@ struct PlantCell
 	Plant* carrier;
 	Plant* pumpkin;
 	Plant* main;
-	std::array<PlantTrack, 4> tracks;
+	std::array<PlantTrack, 6> tracks;
 	int trackCount;
 	std::array<ElementReadout, 2> elements;
 	int elementCount;

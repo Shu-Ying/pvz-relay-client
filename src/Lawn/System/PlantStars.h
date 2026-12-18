@@ -139,6 +139,10 @@ struct PlantStarTier
 	int rockDirectPercent = 0;
 	int rockSplashPercent = 0;
 	int rockRadiusPx = 0;
+	int bonkEnergyPercent = 0;
+	int bonkHealPercent = 0;
+	int bonkSpeedPercent = 0;
+	int bonkSpeedTicks = 0;
 	bool imitaterBoost = false;
 	bool garlicWeakness = false;
 	bool garlicRegen = false;

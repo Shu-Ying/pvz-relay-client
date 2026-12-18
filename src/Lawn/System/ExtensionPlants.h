@@ -37,6 +37,8 @@ inline constexpr Unit Units[] = {
 		"ext_plants/primalsunflower/icon.png", "primal_sunflower.draft_weight" },
 	{ SEED_PRIMAL_PEASHOOTER, "ext_plants/primalpeashooter/PrimalPeashooter.reanim", nullptr, nullptr,
 		"ext_plants/primalpeashooter/icon.png", "primal_peashooter.draft_weight" },
+	{ SEED_BONKCHOY, "ext_plants/bonkchoy/BonkChoy.reanim", nullptr, nullptr,
+		"ext_plants/bonkchoy/icon.png", "bonkchoy.draft_weight" },
 };
 static_assert(std::size(Units) <= 40);
 
@@ -63,7 +65,7 @@ static_assert([] {
 }());
 
 // ID order is part of the room protocol, independent of the chooser layout.
-inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER };
+inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER, SEED_BONKCHOY };
 static_assert(std::size(WireSeeds) == std::size(Units));
 inline constexpr size_t MaxFingerprints = 64;
 static_assert(std::size(WireSeeds) <= MaxFingerprints);

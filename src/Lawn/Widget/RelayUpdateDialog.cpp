@@ -621,6 +621,10 @@ void RelayUpdateDialog::MouseWheel(int theDelta)
 void RelayUpdateDialog::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 {
 	LawnDialog::MouseDown(x, y, theBtnNum, theClickCount);
+	// Disable dialog window dragging on title bar / blank space (mouse & touch)
+	mDragging = false;
+	if (mWidgetManager && mWidgetManager->mApp)
+		mWidgetManager->mApp->SetCursor(CURSOR_POINTER);
 	if (theBtnNum == 1 || theBtnNum < 0)
 		return;
 
@@ -660,7 +664,8 @@ void RelayUpdateDialog::MouseDown(int x, int y, int theBtnNum, int theClickCount
 
 void RelayUpdateDialog::MouseDrag(int x, int y)
 {
-	LawnDialog::MouseDrag(x, y);
+	// Do not call LawnDialog::MouseDrag so the Update dialog cannot be dragged around.
+	mDragging = false;
 	const float maxScroll = MaxScrollY();
 	if (maxScroll <= 0.0f)
 		return;

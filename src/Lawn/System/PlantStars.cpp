@@ -8,6 +8,12 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_BONKCHOY, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1000, .ratePercent = 12},
+		{.threshold = 5000, .ratePercent = 12, .bonkEnergyPercent = 35},
+		{.threshold = 25000, .ratePercent = 12, .initialArmor = 500, .bonkEnergyPercent = 35,
+			.bonkHealPercent = 35, .bonkSpeedPercent = 25, .bonkSpeedTicks = 400},
+	}}},
 	{SEED_PRIMAL_PEASHOOTER, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1000, .ratePercent = 12},
 		{.threshold = 5000, .ratePercent = 12, .rockControlBonus = 15, .rockHeavyDamagePercent = 20},
@@ -432,6 +438,7 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_BONKCHOY: return "bonkchoy";
 	case SEED_PRIMAL_PEASHOOTER: return "primal_peashooter";
 	case SEED_PRIMAL_SUNFLOWER: return "primal_sunflower";
 	case SEED_ICEBERG_LETTUCE: return "iceberg_lettuce";
@@ -538,6 +545,10 @@ constexpr StarIntField StarIntFields[] = {
 	{"rockEvery", &PlantStarTier::rockEvery, 100},
 	{"rockDirectPercent", &PlantStarTier::rockDirectPercent, 1000},
 	{"rockSplashPercent", &PlantStarTier::rockSplashPercent, 1000},
+	{"bonkEnergyPercent", &PlantStarTier::bonkEnergyPercent, 500},
+	{"bonkHealPercent", &PlantStarTier::bonkHealPercent, 100},
+	{"bonkSpeedPercent", &PlantStarTier::bonkSpeedPercent, 500},
+	{"bonkSpeedTicks", &PlantStarTier::bonkSpeedTicks, 60000},
 	{"rockRadiusPx", &PlantStarTier::rockRadiusPx, 800},
 	{"giantSunChancePercent", &PlantStarTier::giantSunChancePercent, 100},
 	{"lossRefundTicks", &PlantStarTier::lossRefundTicks, 60000},

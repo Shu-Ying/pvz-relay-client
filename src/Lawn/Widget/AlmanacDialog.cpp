@@ -81,6 +81,10 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_BONKCHOY:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_ONE", "Fast Fists - 12% faster attacks")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_TWO", "Fighting Spirit - 35% more energy from kills and assists")
+				: theApp->GetString("ALMANAC_STAR_BONKCHOY_THREE", "Iron Guard - Start with 500 armor. After a flurry, heal 35% of max health and attack 25% faster for 4s.");
 		case SEED_PRIMAL_PEASHOOTER:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_PRIMAL_PEASHOOTER_ONE", "Primal Volley - 12% faster attacks")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_PRIMAL_PEASHOOTER_TWO", "Heavy Impact - +15% control chance and +20% damage to armored or heavy targets")
@@ -1073,6 +1077,13 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
+	case SEED_BONKCHOY:
+		aDescription = mApp->GetString("BONKCHOY_DESCRIPTION",
+			"Bonk Choy punches enemies in front and behind.\n{SHORTLINE}\n"
+			"{KEYWORD}Uppercut {STAT}Finishes weakened unarmored foes. Heavy hits against giants and vehicles.\n"
+			"{KEYWORD}Flurry {STAT}Kills and assists charge a shield-piercing 3x3 flurry triggered by nearby enemies.\n{SHORTLINE}\n"
+			"{FLAVOR}He never skips a day of training. Neither does the punching bag behind him.");
+		break;
 	case SEED_PRIMAL_PEASHOOTER:
 		aDescription = mApp->GetString("PRIMAL_PEASHOOTER_DESCRIPTION",
 			"Primal Peashooters hurl heavy stone peas that knock back and stun zombies.\n{SHORTLINE}\n"

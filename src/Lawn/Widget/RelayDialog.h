@@ -2,6 +2,7 @@
 #define PVZ_RELAY_DIALOG_H
 
 #include "LawnDialog.h"
+#include "RelaySlateUi.h"
 #include "../System/RelayClient.h"
 #include "../System/RelayCloudSaveLayout.h"
 #ifdef PVZ_RELAY_ONLINE
@@ -37,8 +38,34 @@ public:
 
 private:
 	enum Field { Address, Port, Name, Password, FieldCount };
+	struct FormLayout
+	{
+		RelaySlateUi::Box statusPill;
+		RelaySlateUi::Box nameLabel, nameInput;
+		RelaySlateUi::Box passwordLabel, passwordInput;
+		RelaySlateUi::Box portLabel, portInput;
+		RelaySlateUi::Box capacityLabel;
+		RelaySlateUi::ArrowSwitcherLayout capacitySwitcher;
+		RelaySlateUi::Box difficultyLabel;
+		RelaySlateUi::ArrowSwitcherLayout difficultySwitcher;
+		RelaySlateUi::Box lockNotice;
+		RelaySlateUi::Box spectateLabel;
+		RelaySlateUi::Box spectateCheckVisual;
+		RelaySlateUi::Box spectateCheckHit;
+		RelaySlateUi::Box spectateHint;
+		RelaySlateUi::Box cloudPanel;
+		RelaySlateUi::Box cloudCheckVisual;
+		RelaySlateUi::Box cloudCheckHit;
+		RelaySlateUi::Box cloudHint;
+		std::array<RelaySlateUi::Box, 3> cloudSlotCards;
+		RelaySlateUi::Box cloudBindButton;
+		int statusY = 0;
+		int totalHeight = 0;
+	};
+	bool IsConfigMode() const;
+	FormLayout ComputeFormLayout(int contentLeft, int contentTop, int contentWidth) const;
+	void RecalcDialogSize();
 	void Submit();
-	void SetChoiceLabels();
 	bool HasVisiblePort() const;
 	bool UsesPlaintextRoomConnection() const;
 	bool HasPlaintextRoomPassword() const;
@@ -48,15 +75,16 @@ private:
 	Mode mMode;
 	bool mWatch;
 	std::array<std::unique_ptr<LawnEditWidget>, FieldCount> mFields;
-	std::unique_ptr<LawnStoneButton> mCapacityButton;
-	std::unique_ptr<LawnStoneButton> mDifficultyButton;
 	std::string mRoomId;
 	std::string mRoomName;
+	std::string mRoomHost;
 	std::string mAddress;
+	int mRoomOccupied = 0;
+	int mRoomCapacity = 0;
+	int mRoomDifficulty = 1;
 #ifdef PVZ_RELAY_ONLINE
 	bool ShowCloudSaveControls() const;
-	RelayCloudSaveLayout::Box CloudToggleRect();
-	RelayCloudSaveLayout::Box CloudSlotRect(int theIndex);
+	bool HasCloudSaveBound() const;
 	void OpenCloudKeyDialog();
 	void RefreshCloudSlots();
 	const RelayCloudSave::SlotInfo* FindCloudSlot(int theSlotIndex) const;
@@ -71,6 +99,8 @@ private:
 	int mPort = 27015;
 	int mCapacity = 4;
 	int mDifficulty = 1;
+	bool mAllowSpectate = true;
+	bool mCloudResumeLocked = false;
 	bool mCrossNetwork = false;
 	bool mRegisteringRoom = false;
 	bool mWaitingPermission = false;

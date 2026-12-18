@@ -9,7 +9,7 @@ namespace ExtensionAudio
 {
 // Wire codes are stable across installations, even with no local expansion.
 // Allocate contiguous variants per action, below the co-op loop mask (248).
-enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, Count };
+enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, BonkPunch, BonkUppercut, BonkFlurry, Count };
 struct Action
 {
 	uint8_t firstCode;
@@ -19,6 +19,8 @@ struct Action
 	uint8_t maxVoices;
 	double gain;
 	FoleyType fallback;
+	double pitch = 1.0;
+	double jitter = 0.0;
 };
 inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
 	{160, 3, "ext_plants/bloomerang/sounds/throw_", 90, 3, 0.55, FOLEY_THROW},
@@ -26,6 +28,9 @@ inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
 	{165, 1, "ext_plants/iceberg/sounds/freeze", 150, 2, 0.65, FOLEY_FROZEN},
 	{166, 3, "ext_plants/primalpeashooter/sounds/shoot_", 90, 3, 0.55, FOLEY_THROW},
 	{169, 5, "ext_plants/primalpeashooter/sounds/hit_", 60, 3, 0.45, FOLEY_SPLAT},
+	{174, 1, "ext_plants/bonkchoy/sounds/punch", 65, 3, 0.53, FOLEY_THUMP, 1.05, 0.084},
+	{175, 1, "ext_plants/bonkchoy/sounds/punch", 90, 2, 0.67, FOLEY_THUMP, 0.74},
+	{176, 1, "ext_plants/bonkchoy/sounds/ult_hit", 75, 3, 0.41, FOLEY_THUMP, 1.05, 0.10},
 }};
 static_assert([] {
 	unsigned next = 160;

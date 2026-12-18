@@ -105,7 +105,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 34;
+constexpr int RelayRoomHandshakeVersion = 35;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -455,14 +455,14 @@ std::optional<std::string> DecodeRelayText(std::string_view encoded, unsigned ma
 
 std::string EncodeRoomSettings(const RelayClient::RoomSettings& settings)
 {
-	return std::format("{} {} {} {} {}", settings.capacity, settings.difficulty, settings.port,
-		EncodeRelayText(settings.name), EncodeRelayText(settings.password));
+	return std::format("{} {} {} {} {} {}", settings.capacity, settings.difficulty, settings.port,
+		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password));
 }
 
 std::string EncodeOnlineRoomSettings(const RelayClient::RoomSettings& settings)
 {
-	return std::format("{} {} {} {}", settings.capacity, settings.difficulty,
-		EncodeRelayText(settings.name), EncodeRelayText(settings.password));
+	return std::format("{} {} {} {} {}", settings.capacity, settings.difficulty,
+		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password));
 }
 
 #ifdef _WIN32
@@ -584,13 +584,17 @@ struct RelayDiscovery
 			int version, locked;
 			if (!(input >> command >> version >> room.id >> room.port >> room.capacity >> room.occupied >>
 				room.difficulty >> locked >> name >> host) || command != "PVZ_RELAY_ROOM" || version != 4 ||
-				!IsRelayToken(room.id) || room.port < 1 || room.port > 65535 || room.capacity < 2 || room.capacity > 4 ||
+				!IsRelayToken(room.id) || room.port < 1 || room.port > 65535 || room.capacity < 1 || room.capacity > 4 ||
 				room.occupied < 1 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 				(locked != 0 && locked != 1))
 				continue;
-			std::string started;
+			std::string started, allowSpectate;
 			if (input >> started)
+			{
 				room.started = started == "1";
+				if (input >> allowSpectate)
+					room.allowSpectate = allowSpectate != "0";
+			}
 			const auto nameText = DecodeRelayText(name, 192);
 			const auto hostText = DecodeRelayText(host, 192);
 			char address[INET_ADDRSTRLEN];
@@ -1774,7 +1778,8 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, SuperGloveCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
-				const int count = ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(NUM_SEEDS_IN_CHOOSER) :
+				const int count = ExtensionPlants::Available(SEED_BONKCHOY) ? int(NUM_SEEDS_IN_CHOOSER) :
+					ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(SEED_BONKCHOY) :
 					ExtensionPlants::Available(SEED_PRIMAL_SUNFLOWER) ? int(SEED_PRIMAL_PEASHOOTER) : int(SEED_PRIMAL_SUNFLOWER);
 				std::string table(count, 0);
 				for (int i = 0; i < count; ++i)
@@ -2998,7 +3003,7 @@ struct RelayClient::State
 				return true;
 			}
 			if (!joined || code == "KICKED" || code == "CLOSED" || code == "EXTENSIONS" ||
-				code == "VERSION" || code == "VERSION_OUTDATED")
+				code == "VERSION" || code == "VERSION_OUTDATED" || code == "SPECTATE_DISABLED")
 			{
 				roomErrors.clear();
 				roomClosed = true;
@@ -3507,7 +3512,7 @@ struct RelayClient::State
 				update.self >> update.host >> update.swapFrom >> update.swapTo >> name >> update.id >> password >> update.result) ||
 				std::string_view("WLCPFX").find(update.phase) == std::string_view::npos ||
 				std::string_view("RVDA").find(update.result) == std::string_view::npos || update.id != expectedRoom ||
-				update.capacity < 2 || update.capacity > 4 || update.difficulty < 0 || update.difficulty > RelayMaxDifficulty ||
+				update.capacity < 1 || update.capacity > 4 || update.difficulty < 0 || update.difficulty > RelayMaxDifficulty ||
 				(IsOnlineRoom() ? update.port != 0 : update.port < 1 || update.port > 65535) ||
 				(locked != 0 && locked != 1) ||
 				(observerUpdate ? update.self != 0 : update.self < 1 || update.self > update.capacity) ||
@@ -3565,6 +3570,7 @@ struct RelayClient::State
 				return false;
 			update.locked = locked != 0;
 			update.crossNetwork = room.crossNetwork;
+			update.allowSpectate = room.allowSpectate;
 			update.serverAddress = room.serverAddress;
 			update.name = *nameText;
 			update.password = *passwordText;
@@ -3648,6 +3654,14 @@ struct RelayClient::State
 				roomClosed = true;
 				Disconnect(now);
 			}
+			return true;
+		}
+		if (line.starts_with("ALLOW_SPECTATE "))
+		{
+			const auto flag = line.substr(15);
+			if (flag != "0" && flag != "1")
+				return false;
+			room.allowSpectate = flag == "1";
 			return true;
 		}
 		if (line.starts_with("ENEMY_HEX_") || line.starts_with("ACTIVE_ENEMY_HEXES "))
@@ -4896,18 +4910,24 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 			{
 				std::istringstream fields(std::move(line));
 				RoomListing room;
-				std::string name, host, extra;
+				std::string name, host, startedToken, spectateToken, extra;
 				int locked = 0;
 				if (!(fields >> room.id >> room.capacity >> room.occupied >> room.difficulty >> locked >> name >> host) ||
-					!IsRelayToken(room.id) || room.capacity < 2 || room.capacity > 4 ||
+					!IsRelayToken(room.id) || room.capacity < 1 || room.capacity > 4 ||
 					room.occupied < 0 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 					(locked != 0 && locked != 1))
 					continue;
-				if (fields >> extra)
+				if (fields >> startedToken)
 				{
-					if (extra != "1" || (fields >> extra))
+					if (startedToken != "0" && startedToken != "1")
 						continue;
-					room.started = true;
+					room.started = startedToken == "1";
+					if (fields >> spectateToken)
+					{
+						if ((spectateToken != "0" && spectateToken != "1") || (fields >> extra))
+							continue;
+						room.allowSpectate = spectateToken == "1";
+					}
 				}
 				auto decodedName = DecodeRelayText(name, 192);
 				auto decodedHost = DecodeRelayText(host, 192);
@@ -4945,11 +4965,14 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 	auto server = RelayOnline::Selected();
 	if (server.address.empty() || !IsRelayToken(identity) || avatar < 0 || avatar > 4 ||
 		playerName.empty() || playerName.size() > 192 || settings.name.size() > 192 || settings.password.size() > 128 ||
-		settings.capacity < 2 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > RelayMaxDifficulty)
+		settings.capacity < 1 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > RelayMaxDifficulty)
 		return nullptr;
-	auto state = State::OpenOnline(std::move(server), "-", cloud);
-	state->roomHello = std::format("CREATE {} {} {} {}\n", EncodeOnlineRoomSettings(settings), identity, avatar,
-		EncodeRelayText(playerName));
+	auto cloudOptions = cloud;
+	cloudOptions.allowSpectate = settings.allowSpectate;
+	auto state = State::OpenOnline(std::move(server), "-", std::move(cloudOptions));
+	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
+		EncodeRelayText(settings.name), EncodeRelayText(settings.password), identity, avatar,
+		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0);
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
 	(void)settings; (void)identity; (void)avatar; (void)playerName; (void)cloud;

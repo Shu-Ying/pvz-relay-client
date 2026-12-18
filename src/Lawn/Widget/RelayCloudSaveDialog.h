@@ -74,8 +74,9 @@ public:
 private:
 	void StartAuthRefresh();
 	void OpenKeyDialog();
+	void RecalcDialogSize();
+	int FindFirstEmptySlot() const;
 	void SubmitResume(std::string_view theSaveCode, bool theWriteToOwnSlot, std::uint8_t theSlotIndex);
-	void SelectDefaultTargetSlot();
 	const RelayCloudSave::SlotInfo* FindSlot(int theSlotIndex) const;
 	RelayCloudSaveLayout::ResumeDialogLayout ComputeLayout();
 
@@ -86,7 +87,7 @@ private:
 	std::string mStatus;
 	bool mStatusIsError = false;
 	bool mSaveFutureProgress = false;
-	int mSelectedTargetSlot = 1;
+	bool mAllowSpectate = true;
 	bool mRegisteringRoom = false;
 };
 
