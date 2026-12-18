@@ -34,6 +34,7 @@
 
 class Plant;
 class Zombie;
+class GridItem;
 
 enum class ReflectedProjectileKind : int32_t
 {
@@ -97,7 +98,13 @@ public:
 	ZombieID                mTargetZombieID;
 	PlantID                 mBasketballPlantTarget = PLANTID_NULL;
 	static constexpr int    BasketballFlightTicks = 120;
-	int32_t                 mLastPortalX;
+	int32_t                 mLastPortalX = -1;
+	uint8_t                 mPortalTeleports = 0;
+	int32_t                 mPortalCooldown = 0;
+	int32_t                 mPortalExitX = -1;
+	int32_t                 mOriginRow = -1;
+	static constexpr int    MaxPortalTeleports = 4;
+	bool                    TryPortalTeleport(GridItem* thePortal, GridItem* theDestinationPortal);
 	bool                    mIsBigPea;
 	bool                    mSpikedRock = false;
 	void                    RockImpact(Zombie& primary, int damage, bool allowControl = true);

@@ -3,6 +3,10 @@
 
 #include "LawnDialog.h"
 #include "../System/RelayClient.h"
+#include "../System/RelayCloudSaveLayout.h"
+#ifdef PVZ_RELAY_ONLINE
+#include "../System/RelayOnline.h"
+#endif
 #include "widget/EditListener.h"
 #include <array>
 #include <string_view>
@@ -25,6 +29,7 @@ public:
 	void Draw(Graphics* g) override;
 	void Update() override;
 	void ButtonDepress(int theId) override;
+	void MouseDown(int x, int y, int theClickCount) override;
 	void KeyDown(KeyCode theKey) override;
 	void EditWidgetText(int theId, const std::string& theText) override;
 	bool IsRegisteringRoom() const { return mRegisteringRoom; }
@@ -49,7 +54,18 @@ private:
 	std::string mRoomName;
 	std::string mAddress;
 #ifdef PVZ_RELAY_ONLINE
+	bool ShowCloudSaveControls() const;
+	RelayCloudSaveLayout::Box CloudToggleRect();
+	RelayCloudSaveLayout::Box CloudSlotRect(int theIndex);
+	void OpenCloudKeyDialog();
+	void RefreshCloudSlots();
+	const RelayCloudSave::SlotInfo* FindCloudSlot(int theSlotIndex) const;
 	std::string mOnlineWebSocketBase;
+	bool mOnlineCloudSaveAvailable = false;
+	bool mEnableCloudSave = false;
+	int mSelectedCloudSlot = 1;
+	std::unique_ptr<RelayOnline::CloudAuthQuery> mCloudAuthQuery;
+	std::optional<RelayCloudSave::AuthResult> mCloudAuthResult;
 #endif
 	std::string mStatus;
 	int mPort = 27015;

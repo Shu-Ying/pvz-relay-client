@@ -14899,7 +14899,17 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 	};
 	constexpr int aRowHeight = 35;
 	constexpr int aPanelWidth = 656;
-	const int aPanelHeight = 144 + aRowHeight * static_cast<int>(aRoom.resultRows.size());
+	const bool aVictory = aRoom.finish == RelayClient::FinishKind::Victory;
+	std::string aCloudNotice;
+	if (!aRoom.serverAddress.empty())
+	{
+		if (aVictory && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::ClearedOnVictory)
+			aCloudNotice = app.GetString("RELAY_CLOUD_CLEARED_VICTORY", "Run cleared! Cloud save slot has been automatically released.");
+		else if (!aVictory && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::WipedOnDefeat)
+			aCloudNotice = app.GetString("RELAY_CLOUD_WIPED_DEFEAT", "Cloud save was wiped on defeat and the slot has been released.");
+	}
+	const int aCloudExtra = aCloudNotice.empty() ? 0 : 24;
+	const int aPanelHeight = 144 + aCloudExtra + aRowHeight * static_cast<int>(aRoom.resultRows.size());
 	const int aLeft = (BOARD_WIDTH - aPanelWidth) / 2;
 	const int aTop = (BOARD_HEIGHT - aPanelHeight) / 2;
 	const int aMiddle = BOARD_WIDTH / 2;
@@ -14911,7 +14921,6 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 		PvzpDrawString(g, theText, theX, theY, theFont, aTint(theColor), DS_ALIGN_CENTER);
 	};
 	aDraw(app.GetString("RELAY_RESULT_TITLE", "Match Results"), aMiddle, aTop + 31, FONT_DWARVENTODCRAFT18YELLOW, aGold);
-	const bool aVictory = aRoom.finish == RelayClient::FinishKind::Victory;
 	auto aResult = aVictory ? app.GetString("RELAY_RESULT_VICTORY", "Victory") : app.GetString("RELAY_RESULT_DEFEAT", "Defeat");
 	if (!aVictory && aRoom.defeatScene.kind != ZOMBIE_INVALID)
 	{
@@ -14940,6 +14949,12 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 		aDraw(std::to_string(aRow.sun), aLeft + 422, aRowY + 23, FONT_BRIANNETOD12, Color::White);
 		aDraw(std::to_string(aRow.cards), aLeft + 566, aRowY + 23, FONT_BRIANNETOD12, Color::White);
 		aRowY += aRowHeight;
+	}
+	if (!aCloudNotice.empty())
+	{
+		aDraw(aCloudNotice, aMiddle, aRowY + 22, FONT_BRIANNETOD12,
+			aVictory ? Color(175, 222, 119) : Color(255, 167, 140));
+		aRowY += aCloudExtra;
 	}
 	const auto aSeconds = (aRemaining + 999) / 1000;
 	const auto aCountdown = std::vformat(app.GetString("RELAY_RESULT_AUTO_RETURN", "Returning to the room in {}s"),
@@ -16563,7 +16578,12 @@ void Board::Draw(Graphics* g)
 			mApp->GetString("HEX_TEST_TOUCH", "Test"));
 	}
 	if (mApp->mRelay)
+	{
 		DrawRelaySpectatorControls(g);
+		Graphics cloudHud(*g);
+		cloudHud.Translate(-mX, -mY);
+		mApp->DrawCloudSaveOverlay(&cloudHud, false, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	}
 	if (HasBattleAugmentButton())
 		DrawRelayAugments(g, mRelayAugmentPage, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	if (mApp->mGameScene == SCENE_PLAYING)

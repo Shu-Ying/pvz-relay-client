@@ -88,7 +88,7 @@ public:
 	{
 		if (theCharge < 100)
 			return false;
-		theCharge = std::min(theCharge - 100, 99);
+		theCharge = 0;
 		return true;
 	}
 

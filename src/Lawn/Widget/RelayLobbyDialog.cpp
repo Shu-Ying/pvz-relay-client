@@ -4,15 +4,19 @@
 #include "RelayDialog.h"
 #ifdef PVZ_RELAY_ONLINE
 #include "RelayServerDialog.h"
+#include "RelayCloudSaveDialog.h"
+#include "../System/RelayCloudSaveLayout.h"
 #include "../System/RelayOnlinePermission.h"
 #endif
 #include "../Plant.h"
 #include "../Zombie.h"
+#include "../System/ExtensionPlants.h"
 #include "../System/PlayerInfo.h"
 #include "../System/ReanimationLawn.h"
 #include "../System/BattleHud.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
+#include "../../PvzpLib/PvzpStringFile.h"
 #include "graphics/Font.h"
 #include "graphics/Graphics.h"
 #include "widget/WidgetManager.h"
@@ -53,6 +57,7 @@ constexpr int ServerButtonId = 1150;
 constexpr int InviteButtonId = 1151;
 constexpr int CopyInviteButtonId = 1152;
 constexpr int BrowseModeButtonId = 1153;
+constexpr int CloudResumeButtonId = 1154;
 #endif
 
 void DrawRoomPanel(Graphics* g, const Rect& theRect, const Color& theBackground)
@@ -141,6 +146,55 @@ void DrawClippedLine(Graphics* g, std::string_view theText, _Font* theFont, cons
 	aText.SetColor(theColor);
 	aText.DrawString(theText, theX, theBaseline);
 }
+
+const RelayCloudSave::SeatSummary* FindSeatPreview(const RelayCloudSave::RoomState& state, int seatId)
+{
+	for (const auto& s : state.seatPreviews)
+		if (s.seatId == seatId)
+			return &s;
+	return nullptr;
+}
+
+bool IsValidResumedSeat(const RelayClient::RoomInfo& room, int seatId)
+{
+	if (!room.cloudRoomState.isResumedRoom)
+		return true;
+	return FindSeatPreview(room.cloudRoomState, seatId) != nullptr;
+}
+
+std::string FormatSeatCoreHexes(LawnApp& app, const std::vector<std::pair<int, std::string>>& hexes)
+{
+	if (hexes.empty())
+		return {};
+	const auto defs = GetRelayPerkDefinitions();
+	std::string out;
+	int shown = 0;
+	for (const auto& [quality, id] : hexes)
+	{
+		(void)quality;
+		if (shown >= 2)
+			break;
+		const auto it = std::ranges::find(defs, id, &RelayPerkDefinition::id);
+		const std::string name = it != defs.end() ? app.GetString(it->nameKey, it->name) : id;
+		if (!out.empty())
+			out += "/";
+		out += name;
+		++shown;
+	}
+	return out;
+}
+
+std::string ExtensionSlotDisplayName(LawnApp& app, int slot)
+{
+	if (slot >= 0 && static_cast<size_t>(slot) < std::size(ExtensionPlants::WireSeeds))
+	{
+		const SeedType seed = ExtensionPlants::WireSeeds[slot];
+		const std::string translated(PvzpStringTranslate(Plant::GetNameString(seed)));
+		if (!translated.empty())
+			return translated;
+	}
+	return std::vformat(app.GetString("RELAY_CLOUD_UNKNOWN_EXT_SLOT", "Slot #{}"), std::make_format_args(slot));
+}
 #endif
 }
 
@@ -173,9 +227,11 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	mServerButton = MakeButton(ServerButtonId, this, mApp->GetString("RELAY_ONLINE_SERVERS", "Servers"));
 	mInviteButton = MakeButton(InviteButtonId, this, mApp->GetString("RELAY_ONLINE_JOIN_INVITE", "Join by Invitation"));
 	mCopyInviteButton = MakeButton(CopyInviteButtonId, this, mApp->GetString("RELAY_ONLINE_COPY_INVITE", "Copy Invitation"));
+	mCloudResumeButton = MakeButton(CloudResumeButtonId, this, mApp->GetString("RELAY_CLOUD_FROM_SAVE_BTN", "Cloud Save"));
 #ifdef _WIN32
 	mBrowseModeButton = MakeButton(BrowseModeButtonId, this, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"));
 #endif
+	RelayOnline::EnsureCloudSettingsLoaded();
 	mOnlineServer = RelayOnline::Selected();
 	mPreferredOfficial = mOnlineServer.id;
 	RelayOnline::RefreshDirectory();
@@ -244,7 +300,7 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 		AddWidget(aButton);
 #endif
 #ifdef PVZ_RELAY_ONLINE
-	for (auto* aButton : {mServerButton.get(), mInviteButton.get(), mCopyInviteButton.get(), mBrowseModeButton.get()})
+	for (auto* aButton : {mServerButton.get(), mInviteButton.get(), mCopyInviteButton.get(), mBrowseModeButton.get(), mCloudResumeButton.get()})
 		if (aButton)
 			AddWidget(aButton);
 #endif
@@ -253,7 +309,7 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 {
 #ifdef PVZ_RELAY_ONLINE
-	for (auto* aButton : {mServerButton.get(), mInviteButton.get(), mCopyInviteButton.get(), mBrowseModeButton.get()})
+	for (auto* aButton : {mServerButton.get(), mInviteButton.get(), mCopyInviteButton.get(), mBrowseModeButton.get(), mCloudResumeButton.get()})
 		if (aButton)
 			RemoveWidget(aButton);
 #endif
@@ -393,7 +449,26 @@ Rect RelayLobbyDialog::LobbyServerPillRect()
 {
 	const Rect pub = LobbyPublicTabRect();
 	const int rightEdge = GetLeft() + GetWidth() - 18;
+#ifdef PVZ_RELAY_ONLINE
+	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 24, rightEdge,
+		mBrowseOnline && mOnlineCloudSaveEnabled);
+	return Rect(pills.serverPill.x, pills.serverPill.y, pills.serverPill.w, pills.serverPill.h);
+#else
 	return Rect(pub.mX, pub.mY + 24, rightEdge - pub.mX, 20);
+#endif
+}
+
+Rect RelayLobbyDialog::LobbyCloudSavePillRect()
+{
+#ifdef PVZ_RELAY_ONLINE
+	const Rect pub = LobbyPublicTabRect();
+	const int rightEdge = GetLeft() + GetWidth() - 18;
+	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 24, rightEdge,
+		mBrowseOnline && mOnlineCloudSaveEnabled);
+	return Rect(pills.cloudPill.x, pills.cloudPill.y, pills.cloudPill.w, pills.cloudPill.h);
+#else
+	return Rect(0, 0, 0, 0);
+#endif
 }
 
 Rect RelayLobbyDialog::LobbyRefreshPillRect()
@@ -474,6 +549,11 @@ void RelayLobbyDialog::Draw(Graphics* g)
 	{
 		DrawRooms(g, aPanel);
 	}
+	{
+		Graphics toastG(*g);
+		toastG.Translate(-mX, -mY);
+		mApp->ProfileSync().DrawToast(*mApp, &toastG);
+	}
 #else
 	const Rect aRoom(GetLeft() + 10, GetTop(), GetWidth() - 20, RoomPanelHeight);
 	DrawRoomPanel(g, aRoom, Color(73, 48, 32));
@@ -538,6 +618,12 @@ void RelayLobbyDialog::Update()
 			mJoiningHost = false;
 			mApp->mRelay.reset();
 			auto* aForm = dynamic_cast<RelayDialog*>(mApp->GetDialog(DIALOG_RELAY));
+#ifdef PVZ_RELAY_ONLINE
+			auto* aResumeForm = dynamic_cast<RelayCloudResumeDialog*>(mApp->GetDialog(DIALOG_RELAY));
+			if (aResumeForm && aResumeForm->IsRegisteringRoom())
+				aResumeForm->RegistrationFailed(mApp->mRelayLobbyNotice);
+			else
+#endif
 			if (aForm && aForm->IsRegisteringRoom())
 				aForm->RegistrationFailed(mApp->mRelayLobbyNotice);
 			else
@@ -554,6 +640,10 @@ void RelayLobbyDialog::Update()
 			{
 				if (auto* aForm = dynamic_cast<RelayDialog*>(mApp->GetDialog(DIALOG_RELAY)); aForm && aForm->IsRegisteringRoom())
 					mApp->KillDialog(DIALOG_RELAY);
+#ifdef PVZ_RELAY_ONLINE
+				if (auto* aResumeForm = dynamic_cast<RelayCloudResumeDialog*>(mApp->GetDialog(DIALOG_RELAY)); aResumeForm && aResumeForm->IsRegisteringRoom())
+					mApp->KillDialog(DIALOG_RELAY);
+#endif
 				mJoiningHost = false;
 				const auto* aMember = SeatMember(*aRoom, mInspectedSeat);
 				if (!aMember || aMember->id != mInspectedMember)
@@ -570,6 +660,27 @@ void RelayLobbyDialog::Update()
 
 	const auto aTime = SDL_GetTicks();
 #ifdef PVZ_RELAY_ONLINE
+	if (mCloudAuthQuery)
+	{
+		RelayCloudSave::AuthResult auth;
+		if (mCloudAuthQuery->Poll(auth))
+		{
+			mCloudAuthQuery.reset();
+			if (auth.valid)
+			{
+				mCloudAuthError.clear();
+				RelayOnline::SetCachedCloudAuth(auth);
+			}
+			else
+			{
+				RelayOnline::ClearCachedCloudAuth();
+				mCloudAuthError = auth.error.empty() ? "CLOUD_SAVE_INVALID_KEY" : auth.error;
+				if (mCloudAuthError == "CLOUD_SAVE_INVALID_KEY" || mCloudAuthError == "CLOUD_SAVE_FORBIDDEN")
+					mApp->mRelayLobbyNotice = RelayRoomError(*mApp, mCloudAuthError);
+			}
+			MarkDirty();
+		}
+	}
 	if (mBrowseOnline && !mApp->mRelay)
 	{
 		UpdateOnlineDiscovery(aTime);
@@ -785,6 +896,19 @@ void RelayLobbyDialog::UpdateOnlineDiscovery(std::uint64_t theTime)
 		mNextOnlineHealthCheck = theTime + 5000;
 		mLastDiscovery = 0;
 		mOnlineProtocol = health.error.empty() ? health.protocolVersion : 0;
+		const bool wasCloudEnabled = mOnlineCloudSaveEnabled;
+		const bool wasProfileSyncEnabled = mOnlineProfileSyncEnabled;
+		mOnlineCloudSaveEnabled = health.error.empty() && health.cloudSaveEnabled;
+		mOnlineProfileSyncEnabled = health.error.empty() && health.profileSyncEnabled;
+		if (mOnlineCloudSaveEnabled && !wasCloudEnabled && RelayOnline::HasCloudSaveKey())
+			RefreshCloudSaveStatus();
+		if (mOnlineProfileSyncEnabled && !wasProfileSyncEnabled && RelayOnline::HasCloudSaveKey())
+			mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AutoLobby, &mOnlineServer);
+		if (!mOnlineCloudSaveEnabled)
+		{
+			mCloudAuthQuery.reset();
+			mCloudAuthError.clear();
+		}
 		if (health.error.empty() && mApp->mRelayLobbyNotice == RelayServerError(*mApp, "SERVER_RETIRED"))
 			mApp->mRelayLobbyNotice.clear();
 		if (mOnlineServer.IsOfficial())
@@ -905,7 +1029,53 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 	if (mBrowseModeButton)
 		LabelButton(*mBrowseModeButton, theOnline ? mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms")
 			: mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"));
+	if (theOnline && mOnlineCloudSaveEnabled && RelayOnline::HasCloudSaveKey())
+		RefreshCloudSaveStatus();
+	if (theOnline && mOnlineProfileSyncEnabled && RelayOnline::HasCloudSaveKey())
+		mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AutoLobby, &mOnlineServer);
 	UpdateRoomControls();
+}
+
+void RelayLobbyDialog::RefreshCloudSaveStatus()
+{
+	if (!mBrowseOnline || !mOnlineCloudSaveEnabled || mOnlineServer.address.empty() || !RelayOnline::HasCloudSaveKey())
+	{
+		mCloudAuthQuery.reset();
+		return;
+	}
+	mCloudAuthQuery = std::make_unique<RelayOnline::CloudAuthQuery>(mOnlineServer, RelayOnline::CloudSaveKey());
+}
+
+void RelayLobbyDialog::OpenCloudKeyDialog()
+{
+	const bool profileSyncOn = mBrowseOnline && mOnlineProfileSyncEnabled;
+	auto* aDialog = new RelayCloudKeyDialog(mApp, [this]() {
+		mCloudAuthError.clear();
+		if (RelayOnline::HasCloudSaveKey())
+		{
+			if (!RelayOnline::CachedCloudAuth())
+				RefreshCloudSaveStatus();
+			if (mBrowseOnline && mOnlineProfileSyncEnabled)
+				mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AfterBind, &mOnlineServer);
+		}
+		MarkDirty();
+	}, profileSyncOn);
+	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	mApp->AddDialog(DIALOG_RELAY_CLOUD_SAVE, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+}
+
+void RelayLobbyDialog::OpenCloudResumeDialog()
+{
+	if (mApp->mRelay || !mBrowseOnline || !mOnlineCloudSaveEnabled ||
+		mOnlineServer.address.empty() || IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked())
+		return;
+	mRoomStatus.clear();
+	mApp->mRelayLobbyNotice.clear();
+	auto* aDialog = new RelayCloudResumeDialog(mApp);
+	mApp->CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	mApp->AddDialog(DIALOG_RELAY, aDialog);
+	mWidgetManager->SetFocus(aDialog);
 }
 
 bool RelayLobbyDialog::IsOnlineProtocolIncompatible() const
@@ -965,6 +1135,30 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		? mApp->GetString("RELAY_ONLINE_SERVERS", "Servers")
 		: std::vformat(mApp->GetString("RELAY_ONLINE_ACTIVE_SERVER", "Server {}"), std::make_format_args(aServerName));
 	DrawMiniPillButton(g, aServerPill, aServerLabel, false, aServerPill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+	const Rect aCloudPill = LobbyCloudSavePillRect();
+	if (aCloudPill.mWidth > 0)
+	{
+		std::string aCloudLabel;
+		bool aCloudActive = false;
+		if (!RelayOnline::HasCloudSaveKey())
+		{
+			aCloudLabel = mApp->GetString("RELAY_CLOUD_STATUS_UNBOUND", "Cloud Save: Off");
+		}
+		else if (!mCloudAuthError.empty())
+		{
+			aCloudLabel = mApp->GetString("RELAY_CLOUD_STATUS_INVALID", "Cloud Save: Invalid Key");
+		}
+		else
+		{
+			const auto& cached = RelayOnline::CachedCloudAuth();
+			const int used = cached && cached->valid ? static_cast<int>(cached->slots.size()) : 0;
+			const int maxSlots = cached && cached->valid && cached->maxSlots > 0 ? cached->maxSlots : 3;
+			aCloudLabel = std::vformat(mApp->GetString("RELAY_CLOUD_STATUS_BOUND", "Cloud Save: On ({}/{})"),
+				std::make_format_args(used, maxSlots));
+			aCloudActive = true;
+		}
+		DrawMiniPillButton(g, aCloudPill, aCloudLabel, aCloudActive, aCloudPill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+	}
 #endif
 
 	// 2. Middle recessed dark room list container.
@@ -1131,6 +1325,33 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		aPills.push_back(std::format("{} {}", aPort, theRoom.port));
 	int aPillX = aLeft;
 	const int aPillMaxX = aLeft + aHeaderWidth;
+#ifdef PVZ_RELAY_ONLINE
+	if (theRoom.cloudRoomState.isResumedRoom)
+	{
+		const RelayCloudSaveLayout::Box panelBox{thePanel.mX, thePanel.mY, thePanel.mWidth, thePanel.mHeight};
+		const auto bar = RelayCloudSaveLayout::ComputeWaitingRoomCloudBar(panelBox, !theRoom.cloudRoomState.missingExtensions.empty());
+		const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
+		const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+		BattleHud::DrawBeveledRect(g, bar.banner.x, bar.banner.y, bar.banner.w, bar.banner.h, 1, Color(34, 48, 28, 225));
+		BattleHud::DrawBeveledOutline(g, bar.banner.x, bar.banner.y, bar.banner.w, bar.banner.h, 1, BattleHud::COLOR_BOSS_TICK);
+		const std::string aCode = !theRoom.cloudRoomState.resumeSaveCode.empty()
+			? theRoom.cloudRoomState.resumeSaveCode : theRoom.cloudSaveCode;
+		const std::string aBannerText = std::vformat(
+			mApp->GetString("RELAY_CLOUD_RESUMED_BANNER", "Cloud Resume · {} · Stage {}/{} · Mowers {}/{} · Code: {}"),
+			std::make_format_args(aDifficulty, theRoom.cloudRoomState.resumeStageIndex,
+				theRoom.cloudRoomState.resumeTotalStages, theRoom.cloudRoomState.resumeMowersRemaining,
+				theRoom.cloudRoomState.resumeMowersTotal, aCode));
+		DrawClippedLine(g, aBannerText, FONT_BRIANNETOD12, Parchment, bar.banner.x + 6, bar.banner.y + 14,
+			std::max(40, bar.copyCodePill.x - bar.banner.x - 10));
+		const bool copied = SDL_GetTicks() < mCopySaveCodeFeedbackUntil;
+		const std::string copyLabel = copied
+			? mApp->GetString("RELAY_CLOUD_COPIED", "Copied")
+			: mApp->GetString("RELAY_CLOUD_COPY_CODE", "Copy Code");
+		DrawMiniPillButton(g, Rect(bar.copyCodePill.x, bar.copyCodePill.y, bar.copyCodePill.w, bar.copyCodePill.h),
+			copyLabel, copied, bar.copyCodePill.Contains(mx, my), !aCode.empty());
+	}
+	else
+#endif
 	for (const auto& aPill : aPills)
 	{
 		const int aPillW = FONT_BRIANNETOD12->StringWidth(aPill) + 12;
@@ -1218,6 +1439,32 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	else
 		aPrompt = mApp->GetString("RELAY_ROOM_READY_HINT", "Ready up when you are ready to play.");
 
+	if (!theRoom.cloudRoomState.missingExtensions.empty())
+	{
+		const int boxY = thePanel.mY + 234 + observerOffset;
+		const int boxW = thePanel.mWidth - 26;
+		BattleHud::DrawBeveledRect(g, aLeft, boxY, boxW, 38, 1, Color(78, 22, 22, 230));
+		BattleHud::DrawBeveledOutline(g, aLeft, boxY, boxW, 38, 1, Color(235, 95, 85, 220));
+		std::string details;
+		for (const auto& miss : theRoom.cloudRoomState.missingExtensions)
+		{
+			if (!details.empty())
+				details += "  |  ";
+			std::string plants;
+			for (int slot : miss.missingSlots)
+			{
+				if (!plants.empty())
+					plants += ", ";
+				plants += ExtensionSlotDisplayName(*mApp, slot);
+			}
+			const std::string pName = miss.isCoopPartner ? (miss.playerName + "(2P)") : miss.playerName;
+			details += std::format("{}: {}", pName, plants);
+		}
+		DrawClippedLine(g, mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extra plants (Start blocked):"),
+			FONT_BRIANNETOD12, Color(255, 190, 180), aLeft + 6, boxY + 14, boxW - 12);
+		DrawClippedLine(g, details, FONT_BRIANNETOD12, Color(255, 225, 215), aLeft + 6, boxY + 31, boxW - 12);
+		return;
+	}
 	if (!aPrompt.empty())
 	{
 		const int aPromptWidth = FONT_BRIANNETOD16->StringWidth(aPrompt);
@@ -1277,6 +1524,31 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 	{
 		PvzpDrawString(g, std::vformat(mApp->GetString("RELAY_ROOM_SEAT", "Seat {}"), std::make_format_args(theSeat)),
 			aTile.mX + 10, aTile.mY + 18, FONT_BRIANNETOD12, Gold, DS_ALIGN_LEFT);
+		if (theRoom.cloudRoomState.isResumedRoom)
+		{
+			const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat);
+			if (!preview)
+			{
+				PvzpDrawString(g, mApp->GetString("RELAY_CLOUD_SEAT_UNAVAILABLE", "Unavailable in this save"),
+					aTile.mX + aTile.mWidth / 2, aTile.mY + 42, FONT_BRIANNETOD12, Color(145, 130, 120), DS_ALIGN_CENTER);
+				return;
+			}
+			std::string origOwner = preview->lastNickname.empty()
+				? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : preview->lastNickname;
+			if (!preview->coopPartnerNickname.empty())
+				origOwner += std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_COOP_TAG", " (+2P {})"),
+					std::make_format_args(preview->coopPartnerNickname));
+			const std::string line1 = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_ORIGINAL", "Original: {}"),
+				std::make_format_args(origOwner));
+			const std::string hexSummary = FormatSeatCoreHexes(*mApp, preview->coreHexes);
+			std::string line2 = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_BUILD", "Lv.{} · {} slots"),
+				std::make_format_args(preview->level, preview->cardSlotLimit));
+			if (!hexSummary.empty())
+				line2 += " · " + hexSummary;
+			DrawClippedLine(g, line1, FONT_BRIANNETOD12, Color(210, 195, 165, 210), aTile.mX + 10, aTile.mY + 38, aTile.mWidth - 20);
+			DrawClippedLine(g, line2, FONT_BRIANNETOD12, Color(180, 170, 145, 200), aTile.mX + 10, aTile.mY + 55, aTile.mWidth - 20);
+			return;
+		}
 		PvzpDrawString(g, mApp->GetString("RELAY_ROOM_CLICK_MOVE", "Click to move here"),
 			aTile.mX + aTile.mWidth / 2, aTile.mY + 42, FONT_BRIANNETOD12, Color(185, 165, 145), DS_ALIGN_CENTER);
 		return;
@@ -1329,6 +1601,19 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 		aName += " / " + aMember->coopPartner->name;
 	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT15, Parchment, aLeft, aTile.mY + 33, aRight - aLeft);
 
+	if (theRoom.cloudRoomState.isResumedRoom)
+	{
+		if (const auto* preview = FindSeatPreview(theRoom.cloudRoomState, theSeat))
+		{
+			const std::string hexSummary = FormatSeatCoreHexes(*mApp, preview->coreHexes);
+			std::string buildLine = std::vformat(mApp->GetString("RELAY_CLOUD_SEAT_BUILD", "Lv.{} · {} slots"),
+				std::make_format_args(preview->level, preview->cardSlotLimit));
+			if (!hexSummary.empty())
+				buildLine += " · " + hexSummary;
+			DrawClippedLine(g, buildLine, FONT_BRIANNETOD12, Moss, aTile.mX + 7, aTile.mY + 56, aRight - (aTile.mX + 7));
+			return;
+		}
+	}
 	if (!aMember || !aMember->seatModifiers)
 		return;
 	const auto& aModifiers = *aMember->seatModifiers;
@@ -1425,20 +1710,43 @@ void RelayLobbyDialog::UpdateRoomControls()
 	}
 	else
 	{
+#ifdef PVZ_RELAY_ONLINE
+		if (mBrowseOnline && mOnlineCloudSaveEnabled)
+		{
+			const int aQuadGap = 6;
+			const int aMaxQuadW = (aWidth - 3 * aQuadGap) / 4;
+			const int aQuadW = aCapW + std::max(0, (aMaxQuadW - aCapW) / aMidW) * aMidW;
+			const int aStep = (aWidth - aQuadW) / 3;
+			mRoomButton->Resize(aLeft, aLobbyActionY, aQuadW, aButtonHeight);
+			mCloudResumeButton->Resize(aLeft + aStep, aLobbyActionY, aQuadW, aButtonHeight);
+			mInviteButton->Resize(aLeft + 2 * aStep, aLobbyActionY, aQuadW, aButtonHeight);
+			mServerButton->Resize(aLeft + aWidth - aQuadW, aLobbyActionY, aQuadW, aButtonHeight);
+			mDirectButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+		}
+		else
+		{
+			mRoomButton->Resize(aLeft, aLobbyActionY, aTripleW, aButtonHeight);
+			mDirectButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+			mInviteButton->Resize(aCenterBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+			mServerButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+			mCloudResumeButton->Resize(0, 0, 0, 0);
+		}
+#else
 		mRoomButton->Resize(aLeft, aLobbyActionY, aTripleW, aButtonHeight);
 		mDirectButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
-#ifdef PVZ_RELAY_ONLINE
-		mInviteButton->Resize(aCenterBtnX, aLobbyActionY, aTripleW, aButtonHeight);
-		mServerButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
 #endif
 	}
 	const int anAvatarY = GetTop() + 8;
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
+	const bool isResumedRoom = isInRoom && aRoom->cloudRoomState.isResumedRoom;
 	const bool onlineBlocked = IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked();
 	const bool canCreate = !mBrowseOnline || (!mOnlineServer.address.empty() && !onlineBlocked);
-	ShowButton(*mRoomButton, (isBrowsing || isHost) && !isViewingProfile && !mAvatarPickerOpen, (isBrowsing && canCreate) || isConnected);
+	ShowButton(*mRoomButton, (isBrowsing || (isHost && !isResumedRoom)) && !isViewingProfile && !mAvatarPickerOpen,
+		(isBrowsing && canCreate) || (isConnected && !isResumedRoom));
+	ShowButton(*mCloudResumeButton, mBrowseOnline && mOnlineCloudSaveEnabled && !isInRoom && !mAvatarPickerOpen,
+		isBrowsing && canCreate);
 	ShowButton(*mDirectButton, !mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
 	ShowButton(*mServerButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
 	ShowButton(*mInviteButton, mBrowseOnline && !isInRoom && !mAvatarPickerOpen, isBrowsing);
@@ -1460,8 +1768,9 @@ void RelayLobbyDialog::UpdateRoomControls()
 		ShowButton(*mRoomRows[i], !isInRoom && !mAvatarPickerOpen && aOffset + i < static_cast<int>(mRooms.size()), isBrowsing);
 	for (int i = 0; i < MaxSeats; ++i)
 	{
+		const bool seatAllowed = !isInRoom || IsValidResumedSeat(*aRoom, i + 1);
 		ShowButton(*mSeatButtons[i], isInRoom && i < aRoom->capacity && !isViewingProfile && !mAvatarPickerOpen &&
-			(!isPartner || aRoom->phase == 'W'), isConnected && !isPartner);
+			(!isPartner || aRoom->phase == 'W'), isConnected && !isPartner && seatAllowed);
 		const bool canInvite = isConnected && !isViewingProfile && !mAvatarPickerOpen && !mConfirmKick &&
 			CanInviteCoop(*aRoom, SeatMember(*aRoom, i + 1));
 		ShowButton(*mCoopAvatarButtons[i], canInvite, canInvite);
@@ -1496,7 +1805,8 @@ void RelayLobbyDialog::UpdateRoomControls()
 		: isHost ? mApp->GetString("RELAY_ROOM_START", "Start Match")
 		: aSelf && aSelf->ready
 		? mApp->GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : mApp->GetString("RELAY_ROOM_READY", "Ready"));
-	const bool canStart = isHost
+	const bool hasMissingExt = isInRoom && !aRoom->cloudRoomState.missingExtensions.empty();
+	const bool canStart = isHost && !hasMissingExt
 		&& std::all_of(aRoom->members.begin(), aRoom->members.end(), [aRoom](const auto& theMember) {
 			return theMember.online && (theMember.seat == aRoom->host || theMember.ready);
 		});
@@ -1657,6 +1967,8 @@ void RelayLobbyDialog::SelectSeat(int theSeat)
 	}
 	else
 	{
+		if (!IsValidResumedSeat(*aRoom, theSeat))
+			return;
 		const auto* aSelf = SeatMember(*aRoom, aRoom->self);
 		if (aSelf && aSelf->ready && aRoom->self != aRoom->host)
 		{
@@ -1810,6 +2122,25 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 		}
 	}
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+#ifdef PVZ_RELAY_ONLINE
+	else if (const auto* aRoom = WaitingRoom(); aRoom && !mShowingProfile && aRoom->cloudRoomState.isResumedRoom)
+	{
+		const RelayCloudSaveLayout::Box panelBox{GetLeft() + 10, GetTop(), GetWidth() - 20,
+			LanPanelHeight + (aRoom->observerSeatsAvailable ? ObserverRowsHeight : 0)};
+		const auto bar = RelayCloudSaveLayout::ComputeWaitingRoomCloudBar(panelBox, !aRoom->cloudRoomState.missingExtensions.empty());
+		if (bar.copyCodePill.Contains(x, y))
+		{
+			const std::string aCode = !aRoom->cloudRoomState.resumeSaveCode.empty()
+				? aRoom->cloudRoomState.resumeSaveCode : aRoom->cloudSaveCode;
+			if (!aCode.empty() && SDL_SetClipboardText(aCode.c_str()))
+			{
+				mCopySaveCodeFeedbackUntil = SDL_GetTicks() + 2000;
+				MarkDirty();
+			}
+			return;
+		}
+	}
+#endif
 	else if (!WaitingRoom() && !mApp->mRelay)
 	{
 		if (LobbyPlayerCardRect().Contains(x, y))
@@ -1839,6 +2170,11 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 		if (LobbyServerPillRect().Contains(x, y))
 		{
 			OpenOnlineDialog(false);
+			return;
+		}
+		if (LobbyCloudSavePillRect().Contains(x, y))
+		{
+			OpenCloudKeyDialog();
 			return;
 		}
 #endif
@@ -1977,6 +2313,10 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 				? mApp->GetString("RELAY_ONLINE_INVITE_COPIED", "Invitation copied.")
 				: mApp->GetString("RELAY_ONLINE_INVITE_COPY_FAILED", "Could not copy the invitation.");
 		}
+		return;
+	case CloudResumeButtonId:
+		if (!mApp->mRelay)
+			OpenCloudResumeDialog();
 		return;
 #endif
 	case ProfileButtonId:

@@ -203,6 +203,8 @@ public:
 		int level;
 	};
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
+	bool TransmutationUsed() const { return mTransmutationUsed; }
+	void SetTransmutationUsed(bool theUsed) { mTransmutationUsed = theUsed; }
 	std::vector<HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp);
 	RelaySlotMachineBonus SlotMachineBonus(int theSlot) const;
 	int MagazineCapacity(int slot, int totalSlots) const;

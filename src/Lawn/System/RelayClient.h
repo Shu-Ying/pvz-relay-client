@@ -5,6 +5,7 @@
 #include "RelayPerks.h"
 #include "EnemyHex.h"
 #include "RelayCoop.h"
+#include "RelayCloudSaveJson.h"
 #include "CoopFramePipeline.h"
 #include "misc/KeyCodes.h"
 #include <array>
@@ -197,6 +198,14 @@ public:
 		FinishKind finish = FinishKind::None;
 		DefeatScene defeatScene;
 		std::vector<ResultRow> resultRows;
+		RelayCloudSave::RoomState cloudRoomState;
+		int cloudSaveSlot = 0;
+		std::string cloudSaveCode;
+		bool cloudRetryAvailable = false;
+		std::string cloudRunId;
+		int cloudRunStageIndex = -1;
+		RelayCloudSave::StatusInfo cloudSaveStatus;
+		std::optional<RelayCloudSave::RestoreBuild> pendingRestoreBuild;
 	};
 	static constexpr int SunGiftCost = 100;
 	static constexpr int PlantGiftFee = 50;
@@ -211,7 +220,7 @@ public:
 	static bool CreateLan(const RoomSettings& theSettings,
 		std::string& theRoomId, std::string& theError);
 	static std::unique_ptr<RelayClient> CreateOnline(const RoomSettings& theSettings, std::string_view theIdentity,
-		int theAvatar, std::string_view theName);
+		int theAvatar, std::string_view theName, const RelayCloudSave::CreateOptions& theCloud = {});
 	static std::unique_ptr<RelayClient> ConnectRoom(std::string_view theAddress, int thePort,
 		std::string_view theRoomId, std::string_view theIdentity, int theAvatar, std::string_view theName,
 		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false, bool theWatch = false);
@@ -276,6 +285,13 @@ public:
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();
 	void NotifyBoardRebuilt();
+	bool SendLoadoutReady(std::string_view theRunId, std::size_t theStageIndex,
+		std::span<const std::int32_t> theSeeds, bool theTransmutationUsed,
+		std::uint8_t theBaseSlots, std::int32_t theBonusSlotIndex);
+	bool SendCloudSaveRetry();
+	std::optional<RelayCloudSave::RestoreBuild> TakePendingRestoreBuild();
+	void ClearConsumedRestoreBuild();
+	std::optional<RelayCloudSave::StatusInfo> PollCloudSaveToast();
 	bool BlocksBattle() const;
 	static constexpr int MaxLevel = 6;
 	static int ExperienceRequiredForLevel(int theDifficulty, int theLevel);

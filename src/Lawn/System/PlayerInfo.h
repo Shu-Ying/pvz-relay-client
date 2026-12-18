@@ -135,6 +135,7 @@ public:
 	int                 LoadRelayAvatarId() const;
 	void                SaveRelayAvatarId(int theAvatarId) const;
 	PlantStarSave&      GetPlantStarSave();
+	CustomMinigameSave& GetCustomMinigameSave();
 	uint32_t            GetCustomMinigameRecord(GameMode theGameMode) const;
 	void                IncrementCustomMinigameRecord(GameMode theGameMode);
 	void                ResetCustomMinigameRecord(GameMode theGameMode);

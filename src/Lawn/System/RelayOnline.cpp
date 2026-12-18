@@ -9,12 +9,11 @@
 #include <utility>
 
 #ifdef PVZ_RELAY_ONLINE
+#include "RelayCloudSave.h"
 #include <SDL3/SDL.h>
 
 extern "C"
 {
-	struct PvzOnlinePeer;
-	struct PvzOnlineQuery;
 	struct PvzCoopPeer;
 	struct PvzRelayEndpoint
 	{
@@ -45,10 +44,6 @@ extern "C"
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
 		std::uint64_t* epoch, std::uint64_t* peerId);
-	PvzOnlineQuery* pvz_online_query_open(const PvzRelayEndpoint* endpoint, const char* password, bool allowInsecure,
-		std::uint8_t operation);
-	void pvz_online_query_free(PvzOnlineQuery* query);
-	std::ptrdiff_t pvz_online_query_poll(PvzOnlineQuery* query, unsigned char* buffer, std::size_t length);
 	std::ptrdiff_t pvz_online_servers_load(const char* path, unsigned char* buffer, std::size_t length);
 	std::ptrdiff_t pvz_online_servers_save(const char* path, const char* previousAddress, const char* name,
 		const char* address, const char* password, bool allowInsecure, bool rememberPassword,
@@ -80,6 +75,9 @@ std::vector<Server> gOfficialServers;
 std::unique_ptr<Query> gDirectoryQuery;
 std::uint64_t gDirectoryVersion = 0;
 bool gRetiredRefreshAttempted = false;
+bool gCloudSettingsLoaded = false;
+RelayCloudSave::Settings gCloudSettings;
+std::optional<RelayCloudSave::AuthResult> gCachedCloudAuth;
 
 bool ReadResponse(std::string_view response, std::string_view& value, std::string& error)
 {
@@ -195,14 +193,25 @@ private:
 class OnlineTransport final : public RelayTransport
 {
 public:
-	explicit OnlineTransport(const Server& server) : mServer(server) {}
+	OnlineTransport(const Server& server, RelayCloudSave::CreateOptions cloud)
+		: mServer(server), mCloud(std::move(cloud)) {}
 
 	bool Start() override
 	{
 		mCreateStarted = false;
 		const auto endpoint = EndpointInput(mServer);
-		mPeer.reset(pvz_online_peer_open(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
-			Sexy::GetAppDataFolder().empty() ? nullptr : Sexy::GetAppDataPath("relay-config-cache").c_str()));
+		const std::string cachePath = Sexy::GetAppDataFolder().empty()
+			? std::string{} : Sexy::GetAppDataPath("relay-config-cache");
+		EnsureCloudSettingsLoaded();
+		const std::string& uid = mCloud.clientUid.empty() ? gCloudSettings.clientUid : mCloud.clientUid;
+		const char* uidPtr = uid.empty() ? nullptr : uid.c_str();
+		const bool sendCreateCloud = !mStartedOnce;
+		mStartedOnce = true;
+		const char* keyPtr = sendCreateCloud && !mCloud.cloudSaveKey.empty() ? mCloud.cloudSaveKey.c_str() : nullptr;
+		const std::uint8_t slot = sendCreateCloud ? mCloud.cloudSaveSlot : 0;
+		const char* codePtr = sendCreateCloud && !mCloud.resumeCode.empty() ? mCloud.resumeCode.c_str() : nullptr;
+		mPeer.reset(pvz_online_create_room_ex(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
+			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr));
 		return IsActive();
 	}
 
@@ -270,6 +279,21 @@ public:
 			frame.size());
 	}
 
+	bool SendLoadoutReady(std::string_view runId, std::size_t stageIndex, std::span<const std::int32_t> seeds,
+		bool transmutationUsed, std::uint8_t baseSlots, std::int32_t bonusSlotIndex) override
+	{
+		if (!mPeer || runId.empty() || seeds.empty())
+			return false;
+		const std::string runStr(runId);
+		return pvz_online_loadout_ready(mPeer.get(), runStr.c_str(), stageIndex, seeds.data(), seeds.size(),
+			transmutationUsed, baseSlots, bonusSlotIndex);
+	}
+
+	bool SendCloudSaveRetry() override
+	{
+		return mPeer && pvz_online_cloud_save_retry(mPeer.get());
+	}
+
 	void Close() override
 	{
 		if (mPeer)
@@ -283,8 +307,10 @@ public:
 
 private:
 	Server mServer;
+	RelayCloudSave::CreateOptions mCloud;
 	std::unique_ptr<PvzOnlinePeer, decltype(&pvz_online_peer_free)> mPeer{nullptr, pvz_online_peer_free};
 	bool mCreateStarted = false;
+	bool mStartedOnce = false;
 };
 #endif
 }
@@ -618,7 +644,7 @@ bool ParseOfficialInvite(std::string_view invite, Server& server, std::string& r
 	return true;
 }
 
-Probe::Probe(const Server& server) : mQuery(server, Query::Operation::Health) {}
+Probe::Probe(const Server& server) : mQuery(server, Query::Operation::HealthWithCloud) {}
 
 bool Probe::Poll(Health& out)
 {
@@ -631,22 +657,304 @@ bool Probe::Poll(Health& out)
 		return true;
 	std::istringstream fields{std::string(value)};
 	std::string extra;
-	int requiresPassword = 0, spectateEnabled = 0;
-	if (!(fields >> out.latencyMs >> out.protocolVersion >> requiresPassword >> spectateEnabled) || (fields >> extra) ||
+	int requiresPassword = 0, spectateEnabled = 0, cloudSaveEnabled = 0, profileSyncEnabled = 0;
+	if (!(fields >> out.latencyMs >> out.protocolVersion >> requiresPassword >> spectateEnabled) ||
 		out.latencyMs < 0 || out.protocolVersion < 0 || (requiresPassword != 0 && requiresPassword != 1) ||
 		(spectateEnabled != 0 && spectateEnabled != 1))
+	{
 		out.error = "INVALID_RESPONSE";
+		return true;
+	}
+	if (fields >> cloudSaveEnabled)
+	{
+		if (cloudSaveEnabled != 0 && cloudSaveEnabled != 1)
+		{
+			out.error = "INVALID_RESPONSE";
+			return true;
+		}
+		out.cloudSaveEnabled = cloudSaveEnabled != 0;
+		if (fields >> profileSyncEnabled)
+		{
+			if ((profileSyncEnabled != 0 && profileSyncEnabled != 1) || (fields >> extra))
+			{
+				out.error = "INVALID_RESPONSE";
+				return true;
+			}
+			out.profileSyncEnabled = profileSyncEnabled != 0;
+		}
+	}
 	out.requiresPassword = requiresPassword != 0;
 	out.spectateEnabled = spectateEnabled != 0;
 	return true;
 }
 
-std::unique_ptr<RelayTransport> MakeTransport(const Server& server)
+struct CloudAuthQuery::State
 {
 #ifdef PVZ_RELAY_ONLINE
-	return std::make_unique<OnlineTransport>(server);
+	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
+	std::string buffer;
+#endif
+	bool finished = false;
+};
+
+CloudAuthQuery::CloudAuthQuery(const Server& server, std::string_view key) : mState(std::make_unique<State>())
+{
+#ifdef PVZ_RELAY_ONLINE
+	const auto endpoint = EndpointInput(server);
+	const std::string keyStr(key);
+	mState->handle.reset(pvz_online_cloud_auth_open(&endpoint, server.password.c_str(), server.allowInsecure,
+		keyStr.empty() ? nullptr : keyStr.c_str()));
+	if (mState->handle)
+		mState->buffer.resize(256 * 1024);
 #else
-	(void)server;
+	(void)server; (void)key;
+#endif
+}
+
+CloudAuthQuery::~CloudAuthQuery() = default;
+
+bool CloudAuthQuery::Poll(RelayCloudSave::AuthResult& out)
+{
+	if (mState->finished)
+		return false;
+#ifdef PVZ_RELAY_ONLINE
+	if (mState->handle)
+	{
+		auto& buffer = mState->buffer;
+		const auto count = pvz_online_query_poll(mState->handle.get(),
+			reinterpret_cast<unsigned char*>(buffer.data()), buffer.size());
+		if (count == 0)
+			return false;
+		out = {};
+		if (count > 0 && static_cast<std::size_t>(count) <= buffer.size())
+		{
+			const std::string_view reply(buffer.data(), static_cast<std::size_t>(count));
+			if (reply.starts_with("ERR "))
+			{
+				auto err = reply.substr(4);
+				while (!err.empty() && (err.back() == '\r' || err.back() == '\n'))
+					err.remove_suffix(1);
+				out.valid = false;
+				out.error = std::string(err);
+			}
+			else if (!RelayCloudSave::ParseAuthResult(reply, out))
+			{
+				out.valid = false;
+				out.error = "INVALID_RESPONSE";
+			}
+		}
+		else
+		{
+			out.valid = false;
+			out.error = count == -1 ? "UNAVAILABLE" : "INVALID_RESPONSE";
+		}
+		mState->handle.reset();
+		mState->finished = true;
+		return true;
+	}
+#endif
+	out = {};
+	out.valid = false;
+	out.error = "UNAVAILABLE";
+	mState->finished = true;
+	return true;
+}
+
+struct ProfileSyncQuery::State
+{
+#ifdef PVZ_RELAY_ONLINE
+	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
+	std::string buffer;
+#endif
+	bool finished = false;
+};
+
+ProfileSyncQuery::ProfileSyncQuery(const Server& server, std::string_view key,
+	const RelayCloudSave::ProfilePayload& payload)
+	: mState(std::make_unique<State>())
+{
+#ifdef PVZ_RELAY_ONLINE
+	EnsureCloudSettingsLoaded();
+	const auto endpoint = EndpointInput(server);
+	const std::string keyStr(key);
+	const std::string profileJson = RelayCloudSave::SerializeProfilePayload(payload);
+	mState->handle.reset(pvz_online_profile_sync_open(&endpoint, server.password.c_str(), server.allowInsecure,
+		keyStr.empty() ? nullptr : keyStr.c_str(), profileJson.c_str()));
+	if (mState->handle)
+		mState->buffer.resize(16 * 1024);
+#else
+	(void)server; (void)key; (void)payload;
+#endif
+}
+
+ProfileSyncQuery::~ProfileSyncQuery() = default;
+
+bool ProfileSyncQuery::Poll(RelayCloudSave::ProfileSyncResult& out)
+{
+	if (mState->finished)
+		return false;
+#ifdef PVZ_RELAY_ONLINE
+	if (mState->handle)
+	{
+		std::string reply;
+		const int status = RelayCloudSave::PollQueryDynamic(
+			[&](unsigned char* buf, std::size_t len) {
+				return pvz_online_query_poll(mState->handle.get(), buf, len);
+			},
+			mState->buffer, reply, 128 * 1024);
+		if (status == 0)
+			return false;
+		out = {};
+		if (status == 1)
+		{
+			if (reply.starts_with("OK "))
+			{
+				auto jsonText = std::string_view(reply).substr(3);
+				while (!jsonText.empty() && (jsonText.back() == '\r' || jsonText.back() == '\n'))
+					jsonText.remove_suffix(1);
+				if (!RelayCloudSave::ParseProfileSyncResponse(jsonText, out))
+				{
+					out = {};
+					out.ok = false;
+					out.error = "INVALID_RESPONSE";
+				}
+			}
+			else if (reply.starts_with("ERR "))
+			{
+				std::istringstream iss(reply.substr(4));
+				iss >> out.error;
+				int sec = 0;
+				if (iss >> sec && sec > 0)
+					out.retryAfterSec = sec;
+				if (out.error.empty())
+					out.error = "NETWORK_ERROR";
+				out.ok = false;
+			}
+			else
+			{
+				out.ok = false;
+				out.error = "INVALID_RESPONSE";
+			}
+		}
+		else
+		{
+			out.ok = false;
+			out.error = status == -2 ? "PAYLOAD_TOO_LARGE" : "NETWORK_ERROR";
+		}
+		mState->handle.reset();
+		mState->finished = true;
+		return true;
+	}
+#endif
+	out = {};
+	out.ok = false;
+	out.error = "NETWORK_ERROR";
+	mState->finished = true;
+	return true;
+}
+
+bool GetProfileSyncMeta(std::int64_t& outSyncAt, std::uint64_t& outRevision)
+{
+	outSyncAt = 0;
+	outRevision = 0;
+#ifdef PVZ_RELAY_ONLINE
+	const std::string dir = Sexy::GetAppDataFolder();
+	if (dir.empty())
+		return false;
+	return pvz_online_cloud_get_profile_meta(dir.c_str(), &outSyncAt, &outRevision);
+#else
+	return false;
+#endif
+}
+
+bool SetProfileSyncMeta(std::int64_t syncAt, std::uint64_t revision)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const std::string dir = Sexy::GetAppDataFolder();
+	if (dir.empty())
+		return false;
+	return pvz_online_cloud_set_profile_meta(dir.c_str(), syncAt, revision);
+#else
+	(void)syncAt; (void)revision;
+	return false;
+#endif
+}
+
+void EnsureCloudSettingsLoaded()
+{
+	if (gCloudSettingsLoaded)
+		return;
+	gCloudSettingsLoaded = true;
+#ifdef PVZ_RELAY_ONLINE
+	const std::string dir = Sexy::GetAppDataFolder();
+	if (dir.empty())
+		return;
+	std::string buf(4096, '\0');
+	const auto count = pvz_online_cloud_load(dir.c_str(), reinterpret_cast<unsigned char*>(buf.data()), buf.size());
+	if (count > 0 && static_cast<std::size_t>(count) <= buf.size())
+		RelayCloudSave::ParseSettings(std::string_view(buf.data(), static_cast<std::size_t>(count)), gCloudSettings);
+#endif
+}
+
+const std::string& CloudClientUid()
+{
+	EnsureCloudSettingsLoaded();
+	return gCloudSettings.clientUid;
+}
+
+const std::string& CloudSaveKey()
+{
+	EnsureCloudSettingsLoaded();
+	return gCloudSettings.cloudSaveKey;
+}
+
+bool HasCloudSaveKey()
+{
+	EnsureCloudSettingsLoaded();
+	return !gCloudSettings.cloudSaveKey.empty();
+}
+
+bool SetCloudSaveKey(std::string_view key)
+{
+	EnsureCloudSettingsLoaded();
+#ifdef PVZ_RELAY_ONLINE
+	const std::string dir = Sexy::GetAppDataFolder();
+	if (dir.empty())
+		return false;
+	const std::string cleaned = RelayCloudSave::TrimText(key);
+	if (!pvz_online_cloud_set_key(dir.c_str(), cleaned.empty() ? nullptr : cleaned.c_str()))
+		return false;
+	gCloudSettings.cloudSaveKey = cleaned;
+	if (cleaned.empty())
+		gCachedCloudAuth.reset();
+	return true;
+#else
+	(void)key;
+	return false;
+#endif
+}
+
+const std::optional<RelayCloudSave::AuthResult>& CachedCloudAuth()
+{
+	return gCachedCloudAuth;
+}
+
+void SetCachedCloudAuth(const RelayCloudSave::AuthResult& result)
+{
+	gCachedCloudAuth = result;
+}
+
+void ClearCachedCloudAuth()
+{
+	gCachedCloudAuth.reset();
+}
+
+std::unique_ptr<RelayTransport> MakeTransport(const Server& server, const RelayCloudSave::CreateOptions& cloud)
+{
+#ifdef PVZ_RELAY_ONLINE
+	return std::make_unique<OnlineTransport>(server, cloud);
+#else
+	(void)server; (void)cloud;
 	return nullptr;
 #endif
 }

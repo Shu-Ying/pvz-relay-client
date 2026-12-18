@@ -34,6 +34,8 @@ public:
 	std::string_view OnlineConnectionError(std::string_view theAddress) const;
 	void SelectOnlineServer(const RelayOnline::Server& theServer);
 	void JoinInvitation(const RelayOnline::Server& theServer, const std::string& theRoom);
+	bool IsOnlineCloudSaveEnabled() const { return mOnlineCloudSaveEnabled; }
+	bool IsOnlineProfileSyncEnabled() const { return mOnlineProfileSyncEnabled; }
 #endif
 
 private:
@@ -52,6 +54,7 @@ private:
 	Rect LobbyPublicTabRect();
 	Rect LobbyLanTabRect();
 	Rect LobbyServerPillRect();
+	Rect LobbyCloudSavePillRect();
 	Rect LobbyRefreshPillRect();
 	Rect RoomRowJoinRect(int theRow);
 	Rect RoomRowWatchRect(int theRow);
@@ -105,6 +108,9 @@ private:
 
 #ifdef PVZ_RELAY_ONLINE
 	void OpenOnlineDialog(bool theInvitation);
+	void OpenCloudKeyDialog();
+	void OpenCloudResumeDialog();
+	void RefreshCloudSaveStatus();
 	void SetOnlineBrowsing(bool theOnline);
 	void UpdateOnlineDiscovery(std::uint64_t theTime);
 	void PrepareOfficialCandidates();
@@ -115,6 +121,12 @@ private:
 	std::unique_ptr<LawnStoneButton> mInviteButton;
 	std::unique_ptr<LawnStoneButton> mCopyInviteButton;
 	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
+	std::unique_ptr<LawnStoneButton> mCloudResumeButton;
+	std::unique_ptr<RelayOnline::CloudAuthQuery> mCloudAuthQuery;
+	std::string mCloudAuthError;
+	bool mOnlineCloudSaveEnabled = false;
+	bool mOnlineProfileSyncEnabled = false;
+	uint64_t mCopySaveCodeFeedbackUntil = 0;
 	RelayClient::ServerStatus mServerStatus;
 	std::unique_ptr<RelayOnline::Query> mStatusStream;
 	uint64_t mStatusRetry = 0, mMaintenanceRecovered = 0;

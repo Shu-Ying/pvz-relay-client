@@ -26,12 +26,15 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <string>
 #include <string_view>
 
 class CustomMinigameSave
 {
 public:
 	static constexpr size_t kNumCustomMinigames = 6;
+	using Records = std::map<std::string, uint32_t>;
 
 	void Load(const std::filesystem::path& thePath);
 	void Save();
@@ -40,6 +43,10 @@ public:
 	void IncrementRecord(GameMode theGameMode);
 	void ResetRecord(GameMode theGameMode);
 	bool IsDirty() const { return mDirty; }
+	bool IsWritable() const { return mWritable; }
+	uint64_t ChangeSeq() const { return mChangeSeq; }
+	Records ExportRecords() const;
+	bool MergeRecords(const Records& theRemote);
 
 	static int ModeToSlot(GameMode theGameMode);
 	static std::string_view SlotKey(int theSlot);
@@ -52,4 +59,5 @@ private:
 	bool mLoaded = false;
 	bool mWritable = false;
 	bool mDirty = false;
+	uint64_t mChangeSeq = 0;
 };

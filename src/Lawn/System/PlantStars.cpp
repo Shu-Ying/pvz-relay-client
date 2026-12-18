@@ -14,10 +14,10 @@ constexpr PlantStarLine PlantStarLines[] = {
 		{.threshold = 25000, .ratePercent = 12, .rockControlBonus = 15, .rockHeavyDamagePercent = 20,
 			.rockEvery = 3, .rockDirectPercent = 150, .rockSplashPercent = 40, .rockRadiusPx = 60},
 	}}},
-	{SEED_PRIMAL_SUNFLOWER, PlantStarStat::SunProductionRounds, {{
-		{.threshold = 300, .ratePercent = 12},
-		{.threshold = 1200, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15},
-		{.threshold = 5000, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15,
+	{SEED_PRIMAL_SUNFLOWER, PlantStarStat::SunProduced, {{
+		{.threshold = 300000, .ratePercent = 12},
+		{.threshold = 2000000, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15},
+		{.threshold = 30000000, .ratePercent = 12, .healthPercent = 50, .cooldownReducePercent = 15,
 			.giantSunChancePercent = 25, .lossRefundTicks = 1000, .lossRefundCap = 50},
 	}}},
 	{SEED_ICEBERG_LETTUCE, PlantStarStat::EffectiveCasts, {{

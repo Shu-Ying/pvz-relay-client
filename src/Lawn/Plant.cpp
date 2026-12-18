@@ -2057,6 +2057,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 
 	int64_t aSunflowerProduced = 0;
 	int64_t aSunshroomProduced = 0;
+	int64_t aPrimalSunflowerProduced = 0;
 	const auto* aCrits = theAllowSunCrit && MakesSun() && mApp->mPlayerInfo ? &mApp->mPlayerInfo->mPlantCriticalHits : nullptr;
 	int aBonusSun = 0;
 	bool aRolled = false;
@@ -2068,19 +2069,19 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 			aRolled = true;
 			const int aBonus = ChosenBonus() + mApp->GetRelayPerks().CriticalRatePercent(mSeedType);
 			mSunCritChargePercent = std::clamp(mSunCritChargePercent, 0, 99)
-				+ ActiveGameConfig::Int("sun_crit.baseChargePercent", 20, 0, 100);
+				+ ActiveGameConfig::Int("sun_crit.baseChargePercent", 10, 0, 100);
 			if (aCrits->TrySunCrit(mSeedType, aBonus / 100.0,
 				ActiveGameConfig::Int("sun_crit.missBonusBasisPoints", 200, 0, 10000), mSunCritMisses))
 			{
 				RecordCriticalRhythm();
-				mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 50, 0, 100);
+				mSunCritChargePercent += ActiveGameConfig::Int("sun_crit.chargePercent", 40, 0, 100);
 			}
 			if (PlantCriticalHits::SpendSunCharge(mSunCritChargePercent))
 			{
 				const bool aPrimal = mSeedType == SEED_PRIMAL_SUNFLOWER;
 				const int aMinUnits = ActiveGameConfig::Int(aPrimal ? "sun_crit.primalRewardMinUnits" : "sun_crit.rewardMinUnits", 1, 1, 40);
 				const int aMaxUnits = std::max(aMinUnits, ActiveGameConfig::Int(
-					aPrimal ? "sun_crit.primalRewardMaxUnits" : "sun_crit.rewardMaxUnits", aPrimal ? 2 : 4, aMinUnits, 40));
+					aPrimal ? "sun_crit.primalRewardMaxUnits" : "sun_crit.rewardMaxUnits", aPrimal ? 1 : 2, aMinUnits, 40));
 				aBonusSun = (aPrimal ? theAmount : 25) * RandRangeInt(aMinUnits, aMaxUnits);
 				aDropAmount += aBonusSun;
 			}
@@ -2130,8 +2131,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		const int amount = chance > 0.0 && Sexy::Rand(10000) < chance * 10000.0
 			? ActiveGameConfig::Int("primal_sunflower.giant_value", 75, 1, 9999)
 			: ActiveGameConfig::Int("primal_sunflower.sun_value", 50, 1, 9999);
-		aDropPlantSun(COIN_LARGESUN, amount, true);
-		mApp->RecordPlantStat(mSeedType, PlantStarStat::SunProductionRounds, 1);
+		aPrimalSunflowerProduced += aDropPlantSun(COIN_LARGESUN, amount, true);
 	}
 	else if (mSeedType == SeedType::SEED_SUNFLOWER)
 	{
@@ -2206,6 +2206,10 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 	if (aSunflowerProduced > 0)
 	{
 		mApp->RecordPlantStat(SeedType::SEED_SUNFLOWER, PlantStarStat::SunProduced, aSunflowerProduced);
+	}
+	if (aPrimalSunflowerProduced > 0)
+	{
+		mApp->RecordPlantStat(SeedType::SEED_PRIMAL_SUNFLOWER, PlantStarStat::SunProduced, aPrimalSunflowerProduced);
 	}
 	if (aSunshroomProduced > 0)
 	{
@@ -7297,7 +7301,8 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 
 	const bool aPortalShooter = mSeedType == SEED_PEASHOOTER || mSeedType == SEED_REPEATER ||
 		mSeedType == SEED_GATLINGPEA || mSeedType == SEED_SNOWPEA ||
-		mSeedType == SEED_THREEPEATER || (mSeedType == SEED_SPLITPEA && thePlantWeapon == WEAPON_PRIMARY);
+		mSeedType == SEED_THREEPEATER || (mSeedType == SEED_SPLITPEA && thePlantWeapon == WEAPON_PRIMARY) ||
+		mSeedType == SEED_BLOOMERANG || mSeedType == SEED_PRIMAL_PEASHOOTER;
 	const bool needPortalCheck = aPortalShooter && mBoard->IsPortalModifierActive() &&
 		mBoard->mChallenge->GetPortalToRight(mPlantCol - 1, theRow);
 

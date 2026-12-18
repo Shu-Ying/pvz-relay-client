@@ -2954,6 +2954,12 @@ void Challenge::UpdatePortal(GridItem* thePortal)
 	{
 		if (aProjectile->mDead)
 			continue;
+		if (aProjectile->mProjectileType == PROJECTILE_PRIMAL_PEA || aProjectile->mProjectileType == PROJECTILE_BLOOMERANG)
+		{
+			if (aProjectile->mRow == thePortal->mGridY)
+				aProjectile->TryPortalTeleport(thePortal, anOtherPortal);
+			continue;
+		}
 		if ((aProjectile->mSourcePlant == SeedType::SEED_CACTUS || aProjectile->mProjectileType == ProjectileType::PROJECTILE_MAGNET_SCRAP) &&
 			thePortal->mGridY != anOtherPortal->mGridY)
 			continue;

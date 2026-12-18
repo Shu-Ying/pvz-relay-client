@@ -793,6 +793,10 @@ struct RelayClient::State
 	bool suspended = false;
 	int pendingPort = 0;
 	std::optional<int> roomAvatar;
+	std::string lastCloudStatusLine;
+	std::optional<RelayCloudSave::StatusInfo> pendingCloudToast;
+	std::string consumedRestoreRunId;
+	int consumedRestoreStageIndex = -1;
 	std::string roomHello, expectedRoom, departing;
 	std::optional<ExtensionPlants::Versions> localExtensions;
 	std::optional<ExtensionPlants::Versions> pendingExtensions;
@@ -2679,7 +2683,8 @@ struct RelayClient::State
 
 	bool IsOnlineRoom() const { return !room.serverAddress.empty(); }
 
-	static std::unique_ptr<State> OpenOnline(RelayOnline::Server server, std::string_view roomId)
+	static std::unique_ptr<State> OpenOnline(RelayOnline::Server server, std::string_view roomId,
+		RelayCloudSave::CreateOptions cloud = {})
 	{
 		auto state = std::make_unique<State>();
 		state->expectedRoom = roomId;
@@ -2688,7 +2693,20 @@ struct RelayClient::State
 		state->room.port = 0;
 		state->room.serverAddress = server.address;
 		state->createdAt = state->lastContact = SDL_GetTicks();
-		state->makeTransport = [server = std::move(server)] { return RelayOnline::MakeTransport(server); };
+		if (cloud.clientUid.empty())
+			cloud.clientUid = RelayOnline::CloudClientUid();
+		State* rawState = state.get();
+		state->makeTransport = [rawState, server = std::move(server), cloud = std::move(cloud)] {
+			RelayCloudSave::CreateOptions opts;
+			opts.clientUid = cloud.clientUid;
+			if (!rawState->joinedBefore)
+			{
+				opts.cloudSaveKey = cloud.cloudSaveKey;
+				opts.cloudSaveSlot = cloud.cloudSaveSlot;
+				opts.resumeCode = cloud.resumeCode;
+			}
+			return RelayOnline::MakeTransport(server, opts);
+		};
 		return state;
 	}
 
@@ -2946,7 +2964,14 @@ struct RelayClient::State
 			return serverStatus.Read(line, now);
 		if (line.starts_with("ERR "))
 		{
-			const auto code = line == "ERR JOIN" && !joined ? "VERSION" : line.substr(4);
+			std::string code = line == "ERR JOIN" && !joined ? std::string("VERSION") : line.substr(4);
+			if (code.starts_with("EXTENSIONS_MISSING "))
+			{
+				RelayCloudSave::RoomState parsed;
+				if (RelayCloudSave::ParseRoomState(std::string_view(code).substr(19), parsed) && !parsed.missingExtensions.empty())
+					room.cloudRoomState.missingExtensions = std::move(parsed.missingExtensions);
+				code = "EXTENSIONS_MISSING";
+			}
 			if (coopProbe && (code == "COMMAND" || code == "COOP_DISABLED" || code == "COOP_VERSION"))
 			{
 				coopProbe = false;
@@ -3613,6 +3638,11 @@ struct RelayClient::State
 			}
 			hasRoomSnapshot = true;
 			disconnectedAt = 0;
+			if (room.phase == 'W')
+			{
+				consumedRestoreRunId.clear();
+				consumedRestoreStageIndex = -1;
+			}
 			if (room.phase == 'X')
 			{
 				roomClosed = true;
@@ -3857,6 +3887,86 @@ struct RelayClient::State
 				stack.column >= MAX_GRID_SIZE_X || stack.payload.size() > 900)
 				return false;
 			room.snowStacks.push_back(std::move(stack));
+			return true;
+		}
+		if (line.starts_with("ROOM_STATE "))
+		{
+			RelayCloudSave::RoomState parsed;
+			if (!RelayCloudSave::ParseRoomState(std::string_view(line).substr(11), parsed))
+				return false;
+			room.cloudRoomState = std::move(parsed);
+			return true;
+		}
+		if (line.starts_with("CLOUD_SAVE_SLOT "))
+		{
+			std::istringstream input(line.substr(16));
+			int slotIdx = 0, retryFlag = 0;
+			std::string code, extra;
+			if (!(input >> slotIdx >> code >> retryFlag) || (input >> extra) ||
+				slotIdx < 1 || slotIdx > 3 || (retryFlag != 0 && retryFlag != 1))
+				return false;
+			room.cloudSaveSlot = slotIdx;
+			room.cloudSaveCode = std::move(code);
+			room.cloudRetryAvailable = retryFlag != 0;
+			return true;
+		}
+		if (line.starts_with("CLOUD_RUN "))
+		{
+			std::istringstream input(line.substr(10));
+			std::string runId, extra;
+			int stageIdx = -1;
+			if (!(input >> runId >> stageIdx) || (input >> extra) || runId.empty() || stageIdx < 0)
+				return false;
+			room.cloudRunId = std::move(runId);
+			room.cloudRunStageIndex = stageIdx;
+			return true;
+		}
+		if (line.starts_with("CLOUD_SAVE_STATUS "))
+		{
+			std::istringstream input(line.substr(18));
+			std::string stateStr, code, detail;
+			if (!(input >> stateStr >> code))
+				return false;
+			input >> detail;
+			RelayCloudSave::StatusInfo info;
+			info.saveCode = std::move(code);
+			info.detail = std::move(detail);
+			info.rawLine = line;
+			if (stateStr == "saved") info.kind = RelayCloudSave::StatusKind::Saved;
+			else if (stateStr == "failed") info.kind = RelayCloudSave::StatusKind::Failed;
+			else if (stateStr == "wiped_on_defeat") info.kind = RelayCloudSave::StatusKind::WipedOnDefeat;
+			else if (stateStr == "cleared_on_victory") info.kind = RelayCloudSave::StatusKind::ClearedOnVictory;
+			else return false;
+			room.cloudSaveStatus = info;
+			if (line != lastCloudStatusLine)
+			{
+				lastCloudStatusLine = line;
+				pendingCloudToast = info;
+			}
+			return true;
+		}
+		if (line.starts_with("RESTORE_BUILD "))
+		{
+			const auto rest = std::string_view(line).substr(14);
+			const auto space = rest.find(' ');
+			if (space == std::string_view::npos)
+				return false;
+			int seatId = 0;
+			const auto seatToken = rest.substr(0, space);
+			const auto res = std::from_chars(seatToken.data(), seatToken.data() + seatToken.size(), seatId);
+			if (res.ec != std::errc{} || res.ptr != seatToken.data() + seatToken.size() || seatId < 1 || seatId > 4)
+				return false;
+			RelayCloudSave::RestoreBuild parsed;
+			parsed.seatId = seatId;
+			parsed.runId = room.cloudRunId;
+			parsed.stageIndex = room.cloudRunStageIndex;
+			if (!RelayCloudSave::ParseRestoreBuild(rest.substr(space + 1), parsed))
+				return false;
+			if (seatId == room.self &&
+				(parsed.runId != consumedRestoreRunId || parsed.stageIndex != consumedRestoreStageIndex))
+			{
+				room.pendingRestoreBuild = std::move(parsed);
+			}
 			return true;
 		}
 		if (line.starts_with("OPENING_SUN "))
@@ -4829,7 +4939,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 }
 
 std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& settings, std::string_view identity,
-	int avatar, std::string_view playerName)
+	int avatar, std::string_view playerName, const RelayCloudSave::CreateOptions& cloud)
 {
 #ifdef PVZ_RELAY_ONLINE
 	auto server = RelayOnline::Selected();
@@ -4837,12 +4947,12 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 		playerName.empty() || playerName.size() > 192 || settings.name.size() > 192 || settings.password.size() > 128 ||
 		settings.capacity < 2 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > RelayMaxDifficulty)
 		return nullptr;
-	auto state = State::OpenOnline(std::move(server), "-");
+	auto state = State::OpenOnline(std::move(server), "-", cloud);
 	state->roomHello = std::format("CREATE {} {} {} {}\n", EncodeOnlineRoomSettings(settings), identity, avatar,
 		EncodeRelayText(playerName));
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
-	(void)settings; (void)identity; (void)avatar; (void)playerName;
+	(void)settings; (void)identity; (void)avatar; (void)playerName; (void)cloud;
 	return nullptr;
 #endif
 }
@@ -5420,6 +5530,55 @@ void RelayClient::NotifyBoardRebuilt()
 		state.clearSent.reset();
 	}
 	state.damage.boardCreated = true;
+}
+
+bool RelayClient::SendLoadoutReady(std::string_view theRunId, std::size_t theStageIndex,
+	std::span<const std::int32_t> theSeeds, bool theTransmutationUsed,
+	std::uint8_t theBaseSlots, std::int32_t theBonusSlotIndex)
+{
+	auto& state = *mState;
+	if (!state.IsOnlineRoom() || !state.transport || !state.joined)
+		return false;
+	return state.transport->SendLoadoutReady(theRunId, theStageIndex, theSeeds,
+		theTransmutationUsed, theBaseSlots, theBonusSlotIndex);
+}
+
+bool RelayClient::SendCloudSaveRetry()
+{
+	auto& state = *mState;
+	if (!state.IsOnlineRoom() || !state.transport || !state.joined)
+		return false;
+	return state.transport->SendCloudSaveRetry();
+}
+
+std::optional<RelayCloudSave::RestoreBuild> RelayClient::TakePendingRestoreBuild()
+{
+	auto& state = *mState;
+	if (!state.room.pendingRestoreBuild)
+		return std::nullopt;
+	auto build = std::move(*state.room.pendingRestoreBuild);
+	state.room.pendingRestoreBuild.reset();
+	state.consumedRestoreRunId = build.runId;
+	state.consumedRestoreStageIndex = build.stageIndex;
+	return build;
+}
+
+void RelayClient::ClearConsumedRestoreBuild()
+{
+	auto& state = *mState;
+	state.consumedRestoreRunId.clear();
+	state.consumedRestoreStageIndex = -1;
+	state.room.pendingRestoreBuild.reset();
+}
+
+std::optional<RelayCloudSave::StatusInfo> RelayClient::PollCloudSaveToast()
+{
+	auto& state = *mState;
+	if (!state.pendingCloudToast)
+		return std::nullopt;
+	auto toast = std::move(*state.pendingCloudToast);
+	state.pendingCloudToast.reset();
+	return toast;
 }
 
 bool RelayClient::BlocksBattle() const

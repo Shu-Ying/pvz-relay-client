@@ -442,6 +442,11 @@ SeedChooserScreen::SeedChooserScreen()
 
 void SeedChooserScreen::InitRelayOpening()
 {
+	if (mApp->mRelay)
+	{
+		if (auto aRestore = mApp->mRelay->TakePendingRestoreBuild())
+			mApp->ApplyRelayRestoreBuild(*aRestore);
+	}
 	auto& aSavedOwned = mApp->RelayOwnedSeeds();
 	if (aSavedOwned.empty())
 		aSavedOwned.assign(std::begin(RelayStarterSeeds), std::end(RelayStarterSeeds));
@@ -477,6 +482,12 @@ void SeedChooserScreen::InitRelayOpening()
 	mRelayPlantPicksTotal = aRoom.hasStage ? aRoom.stage.plantPicks : static_cast<int>(RelayOpeningPlantPicks);
 	mRelayPlantPicksRemaining = mRelayPlantPicksTotal;
 	mRelayAugmentRound = 1;
+	if (mApp->ConsumeRelaySkipStageRewards())
+	{
+		mBoard->ApplyRelayOpeningResources();
+		BeginRelayLoadout();
+		return;
+	}
 	if (aRoom.enemyHexVote.ready)
 	{
 		mBoard->ApplyRelayOpeningResources();
@@ -893,6 +904,32 @@ void SeedChooserScreen::RefreshBottomlessPocket()
 void SeedChooserScreen::BeginRelayLoadout()
 {
 	RefreshBottomlessPocket();
+	if (mApp->mRelay)
+	{
+		const auto& aRoom = mApp->mRelay->GetRoom();
+		if (!aRoom.serverAddress.empty() &&
+			aRoom.coopRole != RelayCoop::Role::P2 && !aRoom.observerSeat &&
+			!aRoom.cloudRunId.empty() && aRoom.cloudRunStageIndex >= 0 &&
+			mApp->ShouldReportCloudLoadout(aRoom.cloudRunId, aRoom.cloudRunStageIndex))
+		{
+			std::vector<std::int32_t> aSeeds;
+			aSeeds.reserve(mApp->RelayOwnedSeeds().size());
+			for (const auto aSeed : mApp->RelayOwnedSeeds())
+			{
+				const auto aVal = static_cast<std::int32_t>(aSeed);
+				if (std::ranges::find(aSeeds, aVal) == aSeeds.end())
+					aSeeds.push_back(aVal);
+			}
+			const auto aBaseSlots = static_cast<std::uint8_t>(std::clamp(mBoard->GetBaseNumSeedsInBank(), 6, SEEDBANK_BASE_MAX));
+			const std::int32_t aBonusSlot = mBoard->BonusSlotIndex();
+			if (!aSeeds.empty() && mApp->mRelay->SendLoadoutReady(
+				aRoom.cloudRunId, static_cast<std::size_t>(aRoom.cloudRunStageIndex),
+				aSeeds, mApp->GetRelayPerks().TransmutationUsed(), aBaseSlots, aBonusSlot))
+			{
+				mApp->MarkCloudLoadoutReported(aRoom.cloudRunId, aRoom.cloudRunStageIndex);
+			}
+		}
+	}
 	SeedBank& aBank = *mBoard->mSeedBank;
 	const bool aLockedSeed = mRelayLockedSeed != SEED_NONE;
 	const bool aTemporarySeed = aLockedSeed && std::ranges::find(mRelayOwnedSeeds, mRelayLockedSeed) == mRelayOwnedSeeds.end();
@@ -2141,6 +2178,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		DrawRelaySetupAvatars(g);
 		if (HasRelayAugmentButton())
 			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
+		mApp->DrawCloudSaveOverlay(g, true, mLastMouseX - mX, mLastMouseY - mY);
 		return;
 	}
 	if (mApp->IsRelayRoomMatch() && mRelayOpeningStage == RelayOpeningStage::Ready)
@@ -2159,6 +2197,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		DrawEnemyHexLoadoutFade(g);
 		if (HasRelayAugmentButton())
 			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
+		mApp->DrawCloudSaveOverlay(g, true, mLastMouseX - mX, mLastMouseY - mY);
 		return;
 	}
 
@@ -2345,6 +2384,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		DrawRelaySetupAvatars(g);
 		if (HasRelayAugmentButton())
 			mBoard->DrawRelayAugments(g, mRelayAugmentPage, mLastMouseX - mX, mLastMouseY - mY);
+		mApp->DrawCloudSaveOverlay(&aBoardFrameG, true, mLastMouseX - mX, mLastMouseY - mY);
 	}
 }
 
@@ -3154,6 +3194,8 @@ void SeedChooserScreen::UpdateImitaterButton()
 
 void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 {
+	if (mApp->IsRelayRoomMatch() && mApp->TryClickCloudSaveRetry(x, y))
+		return;
 	if (mRelayAugmentPage >= 0 || (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y, mRelayWatchedMember)))
 		return;
 	if (mApp->IsRelayRoomMatch() && (mRelayWatchedMember || RelaySetupMemberAt(x, y)))

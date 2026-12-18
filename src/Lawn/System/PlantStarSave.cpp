@@ -44,6 +44,28 @@ bool KnownStatKey(std::string_view theKey)
 	return std::ranges::find(kStatKeys, theKey) != std::end(kStatKeys);
 }
 
+// Primal Sunflower was previously ranked by production rounds. Its star line now
+// uses sunProduced like the regular Sunflower, so the retired rounds counter must
+// never affect progress or survive an upgrade / cloud merge.
+constexpr std::string_view kPrimalSunflowerPlant = "primal_sunflower";
+constexpr std::string_view kLegacyPrimalSunflowerStat = "sunProductionRounds";
+
+bool IsLegacyPrimalSunflowerStat(std::string_view thePlant, std::string_view theStat)
+{
+	return thePlant == kPrimalSunflowerPlant && theStat == kLegacyPrimalSunflowerStat;
+}
+
+bool StripLegacyPrimalSunflowerProgress(PlantStarSave::Counters& theCounters)
+{
+	const auto aPlant = theCounters.find(std::string(kPrimalSunflowerPlant));
+	if (aPlant == theCounters.end())
+		return false;
+	const bool aRemoved = aPlant->second.erase(std::string(kLegacyPrimalSunflowerStat)) > 0;
+	if (aPlant->second.empty())
+		theCounters.erase(aPlant);
+	return aRemoved;
+}
+
 bool ValidCoopRoom(std::string_view room)
 {
 	return !room.empty() && room.size() <= 128 &&
@@ -462,6 +484,13 @@ void PlantStarSave::Load(const fs::path& thePath)
 			if (anError)
 				PvzpLogLn("Plant star save: temporary file cleanup failed ({})", anError.message());
 		}
+		if (StripLegacyPrimalSunflowerProgress(mCounters))
+		{
+			// Persist the one-time migration atomically so the retired counter
+			// cannot be restored from the old JSON or a backup.
+			if (!WriteState(mMaxStarsEnabled))
+				mDirty = true;
+		}
 		return;
 	}
 
@@ -474,8 +503,9 @@ void PlantStarSave::Load(const fs::path& thePath)
 	if (aBackupResult == ReadResult::Valid)
 	{
 		mCounters.swap(aCounters);
+		const bool aMigrated = StripLegacyPrimalSunflowerProgress(mCounters);
 		// Retry the repair at the next checkpoint if this write fails.
-		mDirty = !WriteFile(mPath, aBytes);
+		mDirty = !WriteFile(mPath, aMigrated ? Serialize(mCounters, mMaxStarsEnabled, mCoopReceipts) : aBytes);
 	}
 }
 
@@ -541,6 +571,7 @@ bool PlantStarSave::ApplyCoopBatch(std::string_view theRoom, int64_t theBatch, c
 	const auto previousBatch = receipt == mCoopReceipts.end() ? 0 : receipt->second;
 	auto previousCounters = mCounters;
 	const bool wasDirty = mDirty;
+	const uint64_t previousChangeSeq = mChangeSeq;
 	for (const auto& [plant, stats] : theDeltas)
 		for (const auto& [stat, delta] : stats)
 			RecordStat(plant, stat, delta);
@@ -556,17 +587,73 @@ bool PlantStarSave::ApplyCoopBatch(std::string_view theRoom, int64_t theBatch, c
 	else
 		mCoopReceipts.erase(room);
 	mDirty = wasDirty;
+	mChangeSeq = previousChangeSeq;
+	return false;
+}
+
+PlantStarSave::Counters PlantStarSave::ExportCounters() const
+{
+	Counters out;
+	for (const auto& [plant, stats] : mCounters)
+	{
+		if (!KnownPlantKey(plant))
+			continue;
+		for (const auto& [stat, value] : stats)
+		{
+			if (KnownStatKey(stat) && value > 0 && !IsLegacyPrimalSunflowerStat(plant, stat))
+				out[plant][stat] = value;
+		}
+	}
+	return out;
+}
+
+bool PlantStarSave::MergeCounters(const Counters& theRemote)
+{
+	if (!mWritable)
+		return false;
+	bool changed = false;
+	auto previousCounters = mCounters;
+	changed = StripLegacyPrimalSunflowerProgress(mCounters);
+	for (const auto& [plant, stats] : theRemote)
+	{
+		if (!KnownPlantKey(plant))
+			continue;
+		for (const auto& [stat, val] : stats)
+		{
+			if (!KnownStatKey(stat) || val <= 0 || IsLegacyPrimalSunflowerStat(plant, stat))
+				continue;
+			auto& local = mCounters[plant][stat];
+			if (val > local)
+			{
+				local = val;
+				changed = true;
+			}
+		}
+	}
+	if (!changed)
+		return false;
+	if (WriteState(mMaxStarsEnabled))
+	{
+		mDirty = false;
+		return true;
+	}
+	mCounters.swap(previousCounters);
 	return false;
 }
 
 void PlantStarSave::RecordStat(std::string_view thePlant, std::string_view theStat, int64_t theAmount)
 {
-	if (!mWritable || theAmount <= 0 || !KnownPlantKey(thePlant) || !KnownStatKey(theStat))
+	if (!mWritable || theAmount <= 0 || !KnownPlantKey(thePlant) || !KnownStatKey(theStat) ||
+		IsLegacyPrimalSunflowerStat(thePlant, theStat))
 		return;
 	auto& aValue = mCounters[std::string(thePlant)][std::string(theStat)];
 	const auto anIncrement = std::min<int64_t>(theAmount, (std::numeric_limits<int64_t>::max)() - aValue);
-	aValue += anIncrement;
-	mDirty |= anIncrement > 0;
+	if (anIncrement > 0)
+	{
+		aValue += anIncrement;
+		mDirty = true;
+		++mChangeSeq;
+	}
 }
 
 int64_t PlantStarSave::GetStat(std::string_view thePlant, std::string_view theStat) const

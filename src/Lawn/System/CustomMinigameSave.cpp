@@ -329,23 +329,14 @@ bool WriteBytesAtomic(const fs::path& thePath, std::string_view theBytes)
 
 std::string Serialize(const std::array<uint32_t, CustomMinigameSave::kNumCustomMinigames>& theRecords)
 {
-	return std::format(
-		"{{\n"
-		"  \"schema_version\": {},\n"
-		"  \"records\": {{\n"
-		"    \"{}\": {},\n"
-		"    \"{}\": {},\n"
-		"    \"{}\": {},\n"
-		"    \"{}\": {},\n"
-		"    \"{}\": {}\n"
-		"  }}\n"
-		"}}\n",
-		kSchemaVersion,
-		kModeKeys[0], theRecords[0],
-		kModeKeys[1], theRecords[1],
-		kModeKeys[2], theRecords[2],
-		kModeKeys[3], theRecords[3],
-		kModeKeys[4], theRecords[4]);
+	std::string out = std::format("{{\n  \"schema_version\": {},\n  \"records\": {{\n", kSchemaVersion);
+	for (size_t i = 0; i < CustomMinigameSave::kNumCustomMinigames; ++i)
+	{
+		out += std::format("    \"{}\": {}{}\n", kModeKeys[i], theRecords[i],
+			i + 1 < CustomMinigameSave::kNumCustomMinigames ? "," : "");
+	}
+	out += "  }\n}\n";
+	return out;
 }
 } // namespace
 
@@ -465,7 +456,48 @@ void CustomMinigameSave::IncrementRecord(GameMode theGameMode)
 	{
 		++aValue;
 		mDirty = true;
+		++mChangeSeq;
 	}
+}
+
+CustomMinigameSave::Records CustomMinigameSave::ExportRecords() const
+{
+	Records out;
+	for (size_t i = 0; i < kNumCustomMinigames; ++i)
+		out.emplace(std::string(kModeKeys[i]), mRecords[i]);
+	return out;
+}
+
+bool CustomMinigameSave::MergeRecords(const Records& theRemote)
+{
+	if (!mWritable)
+		return false;
+	bool changed = false;
+	auto previousRecords = mRecords;
+	for (const auto& [key, val] : theRemote)
+	{
+		for (size_t i = 0; i < kNumCustomMinigames; ++i)
+		{
+			if (kModeKeys[i] == key)
+			{
+				if (val > mRecords[i])
+				{
+					mRecords[i] = val;
+					changed = true;
+				}
+				break;
+			}
+		}
+	}
+	if (!changed)
+		return false;
+	if (WriteState())
+	{
+		mDirty = false;
+		return true;
+	}
+	mRecords = previousRecords;
+	return false;
 }
 
 void CustomMinigameSave::ResetRecord(GameMode theGameMode)

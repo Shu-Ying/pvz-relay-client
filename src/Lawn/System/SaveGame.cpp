@@ -599,6 +599,7 @@ static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
+static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
 static constexpr uint32_t PORTABLE_FIELD_ICEBERG_MIST = 147U; // 146 was the retired thaw effect.
 
 template <typename TEnum>
@@ -990,6 +991,22 @@ static void SyncProjectileTailPortable(PortableSaveContext& theContext, Projecti
 	theContext.SyncInt32(theProjectile.mCobTargetRow);
 	SyncEnumU32(theContext, theProjectile.mTargetZombieID);
 	theContext.SyncInt32(theProjectile.mLastPortalX);
+}
+
+static void SyncProjectilePortal(PortableSaveContext& theContext, Projectile& theProjectile)
+{
+	int32_t aTeleports = theProjectile.mPortalTeleports;
+	theContext.SyncInt32(aTeleports);
+	theContext.SyncInt32(theProjectile.mPortalCooldown);
+	theContext.SyncInt32(theProjectile.mPortalExitX);
+	theContext.SyncInt32(theProjectile.mOriginRow);
+	if (theContext.mReading)
+	{
+		theProjectile.mPortalTeleports = static_cast<uint8_t>(std::clamp(aTeleports, 0, Projectile::MaxPortalTeleports));
+		theProjectile.mPortalCooldown = std::clamp(theProjectile.mPortalCooldown, 0, 600);
+		theProjectile.mPortalExitX = std::clamp(theProjectile.mPortalExitX, -1, MAX_GRID_SIZE_X * 80);
+		theProjectile.mOriginRow = std::clamp(theProjectile.mOriginRow, -1, MAX_GRID_SIZE_Y - 1);
+	}
 }
 
 static void SyncCoinTailPortable(PortableSaveContext& theContext, Coin& theCoin)
@@ -2421,6 +2438,10 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mSourceStatsCaptured || anItem.mStarLevelOverride != -1)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_SOURCE_STATS,
 						[&](PortableSaveContext& c){ SyncProjectileSourceStats(c, anItem); });
+				if (anItem.mProjectileType == PROJECTILE_BLOOMERANG || anItem.mPortalTeleports != 0 ||
+					anItem.mPortalCooldown > 0 || anItem.mPortalExitX >= 0 || anItem.mOriginRow != anItem.mRow)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_PROJECTILE_PORTAL,
+						[&](PortableSaveContext& c){ SyncProjectilePortal(c, anItem); });
 			}
 			if constexpr (std::is_same_v<T, Zombie> || std::is_same_v<T, Plant> || std::is_same_v<T, Projectile>)
 				AppendFieldWithSync(aOut, PORTABLE_FIELD_THREEPEATER_KELP_COMBAT,
@@ -2549,6 +2570,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				else if constexpr (std::is_same_v<T, Projectile>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncBool(anItem.mSpikedRock); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_PROJECTILE_PORTAL:
+				if constexpr (std::is_same_v<T, Projectile>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncProjectilePortal(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -3487,8 +3515,12 @@ static void SyncProjectilesPortable(PortableSaveContext& theContext, Board* theB
 	{
 		// Legacy rings dealt no damage before their last tick. Preserve one pending expansion.
 		for (Projectile* shot : theBoard->mProjectiles)
+		{
 			if (shot->IsSporeWave() && !shot->mWaveHits)
 				shot->mProjectileAge = std::clamp(shot->mProjectileAge, 0, shot->mSporeDuration - 1);
+			if (shot->mOriginRow < 0)
+				shot->mOriginRow = shot->mRow;
+		}
 	}
 }
 

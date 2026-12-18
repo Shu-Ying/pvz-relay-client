@@ -69,6 +69,8 @@
 #include "graphics/GLInterface.h"
 #include "PvzpLib/PvzpStringFile.h"
 #include "Lawn/System/RelayClient.h"
+#include "Lawn/System/RelayCloudSaveLayout.h"
+#include "Lawn/System/BattleHud.h"
 #include "Lawn/System/RelaySpectatorView.h"
 #include "sound/SoundInstance.h"
 #include "sound/SoundManager.h"
@@ -325,6 +327,8 @@ void LawnApp::KillBoard()
 	if (mBoard)
 	{
 		SavePlantStars();
+		if (!IsRelayRoomMatch() && !UsesRelayCombatRules())
+			mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
 		if (mPlayerInfo && !IsRelayRoomMatch() && !mAugmentTestActive && (
 			mBoardResult == BoardResult::BOARDRESULT_WON ||
 			mBoardResult == BoardResult::BOARDRESULT_LOST ||
@@ -2042,6 +2046,8 @@ void LawnApp::CheckForGameEnd()
 	SavePlantStars();
 
 	bool aUnlockedNewChallenge = UpdatePlayerProfileForFinishingLevel();
+	if (!IsRelayRoomMatch() && !UsesRelayCombatRules())
+		mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
 
 	if (IsAdventureMode())
 	{
@@ -2207,6 +2213,7 @@ void LawnApp::UpdateFrames()
 		mRelayLobbyNotice = RelayServerError(*this, "SERVER_RETIRED");
 	RelayOnline::UpdateDirectory();
 #endif
+	mRelayProfileSync.Poll(*this);
 
 	if (mRelay && mRelay->IsRoom())
 		UpdateRelayRoom();
@@ -2734,6 +2741,8 @@ void LawnApp::LoadRelayRoomMatch()
 
 	const int aSlotUpgrades = std::clamp((aRoom.hasProgress ? aRoom.level : 1) - 1, 0, 4);
 	mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE] = aSlotUpgrades;
+	if (auto aRestore = mRelay->TakePendingRestoreBuild())
+		ApplyRelayRestoreBuild(*aRestore);
 	if (IsLanAugmentTest())
 	{
 		mAugmentTestStars = mAugmentTest.stars;
@@ -2771,10 +2780,163 @@ void LawnApp::LoadRelayRoomMatch()
 	mRelayMowersGranted = false;
 }
 
+void LawnApp::ApplyRelayRestoreBuild(const RelayCloudSave::RestoreBuild& theBuild)
+{
+	mRelayOwnedSeeds.clear();
+	for (const int aSeedInt : theBuild.ownedSeeds)
+	{
+		const auto aSeed = static_cast<SeedType>(aSeedInt);
+		if (IsChooserSeed(aSeed) && std::ranges::find(mRelayOwnedSeeds, aSeed) == mRelayOwnedSeeds.end())
+			mRelayOwnedSeeds.push_back(aSeed);
+	}
+	mRelayPerks = {};
+	const auto aDefinitions = GetRelayPerkDefinitions();
+	for (const auto& [aQualityInt, aPerkId] : theBuild.heldAugments)
+	{
+		if (aQualityInt < 1 || aQualityInt > 3)
+			continue;
+		const auto aPerk = std::ranges::find(aDefinitions, aPerkId, &RelayPerkDefinition::id);
+		if (aPerk != aDefinitions.end())
+			mRelayPerks.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aQualityInt));
+	}
+	mRelayPerks.SetTransmutationUsed(theBuild.transmutationUsed);
+	if (mRelayPlayerInfo)
+	{
+		const int aSlotUpgrades = std::clamp(theBuild.baseSeedSlots - 6, 0, 4);
+		mRelayPlayerInfo->mPurchases[StoreItem::STORE_ITEM_PACKET_UPGRADE] = aSlotUpgrades;
+	}
+	if (mBoard)
+	{
+		if (theBuild.baseSeedSlots >= 6 && theBuild.baseSeedSlots <= SEEDBANK_BASE_MAX)
+			mBoard->mRelayStageSeedSlots = theBuild.baseSeedSlots;
+		if (theBuild.bonusSlotIndex >= 0 && mBoard->ActivateBottomlessPocket() && mBoard->mSeedBank)
+			mBoard->mSeedBank->UpdateWidth();
+	}
+	mRelaySkipStageRewards = theBuild.skipStageRewards;
+}
+
+bool LawnApp::ConsumeRelaySkipStageRewards()
+{
+	return std::exchange(mRelaySkipStageRewards, false);
+}
+
+bool LawnApp::ShouldReportCloudLoadout(std::string_view theRunId, int theStageIndex) const
+{
+	if (theRunId.empty() || theStageIndex < 0)
+		return false;
+	return mCloudLoadoutReportedRunId != theRunId || mCloudLoadoutReportedStage != theStageIndex;
+}
+
+void LawnApp::MarkCloudLoadoutReported(std::string_view theRunId, int theStageIndex)
+{
+	mCloudLoadoutReportedRunId = std::string(theRunId);
+	mCloudLoadoutReportedStage = theStageIndex;
+}
+
+void LawnApp::PollCloudSaveStatusFeedback()
+{
+	if (!mRelay || !mRelay->IsRoom())
+		return;
+	const auto now = SDL_GetTicks();
+	if (mCloudSaveRetryPending && now >= mCloudSaveRetryPendingUntil)
+		mCloudSaveRetryPending = false;
+	if (auto status = mRelay->PollCloudSaveToast())
+	{
+		if (status->kind == RelayCloudSave::StatusKind::Saved)
+		{
+			mCloudSaveRetryPending = false;
+			mCloudSaveToastText = std::vformat(
+				GetString("RELAY_CLOUD_TOAST_SAVED", "Cloud save auto-saved (Code: {})"),
+				std::make_format_args(status->saveCode));
+			mCloudSaveToastUntil = now + 5000;
+		}
+		else if (status->kind == RelayCloudSave::StatusKind::Failed)
+		{
+			mCloudSaveRetryPending = false;
+		}
+	}
+}
+
+void LawnApp::DrawCloudSaveOverlay(Graphics* g, bool theAllowRetryButton, int theMouseX, int theMouseY)
+{
+	mRelayProfileSync.DrawToast(*this, g);
+	if (!mRelay || !mRelay->IsRoom())
+		return;
+	PollCloudSaveStatusFeedback();
+	const auto& aRoom = mRelay->GetRoom();
+	if (aRoom.serverAddress.empty())
+		return;
+	const auto now = SDL_GetTicks();
+	const bool hasToast = !mCloudSaveToastText.empty() && now < mCloudSaveToastUntil;
+	const bool showRetry = theAllowRetryButton &&
+		aRoom.phase == 'C' &&
+		aRoom.self == aRoom.host &&
+		aRoom.coopRole != RelayCoop::Role::P2 &&
+		!aRoom.observerSeat &&
+		aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::Failed &&
+		aRoom.cloudRetryAvailable;
+	if (!hasToast && !showRetry)
+		return;
+
+	const auto hud = RelayCloudSaveLayout::ComputeInGameCloudHud(BOARD_WIDTH, BOARD_HEIGHT, hasToast, showRetry);
+	if (hasToast && !hud.toast.Empty())
+	{
+		BattleHud::DrawBeveledRect(g, hud.toast.x, hud.toast.y, hud.toast.w, hud.toast.h, 2, Color(26, 46, 24, 225));
+		BattleHud::DrawBeveledOutline(g, hud.toast.x, hud.toast.y, hud.toast.w, hud.toast.h, 2, Color(142, 214, 118, 220));
+		Graphics tG(*g);
+		tG.ClipRect(hud.toast.x + 6, hud.toast.y, std::max(1, hud.toast.w - 12), hud.toast.h);
+		PvzpDrawString(&tG, mCloudSaveToastText, hud.toast.x + hud.toast.w / 2, hud.toast.y + 18,
+			FONT_BRIANNETOD12, Color(230, 255, 220), DS_ALIGN_CENTER);
+	}
+	if (showRetry && !hud.button.Empty())
+	{
+		const bool hovered = !mCloudSaveRetryPending && hud.button.Contains(theMouseX, theMouseY);
+		const Color bg = mCloudSaveRetryPending ? Color(64, 48, 36, 220)
+			: hovered ? Color(142, 46, 38, 240) : Color(108, 32, 28, 232);
+		const Color border = hovered ? Color(255, 210, 140, 240) : Color(235, 115, 95, 225);
+		BattleHud::DrawBeveledRect(g, hud.button.x, hud.button.y, hud.button.w, hud.button.h, 2, bg);
+		BattleHud::DrawBeveledOutline(g, hud.button.x, hud.button.y, hud.button.w, hud.button.h, 2, border);
+		const std::string label = mCloudSaveRetryPending
+			? GetString("RELAY_CLOUD_RETRYING", "Retrying...")
+			: GetString("RELAY_CLOUD_RETRY_BTN", "Cloud save failed, click to retry");
+		Graphics bG(*g);
+		bG.ClipRect(hud.button.x + 4, hud.button.y, std::max(1, hud.button.w - 8), hud.button.h);
+		PvzpDrawString(&bG, label, hud.button.x + hud.button.w / 2, hud.button.y + 16,
+			FONT_BRIANNETOD12, Color(255, 235, 225), DS_ALIGN_CENTER);
+	}
+}
+
+bool LawnApp::TryClickCloudSaveRetry(int theMouseX, int theMouseY)
+{
+	if (!mRelay || !mRelay->IsRoom())
+		return false;
+	const auto& aRoom = mRelay->GetRoom();
+	if (aRoom.serverAddress.empty() || aRoom.phase != 'C' ||
+		aRoom.self != aRoom.host || aRoom.coopRole == RelayCoop::Role::P2 || aRoom.observerSeat ||
+		aRoom.cloudSaveStatus.kind != RelayCloudSave::StatusKind::Failed || !aRoom.cloudRetryAvailable)
+		return false;
+	const auto hud = RelayCloudSaveLayout::ComputeInGameCloudHud(BOARD_WIDTH, BOARD_HEIGHT, false, true);
+	if (!hud.button.Contains(theMouseX, theMouseY))
+		return false;
+	if (!mCloudSaveRetryPending && mRelay->SendCloudSaveRetry())
+	{
+		mCloudSaveRetryPending = true;
+		mCloudSaveRetryPendingUntil = SDL_GetTicks() + 5000;
+	}
+	return true;
+}
+
 void LawnApp::RestoreRelayPlayerInfo()
 {
 	mRelayPerks = {};
 	mRelayOwnedSeeds.clear();
+	mRelaySkipStageRewards = false;
+	mCloudLoadoutReportedRunId.clear();
+	mCloudLoadoutReportedStage = -1;
+	mCloudSaveToastText.clear();
+	mCloudSaveToastUntil = 0;
+	mCloudSaveRetryPending = false;
+	mCloudSaveRetryPendingUntil = 0;
 	if (mRelayPlayerInfo)
 	{
 		mPlayerInfo = mRelaySoloPlayerInfo;
@@ -2808,6 +2970,7 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 	KillCoopStage();
 	RelaySpectatorView::ResetRendererCache();
 	RestoreRelayPlayerInfo();
+	mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
 	mBoardResult = BOARDRESULT_NONE;
 	mRelayMatchId = 0;
 	mRelayMatchPhase = 'W';

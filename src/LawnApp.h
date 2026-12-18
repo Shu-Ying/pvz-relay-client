@@ -26,6 +26,7 @@
 #include "Lawn/System/ExtensionAudio.h"
 #include "Lawn/System/PlantStars.h"
 #include "Lawn/System/RelayPerks.h"
+#include "Lawn/System/RelayProfileSync.h"
 #include "Lawn/System/AugmentTest.h"
 #include "SexyAppFramework/SexyApp.h"
 #include "SexyAppFramework/misc/KeyCodes.h"
@@ -43,6 +44,7 @@ class AwardScreen;
 class CreditScreen;
 class PvzpFoley;
 class PlantStarSave;
+namespace RelayCloudSave { struct RestoreBuild; }
 class PoolEffect;
 class ZenGarden;
 class PottedPlant;
@@ -192,10 +194,20 @@ public:
 	{ return mRelayPerks.ResolveTransmutation(thePerk, theQuality, theOwnedSeeds, this); }
 	std::vector<SeedType>&          RelayOwnedSeeds() { return mRelayOwnedSeeds; }
 	const std::vector<SeedType>&    RelayOwnedSeeds() const { return mRelayOwnedSeeds; }
+	void                            ApplyRelayRestoreBuild(const RelayCloudSave::RestoreBuild& theBuild);
+	bool                            ConsumeRelaySkipStageRewards();
+	bool                            ShouldReportCloudLoadout(std::string_view theRunId, int theStageIndex) const;
+	void                            MarkCloudLoadoutReported(std::string_view theRunId, int theStageIndex);
+	void                            PollCloudSaveStatusFeedback();
+	void                            DrawCloudSaveOverlay(Graphics* g, bool theAllowRetryButton, int theMouseX, int theMouseY);
+	bool                            TryClickCloudSaveRetry(int theMouseX, int theMouseY);
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
 	bool                            ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
 	PlayerInfo*                     CoopPaymentProfile() const { return CoinProfile(); }
+	PlayerInfo*                     RealPlayerProfile() const { return CoinProfile(); }
+	RelayProfileSync&               ProfileSync() { return mRelayProfileSync; }
+	const RelayProfileSync&         ProfileSync() const { return mRelayProfileSync; }
 	void                            RecordSunflowerSun();
 	std::optional<int64_t>          GetSunflowerSun();
 	PlantStarSave*                  GetPlantStarSave();
@@ -219,6 +231,13 @@ private:
 	bool							mRelayKeepPauseOnOptionsClose = false;
 	RelayPerkState                  mRelayPerks;
 	std::vector<SeedType>           mRelayOwnedSeeds;
+	bool							mRelaySkipStageRewards = false;
+	std::string						mCloudLoadoutReportedRunId;
+	int								mCloudLoadoutReportedStage = -1;
+	std::string						mCloudSaveToastText;
+	uint64_t						mCloudSaveToastUntil = 0;
+	bool							mCloudSaveRetryPending = false;
+	uint64_t						mCloudSaveRetryPendingUntil = 0;
 	bool							mRelayMowersGranted = false;
 	int								mSpectatorAudioSeat = 0;
 	uint64_t                        mCoopFinishAudioMatch = 0;
@@ -234,6 +253,7 @@ private:
 	std::unique_ptr<PlayerInfo>	mRelayPlayerInfo;
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	std::unique_ptr<RelayUpdate::Manager> mRelayUpdate;
+	RelayProfileSync                mRelayProfileSync;
 	PlayerInfo*                     CoinProfile() const;
 	static int                      GetProfileSeedsAvailable(const PlayerInfo& theProfile);
 	bool                            ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType);

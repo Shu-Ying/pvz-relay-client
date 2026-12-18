@@ -74,19 +74,14 @@ static const int	TimeGraveStoneStart				= 6000;
 static const int	TimeGraveStoneEnd				= 7000;
 static const int	TimeReadySetPlantStart			= 6000;
 static const int	TimeReadySetPlantEnd			= 7830;
-static constexpr int MutatorSpinTicks = 96;
-static constexpr int MutatorRevealEndTick = 240;
-static constexpr int SnowSkatingRevealLeadMs = 3000;
-static constexpr int SnowSkatingRevealExtraTicks = 300;
+static constexpr int MutatorSpinTicks = 125;
+static constexpr int MutatorExpandTicks = 25;
+static constexpr int MutatorHoldTicks = 500;
+static constexpr int MutatorRevealEndTick = MutatorSpinTicks + MutatorExpandTicks + MutatorHoldTicks;
 
 namespace
 {
 enum MutatorCard { Portal, Sunflower, Rain, Vase, Projectiles, BlindBox, GiantTossArena, LightningNight, FullPool, SnowSkating, Column, WaterwaySwitch, MutatorCardCount };
-
-constexpr int RevealEndTick(int theCard)
-{
-	return MutatorRevealEndTick + (theCard == SnowSkating ? SnowSkatingRevealExtraTicks : 0);
-}
 }
 
 static const int	TimeFogRollIn					= 5950;
@@ -1404,7 +1399,7 @@ void CutScene::StartAugmentTestIntro()
 
 bool CutScene::AdvanceMutatorReveal()
 {
-	if ((!mApp->UsesRelayCombatRules() && !mBoard->HasWaterwayTracks()) || mMutatorRevealTicks >= RevealEndTick(MutatorRevealCard()) ||
+	if ((!mApp->UsesRelayCombatRules() && !mBoard->HasWaterwayTracks()) || mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
 			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
 			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator() && !mBoard->HasWaterwayTracks()))
@@ -1504,9 +1499,7 @@ void CutScene::Update()
 		const int aReadyTime = TimeReadySetPlantStart + mLawnMowerTime + mSodTime + mGraveStoneTime +
 			mCrazyDaveTime + mFogTime + mBossTime;
 		const bool aRevealBeforeChoosing = mApp->IsRelayRoomMatch() && mBoard->ChooseSeedsOnCurrentLevel();
-		const int aDefaultRevealTime = aRevealBeforeChoosing ? TimePanRightStart + mCrazyDaveTime : aReadyTime;
-		const int aRevealTime = MutatorRevealCard() == SnowSkating
-			? std::max(10, aDefaultRevealTime - SnowSkatingRevealLeadMs) : aDefaultRevealTime;
+		const int aRevealTime = aRevealBeforeChoosing ? TimePanRightStart + mCrazyDaveTime : aReadyTime;
 		if ((aRevealBeforeChoosing || mReadySetPlantTime > 0) &&
 			mCutsceneTime + 10 == aRevealTime && AdvanceMutatorReveal())
 			return;
@@ -1681,7 +1674,7 @@ void CutScene::DrawMutatorReveal(Graphics* g)
 
 void CutScene::DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winner)
 {
-	if (ticks <= 0 || winner < 0 || winner >= MutatorCardCount || ticks >= RevealEndTick(winner))
+	if (ticks <= 0 || winner < 0 || winner >= MutatorCardCount || ticks >= MutatorRevealEndTick)
 		return;
 
 	constexpr int centerX = BOARD_WIDTH / 2;
@@ -1716,7 +1709,7 @@ void CutScene::DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winne
 		return;
 	}
 
-	const float expand = std::min(1.0f, (ticks - MutatorSpinTicks) / 16.0f);
+	const float expand = std::min(1.0f, (ticks - MutatorSpinTicks) / static_cast<float>(MutatorExpandTicks));
 	const float eased = expand * (2.0f - expand);
 	const int width = cardWidth + static_cast<int>((492 - cardWidth) * eased);
 	const Rect result(centerX - width / 2, top - 6, width, cardHeight);

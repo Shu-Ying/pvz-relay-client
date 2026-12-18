@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RelayCloudSaveJson.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -54,7 +55,7 @@ std::uint64_t SelectionVersion();
 class Query
 {
 public:
-	enum class Operation : std::uint8_t { Health, Rooms, LocalNetwork, Status };
+	enum class Operation : std::uint8_t { Health = 0, Rooms = 1, LocalNetwork = 2, Status = 3, HealthWithCloud = 4 };
 	Query(const Server& server, Operation operation);
 	explicit Query(const std::string& directoryCachePath);
 	~Query();
@@ -69,8 +70,43 @@ struct Health
 {
 	std::string error;
 	int latencyMs = 0, protocolVersion = 0;
-	bool requiresPassword = false, spectateEnabled = false;
+	bool requiresPassword = false, spectateEnabled = false, cloudSaveEnabled = false, profileSyncEnabled = false;
 };
+
+class CloudAuthQuery
+{
+public:
+	CloudAuthQuery(const Server& server, std::string_view key);
+	~CloudAuthQuery();
+	bool Poll(RelayCloudSave::AuthResult& out);
+
+private:
+	struct State;
+	std::unique_ptr<State> mState;
+};
+
+class ProfileSyncQuery
+{
+public:
+	ProfileSyncQuery(const Server& server, std::string_view key, const RelayCloudSave::ProfilePayload& payload);
+	~ProfileSyncQuery();
+	bool Poll(RelayCloudSave::ProfileSyncResult& out);
+
+private:
+	struct State;
+	std::unique_ptr<State> mState;
+};
+
+void EnsureCloudSettingsLoaded();
+const std::string& CloudClientUid();
+const std::string& CloudSaveKey();
+bool HasCloudSaveKey();
+bool SetCloudSaveKey(std::string_view key);
+bool GetProfileSyncMeta(std::int64_t& outSyncAt, std::uint64_t& outRevision);
+bool SetProfileSyncMeta(std::int64_t syncAt, std::uint64_t revision);
+const std::optional<RelayCloudSave::AuthResult>& CachedCloudAuth();
+void SetCachedCloudAuth(const RelayCloudSave::AuthResult& result);
+void ClearCachedCloudAuth();
 
 class Probe
 {
@@ -82,5 +118,6 @@ private:
 	Query mQuery;
 };
 
-std::unique_ptr<RelayTransport> MakeTransport(const Server& server);
+std::unique_ptr<RelayTransport> MakeTransport(const Server& server,
+	const RelayCloudSave::CreateOptions& cloud = {});
 }

@@ -4,6 +4,7 @@
 #include "../System/RelayClient.h"
 #ifdef PVZ_RELAY_ONLINE
 #include "RelayServerDialog.h"
+#include "RelayCloudSaveDialog.h"
 #include "../System/RelayOnlinePermission.h"
 #endif
 #include "../../LawnApp.h"
@@ -80,6 +81,28 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_ROLE", "Your partner controls this seat.");
 	if (theError == "EXTENSIONS")
 		return theApp.GetString("RELAY_ROOM_ERR_EXTENSIONS", "Install the same extra plants as the players and restart the game.");
+	if (theError == "EXTENSIONS_MISSING")
+		return theApp.GetString("RELAY_CLOUD_ERR_EXTENSIONS_MISSING", "Some players are missing required extra plants for this save.");
+	if (theError == "CLOUD_SAVE_DISABLED")
+		return theApp.GetString("RELAY_CLOUD_ERR_DISABLED", "Cloud save is not enabled on this server.");
+	if (theError == "CLOUD_SAVE_INVALID_KEY")
+		return theApp.GetString("RELAY_CLOUD_ERR_INVALID_KEY", "Invalid cloud save key. Please check and rebind.");
+	if (theError == "CLOUD_SAVE_FORBIDDEN")
+		return theApp.GetString("RELAY_CLOUD_ERR_FORBIDDEN", "This cloud save key has been banned or disabled.");
+	if (theError == "CLOUD_SAVE_NOT_FOUND")
+		return theApp.GetString("RELAY_CLOUD_ERR_NOT_FOUND", "Cloud save not found or has already expired.");
+	if (theError == "CLOUD_SAVE_CONFLICT")
+		return theApp.GetString("RELAY_CLOUD_ERR_CONFLICT", "Cloud save slot conflict. Please try again.");
+	if (theError == "CLOUD_SAVE_RATE_LIMIT")
+		return theApp.GetString("RELAY_CLOUD_ERR_RATE_LIMIT", "Too many cloud save requests. Please wait a moment.");
+	if (theError == "CLOUD_SAVE_TIMEOUT")
+		return theApp.GetString("RELAY_CLOUD_ERR_TIMEOUT", "Cloud save service timed out. Please try again.");
+	if (theError == "CLOUD_SAVE_UNAVAILABLE")
+		return theApp.GetString("RELAY_CLOUD_ERR_UNAVAILABLE", "Cloud save service is temporarily unavailable.");
+	if (theError == "INVALID_CHECKPOINT")
+		return theApp.GetString("RELAY_CLOUD_ERR_INVALID_CHECKPOINT", "Save cannot be loaded because the game version or config has changed.");
+	if (theError == "RETRY_UNAVAILABLE")
+		return theApp.GetString("RELAY_CLOUD_ERR_RETRY_UNAVAILABLE", "Cloud save retry is currently unavailable.");
 	if (theError == "COOP_VERSION")
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_VERSION", "Co-op requires compatible client and room service versions.");
 	if (theError == "COOP_DISABLED")
@@ -216,9 +239,26 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 		const auto aServer = RelayOnline::Selected();
 		mOnlineWebSocketBase = aServer.WebSocketBase();
 	}
+	if (mMode == Mode::CreateOnline)
+	{
+		if (auto* aLobby = static_cast<RelayLobbyDialog*>(mApp->GetDialog(DIALOG_RELAY_LOBBY)))
+			mOnlineCloudSaveAvailable = aLobby->IsOnlineCloudSaveEnabled();
+		if (mOnlineCloudSaveAvailable && RelayOnline::HasCloudSaveKey())
+		{
+			if (const auto& cached = RelayOnline::CachedCloudAuth(); cached && cached->valid)
+				mCloudAuthResult = *cached;
+			RefreshCloudSlots();
+		}
+	}
 #endif
 	const int aWarningHeight = UsesPlaintextRoomConnection() ? (HasPlaintextServerPassword() ? 42 : 23) : 0;
-	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), anExtraHeight + aWarningHeight + (mMode == Mode::CreateOnline ? 26 : 0));
+	const int aCloudHeight =
+#ifdef PVZ_RELAY_ONLINE
+		ShowCloudSaveControls() ? 104 : 0;
+#else
+		0;
+#endif
+	CalcSize(450 - mHeaderFont->StringWidth(mDialogHeader), anExtraHeight + aWarningHeight + aCloudHeight + (mMode == Mode::CreateOnline ? 26 : 0));
 }
 
 RelayDialog::~RelayDialog() = default;
@@ -360,6 +400,54 @@ void RelayDialog::Draw(Graphics* g)
 
 	int aStatusY = (mDifficultyButton
 		? mDifficultyButton->mY + FieldSpacing : GetTop() + 3 * FieldSpacing) + 18;
+#ifdef PVZ_RELAY_ONLINE
+	if (ShowCloudSaveControls())
+	{
+		const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
+		const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+		const auto tog = CloudToggleRect();
+		const Rect boxRect(tog.x, tog.y + 2, 16, 16);
+		BattleHud::DrawBeveledRect(g, boxRect.mX, boxRect.mY, boxRect.mWidth, boxRect.mHeight, 1,
+			mEnableCloudSave ? Color(78, 112, 42, 235) : Color(36, 28, 22, 215));
+		BattleHud::DrawBeveledOutline(g, boxRect.mX, boxRect.mY, boxRect.mWidth, boxRect.mHeight, 1,
+			tog.Contains(mx, my) ? BattleHud::COLOR_BOSS_TICK : Color(165, 140, 115, 130));
+		if (mEnableCloudSave)
+			PvzpDrawString(g, "v", boxRect.mX + 8, boxRect.mY + 13, FONT_BRIANNETOD12, Color::White, DS_ALIGN_CENTER);
+		PvzpDrawString(g, mApp->GetString("RELAY_CLOUD_ENABLE_MATCH", "Enable Cloud Save for this match"),
+			boxRect.mX + 22, tog.y + 15, FONT_BRIANNETOD12, LabelColor, DS_ALIGN_LEFT);
+
+		if (mEnableCloudSave && RelayOnline::HasCloudSaveKey())
+		{
+			for (int i = 0; i < 3; ++i)
+			{
+				const int slotNum = i + 1;
+				const auto r = CloudSlotRect(i);
+				const bool selected = mSelectedCloudSlot == slotNum;
+				const bool hovered = r.Contains(mx, my);
+				BattleHud::DrawBeveledRect(g, r.x, r.y, r.w, r.h, 1,
+					selected ? Color(88, 66, 30, 235) : hovered ? Color(62, 48, 32, 225) : Color(34, 26, 20, 210));
+				BattleHud::DrawBeveledOutline(g, r.x, r.y, r.w, r.h, 1,
+					selected || hovered ? BattleHud::COLOR_BOSS_TICK : Color(150, 128, 102, 110));
+				const auto* existing = FindCloudSlot(slotNum);
+				std::string label;
+				if (!existing)
+					label = std::vformat(mApp->GetString("RELAY_CLOUD_SLOT_EMPTY", "Slot {}: Empty"),
+						std::make_format_args(slotNum));
+				else
+				{
+					const std::string diff = RelayDifficultyName(*mApp, existing->summary.difficulty);
+					label = std::vformat(mApp->GetString("RELAY_CLOUD_SLOT_OVERWRITE", "Slot {}: {} Stage {}/{} (overwrites after Stage 1)"),
+						std::make_format_args(slotNum, diff, existing->summary.stageIndex, existing->summary.totalStages));
+				}
+				Graphics slotG(*g);
+				slotG.ClipRect(r.x + 6, r.y, std::max(1, r.w - 12), r.h);
+				PvzpDrawString(&slotG, label, r.x + 8, r.y + 16, FONT_BRIANNETOD12,
+					selected ? Color::White : LabelColor, DS_ALIGN_LEFT);
+			}
+		}
+		aStatusY = CloudSlotRect(2).Bottom() + 14;
+	}
+#endif
 	if (HasPlaintextServerPassword())
 	{
 		PvzpDrawString(g, mApp->GetString("RELAY_ONLINE_PLAINTEXT_SERVER_PASSWORD", "Your server password will be sent unencrypted."),
@@ -386,6 +474,20 @@ void RelayDialog::Update()
 	LawnDialog::Update();
 	mLawnYesButton->SetDisabled(mRegisteringRoom || mWaitingPermission);
 #ifdef PVZ_RELAY_ONLINE
+	if (mCloudAuthQuery)
+	{
+		RelayCloudSave::AuthResult res;
+		if (mCloudAuthQuery->Poll(res))
+		{
+			mCloudAuthQuery.reset();
+			if (res.valid)
+			{
+				mCloudAuthResult = res;
+				RelayOnline::SetCachedCloudAuth(res);
+			}
+			MarkDirty();
+		}
+	}
 	if (mWaitingPermission)
 	{
 		const auto aPermission = RelayOnline::EnsureLocalPermission(RelayOnline::Selected(), false);
@@ -427,6 +529,114 @@ void RelayDialog::ButtonDepress(int theId)
 		break;
 	}
 }
+
+void RelayDialog::MouseDown(int x, int y, int theClickCount)
+{
+	LawnDialog::MouseDown(x, y, theClickCount);
+#ifdef PVZ_RELAY_ONLINE
+	if (mRegisteringRoom || !ShowCloudSaveControls())
+		return;
+	if (CloudToggleRect().Contains(x, y))
+	{
+		if (!mEnableCloudSave)
+		{
+			if (!RelayOnline::HasCloudSaveKey())
+			{
+				OpenCloudKeyDialog();
+				return;
+			}
+			mEnableCloudSave = true;
+			RefreshCloudSlots();
+		}
+		else
+		{
+			mEnableCloudSave = false;
+		}
+		MarkDirty();
+		return;
+	}
+	if (mEnableCloudSave && RelayOnline::HasCloudSaveKey())
+	{
+		for (int i = 0; i < 3; ++i)
+		{
+			if (CloudSlotRect(i).Contains(x, y))
+			{
+				mSelectedCloudSlot = i + 1;
+				MarkDirty();
+				return;
+			}
+		}
+	}
+#else
+	(void)x; (void)y; (void)theClickCount;
+#endif
+}
+
+#ifdef PVZ_RELAY_ONLINE
+bool RelayDialog::ShowCloudSaveControls() const
+{
+	return mMode == Mode::CreateOnline && mOnlineCloudSaveAvailable;
+}
+
+RelayCloudSaveLayout::Box RelayDialog::CloudToggleRect()
+{
+	const int y = (mDifficultyButton ? mDifficultyButton->mY + FieldSpacing : GetTop() + 3 * FieldSpacing) + 4;
+	return {GetLeft() + 14, y, GetWidth() - 28, 22};
+}
+
+RelayCloudSaveLayout::Box RelayDialog::CloudSlotRect(int theIndex)
+{
+	const auto tog = CloudToggleRect();
+	return {GetLeft() + 14, tog.Bottom() + 4 + theIndex * 24, GetWidth() - 28, 22};
+}
+
+void RelayDialog::OpenCloudKeyDialog()
+{
+	auto* aLobby = static_cast<RelayLobbyDialog*>(mApp->GetDialog(DIALOG_RELAY_LOBBY));
+	const bool profileSyncOn = aLobby && aLobby->IsOnlineProfileSyncEnabled();
+	auto* dlg = new RelayCloudKeyDialog(mApp, [this, profileSyncOn]() {
+		if (RelayOnline::HasCloudSaveKey())
+		{
+			mEnableCloudSave = true;
+			if (const auto& cached = RelayOnline::CachedCloudAuth(); cached && cached->valid)
+				mCloudAuthResult = *cached;
+			else
+				RefreshCloudSlots();
+			if (profileSyncOn)
+				mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AfterBind);
+		}
+		else
+		{
+			mEnableCloudSave = false;
+			mCloudAuthResult.reset();
+		}
+		MarkDirty();
+	}, profileSyncOn);
+	mApp->CenterDialog(dlg, dlg->mWidth, dlg->mHeight);
+	mApp->AddDialog(DIALOG_RELAY_CLOUD_SAVE, dlg);
+	mWidgetManager->SetFocus(dlg);
+}
+
+void RelayDialog::RefreshCloudSlots()
+{
+	if (!RelayOnline::HasCloudSaveKey())
+		return;
+	const auto server = RelayOnline::Selected();
+	if (server.address.empty())
+		return;
+	mCloudAuthQuery = std::make_unique<RelayOnline::CloudAuthQuery>(server, RelayOnline::CloudSaveKey());
+}
+
+const RelayCloudSave::SlotInfo* RelayDialog::FindCloudSlot(int theSlotIndex) const
+{
+	if (!mCloudAuthResult)
+		return nullptr;
+	for (const auto& s : mCloudAuthResult->slots)
+		if (s.slotIndex == theSlotIndex)
+			return &s;
+	return nullptr;
+}
+#endif
 
 void RelayDialog::KeyDown(KeyCode theKey)
 {
@@ -597,7 +807,17 @@ void RelayDialog::Submit()
 	std::unique_ptr<RelayClient> aConnection;
 #ifdef PVZ_RELAY_ONLINE
 	if (isOnlineCreate)
-		aConnection = RelayClient::CreateOnline(aSettings, anIdentity, anAvatar, aNickname);
+	{
+		RelayCloudSave::CreateOptions aCloud;
+		aCloud.clientUid = RelayOnline::CloudClientUid();
+		if (ShowCloudSaveControls() && mEnableCloudSave && RelayOnline::HasCloudSaveKey() &&
+			mSelectedCloudSlot >= 1 && mSelectedCloudSlot <= 3)
+		{
+			aCloud.cloudSaveKey = RelayOnline::CloudSaveKey();
+			aCloud.cloudSaveSlot = static_cast<std::uint8_t>(mSelectedCloudSlot);
+		}
+		aConnection = RelayClient::CreateOnline(aSettings, anIdentity, anAvatar, aNickname, aCloud);
+	}
 	else
 #endif
 		aConnection = RelayClient::ConnectRoom(anAddress, aPort, aRoomId, anIdentity,

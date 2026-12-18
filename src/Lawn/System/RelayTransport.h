@@ -42,6 +42,8 @@ public:
 	virtual SpectatorLimits GetOnlineSpectatorLimits() const { return {}; }
 	virtual OnlineSpectatorRead PollOnlineSpectator(std::span<char>) { return {}; }
 	virtual std::unique_ptr<RelayCoop::Channel> OpenCoop(bool, std::string_view, std::string_view, unsigned short) { return {}; }
+	virtual bool SendLoadoutReady(std::string_view, std::size_t, std::span<const std::int32_t>, bool, std::uint8_t, std::int32_t) { return false; }
+	virtual bool SendCloudSaveRetry() { return false; }
 	virtual std::string_view Error() const { return {}; }
 };
 

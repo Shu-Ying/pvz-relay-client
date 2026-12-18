@@ -51,7 +51,7 @@ constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_MELON, .mImageRow = 0, .mDamage = 80, .mSplashDamage = 26 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_PUFF, .mImageRow = 0, .mDamage = 20,
 		.mDirectDamageTag = DamageTag::Poison, .mDirectElementBuildupPercent = ZombieElementComponent::PuffProjectilePercent },
-	{ .mProjectileType = ProjectileType::PROJECTILE_WINTERMELON, .mImageRow = 0, .mDamage = 80, .mFreezeBuildupPercent = 5, .mColdDamage = true, .mSplashDamage = 26 },
+	{ .mProjectileType = ProjectileType::PROJECTILE_WINTERMELON, .mImageRow = 0, .mDamage = 100, .mFreezeBuildupPercent = 5, .mColdDamage = true, .mSplashDamage = 32 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_FIREBALL, .mImageRow = 0, .mDamage = 40,
 		.mDirectDamageTag = DamageTag::Fire, .mDirectElementBuildupPercent = ZombieElementComponent::FirePeaPercent },
 	{ .mProjectileType = ProjectileType::PROJECTILE_STAR, .mImageRow = 0, .mDamage = 20,
@@ -252,6 +252,11 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 	mGroundPea = false;
 	mBarrageHitsLeft = 0;
 	mBarrageHitIds.fill(ZOMBIEID_NULL);
+	mLastPortalX = -1;
+	mPortalTeleports = 0;
+	mPortalCooldown = 0;
+	mPortalExitX = -1;
+	mOriginRow = theRow;
 	mReflectedKind = ReflectedProjectileKind::None;
 	mReflectedFromAlly = false;
 	mIceLaneBoosted = false;
@@ -2102,9 +2107,83 @@ void Projectile::DoImpact(Zombie* theZombie)
 		Die();
 }
 
+bool Projectile::TryPortalTeleport(GridItem* thePortal, GridItem* theDestinationPortal)
+{
+	if (mDead || !thePortal || !theDestinationPortal)
+		return false;
+	if (mProjectileType != PROJECTILE_PRIMAL_PEA && mProjectileType != PROJECTILE_BLOOMERANG)
+		return false;
+	if (mPortalTeleports >= MaxPortalTeleports || mPortalCooldown > 0)
+		return false;
+	if (mRow != thePortal->mGridY)
+		return false;
+	if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+	{
+		if (mMotionType != MOTION_STRAIGHT && mMotionType != MOTION_THREEPEATER)
+			return false;
+		if (mLastPortalX == thePortal->mGridX)
+			return false;
+	}
+	else if (mPortalExitX >= 0 && std::abs(mPosX - static_cast<float>(mPortalExitX)) <= 45.0f)
+		return false;
+
+	Rect aProjectileRect = GetProjectileRect();
+	const int aProjectileX = aProjectileRect.mX + aProjectileRect.mWidth / 2;
+	const int aPortalX = thePortal->mGridX * 80 + 55;
+	if (std::abs(aProjectileX - aPortalX) > 40)
+		return false;
+
+	if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+	{
+		const int aSourceRow = mRow;
+		const float aSourceY = mBoard->GetPosYBasedOnRow(mPosX, aSourceRow);
+		mPosX += theDestinationPortal->mGridX * 80 - aProjectileX + 60;
+		mRow = theDestinationPortal->mGridY;
+		if (mGroundPea)
+		{
+			FollowPeaGround();
+		}
+		else
+		{
+			const float aDeltaY = mBoard->GetPosYBasedOnRow(mPosX, mRow) - aSourceY;
+			mPosY += aDeltaY;
+			mShadowY += aDeltaY;
+			mX = static_cast<int>(mPosX);
+			mY = static_cast<int>(mPosY + mPosZ);
+		}
+		mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, mRow, 0);
+		mLastPortalX = theDestinationPortal->mGridX;
+		mPortalExitX = theDestinationPortal->mGridX * 80 + 55;
+		++mPortalTeleports;
+		return true;
+	}
+
+	const float aFlightDirection = (mReturning && mVelX <= 0.0f) ? -1.0f : 1.0f;
+	mPosX += theDestinationPortal->mGridX * 80 - aProjectileX + 60;
+	mPosX += aFlightDirection * 18.0f;
+	mRow = theDestinationPortal->mGridY;
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY);
+	mShadowY = mBoard->GetPosYBasedOnRow(mPosX, mRow) + 67.0f;
+	mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, mRow, 0);
+	mLastPortalX = theDestinationPortal->mGridX;
+	mPortalExitX = theDestinationPortal->mGridX * 80 + 55;
+	mPortalCooldown = 10;
+	++mPortalTeleports;
+	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY);
+	return true;
+}
+
 void Projectile::UpdateBloomerang()
 {
+	constexpr int BloomerangMaxAge = 1200;
 	++mProjectileAge;
+	if (mProjectileAge > BloomerangMaxAge)
+	{
+		Die();
+		return;
+	}
+	const float aPrevX = mPosX;
 	if (mReturning)
 	{
 		const bool wasOutbound = mVelX >= 0;
@@ -2160,12 +2239,15 @@ void Projectile::UpdateBloomerang()
 			}
 		}
 	}
+	const int aOriginRow = mOriginRow >= 0 ? mOriginRow : mRow;
+	const bool aCrossedOrigin = mReturning && mRow == aOriginRow && aPrevX > mOriginX && mPosX <= mOriginX;
 	if (!mReturning && (next == end || mPosX >= mTurnX))
 	{
 		mReturning = true;
 		if (mPosX >= mTurnX) mVelX = 0;
 	}
-	else if (mReturning && mPosX <= mOriginX) Die();
+	else if (mReturning && (aCrossedOrigin || mPosX < -60.0f))
+		Die();
 }
 
 void Projectile::Update()
@@ -2179,6 +2261,8 @@ void Projectile::Update()
 		return;
 	}
 
+	if (mPortalCooldown > 0)
+		--mPortalCooldown;
 	if (mProjectileType == PROJECTILE_BLOOMERANG)
 	{
 		UpdateBloomerang();

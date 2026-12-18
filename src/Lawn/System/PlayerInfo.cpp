@@ -58,6 +58,12 @@ PlantStarSave& PlayerInfo::GetPlantStarSave()
 	return mPlantStarSave;
 }
 
+CustomMinigameSave& PlayerInfo::GetCustomMinigameSave()
+{
+	mCustomMinigameSave.Load(PathFromU8(CustomMinigameFileName(mId)));
+	return mCustomMinigameSave;
+}
+
 uint32_t PlayerInfo::GetCustomMinigameRecord(GameMode theGameMode) const
 {
 	return mCustomMinigameSave.GetRecord(theGameMode);
