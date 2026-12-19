@@ -12,6 +12,13 @@
 
 namespace RelayCloudSave
 {
+struct HeldAugment
+{
+	int tier = 0;
+	std::string id;
+	bool fromTransmutation = false;
+};
+
 struct Settings
 {
 	std::string clientUid;
@@ -26,7 +33,7 @@ struct SeatSummary
 	int level = 1;
 	int cardSlotLimit = 6;
 	int unlockedPlantCount = 0;
-	std::vector<std::pair<int, std::string>> coreHexes;
+	std::vector<HeldAugment> coreHexes;
 };
 
 struct RunSummary
@@ -90,7 +97,7 @@ struct RestoreBuild
 	std::string runId;
 	int stageIndex = -1;
 	std::vector<int> ownedSeeds;
-	std::vector<std::pair<int, std::string>> heldAugments;
+	std::vector<HeldAugment> heldAugments;
 	bool transmutationUsed = false;
 	int baseSeedSlots = 6;
 	int bonusSlotIndex = -1;
@@ -532,16 +539,16 @@ private:
 	std::string_view mRest;
 };
 
-inline bool ReadAugmentPair(JsonReader& r, std::pair<int, std::string>& out)
+inline bool ReadAugment(JsonReader& r, HeldAugment& out)
 {
-	if (!r.Consume('['))
-		return false;
-	int q = 0;
-	std::string id;
-	if (!r.Int(q) || !r.Consume(',') || !r.String(id) || !r.Consume(']'))
-		return false;
-	out = {q, std::move(id)};
-	return true;
+	bool origin = false;
+	return r.Object([&](std::string_view key)
+	{
+		if (key == "tier") return r.Int(out.tier);
+		if (key == "id") return r.String(out.id);
+		if (key == "from_transmutation") return origin = r.Bool(out.fromTransmutation);
+		return r.SkipValue();
+	}) && origin && out.tier >= 1 && out.tier <= 3 && !out.id.empty();
 }
 
 inline bool ReadSeatSummary(JsonReader& r, SeatSummary& out)
@@ -564,8 +571,8 @@ inline bool ReadSeatSummary(JsonReader& r, SeatSummary& out)
 			out.coreHexes.clear();
 			return r.Array([&]()
 			{
-				std::pair<int, std::string> entry;
-				if (!ReadAugmentPair(r, entry))
+				HeldAugment entry;
+				if (!ReadAugment(r, entry))
 					return false;
 				out.coreHexes.push_back(std::move(entry));
 				return true;
@@ -780,8 +787,8 @@ inline bool ParseRestoreBuild(std::string_view json, RestoreBuild& out)
 			out.heldAugments.clear();
 			return r.Array([&]()
 			{
-				std::pair<int, std::string> entry;
-				if (!Detail::ReadAugmentPair(r, entry)) return false;
+				HeldAugment entry;
+				if (!Detail::ReadAugment(r, entry)) return false;
 				out.heldAugments.push_back(std::move(entry));
 				return true;
 			});

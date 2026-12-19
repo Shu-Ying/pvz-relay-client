@@ -200,6 +200,12 @@ std::unique_ptr<SysFont> SysFont::Load(SexyAppBase* theApp, const std::string& t
 	return std::unique_ptr<SysFont>(new SysFont(std::move(aFace)));
 }
 
+bool SysFont::HasGlyph(char32_t theChar) const
+{
+	std::scoped_lock aLock(mFace->mMutex);
+	return FT_Get_Char_Index(mFace->mFont, theChar) != 0;
+}
+
 int SysFont::StringWidth(std::string_view theString)
 {
 	std::scoped_lock aLock(mFace->mMutex);

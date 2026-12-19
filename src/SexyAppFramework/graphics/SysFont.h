@@ -15,6 +15,7 @@ public:
 	static std::unique_ptr<SysFont> Load(SexyAppBase* theApp, const std::string& thePath,
 		int theSize, bool theBold, bool theItalic, bool theShadow, bool theUnderline);
 
+	bool HasGlyph(char32_t theChar) const;
 	int StringWidth(std::string_view theString) override;
 	int CharWidth(char32_t theChar) override;
 	int CharWidthKern(char32_t theChar, char32_t thePrevChar) override;

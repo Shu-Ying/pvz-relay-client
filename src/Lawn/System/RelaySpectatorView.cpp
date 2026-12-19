@@ -46,6 +46,8 @@ namespace RelaySpectatorView
 namespace
 {
 constexpr size_t MaxPayloadBytes = 32956;
+constexpr size_t EncodeBudget = 32 * 1024;
+static_assert(EncodeBudget <= MaxPayloadBytes && EncodeBudget <= MaxCoopPayloadBytes);
 constexpr size_t HeaderBytes = 23;
 constexpr std::string_view BuildCommit = PVZP_COMMIT_HASH;
 static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
@@ -372,16 +374,48 @@ bool IsVisibleFriendlyIce(const Board::FriendlyIceSegment& segment)
 constexpr size_t MaxBursts = 24;
 constexpr size_t MaxMistTiles = MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y;
 
-void WriteBattleVisuals(Writer& writer, Board& board)
+// Encoder-only metadata. A budget cut may leave only a whole number of shots.
+struct ArcLayout
 {
-    writer.Byte(board.mEffectCounter);
-    const auto recent = [&writer](const auto& entries) {
-        const auto count = std::min(entries.size(), MaxBursts);
-        writer.Byte(static_cast<unsigned>(count));
-        return std::span(entries).last(count);
-    };
-    for (const auto& arc : recent(board.mLightningArcs))
+    size_t offset = 0;
+    std::array<bool, MaxBursts + 1> canKeep{true}; // zero arcs always fits
+};
+
+void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, ArcLayout& layout)
+{
+    // Shock reactions can insert independent arcs between links of a reed shot.
+    // Reserve a contiguous block per shot, newest first. ID zero is independent.
+    struct Group { size_t size = 0, next = 0; };
+    std::array<Group, Board::MaxReedChains + 1> groups{};
+    for (const auto& arc : arcs)
+        ++groups[arc.reedChain].size;
+    std::array<const Board::LightningArcVfx*, MaxBursts> selected{};
+    size_t count = 0;
+    for (auto it = arcs.rbegin(); it != arcs.rend(); ++it)
     {
+        if (!it->reedChain)
+        {
+            if (count < MaxBursts)
+                selected[count++] = &*it;
+            layout.canKeep[count] = true;
+            continue;
+        }
+        auto& group = groups[it->reedChain];
+        if (group.size)
+        {
+            if (group.size > MaxBursts - count) continue;
+            group.next = count;
+            count += group.size;
+            group.size = 0;
+            layout.canKeep[count] = true;
+        }
+        selected[group.next++] = &*it;
+    }
+    layout.offset = writer.bytes.size();
+    writer.Byte(static_cast<unsigned>(count));
+    while (count)
+    {
+        const auto& arc = *selected[--count];
         writer.Quantized(arc.x1, 8);
         writer.Quantized(arc.y1, 8);
         writer.Quantized(arc.x2, 8);
@@ -392,6 +426,17 @@ void WriteBattleVisuals(Writer& writer, Board& board)
         writer.Byte(arc.timer);
         writer.Byte(arc.maxTimer);
     }
+}
+
+void WriteBattleVisuals(Writer& writer, Board& board, ArcLayout& layout)
+{
+    writer.Byte(board.mEffectCounter);
+    WriteArcs(writer, board.mLightningArcs, layout);
+    const auto recent = [&writer](const auto& entries) {
+        const auto count = std::min(entries.size(), MaxBursts);
+        writer.Byte(static_cast<unsigned>(count));
+        return std::span(entries).last(count);
+    };
     for (const auto& reaction : recent(board.mReactionVfxs))
     {
         writer.Byte(static_cast<unsigned>(reaction.kind));
@@ -554,7 +599,7 @@ bool ReadBattleVisuals(Reader& reader, BattleVisuals& battle)
     return reader.valid;
 }
 
-void WriteEnvironment(Writer& writer, Board& board, bool hugeWaveWarning = false)
+ArcLayout WriteEnvironment(Writer& writer, Board& board, bool hugeWaveWarning = false)
 {
     const auto fog = board.FogVisual();
     const auto rain = board.AcidRainVisual();
@@ -651,7 +696,24 @@ void WriteEnvironment(Writer& writer, Board& board, bool hugeWaveWarning = false
                 writer.Byte(blast.timer);
             }
     }
-    WriteBattleVisuals(writer, board);
+    ArcLayout layout;
+    WriteBattleVisuals(writer, board, layout);
+    return layout;
+}
+
+// Arcs live in the environment for wire compatibility, but yield to entity records.
+// Each has four quantized coordinates, RGB and two timers. Drop oldest first.
+size_t TrimArcs(std::string& bytes, const ArcLayout& layout, size_t excess)
+{
+    constexpr size_t stride = 4 * 2 + 3 + 2;
+    const size_t offset = layout.offset;
+    if (!excess || offset >= bytes.size()) return 0;
+    const size_t count = static_cast<uint8_t>(bytes[offset]);
+    size_t remove = std::min(count, (excess + stride - 1) / stride);
+    while (remove < count && !layout.canKeep[count - remove]) ++remove;
+    bytes.erase(offset + 1, remove * stride);
+    bytes[offset] = static_cast<char>(count - remove);
+    return remove * stride;
 }
 
 bool ReadEnvironment(Reader& reader, Environment& environment, bool* hugeWaveWarning = nullptr, bool hasBattleVisuals = true)
@@ -876,7 +938,7 @@ bool IsLawnAnimation(unsigned type, bool coopIntro = false)
     if (type == REANIM_READYSETPLANT || type == REANIM_ZOMBIES_WON)
         return coopIntro;
     // The gameplay animation range is followed by the menu, garden and credits assets.
-    return (type >= REANIM_BLOOMERANG && type <= REANIM_BONKCHOY) ||
+    return (type >= REANIM_BLOOMERANG && type <= REANIM_LIGHTNING_REED) ||
         (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE) ||
         type == REANIM_SODROLL || type == REANIM_HAMMER || type == REANIM_RAIN_CIRCLE ||
         type == REANIM_RAIN_SPLASH || type == REANIM_ZOMBIE_SURPRISE ||
@@ -1768,12 +1830,25 @@ void DrawRemoteMeter(LawnApp& app, Graphics& g, const Drawable& item)
     DrawHBarFill(&g, left, y, width, height, ratio, color, style == Track::Body ? std::min(green, 100) : 0);
 }
 
+// Charred animations never need a ground clip. Reserve two off-board clip values
+// (bit 0 = pressure); legacy readers simply clip well below the lawn.
+constexpr int16_t ElectricCharActive = 0x4000;
+static_assert(BOARD_HEIGHT < ElectricCharActive);
+
 void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
 {
     Board& board = list.board;
     if (zombie.mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED && !carried)
         return;
 
+    if (zombie.mElectricCharred)
+    {
+        auto* anim = board.mApp->ReanimationTryToGet(zombie.mMoweredReanimID);
+        const bool pressure = board.mZombies.mSize > 50 ||
+            board.mZombies.mSize + board.mPlants.mSize + board.mProjectiles.mSize > 160;
+        list.AddAnimation(anim, zombie.mRenderOrder, 0, 0, 0, nullptr, ElectricCharActive | int(pressure));
+        return;
+    }
     ZombieDrawPosition position;
     zombie.GetDrawPos(position);
     const float knockbackOffset = zombie.GetKnockbackDrawOffset();
@@ -2735,7 +2810,7 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
             Board::DrawFriendlyIce(graphics, row.segments, row.groundY, roof);
 }
 
-void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
+void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
 {
     const auto& definition = *anim.mDefinition;
     const bool sharedGroup = item.type == REANIM_BONKCHOY && item.groups.size() == 1;
@@ -2743,7 +2818,7 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, 
     const int frameEnd = item.frameStart + item.frameCount;
     if ((item.type == REANIM_BONKCHOY && (!sharedGroup || !anim.TrackExists("anim_ult_loop"))) ||
         ((item.type == REANIM_ICEBERG_LETTUCE || item.type == REANIM_PRIMAL_SUNFLOWER ||
-          item.type == REANIM_PRIMAL_PEASHOOTER) && definition.mTracks.count != trackCount))
+          item.type == REANIM_PRIMAL_PEASHOOTER || item.type == REANIM_LIGHTNING_REED) && definition.mTracks.count != trackCount))
     {
         // An older local pak can lack this plant. Never apply foreign track indices.
         Plant::DrawSeedType(graphics, SEED_PEASHOOTER, SEED_NONE, VARIATION_NORMAL, pose.x, pose.y);
@@ -2786,6 +2861,16 @@ void DrawAnimation(Graphics* graphics, const Drawable& item, Reanimation& anim, 
         anim.GetTrackInstanceByName("fullscreen")->mTrackColor = Color::Black;
     if (item.clipBottom != std::numeric_limits<int16_t>::max())
         graphics->ClipRect(0, 0, BOARD_WIDTH, item.clipBottom);
+    if (item.type == REANIM_ZOMBIE_CHARRED && (item.clipBottom & ~1) == ElectricCharActive)
+    {
+        // Reconstruct the standard torso relative to PlayCharredAnimation's origin.
+        const float scale = std::abs(item.a);
+        const Rect bounds(int(pose.x + 14 * item.a), int(pose.y + 10 * scale),
+            int(42 * scale), int(115 * scale));
+        Zombie::DrawElectricChar(graphics, anim, bounds, app.mUpdateCount,
+            app.mClientSettings.mReduceHighWaveEffects || (item.clipBottom & 1));
+        return;
+    }
     if (visibleGroups & (1u << RENDER_GROUP_NORMAL))
         anim.DrawRenderGroup(graphics, RENDER_GROUP_NORMAL);
     if (item.helms.HasOverlay())
@@ -3184,11 +3269,11 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     for (const auto& perk : held)
     {
         perks.Word(static_cast<unsigned>(perk.definition - definitions.data()));
-        perks.Byte(static_cast<unsigned>(perk.quality));
+        perks.Byte(static_cast<unsigned>(perk.quality) | (perk.fromTransmutation ? 0x80 : 0));
         perks.Word(std::clamp(perk.level, 1, 65535));
     }
     Writer environment;
-    WriteEnvironment(environment, board);
+    const auto arcLayout = WriteEnvironment(environment, board);
     size_t totalBytes = HeaderBytes - 1 + environment.bytes.size() + BuildCommit.size() +
         seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
     std::vector<std::pair<int, std::string>> encoded;
@@ -3197,7 +3282,9 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
     {
         Writer record;
         WriteDrawable(record, item);
-        if (totalBytes + record.bytes.size() <= MaxPayloadBytes)
+        if (totalBytes + record.bytes.size() > EncodeBudget)
+            totalBytes -= TrimArcs(environment.bytes, arcLayout, totalBytes + record.bytes.size() - EncodeBudget);
+        if (totalBytes + record.bytes.size() <= EncodeBudget)
         {
             totalBytes += record.bytes.size();
             encoded.emplace_back(item.order, std::move(record.bytes));
@@ -3376,12 +3463,13 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     for (unsigned index = 0; index < perkCount; ++index)
     {
         const auto definition = reader.Word();
-        const auto quality = static_cast<RelayPerkQuality>(reader.Byte());
+        const auto encoded = reader.Byte();
+        const auto quality = static_cast<RelayPerkQuality>(encoded & 0x7f);
         const auto level = reader.Word();
         if (definition >= definitions.size() || quality < RelayPerkQuality::Silver ||
             quality > RelayPerkQuality::Prismatic || level == 0)
             return DecodeResult::Invalid;
-        frame->heldPerks.push_back({&definitions[definition], quality, level});
+        frame->heldPerks.push_back({&definitions[definition], quality, level, (encoded & 0x80) != 0});
     }
     frame->plantStatuses.reserve(statusCount);
     std::array<bool, PlantStatusView::MaxPlants> statusSlots{};
@@ -3645,7 +3733,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         case Kind::Animation:
         {
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&itemGraphics, item, *animation, item);
+                DrawAnimation(app, &itemGraphics, item, *animation, item);
             break;
         }
         case Kind::Sprite:
@@ -3769,6 +3857,7 @@ struct CoopCaptureData
     uint8_t waveProgress = 0;
     int8_t zombossWarningRow = -1;
     std::string environmentBytes;
+    ArcLayout arcLayout;
     std::vector<Drawable> items;
 };
 
@@ -3914,7 +4003,7 @@ void DrawRenderDataFrame(
         {
         case Kind::Animation:
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&itemGraphics, item, *animation, pose);
+                DrawAnimation(app, &itemGraphics, item, *animation, pose);
             break;
         case Kind::Sprite:
         case Kind::ReflectedProjectile:
@@ -4012,7 +4101,7 @@ void DrawRenderDataFrame(
     for (const auto& item : items)
         if (item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON)
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(&lawn, item, *animation, item);
+                DrawAnimation(app, &lawn, item, *animation, item);
 }
 } // namespace
 
@@ -4065,7 +4154,7 @@ CoopRawFrame CaptureCoopRaw(
 
     Writer envWriter;
     const bool hugeWaveWarning = board.mAdvice->mMessageStyle == MESSAGE_STYLE_HUGE_WAVE && board.mAdvice->IsBeingDisplayed();
-    WriteEnvironment(envWriter, board, hugeWaveWarning);
+    data->arcLayout = WriteEnvironment(envWriter, board, hugeWaveWarning);
     data->environmentBytes = std::move(envWriter.bytes);
 
     CaptureList list{board, {}, {}, raw.intro.has_value()};
@@ -4330,11 +4419,12 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
     for (size_t i = 0; i < statusCount; ++i)
         WritePlantStatus(statusWriter, raw.plantStatuses[i]);
 
-    const size_t fixedBytes = CoopHeaderBytes + (raw.intro ? CoopIntroBytes : 0) +
+    auto environmentBytes = data.environmentBytes;
+    size_t fixedBytes = CoopHeaderBytes + (raw.intro ? CoopIntroBytes : 0) +
         data.environmentBytes.size() + hotspotsWriter.bytes.size() + audioWriter.bytes.size() +
         statusWriter.bytes.size();
     const uint8_t version = raw.intro ? CoopIntroVersion : CoopVersion;
-    const size_t remainingBudget = fixedBytes < MaxCoopPayloadBytes ? (MaxCoopPayloadBytes - fixedBytes) : 0;
+    size_t entityBytes = 0;
 
     std::vector<std::string> itemBytes;
     std::vector<RelayCoopFrame::BudgetCandidate> candidates;
@@ -4350,10 +4440,14 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
             RelayCoop::AppendLE(w.bytes, data.items[i].entityId);
             w.Word(data.items[i].animKey);
         }
+        if (data.items[i].priority != RelayCoopFrame::Priority::Low) entityBytes += w.bytes.size();
         itemBytes[i] = std::move(w.bytes);
         candidates.push_back(RelayCoopFrame::BudgetCandidate{i, data.items[i].priority, itemBytes[i].size()});
     }
 
+    if (fixedBytes + entityBytes > EncodeBudget)
+        fixedBytes -= TrimArcs(environmentBytes, data.arcLayout, fixedBytes + entityBytes - EncodeBudget);
+    const size_t remainingBudget = fixedBytes < EncodeBudget ? EncodeBudget - fixedBytes : 0;
     const auto budget = RelayCoopFrame::PackPriorityBudget(candidates, remainingBudget);
     std::vector<size_t> accepted = budget.acceptedIndices;
     std::stable_sort(accepted.begin(), accepted.end(), [&](size_t a, size_t b) {
@@ -4380,7 +4474,7 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
     writer.Byte(static_cast<uint8_t>(eventCount + 1));
     writer.Word(static_cast<uint16_t>(accepted.size()));
     PVZP_ASSERT(writer.bytes.size() == CoopHeaderBytes);
-    if (writer.bytes.size() != CoopHeaderBytes || fixedBytes > MaxCoopPayloadBytes)
+    if (writer.bytes.size() != CoopHeaderBytes || fixedBytes > EncodeBudget)
         return {};
     if (raw.intro)
     {
@@ -4389,7 +4483,7 @@ std::string EncodeCoopRaw(const CoopRawFrame& raw, CoopPackStats* stats)
         writer.Byte(raw.intro->revealCard);
         writer.Byte(raw.intro->chooserVisible);
     }
-    writer.bytes += data.environmentBytes;
+    writer.bytes += environmentBytes;
     writer.bytes += hotspotsWriter.bytes;
     writer.bytes += audioWriter.bytes;
     writer.bytes += statusWriter.bytes;
@@ -4633,14 +4727,14 @@ void DrawCoop(
                 if (item.kind != Kind::Animation || item.type != REANIM_READYSETPLANT)
                     continue;
                 if (auto* animation = gRendererCache.Get(item.type))
-                    DrawAnimation(&lawn, item, *animation, item);
+                    DrawAnimation(app, &lawn, item, *animation, item);
                 break;
             }
         }
         for (const auto& item : items)
             if (item.kind == Kind::Animation && item.type == REANIM_FINAL_WAVE)
                 if (auto* animation = gRendererCache.Get(item.type))
-                    DrawAnimation(&lawn, item, *animation, item);
+                    DrawAnimation(app, &lawn, item, *animation, item);
     };
 
     if (!prevFrame || !prevFrame->render || prevFrame->boardEpoch != currFrame.boardEpoch ||

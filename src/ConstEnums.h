@@ -264,7 +264,8 @@ enum DamageFlags : int32_t
 	DAMAGE_PYRO_TICK = 13,
 	DAMAGE_SOURCE_RESOLVED = 14, // The original hit already resolved its crit and source damage multiplier.
 	DAMAGE_EXACT_ARMOR_LOSS = 15, // Armor removal or synchronization with an authoritative health value.
-	DAMAGE_DANCER_SHARE = 16
+	DAMAGE_DANCER_SHARE = 16,
+	DAMAGE_ELECTRIC_ARC = 17 // Electric finisher without a second elemental application.
 };
 enum class DamageTag : int32_t
 {
@@ -1006,6 +1007,7 @@ enum ReanimationType : uint32_t {
 	REANIM_PRIMAL_SUNFLOWER,
 	REANIM_PRIMAL_PEASHOOTER,
 	REANIM_BONKCHOY,
+	REANIM_LIGHTNING_REED,
 	NUM_REANIMS
 };
 enum ReanimLoopType : int32_t
@@ -1160,6 +1162,7 @@ enum SeedType : int32_t
 	SEED_PRIMAL_SUNFLOWER = 76,
 	SEED_PRIMAL_PEASHOOTER = 77,
 	SEED_BONKCHOY = 78,
+	SEED_LIGHTNING_REED = 79,
 	NUM_SEED_TYPES,
 	SEED_EXT_FIRST = SEED_BLOOMERANG,
 	NUM_SEEDS_IN_CHOOSER = NUM_SEED_TYPES,
@@ -1169,12 +1172,12 @@ enum SeedType : int32_t
 // Minigame packets keep their original IDs and are not plant definitions.
 constexpr bool IsPlantSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY;
+	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED;
 }
 
 constexpr bool IsChooserSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY;
+	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED;
 }
 constexpr bool IsImitaterTarget(int seed)
 {

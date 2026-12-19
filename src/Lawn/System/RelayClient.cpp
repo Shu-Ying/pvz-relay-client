@@ -105,7 +105,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 35;
+constexpr int RelayRoomHandshakeVersion = 36;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -1778,7 +1778,8 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, SuperGloveCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
-				const int count = ExtensionPlants::Available(SEED_BONKCHOY) ? int(NUM_SEEDS_IN_CHOOSER) :
+				const int count = ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(NUM_SEEDS_IN_CHOOSER) :
+					ExtensionPlants::Available(SEED_BONKCHOY) ? int(SEED_LIGHTNING_REED) :
 					ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(SEED_BONKCHOY) :
 					ExtensionPlants::Available(SEED_PRIMAL_SUNFLOWER) ? int(SEED_PRIMAL_PEASHOOTER) : int(SEED_PRIMAL_SUNFLOWER);
 				std::string table(count, 0);
@@ -4061,12 +4062,12 @@ struct RelayClient::State
 			std::string aToken;
 			while (input >> aToken)
 			{
-				if (aToken.size() < 3 || aToken.size() > 66 || aToken[1] != ':' || aToken[0] < '1' || aToken[0] > '3')
+				if (aToken.size() < 5 || aToken.size() > 68 || aToken[3] != ':' || (aToken[2] != '0' && aToken[2] != '1') || aToken[1] != ':' || aToken[0] < '1' || aToken[0] > '3')
 					return false;
-				const auto anId = std::string_view(aToken).substr(2);
+				const auto anId = std::string_view(aToken).substr(4);
 				const auto aPerk = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
 				if (aPerk != aDefinitions.end())
-					aMember->heldAugments.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aToken[0] - '0'));
+					aMember->heldAugments.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aToken[0] - '0'), aToken[2] == '1');
 			}
 			return true;
 		}
@@ -6044,6 +6045,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 
 void RelayClient::ExitSpectate(LawnApp& app)
 {
+	if (SpectatorTarget()) Chat::Close(app);
 	if (mState->room.coopRole == RelayCoop::Role::P2 && mState->spectator.pendingTarget)
 		app.StopSpectatorBattleSamples();
 	mState->RequestSpectatorTarget(0, 0, SDL_GetTicks());

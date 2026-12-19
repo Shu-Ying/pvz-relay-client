@@ -213,7 +213,7 @@ public:
 		std::span<const RelayPerkState::HeldPerk> rewards, int ticks);
 	static constexpr int TransmutationAnimationTicks = 42;
 	static void             DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Sexy::Rect& theRect,
-		const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked);
+		const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked, bool transformed = false);
 	uint32_t                CoopVoteRevision() const;
 	static Sexy::Rect       RelayRefreshButtonRect(int theWidth, int theCount, int theIndex);
 	void                    StartCoopDraftClock();

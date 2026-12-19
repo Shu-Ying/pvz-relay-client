@@ -3,6 +3,7 @@
 extern "C" size_t pvz_chat_catalog(const char *, char *, size_t, bool);
 #endif
 #include "ChatEditor.h"
+#include "ChatDisplay.h"
 namespace Chat {
 View::View(Board &b) : mApp(b.mApp), board(&b) {}
 struct Message {
@@ -28,6 +29,8 @@ struct State {
   bool draggingGrid = false, draggingLog = false, moved = false;
   std::string pressedId;
   uint64_t self = 0, until[2]{}, nextCatalog = 0, noticeUntil = 0;
+  bool escapeDown = false;
+  std::map<uint64_t, Point> portraits;
   std::deque<Message> history, local;
   std::deque<bool> pending;
   Editor editor;
@@ -40,6 +43,10 @@ struct State {
   std::unique_ptr<SysFont> font;
 };
 static State s;
+void BeginHud() { s.portraits.clear(); }
+void Portrait(uint64_t sender, int right, int top) {
+  s.portraits[sender] = Point(right + 6, top);
+}
 static void catalog(bool force) {
 #ifdef PVZ_RELAY_ONLINE
 #ifdef _WIN32
@@ -81,7 +88,10 @@ static void catalog(bool force) {
 #endif
 }
 void Start() { catalog(false); }
-void Reset() { s = State{}; }
+void Reset() {
+  if (s.owner) Close(*s.owner);
+  s = State{};
+}
 static bool online(View b) {
   return b.mApp->mRelay && b.mApp->mRelay->IsRoom();
 }
@@ -97,6 +107,7 @@ void Close(View b) {
   if (s.owner != b.mApp)
     return;
   blur();
+  s.escapeDown = false;
   s.owner = nullptr;
   s.board = nullptr;
   s.captures = 0;
@@ -209,7 +220,10 @@ static void send(View b, const std::string *id = nullptr) {
         }
       }
     }
-    append(s.local, {0, b.mApp->GetString("RELAY_CHAT_ME", "Me"), body, e});
+    std::string name = b.mApp->mPlayerInfo ? b.mApp->mPlayerInfo->mName : "";
+    if (name.find_first_not_of(" \t\r\n") == name.npos)
+      name = b.mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+    append(s.local, {0, name, body, e});
   }
   s.until[e] = now + (e ? 5000 : 3000);
   if (!e)
@@ -252,6 +266,7 @@ static bool keyboard(const SDL_Event &ev) {
       return true;
     switch (ev.key.key) {
     case SDLK_ESCAPE:
+      s.escapeDown = true;
       blur();
       break;
     case SDLK_LEFT:
@@ -299,7 +314,12 @@ static Layout layout(View b) {
   int right = safe.mX + safe.mWidth;
   int top = safe.mY;
   auto below = [&](Rect r) { top = std::max(top, r.mY + r.mHeight); };
-  if (b.board) {
+  auto stage = app.mCoopStageWidget.get();
+  bool watching = !b.board && stage && app.mRelay &&
+      (app.mRelay->GetRoom().observerSeat || app.mRelay->SpectatorTarget());
+  if (watching)
+    top = std::max(top, stage->ChatTop());
+  else if (b.board) {
     auto &menu = *b.board->mMenuButton;
     if (!menu.mBtnNoDraw)
       below(Rect(menu.mX, menu.mY, menu.mWidth, menu.mHeight));
@@ -307,11 +327,12 @@ static Layout layout(View b) {
       below(AugmentTestButtonRect(app));
   } else
     below(CoopHudView::MenuRect(app));
-  if (!b.board || b.board->HasBattleAugmentButton())
+  if (!watching && (!b.board || b.board->HasBattleAugmentButton()))
     below(AugmentButtonRect(app,
                             app.GetString("RELAY_AUGMENT_LIST", "Augments")));
   top += 8;
   int bottom = std::min(536, safe.mY + safe.mHeight - 8);
+  if (watching) bottom = std::min(bottom, stage->ChatBottom() - 8);
   int x = right - 278, y = bottom - 44;
   return {{right - 62, std::min(470, bottom - 48), 48, 48},
           {x, top, 268, bottom - top},
@@ -399,6 +420,13 @@ static void down(View b, const Layout &l, int x, int y) {
 // SDL may deliver both the native finger and its synthesized mouse stream,
 // in either order. Capture both, but perform the gesture only once.
 bool Event(const SDL_Event &ev) {
+  if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+    s.escapeDown = false;
+  if (s.escapeDown && (ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_KEY_DOWN) &&
+      ev.key.key == SDLK_ESCAPE) {
+    s.escapeDown = ev.type == SDL_EVENT_KEY_DOWN;
+    return true;
+  }
   if (ev.type == SDL_EVENT_WINDOW_RESIZED ||
       ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
       ev.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
@@ -417,7 +445,8 @@ bool Event(const SDL_Event &ev) {
                  (!app->IsRelayRoomMatch() || app->mRelay->GetRoom().finish ==
                                                   RelayClient::FinishKind::None)
            : app->mCoopStageWidget && !app->mCoopStageWidget->ChatMenuOpen() &&
-                 app->mRelay && app->mRelay->GetRoom().phase == 'P');
+                 app->mRelay && app->mRelay->GetRoom().phase == 'P' &&
+                 app->mRelay->GetRoom().finish == RelayClient::FinishKind::None);
   if (!active) {
     blur();
     s.open = s.grid = false;
@@ -499,6 +528,10 @@ bool Event(const SDL_Event &ev) {
     return true;
   }
   if (press) {
+    if (!Captured() && !hit && !b.board && app->mCoopStageWidget->ObserverControlAt(x, y)) {
+      blur();
+      return false;
+    }
     if (!Captured() && ((!hit && !s.open) || app->mWidgetManager->mDownButtons))
       return false;
     if (source == 4)
@@ -555,11 +588,8 @@ void Draw(View b, Graphics *g) {
   }
   if (!s.font && (s.open || !(online(b) ? s.history : s.local).empty())) {
     for (auto path :
-         {"data/chat.ttf", "C:/Windows/Fonts/msyh.ttc",
-          "C:/Windows/Fonts/simsun.ttc",
-          "/system/fonts/NotoSansCJK-Regular.ttc",
-          "/system/fonts/NotoSansSC-Regular.otf", "C:/Windows/Fonts/arial.ttf",
-          "/system/fonts/Roboto-Regular.ttf"}) {
+         {"data/zh-CN-font.ttf", "zh-CN-font.ttf", "local/zh-CN-font.ttf",
+          "../../../local/zh-CN-font.ttf", "data/chat.ttf"}) {
       s.font = SysFont::Load(app, path, 15, true, false, false, false);
       if (s.font)
         break;
@@ -713,7 +743,7 @@ void Draw(View b, Graphics *g) {
         break;
       }
     label = "[" + label + "]";
-    Rect area(r.mX + r.mWidth / 2 - 26, r.mY, 52, r.mHeight);
+    Rect area = r;
     std::vector<std::string> lines;
     std::string part;
     for (size_t i = 0; i < label.size();) {
@@ -721,7 +751,7 @@ void Draw(View b, Graphics *g) {
       while (j < label.size() && (label[j] & 0xc0) == 0x80)
         ++j;
       auto ch = label.substr(i, j - i);
-      if (inputFont()->StringWidth(part + ch) > 52) {
+      if (inputFont()->StringWidth(part + ch) > area.mWidth) {
         lines.push_back(part);
         part.clear();
       }
@@ -729,9 +759,9 @@ void Draw(View b, Graphics *g) {
       i = j;
     }
     lines.push_back(part);
-    int count = std::min(3, int(lines.size()));
+    int count = std::min(area.mHeight / 16, int(lines.size()));
     for (int i = 0; i < count; ++i)
-      text({area.mX, area.mY + area.mHeight / 2 - count * 8 + 16 * i, 52, 16},
+      text({area.mX, area.mY + area.mHeight / 2 - count * 8 + 16 * i, area.mWidth, 16},
            lines[i], Color(255, 235, 183, alpha), true);
   };
   auto cd = [&](int i) {
@@ -855,17 +885,65 @@ void Draw(View b, Graphics *g) {
        Color::White, true, 10);
   }
   int y = s.open ? l.input.mY - 4 : l.entry.mY - 6;
-  for (int i = s.open ? s.scroll : 0; i < int(q.size()) && (s.open || i < 2);
-       ++i) {
+  auto measure = [](std::string_view str) { return inputFont()->StringWidth(str); };
+  auto bubble = [&](const Message &m) {
+    return portraitOnly(m.emoji, !online(b) || m.sender == s.self, s.portraits.contains(m.sender));
+  };
+  int previews = 0;
+  for (int i = s.open ? s.scroll : 0; i < int(q.size()) && previews < 2; ++i) {
     auto &m = q[q.size() - 1 - i];
     auto age = now - m.at;
-    if (!s.open && (!m.at || age >= 4000))
+    if (!s.open && (!m.at || age >= 4000 || bubble(m)))
       continue;
-    int a = s.open ? 255 : std::min(235, int(4000 - age) * 235 / 700);
+    int a = s.open ? 255 : std::min(255, int(4000 - age) * 255 / 700);
     bool mine = !online(b) || m.sender == s.self;
-    Color tag = mine                       ? Color(128, 241, 180, a)
-                : m.label.ends_with("-2P") ? Color(132, 209, 255, a)
-                                           : Color(245, 213, 145, a);
+    auto suffix = online(b) ? identitySuffix(m.label) : std::string_view{};
+    bool observer = suffix.starts_with("(观战");
+    Color tag = mine ? Color(92, 224, 122, a)
+                : observer ? Color(196, 167, 255, a)
+                : suffix.ends_with("·2P)") || m.label.ends_with("-2P") ? Color(132, 209, 255, a)
+                : Color(245, 213, 145, a);
+    std::string name;
+    auto raw = std::string_view(m.label).substr(0, m.label.size() - suffix.size());
+    size_t offset = 0;
+    char32_t ch;
+    while (offset < raw.size()) {
+      auto start = offset;
+      if (!Sexy::UTF8DecodeNext(raw, offset, ch))
+        break;
+      if (ch == 0xa0)
+        name += ' ';
+      else if (s.font && !s.font->HasGlyph(ch))
+        name += std::format("U+{:04X}", uint32_t(ch));
+      else
+        name += raw.substr(start, offset - start);
+    }
+    std::string tail;
+    if (!suffix.empty()) {
+      if (raw.empty())
+        name = app->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+      auto localized = observer ? app->GetString("RELAY_CHAT_VIEWER", "Viewer ")
+                                : app->GetString("RELAY_CHAT_SEAT", "Seat ");
+      tail = "(" + localized + std::string(suffix.substr(std::string_view("(座位").size()));
+    }
+    auto fitLabel = [&](int width) { return fitText(name, width, measure, tail); };
+    if (!s.open) {
+      ++previews;
+      const auto sender = fitLabel(166) + ":";
+      const int split = measure(sender) + 9;
+      auto body = m.emoji ? std::string{} : fitText(m.body, 268 - split - 10, measure);
+      int w = split + (m.emoji ? 36 : measure(body)) + 10;
+      int h = m.emoji ? 44 : 26;
+      y -= h + 4;
+      int x = l.entry.mX + l.entry.mWidth - w;
+      fill({x, y, w, h}, Color(43, 28, 18, a * 9 / 10));
+      text({x + 2, y, split, h}, sender, tag);
+      if (m.emoji)
+        icon({x + split + 4, y + 4, 36, 36}, m.body, a);
+      else
+        text({x + split, y, w - split, h}, body, Color(245, 241, 222, a));
+      continue;
+    }
     std::vector<std::string> lines;
     std::string row;
     if (!m.emoji) {
@@ -875,8 +953,6 @@ void Draw(View b, Graphics *g) {
           ++end;
         auto ch = m.body.substr(pos, end - pos);
         if (inputFont()->StringWidth(row + ch) > 235) {
-          if (!s.open)
-            break;
           lines.push_back(row);
           row.clear();
         }
@@ -890,8 +966,8 @@ void Draw(View b, Graphics *g) {
     if (y < l.log.mY)
       break;
     Rect r(l.log.mX, y, 246, h);
-    fill(r, s.open ? Color(72, 45, 26) : Color(43, 28, 18, a * 9 / 10));
-    text({r.mX, y, m.emoji ? 170 : 246, m.emoji ? h : 22}, m.label, tag);
+    fill(r, Color(72, 45, 26));
+    text({r.mX, y, m.emoji ? 170 : 246, m.emoji ? h : 22}, fitLabel(m.emoji ? 162 : 238), tag);
     if (m.emoji)
       icon({r.mX + 180, y + 8, 40, 40}, m.body, a);
     int ty = y + 21;
@@ -940,25 +1016,10 @@ void Draw(View b, Graphics *g) {
     auto age = now - m.at;
     if (!m.at || age >= 4000)
       break;
-    if (!m.emoji)
+    if (!bubble(m))
       continue;
-    int x = l.entry.mX - 60, by = l.entry.mY - 14;
-    if (online(b) && m.sender != s.self) {
-      auto team = app->mRelay->Teammates();
-
-      int idx = 0;
-      for (int j = 0; j < int(team.size()); ++j)
-        if (m.label.starts_with(std::to_string(team[j].seat) + "-"))
-          idx = j;
-      auto p = b.board ? GetRelayPortraitLayout(*b.board,
-                                                std::max(1, int(team.size())))
-                             .Portrait(*b.board, idx)
-                       : Rect(app->mGLInterface->GetSafeLogicalArea().mX + 6,
-                              110 + idx * 52, 40, 40);
-      x = p.mX + p.mWidth + 6;
-      by = p.mY;
-    } else if (s.open)
-      x = l.panel.mX - 60;
+    auto anchor = s.portraits.at(m.sender);
+    int x = anchor.mX, by = anchor.mY;
     if (std::find(anchors.begin(), anchors.end(), by) != anchors.end())
       continue;
     anchors.push_back(by);

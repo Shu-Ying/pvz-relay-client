@@ -81,6 +81,10 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_LIGHTNING_REED:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_ONE", "Rapid Flash - Attack speed +12%")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_TWO", "High Voltage - Two extra jumps. +20% damage to shocked or metal-armored targets.")
+				: theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_THREE", "Thunderstrike - Every fifth shot deals 250% damage and double shock. Chains reach 180px and deal 150%. Shocked targets release a 25-damage burst within 90px.");
 		case SEED_BONKCHOY:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_ONE", "Fast Fists - 12% faster attacks")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_TWO", "Fighting Spirit - 35% more energy from kills and assists")
@@ -1077,6 +1081,10 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
+	case SEED_LIGHTNING_REED:
+		aDescription = mApp->GetString("LIGHTNING_REED_DESCRIPTION",
+			"Lightning Reed strikes the nearest enemy in three lanes.\n{SHORTLINE}\n{KEYWORD}Chain lightning: {STAT}Jumps to three more targets, favoring metal armor and water. Bypasses shields. Only the first bolt can pop balloons.");
+		break;
 	case SEED_BONKCHOY:
 		aDescription = mApp->GetString("BONKCHOY_DESCRIPTION",
 			"Bonk Choy punches enemies in front and behind.\n{SHORTLINE}\n"

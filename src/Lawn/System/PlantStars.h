@@ -143,6 +143,15 @@ struct PlantStarTier
 	int bonkHealPercent = 0;
 	int bonkSpeedPercent = 0;
 	int bonkSpeedTicks = 0;
+	int reedBounces = 0;
+	int reedBonusPercent = 0;
+	int reedEvery = 0;
+	int reedDirectPercent = 0;
+	int reedShockPercent = 0;
+	int reedRadiusPx = 0;
+	int reedChainPercent = 0;
+	int reedBlastRadiusPx = 0;
+	int reedBlastDamage = 0;
 	bool imitaterBoost = false;
 	bool garlicWeakness = false;
 	bool garlicRegen = false;

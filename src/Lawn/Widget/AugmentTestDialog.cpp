@@ -309,7 +309,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 			if (mTab == Tab::Perks)
 			{
 				const auto* aPerk = aPerks[anIndex];
-				aText(mApp->GetString(aPerk->nameKey, aPerk->name), aRect.mX + 10, aRect.mY + 27);
+				aText(RelayPerkTitle(mApp, *aPerk, mQuality), aRect.mX + 10, aRect.mY + 27);
 				const auto aHeld = std::ranges::find_if(aSetup.perks, [&](const auto& anEntry) {
 					return anEntry.definition == aPerk && anEntry.quality == mQuality;
 				});

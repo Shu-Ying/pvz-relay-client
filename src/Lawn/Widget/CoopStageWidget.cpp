@@ -365,7 +365,7 @@ void CoopStageWidget::Update()
 			{
 				const auto reward = std::ranges::find(definitions, std::string_view(id), &RelayPerkDefinition::id);
 				if (reward != definitions.end() && mTransmutationRewardCount < mTransmutationRewards.size())
-					mTransmutationRewards[mTransmutationRewardCount++] = {&*reward, quality, 1};
+					mTransmutationRewards[mTransmutationRewardCount++] = {&*reward, quality, 1, true};
 			}
 			mTransmutationSelected = &*selected;
 			mTransmutationQuality = draft.quality;
@@ -439,6 +439,7 @@ bool CoopStageWidget::WantsWideMouse(int x, int y)
 	const auto layout = CoopHudView::GetLayout(*mApp, hud ? static_cast<int>(hud->slots.size()) : 0);
 	if (!layout.IsWide())
 		return false;
+	if (Chat::Hit(*mApp, x, y)) return true;
 	if (relay.SpectatorTarget())
 		return false;
 	if (CoopHudView::MenuRect(*mApp).Contains(x, y) ||
@@ -452,8 +453,39 @@ bool CoopStageWidget::WantsWideMouse(int x, int y)
 	return relay.CoopPhase() == RelayCoop::Phase::Choosing || y < CoopHudLayout::CardHeight + 8;
 }
 
+int CoopStageWidget::ChatTop() const
+{
+	const auto& r = mApp->mRelay->GetRoom().observerSeat ? ObserverLeaveRect : PartnerReturnRect;
+	return r.mY + r.mHeight;
+}
+
+int CoopStageWidget::ChatBottom() const
+{
+	int bottom = BOARD_HEIGHT - (IMAGE_FLAGMETER ? IMAGE_FLAGMETER->GetCelHeight() : 56);
+	const auto& room = mApp->mRelay->GetRoom();
+	if (room.observerSeat)
+		for (const auto& member : room.members)
+			if (member.online)
+				bottom = std::min(bottom, ObserverTargetRect(member.seat).mY);
+	return bottom;
+}
+
+bool CoopStageWidget::ObserverControlAt(int x, int y) const
+{
+	const auto& room = mApp->mRelay->GetRoom();
+	if (!room.observerSeat)
+		return false;
+	if (ObserverLeaveRect.Contains(x, y))
+		return true;
+	for (const auto& member : room.members)
+		if (member.online && ObserverTargetRect(member.seat).Contains(x, y))
+			return true;
+	return false;
+}
+
 void CoopStageWidget::Draw(Graphics* g)
 {
+	Chat::BeginHud();
 	Graphics hudGraphics(*g);
 	std::optional<GLInterface::ScopedScreenClip> hudClip;
 	if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
@@ -472,7 +504,10 @@ void CoopStageWidget::Draw(Graphics* g)
 		room.phase == 'P' && room.finish == RelayClient::FinishKind::None))
 	{
 		DrawObserver(g);
-		if (room.phase == 'P') Chat::Draw(*mApp, g);
+		if (room.phase == 'P' && room.finish == RelayClient::FinishKind::None)
+			Chat::Draw(*mApp, g);
+		else
+			Chat::Close(*mApp);
 		Board::DrawMaintenance(*mApp, g);
 		return;
 	}

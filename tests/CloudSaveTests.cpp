@@ -40,7 +40,7 @@ int main()
 		rb.stageIndex = 5;
 		const char* payload = R"({
 			"owned_seeds":[0,1,4,48,53,75],
-			"held_augments":[[1,"damage"],[3,"bottomless_pocket"],[2,"reserve"]],
+			"held_augments":[{"tier":1,"id":"damage","from_transmutation":false},{"tier":3,"id":"bottomless_pocket","from_transmutation":true},{"tier":2,"id":"reserve","from_transmutation":false}],
 			"transmutation_used":true,
 			"base_seed_slots":10,
 			"bonus_slot_index":10,
@@ -50,7 +50,7 @@ int main()
 		assert(rb.seatId == 2);
 		assert(rb.ownedSeeds.size() == 6 && rb.ownedSeeds[4] == 53 && rb.ownedSeeds[5] == 75);
 		assert(rb.heldAugments.size() == 3);
-		assert(rb.heldAugments[1].first == 3 && rb.heldAugments[1].second == "bottomless_pocket");
+		assert(rb.heldAugments[1].fromTransmutation && rb.heldAugments[1].tier == 3 && rb.heldAugments[1].id == "bottomless_pocket");
 		assert(rb.transmutationUsed);
 		assert(rb.baseSeedSlots == 10);
 		assert(rb.bonusSlotIndex == 10);
@@ -69,7 +69,7 @@ int main()
 			"resume_mowers_total":5,
 			"recommended_coop_seat":1,
 			"save_seat_preview":[
-				{"seat_id":1,"last_nickname":"\u5f20\u4e09","coop_partner_nickname":"\u674e\u56db","level":5,"card_slot_limit":11,"unlocked_plant_count":14,"core_hexes":[[3,"bottomless_pocket"]]}
+				{"seat_id":1,"last_nickname":"\u5f20\u4e09","coop_partner_nickname":"\u674e\u56db","level":5,"card_slot_limit":11,"unlocked_plant_count":14,"core_hexes":[{"tier":3,"id":"bottomless_pocket","from_transmutation":true}]}
 			],
 			"missing_extensions":[
 				{"seat_id":2,"player_name":"Bob","is_coop_partner":false,"missing_slots":[0,2,3]}
@@ -145,7 +145,7 @@ int main()
 
 		// Resume-from-Cloud-Save dialog
 		const Box dlgContent{120, 110, 560, 340};
-		const auto rdl = ComputeResumeDialogLayout(dlgContent.x, dlgContent.y, dlgContent.w, true);
+		const auto rdl = ComputeResumeDialogLayout(dlgContent.x, dlgContent.y, dlgContent.w, true, false);
 		assert(rdl.topSection.Inside(screen) && rdl.bottomSection.Inside(screen));
 		assert(!rdl.topSection.Overlaps(rdl.bottomSection));
 		for (int i = 0; i < 3; ++i)

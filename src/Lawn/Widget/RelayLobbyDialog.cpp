@@ -152,31 +152,20 @@ bool IsValidResumedSeat(const RelayClient::RoomInfo& room, int seatId)
 	return FindSeatPreview(room.cloudRoomState, seatId) != nullptr;
 }
 
-std::string RelayPerkDisplayName(LawnApp& app, std::string_view id)
+std::string RelayPerkDisplayName(LawnApp& app, const RelayCloudSave::HeldAugment& hex)
 {
 	const auto defs = GetRelayPerkDefinitions();
-	const auto it = std::ranges::find(defs, id, &RelayPerkDefinition::id);
-	return it != defs.end() ? app.GetString(it->nameKey, it->name) : std::string(id);
+	const auto it = std::ranges::find(defs, hex.id, &RelayPerkDefinition::id);
+	return it != defs.end() ? RelayPerkTitle(&app, *it, static_cast<RelayPerkQuality>(hex.tier), hex.fromTransmutation) : hex.id;
 }
 
-std::string FormatSeatCoreHexes(LawnApp& app, const std::vector<std::pair<int, std::string>>& hexes)
+std::string FormatSeatCoreHexes(LawnApp& app, const std::vector<RelayCloudSave::HeldAugment>& hexes)
 {
-	if (hexes.empty())
-		return {};
-	const auto defs = GetRelayPerkDefinitions();
 	std::string out;
-	int shown = 0;
-	for (const auto& [quality, id] : hexes)
+	for (size_t i = 0; i < hexes.size() && i < 2; ++i)
 	{
-		(void)quality;
-		if (shown >= 2)
-			break;
-		const auto it = std::ranges::find(defs, id, &RelayPerkDefinition::id);
-		const std::string name = it != defs.end() ? app.GetString(it->nameKey, it->name) : id;
-		if (!out.empty())
-			out += "/";
-		out += name;
-		++shown;
+		if (i) out += "/";
+		out += RelayPerkDisplayName(app, hexes[i]);
 	}
 	return out;
 }
@@ -1354,13 +1343,18 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh"),
 		false, aRefreshRect.Contains(aMouseX, aMouseY), !mApp->mRelay, RelaySlateUi::BodyFont());
 
-	// Middle bottom row: Create Room (unique warm-gold primary button) + native stone buttons with #F2F6FC text
+	// Middle bottom row: Create Room (native gray stone button + warm-gold #F5D76E text) + sibling stone buttons (#F2F6FC text)
 	if (mRoomButton && mRoomButton->mVisible && mRoomButton->mWidth > 0)
 	{
-		RelaySlateUi::DrawSlateButton(g,
-			{mRoomButton->mX, mRoomButton->mY, mRoomButton->mWidth, mRoomButton->mHeight},
-			mRoomButton->mLabel, true, mRoomButton->mIsOver, !mRoomButton->mDisabled,
-			RelaySlateUi::HeadingFont(), mRoomButton->IsButtonDown());
+		const bool disabled = mRoomButton->mDisabled;
+		const bool isDown = !disabled && mRoomButton->IsButtonDown();
+		const bool isHover = !disabled && mRoomButton->mIsOver;
+		DrawStoneButton(g, mRoomButton->mX, mRoomButton->mY, mRoomButton->mWidth, mRoomButton->mHeight,
+			isDown, isHover, "");
+		const Color textCol = disabled ? Color(165, 172, 184, 200) : RelaySlateUi::Colors::TextTitle;
+		RelaySlateUi::DrawTextClipped(g, mRoomButton->mLabel, RelaySlateUi::HeadingFont(), textCol,
+			{mRoomButton->mX + 6, mRoomButton->mY + (isDown ? 1 : 0), std::max(1, mRoomButton->mWidth - 12), mRoomButton->mHeight},
+			DS_ALIGN_CENTER, !disabled);
 	}
 	const auto drawWhiteStoneButton = [&](const std::unique_ptr<LawnStoneButton>& btn) {
 		if (!btn || !btn->mVisible || btn->mWidth <= 0)
@@ -1410,7 +1404,12 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 #endif
 	}
 	if (!aNotice.empty())
-		DrawClippedLine(g, aNotice, FONT_BRIANNETOD12, isError ? ErrorColor : Gold, aLeft, GetTop() + 230, aWidth);
+	{
+		// Positioned with clean vertical breathing room between list box bottom (GetTop()+216) and Create Room top (GetTop()+236)
+		RelaySlateUi::DrawTextClipped(g, aNotice, RelaySlateUi::BodyFont(),
+			isError ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextTitle,
+			{aLeft, GetTop() + 217, aWidth, 14}, DS_ALIGN_LEFT, true);
+	}
 }
 
 RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(const Rect& thePanel, const RoomInfo& theRoom) const
@@ -1845,7 +1844,7 @@ void RelayLobbyDialog::DrawSeatHexTooltip(Graphics* g, const Rect& thePanel, con
 	else
 	{
 		std::string cur;
-		for (const auto& [tier, hexId] : preview->coreHexes)
+		for (const auto& hexId : preview->coreHexes)
 		{
 			const std::string name = RelayPerkDisplayName(*mApp, hexId);
 			if (cur.empty())
@@ -1925,7 +1924,7 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 		const std::size_t totalHex = preview.coreHexes.size();
 		for (std::size_t idx = 0; idx < totalHex; ++idx)
 		{
-			const std::string hexName = RelayPerkDisplayName(*mApp, preview.coreHexes[idx].second);
+			const std::string hexName = RelayPerkDisplayName(*mApp, preview.coreHexes[idx]);
 			const int chipW = RelaySlateUi::BodyFont()->StringWidth(hexName) + 10;
 			const int remaining = static_cast<int>(totalHex - idx);
 			const std::string moreLabel = std::vformat(

@@ -599,6 +599,8 @@ static constexpr uint32_t PORTABLE_FIELD_BUNGEE_PAYLOAD = 142U;
 static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
 static constexpr uint32_t PORTABLE_FIELD_BONK = 150U;
+static constexpr uint32_t PORTABLE_FIELD_REED = 152U;
+static constexpr uint32_t PORTABLE_FIELD_ELECTRIC_CHAR = 151U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
 static constexpr uint32_t PORTABLE_FIELD_ICEBERG_MIST = 147U; // 146 was the retired thaw effect.
@@ -1544,6 +1546,16 @@ static void SyncDataArrayPortableTLV(PortableSaveContext& theContext, DataArray<
 	}
 }
 
+static void SyncReed(PortableSaveContext& c, Plant& p)
+{
+	c.SyncInt32(p.mReedShotCounter);
+	c.SyncInt32(p.mReedElapsed);
+	c.SyncInt32(p.mReedDuration);
+	if (p.mReedShotCounter < 0 || p.mReedShotCounter > 1000 || p.mReedDuration < 0 ||
+		p.mReedDuration > 100 || p.mReedElapsed < 0 || p.mReedElapsed > p.mReedDuration)
+		c.mFailed = true;
+}
+
 static void SyncBonk(PortableSaveContext& c, Plant& p)
 {
 	c.SyncInt32(p.mBonkEnergy);
@@ -2360,6 +2372,8 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
 			if constexpr (std::is_same_v<T, Plant>)
 			{
+				if (anItem.mSeedType == SEED_LIGHTNING_REED)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_REED, [&](PortableSaveContext& c){ SyncReed(c, anItem); });
 				if (anItem.mSeedType == SEED_BONKCHOY)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_BONK, [&](PortableSaveContext& c){ SyncBonk(c, anItem); });
 				if (anItem.mSeedType == SEED_ICEBERG_LETTUCE && anItem.mIcebergHit)
@@ -2409,6 +2423,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mElementResistance.HasEffects())
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ELEMENT_RESISTANCE,
 						[&](PortableSaveContext& c){ SyncElementResistance(c, anItem.mElementResistance); });
+				if (anItem.mElectricCharred)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_ELECTRIC_CHAR,
+						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mElectricCharTimer); });
 				if (anItem.mElementReactions.mShockCdTimer > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_SHOCK_COOLDOWN,
 						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mElementReactions.mShockCdTimer); });
@@ -2599,6 +2616,11 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 						theContext.mFailed = true;
 				}
 				break;
+			case PORTABLE_FIELD_REED:
+				if constexpr (std::is_same_v<T, Plant>)
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncReed(c, anItem); }))
+						theContext.mFailed = true;
+				break;
 			case PORTABLE_FIELD_BONK:
 				if constexpr (std::is_same_v<T, Plant> || std::is_same_v<T, Zombie>)
 				{
@@ -2712,6 +2734,17 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncElementResistance(c, anItem.mElementResistance); }))
 						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_ELECTRIC_CHAR:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					auto& timer = anItem.mElectricCharTimer;
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ c.SyncInt32(timer); }) ||
+						timer <= 0 || timer > Zombie::ElectricCharTicks)
+						theContext.mFailed = true;
+					else
+						anItem.mElectricCharred = true;
 				}
 				break;
 			case PORTABLE_FIELD_SHOCK_COOLDOWN:
@@ -2996,6 +3029,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			}
 			if constexpr (std::is_same_v<T, Zombie>)
 			{
+				if (anItem.mElectricCharred && (anItem.mZombiePhase != PHASE_ZOMBIE_BURNED ||
+					anItem.mHasHead || anItem.mMoweredReanimID == REANIMATIONID_NULL))
+					theContext.mFailed = true;
 				if (!aHasElement)
 					anItem.mElement = MigrateLegacyElement(anItem.mIceTrapCounter, aLegacyFreezeMeter,
 						aLegacyFreezeImmune, aLegacyFreezeDecay, aLegacyBurn);

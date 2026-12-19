@@ -50,6 +50,8 @@
 #include "Widget/AwardScreen.h"
 #include "../PvzpLib/Trail.h"
 #include "graphics/GLInterface.h"
+#include "graphics/MemoryImage.h"
+#include "imagelib/ImageLib.h"
 #include "Widget/ChallengeScreen.h"
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpFoley.h"
@@ -14297,11 +14299,112 @@ void Board::NotifyCharmKillXp(int theSourceSeat, uint32_t theXpAmount)
 	DisplayAdvice(aText, MessageStyle::MESSAGE_STYLE_HINT_TALL_FAST, AdviceType::ADVICE_NONE);
 }
 
-void Board::AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks)
+int Board::BeginReedChain()
 {
-	if (mLightningArcs.size() >= 24)
-		mLightningArcs.erase(mLightningArcs.begin());
-	mLightningArcs.push_back({theX1, theY1, theX2, theY2, theColor, theTicks, std::max(1, theTicks)});
+	// One shot can have six segments plus a ring. Evict whole shots, never a
+	// single link in the middle, and leave the ordinary Shock budget untouched.
+	std::array<bool, MaxReedChains + 1> used{};
+	int oldest = 0;
+	for (const auto& arc : mLightningArcs)
+	{
+		if (!oldest) oldest = arc.reedChain;
+		used[arc.reedChain] = true;
+	}
+	for (int id = 1; id <= MaxReedChains; ++id)
+		if (!used[id]) return id;
+	std::erase_if(mLightningArcs, [oldest](const auto& arc) { return arc.reedChain == oldest; });
+	return oldest;
+}
+
+void Board::AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks, int reedChain)
+{
+	if (!reedChain && std::ranges::count(mLightningArcs, 0, &LightningArcVfx::reedChain) >= 24)
+		mLightningArcs.erase(std::ranges::find(mLightningArcs, 0, &LightningArcVfx::reedChain));
+	mLightningArcs.push_back({theX1, theY1, theX2, theY2, theColor, theTicks, std::max(1, theTicks), reedChain});
+}
+
+namespace
+{
+MemoryImage* ReedBoltTexture(int frame)
+{
+	static const std::string paths[] = {
+		"ext_plants/lightningreed/lr_bolt_1.png", "ext_plants/lightningreed/lr_bolt_2.png",
+		"ext_plants/lightningreed/lr_bolt_3.png", "ext_plants/lightningreed/lr_bolt_4.png",
+		"ext_plants/lightningreed/lr_ult_bolt_1.png", "ext_plants/lightningreed/lr_ult_bolt_2.png",
+		"ext_plants/lightningreed/lr_ult_bolt_3.png", "ext_plants/lightningreed/lr_ult_bolt_4.png"
+	};
+	if (!gLawnApp || !gLawnApp->mGLInterface || !ImageLib::HasExtension(paths[frame])) return nullptr;
+	// ImageLib owns the cache. A valid header alone doesn't guarantee a decodable payload.
+	auto* image = ImageLib::ExtensionImage(paths[frame]);
+	if (!image || !gLawnApp->mGLInterface->CreateImageTexture(image) ||
+		!image->mRenderData || image->mRenderData->mTextureScale != 2) return nullptr;
+	return image;
+}
+
+void DrawLightningBoltSprite(Graphics* g, Image* img, float x1, float y1, float x2, float y2,
+	float thicknessMult, bool flipY, int alpha, int mode = Graphics::DRAWMODE_NORMAL)
+{
+	const float dx = x2 - x1, dy = y2 - y1;
+	const float dist = std::hypot(dx, dy);
+	if (!img || img->mWidth <= 0 || dist < 4.0f) return;
+	// BltMatrix centers the quad. ExtensionImage already divides both dimensions by two.
+	// (dx,dy)/dist is the unit vector for atan2(dy,dx), exact even on vertical strikes.
+	const float sy = flipY ? -thicknessMult : thicknessMult;
+	SexyTransform2D matrix;
+	matrix.m00 = dx / img->mWidth;
+	matrix.m10 = dy / img->mWidth;
+	matrix.m01 = -dy / dist * sy;
+	matrix.m11 = dx / dist * sy;
+	Graphics bolt(*g);
+	bolt.SetLinearBlend(true);
+	bolt.SetColorizeImages(true);
+	bolt.SetDrawMode(mode);
+	bolt.SetColor(Color(255, 255, 255, std::clamp(alpha, 0, 255)));
+	bolt.DrawImageMatrix(img, matrix, (x1 + x2) * .5f, (y1 + y2) * .5f);
+}
+
+bool DrawReedBolt(Graphics* g, const Board::LightningArcVfx& arc, bool sky, bool reduced)
+{
+	const float y1 = sky ? -20.0f : arc.y1;
+	const float distance = std::hypot(arc.x2 - arc.x1, arc.y2 - y1);
+	if (distance < 4) return true;
+	const int elapsed = arc.maxTimer - arc.timer;
+	const bool branch = sky && elapsed >= 7;
+	const int step = (elapsed - (branch ? 7 : 0)) / 3;
+	// Quantize exactly like the shared spectator record. No gameplay RNG.
+	const auto quant = [](float v) { return static_cast<uint32_t>(std::lround(v * 8)); };
+	const uint32_t seed = (quant(arc.x1) * 747796405u ^ quant(arc.y1) * 2891336453u ^
+		quant(arc.x2) * 277803737u ^ quant(arc.y2) * 2654435761u) >> 16;
+	const int frame = sky ? (branch ? 6 : 4) + step % 2 : int((seed + step) % 4);
+	auto* img = ReedBoltTexture(frame);
+	if (!img) return false;
+	const bool flip = sky ? branch && (step & 1) : (((seed >> (2 + step % 4)) ^ (step / 4)) & 1) != 0;
+	const float weight = arc.color.mRed == 49 ? 1.25f : arc.color.mRed == 50 ? .78f : 1.f;
+	const float thickness = sky ? (branch ? 1.15f : 1.25f) :
+		std::clamp(.75f + distance / 320.f, .85f, 1.15f) * weight;
+	const int alpha = std::min(255, (255 * arc.timer + 5) / 10);
+	DrawLightningBoltSprite(g, img, arc.x1, y1, arc.x2, arc.y2, thickness, flip, alpha);
+	if (reduced) return true;
+	if (sky && elapsed < 3)
+		DrawLightningBoltSprite(g, img, arc.x1, y1, arc.x2, arc.y2, thickness, flip, 110, Graphics::DRAWMODE_ADDITIVE);
+
+	Graphics joint(*g);
+	joint.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+	const int x = int(std::lround(arc.x2)), y = int(std::lround(arc.y2));
+	// Symmetric scanlines for a seven-pixel halo and a white core.
+	static constexpr int widths[] = {7, 7, 7, 6, 6, 5, 4, 2};
+	joint.SetColor(Color(48, 245, 165, alpha / 3));
+	for (int row = -7; row <= 7; ++row)
+	{
+		const int half = widths[std::abs(row)];
+		joint.FillRect(x - half, y + row, 2 * half + 1, 1);
+	}
+	joint.SetColor(Color(255, 255, 255, alpha));
+	joint.FillRect(x - 2, y - 1, 5, 3);
+	joint.FillRect(x - 1, y - 2, 3, 1);
+	joint.FillRect(x - 1, y + 2, 3, 1);
+	return true;
+}
 }
 
 void Board::DrawLightningArcs(Graphics* g)
@@ -14323,10 +14426,42 @@ void Board::DrawLightningArcs(Graphics* g, std::span<const LightningArcVfx> arcs
 		if (anOuterAlpha <= 0)
 			continue;
 
-		constexpr int aSegments = 4;
+		// Reed effects use the existing RGB + lifetime wire record. Endpoints and
+		// the derived bend seed never follow the target after discharge.
+		const bool chain = anArc.color.mGreen == 245 && anArc.color.mBlue == 165 &&
+			(anArc.color.mRed >= 48 && anArc.color.mRed <= 50);
+		const bool sky = anArc.color.mRed == 130 && anArc.color.mGreen == 250 && anArc.color.mBlue == 255;
+		const auto* board = gLawnApp ? gLawnApp->mBoard : nullptr;
+		const bool reduced = (chain || sky) && gLawnApp && (gLawnApp->mClientSettings.mReduceHighWaveEffects ||
+			arcs.size() >= 16 || (board && (board->mZombies.mSize > 50 ||
+			board->mZombies.mSize + board->mPlants.mSize + board->mProjectiles.mSize > 160)));
+		if (sky && anArc.maxTimer == 18)
+		{
+			const float radius = (anArc.x2 - anArc.x1) * (1 - aFade * aFade);
+			Graphics ring(*g);
+			ring.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+			const int sides = reduced ? 12 : 32;
+			float px = anArc.x1 + radius, py = anArc.y1;
+			for (int i = 1; i <= sides; ++i)
+			{
+				const float angle = 6.2831853f * i / sides;
+				const float nx = anArc.x1 + radius * std::cos(angle), ny = anArc.y1 + radius * std::sin(angle);
+				const float inner = radius > 1 ? (radius - 1) / radius : 0;
+				ring.SetColor(Color(48, 245, 165, anOuterAlpha));
+				ring.DrawLine(px, py, nx, ny);
+				ring.SetColor(Color(255, 255, 255, anInnerAlpha));
+				ring.DrawLine(anArc.x1 + (px - anArc.x1) * inner, anArc.y1 + (py - anArc.y1) * inner,
+					anArc.x1 + (nx - anArc.x1) * inner, anArc.y1 + (ny - anArc.y1) * inner);
+				px = nx; py = ny;
+			}
+			continue;
+		}
+		if ((chain || sky) && DrawReedBolt(g, anArc, sky, reduced)) continue;
+
+		const int aSegments = (sky ? 16 : chain ? 8 : 4) / (reduced ? 2 : 1);
 		float aPrevX = anArc.x1;
 		float aPrevY = anArc.y1;
-		const uint32_t aSeed = static_cast<uint32_t>(std::lround(anArc.x1 + anArc.y2)) ^ (tick * 2654435761U);
+		const uint32_t aSeed = static_cast<uint32_t>(std::lround(anArc.x1 + anArc.y2)) ^ ((chain || sky ? 0U : tick) * 2654435761U);
 		for (int s = 1; s <= aSegments; ++s)
 		{
 			const float t = static_cast<float>(s) / static_cast<float>(aSegments);
@@ -14340,9 +14475,18 @@ void Board::DrawLightningArcs(Graphics* g, std::span<const LightningArcVfx> arcs
 				aNextX += aJitterX;
 				aNextY += aJitterY;
 			}
-			anArcG.SetColor(Color(anArc.color.mRed, anArc.color.mGreen, anArc.color.mBlue, anOuterAlpha));
-			for (int dy = -1; dy <= 1; ++dy)
-				anArcG.DrawLine(aPrevX, aPrevY + dy, aNextX, aNextY + dy);
+			anArcG.SetColor(Color(chain ? 48 : anArc.color.mRed, anArc.color.mGreen, anArc.color.mBlue, anOuterAlpha));
+			const float width = sky ? 4.0f : chain && anArc.color.mRed == 49 ? 1.4f : 1.0f;
+			const bool vertical = std::abs(aNextY - aPrevY) > std::abs(aNextX - aPrevX);
+			const int layers = sky ? 4 : 1;
+			for (int i = -layers; i <= layers; ++i)
+			{
+				const float delta = width * i / layers;
+				const float dx = vertical ? delta : 0, dy = vertical ? 0 : delta;
+				anArcG.DrawLine(aPrevX + dx, aPrevY + dy, aNextX + dx, aNextY + dy);
+			}
+			if ((chain || sky) && !reduced && s % 3 == 0)
+				anArcG.DrawLine(aNextX, aNextY, aNextX + (s % 2 ? 4 : -4), aNextY - 5);
 			anArcG.SetColor(Color(255, 255, 255, anInnerAlpha));
 			anArcG.DrawLine(aPrevX, aPrevY, aNextX, aNextY);
 			aPrevX = aNextX;
@@ -14536,6 +14680,7 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		const bool watching = app.mRelay->SpectatorTarget() == member.seat;
 		g->SetColor(watching ? Color(224, 255, 138) : hover ? Color(255, 235, 176) : Color(44, 31, 22, 220));
 		g->FillRect(rect);
+		Chat::Portrait(member.id, rect.mX + rect.mWidth, rect.mY);
 		Graphics portrait(*g);
 		portrait.ClipRect(rect);
 		portrait.SetColorizeImages(!member.online);
@@ -14614,6 +14759,7 @@ void Board::DrawRelaySupport(Graphics* g)
 			rect.mWidth - 2 * padding, rect.mHeight - 2 * padding - shortcutHeight);
 		if (aFrame.mWidth > 0 && aFrame.mHeight > 0 && aMember != aMembers.end())
 		{
+			Chat::Portrait(aMember->id, rect.mX + rect.mWidth + mX, rect.mY + mY);
 			Graphics aPortrait(aCard);
 			aPortrait.SetFastStretch(false);
 			if (!teammate.online)
@@ -14712,7 +14858,7 @@ void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMou
 	{
 		const auto& aPerk = aHeld[aLayout.first + i];
 		const int aY = aPanel.mY + 8 + i * AugmentRowHeight;
-		const auto aName = app.GetString(aPerk.definition->nameKey, aPerk.definition->name);
+		const auto aName = RelayPerkTitle(&app, *aPerk.definition, aPerk.quality, aPerk.fromTransmutation);
 		const auto aStacks = std::vformat(app.GetString("RELAY_AUGMENT_LIST_STACKS", "Stacks: {}"), std::make_format_args(aPerk.level));
 		const Color aQuality = aPerk.quality == RelayPerkQuality::Gold ? Color(248, 201, 97) :
 			aPerk.quality == RelayPerkQuality::Prismatic ? Color(215, 181, 255) : Color(211, 225, 237);
@@ -15456,6 +15602,7 @@ float Board::SnowSlideOffset(Plant* thePlant)
 	F(mAttackBurstCounter) F(mFrostRailMissCount) F(mWallnutArmorRegenTimer) F(igniteCounter) \
 	F(mSeaShotCounter) F(mSeaShotPending) F(frontAssistCounter) F(starShotCounter)
 
+#define SNOW_REED_FIELDS(F) F(mReedShotCounter) F(mReedElapsed) F(mReedDuration)
 #define SNOW_BONK_FIELDS(F) F(mBonkEnergy) F(mBonkSpeedTicks) F(mBonkAction) F(mBonkElapsed) F(mBonkDuration)
 
 // Extension fields follow the original record, so the reader can still accept it.
@@ -15476,6 +15623,7 @@ struct SnowPlantRecord
 #define SNOW_PLANT_FIELD(member) int member = 0;
 	SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
 	SNOW_PLANT_PROGRESS_FIELDS(SNOW_PLANT_FIELD)
+	SNOW_REED_FIELDS(SNOW_PLANT_FIELD)
 	SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 #undef SNOW_PLANT_FIELD
 	bool hasProgress = false;
@@ -15503,6 +15651,12 @@ struct SnowPlantRecord
 		visit(splitProgressBits);
 		visit(threepeaterRowOffset);
 		visit(animLoopType); visit(animLoopCount); visit(animLastTime);
+		if (seed == SEED_LIGHTNING_REED)
+		{
+#define SNOW_REED_VISIT(member) visit(member);
+			SNOW_REED_FIELDS(SNOW_REED_VISIT)
+#undef SNOW_REED_VISIT
+		}
 		if (seed == SEED_BONKCHOY)
 		{
 #define SNOW_BONK_VISIT(member) visit(member);
@@ -15570,6 +15724,7 @@ std::string Board::TakeSnowPlantStack(int column, int row)
 		record.chosen = plant->ChosenBonus();
 #define SNOW_PLANT_FIELD(member) record.member = plant->member;
 		SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
+		SNOW_REED_FIELDS(SNOW_PLANT_FIELD)
 		SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 		SNOW_PLANT_PROGRESS_FIELDS(SNOW_PLANT_FIELD)
 #undef SNOW_PLANT_FIELD
@@ -15652,6 +15807,8 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 			r.star < 0 || r.star > 3 || r.chosen < 0 || r.chosen > 1000 ||
 			r.mImitaterTargetStarLevel < -1 || r.mImitaterTargetStarLevel > 3 ||
 			r.mPlantHealth <= 0 || r.mPlantMaxHealth < r.mPlantHealth ||
+			r.mReedShotCounter < 0 || r.mReedShotCounter > 1000 || r.mReedDuration < 0 || r.mReedDuration > 100 ||
+			r.mReedElapsed < 0 || r.mReedElapsed > r.mReedDuration ||
 			r.mBonkEnergy < 0 || r.mBonkEnergy > 10000 || r.mBonkSpeedTicks < 0 || r.mBonkSpeedTicks > 60000 ||
 			r.mBonkAction < 0 || r.mBonkAction > Plant::FlurryEnd || r.mBonkElapsed < 0 ||
 			r.mBonkDuration > 60000 || r.mBonkElapsed > r.mBonkDuration ||
@@ -15710,6 +15867,7 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 		plant->SetSleeping(r.mIsAsleep != 0);
 #define SNOW_PLANT_FIELD(member) plant->member = static_cast<decltype(plant->member)>(r.member);
 		SNOW_PLANT_FIELDS(SNOW_PLANT_FIELD)
+		SNOW_REED_FIELDS(SNOW_PLANT_FIELD)
 		SNOW_BONK_FIELDS(SNOW_PLANT_FIELD)
 		if (r.hasProgress)
 		{
@@ -15775,6 +15933,7 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 	RefreshPlanternAuras();
 }
 
+#undef SNOW_REED_FIELDS
 #undef SNOW_BONK_FIELDS
 #undef SNOW_PLANT_PROGRESS_FIELDS
 #undef SNOW_PLANT_FIELDS
@@ -16521,6 +16680,7 @@ int Board::GetCameraDrawX() const
 
 void Board::Draw(Graphics* g)
 {
+	Chat::BeginHud();
 	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;

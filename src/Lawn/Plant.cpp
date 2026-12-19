@@ -22,6 +22,7 @@
 
 #include "Coin.h"
 #include "Plant.h"
+#include "System/LightningReed.h"
 #include "Board.h"
 #include "Zombie.h"
 #include "Cutscene.h"
@@ -121,7 +122,10 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	  .mLaunchRate = 285, .mPlantName = "PRIMAL_PEASHOOTER" },
 	{ .mSeedType = SEED_BONKCHOY, .mPlantImage = nullptr, .mReanimationType = REANIM_BONKCHOY,
 	  .mPacketIndex = 0, .mSeedCost = 150, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
-	  .mLaunchRate = 0, .mPlantName = "BONKCHOY", .mBaseHealth = 350 }
+	  .mLaunchRate = 0, .mPlantName = "BONKCHOY", .mBaseHealth = 350 },
+	{ .mSeedType = SEED_LIGHTNING_REED, .mPlantImage = nullptr, .mReanimationType = REANIM_LIGHTNING_REED,
+	  .mPacketIndex = 0, .mSeedCost = 125, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
+	  .mLaunchRate = 0, .mPlantName = "LIGHTNING_REED", .mBaseHealth = 300 }
 	};
 	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
 	for (const auto& def : definitions) result[def.mSeedType] = def;
@@ -220,6 +224,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mIsMiniCherry = false;
 	mAttackCount = 0;
 	mBonkAction = BonkIdle;
+	mReedShotCounter = mReedElapsed = mReedDuration = 0;
 	mBonkEnergy = mBonkElapsed = mBonkDuration = mBonkSpeedTicks = 0;
 	mCurrentBurstId = 0;
 	mBurstShotsRemaining = 0;
@@ -321,7 +326,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 			return;
 		}
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER || mSeedType == SEED_BONKCHOY) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
+		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER || mSeedType == SEED_BONKCHOY || mSeedType == SEED_LIGHTNING_REED) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
 		if (aBodyReanim->TrackExists("anim_idle"))
 			aBodyReanim->SetFramesForLayer("anim_idle");
@@ -1666,7 +1671,7 @@ void Plant::RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOn
 	// The new bonus is already active, through either RateAuraPercent or RelayPlantInterval.
 	const bool aProducesResources = MakesSun() || mSeedType == SEED_MARIGOLD;
 	const int anOtherRate = RateAuraPercent(!aProducesResources) - theNewBonus;
-	if (mSplitAttackBaseInterval == 0 && (mSubclass == PlantSubClass::SUBCLASS_SHOOTER || aProducesResources) &&
+	if (mSplitAttackBaseInterval == 0 && (mSubclass == PlantSubClass::SUBCLASS_SHOOTER || mSeedType == SEED_LIGHTNING_REED || aProducesResources) &&
 		(!theAttackOnly || !aProducesResources))
 	{
 		const int aPrevious = mLaunchCounter;
@@ -2461,6 +2466,139 @@ struct BonkReach
 			ActiveGameConfig::Int("bonkchoy.ult_area_front_px", 150, 1, 800)};
 	}
 };
+}
+
+void Plant::UpdateLightningReed()
+{
+	if (!IsOnBoard() || !IsInPlay() || mPlantHealth <= 0 || mOnBungeeState != NOT_ON_BUNGEE) return;
+	if (mLaunchCounter > 0) --mLaunchCounter;
+	auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+	const auto play = [&](bool fire) {
+		const char* track = fire ? "anim_shooting" : "anim_idle";
+		if (body && body->TrackExists(track))
+			PlayBodyReanim(track, fire ? REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD : REANIM_LOOP,
+				0, fire ? 3000.0f / mReedDuration : 30.0f);
+	};
+
+	// UpdateReanim advances once after abilities. Both clocks pause on a moving cart.
+	bool release = false;
+	if (mReedDuration)
+	{
+		release = body && body->TrackExists("anim_shooting") && body->mFrameCount == 30
+			? Reed::Release(body->mLastFrameTime, body->mAnimTime)
+			: Reed::Release(float(mReedElapsed) / mReedDuration, float(mReedElapsed + 1) / mReedDuration);
+		if (++mReedElapsed >= mReedDuration)
+		{
+			mReedDuration = mReedElapsed = 0;
+			play(false);
+		}
+		else if (!release) return;
+	}
+	if (!release && mLaunchCounter > 0) return;
+
+	const int x = mX + 40, y = mY + 40;
+	const int back = ActiveGameConfig::Int("lightning_reed.back_range_px", 60, 0, 800);
+	const int front = ActiveGameConfig::Int("lightning_reed.range_px", 360, 0, 800);
+	struct Target { Zombie* z; unsigned id; float x, y; };
+	const auto eligible = [&](Zombie& z, bool primary) {
+		if (z.IsDeadOrDying() || z.mBodyHealth <= 0 || z.mMindControlled || z.mBlowingAway ||
+			z.mZombieFade >= 0 || !Reed::VisibleTarget(z.IsVaseDropTarget(), z.mVisible, z.mHasHead) || !z.IsOnBoard() ||
+			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(&z)))) return false;
+		if (z.IsVaseDropTarget()) return true;
+		if (z.mZombiePhase == PHASE_BALLOON_POPPING || z.mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
+			(z.mZombieType == ZOMBIE_BUNGEE && z.mZombiePhase != PHASE_BUNGEE_AT_BOTTOM) ||
+			!Reed::CanHitAir(primary, z.IsFlying())) return false;
+		return z.EffectedByDamage((1u << DAMAGES_GROUND) | (1u << DAMAGES_FLYING)) && !z.IsTangleKelpTarget();
+	};
+
+	// Vase proxies share the zombie DataArray, including the generation bits in their IDs.
+	std::vector<unsigned> hit;
+	const auto nearest = [&](float fromX, float fromY, int radius) {
+		const bool primary = hit.empty();
+		Target best{};
+		decltype(Reed::Rank(false, false, 0, 0, 0)) rank{};
+		for (Zombie* z : mBoard->mZombies)
+		{
+			if (primary && (z->mRow < mRow - 1 || z->mRow > mRow + 1)) continue;
+			const auto id = static_cast<unsigned>(mBoard->ZombieGetID(z));
+			if (std::ranges::find(hit, id) != hit.end() || !eligible(*z, primary)) continue;
+			const Rect r = z->GetZombieRect();
+			const float cx = r.mX + r.mWidth * .5f, cy = r.mY + r.mHeight * .5f;
+			const float dx = cx - fromX, dy = cy - fromY, d = dx * dx + dy * dy;
+			if (primary ? !Reed::InWindow(mRow, x, z->mRow, r.mX, r.mWidth, back, front) : !Reed::InRadius(d, radius)) continue;
+			const auto key = Reed::Rank(primary, !z->IsVaseDropTarget() && (z->mInPool || z->CountAliveMetalArmor()), d, r.mX, id);
+			if (!best.z || key < rank)
+			{
+				rank = key;
+				best = {z, id, cx, cy};
+			}
+		}
+		return best;
+	};
+
+	Target target = nearest(float(x), float(y), 0);
+	if (!target.z) return;
+	if (!release)
+	{
+		mLaunchRate = ActiveGameConfig::Int("lightning_reed.interval_ticks", 140, 12, 60000);
+		mLaunchCounter = PlantInterval(mLaunchRate, RateAuraPercent());
+		mReedDuration = std::min(100, mLaunchCounter);
+		mReedElapsed = 0;
+		play(true);
+		return;
+	}
+
+	const auto star = ActiveStarEffects();
+	const bool thunder = Reed::Advance(mReedShotCounter, star.reedEvery);
+	const bool burst = Reed::Burst(thunder, target.z->IsVaseDropTarget(), target.z->mElementReactions.mShockedVulnTimer);
+	const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
+	const int plantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+	const auto strike = [&](Zombie& z, int base, int shock, bool blast) {
+		const bool vase = z.IsVaseDropTarget();
+		const int bonus = vase ? 0 : Reed::Bonus(z.mElementReactions.mShockedVulnTimer > 0,
+			z.CountAliveMetalArmor() > 0, star.reedBonusPercent);
+		const unsigned flags = Reed::Flags(blast);
+		const int damage = ResolveDamage(base, 1.0, &z, flags, bonus);
+		z.TakeDamage(damage, flags, mSeedType, blast || vase ? DamageTag::Normal : DamageTag::Shock,
+			owner, 0, 0, mStarLevelOverride, Reed::Buildup(vase, blast, shock), false, plantId);
+	};
+	mApp->PlayExtensionAudio(thunder ? ExtensionAudio::Slot::ReedThunder : ExtensionAudio::Slot::ReedShot);
+	const int limit = Reed::HitLimit(ActiveGameConfig::Int("lightning_reed.bounces", 3, 0, 20), star.reedBounces);
+	const int radius = thunder ? star.reedRadiusPx : ActiveGameConfig::Int("lightning_reed.radius_px", 140, 1, 1000);
+	const int direct = ActiveGameConfig::Int("lightning_reed.damage", 12, 1, 100000);
+	const int chain = ActiveGameConfig::Int("lightning_reed.chain_damage", 10, 1, 100000);
+	const int shock = ActiveGameConfig::Int("lightning_reed.shock_percent", 12, 0, 100);
+	const int chainShock = ActiveGameConfig::Int("lightning_reed.chain_shock_percent", 8, 0, 100);
+	const auto scaled = [thunder](int base, int percent) { return Reed::Scale(base, thunder, percent); };
+	const int chainId = mBoard->BeginReedChain();
+	float fromX = float(x), fromY = float(mY + 12);
+	for (int hop = 0; target.z && hop < limit; ++hop)
+	{
+		hit.push_back(target.id);
+		if (thunder && !hop)
+			mBoard->AddLightningArcVfx(target.x, -20.0f, target.x, target.y, Color(130, 250, 255), 24, chainId);
+		else
+			// The existing RGB field distinguishes primary (48), thunder jump (49) and normal jump (50).
+			mBoard->AddLightningArcVfx(fromX, fromY, target.x, target.y,
+				Color(thunder ? 49 : hop ? 50 : 48, 245, 165), 20, chainId);
+		fromX = target.x;
+		fromY = target.y;
+		strike(*target.z, hop ? scaled(chain, star.reedChainPercent) : scaled(direct, star.reedDirectPercent),
+			hop ? chainShock : scaled(shock, star.reedShockPercent), false);
+		if (!hop && burst)
+		{
+			const int r = star.reedBlastRadiusPx;
+			mBoard->AddLightningArcVfx(fromX, fromY, fromX + r, fromY, Color(130, 250, 255), 18, chainId);
+			for (Zombie* z : mBoard->mZombies)
+			{
+				if (!eligible(*z, false)) continue;
+				const auto box = z->GetZombieRect();
+				const float dx = box.mX + box.mWidth * .5f - fromX, dy = box.mY + box.mHeight * .5f - fromY;
+				if (Reed::InRadius(dx * dx + dy * dy, r)) strike(*z, star.reedBlastDamage, 0, true);
+			}
+		}
+		if (hop + 1 < limit) target = nearest(fromX, fromY, radius);
+	}
 }
 
 void Plant::UpdateBonk(bool advance)
@@ -4891,6 +5029,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SeedType::SEED_GRAVEBUSTER)                                           UpdateGraveBuster();
 	else if (mSeedType == SeedType::SEED_TORCHWOOD)                                             UpdateTorchwood();
 	else if (mSeedType == SeedType::SEED_PLANTERN)                                              UpdatePlantern();
+	else if (mSeedType == SEED_LIGHTNING_REED && !mSquished && theRateTick && !theParalyzed) UpdateLightningReed();
 	else if (mSeedType == SEED_BONKCHOY && !mSquished) UpdateBonk(theRateTick && !theParalyzed);
 	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            UpdatePotato();
@@ -7813,7 +7952,8 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_BONKCHOY ?
+		return gLawnApp->GetRelayPerks().SeedCost(aPlant == SEED_LIGHTNING_REED ?
+			ActiveGameConfig::Int("lightning_reed.cost", 125, 0, 9999) : aPlant == SEED_BONKCHOY ?
 			ActiveGameConfig::Int("bonkchoy.cost", 150, 0, 9999) : aPlant == SEED_PRIMAL_PEASHOOTER ?
 			ActiveGameConfig::Int("primal_peashooter.cost", 175, 0, 9999) : aPlant == SEED_PRIMAL_SUNFLOWER ?
 			ActiveGameConfig::Int("primal_sunflower.cost", 75, 0, 9999) : aPlant == SEED_ICEBERG_LETTUCE ?
@@ -7824,6 +7964,7 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_LIGHTNING_REED) return gLawnApp->GetString("LIGHTNING_REED", "Lightning Reed");
 	if (theSeedType == SEED_BONKCHOY) return gLawnApp->GetString("BONKCHOY", "Bonk Choy");
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER) return gLawnApp->GetString("PRIMAL_PEASHOOTER", "Primal Peashooter");
 	if (theSeedType == SEED_PRIMAL_SUNFLOWER) return gLawnApp->GetString("PRIMAL_SUNFLOWER", "Primal Sunflower");
@@ -7844,6 +7985,8 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_LIGHTNING_REED)
+		return gLawnApp->GetString("LIGHTNING_REED_TOOLTIP", "Chains shield-piercing lightning across three lanes. The first bolt can pop balloons.");
 	if (theSeedType == SEED_BONKCHOY)
 		return gLawnApp->GetString("BONKCHOY_TOOLTIP", "Punches both ways and finishes weakened foes. Kills and assists charge a flurry triggered by nearby enemies.");
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER)
@@ -7897,6 +8040,7 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else
 	{
+		if (theSeedType == SEED_LIGHTNING_REED) return ActiveGameConfig::Int("lightning_reed.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_BONKCHOY) return ActiveGameConfig::Int("bonkchoy.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_PRIMAL_PEASHOOTER) return ActiveGameConfig::Int("primal_peashooter.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_PRIMAL_SUNFLOWER) return ActiveGameConfig::Int("primal_sunflower.cooldown_ticks", 1000, 1, 60000);

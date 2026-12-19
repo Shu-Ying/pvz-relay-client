@@ -331,6 +331,10 @@ public:
 	int                     mBonkDuration = 0;
 	int                     mBonkEnergy = 0; // hundredths of a point
 	int                     mBonkSpeedTicks = 0;
+	int                     mReedShotCounter = 0;
+	int                     mReedElapsed = 0;
+	int                     mReedDuration = 0;
+	void                    UpdateLightningReed();
 	bool                    BonkActive() const { return mSeedType == SEED_BONKCHOY && mBonkAction >= FlurryStart; }
 	void                    UpdateBonk(bool advance);
 	void                    BonkHit(Zombie& target, bool upper, bool area);

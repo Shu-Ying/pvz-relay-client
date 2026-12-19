@@ -1,5 +1,6 @@
 #pragma once
 #include <string_view>
+#include <cstdint>
 union SDL_Event;
 class Board;
 class LawnApp;
@@ -11,6 +12,8 @@ struct View {
  View(Board&);
  View(LawnApp& app):mApp(&app),board(nullptr){}
 };
+void BeginHud();
+void Portrait(uint64_t sender, int right, int top);
 void Draw(View, Sexy::Graphics*);
 void Start();
 void Reset();

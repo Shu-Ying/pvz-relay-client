@@ -322,7 +322,7 @@ inline std::string EncodeHud(const DualHudState& hud)
 		{
 			const auto& perk = perks[i];
 			AppendLE(data, static_cast<uint16_t>(perk.definition - definitions.data()));
-			data.push_back(static_cast<char>(perk.quality));
+			data.push_back(static_cast<char>(static_cast<unsigned>(perk.quality) | (perk.fromTransmutation ? 0x80 : 0)));
 			AppendLE(data, static_cast<uint16_t>(std::clamp(perk.level, 1, 65535)));
 		}
 	}
@@ -464,12 +464,13 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 		for (int i = 0; i < count; ++i)
 		{
 			const auto definition = ReadLE<uint16_t>(data);
-			const auto quality = static_cast<RelayPerkQuality>(data[2]);
+			const auto encoded = data[2];
+			const auto quality = static_cast<RelayPerkQuality>(encoded & 0x7f);
 			const auto level = ReadLE<uint16_t>(data.substr(3));
 			if (definition >= definitions.size() || quality < RelayPerkQuality::Silver ||
 				quality > RelayPerkQuality::Prismatic || !level)
 				return std::nullopt;
-			perks.push_back({&definitions[definition], quality, level});
+			perks.push_back({&definitions[definition], quality, level, (encoded & 0x80) != 0});
 			data.remove_prefix(entryBytes);
 		}
 	}

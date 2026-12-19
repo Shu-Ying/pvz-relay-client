@@ -198,6 +198,7 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ REANIM_PRIMAL_SUNFLOWER, ExtensionPlants::Units[ExtensionPlants::Index(SEED_PRIMAL_SUNFLOWER)].body, 1 << REANIM_NO_ATLAS },
 	{ REANIM_PRIMAL_PEASHOOTER, ExtensionPlants::Units[ExtensionPlants::Index(SEED_PRIMAL_PEASHOOTER)].body, 1 << REANIM_NO_ATLAS },
 	{ REANIM_BONKCHOY, ExtensionPlants::Units[ExtensionPlants::Index(SEED_BONKCHOY)].body, 1 << REANIM_NO_ATLAS },
+	{ REANIM_LIGHTNING_REED, ExtensionPlants::Units[ExtensionPlants::Index(SEED_LIGHTNING_REED)].body, 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -691,7 +692,7 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 
 	// PAM removes the old layer at the next integer frame. Truncating it
 	// at the first fractional tick would erase single-frame throwing smears.
-	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && mReanimationType != REANIM_LIGHTNING_REED && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
 		theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
 		theTransform->mFrame = -1.0f;  // cut the transition to a blank frame when the track truncates disappearing frames
 	else

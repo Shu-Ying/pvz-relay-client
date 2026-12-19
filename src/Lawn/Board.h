@@ -329,7 +329,10 @@ public:
 		Color color;
 		int timer = 0;
 		int maxTimer = 18;
+		int reedChain = 0; // local lifetime group, never serialized
 	};
+	static constexpr int MaxReedChains = 24;
+	int BeginReedChain();
 	std::vector<LightningArcVfx>     mLightningArcs;
 	struct ReactionVfx
 	{
@@ -933,7 +936,7 @@ public:
 	static void                     DrawRelayProgress(LawnApp& app, Graphics* g, const Rect& track, bool hovered,
 		bool theDrawBar = true, bool theDrawTooltip = true);
 	void							DrawCharmArrivalPulses(Graphics* g);
-	void							AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks = 18);
+	void							AddLightningArcVfx(float theX1, float theY1, float theX2, float theY2, Color theColor, int theTicks = 18, int reedChain = 0);
 	void							DrawLightningArcs(Graphics* g);
 	void							AddReactionVfx(ReactionVfx::Kind theKind, float theX, float theY, float theRadius, int theTicks);
 	void							DrawReactionVfxs(Graphics* g);

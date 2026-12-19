@@ -1,7 +1,22 @@
+#include "Lawn/System/ChatDisplay.h"
 #include "Lawn/System/ChatEditor.h"
 #include <cassert>
 
 int main() {
+  auto bytes = [](std::string_view v) { return int(v.size()); };
+  for (std::string suffix : {"(座位1)", "(座位1·2P)", "(观战2)"}) {
+    auto name = "甲🌱乙丙" + suffix;
+    auto tail = Chat::identitySuffix(name);
+    assert(tail == suffix);
+    auto prefix = name.substr(0, name.size() - tail.size());
+    assert(Chat::fitText(prefix, 7 + bytes(suffix), bytes, tail) == "甲..." + suffix);
+    assert(Chat::fitText(prefix, 100, bytes, tail) == name);
+  }
+  assert(Chat::fitText("本地玩家", 6, bytes) == "本...");
+  assert(Chat::portraitOnly(true, false, true));
+  assert(!Chat::portraitOnly(true, true, true));
+  assert(!Chat::portraitOnly(true, false, false));
+  assert(!Chat::portraitOnly(false, false, true));
   Chat::Editor e;
   e.left();
   e.backspace();

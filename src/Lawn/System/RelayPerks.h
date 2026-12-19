@@ -165,6 +165,7 @@ struct WallnutThornsRules
 	int cooldownTicks;
 };
 WallnutThornsRules GetWallnutThornsRules();
+std::string RelayPerkTitle(LawnApp* app, const RelayPerkDefinition& perk, RelayPerkQuality quality, bool transformed = false);
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
 std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 
@@ -172,7 +173,7 @@ class RelayPerkState
 {
 public:
 	bool CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp = nullptr) const;
-	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
+	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation = false);
 	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
 	std::int64_t DamageBonusPercent(SeedType thePlant) const;
 	std::int64_t HealthBonusPercent(SeedType thePlant) const;
@@ -201,6 +202,7 @@ public:
 		const RelayPerkDefinition* definition;
 		RelayPerkQuality quality;
 		int level;
+		bool fromTransmutation = false;
 	};
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
 	bool TransmutationUsed() const { return mTransmutationUsed; }

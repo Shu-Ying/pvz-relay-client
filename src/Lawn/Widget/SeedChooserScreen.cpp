@@ -177,7 +177,7 @@ void SeedChooserScreen::DrawSeedChooserBackground(Graphics* g, bool theHasImitat
 }
 
 void SeedChooserScreen::DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Rect& theRect,
-	const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked)
+	const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool theHovered, bool theMarked, bool transformed)
 {
 	DrawRelaySlab(g, theRect, theHovered, theMarked);
 	const Color aText(255, 246, 207);
@@ -213,14 +213,19 @@ void SeedChooserScreen::DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const
 		BattleHud::DrawBeveledOutline(g, aBadgeX, aBadgeY, aBadgeW, aBadgeH, 1, aQuality);
 		PvzpDrawString(g, aQualityText, x + w / 2, aBadgeY + 12, aBadgeFont, aQuality, DS_ALIGN_CENTER);
 	}
-	PvzpDrawStringWrapped(g, theApp->GetString(thePerk.nameKey, thePerk.name),
-		Rect(x + 14, y + 29, w - 28, 28), FONT_DWARVENTODCRAFT18YELLOW, aText, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
+	const auto title = RelayPerkTitle(theApp, thePerk, theQuality, transformed);
+	auto* titleFont = FONT_DWARVENTODCRAFT18YELLOW;
+	if (titleFont->StringWidth(title) > w - 28)
+		titleFont = FONT_BRIANNETOD16;
+	const int descTop = titleFont->StringWidth(title) > w - 28 ? 80 : 60;
+	PvzpDrawStringWrapped(g, title, Rect(x + 14, y + 29, w - 28, descTop - 32),
+		titleFont, aText, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
 
 	// Zone 2: Middle description (padding 10px, strictly ends 28px above card bottom to protect Zone 3 badge).
 	if (theQuality != RelayPerkQuality::None)
 	{
 		const std::string aDesc = RelayPerkDescription(theApp, thePerk, theQuality);
-		const Rect aDescRect(x + 12, y + 60, w - 24, std::max(24, h - 60 - 28));
+		const Rect aDescRect(x + 12, y + descTop, w - 24, std::max(24, h - descTop - 28));
 		_Font* aDescFont = FONT_BRIANNETOD16;
 		const int aWrappedH = PvzpDrawStringWrappedHelper(g, aDesc, aDescRect, aDescFont, aText, DS_ALIGN_CENTER, false);
 		if (aWrappedH > aDescRect.mHeight)
@@ -1427,7 +1432,7 @@ void SeedChooserScreen::DrawTransmutationCards(Graphics* g, LawnApp& app, int wi
 	const bool aCollapsing = ticks < TransmutationCollapseTicks;
 	const int aCount = aCollapsing ? 1 : static_cast<int>(rewards.size());
 	const auto aTitle = aCollapsing
-		? app.GetString("RELAY_PERK_TRANSMUTATION_NAME", "Transmutation")
+		? RelayPerkTitle(&app, selected, quality)
 		: app.GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
 	PvzpDrawString(g, aTitle, width / 2, 151, FONT_DWARVENTODCRAFT18YELLOW, Color(255, 246, 207), DS_ALIGN_CENTER);
 	for (int i = 0; i < aCount; ++i)
@@ -1443,7 +1448,7 @@ void SeedChooserScreen::DrawTransmutationCards(Graphics* g, LawnApp& app, int wi
 			aCard.ClipRect(aCenter - aWidth / 2, aRect.mY, aWidth, aRect.mHeight);
 			const auto& aPerk = aCollapsing ? selected : *rewards[i].definition;
 			const auto aQuality = aCollapsing ? quality : rewards[i].quality;
-			DrawRelayAugmentCard(&aCard, &app, aRect, aPerk, aQuality, false, true);
+			DrawRelayAugmentCard(&aCard, &app, aRect, aPerk, aQuality, false, true, !aCollapsing);
 		}
 		const int aFlash = std::abs(ticks - TransmutationCollapseTicks);
 		if (aFlash < 8)
@@ -1927,7 +1932,7 @@ void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 						const auto& [aQuality, anId] = aDraft->rewards[i];
 						const auto aReward = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
 						if (aReward != aDefinitions.end())
-							DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aReward, aQuality, false, true);
+							DrawRelayAugmentCard(g, mApp, RelayDraftCardRect(mWidth, aCount, i), *aReward, aQuality, false, true, true);
 					}
 					aStatus = mApp->GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
 				}

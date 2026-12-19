@@ -29,6 +29,7 @@
 #include "Board.h"
 #include "../ConstEnums.h"
 #include "Zombie.h"
+#include "System/ElectricDamage.h"
 #include "System/ZombieStatusMeter.h"
 #include "System/RelayClient.h"
 #include "Cutscene.h"
@@ -42,6 +43,9 @@
 #include "System/PlayerInfo.h"
 #include "System/AttributeResolution.h"
 #include "System/PlantStars.h"
+#ifndef NDEBUG
+#include "System/PlantStarSave.h"
+#endif
 #include "System/Zombatar.h"
 #include "System/Music.h"
 #include "Widget/AlmanacDialog.h"
@@ -544,6 +548,8 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mCharmOwnerSeat = -1;
 	mBlowingAway = false;
 	mHasHead = true;
+	mElectricCharred = false;
+	mElectricCharTimer = 0;
 	mHasArm = true;
 	mHasObject = false;
 	mInPool = false;
@@ -5750,6 +5756,20 @@ void Zombie::Update()
 
 	if (doUpdate)
 	{
+		if (mElectricCharred)
+		{
+			auto* anim = mApp->ReanimationTryToGet(mMoweredReanimID);
+			if (anim && mElectricCharTimer > 0 && --mElectricCharTimer > 0)
+				return;
+			// Hand the still-upright animation back to EffectSystem for normal playback.
+			if (anim && anim->mReanimationType == REANIM_ZOMBIE_CHARRED)
+			{
+				anim->mIsAttachment = false;
+				mMoweredReanimID = REANIMATIONID_NULL;
+			}
+			DieNoLoot();
+			return;
+		}
 		UpdateEnemyHexes();
 		if (IsDeadOrDying())
 		{
@@ -6897,6 +6917,8 @@ void Zombie::DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawP
 
 void Zombie::UpdateReanim()
 {
+	if (mElectricCharred)
+		return; // The terminal animation slot is frozen, not a mower transform.
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim == nullptr || aBodyReanim->mDead)
 		return;
@@ -8423,8 +8445,53 @@ void Zombie::DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDra
 	}
 }
 
+void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsigned tick, bool reduced)
+{
+	Graphics fx(*g);
+	fx.mTransX += (tick & 1) ? 2 : -2;
+	const unsigned sample = tick / 2;
+	anim.mEnableExtraOverlayDraw = (sample & 1) != 0;
+	anim.mExtraOverlayColor = Color(188, 252, 255);
+	anim.Draw(&fx);
+	anim.mEnableExtraOverlayDraw = false;
+
+	const float x = bounds.mX + bounds.mWidth * 0.5f;
+	const float y = bounds.mY + bounds.mHeight * 0.5f;
+	const float w = bounds.mWidth * 0.28f;
+	const float h = bounds.mHeight * 0.36f;
+	const Color cyan(36, 211, 255);
+	const Board::LightningArcVfx arcs[] = {
+		{x - w, y - h, x + w, y + h, cyan, 1, 1},
+		{x + w, y - h, x - w, y + h, cyan, 1, 1},
+		{x - w, y + h * .3f, x + w, y - h * .3f, cyan, 1, 1}
+	};
+	fx.ClipRect(bounds.mX, bounds.mY, bounds.mWidth, bounds.mHeight);
+	Board::DrawLightningArcs(&fx, std::span(arcs).first(reduced ? 1 : 3), sample);
+	fx.SetColor(Color(214, 255, 255));
+	for (int i = 0; i < (reduced ? 1 : 4); ++i)
+	{
+		const unsigned hash = (sample + i * 73u) * 2654435761u;
+		const float sx = x + ((hash & 1) ? w : -w);
+		const float sy = y + (static_cast<int>((hash >> 8) & 31) - 16) * h / 16;
+		fx.DrawLine(sx, sy, sx + ((hash & 2) ? 3 : -3), sy - 3);
+	}
+}
+
 void Zombie::Draw(Graphics* g)
 {
+	if (mElectricCharred)
+	{
+		if (auto* anim = mApp->ReanimationTryToGet(mMoweredReanimID))
+		{
+			Graphics world(*g);
+			world.mTransX -= mX;
+			world.mTransY -= mY;
+			DrawElectricChar(&world, *anim, GetZombieRect(), ElectricCharTicks - mElectricCharTimer,
+				mApp->mClientSettings.mReduceHighWaveEffects || mBoard->mZombies.mSize > 50 ||
+				mBoard->mZombies.mSize + mBoard->mPlants.mSize + mBoard->mProjectiles.mSize > 160);
+		}
+		return;
+	}
 	if (mEnemyHexBarrierHealth > 0 && !mMindControlled && !IsDeadOrDying())
 	{
 		const Rect bounds = GetZombieRect();
@@ -9886,7 +9953,7 @@ void Zombie::BobsledDie()
 	}
 }
 
-void Zombie::PlayCharredAnimation()
+Reanimation* Zombie::PlayCharredAnimation()
 {
 	ReanimationType aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED;
 	float aCharredPosX = mPosX + 22.0f;
@@ -9966,7 +10033,9 @@ void Zombie::PlayCharredAnimation()
 			aCharredReanim->OverrideScale(-aCharredScale, aCharredScale);
 			aCharredReanim->mOverlayMatrix.m02 += 60.0f * aCharredScale;
 		}
+		return aCharredReanim;
 	}
+	return nullptr;
 }
 
 void Zombie::BobsledBurn(SeedType theSource)
@@ -10570,10 +10639,68 @@ void Zombie::TriggerSoulBlast(SeedType theSource, int theOwnerPlayerId)
 	}
 }
 
+bool Zombie::CanBeElectricCharred()
+{
+	const bool justPopped = mZombieType == ZOMBIE_BALLOON && mZombiePhase == PHASE_BALLOON_POPPING &&
+		mFlyingHealth == 0 && mZombieHeight == HEIGHT_FALLING && !mIsBlindBox;
+	if (!ElectricDamage::ElectricBody(mZombieType, IsVaseDropTarget()) || !mHasHead || mMindControlled || IsDeadOrDying() ||
+		(!justPopped && (!CanLoseBodyParts() || mZombieHeight != HEIGHT_ZOMBIE_NORMAL)) || mInPool ||
+		mThrowMotion != ZombieThrowMotion::None || !mBoard || !IsOnBoard() || !mVisible ||
+		mBlowingAway || mZombieFade >= 0 || IsTangleKelpTarget() ||
+		(!justPopped && mAltitude > (IsOnHighGround() ? HIGH_GROUND_HEIGHT : 0.0f) + 1.0f) ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return false;
+
+	switch (mZombiePhase)
+	{
+	case PHASE_ZOMBIE_NORMAL: case PHASE_POLEVAULTER_PRE_VAULT: case PHASE_POLEVAULTER_POST_VAULT:
+	case PHASE_NEWSPAPER_READING: case PHASE_NEWSPAPER_MADDENING: case PHASE_NEWSPAPER_MAD:
+	case PHASE_SNORKEL_WALKING: case PHASE_DOLPHIN_WALKING: case PHASE_DOLPHIN_WALKING_WITHOUT_DOLPHIN:
+	case PHASE_BALLOON_WALKING: case PHASE_LADDER_CARRYING: case PHASE_LADDER_PLACING:
+		return true;
+	case PHASE_BALLOON_POPPING:
+		return justPopped;
+	case PHASE_JACK_IN_THE_BOX_RUNNING:
+		return mBodyHealth <= 0; // Same box exception as UpdateDamageStates.
+	default:
+		return mZombiePhase >= PHASE_DANCER_DANCING_IN && mZombiePhase <= PHASE_DANCER_RAISE_RIGHT_2;
+	}
+}
+
+// Death settlement only. Callers deal damage through TakeDamage, never through ApplyBurn.
+void Zombie::ApplyElectricChar(SeedType source, int owner)
+{
+	if (!CanBeElectricCharred() || (mBodyHealth > 0 && mBodyHealth >= mBodyMaxHealth / 3))
+		return;
+	mBodyHealth = std::max(0, mBodyHealth);
+	RecordStarKill(source, owner);
+	SpreadPoisonOnDeath();
+	StopZombieSound();
+	ClearDeathStatus();
+	mIsEating = false;
+	mHasHead = false;
+	mZombiePhase = PHASE_ZOMBIE_BURNED;
+	mElectricCharred = true;
+	mElectricCharTimer = ElectricCharTicks;
+	EnemyHexDeathBurst();
+	DropLoot();
+	AttachmentDie(mAttachmentID);
+	// Share the terminal animation slot with mower deaths (mutually exclusive phases).
+	if (auto* anim = PlayCharredAnimation())
+	{
+		anim->mIsAttachment = true;
+		mMoweredReanimID = mApp->ReanimationGetID(anim);
+	}
+	else
+		DieNoLoot();
+}
+
 void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, int theOwnerPlayerId,
 	int theSourcePlantId, uint64_t theRelayIceSequence, bool theDelayedBurn, bool theFinalExecution,
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
+	if (mElectricCharred)
+		return;
 	const bool anAshAttack = theSource == SEED_CHERRYBOMB || theSource == SEED_JALAPENO ||
 		theSource == SEED_DOOMSHROOM || theSource == SEED_COBCANNON || theSource == SEED_POTATOMINE;
 	const bool anAshDeath = theSource == SEED_CHOMPER || theDamageTag == DamageTag::Explosive ||
@@ -10681,7 +10808,38 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		mBoard->ReportBossDamageLocal(static_cast<uint32_t>(theDamage), mBossLastBend,
 			theSource == SEED_REPEATER ? theSourcePlantId : -1, theSource);
 	}
-	if (mBodyHealth <= 0 && mZombieType != ZombieType::ZOMBIE_BOSS && !IsDeadOrDying() && !mMindControlled)
+	// Resolve only the actual post-armor, post-share body hit, before DropHead or PlayDeathAnim.
+#ifndef NDEBUG
+	// Inspect the raw counter, bypassing the displayed max-star profile override.
+	const auto* starSave = (theSource == SEED_STARFRUIT || theSource == SEED_LIGHTNING_REED) && mApp->mCoopOperator == 0 &&
+		mBoard && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && !mApp->IsIZombieLevel()
+		? mApp->GetPlantStarSave() : nullptr;
+	const auto starKills = [&] {
+		return starSave->GetStat(PlantStarPlantKey(theSource), PlantStarStatKey(PlantStarStat::ZombiesKilled));
+	};
+	const auto oldKills = starSave && starSave->IsWritable() ? starKills() : -1;
+#endif
+	if (!aSharedHit && !TestBit(theDamageFlags, DAMAGE_FREEZE) &&
+		(theSource != SEED_LIGHTNING_REED || (mShieldHealth <= 0 && mExtraHelmHealth <= 0 && mHelmHealth <= 0)) &&
+		ElectricDamage::ElectricFinisher(theDamageTag, TestBit(theDamageFlags, DAMAGE_ELECTRIC_ARC),
+			mElementReactions.mShockedVulnTimer, aBodyHealthOrigin, mBodyHealth, mBodyMaxHealth))
+		ApplyElectricChar(theSource, theOwnerPlayerId);
+	const bool electric = mElectricCharred;
+#ifndef NDEBUG
+	if (electric && oldKills >= 0 && oldKills < INT64_MAX)
+		PVZP_ASSERT(starKills() == oldKills + 1);
+	if (TestBit(theDamageFlags, DAMAGE_ELECTRIC_ARC) && !ElectricDamage::ElectricBody(mZombieType, IsVaseDropTarget()))
+		PVZP_ASSERT(!electric && mBodyHealth == aBodyHealthOrigin - theDamage);
+#endif
+	PVZP_ASSERT(!electric || (theDamageTag != DamageTag::Fire && mElectricCharTimer == ElectricCharTicks &&
+		mZombiePhase == PHASE_ZOMBIE_BURNED && IsDeadOrDying() && !EffectedByDamage(127U) &&
+		!mIsEating && !mHasHead && mBodyHealth == std::max(0, aBodyHealthOrigin - theDamage)));
+	// A surviving front shield prevents charring, but head loss still credits the reed.
+	const bool reedHeadLoss = theSource == SEED_LIGHTNING_REED && mHasHead && mBodyHealth > 0 &&
+		mBodyHealth < mBodyMaxHealth / 3 && CanLoseBodyParts() &&
+		mZombiePhase != PHASE_JACK_IN_THE_BOX_RUNNING && mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
+		!(mThrowMotion != ZombieThrowMotion::None && mPhaseBeforeThrow == PHASE_JACK_IN_THE_BOX_RUNNING);
+	if (!electric && (mBodyHealth <= 0 || reedHeadLoss) && mZombieType != ZombieType::ZOMBIE_BOSS && !IsDeadOrDying() && !mMindControlled)
 		RecordStarKill(theSource, theOwnerPlayerId);
 	// Do not let an uncapped local hit trigger later executes or damage art before the receipt.
 	if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage())
@@ -10788,7 +10946,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 			mBodyHealth = 1;
 		}
 	}
-	else
+	else if (!electric)
 	{
 		UpdateDamageStates(theDamageFlags, anAshDeath);
 	}
@@ -10812,7 +10970,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		}
 	}
 
-	if (mBodyHealth <= 0)
+	if (!electric && mBodyHealth <= 0)
 	{
 		mBodyHealth = 0;
 		TryHypnoContagion();
@@ -11028,6 +11186,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	{
 		if (mDead || theDamage <= 0)
 			return false;
+		if (theSource == SEED_LIGHTNING_REED && !theCriticalResolved && !TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED))
+			TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot, theSourcePlantId);
 		if (resolvedDirect) *resolvedDirect = theDamage;
 		mBodyHealth -= theDamage;
 		if (mBodyHealth <= 0)
@@ -11077,7 +11237,15 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	const bool anIceHit = TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_FREEZE));
 	const int anIceDuration = anIceHit && theSource == SEED_ICESHROOM && !theIceTrapChill
 		? IceShroomFreezeDuration() : ZombieElementComponent::IceDuration;
-	const bool aFlying = IsFlying();
+	// Pop the balloon independently of damage so the full direct hit reaches the body.
+	if (ElectricDamage::PopsBalloon(theSource, mZombiePhase,
+		TestBit(theDamageFlags, DAMAGE_ELECTRIC_ARC), theDamageTag))
+	{
+		if (mBoard->mPlantRow[mRow] == PLANTROW_POOL) RecordStarKill(theSource, theOwnerPlayerId);
+		TakeFlyingDamage(mFlyingHealth, theDamageFlags);
+		if (mDead) return false;
+	}
+	const bool aFlying = IsFlying() && !(theSource == SEED_LIGHTNING_REED && mFlyingHealth == 0);
 	const auto anElement = anIceHit ? ElementType::Ice : theDamageTag == DamageTag::Fire ? ElementType::Fire :
 		theDamageTag == DamageTag::Poison ? ElementType::Poison :
 		theDamageTag == DamageTag::Shock ? ElementType::Shock : ElementType::None;
@@ -11435,7 +11603,7 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
-	if (IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
+	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
 		return false;
 	if (!TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_DYING)) && IsDeadOrDying())
 	{
@@ -12657,13 +12825,10 @@ int Zombie::CountAliveMetalArmor() const
 float Zombie::ShockConductivityMultiplier() const
 {
 	const int aMetalCount = CountAliveMetalArmor();
-	float aMult = aMetalCount >= 2 ? 1.70f : (aMetalCount == 1 ? 1.35f : 1.00f);
 	const bool aWetEnv = mInPool || (mBoard && (mBoard->HasAcidRainMutator() ||
 		(mApp && mApp->IsRelayRoomMatch() && mApp->mRelay &&
 			mApp->mRelay->GetRoom().hasStage && mApp->mRelay->GetRoom().stage.lightning)));
-	if (aWetEnv)
-		aMult += 0.25f;
-	return std::min(aMult, 2.00f);
+	return std::min(ElectricDamage::Conductivity(aMetalCount, aWetEnv), 2.00f);
 }
 
 void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
@@ -12705,7 +12870,8 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 			for (Zombie* aCand : mBoard->mZombies)
 			{
 				if (!aCand || aCand->mDead || aCand->IsDeadOrDying() || aCand->mMindControlled ||
-					aCand->IsVaseDropTarget() || !aCand->IsOnBoard() || !aCand->EffectedByDamage(127U) ||
+					aCand->IsVaseDropTarget() || (theSource == SEED_LIGHTNING_REED && aCand->IsFlying()) ||
+					!aCand->IsOnBoard() || !aCand->EffectedByDamage(127U) ||
 					(!aFullPool && std::abs(aCand->mRow - aCurrent->mRow) > 1) ||
 					std::ranges::find(aHitList, aCand) != aHitList.end())
 					continue;
@@ -12745,7 +12911,8 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 		const int aDamage = aTarget->CountAliveMetalArmor() > 0
 			? AttributeResolution::ApplyIndependentMultiplier(Rules::ShockOverloadBaseDamage, Rules::ShockOverloadMetalMultiplier)
 			: Rules::ShockOverloadBaseDamage;
-		aTarget->TakeDamage(aDamage, aSplashFlags, theSource, DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
+		aTarget->TakeDamage(aDamage, aSplashFlags | (1U << DAMAGE_ELECTRIC_ARC), theSource,
+			DamageTag::Normal, theOwnerPlayerId, 0, 0, -1, 0, false, -1, 0, true);
 		if (aTarget == this)
 		{
 			if (!IsDeadOrDying() && mHasHead)

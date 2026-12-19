@@ -8,6 +8,13 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_LIGHTNING_REED, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .ratePercent = 12},
+		{.threshold = 7500, .ratePercent = 12, .reedBounces = 2, .reedBonusPercent = 20},
+		{.threshold = 35000, .ratePercent = 12, .reedBounces = 2, .reedBonusPercent = 20,
+			.reedEvery = 5, .reedDirectPercent = 250, .reedShockPercent = 200, .reedRadiusPx = 180,
+			.reedChainPercent = 150, .reedBlastRadiusPx = 90, .reedBlastDamage = 25},
+	}}},
 	{SEED_BONKCHOY, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1000, .ratePercent = 12},
 		{.threshold = 5000, .ratePercent = 12, .bonkEnergyPercent = 35},
@@ -438,6 +445,7 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_LIGHTNING_REED: return "lightning_reed";
 	case SEED_BONKCHOY: return "bonkchoy";
 	case SEED_PRIMAL_PEASHOOTER: return "primal_peashooter";
 	case SEED_PRIMAL_SUNFLOWER: return "primal_sunflower";
@@ -545,6 +553,15 @@ constexpr StarIntField StarIntFields[] = {
 	{"rockEvery", &PlantStarTier::rockEvery, 100},
 	{"rockDirectPercent", &PlantStarTier::rockDirectPercent, 1000},
 	{"rockSplashPercent", &PlantStarTier::rockSplashPercent, 1000},
+	{"reedBounces", &PlantStarTier::reedBounces, 20},
+	{"reedBonusPercent", &PlantStarTier::reedBonusPercent, 500},
+	{"reedEvery", &PlantStarTier::reedEvery, 1000},
+	{"reedDirectPercent", &PlantStarTier::reedDirectPercent, 1000},
+	{"reedShockPercent", &PlantStarTier::reedShockPercent, 1000},
+	{"reedRadiusPx", &PlantStarTier::reedRadiusPx, 1000},
+	{"reedChainPercent", &PlantStarTier::reedChainPercent, 1000},
+	{"reedBlastRadiusPx", &PlantStarTier::reedBlastRadiusPx, 1000},
+	{"reedBlastDamage", &PlantStarTier::reedBlastDamage, 100000},
 	{"bonkEnergyPercent", &PlantStarTier::bonkEnergyPercent, 500},
 	{"bonkHealPercent", &PlantStarTier::bonkHealPercent, 100},
 	{"bonkSpeedPercent", &PlantStarTier::bonkSpeedPercent, 500},

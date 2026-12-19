@@ -224,13 +224,11 @@ std::string SanitizeMissingGlyphs(std::string_view text, Sexy::_Font* font)
 std::unique_ptr<Sexy::SysFont> LoadChangelogSysFont(LawnApp* app)
 {
 	constexpr const char* kFontPaths[] = {
+		"data/zh-CN-font.ttf",
+		"zh-CN-font.ttf",
+		"local/zh-CN-font.ttf",
+		"../../../local/zh-CN-font.ttf",
 		"data/chat.ttf",
-		"C:/Windows/Fonts/msyh.ttc",
-		"C:/Windows/Fonts/simsun.ttc",
-		"/system/fonts/NotoSansCJK-Regular.ttc",
-		"/system/fonts/NotoSansSC-Regular.otf",
-		"C:/Windows/Fonts/arial.ttf",
-		"/system/fonts/Roboto-Regular.ttf",
 	};
 	for (const char* path : kFontPaths)
 	{

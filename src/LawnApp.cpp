@@ -2791,13 +2791,13 @@ void LawnApp::ApplyRelayRestoreBuild(const RelayCloudSave::RestoreBuild& theBuil
 	}
 	mRelayPerks = {};
 	const auto aDefinitions = GetRelayPerkDefinitions();
-	for (const auto& [aQualityInt, aPerkId] : theBuild.heldAugments)
+	for (const auto& [aQualityInt, aPerkId, transformed] : theBuild.heldAugments)
 	{
 		if (aQualityInt < 1 || aQualityInt > 3)
 			continue;
 		const auto aPerk = std::ranges::find(aDefinitions, aPerkId, &RelayPerkDefinition::id);
 		if (aPerk != aDefinitions.end())
-			mRelayPerks.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aQualityInt));
+			mRelayPerks.AddLevel(*aPerk, static_cast<RelayPerkQuality>(aQualityInt), transformed);
 	}
 	mRelayPerks.SetTransmutationUsed(theBuild.transmutationUsed);
 	if (mRelayPlayerInfo)
@@ -2996,6 +2996,9 @@ void LawnApp::UpdateRelayRoom()
 {
 	// The app loop dispatches pending keyboard and mouse input before UpdateFrames.
 	mRelay->PollRoom(mBoard);
+	if (mCoopStageWidget && (mRelayLeavingRoom || mRelay->IsRoomClosed() ||
+		mRelay->GetRoom().phase != 'P' || mRelay->GetRoom().finish != RelayClient::FinishKind::None))
+		Chat::Close(*this);
 	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
 	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
@@ -3510,8 +3513,9 @@ void LawnApp::PlayExtensionAudio(ExtensionAudio::Slot slot)
 	if (mMuteSoundsForCutscene || index >= ExtensionAudio::Actions.size()) return;
 	const auto& action = ExtensionAudio::Actions[index];
 	const auto now = SDL_GetTicks();
-	if (now < mLocalAudioUntil[index]) return;
-	mLocalAudioUntil[index] = now + action.cooldownMs;
+	const size_t group = slot == ExtensionAudio::Slot::ReedThunder ? size_t(ExtensionAudio::Slot::ReedShot) : index;
+	if (now < mLocalAudioUntil[group] && slot != ExtensionAudio::Slot::ReedThunder) return;
+	if (slot != ExtensionAudio::Slot::ReedThunder) mLocalAudioUntil[group] = now + action.cooldownMs;
 	const auto code = static_cast<uint8_t>(action.firstCode + SDL_rand(action.variants));
 	if (IsRelayRoomMatch() && mGameScene == SCENE_PLAYING)
 	{
@@ -3531,8 +3535,11 @@ void LawnApp::PlayReceivedAudio(uint32_t sequence, uint8_t code)
 	{
 		const size_t index = static_cast<size_t>(slot);
 		const auto now = SDL_GetTicks();
-		if (now < mRemoteAudioUntil[index]) return;
-		mRemoteAudioUntil[index] = now + ExtensionAudio::Actions[index].cooldownMs;
+		if (slot != ExtensionAudio::Slot::ReedThunder)
+		{
+			if (now < mRemoteAudioUntil[index]) return;
+			mRemoteAudioUntil[index] = now + ExtensionAudio::Actions[index].cooldownMs;
+		}
 	}
 	PlayBattleVoice(*sample, true, code);
 }
@@ -3559,12 +3566,33 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 	if (slot != ExtensionAudio::Slot::Count)
 	{
 		const auto& action = ExtensionAudio::Actions[static_cast<size_t>(slot)];
-		const auto active = [slot](const BattleVoice& voice) {
-			return voice.slot == slot && voice.sample && voice.sample->IsPlaying();
+		using Slot = ExtensionAudio::Slot;
+		const bool reed = slot == Slot::ReedShot || slot == Slot::ReedThunder;
+		const auto active = [slot, reed](const BattleVoice& voice) {
+			return (voice.slot == slot || (reed && (voice.slot == Slot::ReedShot || voice.slot == Slot::ReedThunder))) &&
+				voice.sample && voice.sample->IsPlaying();
 		};
 		const auto count = remote ? std::ranges::count_if(mSpectatorBattleSamples, active)
 			: std::ranges::count_if(mRelayBattleSamples, active);
-		if (count >= action.maxVoices) return;
+		if (slot == Slot::ReedThunder)
+		{
+			auto& until = (remote ? mRemoteAudioUntil : mLocalAudioUntil)[size_t(Slot::ReedShot)];
+			const auto now = SDL_GetTicks();
+			if (now < until || count >= action.maxVoices)
+			{
+				const auto replace = [&](auto& voices) {
+					auto it = std::ranges::find_if(voices, [&](const BattleVoice& v) { return v.slot == Slot::ReedShot && active(v); });
+					if (it == voices.end()) return false;
+					it->sample->Release();
+					if constexpr (requires { voices.erase(it); }) voices.erase(it);
+					else *it = {};
+					return true;
+				};
+				if (!(remote ? replace(mSpectatorBattleSamples) : replace(mRelayBattleSamples))) return;
+			}
+			until = now + action.cooldownMs;
+		}
+		else if (count >= action.maxVoices) return;
 		const auto path = std::string(action.prefix) + (action.variants == 1 ? "" : std::to_string(code - action.firstCode + 1));
 		if (ImageLib::HasExtension(path + ".wav"))
 		{
@@ -3573,6 +3601,8 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 			{
 				sample = id;
 				gain = action.gain;
+				if (slot == Slot::ReedThunder && GetSfxVolume() > 0)
+					gain = std::min(gain, 1.0 / GetSfxVolume());
 			}
 		}
 	}

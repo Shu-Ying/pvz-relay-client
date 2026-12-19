@@ -284,6 +284,24 @@ bool MatchesPlant(const RelayPerkDefinition& thePerk, SeedType thePlant)
 }
 }
 
+std::string RelayPerkTitle(LawnApp* app, const RelayPerkDefinition& perk, RelayPerkQuality quality, bool transformed)
+{
+	std::string title = app->GetString(perk.nameKey, perk.name);
+	if (perk.IsCommon())
+	{
+		switch (quality)
+		{
+		case RelayPerkQuality::Silver: title += app->GetString("RELAY_AUGMENT_SHORT_SILVER", "·S"); break;
+		case RelayPerkQuality::Gold: title += app->GetString("RELAY_AUGMENT_SHORT_GOLD", "·G"); break;
+		case RelayPerkQuality::Prismatic: title += app->GetString("RELAY_AUGMENT_SHORT_PRISMATIC", "·P"); break;
+		default: break;
+		}
+	}
+	if (transformed)
+		title += " " + app->GetString("RELAY_TRANSMUTATION_MARK", "(Transmuted)");
+	return title;
+}
+
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality)
 {
 	switch (theQuality)
@@ -650,7 +668,7 @@ int RelayPerkState::MagazineCapacity(int slot, int totalSlots) const
 	return RelayPerkNumber("double_magazine", "max_charges", 2, 1, 2);
 }
 
-void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation)
 {
 	const int aMaxLevel = thePerk.MaxLevel();
 	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.OfferQuality() != theQuality) ||
@@ -662,10 +680,10 @@ void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuali
 		return;
 	}
 	const auto anEntry = std::ranges::find_if(mHeldPerks, [&](const HeldPerk& theHeld) {
-		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality;
+		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality && theHeld.fromTransmutation == fromTransmutation;
 	});
 	if (anEntry == mHeldPerks.end())
-		mHeldPerks.push_back({&thePerk, theQuality, 1});
+		mHeldPerks.push_back({&thePerk, theQuality, 1, fromTransmutation});
 	else if (!IsUniqueReserve(thePerk) && anEntry->level < std::numeric_limits<int>::max())
 		++anEntry->level;
 }
@@ -691,8 +709,8 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 		const auto* aReward = PickWeightedRelayPerk(aPool);
 		if (!aReward)
 			continue;
-		AddLevel(*aReward, aQuality);
-		aRewards.push_back({aReward, aQuality, 1});
+		AddLevel(*aReward, aQuality, true);
+		aRewards.push_back({aReward, aQuality, 1, true});
 	}
 	return aRewards;
 }

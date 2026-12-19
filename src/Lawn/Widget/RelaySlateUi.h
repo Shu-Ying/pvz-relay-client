@@ -72,14 +72,12 @@ inline std::unique_ptr<Sexy::SysFont> LoadUprightFont(int pixelSize, bool bold)
 {
 	if (!Sexy::gSexyAppBase)
 		return nullptr;
+	// Strictly lock to project font zh-CN-font.ttf (never fall back to Microsoft YaHei or system fonts).
 	constexpr const char* kFontPaths[] = {
-		"data/chat.ttf",
-		"C:/Windows/Fonts/msyh.ttc",
-		"C:/Windows/Fonts/simsun.ttc",
-		"/system/fonts/NotoSansCJK-Regular.ttc",
-		"/system/fonts/NotoSansSC-Regular.otf",
-		"C:/Windows/Fonts/arial.ttf",
-		"/system/fonts/Roboto-Regular.ttf",
+		"data/zh-CN-font.ttf",
+		"zh-CN-font.ttf",
+		"local/zh-CN-font.ttf",
+		"../../../local/zh-CN-font.ttf",
 	};
 	for (const char* path : kFontPaths)
 	{

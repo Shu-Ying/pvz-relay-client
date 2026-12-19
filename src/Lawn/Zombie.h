@@ -270,6 +270,9 @@ public:
 	int mBonkBleed = 0;
 	int mBonkOwner = -1;
 	int mBonkOperator = 0;
+	static constexpr int ElectricCharTicks = 35;
+	bool mElectricCharred = false;
+	int mElectricCharTimer = 0;
 	void AwardBonkEnergy();
 	void UpdateBonkEffects();
 	bool BonkUppercutReady();
@@ -618,7 +621,10 @@ public:
 	BobsledDrawInfo                 GetBobsledDrawInfo(const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
-	void                            PlayCharredAnimation();
+	Reanimation*                    PlayCharredAnimation();
+	bool                            CanBeElectricCharred();
+	void                            ApplyElectricChar(SeedType source, int owner);
+	static void                     DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsigned tick, bool reduced);
 	void                            BobsledBurn(SeedType theSource = SEED_NONE);
 	bool                            IsBobsledTeamWithSled();
 	bool                            CanBeFrozen();
