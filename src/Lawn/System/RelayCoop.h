@@ -47,6 +47,7 @@ inline constexpr size_t MaxStatsEntries = 64;
 inline constexpr std::string_view CoinCreditCapability = "room-coins";
 inline constexpr std::string_view BattleSyncCapability = "battle-sync-v1";
 inline constexpr std::string_view SuperGloveCapability = "super-glove";
+inline constexpr std::string_view GloveSlotCapability = "glove-slot";
 inline constexpr std::string_view HeldAugmentsCapability = "held-augments";
 
 constexpr Role SlotOwner(int index) { return index % 2 == 0 ? Role::P1 : Role::P2; }
@@ -179,6 +180,8 @@ struct DualHudState
 	uint64_t stateVersion = 0;
 	uint16_t p1Sun = 0, p2Sun = 0, butterCooldownTicks = 0;
 	bool superGloveReady = false;
+	bool superGloveOwned = false;
+	uint16_t superGloveCooldown = 0;
 	// Presence negotiates frame-stamped planting. 255 means a pending sun gift.
 	std::optional<uint8_t> giftWaitSeconds;
 	uint32_t voteRemainingMs = 0;
@@ -293,10 +296,13 @@ inline std::string EncodeHud(const DualHudState& hud)
 	data.push_back(static_cast<char>(hud.seedPool.size()));
 	for (const auto seed : hud.seedPool)
 		data.push_back(static_cast<char>(seed));
-	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts || hud.heldAugments || hud.superGloveReady || hud.giftWaitSeconds)
+	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts ||
+		hud.heldAugments || hud.superGloveReady || hud.giftWaitSeconds || hud.superGloveOwned)
 		data.push_back(static_cast<char>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
 			(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0) |
-			(hud.superGloveReady ? 32 : 0) | (hud.giftWaitSeconds ? 64 : 0)));
+			(hud.superGloveReady ? 32 : 0) | (hud.giftWaitSeconds ? 64 : 0) | (hud.superGloveOwned ? 128 : 0)));
+	if (hud.superGloveOwned)
+		AppendLE(data, hud.superGloveCooldown);
 	if (hud.progress)
 	{
 		const auto& p = *hud.progress;
@@ -408,10 +414,20 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	{
 		extensions = static_cast<uint8_t>(data.front());
 		data.remove_prefix(1);
-		if (!extensions || extensions > 127)
+		if (!extensions)
 			return std::nullopt;
 	}
 	hud.superGloveReady = (extensions & 32) != 0;
+	hud.superGloveOwned = (extensions & 128) != 0;
+	if (hud.superGloveOwned)
+	{
+		if (data.size() < 2)
+			return std::nullopt;
+		hud.superGloveCooldown = ReadLE<uint16_t>(data);
+		if (hud.superGloveCooldown > 10000)
+			return std::nullopt;
+		data.remove_prefix(2);
+	}
 	if (extensions & 1)
 	{
 		if (data.size() < 11)

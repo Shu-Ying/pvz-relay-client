@@ -1314,7 +1314,7 @@ bool Board::IsZombieWaveDistributionOk()
 
 bool Board::HasEnemyHex(EnemyHex theHex) const
 {
-	return mApp->IsRelayRoomMatch() &&
+	return mApp->IsRelayRoomMatch() && !HasConveyorBeltSeedBank() &&
 		std::ranges::find(mApp->mRelay->GetRoom().activeEnemyHexes, theHex) != mApp->mRelay->GetRoom().activeEnemyHexes.end();
 }
 
@@ -1433,36 +1433,44 @@ void Board::InitZombieWaves()
 		}
 		else if (HasColumnMutator())
 		{
-			mNumWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.waveCount", 25, 20, 30);
+			mNumWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.waveCount", 20, 10, 30);
+			const int aWarmupWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.warmupWaves", 3, 0, 10);
+			const double aFlagMult = ActiveGameConfig::Number("stage_mutators.column_like_you_see_em.flagBudgetMultiplier", 1.85, 0.5, 10.0);
+			const bool aDisallowGiga = ActiveGameConfig::Flag("stage_mutators.column_like_you_see_em.disallowGigaGargantuar", true);
+			const int aMaxThreats = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.maxThreatZombiesPerWave", 2, 0, 50);
 			for (int w = 1; w <= mNumWaves; ++w)
 			{
-				int aCount = w <= 2 ? RandRangeInt(6, 12)
-					: w <= 7 ? RandRangeInt(18, 28)
-					: w == 8 ? RandRangeInt(100, 115)
-					: w <= 15 ? RandRangeInt(32, 42)
-					: w == 16 ? RandRangeInt(130, 145)
-					: w < mNumWaves ? RandRangeInt(40, 50)
-					: RandRangeInt(160, 180);
+				const bool aIsFlag = (w % 10 == 0) || (w == mNumWaves);
+				int aBaseCount = w <= aWarmupWaves ? RandRangeInt(6, 12)
+					: (!aIsFlag && w < 10) ? RandRangeInt(18, 26)
+					: (aIsFlag && w < mNumWaves) ? RandRangeInt(40, 50)
+					: !aIsFlag ? RandRangeInt(30, 40)
+					: RandRangeInt(50, 62);
+				int aCount = aIsFlag ? static_cast<int>(aBaseCount * aFlagMult + 0.5) : aBaseCount;
 				aCount = std::min(aCount, MAX_ZOMBIES_IN_WAVE - 1);
 				int aOut = 0;
+				int aThreatCount = 0;
 				for (int j = 0; j < aCount; ++j)
 				{
 					const int aRoll = Rand(100);
 					ZombieType aKind = ZOMBIE_NORMAL;
-					if (w <= 2)
+					if (w <= aWarmupWaves)
 						aKind = aRoll < 60 ? ZOMBIE_NORMAL : ZOMBIE_TRAFFIC_CONE;
-					else if (w <= 7)
+					else if (!aIsFlag && w < 10)
 						aKind = aRoll < 40 ? ZOMBIE_NORMAL : aRoll < 75 ? ZOMBIE_TRAFFIC_CONE : aRoll < 90 ? ZOMBIE_PAIL : (Rand(2) == 0 ? ZOMBIE_LADDER : ZOMBIE_POGO);
-					else if (w == 8)
-						aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 93 ? ZOMBIE_LADDER : ZOMBIE_POGO;
-					else if (w <= 15)
-						aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 83 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_POGO : ZOMBIE_ZAMBONI;
-					else if (w == 16)
-						aKind = aRoll < 20 ? ZOMBIE_NORMAL : aRoll < 45 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 92 ? ZOMBIE_LADDER : aRoll < 97 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
-					else if (w < mNumWaves)
-						aKind = aRoll < 30 ? ZOMBIE_TRAFFIC_CONE : aRoll < 70 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+					else if (aIsFlag && w < mNumWaves)
+						aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 92 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+					else if (!aIsFlag)
+						aKind = aRoll < 30 ? ZOMBIE_TRAFFIC_CONE : aRoll < 70 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 95 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
 					else
-						aKind = aRoll < 32 ? ZOMBIE_TRAFFIC_CONE : aRoll < 72 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 89 ? ZOMBIE_LADDER : aRoll < 94 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_GARGANTUAR : ZOMBIE_REDEYE_GARGANTUAR;
+						aKind = aRoll < 32 ? ZOMBIE_TRAFFIC_CONE : aRoll < 72 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 89 ? ZOMBIE_LADDER : aRoll < 94 ? ZOMBIE_POGO : aRoll < 96 ? ZOMBIE_JACK_IN_THE_BOX : (aDisallowGiga || aRoll < 98) ? ZOMBIE_GARGANTUAR : ZOMBIE_REDEYE_GARGANTUAR;
+					if (aKind == ZOMBIE_JACK_IN_THE_BOX || aKind == ZOMBIE_EXPLORER)
+					{
+						if (aThreatCount >= aMaxThreats)
+							aKind = ZOMBIE_PAIL;
+						else
+							++aThreatCount;
+					}
 					mZombiesInWave[w - 1][aOut++] = aKind;
 					mZombieAllowed[aKind] = true;
 					Zombie::PreloadZombieResources(aKind);
@@ -1641,13 +1649,23 @@ void Board::InitSurvivalStage()
 	}
 }
 
-Rect Board::GetShovelButtonRect()
+Rect Board::GetShovelButtonRect() const
 {
 	const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
 	if (IsCoopHost())
 		return CoopHudView::ToolRect(layout, 0);
 	const int x = mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel() ? 600 : GetSeedBankExtraWidth() + 456;
 	return Rect(x + layout.SoloShift(), 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight());
+}
+
+Rect Board::GetSuperGloveButtonRect() const
+{
+	if (!HasSuperGlove())
+		return Rect(0, 0, 0, 0);
+	if (IsCoopHost())
+		return CoopHudView::GloveRect(CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets));
+	const auto shovel = GetShovelButtonRect();
+	return Rect(shovel.mX + shovel.mWidth, shovel.mY, shovel.mWidth, shovel.mHeight);
 }
 
 void Board::GetZenButtonRect(GameObjectType theObjectType, Rect& theRect)
@@ -1689,13 +1707,24 @@ static std::optional<int> SpecialStageOpeningSun(const Board& board)
 {
 	if (board.HasGiantTossArenaMutator())
 		return ActiveGameConfig::Int("stage_mutators.giant_toss_arena.startingSun", 1000, 0, 1000);
-	if (board.HasColumnMutator())
-		return ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.startingSun", 500, 0, 1000);
 	return std::nullopt;
+}
+
+static int ColumnOpeningSunBonus(const Board& board)
+{
+	return board.HasColumnMutator()
+		? ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.startingSunBonus", 800, 0, 5000)
+		: 0;
 }
 
 void Board::InitLevel()
 {
+	mSuperGloveCooldown = 0;
+	if (!mApp->UsesRelayCombatRules())
+	{
+		mTestBoss = {};
+		ActiveGameConfig::Reset();
+	}
 	mSnowAge = mSnowTicksLeft = mSnowFadeTicks = mSnowSlideTicks = mSnowSlideColumns = 0;
 	mSnowSequence = 0;
 	mSnowCycleEnded = true;
@@ -1810,7 +1839,11 @@ void Board::InitLevel()
 	{
 		mSunMoney = 5000;
 	}
-	else if (aGameMode == GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN || aGameMode == GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION)
+	else if (aGameMode == GameMode::GAMEMODE_CHALLENGE_NEW_COLUMN)
+	{
+		mSunMoney = ActiveGameConfig::Int("openingSun.base", 50, 0, 1000) + ColumnOpeningSunBonus(*this);
+	}
+	else if (aGameMode == GameMode::GAMEMODE_CHALLENGE_GARGANTUAR_LEGION)
 	{
 		mSunMoney = SpecialStageOpeningSun(*this).value_or(50);
 	}
@@ -2147,13 +2180,15 @@ int Board::RelaySupplyTicks() const
 void Board::ApplyRelayOpeningResources()
 {
 	const auto stageSun = SpecialStageOpeningSun(*this);
-	const int configuredBase = stageSun.value_or(ActiveGameConfig::Int("openingSun.base", 50, 0, 1000));
+	const int columnBonus = ColumnOpeningSunBonus(*this);
+	const int configuredBase = stageSun.value_or(ActiveGameConfig::Int("openingSun.base", 50, 0, 1000) + columnBonus);
 	const int base = (mApp->mAugmentTestActive || mApp->IsLanAugmentTest()) ? mApp->mAugmentTest.sun :
 		(mApp->mRelay ? mApp->mRelay->GetRoom().openingSun.value_or(configuredBase) : configuredBase);
 	mSunMoney = std::min(MAX_SUN_MONEY, base + mApp->GetRelayPerks().ReserveOpeningSun());
 	if (IsCoopHost())
 	{
-		const int coopBase = stageSun ? *stageSun / 2 : configuredBase;
+		const int coopBase = stageSun ? *stageSun / 2
+			: (columnBonus > 0 ? configuredBase / 2 : configuredBase);
 		const auto opening = mApp->mRelay->GetRoom().coopOpeningSun.value_or(RelayCoop::OpeningSun{coopBase, 0});
 		const int supply = mApp->GetRelayPerks().ReserveOpeningSun();
 		const int sharedSupply = supply > 0 ? RelayCoop::PickupSunPerPlayer(supply) : 0;
@@ -2359,9 +2394,7 @@ void Board::DrawCoopBattleHud(Graphics* g)
 	ctx.p2Cursor = mApp->mClientSettings.mShowCoopPartnerCursor ? mApp->mRelay->CoopPeerCursor() : std::nullopt;
 	ctx.hasPool = StageHasPool();
 	ctx.hasRoof = StageHasRoof();
-	ctx.shovelVisible = mShowShovel && mCursorObject->mCursorType != CURSOR_TYPE_SHOVEL &&
-		mCursorObject->mCursorType != CURSOR_TYPE_GLOVE && mCursorObject->mCursorType != CURSOR_TYPE_PLANT_FROM_GLOVE;
-	ctx.superGlove = HasSuperGlove();
+	ctx.shovelVisible = mShowShovel && mCursorObject->mCursorType != CURSOR_TYPE_SHOVEL;
 	ctx.drawLawnCursors = false; // Drawn above plants/zombies in world coordinates via DrawCoopLawnCursors.
 	ctx.drawProgress = false;
 	CoopHudView::DrawDualHud(*mApp, g, CoopHud(), ctx);
@@ -2379,7 +2412,6 @@ void Board::DrawCoopLawnCursors(Graphics* g)
 	ctx.p2Cursor = mApp->mClientSettings.mShowCoopPartnerCursor ? mApp->mRelay->CoopPeerCursor() : std::nullopt;
 	ctx.hasPool = StageHasPool();
 	ctx.hasRoof = StageHasRoof();
-	ctx.superGlove = HasSuperGlove();
 	ctx.drawBanks = false;
 	ctx.drawCards = false;
 	ctx.drawTools = false;
@@ -3940,12 +3972,7 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 		mMaxSunPlants = aSunPlantsCount;  //mMaxSunPlants = max(aSunPlantsCount, mMaxSunPlants);
 	}
 
-	if (theSeedType == SeedType::SEED_PEASHOOTER ||
-		theSeedType == SeedType::SEED_SNOWPEA ||
-		theSeedType == SeedType::SEED_REPEATER ||
-		theSeedType == SeedType::SEED_THREEPEATER ||
-		theSeedType == SeedType::SEED_SPLITPEA ||
-		theSeedType == SeedType::SEED_GATLINGPEA)
+	if (GetPlantFamily(theSeedType) == PlantFamily::Pea)
 	{
 		mPeaShooterUsed = true;
 	}
@@ -4830,9 +4857,9 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	return PlantingReason::PLANTING_OK;
 }
 
-bool Board::HasSuperGlove()
+bool Board::HasSuperGlove() const
 {
-	return mSuperGloveCooldown == 0 && mShowShovel && mApp->UsesRelayCombatRules() &&
+	return mShowShovel && mApp->UsesRelayCombatRules() &&
 		mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SuperGlove, SEED_NONE);
 }
 
@@ -5098,7 +5125,7 @@ void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& 
 
 bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview)
 {
-	if (!HasSuperGlove() || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
+	if (!HasSuperGlove() || mSuperGloveCooldown > 0 || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;
@@ -5342,7 +5369,7 @@ void Board::TrySwipeCollectCoin(int x, int y)
 		mWaterwayDragTrack >= 0 || mSpectatorGiftSlot >= 0 || mRelayAugmentPage >= 0 ||
 		y < 85)
 		return;
-	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x, y))
+	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
 		return;
 	if ((mMenuButton && !mMenuButton->mBtnNoDraw && Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x, y)) ||
 		(mStoreButton && !mStoreButton->mBtnNoDraw && Rect(mStoreButton->mX, mStoreButton->mY, mStoreButton->mWidth, mStoreButton->mHeight).Contains(x, y)))
@@ -5682,7 +5709,7 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 	{
 	case GameObjectType::OBJECT_TYPE_SHOVEL:
 	{
-		mToolTip->SetLabel(HasSuperGlove() ? mApp->GetString("RELAY_PERK_SUPER_GLOVE_NAME", "Super Glove") : "[SHOVEL_TOOLTIP]");
+		mToolTip->SetLabel("[SHOVEL_TOOLTIP]");
 		Rect aShovelButtonRect = GetShovelButtonRect();
 		mToolTip->mX = aShovelButtonRect.mX + 35;
 		mToolTip->mY = aShovelButtonRect.mY + 72;
@@ -5718,6 +5745,15 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 		mToolTip->SetLabel("[CHOCOLATE_TOOLTIP]");
 		break;
 	case GameObjectType::OBJECT_TYPE_GLOVE:
+		if (HasSuperGlove())
+		{
+			const auto r = GetSuperGloveButtonRect();
+			mToolTip->SetLabel(mApp->GetString("RELAY_PERK_SUPER_GLOVE_NAME", "Super Glove"));
+			mToolTip->mX = r.mX + r.mWidth / 2;
+			mToolTip->mY = r.mY + r.mHeight;
+			mToolTip->mCenter = mToolTip->mVisible = true;
+			return;
+		}
 		mToolTip->SetLabel("[GLOVE_TOOLTIP]");
 		break;
 	case GameObjectType::OBJECT_TYPE_MONEY_SIGN:
@@ -6835,7 +6871,7 @@ bool Board::MouseHitTestPlant(int x, int y, HitResult* theHitResult)
 
 bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 {
-	if (Chat::Hit(*this, x, y) || mBoardFadeOutCounter >= 0 || IsScaryPotterDaveTalking())
+	if (Chat::Hit(*this, x + mX, y + mY) || mBoardFadeOutCounter >= 0 || IsScaryPotterDaveTalking())
 	{
 		theHitResult->mObject = nullptr;
 		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_NONE;
@@ -6858,12 +6894,18 @@ bool Board::MouseHitTest(int x, int y, HitResult* theHitResult)
 	{
 		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_NORMAL ||
 			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_COBCANNON_TARGET ||
-			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_HAMMER)
+			mCursorObject->mCursorType == CursorType::CURSOR_TYPE_HAMMER ||
+			(HasSuperGlove() && (mCursorObject->mCursorType == CURSOR_TYPE_GLOVE || mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE)))
 			return true;
 	}
 	if (mShowShovel && aShovelButtonRect.Contains(x, y) && CanInteractWithBoardButtons())
 	{
 		theHitResult->mObjectType = GameObjectType::OBJECT_TYPE_SHOVEL;
+		return true;
+	}
+	if (GetSuperGloveButtonRect().Contains(x, y) && CanInteractWithBoardButtons(false))
+	{
+		theHitResult->mObjectType = OBJECT_TYPE_GLOVE;
 		return true;
 	}
 
@@ -6987,9 +7029,6 @@ void Board::PickUpTool(GameObjectType theObjectType)
 	if (mPaused || (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mCutScene->IsInShovelTutorial()))
 		return;
 
-	if (theObjectType == GameObjectType::OBJECT_TYPE_SHOVEL && HasSuperGlove())
-		theObjectType = GameObjectType::OBJECT_TYPE_GLOVE;
-
 	switch (theObjectType)
 	{
 	case GameObjectType::OBJECT_TYPE_SHOVEL:
@@ -7093,6 +7132,22 @@ void Board::PickUpTool(GameObjectType theObjectType)
 
 namespace
 {
+struct BattleChatBounds
+{
+	Rect viewport, safe, entry;
+	int bankBottom;
+};
+
+BattleChatBounds GetBattleChatBounds(const LawnApp& app, const Board* board = nullptr)
+{
+	const auto* display = app.mGLInterface.get();
+	const Rect viewport = display ? display->GetLogicalViewport() : Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	const Rect safe = display ? display->GetSafeLogicalArea() : viewport;
+	const int bank = board && board->mSeedBank ? board->mY + board->mSeedBank->mY + board->mSeedBank->mHeight
+		: IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 88;
+	return {viewport, safe, Rect(safe.mX + 10, safe.mY + safe.mHeight - 60, 48, 48), bank};
+}
+
 struct RelayPortraitLayout
 {
 	static constexpr int CompactSize = 36;
@@ -7129,10 +7184,7 @@ struct RelayPortraitLayout
 
 RelayPortraitLayout GetRelayPortraitLayout(const Board& board, int count)
 {
-	const auto* display = board.mApp->mGLInterface.get();
-	const Rect core(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
-	const Rect viewport = display && display->HasPanoramicViewport() ? display->GetLogicalViewport() : core;
-	Rect safe = display ? viewport.Intersection(display->GetSafeLogicalArea()) : core;
+	auto [viewport, safe, entry, bankBottom] = GetBattleChatBounds(*board.mApp, &board);
 	const float leftExt = static_cast<float>(std::max(0, -safe.mX));
 	const float t = std::clamp(leftExt / 120.0f, 0.0f, 1.0f);
 	const int margin = static_cast<int>(std::lround(std::lerp(
@@ -7142,9 +7194,9 @@ RelayPortraitLayout GetRelayPortraitLayout(const Board& board, int count)
 
 	// The progress strip and incoming sun labels share the bank's top HUD band.
 	// Keep reserving it while spectating, even when the local gift bank moves to the bottom.
-	const int seedBankBottom = board.mSeedBank->mY + board.mSeedBank->mHeight;
+	const int seedBankBottom = bankBottom - board.mY;
 	const int top = std::max({seedBankBottom + 20, 110 - board.mY, safe.mY + 6});
-	const int bottom = std::min(560 - board.mY, safe.mY + safe.mHeight - 6);
+	const int bottom = entry.mY - board.mY - 10;
 	const int available = std::max(0, bottom - top);
 	int size = std::min(static_cast<int>(std::lround(std::lerp(
 		static_cast<float>(RelayPortraitLayout::CompactSize), 64.0f, t))), std::max(0, safe.mWidth - margin * 2));
@@ -7164,7 +7216,7 @@ RelayPortraitLayout GetRelayPortraitLayout(const Board& board, int count)
 bool RelayPortraitsInteractive(const Board& board, const RelayClient& relay)
 {
 	const auto& room = relay.GetRoom();
-	return board.mApp->mGameScene == SCENE_PLAYING && (!relay.IsRoom() ||
+	return !Chat::IsOpen() && board.mApp->mGameScene == SCENE_PLAYING && (!relay.IsRoom() ||
 		(room.phase == 'P' && room.finish == RelayClient::FinishKind::None && !board.mApp->IsLeavingRelayRoom()));
 }
 
@@ -7528,7 +7580,12 @@ int Board::GetTopHudMenuY(int theWidth) const
 		return -10;
 	const auto layout = CoopHudView::GetLayout(*mApp);
 	const int x = layout.RightAnchor(BOARD_WIDTH - 2) - theWidth;
-	const int toolRight = mShowShovel ? GetSeedBankExtraWidth() + 456 + layout.SoloShift() + IMAGE_SHOVELBANK->GetWidth() : 0;
+	int toolRight = 0;
+	if (mShowShovel)
+	{
+		const Rect lastTool = HasSuperGlove() ? GetSuperGloveButtonRect() : GetShovelButtonRect();
+		toolRight = lastTool.mX + lastTool.mWidth;
+	}
 	int bankRight = GetSeedBankHudX() + mSeedBank->mWidth;
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
@@ -7550,6 +7607,7 @@ void Board::UpdateTopHudMenu()
 
 bool Board::WantsWideMouse(int x, int y)
 {
+	if (Chat::Hit(*this, x + mX, y + mY)) return true;
 	if (!CoopHudView::GetLayout(*mApp).IsWide())
 		return false;
 	UpdateTopHudMenu();
@@ -7571,7 +7629,7 @@ bool Board::WantsWideMouse(int x, int y)
 	}
 	if (!mApp->mAugmentTestButtonHidden && HasAugmentTestControls() && AugmentTestButtonRect(*mApp).Contains(x, y))
 		return true;
-	if (mShowShovel && GetShovelButtonRect().Contains(x, y))
+	if (mShowShovel && (GetShovelButtonRect().Contains(x, y) || GetSuperGloveButtonRect().Contains(x, y)))
 		return true;
 	HitResult hit;
 	return mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &hit);
@@ -7579,6 +7637,7 @@ bool Board::WantsWideMouse(int x, int y)
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY)) return;
 	UpdateTopHudMenu();
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
@@ -7741,12 +7800,30 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	}
 
 	CursorType aCursor = mCursorObject->mCursorType;
-	if (theClickCount > 0 && HasSuperGlove() && GetShovelButtonRect().Contains(x, y) &&
-		(aCursor == CURSOR_TYPE_GLOVE || aCursor == CURSOR_TYPE_PLANT_FROM_GLOVE))
+	if (theClickCount > 0 && HasSuperGlove() && CanInteractWithBoardButtons(false))
 	{
-		ClearCursor();
-		mApp->PlayFoley(FOLEY_DROP);
-		return;
+		if ((aCursor == CURSOR_TYPE_GLOVE || aCursor == CURSOR_TYPE_PLANT_FROM_GLOVE) &&
+			aHitResult.mObjectType == OBJECT_TYPE_SEEDPACKET)
+		{
+			auto* packet = static_cast<SeedPacket*>(aHitResult.mObject);
+			if (packet->CanPickUp() && (!IsCoopHost() || RelayCoop::SlotOwner(packet->mIndex) == RelayCoop::Role::P1 || CoopPartnerTakeover()))
+				ClearCursor();
+			packet->MouseDown(x, y, theClickCount);
+			return;
+		}
+		if (GetSuperGloveButtonRect().Contains(x, y))
+		{
+			PickUpSuperGlove();
+			return;
+		}
+		if (GetShovelButtonRect().Contains(x, y))
+		{
+			if (aCursor == CURSOR_TYPE_SHOVEL)
+				ClearCursor();
+			else
+				PickUpShovelWithShortcut();
+			return;
+		}
 	}
 	if (aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_COIN && theClickCount >= 0)
 	{
@@ -8623,31 +8700,7 @@ void Board::BreakDroppedVase(Zombie* theTarget)
 			return;
 		aZombie->mPosX = static_cast<float>(aX - 25);
 		aZombie->mPosY = aZombie->GetPosYBasedOnRow(aRow);
-		aZombie->mX = static_cast<int>(aZombie->mPosX);
-		aZombie->mY = static_cast<int>(aZombie->mPosY);
-		if (mHasWaterwayMap)
-			aZombie->RefreshWaterwayAfterDisplacement();
-		else if (IsPoolSquare(aCol, aRow))
-		{
-			// Plain, cone and bucket zombies use their ducky-tube tracks in pool rows.
-			aZombie->mInPool = true;
-			switch (aZombie->mZombieType)
-			{
-			case ZOMBIE_DOLPHIN_RIDER:
-				aZombie->mZombiePhase = PHASE_DOLPHIN_RIDING;
-				aZombie->mZombieAttackRect = Rect(-29, 0, 70, 115);
-				aZombie->PlayZombieReanim("anim_ride", REANIM_LOOP_FULL_LAST_FRAME, 0, 12.0f);
-				break;
-			case ZOMBIE_SNORKEL:
-				aZombie->mZombiePhase = PHASE_SNORKEL_WALKING_IN_POOL;
-				aZombie->PickRandomSpeed();
-				aZombie->PlayZombieReanim("anim_swim", REANIM_LOOP_FULL_LAST_FRAME, 0, 12.0f);
-				break;
-			default:
-				aZombie->StartWalkAnim(0);
-				break;
-			}
-		}
+		aZombie->SyncSpawnedPoolState(true);
 		SetVaseDropHaste(aZombie, VaseDropHasteDuration);
 	}
 }
@@ -8795,6 +8848,8 @@ bool Board::IsBossTestStage() const
 
 bool Board::IsRelayZombossStage() const
 {
+	if (HasConveyorBeltSeedBank())
+		return false;
 	if (IsBossTestStage())
 		return mTestBoss.active;
 	if (!mApp->IsRelayRoomMatch())
@@ -9689,10 +9744,11 @@ void Board::DrawRelayZombossUI(Graphics* g)
 {
 	if (!IsRelayZombossStage())
 		return;
-	DrawRelayZombossUI(g, ActiveBossInfo(), this);
+	DrawRelayZombossUI(g, ActiveBossInfo(), this, nullptr, mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr);
 }
 
-void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board, const Point* remoteMouse)
+void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board, const Point* remoteMouse,
+	const RelaySpectatorView::Snapshot* snapshot)
 {
 	Graphics bossG(*g);
 	g = &bossG;
@@ -9809,7 +9865,8 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 	const bool aSpectating = !board || (board->mApp->mRelay && board->mApp->mRelay->SpectatorTarget());
 	Zombie* aBossZombie = aSpectating ? nullptr : board->ZombieTryToGet(board->mBossZombieId);
 	std::array<BattleHud::ElementReadout, 2> aElems{};
-	const int aElemCount = aBossZombie ? BattleHud::ReadZombieElements(*aBossZombie, aElems) : 0;
+	const int aElemCount = snapshot ? RelaySpectatorView::BossElements(*snapshot, aElems.data()) :
+		aBossZombie ? BattleHud::ReadZombieElements(*aBossZombie, aElems) : 0;
 	int aLeftMostX = aFrameX;
 
 	if (aElemCount > 0)
@@ -10255,9 +10312,8 @@ int Board::PortalMowerOriginRow(LawnMower* theMower)
 void Board::UpdateGameObjects()
 {
 	UpdateWaterwayTracks();
-	if (!mPaused && mApp->mGameScene == SCENE_PLAYING && mSuperGloveCooldown > 0 &&
-		--mSuperGloveCooldown == 0 && HasSuperGlove() && mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL)
-		mCursorObject->mCursorType = CURSOR_TYPE_GLOVE;
+	if (!mPaused && mApp->mGameScene == SCENE_PLAYING && mSuperGloveCooldown > 0)
+		--mSuperGloveCooldown;
 	if (mApp->mGameScene == SCENE_PLAYING && !mPaused && HasLightningNight())
 	{
 		mRelayLightningFlashTicks = std::max(0, mRelayLightningFlashTicks - 1);
@@ -10766,7 +10822,8 @@ void Board::UpdateZombieSpawning()
 			mZombieHealthToNextWave = RandRangeFloat(0.5f, 0.65f) * mZombieHealthWaveStart;
 			if (HasColumnMutator())
 			{
-				mZombieCountDown = mCurrentWave <= 2 ? 1500 : 750;
+				const int aWarmupWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.warmupWaves", 3, 0, 10);
+				mZombieCountDown = mCurrentWave < aWarmupWaves ? 1500 : 750;
 			}
 			else if (mApp->IsLittleTroubleLevel() || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_COLUMN || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND)
 			{
@@ -13024,18 +13081,10 @@ void Board::DrawShovel(Graphics* g)
 			g->DrawImage(Sexy::IMAGE_SHOVELBANK, aShovelRect.mX, aShovelRect.mY);
 
 			if (HasSuperGlove())
-			{
-				if (mCursorObject->mCursorType != CURSOR_TYPE_GLOVE && mCursorObject->mCursorType != CURSOR_TYPE_PLANT_FROM_GLOVE)
-				{
-					Image* aGlove = IMAGE_ZEN_GARDENGLOVE;
-					const float aScale = std::min({1.0f, (aShovelRect.mWidth - 8.0f) / aGlove->GetWidth(),
-						(aShovelRect.mHeight - 8.0f) / aGlove->GetHeight()});
-					const float aLeft = aShovelRect.mX + (aShovelRect.mWidth - aGlove->GetWidth() * aScale) / 2.0f;
-					const float aTop = aShovelRect.mY + (aShovelRect.mHeight - aGlove->GetHeight() * aScale) / 2.0f;
-					PvzpDrawImageScaledF(g, aGlove, aLeft, aTop, aScale, aScale);
-				}
-			}
-			else if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_SHOVEL)
+				CoopHudView::DrawGlove(*mApp, g, GetSuperGloveButtonRect(), false,
+					mCursorObject->mCursorType == CURSOR_TYPE_GLOVE || mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE,
+					mSuperGloveCooldown, true);
+			if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_SHOVEL)
 			{
 				if (mChallenge->mChallengeState == (ChallengeState)15)
 				{
@@ -14685,7 +14734,16 @@ static std::string RelaySeatName(LawnApp& app, const RelayClient::RoomMember& me
 // P2 receives MEMBER snapshots but no combat STATE roster or gift shortcuts.
 int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof)
 {
+	if (Chat::IsOpen()) return 0;
+	const auto bounds = GetBattleChatBounds(app);
 	const auto& room = app.mRelay->GetRoom();
+	const int count = static_cast<int>(std::count_if(room.members.begin(), room.members.end(),
+		[&](const auto& member) { return member.seat != room.self; }));
+	const int top = std::max(bounds.bankBottom + 20, bounds.safe.mY + 6);
+	const int bottom = bounds.entry.mY - 10;
+	const int pitch = std::min(48, (bottom - top) / std::max(1, count));
+	if (pitch <= 0) return 0;
+	const int size = std::min(34, pitch);
 	int index = 0;
 	int target = 0;
 	for (const auto& member : room.members)
@@ -14696,7 +14754,10 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		++index;
 		const int gap = LawnEnvironment::GridDrawY(0, row, pool, roof) + LawnEnvironment::GridRowHeight(pool, roof) / 2;
 		const int center = std::min(440, gap + (roof ? 75 : pool && row == 2 ? 72 : 80));
-		const Rect rect(6, center - 17, 34, 34);
+		const int first = top + (index - 1) * pitch;
+		const int y = bounds.safe.mX < -48 ? first :
+			std::clamp(center - size / 2, first, bottom - size - (count - index) * pitch);
+		const Rect rect(bounds.safe.mX + 6, y, size, size);
 		const bool hover = rect.Contains(mouseX, mouseY);
 		if (hover && member.online)
 			target = member.seat;
@@ -14705,12 +14766,11 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		const bool watching = app.mRelay->SpectatorTarget() == member.seat;
 		g->SetColor(watching ? Color(224, 255, 138) : hover ? Color(255, 235, 176) : Color(44, 31, 22, 220));
 		g->FillRect(rect);
-		Chat::Portrait(member.id, rect.mX + rect.mWidth, rect.mY);
 		Graphics portrait(*g);
 		portrait.ClipRect(rect);
 		portrait.SetColorizeImages(!member.online);
 		portrait.SetColor(Color(255, 255, 255, 128));
-		app.mReanimatorCache->DrawRelayAvatar(&portrait, Rect(rect.mX + 2, rect.mY + 2, 30, 30),
+		app.mReanimatorCache->DrawRelayAvatar(&portrait, Rect(rect.mX + 2, rect.mY + 2, size - 4, size - 4),
 			member.avatar, member.avatarToken, member.avatarRev);
 		const Rect badge(rect.mX + 20, rect.mY, 14, 14);
 		g->SetColor(Color(44, 31, 22, 220));
@@ -14725,6 +14785,7 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 
 void Board::DrawRelaySupport(Graphics* g)
 {
+	if (Chat::IsOpen()) return;
 	const auto& relay = *mApp->mRelay;
 	const auto teammates = relay.Teammates();
 	if (mApp->mGameScene != SCENE_PLAYING || teammates.empty())
@@ -14785,7 +14846,6 @@ void Board::DrawRelaySupport(Graphics* g)
 			rect.mWidth - 2 * padding, rect.mHeight - 2 * padding - shortcutHeight);
 		if (aFrame.mWidth > 0 && aFrame.mHeight > 0 && aMember != aMembers.end())
 		{
-			Chat::Portrait(aMember->id, rect.mX + rect.mWidth + mX, rect.mY + mY);
 			Graphics aPortrait(aCard);
 			aPortrait.SetFastStretch(false);
 			if (!teammate.online)
@@ -16387,6 +16447,8 @@ int Board::StageLockedSlot(int theSlots) const
 
 int Board::StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) const
 {
+	if (!mApp->UsesRelayCombatRules() || HasConveyorBeltSeedBank())
+		return -1;
 	const int aBaseSlots = theBonusSlotIndex >= 0 && theBonusSlotIndex == theSlots - 1 ? theBonusSlotIndex : theSlots;
 	if (theCoop)
 		return RelayCoop::LastP1Slot(aBaseSlots);
@@ -16414,6 +16476,8 @@ bool Board::HasLightningNight() const
 
 bool Board::IsStageLockedSeed(SeedType theSeed) const
 {
+	if (!mApp->UsesRelayCombatRules() || HasConveyorBeltSeedBank())
+		return false;
 	return (HasFrozenPool() && theSeed == SEED_FLOWERPOT) ||
 		(HasFullPool() && theSeed == SEED_LILYPAD) ||
 		(HasLightningNight() && theSeed == SEED_PLANTERN) ||
@@ -16464,6 +16528,7 @@ std::vector<LawnEnvironment::LightSource> Board::LightningLightCenters()
 			aRadiusPx = 2 * LAWN_TILE_WIDTH;
 			break;
 		case SEED_SUNFLOWER:
+		case SEED_PRIMAL_SUNFLOWER:
 			aRadiusPx = LAWN_TILE_WIDTH * 3 / 2;
 			break;
 		case SEED_SUNSHROOM:
@@ -16736,7 +16801,10 @@ int Board::GetCameraDrawX() const
 
 void Board::Draw(Graphics* g)
 {
-	Chat::BeginHud();
+	if (mApp->mGameScene != SCENE_PLAYING ||
+		(mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() ||
+			mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)))
+		Chat::Close(*this);
 	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
@@ -16843,7 +16911,7 @@ void Board::Draw(Graphics* g)
 		DrawRelayZombossUI(g);
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
-		Chat::Draw(*this, &chatHud);
+		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
 		if (mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 	}
@@ -17035,26 +17103,43 @@ bool Board::CanUseBattleShortcuts()
 		(mApp->mGameScene == GameScenes::SCENE_PLAYING || mCutScene->IsInShovelTutorial());
 }
 
+bool Board::PickUpSuperGlove()
+{
+	if (!HasSuperGlove() || !CanInteractWithBoardButtons(false) || mApp->mGameScene != SCENE_PLAYING)
+		return false;
+	if (mSuperGloveCooldown > 0)
+	{
+		mApp->PlaySample(SOUND_BUZZER);
+		return false;
+	}
+	const auto cursor = mCursorObject->mCursorType;
+	const bool held = cursor == CURSOR_TYPE_GLOVE || cursor == CURSOR_TYPE_PLANT_FROM_GLOVE;
+	if (!held && cursor != CURSOR_TYPE_SHOVEL && cursor != CURSOR_TYPE_PLANT_FROM_BANK && !CanInteractWithBoardButtons())
+		return false;
+	RefreshSeedPacketFromCursor();
+	if (held)
+		mApp->PlayFoley(FOLEY_DROP);
+	else
+		PickUpTool(OBJECT_TYPE_GLOVE);
+	return true;
+}
+
 bool Board::PickUpShovelWithShortcut()
 {
 	if (!mShowShovel)
 		return false;
 
 	CursorType aCursor = mCursorObject->mCursorType;
-	if (HasSuperGlove() && (aCursor == CURSOR_TYPE_GLOVE || aCursor == CURSOR_TYPE_PLANT_FROM_GLOVE))
-	{
-		ClearCursor();
-		return true;
-	}
 	if (aCursor != CursorType::CURSOR_TYPE_SHOVEL)
 	{
-		if (aCursor != CursorType::CURSOR_TYPE_PLANT_FROM_BANK && !CanInteractWithBoardButtons())
+		if (aCursor != CURSOR_TYPE_PLANT_FROM_BANK && !CanInteractWithBoardButtons() &&
+			!(HasSuperGlove() && (aCursor == CURSOR_TYPE_GLOVE || aCursor == CURSOR_TYPE_PLANT_FROM_GLOVE)))
 			return false;
 		if (aCursor != CursorType::CURSOR_TYPE_NORMAL)
 			RefreshSeedPacketFromCursor();
 		PickUpTool(GameObjectType::OBJECT_TYPE_SHOVEL);
 	}
-	return mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL || mCursorObject->mCursorType == CURSOR_TYPE_GLOVE;
+	return mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL;
 }
 
 void Board::SelectSeedPacketByIndex(int theIndex)
@@ -17065,7 +17150,8 @@ void Board::SelectSeedPacketByIndex(int theIndex)
 		return;
 
 	CursorType aCursor = mCursorObject->mCursorType;
-	if (aCursor != CursorType::CURSOR_TYPE_PLANT_FROM_BANK && aCursor != CursorType::CURSOR_TYPE_SHOVEL && !CanInteractWithBoardButtons())
+	if (aCursor != CURSOR_TYPE_PLANT_FROM_BANK && aCursor != CURSOR_TYPE_SHOVEL && !CanInteractWithBoardButtons() &&
+		!(HasSuperGlove() && (aCursor == CURSOR_TYPE_GLOVE || aCursor == CURSOR_TYPE_PLANT_FROM_GLOVE)))
 		return;
 	if (aCursor == CursorType::CURSOR_TYPE_PLANT_FROM_BANK && mCursorObject->mSeedBankIndex == theIndex)
 		return;
@@ -17099,6 +17185,11 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 	{
 		aSettings.mShowHealthBars = !aSettings.mShowHealthBars;
 		MarkDirty();
+	}
+	else if (aMatches(aSettings.mSuperGloveKeys))
+	{
+		if (PickUpSuperGlove())
+			UpdateMousePosition();
 	}
 	else if (aMatches(aSettings.mShovelKeys))
 	{
@@ -18173,7 +18264,7 @@ void Board::ProcessDeleteQueue()
 	}
 }
 
-bool Board::HasConveyorBeltSeedBank()
+bool Board::HasConveyorBeltSeedBank() const
 {
 	return
 		mApp->IsFinalBossLevel() ||

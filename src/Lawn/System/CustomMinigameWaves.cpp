@@ -106,41 +106,50 @@ bool TryApplyProgressiveMultiArmor(ZombieSpawn& theSpawn, int theWave1Based, int
 
 void GenerateNewColumnWaves(std::vector<std::vector<ZombieSpawn>>& theOutWaves)
 {
-	const int aNumWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.waveCount", 25, 20, 30);
+	const int aNumWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.waveCount", 20, 10, 30);
+	const int aWarmupWaves = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.warmupWaves", 3, 0, 10);
+	const double aFlagMult = ActiveGameConfig::Number("stage_mutators.column_like_you_see_em.flagBudgetMultiplier", 1.85, 0.5, 10.0);
+	const bool aDisallowGiga = ActiveGameConfig::Flag("stage_mutators.column_like_you_see_em.disallowGigaGargantuar", true);
+	const int aMaxThreats = ActiveGameConfig::Int("stage_mutators.column_like_you_see_em.maxThreatZombiesPerWave", 2, 0, 50);
 	theOutWaves.resize(static_cast<size_t>(aNumWaves));
 	for (int w = 1; w <= aNumWaves; ++w)
 	{
-		int aCount = w <= 2 ? RandRangeInt(6, 12)
-			: w <= 7 ? RandRangeInt(18, 28)
-			: w == 8 ? RandRangeInt(100, 115)
-			: w <= 15 ? RandRangeInt(32, 42)
-			: w == 16 ? RandRangeInt(130, 145)
-			: w < aNumWaves ? RandRangeInt(40, 50)
-			: RandRangeInt(160, 180);
+		const bool aIsFlag = (w % 10 == 0) || (w == aNumWaves);
+		int aBaseCount = w <= aWarmupWaves ? RandRangeInt(6, 12)
+			: (!aIsFlag && w < 10) ? RandRangeInt(18, 26)
+			: (aIsFlag && w < aNumWaves) ? RandRangeInt(40, 50)
+			: !aIsFlag ? RandRangeInt(30, 40)
+			: RandRangeInt(50, 62);
+		int aCount = aIsFlag ? static_cast<int>(aBaseCount * aFlagMult + 0.5) : aBaseCount;
 		aCount = std::min(aCount, MAX_ZOMBIES_IN_WAVE - 1);
 		auto& aWave = theOutWaves[static_cast<size_t>(w - 1)];
 		aWave.reserve(static_cast<size_t>(aCount));
+		int aThreatCount = 0;
 		for (int j = 0; j < aCount; ++j)
 		{
 			const int aRoll = Sexy::Rand(100);
 			ZombieType aKind = ZOMBIE_NORMAL;
-			if (w <= 2)
+			if (w <= aWarmupWaves)
 				aKind = aRoll < 60 ? ZOMBIE_NORMAL : ZOMBIE_TRAFFIC_CONE;
-			else if (w <= 7)
+			else if (!aIsFlag && w < 10)
 				aKind = aRoll < 40 ? ZOMBIE_NORMAL : aRoll < 75 ? ZOMBIE_TRAFFIC_CONE : aRoll < 90 ? ZOMBIE_PAIL : (Sexy::Rand(2) == 0 ? ZOMBIE_LADDER : ZOMBIE_POGO);
-			else if (w == 8)
-				aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 93 ? ZOMBIE_LADDER : ZOMBIE_POGO;
-			else if (w <= 15)
-				aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 83 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_POGO : ZOMBIE_ZAMBONI;
-			else if (w == 16)
-				aKind = aRoll < 20 ? ZOMBIE_NORMAL : aRoll < 45 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 92 ? ZOMBIE_LADDER : aRoll < 97 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
-			else if (w < aNumWaves)
-				aKind = aRoll < 30 ? ZOMBIE_TRAFFIC_CONE : aRoll < 70 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+			else if (aIsFlag && w < aNumWaves)
+				aKind = aRoll < 25 ? ZOMBIE_NORMAL : aRoll < 50 ? ZOMBIE_TRAFFIC_CONE : aRoll < 75 ? ZOMBIE_PAIL : aRoll < 85 ? ZOMBIE_FOOTBALL : aRoll < 92 ? ZOMBIE_LADDER : aRoll < 96 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
+			else if (!aIsFlag)
+				aKind = aRoll < 30 ? ZOMBIE_TRAFFIC_CONE : aRoll < 70 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 90 ? ZOMBIE_LADDER : aRoll < 95 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_JACK_IN_THE_BOX : ZOMBIE_GARGANTUAR;
 			else
-				aKind = aRoll < 32 ? ZOMBIE_TRAFFIC_CONE : aRoll < 72 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 89 ? ZOMBIE_LADDER : aRoll < 94 ? ZOMBIE_POGO : aRoll < 98 ? ZOMBIE_GARGANTUAR : ZOMBIE_REDEYE_GARGANTUAR;
+				aKind = aRoll < 32 ? ZOMBIE_TRAFFIC_CONE : aRoll < 72 ? ZOMBIE_PAIL : aRoll < 82 ? ZOMBIE_FOOTBALL : aRoll < 89 ? ZOMBIE_LADDER : aRoll < 94 ? ZOMBIE_POGO : aRoll < 96 ? ZOMBIE_JACK_IN_THE_BOX : (aDisallowGiga || aRoll < 98) ? ZOMBIE_GARGANTUAR : ZOMBIE_REDEYE_GARGANTUAR;
+
+			if (aKind == ZOMBIE_JACK_IN_THE_BOX || aKind == ZOMBIE_EXPLORER)
+			{
+				if (aThreatCount >= aMaxThreats)
+					aKind = ZOMBIE_PAIL;
+				else
+					++aThreatCount;
+			}
 
 			ZombieSpawn aSpawn{aKind, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE};
-			if (aKind == ZOMBIE_NORMAL || aKind == ZOMBIE_TRAFFIC_CONE || aKind == ZOMBIE_PAIL)
+			if (w > aWarmupWaves && (aKind == ZOMBIE_NORMAL || aKind == ZOMBIE_TRAFFIC_CONE || aKind == ZOMBIE_PAIL))
 				TryApplyProgressiveMultiArmor(aSpawn, w, aNumWaves, false);
 			aWave.push_back(aSpawn);
 		}

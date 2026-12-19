@@ -436,10 +436,14 @@ bool CoopStageWidget::WantsWideMouse(int x, int y)
 		return false;
 	const auto& relay = *mApp->mRelay;
 	const auto& hud = relay.CoopHud();
-	const auto layout = CoopHudView::GetLayout(*mApp, hud ? static_cast<int>(hud->slots.size()) : 0);
-	if (!layout.IsWide())
-		return false;
+	const auto layout = CoopHudView::GetLayout(*mApp, hud ? static_cast<int>(hud->slots.size()) : 0, hud && hud->superGloveOwned);
 	if (Chat::Hit(*mApp, x, y)) return true;
+	if (x < 0 && relay.CoopPhase() == RelayCoop::Phase::Playing)
+	{
+		const auto [pool, roof] = GetCoopGridTerrain(relay.GetRoom(), hud, mLastCurrFrame.get());
+		if (Board::CoopTeammateAt(*mApp, nullptr, x, y, pool, roof)) return true;
+	}
+	if (!layout.IsWide()) return false;
 	if (relay.SpectatorTarget())
 		return false;
 	if (CoopHudView::MenuRect(*mApp).Contains(x, y) ||
@@ -451,23 +455,6 @@ bool CoopStageWidget::WantsWideMouse(int x, int y)
 	if (!hud || x >= 0 || x < layout.coopX)
 		return false;
 	return relay.CoopPhase() == RelayCoop::Phase::Choosing || y < CoopHudLayout::CardHeight + 8;
-}
-
-int CoopStageWidget::ChatTop() const
-{
-	const auto& r = mApp->mRelay->GetRoom().observerSeat ? ObserverLeaveRect : PartnerReturnRect;
-	return r.mY + r.mHeight;
-}
-
-int CoopStageWidget::ChatBottom() const
-{
-	int bottom = BOARD_HEIGHT - (IMAGE_FLAGMETER ? IMAGE_FLAGMETER->GetCelHeight() : 56);
-	const auto& room = mApp->mRelay->GetRoom();
-	if (room.observerSeat)
-		for (const auto& member : room.members)
-			if (member.online)
-				bottom = std::min(bottom, ObserverTargetRect(member.seat).mY);
-	return bottom;
 }
 
 bool CoopStageWidget::ObserverControlAt(int x, int y) const
@@ -485,7 +472,6 @@ bool CoopStageWidget::ObserverControlAt(int x, int y) const
 
 void CoopStageWidget::Draw(Graphics* g)
 {
-	Chat::BeginHud();
 	Graphics hudGraphics(*g);
 	std::optional<GLInterface::ScopedScreenClip> hudClip;
 	if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
@@ -604,7 +590,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	}
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Choosing && hud && hud->loadoutRevision)
 	{
-		const int hoverSeed = CoopHudView::HitTestChoosingSeed(CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size())),
+		const int hoverSeed = CoopHudView::HitTestChoosingSeed(CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()), hud->superGloveOwned),
 			*hud, hoverX, hoverY, mExtensionPage);
 		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, mExtensionPage, hoverSeed, hoverX, hoverY);
 	}
@@ -628,7 +614,6 @@ void CoopStageWidget::Draw(Graphics* g)
 		if (phase == RelayCoop::Phase::Playing)
 			ctx.localRole = RelayCoop::Role::P2;
 		ctx.p1Cursor = mApp->mClientSettings.mShowCoopPartnerCursor ? relay.CoopPeerCursor() : std::nullopt;
-		ctx.superGlove = hud->superGloveReady;
 		ctx.p2Cursor = mCursor;
 		ctx.p2Cursor->slotId = 255; // The local held plant is drawn over the controls.
 		ctx.localSelectedSlot = mCursor.slotId;
@@ -639,7 +624,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		CoopHudView::DrawDualHud(*mApp, g, *hud, ctx);
 		if (IMAGE_SEEDBANK && phase != RelayCoop::Phase::Intro)
 		{
-			const auto layout = CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()));
+			const auto layout = CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()), hud->superGloveOwned);
 			const Rect track(layout.BankX(1), IMAGE_SEEDBANK->GetHeight(), layout.BankWidth(1), 7);
 			const bool hovered = !mMenuOpen && mApp->mActive && mApp->GetDialogCount() == 0 && track.Contains(hoverX, hoverY);
 			Board::DrawRelayProgress(*mApp, g, track, hovered);
@@ -819,6 +804,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		}
 	}
 	if (battleActive && !mMenuOpen) Chat::Draw(*mApp, g);
+	else if (!battleActive) Chat::Close(*mApp);
 	Board::DrawMaintenance(*mApp, g);
 }
 
@@ -988,6 +974,7 @@ void CoopStageWidget::MouseDrag(int x, int y)
 
 void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 {
+	if (Chat::Captured() || (mApp && !mMenuOpen && Chat::Hit(*mApp, x, y))) return;
 	Widget::MouseDown(x, y, theBtnNum, theClickCount);
 	if (!mApp || !mApp->mRelay)
 		return;
@@ -1080,7 +1067,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	if (!hud)
 		return;
 
-	const auto layout = CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()));
+	const auto layout = CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()), hud->superGloveOwned);
 	const auto sendClick = [&](std::string_view payload) {
 		bool limited = false;
 		if (relay.SendCoopInput(payload, &limited))
@@ -1241,6 +1228,8 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	}
 
+	if (CoopHudView::ToolRect(layout, 0).Contains(x, y) || (layout.glove && CoopHudView::GloveRect(layout).Contains(x, y)))
+		return;
 	if (CoopHudView::ToolRect(layout, 1).Contains(x, y))
 	{
 		ToggleButter(*hud);

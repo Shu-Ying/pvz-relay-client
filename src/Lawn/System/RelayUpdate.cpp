@@ -6,9 +6,11 @@
 #include <cctype>
 #include <sstream>
 
-#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
+#ifdef PVZ_RELAY_ONLINE
 #include <SDL3/SDL.h>
+#ifdef __ANDROID__
 #include <jni.h>
+#endif
 #endif
 
 #ifdef PVZ_RELAY_ONLINE
@@ -16,7 +18,7 @@ extern "C"
 {
 	struct PvzOnlineUpdateCheck;
 	struct PvzOnlineUpdateDownload;
-	PvzOnlineUpdateCheck* pvz_online_update_check_open();
+	PvzOnlineUpdateCheck* pvz_online_update_check_open(const char* ifNoneMatch);
 	void pvz_online_update_check_free(PvzOnlineUpdateCheck* check);
 	std::ptrdiff_t pvz_online_update_check_poll(PvzOnlineUpdateCheck* check, unsigned char* buffer, std::size_t length);
 	PvzOnlineUpdateDownload* pvz_online_update_download_open(const char* url, const char* destPath, const char* expectedSha256);
@@ -342,22 +344,66 @@ Manager::~Manager() = default;
 
 void Manager::StartCheck(std::string_view localVersion)
 {
+	if (mStatus == Status::Checking)
+		return;
 	mLocalVersion = std::string(localVersion);
+	CheckNow();
+}
+
+void Manager::CheckNow()
+{
+	if (mStatus == Status::Checking)
+		return;
+	mConsecutiveFailures = 0;
+	BeginCheck();
+}
+
+void Manager::CheckOnSceneChange()
+{
 #ifdef PVZ_RELAY_ONLINE
+	const auto now = SDL_GetTicks();
+	if (mStatus != Status::Idle && mStatus != Status::Checking &&
+		(!mHasCachedManifest || now - mLastCheckTime >= 180000) &&
+		(!mConsecutiveFailures || now >= mNextPollTime))
+		BeginCheck();
+#endif
+}
+
+void Manager::CheckFailed()
+{
+	mStatus = Status::CheckFailed;
+#ifdef PVZ_RELAY_ONLINE
+	constexpr unsigned delays[] = {60000, 180000, 600000};
+	mConsecutiveFailures = std::min(3u, mConsecutiveFailures + 1);
+	mNextPollTime = SDL_GetTicks() + delays[mConsecutiveFailures - 1];
+#endif
+}
+
+void Manager::BeginCheck(bool retry)
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (mState->check || mInstallState == InstallState::Verifying || mInstallState == InstallState::Downloading)
+		return;
+	mUnconditionalRetry = retry;
 	mStatus = Status::Checking;
-	mState->checkBuffer.assign(131072, '\0');
-	mState->check.reset(pvz_online_update_check_open());
+	mState->checkBuffer.resize(140 * 1024);
+	const char* validator = mHasCachedManifest && !mCachedEtag.empty() ? mCachedEtag.c_str() : nullptr;
+	mState->check.reset(pvz_online_update_check_open(validator));
 	if (!mState->check)
-		mStatus = Status::CheckFailed;
+		CheckFailed();
 #else
 	mStatus = Status::CheckFailed;
 #endif
 }
 
-void Manager::Poll()
+void Manager::Poll(bool dialogOpen)
 {
 #ifdef PVZ_RELAY_ONLINE
-	if (mStatus == Status::Checking && mState->check)
+	// Keep the displayed version and the installer target identical.
+	const auto now = SDL_GetTicks();
+	if (!dialogOpen && mNextPollTime && now >= mNextPollTime && mStatus != Status::Checking)
+		BeginCheck();
+	if (!dialogOpen && mStatus == Status::Checking && mState->check)
 	{
 		auto& buffer = mState->checkBuffer;
 		const auto count = pvz_online_update_check_poll(mState->check.get(),
@@ -371,46 +417,60 @@ void Manager::Poll()
 			else
 				response = "ERR UNAVAILABLE\n";
 
-			if (response.starts_with("OK\n"))
+			bool success = false;
+			if (response.starts_with("NOT_MODIFIED\n"))
 			{
-				std::istringstream fields(response.substr(3));
-				std::string verHex, winUrlHex, winSha, apkUrlHex, apkSha, logHex, extra;
-				int minProto = 0;
-				Manifest parsed;
-				if ((fields >> verHex >> minProto >> winUrlHex >> winSha >> apkUrlHex >> apkSha >> logHex) &&
-					!(fields >> extra) &&
-					DecodeHex(verHex, parsed.latestVersion) &&
-					DecodeHex(winUrlHex, parsed.windowsUrl) &&
-					DecodeHex(apkUrlHex, parsed.androidUrl) &&
-					DecodeHex(logHex, parsed.changelog))
+				if (!mHasCachedManifest || mCachedEtag.empty())
 				{
-					parsed.windowsSha256 = std::move(winSha);
-					parsed.androidSha256 = std::move(apkSha);
-					mManifest = std::move(parsed);
-					if (CompareVersions(mLocalVersion, mManifest.latestVersion) < 0)
+					mCachedEtag.clear();
+					if (!mUnconditionalRetry)
 					{
-						mStatus = Status::OptionalAvailable;
-#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
-						if (mInstallState != InstallState::Verifying && mInstallState != InstallState::Downloading)
-							AndroidCleanupOldUpdates(AndroidGetUpdateTargetApkPath(mManifest.latestVersion));
-#endif
-					}
-					else
-					{
-						mStatus = Status::UpToDate;
-#if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
-						if (mInstallState != InstallState::Verifying && mInstallState != InstallState::Downloading)
-							AndroidCleanupOldUpdates("");
-#endif
+						BeginCheck(true);
+						return;
 					}
 				}
 				else
-					mStatus = Status::CheckFailed;
+				{
+					std::istringstream fields(response);
+					std::string status, token, tag;
+					success = (fields >> status >> token) && DecodeHex(token, tag);
+					if (success && !tag.empty())
+						mCachedEtag = std::move(tag);
+				}
+			}
+			else if (response.starts_with("OK\n"))
+			{
+				std::istringstream fields(response.substr(3));
+				std::string verHex, winUrlHex, apkUrlHex, logHex, tagHex, tag, extra;
+				int minProto = 0;
+				Manifest parsed;
+				if ((fields >> verHex >> minProto >> winUrlHex >> parsed.windowsSha256 >> apkUrlHex >>
+					parsed.androidSha256 >> logHex >> tagHex) && !(fields >> extra) &&
+					DecodeHex(verHex, parsed.latestVersion) && !parsed.latestVersion.empty() &&
+					DecodeHex(winUrlHex, parsed.windowsUrl) && DecodeHex(apkUrlHex, parsed.androidUrl) &&
+					DecodeHex(logHex, parsed.changelog) && DecodeHex(tagHex, tag))
+				{
+					const bool changed = mCachedManifest.latestVersion != parsed.latestVersion;
+					mCachedManifest = std::move(parsed);
+					mCachedEtag = std::move(tag);
+					mHasCachedManifest = success = true;
+					if (changed)
+						mPendingAutoPopup = HasUpdate() && mCachedManifest.latestVersion != mDismissedVersion;
+#ifdef __ANDROID__
+					if (changed && mInstallState != InstallState::Verifying && mInstallState != InstallState::Downloading)
+						AndroidCleanupOldUpdates(HasUpdate() ? AndroidGetUpdateTargetApkPath(mCachedManifest.latestVersion) : "");
+#endif
+				}
+			}
+			if (success)
+			{
+				mStatus = HasUpdate() ? Status::OptionalAvailable : Status::UpToDate;
+				mConsecutiveFailures = 0;
+				mLastCheckTime = now;
+				mNextPollTime = now + 540000 + SDL_rand(120001);
 			}
 			else
-			{
-				mStatus = Status::CheckFailed;
-			}
+				CheckFailed();
 		}
 	}
 
@@ -487,8 +547,8 @@ bool Manager::StartInstall(std::string& error)
 	if (mInstallState == InstallState::Verifying || mInstallState == InstallState::Downloading)
 		return true;
 
-	const auto& url = mManifest.PlatformUrl();
-	const auto sha = TrimAscii(mManifest.PlatformSha256());
+	const auto& url = mCachedManifest.PlatformUrl();
+	const auto sha = TrimAscii(mCachedManifest.PlatformSha256());
 	if (url.empty())
 	{
 		error = "INVALID_MANIFEST";
@@ -497,7 +557,7 @@ bool Manager::StartInstall(std::string& error)
 		return false;
 	}
 
-	const auto destPath = AndroidGetUpdateTargetApkPath(mManifest.latestVersion);
+	const auto destPath = AndroidGetUpdateTargetApkPath(mCachedManifest.latestVersion);
 	if (destPath.empty())
 	{
 		error = "IO";

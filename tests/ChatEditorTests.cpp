@@ -13,10 +13,10 @@ int main() {
     assert(Chat::fitText(prefix, 100, bytes, tail) == name);
   }
   assert(Chat::fitText("本地玩家", 6, bytes) == "本...");
-  assert(Chat::portraitOnly(true, false, true));
-  assert(!Chat::portraitOnly(true, true, true));
-  assert(!Chat::portraitOnly(true, false, false));
-  assert(!Chat::portraitOnly(false, false, true));
+  static_assert(Chat::laneGap(832, 80, 80, 0.05) < 16);
+  static_assert(Chat::laneGap(832, 80, 800, 0.25) < 16);
+  static_assert(Chat::laneGap(832, 800, 80, 0.25) < 16);
+  static_assert(Chat::laneGap(832, 80, 800, 0.6) >= 16);
   Chat::Editor e;
   e.left();
   e.backspace();

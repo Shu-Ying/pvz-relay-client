@@ -17,6 +17,7 @@ public:
 		std::uint64_t bytesPerSecond = 0;
 		std::uint32_t framesPerSecond = 0;
 		std::size_t frameBytes = 0;
+		std::uint16_t recommendedIntervalMs = 17;
 	};
 	struct OnlineSpectatorRead
 	{

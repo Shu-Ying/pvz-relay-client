@@ -10,6 +10,7 @@
 #include "WaterwayTracks.h"
 #include "RelayPerks.h"
 
+namespace BattleHud { struct ElementReadout; }
 class Board;
 class Plant;
 class LawnApp;
@@ -24,7 +25,18 @@ class Image;
 
 namespace RelaySpectatorView
 {
+inline constexpr uint8_t Version = 37;
 struct Frame;
+using DecodedSpectatorFrame = Frame;
+struct RawSpectatorCapture;
+struct FrameStats
+{
+    uint64_t captureUs = 0, encodeUs = 0, decodeUs = 0, drawUs = 0;
+    size_t rawBytes = 0, wireBytes = 0, dropped = 0, droppedBytes = 0;
+    size_t matched = 0, total = 0;
+    double delay = 0, jitter = 0;
+    uint32_t interval = 0;
+};
 struct CoopCaptureData;
 struct CoopRenderData;
 void FreezeBurnAsh(Plant& plant);
@@ -34,7 +46,12 @@ void ClearBurnAshSlot(Board& board, const Plant& replacement);
 
 struct Snapshot
 {
-    std::shared_ptr<const Frame> frame;
+    std::shared_ptr<const Frame> frame, previous;
+    uint32_t seq = 0, captureMs = 0, previousSeq = 0;
+    int scene = 0;
+    double playback = 0, alpha = 1;
+    RelayCoopFrame::FrameMatchCache* cache = nullptr;
+    FrameStats* stats = nullptr;
 };
 
 struct CoopPackStats
@@ -103,8 +120,11 @@ bool IsBattleFoley(FoleyType type);
 std::optional<uint8_t> SampleCode(intptr_t sample);
 std::optional<intptr_t> AudioSample(const AudioCue& cue);
 std::span<const AudioCue> AudioCues(const Snapshot& snapshot);
-std::string Capture(Board& board, std::span<const AudioCue> audio);
-DecodeResult Decode(std::string_view payload, Snapshot& snapshot);
+void CaptureRaw(Board&, std::span<const AudioCue>, std::shared_ptr<RawSpectatorCapture>&);
+void EncodeRaw(RawSpectatorCapture&, uint32_t, std::string&, FrameStats&);
+DecodeResult Decode(std::string_view, Snapshot&, std::shared_ptr<Frame>&);
+void ResetSpectatorVisuals();
+int BossElements(const Snapshot&, BattleHud::ElementReadout*);
 std::span<const PlantStatusView::PlantEntry> PlantStatuses(const Snapshot& snapshot);
 std::span<const RelayPerkState::HeldPerk> HeldPerks(const Snapshot& snapshot);
 Sexy::Image* LoadSceneBackground(BackgroundType background);

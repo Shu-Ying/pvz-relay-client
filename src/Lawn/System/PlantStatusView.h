@@ -65,6 +65,7 @@ struct RemoteState
 };
 
 std::vector<PlantEntry> Capture(Board& board);
+void CaptureInto(Board& board, std::vector<PlantEntry>& entries);
 std::vector<PlantEntry> CaptureAt(Board& board, int x, int y);
 void DrawRemote(LawnApp& app, Sexy::Graphics* g, RemoteState& state,
 	const std::vector<PlantEntry>* frameEntries, int mouseX, int mouseY, bool mouseIn);

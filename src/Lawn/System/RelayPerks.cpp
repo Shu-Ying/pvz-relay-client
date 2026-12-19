@@ -170,7 +170,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_WALLNUT_THORNS", "After taking {0} damage, Wall-nut deals {2} area damage up to {1} tile(s) ahead. Internal cooldown: {3}s. Each hit can trigger this at most once.",
 	 RelayPerkEffect::WallnutThorns, 0, 1, WallnutSeeds, {}, RelayPerkQuality::Gold},
 	{"super-glove", "RELAY_PERK_SUPER_GLOVE_NAME", "Super Glove",
-	 "RELAY_PERK_SUPER_GLOVE", "Move a plant and its Pumpkin to a valid tile. Occupied Flower Pots and Lily Pads stay behind. After a move, the shovel returns for {0}s.",
+	 "RELAY_PERK_SUPER_GLOVE", "Gain a separate glove slot beside the shovel. Move a plant and its Pumpkin to a valid tile. Cooldown: {0}s. Unbound by default. Set a key in Keyboard Shortcuts.",
 	 RelayPerkEffect::SuperGlove, 0, 1, {}, {}, RelayPerkQuality::Prismatic},
 	{"critical-rhythm", "RELAY_PERK_CRITICAL_RHYTHM_NAME", "Critical Rhythm",
 	 "RELAY_PERK_CRITICAL_RHYTHM", "Plants gain {0} percentage points of critical chance. Each critical hit or critical sun production grants that plant {1}% attack and production speed, up to {2} stacks. All stacks expire after {3}s without a critical.",

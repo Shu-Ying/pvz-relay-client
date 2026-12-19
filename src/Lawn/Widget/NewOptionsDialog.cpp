@@ -766,6 +766,7 @@ void NewOptionsDialog::ResetFeatureOptionsToDefault()
 		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
 		aSettings.*(anOpt.field) = anOpt.defaultValue;
 	}
+	aSettings.mChatDanmakuEnabled = true;
 	aSettings.SaveDisplayOptions();
 	if (!aSettings.mShowInGameChat && mApp->mBoard)
 		Chat::Close(*mApp->mBoard);

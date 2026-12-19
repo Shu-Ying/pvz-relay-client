@@ -49,12 +49,13 @@ struct DualHudDrawContext
 	bool drawTools = true;
 	bool drawCards = true;
 	bool shovelVisible = true;
-	bool superGlove = false;
 	bool drawLawnCursors = true;
 	bool drawProgress = true;
 };
 
-CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots = 0);
+CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots = 0, bool remoteGlove = false);
+Sexy::Rect GloveRect(const CoopHudLayout::TopHudLayout& layout);
+void DrawGlove(LawnApp& app, Sexy::Graphics* g, const Sexy::Rect& rect, bool coop, bool held, int ticks, bool local);
 Sexy::Rect SlotRect(const CoopHudLayout::TopHudLayout& layout, int owner, int displayOrder);
 Sexy::Rect ToolRect(const CoopHudLayout::TopHudLayout& layout, int owner);
 Sexy::Rect MenuRect(const LawnApp& app);

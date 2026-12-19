@@ -735,6 +735,7 @@ void RelayUpdateDialog::ButtonDepress(int theId)
 		if (updater.GetInstallState() == RelayUpdate::InstallState::Idle ||
 			updater.GetInstallState() == RelayUpdate::InstallState::Failed)
 		{
+			updater.Dismiss();
 			Close();
 		}
 	}

@@ -2342,7 +2342,8 @@ namespace
 {
 bool IcebergTarget(Zombie* z)
 {
-	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->mIsBlindBox && !z->IsVaseDropTarget() &&
+	// Moving blind-box shells are ground enemies. Dropped vases are stationary props.
+	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->IsVaseDropTarget() &&
 		z->mHasHead && !z->IsFlying() && z->EffectedByDamage(1U << DAMAGES_GROUND);
 }
 }

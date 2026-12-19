@@ -1,3 +1,4 @@
+#include "SpectatorFramePipeline.h"
 #include "ActiveGameConfig.h"
 #include "BossActionRules.h"
 #include "ExtensionPlants.h"
@@ -105,7 +106,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 37;
+constexpr int RelayRoomHandshakeVersion = 38;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -829,6 +830,7 @@ struct RelayClient::State
 	};
 	std::optional<CoopIdentity> coopIdentity;
 	bool coopProbe = false;
+	bool gloveProbe = false, gloveHudSupported = false;
 	bool watchProbe = false;
 	int observerUpdate = 0;
 	bool observerSeatsUpdate = false;
@@ -884,7 +886,7 @@ struct RelayClient::State
 		uint64_t savedStatsBatch = 0;
 		uint64_t nextRefreshQueryAt = 0;
 		bool partnerHeldAugments = false;
-		bool partnerSuperGlove = false, partnerBattleSync = false;
+		bool partnerSuperGlove = false, partnerBattleSync = false, partnerGloveSlot = false;
 		RelayCoop::CursorState cursor;
 		std::optional<RelayCoop::CursorState> sentCursor, peerCursor;
 		uint64_t nextCursorAt = 0, refreshCursorAt = 0, peerCursorAt = 0;
@@ -1009,6 +1011,11 @@ struct RelayClient::State
 		if (payload == RelayCoop::BattleSyncCapability)
 		{
 			coop.partnerBattleSync = true;
+			return;
+		}
+		if (payload == RelayCoop::GloveSlotCapability)
+		{
+			coop.partnerGloveSlot = gloveHudSupported;
 			return;
 		}
 		if (payload == RelayCoop::SuperGloveCapability)
@@ -1329,7 +1336,7 @@ struct RelayClient::State
 				{
 					SetPartnerAway(false);
 					coop.partnerGeneration = header->connGen;
-					coop.partnerSuperGlove = coop.partnerBattleSync = false;
+					coop.partnerGloveSlot = coop.partnerSuperGlove = coop.partnerBattleSync = false;
 					coop.peerCursor.reset();
 					coop.sentCursor.reset();
 					nextCoopStatsAt = 0;
@@ -1740,7 +1747,10 @@ struct RelayClient::State
 				{
 					const auto held = app.GetRelayPerks().HeldPerks();
 					hud.heldAugments.emplace(held.begin(), held.end());
-					hud.superGloveReady = coop.partnerSuperGlove && board->HasSuperGlove();
+					hud.superGloveReady = coop.partnerSuperGlove && board->HasSuperGlove() && board->mSuperGloveCooldown == 0;
+					hud.superGloveOwned = gloveHudSupported && coop.partnerGloveSlot && board->HasSuperGlove();
+					if (hud.superGloveOwned)
+						hud.superGloveCooldown = static_cast<uint16_t>(board->mSuperGloveCooldown);
 					if (coop.partnerBattleSync)
 						hud.giftWaitSeconds = SunGiftWaitSeconds(now);
 				}
@@ -1753,7 +1763,8 @@ struct RelayClient::State
 					{
 						const auto privateHud = EncodeHud(hud);
 						hud.heldAugments.reset();
-						hud.superGloveReady = false;
+						hud.superGloveOwned = hud.superGloveReady = false;
+						hud.superGloveCooldown = 0;
 						hud.giftWaitSeconds.reset();
 						sent = SendCoop(Kind::DualHudState, privateHud, 1) && SendCoop(Kind::DualHudState, EncodeHud(hud), 2);
 					}
@@ -1777,6 +1788,8 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, CoinCreditCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, BattleSyncCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, SuperGloveCapability, coop.nextSequence++);
+				if (gloveHudSupported)
+					SendCoop(Kind::PartnerStarTableSync, GloveSlotCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
 				const int count = ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(NUM_SEEDS_IN_CHOOSER) :
@@ -2026,16 +2039,24 @@ struct RelayClient::State
 	{
 		std::string token, upload, latest, displayName;
 		std::optional<RelaySpectatorView::Snapshot> display;
-		std::array<std::string, SpectatorFragmentLimit> fragments;
+		SpectatorMath::Fragments fragments;
+		uint32_t frameSeq = 0;
+		uint16_t hint = 0;
+		std::unique_ptr<RelaySpectatorView::SpectatorFramePipeline> pipeline;
+		auto& Pipeline()
+		{
+			if (!pipeline) pipeline = std::make_unique<RelaySpectatorView::SpectatorFramePipeline>(frameSeq);
+			return *pipeline;
+		}
 		uint64_t requestedAt = 0, lastFrameAt = 0, pendingPeerId = 0;
 		uint64_t displayMatch = 0, displayPeerId = 0;
-		SpectateIdentity lanSubscriptionIdentity, fragmentIdentity, audioIdentity;
+		SpectateIdentity lanSubscriptionIdentity, audioIdentity;
 		uint64_t nextQuery = 0, nextHeartbeat = 0, nextCaptureNs = 0, refillNs = 0, statsSince = 0;
-		uint64_t onlineNextCaptureNs = 0;
-		uint32_t generation = 1, uploadFrame = 0, incomingFrame = 0;
+		uint64_t onlineNextCaptureNs = 0, onlineNextSendNs = 0;
+		uint32_t generation = 1, uploadFrame = 0;
 		uint32_t lastAudioSequence = 0;
 		std::vector<RelaySpectatorView::AudioCue> pendingAudio;
-		size_t uploadOffset = 0, received = 0, fragmentCount = 0;
+		size_t uploadOffset = 0;
 		int pendingTarget = 0, activeTarget = 0;
 		bool demand = false;
 		std::set<uint64_t> incompatiblePeers;
@@ -2073,6 +2094,7 @@ struct RelayClient::State
 		if (coop.role != RelayCoop::Role::P2 || away == (spectator.pendingTarget != 0))
 			return;
 		// Reset increments the decoder generation, fencing even a decode already in progress.
+		RelaySpectatorView::ResetSpectatorVisuals();
 		if (coop.decoder)
 			coop.decoder->Reset(coop.match);
 		coop.latestFrame.clear();
@@ -2104,6 +2126,8 @@ struct RelayClient::State
 		StopOnlineSpectator();
 		const auto generation = spectator.generation;
 		const auto uploadFrame = spectator.uploadFrame;
+		spectator.pipeline.reset();
+		RelaySpectatorView::ResetSpectatorVisuals();
 		spectator = {};
 		spectator.generation = generation + 1;
 		spectator.uploadFrame = uploadFrame;
@@ -2111,10 +2135,7 @@ struct RelayClient::State
 
 	void ResetSpectatorFragments()
 	{
-		spectator.incomingFrame = 0;
-		spectator.fragmentCount = spectator.received = 0;
 		spectator.fragments = {};
-		spectator.fragmentIdentity = {};
 	}
 
 	// Called with mSpectateMutex held.
@@ -2125,16 +2146,12 @@ struct RelayClient::State
 		++spectator.generation;
 		spectator.pendingTarget = target;
 		spectator.pendingPeerId = peerId;
-		// A new subscription invalidates packets immediately. The last complete
-		// frame remains usable as long as the match and member are unchanged.
-		if (spectator.activeTarget != target || spectator.displayPeerId != peerId ||
-			spectator.displayMatch != room.match)
-		{
-			spectator.activeTarget = 0;
-			spectator.display.reset();
-			spectator.displayMatch = spectator.displayPeerId = 0;
-			spectator.displayName.clear();
-		}
+		spectator.pipeline.reset();
+		RelaySpectatorView::ResetSpectatorVisuals();
+		spectator.activeTarget = 0;
+		spectator.display.reset();
+		spectator.displayMatch = spectator.displayPeerId = 0;
+		spectator.displayName.clear();
 		spectator.lanSubscriptionIdentity = {};
 		spectator.requestedAt = now;
 		spectator.lastFrameAt = 0;
@@ -2187,38 +2204,26 @@ struct RelayClient::State
 		const uint32_t frame = SpectatorNumber(packet.data() + 6);
 		const auto index = static_cast<unsigned char>(packet[10]);
 		const auto count = static_cast<unsigned char>(packet[11]);
-		if (!frame || frame < spectator.incomingFrame || count < 1 || count > SpectatorFragmentLimit ||
-			index >= count || (index + 1 < count && packet.size() != header + SpectatorFragmentBytes))
-			return;
-		if (frame > spectator.incomingFrame)
-		{
-			ResetSpectatorFragments();
-			spectator.incomingFrame = frame;
-			spectator.fragmentCount = count;
-			spectator.fragmentIdentity = identity;
-		}
-		if (spectator.fragmentIdentity != identity || spectator.fragmentCount != count || !spectator.fragments[index].empty())
-			return;
-		spectator.fragments[index].assign(packet.data() + header, packet.size() - header);
-		if (++spectator.received != count)
-			return;
-		std::string data;
-		for (size_t i = 0; i < count; ++i)
-			data.append(spectator.fragments[i]);
-		AcceptSpectatorFrame(data, spectator.fragmentIdentity, now);
-		spectator.fragments = {};
-		spectator.fragmentCount = spectator.received = 0;
+		if (auto data = spectator.fragments.Push(frame, index, count, {packet.data()+header, packet.size()-header}))
+			spectator.Pipeline().Submit(std::move(*data), now);
 	}
 
-	void AcceptSpectatorFrame(std::string_view data, SpectateIdentity identity, uint64_t now)
+	void ConsumeSpectator(uint64_t now)
 	{
-		if (!spectator.pendingTarget || !identity.peerId || identity != CurrentSpectateIdentity())
-			return;
+		const std::lock_guard lock(mSpectateMutex);
+		const auto identity = CurrentSpectateIdentity();
+		if (!spectator.pipeline || !spectator.pendingTarget || !identity.peerId) return;
 		const auto member = SpectatorMember();
-		if (member == room.members.end())
-			return;
+		if (member == room.members.end()) return;
 		RelaySpectatorView::Snapshot frameView;
-		const auto result = RelaySpectatorView::Decode(data, frameView);
+		RelaySpectatorView::DecodeResult result{};
+		uint64_t received = 0;
+		size_t bytes = 0;
+		if (!spectator.pipeline->Poll(now, frameView, result, received, bytes))
+		{
+			if (frameView.frame) spectator.display = std::move(frameView);
+			return;
+		}
 		if (result == RelaySpectatorView::DecodeResult::VersionMismatch)
 		{
 			coop.viewUnavailable = coop.role == RelayCoop::Role::P2;
@@ -2240,21 +2245,21 @@ struct RelayClient::State
 				}
 			}
 			++spectator.completed;
-			spectator.receivedBytes += data.size();
-			spectator.receivedPeak = std::max(spectator.receivedPeak, data.size());
+			spectator.receivedBytes += bytes;
+			spectator.receivedPeak = std::max(spectator.receivedPeak, bytes);
 			if (!spectator.lastFrameAt)
 				SDL_Log("Relay spectator first frame: seat=%d bytes=%zu elapsed=%llu ms.",
-					spectator.pendingTarget, data.size(), static_cast<unsigned long long>(now - spectator.requestedAt));
+					spectator.pendingTarget, bytes, static_cast<unsigned long long>(now - spectator.requestedAt));
 			spectator.display = std::move(frameView);
 			spectator.displayMatch = room.match;
 			spectator.displayPeerId = identity.peerId;
 			spectator.activeTarget = spectator.pendingTarget;
 			spectator.displayName = member->name;
-			spectator.lastFrameAt = now;
+			spectator.lastFrameAt = received;
 		}
 	}
 
-	std::string CaptureSpectatorFrame(Board& board)
+	void CaptureSpectatorFrame(Board& board)
 	{
 		const auto now = SDL_GetTicks();
 		std::array<RelaySpectatorView::AudioCue, RelaySpectatorView::MaxAudioCues> cues{};
@@ -2262,7 +2267,7 @@ struct RelayClient::State
 		for (const auto& entry : battleAudio)
 			if (now - entry.time <= 180)
 				cues[count++] = entry.cue;
-		return RelaySpectatorView::Capture(board, std::span(cues).first(count));
+		spectator.Pipeline().Capture(board, std::span(cues).first(count));
 	}
 
 	void ReportSpectatorStats(uint64_t now, bool active)
@@ -2275,6 +2280,19 @@ struct RelayClient::State
 		if (active)
 		{
 			const auto seconds = (now - view.statsSince) / 1000.0;
+			if (view.pipeline)
+			{
+				const auto& stats = view.pipeline->stats;
+				SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+					"Spectator capture_raw_us=%llu worker_encode_us=%llu raw_bytes=%zu wire_bytes=%zu "
+					"dropped_items=%zu dropped_bytes=%zu effective_publish_fps=%.2f server_hint_interval_ms=%u "
+					"worker_decode_us=%llu draw_us=%llu buffer_delay_ms=%.2f arrival_jitter_ms=%.2f "
+					"capture_interval_ms=%u interp_matched_count=%zu interp_total_count=%zu",
+					static_cast<unsigned long long>(stats.captureUs), static_cast<unsigned long long>(stats.encodeUs),
+					stats.rawBytes, stats.wireBytes, stats.dropped, stats.droppedBytes, view.sent / seconds, unsigned(view.hint),
+					static_cast<unsigned long long>(stats.decodeUs), static_cast<unsigned long long>(stats.drawUs),
+					stats.delay, stats.jitter, stats.interval, stats.matched, stats.total);
+			}
 			SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
 				"Relay spectator link=%s sampled_fps=%.1f published_fps=%.1f received_fps=%.1f "
 				"encoded_mean=%zu encoded_peak=%zu receive_mean=%zu receive_peak=%zu "
@@ -2301,23 +2319,25 @@ struct RelayClient::State
 
 		if (now >= view.nextCaptureNs)
 		{
-			auto frame = CaptureSpectatorFrame(board);
-			if (!frame.empty() && frame.size() <= SpectatorFragmentLimit * SpectatorFragmentBytes)
-			{
-				const auto cost = frame.size() + SpectatorUploadHeader *
-					((frame.size() + SpectatorFragmentBytes - 1) / SpectatorFragmentBytes);
-				view.encodedMean = view.encodedMean ? view.encodedMean * 0.8 + cost * 0.2 : cost;
-				++view.sampled;
-				view.encodedBytes += frame.size();
-				view.encodedPeak = std::max(view.encodedPeak, frame.size());
-				view.replaced += !view.latest.empty();
-				view.latest = std::move(frame);
-			}
+			CaptureSpectatorFrame(board);
 			const auto goal = std::min(60.0,
 				SpectatorLanRate / std::max(1.0, view.encodedMean)) * view.backoff;
 			const auto interval = static_cast<uint64_t>(SpectatorSecondNs / goal) + 1;
 			// Preserve fractional polling cadence, without trying to catch up after a stall.
 			view.nextCaptureNs = std::max(view.nextCaptureNs + interval, now + (interval + 1) / 2);
+		}
+
+		std::string frame;
+		if (view.Pipeline().Take(frame) && !frame.empty() && frame.size() <= SpectatorFragmentLimit * SpectatorFragmentBytes)
+		{
+			const auto cost = frame.size() + SpectatorUploadHeader *
+				((frame.size() + SpectatorFragmentBytes - 1) / SpectatorFragmentBytes);
+			view.encodedMean = view.encodedMean ? view.encodedMean * 0.8 + cost * 0.2 : cost;
+			++view.sampled;
+			view.encodedBytes += frame.size();
+			view.encodedPeak = std::max(view.encodedPeak, frame.size());
+			view.replaced += !view.latest.empty();
+			view.latest = std::move(frame);
 		}
 
 		for (size_t part = 0; part < 8; ++part)
@@ -2389,6 +2409,7 @@ struct RelayClient::State
 		{
 			spectator.upload.clear();
 			spectator.latest.clear();
+			if (spectator.pipeline) spectator.pipeline->Idle();
 			spectator.nextCaptureNs = spectator.refillNs = 0;
 			spectator.sendCredit = spectator.encodedMean = 0;
 			spectator.backoff = 1;
@@ -2398,6 +2419,7 @@ struct RelayClient::State
 
 	void StopOnlineSpectator()
 	{
+		if (spectator.pipeline) spectator.pipeline->Idle();
 		if (!onlineSpectatorRequest.match)
 			return;
 		if (transport)
@@ -2414,6 +2436,9 @@ struct RelayClient::State
 		const auto frameLimit = std::min(OnlineSpectatorPayloadLimit, limits.frameBytes);
 		if (!limits.framesPerSecond || !frameLimit)
 		{
+			if (view.pipeline) view.pipeline->Idle();
+			view.hint = 0;
+			view.onlineNextSendNs = view.onlineNextCaptureNs = 0;
 			view.sendCredit = 0;
 			view.refillNs = 0;
 			return;
@@ -2423,15 +2448,23 @@ struct RelayClient::State
 			view.sendCredit = std::min<double>(frameLimit,
 				view.sendCredit + (now - view.refillNs) * (static_cast<double>(limits.bytesPerSecond) / SpectatorSecondNs));
 		view.refillNs = now;
-		const auto interval = (SpectatorSecondNs + limits.framesPerSecond - 1) / limits.framesPerSecond;
+		view.hint = limits.recommendedIntervalMs;
+		const auto interval = std::max<uint64_t>((SpectatorSecondNs + limits.framesPerSecond - 1) / limits.framesPerSecond,
+			uint64_t(view.hint) * 1'000'000);
 		// Reserve room for a maximum-size payload before encoding, then charge the actual bytes.
-		if ((limits.bytesPerSecond && view.sendCredit < frameLimit) ||
-			(view.onlineNextCaptureNs && now < view.onlineNextCaptureNs))
-			return;
-		view.onlineNextCaptureNs = view.onlineNextCaptureNs + interval > now
-			? view.onlineNextCaptureNs + interval : now + interval;
+		if (limits.bytesPerSecond && view.sendCredit < frameLimit) return;
+		const auto advance = [now, interval](uint64_t deadline) {
+			return deadline + interval > now ? deadline + interval : now + interval;
+		};
+		if (now >= view.onlineNextCaptureNs)
+		{
+			view.onlineNextCaptureNs = advance(view.onlineNextCaptureNs);
+			CaptureSpectatorFrame(board);
+		}
+		std::string frame;
+		if (now < view.onlineNextSendNs || !view.Pipeline().Take(frame)) return;
+		view.onlineNextSendNs = advance(view.onlineNextSendNs);
 		++view.sampled;
-		const auto frame = CaptureSpectatorFrame(board);
 		view.encodedBytes += frame.size();
 		view.encodedPeak = std::max(view.encodedPeak, frame.size());
 		if (frame.empty() || frame.size() > frameLimit || !transport->SendSpectator(frame))
@@ -2491,8 +2524,9 @@ struct RelayClient::State
 			if (frameMatch == request.match)
 			{
 				const std::lock_guard lock(mSpectateMutex);
-				AcceptSpectatorFrame(std::string_view(buffer.data() + OnlineSpectatorHeader, read.size - OnlineSpectatorHeader),
-					{read.epoch, read.peerId}, now);
+				if (SpectateIdentity{read.epoch, read.peerId} == CurrentSpectateIdentity())
+					spectator.Pipeline().Submit(std::string(buffer.data() + OnlineSpectatorHeader,
+						read.size - OnlineSpectatorHeader), now);
 			}
 		}
 		const auto limits = transport->GetOnlineSpectatorLimits();
@@ -2747,7 +2781,7 @@ struct RelayClient::State
 		coop.frame = {};
 		coop.latestFrame.clear();
 		coopIdentity.reset();
-		coopProbe = false;
+		coopProbe = gloveProbe = gloveHudSupported = false;
 		watchProbe = false;
 		observerUpdate = 0;
 		observerSeatsUpdate = false;
@@ -2992,6 +3026,12 @@ struct RelayClient::State
 				watchProbe = false;
 				return true;
 			}
+			if (gloveProbe && (code == "COMMAND" || code == "COOP_DISABLED" || code == "COOP_VERSION" ||
+				code == "COOP_ROLE" || code == "WATCH_ROLE" || code == "STARTED"))
+			{
+				gloveProbe = false; // Legacy servers have already acknowledged revision 2.
+				return true;
+			}
 			if (code == "COOP_TICKET")
 				return true;
 			waitingForSync = false;
@@ -3192,6 +3232,13 @@ struct RelayClient::State
 		if (line == "COOP_CAPABLE 1 2")
 		{
 			coopProbe = false;
+			gloveProbe = Queue("COOP_CAP 1 2 1\n", now);
+			return true;
+		}
+		if (line == "COOP_CAPABLE 1 2 1")
+		{
+			gloveProbe = false;
+			gloveHudSupported = true;
 			return true;
 		}
 		if (line.starts_with("COOP_SELF "))
@@ -3420,6 +3467,8 @@ struct RelayClient::State
 			}
 			if (spectator.token != tokenBytes)
 			{
+				ResetSpectatorFragments();
+				if (spectator.pipeline) spectator.pipeline->Idle();
 				spectator.nextHeartbeat = 0;
 				spectator.upload.clear();
 				spectator.latest.clear();
@@ -5261,6 +5310,7 @@ void RelayClient::PollRoom(Board* board)
 	}
 	else if (board || state.room.observerSeat || (partner && (state.spectator.pendingTarget || !state.spectator.token.empty())))
 		state.PollSpectator(partner ? nullptr : board, now);
+	state.ConsumeSpectator(now);
 	if (state.roomClosed)
 		return;
 	const auto joinTimeout = state.IsOnlineRoom() ? RelayOnlineAdmissionMs : 10000;
@@ -5590,6 +5640,9 @@ void RelayClient::SendRoomCommand(std::string_view command)
 			return;
 		state.departing = command;
 		state.StopOnlineSpectator();
+		state.spectator.display.reset();
+		state.spectator.pipeline.reset();
+		RelaySpectatorView::ResetSpectatorVisuals();
 		if (!state.roomHelloQueued)
 		{
 			state.roomClosed = true;

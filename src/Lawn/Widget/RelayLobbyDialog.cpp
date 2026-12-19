@@ -647,6 +647,11 @@ void RelayLobbyDialog::MaybeFetchAnnouncement(std::uint64_t theTime, bool theEnt
 	mLastAnnounceFetchMs = theTime;
 	mAnnounceQuery = std::make_unique<RelayOnline::AnnounceQuery>("https://pvz.diuse.work/announce.json");
 }
+
+Rect RelayLobbyDialog::UpdateEntryRect()
+{
+	return Rect(GetLeft() + 4, GetTop() - 90, 144, 36);
+}
 #endif
 
 void RelayLobbyDialog::Draw(Graphics* g)
@@ -667,6 +672,13 @@ void RelayLobbyDialog::Draw(Graphics* g)
 #endif
 	LawnDialog::Draw(g);
 #ifdef PVZ_RELAY_ONLINE
+	if (mApp->HasOptionalUpdate() && !mAvatarPickerOpen)
+	{
+		const Rect r = UpdateEntryRect();
+		DrawStoneButton(g, r.mX, r.mY, r.mWidth, r.mHeight, false,
+			r.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY),
+			mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available"));
+	}
 	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
 	const bool showOnlinePill = status.online >= 0 && (mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty())));
 	const TopBannerLayout banner = ComputeTopBannerLayout();
@@ -822,6 +834,7 @@ void RelayLobbyDialog::Update()
 	{
 		auto& aRelay = *mApp->mRelay;
 		const auto anError = aRelay.TakeRoomError();
+		mApp->CheckRelayVersionError(anError);
 		if (aRelay.IsRoomClosed() || aRelay.GetStatus() == RelayClient::Status::Rejected)
 		{
 			if (!mLeavingRoom)
@@ -995,6 +1008,11 @@ void RelayLobbyDialog::Update()
 				std::erase_if(mRooms, [this](const auto& theRoom) { return theRoom.crossNetwork != mBrowseOnline; });
 			}
 		}
+		const bool conflict = mPublicError == "VERSION" || mPublicError == "VERSION_OUTDATED";
+		if (conflict && !mVersionConflict)
+			mApp->CheckRelayVersionError(mPublicError);
+		if (conflict || mPublicError.empty())
+			mVersionConflict = conflict;
 #else
 		mRooms = RelayClient::DiscoverRooms(mPublicUnavailable);
 #endif
@@ -1130,6 +1148,13 @@ void RelayLobbyDialog::UpdateOnlineDiscovery(std::uint64_t theTime)
 		mNextOnlineHealthCheck = theTime + 5000;
 		mLastDiscovery = 0;
 		mOnlineProtocol = health.error.empty() ? health.protocolVersion : 0;
+		// An incompatible node can be rotated out before the room-list poll.
+		if (IsOnlineProtocolIncompatible() || health.error == "VERSION" || health.error == "VERSION_OUTDATED")
+		{
+			if (!mVersionConflict)
+				mApp->CheckRelayVersionError("VERSION");
+			mVersionConflict = true;
+		}
 		const bool wasCloudEnabled = mOnlineCloudSaveEnabled;
 		const bool wasProfileSyncEnabled = mOnlineProfileSyncEnabled;
 		mOnlineCloudSaveEnabled = health.error.empty() && health.cloudSaveEnabled;
@@ -2964,6 +2989,11 @@ void RelayLobbyDialog::DrawPlayerCard(Graphics* g, const Rect& theCard, const st
 void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 {
 #ifdef PVZ_RELAY_ONLINE
+	if (theClickCount > 0 && !mAvatarPickerOpen && mApp->HasOptionalUpdate() && UpdateEntryRect().Contains(x, y))
+	{
+		mApp->ShowRelayUpdateDialog();
+		return;
+	}
 	{
 		const TopBannerLayout banner = ComputeTopBannerLayout();
 		if (banner.hasBanner && banner.dismissible && banner.closeBtn.Contains(x, y))

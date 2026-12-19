@@ -52,8 +52,6 @@ public:
 
 	explicit CoopStageWidget(LawnApp* theApp);
 	~CoopStageWidget() override;
-	int ChatTop() const;
-	int ChatBottom() const;
 	bool ObserverControlAt(int x, int y) const;
 	bool ChatMenuOpen() const { return mMenuOpen; }
 

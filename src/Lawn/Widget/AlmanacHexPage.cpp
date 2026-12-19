@@ -512,7 +512,7 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 	else if (id == "super-glove")
 	{
 		const double cd = SuperGloveCooldownTicks() / 100.0;
-		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SUPERGLOVE", "Move Cooldown: {:.2g}s"), std::make_format_args(cd)));
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SUPERGLOVE", "Separate glove slot. Move to a valid tile. Cooldown: {:.2g}s. Optional key in Keyboard Shortcuts (default: none)."), std::make_format_args(cd)));
 	}
 	else if (id == "double_magazine")
 	{
@@ -1152,8 +1152,9 @@ void AlmanacHexPage::RebuildDetailLayout()
 		}
 		else if (vid == "column_like_you_see_em")
 		{
-			const int sun = ActiveGameConfig::Int(prefix + "startingSun", 500, 0, 1000);
-			const int waves = ActiveGameConfig::Int(prefix + "waveCount", 25, 20, 30);
+			const int sun = ActiveGameConfig::Int("openingSun.base", 50, 0, 1000) +
+				ActiveGameConfig::Int(prefix + "startingSunBonus", 800, 0, 5000);
+			const int waves = ActiveGameConfig::Int(prefix + "waveCount", 20, 10, 30);
 			params.items.push_back({std::vformat(mApp->GetString("ALMANAC_HEX_VAR_COLUMN_P1", "Starting Sun: {}  |  Total Waves: {}"), std::make_format_args(sun, waves)), false, true});
 		}
 		else if (vid == "blind_box")

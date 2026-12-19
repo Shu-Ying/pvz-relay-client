@@ -70,7 +70,9 @@ std::string ShortcutDialog::ActionName(int theIndex) const
 		return mApp->GetString("SHORTCUTS_SHOVEL", "Shovel");
 	if (theIndex == ClientSettings::NUM_SEED_SLOT_SHORTCUTS + 1)
 		return mApp->GetString("SHORTCUTS_HEALTH", "Health Bars");
-	return mApp->GetString("SHORTCUTS_RETURN_LAWN", "Return");
+	if (theIndex == ClientSettings::SHORTCUT_SPECTATOR_RETURN)
+		return mApp->GetString("SHORTCUTS_RETURN_LAWN", "Return");
+	return mApp->GetString("SHORTCUTS_SUPER_GLOVE", "Super Glove");
 }
 
 void ShortcutDialog::Draw(Graphics* g)

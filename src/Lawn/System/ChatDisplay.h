@@ -28,7 +28,10 @@ std::string fitText(std::string_view value, int width, Measure measure, std::str
   return std::string(suffix);
 }
 
-constexpr bool portraitOnly(bool emoji, bool mine, bool hasPortrait) {
-  return emoji && !mine && hasPortrait;
+// Minimum separation over a shared flight, measured at entry and exit.
+constexpr double laneGap(int span, int previous, int next, double age) {
+  const double entry = age * (span + previous) - previous;
+  const double exit = span - (1 - age) * (span + next);
+  return entry < exit ? entry : exit;
 }
 } // namespace Chat

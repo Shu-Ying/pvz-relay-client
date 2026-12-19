@@ -439,7 +439,8 @@ SeedChooserScreen::SeedChooserScreen()
 			mMenuButton->SetLabel(aMenuLabel);
 			mMenuButton->Resize(mApp->mWidth - 2 - aMenuWidth, -10, aMenuWidth, 46);
 		}
-		InitRelayOpening();
+		if (mApp->UsesRelayCombatRules() && !mBoard->HasConveyorBeltSeedBank())
+			InitRelayOpening();
 	}
 	else if (mApp->IsAdventureMode() && !mApp->IsFirstTimeAdventureMode())
 		CrazyDavePickSeeds();

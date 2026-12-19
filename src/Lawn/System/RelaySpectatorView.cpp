@@ -1,4 +1,6 @@
 #include "RelaySpectatorView.h"
+#include "SpectatorFrameMath.h"
+#include <chrono>
 #include "graphics/GLImage.h"
 
 #include "GameConstants.h"
@@ -49,13 +51,13 @@ namespace
 constexpr size_t MaxPayloadBytes = 32956;
 constexpr size_t EncodeBudget = 32 * 1024;
 static_assert(EncodeBudget <= MaxPayloadBytes && EncodeBudget <= MaxCoopPayloadBytes);
-constexpr size_t HeaderBytes = 23;
+constexpr size_t HeaderBytes = 31;
 constexpr std::string_view BuildCommit = PVZP_COMMIT_HASH;
 static_assert(!BuildCommit.empty() && BuildCommit.size() <= 255);
 constexpr size_t MaxDrawables = 1600;
 constexpr int MaxTracks = 192;
 constexpr int MaxAttachmentDepth = 6;
-constexpr uint8_t Version = 36;
+constexpr uint8_t Codec = 1;
 constexpr uint8_t EmptySeedByte = 0xFF;
 constexpr uint8_t VersionMask = 0x7f;
 constexpr uint8_t CompressedVersion = 0x80 | Version;
@@ -258,6 +260,7 @@ class Writer
 {
 public:
     std::string bytes;
+    size_t Position() const { return bytes.size(); }
 
     void Byte(unsigned value) { bytes.push_back(static_cast<char>(value & 255)); }
     void Word(unsigned value)
@@ -382,10 +385,13 @@ struct ArcLayout
     std::array<bool, MaxBursts + 1> canKeep{true}; // zero arcs always fits
 };
 
-void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, ArcLayout& layout)
+template<class Output>
+void WriteArcs(Output& writer, const std::vector<Board::LightningArcVfx>& arcs, ArcLayout& layout)
 {
     // Shock reactions can insert independent arcs between links of a reed shot.
     // Reserve a contiguous block per shot, newest first. ID zero is independent.
+    // Once a whole shot no longer fits, ordinary playback keeps the newest prefix.
+    bool full = false;
     struct Group { size_t size = 0, next = 0; };
     std::array<Group, Board::MaxReedChains + 1> groups{};
     for (const auto& arc : arcs)
@@ -396,6 +402,7 @@ void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, 
     {
         if (!it->reedChain)
         {
+            if (full) continue;
             if (count < MaxBursts)
                 selected[count++] = &*it;
             layout.canKeep[count] = true;
@@ -404,7 +411,11 @@ void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, 
         auto& group = groups[it->reedChain];
         if (group.size)
         {
-            if (group.size > MaxBursts - count) continue;
+            if (full || group.size > MaxBursts - count)
+            {
+                if constexpr (!std::is_same_v<Output, Writer>) full = true;
+                continue;
+            }
             group.next = count;
             count += group.size;
             group.size = 0;
@@ -412,7 +423,7 @@ void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, 
         }
         selected[group.next++] = &*it;
     }
-    layout.offset = writer.bytes.size();
+    layout.offset = writer.Position();
     writer.Byte(static_cast<unsigned>(count));
     while (count)
     {
@@ -429,7 +440,8 @@ void WriteArcs(Writer& writer, const std::vector<Board::LightningArcVfx>& arcs, 
     }
 }
 
-void WriteBattleVisuals(Writer& writer, Board& board, ArcLayout& layout)
+template<class Output>
+void WriteBattleVisuals(Output& writer, Board& board, ArcLayout& layout)
 {
     writer.Byte(board.mEffectCounter);
     WriteArcs(writer, board.mLightningArcs, layout);
@@ -600,7 +612,8 @@ bool ReadBattleVisuals(Reader& reader, BattleVisuals& battle)
     return reader.valid;
 }
 
-ArcLayout WriteEnvironment(Writer& writer, Board& board, bool hugeWaveWarning = false)
+template<class Output>
+ArcLayout WriteEnvironment(Output& writer, Board& board, bool hugeWaveWarning = false)
 {
     const auto fog = board.FogVisual();
     const auto rain = board.AcidRainVisual();
@@ -854,7 +867,8 @@ bool ReadEnvironment(Reader& reader, Environment& environment, bool* hugeWaveWar
     return reader.valid && (!hasBattleVisuals || ReadBattleVisuals(reader, battle));
 }
 
-void WritePlantStatus(Writer& writer, const PlantStatusView::PlantEntry& plant)
+template<class Output>
+void WritePlantStatus(Output& writer, const PlantStatusView::PlantEntry& plant)
 {
     writer.Word(plant.id);
     writer.Word(plant.id >> 16);
@@ -966,7 +980,8 @@ static_assert(UnpackHelm(PackHelm({HELMTYPE_TRAFFIC_CONE, 1})) == ZombieHelmAppe
 static_assert(UnpackHelm(PackHelm({HELMTYPE_FOOTBALL, 2})) == ZombieHelmAppearance{HELMTYPE_FOOTBALL, 2});
 static_assert(UnpackHelm(0x32).type == HELMTYPE_NONE && UnpackHelm(0x2f).type == HELMTYPE_NONE);
 
-void WriteDrawable(Writer& writer, const Drawable& item)
+template<class Output>
+void WriteDrawable(Output& writer, const Drawable& item, bool compact = false)
 {
     writer.Byte(static_cast<unsigned>(item.kind) | (item.aboveLightning ? 0x80 : 0));
     writer.Byte(item.type);
@@ -1007,8 +1022,11 @@ void WriteDrawable(Writer& writer, const Drawable& item)
             writer.Byte(item.additive.mAlpha);
         }
         writer.Byte(static_cast<unsigned>(item.groups.size()));
-        for (const uint8_t group : item.groups)
-            writer.Byte(group);
+        if (compact)
+            SpectatorMath::WriteGroups(writer, item.groups);
+        else
+            for (const uint8_t group : item.groups)
+                writer.Byte(group);
         writer.Byte(static_cast<unsigned>(item.overrides.size()));
         for (const auto& [track, image] : item.overrides)
         {
@@ -1071,7 +1089,7 @@ void WriteDrawable(Writer& writer, const Drawable& item)
                 writer.Byte(row.swatch.mBlue);
                 const size_t len = std::min<size_t>(row.text.size(), 24);
                 writer.Byte(static_cast<unsigned>(len));
-                writer.bytes.append(row.text.data(), len);
+                for (size_t j = 0; j < len; ++j) writer.Byte(row.text[j]);
             }
         }
     }
@@ -1081,10 +1099,12 @@ void WriteDrawable(Writer& writer, const Drawable& item)
     writer.Byte(item.tint.mAlpha);
 }
 
-bool ReadDrawable(Reader& reader, Drawable& item, bool coopIntro = false)
+bool ReadDrawable(Reader& reader, Drawable& item, bool coopIntro = false, bool compact = false)
 {
     const auto kind = reader.Byte();
     item.kind = static_cast<Kind>(kind & 0x7f);
+    if (compact && (item.kind == Kind::HudHover || item.kind == Kind::RetiredReflectedFrost ||
+        item.kind == Kind::DeathMark || item.kind == Kind::ShockIcon)) return false;
     item.aboveLightning = (kind & 0x80) != 0;
     item.type = reader.Byte();
     item.x = reader.Quantized(8);
@@ -1139,7 +1159,11 @@ bool ReadDrawable(Reader& reader, Drawable& item, bool coopIntro = false)
             item.loop > REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD || item.filter > NUM_FILTER_EFFECTS)
             return false;
         item.groups.reserve(tracks);
-        for (int index = 0; index < tracks; ++index)
+        if (compact)
+        {
+            if (!SpectatorMath::ReadGroups(reader, tracks, RENDER_GROUP_MAX, item.groups)) return false;
+        }
+        else for (int index = 0; index < tracks; ++index)
         {
             const uint8_t group = reader.Byte();
             if (group > RENDER_GROUP_MAX && group != HiddenTrack)
@@ -1310,6 +1334,14 @@ bool ReadDrawable(Reader& reader, Drawable& item, bool coopIntro = false)
     return reader.valid;
 }
 
+struct CellStatus
+{
+    uint8_t cell = 0;
+    int armor = 0;
+    std::array<BattleHud::ElementReadout, 2> elements{};
+    int count = 0;
+};
+
 struct CaptureList
 {
     Board& board;
@@ -1317,17 +1349,19 @@ struct CaptureList
     std::vector<Drawable> meters;
     bool coopIntro = false;
     bool includeBobsled = false;
+    bool ordinary = false;
+    std::vector<CellStatus>* cells = nullptr;
     bool coop = false;
     int hoverX = -1, hoverY = -1;
     struct HoverSlot { size_t index = 0; int score = INT_MAX; };
     std::array<HoverSlot, 2> nearest{};
     std::vector<uint32_t> capturedAttachedParticles;
 
-    // Keep a real hit ahead of tolerance-only candidates. Ordinary spectators keep all rows.
+    // Ordinary viewers reconstruct the hovered cell locally.
     bool WantsHover(const Rect& hit, const Rect& frame, int top) const
     {
         if (!coop)
-            return true;
+            return !ordinary;
         if (hoverX < 0 || hoverY < 0)
             return false;
         const auto near = [&](int x, int y, int right, int bottom) {
@@ -1339,7 +1373,7 @@ struct CaptureList
 
     void Add(Drawable item)
     {
-        if (items.size() < MaxDrawables)
+        if (ordinary || items.size() < MaxDrawables)
             items.push_back(std::move(item));
     }
     void AddSprite(int order, Sprite sprite, float x, float y, float scale = 1,
@@ -1452,7 +1486,7 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
 {
     if (!anim || anim->mDead || !anim->mTrackInstances || !IsLawnAnimation(anim->mReanimationType, coopIntro) ||
         anim->mFrameCount <= 0 || anim->mFrameCount > 65535 || anim->mFrameStart < 0 || anim->mFrameStart > 65535 ||
-        (anim->mDefinition->mTracks.count > MaxTracks && anim->mReanimationType != REANIM_BONKCHOY) || depth > MaxAttachmentDepth || items.size() >= MaxDrawables)
+        (anim->mDefinition->mTracks.count > MaxTracks && anim->mReanimationType != REANIM_BONKCHOY) || depth > MaxAttachmentDepth || (!ordinary && items.size() >= MaxDrawables))
         return false;
 
     Drawable item;
@@ -1507,12 +1541,12 @@ bool CaptureList::AddAnimation(const Reanimation* anim, int order, float baseX, 
 
     // Attachments already carry their applied parent track matrix. Keep their positions
     // in the same coordinate space as the source reanimation's tracks.
-    const auto groups = item.groups;
+    const size_t ownIndex = items.size();
     Add(std::move(item));
     for (int index = 0; index < trackCount; ++index)
     {
         const auto& track = anim->mTrackInstances[index];
-        if (groups[index] != HiddenTrack && track.mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
+        if (items[ownIndex].groups[index] != HiddenTrack && track.mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
             AddAttachments(track.mAttachmentID, order, baseX, baseY, depth + 1, false, clipBottom, true);
     }
     return true;
@@ -1577,6 +1611,7 @@ struct SeedSlot
 
 struct Frame
 {
+    std::vector<CellStatus> cells;
     std::vector<AudioCue> audio;
     std::vector<PlantStatusView::PlantEntry> plantStatuses;
     std::vector<RelayPerkState::HeldPerk> heldPerks;
@@ -1768,6 +1803,9 @@ void CapturePlantMeters(CaptureList& list)
         return;
     for (const auto& cell : list.board.CollectPlantHud())
     {
+        if (list.cells && (cell.elementCount || (cell.main && cell.main->mArmorHealth > 0)))
+            list.cells->push_back({uint8_t(cell.col | (cell.row << 4)), cell.main ? std::max(0, cell.main->mArmorHealth) : 0,
+                cell.elements, cell.elementCount});
         const int x = cell.frame.mX + cell.frame.mWidth / 2;
         int y = cell.frame.mY + 1;
         for (int i = 0; i < cell.trackCount; ++i)
@@ -1900,7 +1938,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
     zombie.GetDrawPos(position);
     const float knockbackOffset = zombie.GetKnockbackDrawOffset();
     const float drawX = zombie.mX + knockbackOffset;
-    if (!carried && zombie.mZombieType != ZOMBIE_BOSS && zombie.mDeathMarks > 0 && !zombie.IsDeadOrDying())
+    if (!list.ordinary && !carried && zombie.mZombieType != ZOMBIE_BOSS && zombie.mDeathMarks > 0 && !zombie.IsDeadOrDying())
     {
         const auto bounds = zombie.GetZombieRect();
         Drawable mark;
@@ -2096,7 +2134,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
             list.AddSprite(zombie.mRenderOrder + 1, Sprite::Star, x + knockbackOffset, y, Zombie::PlantStunStarScale);
     }
 
-    if (!carried && zombie.mZombieType != ZOMBIE_BOSS && !zombie.IsDeadOrDying() && zombie.IsOnBoard() &&
+    if (!list.ordinary && !carried && zombie.mZombieType != ZOMBIE_BOSS && !zombie.IsDeadOrDying() && zombie.IsOnBoard() &&
         !(board.IsWidescreenBushActiveForRow(zombie.mRow) && zombie.mPosX > WidescreenBush::kHudSuppressX) &&
         zombie.GetWidescreenSpawnFadeAlpha() >= 180)
     {
@@ -2251,7 +2289,7 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShado
     if (type < 0 || type >= NUM_PROJECTILES)
         return;
 
-    if (type != PROJECTILE_PUFF && (!skipShadow || projectile.mMotionType == MOTION_LOBBED || projectile.IsIceLance()))
+    if (type != PROJECTILE_PUFF && (!skipShadow || (!list.ordinary && (projectile.mMotionType == MOTION_LOBBED || projectile.IsIceLance()))))
     {
         const bool lobbed = projectile.mMotionType == MOTION_LOBBED;
         const float altitude = std::clamp(-projectile.mPosZ, 0.0f, 200.0f);
@@ -2328,7 +2366,7 @@ void CaptureCoin(CaptureList& list, Coin& coin)
         return;
     // Match Coin::Draw when the reanimation pool is exhausted. The temporary
     // pose has no persistent attachment ID and consumes one normal drawable.
-    if (coin.IsSun() && list.items.size() < MaxDrawables)
+    if (coin.IsSun() && (list.ordinary || list.items.size() < MaxDrawables))
     {
         Reanimation sun;
         sun.ReanimationInitializeType(coin.mPosX + coin.mWidth / 2, coin.mPosY + coin.mHeight / 2, REANIM_SUN);
@@ -2604,14 +2642,17 @@ void CaptureList::AddAttachedParticleSystem(PvzpParticleSystem* system, int orde
         });
 }
 
-void CaptureBattleParticles(CaptureList& list, size_t budget = 320)
+struct ParticleSample { Drawable item; unsigned rank; };
+
+void CaptureBattleParticles(CaptureList& list, size_t budget = 320, std::vector<ParticleSample>* deferred = nullptr)
 {
     auto& app = *list.board.mApp;
     auto& holder = *app.mEffectSystem->mParticleHolder;
     const bool accelerated = app.Is3DAccelerated();
     // Sample across simultaneous bursts before spending the budget on dense emitters.
-    struct Sample { Drawable item; unsigned rank; };
-    std::vector<Sample> samples;
+    std::vector<ParticleSample> local;
+    auto& samples = deferred ? *deferred : local;
+    samples.clear();
     const bool pressured = budget < 320;
     size_t ordinary = 0;
     for (auto* system : holder.mParticleSystems)
@@ -2631,7 +2672,7 @@ void CaptureBattleParticles(CaptureList& list, size_t budget = 320)
             effect == PARTICLE_POPCORNSPLASH || effect == PARTICLE_POTATO_MINE || effect == PARTICLE_BOSS_EXPLOSION ||
             effect == PARTICLE_FIREBALL_DEATH || effect == PARTICLE_ICEBALL_DEATH || effect == PARTICLE_ICE_TRAP;
         const unsigned first = static_cast<unsigned>(samples.size());
-        if (pressured && samples.size() >= budget * 2)
+        if ((pressured || list.ordinary) && samples.size() >= budget * 2)
             break;
         int systemBudget = ambient ? 12 : 80;
         if (pressured)
@@ -2642,6 +2683,7 @@ void CaptureBattleParticles(CaptureList& list, size_t budget = 320)
                 std::min(budget - ordinary, budget * 2 - samples.size());
             systemBudget = std::min<int>(impact ? 32 : ambient ? 4 : 8, static_cast<int>(remaining));
         }
+        if (list.ordinary) systemBudget = std::min(systemBudget, int(budget * 2 - samples.size()));
         CaptureParticleSystemItems(list, system, system->mRenderOrder, 0.0f, 0.0f, accelerated, systemBudget,
             [&](Drawable&& item, bool isImpact, unsigned baseRank) {
                 const unsigned index = static_cast<unsigned>(samples.size()) - first;
@@ -2653,6 +2695,7 @@ void CaptureBattleParticles(CaptureList& list, size_t budget = 320)
             });
     }
 
+    if (deferred) return;
     if (samples.size() > budget)
     {
         // Sort indices only. Preserve the original layering of the selected particles.
@@ -2858,7 +2901,7 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
             Board::DrawFriendlyIce(graphics, row.segments, row.groundY, roof);
 }
 
-void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
+void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose, bool ordinary = false)
 {
     const auto& definition = *anim.mDefinition;
     // Never apply remote Explorer indices to a local substitute skeleton.
@@ -2906,6 +2949,10 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
     anim.mOverlayMatrix.m11 = item.d;
     anim.mOverlayMatrix.m12 = pose.y;
     unsigned visibleGroups = 0;
+    // Fixed linked buckets preserve track order. Bonk Choy has a single implicit range.
+    std::array<int, RENDER_GROUP_MAX+1> first{}, last{};
+    std::array<int, MaxTracks> next;
+    first.fill(-1);
     for (int index = 0; index < trackCount; ++index)
     {
         const auto group = item.groups[sharedGroup ? 0 : index];
@@ -2914,6 +2961,13 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
             if (definition.mTracks.tracks[index].mTransforms.count < frameEnd)
                 return;
             visibleGroups |= 1u << group;
+            if (ordinary && !sharedGroup)
+            {
+                if (first[group] < 0) first[group] = index;
+                else next[last[group]] = index;
+                last[group] = index;
+                next[index] = -1;
+            }
         }
         anim.mTrackInstances[index].mRenderGroup = group == HiddenTrack ? RENDER_GROUP_HIDDEN : group;
         anim.mTrackInstances[index].mImageOverride = nullptr;
@@ -2934,8 +2988,18 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
             app.mClientSettings.mReduceHighWaveEffects || (item.clipBottom & 1));
         return;
     }
+    const auto drawGroup = [&](Graphics* g, int group) {
+        if (!ordinary) { anim.DrawRenderGroup(g, group); return; }
+        // Remote attachments are standalone drawables, never local attachment handles.
+        PvzpTriangleGroup triangles;
+        ReanimatorFrameTime time;
+        anim.GetFrameTime(&time);
+        for (int n = sharedGroup ? 0 : first[group]; n >= 0 && n < trackCount; n = sharedGroup ? n+1 : next[n])
+            anim.DrawTrack(g, n, group, &triangles, &time);
+        triangles.DrawGroup(g);
+    };
     if (visibleGroups & (1u << RENDER_GROUP_NORMAL))
-        anim.DrawRenderGroup(graphics, RENDER_GROUP_NORMAL);
+        drawGroup(graphics, RENDER_GROUP_NORMAL);
     if (item.helms.HasOverlay())
         Zombie::DrawLayeredHelms(graphics, &anim, item.helms);
     for (int group = RENDER_GROUP_NORMAL + 1; group <= RENDER_GROUP_MAX; ++group)
@@ -2946,10 +3010,10 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
             {
                 Graphics glow(*graphics);
                 glow.SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
-                anim.DrawRenderGroup(&glow, group);
+                drawGroup(&glow, group);
             }
             else
-                anim.DrawRenderGroup(graphics, group);
+                drawGroup(graphics, group);
         }
 }
 
@@ -3142,30 +3206,138 @@ std::span<const AudioCue> AudioCues(const Snapshot& snapshot)
     return snapshot.frame ? std::span<const AudioCue>(snapshot.frame->audio) : std::span<const AudioCue>{};
 }
 
-std::string Capture(Board& board, std::span<const AudioCue> audio)
+struct WireWriter
 {
-    CaptureList list{board, {}, {}};
+    std::vector<uint8_t> bytes;
+    void Byte(unsigned n) { bytes.push_back(uint8_t(n)); }
+    void Word(unsigned n) { Byte(n); Byte(n >> 8); }
+    void Dword(uint32_t n) { Word(n); Word(n >> 16); }
+    void Quantized(float value, float units)
+    {
+        Word(uint16_t(std::lround(std::clamp(std::isfinite(value) ? value * units : 0.f, -32768.f, 32767.f))));
+    }
+    template<class Range> void Append(const Range& r) { bytes.insert(bytes.end(), r.begin(), r.end()); }
+};
+
+// Board-dependent values are copied on the game thread. Narrowing, quantization
+// and LE serialization use the same schema on the encoder without reading Board.
+struct CapturedFields
+{
+    struct Field
+    {
+        unsigned value;
+        float scalar, units;
+    };
+    std::vector<Field> fields;
+    size_t size = 0;
+    size_t Position() const { return size; }
+    void Clear() { size = 0; fields.clear(); }
+    void Byte(unsigned n) { fields.push_back({n, 0, 0}); ++size; }
+    void Word(unsigned n) { fields.push_back({n, 0, -1}); size += 2; }
+    void Quantized(float n, float units) { fields.push_back({0, n, units}); size += 2; }
+    void Emit(WireWriter& writer) const
+    {
+        for (const auto& field : fields)
+            if (field.units > 0) writer.Quantized(field.scalar, field.units);
+            else if (field.units < 0) writer.Word(field.value);
+            else writer.Byte(field.value);
+    }
+};
+
+struct RawSpectatorCapture
+{
+    uint32_t stamp = 0, pool = 0;
+    int background = 0, sun = 0, supply = 0, ticks = 0, slots = 0, wave = 0, waves = 0, progress = 0;
+    std::vector<Drawable> items, meters;
+    std::vector<CellStatus> cells;
+    std::vector<AudioCue> audio;
+    std::vector<PlantStatusView::PlantEntry> plants;
+    std::vector<RelayPerkState::HeldPerk> held;
+    CapturedFields environment, seeds;
+    std::vector<ParticleSample> samples;
+    size_t sampleBudget = 0;
+    ArcLayout arcs;
+};
+
+void CaptureRaw(Board& board, std::span<const AudioCue> audio, std::shared_ptr<RawSpectatorCapture>& capture)
+{
+    if (!capture) capture = std::make_shared<RawSpectatorCapture>();
+    auto& raw = *capture;
+    raw.stamp = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+    raw.items.clear();
+    raw.meters.clear();
+    raw.cells.clear();
+    CaptureList list{board, std::move(raw.items), std::move(raw.meters)};
+    list.ordinary = true;
+    list.cells = &raw.cells;
+    using P = RelayCoopFrame::Priority;
+    const auto tag = [&](size_t first, uint32_t category, uint32_t id, P priority, bool snap = false, bool spore = false) {
+        bool primary = true;
+        for (auto i = first; i < list.items.size(); ++i)
+        {
+            auto& item = list.items[i];
+            // Independent bursts are added later by the encoder. These are attached effects.
+            if (item.kind == Kind::BlastParticle)
+            {
+                item.priority = P::Medium;
+                continue;
+            }
+            if (item.kind == Kind::Sprite &&
+                (item.type == uint8_t(Sprite::PlantShadow) || item.type == uint8_t(Sprite::NightShadow) ||
+                 item.type == uint8_t(Sprite::ProjectileShadow) || item.type == uint8_t(Sprite::LandingDust)))
+            {
+                item.priority = P::Low;
+                continue;
+            }
+            if (spore && !primary) { item.priority = P::Low; continue; }
+            const bool attachment = (item.entityId >> 28) == 6;
+            const bool iceLayer = item.kind == Kind::Sprite &&
+                (item.type == uint8_t(Sprite::IceBack) || item.type == uint8_t(Sprite::IceFront));
+            item.priority = (attachment && category < 3) || iceLayer ? P::Medium : priority;
+            if (!item.entityId || (attachment && (category == 4 || category == 5)))
+                item.entityId = (category << 28) | (id & 0x0fffffffu);
+            item.entityFlags = snap ? 3 : 1;
+            primary = false;
+        }
+    };
+    int core = 0, zombies = 0;
     list.includeBobsled = true;
     for (Plant* plant : board.mPlants)
         if (plant->mVisible && !plant->mDead && plant->mOnBungeeState == NOT_ON_BUNGEE)
         {
             const auto first = list.items.size();
+            ++core;
             CapturePlant(list, *plant);
+            tag(first, 1, board.mPlants.DataArrayGetID(plant), P::Critical, board.SnowSlideOffset(plant) != 0);
             const float offset = board.SnowSlideOffset(plant);
             for (size_t index = first; index < list.items.size(); ++index)
                 list.items[index].y += offset;
         }
+    const auto ashStart = list.items.size();
     CaptureBurnAsh(list);
+    for (auto i = ashStart; i < list.items.size(); ++i) list.items[i].priority = P::Medium;
     CapturePlantMeters(list);
     for (Zombie* zombie : board.mZombies)
         if (zombie->mVisible && !zombie->mDead && zombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED)
         {
             const auto first = list.items.size();
+            ++zombies;
             CaptureZombie(list, *zombie);
+            tag(first, 2, board.mZombies.DataArrayGetID(zombie), P::Critical,
+                board.SnowSlideOffset(zombie) != 0 || zombie->GetKnockbackDrawOffset() != 0 ||
+                zombie->mThrowMotion == ZombieThrowMotion::Landing);
+            if (zombie->mZombieType == ZOMBIE_BOSS)
+            {
+                CellStatus boss{255};
+                boss.count = BattleHud::ReadZombieElements(*zombie, boss.elements);
+                raw.cells.push_back(boss);
+            }
             if (auto* payload = zombie->GetBungeePayload())
             {
                 const auto firstPayloadItem = list.items.size();
                 CaptureZombie(list, *payload, true);
+                tag(firstPayloadItem, 2, board.mZombies.DataArrayGetID(payload), P::Critical, true);
                 const auto payloadOffset = zombie->BungeePayloadDrawOffsetY(*payload);
                 for (size_t index = firstPayloadItem; index < list.items.size(); ++index)
                     list.items[index].y += payloadOffset;
@@ -3179,19 +3351,34 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         }
     for (LawnMower* mower : board.mLawnMowers)
         if (mower->mVisible && !mower->mDead)
+        {
+            const auto first = list.items.size();
             CaptureMower(list, *mower);
+            tag(first, 3, board.mLawnMowers.DataArrayGetID(mower), P::Critical);
+        }
     for (Coin* coin : board.mCoins)
     {
         if (!coin->mVisible || coin->mDead)
             continue;
         const auto first = list.items.size();
         CaptureCoin(list, *coin);
+        tag(first, 4, board.mCoins.DataArrayGetID(coin), P::High);
         for (size_t index = first; index < list.items.size(); ++index)
             list.items[index].aboveLightning = true;
     }
+    core += zombies;
+    for (Projectile* shot : board.mProjectiles)
+        if (shot->mVisible && !shot->mDead) ++core;
+    const bool reduced = board.mApp->mClientSettings.mReduceHighWaveEffects;
+    const bool busy = zombies > 50 || core > 160;
+    const bool extreme = zombies > 120 || core > 300 || (reduced && busy);
     for (Projectile* projectile : board.mProjectiles)
         if (projectile->mVisible && !projectile->mDead)
-            CaptureProjectile(list, *projectile);
+        {
+            const auto first = list.items.size();
+            CaptureProjectile(list, *projectile, busy || reduced);
+            tag(first, 5, board.mProjectiles.DataArrayGetID(projectile), P::High, false, projectile->IsSporeWave());
+        }
     CaptureRockChips(list, board);
     for (const auto& wave : board.mPeaShockwaves)
     {
@@ -3207,7 +3394,8 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         item.tint = wave.DrawColor(board.mMainCounter);
         list.Add(std::move(item));
     }
-    int peaTrailSprites = Projectile::GroundPeaFrameSpriteLimit;
+    const auto trailStart = list.items.size();
+    int peaTrailSprites = extreme ? 64 : (busy || reduced) ? 120 : 240;
     for (Projectile* projectile : board.mProjectiles)
     {
         if (peaTrailSprites <= 0)
@@ -3230,9 +3418,14 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
             --peaTrailSprites;
         }
     }
+    for (auto i = trailStart; i < list.items.size(); ++i) list.items[i].priority = P::Low;
     for (GridItem* item : board.mGridItems)
         if (!item->mDead)
+        {
+            const auto first = list.items.size();
             CaptureGridItem(list, *item);
+            tag(first, 8, board.mGridItems.DataArrayGetID(item), P::Critical);
+        }
     for (const auto& field : board.mPotatoScorchFields)
     {
         const Point position = board.PotatoScorchDrawPosition(field);
@@ -3264,24 +3457,17 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
             list.AddAnimation(animation, animation->mRenderOrder, 0, 0);
     }
     for (auto& meter : list.meters)
-        list.Add(std::move(meter));
-
-    CaptureBattleParticles(list);
-
-    // Keep high-priority gameplay objects when a crowded field exceeds the packet cap.
-    Writer statuses;
-    unsigned statusCount = 0;
-    const auto plants = PlantStatusView::Capture(board);
-    for (const auto& plant : plants)
     {
-        Writer record;
-        WritePlantStatus(record, plant);
-        if (statuses.bytes.size() + record.bytes.size() > MaxPayloadBytes / 3)
-            break;
-        statuses.bytes += record.bytes;
-        ++statusCount;
+        meter.priority = P::Medium;
+        list.Add(std::move(meter));
     }
-    Writer seedSlots;
+    raw.sampleBudget = extreme ? 96 : (busy || reduced) ? 160 : 320;
+    CaptureBattleParticles(list, raw.sampleBudget, &raw.samples);
+    raw.items.swap(list.items);
+    raw.meters.swap(list.meters);
+    PlantStatusView::CaptureInto(board, raw.plants);
+    auto& seedSlots = raw.seeds;
+    seedSlots.Clear();
     const int slotCount = board.mSeedBank ? std::clamp(board.mSeedBank->mNumPackets, 0, SEEDBANK_MAX) : 0;
     for (int i = 0; i < slotCount; ++i)
     {
@@ -3312,7 +3498,6 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         seedSlots.Byte(static_cast<unsigned>(std::clamp<long>(std::lround(percentDark * 255.0f), 0L, 255L)));
         seedSlots.Byte(grayness);
         seedSlots.Word(cost);
-        const auto actualSeed = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
         const bool slotMachine = validPacket && packet.GetRelaySlotMachineBonus().slotCount > 0;
         seedSlots.Byte((board.ChosenSlotBonusPercent(i) > 0 ? 1 : 0) |
             (slotMachine ? 2 : 0) | (slotMachine && packet.mSlotMachineJackpot ? 4 : 0) |
@@ -3327,105 +3512,165 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
         seedSlots.Byte(magazine ? packet.mMagazineBurstTicks : 0);
         seedSlots.Word(std::min(packet.CooldownTenths(), 65535));
     }
-    Writer perks;
-    const auto definitions = GetRelayPerkDefinitions();
-    const auto held = board.mApp->GetRelayPerks().HeldPerks();
-    for (const auto& perk : held)
-    {
-        perks.Word(static_cast<unsigned>(perk.definition - definitions.data()));
-        perks.Byte(static_cast<unsigned>(perk.quality) | (perk.fromTransmutation ? 0x80 : 0));
-        perks.Word(std::clamp(perk.level, 1, 65535));
-    }
-    Writer environment;
-    const auto arcLayout = WriteEnvironment(environment, board);
-    size_t totalBytes = HeaderBytes - 1 + environment.bytes.size() + BuildCommit.size() +
-        seedSlots.bytes.size() + perks.bytes.size() + statuses.bytes.size() + audio.size() * 5;
-    std::vector<std::pair<int, std::string>> encoded;
-    encoded.reserve(list.items.size());
-    for (const auto& item : list.items)
-    {
-        Writer record;
-        WriteDrawable(record, item);
-        if (totalBytes + record.bytes.size() > EncodeBudget)
-            totalBytes -= TrimArcs(environment.bytes, arcLayout, totalBytes + record.bytes.size() - EncodeBudget);
-        if (totalBytes + record.bytes.size() <= EncodeBudget)
-        {
-            totalBytes += record.bytes.size();
-            encoded.emplace_back(item.order, std::move(record.bytes));
-        }
-    }
-    std::stable_sort(encoded.begin(), encoded.end(), [](const auto& first, const auto& second) { return first.first < second.first; });
-
-    Writer writer;
-    writer.bytes.reserve(totalBytes);
-    writer.Byte(Version);
-    writer.Byte(static_cast<unsigned>(BuildCommit.size()));
-    writer.bytes += BuildCommit;
-    writer.Byte(std::clamp<int>(board.mBackground, BACKGROUND_1_DAY, BACKGROUND_6_BOSS));
-    const uint32_t poolCounter = board.HasWaterTerrain() ? board.mApp->mPoolEffect->mPoolCounter : 0;
-    writer.Word(poolCounter);
-    writer.Word(poolCounter >> 16);
-    writer.Word(static_cast<unsigned>(std::clamp(board.mSunMoney, 0, 9999)));
-    const int supplyTicks = board.RelaySupplyTicks();
-    writer.Word(supplyTicks > 0 ? board.mRelaySupplySun : 0);
-    writer.Byte(supplyTicks);
-    writer.Byte(static_cast<unsigned>(slotCount));
-    const int waveCount = std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES);
-    writer.Byte(std::clamp(board.mCurrentWave, 0, waveCount));
-    writer.Byte(waveCount);
-    writer.Byte(std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER));
-    writer.Word(static_cast<unsigned>(encoded.size()));
-    writer.Byte(statusCount);
-    writer.Word(static_cast<unsigned>(held.size()));
-    writer.Byte(static_cast<unsigned>(audio.size()));
-    writer.bytes += environment.bytes;
-    for (const auto& cue : audio)
-    {
-        writer.Word(cue.sequence);
-        writer.Word(cue.sequence >> 16);
-        writer.Byte(cue.code);
-    }
-    writer.bytes += seedSlots.bytes;
-    writer.bytes += perks.bytes;
-    writer.bytes += statuses.bytes;
-    for (const auto& [order, bytes] : encoded)
-        writer.bytes += bytes;
-
-    // The frame remains self-contained after an incomplete or dropped transport frame.
-    Writer compressed;
-    compressed.Byte(CompressedVersion);
-    compressed.Word(static_cast<unsigned>(writer.bytes.size()));
-    const size_t header = compressed.bytes.size();
-    if (writer.bytes.size() > header)
-    {
-        uLongf capacity = static_cast<uLongf>(writer.bytes.size() - header - 1);
-        compressed.bytes.resize(header + capacity);
-        if (compress2(reinterpret_cast<Bytef*>(compressed.bytes.data() + header), &capacity,
-            reinterpret_cast<const Bytef*>(writer.bytes.data()), static_cast<uLong>(writer.bytes.size()), Z_BEST_SPEED) == Z_OK)
-        {
-            compressed.bytes.resize(header + capacity);
-            return std::move(compressed.bytes);
-        }
-    }
-    return std::move(writer.bytes);
+    raw.slots = slotCount;
+    const auto& held = board.mApp->GetRelayPerks().HeldPerks();
+    raw.held.assign(held.begin(), held.end());
+    raw.audio.assign(audio.begin(), audio.end());
+    raw.environment.Clear();
+    raw.arcs = WriteEnvironment(raw.environment, board);
+    raw.background = std::clamp<int>(board.mBackground, BACKGROUND_1_DAY, BACKGROUND_6_BOSS);
+    raw.pool = board.HasWaterTerrain() ? board.mApp->mPoolEffect->mPoolCounter : 0;
+    raw.sun = std::clamp(board.mSunMoney, 0, 9999);
+    raw.ticks = board.RelaySupplyTicks();
+    raw.supply = raw.ticks ? board.mRelaySupplySun : 0;
+    raw.waves = std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES);
+    raw.wave = std::clamp(board.mCurrentWave, 0, raw.waves);
+    raw.progress = std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER);
 }
 
-DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
+void EncodeRaw(RawSpectatorCapture& raw, uint32_t seq, std::string& wire, FrameStats& stats)
 {
-    if (payload.empty() || payload.size() > MaxPayloadBytes)
+    using namespace RelayCoopFrame;
+    // Worker-local contiguous arenas. No per-record strings or live Board references.
+    thread_local WireWriter writer, records;
+    thread_local std::vector<BudgetCandidate> candidates;
+    thread_local std::vector<size_t> offsets;
+    auto& bytes = writer.bytes;
+    bytes.clear();
+    records.bytes.clear();
+    candidates.clear();
+    offsets.clear();
+    wire.clear();
+    writer.Byte(Version);
+    writer.Byte(unsigned(BuildCommit.size()));
+    writer.Append(BuildCommit);
+    writer.Byte(raw.background);
+    writer.Dword(raw.pool);
+    writer.Word(raw.sun);
+    writer.Word(raw.supply);
+    writer.Byte(raw.ticks);
+    writer.Byte(raw.slots);
+    writer.Byte(raw.wave);
+    writer.Byte(raw.waves);
+    writer.Byte(raw.progress);
+    const size_t countOffset = bytes.size();
+    writer.Word(0);
+    writer.Byte(unsigned(raw.plants.size()));
+    writer.Word(unsigned(raw.held.size()));
+    writer.Byte(unsigned(raw.audio.size()));
+    writer.Dword(seq);
+    writer.Dword(raw.stamp);
+    auto layout = raw.arcs;
+    layout.offset += bytes.size();
+    raw.environment.Emit(writer);
+    for (const auto& cue : raw.audio) { writer.Dword(cue.sequence); writer.Byte(cue.code); }
+    raw.seeds.Emit(writer);
+    const auto definitions = GetRelayPerkDefinitions();
+    for (const auto& perk : raw.held)
+    {
+        writer.Word(unsigned(perk.definition - definitions.data()));
+        writer.Byte(unsigned(perk.quality) | (perk.fromTransmutation ? 128 : 0));
+        writer.Word(std::clamp(perk.level, 1, 65535));
+    }
+    for (const auto& plant : raw.plants) WritePlantStatus(writer, plant);
+    writer.Byte(unsigned(raw.cells.size()));
+    for (const auto& cell : raw.cells)
+    {
+        writer.Byte(cell.cell);
+        writer.Dword(cell.armor);
+        writer.Byte(cell.count);
+        for (int i = 0; i < cell.count; ++i)
+        {
+            const auto& elem = cell.elements[i];
+            writer.Byte(unsigned(elem.type));
+            writer.Byte(std::clamp(elem.percent, 0, 100));
+            writer.Word(std::clamp(elem.activeTicks, 0, 65535));
+        }
+    }
+    // Rank on the worker, restoring original order for equal drawing depths.
+    thread_local std::vector<size_t> indices;
+    indices.resize(raw.samples.size());
+    for (size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    if (indices.size() > raw.sampleBudget)
+    {
+        std::stable_sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+            return raw.samples[a].rank < raw.samples[b].rank;
+        });
+        indices.resize(raw.sampleBudget);
+        std::ranges::sort(indices);
+    }
+    for (const auto index : indices)
+    {
+        auto& particle = raw.samples[index].item;
+        particle.priority = Priority::Low;
+        raw.items.push_back(std::move(particle));
+    }
+    size_t critical = bytes.size();
+    for (size_t i = 0; i < raw.items.size(); ++i)
+    {
+        auto& item = raw.items[i];
+        offsets.push_back(records.bytes.size());
+        records.Byte(item.entityFlags);
+        if (item.entityFlags & 1) records.Dword(item.entityId);
+        WriteDrawable(records, item, true);
+        const size_t length = records.bytes.size() - offsets.back();
+        candidates.push_back({i, item.priority, length});
+        if (item.priority == Priority::Critical) critical += length;
+    }
+    if (critical > EncodeBudget)
+    {
+        const auto removed = SpectatorMath::TrimArcs(bytes, layout, critical - EncodeBudget);
+        stats.dropped += removed / 13;
+        stats.droppedBytes += removed;
+    }
+    if (bytes.size() > EncodeBudget) return;
+    auto budget = PackPriorityBudget(candidates, EncodeBudget - bytes.size(), MaxDrawables);
+    auto& accepted = budget.acceptedIndices;
+    stats.dropped += candidates.size() - accepted.size();
+    stats.droppedBytes += records.bytes.size() - budget.usedBytes;
+    std::stable_sort(accepted.begin(), accepted.end(), [&](size_t a, size_t b) {
+        return raw.items[a].order < raw.items[b].order;
+    });
+    bytes[countOffset] = uint8_t(accepted.size());
+    bytes[countOffset+1] = uint8_t(accepted.size() >> 8);
+    bytes.reserve(bytes.size() + budget.usedBytes);
+    for (auto i : accepted)
+    {
+        const auto first = records.bytes.begin() + offsets[i];
+        bytes.insert(bytes.end(), first, first + candidates[i].byteSize);
+    }
+    stats.rawBytes = bytes.size();
+    wire.resize(bytes.size());
+    wire[0] = char(CompressedVersion);
+    wire[1] = Codec;
+    wire[2] = char(bytes.size());
+    wire[3] = char(bytes.size() >> 8);
+    uLongf n = static_cast<uLongf>(bytes.size() - 5);
+    if (compress2(reinterpret_cast<Bytef*>(wire.data()+4), &n, bytes.data(),
+        static_cast<uLong>(bytes.size()), Z_BEST_SPEED) == Z_OK)
+        wire.resize(4+n);
+    else
+        wire.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    stats.wireBytes = wire.size();
+}
+
+DecodeResult Decode(std::string_view payload, Snapshot& snapshot, std::shared_ptr<Frame>& frame)
+{
+    if (payload.empty() || payload.size() > EncodeBudget)
         return DecodeResult::Invalid;
     const auto version = static_cast<uint8_t>(payload.front()) & VersionMask;
     if (version == 0)
         return DecodeResult::Invalid;
     if (version != Version)
         return DecodeResult::VersionMismatch;
-    std::string uncompressed;
+    thread_local std::string uncompressed;
     if (static_cast<uint8_t>(payload.front()) == CompressedVersion)
     {
         Reader envelope{payload};
         envelope.Byte();
+        if (envelope.Byte() != Codec) return DecodeResult::Invalid;
         const auto expected = envelope.Word();
-        if (!envelope.valid || expected < HeaderBytes || expected > MaxPayloadBytes || envelope.remaining.empty())
+        if (!envelope.valid || expected < HeaderBytes || expected > EncodeBudget || envelope.remaining.empty())
             return DecodeResult::Invalid;
         uncompressed.resize(expected);
         uLongf size = expected;
@@ -3457,6 +3702,14 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
     const unsigned statusCount = reader.Byte();
     const unsigned perkCount = reader.Word();
     const unsigned audioCount = reader.Byte();
+    const auto dword = [&]() {
+        const uint32_t low = reader.Word();
+        return low | (uint32_t(reader.Word()) << 16);
+    };
+    snapshot.seq = dword();
+    snapshot.captureMs = dword();
+    snapshot.scene = background;
+    if (!snapshot.seq) return DecodeResult::Invalid;
     Environment environment;
     if (!ReadEnvironment(reader, environment))
         return DecodeResult::Invalid;
@@ -3469,10 +3722,14 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
         audioCount > MaxAudioCues || fixedTail > reader.remaining.size() ||
         count > (reader.remaining.size() - fixedTail) / 11)
         return DecodeResult::Invalid;
-    auto frame = std::make_shared<Frame>();
+    if (!frame) frame = std::make_shared<Frame>();
+    frame->audio.clear();
+    frame->heldPerks.clear();
+    frame->seedSlots.clear();
+    frame->cells.clear();
     frame->background = static_cast<BackgroundType>(background);
     frame->poolCounter = poolCounter;
-    frame->environment = environment;
+    frame->environment = std::move(environment);
     frame->sunMoney = sunMoney;
     frame->supplySun = supplySun;
     frame->supplyTicks = supplyTicks;
@@ -3535,32 +3792,70 @@ DecodeResult Decode(std::string_view payload, Snapshot& snapshot)
             return DecodeResult::Invalid;
         frame->heldPerks.push_back({&definitions[definition], quality, level, (encoded & 0x80) != 0});
     }
-    frame->plantStatuses.reserve(statusCount);
+    frame->plantStatuses.resize(statusCount);
+    std::array<uint32_t, PlantStatusView::MaxPlants> ids{};
     std::array<bool, PlantStatusView::MaxPlants> statusSlots{};
     for (unsigned index = 0; index < statusCount; ++index)
     {
-        PlantStatusView::PlantEntry plant{};
+        auto& plant = frame->plantStatuses[index];
+        plant.effects.clear();
         if (!ReadPlantStatus(reader, plant))
             return DecodeResult::Invalid;
         const auto slot = (plant.row * MAX_GRID_SIZE_X + plant.column) * 3 + static_cast<unsigned>(plant.layer);
-        if (statusSlots[slot] || std::ranges::any_of(frame->plantStatuses,
-            [&](const auto& other) { return other.id == plant.id; }))
-            return DecodeResult::Invalid;
+        if (statusSlots[slot]) return DecodeResult::Invalid;
         statusSlots[slot] = true;
-        frame->plantStatuses.push_back(std::move(plant));
+        ids[index] = plant.id;
     }
-    frame->items.reserve(count);
-    for (size_t index = 0; index < count; ++index)
+    const auto end = ids.begin() + statusCount;
+    std::sort(ids.begin(), end);
+    if (std::adjacent_find(ids.begin(), end) != end) return DecodeResult::Invalid;
+    const auto cells = reader.Byte();
+    if (cells > 55) return DecodeResult::Invalid;
+    for (unsigned i = 0; i < cells; ++i)
     {
-        Drawable item;
-        if (!ReadDrawable(reader, item))
-            return DecodeResult::Invalid;
-        if (item.kind != Kind::RetiredReflectedFrost)
-            frame->items.push_back(std::move(item));
+        CellStatus cell;
+        cell.cell = reader.Byte();
+        cell.armor = int(dword());
+        cell.count = reader.Byte();
+        if (cell.count > 2 || cell.armor < 0 ||
+            (cell.cell != 255 && ((cell.cell & 15) >= 9 || (cell.cell >> 4) >= 6))) return DecodeResult::Invalid;
+        for (int n = 0; n < cell.count; ++n)
+        {
+            const auto type = reader.Byte();
+            const auto percent = reader.Byte();
+            if (!type || type > unsigned(ElementType::Shock) || percent > 100) return DecodeResult::Invalid;
+            cell.elements[n] = {ElementType(type), percent / 100.f, percent, reader.Word()};
+        }
+        frame->cells.push_back(cell);
     }
-    if (!reader.remaining.empty())
+    frame->items.resize(count);
+    for (auto& item : frame->items)
+    {
+        auto groups = std::move(item.groups);
+        auto overrides = std::move(item.overrides);
+        item = Drawable{};
+        item.groups.swap(groups);
+        item.overrides.swap(overrides);
+        item.groups.clear();
+        item.overrides.clear();
+        item.entityFlags = reader.Byte();
+        if (item.entityFlags & ~3u) return DecodeResult::Invalid;
+        if (item.entityFlags & 1)
+        {
+            item.entityId = dword();
+            if (!item.entityId) return DecodeResult::Invalid;
+        }
+        if (!ReadDrawable(reader, item, false, true)) return DecodeResult::Invalid;
+        if (item.kind == Kind::Meter || item.kind == Kind::DualMeter)
+        {
+            const auto track = static_cast<Track>(item.tint.mRed);
+            if (track != Track::Plant && track != Track::Carrier && track != Track::Pumpkin &&
+                track != Track::Sun && track != Track::Elements) return DecodeResult::Invalid;
+        }
+    }
+    if (!reader.valid || !reader.remaining.empty())
         return DecodeResult::Invalid;
-    snapshot.frame = std::move(frame);
+    snapshot.frame = frame;
     return DecodeResult::Success;
 }
 
@@ -3829,10 +4124,69 @@ void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
     Draw(*board.mApp, graphics, snapshot, &board);
 }
 
+int BossElements(const Snapshot& snapshot, BattleHud::ElementReadout* out)
+{
+    for (const auto& cell : snapshot.frame->cells)
+        if (cell.cell == 255)
+        {
+            std::copy_n(cell.elements.begin(), cell.count, out);
+            return cell.count;
+        }
+    return 0;
+}
+
+static void DrawPlantHover(LawnApp& app, Graphics& lawn, const Frame& frame, bool pool, bool roof)
+{
+    if (!app.mClientSettings.mShowElementAndTooltip || !app.mWidgetManager ||
+        !app.mWidgetManager->mMouseIn || app.GetDialogCount()) return;
+    const int x = app.mWidgetManager->mLastMouseX, y = app.mWidgetManager->mLastMouseY;
+    if (!LawnEnvironment::IsLawnColumn(x)) return;
+    const int col = (x-LAWN_XMIN)/LAWN_TILE_WIDTH;
+    const int top = LawnEnvironment::GridHitTopY(col, roof);
+    if (y < top || y >= top + (pool ? 6 : 5)*LawnEnvironment::GridRowHeight(pool, roof)) return;
+    const int row = LawnEnvironment::GridRowAt(y, col, pool, roof);
+    using namespace BattleHud;
+    using Layer = PlantStatusView::Layer;
+    const PlantStatusView::PlantEntry *main = nullptr, *pumpkin = nullptr, *carrier = nullptr;
+    for (const auto& entry : frame.plantStatuses)
+        if (entry.row == row && entry.column == col)
+        {
+            if (entry.layer == Layer::Main) main = &entry;
+            else if (entry.layer == Layer::Pumpkin) pumpkin = &entry;
+            else carrier = &entry;
+        }
+    if (!main && !pumpkin && !carrier) return;
+    const CellStatus* status = nullptr;
+    for (const auto& cell : frame.cells)
+        if (cell.cell == (col | (row << 4))) status = &cell;
+    HoverTooltipState tip;
+    tip.active = tip.isPlantCell = true;
+    tip.anchorCenterX = LAWN_XMIN + col*LAWN_TILE_WIDTH + LAWN_TILE_WIDTH/2;
+    tip.topSlotY = LawnEnvironment::GridDrawY(col, row, pool, roof) - 7;
+    tip.mainFrameBottomY = tip.topSlotY + 16;
+    if (pumpkin || (status && status->armor))
+        tip.rows.push_back({COLOR_PUMPKIN_ARMOR, std::to_string(pumpkin ? pumpkin->health : status->armor)});
+    if (main) tip.rows.push_back({COLOR_PLANT_HP_HIGH, std::to_string(main->health)});
+    if (carrier && (!main || carrier->health < carrier->maxHealth))
+        tip.rows.push_back({COLOR_CARRIER_WARN, std::to_string(carrier->health)});
+    if (status)
+        for (int i = 0; i < status->count; ++i)
+            tip.rows.push_back({ElementColor(status->elements[i].type), status->elements[i].PlantHoverText()});
+    DrawHoverTooltip(&lawn, tip, BOARD_WIDTH, BOARD_HEIGHT);
+}
+
 void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* board)
 {
     if (!snapshot.frame)
         return;
+    const auto started = std::chrono::steady_clock::now();
+    const auto& items = snapshot.frame->items;
+    if (snapshot.previous && snapshot.cache)
+        snapshot.cache->Match(1, snapshot.previousSeq, snapshot.seq, snapshot.previous->items, items,
+            [](const Drawable& d) -> uint64_t {
+                return d.entityId ? (uint64_t(d.entityId) << 16) | (uint64_t(d.kind) << 8) | d.type : 0;
+            });
+    size_t matched = 0, total = 0;
     Graphics lawn(*graphics);
     lawn.ClipRect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
     Graphics hud(lawn);
@@ -3877,7 +4231,34 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     DrawFriendlyIceRows(&lawn, environment, scene);
     const auto drawItem = [&](const Drawable& item)
     {
-        const float opacity = panoramic ? PanoramaItemOpacity(item, false, item) : 1.0f;
+        DrawPose pose(item);
+        if (item.entityId)
+        {
+            ++total;
+            if (snapshot.previous && snapshot.cache)
+            {
+                const auto index = snapshot.cache->prevIndexForCurr[&item-items.data()];
+                if (index >= 0)
+                {
+                    const auto& before = snapshot.previous->items[index];
+                    if (!RelayCoopFrame::ShouldSnapEntity(before.x, before.y, pose.x, pose.y,
+                        (item.entityFlags & 2) != 0, before.frameStart, item.frameStart))
+                    {
+                        ++matched;
+                        const auto alpha = float(snapshot.alpha);
+                        pose.x = std::lerp(before.x, pose.x, alpha);
+                        pose.y = std::lerp(before.y, pose.y, alpha);
+                        if (item.kind == Kind::Animation)
+                        {
+                            const bool loop = item.loop == REANIM_LOOP || item.loop == REANIM_LOOP_FULL_LAST_FRAME;
+                            pose.phase = uint16_t(65535.f * RelayCoopFrame::InterpolateAnimTime(
+                                before.phase / 65535.f, item.phase / 65535.f, loop, alpha));
+                        }
+                    }
+                }
+            }
+        }
+        const float opacity = panoramic ? PanoramaItemOpacity(item, false, pose) : 1.0f;
         if (opacity <= 0.0f)
             return;
         GLInterface::ScopedOpacity fade(opacity);
@@ -3893,25 +4274,25 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         case Kind::Animation:
         {
             if (auto* animation = gRendererCache.Get(item.type))
-                DrawAnimation(app, &itemGraphics, item, *animation, item);
+                DrawAnimation(app, &itemGraphics, item, *animation, pose, true);
             break;
         }
         case Kind::Sprite:
         case Kind::ReflectedProjectile:
-            DrawSprite(&itemGraphics, item, item);
+            DrawSprite(&itemGraphics, item, pose);
             break;
         case Kind::IceLance:
-            DrawIceLance(&itemGraphics, item);
+            DrawIceLance(&itemGraphics, pose);
             break;
         case Kind::BlastParticle:
             DrawBlastParticle(&itemGraphics, item);
             break;
         case Kind::PeaShockwave:
-            PeaShockwave::Draw(&itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel, item.tint);
+            PeaShockwave::Draw(&itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y), item.cel, item.tint);
             break;
         case Kind::PlantCel:
         {
-            DrawPlantCel(itemGraphics, item, item);
+            DrawPlantCel(itemGraphics, item, pose);
             break;
         }
         case Kind::SquishedPlant:
@@ -3919,13 +4300,13 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             const auto seed = static_cast<SeedType>(item.type);
             const bool compressed = seed == SEED_COBCANNON && std::ranges::any_of(snapshot.frame->heldPerks,
                 [](const auto& perk) { return perk.definition->effect == RelayPerkEffect::CobCannonCompression; });
-            const float x = item.x + (compressed ? CobCannonTuning::CompressedOffsetX : 0.0f);
-            itemGraphics.SetScale(compressed ? CobCannonTuning::CompressedScaleX : 1.0f, 0.25f, x, item.y + 60.0f);
-            Plant::DrawSeedType(&itemGraphics, seed, SEED_NONE, VARIATION_NORMAL, x, item.y + 60.0f);
+            const float x = pose.x + (compressed ? CobCannonTuning::CompressedOffsetX : 0.0f);
+            itemGraphics.SetScale(compressed ? CobCannonTuning::CompressedScaleX : 1.0f, 0.25f, x, pose.y + 60.0f);
+            Plant::DrawSeedType(&itemGraphics, seed, SEED_NONE, VARIATION_NORMAL, x, pose.y + 60.0f);
             break;
         }
         case Kind::Mower:
-            app.mReanimatorCache->DrawCachedMower(&itemGraphics, item.x, item.y, static_cast<LawnMowerType>(item.type));
+            app.mReanimatorCache->DrawCachedMower(&itemGraphics, pose.x, pose.y, static_cast<LawnMowerType>(item.type));
             break;
         case Kind::Meter:
         case Kind::DualMeter:
@@ -3939,16 +4320,12 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             break;
         }
         case Kind::FreeCard:
-            DrawDropCard(&itemGraphics, item, environment.fullPool, item);
+            DrawDropCard(&itemGraphics, item, environment.fullPool, pose);
             break;
         case Kind::ShockIcon:
-            if (app.mClientSettings.mShowElementAndTooltip)
-                ZombieStatusMeter::DrawShockIcon(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y));
-            break;
         case Kind::DeathMark:
-            ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(item.x), static_cast<int>(item.y), item.cel);
-            break;
         case Kind::HudHover:
+        case Kind::RetiredReflectedFrost:
             break;
         }
     };
@@ -3993,7 +4370,16 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         else
             Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
     }
-    DrawRemoteHudHover(app, lawn, environment, snapshot.frame->items, false);
+    if (app.mRelay)
+    {
+        const auto& room = app.mRelay->GetRoom();
+        if (room.hasStage && room.stage.boss.active)
+        {
+            Board::DrawRelayZombossWarnings(&lawn, room.stage.boss, environment.battle.tick);
+            if (!board) Board::DrawRelayZombossUI(&hud, room.stage.boss, nullptr, nullptr, &snapshot);
+        }
+    }
+    DrawPlantHover(app, lawn, *snapshot.frame, pool, scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS);
     worldClip.reset();
     if (!app.mRelay || !app.mRelay->CoopHud())
     {
@@ -4002,6 +4388,13 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         if (board)
             DrawSeedBank(*board, &bankHud, *snapshot.frame);
         DrawWaveProgressApp(app, &hud, snapshot.frame->wave, snapshot.frame->waveCount, snapshot.frame->waveProgress);
+    }
+    if (snapshot.stats)
+    {
+        snapshot.stats->matched = matched;
+        snapshot.stats->total = total;
+        snapshot.stats->drawUs = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now()-started).count();
     }
 }
 
@@ -4213,6 +4606,7 @@ void DrawRenderDataFrame(
             ZombieStatusMeter::DrawDeathMark(itemGraphics, static_cast<int>(pose.x), static_cast<int>(pose.y), item.cel);
             break;
         case Kind::HudHover:
+        case Kind::RetiredReflectedFrost:
             break;
         }
     };
@@ -4913,6 +5307,12 @@ void DrawCoop(
                 (static_cast<uint64_t>(item.kind) << 8) | item.type;
         });
     drawFrame(currData.items, static_cast<float>(alpha));
+}
+
+void ResetSpectatorVisuals()
+{
+    gRendererCache.widescreenBush.Reset();
+    gRendererCache.lastBushTickMs = 0;
 }
 
 void ResetRendererCache()

@@ -10,15 +10,20 @@ struct Message {
   uint64_t sender = 0;
   std::string label, body;
   bool emoji = false;
-  uint64_t at = 0;
 };
 struct Pack {
   std::string id, path, label, cacheKey;
   int frames, fps;
 };
+struct Ribbon {
+  std::string text, emoji, fallback;
+  Color color;
+  int width, lane;
+  uint64_t start;
+};
 struct State {
   LawnApp *owner = nullptr;
-  bool open = false, focus = false, grid = false, unread = false,
+  bool open = false, focus = false, grid = false,
        snapshot = false;
   Board *board = nullptr;
   unsigned captures = 0;
@@ -30,7 +35,11 @@ struct State {
   std::string pressedId;
   uint64_t self = 0, until[2]{}, nextCatalog = 0, noticeUntil = 0;
   bool escapeDown = false;
-  std::map<uint64_t, Point> portraits;
+  int unread = 0, stage = 0;
+  uint64_t match = 0;
+  Rect viewport{};
+  std::deque<Message> waiting;
+  std::vector<Ribbon> flying;
   std::deque<Message> history, local;
   std::deque<bool> pending;
   Editor editor;
@@ -43,9 +52,9 @@ struct State {
   std::unique_ptr<SysFont> font;
 };
 static State s;
-void BeginHud() { s.portraits.clear(); }
-void Portrait(uint64_t sender, int right, int top) {
-  s.portraits[sender] = Point(right + 6, top);
+static void clearRibbons() {
+  s.waiting.clear();
+  s.flying.clear();
 }
 static void catalog(bool force) {
 #ifdef PVZ_RELAY_ONLINE
@@ -77,8 +86,8 @@ static void catalog(bool force) {
     Pack p;
     std::string hash;
     std::istringstream row(line);
-    if (row >> p.id >> hash >> p.frames >> p.fps && row.get() == '\t' &&
-        std::getline(row, p.label, '\t')) {
+    if (row >> p.id >> hash >> p.frames >> p.fps && p.frames > 0 && p.fps > 0 &&
+        row.get() == '\t' && std::getline(row, p.label, '\t')) {
       std::getline(row, p.path);
       p.cacheKey = p.id + " " + hash + " " + p.path;
       s.packs.push_back(std::move(p));
@@ -111,7 +120,9 @@ void Close(View b) {
   s.owner = nullptr;
   s.board = nullptr;
   s.captures = 0;
-  s.open = s.grid = s.unread = false;
+  s.open = s.grid = false;
+  s.unread = 0;
+  clearRibbons();
   s.local.clear();
   s.until[0] = s.until[1] = 0;
   s.noticeUntil = 0;
@@ -123,10 +134,13 @@ void Close(View b) {
 static void append(std::deque<Message> &q, Message m) {
   if (q.size() >= 50)
     q.pop_front();
-  if (!s.snapshot) {
-    m.at = SDL_GetTicks();
-    if (!s.open)
-      s.unread = true;
+  if (!s.snapshot && s.owner && !s.open && s.owner->mClientSettings.mShowInGameChat) {
+    s.unread = std::min(99, s.unread + 1);
+    if (s.owner->mClientSettings.mChatDanmakuEnabled) {
+      if (s.waiting.size() >= 12)
+        s.waiting.pop_front();
+      s.waiting.push_back(m);
+    }
   }
   q.push_back(std::move(m));
 }
@@ -138,10 +152,11 @@ bool Receive(std::string_view line) {
   in >> op;
   if (op == "CHAT_SELF") {
     in >> s.self;
+    clearRibbons();
     s.history.clear();
     s.pending.clear();
     s.snapshot = true;
-    s.unread = false;
+    s.unread = 0;
     s.scroll = 0;
     s.until[0] = s.until[1] = 0;
   } else if (op == "CHAT_END")
@@ -267,6 +282,7 @@ static bool keyboard(const SDL_Event &ev) {
     switch (ev.key.key) {
     case SDLK_ESCAPE:
       s.escapeDown = true;
+      s.open = s.grid = false;
       blur();
       break;
     case SDLK_LEFT:
@@ -301,51 +317,30 @@ static bool keyboard(const SDL_Event &ev) {
   }
 }
 struct Layout {
-  Rect entry, panel, input, send, toggle, refresh, close, grid, log;
+  Rect entry, panel, input, send, toggle, refresh, close, grid, log, danmaku;
   Rect icon(int i) const {
-    return {grid.mX + 14 + i % 4 * 56, grid.mY + 10 + i / 4 * 56, 52, 52};
+    return {grid.mX + 24 + i % 4 * 56, grid.mY + 10 + i / 4 * 56, 52, 52};
   }
 };
 static Layout layout(View b) {
-  auto &app = *b.mApp;
-  auto *display = app.mGLInterface.get();
-  Rect safe = display ? display->GetSafeLogicalArea()
-                      : Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
-  int right = safe.mX + safe.mWidth;
-  int top = safe.mY;
-  auto below = [&](Rect r) { top = std::max(top, r.mY + r.mHeight); };
-  auto stage = app.mCoopStageWidget.get();
-  bool watching = !b.board && stage && app.mRelay &&
-      (app.mRelay->GetRoom().observerSeat || app.mRelay->SpectatorTarget());
-  if (watching)
-    top = std::max(top, stage->ChatTop());
-  else if (b.board) {
-    auto &menu = *b.board->mMenuButton;
-    if (!menu.mBtnNoDraw)
-      below(Rect(menu.mX, menu.mY, menu.mWidth, menu.mHeight));
-    if (!app.mAugmentTestButtonHidden && b.board->HasAugmentTestControls())
-      below(AugmentTestButtonRect(app));
-  } else
-    below(CoopHudView::MenuRect(app));
-  if (!watching && (!b.board || b.board->HasBattleAugmentButton()))
-    below(AugmentButtonRect(app,
-                            app.GetString("RELAY_AUGMENT_LIST", "Augments")));
-  top += 8;
-  int bottom = std::min(536, safe.mY + safe.mHeight - 8);
-  if (watching) bottom = std::min(bottom, stage->ChatBottom() - 8);
-  int x = right - 278, y = bottom - 44;
-  return {{right - 62, std::min(470, bottom - 48), 48, 48},
+  auto bounds = GetBattleChatBounds(*b.mApp, b.board);
+  int top = std::max(bounds.safe.mY, bounds.bankBottom) + 9;
+  int bottom = bounds.entry.mY + bounds.entry.mHeight;
+  int x = bounds.entry.mX, y = bottom - 44;
+  return {bounds.entry,
           {x, top, 268, bottom - top},
           {x + 50, y, 146, 36},
           {x + 202, y, 58, 36},
           {x + 8, y, 36, 36},
           {x + 194, top, 36, 32},
           {x + 230, top, 36, 32},
-          {x + 10, y - 202, 248, 196},
-          {x + 8, top + 36, 252, y - top - 40}};
+          {x, y - 202, 268, 196},
+          {x + 8, top + 36, 252, y - top - 40},
+          {x + 101, top + 2, 91, 31}};
 }
 bool Hit(View b, int x, int y) {
-  if (!b.mApp || !b.mApp->mClientSettings.mShowInGameChat ||
+  if (!b.mApp || s.owner != b.mApp || s.board != b.board ||
+      !b.mApp->mClientSettings.mShowInGameChat ||
       (b.board && b.mApp->mGameScene != SCENE_PLAYING))
     return false;
   auto l = layout(b);
@@ -375,8 +370,9 @@ static void down(View b, const Layout &l, int x, int y) {
   s.dragY = y;
   if (!s.open) {
     s.grid = false;
+    clearRibbons();
     s.open = true;
-    s.unread = false;
+    s.unread = 0;
     return;
   }
   if (l.input.Contains(x, y)) {
@@ -396,7 +392,12 @@ static void down(View b, const Layout &l, int x, int y) {
   blur();
   if (!l.panel.Contains(x, y) || l.close.Contains(x, y))
     s.open = s.grid = false;
-  else if (l.refresh.Contains(x, y))
+  else if (l.danmaku.Contains(x, y)) {
+    auto &settings = b.mApp->mClientSettings;
+    settings.mChatDanmakuEnabled = !settings.mChatDanmakuEnabled;
+    clearRibbons();
+    settings.SaveDisplayOptions();
+  } else if (l.refresh.Contains(x, y))
     catalog(true);
   else if (l.toggle.Contains(x, y))
     s.grid = !s.grid;
@@ -452,6 +453,12 @@ bool Event(const SDL_Event &ev) {
     s.open = s.grid = false;
     if (!Captured())
       return false;
+  }
+  if (active && s.open && !s.focus && ev.type == SDL_EVENT_KEY_DOWN &&
+      ev.key.key == SDLK_ESCAPE) {
+    s.escapeDown = true;
+    s.open = s.grid = false;
+    return true;
   }
   bool press = false, release = false, wheel = false;
   unsigned source = 1;
@@ -532,7 +539,7 @@ bool Event(const SDL_Event &ev) {
       blur();
       return false;
     }
-    if (!Captured() && ((!hit && !s.open) || app->mWidgetManager->mDownButtons))
+    if (!Captured() && (!hit && (!s.open || app->mWidgetManager->mDownButtons)))
       return false;
     if (source == 4)
       s.finger = ev.tfinger.fingerID;
@@ -570,10 +577,18 @@ bool Event(const SDL_Event &ev) {
 void Draw(View b, Graphics *g) {
   auto app = b.mApp;
   if (!app || !app->mClientSettings.mShowInGameChat) {
-    s.open = false;
-    blur();
+    Close(b);
     return;
   }
+  const auto bounds = GetBattleChatBounds(*app, b.board);
+  const auto match = online(b) ? app->mRelay->GetRoom().match : 0;
+  const int stage = online(b) ? app->mRelay->GetRoom().stage.index : 0;
+  if (s.board != b.board || s.match != match || s.stage != stage ||
+      s.viewport.mWidth != bounds.viewport.mWidth || !app->mClientSettings.mChatDanmakuEnabled)
+    clearRibbons();
+  s.match = match;
+  s.stage = stage;
+  s.viewport = bounds.viewport;
   Graphics hud(*g);
   hud.SetDrawMode(Graphics::DRAWMODE_NORMAL);
   hud.SetColorizeImages(false);
@@ -711,7 +726,7 @@ void Draw(View b, Graphics *g) {
       stroke(px(i), py(i), px(i + 1), py(i + 1), c);
     }
   };
-  auto icon = [&](Rect r, const std::string &id, int alpha = 255) {
+  auto icon = [&](Rect r, const std::string &id, int alpha = 255, const Ribbon *ribbon = nullptr) {
     std::string label = id;
     for (auto &p : s.packs)
       if (p.id == id) {
@@ -737,11 +752,13 @@ void Draw(View b, Graphics *g) {
           draw.SetColor(Color(255, 255, 255, alpha));
           draw.DrawImage(
               img, r,
-              Rect(int(now * p.fps / 1000 % p.frames) * 128, 0, 128, 128));
-          return;
+              Rect(int((ribbon ? now - ribbon->start : now) * p.fps / 1000 % p.frames) * 128, 0, 128, 128));
+          return true;
         }
         break;
       }
+    if (ribbon)
+      return false;
     label = "[" + label + "]";
     Rect area = r;
     std::vector<std::string> lines;
@@ -763,6 +780,7 @@ void Draw(View b, Graphics *g) {
     for (int i = 0; i < count; ++i)
       text({area.mX, area.mY + area.mHeight / 2 - count * 8 + 16 * i, area.mWidth, 16},
            lines[i], Color(255, 235, 183, alpha), true);
+    return false;
   };
   auto cd = [&](int i) {
     return now < s.until[i]
@@ -783,17 +801,18 @@ void Draw(View b, Graphics *g) {
       disk(x + dx, y, 2, ink);
     if (s.unread) {
       int bx = r.mX + 39, by = r.mY + 8;
-      disk(bx + 1, by + 2, 8, ink);
-      disk(bx, by, 8, Color(255, 255, 255));
-      disk(bx, by, 6, Color(226, 32, 19));
-      disk(bx - 2, by - 2, 2, Color(255, 155, 112));
+      disk(bx + 1, by + 2, 12, ink);
+      disk(bx, by, 12, Color::White);
+      disk(bx, by, 10, Color(226, 32, 19));
+      ui({bx - 10, by - 10, 20, 22}, std::to_string(s.unread),
+         FONT_DWARVENTODCRAFT15, Color::White, true, 1);
     }
   } else {
     frame(l.panel);
     int x = l.panel.mX, y = l.panel.mY;
     relief({x + 6, y + 3, 256, 31}, 2, 3, ink, Color(163, 100, 49), shade,
            Color(91, 53, 26));
-    ui({x + 12, y + 2, 178, 30},
+    ui({x + 10, y + 2, 89, 30},
        now < s.noticeUntil
            ? (s.notice == "MUTED"
                   ? app->GetString("RELAY_CHAT_MUTED", "Muted")
@@ -818,6 +837,11 @@ void Draw(View b, Graphics *g) {
         }
       }
     };
+    stone(l.danmaku, pressed(l.danmaku));
+    ui(l.danmaku, app->mClientSettings.mChatDanmakuEnabled
+                       ? app->GetString("RELAY_CHAT_DANMAKU_ON", "Danmaku:On")
+                       : app->GetString("RELAY_CHAT_DANMAKU_OFF", "Danmaku:Off"),
+       FONT_DWARVENTODCRAFT18GREENINSET, Color::White, true, 5);
     tool(l.refresh, false);
     tool(l.close, true);
     bool smiling = s.grid || pressed(l.toggle);
@@ -884,18 +908,8 @@ void Draw(View b, Graphics *g) {
                        : FONT_DWARVENTODCRAFT18GREENINSET,
        Color::White, true, 10);
   }
-  int y = s.open ? l.input.mY - 4 : l.entry.mY - 6;
   auto measure = [](std::string_view str) { return inputFont()->StringWidth(str); };
-  auto bubble = [&](const Message &m) {
-    return portraitOnly(m.emoji, !online(b) || m.sender == s.self, s.portraits.contains(m.sender));
-  };
-  int previews = 0;
-  for (int i = s.open ? s.scroll : 0; i < int(q.size()) && previews < 2; ++i) {
-    auto &m = q[q.size() - 1 - i];
-    auto age = now - m.at;
-    if (!s.open && (!m.at || age >= 4000 || bubble(m)))
-      continue;
-    int a = s.open ? 255 : std::min(255, int(4000 - age) * 255 / 700);
+  auto identity = [&](const Message &m, int a) {
     bool mine = !online(b) || m.sender == s.self;
     auto suffix = online(b) ? identitySuffix(m.label) : std::string_view{};
     bool observer = suffix.starts_with("(观战");
@@ -926,24 +940,78 @@ void Draw(View b, Graphics *g) {
                                 : app->GetString("RELAY_CHAT_SEAT", "Seat ");
       tail = "(" + localized + std::string(suffix.substr(std::string_view("(座位").size()));
     }
-    auto fitLabel = [&](int width) { return fitText(name, width, measure, tail); };
-    if (!s.open) {
-      ++previews;
-      const auto sender = fitLabel(166) + ":";
-      const int split = measure(sender) + 9;
-      auto body = m.emoji ? std::string{} : fitText(m.body, 268 - split - 10, measure);
-      int w = split + (m.emoji ? 36 : measure(body)) + 10;
-      int h = m.emoji ? 44 : 26;
-      y -= h + 4;
-      int x = l.entry.mX + l.entry.mWidth - w;
-      fill({x, y, w, h}, Color(43, 28, 18, a * 9 / 10));
-      text({x + 2, y, split, h}, sender, tag);
-      if (m.emoji)
-        icon({x + split + 4, y + 4, 36, 36}, m.body, a);
-      else
-        text({x + split, y, w - split, h}, body, Color(245, 241, 222, a));
-      continue;
+    return std::tuple{name, tail, tag};
+  };
+  if (!s.open) {
+    constexpr uint64_t duration = 7500;
+    const int span = bounds.viewport.mWidth + 32;
+    const int right = bounds.viewport.mX + bounds.viewport.mWidth + 16;
+    const int laneHeight = (bounds.bankBottom - 4) / 2;
+    if (laneHeight <= 0) return;
+    std::erase_if(s.flying, [&](const Ribbon &r) { return now - r.start >= duration; });
+    while (!s.waiting.empty() && s.flying.size() < 6) {
+      const auto &m = s.waiting.front();
+      auto [name, tail, tag] = identity(m, 215);
+      Ribbon next{name + tail + ": ", {}, {}, tag, 0, -1, now};
+      if (m.emoji) {
+        next.emoji = m.body;
+        next.fallback = app->GetString("RELAY_CHAT_EMOJI", "[Emoji]");
+        for (const auto &pack : s.packs)
+          if (pack.id == m.body && !pack.label.empty())
+            next.fallback = "[" + pack.label + "]";
+      } else {
+        next.text += m.body;
+        std::replace_if(next.text.begin(), next.text.end(),
+                        [](char c) { return c == '\r' || c == '\n'; }, ' ');
+      }
+      next.width = measure(next.text) + (m.emoji ? std::max(34, measure(next.fallback)) : 0);
+      // Relative motion is linear. Check both entry and the predecessor's exit.
+      double best = 16;
+      for (int lane = 0; lane < 2; ++lane) {
+        double gap = span;
+        for (const auto &r : s.flying) {
+          if (r.lane != lane) continue;
+          double age = double(now - r.start) / duration;
+          gap = std::min(gap, laneGap(span, r.width, next.width, age));
+        }
+        if (gap >= best) {
+          best = gap;
+          next.lane = lane;
+        }
+      }
+      if (next.lane < 0) break;
+      s.flying.push_back(std::move(next));
+      s.waiting.pop_front();
     }
+    for (const auto &r : s.flying) {
+      int x = right - int((now - r.start) * (span + r.width) / duration);
+      int top = 4 + r.lane * laneHeight;
+      int center = top + laneHeight / 2;
+      Graphics lane(*g);
+      lane.mClipRect = g->mClipRect.Intersection(Rect(bounds.viewport.mX, top, bounds.viewport.mWidth, laneHeight));
+      auto outlined = [&](int left, const std::string &str) {
+        for (int dx : {-2, 0, 2})
+          for (int dy : {-2, 0, 2})
+            if (dx || dy)
+              inputFont()->DrawString(&lane, left + dx, center + 6 + dy, str,
+                                      Color(0, 0, 0, 215), lane.mClipRect);
+        inputFont()->DrawString(&lane, left, center + 6, str, r.color, lane.mClipRect);
+      };
+      outlined(x, r.text);
+      if (!r.emoji.empty()) {
+        int size = std::min(34, laneHeight);
+        int left = x + measure(r.text);
+        if (!icon({left, center - size / 2, size, size}, r.emoji, 215, &r))
+          outlined(left, r.fallback);
+      }
+    }
+    return;
+  }
+  int y = l.input.mY - 4;
+  for (int i = s.scroll; i < int(q.size()); ++i) {
+    auto &m = q[q.size() - 1 - i];
+    auto [name, tail, tag] = identity(m, 255);
+    auto fitLabel = [&](int width) { return fitText(name, width, measure, tail); };
     std::vector<std::string> lines;
     std::string row;
     if (!m.emoji) {
@@ -969,14 +1037,14 @@ void Draw(View b, Graphics *g) {
     fill(r, Color(72, 45, 26));
     text({r.mX, y, m.emoji ? 170 : 246, m.emoji ? h : 22}, fitLabel(m.emoji ? 162 : 238), tag);
     if (m.emoji)
-      icon({r.mX + 180, y + 8, 40, 40}, m.body, a);
+      icon({r.mX + 180, y + 8, 40, 40}, m.body);
     int ty = y + 21;
     for (auto &str : lines) {
-      text({r.mX, ty, 246, 19}, str, Color(245, 241, 222, a));
+      text({r.mX, ty, 246, 19}, str, Color(245, 241, 222));
       ty += 19;
     }
   }
-  if (s.open && q.size() > 1) {
+  if (q.size() > 1) {
     auto r = l.log;
     int h = std::max(18, r.mHeight / int(q.size()));
     fill({r.mX + 249, r.mY, 3, r.mHeight}, ink, 1);
@@ -985,7 +1053,7 @@ void Draw(View b, Graphics *g) {
           3, h},
          gold, 1);
   }
-  if (s.open && s.grid) {
+  if (s.grid) {
     frame(l.grid);
     for (int i = 0; i < 12; ++i) {
       auto r = l.icon(i);
@@ -999,37 +1067,17 @@ void Draw(View b, Graphics *g) {
         icon(inset(r, 6), s.packs[n].id);
     }
     if (s.packs.empty()) {
-      fill({l.grid.mX + 10, l.grid.mY + 82, 228, 32}, hollow);
+      fill({l.grid.mX + 10, l.grid.mY + 82, 248, 32}, hollow);
       ui(l.grid, app->GetString("RELAY_CHAT_EMPTY", "No emoji. Tap refresh"),
          FONT_DWARVENTODCRAFT15, gold, true);
     }
-    fill({l.grid.mX + 82, l.grid.mY + 175, 84, 18}, ink);
-    ui({l.grid.mX, l.grid.mY + 174, 248, 19},
+    fill({l.grid.mX + 92, l.grid.mY + 175, 84, 18}, ink);
+    ui({l.grid.mX + 10, l.grid.mY + 174, 248, 19},
        cd(1).empty() ? std::format("{}/{}", s.page + 1,
                                    std::max(1, (int(s.packs.size()) + 11) / 12))
                      : cd(1),
        FONT_DWARVENTODCRAFT15, gold, true);
   }
-  std::vector<int> anchors;
-  for (auto it = q.rbegin(); it != q.rend(); ++it) {
-    auto &m = *it;
-    auto age = now - m.at;
-    if (!m.at || age >= 4000)
-      break;
-    if (!bubble(m))
-      continue;
-    auto anchor = s.portraits.at(m.sender);
-    int x = anchor.mX, by = anchor.mY;
-    if (std::find(anchors.begin(), anchors.end(), by) != anchors.end())
-      continue;
-    anchors.push_back(by);
-    int size =
-        age >= 200
-            ? 48
-            : int(48 * (0.6 + 0.4 * age / 200.0 + 0.24 * sin(age * 0.015708)));
-    int a = std::min(255, int(4000 - age) * 255 / 700);
-    fill(Rect(x - 3, by - 3, 54, 54), Color(43, 28, 18, a * 9 / 10));
-    icon(Rect(x + 24 - size / 2, by + 24 - size / 2, size, size), m.body, a);
-  }
+
 }
 } // namespace Chat

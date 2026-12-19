@@ -574,7 +574,8 @@ public:
 	static void             DrawRelayZombossWarnings(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
 		uint32_t ticks, Board* board = nullptr);
 	static void             DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
-		Board* board = nullptr, const Point* remoteMouse = nullptr);
+		Board* board = nullptr, const Point* remoteMouse = nullptr,
+		const RelaySpectatorView::Snapshot* snapshot = nullptr);
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -783,7 +784,8 @@ public:
 	PlantingReason					CanPlantAt(int theGridX, int theGridY, SeedType theSeedType, bool theCheckCobFootprint = true,
 		const PlantsOnLawn* theMoveOccupants = nullptr);
 	int mSuperGloveCooldown = 0;
-	bool							HasSuperGlove();
+	bool							HasSuperGlove() const;
+	bool                            PickUpSuperGlove();
 	Point							SuperGloveTarget(int theX, int theY);
 	bool							MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview = false);
 	void							MouseMove(int x, int y) override;
@@ -1042,7 +1044,7 @@ public:
 	void							DrawHouseDoorTop(Graphics* g);
 	void							DrawHouseDoorBottom(Graphics* g);
 	Zombie*							GetBossZombie();
-	bool							HasConveyorBeltSeedBank();
+	bool							HasConveyorBeltSeedBank() const;
 	bool					StageHasRoof();
 	void							SpawnZombiesFromPool();
 	void							SpawnZombiesFromSky();
@@ -1052,7 +1054,8 @@ public:
 	int								CountCoinsBeingCollected();
 	void					PutZombieInWave(ZombieType theZombieType, int theWaveNumber, ZombiePicker* theZombiePicker);
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
-	Rect							GetShovelButtonRect();
+	Rect							GetShovelButtonRect() const;
+	Rect                            GetSuperGloveButtonRect() const;
 	void							GetZenButtonRect(GameObjectType theObjectType, Rect& theRect);
 	Plant*							NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0, int theGiftChosen = -1);
 	void							DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant);

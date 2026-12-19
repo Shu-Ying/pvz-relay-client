@@ -106,7 +106,7 @@ void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner
 	PvzpDrawString(g, std::to_string(sun), x + 25, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
 }
 
-void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool selected, int cooldown)
+void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool selected, int cooldown, int duration = 4500)
 {
 	Graphics tool(*g);
 	if (selected)
@@ -118,7 +118,8 @@ void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool sel
 	tool.SetColorizeImages(false);
 	const int playerNum = owner ? 2 : 1;
 	tool.SetColor(BattleHud::PlayerIdentityColor(playerNum));
-	tool.FillRect(r.mX + 2, r.mY, std::max(0, r.mWidth - 4), 2);
+	if (owner >= 0)
+		tool.FillRect(r.mX + 2, r.mY, std::max(0, r.mWidth - 4), 2);
 	if (icon)
 	{
 		const float scale = std::min({1.0f, (r.mWidth - 8.0f) / icon->GetWidth(), 42.0f / icon->GetHeight()});
@@ -128,12 +129,13 @@ void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool sel
 	if (cooldown > 0)
 	{
 		tool.SetColor(Color(0, 0, 0, 120));
-		const int h = (r.mHeight - 17) * std::min(cooldown, 4500) / 4500;
+		const int h = (r.mHeight - 17) * std::min(cooldown, duration) / duration;
 		tool.FillRect(r.mX + 4, r.mY + r.mHeight - h - 4, r.mWidth - 8, h);
 		PvzpDrawString(&tool, std::to_string((cooldown + 99) / 100), r.mX + r.mWidth / 2, r.mY + 51,
 			FONT_CONTINUUMBOLD14, Color::White, DS_ALIGN_CENTER);
 	}
-	BattleHud::DrawPlayerBadge(&tool, r.mX + (r.mWidth - 20) / 2, r.mY + 3, playerNum, true);
+	if (owner >= 0)
+		BattleHud::DrawPlayerBadge(&tool, r.mX + (r.mWidth - 20) / 2, r.mY + 3, playerNum, true);
 }
 
 int TileX(int col)
@@ -150,15 +152,31 @@ void DrawChoosingBanks(LawnApp& app, Graphics* g, const RelayCoop::DualHudState&
 
 } // namespace
 
-CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots)
+Rect GloveRect(const CoopHudLayout::TopHudLayout& layout)
 {
+	auto r = ToolRect(layout, 0);
+	r.mX += r.mWidth;
+	return r;
+}
+
+void DrawGlove(LawnApp& app, Graphics* g, const Rect& r, bool coop, bool held, int ticks, bool local)
+{
+	DrawWoodenTool(g, r, coop ? 0 : -1, held ? nullptr : IMAGE_ZEN_GARDENGLOVE, held, ticks, SuperGloveCooldownTicks());
+	if (local)
+		DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mSuperGloveKeys),
+			r.mX + r.mWidth - 3, r.mY + r.mHeight - 4, r.mWidth - 6);
+}
+
+CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots, bool remoteGlove)
+{
+	const bool glove = remoteGlove || (slots > 0 && app.mBoard && app.mBoard->IsCoopHost() && app.mBoard->HasSuperGlove());
 	const auto* display = app.mGLInterface.get();
 	if (display && display->HasPanoramicViewport())
 	{
 		const auto viewport = display->GetLogicalViewport();
-		return CoopHudLayout::ForViewport(slots, viewport.mX, viewport.mX + viewport.mWidth);
+		return CoopHudLayout::ForViewport(slots, viewport.mX, viewport.mX + viewport.mWidth, glove);
 	}
-	return CoopHudLayout::ForViewport(slots, 0, BOARD_WIDTH);
+	return CoopHudLayout::ForViewport(slots, 0, BOARD_WIDTH, glove);
 }
 
 Rect SlotRect(const CoopHudLayout::TopHudLayout& layout, int owner, int order)
@@ -252,7 +270,7 @@ void DrawDualHud(
 {
 	Graphics hudG(*g);
 	g = &hudG;
-	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
+	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()), hud.superGloveOwned);
 	const auto localRole = ctx.hostBoard ? RelayCoop::Role::P1 : ctx.localRole;
 	if (ctx.drawBanks && IMAGE_SEEDBANK)
 	{
@@ -307,13 +325,15 @@ void DrawDualHud(
 	{
 		if (!IMAGE_REANIM_CORNPULT_BUTTER)
 			Plant::PreloadPlantResources(SEED_KERNELPULT);
-		auto* shovel = ctx.shovelVisible ? (ctx.superGlove ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL) : nullptr;
 		const auto shovelRect = ToolRect(layout, 0);
-		const bool p1ToolActive = ctx.p1Cursor &&
-			(ctx.p1Cursor->tool == RelayCoop::CursorToolShovel ||
-			 ctx.p1Cursor->tool == RelayCoop::CursorToolGloveIdle ||
-			 ctx.p1Cursor->tool == RelayCoop::CursorToolGloveHolding);
-		DrawWoodenTool(g, shovelRect, 0, shovel, p1ToolActive, 0);
+		const auto tool = ctx.p1Cursor ? ctx.p1Cursor->tool : 0;
+		const bool legacy = !layout.glove && hud.superGloveReady;
+		auto* icon = legacy ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL;
+		DrawWoodenTool(g, shovelRect, 0, ctx.shovelVisible ? icon : nullptr, tool == RelayCoop::CursorToolShovel, 0);
+		if (layout.glove)
+			DrawGlove(app, g, GloveRect(layout), true,
+				tool == RelayCoop::CursorToolGloveIdle || tool == RelayCoop::CursorToolGloveHolding,
+				ctx.hostBoard ? ctx.hostBoard->mSuperGloveCooldown : hud.superGloveCooldown, ctx.hostBoard != nullptr);
 		if (ctx.hostBoard && ctx.hostBoard->mShowShovel)
 			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
 				shovelRect.mX + shovelRect.mWidth - 3, shovelRect.mY + shovelRect.mHeight - 4, shovelRect.mWidth - 6);
@@ -390,7 +410,7 @@ void DrawDualHud(
 			{
 				if (cur->tool == RelayCoop::CursorToolShovel)
 				{
-					drawToolSprite(ctx.superGlove && IMAGE_ZEN_GARDENGLOVE ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL);
+					drawToolSprite(IMAGE_SHOVEL);
 				}
 				else if (cur->tool == RelayCoop::CursorToolButter)
 				{
@@ -591,7 +611,7 @@ void DrawChoosingOverlay(
 	Graphics chooser(*g);
 	chooser.SetLinearBlend(true);
 	const bool hasImitater = std::ranges::find(hud.seedPool, SEED_IMITATER) != hud.seedPool.end();
-	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()));
+	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()), hud.superGloveOwned);
 	Graphics panel(chooser);
 	panel.Translate(layout.coopX, 0);
 	SeedChooserScreen::DrawSeedChooserBackground(&panel, hasImitater);

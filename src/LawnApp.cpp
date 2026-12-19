@@ -663,6 +663,7 @@ void LawnApp::NewGame()
 void LawnApp::ShowGameSelector()
 {
 	KillBoard();
+	mRelayUpdate->CheckOnSceneChange();
 	if (!mRelay || !mRelay->IsRoom())
 		ActiveGameConfig::Reset();
 	//UpdateRegisterInfo();
@@ -1533,7 +1534,7 @@ static std::string ClientShortcutName(int theIndex)
 		return "shovel";
 	if (theIndex == ClientSettings::NUM_SEED_SLOT_SHORTCUTS + 1)
 		return "toggleHealthBars";
-	return "spectatorReturn";
+	return theIndex == ClientSettings::SHORTCUT_SPECTATOR_RETURN ? "spectatorReturn" : "superGlove";
 }
 
 ClientSettings::KeyBinding& ClientSettings::ShortcutBinding(int theIndex)
@@ -1544,7 +1545,7 @@ ClientSettings::KeyBinding& ClientSettings::ShortcutBinding(int theIndex)
 		return mShovelKeys;
 	if (theIndex == NUM_SEED_SLOT_SHORTCUTS + 1)
 		return mToggleHealthKeys;
-	return mSpectatorReturnKeys;
+	return theIndex == SHORTCUT_SPECTATOR_RETURN ? mSpectatorReturnKeys : mSuperGloveKeys;
 }
 
 bool ClientSettings::CanBindShortcutKey(KeyCode theKey, bool theAllowSpace)
@@ -1646,13 +1647,14 @@ bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
 
 bool ClientSettings::SaveDisplayOptions()
 {
-	constexpr std::array<std::string_view, 7> aKeys = {
+	constexpr std::array<std::string_view, 8> aKeys = {
 		"showHealthBars",
 		"showElementAndTooltip",
 		"swipeCollectCoins",
 		"reduceHighWaveEffects",
 		"showCoopPartnerCursor",
 		"showInGameChat",
+		"chat_danmaku_enabled",
 		"use_qq_avatar"
 	};
 	const bool aSaved = SaveClientSettingsSection("Display",
@@ -1665,6 +1667,7 @@ bool ClientSettings::SaveDisplayOptions()
 			theOut << "swipeCollectCoins=" << b(mSwipeCollectCoins) << '\n';
 			theOut << "reduceHighWaveEffects=" << b(mReduceHighWaveEffects) << '\n';
 			theOut << "showCoopPartnerCursor=" << b(mShowCoopPartnerCursor) << '\n';
+			theOut << "chat_danmaku_enabled=" << b(mChatDanmakuEnabled) << '\n';
 			theOut << "showInGameChat=" << b(mShowInGameChat) << '\n';
 			theOut << "use_qq_avatar=" << b(mUseQqAvatar) << '\n';
 		});
@@ -1688,7 +1691,7 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nuse_qq_avatar=true\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nchat_danmaku_enabled=true\nuse_qq_avatar=true\nsharpen_mode=auto\nhd_textures=true\n";
 		PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 		return;
 	}
@@ -1754,6 +1757,8 @@ void ClientSettings::Load()
 				mReduceHighWaveEffects = aTrue;
 			else if (aName == "showCoopPartnerCursor")
 				mShowCoopPartnerCursor = aTrue;
+			else if (aName == "chat_danmaku_enabled")
+				mChatDanmakuEnabled = aTrue;
 			else if (aName == "showInGameChat")
 				mShowInGameChat = aTrue;
 			else if (aName == "use_qq_avatar")
@@ -2210,7 +2215,11 @@ void LawnApp::UpdateFrames()
 		return true;
 	});
 	if (mRelayUpdate)
-		mRelayUpdate->Poll();
+	{
+		mRelayUpdate->Poll(GetDialog(DIALOG_RELAY_UPDATE) != nullptr);
+		if (mRelayUpdate->PendingPopup())
+			ShowRelayUpdateDialog();
+	}
 
 #ifdef PVZ_RELAY_ONLINE
 	if (RelayOnline::RefreshAfterRetired())
@@ -2407,6 +2416,7 @@ void LawnApp::ShowRelayDialog()
 
 void LawnApp::ShowRelayLobby()
 {
+	mRelayUpdate->CheckOnSceneChange();
 	auto* aDialog = new RelayLobbyDialog(this);
 	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	AddDialog(DIALOG_RELAY_LOBBY, aDialog);
@@ -2447,6 +2457,8 @@ void LawnApp::KillCoopStage()
 		SetCursor(CURSOR_POINTER);
 		mWidgetManager->RemoveWidget(mCoopStageWidget.get());
 		mCoopStageWidget.reset();
+		if (!mShutdown)
+			mRelayUpdate->CheckOnSceneChange();
 		if (!mShutdown && mGameSelector)
 			mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_TITLE_CRAZY_DAVE_MAIN_THEME);
 	}
@@ -2454,10 +2466,23 @@ void LawnApp::KillCoopStage()
 		aLobby->SetVisible(true);
 }
 
+void LawnApp::CheckRelayVersionError(std::string_view error)
+{
+	if (error == "VERSION" || error == "VERSION_OUTDATED" || error == "PROTOCOL_MISMATCH")
+		mRelayUpdate->CheckNow();
+}
+
 void LawnApp::ShowRelayUpdateDialog()
 {
-	if (GetDialog(DIALOG_RELAY_UPDATE))
+	if (!HasOptionalUpdate() || mShutdown || !mActive || mMinimized || mBoard || mSeedChooserScreen ||
+		mCoopStageWidget || IsRelayRoomMatch() || GetDialog(DIALOG_RELAY_UPDATE) ||
+		(mRelay && (mRelay->SpectatorTarget() || (mRelay->IsRoomConnected() && mRelay->GetRoom().phase != 'W'))))
 		return;
+	auto* lobby = GetDialog(DIALOG_RELAY_LOBBY);
+	if (lobby ? (!lobby->mVisible || GetDialogCount() != 1 || mWidgetManager->mBaseModalWidget != lobby) :
+		(!mGameSelector || mGameScene != SCENE_MENU || !mGameSelector->CanRevealAugmentTest() || mWidgetManager->mBaseModalWidget))
+		return;
+	mRelayUpdate->PopupShown();
 	auto* aDialog = new RelayUpdateDialog(this);
 	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	AddDialog(DIALOG_RELAY_UPDATE, aDialog);
@@ -2476,7 +2501,7 @@ const RelayUpdate::Manager& LawnApp::GetRelayUpdate() const
 
 bool LawnApp::HasOptionalUpdate() const
 {
-	return mRelayUpdate && mRelayUpdate->GetStatus() == RelayUpdate::Status::OptionalAvailable;
+	return mRelayUpdate && mRelayUpdate->HasUpdate();
 }
 
 bool LawnApp::IsRelayRoomMatch() const
@@ -2953,6 +2978,8 @@ void LawnApp::RestoreRelayPlayerInfo()
 void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 {
 	const std::string anError = mRelay->TakeRoomError();
+	CheckRelayVersionError(anError);
+	mRelayUpdate->CheckOnSceneChange();
 	if (theRoomClosed && !mRelayLeavingRoom)
 		mRelayLobbyNotice = RelayRoomError(*this, anError.empty() ? "CLOSED" : anError);
 	else if (!anError.empty() && !mRelayLeavingRoom)

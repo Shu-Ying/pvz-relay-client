@@ -44,7 +44,7 @@ extern "C"
 	void pvz_online_spectate_update(PvzOnlinePeer* peer, std::uint64_t match, std::uint8_t seat,
 		std::uint32_t generation, std::uint64_t epoch, std::uint64_t peerId);
 	bool pvz_online_spectate_limits(PvzOnlinePeer* peer, std::uint64_t* bytesPerSecond,
-		std::uint32_t* framesPerSecond, std::size_t* frameBytes);
+		std::uint32_t* framesPerSecond, std::size_t* frameBytes, std::uint16_t* hint);
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
 		std::uint64_t* epoch, std::uint64_t* peerId);
@@ -263,7 +263,7 @@ public:
 	{
 		SpectatorLimits limits;
 		if (mPeer && pvz_online_spectate_limits(mPeer.get(), &limits.bytesPerSecond,
-			&limits.framesPerSecond, &limits.frameBytes))
+			&limits.framesPerSecond, &limits.frameBytes, &limits.recommendedIntervalMs))
 			return limits;
 		return {};
 	}

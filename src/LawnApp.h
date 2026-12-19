@@ -81,12 +81,14 @@ struct ClientSettings
 	using KeyBinding = std::array<KeyCode, 2>;
 	static constexpr int NUM_SEED_SLOT_SHORTCUTS = 10;
 	static constexpr int SHORTCUT_SPECTATOR_RETURN = NUM_SEED_SLOT_SHORTCUTS + 2;
-	static constexpr int NUM_SHORTCUTS = NUM_SEED_SLOT_SHORTCUTS + 3;
+	static constexpr int SHORTCUT_SUPER_GLOVE = NUM_SEED_SLOT_SHORTCUTS + 3;
+	static constexpr int NUM_SHORTCUTS = SHORTCUT_SUPER_GLOVE + 1;
 
 	std::array<KeyBinding, NUM_SEED_SLOT_SHORTCUTS> mSeedSlotKeys;
 	KeyBinding mShovelKeys{static_cast<KeyCode>('Q'), KEYCODE_UNKNOWN};
 	KeyBinding mToggleHealthKeys{KEYCODE_F6, KEYCODE_UNKNOWN};
 	KeyBinding mSpectatorReturnKeys{KEYCODE_SPACE, KEYCODE_UNKNOWN};
+	KeyBinding mSuperGloveKeys{KEYCODE_UNKNOWN, KEYCODE_UNKNOWN};
 	bool mShowHealthBars = true;
 	bool mAlwaysShowFullHpBars = false;
 	bool mEnableWidescreenBush = true;
@@ -96,6 +98,7 @@ struct ClientSettings
 	bool mReduceHighWaveEffects = false;
 	bool mShowCoopPartnerCursor = true;
 	bool mShowInGameChat = true;
+	bool mChatDanmakuEnabled = true;
 	bool mUseQqAvatar = true;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;
@@ -130,6 +133,7 @@ public:
 	void							ShowCoopStage();
 	void							KillCoopStage();
 	void							ShowRelayUpdateDialog();
+	void                            CheckRelayVersionError(std::string_view error);
 	RelayUpdate::Manager&			GetRelayUpdate();
 	const RelayUpdate::Manager&		GetRelayUpdate() const;
 	bool							HasOptionalUpdate() const;

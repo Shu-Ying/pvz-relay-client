@@ -567,6 +567,8 @@ void RelayServerDialog::Update()
 	{
 		mProbe.reset();
 		mHealthKnown = true;
+		mApp->CheckRelayVersionError(mHealth.protocolVersion && mHealth.protocolVersion != RelayOnline::ProtocolVersion()
+			? "VERSION" : mHealth.error);
 	}
 	UpdateControls();
 }
@@ -860,6 +862,7 @@ bool RelayServerDialog::DraftAddress(std::string& theAddress, std::string& theEr
 
 void RelayServerDialog::SetError(std::string_view theError)
 {
+	mApp->CheckRelayVersionError(theError);
 	mStatus = RelayServerError(*mApp, theError);
 }
 #endif

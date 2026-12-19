@@ -530,6 +530,7 @@ public:
 	int                             WaterwayColumn(float theAhead = 0.0f);
 	bool                            TryWaterwayTurn();
 	void                            UpdateWaterwayTurn();
+	void                            SyncSpawnedPoolState(bool thePlaySplash);
 	void                            SetWaterwayPool(bool theInPool, bool theSplash);
 	void                            RefreshWaterwayAfterDisplacement();
 	ZombiePhase                     WaterwaySwimmingPhase() const;

@@ -1743,7 +1743,10 @@ void Projectile::RockImpact(Zombie& primary, int damage, bool allowControl)
 	// Such a hit must neither knock back nor stun, and must not spend the control cooldown.
 	// The 3-star spiked-rock splash and base damage are unaffected.
 	if (allowControl)
-		primary.ApplyRockImpact(mSpikedRock, star.rockControlBonus);
+	{
+		const bool guaranteed = mSpikedRock && (!IsBarragePea() || mBarrageHitIds[0] == ZOMBIEID_NULL);
+		primary.ApplyRockImpact(guaranteed, star.rockControlBonus);
+	}
 	if (!mSpikedRock || star.rockSplashPercent <= 0) return;
 
 	// Use the pre-knockback centre. Crit and source bonuses are already in damage.

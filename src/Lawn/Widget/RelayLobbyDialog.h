@@ -187,6 +187,8 @@ private:
 	uint64_t mNextOnlineHealthCheck = 0;
 	int mOnlineProtocol = 0;
 	std::string mPublicError;
+	bool mVersionConflict = false;
+	Sexy::Rect UpdateEntryRect();
 	bool mBrowseOnline = true;
 #endif
 

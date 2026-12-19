@@ -54,8 +54,18 @@ uint16_t StatusNumber(int number)
 std::vector<PlantEntry> Capture(Board& board)
 {
 	std::vector<PlantEntry> entries;
+	CaptureInto(board, entries);
+	return entries;
+}
+
+void CaptureInto(Board& board, std::vector<PlantEntry>& entries)
+{
+	size_t used = 0;
 	if (board.mApp->IsIZombieLevel())
-		return entries;
+	{
+		entries.clear();
+		return;
+	}
 	const auto definitions = GetRelayPerkDefinitions();
 	const auto& perks = board.mApp->GetRelayPerks();
 	std::array<bool, MaxPlants> seen{};
@@ -144,6 +154,11 @@ std::vector<PlantEntry> Capture(Board& board)
 			statFlags,
 			{}
 		};
+		if (used < entries.size())
+		{
+			entry.effects.swap(entries[used].effects);
+			entry.effects.clear();
+		}
 		auto add = [&](Kind kind, int value, int extra = 0, int ticks = 0)
 		{
 			if (entry.effects.size() < MaxEffects)
@@ -196,12 +211,13 @@ std::vector<PlantEntry> Capture(Board& board)
 			if (evolved || RelayPerkState::AppliesTo(definition, seed))
 				add(Perk, static_cast<int>(held.definition - definitions.data()), static_cast<int>(held.quality), held.level);
 		}
-		entries.push_back(std::move(entry));
+		if (used == entries.size()) entries.emplace_back();
+		entries[used++] = std::move(entry);
 	}
+	entries.resize(used);
 	std::ranges::sort(entries, [](const PlantEntry& a, const PlantEntry& b) {
 		return std::tuple(a.row, a.column, a.layer) < std::tuple(b.row, b.column, b.layer);
 	});
-	return entries;
 }
 }
 

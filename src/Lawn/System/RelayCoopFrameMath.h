@@ -72,7 +72,7 @@ struct BudgetResult
 
 inline BudgetResult PackPriorityBudget(
 	const std::vector<BudgetCandidate>& candidates,
-	size_t remainingBudget)
+	size_t remainingBudget, size_t itemLimit = SIZE_MAX)
 {
 	BudgetResult result;
 	result.acceptedIndices.reserve(candidates.size());
@@ -84,7 +84,7 @@ inline BudgetResult PackPriorityBudget(
 		{
 			if (static_cast<uint8_t>(candidate.priority) != tier)
 				continue;
-			if (result.usedBytes + candidate.byteSize <= remainingBudget)
+			if (result.acceptedIndices.size() < itemLimit && candidate.byteSize <= remainingBudget - result.usedBytes)
 			{
 				result.usedBytes += candidate.byteSize;
 				result.acceptedIndices.push_back(candidate.index);
@@ -206,8 +206,12 @@ struct PlaybackClock
 	// deltas, since paused boards and speed changes do not follow wall time.
 	double Advance(double previous, double arrival, double dt, uint32_t ticks, uint32_t seqGap)
 	{
+		return AdvanceMs(previous, arrival, dt, ticks * 10.0, seqGap);
+	}
+
+	double AdvanceMs(double previous, double arrival, double dt, double host, uint32_t seqGap)
+	{
 		const double expected = interval * std::clamp(seqGap, 1u, 4u);
-		const double host = ticks * 10.0;
 		const double baseline = host > 0 && host <= 150 && std::abs(host - dt) < 40 ?
 			host : (std::abs(expected - dt) < 20 ? expected : dt);
 		const double sample = std::clamp(0.65 * baseline + 0.35 * dt, 8.0, 150.0);
