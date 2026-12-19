@@ -1,0 +1,99 @@
+#pragma once
+
+#include "ZombieElementComponent.h"
+#include <cmath>
+
+struct PlantElements
+{
+	using Rules = ZombieElementComponent;
+	Rules slot;
+	int iceFatigue = 0;
+	int fireFatigue = 0;
+	int burnTotal = 0;
+	int umbrellaRainCarry = 0; // Transient per-plant remainder, cleared with the board map.
+
+	bool Empty() const { return !slot.gaugeBp && !iceFatigue && !fireFatigue && !umbrellaRainCarry; }
+
+	// Fatigue blocks only the overflow into that element, never cancellation.
+	void Add(ElementType type, int bp, int health = 0)
+	{
+		if (type == ElementType::Ice ? iceFatigue : fireFatigue)
+			bp = slot.type == type ? 0 : std::min(bp, slot.gaugeBp);
+		if (!slot.Add(type, bp))
+			return;
+		slot.state = ElementState::Active;
+		slot.decayTicks = 0;
+		slot.ticks = type == ElementType::Ice ? Rules::IceDuration : Rules::FireDuration;
+		if (type == ElementType::Fire)
+			burnTotal = std::max(1, static_cast<int>((int64_t{health} + 2) / 4));
+	}
+
+	// A lethal callback may erase the entry. Reacquire it only for a surviving hit.
+	static bool FireHit(auto& elements, auto id, auto& plant, int damage, int bp, bool force)
+	{
+		const auto it = elements.find(id);
+		const bool melt = it != elements.end() && it->second.slot.IsActive(ElementType::Ice);
+		if (melt)
+		{
+			it->second.slot = {};
+			it->second.iceFatigue = Rules::FatigueDuration;
+			damage = static_cast<int>(std::lround(damage * Rules::MeltMultiplier));
+		}
+		plant.TakeDamage(damage, nullptr, false, true);
+		if (!melt && !plant.mDead && plant.mPlantHealth > 0)
+			elements[id].AddFire(bp, plant.mPlantHealth, force);
+		return melt;
+	}
+
+	void AddFire(int bp, int health, bool force = false)
+	{
+		if (force && !slot.IsActive(ElementType::Ice))
+		{
+			fireFatigue = 0;
+			slot = {};
+			bp = Rules::FullGauge;
+		}
+		Add(ElementType::Fire, bp, health);
+	}
+
+	int Advance()
+	{
+		if (iceFatigue) --iceFatigue;
+		if (fireFatigue) --fireFatigue;
+		if (slot.state != ElementState::Active)
+		{
+			slot.AdvanceGauge();
+			return 0;
+		}
+		const bool burning = slot.type == ElementType::Fire;
+		const int elapsed = Rules::FireDuration - slot.ticks;
+		const int64_t total = burnTotal;
+		const int damage = static_cast<int>(total * (elapsed + 1) / Rules::FireDuration -
+			total * elapsed / Rules::FireDuration);
+		if (--slot.ticks == 0)
+		{
+			(burning ? fireFatigue : iceFatigue) = Rules::FatigueDuration;
+			slot = {};
+			burnTotal = 0;
+		}
+		return damage;
+	}
+
+	// SNOWSTACK has only ice fields. Never reinterpret a fire gauge as ice.
+	Rules SnowState() const
+	{
+		if (iceFatigue)
+			return {.state = ElementState::Fatigue, .ticks = iceFatigue};
+		return slot.type == ElementType::Ice ? slot : Rules{};
+	}
+
+	static void ApplyBurn(auto& plant, int damage)
+	{
+		if (plant.mArmorHealth > 0)
+			damage -= plant.ApplyDamageToLayer(std::min(damage, plant.mArmorHealth), nullptr);
+		if (damage > 0 && !plant.mDead)
+			plant.ApplyDamageToLayer(damage, nullptr);
+		if (!plant.mDead && plant.mPlantHealth <= 0)
+			plant.Die();
+	}
+};

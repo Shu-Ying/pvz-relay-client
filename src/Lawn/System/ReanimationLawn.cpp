@@ -310,7 +310,13 @@ std::unique_ptr<MemoryImage> ReanimatorCache::MakeCachedZombieFrame(ZombieType t
 	else
 	{
 		const char* aTrackName = "anim_idle";
-		if (theZombieType == ZombieType::ZOMBIE_POGO)
+		if (theZombieType == ZOMBIE_EXPLORER)
+		{
+			// Foot-anchored rig, centered in the visible 144 x 144 thumbnail crop.
+			aPosX = 84.0f;
+			aPosY = 145.0f;
+		}
+		else if (theZombieType == ZombieType::ZOMBIE_POGO)
 		{
 			aTrackName = "anim_pogo";
 		}
@@ -424,6 +430,31 @@ void ReanimatorCache::DrawCachedZombie(Graphics* g, float thePosX, float thePosY
 
 void ReanimatorCache::DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex)
 {
+	DrawRelayAvatar(g, theFrame, theIndex, {}, 0);
+}
+
+void ReanimatorCache::DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex,
+	std::string_view theQqToken, std::uint32_t theQqRev)
+{
+	if (mApp && mApp->mClientSettings.mUseQqAvatar && !theQqToken.empty() && theQqRev > 0)
+	{
+		if (Image* aQqImg = mApp->AvatarCache().GetOrRequest(*mApp, theQqToken, theQqRev))
+		{
+			const int aSrcW = aQqImg->GetWidth();
+			const int aSrcH = aQqImg->GetHeight();
+			if (aSrcW > 0 && aSrcH > 0)
+			{
+				const float aScale = std::min(static_cast<float>(theFrame.mWidth) / aSrcW,
+					static_cast<float>(theFrame.mHeight) / aSrcH);
+				const int aDstW = std::max(1, static_cast<int>(aSrcW * aScale));
+				const int aDstH = std::max(1, static_cast<int>(aSrcH * aScale));
+				const Rect aDest(theFrame.mX + (theFrame.mWidth - aDstW) / 2,
+					theFrame.mY + (theFrame.mHeight - aDstH) / 2, aDstW, aDstH);
+				g->DrawImage(aQqImg, aDest, Rect(0, 0, aSrcW, aSrcH));
+				return;
+			}
+		}
+	}
 	auto& anImage = mAvatarImages[theIndex];
 	auto& aSource = mAvatarSources[theIndex];
 	if (!anImage)

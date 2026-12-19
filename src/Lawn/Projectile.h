@@ -29,17 +29,13 @@
 #include <utility>
 #include "../ConstEnums.h"
 #include "GameObject.h"
+#include "ReflectedProjectileStatus.h"
 #include "System/PlantCriticalHits.h"
 #include "System/RelayPerks.h"
 
 class Plant;
 class Zombie;
 class GridItem;
-
-enum class ReflectedProjectileKind : int32_t
-{
-	None, Normal, Cold, Fire, Poison, Shock
-};
 
 // Shared forward speed for straight projectiles; puff lifetime extensions
 // must divide the range bonus by this value to stay in sync with motion.
@@ -121,6 +117,7 @@ public:
 	std::array<ZombieID, 8> mHitSetOut{}, mHitSetBack{};
 	int                     mPassLimit = 3, mReturnBonus = 0, mTurnX = 800, mPassDamage = 20;
 	bool                    mReturning = false;
+	void                    UpdateExplorerTorch();
 	void                    UpdateBloomerang();
 	float                   mOriginX = 0.0f;
 	alignas(void*) int32_t  mRicochetDamage = 0;

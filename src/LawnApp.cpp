@@ -1646,13 +1646,14 @@ bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
 
 bool ClientSettings::SaveDisplayOptions()
 {
-	constexpr std::array<std::string_view, 6> aKeys = {
+	constexpr std::array<std::string_view, 7> aKeys = {
 		"showHealthBars",
 		"showElementAndTooltip",
 		"swipeCollectCoins",
 		"reduceHighWaveEffects",
 		"showCoopPartnerCursor",
-		"showInGameChat"
+		"showInGameChat",
+		"use_qq_avatar"
 	};
 	const bool aSaved = SaveClientSettingsSection("Display",
 		[&aKeys](std::string_view theKey) { return std::ranges::find(aKeys, theKey) != aKeys.end(); },
@@ -1665,6 +1666,7 @@ bool ClientSettings::SaveDisplayOptions()
 			theOut << "reduceHighWaveEffects=" << b(mReduceHighWaveEffects) << '\n';
 			theOut << "showCoopPartnerCursor=" << b(mShowCoopPartnerCursor) << '\n';
 			theOut << "showInGameChat=" << b(mShowInGameChat) << '\n';
+			theOut << "use_qq_avatar=" << b(mUseQqAvatar) << '\n';
 		});
 	PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 	return aSaved;
@@ -1686,7 +1688,7 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nuse_qq_avatar=true\nsharpen_mode=auto\nhd_textures=true\n";
 		PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 		return;
 	}
@@ -1754,6 +1756,8 @@ void ClientSettings::Load()
 				mShowCoopPartnerCursor = aTrue;
 			else if (aName == "showInGameChat")
 				mShowInGameChat = aTrue;
+			else if (aName == "use_qq_avatar")
+				mUseQqAvatar = aTrue;
 			else if (aName == "sharpenTextures")
 				// The old INI wrote true even when the player had never chosen a value.
 				aLegacySharpenMode = aTrue ? SharpenMode::Auto : SharpenMode::Off;
@@ -2691,6 +2695,7 @@ void LawnApp::LeaveRelayRoom()
 	}
 
 	mRelayLeavingRoom = true;
+	mRelayAvatarCache.ClearGpuCache();
 	mRelay->SendRoomCommand(aLocalHost ? "CLOSE" : "LEAVE");
 }
 
@@ -3871,6 +3876,8 @@ bool LawnApp::UpdateAppStep(bool* updated)
 		Shutdown();
 		return false;
 	}
+
+	mRelayAvatarCache.Poll(*this);
 	return SexyAppBase::UpdateAppStep(updated);
 }
 
@@ -3881,6 +3888,8 @@ bool LawnApp::UpdateApp()
 		Shutdown();
 		return false;
 	}
+
+	mRelayAvatarCache.Poll(*this);
 
 	//if (mLoadingThreadCompleted)
 	//{
@@ -3901,6 +3910,61 @@ void LawnApp::CloseRequestAsync()
 {
 	mExitToTop = true;
 	mCloseRequest = true;
+}
+
+bool LawnApp::ShouldSendQqAvatarForOnline() const
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (!mClientSettings.mUseQqAvatar)
+		return false;
+	if (!RelayOnline::HasCloudSaveKey())
+		return false;
+	if (mPlayerInfo && !mPlayerInfo->LoadPreferQqAvatar())
+		return false;
+	return true;
+#else
+	return false;
+#endif
+}
+
+void LawnApp::OnUseQqAvatarSettingChanged()
+{
+	if (!mClientSettings.mUseQqAvatar)
+		mRelayAvatarCache.ClearGpuCache();
+#ifdef PVZ_RELAY_ONLINE
+	if (mRelay && mRelay->IsRoom())
+	{
+		const int avatar = mPlayerInfo ? std::clamp(mPlayerInfo->LoadRelayAvatarId(), 0, 4) : 0;
+		const bool sendQq = ShouldSendQqAvatarForOnline();
+		mRelay->ChangeRoomAvatar(avatar, sendQq, sendQq ? RelayOnline::CloudSaveKey() : std::string_view{});
+	}
+#endif
+}
+
+void LawnApp::RecordSelfQqAvatar(std::string_view theToken, std::uint32_t theRev)
+{
+	if (!theToken.empty() && theRev > 0)
+	{
+		mSelfQqAvatarToken = std::string(theToken);
+		mSelfQqAvatarRev = theRev;
+	}
+}
+
+void LawnApp::EvictSelfQqAvatarCache()
+{
+	if (!mSelfQqAvatarToken.empty())
+	{
+		mRelayAvatarCache.EvictToken(mSelfQqAvatarToken);
+		mSelfQqAvatarToken.clear();
+		mSelfQqAvatarRev = 0;
+	}
+#ifdef PVZ_RELAY_ONLINE
+	if (mRelay && mRelay->IsRoom())
+	{
+		const int avatar = mPlayerInfo ? std::clamp(mPlayerInfo->LoadRelayAvatarId(), 0, 4) : 0;
+		mRelay->ChangeRoomAvatar(avatar, false, {});
+	}
+#endif
 }
 
 SeedType LawnApp::GetAwardSeedForLevel(int theLevel)
@@ -4707,7 +4771,7 @@ int LawnApp::GetNumPreloadingTasks()
 			}
 		}
 
-		for (ZombieType i = ZombieType::ZOMBIE_NORMAL; i < ZombieType::NUM_ZOMBIE_TYPES; i = static_cast<ZombieType>(static_cast<int>(i) + 1))
+		for (ZombieType i = ZombieType::ZOMBIE_NORMAL; i < ZombieType::ZOMBIE_EXPLORER; i = static_cast<ZombieType>(static_cast<int>(i) + 1))
 		{
 			if (HasFinishedAdventure() || mPlayerInfo->mLevel >= GetZombieDefinition(i).mStartingLevel)
 			{
@@ -4778,7 +4842,7 @@ void LawnApp::PreloadForUser()
 			}
 		}
 
-		for (ZombieType i = ZombieType::ZOMBIE_NORMAL; i < ZombieType::NUM_ZOMBIE_TYPES; i = static_cast<ZombieType>(static_cast<int>(i) + 1))
+		for (ZombieType i = ZombieType::ZOMBIE_NORMAL; i < ZombieType::ZOMBIE_EXPLORER; i = static_cast<ZombieType>(static_cast<int>(i) + 1))
 		{
 			if (!HasFinishedAdventure() && mPlayerInfo->mLevel < GetZombieDefinition(i).mStartingLevel)
 			{

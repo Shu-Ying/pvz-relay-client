@@ -134,6 +134,8 @@ public:
 	void RecordAppliedCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence);
 	int                 LoadRelayAvatarId() const;
 	void                SaveRelayAvatarId(int theAvatarId) const;
+	bool                LoadPreferQqAvatar() const;
+	void                SavePreferQqAvatar(bool thePreferQqAvatar) const;
 	PlantStarSave&      GetPlantStarSave();
 	CustomMinigameSave& GetCustomMinigameSave();
 	uint32_t            GetCustomMinigameRecord(GameMode theGameMode) const;

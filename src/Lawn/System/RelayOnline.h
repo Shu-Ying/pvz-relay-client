@@ -70,8 +70,40 @@ struct Health
 {
 	std::string error;
 	int latencyMs = 0, protocolVersion = 0;
-	bool requiresPassword = false, spectateEnabled = false, cloudSaveEnabled = false, profileSyncEnabled = false;
+	bool requiresPassword = false, spectateEnabled = false, cloudSaveEnabled = false, profileSyncEnabled = false, qqAvatarEnabled = false;
 };
+
+struct Announcement
+{
+	int schemaVersion = 0;
+	std::string id;
+	std::string level; // "info" or "warn"
+	bool active = false;
+	std::string text;
+	std::int64_t expiresAt = 0;
+
+	bool IsActiveAt(std::int64_t unixNow) const
+	{
+		return schemaVersion == 1 && active && !id.empty() && !text.empty() &&
+			(expiresAt == 0 || unixNow < expiresAt);
+	}
+};
+
+class AnnounceQuery
+{
+public:
+	explicit AnnounceQuery(std::string_view url = "https://pvz.diuse.work/announce.json");
+	~AnnounceQuery();
+	// Returns true when finished (success or error). On error/invalid JSON, out is cleared.
+	bool Poll(std::optional<Announcement>& out);
+
+private:
+	struct State;
+	std::unique_ptr<State> mState;
+};
+
+std::string LoadDismissedAnnounceId();
+void SaveDismissedAnnounceId(std::string_view id);
 
 class CloudAuthQuery
 {

@@ -1,4 +1,5 @@
 #include "System/ActiveGameConfig.h"
+#include "System/RelaySpectatorView.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -197,6 +198,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mState = PlantState::STATE_NOTREADY;
 	mDead = false;
 	mSquished = false;
+	mBurnAshTimer = 0;
 	mSeedType = theSeedType;
 	mImitaterType = theImitaterType;
 	mIsImitaterBoosted = theImitaterBoosted;
@@ -4594,6 +4596,12 @@ int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool t
 			return 0;
 	}
 
+	return ApplyDamageToLayer(theDamage, theAttacker);
+}
+
+// Already resolved damage on this plant only, with the usual break and death callbacks.
+int Plant::ApplyDamageToLayer(int theDamage, Zombie* theAttacker)
+{
 	if (mArmorHealth > 0)
 	{
 		const int aAbsorbed = std::min(mArmorHealth, theDamage);
@@ -5105,7 +5113,9 @@ void Plant::UpdateReanimColor()
 		aColorOverride = Color(255, 248, 205);
 	if (mBoard->IsGoldenSunflower(this) || mBoard->IsGoldenFlowerPot(this))
 		aColorOverride = Color(255, 216, 91);
-	if (mReflectedStatus.paralysisTicks > 0)
+	if (IsOnBoard() && mBoard->IsPlantBurning(this))
+		aColorOverride = Color(255, 120 + mBoard->mMainCounter % 40, 65);
+	else if (mReflectedStatus.paralysisTicks > 0)
 		aColorOverride = GetFlashingColor(mBoard->mMainCounter, 20);
 	else if (mReflectedStatus.slowTicks > 0)
 		aColorOverride = Color(152, 201, 255);
@@ -7075,7 +7085,7 @@ void Plant::RefundDestroyedPlantSun(const Zombie* theAttacker)
 	if (mSeedType == SEED_PRIMAL_SUNFLOWER)
 	{
 		if (!theAttacker || theAttacker->mMindControlled || mDead || mSquished || !IsInPlay() ||
-			mStateCountdown > 0 || mPlantedSunCost <= 0 || mApp->mGameScene != SCENE_PLAYING ||
+			mStateCountdown <= 0 || mPlantedSunCost <= 0 || mApp->mGameScene != SCENE_PLAYING ||
 			mBoard->mLevelComplete || mBoard->HasLevelAwardDropped()) return;
 		LawnApp::PlantOwnerScope owner(*mApp, mBoard->SnowPlantOwner(this));
 		LawnApp::CoopOperatorScope op(*mApp, mCoopOperator);
@@ -7823,8 +7833,22 @@ int Plant::DistanceToClosestZombie()
 	return aClosestDistance;
 }
 
+void Plant::StartBurnToAsh()
+{
+	if (mDead || IsBurningToAsh() || mPlantHealth > 0)
+		return;
+	// The lethal layer hit already credited damage and any sun refund. Freeze
+	// the pose before Die releases the reanimations and invalidates this slot.
+	mBurnAshTimer = BurnAshDuration;
+	RelaySpectatorView::FreezeBurnAsh(*this);
+	mApp->PlayExtensionAudio(ExtensionAudio::Slot::ExplorerBurn);
+	Die();
+}
+
 void Plant::Die()
 {
+	if (mDead && IsBurningToAsh())
+		return;
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (mBoard && mBoard->IsGoldenFlowerPot(this))
@@ -7860,6 +7884,8 @@ void Plant::Die()
 		}
 	}
 
+	if (IsOnBoard() && !mBoard->mPlantElements.empty())
+		mBoard->mPlantElements.erase(static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
 	mDead = true;
 	RemoveEffects();
 	if (IsOnBoard() && mSeedType == SeedType::SEED_LILYPAD)

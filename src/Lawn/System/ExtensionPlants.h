@@ -4,6 +4,8 @@
 #include "imagelib/ImageLib.h"
 
 #include <vector>
+#include <variant>
+#include <array>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -70,15 +72,41 @@ static_assert([] {
 inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER, SEED_BONKCHOY, SEED_LIGHTNING_REED };
 static_assert(std::size(WireSeeds) == std::size(Units));
 inline constexpr size_t MaxFingerprints = 64;
-static_assert(std::size(WireSeeds) <= MaxFingerprints);
+inline constexpr size_t ExplorerSlot = 6;
+inline constexpr const char* ExplorerBody = "ext_plants/explorer/ZombieExplorer.reanim";
+inline constexpr const char* ExplorerTorch = "ext_plants/explorer/ExplorerTorchProj.reanim";
+struct ExtensionSlot
+{
+	std::variant<SeedType, ZombieType> id;
+	const char* body;
+	const char* projectile;
+	const char* required;
+
+	bool Installed() const
+	{
+		return ImageLib::HasExtension(body) && (!projectile || ImageLib::HasExtension(projectile)) &&
+			ImageLib::HasExtension(required);
+	}
+};
+inline constexpr auto Slots = [] {
+	std::array<ExtensionSlot, std::size(WireSeeds) + 1> slots{};
+	for (size_t i = 0; i < std::size(WireSeeds); ++i)
+	{
+		const auto& unit = Units[Index(WireSeeds[i])];
+		slots[i] = {unit.seed, unit.body, unit.projectile, unit.icon};
+	}
+	slots[ExplorerSlot] = {ZOMBIE_EXPLORER, ExplorerBody, ExplorerTorch, "ext_plants/explorer/sounds/burn_plant.wav"};
+	return slots;
+}();
+static_assert(ExplorerSlot == std::size(WireSeeds) && Slots.size() <= MaxFingerprints);
 using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {
-	Versions versions(std::size(WireSeeds));
+	Versions versions(Slots.size());
 	for (size_t i = 0; i < versions.size(); ++i)
 	{
-		const auto& unit = Units[Index(WireSeeds[i])];
-		if (!unit.Available() || !ImageLib::HasExtension(unit.icon)) continue;
+		const auto& unit = Slots[i];
+		if (!unit.Installed()) continue;
 		const std::string body(unit.body);
 		versions[i] = ImageLib::ExtensionFingerprint(body.substr(0, body.rfind('/') + 1));
 	}
@@ -87,6 +115,12 @@ inline Versions LocalVersions()
 }
 
 inline std::optional<Versions> roomVersions;
+inline bool ExplorerAvailable()
+{
+	return (!roomVersions || (roomVersions->size() > ExplorerSlot && (*roomVersions)[ExplorerSlot])) &&
+		Slots[ExplorerSlot].Installed();
+}
+
 inline bool Available(int seed)
 {
 	const int index = Index(seed);

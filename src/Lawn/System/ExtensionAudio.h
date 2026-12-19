@@ -9,7 +9,7 @@ namespace ExtensionAudio
 {
 // Wire codes are stable across installations, even with no local expansion.
 // Allocate contiguous variants per action, below the co-op loop mask (248).
-enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, BonkPunch, BonkUppercut, BonkFlurry, ReedShot, ReedThunder, Count };
+enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, BonkPunch, BonkUppercut, BonkFlurry, ReedShot, ReedThunder, ExplorerBurn, Count };
 struct Action
 {
 	uint8_t firstCode;
@@ -33,6 +33,7 @@ inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
 	{176, 1, "ext_plants/bonkchoy/sounds/ult_hit", 75, 3, 0.41, FOLEY_THUMP, 1.05, 0.10},
 	{177, 3, "ext_plants/lightningreed/sounds/shoot_", 90, 3, 1.0, FOLEY_THUMP, 1.01, 0.07},
 	{180, 3, "ext_plants/lightningreed/sounds/shoot_", 90, 3, 1.15, FOLEY_THUMP, 0.75},
+	{183, 1, "ext_plants/explorer/sounds/burn_plant", 90, 3, 0.65, FOLEY_FIREPEA},
 }};
 static_assert([] {
 	unsigned next = 160;

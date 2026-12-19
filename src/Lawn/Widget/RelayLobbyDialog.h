@@ -7,6 +7,7 @@
 #include <array>
 #ifdef PVZ_RELAY_ONLINE
 #include "../System/RelayOnline.h"
+#include "graphics/SysFont.h"
 #endif
 
 int RelayPlayerAvatarIndex(LawnApp& theApp);
@@ -37,6 +38,7 @@ public:
 	void JoinInvitation(const RelayOnline::Server& theServer, const std::string& theRoom);
 	bool IsOnlineCloudSaveEnabled() const { return mOnlineCloudSaveEnabled; }
 	bool IsOnlineProfileSyncEnabled() const { return mOnlineProfileSyncEnabled; }
+	bool IsOnlineQqAvatarEnabled() const { return mOnlineQqAvatarEnabled; }
 #endif
 
 private:
@@ -51,6 +53,7 @@ private:
 	void DrawPlayerCard(Graphics* g, const Rect& theCard, const std::string& theHeading);
 	Rect AvatarConfirmRect();
 	Rect AvatarCancelRect();
+	Rect AvatarQqCardRect();
 	Rect LobbyPlayerCardRect();
 	Rect LobbyPublicTabRect();
 	Rect LobbyLanTabRect();
@@ -149,6 +152,25 @@ private:
 	std::string mCloudAuthError;
 	bool mOnlineCloudSaveEnabled = false;
 	bool mOnlineProfileSyncEnabled = false;
+	bool mOnlineQqAvatarEnabled = false;
+	struct TopBannerLayout
+	{
+		Rect bar;
+		Rect closeBtn;
+		int pillY = 0;
+		bool hasBanner = false;
+		bool isMaintenance = false;
+		bool isWarn = false;
+		bool dismissible = false;
+		std::string text;
+	};
+	TopBannerLayout ComputeTopBannerLayout();
+	void MaybeFetchAnnouncement(std::uint64_t theTime, bool theEnterDebounce);
+	std::unique_ptr<RelayOnline::AnnounceQuery> mAnnounceQuery;
+	std::optional<RelayOnline::Announcement> mAnnouncement;
+	std::string mDismissedAnnounceId;
+	std::uint64_t mLastAnnounceFetchMs = 0;
+	mutable std::unique_ptr<Sexy::SysFont> mAnnounceFont;
 	uint64_t mCopySaveCodeFeedbackUntil = 0;
 	RelayClient::ServerStatus mServerStatus;
 	std::unique_ptr<RelayOnline::Query> mStatusStream;
@@ -174,6 +196,7 @@ private:
 	std::array<std::unique_ptr<LawnStoneButton>, AvatarPresetCount> mAvatarChoices;
 	int mSelectedAvatar = 0;
 	int mFocusedAvatar = 0;
+	bool mFocusedPreferQq = true;
 	int mAvatarPage = 0;
 	int mAvatarCategory = 0; // 0=All, 1=Plants, 2=Zombies
 	bool mRoomOpen = false;

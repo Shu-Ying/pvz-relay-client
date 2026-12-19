@@ -82,6 +82,8 @@ public:
 	void                    DrawCachedMower(Graphics* g, float thePosX, float thePosY, LawnMowerType theMowerType);
 	void                    DrawCachedZombie(Graphics* g, float thePosX, float thePosY, ZombieType theZombieType);
 	void                    DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex);
+	void                    DrawRelayAvatar(Graphics* g, const Rect& theFrame, int theIndex,
+	                            std::string_view theQqToken, std::uint32_t theQqRev);
 	std::unique_ptr<MemoryImage> MakeBlankMemoryImage(int theWidth, int theHeight);
 	std::unique_ptr<MemoryImage> MakeCachedPlantFrame(SeedType theSeedType, DrawVariation theDrawVariation);
 	std::unique_ptr<MemoryImage> MakeCachedMowerFrame(LawnMowerType theMowerType);

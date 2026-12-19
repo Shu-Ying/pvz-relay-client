@@ -22,6 +22,7 @@
 #ifndef __BOARD_H__
 #define __BOARD_H__
 
+#include "System/PlantElements.h"
 #include "System/EnemyHex.h"
 #include "System/RelayCoopFrameMath.h"
 #include "System/RelayClient.h"
@@ -307,6 +308,8 @@ public:
 		uint32_t mStartTick;
 	};
 	std::vector<PlantingStars>       mPlantingStars;
+	// Detached render layers only. Never enter the gameplay DataArray or saved board region.
+	std::vector<std::shared_ptr<Plant>> mBurnAshLayers;
 	struct SoulBlastVisual { float x, y; uint32_t tick; };
 	std::vector<SoulBlastVisual>     mSoulBlastVisuals;
 	static constexpr uint32_t SoulBlastVisualTicks = 40;
@@ -595,7 +598,9 @@ public:
 	bool                    HasSnowSkating() const;
 	bool                    HasFrozenPool() const;
 	bool                    IsSnowPlantFrozen(Plant* thePlant);
-	const ZombieElementComponent* PlantElementStatus(Plant* thePlant);
+	bool                    IsPlantBurning(Plant* plant);
+	void                    AdvancePlantElements();
+	void                    ResolvePlantFireHit(Plant* plant, int damage, int fireGaugeBp, bool forceIgniteBypassCooldown = false);
 	Point                   PlantHealthBarPosition(Plant* thePlant);
 	float                   SnowSlideOffset(Plant* thePlant);
 	float                   SnowSlideOffset(Zombie* theZombie);
@@ -625,7 +630,7 @@ public:
 	int mSnowCountdown = 7000;
 	uint32_t mSnowSequence = 0;
 	bool mSnowCycleEnded = true;
-	std::unordered_map<PlantID, ZombieElementComponent> mSnowPlantElements;
+	std::unordered_map<PlantID, PlantElements> mPlantElements;
 	std::unordered_map<PlantID, int> mSnowSlidingPlants;
 	std::unordered_map<ZombieID, float> mSnowSlidingZombies;
 	bool                    HasFullPool() const;
@@ -1008,6 +1013,9 @@ public:
 	bool							BungeeIsTargetingCell(int theGridX, int theGridY);
 	int					PlantingPixelToGridX(int theX, int theY, SeedType theSeedType);
 	int					PlantingPixelToGridY(int theX, int theY, SeedType theSeedType);
+	Plant*                  ExplorerTarget(int col, int row);
+	bool                    LaunchExplorerTorch(Zombie* zombie, int col);
+	bool                    HandleUmbrellaTorchIntercept(Plant* umbrella);
 	Plant*							FindUmbrellaPlant(int theGridX, int theGridY);
 	void							SetTutorialState(TutorialState theTutorialState);
 	void							DoFwoosh(int theRow);

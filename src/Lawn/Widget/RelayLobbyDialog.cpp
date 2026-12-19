@@ -22,6 +22,7 @@
 #include "widget/WidgetManager.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <ctime>
 #include <format>
 
 namespace
@@ -172,6 +173,8 @@ std::string FormatSeatCoreHexes(LawnApp& app, const std::vector<RelayCloudSave::
 
 std::string ExtensionSlotDisplayName(LawnApp& app, int slot)
 {
+	if (slot == static_cast<int>(ExtensionPlants::ExplorerSlot))
+		return app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie");
 	if (slot >= 0 && static_cast<size_t>(slot) < std::size(ExtensionPlants::WireSeeds))
 	{
 		const SeedType seed = ExtensionPlants::WireSeeds[slot];
@@ -289,6 +292,9 @@ void RelayLobbyDialog::AddedToManager(WidgetManager* theManager)
 	for (auto* aButton : {mServerButton.get(), mInviteButton.get(), mCopyInviteButton.get(), mBrowseModeButton.get(), mCloudResumeButton.get()})
 		if (aButton)
 			AddWidget(aButton);
+	mDismissedAnnounceId = RelayOnline::LoadDismissedAnnounceId();
+	if (mBrowseOnline && !mApp->mRelay)
+		MaybeFetchAnnouncement(SDL_GetTicks(), true);
 #endif
 }
 
@@ -317,6 +323,7 @@ void RelayLobbyDialog::RemovedFromManager(WidgetManager* theManager)
 	if (mDirectButton)
 		RemoveWidget(mDirectButton.get());
 	RemoveWidget(mRoomButton.get());
+	mApp->AvatarCache().ClearGpuCache();
 	LawnDialog::RemovedFromManager(theManager);
 }
 
@@ -399,7 +406,7 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	const int aGridLeft = GetLeft() + GridPadX;
 	const int aGridW = GetWidth() - GridPadX * 2;
 	const int aChoiceWidth = (aGridW - (AvatarGridCols - 1) * ChoiceGap) / AvatarGridCols;
-	const int aChoiceTop = GetTop() + 34;
+	const int aChoiceTop = GetTop() + 110;
 	for (int i = 0; i < AvatarPresetCount; ++i)
 	{
 		const int slot = i % AvatarsPerPage;
@@ -407,6 +414,12 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		const int row = slot / AvatarGridCols;
 		mAvatarChoices[i]->Resize(aGridLeft + col * (aChoiceWidth + ChoiceGap), aChoiceTop + row * 82, aChoiceWidth, 76);
 	}
+}
+
+Rect RelayLobbyDialog::AvatarQqCardRect()
+{
+	constexpr int GridPadX = 24;
+	return Rect(GetLeft() + GridPadX, GetTop() + 34, GetWidth() - GridPadX * 2, 68);
 }
 
 Rect RelayLobbyDialog::LobbyPlayerCardRect()
@@ -489,6 +502,153 @@ Rect RelayLobbyDialog::AvatarCancelRect()
 	return Rect(aRight - 80, aY, 80, 30);
 }
 
+#ifdef PVZ_RELAY_ONLINE
+namespace
+{
+std::unique_ptr<Sexy::SysFont> LoadAnnounceSysFont(LawnApp* app)
+{
+	constexpr const char* kFontPaths[] = {
+		"data/zh-CN-font.ttf",
+		"zh-CN-font.ttf",
+		"local/zh-CN-font.ttf",
+		"../../../local/zh-CN-font.ttf",
+		"data/chat.ttf",
+	};
+	for (const char* path : kFontPaths)
+	{
+		if (auto font = Sexy::SysFont::Load(app, path, 13, false, false, false, false))
+			return font;
+	}
+	return nullptr;
+}
+
+std::string SanitizeAnnounceText(Sexy::_Font* font, std::string_view text)
+{
+	if (!font)
+		return std::string(text);
+	std::string out;
+	out.reserve(text.size());
+	size_t offset = 0;
+	while (offset < text.size())
+	{
+		const size_t charStart = offset;
+		char32_t ch = 0;
+		if (!Sexy::UTF8DecodeNext(text, offset, ch))
+			break;
+		if (ch == U'\r' || ch == U'\n')
+		{
+			out.push_back(' ');
+		}
+		else if (ch == U' ' || ch == U'\t' || font->CharWidth(ch) > 0)
+		{
+			out.append(text.substr(charStart, offset - charStart));
+		}
+		else
+		{
+			out.push_back('?');
+		}
+	}
+	return out;
+}
+
+std::vector<std::string> WrapAnnounceLines(Sexy::_Font* font, std::string_view text, int maxWidth, int maxLines = 2)
+{
+	std::vector<std::string> lines;
+	if (!font || text.empty() || maxWidth <= 16 || maxLines <= 0)
+		return lines;
+	const std::string clean = SanitizeAnnounceText(font, text);
+	std::string current;
+	size_t offset = 0;
+	while (offset < clean.size())
+	{
+		const size_t charStart = offset;
+		char32_t ch = 0;
+		if (!Sexy::UTF8DecodeNext(clean, offset, ch))
+			break;
+		std::string_view glyph = std::string_view(clean).substr(charStart, offset - charStart);
+		std::string candidate = current;
+		candidate.append(glyph);
+		if (!current.empty() && font->StringWidth(candidate) > maxWidth)
+		{
+			lines.push_back(std::move(current));
+			current.clear();
+			if (static_cast<int>(lines.size()) >= maxLines)
+				break;
+			if (ch != U' ')
+				current.append(glyph);
+		}
+		else
+		{
+			current = std::move(candidate);
+		}
+	}
+	if (!current.empty() && static_cast<int>(lines.size()) < maxLines)
+		lines.push_back(std::move(current));
+	return lines;
+}
+}
+
+RelayLobbyDialog::TopBannerLayout RelayLobbyDialog::ComputeTopBannerLayout()
+{
+	TopBannerLayout out;
+	const auto* activeRoom = WaitingRoom();
+	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
+	const bool isOnlineContext = mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty()));
+	out.pillY = GetTop() - 24;
+	if (!isOnlineContext)
+		return out;
+
+	const auto maintenance = status.Notice(*mApp, SDL_GetTicks());
+	if (!maintenance.empty())
+	{
+		out.hasBanner = true;
+		out.isMaintenance = true;
+		out.dismissible = false;
+		out.text = maintenance;
+		out.pillY = GetTop() - 36;
+		out.bar = Rect(GetLeft() + 10, out.pillY + 21, GetWidth() - 20, 17);
+		return out;
+	}
+
+	if (!mBrowseOnline || mApp->mRelay || !mAnnouncement)
+		return out;
+	const auto unixNow = static_cast<std::int64_t>(std::time(nullptr));
+	if (!mAnnouncement->IsActiveAt(unixNow))
+		return out;
+	const bool isWarn = mAnnouncement->level == "warn";
+	if (!isWarn && mAnnouncement->id == mDismissedAnnounceId)
+		return out;
+
+	if (!mAnnounceFont)
+		mAnnounceFont = LoadAnnounceSysFont(mApp);
+	const int barW = GetWidth() - 20;
+	const int textW = std::max(40, barW - (isWarn ? 16 : 34));
+	const auto lines = WrapAnnounceLines(mAnnounceFont.get(), mAnnouncement->text, textW, 2);
+	const int barH = lines.size() >= 2 ? 32 : 19;
+	out.hasBanner = true;
+	out.isWarn = isWarn;
+	out.dismissible = !isWarn;
+	out.text = mAnnouncement->text;
+	out.pillY = GetTop() - (barH + 22);
+	out.bar = Rect(GetLeft() + 10, out.pillY + 21, barW, barH);
+	if (out.dismissible)
+		out.closeBtn = Rect(out.bar.mX + out.bar.mWidth - 18, out.bar.mY + (out.bar.mHeight - 14) / 2, 14, 14);
+	return out;
+}
+
+void RelayLobbyDialog::MaybeFetchAnnouncement(std::uint64_t theTime, bool theEnterDebounce)
+{
+	if (!mBrowseOnline || mApp->mRelay || mAnnounceQuery)
+		return;
+	if (theEnterDebounce && mLastAnnounceFetchMs != 0 && theTime - mLastAnnounceFetchMs < 30000)
+		return;
+	if (!theEnterDebounce && mLastAnnounceFetchMs != 0 && theTime - mLastAnnounceFetchMs < 180000)
+		return;
+	mLastAnnounceFetchMs = theTime;
+	mAnnounceQuery = std::make_unique<RelayOnline::AnnounceQuery>("https://pvz.diuse.work/announce.json");
+}
+#endif
+
 void RelayLobbyDialog::Draw(Graphics* g)
 {
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
@@ -509,6 +669,7 @@ void RelayLobbyDialog::Draw(Graphics* g)
 #ifdef PVZ_RELAY_ONLINE
 	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
 	const bool showOnlinePill = status.online >= 0 && (mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty())));
+	const TopBannerLayout banner = ComputeTopBannerLayout();
 	if (showOnlinePill)
 	{
 		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
@@ -517,20 +678,66 @@ void RelayLobbyDialog::Draw(Graphics* g)
 		const std::string pillText = srvName.empty() ? stats
 			: std::vformat(mApp->GetString("RELAY_ONLINE_STATUS_PILL", "Server: {} · {}"),
 				std::make_format_args(srvName, stats));
-		const auto notice = status.Notice(*mApp, SDL_GetTicks());
-		const int capY = GetTop() - (notice.empty() ? 24 : 36);
+		const int capY = banner.pillY;
 		const int textW = RelaySlateUi::BodyFont()->StringWidth(pillText);
 		const int capW = std::min(GetWidth() - 24, textW + 34);
 		const int capX = (mWidth - capW) / 2;
 		RelaySlateUi::DrawStatusPill(g, {capX, capY, capW, 20}, pillText, true);
-		if (!notice.empty())
+	}
+	if (banner.hasBanner)
+	{
+		if (banner.isMaintenance)
 		{
-			BattleHud::DrawBeveledRect(g, GetLeft() + 10, capY + 21, GetWidth() - 20, 17, 1, Color(108, 39, 22, 235));
-			RelaySlateUi::DrawTextClipped(g, notice, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
-				{GetLeft() + 14, capY + 21, GetWidth() - 28, 17}, DS_ALIGN_CENTER);
+			BattleHud::DrawBeveledRect(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 1, Color(108, 39, 22, 235));
+			RelaySlateUi::DrawTextClipped(g, banner.text, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+				{banner.bar.mX + 4, banner.bar.mY, banner.bar.mWidth - 8, banner.bar.mHeight}, DS_ALIGN_CENTER);
+		}
+		else
+		{
+			const Color bg = banner.isWarn ? Color(122, 46, 22, 238) : Color(34, 58, 92, 235);
+			const Color border = banner.isWarn ? Color(235, 168, 76, 220) : Color(124, 176, 236, 200);
+			BattleHud::DrawBeveledRect(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 2, bg);
+			BattleHud::DrawBeveledOutline(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 2, border);
+			if (!mAnnounceFont)
+				mAnnounceFont = LoadAnnounceSysFont(mApp);
+			const int rightPad = banner.dismissible ? 24 : 8;
+			const Rect textRect(banner.bar.mX + 8, banner.bar.mY + 1, std::max(20, banner.bar.mWidth - 8 - rightPad), banner.bar.mHeight - 2);
+			if (mAnnounceFont)
+			{
+				const auto lines = WrapAnnounceLines(mAnnounceFont.get(), banner.text, textRect.mWidth, 2);
+				g->PushState();
+				g->ClipRect(textRect.mX, textRect.mY, textRect.mWidth, textRect.mHeight);
+				const int lineH = 14;
+				const int totalH = static_cast<int>(lines.size()) * lineH;
+				int baseY = textRect.mY + (textRect.mHeight - totalH) / 2 + 11;
+				for (const auto& line : lines)
+				{
+					const int lw = mAnnounceFont->StringWidth(line);
+					const int lx = textRect.mX + std::max(0, (textRect.mWidth - lw) / 2);
+					mAnnounceFont->DrawString(g, lx + 1, baseY + 1, line, Color(0, 0, 0, 180), g->mClipRect);
+					mAnnounceFont->DrawString(g, lx, baseY, line, Color(252, 246, 232), g->mClipRect);
+					baseY += lineH;
+				}
+				g->PopState();
+			}
+			if (banner.dismissible)
+			{
+				const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
+				const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+				const bool hovered = banner.closeBtn.Contains(mx, my);
+				g->SetColor(hovered ? Color(255, 255, 255, 255) : Color(210, 224, 240, 220));
+				const int x0 = banner.closeBtn.mX + 3;
+				const int y0 = banner.closeBtn.mY + 3;
+				const int x1 = banner.closeBtn.mX + banner.closeBtn.mWidth - 4;
+				const int y1 = banner.closeBtn.mY + banner.closeBtn.mHeight - 4;
+				g->DrawLineAA(x0, y0, x1, y1);
+				g->DrawLineAA(x0 + 1, y0, x1 + 1, y1);
+				g->DrawLineAA(x1, y0, x0, y1);
+				g->DrawLineAA(x1 + 1, y0, x0 + 1, y1);
+			}
 		}
 	}
-	else if (activeRoom && !activeRoom->crossNetwork && activeRoom->serverAddress.empty())
+	if (!showOnlinePill && activeRoom && !activeRoom->crossNetwork && activeRoom->serverAddress.empty())
 	{
 		const std::string pillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
 			std::make_format_args(activeRoom->port));
@@ -694,8 +901,22 @@ void RelayLobbyDialog::Update()
 			MarkDirty();
 		}
 	}
+	if (mAnnounceQuery)
+	{
+		std::optional<RelayOnline::Announcement> fetched;
+		if (mAnnounceQuery->Poll(fetched))
+		{
+			mAnnounceQuery.reset();
+			if (fetched)
+			{
+				mAnnouncement = std::move(fetched);
+				MarkDirty();
+			}
+		}
+	}
 	if (mBrowseOnline && !mApp->mRelay)
 	{
+		MaybeFetchAnnouncement(aTime, false);
 		UpdateOnlineDiscovery(aTime);
 		if (!mStatusStream && mOnlineProtocol > 0 && !IsOnlineProtocolIncompatible() && aTime >= mStatusRetry)
 			mStatusStream = std::make_unique<RelayOnline::Query>(mOnlineServer, RelayOnline::Query::Operation::Status);
@@ -913,6 +1134,9 @@ void RelayLobbyDialog::UpdateOnlineDiscovery(std::uint64_t theTime)
 		const bool wasProfileSyncEnabled = mOnlineProfileSyncEnabled;
 		mOnlineCloudSaveEnabled = health.error.empty() && health.cloudSaveEnabled;
 		mOnlineProfileSyncEnabled = health.error.empty() && health.profileSyncEnabled;
+		mOnlineQqAvatarEnabled = health.error.empty() && health.qqAvatarEnabled;
+		if (mOnlineQqAvatarEnabled)
+			mApp->AvatarCache().SetServer(mOnlineServer.address, mOnlineServer.allowInsecure);
 		if (mOnlineCloudSaveEnabled && !wasCloudEnabled && RelayOnline::HasCloudSaveKey())
 			RefreshCloudSaveStatus();
 		if (mOnlineProfileSyncEnabled && !wasProfileSyncEnabled && RelayOnline::HasCloudSaveKey())
@@ -1028,7 +1252,19 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 	mOnlineProtocol = 0;
 	mOnlineHealthError.clear();
 	mOfficialHealthy = false;
+	mOnlineQqAvatarEnabled = false;
 	mNextOnlineHealthCheck = 0;
+	if (!theOnline)
+	{
+		mAnnounceQuery.reset();
+		mApp->AvatarCache().ClearServer();
+	}
+	else
+	{
+		if (mDismissedAnnounceId.empty())
+			mDismissedAnnounceId = RelayOnline::LoadDismissedAnnounceId();
+		MaybeFetchAnnouncement(SDL_GetTicks(), true);
+	}
 	if (mBrowseOnline && !mOnlineServer.address.empty())
 		RelayOnline::EnsureLocalPermission(mOnlineServer, true);
 	mLastDiscovery = 0;
@@ -1125,7 +1361,18 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 	const Rect aThumb(aPlayerCard.mX + 5, aPlayerCard.mY + 5, 34, 34);
 	BattleHud::DrawBeveledRect(g, aThumb.mX, aThumb.mY, aThumb.mWidth, aThumb.mHeight, 1, Color(18, 24, 36, 235));
 	BattleHud::DrawBeveledOutline(g, aThumb.mX, aThumb.mY, aThumb.mWidth, aThumb.mHeight, 1, RelaySlateUi::Colors::StatusPillBorder);
-	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aThumb.mX + 2, aThumb.mY + 2, aThumb.mWidth - 4, aThumb.mHeight - 4), mSelectedAvatar);
+	{
+		const bool showSelfQq =
+#ifdef PVZ_RELAY_ONLINE
+			mBrowseOnline && mApp->ShouldSendQqAvatarForOnline() && !mApp->SelfQqAvatarToken().empty();
+#else
+			false;
+#endif
+		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aThumb.mX + 2, aThumb.mY + 2, aThumb.mWidth - 4, aThumb.mHeight - 4),
+			mSelectedAvatar,
+			showSelfQq ? std::string_view(mApp->SelfQqAvatarToken()) : std::string_view{},
+			showSelfQq ? mApp->SelfQqAvatarRev() : 0);
+	}
 
 	const Rect aChangePill(aPlayerCard.mX + aPlayerCard.mWidth - 68, aPlayerCard.mY + 11, 62, 22);
 	RelaySlateUi::DrawSlateButton(g, {aChangePill.mX, aChangePill.mY, aChangePill.mWidth, aChangePill.mHeight},
@@ -1705,7 +1952,8 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 				RelaySlateUi::DrawClosedBeveledBox(g, {contentX, avY, avSize, avSize}, 1,
 					Color(18, 24, 36, 235), RelaySlateUi::Colors::StatusPillBorder, 1, false);
 				if (observer.avatar >= 0)
-					mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(contentX + 2, avY + 2, avSize - 4, avSize - 4), observer.avatar);
+					mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(contentX + 2, avY + 2, avSize - 4, avSize - 4),
+				observer.avatar, observer.avatarToken, observer.avatarRev);
 				contentX += avSize + 6;
 				std::string obsLabel = PlayerName(*mApp, observer);
 				if (isSelfObs)
@@ -1746,7 +1994,7 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			details += std::format("{}: {}", pName, plants);
 		}
 		RelaySlateUi::DrawTextClipped(g,
-			mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extra plants (Start blocked):"),
+			mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extensions (Start blocked):"),
 			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
 			{mb.x + 8, mb.y + 2, mb.w - 16, 16}, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawTextClipped(g, details, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
@@ -1882,7 +2130,8 @@ void RelayLobbyDialog::DrawMemberProfile(Graphics* g, const Rect& thePanel, cons
 		FONT_DWARVENTODCRAFT18, Gold, DS_ALIGN_CENTER);
 	const Rect aPortrait(aCenter - 61, thePanel.mY + 53, 122, 122);
 	DrawRoomPanel(g, aPortrait, Color(52, 60, 34));
-	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPortrait.mX + 10, aPortrait.mY + 10, 102, 102), theMember.avatar);
+	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPortrait.mX + 10, aPortrait.mY + 10, 102, 102),
+		theMember.avatar, theMember.avatarToken, theMember.avatarRev);
 
 	const auto aName = PlayerName(*mApp, theMember);
 	const int aLeft = thePanel.mX + 16;
@@ -1983,12 +2232,12 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 	const int anAvatarWidth = 34;
 	const bool paired = aMember->coopPartner.has_value();
 	const Rect aPortrait(aTile.x + 9, aTile.y + 6, anAvatarWidth, anAvatarWidth);
-	const auto drawAvatar = [&](const Rect& rect, int avatar, std::string_view role, bool online) {
+	const auto drawAvatar = [&](const Rect& rect, int avatar, std::string_view qqToken, uint32_t qqRev, std::string_view role, bool online) {
 		RelaySlateUi::DrawClosedBeveledBox(g, {rect.mX, rect.mY, rect.mWidth, rect.mHeight}, 1,
 			Color(20, 26, 38, 245), RelaySlateUi::Colors::CardBorder, 1, false);
 		const int imgH = role.empty() ? (rect.mHeight - 4) : (rect.mHeight - 13);
 		if (avatar >= 0)
-			mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(rect.mX + 2, rect.mY + 2, rect.mWidth - 4, std::max(12, imgH)), avatar);
+			mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(rect.mX + 2, rect.mY + 2, rect.mWidth - 4, std::max(12, imgH)), avatar, qqToken, qqRev);
 		if (!role.empty())
 		{
 			g->SetColor(Color(12, 16, 24, 215));
@@ -1998,11 +2247,12 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 				{rect.mX + 1, rect.mY + rect.mHeight - 13, rect.mWidth - 2, 12}, DS_ALIGN_CENTER);
 		}
 	};
-	drawAvatar(aPortrait, aMember->avatar,
+	drawAvatar(aPortrait, aMember->avatar, aMember->avatarToken, aMember->avatarRev,
 		paired ? mApp->GetString("RELAY_ROOM_COOP_P1", "1P") : "", aMember->online);
 	if (paired)
 		drawAvatar(Rect(aPortrait.mX + anAvatarWidth + 4, aPortrait.mY, anAvatarWidth, aPortrait.mHeight),
-			aMember->coopPartner->avatar, mApp->GetString("RELAY_ROOM_COOP_P2", "2P"), aMember->coopPartner->online);
+			aMember->coopPartner->avatar, aMember->coopPartner->avatarToken, aMember->coopPartner->avatarRev,
+			mApp->GetString("RELAY_ROOM_COOP_P2", "2P"), aMember->coopPartner->online);
 
 	const int aLeft = aPortrait.mX + (paired ? 2 * anAvatarWidth + 4 : anAvatarWidth) + 8;
 	const int aRight = aTile.Right() - 8;
@@ -2592,10 +2842,59 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 			thePanel.mX + thePanel.mWidth - 16, thePanel.mY + 22, FONT_BRIANNETOD12, Gold, DS_ALIGN_RIGHT);
 	}
 
-	// Recessed dark container for 5-col x 2-row avatar grid.
+	// Recessed dark container for QQ Avatar card + 5-col preset grid.
 	const Rect aGridBox(thePanel.mX + 10, thePanel.mY + 28, thePanel.mWidth - 20, 174);
 	BattleHud::DrawBeveledRect(g, aGridBox.mX, aGridBox.mY, aGridBox.mWidth, aGridBox.mHeight, 2, Color(24, 18, 14, 190));
 	BattleHud::DrawBeveledOutline(g, aGridBox.mX, aGridBox.mY, aGridBox.mWidth, aGridBox.mHeight, 2, Color(165, 140, 115, 95));
+
+	// Top QQ Avatar card
+	const Rect aQqCard = AvatarQqCardRect();
+	const bool aSettingOn = mApp->mClientSettings.mUseQqAvatar;
+#ifdef PVZ_RELAY_ONLINE
+	const bool aHasKey = RelayOnline::HasCloudSaveKey();
+	const auto* aWaitingRoom = WaitingRoom();
+	const bool aNodeOn = mOnlineQqAvatarEnabled ||
+		(aWaitingRoom && (aWaitingRoom->crossNetwork || !aWaitingRoom->serverAddress.empty()));
+#else
+	const bool aHasKey = false;
+	const bool aNodeOn = false;
+#endif
+	const bool aQqSelectable = aSettingOn && aHasKey && aNodeOn;
+	const bool aQqPicked = aQqSelectable && mFocusedPreferQq;
+	const bool aQqHovered = aQqSelectable && aQqCard.Contains(aMouseX, aMouseY);
+	const Color aQqBg = !aQqSelectable ? Color(28, 26, 26, 175)
+		: aQqPicked ? Color(76, 62, 32, 235)
+		: aQqHovered ? Color(54, 42, 30, 225) : Color(34, 26, 20, 210);
+	const Color aQqBorder = aQqPicked ? BattleHud::COLOR_BOSS_TICK
+		: aQqHovered ? Color(210, 185, 140, 180)
+		: aQqSelectable ? Color(120, 100, 82, 115) : Color(88, 84, 82, 95);
+	BattleHud::DrawBeveledRect(g, aQqCard.mX, aQqCard.mY, aQqCard.mWidth, aQqCard.mHeight, 2, aQqBg);
+	BattleHud::DrawBeveledOutline(g, aQqCard.mX, aQqCard.mY, aQqCard.mWidth, aQqCard.mHeight, 2, aQqBorder);
+	const Rect aQqThumb(aQqCard.mX + 8, aQqCard.mY + 10, 48, 48);
+	BattleHud::DrawBeveledRect(g, aQqThumb.mX, aQqThumb.mY, aQqThumb.mWidth, aQqThumb.mHeight, 1, Color(18, 22, 30, 230));
+	BattleHud::DrawBeveledOutline(g, aQqThumb.mX, aQqThumb.mY, aQqThumb.mWidth, aQqThumb.mHeight, 1, aQqBorder);
+	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aQqThumb.mX + 2, aQqThumb.mY + 2, aQqThumb.mWidth - 4, aQqThumb.mHeight - 4),
+		std::clamp(mFocusedAvatar, 0, AvatarPresetCount - 1),
+		aQqSelectable ? std::string_view(mApp->SelfQqAvatarToken()) : std::string_view{},
+		aQqSelectable ? mApp->SelfQqAvatarRev() : 0);
+	const int aQqTextX = aQqThumb.mX + aQqThumb.mWidth + 10;
+	const int aQqTextW = std::max(40, aQqCard.mX + aQqCard.mWidth - aQqTextX - 10);
+	const std::string aQqTitle = mApp->GetString("RELAY_AVATAR_QQ_TITLE", "QQ Avatar");
+	std::string aQqHint;
+	if (!aSettingOn)
+		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_DISABLED_SETTING", "QQ Avatar is disabled in Settings");
+	else if (!aHasKey)
+		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_NEED_KEY", "Bind a cloud save key to enable");
+	else if (!aNodeOn)
+		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_NODE_UNAVAILABLE", "Available in online rooms when enabled on the node");
+	else
+		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_HINT", "Shown in online rooms only; switch back or disable in Settings anytime");
+	DrawClippedLine(g, aQqTitle, FONT_DWARVENTODCRAFT15,
+		!aQqSelectable ? Color(148, 146, 142) : (aQqPicked ? BattleHud::COLOR_BOSS_TICK : Parchment),
+		aQqTextX, aQqCard.mY + 26, aQqTextW);
+	DrawClippedLine(g, aQqHint, FONT_BRIANNETOD12,
+		!aQqSelectable ? Color(140, 138, 134) : Gold,
+		aQqTextX, aQqCard.mY + 48, aQqTextW);
 
 	const int aStart = mAvatarPage * AvatarsPerPage;
 	const int aEnd = std::min(aStart + AvatarsPerPage, AvatarPresetCount);
@@ -2603,7 +2902,7 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 	{
 		const auto& aChoice = *mAvatarChoices[i];
 		const Rect aTile(aChoice.mX, aChoice.mY, aChoice.mWidth, aChoice.mHeight);
-		const bool isPicked = i == mFocusedAvatar;
+		const bool isPicked = !aQqPicked && (i == mFocusedAvatar);
 		const Color aBg = isPicked ? Color(76, 62, 32, 235)
 			: aChoice.mIsOver ? Color(54, 42, 30, 225) : Color(34, 26, 20, 210);
 		BattleHud::DrawBeveledRect(g, aTile.mX, aTile.mY, aTile.mWidth, aTile.mHeight, 2, aBg);
@@ -2627,10 +2926,12 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 	BattleHud::DrawBeveledRect(g, aPreview.mX, aPreview.mY, aPreview.mWidth, aPreview.mHeight, 2, Color(32, 24, 18, 215));
 	BattleHud::DrawBeveledOutline(g, aPreview.mX, aPreview.mY, aPreview.mWidth, aPreview.mHeight, 2, Color(165, 140, 115, 100));
 	const int aPreviewIdx = std::clamp(mFocusedAvatar, 0, AvatarPresetCount - 1);
-	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPreview.mX + 5, aPreview.mY + 4, 34, 34), aPreviewIdx);
+	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPreview.mX + 5, aPreview.mY + 4, 34, 34), aPreviewIdx,
+		aQqPicked ? std::string_view(mApp->SelfQqAvatarToken()) : std::string_view{},
+		aQqPicked ? mApp->SelfQqAvatarRev() : 0);
 	const int aTextX = aPreview.mX + 46;
 	const int aTextW = std::max(24, aPreview.mX + aPreview.mWidth - aTextX - 6);
-	DrawClippedLine(g, mAvatarChoices[aPreviewIdx]->mLabel, FONT_DWARVENTODCRAFT15, Parchment, aTextX, aPreview.mY + 18, aTextW);
+	DrawClippedLine(g, aQqPicked ? aQqTitle : mAvatarChoices[aPreviewIdx]->mLabel, FONT_DWARVENTODCRAFT15, Parchment, aTextX, aPreview.mY + 18, aTextW);
 	if (mApp->mPlayerInfo)
 		DrawClippedLine(g, mApp->mPlayerInfo->mName, FONT_BRIANNETOD12, Moss, aTextX, aPreview.mY + 35, aTextW);
 
@@ -2662,8 +2963,38 @@ void RelayLobbyDialog::DrawPlayerCard(Graphics* g, const Rect& theCard, const st
 
 void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 {
+#ifdef PVZ_RELAY_ONLINE
+	{
+		const TopBannerLayout banner = ComputeTopBannerLayout();
+		if (banner.hasBanner && banner.dismissible && banner.closeBtn.Contains(x, y))
+		{
+			if (mAnnouncement)
+			{
+				mDismissedAnnounceId = mAnnouncement->id;
+				RelayOnline::SaveDismissedAnnounceId(mDismissedAnnounceId);
+				MarkDirty();
+			}
+			return;
+		}
+	}
+#endif
 	if (mAvatarPickerOpen)
 	{
+		if (AvatarQqCardRect().Contains(x, y))
+		{
+#ifdef PVZ_RELAY_ONLINE
+			const auto* aWaitingRoom = WaitingRoom();
+			const bool aNodeOn = mOnlineQqAvatarEnabled ||
+				(aWaitingRoom && (aWaitingRoom->crossNetwork || !aWaitingRoom->serverAddress.empty()));
+			if (mApp->mClientSettings.mUseQqAvatar && RelayOnline::HasCloudSaveKey() && aNodeOn)
+			{
+				mFocusedPreferQq = true;
+				mApp->PlaySample(SOUND_BUTTONCLICK);
+				MarkDirty();
+			}
+#endif
+			return;
+		}
 		if (AvatarConfirmRect().Contains(x, y))
 		{
 			SelectAvatar(std::clamp(mFocusedAvatar, 0, AvatarPresetCount - 1));
@@ -2856,6 +3187,7 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 		if (theId >= FirstAvatarChoiceId && theId < FirstAvatarChoiceId + AvatarPresetCount)
 		{
 			mFocusedAvatar = theId - FirstAvatarChoiceId;
+			mFocusedPreferQq = false;
 			MarkDirty();
 		}
 		else if (theId == AvatarButtonId || theId == Dialog::ID_NO)
@@ -3143,6 +3475,7 @@ void RelayLobbyDialog::SetAvatarPickerOpen(bool theOpen)
 {
 	mAvatarPickerOpen = theOpen;
 	mFocusedAvatar = mSelectedAvatar;
+	mFocusedPreferQq = mApp->mPlayerInfo ? mApp->mPlayerInfo->LoadPreferQqAvatar() : true;
 	mAvatarPage = mFocusedAvatar / AvatarsPerPage;
 	mAvatarButton->SetLabel(theOpen ? mApp->GetString("RELAY_LOBBY_CANCEL_AVATAR", "Cancel")
 		: mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"));
@@ -3164,13 +3497,21 @@ void RelayLobbyDialog::SelectAvatar(int theIndex)
 {
 	mSelectedAvatar = theIndex;
 	if (mApp->mPlayerInfo)
+	{
 		mApp->mPlayerInfo->SaveRelayAvatarId(RelayAvatarPresets[theIndex].savedId);
+		mApp->mPlayerInfo->SavePreferQqAvatar(mFocusedPreferQq);
+	}
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	if (mApp->mRelay && mApp->mRelay->IsRoom())
 	{
 		mRoomStatus.clear();
 		mApp->mRelayLobbyNotice.clear();
+#ifdef PVZ_RELAY_ONLINE
+		const bool sendQq = mApp->ShouldSendQqAvatarForOnline();
+		mApp->mRelay->ChangeRoomAvatar(theIndex, sendQq, sendQq ? RelayOnline::CloudSaveKey() : std::string_view{});
+#else
 		mApp->mRelay->ChangeRoomAvatar(theIndex);
+#endif
 	}
 #endif
 	SetAvatarPickerOpen(false);

@@ -70,7 +70,13 @@ constexpr std::array<FeatureOptionDef, NewOptionsDialog::kFeatureOptionCount> kF
 	{"MORE_SETTINGS_REDUCE_EFFECTS", "Reduce High-Wave Effects", &ClientSettings::mReduceHighWaveEffects, false},
 	{"MORE_SETTINGS_COOP_CURSOR", "Show Co-op Partner Cursor", &ClientSettings::mShowCoopPartnerCursor, true},
 	{"MORE_SETTINGS_INGAME_CHAT", "Show In-Game Chat", &ClientSettings::mShowInGameChat, true},
+	{"MORE_SETTINGS_USE_QQ_AVATAR", "Use QQ Avatar", &ClientSettings::mUseQqAvatar, true},
 }};
+
+constexpr int kRightScrollbarX = 554;
+constexpr int kRightScrollbarW = 8;
+constexpr int kRightMinThumbH = 24;
+constexpr int kRightDragThreshold = 8;
 
 int AlignStoneButtonWidthDown(int theMaxWidth)
 {
@@ -276,11 +282,6 @@ NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
 #endif
 	mHardwareAccelerationCheckbox = MakeNewCheckbox(NewOptionsDialog::NewOptionsDialog_HardwareAcceleration, this, theApp->Is3DAccelerated());
 	mSharpenCheckbox = MakeNewCheckbox(NewOptionsDialog_Sharpen, this, theApp->mGLInterface->mSharpenTextures);
-	for (int i = 0; i < kFeatureOptionCount; ++i)
-	{
-		const bool aChecked = theApp->mClientSettings.*(kFeatureOptions[static_cast<size_t>(i)].field);
-		mFeatureCheckboxes[static_cast<size_t>(i)] = MakeNewCheckbox(NewOptionsDialog_FeatureOptionBase + i, this, aChecked);
-	}
 
 	mShortcutsButton = MakeButton(NewOptionsDialog_Shortcuts, this, mApp->GetString("SHORTCUTS_BUTTON", "Shortcuts"));
 	mResetDefaultsButton = MakeButton(NewOptionsDialog_ResetDefaults, this, mApp->GetString("OPTIONS_RESET_DEFAULTS", "Reset Defaults"));
@@ -362,8 +363,6 @@ void NewOptionsDialog::AddedToManager(Sexy::WidgetManager* theWidgetManager)
 	AddWidget(mFullscreenCheckbox.get());
 #endif
 	AddWidget(mSharpenCheckbox.get());
-	for (auto& aCheckbox : mFeatureCheckboxes)
-		AddWidget(aCheckbox.get());
 	AddWidget(mBackToGameButton.get());
 	if (mHideForSpectatingButton)
 		AddWidget(mHideForSpectatingButton.get());
@@ -386,8 +385,6 @@ void NewOptionsDialog::RemovedFromManager(Sexy::WidgetManager* theWidgetManager)
 #endif
 	RemoveWidget(mSharpenCheckbox.get());
 	RemoveWidget(mHardwareAccelerationCheckbox.get());
-	for (auto& aCheckbox : mFeatureCheckboxes)
-		RemoveWidget(aCheckbox.get());
 	RemoveWidget(mBackToMainButton.get());
 	RemoveWidget(mBackToGameButton.get());
 	RemoveWidget(mRestartButton.get());
@@ -427,9 +424,8 @@ void NewOptionsDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	mSharpenCheckbox->Resize(aLeftCheckboxX, 210 + 2 * aCheckboxH, aCheckboxW, aCheckboxH);
 #endif
 
-	// Right column: Gameplay & Online (6 native checkboxes)
-	for (int i = 0; i < kFeatureOptionCount; ++i)
-		mFeatureCheckboxes[static_cast<size_t>(i)]->Resize(kRightCheckboxX, kRightStartY + i * aCheckboxH, aCheckboxW, aCheckboxH);
+	// Right column: Gameplay & Online (scrollable viewport clamped on resize)
+	SetRightScrollY(mRightScrollY);
 
 	// Bottom action area
 	constexpr int anActionHeight = 46;
@@ -505,13 +501,235 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	drawLeftLabel("OPTIONS_SHARPEN", "Image Sharpening", aLeftCheckboxLabelX, 174, *mSharpenCheckbox);
 
 	const int aRightMaxLabelW = kRightCheckboxX - kRightLabelX - 8;
+	const Rect aViewport = GetRightListViewport();
+	g->PushState();
+	g->ClipRect(aViewport.mX, aViewport.mY, aViewport.mWidth, aViewport.mHeight);
 	for (int i = 0; i < kFeatureOptionCount; ++i)
 	{
 		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
-		const Widget& aCheckbox = *mFeatureCheckboxes[static_cast<size_t>(i)];
-		const int aBaseline = aCheckbox.mY + aCheckbox.mHeight / 2 + 5;
+		const Rect aBox = GetFeatureCheckboxRect(i);
+		if (aBox.mY + aBox.mHeight <= aViewport.mY || aBox.mY >= aViewport.mY + aViewport.mHeight)
+			continue;
+		const int aBaseline = aBox.mY + aBox.mHeight / 2 + 5;
 		DrawFittedString(g, mApp->GetString(anOpt.key, anOpt.fallback), kRightLabelX, aBaseline, aRightMaxLabelW,
 			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_LEFT, aFontScale);
+		const bool aChecked = mApp->mClientSettings.*(anOpt.field);
+		Image* aCheckboxImg = aChecked ? IMAGE_OPTIONS_CHECKBOX1 : IMAGE_OPTIONS_CHECKBOX0;
+		if (aCheckboxImg)
+			g->DrawImage(aCheckboxImg, aBox.mX, aBox.mY);
+	}
+	g->PopState();
+
+	if (GetRightMaxScroll() > 0)
+	{
+		const Rect aTrack = GetRightScrollbarTrack();
+		const Rect aThumb = GetRightScrollbarThumb();
+		g->SetColor(Color(24, 26, 36, 175));
+		g->FillRect(aTrack);
+		g->SetColor(Color(82, 86, 112, 195));
+		g->DrawRect(aTrack);
+		g->SetColor(mRightDraggingThumb ? Color(148, 154, 188, 240) : Color(110, 115, 146, 225));
+		g->FillRect(aThumb.mX + 1, aThumb.mY + 1, std::max(1, aThumb.mWidth - 2), std::max(1, aThumb.mHeight - 2));
+		g->SetColor(Color(168, 174, 208, 180));
+		g->DrawRect(aThumb);
+	}
+}
+
+int NewOptionsDialog::GetRightRowHeight() const
+{
+	return std::max(IMAGE_OPTIONS_CHECKBOX0->GetHeight(), IMAGE_OPTIONS_CHECKBOX1->GetHeight());
+}
+
+int NewOptionsDialog::GetRightContentHeight() const
+{
+	return kFeatureOptionCount * GetRightRowHeight();
+}
+
+Rect NewOptionsDialog::GetRightListViewport() const
+{
+	const int aBottomLimit = HasInGameActionRow() ? 364 : 368;
+	const int aHeight = std::max(0, aBottomLimit - kRightStartY);
+	return Rect(kRightLabelX - 4, kRightStartY, (kRightScrollbarX + kRightScrollbarW) - (kRightLabelX - 4), aHeight);
+}
+
+int NewOptionsDialog::GetRightMaxScroll() const
+{
+	return std::max(0, GetRightContentHeight() - GetRightListViewport().mHeight);
+}
+
+Rect NewOptionsDialog::GetRightScrollbarTrack() const
+{
+	const Rect aViewport = GetRightListViewport();
+	return Rect(kRightScrollbarX, aViewport.mY + 2, kRightScrollbarW, std::max(0, aViewport.mHeight - 4));
+}
+
+Rect NewOptionsDialog::GetRightScrollbarThumb() const
+{
+	const Rect aTrack = GetRightScrollbarTrack();
+	const int aMaxScroll = GetRightMaxScroll();
+	const int aContentH = GetRightContentHeight();
+	if (aMaxScroll <= 0 || aContentH <= 0 || aTrack.mHeight <= 0)
+		return Rect();
+	const int aThumbH = std::clamp(
+		static_cast<int>(static_cast<int64_t>(aTrack.mHeight) * aTrack.mHeight / aContentH),
+		std::min(kRightMinThumbH, aTrack.mHeight),
+		aTrack.mHeight);
+	const int aTravel = std::max(0, aTrack.mHeight - aThumbH);
+	const int aThumbY = aTrack.mY + (aTravel > 0 ? (mRightScrollY * aTravel) / aMaxScroll : 0);
+	return Rect(aTrack.mX, aThumbY, aTrack.mWidth, aThumbH);
+}
+
+Rect NewOptionsDialog::GetFeatureCheckboxRect(int theIndex) const
+{
+	const int aCheckboxW = std::max(IMAGE_OPTIONS_CHECKBOX0->GetWidth(), IMAGE_OPTIONS_CHECKBOX1->GetWidth());
+	const int aRowH = GetRightRowHeight();
+	return Rect(kRightCheckboxX, kRightStartY + theIndex * aRowH - mRightScrollY, aCheckboxW, aRowH);
+}
+
+void NewOptionsDialog::SetRightScrollY(int theScrollY)
+{
+	const int aClamped = std::clamp(theScrollY, 0, GetRightMaxScroll());
+	if (aClamped != mRightScrollY)
+	{
+		mRightScrollY = aClamped;
+		MarkDirty();
+	}
+}
+
+void NewOptionsDialog::ToggleFeatureOption(int theIndex)
+{
+	if (theIndex < 0 || theIndex >= kFeatureOptionCount)
+		return;
+	auto& aSettings = mApp->mClientSettings;
+	const auto& anOpt = kFeatureOptions[static_cast<size_t>(theIndex)];
+	const bool aChecked = !(aSettings.*(anOpt.field));
+	aSettings.*(anOpt.field) = aChecked;
+	aSettings.SaveDisplayOptions();
+	if (!aSettings.mShowInGameChat && mApp->mBoard)
+		Chat::Close(*mApp->mBoard);
+	else if (!aSettings.mShowInGameChat)
+		Chat::Close(*mApp);
+	if (anOpt.field == &ClientSettings::mUseQqAvatar)
+		mApp->OnUseQqAvatarSettingChanged();
+	mApp->PlaySample(SOUND_BUTTONCLICK);
+	MarkDirty();
+}
+
+void NewOptionsDialog::MouseWheel(int theDelta)
+{
+	Dialog::MouseWheel(theDelta);
+	if (GetRightMaxScroll() <= 0)
+		return;
+	const int aStep = std::max(18, GetRightRowHeight() / 2);
+	SetRightScrollY(mRightScrollY - theDelta * aStep);
+}
+
+void NewOptionsDialog::MouseDown(int x, int y, int theBtnNum, int theClickCount)
+{
+	Dialog::MouseDown(x, y, theBtnNum, theClickCount);
+	mRightDraggingList = false;
+	mRightDraggingThumb = false;
+	mRightDragMoved = false;
+	mRightPressedIndex = -1;
+	mRightPressX = x;
+	mRightPressY = y;
+	mRightDragStartScrollY = mRightScrollY;
+
+	if (theBtnNum != 0)
+		return;
+
+	const int aMaxScroll = GetRightMaxScroll();
+	if (aMaxScroll > 0)
+	{
+		const Rect aTrack = GetRightScrollbarTrack();
+		const Rect aTrackHit(aTrack.mX - 4, aTrack.mY, aTrack.mWidth + 8, aTrack.mHeight);
+		if (aTrackHit.Contains(x, y))
+		{
+			const Rect aThumb = GetRightScrollbarThumb();
+			if (y >= aThumb.mY && y < aThumb.mY + aThumb.mHeight)
+			{
+				mRightDraggingThumb = true;
+			}
+			else
+			{
+				const int aTravel = std::max(1, aTrack.mHeight - aThumb.mHeight);
+				const int aTargetThumbTop = std::clamp(y - aThumb.mHeight / 2 - aTrack.mY, 0, aTravel);
+				SetRightScrollY((aTargetThumbTop * aMaxScroll) / aTravel);
+				mRightDraggingThumb = true;
+				mRightPressY = y;
+				mRightDragStartScrollY = mRightScrollY;
+			}
+			MarkDirty();
+			return;
+		}
+	}
+
+	const Rect aViewport = GetRightListViewport();
+	if (!aViewport.Contains(x, y))
+		return;
+
+	mRightDraggingList = aMaxScroll > 0;
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		const Rect aBox = GetFeatureCheckboxRect(i);
+		const Rect aRowHit(kRightLabelX, aBox.mY, (aBox.mX + aBox.mWidth) - kRightLabelX, aBox.mHeight);
+		if (aRowHit.Contains(x, y))
+		{
+			mRightPressedIndex = i;
+			break;
+		}
+	}
+}
+
+void NewOptionsDialog::MouseDrag(int x, int y)
+{
+	Dialog::MouseDrag(x, y);
+	const int aMaxScroll = GetRightMaxScroll();
+	if (mRightDraggingThumb && aMaxScroll > 0)
+	{
+		const Rect aTrack = GetRightScrollbarTrack();
+		const Rect aThumb = GetRightScrollbarThumb();
+		const int aTravel = std::max(1, aTrack.mHeight - aThumb.mHeight);
+		const int aDeltaY = y - mRightPressY;
+		SetRightScrollY(mRightDragStartScrollY + (aDeltaY * aMaxScroll) / aTravel);
+		return;
+	}
+	if (mRightDraggingList && aMaxScroll > 0)
+	{
+		const int aDeltaY = y - mRightPressY;
+		if (!mRightDragMoved && std::abs(aDeltaY) >= kRightDragThreshold)
+		{
+			mRightDragMoved = true;
+			mRightPressedIndex = -1;
+		}
+		if (mRightDragMoved)
+			SetRightScrollY(mRightDragStartScrollY - aDeltaY);
+	}
+}
+
+void NewOptionsDialog::MouseUp(int x, int y, int theBtnNum, int theClickCount)
+{
+	Dialog::MouseUp(x, y, theBtnNum, theClickCount);
+	const int aPressed = mRightPressedIndex;
+	const bool aMoved = mRightDragMoved;
+	const bool aWasThumb = mRightDraggingThumb;
+	mRightDraggingList = false;
+	mRightDraggingThumb = false;
+	mRightDragMoved = false;
+	mRightPressedIndex = -1;
+	if (aWasThumb)
+		MarkDirty();
+
+	if (theBtnNum == 0 && !aMoved && aPressed >= 0)
+	{
+		const Rect aViewport = GetRightListViewport();
+		if (aViewport.Contains(x, y))
+		{
+			const Rect aBox = GetFeatureCheckboxRect(aPressed);
+			const Rect aRowHit(kRightLabelX, aBox.mY, (aBox.mX + aBox.mWidth) - kRightLabelX, aBox.mHeight);
+			if (aRowHit.Contains(x, y))
+				ToggleFeatureOption(aPressed);
+		}
 	}
 }
 
@@ -542,37 +760,24 @@ void NewOptionsDialog::SliderVal(int theId, double theVal)
 void NewOptionsDialog::ResetFeatureOptionsToDefault()
 {
 	auto& aSettings = mApp->mClientSettings;
+	const bool aPrevQqAvatar = aSettings.mUseQqAvatar;
 	for (int i = 0; i < kFeatureOptionCount; ++i)
 	{
 		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
 		aSettings.*(anOpt.field) = anOpt.defaultValue;
-		mFeatureCheckboxes[static_cast<size_t>(i)]->SetChecked(anOpt.defaultValue, false);
 	}
 	aSettings.SaveDisplayOptions();
 	if (!aSettings.mShowInGameChat && mApp->mBoard)
 		Chat::Close(*mApp->mBoard);
 	else if (!aSettings.mShowInGameChat)
 		Chat::Close(*mApp);
+	if (aSettings.mUseQqAvatar != aPrevQqAvatar)
+		mApp->OnUseQqAvatarSettingChanged();
 	MarkDirty();
 }
 
 void NewOptionsDialog::CheckboxChecked(int theId, bool checked)
 {
-	if (theId >= NewOptionsDialog_FeatureOptionBase &&
-		theId < NewOptionsDialog_FeatureOptionBase + kFeatureOptionCount)
-	{
-		const size_t anIndex = static_cast<size_t>(theId - NewOptionsDialog_FeatureOptionBase);
-		auto& aSettings = mApp->mClientSettings;
-		aSettings.*(kFeatureOptions[anIndex].field) = checked;
-		aSettings.SaveDisplayOptions();
-		if (!aSettings.mShowInGameChat && mApp->mBoard)
-			Chat::Close(*mApp->mBoard);
-		else if (!aSettings.mShowInGameChat)
-			Chat::Close(*mApp);
-		mApp->PlaySample(SOUND_BUTTONCLICK);
-		MarkDirty();
-		return;
-	}
 
 	switch (theId)
 	{

@@ -600,6 +600,7 @@ static constexpr uint32_t PORTABLE_FIELD_BOSS_FIREBALLS = 144U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
 static constexpr uint32_t PORTABLE_FIELD_BONK = 150U;
 static constexpr uint32_t PORTABLE_FIELD_REED = 152U;
+static constexpr uint32_t PORTABLE_FIELD_EXPLORER_V1 = 153U;
 static constexpr uint32_t PORTABLE_FIELD_ELECTRIC_CHAR = 151U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
@@ -1763,6 +1764,22 @@ static void SyncZombieMovementMechanics(PortableSaveContext& theContext, Zombie&
 	}
 }
 
+static void SyncExplorer(PortableSaveContext& c, Zombie& zombie)
+{
+	auto& state = zombie.mExplorer;
+	c.SyncBool(state.lit);
+	c.SyncInt32(state.throwsUsed);
+	c.SyncInt32(state.burnCooldown);
+	c.SyncInt32(state.throwCooldown);
+	c.SyncInt32(state.stopTicks);
+	c.SyncFloat(state.distance);
+	if (c.mReading && (state.throwsUsed < 0 || state.throwsUsed > 3 ||
+		state.burnCooldown < 0 || state.burnCooldown > 6000 || state.throwCooldown < 0 ||
+		state.throwCooldown > 60000 || state.stopTicks < 0 || state.stopTicks > 6000 ||
+		!std::isfinite(state.distance) || state.distance < 0))
+		c.mFailed = true;
+}
+
 static void SyncZombieThrow(PortableSaveContext& theContext, Zombie& theZombie)
 {
 	int32_t aMotion = static_cast<int32_t>(theZombie.mThrowMotion);
@@ -2429,6 +2446,9 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if (anItem.mElementReactions.mShockCdTimer > 0)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_SHOCK_COOLDOWN,
 						[&](PortableSaveContext& c){ c.SyncInt32(anItem.mElementReactions.mShockCdTimer); });
+				if (anItem.mZombieType == ZOMBIE_EXPLORER)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_EXPLORER_V1,
+						[&](PortableSaveContext& c){ SyncExplorer(c, anItem); });
 				if (anItem.mThrowMotion != ZombieThrowMotion::None || anItem.mHasBeenBounced || anItem.mAllyThrowCount > 0 ||
 					anItem.mGargantuarThrowTarget != ZOMBIEID_NULL || anItem.mDeathBoxPending)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_ZOMBIE_THROW,
@@ -2760,6 +2780,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Projectile>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncProjectileFamily(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_EXPLORER_V1:
+				if constexpr (std::is_same_v<T, Zombie>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncExplorer(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
@@ -3923,12 +3950,16 @@ static bool ReadChunkV4(uint32_t theChunkType, const uint8_t* theData, size_t th
 
 static void FixBoardAfterLoad(Board* theBoard)
 {
+	// Plant gauges are transient, including when reusing a board for a legacy save.
+	theBoard->mPlantElements.clear();
+	theBoard->mBurnAshLayers.clear();
 	theBoard->InitStageModifiers();
 	{
 		for (Plant* aPlant : theBoard->mPlants)
 		{
 			aPlant->mApp = theBoard->mApp;
 			aPlant->mBoard = theBoard;
+			aPlant->mBurnAshTimer = 0;
 			if (aPlant->mOnBungeeState != NOT_ON_BUNGEE)
 			{
 				aPlant->mOnBungeeState = NOT_ON_BUNGEE;
@@ -3983,6 +4014,8 @@ static void FixBoardAfterLoad(Board* theBoard)
 			if (aZombie->mZombiePhase == PHASE_NEWSPAPER_MAD || aZombie->mZombiePhase == PHASE_NEWSPAPER_MADDENING)
 				aZombie->mIsEnraged = true;
 			aZombie->RefreshLayeredArmorTracks();
+			if (aZombie->mZombieType == ZOMBIE_EXPLORER)
+				aZombie->RefreshExplorerVisualTracks();
 
 			switch (aZombie->mZombieType)
 			{

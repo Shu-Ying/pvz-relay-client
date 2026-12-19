@@ -72,7 +72,7 @@ int main()
 				{"seat_id":1,"last_nickname":"\u5f20\u4e09","coop_partner_nickname":"\u674e\u56db","level":5,"card_slot_limit":11,"unlocked_plant_count":14,"core_hexes":[{"tier":3,"id":"bottomless_pocket","from_transmutation":true}]}
 			],
 			"missing_extensions":[
-				{"seat_id":2,"player_name":"Bob","is_coop_partner":false,"missing_slots":[0,2,3]}
+				{"seat_id":2,"player_name":"Bob","is_coop_partner":false,"missing_slots":[0,2,3,6]}
 			]
 		})";
 		assert(ParseRoomState(payload, rs));
@@ -86,7 +86,7 @@ int main()
 		assert(rs.seatPreviews[0].coopPartnerNickname == "李四");
 		assert(rs.seatPreviews[0].cardSlotLimit == 11);
 		assert(rs.missingExtensions.size() == 1);
-		assert(rs.missingExtensions[0].missingSlots.size() == 3);
+		assert((rs.missingExtensions[0].missingSlots == std::vector<int>{0, 2, 3, 6}));
 	}
 
 	// 5. AuthResult parsing
@@ -152,12 +152,13 @@ int main()
 		{
 			assert(rdl.slotCards[i].Inside(rdl.topSection));
 			assert(rdl.slotResumeButtons[i].Inside(rdl.slotCards[i]));
-			assert(rdl.targetSlotPills[i].Inside(rdl.bottomSection));
 			if (i > 0)
-			{
 				assert(!rdl.slotCards[i].Overlaps(rdl.slotCards[i - 1]));
-				assert(!rdl.targetSlotPills[i].Overlaps(rdl.targetSlotPills[i - 1]));
-			}
+		}
+		for (const auto& control : {rdl.codeField, rdl.pasteCodeButton, rdl.loadCreateButton})
+		{
+			assert(control.Inside(rdl.bottomSection));
+			assert(!control.Overlaps(rdl.saveProgressToggle));
 		}
 		assert(!rdl.codeField.Overlaps(rdl.pasteCodeButton));
 		assert(!rdl.pasteCodeButton.Overlaps(rdl.loadCreateButton));

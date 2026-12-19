@@ -83,9 +83,9 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 	if (theError == "COOP_ROLE")
 		return theApp.GetString("RELAY_ROOM_ERR_COOP_ROLE", "Your partner controls this seat.");
 	if (theError == "EXTENSIONS")
-		return theApp.GetString("RELAY_ROOM_ERR_EXTENSIONS", "Install the same extra plants as the players and restart the game.");
+		return theApp.GetString("RELAY_ROOM_ERR_EXTENSIONS", "Install the matching extension pack and restart the game.");
 	if (theError == "EXTENSIONS_MISSING")
-		return theApp.GetString("RELAY_CLOUD_ERR_EXTENSIONS_MISSING", "Some players are missing required extra plants for this save.");
+		return theApp.GetString("RELAY_CLOUD_ERR_EXTENSIONS_MISSING", "Some players are missing extensions required by this save.");
 	if (theError == "CLOUD_SAVE_DISABLED")
 		return theApp.GetString("RELAY_CLOUD_ERR_DISABLED", "Cloud save is not enabled on this server.");
 	if (theError == "CLOUD_SAVE_INVALID_KEY")

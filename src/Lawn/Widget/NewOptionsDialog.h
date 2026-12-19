@@ -41,7 +41,7 @@ namespace Sexy
 class NewOptionsDialog : public Sexy::Dialog, public Sexy::SliderListener, public Sexy::CheckboxListener
 {
 public:
-	static constexpr int kFeatureOptionCount = 6;
+	static constexpr int kFeatureOptionCount = 7;
 
 protected:
 	enum
@@ -79,7 +79,6 @@ public:
 #endif
 	std::unique_ptr<Sexy::Checkbox>		mHardwareAccelerationCheckbox;
 	std::unique_ptr<Sexy::Checkbox>		mSharpenCheckbox;
-	std::array<std::unique_ptr<Sexy::Checkbox>, kFeatureOptionCount> mFeatureCheckboxes;
 	std::unique_ptr<LawnStoneButton>	mAlmanacButton;
 	std::unique_ptr<LawnStoneButton>	mBackToMainButton;
 	std::unique_ptr<LawnStoneButton>	mRestartButton;
@@ -107,8 +106,30 @@ public:
 	void					ButtonPress(int theId) override;
 	void					ButtonDepress(int theId) override;
 	void					KeyDown(Sexy::KeyCode theKey) override;
+	void					MouseWheel(int theDelta) override;
+	void					MouseDown(int x, int y, int theBtnNum, int theClickCount) override;
+	void					MouseDrag(int x, int y) override;
+	void					MouseUp(int x, int y, int theBtnNum, int theClickCount) override;
 
 private:
+	int						mRightScrollY = 0;
+	bool					mRightDraggingList = false;
+	bool					mRightDraggingThumb = false;
+	bool					mRightDragMoved = false;
+	int						mRightPressX = 0;
+	int						mRightPressY = 0;
+	int						mRightDragStartScrollY = 0;
+	int						mRightPressedIndex = -1;
+
+	Sexy::Rect				GetRightListViewport() const;
+	Sexy::Rect				GetRightScrollbarTrack() const;
+	Sexy::Rect				GetRightScrollbarThumb() const;
+	int						GetRightRowHeight() const;
+	int						GetRightContentHeight() const;
+	int						GetRightMaxScroll() const;
+	Sexy::Rect				GetFeatureCheckboxRect(int theIndex) const;
+	void					SetRightScrollY(int theScrollY);
+	void					ToggleFeatureOption(int theIndex);
 	bool					HasInGameActionRow() const;
 	void					ResetFeatureOptionsToDefault();
 };

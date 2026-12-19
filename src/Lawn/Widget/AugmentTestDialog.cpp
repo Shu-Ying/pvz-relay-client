@@ -103,6 +103,7 @@ constexpr ZombieOption Zombies[] = {
 	{{ZOMBIE_NORMAL, HELMTYPE_PAIL, HELMTYPE_PAIL, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_BUCKETS_DOOR", "Two Buckets + Door"},
 	{{ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL, SHIELDTYPE_NEWSPAPER}, "HEX_TEST_ZOMBIE_HELMETS_PAPER", "Two Helmets + Paper"},
 	{{ZOMBIE_NORMAL, HELMTYPE_FOOTBALL, HELMTYPE_FOOTBALL, SHIELDTYPE_DOOR}, "HEX_TEST_ZOMBIE_HELMETS_DOOR", "Two Helmets + Door"},
+	{{ZOMBIE_EXPLORER}, "ZOMBIE_EXPLORER", "Explorer Zombie"},
 };
 
 std::string MapName(LawnApp& app, int map)
@@ -348,7 +349,13 @@ void AugmentTestDialog::SpawnZombie()
 	auto* aBoard = mApp->mBoard;
 	const auto& aSetup = mApp->mAugmentTest;
 	const auto& aSpawn = Zombies[aSetup.zombie].spawn;
+	if (aSpawn.kind == ZOMBIE_EXPLORER && !ExtensionPlants::ExplorerAvailable())
+	{
+		mNotice = mApp->GetString("RELAY_ROOM_ERR_EXTENSIONS", "Install the matching extension pack and restart the game.");
+		return;
+	}
 	if (!aBoard->RowCanHaveZombieType(aSetup.row, aSpawn.kind) ||
+		(aSpawn.kind == ZOMBIE_EXPLORER && aBoard->mHasWaterwayMap) ||
 		(aSpawn.HasArmor() && aSpawn.kind == ZOMBIE_NORMAL && aBoard->IsPoolSquare(0, aSetup.row)))
 	{
 		mNotice = mApp->GetString("HEX_TEST_INVALID_LANE", "That zombie cannot enter this lane.");

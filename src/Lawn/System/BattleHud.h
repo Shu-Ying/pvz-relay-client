@@ -304,6 +304,15 @@ struct ElementReadout
 	ElementType type = ElementType::None;
 	float ratio = 0.0f;
 	int percent = 0;
+	int activeTicks = 0;
+
+	std::string PlantHoverText() const
+	{
+		auto text = std::to_string(percent) + "%";
+		if (type == ElementType::Fire && activeTicks > 0)
+			text += " " + std::to_string(activeTicks / 100) + "." + std::to_string(100 + activeTicks % 100).substr(1) + "s";
+		return text;
+	}
 };
 
 inline bool ReadElementComponent(const ZombieElementComponent& elem, ElementReadout& out)
@@ -331,7 +340,7 @@ inline bool ReadElementComponent(const ZombieElementComponent& elem, ElementRead
 	if (elem.state == ElementState::Active && elem.ticks > 0)
 	{
 		const float r = std::clamp(static_cast<float>(elem.ticks) / std::max(1, duration), 0.0f, 1.0f);
-		out = {elem.type, r, std::clamp(static_cast<int>(std::lround(r * 100.0f)), 1, 100)};
+		out = {elem.type, r, std::clamp(static_cast<int>(std::lround(r * 100.0f)), 1, 100), elem.ticks};
 		return true;
 	}
 	if (elem.gaugeBp > 0)

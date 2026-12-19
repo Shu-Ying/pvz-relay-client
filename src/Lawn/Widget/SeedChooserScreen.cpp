@@ -1974,7 +1974,8 @@ void SeedChooserScreen::DrawRelaySetupAvatars(Graphics* g)
 		const Rect aFrame = RelayAugmentAvatarRect(mWidth, aMember.seat, aRoom.self);
 		g->SetColor(Color(29, 27, 31, 235));
 		g->FillRect(aFrame);
-		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aFrame.mX + 10, aFrame.mY + 3, 40, 36), aMember.avatar);
+		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aFrame.mX + 10, aFrame.mY + 3, 40, 36),
+			aMember.avatar, aMember.avatarToken, aMember.avatarRev);
 		g->SetColor(aMember.id == mRelayWatchedMember ? Color(248, 201, 97) : Color(143, 139, 121));
 		g->DrawRect(aFrame.mX, aFrame.mY, aFrame.mWidth - 1, aFrame.mHeight - 1);
 	}

@@ -27,6 +27,7 @@
 #include "Lawn/System/PlantStars.h"
 #include "Lawn/System/RelayPerks.h"
 #include "Lawn/System/RelayProfileSync.h"
+#include "Lawn/System/RelayAvatarCache.h"
 #include "Lawn/System/AugmentTest.h"
 #include "SexyAppFramework/SexyApp.h"
 #include "SexyAppFramework/misc/KeyCodes.h"
@@ -95,6 +96,7 @@ struct ClientSettings
 	bool mReduceHighWaveEffects = false;
 	bool mShowCoopPartnerCursor = true;
 	bool mShowInGameChat = true;
+	bool mUseQqAvatar = true;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;
 
@@ -208,6 +210,14 @@ public:
 	PlayerInfo*                     RealPlayerProfile() const { return CoinProfile(); }
 	RelayProfileSync&               ProfileSync() { return mRelayProfileSync; }
 	const RelayProfileSync&         ProfileSync() const { return mRelayProfileSync; }
+	RelayAvatarCache&               AvatarCache() { return mRelayAvatarCache; }
+	const RelayAvatarCache&         AvatarCache() const { return mRelayAvatarCache; }
+	bool                            ShouldSendQqAvatarForOnline() const;
+	void                            OnUseQqAvatarSettingChanged();
+	void                            RecordSelfQqAvatar(std::string_view theToken, std::uint32_t theRev);
+	const std::string&              SelfQqAvatarToken() const { return mSelfQqAvatarToken; }
+	std::uint32_t                   SelfQqAvatarRev() const { return mSelfQqAvatarRev; }
+	void                            EvictSelfQqAvatarCache();
 	void                            RecordSunflowerSun();
 	std::optional<int64_t>          GetSunflowerSun();
 	PlantStarSave*                  GetPlantStarSave();
@@ -254,6 +264,9 @@ private:
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	std::unique_ptr<RelayUpdate::Manager> mRelayUpdate;
 	RelayProfileSync                mRelayProfileSync;
+	RelayAvatarCache                mRelayAvatarCache;
+	std::string                     mSelfQqAvatarToken;
+	std::uint32_t                   mSelfQqAvatarRev = 0;
 	PlayerInfo*                     CoinProfile() const;
 	static int                      GetProfileSeedsAvailable(const PlayerInfo& theProfile);
 	bool                            ProfileHasSeedType(const PlayerInfo& theProfile, SeedType theSeedType);

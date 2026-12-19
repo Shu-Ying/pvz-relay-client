@@ -131,13 +131,20 @@ int main() {
         Fixture loss;
         loss.mCoins.room = room;
         loss.mSeedType = SEED_PRIMAL_SUNFLOWER;
+        loss.mStateCountdown = 1;
         loss.mSunCritChargePercent = 95;
         loss.mSunCritMisses = 3;
         Attacker enemy;
         loss.destroy(&enemy);
+        loss.destroy(&enemy);
         assert(loss.total == 50 && loss.count == int(room));
         assert(loss.mSunCritChargePercent == 95 && loss.mSunCritMisses == 3 && !loss.rhythm);
         assert(loss.primalSunRecorded == 0 && loss.statCalls == 0);
+        Fixture expired;
+        expired.mSeedType = SEED_PRIMAL_SUNFLOWER;
+        expired.mStateCountdown = 0;
+        expired.destroy(&enemy);
+        assert(expired.total == 0 && expired.count == 0);
     }
 }
 """

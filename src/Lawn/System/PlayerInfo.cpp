@@ -22,6 +22,7 @@
 #include <bit>
 #include <filesystem>
 #include <format>
+#include <sstream>
 
 #include "DataSync.h"
 #include <algorithm>
@@ -432,17 +433,49 @@ int PlayerInfo::LoadRelayAvatarId() const
 	int anAvatarId;
 	if (gSexyAppBase->ReadUTF8StringFromFile(RelayAvatarFileName(mId), &aValue) && !aValue.empty())
 	{
-		const auto* anEnd = aValue.data() + aValue.size();
-		const auto aParsed = std::from_chars(aValue.data(), anEnd, anAvatarId);
+		const auto aNewline = aValue.find_first_of("\r\n");
+		const std::string_view aFirstLine = aNewline == std::string::npos
+			? std::string_view(aValue)
+			: std::string_view(aValue).substr(0, aNewline);
+		const auto* anEnd = aFirstLine.data() + aFirstLine.size();
+		const auto aParsed = std::from_chars(aFirstLine.data(), anEnd, anAvatarId);
 		if (aParsed.ec == std::errc{} && aParsed.ptr == anEnd)
 			return anAvatarId;
 	}
 	return gSexyAppBase->RegistryReadInteger(std::format("RelayAvatar.{}", mId), &anAvatarId) ? anAvatarId : 0;
 }
 
+bool PlayerInfo::LoadPreferQqAvatar() const
+{
+	std::string aValue;
+	if (gSexyAppBase->ReadUTF8StringFromFile(RelayAvatarFileName(mId), &aValue) && !aValue.empty())
+	{
+		std::istringstream aStream(aValue);
+		std::string aLine;
+		while (std::getline(aStream, aLine))
+		{
+			if (!aLine.empty() && aLine.back() == '\r')
+				aLine.pop_back();
+			if (aLine == "prefer_qq_avatar=0" || aLine == "prefer_qq_avatar=false")
+				return false;
+			if (aLine == "prefer_qq_avatar=1" || aLine == "prefer_qq_avatar=true")
+				return true;
+		}
+	}
+	return true;
+}
+
 void PlayerInfo::SaveRelayAvatarId(int theAvatarId) const
 {
-	const auto aValue = std::to_string(theAvatarId);
+	const bool aPreferQq = LoadPreferQqAvatar();
+	const auto aValue = std::format("{}\nprefer_qq_avatar={}\n", theAvatarId, aPreferQq ? 1 : 0);
+	gSexyAppBase->WriteBytesToFile(RelayAvatarFileName(mId), aValue.data(), aValue.size());
+}
+
+void PlayerInfo::SavePreferQqAvatar(bool thePreferQqAvatar) const
+{
+	const int anAvatarId = LoadRelayAvatarId();
+	const auto aValue = std::format("{}\nprefer_qq_avatar={}\n", anAvatarId, thePreferQqAvatar ? 1 : 0);
 	gSexyAppBase->WriteBytesToFile(RelayAvatarFileName(mId), aValue.data(), aValue.size());
 }
 

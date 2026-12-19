@@ -107,6 +107,8 @@ public:
 		bool online = false, takeover = false;
 		int avatar = 0;
 		std::string name;
+		std::string avatarToken;
+		uint32_t avatarRev = 0;
 	};
 	struct RoomMember
 	{
@@ -115,6 +117,8 @@ public:
 		bool online = false, ready = false;
 		int avatar = 0;
 		std::string name;
+		std::string avatarToken;
+		uint32_t avatarRev = 0;
 		std::optional<SeatModifiers> seatModifiers;
 		bool coopCapable = false;
 		std::optional<CoopPartner> coopPartner;
@@ -284,7 +288,7 @@ public:
 	void SendRoomCommand(std::string_view theCommand);
 	int CastEnemyHexVote(int card);
 	bool QueueLanAugmentTestFlags(int theFlags);
-	void ChangeRoomAvatar(int theAvatar);
+	void ChangeRoomAvatar(int theAvatar, bool theUseQqAvatar = false, std::string_view theAvatarSaveKey = {});
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();
 	void NotifyBoardRebuilt();

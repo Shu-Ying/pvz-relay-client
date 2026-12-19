@@ -23,6 +23,8 @@
 #include "Lawn/System/ActiveGameConfig.h"
 #include "imagelib/ImageLib.h"
 #include "Board.h"
+#include "System/UmbrellaWear.h"
+#include "System/Explorer.h"
 #include "Plant.h"
 #include "Zombie.h"
 #include "Cutscene.h"
@@ -64,7 +66,8 @@ constinit const ProjectileDefinition gProjectileDefinition[] = {
 	{ .mProjectileType = ProjectileType::PROJECTILE_ZOMBIE_PEA, .mImageRow = 0, .mDamage = 20 },
 	{ .mProjectileType = ProjectileType::PROJECTILE_MAGNET_SCRAP, .mImageRow = 0, .mDamage = 0 },
 	{ .mProjectileType = PROJECTILE_BLOOMERANG, .mImageRow = 0, .mDamage = 20 },
-	{ .mProjectileType = PROJECTILE_PRIMAL_PEA, .mImageRow = 0, .mDamage = 50 }
+	{ .mProjectileType = PROJECTILE_PRIMAL_PEA, .mImageRow = 0, .mDamage = 50 },
+	{ .mProjectileType = PROJECTILE_EXPLORER_TORCH, .mImageRow = 0, .mDamage = 0 }
 };
 
 Projectile::Projectile()
@@ -563,44 +566,6 @@ void Projectile::ReflectFromDoor(Zombie& theZombie) const
 	mApp->PlayFoley(FOLEY_SHIELD_HIT);
 }
 
-namespace
-{
-int ReflectedDamage(ReflectedProjectileKind theKind)
-{
-	using Kind = ReflectedProjectileKind;
-	switch (theKind)
-	{
-	case Kind::Cold: return ActiveGameConfig::Int("zombie_mechanics.iron_door.cold_damage", 40, 0, 100000);
-	case Kind::Fire: return ActiveGameConfig::Int("zombie_mechanics.iron_door.fire_damage", 55, 0, 100000);
-	case Kind::Poison: return ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_damage", 35, 0, 100000);
-	case Kind::Shock: return ActiveGameConfig::Int("zombie_mechanics.iron_door.shock_damage", 40, 0, 100000);
-	default: return ActiveGameConfig::Int("zombie_mechanics.iron_door.normal_damage", 40, 0, 100000);
-	}
-}
-
-void ApplyReflectedStatus(ReflectedProjectileStatus& theStatus, ReflectedProjectileKind theKind)
-{
-	using Kind = ReflectedProjectileKind;
-	switch (theKind)
-	{
-	case Kind::Cold:
-		theStatus.slowTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.slow_ticks", 300, 0, 10000);
-		break;
-	case Kind::Fire:
-		theStatus.burn.ticks = ActiveGameConfig::Int("zombie_mechanics.iron_door.burn_ticks", 300, 0, 10000);
-		break;
-	case Kind::Poison:
-		theStatus.AddPoison(ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_ticks", 400, 0, 10000));
-		break;
-	case Kind::Shock:
-		theStatus.paralysisTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.paralysis_ticks", 80, 0, 10000);
-		break;
-	default:
-		break;
-	}
-}
-}
-
 void Projectile::UpdateReflected()
 {
 	const bool aStar = mProjectileType == PROJECTILE_STAR;
@@ -678,19 +643,16 @@ void Projectile::UpdateReflected()
 		return;
 
 	const int aDamage = ReflectedDamage(mReflectedKind);
+	const bool fire = mReflectedKind == ReflectedProjectileKind::Fire;
 	if (aPlant)
-	{
-		aPlant->TakeDamage(aDamage, nullptr);
-		if (!aPlant->mDead && aPlant->mPlantHealth > 0)
-			ApplyReflectedStatus(aPlant->mReflectedStatus, mReflectedKind);
-	}
+		ResolveReflectedPlantHit(*mBoard, *aPlant, mReflectedKind, aDamage);
 	else
 	{
 		const int aBefore = aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mExtraHelmHealth;
-		aZombie->TakeDamage(aDamage, 1U << DAMAGE_SOURCE_RESOLVED, SEED_NONE, DamageTag::Normal, -1, 0, 0,
-			-1, 0, false, -1, 0, false, nullptr, this);
+		aZombie->TakeDamage(aDamage, 1U << DAMAGE_SOURCE_RESOLVED, SEED_NONE, fire ? DamageTag::Fire : DamageTag::Normal, -1, 0, 0,
+			-1, fire ? ActiveGameConfig::ReflectedFireGaugePercent() : 0, false, -1, 0, false, nullptr, this);
 		const int aAfter = aZombie->mBodyHealth + aZombie->mHelmHealth + aZombie->mExtraHelmHealth;
-		if (!aZombie->IsDeadOrDying() && aAfter < aBefore)
+		if (!fire && !aZombie->IsDeadOrDying() && aAfter < aBefore)
 		{
 			ApplyReflectedStatus(aZombie->mReflectedStatus, mReflectedKind);
 			if (aZombie->mReflectedStatus.slowTicks > 0)
@@ -1369,7 +1331,7 @@ void Projectile::UpdateLobMotion()
 				mApp->PlayFoley(FoleyType::FOLEY_SPLAT);
 				int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 1);
 				mApp->AddPvzpParticle(mPosX + 20.0f, mPosY + 20.0f, aRenderPosition, ParticleEffect::PARTICLE_UMBRELLA_REFLECT);
-				Die();
+				UmbrellaWear::FinishReflection(*this, aUmbrellaPlant);
 			}
 			else if (aUmbrellaPlant->mState != PlantState::STATE_UMBRELLA_TRIGGERED)
 			{
@@ -2250,6 +2212,66 @@ void Projectile::UpdateBloomerang()
 		Die();
 }
 
+namespace
+{
+constexpr int TorchFlightTicks = 60;
+}
+
+bool Board::LaunchExplorerTorch(Zombie* zombie, int col)
+{
+	if (!zombie || zombie->mDead || col < 0 || col >= MAX_GRID_SIZE_X ||
+		mApp->mGameScene != SCENE_PLAYING || !zombie->IsOnBoard())
+		return false;
+	const int row = zombie->mRow;
+	auto* shot = AddProjectile(static_cast<int>(zombie->mPosX + 15), static_cast<int>(zombie->mPosY + 54 - zombie->mAltitude),
+		MakeRenderOrder(RENDER_LAYER_PROJECTILE, row, 0), row, PROJECTILE_EXPLORER_TORCH);
+	if (!shot) return false;
+	// Use the portable lob destination and velocity fields. The plant is resolved again on landing.
+	shot->mMotionType = MOTION_LOBBED;
+	shot->mCobTargetX = static_cast<float>(GridToPixelX(col, row)) + LAWN_TILE_WIDTH * 0.5f;
+	shot->mCobTargetRow = row;
+	shot->mVelX = (shot->mCobTargetX - shot->mPosX) / TorchFlightTicks;
+	shot->mVelY = (GridToPixelY(col, row) + 45.0f - shot->mPosY) / TorchFlightTicks;
+	shot->mRotationSpeed = 4.0f * PI / TorchFlightTicks;
+	if (auto* spin = mApp->AddReanimation(shot->mPosX, shot->mPosY, 0,
+		ExtensionPlants::ExplorerAvailable() ? REANIM_EXPLORER_TORCH_PROJ : REANIM_FIRE_PEA))
+	{
+		spin->mLoopType = REANIM_LOOP;
+		spin->mAnimRate = 30;
+		AttachReanim(shot->mAttachmentID, spin, 0, 0);
+	}
+	return true;
+}
+
+void Projectile::UpdateExplorerTorch()
+{
+	if (++mProjectileAge >= TorchFlightTicks)
+	{
+		const int col = mBoard->PixelToGridXKeepOnBoard(mCobTargetX, 0);
+		ExplorerState::ResolveImpact(*mBoard, col, mRow,
+			ActiveGameConfig::Int("zombie_mechanics.explorer.throw_direct_damage", 50, 0, 100000),
+			ActiveGameConfig::Int("zombie_mechanics.explorer.throw_fire_gauge_percent", 100, 0, 100) * 100);
+		Die();
+		return;
+	}
+	const float t = static_cast<float>(mProjectileAge) / TorchFlightTicks;
+	mPosX += mVelX;
+	mPosY += mVelY;
+	mPosZ = -4.0f * 160.0f * t * (1.0f - t);
+	mX = static_cast<int>(mPosX);
+	mY = static_cast<int>(mPosY + mPosZ);
+	mShadowY = mBoard->GetPosYBasedOnRow(mPosX, mRow) + 67.0f;
+	mRotation += mRotationSpeed;
+	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);
+	if (auto* spin = FindReanimAttachment(mAttachmentID))
+	{
+		auto& matrix = spin->mOverlayMatrix;
+		matrix.m00 = matrix.m11 = std::cos(mRotation);
+		matrix.m10 = std::sin(mRotation);
+		matrix.m01 = -matrix.m10;
+	}
+}
+
 void Projectile::Update()
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
@@ -2263,6 +2285,11 @@ void Projectile::Update()
 
 	if (mPortalCooldown > 0)
 		--mPortalCooldown;
+	if (mProjectileType == PROJECTILE_EXPLORER_TORCH)
+	{
+		UpdateExplorerTorch();
+		return;
+	}
 	if (mProjectileType == PROJECTILE_BLOOMERANG)
 	{
 		UpdateBloomerang();
@@ -2601,7 +2628,7 @@ void Projectile::DrawIceLance(Graphics* g)
 
 void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 {
-	if (mProjectileType == PROJECTILE_BLOOMERANG)
+	if (mProjectileType == PROJECTILE_BLOOMERANG || mProjectileType == PROJECTILE_EXPLORER_TORCH)
 	{
 		Graphics frame(*g);
 		MakeParentGraphicsFrame(&frame);

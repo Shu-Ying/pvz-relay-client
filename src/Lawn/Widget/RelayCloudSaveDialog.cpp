@@ -393,6 +393,7 @@ void RelayCloudKeyDialog::UnbindKey()
 	RelayOnline::SetCloudSaveKey("");
 	RelayOnline::ClearCachedCloudAuth();
 	mApp->ProfileSync().ResetOnUnbind();
+	mApp->EvictSelfQqAvatarCache();
 	mKeyField->SetText("", true);
 	mStatus = mApp->GetString("RELAY_CLOUD_UNBOUND_DONE", "Cloud save key has been unbound.");
 	mStatusIsError = false;

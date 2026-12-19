@@ -6,6 +6,8 @@
 #include "Common.h"
 #include "FileSystem.h"
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <sstream>
 #include <utility>
@@ -212,8 +214,11 @@ public:
 		const char* keyPtr = sendCreateCloud && !mCloud.cloudSaveKey.empty() ? mCloud.cloudSaveKey.c_str() : nullptr;
 		const std::uint8_t slot = sendCreateCloud ? mCloud.cloudSaveSlot : 0;
 		const char* codePtr = sendCreateCloud && !mCloud.resumeCode.empty() ? mCloud.resumeCode.c_str() : nullptr;
+		const int useQq = mCloud.useQqAvatar && !mCloud.avatarSaveKey.empty() ? 1 : 0;
+		const char* avatarKeyPtr = useQq ? mCloud.avatarSaveKey.c_str() : nullptr;
 		mPeer.reset(pvz_online_create_room_ex(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
-			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr, mCloud.allowSpectate));
+			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr, mCloud.allowSpectate,
+			useQq, avatarKeyPtr));
 		return IsActive();
 	}
 
@@ -294,6 +299,16 @@ public:
 	bool SendCloudSaveRetry() override
 	{
 		return mPeer && pvz_online_cloud_save_retry(mPeer.get());
+	}
+
+	bool SendOnlineAvatar(int avatar, bool useQqAvatar, std::string_view avatarSaveKey) override
+	{
+		if (!mPeer || avatar < 0 || avatar > 4)
+			return false;
+		const std::string keyStr(avatarSaveKey);
+		const int useQq = useQqAvatar && !keyStr.empty() ? 1 : 0;
+		return pvz_online_peer_send_avatar(mPeer.get(), static_cast<std::uint8_t>(avatar),
+			useQq, useQq ? keyStr.c_str() : nullptr);
 	}
 
 	void Close() override
@@ -659,7 +674,7 @@ bool Probe::Poll(Health& out)
 		return true;
 	std::istringstream fields{std::string(value)};
 	std::string extra;
-	int requiresPassword = 0, spectateEnabled = 0, cloudSaveEnabled = 0, profileSyncEnabled = 0;
+	int requiresPassword = 0, spectateEnabled = 0, cloudSaveEnabled = 0, profileSyncEnabled = 0, qqAvatarEnabled = 0;
 	if (!(fields >> out.latencyMs >> out.protocolVersion >> requiresPassword >> spectateEnabled) ||
 		out.latencyMs < 0 || out.protocolVersion < 0 || (requiresPassword != 0 && requiresPassword != 1) ||
 		(spectateEnabled != 0 && spectateEnabled != 1))
@@ -677,17 +692,127 @@ bool Probe::Poll(Health& out)
 		out.cloudSaveEnabled = cloudSaveEnabled != 0;
 		if (fields >> profileSyncEnabled)
 		{
-			if ((profileSyncEnabled != 0 && profileSyncEnabled != 1) || (fields >> extra))
+			if (profileSyncEnabled != 0 && profileSyncEnabled != 1)
 			{
 				out.error = "INVALID_RESPONSE";
 				return true;
 			}
 			out.profileSyncEnabled = profileSyncEnabled != 0;
+			if (fields >> qqAvatarEnabled)
+			{
+				if ((qqAvatarEnabled != 0 && qqAvatarEnabled != 1) || (fields >> extra))
+				{
+					out.error = "INVALID_RESPONSE";
+					return true;
+				}
+				out.qqAvatarEnabled = qqAvatarEnabled != 0;
+			}
 		}
 	}
 	out.requiresPassword = requiresPassword != 0;
 	out.spectateEnabled = spectateEnabled != 0;
 	return true;
+}
+
+namespace
+{
+	bool ParseAnnouncementJson(std::string_view jsonText, Announcement& out)
+	{
+		out = {};
+		out.level = "info";
+		bool hasSchema = false, hasId = false, hasActive = false, hasText = false;
+		RelayCloudSave::Detail::JsonReader r(jsonText);
+		const bool ok = r.Object([&](std::string_view key)
+		{
+			if (key == "schema_version") { hasSchema = true; return r.Int(out.schemaVersion); }
+			if (key == "id") { hasId = true; return r.String(out.id); }
+			if (key == "level") { return r.String(out.level); }
+			if (key == "active") { hasActive = true; return r.Bool(out.active); }
+			if (key == "text") { hasText = true; return r.String(out.text); }
+			if (key == "expires_at") { return r.Int64(out.expiresAt); }
+			return r.SkipValue();
+		});
+		return ok && r.Eof() && hasSchema && hasId && hasActive && hasText;
+	}
+}
+
+struct AnnounceQuery::State
+{
+#ifdef PVZ_RELAY_ONLINE
+	std::unique_ptr<PvzOnlineQuery, decltype(&pvz_online_query_free)> handle{nullptr, pvz_online_query_free};
+#endif
+};
+
+AnnounceQuery::AnnounceQuery(std::string_view url) : mState(std::make_unique<State>())
+{
+#ifdef PVZ_RELAY_ONLINE
+	const std::string urlStr(url);
+	mState->handle.reset(pvz_online_announce_fetch_open(urlStr.c_str()));
+#else
+	(void)url;
+#endif
+}
+
+AnnounceQuery::~AnnounceQuery() = default;
+
+bool AnnounceQuery::Poll(std::optional<Announcement>& out)
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (!mState || !mState->handle)
+	{
+		out.reset();
+		return true;
+	}
+	std::string buf(20480, '\0');
+	const auto n = pvz_online_query_poll(mState->handle.get(),
+		reinterpret_cast<unsigned char*>(buf.data()), buf.size());
+	if (n == 0)
+		return false;
+	mState->handle.reset();
+	out.reset();
+	if (n < 0)
+		return true;
+	buf.resize(static_cast<std::size_t>(n));
+	if (!buf.starts_with("OK\n"))
+		return true;
+	Announcement parsed;
+	if (ParseAnnouncementJson(std::string_view(buf).substr(3), parsed))
+		out = std::move(parsed);
+	return true;
+#else
+	out.reset();
+	return true;
+#endif
+}
+
+std::string LoadDismissedAnnounceId()
+{
+	if (Sexy::GetAppDataFolder().empty())
+		return {};
+	std::ifstream in(Sexy::PathFromU8(Sexy::GetAppDataPath("relay-announce-pref.txt")));
+	if (!in)
+		return {};
+	std::string line;
+	while (std::getline(in, line))
+	{
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.starts_with("dismissed_announce_id="))
+			return line.substr(22);
+	}
+	return {};
+}
+
+void SaveDismissedAnnounceId(std::string_view id)
+{
+	if (Sexy::GetAppDataFolder().empty())
+		return;
+	const auto path = Sexy::PathFromU8(Sexy::GetAppDataPath("relay-announce-pref.txt"));
+	std::error_code ec;
+	std::filesystem::create_directories(path.parent_path(), ec);
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	if (out)
+		out << "dismissed_announce_id=" << id << '\n';
 }
 
 #ifdef PVZ_RELAY_ONLINE

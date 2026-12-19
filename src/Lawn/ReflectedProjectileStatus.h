@@ -1,9 +1,15 @@
 #pragma once
 
 #include "System/ActiveGameConfig.h"
+#include "System/ZombieElementComponent.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
+
+enum class ReflectedProjectileKind : int32_t
+{
+	None, Normal, Cold, Fire, Poison, Shock
+};
 
 struct ReflectedProjectileStatus
 {
@@ -57,3 +63,47 @@ struct ReflectedProjectileStatus
 		return aDamage;
 	}
 };
+
+inline int ReflectedDamage(ReflectedProjectileKind theKind)
+{
+	using Kind = ReflectedProjectileKind;
+	switch (theKind)
+	{
+	case Kind::Cold: return ActiveGameConfig::Int("zombie_mechanics.iron_door.cold_damage", 40, 0, 100000);
+	case Kind::Fire: return ActiveGameConfig::Int("zombie_mechanics.iron_door.fire_damage", 40, 0, 100000);
+	case Kind::Poison: return ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_damage", 35, 0, 100000);
+	case Kind::Shock: return ActiveGameConfig::Int("zombie_mechanics.iron_door.shock_damage", 40, 0, 100000);
+	default: return ActiveGameConfig::Int("zombie_mechanics.iron_door.normal_damage", 40, 0, 100000);
+	}
+}
+
+inline void ApplyReflectedStatus(ReflectedProjectileStatus& theStatus, ReflectedProjectileKind theKind)
+{
+	using Kind = ReflectedProjectileKind;
+	switch (theKind)
+	{
+	case Kind::Cold:
+		theStatus.slowTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.slow_ticks", 300, 0, 10000);
+		break;
+	case Kind::Poison:
+		theStatus.AddPoison(ActiveGameConfig::Int("zombie_mechanics.iron_door.poison_ticks", 400, 0, 10000));
+		break;
+	case Kind::Shock:
+		theStatus.paralysisTicks = ActiveGameConfig::Int("zombie_mechanics.iron_door.paralysis_ticks", 80, 0, 10000);
+		break;
+	default:
+		break;
+	}
+}
+
+inline void ResolveReflectedPlantHit(auto& board, auto& plant, ReflectedProjectileKind kind, int damage)
+{
+	if (kind == ReflectedProjectileKind::Fire)
+	{
+		board.ResolvePlantFireHit(&plant, damage, ActiveGameConfig::ReflectedFireGaugePercent() * 100);
+		return;
+	}
+	plant.TakeDamage(damage, nullptr);
+	if (!plant.mDead && plant.mPlantHealth > 0)
+		ApplyReflectedStatus(plant.mReflectedStatus, kind);
+}

@@ -63,8 +63,12 @@ private:
 		ALMANAC_BUTTON_HEX = 5,
 		ALMANAC_BUTTON_RELATED_HEX = 6,
 		ALMANAC_BUTTON_RELATED_PLANT = 7,
-		ALMANAC_BUTTON_RETURN_PLANT = 8
+		ALMANAC_BUTTON_RETURN_PLANT = 8,
+		ALMANAC_BUTTON_CLASSIC,
+		ALMANAC_BUTTON_EXTENDED
 	};
+	std::unique_ptr<LawnStoneButton> mClassicButton;
+	std::unique_ptr<LawnStoneButton> mExtendedButton;
 	std::unique_ptr<LawnStoneButton> mStarEffectsButton;
 	std::unique_ptr<LawnStoneButton> mRelatedHexButton;
 	std::unique_ptr<LawnStoneButton> mRelatedPlantButton;
@@ -126,7 +130,7 @@ public:
 	bool				ZombieHasSilhouette(ZombieType theZombieType);
 	bool						ZombieIsShown(ZombieType theZombieType);
 	bool						ZombieHasDescription(ZombieType theZombieType);
-	void						GetZombiePosition(ZombieType theZombieType, int& x, int& y);
+	void						GetZombiePosition(int index, int& x, int& y);
 	ZombieType					ZombieHitTest(int x, int y);
 	void						MouseUp(int x, int y, int theClickCount) override;
 	void						MouseDown(int x, int y, int theClickCount) override;
@@ -136,7 +140,7 @@ public:
 	void						ButtonDepress(int theId) override;
 //	virtual void				KeyChar(char theChar);
 
-	static ZombieType			GetZombieType(int theIndex);
+	ZombieType					GetZombieType(int theIndex) const;
 	void				ShowPlant(SeedType theSeedType);
 	void				ShowZombie(ZombieType theZombieType);
 };

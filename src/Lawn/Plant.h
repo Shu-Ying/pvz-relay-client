@@ -255,6 +255,10 @@ public:
 	int32_t                 mSquashLaunchX;
 	int32_t                 mSquashLaunchY;
 	alignas(void*) ZombieID mKelpSecondTargetID = ZombieID::ZOMBIEID_NULL;
+	static constexpr int BurnAshDuration = 40;
+	int                     mBurnAshTimer = 0;
+	bool                    IsBurningToAsh() const { return mBurnAshTimer > 0; }
+	void                    StartBurnToAsh();
 	int32_t                 mThreepeaterLaneMask = 0;
 	int32_t                 mThreepeaterBurstRow = 0;
 	uint8_t                 crushCharges = 0;
@@ -363,6 +367,7 @@ public:
 	bool                    IsSquashInvulnerable() const;
 	void                    RecordDamageTakenStat(int theAmount);
 	void                    TryWallnutThorns(int theDamageTaken);
+	int                     ApplyDamageToLayer(int damage, Zombie* attacker);
 	int                     TakeDamage(int theDamage, Zombie* theAttacker = nullptr, bool theIsBite = false, bool theOnTarget = false);
 	void                    BreakArmor(Zombie* theAttacker = nullptr);
 	void                    OnArmorBroken(Zombie* theAttacker = nullptr);

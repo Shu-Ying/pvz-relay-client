@@ -23,6 +23,7 @@
 #define __ZOMBIE_H__
 
 #include "System/EnemyHex.h"
+#include "System/Explorer.h"
 #include <cstdint>
 #include "GameObject.h"
 #include "ReflectedProjectileStatus.h"
@@ -259,6 +260,7 @@ public:
 	int                             mPlantStunTimer = 0;
 	int32_t                         mDoorReflectionHits = 0;
 	ReflectedProjectileStatus       mReflectedStatus{};
+	ExplorerState                   mExplorer{};
 	ZombieElementReactions          mElementReactions;
 	ZombieElementResistance         mElementResistance;
 	int                             tidalKnockbackCooldown = 0;
@@ -580,6 +582,9 @@ public:
 	void                            UpdateZombieBackupDancer();
 	ZombiePhase                     GetDancerPhase();
 	bool                            IsMovingAtChilledSpeed();
+	void                            RefreshExplorerVisualTracks();
+	void                            ExtinguishExplorer();
+	void                            UpdateExplorer();
 	void                            StartWalkAnim(int theBlendTime);
 	Reanimation*                    AddAttachedReanim(int thePosX, int thePosY, ReanimationType theReanimType);
 	void                            DragUnder();

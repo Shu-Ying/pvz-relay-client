@@ -111,6 +111,8 @@ struct CreateOptions
 	std::uint8_t cloudSaveSlot = 0;
 	std::string resumeCode;
 	bool allowSpectate = true;
+	bool useQqAvatar = false;
+	std::string avatarSaveKey;
 };
 
 enum class StatusKind : std::uint8_t
@@ -742,7 +744,7 @@ inline bool ParseRoomState(std::string_view json, RoomState& out)
 						return r.Array([&]()
 						{
 							int slot = 0;
-							if (!r.Int(slot)) return false;
+							if (!r.Int(slot) || slot < 0 || slot >= 64) return false;
 							item.missingSlots.push_back(slot);
 							return true;
 						});

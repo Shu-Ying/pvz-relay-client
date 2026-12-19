@@ -1,3 +1,4 @@
+#include "System/UmbrellaWear.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 /*
@@ -1607,6 +1608,7 @@ void Board::InitSurvivalStage()
 	mAbsoluteZeroFields.clear();
 	mElementMistFields.clear();
 	mPlantingStars.clear();
+	mBurnAshLayers.clear();
 	mCharmArrivalPulses.clear();
 	mLightningArcs.clear();
 	mThrowLandingVisuals.clear();
@@ -1698,7 +1700,7 @@ void Board::InitLevel()
 	mSnowSequence = 0;
 	mSnowCycleEnded = true;
 	mSnowCountdown = 7000;
-	mSnowPlantElements.clear();
+	mPlantElements.clear();
 	mSnowPlantOwners.clear();
 	mSnowOutgoing.clear();
 	mSnowDelivered.fill(0);
@@ -1726,6 +1728,7 @@ void Board::InitLevel()
 	mAbsoluteZeroFields.clear();
 	mElementMistFields.clear();
 	mPlantingStars.clear();
+	mBurnAshLayers.clear();
 	mCharmArrivalPulses.clear();
 	mLightningArcs.clear();
 	mThrowLandingVisuals.clear();
@@ -3827,6 +3830,8 @@ Plant* Board::NewPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 		mPlants.DataArrayFree(aPlant);
 		return nullptr;
 	}
+	if (!mBurnAshLayers.empty())
+		RelaySpectatorView::ClearBurnAshSlot(*this, *aPlant);
 	if (mApp->mPlantCombatOwner > 0 && mApp->mPlantCombatOwner != LocalPlantOwnerId())
 		mSnowPlantOwners.emplace(static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)), mApp->mPlantCombatOwner);
 	if (theSeedType == SeedType::SEED_LILYPAD)
@@ -5603,7 +5608,9 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 			return;
 		}
 
-		std::string aZombieName = std::format("[{}]", GetZombieDefinition(aZombie->mZombieType).mZombieName);
+		std::string aZombieName = aZombie->mZombieType == ZOMBIE_EXPLORER
+			? std::string(mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
+			: std::format("[{}]", GetZombieDefinition(aZombie->mZombieType).mZombieName);
 		mToolTip->SetTitle(aZombieName);
 		if (mApp->CanShowAlmanac() && aZombie->mZombieType != ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
 		{
@@ -10032,8 +10039,14 @@ void Board::UpdateAcidRain()
 	if (mAcidRainTicksLeft <= 0)
 		return;
 
-	if (--mAcidRainTicksLeft % AcidRain::TicksPerSecond == 0)
+	// Resolve the last protected pulse before wear can kill its umbrella.
+	if ((mAcidRainTicksLeft - 1) % AcidRain::TicksPerSecond == 0)
 		ApplyAcidRainPulse();
+	const int rate = UmbrellaWear::RainRate();
+	for (auto* plant : mPlants)
+		if (plant->mSeedType == SEED_UMBRELLA)
+			UmbrellaWear::RainTick(*this, plant, rate);
+	--mAcidRainTicksLeft;
 
 	if (mAcidRainTicksLeft == 0 && mCoins.HasCapacity())
 	{
@@ -11043,6 +11056,8 @@ void Board::SetTutorialState(TutorialState theTutorialState)
 
 void Board::UpdateGame()
 {
+	if (mApp->mGameScene == SCENE_PLAYING && !mBurnAshLayers.empty())
+		RelaySpectatorView::AdvanceBurnAsh(*this);
 	UpdateGameObjects();
 	if (StageHasFog() && mFogBlownCountDown > 0)
 	{
@@ -11070,6 +11085,8 @@ void Board::UpdateGame()
 		--mCoopButterCooldown;
 	if (HasSnowSkating() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear)
 		UpdateSnowSkating();
+	else if (!mPlantElements.empty())
+		AdvancePlantElements();
 	if (HasFullPool() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear)
 		UpdateDriftwood();
 	if (mVaseDropCountdown > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear)
@@ -11949,6 +11966,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		? (Projectile::GroundPeaFrameSpriteLimit / 3)
 		: Projectile::GroundPeaFrameSpriteLimit;
 
+	for (const auto& layer : mBurnAshLayers)
+		AddGameObjectRenderItemPlant(aRenderList, RENDER_ITEM_PLANT, layer.get());
+
 	{
 		for (Plant* aPlant : mPlants)
 		{
@@ -12238,6 +12258,11 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		case RenderObjectType::RENDER_ITEM_PLANT:
 		{
 			Plant* aPlant = aRenderItem.mPlant;
+			if (aPlant->IsBurningToAsh())
+			{
+				RelaySpectatorView::DrawBurnAsh(g, *aPlant);
+				break;
+			}
 			Graphics aPlantGraphics(*g);
 			aPlantGraphics.Translate(0, SnowSlideOffset(aPlant));
 			if (aPlant->BeginDraw(&aPlantGraphics))
@@ -13325,8 +13350,8 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 			if (!thePlant || aCount >= 2)
 				return;
 			const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(thePlant));
-			if (const auto aSnow = mSnowPlantElements.find(anId); aSnow != mSnowPlantElements.end())
-				aTryAdd(aSnow->second);
+			if (const auto aSnow = mPlantElements.find(anId); aSnow != mPlantElements.end())
+				aTryAdd(aSnow->second.slot);
 			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end())
 				aTryAdd(aRain->second.element);
 		};
@@ -13550,7 +13575,7 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 				mPendingHudHover.rows.push_back({BattleHud::COLOR_CARRIER_WARN, std::to_string(aSlot.carrier->mPlantHealth)});
 
 			for (int i = 0; i < aElemCount; ++i)
-				mPendingHudHover.rows.push_back({BattleHud::ElementColor(aElems[i].type), std::to_string(aElems[i].percent) + "%"});
+				mPendingHudHover.rows.push_back({BattleHud::ElementColor(aElems[i].type), aElems[i].PlantHoverText()});
 		}
 	}
 
@@ -14685,7 +14710,8 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		portrait.ClipRect(rect);
 		portrait.SetColorizeImages(!member.online);
 		portrait.SetColor(Color(255, 255, 255, 128));
-		app.mReanimatorCache->DrawRelayAvatar(&portrait, Rect(rect.mX + 2, rect.mY + 2, 30, 30), member.avatar);
+		app.mReanimatorCache->DrawRelayAvatar(&portrait, Rect(rect.mX + 2, rect.mY + 2, 30, 30),
+			member.avatar, member.avatarToken, member.avatarRev);
 		const Rect badge(rect.mX + 20, rect.mY, 14, 14);
 		g->SetColor(Color(44, 31, 22, 220));
 		g->FillRect(badge);
@@ -14767,7 +14793,8 @@ void Board::DrawRelaySupport(Graphics* g)
 				aPortrait.SetColorizeImages(true);
 				aPortrait.SetColor(Color(255, 255, 255, 128));
 			}
-			mApp->mReanimatorCache->DrawRelayAvatar(&aPortrait, aFrame, aMember->avatar);
+			mApp->mReanimatorCache->DrawRelayAvatar(&aPortrait, aFrame,
+				aMember->avatar, aMember->avatarToken, aMember->avatarRev);
 		}
 		else if (aFrame.mWidth > 0 && aFrame.mHeight > 0)
 		{
@@ -15089,7 +15116,9 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, Board* board)
 	auto aResult = aVictory ? app.GetString("RELAY_RESULT_VICTORY", "Victory") : app.GetString("RELAY_RESULT_DEFEAT", "Defeat");
 	if (!aVictory && aRoom.defeatScene.kind != ZOMBIE_INVALID)
 	{
-		const std::string aZombieName(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(aRoom.defeatScene.kind).mZombieName)));
+		const std::string aZombieName = aRoom.defeatScene.kind == ZOMBIE_EXPLORER
+			? std::string(app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
+			: std::string(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(aRoom.defeatScene.kind).mZombieName)));
 		aResult = std::vformat(app.GetString("RELAY_RESULT_BREACH_ZOMBIE", "Defeat - {} entered the house"),
 			std::make_format_args(aZombieName));
 	}
@@ -15544,18 +15573,48 @@ bool Board::IsSnowPlantFrozen(Plant* thePlant)
 {
 	if (!HasSnowSkating())
 		return false;
-	const auto anEntry = mSnowPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
-	return anEntry != mSnowPlantElements.end() && anEntry->second.IsActive(ElementType::Ice);
+	const auto anEntry = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
+	return anEntry != mPlantElements.end() && anEntry->second.slot.IsActive(ElementType::Ice);
 }
 
-const ZombieElementComponent* Board::PlantElementStatus(Plant* thePlant)
+bool Board::IsPlantBurning(Plant* plant)
 {
-	const auto id = static_cast<PlantID>(mPlants.DataArrayGetID(thePlant));
-	if (const auto snow = mSnowPlantElements.find(id); snow != mSnowPlantElements.end())
-		return &snow->second;
-	if (const auto rain = mAcidRainPlants.find(id); rain != mAcidRainPlants.end())
-		return &rain->second.element;
-	return nullptr;
+	if (mPlantElements.empty())
+		return false;
+	const auto it = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(plant)));
+	return it != mPlantElements.end() && it->second.slot.IsActive(ElementType::Fire);
+}
+
+void Board::ResolvePlantFireHit(Plant* plant, int damage, int fireGaugeBp, bool forceIgniteBypassCooldown)
+{
+	if (!plant || plant->mDead || plant->mPlantHealth <= 0 || plant->mSquished ||
+		plant->IsSquashInvulnerable() || IsGoldenFlowerPot(plant))
+		return;
+	const auto id = static_cast<PlantID>(mPlants.DataArrayGetID(plant));
+	if (PlantElements::FireHit(mPlantElements, id, *plant, damage, fireGaugeBp, forceIgniteBypassCooldown))
+		mApp->AddPvzpParticle(plant->mX + 40, plant->mY + 40, plant->mRenderOrder + 1, PARTICLE_ICE_TRAP_RELEASE);
+}
+
+void Board::AdvancePlantElements()
+{
+	// Damage callbacks can remove this plant or a supported plant from the map.
+	std::vector<std::pair<PlantID, int>> hits;
+	for (auto& [id, state] : mPlantElements)
+		if (const int damage = state.Advance(); damage > 0)
+			hits.emplace_back(id, damage);
+	std::erase_if(mPlantElements, [this](const auto& entry) {
+		auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(entry.first));
+		return !plant || plant->mDead || entry.second.Empty();
+	});
+	for (auto [id, damage] : hits)
+	{
+		auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(id));
+		if (!plant || plant->mDead || plant->mPlantHealth <= 0)
+			continue;
+		LawnApp::PlantOwnerScope owner(*mApp, SnowPlantOwner(plant));
+		LawnApp::CoopOperatorScope coop(*mApp, plant->mCoopOperator);
+		PlantElements::ApplyBurn(*plant, damage);
+	}
 }
 
 Point Board::PlantHealthBarPosition(Plant* thePlant)
@@ -15739,12 +15798,13 @@ std::string Board::TakeSnowPlantStack(int column, int row)
 					record.magnetItems[i] = {item.mItemType, FloatRoundToInt(item.mPosX - plant->mX),
 						FloatRoundToInt(item.mPosY - plant->mY), FloatRoundToInt(item.mDestOffsetX), FloatRoundToInt(item.mDestOffsetY)};
 			}
-		if (const auto* element = PlantElementStatus(plant))
+		if (const auto it = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(plant))); it != mPlantElements.end())
 		{
-			record.gauge = element->gaugeBp;
-			record.freezeState = static_cast<int>(element->state);
-			record.freezeTicks = element->ticks;
-			record.decay = element->decayTicks;
+			const auto element = it->second.SnowState();
+			record.gauge = element.gaugeBp;
+			record.freezeState = static_cast<int>(element.state);
+			record.freezeTicks = element.ticks;
+			record.decay = element.decayTicks;
 		}
 		if (auto* body = mApp->ReanimationTryToGet(plant->mBodyReanimID))
 		{
@@ -15894,14 +15954,18 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 			plant->mStateCountdown = 0;
 		}
 		const auto id = static_cast<PlantID>(mPlants.DataArrayGetID(plant));
-		if (r.gauge > 0 || r.freezeTicks > 0)
+		if (r.freezeState == static_cast<int>(ElementState::Fatigue))
+			mPlantElements[id].iceFatigue = r.freezeTicks;
+		else if (r.gauge > 0)
 		{
-			auto& element = mSnowPlantElements[id];
+			auto& element = mPlantElements[id].slot;
 			element.type = r.gauge > 0 ? ElementType::Ice : ElementType::None;
 			element.gaugeBp = r.gauge;
 			element.state = static_cast<ElementState>(r.freezeState);
 			element.ticks = r.freezeTicks;
-			element.decayTicks = r.decay;
+			element.decayTicks = element.state == ElementState::Active ? 0 : r.decay;
+			if (!element.IsValid())
+				mPlantElements.erase(id);
 		}
 		if (auto* body = mApp->ReanimationTryToGet(plant->mBodyReanimID);
 			body && r.frameStart >= 0 && r.frameCount > 0 && r.frameStart < body->mFrameStart + body->mFrameCount + 1000 &&
@@ -16252,11 +16316,7 @@ void Board::UpdateSnowSkating()
 		}
 	}
 
-	std::erase_if(mSnowPlantElements, [this](auto& entry) {
-		return !mPlants.DataArrayTryToGet(static_cast<unsigned>(entry.first));
-	});
-	for (auto& [id, element] : mSnowPlantElements)
-		element.AdvanceIceLifecycle();
+	AdvancePlantElements();
 	SyncSnowPlantTransfers();
 	std::erase_if(mSnowPlantOwners, [this](const auto& entry) {
 		return !mPlants.DataArrayTryToGet(static_cast<unsigned>(entry.first));
@@ -16303,12 +16363,8 @@ void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 				return std::abs(cell.mX - x) <= 1 && std::abs(cell.mY - y) <= 1;
 			}))
 			continue;
-		auto& element = mSnowPlantElements[static_cast<PlantID>(mPlants.DataArrayGetID(aPlant))];
-		if (element.Add(ElementType::Ice, 2000))
-		{
-			element.state = ElementState::Active;
-			element.ticks = ZombieElementComponent::IceDuration;
-		}
+		auto& element = mPlantElements[static_cast<PlantID>(mPlants.DataArrayGetID(aPlant))];
+		element.Add(ElementType::Ice, 2000);
 	}
 }
 
@@ -18838,16 +18894,16 @@ Zombie* Board::GetBossZombie()
 
 Plant* Board::FindUmbrellaPlant(int theGridX, int theGridY)
 {
-	for (Plant* aPlant : mPlants)
-	{
-		if (aPlant->mDead)
-			continue;
-		if (aPlant->mSeedType == SeedType::SEED_UMBRELLA && !aPlant->NotOnGround() && GridInRange(theGridX, theGridY, aPlant->mPlantCol, aPlant->mRow, 1, 1))
-		{
-			return aPlant;
-		}
-	}
+	for (Plant* plant : mPlants)
+		if (UmbrellaWear::Available(*this, plant) &&
+			GridInRange(theGridX, theGridY, plant->mPlantCol, plant->mRow, 1, 1))
+			return plant;
 	return nullptr;
+}
+
+bool Board::HandleUmbrellaTorchIntercept(Plant* umbrella)
+{
+	return UmbrellaWear::InterceptTorch(*this, umbrella);
 }
 
 void Board::DoFwoosh(int theRow)

@@ -25,6 +25,7 @@
 #include "PvzpLib/PvzpParticle.h"
 #include "PvzpLib/Reanimator.h"
 #include "ReanimationLawn.h"
+#include "ExtensionPlants.h"
 #include "PoolEffect.h"
 #include "ZombieStatusMeter.h"
 #include "graphics/Font.h"
@@ -938,7 +939,7 @@ bool IsLawnAnimation(unsigned type, bool coopIntro = false)
     if (type == REANIM_READYSETPLANT || type == REANIM_ZOMBIES_WON)
         return coopIntro;
     // The gameplay animation range is followed by the menu, garden and credits assets.
-    return (type >= REANIM_BLOOMERANG && type <= REANIM_LIGHTNING_REED) ||
+    return (type >= REANIM_BLOOMERANG && type <= REANIM_EXPLORER_TORCH_PROJ) ||
         (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE) ||
         type == REANIM_SODROLL || type == REANIM_HAMMER || type == REANIM_RAIN_CIRCLE ||
         type == REANIM_RAIN_SPLASH || type == REANIM_ZOMBIE_SURPRISE ||
@@ -1715,6 +1716,52 @@ void CapturePlant(CaptureList& list, Plant& plant)
     list.Add(std::move(item));
 }
 
+// Keep one render item per depth, so the two halves of a pumpkin still
+// straddle the live plant inside it. No gameplay IDs or animation handles.
+struct BurnAshLayer final : Plant
+{
+    std::vector<Drawable> frozen;
+    float foot = 0;
+    bool emit = false;
+};
+
+Drawable AshPose(const BurnAshLayer& layer, Drawable item)
+{
+    const int ticks = layer.mBurnAshTimer;
+    const float t = std::min(1.0f, ticks / 20.0f);
+    const float opacity = t * t * (3.0f - 2.0f * t);
+    const float scale = 0.58f + 0.42f * opacity;
+    const int alpha = static_cast<int>(std::lround(255 * opacity));
+    const int heat = std::clamp(ticks - 31, 0, 4);
+    item.tint = Color(11 + 61 * heat, 8 + 48 * heat, 6 + 32 * heat, alpha);
+    item.additive = Color(255, 139, 54, 50 * heat);
+    item.y = layer.foot + (item.y - layer.foot) * scale;
+    item.c *= scale;
+    item.d *= scale;
+    return item;
+}
+
+void CaptureBurnAsh(CaptureList& list)
+{
+    for (const auto& plant : list.board.mBurnAshLayers)
+    {
+        const auto& layer = static_cast<const BurnAshLayer&>(*plant);
+        for (const auto& item : layer.frozen)
+            list.Add(AshPose(layer, item));
+    }
+}
+
+void DrawPlantCel(Graphics& g, const Drawable& item, DrawPose pose)
+{
+    Image* image = Plant::GetImage(static_cast<SeedType>(item.type));
+    if (!image || image->mNumCols <= 0) return;
+    if (item.tint.mAlpha < 255)
+        g.SetScale(1.0f, 0.58f + 0.42f * item.tint.mAlpha / 255.0f, pose.x, pose.y);
+    g.SetColorizeImages(true);
+    g.SetColor(item.tint);
+    PvzpDrawImageCelF(&g, image, pose.x, pose.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
+}
+
 void CapturePlantMeters(CaptureList& list)
 {
     if (list.board.mApp->mGameScene != SCENE_PLAYING)
@@ -1761,7 +1808,7 @@ void CapturePlantMeters(CaptureList& list)
         if (cell.carrier && (!cell.main || cell.carrier->mPlantHealth < cell.carrier->mPlantMaxHealth))
             rows.push_back({BattleHud::COLOR_CARRIER_WARN, std::to_string(cell.carrier->mPlantHealth)});
         for (int i = 0; i < cell.elementCount; ++i)
-            rows.push_back({BattleHud::ElementColor(cell.elements[i].type), std::to_string(cell.elements[i].percent) + "%"});
+            rows.push_back({BattleHud::ElementColor(cell.elements[i].type), cell.elements[i].PlantHoverText()});
         list.AddHudHover(true, cell.bounds, cell.frame, topSlotY, std::move(rows));
     }
 }
@@ -2147,6 +2194,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
         butterY -= zombie.mPosY + 36.0f;
         switch (zombie.mZombieType)
         {
+        case ZOMBIE_EXPLORER:
         case ZOMBIE_POGO:
             butterY -= 5.0f;
             break;
@@ -2223,7 +2271,7 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShado
     }
     if (!(projectile.mGroundPea && projectile.mProjectileType == PROJECTILE_FIREBALL))
         list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
-    if (type == PROJECTILE_BLOOMERANG) return;
+    if (type == PROJECTILE_BLOOMERANG || type == PROJECTILE_EXPLORER_TORCH) return;
 
     float scale;
     Color tint;
@@ -2813,6 +2861,21 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
 void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose)
 {
     const auto& definition = *anim.mDefinition;
+    // Never apply remote Explorer indices to a local substitute skeleton.
+    if ((item.type == REANIM_EXPLORER || item.type == REANIM_EXPLORER_TORCH_PROJ) &&
+        (!ExtensionPlants::ExplorerAvailable() || definition.mTracks.count != static_cast<int>(item.groups.size())))
+    {
+        if (item.type == REANIM_EXPLORER)
+            app.mReanimatorCache->DrawCachedZombie(graphics, pose.x - 105, pose.y - 160, ZOMBIE_NORMAL);
+        else
+        {
+            graphics->SetColor(Color(255, 116, 24));
+            graphics->FillRect(static_cast<int>(pose.x) - 5, static_cast<int>(pose.y) - 11, 10, 22);
+            graphics->SetColor(Color(255, 227, 87));
+            graphics->FillRect(static_cast<int>(pose.x) - 3, static_cast<int>(pose.y) - 6, 6, 12);
+        }
+        return;
+    }
     const bool sharedGroup = item.type == REANIM_BONKCHOY && item.groups.size() == 1;
     const int trackCount = sharedGroup ? anim.mDefinition->mTracks.count : static_cast<int>(item.groups.size());
     const int frameEnd = item.frameStart + item.frameCount;
@@ -3092,6 +3155,7 @@ std::string Capture(Board& board, std::span<const AudioCue> audio)
             for (size_t index = first; index < list.items.size(); ++index)
                 list.items[index].y += offset;
         }
+    CaptureBurnAsh(list);
     CapturePlantMeters(list);
     for (Zombie* zombie : board.mZombies)
         if (zombie->mVisible && !zombie->mDead && zombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED)
@@ -3664,6 +3728,102 @@ void DrawRemoteHudHover(
 }
 }
 
+// Detached one-shot systems use the ordinary battle particle capture path.
+static void AshPuff(Plant& plant, int elapsed)
+{
+    const float x = plant.mX + plant.mWidth * 0.5f;
+    const float y = plant.mY + 40.0f - elapsed * 0.7f;
+    auto burst = [&](ParticleEffect effect, float scale, Color color) {
+        if (auto* p = plant.mApp->AddPvzpParticle(x, y, plant.mRenderOrder + 1, effect))
+        {
+            p->OverrideScale(nullptr, scale);
+            p->OverrideColor(nullptr, color);
+        }
+    };
+    if (!elapsed)
+        burst(PARTICLE_FIREBALL_DEATH, 0.32f, Color::White);
+    else
+        burst(PARTICLE_PUFF_SPLAT, 0.24f, Color(255, 58, 12, 195));
+    burst(PARTICLE_MOWER_CLOUD, elapsed ? 0.38f : 0.65f, Color(32, 25, 24, 175));
+}
+
+void FreezeBurnAsh(Plant& plant)
+{
+    Board& board = *plant.mBoard;
+    CaptureList list{board, {}, {}};
+    CapturePlant(list, plant);
+    const float slide = board.SnowSlideOffset(&plant);
+    const float offset = slide + PlantDrawHeightOffset(&board, &plant, plant.mSeedType, plant.mPlantCol, plant.mRow);
+    BurnAshLayer* layer = nullptr;
+    for (auto& item : list.items)
+    {
+        if (item.kind != Kind::Animation && item.kind != Kind::PlantCel) continue;
+        if (!layer || layer->mRenderOrder != item.order)
+        {
+            auto next = std::make_shared<BurnAshLayer>();
+            next->mApp = plant.mApp;
+            next->mBoard = &board;
+            next->mDead = true;
+            next->mSeedType = plant.mSeedType;
+            next->mImitaterType = plant.mImitaterType;
+            next->mPlantCol = plant.mPlantCol;
+            next->mRow = plant.mRow;
+            next->mRenderOrder = item.order;
+            next->mBurnAshTimer = plant.mBurnAshTimer;
+            next->mX = plant.mX;
+            next->mY = plant.mY + static_cast<int>(std::lround(offset));
+            next->mWidth = plant.mWidth;
+            next->foot = plant.mY + offset + 75.0f;
+            next->emit = !layer;
+            layer = next.get();
+            board.mBurnAshLayers.push_back(std::move(next));
+        }
+        item.y += slide;
+        item.entityId = 0;
+        layer->frozen.push_back(std::move(item));
+    }
+    AshPuff(layer ? *layer : plant, 0);
+}
+
+void AdvanceBurnAsh(Board& board)
+{
+    std::erase_if(board.mBurnAshLayers, [](const auto& plant) {
+        auto& layer = static_cast<BurnAshLayer&>(*plant);
+        const int elapsed = Plant::BurnAshDuration - --layer.mBurnAshTimer;
+        if (layer.emit && (elapsed == 10 || elapsed == 22 || elapsed == 31))
+            AshPuff(layer, elapsed);
+        return !layer.IsBurningToAsh();
+    });
+}
+
+void ClearBurnAshSlot(Board& board, const Plant& replacement)
+{
+    auto slot = [](const Plant& p) {
+        const auto seed = p.mSeedType == SEED_IMITATER ? p.mImitaterType : p.mSeedType;
+        if (seed == SEED_LILYPAD || seed == SEED_FLOWERPOT) return 1;
+        if (seed == SEED_PUMPKINSHELL) return 2;
+        return Plant::IsFlying(seed) ? 3 : 0;
+    };
+    std::erase_if(board.mBurnAshLayers, [&](const auto& p) {
+        return p->mRow == replacement.mRow && slot(*p) == slot(replacement) &&
+            (p->OccupiesColumn(replacement.mPlantCol) || replacement.OccupiesColumn(p->mPlantCol));
+    });
+}
+
+void DrawBurnAsh(Graphics* graphics, const Plant& plant)
+{
+    const auto& layer = static_cast<const BurnAshLayer&>(plant);
+    for (const auto& frozen : layer.frozen)
+    {
+        const auto item = AshPose(layer, frozen);
+        Graphics g(*graphics);
+        if (item.kind == Kind::PlantCel)
+            DrawPlantCel(g, item, item);
+        else if (auto* animation = gRendererCache.Get(item.type))
+            DrawAnimation(*layer.mApp, &g, item, *animation, item);
+    }
+}
+
 void Draw(Board& board, Graphics* graphics, const Snapshot& snapshot)
 {
     Draw(*board.mApp, graphics, snapshot, &board);
@@ -3751,10 +3911,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             break;
         case Kind::PlantCel:
         {
-            const auto seed = static_cast<SeedType>(item.type);
-            Image* image = Plant::GetImage(seed);
-            if (image && image->mNumCols > 0)
-                PvzpDrawImageCelF(&itemGraphics, image, item.x, item.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
+            DrawPlantCel(itemGraphics, item, item);
             break;
         }
         case Kind::SquishedPlant:
@@ -4020,10 +4177,7 @@ void DrawRenderDataFrame(
             break;
         case Kind::PlantCel:
         {
-            const auto seed = static_cast<SeedType>(item.type);
-            Image* image = Plant::GetImage(seed);
-            if (image && image->mNumCols > 0)
-                PvzpDrawImageCelF(&itemGraphics, image, pose.x, pose.y, std::min<int>(item.cel, image->mNumCols - 1), 0);
+            DrawPlantCel(itemGraphics, item, pose);
             break;
         }
         case Kind::SquishedPlant:
@@ -4203,6 +4357,7 @@ CoopRawFrame CaptureCoopRaw(
             TagDrawableRange(list.items, first, RelayCoopFrame::Priority::High, entityId, offset != 0.0f);
         }
 
+    CaptureBurnAsh(list);
     CapturePlantMeters(list);
     for (Zombie* zombie : board.mZombies)
         if (zombie->mVisible && !zombie->mDead && zombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED)

@@ -20,6 +20,7 @@
  */
 
 #include "Board.h"
+#include "System/ExtensionPlants.h"
 #include "Plant.h"
 #include "Zombie.h"
 #include "GridItem.h"
@@ -541,6 +542,8 @@ void CutScene::PlaceStreetZombies()
 			// aZombieValueTotal += GetZombieDefinition(aZombieType).mZombieValue;
 			// (void)aZombieValueTotal; // Unused
 
+			if (aZombieType == ZOMBIE_EXPLORER && !ExtensionPlants::ExplorerAvailable())
+				continue;
 			if (aZombieType == ZombieType::ZOMBIE_FLAG)
 			{
 				continue;
@@ -570,7 +573,7 @@ void CutScene::PlaceStreetZombies()
 	{
 		for (int aZombieType = 0; aZombieType < static_cast<int>(ZombieType::NUM_ZOMBIE_TYPES); aZombieType++)
 		{
-			if (aZombieType != ZombieType::ZOMBIE_YETI && mBoard->mZombieAllowed[aZombieType])
+			if (aZombieType != ZOMBIE_EXPLORER && aZombieType != ZombieType::ZOMBIE_YETI && mBoard->mZombieAllowed[aZombieType])
 			{
 				aZombieTypeCount[aZombieType] = std::max(aZombieTypeCount[aZombieType], 1);
 			}

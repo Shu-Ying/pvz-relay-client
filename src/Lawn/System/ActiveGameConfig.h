@@ -15,6 +15,10 @@ bool HasOverrides();
 std::string LanHostRequest();
 bool ElementResistanceEnabled(int difficulty);
 int Int(std::string_view path, int fallback, int minimum, int maximum);
+inline int ReflectedFireGaugePercent()
+{
+	return Int("zombie_mechanics.iron_door.fire_burn_gauge_percent", 25, 0, 100);
+}
 std::int64_t Counter(std::string_view path, std::int64_t fallback);
 double Number(std::string_view path, double fallback, double minimum, double maximum);
 bool Flag(std::string_view path, bool fallback);

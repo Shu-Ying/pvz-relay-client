@@ -11,6 +11,7 @@
 #include "RelayPerks.h"
 
 class Board;
+class Plant;
 class LawnApp;
 enum FoleyType : int32_t;
 enum BackgroundType : int32_t;
@@ -26,6 +27,10 @@ namespace RelaySpectatorView
 struct Frame;
 struct CoopCaptureData;
 struct CoopRenderData;
+void FreezeBurnAsh(Plant& plant);
+void DrawBurnAsh(Sexy::Graphics* graphics, const Plant& layer);
+void AdvanceBurnAsh(Board& board);
+void ClearBurnAshSlot(Board& board, const Plant& replacement);
 
 struct Snapshot
 {

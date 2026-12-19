@@ -1564,6 +1564,11 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 	gHdDirectoryIndex.clear();
 	gExtIndex.clear();
 	gExtFile.reset();
+#ifdef _WIN32
+	// A local executable can ship a newer incremental pack than its language directory.
+	if (const auto* base = SDL_GetBasePath())
+		IndexHdPak(Sexy::PathFromU8(base) / "ext_plants.pak", gExtFile, gExtIndex);
+#endif
 
 	std::vector<std::filesystem::path> aRoots{Sexy::PathFromU8(Sexy::GetResourceFolder())};
 #if defined(__ANDROID__) && !defined(__TERMUX__)
@@ -1592,11 +1597,6 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 #if defined(__ANDROID__) && !defined(__TERMUX__)
 	if (!gExtFile)
 		IndexHdPak(aRoots.front() / "bundled" / "ext_plants.pak", gExtFile, gExtIndex);
-#endif
-#ifdef _WIN32
-	if (!gExtFile)
-		if (const auto* base = SDL_GetBasePath())
-			IndexHdPak(Sexy::PathFromU8(base) / "ext_plants.pak", gExtFile, gExtIndex);
 #endif
 	if (!gExtFile)
 		Sexy::LogInfoLn("[ext_plants] ext_plants.pak not found in resource/base roots");

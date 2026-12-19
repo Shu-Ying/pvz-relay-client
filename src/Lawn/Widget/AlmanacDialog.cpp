@@ -21,6 +21,7 @@
 
 #include "Lawn/System/ExtensionPlants.h"
 #include <format>
+#include <span>
 #include <algorithm>
 #include <SDL3/SDL_timer.h>
 #include "../Board.h"
@@ -45,6 +46,16 @@ bool gZombieDefeated[NUM_ZOMBIE_TYPES] = { false };
 
 namespace
 {
+	// Page-local indices are deliberately independent of the wire IDs.
+	constexpr ZombieType ClassicZombies[] = {
+		ZOMBIE_NORMAL, ZOMBIE_FLAG, ZOMBIE_TRAFFIC_CONE, ZOMBIE_POLEVAULTER, ZOMBIE_PAIL,
+		ZOMBIE_NEWSPAPER, ZOMBIE_DOOR, ZOMBIE_FOOTBALL, ZOMBIE_DANCER, ZOMBIE_BACKUP_DANCER,
+		ZOMBIE_DUCKY_TUBE, ZOMBIE_SNORKEL, ZOMBIE_ZAMBONI, ZOMBIE_BOBSLED, ZOMBIE_DOLPHIN_RIDER,
+		ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_BALLOON, ZOMBIE_DIGGER, ZOMBIE_POGO, ZOMBIE_YETI,
+		ZOMBIE_BUNGEE, ZOMBIE_LADDER, ZOMBIE_CATAPULT, ZOMBIE_GARGANTUAR, ZOMBIE_IMP, ZOMBIE_BOSS
+	};
+	constexpr ZombieType ExtendedZombies[] = { ZOMBIE_EXPLORER };
+	static_assert(std::size(ClassicZombies) == NUM_ALMANAC_ZOMBIES);
 	constexpr int PlantColumns = 8, PlantRows = 6, PlantPitch = 78;
 	const Rect PlantGrid(26, 92, PlantColumns * 52, (PlantRows - 1) * PlantPitch + SEED_PACKET_HEIGHT);
 	const Rect ImitaterCard(20, 23, 34, 46);
@@ -588,6 +599,10 @@ AlmanacDialog::AlmanacDialog(LawnApp* theApp) : LawnDialog(theApp, DIALOG_ALMANA
 	mHexButton->mDrawStoneButton = true;
 	mHexButton->mParentWidget = this;
 
+	mClassicButton = MakeButton(ALMANAC_BUTTON_CLASSIC, this, mApp->GetString("ALMANAC_ZOMBIE_CLASSIC", "Classic"));
+	mExtendedButton = MakeButton(ALMANAC_BUTTON_EXTENDED, this, mApp->GetString("ALMANAC_ZOMBIE_EXTENDED", "Extended"));
+	mClassicButton->Resize(300, BOARD_HEIGHT - aButtonHeight - 2, 128, aButtonHeight);
+	mExtendedButton->Resize(436, BOARD_HEIGHT - aButtonHeight - 2, 128, aButtonHeight);
 	mStarEffectsButton = MakeButton(ALMANAC_BUTTON_STAR_EFFECTS, this, mApp->GetString("ALMANAC_STAR_EFFECTS", "Star Effects"));
 	mRelatedHexButton = MakeButton(ALMANAC_BUTTON_RELATED_HEX, this, mApp->GetString("ALMANAC_HEX_RELATED_BUTTON", "Related Hexes"));
 	constexpr int aRelatedHexWidth = 108;
@@ -644,6 +659,8 @@ void AlmanacDialog::ClearPlantsAndZombies()
 void AlmanacDialog::AddedToManager(WidgetManager* theWidgetManager)
 {
 	LawnDialog::AddedToManager(theWidgetManager);
+	AddWidget(mClassicButton.get());
+	AddWidget(mExtendedButton.get());
 	AddWidget(mStarEffectsButton.get());
 	AddWidget(mRelatedHexButton.get());
 	AddWidget(mRelatedPlantButton.get());
@@ -652,6 +669,8 @@ void AlmanacDialog::AddedToManager(WidgetManager* theWidgetManager)
 
 void AlmanacDialog::RemovedFromManager(WidgetManager* theWidgetManager)
 {
+	RemoveWidget(mClassicButton.get());
+	RemoveWidget(mExtendedButton.get());
 	RemoveWidget(mStarEffectsButton.get());
 	RemoveWidget(mRelatedHexButton.get());
 	RemoveWidget(mRelatedPlantButton.get());
@@ -729,6 +748,13 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 {
 	mTitlePressStart.reset();
 	mOpenPage = thePage;
+	const bool pages = thePage == ALMANAC_PAGE_ZOMBIES && ExtensionPlants::ExplorerAvailable();
+	if (!pages && mSelectedZombie == ZOMBIE_EXPLORER)
+		mSelectedZombie = ZOMBIE_NORMAL;
+	mClassicButton->SetVisible(pages);
+	mExtendedButton->SetVisible(pages);
+	mClassicButton->SetDisabled(mSelectedZombie != ZOMBIE_EXPLORER);
+	mExtendedButton->SetDisabled(mSelectedZombie == ZOMBIE_EXPLORER);
 	UpdatePlantPage();
 	ClearPlantsAndZombies();
 
@@ -925,6 +951,8 @@ void AlmanacDialog::Update()
 	if (SeedHitTest(aMouseX, aMouseY) != SeedType::SEED_NONE || ZombieHitTest(aMouseX, aMouseY) != ZombieType::ZOMBIE_INVALID ||
 		mCloseButton->IsMouseOver() || mIndexButton->IsMouseOver() || mPlantButton->IsMouseOver() || mZombieButton->IsMouseOver() ||
 		mHexButton->IsMouseOver() || aHexHover ||
+		(mClassicButton->mVisible && !mClassicButton->mDisabled && mClassicButton->mIsOver) ||
+		(mExtendedButton->mVisible && !mExtendedButton->mDisabled && mExtendedButton->mIsOver) ||
 		(mStarEffectsButton->mVisible && mStarEffectsButton->mIsOver) ||
 		(mRelatedHexButton->mVisible && !mRelatedHexButton->mDisabled && mRelatedHexButton->mIsOver) ||
 		(mRelatedPlantButton->mVisible && mRelatedPlantButton->mIsOver) ||
@@ -941,9 +969,11 @@ void AlmanacDialog::Update()
 	MarkDirty();
 }
 
-ZombieType AlmanacDialog::GetZombieType(int theIndex)
+ZombieType AlmanacDialog::GetZombieType(int index) const
 {
-	return theIndex < NUM_ZOMBIE_TYPES ? (ZombieType)theIndex : ZOMBIE_INVALID;
+	const std::span<const ZombieType> page = mSelectedZombie == ZOMBIE_EXPLORER
+		? std::span<const ZombieType>(ExtendedZombies) : std::span<const ZombieType>(ClassicZombies);
+	return static_cast<size_t>(index) < page.size() ? page[index] : ZOMBIE_INVALID;
 }
 
 void AlmanacDialog::DrawIndex(Graphics* g)
@@ -1211,7 +1241,7 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 	{
 		ZombieType aZombieType = GetZombieType(i);
 		int aPosX, aPosY;
-		GetZombiePosition(aZombieType, aPosX, aPosY);
+		GetZombiePosition(i, aPosX, aPosY);
 		if (aZombieType != ZombieType::ZOMBIE_INVALID)
 		{
 			if (!ZombieIsShown(aZombieType))
@@ -1219,7 +1249,7 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 			else
 			{
 				g->DrawImage(Sexy::IMAGE_ALMANAC_ZOMBIEWINDOW, aPosX, aPosY);
-				if (aZombieType == aZombieMouseOn)
+				if (aZombieType == aZombieMouseOn || aZombieType == mSelectedZombie)
 				{
 					g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
 					g->SetColor(Color(255, 255, 255, 48));
@@ -1268,7 +1298,7 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 				aZombieGraphics.SetColorizeImages(false);
 
 				g->DrawImage(Sexy::IMAGE_ALMANAC_ZOMBIEWINDOW2, aPosX, aPosY);
-				if (aZombieType == aZombieMouseOn)
+				if (aZombieType == aZombieMouseOn || aZombieType == mSelectedZombie)
 				{
 					g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
 					g->SetColor(Color(255, 255, 255, 48));
@@ -1307,14 +1337,19 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 	g->DrawImage(Sexy::IMAGE_ALMANAC_ZOMBIECARD, 455, 78);
 
 	const ZombieDefinition& aZombieDef = GetZombieDefinition(mSelectedZombie);
-	std::string aName = ZombieHasSilhouette(mSelectedZombie) ? "???" : std::format("[{}]", aZombieDef.mZombieName);
+	std::string aName = mSelectedZombie == ZOMBIE_EXPLORER ? mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+		ZombieHasSilhouette(mSelectedZombie) ? "???" : std::format("[{}]", aZombieDef.mZombieName);
 	PvzpDrawString(g, aName, 613, 362, Sexy::FONT_DWARVENTODCRAFT18GREENINSET, Color(190, 255, 235, 255), DS_ALIGN_CENTER);
 
 	std::string aDescription;
 	DrawStringJustification aAlign;
 	if (ZombieHasDescription(mSelectedZombie))
 	{
-		aDescription = PvzpStringTranslate(std::format("[{}_DESCRIPTION]", aZombieDef.mZombieName));
+		if (mSelectedZombie == ZOMBIE_EXPLORER)
+			aDescription = mApp->GetString("ZOMBIE_EXPLORER_DESCRIPTION",
+				"His torch burns plants on contact. He also throws torches down his lane. Umbrella Leaves can block them, but catch fire. Hit him with ice to put out his torch for good.");
+		else
+			aDescription = PvzpStringTranslate(std::format("[{}_DESCRIPTION]", aZombieDef.mZombieName));
 		aAlign = DS_ALIGN_LEFT;
 	}
 	else
@@ -1404,7 +1439,8 @@ bool AlmanacDialog::ZombieIsShown(ZombieType theZombieType)
 {
 	// Unlock all 26 standard Almanac zombies (ZOMBIE_NORMAL .. ZOMBIE_BOSS) at the display layer
 	// without exposing internal/derived zombie enums outside the Almanac grid.
-	return theZombieType >= ZombieType::ZOMBIE_NORMAL && theZombieType <= ZombieType::ZOMBIE_BOSS;
+	return std::ranges::find(ClassicZombies, theZombieType) != std::end(ClassicZombies) ||
+		(theZombieType == ZOMBIE_EXPLORER && ExtensionPlants::ExplorerAvailable());
 }
 
 bool AlmanacDialog::ZombieHasDescription(ZombieType theZombieType)
@@ -1412,14 +1448,14 @@ bool AlmanacDialog::ZombieHasDescription(ZombieType theZombieType)
 	return ZombieIsShown(theZombieType);
 }
 
-void AlmanacDialog::GetZombiePosition(ZombieType theZombieType, int& x, int& y)
+void AlmanacDialog::GetZombiePosition(int index, int& x, int& y)
 {
-	if (theZombieType == ZombieType::ZOMBIE_BOSS)
+	if (GetZombieType(index) == ZOMBIE_BOSS)
 		x = 192, y = 486;
 	else
 	{
-		x = theZombieType % 5 * 85 + 22;
-		y = theZombieType / 5 * 80 + 86;
+		x = index % 5 * 85 + 22;
+		y = index / 5 * 80 + 86;
 	}
 }
 
@@ -1433,7 +1469,7 @@ ZombieType AlmanacDialog::ZombieHitTest(int x, int y)
 			if (aZombieType != ZombieType::ZOMBIE_INVALID && ZombieIsShown(aZombieType))
 			{
 				int aZombieX, aZombieY;
-				GetZombiePosition(aZombieType, aZombieX, aZombieY);
+				GetZombiePosition(i, aZombieX, aZombieY);
 				if (Rect(aZombieX, aZombieY, 76, 76).Contains(x, y))
 					return aZombieType;
 			}
@@ -1612,7 +1648,11 @@ void AlmanacDialog::KeyDown(KeyCode theKey, [[maybe_unused]] bool theIsRepeat)
 
 void AlmanacDialog::ButtonDepress(int theId)
 {
-	if (theId == ALMANAC_BUTTON_STAR_EFFECTS)
+	if (theId == ALMANAC_BUTTON_CLASSIC)
+		ShowZombie(ClassicZombies[0]);
+	else if (theId == ALMANAC_BUTTON_EXTENDED)
+		ShowZombie(ExtendedZombies[0]);
+	else if (theId == ALMANAC_BUTTON_STAR_EFFECTS)
 		ShowStarEffects();
 	else if (theId == ALMANAC_BUTTON_RELATED_HEX)
 		OpenHexPageForPlant(mSelectedSeed);

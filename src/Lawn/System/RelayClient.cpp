@@ -71,7 +71,7 @@ bool IsBreachableRelayZombie(int kind, bool mindControlled = false)
 {
 	return (kind >= ZOMBIE_NORMAL && kind <= ZOMBIE_POGO) ||
 		(kind >= ZOMBIE_LADDER && kind <= ZOMBIE_IMP) ||
-		kind == ZOMBIE_REDEYE_GARGANTUAR ||
+		kind == ZOMBIE_REDEYE_GARGANTUAR || kind == ZOMBIE_EXPLORER ||
 		(mindControlled && (kind == ZOMBIE_YETI || (kind >= ZOMBIE_PEA_HEAD && kind <= ZOMBIE_TALLNUT_HEAD)));
 }
 
@@ -105,7 +105,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 36;
+constexpr int RelayRoomHandshakeVersion = 37;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -360,6 +360,7 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 	const auto maxArmor = [&](int hp, int carriedMax) {
 		return hp > 0 && enemyHex ? carriedMax : charm.mindControlled ? (hp * 5 + 2) / 4 : hp;
 	};
+	if (kind == ZOMBIE_EXPLORER && (helmHp || extraHelmHp || shieldHp)) return false;
 	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
 		(Zombie::SupportsLayeredArmor(static_cast<ZombieType>(kind)) ?
 			(helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) || shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType), enemyHex ? enemyHex->shieldMax : 0) ||
@@ -2710,6 +2711,9 @@ struct RelayClient::State
 				opts.cloudSaveKey = cloud.cloudSaveKey;
 				opts.cloudSaveSlot = cloud.cloudSaveSlot;
 				opts.resumeCode = cloud.resumeCode;
+				opts.allowSpectate = cloud.allowSpectate;
+				opts.useQqAvatar = cloud.useQqAvatar;
+				opts.avatarSaveKey = cloud.avatarSaveKey;
 			}
 			return RelayOnline::MakeTransport(server, opts);
 		};
@@ -3159,8 +3163,22 @@ struct RelayClient::State
 			RoomMember member;
 			int online;
 			std::string name, extra;
-			if (!(input >> member.seat >> member.id >> online >> member.avatar >> name) || (input >> extra) ||
+			if (!(input >> member.seat >> member.id >> online >> member.avatar >> name) ||
 				member.seat < 1 || member.seat > 2 || online < 0 || online > 1 || member.avatar < 0 || member.avatar > 4)
+				return false;
+			if (IsOnlineRoom())
+			{
+				std::string qqTok;
+				uint32_t qqRev = 0;
+				if (!(input >> qqTok >> qqRev) || (input >> extra))
+					return false;
+				if (qqTok != "-" && qqRev > 0)
+				{
+					member.avatarToken = std::move(qqTok);
+					member.avatarRev = qqRev;
+				}
+			}
+			else if (input >> extra)
 				return false;
 			const auto decoded = DecodeRelayText(name, 192);
 			if (!decoded)
@@ -3196,7 +3214,21 @@ struct RelayClient::State
 			std::string name, extra;
 			if (!(fields >> target >> capability >> partner.id >> online >> takeover >> partner.avatar >> name) ||
 				capability != 1 || online < 0 || online > 1 || takeover < 0 || takeover > 1 ||
-				partner.avatar < 0 || partner.avatar > 4 || (fields >> extra))
+				partner.avatar < 0 || partner.avatar > 4)
+				return false;
+			if (IsOnlineRoom())
+			{
+				std::string qqTok;
+				uint32_t qqRev = 0;
+				if (!(fields >> qqTok >> qqRev) || (fields >> extra))
+					return false;
+				if (qqTok != "-" && qqRev > 0)
+				{
+					partner.avatarToken = std::move(qqTok);
+					partner.avatarRev = qqRev;
+				}
+			}
+			else if (fields >> extra)
 				return false;
 			auto member = std::ranges::find(memberUpdates, target, &RoomMember::seat);
 			if (member == memberUpdates.end())
@@ -3470,11 +3502,25 @@ struct RelayClient::State
 				SeatModifiers modifiers;
 				std::string extra;
 				if (!(input >> modifiers.budgetMult >> modifiers.eliteWeightMult >> modifiers.bonusSun >>
-					modifiers.seedCooldownReduction) || (input >> extra) ||
+					modifiers.seedCooldownReduction) ||
 					!(modifiers.budgetMult >= 0.01 && modifiers.budgetMult <= 100.0) ||
 					!(modifiers.eliteWeightMult >= 0.01 && modifiers.eliteWeightMult <= 100.0) ||
 					modifiers.bonusSun < 0 || modifiers.bonusSun > 1000 ||
 					!(modifiers.seedCooldownReduction >= 0.0 && modifiers.seedCooldownReduction <= 0.99))
+					return false;
+				if (IsOnlineRoom())
+				{
+					std::string qqTok;
+					uint32_t qqRev = 0;
+					if (!(input >> qqTok >> qqRev) || (input >> extra))
+						return false;
+					if (qqTok != "-" && qqRev > 0)
+					{
+						member.avatarToken = std::move(qqTok);
+						member.avatarRev = qqRev;
+					}
+				}
+				else if (input >> extra)
 					return false;
 				member.seatModifiers = modifiers;
 			}
@@ -3494,7 +3540,8 @@ struct RelayClient::State
 				const auto end = token.data() + token.size();
 				const auto parsed = std::from_chars(token.data(), end, value);
 				if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
-				if (value && (i >= localExtensions->size() || value != (*localExtensions)[i])) return false;
+				const auto local = i < localExtensions->size() ? (*localExtensions)[i] : 0;
+				if (value && value != local && !(i == ExtensionPlants::ExplorerSlot && !local)) return false;
 				required.push_back(value);
 			}
 			pendingExtensions = std::move(required);
@@ -3579,6 +3626,58 @@ struct RelayClient::State
 			update.observerSeat = std::exchange(observerUpdate, 0);
 			update.observerSeatsAvailable = std::exchange(observerSeatsUpdate, false);
 			update.observers = std::exchange(observerMembersUpdate, {});
+			if (IsOnlineRoom() && gLawnApp)
+			{
+				auto findNewToken = [&](uint64_t id) -> const std::string* {
+					for (const auto& m : update.members)
+					{
+						if (m.id == id)
+							return &m.avatarToken;
+						if (m.coopPartner && m.coopPartner->id == id)
+							return &m.coopPartner->avatarToken;
+					}
+					for (const auto& o : update.observers)
+					{
+						if (o.id == id)
+							return &o.avatarToken;
+					}
+					return nullptr;
+				};
+				auto checkEvict = [&](uint64_t id, const std::string& oldTok) {
+					if (id == 0 || oldTok.empty())
+						return;
+					if (const auto* nowTok = findNewToken(id); nowTok && nowTok->empty())
+						gLawnApp->AvatarCache().EvictToken(oldTok);
+				};
+				for (const auto& m : room.members)
+				{
+					checkEvict(m.id, m.avatarToken);
+					if (m.coopPartner)
+						checkEvict(m.coopPartner->id, m.coopPartner->avatarToken);
+				}
+				for (const auto& o : room.observers)
+					checkEvict(o.id, o.avatarToken);
+				if (update.observerSeat >= 1 && update.observerSeat <= 2)
+				{
+					const auto& selfObs = update.observers[update.observerSeat - 1];
+					if (!selfObs.avatarToken.empty())
+						gLawnApp->RecordSelfQqAvatar(selfObs.avatarToken, selfObs.avatarRev);
+				}
+				else
+				{
+					for (const auto& m : update.members)
+					{
+						if (m.seat == update.self)
+						{
+							if (update.coopRole == RelayCoop::Role::P2 && m.coopPartner && !m.coopPartner->avatarToken.empty())
+								gLawnApp->RecordSelfQqAvatar(m.coopPartner->avatarToken, m.coopPartner->avatarRev);
+							else if (update.coopRole != RelayCoop::Role::P2 && !m.avatarToken.empty())
+								gLawnApp->RecordSelfQqAvatar(m.avatarToken, m.avatarRev);
+							break;
+						}
+					}
+				}
+			}
 			if (coopIdentity)
 			{
 				update.coopSupported = true;
@@ -3617,6 +3716,10 @@ struct RelayClient::State
 			if (update.port == pendingPort)
 				pendingPort = 0;
 			if (update.phase != 'W' && update.phase != 'X' && !pendingExtensions) return false;
+			if (!update.observerSeat && pendingExtensions && pendingExtensions->size() > ExtensionPlants::ExplorerSlot &&
+				(*pendingExtensions)[ExtensionPlants::ExplorerSlot] &&
+				(!localExtensions || localExtensions->size() <= ExtensionPlants::ExplorerSlot || !(*localExtensions)[ExtensionPlants::ExplorerSlot]))
+				return false;
 			ExtensionPlants::roomVersions = pendingExtensions;
 			pendingExtensions.reset();
 			room = std::move(update);
@@ -4293,7 +4396,12 @@ struct RelayClient::State
 					const bool postVault = (delivery.flags & 2U) != 0;
 					const bool balloonDropped = (delivery.flags & 4U) != 0;
 					const int subtypeState = (delivery.flags & RelayZombieSubtypeStateMask) >> RelayZombieSubtypeStateShift;
-					if (zombie->mZombieType == ZOMBIE_POLEVAULTER && (postVault || !hasObject))
+					if (zombie->mZombieType == ZOMBIE_EXPLORER)
+					{
+						zombie->mExplorer.Decode(subtypeState);
+						zombie->RefreshExplorerVisualTracks();
+					}
+					else if (zombie->mZombieType == ZOMBIE_POLEVAULTER && (postVault || !hasObject))
 					{
 						zombie->mHasObject = false;
 						zombie->mZombiePhase = ZombiePhase::PHASE_POLEVAULTER_POST_VAULT;
@@ -4649,6 +4757,8 @@ struct RelayClient::State
 					return false;
 			}
 			if (!ReadRelayArmor(input, delivery.armor, delivery.blindBox, delivery.charm, delivery.kind, delivery.helmet, delivery.shield) ||
+				(delivery.kind == ZOMBIE_EXPLORER && (((delivery.flags & RelayZombieSubtypeStateMask) >> RelayZombieSubtypeStateShift) > 7 ||
+					delivery.shield || delivery.helmet || delivery.blindBox.isBlindBox)) ||
 				!IsBreachableRelayZombie(delivery.kind, delivery.charm.mindControlled || delivery.hasBeenBounced) ||
 				(delivery.bounceSource != ZombieBounceSource::None && delivery.charm.mindControlled) ||
 				(delivery.charm.mindControlled && delivery.charm.bodyMax < delivery.body))
@@ -4970,6 +5080,18 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 		return nullptr;
 	auto cloudOptions = cloud;
 	cloudOptions.allowSpectate = settings.allowSpectate;
+	if (gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline())
+	{
+		cloudOptions.useQqAvatar = true;
+		cloudOptions.avatarSaveKey = RelayOnline::CloudSaveKey();
+	}
+	else
+	{
+		cloudOptions.useQqAvatar = false;
+		cloudOptions.avatarSaveKey.clear();
+	}
+	if (gLawnApp)
+		gLawnApp->AvatarCache().SetServer(server.address, server.allowInsecure);
 	auto state = State::OpenOnline(std::move(server), "-", std::move(cloudOptions));
 	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
 		EncodeRelayText(settings.name), EncodeRelayText(settings.password), identity, avatar,
@@ -4992,7 +5114,15 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 		if (server.address.empty() || server.address != address || !IsRelayToken(roomId) || !IsRelayToken(identity) ||
 			avatar < 0 || avatar > 4 || name.empty() || name.size() > 192 || password.size() > 128)
 			return nullptr;
-		auto state = State::OpenOnline(std::move(server), roomId);
+		RelayCloudSave::CreateOptions joinOptions;
+		if (gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline())
+		{
+			joinOptions.useQqAvatar = true;
+			joinOptions.avatarSaveKey = RelayOnline::CloudSaveKey();
+		}
+		if (gLawnApp)
+			gLawnApp->AvatarCache().SetServer(server.address, server.allowInsecure);
+		auto state = State::OpenOnline(std::move(server), roomId, std::move(joinOptions));
 		state->token = NewRelayToken();
 		state->roomHello = std::format("{} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
 			EncodeRelayText(name), EncodeRelayText(password));
@@ -5512,12 +5642,18 @@ bool RelayClient::QueueLanAugmentTestFlags(int flags)
 		state.room.phase == 'P' && state.Queue(std::format("TESTHEX {} {}\n", state.room.match, flags));
 }
 
-void RelayClient::ChangeRoomAvatar(int avatar)
+void RelayClient::ChangeRoomAvatar(int avatar, bool useQqAvatar, std::string_view avatarSaveKey)
 {
 	auto& state = *mState;
 	if (!state.roomMode || state.roomClosed || avatar < 0 || avatar > 4 || !state.departing.empty())
 		return;
 	state.roomAvatar = avatar;
+	if (state.IsOnlineRoom() && state.transport)
+	{
+		if (state.joined)
+			state.transport->SendOnlineAvatar(avatar, useQqAvatar, useQqAvatar ? avatarSaveKey : std::string_view{});
+		return;
+	}
 	SendRoomCommand(std::format("AVATAR {}", avatar));
 }
 
@@ -5668,7 +5804,9 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	unsigned flags = zombie.mHasObject ? 1U : 0U;
 	if (zombie.mZombieType == ZOMBIE_POLEVAULTER && zombie.mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_POST_VAULT)
 		flags |= 2U;
-	if (zombie.mZombieType == ZOMBIE_POLEVAULTER)
+	if (zombie.mZombieType == ZOMBIE_EXPLORER)
+		flags |= static_cast<unsigned>(zombie.mExplorer.Encode()) << RelayZombieSubtypeStateShift;
+	else if (zombie.mZombieType == ZOMBIE_POLEVAULTER)
 		flags |= static_cast<unsigned>(std::clamp(zombie.mPoleRunTicks, 0, 6000)) << RelayZombieSubtypeStateShift;
 	else if (zombie.mZombieType == ZOMBIE_LADDER && zombie.mShieldType == SHIELDTYPE_LADDER)
 		flags |= static_cast<unsigned>(std::clamp(zombie.mCarriedLadders, 1, 2)) << RelayZombieSubtypeStateShift;
