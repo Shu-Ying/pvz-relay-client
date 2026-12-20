@@ -143,22 +143,40 @@ int main()
 		assert(!hud.button.Overlaps(menuButton));
 		assert(!hud.toast.Overlaps(hud.button));
 
-		// Main menu dual-slot Online / Cloud small gravestone layout (800x600 idle)
+		// Main menu tilted 3/4 dual-slot Online / Cloud small gravestone layout (800x600 grounded foreground dirt)
 		{
-			const Box zenCan{171, 401, 130, 130};
-			const Box almanac{327, 428, 99, 99};
+			const Box zenCan{
+				71 + static_cast<int>(MainMenuRelayGraveLayout::ZenGardenTrackOffsetX),
+				41 + static_cast<int>(MainMenuRelayGraveLayout::ZenGardenTrackOffsetY), 130, 130};
+			const Box almanac{
+				71 + static_cast<int>(MainMenuRelayGraveLayout::AlmanacTrackOffsetX),
+				41 + static_cast<int>(MainMenuRelayGraveLayout::AlmanacTrackOffsetY), 99, 99};
+			const Box store{
+				71 + static_cast<int>(MainMenuRelayGraveLayout::StoreTrackOffsetX),
+				41 + static_cast<int>(MainMenuRelayGraveLayout::StoreTrackOffsetY), 130, 89};
+			const Box options{565, 490, 81, 31};
 			const Box waterBubble{zenCan.x + MainMenuRelayGraveLayout::WaterBubbleOffsetX,
 				zenCan.y + MainMenuRelayGraveLayout::WaterBubbleOffsetY, 50, 50};
 			const auto gl = ComputeMainMenuRelayGraveLayout(
 				71 + static_cast<int>(MainMenuRelayGraveLayout::TrackOffsetX),
 				41 + static_cast<int>(MainMenuRelayGraveLayout::TrackOffsetY));
 			assert(gl.graveRect.Inside(screen));
+			assert(gl.graveRect.Bottom() >= 520 && gl.graveRect.Bottom() <= 530);
 			assert(gl.onlineSlab.Inside(gl.graveRect));
 			assert(gl.cloudSlab.Inside(gl.graveRect));
-			assert(gl.onlineSlab.h >= 32 && gl.cloudSlab.h >= 32);
-			assert(!gl.onlineSlab.Overlaps(gl.cloudSlab));
+			const auto uc = gl.onlineQuad.Center();
+			const auto lc = gl.cloudQuad.Center();
+			assert(gl.onlineQuad.Contains(uc.x, uc.y) && !gl.cloudQuad.Contains(uc.x, uc.y));
+			assert(gl.cloudQuad.Contains(lc.x, lc.y) && !gl.onlineQuad.Contains(lc.x, lc.y));
+			// Left 3D shaded stone wall (~u=0.12) must NOT trigger either tilted slab quad
+			const float sideWallX = gl.graveRect.x + gl.graveRect.w * 0.12f;
+			assert(!gl.onlineQuad.Contains(sideWallX, uc.y));
+			assert(!gl.cloudQuad.Contains(sideWallX, lc.y));
+			// Zero hitbox overlap with watering can, almanac, store, options, or waterdrop bubble
 			assert(!gl.onlineSlab.Overlaps(zenCan) && !gl.cloudSlab.Overlaps(zenCan));
 			assert(!gl.onlineSlab.Overlaps(almanac) && !gl.cloudSlab.Overlaps(almanac));
+			assert(!gl.onlineSlab.Overlaps(store) && !gl.cloudSlab.Overlaps(store));
+			assert(!store.Overlaps(options));
 			assert(!gl.graveRect.Overlaps(waterBubble));
 		}
 

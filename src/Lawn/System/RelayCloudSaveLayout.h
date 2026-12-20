@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace RelayCloudSaveLayout
 {
@@ -100,27 +101,96 @@ inline RetryButtonLayout ComputeInGameCloudHud(int logicalWidth, int logicalHeig
 	return out;
 }
 
+struct Vec2
+{
+	float x = 0.0f;
+	float y = 0.0f;
+};
+
+struct Quad
+{
+	// Clockwise in screen coordinates (+X right, +Y down): TL, TR, BR, BL.
+	std::array<Vec2, 4> corners{};
+
+	Vec2 Center() const
+	{
+		return {
+			(corners[0].x + corners[1].x + corners[2].x + corners[3].x) * 0.25f,
+			(corners[0].y + corners[1].y + corners[2].y + corners[3].y) * 0.25f
+		};
+	}
+
+	Box BoundingBox() const
+	{
+		float minX = corners[0].x, maxX = corners[0].x;
+		float minY = corners[0].y, maxY = corners[0].y;
+		for (int i = 1; i < 4; ++i)
+		{
+			minX = std::min(minX, corners[i].x);
+			maxX = std::max(maxX, corners[i].x);
+			minY = std::min(minY, corners[i].y);
+			maxY = std::max(maxY, corners[i].y);
+		}
+		const int x0 = static_cast<int>(std::floor(minX));
+		const int y0 = static_cast<int>(std::floor(minY));
+		const int x1 = static_cast<int>(std::ceil(maxX));
+		const int y1 = static_cast<int>(std::ceil(maxY));
+		return {x0, y0, std::max(1, x1 - x0), std::max(1, y1 - y0)};
+	}
+
+	bool Contains(float px, float py) const
+	{
+		for (int i = 0; i < 4; ++i)
+		{
+			const auto& a = corners[i];
+			const auto& b = corners[(i + 1) & 3];
+			// Screen coords (+X right, +Y down): inward normal of clockwise edge (dx, dy) is (-dy, dx).
+			const float cross = -(b.y - a.y) * (px - a.x) + (b.x - a.x) * (py - a.y);
+			if (cross < 0.0f)
+				return false;
+		}
+		return true;
+	}
+};
+
 struct MainMenuRelayGraveLayout
 {
-	// Normalized slab regions measured from cropped 2x assets/ui/main_menu_relay_grave.png (216x278).
-	static constexpr int LogicalWidth = 108;
-	static constexpr int LogicalHeight = 139;
-	static constexpr float TrackOffsetX = 221.0f; // 71 + 221 = 292 at idle
-	static constexpr float TrackOffsetY = 261.0f; // 41 + 261 = 302 at idle
-	static constexpr float UpperU0 = 0.130f;
-	static constexpr float UpperV0 = 0.264f;
-	static constexpr float UpperU1 = 0.880f;
-	static constexpr float UpperV1 = 0.506f;
-	static constexpr float LowerU0 = 0.142f;
-	static constexpr float LowerV0 = 0.522f;
-	static constexpr float LowerU1 = 0.866f;
-	static constexpr float LowerV1 = 0.766f;
-	static constexpr int WaterBubbleOffsetX = 58;
+	// Counter-clockwise tilted 3/4 gravestone layout (800x600 logical coords) measured from 2x main_menu_relay_grave.png (208x254).
+	static constexpr int LogicalWidth = 104;
+	static constexpr int LogicalHeight = 127;
+	static constexpr float TrackOffsetX = 185.0f; // 71 + 185 = 256 at idle
+	static constexpr float TrackOffsetY = 357.0f; // 41 + 357 = 398 at idle (slanted base: y=523 left .. y=507 right on dirt)
+	static constexpr float UpperAngleDeg = -10.7f; // counter-clockwise tilt (left-low, right-high) matching upper stone slab
+	static constexpr float LowerAngleDeg = -13.2f; // counter-clockwise tilt (left-low, right-high) matching lower stone slab
+	static constexpr float ShadowAngleDeg = -14.5f; // counter-clockwise tilt matching slanted stone bottom
+	static constexpr std::array<Vec2, 4> UpperQuadUV{{
+		{0.270f, 0.310f}, // TL
+		{0.822f, 0.232f}, // TR
+		{0.846f, 0.464f}, // BR
+		{0.316f, 0.552f}, // BL
+	}};
+	static constexpr std::array<Vec2, 4> LowerQuadUV{{
+		{0.326f, 0.594f}, // TL
+		{0.854f, 0.506f}, // TR
+		{0.884f, 0.746f}, // BR
+		{0.370f, 0.858f}, // BL
+	}};
+	static constexpr float ZenGardenTrackOffsetX = 77.0f;  // 148 at idle (right = 278)
+	static constexpr float ZenGardenTrackOffsetY = 360.0f; // 401 at idle
+	static constexpr float AlmanacTrackOffsetX = 280.0f;   // 351 at idle (clear of lower slab BR x=348)
+	static constexpr float AlmanacTrackOffsetY = 387.0f;   // 428 at idle
+	static constexpr float StoreTrackOffsetX = 344.0f;     // 415 at idle (right = 545, clear of Options x=565)
+	static constexpr float StoreTrackOffsetY = 441.0f;     // 482 at idle
+	static constexpr int WaterBubbleOffsetX = 56;
 	static constexpr int WaterBubbleOffsetY = -34;
 
 	Box graveRect;
+	Quad onlineQuad;
+	Quad cloudQuad;
 	Box onlineSlab;
 	Box cloudSlab;
+	float onlineAngleDeg = UpperAngleDeg;
+	float cloudAngleDeg = LowerAngleDeg;
 };
 
 inline MainMenuRelayGraveLayout ComputeMainMenuRelayGraveLayout(int graveX, int graveY)
@@ -129,16 +199,21 @@ inline MainMenuRelayGraveLayout ComputeMainMenuRelayGraveLayout(int graveX, int 
 	const int w = MainMenuRelayGraveLayout::LogicalWidth;
 	const int h = MainMenuRelayGraveLayout::LogicalHeight;
 	out.graveRect = {graveX, graveY, w, h};
-	const int u0x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::UpperU0 + 0.5f);
-	const int u0y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::UpperV0 + 0.5f);
-	const int u1x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::UpperU1 + 0.5f);
-	const int u1y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::UpperV1 + 0.5f);
-	out.onlineSlab = {u0x, u0y, u1x - u0x, u1y - u0y};
-	const int l0x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::LowerU0 + 0.5f);
-	const int l0y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::LowerV0 + 0.5f);
-	const int l1x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::LowerU1 + 0.5f);
-	const int l1y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::LowerV1 + 0.5f);
-	out.cloudSlab = {l0x, l0y, l1x - l0x, l1y - l0y};
+	for (int i = 0; i < 4; ++i)
+	{
+		out.onlineQuad.corners[i] = {
+			static_cast<float>(graveX) + static_cast<float>(w) * MainMenuRelayGraveLayout::UpperQuadUV[i].x,
+			static_cast<float>(graveY) + static_cast<float>(h) * MainMenuRelayGraveLayout::UpperQuadUV[i].y
+		};
+		out.cloudQuad.corners[i] = {
+			static_cast<float>(graveX) + static_cast<float>(w) * MainMenuRelayGraveLayout::LowerQuadUV[i].x,
+			static_cast<float>(graveY) + static_cast<float>(h) * MainMenuRelayGraveLayout::LowerQuadUV[i].y
+		};
+	}
+	out.onlineSlab = out.onlineQuad.BoundingBox();
+	out.cloudSlab = out.cloudQuad.BoundingBox();
+	out.onlineAngleDeg = MainMenuRelayGraveLayout::UpperAngleDeg;
+	out.cloudAngleDeg = MainMenuRelayGraveLayout::LowerAngleDeg;
 	return out;
 }
 

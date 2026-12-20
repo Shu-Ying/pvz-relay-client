@@ -54,6 +54,7 @@
 #include "widget/Dialog.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <utility>
 
@@ -315,7 +316,7 @@ GameSelector::GameSelector(LawnApp* theApp)
 		Sexy::IMAGE_SELECTORSCREEN_STOREHIGHLIGHT,
 		Sexy::IMAGE_SELECTORSCREEN_STOREHIGHLIGHT
 	).release();
-	mStoreButton->Resize(405, 484, Sexy::IMAGE_SELECTORSCREEN_STORE->mWidth, Sexy::IMAGE_SELECTORSCREEN_STORE->mHeight);
+	mStoreButton->Resize(415, 484, Sexy::IMAGE_SELECTORSCREEN_STORE->mWidth, Sexy::IMAGE_SELECTORSCREEN_STORE->mHeight);
 	mStoreButton->mClip = false; // fixes drawing issues
 	mStoreButton->mMouseVisible = false;
 
@@ -328,7 +329,7 @@ GameSelector::GameSelector(LawnApp* theApp)
 		Sexy::IMAGE_SELECTORSCREEN_ALMANACHIGHLIGHT,
 		Sexy::IMAGE_SELECTORSCREEN_ALMANACHIGHLIGHT
 	).release();
-	mAlmanacButton->Resize(327, 428, Sexy::IMAGE_SELECTORSCREEN_ALMANAC->mWidth, Sexy::IMAGE_SELECTORSCREEN_ALMANAC->mHeight);
+	mAlmanacButton->Resize(351, 428, Sexy::IMAGE_SELECTORSCREEN_ALMANAC->mWidth, Sexy::IMAGE_SELECTORSCREEN_ALMANAC->mHeight);
 	mAlmanacButton->mClip = false; // fixes drawing issues
 	mAlmanacButton->mMouseVisible = false;
 
@@ -448,21 +449,9 @@ void GameSelector::SyncButtons()
 	Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID);
 	if (!aSelectorReanim)
 		return;
-	if (aAlmanacAvailable)
-	{
-		aSelectorReanim->AssignRenderGroupToPrefix("almanac_key_shadow", RENDER_GROUP_NORMAL);
-		if (aStoreOpen)
-			aSelectorReanim->SetImageOverride("almanac_key_shadow", nullptr);
-		else
-			aSelectorReanim->SetImageOverride("almanac_key_shadow", Sexy::IMAGE_REANIM_SELECTORSCREEN_ALMANAC_SHADOW);
-	}
-	else if (aStoreOpen)
-	{
-		aSelectorReanim->AssignRenderGroupToPrefix("almanac_key_shadow", RENDER_GROUP_NORMAL);
-		aSelectorReanim->SetImageOverride("almanac_key_shadow", Sexy::IMAGE_REANIM_SELECTORSCREEN_KEY_SHADOW);
-	}
-	else
-		aSelectorReanim->AssignRenderGroupToPrefix("almanac_key_shadow", RENDER_GROUP_HIDDEN);
+	// Almanac and Store shadows are drawn anchored to their shifted button coordinates in Draw()
+	// so no static ghost shadow remains on the dirt when those items shift horizontally.
+	aSelectorReanim->AssignRenderGroupToPrefix("almanac_key_shadow", RENDER_GROUP_HIDDEN);
 
 	mZenGardenButton->mDisabled = !aZenGardenOpen;
 	mZenGardenButton->mVisible = aZenGardenOpen;
@@ -657,6 +646,40 @@ void GameSelector::DrawRelayGrave(Graphics* g)
 	EnsureRelayGraveImageLoaded();
 	const auto aLayout = ComputeRelayGraveLayout();
 	const auto& aGrave = aLayout.graveRect;
+	constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+
+	// Draw soft multi-layer slanted dark-brown contact shadow aligned with the left-low / right-high stone base.
+	{
+		constexpr int kSegs = 24;
+		constexpr float kTwoPi = 6.2831853f;
+		const float shCx = aGrave.x + aGrave.w * 0.56f;
+		const float shCy = aGrave.y + aGrave.h * 0.92f;
+		const float shRad = RelayCloudSaveLayout::MainMenuRelayGraveLayout::ShadowAngleDeg * kDegToRad;
+		const float ca = std::cos(shRad);
+		const float sa = std::sin(shRad);
+		struct ShadowLayer { float rxScale; float ry; int alpha; };
+		constexpr ShadowLayer kLayers[] = {
+			{0.48f, 10.0f, 34},
+			{0.41f, 7.4f, 48},
+			{0.33f, 5.0f, 62},
+			{0.24f, 3.0f, 72},
+		};
+		Point pts[kSegs];
+		for (const auto& layer : kLayers)
+		{
+			const float rx = aGrave.w * layer.rxScale;
+			for (int i = 0; i < kSegs; ++i)
+			{
+				const float t = kTwoPi * static_cast<float>(i) / static_cast<float>(kSegs);
+				const float lx = std::cos(t) * rx;
+				const float ly = std::sin(t) * layer.ry;
+				pts[i].mX = static_cast<int>(std::lround(shCx + lx * ca - ly * sa));
+				pts[i].mY = static_cast<int>(std::lround(shCy + lx * sa + ly * ca));
+			}
+			g->SetColor(Color(24, 15, 9, layer.alpha));
+			g->PolyFill(pts, kSegs);
+		}
+	}
 
 	if (mRelayGraveImage && mRelayGraveImage->GetWidth() > 0 && mRelayGraveImage->GetHeight() > 0)
 	{
@@ -672,47 +695,85 @@ void GameSelector::DrawRelayGrave(Graphics* g)
 	}
 	else
 	{
-		// Safe procedural stone fallback when external PNG is missing.
-		const RelaySlateUi::Box aCrown{aGrave.x + 18, aGrave.y + 4, aGrave.w - 36, 22};
-		const RelaySlateUi::Box aBody{aGrave.x + 6, aGrave.y + 18, aGrave.w - 12, aGrave.h - 34};
-		const RelaySlateUi::Box aBase{aGrave.x + 2, aGrave.Bottom() - 20, aGrave.w - 4, 20};
-		RelaySlateUi::DrawClosedBeveledBox(g, aCrown, 2, Color(92, 97, 112, 245), Color(24, 28, 36, 255), 2, false);
+		// Safe procedural tilted stone fallback when external PNG is missing.
+		const RelaySlateUi::Box aBody{aGrave.x + 4, aGrave.y + 12, aGrave.w - 8, aGrave.h - 22};
 		RelaySlateUi::DrawClosedBeveledBox(g, aBody, 2, Color(82, 87, 102, 248), Color(24, 28, 36, 255), 2, true);
-		RelaySlateUi::DrawClosedBeveledBox(g, aBase, 2, Color(68, 73, 88, 250), Color(22, 26, 34, 255), 2, false);
-		RelaySlateUi::DrawClosedBeveledBox(g, aLayout.onlineSlab, 2, Color(114, 119, 134, 245), Color(28, 32, 42, 255), 1, false);
-		RelaySlateUi::DrawClosedBeveledBox(g, aLayout.cloudSlab, 2, Color(114, 119, 134, 245), Color(28, 32, 42, 255), 1, false);
+		const auto drawFallbackSlab = [&](const RelayCloudSaveLayout::Quad& q) {
+			Point pts[4];
+			for (int i = 0; i < 4; ++i)
+				pts[i] = Point(static_cast<int>(std::lround(q.corners[i].x)), static_cast<int>(std::lround(q.corners[i].y)));
+			g->SetColor(Color(114, 119, 134, 245));
+			g->PolyFill(pts, 4);
+			g->SetColor(Color(28, 32, 42, 255));
+			for (int i = 0; i < 4; ++i)
+				g->DrawLineAA(pts[i].mX, pts[i].mY, pts[(i + 1) & 3].mX, pts[(i + 1) & 3].mY);
+		};
+		drawFallbackSlab(aLayout.onlineQuad);
+		drawFallbackSlab(aLayout.cloudQuad);
 	}
 
 	const bool canInteract = mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0 && !mApp->GetDialogCount();
 	Sexy::_Font* aFont = RelaySlateUi::ButtonFont();
-	const auto drawSlab = [&](const RelaySlateUi::Box& slab, NewLawnButton* btn, const std::string& label, bool showInvalidDot) {
+	const auto drawSlab = [&](const RelayCloudSaveLayout::Quad& quad, float angleDeg,
+		NewLawnButton* btn, const std::string& label, bool showInvalidDot) {
 		const bool hovered = canInteract && btn && !btn->mDisabled && btn->mIsOver;
 		const bool pressed = hovered && btn->IsButtonDown();
-		const int sinkY = pressed ? 1 : 0;
+		const float rad = angleDeg * kDegToRad;
+		// Clockwise screen rotation: rightward axis = (cos, sin), downward normal = (-sin, cos).
+		const float tx = std::cos(rad);
+		const float ty = std::sin(rad);
+		const float nx = -ty;
+		const float ny = tx;
+		const float pressDx = pressed ? nx : 0.0f;
+		const float pressDy = pressed ? ny : 0.0f;
+		const auto center = quad.Center();
+		const float cx = center.x + pressDx;
+		const float cy = center.y + pressDy;
+
 		if (hovered)
 		{
-			BattleHud::DrawBeveledRect(g, slab.x + 2, slab.y + 2 + sinkY,
-				std::max(0, slab.w - 4), std::max(0, slab.h - 4), 2,
-				Color(255, 242, 188, pressed ? 26 : 42));
+			Point hiPts[4];
+			constexpr float kInset = 0.08f;
+			for (int i = 0; i < 4; ++i)
+			{
+				const float px = quad.corners[i].x + (center.x - quad.corners[i].x) * kInset + pressDx;
+				const float py = quad.corners[i].y + (center.y - quad.corners[i].y) * kInset + pressDy;
+				hiPts[i] = Point(static_cast<int>(std::lround(px)), static_cast<int>(std::lround(py)));
+			}
+			g->SetColor(Color(255, 242, 188, pressed ? 26 : 42));
+			g->PolyFill(hiPts, 4);
 		}
 		if (aFont && !label.empty())
 		{
-			const int drawX = slab.x + slab.w / 2;
-			const int baseY = RelaySlateUi::BaselineY(slab.y + sinkY, slab.h, aFont);
+			const float strW = static_cast<float>(aFont->StringWidth(label));
+			const float ascent = static_cast<float>(aFont->GetAscent());
+			const float descent = static_cast<float>(std::max(0, aFont->GetDescent()));
+			const auto makeTextMatrix = [&](float localDx, float localDy) {
+				SexyTransform2D mat;
+				mat.Translate(-strW * 0.5f + localDx, (ascent - descent) * 0.5f + localDy);
+				// SexyTransform2D::RotateDeg positive is CCW in screen coordinates; negate for clockwise tilt.
+				mat.RotateDeg(-angleDeg);
+				mat.Translate(cx, cy);
+				return mat;
+			};
 			if (hovered)
 			{
-				PvzpDrawString(g, label, drawX + 1, baseY + 1, aFont, Color(14, 18, 26, 225), DS_ALIGN_CENTER);
-				PvzpDrawString(g, label, drawX, baseY, aFont, RelaySlateUi::Colors::TextTitle, DS_ALIGN_CENTER);
+				PvzpDrawStringMatrix(g, aFont, makeTextMatrix(1.0f, 1.0f), label, Color(14, 18, 26, 225));
+				PvzpDrawStringMatrix(g, aFont, makeTextMatrix(0.0f, 0.0f), label, RelaySlateUi::Colors::TextTitle);
 			}
 			else
 			{
-				PvzpDrawString(g, label, drawX + 1, baseY + 1, aFont, Color(196, 202, 216, 145), DS_ALIGN_CENTER);
-				PvzpDrawString(g, label, drawX, baseY, aFont, Color(22, 26, 34, 255), DS_ALIGN_CENTER);
+				PvzpDrawStringMatrix(g, aFont, makeTextMatrix(1.0f, 1.0f), label, Color(196, 202, 216, 145));
+				PvzpDrawStringMatrix(g, aFont, makeTextMatrix(0.0f, 0.0f), label, Color(22, 26, 34, 255));
 			}
 		}
 		if (showInvalidDot)
 		{
-			RelaySlateUi::DrawFilledDot6(g, slab.Right() - 12, slab.y + (slab.h - 6) / 2 + sinkY,
+			const float dotCx = cx + tx * (aGrave.w * 0.21f);
+			const float dotCy = cy + ty * (aGrave.w * 0.21f);
+			RelaySlateUi::DrawFilledDot6(g,
+				static_cast<int>(std::lround(dotCx)) - 3,
+				static_cast<int>(std::lround(dotCy)) - 3,
 				RelaySlateUi::Colors::TextCoral);
 		}
 	};
@@ -723,8 +784,10 @@ void GameSelector::DrawRelayGrave(Graphics* g)
 #else
 		false;
 #endif
-	drawSlab(aLayout.onlineSlab, mRelayLobbyButton, mApp->GetString("RELAY_MENU_ONLINE", "Online"), false);
-	drawSlab(aLayout.cloudSlab, mRelayCloudButton, mApp->GetString("RELAY_MENU_CLOUD", "Cloud"), cloudKeyInvalid);
+	drawSlab(aLayout.onlineQuad, aLayout.onlineAngleDeg, mRelayLobbyButton,
+		mApp->GetString("RELAY_MENU_ONLINE", "Online"), false);
+	drawSlab(aLayout.cloudQuad, aLayout.cloudAngleDeg, mRelayCloudButton,
+		mApp->GetString("RELAY_MENU_CLOUD", "Cloud"), cloudKeyInvalid);
 }
 
 void GameSelector::Draw(Graphics* g)
@@ -741,6 +804,10 @@ void GameSelector::Draw(Graphics* g)
 		if (auto* reanim = mApp->ReanimationTryToGet(mCloudReanimID[i]))
 			reanim->Draw(g);
 	aSelectorReanim->DrawRenderGroup(g, RENDER_GROUP_NORMAL);
+	if (mAlmanacButton->mVisible && Sexy::IMAGE_REANIM_SELECTORSCREEN_ALMANAC_SHADOW)
+		g->DrawImage(Sexy::IMAGE_REANIM_SELECTORSCREEN_ALMANAC_SHADOW, mAlmanacButton->mX + 65, mAlmanacButton->mY + 32);
+	if (mStoreButton->mVisible && Sexy::IMAGE_REANIM_SELECTORSCREEN_KEY_SHADOW)
+		g->DrawImage(Sexy::IMAGE_REANIM_SELECTORSCREEN_KEY_SHADOW, mStoreButton->mX - 13, mStoreButton->mY - 22);
 	DrawRelayGrave(g);
 
 	if (mSelectorState == SelectorAnimState::SELECTOR_OPEN)
@@ -1155,21 +1222,36 @@ void GameSelector::Update()
 	TrackButton(mMinigameButton, "SelectorScreen_Survival_button", 0.0f, 0.0f);
 	TrackButton(mPuzzleButton, "SelectorScreen_Challenges_button", 0.0f, 0.0f);
 	TrackButton(mSurvivalButton, "SelectorScreen_ZenGarden_button", 0.0f, 0.0f);
-	TrackButton(mZenGardenButton, "SelectorScreen_BG_Right", 100.0f, 360.0f);
+	TrackButton(mZenGardenButton, "SelectorScreen_BG_Right",
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::ZenGardenTrackOffsetX,
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::ZenGardenTrackOffsetY);
 	TrackButton(mOptionsButton, "SelectorScreen_BG_Right", 494.0f, 434.0f);
 	TrackButton(mQuitButton, "SelectorScreen_BG_Right", 644.0f, 469.0f);
 	TrackButton(mHelpButton, "SelectorScreen_BG_Right", 576.0f, 458.0f);
-	TrackButton(mAlmanacButton, "SelectorScreen_BG_Right", 256.0f, 387.0f);
-	TrackButton(mStoreButton, "SelectorScreen_BG_Right", 334.0f, 441.0f);
+	TrackButton(mAlmanacButton, "SelectorScreen_BG_Right",
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::AlmanacTrackOffsetX,
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::AlmanacTrackOffsetY);
+	TrackButton(mStoreButton, "SelectorScreen_BG_Right",
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::StoreTrackOffsetX,
+		RelayCloudSaveLayout::MainMenuRelayGraveLayout::StoreTrackOffsetY);
 	TrackButton(mChangeUserButton, "woodsign2", 24.0f, 10.0f);
 	TrackButton(mZombatarButton, "woodsign3", 0.f, 0.f);
 	TrackButton(mAchievementsButton, "SelectorScreen_BG_Left", 20.f, 480.f);
 	{
 		const auto aGraveLayout = ComputeRelayGraveLayout();
-		mRelayLobbyButton->Resize(aGraveLayout.onlineSlab.x, aGraveLayout.onlineSlab.y,
-			aGraveLayout.onlineSlab.w, aGraveLayout.onlineSlab.h);
-		mRelayCloudButton->Resize(aGraveLayout.cloudSlab.x, aGraveLayout.cloudSlab.y,
-			aGraveLayout.cloudSlab.w, aGraveLayout.cloudSlab.h);
+		const auto syncSlabButton = [](NewLawnButton* btn, const RelayCloudSaveLayout::Quad& quad) {
+			const auto bb = quad.BoundingBox();
+			btn->Resize(bb.x, bb.y, bb.w, bb.h);
+			for (int i = 0; i < 4; ++i)
+			{
+				btn->mPolygonShape[i] = SexyVector2(
+					quad.corners[i].x - static_cast<float>(bb.x),
+					quad.corners[i].y - static_cast<float>(bb.y));
+			}
+			btn->mUsePolygonShape = true;
+		};
+		syncSlabButton(mRelayLobbyButton, aGraveLayout.onlineQuad);
+		syncSlabButton(mRelayCloudButton, aGraveLayout.cloudQuad);
 	}
 	aSelectorReanim->SetImageOverride("woodsign2", (mChangeUserButton->mIsOver || mChangeUserButton->mIsDown) ? Sexy::IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2_PRESS : nullptr);
 	aSelectorReanim->SetImageOverride("woodsign3", (mZombatarButton->mIsOver || mZombatarButton->mIsDown) ? Sexy::IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS : nullptr);
