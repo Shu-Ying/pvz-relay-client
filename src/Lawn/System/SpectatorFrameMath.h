@@ -1,5 +1,6 @@
 #pragma once
 #include "RelayCoopFrameMath.h"
+#include <atomic>
 #include <span>
 #include <string>
 #include <string_view>
@@ -112,9 +113,42 @@ struct Fragments
     }
 };
 
+inline std::atomic<uint32_t>& LightingResetGeneration()
+{
+    static std::atomic<uint32_t> generation{0};
+    return generation;
+}
+
+struct SpectatorClock
+{
+    double interval = 17.0, jitter = 0.0;
+
+    double Delay() const { return std::clamp(interval + 1.5 * jitter, 60.0, 240.0); }
+
+    double AdvanceMs(double previous, double arrival, double dt, double host, uint32_t seqGap)
+    {
+        const double expected = interval * std::clamp(seqGap, 1u, 4u);
+        const double baseline = host > 0 && host <= 350 && std::abs(host - dt) < 40 ?
+            host : (std::abs(expected - dt) < 20 ? expected : dt);
+        const double sample = std::clamp(0.65 * baseline + 0.35 * dt, 8.0, 350.0);
+        jitter += 0.2 * (std::abs(dt - interval) - jitter);
+        interval += 0.2 * (sample - interval);
+        const double predicted = previous + sample;
+        return std::max(previous + 1.0, predicted + std::clamp((arrival - predicted) * 0.2, -5.0, 5.0));
+    }
+
+    bool EarlierPair(double now, double middle) const { return now - Delay() < middle; }
+
+    static double Alpha(double prev, double curr, double target)
+    {
+        const double span = std::max(1.0, curr - prev);
+        return std::clamp((target - prev) / span, 0.0, 1.0 + std::min(0.50, 40.0 / span));
+    }
+};
+
 struct Timeline
 {
-    RelayCoopFrame::PlaybackClock clock;
+    SpectatorClock clock;
     uint32_t seq = 0, capture = 0, interval = 0;
     uint64_t arrival = 0;
     int scene = -1;
@@ -126,12 +160,13 @@ struct Timeline
         if (!next) return Reject;
         const bool restart = seq > 1 && next == 1 && int32_t(stamp-capture) > 0;
         if (next <= seq && !restart) return Reject;
-        const bool reset = !seq || restart || now-arrival > 250 || scene != background;
+        const bool reset = !seq || restart || now-arrival > 550 || scene != background;
         interval = reset ? 0 : stamp-capture;
         if (reset)
         {
             clock = {};
             playback = double(now);
+            LightingResetGeneration().fetch_add(1, std::memory_order_relaxed);
         }
         else
             playback = clock.AdvanceMs(playback, double(now), double(now-arrival),

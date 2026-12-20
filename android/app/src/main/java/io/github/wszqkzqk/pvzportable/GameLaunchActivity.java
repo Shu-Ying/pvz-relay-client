@@ -256,11 +256,17 @@ public class GameLaunchActivity extends Activity {
             "widescreen_bush/nb3_6.png", "widescreen_bush/nb3_7.png", "widescreen_bush/nb4_1.png",
             "widescreen_bush/nb4_2.png", "widescreen_bush/nb4_3.png", "widescreen_bush/nleaf.png"
         };
+        String[] uiImages = {
+            "ui/main_menu_relay_grave.png"
+        };
         synchronized (GameLaunchActivity.class) {
             for (String name : modImages) {
                 installAssetImage(context, root, name, name);
             }
             for (String name : bushImages) {
+                installAssetImage(context, root, name, "assets/" + name);
+            }
+            for (String name : uiImages) {
                 installAssetImage(context, root, name, "assets/" + name);
             }
         }

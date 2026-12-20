@@ -1411,6 +1411,7 @@ GLInterface::~GLInterface()
 {
 	mWideBackdropPending = false;
 	ReleaseWideBackdrop();
+	ReleaseBattleLightmap();
 	mScreenImage.reset();
 	Flush();
 	for (auto *img : mImageSet)
@@ -1486,6 +1487,7 @@ void GLInterface::UpdateViewport()
 	GfxFlush();
 	mWideBackdropPending = false;
 	mWideBackdrop.mUnavailable = false;
+	mBattleLightmap.mUnavailable = false;
 	if (mWideBackdrop.mCapture && (width != mDrawableWidth || height != mVisibleDrawableHeight))
 	{
 		glDeleteTextures(1, &mWideBackdrop.mCapture);
@@ -1881,6 +1883,309 @@ void GLInterface::ReleaseWideBackdrop()
 	mWideBackdrop = {};
 }
 
+namespace
+{
+struct BattleLightmapGLState
+{
+	GLint mFramebuffer = 0;
+	GLint mViewport[4] = {};
+	GLint mProgram = 0;
+	GLint mActiveTexture = GL_TEXTURE0;
+	GLint mTexture0 = 0;
+	GLboolean mBlend = GL_FALSE;
+	GLint mBlendSrcRgb = GL_SRC_ALPHA;
+	GLint mBlendDstRgb = GL_ONE_MINUS_SRC_ALPHA;
+	GLint mBlendSrcAlpha = GL_SRC_ALPHA;
+	GLint mBlendDstAlpha = GL_ONE_MINUS_SRC_ALPHA;
+	GLboolean mScissor = GL_FALSE;
+	GLint mScissorBox[4] = {};
+	GLfloat mClearColor[4] = {};
+	GLboolean mColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+	GLint mArrayBuffer = 0;
+
+	BattleLightmapGLState()
+	{
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &mFramebuffer);
+		glGetIntegerv(GL_VIEWPORT, mViewport);
+		glGetIntegerv(GL_CURRENT_PROGRAM, &mProgram);
+		glGetIntegerv(GL_ACTIVE_TEXTURE, &mActiveTexture);
+		glActiveTexture(GL_TEXTURE0);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &mTexture0);
+		mBlend = glIsEnabled(GL_BLEND);
+		glGetIntegerv(GL_BLEND_SRC_RGB, &mBlendSrcRgb);
+		glGetIntegerv(GL_BLEND_DST_RGB, &mBlendDstRgb);
+		glGetIntegerv(GL_BLEND_SRC_ALPHA, &mBlendSrcAlpha);
+		glGetIntegerv(GL_BLEND_DST_ALPHA, &mBlendDstAlpha);
+		mScissor = glIsEnabled(GL_SCISSOR_TEST);
+		glGetIntegerv(GL_SCISSOR_BOX, mScissorBox);
+		glGetFloatv(GL_COLOR_CLEAR_VALUE, mClearColor);
+		glGetBooleanv(GL_COLOR_WRITEMASK, mColorMask);
+		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &mArrayBuffer);
+	}
+
+	~BattleLightmapGLState()
+	{
+		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mFramebuffer));
+		glViewport(mViewport[0], mViewport[1], mViewport[2], mViewport[3]);
+		glUseProgram(static_cast<GLuint>(mProgram));
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(mTexture0));
+		glActiveTexture(static_cast<GLenum>(mActiveTexture));
+		if (mBlend)
+			glEnable(GL_BLEND);
+		else
+			glDisable(GL_BLEND);
+		if (glBlendFuncSeparate)
+			glBlendFuncSeparate(
+				static_cast<GLenum>(mBlendSrcRgb), static_cast<GLenum>(mBlendDstRgb),
+				static_cast<GLenum>(mBlendSrcAlpha), static_cast<GLenum>(mBlendDstAlpha));
+		else
+			glBlendFunc(static_cast<GLenum>(mBlendSrcRgb), static_cast<GLenum>(mBlendDstRgb));
+		if (mScissor)
+			glEnable(GL_SCISSOR_TEST);
+		else
+			glDisable(GL_SCISSOR_TEST);
+		glScissor(mScissorBox[0], mScissorBox[1], mScissorBox[2], mScissorBox[3]);
+		glClearColor(mClearColor[0], mClearColor[1], mClearColor[2], mClearColor[3]);
+		glColorMask(mColorMask[0], mColorMask[1], mColorMask[2], mColorMask[3]);
+		glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(mArrayBuffer));
+		if (static_cast<GLuint>(mArrayBuffer) == gVbo && gVbo != 0)
+		{
+			glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)0);
+			glEnableVertexAttribArray(0);
+			glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GLVertex), (const void*)(sizeof(float) * 3));
+			glEnableVertexAttribArray(1);
+			glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float) * 3 + sizeof(uint32_t)));
+			glEnableVertexAttribArray(2);
+		}
+		gAppliedStateValid = false;
+		gAppliedTextureValid = false;
+	}
+};
+} // namespace
+
+bool GLInterface::PrepareBattleLightmap()
+{
+	if (mBattleLightmap.mUnavailable)
+		return false;
+	if (!glBindFramebuffer || !glGenFramebuffers || !glDeleteFramebuffers ||
+		!glFramebufferTexture2D || !glCheckFramebufferStatus)
+	{
+		mBattleLightmap.mUnavailable = true;
+		return false;
+	}
+
+#ifdef __ANDROID__
+	constexpr int kTargetW = 256;
+	constexpr int kTargetH = 128;
+#else
+	constexpr int kTargetW = 512;
+	constexpr int kTargetH = 256;
+#endif
+	if (kTargetW > MAX_TEXTURE_SIZE || kTargetH > MAX_TEXTURE_SIZE)
+	{
+		mBattleLightmap.mUnavailable = true;
+		return false;
+	}
+
+	if (mBattleLightmap.mFramebuffer && mBattleLightmap.mTexture &&
+		mBattleLightmap.mWidth == kTargetW && mBattleLightmap.mHeight == kTargetH)
+		return true;
+
+	ReleaseBattleLightmap();
+	while (glGetError() != GL_NO_ERROR) {}
+
+	glGenTextures(1, &mBattleLightmap.mTexture);
+	glGenFramebuffers(1, &mBattleLightmap.mFramebuffer);
+	if (!mBattleLightmap.mTexture || !mBattleLightmap.mFramebuffer)
+	{
+		ReleaseBattleLightmap();
+		mBattleLightmap.mUnavailable = true;
+		return false;
+	}
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mBattleLightmap.mTexture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kTargetW, kTargetH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	if (glGetError() != GL_NO_ERROR)
+	{
+		ReleaseBattleLightmap();
+		mBattleLightmap.mUnavailable = true;
+		return false;
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, mBattleLightmap.mFramebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mBattleLightmap.mTexture, 0);
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		ReleaseBattleLightmap();
+		mBattleLightmap.mUnavailable = true;
+		return false;
+	}
+
+	mBattleLightmap.mWidth = kTargetW;
+	mBattleLightmap.mHeight = kTargetH;
+	return true;
+}
+
+void GLInterface::ReleaseBattleLightmap()
+{
+	if (mBattleLightmap.mFramebuffer && glDeleteFramebuffers)
+		glDeleteFramebuffers(1, &mBattleLightmap.mFramebuffer);
+	if (mBattleLightmap.mTexture)
+		glDeleteTextures(1, &mBattleLightmap.mTexture);
+	mBattleLightmap.mFramebuffer = 0;
+	mBattleLightmap.mTexture = 0;
+	mBattleLightmap.mWidth = 0;
+	mBattleLightmap.mHeight = 0;
+}
+
+bool GLInterface::RenderAndCompositeBattleLightmap(
+	MemoryImage* theGlowImage,
+	uint8_t theAmbR, uint8_t theAmbG, uint8_t theAmbB,
+	float theTransX, float theTransY,
+	const Rect& theClipRect,
+	std::span<const BattleLightmapLight> theLights)
+{
+	if (mBattleLightmap.mUnavailable || !gProgram || !gVbo || !theGlowImage ||
+		mLogicalWidth <= 0.0f || mHeight <= 0)
+		return false;
+
+	// Flush pending draw commands without swapping buffers.
+	GfxFlush();
+
+	if (!CreateImageTexture(theGlowImage) || !theGlowImage->mRenderData ||
+		theGlowImage->mRenderData->mTextures.empty())
+		return false;
+	const GLuint aGlowTex = theGlowImage->mRenderData->mTextures[0].mTexture;
+	if (!aGlowTex)
+		return false;
+
+	BattleLightmapGLState aSavedState;
+	if (!PrepareBattleLightmap())
+		return false;
+
+	const float aVpLeft = -mPadLeft;
+	const float aVpRight = static_cast<float>(mWidth) + mPadRight;
+	const float aVpTop = 0.0f;
+	const float aVpBottom = static_cast<float>(mHeight);
+
+	// Pass 1: render ambient base + additive lights into the low-res POT lightmap FBO.
+	glBindFramebuffer(GL_FRAMEBUFFER, mBattleLightmap.mFramebuffer);
+	glViewport(0, 0, mBattleLightmap.mWidth, mBattleLightmap.mHeight);
+	glDisable(GL_SCISSOR_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glClearColor(theAmbR / 255.0f, theAmbG / 255.0f, theAmbB / 255.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+
+	glUseProgram(gProgram);
+	float anOrtho[16];
+	MakeOrthoMatrix(aVpLeft, aVpRight, aVpBottom, aVpTop, -10.0f, 10.0f, anOrtho);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, anOrtho);
+	glUniform1i(gUfTexture, 0);
+	glUniform1i(gUfUseTexture, 1);
+	glUniform1i(gUfClampUvEnabled, 0);
+	glUniform1i(gUfMixedBlend, 0);
+	glUniform2f(gUfSharpenTexel, 0.0f, 0.0f);
+
+	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)0);
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GLVertex), (const void*)(sizeof(float) * 3));
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float) * 3 + sizeof(uint32_t)));
+	glEnableVertexAttribArray(2);
+
+	if (!theLights.empty())
+	{
+		std::vector<GLVertex> aLightVerts;
+		aLightVerts.reserve(theLights.size() * 6);
+		for (const auto& aLight : theLights)
+		{
+			if (aLight.radius <= 0.0f || aLight.intensity <= 0.0f)
+				continue;
+			const float cx = aLight.x + theTransX;
+			const float cy = aLight.y + theTransY;
+			const float r = aLight.radius;
+			if (cx + r < aVpLeft || cx - r > aVpRight || cy + r < aVpTop || cy - r > aVpBottom)
+				continue;
+			const int alpha = static_cast<int>(std::lround(std::clamp(aLight.intensity, 0.0f, 1.0f) * 255.0f));
+			if (alpha <= 0)
+				continue;
+			const uint32_t col = Color(aLight.r, aLight.g, aLight.b, alpha).ToGLColor();
+			const float x0 = cx - r, y0 = cy - r;
+			const float x1 = cx + r, y1 = cy + r;
+			aLightVerts.push_back({x0, y0, 0.0f, col, 0.0f, 0.0f});
+			aLightVerts.push_back({x0, y1, 0.0f, col, 0.0f, 1.0f});
+			aLightVerts.push_back({x1, y0, 0.0f, col, 1.0f, 0.0f});
+			aLightVerts.push_back({x1, y0, 0.0f, col, 1.0f, 0.0f});
+			aLightVerts.push_back({x0, y1, 0.0f, col, 0.0f, 1.0f});
+			aLightVerts.push_back({x1, y1, 0.0f, col, 1.0f, 1.0f});
+		}
+
+		if (!aLightVerts.empty())
+		{
+			glEnable(GL_BLEND);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, aGlowTex);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glBufferData(GL_ARRAY_BUFFER, sizeof(GLVertex) * aLightVerts.size(), aLightVerts.data(), GL_DYNAMIC_DRAW);
+			glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(aLightVerts.size()));
+		}
+	}
+
+	// Pass 2: composite lightmap back onto the world layer with Multiply blending.
+	glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aSavedState.mFramebuffer));
+	glViewport(aSavedState.mViewport[0], aSavedState.mViewport[1], aSavedState.mViewport[2], aSavedState.mViewport[3]);
+	if (aSavedState.mScissor)
+	{
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(aSavedState.mScissorBox[0], aSavedState.mScissorBox[1], aSavedState.mScissorBox[2], aSavedState.mScissorBox[3]);
+	}
+	else
+	{
+		glDisable(GL_SCISSOR_TEST);
+	}
+
+	const float qx0 = std::max(aVpLeft, static_cast<float>(theClipRect.mX));
+	const float qy0 = std::max(aVpTop, static_cast<float>(theClipRect.mY));
+	const float qx1 = std::min(aVpRight, static_cast<float>(theClipRect.mX + theClipRect.mWidth));
+	const float qy1 = std::min(aVpBottom, static_cast<float>(theClipRect.mY + theClipRect.mHeight));
+	if (qx1 > qx0 && qy1 > qy0)
+	{
+		const float u0 = (qx0 - aVpLeft) / mLogicalWidth;
+		const float u1 = (qx1 - aVpLeft) / mLogicalWidth;
+		const float vTop = 1.0f - (qy0 - aVpTop) / static_cast<float>(mHeight);
+		const float vBot = 1.0f - (qy1 - aVpTop) / static_cast<float>(mHeight);
+
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_DST_COLOR, GL_ZERO);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, mBattleLightmap.mTexture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		const uint32_t aWhite = Color::White.ToGLColor();
+		const std::array<GLVertex, 4> aQuadVerts = {{
+			{qx0, qy0, 0.0f, aWhite, u0, vTop},
+			{qx0, qy1, 0.0f, aWhite, u0, vBot},
+			{qx1, qy0, 0.0f, aWhite, u1, vTop},
+			{qx1, qy1, 0.0f, aWhite, u1, vBot},
+		}};
+		glBufferData(GL_ARRAY_BUFFER, sizeof(aQuadVerts), aQuadVerts.data(), GL_DYNAMIC_DRAW);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+
+	return true;
+}
+
 void GLInterface::DiscardLostContext()
 {
 	gDrawCommands.clear();
@@ -1890,6 +2195,7 @@ void GLInterface::DiscardLostContext()
 	gAppliedTextureValid = false;
 	mWideBackdrop = {};
 	mWideBackdropPending = false;
+	mBattleLightmap = {};
 
 	// Old texture names belong to the lost GL namespace. The existing image
 	// sources and CPU-side caches can upload again on their next draw.
@@ -1915,6 +2221,8 @@ int GLInterface::Init(bool IsWindowed)
 {
 	GfxFlush();
 	ReleaseWideBackdrop();
+	ReleaseBattleLightmap();
+	mBattleLightmap.mUnavailable = false;
 	PlatformGLInit();
 
 	gProgram = shaderLoad(SHADER_CODE);

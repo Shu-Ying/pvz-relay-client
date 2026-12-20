@@ -57,7 +57,7 @@ int main()
     const auto middle = timeline.playback;
     assert(timeline.Push(3,134,44,1) == Timeline::Advance);
     assert(timeline.clock.EarlierPair(42, middle));
-    assert(!timeline.clock.EarlierPair(50, middle));
+    assert(!timeline.clock.EarlierPair(90, middle));
     assert(timeline.Push(2,117,45,1) == Timeline::Reject);
     assert(PlaybackClock::Alpha(0, 20, 60) == 1.25);
     assert(PlaybackClock::Alpha(0, 125, 200) == 1.2);
@@ -65,9 +65,16 @@ int main()
     assert(!ShouldSnapEntity(0,0,72,0,false,1,1));
     assert(ShouldSnapEntity(0,0,73,0,false,1,1));
     assert(ShouldSnapEntity(0,0,1,0,false,1,257));
-    assert(timeline.Push(4,400,300,1) == Timeline::Reset);
-    assert(timeline.Push(5,417,317,2) == Timeline::Reset);
-    assert(timeline.Push(1,434,334,2) == Timeline::Reset);
+    assert(timeline.clock.Delay() == 60);
+    assert(SpectatorClock::Alpha(0,20,60) == 1.5);
+    assert(SpectatorClock::Alpha(0,125,200) == 1.32);
+    assert(timeline.Push(4,400,300,1) == Timeline::Advance);
+    assert(timeline.clock.interval > 60 && timeline.clock.Delay() > 120);
+    assert(timeline.Push(5,950,850,1) == Timeline::Advance);
+    assert(timeline.clock.Delay() == 240);
+    assert(timeline.Push(6,1501,1401,1) == Timeline::Reset);
+    assert(timeline.Push(7,1518,1418,2) == Timeline::Reset);
+    assert(timeline.Push(1,1535,1435,2) == Timeline::Reset);
     FrameMatchCache cache;
     std::vector<int> a{1,2,1}, b{1,1,2,0};
     cache.Match(1,1,2,a,b,[](int id) { return id; });

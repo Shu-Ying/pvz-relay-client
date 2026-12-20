@@ -48,6 +48,7 @@
 #include "System/PlantStars.h"
 #include "System/PlantStatusView.h"
 #include "System/BattleHud.h"
+#include "System/BattleLighting.h"
 #include "System/WidescreenBush.h"
 #include "System/AcidRain.h"
 
@@ -246,6 +247,7 @@ public:
 	std::unique_ptr<CutScene>			mCutScene;
 	// Keep new state before the raw legacy save region starting at mPaused.
 	std::vector<RenderItem>         mRenderItems;
+	BattleLightingFrame             mBattleLighting;
 	std::optional<uint32_t>         mLastProjectileLimitLog;
 	int32_t							mNextWaveCooldown = 0;
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;

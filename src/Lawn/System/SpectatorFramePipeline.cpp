@@ -174,7 +174,7 @@ bool SpectatorFramePipeline::Poll(uint64_t now, Snapshot& display, DecodeResult&
     display.stats = &stats;
     if (before.frame)
     {
-        display.alpha = RelayCoopFrame::PlaybackClock::Alpha(before.playback, display.playback, double(now)-stats.delay);
+        display.alpha = SpectatorMath::SpectatorClock::Alpha(before.playback, display.playback, double(now)-stats.delay);
         display.previousSeq = before.seq;
     }
     return changed;

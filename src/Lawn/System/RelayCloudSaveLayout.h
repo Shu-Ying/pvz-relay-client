@@ -100,9 +100,56 @@ inline RetryButtonLayout ComputeInGameCloudHud(int logicalWidth, int logicalHeig
 	return out;
 }
 
+struct MainMenuRelayGraveLayout
+{
+	// Normalized slab regions measured from cropped 2x assets/ui/main_menu_relay_grave.png (216x278).
+	static constexpr int LogicalWidth = 108;
+	static constexpr int LogicalHeight = 139;
+	static constexpr float TrackOffsetX = 221.0f; // 71 + 221 = 292 at idle
+	static constexpr float TrackOffsetY = 261.0f; // 41 + 261 = 302 at idle
+	static constexpr float UpperU0 = 0.130f;
+	static constexpr float UpperV0 = 0.264f;
+	static constexpr float UpperU1 = 0.880f;
+	static constexpr float UpperV1 = 0.506f;
+	static constexpr float LowerU0 = 0.142f;
+	static constexpr float LowerV0 = 0.522f;
+	static constexpr float LowerU1 = 0.866f;
+	static constexpr float LowerV1 = 0.766f;
+	static constexpr int WaterBubbleOffsetX = 58;
+	static constexpr int WaterBubbleOffsetY = -34;
+
+	Box graveRect;
+	Box onlineSlab;
+	Box cloudSlab;
+};
+
+inline MainMenuRelayGraveLayout ComputeMainMenuRelayGraveLayout(int graveX, int graveY)
+{
+	MainMenuRelayGraveLayout out;
+	const int w = MainMenuRelayGraveLayout::LogicalWidth;
+	const int h = MainMenuRelayGraveLayout::LogicalHeight;
+	out.graveRect = {graveX, graveY, w, h};
+	const int u0x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::UpperU0 + 0.5f);
+	const int u0y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::UpperV0 + 0.5f);
+	const int u1x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::UpperU1 + 0.5f);
+	const int u1y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::UpperV1 + 0.5f);
+	out.onlineSlab = {u0x, u0y, u1x - u0x, u1y - u0y};
+	const int l0x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::LowerU0 + 0.5f);
+	const int l0y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::LowerV0 + 0.5f);
+	const int l1x = graveX + static_cast<int>(w * MainMenuRelayGraveLayout::LowerU1 + 0.5f);
+	const int l1y = graveY + static_cast<int>(h * MainMenuRelayGraveLayout::LowerV1 + 0.5f);
+	out.cloudSlab = {l0x, l0y, l1x - l0x, l1y - l0y};
+	return out;
+}
+
 struct ResumeDialogLayout
 {
+	Box statusBar;
 	Box statusPill;
+	Box keyActionButton;
+	Box syncSection;
+	Box syncTextArea;
+	Box syncNowButton;
 	Box topSection;
 	std::array<Box, 3> slotCards;
 	std::array<Box, 3> slotResumeButtons;
@@ -123,29 +170,49 @@ struct ResumeDialogLayout
 };
 
 inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int contentTop, int contentWidth,
-	bool hasBoundKey, bool hasStatus)
+	bool showSlotCards, bool hasStatus)
 {
 	ResumeDialogLayout out;
 	const int left = contentLeft + 8;
 	const int w = std::max(360, contentWidth - 16);
 	int y = contentTop;
 
-	// Server status pill
-	const int pillW = std::min(280, w);
-	out.statusPill = {left + (w - pillW) / 2, y, pillW, 24};
-	y = out.statusPill.Bottom() + 10;
-
-	// Top section: My Cloud Saves (3 horizontal cards when bound, compact 46px banner when unbound)
-	if (hasBoundKey)
+	// 1. Top compact Server & Key Status Bar (34px)
 	{
-		constexpr int pad = 12;
-		constexpr int titleH = 20;
-		constexpr int cardH = 112;
-		constexpr int cardGap = 10;
-		out.topSection = {left, y, w, pad + titleH + 8 + cardH + pad};
+		out.statusBar = {left, y, w, 34};
+		constexpr int btnW = 86;
+		constexpr int btnH = 24;
+		out.keyActionButton = {out.statusBar.Right() - 8 - btnW,
+			out.statusBar.y + (out.statusBar.h - btnH) / 2, btnW, btnH};
+		out.statusPill = {out.statusBar.x + 10, out.statusBar.y,
+			std::max(80, out.keyActionButton.x - out.statusBar.x - 18), out.statusBar.h};
+		y = out.statusBar.Bottom() + 6;
+	}
+
+	// 2. Upper section: Cross-device Progress Sync (44px)
+	{
+		out.syncSection = {left, y, w, 44};
+		constexpr int btnW = 86;
+		constexpr int btnH = 28;
+		out.syncNowButton = {out.syncSection.Right() - 8 - btnW,
+			out.syncSection.y + (out.syncSection.h - btnH) / 2, btnW, btnH};
+		out.syncTextArea = {out.syncSection.x + 10, out.syncSection.y + 4,
+			std::max(80, out.syncNowButton.x - out.syncSection.x - 18), out.syncSection.h - 8};
+		y = out.syncSection.Bottom() + 6;
+	}
+
+	// 3. Middle section: My Cloud Saves (3 horizontal cards when bound & valid, compact 44px banner otherwise)
+	if (showSlotCards)
+	{
+		constexpr int pad = 8;
+		constexpr int titleH = 16;
+		constexpr int gap = 5;
+		constexpr int cardH = 96;
+		constexpr int cardGap = 8;
+		out.topSection = {left, y, w, pad + titleH + gap + cardH + pad};
 		const int innerX = left + pad;
 		const int innerW = w - pad * 2;
-		const int cardsY = out.topSection.y + pad + titleH + 8;
+		const int cardsY = out.topSection.y + pad + titleH + gap;
 		const int cardW = (innerW - cardGap * 2) / 3;
 		for (int i = 0; i < 3; ++i)
 		{
@@ -153,54 +220,55 @@ inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int content
 			const int cw = (i == 2) ? (innerX + innerW - cx) : cardW;
 			out.slotCards[i] = {cx, cardsY, cw, cardH};
 			constexpr int btnW = 64;
-			constexpr int btnH = 26;
-			out.slotResumeButtons[i] = {cx + (cw - btnW) / 2, cardsY + cardH - btnH - 8, btnW, btnH};
+			constexpr int btnH = 23;
+			out.slotResumeButtons[i] = {cx + (cw - btnW) / 2, cardsY + cardH - btnH - 6, btnW, btnH};
 		}
-		out.bindKeyButton = {out.topSection.Right() - 12 - 76, out.topSection.y + 8, 76, 26};
+		out.bindKeyButton = {out.topSection.Right() - 10 - 76, out.topSection.y + 5, 76, 22};
 	}
 	else
 	{
-		out.topSection = {left, y, w, 46};
-		constexpr int bindW = 76;
-		constexpr int bindH = 30;
-		out.bindKeyButton = {out.topSection.Right() - 12 - bindW,
+		out.topSection = {left, y, w, 44};
+		constexpr int bindW = 86;
+		constexpr int bindH = 28;
+		out.bindKeyButton = {out.topSection.Right() - 8 - bindW,
 			out.topSection.y + (out.topSection.h - bindH) / 2, bindW, bindH};
 	}
-	y = out.topSection.Bottom() + 10;
+	y = out.topSection.Bottom() + 6;
 
-	// Bottom section: Resume by Save Code
+	// 4. Lower section: Resume by 8-char Save Code
 	{
-		constexpr int pad = 12;
-		constexpr int titleH = 20;
-		constexpr int inputH = 34;
-		constexpr int toggleH = 30;
-		out.bottomSection = {left, y, w, pad + titleH + 8 + inputH + 10 + toggleH + pad - 4};
+		constexpr int pad = 8;
+		constexpr int titleH = 16;
+		constexpr int gap = 5;
+		constexpr int inputH = 30;
+		constexpr int toggleH = 24;
+		out.bottomSection = {left, y, w, pad + titleH + gap + inputH + 6 + toggleH + 6};
 		const int innerX = left + pad;
 		const int innerW = w - pad * 2;
-		const int row1Y = out.bottomSection.y + pad + titleH + 8;
+		const int row1Y = out.bottomSection.y + pad + titleH + gap;
 		constexpr int pasteW = 84;
-		constexpr int loadW = 112;
-		constexpr int gap = 8;
+		constexpr int loadW = 108;
+		constexpr int hGap = 8;
 		out.loadCreateButton = {innerX + innerW - loadW, row1Y, loadW, inputH};
-		out.pasteCodeButton = {out.loadCreateButton.x - gap - pasteW, row1Y, pasteW, inputH};
-		out.codeField = {innerX, row1Y, std::max(80, out.pasteCodeButton.x - innerX - gap), inputH};
+		out.pasteCodeButton = {out.loadCreateButton.x - hGap - pasteW, row1Y, pasteW, inputH};
+		out.codeField = {innerX, row1Y, std::max(80, out.pasteCodeButton.x - innerX - hGap), inputH};
 
-		const int row2Y = row1Y + inputH + 10;
+		const int row2Y = row1Y + inputH + 6;
 		out.saveProgressCheckVisual = {innerX, row2Y + (toggleH - 20) / 2, 20, 20};
-		out.saveProgressToggle = {innerX, row2Y, 210, toggleH};
+		out.saveProgressToggle = {innerX, row2Y, 204, toggleH};
 		out.saveProgressSuffix = {out.saveProgressToggle.Right() + 4, row2Y,
 			std::max(0, innerX + innerW - (out.saveProgressToggle.Right() + 4)), toggleH};
 	}
-	y = out.bottomSection.Bottom() + 10;
+	y = out.bottomSection.Bottom() + 5;
 
-	// Spectate permission row
+	// 5. Spectate permission row
 	{
-		constexpr int labelW = 76;
-		constexpr int rowH = 30;
+		constexpr int labelW = 72;
+		constexpr int rowH = 24;
 		out.spectateLabel = {left, y, labelW - 6, rowH};
 		const int ctrlX = left + labelW;
 		out.spectateCheckVisual = {ctrlX, y + (rowH - 20) / 2, 20, 20};
-		out.spectateCheckHit = {ctrlX, y, 20 + 8 + 92, rowH};
+		out.spectateCheckHit = {ctrlX, y, 20 + 8 + 88, rowH};
 		out.spectateHint = {out.spectateCheckHit.Right() + 4, y,
 			std::max(0, left + w - (out.spectateCheckHit.Right() + 4)), rowH};
 		y += rowH;
@@ -208,11 +276,11 @@ inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int content
 
 	if (hasStatus)
 	{
-		y += 6;
-		out.statusArea = {left, y, w, 20};
+		y += 3;
+		out.statusArea = {left, y, w, 17};
 		y = out.statusArea.Bottom();
 	}
-	out.totalHeight = (y - contentTop) + 14;
+	out.totalHeight = (y - contentTop) + 2;
 	return out;
 }
 

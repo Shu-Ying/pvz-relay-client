@@ -23,6 +23,7 @@
 #define __GAMESELECTOR_H__
 
 #include "../../ConstEnums.h"
+#include "../System/RelayCloudSaveLayout.h"
 #include "widget/Widget.h"
 #include "widget/ButtonListener.h"
 #include "AchievementsScreen.h"
@@ -35,6 +36,7 @@ class ZombatarWidget;
 namespace Sexy
 {
 	class DialogButton;
+	class GLImage;
 }
 
 using namespace Sexy;
@@ -64,7 +66,9 @@ private:
 		GameSelector_ZenGarden,
 		GameSelector_Survival,
 		GameSelector_Zombatar,
-		GameSelector_Achievements
+		GameSelector_Achievements,
+		GameSelector_RelayLobby,
+		GameSelector_RelayCloud
 	};
 
 public:
@@ -83,6 +87,10 @@ public:
 	NewLawnButton*              mChangeUserButton;
 	NewLawnButton*              mZombatarButton;             //+0xC0
 	NewLawnButton*              mAchievementsButton;        //+0xC4
+	NewLawnButton*              mRelayLobbyButton;
+	NewLawnButton*              mRelayCloudButton;
+	std::unique_ptr<Sexy::GLImage> mRelayGraveImage;
+	bool                        mRelayGraveImageLoaded = false;
 	Widget*                     mOverlayWidget;
 	bool                        mStartingGame;
 	int                         mStartingGameCounter;
@@ -118,6 +126,9 @@ public:
 	void                        UpdateAugmentTestGesture();
 #endif
 	bool                        CanRevealAugmentTest() const;
+	void                        EnsureRelayGraveImageLoaded();
+	RelayCloudSaveLayout::MainMenuRelayGraveLayout ComputeRelayGraveLayout() const;
+	void                        DrawRelayGrave(Graphics* g);
 
 public:
 	GameSelector(LawnApp* theApp);

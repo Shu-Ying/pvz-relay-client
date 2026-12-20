@@ -78,6 +78,12 @@ using namespace Sexy;
 struct ClientSettings
 {
 	enum class SharpenMode { Auto, On, Off };
+	enum class LightingMode : int
+	{
+		Off = 0,
+		Light = 1,
+		Full = 2
+	};
 	using KeyBinding = std::array<KeyCode, 2>;
 	static constexpr int NUM_SEED_SLOT_SHORTCUTS = 10;
 	static constexpr int SHORTCUT_SPECTATOR_RETURN = NUM_SEED_SLOT_SHORTCUTS + 2;
@@ -100,8 +106,22 @@ struct ClientSettings
 	bool mShowInGameChat = true;
 	bool mChatDanmakuEnabled = true;
 	bool mUseQqAvatar = true;
+	LightingMode mLightingMode = LightingMode::Light;
 	SharpenMode mSharpenMode = SharpenMode::Auto;
 	bool mHdTextures = true;
+
+	LightingMode EffectiveLightingMode() const
+	{
+		if (mLightingMode == LightingMode::Off)
+			return LightingMode::Off;
+		if (mLightingMode == LightingMode::Full && !mReduceHighWaveEffects)
+			return LightingMode::Full;
+		return LightingMode::Light;
+	}
+	bool IsLightingEnabled() const
+	{
+		return mLightingMode != LightingMode::Off;
+	}
 
 	ClientSettings();
 	void Load();
@@ -130,6 +150,7 @@ public:
 	std::string						mRelayLobbyNotice;
 	void							ShowRelayDialog();
 	void							ShowRelayLobby();
+	void							ShowRelayCloudCenter();
 	void							ShowCoopStage();
 	void							KillCoopStage();
 	void							ShowRelayUpdateDialog();
@@ -268,6 +289,7 @@ private:
 	PlayerInfo*						mRelaySoloPlayerInfo = nullptr;
 	std::unique_ptr<RelayUpdate::Manager> mRelayUpdate;
 	RelayProfileSync                mRelayProfileSync;
+	std::uint64_t                   mMenuProfileSyncDirVersion = 0;
 	RelayAvatarCache                mRelayAvatarCache;
 	std::string                     mSelfQqAvatarToken;
 	std::uint32_t                   mSelfQqAvatarRev = 0;

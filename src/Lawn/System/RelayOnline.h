@@ -139,6 +139,10 @@ bool SetProfileSyncMeta(std::int64_t syncAt, std::uint64_t revision);
 const std::optional<RelayCloudSave::AuthResult>& CachedCloudAuth();
 void SetCachedCloudAuth(const RelayCloudSave::AuthResult& result);
 void ClearCachedCloudAuth();
+bool IsCloudSaveKeyInvalid();
+const std::string& CloudSaveKeyInvalidError();
+void MarkCloudSaveKeyInvalid(std::string_view error);
+void ClearCloudSaveKeyInvalid();
 
 class Probe
 {

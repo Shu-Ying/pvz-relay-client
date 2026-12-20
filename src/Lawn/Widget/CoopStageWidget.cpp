@@ -33,6 +33,7 @@
 #include "../MessageWidget.h"
 #include "../Plant.h"
 #include "../SeedPacket.h"
+#include "../System/BattleLighting.h"
 #include "../System/LawnEnvironment.h"
 #include "../System/RelayClient.h"
 #include "../System/PlayerInfo.h"
@@ -483,6 +484,24 @@ void CoopStageWidget::Draw(Graphics* g)
 	}
 	if (!mApp || !mApp->mRelay)
 		return;
+
+	struct CoopDrawFrameTimer
+	{
+		bool active;
+		std::chrono::steady_clock::time_point start;
+		~CoopDrawFrameTimer()
+		{
+			if (!active)
+				return;
+			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - start).count();
+			BattleLightingFrame::RecordFrameDrawTimeMs(static_cast<float>(elapsedUs) / 1000.0f);
+		}
+	} aLightingFrameTimer{
+		mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full &&
+			!mApp->mClientSettings.mReduceHighWaveEffects,
+		std::chrono::steady_clock::now()
+	};
 	auto& relay = *mApp->mRelay;
 	const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
 	const auto& room = relay.GetRoom();

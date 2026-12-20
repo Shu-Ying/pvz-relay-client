@@ -8,6 +8,7 @@
 #endif
 
 #include "RelayClient.h"
+#include "BattleLighting.h"
 #include "Chat.h"
 #include "RelayOnline.h"
 #include "RelayTransport.h"
@@ -2041,7 +2042,7 @@ struct RelayClient::State
 		std::optional<RelaySpectatorView::Snapshot> display;
 		SpectatorMath::Fragments fragments;
 		uint32_t frameSeq = 0;
-		uint16_t hint = 0;
+		uint16_t hint = 0, spacing = 0;
 		std::unique_ptr<RelaySpectatorView::SpectatorFramePipeline> pipeline;
 		auto& Pipeline()
 		{
@@ -2095,6 +2096,7 @@ struct RelayClient::State
 			return;
 		// Reset increments the decoder generation, fencing even a decode already in progress.
 		RelaySpectatorView::ResetSpectatorVisuals();
+		BattleLightingFrame::RemoteInstance().Reset();
 		if (coop.decoder)
 			coop.decoder->Reset(coop.match);
 		coop.latestFrame.clear();
@@ -2128,6 +2130,7 @@ struct RelayClient::State
 		const auto uploadFrame = spectator.uploadFrame;
 		spectator.pipeline.reset();
 		RelaySpectatorView::ResetSpectatorVisuals();
+		BattleLightingFrame::RemoteInstance().Reset();
 		spectator = {};
 		spectator.generation = generation + 1;
 		spectator.uploadFrame = uploadFrame;
@@ -2148,6 +2151,7 @@ struct RelayClient::State
 		spectator.pendingPeerId = peerId;
 		spectator.pipeline.reset();
 		RelaySpectatorView::ResetSpectatorVisuals();
+		BattleLightingFrame::RemoteInstance().Reset();
 		spectator.activeTarget = 0;
 		spectator.display.reset();
 		spectator.displayMatch = spectator.displayPeerId = 0;
@@ -2285,11 +2289,11 @@ struct RelayClient::State
 				const auto& stats = view.pipeline->stats;
 				SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
 					"Spectator capture_raw_us=%llu worker_encode_us=%llu raw_bytes=%zu wire_bytes=%zu "
-					"dropped_items=%zu dropped_bytes=%zu effective_publish_fps=%.2f server_hint_interval_ms=%u "
+					"dropped_items=%zu dropped_bytes=%zu effective_publish_fps=%.2f server_hint_interval_ms=%u effective_spacing_ms=%u "
 					"worker_decode_us=%llu draw_us=%llu buffer_delay_ms=%.2f arrival_jitter_ms=%.2f "
 					"capture_interval_ms=%u interp_matched_count=%zu interp_total_count=%zu",
 					static_cast<unsigned long long>(stats.captureUs), static_cast<unsigned long long>(stats.encodeUs),
-					stats.rawBytes, stats.wireBytes, stats.dropped, stats.droppedBytes, view.sent / seconds, unsigned(view.hint),
+					stats.rawBytes, stats.wireBytes, stats.dropped, stats.droppedBytes, view.sent / seconds, unsigned(view.hint), unsigned(view.spacing),
 					static_cast<unsigned long long>(stats.decodeUs), static_cast<unsigned long long>(stats.drawUs),
 					stats.delay, stats.jitter, stats.interval, stats.matched, stats.total);
 			}
@@ -2437,20 +2441,22 @@ struct RelayClient::State
 		if (!limits.framesPerSecond || !frameLimit)
 		{
 			if (view.pipeline) view.pipeline->Idle();
-			view.hint = 0;
+			view.hint = view.spacing = 0;
 			view.onlineNextSendNs = view.onlineNextCaptureNs = 0;
 			view.sendCredit = 0;
 			view.refillNs = 0;
 			return;
 		}
 		const auto now = SDL_GetTicksNS();
-		if (limits.bytesPerSecond && view.refillNs)
+		if (!view.refillNs) view.sendCredit = double(frameLimit);
+		else if (limits.bytesPerSecond)
 			view.sendCredit = std::min<double>(frameLimit,
 				view.sendCredit + (now - view.refillNs) * (static_cast<double>(limits.bytesPerSecond) / SpectatorSecondNs));
 		view.refillNs = now;
 		view.hint = limits.recommendedIntervalMs;
+		view.spacing = limits.effectiveSpacingMs;
 		const auto interval = std::max<uint64_t>((SpectatorSecondNs + limits.framesPerSecond - 1) / limits.framesPerSecond,
-			uint64_t(view.hint) * 1'000'000);
+			uint64_t(view.spacing) * 1'000'000);
 		// Reserve room for a maximum-size payload before encoding, then charge the actual bytes.
 		if (limits.bytesPerSecond && view.sendCredit < frameLimit) return;
 		const auto advance = [now, interval](uint64_t deadline) {
@@ -2509,6 +2515,11 @@ struct RelayClient::State
 		const auto request = onlineSpectatorRequest;
 		std::array<char, OnlineSpectatorHeader + OnlineSpectatorPayloadLimit> buffer;
 		const auto read = transport->PollOnlineSpectator(buffer);
+		if (read.resetView && request.seat)
+		{
+			const std::lock_guard lock(mSpectateMutex);
+			SetSpectatorTarget(spectator.pendingTarget, spectator.pendingPeerId, now);
+		}
 		if (read.disabled)
 		{
 			onlineSpectatorDisabled = true;
@@ -5016,7 +5027,7 @@ std::string RelayClient::LocalIdentity()
 }
 
 std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUnavailable, std::string* publicError,
-	bool includeOnline, bool* queryCompleted)
+	bool includeOnline, bool* queryCompleted, bool manualRefresh)
 {
 	if (queryCompleted)
 		*queryCompleted = false;
@@ -5052,7 +5063,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 	const auto now = SDL_GetTicks();
 	if (server.address.empty())
 		error = "NO_SERVER";
-	else if (!query && now >= nextQuery)
+	else if (!query && (now >= nextQuery || (manualRefresh && now + 4000 >= nextQuery)))
 		query.emplace(server, RelayOnline::Query::Operation::Rooms);
 	std::string snapshot;
 	if (query && query->Poll(snapshot))
@@ -5060,7 +5071,7 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 		if (queryCompleted)
 			*queryCompleted = true;
 		query.reset();
-		nextQuery = now + 1000;
+		nextQuery = now + 5000;
 		publicRooms.clear();
 		if (snapshot.starts_with("OK\n"))
 		{

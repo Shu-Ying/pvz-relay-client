@@ -1051,6 +1051,7 @@ void RelayDialog::OpenCloudKeyDialog()
 	}, profileSyncOn);
 	mApp->CenterDialog(dlg, dlg->mWidth, dlg->mHeight);
 	mApp->AddDialog(DIALOG_RELAY_CLOUD_SAVE, dlg);
+	SetVisible(false);
 	mWidgetManager->SetFocus(dlg);
 }
 

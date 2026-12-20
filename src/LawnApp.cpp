@@ -71,6 +71,7 @@
 #include "Lawn/System/RelayClient.h"
 #include "Lawn/System/RelayCloudSaveLayout.h"
 #include "Lawn/System/BattleHud.h"
+#include "Lawn/System/BattleLighting.h"
 #include "Lawn/System/RelaySpectatorView.h"
 #include "sound/SoundInstance.h"
 #include "sound/SoundManager.h"
@@ -81,6 +82,9 @@
 #include "Lawn/Widget/ContinueDialog.h"
 #include "Lawn/Widget/RelayDialog.h"
 #include "Lawn/Widget/RelayLobbyDialog.h"
+#ifdef PVZ_RELAY_ONLINE
+#include "Lawn/Widget/RelayCloudSaveDialog.h"
+#endif
 #include "Lawn/Widget/RelayServerDialog.h"
 #include "Lawn/Widget/RelayUpdateDialog.h"
 #include "Lawn/System/RelayOnline.h"
@@ -249,6 +253,7 @@ LawnApp::~LawnApp()
 	mGameSelector.reset();
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
+	BattleLightingFrame::ReleaseSharedResources();
 
 	FilterEffectDisposeForApp();
 	PvzpParticleFreeDefinitions();
@@ -279,6 +284,7 @@ void LawnApp::ShutdownHook()
 {
 	KillCoopStage();
 	RelaySpectatorView::ResetRendererCache();
+	BattleLightingFrame::ReleaseSharedResources();
 	if (mBoard)
 		SavePlantStars();
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.
@@ -664,6 +670,15 @@ void LawnApp::ShowGameSelector()
 {
 	KillBoard();
 	mRelayUpdate->CheckOnSceneChange();
+#ifdef PVZ_RELAY_ONLINE
+	RelayOnline::EnsureCloudSettingsLoaded();
+	if (RelayOnline::OfficialServers().empty() && !RelayOnline::DirectoryPending())
+		RelayOnline::RefreshDirectory();
+	if (RelayOnline::Selected().address.empty() && !RelayOnline::OfficialServers().empty())
+		RelayOnline::Select(RelayOnline::OfficialServers().front());
+	if (RelayOnline::HasCloudSaveKey() && !RelayOnline::Selected().address.empty())
+		mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoLobby);
+#endif
 	if (!mRelay || !mRelay->IsRoom())
 		ActiveGameConfig::Reset();
 	//UpdateRegisterInfo();
@@ -1647,7 +1662,7 @@ bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
 
 bool ClientSettings::SaveDisplayOptions()
 {
-	constexpr std::array<std::string_view, 8> aKeys = {
+	constexpr std::array<std::string_view, 9> aKeys = {
 		"showHealthBars",
 		"showElementAndTooltip",
 		"swipeCollectCoins",
@@ -1655,7 +1670,8 @@ bool ClientSettings::SaveDisplayOptions()
 		"showCoopPartnerCursor",
 		"showInGameChat",
 		"chat_danmaku_enabled",
-		"use_qq_avatar"
+		"use_qq_avatar",
+		"lightingMode"
 	};
 	const bool aSaved = SaveClientSettingsSection("Display",
 		[&aKeys](std::string_view theKey) { return std::ranges::find(aKeys, theKey) != aKeys.end(); },
@@ -1670,6 +1686,7 @@ bool ClientSettings::SaveDisplayOptions()
 			theOut << "chat_danmaku_enabled=" << b(mChatDanmakuEnabled) << '\n';
 			theOut << "showInGameChat=" << b(mShowInGameChat) << '\n';
 			theOut << "use_qq_avatar=" << b(mUseQqAvatar) << '\n';
+			theOut << "lightingMode=" << static_cast<int>(mLightingMode) << '\n';
 		});
 	PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 	return aSaved;
@@ -1691,7 +1708,7 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nchat_danmaku_enabled=true\nuse_qq_avatar=true\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nchat_danmaku_enabled=true\nuse_qq_avatar=true\nlightingMode=1\nsharpen_mode=auto\nhd_textures=true\n";
 		PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 		return;
 	}
@@ -1736,6 +1753,18 @@ void ClientSettings::Load()
 					mSharpenMode = aValue == "on" ? SharpenMode::On : aValue == "off" ? SharpenMode::Off : SharpenMode::Auto;
 					aHasSharpenMode = true;
 				}
+				continue;
+			}
+			if (aName == "lightingMode")
+			{
+				if (aValue == "0")
+					mLightingMode = LightingMode::Off;
+				else if (aValue == "1")
+					mLightingMode = LightingMode::Light;
+				else if (aValue == "2")
+					mLightingMode = LightingMode::Full;
+				else
+					mLightingMode = LightingMode::Light;
 				continue;
 			}
 			const bool aTrue = aValue == "true" || aValue == "1";
@@ -2225,6 +2254,15 @@ void LawnApp::UpdateFrames()
 	if (RelayOnline::RefreshAfterRetired())
 		mRelayLobbyNotice = RelayServerError(*this, "SERVER_RETIRED");
 	RelayOnline::UpdateDirectory();
+	if (RelayOnline::Selected().address.empty() && !RelayOnline::OfficialServers().empty())
+		RelayOnline::Select(RelayOnline::OfficialServers().front());
+	if (mGameSelector && mGameScene == SCENE_MENU && RelayOnline::HasCloudSaveKey() &&
+		!RelayOnline::Selected().address.empty() &&
+		mMenuProfileSyncDirVersion != RelayOnline::DirectoryVersion())
+	{
+		mMenuProfileSyncDirVersion = RelayOnline::DirectoryVersion();
+		mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoLobby);
+	}
 #endif
 	mRelayProfileSync.Poll(*this);
 
@@ -2421,6 +2459,21 @@ void LawnApp::ShowRelayLobby()
 	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
 	AddDialog(DIALOG_RELAY_LOBBY, aDialog);
 	mWidgetManager->SetFocus(aDialog);
+}
+
+void LawnApp::ShowRelayCloudCenter()
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (GetDialog(DIALOG_RELAY))
+		return;
+	mRelayUpdate->CheckOnSceneChange();
+	auto* aDialog = new RelayCloudResumeDialog(this);
+	CenterDialog(aDialog, aDialog->mWidth, aDialog->mHeight);
+	AddDialog(DIALOG_RELAY, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+#else
+	ShowRelayLobby();
+#endif
 }
 
 void LawnApp::ShowCoopStage()

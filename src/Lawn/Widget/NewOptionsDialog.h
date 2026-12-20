@@ -41,7 +41,7 @@ namespace Sexy
 class NewOptionsDialog : public Sexy::Dialog, public Sexy::SliderListener, public Sexy::CheckboxListener
 {
 public:
-	static constexpr int kFeatureOptionCount = 7;
+	static constexpr int kFeatureOptionCount = 8;
 
 protected:
 	enum
@@ -107,6 +107,8 @@ public:
 	void					ButtonDepress(int theId) override;
 	void					KeyDown(Sexy::KeyCode theKey) override;
 	void					MouseWheel(int theDelta) override;
+	void					MouseMove(int x, int y) override;
+	void					MouseLeave() override;
 	void					MouseDown(int x, int y, int theBtnNum, int theClickCount) override;
 	void					MouseDrag(int x, int y) override;
 	void					MouseUp(int x, int y, int theBtnNum, int theClickCount) override;
@@ -120,6 +122,7 @@ private:
 	int						mRightPressY = 0;
 	int						mRightDragStartScrollY = 0;
 	int						mRightPressedIndex = -1;
+	int						mRightHoverIndex = -1;
 
 	Sexy::Rect				GetRightListViewport() const;
 	Sexy::Rect				GetRightScrollbarTrack() const;
@@ -128,6 +131,9 @@ private:
 	int						GetRightContentHeight() const;
 	int						GetRightMaxScroll() const;
 	Sexy::Rect				GetFeatureCheckboxRect(int theIndex) const;
+	Sexy::Rect				GetFeatureItemHitRect(int theIndex) const;
+	int						HitTestFeatureOption(int x, int y) const;
+	void					UpdateRightHover(int x, int y);
 	void					SetRightScrollY(int theScrollY);
 	void					ToggleFeatureOption(int theIndex);
 	bool					HasInGameActionRow() const;

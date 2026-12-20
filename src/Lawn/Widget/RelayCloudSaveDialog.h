@@ -72,8 +72,11 @@ public:
 	void RegistrationFailed(std::string theError);
 
 private:
+	bool IsKeyInvalid() const;
+	bool ShowSlotCards() const;
 	void StartAuthRefresh();
 	void OpenKeyDialog();
+	void TriggerManualSync();
 	void RecalcDialogSize();
 	int FindFirstEmptySlot() const;
 	void SubmitResume(std::string_view theSaveCode, bool theWriteToOwnSlot, std::uint8_t theSlotIndex);
@@ -86,6 +89,10 @@ private:
 	std::string mAuthError;
 	std::string mStatus;
 	bool mStatusIsError = false;
+	std::string mSyncFeedback;
+	bool mSyncFeedbackIsError = false;
+	std::uint64_t mSeenManualFeedbackSeq = 0;
+	std::uint64_t mSeenDirectoryVersion = 0;
 	bool mSaveFutureProgress = false;
 	bool mAllowSpectate = true;
 	bool mRegisteringRoom = false;

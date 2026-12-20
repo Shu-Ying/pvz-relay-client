@@ -1,4 +1,5 @@
 #include "RelaySpectatorView.h"
+#include "BattleLighting.h"
 #include "SpectatorFrameMath.h"
 #include <chrono>
 #include "graphics/GLImage.h"
@@ -4175,6 +4176,297 @@ static void DrawPlantHover(LawnApp& app, Graphics& lawn, const Frame& frame, boo
     DrawHoverTooltip(&lawn, tip, BOARD_WIDTH, BOARD_HEIGHT);
 }
 
+bool IsRemoteExplorerLit(const Drawable& item)
+{
+    if (!ExtensionPlants::ExplorerAvailable())
+        return false;
+    Reanimation* anim = gRendererCache.Get(REANIM_EXPLORER);
+    if (!anim || !anim->mDefinition)
+        return false;
+    const auto& definition = *anim->mDefinition;
+    if (definition.mTracks.count != static_cast<int>(item.groups.size()))
+        return false;
+    if (anim->TrackExists("anim_head1"))
+        return false;
+    for (int i = 0; i < definition.mTracks.count; ++i)
+    {
+        const char* name = definition.mTracks.tracks[i].mName;
+        if (name && std::string_view(name).starts_with("fx_flame_") &&
+            item.groups[static_cast<size_t>(i)] != HiddenTrack)
+            return true;
+    }
+    return false;
+}
+
+void CollectRemoteDrawableLight(
+    BattleLightingFrame& lighting,
+    const Drawable& item,
+    DrawPose pose,
+    float opacity,
+    float sceneGlowScale,
+    uint8_t minPriority)
+{
+    if (sceneGlowScale <= 0.0f || opacity <= 0.01f)
+        return;
+
+    const float tintAlpha = static_cast<float>(item.tint.mAlpha) / 255.0f;
+    const float effOpacity = opacity * tintAlpha;
+    const bool isLivePlant = (item.entityId & 0xF0000000u) == 0x10000000u;
+
+    switch (item.kind)
+    {
+    case Kind::Animation:
+    {
+        switch (static_cast<ReanimationType>(item.type))
+        {
+        case REANIM_TORCHWOOD:
+            if (isLivePlant)
+            {
+                lighting.Submit({
+                    pose.x + 38.0f, pose.y + 34.0f, 115.0f, 255, 145, 45,
+                    0.38f * sceneGlowScale * effOpacity, 5, BattleLightCategory::Torchwood
+                });
+            }
+            break;
+        case REANIM_PLANTERN:
+            if (isLivePlant)
+            {
+                lighting.Submit({
+                    pose.x + 40.0f, pose.y + 38.0f, 135.0f, 255, 220, 120,
+                    0.26f * sceneGlowScale * effOpacity, 5, BattleLightCategory::Plantern
+                });
+            }
+            break;
+        case REANIM_BOSS_FIREBALL:
+        case REANIM_BOSS_ICEBALL:
+        {
+            const bool isFire = item.type == REANIM_BOSS_FIREBALL;
+            lighting.Submit({
+                pose.x + 95.0f, pose.y + 135.0f, 130.0f,
+                static_cast<uint8_t>(isFire ? 255 : 90),
+                static_cast<uint8_t>(isFire ? 110 : 200),
+                static_cast<uint8_t>(isFire ? 35 : 255),
+                0.42f * sceneGlowScale * effOpacity, 5,
+                isFire ? BattleLightCategory::BossFireball : BattleLightCategory::BossIceball
+            });
+            break;
+        }
+        case REANIM_EXPLORER:
+            if (IsRemoteExplorerLit(item))
+            {
+                const float sx = std::abs(item.a) > 0.01f ? std::abs(item.a) : 1.0f;
+                const float sy = std::abs(item.d) > 0.01f ? std::abs(item.d) : 1.0f;
+                const float dir = item.a < 0.0f ? 36.0f : -36.0f;
+                lighting.Submit({
+                    pose.x + dir * sx, pose.y - 62.0f * sy, 100.0f, 255, 155, 50,
+                    0.36f * sceneGlowScale * effOpacity, 4, BattleLightCategory::ExplorerTorch
+                });
+            }
+            break;
+        case REANIM_FIRE_PEA:
+            if (2 >= minPriority)
+            {
+                const float sx = std::abs(item.a) > 0.01f ? std::abs(item.a) : 1.0f;
+                const float sy = std::abs(item.d) > 0.01f ? std::abs(item.d) : 1.0f;
+                const float cx = item.a < 0.0f ? (pose.x - 36.0f * sx) : (pose.x + 40.0f * sx);
+                const float cy = pose.y + 38.0f * sy;
+                const float radius = sx > 1.2f ? 82.0f : 68.0f;
+                const bool blueFire = item.tint.mBlue > item.tint.mRed + 60;
+                lighting.Submit({
+                    cx, cy, radius,
+                    static_cast<uint8_t>(blueFire ? 90 : 255),
+                    static_cast<uint8_t>(blueFire ? 175 : 130),
+                    static_cast<uint8_t>(blueFire ? 255 : 40),
+                    0.30f * sceneGlowScale * effOpacity, 2, BattleLightCategory::FirePea
+                });
+            }
+            break;
+        case REANIM_LIGHTNING_REED:
+            if (isLivePlant && 1 >= minPriority)
+            {
+                lighting.Submit({
+                    pose.x + 40.0f, pose.y + 34.0f, 70.0f, 100, 215, 255,
+                    0.20f * sceneGlowScale * effOpacity, 1, BattleLightCategory::LightningReed
+                });
+            }
+            break;
+        case REANIM_SUNFLOWER:
+        case REANIM_TWIN_SUNFLOWER:
+        case REANIM_PRIMAL_SUNFLOWER:
+        case REANIM_SUNSHROOM:
+            if (isLivePlant && 1 >= minPriority)
+            {
+                float radius = 65.0f;
+                if (item.type == REANIM_SUNSHROOM)
+                {
+                    radius = 45.0f;
+                    if (Reanimation* anim = gRendererCache.Get(REANIM_SUNSHROOM); anim && anim->mDefinition)
+                    {
+                        int sleepStart = -1, sleepCount = 0;
+                        if (anim->TrackExists("anim_sleep"))
+                            anim->GetFramesForLayer("anim_sleep", sleepStart, sleepCount);
+                        int bigSleepStart = -1, bigSleepCount = 0;
+                        if (anim->TrackExists("anim_bigsleep"))
+                            anim->GetFramesForLayer("anim_bigsleep", bigSleepStart, bigSleepCount);
+                        if ((sleepStart >= 0 && item.frameStart == sleepStart) ||
+                            (bigSleepStart >= 0 && item.frameStart == bigSleepStart))
+                            return;
+                        int bigStart = -1, bigCount = 0;
+                        if (anim->TrackExists("anim_bigidle"))
+                        {
+                            anim->GetFramesForLayer("anim_bigidle", bigStart, bigCount);
+                            if (bigStart >= 0 && item.frameStart == bigStart)
+                                radius = 65.0f;
+                        }
+                    }
+                }
+                lighting.Submit({
+                    pose.x + 38.0f, pose.y + 42.0f, radius, 255, 215, 95,
+                    0.18f * sceneGlowScale * effOpacity, 1, BattleLightCategory::SunPlant
+                });
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    case Kind::PlantCel:
+    {
+        if (!isLivePlant)
+            break;
+        switch (static_cast<SeedType>(item.type))
+        {
+        case SEED_TORCHWOOD:
+            lighting.Submit({
+                pose.x + 38.0f, pose.y + 34.0f, 115.0f, 255, 145, 45,
+                0.38f * sceneGlowScale * effOpacity, 5, BattleLightCategory::Torchwood
+            });
+            break;
+        case SEED_PLANTERN:
+            lighting.Submit({
+                pose.x + 40.0f, pose.y + 38.0f, 135.0f, 255, 220, 120,
+                0.26f * sceneGlowScale * effOpacity, 5, BattleLightCategory::Plantern
+            });
+            break;
+        case SEED_LIGHTNING_REED:
+            if (1 >= minPriority)
+            {
+                lighting.Submit({
+                    pose.x + 40.0f, pose.y + 34.0f, 70.0f, 100, 215, 255,
+                    0.20f * sceneGlowScale * effOpacity, 1, BattleLightCategory::LightningReed
+                });
+            }
+            break;
+        case SEED_SUNFLOWER:
+        case SEED_TWINSUNFLOWER:
+        case SEED_PRIMAL_SUNFLOWER:
+        case SEED_SUNSHROOM:
+            if (1 >= minPriority)
+            {
+                const float radius = item.type == SEED_SUNSHROOM ? 45.0f : 65.0f;
+                lighting.Submit({
+                    pose.x + 38.0f, pose.y + 42.0f, radius, 255, 215, 95,
+                    0.18f * sceneGlowScale * effOpacity, 1, BattleLightCategory::SunPlant
+                });
+            }
+            break;
+        default:
+            break;
+        }
+        break;
+    }
+    case Kind::Sprite:
+    case Kind::ReflectedProjectile:
+    {
+        if (2 < minPriority)
+            break;
+        if (item.type == static_cast<uint8_t>(Sprite::SnowPea))
+        {
+            lighting.Submit({
+                pose.x + 14.0f, pose.y + 14.0f, 62.0f, 100, 210, 255,
+                0.24f * sceneGlowScale * opacity, 2, BattleLightCategory::IceProjectile
+            });
+        }
+        else if (item.type == static_cast<uint8_t>(Sprite::WinterMelon))
+        {
+            lighting.Submit({
+                pose.x + 22.0f, pose.y + 22.0f, 62.0f, 100, 210, 255,
+                0.24f * sceneGlowScale * opacity, 2, BattleLightCategory::IceProjectile
+            });
+        }
+        break;
+    }
+    case Kind::IceLance:
+        if (2 >= minPriority)
+        {
+            lighting.Submit({
+                pose.x + 24.0f, pose.y + 18.0f, 62.0f, 100, 210, 255,
+                0.24f * sceneGlowScale * opacity, 2, BattleLightCategory::IceProjectile
+            });
+        }
+        break;
+    case Kind::PeaShockwave:
+        if (3 >= minPriority)
+        {
+            const bool hasRgb = (item.tint.mRed | item.tint.mGreen | item.tint.mBlue) != 0;
+            lighting.Submit({
+                pose.x, pose.y, std::max(85.0f, static_cast<float>(item.cel)),
+                static_cast<uint8_t>(hasRgb ? item.tint.mRed : 120),
+                static_cast<uint8_t>(hasRgb ? item.tint.mGreen : 235),
+                static_cast<uint8_t>(hasRgb ? item.tint.mBlue : 255),
+                0.30f * sceneGlowScale * effOpacity, 3, BattleLightCategory::PeaShockwave
+            });
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+void CollectRemoteLightningArcs(
+    BattleLightingFrame& lighting,
+    const BattleVisuals& battle,
+    float sceneGlowScale,
+    uint8_t minPriority)
+{
+    if (sceneGlowScale <= 0.0f || 4 < minPriority)
+        return;
+    for (const auto& arc : battle.arcs)
+    {
+        if (arc.timer <= 0 || arc.maxTimer <= 0)
+            continue;
+        const float fade = std::clamp(static_cast<float>(arc.timer) / static_cast<float>(arc.maxTimer), 0.0f, 1.0f);
+        const bool skyRing = arc.color.mRed == 130 && arc.color.mGreen == 250 && arc.color.mBlue == 255 && arc.maxTimer == 18;
+        if (skyRing)
+        {
+            lighting.Submit({
+                arc.x1, arc.y1, 90.0f, 110, 225, 255,
+                0.34f * sceneGlowScale * fade, 4, BattleLightCategory::LightningArc
+            });
+        }
+        else
+        {
+            const float midX = 0.5f * (arc.x1 + arc.x2);
+            const float midY = 0.5f * (arc.y1 + arc.y2);
+            lighting.Submit({
+                midX, midY, 90.0f, 110, 225, 255,
+                0.34f * sceneGlowScale * fade, 4, BattleLightCategory::LightningArc
+            });
+            lighting.Submit({
+                arc.x1, arc.y1, 78.0f, 110, 225, 255,
+                0.26f * sceneGlowScale * fade, 4, BattleLightCategory::LightningArc
+            });
+            lighting.Submit({
+                arc.x2, arc.y2, 78.0f, 110, 225, 255,
+                0.26f * sceneGlowScale * fade, 4, BattleLightCategory::LightningArc
+            });
+        }
+    }
+}
+
+uint32_t gObservedTimelineResetGen = 0;
+
 void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* board)
 {
     if (!snapshot.frame)
@@ -4229,7 +4521,36 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     }
     DrawZomboniIceRows(&lawn, environment.battle.iceRows);
     DrawFriendlyIceRows(&lawn, environment, scene);
-    const auto drawItem = [&](const Drawable& item)
+
+    auto& remoteLighting = BattleLightingFrame::RemoteInstance();
+    const uint32_t resetGen = SpectatorMath::LightingResetGeneration().load(std::memory_order_relaxed);
+    if (resetGen != gObservedTimelineResetGen)
+        gObservedTimelineResetGen = resetGen;
+    remoteLighting.Reset();
+
+    const bool lightning = environment.darkAlpha >= 0;
+    const bool fog = environment.fog.left != 0;
+    const bool weather = lightning || fog || snow;
+    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
+        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
+    });
+    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
+    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !fullyDark && !hasZombiesWon && !isFinished;
+    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
+    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
+    const bool useFullLightmap = lightingActive &&
+        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+    const float sceneGlowScale = lightingActive
+        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
+        : 0.0f;
+    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
+    if (lightingActive && !useFullLightmap)
+        remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f);
+    if (sceneGlowScale > 0.0f)
+        remoteLighting.SetVisibleBoundsFromGraphics(&lawn);
+
+    const auto drawItem = [&](const Drawable& item, bool collectLight)
     {
         DrawPose pose(item);
         if (item.entityId)
@@ -4261,6 +4582,8 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         const float opacity = panoramic ? PanoramaItemOpacity(item, false, pose) : 1.0f;
         if (opacity <= 0.0f)
             return;
+        if (collectLight && sceneGlowScale > 0.0f)
+            CollectRemoteDrawableLight(remoteLighting, item, pose, opacity, sceneGlowScale, minLightPriority);
         GLInterface::ScopedOpacity fade(opacity);
         Graphics itemGraphics(lawn);
         std::optional<GLInterface::ScopedScreenClip> itemClip;
@@ -4329,17 +4652,39 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             break;
         }
     };
-    const bool lightning = environment.darkAlpha >= 0;
-    const bool fog = environment.fog.left != 0;
-    const bool weather = lightning || fog || snow;
     const auto aboveWeather = [&](const Drawable& item) {
         return item.aboveLightning || (snow && (item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::ShockIcon));
     };
-    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const auto isDeferredSpectatorHud = [](const Drawable& item) {
+        return item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::FreeCard;
+    };
+    std::vector<size_t> deferredHudItems;
     if (!fullyDark)
-        for (const auto& item : snapshot.frame->items)
-            if (!weather || !aboveWeather(item))
-                drawItem(item);
+    {
+        for (size_t idx = 0; idx < items.size(); ++idx)
+        {
+            const auto& item = items[idx];
+            if (weather && aboveWeather(item))
+                continue;
+            if (useFullLightmap && isDeferredSpectatorHud(item))
+            {
+                deferredHudItems.push_back(idx);
+                continue;
+            }
+            drawItem(item, true);
+        }
+    }
+    if (!fullyDark && sceneGlowScale > 0.0f)
+    {
+        CollectRemoteLightningArcs(remoteLighting, environment.battle, sceneGlowScale, minLightPriority);
+        remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects));
+        if (useFullLightmap)
+            remoteLighting.CompositeLightmapAndGlows(&lawn, scene, lightning, fullyDark, false, 1.0f);
+        else
+            remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
+    }
+    for (const size_t idx : deferredHudItems)
+        drawItem(items[idx], false);
     DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), snapshot.frame->items, panoramic, false);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
@@ -4355,7 +4700,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     if (weather)
         for (const auto& item : snapshot.frame->items)
             if (aboveWeather(item))
-                drawItem(item);
+                drawItem(item, false);
     if (!lightning && board)
         board->DrawPlantStatus(&lawn);
     if (!lightning && environment.friendlyIce)
@@ -4526,7 +4871,32 @@ void DrawRenderDataFrame(
     DrawZomboniIceRows(&lawn, environment.battle.iceRows);
     DrawFriendlyIceRows(&lawn, environment, scene);
 
-    const auto drawItem = [&](const Drawable& item)
+    auto& remoteLighting = BattleLightingFrame::RemoteInstance();
+    remoteLighting.Reset();
+
+    const bool lightning = environment.darkAlpha >= 0;
+    const bool fog = environment.fog.left != 0;
+    const bool weather = lightning || fog || snow;
+    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
+        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
+    });
+    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
+    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !intro && !fullyDark && !hasZombiesWon && !isFinished;
+    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
+    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
+    const bool useFullLightmap = lightingActive &&
+        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+    const float sceneGlowScale = lightingActive
+        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
+        : 0.0f;
+    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
+    if (lightingActive && !useFullLightmap)
+        remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f);
+    if (sceneGlowScale > 0.0f)
+        remoteLighting.SetVisibleBoundsFromGraphics(&lawn);
+
+    const auto drawItem = [&](const Drawable& item, bool collectLight)
     {
         if (item.kind == Kind::Animation && (item.type == REANIM_READYSETPLANT || item.type == REANIM_FINAL_WAVE ||
             item.type == REANIM_ZOMBIES_WON))
@@ -4535,6 +4905,8 @@ void DrawRenderDataFrame(
         const float opacity = panoramic ? PanoramaItemOpacity(item, intro, pose) : 1.0f;
         if (opacity <= 0.0f)
             return;
+        if (collectLight && sceneGlowScale > 0.0f)
+            CollectRemoteDrawableLight(remoteLighting, item, pose, opacity, sceneGlowScale, minLightPriority);
         GLInterface::ScopedOpacity fade(opacity);
         Graphics itemGraphics(lawn);
         std::optional<GLInterface::ScopedScreenClip> itemClip;
@@ -4611,17 +4983,40 @@ void DrawRenderDataFrame(
         }
     };
 
-    const bool lightning = environment.darkAlpha >= 0;
-    const bool fog = environment.fog.left != 0;
-    const bool weather = lightning || fog || snow;
     const auto aboveWeather = [&](const Drawable& item) {
         return item.aboveLightning || (snow && (item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::ShockIcon));
     };
-    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const auto isDeferredCoopHud = [](const Drawable& item) {
+        return item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::FreeCard ||
+            item.kind == Kind::ShockIcon || item.kind == Kind::DeathMark;
+    };
+    std::vector<size_t> deferredHudItems;
     if (!fullyDark)
-        for (const auto& item : items)
-            if (!weather || !aboveWeather(item))
-                drawItem(item);
+    {
+        for (size_t idx = 0; idx < items.size(); ++idx)
+        {
+            const auto& item = items[idx];
+            if (weather && aboveWeather(item))
+                continue;
+            if (useFullLightmap && isDeferredCoopHud(item))
+            {
+                deferredHudItems.push_back(idx);
+                continue;
+            }
+            drawItem(item, true);
+        }
+    }
+    if (!fullyDark && !intro && !hasZombiesWon && sceneGlowScale > 0.0f)
+    {
+        CollectRemoteLightningArcs(remoteLighting, environment.battle, sceneGlowScale, minLightPriority);
+        remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects));
+        if (useFullLightmap)
+            remoteLighting.CompositeLightmapAndGlows(&lawn, scene, lightning, fullyDark, false, 1.0f);
+        else
+            remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
+    }
+    for (const size_t idx : deferredHudItems)
+        drawItem(items[idx], false);
     DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), items, panoramic, intro);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
@@ -4637,7 +5032,7 @@ void DrawRenderDataFrame(
     if (weather)
         for (const auto& item : items)
             if (aboveWeather(item))
-                drawItem(item);
+                drawItem(item, false);
     if (!lightning && environment.friendlyIce)
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
@@ -5291,6 +5686,7 @@ void DrawCoop(
         currFrame.playbackMs <= prevFrame->playbackMs)
     {
         cache.Clear();
+        BattleLightingFrame::RemoteInstance().Reset();
         drawFrame(currData.items, 1.0f);
         return;
     }
@@ -5313,11 +5709,13 @@ void ResetSpectatorVisuals()
 {
     gRendererCache.widescreenBush.Reset();
     gRendererCache.lastBushTickMs = 0;
+    BattleLightingFrame::RemoteInstance().Reset();
 }
 
 void ResetRendererCache()
 {
     gRendererCache.Reset();
+    BattleLightingFrame::RemoteInstance().Reset();
 }
 
 void SyncCoopLoopingAudio(LawnApp& app, uint8_t mask)

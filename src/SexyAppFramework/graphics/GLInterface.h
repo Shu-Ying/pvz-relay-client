@@ -36,6 +36,9 @@
 #include "misc/Ratio.h"
 #include "misc/SexyMatrix.h"
 #include <memory>
+#include <span>
+
+class BattleLightingFrame;
 
 namespace Sexy
 {
@@ -261,6 +264,31 @@ private:
 	};
 	WideBackdropResources mWideBackdrop;
 	bool mWideBackdropPending = false;
+	struct BattleLightmapResources
+	{
+		GLuint mFramebuffer = 0;
+		GLuint mTexture = 0;
+		int mWidth = 0;
+		int mHeight = 0;
+		bool mUnavailable = false;
+	};
+	BattleLightmapResources mBattleLightmap;
+	struct BattleLightmapLight
+	{
+		float x = 0.0f;
+		float y = 0.0f;
+		float radius = 0.0f;
+		uint8_t r = 255;
+		uint8_t g = 255;
+		uint8_t b = 255;
+		float intensity = 0.0f;
+	};
+	friend class ::BattleLightingFrame;
+	bool PrepareBattleLightmap();
+	void ReleaseBattleLightmap();
+	bool IsBattleLightmapUnavailable() const { return mBattleLightmap.mUnavailable; }
+	bool RenderAndCompositeBattleLightmap(MemoryImage* theGlowImage, uint8_t theAmbR, uint8_t theAmbG, uint8_t theAmbB,
+		float theTransX, float theTransY, const Rect& theClipRect, std::span<const BattleLightmapLight> theLights);
 	Rect GetPixelClip(const Rect& theClip) const;
 	bool PrepareWideBackdrop(const Rect& theCore);
 	void CompositeWideBackdrop();

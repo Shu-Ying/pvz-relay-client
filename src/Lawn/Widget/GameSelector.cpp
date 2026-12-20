@@ -27,7 +27,15 @@
 #include "ZombatarWidget.h"
 #include "../ZenGarden.h"
 #include "GameSelector.h"
+#include "RelaySlateUi.h"
+#include "../System/BattleHud.h"
+#ifdef PVZ_RELAY_ONLINE
+#include "../System/RelayOnline.h"
+#endif
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_filesystem.h>
+#include "graphics/GLImage.h"
+#include "misc/SexyMatrix.h"
 #include "../../LawnApp.h"
 #include "AlmanacDialog.h"
 #include "../../Resources.h"
@@ -208,6 +216,34 @@ GameSelector::GameSelector(LawnApp* theApp)
 	mZenGardenButton->mMouseVisible = false;
 	mZenGardenButton->mClip = false;
 
+	mRelayLobbyButton = MakeNewButton(
+		GameSelector::GameSelector_RelayLobby,
+		this,
+		"",
+		nullptr,
+		Sexy::IMAGE_BLANK,
+		Sexy::IMAGE_BLANK,
+		Sexy::IMAGE_BLANK
+	).release();
+	mRelayLobbyButton->Resize(0, 0, 1, 1);
+	mRelayLobbyButton->mClip = false;
+	mRelayLobbyButton->mBtnNoDraw = true;
+	mRelayLobbyButton->mMouseVisible = false;
+
+	mRelayCloudButton = MakeNewButton(
+		GameSelector::GameSelector_RelayCloud,
+		this,
+		"",
+		nullptr,
+		Sexy::IMAGE_BLANK,
+		Sexy::IMAGE_BLANK,
+		Sexy::IMAGE_BLANK
+	).release();
+	mRelayCloudButton->Resize(0, 0, 1, 1);
+	mRelayCloudButton->mClip = false;
+	mRelayCloudButton->mBtnNoDraw = true;
+	mRelayCloudButton->mMouseVisible = false;
+
 	mOptionsButton = MakeNewButton(
 		GameSelector::GameSelector_Options,
 		this,
@@ -378,6 +414,8 @@ GameSelector::GameSelector(LawnApp* theApp)
 	AddWidget(mChangeUserButton);
 	AddWidget(mSurvivalButton);
 	AddWidget(mZenGardenButton);
+	AddWidget(mRelayLobbyButton);
+	AddWidget(mRelayCloudButton);
 	AddWidget(mPuzzleButton);
 	AddWidget(mMinigameButton);
 	AddWidget(mAdventureButton);
@@ -428,6 +466,10 @@ void GameSelector::SyncButtons()
 
 	mZenGardenButton->mDisabled = !aZenGardenOpen;
 	mZenGardenButton->mVisible = aZenGardenOpen;
+	mRelayLobbyButton->mVisible = true;
+	mRelayCloudButton->mVisible = true;
+	mRelayLobbyButton->mDisabled = mStartingGame;
+	mRelayCloudButton->mDisabled = mStartingGame;
 
 	// already assigned in the constructor; reassigning them here breaks the hover highlight
 	if (mMinigamesLocked)
@@ -567,6 +609,124 @@ void GameSelector::SyncProfile(bool theShowLoading)
 	ReportAchievement::AchievementInitForPlayer(mApp);
 }
 
+void GameSelector::EnsureRelayGraveImageLoaded()
+{
+	if (mRelayGraveImageLoaded)
+		return;
+	mRelayGraveImageLoaded = true;
+
+	constexpr const char* kRelPath = "assets/ui/main_menu_relay_grave.png";
+	mRelayGraveImage.reset(mApp->GetImage(kRelPath));
+#ifndef __ANDROID__
+	if (!mRelayGraveImage)
+	{
+		if (const char* base = SDL_GetBasePath())
+		{
+			mRelayGraveImage.reset(mApp->GetImage(std::string(base) + kRelPath));
+			if (!mRelayGraveImage)
+				mRelayGraveImage.reset(mApp->GetImage(std::string(base) + "../../../" + kRelPath));
+		}
+	}
+#endif
+	if (!mRelayGraveImage)
+		SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "GameSelector: missing loose texture %s, using fallback stone grave", kRelPath);
+}
+
+RelayCloudSaveLayout::MainMenuRelayGraveLayout GameSelector::ComputeRelayGraveLayout() const
+{
+	float aTransX = 71.0f;
+	float aTransY = 41.0f;
+	if (Reanimation* aSelectorReanim = mApp->ReanimationTryToGet(mSelectorReanimID))
+	{
+		const int aTrackIndex = aSelectorReanim->FindTrackIndex("SelectorScreen_BG_Right");
+		if (aTrackIndex >= 0)
+		{
+			ReanimatorTransform aTransform;
+			aSelectorReanim->GetCurrentTransform(aTrackIndex, &aTransform);
+			aTransX = aTransform.mTransX;
+			aTransY = aTransform.mTransY;
+		}
+	}
+	const int aGraveX = static_cast<int>(aTransX + RelayCloudSaveLayout::MainMenuRelayGraveLayout::TrackOffsetX);
+	const int aGraveY = static_cast<int>(aTransY + RelayCloudSaveLayout::MainMenuRelayGraveLayout::TrackOffsetY);
+	return RelayCloudSaveLayout::ComputeMainMenuRelayGraveLayout(aGraveX, aGraveY);
+}
+
+void GameSelector::DrawRelayGrave(Graphics* g)
+{
+	EnsureRelayGraveImageLoaded();
+	const auto aLayout = ComputeRelayGraveLayout();
+	const auto& aGrave = aLayout.graveRect;
+
+	if (mRelayGraveImage && mRelayGraveImage->GetWidth() > 0 && mRelayGraveImage->GetHeight() > 0)
+	{
+		g->SetLinearBlend(true);
+		const int srcW = mRelayGraveImage->GetWidth();
+		const int srcH = mRelayGraveImage->GetHeight();
+		const Rect srcRect(0, 0, srcW, srcH);
+		SexyTransform2D mat;
+		mat.Scale(static_cast<float>(aGrave.w) / static_cast<float>(srcW),
+			static_cast<float>(aGrave.h) / static_cast<float>(srcH));
+		g->DrawImageMatrix(mRelayGraveImage.get(), mat, srcRect,
+			aGrave.x + aGrave.w * 0.5f, aGrave.y + aGrave.h * 0.5f);
+	}
+	else
+	{
+		// Safe procedural stone fallback when external PNG is missing.
+		const RelaySlateUi::Box aCrown{aGrave.x + 18, aGrave.y + 4, aGrave.w - 36, 22};
+		const RelaySlateUi::Box aBody{aGrave.x + 6, aGrave.y + 18, aGrave.w - 12, aGrave.h - 34};
+		const RelaySlateUi::Box aBase{aGrave.x + 2, aGrave.Bottom() - 20, aGrave.w - 4, 20};
+		RelaySlateUi::DrawClosedBeveledBox(g, aCrown, 2, Color(92, 97, 112, 245), Color(24, 28, 36, 255), 2, false);
+		RelaySlateUi::DrawClosedBeveledBox(g, aBody, 2, Color(82, 87, 102, 248), Color(24, 28, 36, 255), 2, true);
+		RelaySlateUi::DrawClosedBeveledBox(g, aBase, 2, Color(68, 73, 88, 250), Color(22, 26, 34, 255), 2, false);
+		RelaySlateUi::DrawClosedBeveledBox(g, aLayout.onlineSlab, 2, Color(114, 119, 134, 245), Color(28, 32, 42, 255), 1, false);
+		RelaySlateUi::DrawClosedBeveledBox(g, aLayout.cloudSlab, 2, Color(114, 119, 134, 245), Color(28, 32, 42, 255), 1, false);
+	}
+
+	const bool canInteract = mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0 && !mApp->GetDialogCount();
+	Sexy::_Font* aFont = RelaySlateUi::ButtonFont();
+	const auto drawSlab = [&](const RelaySlateUi::Box& slab, NewLawnButton* btn, const std::string& label, bool showInvalidDot) {
+		const bool hovered = canInteract && btn && !btn->mDisabled && btn->mIsOver;
+		const bool pressed = hovered && btn->IsButtonDown();
+		const int sinkY = pressed ? 1 : 0;
+		if (hovered)
+		{
+			BattleHud::DrawBeveledRect(g, slab.x + 2, slab.y + 2 + sinkY,
+				std::max(0, slab.w - 4), std::max(0, slab.h - 4), 2,
+				Color(255, 242, 188, pressed ? 26 : 42));
+		}
+		if (aFont && !label.empty())
+		{
+			const int drawX = slab.x + slab.w / 2;
+			const int baseY = RelaySlateUi::BaselineY(slab.y + sinkY, slab.h, aFont);
+			if (hovered)
+			{
+				PvzpDrawString(g, label, drawX + 1, baseY + 1, aFont, Color(14, 18, 26, 225), DS_ALIGN_CENTER);
+				PvzpDrawString(g, label, drawX, baseY, aFont, RelaySlateUi::Colors::TextTitle, DS_ALIGN_CENTER);
+			}
+			else
+			{
+				PvzpDrawString(g, label, drawX + 1, baseY + 1, aFont, Color(196, 202, 216, 145), DS_ALIGN_CENTER);
+				PvzpDrawString(g, label, drawX, baseY, aFont, Color(22, 26, 34, 255), DS_ALIGN_CENTER);
+			}
+		}
+		if (showInvalidDot)
+		{
+			RelaySlateUi::DrawFilledDot6(g, slab.Right() - 12, slab.y + (slab.h - 6) / 2 + sinkY,
+				RelaySlateUi::Colors::TextCoral);
+		}
+	};
+
+	const bool cloudKeyInvalid =
+#ifdef PVZ_RELAY_ONLINE
+		RelayOnline::HasCloudSaveKey() && RelayOnline::IsCloudSaveKeyInvalid();
+#else
+		false;
+#endif
+	drawSlab(aLayout.onlineSlab, mRelayLobbyButton, mApp->GetString("RELAY_MENU_ONLINE", "Online"), false);
+	drawSlab(aLayout.cloudSlab, mRelayCloudButton, mApp->GetString("RELAY_MENU_CLOUD", "Cloud"), cloudKeyInvalid);
+}
+
 void GameSelector::Draw(Graphics* g)
 {
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
@@ -581,6 +741,7 @@ void GameSelector::Draw(Graphics* g)
 		if (auto* reanim = mApp->ReanimationTryToGet(mCloudReanimID[i]))
 			reanim->Draw(g);
 	aSelectorReanim->DrawRenderGroup(g, RENDER_GROUP_NORMAL);
+	DrawRelayGrave(g);
 
 	if (mSelectorState == SelectorAnimState::SELECTOR_OPEN)
 	{
@@ -718,8 +879,10 @@ void GameSelector::DrawOverlay(Graphics* g)
 
 	if (mZenGardenButton->mVisible && mApp->mZenGarden->PlantsNeedWater())
 	{
-		g->DrawImage(Sexy::IMAGE_PLANTSPEECHBUBBLE, mZenGardenButton->mX + 106, mZenGardenButton->mY + 36);
-		g->DrawImage(Sexy::IMAGE_WATERDROP, mZenGardenButton->mX + 123, mZenGardenButton->mY + 45);
+		const int aBubbleX = mZenGardenButton->mX + RelayCloudSaveLayout::MainMenuRelayGraveLayout::WaterBubbleOffsetX;
+		const int aBubbleY = mZenGardenButton->mY + RelayCloudSaveLayout::MainMenuRelayGraveLayout::WaterBubbleOffsetY;
+		g->DrawImage(Sexy::IMAGE_PLANTSPEECHBUBBLE, aBubbleX, aBubbleY);
+		g->DrawImage(Sexy::IMAGE_WATERDROP, aBubbleX + 17, aBubbleY + 9);
 	}
 
 	Reanimation* aHandReanim = mApp->ReanimationTryToGet(mHandReanimID);
@@ -756,6 +919,7 @@ void GameSelector::DrawOverlay(Graphics* g)
 	}
 
 	mToolTip->Draw(g);
+	mApp->ProfileSync().DrawToast(*mApp, g);
 }
 
 void GameSelector::UpdateTooltip()
@@ -896,6 +1060,8 @@ void GameSelector::Update()
 			mChangeUserButton->mMouseVisible = true;
 			mZombatarButton->mMouseVisible = true;
 			mAchievementsButton->mMouseVisible = true;
+			mRelayLobbyButton->mMouseVisible = true;
+			mRelayCloudButton->mMouseVisible = true;
 
 			if (mApp->mPlayerInfo == nullptr)
 			{
@@ -998,6 +1164,13 @@ void GameSelector::Update()
 	TrackButton(mChangeUserButton, "woodsign2", 24.0f, 10.0f);
 	TrackButton(mZombatarButton, "woodsign3", 0.f, 0.f);
 	TrackButton(mAchievementsButton, "SelectorScreen_BG_Left", 20.f, 480.f);
+	{
+		const auto aGraveLayout = ComputeRelayGraveLayout();
+		mRelayLobbyButton->Resize(aGraveLayout.onlineSlab.x, aGraveLayout.onlineSlab.y,
+			aGraveLayout.onlineSlab.w, aGraveLayout.onlineSlab.h);
+		mRelayCloudButton->Resize(aGraveLayout.cloudSlab.x, aGraveLayout.cloudSlab.y,
+			aGraveLayout.cloudSlab.w, aGraveLayout.cloudSlab.h);
+	}
 	aSelectorReanim->SetImageOverride("woodsign2", (mChangeUserButton->mIsOver || mChangeUserButton->mIsDown) ? Sexy::IMAGE_REANIM_SELECTORSCREEN_WOODSIGN2_PRESS : nullptr);
 	aSelectorReanim->SetImageOverride("woodsign3", (mZombatarButton->mIsOver || mZombatarButton->mIsDown) ? Sexy::IMAGE_REANIM_SELECTORSCREEN_WOODSIGN3_PRESS : nullptr);
 }
@@ -1286,7 +1459,8 @@ void GameSelector::ButtonPress(int theId)
 #endif
 	if (theId == GameSelector::GameSelector_Adventure || theId == GameSelector::GameSelector_Minigame ||
 		theId == GameSelector::GameSelector_Puzzle || theId == GameSelector::GameSelector_Survival ||
-		theId == GameSelector::GameSelector_Zombatar)
+		theId == GameSelector::GameSelector_Zombatar ||
+		theId == GameSelector::GameSelector_RelayLobby || theId == GameSelector::GameSelector_RelayCloud)
 		mApp->PlaySample(Sexy::SOUND_GRAVEBUTTON);
 	else
 		mApp->PlaySample(Sexy::SOUND_TAP);
@@ -1327,6 +1501,8 @@ void GameSelector::ClickedAdventure()
 	mZenGardenButton->SetDisabled(true);
 	mZombatarButton->SetDisabled(true);
 	mAchievementsButton->SetDisabled(true);
+	mRelayLobbyButton->SetDisabled(true);
+	mRelayCloudButton->SetDisabled(true);
 
 	Reanimation* aHandReanim = mApp->AddReanimation(-70.0f, 10.0f, 0, ReanimationType::REANIM_ZOMBIE_HAND);
 	if (!aHandReanim)
@@ -1368,7 +1544,13 @@ void GameSelector::ButtonDepress(int theId)
 	switch (theId)
 	{
 	case GameSelector::GameSelector_Adventure:
+		ClickedAdventure();
+		break;
+	case GameSelector::GameSelector_RelayLobby:
 		mApp->ShowRelayLobby();
+		break;
+	case GameSelector::GameSelector_RelayCloud:
+		mApp->ShowRelayCloudCenter();
 		break;
 	case GameSelector::GameSelector_Minigame:
 		mApp->KillGameSelector();

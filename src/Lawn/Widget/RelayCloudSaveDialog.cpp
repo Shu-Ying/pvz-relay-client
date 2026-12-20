@@ -159,6 +159,15 @@ void RelayCloudKeyDialog::RemovedFromManager(WidgetManager* theManager)
 	RemoveWidget(mVerifyButton.get());
 	RemoveWidget(mUnbindButton.get());
 	LawnDialog::RemovedFromManager(theManager);
+	if (mApp)
+	{
+		if (auto* parentDlg = mApp->GetDialog(DIALOG_RELAY))
+		{
+			parentDlg->SetVisible(true);
+			if (mApp->mWidgetManager)
+				mApp->mWidgetManager->SetFocus(parentDlg);
+		}
+	}
 }
 
 RelayCloudSaveLayout::KeyDialogLayout RelayCloudKeyDialog::ComputeLayout()
@@ -181,11 +190,6 @@ void RelayCloudKeyDialog::Resize(int theX, int theY, int theWidth, int theHeight
 
 void RelayCloudKeyDialog::Draw(Graphics* g)
 {
-	{
-		Graphics scrim(*g);
-		scrim.SetColor(Color(0, 0, 0, 155));
-		scrim.FillFullScreenRect();
-	}
 	LawnDialog::Draw(g);
 	const auto layout = ComputeLayout();
 	const int left = GetLeft() + 14;
@@ -437,25 +441,56 @@ void RelayCloudKeyDialog::RefreshButtonStates()
 	}
 }
 
-// ======================== RelayCloudResumeDialog ========================
+// ======================== RelayCloudResumeDialog (Cloud Save Center) ========================
 
 RelayCloudResumeDialog::RelayCloudResumeDialog(LawnApp* theApp)
 	: LawnDialog(theApp, DIALOG_RELAY, true,
-		theApp->GetString("RELAY_CLOUD_RESUME_TITLE", "Create from Cloud Save"),
+		theApp->GetString("RELAY_CLOUD_CENTER_TITLE", "Cloud Save Center"),
 		"", theApp->GetString("RELAY_LOBBY_BACK", "Back"), Dialog::BUTTONS_FOOTER)
 {
+	RelayOnline::EnsureCloudSettingsLoaded();
+	mApp->ProfileSync().EnsureMetaLoaded();
+	mSeenManualFeedbackSeq = mApp->ProfileSync().ManualFeedbackSeq();
+
+	if (RelayOnline::Selected().address.empty())
+	{
+		if (!RelayOnline::OfficialServers().empty())
+			RelayOnline::Select(RelayOnline::OfficialServers().front());
+		else if (!RelayOnline::DirectoryPending())
+			RelayOnline::RefreshDirectory();
+	}
+	mSeenDirectoryVersion = RelayOnline::DirectoryVersion();
+
 	mCodeField = CreateEditWidget(CodeFieldId, this, this);
 	mCodeField->mAutoCapFirstLetter = false;
 	mCodeField->mMaxChars = 12;
 	RelaySlateUi::StyleEditWidget(mCodeField.get());
 	mLawnYesButton->mBtnNoDraw = true;
-	if (const auto& cached = RelayOnline::CachedCloudAuth(); cached && cached->valid)
+
+	if (RelayOnline::HasCloudSaveKey() && RelayOnline::IsCloudSaveKeyInvalid())
+	{
+		mAuthResult.reset();
+		mAuthError = RelayRoomError(*mApp, RelayOnline::CloudSaveKeyInvalidError());
+	}
+	else if (const auto& cached = RelayOnline::CachedCloudAuth(); cached && cached->valid)
+	{
 		mAuthResult = *cached;
+	}
 	StartAuthRefresh();
 	RecalcDialogSize();
 }
 
 RelayCloudResumeDialog::~RelayCloudResumeDialog() = default;
+
+bool RelayCloudResumeDialog::IsKeyInvalid() const
+{
+	return RelayOnline::HasCloudSaveKey() && RelayOnline::IsCloudSaveKeyInvalid();
+}
+
+bool RelayCloudResumeDialog::ShowSlotCards() const
+{
+	return RelayOnline::HasCloudSaveKey() && !IsKeyInvalid();
+}
 
 void RelayCloudResumeDialog::AddedToManager(WidgetManager* theManager)
 {
@@ -470,17 +505,21 @@ void RelayCloudResumeDialog::RemovedFromManager(WidgetManager* theManager)
 	if (mApp)
 	{
 		if (auto* lobby = mApp->GetDialog(DIALOG_RELAY_LOBBY))
+		{
 			lobby->SetVisible(true);
+			if (mApp->mWidgetManager)
+				mApp->mWidgetManager->SetFocus(lobby);
+		}
 	}
 }
 
 void RelayCloudResumeDialog::RecalcDialogSize()
 {
-	constexpr int contentW = 556;
+	constexpr int contentW = 564;
 	const auto layout = RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		0, 0, contentW, RelayOnline::HasCloudSaveKey(), !mStatus.empty());
+		0, 0, contentW, ShowSlotCards(), !mStatus.empty());
 	const int extraW = std::max(0, contentW - mHeaderFont->StringWidth(mDialogHeader));
-	CalcSize(extraW, layout.totalHeight + 22);
+	CalcSize(extraW, layout.totalHeight);
 	if (mApp && mWidgetManager)
 		mApp->CenterDialog(this, mWidth, mHeight);
 }
@@ -492,7 +531,10 @@ void RelayCloudResumeDialog::Resize(int theX, int theY, int theWidth, int theHei
 	RelaySlateUi::PositionEditWidget(mCodeField.get(), layout.codeField);
 	if (mLawnYesButton)
 	{
-		const int btnW = std::min(200, std::max(140, GetWidth() - 40));
+		const int aCapW = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
+		const int aMidW = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
+		const int aTargetW = std::min(210, std::max(160, GetWidth() - 40));
+		const int btnW = std::clamp(aCapW + std::max(0, (aTargetW - aCapW) / aMidW) * aMidW, 180, 220);
 		mLawnYesButton->Resize(GetLeft() + (GetWidth() - btnW) / 2, mLawnYesButton->mY, btnW, mLawnYesButton->mHeight);
 	}
 }
@@ -500,7 +542,7 @@ void RelayCloudResumeDialog::Resize(int theX, int theY, int theWidth, int theHei
 RelayCloudSaveLayout::ResumeDialogLayout RelayCloudResumeDialog::ComputeLayout()
 {
 	return RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		GetLeft(), GetTop() - 2, GetWidth(), RelayOnline::HasCloudSaveKey(), !mStatus.empty());
+		GetLeft(), GetTop() - 18, GetWidth(), ShowSlotCards(), !mStatus.empty());
 }
 
 const RelayCloudSave::SlotInfo* RelayCloudResumeDialog::FindSlot(int theSlotIndex) const
@@ -515,7 +557,7 @@ const RelayCloudSave::SlotInfo* RelayCloudResumeDialog::FindSlot(int theSlotInde
 
 int RelayCloudResumeDialog::FindFirstEmptySlot() const
 {
-	if (!RelayOnline::HasCloudSaveKey() || !mAuthResult)
+	if (!ShowSlotCards() || !mAuthResult)
 		return 0;
 	for (int slot = 1; slot <= 3; ++slot)
 		if (!FindSlot(slot))
@@ -540,29 +582,50 @@ void RelayCloudResumeDialog::StartAuthRefresh()
 
 void RelayCloudResumeDialog::OpenKeyDialog()
 {
-	auto* aLobby = static_cast<RelayLobbyDialog*>(mApp->GetDialog(DIALOG_RELAY_LOBBY));
-	const bool profileSyncOn = aLobby && aLobby->IsOnlineProfileSyncEnabled();
-	auto* dlg = new RelayCloudKeyDialog(mApp, [this, profileSyncOn]() {
+	auto* dlg = new RelayCloudKeyDialog(mApp, [this]() {
+		mSyncFeedback.clear();
+		mSyncFeedbackIsError = false;
 		if (const auto& cached = RelayOnline::CachedCloudAuth(); cached && cached->valid)
 		{
 			mAuthResult = *cached;
 			mAuthError.clear();
-			if (profileSyncOn)
-				mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AfterBind);
+			mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AfterBind);
 		}
 		else
 		{
 			mAuthResult.reset();
+			mAuthError.clear();
 			mSaveFutureProgress = false;
 			if (RelayOnline::HasCloudSaveKey())
 				StartAuthRefresh();
 		}
 		RecalcDialogSize();
 		MarkDirty();
-	}, profileSyncOn);
+	}, false);
 	mApp->CenterDialog(dlg, dlg->mWidth, dlg->mHeight);
 	mApp->AddDialog(DIALOG_RELAY_CLOUD_SAVE, dlg);
+	SetVisible(false);
 	mWidgetManager->SetFocus(dlg);
+}
+
+void RelayCloudResumeDialog::TriggerManualSync()
+{
+	if (mRegisteringRoom || !ShowSlotCards())
+		return;
+	if (RelayOnline::Selected().address.empty())
+	{
+		mSyncFeedback = RelayServerError(*mApp, "NO_SERVER");
+		mSyncFeedbackIsError = true;
+		MarkDirty();
+		return;
+	}
+	auto& sync = mApp->ProfileSync();
+	if (sync.RequestSync(*mApp, RelayProfileSync::Trigger::Manual))
+	{
+		mSyncFeedback = mApp->GetString("RELAY_PROFILE_SYNC_IN_PROGRESS", "Syncing progress...");
+		mSyncFeedbackIsError = false;
+		MarkDirty();
+	}
 }
 
 void RelayCloudResumeDialog::Draw(Graphics* g)
@@ -571,52 +634,145 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 	const auto layout = ComputeLayout();
 	const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+	const bool hasKey = RelayOnline::HasCloudSaveKey();
+	const bool keyInvalid = IsKeyInvalid();
+	const bool showSlots = ShowSlotCards();
 
-	// Server status pill (auto-fitted width, centered)
+	// ---- 1. Top Bar: Server name + Key status + Manage/Bind button ----
+	RelaySlateUi::DrawSecondaryPanel(g, layout.statusBar, false);
 	{
 		const auto server = RelayOnline::Selected();
-		const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 190);
-		const std::string pillText = std::vformat(
+		const std::string srvName = !server.Label().empty()
+			? RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 160)
+			: (RelayOnline::DirectoryPending()
+				? mApp->GetString("RELAY_ONLINE_FETCHING_OFFICIAL_LIST", "Fetching official servers...")
+				: mApp->GetString("RELAY_ONLINE_NO_SERVER_SHORT", "No server"));
+		const std::string srvText = std::vformat(
 			mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"), std::make_format_args(srvName));
-		const int pillW = std::min(260, std::min(layout.topSection.w, RelaySlateUi::BodyFont()->StringWidth(pillText) + 30));
-		const RelaySlateUi::Box pillBox{layout.topSection.x + (layout.topSection.w - pillW) / 2, layout.statusPill.y, pillW, layout.statusPill.h};
-		RelaySlateUi::DrawStatusPill(g, pillBox, pillText, true);
+		const int srvW = std::min(layout.statusPill.w / 2, RelaySlateUi::BodyFont()->StringWidth(srvText) + 4);
+		RelaySlateUi::DrawTextClipped(g, srvText, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::StatusText,
+			{layout.statusPill.x, layout.statusPill.y, srvW, layout.statusPill.h}, DS_ALIGN_LEFT);
+
+		const int sepX = layout.statusPill.x + srvW + 6;
+		const int dotX = sepX + 8;
+		const int dotY = layout.statusPill.y + (layout.statusPill.h - 6) / 2;
+		Color dotCol;
+		std::string keyText;
+		if (!hasKey)
+		{
+			dotCol = RelaySlateUi::Colors::TextSecondary;
+			keyText = mApp->GetString("RELAY_CLOUD_KEY_STATUS_UNBOUND", "Key Not Bound");
+		}
+		else if (keyInvalid)
+		{
+			dotCol = RelaySlateUi::Colors::TextCoral;
+			keyText = mApp->GetString("RELAY_CLOUD_KEY_STATUS_INVALID", "Key Invalid, Please Rebind");
+		}
+		else
+		{
+			dotCol = Color(124, 232, 154, 255);
+			keyText = mApp->GetString("RELAY_CLOUD_KEY_STATUS_BOUND", "Key Bound");
+		}
+		RelaySlateUi::DrawTextClipped(g, "·", RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+			{sepX - 2, layout.statusPill.y, 10, layout.statusPill.h}, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawFilledDot6(g, dotX, dotY, dotCol);
+		RelaySlateUi::DrawTextClipped(g, keyText, RelaySlateUi::BodyFont(), dotCol,
+			{dotX + 10, layout.statusPill.y, std::max(20, layout.statusPill.Right() - (dotX + 10)), layout.statusPill.h},
+			DS_ALIGN_LEFT);
+
+		const bool primaryGold = !hasKey || keyInvalid;
+		const std::string btnLabel = !hasKey
+			? mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind")
+			: keyInvalid ? mApp->GetString("RELAY_CLOUD_REBIND_BTN", "Rebind")
+			: mApp->GetString("RELAY_CLOUD_KEY_MANAGE", "Manage Key");
+		RelaySlateUi::DrawSlateButton(g, layout.keyActionButton, btnLabel,
+			primaryGold, !mRegisteringRoom && layout.keyActionButton.Contains(mx, my), !mRegisteringRoom);
 	}
 
-	// ---- Top section: My Cloud Saves ----
-	RelaySlateUi::DrawSecondaryPanel(g, layout.topSection, false);
-	if (!RelayOnline::HasCloudSaveKey())
+	// ---- 2. Upper Section: Cross-device Progress Sync ----
+	RelaySlateUi::DrawSecondaryPanel(g, layout.syncSection, false);
 	{
+		const auto& sync = mApp->ProfileSync();
+		const bool syncing = sync.IsSyncing();
+		const bool coolingDown = sync.ManualCooldownRemainingMs() > 0;
+		const bool canSync = showSlots && !mRegisteringRoom && !syncing && !coolingDown &&
+			!RelayOnline::Selected().address.empty();
+
 		RelaySlateUi::DrawTextClipped(g,
-			mApp->GetString("RELAY_CLOUD_RESUME_UNBOUND_BANNER",
-				"No cloud save key bound. Bind one to view your saves and save future progress."),
-			RelaySlateUi::BodyFont(), Color(200, 211, 228),
-			{layout.topSection.x + 12, layout.topSection.y,
-				std::max(40, layout.bindKeyButton.x - layout.topSection.x - 20), layout.topSection.h},
+			mApp->GetString("RELAY_PROFILE_SYNC_TITLE", "Cross-Device Progress Sync"),
+			RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+			{layout.syncTextArea.x, layout.syncTextArea.y, layout.syncTextArea.w, 18}, DS_ALIGN_LEFT);
+
+		std::string subText;
+		Color subCol = RelaySlateUi::Colors::TextSecondary;
+		if (!mSyncFeedback.empty())
+		{
+			subText = mSyncFeedback;
+			subCol = mSyncFeedbackIsError ? RelaySlateUi::Colors::TextCoral : Color(124, 232, 154, 255);
+		}
+		else
+		{
+			const std::string desc = mApp->GetString("RELAY_PROFILE_SYNC_SUBTITLE", "Plant Stars · Custom Minigames");
+			if (sync.LastSyncAt() > 0)
+			{
+				const std::string dt = FormatUpdatedDateTime(sync.LastSyncAt());
+				const std::string lastStr = std::vformat(
+					mApp->GetString("RELAY_PROFILE_SYNC_LAST", "Last sync: {}"), std::make_format_args(dt));
+				subText = desc + " · " + lastStr;
+			}
+			else
+			{
+				subText = desc + " · " + mApp->GetString("RELAY_PROFILE_SYNC_NOT_YET", "Not synced yet");
+			}
+		}
+		RelaySlateUi::DrawTextClipped(g, subText, RelaySlateUi::BodyFont(), subCol,
+			{layout.syncTextArea.x, layout.syncTextArea.y + 18, layout.syncTextArea.w, 18}, DS_ALIGN_LEFT);
+
+		const std::string syncBtnLabel = syncing
+			? mApp->GetString("RELAY_PROFILE_SYNC_SYNCING", "Syncing...")
+			: mApp->GetString("RELAY_PROFILE_SYNC_NOW_SHORT", "Sync Now");
+		RelaySlateUi::DrawSlateButton(g, layout.syncNowButton, syncBtnLabel,
+			false, canSync && layout.syncNowButton.Contains(mx, my), canSync);
+	}
+
+	// ---- 3. Middle Section: My Online Cloud Saves ----
+	RelaySlateUi::DrawSecondaryPanel(g, layout.topSection, false);
+	if (!showSlots)
+	{
+		const std::string bannerText = keyInvalid
+			? mApp->GetString("RELAY_CLOUD_INVALID_BANNER",
+				"Your cloud save key is invalid. Please rebind or reset it via the QQ group bot.")
+			: mApp->GetString("RELAY_CLOUD_CENTER_UNBOUND_BANNER",
+				"Message the QQ group bot '/pvz 开通存档' to get a key and manage your 3 cloud save slots.");
+		RelaySlateUi::DrawTextClipped(g, bannerText,
+			RelaySlateUi::BodyFont(), keyInvalid ? RelaySlateUi::Colors::TextCoral : Color(200, 211, 228),
+			{layout.topSection.x + 10, layout.topSection.y,
+				std::max(40, layout.bindKeyButton.x - layout.topSection.x - 18), layout.topSection.h},
 			DS_ALIGN_LEFT);
 		RelaySlateUi::DrawSlateButton(g, layout.bindKeyButton,
-			mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind"),
-			true, layout.bindKeyButton.Contains(mx, my), !mRegisteringRoom);
+			keyInvalid ? mApp->GetString("RELAY_CLOUD_REBIND_BTN", "Rebind")
+				: mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind"),
+			true, !mRegisteringRoom && layout.bindKeyButton.Contains(mx, my), !mRegisteringRoom);
 	}
 	else
 	{
-		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_MY_SAVES", "My Cloud Saves"),
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_MY_ONLINE_SAVES", "My Online Cloud Saves"),
 			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
-			{layout.topSection.x + 12, layout.topSection.y + 10, layout.topSection.w - 24, 20}, DS_ALIGN_LEFT);
+			{layout.topSection.x + 10, layout.topSection.y + 7, layout.topSection.w - 20, 18}, DS_ALIGN_LEFT);
 
 		if (mAuthQuery && !mAuthResult)
 		{
 			RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_LOADING", "Loading cloud saves..."),
 				RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextTitle,
-				{layout.topSection.x + 12, layout.topSection.y + 42, layout.topSection.w - 24, 96}, DS_ALIGN_CENTER);
+				{layout.topSection.x + 10, layout.topSection.y + 34, layout.topSection.w - 20, 88}, DS_ALIGN_CENTER);
 		}
 		else if (!mAuthError.empty() && !mAuthResult)
 		{
 			RelaySlateUi::DrawTextClipped(g, mAuthError, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
-				{layout.topSection.x + 12, layout.topSection.y + 42, layout.topSection.w - 24, 48}, DS_ALIGN_CENTER);
+				{layout.topSection.x + 10, layout.topSection.y + 36, layout.topSection.w - 20, 80}, DS_ALIGN_CENTER);
 			RelaySlateUi::DrawSlateButton(g, layout.bindKeyButton,
-				mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind"),
-				true, layout.bindKeyButton.Contains(mx, my), !mRegisteringRoom);
+				mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh"),
+				false, !mRegisteringRoom && layout.bindKeyButton.Contains(mx, my), !mRegisteringRoom);
 		}
 		else
 		{
@@ -632,13 +788,13 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 					const std::string slotTitle = std::vformat(
 						mApp->GetString("RELAY_CLOUD_SLOT_TITLE", "Slot {}"), std::make_format_args(slotNum));
 					RelaySlateUi::DrawTextClipped(g, slotTitle, RelaySlateUi::BodyFont(),
-						RelaySlateUi::Colors::DisabledText, {card.x + 8, card.y + 8, card.w - 16, 18}, DS_ALIGN_LEFT);
+						RelaySlateUi::Colors::DisabledText, {card.x + 8, card.y + 6, card.w - 16, 16}, DS_ALIGN_LEFT);
 					RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_EMPTY_SLOT", "Empty Slot"),
 						RelaySlateUi::BodyFont(), RelaySlateUi::Colors::DisabledText,
-						{card.x + 8, card.y + 42, card.w - 16, 20}, DS_ALIGN_CENTER);
+						{card.x + 8, card.y + 36, card.w - 16, 18}, DS_ALIGN_CENTER);
 					RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_NO_SAVE_YET", "No Cloud Save"),
 						RelaySlateUi::BodyFont(), RelaySlateUi::Colors::DisabledText,
-						{card.x + 8, card.y + 72, card.w - 16, 18}, DS_ALIGN_CENTER);
+						{card.x + 8, card.y + 60, card.w - 16, 16}, DS_ALIGN_CENTER);
 				}
 				else
 				{
@@ -649,45 +805,45 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 					const std::string seatBadge = std::vformat(
 						mApp->GetString("RELAY_CLOUD_SEAT_BADGE", "{}P"), std::make_format_args(slot->summary.seatCount));
 					RelaySlateUi::DrawTextClipped(g, slotTitle, RelaySlateUi::BodyFont(),
-						RelaySlateUi::Colors::TextPrimary, {card.x + 8, card.y + 6, card.w - 48, 18}, DS_ALIGN_LEFT);
-					RelaySlateUi::DrawGoldBadge(g, {card.Right() - 40, card.y + 6, 34, 17}, seatBadge);
+						RelaySlateUi::Colors::TextPrimary, {card.x + 8, card.y + 4, card.w - 48, 16}, DS_ALIGN_LEFT);
+					RelaySlateUi::DrawGoldBadge(g, {card.Right() - 40, card.y + 4, 34, 15}, seatBadge);
 
 					const std::string diffName = RelayDifficultyName(*mApp, slot->summary.difficulty);
 					const std::string line2 = std::vformat(
 						mApp->GetString("RELAY_CLOUD_DIFF_STAGE", "{} · Stage {}/{}"),
 						std::make_format_args(diffName, slot->summary.stageIndex, slot->summary.totalStages));
 					RelaySlateUi::DrawTextClipped(g, line2, RelaySlateUi::BodyFont(),
-						RelaySlateUi::Colors::TextGreen, {card.x + 6, card.y + 26, card.w - 12, 18}, DS_ALIGN_CENTER);
+						RelaySlateUi::Colors::TextGreen, {card.x + 6, card.y + 21, card.w - 12, 15}, DS_ALIGN_CENTER);
 
 					const std::string dateStr = FormatUpdatedDate(slot->updatedAt, slot->updatedAtText);
 					const std::string line3 = std::vformat(
 						mApp->GetString("RELAY_CLOUD_MOWERS_DATE", "Mowers {}/{} · {}"),
 						std::make_format_args(slot->summary.mowersRemaining, slot->summary.mowersTotal, dateStr));
 					RelaySlateUi::DrawTextClipped(g, line3, RelaySlateUi::BodyFont(),
-						RelaySlateUi::Colors::TextSecondary, {card.x + 6, card.y + 44, card.w - 12, 16}, DS_ALIGN_CENTER);
+						RelaySlateUi::Colors::TextSecondary, {card.x + 6, card.y + 36, card.w - 12, 14}, DS_ALIGN_CENTER);
 
 					RelaySlateUi::DrawTextClipped(g, slot->saveCode, RelaySlateUi::BodyFont(),
-						RelaySlateUi::Colors::TextPrimary, {card.x + 6, card.y + 60, card.w - 12, 16}, DS_ALIGN_CENTER);
+						RelaySlateUi::Colors::TextPrimary, {card.x + 6, card.y + 50, card.w - 12, 14}, DS_ALIGN_CENTER);
 
 					RelaySlateUi::DrawSlateButton(g, resumeBtn,
 						mApp->GetString("RELAY_CLOUD_RESUME_BTN", "Resume"),
-						true, resumeBtn.Contains(mx, my), !mRegisteringRoom);
+						true, !mRegisteringRoom && resumeBtn.Contains(mx, my), !mRegisteringRoom);
 				}
 			}
 		}
 	}
 
-	// ---- Bottom section: Resume by Save Code ----
+	// ---- 4. Lower Section: Resume by Save Code ----
 	RelaySlateUi::DrawSecondaryPanel(g, layout.bottomSection, false);
 	{
 		const std::string title = mApp->GetString("RELAY_CLOUD_BY_CODE_MAIN", "Resume by Save Code");
 		const std::string sub = mApp->GetString("RELAY_CLOUD_BY_CODE_SUB", " (Teammate's Save)");
 		const int titleW = RelaySlateUi::BodyFont()->StringWidth(title);
 		RelaySlateUi::DrawTextClipped(g, title, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
-			{layout.bottomSection.x + 12, layout.bottomSection.y + 10, titleW + 6, 20}, DS_ALIGN_LEFT);
+			{layout.bottomSection.x + 10, layout.bottomSection.y + 7, titleW + 6, 17}, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawTextClipped(g, sub, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
-			{layout.bottomSection.x + 12 + titleW, layout.bottomSection.y + 10,
-				std::max(10, layout.bottomSection.w - 24 - titleW), 20}, DS_ALIGN_LEFT);
+			{layout.bottomSection.x + 10 + titleW, layout.bottomSection.y + 7,
+				std::max(10, layout.bottomSection.w - 20 - titleW), 17}, DS_ALIGN_LEFT);
 	}
 
 	const bool codeFocused = mWidgetManager && mWidgetManager->mFocusWidget == mCodeField.get();
@@ -695,18 +851,17 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 		mApp->GetString("RELAY_CLOUD_CODE_INPUT_HINT", "Enter 8-char code (e.g. XXXX-XXXX)"), codeFocused);
 	RelaySlateUi::DrawSlateButton(g, layout.pasteCodeButton,
 		mApp->GetString("RELAY_CLOUD_PASTE_BTN", "Paste"),
-		false, layout.pasteCodeButton.Contains(mx, my), !mRegisteringRoom);
+		false, !mRegisteringRoom && layout.pasteCodeButton.Contains(mx, my), !mRegisteringRoom);
 	RelaySlateUi::DrawSlateButton(g, layout.loadCreateButton,
 		mApp->GetString("RELAY_CLOUD_LOAD_CREATE", "Load & Create"),
-		true, layout.loadCreateButton.Contains(mx, my), !mRegisteringRoom);
+		true, !mRegisteringRoom && layout.loadCreateButton.Contains(mx, my), !mRegisteringRoom);
 
-	// Checkbox: Save future progress to my empty slot (3 dynamic states)
+	// Checkbox: Save future progress to my empty slot
 	{
-		const bool bound = RelayOnline::HasCloudSaveKey();
 		const int emptySlot = FindFirstEmptySlot();
-		const bool canSave = bound && emptySlot > 0;
+		const bool canSave = showSlots && emptySlot > 0;
 		const bool checked = canSave && mSaveFutureProgress;
-		const bool hovered = canSave && layout.saveProgressToggle.Contains(mx, my);
+		const bool hovered = canSave && !mRegisteringRoom && layout.saveProgressToggle.Contains(mx, my);
 		RelaySlateUi::DrawVectorCheckbox(g, layout.saveProgressCheckVisual, checked, hovered, canSave);
 		RelaySlateUi::DrawTextClipped(g,
 			mApp->GetString("RELAY_CLOUD_SAVE_EMPTY_SLOT", "Save progress to my empty slot"),
@@ -716,7 +871,7 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 				layout.saveProgressToggle.w - 28, layout.saveProgressToggle.h},
 			DS_ALIGN_LEFT);
 		std::string suffix;
-		if (!bound)
+		if (!showSlots)
 			suffix = mApp->GetString("RELAY_CLOUD_SAVE_SUFFIX_UNBOUND", "(Bind key first; read-only now)");
 		else if (emptySlot <= 0)
 			suffix = mApp->GetString("RELAY_CLOUD_SAVE_SUFFIX_FULL", "(All slots full; read-only mode)");
@@ -726,11 +881,11 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 			layout.saveProgressSuffix, DS_ALIGN_LEFT);
 	}
 
-	// ---- Spectate permission row ----
+	// ---- 5. Spectate permission row ----
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_SPECTATE_LABEL", "Spectating"),
 		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary, layout.spectateLabel, DS_ALIGN_LEFT);
 	RelaySlateUi::DrawVectorCheckbox(g, layout.spectateCheckVisual, mAllowSpectate,
-		layout.spectateCheckHit.Contains(mx, my), !mRegisteringRoom);
+		!mRegisteringRoom && layout.spectateCheckHit.Contains(mx, my), !mRegisteringRoom);
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_SPECTATE_ALLOW", "Allow Spectate"),
 		RelaySlateUi::BodyFont(),
 		mAllowSpectate ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::TextSecondary,
@@ -756,12 +911,79 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 void RelayCloudResumeDialog::Update()
 {
 	LawnDialog::Update();
+
+	// Pick up newly loaded official server directory when opened directly from main menu.
+	if (mSeenDirectoryVersion != RelayOnline::DirectoryVersion())
+	{
+		mSeenDirectoryVersion = RelayOnline::DirectoryVersion();
+		if (RelayOnline::Selected().address.empty() && !RelayOnline::OfficialServers().empty())
+		{
+			RelayOnline::Select(RelayOnline::OfficialServers().front());
+			if (RelayOnline::HasCloudSaveKey() && !mAuthQuery && !mAuthResult && !IsKeyInvalid())
+				StartAuthRefresh();
+			MarkDirty();
+		}
+	}
+
+	// Track manual cross-device profile sync feedback.
+	{
+		const auto& sync = mApp->ProfileSync();
+		if (sync.ManualFeedbackSeq() != mSeenManualFeedbackSeq)
+		{
+			mSeenManualFeedbackSeq = sync.ManualFeedbackSeq();
+			mSyncFeedback = sync.LastManualMessage();
+			mSyncFeedbackIsError = sync.LastManualIsError();
+			if (IsKeyInvalid())
+			{
+				mAuthResult.reset();
+				mSaveFutureProgress = false;
+				mAuthError = RelayRoomError(*mApp, RelayOnline::CloudSaveKeyInvalidError());
+				RecalcDialogSize();
+			}
+			MarkDirty();
+		}
+	}
+
+	// Handle standalone room registration lifecycle when opened directly from main menu (no lobby behind us).
+	if (mRegisteringRoom && !mApp->GetDialog(DIALOG_RELAY_LOBBY))
+	{
+		if (mApp->mRelay && mApp->mRelay->IsRoom())
+		{
+			auto& aRelay = *mApp->mRelay;
+			const auto anError = aRelay.TakeRoomError();
+			mApp->CheckRelayVersionError(anError);
+			if (aRelay.IsRoomClosed() || aRelay.GetStatus() == RelayClient::Status::Rejected)
+			{
+				std::string msg;
+				if (!aRelay.GetRoom().serverAddress.empty() &&
+					(anError == "VERSION" || anError == "VERSION_OUTDATED" || anError == "TIMEOUT"))
+					msg = RelayServerError(*mApp, anError);
+				else
+					msg = RelayRoomError(*mApp, anError.empty() ? "DISCONNECTED" : anError);
+				mApp->mRelay.reset();
+				RegistrationFailed(std::move(msg));
+			}
+			else if (aRelay.GetRoom().capacity > 0)
+			{
+				mRegisteringRoom = false;
+				mApp->ShowRelayLobby();
+				mApp->KillDialog(DIALOG_RELAY);
+				return;
+			}
+		}
+		else if (!mApp->mRelay)
+		{
+			RegistrationFailed(RelayRoomError(*mApp, "DISCONNECTED"));
+		}
+	}
+
 	if (mAuthQuery)
 	{
 		RelayCloudSave::AuthResult res;
 		if (mAuthQuery->Poll(res))
 		{
 			mAuthQuery.reset();
+			const bool wasShowingSlots = ShowSlotCards();
 			if (res.valid)
 			{
 				mAuthResult = res;
@@ -774,7 +996,11 @@ void RelayCloudResumeDialog::Update()
 			{
 				mAuthResult.reset();
 				mAuthError = RelayRoomError(*mApp, res.error.empty() ? "CLOUD_SAVE_INVALID_KEY" : res.error);
+				if (IsKeyInvalid())
+					mSaveFutureProgress = false;
 			}
+			if (wasShowingSlots != ShowSlotCards())
+				RecalcDialogSize();
 			MarkDirty();
 		}
 	}
@@ -790,6 +1016,7 @@ void RelayCloudResumeDialog::ButtonDepress(int theId)
 				aLobby->CancelRoomConnection();
 			else
 				mApp->LeaveRelayRoom();
+			mApp->mRelay.reset();
 		}
 		mApp->KillDialog(DIALOG_RELAY);
 	}
@@ -802,14 +1029,32 @@ void RelayCloudResumeDialog::MouseDown(int x, int y, int theClickCount)
 		return;
 	const auto layout = ComputeLayout();
 
-	if ((!RelayOnline::HasCloudSaveKey() || (!mAuthError.empty() && !mAuthResult)) &&
-		layout.bindKeyButton.Contains(x, y))
+	if (layout.keyActionButton.Contains(x, y))
 	{
 		OpenKeyDialog();
 		return;
 	}
 
-	if (RelayOnline::HasCloudSaveKey() && mAuthResult)
+	if (layout.syncNowButton.Contains(x, y))
+	{
+		TriggerManualSync();
+		return;
+	}
+
+	if (!ShowSlotCards() && layout.bindKeyButton.Contains(x, y))
+	{
+		OpenKeyDialog();
+		return;
+	}
+
+	if (ShowSlotCards() && !mAuthError.empty() && !mAuthResult && layout.bindKeyButton.Contains(x, y))
+	{
+		StartAuthRefresh();
+		MarkDirty();
+		return;
+	}
+
+	if (ShowSlotCards() && mAuthResult)
 	{
 		for (int i = 0; i < 3; ++i)
 		{
@@ -847,7 +1092,7 @@ void RelayCloudResumeDialog::MouseDown(int x, int y, int theClickCount)
 	if (layout.saveProgressToggle.Contains(x, y))
 	{
 		const int emptySlot = FindFirstEmptySlot();
-		if (RelayOnline::HasCloudSaveKey() && emptySlot > 0)
+		if (ShowSlotCards() && emptySlot > 0)
 		{
 			mSaveFutureProgress = !mSaveFutureProgress;
 			MarkDirty();
@@ -919,7 +1164,12 @@ void RelayCloudResumeDialog::SubmitResume(std::string_view theSaveCode, bool the
 {
 	if (mRegisteringRoom || mApp->mRelay)
 		return;
-	const auto server = RelayOnline::Selected();
+	auto server = RelayOnline::Selected();
+	if (server.address.empty() && !RelayOnline::OfficialServers().empty())
+	{
+		server = RelayOnline::OfficialServers().front();
+		RelayOnline::Select(server);
+	}
 	if (server.address.empty())
 	{
 		RegistrationFailed(RelayServerError(*mApp, "NO_SERVER"));
@@ -953,7 +1203,7 @@ void RelayCloudResumeDialog::SubmitResume(std::string_view theSaveCode, bool the
 	aCloud.clientUid = RelayOnline::CloudClientUid();
 	aCloud.resumeCode = RelayCloudSave::NormalizeSaveCode(theSaveCode);
 	aCloud.allowSpectate = mAllowSpectate;
-	if (theWriteToOwnSlot && RelayOnline::HasCloudSaveKey() && theSlotIndex >= 1 && theSlotIndex <= 3)
+	if (theWriteToOwnSlot && ShowSlotCards() && theSlotIndex >= 1 && theSlotIndex <= 3)
 	{
 		aCloud.cloudSaveKey = RelayOnline::CloudSaveKey();
 		aCloud.cloudSaveSlot = theSlotIndex;

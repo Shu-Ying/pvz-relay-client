@@ -58,7 +58,6 @@ private:
 	Rect LobbyPublicTabRect();
 	Rect LobbyLanTabRect();
 	Rect LobbyServerPillRect();
-	Rect LobbyCloudSavePillRect();
 	Rect LobbyRefreshPillRect();
 	Rect RoomRowJoinRect(int theRow);
 	Rect RoomRowWatchRect(int theRow);
@@ -99,6 +98,7 @@ private:
 	std::string mSelectedRoomAddress;
 	std::string mRoomStatus;
 	uint64_t mLastDiscovery = 0;
+	bool mManualRoomRefresh = false;
 	uint64_t mInspectedMember = 0;
 	int mRoomPage = 0;
 	int mSeatCursor = 1;
@@ -134,8 +134,6 @@ private:
 
 #ifdef PVZ_RELAY_ONLINE
 	void OpenOnlineDialog(bool theInvitation);
-	void OpenCloudKeyDialog();
-	void OpenCloudResumeDialog();
 	void RefreshCloudSaveStatus();
 	void SetOnlineBrowsing(bool theOnline);
 	void UpdateOnlineDiscovery(std::uint64_t theTime);
@@ -147,7 +145,6 @@ private:
 	std::unique_ptr<LawnStoneButton> mInviteButton;
 	std::unique_ptr<LawnStoneButton> mCopyInviteButton;
 	std::unique_ptr<LawnStoneButton> mBrowseModeButton;
-	std::unique_ptr<LawnStoneButton> mCloudResumeButton;
 	std::unique_ptr<RelayOnline::CloudAuthQuery> mCloudAuthQuery;
 	std::string mCloudAuthError;
 	bool mOnlineCloudSaveEnabled = false;

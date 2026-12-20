@@ -44,7 +44,7 @@ extern "C"
 	void pvz_online_spectate_update(PvzOnlinePeer* peer, std::uint64_t match, std::uint8_t seat,
 		std::uint32_t generation, std::uint64_t epoch, std::uint64_t peerId);
 	bool pvz_online_spectate_limits(PvzOnlinePeer* peer, std::uint64_t* bytesPerSecond,
-		std::uint32_t* framesPerSecond, std::size_t* frameBytes, std::uint16_t* hint);
+		std::uint32_t* framesPerSecond, std::size_t* frameBytes, std::uint16_t* hint, std::uint16_t* spacing);
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
 		std::uint64_t* epoch, std::uint64_t* peerId);
@@ -82,6 +82,8 @@ bool gRetiredRefreshAttempted = false;
 bool gCloudSettingsLoaded = false;
 RelayCloudSave::Settings gCloudSettings;
 std::optional<RelayCloudSave::AuthResult> gCachedCloudAuth;
+std::string gCloudKeyInvalidError;
+std::size_t gCloudKeyInvalidHash = 0;
 
 bool ReadResponse(std::string_view response, std::string_view& value, std::string& error)
 {
@@ -263,7 +265,7 @@ public:
 	{
 		SpectatorLimits limits;
 		if (mPeer && pvz_online_spectate_limits(mPeer.get(), &limits.bytesPerSecond,
-			&limits.framesPerSecond, &limits.frameBytes, &limits.recommendedIntervalMs))
+			&limits.framesPerSecond, &limits.frameBytes, &limits.recommendedIntervalMs, &limits.effectiveSpacingMs))
 			return limits;
 		return {};
 	}
@@ -276,6 +278,7 @@ public:
 		const auto count = pvz_online_spectate_poll(mPeer.get(), reinterpret_cast<unsigned char*>(buffer.data()),
 			buffer.size(), &read.epoch, &read.peerId);
 		read.disabled = count == -2;
+		read.resetView = count == -3;
 		read.size = count > 0 && static_cast<std::size_t>(count) <= buffer.size() ? static_cast<std::size_t>(count) : 0;
 		return read;
 	}
@@ -913,10 +916,24 @@ bool CloudAuthQuery::Poll(RelayCloudSave::AuthResult& out)
 			gRejectedAuth = mState->attempt;
 			gRejectedAuth.error = out.error;
 			gRejectedAuth.until = SDL_GetTicks() + 30000;
+			if (!gCloudSettings.cloudSaveKey.empty() &&
+				mState->attempt.keyHash == std::hash<std::string_view>{}(gCloudSettings.cloudSaveKey))
+			{
+				gCloudKeyInvalidHash = mState->attempt.keyHash;
+				gCloudKeyInvalidError = out.error;
+			}
 			PvzpLogLn("[cloud] auth rejected, cooldown=30s");
 		}
 		else if (out.valid)
+		{
+			if (!gCloudSettings.cloudSaveKey.empty() &&
+				mState->attempt.keyHash == std::hash<std::string_view>{}(gCloudSettings.cloudSaveKey))
+			{
+				gCloudKeyInvalidHash = 0;
+				gCloudKeyInvalidError.clear();
+			}
 			PvzpLogLn("[cloud] auth succeeded");
+		}
 		mState->handle.reset();
 		mState->finished = true;
 		return true;
@@ -1094,6 +1111,8 @@ bool SetCloudSaveKey(std::string_view key)
 	if (!pvz_online_cloud_set_key(dir.c_str(), cleaned.empty() ? nullptr : cleaned.c_str()))
 		return false;
 	gCloudSettings.cloudSaveKey = cleaned;
+	gCloudKeyInvalidHash = 0;
+	gCloudKeyInvalidError.clear();
 	if (cleaned.empty())
 		gCachedCloudAuth.reset();
 	return true;
@@ -1111,11 +1130,46 @@ const std::optional<RelayCloudSave::AuthResult>& CachedCloudAuth()
 void SetCachedCloudAuth(const RelayCloudSave::AuthResult& result)
 {
 	gCachedCloudAuth = result;
+	if (result.valid)
+	{
+		gCloudKeyInvalidHash = 0;
+		gCloudKeyInvalidError.clear();
+	}
 }
 
 void ClearCachedCloudAuth()
 {
 	gCachedCloudAuth.reset();
+}
+
+bool IsCloudSaveKeyInvalid()
+{
+	EnsureCloudSettingsLoaded();
+	if (gCloudSettings.cloudSaveKey.empty() || gCloudKeyInvalidError.empty())
+		return false;
+	return gCloudKeyInvalidHash == std::hash<std::string_view>{}(gCloudSettings.cloudSaveKey);
+}
+
+const std::string& CloudSaveKeyInvalidError()
+{
+	static const std::string kEmpty;
+	return IsCloudSaveKeyInvalid() ? gCloudKeyInvalidError : kEmpty;
+}
+
+void MarkCloudSaveKeyInvalid(std::string_view error)
+{
+	EnsureCloudSettingsLoaded();
+	if (gCloudSettings.cloudSaveKey.empty())
+		return;
+	gCloudKeyInvalidHash = std::hash<std::string_view>{}(gCloudSettings.cloudSaveKey);
+	gCloudKeyInvalidError = error.empty() ? std::string("CLOUD_SAVE_INVALID_KEY") : std::string(error);
+	gCachedCloudAuth.reset();
+}
+
+void ClearCloudSaveKeyInvalid()
+{
+	gCloudKeyInvalidHash = 0;
+	gCloudKeyInvalidError.clear();
 }
 
 std::unique_ptr<RelayTransport> MakeTransport(const Server& server, const RelayCloudSave::CreateOptions& cloud)

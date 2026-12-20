@@ -143,11 +143,37 @@ int main()
 		assert(!hud.button.Overlaps(menuButton));
 		assert(!hud.toast.Overlaps(hud.button));
 
-		// Resume-from-Cloud-Save dialog
-		const Box dlgContent{120, 110, 560, 340};
-		const auto rdl = ComputeResumeDialogLayout(dlgContent.x, dlgContent.y, dlgContent.w, true, false);
+		// Main menu dual-slot Online / Cloud small gravestone layout (800x600 idle)
+		{
+			const Box zenCan{171, 401, 130, 130};
+			const Box almanac{327, 428, 99, 99};
+			const Box waterBubble{zenCan.x + MainMenuRelayGraveLayout::WaterBubbleOffsetX,
+				zenCan.y + MainMenuRelayGraveLayout::WaterBubbleOffsetY, 50, 50};
+			const auto gl = ComputeMainMenuRelayGraveLayout(
+				71 + static_cast<int>(MainMenuRelayGraveLayout::TrackOffsetX),
+				41 + static_cast<int>(MainMenuRelayGraveLayout::TrackOffsetY));
+			assert(gl.graveRect.Inside(screen));
+			assert(gl.onlineSlab.Inside(gl.graveRect));
+			assert(gl.cloudSlab.Inside(gl.graveRect));
+			assert(gl.onlineSlab.h >= 32 && gl.cloudSlab.h >= 32);
+			assert(!gl.onlineSlab.Overlaps(gl.cloudSlab));
+			assert(!gl.onlineSlab.Overlaps(zenCan) && !gl.cloudSlab.Overlaps(zenCan));
+			assert(!gl.onlineSlab.Overlaps(almanac) && !gl.cloudSlab.Overlaps(almanac));
+			assert(!gl.graveRect.Overlaps(waterBubble));
+		}
+
+		// Unified Cloud Save Center dialog (bound & unbound states)
+		const Box dlgContent{118, 116, 564, 376};
+		const auto rdl = ComputeResumeDialogLayout(dlgContent.x, dlgContent.y, dlgContent.w, true, true);
+		assert(rdl.statusBar.Inside(screen) && rdl.keyActionButton.Inside(rdl.statusBar));
+		assert(!rdl.statusPill.Overlaps(rdl.keyActionButton));
+		assert(rdl.syncSection.Inside(screen) && rdl.syncNowButton.Inside(rdl.syncSection));
+		assert(!rdl.syncTextArea.Overlaps(rdl.syncNowButton));
+		assert(!rdl.statusBar.Overlaps(rdl.syncSection));
+		assert(!rdl.syncSection.Overlaps(rdl.topSection));
 		assert(rdl.topSection.Inside(screen) && rdl.bottomSection.Inside(screen));
 		assert(!rdl.topSection.Overlaps(rdl.bottomSection));
+		assert(rdl.totalHeight <= 376);
 		for (int i = 0; i < 3; ++i)
 		{
 			assert(rdl.slotCards[i].Inside(rdl.topSection));
@@ -162,6 +188,9 @@ int main()
 		}
 		assert(!rdl.codeField.Overlaps(rdl.pasteCodeButton));
 		assert(!rdl.pasteCodeButton.Overlaps(rdl.loadCreateButton));
+		const auto rdlUnbound = ComputeResumeDialogLayout(dlgContent.x, dlgContent.y, dlgContent.w, false, false);
+		assert(rdlUnbound.totalHeight < rdl.totalHeight);
+		assert(rdlUnbound.bindKeyButton.Inside(rdlUnbound.topSection));
 
 		// Extended RelayCloudKeyDialog layout (with profile sync section)
 		const Box keyDlg{165, 110, 470, 320};

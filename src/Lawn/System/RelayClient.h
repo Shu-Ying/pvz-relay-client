@@ -233,7 +233,7 @@ public:
 		std::string_view thePassword, bool theHost = false, bool theCrossNetwork = false, bool theWatch = false);
 	static std::string LocalIdentity();
 	static std::vector<RoomListing> DiscoverRooms(bool& thePublicUnavailable, std::string* thePublicError = nullptr,
-		bool theIncludeOnline = true, bool* theQueryCompleted = nullptr);
+		bool theIncludeOnline = true, bool* theQueryCompleted = nullptr, bool manualRefresh = false);
 	~RelayClient();
 
 	Status PollJoin();

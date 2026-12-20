@@ -227,11 +227,18 @@ if (WIN32)
 	else()
 		set(_PVZ_BUSH_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/widescreen_bush")
 	endif()
+	if(EXISTS "${_PVZ_ROOT_ASSETS_DIR}/ui")
+		set(_PVZ_UI_ASSETS_SRC "${_PVZ_ROOT_ASSETS_DIR}/ui")
+	else()
+		set(_PVZ_UI_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui")
+	endif()
 	add_custom_command(TARGET pvz-portable POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${_PVZ_MOD_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/mod_assets"
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${_PVZ_BUSH_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/assets/widescreen_bush"
+		COMMAND ${CMAKE_COMMAND} -E copy_directory
+			"${_PVZ_UI_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/assets/ui"
 		VERBATIM)
 	if(MSVC)
 		target_compile_options(pvz-portable PRIVATE /utf-8)

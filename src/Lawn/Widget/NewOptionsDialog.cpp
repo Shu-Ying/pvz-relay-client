@@ -26,6 +26,7 @@
 #include "../LawnCommon.h"
 #include "../../LawnApp.h"
 #include "../System/Music.h"
+#include "../System/BattleLighting.h"
 #include "../System/Chat.h"
 #include "../System/RelayClient.h"
 #include "../../Resources.h"
@@ -55,26 +56,37 @@ constexpr int kRightLabelX = 334;
 constexpr int kRightCheckboxX = 510;
 constexpr int kRightStartY = 136;
 
+enum class FeatureOptionKind : uint8_t
+{
+	Bool,
+	LightingMode,
+};
+
 struct FeatureOptionDef
 {
 	const char* key;
 	const char* fallback;
-	bool ClientSettings::* field;
-	bool defaultValue;
+	FeatureOptionKind kind;
+	bool ClientSettings::* boolField;
+	bool defaultBoolValue;
 };
 
 constexpr std::array<FeatureOptionDef, NewOptionsDialog::kFeatureOptionCount> kFeatureOptions = {{
-	{"MORE_SETTINGS_HEALTH_BARS", "Plant & Zombie HP", &ClientSettings::mShowHealthBars, true},
-	{"MORE_SETTINGS_ELEMENT_TOOLTIP", "Element Gauge & Tooltips", &ClientSettings::mShowElementAndTooltip, true},
-	{"MORE_SETTINGS_SWIPE_COLLECT", "Swipe Collect Sun & Coins", &ClientSettings::mSwipeCollectCoins, true},
-	{"MORE_SETTINGS_REDUCE_EFFECTS", "Reduce High-Wave Effects", &ClientSettings::mReduceHighWaveEffects, false},
-	{"MORE_SETTINGS_COOP_CURSOR", "Show Co-op Partner Cursor", &ClientSettings::mShowCoopPartnerCursor, true},
-	{"MORE_SETTINGS_INGAME_CHAT", "Show In-Game Chat", &ClientSettings::mShowInGameChat, true},
-	{"MORE_SETTINGS_USE_QQ_AVATAR", "Use QQ Avatar", &ClientSettings::mUseQqAvatar, true},
+	{"MORE_SETTINGS_HEALTH_BARS", "Plant & Zombie HP", FeatureOptionKind::Bool, &ClientSettings::mShowHealthBars, true},
+	{"MORE_SETTINGS_ELEMENT_TOOLTIP", "Element Gauge & Tooltips", FeatureOptionKind::Bool, &ClientSettings::mShowElementAndTooltip, true},
+	{"MORE_SETTINGS_SWIPE_COLLECT", "Swipe Collect Sun & Coins", FeatureOptionKind::Bool, &ClientSettings::mSwipeCollectCoins, true},
+	{"MORE_SETTINGS_REDUCE_EFFECTS", "Reduce High-Wave Effects", FeatureOptionKind::Bool, &ClientSettings::mReduceHighWaveEffects, false},
+	{"MORE_SETTINGS_COOP_CURSOR", "Show Co-op Partner Cursor", FeatureOptionKind::Bool, &ClientSettings::mShowCoopPartnerCursor, true},
+	{"MORE_SETTINGS_INGAME_CHAT", "Show In-Game Chat", FeatureOptionKind::Bool, &ClientSettings::mShowInGameChat, true},
+	{"MORE_SETTINGS_USE_QQ_AVATAR", "Use QQ Avatar", FeatureOptionKind::Bool, &ClientSettings::mUseQqAvatar, true},
+	{"MORE_SETTINGS_LIGHTING", "Lighting Effects", FeatureOptionKind::LightingMode, nullptr, true},
 }};
 
 constexpr int kRightScrollbarX = 554;
 constexpr int kRightScrollbarW = 8;
+constexpr int kRightScrollbarGap = 9;
+constexpr int kRightButtonTopGap = 8;
+constexpr int kRightBottomPadding = 6;
 constexpr int kRightMinThumbH = 24;
 constexpr int kRightDragThreshold = 8;
 
@@ -222,6 +234,27 @@ std::string DisplayModeLabel(LawnApp& theApp, DisplayMode theMode)
 	return {};
 }
 #endif
+
+std::string LightingModeLabel(LawnApp& theApp, ClientSettings::LightingMode theMode)
+{
+	const std::string aTitle = theApp.GetString("MORE_SETTINGS_LIGHTING", "Lighting");
+	const std::string aSep = theApp.GetString("MORE_SETTINGS_LIGHTING_SEP", ": ");
+	std::string aValue;
+	switch (theMode)
+	{
+	case ClientSettings::LightingMode::Full:
+		aValue = theApp.GetString("MORE_SETTINGS_LIGHTING_FULL", "Full");
+		break;
+	case ClientSettings::LightingMode::Light:
+		aValue = theApp.GetString("MORE_SETTINGS_LIGHTING_LIGHT", "Light");
+		break;
+	case ClientSettings::LightingMode::Off:
+	default:
+		aValue = theApp.GetString("MORE_SETTINGS_LIGHTING_OFF", "Off");
+		break;
+	}
+	return aTitle + aSep + aValue;
+}
 } // namespace
 
 NewOptionsDialog::NewOptionsDialog(LawnApp* theApp, bool theFromGameSelector) :
@@ -507,16 +540,28 @@ void NewOptionsDialog::Draw(Sexy::Graphics* g)
 	for (int i = 0; i < kFeatureOptionCount; ++i)
 	{
 		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
-		const Rect aBox = GetFeatureCheckboxRect(i);
-		if (aBox.mY + aBox.mHeight <= aViewport.mY || aBox.mY >= aViewport.mY + aViewport.mHeight)
+		const Rect aRowRect = GetFeatureItemHitRect(i);
+		if (aRowRect.mY + aRowRect.mHeight <= aViewport.mY || aRowRect.mY >= aViewport.mY + aViewport.mHeight)
 			continue;
-		const int aBaseline = aBox.mY + aBox.mHeight / 2 + 5;
-		DrawFittedString(g, mApp->GetString(anOpt.key, anOpt.fallback), kRightLabelX, aBaseline, aRightMaxLabelW,
-			FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_LEFT, aFontScale);
-		const bool aChecked = mApp->mClientSettings.*(anOpt.field);
-		Image* aCheckboxImg = aChecked ? IMAGE_OPTIONS_CHECKBOX1 : IMAGE_OPTIONS_CHECKBOX0;
-		if (aCheckboxImg)
-			g->DrawImage(aCheckboxImg, aBox.mX, aBox.mY);
+		if (anOpt.kind == FeatureOptionKind::Bool)
+		{
+			const Rect aBox = GetFeatureCheckboxRect(i);
+			const int aBaseline = aBox.mY + aBox.mHeight / 2 + 5;
+			DrawFittedString(g, mApp->GetString(anOpt.key, anOpt.fallback), kRightLabelX, aBaseline, aRightMaxLabelW,
+				FONT_DWARVENTODCRAFT18, aTextColor, DS_ALIGN_LEFT, aFontScale);
+			const bool aChecked = mApp->mClientSettings.*(anOpt.boolField);
+			Image* aCheckboxImg = aChecked ? IMAGE_OPTIONS_CHECKBOX1 : IMAGE_OPTIONS_CHECKBOX0;
+			if (aCheckboxImg)
+				g->DrawImage(aCheckboxImg, aBox.mX, aBox.mY);
+		}
+		else if (anOpt.kind == FeatureOptionKind::LightingMode)
+		{
+			const bool aIsHovered = mRightHoverIndex == i && !mRightDragMoved && !mRightDraggingThumb;
+			const bool aIsDown = mRightPressedIndex == i && !mRightDragMoved && aIsHovered;
+			const std::string aLabel = LightingModeLabel(*mApp, mApp->mClientSettings.mLightingMode);
+			DrawStoneButton(g, aRowRect.mX, aRowRect.mY, aRowRect.mWidth, aRowRect.mHeight,
+				aIsDown, aIsHovered, aLabel);
+		}
 	}
 	g->PopState();
 
@@ -542,7 +587,17 @@ int NewOptionsDialog::GetRightRowHeight() const
 
 int NewOptionsDialog::GetRightContentHeight() const
 {
-	return kFeatureOptionCount * GetRightRowHeight();
+	const int aRowH = GetRightRowHeight();
+	const int aStoneBtnH = IMAGE_BUTTON_LEFT->mHeight;
+	int aTotal = 0;
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		if (kFeatureOptions[static_cast<size_t>(i)].kind == FeatureOptionKind::LightingMode)
+			aTotal += kRightButtonTopGap + aStoneBtnH;
+		else
+			aTotal += aRowH;
+	}
+	return aTotal + kRightBottomPadding;
 }
 
 Rect NewOptionsDialog::GetRightListViewport() const
@@ -583,7 +638,64 @@ Rect NewOptionsDialog::GetFeatureCheckboxRect(int theIndex) const
 {
 	const int aCheckboxW = std::max(IMAGE_OPTIONS_CHECKBOX0->GetWidth(), IMAGE_OPTIONS_CHECKBOX1->GetWidth());
 	const int aRowH = GetRightRowHeight();
-	return Rect(kRightCheckboxX, kRightStartY + theIndex * aRowH - mRightScrollY, aCheckboxW, aRowH);
+	const int aStoneBtnH = IMAGE_BUTTON_LEFT->mHeight;
+	int aY = kRightStartY - mRightScrollY;
+	for (int i = 0; i < theIndex && i < kFeatureOptionCount; ++i)
+	{
+		if (kFeatureOptions[static_cast<size_t>(i)].kind == FeatureOptionKind::LightingMode)
+			aY += kRightButtonTopGap + aStoneBtnH;
+		else
+			aY += aRowH;
+	}
+	return Rect(kRightCheckboxX, aY, aCheckboxW, aRowH);
+}
+
+Rect NewOptionsDialog::GetFeatureItemHitRect(int theIndex) const
+{
+	const int aCheckboxW = std::max(IMAGE_OPTIONS_CHECKBOX0->GetWidth(), IMAGE_OPTIONS_CHECKBOX1->GetWidth());
+	const int aRowH = GetRightRowHeight();
+	const int aStoneBtnH = IMAGE_BUTTON_LEFT->mHeight;
+	int aY = kRightStartY - mRightScrollY;
+	for (int i = 0; i < theIndex && i < kFeatureOptionCount; ++i)
+	{
+		if (kFeatureOptions[static_cast<size_t>(i)].kind == FeatureOptionKind::LightingMode)
+			aY += kRightButtonTopGap + aStoneBtnH;
+		else
+			aY += aRowH;
+	}
+	if (theIndex >= 0 && theIndex < kFeatureOptionCount &&
+		kFeatureOptions[static_cast<size_t>(theIndex)].kind == FeatureOptionKind::LightingMode)
+	{
+		const int aMaxRight = std::min(kRightCheckboxX + aCheckboxW, kRightScrollbarX - kRightScrollbarGap);
+		const int aAvailW = std::max(0, aMaxRight - kRightLabelX);
+		const int aBtnW = AlignStoneButtonWidthDown(aAvailW);
+		const int aBtnX = kRightLabelX + std::max(0, (aAvailW - aBtnW) / 2);
+		return Rect(aBtnX, aY + kRightButtonTopGap, aBtnW, aStoneBtnH);
+	}
+	return Rect(kRightLabelX, aY, (kRightCheckboxX + aCheckboxW) - kRightLabelX, aRowH);
+}
+
+int NewOptionsDialog::HitTestFeatureOption(int x, int y) const
+{
+	const Rect aViewport = GetRightListViewport();
+	if (!aViewport.Contains(x, y))
+		return -1;
+	for (int i = 0; i < kFeatureOptionCount; ++i)
+	{
+		if (GetFeatureItemHitRect(i).Contains(x, y))
+			return i;
+	}
+	return -1;
+}
+
+void NewOptionsDialog::UpdateRightHover(int x, int y)
+{
+	const int aNewHover = HitTestFeatureOption(x, y);
+	if (aNewHover != mRightHoverIndex)
+	{
+		mRightHoverIndex = aNewHover;
+		MarkDirty();
+	}
 }
 
 void NewOptionsDialog::SetRightScrollY(int theScrollY)
@@ -592,6 +704,8 @@ void NewOptionsDialog::SetRightScrollY(int theScrollY)
 	if (aClamped != mRightScrollY)
 	{
 		mRightScrollY = aClamped;
+		if (mWidgetManager)
+			mRightHoverIndex = HitTestFeatureOption(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 		MarkDirty();
 	}
 }
@@ -602,16 +716,36 @@ void NewOptionsDialog::ToggleFeatureOption(int theIndex)
 		return;
 	auto& aSettings = mApp->mClientSettings;
 	const auto& anOpt = kFeatureOptions[static_cast<size_t>(theIndex)];
-	const bool aChecked = !(aSettings.*(anOpt.field));
-	aSettings.*(anOpt.field) = aChecked;
+	if (anOpt.kind == FeatureOptionKind::Bool)
+	{
+		const bool aChecked = !(aSettings.*(anOpt.boolField));
+		aSettings.*(anOpt.boolField) = aChecked;
+	}
+	else if (anOpt.kind == FeatureOptionKind::LightingMode)
+	{
+		switch (aSettings.mLightingMode)
+		{
+		case ClientSettings::LightingMode::Off:
+			aSettings.mLightingMode = ClientSettings::LightingMode::Light;
+			break;
+		case ClientSettings::LightingMode::Light:
+			aSettings.mLightingMode = ClientSettings::LightingMode::Full;
+			break;
+		case ClientSettings::LightingMode::Full:
+		default:
+			aSettings.mLightingMode = ClientSettings::LightingMode::Off;
+			break;
+		}
+		BattleLightingFrame::ResetPerfHysteresis();
+	}
 	aSettings.SaveDisplayOptions();
 	if (!aSettings.mShowInGameChat && mApp->mBoard)
 		Chat::Close(*mApp->mBoard);
 	else if (!aSettings.mShowInGameChat)
 		Chat::Close(*mApp);
-	if (anOpt.field == &ClientSettings::mUseQqAvatar)
+	if (anOpt.kind == FeatureOptionKind::Bool && anOpt.boolField == &ClientSettings::mUseQqAvatar)
 		mApp->OnUseQqAvatarSettingChanged();
-	mApp->PlaySample(SOUND_BUTTONCLICK);
+	mApp->PlaySample(anOpt.kind == FeatureOptionKind::LightingMode ? SOUND_GRAVEBUTTON : SOUND_BUTTONCLICK);
 	MarkDirty();
 }
 
@@ -622,6 +756,22 @@ void NewOptionsDialog::MouseWheel(int theDelta)
 		return;
 	const int aStep = std::max(18, GetRightRowHeight() / 2);
 	SetRightScrollY(mRightScrollY - theDelta * aStep);
+}
+
+void NewOptionsDialog::MouseMove(int x, int y)
+{
+	Dialog::MouseMove(x, y);
+	UpdateRightHover(x, y);
+}
+
+void NewOptionsDialog::MouseLeave()
+{
+	Dialog::MouseLeave();
+	if (mRightHoverIndex != -1)
+	{
+		mRightHoverIndex = -1;
+		MarkDirty();
+	}
 }
 
 void NewOptionsDialog::MouseDown(int x, int y, int theBtnNum, int theClickCount)
@@ -669,15 +819,12 @@ void NewOptionsDialog::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 
 	mRightDraggingList = aMaxScroll > 0;
-	for (int i = 0; i < kFeatureOptionCount; ++i)
+	const int aHit = HitTestFeatureOption(x, y);
+	if (aHit >= 0)
 	{
-		const Rect aBox = GetFeatureCheckboxRect(i);
-		const Rect aRowHit(kRightLabelX, aBox.mY, (aBox.mX + aBox.mWidth) - kRightLabelX, aBox.mHeight);
-		if (aRowHit.Contains(x, y))
-		{
-			mRightPressedIndex = i;
-			break;
-		}
+		mRightPressedIndex = aHit;
+		mRightHoverIndex = aHit;
+		MarkDirty();
 	}
 }
 
@@ -701,10 +848,13 @@ void NewOptionsDialog::MouseDrag(int x, int y)
 		{
 			mRightDragMoved = true;
 			mRightPressedIndex = -1;
+			MarkDirty();
 		}
 		if (mRightDragMoved)
 			SetRightScrollY(mRightDragStartScrollY - aDeltaY);
 	}
+	if (!mRightDragMoved)
+		UpdateRightHover(x, y);
 }
 
 void NewOptionsDialog::MouseUp(int x, int y, int theBtnNum, int theClickCount)
@@ -717,19 +867,13 @@ void NewOptionsDialog::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 	mRightDraggingThumb = false;
 	mRightDragMoved = false;
 	mRightPressedIndex = -1;
-	if (aWasThumb)
+	mRightHoverIndex = HitTestFeatureOption(x, y);
+	if (aWasThumb || aPressed >= 0)
 		MarkDirty();
 
-	if (theBtnNum == 0 && !aMoved && aPressed >= 0)
+	if (theBtnNum == 0 && !aMoved && aPressed >= 0 && HitTestFeatureOption(x, y) == aPressed)
 	{
-		const Rect aViewport = GetRightListViewport();
-		if (aViewport.Contains(x, y))
-		{
-			const Rect aBox = GetFeatureCheckboxRect(aPressed);
-			const Rect aRowHit(kRightLabelX, aBox.mY, (aBox.mX + aBox.mWidth) - kRightLabelX, aBox.mHeight);
-			if (aRowHit.Contains(x, y))
-				ToggleFeatureOption(aPressed);
-		}
+		ToggleFeatureOption(aPressed);
 	}
 }
 
@@ -764,7 +908,13 @@ void NewOptionsDialog::ResetFeatureOptionsToDefault()
 	for (int i = 0; i < kFeatureOptionCount; ++i)
 	{
 		const auto& anOpt = kFeatureOptions[static_cast<size_t>(i)];
-		aSettings.*(anOpt.field) = anOpt.defaultValue;
+		if (anOpt.kind == FeatureOptionKind::Bool)
+			aSettings.*(anOpt.boolField) = anOpt.defaultBoolValue;
+		else if (anOpt.kind == FeatureOptionKind::LightingMode)
+		{
+			aSettings.mLightingMode = ClientSettings::LightingMode::Light;
+			BattleLightingFrame::ResetPerfHysteresis();
+		}
 	}
 	aSettings.mChatDanmakuEnabled = true;
 	aSettings.SaveDisplayOptions();

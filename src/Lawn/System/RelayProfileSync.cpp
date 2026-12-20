@@ -170,6 +170,7 @@ void RelayProfileSync::Poll(LawnApp& theApp)
 	mActiveManual = false;
 	if (res.ok)
 	{
+		RelayOnline::ClearCloudSaveKeyInvalid();
 		bool starsMerged = false;
 		bool minigamesMerged = false;
 		if (PlayerInfo* profile = theApp.RealPlayerProfile())
@@ -209,11 +210,18 @@ void RelayProfileSync::Poll(LawnApp& theApp)
 			mToastUntilMs = SDL_GetTicks() + ToastDurationMs;
 		}
 	}
-	else if (wasManual)
+	else
 	{
-		mLastManualIsError = true;
-		mLastManualMessage = FormatManualSyncError(theApp, res);
-		++mManualFeedbackSeq;
+		if (res.error == "INVALID_KEY")
+			RelayOnline::MarkCloudSaveKeyInvalid("CLOUD_SAVE_INVALID_KEY");
+		else if (res.error == "BANNED")
+			RelayOnline::MarkCloudSaveKeyInvalid("CLOUD_SAVE_FORBIDDEN");
+		if (wasManual)
+		{
+			mLastManualIsError = true;
+			mLastManualMessage = FormatManualSyncError(theApp, res);
+			++mManualFeedbackSeq;
+		}
 	}
 #else
 	(void)theApp;
