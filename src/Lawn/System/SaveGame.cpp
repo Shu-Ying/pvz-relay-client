@@ -3954,13 +3954,14 @@ static void FixBoardAfterLoad(Board* theBoard)
 	theBoard->mPlantElements.clear();
 	theBoard->mBurnAshLayers.clear();
 	theBoard->InitStageModifiers();
+	const bool aUsesRelayRules = theBoard->mApp && theBoard->mApp->UsesRelayCombatRules();
 	{
 		for (Plant* aPlant : theBoard->mPlants)
 		{
 			aPlant->mApp = theBoard->mApp;
 			aPlant->mBoard = theBoard;
 			aPlant->mBurnAshTimer = 0;
-			if (aPlant->mOnBungeeState != NOT_ON_BUNGEE)
+			if (aUsesRelayRules && aPlant->mOnBungeeState != NOT_ON_BUNGEE)
 			{
 				aPlant->mOnBungeeState = NOT_ON_BUNGEE;
 				auto* aBody = theBoard->mApp->ReanimationTryToGet(aPlant->mBodyReanimID);
@@ -3987,19 +3988,27 @@ static void FixBoardAfterLoad(Board* theBoard)
 			aZombie->mBoard = theBoard;
 			if (aZombie->mZombieType == ZOMBIE_BUNGEE)
 			{
-				aZombie->mTargetPlantID = PLANTID_NULL;
-				if (aZombie->mBungeePayloadID == ZOMBIEID_NULL)
+				if (aUsesRelayRules)
 				{
-					auto* aLegacyPayload = theBoard->ZombieTryToGet(aZombie->mRelatedZombieID);
-					if (aLegacyPayload && aLegacyPayload->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
+					aZombie->mTargetPlantID = PLANTID_NULL;
+					if (aZombie->mBungeePayloadID == ZOMBIEID_NULL)
 					{
-						aZombie->mBungeePayloadID = aZombie->mRelatedZombieID;
-						aZombie->mRelatedZombieID = ZOMBIEID_NULL;
-						aLegacyPayload->mAirdropped = true;
+						auto* aLegacyPayload = theBoard->ZombieTryToGet(aZombie->mRelatedZombieID);
+						if (aLegacyPayload && aLegacyPayload->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
+						{
+							aZombie->mBungeePayloadID = aZombie->mRelatedZombieID;
+							aZombie->mRelatedZombieID = ZOMBIEID_NULL;
+							aLegacyPayload->mAirdropped = true;
+						}
 					}
+					if (aZombie->GetBungeePayload())
+						aCarriedZombies.insert(aZombie->mBungeePayloadID);
 				}
-				if (aZombie->GetBungeePayload())
-					aCarriedZombies.insert(aZombie->mBungeePayloadID);
+				else if (auto* aDropped = theBoard->ZombieTryToGet(aZombie->mRelatedZombieID);
+					aDropped && !aDropped->mDead && aDropped->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
+				{
+					aCarriedZombies.insert(aZombie->mRelatedZombieID);
+				}
 			}
 			aZombie->MigrateLegacyElementSlot();
 			for (auto& aSlot : aZombie->mElementSlots)
@@ -4142,7 +4151,8 @@ static void FixBoardAfterLoad(Board* theBoard)
 			if (aZombie->mDead || aZombie->mZombieHeight != HEIGHT_GETTING_BUNGEE_DROPPED ||
 				aCarriedZombies.contains(theBoard->ZombieGetID(aZombie)))
 				continue;
-			aZombie->mAirdropped = true;
+			if (aUsesRelayRules)
+				aZombie->mAirdropped = true;
 			aZombie->mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
 			aZombie->StartWalkAnim(0);
 			aZombie->UpdateReanim();

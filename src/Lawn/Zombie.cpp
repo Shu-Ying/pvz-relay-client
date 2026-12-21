@@ -759,6 +759,11 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		{
 			mZombiePhase = ZombiePhase::PHASE_BUNGEE_DIVING;
 			PickBungeeZombieTarget(-1);
+
+			if (mDead)
+			{
+				return;
+			}
 		}
 		else
 		{
@@ -1560,6 +1565,8 @@ bool BungeePayloadFits(Board& theBoard, ZombieType theType, int theCol, int theR
 std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 {
 	std::array<bool, NUM_ZOMBIE_TYPES> aPool{};
+	if (!theBoard.mApp || !theBoard.mApp->UsesRelayCombatRules())
+		return aPool;
 	if (theBoard.IsRelayZombossStage())
 	{
 		// The final stage has no normal waves. Use the same tier-weighted pool in test and room play.
@@ -1595,8 +1602,103 @@ std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 }
 }
 
+bool Zombie::IsPayloadBungee() const
+{
+	return mZombieType == ZOMBIE_BUNGEE && mApp && mApp->UsesRelayCombatRules();
+}
+
+int Zombie::CountBungeesTargetingSunFlowers()
+{
+	int aCount = 0;
+
+	for (Zombie* aZombie : mBoard->mZombies)
+	{
+		if (aZombie->mDead)
+			continue;
+		if (!aZombie->IsDeadOrDying() && aZombie->mZombieType == ZombieType::ZOMBIE_BUNGEE && aZombie->mTargetCol != -1)
+		{
+			Plant* aPlant = mBoard->GetTopPlantAt(aZombie->mTargetCol, aZombie->mRow, PlantPriority::TOPPLANT_BUNGEE_ORDER);
+			if (aPlant && aPlant->MakesSun())
+			{
+				aCount++;
+			}
+		}
+	}
+
+	return aCount;
+}
+
 void Zombie::PickBungeeZombieTarget(int theColumn)
 {
+	if (!IsPayloadBungee())
+	{
+		bool aAllowSunFlowerTarget = true;
+		if (CountBungeesTargetingSunFlowers() == mBoard->CountSunFlowers() - 1)
+		{
+			aAllowSunFlowerTarget = false;
+		}
+
+		PvzpWeightedGridArray aPicks[MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y];
+		int aPickCount = 0;
+
+		for (int x = 0; x < MAX_GRID_SIZE_X; x++)
+		{
+			if (theColumn == -1 || theColumn == x)
+			{
+				for (int y = 0; y < MAX_GRID_SIZE_Y; y++)
+				{
+					int aWeight = 1;
+					if (mBoard->GetGraveStoneAt(x, y) || mBoard->mGridSquareType[x][y] == GridSquareType::GRIDSQUARE_DIRT)
+					{
+						continue;
+					}
+
+					Plant* aPlant = mBoard->GetTopPlantAt(x, y, PlantPriority::TOPPLANT_BUNGEE_ORDER);
+					if (aPlant)
+					{
+						if (mBoard->IsGoldenSunflower(aPlant) || mBoard->IsGoldenFlowerPot(aPlant))
+							continue;
+						if (!aAllowSunFlowerTarget && aPlant->MakesSun())
+						{
+							continue;
+						}
+
+						if (aPlant->mSeedType == SeedType::SEED_GRAVEBUSTER || aPlant->mSeedType == SeedType::SEED_COBCANNON)
+						{
+							continue;
+						}
+
+						aWeight = 10000;
+					}
+
+					if (!mBoard->BungeeIsTargetingCell(x, y))
+					{
+						aPicks[aPickCount].mX = x;
+						aPicks[aPickCount].mY = y;
+						aPicks[aPickCount].mWeight = aWeight;
+						aPickCount++;
+					}
+				}
+			}
+		}
+
+		if (aPickCount == 0)
+		{
+			DieNoLoot();
+			return;
+		}
+
+		PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(aPicks, aPickCount);
+		mTargetCol = aGrid->mX;
+		SetRow(aGrid->mY);
+		mPosX = mBoard->GridToPixelX(mTargetCol, mRow);
+		mX = static_cast<int>(mPosX);
+		mPosY = GetPosYBasedOnRow(mRow);
+		mY = static_cast<int>(mPosY);
+		mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, mRow, 7);
+		return;
+	}
+
 	const auto aPool = BungeePayloadPool(*mBoard);
 	PvzpWeightedGridArray aPicks[MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y];
 	int aPickCount = 0;
@@ -1640,16 +1742,38 @@ void Zombie::PickBungeeZombieTarget(int theColumn)
 	mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_GRAVE_STONE, mRow, 7);
 }
 
+void Zombie::BungeeDropZombie(Zombie* theDroppedZombie, int theGridX, int theGridY)
+{
+	mTargetCol = theGridX;
+	SetRow(theGridY);
+	mPosX = mBoard->GridToPixelX(mTargetCol, mRow);
+	mX = static_cast<int>(mPosX);
+	mPosY = GetPosYBasedOnRow(mRow);
+	mY = static_cast<int>(mPosY);
+	mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, mRow, 7);
+	PlayZombieReanim("anim_raise", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+	mRelatedZombieID = mBoard->ZombieGetID(theDroppedZombie);
+
+	theDroppedZombie->mPosX = mPosX - 15.0f;
+	theDroppedZombie->mX = static_cast<int>(theDroppedZombie->mPosX);
+	theDroppedZombie->SetRow(theGridY);
+	theDroppedZombie->mPosY = GetPosYBasedOnRow(theGridY);
+	theDroppedZombie->mY = static_cast<int>(theDroppedZombie->mPosY);
+	theDroppedZombie->mZombieHeight = ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED;
+	theDroppedZombie->PlayZombieReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 0, 0.0f);
+	theDroppedZombie->mRenderOrder = mRenderOrder + 1;
+}
+
 bool Zombie::HasPendingBungeePayload() const
 {
-	return mZombieType == ZOMBIE_BUNGEE && !mHitUmbrella &&
+	return IsPayloadBungee() && !mHitUmbrella &&
 		(mZombiePhase == PHASE_BUNGEE_DIVING || mZombiePhase == PHASE_BUNGEE_DIVING_SCREAMING ||
 			mZombiePhase == PHASE_BUNGEE_AT_BOTTOM || mZombiePhase == PHASE_BUNGEE_GRABBING);
 }
 
 Zombie* Zombie::GetBungeePayload() const
 {
-	if (mZombieType != ZOMBIE_BUNGEE || mBungeePayloadID == ZOMBIEID_NULL)
+	if (!IsPayloadBungee() || mBungeePayloadID == ZOMBIEID_NULL)
 		return nullptr;
 	auto* aPayload = mBoard->ZombieTryToGet(mBungeePayloadID);
 	return aPayload && !aPayload->mDead && aPayload->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED ? aPayload : nullptr;
@@ -1731,9 +1855,12 @@ bool Zombie::CheckBungeeUmbrella()
 	mApp->PlayFoley(FOLEY_UMBRELLA);
 	mZombiePhase = PHASE_BUNGEE_RISING;
 	mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_TOP, 0, 1);
-	if (auto* aPayload = GetBungeePayload())
-		aPayload->DieNoLoot();
-	mBungeePayloadID = ZOMBIEID_NULL;
+	if (IsPayloadBungee())
+	{
+		if (auto* aPayload = GetBungeePayload())
+			aPayload->DieNoLoot();
+		mBungeePayloadID = ZOMBIEID_NULL;
+	}
 	return true;
 }
 
@@ -1888,6 +2015,72 @@ void Zombie::PickRandomSpeed()
 	UpdateAnimSpeed();
 }
 
+void Zombie::BungeeStealTarget()
+{
+	PlayZombieReanim("anim_grab", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 24.0f);
+
+	Plant* aPlant = mBoard->GetTopPlantAt(mTargetCol, mRow, PlantPriority::TOPPLANT_BUNGEE_ORDER);
+	if (aPlant && !aPlant->NotOnGround() && !mBoard->IsGoldenSunflower(aPlant) && !mBoard->IsGoldenFlowerPot(aPlant))
+	{
+		PVZP_ASSERT(aPlant->mSeedType != SeedType::SEED_GRAVEBUSTER);
+
+		if (aPlant->mSeedType != SeedType::SEED_COBCANNON && aPlant->mSeedType != SeedType::SEED_GRAVEBUSTER)
+		{
+			mTargetPlantID = (PlantID)mBoard->mPlants.DataArrayGetID(aPlant);
+			aPlant->mOnBungeeState = PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE;
+			mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PROJECTILE, mRow, 0);
+		}
+	}
+}
+
+void Zombie::BungeeLiftTarget()
+{
+	PlayZombieReanim("anim_raise", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+
+	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mTargetPlantID));
+	if (aPlant == nullptr)
+		return;
+
+#ifdef DO_FIX_BUGS
+	for (Zombie* aZombie : mBoard->mZombies)
+	{
+		if (aZombie->mDead)
+			continue;
+		if (aZombie->mZombieType == ZombieType::ZOMBIE_BUNGEE && aZombie != this && aZombie->mTargetPlantID == mTargetPlantID)
+		{
+			aZombie->mTargetPlantID = PlantID::PLANTID_NULL;  // fixes the IZ bungee sun-farming bug
+		}
+	}
+#endif
+
+	aPlant->mOnBungeeState = PlantOnBungeeState::RISING_WITH_BUNGEE;
+	if (aPlant->mSeedType == SeedType::SEED_PUMPKINSHELL)
+		mBoard->RefreshPumpkinAuraAt(aPlant->mPlantCol, aPlant->mRow);
+	if (aPlant->mSeedType == SeedType::SEED_FLOWERPOT)
+		mBoard->RemoveFlowerPotSupport(aPlant);
+	if (aPlant->mSeedType == SeedType::SEED_PLANTERN)
+		mBoard->RefreshPlanternAuras(aPlant->mPlantCol, aPlant->mRow);
+	mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
+
+	Reanimation* aPlantReanim = mApp->ReanimationTryToGet(aPlant->mBodyReanimID);
+	if (aPlantReanim)
+	{
+		aPlantReanim->mAnimRate = 0.1f;
+	}
+
+	if (aPlant->mSeedType == SeedType::SEED_CATTAIL && mBoard->IsPoolSquare(mTargetCol, mRow) &&
+		!mBoard->GetTopPlantAt(mTargetCol, mRow, PlantPriority::TOPPLANT_ONLY_UNDER_PLANT) &&
+		mBoard->GetTopPlantAt(mTargetCol, mRow, PlantPriority::TOPPLANT_ONLY_PUMPKIN))
+	{
+		mBoard->NewPlant(mTargetCol, mRow, SeedType::SEED_LILYPAD, SeedType::SEED_NONE);
+	}
+
+	if (mApp->IsIZombieLevel())
+	{
+		mBoard->mChallenge->IZombiePlantDropRemainingSun(aPlant);
+	}
+}
+
 void Zombie::BungeeLanding()
 {
 	if (mZombiePhase == PHASE_BUNGEE_DIVING && mAltitude < 1500.0f && !mApp->IsFinalBossLevel())
@@ -1900,10 +2093,32 @@ void Zombie::BungeeLanding()
 		return;
 
 	mAltitude = 0.0f;
-	mZombiePhase = PHASE_BUNGEE_AT_BOTTOM;
-	mPhaseCounter = ActiveGameConfig::Int("zombie_mechanics.bungee.releaseDelayTicks", 100, 0, 1000);
-	PlayZombieReanim("anim_idle", REANIM_LOOP, 5, 24.0f);
-	mApp->ReanimationGet(mBodyReanimID)->mAnimTime = 0.5f;
+	if (IsPayloadBungee())
+	{
+		mZombiePhase = PHASE_BUNGEE_AT_BOTTOM;
+		mPhaseCounter = ActiveGameConfig::Int("zombie_mechanics.bungee.releaseDelayTicks", 100, 0, 1000);
+		PlayZombieReanim("anim_idle", REANIM_LOOP, 5, 24.0f);
+		mApp->ReanimationGet(mBodyReanimID)->mAnimTime = 0.5f;
+		return;
+	}
+
+	Zombie* aZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
+	if (aZombie)  // carrying an airdropped zombie: release it
+	{
+		aZombie->mZombieHeight = ZombieHeight::HEIGHT_ZOMBIE_NORMAL;
+		aZombie->StartWalkAnim(0);
+
+		mRelatedZombieID = ZombieID::ZOMBIEID_NULL;
+		mZombiePhase = ZombiePhase::PHASE_BUNGEE_RISING;
+		PlayZombieReanim("anim_raise", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+	}
+	else  // otherwise start stealing the plant
+	{
+		mZombiePhase = ZombiePhase::PHASE_BUNGEE_AT_BOTTOM;
+		mPhaseCounter = 300;
+		PlayZombieReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 5, 24.0f);
+		mApp->ReanimationGet(mBodyReanimID)->mAnimTime = 0.5f;
+	}
 }
 
 void Zombie::UpdateZombieBungee()
@@ -1911,7 +2126,8 @@ void Zombie::UpdateZombieBungee()
 	if (IsDeadOrDying() || IsImmobilizied())
 		return;
 
-	if (HasPendingBungeePayload())
+	const bool aPayloadBungee = IsPayloadBungee();
+	if (aPayloadBungee && HasPendingBungeePayload())
 	{
 		if (mTargetCol < 1)
 			PickBungeeZombieTarget(-1);
@@ -1927,20 +2143,38 @@ void Zombie::UpdateZombieBungee()
 	{
 		float aOldAltitude = mAltitude;
 		mAltitude -= 8.0f;
-		if (mAltitude <= BUNGEE_ZOMBIE_HEIGHT - 404.0f && aOldAltitude > BUNGEE_ZOMBIE_HEIGHT - 404.0f)
+		if (mAltitude <= BUNGEE_ZOMBIE_HEIGHT - 404.0f && aOldAltitude > BUNGEE_ZOMBIE_HEIGHT - 404.0f &&
+			(aPayloadBungee || mRelatedZombieID == ZombieID::ZOMBIEID_NULL))
 		{
 			mApp->PlayFoley(FoleyType::FOLEY_GRASSSTEP);  // sound of the target marker hitting the ground
 		}
 
 		BungeeLanding();
 	}
-	else if (mZombiePhase == PHASE_BUNGEE_AT_BOTTOM || mZombiePhase == PHASE_BUNGEE_GRABBING)
+	else if (aPayloadBungee && (mZombiePhase == PHASE_BUNGEE_AT_BOTTOM || mZombiePhase == PHASE_BUNGEE_GRABBING))
 	{
 		if (mPhaseCounter <= 0)
 		{
 			ReleaseBungeePayload(false);
 			mZombiePhase = PHASE_BUNGEE_RISING;
 			PlayZombieReanim("anim_raise", REANIM_PLAY_ONCE_AND_HOLD, 0, 36.0f);
+		}
+	}
+	else if (!aPayloadBungee && mZombiePhase == ZombiePhase::PHASE_BUNGEE_AT_BOTTOM)
+	{
+		if (mPhaseCounter <= 0)
+		{
+			BungeeStealTarget();
+			mZombiePhase = ZombiePhase::PHASE_BUNGEE_GRABBING;
+		}
+	}
+	else if (!aPayloadBungee && mZombiePhase == ZombiePhase::PHASE_BUNGEE_GRABBING)
+	{
+		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
+		if (aBodyReanim->mLoopCount > 0)
+		{
+			BungeeLiftTarget();
+			mZombiePhase = ZombiePhase::PHASE_BUNGEE_RISING;
 		}
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_HIT_OUCHY)
@@ -7392,14 +7626,53 @@ void Zombie::DrawBungeeReanim(Graphics* g)
 	DrawBungeeCord(g, -22);
 	aBodyReanim->Draw(g);
 
-	if (auto* aPayload = GetBungeePayload())
+	if (IsPayloadBungee())
 	{
-		Graphics aDropGraphics(*g);
-		aDropGraphics.mTransX += aPayload->mX - mX;
-		aDropGraphics.mTransY += aPayload->mY - mY + BungeePayloadDrawOffsetY(*aPayload);
-		ZombieDrawPosition aPayloadPosition;
-		aPayload->GetDrawPos(aPayloadPosition);
-		aPayload->DrawReanim(&aDropGraphics, aPayloadPosition, RENDER_GROUP_NORMAL);
+		if (auto* aPayload = GetBungeePayload())
+		{
+			Graphics aDropGraphics(*g);
+			aDropGraphics.mTransX += aPayload->mX - mX;
+			aDropGraphics.mTransY += aPayload->mY - mY + BungeePayloadDrawOffsetY(*aPayload);
+			ZombieDrawPosition aPayloadPosition;
+			aPayload->GetDrawPos(aPayloadPosition);
+			aPayload->DrawReanim(&aDropGraphics, aPayloadPosition, RENDER_GROUP_NORMAL);
+		}
+	}
+	else
+	{
+		Zombie* aDroppedZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
+		if (aDroppedZombie)
+		{
+			Graphics aDropGraphics(*g);
+			aDropGraphics.mTransY -= mAltitude;
+			aDropGraphics.mTransX += aDroppedZombie->mPosX - mPosX;
+
+			ZombieDrawPosition aDroppedDrawPos;
+			aDroppedZombie->GetDrawPos(aDroppedDrawPos);
+			aDroppedZombie->DrawReanim(&aDropGraphics, aDroppedDrawPos, RENDER_GROUP_NORMAL);
+		}
+		else
+		{
+			Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mTargetPlantID));
+			if (aPlant)
+			{
+				Graphics aPlantGraphics(*g);
+				aPlantGraphics.mTransY += 30.0f - mAltitude;
+				if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_RISING)
+				{
+					if (aPlant->mSeedType == SeedType::SEED_SPIKEWEED || aPlant->mSeedType == SeedType::SEED_SPIKEROCK)
+					{
+						aPlantGraphics.mTransY -= 34.0f;
+					}
+				}
+				if (aPlant->mPlantCol <= 4 && mBoard->StageHasRoof())
+				{
+					aPlantGraphics.mTransY += 10;
+				}
+
+				aPlant->Draw(&aPlantGraphics);
+			}
+		}
 	}
 
 	aBodyReanim->DrawRenderGroup(g, RENDER_GROUP_ARMS);
@@ -7420,8 +7693,16 @@ bool Zombie::GetBungeeTarget(float& aTargetX, float& aTargetY)
 	if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_HIT_OUCHY || mZombiePhase == ZombiePhase::PHASE_BUNGEE_RISING)
 		return false;
 
-	if (mTargetCol < 1)
-		return false;
+	if (IsPayloadBungee())
+	{
+		if (mTargetCol < 1)
+			return false;
+	}
+	else
+	{
+		if (mTargetCol < 0 || mRelatedZombieID != ZombieID::ZOMBIEID_NULL)
+			return false;
+	}
 
 	ZombieDrawPosition aDrawPos;
 	GetDrawPos(aDrawPos);
@@ -10304,15 +10585,58 @@ void Zombie::BobsledBurn(SeedType theSource)
 	}
 }
 
+void Zombie::BungeeDropPlant()
+{
+	if (!mBoard)
+		return;
+
+	if (mZombiePhase == ZombiePhase::PHASE_BUNGEE_GRABBING)
+	{
+		Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(mTargetPlantID);
+		if (aPlant)
+		{
+			if (aPlant->mOnBungeeState == PlantOnBungeeState::GETTING_GRABBED_BY_BUNGEE)
+			{
+				aPlant->mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+			}
+			else if (aPlant->mOnBungeeState == PlantOnBungeeState::RISING_WITH_BUNGEE)
+			{
+				aPlant->Die();
+			}
+
+			mTargetPlantID = PlantID::PLANTID_NULL;
+		}
+	}
+}
+
 void Zombie::BungeeDie()
 {
 	if (!mBoard)
 		return;
 
-	auto* aPayload = GetBungeePayload();
-	mBungeePayloadID = ZOMBIEID_NULL;
-	if (aPayload)
-		aPayload->DieNoLoot();
+	if (IsPayloadBungee())
+	{
+		auto* aPayload = GetBungeePayload();
+		mBungeePayloadID = ZOMBIEID_NULL;
+		if (aPayload)
+			aPayload->DieNoLoot();
+		return;
+	}
+
+	BungeeDropPlant();
+
+	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(mTargetPlantID));
+	if (aPlant)
+	{
+		mBoard->mPlantsEaten++;
+		aPlant->Die();
+	}
+
+	Zombie* aZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
+	if (aZombie && !aZombie->mDead)
+	{
+		aZombie->DieNoLoot();
+	}
 }
 
 void Zombie::DieNoLoot()
@@ -11864,10 +12188,17 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
 
 	if (mZombieType == ZOMBIE_BUNGEE)
 	{
-		if (!HasPendingBungeePayload())
-			return false;
-		if (mZombiePhase == PHASE_BUNGEE_DIVING || mZombiePhase == PHASE_BUNGEE_DIVING_SCREAMING)
-			return TestBit(theDamageRangeFlags, DAMAGES_OFF_GROUND) || TestBit(theDamageRangeFlags, DAMAGES_FLYING);
+		if (IsPayloadBungee())
+		{
+			if (!HasPendingBungeePayload())
+				return false;
+			if (mZombiePhase == PHASE_BUNGEE_DIVING || mZombiePhase == PHASE_BUNGEE_DIVING_SCREAMING)
+				return TestBit(theDamageRangeFlags, DAMAGES_OFF_GROUND) || TestBit(theDamageRangeFlags, DAMAGES_FLYING);
+		}
+		else if (mZombiePhase != ZombiePhase::PHASE_BUNGEE_AT_BOTTOM && mZombiePhase != ZombiePhase::PHASE_BUNGEE_GRABBING)
+		{
+			return false;  // bungee zombies can only be hit while staying at the bottom
+		}
 	}
 
 	if (mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
@@ -13664,7 +13995,12 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 
 	AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_ZAMBONI_SMOKE, nullptr);
 	if (mZombieType == ZOMBIE_BUNGEE)
-		ReleaseBungeePayload(true);
+	{
+		if (IsPayloadBungee())
+			ReleaseBungeePayload(true);
+		else
+			BungeeDropPlant();
+	}
 
 	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING ||
 		mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_IN_VAULT ||
@@ -13829,7 +14165,7 @@ void Zombie::PlayDeathAnim(unsigned int theDamageFlags, bool theAshDeath)
 	if (mZombiePhase == ZombiePhase::PHASE_ZOMBIE_DYING || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_BURNED || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED)
 		return;
 
-	if (mZombieType == ZOMBIE_BUNGEE)
+	if (IsPayloadBungee())
 		ReleaseBungeePayload(true);
 
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
@@ -14963,7 +15299,10 @@ void Zombie::BossBungeeAttack()
 	RemoveColdEffects();
 	mZombiePhase = ZombiePhase::PHASE_BOSS_BUNGEES_ENTER;
 	mBossBungeeCounter = RandRangeInt(4000, 5000);
-	mTargetCol = RandRangeInt(1, 3);
+	const bool aRelayBoss = mBoard && mBoard->IsRelayZombossStage();
+	mTargetCol = aRelayBoss ? RandRangeInt(1, 3) : RandRangeInt(0, 2);
+	if (!aRelayBoss)
+		mBossBungeeCount = NUM_BOSS_BUNGEES;
 
 	PlayZombieReanim("anim_bungee_1_enter", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 12.0f);
 	mApp->PlayFoley(FoleyType::FOLEY_HYDRAULIC_SHORT);
@@ -14973,6 +15312,25 @@ void Zombie::BossBungeeAttack()
 void Zombie::BossBungeeSpawn()
 {
 	mZombiePhase = ZombiePhase::PHASE_BOSS_BUNGEES_DROP;
+
+	if (!mBoard->IsRelayZombossStage())
+	{
+		for (int i = 0; i < NUM_BOSS_BUNGEES; i++)
+		{
+			mFollowerZombieID[i] = ZombieID::ZOMBIEID_NULL;
+			Zombie* aZombie = mBoard->AddZombieInRow(ZombieType::ZOMBIE_BUNGEE, 0, 0);
+			if (!aZombie || aZombie->mDead)
+				continue;
+			aZombie->mTargetCol = -1;
+			aZombie->PickBungeeZombieTarget(mTargetCol + i);
+			if (aZombie->mDead)
+				continue;
+			aZombie->mAltitude = aZombie->mPosY - 30.0f;
+			aZombie->UpdateReanim();
+			mFollowerZombieID[i] = mBoard->ZombieGetID(aZombie);
+		}
+		return;
+	}
 
 	for (int i = 0; i < mBossBungeeCount; i++)
 	{
@@ -14995,11 +15353,41 @@ void Zombie::BossBungeeSpawn()
 void Zombie::BossBungeeLeave()
 {
 	mZombiePhase = PHASE_BOSS_BUNGEES_LEAVE;
+	if (!mBoard || !mBoard->IsRelayZombossStage())
+	{
+		for (int i = 0; i < NUM_BOSS_BUNGEES; i++)
+		{
+			Zombie* aZombie = mBoard->ZombieTryToGet(mFollowerZombieID[i]);
+			if (aZombie && aZombie->mButteredCounter > 0)
+			{
+				aZombie->DieWithLoot();
+			}
+		}
+	}
 	PlayZombieReanim("anim_bungee_1_leave", REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f);
 }
 
 bool Zombie::BossAreBungeesDone()
 {
+	if (!mBoard || !mBoard->IsRelayZombossStage())
+	{
+		int aBungeesRemaining = 0;
+		for (int i = 0; i < NUM_BOSS_BUNGEES; i++)
+		{
+			Zombie* aZombie = mBoard->ZombieTryToGet(mFollowerZombieID[i]);
+			if (aZombie)
+			{
+				if (aZombie->mZombiePhase == ZombiePhase::PHASE_BUNGEE_RISING)
+				{
+					return true;
+				}
+				aBungeesRemaining++;
+			}
+		}
+
+		return aBungeesRemaining == 0;
+	}
+
 	for (int i = 0; i < mBossBungeeCount; ++i)
 	{
 		auto* aZombie = mBoard->ZombieTryToGet(mFollowerZombieID[i]);

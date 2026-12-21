@@ -2642,9 +2642,10 @@ bool LawnApp::ApplyLanAugmentTestSetup()
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
 		auto aSeed = static_cast<size_t>(i) < mRelayOwnedSeeds.size() ? mRelayOwnedSeeds[i] : SEED_NONE;
-		if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool())
+		if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad())
 		{
-			const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD : SEED_PLANTERN;
+			const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT :
+				(mBoard->HasFullPool() || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD : SEED_PLANTERN;
 			if (i == mBoard->StageLockedSlot(aBank.mNumPackets))
 				aSeed = aCounter;
 			else if (aSeed == aCounter)
@@ -2693,7 +2694,8 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	mBoard->mBoardRandSeed = 9467;
 	mBoard->InitLevel();
 	auto aTestSeeds = mAugmentTest.seeds;
-	SeedType aLockedSeed = mBoard->HasFrozenPool() ? SEED_FLOWERPOT : mBoard->HasFullPool() ? SEED_LILYPAD :
+	SeedType aLockedSeed = mBoard->HasFrozenPool() ? SEED_FLOWERPOT :
+		(mBoard->HasFullPool() || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD :
 		mBoard->HasLightningNight() ? SEED_PLANTERN : SEED_NONE;
 	if (mBoard->HasGiantTossArenaMutator())
 	{
@@ -3995,13 +3997,16 @@ void LawnApp::CloseRequestAsync()
 bool LawnApp::ShouldSendQqAvatarForOnline() const
 {
 #ifdef PVZ_RELAY_ONLINE
+	const auto server = RelayOnline::Selected();
+	if (!server.IsOfficial() || !RelayOnline::CapabilitiesFor(server).avatar ||
+		(mRelay && mRelay->IsRoom() && mRelay->GetRoom().serverAddress != server.address))
+		return false;
 	if (!mClientSettings.mUseQqAvatar)
 		return false;
 	if (!RelayOnline::HasCloudSaveKey())
 		return false;
-	if (mPlayerInfo && !mPlayerInfo->LoadPreferQqAvatar())
-		return false;
-	return true;
+	const auto* profile = RealPlayerProfile();
+	return profile && profile->LoadPreferQqAvatar();
 #else
 	return false;
 #endif
@@ -4014,9 +4019,9 @@ void LawnApp::OnUseQqAvatarSettingChanged()
 #ifdef PVZ_RELAY_ONLINE
 	if (mRelay && mRelay->IsRoom())
 	{
-		const int avatar = mPlayerInfo ? std::clamp(mPlayerInfo->LoadRelayAvatarId(), 0, 4) : 0;
-		const bool sendQq = ShouldSendQqAvatarForOnline();
-		mRelay->ChangeRoomAvatar(avatar, sendQq, sendQq ? RelayOnline::CloudSaveKey() : std::string_view{});
+		const auto* profile = RealPlayerProfile();
+		const int avatar = profile ? std::clamp(profile->LoadRelayAvatarId(), 0, 4) : 0;
+		mRelay->ChangeRoomAvatar(avatar);
 	}
 #endif
 }
@@ -4041,8 +4046,9 @@ void LawnApp::EvictSelfQqAvatarCache()
 #ifdef PVZ_RELAY_ONLINE
 	if (mRelay && mRelay->IsRoom())
 	{
-		const int avatar = mPlayerInfo ? std::clamp(mPlayerInfo->LoadRelayAvatarId(), 0, 4) : 0;
-		mRelay->ChangeRoomAvatar(avatar, false, {});
+		const auto* profile = RealPlayerProfile();
+		const int avatar = profile ? std::clamp(profile->LoadRelayAvatarId(), 0, 4) : 0;
+		mRelay->ChangeRoomAvatar(avatar);
 	}
 #endif
 }

@@ -696,7 +696,7 @@ void CoopStageWidget::Draw(Graphics* g)
 			BOARD_WIDTH / 2, BOARD_HEIGHT / 2, FONT_HOUSEOFTERROR28, Color(255, 232, 164), DS_ALIGN_CENTER);
 	}
 
-	if (mTrackDrag >= 0 && std::abs(mMouseY - mTrackStartY) > WaterwayTracks::DragThreshold)
+	if (mTrackDrag >= 0 && mTrackDrag < WaterwayTracks::TrackCount && std::abs(mMouseY - mTrackStartY) > WaterwayTracks::DragThreshold)
 		Board::DrawWaterwayTrackPreview(g, mTrackDrag,
 			std::clamp((mMouseY - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4), 2);
 	if (pauseState.paused && !defeatPending && !defeat)
@@ -1331,11 +1331,12 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		}
 	}
 
+	const int trackCol = WaterwayTracks::TrackCol();
 	if (!holdingAction && mLastCurrFrame && mLastCurrFrame->waterwayTracks && gridHit &&
-		col >= WaterwayTracks::FirstCol && col < WaterwayTracks::FirstCol + 2)
+		col >= trackCol && col < trackCol + WaterwayTracks::TrackCount)
 	{
 		using RelayCoop::InputAction;
-		const int index = col - WaterwayTracks::FirstCol;
+		const int index = col - trackCol;
 		const auto& track = (*mLastCurrFrame->waterwayTracks)[index];
 		const int current = (track.position + WaterwayTracks::CellUnits / 2) / WaterwayTracks::CellUnits;
 		std::string payload(1, static_cast<char>(row == current ? InputAction::LockCart : InputAction::MoveCart));

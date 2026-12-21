@@ -1138,9 +1138,11 @@ void RelayLobbyDialog::UpdateOnlineDiscovery(std::uint64_t theTime)
 		}
 		const bool wasCloudEnabled = mOnlineCloudSaveEnabled;
 		const bool wasProfileSyncEnabled = mOnlineProfileSyncEnabled;
-		mOnlineCloudSaveEnabled = health.error.empty() && health.cloudSaveEnabled;
-		mOnlineProfileSyncEnabled = health.error.empty() && health.profileSyncEnabled;
-		mOnlineQqAvatarEnabled = health.error.empty() && health.qqAvatarEnabled;
+		const auto caps = health.error.empty() ? RelayOnline::CapabilitiesFor(mOnlineServer) : RelayOnline::Capabilities{};
+		mOnlineCloudSaveEnabled = caps.cloud;
+		mOnlineProfileSyncEnabled = caps.profile;
+		mOnlineQqAvatarEnabled = caps.avatar;
+		mApp->AvatarCache().SetEnabled(caps.avatar);
 		if (mOnlineQqAvatarEnabled)
 			mApp->AvatarCache().SetServer(mOnlineServer.address, mOnlineServer.allowInsecure);
 		if (mOnlineCloudSaveEnabled && !wasCloudEnabled && RelayOnline::HasCloudSaveKey())
@@ -1258,12 +1260,15 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 	mOnlineProtocol = 0;
 	mOnlineHealthError.clear();
 	mOfficialHealthy = false;
+	mOnlineCloudSaveEnabled = false;
+	mOnlineProfileSyncEnabled = false;
+	mCloudAuthQuery.reset();
 	mOnlineQqAvatarEnabled = false;
+	mApp->AvatarCache().ClearServer();
 	mNextOnlineHealthCheck = 0;
 	if (!theOnline)
 	{
 		mAnnounceQuery.reset();
-		mApp->AvatarCache().ClearServer();
 	}
 	else
 	{
@@ -1284,10 +1289,6 @@ void RelayLobbyDialog::SetOnlineBrowsing(bool theOnline)
 	if (mBrowseModeButton)
 		LabelButton(*mBrowseModeButton, theOnline ? mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms")
 			: mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"));
-	if (theOnline && mOnlineCloudSaveEnabled && RelayOnline::HasCloudSaveKey())
-		RefreshCloudSaveStatus();
-	if (theOnline && mOnlineProfileSyncEnabled && RelayOnline::HasCloudSaveKey())
-		mApp->ProfileSync().RequestSync(*mApp, RelayProfileSync::Trigger::AutoLobby, &mOnlineServer);
 	UpdateRoomControls();
 }
 
@@ -2764,8 +2765,8 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 #ifdef PVZ_RELAY_ONLINE
 	const bool aHasKey = RelayOnline::HasCloudSaveKey();
 	const auto* aWaitingRoom = WaitingRoom();
-	const bool aNodeOn = mOnlineQqAvatarEnabled ||
-		(aWaitingRoom && (aWaitingRoom->crossNetwork || !aWaitingRoom->serverAddress.empty()));
+	const bool aNodeOn = mOnlineServer.IsOfficial() && RelayOnline::CapabilitiesFor(mOnlineServer).avatar &&
+		(aWaitingRoom ? !aWaitingRoom->serverAddress.empty() : mBrowseOnline);
 #else
 	const bool aHasKey = false;
 	const bool aNodeOn = false;
@@ -2900,8 +2901,8 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 		{
 #ifdef PVZ_RELAY_ONLINE
 			const auto* aWaitingRoom = WaitingRoom();
-			const bool aNodeOn = mOnlineQqAvatarEnabled ||
-				(aWaitingRoom && (aWaitingRoom->crossNetwork || !aWaitingRoom->serverAddress.empty()));
+			const bool aNodeOn = mOnlineServer.IsOfficial() && RelayOnline::CapabilitiesFor(mOnlineServer).avatar &&
+				(aWaitingRoom ? !aWaitingRoom->serverAddress.empty() : mBrowseOnline);
 			if (mApp->mClientSettings.mUseQqAvatar && RelayOnline::HasCloudSaveKey() && aNodeOn)
 			{
 				mFocusedPreferQq = true;
@@ -3409,12 +3410,7 @@ void RelayLobbyDialog::SelectAvatar(int theIndex)
 	{
 		mRoomStatus.clear();
 		mApp->mRelayLobbyNotice.clear();
-#ifdef PVZ_RELAY_ONLINE
-		const bool sendQq = mApp->ShouldSendQqAvatarForOnline();
-		mApp->mRelay->ChangeRoomAvatar(theIndex, sendQq, sendQq ? RelayOnline::CloudSaveKey() : std::string_view{});
-#else
 		mApp->mRelay->ChangeRoomAvatar(theIndex);
-#endif
 	}
 #endif
 	SetAvatarPickerOpen(false);

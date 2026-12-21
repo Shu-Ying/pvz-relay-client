@@ -1,16 +1,29 @@
 #pragma once
 
+#include "ActiveGameConfig.h"
 #include <array>
 #include <cstdint>
 
 namespace WaterwayTracks
 {
-inline constexpr int FirstCol = 3;
+inline constexpr int DefaultTrackCol = 4;
+inline constexpr int TrackCount = 1;
+inline constexpr int WireTrackCount = 2; // Preserve 2-entry wire/save layout without bumping protocol versions.
 inline constexpr int RowCount = 5;
 inline constexpr int CellUnits = 60;
 inline constexpr int CooldownTicks = 60;
 inline constexpr int DragThreshold = 14;
 inline constexpr uint64_t LockMs = 2000;
+
+inline int TrackCol()
+{
+	return ActiveGameConfig::Int("stage_mutators.waterway_tracks.trackCol", DefaultTrackCol, 0, 8);
+}
+
+inline bool LockLilyPadSlot4()
+{
+	return ActiveGameConfig::Flag("stage_mutators.waterway_tracks.lockLilyPadSlot4", true);
+}
 
 // LAND = 0, followed by POOL with END, LEFT, UP or DOWN.
 inline constexpr uint8_t Map[5][9] = {
@@ -49,7 +62,7 @@ struct Visual
 	int owner = 0;
 };
 
-using Visuals = std::array<Visual, 2>;
+using Visuals = std::array<Visual, WireTrackCount>;
 
 inline constexpr std::array<uint16_t, RowCount> PoolMask = [] {
 	std::array<uint16_t, RowCount> rows{};

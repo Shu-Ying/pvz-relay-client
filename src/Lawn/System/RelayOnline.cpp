@@ -25,6 +25,7 @@ extern "C"
 		std::uint8_t source;
 	};
 	std::uint32_t pvz_online_protocol_version();
+	std::uint8_t pvz_online_capabilities(const PvzRelayEndpoint*, bool);
 	PvzOnlineQuery* pvz_online_directory_open(const char* cachePath);
 	bool pvz_online_take_retired();
 	void pvz_online_set_cutover_logger(void (*logger)(const char*));
@@ -216,8 +217,11 @@ public:
 		const char* keyPtr = sendCreateCloud && !mCloud.cloudSaveKey.empty() ? mCloud.cloudSaveKey.c_str() : nullptr;
 		const std::uint8_t slot = sendCreateCloud ? mCloud.cloudSaveSlot : 0;
 		const char* codePtr = sendCreateCloud && !mCloud.resumeCode.empty() ? mCloud.resumeCode.c_str() : nullptr;
-		const int useQq = mCloud.useQqAvatar && !mCloud.avatarSaveKey.empty() ? 1 : 0;
-		const char* avatarKeyPtr = useQq ? mCloud.avatarSaveKey.c_str() : nullptr;
+		const auto caps = CapabilitiesFor(mServer);
+		if ((keyPtr || codePtr || slot) && !caps.cloud)
+			return false;
+		const int useQq = mServer.IsOfficial() && caps.avatar && mCloud.useQqAvatar && !mCloud.avatarSaveKey.empty();
+		const char* avatarKeyPtr = (useQq || caps.leaderboard) && !mCloud.avatarSaveKey.empty() ? mCloud.avatarSaveKey.c_str() : nullptr;
 		mPeer.reset(pvz_online_create_room_ex(&endpoint, mServer.password.c_str(), mServer.allowInsecure,
 			cachePath.empty() ? nullptr : cachePath.c_str(), uidPtr, keyPtr, slot, codePtr, mCloud.allowSpectate,
 			useQq, avatarKeyPtr));
@@ -308,10 +312,11 @@ public:
 	{
 		if (!mPeer || avatar < 0 || avatar > 4)
 			return false;
-		const std::string keyStr(avatarSaveKey);
-		const int useQq = useQqAvatar && !keyStr.empty() ? 1 : 0;
+		const auto caps = CapabilitiesFor(mServer);
+		const int useQq = mServer.IsOfficial() && caps.avatar && useQqAvatar && !avatarSaveKey.empty();
+		const std::string keyStr((useQq || caps.leaderboard) ? avatarSaveKey : std::string_view{});
 		return pvz_online_peer_send_avatar(mPeer.get(), static_cast<std::uint8_t>(avatar),
-			useQq, useQq ? keyStr.c_str() : nullptr);
+			useQq, keyStr.empty() ? nullptr : keyStr.c_str());
 	}
 
 	void Close() override
@@ -664,6 +669,18 @@ bool ParseOfficialInvite(std::string_view invite, Server& server, std::string& r
 	return true;
 }
 
+Capabilities CapabilitiesFor(const Server& server)
+{
+#ifdef PVZ_RELAY_ONLINE
+	const auto endpoint = EndpointInput(server);
+	const auto bits = pvz_online_capabilities(&endpoint, server.allowInsecure);
+	return {bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
+#else
+	(void)server;
+	return {};
+#endif
+}
+
 Probe::Probe(const Server& server) : mQuery(server, Query::Operation::HealthWithCloud) {}
 
 bool Probe::Poll(Health& out)
@@ -703,12 +720,16 @@ bool Probe::Poll(Health& out)
 			out.profileSyncEnabled = profileSyncEnabled != 0;
 			if (fields >> qqAvatarEnabled)
 			{
-				if ((qqAvatarEnabled != 0 && qqAvatarEnabled != 1) || (fields >> extra))
+				if ((qqAvatarEnabled != 0 && qqAvatarEnabled != 1) ||
+					((fields >> extra) && extra != "0" && extra != "1"))
 				{
 					out.error = "INVALID_RESPONSE";
 					return true;
 				}
 				out.qqAvatarEnabled = qqAvatarEnabled != 0;
+				out.speedrunLeaderboardEnabled = extra == "1";
+				if (fields >> extra)
+					out.error = "INVALID_RESPONSE";
 			}
 		}
 	}
@@ -846,6 +867,11 @@ struct CloudAuthQuery::State
 CloudAuthQuery::CloudAuthQuery(const Server& server, std::string_view key) : mState(std::make_unique<State>())
 {
 #ifdef PVZ_RELAY_ONLINE
+	if (!CapabilitiesFor(server).cloud)
+	{
+		mState->attempt.error = "CLOUD_SAVE_DISABLED";
+		return;
+	}
 	const auto endpoint = EndpointInput(server);
 	auto& attempt = mState->attempt;
 	attempt.endpoint = server.WebSocketBase();
@@ -960,6 +986,8 @@ ProfileSyncQuery::ProfileSyncQuery(const Server& server, std::string_view key,
 	: mState(std::make_unique<State>())
 {
 #ifdef PVZ_RELAY_ONLINE
+	if (!server.IsOfficial())
+		return;
 	EnsureCloudSettingsLoaded();
 	const auto endpoint = EndpointInput(server);
 	const std::string keyStr(key);

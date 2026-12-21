@@ -69,7 +69,7 @@ constexpr std::array<StageVariantInfo, 12> kStageVariants = {{
 		"RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water.",
 		VariantCategory::Weather, 1, 100},
 	{"waterway_tracks", "RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch",
-		"RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the two platforms between lanes. Plants on a moving platform pause their attacks and production.",
+		"RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the platform along the track in column 5; slot 4 locks Lily Pad. Plants on a moving platform pause their attacks and production.",
 		VariantCategory::Terrain, 1, 100},
 	{"full_pool", "RELAY_MUTATOR_FULL_POOL", "Full Pool",
 		"RELAY_MUTATOR_FULL_POOL_RULE", "All lanes are water. Slot 4 holds Lily Pad. Smash driftwood for a free plant.",
@@ -369,7 +369,7 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 	}
 	else if (id == "family-pea-barrage")
 	{
-		const int crit = RelayPerkNumber(id, "critRatePercent", 25, 0, 100);
+		const int crit = RelayPerkNumber(id, "critRatePercent", 35, 0, 100);
 		const auto rules = GetPeaBarrageRules();
 		const int targets = rules.pierceCount + 1;
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRIT_TARGETS", "Crit Chance: +{}%  |  Max Targets: {}"), std::make_format_args(crit, targets)));
@@ -1187,7 +1187,7 @@ void AlmanacHexPage::RebuildDetailLayout()
 		}
 		else if (vid == "waterway_tracks")
 		{
-			params.items.push_back({mApp->GetString("ALMANAC_HEX_VAR_TRACKS_P1", "Platforms: 2 movable tracks across lanes"), false, true});
+			params.items.push_back({mApp->GetString("ALMANAC_HEX_VAR_TRACKS_P1", "Platform: 1 movable track in column 5  |  Slot 4: Locked Lily Pad"), false, true});
 			params.items.push_back({mApp->GetString("ALMANAC_HEX_VAR_TRACKS_P2", "In Transit: Attacks and sun production pause"), false, true});
 		}
 	}

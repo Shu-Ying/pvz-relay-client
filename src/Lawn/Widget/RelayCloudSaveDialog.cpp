@@ -287,6 +287,7 @@ void RelayCloudKeyDialog::Update()
 				if (RelayOnline::SetCloudSaveKey(mPendingKey))
 				{
 					RelayOnline::SetCachedCloudAuth(result);
+					mApp->OnUseQqAvatarSettingChanged();
 					mPendingKey.clear();
 					mKeyField->SetText("", true);
 					if (mOnChanged)

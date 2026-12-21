@@ -130,18 +130,14 @@ void Projectile::ConfigurePeaBarrage()
 		!mApp->GetRelayPerks().FamilyCritical(mSourcePlant))
 		return;
 
-	mGroundPea = true;
-	if (mProjectileType == PROJECTILE_FIREBALL)
-		AttachmentDie(mAttachmentID);
-	if (!IsIceLance())
-		RefreshPeaBarrage();
-	if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+	if (IsIceLance())
 	{
-		mGroundPea = IsBarragePea();
-		if (!mGroundPea) return;
-		mRotation = mRotationSpeed = 0.0f;
+		mGroundPea = true;
+		FollowPeaGround();
+		return;
 	}
-	FollowPeaGround();
+
+	RefreshPeaBarrage();
 }
 
 void Projectile::RefreshPeaBarrage()
@@ -152,7 +148,15 @@ void Projectile::RefreshPeaBarrage()
 	if (mDamageCrit.fixedRoll == PlantDamageCritSnapshot::UnsetRoll)
 		mDamageCrit.fixedRoll = static_cast<uint32_t>(Sexy::Rand());
 	if (!IsBarragePea() && mDamageCrit.RollHit())
+	{
 		mBarrageHitsLeft = GetPeaBarrageRules().pierceCount + 1;
+		mGroundPea = true;
+		if (mProjectileType == PROJECTILE_FIREBALL)
+			AttachmentDie(mAttachmentID);
+		else if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+			mRotation = mRotationSpeed = 0.0f;
+		FollowPeaGround();
+	}
 }
 
 void Projectile::FollowPeaGround()
@@ -2333,7 +2337,7 @@ void Projectile::ApplyFriendlyIceBoost()
 		mDamageCrit = PlantDamageCritSnapshot::Resolve(mDamageCrit.chance + aBonus, mDamageCrit.multiplier, mDamageCrit.fixedRoll);
 		if (mGroundPea)
 			RefreshPeaBarrage();
-		else if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+		else
 			ConfigurePeaBarrage();
 	}
 }
@@ -2347,7 +2351,7 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 	mApp->PlayFoley(FOLEY_SNOW_PEA_SPARKLES);
 
 	const unsigned int aBlastFlags = GetDamageFlags(thePrimary) | (1U << DAMAGE_BYPASSES_SHIELD) |
-		(1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_NO_CHILL);
+		(1U << DAMAGE_AREA_OR_PIERCING);
 	std::vector<ZombieID> aTargets;
 	for (Zombie* aTarget : mBoard->mZombies)
 	{

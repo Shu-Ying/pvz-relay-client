@@ -56,6 +56,7 @@ RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
 		return mApp->GetRelayPerks().SlotMachineBonus(RelayCoop::SlotDisplayOrder(mIndex));
 	}
 	if (mIndex < 0 || mIndex >= 3 || !mApp->UsesRelayCombatRules() ||
+		(mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) && mBoard->IsStageLockedSeed(mPacketType)) ||
 		(mIndex == mBoard->mSeedBank->mNumPackets - 1 &&
 		(mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight())))
 		return {};
@@ -236,6 +237,9 @@ void SeedPacket::Activate()
 
 int SeedPacket::MagazineCapacity() const
 {
+	if (mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
+		(mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad()))
+		return 1;
 	if (mBoard->IsCoopHost())
 	{
 		if (RelayCoop::SlotOwner(mIndex) != RelayCoop::Role::P2)
@@ -243,8 +247,6 @@ int SeedPacket::MagazineCapacity() const
 		const int partnerSlots = mBoard->mSeedBank->mNumPackets / 2;
 		return mApp->GetRelayPerks().MagazineCapacity(RelayCoop::SlotDisplayOrder(mIndex), partnerSlots);
 	}
-	if (mIndex == 3 && (mBoard->HasFullPool() || mBoard->HasFrozenPool()))
-		return 1;
 	return mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().MagazineCapacity(mIndex, mBoard->mSeedBank->mNumPackets) : 1;
 }
 
@@ -991,8 +993,14 @@ void SeedPacket::Draw(Graphics* g)
 			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
 		if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
+		const bool aLocked = !mBoard->IsCoopHost() &&
+			mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
+			mBoard->IsStageLockedSeed(mPacketType);
 		if ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0)
-			DrawSeedStarBadge(g, mOffsetX, 0, mBoard->ActivePlantStarLevel(mPacketType));
+			DrawSeedStarBadge(g, mOffsetX, 0, mBoard->ActivePlantStarLevel(mPacketType), aLocked);
+		if (aLocked && mSlotMachineFlipTicks == 0 && IMAGE_LOCK)
+			PvzpDrawImageScaledF(g, IMAGE_LOCK, mOffsetX + 3, 3,
+				12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
 	}
 }
 

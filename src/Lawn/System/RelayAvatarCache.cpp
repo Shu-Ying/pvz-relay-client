@@ -57,6 +57,7 @@ void RelayAvatarCache::SetServer(std::string_view endpoint, bool allowInsecure)
 
 void RelayAvatarCache::ClearServer()
 {
+	mEnabled = false;
 	mEndpoint.clear();
 	mAllowInsecure = false;
 #ifdef PVZ_RELAY_ONLINE
@@ -219,7 +220,7 @@ Sexy::Image* RelayAvatarCache::LoadFromDiskToGpu(
 
 Sexy::Image* RelayAvatarCache::GetOrRequest(LawnApp& app, std::string_view token, std::uint32_t rev)
 {
-	if (!app.mClientSettings.mUseQqAvatar)
+	if (!mEnabled || !app.mClientSettings.mUseQqAvatar)
 		return nullptr;
 	if (token.empty() || rev == 0 || !ValidToken(token))
 		return nullptr;
@@ -275,7 +276,7 @@ void RelayAvatarCache::Poll(LawnApp& app)
 #ifdef PVZ_RELAY_ONLINE
 	if (mInFlight.empty())
 		return;
-	if (!app.mClientSettings.mUseQqAvatar)
+	if (!mEnabled || !app.mClientSettings.mUseQqAvatar)
 	{
 		for (const auto& item : mInFlight)
 		{

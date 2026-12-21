@@ -71,7 +71,16 @@ struct Health
 	std::string error;
 	int latencyMs = 0, protocolVersion = 0;
 	bool requiresPassword = false, spectateEnabled = false, cloudSaveEnabled = false, profileSyncEnabled = false, qqAvatarEnabled = false;
+	bool speedrunLeaderboardEnabled = false;
 };
+
+// Last successful v36 op-4 probe for this exact endpoint. Only the public
+// image capability can be true for a manually configured server.
+struct Capabilities
+{
+	bool cloud = false, profile = false, avatar = false, leaderboard = false;
+};
+Capabilities CapabilitiesFor(const Server& server);
 
 struct Announcement
 {

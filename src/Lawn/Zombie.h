@@ -406,6 +406,8 @@ public:
 	void                            UpdateZombiePolevaulter();
 	void                            UpdateZombieDolphinRider();
 	void                            PickBungeeZombieTarget(int theColumn);
+	bool                            IsPayloadBungee() const;
+	int                             CountBungeesTargetingSunFlowers();
 	bool                            HasPendingBungeePayload() const;
 	Zombie*                         GetBungeePayload() const;
 	float                           BungeePayloadDrawOffsetY(const Zombie& thePayload) const;
@@ -454,6 +456,8 @@ public:
 	ZombieID                        SummonBackupDancer(int theRow, int thePosX);
 	void                            SummonBackupDancers();
 	int                             GetDancerFrame();
+	void                            BungeeStealTarget();
+	void                            BungeeLiftTarget();
 	void                            CreateBungeePayload();
 	void                            ReleaseBungeePayload(bool theIntercepted);
 	bool                            CheckBungeeUmbrella();
@@ -682,6 +686,7 @@ public:
 	void                            BossDestroyFireball();
 	void                            BossDestroyIceballInRow(int theRow = -1);
 	void                            DiggerLoseAxe();
+	void                            BungeeDropZombie(Zombie* theDroppedZombie, int theGridX, int theGridY);
 	void                            ShowYuckyFace(bool theShow);
 	void                            AnimateChewSound();
 	void                            AnimateChewEffect();
@@ -718,6 +723,7 @@ public:
 	void                 EnableFuture(bool theEnableFuture);
 	void                 EnableDance();
 	void                            LayZamboniIce(int theIceX);
+	void                            BungeeDropPlant();
 	void                            RemoveButter();
 	void                            BalloonPropellerHatSpin(bool theSpinning);
 	void                            DoDaisies();

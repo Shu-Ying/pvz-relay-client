@@ -3093,8 +3093,7 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
         if (slot.magazine)
             DrawMagazineDetails(&bank, slotX, slotY, slot.effectTick, slot.magazine - 1, slot.magazineProgress, slot.magazineBurst);
         DrawSeedCooldown(&bank, slotX, slotY, slot.cooldownTenths);
-        if (i == lockedSlot && board.HasGiantTossArenaMutator() && IMAGE_LOCK &&
-            (slot.packetType == SEED_BLOVER || slot.packetType == SEED_UMBRELLA))
+        if (i == lockedSlot && board.IsStageLockedSeed(slot.packetType) && IMAGE_LOCK)
             PvzpDrawImageScaledF(&bank, IMAGE_LOCK, slotX + 24, slotY + 3, 0.55f, 0.55f);
     }
 

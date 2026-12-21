@@ -138,6 +138,12 @@ struct PlantsOnLawn
 	Plant*							mNormalPlant;
 };
 
+struct BungeeDropGrid
+{
+	PvzpWeightedGridArray			mGridArray[MAX_GRID_SIZE_X * MAX_GRID_SIZE_Y];
+	int								mGridArrayCount;
+};
+
 struct DoomRadiationField
 {
 	int32_t mCenterRow;
@@ -246,6 +252,8 @@ public:
 	std::unique_ptr<ToolTipWidget>		mToolTip;
 	std::unique_ptr<CutScene>			mCutScene;
 	// Keep new state before the raw legacy save region starting at mPaused.
+	std::unordered_map<int, uint32_t> mStagePlantedCounts;
+	uint64_t                        mStagePlantSequence = 0;
 	std::vector<RenderItem>         mRenderItems;
 	BattleLightingFrame             mBattleLighting;
 	std::optional<uint32_t>         mLastProjectileLimitLog;
@@ -366,7 +374,7 @@ public:
 		bool rowHasPool[5]{};
 	};
 	WaterwayMap						mWaterways;
-	std::array<WaterwayTracks::Track, 2> mWaterwayTracks{};
+	std::array<WaterwayTracks::Track, WaterwayTracks::WireTrackCount> mWaterwayTracks{};
 	int								mWaterwayDragTrack = -1;
 	int								mWaterwayDragStartY = 0;
 	int								mWaterwayPreviewRow = -1;
@@ -834,6 +842,8 @@ public:
 	bool					StageHasPool();
 	bool					HasWaterTerrain();
 	bool					HasWaterwayTracks() const;
+	bool					HasWaterwayLockedLilyPad() const;
+	int						WaterwayTrackIndexAt(int theCol) const;
 	bool					IsWaterwayPlantMoving(const Plant* thePlant) const;
 	RelayCoop::Result		LockWaterwayTrack(int theTrack, int theSeat);
 	RelayCoop::Result		QueueWaterwayMove(WaterwayTracks::CartMoveCmd theCmd);
@@ -1054,6 +1064,8 @@ public:
 	void							TutorialArrowShow(int theX, int theY);
 	void							TutorialArrowRemove();
 	int								CountCoinsBeingCollected();
+	void							BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, const ZombieSpawn& theSpawn);
+	void							SetupBungeeDrop(BungeeDropGrid* theBungeeDropGrid);
 	void					PutZombieInWave(ZombieType theZombieType, int theWaveNumber, ZombiePicker* theZombiePicker);
 	void					PutInMissingZombies(int theWaveNumber, ZombiePicker* theZombiePicker);
 	Rect							GetShovelButtonRect() const;

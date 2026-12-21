@@ -1721,6 +1721,8 @@ static int ColumnOpeningSunBonus(const Board& board)
 
 void Board::InitLevel()
 {
+	mStagePlantedCounts.clear();
+	mStagePlantSequence = 0;
 	mSuperGloveCooldown = 0;
 	if (!mApp->UsesRelayCombatRules())
 	{
@@ -2430,9 +2432,12 @@ void Board::SelectChosenPlant()
 
 	std::array<int, SEEDBANK_MAX> aSlots{};
 	int aCount = 0;
+	const int aLockedSlot = StageLockedSlot(mSeedBank->mNumPackets);
 	for (int i = 0; i < mSeedBank->mNumPackets; ++i)
 	{
 		const auto& aPacket = mSeedBank->mSeedPackets[i];
+		if (i == aLockedSlot && IsStageLockedSeed(aPacket.mPacketType))
+			continue;
 		const auto aPlant = aPacket.mPacketType == SEED_IMITATER ? aPacket.mImitaterType : aPacket.mPacketType;
 		if (aPlant >= 0 && aPlant < NUM_SEED_TYPES)
 			aSlots[aCount++] = i;
@@ -2658,7 +2663,7 @@ Plant* Board::CoffeeTargetAt(int theCol, int theRow)
 		return aTile.mNormalPlant;
 	if (aTile.mPumpkinPlant && aTile.mPumpkinPlant->CanReceiveCaffeine())
 		return aTile.mPumpkinPlant;
-	if (HasWaterwayTracks() && theCol >= WaterwayTracks::FirstCol && theCol < WaterwayTracks::FirstCol + 2)
+	if (WaterwayTrackIndexAt(theCol) >= 0)
 		for (Plant* plant : mPlants)
 			if (!plant->mDead && plant->mPlantCol == theCol && plant->mRow == theRow &&
 				(plant->mSeedType == SEED_DOOMSHROOM || plant->mSeedType == SEED_ICESHROOM) && plant->CanReceiveCaffeine())
@@ -4054,7 +4059,7 @@ void Board::GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOn
 		{
 			aSeedType = aPlant->mImitaterType;
 		}
-		if (HasWaterwayTracks() && theGridX >= WaterwayTracks::FirstCol && theGridX < WaterwayTracks::FirstCol + 2 &&
+		if (WaterwayTrackIndexAt(theGridX) >= 0 &&
 			IsTrackInstantPlant(aSeedType))
 			continue;
 
@@ -4657,8 +4662,8 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 		return PLANTING_NOT_HERE;
 	if (GetGridItemAt(GRIDITEM_VASE_DROP, theGridX, theGridY))
 		return PLANTING_NOT_HERE;
-	const int aTrack = theGridX - WaterwayTracks::FirstCol;
-	const bool onTrack = HasWaterwayTracks() && aTrack >= 0 && aTrack < 2;
+	const int aTrack = WaterwayTrackIndexAt(theGridX);
+	const bool onTrack = aTrack >= 0;
 	if (onTrack)
 	{
 		const auto& track = mWaterwayTracks[aTrack];
@@ -4668,7 +4673,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 			theSeedType == SEED_POTATOMINE || theSeedType == SEED_GRAVEBUSTER)
 			return PLANTING_NOT_HERE;
 	}
-	if (HasWaterwayTracks() && theSeedType == SEED_COBCANNON && theGridX + 1 == WaterwayTracks::FirstCol)
+	if (theSeedType == SEED_COBCANNON && !IsCobCannonCompressed() && WaterwayTrackIndexAt(theGridX + 1) >= 0)
 		return PLANTING_NOT_HERE;
 	PlantingReason aReason = mChallenge->CanPlantAt(theGridX, theGridY, theSeedType);
 	if (aReason != PlantingReason::PLANTING_OK || Challenge::IsZombieSeedType(theSeedType))
@@ -4891,10 +4896,23 @@ bool Board::HasWaterwayTracks() const
 			mApp->mRelay->GetRoom().stage.activeMutatorId == "waterway_tracks");
 }
 
+bool Board::HasWaterwayLockedLilyPad() const
+{
+	return HasWaterwayTracks() && WaterwayTracks::LockLilyPadSlot4();
+}
+
+int Board::WaterwayTrackIndexAt(int theCol) const
+{
+	if (!HasWaterwayTracks())
+		return -1;
+	const int index = theCol - WaterwayTracks::TrackCol();
+	return index >= 0 && index < WaterwayTracks::TrackCount ? index : -1;
+}
+
 bool Board::IsWaterwayPlantMoving(const Plant* thePlant) const
 {
-	const int index = thePlant->mPlantCol - WaterwayTracks::FirstCol;
-	if (!HasWaterwayTracks() || index < 0 || index >= 2)
+	const int index = WaterwayTrackIndexAt(thePlant->mPlantCol);
+	if (index < 0)
 		return false;
 	const auto& track = mWaterwayTracks[index];
 	const auto seed = thePlant->mSeedType == SEED_IMITATER ? thePlant->mImitaterType : thePlant->mSeedType;
@@ -4904,7 +4922,7 @@ bool Board::IsWaterwayPlantMoving(const Plant* thePlant) const
 RelayCoop::Result Board::LockWaterwayTrack(int theTrack, int theSeat)
 {
 	using namespace RelayCoop;
-	if (!HasWaterwayTracks() || theTrack < 0 || theTrack >= 2)
+	if (!HasWaterwayTracks() || theTrack < 0 || theTrack >= WaterwayTracks::TrackCount)
 		return Result::InvalidTarget;
 	if (!CanInteractWithBoardButtons(false) || mApp->mGameScene != SCENE_PLAYING || mLevelComplete ||
 		HasLevelAwardDropped() || IsRelayStageClear())
@@ -4966,10 +4984,10 @@ void Board::UpdateWaterwayTracks()
 {
 	if (!HasWaterwayTracks() || mPaused || mApp->mGameScene != SCENE_PLAYING)
 		return;
-	for (int index = 0; index < 2; ++index)
+	for (int index = 0; index < WaterwayTracks::TrackCount; ++index)
 	{
 		auto& track = mWaterwayTracks[index];
-		const int col = WaterwayTracks::FirstCol + index;
+		const int col = WaterwayTracks::TrackCol() + index;
 		if (track.lockOwnerSeat != 0 && SDL_GetTicks() >= track.lockExpireTimer)
 		{
 			track.lockOwnerSeat = 0;
@@ -5074,29 +5092,32 @@ void Board::UpdateWaterwayTracks()
 void Board::DrawWaterwayTracks(Graphics* g)
 {
 	WaterwayTracks::Visuals visuals;
-	for (int index = 0; index < 2; ++index)
+	for (int index = 0; index < WaterwayTracks::TrackCount; ++index)
 	{
 		const auto& track = mWaterwayTracks[index];
 		visuals[index] = {track.position, track.moveOwnerSeat ? track.moveOwnerSeat : track.lockOwnerSeat};
 	}
 	DrawWaterwayTrackLayout(g, visuals);
-	if (mWaterwayDragTrack >= 0 && mWaterwayPreviewRow >= 0)
+	if (mWaterwayDragTrack >= 0 && mWaterwayDragTrack < WaterwayTracks::TrackCount && mWaterwayPreviewRow >= 0)
 		DrawWaterwayTrackPreview(g, mWaterwayDragTrack, mWaterwayPreviewRow, 1);
 }
 
 void Board::DrawWaterwayTrackPreview(Graphics* g, int theTrack, int theRow, int theSeat)
 {
+	if (theTrack < 0 || theTrack >= WaterwayTracks::TrackCount)
+		return;
 	g->SetColor(theSeat == 1 ? Color(79, 183, 255, 115) : Color(250, 149, 60, 115));
-	g->FillRect(LAWN_XMIN + (WaterwayTracks::FirstCol + theTrack) * LAWN_TILE_WIDTH + 6,
+	g->FillRect(LAWN_XMIN + (WaterwayTracks::TrackCol() + theTrack) * LAWN_TILE_WIDTH + 6,
 		LAWN_YMIN + theRow * LawnEnvironment::GridRowHeight(false, false) + 25, 68, 65);
 }
 
 void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& theTracks)
 {
-	for (int index = 0; index < 2; ++index)
+	const int baseCol = WaterwayTracks::TrackCol();
+	for (int index = 0; index < WaterwayTracks::TrackCount; ++index)
 	{
 		const auto& track = theTracks[index];
-		const int col = WaterwayTracks::FirstCol + index;
+		const int col = baseCol + index;
 		const int x = LAWN_XMIN + col * LAWN_TILE_WIDTH;
 		const int top = LAWN_YMIN;
 		const int height = LawnEnvironment::GridRowHeight(false, false);
@@ -5131,10 +5152,14 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;
-	if (HasWaterwayTracks() && ((anOldCol >= 3 && anOldCol <= 4) || (theCol >= 3 && theCol <= 4)))
-		return false;
 	const int anOldRow = theAnchor->mRow;
 	const int aWidth = theAnchor->mSeedType == SEED_COBCANNON && !IsCobCannonCompressed() ? 2 : 1;
+	if (HasWaterwayTracks())
+	{
+		for (int i = 0; i < aWidth; ++i)
+			if (WaterwayTrackIndexAt(anOldCol + i) >= 0 || WaterwayTrackIndexAt(theCol + i) >= 0)
+				return false;
+	}
 	if (theCol < 0 || theCol + aWidth > MAX_GRID_SIZE_X || theRow < 0 || theRow >= MAX_GRID_SIZE_Y)
 		return false;
 
@@ -6046,7 +6071,7 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 	if ((action == InputAction::MoveCart || action == InputAction::CommitCartDrag) && thePayload.size() == 3)
 	{
 		const int index = static_cast<uint8_t>(thePayload[1]);
-		if (index >= 2)
+		if (index >= WaterwayTracks::TrackCount)
 			return Result::InvalidTarget;
 		const auto& track = mWaterwayTracks[index];
 		if (action == InputAction::CommitCartDrag && (track.lockOwnerSeat != 2 || SDL_GetTicks() >= track.lockExpireTimer))
@@ -6617,6 +6642,15 @@ bool Board::CommitPlanting(CursorObject& theCursor, int theOperator, int aGridX,
 				aPlant->mImitaterPaidSun = aPaidSun;
 		}
 
+		if (mApp->IsRelayRoomMatch() && mApp->mRelay && !mApp->mRelay->GetRoom().serverAddress.empty())
+		{
+			const auto seed = theCursor.mType == SEED_IMITATER ? theCursor.mImitaterType : theCursor.mType;
+			if (seed >= 0 && seed != SEED_IMITATER)
+			{
+				++mStagePlantedCounts[seed];
+				++mStagePlantSequence;
+			}
+		}
 		aPacket.WasPlanted();
 	}
 	else
@@ -7842,8 +7876,8 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		(aHitResult.mObjectType == OBJECT_TYPE_NONE || aHitResult.mObjectType == OBJECT_TYPE_PLANT))
 	{
 		const Point tile = SuperGloveTarget(x, y);
-		const int index = tile.mX - WaterwayTracks::FirstCol;
-		if (index >= 0 && index < 2 && tile.mY >= 0)
+		const int index = WaterwayTrackIndexAt(tile.mX);
+		if (index >= 0 && tile.mY >= 0)
 		{
 			if (mWaterwayTracks[index].row != tile.mY)
 				QueueWaterwayMove({index, tile.mY, 1});
@@ -8013,7 +8047,7 @@ void Board::MouseUp(int x, int y, int theClickCount)
 	{
 		const int index = mWaterwayDragTrack;
 		mWaterwayDragTrack = mWaterwayPreviewRow = -1;
-		if (theClickCount > 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold &&
+		if (index < WaterwayTracks::TrackCount && theClickCount > 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold &&
 			mWaterwayTracks[index].lockOwnerSeat == 1 && SDL_GetTicks() < mWaterwayTracks[index].lockExpireTimer)
 			QueueWaterwayMove({index,
 				std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4), 1});
@@ -8250,14 +8284,87 @@ void Board::SpawnZombiesFromPool()
 	}
 }
 
+void Board::SetupBungeeDrop(BungeeDropGrid* theBungeeDropGrid)
+{
+	theBungeeDropGrid->mGridArrayCount = 0;
+	for (int aGridX = 4; aGridX < MAX_GRID_SIZE_X; aGridX++)
+	{
+		for (int aGridY = 0; aGridY <= 4; aGridY++)
+		{
+			int aCount = theBungeeDropGrid->mGridArrayCount;
+			theBungeeDropGrid->mGridArray[aCount].mX = aGridX;
+			theBungeeDropGrid->mGridArray[aCount].mY = aGridY;
+			theBungeeDropGrid->mGridArray[aCount].mWeight = 10000;
+			theBungeeDropGrid->mGridArrayCount++;
+			PVZP_ASSERT(static_cast<size_t>(theBungeeDropGrid->mGridArrayCount) <= LENGTH(theBungeeDropGrid->mGridArray));
+		}
+	}
+}
+
+void Board::BungeeDropZombie(BungeeDropGrid* theBungeeDropGrid, const ZombieSpawn& theSpawn)
+{
+	PvzpWeightedGridArray* aGrid = PvzpPickFromWeightedGridArray(theBungeeDropGrid->mGridArray, theBungeeDropGrid->mGridArrayCount);
+	aGrid->mWeight = 1;
+
+	Zombie* aBungeeZombie = AddZombie(ZombieType::ZOMBIE_BUNGEE, mCurrentWave);
+	if (!aBungeeZombie || aBungeeZombie->mDead)
+		return;
+	Zombie* aZombie = AddZombie(theSpawn.kind, mCurrentWave);
+	if (!aZombie)
+	{
+		aBungeeZombie->DieNoLoot();
+		return;
+	}
+	if (theSpawn.HasArmor())
+		aZombie->EquipLayeredArmor(theSpawn.helm, theSpawn.extraHelm, theSpawn.shield);
+
+	aBungeeZombie->BungeeDropZombie(aZombie, aGrid->mX, aGrid->mY);
+}
+
 void Board::SpawnZombiesFromSky()
 {
 	if (mIceTrapCounter > 0)
 		return;
 
-	const int aCount = mLevel == 41 || mLevel == 42 ? 2 : 3;
-	for (int i = 0; i < aCount; ++i)
-		AddZombie(ZOMBIE_BUNGEE, mCurrentWave);
+	if (mApp->UsesRelayCombatRules())
+	{
+		const int aCount = mLevel == 41 || mLevel == 42 ? 2 : 3;
+		for (int i = 0; i < aCount; ++i)
+			AddZombie(ZOMBIE_BUNGEE, mCurrentWave);
+		return;
+	}
+
+	int aCount, aZombiePoints;
+	if (mLevel == 41 || mLevel == 42)
+	{
+		aCount = 2;
+		aZombiePoints = 3;
+	}
+	else if (mLevel == 43 || mLevel == 44 || mLevel == 45)
+	{
+		aCount = 3;
+		aZombiePoints = 5;
+	}
+	else
+	{
+		aCount = 3;
+		aZombiePoints = 7;
+	}
+
+	BungeeDropGrid aBungeeDropGrid;
+	SetupBungeeDrop(&aBungeeDropGrid);
+	aCount = std::min(aCount, aBungeeDropGrid.mGridArrayCount);
+
+	if (aBungeeDropGrid.mGridArrayCount == 0 || aCount <= 0)
+		return;
+
+	for (int i = 0; i < aCount; i++)
+	{
+		const auto aSpawn = PickGraveRisingZombieType();
+		BungeeDropZombie(&aBungeeDropGrid, aSpawn);
+		aZombiePoints -= GetZombieDefinition(aSpawn.kind).mZombieValue;
+		aZombiePoints = std::max(aZombiePoints, 1);
+	}
 }
 
 void Board::SpawnZombiesFromGraves()
@@ -8334,13 +8441,36 @@ void Board::SpawnZombieWave()
 	mChallenge->SpawnZombieWave();
 	if (mApp->IsBungeeBlitzLevel())
 	{
-		for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
+		if (mApp->UsesRelayCombatRules())
 		{
-			ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
-			if (aZombieType == ZombieType::ZOMBIE_INVALID)
-				break;
+			for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
+			{
+				ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
+				if (aZombieType == ZombieType::ZOMBIE_INVALID)
+					break;
 
-			AddZombie(aZombieType == ZOMBIE_ZAMBONI ? ZOMBIE_ZAMBONI : ZOMBIE_BUNGEE, mCurrentWave);
+				AddZombie(aZombieType == ZOMBIE_ZAMBONI ? ZOMBIE_ZAMBONI : ZOMBIE_BUNGEE, mCurrentWave);
+			}
+		}
+		else
+		{
+			BungeeDropGrid aBungeeDropGrid;
+			SetupBungeeDrop(&aBungeeDropGrid);
+			for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
+			{
+				ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
+				if (aZombieType == ZombieType::ZOMBIE_INVALID)
+					break;
+
+				if (aZombieType == ZombieType::ZOMBIE_BUNGEE || aZombieType == ZombieType::ZOMBIE_ZAMBONI)
+				{
+					AddZombie(aZombieType, mCurrentWave);
+				}
+				else
+				{
+					BungeeDropZombie(&aBungeeDropGrid, {aZombieType});
+				}
+			}
 		}
 	}
 	else
@@ -16737,7 +16867,11 @@ int Board::StageLockedSlot(int theSlots) const
 
 int Board::StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) const
 {
-	if (!mApp->UsesRelayCombatRules() || HasConveyorBeltSeedBank())
+	if (HasConveyorBeltSeedBank())
+		return -1;
+	if (HasWaterwayLockedLilyPad())
+		return theSlots > 3 ? 3 : -1;
+	if (!mApp->UsesRelayCombatRules())
 		return -1;
 	const int aBaseSlots = theBonusSlotIndex >= 0 && theBonusSlotIndex == theSlots - 1 ? theBonusSlotIndex : theSlots;
 	if (theCoop)
@@ -16766,7 +16900,11 @@ bool Board::HasLightningNight() const
 
 bool Board::IsStageLockedSeed(SeedType theSeed) const
 {
-	if (!mApp->UsesRelayCombatRules() || HasConveyorBeltSeedBank())
+	if (HasConveyorBeltSeedBank())
+		return false;
+	if (HasWaterwayLockedLilyPad() && theSeed == SEED_LILYPAD)
+		return true;
+	if (!mApp->UsesRelayCombatRules())
 		return false;
 	return (HasFrozenPool() && theSeed == SEED_FLOWERPOT) ||
 		(HasFullPool() && theSeed == SEED_LILYPAD) ||
@@ -19270,7 +19408,10 @@ bool Board::BungeeIsTargetingCell(int theGridX, int theGridY)
 	{
 		if (aZombie->mDead)
 			continue;
-		if (aZombie->HasPendingBungeePayload() && aZombie->mRow == theGridY && aZombie->mTargetCol == theGridX)
+		const bool aTargeting = aZombie->IsPayloadBungee()
+			? aZombie->HasPendingBungeePayload()
+			: (!aZombie->IsDeadOrDying() && aZombie->mZombieType == ZombieType::ZOMBIE_BUNGEE);
+		if (aTargeting && aZombie->mRow == theGridY && aZombie->mTargetCol == theGridX)
 		{
 			return true;
 		}

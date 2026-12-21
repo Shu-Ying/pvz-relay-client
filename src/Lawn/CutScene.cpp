@@ -1553,7 +1553,7 @@ constexpr MutatorCardText MutatorText[] = {
 	{"RELAY_MUTATOR_FULL_POOL", "Full Pool", "RELAY_MUTATOR_FULL_POOL_RULE", "All lanes are water. Slot 4 holds Lily Pad. Smash driftwood for a free plant."},
 	{"RELAY_MUTATOR_SNOW_SKATING", "Snow Skating", "RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water."},
 	{"RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM", "Column Like You See 'Em", "RELAY_MUTATOR_COLUMN_LIKE_YOU_SEE_EM_RULE", "Plant entire columns at once. Choose your seeds and face massive waves on the roof."},
-	{"RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch", "RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the two platforms between lanes. Plants on a moving platform pause their attacks and production."},
+	{"RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch", "RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the platform along the track in column 5; slot 4 locks Lily Pad. Plants on a moving platform pause their attacks and production."},
 };
 static_assert(std::size(MutatorText) == MutatorCardCount);
 

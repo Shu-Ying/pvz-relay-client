@@ -31,6 +31,7 @@ public:
 
 	void SetServer(std::string_view endpoint, bool allowInsecure);
 	void ClearServer();
+	void SetEnabled(bool enabled) { mEnabled = enabled; }
 
 	// Non-blocking: returns ready image or nullptr (and kicks off async fetch if needed).
 	Sexy::Image* GetOrRequest(LawnApp& app, std::string_view token, std::uint32_t rev);
@@ -74,6 +75,7 @@ private:
 
 	std::string mEndpoint;
 	bool mAllowInsecure = false;
+	bool mEnabled = false;
 	std::list<GpuEntry> mGpuLru;
 	std::vector<InFlight> mInFlight;
 	std::unordered_map<std::string, std::uint64_t> mNegativeUntil;

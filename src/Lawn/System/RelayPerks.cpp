@@ -136,8 +136,8 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"family-pea-shock", "RELAY_PERK_FAMILY_PEA_SHOCK_NAME", "Pea Family: Shock",
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
-	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Ground-Skimming Impact",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea crit +{0}%. Critical shots hit up to {2} targets. Waves hit other zombies within {3}px for {1}% / {4}% / {5}% of crit damage on the first / second / later hits per shot.",
+	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Pea Family: Ground-Skimming Impact",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea crit +{0}%. Critical shots skim the ground and hit up to {2} targets. Waves hit other zombies within {3}px for {1}% / {4}% / {5}% of crit damage on the first / second / later hits per shot.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -346,7 +346,8 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	if (thePerk.effect == RelayPerkEffect::FamilyCritical)
 	{
 		const int aPercent = RelayPerkNumber(thePerk.id, "damagePercent", thePerk.percentPerLevel, 0, 100);
-		const int aCritRate = RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100);
+		const int aCritRate = RelayPerkNumber(thePerk.id, "critRatePercent",
+			thePerk.family == PlantFamily::Pea ? 35 : 25, 0, 100);
 		if (thePerk.family == PlantFamily::Pea)
 		{
 			const auto rules = GetPeaBarrageRules();
@@ -592,7 +593,8 @@ PeaBarrageRules GetPeaBarrageRules()
 int RelayPerkState::FamilyCriticalRatePercent(SeedType thePlant) const
 {
 	const auto* aPerk = FamilyCritical(thePlant);
-	return aPerk ? RelayPerkNumber(aPerk->id, "critRatePercent", 25, 0, 100) : 0;
+	return aPerk ? RelayPerkNumber(aPerk->id, "critRatePercent",
+		aPerk->family == PlantFamily::Pea ? 35 : 25, 0, 100) : 0;
 }
 
 DamageTag FamilyElementHit::Tag() const

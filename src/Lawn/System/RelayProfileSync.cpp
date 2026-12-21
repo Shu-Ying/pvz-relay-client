@@ -136,7 +136,7 @@ bool RelayProfileSync::RequestSync(LawnApp& theApp, Trigger theTrigger, const Re
 		if (server.address.empty() && !RelayOnline::OfficialServers().empty())
 			server = RelayOnline::OfficialServers().front();
 	}
-	if (server.address.empty())
+	if (server.address.empty() || !server.IsOfficial())
 		return false;
 
 	auto& starSave = profile->GetPlantStarSave();

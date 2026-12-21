@@ -288,7 +288,7 @@ public:
 	void SendRoomCommand(std::string_view theCommand);
 	int CastEnemyHexVote(int card);
 	bool QueueLanAugmentTestFlags(int theFlags);
-	void ChangeRoomAvatar(int theAvatar, bool theUseQqAvatar = false, std::string_view theAvatarSaveKey = {});
+	void ChangeRoomAvatar(int theAvatar);
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch();
 	void NotifyBoardRebuilt();

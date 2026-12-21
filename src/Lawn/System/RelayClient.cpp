@@ -778,6 +778,8 @@ struct RelayClient::State
 	std::vector<Delivery> deliveries;
 	std::vector<Teammate> teammates;
 	std::optional<uint64_t> clearSent, replayAfter;
+	std::optional<uint64_t> sentPlantSequence;
+	uint64_t nextPlantReport = 0;
 	std::string token, incoming;
 	std::unique_ptr<RelayTransport> transport;
 	std::function<std::unique_ptr<RelayTransport>()> makeTransport;
@@ -800,6 +802,9 @@ struct RelayClient::State
 	bool suspended = false;
 	int pendingPort = 0;
 	std::optional<int> roomAvatar;
+	RelayOnline::Server onlineServer;
+	bool onlineWatching = false;
+	int initialAvatar = 0;
 	std::string lastCloudStatusLine;
 	std::optional<RelayCloudSave::StatusInfo> pendingCloudToast;
 	std::string consumedRestoreRunId;
@@ -2642,6 +2647,21 @@ struct RelayClient::State
 			Queue(BattleLine(std::format("DAMAGE {} {}", damage.epoch, damage.local)), now);
 	}
 
+	bool FlushPlantStats(const Board* board, uint64_t now, bool beforeClear = false)
+	{
+		if (!board || !joined || !IsOnlineRoom() || room.observerSeat || room.coopRole == RelayCoop::Role::P2 ||
+			!room.hasStage || room.stage.index <= 0 || (!beforeClear && sentPlantSequence == board->mStagePlantSequence))
+			return true;
+		auto stats = std::format("STAGE_PLANT_STATS {}", room.stage.index - 1);
+		for (const auto& [seed, count] : board->mStagePlantedCounts)
+			stats += std::format(" {}:{}", seed, std::min<uint32_t>(count, 9999));
+		if (!Queue(BattleLine(stats), now))
+			return false;
+		sentPlantSequence = board->mStagePlantSequence;
+		nextPlantReport = now + 1000;
+		return true;
+	}
+
 	bool QueueClear(uint64_t now, std::optional<bool> sunflowerAlive = std::nullopt)
 	{
 		auto command = damage.epoch ? std::format("CLEAR {} {} {}", revision, damage.epoch, damage.local) :
@@ -2715,6 +2735,8 @@ struct RelayClient::State
 		battleAudioSequence = 0;
 		receivedMowerRows = exitedMowerRows = 0;
 		activeMowerRows.reset();
+		sentPlantSequence.reset();
+		nextPlantReport = 0;
 		clearSent.reset();
 		replayAfter.reset();
 		nextRequest = 1;
@@ -2735,6 +2757,17 @@ struct RelayClient::State
 
 	bool IsOnlineRoom() const { return !room.serverAddress.empty(); }
 
+#ifdef PVZ_RELAY_ONLINE
+	void SendIdentity(int avatar)
+	{
+		const auto caps = RelayOnline::CapabilitiesFor(onlineServer);
+		const bool show = onlineServer.IsOfficial() && caps.avatar && gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline();
+		const bool needKey = show || (!onlineWatching && caps.leaderboard);
+		if (joined && transport)
+			transport->SendOnlineAvatar(avatar, show, needKey ? std::string_view(RelayOnline::CloudSaveKey()) : std::string_view{});
+	}
+#endif
+
 	static std::unique_ptr<State> OpenOnline(RelayOnline::Server server, std::string_view roomId,
 		RelayCloudSave::CreateOptions cloud = {})
 	{
@@ -2748,7 +2781,8 @@ struct RelayClient::State
 		if (cloud.clientUid.empty())
 			cloud.clientUid = RelayOnline::CloudClientUid();
 		State* rawState = state.get();
-		state->makeTransport = [rawState, server = std::move(server), cloud = std::move(cloud)] {
+		state->onlineServer = std::move(server);
+		state->makeTransport = [rawState, cloud = std::move(cloud)] {
 			RelayCloudSave::CreateOptions opts;
 			opts.clientUid = cloud.clientUid;
 			if (!rawState->joinedBefore)
@@ -2760,7 +2794,7 @@ struct RelayClient::State
 				opts.useQqAvatar = cloud.useQqAvatar;
 				opts.avatarSaveKey = cloud.avatarSaveKey;
 			}
-			return RelayOnline::MakeTransport(server, opts);
+			return RelayOnline::MakeTransport(rawState->onlineServer, opts);
 		};
 		return state;
 	}
@@ -2831,6 +2865,7 @@ struct RelayClient::State
 		configJson.clear();
 		configLength = 0;
 		deliveries.clear();
+		sentPlantSequence.reset();
 		clearSent.reset();
 		replayAfter.reset();
 		retryAt = now + 500;
@@ -3152,7 +3187,7 @@ struct RelayClient::State
 			}
 			else
 			{
-				if (roomAvatar && !Queue(std::format("AVATAR {}\n", *roomAvatar), now))
+				if (roomAvatar && !IsOnlineRoom() && !Queue(std::format("AVATAR {}\n", *roomAvatar), now))
 					return true;
 				if (room.phase == 'P' && room.coopRole != RelayCoop::Role::P2 && !room.observerSeat)
 				{
@@ -3749,6 +3784,11 @@ struct RelayClient::State
 			const auto aSelf = std::ranges::find(update.members, update.self, &RoomMember::seat);
 			if (aSelf != update.members.end() && aSelf->seatModifiers)
 				update.seedCooldownReduction = aSelf->seatModifiers->seedCooldownReduction;
+			// Flush before moving the stage, including a reconnect during results.
+			// The server cannot accept a previous match after it has advanced.
+			if ((room.phase == 'P' || room.phase == 'F') && update.phase == 'F' && update.match == room.match &&
+				!FlushPlantStats(board, now))
+				return true;
 			if (update.match != room.match)
 				ClearMatch();
 			else
@@ -3783,6 +3823,14 @@ struct RelayClient::State
 			ExtensionPlants::roomVersions = pendingExtensions;
 			pendingExtensions.reset();
 			room = std::move(update);
+#ifdef PVZ_RELAY_ONLINE
+			if (IsOnlineRoom() && departing.empty() &&
+				(onlineWatching != (room.observerSeat != 0) || (!hasRoomSnapshot && roomAvatar)))
+			{
+				onlineWatching = room.observerSeat != 0;
+				SendIdentity(roomAvatar.value_or(initialAvatar));
+			}
+#endif
 			if (room.coopRole == RelayCoop::Role::P2 || room.observerSeat)
 			{
 				waitingForSync = false;
@@ -5139,20 +5187,19 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 		settings.capacity < 1 || settings.capacity > 4 || settings.difficulty < 0 || settings.difficulty > RelayMaxDifficulty)
 		return nullptr;
 	auto cloudOptions = cloud;
+	const auto caps = RelayOnline::CapabilitiesFor(server);
+	if ((!cloud.cloudSaveKey.empty() || cloud.cloudSaveSlot || !cloud.resumeCode.empty()) && !caps.cloud)
+		return nullptr;
 	cloudOptions.allowSpectate = settings.allowSpectate;
-	if (gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline())
-	{
-		cloudOptions.useQqAvatar = true;
-		cloudOptions.avatarSaveKey = RelayOnline::CloudSaveKey();
-	}
-	else
-	{
-		cloudOptions.useQqAvatar = false;
-		cloudOptions.avatarSaveKey.clear();
-	}
+	cloudOptions.useQqAvatar = gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline();
+	cloudOptions.avatarSaveKey = (cloudOptions.useQqAvatar || caps.leaderboard) ? RelayOnline::CloudSaveKey() : std::string{};
 	if (gLawnApp)
+	{
+		gLawnApp->AvatarCache().SetEnabled(caps.avatar);
 		gLawnApp->AvatarCache().SetServer(server.address, server.allowInsecure);
+	}
 	auto state = State::OpenOnline(std::move(server), "-", std::move(cloudOptions));
+	state->initialAvatar = avatar;
 	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
 		EncodeRelayText(settings.name), EncodeRelayText(settings.password), identity, avatar,
 		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0);
@@ -5175,14 +5222,18 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 			avatar < 0 || avatar > 4 || name.empty() || name.size() > 192 || password.size() > 128)
 			return nullptr;
 		RelayCloudSave::CreateOptions joinOptions;
-		if (gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline())
-		{
-			joinOptions.useQqAvatar = true;
+		const auto caps = RelayOnline::CapabilitiesFor(server);
+		joinOptions.useQqAvatar = gLawnApp && gLawnApp->ShouldSendQqAvatarForOnline();
+		if (joinOptions.useQqAvatar || (!watch && caps.leaderboard))
 			joinOptions.avatarSaveKey = RelayOnline::CloudSaveKey();
-		}
 		if (gLawnApp)
+		{
+			gLawnApp->AvatarCache().SetEnabled(caps.avatar);
 			gLawnApp->AvatarCache().SetServer(server.address, server.allowInsecure);
+		}
 		auto state = State::OpenOnline(std::move(server), roomId, std::move(joinOptions));
+		state->initialAvatar = avatar;
+		state->onlineWatching = watch;
 		state->token = NewRelayToken();
 		state->roomHello = std::format("{} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
 			EncodeRelayText(name), EncodeRelayText(password));
@@ -5199,6 +5250,8 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 	state->expectedRoom = roomId.empty() ? "-" : std::string(roomId);
 	if (!state->OpenAddress(address, port))
 		return nullptr;
+	if (gLawnApp)
+		gLawnApp->AvatarCache().ClearServer();
 	state->roomMode = true;
 	state->createdAt = SDL_GetTicks();
 	state->lastContact = state->createdAt;
@@ -5358,6 +5411,9 @@ void RelayClient::PollRoom(Board* board)
 			return;
 		state.nextHeartbeat = now + RelayHeartbeatMs;
 	}
+	if (state.room.phase == 'P' && state.clearSent == state.revision && now >= state.nextPlantReport &&
+		!state.FlushPlantStats(board, now))
+		return;
 	if (state.waitingForSync || now < state.nextPoll)
 		return;
 	if (state.hasRoomSnapshot && !state.FlushDamage(now))
@@ -5406,6 +5462,8 @@ void RelayClient::PollRoom(Board* board)
 		!BlocksBattle() && aBossClearReady && (aBossStage || board->RelayWavesCleared()) &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
+		if (!state.FlushPlantStats(board, now, true))
+			return;
 		if (!state.QueueClear(now, aSunflowerStage ? std::optional(board->IsGoldenSunflowerAlive()) : std::nullopt))
 			return;
 	}
@@ -5649,6 +5707,8 @@ void RelayClient::SendRoomCommand(std::string_view command)
 	{
 		if (!state.departing.empty())
 			return;
+		if (state.room.phase == 'P' && gLawnApp)
+			state.FlushPlantStats(gLawnApp->mBoard, SDL_GetTicks());
 		state.departing = command;
 		state.StopOnlineSpectator();
 		state.spectator.display.reset();
@@ -5706,16 +5766,17 @@ bool RelayClient::QueueLanAugmentTestFlags(int flags)
 		state.room.phase == 'P' && state.Queue(std::format("TESTHEX {} {}\n", state.room.match, flags));
 }
 
-void RelayClient::ChangeRoomAvatar(int avatar, bool useQqAvatar, std::string_view avatarSaveKey)
+void RelayClient::ChangeRoomAvatar(int avatar)
 {
 	auto& state = *mState;
 	if (!state.roomMode || state.roomClosed || avatar < 0 || avatar > 4 || !state.departing.empty())
 		return;
 	state.roomAvatar = avatar;
-	if (state.IsOnlineRoom() && state.transport)
+	if (state.IsOnlineRoom())
 	{
-		if (state.joined)
-			state.transport->SendOnlineAvatar(avatar, useQqAvatar, useQqAvatar ? avatarSaveKey : std::string_view{});
+#ifdef PVZ_RELAY_ONLINE
+		state.SendIdentity(avatar);
+#endif
 		return;
 	}
 	SendRoomCommand(std::format("AVATAR {}", avatar));
