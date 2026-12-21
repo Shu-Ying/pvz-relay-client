@@ -1,6 +1,7 @@
 #include "ZombieElementComponent.h"
 #include "ActiveGameConfig.h"
 #include "RelayPerks.h"
+#include "ScoreModeRules.h"
 
 #include "AttributeResolution.h"
 #include "../../GameConstants.h"
@@ -514,6 +515,8 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality,
 	std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
+	if (theApp && theApp->IsRelayScoreMode() && ScoreModeRules::IsBannedHex(thePerk.id))
+		return false;
 	if (thePerk.effect == RelayPerkEffect::BottomlessPocket &&
 		(!theApp || !theApp->mBoard || !theApp->mBoard->CanOfferBottomlessPocket()))
 		return false;
@@ -670,7 +673,8 @@ int RelayPerkState::MagazineCapacity(int slot, int totalSlots) const
 	return RelayPerkNumber("double_magazine", "max_charges", 2, 1, 2);
 }
 
-void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation)
+void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation,
+	std::string_view pollutionId, int pollutionTier)
 {
 	const int aMaxLevel = thePerk.MaxLevel();
 	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.OfferQuality() != theQuality) ||
@@ -682,10 +686,12 @@ void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuali
 		return;
 	}
 	const auto anEntry = std::ranges::find_if(mHeldPerks, [&](const HeldPerk& theHeld) {
-		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality && theHeld.fromTransmutation == fromTransmutation;
+		return theHeld.definition->id == thePerk.id && theHeld.quality == theQuality &&
+			theHeld.fromTransmutation == fromTransmutation && theHeld.pollutionId == pollutionId &&
+			theHeld.pollutionTier == pollutionTier;
 	});
 	if (anEntry == mHeldPerks.end())
-		mHeldPerks.push_back({&thePerk, theQuality, 1, fromTransmutation});
+		mHeldPerks.push_back({&thePerk, theQuality, 1, fromTransmutation, std::string(pollutionId), pollutionTier});
 	else if (!IsUniqueReserve(thePerk) && anEntry->level < std::numeric_limits<int>::max())
 		++anEntry->level;
 }

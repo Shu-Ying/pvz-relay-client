@@ -759,7 +759,8 @@ void CutScene::StartLevelIntro()
 		mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
 		mApp->IsIZombieLevel() ||
 		mApp->IsWhackAZombieLevel() ||
-		mApp->IsScaryPotterLevel())
+		mApp->IsScaryPotterLevel() ||
+		mApp->IsRelayScoreMode())
 	{
 		mReadySetPlantTime = 0;
 	}

@@ -190,9 +190,41 @@ int Zombie::GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theE
 	return cost;
 }
 
+bool Zombie::PersonalCorruptionActive() const
+{
+	return mBoard && mApp && (mApp->IsRelayRoomMatch() || mApp->mAugmentTestActive) && mZombieType != ZOMBIE_BOSS &&
+		!mMindControlled && !IsVaseDropTarget() && !mIsBlindBox && IsOnBoard() &&
+		!mPersonalCorruption.Empty();
+}
+
+void Zombie::StampLocalPersonalCorruption()
+{
+	if (!mBoard || !mApp || mZombieType == ZOMBIE_BOSS)
+		return;
+	if (mApp->mAugmentTestActive)
+	{
+		mPersonalCorruption = mApp->mAugmentTest.BuildPersonalCorruption();
+		return;
+	}
+	if (!mApp->IsRelayRoomMatch() || !mApp->mRelay)
+		return;
+	mPersonalCorruption = mApp->mRelay->GetRoom().SelfPersonalCorruption();
+}
+
 bool Zombie::HasEnemyHex(EnemyHex theHex) const
 {
-	return mBoard && !mMindControlled && !IsVaseDropTarget() && !mIsBlindBox && IsOnBoard() && mBoard->HasEnemyHex(theHex);
+	if (!mBoard || mMindControlled || IsVaseDropTarget() || mIsBlindBox || !IsOnBoard())
+		return false;
+	if (mBoard->HasEnemyHex(theHex))
+		return true;
+	if (mZombieType != ZOMBIE_BOSS && mApp && (mApp->IsRelayRoomMatch() || mApp->mAugmentTestActive) &&
+		mPersonalCorruption.HasPrismatic(theHex))
+	{
+		if (theHex == EnemyHex::HeavyTenacity && mBoard->HasEnemyHex(EnemyHex::UnyieldingMarch))
+			return false;
+		return true;
+	}
+	return false;
 }
 
 int Zombie::EnemyHexControlDuration(int theTicks) const
@@ -212,7 +244,9 @@ bool Zombie::EnemyHexFrenzy() const
 
 float Zombie::EnemyHexMoveMultiplier() const
 {
-	float speed = HasEnemyHex(EnemyHex::ForcedMarch) ? 1.18f : 1.0f;
+	const float baseBonus = (HasEnemyHex(EnemyHex::ForcedMarch) ? 0.18f : 0.0f) +
+		(PersonalCorruptionActive() ? static_cast<float>(mPersonalCorruption.speedBonusPct) / 100.0f : 0.0f);
+	float speed = 1.0f + baseBonus;
 	if (EnemyHexFrenzy())
 		speed *= 1.30f;
 	if (mEnemyHexMomentumTicks > 0 && HasEnemyHex(EnemyHex::RelayMomentum))
@@ -236,7 +270,9 @@ int Zombie::ExtraHelmMaxHealth() const
 	if (mExtraHelmHealth > 0 && mEnemyHexExtraMaxOverride > 0)
 		return mEnemyHexExtraMaxOverride;
 	const int maximum = LayeredHelmHealth(mExtraHelmType);
-	return HasEnemyHex(EnemyHex::ReinforcedPlating) ? (maximum * 5 + 2) / 4 : maximum;
+	const double armorBonus = (HasEnemyHex(EnemyHex::ReinforcedPlating) ? 0.25 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
+	return armorBonus > 0.0 ? AttributeResolution::ResolveAdditiveValue(maximum, 0, armorBonus) : maximum;
 }
 
 double Zombie::RelayWaveSpeedBonus() const
@@ -296,24 +332,35 @@ void Zombie::ApplyRelayStageBodyHealth()
 
 void Zombie::InitializeEnemyHexes()
 {
-	if (HasEnemyHex(EnemyHex::ThickHide))
-		mBodyHealth = mBodyMaxHealth = (mBodyMaxHealth * 5 + 2) / 4;
+	const double aHpBonus = (HasEnemyHex(EnemyHex::ThickHide) ? 0.25 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.hpBonusPct) / 100.0 : 0.0);
+	if (aHpBonus > 0.0)
+		mBodyHealth = mBodyMaxHealth = std::max(1, AttributeResolution::ResolveAdditiveValue(mBodyMaxHealth, 0, aHpBonus));
 	InitializeEnemyHexArmor();
 }
 
 void Zombie::InitializeEnemyHexArmor()
 {
-	if (HasEnemyHex(EnemyHex::ReinforcedPlating))
+	const double aArmorBonus = (HasEnemyHex(EnemyHex::ReinforcedPlating) ? 0.25 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
+	if (aArmorBonus > 0.0)
 	{
-		mHelmHealth = mHelmMaxHealth = (mHelmMaxHealth * 5 + 2) / 4;
-		mEnemyHexExtraMaxOverride = mExtraHelmHealth = ExtraHelmMaxHealth();
-		mShieldHealth = mShieldMaxHealth = (mShieldMaxHealth * 5 + 2) / 4;
+		if (mHelmMaxHealth > 0)
+			mHelmHealth = mHelmMaxHealth = AttributeResolution::ResolveAdditiveValue(mHelmMaxHealth, 0, aArmorBonus);
+		if (mExtraHelmType != HELMTYPE_NONE && mExtraHelmHealth > 0)
+			mEnemyHexExtraMaxOverride = mExtraHelmHealth = AttributeResolution::ResolveAdditiveValue(LayeredHelmHealth(mExtraHelmType), 0, aArmorBonus);
+		if (mShieldMaxHealth > 0)
+			mShieldHealth = mShieldMaxHealth = AttributeResolution::ResolveAdditiveValue(mShieldMaxHealth, 0, aArmorBonus);
+	}
+	else if (mExtraHelmType != HELMTYPE_NONE && mExtraHelmHealth > 0 && mEnemyHexExtraMaxOverride == 0)
+	{
+		mEnemyHexExtraMaxOverride = LayeredHelmHealth(mExtraHelmType);
 	}
 	const double aFlagBonus = RelayFlagHealthBonus();
 	if (aFlagBonus > 0.0)
 	{
 		const auto aScaleArmor = [aFlagBonus](int theHealth) {
-			return std::min(10000, AttributeResolution::ResolveAdditiveValue(theHealth, 0, aFlagBonus));
+			return std::min(200000, AttributeResolution::ResolveAdditiveValue(theHealth, 0, aFlagBonus));
 		};
 		mHelmHealth = mHelmMaxHealth = aScaleArmor(mHelmMaxHealth);
 		mShieldHealth = mShieldMaxHealth = aScaleArmor(mShieldMaxHealth);
@@ -608,6 +655,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mEnemyHexBarrierHealth = mEnemyHexBarrierTicks = mEnemyHexMomentumTicks = mEnemyHexRepairTicks = 0;
 	mEnemyHexBarrierTriggered = mEnemyHexLethalRelayBuffed = mEnemyHexDeathBurst = false;
 	mEnemyHexExtraMaxOverride = 0;
+	mPersonalCorruption = {};
 	mShieldType = ShieldType::SHIELDTYPE_NONE;
 	mYuckyFace = false;
 	mYuckyFaceCounter = 0;
@@ -3505,9 +3553,16 @@ void Zombie::UpdateZombieGargantuar()
 			ReanimShowTrack("Zombie_gargantuar_whiterope", RENDER_GROUP_HIDDEN);
 			mApp->PlayFoley(FoleyType::FOLEY_SWING);
 
-			Zombie* aZombieImp = mBoard->AddUnboxedZombieInRow(ZombieType::ZOMBIE_IMP, mRow, mFromWave);
+			Zombie* aZombieImp = mBoard->AddUnboxedZombieInRow(ZombieType::ZOMBIE_IMP, mRow, Zombie::ZOMBIE_WAVE_RELAY);
 			if (aZombieImp == nullptr)
 				return;
+			aZombieImp->mFromWave = mFromWave;
+			aZombieImp->mPersonalCorruption = mPersonalCorruption;
+			if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+			{
+				aZombieImp->ApplyRelayStageBodyHealth();
+				aZombieImp->InitializeEnemyHexes();
+			}
 
 			float aMinThrowDistance = 40.0f;
 			if (mBoard->StageHasRoof())
@@ -4459,9 +4514,16 @@ ZombieID Zombie::SummonBackupDancer(int theRow, int thePosX)
 	if (!mBoard->RowCanHaveZombieType(theRow, ZombieType::ZOMBIE_BACKUP_DANCER))
 		return ZombieID::ZOMBIEID_NULL;
 
-	Zombie* aZombie = mBoard->AddUnboxedZombieInRow(ZombieType::ZOMBIE_BACKUP_DANCER, theRow, mFromWave);
+	Zombie* aZombie = mBoard->AddUnboxedZombieInRow(ZombieType::ZOMBIE_BACKUP_DANCER, theRow, Zombie::ZOMBIE_WAVE_RELAY);
 	if (aZombie == nullptr)
 		return ZombieID::ZOMBIEID_NULL;
+	aZombie->mFromWave = mFromWave;
+	aZombie->mPersonalCorruption = mPersonalCorruption;
+	if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+	{
+		aZombie->ApplyRelayStageBodyHealth();
+		aZombie->InitializeEnemyHexes();
+	}
 
 	aZombie->mPosX = thePosX;
 	aZombie->mPosY = GetPosYBasedOnRow(theRow);
@@ -10020,7 +10082,13 @@ void Zombie::CheckForHighGround()
 void Zombie::StartMindControlled()
 {
 	mApp->PlaySample(SOUND_MINDCONTROLLED);
+	const bool aWasCharmed = mMindControlled;
 	mMindControlled = true;
+	if (!aWasCharmed && mBoard && mApp && mApp->IsRelayScoreMode() && !mNoSunDrop)
+	{
+		mBoard->CreditScoreModeZombieKill(this, true);
+		mNoSunDrop = true;
+	}
 	if (mZombieType == ZOMBIE_EXPLORER) mExplorer.stopTicks = 0;
 	mCharmOwnerSeat = (mBoard && mApp && mApp->IsRelayRoomMatch())
 		? (mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId()) : -1;
@@ -10067,7 +10135,8 @@ int Zombie::ResolveNewspaperBiteDamage(double theBonus)
 {
 	const double aStackBonus = static_cast<double>(mNewspaperBiteStacks) *
 		(ActiveGameConfig::Int("zombie_mechanics.newspaper_bite_damage_per_stack_percent", 5, 0, 100) / 100.0);
-	const double aRazorBonus = HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0;
+	const double aRazorBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const double aDamage = AttributeResolution::ResolveAdditiveValueDouble(
 		DAMAGE_PER_EAT, 0.0, theBonus + aStackBonus + aRazorBonus);
 	return static_cast<int>(std::clamp(aDamage, 1.0, static_cast<double>(std::numeric_limits<int>::max())));
@@ -10153,8 +10222,10 @@ void Zombie::EatPlant(Plant* thePlant)
 		mZombieAge % 2 == 1 && GiantTossImpSpeedBonus() == 0.0)
 		return;
 
+	const double aBiteBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const int aBiteDamage = aNewspaperBite ? ResolveNewspaperBiteDamage() :
-		HasEnemyHex(EnemyHex::RazorBite) ? (DAMAGE_PER_EAT * 135 + 50) / 100 : DAMAGE_PER_EAT;
+		aBiteBonus > 0.0 ? AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, aBiteBonus) : DAMAGE_PER_EAT;
 	if (mApp->IsIZombieLevel() && thePlant->mSeedType == SeedType::SEED_SUNFLOWER)
 	{
 		const int aSunflowerBiteDamage = aNewspaperBite ? aBiteDamage : DAMAGE_PER_EAT;
@@ -10218,9 +10289,10 @@ void Zombie::EatZombie(Zombie* theZombie)
 	// Fervent hypnosis bite bonus lives in the attacker's additive pool.
 	const bool aNewspaperBite = mZombiePhase == PHASE_NEWSPAPER_MAD;
 	const double aHypnoBonus = mHypnoDamagePercent / 100.0;
-	const int aDamage = AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, aHypnoBonus);
+	const double aBiteBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
+		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const int aBiteDamage = aNewspaperBite ? ResolveNewspaperBiteDamage(aHypnoBonus) :
-		HasEnemyHex(EnemyHex::RazorBite) ? (aDamage * 135 + 50) / 100 : aDamage;
+		AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, aHypnoBonus + aBiteBonus);
 	const int fire = mZombieType == ZOMBIE_EXPLORER ? mExplorer.BiteFirePercent(mMindControlled) : 0;
 	const int before = theZombie->mBodyHealth + theZombie->mHelmHealth + theZombie->mExtraHelmHealth;
 	theZombie->TakeDamage(aBiteDamage, 9U,
@@ -13547,14 +13619,25 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		anIncrease = Rules::ScalePoisonBuildup(anIncrease, aMetalHelms);
 	}
 	const bool aFixedSnowBuildup = theEnvironmental && theType == ElementType::Ice;
-	if (!aFixedSnowBuildup && HasEnemyHex(EnemyHex::ElementalWard))
-		anIncrease = anIncrease * 3 / 4;
+	const int aWardPenaltyPct = (HasEnemyHex(EnemyHex::ElementalWard) ? 25 : 0) +
+		(PersonalCorruptionActive() ? static_cast<int>(mPersonalCorruption.elemResistPct) : 0);
+	if (!aFixedSnowBuildup && aWardPenaltyPct > 0)
+	{
+		const int aEfficiencyPct = std::max(15, 100 - aWardPenaltyPct);
+		anIncrease = anIncrease * aEfficiencyPct / 100;
+	}
 	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;
 	if (theType == ElementType::Shock)
 		aDeltaGauge *= ShockConductivityMultiplier();
-	const int aDifficulty = mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().difficulty : 1;
+	const int aDifficulty = mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().difficulty
+		: (mApp->mAugmentTestActive && mApp->mAugmentTest.runMode == AugmentTestRunMode::Race ? mApp->mAugmentTest.raceDifficulty : 1);
+	const int aScoreStageIdx = mApp->mRelay ? mApp->mRelay->GetRoom().stage.index
+		: (mApp->mAugmentTestActive ? mApp->mAugmentTest.scoreStageIndex : 1);
+	const bool aElementResistActive = mApp->IsRelayScoreMode()
+		? (aScoreStageIdx >= ActiveGameConfig::Int("score_mode.elementResistanceMinStage", 3, 1, 5))
+		: ActiveGameConfig::ElementResistanceEnabled(aDifficulty);
 	auto& aResistanceTimer = mElementResistance.Timer(theType);
-	if (!aFixedSnowBuildup && aResistanceTimer > 0 && ActiveGameConfig::ElementResistanceEnabled(aDifficulty))
+	if (!aFixedSnowBuildup && aResistanceTimer > 0 && aElementResistActive)
 	{
 		const int anEfficiency = IsEliteOrGiant()
 			? ActiveGameConfig::Int("element_resistance.eliteEfficiencyPercent", 50, 0, 100)
@@ -13595,7 +13678,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	const ElementType aSecondaryType = mElementSlots[anOtherIdx].mType;
 	const float aSecondaryGauge = mElementSlots[anOtherIdx].mGauge;
 	ClearElementSlot(aSlotIdx);
-	if (ActiveGameConfig::ElementResistanceEnabled(aDifficulty))
+	if (aElementResistActive)
 		aResistanceTimer = static_cast<int>(std::lround(100.0 * ActiveGameConfig::Number(
 			"element_resistance.durationSec", 15.0, 0.0, ZombieElementResistance::MaxTicks / 100.0)));
 
@@ -16454,7 +16537,9 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 	const int aCharmOwnerSeat = mCharmOwnerSeat;
 	const int aHypnoHealthPercent = mHypnoHealthPercent;
 	const int aHypnoDamagePercent = mHypnoDamagePercent;
-	const bool aSunEgg = mBlindBoxSunEgg;
+	const bool aSunEgg = mBlindBoxSunEgg && !(mApp && mApp->IsRelayScoreMode());
+	const bool aShellNoSunDrop = mNoSunDrop;
+	const bool aShellRelayedNoSunDrop = mRelayedNoSunDrop;
 	const ZombieType aRealType = mBlindBoxRealType;
 	const HelmType aRealHelm = mBlindBoxRealHelmType;
 	const HelmType aRealExtraHelm = mBlindBoxRealExtraHelmType;
@@ -16493,9 +16578,13 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 		const int aPoolRow = aPoolOnly ? FindBlindBoxPoolRow(*mBoard, aRow) : -1;
 		const int aRevealRow = aPoolRow >= 0 ? aPoolRow : aRow;
 		const ZombieType aRevealType = aPoolOnly && aPoolRow < 0 ? ZOMBIE_NORMAL : aRealType;
+		const PersonalCorruption aShellCorruption = mPersonalCorruption;
 		Zombie* aReal = mBoard->mZombies.DataArrayAlloc();
 		const bool aWalkingBobsled = aRevealType == ZombieType::ZOMBIE_BOBSLED;
 		aReal->ZombieInitialize(aRevealRow, aRevealType, aVariant, nullptr, aFromWave, aWalkingBobsled);
+		aReal->mPersonalCorruption = aShellCorruption;
+		aReal->mNoSunDrop = aShellNoSunDrop;
+		aReal->mRelayedNoSunDrop = aShellRelayedNoSunDrop;
 		aReal->mPosX = aPosX;
 		aReal->mPosY = aRevealRow == aRow ? aPosY : aReal->GetPosYBasedOnRow(aRevealRow);
 		aReal->mOnHighGround = aRevealRow == aRow && aOnHighGround;

@@ -168,6 +168,13 @@ std::string RelayDifficultyName(LawnApp& theApp, int theDifficulty)
 	return theApp.GetString("RELAY_ROOM_NORMAL", "Normal");
 }
 
+std::string RelayGameModeName(LawnApp& theApp, RelayClient::GameMode theMode)
+{
+	return theMode == RelayClient::GameMode::Score
+		? theApp.GetString("RELAY_MODE_SCORE", "Score Mode")
+		: theApp.GetString("RELAY_MODE_RACE", "Race Mode");
+}
+
 RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomListing* theRoom, bool theWatch)
 	: LawnDialog(theApp, DIALOG_RELAY, true, DialogTitle(*theApp, theMode),
 		"", "", Dialog::BUTTONS_OK_CANCEL), mMode(theMode), mWatch(theWatch)
@@ -217,6 +224,7 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 			mCapacity = std::clamp(aRoom.capacity, 1, 4);
 			mDifficulty = std::clamp(aRoom.difficulty, 0, 3);
 			mAllowSpectate = aRoom.allowSpectate;
+			mGameMode = aRoom.gameMode;
 			mCloudResumeLocked = aRoom.cloudRoomState.isResumedRoom;
 			mPort = aRoom.port;
 			mRoomName = aRoom.name;
@@ -327,6 +335,11 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 		out.portInput = {ctrlX, y, std::min(160, ctrlW), FieldHeight};
 		y += FieldHeight + rowGap;
 	}
+
+	// Mode Switcher row (Race Mode / Score Mode)
+	out.modeLabel = {contentLeft, y, labelW - 6, FieldHeight};
+	out.modeSwitcher = RelaySlateUi::ComputeArrowSwitcher({ctrlX, y, ctrlW, FieldHeight});
+	y += FieldHeight + rowGap;
 
 	// Row 3: Capacity + Difficulty side-by-side
 	constexpr int colGap = 16;
@@ -539,18 +552,19 @@ void RelayDialog::Draw(Graphics* g)
 		if (!layout.statusPill.Empty())
 		{
 			std::string pillText;
+			const std::string modeText = RelayGameModeName(*mApp, mGameMode);
 #ifdef PVZ_RELAY_ONLINE
 			if (mMode == Mode::CreateOnline)
 			{
 				const auto server = RelayOnline::Selected();
-				const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 200);
-				pillText = std::vformat(mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"),
+				const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 160);
+				pillText = modeText + " · " + std::vformat(mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"),
 					std::make_format_args(srvName));
 			}
 			else
 #endif
 			{
-				pillText = mApp->GetString("RELAY_CREATE_LAN_PILL", "LAN Multiplayer");
+				pillText = modeText + " · " + mApp->GetString("RELAY_CREATE_LAN_PILL", "LAN Multiplayer");
 			}
 			RelaySlateUi::DrawStatusPill(g, layout.statusPill, pillText, mMode == Mode::CreateOnline);
 		}
@@ -575,8 +589,21 @@ void RelayDialog::Draw(Graphics* g)
 			RelaySlateUi::DrawInputBox(g, layout.portInput, mFields[Port].get(), "27015", isFocused(Port));
 		}
 
+		// Mode Switcher (Race Mode / Score Mode)
+		const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_MODE_LABEL", "Mode"),
+			RelaySlateUi::BodyFont(),
+			modeEditable ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
+			layout.modeLabel, DS_ALIGN_LEFT);
+		RelaySlateUi::DrawArrowSwitcher(g, layout.modeSwitcher, RelayGameModeName(*mApp, mGameMode),
+			modeEditable, modeEditable,
+			layout.modeSwitcher.leftBtn.Contains(mx, my),
+			layout.modeSwitcher.rightBtn.Contains(mx, my),
+			modeEditable);
+
 		// Row 3: Capacity & Difficulty switchers
 		const bool capDiffEnabled = !(mMode == Mode::Settings && mCloudResumeLocked);
+		const bool diffEnabled = capDiffEnabled && mGameMode != RelayClient::GameMode::Score;
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_CAPACITY", "Max Players"),
 			RelaySlateUi::BodyFont(),
 			capDiffEnabled ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
@@ -591,13 +618,16 @@ void RelayDialog::Draw(Graphics* g)
 
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_DIFFICULTY", "Difficulty"),
 			RelaySlateUi::BodyFont(),
-			capDiffEnabled ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
+			diffEnabled ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
 			layout.difficultyLabel, DS_ALIGN_LEFT);
-		RelaySlateUi::DrawArrowSwitcher(g, layout.difficultySwitcher, RelayDifficultyName(*mApp, mDifficulty),
+		const std::string diffText = mGameMode == RelayClient::GameMode::Score
+			? mApp->GetString("RELAY_MODE_SCORE_DIFF_LOCKED", "Score Fixed")
+			: RelayDifficultyName(*mApp, mDifficulty);
+		RelaySlateUi::DrawArrowSwitcher(g, layout.difficultySwitcher, diffText,
 			mDifficulty > 0, mDifficulty < 3,
 			layout.difficultySwitcher.leftBtn.Contains(mx, my),
 			layout.difficultySwitcher.rightBtn.Contains(mx, my),
-			capDiffEnabled);
+			diffEnabled);
 
 		if (!layout.lockNotice.Empty())
 		{
@@ -944,7 +974,23 @@ void RelayDialog::MouseDown(int x, int y, int theClickCount)
 	const int contentWidth = GetWidth() - 16;
 	const auto layout = ComputeFormLayout(contentLeft, GetTop() - 2, contentWidth);
 
+	const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
+	if (modeEditable && (layout.modeSwitcher.leftBtn.Contains(x, y) || layout.modeSwitcher.rightBtn.Contains(x, y)))
+	{
+		mGameMode = (mGameMode == RelayClient::GameMode::Score)
+			? RelayClient::GameMode::Race
+			: RelayClient::GameMode::Score;
+#ifdef PVZ_RELAY_ONLINE
+		if (mGameMode == RelayClient::GameMode::Score)
+			mEnableCloudSave = false;
+#endif
+		RecalcDialogSize();
+		MarkDirty();
+		return;
+	}
+
 	const bool capDiffEnabled = !(mMode == Mode::Settings && mCloudResumeLocked);
+	const bool diffEnabled = capDiffEnabled && mGameMode != RelayClient::GameMode::Score;
 	if (capDiffEnabled)
 	{
 		if (layout.capacitySwitcher.leftBtn.Contains(x, y) && mCapacity > 1)
@@ -959,13 +1005,13 @@ void RelayDialog::MouseDown(int x, int y, int theClickCount)
 			MarkDirty();
 			return;
 		}
-		if (layout.difficultySwitcher.leftBtn.Contains(x, y) && mDifficulty > 0)
+		if (diffEnabled && layout.difficultySwitcher.leftBtn.Contains(x, y) && mDifficulty > 0)
 		{
 			--mDifficulty;
 			MarkDirty();
 			return;
 		}
-		if (layout.difficultySwitcher.rightBtn.Contains(x, y) && mDifficulty < 3)
+		if (diffEnabled && layout.difficultySwitcher.rightBtn.Contains(x, y) && mDifficulty < 3)
 		{
 			++mDifficulty;
 			MarkDirty();
@@ -1018,7 +1064,7 @@ void RelayDialog::MouseDown(int x, int y, int theClickCount)
 #ifdef PVZ_RELAY_ONLINE
 bool RelayDialog::ShowCloudSaveControls() const
 {
-	return mMode == Mode::CreateOnline && mOnlineCloudSaveAvailable;
+	return mMode == Mode::CreateOnline && mOnlineCloudSaveAvailable && mGameMode != RelayClient::GameMode::Score;
 }
 
 bool RelayDialog::HasCloudSaveBound() const
@@ -1174,6 +1220,7 @@ void RelayDialog::Submit()
 	aSettings.capacity = mCapacity;
 	aSettings.difficulty = mDifficulty;
 	aSettings.allowSpectate = mAllowSpectate;
+	aSettings.gameMode = mGameMode;
 	aSettings.name = mFields[Name] ? mFields[Name]->mString : "";
 	aSettings.password = aPassword;
 	if (mMode == Mode::Settings)
@@ -1185,9 +1232,11 @@ void RelayDialog::Submit()
 		}
 		const auto& aRoom = mApp->mRelay->GetRoom();
 		aSettings.port = aRoom.port;
-		if (mCloudResumeLocked)
+		aSettings.gameMode = aRoom.gameMode;
+		if (mCloudResumeLocked || aRoom.gameMode == RelayClient::GameMode::Score)
 		{
-			aSettings.capacity = aRoom.capacity;
+			if (mCloudResumeLocked)
+				aSettings.capacity = aRoom.capacity;
 			aSettings.difficulty = aRoom.difficulty;
 		}
 		mApp->mRelay->ChangeRoomSettings(aSettings);

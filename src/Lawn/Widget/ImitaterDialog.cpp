@@ -30,6 +30,7 @@
 #include "../System/RelayClient.h"
 #include "../../LawnApp.h"
 #include "ImitaterDialog.h"
+#include "../System/ScoreModeRules.h"
 #include "SeedChooserScreen.h"
 #include "../ToolTipWidget.h"
 #include "../../GameConstants.h"
@@ -91,6 +92,8 @@ bool ImitaterDialog::ShowsSeed(SeedType theSeedType) const
 
 bool ImitaterDialog::IsSeedNotAllowed(SeedType theSeedType) const
 {
+	if (mApp->IsRelayScoreMode() && ScoreModeRules::IsBannedSunPlant(theSeedType))
+		return true;
 	if (mCoopGuest)
 	{
 		return mApp->mGameMode == GAMEMODE_CHALLENGE_LAST_STAND && (Plant::ProducesSun(theSeedType) ||

@@ -2019,7 +2019,8 @@ void Plant::UpdateProductionPlant()
 			return;
 	}
 
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT)
+	if ((mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT) ||
+		mBoard->IsRelayScorePrep())
 		return;
 
 	if (mSeedType == SEED_PRIMAL_SUNFLOWER)
@@ -2103,6 +2104,12 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 			theCustomValue || aDropAmount != theAmount ? aDropAmount : 0);
 		return aDropAmount;
 	};
+	if (mApp->IsRelayScoreMode() && (mSeedType == SeedType::SEED_SUNSHROOM ||
+		mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SeedType::SEED_SUNFLOWER ||
+		mSeedType == SeedType::SEED_TWINSUNFLOWER))
+	{
+		return;
+	}
 	if (mSeedType == SeedType::SEED_SUNSHROOM)
 	{
 		const bool aMature = mState == PlantState::STATE_SUNSHROOM_BIG;
@@ -2183,14 +2190,14 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		const CoinType aCoin = Sexy::Rand(100) < aGoldChance * 100.0 ? CoinType::COIN_GOLD : CoinType::COIN_SILVER;
 		mBoard->AddCoin(mX, mY, aCoin, CoinMotion::COIN_MOTION_COIN);
 		mApp->RecordPlantStat(mSeedType, PlantStarStat::CoinsProduced, 1);
-		const double aSunChance = AttributeResolution::ResolveChance(0.0, aStar.marigoldSunChancePercent / 100.0);
+		const double aSunChance = mApp->IsRelayScoreMode() ? 0.0 : AttributeResolution::ResolveChance(0.0, aStar.marigoldSunChancePercent / 100.0);
 		if (aSunChance > 0.0 && Sexy::Rand(100) < aSunChance * 100.0)
 			mBoard->AddSunDrop(mX, mY, MarigoldStars::BonusSunValue, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
 	}
 	else if (mSeedType == SeedType::SEED_GRAVEBUSTER)
 	{
 		// Grave sun: a single coin carrying the configured value, one event.
-		const int aGraveSunValue = ActiveStarEffects().graveSunValue;
+		const int aGraveSunValue = mApp->IsRelayScoreMode() ? 0 : ActiveStarEffects().graveSunValue;
 		if (aGraveSunValue > 0)
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT, aGraveSunValue);
 	}
@@ -5002,7 +5009,11 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	if (aShooterTick)
 		UpdateShooting();
 
-	if (mStateCountdown > 0 && aShooterTick)
+	const bool aScorePrepFrozen = mBoard && mBoard->IsRelayScorePrep();
+	if (mStateCountdown > 0 && aShooterTick &&
+		!(aScorePrepFrozen && (mSeedType == SeedType::SEED_POTATOMINE ||
+			mSeedType == SeedType::SEED_CHOMPER || mSeedType == SeedType::SEED_COBCANNON ||
+			mSeedType == SeedType::SEED_IMITATER || mSeedType == SeedType::SEED_MARIGOLD)))
 		mStateCountdown--;
 
 	if (mApp->IsWallnutBowlingLevel())
@@ -5014,15 +5025,15 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	if (mSeedType == SeedType::SEED_SQUASH)                                                     UpdateSquash();
 	else if (mSeedType == SeedType::SEED_DOOMSHROOM)                                            UpdateDoomShroom();
 	else if (mSeedType == SeedType::SEED_ICESHROOM)                                             UpdateIceShroom();
-	else if (mSeedType == SeedType::SEED_CHOMPER)                                               UpdateChomper();
+	else if (mSeedType == SeedType::SEED_CHOMPER)                                               { if (!aScorePrepFrozen) UpdateChomper(); }
 	else if (mSeedType == SeedType::SEED_BLOVER)                                                UpdateBlover();
 	else if (mSeedType == SeedType::SEED_FLOWERPOT)                                             UpdateFlowerPot();
 	else if (mSeedType == SeedType::SEED_LILYPAD)                                               UpdateLilypad();
-	else if (mSeedType == SeedType::SEED_IMITATER)                                              UpdateImitater();
+	else if (mSeedType == SeedType::SEED_IMITATER)                                              { if (!aScorePrepFrozen) UpdateImitater(); }
 	else if (mSeedType == SeedType::SEED_INSTANT_COFFEE)                                        UpdateCoffeeBean();
 	else if (mSeedType == SeedType::SEED_UMBRELLA)                                              UpdateUmbrella();
-	else if (mSeedType == SeedType::SEED_COBCANNON && aShooterTick)                                             UpdateCobCannon();
-	else if (mSeedType == SeedType::SEED_CACTUS && aShooterTick)                                                UpdateCactus();
+	else if (mSeedType == SeedType::SEED_COBCANNON && aShooterTick)                             { if (!aScorePrepFrozen) UpdateCobCannon(); }
+	else if (mSeedType == SeedType::SEED_CACTUS && aShooterTick)                                UpdateCactus();
 	else if (mSeedType == SeedType::SEED_MAGNETSHROOM)                                          UpdateMagnetShroom();
 	else if (mSeedType == SeedType::SEED_GOLD_MAGNET)                                           UpdateGoldMagnetShroom();
 	else if (mSeedType == SeedType::SEED_SUNSHROOM)
@@ -5041,7 +5052,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SEED_LIGHTNING_REED && !mSquished && theRateTick && !theParalyzed) UpdateLightningReed();
 	else if (mSeedType == SEED_BONKCHOY && !mSquished) UpdateBonk(theRateTick && !theParalyzed);
 	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
-	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            UpdatePotato();
+	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            { if (!aScorePrepFrozen) UpdatePotato(); }
 	else if ((mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK) && theRateTick && !theParalyzed)    UpdateSpikeweed();
 	else if (mSeedType == SeedType::SEED_TANGLEKELP)                                            UpdateTanglekelp();
 	else if (mSeedType == SeedType::SEED_SCAREDYSHROOM && aShooterTick)                                         UpdateScaredyShroom();
@@ -5327,12 +5338,15 @@ void Plant::Update()
 
 	if (doUpdate)
 	{
-		if (const int aDamage = mReflectedStatus.AdvanceDamage(); aDamage > 0)
+		if (!(IsOnBoard() && mBoard->IsRelayStageClear()))
 		{
-			if (TakeDamage(aDamage, nullptr, false, true) > 0 && mPlantHealth <= 0)
+			if (const int aDamage = mReflectedStatus.AdvanceDamage(); aDamage > 0)
 			{
-				Die();
-				return;
+				if (TakeDamage(aDamage, nullptr, false, true) > 0 && mPlantHealth <= 0)
+				{
+					Die();
+					return;
+				}
 			}
 		}
 		const bool aParalyzed = mReflectedStatus.paralysisTicks > 0;

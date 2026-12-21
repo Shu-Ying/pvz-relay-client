@@ -304,8 +304,14 @@ public:
 	bool mEnemyHexBarrierTriggered = false;
 	bool mEnemyHexLethalRelayBuffed = false;
 	bool mEnemyHexDeathBurst = false;
+	PersonalCorruption mPersonalCorruption{};
+	bool mNoSunDrop = false;
+	bool mRelayedNoSunDrop = false;
 
 	static int GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theExtraHelm, ShieldType theShield);
+	bool HasPersonalCorruption() const { return !mPersonalCorruption.Empty(); }
+	bool PersonalCorruptionActive() const;
+	void StampLocalPersonalCorruption();
 	bool HasEnemyHex(EnemyHex theHex) const;
 	int EnemyHexControlDuration(int theTicks) const;
 	float EnemyHexSlow(float theRatio) const;

@@ -2,14 +2,19 @@
 
 #include "../System/BattleHud.h"
 #include "../System/RelayCloudSaveLayout.h"
+#include "../System/RelayDraftUiModel.h"
+#include "../../PvzpLib/PvzpCommon.h"
 #include "../../Resources.h"
 #include "GameButton.h"
+#include "FileSystem.h"
 #include "SexyAppBase.h"
 #include "graphics/Font.h"
 #include "graphics/Graphics.h"
 #include "graphics/SysFont.h"
 #include "widget/EditWidget.h"
+#include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -64,6 +69,45 @@ inline constexpr Sexy::Color StatusPillBg(34, 43, 60, 240);
 inline constexpr Sexy::Color StatusPillBorder(82, 98, 128, 255);
 inline constexpr Sexy::Color GoldPillBg(232, 186, 84, 245);
 inline constexpr Sexy::Color GoldPillText(30, 24, 16, 255);
+
+// Draft modal & 4-state hex palette (unified with slate-gold system)
+inline constexpr Sexy::Color DraftModalBg(24, 31, 44, 242);
+inline constexpr Sexy::Color DraftModalBorder(92, 110, 142, 255);
+inline constexpr Sexy::Color DraftGoldAccent(232, 186, 84, 220);
+inline constexpr Sexy::Color DraftTroughBg(18, 24, 36, 235);
+inline constexpr Sexy::Color DraftCardHoverBg(42, 54, 76, 250);
+inline constexpr Sexy::Color TextSun(255, 216, 89, 255);
+inline constexpr Sexy::Color PurpleCardGlow(186, 128, 255, 190);
+inline constexpr Sexy::Color InheritPillBg(120, 78, 24, 245);
+inline constexpr Sexy::Color InheritPillBorder(245, 215, 110, 255);
+inline constexpr Sexy::Color InheritPillText(255, 243, 196, 255);
+inline constexpr Sexy::Color ResetHintBorder(96, 178, 200, 210);
+inline constexpr Sexy::Color ResetHintText(200, 240, 250, 255);
+
+inline constexpr Sexy::Color TierSilver(159, 176, 200, 255);
+inline constexpr Sexy::Color TierGold(232, 186, 84, 255);
+inline constexpr Sexy::Color PrismaticCyan(110, 231, 245, 255);
+inline constexpr Sexy::Color PrismaticPurple(192, 132, 252, 255);
+inline constexpr Sexy::Color PrismaticPink(244, 114, 182, 255);
+
+inline constexpr Sexy::Color PollutionBg(42, 20, 32, 240);
+inline constexpr Sexy::Color PollutionDivider(168, 72, 112, 220);
+inline constexpr Sexy::Color PollutionBorder(168, 72, 112, 230);
+inline constexpr Sexy::Color PollutionDot(194, 82, 139, 255);
+inline constexpr Sexy::Color PollutionText(255, 212, 226, 255);
+
+inline constexpr Sexy::Color AmplifyCyan(110, 231, 245, 255);
+inline constexpr Sexy::Color AmplifyPillBg(22, 74, 88, 245);
+inline constexpr Sexy::Color AmplifyText(232, 255, 255, 255);
+
+inline constexpr Sexy::Color PactCrimson(255, 77, 141, 255);
+inline constexpr Sexy::Color PactBorder(230, 73, 128, 255);
+inline constexpr Sexy::Color PactPurple(168, 85, 247, 255);
+inline constexpr Sexy::Color PactPillBg(86, 22, 48, 245);
+inline constexpr Sexy::Color PactText(255, 227, 238, 255);
+inline constexpr Sexy::Color PactTransmuteHint(245, 183, 200, 255);
+inline constexpr Sexy::Color PlaqueTitleDark(35, 20, 8, 255);
+inline constexpr Sexy::Color PlaqueTitleHighlight(251, 224, 148, 178);
 } // namespace Colors
 
 namespace Detail
@@ -72,33 +116,252 @@ inline std::unique_ptr<Sexy::SysFont> LoadUprightFont(int pixelSize, bool bold)
 {
 	if (!Sexy::gSexyAppBase)
 		return nullptr;
-	// Strictly lock to project font zh-CN-font.ttf (never fall back to Microsoft YaHei or system fonts).
-	constexpr const char* kFontPaths[] = {
+	// Strictly lock to project font zh-CN-font.ttf (never fall back to Microsoft YaHei or OS system fonts).
+	constexpr const char* kRelPaths[] = {
 		"data/zh-CN-font.ttf",
 		"zh-CN-font.ttf",
+		"assets/ui/zh-CN-font.ttf",
+		"local/zh-CN/data/zh-CN-font.ttf",
 		"local/zh-CN-font.ttf",
+		"../zh-CN/data/zh-CN-font.ttf",
+		"../zh-CN-font.ttf",
+		"../../../local/zh-CN/data/zh-CN-font.ttf",
 		"../../../local/zh-CN-font.ttf",
 	};
-	for (const char* path : kFontPaths)
+	for (const char* path : kRelPaths)
 	{
 		if (auto font = Sexy::SysFont::Load(Sexy::gSexyAppBase, path, pixelSize, bold, false, false, false))
 			return font;
 	}
+#ifndef __ANDROID__
+	if (const char* base = SDL_GetBasePath())
+	{
+		const std::string baseDir(base);
+		const std::array<std::string, 5> kAbsPaths = {
+			baseDir + "data/zh-CN-font.ttf",
+			baseDir + "zh-CN-font.ttf",
+			baseDir + "assets/ui/zh-CN-font.ttf",
+			baseDir + "../../../local/zh-CN/data/zh-CN-font.ttf",
+			baseDir + "../../../local/zh-CN-font.ttf",
+		};
+		for (const auto& path : kAbsPaths)
+		{
+			if (auto font = Sexy::SysFont::Load(Sexy::gSexyAppBase, path, pixelSize, bold, false, false, false))
+				return font;
+		}
+	}
+#endif
 	return nullptr;
+}
+
+// Pairs project zh-CN-font.ttf (crisp upright FreeType CJK/Unicode) with native upright geometric
+// FONT_CONTINUUMBOLD14 for ASCII digits, currency, and operators (0-9, $, %, /, +, -, ., A-Z, a-z).
+// Eliminates FZShaoEr's slanted/handwritten Latin digits and BrianneTod italic bitmaps without
+// ever falling back to Microsoft YaHei or allocating extra scaled font textures.
+class UprightMixedFont final : public Sexy::_Font
+{
+public:
+	std::shared_ptr<Sexy::SysFont> mCjkFont;
+	Sexy::_Font* mAsciiFont = nullptr;
+	float mAsciiScale = 1.0f;
+
+	UprightMixedFont(std::shared_ptr<Sexy::SysFont> cjkFont, Sexy::_Font* asciiFont, int pixelSize)
+		: mCjkFont(std::move(cjkFont)),
+		  mAsciiFont(asciiFont),
+		  mAsciiScale(std::clamp(static_cast<float>(pixelSize) * 0.80f / 15.0f, 0.50f, 1.50f))
+	{
+		if (mCjkFont)
+		{
+			mAscent = mCjkFont->mAscent;
+			mAscentPadding = mCjkFont->mAscentPadding;
+			mHeight = mCjkFont->mHeight;
+			mLineSpacingOffset = mCjkFont->mLineSpacingOffset;
+		}
+	}
+
+	static constexpr bool UseAsciiFont(char32_t ch) noexcept
+	{
+		return ch >= 0x21 && ch <= 0x7E;
+	}
+
+	void SyncAsciiFont(Sexy::_Font* asciiFont) noexcept
+	{
+		if (!mAsciiFont && asciiFont)
+			mAsciiFont = asciiFont;
+	}
+
+	int CharWidth(char32_t theChar) override
+	{
+		if (mAsciiFont && UseAsciiFont(theChar))
+			return std::max(1, static_cast<int>(std::lround(mAsciiFont->CharWidth(theChar) * mAsciiScale)));
+		return mCjkFont ? mCjkFont->CharWidth(theChar) : 0;
+	}
+
+	int CharWidthKern(char32_t theChar, char32_t thePrevChar) override
+	{
+		const bool curAscii = (mAsciiFont != nullptr) && UseAsciiFont(theChar);
+		const bool prevAscii = (mAsciiFont != nullptr) && thePrevChar != 0 && UseAsciiFont(thePrevChar);
+		if (curAscii && prevAscii)
+			return std::max(1, static_cast<int>(std::lround(mAsciiFont->CharWidthKern(theChar, thePrevChar) * mAsciiScale)));
+		if (!curAscii && !prevAscii)
+			return mCjkFont ? mCjkFont->CharWidthKern(theChar, thePrevChar) : 0;
+		return CharWidth(theChar);
+	}
+
+	int StringWidth(std::string_view theString) override
+	{
+		if (theString.empty())
+			return 0;
+		if (!mAsciiFont)
+			return mCjkFont ? mCjkFont->StringWidth(theString) : 0;
+
+		int total = 0;
+		std::size_t pos = 0;
+		while (pos < theString.size())
+		{
+			const std::size_t runStart = pos;
+			char32_t firstCh = 0;
+			if (!Sexy::UTF8DecodeNext(theString, pos, firstCh))
+				break;
+			const bool isAsciiRun = UseAsciiFont(firstCh);
+			while (pos < theString.size())
+			{
+				std::size_t nextPos = pos;
+				char32_t nextCh = 0;
+				if (!Sexy::UTF8DecodeNext(theString, nextPos, nextCh))
+					break;
+				if (UseAsciiFont(nextCh) != isAsciiRun)
+					break;
+				pos = nextPos;
+			}
+			const std::string_view run = theString.substr(runStart, pos - runStart);
+			if (isAsciiRun)
+				total += static_cast<int>(std::lround(mAsciiFont->StringWidth(run) * mAsciiScale));
+			else if (mCjkFont)
+				total += mCjkFont->StringWidth(run);
+		}
+		return total;
+	}
+
+	void DrawString(Sexy::Graphics* g, int theX, int theY, std::string_view theString,
+		const Sexy::Color& theColor, const Sexy::Rect& theClipRect) override
+	{
+		if (!g || theString.empty())
+			return;
+		if (!mAsciiFont)
+		{
+			if (mCjkFont)
+				mCjkFont->DrawString(g, theX, theY, theString, theColor, theClipRect);
+			return;
+		}
+
+		int penX = theX;
+		std::size_t pos = 0;
+		while (pos < theString.size())
+		{
+			const std::size_t runStart = pos;
+			char32_t firstCh = 0;
+			if (!Sexy::UTF8DecodeNext(theString, pos, firstCh))
+				break;
+			const bool isAsciiRun = UseAsciiFont(firstCh);
+			while (pos < theString.size())
+			{
+				std::size_t nextPos = pos;
+				char32_t nextCh = 0;
+				if (!Sexy::UTF8DecodeNext(theString, nextPos, nextCh))
+					break;
+				if (UseAsciiFont(nextCh) != isAsciiRun)
+					break;
+				pos = nextPos;
+			}
+			const std::string_view run = theString.substr(runStart, pos - runStart);
+			if (isAsciiRun)
+			{
+				Sexy::Graphics runG(*g);
+				runG.mClipRect = runG.mClipRect.Intersection(theClipRect);
+				runG.SetLinearBlend(true);
+				runG.SetScale(mAsciiScale, mAsciiScale, static_cast<float>(penX), static_cast<float>(theY));
+				mAsciiFont->DrawString(&runG, penX, theY, run, theColor, runG.mClipRect);
+				penX += static_cast<int>(std::lround(mAsciiFont->StringWidth(run) * mAsciiScale));
+			}
+			else if (mCjkFont)
+			{
+				mCjkFont->DrawString(g, penX, theY, run, theColor, theClipRect);
+				penX += mCjkFont->StringWidth(run);
+			}
+		}
+	}
+
+	Sexy::_Font* Duplicate() override
+	{
+		return new UprightMixedFont(*this);
+	}
+};
+
+struct FontSlotCache
+{
+	std::array<std::unique_ptr<UprightMixedFont>, 8> mFonts{};
+	std::array<bool, 8> mAttempted{};
+	std::array<std::string, 8> mAttemptedResDir{};
+	bool mLoggedMiss = false;
+
+	void Release()
+	{
+		for (auto& f : mFonts)
+			f.reset();
+		mAttempted.fill(false);
+		for (auto& dir : mAttemptedResDir)
+			dir.clear();
+		mLoggedMiss = false;
+	}
+};
+
+inline FontSlotCache& SharedFontCache()
+{
+	static FontSlotCache sCache;
+	return sCache;
 }
 
 inline Sexy::_Font* CachedUprightFont(int slot, int pixelSize, bool bold, Sexy::_Font* fallback)
 {
-	static std::unique_ptr<Sexy::SysFont> sFonts[3];
-	static bool sAttempted[3] = {false, false, false};
-	if (!sAttempted[slot])
+	Sexy::_Font* uprightFallback = Sexy::FONT_CONTINUUMBOLD14 ? Sexy::FONT_CONTINUUMBOLD14 : fallback;
+	if (slot < 0 || slot >= 8)
+		return uprightFallback;
+	auto& cache = SharedFontCache();
+	const std::size_t idx = static_cast<std::size_t>(slot);
+	const std::string& curResDir = Sexy::GetResourceFolder();
+	if (!cache.mFonts[idx] && (!cache.mAttempted[idx] || cache.mAttemptedResDir[idx] != curResDir))
 	{
-		sAttempted[slot] = true;
-		sFonts[slot] = LoadUprightFont(pixelSize, bold);
+		cache.mAttempted[idx] = true;
+		cache.mAttemptedResDir[idx] = curResDir;
+		if (auto sysFont = LoadUprightFont(pixelSize, bold))
+		{
+			cache.mFonts[idx] = std::make_unique<UprightMixedFont>(
+				std::shared_ptr<Sexy::SysFont>(std::move(sysFont)),
+				Sexy::FONT_CONTINUUMBOLD14,
+				pixelSize);
+		}
+		else if (!cache.mLoggedMiss)
+		{
+			cache.mLoggedMiss = true;
+			SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+				"RelaySlateUi: failed to load zh-CN-font.ttf (resDir='%s'); using upright ContinuumBold fallback",
+				curResDir.c_str());
+		}
 	}
-	return sFonts[slot] ? static_cast<Sexy::_Font*>(sFonts[slot].get()) : fallback;
+	if (cache.mFonts[idx])
+	{
+		cache.mFonts[idx]->SyncAsciiFont(Sexy::FONT_CONTINUUMBOLD14);
+		return static_cast<Sexy::_Font*>(cache.mFonts[idx].get());
+	}
+	return uprightFallback;
 }
 } // namespace Detail
+
+inline void ReleaseSharedResources()
+{
+	Detail::SharedFontCache().Release();
+}
 
 inline Sexy::_Font* BodyFont()
 {
@@ -113,6 +376,31 @@ inline Sexy::_Font* HeadingFont()
 inline Sexy::_Font* ButtonFont()
 {
 	return Detail::CachedUprightFont(2, 16, true, Sexy::FONT_BRIANNETOD16);
+}
+
+inline Sexy::_Font* TitleFont()
+{
+	return Detail::CachedUprightFont(3, 19, true, Sexy::FONT_BRIANNETOD16);
+}
+
+inline Sexy::_Font* SmallFont()
+{
+	return Detail::CachedUprightFont(4, 11, false, Sexy::FONT_BRIANNETOD12);
+}
+
+inline Sexy::_Font* SmallBoldFont()
+{
+	return Detail::CachedUprightFont(5, 11, true, Sexy::FONT_BRIANNETOD12);
+}
+
+inline Sexy::_Font* CardTitleFont()
+{
+	return Detail::CachedUprightFont(6, 14, true, Sexy::FONT_BRIANNETOD16);
+}
+
+inline Sexy::_Font* MicroBoldFont()
+{
+	return Detail::CachedUprightFont(7, 10, true, Sexy::FONT_BRIANNETOD12);
 }
 
 inline int BaselineY(int y, int h, Sexy::_Font* font)
@@ -532,5 +820,174 @@ inline void StyleStoneButton(LawnStoneButton* btn, bool primaryGold)
 inline void StyleStoneButton(const std::unique_ptr<LawnStoneButton>& btn, bool primaryGold)
 {
 	StyleStoneButton(btn.get(), primaryGold);
+}
+
+// Draws the native 3-slice gray stone button texture cleanly scaled to any exact Box (e.g. 192x38, 196x38, 136x34).
+// Never tints the gray stone muddy brown; disabled state uses cool slate desaturation only.
+inline void DrawNativeStoneButtonFrame(Sexy::Graphics* g, const Box& box, bool pressed, bool hovered, bool enabled)
+{
+	if (!g || box.Empty())
+		return;
+	Sexy::Image* leftImg = (pressed && enabled) ? Sexy::IMAGE_BUTTON_DOWN_LEFT : Sexy::IMAGE_BUTTON_LEFT;
+	Sexy::Image* midImg = (pressed && enabled) ? Sexy::IMAGE_BUTTON_DOWN_MIDDLE : Sexy::IMAGE_BUTTON_MIDDLE;
+	Sexy::Image* rightImg = (pressed && enabled) ? Sexy::IMAGE_BUTTON_DOWN_RIGHT : Sexy::IMAGE_BUTTON_RIGHT;
+	if (!leftImg || !midImg || !rightImg || leftImg->mHeight <= 0)
+	{
+		DrawClosedBeveledBox(g, box, 2, enabled ? Colors::SlateBtnBg : Colors::DisabledBg,
+			enabled ? (hovered ? Colors::GoldBorder : Colors::SlateBtnBorder) : Colors::DisabledBorder, 1, false);
+		return;
+	}
+
+	Sexy::Graphics btnG(*g);
+	btnG.SetLinearBlend(true);
+	if (!enabled)
+	{
+		btnG.SetColorizeImages(true);
+		btnG.SetColor(Sexy::Color(138, 146, 162, 178));
+	}
+	else if (hovered && !pressed)
+	{
+		btnG.SetColorizeImages(true);
+		btnG.SetColor(Sexy::Color(255, 255, 255, 255));
+	}
+
+	const float scaleY = static_cast<float>(box.h) / static_cast<float>(leftImg->mHeight);
+	int leftW = std::max(8, static_cast<int>(std::lround(leftImg->mWidth * scaleY)));
+	int rightW = std::max(8, static_cast<int>(std::lround(rightImg->mWidth * scaleY)));
+	if (leftW + rightW > box.w)
+	{
+		leftW = box.w / 2;
+		rightW = box.w - leftW;
+	}
+	const int midW = std::max(0, box.w - leftW - rightW);
+	const int drawX = box.x + ((pressed && enabled) ? 1 : 0);
+
+	btnG.DrawImage(leftImg, Sexy::Rect(drawX, box.y, leftW, box.h),
+		Sexy::Rect(0, 0, leftImg->mWidth, leftImg->mHeight));
+	if (midW > 0)
+	{
+		btnG.DrawImage(midImg, Sexy::Rect(drawX + leftW, box.y, midW, box.h),
+			Sexy::Rect(0, 0, midImg->mWidth, midImg->mHeight));
+	}
+	btnG.DrawImage(rightImg, Sexy::Rect(drawX + leftW + midW, box.y, rightW, box.h),
+		Sexy::Rect(0, 0, rightImg->mWidth, rightImg->mHeight));
+
+	if (!enabled)
+	{
+		// Cool neutral slate veil so disabled stone buttons remain legible and never muddy.
+		BattleHud::DrawBeveledRect(g, box.x + 2, box.y + 2, std::max(1, box.w - 4), std::max(1, box.h - 4), 2,
+			Sexy::Color(22, 28, 40, 108));
+	}
+	else if (hovered && !pressed)
+	{
+		// Soft additive surface lift instead of a harsh 1px yellow box.
+		Sexy::Graphics glowG(*g);
+		glowG.SetDrawMode(Sexy::Graphics::DRAWMODE_ADDITIVE);
+		BattleHud::DrawBeveledRect(&glowG, box.x + 2, box.y + 2, std::max(1, box.w - 4), std::max(1, box.h - 4), 2,
+			Sexy::Color(255, 244, 210, 28));
+	}
+}
+
+// Pure-code vector mini icons (immune to font glyph gaps such as U+2600 sun symbol).
+inline void DrawMiniCoinIcon(Sexy::Graphics* g, int cx, int cy, int radius = 5,
+	const Sexy::Color& rimCol = Sexy::Color(245, 215, 110, 255),
+	const Sexy::Color& fillCol = Sexy::Color(214, 158, 46, 255))
+{
+	if (!g || radius < 3)
+		return;
+	const int d = radius * 2;
+	BattleHud::DrawBeveledRect(g, cx - radius, cy - radius, d, d, 2, rimCol);
+	BattleHud::DrawBeveledRect(g, cx - radius + 1, cy - radius + 1, d - 2, d - 2, 1, fillCol);
+	g->SetColor(Sexy::Color(255, 246, 200, 235));
+	g->FillRect(cx - 1, cy - radius + 2, 2, d - 4);
+}
+
+inline void DrawMiniSunIcon(Sexy::Graphics* g, int cx, int cy, int radius = 5,
+	const Sexy::Color& sunCol = Colors::TextSun)
+{
+	if (!g || radius < 3)
+		return;
+	const int coreR = std::max(2, radius - 2);
+	g->SetColor(sunCol);
+	// 4 cardinal rays
+	g->FillRect(cx, cy - radius, 1, 2);
+	g->FillRect(cx, cy + radius - 1, 1, 2);
+	g->FillRect(cx - radius, cy, 2, 1);
+	g->FillRect(cx + radius - 1, cy, 2, 1);
+	// 4 diagonal ray dots
+	const int diag = std::max(2, radius - 1);
+	g->FillRect(cx - diag, cy - diag, 1, 1);
+	g->FillRect(cx + diag, cy - diag, 1, 1);
+	g->FillRect(cx - diag, cy + diag, 1, 1);
+	g->FillRect(cx + diag, cy + diag, 1, 1);
+	// Warm disc core + bright center
+	BattleHud::DrawBeveledRect(g, cx - coreR, cy - coreR, coreR * 2 + 1, coreR * 2 + 1, 1, sunCol);
+	g->SetColor(Sexy::Color(255, 248, 210, std::min(255, sunCol.mAlpha)));
+	g->FillRect(cx - 1, cy - 1, 2, 2);
+}
+
+inline void DrawMiniTriangleUp(Sexy::Graphics* g, int cx, int cy, int halfW, int halfH, const Sexy::Color& color)
+{
+	if (!g || halfW <= 0 || halfH <= 0)
+		return;
+	DrawFilledTriangle(g, cx, cy - halfH, cx - halfW, cy + halfH, cx + halfW, cy + halfH, color);
+}
+
+inline void DrawMiniDiamond(Sexy::Graphics* g, int cx, int cy, int halfSize, const Sexy::Color& color)
+{
+	if (!g || halfSize <= 0)
+		return;
+	Sexy::Point pts[4] = {
+		{cx, cy - halfSize},
+		{cx + halfSize, cy},
+		{cx, cy + halfSize},
+		{cx - halfSize, cy},
+	};
+	g->SetColor(color);
+	g->PolyFill(pts, 4);
+}
+
+inline std::vector<std::string> WrapTextForFont(std::string_view text, Sexy::_Font* font, int maxWidth)
+{
+	if (!font || text.empty())
+		return {};
+	return RelayDraftUi::WrapUtf8Lines(text, maxWidth, [font](std::string_view s) {
+		return font->StringWidth(s);
+	});
+}
+
+inline int DrawWrappedTextClipped(Sexy::Graphics* g, std::string_view text, Sexy::_Font* font,
+	const Sexy::Color& color, const Box& box, DrawStringJustification align = DS_ALIGN_CENTER,
+	int lineSpacingDelta = 0, bool centerVertically = false, bool shadow = false)
+{
+	if (!g || !font || text.empty() || box.Empty())
+		return 0;
+	const auto lines = WrapTextForFont(text, font, box.w);
+	if (lines.empty())
+		return 0;
+	const int lineH = std::max(font->GetAscent() + 2, font->GetLineSpacing() + lineSpacingDelta);
+	const int totalH = static_cast<int>(lines.size()) * lineH;
+	int startY = box.y;
+	if (centerVertically && totalH < box.h)
+		startY = box.y + (box.h - totalH) / 2;
+
+	Sexy::Graphics textG(*g);
+	textG.ClipRect(box.x, box.y, box.w, box.h);
+	for (std::size_t i = 0; i < lines.size(); ++i)
+	{
+		const int rowY = startY + static_cast<int>(i) * lineH;
+		if (rowY > box.Bottom())
+			break;
+		const int baseY = BaselineY(rowY, lineH, font);
+		int drawX = box.x;
+		if (align == DS_ALIGN_CENTER || align == DS_ALIGN_CENTER_VERTICAL_MIDDLE)
+			drawX = box.x + box.w / 2;
+		else if (align == DS_ALIGN_RIGHT || align == DS_ALIGN_RIGHT_VERTICAL_MIDDLE)
+			drawX = box.Right();
+		if (shadow)
+			PvzpDrawString(&textG, lines[i], drawX + 1, baseY + 1, font, Colors::TextShadow, align);
+		PvzpDrawString(&textG, lines[i], drawX, baseY, font, color, align);
+	}
+	return totalH;
 }
 } // namespace RelaySlateUi

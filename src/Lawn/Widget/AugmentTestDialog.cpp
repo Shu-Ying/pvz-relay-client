@@ -1,5 +1,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "AugmentTestDialog.h"
+#include "AugmentTestDraftDialog.h"
+#include "RelaySlateUi.h"
 
 #include "../../LawnApp.h"
 #include "../../Resources.h"
@@ -8,6 +10,7 @@
 #include "../LawnCommon.h"
 #include "../SeedPacket.h"
 #include "../Zombie.h"
+#include "../System/EnemyHex.h"
 #include "GameButton.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
@@ -24,18 +27,36 @@ int SeedLimit(const AugmentTestSetup& theSetup)
 }
 
 constexpr int Rows = 5;
-Rect TabButton(int i) { return Rect(29 + i * 160, 61, 152, 38); }
+Rect TabButton(int i) { return Rect(29 + i * 109, 61, 105, 36); }
 Rect ListRow(int i) { return Rect(34, 148 + i * 49, 644, 44); }
 Rect RemoveStackButton(int i) { return Rect(534, ListRow(i).mY, 46, 44); }
 Rect AddStackButton(int i) { return Rect(632, ListRow(i).mY, 46, 44); }
 const Rect Prev(34, 403, 122, 39), Next(166, 403, 122, 39), Tier(448, 104, 230, 39);
 const Rect Start(34, 460, 152, 42), Baseline(194, 460, 152, 42), Lan(354, 460, 181, 42), Back(543, 460, 135, 42);
-const Rect Map(34, 110, 294, 39), Sun(352, 110, 326, 39), Stars(34, 159, 294, 39), Imitater(352, 159, 326, 39);
-const Rect ZombieChoice(34, 218, 294, 39), RowChoice(352, 218, 150, 39), Spawn(520, 218, 158, 39);
-const Rect Pause(34, 279, 294, 39), Step(352, 279, 326, 39);
-const Rect GraveColumn(34, 332, 294, 39), SpawnGrave(352, 332, 326, 39);
-const Rect NoSeedCooldown(34, 377, 294, 39);
-const Rect DeployMowers(352, 377, 326, 39);
+
+// Battle tab rects (height >= 34px)
+const Rect Map(34, 106, 208, 36), Sun(250, 106, 210, 36), Stars(468, 106, 210, 36);
+const Rect Imitater(34, 150, 314, 36), ZombieChoice(356, 150, 322, 36);
+const Rect RowChoice(34, 194, 148, 36), Spawn(190, 194, 158, 36), ClearZombies(356, 194, 156, 36), AutoWaves(520, 194, 158, 36);
+const Rect Pause(34, 238, 208, 36), Step(250, 238, 210, 36), NoSeedCooldown(468, 238, 210, 36);
+const Rect GraveColumn(34, 282, 208, 36), SpawnGrave(250, 282, 210, 36), DeployMowers(468, 282, 210, 36);
+const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), BossFireBtn(362, 330, 156, 36), BossWinBtn(526, 330, 152, 36);
+
+// Draft tab rects
+const Rect DraftCoins(34, 110, 234, 38), DraftCoins0(276, 110, 62, 38), DraftCoins500(344, 110, 72, 38), DraftCoins2000(422, 110, 82, 38), DraftModeBtn(512, 110, 166, 38);
+const Rect DraftPreset(34, 158, 316, 38), DraftOverride(358, 158, 320, 38);
+const Rect DraftOpenPlant(34, 206, 208, 38), DraftOpenHex(250, 206, 210, 38), DraftResetInherit(468, 206, 210, 38);
+const Rect DraftQueue53(34, 254, 316, 38), DraftQueue21(358, 254, 320, 38);
+const Rect DraftTransClean(34, 302, 316, 38), DraftTransPolluted(358, 302, 320, 38);
+
+// Enemy / Modes / Settlement tab rects
+const Rect EnemySub0(34, 104, 168, 36), EnemySub1(210, 104, 168, 36), EnemySub2(386, 104, 168, 36), EnemyClearBtn(562, 104, 116, 36);
+const Rect RunModeBtn(34, 152, 210, 38), RunStageBtn(252, 152, 210, 38), RunDiffBtn(470, 152, 208, 38);
+const Rect ScorePrepBtn(34, 200, 156, 38), ScoreFightBtn(198, 200, 156, 38), ScoreRushBtn(362, 200, 156, 38), ScoreStackBtn(526, 200, 152, 38);
+const Rect ScoreClearBtn(34, 248, 208, 38), ScoreP4Btn(250, 248, 210, 38), RaceVoteBtn(468, 248, 210, 38);
+const Rect SimPlayersBtn(34, 298, 316, 38), SimMowersBtn(358, 298, 320, 38);
+const Rect FinScoreWin(34, 346, 156, 38), FinScoreLose(198, 346, 156, 38), FinRaceWin(362, 346, 156, 38), FinRaceLose(526, 346, 152, 38);
+
 constexpr int StageColumns = 2;
 constexpr int StageRowHeight = 42;
 constexpr int StageViewHeight = 6 * StageRowHeight;
@@ -140,6 +161,40 @@ std::string StageName(LawnApp& app, AugmentTestStage stage)
 	}
 	return {};
 }
+
+std::string PresetName(LawnApp& app, AugmentTestDraftPreset p)
+{
+	switch (p)
+	{
+	case AugmentTestDraftPreset::CleanThreeTiers: return app.GetString("HEX_TEST_PRESET_CLEAN", "Preset: Clean S/G/P");
+	case AugmentTestDraftPreset::PollutedThreeTiers: return app.GetString("HEX_TEST_PRESET_POLLUTED", "Preset: Polluted S/G/P");
+	case AugmentTestDraftPreset::FourStateMixed: return app.GetString("HEX_TEST_PRESET_MIXED", "Preset: 4-State Mixed");
+	case AugmentTestDraftPreset::DoublePromoteReady: return app.GetString("HEX_TEST_PRESET_DOUBLE", "Preset: 2-Step Ready");
+	default: return app.GetString("HEX_TEST_PRESET_RANDOM", "Preset: Random");
+	}
+}
+
+std::string OverrideName(LawnApp& app, AugmentTestRefreshOverride ov)
+{
+	switch (ov)
+	{
+	case AugmentTestRefreshOverride::ForcePollute: return app.GetString("HEX_TEST_OV_POLLUTE", "Refresh: Force Pollute");
+	case AugmentTestRefreshOverride::ForceAmplify: return app.GetString("HEX_TEST_OV_AMPLIFY", "Refresh: Force Amplify");
+	case AugmentTestRefreshOverride::ForcePact: return app.GetString("HEX_TEST_OV_PACT", "Refresh: Force Pact");
+	case AugmentTestRefreshOverride::ForceDoublePrismatic: return app.GetString("HEX_TEST_OV_DOUBLE", "Refresh: Force 2-Step Prismatic");
+	default: return app.GetString("HEX_TEST_OV_DEFAULT", "Refresh: Default Odds");
+	}
+}
+
+std::string RunModeName(LawnApp& app, AugmentTestRunMode mode)
+{
+	switch (mode)
+	{
+	case AugmentTestRunMode::Score: return app.GetString("HEX_TEST_MODE_SCORE", "Mode: Score");
+	case AugmentTestRunMode::Race: return app.GetString("HEX_TEST_MODE_RACE", "Mode: Race");
+	default: return app.GetString("HEX_TEST_MODE_STANDARD", "Mode: Standard");
+	}
+}
 }
 
 AugmentTestDialog::AugmentTestDialog(LawnApp* theApp)
@@ -160,7 +215,18 @@ std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerks() const
 
 int AugmentTestDialog::ItemCount() const
 {
-	return mTab == Tab::Perks ? static_cast<int>(VisiblePerks().size()) : (SEED_IMITATER + 1 + ExtensionPlants::AvailableCount());
+	if (mTab == Tab::Perks)
+		return static_cast<int>(VisiblePerks().size());
+	if (mTab == Tab::Plants)
+		return SEED_IMITATER + 1 + ExtensionPlants::AvailableCount();
+	if (mTab == Tab::Enemy)
+	{
+		if (mEnemySub == EnemySub::EnemyHex)
+			return static_cast<int>(EnemyHexDefinitions.size());
+		if (mEnemySub == EnemySub::Corruption)
+			return static_cast<int>(PersonalCorruptionAffixDefinitions.size());
+	}
+	return 0;
 }
 
 void AugmentTestDialog::ChangeStack(const RelayPerkDefinition& thePerk, int theDelta)
@@ -210,13 +276,17 @@ void AugmentTestDialog::Draw(Graphics* g)
 		DrawStoneButton(&aDraw, aRect.mX, aRect.mY, aRect.mWidth, aRect.mHeight, false, aHover, aLabel);
 	};
 	const auto aText = [&](const std::string& aLabel, int x, int y, Color aColor = Color(255, 235, 176)) {
-		PvzpDrawString(g, aLabel, x, y, FONT_BRIANNETOD16, aColor, DS_ALIGN_LEFT);
+		PvzpDrawString(g, aLabel, x, y, RelaySlateUi::BodyFont(), aColor, DS_ALIGN_LEFT);
 	};
 	aButton(TabButton(0), mApp->GetString("RELAY_AUGMENT_LIST", "Augments"), mTab != Tab::Perks);
 	aButton(TabButton(1), mApp->GetString("HEX_TEST_PLANTS", "Plants"), mTab != Tab::Plants);
 	aButton(TabButton(2), mApp->GetString("HEX_TEST_BATTLE", "Battle Setup"), mTab != Tab::Battle);
 	if (!aLan)
+	{
 		aButton(TabButton(3), mApp->GetString("HEX_TEST_STAGE", "Stage Rules"), mTab != Tab::Stage);
+		aButton(TabButton(4), mApp->GetString("HEX_TEST_TAB_DRAFT", "Draft/4-State"), mTab != Tab::Draft);
+		aButton(TabButton(5), mApp->GetString("HEX_TEST_TAB_ENEMY", "Enemy/End"), mTab != Tab::Enemy);
+	}
 
 	if (mTab == Tab::Battle)
 	{
@@ -234,21 +304,126 @@ void AugmentTestDialog::Draw(Graphics* g)
 		const int aRow = aSetup.row + 1;
 		aButton(RowChoice, std::vformat(mApp->GetString("HEX_TEST_ROW", "Lane {}"), std::make_format_args(aRow)));
 		aButton(Spawn, mApp->GetString("HEX_TEST_SPAWN", "Spawn"), aSolo || aLan);
+		aButton(ClearZombies, mApp->GetString("HEX_TEST_CLEAR_ZOMBIES", "Clear Zombies"), aSolo);
+		if (!aLan)
+		{
+			aButton(AutoWaves, aSetup.autoWaves ?
+				mApp->GetString("HEX_TEST_AUTO_WAVES_ON", "Auto Waves: On") :
+				mApp->GetString("HEX_TEST_AUTO_WAVES_OFF", "Auto Waves: Off"));
+		}
 		aButton(Pause, mApp->mAugmentTestPaused ? mApp->GetString("HEX_TEST_RESUME", "Resume battle") :
 			mApp->GetString("HEX_TEST_PAUSE", "Pause battle"), aSolo);
 		aButton(Step, mApp->GetString("HEX_TEST_STEP", "Advance one tick"), aSolo);
-		const int aColumn = aSetup.graveColumn + 1;
-		aButton(GraveColumn, std::vformat(mApp->GetString("HEX_TEST_GRAVE_COLUMN", "Gravestone column {}"), std::make_format_args(aColumn)));
-		aButton(SpawnGrave, mApp->GetString("HEX_TEST_SPAWN_GRAVE", "Spawn gravestone"), aSolo || aLan);
 		aButton(NoSeedCooldown, aSetup.noSeedCooldown ?
 			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_ON", "No seed cooldown: On") :
 			mApp->GetString("HEX_TEST_NO_SEED_COOLDOWN_OFF", "No seed cooldown: Off"));
+		const int aColumn = aSetup.graveColumn + 1;
+		aButton(GraveColumn, std::vformat(mApp->GetString("HEX_TEST_GRAVE_COLUMN", "Gravestone column {}"), std::make_format_args(aColumn)));
+		aButton(SpawnGrave, mApp->GetString("HEX_TEST_SPAWN_GRAVE", "Spawn gravestone"), aSolo || aLan);
 		if (!aLan)
 			aButton(DeployMowers, aSetup.deployMowers ?
 				mApp->GetString("HEX_TEST_MOWERS_ON", "Deploy mowers: On") :
 				mApp->GetString("HEX_TEST_MOWERS_OFF", "Deploy mowers: Off"));
+		if (aSolo && mApp->mBoard->IsBossTestStage())
+		{
+			aButton(BossPhaseBtn, mApp->GetString("HEX_TEST_BOSS_NEXT_PHASE", "Boss Next Phase"));
+			aButton(BossSkillBtn, mApp->GetString("HEX_TEST_BOSS_ICEBALL", "Boss Ice Ball"));
+			aButton(BossFireBtn, mApp->GetString("HEX_TEST_BOSS_FIREBALL", "Boss Fire Ball"));
+			aButton(BossWinBtn, mApp->GetString("HEX_TEST_BOSS_VICTORY", "Boss Victory"));
+		}
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
 			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
+	}
+	else if (mTab == Tab::Draft)
+	{
+		aButton(DraftCoins, std::vformat(mApp->GetString("HEX_TEST_COINS", "Coins {}"), std::make_format_args(aSetup.coins)));
+		aButton(DraftCoins0, "0");
+		aButton(DraftCoins500, "500");
+		aButton(DraftCoins2000, "2000");
+		aButton(DraftModeBtn, aSetup.draftScoreMode ?
+			mApp->GetString("HEX_TEST_DRAFT_MODE_SCORE", "Draft: Score") :
+			mApp->GetString("HEX_TEST_DRAFT_MODE_RACE", "Draft: Race"));
+		aButton(DraftPreset, PresetName(*mApp, aSetup.hexPreset));
+		aButton(DraftOverride, OverrideName(*mApp, aSetup.refreshOverride));
+		aButton(DraftOpenPlant, mApp->GetString("HEX_TEST_OPEN_PLANT_DRAFT", "Open Plant Draft"), aSolo);
+		aButton(DraftOpenHex, mApp->GetString("HEX_TEST_OPEN_HEX_DRAFT", "Open Hex Draft"), aSolo);
+		aButton(DraftResetInherit, mApp->GetString("HEX_TEST_RESET_INHERIT", "Reset Plant Sun Tier"));
+		aButton(DraftQueue53, mApp->GetString("HEX_TEST_QUEUE_53", "Simulate Queue (5P+3H)"), aSolo);
+		aButton(DraftQueue21, mApp->GetString("HEX_TEST_QUEUE_21", "Simulate Queue (2P+1H)"), aSolo);
+		aButton(DraftTransClean, mApp->GetString("HEX_TEST_TRANS_CLEAN", "Transmutation (Clean)"), aSolo);
+		aButton(DraftTransPolluted, mApp->GetString("HEX_TEST_TRANS_POLLUTED", "Transmutation (Polluted)"), aSolo);
+		aText(mApp->GetString("HEX_TEST_DRAFT_HINT", "Start test first, then launch real draft & 4-state UIs."), 36, 420);
+	}
+	else if (mTab == Tab::Enemy)
+	{
+		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", "Enemy Hex (19)"), mEnemySub != EnemySub::EnemyHex);
+		aButton(EnemySub1, mApp->GetString("HEX_TEST_SUB_CORRUPT", "Corruption (7)"), mEnemySub != EnemySub::Corruption);
+		aButton(EnemySub2, mApp->GetString("HEX_TEST_SUB_MODES", "Modes & Finish"), mEnemySub != EnemySub::ModesAndFinish);
+		aButton(EnemyClearBtn, mApp->GetString("HEX_TEST_CLEAR_ALL", "Clear All"), mEnemySub != EnemySub::ModesAndFinish);
+
+		if (mEnemySub == EnemySub::ModesAndFinish)
+		{
+			aButton(RunModeBtn, RunModeName(*mApp, aSetup.runMode));
+			if (aSetup.runMode == AugmentTestRunMode::Race)
+			{
+				aButton(RunStageBtn, std::vformat(mApp->GetString("HEX_TEST_RACE_STAGE", "Stage {}"), std::make_format_args(aSetup.raceStageIndex)));
+				const int diffIdx = std::clamp(aSetup.raceDifficulty, 0, 3);
+				const std::string diffName = diffIdx == 0 ? mApp->GetString("RELAY_ROOM_FAST", "Fast") :
+					diffIdx == 2 ? mApp->GetString("RELAY_ROOM_HARD", "Hard") :
+					diffIdx == 3 ? mApp->GetString("RELAY_ROOM_EXTREME", "Extreme") :
+					mApp->GetString("RELAY_ROOM_NORMAL", "Normal");
+				aButton(RunDiffBtn, std::vformat(mApp->GetString("HEX_TEST_RACE_DIFF", "Diff: {}"), std::make_format_args(diffName)));
+			}
+			else
+			{
+				const int pIdx = aSetup.scoreStageIndex;
+				aButton(RunStageBtn, std::vformat(mApp->GetString("HEX_TEST_SCORE_STAGE", "Score P{}"), std::make_format_args(pIdx)));
+				aButton(RunDiffBtn, mApp->GetString("HEX_TEST_MODE_APPLY_HINT", "Apply via Start"), false);
+			}
+			aButton(ScorePrepBtn, mApp->GetString("HEX_TEST_SCORE_PREP", "Enter 0CD Prep"), aSolo);
+			aButton(ScoreFightBtn, mApp->GetString("HEX_TEST_SCORE_FIGHT", "Start Combat"), aSolo);
+			aButton(ScoreRushBtn, mApp->GetString("HEX_TEST_SCORE_RUSH", "Unlock Rush Ring"), aSolo);
+			aButton(ScoreStackBtn, mApp->GetString("HEX_TEST_SCORE_STACK", "Add x2.00 Layer"), aSolo);
+			aButton(ScoreClearBtn, mApp->GetString("HEX_TEST_SCORE_CLEAR", "Stage Recycle Clear"), aSolo);
+			aButton(ScoreP4Btn, mApp->GetString("HEX_TEST_SCORE_P4_10S", "P4 Timer -> 10s"), aSolo);
+			aButton(RaceVoteBtn, mApp->GetString("HEX_TEST_RACE_VOTE", "Trigger Hex Vote"), aSolo);
+			aButton(SimPlayersBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_PLAYERS", "Sim Players: {}"), std::make_format_args(aSetup.simPlayerCount)));
+			aButton(SimMowersBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_MOWERS", "Sim Mowers: {}"), std::make_format_args(aSetup.simMowersLeft)));
+			aButton(FinScoreWin, mApp->GetString("HEX_TEST_FIN_SCORE_WIN", "Score Victory"), aSolo);
+			aButton(FinScoreLose, mApp->GetString("HEX_TEST_FIN_SCORE_LOSE", "Score Defeat"), aSolo);
+			aButton(FinRaceWin, mApp->GetString("HEX_TEST_FIN_RACE_WIN", "Race Victory"), aSolo);
+			aButton(FinRaceLose, mApp->GetString("HEX_TEST_FIN_RACE_LOSE", "Race Defeat"), aSolo);
+		}
+		else
+		{
+			for (int i = 0; i < Rows && mPage * Rows + i < ItemCount(); ++i)
+			{
+				const int idx = mPage * Rows + i;
+				const Rect aRect = ListRow(i);
+				g->SetColor(aRect.Contains(aMouse) ? Color(79, 72, 66) : Color(53, 47, 43));
+				g->FillRect(aRect);
+				if (mEnemySub == EnemySub::EnemyHex)
+				{
+					const auto& def = EnemyHexDefinitions[static_cast<size_t>(idx)];
+					const std::string tierTag = "[" + RelayQualityLabel(mApp, static_cast<RelayPerkQuality>(def.tier)) + "] ";
+					aText(tierTag + mApp->GetString(def.nameKey, def.name), aRect.mX + 10, aRect.mY + 27);
+					const bool on = aSetup.enemyHexes[static_cast<size_t>(idx)];
+					aText(on ? mApp->GetString("HEX_TEST_STATE_ON", "ON") : mApp->GetString("HEX_TEST_STATE_OFF", "OFF"),
+						aRect.mX + 585, aRect.mY + 27, on ? Color(148, 240, 148) : Color(170, 170, 170));
+				}
+				else
+				{
+					const auto& def = PersonalCorruptionAffixDefinitions[static_cast<size_t>(idx)];
+					aText(mApp->GetString(def.nameKey, def.name), aRect.mX + 10, aRect.mY + 27);
+					const int t = aSetup.personalCorruptionTiers[static_cast<size_t>(idx)];
+					const std::string tLabel = t == 0 ? mApp->GetString("HEX_TEST_STATE_OFF", "OFF")
+						: RelayQualityLabel(mApp, static_cast<RelayPerkQuality>(t));
+					aText(tLabel, aRect.mX + 575, aRect.mY + 27, t > 0 ? Color(255, 196, 128) : Color(170, 170, 170));
+				}
+			}
+			aButton(Prev, mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"), mPage > 0);
+			aButton(Next, mApp->GetString("RELAY_ROOMS_NEXT", "Next"), (mPage + 1) * Rows < ItemCount());
+		}
 	}
 	else if (mTab == Tab::Stage)
 	{
@@ -444,11 +619,15 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		}
 		mApp->ShowRelayLobby();
 	}
-	else if (aLeft && (TabButton(0).Contains(p) || TabButton(1).Contains(p) ||
-		TabButton(2).Contains(p) || (!aLan && TabButton(3).Contains(p))))
+	else if (aLeft && (TabButton(0).Contains(p) || TabButton(1).Contains(p) || TabButton(2).Contains(p) ||
+		(!aLan && (TabButton(3).Contains(p) || TabButton(4).Contains(p) || TabButton(5).Contains(p)))))
 	{
-		mTab = TabButton(0).Contains(p) ? Tab::Perks : TabButton(1).Contains(p) ? Tab::Plants :
-			TabButton(2).Contains(p) ? Tab::Battle : Tab::Stage;
+		if (TabButton(0).Contains(p)) mTab = Tab::Perks;
+		else if (TabButton(1).Contains(p)) mTab = Tab::Plants;
+		else if (TabButton(2).Contains(p)) mTab = Tab::Battle;
+		else if (TabButton(3).Contains(p)) mTab = Tab::Stage;
+		else if (TabButton(4).Contains(p)) mTab = Tab::Draft;
+		else mTab = Tab::Enemy;
 		mPage = 0;
 	}
 	else if (mTab == Tab::Stage)
@@ -474,14 +653,122 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		mStageDragStart = p;
 		mStageDragStartScroll = mStageScroll;
 	}
+	else if (mTab == Tab::Draft)
+	{
+		if (DraftCoins.Contains(p))
+			aSetup.coins = std::clamp(aSetup.coins + aDelta * 100, 0, 99990);
+		else if (aLeft && DraftCoins0.Contains(p))
+			aSetup.coins = 0;
+		else if (aLeft && DraftCoins500.Contains(p))
+			aSetup.coins = 500;
+		else if (aLeft && DraftCoins2000.Contains(p))
+			aSetup.coins = 2000;
+		else if (aLeft && DraftModeBtn.Contains(p))
+			aSetup.draftScoreMode = !aSetup.draftScoreMode;
+		else if (DraftPreset.Contains(p))
+			aSetup.hexPreset = static_cast<AugmentTestDraftPreset>(aCycle(static_cast<int>(aSetup.hexPreset), 5));
+		else if (DraftOverride.Contains(p))
+			aSetup.refreshOverride = static_cast<AugmentTestRefreshOverride>(aCycle(static_cast<int>(aSetup.refreshOverride), 5));
+		else if (aLeft && DraftResetInherit.Contains(p))
+			aSetup.plantInheritTiers.fill(0);
+		else if (aLeft && aSolo)
+		{
+			if (DraftOpenPlant.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::PlantSingle));
+			else if (DraftOpenHex.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::HexSingle));
+			else if (DraftQueue53.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::ScoreQueue), 5, 3);
+			else if (DraftQueue21.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::ScoreQueue), 2, 1);
+			else if (DraftTransClean.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::TransmutationClean));
+			else if (DraftTransPolluted.Contains(p))
+				mApp->ShowAugmentTestDraft(static_cast<int>(AugmentTestDraftDialog::Mode::TransmutationPolluted));
+		}
+	}
+	else if (mTab == Tab::Enemy)
+	{
+		if (aLeft && EnemySub0.Contains(p)) { mEnemySub = EnemySub::EnemyHex; mPage = 0; }
+		else if (aLeft && EnemySub1.Contains(p)) { mEnemySub = EnemySub::Corruption; mPage = 0; }
+		else if (aLeft && EnemySub2.Contains(p)) { mEnemySub = EnemySub::ModesAndFinish; mPage = 0; }
+		else if (aLeft && EnemyClearBtn.Contains(p))
+		{
+			if (mEnemySub == EnemySub::EnemyHex) aSetup.enemyHexes.fill(false);
+			else if (mEnemySub == EnemySub::Corruption) aSetup.personalCorruptionTiers.fill(0);
+		}
+		else if (mEnemySub == EnemySub::ModesAndFinish)
+		{
+			if (RunModeBtn.Contains(p))
+			{
+				aSetup.runMode = static_cast<AugmentTestRunMode>(aCycle(static_cast<int>(aSetup.runMode), 3));
+				aSetup.autoWaves = aSetup.runMode != AugmentTestRunMode::Standard;
+				if (aSetup.runMode == AugmentTestRunMode::Score && aSetup.sun == 3000)
+					aSetup.sun = 1000;
+			}
+			else if (RunStageBtn.Contains(p))
+			{
+				if (aSetup.runMode == AugmentTestRunMode::Race)
+					aSetup.raceStageIndex = aCycle(aSetup.raceStageIndex - 1, 7) + 1;
+				else
+					aSetup.scoreStageIndex = aCycle(aSetup.scoreStageIndex - 1, 4) + 1;
+			}
+			else if (aSetup.runMode == AugmentTestRunMode::Race && RunDiffBtn.Contains(p))
+				aSetup.raceDifficulty = aCycle(aSetup.raceDifficulty, 4);
+			else if (SimPlayersBtn.Contains(p))
+				aSetup.simPlayerCount = aCycle(aSetup.simPlayerCount - 1, 4) + 1;
+			else if (SimMowersBtn.Contains(p))
+				aSetup.simMowersLeft = aCycle(aSetup.simMowersLeft, 7);
+			else if (aLeft && aSolo)
+			{
+				if (ScorePrepBtn.Contains(p)) { mApp->mBoard->EnterTestScorePrep(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (ScoreFightBtn.Contains(p)) { mApp->mBoard->ExitTestScorePrep(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (ScoreRushBtn.Contains(p)) { mApp->mBoard->UnlockTestScoreRush(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (ScoreStackBtn.Contains(p)) { mApp->mBoard->AddTestScoreRushLayer(200); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (ScoreClearBtn.Contains(p)) { mApp->mBoard->TriggerTestScoreStageClear(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (ScoreP4Btn.Contains(p)) { mApp->mBoard->FastForwardTestScoreP4(10000); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (RaceVoteBtn.Contains(p)) { mApp->mBoard->TriggerTestEnemyHexVote(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (FinScoreWin.Contains(p)) { mApp->mBoard->TriggerTestFinish(true, true); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (FinScoreLose.Contains(p)) { mApp->mBoard->TriggerTestFinish(true, false); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (FinRaceWin.Contains(p)) { mApp->mBoard->TriggerTestFinish(false, true); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (FinRaceLose.Contains(p)) { mApp->mBoard->TriggerTestFinish(false, false); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+			}
+		}
+		else if (aLeft && Prev.Contains(p) && mPage > 0)
+			--mPage;
+		else if (aLeft && Next.Contains(p) && (mPage + 1) * Rows < ItemCount())
+			++mPage;
+		else
+		{
+			for (int i = 0; i < Rows && mPage * Rows + i < ItemCount(); ++i)
+			{
+				if (!ListRow(i).Contains(p))
+					continue;
+				const int idx = mPage * Rows + i;
+				if (mEnemySub == EnemySub::EnemyHex)
+					aSetup.enemyHexes[static_cast<size_t>(idx)] = !aSetup.enemyHexes[static_cast<size_t>(idx)];
+				else
+					aSetup.personalCorruptionTiers[static_cast<size_t>(idx)] = aCycle(aSetup.personalCorruptionTiers[static_cast<size_t>(idx)], 4);
+				break;
+			}
+		}
+	}
 	else if (mTab == Tab::Battle)
 	{
 		if (!aLan && aSetup.stage != AugmentTestStage::WaterwayTracks && Map.Contains(p))
 			aSetup.map = aCycle(aSetup.map, 5);
 		else if (Sun.Contains(p))
+		{
 			aSetup.sun = std::clamp(aSetup.sun + aDelta * 500, 0, 9500);
+			if (aSolo)
+				mApp->mBoard->mSunMoney = aSetup.sun;
+		}
 		else if (Stars.Contains(p))
+		{
 			aSetup.stars = aCycle(aSetup.stars, 4);
+			if (aSolo)
+				mApp->mAugmentTestStars = aSetup.stars;
+		}
 		else if (Imitater.Contains(p) && std::ranges::find(aSetup.seeds, SEED_IMITATER) != aSetup.seeds.end())
 		{
 			int next = aSetup.imitater;
@@ -496,6 +783,13 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			aSetup.row = aCycle(aSetup.row, 6);
 		else if (aLeft && (aSolo || aLan) && Spawn.Contains(p))
 			SpawnZombie();
+		else if (aLeft && aSolo && ClearZombies.Contains(p))
+		{
+			mApp->mBoard->ClearAllTestZombies();
+			mApp->KillDialog(DIALOG_AUGMENT_TEST);
+		}
+		else if (aLeft && !aLan && AutoWaves.Contains(p))
+			aSetup.autoWaves = !aSetup.autoWaves;
 		else if (GraveColumn.Contains(p))
 			aSetup.graveColumn = aCycle(aSetup.graveColumn, MAX_GRID_SIZE_X);
 		else if (aLeft && (aSolo || aLan) && SpawnGrave.Contains(p))
@@ -518,6 +812,13 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			mApp->mAugmentTestPaused = true;
 			mApp->mAugmentTestStep = true;
 			mApp->KillDialog(DIALOG_AUGMENT_TEST);
+		}
+		else if (aLeft && aSolo && mApp->mBoard->IsBossTestStage())
+		{
+			if (BossPhaseBtn.Contains(p)) { mApp->mBoard->AdvanceTestBossPhase(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+			else if (BossSkillBtn.Contains(p)) { mApp->mBoard->TriggerTestBossAction(1, false); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+			else if (BossFireBtn.Contains(p)) { mApp->mBoard->TriggerTestBossAction(1, true); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+			else if (BossWinBtn.Contains(p)) { mApp->mBoard->TriggerTestBossVictory(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 		}
 	}
 	else if (mTab == Tab::Perks && Tier.Contains(p))

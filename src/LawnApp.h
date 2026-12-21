@@ -160,6 +160,7 @@ public:
 	bool							HasOptionalUpdate() const;
 	void							StartRelayGame(std::unique_ptr<RelayClient> theConnection);
 	bool							IsRelayRoomMatch() const;
+	bool							IsRelayScoreMode() const;
 	bool							UsesRelayCombatRules() const { return IsRelayRoomMatch() || mAugmentTestActive; }
 	bool							IsLanAugmentTest() const;
 	bool							HasAugmentTestNoSeedCooldown() const
@@ -168,6 +169,7 @@ public:
 			(mLanAugmentTestNoSeedCooldown && IsLanAugmentTest());
 	}
 	void							ShowAugmentTest();
+	void							ShowAugmentTestDraft(int theMode, int thePlantQueue = 5, int theHexQueue = 3);
 	void							StartAugmentTest(bool theBaseline);
 	void							ApplyAugmentTestPerks();
 	bool							ApplyLanAugmentTestSetup();
@@ -216,7 +218,9 @@ public:
 		CoopOperatorScope(const CoopOperatorScope&) = delete;
 		CoopOperatorScope& operator=(const CoopOperatorScope&) = delete;
 	};
-	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality) { mRelayPerks.AddLevel(thePerk, theQuality); }
+	void                            AddRelayPerk(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality,
+		std::string_view thePollutionId = {}, int thePollutionTier = 0)
+	{ mRelayPerks.AddLevel(thePerk, theQuality, false, thePollutionId, thePollutionTier); }
 	std::vector<RelayPerkState::HeldPerk> ResolveTransmutation(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds)
 	{ return mRelayPerks.ResolveTransmutation(thePerk, theQuality, theOwnedSeeds, this); }
 	std::vector<SeedType>&          RelayOwnedSeeds() { return mRelayOwnedSeeds; }

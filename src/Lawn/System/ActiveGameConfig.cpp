@@ -131,4 +131,37 @@ bool DayWaterways(std::uint8_t (&cells)[5][9])
 #endif
 }
 
+std::vector<std::string> BossMutatorHijackPool()
+{
+	std::vector<std::string> result;
+	if (!gJson.empty())
+	{
+		const auto bossPos = gJson.find("\"boss_zomboss\"");
+		const auto hijackPos = bossPos != std::string::npos ? gJson.find("\"mutatorHijack\"", bossPos) : std::string::npos;
+		const auto poolPos = hijackPos != std::string::npos ? gJson.find("\"pool\"", hijackPos) : std::string::npos;
+		const auto arrStart = poolPos != std::string::npos ? gJson.find('[', poolPos) : std::string::npos;
+		const auto arrEnd = arrStart != std::string::npos ? gJson.find(']', arrStart) : std::string::npos;
+		if (arrStart != std::string::npos && arrEnd != std::string::npos && arrEnd > arrStart)
+		{
+			std::size_t pos = arrStart + 1;
+			while (pos < arrEnd)
+			{
+				const auto q1 = gJson.find('"', pos);
+				if (q1 == std::string::npos || q1 >= arrEnd)
+					break;
+				const auto q2 = gJson.find('"', q1 + 1);
+				if (q2 == std::string::npos || q2 >= arrEnd)
+					break;
+				auto item = gJson.substr(q1 + 1, q2 - q1 - 1);
+				if (!item.empty() && item != "-")
+					result.push_back(std::move(item));
+				pos = q2 + 1;
+			}
+		}
+	}
+	if (result.empty())
+		result = {"lightning_night", "blind_box", "acid_rain"};
+	return result;
+}
+
 }

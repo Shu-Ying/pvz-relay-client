@@ -15,6 +15,7 @@
 class LawnEditWidget;
 std::string RelayRoomError(LawnApp& theApp, std::string_view theError);
 std::string RelayDifficultyName(LawnApp& theApp, int theDifficulty);
+std::string RelayGameModeName(LawnApp& theApp, RelayClient::GameMode theMode);
 
 class RelayDialog : public LawnDialog, public EditListener
 {
@@ -44,6 +45,8 @@ private:
 		RelaySlateUi::Box nameLabel, nameInput;
 		RelaySlateUi::Box passwordLabel, passwordInput;
 		RelaySlateUi::Box portLabel, portInput;
+		RelaySlateUi::Box modeLabel;
+		RelaySlateUi::ArrowSwitcherLayout modeSwitcher;
 		RelaySlateUi::Box capacityLabel;
 		RelaySlateUi::ArrowSwitcherLayout capacitySwitcher;
 		RelaySlateUi::Box difficultyLabel;
@@ -100,6 +103,7 @@ private:
 	int mCapacity = 4;
 	int mDifficulty = 1;
 	bool mAllowSpectate = true;
+	RelayClient::GameMode mGameMode = RelayClient::GameMode::Race;
 	bool mCloudResumeLocked = false;
 	bool mCrossNetwork = false;
 	bool mRegisteringRoom = false;

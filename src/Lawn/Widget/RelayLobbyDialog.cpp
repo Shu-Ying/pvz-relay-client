@@ -76,7 +76,8 @@ void DrawMiniPillButton(Graphics* g, const Rect& r, const std::string& label, bo
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 bool CanInviteCoop(const RelayClient::RoomInfo& room, const RelayClient::RoomMember* member)
 {
-	return room.coopSupported && room.coopRole == RelayCoop::Role::Solo && !room.coopIncoming && !room.coopOutgoing &&
+	return room.gameMode != RelayClient::GameMode::Score &&
+		room.coopSupported && room.coopRole == RelayCoop::Role::Solo && !room.coopIncoming && !room.coopOutgoing &&
 		member && member->seat != room.self && member->online && member->coopCapable && !member->coopPartner;
 }
 
@@ -1479,8 +1480,13 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 
 			const auto aLock = aRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
 				: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-			const std::string aDiffStr = RelayDifficultyName(*mApp, aRoom.difficulty);
-			const std::string aDetails = std::format("{}/{} · {} · {}", aRoom.occupied, aRoom.capacity, aDiffStr, aLock);
+			const std::string aModeTag = aRoom.gameMode == RelayClient::GameMode::Score
+				? mApp->GetString("RELAY_MODE_TAG_SCORE", "[Score]")
+				: mApp->GetString("RELAY_MODE_TAG_RACE", "[Race]");
+			const std::string aDiffStr = aRoom.gameMode == RelayClient::GameMode::Score
+				? mApp->GetString("RELAY_MODE_SCORE_DIFF_LOCKED", "Score Fixed")
+				: RelayDifficultyName(*mApp, aRoom.difficulty);
+			const std::string aDetails = std::format("{} {}/{} · {} · {}", aModeTag, aRoom.occupied, aRoom.capacity, aDiffStr, aLock);
 			const Rect aJoinRect = RoomRowJoinRect(rowIdx);
 			const Rect aWatchRect = RoomRowWatchRect(rowIdx);
 			RelaySlateUi::DrawTextClipped(g, aDetails, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
@@ -1760,7 +1766,12 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	}
 
 	// Row 2: Dedicated full-width 4-pill room info bar (auto-fitted widths, never truncated)
-	const auto aDifficulty = RelayDifficultyName(*mApp, theRoom.difficulty);
+	const std::string aModeTag = theRoom.gameMode == RelayClient::GameMode::Score
+		? mApp->GetString("RELAY_MODE_TAG_SCORE", "[Score]")
+		: mApp->GetString("RELAY_MODE_TAG_RACE", "[Race]");
+	const auto aDifficulty = theRoom.gameMode == RelayClient::GameMode::Score
+		? aModeTag + " " + mApp->GetString("RELAY_MODE_SCORE", "Score Mode")
+		: aModeTag + " " + RelayDifficultyName(*mApp, theRoom.difficulty);
 	{
 		const std::size_t occ = theRoom.members.size();
 		const std::string pPlayers = std::vformat(

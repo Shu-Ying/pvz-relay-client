@@ -271,6 +271,7 @@ inline bool IsClosingPunctuation(char32_t theChar)
 	case U'，': case U'．':
 	case U'！': case U'？':
 	case U'：': case U'；':
+	case U'％': case U'%':
 		return true;
 	default:
 		return false;

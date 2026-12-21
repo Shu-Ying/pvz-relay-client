@@ -2,6 +2,8 @@
 #define PVZ_ENEMY_HEX_H
 
 #include <array>
+#include <cstdint>
+#include <string>
 #include <string_view>
 
 enum class EnemyHex
@@ -26,6 +28,74 @@ enum class EnemyHex
 	JackDeathBox,
 	GargantuarAllyThrow,
 };
+
+struct PersonalCorruption
+{
+	uint16_t hpBonusPct = 0;
+	uint16_t armorBonusPct = 0;
+	uint16_t speedBonusPct = 0;
+	uint16_t biteBonusPct = 0;
+	uint16_t elemResistPct = 0;
+	uint8_t prismaticMask = 0;
+
+	constexpr bool Empty() const
+	{
+		return hpBonusPct == 0 && armorBonusPct == 0 && speedBonusPct == 0 &&
+			biteBonusPct == 0 && elemResistPct == 0 && prismaticMask == 0;
+	}
+
+	constexpr bool HasPrismatic(EnemyHex theHex) const
+	{
+		switch (theHex)
+		{
+		case EnemyHex::EmergencyBarrier:     return (prismaticMask & (1U << 0)) != 0;
+		case EnemyHex::LowHpFrenzy:          return (prismaticMask & (1U << 1)) != 0;
+		case EnemyHex::CorrosiveDeathrattle: return (prismaticMask & (1U << 2)) != 0;
+		case EnemyHex::NanoRepair:           return (prismaticMask & (1U << 3)) != 0;
+		case EnemyHex::DeflectiveArmor:      return (prismaticMask & (1U << 4)) != 0;
+		case EnemyHex::HeavyTenacity:        return (prismaticMask & (1U << 5)) != 0;
+		default:                             return false;
+		}
+	}
+
+	constexpr bool operator==(const PersonalCorruption&) const = default;
+};
+
+struct PersonalCorruptionEntry
+{
+	std::string id;
+	int tier = 1;
+	bool operator==(const PersonalCorruptionEntry&) const = default;
+};
+
+struct PersonalCorruptionAffixDef
+{
+	std::string_view id;
+	const char* nameKey;
+	const char* name;
+	const char* descKey;
+	const char* desc;
+	int silverDefault;
+	int goldDefault;
+};
+
+inline constexpr std::array PersonalCorruptionAffixDefinitions{
+	PersonalCorruptionAffixDef{"corrupt_hp", "RELAY_CORRUPT_HP_NAME", "Corrupted Hide", "RELAY_CORRUPT_HP_DESC", "Zombie max body HP +%d%%.", 15, 28},
+	PersonalCorruptionAffixDef{"corrupt_armor", "RELAY_CORRUPT_ARMOR_NAME", "Hardened Shell", "RELAY_CORRUPT_ARMOR_DESC", "Zombie armor durability +%d%%.", 18, 32},
+	PersonalCorruptionAffixDef{"corrupt_speed", "RELAY_CORRUPT_SPEED_NAME", "Feverish Stride", "RELAY_CORRUPT_SPEED_DESC", "Zombie base move speed +%d%%.", 6, 12},
+	PersonalCorruptionAffixDef{"corrupt_bite", "RELAY_CORRUPT_BITE_NAME", "Ravenous Bite", "RELAY_CORRUPT_BITE_DESC", "Zombie melee bite damage +%d%%.", 20, 38},
+	PersonalCorruptionAffixDef{"corrupt_elem_resist", "RELAY_CORRUPT_ELEM_RESIST_NAME", "Elemental Dampening", "RELAY_CORRUPT_ELEM_RESIST_DESC", "Element buildup efficiency -%d%%.", 12, 22},
+	PersonalCorruptionAffixDef{"corrupt_opening_sun", "RELAY_CORRUPT_OPENING_SUN_NAME", "Barren Start", "RELAY_CORRUPT_OPENING_SUN_DESC", "Stage opening sun -%d (min 50).", 25, 50},
+	PersonalCorruptionAffixDef{"corrupt_recycle_loss", "RELAY_CORRUPT_RECYCLE_LOSS_NAME", "Salvage Erosion", "RELAY_CORRUPT_RECYCLE_LOSS_DESC", "Stage-end plant refund rate -%d%% (min 20%%).", 8, 15},
+};
+
+inline const PersonalCorruptionAffixDef* FindPersonalCorruptionAffix(std::string_view theId)
+{
+	for (const auto& def : PersonalCorruptionAffixDefinitions)
+		if (def.id == theId)
+			return &def;
+	return nullptr;
+}
 
 struct EnemyHexDefinition
 {

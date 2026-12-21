@@ -76,6 +76,7 @@ void DrawDualHud(
 	const DualHudDrawContext& ctx);
 
 int HitTestDraftOption(int count, int x, int y);
+int HitTestPlantDraftOption(int count, int x, int y);
 void DrawPlantDraft(
 	LawnApp& app,
 	Sexy::Graphics* g,
@@ -83,7 +84,10 @@ void DrawPlantDraft(
 	std::span<const SeedType> options,
 	int round,
 	int total,
-	int hoverOption);
+	int mouseX,
+	int mouseY,
+	bool refreshAllowed = true,
+	bool refreshPending = false);
 
 void DrawDraftVotes(LawnApp& app, Sexy::Graphics* g, const Sexy::Rect& card, int index, int p1, int p2);
 void DrawPerkVoteOverlay(
@@ -91,7 +95,10 @@ void DrawPerkVoteOverlay(
 	Sexy::Graphics* g,
 	const RelayCoop::DualHudState& hud,
 	bool interactive,
-	int hoverOption);
+	int mouseX,
+	int mouseY,
+	bool refreshAllowed = true,
+	bool refreshPending = false);
 
 void DrawChoosingOverlay(
 	LawnApp& app,

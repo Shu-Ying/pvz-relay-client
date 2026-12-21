@@ -30,6 +30,7 @@
 #include "Challenge.h"
 #include "LawnCommon.h"
 #include "SeedPacket.h"
+#include "System/ScoreModeRules.h"
 #include "System/RelayClient.h"
 #include "../LawnApp.h"
 #include "CursorObject.h"
@@ -98,7 +99,9 @@ void SeedPacket::RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, b
 	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
 	{
 		const auto aSeed = static_cast<SeedType>(i);
-		if (!IsChooserSeed(i) || (i >= SEED_EXT_FIRST && !mApp->HasSeedType(aSeed)) || aSeed == SEED_IMITATER || (aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
+		if (!IsChooserSeed(i) || (i >= SEED_EXT_FIRST && !mApp->HasSeedType(aSeed)) || aSeed == SEED_IMITATER ||
+			(mApp->IsRelayScoreMode() && ScoreModeRules::IsBannedSunPlant(aSeed)) ||
+			(aGuaranteedPurple && !Plant::IsUpgrade(aSeed)))
 			continue;
 		if (aSeed != mPacketType)
 			aCandidates[aCount++] = aSeed;
@@ -313,7 +316,7 @@ void SeedPacket::Update()
 		FlashIfReady();
 	}
 
-	if (mApp->UsesRelayCombatRules() && mActive && !mRefreshing)
+	if (mApp->UsesRelayCombatRules() && mActive && !mRefreshing && !mBoard->IsRelayScorePrep())
 	{
 		const auto aBonus = GetRelaySlotMachineBonus();
 		if (aBonus.slotCount > 0 && ++mSlotMachineIdleTicks >= aBonus.idleTicks)
@@ -535,7 +538,7 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 		theSeedType == SeedType::SEED_ZOMBIQUARIUM_SNORKLE ? 7 :
 		theSeedType == SeedType::SEED_ZOMBIQUARIUM_TROPHY ? 8 : 2;
 
-	if (g->mScaleX > 1 && theSeedType != SEED_IMITATER)
+	if (g->mScaleX > 1 && theSeedType != SEED_IMITATER && aPacketBackground == 2)
 	{
 		PvzpDrawImageCelScaledF(g, Sexy::IMAGE_SEEDPACKET_LARGER, x, y, 0, 0, g->mScaleX * 0.5f, g->mScaleY * 0.5f);
 	}
@@ -1177,6 +1180,15 @@ bool SeedPacket::CanPickUp()
 		return false;
 	}
 
+	if (mBoard->IsRelayScorePrep())
+	{
+		if (mApp->mRelay && mApp->mRelay->GetRoom().prepSelfReady)
+			return false;
+		const SeedType aEffective = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
+		if (ScoreModeRules::IsPrepLockedInstantCard(aEffective))
+			return false;
+	}
+
 	if (!mApp->mEasyPlantingCheat)
 	{
 		if (!mActive)
@@ -1224,6 +1236,23 @@ void SeedPacket::MouseDown([[maybe_unused]] int x, [[maybe_unused]] int y, [[may
 	if (mPacketType == SeedType::SEED_IMITATER && mImitaterType != SeedType::SEED_NONE)
 	{
 		aUseSeedType = mImitaterType;
+	}
+
+	if (mBoard->IsRelayScorePrep())
+	{
+		if (mApp->mRelay && mApp->mRelay->GetRoom().prepSelfReady)
+		{
+			mApp->PlaySample(SOUND_BUZZER);
+			return;
+		}
+		if (ScoreModeRules::IsPrepLockedInstantCard(aUseSeedType))
+		{
+			mApp->PlaySample(SOUND_BUZZER);
+			mBoard->DisplayAdvice(
+				mApp->GetString("RELAY_SCORE_PREP_LOCKED_CARD", "Instant and ash plants are locked during Prep"),
+				MessageStyle::MESSAGE_STYLE_HINT_FAST, AdviceType::ADVICE_NONE);
+			return;
+		}
 	}
 
 	if (!mApp->mEasyPlantingCheat)
@@ -1343,7 +1372,8 @@ void SeedPacket::WasPlanted(bool thePlantedOnLawn)
 	{
 		Deactivate();
 	}
-	else if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT)
+	else if ((mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_LAST_STAND && mBoard->mChallenge->mChallengeState != ChallengeState::STATECHALLENGE_LAST_STAND_ONSLAUGHT) ||
+		mBoard->IsRelayScorePrep())
 	{
 		mTimesUsed++;
 		mActive = true;

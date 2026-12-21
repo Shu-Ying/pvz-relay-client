@@ -173,7 +173,8 @@ class RelayPerkState
 {
 public:
 	bool CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, std::span<const SeedType> theOwnedSeeds, LawnApp* theApp = nullptr) const;
-	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation = false);
+	void AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality, bool fromTransmutation = false,
+		std::string_view pollutionId = {}, int pollutionTier = 0);
 	int Damage(int theBase, SeedType thePlant, int theExtraPercent = 0, double theIndependentMultiplier = 1.0) const;
 	std::int64_t DamageBonusPercent(SeedType thePlant) const;
 	std::int64_t HealthBonusPercent(SeedType thePlant) const;
@@ -203,6 +204,8 @@ public:
 		RelayPerkQuality quality;
 		int level;
 		bool fromTransmutation = false;
+		std::string pollutionId;
+		int pollutionTier = 0;
 	};
 	std::span<const HeldPerk> HeldPerks() const { return mHeldPerks; }
 	bool TransmutationUsed() const { return mTransmutationUsed; }

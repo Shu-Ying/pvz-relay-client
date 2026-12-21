@@ -472,7 +472,12 @@ void Coin::ScoreCoin()
 	{
 		const int aCoinValue = GetMoneyValue();
 		if (!mMoneyCredited)
-			mApp->CreditCoins(aCoinValue);
+		{
+			if (mBoard)
+				mBoard->CreditMoneyPickup(aCoinValue);
+			else
+				mApp->CreditCoins(aCoinValue);
+		}
 		if (mBoard)
 		{
 			mBoard->mCoinsCollected += aCoinValue;
@@ -1123,7 +1128,7 @@ void Coin::Collect()
 	mIsBeingCollected = true;
 	if (aSharedSun)
 		mBoard->AddSharedSunPickup(GetSunValue());
-	else if (IsMoney() && mBoard && mBoard->IsCoopHost())
+	else if (IsMoney() && mBoard && (mBoard->IsCoopHost() || mBoard->IsRelayScoreMode()))
 	{
 		// Settle both shares before a stage transition can discard the flight animation.
 		mMoneyCredited = true;

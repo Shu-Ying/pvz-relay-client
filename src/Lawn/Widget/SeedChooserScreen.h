@@ -81,6 +81,16 @@ private:
 	RelayOpeningStage mRelayOpeningStage = RelayOpeningStage::Plant;
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkOptions{};
 	std::array<const RelayPerkDefinition*, 3> mRelayPerkReplacements{};
+	std::array<std::array<const RelayPerkDefinition*, 3>, 3> mRelayPerkTierReplacements{};
+	std::array<RelayClient::HexSlotState, 3> mRelayPerkSlots{};
+	std::array<float, 3> mRelayPerkPurifiedTimers{};
+	std::array<float, 3> mRelayPerkPromotedTimers{};
+	int mRelaySelectedSlot = -1;
+	bool mRelayPerkRerollPending = false;
+	uint64_t mRelayPerkRerollRevision = 0;
+	int mRelayPerkRerollSlot = -1;
+	std::array<std::string, 3> mRelayPerkRerollCandidates{};
+	uint64_t mRelayPerkRerollSendAt = 0;
 	std::array<SeedType, 3> mRelayPlantOptions{};
 	uint64_t mRelayPlantPreviewSendAt = 0;
 	void SyncRelayPlantPreview();
@@ -106,6 +116,10 @@ private:
 	int mRelayPressedOption = -1;
 	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;
+	bool mRelayStageInfoTooltipPinned = false;
+#ifndef NDEBUG
+	int mDebugDraftPreviewMode = 0; // 0=live, 1=plant score preview, 2=hex 4-state (amp/polluted/pact), 3=hex (clean/polluted/pact)
+#endif
 
 	void InitRelayOpening();
 	void BeginRelayAugment();
@@ -115,7 +129,9 @@ private:
 	void ReportCloudLoadout();
 	const RelayClient::AugmentDraft* RelayAugmentFor(int theSeat, int theRound = -1) const;
 	const RelayPerkDefinition* RollRelayAugment(int theReplaceIndex) const;
+	const RelayPerkDefinition* RollRelayAugmentForTier(RelayPerkQuality theQuality) const;
 	void RollRelayAugmentReplacements();
+	int GetRelayOpeningRefreshSunCost(int theIndex) const;
 	void DrawRelayAugmentObserver(Graphics* g);
 	const RelayClient::RoomMember* RelayWatchedMember() const;
 	Rect RelayObserverBackRect() const;
@@ -150,6 +166,8 @@ private:
 	bool HasRelayOpeningRefresh() const;
 	bool HasRelayOpeningReplacement(int theIndex = -1) const;
 	int GetRelayOpeningRefreshCost(int theIndex) const;
+	int                     mLastSyncedStageSun = -1;
+	void SyncScoreModeStageSun();
 	void RefreshRelayOpeningOption(int theIndex);
 	void ReplaceRelayOpeningOption(int theIndex);
 
@@ -204,6 +222,8 @@ public:
 	static void             DrawRelayDraftPanel(Graphics* g, int theWidth, const std::string& theTitle);
 	static void             DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, int width, int height, int mouseX, int mouseY,
 		int localVote = -1, uint64_t confirmUntil = 0);
+	static void             DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, const RelayClient::RoomInfo& room,
+		int width, int height, int mouseX, int mouseY, int localVote = -1, uint64_t confirmUntil = 0);
 	bool                    HasExtensionPage() const;
 	static Sexy::Rect       PageButton(int offset) { return Sexy::Rect(offset + 318, 84, 125, 34); }
 	static void             DrawPageButton(LawnApp& app, Sexy::Graphics* g, int offset, bool extension);

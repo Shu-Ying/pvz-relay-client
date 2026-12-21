@@ -26,6 +26,7 @@
 #include "graphics/GLInterface.h"
 #include "widget/WidgetManager.h"
 #include "CoopHudView.h"
+#include "RelayDraftUi.h"
 #include "ImitaterDialog.h"
 #include "SeedChooserScreen.h"
 #include "GameButton.h"
@@ -94,12 +95,17 @@ bool IsSetupPhase(RelayCoop::Phase phase)
 	return phase == RelayCoop::Phase::Choosing || phase == RelayCoop::Phase::Draft;
 }
 
-int DraftRefreshOption(int count, int x, int y)
+int DraftRefreshOption(bool isPlant, int count, int x, int y)
 {
-	for (int i = 0; i < count; ++i)
-		if (SeedChooserScreen::RelayRefreshButtonRect(BOARD_WIDTH, count, i).Contains(x, y))
-			return i;
-	return -1;
+	if (isPlant)
+	{
+		const auto layout = RelayDraftUi::ComputePlantDraftLayout(BOARD_WIDTH, count);
+		const auto hit = RelayDraftUi::HitTestPlantDraft(layout, true, x, y);
+		return hit.kind == RelayDraftUi::HitKind::Refresh ? hit.index : -1;
+	}
+	const auto layout = RelayDraftUi::ComputeHexDraftLayout(BOARD_WIDTH, count);
+	const auto hit = RelayDraftUi::HitTestHexDraft(layout, true, false, x, y);
+	return hit.kind == RelayDraftUi::HitKind::Refresh ? hit.index : -1;
 }
 
 std::string CoopRejectMessage(LawnApp& app, RelayCoop::Result result)
@@ -615,16 +621,19 @@ void CoopStageWidget::Draw(Graphics* g)
 	}
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && !hud->voteOptions.empty())
 	{
-		const int hoverOption = CoopHudView::HitTestPerkVoteOption(*hud, hoverX, hoverY);
-		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *hud, true, hoverOption);
+		const auto* profile = mApp->CoopPaymentProfile();
+		const bool pendingPayment = profile && profile->PendingCoopRefresh(room.id);
+		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *hud, true, hoverX, hoverY, profile != nullptr, pendingPayment);
 	}
-	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && IMAGE_AWARDSCREEN_BACK && !hud->plantOptions.empty())
+	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && !hud->plantOptions.empty())
 	{
 		std::array<SeedType, 3> options{};
 		std::ranges::transform(hud->plantOptions, options.begin(), [](uint8_t seed) { return static_cast<SeedType>(seed); });
 		const auto cards = std::span(options).first(hud->plantOptions.size());
-		const int hoverOption = CoopHudView::HitTestDraftOption(static_cast<int>(cards.size()), hoverX, hoverY);
-		CoopHudView::DrawPlantDraft(*mApp, g, *hud, cards, hud->plantRound, hud->plantRounds, hoverOption);
+		const auto* profile = mApp->CoopPaymentProfile();
+		const bool pendingPayment = profile && profile->PendingCoopRefresh(room.id);
+		CoopHudView::DrawPlantDraft(*mApp, g, *hud, cards, hud->plantRound, hud->plantRounds, hoverX, hoverY,
+			profile != nullptr, pendingPayment);
 	}
 	else if (hud && !defeatPending && !defeat && (phase == RelayCoop::Phase::Playing || phase == RelayCoop::Phase::Intro ||
 		phase == RelayCoop::Phase::Settling || phase == RelayCoop::Phase::Transition))
@@ -747,43 +756,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		g->DrawRect(BOARD_WIDTH / 2 - 160, 84, 320, 28);
 		PvzpDrawString(g, mNotice, BOARD_WIDTH / 2, 103, FONT_BRIANNETOD12, Color(255, 224, 210), DS_ALIGN_CENTER);
 	}
-	const bool showRefresh = !introShowing && !readySetPlant && !ShowTransmutation(now, phase) &&
-		!ShowEnemyHexVote(phase) && phase == RelayCoop::Phase::Draft && hud && hud->refreshCosts;
-	if (showRefresh)
-	{
-		const int count = static_cast<int>(hud->plantOptions.empty() ? hud->voteOptions.size() : hud->plantOptions.size());
-		const int hover = DraftRefreshOption(count, hoverX, hoverY);
-		const int balance = mApp->GetCoinBalance();
-		const auto* profile = mApp->CoopPaymentProfile();
-		const bool pendingPayment = profile && profile->PendingCoopRefresh(room.id);
-		bool hasReplacement = false, canAfford = false;
-		for (int i = 0; i < count; ++i)
-		{
-			const int cost = (*hud->refreshCosts)[i];
-			const bool affordable = cost > 0 && balance >= cost;
-			hasReplacement |= cost > 0;
-			canAfford |= affordable;
-			const bool enabled = affordable && hud->voteRemainingMs && profile && !pendingPayment;
-			const auto rect = SeedChooserScreen::RelayRefreshButtonRect(BOARD_WIDTH, count, i);
-			const auto price = cost ? mApp->GetMoneyString(cost) : std::string("-");
-			const auto label = std::vformat(mApp->GetString("RELAY_OPENING_REFRESH_COST", "Refresh {}"), std::make_format_args(price));
-			DrawStoneButton(g, rect.mX, rect.mY, rect.mWidth, rect.mHeight, false, enabled && hover == i, label);
-			if (!enabled)
-			{
-				g->SetColor(Color(28, 27, 32, 130));
-				g->FillRect(rect);
-			}
-		}
-		if (pendingPayment)
-			PvzpDrawString(g, mApp->GetString("RELAY_ROOM_COOP_REFRESH_PENDING", "Confirming the refresh payment..."),
-				BOARD_WIDTH / 2, 497, FONT_BRIANNETOD16, Color(255, 246, 207), DS_ALIGN_CENTER);
-		else if (!canAfford && count > 0)
-			PvzpDrawString(g, hasReplacement ? mApp->GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.") :
-				mApp->GetString("RELAY_OPENING_REFRESH_EXHAUSTED", "All eligible options are shown."),
-				BOARD_WIDTH / 2, 497, FONT_BRIANNETOD16, Color(255, 246, 207), DS_ALIGN_CENTER);
-	}
 	const bool battleActive = phase == RelayCoop::Phase::Playing && room.finish == RelayClient::FinishKind::None;
-	if (IMAGE_COINBANK && (battleActive || showRefresh))
+	if (IMAGE_COINBANK && battleActive)
 	{
 		const int bankY = BOARD_HEIGHT - 1 - IMAGE_COINBANK->GetHeight();
 		g->DrawImage(IMAGE_COINBANK, 57, bankY);
@@ -1108,8 +1082,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			return;
 		if (hud->refreshCosts && hud->voteRemainingMs)
 		{
-			const int count = static_cast<int>(hud->plantOptions.empty() ? hud->voteOptions.size() : hud->plantOptions.size());
-			const int opt = DraftRefreshOption(count, x, y);
+			const bool isPlant = !hud->plantOptions.empty();
+			const int count = static_cast<int>(isPlant ? hud->plantOptions.size() : hud->voteOptions.size());
+			const int opt = DraftRefreshOption(isPlant, count, x, y);
 			if (opt >= 0)
 			{
 				const uint16_t cost = (*hud->refreshCosts)[opt];
@@ -1151,7 +1126,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		}
 		else if (!hud->plantOptions.empty() && hud->voteRemainingMs > 0)
 		{
-			const int opt = CoopHudView::HitTestDraftOption(static_cast<int>(hud->plantOptions.size()), x, y);
+			const int opt = CoopHudView::HitTestPlantDraftOption(static_cast<int>(hud->plantOptions.size()), x, y);
 			if (opt >= 0)
 			{
 				std::string payload(1, static_cast<char>(InputAction::ChooseOpeningPlant));

@@ -60,6 +60,7 @@ constexpr unsigned RelayZombieVaseHasteMask = 0xffU << RelayZombieVaseHasteShift
 constexpr unsigned RelayZombieSubtypeStateShift = 16;
 constexpr unsigned RelayZombieSubtypeStateMask = 0x3fffU << RelayZombieSubtypeStateShift;
 constexpr unsigned RelayZombieP2Charm = 1U << 6;
+constexpr unsigned RelayZombieNoSunDrop = 1U << 7;
 constexpr unsigned RelayZombieP2Element = 1U << 30;
 constexpr unsigned RelayZombieP2Pyro = 1U << 31;
 constexpr unsigned RelayZombieCoopEffectMask = RelayZombieP2Charm | RelayZombieP2Element | RelayZombieP2Pyro;
@@ -107,7 +108,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 38;
+constexpr int RelayRoomHandshakeVersion = 39;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -249,22 +250,24 @@ struct RelayCharm
 	int helmMax = 0, extraMax = 0, shieldMax = 0, relayArmor = 0;
 };
 
-bool ReadRelayCharm(std::istream& input, RelayCharm& charm)
+bool ReadRelayCharm(std::istream& input, RelayCharm& charm, const PersonalCorruption& personal)
 {
 	int mc = 0, dir = 0, owner = -1, phase = 0;
 	std::string extra;
+	const int maxCharmBody = std::min(1000000, 150000 + (150000 * static_cast<int>(personal.hpBonusPct)) / 100);
+	const int maxArmorLimit = std::min(200000, 10000 + (10000 * static_cast<int>(personal.armorBonusPct)) / 100);
 	if (!(input >> mc >> dir >> owner >> phase >> charm.bodyMax >> charm.healthPercent >> charm.damagePercent) ||
 		mc != 1 || (dir != 0 && dir != 1) ||
 		(owner != -1 && (owner < 1 || owner > 4)) || phase < 0 || phase > 2 ||
-		charm.bodyMax <= 0 || charm.bodyMax > 150000 ||
+		charm.bodyMax <= 0 || charm.bodyMax > maxCharmBody ||
 		charm.healthPercent < 0 || charm.healthPercent > 100 ||
 		charm.damagePercent < 0 || charm.damagePercent > 100)
 		return false;
 	input >> std::ws;
 	if (!input.eof() &&
 		(!(input >> charm.helmMax >> charm.extraMax >> charm.shieldMax >> charm.relayArmor) || (input >> extra) ||
-			charm.helmMax < 0 || charm.helmMax > 10000 || charm.extraMax < 0 || charm.extraMax > 10000 ||
-			charm.shieldMax < 0 || charm.shieldMax > 10000 || charm.relayArmor < 0 || charm.relayArmor > 1))
+			charm.helmMax < 0 || charm.helmMax > maxArmorLimit || charm.extraMax < 0 || charm.extraMax > maxArmorLimit ||
+			charm.shieldMax < 0 || charm.shieldMax > maxArmorLimit || charm.relayArmor < 0 || charm.relayArmor > 1))
 		return false;
 	charm.mindControlled = mc != 0;
 	charm.relayDirection = dir;
@@ -273,27 +276,51 @@ bool ReadRelayCharm(std::istream& input, RelayCharm& charm)
 	return true;
 }
 
-bool ReadRelayTailTag(std::istream& input, const std::string& tag, RelayBlindBox& blindBox, RelayCharm& charm)
+bool ReadRelayPersonalCorruption(std::istream& input, PersonalCorruption& personal)
 {
-	if (tag == "BLINDBOX")
+	int hp = 0, armor = 0, speed = 0, bite = 0, elem = 0, mask = 0;
+	if (!(input >> hp >> armor >> speed >> bite >> elem >> mask) ||
+		hp < 0 || hp > 2000 || armor < 0 || armor > 2000 || speed < 0 || speed > 500 ||
+		bite < 0 || bite > 2000 || elem < 0 || elem > 500 || mask < 0 || mask > 0x3F)
+		return false;
+	personal.hpBonusPct = static_cast<uint16_t>(hp);
+	personal.armorBonusPct = static_cast<uint16_t>(armor);
+	personal.speedBonusPct = static_cast<uint16_t>(speed);
+	personal.biteBonusPct = static_cast<uint16_t>(bite);
+	personal.elemResistPct = static_cast<uint16_t>(elem);
+	personal.prismaticMask = static_cast<uint8_t>(mask);
+	return true;
+}
+
+bool ReadRelayTailTag(std::istream& input, const std::string& tag, PersonalCorruption& personal, RelayBlindBox& blindBox, RelayCharm& charm)
+{
+	std::string current = tag;
+	if (current == "PHEX")
+	{
+		if (!ReadRelayPersonalCorruption(input, personal))
+			return false;
+		if (!(input >> current))
+			return input.eof();
+	}
+	if (current == "BLINDBOX")
 	{
 		if (!ReadRelayBlindBox(input, blindBox))
 			return false;
 		std::string nextTag;
 		if (input >> nextTag)
-			return nextTag == "CHARM" && ReadRelayCharm(input, charm);
+			return nextTag == "CHARM" && ReadRelayCharm(input, charm, personal);
 		return input.eof();
 	}
-	return tag == "CHARM" && ReadRelayCharm(input, charm);
+	return current == "CHARM" && ReadRelayCharm(input, charm, personal);
 }
 
-bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, RelayBlindBox& blindBox, RelayCharm& charm, int kind, int helmHp, int shieldHp)
+bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, PersonalCorruption& personal, RelayBlindBox& blindBox, RelayCharm& charm, int kind, int helmHp, int shieldHp)
 {
 	std::string tag, extra;
 	if (!(input >> tag))
 		return input.eof();
-	if (tag == "BLINDBOX" || tag == "CHARM")
-		return ReadRelayTailTag(input, tag, blindBox, charm);
+	if (tag == "PHEX" || tag == "BLINDBOX" || tag == "CHARM")
+		return ReadRelayTailTag(input, tag, personal, blindBox, charm);
 
 	int helm, extraHelm, extraHelmHp, shield, enraged;
 	if (tag != "ARMOR" || !(input >> helm >> extraHelm >> extraHelmHp >> shield >> enraged) ||
@@ -314,9 +341,9 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 	std::string nextToken;
 	if (input >> nextToken)
 	{
-		if (nextToken == "BLINDBOX" || nextToken == "CHARM")
+		if (nextToken == "PHEX" || nextToken == "BLINDBOX" || nextToken == "CHARM")
 		{
-			if (!ReadRelayTailTag(input, nextToken, blindBox, charm))
+			if (!ReadRelayTailTag(input, nextToken, personal, blindBox, charm))
 				return false;
 		}
 		else
@@ -326,9 +353,9 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 				return false;
 			if (input >> extra)
 			{
-				if (extra == "BLINDBOX" || extra == "CHARM")
+				if (extra == "PHEX" || extra == "BLINDBOX" || extra == "CHARM")
 				{
-					if (!ReadRelayTailTag(input, extra, blindBox, charm))
+					if (!ReadRelayTailTag(input, extra, personal, blindBox, charm))
 						return false;
 				}
 				else
@@ -337,9 +364,8 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 					if (extra != "HEX" || !(input >> hex.bodyMax >> hex.helmMax >> hex.extraMax >> hex.shieldMax >>
 						hex.initialPoints >> hex.initialMax >> hex.age >> hex.barrierTriggered >> hex.barrierHp >>
 						hex.barrierTicks >> hex.lethalBuffed >> hex.repairTicks) ||
-						hex.bodyMax <= 0 || hex.bodyMax > 100000 || hex.helmMax < helmHp || hex.helmMax > 10000 ||
-						hex.extraMax < extraHelmHp || hex.extraMax > 10000 || hex.shieldMax < shieldHp || hex.shieldMax > 10000 ||
-						hex.initialPoints < 0 || hex.initialPoints > 32 || hex.initialMax < hex.bodyMax || hex.initialMax > 120000 ||
+						hex.bodyMax <= 0 || hex.helmMax < helmHp || hex.extraMax < extraHelmHp || hex.shieldMax < shieldHp ||
+						hex.initialPoints < 0 || hex.initialPoints > 32 || hex.initialMax < hex.bodyMax ||
 						hex.age < 0 || hex.age > 4800 || hex.barrierTriggered < 0 || hex.barrierTriggered > 1 ||
 						hex.barrierHp < 0 || hex.barrierHp > 500 || hex.barrierTicks < 0 || hex.barrierTicks > 400 ||
 						(hex.barrierHp > 0 && (!hex.barrierTriggered || !hex.barrierTicks)) ||
@@ -348,19 +374,30 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Relay
 					enemyHex = hex;
 					if (input >> extra)
 					{
-						if (!ReadRelayTailTag(input, extra, blindBox, charm))
+						if (!ReadRelayTailTag(input, extra, personal, blindBox, charm))
 							return false;
 					}
 				}
 			}
 		}
 	}
+	const int maxBodyLimit = std::min(1000000, 100000 + (100000 * static_cast<int>(personal.hpBonusPct)) / 100);
+	const int maxArmorLimit = std::min(200000, 10000 + (10000 * static_cast<int>(personal.armorBonusPct)) / 100);
+	if (enemyHex && (enemyHex->bodyMax > maxBodyLimit || enemyHex->helmMax > maxArmorLimit ||
+		enemyHex->extraMax > maxArmorLimit || enemyHex->shieldMax > maxArmorLimit ||
+		enemyHex->initialMax > maxBodyLimit + maxArmorLimit * 3))
+		return false;
 	if ((charm.helmMax || charm.extraMax || charm.shieldMax || charm.relayArmor) &&
 		(charm.helmMax < helmHp || charm.extraMax < extraHelmHp || charm.shieldMax < shieldHp))
 		return false;
 	const bool relayArmor = charm.relayArmor || (enemyHex && enemyHex->lethalBuffed);
 	const auto maxArmor = [&](int hp, int carriedMax) {
-		return hp > 0 && enemyHex ? carriedMax : charm.mindControlled ? (hp * 5 + 2) / 4 : hp;
+		if (hp <= 0)
+			return 0;
+		if (enemyHex)
+			return carriedMax;
+		const int pct = 100 + (charm.mindControlled ? 25 : 0) + static_cast<int>(personal.armorBonusPct);
+		return std::min(maxArmorLimit, static_cast<int>((static_cast<int64_t>(hp) * pct + 50) / 100));
 	};
 	if (kind == ZOMBIE_EXPLORER && (helmHp || extraHelmHp || shieldHp)) return false;
 	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
@@ -458,14 +495,16 @@ std::optional<std::string> DecodeRelayText(std::string_view encoded, unsigned ma
 
 std::string EncodeRoomSettings(const RelayClient::RoomSettings& settings)
 {
-	return std::format("{} {} {} {} {} {}", settings.capacity, settings.difficulty, settings.port,
-		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password));
+	return std::format("{} {} {} {} {} {} {}", settings.capacity, settings.difficulty, settings.port,
+		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password),
+		static_cast<int>(settings.gameMode));
 }
 
 std::string EncodeOnlineRoomSettings(const RelayClient::RoomSettings& settings)
 {
-	return std::format("{} {} {} {} {}", settings.capacity, settings.difficulty,
-		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password));
+	return std::format("{} {} {} {} {} {}", settings.capacity, settings.difficulty,
+		settings.allowSpectate ? 1 : 0, EncodeRelayText(settings.name), EncodeRelayText(settings.password),
+		static_cast<int>(settings.gameMode));
 }
 
 #ifdef _WIN32
@@ -591,12 +630,16 @@ struct RelayDiscovery
 				room.occupied < 1 || room.occupied > room.capacity || room.difficulty < 0 || room.difficulty > RelayMaxDifficulty ||
 				(locked != 0 && locked != 1))
 				continue;
-			std::string started, allowSpectate;
+			std::string started, allowSpectate, gameModeToken;
 			if (input >> started)
 			{
 				room.started = started == "1";
 				if (input >> allowSpectate)
+				{
 					room.allowSpectate = allowSpectate != "0";
+					if (input >> gameModeToken)
+						room.gameMode = gameModeToken == "1" ? RelayClient::GameMode::Score : RelayClient::GameMode::Race;
+				}
 			}
 			const auto nameText = DecodeRelayText(name, 192);
 			const auto hostText = DecodeRelayText(host, 192);
@@ -719,6 +762,7 @@ struct RelayClient::State
 		int starLevel = -1, imitaterStarLevel = -1;
 		int slotDamage = 0, chosen = -1;
 		std::optional<IceShroomCast> iceCast;
+		PersonalCorruption personalCorruption{};
 		RelayBlindBox blindBox;
 		RelayCharm charm;
 		ZombieBounceSource bounceSource = ZombieBounceSource::None;
@@ -730,6 +774,7 @@ struct RelayClient::State
 		{
 			int stageIndex = 0;
 			uint32_t xpAmount = 0;
+			int64_t scorePoints = 0;
 		};
 		std::optional<CharmKillXpDelivery> charmKillXp;
 	};
@@ -744,6 +789,9 @@ struct RelayClient::State
 	std::map<uint64_t, Request> pending;
 	std::deque<Kill> pendingKills;
 	uint64_t nextKillSequence = 1, nextBossDmgSequence = 1;
+	uint64_t plantRerollSeq = 0;
+	uint64_t augmentRerollFxSeq = 0;
+	std::optional<AugmentRerollFx> pendingAugmentRerollFx;
 	struct BossDamageBatch
 	{
 		uint64_t sequence = 0, bend = 0;
@@ -785,6 +833,8 @@ struct RelayClient::State
 	std::function<std::unique_ptr<RelayTransport>()> makeTransport;
 	int tcpPort = 0;
 	uint64_t nextRequest = 1, revision = 0, retryAt = 0, lastContact = 0, nextPoll = 0;
+	uint64_t nextRushSeq = 1, nextScoreKillSeq = 1, nextScoreHoardSeq = 1;
+	std::vector<RushAck> pendingRushAcks;
 	uint64_t createdAt = 0, disconnectedAt = 0, nextHeartbeat = 0;
 	uint64_t foregroundAt = 0;
 	int seat = 0;
@@ -2712,6 +2762,8 @@ struct RelayClient::State
 		pending.clear();
 		pendingKills.clear();
 		nextKillSequence = 1;
+		plantRerollSeq = 0;
+		pendingAugmentRerollFx.reset();
 		interruptRawMilli = 0;
 		counteredBall = 0;
 		nextBossDmgSequence = 1;
@@ -2725,6 +2777,10 @@ struct RelayClient::State
 		spawnedGifts.clear();
 		appliedIceCasts.clear();
 		appliedCharmKillXps.clear();
+		nextRushSeq = 1;
+		nextScoreKillSeq = 1;
+		nextScoreHoardSeq = 1;
+		pendingRushAcks.clear();
 		incomingElements.clear();
 		incomingPyro.clear();
 		incomingJalapenos.clear();
@@ -3653,7 +3709,7 @@ struct RelayClient::State
 			std::string name, password;
 			if (!(input >> update.phase >> update.match >> update.capacity >> update.difficulty >> update.port >> locked >>
 				update.self >> update.host >> update.swapFrom >> update.swapTo >> name >> update.id >> password >> update.result) ||
-				std::string_view("WLCPFX").find(update.phase) == std::string_view::npos ||
+				std::string_view("WLCRPFX").find(update.phase) == std::string_view::npos ||
 				std::string_view("RVDA").find(update.result) == std::string_view::npos || update.id != expectedRoom ||
 				update.capacity < 1 || update.capacity > 4 || update.difficulty < 0 || update.difficulty > RelayMaxDifficulty ||
 				(IsOnlineRoom() ? update.port != 0 : update.port < 1 || update.port > 65535) ||
@@ -3714,6 +3770,8 @@ struct RelayClient::State
 			update.locked = locked != 0;
 			update.crossNetwork = room.crossNetwork;
 			update.allowSpectate = room.allowSpectate;
+			update.gameMode = room.gameMode;
+			update.plantRerollTiers = room.plantRerollTiers;
 			update.serverAddress = room.serverAddress;
 			update.name = *nameText;
 			update.password = *passwordText;
@@ -3795,6 +3853,8 @@ struct RelayClient::State
 			{
 				update.openingSun = room.openingSun;
 				update.coopOpeningSun = room.coopOpeningSun;
+				update.stageSunBalance = room.stageSunBalance;
+				update.hasStageSun = room.hasStageSun;
 				update.enemyHexVote = room.enemyHexVote;
 				update.activeEnemyHexes = std::move(room.activeEnemyHexes);
 				if (room.hasStage)
@@ -3858,6 +3918,9 @@ struct RelayClient::State
 			disconnectedAt = 0;
 			if (room.phase == 'W')
 			{
+				room.plantRerollTiers = {};
+				room.hasStageSun = false;
+				room.stageSunBalance = 0;
 				consumedRestoreRunId.clear();
 				consumedRestoreStageIndex = -1;
 			}
@@ -3874,6 +3937,153 @@ struct RelayClient::State
 			if (flag != "0" && flag != "1")
 				return false;
 			room.allowSpectate = flag == "1";
+			return true;
+		}
+		if (line.starts_with("GAME_MODE "))
+		{
+			const auto flag = line.substr(10);
+			if (flag != "0" && flag != "1")
+				return false;
+			room.gameMode = flag == "1" ? GameMode::Score : GameMode::Race;
+			return true;
+		}
+		if (line.starts_with("PREP "))
+		{
+			std::istringstream input(line.substr(5));
+			uint64_t matchId = 0;
+			int readyCount = 0, totalCount = 0, selfReady = 0, mask = 0;
+			if (!(input >> matchId >> readyCount >> totalCount >> selfReady >> mask) || matchId != room.match)
+				return false;
+			room.prepReadyCount = readyCount;
+			room.prepTotalCount = totalCount;
+			room.prepSelfReady = selfReady != 0;
+			room.prepReadyMask = static_cast<uint8_t>(mask & 0x0F);
+			return true;
+		}
+		if (line.starts_with("ENDLESS "))
+		{
+			std::istringstream input(line.substr(8));
+			uint64_t matchId = 0, seed = 0, remainingMs = 0;
+			if (!(input >> matchId >> seed >> remainingMs) || matchId != room.match)
+				return false;
+			room.endlessSeed = seed;
+			room.endlessRemainingMs = remainingMs;
+			return true;
+		}
+		if (line.starts_with("RUSH_STATE "))
+		{
+			std::istringstream input(line.substr(11));
+			uint64_t matchId = 0;
+			int64_t totalBp = 100;
+			int count = 0;
+			if (!(input >> matchId >> totalBp >> count) || matchId != room.match || count < 0 || count > 64)
+				return false;
+			room.rushTotalMultBp = std::max<int64_t>(100, totalBp);
+			room.rushCapsules.clear();
+			std::string tok;
+			while (input >> tok)
+			{
+				const auto colon = tok.find(':');
+				if (colon == std::string::npos)
+					continue;
+				int multBp = std::atoi(tok.substr(0, colon).c_str());
+				uint64_t remMs = std::strtoull(tok.substr(colon + 1).c_str(), nullptr, 10);
+				if (multBp >= 100 && remMs > 0)
+					room.rushCapsules.push_back(RoomInfo::RushCapsule{multBp, remMs});
+			}
+			return true;
+		}
+		if (line.starts_with("SCORE "))
+		{
+			std::istringstream input(line.substr(6));
+			uint64_t matchId = 0;
+			int64_t teamPub = 0, normRank = 0, rawTot = 0;
+			if (!(input >> matchId >> teamPub >> normRank >> rawTot) || matchId != room.match)
+				return false;
+			room.teamPublicScore = teamPub;
+			room.normalizedRankScore = normRank;
+			room.rawTeamTotalScore = rawTot;
+			room.seatScores.fill(0);
+			for (size_t i = 0; i < 4; ++i)
+			{
+				int64_t sc = 0;
+				if (!(input >> sc))
+					break;
+				room.seatScores[i] = sc;
+			}
+			return true;
+		}
+		if (line.starts_with("NEXT_STAGE "))
+		{
+			std::istringstream input(line.substr(11));
+			uint64_t matchId = 0;
+			int nextMap = -1;
+			std::string nextMut;
+			if (!(input >> matchId >> nextMap >> nextMut) || matchId != room.match)
+				return false;
+			room.nextStageMap = nextMap;
+			room.nextStageMutatorId = nextMut == "-" ? std::string{} : std::move(nextMut);
+			return true;
+		}
+		if (line.starts_with("STAGE_SUN "))
+		{
+			std::istringstream input(line.substr(10));
+			uint64_t matchId = 0;
+			int sun = 0;
+			unsigned r0 = 0, r1 = 0, r2 = 0;
+			std::string extra;
+			if (!(input >> matchId >> sun >> r0 >> r1 >> r2) || (input >> extra) ||
+				matchId != room.match || sun < 0 || sun > 99999)
+				return false;
+			room.stageSunBalance = sun;
+			room.hasStageSun = true;
+			room.plantRerollTiers = {r0, r1, r2};
+			if (room.gameMode == GameMode::Score)
+				room.openingSun = sun;
+			return true;
+		}
+		if (line.starts_with("AUGMENT_REROLL_FX "))
+		{
+			std::istringstream input(line.substr(18));
+			int round = 0, slotIdx = -1, purified = 0, promoted = 0;
+			std::string extra;
+			if (!(input >> round >> slotIdx >> purified >> promoted) || (input >> extra) ||
+				round < 1 || round > 16 || slotIdx < 0 || slotIdx >= 3 ||
+				(purified != 0 && purified != 1) || (promoted != 0 && promoted != 1))
+				return false;
+			pendingAugmentRerollFx = AugmentRerollFx{
+				++augmentRerollFxSeq, round, slotIdx, purified != 0, promoted != 0};
+			return true;
+		}
+		if (line.starts_with("PERSONAL_CORRUPTIONS "))
+		{
+			std::istringstream input(line.substr(21));
+			uint64_t aMatch = 0, aMemberId = 0;
+			int hp = 0, armor = 0, speed = 0, bite = 0, elem = 0, mask = 0, sunPen = 0, recycleLoss = 0;
+			if (!(input >> aMatch >> aMemberId >> hp >> armor >> speed >> bite >> elem >> mask >> sunPen >> recycleLoss) ||
+				aMatch != room.match || hp < 0 || armor < 0 || speed < 0 || bite < 0 || elem < 0 ||
+				mask < 0 || mask > 0x3F || sunPen < 0 || recycleLoss < 0)
+				return false;
+			auto aMember = std::ranges::find(room.members, aMemberId, &RoomMember::id);
+			if (aMember == room.members.end())
+				return true;
+			aMember->personalCorruption = PersonalCorruption{
+				static_cast<uint16_t>(std::min(hp, 2000)),
+				static_cast<uint16_t>(std::min(armor, 2000)),
+				static_cast<uint16_t>(std::min(speed, 500)),
+				static_cast<uint16_t>(std::min(bite, 2000)),
+				static_cast<uint16_t>(std::min(elem, 500)),
+				static_cast<uint8_t>(mask),
+			};
+			aMember->openingSunPenalty = sunPen;
+			aMember->recycleLossPct = recycleLoss;
+			aMember->personalCorruptionEntries.clear();
+			std::string tok;
+			while (input >> tok)
+			{
+				if (tok.size() >= 3 && tok[1] == ':' && tok[0] >= '1' && tok[0] <= '3')
+					aMember->personalCorruptionEntries.push_back(PersonalCorruptionEntry{tok.substr(2), tok[0] - '0'});
+			}
 			return true;
 		}
 		if (line.starts_with("ENEMY_HEX_") || line.starts_with("ACTIVE_ENEMY_HEXES "))
@@ -4291,13 +4501,54 @@ struct RelayClient::State
 			if (!(input >> match >> draft.member >> round >> quality >> picked >> draft.revision >> draft.refreshes >> status >> draft.selected) ||
 				match != room.match || room.phase != 'C' || round < 1 || round > 16 || quality < 1 || quality > 3 || (picked != 0 && picked != 1) ||
 				status < 0 || status > static_cast<int>(AugmentStatus::Empty) ||
-				std::none_of(room.members.begin(), room.members.end(), [&](const auto& member) { return member.id == draft.member; }) ||
-				std::any_of(room.augments.begin(), room.augments.end(), [&](const auto& old) { return old.member == draft.member && old.round == round; }))
+				std::none_of(room.members.begin(), room.members.end(), [&](const auto& member) { return member.id == draft.member; }))
 				return false;
 			draft.round = round;
+			for (auto& s : draft.slots)
+				s.effectiveTier = quality;
 			std::string candidate;
 			while (input >> candidate)
 			{
+				if (candidate == "SLOTS")
+				{
+					int sourceInt = 0;
+					if (!(input >> sourceInt) || sourceInt < 0 || sourceInt > 4)
+						return false;
+					draft.source = static_cast<AugmentSource>(sourceInt);
+					for (int i = 0; i < 3; ++i)
+					{
+						std::string encoded;
+						if (!(input >> encoded))
+							return false;
+						std::array<std::string_view, 5> parts{};
+						size_t start = 0;
+						for (int p = 0; p < 4; ++p)
+						{
+							const size_t colon = encoded.find(':', start);
+							if (colon == std::string::npos)
+								return false;
+							parts[p] = std::string_view(encoded).substr(start, colon - start);
+							start = colon + 1;
+						}
+						parts[4] = std::string_view(encoded).substr(start);
+						auto parseInt = [](std::string_view sv, int& out) {
+							const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out);
+							return ec == std::errc{} && ptr == sv.data() + sv.size();
+						};
+						HexSlotState s{};
+						if (!parseInt(parts[0], s.frameState) || !parseInt(parts[1], s.effectiveTier) ||
+							!parseInt(parts[2], s.promotionSteps) || !parseInt(parts[3], s.rerollTier) ||
+							s.frameState < 0 || s.frameState > 3 || s.effectiveTier < 1 || s.effectiveTier > 3 ||
+							s.promotionSteps < 0 || s.promotionSteps > 2 || s.rerollTier < 0)
+							return false;
+						if (parts[4] != "-")
+							s.pollutionId = std::string(parts[4]);
+						draft.slots[static_cast<size_t>(i)] = std::move(s);
+					}
+					if (input >> candidate)
+						return false;
+					break;
+				}
 				if (candidate.size() >= 3 && candidate[1] == ':')
 				{
 					if (draft.rewards.size() >= 2 || candidate[0] < '1' || candidate[0] > '3' || candidate.size() > 66)
@@ -4316,7 +4567,17 @@ struct RelayClient::State
 				return false;
 			draft.picked = picked != 0;
 			draft.quality = static_cast<RelayPerkQuality>(quality);
-			room.augments.push_back(std::move(draft));
+			const auto existing = std::find_if(room.augments.begin(), room.augments.end(),
+				[&](const auto& old) { return old.member == draft.member && old.round == round; });
+			if (existing != room.augments.end())
+			{
+				if (draft.revision >= existing->revision)
+					*existing = std::move(draft);
+			}
+			else
+			{
+				room.augments.push_back(std::move(draft));
+			}
 			return true;
 		}
 		return HandleLine(board, line);
@@ -4442,6 +4703,12 @@ struct RelayClient::State
 						board.mIncomingRelayZombies.insert(board.ZombieGetID(zombie));
 					}
 					zombie->mBodyHealth = delivery.body;
+					zombie->mPersonalCorruption = delivery.personalCorruption;
+					if ((delivery.flags & RelayZombieNoSunDrop) != 0)
+					{
+						zombie->mNoSunDrop = true;
+						zombie->mRelayedNoSunDrop = true;
+					}
 					if (!delivery.blindBox.isBlindBox && delivery.armor)
 					{
 						const auto& armor = *delivery.armor;
@@ -4724,6 +4991,51 @@ struct RelayClient::State
 			pending.erase(requestId);
 			return true;
 		}
+		if (command == "RUSHED")
+		{
+			uint64_t seq = 0, durMs = 0;
+			int bonusSun = 0, multBp = 100;
+			std::string csv;
+			if (!(input >> seq >> bonusSun >> multBp >> durMs >> csv))
+				return false;
+			RushAck ack{seq, bonusSun, multBp, durMs, {}};
+			if (csv != "-")
+			{
+				std::istringstream ss(csv);
+				std::string item;
+				while (std::getline(ss, item, ','))
+				{
+					if (item.empty())
+						continue;
+					ZombieSpawn sp{};
+					int k = 0, h = 0, e = 0, s = 0;
+					const auto c1 = item.find(':');
+					if (c1 == std::string::npos)
+					{
+						k = std::atoi(item.c_str());
+					}
+					else
+					{
+						std::sscanf(item.c_str(), "%d:%d:%d:%d", &k, &h, &e, &s);
+					}
+					if (k >= 0 && k < NUM_ZOMBIE_TYPES)
+					{
+						sp.kind = static_cast<ZombieType>(k);
+						sp.helm = static_cast<HelmType>(h);
+						sp.extraHelm = static_cast<HelmType>(e);
+						sp.shield = static_cast<ShieldType>(s);
+						ack.tempSpawns.push_back(sp);
+					}
+				}
+			}
+			pendingRushAcks.push_back(std::move(ack));
+			return true;
+		}
+		if (command == "SCORED_KILL" || command == "SCORED_HOARD")
+		{
+			uint64_t seq = 0;
+			return static_cast<bool>(input >> seq);
+		}
 		if (command == "BREACHED" || command == "BOUNCE_EXITED" || command == "GIFTED" || command == "REJECT" || command == "CHARMKILLXPED")
 		{
 			uint64_t id;
@@ -4814,10 +5126,15 @@ struct RelayClient::State
 		{
 			State::Delivery::CharmKillXpDelivery xp{};
 			std::string extra;
-			if (!(input >> delivery.id.first >> delivery.id.second >> xp.stageIndex >> xp.xpAmount) || (input >> extra) ||
+			if (!(input >> delivery.id.first >> delivery.id.second >> xp.stageIndex >> xp.xpAmount) ||
 				delivery.id.first < 1 || delivery.id.first > room.capacity || delivery.id.first == room.self ||
-				delivery.id.second == 0 || xp.stageIndex < 1 || xp.xpAmount == 0 || xp.xpAmount > 500)
+				delivery.id.second == 0 || xp.stageIndex < 1 || xp.xpAmount == 0)
 				return false;
+			if (input >> xp.scorePoints)
+			{
+				if (xp.scorePoints < 0 || (input >> extra))
+					return false;
+			}
 			delivery.charmKillXp = xp;
 			deliveries.push_back(delivery);
 			return true;
@@ -4864,7 +5181,7 @@ struct RelayClient::State
 				else if (source != "none" || delivery.bounceColumn != 0)
 					return false;
 			}
-			if (!ReadRelayArmor(input, delivery.armor, delivery.blindBox, delivery.charm, delivery.kind, delivery.helmet, delivery.shield) ||
+			if (!ReadRelayArmor(input, delivery.armor, delivery.personalCorruption, delivery.blindBox, delivery.charm, delivery.kind, delivery.helmet, delivery.shield) ||
 				(delivery.kind == ZOMBIE_EXPLORER && (((delivery.flags & RelayZombieSubtypeStateMask) >> RelayZombieSubtypeStateShift) > 7 ||
 					delivery.shield || delivery.helmet || delivery.blindBox.isBlindBox)) ||
 				!IsBreachableRelayZombie(delivery.kind, delivery.charm.mindControlled || delivery.hasBeenBounced) ||
@@ -5143,9 +5460,16 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 					room.started = startedToken == "1";
 					if (fields >> spectateToken)
 					{
-						if ((spectateToken != "0" && spectateToken != "1") || (fields >> extra))
+						if (spectateToken != "0" && spectateToken != "1")
 							continue;
 						room.allowSpectate = spectateToken == "1";
+						std::string modeToken;
+						if (fields >> modeToken)
+						{
+							if ((modeToken != "0" && modeToken != "1") || (fields >> extra))
+								continue;
+							room.gameMode = modeToken == "1" ? GameMode::Score : GameMode::Race;
+						}
 					}
 				}
 				auto decodedName = DecodeRelayText(name, 192);
@@ -5200,9 +5524,9 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 	}
 	auto state = State::OpenOnline(std::move(server), "-", std::move(cloudOptions));
 	state->initialAvatar = avatar;
-	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
+	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
 		EncodeRelayText(settings.name), EncodeRelayText(settings.password), identity, avatar,
-		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0);
+		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0, static_cast<int>(settings.gameMode));
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
 	(void)settings; (void)identity; (void)avatar; (void)playerName; (void)cloud;
@@ -5744,6 +6068,41 @@ void RelayClient::SendRoomCommand(std::string_view command)
 	state.nextPoll = 0;
 }
 
+bool RelayClient::SendAugmentReroll(int theRound, uint64_t theRevision, int theSlotIdx,
+	std::string_view theCandT1, std::string_view theCandT2, std::string_view theCandT3)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.roomClosed || state.room.phase != 'C' || !state.room.match ||
+		theRound < 1 || theSlotIdx < 0 || theSlotIdx >= 3)
+		return false;
+	const std::string_view c1 = theCandT1.empty() ? "-" : theCandT1;
+	const std::string_view c2 = theCandT2.empty() ? "-" : theCandT2;
+	const std::string_view c3 = theCandT3.empty() ? "-" : theCandT3;
+	SendRoomCommand(std::format("AUGMENT_REROLL {} {} {} {} {} {} {}",
+		state.room.match, theRound, theRevision, theSlotIdx, c1, c2, c3));
+	return true;
+}
+
+bool RelayClient::SendPlantReroll(int theRound, int theSlotIdx)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.roomClosed || state.room.phase != 'C' || !state.room.match ||
+		theRound < 1 || theSlotIdx < 0 || theSlotIdx >= 3)
+		return false;
+	const uint64_t seq = ++state.plantRerollSeq;
+	SendRoomCommand(std::format("PLANT_REROLL {} {} {} {}", state.room.match, seq, theRound, theSlotIdx));
+	return true;
+}
+
+std::optional<RelayClient::AugmentRerollFx> RelayClient::TakeAugmentRerollFx()
+{
+	if (!mState->pendingAugmentRerollFx)
+		return std::nullopt;
+	auto fx = *mState->pendingAugmentRerollFx;
+	mState->pendingAugmentRerollFx.reset();
+	return fx;
+}
+
 int RelayClient::CastEnemyHexVote(int card)
 {
 	auto& state = *mState;
@@ -5868,9 +6227,10 @@ std::optional<RelayCloudSave::StatusInfo> RelayClient::PollCloudSaveToast()
 
 bool RelayClient::BlocksBattle() const
 {
-	return (mState->roomMode && (mState->room.phase != 'P' || !mState->hasRoomSnapshot || !mState->departing.empty())) ||
-		!mState->DamageReady() ||
-		!mState->ready || mState->replayAfter || mState->paused || mState->RoomPauseHeld() || mState->match != 'R';
+	const bool inScorePrep = mState->roomMode && mState->room.gameMode == GameMode::Score && mState->room.phase == 'R';
+	return (mState->roomMode && ((mState->room.phase != 'P' && !inScorePrep) || !mState->hasRoomSnapshot || !mState->departing.empty())) ||
+		(!inScorePrep && !mState->DamageReady()) ||
+		(!inScorePrep && !mState->ready) || mState->replayAfter || mState->paused || mState->RoomPauseHeld() || mState->match != 'R';
 }
 
 int RelayClient::ExperienceRequiredForLevel(int difficulty, int level)
@@ -5954,6 +6314,8 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 			flags |= RelayZombieP2Pyro;
 		if (zombie.mMindControlled && zombie.mHypnoCoopOperator)
 			flags |= RelayZombieP2Charm;
+		if (zombie.mNoSunDrop)
+			flags |= RelayZombieNoSunDrop;
 	}
 	auto command = std::format("BREACH {} {} {} {} {} {} 0 0 {} {}", id, static_cast<int>(zombie.mZombieType),
 		zombie.mRow, std::max(zombie.mBodyHealth, 1), std::max(zombie.mHelmHealth, 0), std::max(zombie.mChilledCounter, 0),
@@ -5999,13 +6361,20 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	command += std::format(" ARMOR {} {} {} {} {} {}", static_cast<int>(helm),
 		static_cast<int>(zombie.mExtraHelmType), zombie.mExtraHelmHealth, static_cast<int>(shield),
 		zombie.mIsEnraged || zombie.mZombiePhase == PHASE_NEWSPAPER_MAD ? 1 : 0, zombie.mInitialArmorExperience);
-	if (mState->roomMode && (theBounce || mState->room.difficulty >= 2 || !mState->room.activeEnemyHexes.empty()) && !zombie.mMindControlled)
+	if (mState->roomMode && (theBounce || mState->room.difficulty >= 2 || !mState->room.activeEnemyHexes.empty() || zombie.HasPersonalCorruption()) && !zombie.mMindControlled)
 		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {}",
 			std::max(zombie.mBodyHealth, zombie.mBodyMaxHealth), zombie.mHelmMaxHealth,
 			zombie.ExtraHelmMaxHealth(), zombie.mShieldMaxHealth, zombie.mEnemyHexInitialPoints,
 			std::max(zombie.mBodyMaxHealth, zombie.mEnemyHexInitialMaxHealth), zombie.mEnemyHexAge,
 			zombie.mEnemyHexBarrierTriggered ? 1 : 0, zombie.mEnemyHexBarrierHealth, zombie.mEnemyHexBarrierTicks,
 			zombie.mEnemyHexLethalRelayBuffed ? 1 : 0, zombie.mEnemyHexRepairTicks);
+	if (mState->roomMode && zombie.HasPersonalCorruption())
+	{
+		const auto& pc = zombie.mPersonalCorruption;
+		command += std::format(" PHEX {} {} {} {} {} {}",
+			pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct,
+			pc.biteBonusPct, pc.elemResistPct, static_cast<unsigned>(pc.prismaticMask));
+	}
 	if (mState->roomMode && zombie.mIsBlindBox)
 	{
 		command += std::format(" BLINDBOX 1 {} {} {} {} {} {} {}",
@@ -6129,7 +6498,77 @@ void RelayClient::ReportKill(const Zombie& theZombie)
 	state.pendingKills.push_back({state.nextKillSequence++, type, theZombie.mInitialArmorExperience});
 }
 
-void RelayClient::ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat)
+void RelayClient::SendPrepReady(bool ready)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score || state.room.phase != 'R' ||
+		state.roomClosed || !state.joined)
+		return;
+	const auto cmd = std::format("{} {}\n", ready ? "PREP_READY" : "PREP_UNREADY", state.room.match);
+	state.Queue(cmd);
+}
+
+void RelayClient::RequestRushWave(int wave, int progressBp)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score || state.room.phase != 'P' ||
+		state.roomClosed || !state.joined || wave <= 0)
+		return;
+	const int clampedBp = std::clamp(progressBp, 1, 10000);
+	const uint64_t seq = state.nextRushSeq++;
+	state.Queue(state.BattleLine(std::format("RUSH_WAVE {} {} {}", seq, wave, clampedBp)));
+}
+
+std::vector<RelayClient::RushAck> RelayClient::TakeRushAcks()
+{
+	std::vector<RushAck> out;
+	out.swap(mState->pendingRushAcks);
+	return out;
+}
+
+void RelayClient::ReportScoreKill(int sunValue)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score || state.room.phase != 'P' ||
+		state.roomClosed || !state.joined || sunValue <= 0)
+		return;
+	const int aligned = (sunValue / 25) * 25;
+	if (aligned <= 0)
+		return;
+	const uint64_t seq = state.nextScoreKillSeq++;
+	state.Queue(state.BattleLine(std::format("SCORE_KILL {} {}", seq, aligned)));
+}
+
+void RelayClient::ReportScoreHoard(int hundreds)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score || state.room.phase != 'P' ||
+		state.roomClosed || !state.joined || hundreds <= 0)
+		return;
+	const uint64_t seq = state.nextScoreHoardSeq++;
+	state.Queue(state.BattleLine(std::format("SCORE_HOARD {} {}", seq, hundreds)));
+}
+
+void RelayClient::ReportEndlessBatch(uint32_t batchSeq)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score || state.room.phase != 'P' ||
+		state.roomClosed || !state.joined || batchSeq == 0)
+		return;
+	state.Queue(state.BattleLine(std::format("ENDLESS_BATCH {}", batchSeq)));
+}
+
+void RelayClient::ReportStageRecycle(int stageIndex, int recycleSun, int remainingSun)
+{
+	auto& state = *mState;
+	if (!state.roomMode || state.room.gameMode != GameMode::Score ||
+		state.roomClosed || !state.joined || stageIndex <= 0)
+		return;
+	state.Queue(state.BattleLine(std::format("RECYCLE {} {} {}", stageIndex,
+		std::max(0, recycleSun), std::max(0, remainingSun))));
+}
+
+void RelayClient::ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreSunValue)
 {
 	auto& state = *mState;
 	if (!state.roomMode || !state.room.hasProgress || !state.room.hasStage ||
@@ -6140,8 +6579,12 @@ void RelayClient::ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat)
 	if (theZombie.mZombieType == ZOMBIE_BACKUP_DANCER || theZombie.mZombieType == ZOMBIE_IMP)
 		return;
 	const auto id = state.nextRequest++;
-	auto line = state.BattleLine(std::format("CHARMKILLXP {} {} {} {} {}", id, theTargetSeat, state.room.stage.index,
-		static_cast<int>(theZombie.mZombieType), theZombie.mInitialArmorExperience));
+	auto payload = (state.room.gameMode == GameMode::Score && theScoreSunValue > 0)
+		? std::format("CHARMKILLXP {} {} {} {} {} {}", id, theTargetSeat, state.room.stage.index,
+			static_cast<int>(theZombie.mZombieType), theZombie.mInitialArmorExperience, theScoreSunValue)
+		: std::format("CHARMKILLXP {} {} {} {} {}", id, theTargetSeat, state.room.stage.index,
+			static_cast<int>(theZombie.mZombieType), theZombie.mInitialArmorExperience);
+	auto line = state.BattleLine(std::move(payload));
 	const auto request = state.pending.emplace(id, State::Request{std::move(line), std::nullopt}).first;
 	if (state.joined && !state.replayAfter)
 		state.Queue(request->second.line);

@@ -80,10 +80,41 @@ public:
 		int seat;
 		bool online;
 	};
+	enum class GameMode : uint8_t
+	{
+		Race = 0,
+		Score = 1,
+	};
+	enum class AugmentSource : uint8_t
+	{
+		StageClear = 0,
+		LevelUp = 1,
+		Yeti = 2,
+		Lightning = 3,
+		Sunflower = 4,
+	};
+	struct HexSlotState
+	{
+		int frameState = 0; // 0=CleanNormal, 1=PollutedNormal, 2=AmplifiedLocked, 3=PactLocked
+		int effectiveTier = 1;
+		int promotionSteps = 0;
+		int rerollTier = 0;
+		std::string pollutionId;
+		bool operator==(const HexSlotState&) const = default;
+	};
+	struct AugmentRerollFx
+	{
+		uint64_t seq = 0;
+		int round = 0;
+		int slot = -1;
+		bool justPurified = false;
+		bool justPromoted = false;
+	};
 	struct RoomSettings
 	{
 		int capacity = 2, difficulty = 1, port = 27015;
 		bool allowSpectate = true;
+		GameMode gameMode = GameMode::Race;
 		std::string name, password;
 	};
 	struct RoomListing
@@ -94,6 +125,7 @@ public:
 		bool crossNetwork = false;
 		bool started = false;
 		bool allowSpectate = true;
+		GameMode gameMode = GameMode::Race;
 	};
 	struct SeatModifiers
 	{
@@ -125,6 +157,10 @@ public:
 		int loadoutSlots = 0;
 		bool loadoutReady = false;
 		RelayPerkState heldAugments;
+		PersonalCorruption personalCorruption{};
+		int openingSunPenalty = 0;
+		int recycleLossPct = 0;
+		std::vector<PersonalCorruptionEntry> personalCorruptionEntries;
 		int plantDraftRound = 0, plantDraftTotal = 0;
 		std::vector<SeedType> plantDraftCandidates;
 		std::string loadoutPreview;
@@ -136,11 +172,13 @@ public:
 		uint64_t member = 0, revision = 0, refreshes = 0;
 		int round = 1;
 		RelayPerkQuality quality = RelayPerkQuality::None;
+		AugmentSource source = AugmentSource::StageClear;
 		bool picked = false;
 		AugmentStatus status = AugmentStatus::Choosing;
 		std::string selected;
 		std::vector<std::string> candidates;
 		std::vector<std::pair<RelayPerkQuality, std::string>> rewards;
+		std::array<HexSlotState, 3> slots{};
 	};
 	struct ResultRow
 	{
@@ -197,6 +235,29 @@ public:
 		bool locked = false;
 		bool crossNetwork = false;
 		bool allowSpectate = true;
+		GameMode gameMode = GameMode::Race;
+		int stageSunBalance = 0;
+		bool hasStageSun = false;
+		std::array<unsigned, 3> plantRerollTiers{};
+		bool prepSelfReady = false;
+		int prepReadyCount = 0;
+		int prepTotalCount = 0;
+		uint8_t prepReadyMask = 0;
+		uint64_t endlessSeed = 0;
+		uint64_t endlessRemainingMs = 0;
+		struct RushCapsule
+		{
+			int multBp = 100;
+			uint64_t remainingMs = 0;
+		};
+		int64_t rushTotalMultBp = 100;
+		std::vector<RushCapsule> rushCapsules;
+		int64_t teamPublicScore = 0;
+		int64_t normalizedRankScore = 0;
+		int64_t rawTeamTotalScore = 0;
+		std::array<int64_t, 4> seatScores{};
+		int nextStageMap = -1;
+		std::string nextStageMutatorId;
 		std::string name, id, password, serverAddress;
 		std::vector<RoomMember> members;
 		std::vector<AugmentDraft> augments;
@@ -213,6 +274,28 @@ public:
 		int cloudRunStageIndex = -1;
 		RelayCloudSave::StatusInfo cloudSaveStatus;
 		std::optional<RelayCloudSave::RestoreBuild> pendingRestoreBuild;
+
+		PersonalCorruption SelfPersonalCorruption() const
+		{
+			for (const auto& m : members)
+				if (m.seat == self)
+					return m.personalCorruption;
+			return {};
+		}
+		int SelfOpeningSunPenalty() const
+		{
+			for (const auto& m : members)
+				if (m.seat == self)
+					return m.openingSunPenalty;
+			return 0;
+		}
+		int SelfRecycleLossPct() const
+		{
+			for (const auto& m : members)
+				if (m.seat == self)
+					return m.recycleLossPct;
+			return 0;
+		}
 	};
 	static constexpr int SunGiftCost = 100;
 	static constexpr int PlantGiftFee = 50;
@@ -286,6 +369,10 @@ public:
 	const ServerStatus& GetServerStatus() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);
+	bool SendAugmentReroll(int theRound, uint64_t theRevision, int theSlotIdx,
+		std::string_view theCandT1, std::string_view theCandT2, std::string_view theCandT3);
+	bool SendPlantReroll(int theRound, int theSlotIdx);
+	std::optional<AugmentRerollFx> TakeAugmentRerollFx();
 	int CastEnemyHexVote(int card);
 	bool QueueLanAugmentTestFlags(int theFlags);
 	void ChangeRoomAvatar(int theAvatar);
@@ -311,8 +398,25 @@ public:
 	void InheritPoisonCredit(ZombieID theChild, ZombieID theParent, SeedType theSource, int theOwnerPlayerId);
 	void SetReactionPyroOrigin(ZombieID theTarget, ZombieID theOrigin, SeedType theSource, int theOwner);
 	void ReportPyroKill(Board& theBoard, const Zombie& theZombie, ZombieID theId, SeedType theSource, int theOwner, bool theDefeated);
+	struct RushAck
+	{
+		uint64_t seq = 0;
+		int bonusSun = 0;
+		int multBp = 100;
+		uint64_t durationMs = 0;
+		std::vector<ZombieSpawn> tempSpawns;
+	};
+	bool IsScoreMode() const { return GetRoom().gameMode == GameMode::Score; }
+	bool IsInScorePrep() const { return IsScoreMode() && GetRoom().phase == 'R'; }
+	void SendPrepReady(bool ready);
+	void RequestRushWave(int wave, int progressBp);
+	std::vector<RushAck> TakeRushAcks();
+	void ReportScoreKill(int sunValue);
+	void ReportScoreHoard(int hundreds);
+	void ReportEndlessBatch(uint32_t batchSeq);
+	void ReportStageRecycle(int stageIndex, int recycleSun, int remainingSun);
 	void ReportKill(const Zombie& theZombie);
-	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat);
+	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreSunValue = 0);
 	void ReportBossDamage(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType source, int coopOperator);
 	void ReportBossInterrupt(uint64_t theActionSeq, int rawMilli);
 	void RecordZombieDamage(uint32_t theAmount);

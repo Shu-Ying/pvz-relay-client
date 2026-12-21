@@ -195,7 +195,10 @@ std::unique_ptr<SysFont> SysFont::Load(SexyAppBase* theApp, const std::string& t
 	if (p_fread(aFace->mFontBytes.data(), 1, aSize, aFile.get()) != static_cast<size_t>(aSize) ||
 		FT_Init_FreeType(&aFace->mLibrary) != 0 ||
 		FT_New_Memory_Face(aFace->mLibrary, aFace->mFontBytes.data(), aSize, 0, &aFace->mFont) != 0 ||
-		!FT_IS_SCALABLE(aFace->mFont) || !aFace->SetPixelSize(theSize))
+		!FT_IS_SCALABLE(aFace->mFont))
+		return nullptr;
+	(void)FT_Select_Charmap(aFace->mFont, FT_ENCODING_UNICODE);
+	if (!aFace->SetPixelSize(theSize))
 		return nullptr;
 	return std::unique_ptr<SysFont>(new SysFont(std::move(aFace)));
 }

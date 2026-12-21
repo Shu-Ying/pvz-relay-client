@@ -572,6 +572,11 @@ void Projectile::ReflectFromDoor(Zombie& theZombie) const
 
 void Projectile::UpdateReflected()
 {
+	if (mBoard && mBoard->IsRelayStageClear() && !mReflectedFromAlly)
+	{
+		Die();
+		return;
+	}
 	const bool aStar = mProjectileType == PROJECTILE_STAR;
 	const float anOldFloor = mBoard->GetPosYBasedOnRow(mPosX, mRow);
 	mPosX += mVelX;

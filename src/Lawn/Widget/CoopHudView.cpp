@@ -23,6 +23,7 @@
 #include "CoopHudView.h"
 #include "AwardScreen.h"
 #include "GameButton.h"
+#include "RelayDraftUi.h"
 #include "SeedChooserScreen.h"
 #include "../Board.h"
 #include "../LawnCommon.h"
@@ -249,7 +250,17 @@ int HitTestChoosingSeed(const CoopHudLayout::TopHudLayout& layout, const RelayCo
 
 int HitTestPerkVoteOption(const RelayCoop::DualHudState& hud, int x, int y)
 {
-	return HitTestDraftOption(static_cast<int>(hud.voteOptions.size()), x, y);
+	const int count = std::min<int>(static_cast<int>(hud.voteOptions.size()), 3);
+	const auto layout = RelayDraftUi::ComputeHexDraftLayout(BOARD_WIDTH, count);
+	const auto hit = RelayDraftUi::HitTestHexDraft(layout, false, false, x, y);
+	return hit.kind == RelayDraftUi::HitKind::Card ? hit.index : -1;
+}
+
+int HitTestPlantDraftOption(int count, int x, int y)
+{
+	const auto layout = RelayDraftUi::ComputePlantDraftLayout(BOARD_WIDTH, count);
+	const auto hit = RelayDraftUi::HitTestPlantDraft(layout, false, x, y);
+	return hit.kind == RelayDraftUi::HitKind::Card ? hit.index : -1;
 }
 
 int HitTestDraftOption(int count, int x, int y)
@@ -519,27 +530,65 @@ void DrawPlantDraft(
 	std::span<const SeedType> options,
 	int round,
 	int total,
-	int hoverOption)
+	int mouseX,
+	int mouseY,
+	bool refreshAllowed,
+	bool refreshPending)
 {
 	DrawChoosingBanks(app, g, hud);
-	const auto title = std::vformat(app.GetString("RELAY_OPENING_PLANT_TITLE", "Choose a plant to add ({}/{})"),
-		std::make_format_args(round, total));
-	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH, title);
-	const int count = static_cast<int>(options.size());
+	RelayDraftUi::PlantDraftViewModel vm;
+	const bool isScore = app.mRelay && app.mRelay->GetRoom().gameMode == RelayClient::GameMode::Score;
+	vm.mHeader.mMode = isScore ? RelayDraftUi::DraftGameMode::Score : RelayDraftUi::DraftGameMode::Race;
+	vm.mHeader.mQueueTotal = std::max(total, 1);
+	vm.mHeader.mQueueCurrent = std::clamp(round, 1, vm.mHeader.mQueueTotal);
+	const int displayCoins = app.GetCoinBalance() * 10;
+	vm.mHeader.mCoinBalance = displayCoins;
+	vm.mHeader.mShowStageSun = false;
+	vm.mTitle = app.GetString("RELAY_DRAFT_PLANT_TITLE", "Choose a Plant Card");
+	const int count = std::min<int>(static_cast<int>(options.size()), 3);
+	vm.mOptionCount = count;
+	vm.mInteractive = hud.voteRemainingMs > 0;
+	vm.mShowCoopVotes = true;
+	vm.mCoopVotes = {hud.p1Vote, hud.p2Vote};
+
+	bool hasReplacement = false;
+	bool canAfford = false;
 	for (int i = 0; i < count; ++i)
 	{
-		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
-		AwardScreen::DrawPlantRewardCard(g, card, options[i]);
-		DrawDraftVotes(app, g, card, i, hud.p1Vote, hud.p2Vote);
-		if (hoverOption == i)
+		RelayDraftUi::DraftRefreshSlotState r;
+		if (hud.refreshCosts)
 		{
-			BattleHud::DrawBeveledOutline(g, card.mX, card.mY, card.mWidth, card.mHeight, 2, BattleHud::COLOR_HOVER_HIGHLIGHT);
+			const int cost = (*hud.refreshCosts)[static_cast<std::size_t>(i)];
+			r.mVisible = true;
+			r.mExhausted = (cost <= 0);
+			r.mCoinCost = cost * 10;
+			r.SyncDerivedFlags(displayCoins, 0, true, vm.mInteractive && refreshAllowed && !refreshPending);
+			hasReplacement |= !r.mExhausted;
+			canAfford |= (!r.mExhausted && !r.mCoinInsufficient);
+		}
+		vm.mSlots[static_cast<std::size_t>(i)] = RelayDraftUi::BuildPlantSlotState(app, options[static_cast<std::size_t>(i)], r);
+	}
+	if (hud.refreshCosts)
+	{
+		if (refreshPending)
+			vm.mStatusNotice = app.GetString("RELAY_ROOM_COOP_REFRESH_PENDING", "Confirming the refresh payment...");
+		else if (!canAfford && count > 0)
+		{
+			vm.mStatusNotice = hasReplacement
+				? app.GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.")
+				: app.GetString("RELAY_OPENING_REFRESH_EXHAUSTED", "All eligible options are shown.");
+			vm.mNoticeIsError = hasReplacement;
 		}
 	}
-	const int seconds = static_cast<int>((hud.voteRemainingMs + 999) / 1000);
-	const float ratio = std::clamp(static_cast<float>(hud.voteRemainingMs) / 20000.0f, 0.0f, 1.0f);
-	const std::string label = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"), std::make_format_args(seconds));
-	BattleHud::DrawCountdownCapsule(g, BOARD_WIDTH / 2, hud.refreshCosts ? 525 : 476, seconds, ratio, label);
+
+	vm.mShowCoopCountdown = true;
+	vm.mCoopCountdownSeconds = static_cast<int>((hud.voteRemainingMs + 999) / 1000);
+	vm.mCoopCountdownRatio = std::clamp(static_cast<float>(hud.voteRemainingMs) / 20000.0f, 0.0f, 1.0f);
+	vm.mCoopCountdownLabel = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"),
+		std::make_format_args(vm.mCoopCountdownSeconds));
+
+	const double timeSec = static_cast<double>(SDL_GetTicks()) / 1000.0;
+	RelayDraftUi::DrawPlantDraft(g, app, vm, BOARD_WIDTH, mouseX, mouseY, {}, timeSec);
 }
 
 void DrawDraftVotes(LawnApp& app, Graphics* g, const Rect& card, int index, int p1, int p2)
@@ -569,34 +618,118 @@ void DrawPerkVoteOverlay(
 	Graphics* g,
 	const RelayCoop::DualHudState& hud,
 	bool interactive,
-	int hoverOption)
+	int mouseX,
+	int mouseY,
+	bool refreshAllowed,
+	bool refreshPending)
 {
 	if (interactive)
 		DrawChoosingBanks(app, g, hud);
-	SeedChooserScreen::DrawRelayDraftPanel(g, BOARD_WIDTH,
-		app.GetString("RELAY_OPENING_PERK_TITLE", "Choose an Augment"));
+
+	RelayDraftUi::HexDraftViewModel vm;
+	const auto* relayRoom = app.mRelay ? &app.mRelay->GetRoom() : nullptr;
+	const bool isScore = relayRoom && relayRoom->gameMode == RelayClient::GameMode::Score;
+	vm.mHeader.mMode = isScore ? RelayDraftUi::DraftGameMode::Score : RelayDraftUi::DraftGameMode::Race;
+	const RelayClient::AugmentDraft* activeDraft = nullptr;
+	if (relayRoom)
+	{
+		const auto selfIt = std::ranges::find(relayRoom->members, relayRoom->self, &RelayClient::RoomMember::seat);
+		if (selfIt != relayRoom->members.end())
+		{
+			for (const auto& d : relayRoom->augments)
+			{
+				if (d.member != selfIt->id)
+					continue;
+				if (d.status == RelayClient::AugmentStatus::Choosing &&
+					(!activeDraft || d.round < activeDraft->round))
+					activeDraft = &d;
+			}
+		}
+	}
+	vm.mHeader.mIsYetiBonusHex = (activeDraft && activeDraft->source == RelayClient::AugmentSource::Yeti);
+	vm.mHeader.mQueueCurrent = activeDraft ? std::max(1, activeDraft->round) : 1;
+	vm.mHeader.mQueueTotal = (relayRoom && relayRoom->hasStage)
+		? std::max(vm.mHeader.mQueueCurrent, std::max(1, relayRoom->stage.augmentRounds))
+		: vm.mHeader.mQueueCurrent;
+	const int displayCoins = app.GetCoinBalance() * 10;
+	vm.mHeader.mCoinBalance = displayCoins;
+	vm.mHeader.mShowStageSun = isScore && relayRoom && relayRoom->hasStageSun;
+	vm.mHeader.mStageSunBalance = relayRoom ? relayRoom->stageSunBalance : 0;
+	vm.mTitle = app.GetString("RELAY_OPENING_PERK_TITLE", "Choose an Augment");
+	vm.mInteractive = interactive && hud.voteRemainingMs > 0;
+	vm.mShowSkipButton = false;
+	vm.mLowFxMode = app.mClientSettings.mReduceHighWaveEffects;
+	vm.mShowCoopVotes = true;
+	vm.mCoopVotes = {hud.p1Vote, hud.p2Vote};
 
 	const auto definitions = GetRelayPerkDefinitions();
 	const auto quality = static_cast<RelayPerkQuality>(RelayCoop::VoteRevisionQuality(hud.voteRevision));
 	const int count = std::min<int>(static_cast<int>(hud.voteOptions.size()), 3);
+	bool hasReplacement = false;
+	bool canAfford = false;
+	int placed = 0;
 	for (int i = 0; i < count; ++i)
 	{
 		const auto& id = hud.voteOptions[static_cast<size_t>(i)];
 		const auto perk = std::ranges::find(definitions, std::string_view(id), &RelayPerkDefinition::id);
 		if (perk == definitions.end())
 			continue;
-
-		const Rect card = SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, count, i);
-		SeedChooserScreen::DrawRelayAugmentCard(g, &app, card, *perk, quality,
-			interactive && hoverOption == i, false);
-		DrawDraftVotes(app, g, card, i, hud.p1Vote, hud.p2Vote);
+		RelayDraftUi::DraftRefreshSlotState r;
+		if (interactive && hud.refreshCosts)
+		{
+			const int cost = (*hud.refreshCosts)[static_cast<std::size_t>(i)];
+			r.mVisible = true;
+			r.mExhausted = (cost <= 0);
+			r.mCoinCost = cost * 10;
+			r.SyncDerivedFlags(displayCoins, 0, false, vm.mInteractive && refreshAllowed && !refreshPending);
+			hasReplacement |= !r.mExhausted;
+			canAfford |= (!r.mExhausted && !r.mCoinInsufficient);
+		}
+		int frameState = 0;
+		int promoSteps = 0;
+		std::string_view pollutionId;
+		RelayPerkQuality slotQuality = quality;
+		if (activeDraft)
+		{
+			const auto candIt = std::ranges::find(activeDraft->candidates, id);
+			const int slotIdx = candIt != activeDraft->candidates.end()
+				? static_cast<int>(std::distance(activeDraft->candidates.begin(), candIt))
+				: i;
+			if (slotIdx >= 0 && slotIdx < 3)
+			{
+				const auto& sm = activeDraft->slots[static_cast<size_t>(slotIdx)];
+				frameState = sm.frameState;
+				promoSteps = sm.promotionSteps;
+				pollutionId = sm.pollutionId;
+				slotQuality = static_cast<RelayPerkQuality>(std::clamp(sm.effectiveTier, 1, 3));
+			}
+		}
+		vm.mSlots[static_cast<std::size_t>(placed++)] = RelayDraftUi::BuildHexSlotState(
+			app, *perk, slotQuality, false, r, frameState, promoSteps, pollutionId);
+	}
+	vm.mOptionCount = placed;
+	if (interactive && hud.refreshCosts)
+	{
+		if (refreshPending)
+			vm.mStatusNotice = app.GetString("RELAY_ROOM_COOP_REFRESH_PENDING", "Confirming the refresh payment...");
+		else if (!canAfford && placed > 0)
+		{
+			vm.mStatusNotice = hasReplacement
+				? app.GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.")
+				: app.GetString("RELAY_OPENING_REFRESH_EXHAUSTED", "All eligible options are shown.");
+			vm.mNoticeIsError = hasReplacement;
+		}
 	}
 
 	const uint32_t remainMs = std::min<uint32_t>(hud.voteRemainingMs, 20000);
-	const int seconds = static_cast<int>((remainMs + 999) / 1000);
-	const float ratio = std::clamp(static_cast<float>(remainMs) / 20000.0f, 0.0f, 1.0f);
-	const std::string label = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"), std::make_format_args(seconds));
-	BattleHud::DrawCountdownCapsule(g, BOARD_WIDTH / 2, interactive && hud.refreshCosts ? 525 : 476, seconds, ratio, label);
+	vm.mShowCoopCountdown = true;
+	vm.mCoopCountdownSeconds = static_cast<int>((remainMs + 999) / 1000);
+	vm.mCoopCountdownRatio = std::clamp(static_cast<float>(remainMs) / 20000.0f, 0.0f, 1.0f);
+	vm.mCoopCountdownLabel = std::vformat(app.GetString("RELAY_OPENING_TIME_LEFT", "Left {}s"),
+		std::make_format_args(vm.mCoopCountdownSeconds));
+
+	const double timeSec = static_cast<double>(SDL_GetTicks()) / 1000.0;
+	RelayDraftUi::DrawHexDraft(g, app, vm, BOARD_WIDTH, interactive ? mouseX : -9999, interactive ? mouseY : -9999, {}, timeSec);
 }
 
 void DrawChoosingOverlay(

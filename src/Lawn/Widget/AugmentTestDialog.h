@@ -16,9 +16,11 @@ public:
 	void KeyDown(KeyCode theKey) override;
 
 private:
-	enum class Tab { Perks, Plants, Battle, Stage };
+	enum class Tab { Perks, Plants, Battle, Stage, Draft, Enemy };
+	enum class EnemySub { EnemyHex, Corruption, ModesAndFinish };
 	enum class StageDrag { None, PendingClick, List, Scrollbar };
 	Tab mTab = Tab::Perks;
+	EnemySub mEnemySub = EnemySub::EnemyHex;
 	RelayPerkQuality mQuality = RelayPerkQuality::Silver;
 	int mPage = 0;
 	int mStageScroll = 0;

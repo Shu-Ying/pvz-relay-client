@@ -34,6 +34,7 @@
 #include "Lawn/LawnCommon.h"
 #include "Lawn/Board.h"
 #include "Lawn/Widget/CoopHudView.h"
+#include "Lawn/Widget/RelayDraftUi.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Cutscene.h"
@@ -77,6 +78,7 @@
 #include "sound/SoundManager.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/Widget/AugmentTestDialog.h"
+#include "Lawn/Widget/AugmentTestDraftDialog.h"
 #include "Lawn/Widget/AlmanacDialog.h"
 #include "Lawn/Widget/NewUserDialog.h"
 #include "Lawn/Widget/ContinueDialog.h"
@@ -284,6 +286,7 @@ void LawnApp::ShutdownHook()
 {
 	KillCoopStage();
 	RelaySpectatorView::ResetRendererCache();
+	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
 	if (mBoard)
 		SavePlantStars();
@@ -329,6 +332,7 @@ void LawnApp::KillBoard()
 	StopSpectatorBattleSamples();
 	mSpectatorAudioSeat = 0;
 	FinishModelessDialogs();
+	KillDialog(DIALOG_AUGMENT_TEST_DRAFT);
 	KillSeedChooserScreen();
 	if (mBoard)
 	{
@@ -355,6 +359,10 @@ void LawnApp::KillBoard()
 		{
 			mAugmentTestActive = false;
 			mRelayPerks = {};
+			mAugmentTestButtonHidden = false;
+			mAugmentTestStars = 0;
+			mLanAugmentTestNoSeedCooldown = false;
+			mAugmentTest.refreshOverride = AugmentTestRefreshOverride::Default;
 		}
 	}
 
@@ -447,7 +455,7 @@ bool LawnApp::WriteCurrentUserConfig()
 
 PlayerInfo* LawnApp::CoinProfile() const
 {
-	if (mAugmentTestActive)
+	if (mAugmentTestActive || IsLanAugmentTest())
 		return nullptr;
 	return IsRelayRoomMatch() ? mRelaySoloPlayerInfo : mPlayerInfo;
 }
@@ -855,7 +863,7 @@ void LawnApp::DoConfirmBackToMain()
 		if (mRelayLeavingRoom || mRelayCancelStart)
 			return;
 		const auto& aRoom = mRelay->GetRoom();
-		const bool aBeforePlay = !aGuestView && (aRoom.phase == 'L' || aRoom.phase == 'C');
+		const bool aBeforePlay = !aGuestView && (aRoom.phase == 'L' || aRoom.phase == 'C' || aRoom.phase == 'R');
 		if (!aGuestView && aRoom.self == aRoom.host && aRoom.serverAddress.empty())
 		{
 			aHeader = aBeforePlay ? GetString("RELAY_MATCH_CANCEL", "Cancel Start")
@@ -2562,6 +2570,12 @@ bool LawnApp::IsRelayRoomMatch() const
 	return mRelayMatchId != 0;
 }
 
+bool LawnApp::IsRelayScoreMode() const
+{
+	return (mAugmentTestActive && mAugmentTest.runMode == AugmentTestRunMode::Score) ||
+		(IsRelayRoomMatch() && mRelay && mRelay->IsScoreMode());
+}
+
 const RelayPerkState& LawnApp::GetRelayPerks() const
 {
 	if (mPlantCombatOwner > 0 && IsRelayRoomMatch() && mRelay)
@@ -2594,6 +2608,17 @@ void LawnApp::ShowAugmentTest()
 	auto* aDialog = new AugmentTestDialog(this);
 	CenterDialog(aDialog, 712, 520);
 	AddDialog(DIALOG_AUGMENT_TEST, aDialog);
+	mWidgetManager->SetFocus(aDialog);
+}
+
+void LawnApp::ShowAugmentTestDraft(int theMode, int thePlantQueue, int theHexQueue)
+{
+	if (!mAugmentTestEnabled || GetDialog(DIALOG_AUGMENT_TEST_DRAFT))
+		return;
+	KillDialog(DIALOG_AUGMENT_TEST);
+	auto* aDialog = new AugmentTestDraftDialog(
+		this, static_cast<AugmentTestDraftDialog::Mode>(theMode), thePlantQueue, theHexQueue);
+	AddDialog(DIALOG_AUGMENT_TEST_DRAFT, aDialog);
 	mWidgetManager->SetFocus(aDialog);
 }
 
@@ -2740,6 +2765,7 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 		aPacket.Activate();
 	}
 	mBoard->ApplyRelayOpeningResources();
+	mBoard->InitTestRunMode();
 	mBoard->mSodPosition = 1000;
 	mBoard->mShowShovel = true;
 	mBoard->mSeedBank->Move(SEED_BANK_OFFSET_X_END, 0);
@@ -3015,6 +3041,9 @@ void LawnApp::RestoreRelayPlayerInfo()
 {
 	mRelayPerks = {};
 	mRelayOwnedSeeds.clear();
+	mAugmentTestButtonHidden = false;
+	mAugmentTestStars = 0;
+	mLanAugmentTestNoSeedCooldown = false;
 	mRelaySkipStageRewards = false;
 	mCloudLoadoutReportedRunId.clear();
 	mCloudLoadoutReportedStage = -1;
@@ -3230,6 +3259,15 @@ void LawnApp::UpdateRelayRoom()
 		if (aReconnected && mRelayPickedSeeds)
 			SendRelayReady();
 	}
+	else if (aRoom.phase == 'R' && mRelayMatchPhase != 'R')
+	{
+		KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
+		mRelayCancelStart = false;
+		if (mSeedChooserScreen)
+			mSeedChooserScreen->CloseSeedChooser();
+		mBoard->mMenuButton->SetLabel("[MENU_BUTTON]");
+		mBoard->mMenuButton->Resize(681, -10, 117, 46);
+	}
 	else if (aRoom.phase == 'P' && mRelayMatchPhase != 'P')
 	{
 		KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
@@ -3238,6 +3276,12 @@ void LawnApp::UpdateRelayRoom()
 			mSeedChooserScreen->CloseSeedChooser();
 		mBoard->mMenuButton->SetLabel("[MENU_BUTTON]");
 		mBoard->mMenuButton->Resize(681, -10, 117, 46);
+		if (mRelayMatchPhase == 'R' && mBoard)
+		{
+			if (mBoard->mCutScene)
+				mBoard->mCutScene->PlayReadySetPlant();
+			mBoard->OnScorePrepEnded();
+		}
 	}
 	else if (aRoom.phase == 'F' && mRelayMatchPhase != 'F')
 	{

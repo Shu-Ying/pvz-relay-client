@@ -1,0 +1,128 @@
+#pragma once
+
+#include "../System/RelayDraftUiModel.h"
+#include "../System/RelayPerks.h"
+#include "../../ConstEnums.h"
+#include "graphics/Graphics.h"
+#include <string>
+
+class LawnApp;
+
+namespace RelayDraftUi
+{
+enum class HitKind
+{
+	None = 0,
+	Card = 1,
+	Refresh = 2,
+	Skip = 3,
+	StageInfoPill = 4,
+};
+
+struct HitResult
+{
+	HitKind kind = HitKind::None;
+	int index = -1;
+};
+
+bool IsPurpleUpgradeSeed(SeedType seed);
+std::string PlantCooldownBadgeText(LawnApp& app, SeedType seed);
+std::string PlantSunCostBadgeText(LawnApp& app, SeedType seed);
+
+std::string FormatPersonalCorruptionText(LawnApp& app, std::string_view pollutionId, int pollutionTier);
+void ApplyHexSlotCorruptionMeta(
+	LawnApp& app,
+	HexSlotUiState& slot,
+	int frameState,
+	int effectiveTier,
+	int promotionSteps,
+	std::string_view pollutionId,
+	float justPurifiedTimer = 0.0f,
+	float justPromotedTimer = 0.0f);
+
+PlantSlotUiState BuildPlantSlotState(LawnApp& app, SeedType seed, const DraftRefreshSlotState& refresh);
+HexSlotUiState BuildHexSlotState(
+	LawnApp& app,
+	const RelayPerkDefinition& perk,
+	RelayPerkQuality quality,
+	bool fromTransmutation,
+	const DraftRefreshSlotState& refresh,
+	int frameState = 0,
+	int promotionSteps = 0,
+	std::string_view pollutionId = {},
+	float justPurifiedTimer = 0.0f,
+	float justPromotedTimer = 0.0f);
+
+HitResult HitTestPlantDraft(const PlantDraftLayout& layout, bool showRefresh, int x, int y);
+HitResult HitTestHexDraft(const HexDraftLayout& layout, bool showRefresh, bool showSkip, int x, int y);
+
+void DrawPlantDraft(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const PlantDraftViewModel& vm,
+	int logicalWidth,
+	int mouseX,
+	int mouseY,
+	const HitResult& pressed,
+	double timeSec,
+	bool stageInfoTooltipPinned = false);
+
+void DrawHexDraft(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const HexDraftViewModel& vm,
+	int logicalWidth,
+	int mouseX,
+	int mouseY,
+	const HitResult& pressed,
+	double timeSec);
+
+// Standalone card renderer reused by transmutation reveal animation & observer snapshots.
+// Set drawVfx = false when the caller performs a dedicated unclipped Layer-4 DrawHexCardVfx pass afterwards.
+void DrawHexCard(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const HexSlotBoxes& boxes,
+	const HexSlotUiState& slot,
+	bool hovered,
+	bool pressed,
+	double timeSec,
+	int slotIndex = 0,
+	bool lowFxMode = false,
+	bool drawVfx = true);
+
+// Draws Layer-4 unclipped additive sparkle VFX (4-corner crystals, drifting stardust, bursts) on top of cards.
+void DrawHexCardVfx(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const HexSlotBoxes& boxes,
+	const HexSlotUiState& slot,
+	bool hovered,
+	bool pressed,
+	double timeSec,
+	int slotIndex = 0,
+	bool lowFxMode = false);
+
+// Draws a hand-painted primary slate button (btn_refresh_normal.png) with additive hover brighten,
+// 1px pressed sink, custom text color (e.g., #F5D76E warm gold for Transmutation Continue), and silent fallback.
+void DrawHandPaintedPrimaryButton(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const Box& box,
+	std::string_view label,
+	bool pressed,
+	bool hovered,
+	bool enabled,
+	const Sexy::Color& textColor);
+
+// Draws the hand-painted slate/gold modal frame (with silent pure-code fallback) and centered title.
+void DrawDraftModalShell(
+	Sexy::Graphics* g,
+	const Box& panel,
+	const Box& titleBox,
+	std::string_view title,
+	LawnApp* app = nullptr);
+
+// Releases cached external hand-painted draft UI textures prior to OpenGL shutdown.
+void ReleaseSharedResources();
+} // namespace RelayDraftUi

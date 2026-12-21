@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ActiveGameConfig
 {
@@ -23,4 +24,5 @@ std::int64_t Counter(std::string_view path, std::int64_t fallback);
 double Number(std::string_view path, double fallback, double minimum, double maximum);
 bool Flag(std::string_view path, bool fallback);
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
+std::vector<std::string> BossMutatorHijackPool();
 }
