@@ -1839,6 +1839,7 @@ void Board::InitLevel()
 {
 	mStagePlantedCounts.clear();
 	mStagePlantSequence = 0;
+	mFlowerDiscountReady[0] = mFlowerDiscountReady[1] = false;
 	mSuperGloveCooldown = 0;
 	if (!mApp->UsesRelayCombatRules())
 	{
@@ -6371,7 +6372,7 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 			return Result::StaleSlot;
 		if (packet.mPacketType == SEED_NONE || !packet.mActive)
 			return Result::CardUnavailable;
-		if (!CanTakeSunMoney(packet.PlantingCost() + RelayClient::PlantGiftFee, 1))
+		if (!CanTakeSunMoney(packet.PlantingCost(false) + RelayClient::PlantGiftFee, 1))
 			return Result::InsufficientSun;
 		return mApp->mRelay->GiftPlant(*this, static_cast<uint8_t>(thePayload[1]), slot, 1)
 			? Result::Applied : Result::CardUnavailable;
@@ -6846,9 +6847,12 @@ bool Board::CommitPlanting(CursorObject& theCursor, int theOperator, int aGridX,
 		(!mPlants.HasCapacity() || !mApp->CanAddReanimations(4)))
 		return false;
 	int aPaidSun = 0;
+	bool flowerEligible = false;
 	if (!mApp->mEasyPlantingCheat && theCursor.mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK && !HasConveyorBeltSeedBank())
 	{
-		aPaidSun = mSeedBank->mSeedPackets[theCursor.mSeedBankIndex].PlantingCost();
+		const auto& packet = mSeedBank->mSeedPackets[theCursor.mSeedBankIndex];
+		flowerEligible = packet.PlantingCost(false) > 0 && mApp->GetRelayPerks().FlowerDiscountSun() > 0;
+		aPaidSun = packet.PlantingCost();
 		if (!TakeSunMoney(aPaidSun, theOperator))
 		{
 			return false;
@@ -6961,6 +6965,8 @@ bool Board::CommitPlanting(CursorObject& theCursor, int theOperator, int aGridX,
 				++mStagePlantSequence;
 			}
 		}
+		if (flowerEligible)
+		    mFlowerDiscountReady[theOperator == 1 ? 1 : 0] = !mFlowerDiscountReady[theOperator == 1 ? 1 : 0];
 		aPacket.WasPlanted();
 	}
 	else
@@ -16242,7 +16248,7 @@ void Board::DrawRelaySupport(Graphics* g)
 			if (!relay.SpectatorTarget() && mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_BANK && relay.GetRoom().cardGiftSeats)
 			{
 				const int aFee = relay.IsInScorePrep() ? 0 : RelayClient::PlantGiftFee;
-				const int aTotal = mSeedBank->mSeedPackets[mCursorObject->mSeedBankIndex].PlantingCost() + aFee;
+				const int aTotal = mSeedBank->mSeedPackets[mCursorObject->mSeedBankIndex].PlantingCost(false) + aFee;
 				DrawRelayTooltip(g, rect, std::vformat(mApp->GetString("RELAY_GIFT_CARD_TOTAL", "Gift card: {} sun (includes {} fee)"),
 					std::make_format_args(aTotal, aFee)), RelayTooltipSide::Right, layout.safeArea);
 				continue;

@@ -65,15 +65,21 @@ RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
 	return mApp->GetRelayPerks().SlotMachineBonus(mIndex);
 }
 
-int SeedPacket::PlantingCost() const
+int SeedPacket::PlantingCost(bool includeFlower) const
 {
-	const int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
-	const auto aBonus = GetRelaySlotMachineBonus();
-	if (aBonus.slotCount == 0 || (mBoard->HasFullPool() && mPacketType == SEED_LILYPAD))
-		return aCost;
-	if (mSlotMachineJackpot)
-		return 0;
-	return static_cast<int>(static_cast<int64_t>(aCost) * (100 - aBonus.sunDiscountPercent) / 500) * 5;
+    int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+    const auto aBonus = GetRelaySlotMachineBonus();
+    if (aBonus.slotCount != 0 && !(mBoard->HasFullPool() && mPacketType == SEED_LILYPAD))
+    {
+        if (mSlotMachineJackpot)
+            aCost = 0;
+        else
+            aCost = static_cast<int>(static_cast<int64_t>(aCost) * (100 - aBonus.sunDiscountPercent) / 500) * 5;
+    }
+    const int owner = mBoard->IsCoopHost() && mIndex >= 0 ? mIndex % 2 : 0;
+    if (includeFlower && aCost > 0 && mBoard->mFlowerDiscountReady[owner])
+        aCost = std::max(0, aCost - mApp->GetRelayPerks().FlowerDiscountSun());
+    return aCost;
 }
 
 bool SeedPacket::PlantingRequirementsMet() const
@@ -983,7 +989,7 @@ void SeedPacket::Draw(Graphics* g)
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY - mHeight, mSlotMachinePreviousSeed, mSlotMachinePreviousImitater,
 				aPercentDark, aGrayness, aDrawCost, true);
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost());
+				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost(!aGiftTarget));
 		}
 		else
 		{
@@ -991,7 +997,7 @@ void SeedPacket::Draw(Graphics* g)
 				DrawMagazineCardBack(g, mOffsetX, 0, mPacketType, mImitaterType, mCharges, mMagazineSlideTicks, mMagazineBurstTicks);
 			DrawSeedPacket(g, mOffsetX, aMagazine && mMagazineBurstTicks > 14 ? -1.0f : 0.0f,
 				mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine, false, true, aPocketTick, aPocketDim);
+				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost(!aGiftTarget), aMagazine, false, true, aPocketTick, aPocketDim);
 		}
 		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
 			mBoard->ChosenSlotBonusPercent(mIndex) > 0,

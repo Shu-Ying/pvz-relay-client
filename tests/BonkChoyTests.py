@@ -53,7 +53,11 @@ struct Board {
     Zombie* ZombieTryToGet(Zombie* z) { return z; }
     Zombie* ZombieGetID(Zombie* z) { return z; }
 };
+enum class RelayPerkEffect { BonkMaster };
 struct App {
+    bool master = false;
+    const App& GetRelayPerks() const { return *this; }
+    bool HasEffect(RelayPerkEffect, SeedType) const { return master; }
     App* mRelay = nullptr;
     bool IsTransferring(Zombie*) { return false; }
     App* ReanimationTryToGet(int) { return nullptr; }
@@ -73,6 +77,8 @@ struct Zombie {
     float mPosX = 0;
     int mBodyHealth = 270, mBodyMaxHealth = 270, mShieldHealth = 0, mExtraHelmHealth = 0, mHelmHealth = 0;
     int hits = 0, uppercuts = 0, pulses = 0;
+    float knockback = 0;
+    bool TryClampedKnockback(float distance) { knockback += distance; return true; }
     Rect mZombieRect, mZombieAttackRect;
     explicit Zombie(Board* board) : mBoard(board) {
 """ + body + bite + r"""
@@ -174,6 +180,29 @@ int main() {
         close.UpdateBonk(true);
         assert(!close.BonkActive());
         ActiveGameConfig::overrideFront = 0;
+    }
+    for (bool master : {false, true}) {
+        Board board;
+        App app;
+        app.master = master;
+        Plant p{&board, &app};
+        Zombie primary(&board), secondary(&board), adjacent(&board), far(&board);
+        primary.mX = LAWN_XMIN + 60;
+        secondary.mX = primary.mX + 5;
+        adjacent.mX = primary.mX;
+        adjacent.mRow = p.mRow + 1;
+        far.mX = primary.mX + 300;
+        primary.mBodyHealth = 80;
+        board.mZombies = {&primary, &secondary, &adjacent, &far};
+        for (int t = 0; t < 28; ++t) p.UpdateBonk(true);
+        assert(primary.hits == 1 && primary.uppercuts == 1);
+        assert(secondary.hits == int(master));
+        assert(primary.knockback == (master ? 40.0f : 0.0f));
+        assert(secondary.knockback == (master ? 40.0f : 0.0f));
+        assert(adjacent.hits == 0 && far.hits == 0);
+        assert(p.mBonkEnergy == (master ? 500 : 0));
+        std::printf("Bonk master=%d: primary=%d secondary=%d energy=%d knockback=%.0f\n",
+            int(master), primary.hits, secondary.hits, p.mBonkEnergy, primary.knockback);
     }
     for (auto box : {BonkReach::punch(), BonkReach::trigger(), BonkReach::flurry()}) {
         assert(!box.overlaps(300, Rect(300-box.back-42, 0, 42, 115)));
