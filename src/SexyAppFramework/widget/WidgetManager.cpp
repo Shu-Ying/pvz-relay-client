@@ -1,3 +1,4 @@
+#include "Lawn/System/Chat.h"
 /*
  * Portions of this file are based on the PopCap Games Framework
  * Copyright (C) 2005-2009 PopCap Games, Inc.
@@ -512,6 +513,7 @@ bool WidgetManager::DrawScreen()
 		}
 
 		FlushDeferredOverlayWidgets(0x7FFFFFFF);
+		Chat::DrawPacts(&g);
 		if (aWide)
 			aDisplay->SetScreenClip(nullptr);
 	}

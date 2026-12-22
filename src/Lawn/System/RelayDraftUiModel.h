@@ -53,6 +53,8 @@ struct DraftRefreshSlotState
 	bool mSunInsufficient = false;
 	bool mShowInheritedPriceTag = false;
 	bool mExhausted = false;
+	int mFreeRerollCharges = 0;
+	int mFreeRerollMax = 2;
 
 	void SyncDerivedFlags(int coinBalance, int stageSunBalance, bool isPlantPage, bool canInteract = true)
 	{
@@ -62,6 +64,14 @@ struct DraftRefreshSlotState
 			mCoinInsufficient = false;
 			mSunInsufficient = false;
 			mShowInheritedPriceTag = false;
+			return;
+		}
+		if (!mExhausted && mFreeRerollCharges > 0)
+		{
+			mCoinInsufficient = false;
+			mSunInsufficient = false;
+			mShowInheritedPriceTag = false;
+			mEnabled = canInteract;
 			return;
 		}
 		mCoinInsufficient = !mExhausted && coinBalance < mCoinCost;

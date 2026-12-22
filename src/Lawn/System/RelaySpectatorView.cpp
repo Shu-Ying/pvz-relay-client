@@ -2308,8 +2308,7 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShado
         list.Add(std::move(item));
         return;
     }
-    if (!(projectile.mGroundPea && projectile.mProjectileType == PROJECTILE_FIREBALL))
-        list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
+    list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
     if (type == PROJECTILE_BLOOMERANG || type == PROJECTILE_EXPLORER_TORCH) return;
 
     float scale;
@@ -3411,7 +3410,8 @@ void CaptureRaw(Board& board, std::span<const AudioCue> audio, std::shared_ptr<R
             list.AddSprite(projectile->mRenderOrder - 1, Sprite::Pea, x, y, projectile->GroundPeaTrailScale(index), 0, 0, tint);
             --peaTrailSprites;
         }
-        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA && peaTrailSprites > 0)
+        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA &&
+            projectile->mProjectileType != PROJECTILE_FIREBALL && peaTrailSprites > 0)
         {
             list.AddSprite(projectile->mRenderOrder + 1, Sprite::Pea, projectile->mPosX, projectile->mPosY,
                 0.56f, 0, 0, Color(255, 255, 255, 180));
@@ -4266,9 +4266,8 @@ void CollectRemoteDrawableLight(
             if (2 >= minPriority)
             {
                 const float sx = std::abs(item.a) > 0.01f ? std::abs(item.a) : 1.0f;
-                const float sy = std::abs(item.d) > 0.01f ? std::abs(item.d) : 1.0f;
-                const float cx = item.a < 0.0f ? (pose.x - 36.0f * sx) : (pose.x + 40.0f * sx);
-                const float cy = pose.y + 38.0f * sy;
+                const float cx = pose.x + Projectile::FirePeaPivotX * item.a;
+                const float cy = pose.y + Projectile::FirePeaPivotY * item.d;
                 const float radius = sx > 1.2f ? 82.0f : 68.0f;
                 const bool blueFire = item.tint.mBlue > item.tint.mRed + 60;
                 lighting.Submit({
@@ -5251,7 +5250,8 @@ CoopRawFrame CaptureCoopRaw(
             list.AddSprite(projectile->mRenderOrder - 1, Sprite::Pea, x, y, projectile->GroundPeaTrailScale(index), 0, 0, tint);
             --peaTrailSprites;
         }
-        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA && peaTrailSprites > 0)
+        if (giant && projectile->mProjectileType != PROJECTILE_PRIMAL_PEA &&
+            projectile->mProjectileType != PROJECTILE_FIREBALL && peaTrailSprites > 0)
         {
             list.AddSprite(projectile->mRenderOrder + 1, Sprite::Pea, projectile->mPosX, projectile->mPosY,
                 0.56f, 0, 0, Color(255, 255, 255, 180));

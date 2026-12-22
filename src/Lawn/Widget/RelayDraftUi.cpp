@@ -246,10 +246,10 @@ std::string PollutionPillLabel(LawnApp& app, int pollutionTier, bool pactLocked)
 	if (pactLocked)
 	{
 		if (t >= 3)
-			return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_PRISMATIC", "Prismatic · Pact Locked");
+			return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_PRISMATIC", "Prismatic Pact · Team");
 		if (t == 2)
-			return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_GOLD", "Gold · Pact Locked");
-		return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_SILVER", "Silver · Pact Locked");
+			return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_GOLD", "Gold Pact · Team");
+		return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PACT_SILVER", "Silver Pact · Team");
 	}
 	if (t >= 3)
 		return app.GetString("RELAY_DRAFT_HEX_POLLUTION_PRISMATIC", "Prismatic Pollution");
@@ -867,6 +867,17 @@ void DrawRefreshButtonContent(Sexy::Graphics* g, LawnApp& app, const Box& textZo
 	const int yOff = (pressed && refresh.mEnabled) ? 1 : 0;
 	const Box contentBox{textZone.x + 8, textZone.y + yOff, std::max(1, textZone.w - 16), textZone.h};
 
+	if (!refresh.mExhausted && refresh.mFreeRerollCharges > 0)
+	{
+		const int maxCharges = std::max(refresh.mFreeRerollCharges, std::max(1, refresh.mFreeRerollMax));
+		const std::string freeLabel = std::vformat(
+			app.GetString("RELAY_DRAFT_REFRESH_FREE", "Free Refresh ({}/{})"),
+			std::make_format_args(refresh.mFreeRerollCharges, maxCharges));
+		const Sexy::Color freeCol = refresh.mEnabled ? Sexy::Color(156, 246, 176) : C::DisabledText;
+		DrawTextClipped(g, freeLabel, numFont, freeCol, contentBox, DS_ALIGN_CENTER, refresh.mEnabled);
+		return;
+	}
+
 	const std::string verb = app.GetString("RELAY_DRAFT_REFRESH", "Refresh");
 	const std::string coinStr = refresh.mExhausted ? "-" : FormatDisplayCoins(refresh.mCoinCost);
 	const bool showDual = refresh.mUseDualSunCost && !refresh.mExhausted;
@@ -1130,10 +1141,7 @@ std::string FormatPersonalCorruptionText(LawnApp& app, std::string_view pollutio
 		return {};
 	if (const auto* affix = FindPersonalCorruptionAffix(pollutionId))
 	{
-		const std::string tierKey = pollutionTier >= 2 ? "gold" : "silver";
-		const int defaultVal = pollutionTier >= 2 ? affix->goldDefault : affix->silverDefault;
-		const std::string cfgPath = std::format("hex_corruption.affixes.{}.{}", affix->id, tierKey);
-		const int value = ActiveGameConfig::Int(cfgPath, defaultVal, 0, 1000);
+		const int value = affix->Value(pollutionTier);
 		const std::string name = app.GetString(affix->nameKey, affix->name);
 		const std::string tmpl = app.GetString(affix->descKey, affix->desc);
 		char buf[256]{};
@@ -1890,7 +1898,7 @@ void DrawHexCard(
 			}
 
 			// Top centered protruding tab label (measured x=[0.28..0.72], y=[0.04..0.18])
-			const Box tabBox = NormalizedSubBox(polZone, 0.24f, 0.03f, 0.76f, 0.19f);
+			const Box tabBox = NormalizedSubBox(polZone, isPact ? 0.04f : 0.24f, 0.03f, isPact ? 0.96f : 0.76f, 0.19f);
 			Sexy::_Font* tabFont = MicroBoldFont();
 			DrawTextClipped(g, polLabel, tabFont, isPact ? C::PactText : C::TextCoral, tabBox, DS_ALIGN_CENTER, true);
 
@@ -2048,5 +2056,55 @@ void DrawHexDraft(
 			DrawTextClipped(g, centerMsg, BodyFont(), msgCol, fullFooter, DS_ALIGN_CENTER, false);
 		}
 	}
+}
+
+void DrawHandPaintedGoldCardFrame(Sexy::Graphics* g, LawnApp& app, const Sexy::Rect& rect)
+{
+	if (!g)
+		return;
+	if (Sexy::GLImage* img = TexCache().Get(&app, DraftTexId::HexGold))
+	{
+		g->DrawImage(img, rect, Sexy::Rect(0, 0, img->mWidth, img->mHeight));
+		return;
+	}
+	g->SetColor(Sexy::Color(30, 42, 60, 246));
+	g->FillRect(rect);
+	g->SetColor(Sexy::Color(222, 184, 96));
+	g->DrawRect(rect.mX, rect.mY, rect.mWidth - 1, rect.mHeight - 1);
+}
+
+void DrawHandPaintedAmplifiedCardFrame(Sexy::Graphics* g, LawnApp& app, const Sexy::Rect& rect)
+{
+	if (!g)
+		return;
+	if (Sexy::GLImage* img = TexCache().Get(&app, DraftTexId::HexAmplified))
+	{
+		g->DrawImage(img, rect, Sexy::Rect(0, 0, img->mWidth, img->mHeight));
+		return;
+	}
+	g->SetColor(Sexy::Color(26, 38, 58, 246));
+	g->FillRect(rect);
+	g->SetColor(Sexy::Color(148, 208, 255));
+	g->DrawRect(rect.mX, rect.mY, rect.mWidth - 1, rect.mHeight - 1);
+}
+
+void DrawStarSparkleAt(Sexy::Graphics* g, LawnApp& app, float cx, float cy, float sizePx, int alpha)
+{
+	if (!g || alpha <= 0 || sizePx <= 0.5f)
+		return;
+	const int half = std::max(2, static_cast<int>(sizePx * 0.5f));
+	const Sexy::Rect dst(static_cast<int>(cx) - half, static_cast<int>(cy) - half, half * 2, half * 2);
+	if (Sexy::GLImage* img = TexCache().Get(&app, DraftTexId::FxStarSparkle))
+	{
+		g->PushState();
+		g->SetDrawMode(Sexy::Graphics::DRAWMODE_ADDITIVE);
+		g->SetColorizeImages(true);
+		g->SetColor(Sexy::Color(255, 232, 132, std::clamp(alpha, 0, 255)));
+		g->DrawImage(img, dst, Sexy::Rect(0, 0, img->mWidth, img->mHeight));
+		g->PopState();
+		return;
+	}
+	g->SetColor(Sexy::Color(255, 240, 148, std::clamp(alpha, 0, 255)));
+	g->FillRect(dst);
 }
 } // namespace RelayDraftUi

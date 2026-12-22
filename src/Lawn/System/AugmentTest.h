@@ -104,62 +104,31 @@ struct AugmentTestSetup
 		return out;
 	}
 
+	std::array<int,7> pickedStats{};
+	uint8_t pickedTraits = 0;
+
+	int Effective(size_t i) const
+	{
+		const auto& def = PersonalCorruptionAffixDefinitions[i];
+		const auto tier = personalCorruptionTiers[i];
+		constexpr int votes[] = {25,25,18,35,25};
+		int total = pickedStats[i] + (i < 5 && enemyHexes[i] ? votes[i] : 0);
+		if (tier > 0 && !(tier == 3 && draftScoreMode))
+			total += def.Value(tier);
+		return std::min(total,def.Cap());
+	}
+
 	PersonalCorruption BuildPersonalCorruption() const
 	{
-		PersonalCorruption pc{};
-		const auto pctFor = [](std::string_view id, int tier, int silverDef, int goldDef) -> uint16_t {
-			if (tier <= 0)
-				return 0;
-			const char* key = tier == 1 ? "silver" : "gold";
-			const int def = tier == 1 ? silverDef : goldDef;
-			return static_cast<uint16_t>(ActiveGameConfig::Int(
-				std::string("hex_corruption.affixes.") + std::string(id) + "." + key, def, 0, 500));
-		};
-		for (size_t i = 0; i < PersonalCorruptionAffixDefinitions.size() && i < personalCorruptionTiers.size(); ++i)
-		{
-			const int tier = personalCorruptionTiers[i];
-			if (tier <= 0)
-				continue;
-			const auto& def = PersonalCorruptionAffixDefinitions[i];
-			if (def.id == "corrupt_hp")
-				pc.hpBonusPct = pctFor(def.id, tier, def.silverDefault, def.goldDefault);
-			else if (def.id == "corrupt_armor")
-				pc.armorBonusPct = pctFor(def.id, tier, def.silverDefault, def.goldDefault);
-			else if (def.id == "corrupt_speed")
-				pc.speedBonusPct = pctFor(def.id, tier, def.silverDefault, def.goldDefault);
-			else if (def.id == "corrupt_bite")
-				pc.biteBonusPct = pctFor(def.id, tier, def.silverDefault, def.goldDefault);
-			else if (def.id == "corrupt_elem_resist")
-				pc.elemResistPct = pctFor(def.id, tier, def.silverDefault, def.goldDefault);
-			if (tier >= 3)
-			{
-				// Map first 6 affixes to prismaticMask bits 0..5 if tier==3
-				if (i < 6)
-					pc.prismaticMask |= static_cast<uint8_t>(1U << i);
-			}
-		}
+		PersonalCorruption pc{uint16_t(Effective(0)),uint16_t(Effective(1)),uint16_t(Effective(2)),
+			uint16_t(Effective(3)),uint16_t(Effective(4)),pickedTraits};
+		for (size_t i=0; i<ScoreTraits.size(); ++i)
+			if (draftScoreMode && personalCorruptionTiers[i]==3) pc.prismaticMask |= 1U<<i;
+		if (simPlayerCount==1) pc.prismaticMask &= ~(1U<<4);
 		return pc;
 	}
 
-	int OpeningSunPenalty() const
-	{
-		if (personalCorruptionTiers[5] <= 0)
-			return 0;
-		const auto& def = PersonalCorruptionAffixDefinitions[5];
-		const int tier = personalCorruptionTiers[5];
-		const char* key = tier == 1 ? "silver" : "gold";
-		const int defVal = tier == 1 ? def.silverDefault : def.goldDefault;
-		return ActiveGameConfig::Int(std::string("hex_corruption.affixes.corrupt_opening_sun.") + key, defVal, 0, 500);
-	}
+	int OpeningSunPenalty() const { return Effective(5); }
+	int SupplyShortagePenalty() const { return Effective(6); }
 
-	int RecycleLossPct() const
-	{
-		if (personalCorruptionTiers[6] <= 0)
-			return 0;
-		const auto& def = PersonalCorruptionAffixDefinitions[6];
-		const int tier = personalCorruptionTiers[6];
-		const char* key = tier == 1 ? "silver" : "gold";
-		const int defVal = tier == 1 ? def.silverDefault : def.goldDefault;
-		return ActiveGameConfig::Int(std::string("hex_corruption.affixes.corrupt_recycle_loss.") + key, defVal, 0, 90);
-	}
 };

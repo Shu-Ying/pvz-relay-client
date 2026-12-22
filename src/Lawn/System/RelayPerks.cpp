@@ -185,6 +185,21 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"reserve", "RELAY_PERK_RESERVE_NAME", "Reserve",
 	 "RELAY_PERK_RESERVE", "+{0} starting sun each stage. Gain {1} extra sun when each flag wave arrives.",
 	 RelayPerkEffect::Reserve, 25, 0, {}, {}, RelayPerkQuality::None, {25, 50, 100}},
+	{"score_root_recycle_silver", "RELAY_PERK_SCORE_ROOT_RECYCLE_SILVER_NAME", "Root Recycle · Silver",
+	 "RELAY_PERK_SCORE_ROOT_RECYCLE_SILVER", "At the end of Stages 1–3, recover {0}% of surviving plants' paid sun into the next stage.",
+	 RelayPerkEffect::ScoreRootRecycleSilver, 0, 1, {}, {}, RelayPerkQuality::Silver},
+	{"score_root_recycle_gold", "RELAY_PERK_SCORE_ROOT_RECYCLE_GOLD_NAME", "Root Recycle · Gold",
+	 "RELAY_PERK_SCORE_ROOT_RECYCLE_GOLD", "At the end of Stages 1–3, recover {0}% of surviving plants' paid sun into the next stage (stacks additively with Silver up to 30%).",
+	 RelayPerkEffect::ScoreRootRecycleGold, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"score_sun_compound", "RELAY_PERK_SCORE_SUN_COMPOUND_NAME", "Sun Compound",
+	 "RELAY_PERK_SCORE_SUN_COMPOUND", "At the end of Stages 1–3, gain {0}% bonus interest on unspent carryover sun (up to {1} sun per stage).",
+	 RelayPerkEffect::ScoreSunCompound, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"score_rush_horn", "RELAY_PERK_SCORE_RUSH_HORN_NAME", "Rush Horn",
+	 "RELAY_PERK_SCORE_RUSH_HORN", "Calling waves early grants +{0} extra sun and adds +{1:.2f}x to the 60s rush score multiplier tier.",
+	 RelayPerkEffect::ScoreRushHorn, 0, 1, {}, {}, RelayPerkQuality::Gold},
+	{"score_frugal_reroll", "RELAY_PERK_SCORE_FRUGAL_REROLL_NAME", "Frugal Reroll",
+	 "RELAY_PERK_SCORE_FRUGAL_REROLL", "Gain {0} free single-slot refreshes each stage prep (0 coins, 0 sun, without raising refresh cost tiers).",
+	 RelayPerkEffect::ScoreFrugalReroll, 0, 1, {}, {}, RelayPerkQuality::Silver},
 };
 
 bool IsUniqueReserve(const RelayPerkDefinition& thePerk)
@@ -241,7 +256,10 @@ constexpr bool IsFlagEffect(RelayPerkEffect theEffect)
 		theEffect == RelayPerkEffect::FinalExecution || theEffect == RelayPerkEffect::CobCannonCompression ||
 		theEffect == RelayPerkEffect::ChosenOne || theEffect == RelayPerkEffect::SnowPeaFrostRail ||
 		theEffect == RelayPerkEffect::SuperGlove || theEffect == RelayPerkEffect::CriticalRhythm ||
-		theEffect == RelayPerkEffect::SlowTempo || theEffect == RelayPerkEffect::BottomlessPocket;
+		theEffect == RelayPerkEffect::SlowTempo || theEffect == RelayPerkEffect::BottomlessPocket ||
+		theEffect == RelayPerkEffect::ScoreRootRecycleSilver || theEffect == RelayPerkEffect::ScoreRootRecycleGold ||
+		theEffect == RelayPerkEffect::ScoreSunCompound || theEffect == RelayPerkEffect::ScoreRushHorn ||
+		theEffect == RelayPerkEffect::ScoreFrugalReroll;
 }
 
 constexpr bool ValidRelayPerkDefinitions()
@@ -403,6 +421,14 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	case RelayPerkEffect::SuperGlove:
 		return aFormatRules(SuperGloveCooldownTicks() / 100.0);
 	case RelayPerkEffect::Hoarding:
+		if (theApp->IsRelayScoreMode())
+		{
+			const double anInterval = RelayPerkNumber(thePerk.id, "intervalTicks", 300, 1, 10000) / 100.0;
+			const int aBonus = ScoreModeRules::HoardingCoinBonusPercent();
+			return std::vformat(theApp->GetString("RELAY_PERK_HOARDING_SCORE",
+				"Every {0}s, collect all sun and money on your lawn. In Score Mode, all money you collect is worth {1}% more."),
+				std::make_format_args(anInterval, aBonus));
+		}
 		return aFormatRules(RelayPerkNumber(thePerk.id, "intervalTicks", 300, 1, 10000) / 100.0,
 			RelayPerkNumber(thePerk.id, "moneyBonusPercent", 10, 0, 1000));
 	case RelayPerkEffect::ChosenOne:
@@ -416,6 +442,23 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	case RelayPerkEffect::SlowTempo:
 		return aFormatRules(RelayPerkNumber(thePerk.id, "flightSlowPercent", 20, 0, 99),
 			RelayPerkNumber(thePerk.id, "damagePercent", 20, 0, 1000));
+	case RelayPerkEffect::ScoreRootRecycleSilver:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "recyclePercent", 10, 0, 100));
+	case RelayPerkEffect::ScoreRootRecycleGold:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "recyclePercent", 20, 0, 100));
+	case RelayPerkEffect::ScoreSunCompound:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "interestPercent", 20, 0, 100),
+			RelayPerkNumber(thePerk.id, "maxInterestSun", 400, 0, 5000));
+	case RelayPerkEffect::ScoreRushHorn:
+	{
+		const int bonusSun = RelayPerkNumber(thePerk.id, "bonusSun", 75, 0, 1000);
+		const double bonusMult = RelayPerkNumber(thePerk.id, "bonusMultBp", 25, 0, 200) / 100.0;
+		const auto aFmt = (aText.find("{0}") != std::string::npos && aText.find("{1") != std::string::npos)
+			? std::string_view(aText) : std::string_view(thePerk.description);
+		return std::vformat(aFmt, std::make_format_args(bonusSun, bonusMult));
+	}
+	case RelayPerkEffect::ScoreFrugalReroll:
+		return aFormatRules(RelayPerkNumber(thePerk.id, "freeRerollsPerStage", 2, 0, 10));
 	default:
 		break;
 	}
@@ -517,6 +560,18 @@ bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuali
 {
 	if (theApp && theApp->IsRelayScoreMode() && ScoreModeRules::IsBannedHex(thePerk.id))
 		return false;
+	if (ScoreModeRules::IsScoreExclusiveHex(thePerk.id))
+	{
+		if (!theApp || !theApp->IsRelayScoreMode())
+			return false;
+		int aStage = 1;
+		if (theApp->mRelay && theApp->mRelay->GetRoom().hasStage)
+			aStage = theApp->mRelay->GetRoom().stage.index;
+		else if (theApp->mAugmentTestActive)
+			aStage = std::clamp(theApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
+		if (aStage > ScoreModeRules::ScoreExclusiveHexMaxStage(thePerk.id))
+			return false;
+	}
 	if (thePerk.effect == RelayPerkEffect::BottomlessPocket &&
 		(!theApp || !theApp->mBoard || !theApp->mBoard->CanOfferBottomlessPocket()))
 		return false;
@@ -889,4 +944,29 @@ bool RelayPerkState::HasEffect(RelayPerkEffect theEffect, SeedType thePlant) con
 	return std::ranges::any_of(mHeldPerks, [theEffect, thePlant](const HeldPerk& theHeld) {
 		return theHeld.definition->effect == theEffect && MatchesPlant(*theHeld.definition, thePlant);
 	});
+}
+
+int RelayPerkState::ScoreRootRecyclePercent() const
+{
+	int pct = ScoreModeRules::DefaultPlantRefundPercent();
+	if (HasEffect(RelayPerkEffect::ScoreRootRecycleSilver, SEED_NONE))
+		pct += RelayPerkNumber(ScoreModeRules::kHexRootRecycleSilver, "recyclePercent", 10, 0, 100);
+	if (HasEffect(RelayPerkEffect::ScoreRootRecycleGold, SEED_NONE))
+		pct += RelayPerkNumber(ScoreModeRules::kHexRootRecycleGold, "recyclePercent", 20, 0, 100);
+	return std::clamp(pct, 0, 100);
+}
+
+bool RelayPerkState::HasScoreSunCompound() const
+{
+	return HasEffect(RelayPerkEffect::ScoreSunCompound, SEED_NONE);
+}
+
+bool RelayPerkState::HasScoreRushHorn() const
+{
+	return HasEffect(RelayPerkEffect::ScoreRushHorn, SEED_NONE);
+}
+
+bool RelayPerkState::HasScoreFrugalReroll() const
+{
+	return HasEffect(RelayPerkEffect::ScoreFrugalReroll, SEED_NONE);
 }

@@ -51,7 +51,8 @@ enum class RelayPerkEffect
 	WallnutThorns,
 	SuperGlove,
 	Stats, Production, Haste, Intensity, CriticalRhythm, SlowTempo, SunProductionRate, ProductionOnly,
-	BottomlessPocket
+	BottomlessPocket,
+	ScoreRootRecycleSilver, ScoreRootRecycleGold, ScoreSunCompound, ScoreRushHorn, ScoreFrugalReroll
 };
 
 namespace ChosenOneRules
@@ -215,6 +216,10 @@ public:
 	int MagazineCapacity(int slot, int totalSlots) const;
 	int ReserveOpeningSun() const;
 	int ReserveFlagSun() const;
+	int ScoreRootRecyclePercent() const;
+	bool HasScoreSunCompound() const;
+	bool HasScoreRushHorn() const;
+	bool HasScoreFrugalReroll() const;
 	static bool AppliesTo(const RelayPerkDefinition& thePerk, SeedType thePlant);
 
 private:

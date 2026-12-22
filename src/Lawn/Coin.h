@@ -60,6 +60,10 @@ public:
 	bool                    mIsVaseDropCard = false;
 	bool                    mVaseDropCardPickedUp = false;
 	bool                    mMoneyCredited = false;
+	// Runtime-only relay money bag flags; the portable save does not serialize them.
+	bool                    mIsRelayVariantMoneyBag = false;
+	int                     mRelayVariantCoinUnits = 0;
+	bool                    mVisualOnlyNoCredit = false;
 	int8_t                  mGiftStarLevel = -1;
 	int                     mGiftSlotDamage = 0;
 	int                     mGiftChosen = -1;
@@ -100,7 +104,7 @@ public:
 	SeedType                GetFinalSeedPacketType();
 	bool                    IsLevelAward();
 	bool                    CoinGetsBouncyArrow();
-	void                    FanOutCoins(CoinType theCoinType, int theNumCoins);
+	void                    FanOutCoins(CoinType theCoinType, int theNumCoins, bool theVisualOnly = false);
 	bool                    HasTimedCardLifetime() const;
 	int                     GetDisappearTime();
 	void                    DroppedUsableSeed();

@@ -1,6 +1,7 @@
 #ifndef PVZ_ENEMY_HEX_H
 #define PVZ_ENEMY_HEX_H
 
+#include "ActiveGameConfig.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -29,6 +30,8 @@ enum class EnemyHex
 	GargantuarAllyThrow,
 };
 
+inline constexpr std::array ScoreTraits{EnemyHex::DamageCap, EnemyHex::UnyieldingMarch, EnemyHex::NanoRepair, EnemyHex::GargantuarAllyThrow, EnemyHex::LethalRelay, EnemyHex::SteelReinforcement};
+
 struct PersonalCorruption
 {
 	uint16_t hpBonusPct = 0;
@@ -48,12 +51,12 @@ struct PersonalCorruption
 	{
 		switch (theHex)
 		{
-		case EnemyHex::EmergencyBarrier:     return (prismaticMask & (1U << 0)) != 0;
-		case EnemyHex::LowHpFrenzy:          return (prismaticMask & (1U << 1)) != 0;
-		case EnemyHex::CorrosiveDeathrattle: return (prismaticMask & (1U << 2)) != 0;
-		case EnemyHex::NanoRepair:           return (prismaticMask & (1U << 3)) != 0;
-		case EnemyHex::DeflectiveArmor:      return (prismaticMask & (1U << 4)) != 0;
-		case EnemyHex::HeavyTenacity:        return (prismaticMask & (1U << 5)) != 0;
+		case EnemyHex::DamageCap: return (prismaticMask & (1U << 0)) != 0;
+		case EnemyHex::UnyieldingMarch: return (prismaticMask & (1U << 1)) != 0;
+		case EnemyHex::NanoRepair: return (prismaticMask & (1U << 2)) != 0;
+		case EnemyHex::GargantuarAllyThrow: return (prismaticMask & (1U << 3)) != 0;
+		case EnemyHex::LethalRelay: return (prismaticMask & (1U << 4)) != 0;
+		case EnemyHex::SteelReinforcement: return (prismaticMask & (1U << 5)) != 0;
 		default:                             return false;
 		}
 	}
@@ -77,16 +80,32 @@ struct PersonalCorruptionAffixDef
 	const char* desc;
 	int silverDefault;
 	int goldDefault;
+	int prismDefault;
+	int cap;
+	int Value(int tier) const
+	{
+		return ActiveGameConfig::Int("hex_corruption.affixes." + std::string(id) +
+			(tier == 3 ? ".prismatic" : tier == 2 ? ".gold" : ".silver"),
+			tier == 3 ? prismDefault : tier == 2 ? goldDefault : silverDefault, 0,
+			tier == 3 || id == "corrupt_opening_sun" || id == "corrupt_supply_shortage" ? 1000 :
+			id == "corrupt_speed" ? 200 : id == "corrupt_elem_resist" ? 100 : 500);
+	}
+	int Cap() const
+	{
+		return ActiveGameConfig::Int("hex_corruption.affixes." + std::string(id) + ".cap",cap,0,
+			id == "corrupt_armor" ? 100 : id == "corrupt_elem_resist" ? 60 : id == "corrupt_speed" ? 200 :
+			id == "corrupt_opening_sun" || id == "corrupt_supply_shortage" ? 1000 : 500);
+	}
 };
 
 inline constexpr std::array PersonalCorruptionAffixDefinitions{
-	PersonalCorruptionAffixDef{"corrupt_hp", "RELAY_CORRUPT_HP_NAME", "Corrupted Hide", "RELAY_CORRUPT_HP_DESC", "Zombie max body HP +%d%%.", 15, 28},
-	PersonalCorruptionAffixDef{"corrupt_armor", "RELAY_CORRUPT_ARMOR_NAME", "Hardened Shell", "RELAY_CORRUPT_ARMOR_DESC", "Zombie armor durability +%d%%.", 18, 32},
-	PersonalCorruptionAffixDef{"corrupt_speed", "RELAY_CORRUPT_SPEED_NAME", "Feverish Stride", "RELAY_CORRUPT_SPEED_DESC", "Zombie base move speed +%d%%.", 6, 12},
-	PersonalCorruptionAffixDef{"corrupt_bite", "RELAY_CORRUPT_BITE_NAME", "Ravenous Bite", "RELAY_CORRUPT_BITE_DESC", "Zombie melee bite damage +%d%%.", 20, 38},
-	PersonalCorruptionAffixDef{"corrupt_elem_resist", "RELAY_CORRUPT_ELEM_RESIST_NAME", "Elemental Dampening", "RELAY_CORRUPT_ELEM_RESIST_DESC", "Element buildup efficiency -%d%%.", 12, 22},
-	PersonalCorruptionAffixDef{"corrupt_opening_sun", "RELAY_CORRUPT_OPENING_SUN_NAME", "Barren Start", "RELAY_CORRUPT_OPENING_SUN_DESC", "Stage opening sun -%d (min 50).", 25, 50},
-	PersonalCorruptionAffixDef{"corrupt_recycle_loss", "RELAY_CORRUPT_RECYCLE_LOSS_NAME", "Salvage Erosion", "RELAY_CORRUPT_RECYCLE_LOSS_DESC", "Stage-end plant refund rate -%d%% (min 20%%).", 8, 15},
+	PersonalCorruptionAffixDef{"corrupt_hp", "RELAY_CORRUPT_HP_NAME", "Corrupted Hide", "RELAY_CORRUPT_HP_DESC", "Zombie max body HP +%d%%.", 15, 28, 45, 100},
+	PersonalCorruptionAffixDef{"corrupt_armor", "RELAY_CORRUPT_ARMOR_NAME", "Hardened Shell", "RELAY_CORRUPT_ARMOR_DESC", "Zombie armor durability +%d%%.", 18, 32, 50, 100},
+	PersonalCorruptionAffixDef{"corrupt_speed", "RELAY_CORRUPT_SPEED_NAME", "Feverish Stride", "RELAY_CORRUPT_SPEED_DESC", "Zombie base move speed +%d%%.", 6, 12, 18, 36},
+	PersonalCorruptionAffixDef{"corrupt_bite", "RELAY_CORRUPT_BITE_NAME", "Ravenous Bite", "RELAY_CORRUPT_BITE_DESC", "Zombie melee bite damage +%d%%.", 20, 38, 60, 120},
+	PersonalCorruptionAffixDef{"corrupt_elem_resist", "RELAY_CORRUPT_ELEM_RESIST_NAME", "Elemental Dampening", "RELAY_CORRUPT_ELEM_RESIST_DESC", "Element buildup efficiency -%d%%.", 12, 22, 35, 60},
+	PersonalCorruptionAffixDef{"corrupt_opening_sun", "RELAY_CORRUPT_OPENING_SUN_NAME", "Barren Start", "RELAY_CORRUPT_OPENING_SUN_DESC", "Stage opening sun -%d (min 50).", 25, 50, 75, 125},
+	PersonalCorruptionAffixDef{"corrupt_supply_shortage", "RELAY_CORRUPT_SUPPLY_SHORTAGE_NAME", "Scarce Supply", "RELAY_CORRUPT_SUPPLY_SHORTAGE_DESC", "Stage transition base supply sun -%d (min 100).", 100, 200, 0, 300},
 };
 
 inline const PersonalCorruptionAffixDef* FindPersonalCorruptionAffix(std::string_view theId)

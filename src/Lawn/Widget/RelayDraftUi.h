@@ -123,6 +123,11 @@ void DrawDraftModalShell(
 	std::string_view title,
 	LawnApp* app = nullptr);
 
+// Hand-painted card & sparkle helpers reused by Score Mode stage-clear transition.
+void DrawHandPaintedGoldCardFrame(Sexy::Graphics* g, LawnApp& app, const Sexy::Rect& rect);
+void DrawHandPaintedAmplifiedCardFrame(Sexy::Graphics* g, LawnApp& app, const Sexy::Rect& rect);
+void DrawStarSparkleAt(Sexy::Graphics* g, LawnApp& app, float cx, float cy, float sizePx, int alpha);
+
 // Releases cached external hand-painted draft UI textures prior to OpenGL shutdown.
 void ReleaseSharedResources();
 } // namespace RelayDraftUi

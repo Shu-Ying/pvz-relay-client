@@ -11,6 +11,7 @@
 #include "../SeedPacket.h"
 #include "../Zombie.h"
 #include "../System/EnemyHex.h"
+#include "../System/ScoreModeRules.h"
 #include "GameButton.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
@@ -414,8 +415,19 @@ void AugmentTestDialog::Draw(Graphics* g)
 				else
 				{
 					const auto& def = PersonalCorruptionAffixDefinitions[static_cast<size_t>(idx)];
-					aText(mApp->GetString(def.nameKey, def.name), aRect.mX + 10, aRect.mY + 27);
 					const int t = aSetup.personalCorruptionTiers[static_cast<size_t>(idx)];
+					auto label=mApp->GetString(def.nameKey,def.name);
+					if (aSetup.draftScoreMode && t==3 && idx<6)
+					{
+						const auto& trait=EnemyHexDefinitions[size_t(ScoreTraits[idx])];
+						label=mApp->GetString(trait.nameKey,trait.name);
+					}
+					else if (const int v=aSetup.Effective(idx);v>0)
+					{
+						label+=std::format(" {}{}{}",idx<4?"+":"-",v,idx<5?"%":"");
+						if (v>=def.Cap()) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
+					}
+					aText(label,aRect.mX+10,aRect.mY+27);
 					const std::string tLabel = t == 0 ? mApp->GetString("HEX_TEST_STATE_OFF", "OFF")
 						: RelayQualityLabel(mApp, static_cast<RelayPerkQuality>(t));
 					aText(tLabel, aRect.mX + 575, aRect.mY + 27, t > 0 ? Color(255, 196, 128) : Color(170, 170, 170));
@@ -695,7 +707,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		else if (aLeft && EnemyClearBtn.Contains(p))
 		{
 			if (mEnemySub == EnemySub::EnemyHex) aSetup.enemyHexes.fill(false);
-			else if (mEnemySub == EnemySub::Corruption) aSetup.personalCorruptionTiers.fill(0);
+			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedTraits=0; }
 		}
 		else if (mEnemySub == EnemySub::ModesAndFinish)
 		{
@@ -704,7 +716,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				aSetup.runMode = static_cast<AugmentTestRunMode>(aCycle(static_cast<int>(aSetup.runMode), 3));
 				aSetup.autoWaves = aSetup.runMode != AugmentTestRunMode::Standard;
 				if (aSetup.runMode == AugmentTestRunMode::Score && aSetup.sun == 3000)
-					aSetup.sun = 1000;
+					aSetup.sun = ScoreModeRules::OpeningSun();
 			}
 			else if (RunStageBtn.Contains(p))
 			{
@@ -748,7 +760,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				if (mEnemySub == EnemySub::EnemyHex)
 					aSetup.enemyHexes[static_cast<size_t>(idx)] = !aSetup.enemyHexes[static_cast<size_t>(idx)];
 				else
-					aSetup.personalCorruptionTiers[static_cast<size_t>(idx)] = aCycle(aSetup.personalCorruptionTiers[static_cast<size_t>(idx)], 4);
+					aSetup.personalCorruptionTiers[static_cast<size_t>(idx)] = aCycle(aSetup.personalCorruptionTiers[static_cast<size_t>(idx)], idx==6 || (idx==4 && aSetup.draftScoreMode && aSetup.simPlayerCount==1) ? 3 : 4);
 				break;
 			}
 		}

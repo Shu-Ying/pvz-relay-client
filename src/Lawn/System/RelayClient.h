@@ -3,6 +3,7 @@
 
 #include "../ZombieSpawn.h"
 #include "RelayPerks.h"
+#include "ScoreModeRules.h"
 #include "EnemyHex.h"
 #include "RelayCoop.h"
 #include "RelayCloudSaveJson.h"
@@ -159,7 +160,7 @@ public:
 		RelayPerkState heldAugments;
 		PersonalCorruption personalCorruption{};
 		int openingSunPenalty = 0;
-		int recycleLossPct = 0;
+		int supplyShortagePenalty = 0;
 		std::vector<PersonalCorruptionEntry> personalCorruptionEntries;
 		int plantDraftRound = 0, plantDraftTotal = 0;
 		std::vector<SeedType> plantDraftCandidates;
@@ -239,6 +240,9 @@ public:
 		int stageSunBalance = 0;
 		bool hasStageSun = false;
 		std::array<unsigned, 3> plantRerollTiers{};
+		int freeRerollCharges = 0;
+		bool hasTransitionLedger = false;
+		ScoreModeRules::TransitionLedger transitionLedger{};
 		bool prepSelfReady = false;
 		int prepReadyCount = 0;
 		int prepTotalCount = 0;
@@ -289,11 +293,11 @@ public:
 					return m.openingSunPenalty;
 			return 0;
 		}
-		int SelfRecycleLossPct() const
+		int SelfSupplyShortagePenalty() const
 		{
 			for (const auto& m : members)
 				if (m.seat == self)
-					return m.recycleLossPct;
+					return m.supplyShortagePenalty;
 			return 0;
 		}
 	};
@@ -411,12 +415,12 @@ public:
 	void SendPrepReady(bool ready);
 	void RequestRushWave(int wave, int progressBp);
 	std::vector<RushAck> TakeRushAcks();
-	void ReportScoreKill(int sunValue);
+	void ReportScoreKill(int valueBp);
 	void ReportScoreHoard(int hundreds);
 	void ReportEndlessBatch(uint32_t batchSeq);
-	void ReportStageRecycle(int stageIndex, int recycleSun, int remainingSun);
+	void ReportStageRecycle(int stageIndex, int plantRefundSun, int remainingSun);
 	void ReportKill(const Zombie& theZombie);
-	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreSunValue = 0);
+	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreValueBp = 0);
 	void ReportBossDamage(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType source, int coopOperator);
 	void ReportBossInterrupt(uint64_t theActionSeq, int rawMilli);
 	void RecordZombieDamage(uint32_t theAmount);

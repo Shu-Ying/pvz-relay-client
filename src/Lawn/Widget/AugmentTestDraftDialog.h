@@ -49,6 +49,7 @@ private:
 	bool mStageInfoTooltipPinned = false;
 	std::string mNotice;
 	bool mNoticeIsError = false;
+	int mFreeRerollCharges = 0;
 
 	void InitPlantRound();
 	void InitHexRound();

@@ -1,5 +1,6 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
+#include "System/ScoreModeRules.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -244,18 +245,17 @@ bool Zombie::EnemyHexFrenzy() const
 
 float Zombie::EnemyHexMoveMultiplier() const
 {
-	const float baseBonus = (HasEnemyHex(EnemyHex::ForcedMarch) ? 0.18f : 0.0f) +
-		(PersonalCorruptionActive() ? static_cast<float>(mPersonalCorruption.speedBonusPct) / 100.0f : 0.0f);
+	const float baseBonus = (PersonalCorruptionActive() ? static_cast<float>(mPersonalCorruption.speedBonusPct) / 100.0f : 0.0f);
 	float speed = 1.0f + baseBonus;
 	if (EnemyHexFrenzy())
 		speed *= 1.30f;
 	if (mEnemyHexMomentumTicks > 0 && HasEnemyHex(EnemyHex::RelayMomentum))
 		speed *= 1.20f;
-	if (mEnemyHexLethalRelayBuffed && HasEnemyHex(EnemyHex::LethalRelay))
+	if (mEnemyHexLethalRelayBuffed)
 		speed *= 1.25f;
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch))
 		speed *= 1.0f + 0.05f * (mEnemyHexAge / 600);
-	return std::min(speed, 2.5f);
+	return speed;
 }
 
 double Zombie::GiantTossImpSpeedBonus() const
@@ -270,8 +270,7 @@ int Zombie::ExtraHelmMaxHealth() const
 	if (mExtraHelmHealth > 0 && mEnemyHexExtraMaxOverride > 0)
 		return mEnemyHexExtraMaxOverride;
 	const int maximum = LayeredHelmHealth(mExtraHelmType);
-	const double armorBonus = (HasEnemyHex(EnemyHex::ReinforcedPlating) ? 0.25 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
+	const double armorBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
 	return armorBonus > 0.0 ? AttributeResolution::ResolveAdditiveValue(maximum, 0, armorBonus) : maximum;
 }
 
@@ -295,7 +294,7 @@ double Zombie::RelayWaveSpeedBonus() const
 
 double Zombie::RelayFlagHealthBonus() const
 {
-	if (!mBoard || !mApp->IsRelayRoomMatch() || mFromWave < 0)
+	if (!mBoard || !mApp->IsRelayRoomMatch() || mApp->IsRelayScoreMode() || mFromWave < 0)
 		return 0.0;
 	const int aDifficulty = mApp->mRelay->GetRoom().difficulty;
 	const int aCompletedFlags = mFromWave / mBoard->GetNumWavesPerFlag();
@@ -308,7 +307,7 @@ double Zombie::RelayFlagHealthBonus() const
 
 void Zombie::ApplyRelayStageBodyHealth()
 {
-	if (mApp->IsRelayRoomMatch())
+	if (mApp->IsRelayRoomMatch() && !mApp->IsRelayScoreMode())
 	{
 		const auto& aRoom = mApp->mRelay->GetRoom();
 		if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
@@ -332,8 +331,7 @@ void Zombie::ApplyRelayStageBodyHealth()
 
 void Zombie::InitializeEnemyHexes()
 {
-	const double aHpBonus = (HasEnemyHex(EnemyHex::ThickHide) ? 0.25 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.hpBonusPct) / 100.0 : 0.0);
+	const double aHpBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.hpBonusPct) / 100.0 : 0.0);
 	if (aHpBonus > 0.0)
 		mBodyHealth = mBodyMaxHealth = std::max(1, AttributeResolution::ResolveAdditiveValue(mBodyMaxHealth, 0, aHpBonus));
 	InitializeEnemyHexArmor();
@@ -341,8 +339,7 @@ void Zombie::InitializeEnemyHexes()
 
 void Zombie::InitializeEnemyHexArmor()
 {
-	const double aArmorBonus = (HasEnemyHex(EnemyHex::ReinforcedPlating) ? 0.25 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
+	const double aArmorBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.armorBonusPct) / 100.0 : 0.0);
 	if (aArmorBonus > 0.0)
 	{
 		if (mHelmMaxHealth > 0)
@@ -421,7 +418,7 @@ void Zombie::UpdateEnemyHexes()
 
 void Zombie::ApplyEnemyHexArrival()
 {
-	if (HasEnemyHex(EnemyHex::LethalRelay))
+	if (!mEnemyHexLethalRelayBuffed && mZombieType != ZOMBIE_BOSS && mBoard->HasEnemyHex(EnemyHex::LethalRelay))
 	{
 		// Preserve the relay movement buff without granting Explorer any armor.
 		if (mZombieType != ZOMBIE_EXPLORER)
@@ -651,6 +648,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mBlindBoxRealBodyMaxHealth = 0;
 	mIsEnraged = false;
 	mInitialArmorExperience = 0;
+	mInitialScoreValueBp = -1;
 	mEnemyHexInitialPoints = mEnemyHexInitialMaxHealth = mEnemyHexAge = 0;
 	mEnemyHexBarrierHealth = mEnemyHexBarrierTicks = mEnemyHexMomentumTicks = mEnemyHexRepairTicks = 0;
 	mEnemyHexBarrierTriggered = mEnemyHexLethalRelayBuffed = mEnemyHexDeathBurst = false;
@@ -3589,8 +3587,9 @@ void Zombie::UpdateZombieGargantuar()
 			aZombieImp->mBodyHealth *= mScaleZombie * mScaleZombie;
 			aZombieImp->mBodyMaxHealth *= mScaleZombie * mScaleZombie;
 #endif
-			if (HasEnemyHex(EnemyHex::SteelReinforcement))
+			if (mBoard->HasEnemyHex(EnemyHex::SteelReinforcement))
 			{
+				aZombieImp->mInitialScoreValueBp = aZombieImp->ScoreModeValueBp();
 				aZombieImp->mHelmType = HELMTYPE_PAIL;
 				aZombieImp->mHelmHealth = aZombieImp->mHelmMaxHealth = LayeredHelmHealth(HELMTYPE_PAIL);
 				aZombieImp->InitializeEnemyHexArmor();
@@ -5929,6 +5928,7 @@ void Zombie::UpdateZombieWalking()
 		? ActiveGameConfig::Int("zombie_mechanics.catapult_empty_speed_percent", 50, 0, 300) / 100.0 : 0.0;
 	const double aClimbingBoost = mZombieHeight == HEIGHT_UP_LADDER
 		? ActiveGameConfig::Int("zombie_mechanics.ladder_climb_speed_percent", 50, 0, 300) / 100.0 : 0.0;
+	const float walkLimit = ActiveGameConfig::WalkLimit(anIceTrackBoost > 0 || aFrozenPoolBoost > 0 || (mBoard && mBoard->HasSnowSkating()));
 	const float aVaseSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
 		0.0, aFrozenPoolBoost + anIceTrackBoost, aSnowSkatingRatio * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
@@ -5969,11 +5969,10 @@ void Zombie::UpdateZombieWalking()
 			}
 		}
 
-		aSpeed *= GroundSlowMultiplier(aMoveRatio) * aVaseSpeed;
-		if (mZombieType == ZOMBIE_EXPLORER)
-		{
-			aSpeed *= ExplorerState::Speed();
-		}
+		// Both the ground animation and the velocity path already include the wave bonus.
+		const float explorer = mZombieType == ZOMBIE_EXPLORER ? ExplorerState::Speed() : 1.0f;
+		const float finalFactor = aVaseSpeed * explorer * GroundSlowMultiplier(aMoveRatio);
+		aSpeed *= std::min(finalFactor, walkLimit / std::max(1.0f, aMutatorSpeed));
 		if (IsWalkingBackwards() || mZombiePhase == ZombiePhase::PHASE_DANCER_DANCING_IN)
 		{
 			mPosX += aSpeed;
@@ -6036,7 +6035,7 @@ void Zombie::UpdateZombieWalking()
 		if (doWalk)
 		{
 			const float aMoveRatio = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_SPEED_FACTOR) : 1.0f;
-			const float aSpeed = mVelX * aMutatorSpeed * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * aVaseSpeed;
+			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * std::min(walkLimit, aMutatorSpeed * aVaseSpeed);
 
 			if (IsWalkingBackwards())
 			{
@@ -8105,7 +8104,17 @@ void Zombie::EquipLayeredArmor(HelmType theHelm, HelmType theExtraHelm, ShieldTy
 		constexpr int aHelmExperience[] = {0, 10, 30, 40};
 		constexpr int aShieldExperience[] = {0, 30, 10};
 		mInitialArmorExperience = aHelmExperience[mHelmType] + aHelmExperience[mExtraHelmType] + aShieldExperience[mShieldType];
+		mInitialScoreValueBp = ScoreModeRules::ZombieValueBp(mZombieType, mHelmType, mExtraHelmType, mShieldType);
 	}
+}
+
+int Zombie::ScoreModeValueBp() const
+{
+	if (mInitialScoreValueBp >= 0)
+		return mInitialScoreValueBp;
+	if (mInitialArmorExperience > 0)
+		return ScoreModeRules::ZombieValueBpFromArmorXp(mZombieType, mInitialArmorExperience);
+	return ScoreModeRules::ZombieValueBp(mZombieType, mHelmType, mExtraHelmType, mShieldType);
 }
 
 void Zombie::RestoreArmor(HelmType theHelm, int theHelmHp, HelmType theExtraHelm, int theExtraHelmHp,
@@ -10141,8 +10150,7 @@ int Zombie::ResolveNewspaperBiteDamage(double theBonus)
 {
 	const double aStackBonus = static_cast<double>(mNewspaperBiteStacks) *
 		(ActiveGameConfig::Int("zombie_mechanics.newspaper_bite_damage_per_stack_percent", 5, 0, 100) / 100.0);
-	const double aRazorBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
+	const double aRazorBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const double aDamage = AttributeResolution::ResolveAdditiveValueDouble(
 		DAMAGE_PER_EAT, 0.0, theBonus + aStackBonus + aRazorBonus);
 	return static_cast<int>(std::clamp(aDamage, 1.0, static_cast<double>(std::numeric_limits<int>::max())));
@@ -10228,8 +10236,7 @@ void Zombie::EatPlant(Plant* thePlant)
 		mZombieAge % 2 == 1 && GiantTossImpSpeedBonus() == 0.0)
 		return;
 
-	const double aBiteBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
+	const double aBiteBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const int aBiteDamage = aNewspaperBite ? ResolveNewspaperBiteDamage() :
 		aBiteBonus > 0.0 ? AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, aBiteBonus) : DAMAGE_PER_EAT;
 	if (mApp->IsIZombieLevel() && thePlant->mSeedType == SeedType::SEED_SUNFLOWER)
@@ -10295,8 +10302,7 @@ void Zombie::EatZombie(Zombie* theZombie)
 	// Fervent hypnosis bite bonus lives in the attacker's additive pool.
 	const bool aNewspaperBite = mZombiePhase == PHASE_NEWSPAPER_MAD;
 	const double aHypnoBonus = mHypnoDamagePercent / 100.0;
-	const double aBiteBonus = (HasEnemyHex(EnemyHex::RazorBite) ? 0.35 : 0.0) +
-		(PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
+	const double aBiteBonus = (PersonalCorruptionActive() ? static_cast<double>(mPersonalCorruption.biteBonusPct) / 100.0 : 0.0);
 	const int aBiteDamage = aNewspaperBite ? ResolveNewspaperBiteDamage(aHypnoBonus) :
 		AttributeResolution::ResolveAdditiveValue(DAMAGE_PER_EAT, 0.0, aHypnoBonus + aBiteBonus);
 	const int fire = mZombieType == ZOMBIE_EXPLORER ? mExplorer.BiteFirePercent(mMindControlled) : 0;
@@ -10324,7 +10330,7 @@ void Zombie::EatZombie(Zombie* theZombie)
 
 bool Zombie::TrySpawnLevelAward()
 {
-	if (mApp->mRelay || mApp->mAugmentTestActive)
+	if (mApp->mRelay || mApp->mAugmentTestActive || mApp->IsAugmentTestLootBlocked())
 		return false;
 
 	if (!IsOnBoard() || mBoard->HasLevelAwardDropped() || mBoard->mLevelComplete || mDroppedLoot)
@@ -10469,6 +10475,14 @@ void Zombie::DropLoot()
 {
 	if (!IsOnBoard())
 		return;
+	// Hex test boards (sandbox and LAN "Hex Test") never create coins, presents or chocolate.
+	if (mApp->IsAugmentTestLootBlocked())
+	{
+		if (mZombieType == ZombieType::ZOMBIE_YETI)
+			mBoard->mKilledYeti = true;
+		mDroppedLoot = true;
+		return;
+	}
 
 	AlmanacPlayerDefeatedZombie(mZombieType);
 	if (mZombieType == ZombieType::ZOMBIE_YETI)
@@ -10506,6 +10520,9 @@ void Zombie::DropLoot()
 	else
 	{
 		mBoard->DropLootPiece(aCenterX, aCenterY, aZombieValue);
+		// Score mode: high value units add bonus gold or diamonds (0-value helpers excluded).
+		if (mBoard->IsRelayScoreMode() && mZombieType != ZombieType::ZOMBIE_BACKUP_DANCER && mZombieType != ZombieType::ZOMBIE_IMP)
+			mBoard->DropScoreModeBonusLoot(aCenterX, aCenterY, ScoreModeValueBp() / std::max(1, ScoreModeRules::BpPerValue()));
 	}
 }
 
@@ -10535,6 +10552,8 @@ void Zombie::BobsledDie()
 
 	if (!aLeaderZombie->mDead)
 	{
+		if (mBoard && mBoard->IsRelayScoreMode() && !mBoard->mScoreEndlessSweepDone)
+			mBoard->ReportRelayKill(aLeaderZombie);
 		aLeaderZombie->DieNoLoot();
 	}
 	for (int i = 0; i < NUM_BOBSLED_FOLLOWERS; i++)
@@ -10542,6 +10561,8 @@ void Zombie::BobsledDie()
 		Zombie* aZombie = mBoard->ZombieGet(aLeaderZombie->mFollowerZombieID[i]);
 		if (!aZombie->mDead)
 		{
+			if (mBoard && mBoard->IsRelayScoreMode() && !mBoard->mScoreEndlessSweepDone)
+				mBoard->ReportRelayKill(aZombie);
 			aZombie->DieNoLoot();
 		}
 	}
@@ -13625,11 +13646,10 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		anIncrease = Rules::ScalePoisonBuildup(anIncrease, aMetalHelms);
 	}
 	const bool aFixedSnowBuildup = theEnvironmental && theType == ElementType::Ice;
-	const int aWardPenaltyPct = (HasEnemyHex(EnemyHex::ElementalWard) ? 25 : 0) +
-		(PersonalCorruptionActive() ? static_cast<int>(mPersonalCorruption.elemResistPct) : 0);
+	const int aWardPenaltyPct = (PersonalCorruptionActive() ? static_cast<int>(mPersonalCorruption.elemResistPct) : 0);
 	if (!aFixedSnowBuildup && aWardPenaltyPct > 0)
 	{
-		const int aEfficiencyPct = std::max(15, 100 - aWardPenaltyPct);
+		const int aEfficiencyPct = std::max(40, 100 - aWardPenaltyPct);
 		anIncrease = anIncrease * aEfficiencyPct / 100;
 	}
 	float aDeltaGauge = static_cast<float>(anIncrease) / 100.0f;

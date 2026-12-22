@@ -2027,7 +2027,7 @@ void Challenge::SpawnLevelAward(int theGridX, int theGridY)
 	mBoard->mLevelAwardSpawned = true;
 	mApp->mBoardResult = BOARDRESULT_WON;
 	mApp->PlayFoley(FOLEY_SPAWN_SUN);
-	Coin* aCoin = mBoard->AddCoin(aPosX, aPosY, aCoinType, COIN_MOTION_COIN);
+	Coin* aCoin = mApp->IsAugmentTestLootBlocked() ? nullptr : mBoard->AddCoin(aPosX, aPosY, aCoinType, COIN_MOTION_COIN);
 	if (!aCoin)
 		return;
 	mApp->AddPvzpParticle(BOARD_WIDTH / 2, BOARD_HEIGHT / 2, RENDER_LAYER_TOP, PARTICLE_SCREEN_FLASH);
@@ -3871,7 +3871,7 @@ int Challenge::PuzzleIsAwardStage()
 
 void Challenge::PuzzlePhaseComplete(int theGridX, int theGridY)
 {
-	if (PuzzleIsAwardStage())
+	if (PuzzleIsAwardStage() && !mApp->IsAugmentTestLootBlocked())
 	{
 		CoinType aCoinType;
 		int aHit = Rand(100);

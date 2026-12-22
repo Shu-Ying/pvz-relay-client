@@ -13,6 +13,8 @@ struct View {
  View(LawnApp& app):mApp(&app),board(nullptr){}
 };
 void Draw(View, Sexy::Graphics*);
+void Pact(LawnApp&, uint64_t, std::string_view, std::string_view, int, bool local = false);
+void DrawPacts(Sexy::Graphics*);
 void Start();
 void Reset();
 void Close(View);

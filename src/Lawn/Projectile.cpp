@@ -151,11 +151,11 @@ void Projectile::RefreshPeaBarrage()
 	{
 		mBarrageHitsLeft = GetPeaBarrageRules().pierceCount + 1;
 		mGroundPea = true;
-		if (mProjectileType == PROJECTILE_FIREBALL)
-			AttachmentDie(mAttachmentID);
-		else if (mProjectileType == PROJECTILE_PRIMAL_PEA)
+		if (mProjectileType == PROJECTILE_PRIMAL_PEA)
 			mRotation = mRotationSpeed = 0.0f;
 		FollowPeaGround();
+		if (mProjectileType == PROJECTILE_FIREBALL)
+			AttachFirePeaAnimation();
 	}
 }
 
@@ -566,6 +566,8 @@ void Projectile::ReflectFromDoor(Zombie& theZombie) const
 	aReflection->mMotionType = aStar ? MOTION_STAR : anAlly ? MOTION_STRAIGHT : MOTION_BACKWARDS;
 	aReflection->mVelX = aStar ? -mVelX : anAlly ? FORWARD_PROJECTILE_SPEED : -FORWARD_PROJECTILE_SPEED;
 	aReflection->mVelY = aStar ? mVelY : 0.0f;
+	if (aType == PROJECTILE_FIREBALL)
+		aReflection->AttachFirePeaAnimation();
 	aReflection->mDamageRangeFlags = (1U << DAMAGES_GROUND) | (1U << DAMAGES_OFF_GROUND);
 	mApp->PlayFoley(FOLEY_SHIELD_HIT);
 }
@@ -2456,6 +2458,9 @@ void Projectile::UpdateFlightStep()
 		UpdateReflected();
 		return;
 	}
+	// Older saves omitted the flame attachment on ground fireballs.
+	if (mProjectileType == PROJECTILE_FIREBALL && mGroundPea && mAttachmentID == AttachmentID::ATTACHMENTID_NULL)
+		AttachFirePeaAnimation();
 	// Early barrage saves recorded the chance but didn't store the roll.
 	if (mGroundPea && mDamageCrit.fixedRoll == PlantDamageCritSnapshot::UnsetRoll)
 		RefreshPeaBarrage();
@@ -2500,6 +2505,12 @@ Image* Projectile::RockImage(int variant)
 	return IMAGE_PROJECTILEPEA;
 }
 
+float Projectile::PeaDrawScale() const
+{
+	const float aBigScale = mProjectileType == PROJECTILE_FIREBALL ? 1.4f : 1.45f;
+	return (mIsBigPea ? aBigScale : 1.0f) * (IsBarragePea() ? 2.5f : 1.0f);
+}
+
 Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 {
 	if (mProjectileType == PROJECTILE_PRIMAL_PEA)
@@ -2525,8 +2536,7 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		aImage = IMAGE_PROJECTILESNOWPEA;
 		break;
 	case ProjectileType::PROJECTILE_FIREBALL:
-		aImage = (IsReflected() || mGroundPea || (mFamilyElement.type != ElementType::None && mFamilyElement.type != ElementType::Fire))
-			? IMAGE_PROJECTILEPEA : nullptr;
+		// REANIM_FIRE_PEA includes both the rotating core and flame.
 		break;
 	case ProjectileType::PROJECTILE_SPIKE:
 		aImage = IMAGE_PROJECTILECACTUS;
@@ -2575,10 +2585,8 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		break;
 	}
 
-	if (mIsBigPea && aImage)
-	{
-		aScale *= 1.45f;
-	}
+	if (aImage)
+		aScale *= PeaDrawScale();
 	if (mIsSniper && aImage)
 	{
 		aScale *= 1.25f;
@@ -2590,12 +2598,8 @@ Image* Projectile::GetDrawAppearance(float& theScale, Color& theTint) const
 		aScale *= 0.55f;
 	if (IsSporeWave())
 		aScale = 0.48f;
-	if (IsBarragePea() && aImage)
-		aScale *= 2.5f;
 	theScale = aScale;
-	theTint = mIsGoldStar ? Color(255, 229, 112)
-		: (mGroundPea && mProjectileType == PROJECTILE_FIREBALL && mFamilyElement.type == ElementType::None
-			? GroundPeaColor() : FamilyElementTint());
+	theTint = mIsGoldStar ? Color(255, 229, 112) : FamilyElementTint();
 	if (IsReflected())
 	{
 		switch (mReflectedKind)
@@ -2728,7 +2732,7 @@ void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 		}
 	}
 
-	if (IsBarragePea() && thePeaSpritesLeft > 0)
+	if (IsBarragePea() && mProjectileType != PROJECTILE_FIREBALL && thePeaSpritesLeft > 0)
 	{
 		--thePeaSpritesLeft;
 		Graphics aCore(*g);
@@ -2923,37 +2927,46 @@ bool Projectile::ConvertToFireball(int theGridX, int theTorchwoodDirectPercent, 
 
 void Projectile::AttachFirePeaAnimation()
 {
-	if (mGroundPea)
-		return;
-	float aOffsetX = -25.0f;
-	float aOffsetY = -25.0f;
-	Reanimation* aFirePeaReanim = mApp->AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_FIRE_PEA);
-	if (!aFirePeaReanim)
-		return;
-	if (mIsBlueFire)
+	const bool aBackwards = mMotionType == MOTION_BACKWARDS || (mMotionType == MOTION_STAR && mVelX < 0.0f);
+	const float aScale = PeaDrawScale();
+	const float aScaleX = aBackwards ? -aScale : aScale;
+	// Preserve the original airborne offsets. FirePea.reanim rotates a 38px core
+	// around (20.8 + 19, 19.9 + 19). Its opaque radius is about 11px.
+	float aOffsetX = aBackwards ? 55.0f : mIsBigPea ? -35.0f : -25.0f;
+	float aOffsetY = !aBackwards && mIsBigPea ? -35.0f : -25.0f;
+	if (IsBarragePea())
 	{
-		aFirePeaReanim->mColorOverride = Color(70, 155, 255);
-		aFirePeaReanim->mEnableExtraAdditiveDraw = true;
-		aFirePeaReanim->mExtraAdditiveColor = Color(60, 125, 255);
-	}
-	const float aFireScale = mIsBigPea ? 1.4f : 1.0f;
-	if (mMotionType == ProjectileMotion::MOTION_BACKWARDS ||
-		(mMotionType == ProjectileMotion::MOTION_STAR && mVelX < 0.0f))
-	{
-		aFirePeaReanim->OverrideScale(-aFireScale, aFireScale);
-		aOffsetX += 80.0f;
-	}
-	else if (mIsBigPea)
-	{
-		aFirePeaReanim->OverrideScale(aFireScale, aFireScale);
-		aOffsetX -= 10.0f;
-		aOffsetY -= 10.0f;
+		aOffsetX = GetProjectileRect().mWidth * 0.5f - FirePeaPivotX * aScaleX;
+		aOffsetY = PeaGroundOffset - (FirePeaPivotY + 11.0f) * aScale;
 	}
 
-	aFirePeaReanim->SetPosition(mPosX + aOffsetX, mPosY + aOffsetY);
-	aFirePeaReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-	aFirePeaReanim->mAnimRate = RandRangeFloat(50.0f, 80.0f);
-	AttachReanim(mAttachmentID, aFirePeaReanim, aOffsetX, aOffsetY);
+	// A fireball owns one reanimation. Retarget it in place on a late crit
+	// so AttachmentUpdateAndMove keeps the same phase, color and offset.
+	Reanimation* aFire = FindReanimAttachment(mAttachmentID);
+	if (aFire)
+	{
+		auto* aEffect = FindFirstAttachment(mAttachmentID);
+		aEffect->mOffset.m02 = aOffsetX;
+		aEffect->mOffset.m12 = aOffsetY;
+	}
+	else
+	{
+		aFire = mApp->AddReanimation(0.0f, 0.0f, 0, REANIM_FIRE_PEA);
+		if (!aFire || !AttachReanim(mAttachmentID, aFire, aOffsetX, aOffsetY))
+			return;
+		aFire->mLoopType = REANIM_LOOP;
+		aFire->mAnimRate = RandRangeFloat(50.0f, 80.0f);
+		if (mIsBlueFire)
+		{
+			aFire->mColorOverride = Color(70, 155, 255);
+			aFire->mEnableExtraAdditiveDraw = true;
+			aFire->mExtraAdditiveColor = Color(60, 125, 255);
+		}
+		else if (mFamilyElement.type != ElementType::None)
+			aFire->mColorOverride = FamilyElementTint();
+	}
+	aFire->OverrideScale(aScaleX, aScale);
+	aFire->SetPosition(mPosX + aOffsetX, mPosY + mPosZ + aOffsetY);
 }
 
 const ProjectileDefinition& Projectile::GetProjectileDef() const

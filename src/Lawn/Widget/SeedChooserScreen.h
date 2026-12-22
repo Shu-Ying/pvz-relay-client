@@ -169,7 +169,7 @@ private:
 	int                     mLastSyncedStageSun = -1;
 	void SyncScoreModeStageSun();
 	void RefreshRelayOpeningOption(int theIndex);
-	void ReplaceRelayOpeningOption(int theIndex);
+	void ReplaceRelayOpeningOption(int theIndex, bool theFreeReroll = false);
 
 public:
 	bool HasSeedForChooser(SeedType theSeedType) const;

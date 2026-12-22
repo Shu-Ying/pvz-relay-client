@@ -163,6 +163,8 @@ public:
 	bool							IsRelayScoreMode() const;
 	bool							UsesRelayCombatRules() const { return IsRelayRoomMatch() || mAugmentTestActive; }
 	bool							IsLanAugmentTest() const;
+	// Single-player hex test and the LAN "Hex Test" room never spawn or bank loot.
+	bool							IsAugmentTestLootBlocked() const;
 	bool							HasAugmentTestNoSeedCooldown() const
 	{
 		return (mAugmentTestActive && mAugmentTest.noSeedCooldown) ||
@@ -225,6 +227,7 @@ public:
 	{ return mRelayPerks.ResolveTransmutation(thePerk, theQuality, theOwnedSeeds, this); }
 	std::vector<SeedType>&          RelayOwnedSeeds() { return mRelayOwnedSeeds; }
 	const std::vector<SeedType>&    RelayOwnedSeeds() const { return mRelayOwnedSeeds; }
+	int                             mScoreKillValueBpAccum = 0;
 	void                            ApplyRelayRestoreBuild(const RelayCloudSave::RestoreBuild& theBuild);
 	bool                            ConsumeRelaySkipStageRewards();
 	bool                            ShouldReportCloudLoadout(std::string_view theRunId, int theStageIndex) const;

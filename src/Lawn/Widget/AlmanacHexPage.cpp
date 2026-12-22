@@ -6,6 +6,7 @@
 #include "../System/BattleHud.h"
 #include "../System/EnemyHex.h"
 #include "../System/ExtensionPlants.h"
+#include "../System/ScoreModeRules.h"
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
@@ -528,6 +529,34 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRITRHYTHM_1", "Crit Chance: +{}%  |  Per Stack: +{}% (max {})"), std::make_format_args(crit, perStack, stacks)));
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRITRHYTHM_2", "Stack Duration: {:.2g}s"), std::make_format_args(dur)));
 	}
+	else if (id == "score_root_recycle_silver" || id == "score_root_recycle_gold")
+	{
+		const int defPct = (id == "score_root_recycle_silver") ? 10 : 20;
+		const int pct = RelayPerkNumber(id, "recyclePercent", defPct, 0, 100);
+		const int maxStg = RelayPerkNumber(id, "maxStage", 3, 1, 4);
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SCORE_RECYCLE", "Recycle Rate: {}%  |  Offered Stages: P1–P{}"),
+			std::make_format_args(pct, maxStg)));
+	}
+	else if (id == "score_sun_compound")
+	{
+		const int pct = RelayPerkNumber(id, "interestPercent", 20, 0, 100);
+		const int cap = RelayPerkNumber(id, "maxInterestSun", 400, 0, 5000);
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SCORE_COMPOUND", "Carryover Interest: {}%  |  Cap: {} Sun/stage"),
+			std::make_format_args(pct, cap)));
+	}
+	else if (id == "score_rush_horn")
+	{
+		const int sun = RelayPerkNumber(id, "bonusSun", 75, 0, 1000);
+		const double mult = RelayPerkNumber(id, "bonusMultBp", 25, 0, 200) / 100.0;
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SCORE_RUSH_HORN", "Extra Rush Sun: +{}  |  Multiplier Bonus: +{:.2f}x"),
+			std::make_format_args(sun, mult)));
+	}
+	else if (id == "score_frugal_reroll")
+	{
+		const int charges = RelayPerkNumber(id, "freeRerollsPerStage", 2, 0, 10);
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SCORE_FRUGAL", "Free Refreshes: {}/stage (0 coins, 0 sun, no tier bump)"),
+			std::make_format_args(charges)));
+	}
 	else if (id == "slow-tempo")
 	{
 		const int slow = RelayPerkNumber(id, "flightSlowPercent", 20, 0, 99);
@@ -983,6 +1012,13 @@ void AlmanacHexPage::RebuildDetailLayout()
 
 		// Live parameters block (weight hidden, rich live ActiveGameConfig stats included)
 		auto& params = addBlock(mApp->GetString("ALMANAC_HEX_SEC_PARAMS", "Live Parameters"), true);
+		if (ScoreModeRules::IsScoreExclusiveHex(perk.id))
+		{
+			params.items.push_back({
+				mApp->GetString("ALMANAC_HEX_SCORE_ONLY", "Score Mode Exclusive (Offered in P1–P3)"),
+				true, true,
+			});
+		}
 		const int maxLv = perk.MaxLevel();
 		const std::string maxLvStr = maxLv == 0
 			? mApp->GetString("ALMANAC_HEX_STACK_UNLIMITED", "Unlimited")

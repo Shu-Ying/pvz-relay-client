@@ -1,5 +1,6 @@
 #include "AugmentTestDraftDialog.h"
 #include "RelaySlateUi.h"
+#include "../System/Chat.h"
 
 #include "../../LawnApp.h"
 #include "../Board.h"
@@ -16,9 +17,60 @@ namespace
 {
 constexpr std::array<int, 4> kTestRefreshCoins{50, 100, 200, 400};
 constexpr std::array<int, 6> kDefaultSunCosts{5, 25, 50, 100, 200, 400};
-constexpr std::array<const char*, 5> kTestPollutions{
-	"corrupt_hp", "corrupt_armor", "corrupt_speed", "corrupt_bite", "corrupt_elem_resist"
-};
+
+void ApplyTestPollution(AugmentTestSetup& setup, const RelayClient::HexSlotState& slot)
+{
+	for (size_t i=0; i<PersonalCorruptionAffixDefinitions.size(); ++i)
+	{
+		const auto& def=PersonalCorruptionAffixDefinitions[i];
+		if (def.id==slot.pollutionId)
+			setup.pickedStats[i]=std::min(def.Cap(),setup.pickedStats[i]+def.Value(slot.effectiveTier));
+	}
+	for (size_t i=0; i<ScoreTraits.size(); ++i)
+		if (EnemyHexDefinitions[size_t(ScoreTraits[i])].id==slot.pollutionId) setup.pickedTraits|=1U<<i;
+}
+
+void RollTestPollution(const AugmentTestSetup& setup, RelayClient::HexSlotState& slot,
+	const RelayClient::HexSlotState* previous = nullptr)
+{
+	if (slot.frameState != 1 && slot.frameState != 3) return;
+	std::vector<std::string> pool;
+	int best=0, denominator=1;
+	std::string fallback;
+	if (setup.draftScoreMode && slot.effectiveTier == 3)
+	{
+		const auto held=setup.BuildPersonalCorruption();
+		for (auto hex : ScoreTraits)
+			if (!(setup.simPlayerCount==1 && hex==EnemyHex::LethalRelay) && !held.HasPrismatic(hex) &&
+				!setup.enemyHexes[size_t(hex)])
+				pool.emplace_back(EnemyHexDefinitions[size_t(hex)].id);
+	}
+	else for (size_t i=0; i<7; ++i)
+	{
+		if (i == (setup.draftScoreMode ? 5 : 6)) continue;
+		const auto& def=PersonalCorruptionAffixDefinitions[i];
+		const int value=def.Value(slot.effectiveTier);
+		const int remaining=def.Cap()-setup.Effective(i);
+		if (value<=0 || remaining<=0) continue;
+		if (remaining*2>=value) pool.emplace_back(def.id);
+		if (remaining*denominator>best*value)
+		{
+			best=remaining;
+			denominator=value;
+			fallback=def.id;
+		}
+	}
+	if (pool.empty() && !fallback.empty()) pool.push_back(fallback);
+	if (!pool.empty()) slot.pollutionId=pool[Rand(int(pool.size()))];
+	else if (slot.frameState==3 && previous) slot=*previous;
+	else
+	{
+		slot.frameState=0;
+		slot.pollutionId.clear();
+		slot.effectiveTier=std::max(1,slot.effectiveTier-slot.promotionSteps);
+		slot.promotionSteps=0;
+	}
+}
 
 int ConfigSunCostForTier(unsigned theTier)
 {
@@ -34,6 +86,8 @@ AugmentTestDraftDialog::AugmentTestDraftDialog(LawnApp* theApp, Mode theMode, in
 	, mMode(theMode)
 {
 	Resize(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	if (mApp->mAugmentTest.draftScoreMode && mApp->GetRelayPerks().HasScoreFrugalReroll())
+		mFreeRerollCharges = ScoreModeRules::FrugalRerollChargesPerStage();
 	if (mMode == Mode::PlantSingle)
 	{
 		mPlantRound = 1;
@@ -99,6 +153,7 @@ void AugmentTestDraftDialog::InitPlantRound()
 
 const RelayPerkDefinition* AugmentTestDraftDialog::PickPerkForTier(RelayPerkQuality theQuality, const RelayPerkDefinition* theExclude) const
 {
+	const int stageIdx = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	std::vector<const RelayPerkDefinition*> cands;
 	for (const auto& perk : GetRelayPerkDefinitions())
 	{
@@ -106,6 +161,11 @@ const RelayPerkDefinition* AugmentTestDraftDialog::PickPerkForTier(RelayPerkQual
 			continue;
 		if (mApp->mAugmentTest.draftScoreMode && ScoreModeRules::IsBannedHex(perk.id))
 			continue;
+		if (ScoreModeRules::IsScoreExclusiveHex(perk.id))
+		{
+			if (!mApp->mAugmentTest.draftScoreMode || stageIdx > ScoreModeRules::ScoreExclusiveHexMaxStage(perk.id))
+				continue;
+		}
 		if (perk.IsCommon() || perk.OfferQuality() == theQuality)
 			cands.push_back(&perk);
 	}
@@ -137,7 +197,6 @@ void AugmentTestDraftDialog::InitHexRound()
 		{
 			slot.frameState = 1;
 			slot.effectiveTier = static_cast<int>(i + 1);
-			slot.pollutionId = kTestPollutions[i];
 		}
 		else if (preset == AugmentTestDraftPreset::FourStateMixed)
 		{
@@ -145,7 +204,6 @@ void AugmentTestDraftDialog::InitHexRound()
 			{
 				slot.frameState = 1;
 				slot.effectiveTier = 2;
-				slot.pollutionId = "corrupt_bite";
 			}
 			else if (i == 1)
 			{
@@ -158,7 +216,6 @@ void AugmentTestDraftDialog::InitHexRound()
 				slot.frameState = 3;
 				slot.effectiveTier = 2;
 				slot.promotionSteps = 1;
-				slot.pollutionId = "corrupt_elem_resist";
 			}
 		}
 		else if (preset == AugmentTestDraftPreset::DoublePromoteReady)
@@ -173,21 +230,18 @@ void AugmentTestDraftDialog::InitHexRound()
 			{
 				slot.frameState = 3;
 				slot.promotionSteps = 1;
-				slot.pollutionId = "corrupt_hp";
 			}
 			else
 			{
 				slot.frameState = 1;
-				slot.pollutionId = "corrupt_armor";
 			}
 		}
 		else
 		{
 			slot.effectiveTier = 1 + Rand(3);
 			slot.frameState = Rand(100) < 40 ? 1 : 0;
-			if (slot.frameState == 1)
-				slot.pollutionId = kTestPollutions[static_cast<size_t>(Rand(static_cast<int>(kTestPollutions.size())))];
 		}
+		RollTestPollution(mApp->mAugmentTest,slot);
 		mPerkOptions[i] = PickPerkForTier(static_cast<RelayPerkQuality>(slot.effectiveTier));
 	}
 }
@@ -216,10 +270,12 @@ void AugmentTestDraftDialog::InitTransmutation(bool thePolluted)
 	}
 	if (thePolluted)
 	{
-		// Apply slot's pollution to sandbox personal corruption state (only this slot's corruption applies)
-		mApp->mAugmentTest.personalCorruptionTiers[0] = std::max(
-			mApp->mAugmentTest.personalCorruptionTiers[0],
-			static_cast<int>(mTransmuteQuality));
+		RelayClient::HexSlotState printed;
+		printed.frameState=1;
+		printed.effectiveTier=3;
+		RollTestPollution(mApp->mAugmentTest,printed);
+		if (printed.pollutionId.empty()) return;
+		ApplyTestPollution(mApp->mAugmentTest,printed);
 		mNotice = mApp->GetString("RELAY_TRANSMUTATION_POLLUTION_LOCK",
 			"Polluted Transmutation: only this slot's corruption applies.");
 	}
@@ -267,27 +323,35 @@ void AugmentTestDraftDialog::RefreshPlantSlot(int theSlot)
 {
 	if (theSlot < 0 || theSlot >= 3)
 		return;
-	const int coinCost = RefreshCoinCost(true, theSlot);
-	const int sunCost = RefreshSunCost(true, theSlot);
-	if (mApp->mAugmentTest.coins < coinCost)
+	const bool useFree = mApp->mAugmentTest.draftScoreMode && mFreeRerollCharges > 0;
+	if (useFree)
 	{
-		mNotice = mApp->GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.");
-		mNoticeIsError = true;
-		return;
+		--mFreeRerollCharges;
 	}
-	if (sunCost > 0 && LiveStageSun() < sunCost)
+	else
 	{
-		mNotice = mApp->GetString("RELAY_OPENING_REFRESH_NO_SUN", "Not enough stage sun to refresh.");
-		mNoticeIsError = true;
-		return;
-	}
-	SpendSandboxResources(coinCost, sunCost);
-	auto& cnt = mPlantRefreshCounts[static_cast<size_t>(theSlot)];
-	cnt = std::min<unsigned>(cnt + 1, static_cast<unsigned>(kTestRefreshCoins.size() - 1));
-	if (mApp->mAugmentTest.draftScoreMode)
-	{
-		auto& tier = mApp->mAugmentTest.plantInheritTiers[static_cast<size_t>(theSlot)];
-		tier = std::min<unsigned>(tier + 1, 5);
+		const int coinCost = RefreshCoinCost(true, theSlot);
+		const int sunCost = RefreshSunCost(true, theSlot);
+		if (mApp->mAugmentTest.coins < coinCost)
+		{
+			mNotice = mApp->GetString("RELAY_OPENING_REFRESH_NO_COINS", "Not enough coins to refresh.");
+			mNoticeIsError = true;
+			return;
+		}
+		if (sunCost > 0 && LiveStageSun() < sunCost)
+		{
+			mNotice = mApp->GetString("RELAY_OPENING_REFRESH_NO_SUN", "Not enough stage sun to refresh.");
+			mNoticeIsError = true;
+			return;
+		}
+		SpendSandboxResources(coinCost, sunCost);
+		auto& cnt = mPlantRefreshCounts[static_cast<size_t>(theSlot)];
+		cnt = std::min<unsigned>(cnt + 1, static_cast<unsigned>(kTestRefreshCoins.size() - 1));
+		if (mApp->mAugmentTest.draftScoreMode)
+		{
+			auto& tier = mApp->mAugmentTest.plantInheritTiers[static_cast<size_t>(theSlot)];
+			tier = std::min<unsigned>(tier + 1, 5);
+		}
 	}
 	SeedType next = mPlantOptions[static_cast<size_t>(theSlot)];
 	for (int tries = 0; tries < 20; ++tries)
@@ -310,13 +374,23 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 {
 	if (theSlot < 0 || theSlot >= 3)
 		return;
-	// Test level hex refresh has no resource consumption (coins/sun are not deducted).
-	auto& cnt = mPerkRefreshCounts[static_cast<size_t>(theSlot)];
-	cnt = std::min<unsigned>(cnt + 1, static_cast<unsigned>(kTestRefreshCoins.size() - 1));
 	auto& slot = mPerkSlots[static_cast<size_t>(theSlot)];
-	if (mApp->mAugmentTest.draftScoreMode)
-		slot.rerollTier = std::min(slot.rerollTier + 1, 5);
+	const bool useFree = mApp->mAugmentTest.draftScoreMode && mFreeRerollCharges > 0;
+	if (useFree)
+	{
+		--mFreeRerollCharges;
+	}
+	else
+	{
+		// Test level hex refresh has no resource consumption (coins/sun are not deducted),
+		// but tracks tier advancement so Frugal Reroll tier freeze can be verified.
+		auto& cnt = mPerkRefreshCounts[static_cast<size_t>(theSlot)];
+		cnt = std::min<unsigned>(cnt + 1, static_cast<unsigned>(kTestRefreshCoins.size() - 1));
+		if (mApp->mAugmentTest.draftScoreMode)
+			slot.rerollTier = std::min(slot.rerollTier + 1, 5);
+	}
 
+	const auto previous = slot;
 	const auto ov = mApp->mAugmentTest.refreshOverride;
 	const bool wasPolluted = slot.frameState == 1;
 	if (ov == AugmentTestRefreshOverride::ForcePollute)
@@ -324,7 +398,6 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 		if (slot.frameState == 0)
 		{
 			slot.frameState = 1;
-			slot.pollutionId = kTestPollutions[static_cast<size_t>(Rand(static_cast<int>(kTestPollutions.size())))];
 		}
 	}
 	else if (ov == AugmentTestRefreshOverride::ForceAmplify)
@@ -350,13 +423,11 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 	}
 	else if (ov == AugmentTestRefreshOverride::ForcePact)
 	{
-		if (slot.frameState == 0 || slot.frameState == 1)
+		if ((slot.frameState == 0 || slot.frameState == 1) && slot.effectiveTier < 3)
 		{
 			slot.frameState = 3;
 			slot.effectiveTier = std::min(3, slot.effectiveTier + 1);
 			slot.promotionSteps = std::min(2, slot.promotionSteps + 1);
-			if (slot.pollutionId.empty())
-				slot.pollutionId = kTestPollutions[static_cast<size_t>(Rand(static_cast<int>(kTestPollutions.size())))];
 			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
 		}
 		else if (slot.frameState == 3 && slot.effectiveTier < 3)
@@ -387,7 +458,6 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 		if (slot.frameState == 0 && Rand(100) < 8)
 		{
 			slot.frameState = 1;
-			slot.pollutionId = kTestPollutions[static_cast<size_t>(Rand(static_cast<int>(kTestPollutions.size())))];
 		}
 		else if ((slot.frameState == 0 || slot.frameState == 1) && Rand(100) < 9)
 		{
@@ -403,8 +473,6 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 			else
 			{
 				slot.frameState = 3;
-				if (slot.pollutionId.empty())
-					slot.pollutionId = kTestPollutions[static_cast<size_t>(Rand(static_cast<int>(kTestPollutions.size())))];
 			}
 			slot.effectiveTier = std::min(3, slot.effectiveTier + 1);
 			slot.promotionSteps = std::min(2, slot.promotionSteps + 1);
@@ -412,6 +480,7 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 		}
 	}
 
+	RollTestPollution(mApp->mAugmentTest,slot,&previous);
 	mPerkOptions[static_cast<size_t>(theSlot)] = PickPerkForTier(
 		static_cast<RelayPerkQuality>(std::clamp(slot.effectiveTier, 1, 3)),
 		mPerkOptions[static_cast<size_t>(theSlot)]);
@@ -458,20 +527,12 @@ void AugmentTestDraftDialog::PickHexSlot(int theSlot)
 	{
 		if (!slot.pollutionId.empty())
 		{
-			for (size_t i = 0; i < PersonalCorruptionAffixDefinitions.size(); ++i)
-			{
-				if (PersonalCorruptionAffixDefinitions[i].id == slot.pollutionId)
-				{
-					mApp->mAugmentTest.personalCorruptionTiers[i] = std::max(
-						mApp->mAugmentTest.personalCorruptionTiers[i],
-						std::clamp(slot.effectiveTier, 1, 3));
-					break;
-				}
-			}
+			ApplyTestPollution(mApp->mAugmentTest,slot);
+			if (slot.frameState==3) Chat::Pact(*mApp,0,{},slot.pollutionId,slot.effectiveTier,true);
 		}
 		if (perk->effect == RelayPerkEffect::Transmutation)
 		{
-			InitTransmutation(slot.frameState == 1 || slot.frameState == 3);
+			InitTransmutation(false);
 			return;
 		}
 		auto& perks = mApp->mAugmentTest.perks;
@@ -482,6 +543,8 @@ void AugmentTestDraftDialog::PickHexSlot(int theSlot)
 			perks.push_back({perk, quality, 1});
 		else if (perk->maxLevel <= 0 || it->level < perk->maxLevel)
 			++it->level;
+		if (mApp->mAugmentTest.draftScoreMode && perk->effect == RelayPerkEffect::ScoreFrugalReroll)
+			mFreeRerollCharges = ScoreModeRules::FrugalRerollChargesPerStage();
 		mApp->ApplyAugmentTestPerks();
 	}
 	AdvanceQueueAfterPick();
@@ -584,6 +647,7 @@ void AugmentTestDraftDialog::Draw(Graphics* g)
 		vm.mStatusNotice = mNotice;
 		vm.mNoticeIsError = mNoticeIsError;
 		const int baseSun = ConfigSunCostForTier(0);
+		const int freeMax = ScoreModeRules::FrugalRerollChargesPerStage();
 		for (int i = 0; i < 3; ++i)
 		{
 			RelayDraftUi::DraftRefreshSlotState r;
@@ -592,6 +656,8 @@ void AugmentTestDraftDialog::Draw(Graphics* g)
 			r.mUseDualSunCost = scoreMode;
 			r.mBaseSunCost = baseSun;
 			r.mSunCost = RefreshSunCost(true, i);
+			r.mFreeRerollCharges = scoreMode ? mFreeRerollCharges : 0;
+			r.mFreeRerollMax = freeMax;
 			r.SyncDerivedFlags(mApp->mAugmentTest.coins, liveSun, true, true);
 			vm.mSlots[static_cast<size_t>(i)] = RelayDraftUi::BuildPlantSlotState(*mApp, mPlantOptions[static_cast<size_t>(i)], r);
 		}
@@ -616,6 +682,7 @@ void AugmentTestDraftDialog::Draw(Graphics* g)
 	vm.mStatusNotice = mNotice;
 	vm.mNoticeIsError = mNoticeIsError;
 	const int baseSun = ConfigSunCostForTier(0);
+	const int freeMax = ScoreModeRules::FrugalRerollChargesPerStage();
 	for (int i = 0; i < 3; ++i)
 	{
 		const auto& sm = mPerkSlots[static_cast<size_t>(i)];
@@ -624,8 +691,10 @@ void AugmentTestDraftDialog::Draw(Graphics* g)
 		r.mVisible = true;
 		r.mCoinCost = 0;
 		r.mUseDualSunCost = scoreMode;
-		r.mBaseSunCost = 0;
-		r.mSunCost = 0;
+		r.mBaseSunCost = baseSun;
+		r.mSunCost = RefreshSunCost(false, i);
+		r.mFreeRerollCharges = scoreMode ? mFreeRerollCharges : 0;
+		r.mFreeRerollMax = freeMax;
 		r.SyncDerivedFlags(mApp->mAugmentTest.coins, liveSun, false, true);
 		vm.mSlots[static_cast<size_t>(i)] = RelayDraftUi::BuildHexSlotState(
 			*mApp, *mPerkOptions[static_cast<size_t>(i)], quality, false, r,

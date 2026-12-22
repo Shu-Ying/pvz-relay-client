@@ -331,6 +331,8 @@ public:
 	void EndEnemyHexElement();
 	void RefreshEnemyHexArmorImages();
 	int32_t                         mInitialArmorExperience = 0;
+	int32_t                         mInitialScoreValueBp = -1;
+	int                             ScoreModeValueBp() const;
 
 public:
 	static constexpr int            DefaultBlindBoxShellHealth = 75;

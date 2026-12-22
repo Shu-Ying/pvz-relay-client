@@ -713,7 +713,8 @@ void GameSelector::DrawRelayGrave(Graphics* g)
 	}
 
 	const bool canInteract = mSelectorState == SELECTOR_IDLE && !mStartingGame && mSlideCounter == 0 && !mApp->GetDialogCount();
-	Sexy::_Font* aFont = RelaySlateUi::ButtonFont();
+	// PvzpDrawStringMatrix requires a concrete ImageFont or SysFont.
+	Sexy::_Font* aFont = Sexy::FONT_BRIANNETOD16;
 	const auto drawSlab = [&](const RelayCloudSaveLayout::Quad& quad, float angleDeg,
 		NewLawnButton* btn, const std::string& label, bool showInvalidDot) {
 		const bool hovered = canInteract && btn && !btn->mDisabled && btn->mIsOver;

@@ -260,7 +260,14 @@ public:
 	int32_t							mNextWaveCooldown = 0;
 	std::unordered_set<ZombieID>	mIncomingRelayZombies;
 	std::unordered_set<ZombieID>	mRelayCreditedKills;
-	int								mScoreHoardCoinRemainder = 0;
+	int								mScoreHoardingCoinRemainder = 0;
+	// Race clear money bag (runtime only, never saved).
+	bool							mRelayVariantBagSpawned = false;
+	bool							mRelayVariantBagCredited = false;
+	int								mRelayVariantBagUnits = 0;
+	uint64_t						mRelayVariantBagSpawnTicks = 0;
+	int								mRelayLastKillX = -1;
+	int								mRelayLastKillY = -1;
 	int								mScoreWaveElapsedMs = 0;
 	int								mScoreRushWindowMs = 0;
 	bool							mScoreRushUnlocked = false;
@@ -270,6 +277,7 @@ public:
 	int								mScoreEndlessPeriodicMs = 0;
 	bool							mScoreEndlessSweepDone = false;
 	int								mScoreTransitionRecycleSun = 0;
+	ScoreModeRules::TransitionLedger mScoreTransitionLedger{};
 	bool							mScoreStageRecycleSent = false;
 	int								mScoreStageRecycleStageIdx = 0;
 	std::unordered_map<unsigned int, int> mPortalMowerRows;
@@ -686,6 +694,7 @@ public:
 	uint64_t                mTestEnemyHexConfirmUntil = 0;
 	int                     CountScoreEndlessLiveEnemies() const;
 	int                     ComputeScoreModeRecycleSun();
+	void                    AutoCollectAllScoreModeDrops();
 	void                    CreditScoreModeZombieKill(Zombie* theZombie, bool theFromCharm);
 	void                    UpdateScoreModeCombat();
 	void                    DrawScoreModeHud(Graphics* g);
@@ -751,6 +760,16 @@ public:
 	RelayCoopFrame::HotspotHistory  mCoopHotspotHistory;
 	bool                            CoopPartnerTakeover() const;
     void                            CreditMoneyPickup(int amount);
+	bool                            IsAugmentTestLootBlocked() const;
+	bool                            ShouldSpawnRelayVariantMoneyBag() const;
+	int                             RelayVariantActiveCombatPlayers() const;
+	void                            SpawnRelayVariantMoneyBag();
+	void                            UpdateRelayVariantMoneyBag();
+	void                            CreditRelayVariantMoneyBag();
+	int                             RelayVariantBagFanOutCount() const;
+	void                            AddScoreModeKillSun(Zombie* theZombie, int theGainBp);
+	bool                            CanSpawnScoreModeCoin(int theSoftCap);
+	void                            DropScoreModeBonusLoot(int thePosX, int thePosY, int theCost);
 	bool                            TryFireCobCannon(Plant* thePlant, int theX, int theY, int theOperator);
 	bool                            TryShovelPlant(Plant* thePlant, int theOperator);
 	bool                            CommitPlanting(CursorObject& theCursor, int theOperator, int theCol, int theRow,

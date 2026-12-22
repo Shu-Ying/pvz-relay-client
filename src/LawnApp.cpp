@@ -98,6 +98,7 @@
 #include "Lawn/Widget/SeedChooserScreen.h"
 #include "widget/WidgetManager.h"
 #include "misc/ResourceManager.h"
+#include "Lawn/System/RelayCoinRules.h"
 #include <algorithm>
 
 #include "widget/Checkbox.h"
@@ -336,6 +337,8 @@ void LawnApp::KillBoard()
 	KillSeedChooserScreen();
 	if (mBoard)
 	{
+		// Last chance for a relay clear bag that was never collected before the board goes away.
+		mBoard->CreditRelayVariantMoneyBag();
 		SavePlantStars();
 		if (!IsRelayRoomMatch() && !UsesRelayCombatRules())
 			mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
@@ -359,6 +362,7 @@ void LawnApp::KillBoard()
 		{
 			mAugmentTestActive = false;
 			mRelayPerks = {};
+			mScoreKillValueBpAccum = 0;
 			mAugmentTestButtonHidden = false;
 			mAugmentTestStars = 0;
 			mLanAugmentTestNoSeedCooldown = false;
@@ -2599,6 +2603,11 @@ bool LawnApp::IsLanAugmentTest() const
 		mRelay->GetRoom().serverAddress.empty() && mRelay->GetRoom().name == "Hex Test";
 }
 
+bool LawnApp::IsAugmentTestLootBlocked() const
+{
+	return RelayCoinRules::AugmentTestLootBlocked(mAugmentTestActive, IsLanAugmentTest());
+}
+
 void LawnApp::ShowAugmentTest()
 {
 	if ((!mAugmentTestEnabled && !IsLanAugmentTest()) || GetDialog(DIALOG_AUGMENT_TEST) ||
@@ -2717,6 +2726,7 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	if (!theBaseline)
 		ApplyAugmentTestPerks();
 	mBoard->mBoardRandSeed = 9467;
+	mBoard->InitTestRunMode();
 	mBoard->InitLevel();
 	auto aTestSeeds = mAugmentTest.seeds;
 	SeedType aLockedSeed = mBoard->HasFrozenPool() ? SEED_FLOWERPOT :
@@ -2836,6 +2846,7 @@ void LawnApp::LoadRelayRoomMatch()
 			mRelaySoloPlayerInfo = mPlayerInfo;
 		mRelayPerks = {};
 		mRelayOwnedSeeds.clear();
+		mScoreKillValueBpAccum = 0;
 		mRelayPlayerInfo = std::make_unique<PlayerInfo>();
 		mRelayPlayerInfo->mId = 0;
 		mRelayPlayerInfo->mUseSeq = 0;
@@ -3041,6 +3052,7 @@ void LawnApp::RestoreRelayPlayerInfo()
 {
 	mRelayPerks = {};
 	mRelayOwnedSeeds.clear();
+	mScoreKillValueBpAccum = 0;
 	mAugmentTestButtonHidden = false;
 	mAugmentTestStars = 0;
 	mLanAugmentTestNoSeedCooldown = false;

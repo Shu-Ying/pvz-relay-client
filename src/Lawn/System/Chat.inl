@@ -97,7 +97,11 @@ static void catalog(bool force) {
 #endif
 }
 void Start() { catalog(false); }
+static std::deque<std::string> pactNotices;
+static uint64_t pactUntil = 0;
 void Reset() {
+  pactNotices.clear();
+  pactUntil = 0;
   if (s.owner) Close(*s.owner);
   s = State{};
 }
@@ -143,6 +147,34 @@ static void append(std::deque<Message> &q, Message m) {
     }
   }
   q.push_back(std::move(m));
+}
+void Pact(LawnApp& app, uint64_t sender, std::string_view player, std::string_view id, int tier, bool local) {
+  std::string effect = RelayDraftUi::FormatPersonalCorruptionText(app,id,tier);
+  const int idx = FindEnemyHex(id);
+  if (idx >= 0) {
+    const auto& def = EnemyHexDefinitions[idx];
+    const auto name = app.GetString(def.nameKey,def.name);
+    effect = std::vformat(app.GetString("RELAY_CORRUPT_PACT_TRAIT","zombies gain {}"),std::make_format_args(name));
+  } else if (auto pos=effect.find(": ");pos!=std::string::npos) effect.erase(0,pos+2);
+  auto text = local || sender == s.self
+    ? std::vformat(app.GetString("RELAY_CORRUPT_PACT_SELF","You made a pact. Team effect: {}"),std::make_format_args(effect))
+    : std::vformat(app.GetString("RELAY_CORRUPT_PACT_OTHER","{} chose a pact. Team effect: {}"),std::make_format_args(player,effect));
+  append(local ? s.local : s.history, Message{0,app.GetString("RELAY_CORRUPT_PACT_SYSTEM","System"),text,false});
+  if (local || !s.snapshot) pactNotices.push_back(text);
+}
+void DrawPacts(Graphics* g) {
+  if (pactNotices.empty() || !gLawnApp) return;
+  const auto now=SDL_GetTicks();
+  if (pactUntil && now>=pactUntil) {
+    pactNotices.pop_front();
+    pactUntil=0;
+    if (pactNotices.empty()) return;
+  }
+  if (!pactUntil) pactUntil=now+4200;
+  const int width=gLawnApp->mWidth;
+  g->SetColor(Color(42,19,28,240));
+  g->FillRect(0,0,width,52);
+  PvzpDrawStringWrapped(g,pactNotices.front(),Rect(10,4,width-20,46),RelaySlateUi::BodyFont(),Color(255,226,161),DS_ALIGN_CENTER);
 }
 bool Receive(std::string_view line) {
   if (!line.starts_with("CHAT_"))

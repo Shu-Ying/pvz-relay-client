@@ -77,6 +77,9 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	mIsVaseDropCard = false;
 	mVaseDropCardPickedUp = false;
 	mMoneyCredited = false;
+	mIsRelayVariantMoneyBag = false;
+	mRelayVariantCoinUnits = 0;
+	mVisualOnlyNoCredit = false;
 	mGiftStarLevel = -1;
 	mGiftSlotDamage = 0;
 	mGiftChosen = -1;
@@ -468,6 +471,10 @@ void Coin::ScoreCoin()
 		if (!mBoard->IsCoopHost())
 			mBoard->AddSunMoney(GetSunValue());
 	}
+	else if (IsMoney() && mVisualOnlyNoCredit)
+	{
+		// Fan-out coins from the relay clear bag only animate; the bag credits the reward itself.
+	}
 	else if (IsMoney())
 	{
 		const int aCoinValue = GetMoneyValue();
@@ -503,7 +510,8 @@ void Coin::StartFade()
 
 void Coin::UpdateFade()
 {
-	if (mApp->IsEndlessIZombie(mApp->mGameMode) || mApp->IsEndlessScaryPotter(mApp->mGameMode) || mType == CoinType::COIN_NOTE || !IsLevelAward())
+	if (mApp->IsEndlessIZombie(mApp->mGameMode) || mApp->IsEndlessScaryPotter(mApp->mGameMode) || mType == CoinType::COIN_NOTE || !IsLevelAward() ||
+		mIsRelayVariantMoneyBag)
 	{
 		mFadeCount--;
 		if (mFadeCount == 0)
@@ -696,6 +704,8 @@ void Coin::UpdateCollected()
 		mScale = PvzpAnimateCurveFloat(0, 400, mDisappearCounter, 1.01f, 2.0f, PvzpCurves::CURVE_EASE_IN_OUT);
 		mPosX = PvzpAnimateCurveFloat(0, 350, mDisappearCounter, mCollectX, aDestX, PvzpCurves::CURVE_EASE_OUT);
 		mPosY = PvzpAnimateCurveFloat(0, 350, mDisappearCounter, mCollectY, aDestY, PvzpCurves::CURVE_EASE_OUT);
+		if (mIsRelayVariantMoneyBag && mDisappearCounter >= 400 && mFadeCount == 0)
+			StartFade();
 		return;
 	}
 
@@ -1074,7 +1084,7 @@ void Coin::Draw(Graphics* g)
 	g->SetColorizeImages(false);
 }
 
-void Coin::FanOutCoins(CoinType theCoinType, int theNumCoins)
+void Coin::FanOutCoins(CoinType theCoinType, int theNumCoins, bool theVisualOnly)
 {
 	PVZP_ASSERT(mBoard);
 
@@ -1086,6 +1096,7 @@ void Coin::FanOutCoins(CoinType theCoinType, int theNumCoins)
 		Coin* aCoin = mBoard->AddCoin(static_cast<int>(aPosX), static_cast<int>(aPosY), theCoinType, CoinMotion::COIN_MOTION_FROM_PRESENT);
 		if (!aCoin)
 			break;
+		aCoin->mVisualOnlyNoCredit = theVisualOnly;
 		aCoin->mVelX = 5.0f * sin(aAngle);
 		aCoin->mVelY = 5.0f * cos(aAngle);
 	}
@@ -1120,7 +1131,7 @@ void Coin::Collect()
 		return;
 
 	const bool aSharedSun = IsSun() && mBoard && mBoard->IsCoopHost();
-	if ((aSharedSun || IsMoney()) && mIsBeingCollected)
+	if ((aSharedSun || IsMoney() || mIsRelayVariantMoneyBag) && mIsBeingCollected)
 		return;
 
 	mCollectX = mPosX;
@@ -1128,11 +1139,25 @@ void Coin::Collect()
 	mIsBeingCollected = true;
 	if (aSharedSun)
 		mBoard->AddSharedSunPickup(GetSunValue());
-	else if (IsMoney() && mBoard && (mBoard->IsCoopHost() || mBoard->IsRelayScoreMode()))
+	else if (IsMoney() && mBoard && !mVisualOnlyNoCredit && (mBoard->IsCoopHost() || mBoard->IsRelayScoreMode()))
 	{
 		// Settle both shares before a stage transition can discard the flight animation.
 		mMoneyCredited = true;
 		mBoard->CreditMoneyPickup(GetMoneyValue());
+	}
+
+	if (mIsRelayVariantMoneyBag)
+	{
+		PVZP_ASSERT(mBoard);
+		// Original bag show without FadeOutLevel, level award state or mower payout.
+		mApp->PlayFoley(FoleyType::FOLEY_COIN);
+		FanOutCoins(CoinType::COIN_GOLD, std::max(0, mBoard->RelayVariantBagFanOutCount()), true);
+		mApp->AddPvzpParticle(mPosX + 30.0f, mPosY + 30.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_STARBURST);
+		AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_AWARD_PICKUP_ARROW, nullptr);
+		AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_COIN_PICKUP_ARROW, nullptr);
+		mBoard->CreditRelayVariantMoneyBag();
+		mDisappearCounter = 0;
+		return;
 	}
 
 	bool aIsEndlessAward = false;
@@ -1145,7 +1170,11 @@ void Coin::Collect()
 	{
 		PVZP_ASSERT(mBoard);
 
-		if (mApp->mZenGarden->IsZenGardenFull(false))
+		if (mApp->IsAugmentTestLootBlocked())
+		{
+			// Test boards never write loot into the real profile.
+		}
+		else if (mApp->mZenGarden->IsZenGardenFull(false))
 		{
 			mBoard->DisplayAdvice("[DIALOG_ZEN_GARDEN_FULL]", MessageStyle::MESSAGE_STYLE_HINT_FAST, AdviceType::ADVICE_NONE);
 		}
@@ -1178,7 +1207,8 @@ void Coin::Collect()
 		mFadeCount = 0;
 
 		AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_AWARD_PICKUP_ARROW, nullptr);
-		mApp->mPlayerInfo->mHasUnlockedMinigames = 1;
+		if (!mApp->IsAugmentTestLootBlocked())
+			mApp->mPlayerInfo->mHasUnlockedMinigames = 1;
 
 		return;
 	}
@@ -1192,7 +1222,8 @@ void Coin::Collect()
 		mFadeCount = 0;
 
 		AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_AWARD_PICKUP_ARROW, nullptr);
-		mApp->mPlayerInfo->mHasUnlockedPuzzleMode = 1;
+		if (!mApp->IsAugmentTestLootBlocked())
+			mApp->mPlayerInfo->mHasUnlockedPuzzleMode = 1;
 
 		return;
 	}
@@ -1206,7 +1237,8 @@ void Coin::Collect()
 		mFadeCount = 0;
 
 		AttachmentDetachCrossFadeParticleType(mAttachmentID, ParticleEffect::PARTICLE_AWARD_PICKUP_ARROW, nullptr);
-		mApp->mPlayerInfo->mHasUnlockedSurvivalMode = 1;
+		if (!mApp->IsAugmentTestLootBlocked())
+			mApp->mPlayerInfo->mHasUnlockedSurvivalMode = 1;
 
 		return;
 	}
@@ -1218,7 +1250,11 @@ void Coin::Collect()
 		mBoard->mChocolateCollected++;
 		mApp->AddPvzpParticle(mPosX + 30.0f, mPosY + 30.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_PRESENT_PICKUP);
 
-		if (mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_CHOCOLATE] < PURCHASE_COUNT_OFFSET)
+		if (mApp->IsAugmentTestLootBlocked())
+		{
+			// Test boards never write loot into the real profile.
+		}
+		else if (mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_CHOCOLATE] < PURCHASE_COUNT_OFFSET)
 		{
 			mBoard->DisplayAdvice("[ADVICE_FOUND_CHOCOLATE]", MessageStyle::MESSAGE_STYLE_HINT_TALL_FAST, AdviceType::ADVICE_NONE);
 			mApp->mPlayerInfo->mPurchases[StoreItem::STORE_ITEM_CHOCOLATE] = PURCHASE_COUNT_OFFSET + 1;

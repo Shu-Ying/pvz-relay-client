@@ -22,6 +22,11 @@ inline int ReflectedFireGaugePercent()
 }
 std::int64_t Counter(std::string_view path, std::int64_t fallback);
 double Number(std::string_view path, double fallback, double minimum, double maximum);
+inline float WalkLimit(bool ice)
+{
+    return static_cast<float>(Number(ice ? "hex_corruption.globalMaxIceWalkSpeedMultiplier" :
+        "hex_corruption.globalMaxWalkSpeedMultiplier", ice ? 2.4 : 2.2, 1.0, 10.0));
+}
 bool Flag(std::string_view path, bool fallback);
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();

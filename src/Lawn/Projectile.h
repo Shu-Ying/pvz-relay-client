@@ -235,6 +235,9 @@ public:
 	void                    TryRicochet(Zombie* theZombie, unsigned int theDamageFlags);
 	bool                    CanRicochetTo(Zombie* theZombie);
 	void                    UpdateRicochetMotion();
+	static constexpr float  FirePeaPivotX = 39.8f;
+	static constexpr float  FirePeaPivotY = 38.9f;
+	float                   PeaDrawScale() const;
 	void                    AttachFirePeaAnimation();
 	const ProjectileDefinition&   GetProjectileDef() const;
 	bool                    IsCobCannonArtillery() const { return mProjectileType == ProjectileType::PROJECTILE_COBBIG && mSourcePlant == SeedType::SEED_COBCANNON; }

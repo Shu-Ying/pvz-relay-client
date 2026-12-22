@@ -1388,7 +1388,7 @@ void SeedChooserScreen::SyncScoreModeStageSun()
 	const auto& aRoom = mApp->mRelay->GetRoom();
 	if (aRoom.gameMode != RelayClient::GameMode::Score || !aRoom.hasStageSun)
 		return;
-	const int syncedSun = std::clamp(aRoom.stageSunBalance, 0, 9990);
+	const int syncedSun = std::clamp(aRoom.stageSunBalance, 0, 200000);
 	if (mLastSyncedStageSun != syncedSun)
 	{
 		mLastSyncedStageSun = syncedSun;
@@ -1471,35 +1471,43 @@ void SeedChooserScreen::RefreshRelayOpeningOption(int theIndex)
 {
 	if (!CanChooseRelayOpeningOption() || mRelayPerkRerollPending || theIndex < 0 || theIndex >= RelayOpeningOptionCount() || !HasRelayOpeningReplacement(theIndex))
 		return;
-	const int aCost = GetRelayOpeningRefreshCost(theIndex);
-	if (mApp->GetCoinBalance() < aCost)
-		return;
-	const int aSunCost = GetRelayOpeningRefreshSunCost(theIndex);
-	if (aSunCost > 0 && (!mApp->mRelay || mApp->mRelay->GetRoom().stageSunBalance < aSunCost))
-		return;
-	if (!mApp->TrySpendRelayCoins(aCost))
+	const bool aUseFreeReroll = mApp->IsRelayScoreMode() && mApp->mRelay &&
+		mApp->mRelay->GetRoom().freeRerollCharges > 0;
+	if (!aUseFreeReroll)
 	{
-		mRelayRefreshSaveFailed = true;
-		MarkDirty();
-		return;
+		const int aCost = GetRelayOpeningRefreshCost(theIndex);
+		if (mApp->GetCoinBalance() < aCost)
+			return;
+		const int aSunCost = GetRelayOpeningRefreshSunCost(theIndex);
+		if (aSunCost > 0 && (!mApp->mRelay || mApp->mRelay->GetRoom().stageSunBalance < aSunCost))
+			return;
+		if (!mApp->TrySpendRelayCoins(aCost))
+		{
+			mRelayRefreshSaveFailed = true;
+			MarkDirty();
+			return;
+		}
+		if (aSunCost > 0 && mBoard && mApp->IsRelayScoreMode())
+		{
+			const int nextSun = std::max(0, mBoard->mSunMoney - aSunCost);
+			mBoard->mSunMoney = nextSun;
+			if (mBoard->IsCoopHost())
+				mBoard->mCoopSun[0] = mBoard->mCoopSun[1] = nextSun;
+		}
 	}
-	if (aSunCost > 0 && mBoard && mApp->IsRelayScoreMode())
-	{
-		const int nextSun = std::max(0, mBoard->mSunMoney - aSunCost);
-		mBoard->mSunMoney = nextSun;
-		if (mBoard->IsCoopHost())
-			mBoard->mCoopSun[0] = mBoard->mCoopSun[1] = nextSun;
-	}
-	ReplaceRelayOpeningOption(theIndex);
+	ReplaceRelayOpeningOption(theIndex, aUseFreeReroll);
 }
 
-void SeedChooserScreen::ReplaceRelayOpeningOption(int theIndex)
+void SeedChooserScreen::ReplaceRelayOpeningOption(int theIndex, bool theFreeReroll)
 {
 	if (mRelayOpeningStage == RelayOpeningStage::Perk)
 	{
 		++mRelayPerkRefreshes;
-		auto& aCount = mRelayPerkRefreshCounts[theIndex];
-		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayAugmentRefreshCosts) - 1));
+		if (!theFreeReroll)
+		{
+			auto& aCount = mRelayPerkRefreshCounts[theIndex];
+			aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayAugmentRefreshCosts) - 1));
+		}
 		mRelayPerkRerollPending = true;
 		mRelayPerkRerollRevision = ++mRelayDraftRevision;
 		mRelayPerkRerollSlot = theIndex;
@@ -1522,8 +1530,11 @@ void SeedChooserScreen::ReplaceRelayOpeningOption(int theIndex)
 	else
 	{
 		mRelayPlantOptions[theIndex] = RollRelayReplacement(mRelayPlantPool, mRelayPlantOptions);
-		auto& aCount = mRelayPlantRefreshCounts[theIndex];
-		aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayRefreshCosts) - 1));
+		if (!theFreeReroll)
+		{
+			auto& aCount = mRelayPlantRefreshCounts[theIndex];
+			aCount = std::min(aCount + 1, static_cast<unsigned>(std::size(RelayRefreshCosts) - 1));
+		}
 		if (mApp->mRelay && mApp->mRelay->GetRoom().gameMode == RelayClient::GameMode::Score)
 		{
 			const int aRound = std::max(1, mRelayPlantPicksTotal - mRelayPlantPicksRemaining + 1);
@@ -1739,9 +1750,27 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	const bool aIsScoreMode = aRoom.gameMode == RelayClient::GameMode::Score;
 	const auto aDraftMode = aIsScoreMode ? RelayDraftUi::DraftGameMode::Score : RelayDraftUi::DraftGameMode::Race;
 	const int aBaseRefreshSun = ActiveGameConfig::Int("hex_corruption.scoreModeRefreshSunCosts.0", 5, 0, 9990);
+	const int aFreeRerolls = aIsScoreMode ? std::max(0, aRoom.freeRerollCharges) : 0;
+	const int aFreeRerollMax = ScoreModeRules::FrugalRerollChargesPerStage();
 	const int aLiveStageSun = (aIsScoreMode && aRoom.hasStageSun && mBoard && mLastSyncedStageSun == aRoom.stageSunBalance)
-		? std::clamp(mBoard->mSunMoney, 0, 9990)
+		? std::clamp(mBoard->mSunMoney, 0, 200000)
 		: aRoom.stageSunBalance;
+	std::string aStagePillText;
+	if (aIsScoreMode && aRoom.hasStage)
+	{
+		std::string mapName;
+		switch (static_cast<int>(aRoom.stage.map))
+		{
+		case 0: mapName = mApp->GetString("HEX_TEST_MAP_DAY", "Day Lawn"); break;
+		case 1: mapName = mApp->GetString("HEX_TEST_MAP_NIGHT", "Night Lawn"); break;
+		case 2: mapName = mApp->GetString("HEX_TEST_MAP_POOL", "Pool"); break;
+		case 3: mapName = mApp->GetString("HEX_TEST_MAP_FOG", "Fog Pool"); break;
+		case 4: mapName = mApp->GetString("HEX_TEST_MAP_ROOF", "Roof"); break;
+		default: break;
+		}
+		if (!mapName.empty())
+			aStagePillText = std::format("P{} · {}", aRoom.stage.index, mapName);
+	}
 
 	if (mRelayOpeningStage == RelayOpeningStage::Plant)
 	{
@@ -1750,6 +1779,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		const int aTotal = std::max(mRelayPlantPicksTotal, 1);
 		vm.mHeader.mQueueTotal = aTotal;
 		vm.mHeader.mQueueCurrent = std::clamp(aTotal - mRelayPlantPicksRemaining + 1, 1, aTotal);
+		vm.mHeader.mStageInfoText = aStagePillText;
 		vm.mHeader.mCoinBalance = aDisplayCoins;
 		vm.mHeader.mShowStageSun = aIsScoreMode && aRoom.hasStageSun;
 		vm.mHeader.mStageSunBalance = aLiveStageSun;
@@ -1771,6 +1801,8 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 				r.mUseDualSunCost = aIsScoreMode;
 				r.mBaseSunCost = aBaseRefreshSun;
 				r.mSunCost = GetRelayOpeningRefreshSunCost(i);
+				r.mFreeRerollCharges = aFreeRerolls;
+				r.mFreeRerollMax = aFreeRerollMax;
 				r.SyncDerivedFlags(aDisplayCoins, aLiveStageSun, true, aCanChoose);
 				aHasReplacement |= !r.mExhausted;
 				aHasAffordableReplacement |= (!r.mExhausted && !r.mCoinInsufficient && !r.mSunInsufficient);
@@ -1831,6 +1863,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 		const int aTotalRounds = std::max(mRelayAugmentRound, aRoom.hasStage ? std::max(1, aRoom.stage.augmentRounds) : 1);
 		vm.mHeader.mQueueCurrent = std::clamp(mRelayAugmentRound, 1, aTotalRounds);
 		vm.mHeader.mQueueTotal = aTotalRounds;
+		vm.mHeader.mStageInfoText = aStagePillText;
 		const auto* aActiveDraft = RelayAugmentFor(aRoom.self, mRelayAugmentRound);
 		vm.mHeader.mIsYetiBonusHex = (aActiveDraft && aActiveDraft->source == RelayClient::AugmentSource::Yeti);
 		vm.mHeader.mCoinBalance = aDisplayCoins;
@@ -1857,6 +1890,8 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 				r.mUseDualSunCost = aIsScoreMode;
 				r.mBaseSunCost = aBaseRefreshSun;
 				r.mSunCost = GetRelayOpeningRefreshSunCost(i);
+				r.mFreeRerollCharges = aFreeRerolls;
+				r.mFreeRerollMax = aFreeRerollMax;
 				r.SyncDerivedFlags(aDisplayCoins, aLiveStageSun, false, vm.mInteractive);
 				aHasReplacement |= !r.mExhausted;
 				aHasAffordableReplacement |= (!r.mExhausted && !r.mCoinInsufficient && !r.mSunInsufficient);

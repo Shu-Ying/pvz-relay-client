@@ -1392,7 +1392,6 @@ void Plant::StarFruitFire(bool theGoldShot)
 			aProjectile->mRotation = -atan2(aProjectile->mVelY, aProjectile->mVelX);
 		if (aProjectileType == ProjectileType::PROJECTILE_FIREBALL && aProjectile->mVelX < 0.0f)
 		{
-			AttachmentDie(aProjectile->mAttachmentID);
 			aProjectile->AttachFirePeaAnimation();
 		}
 	}
@@ -2184,12 +2183,16 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		if (!mBoard->mCoins.HasCapacity())
 			return;
 		const auto aStar = ActiveStarEffects();
-		const double aGoldChance = AttributeResolution::ResolveChance(
-			GetPlantDefinition(mSeedType).mGoldCoinChancePercent / 100.0,
-			aStar.marigoldGoldChanceBonusPercent / 100.0);
-		const CoinType aCoin = Sexy::Rand(100) < aGoldChance * 100.0 ? CoinType::COIN_GOLD : CoinType::COIN_SILVER;
-		mBoard->AddCoin(mX, mY, aCoin, CoinMotion::COIN_MOTION_COIN);
-		mApp->RecordPlantStat(mSeedType, PlantStarStat::CoinsProduced, 1);
+		// Hex test boards skip every marigold coin; the optional star sun still drops.
+		if (!mApp->IsAugmentTestLootBlocked())
+		{
+			const double aGoldChance = AttributeResolution::ResolveChance(
+				GetPlantDefinition(mSeedType).mGoldCoinChancePercent / 100.0,
+				aStar.marigoldGoldChanceBonusPercent / 100.0);
+			const CoinType aCoin = Sexy::Rand(100) < aGoldChance * 100.0 ? CoinType::COIN_GOLD : CoinType::COIN_SILVER;
+			mBoard->AddCoin(mX, mY, aCoin, CoinMotion::COIN_MOTION_COIN);
+			mApp->RecordPlantStat(mSeedType, PlantStarStat::CoinsProduced, 1);
+		}
 		const double aSunChance = mApp->IsRelayScoreMode() ? 0.0 : AttributeResolution::ResolveChance(0.0, aStar.marigoldSunChancePercent / 100.0);
 		if (aSunChance > 0.0 && Sexy::Rand(100) < aSunChance * 100.0)
 			mBoard->AddSunDrop(mX, mY, MarigoldStars::BonusSunValue, CoinType::COIN_SUN, CoinMotion::COIN_MOTION_FROM_PLANT);
@@ -2208,7 +2211,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		{
 			aSunflowerProduced += aDropPlantSun(CoinType::COIN_SUN, 25);
 		}
-		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.HasCapacity())
+		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.HasCapacity() && !mApp->IsAugmentTestLootBlocked())
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
 		}
@@ -4861,7 +4864,8 @@ void Plant::UpdateBowling()
 				aZombie->NotifyPlantDamageCrit(mSeedType, aSourceId, aDamage);
 		}
 
-		if ((!mApp->IsFirstTimeAdventureMode() || mApp->mPlayerInfo->GetLevel() > 10) && mSeedType == SeedType::SEED_WALLNUT)
+		if ((!mApp->IsFirstTimeAdventureMode() || mApp->mPlayerInfo->GetLevel() > 10) && mSeedType == SeedType::SEED_WALLNUT &&
+			!mApp->IsAugmentTestLootBlocked())
 		{
 			mLaunchCounter++;
 			if (mLaunchCounter == 2)
@@ -7656,7 +7660,6 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	if (aProjectileType == ProjectileType::PROJECTILE_FIREBALL &&
 		(aProjectile->mMotionType == ProjectileMotion::MOTION_BACKWARDS || aProjectile->mIsBigPea))
 	{
-		AttachmentDie(aProjectile->mAttachmentID);
 		aProjectile->AttachFirePeaAnimation();
 	}
 	aProjectile->ConfigurePeaBarrage();

@@ -256,9 +256,7 @@ public class GameLaunchActivity extends Activity {
             "widescreen_bush/nb3_6.png", "widescreen_bush/nb3_7.png", "widescreen_bush/nb4_1.png",
             "widescreen_bush/nb4_2.png", "widescreen_bush/nb4_3.png", "widescreen_bush/nleaf.png"
         };
-        String[] uiImages = {
-            "ui/main_menu_relay_grave.png"
-        };
+        String[] uiImages = listUiImages(context);
         synchronized (GameLaunchActivity.class) {
             for (String name : modImages) {
                 installAssetImage(context, root, name, name);
@@ -269,6 +267,22 @@ public class GameLaunchActivity extends Activity {
             for (String name : uiImages) {
                 installAssetImage(context, root, name, "assets/" + name);
             }
+        }
+    }
+
+    // Every bundled ui/*.png must be unpacked: the native client reads them as plain files.
+    private static String[] listUiImages(Context context) {
+        try {
+            String[] names = context.getAssets().list("ui");
+            if (names == null) return new String[0];
+            java.util.ArrayList<String> images = new java.util.ArrayList<>();
+            for (String name : names) {
+                if (name.endsWith(".png")) images.add("ui/" + name);
+            }
+            return images.toArray(new String[0]);
+        } catch (IOException e) {
+            Log.w(TAG, "Could not list bundled UI images", e);
+            return new String[0];
         }
     }
 
