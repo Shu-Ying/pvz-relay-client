@@ -22,6 +22,7 @@ public:
 	AugmentTestDraftDialog(LawnApp* theApp, Mode theMode, int thePlantQueueCount = 5, int theHexQueueCount = 3);
 	void Update() override;
 	void Draw(Graphics* g) override;
+	bool WantsWideMouse(int x, int y) override;
 	void MouseDown(int x, int y, int theClickCount) override;
 	void MouseUp(int x, int y, int theClickCount) override;
 	void KeyDown(KeyCode theKey) override;
@@ -47,6 +48,7 @@ private:
 	int mTransmuteTicks = 0;
 	RelayDraftUi::HitResult mPressedHit{};
 	bool mStageInfoTooltipPinned = false;
+	int mOpenStatWing = 0;
 	std::string mNotice;
 	bool mNoticeIsError = false;
 	int mFreeRerollCharges = 0;

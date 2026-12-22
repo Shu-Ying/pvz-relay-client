@@ -26,6 +26,7 @@
 #include <format>
 #include "Board.h"
 #include "Widget/CoopHudView.h"
+#include "Widget/RelaySlateUi.h"
 #include "Cutscene.h"
 #include "Challenge.h"
 #include "LawnCommon.h"
@@ -971,6 +972,9 @@ void SeedPacket::Draw(Graphics* g)
 			aGrayness = 128;
 		}
 
+		const bool prepLocked = !aGiftTarget && mBoard->IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(aUseSeedType);
+		if (prepLocked)
+			aPercentDark = 0.0f;
 		if (mSlotMachineFlipTicks > 0)
 		{
 			Graphics aReel(*g);
@@ -979,7 +983,7 @@ void SeedPacket::Draw(Graphics* g)
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY - mHeight, mSlotMachinePreviousSeed, mSlotMachinePreviousImitater,
 				aPercentDark, aGrayness, aDrawCost, true);
 			DrawSeedPacket(&aReel, mOffsetX, anOffsetY, mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost());
+				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost());
 		}
 		else
 		{
@@ -987,14 +991,24 @@ void SeedPacket::Draw(Graphics* g)
 				DrawMagazineCardBack(g, mOffsetX, 0, mPacketType, mImitaterType, mCharges, mMagazineSlideTicks, mMagazineBurstTicks);
 			DrawSeedPacket(g, mOffsetX, aMagazine && mMagazineBurstTicks > 14 ? -1.0f : 0.0f,
 				mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine, false, true, aPocketTick, aPocketDim);
+				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost(), aMagazine, false, true, aPocketTick, aPocketDim);
 		}
 		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
 			mBoard->ChosenSlotBonusPercent(mIndex) > 0,
 			aSlotMachine, aSlotMachine && mSlotMachineJackpot);
 		if (aMagazine)
 			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
-		if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
+		if (prepLocked)
+		{
+			Graphics overlay(*g);
+			overlay.SetColor(Color(14, 18, 26, 128));
+			overlay.FillRect(mOffsetX, 0, mWidth, mHeight);
+			overlay.SetColor(Color(14, 18, 26, 190));
+			overlay.FillRect(mOffsetX, mHeight / 2 - 10, mWidth, 20);
+			RelaySlateUi::DrawTextClipped(&overlay, mApp->GetString("RELAY_SCORE_PREP_UNLOCK", "On start"),
+				RelaySlateUi::HudFont(10), Color(255, 231, 163), {mOffsetX, 0, mWidth, mHeight}, DS_ALIGN_CENTER, true);
+		}
+		else if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
 		const bool aLocked = !mBoard->IsCoopHost() &&
 			mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&

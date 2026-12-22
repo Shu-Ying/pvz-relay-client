@@ -108,7 +108,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 41;
+constexpr int RelayRoomHandshakeVersion = 42;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -2129,9 +2129,16 @@ struct RelayClient::State
 		return {mSpectateEpoch, spectator.pendingPeerId};
 	}
 
+	bool ScorePrep() const
+	{
+		return room.gameMode == GameMode::Score && room.phase == 'R' && !room.observerSeat;
+	}
+
+	bool TeammatePhase() const { return room.phase == 'P' || ScorePrep(); }
+
 	bool IsSpectateViewActive() const
 	{
-		const bool playing = room.phase == 'P' && room.result == 'R' && match == 'R';
+		const bool playing = TeammatePhase() && room.result == 'R' && match == 'R';
 		return (playing || (room.observerSeat && room.phase == 'F')) && !roomClosed && departing.empty() &&
 			spectator.activeTarget != 0 && spectator.activeTarget == spectator.pendingTarget &&
 			spectator.display && spectator.displayMatch == room.match && spectator.displayPeerId == spectator.pendingPeerId &&
@@ -2241,7 +2248,7 @@ struct RelayClient::State
 
 	void UpdateSpectatorSubscription(uint64_t now)
 	{
-		if (IsOnlineRoom() || !joined || !hasRoomSnapshot || room.phase != 'P' || !transport || now < spectator.nextQuery)
+		if (IsOnlineRoom() || !joined || !hasRoomSnapshot || !TeammatePhase() || !transport || now < spectator.nextQuery)
 			return;
 		const auto target = SpectatorMember();
 		const int seatToWatch = target != room.members.end() ? target->seat : 0;
@@ -2443,7 +2450,7 @@ struct RelayClient::State
 
 	void PollSpectator(Board* board, uint64_t now)
 	{
-		if (room.phase != 'P' || match != 'R' || !departing.empty() || roomClosed)
+		if (!TeammatePhase() || match != 'R' || !departing.empty() || roomClosed)
 			return;
 		if (!joined || !hasRoomSnapshot)
 			return;
@@ -2545,7 +2552,7 @@ struct RelayClient::State
 	void UpdateOnlineSpectatorSubscription()
 	{
 		if (!IsOnlineRoom() || !joined || !hasRoomSnapshot || !transport || roomClosed || !departing.empty() ||
-			room.phase != 'P' || room.result != 'R' || match != 'R' || onlineSpectatorDisabled)
+			!TeammatePhase() || room.result != 'R' || match != 'R' || onlineSpectatorDisabled)
 			return;
 		const auto target = SpectatorMember();
 		const auto watchedSeat = target != room.members.end() && target->online ? target->seat : 0;
@@ -2562,7 +2569,7 @@ struct RelayClient::State
 	void PollOnlineSpectator(Board* board, uint64_t now)
 	{
 		if ((!board && !room.observerSeat && room.coopRole != RelayCoop::Role::P2) || !joined || !hasRoomSnapshot || !transport || roomClosed || !departing.empty() ||
-			room.phase != 'P' || room.result != 'R' || match != 'R')
+			!TeammatePhase() || room.result != 'R' || match != 'R')
 		{
 			StopOnlineSpectator();
 			return;
@@ -3550,7 +3557,7 @@ struct RelayClient::State
 		}
 		if (line.starts_with("SPECTATE "))
 		{
-			if (room.phase != 'P')
+			if (!TeammatePhase())
 				return true;
 			if (line == "SPECTATE - 0 0")
 			{
@@ -3900,6 +3907,17 @@ struct RelayClient::State
 				return false;
 			ExtensionPlants::roomVersions = pendingExtensions;
 			pendingExtensions.reset();
+			if (ScorePrep() && update.phase == 'P' && spectator.pendingTarget)
+			{
+				RequestSpectatorTarget(0, 0, now);
+				if (board)
+				{
+					board->mSpectatorGiftSlot = -1;
+					board->mRelaySupportMember = 0;
+					board->ClearPlantInfoHover();
+					board->mApp->SyncSpectatorAudio(0, false);
+				}
+			}
 			room = std::move(update);
 #ifdef PVZ_RELAY_ONLINE
 			if (IsOnlineRoom() && departing.empty() &&
@@ -3915,10 +3933,10 @@ struct RelayClient::State
 				match = room.result;
 			}
 			activeMowerRows = mowerRows;
-			if ((room.phase != 'P' || room.result != 'R') && !(room.observerSeat && room.phase == 'F') &&
+			if ((!TeammatePhase() || room.result != 'R') && !(room.observerSeat && room.phase == 'F') &&
 				(!spectator.token.empty() || spectator.pendingTarget))
 				ClearSpectator();
-			if (room.phase == 'P')
+			if (TeammatePhase())
 			{
 				const auto newTarget = SpectatorMember();
 				if (!targetWasOnline && newTarget != room.members.end() && newTarget->online)
@@ -4558,9 +4576,9 @@ struct RelayClient::State
 						std::string encoded;
 						if (!(input >> encoded))
 							return false;
-						std::array<std::string_view, 5> parts{};
+						std::array<std::string_view, 6> parts{};
 						size_t start = 0;
-						for (int p = 0; p < 4; ++p)
+						for (int p = 0; p < 5; ++p)
 						{
 							const size_t colon = encoded.find(':', start);
 							if (colon == std::string::npos)
@@ -4568,7 +4586,7 @@ struct RelayClient::State
 							parts[p] = std::string_view(encoded).substr(start, colon - start);
 							start = colon + 1;
 						}
-						parts[4] = std::string_view(encoded).substr(start);
+						parts[5] = std::string_view(encoded).substr(start);
 						auto parseInt = [](std::string_view sv, int& out) {
 							const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out);
 							return ec == std::errc{} && ptr == sv.data() + sv.size();
@@ -4577,7 +4595,11 @@ struct RelayClient::State
 						if (!parseInt(parts[0], s.frameState) || !parseInt(parts[1], s.effectiveTier) ||
 							!parseInt(parts[2], s.promotionSteps) || !parseInt(parts[3], s.rerollTier) ||
 							s.frameState < 0 || s.frameState > 3 || s.effectiveTier < 1 || s.effectiveTier > 3 ||
-							s.promotionSteps < 0 || s.promotionSteps > 2 || s.rerollTier < 0)
+							s.promotionSteps < 0 || s.promotionSteps > 2 || s.rerollTier < 0 ||
+							!parseInt(parts[5], s.nextRerollGuarantee) || s.nextRerollGuarantee < 0 ||
+							s.nextRerollGuarantee > 2 || (s.effectiveTier == 3 && s.nextRerollGuarantee != 0) ||
+							(s.frameState == 2 && s.nextRerollGuarantee == 2) ||
+							(s.frameState == 3 && s.nextRerollGuarantee == 1))
 							return false;
 						if (parts[4] != "-")
 							s.pollutionId = std::string(parts[4]);
@@ -4636,7 +4658,7 @@ struct RelayClient::State
 
 	void ApplyGiftRefunds(Board& board)
 	{
-		if (!joined || match != 'R' || (roomMode && room.phase != 'P'))
+		if (!joined || match != 'R' || (roomMode && !TeammatePhase()))
 			return;
 		for (auto it = pendingGiftRefunds.begin(); it != pendingGiftRefunds.end();)
 		{
@@ -4662,7 +4684,7 @@ struct RelayClient::State
 
 	void ApplyDeliveries(Board& board)
 	{
-		if (roomMode && (room.phase != 'P' || room.result != 'R' || match != 'R' || board.mLevelComplete))
+		if (roomMode && (!TeammatePhase() || room.result != 'R' || match != 'R' || board.mLevelComplete))
 		{
 			deliveries.clear();
 			return;
@@ -4705,6 +4727,8 @@ struct RelayClient::State
 						card->mGiftChosen = delivery.chosen;
 						card->mGiftImitaterStarLevel = static_cast<int8_t>(delivery.imitaterStarLevel);
 					}
+					else if (room.gameMode == GameMode::Score && delivery.sun == SunGiftCost)
+						board.AddSunMoney(delivery.sun);
 					else if (!board.AddSunDrop(360, 60, delivery.sun,
 						delivery.sun == ColonySunAmount ? COIN_SMALLSUN : COIN_LARGESUN, COIN_MOTION_FROM_SKY))
 						continue;
@@ -4977,13 +5001,15 @@ struct RelayClient::State
 			match = result;
 			if (match != 'R')
 			{
-				std::erase_if(pending, [](const auto& item) { return item.second.reservedSun != 0; });
+				std::erase_if(pending, [](const auto& item) { return item.second.reservedSun != 0 || item.second.giftPacket >= 0; });
 				acceptedGifts.clear();
 				pendingGiftRefunds.clear();
 				debitedGifts.clear();
 				spawnedGifts.clear();
 			}
-			if (board && ready && !paused && !RoomPauseHeld() && match == 'R' && (!roomMode || (room.phase == 'P' && DamageReady())))
+			if (board && ScorePrep() && match == 'R' && !paused)
+				ApplyDeliveries(*board);
+			else if (board && ready && !paused && !RoomPauseHeld() && match == 'R' && (!roomMode || (room.phase == 'P' && DamageReady())))
 			{
 				ApplyRelayedMowers(*board);
 				ApplyDeliveries(*board);
@@ -5084,7 +5110,7 @@ struct RelayClient::State
 			auto request = pending.find(id);
 			if (request != pending.end())
 			{
-				if (command == "GIFTED" && request->second.reservedSun != 0)
+				if (command == "GIFTED" && (request->second.reservedSun != 0 || request->second.giftPacket >= 0))
 				{
 					if (acceptedGifts.insert(id).second && request->second.IsSunGift())
 						nextSunGiftAt = SDL_GetTicks() + 3000;
@@ -5135,7 +5161,7 @@ struct RelayClient::State
 			const auto debit = debitedGifts.find(id);
 			const int cost = debit != debitedGifts.end() ? debit->second.cost :
 				request != pending.end() ? request->second.reservedSun : 0;
-			if (cost == 0 || amount != cost)
+			if ((debit == debitedGifts.end() && request == pending.end()) || amount != cost)
 				return true;
 			pendingGiftRefunds.insert(id);
 			if (board)
@@ -5232,7 +5258,7 @@ struct RelayClient::State
 			return true;
 		}
 		if (command == "SUN" && (input >> delivery.id.first >> delivery.id.second >> delivery.sun) &&
-			(delivery.sun == SunGiftAmount || (roomMode && delivery.sun == ColonySunAmount &&
+			(delivery.sun == SunGiftAmount || (room.gameMode == GameMode::Score && delivery.sun == SunGiftCost) || (roomMode && delivery.sun == ColonySunAmount &&
 				delivery.id.first >= 1 && delivery.id.first <= room.capacity)))
 		{
 			deliveries.push_back(delivery);
@@ -5783,7 +5809,7 @@ void RelayClient::PollRoom(Board* board)
 	if (state.hasRoomSnapshot && !state.FlushDamage(now))
 		return;
 	const auto cardSeats = state.room.cardHexSeats ? state.room.cardHexSeats : state.room.cardGiftSeats;
-	if (state.room.phase == 'P' && cardSeats && state.room.self > 0 &&
+	if (state.TeammatePhase() && cardSeats && state.room.self > 0 &&
 		(*cardSeats & (1U << (state.room.self - 1))) == 0 &&
 		!state.Queue(state.BattleLine(state.room.cardHexSeats ? "CARDREADY HEX" : "CARDREADY"), now))
 		return;
@@ -6776,7 +6802,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 		return;
 	}
 	const bool guest = state.room.coopRole == RelayCoop::Role::P2;
-	if (state.room.phase != 'P' || state.match != 'R' || !state.departing.empty() ||
+	if (!state.TeammatePhase() || state.match != 'R' || !state.departing.empty() ||
 		(guest && !state.CanWatchFromCoop()))
 		return;
 	const auto member = std::find_if(state.room.members.begin(), state.room.members.end(),
@@ -6861,7 +6887,7 @@ RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const
 {
 	const auto& state = *mState;
 	const auto& view = state.spectator;
-	if (state.room.phase != 'P' || state.match != 'R' || !state.departing.empty())
+	if (!state.TeammatePhase() || state.match != 'R' || !state.departing.empty())
 		return SpectatorStatus::Local;
 	const auto now = SDL_GetTicks();
 	if (!view.pendingTarget)
@@ -6971,6 +6997,9 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 			[seat](const Teammate& teammate) { return teammate.seat == seat && teammate.online; }))
 		return false;
 
+	if (IsInScorePrep() && (!mState->room.cardHexSeats || mState->room.self < 1 ||
+		!(*mState->room.cardHexSeats & (1U << (seat - 1))) ||
+		!(*mState->room.cardHexSeats & (1U << (mState->room.self - 1))))) return false;
 	const auto& cursor = *board.mCursorObject;
 	const bool fromSlot = spectatorSlot >= 0;
 	if (sender == 1)
@@ -6997,7 +7026,7 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0 ||
 		(board.IsCoopHost() && (packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0))))
 		return false;
-	const int cost = packet.PlantingCost() + PlantGiftFee;
+	const int cost = packet.PlantingCost() + (IsInScorePrep() ? 0 : PlantGiftFee);
 	return board.SunBalance(sender) - ReservedSun(sender) >= cost;
 }
 
@@ -7019,17 +7048,20 @@ bool RelayClient::GiftPlant(Board& board, int seat, int spectatorSlot, int sende
 		(hexSeats & (1U << (mState->room.self - 1)));
 	const int slotDamage = hex ? packet.GetRelaySlotMachineBonus().damagePercent : 0;
 	const int chosen = board.ChosenSlotBonusPercent(slot);
+	// The gross quote is unchanged. The service rejects a waiver that arrives after prep.
+	const int waiver = IsInScorePrep() ? PlantGiftFee : 0;
+	if (waiver && !hex) return false;
 	const auto command = hex ? std::format("GIFTCARDHEX {} {} {} {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed),
 		static_cast<int>(imitater), cost, targetStars,
 		seed == SEED_IMITATER ? std::to_string(board.CoopStarLevel(SEED_IMITATER, sender)) : "-",
-		slotDamage, chosen, 0)
+		slotDamage, chosen, waiver)
 		: seed == SEED_IMITATER
 			? std::format("GIFTCARD {} {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater),
 				cost, targetStars, board.CoopStarLevel(SEED_IMITATER, sender))
 			: std::format("GIFTCARD {} {} {} {} {} {}", id, seat, static_cast<int>(seed), static_cast<int>(imitater), cost, targetStars);
 	const auto line = mState->BattleLine(command);
 	const auto request = mState->pending.emplace(id,
-		State::Request{line, std::nullopt, cost, slot, false, sender}).first;
+		State::Request{line, std::nullopt, cost - waiver, slot, false, sender}).first;
 	mState->Queue(request->second.line);
 	// The picked packet stays inactive until the service accepts or rejects the gift.
 	if (fromSlot)

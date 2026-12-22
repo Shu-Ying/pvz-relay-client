@@ -117,6 +117,7 @@ private:
 	std::array<unsigned, 3> mRelayPlantRefreshCounts{}, mRelayPerkRefreshCounts{};
 	bool mRelayRefreshSaveFailed = false;
 	bool mRelayStageInfoTooltipPinned = false;
+	int mRelayOpenStatWing = 0;
 #ifndef NDEBUG
 	int mDebugDraftPreviewMode = 0; // 0=live, 1=plant score preview, 2=hex 4-state (amp/polluted/pact), 3=hex (clean/polluted/pact)
 #endif

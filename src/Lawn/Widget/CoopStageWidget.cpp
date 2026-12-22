@@ -27,6 +27,7 @@
 #include "widget/WidgetManager.h"
 #include "CoopHudView.h"
 #include "RelayDraftUi.h"
+#include "RelayTombUi.h"
 #include "ImitaterDialog.h"
 #include "SeedChooserScreen.h"
 #include "GameButton.h"
@@ -973,6 +974,13 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	auto& relay = *mApp->mRelay;
 	MouseMove(x, y);
+	const auto finish = relay.GetRoom().finish;
+	if ((finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
+		theClickCount > 0 && RelayTombUi::ConfirmButton().Contains(x,y))
+	{
+		mApp->mResultClock.acknowledged = true;
+		return;
+	}
 	if (const auto& room = relay.GetRoom(); room.observerSeat)
 	{
 		if (theBtnNum != 1 && theBtnNum >= 0)
@@ -1052,7 +1060,8 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	if (ShowEnemyHexVote(phase))
 	{
-		const int card = CoopHudView::HitTestDraftOption(2, x, y);
+		const int card = RelayTombUi::VoteCard(BOARD_WIDTH, 0).Contains(x,y) ? 0 :
+			RelayTombUi::VoteCard(BOARD_WIDTH, 1).Contains(x,y) ? 1 : -1;
 		if (card >= 0 && relay.CastEnemyHexVote(card) >= 0)
 			mApp->PlaySample(SOUND_TAP);
 		return;

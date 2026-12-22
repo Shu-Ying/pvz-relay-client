@@ -195,7 +195,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_SCORE_SUN_COMPOUND", "At the end of Stages 1–3, gain {0}% bonus interest on unspent carryover sun (up to {1} sun per stage).",
 	 RelayPerkEffect::ScoreSunCompound, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"score_rush_horn", "RELAY_PERK_SCORE_RUSH_HORN_NAME", "Rush Horn",
-	 "RELAY_PERK_SCORE_RUSH_HORN", "Calling waves early grants +{0} extra sun and adds +{1:.2f}x to the 60s rush score multiplier tier.",
+	 "RELAY_PERK_SCORE_RUSH_HORN", "Calling waves early grants +{0} extra sun and adds +{1:.2f}x to the 15s rush score multiplier tier.",
 	 RelayPerkEffect::ScoreRushHorn, 0, 1, {}, {}, RelayPerkQuality::Gold},
 	{"score_frugal_reroll", "RELAY_PERK_SCORE_FRUGAL_REROLL_NAME", "Frugal Reroll",
 	 "RELAY_PERK_SCORE_FRUGAL_REROLL", "Gain {0} free single-slot refreshes each stage prep (0 coins, 0 sun, without raising refresh cost tiers).",
@@ -481,6 +481,11 @@ int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDe
 	if (!ActiveGameConfig::HasOverrides())
 		return theDefault;
 	return ActiveGameConfig::Int(std::string("perks.") + std::string(theId) + "." + std::string(theField), theDefault, theMin, theMax);
+}
+
+int RelayPerkSecondaryPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+{
+	return SecondaryPerkPercent(thePerk, theQuality);
 }
 
 WallnutThornsRules GetWallnutThornsRules()
@@ -904,6 +909,18 @@ int RelayPerkState::ProjectileSpeedBasisPoints(int theChosenSpeedPercent) const
 	const int aSlow = HasEffect(RelayPerkEffect::SlowTempo, SEED_NONE) ?
 		RelayPerkNumber("slow-tempo", "flightSlowPercent", 20, 0, 99) : 0;
 	return (100 + theChosenSpeedPercent) * (100 - aSlow);
+}
+
+double RelayPerkState::GlobalCooldownRemainingRatio(double theSeatReduction) const
+{
+	double aRemainingRatio = 1.0 - theSeatReduction;
+	for (const auto& anEntry : mHeldPerks)
+	{
+		const auto& aPerk = *anEntry.definition;
+		if (aPerk.effect == RelayPerkEffect::Haste && MatchesPlant(aPerk, SEED_NONE))
+			aRemainingRatio *= std::pow((100.0 - SecondaryPerkPercent(aPerk, anEntry.quality)) / 100.0, anEntry.level);
+	}
+	return aRemainingRatio;
 }
 
 int RelayPerkState::SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent, int theImitaterReducePercent,

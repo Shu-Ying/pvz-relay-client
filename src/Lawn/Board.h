@@ -268,6 +268,34 @@ public:
 	uint64_t						mRelayVariantBagSpawnTicks = 0;
 	int								mRelayLastKillX = -1;
 	int								mRelayLastKillY = -1;
+	// Local HUD only. Keep above mPaused, outside the legacy save block.
+	uint64_t                        mScoreDockAutoHideAt = 0;
+	uint64_t                        mScoreDockSlideStart = 0;
+	float                           mScoreDockSlideFrom = 0.0f;
+	float                           mScoreDockSlideT = 0.0f;
+	bool                            mScoreDockExpanded = true;
+	bool                            mScoreDockAutoHidePending = false;
+	// Inspection is tied to a live pointer and the current view, never saved.
+	bool mInfoPointerValid = false;
+	bool mInfoTouch = false;
+	bool mInfoChatOpen = false;
+	int mInfoX = 0, mInfoY = 0, mInfoDownX = 0, mInfoDownY = 0;
+	int mInfoCell = -1, mInfoSeat = 0;
+	char mInfoPhase = 0;
+	uint64_t mInfoSince = 0;
+	Sexy::Rect mInfoBounds{}, mInfoPanel{};
+	void ClearPlantInfoHover();
+	void MouseLeave() override;
+	void LostFocus() override;
+	bool IsPointBlockedByTopHud(int x, int y);
+	bool GiftBankHit(int x, int y, HitResult* hit);
+	void UpdatePlantInfoHover(bool pool, bool roof);
+	uint32_t                        mStageSunDropCount = 0;
+	bool                            mScoreDockPrepStarted = false;
+	std::unique_ptr<RelayClient::RoomInfo> mBeforeTestResult;
+	bool                            mScoreWeatherPending = false;
+	static constexpr int            ScoreFogEntryTicks = 200;
+	int                             mScoreFogEntryLeft = 0;
 	int								mScoreWaveElapsedMs = 0;
 	int								mScoreRushWindowMs = 0;
 	bool							mScoreRushUnlocked = false;
@@ -670,6 +698,7 @@ public:
 	bool                    IsRelayScoreMode() const;
 	bool                    IsRelayScorePrep() const;
 	bool                    IsRelayScoreEndless() const;
+	void                    ResetCooldownsForScorePrep();
 	void                    OnScorePrepEnded();
 	const RelayClient::RoomInfo* ActiveRelayRoom() const;
 	void                    InitTestRunMode();
@@ -681,6 +710,8 @@ public:
 	void                    TriggerTestScoreStageClear();
 	void                    FastForwardTestScoreP4(uint64_t theMs = 10000);
 	void                    TriggerTestEnemyHexVote();
+	void                    TriggerTestRaceStageClear();
+	void                    CloseTestResult();
 	void                    TriggerTestFinish(bool theScoreMode, bool theVictory);
 	void                    AdvanceTestBossPhase();
 	void                    TriggerTestBossAction(int theAction, bool theIsFire = false);
@@ -697,6 +728,8 @@ public:
 	void                    AutoCollectAllScoreModeDrops();
 	void                    CreditScoreModeZombieKill(Zombie* theZombie, bool theFromCharm);
 	void                    UpdateScoreModeCombat();
+	void                    SetScoreDockExpanded(bool expanded, uint64_t now);
+	void                    UpdateScoreDock();
 	void                    DrawScoreModeHud(Graphics* g);
 	bool                    HandleScoreModeHudClick(int x, int y);
 	void                    UpdateDriftwood();

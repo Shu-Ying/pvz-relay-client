@@ -363,6 +363,16 @@ inline void ReleaseSharedResources()
 	Detail::SharedFontCache().Release();
 }
 
+// Keep the whole HUD run (including digits) in the project TTF.
+inline Sexy::_Font* HudFont(int size)
+{
+	const int slot = size >= 19 ? 3 : size >= 15 ? 1 : size == 14 ? 6 : size == 13 ? 0 : size == 11 ? 4 : 7;
+	constexpr int sizes[] = {13, 15, 16, 19, 11, 11, 14, 10};
+	auto* fallback = Detail::CachedUprightFont(slot, sizes[slot], slot != 0 && slot != 4, nullptr);
+	const auto& mixed = Detail::SharedFontCache().mFonts[slot];
+	return mixed ? static_cast<Sexy::_Font*>(mixed->mCjkFont.get()) : fallback;
+}
+
 inline Sexy::_Font* BodyFont()
 {
 	return Detail::CachedUprightFont(0, 13, false, Sexy::FONT_BRIANNETOD12);

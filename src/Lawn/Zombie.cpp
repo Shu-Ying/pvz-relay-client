@@ -5907,9 +5907,10 @@ void Zombie::UpdateZombieWalking()
 
 	const float aMutatorSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		mBoard && mBoard->HasRandomProjectilesMutator() ? 1.5 : 1.0, 0.0, GiantTossImpSpeedBonus() + RelayWaveSpeedBonus()));
-	const double aFrozenPoolBoost = mBoard && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
+	const bool aSnowWeather = mBoard && mBoard->HasSnowSkating() && !mBoard->IsRelayScorePrep();
+	const double aFrozenPoolBoost = aSnowWeather && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
 		? ActiveGameConfig::Int("stage_mutators.snow_skating.iceMoveBonusPercent", 35, 0, 300) / 100.0 : 0.0;
-	const double aSnowSkatingRatio = mBoard && mBoard->HasSnowSkating()
+	const double aSnowSkatingRatio = aSnowWeather
 		? 1.0 - ActiveGameConfig::Int("stage_mutators.snow_skating.moveSlowPercent", 15, 0, 100) / 100.0 : 1.0;
 	double anIceTrackBoost = 0.0;
 	if (mBoard && IsOnBoard() && !IsFlying() && mZombiePhase != PHASE_DIGGER_TUNNELING &&
@@ -5928,7 +5929,7 @@ void Zombie::UpdateZombieWalking()
 		? ActiveGameConfig::Int("zombie_mechanics.catapult_empty_speed_percent", 50, 0, 300) / 100.0 : 0.0;
 	const double aClimbingBoost = mZombieHeight == HEIGHT_UP_LADDER
 		? ActiveGameConfig::Int("zombie_mechanics.ladder_climb_speed_percent", 50, 0, 300) / 100.0 : 0.0;
-	const float walkLimit = ActiveGameConfig::WalkLimit(anIceTrackBoost > 0 || aFrozenPoolBoost > 0 || (mBoard && mBoard->HasSnowSkating()));
+	const float walkLimit = ActiveGameConfig::WalkLimit(anIceTrackBoost > 0 || aFrozenPoolBoost > 0 || aSnowWeather);
 	const float aVaseSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
 		0.0, aFrozenPoolBoost + anIceTrackBoost, aSnowSkatingRatio * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));

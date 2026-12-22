@@ -1,3 +1,5 @@
+#include "System/ScoreModeRules.h"
+#include "Widget/RelaySlateUi.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -622,7 +624,8 @@ void Coin::UpdateFall()
 		{
 			if (!IsLevelAward() && !IsPresentWithAdvice())
 			{
-				mDisappearCounter++;
+				if (!mIsRelayGiftCard || !mBoard->IsRelayScorePrep())
+					mDisappearCounter++;
 				if (!mIsVaseDropCard && mDisappearCounter >= GetDisappearTime())
 				{
 					StartFade();
@@ -695,7 +698,8 @@ void Coin::UpdateCollected()
 	else
 	{
 		aDestX = 400 - mWidth / 2;
-		aDestY = 200 - mHeight / 2;
+		// Only the Race mutator bag flies below the stage-clear stone.
+		aDestY = (mIsRelayVariantMoneyBag ? 425 : 200) - mHeight / 2;
 		mDisappearCounter++;
 	}
 
@@ -774,7 +778,8 @@ void Coin::UpdateCollected()
 
 void Coin::Update()
 {
-	mCoinAge++;
+	if (!mIsRelayGiftCard || !mBoard->IsRelayScorePrep())
+		mCoinAge++;
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && mApp->mGameScene != GameScenes::SCENE_AWARD && mBoard && !mBoard->mCutScene->ShouldRunUpsellBoard())
 	{
 		return;
@@ -860,6 +865,13 @@ SeedType Coin::GetFinalSeedPacketType()
 	}
 
 	return SeedType::SEED_NONE;
+}
+
+static bool PrepGiftLocked(const Coin& coin)
+{
+	return coin.mIsRelayGiftCard && coin.mBoard && coin.mBoard->IsRelayScorePrep() &&
+		ScoreModeRules::IsPrepLockedInstantCard(coin.mUsableSeedType == SEED_IMITATER ?
+			coin.mUsableSeedImitater : coin.mUsableSeedType);
 }
 
 void Coin::Draw(Graphics* g)
@@ -1050,7 +1062,7 @@ void Coin::Draw(Graphics* g)
 	}
 	else if (mType == CoinType::COIN_USABLE_SEED_PACKET)
 	{
-		int aGrayness = mIsBeingCollected ? 128 : 255;
+		int aGrayness = mIsBeingCollected || PrepGiftLocked(*this) ? 128 : 255;
 		if (HasTimedCardLifetime())
 		{
 			const int aWarningAge = mCoinAge - (TimedCardLifetime - TimedCardWarningTime);
@@ -1071,6 +1083,14 @@ void Coin::Draw(Graphics* g)
 		DrawSeedPacket(g, static_cast<int>(mPosX), static_cast<int>(mPosY), mUsableSeedType, mUsableSeedImitater,
 			0.0f, aGrayness, aFreeSeedDrop, false, 0, 0, false, aFreeSeedDrop);
 		g->SetColorizeImages(false);
+		if (PrepGiftLocked(*this))
+		{
+			Graphics overlay(*g);
+			overlay.SetColor(Color(14, 18, 26, 205));
+			overlay.FillRect(int(mPosX), int(mPosY) + 24, 50, 21);
+			RelaySlateUi::DrawTextClipped(&overlay, mApp->GetString("RELAY_SCORE_PREP_UNLOCK", "On start"),
+				RelaySlateUi::HudFont(10), Color(255, 231, 163), {int(mPosX), int(mPosY) + 24, 50, 21}, DS_ALIGN_CENTER, true);
+		}
 
 		return;
 	}
@@ -1099,6 +1119,11 @@ void Coin::FanOutCoins(CoinType theCoinType, int theNumCoins, bool theVisualOnly
 		aCoin->mVisualOnlyNoCredit = theVisualOnly;
 		aCoin->mVelX = 5.0f * sin(aAngle);
 		aCoin->mVelY = 5.0f * cos(aAngle);
+		if (mIsRelayVariantMoneyBag)
+		{
+			// The 0.95 damping bounds total upward travel by 20 * initial speed.
+			aCoin->mVelY = std::max(aCoin->mVelY, (320.0f - aPosY) * 0.05f);
+		}
 	}
 }
 
@@ -1127,6 +1152,7 @@ void Coin::TryAutoCollectAfterLevelAward()
 
 void Coin::Collect()
 {
+	if (PrepGiftLocked(*this)) return;
 	if (mDead)
 		return;
 
@@ -1557,6 +1583,7 @@ void Coin::Die()
 
 bool Coin::MouseHitTest(int theX, int theY, HitResult* theHitResult)
 {
+	if (PrepGiftLocked(*this)) return false;
 	int aOffsetY = 0;
 	if (mType == CoinType::COIN_PRESENT_PLANT || mType == CoinType::COIN_AWARD_PRESENT || IsPresentWithAdvice())
 	{

@@ -45,7 +45,7 @@ inline bool AllowStageMutators()
 
 inline int OpeningSun()
 {
-	return ActiveGameConfig::Int("score_mode.openingSun", 600, 50, 9990);
+	return ActiveGameConfig::Int("score_mode.openingSun", 800, 50, 9990);
 }
 
 inline int TransitionBaseSupplySun()
@@ -63,9 +63,29 @@ inline int BpPerValue()
 	return ActiveGameConfig::Int("score_mode.bpPerValue", 100, 10, 1000);
 }
 
-inline int SunDropThresholdBp()
+inline int SunDropThresholdBp(int stage, uint32_t drops)
 {
-	return ActiveGameConfig::Int("score_mode.sunDropThresholdBp", 1000, 100, 10000);
+	return ActiveGameConfig::ScoreThreshold(stage, drops) * BpPerValue();
+}
+
+inline int RushDurationMs()
+{
+	return ActiveGameConfig::Int("score_mode.rushCapsuleDurationMs", 15000, 5000, 180000);
+}
+
+inline bool AllowedSpawn(int stage0, int wave, int kind)
+{
+	if (kind == ZOMBIE_BUNGEE) return stage0 >= 3;
+	if (stage0 != 0) return true;
+	switch (kind)
+	{
+	case ZOMBIE_BALLOON:
+	case ZOMBIE_DIGGER:
+	case ZOMBIE_REDEYE_GARGANTUAR: return false;
+	case ZOMBIE_FOOTBALL: return wave >= ActiveGameConfig::Int("score_mode.p1FootballMinWave", 4, 4, 8);
+	case ZOMBIE_GARGANTUAR: return wave >= ActiveGameConfig::Int("score_mode.p1GargantuarMinWave", 6, 6, 8);
+	default: return true;
+	}
 }
 
 inline int SunDropAmount()
@@ -547,9 +567,11 @@ inline std::vector<EndlessCandidate> BuildStageCandidates(
 	if (snow)
 		push(ZOMBIE_BOBSLED, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 22);
 
+	push(ZOMBIE_GARGANTUAR, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 10);
+	push(ZOMBIE_FOOTBALL, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 16);
 	if (theStageIndex0Based >= 1)
 	{
-		push(ZOMBIE_FOOTBALL, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 16);
+		push(ZOMBIE_REDEYE_GARGANTUAR, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 8);
 		push(ZOMBIE_BALLOON, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 14);
 		push(ZOMBIE_POGO, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 14);
 		push(ZOMBIE_JACK_IN_THE_BOX, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 12);
@@ -560,12 +582,10 @@ inline std::vector<EndlessCandidate> BuildStageCandidates(
 		if (theMap != 4)
 			push(ZOMBIE_ZAMBONI, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 12);
 		push(ZOMBIE_CATAPULT, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 12);
-		push(ZOMBIE_GARGANTUAR, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 10);
 	}
 	if (theStageIndex0Based >= 3)
 	{
 		push(ZOMBIE_BUNGEE, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 10);
-		push(ZOMBIE_REDEYE_GARGANTUAR, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, 8);
 	}
 
 	const size_t variantLimit = theStageIndex0Based == 0 ? 4u : (theStageIndex0Based == 1 ? 10u : kArmoredVariants.size());
@@ -741,8 +761,8 @@ inline std::vector<std::vector<ZombieSpawn>> GenerateStageWaves(
 	ZombieSpawn fallback1{};
 	fallback1.kind = (theMutatorId == "full_pool") ? ZOMBIE_DUCKY_TUBE : ZOMBIE_NORMAL;
 
-	auto candidates = BuildStageCandidates(theMap, theMutatorId, theHasExplorer, theStageIndex0Based);
-	std::erase_if(candidates, [](const EndlessCandidate& c) {
+	auto stageCandidates = BuildStageCandidates(theMap, theMutatorId, theHasExplorer, theStageIndex0Based);
+	std::erase_if(stageCandidates, [](const EndlessCandidate& c) {
 		return c.cost < 1 || c.spawn.kind == ZOMBIE_BUNGEE;
 	});
 
@@ -820,6 +840,10 @@ inline std::vector<std::vector<ZombieSpawn>> GenerateStageWaves(
 			waveBudget -= 1;
 		}
 
+		auto candidates = stageCandidates;
+		std::erase_if(candidates, [&](const EndlessCandidate& c) {
+			return !AllowedSpawn(theStageIndex0Based, waveIdx + 1, c.spawn.kind);
+		});
 		std::vector<EndlessCandidate> waveCands;
 		if (waveIdx == 0)
 		{
@@ -870,15 +894,15 @@ inline std::vector<std::vector<ZombieSpawn>> GenerateStageWaves(
 }
 
 inline std::vector<ZombieSpawn> GenerateRushTempZombies(
-	uint64_t theSeed, uint64_t theSeq, int theStageIndex0Based, int theMap, std::string_view theMutatorId, bool theHasExplorer)
+	uint64_t theSeed, uint64_t theSeq, int wave, int theStageIndex0Based, int theMap, std::string_view theMutatorId, bool theHasExplorer)
 {
 	uint64_t state = SplitMix64Seed(theSeed ^ 0x5255534857415645ULL, theSeq);
 	const uint32_t budget = static_cast<uint32_t>(RushTempWaveValue());
 	ZombieSpawn fallback1{};
 	fallback1.kind = (theMutatorId == "full_pool") ? ZOMBIE_DUCKY_TUBE : ZOMBIE_NORMAL;
 	auto candidates = BuildStageCandidates(theMap, theMutatorId, theHasExplorer, std::clamp(theStageIndex0Based, 0, 3));
-	std::erase_if(candidates, [budget, theStageIndex0Based](const EndlessCandidate& c) {
-		return c.cost < 1 || c.cost > budget || (theStageIndex0Based < 3 && c.spawn.kind == ZOMBIE_BUNGEE);
+	std::erase_if(candidates, [budget, wave, theStageIndex0Based](const EndlessCandidate& c) {
+		return c.cost < 1 || c.cost > budget || !AllowedSpawn(theStageIndex0Based, wave, c.spawn.kind);
 	});
 	return FillValueBudgetExact(budget, 16, 240, candidates, fallback1, state);
 }

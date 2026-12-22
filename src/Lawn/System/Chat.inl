@@ -73,7 +73,7 @@ static void catalog(bool force) {
 #endif
   std::string list(262144, 0);
   list.resize(pvz_chat_catalog(dir.c_str(), list.data(), list.size(), force));
-  if (list == s.catalog && !force)
+  if (!force && list == s.catalog && (!s.packs.empty() || list.empty()))
     return;
   s.catalog = list;
   if (force)
@@ -86,7 +86,7 @@ static void catalog(bool force) {
     Pack p;
     std::string hash;
     std::istringstream row(line);
-    if (row >> p.id >> hash >> p.frames >> p.fps && p.frames > 0 && p.fps > 0 &&
+    if (row >> p.id >> hash >> p.frames >> p.fps && p.frames > 0 && p.fps >= 0 &&
         row.get() == '\t' && std::getline(row, p.label, '\t')) {
       std::getline(row, p.path);
       p.cacheKey = p.id + " " + hash + " " + p.path;
@@ -350,6 +350,9 @@ static bool keyboard(const SDL_Event &ev) {
 }
 struct Layout {
   Rect entry, panel, input, send, toggle, refresh, close, grid, log, danmaku;
+  Rect pageButton(int direction) const {
+    return {grid.mX + (direction < 0 ? 12 : 202), grid.mY + 174, 54, 21};
+  }
   Rect icon(int i) const {
     return {grid.mX + 24 + i % 4 * 56, grid.mY + 10 + i / 4 * 56, 52, 52};
   }
@@ -431,11 +434,24 @@ static void down(View b, const Layout &l, int x, int y) {
     settings.SaveDisplayOptions();
   } else if (l.refresh.Contains(x, y))
     catalog(true);
-  else if (l.toggle.Contains(x, y))
+  else if (l.toggle.Contains(x, y)) {
     s.grid = !s.grid;
+    if (s.grid && s.packs.empty())
+      catalog(true);
+  }
   else if (l.send.Contains(x, y))
     send(b);
   else if (s.grid && l.grid.Contains(x, y)) {
+    if (s.packs.empty()) {
+      catalog(true);
+      return;
+    }
+    for (int direction : {-1, 1}) {
+      if (l.pageButton(direction).Contains(x, y)) {
+        scroll(b, true, direction);
+        return;
+      }
+    }
     s.draggingGrid = true;
     for (int i = 0; i < 12; ++i) {
       int n = s.page * 12 + i;
@@ -782,9 +798,9 @@ void Draw(View b, Graphics *g) {
           Graphics draw(*g);
           draw.SetColorizeImages(true);
           draw.SetColor(Color(255, 255, 255, alpha));
-          draw.DrawImage(
-              img, r,
-              Rect(int((ribbon ? now - ribbon->start : now) * p.fps / 1000 % p.frames) * 128, 0, 128, 128));
+          const int frameIndex = p.frames <= 1 || p.fps <= 0 ? 0 :
+              int((ribbon ? now - ribbon->start : now) * p.fps / 1000 % p.frames);
+          draw.DrawImage(img, r, Rect(frameIndex * 128, 0, 128, 128));
           return true;
         }
         break;
@@ -1101,14 +1117,22 @@ void Draw(View b, Graphics *g) {
     if (s.packs.empty()) {
       fill({l.grid.mX + 10, l.grid.mY + 82, 248, 32}, hollow);
       ui(l.grid, app->GetString("RELAY_CHAT_EMPTY", "No emoji. Tap refresh"),
-         FONT_DWARVENTODCRAFT15, gold, true);
+         RelaySlateUi::HudFont(13), gold, true);
+    }
+    for (int direction : {-1, 1}) {
+      if (s.page + direction < 0 || (s.page + direction) * 12 >= int(s.packs.size()))
+        continue;
+      const auto button = l.pageButton(direction);
+      fill(button, hovered(button) ? wood : ink);
+      RelaySlateUi::DrawTextClipped(g, direction < 0 ? "<" : ">", RelaySlateUi::HudFont(14),
+          gold, {button.mX, button.mY, button.mWidth, button.mHeight}, DS_ALIGN_CENTER);
     }
     fill({l.grid.mX + 92, l.grid.mY + 175, 84, 18}, ink);
     ui({l.grid.mX + 10, l.grid.mY + 174, 248, 19},
        cd(1).empty() ? std::format("{}/{}", s.page + 1,
                                    std::max(1, (int(s.packs.size()) + 11) / 12))
                      : cd(1),
-       FONT_DWARVENTODCRAFT15, gold, true);
+       RelaySlateUi::HudFont(13), gold, true);
   }
 
 }

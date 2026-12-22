@@ -4,6 +4,9 @@
 #include "System/ExtensionPlants.h"
 #include "System/ScoreModeRules.h"
 #include "Widget/RelaySlateUi.h"
+#include "Widget/RelayTombUi.h"
+#include "Widget/RelayDialog.h"
+#include <bit>
 #include "Widget/RelayDraftUi.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
@@ -56,6 +59,7 @@
 #include "Widget/AwardScreen.h"
 #include "../PvzpLib/Trail.h"
 #include "graphics/GLInterface.h"
+#include "graphics/TriVertex.h"
 #include "graphics/MemoryImage.h"
 #include "imagelib/ImageLib.h"
 #include "Widget/ChallengeScreen.h"
@@ -1841,6 +1845,8 @@ void Board::InitLevel()
 		mTestBoss = {};
 		ActiveGameConfig::Reset();
 	}
+	mScoreWeatherPending = false;
+	mScoreFogEntryLeft = 0;
 	mSnowAge = mSnowTicksLeft = mSnowFadeTicks = mSnowSlideTicks = mSnowSlideColumns = 0;
 	mSnowSequence = 0;
 	mSnowCycleEnded = true;
@@ -2434,14 +2440,14 @@ void Board::SpawnRelayVariantMoneyBag()
 	mRelayVariantBagSpawnTicks = SDL_GetTicks();
 
 	int aX = BOARD_WIDTH / 2 - 30;
-	int aY = 260;
+	int aY = 400;
 	if (mRelayLastKillX >= 0 && mRelayLastKillY >= 0)
 	{
 		aX = mRelayLastKillX;
 		aY = mRelayLastKillY;
 	}
 	aX = std::clamp(aX, 80, BOARD_WIDTH - 140);
-	aY = std::clamp(aY, 100, 420);
+	aY = std::clamp(aY, 395, 410);
 	Coin* aBag = mRelayVariantBagUnits > 0 ? AddCoin(aX, aY, CoinType::COIN_AWARD_MONEY_BAG, CoinMotion::COIN_MOTION_COIN) : nullptr;
 	if (!aBag)
 	{
@@ -2450,6 +2456,9 @@ void Board::SpawnRelayVariantMoneyBag()
 	}
 	mApp->PlayFoley(FoleyType::FOLEY_SPAWN_SUN);
 	aBag->mIsRelayVariantMoneyBag = true;
+	// Keep the initial bounce and the pickup arrow below the upper stone.
+	aBag->mVelY = std::max(aBag->mVelY, -3.0f);
+	aBag->mGroundY = std::min(aBag->mGroundY, 440);
 	aBag->mRelayVariantCoinUnits = mRelayVariantBagUnits;
 }
 
@@ -5578,8 +5587,7 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
 		HitResult aPacketHit;
-		const int aSeedOffsetY = mApp->mRelay->SpectatorSnapshot() ? BOARD_HEIGHT - mSeedBank->mHeight - mSeedBank->mY : 0;
-		const bool aCanGift = mSpectatorGiftSlot >= 0 || (mSeedBank->MouseHitTest(aMouseX, aMouseY - aSeedOffsetY, &aPacketHit) &&
+		const bool aCanGift = mSpectatorGiftSlot >= 0 || (GiftBankHit(aMouseX, aMouseY, &aPacketHit) &&
 			mApp->mRelay->CanGiftPlant(*this, mApp->mRelay->SpectatorTarget(),
 				static_cast<SeedPacket*>(aPacketHit.mObject)->mIndex));
 		mApp->SetCursor(aCanGift ? CURSOR_HAND : Sexy::CURSOR_POINTER);
@@ -5712,7 +5720,16 @@ void Board::TrySwipeCollectCoin(int x, int y)
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
+	if (IsPointBlockedByTopHud(x, y))
+	{
+		ClearPlantInfoHover();
+		return;
+	}
 #ifndef __ANDROID__
+	if (!mInfoBounds.Contains(x, y)) ClearPlantInfoHover();
+	mInfoX = x;
+	mInfoY = y;
+	mInfoPointerValid = mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
 	TrySwipeCollectCoin(x, y);
 #endif
 	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
@@ -5723,6 +5740,12 @@ void Board::MouseDrag(int x, int y)
 {
 	if (Chat::Captured()) return;
 	Widget::MouseDrag(x, y);
+	if (mInfoTouch)
+	{
+		const int dx = x - mInfoDownX, dy = y - mInfoDownY;
+		if (dx * dx + dy * dy > 144 || IsPointBlockedByTopHud(x, y)) ClearPlantInfoHover();
+		else { mInfoX = x; mInfoY = y; }
+	}
 	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
 		mWaterwayPreviewRow = std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4);
 	if (mSpectatorGiftSlot >= 0 &&
@@ -7545,7 +7568,7 @@ bool RelayPortraitsInteractive(const Board& board, const RelayClient& relay)
 {
 	const auto& room = relay.GetRoom();
 	return !Chat::IsOpen() && board.mApp->mGameScene == SCENE_PLAYING && (!relay.IsRoom() ||
-		(room.phase == 'P' && room.finish == RelayClient::FinishKind::None && !board.mApp->IsLeavingRelayRoom()));
+		((room.phase == 'P' || relay.IsInScorePrep()) && room.finish == RelayClient::FinishKind::None && !board.mApp->IsLeavingRelayRoom()));
 }
 
 int HitRelayPortrait(Board& board, const RelayClient& relay, int x, int y)
@@ -7569,30 +7592,31 @@ int HitRelayPortrait(Board& board, const RelayClient& relay, int x, int y)
 
 constexpr int WaveProgressMeterY = 575;
 
-static Rect NextWaveButtonRect(bool theRelay)
-{
-	const int aWidth = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_MIDDLE->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
-	const int aHeight = IMAGE_BUTTON_LEFT->GetHeight();
-	// Progress bar starts at x = 600; anchor Next Wave 10px to its left so they never overlap.
-	constexpr int aProgressLeftX = 600;
-	constexpr int aButtonRightX = aProgressLeftX - 10;
-	if (theRelay)
-	{
-		const int aMeterHeight = IMAGE_FLAGMETER->GetCelHeight();
-		const int aCompactWidth = (aWidth * aMeterHeight + aHeight - 1) / aHeight;
-		return Rect(aButtonRightX - aCompactWidth, WaveProgressMeterY, aCompactWidth, aMeterHeight);
-	}
-	return Rect(aButtonRightX - aWidth, BOARD_HEIGHT - 4 - aHeight, aWidth, aHeight);
-}
-
 namespace
 {
 const Rect SpectatorReturn(631, 528, 157, 44);
-int SpectatorSeedBankOffsetY(const Board& board)
+struct GiftBankLayout
 {
-	if (board.mApp->mRelay && board.mApp->mRelay->SpectatorSnapshot() && board.mSeedBank)
-		return BOARD_HEIGHT - board.mSeedBank->mHeight - board.mSeedBank->mY;
-	return 0;
+	Rect bank, hint;
+	int pitch = 0;
+};
+
+GiftBankLayout GiftBank(Board& board)
+{
+	const auto* relay = board.mApp->mRelay.get();
+	if (!relay || !relay->SpectatorTarget() || !relay->SpectatorSnapshot() || relay->GetRoom().observerSeat ||
+		Chat::IsOpen() || !board.mSeedBank || !board.mSeedBank->mNumPackets)
+		return {};
+	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
+	const int left = bounds.entry.mX + bounds.entry.mWidth + 8 - board.mX;
+	const int right = std::min(SpectatorReturn.mX - 12, bounds.safe.mX + bounds.safe.mWidth - board.mX);
+	const int count = board.mSeedBank->mNumPackets;
+	const int pitch = std::min(51, (right - left) / count);
+	if (pitch < 1) return {};
+	const int width = pitch * count;
+	const int x = std::clamp(board.GetSeedBankHudX() + board.mSeedBank->mSeedPackets[0].mX, left, right - width);
+	const int y = bounds.safe.mY + bounds.safe.mHeight - board.mY - 70;
+	return {{x, y, width, 70}, {x, y - 18, width, 18}, pitch};
 }
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 const Rect SpectatorResume(100, 107, 268, 44);
@@ -7727,7 +7751,7 @@ Rect SpectatorGiftRect(LawnApp* theApp)
 
 int SpectatorSunGiftTarget(const RelayClient& relay)
 {
-	if (relay.GetSpectatorStatus() == RelayClient::SpectatorStatus::Watching && relay.IsSpectateViewActive())
+	if (!relay.GetRoom().observerSeat && relay.GetSpectatorStatus() == RelayClient::SpectatorStatus::Watching && relay.IsSpectateViewActive())
 		return relay.SpectatorTarget();
 	return 0;
 }
@@ -7841,6 +7865,8 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 			mSpectatorGiftSlot = -1;
 			RefreshSeedPacketFromCursor();
 			mPlantStatusSelected = mPlantStatusPressed = 0;
+			mScoreDockAutoHidePending = false;
+			ClearPlantInfoHover();
 			relay.WatchTeammate(seat, *mApp);
 		}
 #if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
@@ -7857,7 +7883,7 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 		if (left)
 		{
 			HitResult aPacketHit;
-			if (mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &aPacketHit))
+			if (GiftBankHit(x, y, &aPacketHit))
 			{
 				const auto* aPacket = static_cast<const SeedPacket*>(aPacketHit.mObject);
 				if (relay.CanGiftPlant(*this, target, aPacket->mIndex))
@@ -7898,6 +7924,119 @@ bool Board::HasAugmentTestControls() const
 
 #include "System/Chat.inl"
 
+struct BattleDockLayout
+{
+	Rect safe;
+	Rect dock;
+	Rect tab;
+	Rect ready;
+	Rect wave;
+};
+
+static BattleDockLayout BattleDock(Board& board)
+{
+	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
+	const auto& safe = bounds.safe;
+	const int bottom = safe.mY + safe.mHeight - board.mY - 6;
+	const int right = safe.mX + safe.mWidth - board.mX;
+	const int waveRight = std::min(590, right - 6);
+	const Rect wave(waveRight - 60, bottom - 60, 60, 60);
+	const bool rushing = !board.IsRelayScorePrep() && !board.IsRelayScoreEndless() &&
+		board.mScoreRushUnlocked && board.mScoreRushWindowMs > 0 &&
+		board.mCurrentWave > 0 && board.mCurrentWave < board.mNumWaves;
+	const int limit = rushing ? wave.mX - 6 : waveRight;
+	const auto occupied = Chat::IsOpen() ? Chat::layout(board).panel : bounds.entry;
+	const int left = occupied.mX + occupied.mWidth + 8 - board.mX;
+	const int center = Chat::IsOpen() ? (left + limit) / 2 :
+		std::clamp(safe.mX + safe.mWidth / 2 - board.mX, left + 110, std::max(left + 110, limit - 110));
+	const int width = std::clamp(2 * std::min(center - left, limit - center), 0, 380);
+	const int crest = board.IsRelayScoreMode() && !board.IsRelayScorePrep() && !board.IsRelayScoreEndless() ? 6 : 0;
+	const int safeBottom = bottom + 6;
+	const int slideOffsetY = int(std::lround((58 + crest) * board.mScoreDockSlideT));
+	const Rect dock(center - width / 2, bottom - 52 + slideOffsetY, width, 52);
+	// Overlap the upper rim by 2px, then pin the tab as the rim leaves the safe area.
+	const Rect tab(center - 26, std::min(dock.mY - crest - 20, safeBottom - 22), 52, 22);
+	const int buttonWidth = std::min(132, width / 3);
+	const Rect ready(dock.mX + width - buttonWidth - 10, dock.mY + 9, buttonWidth, 34);
+	return {{safe.mX - board.mX, safe.mY - board.mY, safe.mWidth, safe.mHeight}, dock, tab, ready, wave};
+}
+
+static Rect NextWaveButtonRect(Board& board)
+{
+	if (board.mApp->mRelay || board.mApp->mAugmentTestActive)
+		return BattleDock(board).wave;
+	const int width = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_MIDDLE->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
+	const int height = IMAGE_BUTTON_LEFT->GetHeight();
+	return Rect(590 - width, BOARD_HEIGHT - 4 - height, width, height);
+}
+
+static void DockText(Graphics* g, const Rect& rect, std::string_view label, int size, Color color)
+{
+	auto* font = RelaySlateUi::HudFont(size);
+	if (!font || rect.mWidth <= 0 || label.empty())
+		return;
+	Graphics text(*g);
+	const int x = rect.mX + rect.mWidth / 2;
+	const int y = RelaySlateUi::BaselineY(rect.mY, rect.mHeight, font);
+	const int width = font->StringWidth(label);
+	if (width > rect.mWidth)
+		text.SetScale(float(rect.mWidth) / width, 1.0f, float(x), float(y));
+	PvzpDrawString(&text, label, x, y + 1, font, Color(18, 13, 9), DS_ALIGN_CENTER);
+	PvzpDrawString(&text, label, x, y, font, color, DS_ALIGN_CENTER);
+}
+
+static void DrawWaveMedallion(Graphics* g, LawnApp& app, const Rect& button, float progress,
+	bool hovered, bool enabled, std::string_view label, std::string_view second = {})
+{
+	RelayDraftUi::DrawHudArt(g, app, RelayDraftUi::HudArt::Medallion, button, false, hovered, enabled);
+	const int cx = button.mX + button.mWidth / 2, cy = button.mY + button.mHeight / 2;
+	// One batched annulus. Interpolate alpha across a one-pixel fringe on both edges.
+	if (IMAGE_WHITEPIXEL)
+	{
+		constexpr int segments = 64;
+		constexpr float tau = 6.2831853f;
+		const float radius = button.mWidth * 0.5f - 3;
+		const float end = std::clamp(progress, 0.0f, 1.0f);
+		TriVertex triangles[(segments + 1) * 6][3];
+		int n = 0;
+		const auto arc = [&](float from, float to, uint32_t color) {
+			const int steps = int(std::ceil((to - from) * segments));
+			if (!steps)
+				return;
+			TriVertex prev[4];
+			for (int i = 0; i <= steps; ++i)
+			{
+				const float angle = tau * (from + (to - from) * i / steps);
+				const float dx = std::sin(angle), dy = -std::cos(angle);
+				TriVertex edge[4];
+				for (int j = 0; j < 4; ++j)
+				{
+					const float r = radius + j - 1.5f;
+					edge[j] = {cx + dx * r, cy + dy * r, 0.5f, 0.5f,
+						j == 0 || j == 3 ? color & 0x00FFFFFFu : color};
+				}
+				if (i)
+					for (int j = 0; j < 3; ++j)
+					{
+						triangles[n][0] = prev[j];
+						triangles[n][1] = edge[j];
+						triangles[n++][2] = edge[j + 1];
+						triangles[n][0] = prev[j];
+						triangles[n][1] = edge[j + 1];
+						triangles[n++][2] = prev[j + 1];
+					}
+				std::copy_n(edge, 4, prev);
+			}
+		};
+		arc(0, end, 0xFFFFD357u);
+		arc(end, 1, 0xEF231A15u);
+		g->DrawTrianglesTex(IMAGE_WHITEPIXEL, triangles, n);
+	}
+	DockText(g, {cx - 22, cy - (second.empty() ? 9 : 15), 44, 18}, label, 11, Color(255, 234, 161));
+	if (!second.empty())
+		DockText(g, {cx - 19, cy, 38, 16}, second, 11, Color::White);
+}
+
 int Board::GetTopHudMenuY(int theWidth) const
 {
 	if (IsCoopHost())
@@ -7929,6 +8068,65 @@ void Board::UpdateTopHudMenu()
 	mMenuButton->mY = GetTopHudMenuY(mMenuButton->mWidth);
 }
 
+bool Board::IsPointBlockedByTopHud(int x, int y)
+{
+	if (mPlantStatusSelected && mInfoPanel.Contains(x, y)) return true;
+	if (mApp->GetDialogCount() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
+		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
+		mRelayAugmentPage >= 0 || EnemyHexStatusContains(x, y)) return true;
+	if (const auto* room = ActiveRelayRoom(); room && room->finish != RelayClient::FinishKind::None) return true;
+	if (mMenuButton && !mMenuButton->mBtnNoDraw &&
+		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY)) return true;
+	if (mStoreButton && !mStoreButton->mBtnNoDraw &&
+		Rect(mStoreButton->mX, mStoreButton->mY, mStoreButton->mWidth, mStoreButton->mHeight).Contains(x, y)) return true;
+	if (HasBattleAugmentButton() && RelayAugmentsContains(mRelayAugmentPage, x, y)) return true;
+	if (HasAugmentTestControls() && !mApp->mAugmentTestButtonHidden && AugmentTestButtonRect(*mApp).Contains(x, y)) return true;
+	if (const auto* relay = mApp->mRelay.get())
+	{
+		if (HitRelayPortrait(*this, *relay, x, y) >= 0 ||
+			(relay->HoldsManualPause() && SpectatorResumeRect(*this).Contains(x, y))) return true;
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
+		if (const auto* member = OpenSupportGiftMember(*relay, mRelaySupportMember))
+		{
+			auto rect = SpectatorSupportGiftRect(*this, *relay, member->seat);
+			if (relay->IsInScorePrep()) rect.mHeight += 18;
+			if (rect.Contains(x, y)) return true;
+		}
+#endif
+		if (relay->SpectatorTarget())
+		{
+			const auto layout = GiftBank(*this);
+			auto gift = SpectatorGiftRect(mApp);
+			if (relay->IsInScorePrep()) gift.mHeight += 18;
+			return !relay->SpectatorSnapshot() || SpectatorReturn.Contains(x, y) ||
+				layout.bank.Contains(x, y) || layout.hint.Contains(x, y) ||
+				(SpectatorSunGiftTarget(*relay) && gift.Contains(x, y)) ||
+				y < mSeedBank->mY + mSeedBank->mHeight ||
+				Rect(120, mSeedBank->mY + mSeedBank->mHeight + 2, 432, 30).Contains(x, y) ||
+				Rect(600, 572, 200, 28).Contains(x, y);
+		}
+	}
+	if (mSeedBank && mSeedBank->mVisible && mSeedBank->ContainsPoint(x, y)) return true;
+	if (mShowShovel && (GetShovelButtonRect().Contains(x, y) || (HasSuperGlove() && GetSuperGloveButtonRect().Contains(x, y)))) return true;
+	if (IsRelayScoreMode())
+	{
+		const auto d = BattleDock(*this);
+		if (d.tab.Contains(x, y) || d.dock.Contains(x, y) ||
+			(!IsRelayScorePrep() && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
+				mCurrentWave > 0 && mCurrentWave < mNumWaves && d.wave.Contains(x, y))) return true;
+	}
+	return (HasNextWaveButton() && NextWaveButtonRect(*this).Contains(x, y)) ||
+		(!IsRelayScoreMode() && Rect(600, 568, 200, 32).Contains(x, y));
+}
+
+bool Board::GiftBankHit(int x, int y, HitResult* hit)
+{
+	const auto layout = GiftBank(*this);
+	if (!layout.pitch || !layout.bank.Contains(x, y)) return false;
+	auto& packet = mSeedBank->mSeedPackets[(x - layout.bank.mX) / layout.pitch];
+	return packet.MouseHitTest(packet.mX + packet.mOffsetX, packet.mY, hit);
+}
+
 bool Board::WantsWideMouse(int x, int y)
 {
 	if (Chat::Hit(*this, x + mX, y + mY)) return true;
@@ -7956,11 +8154,31 @@ bool Board::WantsWideMouse(int x, int y)
 	if (mShowShovel && (GetShovelButtonRect().Contains(x, y) || GetSuperGloveButtonRect().Contains(x, y)))
 		return true;
 	HitResult hit;
-	return mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &hit);
+	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
+	{
+		const auto layout = GiftBank(*this);
+		return layout.bank.Contains(x, y) || layout.hint.Contains(x, y);
+	}
+	return mSeedBank->MouseHitTest(x, y, &hit);
 }
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+	const bool overHud = IsPointBlockedByTopHud(x, y);
+	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
+	ClearPlantInfoHover();
+	if (panelHit) { mIgnoreMouseUp = true; return; }
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
+	{
+		const auto finish = mApp->mRelay->GetRoom().finish;
+		if ((finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
+			RelayTombUi::ConfirmButton().Contains(x + mX, y + mY))
+		{
+			mApp->mResultClock.acknowledged = true;
+			mIgnoreMouseUp = true;
+			return;
+		}
+	}
 	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY)) return;
 	UpdateTopHudMenu();
 	mSpectatorGiftSlot = -1;
@@ -7976,14 +8194,15 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		mIgnoreMouseUp = true;
 		return;
 	}
-	if (mApp->mAugmentTestActive && (mTestRoom.finish != RelayClient::FinishKind::None || mTestEnemyHexVoteOpen))
+	if (mApp->mAugmentTestActive && ((mTestRoom.finish != RelayClient::FinishKind::None &&
+		mTestRoom.finish != RelayClient::FinishKind::StageClear) || mTestEnemyHexVoteOpen))
 	{
 		if (theClickCount > 0 && mTestEnemyHexVoteOpen)
 		{
 			for (int i = 0; i < 2; ++i)
 			{
 				const int idx = mTestRoom.enemyHexVote.candidates[i];
-				if (idx >= 0 && SeedChooserScreen::RelayDraftCardRect(BOARD_WIDTH, 2, i).Contains(x, y))
+				if (idx >= 0 && RelayTombUi::VoteCard(BOARD_WIDTH, i).Contains(x, y))
 				{
 					mTestEnemyHexLocalVote = idx;
 					mTestRoom.enemyHexVote.selected = idx;
@@ -7998,10 +8217,9 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			}
 		}
 		if (theClickCount > 0 && mTestRoom.finish != RelayClient::FinishKind::None &&
-			mTestRoom.finish != RelayClient::FinishKind::StageClear)
+			mTestRoom.finish != RelayClient::FinishKind::StageClear && RelayTombUi::ConfirmButton().Contains(x + mX, y + mY))
 		{
-			mTestRoom.finish = RelayClient::FinishKind::None;
-			mTestFinishRemainingMs = 0;
+			CloseTestResult();
 			mIgnoreMouseUp = true;
 			MarkDirty();
 		}
@@ -8039,7 +8257,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 		if ((aPortrait >= 0 || !aPlantingAtPoolBottom || relay->SpectatorTarget()) &&
-			relay->IsRoom() && relay->GetRoom().phase == 'P' && mApp->mGameScene == SCENE_PLAYING &&
+			relay->IsRoom() && (relay->GetRoom().phase == 'P' || relay->IsInScorePrep()) && mApp->mGameScene == SCENE_PLAYING &&
 			HandleRelaySpectatorClick(x, y, theClickCount, aPortrait))
 		{
 			mIgnoreMouseUp = true;
@@ -8072,17 +8290,19 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 	}
-	if (theClickCount > 0 && IsRelayScoreMode() && HandleScoreModeHudClick(x, y))
+	const bool canPressDock = !aPlantingAtPoolBottom && mCursorObject->mCursorType == CURSOR_TYPE_NORMAL;
+	if (canPressDock && theClickCount > 0 && IsRelayScoreMode() && HandleScoreModeHudClick(x, y))
 	{
 		mIgnoreMouseUp = true;
 		return;
 	}
 	if (IsRelayScorePrep() && ((mApp->mRelay && mApp->mRelay->GetRoom().prepSelfReady) || (mApp->mAugmentTestActive && mTestScorePrepReady)))
 	{
+		if (theClickCount > 0 && !overHud) HandlePlantStatusClick(x, y, true);
 		mIgnoreMouseUp = true;
 		return;
 	}
-	if (!aPlantingAtPoolBottom && theClickCount > 0 && HasNextWaveButton() && NextWaveButtonRect(mApp->mRelay != nullptr).Contains(x, y))
+	if (canPressDock && theClickCount > 0 && HasNextWaveButton() && NextWaveButtonRect(*this).Contains(x, y))
 	{
 		mIgnoreMouseUp = true;
 		CallNextWave();
@@ -8096,6 +8316,12 @@ void Board::MouseDown(int x, int y, int theClickCount)
 
 	HitResult aHitResult;
 	MouseHitTest(x, y, &aHitResult);
+	if (overHud && canPressDock && (aHitResult.mObjectType == OBJECT_TYPE_NONE ||
+		aHitResult.mObjectType == OBJECT_TYPE_PLANT || aHitResult.mObjectType == OBJECT_TYPE_COIN))
+	{
+		mIgnoreMouseUp = true;
+		return;
+	}
 	// Resolve an aimed shot before the target can consume the click as driftwood.
 	if (mCursorObject->mCursorType == CURSOR_TYPE_COBCANNON_TARGET && aHitResult.mObjectType == OBJECT_TYPE_NONE)
 	{
@@ -8397,14 +8623,14 @@ void Board::MouseUp(int x, int y, int theClickCount)
 
 		int aRecipient = 0;
 		HitResult aPacketHit;
-		if (!mSpectatorGiftDragged && mSeedBank->MouseHitTest(x, y - SpectatorSeedBankOffsetY(*this), &aPacketHit) &&
+		if (!mSpectatorGiftDragged && GiftBankHit(x, y, &aPacketHit) &&
 			static_cast<const SeedPacket*>(aPacketHit.mObject)->mIndex == aSlot)
 			aRecipient = mSpectatorGiftView;
 		if (aRecipient)
 			mApp->PlaySample(aRelay->GiftPlant(*this, aRecipient, aSlot) ? SOUND_SEEDLIFT : SOUND_BUZZER);
 		return;
 	}
-	if (theClickCount > 0 && FinishPlantStatusPress(x, y))
+	if (FinishPlantStatusPress(x, y))
 	{
 		mIgnoreMouseUp = false;
 		return;
@@ -9594,6 +9820,7 @@ void Board::InitTestRunMode()
 	mTestRoom.difficulty = std::clamp(setup.raceDifficulty, 0, 3);
 	mTestRoom.hasStage = true;
 	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(std::clamp(setup.map, 0, 4));
+	mStageSunDropCount = 0;
 	mTestRoom.stage.index = setup.runMode == AugmentTestRunMode::Score
 		? std::clamp(setup.scoreStageIndex, 1, ScoreModeRules::kStageCount)
 		: std::clamp(setup.raceStageIndex, 1, 7);
@@ -9656,7 +9883,7 @@ void Board::EnterTestScorePrep()
 	mTestRoom.prepSelfReady = false;
 	mTestRoom.prepReadyCount = 0;
 	mTestRoom.prepTotalCount = std::clamp(mApp->mAugmentTest.simPlayerCount, 1, 4);
-	mSuperGloveCooldown = 0;
+	ResetCooldownsForScorePrep();
 }
 
 void Board::ExitTestScorePrep()
@@ -9704,7 +9931,7 @@ void Board::AddTestScoreRushLayer(int theMultBp)
 {
 	if (!mApp->mAugmentTestActive)
 		return;
-	mTestRoom.rushCapsules.push_back({std::clamp(theMultBp, 125, 250), 60000});
+	mTestRoom.rushCapsules.push_back({std::clamp(theMultBp, 125, 250), static_cast<uint64_t>(ScoreModeRules::RushDurationMs())});
 	int64_t total = 100;
 	for (const auto& cap : mTestRoom.rushCapsules)
 		total += (cap.multBp - 100);
@@ -9734,8 +9961,6 @@ void Board::TriggerTestScoreStageClear()
 	mTestRoom.hasTransitionLedger = true;
 	const int stageIdx = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	mTestRoom.stage.index = stageIdx;
-	mTestRoom.nextStageMap = (mApp->mAugmentTest.map + 1) % 5;
-	mTestRoom.nextStageMutatorId.clear();
 	mTestRoom.teamPublicScore += ScoreModeRules::StageClearBonus(stageIdx);
 	mTestRoom.normalizedRankScore = mTestRoom.teamPublicScore +
 		mTestRoom.rawTeamTotalScore / std::max(1, mApp->mAugmentTest.simPlayerCount);
@@ -9752,6 +9977,20 @@ void Board::FastForwardTestScoreP4(uint64_t theMs)
 	mApp->mAugmentTest.autoWaves = true;
 	InitTestRunMode();
 	mTestRoom.endlessRemainingMs = theMs;
+}
+
+void Board::TriggerTestRaceStageClear()
+{
+	if (!mApp->mAugmentTestActive)
+		return;
+	mBeforeTestResult = std::make_unique<RelayClient::RoomInfo>(mTestRoom);
+	mTestRoom.gameMode = RelayClient::GameMode::Race;
+	mTestRoom.hasStage = true;
+	mTestRoom.stage.index = mApp->mAugmentTest.raceStageIndex;
+	mTestRoom.stage.total = 7;
+	mTestRoom.finish = RelayClient::FinishKind::StageClear;
+	mTestFinishRemainingMs = 5000;
+	mApp->mResultClock.stageMs = uint64_t(mMainCounter) * 10;
 }
 
 void Board::TriggerTestEnemyHexVote()
@@ -9772,18 +10011,30 @@ void Board::TriggerTestEnemyHexVote()
 	vote.endsAt = SDL_GetTicks() + 15000;
 }
 
+void Board::CloseTestResult()
+{
+	if (mBeforeTestResult)
+	{
+		mTestRoom = std::move(*mBeforeTestResult);
+		mBeforeTestResult.reset();
+	}
+	mTestRoom.finish = RelayClient::FinishKind::None;
+	mTestFinishRemainingMs = 0;
+}
+
 void Board::TriggerTestFinish(bool theScoreMode, bool theVictory)
 {
 	if (!mApp->mAugmentTestActive)
 		return;
-	if (!theScoreMode && !theVictory)
-	{
-		mTestRoom.gameMode = RelayClient::GameMode::Race;
-		ZombiesWon(nullptr);
-		return;
-	}
+	mBeforeTestResult = std::make_unique<RelayClient::RoomInfo>(mTestRoom);
+	mTestRoom.hasStage = true;
+	mTestRoom.stage.index = theScoreMode ? (theVictory ? 4 : mApp->mAugmentTest.scoreStageIndex) :
+		mApp->mAugmentTest.raceStageIndex;
+	mTestRoom.difficulty = mApp->mAugmentTest.raceDifficulty;
+	mApp->mResultClock.stageMs = uint64_t(mMainCounter) * 10;
 	const int n = std::clamp(mApp->mAugmentTest.simPlayerCount, 1, 4);
-	const int mowers = std::clamp(mApp->mAugmentTest.simMowersLeft, 0, 6);
+	const int mowers = std::clamp(mApp->mAugmentTest.simMowersLeft, 0, 7);
+	mTestRoom.usedMowerRows = (1u << (7-mowers)) - 1;
 	mTestRoom.gameMode = theScoreMode ? RelayClient::GameMode::Score : RelayClient::GameMode::Race;
 	mTestRoom.finish = theVictory ? RelayClient::FinishKind::Victory : RelayClient::FinishKind::Defeat;
 	mTestFinishRemainingMs = 10000;
@@ -9802,20 +10053,25 @@ void Board::TriggerTestFinish(bool theScoreMode, bool theVictory)
 	{
 		if (theVictory)
 			AutoCollectAllScoreModeDrops();
-		const int stageSum = theVictory ? 35000 : 10000;
+		int stageSum = 0;
+		for (int i = 1; i <= (theVictory ? 4 : mTestRoom.stage.index-1); ++i)
+			stageSum += ScoreModeRules::StageClearBonus(i);
 		const int mowerBonusPerSlot = ActiveGameConfig::Int("score_mode.mowerBonusPerSlot", 4000, 0, 100000);
 		const int mowerPts = theVictory ? mowers * mowerBonusPerSlot : 0;
 		mTestRoom.teamPublicScore = stageSum + mowerPts;
 		const int64_t endAssetPts = theVictory
 			? static_cast<int64_t>(mSunMoney) * ScoreModeRules::RemainingSunScorePerSun()
 			: 0;
+		for (int i = 1; i < n; ++i)
+			mTestRoom.seatScores[i] = 15000;
 		mTestRoom.seatScores[0] += endAssetPts;
-		mTestRoom.rawTeamTotalScore = mTestRoom.seatScores[0] + 15000LL * std::max(0, n - 1);
-		mTestRoom.normalizedRankScore = mTestRoom.teamPublicScore + mTestRoom.rawTeamTotalScore / n;
+		const int64_t seats = mTestRoom.seatScores[0] + 15000LL * std::max(0, n - 1);
+		mTestRoom.rawTeamTotalScore = mTestRoom.teamPublicScore + seats;
+		mTestRoom.normalizedRankScore = mTestRoom.teamPublicScore + seats / n;
 	}
 	else
 	{
-		mTestRoom.defeatScene.kind = ZOMBIE_NORMAL;
+		mTestRoom.defeatScene.kind = theVictory ? ZOMBIE_INVALID : ZOMBIE_NORMAL;
 	}
 }
 
@@ -10300,7 +10556,7 @@ void Board::UpdateRelayZomboss()
 			mAcidRainTicksLeft = 0;
 		}
 	}
-	if (aHijack == "lightning_night" && !IsBossTestStage())
+	if (aHijack == "lightning_night" && !IsBossTestStage() && !IsRelayScorePrep())
 	{
 		const auto& aRoom = mApp->mRelay->GetRoom();
 		if (mRelayLightningSeq != aRoom.stage.lightningSeq)
@@ -10925,7 +11181,7 @@ void Board::UpdateAcidRain()
 LawnEnvironment::Rain Board::AcidRainVisual() const
 {
 	const bool aWarning = mAcidRainUntilStart > 0 && mAcidRainUntilStart <= AcidRain::WarningTicks;
-	if (mApp->mGameScene != SCENE_PLAYING || (!aWarning && mAcidRainTicksLeft == 0))
+	if (IsRelayScorePrep() || mApp->mGameScene != SCENE_PLAYING || (!aWarning && mAcidRainTicksLeft == 0))
 		return {};
 	return {aWarning ? 14 + (AcidRain::WarningTicks - mAcidRainUntilStart) / 12 : LawnEnvironment::AcidRainMaxAlpha,
 		mAcidRainTicksLeft};
@@ -11120,7 +11376,7 @@ void Board::UpdateGameObjects()
 	UpdateWaterwayTracks();
 	if (!mPaused && mApp->mGameScene == SCENE_PLAYING && mSuperGloveCooldown > 0)
 		--mSuperGloveCooldown;
-	if (mApp->mGameScene == SCENE_PLAYING && !mPaused && HasLightningNight())
+	if (mApp->mGameScene == SCENE_PLAYING && !mPaused && HasLightningNight() && !IsRelayScorePrep())
 	{
 		mRelayLightningFlashTicks = std::max(0, mRelayLightningFlashTicks - 1);
 		mLocalLightningFlashTicks = std::max(0, mLocalLightningFlashTicks - 1);
@@ -11927,8 +12183,16 @@ void Board::UpdateGame()
 	if (mApp->mGameScene == SCENE_PLAYING && !mBurnAshLayers.empty())
 		RelaySpectatorView::AdvanceBurnAsh(*this);
 	UpdateGameObjects();
-	if (StageHasFog() && mFogBlownCountDown > 0)
+	const bool aScorePrep = IsRelayScorePrep();
+	if (!aScorePrep && StageHasFog() && mScoreFogEntryLeft > 0 && mFogBlownCountDown == 0)
 	{
+		--mScoreFogEntryLeft;
+		mFogOffset = PvzpAnimateCurveFloat(ScoreFogEntryTicks, 0, mScoreFogEntryLeft,
+			1065.0f - LeftFogColumn() * 80.0f, 0, PvzpCurves::CURVE_EASE_OUT);
+	}
+	else if (!aScorePrep && StageHasFog() && mFogBlownCountDown > 0)
+	{
+		mScoreFogEntryLeft = 0; // A Blover takes over the normal return curve.
 		float aMaxFogOffset = 1065.0f - LeftFogColumn() * 80.0f;
 		if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO)
 		{
@@ -11949,7 +12213,6 @@ void Board::UpdateGame()
 
 	mMainCounter++;
 	const bool aStageClear = IsRelayStageClear();
-	const bool aScorePrep = IsRelayScorePrep();
 	if (mCoopButterCooldown > 0 && mApp->mGameScene == SCENE_PLAYING && !aStageClear && !aScorePrep)
 		--mCoopButterCooldown;
 	if (HasSnowSkating() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
@@ -11971,7 +12234,8 @@ void Board::UpdateGame()
 		UpdateAutoCollect();
 		UpdateZombieSpawning();
 	}
-	if (IsRelayScoreMode())
+	if (IsRelayScoreMode() || (mApp->mAugmentTestActive &&
+		(mTestEnemyHexVoteOpen || mTestRoom.finish != RelayClient::FinishKind::None)))
 		UpdateScoreModeCombat();
 	UpdateIce();
 	if (mIceTrapCounter > 0)
@@ -11987,7 +12251,7 @@ void Board::UpdateGame()
 		}
 	}
 
-	if (mFogBlownCountDown > 0)
+	if (!aScorePrep && mFogBlownCountDown > 0)
 	{
 		mFogBlownCountDown--;
 	}
@@ -12070,6 +12334,8 @@ void Board::Update()
 		}
 	}
 	MarkDirty();
+	if (mApp->mGameScene == SCENE_PLAYING && IsRelayScoreMode())
+		UpdateScoreDock();
 	if (mApp->mAugmentTestActive && mApp->mAugmentTestPaused)
 	{
 		UpdateMousePosition();
@@ -12503,6 +12769,8 @@ void Board::DrawIceStrip(Graphics* g, int theGridY)
 	g->SetColorizeImages(false);
 }
 
+static void DrawFrozenPool(Graphics& g, bool night);
+
 void Board::DrawBackdrop(Graphics* g)
 {
 	Image* aBgImage = nullptr;
@@ -12573,7 +12841,9 @@ void Board::DrawBackdrop(Graphics* g)
 		aClipG.SetColorizeImages(false);
 	}
 	mChallenge->DrawBackdrop(g);
-	if (HasSnowSkating())
+	if (IsRelayScorePrep() && HasFrozenPool())
+		DrawFrozenPool(*g, StageIsNight() || StageHasFog());
+	else if (HasSnowSkating() && !IsRelayScorePrep())
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
@@ -13111,7 +13381,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 
 	std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
 	auto aLightningOverlay = aRenderList.end();
-	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING;
+	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
 	if (aDarkAlpha >= 0 || aSnow)
 	{
 		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [aSnow](const RenderItem& item) {
@@ -13146,7 +13416,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			DrawLightningArcs(g);
 			DrawReactionVfxs(g);
 			DrawPlantingStars(g);
-			DrawPlantStatus(theHud);
 			if (aDarkAlpha > 0)
 				LawnEnvironment::DrawLightning(g, aDarkAlpha, LightningLightCenters());
 		}
@@ -13509,6 +13778,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				PvzpBltMatrix(g, image, transform, g->mClipRect, tint, g->mDrawMode,
 					Rect(0, 0, image->GetCelWidth(), image->GetCelHeight()));
 			}
+			UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
 			DrawUITop(theHud);
 			break;
 
@@ -13830,7 +14100,7 @@ void Board::DrawProgressMeter(Graphics* g)
 		const auto& aStage = mApp->mRelay->GetRoom().stage;
 		const std::string aStageStr = std::format("{} {}/{}",
 			mApp->GetString("RELAY_STAGE_PROGRESS", "Stage"), aStage.index, aStage.total);
-		BattleHud::DrawOutlinedString(g, aStageStr, aPosX, 553, Sexy::FONT_DWARVENTODCRAFT12,
+		BattleHud::DrawOutlinedString(g, aStageStr, aPosX, 553, RelaySlateUi::HudFont(13),
 			Color(255, 235, 176), 1);
 	}
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
@@ -13961,13 +14231,16 @@ void Board::DrawLevel(Graphics* g)
 	}
 	else if (HasNextWaveButton())
 	{
-		aPosX = NextWaveButtonRect(mApp->mRelay != nullptr).mX - 12;
+		aPosX = NextWaveButtonRect(*this).mX - 12;
 	}
 	if (mChallenge->mChallengeState == ChallengeState::STATECHALLENGE_ZEN_FADING)
 	{
 		aPosY += PvzpAnimateCurve(50, 0, mChallenge->mChallengeStateCounter, 0, 50, PvzpCurves::CURVE_EASE_IN_OUT);
 	}
-	BattleHud::DrawOutlinedString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), anAlign);
+	if (mApp->UsesRelayCombatRules())
+		DockText(g, {600, aPosY - 14, 180, 16}, aLevelStr, 13, Color(224, 187, 98));
+	else
+		BattleHud::DrawOutlinedString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), anAlign);
 }
 
 void Board::DrawNextWaveButton(Graphics* g)
@@ -13975,7 +14248,7 @@ void Board::DrawNextWaveButton(Graphics* g)
 	if (!HasNextWaveButton())
 		return;
 
-	const Rect aButton = NextWaveButtonRect(mApp->mRelay != nullptr);
+	const Rect aButton = NextWaveButtonRect(*this);
 	const bool aReady = CanCallNextWave();
 	const bool aHovered = aReady && mWidgetManager->mMouseIn &&
 		aButton.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
@@ -13990,17 +14263,16 @@ void Board::DrawNextWaveButton(Graphics* g)
 	else
 		aLabel = mApp->GetString("RELAY_NEXT_WAVE", "Next");
 
-	Graphics aStoneGraphics(*g);
-	aStoneGraphics.SetColorizeImages(!aReady);
-	aStoneGraphics.SetColor(Color(170, 170, 170));
-	const Rect aStone = NextWaveButtonRect(false);
-	if (mApp->mRelay)
+	if (mApp->mRelay || mApp->mAugmentTestActive)
 	{
-		const float aScale = static_cast<float>(aButton.mHeight) / aStone.mHeight;
-		aStoneGraphics.ClipRect(aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight);
-		aStoneGraphics.SetScale(aScale, aScale, aButton.mX, aButton.mY);
+		DrawWaveMedallion(g, *mApp, aButton, 1.0f - float(mNextWaveCooldown) / NEXT_WAVE_COOLDOWN_TICKS,
+			aHovered, aReady, aLabel);
+		return;
 	}
-	DrawStoneButton(&aStoneGraphics, aButton.mX, aButton.mY, aStone.mWidth, aStone.mHeight, false, aHovered, aLabel);
+	Graphics stone(*g);
+	stone.SetColorizeImages(!aReady);
+	stone.SetColor(Color(170, 170, 170));
+	DrawStoneButton(&stone, aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight, false, aHovered, aLabel);
 }
 
 void Board::DrawZenWheelBarrowButton(Graphics* g, int theOffsetY)
@@ -14508,7 +14780,7 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 			const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(thePlant));
 			if (const auto aSnow = mPlantElements.find(anId); aSnow != mPlantElements.end())
 				aTryAdd(aSnow->second.slot);
-			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end())
+			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end() && !IsRelayScorePrep())
 				aTryAdd(aRain->second.element);
 		};
 		aInspectPlant(theSlot.pumpkin);
@@ -14655,26 +14927,13 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue)
 {
 	const bool aAlwaysShowFull = mApp->mClientSettings.mAlwaysShowFullHpBars;
-	const BattleHud::DockedPlantButtonState aPrevDocked = mDockedPlantHud;
-	bool aDirectPlantHover = false;
-	Rect aHoveredCellBounds{};
 	for (const auto& aSlot : CollectPlantHud())
 	{
 		const auto& [aRow, aCol, aCellBounds, frame, aAllFull, carrier, pumpkin, main,
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
 		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth, aFrameH = frame.mHeight;
-		const int aInnerW = aFrameW - 2, aCenterX = aFrameX + aFrameW / 2, anAnchorY = aFrameY + aFrameH;
-		const int aElemTopY = aElemCount > 0 ? (aFrameY - 7) : aFrameY;
-		const Rect aHudHitRect(aFrameX, aElemTopY, aFrameW, anAnchorY - aElemTopY);
-		const bool aDirectHit = theCanShowValue &&
-			(aCellBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY));
-		const bool aBridgeHit = theCanShowValue && aPrevDocked.active &&
-			aPrevDocked.row == aRow && aPrevDocked.col == aCol &&
-			(aPrevDocked.buttonRect.Contains(theMouse.mX, theMouse.mY) ||
-			 aPrevDocked.cardRect.Contains(theMouse.mX, theMouse.mY) ||
-			 aPrevDocked.bridgeRect.Contains(theMouse.mX, theMouse.mY));
-		const bool aHovered = aDirectHit || (aBridgeHit && !aDirectPlantHover);
-
+		const int aInnerW = aFrameW - 2;
+		const bool aHovered = theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
 		const bool aHideHealth = !aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered;
 		// Charge is the bottom track. Keep it visible without exposing full HP or armor.
@@ -14687,7 +14946,7 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 		if (aShowHp)
 		{
 			const int aVisibleH = aHideHealth ? aTracks[aFirstTrack].height + 2 : aFrameH;
-			const int aVisibleY = anAnchorY - aVisibleH;
+			const int aVisibleY = aFrameY + aFrameH - aVisibleH;
 			BattleHud::DrawBeveledRect(g, aFrameX, aVisibleY, aFrameW, aVisibleH, 1, BattleHud::COLOR_HUD_FRAME);
 			int aCursorY = aVisibleY + 1;
 			for (int i = aFirstTrack; i < aTrackCount; ++i)
@@ -14698,61 +14957,9 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 			}
 		}
 
-		const int aTopSlotY = aShowElemTip
-			? BattleHud::DrawDualElementBar(g, aFrameX, aFrameY, aInnerW,
-				std::span<const BattleHud::ElementReadout>(aElems.data(), static_cast<size_t>(aElemCount)))
-			: aFrameY;
-
-		if (aShowElemTip && aHovered)
-		{
-			if (aDirectHit)
-				aDirectPlantHover = true;
-			aHoveredCellBounds = aCellBounds;
-			mPendingHudHover.Clear();
-			mPendingHudHover.active = true;
-			mPendingHudHover.isPlantCell = true;
-			mPendingHudHover.plantRow = aRow;
-			mPendingHudHover.plantCol = aCol;
-			mPendingHudHover.anchorCenterX = aCenterX;
-			mPendingHudHover.topSlotY = aTopSlotY;
-			mPendingHudHover.mainFrameBottomY = aFrameY + aFrameH;
-			mPendingHudHover.highlightFrame = Rect(aFrameX, aFrameY, aFrameW, aFrameH);
-			mPendingHudHover.highlightRadius = 1;
-
-			if (aSlot.pumpkin)
-				mPendingHudHover.rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(aSlot.pumpkin->mPlantHealth)});
-			else if (aSlot.main && aSlot.main->mArmorHealth > 0)
-				mPendingHudHover.rows.push_back({BattleHud::COLOR_PUMPKIN_ARMOR, std::to_string(aSlot.main->mArmorHealth)});
-
-			if (aSlot.main)
-				mPendingHudHover.rows.push_back({BattleHud::COLOR_PLANT_HP_HIGH, std::to_string(aSlot.main->mPlantHealth)});
-
-			if (aSlot.carrier && (!aSlot.main || aSlot.carrier->mPlantHealth < aSlot.carrier->mPlantMaxHealth))
-				mPendingHudHover.rows.push_back({BattleHud::COLOR_CARRIER_WARN, std::to_string(aSlot.carrier->mPlantHealth)});
-
-			for (int i = 0; i < aElemCount; ++i)
-				mPendingHudHover.rows.push_back({BattleHud::ElementColor(aElems[i].type), aElems[i].PlantHoverText()});
-		}
-	}
-
-	if (mPendingHudHover.active && mPendingHudHover.isPlantCell)
-	{
-		const Rect aCardRect = BattleHud::ComputeHoverCardRect(mPendingHudHover, mWidth, mHeight);
-		const Rect aBtnRect = BattleHud::ComputeDockedInfoButtonRect(aCardRect, mWidth, mHeight);
-		const int aBridgeLeft = std::min({aCardRect.mX, aBtnRect.mX, aHoveredCellBounds.mX});
-		const int aBridgeRight = std::max({aCardRect.mX + aCardRect.mWidth, aBtnRect.mX + aBtnRect.mWidth, aHoveredCellBounds.mX + aHoveredCellBounds.mWidth});
-		const int aBridgeTop = std::min(aCardRect.mY, aBtnRect.mY);
-		const int aBridgeBottom = std::max({aCardRect.mY + aCardRect.mHeight, aBtnRect.mY + aBtnRect.mHeight, aHoveredCellBounds.mY + aHoveredCellBounds.mHeight});
-		mDockedPlantHud.active = true;
-		mDockedPlantHud.row = mPendingHudHover.plantRow;
-		mDockedPlantHud.col = mPendingHudHover.plantCol;
-		mDockedPlantHud.cardRect = aCardRect;
-		mDockedPlantHud.buttonRect = aBtnRect;
-		mDockedPlantHud.bridgeRect = Rect(aBridgeLeft, aBridgeTop, aBridgeRight - aBridgeLeft, aBridgeBottom - aBridgeTop);
-	}
-	else
-	{
-		mDockedPlantHud.Clear();
+		if (aShowElemTip)
+			BattleHud::DrawDualElementBar(g, aFrameX, aFrameY, aInnerW,
+				std::span<const BattleHud::ElementReadout>(aElems.data(), static_cast<size_t>(aElemCount)));
 	}
 }
 
@@ -14900,10 +15107,7 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		}
 
 		const Rect aHudHitRect(aFrameX, aTopSlotY, aFrameW, aFrameBottomY - aTopSlotY);
-		const bool aPlantBtnFocused = mDockedPlantHud.active &&
-			(mDockedPlantHud.buttonRect.Contains(theMouse.mX, theMouse.mY) ||
-			 mDockedPlantHud.cardRect.Contains(theMouse.mX, theMouse.mY));
-		if (aShowElemTip && theCanShowValue && !aPlantBtnFocused && !obscured(aCenterX, aBounds.mY + aBounds.mHeight / 2) &&
+		if (aShowElemTip && theCanShowValue && !obscured(aCenterX, aBounds.mY + aBounds.mHeight / 2) &&
 			(aBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY)))
 		{
 			mDockedPlantHud.Clear();
@@ -14939,7 +15143,7 @@ void Board::DrawHealthBars(Graphics* g)
 {
 	Graphics aGraphics(*g);
 	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->mActive && !IsPointBlockedByTopHud(aMouse.mX, aMouse.mY);
 
 	mPendingHudHover.Clear();
 	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
@@ -15126,7 +15330,6 @@ void Board::DrawTopRightUI(Graphics* g)
 namespace
 {
 constexpr int RelayStageClearMs = 5000;
-constexpr int RelayResultDisplayMs = 10000;
 constexpr int RelayFinishHudSlideMs = 180;
 }
 
@@ -15230,7 +15433,7 @@ void Board::DrawUICoinBank(Graphics* g, bool theChoosingSeeds)
 
 LawnEnvironment::Fog Board::FogVisual()
 {
-	return StageHasFog() ? LawnEnvironment::Fog{
+	return !IsRelayScorePrep() && StageHasFog() ? LawnEnvironment::Fog{
 		LeftFogColumn(), mFogOffset, static_cast<int>(mMainCounter % LawnEnvironment::FogPeriod)} :
 		LawnEnvironment::Fog{};
 }
@@ -15274,7 +15477,7 @@ void Board::UpdateFog()
 		return;
 
 	int aFogFadeInSpeed = 3;
-	int aFogFadeOutSpeed = 6;
+	int aFogFadeOutSpeed = mScoreFogEntryLeft > 0 ? 255 : 6;
 	if (mFogBlownCountDown > 0 && mFogBlownCountDown < 2000)
 	{
 		aFogFadeInSpeed = 1;
@@ -15310,7 +15513,7 @@ void Board::UpdateFog()
 
 bool Board::HasVisibleFog()
 {
-	if (!StageHasFog())
+	if (IsRelayScorePrep() || !StageHasFog())
 		return false;
 	const float anOriginOffset = mApp->Is3DAccelerated() ? -15.0f : -5.0f;
 	for (int aCol = LeftFogColumn(); aCol < MAX_GRID_SIZE_X; ++aCol)
@@ -16038,7 +16241,7 @@ void Board::DrawRelaySupport(Graphics* g)
 		{
 			if (!relay.SpectatorTarget() && mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_BANK && relay.GetRoom().cardGiftSeats)
 			{
-				const int aFee = RelayClient::PlantGiftFee;
+				const int aFee = relay.IsInScorePrep() ? 0 : RelayClient::PlantGiftFee;
 				const int aTotal = mSeedBank->mSeedPackets[mCursorObject->mSeedBankIndex].PlantingCost() + aFee;
 				DrawRelayTooltip(g, rect, std::vformat(mApp->GetString("RELAY_GIFT_CARD_TOTAL", "Gift card: {} sun (includes {} fee)"),
 					std::make_format_args(aTotal, aFee)), RelayTooltipSide::Right, layout.safeArea);
@@ -16122,13 +16325,16 @@ void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMou
 void Board::DrawRelaySpectatorControls(Graphics* g)
 {
 	const auto& relay = *mApp->mRelay;
-	if (!relay.IsRoom() || relay.GetRoom().phase != 'P' || mApp->mGameScene != SCENE_PLAYING)
+	if (!relay.IsRoom() || (relay.GetRoom().phase != 'P' && !relay.IsInScorePrep()) || mApp->mGameScene != SCENE_PLAYING)
 		return;
 
 	const auto mouse = Point(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	const bool hover = mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0;
 	const auto button = [&](const Rect& rect, const std::string& label, bool enabled = true)
 	{
+		if (relay.IsInScorePrep() && (rect.mX == SpectatorGiftRect(mApp).mX || !relay.SpectatorTarget()))
+			DockText(g, {rect.mX, rect.mY + rect.mHeight, rect.mWidth, 18},
+				mApp->GetString("RELAY_GIFT_PREP_FREE", "No prep fee"), 11, Color(245, 215, 110));
 		Graphics draw(*g);
 		draw.ClipRect(rect.mX, rect.mY, rect.mWidth, rect.mHeight);
 		draw.SetColorizeImages(!enabled);
@@ -16174,6 +16380,12 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 			detail = std::vformat(mApp->GetString("RELAY_SPECTATOR_WATCHING", "Watching {}"),
 				std::make_format_args(name));
 		}
+		if (relay.IsInScorePrep() && relay.SpectatorTarget())
+		{
+			const auto& room = relay.GetRoom();
+			detail = std::vformat(mApp->GetString("RELAY_SPECTATOR_PREP_PROGRESS", "{} · Prep · Ready {}/{}"),
+				std::make_format_args(detail, room.prepReadyCount, room.prepTotalCount));
+		}
 		if (!detail.empty())
 		{
 			Graphics info(*g);
@@ -16182,30 +16394,18 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 			constexpr int aHeight = 30;
 			info.FillRect(120, aTop, 432, aHeight);
 			info.ClipRect(125, aTop, 422, aHeight);
-			PvzpDrawString(&info, detail, 336, aTop + 21, FONT_DWARVENTODCRAFT15,
-				Color(255, 235, 176), DS_ALIGN_CENTER);
+			DockText(&info, {125, aTop, 422, aHeight}, detail, 14, Color(255, 235, 176));
 		}
-		const bool aShowGiftHint = status == ViewStatus::Watching && relay.SpectatorSnapshot() &&
-			relay.GetRoom().cardGiftSeats &&
-			((*relay.GetRoom().cardGiftSeats & (1U << (relay.SpectatorTarget() - 1))) != 0);
-		if (aShowGiftHint)
+		const auto bank = GiftBank(*this);
+		if (bank.pitch)
 		{
-			const auto aGiftHint = mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Select a card to gift it");
-			const int aHintWidth = std::min(432, std::max(180, FONT_BRIANNETOD12->StringWidth(aGiftHint) + 28));
-			constexpr int aHintHeight = 24;
-			const int aBottomBankY = mSeedBank->mY + SpectatorSeedBankOffsetY(*this);
-			const int aHintY = aBottomBankY - aHintHeight - 2;
-			const auto& aActiveHexes = relay.GetRoom().activeEnemyHexes;
-			const int aMinLeft = aActiveHexes.empty() ? 8 : 8 + 8 + 24 * static_cast<int>(aActiveHexes.size()) + 8;
-			const int aMaxRight = BOARD_WIDTH - 8;
-			const int aPreferredX = GetSeedBankHudX() + (mSeedBank->mWidth - aHintWidth) / 2;
-			const int aHintX = std::clamp(aPreferredX, aMinLeft, std::max(aMinLeft, aMaxRight - aHintWidth));
 			Graphics hint(*g);
-			hint.SetColor(Color(44, 31, 22, 220));
-			hint.FillRect(aHintX, aHintY, aHintWidth, aHintHeight);
-			hint.ClipRect(aHintX + 6, aHintY, aHintWidth - 12, aHintHeight);
-			PvzpDrawString(&hint, aGiftHint, aHintX + aHintWidth / 2, aHintY + 17,
-				FONT_BRIANNETOD12, Color(255, 235, 176), DS_ALIGN_CENTER);
+			hint.SetColor(Color(44, 31, 22, 225));
+			hint.FillRect(bank.hint);
+			const bool prep = relay.IsInScorePrep();
+			const auto label = prep ? mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_PREP", "Free during prep · Select a card to gift")
+				: mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Select a card to gift it");
+			DockText(&hint, bank.hint, label, 11, prep ? Color(245, 215, 110) : Color(255, 235, 176));
 		}
 	}
 
@@ -16250,13 +16450,16 @@ bool Board::IsRelayScoreMode() const
 	return mApp->IsRelayScoreMode();
 }
 
+// 仅计分布防暂停浓雾、酸雨预警/雨幕/持续伤害、飘雪/暴雪/环境冰与滑移、闪电夜暗幕/闪光/雷声。
+// Score Prep freezes fog, acid rain (warning, drops, DoT), snow (flurries, storm, ice, slides)
+// and lightning night (darkness, local/global flashes, thunder). Keep terrain and seed rules intact.
 bool Board::IsRelayScorePrep() const
 {
 	if (mApp->mGameScene != SCENE_PLAYING || !mApp->IsRelayScoreMode())
 		return false;
-	if (mApp->mRelay)
-		return mApp->mRelay->IsInScorePrep();
-	return mApp->mAugmentTestActive && mTestScorePrep;
+	if (mApp->mAugmentTestActive)
+		return mTestScorePrep;
+	return mApp->mRelay && mApp->mRelay->IsInScorePrep();
 }
 
 bool Board::IsRelayScoreEndless() const
@@ -16267,8 +16470,106 @@ bool Board::IsRelayScoreEndless() const
 	return room && room->hasStage && room->stage.index >= ScoreModeRules::kStageCount;
 }
 
+void Board::SetScoreDockExpanded(bool expanded, uint64_t now)
+{
+	mScoreDockAutoHidePending = false;
+	ClearPlantInfoHover();
+	mScoreDockExpanded = expanded;
+	mScoreDockSlideStart = now;
+	mScoreDockSlideFrom = mScoreDockSlideT;
+}
+
+void Board::UpdateScoreDock()
+{
+	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
+	{
+		mScoreDockAutoHidePending = false;
+		return;
+	}
+	const float target = mScoreDockExpanded ? 0.0f : 1.0f;
+	if (!mScoreDockAutoHidePending && mScoreDockSlideT == target)
+		return;
+
+	const uint64_t now = SDL_GetTicks();
+	if (mScoreDockAutoHidePending)
+	{
+		if (mWidgetManager && mWidgetManager->mMouseIn)
+		{
+			const auto layout = BattleDock(*this);
+			const int x = mWidgetManager->mLastMouseX - mX;
+			const int y = mWidgetManager->mLastMouseY - mY;
+			if (layout.dock.Contains(x, y) || layout.tab.Contains(x, y))
+			{
+				mScoreDockAutoHidePending = false;
+				return;
+			}
+		}
+		if (now < mScoreDockAutoHideAt)
+			return;
+		SetScoreDockExpanded(false, mScoreDockAutoHideAt);
+	}
+
+	// Restart easing from the displayed position on mid-slide reversals.
+	const float remaining = 1.0f - std::min(1.0f, float(now - mScoreDockSlideStart) / 350.0f);
+	mScoreDockSlideT = std::lerp(mScoreDockExpanded ? 0.0f : 1.0f, mScoreDockSlideFrom,
+		remaining * remaining * remaining);
+}
+
+void Board::ResetCooldownsForScorePrep()
+{
+	if (IsRelayScorePrep())
+	{
+		mScoreWeatherPending = true;
+		mScoreFogEntryLeft = 0;
+		if (StageHasFog())
+			mFogOffset = 1065.0f - LeftFogColumn() * 80.0f;
+	}
+	// Both StartPlaying and the room snapshot can observe the same entry.
+	if (!mScoreDockPrepStarted || mApp->mAugmentTestActive)
+	{
+		mScoreDockPrepStarted = true;
+		mScoreDockExpanded = true;
+		mScoreDockSlideFrom = mScoreDockSlideT = 0.0f;
+		mScoreDockAutoHidePending = true;
+		mScoreDockAutoHideAt = SDL_GetTicks() + 1200;
+	}
+	mSuperGloveCooldown = 0;
+	for (int i = 0; i < mSeedBank->mNumPackets; ++i)
+	{
+		auto& packet = mSeedBank->mSeedPackets[i];
+		if (packet.mPacketType == SEED_NONE)
+			continue;
+		packet.mRefreshing = false;
+		packet.mRefreshCounter = packet.mRefreshTime = 0;
+		packet.mActive = true;
+		packet.mMaxCharges = packet.mCharges = packet.MagazineCapacity();
+		packet.mMagazineSlideTicks = packet.mMagazineBurstTicks = 0;
+	}
+}
+
 void Board::OnScorePrepEnded()
 {
+	// InitTestRunMode also calls this for direct combat starts without Prep.
+	if (mScoreWeatherPending && !IsRelayScorePrep())
+	{
+		mScoreWeatherPending = false;
+		if (StageHasFog())
+		{
+			mFogBlownCountDown = 0;
+			mScoreFogEntryLeft = ScoreFogEntryTicks;
+			UpdateFog(); // Clear pre-planted lights before the first combat draw.
+		}
+		if (HasLightningNight())
+		{
+			mRelayLightningFlashTicks = mLocalLightningFlashTicks = mLocalLightningFlashDuration = 0;
+			if (mApp->IsRelayRoomMatch())
+				mRelayLightningSeq = mApp->mRelay->GetRoom().stage.lightningSeq;
+			else
+				mTestLightningCountdown = RandRangeInt(800, 1200);
+		}
+	}
+	mScoreDockPrepStarted = false;
+	mScoreDockAutoHidePending = false;
 	mScoreWaveElapsedMs = 0;
 	mScoreRushWindowMs = 0;
 	mScoreRushUnlocked = false;
@@ -16367,14 +16668,17 @@ void Board::AddScoreModeKillSun(Zombie* theZombie, int theGainBp)
 {
 	if (!theZombie || theGainBp <= 0)
 		return;
-	// Every full threshold (1000 bp = 10 value) drops one standard large sun; Hoarding no longer upgrades it.
-	const auto aResult = RelayCoinRules::AccumulateKillSun(mApp->mScoreKillValueBpAccum, theGainBp,
-		ScoreModeRules::SunDropThresholdBp());
-	mApp->mScoreKillValueBpAccum = aResult.accumBp;
+	const auto* room = ActiveRelayRoom();
+	if (!room || room->phase != 'P' || room->finish != RelayClient::FinishKind::None || IsRelayScorePrep() || mApp->mGameScene != SCENE_PLAYING)
+		return;
 	const int aSun = ScoreModeRules::SunDropAmount();
-	for (int i = 0; i < aResult.sunDrops; ++i)
+	const auto result = RelayCoinRules::AccumulateKillSun(mApp->mScoreKillValueBpAccum, theGainBp,
+		[&](int offset) { return ScoreModeRules::SunDropThresholdBp(room->stage.index, mStageSunDropCount + offset); });
+	mApp->mScoreKillValueBpAccum = result.accumBp;
+	mStageSunDropCount += result.sunDrops;
+	for (int i = 0; i < result.sunDrops; ++i)
 	{
-		AddSunDrop(static_cast<int>(theZombie->mPosX) + 30 + i * 10,
+		AddSunDrop(static_cast<int>(theZombie->mPosX) + 30 + (i % 6) * 10,
 			static_cast<int>(theZombie->mPosY) + 40,
 			aSun, CoinType::COIN_LARGESUN, CoinMotion::COIN_MOTION_COIN);
 	}
@@ -16423,16 +16727,6 @@ void Board::CreditScoreModeZombieKill(Zombie* theZombie, bool theFromCharm)
 	}
 }
 
-static Rect ScorePrepReadyButtonRect()
-{
-	return Rect(BOARD_WIDTH / 2 - 96, 46, 192, 38);
-}
-
-static Rect ScoreRushWaveButtonRect()
-{
-	return Rect(BOARD_WIDTH - 96, BOARD_HEIGHT - 96, 76, 76);
-}
-
 void Board::UpdateScoreModeCombat()
 {
 	if (mApp->mAugmentTestActive)
@@ -16454,6 +16748,11 @@ void Board::UpdateScoreModeCombat()
 				}
 				else
 				{
+					if (mBeforeTestResult)
+					{
+						CloseTestResult();
+						return;
+					}
 					mTestFinishRemainingMs = 0;
 					mTestRoom.finish = RelayClient::FinishKind::None;
 					mApp->mAugmentTest.scoreStageIndex = std::clamp(mApp->mAugmentTest.scoreStageIndex + 1, 1, ScoreModeRules::kStageCount);
@@ -16725,22 +17024,35 @@ void Board::UpdateScoreModeCombat()
 
 bool Board::HandleScoreModeHudClick(int x, int y)
 {
-	if (!IsRelayScoreMode())
+	const auto* state = ActiveRelayRoom();
+	if ((mApp->mRelay && mApp->mRelay->SpectatorTarget()) || !state || !IsRelayScoreMode() || mApp->mGameScene != SCENE_PLAYING ||
+		state->finish != RelayClient::FinishKind::None || (!IsRelayScorePrep() && state->phase != 'P'))
 		return false;
+	const auto layout = BattleDock(*this);
+	if (!layout.safe.Contains(x, y))
+		return false;
+	if (layout.tab.Contains(x, y))
+	{
+		mApp->PlaySample(SOUND_BUTTONCLICK);
+		SetScoreDockExpanded(!mScoreDockExpanded, SDL_GetTicks());
+		return true;
+	}
+	if (IsRelayScorePrep())
+	{
+		if (!mScoreDockExpanded || mScoreDockSlideT >= 1.0f || !layout.ready.Contains(x, y))
+			return false;
+		mScoreDockAutoHidePending = false;
+		mApp->PlaySample(SOUND_BUTTONCLICK);
+		if (mApp->mAugmentTestActive)
+			ExitTestScorePrep();
+		else
+			mApp->mRelay->SendPrepReady(!state->prepSelfReady);
+		return true;
+	}
 	if (mApp->mAugmentTestActive)
 	{
-		if (IsRelayScorePrep())
-		{
-			if (ScorePrepReadyButtonRect().Contains(x, y))
-			{
-				mApp->PlaySample(SOUND_BUTTONCLICK);
-				ExitTestScorePrep();
-				return true;
-			}
-			return false;
-		}
 		if (!IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
-			mCurrentWave > 0 && mCurrentWave < mNumWaves && ScoreRushWaveButtonRect().Contains(x, y))
+			mCurrentWave > 0 && mCurrentWave < mNumWaves && layout.wave.Contains(x, y))
 		{
 			const int windowMs = std::max(1, ScoreModeRules::RushWindowMs());
 			const int progressBp = std::clamp(mScoreRushWindowMs * 10000 / windowMs, 1, 10000);
@@ -16752,7 +17064,7 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			const int stageIdx0 = std::clamp(mTestRoom.stage.index - 1, 0, 2);
 			const auto tempSpawns = ScoreModeRules::GenerateRushTempZombies(
 				mTestRoom.endlessSeed, static_cast<uint64_t>(mCurrentWave * 100 + mTestRoom.rushCapsules.size()),
-				stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{}, ExtensionPlants::ExplorerAvailable());
+				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{}, ExtensionPlants::ExplorerAvailable());
 			for (const auto& sp : tempSpawns)
 			{
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -16778,19 +17090,8 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 	}
 	if (!mApp->mRelay)
 		return false;
-	const auto& room = mApp->mRelay->GetRoom();
-	if (IsRelayScorePrep())
-	{
-		if (ScorePrepReadyButtonRect().Contains(x, y))
-		{
-			mApp->PlaySample(SOUND_BUTTONCLICK);
-			mApp->mRelay->SendPrepReady(!room.prepSelfReady);
-			return true;
-		}
-		return false;
-	}
-	if (room.phase == 'P' && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
-		mCurrentWave > 0 && mCurrentWave < mNumWaves && ScoreRushWaveButtonRect().Contains(x, y))
+	if (!IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
+		mCurrentWave > 0 && mCurrentWave < mNumWaves && layout.wave.Contains(x, y))
 	{
 		const int windowMs = std::max(1, ScoreModeRules::RushWindowMs());
 		const int progressBp = std::clamp(mScoreRushWindowMs * 10000 / windowMs, 1, 10000);
@@ -16807,187 +17108,159 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 	return false;
 }
 
+static void DrawScorePrepStoneButton(Graphics* g, const Rect& button, bool down, bool hover)
+{
+	// DrawStoneButton repeats whole center tiles and ignores the requested texture height.
+	const auto* left = down ? IMAGE_BUTTON_DOWN_LEFT : IMAGE_BUTTON_LEFT;
+	const auto* mid = down ? IMAGE_BUTTON_DOWN_MIDDLE : IMAGE_BUTTON_MIDDLE;
+	const auto* right = down ? IMAGE_BUTTON_DOWN_RIGHT : IMAGE_BUTTON_RIGHT;
+	const int caps = left->mWidth + right->mWidth;
+	const int tiles = std::max(1, (button.mWidth - caps + mid->mWidth / 2) / mid->mWidth);
+	const int width = caps + tiles * mid->mWidth;
+	Graphics stone(*g);
+	stone.ClipRect(button);
+	stone.SetLinearBlend(true);
+	stone.SetScale(float(button.mWidth) / width, float(button.mHeight) / left->mHeight,
+		float(button.mX), float(button.mY));
+	DrawStoneButton(&stone, button.mX, button.mY, width, left->mHeight, down, hover, "");
+	if (hover && !down)
+	{
+		stone.SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+		stone.SetColorizeImages(true);
+		stone.SetColor(Color(255, 246, 224, 36));
+		DrawStoneButton(&stone, button.mX, button.mY, width, left->mHeight, false, true, "");
+	}
+}
+
 void Board::DrawScoreModeHud(Graphics* g)
 {
-	const auto* roomPtr = ActiveRelayRoom();
-	if (!roomPtr || !IsRelayScoreMode() || mApp->mGameScene != SCENE_PLAYING)
+	const auto* state = ActiveRelayRoom();
+	if ((mApp->mRelay && mApp->mRelay->SpectatorTarget()) || !state || !IsRelayScoreMode() || mApp->mGameScene != SCENE_PLAYING)
 		return;
-	const auto& room = *roomPtr;
+	const auto& room = *state;
+	const bool prep = IsRelayScorePrep();
+	if (!prep && (room.phase != 'P' || room.finish != RelayClient::FinishKind::None))
+		return;
 
-	// 1. Free 0CD Prep Phase Banner & Stone Button
-	if (IsRelayScorePrep())
+	using Art = RelayDraftUi::HudArt;
+	const auto layout = BattleDock(*this);
+	const Rect& dock = layout.dock;
+	const int x = dock.mX, y = dock.mY, w = dock.mWidth;
+	const int middle = x + w / 2;
+	const Color gold(255, 231, 146), ivory(255, 247, 214);
+	const auto hot = [&](const Rect& r) {
+		return mWidgetManager && mWidgetManager->mMouseIn && mCursorObject->mCursorType == CURSOR_TYPE_NORMAL &&
+			r.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	};
+	if (!prep && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 && mCurrentWave > 0 && mCurrentWave < mNumWaves)
 	{
-		const Rect banner(BOARD_WIDTH / 2 - 210, 6, 420, 86);
-		g->SetColor(Color(24, 34, 48, 224));
-		g->FillRect(banner);
-		g->SetColor(Color(196, 162, 92, 235));
-		g->DrawRect(banner.mX, banner.mY, banner.mWidth - 1, banner.mHeight - 1);
-		PvzpDrawString(g, mApp->GetString("RELAY_SCORE_PREP_TITLE", "Free Prep (0 CD · 100% Shovel Refund)"),
-			BOARD_WIDTH / 2, 24, RelaySlateUi::SmallFont(), Color(255, 234, 174), DS_ALIGN_CENTER);
-		const auto waitText = std::vformat(
-			mApp->GetString("RELAY_SCORE_PREP_WAIT", "Ready {}/{} (Click Cancel to adjust)"),
+		const int progress = std::clamp(mScoreRushWindowMs * 10000 / std::max(1, ScoreModeRules::RushWindowMs()), 1, 10000);
+		const auto mult = std::format("{:.2f}", ScoreModeRules::RushMultiplierBp(progress, mApp->GetRelayPerks().HasScoreRushHorn()) / 100.0);
+		const int seconds = (mScoreRushWindowMs + 999) / 1000;
+		DrawWaveMedallion(g, *mApp, layout.wave, progress / 10000.f, hot(layout.wave), true,
+			std::vformat(mApp->GetString("RELAY_SCORE_RUSH_BTN", "Rush ×{}"), std::make_format_args(mult)),
+			std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(seconds)));
+	}
+
+	Graphics clipped(*g);
+	clipped.ClipRect(layout.safe);
+	g = &clipped;
+	const bool tabHot = hot(layout.tab);
+	RelayDraftUi::DrawHudArt(g, *mApp, Art::Tab, layout.tab, false, tabHot);
+	const int arrowY = layout.tab.mY + 7;
+	for (int shadow = 1; shadow >= 0; --shadow)
+	{
+		g->SetColor(shadow ? Color(22, 19, 32) : tabHot ? Color(245, 215, 110) : Color(220, 227, 238));
+		for (int row = 0; row < 7; ++row)
+		{
+			const int half = mScoreDockExpanded ? 6 - row : row;
+			g->FillRect(middle - half, arrowY + row + shadow, 2 * half + 1, 1);
+		}
+	}
+	if (mScoreDockSlideT >= 1.0f)
+		return;
+	RelayDraftUi::DrawHudArt(g, *mApp, Art::Dock, dock);
+	if (prep)
+	{
+		const Rect& button = layout.ready;
+		const bool ready = room.prepSelfReady;
+		const bool hover = mScoreDockExpanded && hot(button);
+		const bool down = hover && mWidgetManager->mDownButtons;
+		const int textWidth = button.mX - x - 18;
+		DockText(g, {x + 14, y + 8, textWidth, 18},
+			mApp->GetString("RELAY_SCORE_PREP_TITLE", "Free Prep (0 CD · 100% Shovel Refund)"), 11, gold);
+		const auto count = std::vformat(ready
+			? mApp->GetString("RELAY_SCORE_PREP_WAIT", "Ready {}/{} · Cancel to adjust")
+			: mApp->GetString("RELAY_SCORE_PREP_COUNT", "Ready {}/{}"),
 			std::make_format_args(room.prepReadyCount, room.prepTotalCount));
-		PvzpDrawString(g, waitText, BOARD_WIDTH / 2, 41, RelaySlateUi::SmallFont(), Color(212, 226, 240), DS_ALIGN_CENTER);
-
-		const Rect btn = ScorePrepReadyButtonRect();
-		const bool hovered = mWidgetManager && mWidgetManager->mMouseIn &&
-			btn.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-		const std::string label = room.prepSelfReady
-			? mApp->GetString("RELAY_SCORE_PREP_CANCEL", "Cancel Ready")
-			: mApp->GetString("RELAY_SCORE_PREP_READY", "Ready for Battle");
-		DrawStoneButton(g, btn.mX, btn.mY, btn.mWidth, btn.mHeight, false, hovered, label);
+		DockText(g, {x + 14, y + 25, textWidth, 18}, count, 11, ivory);
+		DrawScorePrepStoneButton(g, button, down, hover);
+		DockText(g, {button.mX + 9, button.mY + int(down), button.mWidth - 18, button.mHeight},
+			ready ? mApp->GetString("RELAY_SCORE_PREP_CANCEL", "Cancel Ready")
+			      : mApp->GetString("RELAY_SCORE_PREP_READY", "Ready for Battle"), 13,
+			ready ? Color(230, 236, 245) : Color(245, 215, 110));
 		return;
 	}
 
-	if (room.phase != 'P' || room.finish != RelayClient::FinishKind::None)
-		return;
-
-	// 2. Top-left/center compact Score & Endless Timer badges (avoiding columns 8-9)
-	{
-		const Rect scoreBox(BOARD_WIDTH / 2 - 110, 4, 220, 32);
-		g->SetColor(Color(22, 30, 44, 212));
-		g->FillRect(scoreBox);
-		g->SetColor(Color(196, 162, 92, 220));
-		g->DrawRect(scoreBox.mX, scoreBox.mY, scoreBox.mWidth - 1, scoreBox.mHeight - 1);
-		const auto scoreStr = std::vformat(
-			mApp->GetString("RELAY_SCORE_HUD_NORMALIZED", "Rank Score {}"),
-			std::make_format_args(room.normalizedRankScore));
-		PvzpDrawString(g, scoreStr, scoreBox.mX + scoreBox.mWidth / 2, scoreBox.mY + 21,
-			RelaySlateUi::SmallFont(), Color(255, 233, 166), DS_ALIGN_CENTER);
-	}
-
+	auto digits = std::to_string(room.normalizedRankScore);
+	for (int i = int(digits.size()) - 3; i > int(digits.front() == '-'); i -= 3)
+		digits.insert(i, 1, ',');
+	const auto score = std::vformat(mApp->GetString("RELAY_SCORE_HUD_NORMALIZED", "Rank Score {}"),
+		std::make_format_args(digits));
+	const int side = w / 2 - 44;
+	DockText(g, {x + 12, y + 7, side, 19}, score, 13, gold);
+	const int threshold = std::max(1, ScoreModeRules::SunDropThresholdBp(room.stage.index, mStageSunDropCount));
+	const int charge = std::clamp(mApp->mScoreKillValueBpAccum, 0, threshold);
+	const int unit = std::max(1, ScoreModeRules::BpPerValue());
+	const auto ratio = std::format("{:g}/{:g}", double(charge) / unit, double(threshold) / unit);
+	DockText(g, {x + 12, y + 26, side, 17},
+		std::vformat(mApp->GetString("RELAY_SCORE_SUN_ACCUM_HUD", "Sun {}"), std::make_format_args(ratio)), 11, ivory);
+	Graphics chargeBar(*g);
+	const int barWidth = std::max(0, side - 18);
+	chargeBar.SetColor(Color(50, 35, 20, 180));
+	chargeBar.FillRect(x + 21, y + 43, barWidth, 2);
+	chargeBar.SetColor(gold);
+	chargeBar.FillRect(x + 21, y + 43, barWidth * charge / threshold, 2);
 	if (IsRelayScoreEndless())
 	{
-		const Rect timerBox(BOARD_WIDTH / 2 - 96, 40, 192, 28);
-		g->SetColor(Color(38, 18, 22, 222));
-		g->FillRect(timerBox);
-		g->SetColor(room.endlessRemainingMs <= 15000 ? Color(255, 96, 86) : Color(230, 186, 98));
-		g->DrawRect(timerBox.mX, timerBox.mY, timerBox.mWidth - 1, timerBox.mHeight - 1);
-		std::string label;
-		if (room.endlessRemainingMs == 0)
-		{
-			label = mApp->GetString("RELAY_SCORE_ENDLESS_CLEARING", "Sky-Strike Clearing...");
-		}
-		else
-		{
-			const uint64_t totalSec = (room.endlessRemainingMs + 999) / 1000;
-			const std::string clock = std::format("{:02}:{:02}", totalSec / 60, totalSec % 60);
-			label = std::vformat(mApp->GetString("RELAY_SCORE_ENDLESS_TIMER", "Endless {}"),
-				std::make_format_args(clock));
-		}
-		PvzpDrawString(g, label, timerBox.mX + timerBox.mWidth / 2, timerBox.mY + 19,
-			RelaySlateUi::SmallFont(), Color(255, 240, 210), DS_ALIGN_CENTER);
+		const auto seconds = (room.endlessRemainingMs + 999) / 1000;
+		const auto clock = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
+		const std::string label = seconds ? std::vformat(mApp->GetString("RELAY_SCORE_ENDLESS_TIMER", "Final Horde · {} left"),
+			std::make_format_args(clock)) : std::string(mApp->GetString("RELAY_SCORE_ENDLESS_CLEARING", "Sky-Strike Clearing..."));
+		const Rect timer(middle, y + 9, w / 2 - 10, 34);
+		RelayDraftUi::DrawHudArt(g, *mApp, Art::Pact, timer);
+		const int pulse = 176 + int(72 * std::sin(SDL_GetTicks() * 0.008));
+		DockText(g, {middle + 10, timer.mY, timer.mWidth - 20, 34}, label, 13,
+			seconds && seconds <= 30 ? Color(255, pulse, pulse) : ivory);
+		return;
 	}
 
-	// 2.5 Compact cumulative kill-value sun accumulator micro-HUD (safe zone below Sun Bank)
+	RelayDraftUi::DrawHudArt(g, *mApp, Art::Crest, {middle - 29, y - 6, 58, 58});
+	DockText(g, {middle - 21, y - 6, 42, 58}, std::format("×{:.2f}", room.rushTotalMultBp / 100.0), 13, gold);
+
+	const int count = int(room.rushCapsules.size());
+	const int columns = side >= 136 && count > 2 ? 2 : 1;
+	const int shown = count > columns * 2 ? columns * 2 - 1 : count;
+	const int cell = side / columns;
+	for (int i = 0; i < shown + int(count > shown); ++i)
 	{
-		const int threshold = std::max(1, ScoreModeRules::SunDropThresholdBp());
-		const int accumBp = std::clamp(mApp->mScoreKillValueBpAccum, 0, threshold);
-		const double accumVal = static_cast<double>(accumBp) / static_cast<double>(std::max(1, ScoreModeRules::BpPerValue()));
-		const double targetVal = static_cast<double>(threshold) / static_cast<double>(std::max(1, ScoreModeRules::BpPerValue()));
-		const int nextDropSun = ScoreModeRules::SunDropAmount();
-		const Rect accBox(12, 90, 132, 26);
-		g->SetColor(Color(22, 30, 44, 218));
-		g->FillRect(accBox);
-		const int barW = static_cast<int>(static_cast<int64_t>(accBox.mWidth - 4) * accumBp / threshold);
-		g->SetColor(Color(232, 182, 62, 180));
-		g->FillRect(accBox.mX + 2, accBox.mY + accBox.mHeight - 6, barW, 4);
-		g->SetColor(Color(196, 162, 92, 220));
-		g->DrawRect(accBox.mX, accBox.mY, accBox.mWidth - 1, accBox.mHeight - 1);
-		const std::string valStr = (accumBp % 100 == 0)
-			? std::format("{:.0f}/{:.0f}", accumVal, targetVal)
-			: std::format("{:.1f}/{:.0f}", accumVal, targetVal);
-		const std::string accStr = std::vformat(
-			mApp->GetString("RELAY_SCORE_SUN_ACCUM_HUD", "Sun Charge {} (+{})"),
-			std::make_format_args(valStr, nextDropSun));
-		PvzpDrawString(g, accStr, accBox.mX + accBox.mWidth / 2, accBox.mY + 15,
-			RelaySlateUi::SmallFont(), Color(255, 236, 162), DS_ALIGN_CENTER);
-	}
-
-	// 3. Uncapped Rush-Wave Multiplier Badge + 60s Capsule Stack (below sun charge bar, clear of columns 8-9)
-	if (room.rushTotalMultBp > 100 || !room.rushCapsules.empty())
-	{
-		const int baseX = 12;
-		const int baseY = 120;
-		const Rect badge(baseX, baseY, 128, 28);
-		g->SetColor(Color(48, 34, 14, 232));
-		g->FillRect(badge);
-		g->SetColor(Color(246, 200, 92));
-		g->DrawRect(badge.mX, badge.mY, badge.mWidth - 1, badge.mHeight - 1);
-		const std::string multNum = std::format("{:.2f}", static_cast<double>(room.rushTotalMultBp) / 100.0);
-		const std::string multStr = std::vformat(mApp->GetString("RELAY_SCORE_RUSH_MULT", "Total ×{}"),
-			std::make_format_args(multNum));
-		PvzpDrawString(g, multStr, badge.mX + badge.mWidth / 2, badge.mY + 19,
-			RelaySlateUi::SmallFont(), Color(255, 234, 150), DS_ALIGN_CENTER);
-
-		const size_t shown = std::min<size_t>(4, room.rushCapsules.size());
-		for (size_t i = 0; i < shown; ++i)
+		const Rect slot(middle + 32 + i % columns * cell, y + (count == 1 ? 16 : 6 + i / columns * 20), cell - 1, 20);
+		RelayDraftUi::DrawHudArt(g, *mApp, Art::Capsule, slot);
+		const Rect content(slot.mX + 6, slot.mY - 1, slot.mWidth - 12, 19);
+		if (i == shown)
 		{
-			const auto& cap = room.rushCapsules[i];
-			const Rect cRect(baseX, baseY + 32 + static_cast<int>(i) * 24, 114, 20);
-			g->SetColor(Color(24, 34, 48, 220));
-			g->FillRect(cRect);
-			const int fillW = static_cast<int>(static_cast<uint64_t>(cRect.mWidth - 2) *
-				std::min<uint64_t>(cap.remainingMs, 60000) / 60000);
-			g->SetColor(Color(196, 148, 56, 175));
-			g->FillRect(cRect.mX + 1, cRect.mY + 1, fillW, cRect.mHeight - 2);
-			g->SetColor(Color(235, 194, 96, 220));
-			g->DrawRect(cRect.mX, cRect.mY, cRect.mWidth - 1, cRect.mHeight - 1);
-			const uint64_t secVal = (cap.remainingMs + 999) / 1000;
-			const std::string cSec = std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(secVal));
-			const std::string cText = std::format("×{:.2f}  {}", static_cast<double>(cap.multBp) / 100.0, cSec);
-			PvzpDrawString(g, cText, cRect.mX + cRect.mWidth / 2, cRect.mY + 15,
-				RelaySlateUi::SmallFont(), Color(255, 246, 220), DS_ALIGN_CENTER);
+			const int extra = count - shown;
+			DockText(g, content, std::vformat(mApp->GetString("RELAY_SCORE_RUSH_MORE", "+{} more"),
+				std::make_format_args(extra)), 10, gold);
+			break;
 		}
-		if (room.rushCapsules.size() > 4)
-		{
-			const int extra = static_cast<int>(room.rushCapsules.size() - 4);
-			const Rect moreRect(baseX, baseY + 32 + 4 * 24, 72, 20);
-			g->SetColor(Color(52, 38, 18, 225));
-			g->FillRect(moreRect);
-			g->SetColor(Color(246, 200, 92));
-			g->DrawRect(moreRect.mX, moreRect.mY, moreRect.mWidth - 1, moreRect.mHeight - 1);
-			const std::string moreStr = std::vformat(mApp->GetString("RELAY_SCORE_RUSH_MORE", "+{} more"),
-				std::make_format_args(extra));
-			PvzpDrawString(g, moreStr, moreRect.mX + moreRect.mWidth / 2, moreRect.mY + 15,
-				RelaySlateUi::SmallFont(), Color(255, 234, 150), DS_ALIGN_CENTER);
-		}
-	}
-
-	// 4. P1-P3 Circular 16s Rush-Wave Countdown Button (bottom-right)
-	if (!IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
-		mCurrentWave > 0 && mCurrentWave < mNumWaves)
-	{
-		const Rect btn = ScoreRushWaveButtonRect();
-		const int windowMs = std::max(1, ScoreModeRules::RushWindowMs());
-		const int progressBp = std::clamp(mScoreRushWindowMs * 10000 / windowMs, 1, 10000);
-		const int nextMultBp = ScoreModeRules::RushMultiplierBp(progressBp, mApp->GetRelayPerks().HasScoreRushHorn());
-		const bool hovered = mWidgetManager && mWidgetManager->mMouseIn &&
-			btn.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-
-		const int cx = btn.mX + btn.mWidth / 2;
-		const int cy = btn.mY + btn.mHeight / 2;
-		const int r = btn.mWidth / 2 - 2;
-		// Draw circular background + segmented radial ring
-		g->SetColor(hovered ? Color(68, 48, 20, 240) : Color(32, 40, 56, 232));
-		g->FillRect(btn.mX + 6, btn.mY + 6, btn.mWidth - 12, btn.mHeight - 12);
-		constexpr int kSegments = 36;
-		const int litSegments = (kSegments * progressBp + 9999) / 10000;
-		for (int i = 0; i < kSegments; ++i)
-		{
-			const float ang = -1.5707963f + (6.2831853f * static_cast<float>(i)) / static_cast<float>(kSegments);
-			const int px = cx + static_cast<int>(std::lround(std::cos(ang) * static_cast<float>(r)));
-			const int py = cy + static_cast<int>(std::lround(std::sin(ang) * static_cast<float>(r)));
-			g->SetColor(i < litSegments ? Color(250, 204, 84) : Color(70, 82, 100, 160));
-			g->FillRect(px - 2, py - 2, 5, 5);
-		}
-		const std::string multStr = std::format("{:.2f}", static_cast<double>(nextMultBp) / 100.0);
-		const std::string btnText = std::vformat(mApp->GetString("RELAY_SCORE_RUSH_BTN", "Rush ×{}"),
-			std::make_format_args(multStr));
-		PvzpDrawString(g, btnText, cx, cy - 2, RelaySlateUi::SmallFont(), Color(255, 236, 162), DS_ALIGN_CENTER);
-		const int rushSec = (mScoreRushWindowMs + 999) / 1000;
-		PvzpDrawString(g, std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(rushSec)),
-			cx, cy + 16, RelaySlateUi::SmallFont(), Color(230, 240, 250), DS_ALIGN_CENTER);
+		const auto& cap = room.rushCapsules[i];
+		const auto seconds = (cap.remainingMs + 999) / 1000;
+		const auto time = std::vformat(mApp->GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(seconds));
+		DockText(g, content, std::format("×{:.2f} {}", cap.multBp / 100.0, time), 10, ivory);
+		Graphics bar(*g);
+		bar.SetColor(Color(243, 185, 66));
+		bar.FillRect(content.mX, slot.mY + 15, int(content.mWidth * std::min<uint64_t>(cap.remainingMs, ScoreModeRules::RushDurationMs()) / ScoreModeRules::RushDurationMs()), 2);
 	}
 }
 
@@ -17014,15 +17287,12 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 {
 	if (aRoom.finish == RelayClient::FinishKind::DefeatPending && aRoom.defeatScene.kind != ZOMBIE_INVALID)
 		return;
-	const auto aFill = [g](const Rect& theRect, const Color& theColor) {
-		g->SetColor(theColor);
-		g->FillRect(theRect);
+	using namespace RelayTombUi;
+	const auto drawCountdown = [&](Rect slot, int total, Color tint) {
+		Progress(g,slot,aRemaining,total,tint);
+		Text(g,slot,Format(app,"RELAY_STAGE_NEXT_COUNTDOWN","Next stage in {}s",
+			std::max<uint64_t>(1,(aRemaining+999)/1000)),14,Color::White);
 	};
-	const auto aFillScreen = [g](const Color& theColor) {
-		g->SetColor(theColor);
-		g->FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
-	};
-	const Color aGold(255, 233, 171);
 	if (aRoom.finish == RelayClient::FinishKind::StageClear)
 	{
 		if (aRoom.gameMode == RelayClient::GameMode::Score)
@@ -17032,7 +17302,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 			const ScoreModeRules::TransitionLedger ledger = aRoom.hasTransitionLedger
 				? aRoom.transitionLedger
 				: (board ? board->mScoreTransitionLedger : ScoreModeRules::TransitionLedger{});
-			const bool hasPlantRefundAnim = ledger.plantRefundSun > 0;
+			const bool hasPlantRefundAnim = ledger.plantRefundSun > 0 && app.GetRelayPerks().ScoreRootRecyclePercent() > 0;
 			// Phase 1 (0.0 - 1.1s): ONLY play plant-sparkle flight animation when root recycle actually refunded > 0 sun!
 			if (hasPlantRefundAnim && aElapsed < 1100 && board)
 			{
@@ -17050,132 +17320,52 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 					RelayDraftUi::DrawStarSparkleAt(g, app, ox, oy, 22.0f, 245);
 				}
 				const int riseY = 230 - static_cast<int>(t * 44.0f);
-				const auto recStr = std::vformat(
-					app.GetString("RELAY_SCORE_TRANSITION_RECYCLE", "Root Recycle +{} Sun"),
-					std::make_format_args(ledger.plantRefundSun));
-				const int stageBonus = ScoreModeRules::StageClearBonus(aRoom.hasStage ? aRoom.stage.index : 1);
-				const auto bonusStr = std::vformat(
-					app.GetString("RELAY_SCORE_TRANSITION_STAGE_BONUS", "Stage Clear +{}"),
-					std::make_format_args(stageBonus));
-				PvzpDrawString(g, recStr, BOARD_WIDTH / 2, riseY, RelaySlateUi::TitleFont(),
-					Color(255, 236, 140), DS_ALIGN_CENTER);
-				PvzpDrawString(g, bonusStr, BOARD_WIDTH / 2, riseY + 30, RelaySlateUi::HeadingFont(),
-					Color(175, 236, 145), DS_ALIGN_CENTER);
+				Text(g,{155,riseY-20,490,32},Format(app,"RELAY_SCORE_TRANSITION_RECYCLE","Root Recycle +{} Sun",
+					Number(ledger.plantRefundSun)),19,Gold);
+				Text(g,{155,riseY+12,490,28},Format(app,"RELAY_SCORE_TRANSITION_STAGE_BONUS","Stage Clear +{}",
+					Number(ScoreModeRules::StageClearBonus(aRoom.hasStage ? aRoom.stage.index : 1))),15,Green);
 			}
-			// Phase 2: Two-card curtain — Left hex_card_gold 5-step economic ledger, Right hex_card_amplified clean terrain preview
 			else
 			{
-				const int startMs = hasPlantRefundAnim ? 1100 : 0;
-				const int curtainAlpha = std::min(238, std::max(0, aElapsed - startMs) * 238 / 260);
-				aFillScreen(Color(14, 20, 34, curtainAlpha));
-
-				const int stageBonus = ScoreModeRules::StageClearBonus(aRoom.hasStage ? aRoom.stage.index : 1);
-				PvzpDrawString(g, app.GetString("RELAY_STAGE_CLEAR", "Stage Clear"),
-					BOARD_WIDTH / 2, 74, RelaySlateUi::TitleFont(), aGold, DS_ALIGN_CENTER);
-				const auto bonusStr = std::vformat(
-					app.GetString("RELAY_SCORE_TRANSITION_STAGE_BONUS", "Stage Clear +{}"),
-					std::make_format_args(stageBonus));
-				const auto rankStr = std::vformat(
-					app.GetString("RELAY_SCORE_HUD_NORMALIZED", "Rank Score {}"),
-					std::make_format_args(aRoom.normalizedRankScore));
-				PvzpDrawString(g, bonusStr + "  ·  " + rankStr, BOARD_WIDTH / 2, 102, RelaySlateUi::HeadingFont(),
-					Color(218, 240, 186), DS_ALIGN_CENTER);
-
-				// Left Card: 5-step transition ledger (hex_card_gold.png)
-				const Rect leftCard(BOARD_WIDTH / 2 - 294, 126, 286, 336);
-				RelayDraftUi::DrawHandPaintedGoldCardFrame(g, app, leftCard);
-				PvzpDrawString(g, app.GetString("RELAY_SCORE_LEDGER_TITLE", "Stage Settlement Ledger"),
-					leftCard.mX + leftCard.mWidth / 2, leftCard.mY + 38, RelaySlateUi::HeadingFont(),
-					Color(255, 236, 166), DS_ALIGN_CENTER);
-
-				int rowY = leftCard.mY + 74;
-				const auto drawLedgerRow = [&](const std::string& label, const std::string& value, const Color& valCol) {
-					PvzpDrawString(g, label, leftCard.mX + 24, rowY, RelaySlateUi::SmallFont(),
-						Color(224, 232, 244), DS_ALIGN_LEFT);
-					PvzpDrawString(g, value, leftCard.mX + leftCard.mWidth - 24, rowY, RelaySlateUi::SmallFont(),
-						valCol, DS_ALIGN_RIGHT);
-					rowY += 32;
-				};
-				drawLedgerRow(app.GetString("RELAY_SCORE_LEDGER_WALLET", "Unspent Sun"),
-					std::format("{}", ledger.walletCarryover), Color(255, 244, 198));
+				struct Row { std::string label, value; Color color; };
+				std::vector<Row> rows;
+				rows.push_back({app.GetString("RELAY_SCORE_LEDGER_WALLET","Unspent Sun"),Number(ledger.walletCarryover),White});
 				if (ledger.interestSun > 0)
-				{
-					drawLedgerRow(app.GetString("RELAY_SCORE_LEDGER_INTEREST", "Sun Compound"),
-						std::format("+{}", ledger.interestSun), Color(255, 220, 104));
-				}
+					rows.push_back({app.GetString("RELAY_SCORE_LEDGER_INTEREST","Sun Compound"),"+"+Number(ledger.interestSun),Green});
 				if (ledger.plantRefundSun > 0)
-				{
-					drawLedgerRow(app.GetString("RELAY_SCORE_LEDGER_REFUND", "Root Recycle"),
-						std::format("+{}", ledger.plantRefundSun), Color(162, 236, 152));
-				}
-				drawLedgerRow(app.GetString("RELAY_SCORE_LEDGER_SUPPLY", "Transition Supply"),
-					std::format("+{}", ledger.transitionSupplySun), Color(176, 224, 255));
+					rows.push_back({app.GetString("RELAY_SCORE_LEDGER_REFUND","Root Recycle"),"+"+Number(ledger.plantRefundSun),Green});
+				// Already net of Supply Shortage, including the configured floor.
+				rows.push_back({app.GetString("RELAY_SCORE_LEDGER_SUPPLY","Transition Supply"),"+"+Number(ledger.transitionSupplySun),Blue});
 				if (ledger.reserveSun > 0)
-				{
-					drawLedgerRow(app.GetString("RELAY_SCORE_LEDGER_RESERVE", "Reserve Bonus"),
-						std::format("+{}", ledger.reserveSun), Color(255, 212, 132));
-				}
-				aFill(Rect(leftCard.mX + 22, leftCard.mY + leftCard.mHeight - 72, leftCard.mWidth - 44, 2),
-					Color(216, 180, 98, 175));
-				PvzpDrawString(g, app.GetString("RELAY_SCORE_LEDGER_TOTAL", "Next Stage Sun"),
-					leftCard.mX + 24, leftCard.mY + leftCard.mHeight - 40, RelaySlateUi::BodyFont(),
-					aGold, DS_ALIGN_LEFT);
-				PvzpDrawString(g, std::format("{}", ledger.totalNextSun),
-					leftCard.mX + leftCard.mWidth - 24, leftCard.mY + leftCard.mHeight - 40, RelaySlateUi::HeadingFont(),
-					Color(255, 242, 156), DS_ALIGN_RIGHT);
+					rows.push_back({app.GetString("RELAY_SCORE_LEDGER_RESERVE","Reserve Bonus"),"+"+Number(ledger.reserveSun),Color(255,212,59)});
 
-				// Right Card: Next Stage Clean Terrain Preview (hex_card_amplified.png)
-				const Rect rightCard(BOARD_WIDTH / 2 + 8, 126, 286, 336);
-				RelayDraftUi::DrawHandPaintedAmplifiedCardFrame(g, app, rightCard);
-				PvzpDrawString(g, app.GetString("RELAY_SCORE_TRANSITION_NEXT_HEADER", "Next Stage Preview"),
-					rightCard.mX + rightCard.mWidth / 2, rightCard.mY + 38, RelaySlateUi::HeadingFont(),
-					Color(176, 222, 255), DS_ALIGN_CENTER);
-				auto mapLabel = [&app](int m) -> std::string {
-					switch (m)
-					{
-					case 0: return std::string(app.GetString("HEX_TEST_MAP_DAY", "Day Lawn"));
-					case 1: return std::string(app.GetString("HEX_TEST_MAP_NIGHT", "Night Lawn"));
-					case 2: return std::string(app.GetString("HEX_TEST_MAP_POOL", "Pool"));
-					case 3: return std::string(app.GetString("HEX_TEST_MAP_FOG", "Fog Pool"));
-					case 4: return std::string(app.GetString("HEX_TEST_MAP_ROOF", "Roof"));
-					default: return "?";
-					}
-				};
-				const std::string tName = mapLabel(aRoom.nextStageMap);
-				const int nextStageNum = std::min(ScoreModeRules::kStageCount, (aRoom.hasStage ? aRoom.stage.index : 1) + 1);
-				const std::string stageTag = std::format("P{}", nextStageNum);
-				PvzpDrawString(g, stageTag, rightCard.mX + rightCard.mWidth / 2, rightCard.mY + 114,
-					RelaySlateUi::TitleFont(), Color(255, 244, 198), DS_ALIGN_CENTER);
-				if (aRoom.nextStageMutatorId.empty())
+				const int h = 282 + int(rows.size())*28;
+				const int y = 328-h/2;
+				const auto footer = DrawStageClearTombPanel(g,app,{208,y,384,h});
+				Text(g,{277,y+36,246,34},app.GetString("RELAY_STAGE_CLEAR","Stage Clear"),19,Gold);
+				Well(g,{267,y+76,266,26});
+				const auto bonus = Format(app,"RELAY_SCORE_TRANSITION_STAGE_BONUS","Stage Clear +{}",
+					Number(ScoreModeRules::StageClearBonus(aRoom.hasStage ? aRoom.stage.index : 1)));
+				const auto rank = Format(app,"RELAY_SCORE_HUD_NORMALIZED","Rank Score {}",Number(aRoom.normalizedRankScore));
+				Text(g,{271,y+76,258,26},bonus+" · "+rank,13,Gold);
+				Well(g,{324,y+129,152,26},true);
+				Text(g,{328,y+129,144,26},app.GetString("RELAY_SCORE_LEDGER_TITLE","Sun Ledger"),14);
+				int line = y+163;
+				for (const auto& row : rows)
 				{
-					PvzpDrawString(g, tName, rightCard.mX + rightCard.mWidth / 2, rightCard.mY + 174,
-						RelaySlateUi::TitleFont(), Color(255, 232, 168), DS_ALIGN_CENTER);
+					Text(g,{283,line,142,28},row.label,13,White,DS_ALIGN_LEFT);
+					Text(g,{425,line,92,28},row.value,14,row.color,DS_ALIGN_RIGHT);
+					line += 28;
 				}
-				else
-				{
-					const auto nextStr = std::vformat(
-						app.GetString("RELAY_SCORE_TRANSITION_NEXT_INFO", "Terrain: {}  ·  Mutator: {}"),
-						std::make_format_args(tName, aRoom.nextStageMutatorId));
-					PvzpDrawString(g, nextStr, rightCard.mX + rightCard.mWidth / 2, rightCard.mY + 174,
-						RelaySlateUi::BodyFont(), Color(255, 232, 168), DS_ALIGN_CENTER);
-				}
-				if (nextStageNum == ScoreModeRules::kStageCount)
-				{
-					PvzpDrawString(g, app.GetString("RELAY_SCORE_NEXT_P4_HINT", "Final 150s Endless Horde"),
-						rightCard.mX + rightCard.mWidth / 2, rightCard.mY + 226, RelaySlateUi::SmallFont(),
-						Color(255, 188, 134), DS_ALIGN_CENTER);
-				}
-
-				const int aSeconds = std::max(1, static_cast<int>((aRemaining + 999) / 1000));
-				const auto aCountdown = std::vformat(
-					app.GetString("RELAY_STAGE_NEXT_COUNTDOWN", "Advancing to next stage in {}s"),
-					std::make_format_args(aSeconds));
-				PvzpDrawString(g, aCountdown, BOARD_WIDTH / 2, 494, RelaySlateUi::HeadingFont(),
-					Color(214, 228, 244), DS_ALIGN_CENTER);
+				Fill(g,{283,line+4,234,1},Color(126,122,143));
+				Text(g,{283,line+10,123,32},app.GetString("RELAY_SCORE_LEDGER_TOTAL","Next Stage Sun"),15,Gold,DS_ALIGN_LEFT);
+				Reanimation sun;
+				sun.ReanimationInitializeType(420,line+26,REANIM_SUN);
+				sun.OverrideScale(0.28f,0.28f);
+				sun.Draw(g);
+				Text(g,{436,line+10,81,32},Number(ledger.totalNextSun),19,Gold,DS_ALIGN_RIGHT);
+				drawCountdown(footer,aTotalMs,Gold);
 			}
-			constexpr int aFadeMs = 300;
-			if (aRemaining < aFadeMs)
-				aFillScreen(Color(0, 0, 0, 255 * (aFadeMs - static_cast<int>(aRemaining)) / aFadeMs));
 			return;
 		}
 		const int aElapsed = RelayStageClearMs - static_cast<int>(std::min<uint64_t>(RelayStageClearMs, aRemaining));
@@ -17188,149 +17378,143 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 			aHud.Translate(board->mX - aSlide, board->mY);
 			board->DrawRelaySupport(&aHud);
 		}
-		const int anAlpha = std::min(255, aElapsed * 255 / 140);
-		const int aCenterX = BOARD_WIDTH / 2;
-		const int aBannerY = 96 + 10 * anAlpha / 255;
-		const int aSeconds = std::max(1, static_cast<int>((aRemaining + 999) / 1000));
-		const auto aCountdown = std::vformat(
-			app.GetString("RELAY_STAGE_NEXT_COUNTDOWN", "Advancing to next stage in {}s"),
-			std::make_format_args(aSeconds));
-		aFill(Rect(aCenterX - 196, aBannerY, 392, 70), Color(46, 31, 18, anAlpha * 235 / 255));
-		aFill(Rect(aCenterX - 196, aBannerY + 68, 392, 2), Color(184, 138, 66, anAlpha));
-		PvzpDrawString(g, app.GetString("RELAY_STAGE_CLEAR", "Stage Clear"), aCenterX, aBannerY + 30,
-			RelaySlateUi::TitleFont(), Color(aGold.mRed, aGold.mGreen, aGold.mBlue, anAlpha), DS_ALIGN_CENTER);
-		PvzpDrawString(g, aCountdown, aCenterX, aBannerY + 55,
-			RelaySlateUi::SmallFont(), Color(aGold.mRed, aGold.mGreen, aGold.mBlue, anAlpha), DS_ALIGN_CENTER);
-		constexpr int aFadeMs = 450;
-		if (aRemaining < aFadeMs)
-			aFillScreen(Color(0, 0, 0, 255 * (aFadeMs - static_cast<int>(aRemaining)) / aFadeMs));
+		const bool reward = board && board->mRelayVariantBagSpawned && board->mRelayVariantBagUnits > 0;
+		const Rect r(208,104,384,reward ? 206 : 198);
+		const auto footer = DrawStageClearTombPanel(g,app,r);
+		const auto title = aRoom.hasStage ? Format(app,"RELAY_RESULT_TOMB_CLEAR","Stage {} / {} Clear",
+			aRoom.stage.index,aRoom.stage.total) : app.GetString("RELAY_STAGE_CLEAR","Stage Clear");
+		Text(g,{273,r.mY+36,254,34},title,19,Color(232,241,255));
+		const int timeY = r.mY + (reward ? 76 : 115);
+		if (reward)
+			Well(g,{284,timeY,232,26});
+		const auto time = Format(app,"RELAY_RESULT_TOMB_BATTLE","Stage combat (local) {}",Clock(app.mResultClock.stageMs));
+		Text(g,{287,timeY,226,reward ? 26 : 20},time,14,Blue);
+		if (reward)
+		{
+			const auto dollars = int64_t(board->mRelayVariantBagUnits)*RelayCoinRules::kDisplayDollarsPerUnit;
+			Well(g,{290,r.mY+118,220,22});
+			Text(g,{295,r.mY+118,210,22},Format(app,"RELAY_RESULT_TOMB_BAG","Variant bag +${}",Number(dollars)),13,Gold);
+		}
+		drawCountdown(footer,RelayStageClearMs,Blue);
 		return;
 	}
 
+	const bool sandbox = app.mAugmentTestActive && board;
+	const auto countdown = Format(app,"RELAY_RESULT_AUTO_RETURN","Returning to the room in {}s",(aRemaining+999)/1000);
+	if (!sandbox && app.mResultClock.acknowledged)
+	{
+		Well(g,{245,112,310,34});
+		Text(g,{251,112,298,34},countdown,15,Gold);
+		return;
+	}
+	g->SetColor(Color(15,14,25,118));
+	g->FillFullScreenRect(Rect(0,0,BOARD_WIDTH,BOARD_HEIGHT));
 	if (aRoom.finish == RelayClient::FinishKind::DefeatPending)
 	{
-		aFillScreen(Color(18, 14, 10, 192));
-		PvzpDrawString(g, app.GetString("RELAY_RESULT_DEFEAT", "Defeat"), BOARD_WIDTH / 2, BOARD_HEIGHT / 2,
-			RelaySlateUi::TitleFont(), aGold, DS_ALIGN_CENTER);
+		RelayTombUi::Dialog(g,{200,248,400,120});
+		Text(g,{224,279,352,56},app.GetString("RELAY_RESULT_DEFEAT","Defeat"),19,Loss);
 		return;
 	}
-
-	const int anElapsed = RelayResultDisplayMs - static_cast<int>(std::min<uint64_t>(RelayResultDisplayMs, aRemaining));
-	const int anAlpha = std::min(255, 64 + anElapsed * 191 / 240);
-	const auto aTint = [anAlpha](const Color& theColor) {
-		return Color(theColor.mRed, theColor.mGreen, theColor.mBlue, theColor.mAlpha * anAlpha / 255);
-	};
-	constexpr int aRowHeight = 35;
-	constexpr int aPanelWidth = 656;
-	const bool aVictory = aRoom.finish == RelayClient::FinishKind::Victory;
-	std::string aCloudNotice;
-	if (!aRoom.serverAddress.empty())
+	const bool score = aRoom.gameMode == RelayClient::GameMode::Score;
+	const bool won = aRoom.finish == RelayClient::FinishKind::Victory;
+	const Color accent = !won ? Loss : score ? Gold : Color(143,211,255);
+	const auto title = score
+		? (won ? app.GetString("RELAY_RESULT_TOMB_SCORE_WIN","Score Mode · Victory") :
+			app.GetString("RELAY_RESULT_TOMB_SCORE_LOSS","Score Mode · Defeat"))
+		: (won ? app.GetString("RELAY_RESULT_TOMB_RACE_WIN","Race Mode · Victory") :
+			app.GetString("RELAY_RESULT_TOMB_RACE_LOSS","Race Mode · Defeat"));
+	RelayTombUi::Dialog(g,{80,123,640,436});
+	Text(g,{135,136,530,30},title,19,accent);
+	Well(g,{114,170,572,62});
+	const int mowers = 7 - std::popcount(aRoom.usedMowerRows & 127u);
+	const auto mowerLabel = Format(app,"RELAY_RESULT_TOMB_MOWERS","Mowers {}/7",mowers);
+	const auto member = std::ranges::find(aRoom.members,aRoom.self,&RelayClient::RoomMember::seat);
+	const int players = int(aRoom.resultRows.empty() ? aRoom.members.size() : aRoom.resultRows.size());
+	const int stage = aRoom.hasStage ? aRoom.stage.index : 1;
+	if (score)
 	{
-		if (aVictory && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::ClearedOnVictory)
-			aCloudNotice = app.GetString("RELAY_CLOUD_CLEARED_VICTORY", "Run cleared! Cloud save slot has been automatically released.");
-		else if (!aVictory && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::WipedOnDefeat)
-			aCloudNotice = app.GetString("RELAY_CLOUD_WIPED_DEFEAT", "Cloud save was wiped on defeat and the slot has been released.");
-	}
-	const int aCloudExtra = aCloudNotice.empty() ? 0 : 24;
-	const int aScoreSummaryExtra = aRoom.gameMode == RelayClient::GameMode::Score ? 24 : 0;
-	const int aPanelHeight = 144 + aCloudExtra + aScoreSummaryExtra + aRowHeight * static_cast<int>(aRoom.resultRows.size());
-	const int aLeft = (BOARD_WIDTH - aPanelWidth) / 2;
-	const int aTop = (BOARD_HEIGHT - aPanelHeight) / 2;
-	const int aMiddle = BOARD_WIDTH / 2;
-	aFillScreen(aTint(Color(12, 9, 7, 187)));
-	aFill(Rect(aLeft, aTop, aPanelWidth, aPanelHeight), aTint(Color(46, 32, 21, 249)));
-	g->SetColor(aTint(Color(169, 129, 74)));
-	g->DrawRect(aLeft, aTop, aPanelWidth - 1, aPanelHeight - 1);
-	const auto aDraw = [g, &aTint](std::string_view theText, int theX, int theY, _Font* theFont, const Color& theColor) {
-		PvzpDrawString(g, theText, theX, theY, theFont, aTint(theColor), DS_ALIGN_CENTER);
-	};
-	const std::string aResultTitle = aRoom.gameMode == RelayClient::GameMode::Score
-		? std::string(app.GetString("RELAY_SCORE_RESULTS_TITLE", "Score Mode · Match Results"))
-		: std::string(app.GetString("RELAY_MODE_RACE", "Race Mode")) + " · " +
-			std::string(app.GetString("RELAY_RESULT_TITLE", "Match Results"));
-	aDraw(aResultTitle, aMiddle, aTop + 31, RelaySlateUi::TitleFont(), aGold);
-	auto aResult = aVictory ? app.GetString("RELAY_RESULT_VICTORY", "Victory") : app.GetString("RELAY_RESULT_DEFEAT", "Defeat");
-	if (aRoom.gameMode == RelayClient::GameMode::Score)
-	{
-		const auto normStr = std::vformat(
-			app.GetString("RELAY_SCORE_HUD_NORMALIZED", "Rank Score {}"),
-			std::make_format_args(aRoom.normalizedRankScore));
-		aResult = aResult + "  ·  " + normStr;
-	}
-	else if (!aVictory && aRoom.defeatScene.kind != ZOMBIE_INVALID)
-	{
-		const std::string aZombieName = aRoom.defeatScene.kind == ZOMBIE_EXPLORER
-			? std::string(app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
-			: std::string(PvzpStringTranslate(std::format("[{}]", GetZombieDefinition(aRoom.defeatScene.kind).mZombieName)));
-		aResult = std::vformat(app.GetString("RELAY_RESULT_BREACH_ZOMBIE", "Defeat - {} entered the house"),
-			std::make_format_args(aZombieName));
-	}
-	aDraw(aResult, aMiddle, aTop + 56, RelaySlateUi::HeadingFont(), aVictory ? Color(175, 222, 119) : Color(255, 167, 140));
-	if (aRoom.gameMode == RelayClient::GameMode::Score)
-	{
-		const int remSun = (aVictory && board) ? std::max(0, board->mSunMoney) : 0;
-		const int64_t remSunPts = static_cast<int64_t>(remSun) * ScoreModeRules::RemainingSunScorePerSun();
-		const auto subSummary = aVictory
-			? std::vformat(
-				app.GetString("RELAY_SCORE_RESULTS_BREAKDOWN_WIN", "Team Public {}  ·  Remaining Sun {} (×1 = +{})"),
-				std::make_format_args(aRoom.teamPublicScore, remSun, remSunPts))
-			: std::vformat(
-				app.GetString("RELAY_SCORE_RESULTS_BREAKDOWN_LOSS", "Team Public {}  ·  Total Score {}"),
-				std::make_format_args(aRoom.teamPublicScore, aRoom.rawTeamTotalScore));
-		aDraw(subSummary, aMiddle, aTop + 76, RelaySlateUi::SmallFont(), Color(224, 232, 242));
-	}
-	const int aHeaderY = aTop + 80 + aScoreSummaryExtra;
-	aFill(Rect(aLeft + 16, aTop + 64 + aScoreSummaryExtra, aPanelWidth - 32, 25), aTint(Color(78, 56, 32)));
-	aDraw(app.GetString("RELAY_RESULT_PLAYER", "Player"), aLeft + 120, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-	if (aRoom.gameMode == RelayClient::GameMode::Score)
-	{
-		aDraw(app.GetString("RELAY_SCORE_RESULT_SEAT_SCORE", "Seat Score"), aLeft + 282, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-		aDraw(app.GetString("RELAY_RESULT_DAMAGE", "Damage Dealt"), aLeft + 422, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-		aDraw(app.GetString("RELAY_RESULT_SUN_SUPPORT", "Sun Support"), aLeft + 566, aHeaderY, RelaySlateUi::SmallFont(), aGold);
+		const auto outcome = won ? app.GetString("RELAY_RESULT_VICTORY","Victory") : app.GetString("RELAY_RESULT_DEFEAT","Defeat");
+		Text(g,{123,173,554,30},Format(app,"RELAY_RESULT_TOMB_RANK","Rank Score {}",Number(aRoom.normalizedRankScore)),19,Gold);
+		Text(g,{123,203,554,24},Format(app,"RELAY_RESULT_TOMB_TEAM","Team {} · {} players · {} P{}",
+			Number(aRoom.rawTeamTotalScore),players,outcome,stage),13);
+		const auto notSettled = app.GetString("RELAY_RESULT_TOMB_NO_BONUS","Not awarded");
+		const int64_t mowerPoints = won ? int64_t(mowers)*ActiveGameConfig::Int("score_mode.mowerBonusPerSlot",4000,0,100000) : 0;
+		const auto publicLabel = Format(app,"RELAY_RESULT_TOMB_PUBLIC","Team Public {}",Number(aRoom.teamPublicScore));
+		const bool seated = aRoom.self >= 1 && aRoom.self <= 4 && !aRoom.observerSeat;
+		const int64_t seat = seated ? aRoom.seatScores[aRoom.self-1] : 0;
+		const bool hasSun = seated && won && board;
+		const int sun = hasSun ? std::max(0, sandbox || !board->mScoreStageRecycleSent ?
+			board->mSunMoney : board->mScoreTransitionLedger.walletCarryover) : 0;
+		const int rate = ScoreModeRules::RemainingSunScorePerSun();
+		const int64_t converted = int64_t(sun)*rate;
+		const int64_t plantPoints = hasSun && !sandbox ?
+			int64_t(board->mScoreTransitionRecycleSun)*ScoreModeRules::SurvivingPlantScorePerSun() : 0;
+		const auto output = Format(app,"RELAY_RESULT_TOMB_OUTPUT","Seat Output {}",seated ? Number(seat) : "-");
+		for (int i=0; i<2; ++i)
+		{
+			const int x = 114+290*i;
+			Well(g,{x,238,282,82});
+			Well(g,{x+27,243,228,23},true);
+			Text(g,{x+30,243,222,23},i ? output : publicLabel,14,Gold);
+		}
+		Text(g,{121,268,268,22},Format(app,"RELAY_RESULT_TOMB_STAGES","Stage points {}",
+			Number(std::max<int64_t>(0,aRoom.teamPublicScore-mowerPoints))));
+		Text(g,{121,291,268,22},mowerLabel+" · "+(won ? "+"+Number(mowerPoints) : notSettled),13,won ? Green : Color(175,174,185));
+		// The wire combines kills, rush multipliers and charm support in seatScores.
+		Text(g,{411,268,268,22},Format(app,"RELAY_RESULT_TOMB_KILLS","Kills, rush & charm {}",
+			seated && (!won || (hasSun && seat >= converted + plantPoints)) ? Number(seat-converted-plantPoints) : "-"));
+		Text(g,{411,291,268,22},Format(app,"RELAY_RESULT_TOMB_SUN","Sun {} × {} = {}",
+			hasSun ? Number(sun) : "-",rate,hasSun ? Number(converted) : won ? "-" : notSettled),13,won ? Gold : Color(175,174,185));
 	}
 	else
 	{
-		aDraw(app.GetString("RELAY_RESULT_DAMAGE", "Damage Dealt"), aLeft + 282, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-		aDraw(app.GetString("RELAY_RESULT_SUN_SUPPORT", "Sun Support"), aLeft + 422, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-		aDraw(app.GetString("RELAY_RESULT_CARD_SUPPORT", "Card Deliveries"), aLeft + 566, aHeaderY, RelaySlateUi::SmallFont(), aGold);
-	}
-	int aRowY = aTop + 90 + aScoreSummaryExtra;
-	for (const auto& aRow : aRoom.resultRows)
-	{
-		aFill(Rect(aLeft + 16, aRowY, aPanelWidth - 32, aRowHeight - 1), aTint(Color(64, 46, 29)));
-		Graphics aName(*g);
-		aName.ClipRect(aLeft + 28, aRowY, 182, aRowHeight);
-		aName.SetFont(RelaySlateUi::BodyFont());
-		aName.SetColor(aTint(Color::White));
-		const auto aPlayerName = aRow.name.empty() ? app.GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : aRow.name;
-		aName.DrawString(aPlayerName, aLeft + 28, aRowY + 23);
-		if (aRoom.gameMode == RelayClient::GameMode::Score)
+		const auto& clock = app.mResultClock;
+		const auto time = sandbox ? Format(app,"RELAY_RESULT_TOMB_BATTLE","Stage combat (local) {}",Clock(clock.stageMs)) :
+			Format(app,"RELAY_RESULT_TOMB_RTA","Local RTA {} · Combat {}",Clock(clock.elapsedMs),Clock(clock.combatMs));
+		Text(g,{123,173,554,30},time,19,accent);
+		Text(g,{123,203,554,24},RelayDifficultyName(app,aRoom.difficulty)+" · "+mowerLabel,15);
+		Well(g,{114,238,572,82});
+		std::string detail = won ? app.GetString("RELAY_RESULT_VICTORY","Victory") : app.GetString("RELAY_RESULT_DEFEAT","Defeat");
+		if (!won && aRoom.defeatScene.kind != ZOMBIE_INVALID)
 		{
-			const int64_t seatScore = (aRow.seat >= 1 && aRow.seat <= 4)
-				? aRoom.seatScores[static_cast<size_t>(aRow.seat - 1)]
-				: 0;
-			aDraw(std::to_string(seatScore), aLeft + 282, aRowY + 23, RelaySlateUi::SmallFont(), Color(255, 236, 158));
-			aDraw(std::to_string(aRow.damage), aLeft + 422, aRowY + 23, RelaySlateUi::SmallFont(), Color::White);
-			aDraw(std::to_string(aRow.sun), aLeft + 566, aRowY + 23, RelaySlateUi::SmallFont(), Color::White);
+			const auto kind = aRoom.defeatScene.kind;
+			const auto name = kind == ZOMBIE_EXPLORER ? app.GetString("ZOMBIE_EXPLORER","Explorer Zombie") :
+				std::string(PvzpStringTranslate(std::format("[{}]",GetZombieDefinition(kind).mZombieName)));
+			detail = Format(app,"RELAY_RESULT_BREACH_ZOMBIE","Defeat - {} entered the house",name);
 		}
-		else
-		{
-			aDraw(std::to_string(aRow.damage), aLeft + 282, aRowY + 23, RelaySlateUi::SmallFont(), Color::White);
-			aDraw(std::to_string(aRow.sun), aLeft + 422, aRowY + 23, RelaySlateUi::SmallFont(), Color::White);
-			aDraw(std::to_string(aRow.cards), aLeft + 566, aRowY + 23, RelaySlateUi::SmallFont(), Color::White);
-		}
-		aRowY += aRowHeight;
+		Text(g,{125,246,550,30},detail,15,accent);
+		if (member != aRoom.members.end())
+			Text(g,{125,279,550,28},Format(app,"RELAY_RESULT_TOMB_CORRUPTION","Personal corruptions: {}",member->personalCorruptionEntries.size()));
 	}
-	if (!aCloudNotice.empty())
+	const int columns[] = {120,291,423,551,680};
+	const auto cell = [&](int i,int y,const std::string& label,Color color) {
+		Text(g,{columns[i]+2,y,columns[i+1]-columns[i]-4,20},label,11,color);
+	};
+	Well(g,{114,326,572,109});
+	cell(0,330,app.GetString("RELAY_RESULT_PLAYER","Player"),Gold);
+	cell(1,330,score ? app.GetString("RELAY_SCORE_RESULT_SEAT_SCORE","Seat Score") : app.GetString("RELAY_RESULT_DAMAGE","Damage Dealt"),Gold);
+	cell(2,330,score ? app.GetString("RELAY_RESULT_DAMAGE","Damage Dealt") : app.GetString("RELAY_RESULT_SUN_SUPPORT","Sun Support"),Gold);
+	cell(3,330,score ? app.GetString("RELAY_RESULT_SUN_SUPPORT","Sun Support") : app.GetString("RELAY_RESULT_CARD_SUPPORT","Card Deliveries"),Gold);
+	int y = 350;
+	for (const auto& row : aRoom.resultRows)
 	{
-		aDraw(aCloudNotice, aMiddle, aRowY + 22, RelaySlateUi::SmallFont(),
-			aVictory ? Color(175, 222, 119) : Color(255, 167, 140));
-		aRowY += aCloudExtra;
+		const int64_t seat = row.seat>=1 && row.seat<=4 ? aRoom.seatScores[row.seat-1] : 0;
+		cell(0,y,row.name.empty() ? app.GetString("RELAY_ROOM_DEFAULT_PLAYER","Player") : row.name,White);
+		cell(1,y,score ? Number(seat) : Number(row.damage),score ? Gold : White);
+		cell(2,y,Number(score ? row.damage : row.sun),White);
+		cell(3,y,Number(score ? row.sun : row.cards),White);
+		y += 20;
 	}
-	const auto aSeconds = (aRemaining + 999) / 1000;
-	const auto aCountdown = std::vformat(app.GetString("RELAY_RESULT_AUTO_RETURN", "Returning to the room in {}s"),
-		std::make_format_args(aSeconds));
-	aDraw(aCountdown, aMiddle, aRowY + 34, RelaySlateUi::HeadingFont(), aGold);
+	if (!aRoom.serverAddress.empty())
+	{
+		if (won && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::ClearedOnVictory)
+			Text(g,{115,437,570,22},app.GetString("RELAY_CLOUD_CLEARED_VICTORY","Run cleared! Cloud save slot has been automatically released."),11,Green);
+		else if (!won && aRoom.cloudSaveStatus.kind == RelayCloudSave::StatusKind::WipedOnDefeat)
+			Text(g,{115,437,570,22},app.GetString("RELAY_CLOUD_WIPED_DEFEAT","Cloud save was wiped on defeat and the slot has been released."),11,Loss);
+	}
+	if (!sandbox)
+		Text(g,{115,461,570,22},countdown,13,Gold);
+	Button(g,ConfirmButton(),app.GetString("RELAY_RESULT_TOMB_CONFIRM","Confirm"),Gold,false);
 }
 
 void Board::UpdateDriftwood()
@@ -17749,7 +17933,7 @@ bool Board::HasFrozenPool() const
 
 bool Board::IsSnowPlantFrozen(Plant* thePlant)
 {
-	if (!HasSnowSkating())
+	if (!HasSnowSkating() || IsRelayScorePrep())
 		return false;
 	const auto anEntry = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
 	return anEntry != mPlantElements.end() && anEntry->second.slot.IsActive(ElementType::Ice);
@@ -17817,7 +18001,7 @@ std::vector<Sexy::Point> Board::SnowWarmCells()
 
 float Board::SnowSlideOffset(Plant* thePlant)
 {
-	if (!mSnowSlideTicks)
+	if (!mSnowSlideTicks || IsRelayScorePrep())
 		return 0.0f;
 	const auto anEntry = mSnowSlidingPlants.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
 	const float aRemaining = mSnowSlideTicks / 30.0f;
@@ -18225,7 +18409,7 @@ void Board::SyncSnowPlantTransfers()
 
 float Board::SnowSlideOffset(Zombie* theZombie)
 {
-	if (!mSnowSlideTicks)
+	if (!mSnowSlideTicks || IsRelayScorePrep())
 		return 0.0f;
 	const auto slide = mSnowSlidingZombies.find(ZombieGetID(theZombie));
 	const float remaining = mSnowSlideTicks / 30.0f;
@@ -18613,7 +18797,7 @@ bool Board::IsStageLockedSeed(SeedType theSeed) const
 
 void Board::TriggerLocalLightningFlash()
 {
-	if (!HasLightningNight() || mApp->mGameScene != SCENE_PLAYING)
+	if (IsRelayScorePrep() || !HasLightningNight() || mApp->mGameScene != SCENE_PLAYING)
 		return;
 	const int aDurationMs = mApp->IsRelayRoomMatch() ? mApp->mRelay->GetRoom().stage.lightningLocalFlashMs : 500;
 	mLocalLightningFlashDuration = (aDurationMs + 9) / 10;
@@ -18622,7 +18806,7 @@ void Board::TriggerLocalLightningFlash()
 
 int Board::RelayLightningDarkAlpha() const
 {
-	if (!HasLightningNight() || mApp->mGameScene != SCENE_PLAYING)
+	if (IsRelayScorePrep() || !HasLightningNight() || mApp->mGameScene != SCENE_PLAYING)
 		return -1;
 	constexpr int kGlobalFadeTicks = 150;
 	const int aGlobalDark = mRelayLightningFlashTicks > kGlobalFadeTicks ? 0 :
@@ -18751,13 +18935,14 @@ void Board::DrawUITop(Graphics* g)
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)
 		return;
 	const bool aShowingLocalLawn = !mApp->mRelay || !mApp->mRelay->SpectatorSnapshot();
-	if (aShowingLocalLawn && !HasLightningNight() && mApp->mGameScene == SCENE_PLAYING && !mCharmArrivalPulses.empty())
+	const bool aDrawLocalEffects = aShowingLocalLawn && mApp->mGameScene == SCENE_PLAYING && RelayLightningDarkAlpha() < 0;
+	if (aDrawLocalEffects && !mCharmArrivalPulses.empty())
 		DrawCharmArrivalPulses(g);
-	if (aShowingLocalLawn && !HasLightningNight() && mApp->mGameScene == SCENE_PLAYING && !mLightningArcs.empty())
+	if (aDrawLocalEffects && !mLightningArcs.empty())
 		DrawLightningArcs(g);
-	if (aShowingLocalLawn && !HasLightningNight() && mApp->mGameScene == SCENE_PLAYING && !mReactionVfxs.empty())
+	if (aDrawLocalEffects && !mReactionVfxs.empty())
 		DrawReactionVfxs(g);
-	if (aShowingLocalLawn && !HasLightningNight() && mApp->mGameScene == SCENE_PLAYING && !mPlantingStars.empty())
+	if (aDrawLocalEffects && !mPlantingStars.empty())
 		DrawPlantingStars(g);
 	if (mApp->mRelay)
 	{
@@ -18795,6 +18980,8 @@ void Board::DrawUITop(Graphics* g)
 			if (aDetail.empty())
 				aDetail = mApp->GetString("RELAY_MATCH_RETURN_ROOM", "Returning to the room...");
 		}
+		else if (aRelay.IsInScorePrep())
+			DrawRelaySupport(g);
 		else if (aPhase == 'P')
 		{
 			DrawRelaySupport(g);
@@ -18933,6 +19120,16 @@ void Board::Draw(Graphics* g)
 		(mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() ||
 			mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)))
 		Chat::Close(*this);
+	const int infoSeat = mApp->mRelay ? mApp->mRelay->SpectatorTarget() : 0;
+	const char phase = ActiveRelayRoom() ? ActiveRelayRoom()->phase : 0;
+	if (mInfoChatOpen != Chat::IsOpen() || mInfoPhase != phase || mInfoSeat != infoSeat ||
+		!mApp->mActive || !mWidgetManager->mHasFocus || !mWidgetManager->mMouseIn ||
+		mApp->GetDialogCount() || mCursorObject->mCursorType != CURSOR_TYPE_NORMAL ||
+		(mInfoPointerValid && IsPointBlockedByTopHud(mInfoX, mInfoY)))
+		ClearPlantInfoHover();
+	mInfoChatOpen = Chat::IsOpen();
+	mInfoSeat = infoSeat;
+	mInfoPhase = phase;
 	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
@@ -18994,12 +19191,23 @@ void Board::Draw(Graphics* g)
 		Graphics aSpectator(*g);
 		aSpectator.mAllowWideScreenEffects = false;
 		RelaySpectatorView::Draw(*this, &aSpectator, *snapshot);
-		Graphics aSeedBankGraphics(*g);
-		aSeedBankGraphics.Translate(0, SpectatorSeedBankOffsetY(*this));
-		if (mSeedBank->BeginDraw(&aSeedBankGraphics))
+		const auto bank = GiftBank(*this);
+		if (bank.pitch)
 		{
-			mSeedBank->Draw(&aSeedBankGraphics);
-			mSeedBank->EndDraw(&aSeedBankGraphics);
+			Graphics strip(*g);
+			strip.SetColor(Color(51, 36, 22, 230));
+			strip.FillRect(bank.bank);
+			for (int i = 0; i < mSeedBank->mNumPackets; ++i)
+			{
+				auto& packet = mSeedBank->mSeedPackets[i];
+				if (!packet.mVisible || packet.mPacketType == SEED_NONE) continue;
+				const Rect box(bank.bank.mX + i * bank.pitch, bank.bank.mY, bank.pitch, 70);
+				Graphics card(strip);
+				card.ClipRect(box);
+				card.Translate(box.mX - packet.mOffsetX, box.mY);
+				if (bank.pitch < 50) card.SetScale(bank.pitch / 50.0f, 1, packet.mOffsetX, 0);
+				packet.Draw(&card);
+			}
 		}
 		DrawCoopSoloHud(g);
 		DrawTopRightUI(g);
@@ -19041,8 +19249,6 @@ void Board::Draw(Graphics* g)
 			mTestEnemyHexLocalVote, mTestEnemyHexConfirmUntil);
 		return;
 	}
-	if (RelayLightningDarkAlpha() < 0)
-		DrawPlantStatus(g);
 	mCutScene->DrawMutatorReveal(g);
 	if (!mApp->mAugmentTestButtonHidden && HasAugmentTestControls())
 	{
@@ -19065,10 +19271,11 @@ void Board::Draw(Graphics* g)
 		DrawEnemyHexStatus(g, 8, 478, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY,
 			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
+		DrawPlantStatus(g);
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
 		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
-		if (mApp->mClientSettings.mShowElementAndTooltip)
+		if (!mPlantStatusSelected && mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 	}
 	DrawMaintenance(*mApp, g);
@@ -19366,6 +19573,7 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 
 void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
+	if (theKey != KEYCODE_MENU) ClearPlantInfoHover();
 	if (mApp->mAugmentTestActive && (mTestRoom.finish != RelayClient::FinishKind::None || mTestEnemyHexVoteOpen))
 	{
 		if (!theIsRepeat && (theKey == KEYCODE_ESCAPE || theKey == KEYCODE_RETURN || theKey == KEYCODE_SPACE))
@@ -19373,8 +19581,7 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 			mTestEnemyHexVoteOpen = false;
 			if (mTestRoom.finish != RelayClient::FinishKind::StageClear)
 			{
-				mTestRoom.finish = RelayClient::FinishKind::None;
-				mTestFinishRemainingMs = 0;
+				CloseTestResult();
 			}
 			MarkDirty();
 		}
@@ -19430,6 +19637,21 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 					mApp->DoConfirmBackToMain();
 				return;
 			}
+		}
+		if (theKey == KEYCODE_F8 && mApp->mRelay->IsInScorePrep() && !theIsRepeat && !mApp->GetDialogCount())
+		{
+			const int current = mApp->mRelay->SpectatorTarget();
+			for (const auto& mate : mApp->mRelay->Teammates())
+				if (mate.online && mate.seat > current)
+				{
+					RefreshSeedPacketFromCursor();
+					mScoreDockAutoHidePending = false;
+					mSpectatorGiftSlot = -1;
+					mApp->mRelay->WatchTeammate(mate.seat, *mApp);
+					return;
+				}
+			mApp->mRelay->ExitSpectate(*mApp);
+			return;
 		}
 		const auto& aReturnKeys = mApp->mClientSettings.mSpectatorReturnKeys;
 		if (mApp->mRelay->SpectatorTarget() && mApp->IsClientShortcutKey(theKey) &&

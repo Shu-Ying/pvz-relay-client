@@ -101,6 +101,7 @@ public:
 		int promotionSteps = 0;
 		int rerollTier = 0;
 		std::string pollutionId;
+		int nextRerollGuarantee = 0; // 0 none, 1 amplify, 2 pact
 		bool operator==(const HexSlotState&) const = default;
 	};
 	struct AugmentRerollFx

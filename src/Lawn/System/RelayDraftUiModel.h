@@ -97,13 +97,16 @@ struct HexSlotUiState
 {
 	HexSlotFrameState mFrameState = HexSlotFrameState::CleanNormal;
 	int mTier = 1;           // 1=Silver, 2=Gold, 3=Prismatic
+	int mNextRerollGuarantee = 0;
 	int mPromotionSteps = 0; // 0=none, 1=single promotion, 2=double promotion to prismatic
 	bool mIsTransmutation = false;
 	bool mFromTransmutation = false;
+	std::string mPerkId;
 	std::string mDisplayTitle;
 	std::string mPositiveDesc;
 	bool mHasPollution = false;
 	int mPollutionTier = 0; // 1/2/3; locked 1:1 with card tier on polluted transmutation
+	std::string mPollutionId;
 	std::string mPollutionText;
 	float mJustPurifiedTimer = 0.0f; // 0.45s purification flash countdown
 	float mJustPromotedTimer = 0.0f; // 0.50s promotion burst countdown
@@ -145,6 +148,51 @@ struct PlantDraftViewModel
 	std::string mFooterCaption;
 };
 
+struct HexDraftStatMechItem
+{
+	std::string mId;
+	std::string mName;
+	std::string mDesc;
+	int mTier = 3;
+};
+
+struct HexDraftStatsState
+{
+	// Ally 6 global regular stats (excluding single-plant Almanac stars)
+	int mHealthBonusPct = 0;
+	int mDamageBonusPct = 0;
+	int mAttackSpeedPct = 0;
+	int mCritChancePct = 0;
+	double mCooldownRemainingRatio = 1.0; // Product of (1 - seatReduction) * prod(1 - hasteCd)
+	int mElementStrengthPct = 0;
+	bool mHasCriticalRhythm = false;
+
+	// Zombie Caliber-A unified 5 numeric stats: [0]=hp, [1]=armor, [2]=speed, [3]=bite, [4]=elemResist
+	std::array<int, 5> mZombieStats{};
+	std::array<int, 5> mZombieCaps{100, 100, 36, 120, 60};
+	int mOpeningSunPenalty = 0;
+	int mOpeningSunCap = 125;
+	std::vector<HexDraftStatMechItem> mActiveMechs;
+
+	// Viewport & HUD avoidance bounds (logical coordinates)
+	int mVisibleLeftX = 0;
+	int mVisibleRightX = 800;
+	int mTopSafeY = 132;
+	int mBottomSafeY = 532;
+
+	// Narrow-screen collapsed drawer state: 0 = none, 1 = ally, 2 = zombie
+	int mOpenCollapsedWing = 0;
+};
+
+struct DraftStatWingsLayout
+{
+	bool expanded = false;
+	Box leftWing;
+	Box rightWing;
+	Box leftToggleBtn;
+	Box rightToggleBtn;
+};
+
 struct HexDraftViewModel
 {
 	DraftHeaderContext mHeader;
@@ -165,6 +213,8 @@ struct HexDraftViewModel
 	std::array<int, 2> mCoopVotes{-1, -1};
 	bool mLowFxMode = false;
 	std::string mFooterCaption;
+	bool mShowStatPanels = false;
+	HexDraftStatsState mStats;
 };
 
 struct PlantSlotBoxes
@@ -344,6 +394,61 @@ inline HexDraftLayout ComputeHexDraftLayout(int logicalWidth, int optionCount)
 	out.skipBtn = {panelX + (panelW - skipW) / 2, skipY, skipW, skipH};
 	out.noticeBox = {panelX + padX, skipY, std::max(40, out.skipBtn.x - (panelX + padX) - 10), skipH};
 	out.coopCountdownY = skipY + (skipH - 24) / 2;
+	return out;
+}
+
+// Single coordinate source of truth for the Hex Draft left (Ally) & right (Zombie) stat wings.
+// Widescreen: strictly symmetric around the central modal frame, avoiding top/right buttons and bottom-left chat.
+// Narrow/4:3: collapses into two 34px-tall beveled toggle tabs flanking the title plaque with mutually exclusive drawers.
+inline DraftStatWingsLayout ComputeHexStatWingsLayout(
+	const HexDraftLayout& hexLayout,
+	int visibleLeftX,
+	int visibleRightX,
+	int topSafeY,
+	int bottomSafeY)
+{
+	DraftStatWingsLayout out;
+	constexpr int kOuterSafeMargin = 8;
+	constexpr int kWingGap = 10;
+	constexpr int kMinWingWidth = 166;
+	constexpr int kMaxWingWidth = 192;
+	constexpr int kMinWingHeight = 280;
+	constexpr int kMaxWingHeight = 340;
+
+	const int availLeft = hexLayout.panel.x - visibleLeftX - kOuterSafeMargin;
+	const int availRight = visibleRightX - hexLayout.panel.Right() - kOuterSafeMargin;
+	const int minAvail = std::min(availLeft, availRight);
+
+	const int clampedTop = std::max(hexLayout.panel.y + 84, topSafeY);
+	const int clampedBottom = std::min(hexLayout.panel.Bottom(), bottomSafeY);
+	const int availH = std::max(0, clampedBottom - clampedTop);
+
+	if (minAvail >= kMinWingWidth + kWingGap && availH >= kMinWingHeight)
+	{
+		out.expanded = true;
+		const int wingW = std::clamp(minAvail - kWingGap, kMinWingWidth, kMaxWingWidth);
+		const int wingH = std::clamp(availH, kMinWingHeight, kMaxWingHeight);
+		const int wingY = clampedTop + (availH - wingH) / 2;
+		out.leftWing = {hexLayout.panel.x - kWingGap - wingW, wingY, wingW, wingH};
+		out.rightWing = {hexLayout.panel.Right() + kWingGap, wingY, wingW, wingH};
+		return out;
+	}
+
+	// Narrow screen / 4:3 collapsed drawer fallback
+	out.expanded = false;
+	constexpr int toggleW = 106;
+	constexpr int toggleH = kMinTouchButtonHeight; // 34px touch-friendly
+	const int toggleY = hexLayout.titleBox.y - 2;
+	out.leftToggleBtn = {hexLayout.titleBox.x - 10 - toggleW, toggleY, toggleW, toggleH};
+	out.rightToggleBtn = {hexLayout.titleBox.Right() + 10, toggleY, toggleW, toggleH};
+
+	constexpr int drawerW = 192;
+	const int drawerTop = std::max(hexLayout.infoBar.Bottom() + 8, 136);
+	const int drawerBottom = std::min(hexLayout.panel.Bottom() - 16, bottomSafeY);
+	const int drawerH = std::clamp(drawerBottom - drawerTop, kMinWingHeight, kMaxWingHeight);
+	const int drawerY = drawerTop + std::max(0, (drawerBottom - drawerTop - drawerH) / 2);
+	out.leftWing = {hexLayout.panel.x + 14, drawerY, drawerW, drawerH};
+	out.rightWing = {hexLayout.panel.Right() - 14 - drawerW, drawerY, drawerW, drawerH};
 	return out;
 }
 

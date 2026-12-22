@@ -9,7 +9,9 @@
 #include "../System/ExtensionPlants.h"
 #include "../System/ScoreModeRules.h"
 #include "SeedChooserScreen.h"
+#include "graphics/GLInterface.h"
 #include "widget/WidgetManager.h"
+#include <optional>
 #include <algorithm>
 #include <format>
 
@@ -72,6 +74,35 @@ void RollTestPollution(const AugmentTestSetup& setup, RelayClient::HexSlotState&
 	}
 }
 
+void PreviewRefresh(const AugmentTestSetup& setup, RelayClient::HexSlotState& slot,
+	AugmentTestRefreshOverride preset = AugmentTestRefreshOverride::Default)
+{
+	using Override = AugmentTestRefreshOverride;
+	slot.nextRerollGuarantee = 0;
+	if (slot.effectiveTier >= 3 || preset == Override::NoPreview) return;
+	auto chance = [](const char* key, double fallback) {
+		return ActiveGameConfig::Number(std::string("hex_corruption.") + key, fallback, 0, 1);
+	};
+	const double amp = slot.frameState == 3 ? 0 : slot.frameState == 2 ? chance("secondStepAmpChance", .04)
+		: slot.frameState == 1 ? chance("ampChanceFromPolluted", .03) : chance("ampChanceFromClean", .06);
+	const double pact = slot.frameState == 2 ? 0 : slot.frameState == 3 ? chance("secondStepPactChance", .05)
+		: chance("pactChance", .07);
+	const double roll = Rand(10000) / 10000.0;
+	int next = roll < amp ? 1 : roll < amp + pact ? 2 : 0;
+	if (preset == Override::ForceAmplify) next = 1;
+	if (preset == Override::ForcePact) next = 2;
+	if (preset == Override::ForceDoublePrismatic) next = slot.frameState == 3 ? 2 : 1;
+	if (next == 2 && slot.frameState != 2)
+	{
+		auto target = slot;
+		target.frameState = 3;
+		++target.effectiveTier;
+		RollTestPollution(setup, target);
+		if (!target.pollutionId.empty()) slot.nextRerollGuarantee = 2;
+	}
+	if (next == 1 && slot.frameState != 3) slot.nextRerollGuarantee = 1;
+}
+
 int ConfigSunCostForTier(unsigned theTier)
 {
 	const size_t idx = std::min<size_t>(theTier, kDefaultSunCosts.size() - 1);
@@ -85,6 +116,7 @@ AugmentTestDraftDialog::AugmentTestDraftDialog(LawnApp* theApp, Mode theMode, in
 	: LawnDialog(theApp, DIALOG_AUGMENT_TEST_DRAFT, true, "", "", "", BUTTONS_NONE)
 	, mMode(theMode)
 {
+	mClip = false;
 	Resize(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 	if (mApp->mAugmentTest.draftScoreMode && mApp->GetRelayPerks().HasScoreFrugalReroll())
 		mFreeRerollCharges = ScoreModeRules::FrugalRerollChargesPerStage();
@@ -239,9 +271,19 @@ void AugmentTestDraftDialog::InitHexRound()
 		else
 		{
 			slot.effectiveTier = 1 + Rand(3);
-			slot.frameState = Rand(100) < 40 ? 1 : 0;
+			slot.frameState = Rand(10000) < 10000 * ActiveGameConfig::Number("hex_corruption.initialSlotPolluteChance", .35, 0, 1) ? 1 : 0;
 		}
-		RollTestPollution(mApp->mAugmentTest,slot);
+		const auto& setup = mApp->mAugmentTest;
+		using Override = AugmentTestRefreshOverride;
+		const auto ov = i == static_cast<size_t>(setup.previewSlot) ? setup.refreshOverride : Override::Default;
+		if (ov == Override::ForceDoublePrismatic)
+		{
+			slot.frameState = slot.frameState == 3 ? 3 : 2;
+			slot.effectiveTier = 2;
+			slot.promotionSteps = 1;
+		}
+		RollTestPollution(setup, slot);
+		PreviewRefresh(setup, slot, ov);
 		mPerkOptions[i] = PickPerkForTier(static_cast<RelayPerkQuality>(slot.effectiveTier));
 	}
 }
@@ -391,96 +433,30 @@ void AugmentTestDraftDialog::RefreshHexSlot(int theSlot)
 	}
 
 	const auto previous = slot;
-	const auto ov = mApp->mAugmentTest.refreshOverride;
-	const bool wasPolluted = slot.frameState == 1;
-	if (ov == AugmentTestRefreshOverride::ForcePollute)
+	const auto idx = static_cast<size_t>(theSlot);
+	const int next = slot.nextRerollGuarantee;
+	slot.pollutionId.clear();
+	if (next && slot.effectiveTier < 3)
 	{
-		if (slot.frameState == 0)
-		{
-			slot.frameState = 1;
-		}
+		slot.frameState = next == 1 ? 2 : 3;
+		++slot.effectiveTier;
+		++slot.promotionSteps;
 	}
-	else if (ov == AugmentTestRefreshOverride::ForceAmplify)
+	else if (slot.frameState == 1)
+		slot.frameState = 0;
+	RollTestPollution(mApp->mAugmentTest, slot, &previous);
+	if (slot.frameState == 1)
 	{
-		if (slot.frameState == 0 || slot.frameState == 1)
-		{
-			if (wasPolluted)
-			{
-				slot.pollutionId.clear();
-				mPurifiedTimers[static_cast<size_t>(theSlot)] = 0.45f;
-			}
-			slot.frameState = 2;
-			slot.effectiveTier = std::min(3, slot.effectiveTier + 1);
-			slot.promotionSteps = std::min(2, slot.promotionSteps + 1);
-			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-		}
-		else if (slot.frameState == 2 && slot.effectiveTier < 3)
-		{
-			slot.effectiveTier = 3;
-			slot.promotionSteps = 2;
-			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-		}
+		slot.frameState = 0;
+		slot.pollutionId.clear();
 	}
-	else if (ov == AugmentTestRefreshOverride::ForcePact)
+	if (slot.effectiveTier > previous.effectiveTier)
 	{
-		if ((slot.frameState == 0 || slot.frameState == 1) && slot.effectiveTier < 3)
-		{
-			slot.frameState = 3;
-			slot.effectiveTier = std::min(3, slot.effectiveTier + 1);
-			slot.promotionSteps = std::min(2, slot.promotionSteps + 1);
-			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-		}
-		else if (slot.frameState == 3 && slot.effectiveTier < 3)
-		{
-			slot.effectiveTier = 3;
-			slot.promotionSteps = 2;
-			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-		}
+		mPromotedTimers[idx] = 0.50f;
+		if (previous.frameState == 1 && slot.frameState == 2)
+			mPurifiedTimers[idx] = 0.45f;
 	}
-	else if (ov == AugmentTestRefreshOverride::ForceDoublePrismatic)
-	{
-		if (slot.frameState == 0 || slot.frameState == 1)
-		{
-			if (wasPolluted)
-			{
-				slot.pollutionId.clear();
-				mPurifiedTimers[static_cast<size_t>(theSlot)] = 0.45f;
-			}
-			slot.frameState = 2;
-		}
-		slot.effectiveTier = 3;
-		slot.promotionSteps = 2;
-		mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-	}
-	else
-	{
-		// Default live probabilities simulation
-		if (slot.frameState == 0 && Rand(100) < 8)
-		{
-			slot.frameState = 1;
-		}
-		else if ((slot.frameState == 0 || slot.frameState == 1) && Rand(100) < 9)
-		{
-			if (Rand(100) < 45)
-			{
-				if (wasPolluted)
-				{
-					slot.pollutionId.clear();
-					mPurifiedTimers[static_cast<size_t>(theSlot)] = 0.45f;
-				}
-				slot.frameState = 2;
-			}
-			else
-			{
-				slot.frameState = 3;
-			}
-			slot.effectiveTier = std::min(3, slot.effectiveTier + 1);
-			slot.promotionSteps = std::min(2, slot.promotionSteps + 1);
-			mPromotedTimers[static_cast<size_t>(theSlot)] = 0.50f;
-		}
-	}
-
-	RollTestPollution(mApp->mAugmentTest,slot,&previous);
+	PreviewRefresh(mApp->mAugmentTest, slot);
 	mPerkOptions[static_cast<size_t>(theSlot)] = PickPerkForTier(
 		static_cast<RelayPerkQuality>(std::clamp(slot.effectiveTier, 1, 3)),
 		mPerkOptions[static_cast<size_t>(theSlot)]);
@@ -598,8 +574,26 @@ void AugmentTestDraftDialog::Update()
 	MarkDirty();
 }
 
+bool AugmentTestDraftDialog::WantsWideMouse(int x, int y)
+{
+	if (mShowingPlant || mShowingTransmutation)
+		return false;
+	const auto layout = RelayDraftUi::ComputeHexDraftLayout(mWidth, 3);
+	const auto stats = RelayDraftUi::BuildHexDraftStats(*mApp, mApp->mBoard, mOpenStatWing);
+	return RelayDraftUi::WantsHexStatWingsMouse(layout, stats, x, y);
+}
+
 void AugmentTestDraftDialog::Draw(Graphics* g)
 {
+	Graphics hudGraphics(*g);
+	std::optional<GLInterface::ScopedScreenClip> hudClip;
+	if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
+		g->mDestImage == display->GetScreenImage())
+	{
+		hudClip.emplace(*display, nullptr);
+		hudGraphics.mClipRect = display->GetLogicalViewport();
+		g = &hudGraphics;
+	}
 	g->SetColor(Color(0, 0, 0, 145));
 	g->FillFullScreenRect(Rect(0, 0, mWidth, mHeight));
 
@@ -700,7 +694,10 @@ void AugmentTestDraftDialog::Draw(Graphics* g)
 			*mApp, *mPerkOptions[static_cast<size_t>(i)], quality, false, r,
 			sm.frameState, sm.promotionSteps, sm.pollutionId,
 			mPurifiedTimers[static_cast<size_t>(i)], mPromotedTimers[static_cast<size_t>(i)]);
+		vm.mSlots[i].mNextRerollGuarantee = sm.nextRerollGuarantee;
 	}
+	vm.mShowStatPanels = true;
+	vm.mStats = RelayDraftUi::BuildHexDraftStats(*mApp, mApp->mBoard, mOpenStatWing);
 	RelayDraftUi::DrawHexDraft(g, *mApp, vm, mWidth, mouseX, mouseY, mPressedHit, timeSec);
 }
 
@@ -729,6 +726,41 @@ void AugmentTestDraftDialog::MouseDown(int x, int y, int theClickCount)
 		return;
 	}
 	const auto layout = RelayDraftUi::ComputeHexDraftLayout(mWidth, 3);
+	const auto stats = RelayDraftUi::BuildHexDraftStats(*mApp, mApp->mBoard, mOpenStatWing);
+	const auto wings = RelayDraftUi::ComputeHexStatWingsLayout(
+		layout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY);
+	if (!wings.expanded)
+	{
+		const auto hit = RelayDraftUi::HitTestHexDraftWithWings(layout, wings, mOpenStatWing, true, true, x, y);
+		if (hit.kind == RelayDraftUi::HitKind::StatWingToggleLeft)
+		{
+			mOpenStatWing = (mOpenStatWing == 1) ? 0 : 1;
+			mPressedHit = {};
+			mApp->PlaySample(Sexy::SOUND_TAP);
+			MarkDirty();
+			return;
+		}
+		if (hit.kind == RelayDraftUi::HitKind::StatWingToggleRight)
+		{
+			mOpenStatWing = (mOpenStatWing == 2) ? 0 : 2;
+			mPressedHit = {};
+			mApp->PlaySample(Sexy::SOUND_TAP);
+			MarkDirty();
+			return;
+		}
+		if (hit.kind == RelayDraftUi::HitKind::StatWingBody)
+		{
+			mPressedHit = {};
+			return;
+		}
+		if (mOpenStatWing != 0)
+		{
+			mOpenStatWing = 0;
+			mPressedHit = {};
+			MarkDirty();
+			return;
+		}
+	}
 	mPressedHit = RelayDraftUi::HitTestHexDraft(layout, true, true, x, y);
 }
 

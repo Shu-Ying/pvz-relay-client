@@ -19,12 +19,18 @@ static_assert(VariantBagCoinUnits(500, 25, 5) == 113);
 static_assert(VariantBagCoinUnits(1000, 25, 0) == 125, "player count never drops below 1");
 static_assert(VariantBagCoinUnits(0, 25, 4) == 0);
 
-// Score-mode kill sun pool: each 1000 bp drops one sun and the threshold is removed.
-static_assert(AccumulateKillSun(900, 100, 1000).sunDrops == 1);
-static_assert(AccumulateKillSun(900, 100, 1000).accumBp == 0);
-static_assert(AccumulateKillSun(0, 400, 1000).sunDrops == 0);
-static_assert(AccumulateKillSun(800, 2500, 1000).sunDrops == 3);
-static_assert(AccumulateKillSun(800, 2500, 1000).accumBp == 300);
+constexpr auto late = [](int) { return 1000; };
+constexpr auto p1 = [](int n) { return n < 2 ? 100 : 200; };
+constexpr auto p2 = [](int n) { return n == 0 ? 400 : 600; };
+static_assert(AccumulateKillSun(0, 200, p1).sunDrops == 2);
+static_assert(AccumulateKillSun(0, 200, p1).accumBp == 0);
+static_assert(AccumulateKillSun(500, 0, p2).sunDrops == 0);
+static_assert(AccumulateKillSun(500, 100, p2).accumBp == 200);
+static_assert(AccumulateKillSun(900, 100, late).sunDrops == 1);
+static_assert(AccumulateKillSun(900, 100, late).accumBp == 0);
+static_assert(AccumulateKillSun(0, 400, late).sunDrops == 0);
+static_assert(AccumulateKillSun(800, 2500, late).sunDrops == 3);
+static_assert(AccumulateKillSun(800, 2500, late).accumBp == 300);
 
 // Test-board loot guard covers both the sandbox and the LAN "Hex Test" room.
 static_assert(AugmentTestLootBlocked(true, false));

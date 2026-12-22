@@ -4686,8 +4686,6 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), snapshot.frame->items, panoramic, false);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
-    if (lightning && board)
-        board->DrawPlantStatus(&lawn);
     if (lightning && environment.friendlyIce)
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (lightning)
@@ -4699,8 +4697,6 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         for (const auto& item : snapshot.frame->items)
             if (aboveWeather(item))
                 drawItem(item, false);
-    if (!lightning && board)
-        board->DrawPlantStatus(&lawn);
     if (!lightning && environment.friendlyIce)
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
@@ -4722,7 +4718,11 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             if (!board) Board::DrawRelayZombossUI(&hud, room.stage.boss, nullptr, nullptr, &snapshot);
         }
     }
-    DrawPlantHover(app, lawn, *snapshot.frame, pool, scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS);
+    const bool roof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+    if (board)
+        board->UpdatePlantInfoHover(pool, roof);
+    else
+        DrawPlantHover(app, lawn, *snapshot.frame, pool, roof);
     worldClip.reset();
     if (!app.mRelay || !app.mRelay->CoopHud())
     {

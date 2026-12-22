@@ -79,13 +79,21 @@ struct KillSunResult
 	int sunDrops = 0;
 };
 
-// Adds theGainBp to the kill-value pool and returns how many sun drops the
-// full thresholds produce; the threshold amount is removed per drop.
-constexpr KillSunResult AccumulateKillSun(int theAccumBp, int theGainBp, int theThresholdBp)
+// Evaluate each threshold only once. Carry alone never triggers a drop.
+template<class Threshold>
+constexpr KillSunResult AccumulateKillSun(int carry, int gain, Threshold thresholdAtOffset)
 {
-	const int threshold = theThresholdBp < 1 ? 1 : theThresholdBp;
-	const int accum = (theAccumBp < 0 ? 0 : theAccumBp) + (theGainBp < 0 ? 0 : theGainBp);
-	return {accum % threshold, accum / threshold};
+	KillSunResult result{carry, 0};
+	if (gain <= 0)
+		return result;
+	result.accumBp += gain;
+	int threshold = thresholdAtOffset(0);
+	while (threshold > 0 && result.accumBp >= threshold)
+	{
+		result.accumBp -= threshold;
+		threshold = thresholdAtOffset(++result.sunDrops);
+	}
+	return result;
 }
 
 constexpr bool AugmentTestLootBlocked(bool theSandboxActive, bool theLanHexTest)

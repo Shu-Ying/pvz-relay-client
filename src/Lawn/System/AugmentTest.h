@@ -45,7 +45,7 @@ enum class AugmentTestDraftPreset
 enum class AugmentTestRefreshOverride
 {
 	Default = 0,
-	ForcePollute = 1,
+	NoPreview = 1,
 	ForceAmplify = 2,
 	ForcePact = 3,
 	ForceDoublePrismatic = 4,
@@ -84,6 +84,7 @@ struct AugmentTestSetup
 	// Draft & 4-state testing
 	bool draftScoreMode = true;
 	AugmentTestDraftPreset hexPreset = AugmentTestDraftPreset::Random;
+	int previewSlot = 0;
 	AugmentTestRefreshOverride refreshOverride = AugmentTestRefreshOverride::Default;
 	std::array<unsigned, 3> plantInheritTiers{}; // Inherited plant slot sun tiers (0..5)
 
@@ -93,7 +94,7 @@ struct AugmentTestSetup
 
 	// Settlement simulation
 	int simPlayerCount = 2; // 1..4
-	int simMowersLeft = 5;  // 0..6
+	int simMowersLeft = 5;  // 0..7
 
 	std::vector<EnemyHex> ActiveEnemyHexList() const
 	{

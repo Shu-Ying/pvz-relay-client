@@ -261,6 +261,13 @@ public:
 	bool                            TrySpendRelayCoins(int theAmount);
 	void							LeaveRelayRoom();
 
+	// Client observation only. No server timing data is inferred from the score.
+	struct ResultClock
+	{
+		uint64_t match = 0, start = 0, last = 0, stageMs = 0, combatMs = 0, elapsedMs = 0;
+		bool running = false, acknowledged = false;
+	} mResultClock;
+
 private:
 	uint64_t						mRelayMatchId = 0;
 	uint64_t						mRelayCoopOpeningWaitUntil = 0;

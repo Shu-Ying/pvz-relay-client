@@ -158,6 +158,7 @@ std::span<const RelayPerkDefinition> GetRelayPerkDefinitions();
 const RelayPerkDefinition* PickWeightedRelayPerk(std::span<const RelayPerkDefinition* const> thePool);
 int SuperGloveCooldownTicks();
 int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax);
+int RelayPerkSecondaryPercent(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 struct WallnutThornsRules
 {
 	int damageThreshold;
@@ -190,6 +191,7 @@ public:
 	int LilyPadCarrierAttackPercent() const;
 	int SeedCooldown(int theBase, SeedType thePlant, int theExtraReducePercent = 0, int theImitaterReducePercent = 0,
 		int theSlotReducePercent = 0, int theChosenReducePercent = 0, int theStageReducePercent = 0, double theSeatReduction = 0.0) const;
+	double GlobalCooldownRemainingRatio(double theSeatReduction = 0.0) const;
 	int CriticalRatePercent(SeedType thePlant) const;
 	int ElementBuildupBonusPercent() const;
 	int SlowTempoDamagePercent() const;

@@ -7,9 +7,14 @@
 #include <string>
 
 class LawnApp;
+class Board;
 
 namespace RelayDraftUi
 {
+enum class HudArt { Dock, Capsule, Crest, Panel, Medallion, Tab, Pact };
+void DrawHudArt(Sexy::Graphics* g, LawnApp& app, HudArt art, const Sexy::Rect& rect,
+	bool pressed = false, bool hovered = false, bool enabled = true);
+
 enum class HitKind
 {
 	None = 0,
@@ -17,6 +22,9 @@ enum class HitKind
 	Refresh = 2,
 	Skip = 3,
 	StageInfoPill = 4,
+	StatWingToggleLeft = 5,
+	StatWingToggleRight = 6,
+	StatWingBody = 7,
 };
 
 struct HitResult
@@ -55,6 +63,17 @@ HexSlotUiState BuildHexSlotState(
 
 HitResult HitTestPlantDraft(const PlantDraftLayout& layout, bool showRefresh, int x, int y);
 HitResult HitTestHexDraft(const HexDraftLayout& layout, bool showRefresh, bool showSkip, int x, int y);
+HitResult HitTestHexDraftWithWings(
+	const HexDraftLayout& layout,
+	const DraftStatWingsLayout& wings,
+	int openCollapsedWing,
+	bool showRefresh,
+	bool showSkip,
+	int x,
+	int y);
+
+HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing = 0);
+bool WantsHexStatWingsMouse(const HexDraftLayout& layout, const HexDraftStatsState& stats, int x, int y);
 
 void DrawPlantDraft(
 	Sexy::Graphics* g,

@@ -8,6 +8,7 @@ namespace ActiveGameConfig
 {
 #ifdef PVZ_RELAY_ONLINE
 struct ParsedGameConfig;
+extern "C" int pvz_score_threshold(const ParsedGameConfig*, std::uint32_t, std::uint32_t);
 extern "C" ParsedGameConfig* pvz_game_config_open(const void*, std::size_t, const char*);
 extern "C" void pvz_game_config_free(ParsedGameConfig*);
 extern "C" std::uint8_t pvz_game_config_element_resistance_enabled(const ParsedGameConfig*, std::uint8_t);
@@ -99,6 +100,20 @@ bool ElementResistanceEnabled(int difficulty)
 #else
 	return difficulty == 2 || difficulty == 3;
 #endif
+}
+
+int ScoreThreshold(int stage, std::uint32_t drops)
+{
+#ifdef PVZ_RELAY_ONLINE
+	if (gConfig)
+		return pvz_score_threshold(gConfig.get(), stage, drops);
+#endif
+	// Offline sandbox defaults mirror the shipped configuration.
+	static constexpr int steps[][9] = {
+		{1,1,2,2,4,4,6,8,10}, {4,6,8,10}, {6,8,10}, {10}
+	};
+	return stage >= 1 && stage <= 4 && drops < 9 && steps[stage-1][drops] > 0
+		? steps[stage-1][drops] : 10;
 }
 
 int Int(std::string_view path, int fallback, int minimum, int maximum)

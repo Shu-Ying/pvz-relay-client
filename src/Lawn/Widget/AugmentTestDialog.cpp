@@ -45,6 +45,7 @@ const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), Boss
 
 // Draft tab rects
 const Rect DraftCoins(34, 110, 234, 38), DraftCoins0(276, 110, 62, 38), DraftCoins500(344, 110, 72, 38), DraftCoins2000(422, 110, 82, 38), DraftModeBtn(512, 110, 166, 38);
+const Rect DraftPreviewSlot(34, 350, 316, 38);
 const Rect DraftPreset(34, 158, 316, 38), DraftOverride(358, 158, 320, 38);
 const Rect DraftOpenPlant(34, 206, 208, 38), DraftOpenHex(250, 206, 210, 38), DraftResetInherit(468, 206, 210, 38);
 const Rect DraftQueue53(34, 254, 316, 38), DraftQueue21(358, 254, 320, 38);
@@ -55,7 +56,7 @@ const Rect EnemySub0(34, 104, 168, 36), EnemySub1(210, 104, 168, 36), EnemySub2(
 const Rect RunModeBtn(34, 152, 210, 38), RunStageBtn(252, 152, 210, 38), RunDiffBtn(470, 152, 208, 38);
 const Rect ScorePrepBtn(34, 200, 156, 38), ScoreFightBtn(198, 200, 156, 38), ScoreRushBtn(362, 200, 156, 38), ScoreStackBtn(526, 200, 152, 38);
 const Rect ScoreClearBtn(34, 248, 208, 38), ScoreP4Btn(250, 248, 210, 38), RaceVoteBtn(468, 248, 210, 38);
-const Rect SimPlayersBtn(34, 298, 316, 38), SimMowersBtn(358, 298, 320, 38);
+const Rect SimPlayersBtn(34, 298, 208, 38), SimMowersBtn(250, 298, 210, 38), RaceClearBtn(468, 298, 210, 38);
 const Rect FinScoreWin(34, 346, 156, 38), FinScoreLose(198, 346, 156, 38), FinRaceWin(362, 346, 156, 38), FinRaceLose(526, 346, 152, 38);
 
 constexpr int StageColumns = 2;
@@ -179,10 +180,10 @@ std::string OverrideName(LawnApp& app, AugmentTestRefreshOverride ov)
 {
 	switch (ov)
 	{
-	case AugmentTestRefreshOverride::ForcePollute: return app.GetString("HEX_TEST_OV_POLLUTE", "Refresh: Force Pollute");
-	case AugmentTestRefreshOverride::ForceAmplify: return app.GetString("HEX_TEST_OV_AMPLIFY", "Refresh: Force Amplify");
-	case AugmentTestRefreshOverride::ForcePact: return app.GetString("HEX_TEST_OV_PACT", "Refresh: Force Pact");
-	case AugmentTestRefreshOverride::ForceDoublePrismatic: return app.GetString("HEX_TEST_OV_DOUBLE", "Refresh: Force 2-Step Prismatic");
+	case AugmentTestRefreshOverride::NoPreview: return app.GetString("HEX_TEST_OV_NONE", "No preview");
+	case AugmentTestRefreshOverride::ForceAmplify: return app.GetString("HEX_TEST_OV_AMPLIFY", "Amplify next");
+	case AugmentTestRefreshOverride::ForcePact: return app.GetString("HEX_TEST_OV_PACT", "Pact next");
+	case AugmentTestRefreshOverride::ForceDoublePrismatic: return app.GetString("HEX_TEST_OV_DOUBLE", "Prismatic next");
 	default: return app.GetString("HEX_TEST_OV_DEFAULT", "Refresh: Default Odds");
 	}
 }
@@ -345,6 +346,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 			mApp->GetString("HEX_TEST_DRAFT_MODE_SCORE", "Draft: Score") :
 			mApp->GetString("HEX_TEST_DRAFT_MODE_RACE", "Draft: Race"));
 		aButton(DraftPreset, PresetName(*mApp, aSetup.hexPreset));
+		int previewNumber = aSetup.previewSlot + 1;
+		aButton(DraftPreviewSlot, std::vformat(mApp->GetString("HEX_TEST_OV_SLOT", "Preview slot {}"), std::make_format_args(previewNumber)));
 		aButton(DraftOverride, OverrideName(*mApp, aSetup.refreshOverride));
 		aButton(DraftOpenPlant, mApp->GetString("HEX_TEST_OPEN_PLANT_DRAFT", "Open Plant Draft"), aSolo);
 		aButton(DraftOpenHex, mApp->GetString("HEX_TEST_OPEN_HEX_DRAFT", "Open Hex Draft"), aSolo);
@@ -388,6 +391,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 			aButton(ScoreClearBtn, mApp->GetString("HEX_TEST_SCORE_CLEAR", "Stage Recycle Clear"), aSolo);
 			aButton(ScoreP4Btn, mApp->GetString("HEX_TEST_SCORE_P4_10S", "P4 Timer -> 10s"), aSolo);
 			aButton(RaceVoteBtn, mApp->GetString("HEX_TEST_RACE_VOTE", "Trigger Hex Vote"), aSolo);
+			aButton(RaceClearBtn, mApp->GetString("HEX_TEST_RACE_CLEAR", "Race Stage Clear"), aSolo);
 			aButton(SimPlayersBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_PLAYERS", "Sim Players: {}"), std::make_format_args(aSetup.simPlayerCount)));
 			aButton(SimMowersBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_MOWERS", "Sim Mowers: {}"), std::make_format_args(aSetup.simMowersLeft)));
 			aButton(FinScoreWin, mApp->GetString("HEX_TEST_FIN_SCORE_WIN", "Score Victory"), aSolo);
@@ -679,6 +683,8 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			aSetup.draftScoreMode = !aSetup.draftScoreMode;
 		else if (DraftPreset.Contains(p))
 			aSetup.hexPreset = static_cast<AugmentTestDraftPreset>(aCycle(static_cast<int>(aSetup.hexPreset), 5));
+		else if (DraftPreviewSlot.Contains(p))
+			aSetup.previewSlot = aCycle(aSetup.previewSlot, 3);
 		else if (DraftOverride.Contains(p))
 			aSetup.refreshOverride = static_cast<AugmentTestRefreshOverride>(aCycle(static_cast<int>(aSetup.refreshOverride), 5));
 		else if (aLeft && DraftResetInherit.Contains(p))
@@ -730,7 +736,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			else if (SimPlayersBtn.Contains(p))
 				aSetup.simPlayerCount = aCycle(aSetup.simPlayerCount - 1, 4) + 1;
 			else if (SimMowersBtn.Contains(p))
-				aSetup.simMowersLeft = aCycle(aSetup.simMowersLeft, 7);
+				aSetup.simMowersLeft = aCycle(aSetup.simMowersLeft, 8);
 			else if (aLeft && aSolo)
 			{
 				if (ScorePrepBtn.Contains(p)) { mApp->mBoard->EnterTestScorePrep(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
@@ -739,6 +745,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				else if (ScoreStackBtn.Contains(p)) { mApp->mBoard->AddTestScoreRushLayer(200); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 				else if (ScoreClearBtn.Contains(p)) { mApp->mBoard->TriggerTestScoreStageClear(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 				else if (ScoreP4Btn.Contains(p)) { mApp->mBoard->FastForwardTestScoreP4(10000); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
+				else if (RaceClearBtn.Contains(p)) { mApp->mBoard->TriggerTestRaceStageClear(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 				else if (RaceVoteBtn.Contains(p)) { mApp->mBoard->TriggerTestEnemyHexVote(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 				else if (FinScoreWin.Contains(p)) { mApp->mBoard->TriggerTestFinish(true, true); mApp->KillDialog(DIALOG_AUGMENT_TEST); }
 				else if (FinScoreLose.Contains(p)) { mApp->mBoard->TriggerTestFinish(true, false); mApp->KillDialog(DIALOG_AUGMENT_TEST); }

@@ -1,5 +1,7 @@
 #include "PlantStatusView.h"
 #include "BattleHud.h"
+#include "LawnEnvironment.h"
+#include "../Widget/RelaySlateUi.h"
 
 #include "../Board.h"
 #include "../CursorObject.h"
@@ -237,17 +239,6 @@ Rect Badge(const PlantEntry& plant)
 	return Rect(plant.x + 3, plant.y + 41, BattleHud::InfoButtonSize, BattleHud::InfoButtonSize);
 }
 
-Rect BadgeForCell(const Board& board, const PlantEntry& plant)
-{
-	if (board.mDockedPlantHud.active &&
-		board.mDockedPlantHud.row == plant.row &&
-		board.mDockedPlantHud.col == plant.column)
-	{
-		return board.mDockedPlantHud.buttonRect;
-	}
-	return Badge(plant);
-}
-
 Rect CellTarget(const PlantEntry& plant)
 {
 	return Rect(plant.x - 59, plant.y - 5, 80, 80);
@@ -294,7 +285,7 @@ std::vector<PlantEntry> CaptureAt(Board& board, int x, int y)
 		const auto cell = TakeCell(remaining);
 		const auto& front = cell.front();
 		const Rect target = CellTarget(front);
-		const Rect badge = BadgeForCell(board, front);
+		const Rect badge = Badge(front);
 		const bool exact = target.Contains(x, y) || badge.Contains(x, y);
 		const Rect padded(target.mX - 24, target.mY - 24, target.mWidth + 48, target.mHeight + 48);
 		if (!exact && !padded.Contains(x, y))
@@ -319,7 +310,7 @@ std::vector<PlantEntry> CaptureAt(Board& board, int x, int y)
 namespace
 {
 
-std::span<const PlantEntry> VisibleEntries(Board& board)
+std::span<const PlantEntry> VisibleEntries(Board& board, bool refresh)
 {
 	auto* relay = board.mApp->mRelay.get();
 	const auto* snapshot = relay ? relay->SpectatorSnapshot() : nullptr;
@@ -331,7 +322,7 @@ std::span<const PlantEntry> VisibleEntries(Board& board)
 	}
 	if (snapshot)
 		return RelaySpectatorView::PlantStatuses(*snapshot);
-	board.mPlantStatusLocal = Capture(board);
+	if (refresh) CaptureInto(board, board.mPlantStatusLocal);
 	return board.mPlantStatusLocal;
 }
 
@@ -540,7 +531,7 @@ std::string FormatSignedPercent(int value)
 	return value >= 0 ? std::format("+{}%", value) : std::format("{}%", value);
 }
 
-void DrawStatSummary(Graphics& draw, LawnApp& app, const Rect& panel, const PlantEntry& plant, const Color& ink)
+void DrawStatSummary(Graphics& draw, LawnApp& app, const Rect& panel, const PlantEntry& plant, const Color& ink, bool compact = false)
 {
 	const Rect box(panel.mX + 10, panel.mY + 57, panel.mWidth - 20, 56);
 	draw.SetColor(Color(237, 195, 133));
@@ -589,6 +580,20 @@ void DrawStatSummary(Graphics& draw, LawnApp& app, const Rect& panel, const Plan
 	const auto elemText = std::vformat(app.GetString("PLANT_STATUS_STAT_ELEMENT", "Elem Rate {}"),
 		std::make_format_args(elemStr));
 
+	if (compact)
+	{
+		const auto stat = [&](const std::string& label, int x, int y) {
+			RelaySlateUi::DrawTextClipped(&draw, label, RelaySlateUi::HudFont(11), ink,
+				{x, y - 13, 142, 17}, DS_ALIGN_LEFT, false);
+		};
+		stat(hpText, col0, row0);
+		stat(hpBonusText, col1, row0);
+		stat(dmgText, col0, row1);
+		stat(speedText, col1, row1);
+		stat(projText, col0, row2);
+		stat(elemText, col1, row2);
+		return;
+	}
 	PvzpDrawString(&draw, hpText, col0, row0, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 	PvzpDrawString(&draw, hpBonusText, col1, row0, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
 	PvzpDrawString(&draw, dmgText, col0, row1, FONT_BRIANNETOD12, ink, DS_ALIGN_LEFT);
@@ -745,98 +750,141 @@ bool Board::CanShowPlantStatus()
 		mApp->mGameMode != GAMEMODE_TREE_OF_WISDOM;
 }
 
+void Board::ClearPlantInfoHover()
+{
+	mInfoPointerValid = mInfoTouch = false;
+	mInfoSince = 0;
+	mInfoCell = -1;
+	mInfoBounds = mInfoPanel = Rect();
+	mPlantStatusSelected = mPlantStatusPressed = 0;
+	mPlantStatusPressedAt = 0;
+	mDockedPlantHud.Clear();
+	if (mPendingHudHover.isPlantCell) mPendingHudHover.Clear();
+}
+
+void Board::MouseLeave()
+{
+	ClearPlantInfoHover();
+	Widget::MouseLeave();
+}
+
+void Board::LostFocus()
+{
+	ClearPlantInfoHover();
+	Widget::LostFocus();
+}
+
+void Board::UpdatePlantInfoHover(bool pool, bool roof)
+{
+	if (!mInfoPointerValid) return;
+	if (!CanShowPlantStatus() || IsPointBlockedByTopHud(mInfoX, mInfoY) ||
+		mCursorObject->mCursorType != CURSOR_TYPE_NORMAL || !mApp->mClientSettings.mShowElementAndTooltip ||
+		(!mInfoSeat && IsDriftwoodUnderPointer(mInfoX, mInfoY)))
+	{
+		ClearPlantInfoHover();
+		return;
+	}
+#ifdef __ANDROID__
+	if (!mInfoTouch || !mWidgetManager->IsLeftButtonDown()) { ClearPlantInfoHover(); return; }
+#endif
+	// Widget events are already in board coordinates. Account for panoramic camera movement once.
+	const int offset = mInfoSeat ? 0 : GetCameraDrawX() - mX;
+	const int x = mInfoX - offset;
+	if (!LawnEnvironment::IsLawnColumn(x)) { ClearPlantInfoHover(); return; }
+	const int col = (x - LAWN_XMIN) / LAWN_TILE_WIDTH;
+	const int height = LawnEnvironment::GridRowHeight(pool, roof);
+	const int top = LawnEnvironment::GridHitTopY(col, roof);
+	if (mInfoY < top || mInfoY >= top + height * (pool && !roof ? 6 : 5))
+	{
+		ClearPlantInfoHover();
+		return;
+	}
+	const int row = LawnEnvironment::GridRowAt(mInfoY, col, pool, roof);
+	const auto entries = VisibleEntries(*this, true);
+	const auto plant = std::ranges::find_if(entries, [&](const auto& e) { return e.row == row && e.column == col; });
+	if (plant == entries.end()) { ClearPlantInfoHover(); return; }
+	const auto now = SDL_GetTicks();
+	if (mInfoCell != row * 9 + col || mPlantStatusPressed != plant->id)
+	{
+		if (mInfoTouch && mInfoCell >= 0) { ClearPlantInfoHover(); return; }
+		mInfoCell = row * 9 + col;
+		mInfoBounds = Rect(offset + LAWN_XMIN + col * LAWN_TILE_WIDTH, top + row * height, LAWN_TILE_WIDTH, height);
+		mInfoSince = mInfoTouch ? mPlantStatusPressedAt : now;
+		mPlantStatusPressed = plant->id;
+		mPlantStatusSelected = 0;
+	}
+	const auto elapsed = now - mInfoSince;
+	bool show = elapsed >= 400;
+#ifndef __ANDROID__
+	show |= (SDL_GetModState() & SDL_KMOD_ALT) != 0;
+#endif
+	if (show) SelectPlant(*this, *plant);
+	else mPlantStatusSelected = 0;
+}
+
 void Board::DrawPlantStatus(Graphics* g)
 {
-	if (!CanShowPlantStatus())
-		return;
-	const auto entries = VisibleEntries(*this);
+	if (!mPlantStatusSelected || !mInfoPointerValid || !CanShowPlantStatus()) return;
+	const auto entries = VisibleEntries(*this, false);
 	const auto* selected = Selected(*this, entries);
-	const Point mouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	const bool aDriftwoodHovered = mWidgetManager->mMouseIn && IsDriftwoodUnderPointer(mouse.mX, mouse.mY);
+	if (!selected) { ClearPlantInfoHover(); return; }
+	const Color ink(68, 45, 32);
 	Graphics draw(*g);
-	for (auto remaining = entries; !remaining.empty(); )
+	int height = 8;
+	for (const auto& e : entries)
+		if (SameCell(e, *selected)) height += 84 + std::min<int>(4, EffectRows(e).size()) * 17;
+	const int left = mInfoBounds.mX + mInfoBounds.mWidth + 324 <= mWidth ?
+		mInfoBounds.mX + mInfoBounds.mWidth + 4 : mInfoBounds.mX - 324;
+	const int top = std::clamp(mInfoBounds.mY - 24, 64, std::max(64, BOARD_HEIGHT - height - 8));
+	mInfoPanel = Rect(left, top, 320, height);
+	BattleHud::DrawBeveledRect(&draw, left, top, 320, height, 4, Color(96, 63, 35));
+	int y = top + 4;
+	for (const auto& e : entries)
 	{
-		const auto cell = TakeCell(remaining);
-		const auto& plant = cell.front();
-		const bool isDocked = mDockedPlantHud.active &&
-			mDockedPlantHud.row == plant.row &&
-			mDockedPlantHud.col == plant.column;
-		const auto badge = BadgeForCell(*this, plant);
-		const bool isActive = selected && SameCell(plant, *selected);
-		const bool isBtnHovered = mWidgetManager->mMouseIn && !aDriftwoodHovered && badge.Contains(mouse.mX, mouse.mY);
-		const bool aUseFallbackHover = !mApp->mClientSettings.mShowHealthBars && CellTarget(plant).Contains(mouse.mX, mouse.mY);
-		if ((mApp->mClientSettings.mShowPlantStatusHints && CellHasHint(cell)) ||
-			(mWidgetManager->mMouseIn && !aDriftwoodHovered && (isDocked || isBtnHovered || aUseFallbackHover)) ||
-			isActive)
+		if (!SameCell(e, *selected)) continue;
+		const auto rows = EffectRows(e);
+		const int h = 84 + std::min<int>(4, rows.size()) * 17;
+		draw.SetColor(Color(247, 212, 154));
+		draw.FillRect(left + 3, y, 314, h - 2);
+		const auto name = Plant::GetNameString(e.seed, SEED_NONE);
+		RelaySlateUi::DrawTextClipped(&draw, name, RelaySlateUi::HudFont(13), ink, {left + 10, y, 170, 22}, DS_ALIGN_LEFT, false);
+		const auto rate = std::format("{:g}", e.criticalRateBasisPoints / 100.0);
+		const auto crit = std::vformat(mApp->GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"), std::make_format_args(rate));
+		RelaySlateUi::DrawTextClipped(&draw, crit, RelaySlateUi::HudFont(11), ink, {left + 180, y, 130, 22}, DS_ALIGN_RIGHT, false);
+		DrawStatSummary(draw, *mApp, Rect(left, y - 35, 320, 113), e, ink, true);
+		for (int i = 0; i < std::min<int>(4, rows.size()); ++i)
 		{
-			BattleHud::DrawInfoButton(&draw, badge, isBtnHovered, isActive);
+			const size_t page = ((SDL_GetTicks() - mInfoSince) / 3000) % ((rows.size() + 3) / 4);
+			const size_t index = page * 4 + i;
+			if (index >= rows.size()) break;
+			const auto text = Describe(*mApp, e, *rows[index], false);
+			RelaySlateUi::DrawTextClipped(&draw, text.title, RelaySlateUi::HudFont(10), ink,
+				{left + 10, y + 80 + i * 17, 300, 17}, DS_ALIGN_LEFT, false);
 		}
+		y += h;
 	}
-	if (!mApp->mClientSettings.mShowElementAndTooltip)
-		return;
-	if (!selected || aDriftwoodHovered)
-		return;
-	const auto cell = std::ranges::find_if(entries, [&](const auto& entry) { return SameCell(*selected, entry); });
-	const auto panel = Panel(*this, *cell);
-	DrawPanelContent(*mApp, draw, panel, mouse, entries, selected, mPlantStatusDetail, mPlantStatusPage,
-		mApp->mRelay && mApp->mRelay->SpectatorSnapshot() &&
-		mApp->mRelay->GetSpectatorStatus() != RelayClient::SpectatorStatus::Watching);
 }
 
 bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 {
-	mPlantStatusPressed = 0;
-	if (!CanShowPlantStatus())
-		return false;
-	const auto entries = VisibleEntries(*this);
-	if (const auto* selected = Selected(*this, entries))
+#ifdef __ANDROID__
+	if (theAllowInspect && CanShowPlantStatus() && !IsPointBlockedByTopHud(x, y) &&
+		mCursorObject->mCursorType == CURSOR_TYPE_NORMAL)
 	{
-		const auto cell = std::ranges::find_if(entries, [&](const auto& entry) { return SameCell(*selected, entry); });
-		const auto panel = Panel(*this, *cell);
-		if (theAllowInspect && panel.Contains(x, y))
-		{
-			HandlePanelClick(*mApp, panel, entries, selected, mPlantStatusSelected, mPlantStatusDetail, mPlantStatusPage, x, y);
-			return true;
-		}
-		mPlantStatusSelected = 0;
+		mInfoTouch = mInfoPointerValid = true;
+		mInfoX = mInfoDownX = x;
+		mInfoY = mInfoDownY = y;
+		mPlantStatusPressedAt = SDL_GetTicks();
 	}
-	if (!theAllowInspect)
-		return false;
-	for (auto remaining = entries; !remaining.empty(); )
-	{
-		const auto cell = TakeCell(remaining);
-		const auto& plant = cell.front();
-		if (BadgeForCell(*this, plant).Contains(x, y))
-		{
-			SelectPlant(*this, plant);
-			return true;
-		}
-		const std::string_view platform = SDL_GetPlatform();
-		if ((platform == "Android" || platform == "iOS") && CellTarget(plant).Contains(x, y))
-		{
-			mPlantStatusPressed = plant.id;
-			mPlantStatusPressedAt = SDL_GetTicks();
-		}
-	}
+#endif
 	return false;
 }
 
-bool Board::FinishPlantStatusPress(int x, int y)
+bool Board::FinishPlantStatusPress(int, int)
 {
-	if (!mPlantStatusPressed || !CanShowPlantStatus())
-		return false;
-	const auto entries = VisibleEntries(*this);
-	const auto pressed = std::exchange(mPlantStatusPressed, 0);
-	if (!pressed || SDL_GetTicks() - mPlantStatusPressedAt < 450)
-		return false;
-	if (!mPlantStatusSource && (mCursorObject->mCursorType != CURSOR_TYPE_NORMAL ||
-		(mApp->mRelay && mApp->mRelay->BlocksBattle())))
-		return false;
-	const auto entry = std::ranges::find(entries, pressed, &PlantEntry::id);
-	if (entry == entries.end() || !CellTarget(*entry).Contains(x, y))
-		return false;
-	SelectPlant(*this, *entry);
-	return true;
+	const bool consumed = mInfoTouch && mPlantStatusSelected;
+	ClearPlantInfoHover();
+	return consumed;
 }
 
 namespace PlantStatusView

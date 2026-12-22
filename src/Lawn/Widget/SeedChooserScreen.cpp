@@ -41,6 +41,7 @@
 #include "CoopHudView.h"
 #include "RelayDraftUi.h"
 #include "RelaySlateUi.h"
+#include "RelayTombUi.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
 #include "../System/RelayClient.h"
@@ -1902,6 +1903,7 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 				aSlotMeta.frameState, aSlotMeta.promotionSteps, aSlotMeta.pollutionId,
 				mRelayPerkPurifiedTimers[static_cast<std::size_t>(i)],
 				mRelayPerkPromotedTimers[static_cast<std::size_t>(i)]);
+			vm.mSlots[i].mNextRerollGuarantee = aSlotMeta.nextRerollGuarantee;
 		}
 
 		if (!aStatus.empty())
@@ -1949,6 +1951,8 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 			}
 		}
 
+		vm.mShowStatPanels = true;
+		vm.mStats = RelayDraftUi::BuildHexDraftStats(*mApp, mBoard, mRelayOpenStatWing);
 		RelayDraftUi::DrawHexDraft(g, *mApp, vm, mWidth, aMouseX, aMouseY, aPressedHit, aTimeSec);
 		mMenuButton->Draw(g);
 		return;
@@ -2419,62 +2423,59 @@ void SeedChooserScreen::DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, int wid
 void SeedChooserScreen::DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, const RelayClient::RoomInfo& room,
 	int width, int height, int mouseX, int mouseY, int localVote, uint64_t confirmUntil)
 {
+	using namespace RelayTombUi;
 	const auto& vote = room.enemyHexVote;
 	const int center = width / 2;
-	const Color textColor(255, 246, 207);
-	const Color tierColor = vote.tier == 1 ? Color(211, 225, 237) :
-		vote.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255);
-	g->SetColor(Color(28, 27, 32, 245));
-	g->FillRect(center - 258, 103, 516, vote.votes.size() > 4 ? 410 : 370);
+	const Color tierColor = vote.tier == 1 ? Color(184,196,212) :
+		vote.tier == 2 ? Color(230,184,76) : Color(186,151,255);
+	RelayTombUi::Dialog(g, {center-280,135,560,420});
 	const auto title = vote.selected >= 0 ? app.GetString("RELAY_ENEMY_HEX_LOCKED", "Enemy Hex activated") :
-		vote.candidates[0] < 0 ? app.GetString("RELAY_ENEMY_HEX_WAIT", "Waiting for teammates to finish their rewards") :
-		app.GetString("RELAY_ENEMY_HEX_VOTE", "Vote for an Enemy Hex");
-	PvzpDrawString(g, title, center, 135, RelaySlateUi::TitleFont(), textColor, DS_ALIGN_CENTER);
+		app.GetString("RELAY_ENEMY_HEX_VOTE", "Enemy Hex Vote");
+	Text(g, {center-220,148,440,30}, title, 19, Gold);
 	if (vote.candidates[0] < 0)
+	{
+		Well(g, {center-230,270,460,90});
+		Text(g, {center-220,280,440,70}, app.GetString("RELAY_ENEMY_HEX_WAIT", "Waiting for teammates to finish their rewards"), 15);
 		return;
+	}
 	const auto now = SDL_GetTicks();
-	const int remaining = vote.selected < 0 && vote.endsAt > now ? static_cast<int>(vote.endsAt - now) : 0;
-	g->SetColor(Color(72, 68, 80));
-	g->FillRect(center - 180, 155, 360, 8);
-	g->SetColor(tierColor);
-	g->FillRect(center - 180, 155, 360 * remaining / 15000, 8);
+	const int remaining = vote.selected < 0 && vote.endsAt > now ? int(std::min<uint64_t>(15000,vote.endsAt-now)) : 0;
+	Well(g, {center-145,180,290,24});
+	Text(g, {center-142,180,284,24}, Format(app, "RELAY_RESULT_TOMB_VOTE_TIME", "Team vote · {}s left", (remaining+999)/1000), 13);
+	Progress(g, {center-250,507,500,14}, remaining, 15000, Blue);
 	const auto self = std::ranges::find(room.members, room.self, &RelayClient::RoomMember::seat);
 	const uint64_t playerId = self == room.members.end() ? 0 :
 		room.coopRole == RelayCoop::Role::P2 && self->coopPartner ? self->coopPartner->id : self->id;
 	const auto ballot = vote.votes.find(playerId);
 	const int serverVote = ballot == vote.votes.end() ? -1 : ballot->second;
-	const int seconds = (remaining + 999) / 1000;
-	PvzpDrawString(g, std::vformat(app.GetString("RELAY_ENEMY_HEX_SECONDS", "{}s"), std::make_format_args(seconds)), center + 210, 164,
-		RelaySlateUi::BodyFont(), tierColor, DS_ALIGN_CENTER);
 	for (int i = 0; i < 2; ++i)
 	{
 		const int index = vote.candidates[i];
 		if (index < 0 || index >= static_cast<int>(EnemyHexDefinitions.size()))
 			continue;
 		const auto& hex = EnemyHexDefinitions[index];
-		const Rect card = RelayDraftCardRect(width, 2, i);
+		const Rect card = VoteCard(width,i);
+		const int x = card.mX, y = card.mY;
 		const bool marked = index == (vote.selected >= 0 ? vote.selected : (localVote >= 0 ? localVote : serverVote));
-		const bool hovered = vote.selected < 0 && card.Contains(mouseX, mouseY);
-		DrawRelaySlab(g, card, hovered || marked, marked);
-		g->SetColor(marked ? Color(183, 248, 155) : tierColor);
-		g->DrawRect(card.mX + 2, card.mY + 2, card.mWidth - 5, card.mHeight - 5);
-		if (marked)
-			g->DrawRect(card.mX + 4, card.mY + 4, card.mWidth - 9, card.mHeight - 9);
-		PvzpDrawString(g, RelayQualityLabel(&app, static_cast<RelayPerkQuality>(vote.tier)),
-			card.mX + card.mWidth / 2, card.mY + 26, RelaySlateUi::BodyFont(), tierColor, DS_ALIGN_CENTER);
-		PvzpDrawStringWrapped(g, app.GetString(hex.nameKey, hex.name),
-			Rect(card.mX + 12, card.mY + 34, card.mWidth - 24, 32), RelaySlateUi::TitleFont(), textColor, DS_ALIGN_CENTER_VERTICAL_MIDDLE);
-		PvzpDrawStringWrapped(g, app.GetString(hex.descriptionKey, hex.description),
-			Rect(card.mX + 14, card.mY + 83, card.mWidth - 28, 120), RelaySlateUi::BodyFont(), textColor, DS_ALIGN_CENTER);
+		const bool hovered = vote.selected < 0 && !room.observerSeat && card.Contains(mouseX,mouseY);
+		Well(g,card);
+		if (vote.tier < 3)
+			Fill(g,{x+3,y+3,238,9},tierColor);
+		else
+			for (int k=0; k<238; ++k)
+				Fill(g,{x+3+k,y+3,1,9},Color(104+88*k/237,230-98*k/237,248));
+		Text(g,{x+8,y+16,228,22},RelayQualityLabel(&app,static_cast<RelayPerkQuality>(vote.tier)),13,tierColor);
+		Text(g,{x+8,y+39,228,30},app.GetString(hex.nameKey,hex.name),19,marked ? Gold : White);
+		const auto desc = app.GetString(hex.descriptionKey,hex.description);
+		auto* font = Face(13);
+		const bool compact = font && RelaySlateUi::WrapTextForFont(desc,font,216).size() > 5;
+		RelaySlateUi::DrawWrappedTextClipped(g,desc,compact ? Face(11) : font,White,
+			{x+14,y+72,216,106},DS_ALIGN_CENTER,compact ? -2 : 0,true);
 		int badge = 0;
 		for (const auto& [id, choice] : vote.votes)
 		{
 			if (choice != index)
 				continue;
-			const int x = card.mX + 12 + (badge % 2) * 91, y = card.mY + card.mHeight + 4 + (badge / 2) * 20;
-			++badge;
-			g->SetColor(id == playerId ? Color(64, 99, 56) : Color(58, 58, 76));
-			g->FillRect(x, y, 86, 19);
 			std::string label = std::to_string(id);
 			for (const auto& member : room.members)
 			{
@@ -2489,8 +2490,12 @@ void SeedChooserScreen::DrawEnemyHexVotePanel(Graphics* g, LawnApp& app, const R
 				}
 				break;
 			}
-			PvzpDrawString(g, label, x + 43, y + 15, RelaySlateUi::SmallFont(), textColor, DS_ALIGN_CENTER);
+			if (badge < 8)
+				Text(g,{x+6+(badge%4)*58,y+182+(badge/4)*22,57,21},label,11,id==playerId ? Gold : White);
+			++badge;
 		}
+		Button(g,VoteButton(card),Format(app,"RELAY_RESULT_TOMB_VOTE","Vote ({})",badge),
+			marked ? Gold : Color(242,246,252),hovered);
 	}
 	if (vote.selected >= 0 && confirmUntil > now && confirmUntil - now < 180)
 	{
@@ -2533,6 +2538,13 @@ bool SeedChooserScreen::WantsWideMouse(int x, int y)
 		return true;
 	if (HasRelayAugmentButton() && mBoard->RelayAugmentsContains(mRelayAugmentPage, x, y, mRelayWatchedMember))
 		return true;
+	if (IsRelayDraft() && mRelayOpeningStage == RelayOpeningStage::Perk && mTransmutationRewards.empty())
+	{
+		const auto hexLayout = RelayDraftUi::ComputeHexDraftLayout(mWidth, RelayOpeningOptionCount());
+		const auto stats = RelayDraftUi::BuildHexDraftStats(*mApp, mBoard, mRelayOpenStatWing);
+		if (RelayDraftUi::WantsHexStatWingsMouse(hexLayout, stats, x, y))
+			return true;
+	}
 	const int globalX = x + mX;
 	if (!mImitaterButton->mBtnNoDraw && ImitaterRect().Contains(x, y))
 		return true;
@@ -3586,7 +3598,7 @@ void SeedChooserScreen::MouseUp(int x, int y, int theClickCount)
 			ButtonDepress(SeedChooserScreen_Menu);
 		else if (theClickCount == 1)
 			for (int i = 0; i < 2; ++i)
-				if (RelayDraftCardRect(mWidth, 2, i).Contains(x, y))
+				if (RelayTombUi::VoteCard(mWidth, i).Contains(x, y))
 					CastEnemyHexVote(i);
 		return;
 	}
@@ -3667,6 +3679,47 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 				return;
 			}
 			mRelayStageInfoTooltipPinned = false;
+		}
+		if (theClickCount == 1 && mRelayOpeningStage == RelayOpeningStage::Perk && mTransmutationRewards.empty())
+		{
+			const auto hexLayout = RelayDraftUi::ComputeHexDraftLayout(mWidth, RelayOpeningOptionCount());
+			const auto stats = RelayDraftUi::BuildHexDraftStats(*mApp, mBoard, mRelayOpenStatWing);
+			const auto wings = RelayDraftUi::ComputeHexStatWingsLayout(
+				hexLayout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY);
+			if (!wings.expanded)
+			{
+				const bool showSkip = GetRelayOpeningStatus().empty() && !mCoopVoteDeadline && !mBoard->IsCoopHost();
+				const auto hit = RelayDraftUi::HitTestHexDraftWithWings(
+					hexLayout, wings, mRelayOpenStatWing, HasRelayOpeningRefresh(), showSkip, x, y);
+				if (hit.kind == RelayDraftUi::HitKind::StatWingToggleLeft)
+				{
+					mRelayOpenStatWing = (mRelayOpenStatWing == 1) ? 0 : 1;
+					mRelayPressedOption = -1;
+					mApp->PlaySample(SOUND_TAP);
+					MarkDirty();
+					return;
+				}
+				if (hit.kind == RelayDraftUi::HitKind::StatWingToggleRight)
+				{
+					mRelayOpenStatWing = (mRelayOpenStatWing == 2) ? 0 : 2;
+					mRelayPressedOption = -1;
+					mApp->PlaySample(SOUND_TAP);
+					MarkDirty();
+					return;
+				}
+				if (hit.kind == RelayDraftUi::HitKind::StatWingBody)
+				{
+					mRelayPressedOption = -1;
+					return;
+				}
+				if (mRelayOpenStatWing != 0)
+				{
+					mRelayOpenStatWing = 0;
+					mRelayPressedOption = -1;
+					MarkDirty();
+					return;
+				}
+			}
 		}
 		mRelayPressedOption = theClickCount == 1 && CanChooseRelayOpeningOption() ? RelayOpeningHitTest(x, y) : -1;
 		return;

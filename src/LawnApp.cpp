@@ -35,6 +35,7 @@
 #include "Lawn/Board.h"
 #include "Lawn/Widget/CoopHudView.h"
 #include "Lawn/Widget/RelayDraftUi.h"
+#include "Lawn/Widget/RelayTombUi.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Cutscene.h"
@@ -287,6 +288,7 @@ void LawnApp::ShutdownHook()
 {
 	KillCoopStage();
 	RelaySpectatorView::ResetRendererCache();
+	RelayTombUi::Texture() = {};
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
 	if (mBoard)
@@ -612,6 +614,8 @@ void LawnApp::StartPlaying()
 	KillSeedChooserScreen();
 	mBoard->StartLevel();
 	mGameScene = GameScenes::SCENE_PLAYING;
+	if (mBoard->IsRelayScorePrep())
+		mBoard->ResetCooldownsForScorePrep();
 }
 
 bool LawnApp::SaveFileExists()
@@ -3132,6 +3136,36 @@ void LawnApp::UpdateRelayRoom()
 	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
 	mRelayRoomWasConnected = aConnected;
 	const auto& aRoom = mRelay->GetRoom();
+	auto& clock = mResultClock;
+	const uint64_t nowMs = SDL_GetTicks();
+	if (aRoom.phase == 'W' || aRoom.phase == 'X')
+		clock = {};
+	else if (aRoom.match && aRoom.gameMode == RelayClient::GameMode::Race)
+	{
+		if (clock.match != aRoom.match)
+		{
+			if (!clock.match || (aRoom.hasStage && aRoom.stage.index == 1))
+				clock = {};
+			clock.match = aRoom.match;
+			clock.stageMs = 0;
+			clock.running = false;
+			clock.acknowledged = false;
+			if (!clock.start)
+				clock.start = nowMs;
+		}
+		if (clock.running)
+		{
+			clock.stageMs += nowMs - clock.last;
+			clock.combatMs += nowMs - clock.last;
+		}
+		clock.running = aConnected && aRoom.phase == 'P' && aRoom.finish == RelayClient::FinishKind::None &&
+			mRelay->GetStatus() == RelayClient::Status::Playing;
+		if (aRoom.phase != 'F' || !clock.last)
+			clock.elapsedMs = nowMs - clock.start;
+		clock.last = nowMs;
+	}
+	if (aRoom.finish == RelayClient::FinishKind::None)
+		clock.acknowledged = false;
 	using CoopPhase = RelayCoop::Phase;
 	CoopPhase aCoopPhase = CoopPhase::Loading;
 	if (aRoom.phase == 'C')
@@ -3273,6 +3307,9 @@ void LawnApp::UpdateRelayRoom()
 	}
 	else if (aRoom.phase == 'R' && mRelayMatchPhase != 'R')
 	{
+		// Late phase snapshot after StartPlaying (including reconnect).
+		if (mBoard->IsRelayScorePrep())
+			mBoard->ResetCooldownsForScorePrep();
 		KillDialog(DIALOG_CONFIRM_BACK_TO_MAIN);
 		mRelayCancelStart = false;
 		if (mSeedChooserScreen)

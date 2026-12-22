@@ -15,6 +15,7 @@ std::uint64_t Revision();
 bool HasOverrides();
 std::string LanHostRequest();
 bool ElementResistanceEnabled(int difficulty);
+int ScoreThreshold(int stage, std::uint32_t drops);
 int Int(std::string_view path, int fallback, int minimum, int maximum);
 inline int ReflectedFireGaugePercent()
 {

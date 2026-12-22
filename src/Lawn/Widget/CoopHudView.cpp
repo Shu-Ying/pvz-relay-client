@@ -686,6 +686,7 @@ void DrawPerkVoteOverlay(
 			canAfford |= (!r.mExhausted && !r.mCoinInsufficient);
 		}
 		int frameState = 0;
+		int nextGuarantee = 0;
 		int promoSteps = 0;
 		std::string_view pollutionId;
 		RelayPerkQuality slotQuality = quality;
@@ -700,12 +701,14 @@ void DrawPerkVoteOverlay(
 				const auto& sm = activeDraft->slots[static_cast<size_t>(slotIdx)];
 				frameState = sm.frameState;
 				promoSteps = sm.promotionSteps;
+				nextGuarantee = sm.nextRerollGuarantee;
 				pollutionId = sm.pollutionId;
 				slotQuality = static_cast<RelayPerkQuality>(std::clamp(sm.effectiveTier, 1, 3));
 			}
 		}
 		vm.mSlots[static_cast<std::size_t>(placed++)] = RelayDraftUi::BuildHexSlotState(
 			app, *perk, slotQuality, false, r, frameState, promoSteps, pollutionId);
+		vm.mSlots[placed - 1].mNextRerollGuarantee = nextGuarantee;
 	}
 	vm.mOptionCount = placed;
 	if (interactive && hud.refreshCosts)
