@@ -9304,8 +9304,11 @@ void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackTyp
 		if (aPumpkin->HasArmor() && theAttackType == ZombieAttackType::ATTACKTYPE_DRIVE_OVER)
 		{
 			aPumpkin->BreakArmor(this);
-			mPosX = std::min(mPosX + static_cast<float>(LAWN_TILE_WIDTH), 820.0f);
-			mX = static_cast<int>(mPosX);
+			if (mZombieType != ZombieType::ZOMBIE_BOSS)
+			{
+			    mPosX = std::min(mPosX + static_cast<float>(LAWN_TILE_WIDTH), 820.0f);
+			    mX = static_cast<int>(mPosX);
+			}
 		}
 		else if (aPumpkin->HasArmor() && aIsGargantuar)
 			aPumpkin->TakeDamage(1000, this);
@@ -9332,8 +9335,11 @@ void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackTyp
 		if (aBlockedByArmor)
 		{
 			// Vehicle zombie is knocked back 1 tile (80px) after breaking plant armor.
-			mPosX = std::min(mPosX + 80.0f, 820.0f);
-			mX = static_cast<int>(mPosX);
+			if (mZombieType != ZombieType::ZOMBIE_BOSS)
+			{
+			    mPosX = std::min(mPosX + 80.0f, 820.0f);
+			    mX = static_cast<int>(mPosX);
+			}
 			return;
 		}
 	}
