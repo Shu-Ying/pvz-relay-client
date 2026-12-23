@@ -572,7 +572,7 @@ Query::Query(const Server& server, Operation operation) : mState(std::make_uniqu
 	mState->handle.reset(pvz_online_query_open(&endpoint, server.password.c_str(), server.allowInsecure,
 		static_cast<std::uint8_t>(operation)));
 	if (mState->handle)
-		mState->buffer.resize(operation == Operation::Rooms ? 512 * 1024 : 256);
+		mState->buffer.resize(operation == Operation::Rooms ? 1024 * 1024 : 256);
 #else
 	(void)server; (void)operation;
 #endif

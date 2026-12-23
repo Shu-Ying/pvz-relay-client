@@ -99,6 +99,42 @@ constexpr size_t MaxRawPayloadLen = 32768;
 constexpr size_t MaxWireFrameBytes = 33000;
 constexpr size_t MaxBundleBytes = 48 * 1024;
 constexpr uint8_t MaxSeatIndex = 3;
+constexpr uint32_t FrameSeqRolloverThreshold = 0xFFFFFF00u;
+
+// Unified wrap-safe non-zero sequence & epoch comparison (mirrors server/src/sync_v2_cache.rs).
+constexpr uint32_t NextFrameSeq(uint32_t seq) noexcept
+{
+	return seq == 0xFFFFFFFFu ? 1u : (seq + 1u);
+}
+
+constexpr int32_t FrameSeqDiff(uint32_t a, uint32_t b) noexcept
+{
+	if (a == b) return 0;
+	const uint32_t fwd = (a > b) ? (a - b) : ((0xFFFFFFFFu - b) + a);
+	return fwd < 0x80000000u ? static_cast<int32_t>(fwd) : -static_cast<int32_t>(0xFFFFFFFFu - fwd);
+}
+
+constexpr bool FrameSeqAfter(uint32_t a, uint32_t b) noexcept
+{
+	return FrameSeqDiff(a, b) > 0;
+}
+
+constexpr bool FrameSeqInRange(uint32_t seq, uint32_t lo, uint32_t hi) noexcept
+{
+	return FrameSeqDiff(seq, lo) >= 0 && FrameSeqDiff(hi, seq) >= 0;
+}
+
+constexpr int32_t EpochIdDiff(uint16_t a, uint16_t b) noexcept
+{
+	if (a == b) return 0;
+	const uint16_t fwd = (a > b) ? static_cast<uint16_t>(a - b) : static_cast<uint16_t>((0xFFFFu - b) + a);
+	return fwd < 0x8000u ? static_cast<int32_t>(fwd) : -static_cast<int32_t>(0xFFFFu - fwd);
+}
+
+constexpr bool EpochIdAfter(uint16_t a, uint16_t b) noexcept
+{
+	return EpochIdDiff(a, b) > 0;
+}
 
 enum class DecodeError : uint8_t
 {

@@ -324,6 +324,7 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mHasAnchor = false;
 	mEpochId = 0;
 	mLastSeq = 0;
+	mHighestSeenSeq = 0;
 	mLastBoardTick = 0;
 	mLastFrameReceivedMs = 0;
 	mMowerMask = 0;
@@ -500,26 +501,46 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 
 		if (isIFrame)
 		{
+			if (mHasAnchor)
+			{
+				const int32_t epDiff = EpochIdDiff(item.hdr.epoch_id, mEpochId);
+				if (epDiff < 0)
+				{
+					// Stale anchor from an older epoch: ignore to prevent rewind.
+					continue;
+				}
+				if (epDiff == 0 && !FrameSeqAfter(item.hdr.frame_seq, mLastSeq))
+				{
+					// Duplicate or older I-frame in the current epoch: never rewind state.
+					continue;
+				}
+			}
 			mReorderBuf.clear();
 			mGapDetectedAtMs = 0;
+			mHighestSeenSeq = item.hdr.frame_seq;
 			ApplyDecodedFrame(item.hdr, item.payload, nowMs, silent);
 			anyApplied = true;
 			DrainReorderWindow(nowMs, latestTickInBatch);
 			continue;
 		}
 
-		// P-Frame causal check
+		// P-Frame causal check (epoch_id priority + unified wrap-safe sequence comparison).
 		if (!mHasAnchor || item.hdr.epoch_id != mEpochId)
 		{
 			++mStats.droppedFrames;
 			continue;
 		}
-		if (item.hdr.frame_seq <= mLastSeq)
+		const int32_t diff = FrameSeqDiff(item.hdr.frame_seq, mLastSeq);
+		if (diff <= 0)
 		{
 			// Duplicate / already applied
 			continue;
 		}
-		if (item.hdr.base_seq == mLastSeq && item.hdr.frame_seq == mLastSeq + 1)
+		if (FrameSeqAfter(item.hdr.frame_seq, mHighestSeenSeq))
+			mHighestSeenSeq = item.hdr.frame_seq;
+
+		const uint32_t expectedNext = NextFrameSeq(mLastSeq);
+		if (item.hdr.base_seq == mLastSeq && item.hdr.frame_seq == expectedNext)
 		{
 			ApplyDecodedFrame(item.hdr, item.payload, nowMs, silent);
 			anyApplied = true;
@@ -528,8 +549,7 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 		}
 
 		// Out-of-order future P-Frame: buffer in 4-frame micro-reorder window (LAN UDP or burst reorder).
-		const uint32_t ahead = item.hdr.frame_seq - mLastSeq;
-		if (ahead >= 2 && ahead <= static_cast<uint32_t>(ReorderWindowSize + 1))
+		if (diff >= 2 && diff <= static_cast<int32_t>(ReorderWindowSize + 1))
 		{
 			if (mReorderBuf.size() < ReorderWindowSize || mReorderBuf.contains(item.hdr.frame_seq))
 			{
@@ -540,18 +560,22 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 			}
 			else
 			{
+				if (mGapDetectedAtMs == 0)
+					mGapDetectedAtMs = nowMs;
 				++mStats.droppedFrames;
 			}
 		}
 		else
 		{
-			if (isLanUdp && mGapDetectedAtMs == 0)
+			// Gap exceeds reorder window: keep mGapDetectedAtMs armed until gap actually heals
+			// or epoch switches so 60 ms / 250 ms SYNC_NACK fires reliably.
+			if ((isLanUdp || diff > 1) && mGapDetectedAtMs == 0)
 				mGapDetectedAtMs = nowMs;
 			++mStats.droppedFrames;
 		}
 	}
 
-	if (mReorderBuf.empty())
+	if (mReorderBuf.empty() && !FrameSeqAfter(mHighestSeenSeq, mLastSeq))
 		mGapDetectedAtMs = 0;
 
 	return anyApplied;
@@ -561,7 +585,7 @@ void ReplicaWorld::DrainReorderWindow(uint64_t nowMs, uint32_t latestTick)
 {
 	while (!mReorderBuf.empty())
 	{
-		auto it = mReorderBuf.find(mLastSeq + 1);
+		auto it = mReorderBuf.find(NextFrameSeq(mLastSeq));
 		if (it == mReorderBuf.end())
 			break;
 		auto item = std::move(it->second);
@@ -573,7 +597,7 @@ void ReplicaWorld::DrainReorderWindow(uint64_t nowMs, uint32_t latestTick)
 			ApplyDecodedFrame(item.hdr, item.payload, nowMs, silent);
 		}
 	}
-	if (mReorderBuf.empty())
+	if (mReorderBuf.empty() && !FrameSeqAfter(mHighestSeenSeq, mLastSeq))
 		mGapDetectedAtMs = 0;
 }
 
@@ -1933,7 +1957,9 @@ void ReplicaHubV2::ResetAll()
 	for (uint8_t i = 0; i < 4; ++i)
 		mSeatReplicas[i].Reset(i, false);
 	mDesiredSeat1Based = 0;
+	mCommittedSeat1Based = 0;
 	mSwitchGen = 0;
+	mCommittedSwitchGen = 0;
 	mPendingCursorSub = false;
 	mSwitchRequestedAtMs = 0;
 }
@@ -1943,12 +1969,30 @@ void ReplicaHubV2::ResetSeat(uint8_t seatIndex)
 	mSeatReplicas[seatIndex & 3u].Reset(seatIndex & 3u, false);
 }
 
-bool ReplicaHubV2::RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp, uint32_t catchupTarget)
+RouteResult ReplicaHubV2::RouteWirePacketEx(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp, uint32_t catchupTarget)
 {
+	RouteResult res{};
 	RelaySyncHeaderV2 hdr{};
 	if (ParseHeader(wire, hdr) != DecodeError::Ok)
-		return false;
-	return mSeatReplicas[hdr.SeatIndex()].IngestWirePacket(wire, nowMs, isLanUdp, catchupTarget);
+		return res;
+	const uint8_t seatIdx = hdr.SeatIndex();
+	auto& rep = mSeatReplicas[seatIdx];
+	res.seatIndex = seatIdx;
+	res.applied = rep.IngestWirePacket(wire, nowMs, isLanUdp, catchupTarget);
+	if (res.applied)
+	{
+		res.epochId = rep.EpochId();
+		res.frameSeq = rep.LastSeq();
+		res.matchesDesiredTarget = !mPendingCursorSub
+			&& mCommittedSeat1Based == static_cast<int>(seatIdx) + 1
+			&& mDesiredSeat1Based == mCommittedSeat1Based;
+	}
+	return res;
+}
+
+bool ReplicaHubV2::RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp, uint32_t catchupTarget)
+{
+	return RouteWirePacketEx(wire, nowMs, isLanUdp, catchupTarget).applied;
 }
 
 void ReplicaHubV2::RequestWatchSeat(int seat1Based, uint64_t nowMs)
@@ -1967,6 +2011,8 @@ bool ReplicaHubV2::PollDebouncedCursorSub(uint64_t nowMs, CursorSubV2& outSub)
 	if (nowMs < mSwitchRequestedAtMs + SwitchDebounceMs)
 		return false;
 	mPendingCursorSub = false;
+	mCommittedSeat1Based = mDesiredSeat1Based;
+	mCommittedSwitchGen = mSwitchGen;
 	outSub = {};
 	outSub.target_seat = static_cast<uint8_t>(mDesiredSeat1Based);
 	outSub.switch_gen = mSwitchGen;

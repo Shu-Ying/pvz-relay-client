@@ -9,6 +9,7 @@
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/RelayCoopStream.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
+#include "Lawn/System/SpectatorFrameMath.h"
 #include "LawnApp.h"
 #include "Resources.h"
 #include "graphics/Image.h"
@@ -184,6 +185,88 @@ struct PipelineRegression
 		pipe.FinishJob(std::move(valid), DecodeError::Ok, Anchor({}, 18), 1);
 		RelaySyncEncodePipelineV2::EncodedPacket packet;
 		CHECK(pipe.PollEncoded(packet) && packet.stats.frameSeq == 18 && packet.stats.isIFrame);
+	}
+
+	static void BackpressureAndQueueOverflow(Board& board)
+	{
+		RelaySyncEncodePipelineV2 pipe;
+		pipe.Configure(0, false, 3, 40);
+
+		// 1) Dynamic minIntervalTicks throttles capture under weak-network backpressure.
+		CHECK(pipe.TickCapture(board, 100, false, 10));
+		CHECK(!pipe.TickCapture(board, 103, false, 10));
+		CHECK(!pipe.TickCapture(board, 109, false, 10));
+		CHECK(pipe.TickCapture(board, 110, false, 10));
+		std::vector<RelaySyncEncodePipelineV2::EncodedPacket> drained;
+		pipe.DrainAll(drained);
+		CHECK(drained.size() == 2 && drained[0].stats.isIFrame && !drained[1].stats.isIFrame);
+
+		// 2) Configure tier change (3 -> 5 ticks) clears dependent backlog and forces clean I-frame.
+		pipe.Configure(0, false, 5, 40);
+		CHECK(pipe.TickCapture(board, 120, false, 0));
+		drained.clear();
+		pipe.DrainAll(drained);
+		CHECK(drained.size() == 1 && drained[0].stats.isIFrame && drained[0].stats.baseSeq == 0);
+
+		// 3) Output queue overflow (> OutputQueueCapacity) wipes broken chain and arms mOverflowForceIFrame.
+		for (size_t i = 0; i <= RelaySyncEncodePipelineV2::OutputQueueCapacity; ++i)
+		{
+			RelaySyncEncodePipelineV2::EncodeJob job;
+			job.workGen = pipe.mWorkGen;
+			pipe.FinishJob(std::move(job), DecodeError::Ok, Anchor({}, static_cast<uint32_t>(30 + i)), 1);
+		}
+		CHECK(pipe.mOutputQueue.empty() && pipe.mOverflowForceIFrame);
+		CHECK(pipe.TickCapture(board, 130, true, 0));
+		drained.clear();
+		pipe.DrainAll(drained);
+		CHECK(drained.size() == 1 && drained[0].stats.isIFrame && drained[0].stats.baseSeq == 0);
+
+		// 4) HandleSendBackpressure drops queued packets and forces next captured frame to be an I-frame.
+		CHECK(pipe.TickCapture(board, 140, false, 0));
+		pipe.HandleSendBackpressure(&board);
+		CHECK(pipe.PendingBacklog() == 0);
+		CHECK(pipe.TickCapture(board, 150, false, 0));
+		drained.clear();
+		pipe.DrainAll(drained);
+		CHECK(drained.size() == 1 && drained[0].stats.isIFrame && drained[0].stats.baseSeq == 0);
+	}
+};
+
+struct EncoderRegression
+{
+	static void EpochRolloverAtHighWatermark(Board& board)
+	{
+		CHECK(NextFrameSeq(0) == 1 && NextFrameSeq(UINT32_MAX) == 1);
+		CHECK(FrameSeqDiff(1, UINT32_MAX) == 1 && FrameSeqDiff(UINT32_MAX, 1) == -1);
+		CHECK(FrameSeqAfter(1, UINT32_MAX) && !FrameSeqAfter(UINT32_MAX, 1));
+		CHECK(EpochIdDiff(1, 0xFFFFu) == 1 && EpochIdAfter(1, 0xFFFFu) && !EpochIdAfter(0xFFFFu, 1));
+
+		RelaySyncEncoderV2 encoder;
+		encoder.Configure(0, false, 1, 64);
+		RelaySyncHeaderV2 hdr{};
+		SyncFramePayloadV2 payload{};
+		uint64_t captureUs = 0;
+		CHECK(encoder.CaptureSample(board, 100, true, hdr, payload, captureUs));
+		CHECK(hdr.IsIFrame());
+
+		// Advance encoder to high watermark at epoch 0xFFFF; next capture must rollover to epoch 1 (skip 0), seq 1 I-frame.
+		encoder.mEpochId = 0xFFFFu;
+		encoder.mFrameSeq = FrameSeqRolloverThreshold;
+		encoder.mForceIFrame = false;
+		encoder.mFramesSinceIFrame = 1;
+		encoder.mHasSampled = true;
+		CHECK(encoder.CaptureSample(board, 105, true, hdr, payload, captureUs));
+		CHECK(hdr.IsIFrame() && hdr.epoch_id == 1 && hdr.frame_seq == 1 && hdr.base_seq == 0);
+
+		std::vector<uint8_t> oldAnchor, rolledAnchor;
+		CHECK(EncodeSingleFrame(true, false, 0, 0, 0xFFFFu, FrameSeqRolloverThreshold, 0, 100, SyncFramePayloadV2{}, oldAnchor) == DecodeError::Ok);
+		CHECK(EncodeSingleFrame(true, false, 0, 0, hdr.epoch_id, hdr.frame_seq, hdr.base_seq, 105, payload, rolledAnchor) == DecodeError::Ok);
+		ReplicaWorld world;
+		world.Reset(0, false);
+		CHECK(world.IngestWirePacket(oldAnchor, 1000));
+		CHECK(world.EpochId() == 0xFFFFu && world.LastSeq() == FrameSeqRolloverThreshold);
+		CHECK(world.IngestWirePacket(rolledAnchor, 1050));
+		CHECK(world.EpochId() == 1 && world.LastSeq() == 1);
 	}
 };
 }
@@ -549,6 +632,134 @@ static void CommandLineWins(LawnApp& app)
 	CHECK(IsSyncV2PublishEnabled());
 }
 
+static void LanGapTimerAndDuplicateAnchorNoRewind()
+{
+	// 1) SpectatorMath::Fragments allows out-of-order delivery within 8-slot window and drops duplicates.
+	SpectatorMath::Fragments frags;
+	auto f10 = frags.Push(10, 0, 1, "pkt10");
+	CHECK(f10 && *f10 == "pkt10");
+	auto f8 = frags.Push(8, 0, 1, "pkt8");
+	CHECK(f8 && *f8 == "pkt8");
+	auto f9 = frags.Push(9, 0, 1, "pkt9");
+	CHECK(f9 && *f9 == "pkt9");
+	CHECK(!frags.Push(8, 0, 1, "pkt8")); // duplicate suppressed
+	CHECK(!frags.Push(2, 0, 1, "pkt2")); // older than window (10 - 2 == 8 >= 8)
+
+	// 2) ReplicaWorld keeps gap timer armed even when out-of-order distance exceeds 4-frame reorder window.
+	ReplicaWorld rep;
+	rep.Reset(0, false);
+	std::vector<uint8_t> anchor10, pframe18, dupAnchor10, oldAnchor8;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 10, 0, 100, SyncFramePayloadV2{}, anchor10) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(false, false, 0, 0, 1, 18, 17, 124, SyncFramePayloadV2{}, pframe18) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 10, 0, 100, SyncFramePayloadV2{}, dupAnchor10) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 8, 0, 94, SyncFramePayloadV2{}, oldAnchor8) == DecodeError::Ok);
+
+	CHECK(rep.IngestWirePacket(anchor10, 1000, true));
+	CHECK(rep.LastSeq() == 10);
+	// Duplicate or older same-epoch I-frame must NOT rewind.
+	CHECK(!rep.IngestWirePacket(dupAnchor10, 1005, true));
+	CHECK(!rep.IngestWirePacket(oldAnchor8, 1006, true));
+	CHECK(rep.LastSeq() == 10);
+
+	// seq=18 exceeds 4-frame reorder window: dropped from reorder buf, but gap timer MUST stay armed!
+	CHECK(!rep.IngestWirePacket(pframe18, 1010, true));
+	SyncNackV2 nack{};
+	CHECK(!rep.TakePendingNack(1069, nack));
+	CHECK(rep.TakePendingNack(1070, nack)); // 60ms gap threshold
+	CHECK(nack.seat_index == 0 && nack.epoch_id == 1 && nack.last_good_seq == 10);
+	CHECK(!rep.TakePendingNack(1200, nack)); // 250ms cooldown active
+	CHECK(rep.TakePendingNack(1320, nack));  // cooldown elapsed -> emits again
+}
+
+static void F8DebounceAndCrossSeatStaleFrameIsolation()
+{
+	ReplicaHubV2 hub;
+	// Rapid F8 A(1) -> B(2) -> A(1) within 60ms: 80ms trailing-edge debounce coalesces into one commit for seat 1.
+	hub.RequestWatchSeat(1, 100);
+	hub.RequestWatchSeat(2, 130);
+	hub.RequestWatchSeat(1, 160);
+	CursorSubV2 sub{};
+	CHECK(hub.HasPendingSwitch());
+	CHECK(!hub.PollDebouncedCursorSub(239, sub));
+	CHECK(hub.PollDebouncedCursorSub(240, sub));
+	CHECK(sub.target_seat == 1 && sub.switch_gen == 3);
+	CHECK(hub.CommittedWatchSeat1Based() == 1 && hub.CommittedSwitchGen() == 3 && !hub.HasPendingSwitch());
+
+	std::vector<uint8_t> seatA, seatB;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 5, 0, 100, SyncFramePayloadV2{}, seatA) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 1, 1, 9, 0, 110, SyncFramePayloadV2{}, seatB) == DecodeError::Ok);
+
+	const RouteResult resA = hub.RouteWirePacketEx(seatA, 250);
+	CHECK(resA.applied && resA.seatIndex == 0 && resA.frameSeq == 5 && resA.matchesDesiredTarget);
+	CHECK(hub.Seat(0).LastSeq() == 5 && hub.Seat(0).LastFrameReceivedMs() == 250);
+
+	// Late B packet arriving after commit to A must be flagged matchesDesiredTarget == false and never taint A.
+	const RouteResult resB = hub.RouteWirePacketEx(seatB, 280);
+	CHECK(resB.applied && resB.seatIndex == 1 && resB.frameSeq == 9 && !resB.matchesDesiredTarget);
+	CHECK(hub.Seat(0).LastSeq() == 5 && hub.Seat(0).LastFrameReceivedMs() == 250);
+}
+
+static void ExtremeBattlefieldBudgetTrimmingProducesDecodableIFrame(LawnApp& app)
+{
+	CaptureFixture f(app);
+	// Add 20 plants (Tier 2 - preserved)
+	for (int i = 0; i < 20; ++i)
+	{
+		auto& p = f.AddPlant(SEED_PEASHOOTER);
+		p.mRow = i % 5;
+		p.mPlantCol = i / 5;
+	}
+	// Add 1 Boss (highest priority) + 40 leftmost zombies + 560 rightmost normal zombies = 601 zombies (> 512 limit)
+	auto& boss = f.AddZombie(ZOMBIE_BOSS);
+	boss.mPosX = 720.0f;
+	boss.mRow = 2;
+	std::vector<Zombie*> leftmost;
+	for (int i = 0; i < 40; ++i)
+	{
+		auto& z = f.AddZombie(ZOMBIE_NORMAL);
+		z.mPosX = 110.0f + static_cast<float>(i);
+		z.mRow = i % 5;
+		leftmost.push_back(&z);
+	}
+	std::vector<Zombie*> rightmost;
+	for (int i = 0; i < 560; ++i)
+	{
+		auto& z = f.AddZombie(ZOMBIE_NORMAL);
+		z.mPosX = 680.0f + static_cast<float>(i % 140);
+		z.mRow = i % 5;
+		rightmost.push_back(&z);
+	}
+	// Add 1200 projectiles (> 1024 limit): 10 special lobbed + 1190 dense peas
+	for (int i = 0; i < 1200; ++i)
+	{
+		auto& pr = *f.board.mProjectiles.DataArrayAlloc();
+		pr.mProjectileType = (i < 10) ? PROJECTILE_CABBAGE : PROJECTILE_PEA;
+		pr.mMotionType = (i < 10) ? MOTION_LOBBED : MOTION_STRAIGHT;
+		pr.mRow = i % 5;
+		pr.mPosX = 150.0f + static_cast<float>(i % 500);
+		pr.mPosY = 100.0f + static_cast<float>((i % 5) * 80);
+		pr.mVelX = 3.5f;
+	}
+
+	const auto wire1 = f.Sample(100);
+	CHECK(!wire1.empty() && f.header.IsIFrame());
+	CHECK(f.header.raw_payload_len <= MaxRawPayloadLen);
+	CHECK(f.world.Plants().size() == 20);
+	CHECK(f.world.Zombies().size() <= 512 && f.world.Zombies().size() >= 41);
+	CHECK(f.world.Projectiles().size() <= 1024);
+	bool foundBoss = false;
+	for (const auto& [_, rz] : f.world.Zombies())
+		if (rz.kind == ZOMBIE_BOSS) foundBoss = true;
+	CHECK(foundBoss);
+
+	// Move a kept leftmost zombie and kill a trimmed rightmost zombie -> P-frame must encode & decode with zero ghost mismatch!
+	leftmost[0]->mPosX -= 8.0f;
+	rightmost.back()->mDead = true;
+	const auto wire2 = f.Sample(105);
+	CHECK(!wire2.empty() && !f.header.IsIFrame());
+	CHECK(f.header.raw_payload_len <= MaxRawPayloadLen);
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -574,6 +785,15 @@ int main()
 	std::puts("DrawSetAndPlantDetails passed");
 	CrossBundleAudio(*app);
 	std::puts("CrossBundleAudio passed");
+	ExtremeBattlefieldBudgetTrimmingProducesDecodableIFrame(*app);
+	std::puts("ExtremeBattlefieldBudgetTrimmingProducesDecodableIFrame passed");
+	{
+		CaptureFixture f(*app);
+		PipelineRegression::BackpressureAndQueueOverflow(f.board);
+		std::puts("BackpressureAndQueueOverflow passed");
+		EncoderRegression::EpochRolloverAtHighWatermark(f.board);
+		std::puts("EpochRolloverAtHighWatermark passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
@@ -582,8 +802,12 @@ int main()
 	ExplicitPickupNeverRetargets();
 	PipelineRegression::ResetDuringCompression();
 	CursorTargetDomain();
+	LanGapTimerAndDuplicateAnchorNoRewind();
+	std::puts("LanGapTimerAndDuplicateAnchorNoRewind passed");
+	F8DebounceAndCrossSeatStaleFrameIsolation();
+	std::puts("F8DebounceAndCrossSeatStaleFrameIsolation passed");
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 12 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 17 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

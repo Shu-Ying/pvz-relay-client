@@ -531,6 +531,19 @@ uint16_t NetIdTable::AllocTransientNetId()
 	return 0;
 }
 
+void NetIdTable::ReleaseByNetId(uint16_t netId)
+{
+	if (netId == 0) return;
+	const uint32_t fullId = mNetToFull[netId];
+	if (fullId != 0)
+	{
+		const uint16_t slotIdx = static_cast<uint16_t>(fullId & 0xFFFFu);
+		if (slotIdx < mSlots.size() && mSlots[slotIdx].alive && mSlots[slotIdx].netId == netId)
+			mSlots[slotIdx] = {};
+	}
+	ReleaseNetId(netId);
+}
+
 void NetIdTable::CollectDead(uint32_t visitGen, std::vector<std::pair<uint16_t, uint32_t>>& outRemoved)
 {
 	outRemoved.clear();
@@ -647,20 +660,41 @@ bool RelaySyncEncoderV2::CaptureSample(
 	SyncFramePayloadV2& outPayload,
 	uint64_t& outCaptureUs)
 {
+	return CaptureSampleWithCadence(board, boardTick, forceSample, mSampleIntervalTicks, outMeta, outPayload, outCaptureUs);
+}
+
+bool RelaySyncEncoderV2::CaptureSampleWithCadence(
+	Board& board,
+	uint32_t boardTick,
+	bool forceSample,
+	int effectiveIntervalTicks,
+	RelaySyncHeaderV2& outMeta,
+	SyncFramePayloadV2& outPayload,
+	uint64_t& outCaptureUs)
+{
 	CheckEpochBoundary(board);
 	if (!mHasSampled && mIncludeCoopExt)
 		board.mCoopHotspotHistory.Clear();
+	const int cadence = std::clamp(std::max(mSampleIntervalTicks, effectiveIntervalTicks), 1, 20);
 	if (!forceSample && !mForceIFrame && mHasSampled &&
-		static_cast<int>(boardTick - mLastSampleTick) < mSampleIntervalTicks)
+		static_cast<int>(boardTick - mLastSampleTick) < cadence)
 	{
 		return false;
 	}
 
 	const auto tStart = SteadyClock::now();
+	// P2-01: proactively roll epoch_id (skipping 0) and reset frame_seq to 1 with a clean I-Frame
+	// before approaching UINT32_MAX so no wrap-around ever lands inside a P-Frame chain.
+	if (mFrameSeq >= FrameSeqRolloverThreshold)
+	{
+		ClearAll();
+		++mEpochId;
+		if (mEpochId == 0) mEpochId = 1;
+		mFrameSeq = 0;
+	}
 	const bool isIFrame = mForceIFrame || !mHasSampled || (mFramesSinceIFrame >= mGopFrames);
 	const uint32_t prevSeq = mFrameSeq;
-	++mFrameSeq;
-	if (mFrameSeq == 0) mFrameSeq = 1;
+	mFrameSeq = NextFrameSeq(mFrameSeq);
 	const uint32_t baseSeq = isIFrame ? 0u : prevSeq;
 
 	mLastSampleTick = boardTick;
@@ -681,6 +715,10 @@ bool RelaySyncEncoderV2::CaptureSample(
 
 	const uint8_t fxTier = ComputeFxTier(board, mZombieShadow.size());
 	BuildCustomSprites(board, fxTier, outPayload);
+
+	// P1-09: deterministic tiered budget trimming guaranteeing raw payload <= 32,768 B
+	// and all section array counts within protocol bounds while keeping shadow tables exact.
+	EnforcePayloadBudget(isIFrame, outPayload);
 
 	// Drain tap bus after consumption
 	{
@@ -1135,10 +1173,47 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 	std::vector<uint8_t> trackBitmap;
 	std::vector<TrackGroupChange> nonZeroTracks;
 
+	// P1-09: deterministically prioritize Boss > Elite/Special > leftmost zombies when > 512.
+	std::vector<Zombie*> candidates;
 	for (Zombie* z : board.mZombies)
 	{
 		if (!z || z->mDead || !z->mVisible || z->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
 			continue;
+		candidates.push_back(z);
+	}
+	auto zombiePriorityKey = [](const Zombie* z) -> std::pair<int, float> {
+		int tier = 0;
+		if (z->mZombieType == ZOMBIE_BOSS) tier = 3;
+		else if (z->mZombieType == ZOMBIE_GARGANTUAR || z->mZombieType == ZOMBIE_REDEYE_GARGANTUAR ||
+			z->mZombieType == ZOMBIE_ZAMBONI || z->mZombieType == ZOMBIE_CATAPULT ||
+			z->mZombieType == ZOMBIE_FOOTBALL || z->mZombieType == ZOMBIE_JACK_IN_THE_BOX ||
+			z->mZombieType == ZOMBIE_BALLOON || z->mZombieType == ZOMBIE_BUNGEE ||
+			z->mZombieType == ZOMBIE_DIGGER || z->mZombieType == ZOMBIE_LADDER ||
+			z->mZombieType == ZOMBIE_YETI || z->mZombieType == ZOMBIE_EXPLORER ||
+			z->mMindControlled || z->mEnemyHexBarrierHealth > 0)
+			tier = 2;
+		else if (z->mHelmHealth > 0 || z->mExtraHelmHealth > 0 || z->mShieldHealth > 0 || z->mIsBlindBox)
+			tier = 1;
+		return {-tier, z->mPosX};
+	};
+	if (candidates.size() > 512)
+	{
+		std::ranges::stable_sort(candidates, [&](const Zombie* a, const Zombie* b) {
+			return zombiePriorityKey(a) < zombiePriorityKey(b);
+		});
+		candidates.resize(512);
+	}
+	else if (isIFrame && candidates.size() > 1)
+	{
+		// Keep I-frame spawns ordered highest-priority first so byte-budget trimming pops
+		// the rightmost lowest-threat zombies from the back deterministically.
+		std::ranges::stable_sort(candidates, [&](const Zombie* a, const Zombie* b) {
+			return zombiePriorityKey(a) < zombiePriorityKey(b);
+		});
+	}
+
+	for (Zombie* z : candidates)
+	{
 		const uint32_t fullId = static_cast<uint32_t>(board.mZombies.DataArrayGetID(z));
 		const auto acq = mZombieIds.Acquire(fullId, visitGen);
 		if (acq.netId == 0)
@@ -1343,10 +1418,41 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		}
 	}
 
+	// P1-09: deterministically prioritize special/piercing/lobbed/near-target projectiles when > 1024.
+	std::vector<Projectile*> projCandidates;
 	for (Projectile* pr : board.mProjectiles)
 	{
 		if (!pr || pr->mDead || !pr->mVisible)
 			continue;
+		projCandidates.push_back(pr);
+	}
+	auto projPriorityKey = [](const Projectile* pr) -> std::pair<int, float> {
+		const bool special = pr->mProjectileType == PROJECTILE_COBBIG ||
+			pr->mProjectileType == PROJECTILE_MELON || pr->mProjectileType == PROJECTILE_WINTERMELON ||
+			pr->mProjectileType == PROJECTILE_CABBAGE || pr->mProjectileType == PROJECTILE_BUTTER ||
+			pr->mProjectileType == PROJECTILE_FIREBALL || pr->mProjectileType == PROJECTILE_BLOOMERANG ||
+			pr->mMotionType == MOTION_LOBBED || pr->mMotionType == MOTION_HOMING ||
+			pr->mIsBigPea || pr->IsBarragePea() || pr->mIsRicochet || pr->mReturning ||
+			pr->remainingPierces > 0 || pr->mIsTidalSpore || pr->mIsGoldStar || pr->mSpikedRock ||
+			pr->mIsGiantMelon;
+		return {special ? 0 : 1, -pr->mPosX};
+	};
+	if (projCandidates.size() > 1024)
+	{
+		std::ranges::stable_sort(projCandidates, [&](const Projectile* a, const Projectile* b) {
+			return projPriorityKey(a) < projPriorityKey(b);
+		});
+		projCandidates.resize(1024);
+	}
+	else if (isIFrame && projCandidates.size() > 1)
+	{
+		std::ranges::stable_sort(projCandidates, [&](const Projectile* a, const Projectile* b) {
+			return projPriorityKey(a) < projPriorityKey(b);
+		});
+	}
+
+	for (Projectile* pr : projCandidates)
+	{
 		const uint32_t fullId = static_cast<uint32_t>(board.mProjectiles.DataArrayGetID(pr));
 		const auto acq = mProjIds.Acquire(fullId, visitGen);
 		if (acq.netId == 0)
@@ -1493,10 +1599,22 @@ void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGe
 		mCoinTombstones.pop_front();
 
 	LootEventsSection sec{};
+	std::vector<Coin*> coinCandidates;
 	for (Coin* c : board.mCoins)
 	{
 		if (!c || c->mDead || !c->mVisible)
 			continue;
+		coinCandidates.push_back(c);
+	}
+	if (coinCandidates.size() > 512)
+	{
+		std::ranges::stable_sort(coinCandidates, [](const Coin* a, const Coin* b) {
+			return static_cast<int>(a->mVisualOnlyNoCredit) < static_cast<int>(b->mVisualOnlyNoCredit);
+		});
+		coinCandidates.resize(512);
+	}
+	for (Coin* c : coinCandidates)
+	{
 		const uint32_t fullId = static_cast<uint32_t>(board.mCoins.DataArrayGetID(c));
 		const auto acq = mCoinIds.Acquire(fullId, visitGen);
 		if (acq.replacedOldNetId) retire(acq.replacedOldNetId);
@@ -1783,6 +1901,295 @@ void RelaySyncEncoderV2::BuildCustomSprites(Board& board, uint8_t fxTier, SyncFr
 	}
 }
 
+size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payload)
+{
+	size_t bytes = 0;
+	if (payload.env_hud)
+	{
+		const auto& env = *payload.env_hud;
+		bytes += 2;
+		if (env.core) bytes += 10;
+		if (env.score) bytes += 19;
+		if (env.terrain)
+		{
+			bytes += 4 + env.terrain->ice_lanes.size() * 3;
+			if (env.terrain->weather_kind & WeatherFog)
+				bytes += 1 + 2 + env.terrain->fog_alpha.size();
+		}
+		if (env.slots) bytes += 3 + env.slots->slots.size() * 9;
+		if (env.boss) bytes += 18;
+	}
+	if (payload.plants)
+	{
+		const auto& pl = *payload.plants;
+		bytes += 6 + pl.spawns.size() * 22 + pl.removes.size() * 3;
+		for (const auto& p : pl.patches)
+		{
+			bytes += 3;
+			if (p.dirty_bits & PlantDirtyAction) bytes += 2;
+			if (p.dirty_bits & PlantDirtyHealth) bytes += 6;
+			if (p.dirty_bits & PlantDirtyElement) bytes += 3;
+			if (p.dirty_bits & PlantDirtyRolling) bytes += 4;
+		}
+	}
+	if (payload.zombies)
+	{
+		const auto& zb = *payload.zombies;
+		bytes += 6 + zb.removes.size() * 3;
+		for (const auto& s : zb.spawns)
+			bytes += 40 + s.track_bitmap.size() + s.track_groups.size() * 2;
+		for (const auto& p : zb.patches)
+		{
+			bytes += 3;
+			if (p.dirty_bits & ZombieDirtyPos) bytes += 7;
+			if (p.dirty_bits & ZombieDirtyHealth) bytes += 10;
+			if (p.dirty_bits & ZombieDirtyElements) bytes += 9;
+			if (p.dirty_bits & ZombieDirtyTracks) bytes += 1 + p.track_changes.size() * 2;
+		}
+	}
+	if (payload.proj_events)
+	{
+		const auto& pr = *payload.proj_events;
+		bytes += 8 + pr.snapshots.size() * 25 + pr.spawns.size() * 23
+			+ pr.modifies.size() * 14 + pr.impacts.size() * 5;
+	}
+	if (payload.loot_events)
+	{
+		const auto& lt = *payload.loot_events;
+		bytes += 6 + lt.snapshots.size() * 17 + lt.spawns.size() * 17 + lt.gones.size() * 3;
+	}
+	if (payload.grid_and_fx)
+	{
+		const auto& gf = *payload.grid_and_fx;
+		bytes += (gf.mower_mask ? 2 : 1) + 2 + gf.grid_ops.size() * 10 + 2 + 1 + gf.sounds.size();
+		for (const auto& fx : gf.fx_events)
+			bytes += 10 + fx.targets.size() * 2;
+	}
+	if (payload.coop_ext)
+	{
+		const auto& ce = *payload.coop_ext;
+		bytes += 2 + 6 + 6 + 1 + ce.p2_slots.size() * 9;
+		if (!ce.hotspots.empty() || ce.tracks.has_value())
+			bytes += 2 + ce.hotspots.size() * 15 + 1 + (ce.tracks ? 4 : 0);
+	}
+	if (payload.custom_sprites)
+		bytes += 2 + payload.custom_sprites->entries.size() * 18;
+	return bytes;
+}
+
+void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2& out)
+{
+	// First enforce hard protocol array caps on all sections so EncodePayload never returns CountOutOfBounds.
+	if (out.plants)
+	{
+		auto& pl = *out.plants;
+		if (pl.spawns.size() > 512)
+		{
+			for (size_t i = 512; i < pl.spawns.size(); ++i)
+			{
+				mPlantShadow.erase(pl.spawns[i].plant_id);
+				mPlantIds.ReleaseByNetId(pl.spawns[i].plant_id);
+			}
+			pl.spawns.resize(512);
+		}
+		if (pl.patches.size() > 512) pl.patches.resize(512);
+		if (pl.removes.size() > 512) pl.removes.resize(512);
+	}
+	if (out.zombies)
+	{
+		auto& zb = *out.zombies;
+		if (zb.spawns.size() > 512)
+		{
+			for (size_t i = 512; i < zb.spawns.size(); ++i)
+			{
+				mZombieShadow.erase(zb.spawns[i].zombie_id);
+				mZombieIds.ReleaseByNetId(zb.spawns[i].zombie_id);
+			}
+			zb.spawns.resize(512);
+		}
+		if (zb.patches.size() > 512) zb.patches.resize(512);
+		if (zb.removes.size() > 512) zb.removes.resize(512);
+	}
+	if (out.proj_events)
+	{
+		auto& pr = *out.proj_events;
+		if (pr.snapshots.size() > 1024)
+		{
+			for (size_t i = 1024; i < pr.snapshots.size(); ++i)
+			{
+				mProjShadow.erase(pr.snapshots[i].proj_id);
+				mProjIds.ReleaseByNetId(pr.snapshots[i].proj_id);
+			}
+			pr.snapshots.resize(1024);
+		}
+		if (pr.spawns.size() > 1024) pr.spawns.resize(1024);
+		if (pr.modifies.size() > 512) pr.modifies.resize(512);
+		if (pr.impacts.size() > 1024) pr.impacts.resize(1024);
+	}
+	if (out.loot_events)
+	{
+		auto& lt = *out.loot_events;
+		if (lt.snapshots.size() > 512) lt.snapshots.resize(512);
+		if (lt.spawns.size() > 512) lt.spawns.resize(512);
+		if (lt.gones.size() > 512) lt.gones.resize(512);
+	}
+	if (out.grid_and_fx)
+	{
+		auto& gf = *out.grid_and_fx;
+		if (gf.grid_ops.size() > 256) gf.grid_ops.resize(256);
+		if (gf.fx_events.size() > 256) gf.fx_events.resize(256);
+		if (gf.sounds.size() > 64) gf.sounds.resize(64);
+	}
+	if (out.custom_sprites && out.custom_sprites->entries.size() > 256)
+		out.custom_sprites->entries.resize(256);
+
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Tier 5a: Drop non-boss secondary custom sprites first.
+	if (out.custom_sprites && !out.custom_sprites->entries.empty())
+	{
+		std::erase_if(out.custom_sprites->entries, [](const CustomSpriteEntry& e) {
+			return (e.flags & SpriteBossPose) == 0
+				&& e.asset_hash != static_cast<uint32_t>(REANIM_BOSS_FIREBALL)
+				&& e.asset_hash != static_cast<uint32_t>(REANIM_BOSS_ICEBALL);
+		});
+		if (out.custom_sprites->entries.empty() && !mHadCustomSprites)
+			out.custom_sprites.reset();
+	}
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Tier 5b: Drop non-critical transient FX events and sounds.
+	if (out.grid_and_fx)
+	{
+		out.grid_and_fx->fx_events.clear();
+		if (EstimatePayloadBytes(out) > MaxRawPayloadLen)
+			out.grid_and_fx->sounds.clear();
+		if (!out.grid_and_fx->mower_mask && out.grid_and_fx->grid_ops.empty() &&
+			out.grid_and_fx->fx_events.empty() && out.grid_and_fx->sounds.empty())
+			out.grid_and_fx.reset();
+	}
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Tier 5c: Strip sparse non-core zombie track overrides (keep shadow in sync so no phantom diffs).
+	if (out.zombies)
+	{
+		for (auto& sp : out.zombies->spawns)
+		{
+			if (!sp.track_groups.empty())
+			{
+				sp.track_groups.clear();
+				if (auto it = mZombieShadow.find(sp.zombie_id); it != mZombieShadow.end())
+					it->second.trackGroups.clear();
+			}
+		}
+		for (auto& pa : out.zombies->patches)
+		{
+			if (pa.dirty_bits & ZombieDirtyTracks)
+			{
+				pa.dirty_bits &= static_cast<uint8_t>(~ZombieDirtyTracks);
+				pa.track_changes.clear();
+			}
+		}
+		std::erase_if(out.zombies->patches, [](const ZombiePatch& pa) { return pa.dirty_bits == 0; });
+		if (EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			// Strip track bitmaps on non-Explorer zombies if still over budget.
+			for (auto& sp : out.zombies->spawns)
+			{
+				if (sp.kind != static_cast<uint8_t>(ZOMBIE_EXPLORER) && !sp.track_bitmap.empty())
+					sp.track_bitmap.clear();
+			}
+		}
+	}
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Tier 4: Trim lowest-priority projectiles (already sorted highest-priority first on I-frames).
+	if (out.proj_events)
+	{
+		auto& pr = *out.proj_events;
+		while (!pr.spawns.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+			pr.spawns.pop_back();
+		while (!pr.modifies.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+			pr.modifies.pop_back();
+		while (!pr.snapshots.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			const uint16_t id = pr.snapshots.back().proj_id;
+			pr.snapshots.pop_back();
+			mProjShadow.erase(id);
+			mProjIds.ReleaseByNetId(id);
+		}
+		if (pr.snapshots.empty() && pr.spawns.empty() && pr.modifies.empty() && pr.impacts.empty())
+			out.proj_events.reset();
+	}
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Tier 3: Trim rightmost lowest-threat zombies while keeping mZombieShadow & mZombieIds exact.
+	if (out.zombies)
+	{
+		auto& zb = *out.zombies;
+		std::unordered_set<uint16_t> trimmedZombieIds;
+		while (!zb.spawns.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			// Prefer popping non-boss zombies from the back (rightmost / lowest-threat).
+			size_t victim = zb.spawns.size() - 1;
+			if (zb.spawns[victim].kind == static_cast<uint8_t>(ZOMBIE_BOSS))
+			{
+				bool foundNonBoss = false;
+				for (size_t i = zb.spawns.size(); i > 0; --i)
+				{
+					if (zb.spawns[i - 1].kind != static_cast<uint8_t>(ZOMBIE_BOSS))
+					{
+						victim = i - 1;
+						foundNonBoss = true;
+						break;
+					}
+				}
+				if (!foundNonBoss) break;
+			}
+			const uint16_t zid = zb.spawns[victim].zombie_id;
+			zb.spawns.erase(zb.spawns.begin() + static_cast<std::ptrdiff_t>(victim));
+			trimmedZombieIds.insert(zid);
+			mZombieShadow.erase(zid);
+			mZombieIds.ReleaseByNetId(zid);
+		}
+		if (!trimmedZombieIds.empty())
+		{
+			std::erase_if(zb.patches, [&](const ZombiePatch& p) {
+				return trimmedZombieIds.contains(p.zombie_id);
+			});
+		}
+		if (!isIFrame)
+		{
+			while (!zb.patches.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+				zb.patches.pop_back();
+		}
+		if (zb.spawns.empty() && zb.patches.empty() && zb.removes.empty())
+			out.zombies.reset();
+	}
+	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
+		return;
+
+	// Safety net: trim decorative visual-only loot and non-essential sprites (NEVER env_hud or coop_ext).
+	if (out.loot_events)
+	{
+		auto& lt = *out.loot_events;
+		std::erase_if(lt.snapshots, [](const LootItem& item) { return (item.motion_type & 0x80u) != 0; });
+		std::erase_if(lt.spawns, [](const LootItem& item) { return (item.motion_type & 0x80u) != 0; });
+		if (lt.snapshots.empty() && lt.spawns.empty() && lt.gones.empty())
+			out.loot_events.reset();
+	}
+	if (EstimatePayloadBytes(out) > MaxRawPayloadLen && out.custom_sprites)
+	{
+		out.custom_sprites->entries.clear();
+		if (!mHadCustomSprites) out.custom_sprites.reset();
+	}
+}
+
 // ---------------------------------------------------------------------------
 // RelaySyncEncodePipelineV2
 // ---------------------------------------------------------------------------
@@ -1804,10 +2211,36 @@ RelaySyncEncodePipelineV2::~RelaySyncEncodePipelineV2()
 		mWorker.join();
 }
 
+void RelaySyncEncodePipelineV2::InvalidatePendingLocked(const Board* board)
+{
+	++mWorkGen;
+	mInputQueue.clear();
+	mOutputQueue.clear();
+	mOverflowForceIFrame = false;
+	mEncoder.ForceNextIFrame();
+	{
+		auto& bus = TapBus();
+		std::lock_guard busLock(bus.mutex);
+		if (!board || bus.board == board)
+			bus.ClearLocked(board ? board : bus.board);
+	}
+}
+
 void RelaySyncEncodePipelineV2::Configure(uint8_t seatIndex, bool includeCoopExt, int sampleIntervalTicks, int gopFrames)
 {
 	std::lock_guard lock(mMutex);
-	mEncoder.Configure(seatIndex, includeCoopExt, sampleIntervalTicks, gopFrames);
+	const uint8_t normSeat = seatIndex & 0x03;
+	const int normInterval = std::clamp(sampleIntervalTicks, 1, 20);
+	const int normGop = std::clamp(gopFrames, 2, 64);
+	const bool changed = mConfigured && (
+		mEncoder.SeatIndex() != normSeat ||
+		mEncoder.IncludeCoopExt() != includeCoopExt ||
+		mEncoder.SampleIntervalTicks() != normInterval ||
+		mEncoder.GopFrames() != normGop);
+	mEncoder.Configure(normSeat, includeCoopExt, normInterval, normGop);
+	mConfigured = true;
+	if (changed)
+		InvalidatePendingLocked(nullptr);
 }
 
 void RelaySyncEncodePipelineV2::Reset(const Board* board)
@@ -1826,23 +2259,46 @@ void RelaySyncEncodePipelineV2::ForceNextIFrame()
 	mEncoder.ForceNextIFrame();
 }
 
-bool RelaySyncEncodePipelineV2::TickCapture(Board& board, uint32_t boardTick, bool forceSample)
+void RelaySyncEncodePipelineV2::HandleSendBackpressure(const Board* board)
+{
+	std::lock_guard lock(mMutex);
+	InvalidatePendingLocked(board);
+}
+
+size_t RelaySyncEncodePipelineV2::PendingBacklog() const
+{
+	std::lock_guard lock(mMutex);
+	return mInputQueue.size() + mOutputQueue.size() + (mWorkerBusy ? 1u : 0u);
+}
+
+bool RelaySyncEncodePipelineV2::TickCapture(Board& board, uint32_t boardTick, bool forceSample, int minIntervalTicks)
 {
 	EncodeJob job{};
 	{
 		std::lock_guard lock(mMutex);
+		const uint64_t nowMs = SDL_GetTicks();
+		if (!mOutputQueue.empty() && nowMs > mOutputQueue.front().enqueuedAtMs + MaxQueuedPacketAgeMs)
+		{
+			InvalidatePendingLocked(&board);
+		}
 		if (mOverflowForceIFrame)
 		{
-			mEncoder.ForceNextIFrame();
-			mOverflowForceIFrame = false;
+			InvalidatePendingLocked(&board);
 		}
+		const size_t backlog = mInputQueue.size() + mOutputQueue.size() + (mWorkerBusy ? 1u : 0u);
+		if (!forceSample && backlog >= 4)
+			return false;
+		int effectiveInterval = std::max(mEncoder.SampleIntervalTicks(), std::clamp(minIntervalTicks, 0, 20));
+		if (!forceSample && backlog >= 2)
+			effectiveInterval = std::min(20, effectiveInterval * 2);
+
 		if (!mFreePool.empty())
 		{
 			job = std::move(mFreePool.back());
 			mFreePool.pop_back();
 		}
 		const auto epoch = mEncoder.CurrentEpoch();
-		if (!mEncoder.CaptureSample(board, boardTick, forceSample, job.meta, job.payload, job.captureUs))
+		if (!mEncoder.CaptureSampleWithCadence(board, boardTick, forceSample, effectiveInterval, job.meta, job.payload, job.captureUs))
 		{
 			if (mFreePool.size() < QueueCapacity)
 				mFreePool.push_back(std::move(job));
@@ -1855,11 +2311,11 @@ bool RelaySyncEncodePipelineV2::TickCapture(Board& board, uint32_t boardTick, bo
 			mOutputQueue.clear();
 		}
 		job.workGen = mWorkGen;
+		job.capturedAtMs = nowMs;
 		if (mInputQueue.size() >= QueueCapacity)
 		{
 			// Drop unsent queued P-Frames and force clean next I-Frame to prevent broken chain!
-			mInputQueue.clear();
-			mOverflowForceIFrame = true;
+			InvalidatePendingLocked(&board);
 			if (mFreePool.size() < QueueCapacity)
 				mFreePool.push_back(std::move(job));
 			return false;
@@ -1876,6 +2332,12 @@ bool RelaySyncEncodePipelineV2::PollEncoded(EncodedPacket& outPacket)
 	std::lock_guard lock(mMutex);
 	if (mOutputQueue.empty())
 		return false;
+	const uint64_t nowMs = SDL_GetTicks();
+	if (nowMs > mOutputQueue.front().enqueuedAtMs + MaxQueuedPacketAgeMs)
+	{
+		InvalidatePendingLocked(nullptr);
+		return false;
+	}
 	outPacket = std::move(mOutputQueue.front());
 	mOutputQueue.pop_front();
 	return true;
@@ -1951,13 +2413,25 @@ void RelaySyncEncodePipelineV2::FinishJob(EncodeJob&& job, DecodeError err, std:
 		pkt.stats.baseSeq = finalHdr.base_seq;
 		pkt.stats.epochId = finalHdr.epoch_id;
 		pkt.wire = std::move(wire);
-		if (mOutputQueue.size() < 256)
+		pkt.enqueuedAtMs = job.capturedAtMs ? job.capturedAtMs : SDL_GetTicks();
+		if (mOutputQueue.size() < OutputQueueCapacity)
+		{
 			mOutputQueue.push_back(std::move(pkt));
+		}
 		else
+		{
+			// Output queue hit cap: atomically drop invalidated dependent frames and force a clean next I-Frame.
+			++mWorkGen;
+			mInputQueue.clear();
+			mOutputQueue.clear();
 			mOverflowForceIFrame = true;
+		}
 	}
 	else
 	{
+		++mWorkGen;
+		mInputQueue.clear();
+		mOutputQueue.clear();
 		mOverflowForceIFrame = true;
 	}
 	if (mFreePool.size() < QueueCapacity)
@@ -1998,7 +2472,7 @@ bool RelaySyncClosureVerifierV2::VerifyWireFrame(std::span<const uint8_t> wire)
 	if (hdr.IsIFrame())
 	{
 		++mReport.iframesVerified;
-		if (mHasAnchor && hdr.epoch_id == mEpochId && hdr.frame_seq != mLastSeq + 1)
+		if (mHasAnchor && hdr.epoch_id == mEpochId && hdr.frame_seq != NextFrameSeq(mLastSeq))
 			++mReport.causalBreaks;
 		ApplyIFrame(payload);
 		mHasAnchor = true;
@@ -2008,7 +2482,7 @@ bool RelaySyncClosureVerifierV2::VerifyWireFrame(std::span<const uint8_t> wire)
 	}
 
 	++mReport.pframesVerified;
-	if (!mHasAnchor || hdr.epoch_id != mEpochId || hdr.base_seq != mLastSeq || hdr.frame_seq != mLastSeq + 1)
+	if (!mHasAnchor || hdr.epoch_id != mEpochId || hdr.base_seq != mLastSeq || hdr.frame_seq != NextFrameSeq(mLastSeq))
 	{
 		++mReport.causalBreaks;
 		return false;

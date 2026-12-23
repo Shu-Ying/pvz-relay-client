@@ -76,6 +76,7 @@ public:
 	uint16_t Lookup(uint32_t fullId) const;
 	uint32_t LookupFullId(uint16_t netId) const;
 	uint16_t AllocTransientNetId();
+	void ReleaseByNetId(uint16_t netId);
 	void CollectDead(uint32_t visitGen, std::vector<std::pair<uint16_t, uint32_t>>& outRemoved);
 
 private:
@@ -137,10 +138,24 @@ public:
 
 	uint16_t CurrentEpoch() const { return mEpochId; }
 	uint32_t LastFrameSeq() const { return mFrameSeq; }
+	uint8_t SeatIndex() const { return mSeatIndex; }
+	bool IncludeCoopExt() const { return mIncludeCoopExt; }
+	int GopFrames() const { return mGopFrames; }
 	int SampleIntervalTicks() const { return mSampleIntervalTicks; }
 	void SetSampleIntervalTicks(int ticks);
+	bool CaptureSampleWithCadence(
+		Board& board,
+		uint32_t boardTick,
+		bool forceSample,
+		int effectiveIntervalTicks,
+		RelaySyncHeaderV2& outMeta,
+		SyncFramePayloadV2& outPayload,
+		uint64_t& outCaptureUs);
+
+	static size_t EstimatePayloadBytes(const SyncFramePayloadV2& payload);
 
 private:
+	friend struct EncoderRegression;
 	struct PlantShadow
 	{
 		uint8_t row = 0, col = 0, layer = 0, seedType = 0, imitaterType = 0, starAndFlags = 0;
@@ -195,6 +210,7 @@ private:
 	void BuildGridAndFx(Board& board, bool isIFrame, uint32_t visitGen, SyncFramePayloadV2& out);
 	void BuildCoopExt(Board& board, bool isIFrame, SyncFramePayloadV2& out);
 	void BuildCustomSprites(Board& board, uint8_t fxTier, SyncFramePayloadV2& out);
+	void EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2& out);
 
 	uint8_t mSeatIndex = 0;
 	bool mIncludeCoopExt = false;
@@ -244,11 +260,14 @@ class RelaySyncEncodePipelineV2
 {
 public:
 	static constexpr size_t QueueCapacity = 16;
+	static constexpr size_t OutputQueueCapacity = 16;
+	static constexpr uint64_t MaxQueuedPacketAgeMs = 750;
 
 	struct EncodedPacket
 	{
 		std::vector<uint8_t> wire;
 		EncoderStats stats{};
+		uint64_t enqueuedAtMs = 0;
 	};
 
 	RelaySyncEncodePipelineV2();
@@ -257,9 +276,12 @@ public:
 	void Configure(uint8_t seatIndex, bool includeCoopExt, int sampleIntervalTicks = 5, int gopFrames = 40);
 	void Reset(const Board* board = nullptr);
 	void ForceNextIFrame();
+	// Atomically drops invalidated dependent queues & stale transient events and forces a clean next I-Frame.
+	void HandleSendBackpressure(const Board* board = nullptr);
+	size_t PendingBacklog() const;
 
-	// Called on main thread at 100 Hz; samples at configured interval and enqueues into FIFO.
-	bool TickCapture(Board& board, uint32_t boardTick, bool forceSample = false);
+	// Called on main thread at 100 Hz; samples at configured/backpressure interval and enqueues into FIFO.
+	bool TickCapture(Board& board, uint32_t boardTick, bool forceSample = false, int minIntervalTicks = 0);
 
 	// Pop next causally ordered encoded wire frame (empty if none ready).
 	bool PollEncoded(EncodedPacket& outPacket);
@@ -272,12 +294,14 @@ private:
 	struct EncodeJob
 	{
 		uint64_t workGen = 0;
+		uint64_t capturedAtMs = 0;
 		RelaySyncHeaderV2 meta{};
 		SyncFramePayloadV2 payload{};
 		uint64_t captureUs = 0;
 		bool compressZlib = true;
 	};
 
+	void InvalidatePendingLocked(const Board* board);
 	void WorkerLoop();
 	void FinishJob(EncodeJob&& job, DecodeError error, std::vector<uint8_t>&& wire, uint64_t encodeUs);
 
@@ -290,6 +314,7 @@ private:
 	std::vector<EncodeJob> mFreePool;
 	std::thread mWorker;
 	bool mStopping = false;
+	bool mConfigured = false;
 	uint64_t mWorkGen = 0;
 	bool mOverflowForceIFrame = false;
 	bool mWorkerBusy = false;

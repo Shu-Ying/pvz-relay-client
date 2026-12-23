@@ -273,6 +273,7 @@ private:
 	bool mHasAnchor = false;
 	uint16_t mEpochId = 0;
 	uint32_t mLastSeq = 0;
+	uint32_t mHighestSeenSeq = 0;
 	uint32_t mLastBoardTick = 0;
 	uint64_t mLastFrameReceivedMs = 0;
 	uint32_t mNextAudioEventId = 1;
@@ -301,6 +302,15 @@ private:
 };
 
 // 4-seat isolated replica hub with F8 80 ms trailing-edge cursor-sub debounce.
+struct RouteResult
+{
+	bool applied = false;
+	uint8_t seatIndex = 0;
+	uint16_t epochId = 0;
+	uint32_t frameSeq = 0;
+	bool matchesDesiredTarget = false;
+};
+
 class ReplicaHubV2
 {
 public:
@@ -311,6 +321,8 @@ public:
 	void ResetSeat(uint8_t seatIndex);
 
 	// Route incoming wire packet strictly by header seat_index (0..3); zero cross-seat bleed.
+	// Returns the exact landed seat/frame identity and whether it matches the active committed target.
+	RouteResult RouteWirePacketEx(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false, uint32_t catchupTarget = 0);
 	bool RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false, uint32_t catchupTarget = 0);
 
 	// Request watching a 1-based seat (0 = exit spectate). Queues 80 ms trailing-edge debounced CURSOR_SUB.
@@ -324,12 +336,17 @@ public:
 	ReplicaWorld& Seat(uint8_t seatIndex) { return mSeatReplicas[seatIndex & 3u]; }
 	const ReplicaWorld& Seat(uint8_t seatIndex) const { return mSeatReplicas[seatIndex & 3u]; }
 	int DesiredWatchSeat1Based() const { return mDesiredSeat1Based; }
+	int CommittedWatchSeat1Based() const { return mCommittedSeat1Based; }
+	bool HasPendingSwitch() const { return mPendingCursorSub; }
 	uint8_t SwitchGen() const { return mSwitchGen; }
+	uint8_t CommittedSwitchGen() const { return mCommittedSwitchGen; }
 
 private:
 	std::array<ReplicaWorld, 4> mSeatReplicas;
 	int mDesiredSeat1Based = 0;
+	int mCommittedSeat1Based = 0;
 	uint8_t mSwitchGen = 0;
+	uint8_t mCommittedSwitchGen = 0;
 	bool mPendingCursorSub = false;
 	uint64_t mSwitchRequestedAtMs = 0;
 };

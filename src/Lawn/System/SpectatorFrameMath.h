@@ -78,37 +78,56 @@ size_t TrimArcs(Bytes& bytes, const Layout& layout, size_t excess)
 
 struct Fragments
 {
+    static constexpr size_t Window = 8;
     struct Slot
     {
         uint32_t seq = 0;
         size_t count = 0, received = 0;
         std::array<std::string, 28> parts;
     };
-    std::array<Slot, 2> slots{};
+    std::array<Slot, Window> slots{};
     uint32_t maximum = 0, delivered = 0;
+    uint64_t deliveredMask = 0; // bit d = 1 iff (maximum - d) was already delivered
 
     std::optional<std::string> Push(uint32_t seq, size_t index, size_t count, std::string_view part)
     {
-        if (seq <= delivered || (seq < maximum && maximum-seq > 1) ||
-            index >= count || count > 28 || part.empty() || part.size() > 1177 ||
+        if (!seq || index >= count || count > 28 || part.empty() || part.size() > 1177 ||
             (index+1 < count && part.size() != 1177)) return {};
         if (seq > maximum)
         {
+            const uint32_t shift = seq - maximum;
+            deliveredMask = (maximum == 0 || shift >= 64) ? 0 : (deliveredMask << shift);
             maximum = seq;
             for (auto& old : slots)
-                if (old.seq && seq-old.seq > 1) old = {};
+                if (old.seq && maximum - old.seq >= Window) old = {};
         }
-        auto& slot = slots[seq & 1];
-        if (!slot.seq) { slot.seq = seq; slot.count = count; }
+        else
+        {
+            const uint32_t age = maximum - seq;
+            if (age >= Window) return {};
+            if (age < 64 && (deliveredMask & (1ULL << age))) return {};
+        }
+        if (count == 1)
+        {
+            const uint32_t age = maximum - seq;
+            if (age < 64) deliveredMask |= (1ULL << age);
+            if (seq > delivered) delivered = seq;
+            auto& slot = slots[seq % Window];
+            if (slot.seq == seq) slot = {};
+            return std::string(part);
+        }
+        auto& slot = slots[seq % Window];
+        if (slot.seq != seq) { slot = {}; slot.seq = seq; slot.count = count; }
         if (slot.count != count || !slot.parts[index].empty()) return {};
         slot.parts[index].assign(part);
         if (++slot.received != count) return {};
         std::string data;
         data.reserve(count * 1177);
         for (size_t i = 0; i < count; ++i) data += slot.parts[i];
-        delivered = seq;
-        for (auto& old : slots)
-            if (old.seq && old.seq <= seq) old = {};
+        slot = {};
+        const uint32_t age = maximum - seq;
+        if (age < 64) deliveredMask |= (1ULL << age);
+        if (seq > delivered) delivered = seq;
         return data;
     }
 };

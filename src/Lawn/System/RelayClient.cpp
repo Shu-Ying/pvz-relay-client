@@ -2063,13 +2063,19 @@ struct RelayClient::State
 			coop.frame.peer && coop.frame.peer->Active() &&
 			RelaySyncV2::IsSyncV2PublishEnabled() && !setupPreview && !introPreview)
 		{
-			// Single-source RelaySync v2 battle publisher @ 30 Hz (3 Ticks, GOP 60);
-			// legacy CoopFramePipeline (v9) is completely retired during battle!
+			// Single-source RelaySync v2 battle publisher @ 30 Hz (3 Ticks, GOP 60) with
+			// weak-network send pacing & backpressure recovery; legacy v9 is retired in battle.
+			const bool online = !room.serverAddress.empty();
+			if (online)
+				coop.spacingMs = coop.frame.peer->UploadSpacingMs(coop.serverSpacingMs);
+			const int dynamicTicks = online
+				? std::clamp<int>((coop.spacingMs + 5) / 10, 3, 10)
+				: 3;
 			auto& pipe = spectator.SyncV2();
 			const uint8_t seatIdx = room.self > 0 ? static_cast<uint8_t>(room.self - 1) : 0;
 			pipe.Configure(seatIdx, true, 3, 60);
 			RelaySyncV2::SetSyncV2CaptureActive(true);
-			pipe.TickCapture(*board, board->mMainCounter, false);
+			pipe.TickCapture(*board, board->mMainCounter, false, dynamicTicks);
 			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
 			while (pipe.PollEncoded(pkt))
 			{
@@ -2089,7 +2095,7 @@ struct RelayClient::State
 					}
 					else
 					{
-						pipe.Reset(board);
+						pipe.HandleSendBackpressure(board);
 						break;
 					}
 				}
@@ -2416,8 +2422,14 @@ struct RelayClient::State
 		spectator.audioIdentity = {};
 		spectator.nextQuery = 0;
 		ResetSpectatorFragments();
-		UpdateSpectatorSubscription(now);
-		UpdateOnlineSpectatorSubscription();
+		// Unified 80 ms trailing-edge debounce: defer Watch / SPECTATE / RC until
+		// PollDebouncedCursorSub commits so rapid F8 switches (A -> B -> A) never
+		// transmit intermediate subscriptions.
+		if (!RelaySyncV2::IsSyncV2PublishEnabled())
+		{
+			UpdateSpectatorSubscription(now);
+			UpdateOnlineSpectatorSubscription();
+		}
 	}
 
 	void RequestSpectatorTarget(int target, uint64_t peerId, uint64_t now)
@@ -2433,13 +2445,20 @@ struct RelayClient::State
 		});
 	}
 
-	void UpdateSpectatorSubscription(uint64_t now)
+	void UpdateSpectatorSubscription(uint64_t now, const RelaySyncV2::CursorSubV2* explicitSub = nullptr)
 	{
-		if (IsOnlineRoom() || !joined || !hasRoomSnapshot || !TeammatePhase() || !transport || now < spectator.nextQuery)
+		if (IsOnlineRoom() || !joined || !hasRoomSnapshot || !TeammatePhase() || !transport)
+			return;
+		if (!explicitSub && RelaySyncV2::IsSyncV2PublishEnabled() && spectator.syncV2Replica.HasPendingSwitch())
+			return;
+		if (!explicitSub && now < spectator.nextQuery)
 			return;
 		const auto target = SpectatorMember();
 		const int seatToWatch = target != room.members.end() ? target->seat : 0;
-		const auto query = std::format("SPECTATE 4 {} {} {}\n", room.match, seatToWatch, spectator.generation);
+		const std::string query = explicitSub
+			? std::format("SPECTATE 4 {} {} {} {} {} {}\n", room.match, seatToWatch, spectator.generation,
+				explicitSub->have_epoch, explicitSub->have_seq, explicitSub->switch_gen)
+			: std::format("SPECTATE 4 {} {} {}\n", room.match, seatToWatch, spectator.generation);
 		if (transport->SendCapacity() >= query.size() + 4096 &&
 			transport->TrySend(query) == RelayTransport::SendResult::Queued)
 		{
@@ -2454,14 +2473,19 @@ struct RelayClient::State
 		const std::lock_guard lock(mSpectateMutex);
 		const auto identity = CurrentSpectateIdentity();
 		if (spectator.pendingTarget < 1 || spectator.pendingTarget > 4 ||
+			spectator.syncV2Replica.HasPendingSwitch() ||
 			(lan && identity != spectator.lanSubscriptionIdentity)) return;
-		const auto seat = static_cast<uint8_t>(spectator.pendingTarget - 1);
-		auto& rep = spectator.syncV2Replica.Seat(seat);
-		const auto targetTick = RelaySyncV2::CatchupTargetTick(packets, seat);
-		bool applied = false;
+		const auto expectedSeat = static_cast<uint8_t>(spectator.pendingTarget - 1);
+		const auto targetTick = RelaySyncV2::CatchupTargetTick(packets, expectedSeat);
+		bool matchedTarget = false;
 		for (const auto& bytes : packets)
-			applied |= rep.IngestWirePacket(bytes, now, lan, targetTick);
-		if (!applied) return;
+		{
+			const auto routed = spectator.syncV2Replica.RouteWirePacketEx(bytes, now, lan, targetTick);
+			if (routed.applied && routed.matchesDesiredTarget && routed.seatIndex == expectedSeat)
+				matchedTarget = true;
+		}
+		if (!matchedTarget) return;
+		auto& rep = spectator.syncV2Replica.Seat(expectedSeat);
 		const auto member = SpectatorMember();
 		if (member != room.members.end())
 		{
@@ -2621,13 +2645,22 @@ struct RelayClient::State
 			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
 			while (pipe.PollEncoded(pkt))
 			{
-				if (!pkt.wire.empty() && transport->SendSyncV2(pkt.wire))
+				if (!pkt.wire.empty())
 				{
-					++spectator.sampled;
-					++spectator.sent;
-					spectator.encodedBytes += pkt.wire.size();
-					spectator.uploadBytes += pkt.wire.size();
-					spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+					if (transport->SendSyncV2(pkt.wire))
+					{
+						++spectator.sampled;
+						++spectator.sent;
+						spectator.encodedBytes += pkt.wire.size();
+						spectator.uploadBytes += pkt.wire.size();
+						spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+					}
+					else
+					{
+						++spectator.congestionDrops;
+						pipe.HandleSendBackpressure(&board);
+						break;
+					}
 				}
 			}
 			return;
@@ -2751,10 +2784,13 @@ struct RelayClient::State
 			spectator.sendCredit = spectator.encodedMean = 0;
 			spectator.backoff = 1;
 		}
-		// F8 80 ms debounced CURSOR_SUB & LAN UDP SYNC_NACK dispatch
+		// F8 80 ms debounced CURSOR_SUB & LAN SPECTATE commit + LAN UDP SYNC_NACK dispatch
 		RelaySyncV2::CursorSubV2 sub{};
 		if (spectator.syncV2Replica.PollDebouncedCursorSub(now, sub))
+		{
+			UpdateSpectatorSubscription(now, &sub);
 			transport->SendSyncV2CursorSub(sub.target_seat, sub.switch_gen, sub.have_epoch, sub.have_seq, sub.flags);
+		}
 		if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
 		{
 			RelaySyncV2::SyncNackV2 nack{};
@@ -2800,22 +2836,33 @@ struct RelayClient::State
 				pipe.ForceNextIFrame();
 			const bool hasCoop2P = coop.role == RelayCoop::Role::P1;
 			const uint8_t seatIdx = room.self > 0 ? static_cast<uint8_t>(room.self - 1) : 0;
-			int intervalTicks = hasCoop2P ? 3 : 5;
-			if (limits.effectiveSpacingMs >= 70)
-				intervalTicks = std::clamp<int>((limits.effectiveSpacingMs + 5) / 10, 5, 10);
-			pipe.Configure(seatIdx, hasCoop2P, intervalTicks, hasCoop2P ? 60 : 40);
+			const int baseTicks = hasCoop2P ? 3 : 5;
+			const uint16_t spacingMs = std::max(limits.recommendedIntervalMs, limits.effectiveSpacingMs);
+			const int dynamicTicks = spacingMs > 0
+				? std::clamp<int>((spacingMs + 5) / 10, baseTicks, 10)
+				: baseTicks;
+			pipe.Configure(seatIdx, hasCoop2P, baseTicks, hasCoop2P ? 60 : 40);
 			RelaySyncV2::SetSyncV2CaptureActive(true);
-			pipe.TickCapture(board, board.mMainCounter, false);
+			pipe.TickCapture(board, board.mMainCounter, false, dynamicTicks);
 			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
 			while (pipe.PollEncoded(pkt))
 			{
-				if (!pkt.wire.empty() && transport->SendSyncV2(pkt.wire))
+				if (!pkt.wire.empty())
 				{
-					++spectator.sampled;
-					++spectator.sent;
-					spectator.encodedBytes += pkt.wire.size();
-					spectator.uploadBytes += pkt.wire.size();
-					spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+					if (transport->SendSyncV2(pkt.wire))
+					{
+						++spectator.sampled;
+						++spectator.sent;
+						spectator.encodedBytes += pkt.wire.size();
+						spectator.uploadBytes += pkt.wire.size();
+						spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+					}
+					else
+					{
+						++spectator.congestionDrops;
+						pipe.HandleSendBackpressure(&board);
+						break;
+					}
 				}
 			}
 			return;
@@ -2868,10 +2915,12 @@ struct RelayClient::State
 		++view.sent;
 	}
 
-	void UpdateOnlineSpectatorSubscription()
+	void UpdateOnlineSpectatorSubscription(bool forceCommit = false)
 	{
 		if (!IsOnlineRoom() || !joined || !hasRoomSnapshot || !transport || roomClosed || !departing.empty() ||
 			!TeammatePhase() || room.result != 'R' || match != 'R' || onlineSpectatorDisabled)
+			return;
+		if (!forceCommit && RelaySyncV2::IsSyncV2PublishEnabled() && spectator.syncV2Replica.HasPendingSwitch())
 			return;
 		const auto target = SpectatorMember();
 		const auto watchedSeat = target != room.members.end() && target->online ? target->seat : 0;
@@ -2895,7 +2944,13 @@ struct RelayClient::State
 		}
 		if (onlineSpectatorDisabled)
 			return;
-		UpdateOnlineSpectatorSubscription();
+		// Commit debounced F8 seat switches atomically for both Watch and binary RC at the 80 ms trailing edge.
+		RelaySyncV2::CursorSubV2 committedSub{};
+		const bool hasCommittedSub = spectator.syncV2Replica.PollDebouncedCursorSub(now, committedSub);
+		UpdateOnlineSpectatorSubscription(hasCommittedSub);
+		if (hasCommittedSub)
+			transport->SendSyncV2CursorSub(committedSub.target_seat, committedSub.switch_gen,
+				committedSub.have_epoch, committedSub.have_seq, committedSub.flags);
 		const auto request = onlineSpectatorRequest;
 		// Poll RelaySync v2 packets (SyncBundle or single frame) on online /spectate
 		{
@@ -2908,9 +2963,6 @@ struct RelayClient::State
 				packets.emplace_back(v2Buf.data(), v2Buf.data() + v2Len);
 			}
 			ApplySpectatorBatch(packets, now, false);
-			RelaySyncV2::CursorSubV2 sub{};
-			if (spectator.syncV2Replica.PollDebouncedCursorSub(now, sub))
-				transport->SendSyncV2CursorSub(sub.target_seat, sub.switch_gen, sub.have_epoch, sub.have_seq, sub.flags);
 			if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
 			{
 				RelaySyncV2::SyncNackV2 nack{};
