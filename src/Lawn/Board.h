@@ -254,6 +254,7 @@ public:
 	// Keep new state before the raw legacy save region starting at mPaused.
 	std::unordered_map<int, uint32_t> mStagePlantedCounts;
 	uint64_t                        mStagePlantSequence = 0;
+	bool mFlowerDiscountReady[2] = {false, false};
 	std::vector<RenderItem>         mRenderItems;
 	BattleLightingFrame             mBattleLighting;
 	std::optional<uint32_t>         mLastProjectileLimitLog;

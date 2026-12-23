@@ -52,7 +52,10 @@ enum class RelayPerkEffect
 	SuperGlove,
 	Stats, Production, Haste, Intensity, CriticalRhythm, SlowTempo, SunProductionRate, ProductionOnly,
 	BottomlessPocket,
-	ScoreRootRecycleSilver, ScoreRootRecycleGold, ScoreSunCompound, ScoreRushHorn, ScoreFrugalReroll
+	ScoreRootRecycleSilver, ScoreRootRecycleGold, ScoreSunCompound, ScoreRushHorn, ScoreFrugalReroll,
+    CattailMagic,
+    BonkMaster,
+    FlowerDiscount,
 };
 
 namespace ChosenOneRules
@@ -230,5 +233,8 @@ private:
 	bool mTransmutationUsed = false;
 	std::int64_t SelectedCount(const RelayPerkDefinition& thePerk) const;
 
+public:
+    int FlowerDiscountSun() const;
+private:
 	std::int64_t SumPercent(RelayPerkEffect theEffect, SeedType thePlant) const;
 };

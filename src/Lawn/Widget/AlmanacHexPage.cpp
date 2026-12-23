@@ -529,7 +529,20 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRITRHYTHM_1", "Crit Chance: +{}%  |  Per Stack: +{}% (max {})"), std::make_format_args(crit, perStack, stacks)));
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRITRHYTHM_2", "Stack Duration: {:.2g}s"), std::make_format_args(dur)));
 	}
-	else if (id == "score_root_recycle_silver" || id == "score_root_recycle_gold")
+	else if (id == "cattail-magic")
+    {
+        const int speed = perk.Percent(perk.OfferQuality());
+        out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_MAGIC_CAT", "Attack Speed: +{}%  |  Cob Projectile Chance: 1%"), std::make_format_args(speed)));
+    }
+    else if (id == "bonk-master")
+    {
+        const int speed = perk.Percent(perk.OfferQuality());
+        out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_BONK_MASTER", "Attack Speed: +{}%  |  Energy per Strike: +5%"), std::make_format_args(speed)));
+        out.push_back(app->GetString("ALMANAC_HEX_P_BONK_KNOCKBACK", "Area Uppercut: Half-tile Knockback"));
+        const int health = RelayPerkNumber("bonk-master", "extraHealth", 200, 0, 100000);
+        out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_BONK_HEALTH", "Maximum Health: +{}"), std::make_format_args(health)));
+    }
+    else if (id == "score_root_recycle_silver" || id == "score_root_recycle_gold")
 	{
 		const int defPct = (id == "score_root_recycle_silver") ? 10 : 20;
 		const int pct = RelayPerkNumber(id, "recyclePercent", defPct, 0, 100);

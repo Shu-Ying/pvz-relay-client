@@ -7026,7 +7026,7 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0 ||
 		(board.IsCoopHost() && (packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0))))
 		return false;
-	const int cost = packet.PlantingCost() + (IsInScorePrep() ? 0 : PlantGiftFee);
+	const int cost = packet.PlantingCost(false) + (IsInScorePrep() ? 0 : PlantGiftFee);
 	return board.SunBalance(sender) - ReservedSun(sender) >= cost;
 }
 
@@ -7039,7 +7039,7 @@ bool RelayClient::GiftPlant(Board& board, int seat, int spectatorSlot, int sende
 	auto& packet = board.mSeedBank->mSeedPackets[slot];
 	const SeedType seed = packet.mPacketType;
 	const SeedType imitater = packet.mImitaterType;
-	const int cost = packet.PlantingCost() + PlantGiftFee;
+	const int cost = packet.PlantingCost(false) + PlantGiftFee;
 	const auto id = mState->nextRequest++;
 	const SeedType targetSeed = seed == SEED_IMITATER ? imitater : seed;
 	const int targetStars = board.CoopStarLevel(targetSeed, sender);

@@ -2683,7 +2683,34 @@ void Plant::UpdateBonk(bool advance)
 			{
 				const bool upper = (mBonkAction == UpperLeft || mBonkAction == UpperRight) && z->BonkUppercutReady();
 				mApp->PlayExtensionAudio(upper ? ExtensionAudio::Slot::BonkUppercut : ExtensionAudio::Slot::BonkPunch);
-				BonkHit(*z, upper, false);
+				const bool master = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::BonkMaster, mSeedType);
+				if (master && upper)
+				{
+				    const auto primary = mBoard->ZombieGetID(z);
+				    const bool rear = mBonkAction == UpperLeft;
+				    const auto targets = mBoard->SnapshotZombieIds();
+				    BonkHit(*z, true, false);
+				    if (auto* hit = mBoard->ZombieTryToGet(primary))
+				        hit->TryClampedKnockback(40.0f);
+				    for (auto id : targets)
+				    {
+				        if (id == primary) continue;
+				        auto* other = mBoard->ZombieTryToGet(id);
+				        if (!valid(other) || other->mRow != mRow) continue;
+				        const auto bounds = other->GetZombieRect();
+				        if (!punch.overlaps(center, bounds) ||
+				            (bounds.mX + bounds.mWidth / 2 < center) != rear)
+				            continue;
+				        BonkHit(*other, true, false);
+				        if (auto* hit = mBoard->ZombieTryToGet(id))
+				            hit->TryClampedKnockback(40.0f);
+				    }
+				}
+				else
+				    BonkHit(*z, upper, false);
+				if (master)
+				    mBonkEnergy = std::min(10000, mBonkEnergy + 500);
+
 			}
 			return;
 		}
@@ -7297,9 +7324,11 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		(mState == PlantState::STATE_CACTUS_HIGH || thePlantWeapon == PlantWeapon::WEAPON_PRIMARY);
 	const bool aCattailAntiAir = mSeedType == SeedType::SEED_CATTAIL &&
 		theTargetZombie && theTargetZombie->IsFlying();
-	const bool aUseRandomProjectile = mBoard->HasRandomProjectilesMutator() &&
-		mSeedType != SeedType::SEED_COBCANNON &&
-		!aCactusAntiAir && !aCattailAntiAir;
+	const bool aMagicCat = mSeedType == SEED_CATTAIL &&
+        mApp->GetRelayPerks().HasEffect(RelayPerkEffect::CattailMagic, mSeedType);
+    const bool aUseRandomProjectile = (mBoard->HasRandomProjectilesMutator() || aMagicCat) &&
+        mSeedType != SeedType::SEED_COBCANNON &&
+        !aCactusAntiAir && !aCattailAntiAir;
 	const bool aChaosShot = mSeedType == SEED_PEASHOOTER && mBoard->RelayPeaChaos(mSeedType) &&
 		Sexy::Rand(100) < RelayPerkNumber("pea-chaos-power", "chancePercent", 50, 0, 100);
 	bool anIceLance = false;

@@ -17,6 +17,8 @@
 
 namespace
 {
+constexpr SeedType BonkMasterSeeds[] = { SEED_BONKCHOY };
+constexpr SeedType CattailSeeds[] = { SEED_CATTAIL };
 constexpr SeedType PeashooterSeeds[] = { SEED_PEASHOOTER };
 constexpr SeedType SunflowerSeeds[] = { SEED_SUNFLOWER };
 constexpr SeedType WallnutSeeds[] = { SEED_WALLNUT };
@@ -200,6 +202,16 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	{"score_frugal_reroll", "RELAY_PERK_SCORE_FRUGAL_REROLL_NAME", "Frugal Reroll",
 	 "RELAY_PERK_SCORE_FRUGAL_REROLL", "Gain {0} free single-slot refreshes each stage prep (0 coins, 0 sun, without raising refresh cost tiers).",
 	 RelayPerkEffect::ScoreFrugalReroll, 0, 1, {}, {}, RelayPerkQuality::Silver},
+    {"cattail-magic", "RELAY_PERK_CATTAIL_MAGIC_NAME", "Magic Cat",
+     "RELAY_PERK_CATTAIL_MAGIC", "Cattails gain +{}% attack speed and fire random projectiles, with a 1% chance of a cob cannon projectile.",
+     RelayPerkEffect::CattailMagic, 20, 1, CattailSeeds, {}, RelayPerkQuality::Gold},
+    {"bonk-master", "RELAY_PERK_BONK_MASTER_NAME", "Kung Fu Master",
+     "RELAY_PERK_BONK_MASTER", "Bonk Choy gains +200 maximum health, +{}% attack speed, 5% energy per successful strike, and area uppercuts with half-tile knockback.",
+     RelayPerkEffect::BonkMaster, 25, 1, BonkMasterSeeds, {}, RelayPerkQuality::Prismatic},
+    {"flower-discount", "RELAY_PERK_FLOWER_DISCOUNT_NAME", "Magic Touch",
+     "RELAY_PERK_FLOWER_DISCOUNT", "After planting without this discount, the next paid planting costs {} less sun.",
+     RelayPerkEffect::FlowerDiscount, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 40}},
+
 };
 
 bool IsUniqueReserve(const RelayPerkDefinition& thePerk)
@@ -469,8 +481,9 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		const auto aFormat = aText.find("{0}") != std::string::npos && aText.find("{1}") != std::string::npos ? std::string_view(aText) : thePerk.description;
 		return std::vformat(aFormat, std::make_format_args(aPrimary, aSecondary));
 	}
-	if (!thePerk.IsCommon())
-		return aText;
+	if (!thePerk.IsCommon() && thePerk.effect != RelayPerkEffect::CattailMagic &&
+        thePerk.effect != RelayPerkEffect::BonkMaster)
+        return aText;
 	const int aPercent = thePerk.Percent(theQuality);
 	return std::vformat(aText.find("{}") == std::string::npos ? thePerk.description : std::string_view(aText),
 		std::make_format_args(aPercent));
@@ -830,7 +843,11 @@ std::int64_t RelayPerkState::RateBonusPercent(RelayPerkEffect theEffect, SeedTyp
 {
 	const auto aPlantBonus = theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_PUFFSHROOM
 		? SumPercent(RelayPerkEffect::PuffNightRaid, thePlant) : 0;
-	return SumPercent(theEffect, thePlant) + aPlantBonus;
+	return SumPercent(theEffect, thePlant) + aPlantBonus +
+        (theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_CATTAIL
+            ? SumPercent(RelayPerkEffect::CattailMagic, thePlant) : 0) +
+        (theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_BONKCHOY
+            ? SumPercent(RelayPerkEffect::BonkMaster, thePlant) : 0);
 }
 
 int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPercent) const
@@ -838,7 +855,8 @@ int RelayPerkState::PlantHealth(int theBase, SeedType thePlant, int theExtraPerc
 	const auto aPercent = HealthBonusPercent(thePlant) + theExtraPercent;
 	return AttributeResolution::ResolveAdditiveValue(
 		theBase,
-		0.0,
+		thePlant == SEED_BONKCHOY && HasEffect(RelayPerkEffect::BonkMaster, thePlant)
+            ? RelayPerkNumber("bonk-master", "extraHealth", 200, 0, 100000) : 0,
 		static_cast<double>(aPercent) / 100.0);
 }
 
@@ -986,4 +1004,9 @@ bool RelayPerkState::HasScoreRushHorn() const
 bool RelayPerkState::HasScoreFrugalReroll() const
 {
 	return HasEffect(RelayPerkEffect::ScoreFrugalReroll, SEED_NONE);
+}
+
+int RelayPerkState::FlowerDiscountSun() const
+{
+    return static_cast<int>(SumPercent(RelayPerkEffect::FlowerDiscount, SEED_PEASHOOTER));
 }

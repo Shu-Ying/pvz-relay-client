@@ -3192,7 +3192,8 @@ enum BoardBaseFieldId : uint32_t
 	BOARD_FIELD_CUSTOM_WAVE_SPAWNS,
 	BOARD_FIELD_WATERWAY_TRACKS,
 	BOARD_FIELD_BONUS_SEED_SLOT,
-	BOARD_FIELD_COUNT
+    BOARD_FIELD_FLOWER_DISCOUNT,
+    BOARD_FIELD_COUNT
 };
 
 struct BoardBaseFieldEntry
@@ -3508,6 +3509,11 @@ static constexpr BoardBaseFieldEntry gBoardBaseFields[] = {
 		if (c.mReading && (board->mBonusSlotIndex < 0 || board->mBonusSlotIndex >= SEEDBANK_MAX))
 			c.mFailed = true;
 	} },
+    { BOARD_FIELD_FLOWER_DISCOUNT, [](PortableSaveContext& c, Board* board)
+    {
+        c.SyncBool(board->mFlowerDiscountReady[0]);
+        c.SyncBool(board->mFlowerDiscountReady[1]);
+    } },
 };
 
 // The enum is contiguous starting at 1: the table must cover every id, in id order, so readers can index it directly.
@@ -3545,7 +3551,7 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 				if (!ApplyFieldWithSync(aFieldData, aFieldSize, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); }) &&
 					(aFieldId == BOARD_FIELD_ELEMENT_MIST || aFieldId == BOARD_FIELD_FRIENDLY_ICE ||
 						aFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS || aFieldId == BOARD_FIELD_WATERWAY_TRACKS ||
-						aFieldId == BOARD_FIELD_BONUS_SEED_SLOT))
+						aFieldId == BOARD_FIELD_BONUS_SEED_SLOT || aFieldId == BOARD_FIELD_FLOWER_DISCOUNT))
 					theContext.mFailed = true;
 			}
 		}
@@ -3557,7 +3563,8 @@ static void SyncBoardBasePortable(PortableSaveContext& theContext, Board* theBoa
 		{
 			if (!aField.mSync || (aField.mFieldId == BOARD_FIELD_CUSTOM_WAVE_SPAWNS && theBoard->mCustomWaveSpawns.empty()) ||
 				(aField.mFieldId == BOARD_FIELD_WATERWAY_TRACKS && !theBoard->HasWaterwayTracks()) ||
-				(aField.mFieldId == BOARD_FIELD_BONUS_SEED_SLOT && theBoard->mBonusSlotIndex < 0))
+				(aField.mFieldId == BOARD_FIELD_BONUS_SEED_SLOT && theBoard->mBonusSlotIndex < 0) ||
+                (aField.mFieldId == BOARD_FIELD_FLOWER_DISCOUNT && !theBoard->mFlowerDiscountReady[0] && !theBoard->mFlowerDiscountReady[1]))
 				continue;
 			AppendFieldWithSync(aBlob, aField.mFieldId, [&](PortableSaveContext& c){ aField.mSync(c, theBoard); });
 		}

@@ -47,7 +47,7 @@ public:
 	bool                mSlotMachineJackpot = false;
 	bool                mSlotMachineGuaranteedPurple = false;
 	RelaySlotMachineBonus GetRelaySlotMachineBonus() const;
-	int                 PlantingCost() const;
+	int                 PlantingCost(bool includeFlower = true) const;
 	bool                PlantingRequirementsMet() const;
 	void                RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple);
 	void                ResetRelaySlotMachine();
