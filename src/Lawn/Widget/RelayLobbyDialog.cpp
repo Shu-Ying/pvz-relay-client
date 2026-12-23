@@ -146,6 +146,46 @@ const RelayCloudSave::SeatSummary* FindSeatPreview(const RelayCloudSave::RoomSta
 	return nullptr;
 }
 
+bool CanJoinListing(const RelayClient::RoomListing& room)
+{
+	return !room.started && (room.occupied < room.capacity || (room.crossNetwork && room.resumed));
+}
+
+std::string ResumeWaitStatus(LawnApp& app, const RelayClient::RoomInfo& room)
+{
+	const auto& cloud = room.cloudRoomState;
+	if (!cloud.isResumedRoom || room.phase != 'W')
+		return {};
+	std::string absent, unready, missing;
+	auto append = [](std::string& list, int seat) {
+		if (!list.empty())
+			list += ", ";
+		list += std::to_string(seat);
+	};
+	for (const auto& saved : cloud.seatPreviews)
+	{
+		const auto* member = SeatMember(room, saved.seatId);
+		if (!member || !member->online || (member->coopPartner && !member->coopPartner->online))
+			append(absent, saved.seatId);
+		else if (saved.seatId != room.host && !member->ready)
+			append(unready, saved.seatId);
+		if (std::ranges::any_of(cloud.missingExtensions, [&](const auto& m) { return m.seatId == saved.seatId; }))
+			append(missing, saved.seatId);
+	}
+	std::string result;
+	auto add = [&](std::string label, std::string& seats) {
+		if (seats.empty())
+			return;
+		if (!result.empty())
+			result += "  ·  ";
+		result += std::vformat(label, std::make_format_args(seats));
+	};
+	add(app.GetString("RELAY_CLOUD_WAIT_JOIN", "Waiting for seats {} to join"), absent);
+	add(app.GetString("RELAY_CLOUD_WAIT_READY", "Not ready: {}"), unready);
+	add(app.GetString("RELAY_CLOUD_WAIT_EXT", "Missing extensions: {}"), missing);
+	return result;
+}
+
 bool IsValidResumedSeat(const RelayClient::RoomInfo& room, int seatId)
 {
 	if (!room.cloudRoomState.isResumedRoom)
@@ -1492,7 +1532,7 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			RelaySlateUi::DrawTextClipped(g, aDetails, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
 				{aColInfoX, aRow.mY, std::max(20, aJoinRect.mX - aColInfoX - 6), aRow.mHeight}, DS_ALIGN_LEFT);
 
-			const bool canJoin = !aRoom.started && aRoom.occupied < aRoom.capacity && !mApp->mRelay;
+			const bool canJoin = CanJoinListing(aRoom) && !mApp->mRelay;
 			const std::string aJoinLabel = aRoom.locked
 				? mApp->GetString("RELAY_LOBBY_ENTER_PASSWORD", "Password")
 				: mApp->GetString("RELAY_LOBBY_QUICK_JOIN", "Join");
@@ -1567,7 +1607,7 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 	else if (!isError)
 	{
 		const auto* aSelected = SelectedRoom();
-		if (aSelected && aSelected->occupied >= aSelected->capacity)
+		if (aSelected && !CanJoinListing(*aSelected) && aSelected->occupied >= aSelected->capacity)
 			aNotice = RelayRoomError(*mApp, "FULL");
 #ifdef PVZ_RELAY_ONLINE
 		else if (mBrowseOnline && mPublicUnavailable && mPublicError != "NO_SERVER" && !mPublicError.empty())
@@ -1931,7 +1971,8 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			details += std::format("{}: {}", pName, plants);
 		}
 		RelaySlateUi::DrawTextClipped(g,
-			mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extensions (Start blocked):"),
+			theRoom.cloudRoomState.isResumedRoom ? ResumeWaitStatus(*mApp, theRoom) :
+				mApp->GetString("RELAY_CLOUD_MISSING_EXT_HEADER", "Missing extensions (Start blocked):"),
 			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
 			{mb.x + 8, mb.y + 2, mb.w - 16, 16}, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawTextClipped(g, details, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
@@ -1944,6 +1985,12 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			aPrompt = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
 		else if (!mApp->mRelay->IsRoomConnected())
 			aPrompt = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
+		else if (theRoom.observerSeat && (theRoom.phase == 'L' || theRoom.phase == 'C'))
+			aPrompt = mApp->GetString("RELAY_ROOM_WATCH_WAIT_BATTLE", "Spectating. Waiting for players to pick cards and start the battle.");
+		else if (theRoom.phase == 'L')
+			aPrompt = mApp->GetString("RELAY_MATCH_LOADING", "Waiting for all lawns to load...");
+		else if (auto wait = ResumeWaitStatus(*mApp, theRoom); theRoom.self == theRoom.host && !wait.empty())
+			aPrompt = std::move(wait);
 		else if (theRoom.coopRole == RelayCoop::Role::P2 && theRoom.phase != 'W')
 			aPrompt = CoopPhaseLabel(*mApp, *mApp->mRelay);
 		else if (theRoom.coopIncoming)
@@ -2325,7 +2372,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool isHost = isInRoom && !isPartner && aRoom->self == aRoom->host;
 	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
 	const bool isBrowsing = !mApp->mRelay && !mAvatarPickerOpen;
-	const bool canJoin = aListing && !aListing->started && aListing->occupied < aListing->capacity;
+	const bool canJoin = aListing && CanJoinListing(*aListing);
 	const bool isLoading = mApp->mRelay && !isInRoom;
 	const bool hasPages = static_cast<int>(mRooms.size()) > RoomRowCount;
 	const int aLeft = GetLeft() + 18;
@@ -2460,7 +2507,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 		: aSelf && aSelf->ready
 		? mApp->GetString("RELAY_ROOM_UNREADY", "Cancel Ready") : mApp->GetString("RELAY_ROOM_READY", "Ready"));
 	const bool hasMissingExt = isInRoom && !aRoom->cloudRoomState.missingExtensions.empty();
-	const bool canStart = isHost && !hasMissingExt
+	const bool canStart = isHost && !hasMissingExt && ResumeWaitStatus(*mApp, *aRoom).empty()
 		&& std::all_of(aRoom->members.begin(), aRoom->members.end(), [aRoom](const auto& theMember) {
 			return theMember.online && (theMember.seat == aRoom->host || theMember.ready);
 		});
@@ -2586,7 +2633,7 @@ void RelayLobbyDialog::JoinSelectedRoom(bool theWatch)
 		return;
 #endif
 	const auto* aRoom = SelectedRoom();
-	if (mApp->mRelay || !aRoom || (!theWatch && (aRoom->started || aRoom->occupied >= aRoom->capacity)))
+	if (mApp->mRelay || !aRoom || (!theWatch && !CanJoinListing(*aRoom)))
 		return;
 	if (theWatch && !aRoom->allowSpectate)
 		return;

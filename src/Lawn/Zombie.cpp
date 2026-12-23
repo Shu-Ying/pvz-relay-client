@@ -1,5 +1,6 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
+#include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
@@ -10741,6 +10742,11 @@ void Zombie::BungeeDie()
 
 void Zombie::DieNoLoot()
 {
+	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard && !mDead)
+	{
+		const uint8_t deathMode = mElectricCharred ? 2 : (mMoweredReanimID != REANIMATIONID_NULL ? 3 : (mZombiePhase == PHASE_ZOMBIE_BURNED ? 1 : 0));
+		RelaySyncV2::TapZombieRemoved(*mBoard, static_cast<uint32_t>(mBoard->mZombies.DataArrayGetID(this)), deathMode);
+	}
 	EnemyHexDeathBurst();
 	SpreadPoisonOnDeath();
 	ClearDeathStatus();

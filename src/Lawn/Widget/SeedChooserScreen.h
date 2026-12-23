@@ -127,7 +127,6 @@ private:
 	void FinishRelayAugment(RelayClient::AugmentStatus theStatus);
 	void QueueRelayAugment(RelayClient::AugmentStatus theStatus);
 	void SyncRelayAugment();
-	void ReportCloudLoadout();
 	const RelayClient::AugmentDraft* RelayAugmentFor(int theSeat, int theRound = -1) const;
 	const RelayPerkDefinition* RollRelayAugment(int theReplaceIndex) const;
 	const RelayPerkDefinition* RollRelayAugmentForTier(RelayPerkQuality theQuality) const;
@@ -173,6 +172,7 @@ private:
 	void ReplaceRelayOpeningOption(int theIndex, bool theFreeReroll = false);
 
 public:
+	void ReportCloudLoadout();
 	bool HasSeedForChooser(SeedType theSeedType) const;
 
 	std::unique_ptr<GameButton> mStartButton;

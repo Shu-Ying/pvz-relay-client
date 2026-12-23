@@ -11,6 +11,8 @@
 #include "BattleLighting.h"
 #include "Chat.h"
 #include "RelayOnline.h"
+#include "RelaySyncEncoderV2.h"
+#include "RelaySyncReplicaV2.h"
 #include "RelayTransport.h"
 #include "RelaySpectatorView.h"
 #include "ZombieElementComponent.h"
@@ -108,7 +110,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 42;
+constexpr int RelayRoomHandshakeVersion = 44;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -847,6 +849,7 @@ struct RelayClient::State
 	char match = 'R';
 	bool joined = false, ready = false, paused = false, manual = false;
 	bool waitingForSync = false, testKeys = false;
+	uint64_t lastSyncRev = 0, pendingSyncRev = 0;
 	bool joinRejected = false;
 	bool joinedBefore = false;
 	bool roomMode = false, roomClosed = false, hasRoomSnapshot = false;
@@ -1661,22 +1664,75 @@ struct RelayClient::State
 		if (coop.frame.peer)
 		{
 			std::array<char, MaxFrameBytes> buffer{};
-			const auto size = coop.frame.peer->Poll(buffer);
-			const std::string_view packet(buffer.data(), size);
-			if (size >= 21 && ReadLE<uint64_t>(packet) == coop.match && ReadLE<uint64_t>(packet.substr(8)) == coop.match)
+			for (int pollIdx = 0; pollIdx < 16; ++pollIdx)
 			{
-				const auto sequence = ReadLE<uint32_t>(packet.substr(16));
-				if (sequence > coop.receivedSequence)
+				const auto size = coop.frame.peer->Poll(buffer);
+				if (size == 0)
+					break;
+				if (size >= 24 && buffer[0] == 'R' && buffer[1] == 'S')
 				{
-					coop.receivedSequence = sequence;
-					if (!watching)
-						coop.latestFrame = packet.substr(20);
-					if (!watching && role == Role::P2 && coop.decoder)
-						coop.decoder->Submit(coop.latestFrame, now);
+					if (!watching && role == Role::P2)
+					{
+						const auto bytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(buffer.data()), size);
+						RelaySyncV2::RelaySyncHeaderV2 hdr{};
+						if (RelaySyncV2::ParseHeader(bytes, hdr) == RelaySyncV2::DecodeError::Ok)
+						{
+							auto& rep = spectator.syncV2Replica.Seat(hdr.SeatIndex());
+							rep.SetCoopMode(true);
+							if (rep.IngestWirePacket(bytes, now, !IsOnlineRoom()))
+							{
+								spectator.syncV2CoopSeat = hdr.SeatIndex();
+								rep.BuildCoopHotspots(spectator.syncV2CoopHotspots);
+								rep.BuildPlantStatusEntries(spectator.syncV2CoopPlantStatuses);
+							}
+						}
+					}
+					continue;
+				}
+				if (size >= 6 && buffer[0] == 'R' && buffer[1] == 'I')
+				{
+					if (role == Role::P1 && spectator.syncV2)
+						spectator.syncV2->ForceNextIFrame();
+					continue;
+				}
+				const std::string_view packet(buffer.data(), size);
+				if (size >= 21 && ReadLE<uint64_t>(packet) == coop.match && ReadLE<uint64_t>(packet.substr(8)) == coop.match)
+				{
+					const auto sequence = ReadLE<uint32_t>(packet.substr(16));
+					if (sequence > coop.receivedSequence)
+					{
+						coop.receivedSequence = sequence;
+						if (!watching)
+							coop.latestFrame = packet.substr(20);
+						if (!watching && role == Role::P2 && coop.decoder)
+							coop.decoder->Submit(coop.latestFrame, now);
+					}
 				}
 			}
 		}
 		bool freshBattleFrame = false;
+		if (role == Role::P2 && !watching)
+		{
+			auto& rep = spectator.syncV2Replica.Seat(spectator.syncV2CoopSeat);
+			if (rep.HasFreshFrame(now, 1000))
+			{
+				freshBattleFrame = true;
+				std::vector<RelaySyncV2::ReplicaAudioCue> v2Cues;
+				rep.DrainAudioCues(v2Cues);
+				const bool live = !spectator.pendingTarget && !paused && !manual && !coop.pause.paused && (room.phase == 'C' || room.phase == 'P');
+				if (live && now >= coop.muteHistoryUntil)
+				{
+					for (const auto& c : v2Cues)
+						app.PlayReceivedAudio(c.eventId, c.soundId);
+				}
+				RelaySyncV2::SyncNackV2 nack{};
+				if (coop.frame.peer && rep.TakePendingNack(now, nack))
+				{
+					const auto bytes = RelaySyncV2::EncodeSyncNack(nack);
+					coop.frame.peer->Send(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+				}
+			}
+		}
 		if (role == Role::P2 && !watching && coop.decoder)
 		{
 			std::vector<RelayCoopFrame::AudioEvent> audioEvents;
@@ -1929,8 +1985,40 @@ struct RelayClient::State
 			coop.nextCursorAt = now + (IsOnlineRoom() ? 33 : 16);
 		}
 		const bool setupPreview = coop.phase == Phase::Choosing || coop.phase == Phase::Draft;
+		const bool introPreview = coop.phase == Phase::Intro;
 		const bool streamingPhase = coop.phase && *coop.phase >= Phase::Choosing;
-		if (role == Role::P1 && !coop.partnerAwayUntil && coop.encoder && board && streamingPhase &&
+		if (role == Role::P1 && !coop.partnerAwayUntil && board && streamingPhase &&
+			coop.frame.peer && coop.frame.peer->Active() &&
+			RelaySyncV2::IsSyncV2PublishEnabled() && !setupPreview && !introPreview)
+		{
+			// Single-source RelaySync v2 battle publisher @ 30 Hz (3 Ticks, GOP 60);
+			// legacy CoopFramePipeline (v9) is completely retired during battle!
+			auto& pipe = spectator.SyncV2();
+			const uint8_t seatIdx = room.self > 0 ? static_cast<uint8_t>(room.self - 1) : 0;
+			pipe.Configure(seatIdx, true, 3, 60);
+			RelaySyncV2::SetSyncV2CaptureActive(true);
+			pipe.TickCapture(*board, board->mMainCounter, false);
+			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
+			while (pipe.PollEncoded(pkt))
+			{
+				if (!pkt.wire.empty())
+				{
+					const std::string_view sv(reinterpret_cast<const char*>(pkt.wire.data()), pkt.wire.size());
+					if (coop.frame.peer->Send(sv))
+					{
+						const uint32_t sz = static_cast<uint32_t>(pkt.wire.size());
+						coop.lastEncodedBytes = sz;
+						coop.ewmaEncodedBytes = coop.ewmaEncodedBytes * 0.8 + static_cast<double>(sz) * 0.2;
+						coop.encodedBytesSum += sz;
+						++coop.encodedFrameCount;
+						coop.encodedPeakBytes = std::max(coop.encodedPeakBytes, sz);
+						coop.captureSamplesUs.Add(pkt.stats.captureUs);
+						coop.compressSamplesUs.Add(pkt.stats.encodeUs);
+					}
+				}
+			}
+		}
+		else if (role == Role::P1 && !coop.partnerAwayUntil && coop.encoder && board && streamingPhase &&
 			coop.frame.peer && coop.frame.peer->Active())
 		{
 			const bool online = !room.serverAddress.empty();
@@ -2102,6 +2190,18 @@ struct RelayClient::State
 		uint32_t frameSeq = 0;
 		uint16_t hint = 0, spacing = 0;
 		std::unique_ptr<RelaySpectatorView::SpectatorFramePipeline> pipeline;
+		std::unique_ptr<RelaySyncV2::RelaySyncEncodePipelineV2> syncV2;
+		RelaySyncV2::ReplicaHubV2 syncV2Replica;
+		uint64_t syncV2LastStepMs = 0;
+		uint8_t syncV2CoopSeat = 0;
+		std::vector<RelayCoopFrame::HotspotEntry> syncV2CoopHotspots;
+		std::vector<PlantStatusView::PlantEntry> syncV2CoopPlantStatuses;
+		std::vector<PlantStatusView::PlantEntry> syncV2SpecPlantStatuses;
+		RelaySyncV2::RelaySyncEncodePipelineV2& SyncV2()
+		{
+			if (!syncV2) syncV2 = std::make_unique<RelaySyncV2::RelaySyncEncodePipelineV2>();
+			return *syncV2;
+		}
 		auto& Pipeline()
 		{
 			if (!pipeline) pipeline = std::make_unique<RelaySpectatorView::SpectatorFramePipeline>(frameSeq);
@@ -2136,12 +2236,21 @@ struct RelayClient::State
 
 	bool TeammatePhase() const { return room.phase == 'P' || ScorePrep(); }
 
+	bool HasSyncV2SpectatorView() const
+	{
+		if (spectator.pendingTarget < 1 || spectator.pendingTarget > 4)
+			return false;
+		const auto& rep = spectator.syncV2Replica.Seat(static_cast<uint8_t>(spectator.pendingTarget - 1));
+		return rep.HasValidState() && spectator.activeTarget == spectator.pendingTarget &&
+			spectator.displayMatch == room.match && spectator.displayPeerId == spectator.pendingPeerId;
+	}
+
 	bool IsSpectateViewActive() const
 	{
 		const bool playing = TeammatePhase() && room.result == 'R' && match == 'R';
 		return (playing || (room.observerSeat && room.phase == 'F')) && !roomClosed && departing.empty() &&
 			spectator.activeTarget != 0 && spectator.activeTarget == spectator.pendingTarget &&
-			spectator.display && spectator.displayMatch == room.match && spectator.displayPeerId == spectator.pendingPeerId &&
+			(spectator.display || HasSyncV2SpectatorView()) && spectator.displayMatch == room.match && spectator.displayPeerId == spectator.pendingPeerId &&
 			std::ranges::any_of(room.members, [this](const RoomMember& member) {
 				return member.seat == spectator.activeTarget && member.id == spectator.displayPeerId;
 			});
@@ -2194,6 +2303,8 @@ struct RelayClient::State
 		const auto generation = spectator.generation;
 		const auto uploadFrame = spectator.uploadFrame;
 		spectator.pipeline.reset();
+		if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
+		RelaySyncV2::SetSyncV2CaptureActive(false);
 		RelaySpectatorView::ResetSpectatorVisuals();
 		BattleLightingFrame::RemoteInstance().Reset();
 		spectator = {};
@@ -2215,6 +2326,7 @@ struct RelayClient::State
 		spectator.pendingTarget = target;
 		spectator.pendingPeerId = peerId;
 		spectator.pipeline.reset();
+		spectator.syncV2Replica.RequestWatchSeat(target, now);
 		RelaySpectatorView::ResetSpectatorVisuals();
 		BattleLightingFrame::RemoteInstance().Reset();
 		spectator.activeTarget = 0;
@@ -2274,7 +2386,31 @@ struct RelayClient::State
 		const auto index = static_cast<unsigned char>(packet[10]);
 		const auto count = static_cast<unsigned char>(packet[11]);
 		if (auto data = spectator.fragments.Push(frame, index, count, {packet.data()+header, packet.size()-header}))
-			spectator.Pipeline().Submit(std::move(*data), now);
+		{
+			if (data->size() >= 24 && (*data)[0] == 'R' && (*data)[1] == 'S')
+			{
+				const auto bytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data->data()), data->size());
+				if (spectator.syncV2Replica.RouteWirePacket(bytes, now, true))
+				{
+					if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
+					{
+						const auto member = SpectatorMember();
+						if (member != room.members.end())
+						{
+							spectator.displayMatch = room.match;
+							spectator.displayPeerId = identity.peerId;
+							spectator.activeTarget = spectator.pendingTarget;
+							spectator.displayName = member->name;
+							spectator.lastFrameAt = now;
+						}
+					}
+				}
+			}
+			else
+			{
+				spectator.Pipeline().Submit(std::move(*data), now);
+			}
+		}
 	}
 
 	void ConsumeSpectator(uint64_t now)
@@ -2378,6 +2514,32 @@ struct RelayClient::State
 
 	void PublishSpectator(Board& board)
 	{
+		if (RelaySyncV2::IsSyncV2PublishEnabled())
+		{
+			// If Coop P1 is actively streaming battle frames on coop.frame.peer, avoid double publishing.
+			if (coop.role == RelayCoop::Role::P1 && coop.phase == RelayCoop::Phase::Playing &&
+				!coop.partnerAwayUntil && coop.frame.peer && coop.frame.peer->Active())
+				return;
+			auto& pipe = spectator.SyncV2();
+			const bool hasCoop2P = coop.role == RelayCoop::Role::P1;
+			const uint8_t seatIdx = room.self > 0 ? static_cast<uint8_t>(room.self - 1) : 0;
+			pipe.Configure(seatIdx, hasCoop2P, hasCoop2P ? 3 : 5, hasCoop2P ? 60 : 40);
+			RelaySyncV2::SetSyncV2CaptureActive(true);
+			pipe.TickCapture(board, board.mMainCounter, false);
+			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
+			while (pipe.PollEncoded(pkt))
+			{
+				if (!pkt.wire.empty() && transport->SendSyncV2(pkt.wire))
+				{
+					++spectator.sampled;
+					++spectator.sent;
+					spectator.encodedBytes += pkt.wire.size();
+					spectator.uploadBytes += pkt.wire.size();
+					spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+				}
+			}
+			return;
+		}
 		auto& view = spectator;
 		const auto now = SDL_GetTicksNS();
 		constexpr size_t burst = 8 * SpectatorPacketLimit;
@@ -2469,6 +2631,13 @@ struct RelayClient::State
 			const auto length = transport->PollSpectator(buffer);
 			if (!length)
 				break;
+			// Handle LAN REQ_IFRAME ("RI") control frame directed at 1P publisher
+			if (length >= 18 && buffer[0] == 3 && buffer[12] == 'R' && buffer[13] == 'I')
+			{
+				if (spectator.syncV2)
+					spectator.syncV2->ForceNextIFrame();
+				continue;
+			}
 			if (target != room.members.end() && target->online)
 				ReadSpectatorDatagram(std::span<const char>(buffer.data(), length), now);
 		}
@@ -2479,9 +2648,24 @@ struct RelayClient::State
 			spectator.upload.clear();
 			spectator.latest.clear();
 			if (spectator.pipeline) spectator.pipeline->Idle();
+			if (coop.role != RelayCoop::Role::P1)
+			{
+				if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
+				if (RelaySyncV2::IsSyncV2PublishEnabled()) RelaySyncV2::SetSyncV2CaptureActive(false);
+			}
 			spectator.nextCaptureNs = spectator.refillNs = 0;
 			spectator.sendCredit = spectator.encodedMean = 0;
 			spectator.backoff = 1;
+		}
+		// F8 80 ms debounced CURSOR_SUB & LAN UDP SYNC_NACK dispatch
+		RelaySyncV2::CursorSubV2 sub{};
+		if (spectator.syncV2Replica.PollDebouncedCursorSub(now, sub))
+			transport->SendSyncV2CursorSub(sub.target_seat, sub.switch_gen, sub.have_epoch, sub.have_seq, sub.flags);
+		if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
+		{
+			RelaySyncV2::SyncNackV2 nack{};
+			if (spectator.syncV2Replica.Seat(static_cast<uint8_t>(spectator.pendingTarget - 1)).TakePendingNack(now, nack))
+				transport->SendSyncV2Nack(nack.seat_index, nack.epoch_id, nack.last_good_seq);
 		}
 		ReportSpectatorStats(now, spectator.demand || (target != room.members.end() && target->online));
 	}
@@ -2489,6 +2673,8 @@ struct RelayClient::State
 	void StopOnlineSpectator()
 	{
 		if (spectator.pipeline) spectator.pipeline->Idle();
+		if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
+		if (RelaySyncV2::IsSyncV2PublishEnabled()) RelaySyncV2::SetSyncV2CaptureActive(false);
 		if (!onlineSpectatorRequest.match)
 			return;
 		if (transport)
@@ -2501,6 +2687,45 @@ struct RelayClient::State
 
 	void PublishOnlineSpectator(Board& board, const RelayTransport::SpectatorLimits& limits)
 	{
+		if (RelaySyncV2::IsSyncV2PublishEnabled())
+		{
+			// When Coop P1 is actively publishing on /coop/frame (ingested into shared SeatSyncCache), skip duplicate /spectate upload!
+			if (coop.role == RelayCoop::Role::P1 && coop.phase == RelayCoop::Phase::Playing &&
+				!coop.partnerAwayUntil && coop.frame.peer && coop.frame.peer->Active())
+				return;
+			if (!limits.framesPerSecond || !limits.frameBytes)
+			{
+				if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
+				RelaySyncV2::SetSyncV2CaptureActive(false);
+				return;
+			}
+			auto& pipe = spectator.SyncV2();
+			uint8_t reqSeat = 0;
+			uint16_t reqEpoch = 0;
+			if (transport->TakeSyncV2ReqIframe(reqSeat, reqEpoch))
+				pipe.ForceNextIFrame();
+			const bool hasCoop2P = coop.role == RelayCoop::Role::P1;
+			const uint8_t seatIdx = room.self > 0 ? static_cast<uint8_t>(room.self - 1) : 0;
+			int intervalTicks = hasCoop2P ? 3 : 5;
+			if (limits.effectiveSpacingMs >= 70)
+				intervalTicks = std::clamp<int>((limits.effectiveSpacingMs + 5) / 10, 5, 10);
+			pipe.Configure(seatIdx, hasCoop2P, intervalTicks, hasCoop2P ? 60 : 40);
+			RelaySyncV2::SetSyncV2CaptureActive(true);
+			pipe.TickCapture(board, board.mMainCounter, false);
+			RelaySyncV2::RelaySyncEncodePipelineV2::EncodedPacket pkt{};
+			while (pipe.PollEncoded(pkt))
+			{
+				if (!pkt.wire.empty() && transport->SendSyncV2(pkt.wire))
+				{
+					++spectator.sampled;
+					++spectator.sent;
+					spectator.encodedBytes += pkt.wire.size();
+					spectator.uploadBytes += pkt.wire.size();
+					spectator.encodedPeak = std::max(spectator.encodedPeak, pkt.wire.size());
+				}
+			}
+			return;
+		}
 		auto& view = spectator;
 		const auto frameLimit = std::min(OnlineSpectatorPayloadLimit, limits.frameBytes);
 		if (!limits.framesPerSecond || !frameLimit)
@@ -2578,6 +2803,56 @@ struct RelayClient::State
 			return;
 		UpdateOnlineSpectatorSubscription();
 		const auto request = onlineSpectatorRequest;
+		// Poll RelaySync v2 packets (SyncBundle or single frame) on online /spectate
+		{
+			std::array<uint8_t, 64 * 1024> v2Buf{};
+			for (int k = 0; k < 16; ++k)
+			{
+				const auto v2Len = transport->PollSyncV2(v2Buf);
+				if (v2Len <= 0) break;
+				const std::lock_guard lock(mSpectateMutex);
+				if (spectator.syncV2Replica.RouteWirePacket(std::span<const uint8_t>(v2Buf.data(), static_cast<size_t>(v2Len)), now, false))
+				{
+					if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
+					{
+						const auto member = SpectatorMember();
+						if (member != room.members.end())
+						{
+							spectator.displayMatch = room.match;
+							spectator.displayPeerId = spectator.pendingPeerId;
+							spectator.activeTarget = spectator.pendingTarget;
+							spectator.displayName = member->name;
+							spectator.lastFrameAt = now;
+							auto& rep = spectator.syncV2Replica.Seat(static_cast<uint8_t>(spectator.pendingTarget - 1));
+							rep.BuildPlantStatusEntries(spectator.syncV2SpecPlantStatuses);
+							std::vector<RelaySyncV2::ReplicaAudioCue> cues;
+							rep.DrainAudioCues(cues);
+							const bool playAudio = IsSpectateViewActive() && !paused && !manual;
+							if (playAudio)
+							{
+								for (const auto& c : cues)
+								{
+									if (spectator.pendingAudio.size() < RelaySpectatorView::MaxAudioCues)
+									{
+										spectator.audioIdentity = CurrentSpectateIdentity();
+										spectator.pendingAudio.push_back({c.eventId, c.soundId});
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			RelaySyncV2::CursorSubV2 sub{};
+			if (spectator.syncV2Replica.PollDebouncedCursorSub(now, sub))
+				transport->SendSyncV2CursorSub(sub.target_seat, sub.switch_gen, sub.have_epoch, sub.have_seq, sub.flags);
+			if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
+			{
+				RelaySyncV2::SyncNackV2 nack{};
+				if (spectator.syncV2Replica.Seat(static_cast<uint8_t>(spectator.pendingTarget - 1)).TakePendingNack(now, nack))
+					transport->SendSyncV2Nack(nack.seat_index, nack.epoch_id, nack.last_good_seq);
+			}
+		}
 		std::array<char, OnlineSpectatorHeader + OnlineSpectatorPayloadLimit> buffer;
 		const auto read = transport->PollOnlineSpectator(buffer);
 		if (read.resetView && request.seat)
@@ -2898,6 +3173,7 @@ struct RelayClient::State
 		observerSeatsUpdate = false;
 		observerMembersUpdate = {};
 		joined = ready = paused = waitingForSync = false;
+		lastSyncRev = pendingSyncRev = 0;
 		onlineHelloQueued = false;
 		onlineSpectatorRequest = {};
 		onlineSpectatorDisabled = false;
@@ -3147,6 +3423,7 @@ struct RelayClient::State
 			if (code == "COOP_TICKET")
 				return true;
 			waitingForSync = false;
+			pendingSyncRev = 0;
 			memberUpdates.clear();
 			if (IsOnlineRoom() && (joinedBefore || !token.empty()) &&
 				(code == "UNAVAILABLE" || code == "BUSY" || code == "TIMEOUT"))
@@ -3243,6 +3520,7 @@ struct RelayClient::State
 			disconnectedAt = 0;
 			roomHello.clear();
 			joined = joinedBefore = true;
+			lastSyncRev = pendingSyncRev = 0;
 			nextPoll = 0;
 			nextHeartbeat = now + RelayHeartbeatMs;
 			if (departing.empty())
@@ -3277,6 +3555,111 @@ struct RelayClient::State
 		}
 		if (!joined)
 			return false;
+		if (line.starts_with("SYNC_REV "))
+		{
+			std::istringstream input(line.substr(9));
+			uint64_t rev = 0;
+			std::string extra;
+			if (!(input >> rev) || !rev || (input >> extra))
+				return false;
+			pendingSyncRev = rev;
+			return true;
+		}
+		if (line.starts_with("SYNC_OK "))
+		{
+			std::istringstream input(line.substr(8));
+			uint64_t rev = 0;
+			if (!(input >> rev) || !rev)
+				return false;
+			waitingForSync = false;
+			pendingSyncRev = 0;
+			auto selfHeal = [&]() {
+				lastSyncRev = 0;
+				nextPoll = 0;
+				return true;
+			};
+			if (!hasRoomSnapshot || lastSyncRev == 0 || rev != lastSyncRev)
+				return selfHeal();
+			std::string tag;
+			while (input >> tag)
+			{
+				if (tag == "B")
+				{
+					uint64_t actMs = 0, hijMs = 0;
+					if (!(input >> actMs >> hijMs))
+						return false;
+					if (!room.hasStage || !room.stage.boss.active)
+						return selfHeal();
+					room.stage.boss.actionRemainingMs = actMs;
+					room.stage.boss.hijackRemainingMs = hijMs;
+					if (room.stage.boss.action != 1 || room.stage.boss.actionSeq != interruptAction ||
+						room.stage.boss.actionRemainingMs <= 3500)
+						interruptRawMilli = 0;
+				}
+				else if (tag == "E")
+				{
+					uint64_t remMs = 0;
+					if (!(input >> remMs))
+						return false;
+					room.endlessRemainingMs = remMs;
+				}
+				else if (tag == "R")
+				{
+					std::string csv;
+					if (!(input >> csv))
+						return false;
+					std::vector<uint64_t> values;
+					std::istringstream ss(csv);
+					for (std::string tok; std::getline(ss, tok, ',');)
+					{
+						uint64_t remMs = 0;
+						const auto [ptr, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), remMs);
+						if (ec != std::errc{} || ptr != tok.data() + tok.size())
+							return false;
+						values.push_back(remMs);
+					}
+					if (values.size() != room.rushCapsules.size())
+						return selfHeal();
+					for (size_t i = 0; i < values.size(); ++i)
+						room.rushCapsules[i].remainingMs = values[i];
+				}
+				else if (tag == "S")
+				{
+					int snowTicks = 0;
+					if (!(input >> snowTicks) || snowTicks < 0 || snowTicks > 3000)
+						return false;
+					if (!room.hasStage)
+						return selfHeal();
+					room.stage.snowTicks = snowTicks;
+				}
+				else if (tag == "F")
+				{
+					uint64_t remMs = 0;
+					if (!(input >> remMs) || remMs > RelayFinishMaxMs)
+						return false;
+					if (room.phase != 'F' || room.finish == FinishKind::None)
+						return selfHeal();
+					finishDeadline = finishDeadline ? std::min(finishDeadline, now + remMs) : (now + remMs);
+				}
+				else if (tag == "V")
+				{
+					int remMs = 0;
+					if (!(input >> remMs) || remMs < 0 || remMs > 15000)
+						return false;
+					room.enemyHexVote.endsAt = now + remMs;
+				}
+				else
+				{
+					return false;
+				}
+			}
+			if (board && room.coopRole != RelayCoop::Role::P2 && !room.observerSeat &&
+				ready && !paused && !RoomPauseHeld() && match == 'R' && room.phase == 'P' && DamageReady())
+			{
+				ApplyRelayedMowers(*board);
+			}
+			return true;
+		}
 		if (line == "COOP_COINS_PENDING" || line == "COOP_COINS_DRAINED")
 		{
 			if (line == "COOP_COINS_DRAINED" && coinDrainDeadline && coinTransfers.empty())
@@ -3602,6 +3985,7 @@ struct RelayClient::State
 			}
 			spectator.token = std::move(tokenBytes);
 			spectator.demand = demand != 0;
+			transport->SetSpectatorToken(spectator.token);
 			transport->SetSpectatorPort(udpPort);
 			return true;
 		}
@@ -4962,8 +5346,16 @@ struct RelayClient::State
 		if (line == "OK")
 		{
 			// The co-op guest's room snapshot ends with OK instead of combat STATE.
-			if (roomMode && (room.coopRole == RelayCoop::Role::P2 || room.observerSeat) && finishUpdate.kind != FinishKind::None)
-				CommitFinish();
+			if (roomMode && (room.coopRole == RelayCoop::Role::P2 || room.observerSeat))
+			{
+				if (pendingSyncRev)
+				{
+					lastSyncRev = pendingSyncRev;
+					pendingSyncRev = 0;
+				}
+				if (finishUpdate.kind != FinishKind::None)
+					CommitFinish();
+			}
 			return true;
 		}
 		if (line == "RETRY")
@@ -4985,7 +5377,14 @@ struct RelayClient::State
 				return false;
 			waitingForSync = false;
 			if (roomMode)
+			{
+				if (pendingSyncRev)
+				{
+					lastSyncRev = pendingSyncRev;
+					pendingSyncRev = 0;
+				}
 				CommitFinish();
+			}
 			if (roomMode && room.phase == 'W' && roster == "-")
 				return true;
 			if (roster.size() < 2 || roster.size() > (roomMode ? 4 : 3) || seat < 1 ||
@@ -5532,8 +5931,14 @@ std::vector<RelayClient::RoomListing> RelayClient::DiscoverRooms(bool& publicUna
 						std::string modeToken;
 						if (fields >> modeToken)
 						{
-							if ((modeToken != "0" && modeToken != "1") || (fields >> extra))
+							if (modeToken != "0" && modeToken != "1")
 								continue;
+							if (fields >> extra)
+							{
+								if (extra != "RESUMED" || (fields >> extra))
+									continue;
+								room.resumed = true;
+							}
 							room.gameMode = modeToken == "1" ? GameMode::Score : GameMode::Race;
 						}
 					}
@@ -5791,7 +6196,7 @@ void RelayClient::PollRoom(Board* board)
 		return;
 	if (state.room.coopRole == RelayCoop::Role::P2 || state.room.observerSeat)
 	{
-		if (now >= state.nextPoll && state.Queue("SYNC\n", now))
+		if (now >= state.nextPoll && state.Queue(std::format("SYNC {}\n", state.lastSyncRev), now))
 			state.nextPoll = now + 150;
 		return;
 	}
@@ -5857,7 +6262,10 @@ void RelayClient::PollRoom(Board* board)
 		if (!state.QueueClear(now, aSunflowerStage ? std::optional(board->IsGoldenSunflowerAlive()) : std::nullopt))
 			return;
 	}
-	const auto sync = state.supportsDefeatScene ? "SYNC RESULTS ANIM\n" : (state.supportsResults ? "SYNC RESULTS\n" : "SYNC\n");
+	const auto sync = state.supportsDefeatScene
+		? std::format("SYNC RESULTS ANIM {}\n", state.lastSyncRev)
+		: (state.supportsResults ? std::format("SYNC RESULTS {}\n", state.lastSyncRev)
+								 : std::format("SYNC {}\n", state.lastSyncRev));
 	if (!state.Queue(sync, now))
 		return;
 	state.waitingForSync = true;
@@ -6912,7 +7320,82 @@ RelayClient::SpectatorStatus RelayClient::GetSpectatorStatus() const
 const RelaySpectatorView::Snapshot* RelayClient::SpectatorSnapshot() const
 {
 	const auto& view = mState->spectator;
-	return IsSpectateViewActive() ? &*view.display : nullptr;
+	return IsSpectateViewActive() && view.display ? &*view.display : nullptr;
+}
+
+bool RelayClient::HasSyncV2SpectatorView() const
+{
+	return mState->IsSpectateViewActive() && mState->HasSyncV2SpectatorView();
+}
+
+void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard)
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (!mState->HasSyncV2SpectatorView()) return;
+	const uint64_t now = SDL_GetTicks();
+	const float dt = mState->spectator.syncV2LastStepMs ? std::clamp(static_cast<float>(now - mState->spectator.syncV2LastStepMs) / 1000.0f, 0.001f, 0.05f) : 0.016f;
+	mState->spectator.syncV2LastStepMs = now;
+	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
+	rep.SetCoopMode(false);
+	rep.StepSimulation(dt, now);
+	rep.Draw(app, g, false, false, hostBoard);
+}
+
+const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlantStatuses() const
+{
+	return mState->spectator.syncV2SpecPlantStatuses;
+}
+
+bool RelayClient::HasSyncV2CoopBattleFrame(uint64_t nowMs) const
+{
+	const auto& rep = mState->spectator.syncV2Replica.Seat(mState->spectator.syncV2CoopSeat);
+	return rep.HasFreshFrame(nowMs, 1000);
+}
+
+void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs)
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	auto& rep = mState->spectator.syncV2Replica.Seat(mState->spectator.syncV2CoopSeat);
+	if (!rep.HasValidState()) return;
+	const float dt = mState->spectator.syncV2LastStepMs ? std::clamp(static_cast<float>(nowMs - mState->spectator.syncV2LastStepMs) / 1000.0f, 0.001f, 0.05f) : 0.016f;
+	mState->spectator.syncV2LastStepMs = nowMs;
+	rep.SetCoopMode(true);
+	rep.StepSimulation(dt, nowMs);
+	rep.BuildCoopHotspots(mState->spectator.syncV2CoopHotspots);
+	rep.BuildPlantStatusEntries(mState->spectator.syncV2CoopPlantStatuses);
+	rep.Draw(app, g, true, true, nullptr);
+}
+
+const std::vector<RelayCoopFrame::HotspotEntry>& RelayClient::SyncV2CoopHotspots() const
+{
+	return mState->spectator.syncV2CoopHotspots;
+}
+
+const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2CoopPlantStatuses() const
+{
+	return mState->spectator.syncV2CoopPlantStatuses;
+}
+
+uint32_t RelayClient::SyncV2CoopFrameSeq() const
+{
+	return mState->spectator.syncV2Replica.Seat(mState->spectator.syncV2CoopSeat).LastSeq();
+}
+
+uint32_t RelayClient::SyncV2CoopBoardTick() const
+{
+	return mState->spectator.syncV2Replica.Seat(mState->spectator.syncV2CoopSeat).LastBoardTick();
+}
+
+BackgroundType RelayClient::SyncV2CoopBackground() const
+{
+	return mState->spectator.syncV2Replica.Seat(mState->spectator.syncV2CoopSeat).SceneBackground();
+}
+
+uint32_t RelayClient::ResolveSyncV2CoinId(uint16_t netCoinId, uint32_t currentBoardTick) const
+{
+	if (!mState->spectator.syncV2) return 0;
+	return mState->spectator.syncV2->ResolveCoinDataArrayId(netCoinId, currentBoardTick);
 }
 
 std::string_view RelayClient::SpectatorDisplayName() const

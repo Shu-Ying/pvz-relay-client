@@ -3,6 +3,7 @@
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
 #include "System/PerfBenchP4.h"
+#include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
 #include "Widget/RelaySlateUi.h"
 #include "Widget/RelayTombUi.h"
@@ -4490,6 +4491,8 @@ Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int the
 	aProjectile->mCoopOperator = theSourcePlant == SEED_NONE ? 0 : static_cast<uint8_t>(mApp->mCoopOperator);
 	aProjectile->mSourceSeat = theSourcePlant == SEED_NONE ? -1 :
 		(mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : LocalPlantOwnerId());
+	if (RelaySyncV2::IsSyncV2CaptureActive())
+		RelaySyncV2::TapProjectileSpawn(*this, *aProjectile, static_cast<uint32_t>(mProjectiles.DataArrayGetID(aProjectile)));
 	return aProjectile;
 }
 
@@ -6498,6 +6501,11 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const uint64_t nowMs = SDL_GetTicks();
 		const auto* hist = mCoopHotspotHistory.Find(frameSeq, static_cast<uint8_t>(InputAction::PickUp), coinId, nowMs);
 		auto* coin = mCoins.DataArrayTryToGet(coinId);
+		if (!coin && coinId > 0 && coinId <= 0xFFFFu && mApp->mRelay)
+		{
+			if (const uint32_t resolvedId = mApp->mRelay->ResolveSyncV2CoinId(static_cast<uint16_t>(coinId), mMainCounter); resolvedId != 0)
+				coin = mCoins.DataArrayTryToGet(resolvedId);
+		}
 		if (coin && !coin->mDead && coin->mIsBeingCollected && (coin->IsSun() || coin->IsMoney()))
 		{
 			if (mApp->mRelay)
@@ -6511,6 +6519,24 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 				frameSeq, static_cast<uint8_t>(InputAction::PickUp), clickX, clickY, nowMs))
 			{
 				coin = mCoins.DataArrayTryToGet(static_cast<uint32_t>(byCoord->stableId));
+			}
+			if (!coin || coin->mDead || coin->mIsBeingCollected || (!coin->IsSun() && !coin->IsMoney()))
+			{
+				// Fallback spatial match for RelaySync v2 swipe pickup (excludes visual-only coins)
+				float bestD2 = 48.0f * 48.0f;
+				for (Coin* c : mCoins)
+				{
+					if (!c || c->mDead || !c->mVisible || c->mIsBeingCollected || c->mVisualOnlyNoCredit || (!c->IsSun() && !c->IsMoney()))
+						continue;
+					const float dx = c->mPosX + 24.0f - static_cast<float>(clickX);
+					const float dy = c->mPosY + 24.0f - static_cast<float>(clickY);
+					const float d2 = dx * dx + dy * dy;
+					if (d2 <= bestD2)
+					{
+						bestD2 = d2;
+						coin = c;
+					}
+				}
 			}
 		}
 		if (coin && !coin->mDead && coin->mIsBeingCollected && (coin->IsSun() || coin->IsMoney()))
@@ -7611,7 +7637,7 @@ struct GiftBankLayout
 GiftBankLayout GiftBank(Board& board)
 {
 	const auto* relay = board.mApp->mRelay.get();
-	if (!relay || !relay->SpectatorTarget() || !relay->SpectatorSnapshot() || relay->GetRoom().observerSeat ||
+	if (!relay || !relay->SpectatorTarget() || (!relay->SpectatorSnapshot() && !relay->HasSyncV2SpectatorView()) || relay->GetRoom().observerSeat ||
 		Chat::IsOpen() || !board.mSeedBank || !board.mSeedBank->mNumPackets)
 		return {};
 	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
@@ -7904,7 +7930,7 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 				else
 					mApp->PlaySample(Sexy::SOUND_BUZZER);
 			}
-			else if (relay.SpectatorSnapshot())
+			else if (relay.SpectatorSnapshot() || relay.HasSyncV2SpectatorView())
 				HandlePlantStatusClick(x, y, true);
 		}
 		return true;
@@ -8105,7 +8131,7 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 			const auto layout = GiftBank(*this);
 			auto gift = SpectatorGiftRect(mApp);
 			if (relay->IsInScorePrep()) gift.mHeight += 18;
-			return !relay->SpectatorSnapshot() || SpectatorReturn.Contains(x, y) ||
+			return (!relay->SpectatorSnapshot() && !relay->HasSyncV2SpectatorView()) || SpectatorReturn.Contains(x, y) ||
 				layout.bank.Contains(x, y) || layout.hint.Contains(x, y) ||
 				(SpectatorSunGiftTarget(*relay) && gift.Contains(x, y)) ||
 				y < mSeedBank->mY + mSeedBank->mHeight ||
@@ -16333,7 +16359,7 @@ void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMou
 	const Color aText(255, 246, 220);
 	if (aHeld.empty())
 	{
-		const auto aEmpty = app.mRelay && app.mRelay->SpectatorTarget() && !app.mRelay->SpectatorSnapshot()
+		const auto aEmpty = app.mRelay && app.mRelay->SpectatorTarget() && !app.mRelay->SpectatorSnapshot() && !app.mRelay->HasSyncV2SpectatorView()
 			? app.GetString("RELAY_SPECTATOR_WAIT", "Waiting for the teammate view...")
 			: app.GetString("RELAY_AUGMENT_LIST_EMPTY", "No augments acquired this run.");
 		PvzpDrawString(&aDraw, aEmpty,
@@ -16422,7 +16448,7 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 		default:
 			break;
 		}
-		if (detail.empty() && relay.SpectatorSnapshot())
+		if (detail.empty() && (relay.SpectatorSnapshot() || relay.HasSyncV2SpectatorView()))
 		{
 			const auto name = relay.SpectatorDisplayName().empty()
 				? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : std::string(relay.SpectatorDisplayName());
@@ -18983,7 +19009,7 @@ void Board::DrawUITop(Graphics* g)
 {
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)
 		return;
-	const bool aShowingLocalLawn = !mApp->mRelay || !mApp->mRelay->SpectatorSnapshot();
+	const bool aShowingLocalLawn = !mApp->mRelay || (!mApp->mRelay->SpectatorSnapshot() && !mApp->mRelay->HasSyncV2SpectatorView());
 	const bool aDrawLocalEffects = aShowingLocalLawn && mApp->mGameScene == SCENE_PLAYING && RelayLightningDarkAlpha() < 0;
 	if (aDrawLocalEffects && !mCharmArrivalPulses.empty())
 		DrawCharmArrivalPulses(g);
@@ -19238,11 +19264,18 @@ void Board::Draw(Graphics* g)
 	}
 
 	mDrawCount++;
-	if (const auto* snapshot = mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr)
+	if (PerfBenchP4::DrawReplicaBenchOverlay(*mApp, g))
+	{
+		return;
+	}
+	if (mApp->mRelay && (mApp->mRelay->SpectatorSnapshot() || mApp->mRelay->HasSyncV2SpectatorView()))
 	{
 		Graphics aSpectator(*g);
 		aSpectator.mAllowWideScreenEffects = false;
-		RelaySpectatorView::Draw(*this, &aSpectator, *snapshot);
+		if (mApp->mRelay->HasSyncV2SpectatorView())
+			mApp->mRelay->DrawSyncV2Spectator(*mApp, &aSpectator, this);
+		else if (const auto* snapshot = mApp->mRelay->SpectatorSnapshot())
+			RelaySpectatorView::Draw(*this, &aSpectator, *snapshot);
 		const auto bank = GiftBank(*this);
 		if (bank.pitch)
 		{

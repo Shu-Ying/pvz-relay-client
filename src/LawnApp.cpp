@@ -1,6 +1,7 @@
 #include "Lawn/System/Chat.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
+#include "Lawn/System/RelaySyncEncoderV2.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -1981,6 +1982,14 @@ void LawnApp::HandleCmdLineParam(std::string_view theParamName, std::string_view
 		mDebugKeysEnabled = true;
 #endif
 	}
+	else if (theParamName == "-sync-v2-publish")
+	{
+		RelaySyncV2::SetSyncV2PublishEnabled(true);
+	}
+	else if (theParamName == "-legacy-sync-v1")
+	{
+		RelaySyncV2::SetSyncV2PublishEnabled(false);
+	}
 	else if (PerfBenchP4::HandleCmdLineParam(theParamName, theParamValue))
 	{
 		if (PerfBenchP4::IsRequested())
@@ -3309,6 +3318,14 @@ void LawnApp::UpdateRelayRoom()
 			ShowSeedChooserScreen();
 			mWidgetManager->BringToFront(mSeedChooserScreen.get());
 			mBoard->mCutScene->StartLevelIntro();
+		}
+		// A queued LOADOUT_READY may have died with the previous socket.
+		// Replay it before PICK so the server is still in Choosing.
+		if (aReconnected && mSeedChooserScreen && !aRoom.cloudRunId.empty() &&
+			!ShouldReportCloudLoadout(aRoom.cloudRunId, aRoom.cloudRunStageIndex))
+		{
+			mCloudLoadoutReportedRunId.clear();
+			mSeedChooserScreen->ReportCloudLoadout();
 		}
 		if (aReconnected && mRelayPickedSeeds)
 			SendRelayReady();

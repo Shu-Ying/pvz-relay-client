@@ -4,6 +4,7 @@
 #endif
 
 #include "RelayTransport.h"
+#include "RelaySyncV2.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -121,6 +122,38 @@ public:
 		mSpectatorPort = port;
 	}
 
+	void SetSpectatorToken(std::string_view token) override
+	{
+		mSpectatorToken.assign(token);
+	}
+
+	bool SendSyncV2(std::span<const std::uint8_t> frame) override
+	{
+		return SendLanV2Fragmented(frame);
+	}
+
+	bool SendSyncV2CursorSub(std::uint8_t targetSeat, std::uint8_t switchGen, std::uint16_t haveEpoch, std::uint32_t haveSeq, std::uint16_t flags) override
+	{
+		RelaySyncV2::CursorSubV2 sub{};
+		sub.target_seat = targetSeat;
+		sub.switch_gen = switchGen;
+		sub.have_epoch = haveEpoch;
+		sub.have_seq = haveSeq;
+		sub.flags = flags;
+		const auto bytes = RelaySyncV2::EncodeCursorSub(sub);
+		return SendLanV2Fragmented(bytes);
+	}
+
+	bool SendSyncV2Nack(std::uint8_t seatIndex, std::uint16_t epochId, std::uint32_t lastGoodSeq) override
+	{
+		RelaySyncV2::SyncNackV2 nack{};
+		nack.seat_index = seatIndex;
+		nack.epoch_id = epochId;
+		nack.last_good_seq = lastGoodSeq;
+		const auto bytes = RelaySyncV2::EncodeSyncNack(nack);
+		return SendLanV2Fragmented(bytes);
+	}
+
 	std::size_t PollSpectator(std::span<char> buffer) override
 	{
 		if (mSpectatorSocket == INVALID_SOCKET)
@@ -172,15 +205,44 @@ public:
 		mSocket = INVALID_SOCKET;
 		mConnecting = false;
 		mOutgoing.clear();
+		mSpectatorToken.clear();
 	}
 
 private:
+	bool SendLanV2Fragmented(std::span<const std::uint8_t> payload)
+	{
+		constexpr std::size_t kFragmentBytes = 1177;
+		constexpr std::size_t kFragmentLimit = 28;
+		if (mSpectatorToken.size() != 16 || payload.empty() || payload.size() > kFragmentBytes * kFragmentLimit)
+			return false;
+		const std::uint32_t seq = ++mLanV2UploadSeq;
+		const std::size_t parts = (payload.size() + kFragmentBytes - 1) / kFragmentBytes;
+		for (std::size_t idx = 0; idx < parts; ++idx)
+		{
+			const std::size_t offset = idx * kFragmentBytes;
+			const std::size_t len = std::min(kFragmentBytes, payload.size() - offset);
+			std::string packet;
+			packet.reserve(23 + len);
+			packet.push_back('\2');
+			packet.append(mSpectatorToken);
+			RelayCoop::AppendLE(packet, seq);
+			packet.push_back(static_cast<char>(idx));
+			packet.push_back(static_cast<char>(parts));
+			packet.append(reinterpret_cast<const char*>(payload.data() + offset), len);
+			if (!SendSpectator(packet))
+				return false;
+		}
+		return true;
+	}
+
 	std::string mHost;
 	bool mUdpOnly = false;
 	sockaddr_in mAddress{};
 	SOCKET mSocket = INVALID_SOCKET;
 	SOCKET mSpectatorSocket = INVALID_SOCKET;
 	unsigned short mSpectatorPort = 0;
+	std::string mSpectatorToken;
+	std::uint32_t mLanV2UploadSeq = 0;
 	bool mWinsock = false;
 	bool mConnecting = false;
 	std::string mOutgoing;

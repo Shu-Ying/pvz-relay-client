@@ -1,0 +1,338 @@
+#pragma once
+
+#include "RelaySyncV2.h"
+#include "PlantStatusView.h"
+#include "RelayCoopFrameMath.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+class Board;
+class LawnApp;
+enum BackgroundType : int32_t;
+
+namespace Sexy { class Graphics; }
+
+namespace RelaySyncV2
+{
+
+// Dual-mode adaptive soft-rate playback clock (supports 60 / 120 / 144+ Hz displays).
+class PlaybackClockV2
+{
+public:
+	void Reset(bool coopMode = false);
+	void SetCoopMode(bool coopMode);
+	void OnAuthoritativeFrame(uint32_t boardTick, uint64_t arrivalMs);
+	// Advances render tick by wall-clock dtSec; outputs current renderTick and coastMs.
+	void Advance(float dtSec, uint64_t nowMs);
+
+	double RenderTick() const { return mRenderTick; }
+	uint32_t LatestAuthTick() const { return mLatestAuthTick; }
+	float CoastMs() const { return mCoastMs; }
+	float CurrentRate() const { return mCurrentRate; }
+	double TargetDelayMs() const { return mTargetDelayMs; }
+	bool HasClock() const { return mInitialized; }
+
+private:
+	bool mCoopMode = false;
+	bool mInitialized = false;
+	uint32_t mLatestAuthTick = 0;
+	uint64_t mLastArrivalMs = 0;
+	double mEwmaIntervalMs = 50.0;
+	double mEwmaJitterMs = 4.0;
+	double mTargetDelayMs = 110.0;
+	double mRenderTick = 0.0;
+	float mCoastMs = 0.0f;
+	float mCurrentRate = 1.0f;
+};
+
+struct ReplicaPlant
+{
+	uint16_t id = 0;
+	uint8_t row = 0, col = 0, layer = 0;
+	uint8_t seedType = 0, imitaterType = 255, starAndFlags = 0;
+	int32_t hp = 0, maxHp = 0;
+	uint16_t armor = 0, maxArmor = 0;
+	uint8_t actionTag = 0, phaseQ8 = 0;
+	uint8_t elemType = 0;
+	uint16_t elemGaugeBp = 0;
+	float rollX = 0.0f, rollY = 0.0f;
+	bool hasRollPos = false;
+	float localAnimPhase = 0.0f;
+};
+
+struct ReplicaZombie
+{
+	uint16_t id = 0;
+	uint8_t kind = 0, row = 0;
+	float xAuth = 0.0f, yAuth = 0.0f;
+	float vx = 0.0f; // px per 100Hz tick
+	float altitude = 0.0f;
+	// Decoupled visual residual: xVis = xAuth + errX, yVis = yAuth + errY
+	float errX = 0.0f, errY = 0.0f;
+	float xVis = 0.0f, yVis = 0.0f;
+	float prevXVis = 0.0f;
+	uint8_t lastPosMode = 0; // 0=Walk, 1=Knockback, 2=Snap
+	uint16_t stateFlags = 0;
+	uint8_t charmOwnerSeat = 0;
+	uint8_t helmType = 0, extraHelmType = 0, shieldType = 0;
+	int32_t bodyHp = 0, bodyMaxHp = 0;
+	uint16_t helmHp = 0, helmMaxHp = 0;
+	uint16_t extraHelmHp = 0, extraHelmMaxHp = 0;
+	uint16_t shieldHp = 0, shieldMaxHp = 0;
+	uint8_t slot0Type = 0, slot1Type = 0, deathMarks = 0;
+	uint16_t slot0Bp = 0, slot1Bp = 0;
+	std::vector<uint8_t> trackBitmap;
+	std::map<uint8_t, int8_t> nonZeroTracks;
+	float spawnFadeTicks = 35.0f; // 0..35 fade-in for right-edge spawns on bushless wide maps
+	float localAnimPhase = 0.0f;
+	bool torchFlameLit = false;
+	bool clampedByPlantWall = false;
+	bool lightSnapReset = false;
+};
+
+struct ReplicaProjectile
+{
+	uint16_t id = 0;
+	uint8_t kind = 0, row = 0, motionType = 0;
+	uint16_t visualFlags = 0;
+	float spawnX = 0.0f, spawnY = 0.0f, spawnZ = 0.0f;
+	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+	uint32_t spawnTick = 0;
+	uint16_t targetZombieId = 0;
+	float xVis = 0.0f, yVis = 0.0f, zVis = 0.0f;
+	bool pendingImpactHold = false;
+	float holdElapsedMs = 0.0f;
+	float holdX = 0.0f;
+	uint16_t holdTargetId = 0;
+	float releaseErrX = 0.0f;
+	bool IsPiercing() const { return (visualFlags & (1u << 0)) != 0 || (visualFlags & (1u << 7)) != 0; }
+};
+
+struct ReplicaLoot
+{
+	uint16_t id = 0;
+	uint8_t kind = 0, motionType = 0, seedType = 255;
+	float startX = 0.0f, startY = 0.0f, endX = 0.0f, endY = 0.0f;
+	uint32_t spawnTick = 0;
+	float xVis = 0.0f, yVis = 0.0f;
+	bool IsVisualOnly() const { return (motionType & 0x80u) != 0; }
+};
+
+struct ReplicaGridItem
+{
+	uint16_t id = 0;
+	uint8_t kind = 0, row = 0, col = 0;
+	uint16_t hp = 0, aux = 0;
+};
+
+struct TransientEffect
+{
+	uint8_t kind = 0; // 1=LightningArc, 2=PeaShockwave, 3=SoulBlast, 4=ImpactSplat, 5=BurnAsh, 6=ElectricChar
+	uint16_t sourceId = 0;
+	float x = 0.0f, y = 0.0f, x2 = 0.0f, y2 = 0.0f;
+	float radius = 0.0f;
+	uint16_t param = 0;
+	std::vector<uint16_t> targets;
+	float ageSec = 0.0f;
+	float durationSec = 0.35f;
+};
+
+struct ReplicaAudioCue
+{
+	uint32_t eventId = 0;
+	uint8_t soundId = 0;
+};
+
+struct ReplicaStats
+{
+	uint32_t framesApplied = 0;
+	uint32_t iframesApplied = 0;
+	uint32_t pframesApplied = 0;
+	uint32_t silentFastForwardFrames = 0;
+	uint32_t historyAudioSkipped = 0;
+	uint32_t outOfOrderBuffered = 0;
+	uint32_t nacksRequested = 0;
+	uint32_t droppedFrames = 0;
+};
+
+// Single-seat authoritative replica + local smooth simulation & renderer.
+class ReplicaWorld
+{
+public:
+	static constexpr size_t ReorderWindowSize = 4;
+	static constexpr uint64_t ReorderGapNackMs = 60;
+	static constexpr uint64_t NackCooldownMs = 250;
+	static constexpr uint32_t SilentFastForwardThresholdTicks = 15; // 150 ms
+	static constexpr float PendingImpactMaxHoldMs = 120.0f;
+	static constexpr float PendingImpactMatchPx = 24.0f;
+
+	void Reset(uint8_t seatIndex = 0, bool coopMode = false);
+	void SetCoopMode(bool coopMode);
+
+	// Ingest a raw wire packet (single frame or SyncBundle). Supports multi-bundle catchup,
+	// 4-frame LAN UDP micro-reordering, and 150 ms Silent Fast-Forward audio/FX gating.
+	bool IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false);
+
+	// Advance local high-refresh simulation (60 / 120 / 144+ Hz) with zombie 5-regime residual
+	// smoothing, coasting plant soft-collision wall, and projectile absolute-time + PendingImpactHold.
+	void StepSimulation(float dtSec, uint64_t nowMs);
+
+	// Returns pending SYNC_NACK if a LAN/stream gap persisted > 60 ms (respects 250 ms cooldown).
+	bool TakePendingNack(uint64_t nowMs, SyncNackV2& outNack);
+
+	// Render the replica world in strict 4-layer Z-order with local 2D Lightmap FBO derivation,
+	// widescreen bush + 35-tick fade-in, BurnAsh / ElectricChar, and Lightning Reed arcs.
+	void Draw(LawnApp& app, Sexy::Graphics* g, bool isCoop2P, bool showZombieMeters, Board* hostBoard = nullptr);
+
+	// Synthesize single-tile multi-layer [i] PlantStatusView entries directly from replica state.
+	void BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEntry>& outEntries) const;
+
+	// Synthesize CoopHotspots (sun, coins, non-visual money bags, Cob Cannons) for Coop 2P input.
+	void BuildCoopHotspots(std::vector<RelayCoopFrame::HotspotEntry>& outHotspots) const;
+
+	// Drain newly triggered live audio cues (historical >150ms cues already suppressed).
+	void DrainAudioCues(std::vector<ReplicaAudioCue>& outCues);
+
+	bool HasValidState() const { return mHasAnchor; }
+	bool HasFreshFrame(uint64_t nowMs, uint64_t maxAgeMs = 1000) const
+	{
+		return mHasAnchor && mLastFrameReceivedMs > 0 && nowMs >= mLastFrameReceivedMs &&
+			(nowMs - mLastFrameReceivedMs) <= maxAgeMs;
+	}
+	uint8_t SeatIndex() const { return mSeatIndex; }
+	uint16_t EpochId() const { return mEpochId; }
+	uint32_t LastSeq() const { return mLastSeq; }
+	uint32_t LastBoardTick() const { return mLastBoardTick; }
+	uint64_t LastFrameReceivedMs() const { return mLastFrameReceivedMs; }
+	BackgroundType SceneBackground() const;
+	uint8_t MowerMask() const { return mMowerMask; }
+	const EnvHudSection& EnvHud() const { return mEnvHud; }
+	const CoopExtSection& CoopExt() const { return mCoopExt; }
+	const PlaybackClockV2& Clock() const { return mClock; }
+	const ReplicaStats& Stats() const { return mStats; }
+
+	const std::unordered_map<uint16_t, ReplicaPlant>& Plants() const { return mPlants; }
+	const std::unordered_map<uint16_t, ReplicaZombie>& Zombies() const { return mZombies; }
+	const std::unordered_map<uint16_t, ReplicaProjectile>& Projectiles() const { return mProjectiles; }
+	const std::unordered_map<uint16_t, ReplicaLoot>& Loot() const { return mLoot; }
+	const std::unordered_map<uint16_t, ReplicaGridItem>& GridItems() const { return mGridItems; }
+	const std::vector<TransientEffect>& Effects() const { return mEffects; }
+
+private:
+	struct DecodedFrameItem
+	{
+		RelaySyncHeaderV2 hdr{};
+		SyncFramePayloadV2 payload{};
+	};
+
+	void ApplyDecodedFrame(const RelaySyncHeaderV2& hdr, const SyncFramePayloadV2& payload,
+		uint64_t nowMs, bool stateOnlySilent);
+	void DrainReorderWindow(uint64_t nowMs, uint32_t latestTick);
+	void ApplyEnvHud(const EnvHudSection& env, bool isIFrame);
+	void ApplyPlants(const PlantsSection& sec, bool isIFrame, bool stateOnlySilent);
+	void ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool stateOnlySilent);
+	void ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame, bool stateOnlySilent, uint32_t latestTick);
+	void ApplyLoot(const LootEventsSection& sec, bool isIFrame, uint32_t latestTick);
+	void ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bool stateOnlySilent);
+	float FindEdiblePlantFrontX(uint8_t row, float zombieX) const;
+	bool IsZombieHardCC(const ReplicaZombie& z) const;
+	bool IsZombiePlantWallExempt(const ReplicaZombie& z) const;
+	bool IsZombieTorchLit(const ReplicaZombie& z) const;
+
+	uint8_t mSeatIndex = 0;
+	bool mCoopMode = false;
+	bool mHasAnchor = false;
+	uint16_t mEpochId = 0;
+	uint32_t mLastSeq = 0;
+	uint32_t mLastBoardTick = 0;
+	uint64_t mLastFrameReceivedMs = 0;
+	uint32_t mNextAudioEventId = 1;
+	uint8_t mMowerMask = 0;
+
+	PlaybackClockV2 mClock;
+	EnvHudSection mEnvHud{};
+	CoopExtSection mCoopExt{};
+	CustomSpritesSection mCustomSprites{};
+
+	std::unordered_map<uint16_t, ReplicaPlant> mPlants;
+	std::unordered_map<uint16_t, ReplicaZombie> mZombies;
+	std::unordered_map<uint16_t, ReplicaProjectile> mProjectiles;
+	std::unordered_map<uint16_t, ReplicaLoot> mLoot;
+	std::unordered_map<uint16_t, ReplicaGridItem> mGridItems;
+	std::vector<TransientEffect> mEffects;
+	std::vector<ReplicaAudioCue> mAudioQueue;
+
+	// LAN UDP 4-frame micro-reorder buffer keyed by frame_seq
+	std::map<uint32_t, DecodedFrameItem> mReorderBuf;
+	uint64_t mGapDetectedAtMs = 0;
+	uint64_t mLastNackSentMs = 0;
+	uint32_t mPoolCounter = 0;
+	ReplicaStats mStats{};
+};
+
+// 4-seat isolated replica hub with F8 80 ms trailing-edge cursor-sub debounce.
+class ReplicaHubV2
+{
+public:
+	static constexpr uint64_t SwitchDebounceMs = 80;
+
+	ReplicaHubV2();
+	void ResetAll();
+	void ResetSeat(uint8_t seatIndex);
+
+	// Route incoming wire packet strictly by header seat_index (0..3); zero cross-seat bleed.
+	bool RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false);
+
+	// Request watching a 1-based seat (0 = exit spectate). Queues 80 ms trailing-edge debounced CURSOR_SUB.
+	void RequestWatchSeat(int seat1Based, uint64_t nowMs);
+	// Poll ready debounced CURSOR_SUB to transmit upstream (fills local replica's have_epoch / have_seq).
+	bool PollDebouncedCursorSub(uint64_t nowMs, CursorSubV2& outSub);
+
+	// Step simulation for the active seat (or Coop seat) at native display frame rate.
+	void StepActive(uint8_t activeSeatIndex, float dtSec, uint64_t nowMs);
+
+	ReplicaWorld& Seat(uint8_t seatIndex) { return mSeatReplicas[seatIndex & 3u]; }
+	const ReplicaWorld& Seat(uint8_t seatIndex) const { return mSeatReplicas[seatIndex & 3u]; }
+	int DesiredWatchSeat1Based() const { return mDesiredSeat1Based; }
+	uint8_t SwitchGen() const { return mSwitchGen; }
+
+private:
+	std::array<ReplicaWorld, 4> mSeatReplicas;
+	int mDesiredSeat1Based = 0;
+	uint8_t mSwitchGen = 0;
+	bool mPendingCursorSub = false;
+	uint64_t mSwitchRequestedAtMs = 0;
+};
+
+void ResetReplicaRendererCache();
+
+// Automated unit & E2E self-test suite for Batch 5C verification (runs headless in <20 ms).
+struct ReplicaSelfTestReport
+{
+	bool allPassed = false;
+	bool multiBundleSilentFastForwardOk = false;
+	bool f8HotDeltaResumeAndDebounceOk = false;
+	bool lanReorderAndNackOk = false;
+	bool zombieMonotonicWalkOk = false;
+	bool zombieHardCcFreezeOk = false;
+	bool zombieKnockbackOk = false;
+	bool zombiePlantWallClampOk = false;
+	bool zombieSnapOk = false;
+	bool projPendingImpactHoldOk = false;
+	bool projPiercingNoHoldOk = false;
+	bool coopCoinHotspotClosureOk = false;
+	std::string summary;
+};
+
+ReplicaSelfTestReport RunReplicaSelfTests();
+
+} // namespace RelaySyncV2

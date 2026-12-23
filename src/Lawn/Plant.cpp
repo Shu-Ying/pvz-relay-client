@@ -1,5 +1,6 @@
 #include "System/ActiveGameConfig.h"
 #include "System/RelaySpectatorView.h"
+#include "System/RelaySyncEncoderV2.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -7889,6 +7890,8 @@ void Plant::StartBurnToAsh()
 	mBurnAshTimer = BurnAshDuration;
 	RelaySpectatorView::FreezeBurnAsh(*this);
 	mApp->PlayExtensionAudio(ExtensionAudio::Slot::ExplorerBurn);
+	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard)
+		RelaySyncV2::TapPlantRemoved(*mBoard, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)), 5);
 	Die();
 }
 
@@ -7896,6 +7899,8 @@ void Plant::Die()
 {
 	if (mDead && IsBurningToAsh())
 		return;
+	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard && !IsBurningToAsh())
+		RelaySyncV2::TapPlantRemoved(*mBoard, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)), mSquished ? 2 : 0);
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
 	LawnApp::CoopOperatorScope coopScope(*mApp, mCoopOperator);
 	if (mBoard && mBoard->IsGoldenFlowerPot(this))

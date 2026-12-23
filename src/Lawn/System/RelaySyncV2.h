@@ -1,0 +1,558 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace RelaySyncV2
+{
+constexpr std::array<uint8_t, 2> MagicFrame{'R', 'S'};
+constexpr std::array<uint8_t, 2> MagicReqIframe{'R', 'I'};
+constexpr std::array<uint8_t, 2> MagicSyncNack{'R', 'N'};
+constexpr std::array<uint8_t, 2> MagicCursorSub{'R', 'C'};
+
+constexpr uint8_t ProtocolVersion = 2;
+constexpr size_t HeaderSize = 24;
+constexpr size_t ReqIframeSize = 6;
+constexpr size_t SyncNackSize = 10;
+constexpr size_t CursorSubSize = 12;
+
+constexpr uint8_t FlagIFrame = 0x10;
+constexpr uint8_t FlagCompressed = 0x20;
+constexpr uint8_t FlagHasCoopExt = 0x40;
+constexpr uint8_t FlagBundle = 0x80;
+
+constexpr uint8_t CodecRaw = 0;
+constexpr uint8_t CodecZlib = 1;
+constexpr uint8_t CodecLz4 = 2;
+
+constexpr uint16_t SecEnvHud = 1u << 0;
+constexpr uint16_t SecPlants = 1u << 1;
+constexpr uint16_t SecZombies = 1u << 2;
+constexpr uint16_t SecProjEvents = 1u << 3;
+constexpr uint16_t SecLootEvents = 1u << 4;
+constexpr uint16_t SecGridAndFx = 1u << 5;
+constexpr uint16_t SecCoopExt = 1u << 6;
+constexpr uint16_t SecCustomSprites = 1u << 7;
+constexpr uint16_t AllSectionsMask = 0x00FF;
+
+constexpr uint16_t EnvSubCore = 1u << 0;
+constexpr uint16_t EnvSubScore = 1u << 1;
+constexpr uint16_t EnvSubTerrain = 1u << 2;
+constexpr uint16_t EnvSubSlots = 1u << 3;
+constexpr uint16_t EnvSubBoss = 1u << 4;
+
+constexpr uint8_t PlantDirtyAction = 1u << 0;
+constexpr uint8_t PlantDirtyHealth = 1u << 1;
+constexpr uint8_t PlantDirtyElement = 1u << 2;
+constexpr uint8_t PlantDirtyRolling = 1u << 3;
+
+constexpr uint8_t ZombieDirtyPos = 1u << 0;
+constexpr uint8_t ZombieDirtyHealth = 1u << 1;
+constexpr uint8_t ZombieDirtyElements = 1u << 2;
+constexpr uint8_t ZombieDirtyTracks = 1u << 3;
+
+constexpr size_t MaxRawPayloadLen = 32768;
+constexpr size_t MaxWireFrameBytes = 33000;
+constexpr size_t MaxBundleBytes = 48 * 1024;
+constexpr uint8_t MaxSeatIndex = 3;
+
+enum class DecodeError : uint8_t
+{
+	Ok = 0,
+	Truncated,
+	InvalidMagic,
+	UnsupportedVersion,
+	InvalidHeader,
+	UnsupportedCodec,
+	PayloadTooLarge,
+	CountOutOfBounds,
+	TrailingBytes,
+	DecompressFailed,
+	NestedBundle,
+};
+
+struct RelaySyncHeaderV2
+{
+	uint8_t magic[2]{'R', 'S'};
+	uint8_t version_flags = ProtocolVersion;
+	uint8_t codec_and_seat = 0;
+	uint16_t raw_payload_len = 0;
+	uint16_t epoch_id = 0;
+	uint16_t section_mask = 0;
+	uint16_t bundle_count = 0;
+	uint32_t frame_seq = 0;
+	uint32_t base_seq = 0;
+	uint32_t board_tick = 0;
+
+	uint8_t Version() const { return version_flags & 0x0F; }
+	bool IsIFrame() const { return (version_flags & FlagIFrame) != 0; }
+	bool IsCompressed() const { return (version_flags & FlagCompressed) != 0; }
+	bool HasCoopExt() const { return (version_flags & FlagHasCoopExt) != 0; }
+	bool IsBundle() const { return (version_flags & FlagBundle) != 0; }
+	uint8_t Codec() const { return codec_and_seat & 0x03; }
+	uint8_t FxTier() const { return (codec_and_seat >> 2) & 0x03; }
+	uint8_t SeatIndex() const { return (codec_and_seat >> 4) & 0x03; }
+
+	bool operator==(const RelaySyncHeaderV2&) const = default;
+};
+static_assert(sizeof(RelaySyncHeaderV2) == 24);
+
+struct ReqIframeV2
+{
+	uint8_t seat_index = 0;
+	uint16_t expected_epoch = 0;
+	bool operator==(const ReqIframeV2&) const = default;
+};
+
+struct SyncNackV2
+{
+	uint8_t seat_index = 0;
+	uint16_t epoch_id = 0;
+	uint32_t last_good_seq = 0;
+	bool operator==(const SyncNackV2&) const = default;
+};
+
+struct CursorSubV2
+{
+	uint8_t target_seat = 0;
+	uint8_t switch_gen = 0;
+	uint16_t have_epoch = 0;
+	uint32_t have_seq = 0;
+	uint16_t flags = 0;
+	bool operator==(const CursorSubV2&) const = default;
+};
+
+struct IceLaneEntry
+{
+	uint8_t row = 0;
+	int16_t min_x_q4 = 0;
+	bool operator==(const IceLaneEntry&) const = default;
+};
+
+struct SeedSlotDelta
+{
+	uint8_t slot_idx = 0;
+	uint8_t seed_type = 0;
+	uint8_t imitater_type = 0;
+	uint8_t charges = 0;
+	uint8_t flags = 0;
+	uint16_t cd_remaining_cs = 0;
+	uint16_t cd_total_cs = 0;
+	bool operator==(const SeedSlotDelta&) const = default;
+};
+
+struct EnvCoreData
+{
+	int32_t sun = 0;
+	uint16_t wave = 0;
+	uint16_t total_waves = 0;
+	uint8_t game_mode = 0;
+	uint8_t flags = 0;
+	bool operator==(const EnvCoreData&) const = default;
+};
+
+struct EnvScoreData
+{
+	int64_t team_score = 0;
+	uint8_t rush_layers = 0;
+	uint16_t rush_mult_bp = 0;
+	uint32_t rush_remaining_ms = 0;
+	uint16_t hoard_cur = 0;
+	uint16_t hoard_cap = 0;
+	bool operator==(const EnvScoreData&) const = default;
+};
+
+struct EnvTerrainData
+{
+	uint8_t bg_type = 0;
+	uint8_t weather_kind = 0;
+	uint8_t lightning_phase = 0;
+	std::vector<IceLaneEntry> ice_lanes;
+	bool operator==(const EnvTerrainData&) const = default;
+};
+
+struct EnvSlotsData
+{
+	uint16_t glove_cd_ms = 0;
+	std::vector<SeedSlotDelta> slots;
+	bool operator==(const EnvSlotsData&) const = default;
+};
+
+struct EnvBossData
+{
+	uint32_t boss_hp = 0;
+	uint32_t boss_max_hp = 0;
+	uint8_t action_kind = 0;
+	int8_t action_row = 0;
+	int8_t action_col = 0;
+	uint8_t warn_mask = 0;
+	uint32_t action_remaining_ms = 0;
+	uint16_t warn_progress_bp = 0;
+	bool operator==(const EnvBossData&) const = default;
+};
+
+struct EnvHudSection
+{
+	std::optional<EnvCoreData> core;
+	std::optional<EnvScoreData> score;
+	std::optional<EnvTerrainData> terrain;
+	std::optional<EnvSlotsData> slots;
+	std::optional<EnvBossData> boss;
+	bool operator==(const EnvHudSection&) const = default;
+};
+
+struct PlantSpawn
+{
+	uint16_t plant_id = 0;
+	uint8_t row = 0;
+	uint8_t col = 0;
+	uint8_t layer = 0;
+	uint8_t seed_type = 0;
+	uint8_t imitater_type = 0;
+	uint8_t star_and_flags = 0;
+	int32_t hp = 0;
+	int32_t max_hp = 0;
+	uint16_t armor = 0;
+	uint16_t max_armor = 0;
+	uint8_t action_tag = 0;
+	uint8_t phase_q8 = 0;
+	bool operator==(const PlantSpawn&) const = default;
+};
+
+struct PlantPatch
+{
+	uint16_t plant_id = 0;
+	uint8_t dirty_bits = 0;
+	uint8_t action_tag = 0;
+	uint8_t phase_q8 = 0;
+	int32_t hp = 0;
+	uint16_t armor = 0;
+	uint8_t elem_type = 0;
+	uint16_t elem_gauge_bp = 0;
+	int16_t roll_x_q4 = 0;
+	int16_t roll_y_q4 = 0;
+	bool operator==(const PlantPatch&) const = default;
+};
+
+struct PlantRemove
+{
+	uint16_t plant_id = 0;
+	uint8_t remove_reason = 0;
+	bool operator==(const PlantRemove&) const = default;
+};
+
+struct PlantsSection
+{
+	std::vector<PlantSpawn> spawns;
+	std::vector<PlantPatch> patches;
+	std::vector<PlantRemove> removes;
+	bool operator==(const PlantsSection&) const = default;
+};
+
+struct TrackGroupChange
+{
+	uint8_t track_idx = 0;
+	int8_t render_group = 0;
+	bool operator==(const TrackGroupChange&) const = default;
+};
+
+struct ZombieSpawn
+{
+	uint16_t zombie_id = 0;
+	uint8_t kind = 0;
+	uint8_t row = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t vx_q8 = 0;
+	int16_t altitude_q4 = 0;
+	uint16_t state_flags = 0;
+	uint8_t charm_owner_seat = 0;
+	uint8_t helm_type = 0;
+	uint8_t extra_helm_type = 0;
+	uint8_t shield_type = 0;
+	int32_t body_hp = 0;
+	int32_t body_max_hp = 0;
+	uint16_t helm_hp = 0;
+	uint16_t helm_max_hp = 0;
+	uint16_t extra_helm_hp = 0;
+	uint16_t extra_helm_max_hp = 0;
+	uint16_t shield_hp = 0;
+	uint16_t shield_max_hp = 0;
+	std::vector<uint8_t> track_bitmap;
+	std::vector<TrackGroupChange> track_groups;
+	bool operator==(const ZombieSpawn&) const = default;
+};
+
+struct ZombiePatch
+{
+	uint16_t zombie_id = 0;
+	uint8_t dirty_bits = 0;
+	uint8_t pos_mode = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t vx_q8 = 0;
+	int32_t body_hp = 0;
+	uint16_t helm_hp = 0;
+	uint16_t extra_helm_hp = 0;
+	uint16_t shield_hp = 0;
+	uint8_t slot0_type = 0;
+	uint16_t slot0_bp = 0;
+	uint8_t slot1_type = 0;
+	uint16_t slot1_bp = 0;
+	uint8_t death_mark_stacks = 0;
+	uint16_t state_flags = 0;
+	std::vector<TrackGroupChange> track_changes;
+	bool operator==(const ZombiePatch&) const = default;
+};
+
+struct ZombieRemove
+{
+	uint16_t zombie_id = 0;
+	uint8_t death_mode = 0;
+	bool operator==(const ZombieRemove&) const = default;
+};
+
+struct ZombiesSection
+{
+	std::vector<ZombieSpawn> spawns;
+	std::vector<ZombiePatch> patches;
+	std::vector<ZombieRemove> removes;
+	bool operator==(const ZombiesSection&) const = default;
+};
+
+struct ActiveProjSnapshot
+{
+	uint16_t proj_id = 0;
+	uint8_t kind = 0;
+	uint8_t row = 0;
+	uint8_t motion_type = 0;
+	uint16_t visual_flags = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t z_q4 = 0;
+	int16_t vx_q8 = 0;
+	int16_t vy_q8 = 0;
+	int16_t vz_q8 = 0;
+	uint32_t spawn_tick = 0;
+	uint16_t target_id = 0;
+	bool operator==(const ActiveProjSnapshot&) const = default;
+};
+
+struct ProjSpawn
+{
+	uint16_t proj_id = 0;
+	uint8_t kind = 0;
+	uint8_t row = 0;
+	uint8_t motion_type = 0;
+	uint16_t visual_flags = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t vx_q8 = 0;
+	int16_t vy_q8 = 0;
+	int16_t vz_q8 = 0;
+	uint32_t spawn_tick = 0;
+	uint16_t target_id = 0;
+	bool operator==(const ProjSpawn&) const = default;
+};
+
+struct ProjModify
+{
+	uint16_t proj_id = 0;
+	uint8_t modify_kind = 0;
+	uint8_t new_kind = 0;
+	uint8_t new_row = 0;
+	uint16_t visual_flags = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	uint16_t target_id = 0;
+	uint8_t aux = 0;
+	bool operator==(const ProjModify&) const = default;
+};
+
+struct ProjImpact
+{
+	uint16_t proj_id = 0;
+	int16_t hit_x_q4 = 0;
+	uint8_t vfx_and_keep = 0;
+	bool operator==(const ProjImpact&) const = default;
+};
+
+struct ProjEventsSection
+{
+	std::vector<ActiveProjSnapshot> snapshots;
+	std::vector<ProjSpawn> spawns;
+	std::vector<ProjModify> modifies;
+	std::vector<ProjImpact> impacts;
+	bool operator==(const ProjEventsSection&) const = default;
+};
+
+struct LootItem
+{
+	uint16_t coin_id = 0;
+	uint8_t kind = 0;
+	uint8_t motion_type = 0;
+	uint8_t seed_type = 0;
+	int16_t start_x_q4 = 0;
+	int16_t start_y_q4 = 0;
+	int16_t end_x_q4 = 0;
+	int16_t end_y_q4 = 0;
+	uint32_t spawn_tick = 0;
+	bool operator==(const LootItem&) const = default;
+};
+
+struct LootGone
+{
+	uint16_t coin_id = 0;
+	uint8_t reason = 0;
+	bool operator==(const LootGone&) const = default;
+};
+
+struct LootEventsSection
+{
+	std::vector<LootItem> snapshots;
+	std::vector<LootItem> spawns;
+	std::vector<LootGone> gones;
+	bool operator==(const LootEventsSection&) const = default;
+};
+
+struct GridOp
+{
+	uint8_t op = 0;
+	uint16_t grid_id = 0;
+	uint8_t kind = 0;
+	uint8_t row = 0;
+	uint8_t col = 0;
+	uint16_t hp = 0;
+	uint16_t aux = 0;
+	bool operator==(const GridOp&) const = default;
+};
+
+struct FxEvent
+{
+	uint8_t fx_kind = 0;
+	uint16_t source_id = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	uint16_t param = 0;
+	std::vector<uint16_t> targets;
+	bool operator==(const FxEvent&) const = default;
+};
+
+struct GridAndFxSection
+{
+	std::optional<uint8_t> mower_mask;
+	std::vector<GridOp> grid_ops;
+	std::vector<FxEvent> fx_events;
+	std::vector<uint8_t> sounds;
+	bool operator==(const GridAndFxSection&) const = default;
+};
+
+struct CoopCursorState
+{
+	uint8_t tool_kind = 0;
+	uint8_t seed_type = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	bool operator==(const CoopCursorState&) const = default;
+};
+
+struct CoopExtSection
+{
+	uint16_t butter_cd_ms = 0;
+	CoopCursorState p1_cursor;
+	CoopCursorState p2_cursor;
+	std::vector<SeedSlotDelta> p2_slots;
+	bool operator==(const CoopExtSection&) const = default;
+};
+
+struct CustomSpriteEntry
+{
+	uint16_t sprite_id = 0;
+	uint32_t asset_hash = 0;
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t scale_x_q8 = 0;
+	int16_t scale_y_q8 = 0;
+	uint8_t alpha = 0;
+	uint8_t flags = 0;
+	uint16_t frame_idx = 0;
+	bool operator==(const CustomSpriteEntry&) const = default;
+};
+
+struct CustomSpritesSection
+{
+	std::vector<CustomSpriteEntry> entries;
+	bool operator==(const CustomSpritesSection&) const = default;
+};
+
+struct SyncFramePayloadV2
+{
+	std::optional<EnvHudSection> env_hud;
+	std::optional<PlantsSection> plants;
+	std::optional<ZombiesSection> zombies;
+	std::optional<ProjEventsSection> proj_events;
+	std::optional<LootEventsSection> loot_events;
+	std::optional<GridAndFxSection> grid_and_fx;
+	std::optional<CoopExtSection> coop_ext;
+	std::optional<CustomSpritesSection> custom_sprites;
+
+	uint16_t SectionMask() const;
+	bool operator==(const SyncFramePayloadV2&) const = default;
+};
+
+inline bool IsV2FrameMagic(std::span<const uint8_t> bytes) noexcept
+{
+	return bytes.size() >= 2 && bytes[0] == MagicFrame[0] && bytes[1] == MagicFrame[1];
+}
+
+inline bool IsV2ControlMagic(std::span<const uint8_t> bytes) noexcept
+{
+	return bytes.size() >= 2 && bytes[0] == 'R' && (bytes[1] == 'I' || bytes[1] == 'N' || bytes[1] == 'C');
+}
+
+void WriteHeader(const RelaySyncHeaderV2& hdr, std::vector<uint8_t>& out);
+DecodeError ParseHeader(std::span<const uint8_t> bytes, RelaySyncHeaderV2& out);
+
+std::array<uint8_t, ReqIframeSize> EncodeReqIframe(const ReqIframeV2& msg);
+DecodeError DecodeReqIframe(std::span<const uint8_t> bytes, ReqIframeV2& out);
+
+std::array<uint8_t, SyncNackSize> EncodeSyncNack(const SyncNackV2& msg);
+DecodeError DecodeSyncNack(std::span<const uint8_t> bytes, SyncNackV2& out);
+
+std::array<uint8_t, CursorSubSize> EncodeCursorSub(const CursorSubV2& msg);
+DecodeError DecodeCursorSub(std::span<const uint8_t> bytes, CursorSubV2& out);
+
+DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t>& out);
+DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, SyncFramePayloadV2& out);
+
+DecodeError EncodeSingleFrame(
+	bool iframe,
+	bool compressZlib,
+	uint8_t fxTier,
+	uint8_t seatIndex,
+	uint16_t epochId,
+	uint32_t frameSeq,
+	uint32_t baseSeq,
+	uint32_t boardTick,
+	const SyncFramePayloadV2& payload,
+	std::vector<uint8_t>& outWire);
+
+DecodeError DecodeSingleFrame(
+	std::span<const uint8_t> wire,
+	RelaySyncHeaderV2& outHeader,
+	SyncFramePayloadV2& outPayload);
+
+DecodeError PackSyncBundles(
+	const std::vector<std::vector<uint8_t>>& frames,
+	size_t maxBundleBytes,
+	std::vector<std::vector<uint8_t>>& outBundles);
+
+DecodeError UnpackSyncBundle(
+	std::span<const uint8_t> wire,
+	std::vector<std::span<const uint8_t>>& outSubFrames);
+
+} // namespace RelaySyncV2

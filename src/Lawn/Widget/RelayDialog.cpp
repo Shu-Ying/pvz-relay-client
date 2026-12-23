@@ -103,7 +103,7 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 	if (theError == "CLOUD_SAVE_UNAVAILABLE")
 		return theApp.GetString("RELAY_CLOUD_ERR_UNAVAILABLE", "Cloud save service is temporarily unavailable.");
 	if (theError == "INVALID_CHECKPOINT")
-		return theApp.GetString("RELAY_CLOUD_ERR_INVALID_CHECKPOINT", "Save cannot be loaded because the game version or config has changed.");
+		return theApp.GetString("RELAY_CLOUD_ERR_INVALID_CHECKPOINT", "Save data is damaged or incompatible with this game version or configuration.");
 	if (theError == "RETRY_UNAVAILABLE")
 		return theApp.GetString("RELAY_CLOUD_ERR_RETRY_UNAVAILABLE", "Cloud save retry is currently unavailable.");
 	if (theError == "COOP_VERSION")

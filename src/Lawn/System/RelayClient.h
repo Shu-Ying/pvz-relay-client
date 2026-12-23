@@ -126,6 +126,7 @@ public:
 		bool locked = false;
 		bool crossNetwork = false;
 		bool started = false;
+		bool resumed = false;
 		bool allowSpectate = true;
 		GameMode gameMode = GameMode::Race;
 	};
@@ -442,6 +443,17 @@ public:
 	void AutoWatchTeammate(LawnApp& app);
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
+	bool HasSyncV2SpectatorView() const;
+	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
+	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
+	bool HasSyncV2CoopBattleFrame(uint64_t nowMs) const;
+	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);
+	const std::vector<RelayCoopFrame::HotspotEntry>& SyncV2CoopHotspots() const;
+	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
+	uint32_t SyncV2CoopFrameSeq() const;
+	uint32_t SyncV2CoopBoardTick() const;
+	BackgroundType SyncV2CoopBackground() const;
+	uint32_t ResolveSyncV2CoinId(uint16_t netCoinId, uint32_t currentBoardTick) const;
 	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;

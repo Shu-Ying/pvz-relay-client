@@ -1011,7 +1011,7 @@ void SeedChooserScreen::ReportCloudLoadout()
 	if (!mApp->mRelay || !mRelayDraftPending.empty())
 		return;
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	if (!aRoom.serverAddress.empty() &&
+	if (aRoom.phase == 'C' && mApp->mRelay->IsRoomConnected() && !aRoom.serverAddress.empty() &&
 		aRoom.coopRole != RelayCoop::Role::P2 && !aRoom.observerSeat &&
 		!aRoom.cloudRunId.empty() && aRoom.cloudRunStageIndex >= 0 &&
 		mApp->ShouldReportCloudLoadout(aRoom.cloudRunId, aRoom.cloudRunStageIndex))

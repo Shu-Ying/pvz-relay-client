@@ -49,6 +49,13 @@ extern "C"
 	bool pvz_online_spectate_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::ptrdiff_t pvz_online_spectate_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length,
 		std::uint64_t* epoch, std::uint64_t* peerId);
+	bool pvz_online_sync_v2_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
+	std::ptrdiff_t pvz_online_sync_v2_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
+	bool pvz_online_sync_v2_take_req_iframe(PvzOnlinePeer* peer, std::uint8_t* seatOut, std::uint16_t* epochOut);
+	bool pvz_online_sync_v2_subscribe(PvzOnlinePeer* peer, std::uint8_t targetSeat, std::uint8_t switchGen,
+		std::uint16_t haveEpoch, std::uint32_t haveSeq, std::uint16_t flags);
+	bool pvz_online_sync_v2_send_nack(PvzOnlinePeer* peer, std::uint8_t seatIndex, std::uint16_t epochId,
+		std::uint32_t lastGoodSeq);
 	std::ptrdiff_t pvz_online_servers_load(const char* path, unsigned char* buffer, std::size_t length);
 	std::ptrdiff_t pvz_online_servers_save(const char* path, const char* previousAddress, const char* name,
 		const char* address, const char* password, bool allowInsecure, bool rememberPassword,
@@ -293,6 +300,32 @@ public:
 			frame.size());
 	}
 
+	bool SendSyncV2(std::span<const std::uint8_t> packet) override
+	{
+		return mPeer && !packet.empty() && pvz_online_sync_v2_send(mPeer.get(), packet.data(), packet.size());
+	}
+
+	std::ptrdiff_t PollSyncV2(std::span<std::uint8_t> buffer) override
+	{
+		return mPeer ? pvz_online_sync_v2_poll(mPeer.get(), buffer.data(), buffer.size()) : 0;
+	}
+
+	bool TakeSyncV2ReqIframe(std::uint8_t& seatOut, std::uint16_t& epochOut) override
+	{
+		return mPeer && pvz_online_sync_v2_take_req_iframe(mPeer.get(), &seatOut, &epochOut);
+	}
+
+	bool SendSyncV2CursorSub(std::uint8_t targetSeat, std::uint8_t switchGen, std::uint16_t haveEpoch,
+		std::uint32_t haveSeq, std::uint16_t flags) override
+	{
+		return mPeer && pvz_online_sync_v2_subscribe(mPeer.get(), targetSeat, switchGen, haveEpoch, haveSeq, flags);
+	}
+
+	bool SendSyncV2Nack(std::uint8_t seatIndex, std::uint16_t epochId, std::uint32_t lastGoodSeq) override
+	{
+		return mPeer && pvz_online_sync_v2_send_nack(mPeer.get(), seatIndex, epochId, lastGoodSeq);
+	}
+
 	bool SendLoadoutReady(std::string_view runId, std::size_t stageIndex, std::span<const std::int32_t> seeds,
 		bool transmutationUsed, std::uint8_t baseSlots, std::int32_t bonusSlotIndex) override
 	{
@@ -531,7 +564,7 @@ Query::Query(const Server& server, Operation operation) : mState(std::make_uniqu
 	mState->handle.reset(pvz_online_query_open(&endpoint, server.password.c_str(), server.allowInsecure,
 		static_cast<std::uint8_t>(operation)));
 	if (mState->handle)
-		mState->buffer.resize(operation == Operation::Rooms ? 256 * 1024 : 256);
+		mState->buffer.resize(operation == Operation::Rooms ? 512 * 1024 : 256);
 #else
 	(void)server; (void)operation;
 #endif

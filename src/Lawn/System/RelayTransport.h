@@ -37,8 +37,14 @@ public:
 	virtual void Close() = 0;
 	virtual bool CreateMayHaveReachedServer() const { return false; }
 	virtual void SetSpectatorPort(unsigned short) {}
+	virtual void SetSpectatorToken(std::string_view) {}
 	virtual std::size_t PollSpectator(std::span<char>) { return 0; }
 	virtual bool SendSpectator(std::string_view) { return false; }
+	virtual bool SendSyncV2(std::span<const std::uint8_t>) { return false; }
+	virtual std::ptrdiff_t PollSyncV2(std::span<std::uint8_t>) { return 0; }
+	virtual bool TakeSyncV2ReqIframe(std::uint8_t&, std::uint16_t&) { return false; }
+	virtual bool SendSyncV2CursorSub(std::uint8_t, std::uint8_t, std::uint16_t, std::uint32_t, std::uint16_t) { return false; }
+	virtual bool SendSyncV2Nack(std::uint8_t, std::uint16_t, std::uint32_t) { return false; }
 	virtual void UpdateOnlineSpectator(std::uint64_t, std::uint8_t, std::uint32_t, std::uint64_t, std::uint64_t) {}
 	virtual SpectatorLimits GetOnlineSpectatorLimits() const { return {}; }
 	virtual OnlineSpectatorRead PollOnlineSpectator(std::span<char>) { return {}; }

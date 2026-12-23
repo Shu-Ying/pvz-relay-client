@@ -1,4 +1,5 @@
 #include "RelaySpectatorView.h"
+#include "RelaySyncReplicaV2.h"
 #include "BattleLighting.h"
 #include "SpectatorFrameMath.h"
 #include <chrono>
@@ -5714,6 +5715,7 @@ void ResetSpectatorVisuals()
 void ResetRendererCache()
 {
     gRendererCache.Reset();
+    RelaySyncV2::ResetReplicaRendererCache();
     BattleLightingFrame::RemoteInstance().Reset();
 }
 

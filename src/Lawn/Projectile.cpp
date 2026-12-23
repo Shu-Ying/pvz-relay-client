@@ -21,6 +21,7 @@
 
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
+#include "Lawn/System/RelaySyncEncoderV2.h"
 #include "imagelib/ImageLib.h"
 #include "Board.h"
 #include "System/UmbrellaWear.h"
@@ -1962,7 +1963,10 @@ void Projectile::DoImpact(Zombie* theZombie)
 		PVZP_ASSERT(aSlot != mBarrageHitIds.end());
 		if (aSlot != mBarrageHitIds.end())
 			*aSlot = mBoard->ZombieGetID(theZombie);
-		if (--mBarrageHitsLeft == 0)
+		const bool keepAlive = (--mBarrageHitsLeft > 0);
+		if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard)
+			RelaySyncV2::TapProjectileImpact(*mBoard, static_cast<uint32_t>(mBoard->mProjectiles.DataArrayGetID(this)), mPosX, 1, keepAlive);
+		if (!keepAlive)
 			Die();
 		return;
 	}
@@ -2073,6 +2077,8 @@ void Projectile::DoImpact(Zombie* theZombie)
 		}
 	}
 
+	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard)
+		RelaySyncV2::TapProjectileImpact(*mBoard, static_cast<uint32_t>(mBoard->mProjectiles.DataArrayGetID(this)), mPosX, static_cast<uint8_t>(aEffect), aContinues);
 	if (aContinues)
 	{
 		const int aSlot = mPiercedZombieIds[0] == ZombieID::ZOMBIEID_NULL ? 0 : 1;

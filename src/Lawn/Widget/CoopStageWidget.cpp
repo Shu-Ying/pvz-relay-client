@@ -171,8 +171,13 @@ void CoopStageWidget::ClearSelection()
 
 bool CoopStageWidget::HasFreshBattleFrame() const
 {
-	return mLastCurrFrame && mApp->mRelay && mLastCurrFrame->boardEpoch == mApp->mRelay->GetRoom().match &&
-		SDL_GetTicks() - mLastCurrFrame->receivedAtMs <= 1000;
+	if (!mApp->mRelay)
+		return false;
+	const uint64_t now = SDL_GetTicks();
+	if (mApp->mRelay->HasSyncV2CoopBattleFrame(now))
+		return true;
+	return mLastCurrFrame && mLastCurrFrame->boardEpoch == mApp->mRelay->GetRoom().match &&
+		now - mLastCurrFrame->receivedAtMs <= 1000;
 }
 
 void CoopStageWidget::SelectSeedSlot(const RelayCoop::SlotState& slot)
@@ -531,12 +536,13 @@ void CoopStageWidget::Draw(Graphics* g)
 	std::shared_ptr<const RelaySpectatorView::CoopFrame> currFrame;
 	double adaptiveDelayMs = 45.0;
 	const auto now = SDL_GetTicks();
-	const bool hasFrames = relay.CoopDecodedFrames(prevFrame, currFrame, adaptiveDelayMs, now) &&
-		currFrame->boardEpoch == room.match;
 	const bool isSetup = IsSetupPhase(phase);
+	const bool hasSyncV2Battle = !isSetup && relay.HasSyncV2CoopBattleFrame(now);
+	const bool hasFrames = !hasSyncV2Battle && relay.CoopDecodedFrames(prevFrame, currFrame, adaptiveDelayMs, now) &&
+		currFrame->boardEpoch == room.match;
 	const bool livePreview = hasFrames && currFrame && currFrame->intro && now - currFrame->receivedAtMs < 1000;
-	const bool drawFrame = hasFrames && currFrame && (!isSetup || livePreview);
-	mLastCurrFrame = drawFrame ? currFrame : nullptr;
+	const bool drawFrame = hasSyncV2Battle || (hasFrames && currFrame && (!isSetup || livePreview));
+	mLastCurrFrame = (!hasSyncV2Battle && drawFrame) ? currFrame : nullptr;
 	if (!drawFrame || !prevFrame)
 		mMatchCache.Clear();
 	if (mDropCardId && HasFreshBattleFrame() &&
@@ -567,7 +573,10 @@ void CoopStageWidget::Draw(Graphics* g)
 		const auto t0 = std::chrono::steady_clock::now();
 		Graphics aSpectator(*g);
 		aSpectator.mAllowWideScreenEffects = false;
-		RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs, mMatchCache);
+		if (hasSyncV2Battle)
+			relay.DrawSyncV2Coop(*mApp, &aSpectator, now);
+		else
+			RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs, mMatchCache);
 		const auto t1 = std::chrono::steady_clock::now();
 		const uint64_t drawUs = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
@@ -663,10 +672,11 @@ void CoopStageWidget::Draw(Graphics* g)
 		{
 			if (room.finish == RelayClient::FinishKind::None)
 				Board::CoopTeammateAt(*mApp, g, hoverX, hoverY, hasPool, hasRoof);
-			if (room.finish == RelayClient::FinishKind::None && !waitingForBattleFrame && mLastCurrFrame)
+			if (room.finish == RelayClient::FinishKind::None && !waitingForBattleFrame && (mLastCurrFrame || hasSyncV2Battle))
 			{
 				const bool mouseIn = !mMenuOpen && mRelayAugmentPage < 0 && mWidgetManager->mMouseIn;
-				PlantStatusView::DrawRemote(*mApp, g, mPlantStatus, &mLastCurrFrame->plantStatuses, hoverX, hoverY, mouseIn);
+				const auto* entries = hasSyncV2Battle ? &relay.SyncV2CoopPlantStatuses() : &mLastCurrFrame->plantStatuses;
+				PlantStatusView::DrawRemote(*mApp, g, mPlantStatus, entries, hoverX, hoverY, mouseIn);
 			}
 			const int tileH = LawnEnvironment::GridRowHeight(hasPool, hasRoof);
 			for (const auto& ghost : mPendingGhosts)
@@ -727,7 +737,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		Board::DrawRelayFinish(*mApp, g);
 	else if (phase == RelayCoop::Phase::Playing && !waitingForBattleFrame && room.hasStage && room.stage.boss.active)
 	{
-		Board::DrawRelayZombossWarnings(g, room.stage.boss, currFrame->hostTick);
+		const uint32_t bossTick = hasSyncV2Battle ? relay.SyncV2CoopBoardTick() : (currFrame ? currFrame->hostTick : 0);
+		Board::DrawRelayZombossWarnings(g, room.stage.boss, bossTick);
 		const bool canHoverBoss = !mMenuOpen && mRelayAugmentPage < 0 && mApp->mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
 		const Point bossMouse(hoverX, hoverY);
 		Board::DrawRelayZombossUI(g, room.stage.boss, nullptr, canHoverBoss ? &bossMouse : nullptr);
@@ -765,7 +776,7 @@ void CoopStageWidget::Draw(Graphics* g)
 		PvzpDrawString(g, mApp->GetMoneyString(mApp->GetCoinBalance()), 173, bankY + 24,
 			FONT_CONTINUUMBOLD14, Color(180, 255, 90), DS_ALIGN_RIGHT);
 	}
-	if (battleActive && drawFrame && currFrame->hugeWaveWarning && mHugeWaveWarning)
+	if (battleActive && drawFrame && currFrame && currFrame->hugeWaveWarning && mHugeWaveWarning)
 		mHugeWaveWarning->Draw(g);
 
 	if (DrawButterCursor(phase))
@@ -807,8 +818,11 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 	auto& relay = *mApp->mRelay;
 	const auto& room = relay.GetRoom();
 	Graphics view(*g);
-	const auto* snapshot = relay.SpectatorSnapshot();
-	if (snapshot)
+	const bool hasV2View = relay.HasSyncV2SpectatorView();
+	const auto* snapshot = hasV2View ? nullptr : relay.SpectatorSnapshot();
+	if (hasV2View)
+		relay.DrawSyncV2Spectator(*mApp, &view, nullptr);
+	else if (snapshot)
 		RelaySpectatorView::Draw(*mApp, &view, *snapshot);
 	else
 	{
@@ -817,9 +831,9 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 	}
 	using Status = RelayClient::SpectatorStatus;
 	const auto status = relay.GetSpectatorStatus();
-	if (room.phase == 'P' && (!snapshot || status != Status::Watching))
+	if (room.phase == 'P' && ((!snapshot && !hasV2View) || status != Status::Watching))
 	{
-		if (snapshot)
+		if (snapshot || hasV2View)
 		{
 			view.SetColor(Color(0, 0, 0, 165));
 			view.FillRect(0, BOARD_HEIGHT / 2 - 35, BOARD_WIDTH, 56);
@@ -886,19 +900,23 @@ void CoopStageWidget::TrySwipeCollectCoin(int x, int y)
 		return;
 	auto& relay = *mApp->mRelay;
 	const auto& room = relay.GetRoom();
+	const uint64_t now = SDL_GetTicks();
+	const bool useV2Hotspots = relay.HasSyncV2CoopBattleFrame(now);
 	if (room.observerSeat || relay.SpectatorTarget() ||
 		relay.CoopPhase() != RelayCoop::Phase::Playing ||
 		relay.CoopPause().paused ||
 		mApp->GetDialogCount() != 0 ||
 		mMenuOpen || mRelayAugmentPage >= 0 || mTrackDrag >= 0 || mAimingCannonId != 0 ||
-		y < 85 || !mLastCurrFrame)
+		y < 85 || (!mLastCurrFrame && !useV2Hotspots))
 		return;
 	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y))
 		return;
 
+	const auto& hotspots = useV2Hotspots ? relay.SyncV2CoopHotspots() : mLastCurrFrame->hotspots;
+	const uint32_t activeSeq = useV2Hotspots ? relay.SyncV2CoopFrameSeq() : mLastCurrFrame->frameSeq;
 	const RelayCoopFrame::HotspotEntry* best = nullptr;
 	int64_t bestDistSq = INT64_MAX;
-	for (const auto& h : mLastCurrFrame->hotspots)
+	for (const auto& h : hotspots)
 	{
 		if (static_cast<RelayCoop::InputAction>(h.action) != RelayCoop::InputAction::PickUp)
 			continue;
@@ -915,13 +933,12 @@ void CoopStageWidget::TrySwipeCollectCoin(int x, int y)
 	if (!best)
 		return;
 
-	const uint64_t now = SDL_GetTicks();
 	if (!mSwipeLimiter.TryAcquire(best->stableId, now))
 		return;
 
 	std::string payload(1, static_cast<char>(RelayCoop::InputAction::PickUp));
 	RelayCoop::AppendLE(payload, static_cast<uint32_t>(best->stableId));
-	RelayCoop::AppendLE(payload, mLastCurrFrame->frameSeq);
+	RelayCoop::AppendLE(payload, activeSeq);
 	RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(x, 0, BOARD_WIDTH)));
 	RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(y, 0, BOARD_HEIGHT)));
 	relay.SendCoopInput(payload);
@@ -1245,12 +1262,19 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	const bool gridHit = ScreenToGrid(x, y, hasPool, hasRoof, col, row);
 	const bool holdingAction = mCursor.slotId != 255 || mCursor.tool != 0 || mDropCardId;
 
+	const uint64_t clickNow = SDL_GetTicks();
+	const bool useV2ClickHotspots = relay.HasSyncV2CoopBattleFrame(clickNow);
+	const auto* clickHotspots = useV2ClickHotspots ? &relay.SyncV2CoopHotspots()
+		: (mLastCurrFrame ? &mLastCurrFrame->hotspots : nullptr);
+	const uint32_t clickFrameSeq = useV2ClickHotspots ? relay.SyncV2CoopFrameSeq()
+		: (mLastCurrFrame ? mLastCurrFrame->frameSeq : 0);
+
 	// A delayed pickup hotspot must not turn a grid click into a different action.
-	if (!(gridHit && holdingAction) && mLastCurrFrame && !mLastCurrFrame->hotspots.empty())
+	if (!(gridHit && holdingAction) && clickHotspots && !clickHotspots->empty())
 	{
 		const RelayCoopFrame::HotspotEntry* best = nullptr;
 		int64_t bestDistSq = INT64_MAX;
-		for (const auto& h : mLastCurrFrame->hotspots)
+		for (const auto& h : *clickHotspots)
 		{
 			const bool pickup = h.action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
 			if (!pickup && holdingAction)
@@ -1273,7 +1297,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			if (action == InputAction::FireCannon)
 			{
 				mAimingCannonId = static_cast<uint32_t>(best->stableId);
-				mAimingFrameSeq = mLastCurrFrame->frameSeq;
+				mAimingFrameSeq = clickFrameSeq;
 				return;
 			}
 			if (action == InputAction::SelectableDropCard)
@@ -1296,7 +1320,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			{
 				std::string payload(1, static_cast<char>(InputAction::PickUp));
 				RelayCoop::AppendLE(payload, static_cast<uint32_t>(best->stableId));
-				RelayCoop::AppendLE(payload, mLastCurrFrame->frameSeq);
+				RelayCoop::AppendLE(payload, clickFrameSeq);
 				RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(x, 0, BOARD_WIDTH)));
 				RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(y, 0, BOARD_HEIGHT)));
 				sendClick(payload);
@@ -1306,7 +1330,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			{
 				std::string payload(1, static_cast<char>(InputAction::SmashDriftwood));
 				RelayCoop::AppendLE(payload, best->stableId);
-				RelayCoop::AppendLE(payload, mLastCurrFrame->frameSeq);
+				RelayCoop::AppendLE(payload, clickFrameSeq);
 				RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(x, 0, BOARD_WIDTH)));
 				RelayCoop::AppendLE(payload, static_cast<uint16_t>(std::clamp(y, 0, BOARD_HEIGHT)));
 				relay.SendCoopInput(payload);
