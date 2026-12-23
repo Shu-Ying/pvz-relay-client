@@ -3353,7 +3353,7 @@ void LawnApp::UpdateRelayRoom()
 		if (mRelayMatchPhase == 'R' && mBoard)
 		{
 			if (mBoard->mCutScene)
-				mBoard->mCutScene->PlayReadySetPlant();
+				mBoard->mCutScene->PlayReadySetPlant(false);
 			mBoard->OnScorePrepEnded();
 		}
 	}
