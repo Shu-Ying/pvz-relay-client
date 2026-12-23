@@ -2944,13 +2944,14 @@ struct RelayClient::State
 		}
 		if (onlineSpectatorDisabled)
 			return;
-		// Commit debounced F8 seat switches atomically for both Watch and binary RC at the 80 ms trailing edge.
+		// Commit debounced F8 seat switches at the 80 ms trailing edge: send binary RC
+		// (carrying hot cursor) before JSON Watch so the server preserves hot-delta resume.
 		RelaySyncV2::CursorSubV2 committedSub{};
 		const bool hasCommittedSub = spectator.syncV2Replica.PollDebouncedCursorSub(now, committedSub);
-		UpdateOnlineSpectatorSubscription(hasCommittedSub);
 		if (hasCommittedSub)
 			transport->SendSyncV2CursorSub(committedSub.target_seat, committedSub.switch_gen,
 				committedSub.have_epoch, committedSub.have_seq, committedSub.flags);
+		UpdateOnlineSpectatorSubscription(hasCommittedSub);
 		const auto request = onlineSpectatorRequest;
 		// Poll RelaySync v2 packets (SyncBundle or single frame) on online /spectate
 		{

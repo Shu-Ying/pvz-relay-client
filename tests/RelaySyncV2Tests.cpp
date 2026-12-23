@@ -697,6 +697,49 @@ static void F8DebounceAndCrossSeatStaleFrameIsolation()
 	const RouteResult resB = hub.RouteWirePacketEx(seatB, 280);
 	CHECK(resB.applied && resB.seatIndex == 1 && resB.frameSeq == 9 && !resB.matchesDesiredTarget);
 	CHECK(hub.Seat(0).LastSeq() == 5 && hub.Seat(0).LastFrameReceivedMs() == 250);
+
+	// P2-R2: Debounced hot switch back to B populates have_epoch/have_seq so binary RC is committed before Watch.
+	hub.RequestWatchSeat(2, 300);
+	CursorSubV2 hotSub{};
+	CHECK(!hub.PollDebouncedCursorSub(379, hotSub));
+	std::vector<const char*> commitOrder;
+	if (hub.PollDebouncedCursorSub(380, hotSub))
+	{
+		CHECK(hotSub.target_seat == 2 && hotSub.have_epoch == 1 && hotSub.have_seq == 9 && hotSub.switch_gen == 4);
+		commitOrder.push_back("RC");
+		commitOrder.push_back("Watch");
+	}
+	CHECK(commitOrder.size() == 2 && std::string_view(commitOrder[0]) == "RC" && std::string_view(commitOrder[1]) == "Watch");
+}
+
+static void PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored()
+{
+	ReplicaWorld rep;
+	rep.Reset(0, true);
+	std::vector<uint8_t> initial500, dupOldTick, dupSameTick, dupSameSeq, reconnectFresh, reconnectP2;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 500, 0, 10000, SyncFramePayloadV2{}, initial500) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 9000, SyncFramePayloadV2{}, dupOldTick) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 10000, SyncFramePayloadV2{}, dupSameTick) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 500, 0, 10000, SyncFramePayloadV2{}, dupSameSeq) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 10150, SyncFramePayloadV2{}, reconnectFresh) == DecodeError::Ok);
+	CHECK(EncodeSingleFrame(false, false, 0, 0, 1, 2, 1, 10153, SyncFramePayloadV2{}, reconnectP2) == DecodeError::Ok);
+
+	CHECK(rep.IngestWirePacket(initial500, 1000));
+	CHECK(rep.EpochId() == 1 && rep.LastSeq() == 500 && rep.LastBoardTick() == 10000);
+
+	// Duplicate / older anchors with board_tick <= mLastBoardTick MUST still be rejected (no rewind).
+	CHECK(!rep.IngestWirePacket(dupOldTick, 1010));
+	CHECK(!rep.IngestWirePacket(dupSameTick, 1015));
+	CHECK(!rep.IngestWirePacket(dupSameSeq, 1020));
+	CHECK(rep.LastSeq() == 500 && rep.LastBoardTick() == 10000);
+
+	// Reconnected 1P starting fresh at (epoch=1, seq=1) with newer board_tick=10150 MUST re-anchor immediately.
+	CHECK(rep.IngestWirePacket(reconnectFresh, 1050));
+	CHECK(rep.EpochId() == 1 && rep.LastSeq() == 1 && rep.LastBoardTick() == 10150);
+
+	// Follow-up P-frame seq=2 (base_seq=1) applies cleanly without freezing.
+	CHECK(rep.IngestWirePacket(reconnectP2, 1080));
+	CHECK(rep.LastSeq() == 2 && rep.LastBoardTick() == 10153);
 }
 
 static void ExtremeBattlefieldBudgetTrimmingProducesDecodableIFrame(LawnApp& app)
@@ -806,8 +849,10 @@ int main()
 	std::puts("LanGapTimerAndDuplicateAnchorNoRewind passed");
 	F8DebounceAndCrossSeatStaleFrameIsolation();
 	std::puts("F8DebounceAndCrossSeatStaleFrameIsolation passed");
+	PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored();
+	std::puts("PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored passed");
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 17 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 18 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

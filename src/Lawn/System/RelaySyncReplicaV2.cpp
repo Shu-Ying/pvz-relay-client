@@ -501,6 +501,7 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 
 		if (isIFrame)
 		{
+			bool forceReanchor = false;
 			if (mHasAnchor)
 			{
 				const int32_t epDiff = EpochIdDiff(item.hdr.epoch_id, mEpochId);
@@ -511,13 +512,20 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 				}
 				if (epDiff == 0 && !FrameSeqAfter(item.hdr.frame_seq, mLastSeq))
 				{
-					// Duplicate or older I-frame in the current epoch: never rewind state.
-					continue;
+					if (item.hdr.board_tick <= mLastBoardTick)
+					{
+						// Duplicate or older I-frame in the current epoch: never rewind state.
+						continue;
+					}
+					// Publisher reconnected/rebuilt with fresh seq=1 at a newer board_tick: re-anchor immediately.
+					forceReanchor = true;
 				}
 			}
 			mReorderBuf.clear();
 			mGapDetectedAtMs = 0;
 			mHighestSeenSeq = item.hdr.frame_seq;
+			if (forceReanchor)
+				mHasAnchor = false;
 			ApplyDecodedFrame(item.hdr, item.payload, nowMs, silent);
 			anyApplied = true;
 			DrainReorderWindow(nowMs, latestTickInBatch);
