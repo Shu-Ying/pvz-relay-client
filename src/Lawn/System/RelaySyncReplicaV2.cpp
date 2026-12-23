@@ -49,6 +49,7 @@ float Q8ToFloat(int16_t v) { return static_cast<float>(v) / 256.0f; }
 // inherits Batch 1-3 GPU atlas batching & Reanimator per-frame group directory!).
 struct ReplicaReanimCache
 {
+    std::array<std::unique_ptr<Reanimation>, static_cast<size_t>(ReanimationType::NUM_REANIMS)> plantHeads;
 	WidescreenBush::BushController bush;
 	std::array<std::unique_ptr<Reanimation>, static_cast<size_t>(ReanimationType::NUM_REANIMS)> pool;
 
@@ -72,6 +73,7 @@ struct ReplicaReanimCache
 	void Reset()
 	{
 		for (auto& p : pool) p.reset();
+        for (auto& p : plantHeads) p.reset();
 		bush = {};
 	}
 };
@@ -83,6 +85,74 @@ ReplicaReanimCache& SharedReanimCache()
 }
 
 } // namespace
+
+static bool DrawReplicaAnimatedPlant(Sexy::Graphics* g, SeedType seed,
+    float x, float y, uint8_t action, float phase)
+{
+    bool hasHead = false;
+    switch (seed)
+    {
+    case SEED_PEASHOOTER: case SEED_SNOWPEA:
+    case SEED_REPEATER: case SEED_LEFTPEATER:
+    case SEED_GATLINGPEA:
+        hasHead = true;
+        break;
+    case SEED_SUNFLOWER: case SEED_PRIMAL_SUNFLOWER:
+    case SEED_PRIMAL_PEASHOOTER: case SEED_BLOOMERANG:
+    case SEED_CABBAGEPULT: case SEED_MELONPULT:
+    case SEED_WINTERMELON: case SEED_PUFFSHROOM:
+    case SEED_FUMESHROOM: case SEED_CATTAIL:
+        break;
+    default:
+        return false;
+    }
+    auto& cache = SharedReanimCache();
+    const auto type = GetPlantDefinition(seed).mReanimationType;
+    auto* body = cache.Get(type);
+    if (!body || !body->TrackExists("anim_idle"))
+        return false;
+    if (hasHead && !body->TrackExists("anim_head_idle"))
+        return false;
+
+    const char* clip = action == 193 && body->TrackExists("anim_shooting")
+        ? "anim_shooting" : "anim_idle";
+    body->SetFramesForLayer(clip);
+    body->mLoopType = REANIM_LOOP;
+    body->mAnimTime = std::clamp(phase, 0.0f, 0.999999f);
+    body->mColorOverride = Sexy::Color::White;
+    body->mOverlayMatrix.LoadIdentity();
+    if (seed == SEED_PUFFSHROOM)
+        y += 5.0f;
+    body->SetPosition(x, y);
+    if (seed == SEED_LEFTPEATER)
+    {
+        body->mOverlayMatrix.m00 = -1.0f;
+        body->mOverlayMatrix.m02 += 80.0f;
+    }
+    body->DrawAllRenderGroups(g);
+
+    if (hasHead)
+    {
+        auto& slot = cache.plantHeads[static_cast<size_t>(type)];
+        if (!slot)
+        {
+            slot = std::make_unique<Reanimation>();
+            slot->ReanimationInitializeType(0.0f, 0.0f, type);
+        }
+        auto& head = *slot;
+        const char* headClip = action == 192 && head.TrackExists("anim_shooting")
+            ? "anim_shooting" : "anim_head_idle";
+        head.SetFramesForLayer(headClip);
+        head.mLoopType = REANIM_LOOP;
+        head.mAnimTime = body->mAnimTime;
+        head.mColorOverride = Sexy::Color::White;
+        body->mFrameBasePose = body->mFrameStart;
+        const char* stem = body->TrackExists("anim_stem") ? "anim_stem" : "anim_idle";
+        body->GetAttachmentOverlayMatrix(body->FindTrackIndex(stem), head.mOverlayMatrix);
+        head.DrawAllRenderGroups(g);
+    }
+    return true;
+}
 
 void ResetReplicaRendererCache()
 {
@@ -767,7 +837,7 @@ void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool sta
 			rp.maxArmor = s.max_armor;
 			rp.actionTag = s.action_tag;
 			rp.phaseQ8 = s.phase_q8;
-			if (auto prev = mPlants.find(s.plant_id); prev != mPlants.end())
+			if (auto prev = mPlants.find(s.plant_id); prev != mPlants.end() && prev->second.actionTag == rp.actionTag && rp.actionTag != 192 && rp.actionTag != 193)
 				rp.localAnimPhase = prev->second.localAnimPhase;
 			else
 				rp.localAnimPhase = static_cast<float>(s.phase_q8) / 255.0f;
@@ -811,7 +881,7 @@ void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool sta
 			rp.actionTag = s.action_tag;
 			rp.phaseQ8 = s.phase_q8;
 			rp.localAnimPhase = static_cast<float>(s.phase_q8) / 255.0f;
-			if (auto old = mPlants.find(rp.id); old != mPlants.end() && old->second.actionTag == rp.actionTag)
+			if (auto old = mPlants.find(rp.id); old != mPlants.end() && old->second.actionTag == rp.actionTag && rp.actionTag != 192 && rp.actionTag != 193)
 				rp.localAnimPhase = old->second.localAnimPhase;
 			mPlants.insert_or_assign(rp.id, rp);
 		}
@@ -1032,7 +1102,8 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 		pr.vz = Q8ToFloat(s.vz_q8);
 		pr.refTick = latestTick; // Snapshot coordinates are already at latestTick
 		pr.targetZombieId = s.target_id;
-		if (auto it = previous.find(pr.id); it != previous.end() && it->second.kind == pr.kind)
+		auto& priorProjectiles = isIFrame ? previous : mProjectiles;
+        if (auto it = priorProjectiles.find(pr.id); it != priorProjectiles.end() && it->second.kind == pr.kind)
 		{
 			auto& old = it->second;
 			pr.releasedTargets = std::move(old.releasedTargets);
@@ -1217,7 +1288,10 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	// 1) Plants: continuous idle animation even when clock coasts at rate = 0
 	for (auto& [_, p] : mPlants)
 	{
-		p.localAnimPhase = std::fmod(p.localAnimPhase + dt * 0.75f, 1.0f);
+		if (p.actionTag == 192 || p.actionTag == 193)
+            p.localAnimPhase = std::min(0.999999f, p.localAnimPhase + dt * 2.0f);
+        else
+            p.localAnimPhase = std::fmod(p.localAnimPhase + dt * 0.75f, 1.0f);
 	}
 
 	// 2) Zombies: 5-regime residual decoupling & coasting plant soft-collision wall
@@ -1299,7 +1373,12 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	const bool hasRoof = SceneBackground() == BACKGROUND_5_ROOF || SceneBackground() == BACKGROUND_6_BOSS;
 	for (auto& [_, pr] : mProjectiles)
 	{
-		const float dtTicks = static_cast<float>(std::max(0.0, renderTick - static_cast<double>(pr.refTick)));
+		const double anchorDelta = static_cast<double>(renderTick) - static_cast<double>(pr.refTick);
+        const bool reversibleMotion =
+            pr.motionType == static_cast<uint8_t>(MOTION_LOBBED) ||
+            pr.motionType == static_cast<uint8_t>(MOTION_THREEPEATER);
+        const float dtTicks = static_cast<float>(
+            std::max(reversibleMotion ? -8.0 : 0.0, anchorDelta));
 		const auto motion = static_cast<ProjectileMotion>(pr.motionType);
 
 		float solvedX = pr.spawnX + pr.vx * dtTicks;
@@ -1308,11 +1387,19 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 
 		if (motion == MOTION_LOBBED)
 		{
-			solvedZ = pr.spawnZ + pr.vz * dtTicks + 0.5f * 0.115f * dtTicks * dtTicks;
+			solvedZ = pr.spawnZ + pr.vz * dtTicks + 0.5f * 0.115f * dtTicks * (dtTicks + 1.0f);
 			if (hasRoof)
-				solvedY += (std::max(0.0f, 440.0f - solvedX) - std::max(0.0f, 440.0f - pr.spawnX)) * 0.20f;
+            {
+                const float slope = (std::max(0.0f, 440.0f - solvedX) - std::max(0.0f, 440.0f - pr.spawnX)) * 0.20f;
+                solvedY += slope;
+                solvedZ -= slope;
+            }
 		}
-		else if (motion == MOTION_HOMING && pr.targetZombieId != 0)
+		else if (motion == MOTION_THREEPEATER)
+        {
+            solvedY = pr.spawnY + pr.vy * (1.0f - std::pow(0.97f, dtTicks)) / 0.03f;
+        }
+        else if (motion == MOTION_HOMING && pr.targetZombieId != 0)
 		{
 			if (auto zIt = mZombies.find(pr.targetZombieId); zIt != mZombies.end())
 			{
@@ -1671,7 +1758,9 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			{
 				const float px = p->hasRollPos ? p->rollX : static_cast<float>(LAWN_XMIN + p->col * LAWN_TILE_WIDTH);
 				const float py = p->hasRollPos ? p->rollY : static_cast<float>(LawnEnvironment::GridDrawY(p->col, p->row, pool, roof));
-				Plant::DrawSeedType(&lawn, static_cast<SeedType>(p->seedType),
+				if (!DrawReplicaAnimatedPlant(&lawn, static_cast<SeedType>(p->seedType),
+                    px, py, p->actionTag, p->localAnimPhase))
+                    Plant::DrawSeedType(&lawn, static_cast<SeedType>(p->seedType),
 					p->imitaterType < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(p->imitaterType) : SEED_NONE,
 					VARIATION_NORMAL, px, py);
 				if (darkAlpha)
@@ -1715,8 +1804,40 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				if (reanim)
 				{
 					reanim->SetPosition(z->xVis, z->yVis - z->altitude);
-					reanim->mAnimTime = z->kind == ZOMBIE_BOSS && drawSet.bossPose ?
-						SpritePhase(*drawSet.bossPose, *reanim) : z->localAnimPhase;
+					if (z->kind == ZOMBIE_BOSS && drawSet.bossPose)
+					{
+					    reanim->mFrameStart = 0;
+					    reanim->mFrameCount = reanim->mDefinition->mTracks.tracks[0].mTransforms.count;
+					    reanim->mAnimTime = SpritePhase(*drawSet.bossPose, *reanim);
+					}
+					else
+					{
+					    const char* track = nullptr;
+					    if (z->stateFlags & ZombieEating)
+					    {
+					        if (z->kind == ZOMBIE_NEWSPAPER && (z->stateFlags & ZombieEnraged) &&
+					            reanim->TrackExists("anim_eat_nopaper"))
+					            track = "anim_eat_nopaper";
+					        else if (reanim->TrackExists("anim_eat"))
+					            track = "anim_eat";
+					    }
+					    if (!track && (z->stateFlags & ZombieInPool) && reanim->TrackExists("anim_swim"))
+					        track = "anim_swim";
+					    if (!track && reanim->TrackExists("anim_walk"))
+					        track = "anim_walk";
+					    if (!track && reanim->TrackExists("anim_walk2"))
+					        track = "anim_walk2";
+					    if (!track && reanim->TrackExists("anim_idle"))
+					        track = "anim_idle";
+					    if (track)
+					        reanim->SetFramesForLayer(track);
+					    else
+					    {
+					        reanim->mFrameStart = 0;
+					        reanim->mFrameCount = 1;
+					    }
+					    reanim->mAnimTime = z->localAnimPhase;
+					}
 					reanim->mColorOverride = Sexy::Color::White;
 					if (z->stateFlags & ZombieCharmed)
 						reanim->mColorOverride = Sexy::Color(128, 64, 192);

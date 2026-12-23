@@ -160,6 +160,23 @@ static_assert(MAX_GRID_SIZE_X == 9 && MAX_GRID_SIZE_Y == 6);
 
 uint8_t ComputePlantActionTag(const Plant& p)
 {
+    if (p.mShootingCounter > 0)
+    {
+        switch (p.mSeedType)
+        {
+        case SEED_PEASHOOTER: case SEED_SNOWPEA:
+        case SEED_REPEATER: case SEED_LEFTPEATER:
+        case SEED_GATLINGPEA:
+            return 192;
+        case SEED_PRIMAL_PEASHOOTER: case SEED_BLOOMERANG:
+        case SEED_CABBAGEPULT: case SEED_MELONPULT:
+        case SEED_WINTERMELON: case SEED_PUFFSHROOM:
+        case SEED_FUMESHROOM: case SEED_CATTAIL:
+            return 193;
+        default:
+            break;
+        }
+    }
 	if (p.mSeedType == SEED_BONKCHOY && p.mBonkAction != Plant::BonkIdle)
 		return static_cast<uint8_t>(128 + (p.mBonkAction & 0x1F));
 	if (p.mSeedType == SEED_LIGHTNING_REED && p.mReedElapsed > 0)
@@ -169,11 +186,18 @@ uint8_t ComputePlantActionTag(const Plant& p)
 
 uint8_t ComputePlantPhaseQ8(const Board& board, const Plant& p)
 {
+    if (ComputePlantActionTag(p) == 192 && p.mHeadReanimID != REANIMATIONID_NULL)
+    {
+        if (const Reanimation* r = board.mApp->ReanimationTryToGet(p.mHeadReanimID))
+            return static_cast<uint8_t>(std::clamp(static_cast<int>(r->mAnimTime * 255.0f), 0, 255));
+    }
 	if (p.mBodyReanimID != REANIMATIONID_NULL)
 	{
 		if (const Reanimation* r = board.mApp->ReanimationTryToGet(p.mBodyReanimID))
 		{
-			const float frac = r->mAnimTime - std::floor(r->mAnimTime);
+			const float frac = ComputePlantActionTag(p) == 193
+                ? std::clamp(r->mAnimTime, 0.0f, 1.0f)
+                : r->mAnimTime - std::floor(r->mAnimTime);
 			return static_cast<uint8_t>(std::clamp(static_cast<int>(frac * 255.0f), 0, 255));
 		}
 	}
@@ -261,6 +285,33 @@ void ExtractZombieTracks(
 	}
 }
 
+float ComputeProjSyncVelocityX(const Projectile& pr)
+{
+    if (pr.mIsRicochet || pr.mProjectileType == PROJECTILE_BLOOMERANG)
+        return pr.mVelX;
+
+    switch (pr.mMotionType)
+    {
+    case MOTION_BACKWARDS:
+    case MOTION_BEE_BACKWARDS:
+        return -3.33f;
+    case MOTION_BEE:
+    case MOTION_THREEPEATER:
+        return 3.33f;
+    case MOTION_FLOAT_OVER:
+        return 0.4f;
+    case MOTION_STRAIGHT:
+    case MOTION_PUFF:
+        if (pr.mProjectileType == PROJECTILE_MAGNET_SCRAP)
+            return pr.mVelX;
+        return FORWARD_PROJECTILE_SPEED *
+            (pr.mIsSniper ? 1.5f : 1.0f) *
+            (1.0f + pr.mGatlingSpeedPercent / 100.0f);
+    default:
+        return pr.mVelX;
+    }
+}
+
 uint16_t ComputeProjVisualFlags(const Projectile& pr)
 {
 	uint16_t f = 0;
@@ -273,7 +324,7 @@ uint16_t ComputeProjVisualFlags(const Projectile& pr)
 	if (pr.mPortalTeleports > 0) f |= ProjPortal;
 	if (pr.mGroundPea) f |= ProjGround;
 	if (pr.mIsTidalSpore) f |= ProjTidal;
-	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && pr.mVelX > 0 &&
+	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && ComputeProjSyncVelocityX(pr) > 0 &&
 		pr.mProjectileType != PROJECTILE_BLOOMERANG && !pr.mReturning && !pr.mGroundPea &&
 		!pr.IsBarragePea() && !pr.mIsRicochet && !pr.mIsGoldStar && !pr.mIsTidalSpore &&
 		!pr.remainingPierces && pr.mPiercedZombieIds[0] == ZOMBIEID_NULL)
@@ -361,7 +412,7 @@ void TapProjectileSpawn(const Board& board, const Projectile& proj, uint32_t pro
 		sp.visualFlags = ComputeProjVisualFlags(proj);
 		sp.xQ4 = ClampQ4(proj.mPosX);
 		sp.yQ4 = ClampQ4(proj.mPosY);
-		sp.vxQ8 = ClampQ8(proj.mVelX);
+		sp.vxQ8 = ClampQ8(ComputeProjSyncVelocityX(proj));
 		sp.vyQ8 = ClampQ8(proj.mVelY);
 		sp.vzQ8 = ClampQ8(proj.mVelZ);
 		sp.spawnTick = board.mMainCounter;
@@ -865,7 +916,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 				netId, ClampU8(static_cast<int>(pr->mProjectileType)), ClampU8(pr->mRow),
 				ClampU8(static_cast<int>(pr->mMotionType)), ComputeProjVisualFlags(*pr),
 				ClampQ4(pr->mPosX), ClampQ4(pr->mPosY), ClampQ4(pr->mPosZ),
-				ClampQ8(pr->mVelX), ClampQ8(pr->mVelY), ClampQ8(pr->mVelZ),
+				ClampQ8(ComputeProjSyncVelocityX(*pr)), ClampQ8(pr->mVelY), ClampQ8(pr->mVelZ),
 				boardTick, 0
 			});
 		}
@@ -1117,7 +1168,10 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		{
 			auto& sh = mPlantShadow[acq.netId];
 			uint8_t dirty = 0;
-			if (cur.actionTag != sh.actionTag) dirty |= PlantDirtyAction;
+			if (cur.actionTag != sh.actionTag ||
+                ((cur.actionTag == 192 || cur.actionTag == 193) &&
+                 cur.phaseQ8 != sh.phaseQ8))
+                dirty |= PlantDirtyAction;
 			if (cur.hp != sh.hp || cur.armor != sh.armor) dirty |= PlantDirtyHealth;
 			if (cur.elemType != sh.elemType || cur.elemGaugeBp != sh.elemGaugeBp) dirty |= PlantDirtyElement;
 			if (cur.rollXQ4 != sh.rollXQ4 || cur.rollYQ4 != sh.rollYQ4) dirty |= PlantDirtyRolling;
@@ -1473,15 +1527,21 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		const int16_t xQ4 = ClampQ4(pr->mPosX);
 		const int16_t yQ4 = ClampQ4(pr->mPosY);
 		const int16_t zQ4 = ClampQ4(pr->mPosZ);
-		const int16_t vxQ8 = ClampQ8(pr->mVelX);
+		const int16_t vxQ8 = ClampQ8(ComputeProjSyncVelocityX(*pr));
 		const int16_t vyQ8 = ClampQ8(pr->mVelY);
 		const int16_t vzQ8 = ClampQ8(pr->mVelZ);
 		const uint16_t targetNetId = pr->mTargetZombieID != ZOMBIEID_NULL
 			? mZombieIds.Lookup(static_cast<uint32_t>(pr->mTargetZombieID)) : 0;
 
-		if (isIFrame || acq.spawned)
-		{
-			sec.snapshots.push_back(ActiveProjSnapshot{
+		const bool refreshMotion =
+            motion == MOTION_LOBBED ||
+            motion == MOTION_THREEPEATER ||
+            motion == MOTION_HOMING ||
+            pr->mIsRicochet ||
+            pr->mProjectileType == PROJECTILE_BLOOMERANG;
+        if (isIFrame || acq.spawned || refreshMotion)
+        {
+            sec.snapshots.push_back(ActiveProjSnapshot{
 				acq.netId, kind, row, motion, vflags, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8,
 				boardTick, targetNetId
 			});
