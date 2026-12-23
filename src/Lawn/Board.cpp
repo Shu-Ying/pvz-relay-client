@@ -2,6 +2,7 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
+#include "System/PerfBenchP4.h"
 #include "System/ScoreModeRules.h"
 #include "Widget/RelaySlateUi.h"
 #include "Widget/RelayTombUi.h"
@@ -11430,24 +11431,33 @@ void Board::UpdateGameObjects()
 	UpdateSunflowerProductionSpeed();
 	UpdateTapDance();
 
-	for (Plant* aPlant : mPlants)
 	{
-		if (aPlant->mDead)
-			continue;
-		aPlant->Update();
+		PVZ_PERF_SCOPE(aPerfPlants, curUpdate.plantsNs);
+		for (Plant* aPlant : mPlants)
+		{
+			if (aPlant->mDead)
+				continue;
+			aPlant->Update();
+		}
 	}
 
-	for (Zombie* aZombie : mZombies)
 	{
-		if (!aZombie->mDead && !aZombie->IsVaseDropTarget())
-			aZombie->Update();
+		PVZ_PERF_SCOPE(aPerfZombies, curUpdate.zombiesNs);
+		for (Zombie* aZombie : mZombies)
+		{
+			if (!aZombie->mDead && !aZombie->IsVaseDropTarget())
+				aZombie->Update();
+		}
 	}
 
-	for (Projectile* aProjectile : mProjectiles)
 	{
-		if (aProjectile->mDead)
-			continue;
-		aProjectile->Update();
+		PVZ_PERF_SCOPE(aPerfProjectiles, curUpdate.projectilesNs);
+		for (Projectile* aProjectile : mProjectiles)
+		{
+			if (aProjectile->mDead)
+				continue;
+			aProjectile->Update();
+		}
 	}
 	if (mApp->mGameScene == SCENE_PLAYING)
 		UpdateFriendlyIce();
@@ -12323,6 +12333,9 @@ void Board::UpdateRelayDefeatScene()
 
 void Board::Update()
 {
+	PerfBenchP4::OnBoardUpdateBegin(*mApp, *this);
+	{
+	PVZ_PERF_SCOPE(aPerfUpdateTotal, curUpdate.totalNs);
 	PvzpHesitationBracket aHesitation("Board::Update");
 
 	mFoleyTickCounts.fill(0);
@@ -12401,7 +12414,10 @@ void Board::Update()
 		mStoreButton->Update();
 	}
 
-	mApp->mEffectSystem->Update();
+	{
+		PVZ_PERF_SCOPE(aPerfEffects, curUpdate.effectsNs);
+		mApp->mEffectSystem->Update();
+	}
 	mAdvice->Update();
 	UpdateTutorial();
 
@@ -12487,6 +12503,9 @@ void Board::Update()
 	UpdateLevelEndSequence();
 	mPrevMouseX = mApp->mWidgetManager->mLastMouseX;
 	mPrevMouseY = mApp->mWidgetManager->mLastMouseY;
+	}
+	PVZ_PERF_UPDATE_END();
+	PerfBenchP4::OnBoardUpdateEnd(*mApp, *this);
 }
 
 void Board::UpdateLayers()
@@ -13110,6 +13129,9 @@ void Board::AddPeaShockwave(int theX, int theY, int theRadius, const Color& theC
 
 void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 {
+#if PVZ_PERF_PROBE
+	std::optional<Sexy::PerfProbe::ScopedTimer> aCollectSortTimer(std::in_place, Sexy::PerfProbe::State().curFrame.collectSortNs);
+#endif
 	mBattleLighting.Reset();
 	auto& aRenderList = mRenderItems;
 	aRenderList.clear();
@@ -13385,11 +13407,15 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	if (!mApp->IsRelayRoomMatch() || mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
 		AddGameObjectRenderItemCursorPreview(aRenderList, RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW, mCursorPreview.get());
 
-	std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
+	{
+		PVZ_PERF_SCOPE(aPerfSort, curFrame.renderSortNs);
+		std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
+	}
 	auto aLightningOverlay = aRenderList.end();
 	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
 	if (aDarkAlpha >= 0 || aSnow)
 	{
+		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
 		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [aSnow](const RenderItem& item) {
 			switch (item.mRenderObjectType)
 			{
@@ -13407,7 +13433,11 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			}
 		});
 	}
+#if PVZ_PERF_PROBE
+	aCollectSortTimer.reset();
+#endif
 
+	PVZ_PERF_SCOPE(aPerfLoop, curFrame.loopTotalNs);
 	for (auto it = aRenderList.begin(); it != aRenderList.end(); ++it)
 	{
 		RenderItem& aRenderItem = *it;
@@ -13748,8 +13778,11 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 
 		case RenderObjectType::RENDER_ITEM_COIN_BANK:
+		{
+			PVZ_PERF_SCOPE(aPerfHudCoinBank, curFrame.hudInLoopNs);
 			DrawUICoinBank(theHud);
 			break;
+		}
 
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
@@ -13768,10 +13801,15 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			break;
 
 		case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
+		{
+			PVZ_PERF_SCOPE(aPerfHudBottom, curFrame.hudInLoopNs);
 			DrawUIBottom(theHud);
 			break;
+		}
 
 		case RenderObjectType::RENDER_ITEM_TOP_UI:
+		{
+			PVZ_PERF_SCOPE(aPerfHudTop, curFrame.hudInLoopNs);
 			for (const auto& chip : mRockChips)
 			{
 				float x, y, angle;
@@ -13787,6 +13825,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
 			DrawUITop(theHud);
 			break;
+		}
 
 		case RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH:
 			DrawWidescreenBush(g);
@@ -13794,6 +13833,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 
 		case RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING:
 		{
+			PVZ_PERF_SCOPE(aPerfLightingBlock, curFrame.lightingBlockNs);
 			if (aCollectGlows)
 			{
 				if (Zombie* aBoss = GetBossZombie(); aBoss && !aBoss->mDead)
@@ -13932,6 +13972,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 
 		case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
+		{
+			PVZ_PERF_SCOPE(aPerfHudHealth, curFrame.hudInLoopNs);
 			DrawHealthBars(theHud);
 			// Let the actual moving fog and cleared cells mask inspection values too.
 			if (StageHasFog() && mPendingHudHover.active && !mPendingHudHover.isPlantCell)
@@ -13940,6 +13982,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				mPendingHudHover.Clear();
 			}
 			break;
+		}
 
 		case RenderObjectType::RENDER_ITEM_FOG:
 			DrawFog(g);
@@ -19122,6 +19165,9 @@ int Board::GetCameraDrawX() const
 
 void Board::Draw(Graphics* g)
 {
+	PVZ_PERF_SCOPE(aPerfBoardDraw, curFrame.boardDrawNs);
+	PVZ_PERF_MARK_BOARD_DRAWN();
+	PerfBenchP4::CaptureBoardSnapshot(*this);
 	if (mApp->mGameScene != SCENE_PLAYING ||
 		(mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() ||
 			mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)))
@@ -19247,6 +19293,7 @@ void Board::Draw(Graphics* g)
 		DrawRelayFinish(g);
 		return;
 	}
+	PVZ_PERF_SCOPE(aPerfHudOut, curFrame.hudOutLoopNs);
 	if (mApp->mAugmentTestActive && mTestEnemyHexVoteOpen)
 	{
 		const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -9999;

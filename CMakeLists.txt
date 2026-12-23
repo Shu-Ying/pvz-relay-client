@@ -119,6 +119,8 @@ endif()
 option(PVZ_DEBUG "Enable PVZ_DEBUG macro to enable cheats, hidden features, etc." ${PVZ_DEBUG_DEFAULT})
 option(CONSOLE "Show console on Windows" ${WIN_CONSOLE_DEFAULT})
 option(DO_FIX_BUGS "Define DO_FIX_BUGS macro (Community fixes for original game bugs of 1.2.0.1073 GOTY Edition)" OFF)
+option(PVZ_PERF_PROBE "Enable P4 performance benchmark probes" OFF)
+option(PVZ_ENABLE_LTO "Enable Link-Time Optimization for Release builds" ON)
 
 if(EMSCRIPTEN)
 	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -sUSE_FREETYPE=1 -sUSE_ZLIB=1 -sUSE_LIBPNG=1 -sUSE_LIBJPEG=1 -sUSE_VORBIS=1 -sUSE_MPG123=1")
@@ -168,9 +170,20 @@ target_include_directories(pvz-portable PRIVATE
 target_compile_definitions(pvz-portable PRIVATE
 	$<$<BOOL:${PVZ_DEBUG}>:PVZ_DEBUG>
 	$<$<BOOL:${DO_FIX_BUGS}>:DO_FIX_BUGS>
+	PVZ_PERF_PROBE=$<IF:$<BOOL:${PVZ_PERF_PROBE}>,1,0>
 )
 target_compile_features(pvz-portable PRIVATE cxx_std_20)
 set_target_properties(pvz-portable PROPERTIES CXX_EXTENSIONS OFF)
+
+if(PVZ_ENABLE_LTO)
+	if(MSVC)
+		target_compile_options(pvz-portable PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:/GL>>)
+		target_link_options(pvz-portable PRIVATE $<$<CONFIG:Release>:/LTCG;/INCREMENTAL:NO>)
+	elseif(ANDROID)
+		target_compile_options(pvz-portable PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:-flto=thin>>)
+		target_link_options(pvz-portable PRIVATE $<$<CONFIG:Release>:-flto=thin>)
+	endif()
+endif()
 
 if (LOW_MEMORY)
 	target_compile_definitions(pvz-portable PRIVATE LOW_MEMORY)

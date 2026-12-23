@@ -28,12 +28,16 @@
 #include "graphics/GLImage.h"
 #include "graphics/Graphics.h"
 #include "graphics/MemoryImage.h"
+#include "misc/PerfProbe.h"
 #include "SexyAppBase.h"
 #include "GameConstants.h"
 #include "widget/WidgetManager.h"
+
+void ReanimatorBeginRenderFrame();
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -41,7 +45,9 @@
 #include <span>
 #include <vector>
 
-constexpr const int MAX_VERTICES = 16384;
+constexpr const int MAX_VERTICES = 65536;
+constexpr const int MAX_QUADS = MAX_VERTICES / 4;
+constexpr const int MAX_QUAD_INDICES = MAX_QUADS * 6;
 
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9 // Not in GLES 2.0 headers, but needed to disable sRGB on Windows.
@@ -84,14 +90,36 @@ static int MAX_TEXTURE_SIZE;
 static bool gLinearFilter = false;
 static bool gSharpenTextures = false;
 
+enum class GfxBatchKind : uint8_t
+{
+	None = 0,
+	IndexedQuads,
+	Triangles,
+	Lines,
+	LineStrip,
+	TriangleStrip,
+	TriangleFan,
+};
+
+enum class GfxFlushReason : uint8_t
+{
+	FrameStart = 0,
+	ExplicitFlush,
+	BufferFull,
+};
+
 static std::vector<GLVertex> gVertices;
 static int gNumVertices;
 static int gPrimitiveStart;
-static GLenum gVertexMode;
+static GfxBatchKind gBatchKind = GfxBatchKind::None;
+static GfxFlushReason gLastFlushReason = GfxFlushReason::FrameStart;
 static GLuint gProgram;
 static GLuint gVbo;
-static GLint gUfViewProjMtx, gUfTexture, gUfUseTexture, gUfUvBounds, gUfClampUvEnabled, gUfMixedBlend;
+static GLuint gQuadIndexBuffer;
+static GLint gUfViewProjMtx, gUfTexture, gUfUseTexture, gUfMixedBlend;
 static GLint gUfSharpenTexel;
+static bool gHighpFragSupported = true;
+static constexpr float kSentinelUvBounds[4] = { -1e5f, -1e5f, 1e5f, 1e5f };
 
 struct GfxDrawState
 {
@@ -100,15 +128,14 @@ struct GfxDrawState
 	GLenum blendDst = GL_ONE_MINUS_SRC_ALPHA;
 	GLint filter = GL_NEAREST;
 	GLint useTexture = 0;
-	GLint clampUv = 1;
 	GLint mixedBlend = 0;
-	float uvBounds[4] = {};
 	float sharpenTexel[2] = {};
 	std::optional<Rect> scissor;
 };
 
 struct GfxDrawCommand
 {
+	GfxBatchKind kind;
 	GLenum mode;
 	GLint first;
 	GLsizei count;
@@ -128,10 +155,45 @@ static bool gAppliedStateValid = false;
 static bool gAppliedTextureValid = false;
 static std::vector<GfxDrawCommand> gDrawCommands;
 
-static void GfxBegin(GLenum vertexMode)
+static GLenum GlModeForBatchKind(GfxBatchKind kind) noexcept
 {
-	if (gVertexMode != (GLenum)-1) return;
-	gVertexMode = vertexMode;
+	switch (kind)
+	{
+	case GfxBatchKind::IndexedQuads:
+	case GfxBatchKind::Triangles:     return GL_TRIANGLES;
+	case GfxBatchKind::Lines:         return GL_LINES;
+	case GfxBatchKind::LineStrip:     return GL_LINE_STRIP;
+	case GfxBatchKind::TriangleStrip: return GL_TRIANGLE_STRIP;
+	case GfxBatchKind::TriangleFan:   return GL_TRIANGLE_FAN;
+	default:                          return GL_TRIANGLES;
+	}
+}
+
+static bool IsMergeableBatchKind(GfxBatchKind kind) noexcept
+{
+	return kind == GfxBatchKind::IndexedQuads || kind == GfxBatchKind::Triangles || kind == GfxBatchKind::Lines;
+}
+
+static void GfxSubmit(GfxFlushReason reason = GfxFlushReason::ExplicitFlush);
+
+static void GfxBegin(GfxBatchKind kind)
+{
+	if (gBatchKind != GfxBatchKind::None) return;
+	if (kind == GfxBatchKind::IndexedQuads)
+	{
+		int pad = (4 - (gNumVertices & 3)) & 3;
+		if (gNumVertices + pad + 4 > MAX_VERTICES)
+		{
+			GfxSubmit(GfxFlushReason::BufferFull);
+			pad = 0;
+		}
+		if (pad > 0)
+		{
+			memset(gVertices.data() + gNumVertices, 0, sizeof(GLVertex) * pad);
+			gNumVertices += pad;
+		}
+	}
+	gBatchKind = kind;
 	gPrimitiveStart = gNumVertices;
 }
 
@@ -158,10 +220,14 @@ static void GfxApplyState(const GfxDrawState& state)
 		}
 		else
 			glDisable(GL_SCISSOR_TEST);
+		PVZ_PERF_COUNT(glScissorChanges, 1);
 		gAppliedState.scissor = state.scissor;
 	}
 	if (!gAppliedStateValid || gAppliedState.blendSrc != state.blendSrc || gAppliedState.blendDst != state.blendDst)
+	{
 		glBlendFunc(state.blendSrc, state.blendDst);
+		PVZ_PERF_COUNT(glBlendChanges, 1);
+	}
 	if (!gAppliedStateValid || gAppliedState.useTexture != state.useTexture)
 		glUniform1i(gUfUseTexture, state.useTexture);
 	if (!gAppliedStateValid || gAppliedState.mixedBlend != state.mixedBlend)
@@ -171,24 +237,20 @@ static void GfxApplyState(const GfxDrawState& state)
 	{
 		bool aTextureChanged = !gAppliedTextureValid || gAppliedState.texture != state.texture;
 		if (aTextureChanged)
+		{
 			glBindTexture(GL_TEXTURE_2D, state.texture);
+			PVZ_PERF_COUNT(glTexBinds, 1);
+		}
 		if (aTextureChanged || gAppliedState.filter != state.filter)
 		{
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, state.filter);
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, state.filter);
 		}
-		if (!gAppliedTextureValid || gAppliedState.clampUv != state.clampUv)
-			glUniform1i(gUfClampUvEnabled, state.clampUv);
-		if (!gAppliedTextureValid || memcmp(gAppliedState.uvBounds, state.uvBounds, sizeof(state.uvBounds)) != 0)
-			glUniform4fv(gUfUvBounds, 1, state.uvBounds);
-
 		if (!gAppliedTextureValid || memcmp(gAppliedState.sharpenTexel, state.sharpenTexel, sizeof(state.sharpenTexel)) != 0)
 			glUniform2fv(gUfSharpenTexel, 1, state.sharpenTexel);
 		memcpy(gAppliedState.sharpenTexel, state.sharpenTexel, sizeof(state.sharpenTexel));
 		gAppliedState.texture = state.texture;
 		gAppliedState.filter = state.filter;
-		gAppliedState.clampUv = state.clampUv;
-		memcpy(gAppliedState.uvBounds, state.uvBounds, sizeof(state.uvBounds));
 		gAppliedTextureValid = true;
 	}
 	gAppliedState.blendSrc = state.blendSrc;
@@ -198,48 +260,119 @@ static void GfxApplyState(const GfxDrawState& state)
 	gAppliedStateValid = true;
 }
 
-static void GfxSubmit()
+static void GfxSubmit(GfxFlushReason reason)
 {
-	if (gDrawCommands.empty()) return;
+	if (gDrawCommands.empty())
+	{
+		if (reason == GfxFlushReason::FrameStart)
+			gLastFlushReason = GfxFlushReason::FrameStart;
+		return;
+	}
 
 	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(GLVertex) * gNumVertices, gVertices.data(), GL_DYNAMIC_DRAW);
+	if (gQuadIndexBuffer != 0)
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gQuadIndexBuffer);
 	glActiveTexture(GL_TEXTURE0);
 	for (const auto& command : gDrawCommands)
 	{
 		GfxApplyState(command.state);
-		glDrawArrays(command.mode, command.first, command.count);
+		if (command.kind == GfxBatchKind::IndexedQuads)
+		{
+			const GLsizei aQuadCount = command.count / 4;
+			const uintptr_t aIndexOffset = static_cast<uintptr_t>(command.first / 4) * 6u * sizeof(uint16_t);
+			glDrawElements(GL_TRIANGLES, aQuadCount * 6, GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(aIndexOffset));
+		}
+		else
+		{
+			glDrawArrays(command.mode, command.first, command.count);
+		}
+		PVZ_PERF_COUNT(glDrawCalls, 1);
+		PVZ_PERF_COUNT(glVertices, command.count);
 	}
 	gDrawCommands.clear();
 	gNumVertices = 0;
+	gLastFlushReason = reason;
 }
 
 static void GfxEnd()
 {
-	if (gVertexMode == (GLenum)-1) return;
-	if (gNumVertices > gPrimitiveStart)
-		gDrawCommands.push_back({gVertexMode, gPrimitiveStart, gNumVertices - gPrimitiveStart, gDrawState});
-	gVertexMode = (GLenum)-1;
+	if (gBatchKind == GfxBatchKind::None) return;
+	const GfxBatchKind aKind = gBatchKind;
+	const int aCount = gNumVertices - gPrimitiveStart;
+	gBatchKind = GfxBatchKind::None;
+	if (aCount <= 0) return;
+
+	PVZ_PERF_COUNT(cmdLogicalSubmitted, 1);
+
+	if (gDrawCommands.empty())
+	{
+		if (gLastFlushReason == GfxFlushReason::BufferFull)
+			PVZ_PERF_COUNT(breakBufferFull, 1);
+		else if (gLastFlushReason == GfxFlushReason::ExplicitFlush)
+			PVZ_PERF_COUNT(breakExplicitFlush, 1);
+		gDrawCommands.push_back({aKind, GlModeForBatchKind(aKind), gPrimitiveStart, aCount, gDrawState});
+		return;
+	}
+
+	auto& prev = gDrawCommands.back();
+	const bool aPrimContiguous = IsMergeableBatchKind(aKind) && prev.kind == aKind &&
+		(prev.first + prev.count == gPrimitiveStart) &&
+		(aKind != GfxBatchKind::IndexedQuads || ((gPrimitiveStart & 3) == 0 && (aCount & 3) == 0));
+	if (!aPrimContiguous)
+	{
+		PVZ_PERF_COUNT(breakPrimMode, 1);
+	}
+	else if (prev.state.scissor != gDrawState.scissor)
+	{
+		PVZ_PERF_COUNT(breakScissor, 1);
+	}
+	else if (prev.state.mixedBlend != gDrawState.mixedBlend ||
+		prev.state.blendSrc != gDrawState.blendSrc ||
+		prev.state.blendDst != gDrawState.blendDst)
+	{
+		PVZ_PERF_COUNT(breakBlend, 1);
+	}
+	else if (prev.state.useTexture != gDrawState.useTexture ||
+		(gDrawState.useTexture != 0 && prev.state.texture != gDrawState.texture))
+	{
+		PVZ_PERF_COUNT(breakTex, 1);
+	}
+	else if (gDrawState.useTexture != 0 &&
+		(prev.state.filter != gDrawState.filter ||
+		 prev.state.sharpenTexel[0] != gDrawState.sharpenTexel[0] ||
+		 prev.state.sharpenTexel[1] != gDrawState.sharpenTexel[1]))
+	{
+		PVZ_PERF_COUNT(breakSamplerSharpen, 1);
+	}
+	else if (PVZ_PERF_MERGE_ENABLED())
+	{
+		prev.count += aCount;
+		PVZ_PERF_COUNT(cmdMerged, 1);
+		return;
+	}
+
+	gDrawCommands.push_back({aKind, GlModeForBatchKind(aKind), gPrimitiveStart, aCount, gDrawState});
 }
 
-static void GfxFlush()
+static void GfxFlush(GfxFlushReason reason = GfxFlushReason::ExplicitFlush)
 {
 	GfxEnd();
-	GfxSubmit();
+	GfxSubmit(reason);
 }
 
 static void GfxEnsureSpace(int theAdditional)
 {
-	if (gVertexMode == (GLenum)-1 || gNumVertices + theAdditional <= MAX_VERTICES) return;
-	GLenum oldMode = gVertexMode;
+	if (gBatchKind == GfxBatchKind::None || gNumVertices + theAdditional <= MAX_VERTICES) return;
+	GfxBatchKind oldKind = gBatchKind;
 	GfxEnd();
-	GfxSubmit();
-	GfxBegin(oldMode);
+	GfxSubmit(GfxFlushReason::BufferFull);
+	GfxBegin(oldKind);
 }
 
 static void GfxAddVertices(const GLVertex *arr, int arrCount)
 {
-	if (gVertexMode == (GLenum)-1) return;
+	if (gBatchKind == GfxBatchKind::None) return;
 	if (arrCount <= 0) return;
 
 	GfxEnsureSpace(arrCount);
@@ -259,15 +392,19 @@ static void GfxAddVertices(VertexList &arr)
 }
 
 static void GfxAddVertices(const TriVertex arr[][3], int arrCount, unsigned int theColor,
-						   float tx, float ty, float aMaxTotalU, float aMaxTotalV, const uint8_t* theDrawModes = nullptr)
+						   float tx, float ty, float uScale, float vScale,
+						   const uint8_t* theDrawModes = nullptr,
+						   float uOffset = 0.0f, float vOffset = 0.0f,
+						   const float* uvBounds = kSentinelUvBounds)
 {
-	if (gVertexMode == (GLenum)-1) return;
+	if (gBatchKind == GfxBatchKind::None) return;
 	if (arrCount <= 0) return;
 
 	GfxEnsureSpace(arrCount * 3);
 	if (arrCount * 3 > MAX_VERTICES)
 		gVertices.resize(arrCount * 3);
 
+	const float* b = uvBounds ? uvBounds : kSentinelUvBounds;
 	GLVertex* dst = gVertices.data() + gNumVertices;
 	for (int tri = 0; tri < arrCount; tri++)
 	{
@@ -279,28 +416,64 @@ static void GfxAddVertices(const TriVertex arr[][3], int arrCount, unsigned int 
 			dst[i].sz    = theDrawModes != nullptr && theDrawModes[tri] == Graphics::DRAWMODE_ADDITIVE ? 1.0f : 0.0f;
 			const uint32_t aColor = GetColorFromTriVertex(v[i], theColor);
 			dst[i].color = gDrawOpacity == 1.0f ? aColor : ApplyDrawOpacity(aColor);
-			dst[i].tu    = v[i].u * aMaxTotalU;
-			dst[i].tv    = v[i].v * aMaxTotalV;
+			dst[i].tu    = uOffset + v[i].u * uScale;
+			dst[i].tv    = vOffset + v[i].v * vScale;
+			dst[i].uMin  = b[0];
+			dst[i].vMin  = b[1];
+			dst[i].uMax  = b[2];
+			dst[i].vMax  = b[3];
 		}
 		dst += 3;
 		gNumVertices += 3;
 	}
 }
 
-// Unified GLSL body; VERT_IN / V2F / FRAG_OUT / TEX2D macros from GLPlatform.h.
+static inline bool SameTriVertex(const TriVertex& a, const TriVertex& b) noexcept
+{
+	return a.x == b.x && a.y == b.y && a.u == b.u && a.v == b.v && a.color == b.color;
+}
+
+static bool IsQuadTrianglePairs(const TriVertex arr[][3], int triCount) noexcept
+{
+	if (triCount < 2 || (triCount & 1) != 0)
+		return false;
+	for (int i = 0; i < triCount; i += 2)
+	{
+		if (!SameTriVertex(arr[i][2], arr[i + 1][0]) || !SameTriVertex(arr[i][1], arr[i + 1][1]))
+			return false;
+	}
+	return true;
+}
+
+static void GfxBindMainVertexAttribs()
+{
+	glVertexAttribPointer(0, 3, GL_FLOAT,        GL_FALSE, sizeof(GLVertex), reinterpret_cast<const void*>(offsetof(GLVertex, sx)));
+	glEnableVertexAttribArray(0);
+	glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE,  sizeof(GLVertex), reinterpret_cast<const void*>(offsetof(GLVertex, color)));
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(2, 2, GL_FLOAT,        GL_FALSE, sizeof(GLVertex), reinterpret_cast<const void*>(offsetof(GLVertex, tu)));
+	glEnableVertexAttribArray(2);
+	glVertexAttribPointer(3, 4, GL_FLOAT,        GL_FALSE, sizeof(GLVertex), reinterpret_cast<const void*>(offsetof(GLVertex, uMin)));
+	glEnableVertexAttribArray(3);
+}
+
+// Unified GLSL body; VERT_IN / V2F / FRAG_OUT / TEX2D / UV_PREC macros supplied by GLPlatform.h & shaderCompile.
 static constexpr const char *SHADER_CODE = R"DELIMITER(
 V2F vec4 v_color;
-V2F vec2 v_uv;
+V2F UV_PREC vec2 v_uv;
+V2F UV_PREC vec4 v_uvBounds;
 V2F float v_additive;
 
 #ifdef VERTEX
 	uniform mat4 u_viewProj;
 	VERT_IN vec3 a_position;
 	VERT_IN vec4 a_color;
-	VERT_IN vec2 a_uv;
+	VERT_IN UV_PREC vec2 a_uv;
+	VERT_IN UV_PREC vec4 a_uvBounds;
 	void main() {
 		v_color = a_color;
 		v_uv = a_uv;
+		v_uvBounds = a_uvBounds;
 		v_additive = a_position.z;
 		gl_Position = u_viewProj * vec4(a_position.xy, 0.0, 1.0);
 	}
@@ -308,16 +481,14 @@ V2F float v_additive;
 #ifdef FRAGMENT
 	uniform sampler2D u_texture;
 	uniform int u_useTexture;
-	uniform vec4 u_uvBounds;
-	uniform int u_clampUvEnabled;
 	uniform int u_mixedBlend;
 	uniform vec2 u_sharpenTexel;
 
-	vec4 SampleBounded(vec2 uv) {
-		return TEX2D(u_texture, clamp(uv, u_uvBounds.xy, u_uvBounds.zw));
+	vec4 SampleBounded(UV_PREC vec2 uv) {
+		return TEX2D(u_texture, clamp(uv, v_uvBounds.xy, v_uvBounds.zw));
 	}
 
-	vec4 Sharpen(vec2 uv, vec4 center) {
+	vec4 Sharpen(UV_PREC vec2 uv, vec4 center) {
 		vec4 left  = SampleBounded(uv - vec2(u_sharpenTexel.x, 0.0));
 		vec4 right = SampleBounded(uv + vec2(u_sharpenTexel.x, 0.0));
 		vec4 up    = SampleBounded(uv - vec2(0.0, u_sharpenTexel.y));
@@ -334,7 +505,7 @@ V2F float v_additive;
 	void main() {
 		vec4 fragColor = v_color;
 		if (u_useTexture != 0) {
-			vec2 uv = (u_clampUvEnabled != 0) ? clamp(v_uv, u_uvBounds.xy, u_uvBounds.zw) : v_uv;
+			UV_PREC vec2 uv = clamp(v_uv, v_uvBounds.xy, v_uvBounds.zw);
 			vec4 sampleColor = TEX2D(u_texture, uv);
 			if (u_sharpenTexel.x > 0.0)
 				sampleColor = Sharpen(uv, sampleColor);
@@ -353,10 +524,10 @@ V2F float v_additive;
 
 static GLuint shaderCompile(const char *src, uint32_t srcLen, GLenum type)
 {
-	// GLSL ES 1.00 for native ES contexts; GLSL 1.20 for desktop GL fallback.
+	// GLSL ES 1.00 for native ES contexts (explicit highp for atlas UVs when supported); GLSL 1.20 for desktop GL fallback.
 	const char *versionLine = gDesktopGLFallback
-		? "#version 120\n"
-		: "#version 100\nprecision mediump float;\n";
+		? "#version 120\n#define UV_PREC\n"
+		: "#version 100\n#ifdef GL_FRAGMENT_PRECISION_HIGH\n#define UV_PREC highp\n#else\n#define UV_PREC mediump\n#endif\nprecision mediump float;\n";
 	const char *macros = (type == GL_VERTEX_SHADER)
 		? GLSL_VERT_MACROS "#define VERTEX\n"
 		: GLSL_FRAG_MACROS "#define FRAGMENT\n";
@@ -401,8 +572,8 @@ static GLuint shaderLoad(const char *src)
 	glAttachShader(prog, vert);
 	glAttachShader(prog, frag);
 
-	const char *attribs[] = { "a_position", "a_color", "a_uv" };
-	for (int i = 0; i < 3; i++)
+	const char *attribs[] = { "a_position", "a_color", "a_uv", "a_uvBounds" };
+	for (int i = 0; i < 4; i++)
 		glBindAttribLocation(prog, i, attribs[i]);
 
 	glLinkProgram(prog);
@@ -766,14 +937,209 @@ TextureData::~TextureData()
 	ReleaseTextures();
 }
 
+namespace
+{
+constexpr int kAtlasPad = 2;
+constexpr int kAtlasMaxSpriteDim = 512;
+
+struct AtlasShelf
+{
+	int y = 0;
+	int height = 0;
+	int cursorX = 0;
+};
+
+struct AtlasPage
+{
+	GLuint texture = 0;
+	int size = 0;
+	int usedY = 0;
+	std::vector<AtlasShelf> shelves;
+};
+
+struct GpuAtlasPool
+{
+	int pageSize = 2048;
+	std::vector<AtlasPage> linearPages;
+	std::vector<AtlasPage> nearestPages;
+	GLInterface::GpuAtlasStats stats{};
+
+	void Init(int maxTexSize, bool highpFrag)
+	{
+		const int cap = highpFrag ? 2048 : 1024;
+		pageSize = std::min(cap, maxTexSize);
+		stats.mPageSize = pageSize;
+		stats.mHighpFragSupported = highpFrag;
+	}
+
+	void ResetMetadata()
+	{
+		linearPages.clear();
+		nearestPages.clear();
+		const int savedSize = pageSize;
+		const bool savedHighp = stats.mHighpFragSupported;
+		stats = {};
+		stats.mPageSize = savedSize;
+		stats.mHighpFragSupported = savedHighp;
+	}
+
+	void ReleaseAll()
+	{
+		for (const auto& p : linearPages)
+			if (p.texture != 0) glDeleteTextures(1, &p.texture);
+		for (const auto& p : nearestPages)
+			if (p.texture != 0) glDeleteTextures(1, &p.texture);
+		ResetMetadata();
+	}
+
+	bool Insert(bool linear, int physW, int physH, const uint32_t* rgbaPixels, bool isHd2x, TextureDataPiece& outPiece)
+	{
+		const int allocW = physW + kAtlasPad * 2;
+		const int allocH = physH + kAtlasPad * 2;
+		if (pageSize <= 0 || allocW > pageSize || allocH > pageSize)
+			return false;
+
+		auto& pages = linear ? linearPages : nearestPages;
+		int bestPage = -1;
+		int bestShelf = -1;
+		int bestWaste = 0x7FFFFFFF;
+		for (int pi = 0; pi < static_cast<int>(pages.size()); ++pi)
+		{
+			auto& pg = pages[pi];
+			for (int si = 0; si < static_cast<int>(pg.shelves.size()); ++si)
+			{
+				const auto& sh = pg.shelves[si];
+				if (sh.cursorX + allocW <= pg.size && allocH <= sh.height)
+				{
+					const int waste = sh.height - allocH;
+					if (waste < bestWaste)
+					{
+						bestWaste = waste;
+						bestPage = pi;
+						bestShelf = si;
+					}
+				}
+			}
+		}
+
+		int slotX = 0, slotY = 0;
+		AtlasPage* targetPage = nullptr;
+		if (bestPage >= 0 && bestWaste <= 32)
+		{
+			targetPage = &pages[bestPage];
+			auto& sh = targetPage->shelves[bestShelf];
+			slotX = sh.cursorX;
+			slotY = sh.y;
+			sh.cursorX += allocW;
+		}
+		else
+		{
+			// Try opening a new shelf in an existing page first to keep height packing tight.
+			for (auto& pg : pages)
+			{
+				if (pg.usedY + allocH <= pg.size)
+				{
+					targetPage = &pg;
+					slotX = 0;
+					slotY = pg.usedY;
+					pg.shelves.push_back({pg.usedY, allocH, allocW});
+					pg.usedY += allocH;
+					break;
+				}
+			}
+			// Fallback to any existing shelf with >32px slack before creating a brand new page.
+			if (!targetPage && bestPage >= 0)
+			{
+				targetPage = &pages[bestPage];
+				auto& sh = targetPage->shelves[bestShelf];
+				slotX = sh.cursorX;
+				slotY = sh.y;
+				sh.cursorX += allocW;
+			}
+		}
+
+		if (!targetPage)
+		{
+			while (glGetError() != GL_NO_ERROR) {}
+			GLuint tex = 0;
+			glGenTextures(1, &tex);
+			if (tex == 0)
+				return false;
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, tex);
+			const GLint flt = linear ? GL_LINEAR : GL_NEAREST;
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, flt);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, flt);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pageSize, pageSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+			if (glGetError() != GL_NO_ERROR)
+			{
+				glDeleteTextures(1, &tex);
+				return false;
+			}
+			pages.push_back({tex, pageSize, allocH, {{0, allocH, allocW}}});
+			targetPage = &pages.back();
+			slotX = 0;
+			slotY = 0;
+			stats.mLinearPages = static_cast<int>(linearPages.size());
+			stats.mNearestPages = static_cast<int>(nearestPages.size());
+			const uint64_t pagePixels = static_cast<uint64_t>(pageSize) * static_cast<uint64_t>(pageSize);
+			stats.mTotalPixels += pagePixels;
+			stats.mVramBytes += pagePixels * 4u;
+		}
+
+		// Build transient padded RGBA8 tile with 2px extruded edges, upload, and immediately release.
+		std::vector<uint32_t> padded(static_cast<size_t>(allocW) * static_cast<size_t>(allocH));
+		for (int y = 0; y < physH; ++y)
+		{
+			uint32_t* dstRow = padded.data() + static_cast<size_t>(y + kAtlasPad) * allocW;
+			const uint32_t* srcRow = rgbaPixels + static_cast<size_t>(y) * physW;
+			for (int p = 0; p < kAtlasPad; ++p)
+				dstRow[p] = srcRow[0];
+			memcpy(dstRow + kAtlasPad, srcRow, static_cast<size_t>(physW) * sizeof(uint32_t));
+			for (int p = 0; p < kAtlasPad; ++p)
+				dstRow[kAtlasPad + physW + p] = srcRow[physW - 1];
+		}
+		const uint32_t* topSrc = padded.data() + static_cast<size_t>(kAtlasPad) * allocW;
+		for (int p = 0; p < kAtlasPad; ++p)
+			memcpy(padded.data() + static_cast<size_t>(p) * allocW, topSrc, static_cast<size_t>(allocW) * sizeof(uint32_t));
+		const uint32_t* botSrc = padded.data() + static_cast<size_t>(kAtlasPad + physH - 1) * allocW;
+		for (int p = 0; p < kAtlasPad; ++p)
+			memcpy(padded.data() + static_cast<size_t>(kAtlasPad + physH + p) * allocW, botSrc, static_cast<size_t>(allocW) * sizeof(uint32_t));
+
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, targetPage->texture);
+		glTexSubImage2D(GL_TEXTURE_2D, 0, slotX, slotY, allocW, allocH, GL_RGBA, GL_UNSIGNED_BYTE, padded.data());
+
+		outPiece = TextureDataPiece{targetPage->texture, targetPage->size, targetPage->size, 0, 0,
+			slotX + kAtlasPad, slotY + kAtlasPad, true};
+		++stats.mSpritesTotal;
+		if (isHd2x) ++stats.mSpritesHd2x;
+		else ++stats.mSpritesSd1x;
+		stats.mUsedPixels += static_cast<uint64_t>(allocW) * static_cast<uint64_t>(allocH);
+		return true;
+	}
+};
+
+GpuAtlasPool gGpuAtlas;
+} // namespace
+
+GLInterface::GpuAtlasStats GLInterface::GetGpuAtlasStats()
+{
+	return gGpuAtlas.stats;
+}
+
 void TextureData::ReleaseTextures()
 {
 	GfxFlush();
 	gAppliedTextureValid = false;
 	for (auto &piece : mTextures)
-		glDeleteTextures(1, &piece.mTexture);
+		if (!piece.mIsAtlas && piece.mTexture != 0)
+			glDeleteTextures(1, &piece.mTexture);
 	mTextures.clear();
 	mTexMemSize = 0;
+	mInAtlas = false;
 }
 
 void TextureData::CreateTextureDimensions(MemoryImage *theImage)
@@ -851,6 +1217,39 @@ bool TextureData::CreateHdTextures(MemoryImage* theImage)
 	for (auto& aPixel : aPixels)
 		aPixel = ArgbToRgba(aPixel);
 
+	if (PVZ_PERF_ATLAS_ENABLED() && !mAtlasBanned)
+	{
+		if (aRepeat)
+			++gGpuAtlas.stats.mExcludedRepeat;
+		else if (theImage->mIsVolatile)
+			++gGpuAtlas.stats.mExcludedVolatile;
+		else if (aWidth > kAtlasMaxSpriteDim || aHeight > kAtlasMaxSpriteDim)
+			++gGpuAtlas.stats.mExcludedTooLarge;
+		else
+		{
+			TextureDataPiece aPiece{};
+			if (gGpuAtlas.Insert(true, aWidth, aHeight, aPixels.data(), true, aPiece))
+			{
+				mTextures.clear();
+				mTextures.push_back(aPiece);
+				mInAtlas = true;
+				mTexVecWidth = 1;
+				mTexVecHeight = 1;
+				mTexPieceWidth = aWidth;
+				mTexPieceHeight = aHeight;
+				mMaxTotalU = static_cast<float>(aWidth) / static_cast<float>(aPiece.mWidth);
+				mMaxTotalV = static_cast<float>(aHeight) / static_cast<float>(aPiece.mHeight);
+				mWidth = theImage->mWidth;
+				mHeight = theImage->mHeight;
+				mBitsChangedCount = theImage->mBitsChangedCount;
+				mPixelFormat = PixelFormat_A8R8G8B8;
+				mTexMemSize = 0;
+				gAppliedTextureValid = false;
+				return true;
+			}
+		}
+	}
+
 	glActiveTexture(GL_TEXTURE0);
 	glGetError();
 	std::vector<uint32_t> aTile;
@@ -908,8 +1307,67 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 	theImage->DeleteSWBuffers();
 	theImage->CommitBits();
 
+	if (mInAtlas || (mPixelFormat != PixelFormat_Unknown && theImage->mBitsChangedCount != mBitsChangedCount))
+	{
+		if (mInAtlas)
+			++gGpuAtlas.stats.mExcludedMutatedFallback;
+		mAtlasBanned = true;
+	}
+
 	if (ImageLib::HasHdOverride(theImage->mTextureSource) && CreateHdTextures(theImage))
 		return;
+
+	const int aWidth  = theImage->GetWidth();
+	const int aHeight = theImage->GetHeight();
+	const bool aRepeat = (theImage->mRenderFlags & RenderImageFlag_Repeat) != 0;
+	if (PVZ_PERF_ATLAS_ENABLED() && !mAtlasBanned && aWidth > 0 && aHeight > 0)
+	{
+		if (aRepeat)
+			++gGpuAtlas.stats.mExcludedRepeat;
+		else if (theImage->mIsVolatile)
+			++gGpuAtlas.stats.mExcludedVolatile;
+		else if (aWidth > kAtlasMaxSpriteDim || aHeight > kAtlasMaxSpriteDim)
+			++gGpuAtlas.stats.mExcludedTooLarge;
+		else if (theImage->mColorTable == nullptr ? (theImage->GetBits() != nullptr) : (theImage->mColorIndices != nullptr))
+		{
+			std::vector<uint32_t> aRgba(static_cast<size_t>(aWidth) * static_cast<size_t>(aHeight));
+			if (theImage->mColorTable == nullptr)
+			{
+				const uint32_t* src = theImage->GetBits();
+				for (size_t i = 0; i < aRgba.size(); ++i)
+					aRgba[i] = ArgbToRgba(src[i]);
+			}
+			else
+			{
+				const uint8_t* idx = theImage->mColorIndices.get();
+				const uint32_t* pal = theImage->mColorTable.get();
+				for (size_t i = 0; i < aRgba.size(); ++i)
+					aRgba[i] = ArgbToRgba(pal[idx[i]]);
+			}
+			ReleaseTextures();
+			TextureDataPiece aPiece{};
+			if (gGpuAtlas.Insert(gLinearFilter, aWidth, aHeight, aRgba.data(), false, aPiece))
+			{
+				mTextures.push_back(aPiece);
+				mInAtlas = true;
+				mTextureScale = 1;
+				mTexVecWidth = 1;
+				mTexVecHeight = 1;
+				mTexPieceWidth = aWidth;
+				mTexPieceHeight = aHeight;
+				mMaxTotalU = static_cast<float>(aWidth) / static_cast<float>(aPiece.mWidth);
+				mMaxTotalV = static_cast<float>(aHeight) / static_cast<float>(aPiece.mHeight);
+				mWidth = theImage->mWidth;
+				mHeight = theImage->mHeight;
+				mBitsChangedCount = theImage->mBitsChangedCount;
+				mPixelFormat = PixelFormat_A8R8G8B8;
+				mImageFlags = theImage->mRenderFlags & RenderImageFlag_TextureMask;
+				mTexMemSize = 0;
+				gAppliedTextureValid = false;
+				return;
+			}
+		}
+	}
 
 	PixelFormat aFormat = PixelFormat_A8R8G8B8;
 
@@ -927,7 +1385,7 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 		aFormat = PixelFormat_A4R4G4B4;
 
 	bool createTextures = false;
-	if (mTextureScale != 1 || mWidth != theImage->mWidth || mHeight != theImage->mHeight
+	if (mInAtlas || mTextureScale != 1 || mWidth != theImage->mWidth || mHeight != theImage->mHeight
 		|| aFormat != mPixelFormat
 		|| (theImage->mRenderFlags & RenderImageFlag_TextureMask) != mImageFlags)
 	{
@@ -939,8 +1397,6 @@ void TextureData::CreateTextures(MemoryImage *theImage)
 		createTextures = true;
 	}
 
-	int aHeight = theImage->GetHeight();
-	int aWidth  = theImage->GetWidth();
 	int fmtSize = (aFormat == PixelFormat_R5G6B5 || aFormat == PixelFormat_A4R4G4B4) ? 2 : 4;
 
 	int idx = 0;
@@ -985,6 +1441,34 @@ const TextureDataPiece& TextureData::GetTexture(int x, int y, int &width, int &h
 								float &u1, float &v1, float &u2, float &v2,
 								float *uvBounds, const Rect& theSrcRect)
 {
+	if (mInAtlas)
+	{
+		const auto& aPiece = mTextures[0];
+		const int aLeft = aPiece.mAtlasX + x * mTextureScale;
+		const int aTop = aPiece.mAtlasY + y * mTextureScale;
+		const int aRight = std::min(aLeft + width * mTextureScale, aPiece.mAtlasX + mWidth * mTextureScale);
+		const int aBottom = std::min(aTop + height * mTextureScale, aPiece.mAtlasY + mHeight * mTextureScale);
+		width = (aRight - aLeft) / mTextureScale;
+		height = (aBottom - aTop) / mTextureScale;
+
+		const float aInvW = 1.0f / static_cast<float>(aPiece.mWidth);
+		const float aInvH = 1.0f / static_cast<float>(aPiece.mHeight);
+		u1 = static_cast<float>(aLeft) * aInvW;
+		v1 = static_cast<float>(aTop) * aInvH;
+		u2 = static_cast<float>(aRight) * aInvW;
+		v2 = static_cast<float>(aBottom) * aInvH;
+
+		const float aHalfU = 0.5f * aInvW;
+		const float aHalfV = 0.5f * aInvH;
+		const float aMidU = (u1 + u2) * 0.5f;
+		const float aMidV = (v1 + v2) * 0.5f;
+		uvBounds[0] = std::min(u1 + aHalfU, aMidU);
+		uvBounds[1] = std::min(v1 + aHalfV, aMidV);
+		uvBounds[2] = std::max(u2 - aHalfU, aMidU);
+		uvBounds[3] = std::max(v2 - aHalfV, aMidV);
+		return aPiece;
+	}
+
 	const int aPhysicalX = x * mTextureScale;
 	const int aPhysicalY = y * mTextureScale;
 	const int aTileX = aPhysicalX / mTexPieceWidth;
@@ -1044,16 +1528,14 @@ static void SetLinearFilter(bool linear)
 	gLinearFilter = linear;
 }
 
-static void GfxBindTexture(const TextureDataPiece& thePiece, const float* uvBounds, bool clampUv, bool theHd)
+static void GfxBindTexture(const TextureDataPiece& thePiece, bool clampUv, bool theHd)
 {
 	gDrawState.texture = thePiece.mTexture;
 	const bool aLinear = gLinearFilter || theHd;
 	const bool aSharpen = gSharpenTextures && aLinear && clampUv;
-	gDrawState.sharpenTexel[0] = aSharpen ? 1.0f / thePiece.mWidth : 0.0f;
-	gDrawState.sharpenTexel[1] = aSharpen ? 1.0f / thePiece.mHeight : 0.0f;
+	gDrawState.sharpenTexel[0] = aSharpen ? 1.0f / static_cast<float>(thePiece.mWidth) : 0.0f;
+	gDrawState.sharpenTexel[1] = aSharpen ? 1.0f / static_cast<float>(thePiece.mHeight) : 0.0f;
 	gDrawState.filter = aLinear ? GL_LINEAR : GL_NEAREST;
-	gDrawState.clampUv = clampUv ? 1 : 0;
-	memcpy(gDrawState.uvBounds, uvBounds, sizeof(gDrawState.uvBounds));
 }
 
 void TextureData::Blt(float theX, float theY, const Rect& theSrcRect, const Color& theColor)
@@ -1085,13 +1567,13 @@ void TextureData::Blt(float theX, float theY, const Rect& theSrcRect, const Colo
 			float x = dstX, y = dstY;
 
 			GLVertex v[4] = {
-				{ x,     y,     0, aColor, u1, v1 },
-				{ x,     y + h, 0, aColor, u1, v2 },
-				{ x + w, y,     0, aColor, u2, v1 },
-				{ x + w, y + h, 0, aColor, u2, v2 },
+				{ x,     y,     0, aColor, u1, v1, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ x,     y + h, 0, aColor, u1, v2, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ x + w, y,     0, aColor, u2, v1, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ x + w, y + h, 0, aColor, u2, v2, uvb[0], uvb[1], uvb[2], uvb[3] },
 			};
-			GfxBindTexture(piece, uvb, true, mTextureScale != 1);
-			GfxBegin(GL_TRIANGLE_STRIP);
+			GfxBindTexture(piece, true, mTextureScale != 1);
+			GfxBegin(GfxBatchKind::IndexedQuads);
 			GfxAddVertices(v, 4);
 			GfxEnd();
 
@@ -1178,7 +1660,7 @@ static void DrawPolyClipped(const Rect *clip, const VertexList &list)
 
 	if (out->size() >= 3)
 	{
-		GfxBegin(GL_TRIANGLE_FAN);
+		GfxBegin(GfxBatchKind::TriangleFan);
 		GfxAddVertices(*out);
 		GfxEnd();
 	}
@@ -1253,16 +1735,16 @@ void TextureData::BltTransformed(const SexyMatrix3 &theTrans, const Rect& theSrc
 			}
 
 			GLVertex vtx[4] = {
-				{ tp[0].x, tp[0].y, 0, aColor, u1, v1 },
-				{ tp[1].x, tp[1].y, 0, aColor, u1, v2 },
-				{ tp[2].x, tp[2].y, 0, aColor, u2, v1 },
-				{ tp[3].x, tp[3].y, 0, aColor, u2, v2 },
+				{ tp[0].x, tp[0].y, 0, aColor, u1, v1, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ tp[1].x, tp[1].y, 0, aColor, u1, v2, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ tp[2].x, tp[2].y, 0, aColor, u2, v1, uvb[0], uvb[1], uvb[2], uvb[3] },
+				{ tp[3].x, tp[3].y, 0, aColor, u2, v2, uvb[0], uvb[1], uvb[2], uvb[3] },
 			};
-			GfxBindTexture(piece, uvb, true, mTextureScale != 1);
+			GfxBindTexture(piece, true, mTextureScale != 1);
 
 			if (!clipped)
 			{
-				GfxBegin(GL_TRIANGLE_STRIP);
+				GfxBegin(GfxBatchKind::IndexedQuads);
 				GfxAddVertices(vtx, 4);
 				GfxEnd();
 			}
@@ -1284,25 +1766,64 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 							   unsigned int theColor, float tx, float ty, bool clampUv, const uint8_t* theDrawModes)
 {
 	gDrawState.useTexture = 1;
-	if (mMaxTotalU <= 1.0 && mMaxTotalV <= 1.0)
+	if (mInAtlas || (mMaxTotalU <= 1.0 && mMaxTotalV <= 1.0))
 	{
-		// Single-texture fast path
+		// Single-texture (including GPU atlas slot) fast path
 		TextureDataPiece& piece = mTextures[0];
-		float halfU = 0.5f / piece.mWidth;
-		float halfV = 0.5f / piece.mHeight;
-		float midU = mMaxTotalU * 0.5f;
-		float midV = mMaxTotalV * 0.5f;
-		float uvb[4] = {
-			std::min(halfU, midU),
-			std::min(halfV, midV),
-			std::max(mMaxTotalU - halfU, midU),
-			std::max(mMaxTotalV - halfV, midV)
+		const float aInvW = 1.0f / static_cast<float>(piece.mWidth);
+		const float aInvH = 1.0f / static_cast<float>(piece.mHeight);
+		const float uOffset = mInAtlas ? static_cast<float>(piece.mAtlasX) * aInvW : 0.0f;
+		const float vOffset = mInAtlas ? static_cast<float>(piece.mAtlasY) * aInvH : 0.0f;
+		const float uScale  = mInAtlas ? static_cast<float>(mWidth * mTextureScale) * aInvW : mMaxTotalU;
+		const float vScale  = mInAtlas ? static_cast<float>(mHeight * mTextureScale) * aInvH : mMaxTotalV;
+		const float halfU = 0.5f * aInvW;
+		const float halfV = 0.5f * aInvH;
+		const float midU = uOffset + uScale * 0.5f;
+		const float midV = vOffset + vScale * 0.5f;
+		const float uvb[4] = {
+			std::min(uOffset + halfU, midU),
+			std::min(vOffset + halfV, midV),
+			std::max(uOffset + uScale - halfU, midU),
+			std::max(vOffset + vScale - halfV, midV)
 		};
 		glActiveTexture(GL_TEXTURE0);
-		GfxBindTexture(piece, uvb, clampUv, mTextureScale != 1);
+		GfxBindTexture(piece, clampUv, mTextureScale != 1);
+		const float* aActiveBounds = (clampUv || gDrawState.sharpenTexel[0] > 0.0f) ? uvb : kSentinelUvBounds;
 
-		GfxBegin(GL_TRIANGLES);
-		GfxAddVertices(theVertices, theNumTriangles, theColor, tx, ty, mMaxTotalU, mMaxTotalV, theDrawModes);
+		// Unify unclipped 4-corner quads (v0,v1,v2 + v2,v1,v3) into PRIM_INDEXED_QUADS when not using u_mixedBlend.
+		if (theDrawModes == nullptr && IsQuadTrianglePairs(theVertices, theNumTriangles))
+		{
+			GfxBegin(GfxBatchKind::IndexedQuads);
+			GLVertex aChunk[256];
+			int aChunkVerts = 0;
+			for (int tri = 0; tri < theNumTriangles; tri += 2)
+			{
+				const TriVertex* t0 = theVertices[tri];
+				const TriVertex& v3 = theVertices[tri + 1][2];
+				const TriVertex qv[4] = { t0[0], t0[1], t0[2], v3 };
+				for (int i = 0; i < 4; ++i)
+				{
+					aChunk[aChunkVerts++] = {
+						qv[i].x + tx, qv[i].y + ty, 0.0f,
+						GetColorFromTriVertex(qv[i], theColor),
+						uOffset + qv[i].u * uScale, vOffset + qv[i].v * vScale,
+						aActiveBounds[0], aActiveBounds[1], aActiveBounds[2], aActiveBounds[3]
+					};
+				}
+				if (aChunkVerts == 256)
+				{
+					GfxAddVertices(aChunk, aChunkVerts);
+					aChunkVerts = 0;
+				}
+			}
+			if (aChunkVerts > 0)
+				GfxAddVertices(aChunk, aChunkVerts);
+			GfxEnd();
+			return;
+		}
+
+		GfxBegin(GfxBatchKind::Triangles);
+		GfxAddVertices(theVertices, theNumTriangles, theColor, tx, ty, uScale, vScale, theDrawModes, uOffset, vOffset, aActiveBounds);
 		GfxEnd();
 		return;
 	}
@@ -1312,9 +1833,9 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 	{
 		TriVertex* tv = (TriVertex*)theVertices[tri];
 		GLVertex vtx[3] = {
-			{ tv[0].x+tx, tv[0].y+ty, 0, GetColorFromTriVertex(tv[0], theColor), tv[0].u*mMaxTotalU, tv[0].v*mMaxTotalV },
-			{ tv[1].x+tx, tv[1].y+ty, 0, GetColorFromTriVertex(tv[1], theColor), tv[1].u*mMaxTotalU, tv[1].v*mMaxTotalV },
-			{ tv[2].x+tx, tv[2].y+ty, 0, GetColorFromTriVertex(tv[2], theColor), tv[2].u*mMaxTotalU, tv[2].v*mMaxTotalV },
+			{ tv[0].x+tx, tv[0].y+ty, 0, GetColorFromTriVertex(tv[0], theColor), tv[0].u*mMaxTotalU, tv[0].v*mMaxTotalV, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+			{ tv[1].x+tx, tv[1].y+ty, 0, GetColorFromTriVertex(tv[1], theColor), tv[1].u*mMaxTotalU, tv[1].v*mMaxTotalV, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+			{ tv[2].x+tx, tv[2].y+ty, 0, GetColorFromTriVertex(tv[2], theColor), tv[2].u*mMaxTotalU, tv[2].v*mMaxTotalV, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
 		};
 
 		float minU = mMaxTotalU, minV = mMaxTotalV, maxU = 0, maxV = 0;
@@ -1370,11 +1891,18 @@ void TextureData::BltTriangles(const TriVertex theVertices[][3], int theNumTrian
 				}
 				if (vl.size() >= 3)
 				{
-					if (theDrawModes != nullptr && theDrawModes[tri] == Graphics::DRAWMODE_ADDITIVE)
-						for (int k = 0; k < (int)vl.size(); k++)
+					GfxBindTexture(piece, clampUv, mTextureScale != 1);
+					const float* aActiveBounds = (clampUv || gDrawState.sharpenTexel[0] > 0.0f) ? uvb : kSentinelUvBounds;
+					for (int k = 0; k < (int)vl.size(); k++)
+					{
+						if (theDrawModes != nullptr && theDrawModes[tri] == Graphics::DRAWMODE_ADDITIVE)
 							vl[k].sz = 1.0f;
-					GfxBindTexture(piece, uvb, clampUv, mTextureScale != 1);
-					GfxBegin(GL_TRIANGLE_FAN);
+						vl[k].uMin = aActiveBounds[0];
+						vl[k].vMin = aActiveBounds[1];
+						vl[k].uMax = aActiveBounds[2];
+						vl[k].vMax = aActiveBounds[3];
+					}
+					GfxBegin(GfxBatchKind::TriangleFan);
 					GfxAddVertices(vl);
 					GfxEnd();
 				}
@@ -1399,7 +1927,8 @@ GLInterface::GLInterface(SexyAppBase* theApp)
 	mNextCursorX = mNextCursorY = 0;
 	mCursorX = mCursorY = 0;
 
-	gVertexMode  = (GLenum)-1;
+	gBatchKind = GfxBatchKind::None;
+	gLastFlushReason = GfxFlushReason::FrameStart;
 	gNumVertices = 0;
 	gDrawCommands.clear();
 	gAppliedStateValid = false;
@@ -1414,11 +1943,17 @@ GLInterface::~GLInterface()
 	ReleaseBattleLightmap();
 	mScreenImage.reset();
 	Flush();
+	if (gQuadIndexBuffer != 0)
+	{
+		glDeleteBuffers(1, &gQuadIndexBuffer);
+		gQuadIndexBuffer = 0;
+	}
 	for (auto *img : mImageSet)
 	{
 		delete img->mRenderData;
 		img->mRenderData = nullptr;
 	}
+	gGpuAtlas.ReleaseAll();
 }
 
 void GLInterface::SetDrawMode(int theDrawMode)
@@ -1671,7 +2206,7 @@ void GLInterface::DrawWideBackdrop()
 	ScopedScreenClip aClip(*this, nullptr);
 	SetDrawMode(Graphics::DRAWMODE_NORMAL);
 	gDrawState.useTexture = 0;
-	GfxBegin(GL_TRIANGLES);
+	GfxBegin(GfxBatchKind::Triangles);
 	constexpr uint32_t anOuter = 0xFF151311u;
 	constexpr uint32_t anInner = 0xFF302821u;
 	const auto aBand = [&](float theLeft, float theRight, uint32_t theLeftColor, uint32_t theRightColor)
@@ -1818,7 +2353,7 @@ void GLInterface::CompositeWideBackdrop()
 	const auto vertex = [](float x, float y, float distance, bool outer, float u, float v)
 	{
 		const uint32_t color = outer ? 0xFFFFFFFFu : 0xFF000000u;
-		return GLVertex{x, y, distance, ArgbToRgba(color), u, v};
+		return GLVertex{x, y, distance, ArgbToRgba(color), u, v, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3]};
 	};
 	// Snap to the same framebuffer columns used by the core scissor.
 	const float aLeft = -1.0f + 2.0f * aLeftPixels / mPixelViewport.mWidth;
@@ -1844,9 +2379,12 @@ void GLInterface::CompositeWideBackdrop()
 	glUseProgram(aBackdrop.mProgram);
 	glViewport(0, 0, WideBlurSize, WideBlurSize);
 	glBindFramebuffer(GL_FRAMEBUFFER, aBackdrop.mFramebuffers[0]);
+	PVZ_PERF_COUNT(glFboSwitches, 1);
 	glUniform1i(aBackdrop.mPass, 0);
 	glUniform2f(aBackdrop.mStep, 0.25f / WideBlurSize, 0.25f / WideBlurSize);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	PVZ_PERF_COUNT(glDrawCalls, 1);
+	PVZ_PERF_COUNT(glVertices, 4);
 
 	constexpr float aBlurStep = 2.0f / WideBlurSize;
 	glUniform1i(aBackdrop.mPass, 1);
@@ -1860,6 +2398,10 @@ void GLInterface::CompositeWideBackdrop()
 		glBindTexture(GL_TEXTURE_2D, aBackdrop.mTextures[1]);
 		glUniform2f(aBackdrop.mStep, 0.0f, aBlurStep);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		PVZ_PERF_COUNT(glFboSwitches, 2);
+		PVZ_PERF_COUNT(glTexBinds, 2);
+		PVZ_PERF_COUNT(glDrawCalls, 2);
+		PVZ_PERF_COUNT(glVertices, 8);
 	}
 
 	glBindFramebuffer(GL_FRAMEBUFFER, aSavedState.mFramebuffer);
@@ -1868,6 +2410,10 @@ void GLInterface::CompositeWideBackdrop()
 	glUniform1i(aBackdrop.mPass, 2);
 	glDrawArrays(GL_TRIANGLE_STRIP, 4, 4);
 	glDrawArrays(GL_TRIANGLE_STRIP, 8, 4);
+	PVZ_PERF_COUNT(glFboSwitches, 2);
+	PVZ_PERF_COUNT(glTexBinds, 1);
+	PVZ_PERF_COUNT(glDrawCalls, 2);
+	PVZ_PERF_COUNT(glVertices, 8);
 }
 
 void GLInterface::ReleaseWideBackdrop()
@@ -1926,10 +2472,12 @@ struct BattleLightmapGLState
 	~BattleLightmapGLState()
 	{
 		glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(mFramebuffer));
+		PVZ_PERF_COUNT(glFboSwitches, 1);
 		glViewport(mViewport[0], mViewport[1], mViewport[2], mViewport[3]);
 		glUseProgram(static_cast<GLuint>(mProgram));
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(mTexture0));
+		PVZ_PERF_COUNT(glTexBinds, 1);
 		glActiveTexture(static_cast<GLenum>(mActiveTexture));
 		if (mBlend)
 			glEnable(GL_BLEND);
@@ -1941,23 +2489,18 @@ struct BattleLightmapGLState
 				static_cast<GLenum>(mBlendSrcAlpha), static_cast<GLenum>(mBlendDstAlpha));
 		else
 			glBlendFunc(static_cast<GLenum>(mBlendSrcRgb), static_cast<GLenum>(mBlendDstRgb));
+		PVZ_PERF_COUNT(glBlendChanges, 1);
 		if (mScissor)
 			glEnable(GL_SCISSOR_TEST);
 		else
 			glDisable(GL_SCISSOR_TEST);
 		glScissor(mScissorBox[0], mScissorBox[1], mScissorBox[2], mScissorBox[3]);
+		PVZ_PERF_COUNT(glScissorChanges, 1);
 		glClearColor(mClearColor[0], mClearColor[1], mClearColor[2], mClearColor[3]);
 		glColorMask(mColorMask[0], mColorMask[1], mColorMask[2], mColorMask[3]);
 		glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(mArrayBuffer));
 		if (static_cast<GLuint>(mArrayBuffer) == gVbo && gVbo != 0)
-		{
-			glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)0);
-			glEnableVertexAttribArray(0);
-			glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GLVertex), (const void*)(sizeof(float) * 3));
-			glEnableVertexAttribArray(1);
-			glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float) * 3 + sizeof(uint32_t)));
-			glEnableVertexAttribArray(2);
-		}
+			GfxBindMainVertexAttribs();
 		gAppliedStateValid = false;
 		gAppliedTextureValid = false;
 	}
@@ -2055,15 +2598,35 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 		mLogicalWidth <= 0.0f || mHeight <= 0)
 		return false;
 
-	// Flush pending draw commands without swapping buffers.
-	GfxFlush();
+	// Flush pending draw commands without swapping buffers (timed separately from lighting pass).
+	{
+		PVZ_PERF_SCOPE(aPreLightFlushTimer, curFrame.preLightFlushNs);
+		GfxFlush();
+	}
 
+	PVZ_PERF_SCOPE(aLightmapFboTimer, curFrame.lightmapFboNs);
+
+	SetLinearFilter(true);
 	if (!CreateImageTexture(theGlowImage) || !theGlowImage->mRenderData ||
 		theGlowImage->mRenderData->mTextures.empty())
 		return false;
-	const GLuint aGlowTex = theGlowImage->mRenderData->mTextures[0].mTexture;
+	const auto* aGlowData = theGlowImage->mRenderData;
+	const auto& aGlowPiece = aGlowData->mTextures[0];
+	const GLuint aGlowTex = aGlowPiece.mTexture;
 	if (!aGlowTex)
 		return false;
+	const float aGlowInvW = 1.0f / static_cast<float>(aGlowPiece.mWidth);
+	const float aGlowInvH = 1.0f / static_cast<float>(aGlowPiece.mHeight);
+	const float aGlowU0 = aGlowData->mInAtlas ? static_cast<float>(aGlowPiece.mAtlasX) * aGlowInvW : 0.0f;
+	const float aGlowV0 = aGlowData->mInAtlas ? static_cast<float>(aGlowPiece.mAtlasY) * aGlowInvH : 0.0f;
+	const float aGlowU1 = aGlowU0 + (aGlowData->mInAtlas ? static_cast<float>(aGlowData->mWidth * aGlowData->mTextureScale) * aGlowInvW : aGlowData->mMaxTotalU);
+	const float aGlowV1 = aGlowV0 + (aGlowData->mInAtlas ? static_cast<float>(aGlowData->mHeight * aGlowData->mTextureScale) * aGlowInvH : aGlowData->mMaxTotalV);
+	const float aGlowBounds[4] = {
+		std::min(aGlowU0 + 0.5f * aGlowInvW, (aGlowU0 + aGlowU1) * 0.5f),
+		std::min(aGlowV0 + 0.5f * aGlowInvH, (aGlowV0 + aGlowV1) * 0.5f),
+		std::max(aGlowU1 - 0.5f * aGlowInvW, (aGlowU0 + aGlowU1) * 0.5f),
+		std::max(aGlowV1 - 0.5f * aGlowInvH, (aGlowV0 + aGlowV1) * 0.5f),
+	};
 
 	BattleLightmapGLState aSavedState;
 	if (!PrepareBattleLightmap())
@@ -2076,8 +2639,10 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 
 	// Pass 1: render ambient base + additive lights into the low-res POT lightmap FBO.
 	glBindFramebuffer(GL_FRAMEBUFFER, mBattleLightmap.mFramebuffer);
+	PVZ_PERF_COUNT(glFboSwitches, 1);
 	glViewport(0, 0, mBattleLightmap.mWidth, mBattleLightmap.mHeight);
 	glDisable(GL_SCISSOR_TEST);
+	PVZ_PERF_COUNT(glScissorChanges, 1);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glClearColor(theAmbR / 255.0f, theAmbG / 255.0f, theAmbB / 255.0f, 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -2088,17 +2653,11 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, anOrtho);
 	glUniform1i(gUfTexture, 0);
 	glUniform1i(gUfUseTexture, 1);
-	glUniform1i(gUfClampUvEnabled, 0);
 	glUniform1i(gUfMixedBlend, 0);
 	glUniform2f(gUfSharpenTexel, 0.0f, 0.0f);
 
 	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)0);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GLVertex), (const void*)(sizeof(float) * 3));
-	glEnableVertexAttribArray(1);
-	glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float) * 3 + sizeof(uint32_t)));
-	glEnableVertexAttribArray(2);
+	GfxBindMainVertexAttribs();
 
 	if (!theLights.empty())
 	{
@@ -2119,12 +2678,12 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 			const uint32_t col = Color(aLight.r, aLight.g, aLight.b, alpha).ToGLColor();
 			const float x0 = cx - r, y0 = cy - r;
 			const float x1 = cx + r, y1 = cy + r;
-			aLightVerts.push_back({x0, y0, 0.0f, col, 0.0f, 0.0f});
-			aLightVerts.push_back({x0, y1, 0.0f, col, 0.0f, 1.0f});
-			aLightVerts.push_back({x1, y0, 0.0f, col, 1.0f, 0.0f});
-			aLightVerts.push_back({x1, y0, 0.0f, col, 1.0f, 0.0f});
-			aLightVerts.push_back({x0, y1, 0.0f, col, 0.0f, 1.0f});
-			aLightVerts.push_back({x1, y1, 0.0f, col, 1.0f, 1.0f});
+			aLightVerts.push_back({x0, y0, 0.0f, col, aGlowU0, aGlowV0, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
+			aLightVerts.push_back({x0, y1, 0.0f, col, aGlowU0, aGlowV1, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
+			aLightVerts.push_back({x1, y0, 0.0f, col, aGlowU1, aGlowV0, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
+			aLightVerts.push_back({x1, y0, 0.0f, col, aGlowU1, aGlowV0, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
+			aLightVerts.push_back({x0, y1, 0.0f, col, aGlowU0, aGlowV1, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
+			aLightVerts.push_back({x1, y1, 0.0f, col, aGlowU1, aGlowV1, aGlowBounds[0], aGlowBounds[1], aGlowBounds[2], aGlowBounds[3]});
 		}
 
 		if (!aLightVerts.empty())
@@ -2137,11 +2696,16 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 			glBufferData(GL_ARRAY_BUFFER, sizeof(GLVertex) * aLightVerts.size(), aLightVerts.data(), GL_DYNAMIC_DRAW);
 			glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(aLightVerts.size()));
+			PVZ_PERF_COUNT(glBlendChanges, 1);
+			PVZ_PERF_COUNT(glTexBinds, 1);
+			PVZ_PERF_COUNT(glDrawCalls, 1);
+			PVZ_PERF_COUNT(glVertices, aLightVerts.size());
 		}
 	}
 
 	// Pass 2: composite lightmap back onto the world layer with Multiply blending.
 	glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(aSavedState.mFramebuffer));
+	PVZ_PERF_COUNT(glFboSwitches, 1);
 	glViewport(aSavedState.mViewport[0], aSavedState.mViewport[1], aSavedState.mViewport[2], aSavedState.mViewport[3]);
 	if (aSavedState.mScissor)
 	{
@@ -2152,6 +2716,7 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 	{
 		glDisable(GL_SCISSOR_TEST);
 	}
+	PVZ_PERF_COUNT(glScissorChanges, 1);
 
 	const float qx0 = std::max(aVpLeft, static_cast<float>(theClipRect.mX));
 	const float qy0 = std::max(aVpTop, static_cast<float>(theClipRect.mY));
@@ -2174,13 +2739,17 @@ bool GLInterface::RenderAndCompositeBattleLightmap(
 
 		const uint32_t aWhite = Color::White.ToGLColor();
 		const std::array<GLVertex, 4> aQuadVerts = {{
-			{qx0, qy0, 0.0f, aWhite, u0, vTop},
-			{qx0, qy1, 0.0f, aWhite, u0, vBot},
-			{qx1, qy0, 0.0f, aWhite, u1, vTop},
-			{qx1, qy1, 0.0f, aWhite, u1, vBot},
+			{qx0, qy0, 0.0f, aWhite, u0, vTop, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3]},
+			{qx0, qy1, 0.0f, aWhite, u0, vBot, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3]},
+			{qx1, qy0, 0.0f, aWhite, u1, vTop, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3]},
+			{qx1, qy1, 0.0f, aWhite, u1, vBot, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3]},
 		}};
 		glBufferData(GL_ARRAY_BUFFER, sizeof(aQuadVerts), aQuadVerts.data(), GL_DYNAMIC_DRAW);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		PVZ_PERF_COUNT(glBlendChanges, 1);
+		PVZ_PERF_COUNT(glTexBinds, 1);
+		PVZ_PERF_COUNT(glDrawCalls, 1);
+		PVZ_PERF_COUNT(glVertices, 4);
 	}
 
 	return true;
@@ -2190,9 +2759,13 @@ void GLInterface::DiscardLostContext()
 {
 	gDrawCommands.clear();
 	gNumVertices = 0;
-	gVertexMode = static_cast<GLenum>(-1);
+	gBatchKind = GfxBatchKind::None;
+	gLastFlushReason = GfxFlushReason::FrameStart;
 	gAppliedStateValid = false;
 	gAppliedTextureValid = false;
+	gVbo = 0;
+	gQuadIndexBuffer = 0;
+	gGpuAtlas.ResetMetadata();
 	mWideBackdrop = {};
 	mWideBackdropPending = false;
 	mBattleLightmap = {};
@@ -2222,8 +2795,19 @@ int GLInterface::Init(bool IsWindowed)
 	GfxFlush();
 	ReleaseWideBackdrop();
 	ReleaseBattleLightmap();
+	gGpuAtlas.ReleaseAll();
 	mBattleLightmap.mUnavailable = false;
 	PlatformGLInit();
+
+	gHighpFragSupported = true;
+	if (!gDesktopGLFallback && glGetShaderPrecisionFormat)
+	{
+		GLint aRange[2] = {};
+		GLint aPrecision = 0;
+		glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, aRange, &aPrecision);
+		if (aPrecision < 23)
+			gHighpFragSupported = false;
+	}
 
 	gProgram = shaderLoad(SHADER_CODE);
 	if (gProgram == 0)
@@ -2234,25 +2818,48 @@ int GLInterface::Init(bool IsWindowed)
 	gUfViewProjMtx = glGetUniformLocation(gProgram, "u_viewProj");
 	gUfTexture     = glGetUniformLocation(gProgram, "u_texture");
 	gUfUseTexture  = glGetUniformLocation(gProgram, "u_useTexture");
-	gUfUvBounds    = glGetUniformLocation(gProgram, "u_uvBounds");
-	gUfClampUvEnabled = glGetUniformLocation(gProgram, "u_clampUvEnabled");
 	gUfMixedBlend  = glGetUniformLocation(gProgram, "u_mixedBlend");
 	gUfSharpenTexel = glGetUniformLocation(gProgram, "u_sharpenTexel");
 
+	if (gVbo != 0)
+	{
+		glDeleteBuffers(1, &gVbo);
+		gVbo = 0;
+	}
 	glGenBuffers(1, &gVbo);
 	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
 	glBufferData(GL_ARRAY_BUFFER, sizeof(GLVertex) * MAX_VERTICES, nullptr, GL_DYNAMIC_DRAW);
 
-	glVertexAttribPointer(0, 3, GL_FLOAT,         GL_FALSE, sizeof(GLVertex), (const void*)0);
-	glEnableVertexAttribArray(0);
-	glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE,  GL_TRUE,  sizeof(GLVertex), (const void*)(sizeof(float)*3));
-	glEnableVertexAttribArray(1);
-	glVertexAttribPointer(2, 2, GL_FLOAT,         GL_FALSE, sizeof(GLVertex), (const void*)(sizeof(float)*3 + sizeof(uint32_t)));
-	glEnableVertexAttribArray(2);
+	if (gQuadIndexBuffer != 0)
+	{
+		glDeleteBuffers(1, &gQuadIndexBuffer);
+		gQuadIndexBuffer = 0;
+	}
+	glGenBuffers(1, &gQuadIndexBuffer);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gQuadIndexBuffer);
+	{
+		std::vector<uint16_t> aQuadIndices(MAX_QUAD_INDICES);
+		for (int q = 0; q < MAX_QUADS; ++q)
+		{
+			const uint16_t base = static_cast<uint16_t>(q * 4);
+			aQuadIndices[q * 6 + 0] = static_cast<uint16_t>(base + 0);
+			aQuadIndices[q * 6 + 1] = static_cast<uint16_t>(base + 1);
+			aQuadIndices[q * 6 + 2] = static_cast<uint16_t>(base + 2);
+			aQuadIndices[q * 6 + 3] = static_cast<uint16_t>(base + 2);
+			aQuadIndices[q * 6 + 4] = static_cast<uint16_t>(base + 1);
+			aQuadIndices[q * 6 + 5] = static_cast<uint16_t>(base + 3);
+		}
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+			static_cast<GLsizeiptr>(aQuadIndices.size() * sizeof(uint16_t)),
+			aQuadIndices.data(), GL_STATIC_DRAW);
+	}
+
+	GfxBindMainVertexAttribs();
 
 	int aMaxSize;
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &aMaxSize);
 	MAX_TEXTURE_SIZE = aMaxSize;
+	gGpuAtlas.Init(aMaxSize, gHighpFragSupported);
 
 	glClearColor(0, 0, 0, 1);
 	glClear(GL_COLOR_BUFFER_BIT);
@@ -2270,7 +2877,6 @@ int GLInterface::Init(bool IsWindowed)
 	MakeOrthoMatrix(0, (float)mWidth, (float)mHeight, 0, -10, 10, ortho);
 	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, ortho);
 	glUniform1i(gUfTexture, 0);
-	glUniform1i(gUfClampUvEnabled, 1);
 	glUniform1i(gUfMixedBlend, 0);
 	gDrawState = {};
 	gAppliedStateValid = false;
@@ -2326,24 +2932,33 @@ bool GLInterface::PreDraw()
 
 void GLInterface::Flush()
 {
-	GfxFlush();
-	if (mWideBackdropPending)
 	{
-		mWideBackdropPending = false;
-		if (!mPanoramicViewport && (mPadLeft > 0.0f || mPadRight > 0.0f))
-			CompositeWideBackdrop();
+		PVZ_PERF_SCOPE(aTailFlushTimer, curFrame.tailFlushBackdropNs);
+		GfxFlush(GfxFlushReason::FrameStart);
+		if (mWideBackdropPending)
+		{
+			mWideBackdropPending = false;
+			if (!mPanoramicViewport && (mPadLeft > 0.0f || mPadRight > 0.0f))
+				CompositeWideBackdrop();
+		}
 	}
+	{
+		PVZ_PERF_SCOPE(aPresentSwapTimer, curFrame.presentSwapNs);
 #ifdef __SWITCH__
-	eglSwapBuffers(mApp->mWindow, mApp->mSurface);
+		eglSwapBuffers(mApp->mWindow, mApp->mSurface);
 #else
-	SDL_GL_SwapWindow(mApp->mWindow.get());
+		SDL_GL_SwapWindow(mApp->mWindow.get());
 #endif
+	}
 	glDisable(GL_SCISSOR_TEST);
 	gAppliedStateValid = false;
+	gLastFlushReason = GfxFlushReason::FrameStart;
 #ifndef __EMSCRIPTEN__
 	// Clear back buffer after swap (content undefined)
 	glClear(GL_COLOR_BUFFER_BIT);
 #endif // Emscripten: browser composites after rAF, no clear needed
+	ReanimatorBeginRenderFrame();
+	PVZ_PERF_PRESENT_END();
 }
 
 bool GLInterface::CreateImageTexture(MemoryImage *theImage)
@@ -2378,8 +2993,8 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 			TextureDataPiece &piece = data->mTextures[row * data->mTexVecWidth + col];
 			int offx = col * data->mTexPieceWidth;
 			int offy = row * data->mTexPieceHeight;
-			int w = std::min(theImage->mWidth  - offx, piece.mWidth);
-			int h = std::min(theImage->mHeight - offy, piece.mHeight);
+			int w = std::min(theImage->mWidth  - offx, piece.mIsAtlas ? data->mTexPieceWidth : piece.mWidth);
+			int h = std::min(theImage->mHeight - offy, piece.mIsAtlas ? data->mTexPieceHeight : piece.mHeight);
 
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, piece.mTexture);
@@ -2398,7 +3013,7 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 			}
 
 			std::vector<uint32_t> buf(w * h);
-			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
+			glReadPixels(piece.mAtlasX, piece.mAtlasY, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
 
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
 			glDeleteFramebuffers(1, &fbo);
@@ -2442,10 +3057,10 @@ void GLInterface::Blt(Image* theImage, float theX, float theY,
 	if (!PreDraw()) return;
 
 	MemoryImage* mem = (MemoryImage*)theImage;
+	SetLinearFilter(linearFilter);
 	if (!CreateImageTexture(mem)) return;
 
 	SetDrawMode(theDrawMode);
-	SetLinearFilter(linearFilter);
 	mem->mRenderData->Blt(theX, theY, theSrcRect, theColor);
 }
 
@@ -2505,10 +3120,10 @@ void GLInterface::BltTransformed(Image* theImage, const Rect* theClipRect,
 	if (!PreDraw()) return;
 
 	MemoryImage* mem = (MemoryImage*)theImage;
+	SetLinearFilter(linearFilter);
 	if (!CreateImageTexture(mem)) return;
 
 	SetDrawMode(theDrawMode);
-	SetLinearFilter(linearFilter);
 	TextureData *data = mem->mRenderData;
 
 	if (!mTransformStack.empty())
@@ -2551,13 +3166,15 @@ void GLInterface::DrawLine(double x1, double y1, double x2, double y2,
 
 	gDrawState.useTexture = 0;
 	uint32_t c = theColor.ToGLColor();
-	GLVertex v[3] = {
-		{ fx1, fy1, 0, c, 0, 0 },
-		{ fx2, fy2, 0, c, 0, 0 },
-		{ fx2 + 0.5f, fy2 + 0.5f, 0, c, 0, 0 },
+	// Emit two GL_LINES segments identical to the 3-vertex GL_LINE_STRIP so adjacent DrawLine calls merge.
+	GLVertex v[4] = {
+		{ fx1, fy1, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ fx2, fy2, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ fx2, fy2, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ fx2 + 0.5f, fy2 + 0.5f, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
 	};
-	GfxBegin(GL_LINE_STRIP);
-	GfxAddVertices(v, 3);
+	GfxBegin(GfxBatchKind::Lines);
+	GfxAddVertices(v, 4);
 	GfxEnd();
 }
 
@@ -2574,10 +3191,10 @@ void GLInterface::FillRectF(float x, float y, float w, float h, const Color& the
 	uint32_t c = theColor.ToGLColor();
 
 	GLVertex v[4] = {
-		{ x,     y,     0, c, 0, 0 },
-		{ x,     y + h, 0, c, 0, 0 },
-		{ x + w, y,     0, c, 0, 0 },
-		{ x + w, y + h, 0, c, 0, 0 },
+		{ x,     y,     0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ x,     y + h, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ x + w, y,     0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ x + w, y + h, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
 	};
 
 	if (theApplyTransform && !mTransformStack.empty())
@@ -2592,7 +3209,7 @@ void GLInterface::FillRectF(float x, float y, float w, float h, const Color& the
 	}
 
 	gDrawState.useTexture = 0;
-	GfxBegin(GL_TRIANGLE_STRIP);
+	GfxBegin(GfxBatchKind::IndexedQuads);
 	GfxAddVertices(v, 4);
 	GfxEnd();
 }
@@ -2607,11 +3224,11 @@ void GLInterface::DrawTriangle(const TriVertex &p1, const TriVertex &p2, const T
 	gDrawState.useTexture = 0;
 
 	GLVertex v[3] = {
-		{ p1.x, p1.y, 0, GetColorFromTriVertex(p1, c), 0, 0 },
-		{ p2.x, p2.y, 0, GetColorFromTriVertex(p2, c), 0, 0 },
-		{ p3.x, p3.y, 0, GetColorFromTriVertex(p3, c), 0, 0 },
+		{ p1.x, p1.y, 0, GetColorFromTriVertex(p1, c), 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ p2.x, p2.y, 0, GetColorFromTriVertex(p2, c), 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
+		{ p3.x, p3.y, 0, GetColorFromTriVertex(p3, c), 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] },
 	};
-	GfxBegin(GL_TRIANGLE_STRIP);
+	GfxBegin(GfxBatchKind::Triangles);
 	GfxAddVertices(v, 3);
 	GfxEnd();
 }
@@ -2629,10 +3246,10 @@ void GLInterface::DrawTrianglesTex(const TriVertex theVertices[][3], int theNumT
 	if (!PreDraw()) return;
 
 	MemoryImage* mem = (MemoryImage*)theTexture;
+	SetLinearFilter(blend);
 	if (!CreateImageTexture(mem)) return;
 
 	SetDrawMode(theDrawMode);
-	SetLinearFilter(blend);
 
 	uint32_t c = theColor.ToGLColor();
 	bool clampUv = (mem->mRenderFlags & RenderImageFlag_Repeat) == 0;
@@ -2645,11 +3262,11 @@ void GLInterface::DrawTrianglesTexMixed(const TriVertex theVertices[][3], int th
 	if (!PreDraw()) return;
 
 	MemoryImage* mem = (MemoryImage*)theTexture;
+	SetLinearFilter(blend);
 	if (!CreateImageTexture(mem)) return;
 
 	SetMixedBlendMode(true);
 	SetBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-	SetLinearFilter(blend);
 
 	uint32_t c = theColor.ToGLColor();
 	bool clampUv = (mem->mRenderFlags & RenderImageFlag_Repeat) == 0;
@@ -2691,7 +3308,7 @@ void GLInterface::FillPoly(const Point theVertices[], int theNumVertices,
 	VertexList vl;
 	for (int i = 0; i < theNumVertices; i++)
 	{
-		GLVertex v = { theVertices[i].mX + (float)tx, theVertices[i].mY + (float)ty, 0, c, 0, 0 };
+		GLVertex v = { theVertices[i].mX + (float)tx, theVertices[i].mY + (float)ty, 0, c, 0, 0, kSentinelUvBounds[0], kSentinelUvBounds[1], kSentinelUvBounds[2], kSentinelUvBounds[3] };
 		if (!mTransformStack.empty())
 		{
 			SexyVector2 p(v.sx, v.sy);
@@ -2705,7 +3322,7 @@ void GLInterface::FillPoly(const Point theVertices[], int theNumVertices,
 		DrawPolyClipped(theClipRect, vl);
 	else
 	{
-		GfxBegin(GL_TRIANGLE_FAN);
+		GfxBegin(GfxBatchKind::TriangleFan);
 		GfxAddVertices(vl);
 		GfxEnd();
 	}

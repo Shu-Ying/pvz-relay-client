@@ -25,6 +25,7 @@
 #include "PvzpCommon.h"
 #include "Definition.h"
 #include "Reanimator.h"
+#include "misc/PerfProbe.h"
 #include "Attachment.h"
 #include "SexyAppBase.h"
 #include "../LawnApp.h"
@@ -35,9 +36,325 @@
 #include "misc/PerfTimer.h"
 #include "graphics/MemoryImage.h"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <format>
+#include <limits>
 #include <string_view>
+#include <type_traits>
+#include <vector>
+
+static_assert(std::is_trivially_copyable_v<ReanimatorTransform>,
+	"ReanimatorTransform must remain trivially copyable for per-frame transform caching");
+
+namespace
+{
+constexpr int kMaxRenderGroups = RENDER_GROUP_MAX + 1;
+constexpr uint32_t kInvalidCacheIndex = std::numeric_limits<uint32_t>::max();
+constexpr size_t kMaxNextPoolEntries = 65536;
+constexpr uint32_t kTransformCacheSize = 128; // 128 * ~80B ~= 10 KiB (L1d resident)
+constexpr uint32_t kTransformCacheMask = kTransformCacheSize - 1;
+
+struct ReanimGroupEntry
+{
+	uint32_t visibleGroupMask = 0;
+	int32_t trackCount = 0;
+	uint32_t nextPoolOffset = 0;
+	int16_t first[kMaxRenderGroups];
+};
+
+struct ReanimSlotMeta
+{
+	const ReanimationHolder* holder = nullptr;
+	const ReanimatorDefinition* def = nullptr;
+	const ReanimatorTrackInstance* trackInstances = nullptr;
+	uint32_t reanimId = 0;
+	uint32_t groupGen = 0;
+	uint32_t timeFrameSeq = 0;
+	uint32_t entryIndex = kInvalidCacheIndex;
+	ReanimatorFrameTime frameTime{};
+	float animTime = 0.0f;
+	int32_t frameStart = 0;
+	int32_t frameCount = 0;
+	ReanimationType reanimType = ReanimationType::REANIM_NONE;
+	ReanimLoopType loopType = ReanimLoopType::REANIM_PLAY_ONCE;
+};
+
+struct TransformCacheSlot
+{
+	const ReanimationHolder* holder = nullptr;
+	uint32_t reanimId = 0;
+	uint32_t frameSeq = 0;
+	uint32_t transformDirtySeq = 0;
+	int32_t trackIndex = -1;
+	int32_t frameStart = 0;
+	int32_t frameCount = 0;
+	float animTime = 0.0f;
+	ReanimationType reanimType = ReanimationType::REANIM_NONE;
+	ReanimLoopType loopType = ReanimLoopType::REANIM_PLAY_ONCE;
+	ReanimatorTransform transform;
+};
+
+struct ReanimFrameCache
+{
+	uint32_t frameSeq = 1;
+	uint32_t groupGen = 1;
+	uint32_t transformDirtySeq = 1;
+
+	std::vector<ReanimSlotMeta> slots;
+	std::vector<ReanimGroupEntry> entries;
+	std::vector<int16_t> nextPool;
+	std::array<TransformCacheSlot, kTransformCacheSize> transformCache{};
+
+	void BeginFrame()
+	{
+		++frameSeq;
+		if (frameSeq == 0)
+		{
+			frameSeq = 1;
+			for (auto& aSlot : slots)
+				aSlot.timeFrameSeq = 0;
+			for (auto& aTC : transformCache)
+				aTC.frameSeq = 0;
+		}
+		if (nextPool.size() > kMaxNextPoolEntries)
+			ResetAllGroups();
+	}
+
+	void ResetAllGroups()
+	{
+		++groupGen;
+		if (groupGen == 0)
+		{
+			groupGen = 1;
+			for (auto& aSlot : slots)
+				aSlot.groupGen = 0;
+		}
+		entries.clear();
+		nextPool.clear();
+	}
+
+	void InvalidateTransforms()
+	{
+		++transformDirtySeq;
+		if (transformDirtySeq == 0)
+		{
+			transformDirtySeq = 1;
+			for (auto& aTC : transformCache)
+				aTC.transformDirtySeq = 0;
+		}
+	}
+
+	bool ResolvePooledSlot(Reanimation* theReanim, unsigned int& outSlotIdx, uint32_t& outReanimId) const
+	{
+		if (theReanim == nullptr || theReanim->mReanimationHolder == nullptr ||
+			theReanim->mDefinition == nullptr || theReanim->mTrackInstances == nullptr)
+			return false;
+		const int aTrackCount = theReanim->mDefinition->mTracks.count;
+		if (aTrackCount <= 0 || aTrackCount > 32767)
+			return false;
+		auto& aArr = theReanim->mReanimationHolder->mReanimations;
+		if (aArr.mMaxSize == 0)
+			return false;
+		const unsigned int aSlotIdx = aArr.DataArrayGetIndex(theReanim);
+		if (aSlotIdx >= aArr.mMaxSize)
+			return false;
+		const uint32_t aReanimId = aArr.DataArrayGetIDAt(aSlotIdx);
+		if ((aReanimId & DATA_ARRAY_KEY_MASK) == 0 || &aArr.DataArrayGetItemAt(aSlotIdx) != theReanim)
+			return false;
+		outSlotIdx = aSlotIdx;
+		outReanimId = aReanimId;
+		return true;
+	}
+
+	void InvalidateSlotGroups(Reanimation* theReanim)
+	{
+		unsigned int aSlotIdx = 0;
+		uint32_t aReanimId = 0;
+		if (!ResolvePooledSlot(theReanim, aSlotIdx, aReanimId))
+			return;
+		if (aSlotIdx < slots.size() && slots[aSlotIdx].reanimId == aReanimId &&
+			slots[aSlotIdx].holder == theReanim->mReanimationHolder)
+		{
+			slots[aSlotIdx].groupGen = 0;
+		}
+	}
+
+	bool GetOrBuildGroup(Reanimation* theReanim, uint32_t& outEntryIdx, uint32_t& outReanimId, ReanimatorFrameTime& outFrameTime)
+	{
+		unsigned int aSlotIdx = 0;
+		uint32_t aReanimId = 0;
+		if (!ResolvePooledSlot(theReanim, aSlotIdx, aReanimId))
+			return false;
+
+		if (aSlotIdx >= slots.size())
+		{
+			const unsigned int aNewSize = std::min(theReanim->mReanimationHolder->mReanimations.mMaxSize,
+				std::max(aSlotIdx + 64u, static_cast<unsigned int>(slots.size() * 2u)));
+			slots.resize(aNewSize);
+		}
+		if (entries.capacity() < 512)
+		{
+			entries.reserve(512);
+			nextPool.reserve(16384);
+		}
+
+		ReanimSlotMeta& aMeta = slots[aSlotIdx];
+		const bool aGroupValid =
+			aMeta.groupGen == groupGen &&
+			aMeta.holder == theReanim->mReanimationHolder &&
+			aMeta.reanimId == aReanimId &&
+			aMeta.def == theReanim->mDefinition &&
+			aMeta.trackInstances == theReanim->mTrackInstances &&
+			aMeta.entryIndex < entries.size();
+
+		if (aGroupValid)
+		{
+			if (aMeta.timeFrameSeq != frameSeq ||
+				aMeta.animTime != theReanim->mAnimTime ||
+				aMeta.frameStart != theReanim->mFrameStart ||
+				aMeta.frameCount != theReanim->mFrameCount ||
+				aMeta.loopType != theReanim->mLoopType ||
+				aMeta.reanimType != theReanim->mReanimationType)
+			{
+				theReanim->GetFrameTime(&aMeta.frameTime);
+				aMeta.timeFrameSeq = frameSeq;
+				aMeta.animTime = theReanim->mAnimTime;
+				aMeta.frameStart = theReanim->mFrameStart;
+				aMeta.frameCount = theReanim->mFrameCount;
+				aMeta.loopType = theReanim->mLoopType;
+				aMeta.reanimType = theReanim->mReanimationType;
+			}
+			outEntryIdx = aMeta.entryIndex;
+			outReanimId = aReanimId;
+			outFrameTime = aMeta.frameTime;
+			return true;
+		}
+
+		const int aTrackCount = theReanim->mDefinition->mTracks.count;
+		const uint32_t aEntryIdx = static_cast<uint32_t>(entries.size());
+		entries.emplace_back();
+		ReanimGroupEntry& aEntry = entries.back();
+		aEntry.trackCount = aTrackCount;
+
+		const uint32_t aNextBase = static_cast<uint32_t>(nextPool.size());
+		aEntry.nextPoolOffset = aNextBase;
+		nextPool.resize(aNextBase + static_cast<size_t>(aTrackCount));
+
+		std::memset(aEntry.first, 0xFF, sizeof(aEntry.first));
+		int16_t aLast[kMaxRenderGroups];
+
+		uint32_t aMask = 0;
+		const ReanimatorTrackInstance* aTracks = theReanim->mTrackInstances;
+		int16_t* aNextPtr = nextPool.data() + aNextBase;
+		for (int i = 0; i < aTrackCount; ++i)
+		{
+			const int aGroup = aTracks[i].mRenderGroup;
+			if (static_cast<unsigned int>(aGroup) <= static_cast<unsigned int>(RENDER_GROUP_MAX))
+			{
+				aMask |= (1u << aGroup);
+				aNextPtr[i] = -1;
+				if (aEntry.first[aGroup] < 0)
+					aEntry.first[aGroup] = static_cast<int16_t>(i);
+				else
+					aNextPtr[aLast[aGroup]] = static_cast<int16_t>(i);
+				aLast[aGroup] = static_cast<int16_t>(i);
+			}
+		}
+		aEntry.visibleGroupMask = aMask;
+		PVZ_PERF_COUNT(reanimTracksScanned, aTrackCount);
+
+		theReanim->GetFrameTime(&aMeta.frameTime);
+		aMeta.holder = theReanim->mReanimationHolder;
+		aMeta.def = theReanim->mDefinition;
+		aMeta.trackInstances = theReanim->mTrackInstances;
+		aMeta.reanimId = aReanimId;
+		aMeta.groupGen = groupGen;
+		aMeta.timeFrameSeq = frameSeq;
+		aMeta.entryIndex = aEntryIdx;
+		aMeta.animTime = theReanim->mAnimTime;
+		aMeta.frameStart = theReanim->mFrameStart;
+		aMeta.frameCount = theReanim->mFrameCount;
+		aMeta.reanimType = theReanim->mReanimationType;
+		aMeta.loopType = theReanim->mLoopType;
+
+		outEntryIdx = aEntryIdx;
+		outReanimId = aReanimId;
+		outFrameTime = aMeta.frameTime;
+		return true;
+	}
+
+	static inline uint32_t TransformHash(uint32_t theReanimId, int theTrackIndex) noexcept
+	{
+		return ((theReanimId * 65u) + static_cast<uint32_t>(theTrackIndex)) & kTransformCacheMask;
+	}
+
+	bool TryLoadTransform(const Reanimation* theReanim, uint32_t theReanimId, int theTrackIndex, ReanimatorTransform& outTransform) const
+	{
+		const TransformCacheSlot& aSlot = transformCache[TransformHash(theReanimId, theTrackIndex)];
+		if (aSlot.frameSeq == frameSeq &&
+			aSlot.transformDirtySeq == transformDirtySeq &&
+			aSlot.reanimId == theReanimId &&
+			aSlot.trackIndex == theTrackIndex &&
+			aSlot.holder == theReanim->mReanimationHolder &&
+			aSlot.animTime == theReanim->mAnimTime &&
+			aSlot.frameStart == theReanim->mFrameStart &&
+			aSlot.frameCount == theReanim->mFrameCount &&
+			aSlot.loopType == theReanim->mLoopType &&
+			aSlot.reanimType == theReanim->mReanimationType)
+		{
+			outTransform = aSlot.transform;
+			return true;
+		}
+		return false;
+	}
+
+	void StoreTransform(const Reanimation* theReanim, uint32_t theReanimId, int theTrackIndex, const ReanimatorTransform& theTransform)
+	{
+		TransformCacheSlot& aSlot = transformCache[TransformHash(theReanimId, theTrackIndex)];
+		aSlot.holder = theReanim->mReanimationHolder;
+		aSlot.reanimId = theReanimId;
+		aSlot.frameSeq = frameSeq;
+		aSlot.transformDirtySeq = transformDirtySeq;
+		aSlot.trackIndex = theTrackIndex;
+		aSlot.frameStart = theReanim->mFrameStart;
+		aSlot.frameCount = theReanim->mFrameCount;
+		aSlot.animTime = theReanim->mAnimTime;
+		aSlot.reanimType = theReanim->mReanimationType;
+		aSlot.loopType = theReanim->mLoopType;
+		aSlot.transform = theTransform;
+	}
+};
+
+ReanimFrameCache gReanimFrameCache;
+const Reanimation* gActiveDrawReanim = nullptr;
+uint32_t gActiveDrawReanimId = 0;
+
+struct ScopedActiveDrawCache
+{
+	const Reanimation* prevReanim;
+	uint32_t prevReanimId;
+	ScopedActiveDrawCache(const Reanimation* theReanim, uint32_t theReanimId)
+		: prevReanim(gActiveDrawReanim), prevReanimId(gActiveDrawReanimId)
+	{
+		gActiveDrawReanim = theReanim;
+		gActiveDrawReanimId = theReanimId;
+	}
+	~ScopedActiveDrawCache()
+	{
+		gActiveDrawReanim = prevReanim;
+		gActiveDrawReanimId = prevReanimId;
+	}
+};
+} // namespace
+
+void ReanimatorBeginRenderFrame()
+{
+	gReanimFrameCache.BeginFrame();
+}
 
 constexpr const int NO_BASE_POSE = -2;
 
@@ -365,6 +682,8 @@ void Reanimation::ReanimationDelete()
 	PVZP_ASSERT(mDead);
 	if (mTrackInstances != nullptr)
 	{
+		gReanimFrameCache.InvalidateSlotGroups(this);
+		gReanimFrameCache.InvalidateTransforms();
 		int aItemSize = mDefinition->mTracks.count * sizeof(ReanimatorTrackInstance);
 		FindGlobalAllocator(aItemSize)->Free(mTrackInstances, aItemSize);
 		mTrackInstances = nullptr;
@@ -419,6 +738,7 @@ void ReanimationPreload(ReanimationType theReanimationType)
 void Reanimation::ReanimationInitialize(float theX, float theY, ReanimatorDefinition* theDefinition)
 {
 	PVZP_ASSERT(mTrackInstances == nullptr);
+	gReanimFrameCache.InvalidateSlotGroups(this);
 	ReanimationCreateAtlas(theDefinition, mReanimationType);
 	mDead = false;
 	SetPosition(theX, theY);
@@ -520,11 +840,15 @@ void Reanimation::Update()
 		}
 	}
 
+	bool aAnyBlendChanged = false;
 	for (int aTrackIndex = 0; aTrackIndex < mDefinition->mTracks.count; aTrackIndex++)
 	{
 		ReanimatorTrackInstance* aTrack = &mTrackInstances[aTrackIndex];
 		if (aTrack->mBlendCounter > 0)
+		{
 			aTrack->mBlendCounter--;
+			aAnyBlendChanged = true;
+		}
 
 		if (aTrack->mShakeOverride != 0.0f)
 		{
@@ -542,6 +866,8 @@ void Reanimation::Update()
 			AttachmentUpdateAndSetMatrix(aTrack->mAttachmentID, aOverlayMatrix);
 		}
 	}
+	if (aAnyBlendChanged)
+		gReanimFrameCache.InvalidateTransforms();
 }
 
 void BlendTransform(ReanimatorTransform* theResult, const ReanimatorTransform& theTransform1, const ReanimatorTransform& theTransform2, float theBlendFactor)
@@ -588,6 +914,7 @@ void Reanimation::PlayNewspaperLungePose()
 	mAnimTime = 0.0f;
 	for (int i = 0; i < mDefinition->mTracks.count; ++i)
 		mTrackInstances[i].mBlendCounter = 0;
+	gReanimFrameCache.InvalidateTransforms();
 }
 
 static void RotateNewspaperJoint(ReanimatorTransform& theTransform, float theX, float theY, float theDegrees)
@@ -655,9 +982,19 @@ static void ApplyNewspaperLungePose(std::string_view theTrack, float thePhase, R
 
 void Reanimation::GetCurrentTransform(int theTrackIndex, ReanimatorTransform* theTransformCurrent, ReanimatorFrameTime* theFrameTime)
 {
+	uint32_t aCacheReanimId = 0;
 	ReanimatorFrameTime aFrameTime;
 	if (theFrameTime == nullptr)
 	{
+		if (PVZ_PERF_REANIM_BUCKET_ENABLED() && mReanimationHolder != nullptr)
+		{
+			unsigned int aSlotIdx = 0;
+			if (gReanimFrameCache.ResolvePooledSlot(this, aSlotIdx, aCacheReanimId))
+			{
+				if (gReanimFrameCache.TryLoadTransform(this, aCacheReanimId, theTrackIndex, *theTransformCurrent))
+					return;
+			}
+		}
 		GetFrameTime(&aFrameTime);
 		theFrameTime = &aFrameTime;
 	}
@@ -671,6 +1008,9 @@ void Reanimation::GetCurrentTransform(int theTrackIndex, ReanimatorTransform* th
 	}
 	if (IsNewspaperLungePose())
 		ApplyNewspaperLungePose(mDefinition->mTracks.tracks[theTrackIndex].mName, mAnimTime, *theTransformCurrent);
+
+	if (aCacheReanimId != 0)
+		gReanimFrameCache.StoreTransform(this, aCacheReanimId, theTrackIndex, *theTransformCurrent);
 }
 
 void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* theTransform, ReanimatorFrameTime* theFrameTime)
@@ -703,14 +1043,37 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 
 void Reanimation::MatrixFromTransform(const ReanimatorTransform& theTransform, SexyMatrix3& theMatrix)
 {
-	float aSkewX = -DEG_TO_RAD(theTransform.mSkewX);
-	float aSkewY = -DEG_TO_RAD(theTransform.mSkewY);
+	if (theTransform.mSkewX == 0.0f && theTransform.mSkewY == 0.0f)
+	{
+		theMatrix.m00 = theTransform.mScaleX;
+		theMatrix.m10 = 0.0f;
+		theMatrix.m20 = 0.0f;
+		theMatrix.m01 = 0.0f;
+		theMatrix.m11 = theTransform.mScaleY;
+		theMatrix.m21 = 0.0f;
+		theMatrix.m02 = theTransform.mTransX;
+		theMatrix.m12 = theTransform.mTransY;
+		theMatrix.m22 = 1.0f;
+		return;
+	}
 
-	theMatrix.m00 = cos(aSkewX) * theTransform.mScaleX;
-	theMatrix.m10 = -sin(aSkewX) * theTransform.mScaleX;
+	const float aSkewX = -DEG_TO_RAD(theTransform.mSkewX);
+	const float aCosX = std::cos(aSkewX);
+	const float aSinX = std::sin(aSkewX);
+	float aCosY = aCosX;
+	float aSinY = aSinX;
+	if (theTransform.mSkewY != theTransform.mSkewX)
+	{
+		const float aSkewY = -DEG_TO_RAD(theTransform.mSkewY);
+		aCosY = std::cos(aSkewY);
+		aSinY = std::sin(aSkewY);
+	}
+
+	theMatrix.m00 = aCosX * theTransform.mScaleX;
+	theMatrix.m10 = -aSinX * theTransform.mScaleX;
 	theMatrix.m20 = 0.0f;
-	theMatrix.m01 = sin(aSkewY) * theTransform.mScaleY;
-	theMatrix.m11 = cos(aSkewY) * theTransform.mScaleY;
+	theMatrix.m01 = aSinY * theTransform.mScaleY;
+	theMatrix.m11 = aCosY * theTransform.mScaleY;
 	theMatrix.m21 = 0.0f;
 	theMatrix.m02 = theTransform.mTransX;
 	theMatrix.m12 = theTransform.mTransY;
@@ -755,7 +1118,14 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 {
 	ReanimatorTransform aTransform;
 	ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[theTrackIndex];
-	GetCurrentTransform(theTrackIndex, &aTransform, theFrameTime);
+	const bool aUseActiveCache = (gActiveDrawReanim == this && gActiveDrawReanimId != 0);
+	if (!aUseActiveCache || !gReanimFrameCache.TryLoadTransform(this, gActiveDrawReanimId, theTrackIndex, aTransform))
+	{
+		PVZ_PERF_COUNT(reanimTransformsEval, 1);
+		GetCurrentTransform(theTrackIndex, &aTransform, theFrameTime);
+		if (aUseActiveCache)
+			gReanimFrameCache.StoreTransform(this, gActiveDrawReanimId, theTrackIndex, aTransform);
+	}
 	int aImageFrame = FloatRoundToInt(aTransform.mFrame);  // cel index within the image
 	if (aImageFrame < 0)  // no image to draw
 		return false;
@@ -1039,6 +1409,43 @@ void Reanimation::DrawRenderGroup(Graphics* g, int theRenderGroup)
 	if (mDefinition->mTracks.count == 0)
 		return;
 
+	PVZ_PERF_COUNT(reanimGroupCalls, 1);
+
+	if (PVZ_PERF_REANIM_BUCKET_ENABLED() &&
+		static_cast<unsigned int>(theRenderGroup) <= static_cast<unsigned int>(RENDER_GROUP_MAX))
+	{
+		uint32_t aEntryIdx = kInvalidCacheIndex;
+		uint32_t aReanimId = 0;
+		ReanimatorFrameTime aFrameTime;
+		if (gReanimFrameCache.GetOrBuildGroup(this, aEntryIdx, aReanimId, aFrameTime))
+		{
+			const ReanimGroupEntry& aEntry = gReanimFrameCache.entries[aEntryIdx];
+			if ((aEntry.visibleGroupMask & (1u << theRenderGroup)) == 0)
+				return;
+
+			const uint32_t aNextBase = aEntry.nextPoolOffset;
+			int aTrackIndex = aEntry.first[theRenderGroup];
+			PvzpTriangleGroup aTriangleGroup;
+			ScopedActiveDrawCache aActiveGuard(this, aReanimId);
+			while (aTrackIndex >= 0)
+			{
+				const int aNextTrack = gReanimFrameCache.nextPool[aNextBase + static_cast<uint32_t>(aTrackIndex)];
+				PVZ_PERF_COUNT(reanimTracksMatched, 1);
+				bool aTrackDrawn = DrawTrack(g, aTrackIndex, theRenderGroup, &aTriangleGroup, &aFrameTime);
+				ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[aTrackIndex];
+				if (aTrackInstance->mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
+				{
+					aTriangleGroup.DrawGroup(g);
+					AttachmentDraw(aTrackInstance->mAttachmentID, g, !aTrackDrawn);
+				}
+				aTrackIndex = aNextTrack;
+			}
+			aTriangleGroup.DrawGroup(g);
+			return;
+		}
+	}
+
+	PVZ_PERF_COUNT(reanimTracksScanned, mDefinition->mTracks.count);
 	PvzpTriangleGroup aTriangleGroup;
 	ReanimatorFrameTime aFrameTime;
 	GetFrameTime(&aFrameTime);
@@ -1047,6 +1454,8 @@ void Reanimation::DrawRenderGroup(Graphics* g, int theRenderGroup)
 		ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[aTrackIndex];
 		if (aTrackInstance->mRenderGroup == theRenderGroup)
 		{
+			if (theRenderGroup != RENDER_GROUP_HIDDEN)
+				PVZ_PERF_COUNT(reanimTracksMatched, 1);
 			bool aTrackDrawn = DrawTrack(g, aTrackIndex, theRenderGroup, &aTriangleGroup, &aFrameTime);
 			if (aTrackInstance->mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
 			{
@@ -1065,6 +1474,83 @@ void Reanimation::Draw(Graphics* g)
 
 void Reanimation::DrawAllRenderGroups(Graphics* g)
 {
+	if (mDead || mDefinition == nullptr || mDefinition->mTracks.count == 0)
+		return;
+
+	if (PVZ_PERF_REANIM_BUCKET_ENABLED())
+	{
+		uint32_t aEntryIdx = kInvalidCacheIndex;
+		uint32_t aReanimId = 0;
+		ReanimatorFrameTime aFrameTime;
+		if (gReanimFrameCache.GetOrBuildGroup(this, aEntryIdx, aReanimId, aFrameTime))
+		{
+			uint32_t aMask = gReanimFrameCache.entries[aEntryIdx].visibleGroupMask;
+			while (aMask != 0)
+			{
+				const int aGroup = std::countr_zero(aMask);
+				aMask &= aMask - 1u;
+				DrawRenderGroup(g, aGroup);
+			}
+			return;
+		}
+
+		// Non-pooled / stack Reanimation: single-pass local bucketing without cross-call retention.
+		const int aTrackCount = mDefinition->mTracks.count;
+		std::array<int, kMaxRenderGroups> aFirst{};
+		std::array<int, kMaxRenderGroups> aLast{};
+		aFirst.fill(-1);
+		aLast.fill(-1);
+		std::array<int, 128> aStackNext{};
+		std::vector<int> aHeapNext;
+		int* aNext = aStackNext.data();
+		if (aTrackCount > static_cast<int>(aStackNext.size()))
+		{
+			aHeapNext.resize(static_cast<size_t>(aTrackCount));
+			aNext = aHeapNext.data();
+		}
+
+		uint32_t aMask = 0;
+		for (int i = 0; i < aTrackCount; ++i)
+		{
+			const int aGroup = mTrackInstances[i].mRenderGroup;
+			if (static_cast<unsigned int>(aGroup) <= static_cast<unsigned int>(RENDER_GROUP_MAX))
+			{
+				aMask |= (1u << aGroup);
+				aNext[i] = -1;
+				if (aFirst[aGroup] < 0)
+					aFirst[aGroup] = i;
+				else
+					aNext[aLast[aGroup]] = i;
+				aLast[aGroup] = i;
+			}
+		}
+		PVZ_PERF_COUNT(reanimTracksScanned, aTrackCount);
+		if (aMask == 0)
+			return;
+
+		GetFrameTime(&aFrameTime);
+		while (aMask != 0)
+		{
+			const int aGroup = std::countr_zero(aMask);
+			aMask &= aMask - 1u;
+			PVZ_PERF_COUNT(reanimGroupCalls, 1);
+			PvzpTriangleGroup aTriangleGroup;
+			for (int aTrackIndex = aFirst[aGroup]; aTrackIndex >= 0; aTrackIndex = aNext[aTrackIndex])
+			{
+				PVZ_PERF_COUNT(reanimTracksMatched, 1);
+				bool aTrackDrawn = DrawTrack(g, aTrackIndex, aGroup, &aTriangleGroup, &aFrameTime);
+				ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[aTrackIndex];
+				if (aTrackInstance->mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
+				{
+					aTriangleGroup.DrawGroup(g);
+					AttachmentDraw(aTrackInstance->mAttachmentID, g, !aTrackDrawn);
+				}
+			}
+			aTriangleGroup.DrawGroup(g);
+		}
+		return;
+	}
+
 	for (int aRenderGroup = RENDER_GROUP_NORMAL; aRenderGroup <= RENDER_GROUP_MAX; aRenderGroup++)
 		DrawRenderGroup(g, aRenderGroup);
 }
@@ -1201,6 +1687,7 @@ void Reanimation::StartBlend(int theBlendTime)
 			aTrackInstance->mBlendTransform.mImage = nullptr;
 		}
 	}
+	gReanimFrameCache.InvalidateTransforms();
 }
 
 void Reanimation::ReanimationDie()
@@ -1254,10 +1741,13 @@ void Reanimation::SetTruncateDisappearingFrames(const char* theTrackName, bool t
 	}
 	else
 		GetTrackInstanceByName(theTrackName)->mTruncateDisappearingFrames = theTruncateDisappearingFrames;
+	gReanimFrameCache.InvalidateTransforms();
 }
 
 void ReanimationHolder::DisposeHolder()
 {
+	gReanimFrameCache.ResetAllGroups();
+	gReanimFrameCache.InvalidateTransforms();
 	mReanimations.DataArrayDispose();
 }
 
@@ -1268,6 +1758,8 @@ ReanimationHolder::~ReanimationHolder()
 
 void ReanimationHolder::InitializeHolder()
 {
+	gReanimFrameCache.ResetAllGroups();
+	gReanimFrameCache.InvalidateTransforms();
 	mReanimations.DataArrayInitialize(4096U, "reanims");
 }
 
@@ -1387,6 +1879,7 @@ void Reanimation::ShowOnlyTrack(const char* theTrackName)
 	{
 		mTrackInstances[i].mRenderGroup = strcasecmp(mDefinition->mTracks.tracks[i].mName, theTrackName) == 0 ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN;
 	}
+	gReanimFrameCache.InvalidateSlotGroups(this);
 }
 
 void Reanimation::AssignRenderGroupToTrack(const char* theTrackName, int theRenderGroup)
@@ -1395,6 +1888,7 @@ void Reanimation::AssignRenderGroupToTrack(const char* theTrackName, int theRend
 		if (strcasecmp(mDefinition->mTracks.tracks[i].mName, theTrackName) == 0)
 		{
 			mTrackInstances[i].mRenderGroup = theRenderGroup;  // only the first exact match
+			gReanimFrameCache.InvalidateSlotGroups(this);
 			return;
 		}
 }
@@ -1402,12 +1896,18 @@ void Reanimation::AssignRenderGroupToTrack(const char* theTrackName, int theRend
 void Reanimation::AssignRenderGroupToPrefix(const char* theTrackName, int theRenderGroup)
 {
 	size_t aPrifixLength = strlen(theTrackName);
+	bool aChanged = false;
 	for (int i = 0; i < mDefinition->mTracks.count; i++)
 	{
 		const char* const aTrackName = mDefinition->mTracks.tracks[i].mName;
 		if (strlen(aTrackName) >= aPrifixLength && !strncasecmp(aTrackName, theTrackName, aPrifixLength))  // the name must be at least as long as the prefix
+		{
 			mTrackInstances[i].mRenderGroup = theRenderGroup;
+			aChanged = true;
+		}
 	}
+	if (aChanged)
+		gReanimFrameCache.InvalidateSlotGroups(this);
 }
 
 void Reanimation::PropogateColorToAttachments()

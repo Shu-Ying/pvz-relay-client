@@ -66,6 +66,9 @@ struct TextureDataPiece
 	int mWidth,mHeight;
 	int mGutterX = 0;
 	int mGutterY = 0;
+	int mAtlasX = 0;
+	int mAtlasY = 0;
+	bool mIsAtlas = false;
 };
 
 enum PixelFormat
@@ -85,6 +88,10 @@ struct GLVertex
 	uint32_t color;
 	float tu;
 	float tv;
+	float uMin;
+	float vMin;
+	float uMax;
+	float vMax;
 };
 
 struct VertexList
@@ -166,6 +173,8 @@ public:
 	float mMaxTotalU, mMaxTotalV;
 	PixelFormat mPixelFormat;
 	int mImageFlags;
+	bool mInAtlas = false;
+	bool mAtlasBanned = false;
 
 	TextureData();
 	~TextureData();
@@ -304,6 +313,25 @@ public:
 public:
 	GLInterface(SexyAppBase* theApp);
 	~GLInterface() override;
+
+	struct GpuAtlasStats
+	{
+		int mPageSize = 0;
+		bool mHighpFragSupported = true;
+		int mLinearPages = 0;
+		int mNearestPages = 0;
+		int mSpritesTotal = 0;
+		int mSpritesHd2x = 0;
+		int mSpritesSd1x = 0;
+		uint64_t mUsedPixels = 0;
+		uint64_t mTotalPixels = 0;
+		uint64_t mVramBytes = 0;
+		int mExcludedTooLarge = 0;
+		int mExcludedRepeat = 0;
+		int mExcludedVolatile = 0;
+		int mExcludedMutatedFallback = 0;
+	};
+	static GpuAtlasStats	GetGpuAtlasStats();
 
 	GLImage*				GetScreenImage();
 	void					UpdateViewport();

@@ -74,6 +74,7 @@
 #include "Lawn/System/RelayCloudSaveLayout.h"
 #include "Lawn/System/BattleHud.h"
 #include "Lawn/System/BattleLighting.h"
+#include "Lawn/System/PerfBenchP4.h"
 #include "Lawn/System/RelaySpectatorView.h"
 #include "sound/SoundInstance.h"
 #include "sound/SoundManager.h"
@@ -1845,6 +1846,7 @@ void LawnApp::Init()
 	Sexy::MkDir(Sexy::GetAppDataPath("userdata"));
 	mClientSettings.Load();
 	const bool aHasHdPack = ImageLib::InitHdOverrides(mClientSettings.mHdTextures);
+	PerfBenchP4::SetHdPackLoaded(aHasHdPack);
 	const auto aSharpenMode = mClientSettings.mSharpenMode;
 	mGLInterface->mSharpenTextures = aSharpenMode == ClientSettings::SharpenMode::On ||
 		(aSharpenMode == ClientSettings::SharpenMode::Auto && !aHasHdPack);
@@ -1978,6 +1980,11 @@ void LawnApp::HandleCmdLineParam(std::string_view theParamName, std::string_view
 		mCheatKeys = true;
 		mDebugKeysEnabled = true;
 #endif
+	}
+	else if (PerfBenchP4::HandleCmdLineParam(theParamName, theParamValue))
+	{
+		if (PerfBenchP4::IsRequested())
+			mAutoStartLoadingThread = true;
 	}
 	else
 	{
@@ -2253,6 +2260,7 @@ void LawnApp::UpdatePlayTimeStats()
 
 void LawnApp::UpdateFrames()
 {
+	PerfBenchP4::OnAppUpdate(*this);
 	// Offline games have no relay update to reclaim completed voices.
 	std::erase_if(mRelayBattleSamples, [](const BattleVoice& voice) {
 		if (voice.sample->IsPlaying()) return false;
