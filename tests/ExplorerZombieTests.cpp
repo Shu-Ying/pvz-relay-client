@@ -90,9 +90,38 @@ int main()
 	assert(e.Burn(plant, enemy) && plant.mDead && plant.enemyLethalHit);
 	assert(plant.ashStarts == 1 && pumpkin.ashStarts == 1);
 	assert(ExplorerState::Top(cell) == &pot);
-	for (auto seed : {SEED_SPIKEWEED, SEED_SPIKEROCK, SEED_HYPNOSHROOM, SEED_ICESHROOM,
+	for (auto seed : {SEED_SPIKEWEED, SEED_SPIKEROCK, SEED_ICESHROOM,
 		SEED_JALAPENO, SEED_CHERRYBOMB, SEED_DOOMSHROOM})
 		assert(ExplorerState::ProtectedSeed(seed, false));
+    assert(!ExplorerState::ProtectedSeed(SEED_HYPNOSHROOM, false));
+    assert(!ExplorerState::ProtectedSeed(SEED_HYPNOSHROOM, true));
+    {
+        ExplorerState explorer;
+        Target hypno;
+        hypno.mSeedType = SEED_HYPNOSHROOM;
+        assert(!ExplorerState::ProtectedSeed(hypno.mSeedType, false));
+        assert(explorer.Burn(hypno, enemy));
+        assert(hypno.mDead && hypno.mPlantHealth == 0);
+        assert(hypno.ashStarts == 1 && hypno.enemyLethalHit);
+        assert(!explorer.Burn(hypno, enemy));
+    }
+    {
+        ExplorerState explorer;
+        Target hypno;
+        hypno.mSeedType = SEED_HYPNOSHROOM;
+        assert(explorer.Extinguish());
+        assert(!explorer.Burn(hypno, enemy));
+        assert(!hypno.mDead && hypno.mPlantHealth == 300);
+        assert(hypno.ashStarts == 0);
+    }
+    {
+        ExplorerState explorer;
+        Target hypno;
+        hypno.mSeedType = SEED_HYPNOSHROOM;
+        Attacker charmed{true};
+        assert(!explorer.Burn(hypno, charmed));
+        assert(!hypno.mDead && hypno.mPlantHealth == 300);
+    }
 	for (int i = 0; i < 3; ++i)
 	{
 		assert(e.CanThrow(false, true, 80));
