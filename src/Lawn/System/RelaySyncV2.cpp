@@ -348,12 +348,18 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			if (env.terrain->ice_lanes.size() > 6) return DecodeError::CountOutOfBounds;
 			PushU8(out, env.terrain->bg_type);
 			PushU8(out, env.terrain->weather_kind);
-			PushU8(out, env.terrain->lightning_phase);
+			PushU8(out, env.terrain->dark_alpha);
 			PushU8(out, static_cast<uint8_t>(env.terrain->ice_lanes.size()));
 			for (const auto& lane : env.terrain->ice_lanes)
 			{
 				PushU8(out, lane.row);
 				PushI16(out, lane.min_x_q4);
+			}
+			if (env.terrain->weather_kind & WeatherFog)
+			{
+				PushU8(out, env.terrain->fog_left);
+				PushI16(out, env.terrain->fog_offset_q4);
+				for (auto alpha : env.terrain->fog_alpha) PushU8(out, alpha);
 			}
 		}
 		if (env.slots)
@@ -737,13 +743,19 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		{
 			EnvTerrainData t{};
 			uint8_t n = 0;
-			if (!r.ReadU8(t.bg_type) || !r.ReadU8(t.weather_kind) || !r.ReadU8(t.lightning_phase) || !r.ReadU8(n))
+			if (!r.ReadU8(t.bg_type) || !r.ReadU8(t.weather_kind) || !r.ReadU8(t.dark_alpha) || !r.ReadU8(n))
 				return DecodeError::Truncated;
 			if (n > 6) return DecodeError::CountOutOfBounds;
 			t.ice_lanes.resize(n);
 			for (auto& lane : t.ice_lanes)
 				if (!r.ReadU8(lane.row) || !r.ReadI16(lane.min_x_q4))
 					return DecodeError::Truncated;
+			if (t.weather_kind & WeatherFog)
+			{
+				if (!r.ReadU8(t.fog_left) || !r.ReadI16(t.fog_offset_q4)) return DecodeError::Truncated;
+				for (auto& alpha : t.fog_alpha)
+					if (!r.ReadU8(alpha)) return DecodeError::Truncated;
+			}
 			env.terrain = std::move(t);
 		}
 		if (subMask & EnvSubSlots)

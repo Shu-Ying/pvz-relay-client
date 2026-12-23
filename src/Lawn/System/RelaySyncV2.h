@@ -51,6 +51,45 @@ constexpr uint8_t PlantDirtyHealth = 1u << 1;
 constexpr uint8_t PlantDirtyElement = 1u << 2;
 constexpr uint8_t PlantDirtyRolling = 1u << 3;
 
+// Shared bit assignments. Weather flags may coexist. See server/src/sync_v2.rs.
+constexpr uint16_t ZombieCharmed = 1u << 0;
+constexpr uint16_t ZombieBlindBox = 1u << 1;
+constexpr uint16_t ZombieInPool = 1u << 2;
+constexpr uint16_t ZombieEnraged = 1u << 3;
+constexpr uint16_t ZombieChilled = 1u << 4;
+constexpr uint16_t ZombieButtered = 1u << 5;
+constexpr uint16_t ZombieFrozen = 1u << 6;
+constexpr uint16_t ZombieEating = 1u << 7;
+constexpr uint16_t ZombieHeadless = 1u << 8;
+constexpr uint16_t ZombieArmless = 1u << 9;
+constexpr uint16_t ZombieHasObject = 1u << 10;
+constexpr uint16_t ZombieBlowingAway = 1u << 11;
+constexpr uint16_t ZombieShocked = 1u << 12;
+constexpr uint16_t ZombieBarrier = 1u << 13;
+constexpr uint16_t ZombieKnockback = 1u << 14;
+constexpr uint16_t ZombieSpecialMotion = 1u << 15;
+constexpr uint16_t ProjBig = 1u << 0;
+constexpr uint16_t ProjFire = 1u << 1;
+constexpr uint16_t ProjBlueFire = 1u << 2;
+constexpr uint16_t ProjRicochet = 1u << 3;
+constexpr uint16_t ProjVariant = 1u << 4;
+constexpr uint16_t ProjReturning = 1u << 5;
+constexpr uint16_t ProjPortal = 1u << 6;
+constexpr uint16_t ProjGround = 1u << 7;
+constexpr uint16_t ProjTidal = 1u << 8;
+constexpr uint16_t ProjAllowHold = 1u << 9;
+constexpr uint8_t WeatherNone = 0;
+constexpr uint8_t WeatherSnow = 1;
+constexpr uint8_t WeatherLightning = 2;
+constexpr uint8_t WeatherFog = 4;
+constexpr uint8_t SpriteBossPose = 1;
+constexpr uint8_t SpriteGround = 2;
+constexpr uint8_t SpriteAbsoluteFrame = 4;
+
+constexpr uint16_t ZombieHardCC = ZombieFrozen | ZombieButtered | ZombieShocked;
+constexpr uint16_t ZombieFreeMotion = ZombieSpecialMotion | ZombieKnockback | ZombieCharmed | ZombieBlowingAway;
+constexpr uint16_t ZombieColdTint = ZombieChilled | ZombieFrozen;
+
 constexpr uint8_t ZombieDirtyPos = 1u << 0;
 constexpr uint8_t ZombieDirtyHealth = 1u << 1;
 constexpr uint8_t ZombieDirtyElements = 1u << 2;
@@ -171,7 +210,10 @@ struct EnvTerrainData
 {
 	uint8_t bg_type = 0;
 	uint8_t weather_kind = 0;
-	uint8_t lightning_phase = 0;
+	uint8_t dark_alpha = 0; // Authoritative opacity, including 0 during a full flash.
+	uint8_t fog_left = 0;
+	int16_t fog_offset_q4 = 0;
+	std::array<uint8_t, 9 * 7> fog_alpha{}; // column-major, only when WeatherFog is set
 	std::vector<IceLaneEntry> ice_lanes;
 	bool operator==(const EnvTerrainData&) const = default;
 };

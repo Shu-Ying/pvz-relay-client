@@ -16,6 +16,8 @@
 #include <vector>
 
 class Board;
+class Reanimation;
+enum ReanimationType : uint32_t;
 class LawnApp;
 enum BackgroundType : int32_t;
 
@@ -94,7 +96,11 @@ struct ReplicaZombie
 	std::map<uint8_t, int8_t> nonZeroTracks;
 	float spawnFadeTicks = 35.0f; // 0..35 fade-in for right-edge spawns on bushless wide maps
 	float localAnimPhase = 0.0f;
-	bool torchFlameLit = false;
+	bool settling = false;
+	bool ColdTint() const { return (stateFlags & ZombieColdTint) != 0; }
+	bool RegularWalk() const { return !settling && lastPosMode == 0 && vx != 0 && !(stateFlags & (ZombieFreeMotion | ZombieEating | ZombieHardCC)); }
+	ReanimationType BodyType() const;
+	bool TorchLit(const Reanimation* body) const;
 	bool clampedByPlantWall = false;
 	bool lightSnapReset = false;
 };
@@ -106,7 +112,7 @@ struct ReplicaProjectile
 	uint16_t visualFlags = 0;
 	float spawnX = 0.0f, spawnY = 0.0f, spawnZ = 0.0f;
 	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
-	uint32_t spawnTick = 0;
+	uint32_t refTick = 0;
 	uint16_t targetZombieId = 0;
 	float xVis = 0.0f, yVis = 0.0f, zVis = 0.0f;
 	bool pendingImpactHold = false;
@@ -114,7 +120,8 @@ struct ReplicaProjectile
 	float holdX = 0.0f;
 	uint16_t holdTargetId = 0;
 	float releaseErrX = 0.0f;
-	bool IsPiercing() const { return (visualFlags & (1u << 0)) != 0 || (visualFlags & (1u << 7)) != 0; }
+	std::vector<uint16_t> releasedTargets;
+	bool AllowsHold() const { return (visualFlags & ProjAllowHold) != 0; }
 };
 
 struct ReplicaLoot
@@ -164,6 +171,18 @@ struct ReplicaStats
 	uint32_t droppedFrames = 0;
 };
 
+using WireBatch = std::vector<std::vector<uint8_t>>;
+uint32_t CatchupTargetTick(const WireBatch& packets, uint8_t seat);
+
+struct ReplicaDrawSet
+{
+	std::array<std::vector<const ReplicaGridItem*>, 6> grid;
+	std::array<std::vector<const ReplicaZombie*>, 6> zombies;
+	std::vector<const CustomSpriteEntry*> ground, foreground;
+	const CustomSpriteEntry* bossPose = nullptr;
+	static bool IsPlaceholder(const CustomSpriteEntry& sprite);
+};
+
 // Single-seat authoritative replica + local smooth simulation & renderer.
 class ReplicaWorld
 {
@@ -180,7 +199,7 @@ public:
 
 	// Ingest a raw wire packet (single frame or SyncBundle). Supports multi-bundle catchup,
 	// 4-frame LAN UDP micro-reordering, and 150 ms Silent Fast-Forward audio/FX gating.
-	bool IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false);
+	bool IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false, uint32_t catchupTarget = 0);
 
 	// Advance local high-refresh simulation (60 / 120 / 144+ Hz) with zombie 5-regime residual
 	// smoothing, coasting plant soft-collision wall, and projectile absolute-time + PendingImpactHold.
@@ -191,7 +210,10 @@ public:
 
 	// Render the replica world in strict 4-layer Z-order with local 2D Lightmap FBO derivation,
 	// widescreen bush + 35-tick fade-in, BurnAsh / ElectricChar, and Lightning Reed arcs.
-	void Draw(LawnApp& app, Sexy::Graphics* g, bool isCoop2P, bool showZombieMeters, Board* hostBoard = nullptr);
+	void Draw(LawnApp& app, Sexy::Graphics* g, bool showHealth, bool showElements, Board* hostBoard = nullptr);
+
+	ReplicaDrawSet BuildDrawSet() const;
+	bool IsZombieHardCC(const ReplicaZombie& z) const;
 
 	// Synthesize single-tile multi-layer [i] PlantStatusView entries directly from replica state.
 	void BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEntry>& outEntries) const;
@@ -244,9 +266,7 @@ private:
 	void ApplyLoot(const LootEventsSection& sec, bool isIFrame, uint32_t latestTick);
 	void ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bool stateOnlySilent);
 	float FindEdiblePlantFrontX(uint8_t row, float zombieX) const;
-	bool IsZombieHardCC(const ReplicaZombie& z) const;
 	bool IsZombiePlantWallExempt(const ReplicaZombie& z) const;
-	bool IsZombieTorchLit(const ReplicaZombie& z) const;
 
 	uint8_t mSeatIndex = 0;
 	bool mCoopMode = false;
@@ -256,6 +276,7 @@ private:
 	uint32_t mLastBoardTick = 0;
 	uint64_t mLastFrameReceivedMs = 0;
 	uint32_t mNextAudioEventId = 1;
+	std::array<uint64_t, 256> mNextCueMs{};
 	uint8_t mMowerMask = 0;
 
 	PlaybackClockV2 mClock;
@@ -290,7 +311,7 @@ public:
 	void ResetSeat(uint8_t seatIndex);
 
 	// Route incoming wire packet strictly by header seat_index (0..3); zero cross-seat bleed.
-	bool RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false);
+	bool RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs, bool isLanUdp = false, uint32_t catchupTarget = 0);
 
 	// Request watching a 1-based seat (0 = exit spectate). Queues 80 ms trailing-edge debounced CURSOR_SUB.
 	void RequestWatchSeat(int seat1Based, uint64_t nowMs);

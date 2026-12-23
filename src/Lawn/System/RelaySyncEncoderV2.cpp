@@ -1,4 +1,5 @@
 #include "RelaySyncEncoderV2.h"
+#include "LawnEnvironment.h"
 
 #include "LawnApp.h"
 #include "Lawn/Board.h"
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 
 namespace RelaySyncV2
 {
@@ -178,24 +180,48 @@ uint8_t ComputePlantPhaseQ8(const Board& board, const Plant& p)
 	return 0;
 }
 
-uint16_t ComputeZombieStateFlags(const Zombie& z)
+uint16_t ComputeZombieStateFlags(Zombie& z)
 {
 	uint16_t f = 0;
-	if (z.mMindControlled) f |= 1u << 0;
-	if (z.mIsBlindBox) f |= 1u << 1;
-	if (z.mInPool) f |= 1u << 2;
-	if (z.mIsEnraged) f |= 1u << 3;
-	if (z.mChilledCounter > 0) f |= 1u << 4;
-	if (z.mButteredCounter > 0) f |= 1u << 5;
-	if (z.mIceTrapCounter > 0) f |= 1u << 6;
-	if (z.mIsEating) f |= 1u << 7;
-	if (!z.mHasHead) f |= 1u << 8;
-	if (!z.mHasArm) f |= 1u << 9;
-	if (z.mHasObject) f |= 1u << 10;
-	if (z.mBlowingAway) f |= 1u << 11;
-	if (z.mElement.state == ElementState::Active && z.mElement.type == ElementType::Shock) f |= 1u << 12;
-	if (z.mEnemyHexBarrierHealth > 0) f |= 1u << 13;
+	if (z.mMindControlled) f |= ZombieCharmed;
+	if (z.mIsBlindBox) f |= ZombieBlindBox;
+	if (z.mInPool) f |= ZombieInPool;
+	if (z.mIsEnraged) f |= ZombieEnraged;
+	if (z.mChilledCounter > 0) f |= ZombieChilled;
+	if (z.mButteredCounter > 0) f |= ZombieButtered;
+	if (z.mIceTrapCounter > 0) f |= ZombieFrozen;
+	if (z.mIsEating) f |= ZombieEating;
+	if (!z.mHasHead) f |= ZombieHeadless;
+	if (!z.mHasArm) f |= ZombieArmless;
+	if (z.mHasObject) f |= ZombieHasObject;
+	if (z.mBlowingAway) f |= ZombieBlowingAway;
+	if (z.mElementReactions.mShockParalyzeTimer > 0 ||
+		(z.mElement.state == ElementState::Active && z.mElement.type == ElementType::Shock)) f |= ZombieShocked;
+	if (z.mEnemyHexBarrierHealth > 0) f |= ZombieBarrier;
+	if (z.GetKnockbackDrawOffset() != 0.0f) f |= ZombieKnockback;
+	if (z.mZombiePhase != PHASE_ZOMBIE_NORMAL || z.mZombieHeight != HEIGHT_ZOMBIE_NORMAL || z.mThrowMotion != ZombieThrowMotion::None ||
+		z.mZombieType == ZOMBIE_DIGGER || z.mZombieType == ZOMBIE_POLEVAULTER ||
+		z.mZombieType == ZOMBIE_POGO || z.mZombieType == ZOMBIE_DOLPHIN_RIDER ||
+		z.mZombieType == ZOMBIE_BOBSLED || z.mZombieType == ZOMBIE_BOSS ||
+		z.mZombieType == ZOMBIE_BUNGEE || z.mZombieType == ZOMBIE_BALLOON ||
+		(z.mBoard && z.mBoard->mSnowSlideTicks && z.mBoard->mSnowSlidingZombies.contains(z.mBoard->ZombieGetID(&z))))
+		f |= ZombieSpecialMotion;
 	return f;
+}
+
+float SignedZombieSpeed(Zombie& z, uint16_t flags)
+{
+	if (flags & (ZombieEating | ZombieHardCC)) return 0.0f;
+	if (flags & ZombieKnockback)
+	{
+		// First sample inside the 15-tick quadratic draw slide. The offset points back to the hit.
+		const float offset = z.GetKnockbackDrawOffset();
+		const auto age = z.mBoard->mEffectCounter - z.mKnockbackStartTick;
+		const float left = static_cast<float>(15u - std::min<uint32_t>(age, 14u));
+		return offset * ((left - 1) * (left - 1) / (left * left) - 1);
+	}
+	if (z.mThrowMotion != ZombieThrowMotion::None) return -z.mVelX;
+	return z.IsWalkingBackwards() || z.mZombiePhase == PHASE_DANCER_DANCING_IN ? z.mVelX : -z.mVelX;
 }
 
 void ExtractZombieTracks(
@@ -238,15 +264,20 @@ void ExtractZombieTracks(
 uint16_t ComputeProjVisualFlags(const Projectile& pr)
 {
 	uint16_t f = 0;
-	if (pr.mIsBigPea || pr.IsBarragePea()) f |= 1u << 0;
-	if (pr.mProjectileType == PROJECTILE_FIREBALL) f |= 1u << 1;
-	if (pr.mIsBlueFire) f |= 1u << 2;
-	if (pr.mIsRicochet) f |= 1u << 3;
-	if (pr.mSpikedRock || pr.mIsGiantMelon || pr.mIsGoldStar) f |= 1u << 4;
-	if (pr.mReturning) f |= 1u << 5;
-	if (pr.mPortalTeleports > 0) f |= 1u << 6;
-	if (pr.mGroundPea) f |= 1u << 7;
-	if (pr.mIsTidalSpore) f |= 1u << 8;
+	if (pr.mIsBigPea || pr.IsBarragePea()) f |= ProjBig;
+	if (pr.mProjectileType == PROJECTILE_FIREBALL) f |= ProjFire;
+	if (pr.mIsBlueFire) f |= ProjBlueFire;
+	if (pr.mIsRicochet) f |= ProjRicochet;
+	if (pr.mSpikedRock || pr.mIsGiantMelon || pr.mIsGoldStar) f |= ProjVariant;
+	if (pr.mReturning) f |= ProjReturning;
+	if (pr.mPortalTeleports > 0) f |= ProjPortal;
+	if (pr.mGroundPea) f |= ProjGround;
+	if (pr.mIsTidalSpore) f |= ProjTidal;
+	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && pr.mVelX > 0 &&
+		pr.mProjectileType != PROJECTILE_BLOOMERANG && !pr.mReturning && !pr.mGroundPea &&
+		!pr.IsBarragePea() && !pr.mIsRicochet && !pr.mIsGoldStar && !pr.mIsTidalSpore &&
+		!pr.remainingPierces && pr.mPiercedZombieIds[0] == ZOMBIEID_NULL)
+		f |= ProjAllowHold;
 	return f;
 }
 
@@ -290,6 +321,7 @@ bool IsSyncV2PublishEnabled() noexcept
 
 void SetSyncV2PublishEnabled(bool enabled) noexcept
 {
+	(void)IsSyncV2PublishEnabled(); // Finish one-time environment defaults before any explicit override.
 	gSyncV2PublishEnabled.store(enabled, std::memory_order_relaxed);
 }
 
@@ -547,6 +579,7 @@ void RelaySyncEncoderV2::ClearAll()
 	mCoinTombstones.clear();
 	mPickupIds.clear();
 	mHasEnvShadow = false;
+	mHadCustomSprites = false;
 	mEnvShadow = {};
 	mMowerMaskShadow.reset();
 	mHasCoopShadow = false;
@@ -756,9 +789,11 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			const uint8_t s1Type = static_cast<uint8_t>(z->mElementSlots[1].mType);
 			const uint16_t s1Bp = ClampU16(static_cast<int>(std::lround(z->mElementSlots[1].mGauge * 100.0f)));
 			const uint8_t dMarks = ClampU8(z->mDeathMarks);
+			const auto flags = ComputeZombieStateFlags(*z);
 			sec.spawns.push_back(ZombieSpawn{
-				netId, kind, row, ClampQ4(z->mPosX), ClampQ4(z->mPosY), ClampQ8(z->mVelX), ClampQ4(z->mAltitude),
-				ComputeZombieStateFlags(*z), 0, helmType, extraHelmType, shieldType,
+				netId, kind, row, ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + board.SnowSlideOffset(z)),
+				ClampQ4(z->mPosY), ClampQ8(SignedZombieSpeed(*z, flags)), ClampQ4(z->mAltitude),
+				flags, ClampU8(z->mCharmOwnerSeat), helmType, extraHelmType, shieldType,
 				bodyHp, bodyMaxHp, helmHp, helmMaxHp, extraHelmHp, extraHelmMaxHp, shieldHp, shieldMaxHp,
 				trackBitmap, nonZeroTracks
 			});
@@ -772,6 +807,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 				ep.slot1_type = s1Type;
 				ep.slot1_bp = s1Bp;
 				ep.death_mark_stacks = dMarks;
+				ep.state_flags = flags;
 				sec.patches.push_back(std::move(ep));
 			}
 		}
@@ -792,7 +828,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 				ClampU8(static_cast<int>(pr->mMotionType)), ComputeProjVisualFlags(*pr),
 				ClampQ4(pr->mPosX), ClampQ4(pr->mPosY), ClampQ4(pr->mPosZ),
 				ClampQ8(pr->mVelX), ClampQ8(pr->mVelY), ClampQ8(pr->mVelZ),
-				boardTick - static_cast<uint32_t>(std::max(0, pr->mProjectileAge)), 0
+				boardTick, 0
 			});
 		}
 		if (!sec.snapshots.empty())
@@ -869,8 +905,22 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 
 	EnvTerrainData terr{};
 	terr.bg_type = ClampU8(static_cast<int>(board.mBackground));
-	terr.weather_kind = board.mSnowTicksLeft > 0 ? 1 : (board.mRelayLightningFlashTicks > 0 ? 2 : 0);
-	terr.lightning_phase = ClampU8(board.mRelayLightningFlashTicks);
+	if (board.mSnowTicksLeft > 0 || board.mSnowFadeTicks > 0) terr.weather_kind |= WeatherSnow;
+	if (const int alpha = board.RelayLightningDarkAlpha(); alpha >= 0)
+	{
+		terr.weather_kind |= WeatherLightning;
+		terr.dark_alpha = ClampU8(alpha);
+	}
+	if (const auto fog = board.FogVisual(); fog.left > 0)
+	{
+		terr.weather_kind |= WeatherFog;
+		terr.fog_left = ClampU8(fog.left);
+		terr.fog_offset_q4 = ClampQ4(fog.offset);
+		static_assert(MAX_GRID_SIZE_X == 9 && MAX_GRID_SIZE_Y == 6);
+		for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
+			for (int row = 0; row <= MAX_GRID_SIZE_Y; ++row)
+				terr.fog_alpha[col * 7 + row] = ClampU8(board.mGridCelFog[col][row]);
+	}
 	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 	{
 		if (board.mIceTimer[row] > 0)
@@ -1005,7 +1055,10 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 			cur.rollYQ4 = ClampQ4(static_cast<float>(p->mY));
 		}
 
-		if (isIFrame || acq.spawned)
+		const auto previous = mPlantShadow.find(acq.netId);
+		if (isIFrame || acq.spawned || previous == mPlantShadow.end() ||
+			cur.row != previous->second.row || cur.col != previous->second.col ||
+			cur.starAndFlags != previous->second.starAndFlags)
 		{
 			sec.spawns.push_back(PlantSpawn{
 				acq.netId, cur.row, cur.col, cur.layer, cur.seedType, cur.imitaterType,
@@ -1101,11 +1154,11 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		ZombieShadow cur{};
 		cur.kind = ClampU8(static_cast<int>(z->mZombieType));
 		cur.row = ClampU8(z->mRow);
-		cur.xQ4 = ClampQ4(z->mPosX);
+		cur.xQ4 = ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + board.SnowSlideOffset(z));
 		cur.yQ4 = ClampQ4(z->mPosY);
-		cur.vxQ8 = ClampQ8(-z->mVelX);
-		cur.altQ4 = ClampQ4(z->mAltitude);
 		cur.stateFlags = ComputeZombieStateFlags(*z);
+		cur.vxQ8 = ClampQ8(SignedZombieSpeed(*z, cur.stateFlags));
+		cur.altQ4 = ClampQ4(z->mAltitude);
 		cur.charmOwnerSeat = z->mCharmOwnerSeat > 0 ? ClampU8(z->mCharmOwnerSeat) : 0;
 		cur.helmType = ClampU8(static_cast<int>(z->mHelmType));
 		cur.extraHelmType = ClampU8(static_cast<int>(z->mExtraHelmType));
@@ -1126,7 +1179,22 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		cur.lastPosTick = boardTick;
 		cur.trackGroups = denseTracks;
 
-		if (isIFrame || acq.spawned)
+		const auto previous = mZombieShadow.find(acq.netId);
+		if (previous != mZombieShadow.end() && boardTick > previous->second.sampleTick &&
+			!(cur.stateFlags & ZombieHardCC) && ((cur.stateFlags & ZombieFreeMotion) ||
+				(cur.xQ4 != previous->second.sampleX && !(previous->second.stateFlags & (ZombieHardCC | ZombieFreeMotion)))))
+		{
+			// Include actual walk modifiers and slides. On release, use the new walking direction
+			// instead of averaging the tail of a preceding knockback into the next step.
+			cur.vxQ8 = ClampQ8(static_cast<float>(cur.xQ4 - previous->second.sampleX) /
+				(16.0f * static_cast<float>(boardTick - previous->second.sampleTick)));
+		}
+		cur.sampleTick = boardTick;
+		cur.sampleX = cur.xQ4;
+		if (isIFrame || acq.spawned || previous == mZombieShadow.end() ||
+			cur.row != previous->second.row || cur.kind != previous->second.kind ||
+			cur.helmType != previous->second.helmType || cur.extraHelmType != previous->second.extraHelmType ||
+			cur.shieldType != previous->second.shieldType || cur.altQ4 != previous->second.altQ4)
 		{
 			sec.spawns.push_back(ZombieSpawn{
 				acq.netId, cur.kind, cur.row, cur.xQ4, cur.yQ4, cur.vxQ8, cur.altQ4,
@@ -1153,44 +1221,18 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		else
 		{
 			auto& sh = mZombieShadow[acq.netId];
-			// If armor type changed mid-life (e.g., BlindBox shell break -> real zombie), respawn cleanly!
-			if (cur.kind != sh.kind || cur.helmType != sh.helmType ||
-				cur.extraHelmType != sh.extraHelmType || cur.shieldType != sh.shieldType)
-			{
-				sec.removes.push_back(ZombieRemove{acq.netId, 0});
-				sec.spawns.push_back(ZombieSpawn{
-					acq.netId, cur.kind, cur.row, cur.xQ4, cur.yQ4, cur.vxQ8, cur.altQ4,
-					cur.stateFlags, cur.charmOwnerSeat, cur.helmType, cur.extraHelmType, cur.shieldType,
-					cur.bodyHp, cur.bodyMaxHp, cur.helmHp, cur.helmMaxHp,
-					cur.extraHelmHp, cur.extraHelmMaxHp, cur.shieldHp, cur.shieldMaxHp,
-					trackBitmap, nonZeroTracks
-				});
-				if (cur.slot0Type != 0 || cur.slot1Type != 0 || cur.deathMarks != 0)
-				{
-					ZombiePatch ep{};
-					ep.zombie_id = acq.netId;
-					ep.dirty_bits = ZombieDirtyElements;
-					ep.slot0_type = cur.slot0Type;
-					ep.slot0_bp = cur.slot0Bp;
-					ep.slot1_type = cur.slot1Type;
-					ep.slot1_bp = cur.slot1Bp;
-					ep.death_mark_stacks = cur.deathMarks;
-					ep.state_flags = cur.stateFlags;
-					sec.patches.push_back(std::move(ep));
-				}
-				sh = std::move(cur);
-				continue;
-			}
-
+			sh.sampleTick = cur.sampleTick;
+			sh.sampleX = cur.sampleX;
 			uint8_t dirty = 0;
 			const int32_t dt = static_cast<int32_t>(boardTick - sh.lastPosTick);
 			const int32_t predXQ4 = static_cast<int32_t>(sh.xQ4) + (static_cast<int32_t>(sh.vxQ8) * dt) / 16;
 			const int32_t errXQ4 = std::abs(static_cast<int32_t>(cur.xQ4) - predXQ4);
 			const int32_t errYQ4 = std::abs(static_cast<int32_t>(cur.yQ4) - static_cast<int32_t>(sh.yQ4));
 			const int32_t errVx = std::abs(static_cast<int32_t>(cur.vxQ8) - static_cast<int32_t>(sh.vxQ8));
-			const bool knockback = z->GetKnockbackDrawOffset() != 0.0f;
-			const bool snap = z->mThrowMotion != ZombieThrowMotion::None || errXQ4 > 512 || errYQ4 > 256;
-			if (errXQ4 >= 8 || errYQ4 >= 8 || errVx >= 4 || knockback || snap)
+			const bool knockback = (cur.stateFlags & ZombieKnockback) != 0;
+			const bool transition = ((cur.stateFlags ^ sh.stateFlags) & (ZombieHardCC | ZombieFreeMotion)) != 0;
+			const bool snap = !transition && !(cur.stateFlags & ZombieFreeMotion) && (errXQ4 > 1152 || errYQ4 > 1152);
+			if (errXQ4 >= 8 || errYQ4 >= 8 || errVx >= 4 || transition || knockback || snap)
 				dirty |= ZombieDirtyPos;
 
 			if (cur.bodyHp != sh.bodyHp || cur.helmHp != sh.helmHp ||
@@ -1331,19 +1373,11 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		const uint16_t targetNetId = pr->mTargetZombieID != ZOMBIEID_NULL
 			? mZombieIds.Lookup(static_cast<uint32_t>(pr->mTargetZombieID)) : 0;
 
-		if (isIFrame)
+		if (isIFrame || acq.spawned)
 		{
 			sec.snapshots.push_back(ActiveProjSnapshot{
 				acq.netId, kind, row, motion, vflags, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8,
-				boardTick - static_cast<uint32_t>(std::max(0, pr->mProjectileAge)), targetNetId
-			});
-			mProjShadow[acq.netId] = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, pr->mPortalTeleports, pr->mReturning};
-		}
-		else if (acq.spawned)
-		{
-			sec.spawns.push_back(ProjSpawn{
-				acq.netId, kind, row, motion, vflags, xQ4, yQ4, vxQ8, vyQ8, vzQ8,
-				boardTick - static_cast<uint32_t>(std::max(0, pr->mProjectileAge)), targetNetId
+				boardTick, targetNetId
 			});
 			mProjShadow[acq.netId] = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, pr->mPortalTeleports, pr->mReturning};
 		}
@@ -1687,27 +1721,66 @@ void RelaySyncEncoderV2::BuildCustomSprites(Board& board, uint8_t fxTier, SyncFr
 	CustomSpritesSection sec{};
 	if (board.mApp && board.mApp->mEffectSystem && board.mApp->mEffectSystem->mReanimationHolder)
 	{
-		uint16_t sid = 1;
-		for (const Reanimation* anim : board.mApp->mEffectSystem->mReanimationHolder->mReanimations)
-		{
-			if (!anim || anim->mDead || anim->mIsAttachment) continue;
-			if (anim->mRenderOrder < RENDER_LAYER_GROUND || anim->mRenderOrder >= RENDER_LAYER_FOG) continue;
-			if (sec.entries.size() >= cap) break;
+		auto& animations = board.mApp->mEffectSystem->mReanimationHolder->mReanimations;
+		std::unordered_set<ReanimationID> owned;
+		auto append = [&](Reanimation& anim, uint8_t flags) {
+			if (anim.mDead || sec.entries.size() >= cap) return;
+			uint16_t frame = ClampU16(static_cast<int>(anim.mAnimTime * 1000.0f));
+			if (anim.mDefinition && anim.mFrameCount > 0)
+			{
+				ReanimatorFrameTime time{};
+				anim.GetFrameTime(&time);
+				frame = ClampU16(time.mAnimFrameBeforeInt);
+				flags |= SpriteAbsoluteFrame;
+			}
 			sec.entries.push_back(CustomSpriteEntry{
-				sid++,
-				static_cast<uint32_t>(anim->mReanimationType),
-				ClampQ4(anim->mOverlayMatrix.m02),
-				ClampQ4(anim->mOverlayMatrix.m12),
-				ClampQ8(anim->mOverlayMatrix.m00),
-				ClampQ8(anim->mOverlayMatrix.m11),
-				255,
-				0,
-				ClampU16(static_cast<int>(anim->mAnimTime * 1000.0f))
+				static_cast<uint16_t>(sec.entries.size() + 1), static_cast<uint32_t>(anim.mReanimationType),
+				ClampQ4(anim.mOverlayMatrix.m02), ClampQ4(anim.mOverlayMatrix.m12),
+				ClampQ8(anim.mOverlayMatrix.m00), ClampQ8(anim.mOverlayMatrix.m11),
+				ClampU8(anim.mColorOverride.mAlpha), flags, frame
 			});
+		};
+		// Reserve space for the boss pose and charged balls before optional effects.
+		for (Zombie* z : board.mZombies)
+		{
+			owned.insert(z->mBodyReanimID);
+			if (z->mZombieType != ZOMBIE_BOSS || z->mDead || !z->mVisible) continue;
+			if (auto* body = board.mApp->ReanimationTryToGet(z->mBodyReanimID))
+			{
+				append(*body, SpriteBossPose);
+				if (body->mDefinition && body->mFrameCount > 0 && body->TrackExists("Boss_head2") && body->IsTrackShowing("Boss_head2"))
+				{
+					if (auto* driver = board.mApp->ReanimationTryToGet(z->mSpecialHeadReanimID)) append(*driver, 0);
+				}
+			}
+			for (const auto& ball : z->mBossFireballs)
+			{
+				owned.insert(ball.reanimId);
+				if (auto* anim = board.mApp->ReanimationTryToGet(ball.reanimId)) append(*anim, 0);
+			}
+		}
+		for (Plant* p : board.mPlants)
+		{
+			owned.insert(p->mBodyReanimID);
+			owned.insert(p->mHeadReanimID);
+			owned.insert(p->mHeadReanimID2);
+			owned.insert(p->mHeadReanimID3);
+		}
+		for (GridItem* item : board.mGridItems) owned.insert(item->mGridItemReanimID);
+		for (Reanimation* anim : animations)
+		{
+			if (sec.entries.size() >= cap) break;
+			if (!anim || anim->mDead || anim->mIsAttachment || anim->mRenderOrder < RENDER_LAYER_GROUND ||
+				anim->mRenderOrder >= RENDER_LAYER_FOG || owned.contains(board.mApp->ReanimationGetID(anim))) continue;
+			append(*anim, anim->mRenderOrder < RENDER_LAYER_PLANT ? SpriteGround : 0);
 		}
 	}
-	if (!sec.entries.empty())
+	// Complete set per sample, including the transition to empty.
+	if (!sec.entries.empty() || mHadCustomSprites)
+	{
+		mHadCustomSprites = !sec.entries.empty();
 		out.custom_sprites = std::move(sec);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2120,6 +2193,11 @@ void RelaySyncClosureVerifierV2::ApplyPFrame(const SyncFramePayloadV2& payload)
 	}
 	if (payload.proj_events)
 	{
+		for (const auto& s : payload.proj_events->snapshots)
+		{
+			++mReport.totalProjSpawns;
+			mProjs[s.proj_id] = s.kind;
+		}
 		for (const auto& s : payload.proj_events->spawns)
 		{
 			++mReport.totalProjSpawns;

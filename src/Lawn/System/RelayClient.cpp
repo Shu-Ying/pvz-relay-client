@@ -1517,6 +1517,16 @@ struct RelayClient::State
 		});
 	}
 
+	// Always drain even when muted. PlayReceivedAudio enforces the existing voice budget.
+	template<class Emit>
+	static void DrainBattleAudio(RelaySyncV2::ReplicaWorld& rep, bool live, Emit emit)
+	{
+		std::vector<RelaySyncV2::ReplicaAudioCue> cues;
+		rep.DrainAudioCues(cues);
+		if (!live) return;
+		for (const auto& cue : cues) emit(cue);
+	}
+
 	void PumpCoop(RelayCoop::Phase desired, Board* board, LawnApp& app)
 	{
 		using namespace RelayCoop;
@@ -1713,13 +1723,19 @@ struct RelayClient::State
 		if (coop.frame.peer)
 		{
 			std::array<char, MaxFrameMessage> buffer{};
+			RelaySyncV2::WireBatch packets;
 			for (int pollIdx = 0; pollIdx < 16; ++pollIdx)
 			{
 				const auto size = coop.frame.peer->Poll(buffer);
 				if (size == 0)
 					break;
-				const auto bytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(buffer.data()), size);
-				if (size >= 2 && buffer[0] == 'R' && buffer[1] == 'S')
+				packets.emplace_back(buffer.data(), buffer.data() + size);
+			}
+			const auto targetTick = RelaySyncV2::CatchupTargetTick(packets, static_cast<uint8_t>(coop.seat - 1));
+			for (const auto& bytes : packets)
+			{
+				const auto size = bytes.size();
+				if (size >= 2 && bytes[0] == 'R' && bytes[1] == 'S')
 				{
 					RelaySyncV2::RelaySyncHeaderV2 hdr{};
 					if (watching || role != Role::P2 || !coop.boundState || !coop.generation ||
@@ -1732,7 +1748,7 @@ struct RelayClient::State
 					}
 					auto& rep = coop.battle;
 					const bool anchored = rep.HasValidState();
-					if (rep.IngestWirePacket(bytes, now, !IsOnlineRoom()))
+					if (rep.IngestWirePacket(bytes, now, !IsOnlineRoom(), targetTick))
 					{
 						if (!anchored)
 						{
@@ -1760,7 +1776,7 @@ struct RelayClient::State
 					continue;
 				}
 				if (coop.battle.HasValidState()) continue;
-				const std::string_view packet(buffer.data(), size);
+				const std::string_view packet(reinterpret_cast<const char*>(bytes.data()), size);
 				if (size >= 21 && ReadLE<uint64_t>(packet) == coop.match && ReadLE<uint64_t>(packet.substr(8)) == coop.match)
 				{
 					const auto sequence = ReadLE<uint32_t>(packet.substr(16));
@@ -1791,14 +1807,9 @@ struct RelayClient::State
 			auto& rep = coop.battle;
 			if (active.v2)
 			{
-				std::vector<RelaySyncV2::ReplicaAudioCue> v2Cues;
-				rep.DrainAudioCues(v2Cues);
 				const bool live = !spectator.pendingTarget && !paused && !manual && !coop.pause.paused && (room.phase == 'C' || room.phase == 'P');
-				if (live && now >= coop.muteHistoryUntil)
-				{
-					for (const auto& c : v2Cues)
-						app.PlayReceivedAudio(c.eventId, c.soundId);
-				}
+				DrainBattleAudio(rep, live && now >= coop.muteHistoryUntil,
+					[&](const auto& cue) { app.PlayReceivedAudio(cue.eventId, cue.soundId); });
 				RelaySyncV2::SyncNackV2 nack{};
 				if (coop.frame.peer && rep.TakePendingNack(now, nack))
 				{
@@ -2437,7 +2448,39 @@ struct RelayClient::State
 		}
 	}
 
-	void ReadSpectatorDatagram(std::span<const char> packet, uint64_t now)
+	void ApplySpectatorBatch(const RelaySyncV2::WireBatch& packets, uint64_t now, bool lan)
+	{
+		if (packets.empty()) return;
+		const std::lock_guard lock(mSpectateMutex);
+		const auto identity = CurrentSpectateIdentity();
+		if (spectator.pendingTarget < 1 || spectator.pendingTarget > 4 ||
+			(lan && identity != spectator.lanSubscriptionIdentity)) return;
+		const auto seat = static_cast<uint8_t>(spectator.pendingTarget - 1);
+		auto& rep = spectator.syncV2Replica.Seat(seat);
+		const auto targetTick = RelaySyncV2::CatchupTargetTick(packets, seat);
+		bool applied = false;
+		for (const auto& bytes : packets)
+			applied |= rep.IngestWirePacket(bytes, now, lan, targetTick);
+		if (!applied) return;
+		const auto member = SpectatorMember();
+		if (member != room.members.end())
+		{
+			spectator.displayMatch = room.match;
+			spectator.displayPeerId = identity.peerId;
+			spectator.activeTarget = spectator.pendingTarget;
+			spectator.displayName = member->name;
+			spectator.lastFrameAt = now;
+			rep.BuildPlantStatusEntries(spectator.syncV2SpecPlantStatuses);
+		}
+		DrainBattleAudio(rep, member != room.members.end() && IsSpectateViewActive() && !paused && !manual,
+			[&](const auto& cue) {
+				if (spectator.pendingAudio.size() >= RelaySpectatorView::MaxAudioCues) return;
+				spectator.audioIdentity = identity;
+				spectator.pendingAudio.push_back({cue.eventId, cue.soundId});
+			});
+	}
+
+	void ReadSpectatorDatagram(std::span<const char> packet, uint64_t now, RelaySyncV2::WireBatch& packets)
 	{
 		const std::lock_guard lock(mSpectateMutex);
 		const auto identity = spectator.lanSubscriptionIdentity;
@@ -2453,22 +2496,7 @@ struct RelayClient::State
 		{
 			if (data->size() >= 24 && (*data)[0] == 'R' && (*data)[1] == 'S')
 			{
-				const auto bytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data->data()), data->size());
-				if (spectator.syncV2Replica.RouteWirePacket(bytes, now, true))
-				{
-					if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
-					{
-						const auto member = SpectatorMember();
-						if (member != room.members.end())
-						{
-							spectator.displayMatch = room.match;
-							spectator.displayPeerId = identity.peerId;
-							spectator.activeTarget = spectator.pendingTarget;
-							spectator.displayName = member->name;
-							spectator.lastFrameAt = now;
-						}
-					}
-				}
+				packets.emplace_back(data->begin(), data->end());
 			}
 			else
 			{
@@ -2689,6 +2717,7 @@ struct RelayClient::State
 			transport->SendSpectator(std::string(1, '\1') + spectator.token);
 			spectator.nextHeartbeat = now + 500;
 		}
+		RelaySyncV2::WireBatch packets;
 		std::array<char, SpectatorPacketLimit + 1> buffer;
 		for (size_t i = 0; i < 32; ++i)
 		{
@@ -2703,8 +2732,9 @@ struct RelayClient::State
 				continue;
 			}
 			if (target != room.members.end() && target->online)
-				ReadSpectatorDatagram(std::span<const char>(buffer.data(), length), now);
+				ReadSpectatorDatagram(std::span<const char>(buffer.data(), length), now, packets);
 		}
+		ApplySpectatorBatch(packets, now, true);
 		if (spectator.demand && board)
 			PublishSpectator(*board);
 		else
@@ -2869,44 +2899,15 @@ struct RelayClient::State
 		const auto request = onlineSpectatorRequest;
 		// Poll RelaySync v2 packets (SyncBundle or single frame) on online /spectate
 		{
+			RelaySyncV2::WireBatch packets;
 			std::array<uint8_t, 64 * 1024> v2Buf{};
 			for (int k = 0; k < 16; ++k)
 			{
 				const auto v2Len = transport->PollSyncV2(v2Buf);
 				if (v2Len <= 0) break;
-				const std::lock_guard lock(mSpectateMutex);
-				if (spectator.syncV2Replica.RouteWirePacket(std::span<const uint8_t>(v2Buf.data(), static_cast<size_t>(v2Len)), now, false))
-				{
-					if (spectator.pendingTarget >= 1 && spectator.pendingTarget <= 4)
-					{
-						const auto member = SpectatorMember();
-						if (member != room.members.end())
-						{
-							spectator.displayMatch = room.match;
-							spectator.displayPeerId = spectator.pendingPeerId;
-							spectator.activeTarget = spectator.pendingTarget;
-							spectator.displayName = member->name;
-							spectator.lastFrameAt = now;
-							auto& rep = spectator.syncV2Replica.Seat(static_cast<uint8_t>(spectator.pendingTarget - 1));
-							rep.BuildPlantStatusEntries(spectator.syncV2SpecPlantStatuses);
-							std::vector<RelaySyncV2::ReplicaAudioCue> cues;
-							rep.DrainAudioCues(cues);
-							const bool playAudio = IsSpectateViewActive() && !paused && !manual;
-							if (playAudio)
-							{
-								for (const auto& c : cues)
-								{
-									if (spectator.pendingAudio.size() < RelaySpectatorView::MaxAudioCues)
-									{
-										spectator.audioIdentity = CurrentSpectateIdentity();
-										spectator.pendingAudio.push_back({c.eventId, c.soundId});
-									}
-								}
-							}
-						}
-					}
-				}
+				packets.emplace_back(v2Buf.data(), v2Buf.data() + v2Len);
 			}
+			ApplySpectatorBatch(packets, now, false);
 			RelaySyncV2::CursorSubV2 sub{};
 			if (spectator.syncV2Replica.PollDebouncedCursorSub(now, sub))
 				transport->SendSyncV2CursorSub(sub.target_seat, sub.switch_gen, sub.have_epoch, sub.have_seq, sub.flags);
@@ -7307,6 +7308,17 @@ int RelayClient::SpectatorTarget() const
 
 void RelayClient::RecordBattleAudio(uint8_t code)
 {
+	const auto& coop = mState->coop;
+	const bool coopHost = coop.role == RelayCoop::Role::P1 && coop.phase && coop.match == mState->room.match;
+	const bool battle = coopHost ? *coop.phase >= RelayCoop::Phase::Playing : mState->room.phase == 'P';
+	if (battle && RelaySyncV2::IsSyncV2PublishEnabled())
+	{
+		if (!RelaySyncV2::IsSyncV2CaptureActive()) return;
+		if (gLawnApp && gLawnApp->mBoard && mState->departing.empty() && mState->match == 'R' &&
+			RelaySpectatorView::AudioSample({0, code}))
+			RelaySyncV2::TapSoundEvent(*gLawnApp->mBoard, code);
+		return;
+	}
 	auto& state = *mState;
 	if (!state.departing.empty() || !RelaySpectatorView::AudioSample({0, code}))
 		return;
@@ -7387,6 +7399,12 @@ bool RelayClient::HasSyncV2SpectatorView() const
 	return mState->IsSpectateViewActive() && mState->HasSyncV2SpectatorView();
 }
 
+BackgroundType RelayClient::SyncV2SpectatorScene() const
+{
+	return HasSyncV2SpectatorView() ? mState->spectator.syncV2Replica.Seat(
+		static_cast<uint8_t>(mState->spectator.pendingTarget - 1)).SceneBackground() : BACKGROUND_1_DAY;
+}
+
 void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard)
 {
 	const std::lock_guard lock(mState->mSpectateMutex);
@@ -7398,7 +7416,7 @@ void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* ho
 	auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
 	rep.SetCoopMode(false);
 	rep.StepSimulation(dt, now);
-	rep.Draw(app, g, false, false, hostBoard);
+	rep.Draw(app, g, app.mClientSettings.mShowHealthBars, app.mClientSettings.mShowElementAndTooltip, hostBoard);
 }
 
 const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlantStatuses() const
@@ -7416,7 +7434,7 @@ void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs
 	rep.SetCoopMode(true);
 	rep.StepSimulation(dt, nowMs);
 	rep.BuildPlantStatusEntries(mState->spectator.syncV2CoopPlantStatuses);
-	rep.Draw(app, g, true, true, nullptr);
+	rep.Draw(app, g, app.mClientSettings.mShowHealthBars, app.mClientSettings.mShowElementAndTooltip, nullptr);
 }
 
 const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2CoopPlantStatuses() const

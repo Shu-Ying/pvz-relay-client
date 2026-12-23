@@ -3,6 +3,7 @@
 #include "../../ConstEnums.h"
 #include <cstdint>
 #include <vector>
+#include <span>
 
 class Board;
 class LawnApp;
@@ -63,6 +64,19 @@ struct RemoteState
 	int selectedRow = -1;
 	std::vector<PlantEntry> entries;
 };
+
+struct RemoteHover
+{
+	uint64_t source = 0, since = 0;
+	int cell = -1, downX = 0, downY = 0;
+	bool touch = false;
+	uint32_t plantId = 0;
+	void Press(int x, int y, uint64_t now);
+	void Move(int x, int y);
+};
+const PlantEntry* FindCell(std::span<const PlantEntry> entries, int col, int row);
+void DrawRemoteHover(LawnApp& app, Sexy::Graphics* g, RemoteHover& hover,
+	std::span<const PlantEntry> entries, int x, int y, bool pool, bool roof, uint64_t source, bool panel);
 
 std::vector<PlantEntry> Capture(Board& board);
 void CaptureInto(Board& board, std::vector<PlantEntry>& entries);

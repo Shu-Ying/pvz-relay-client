@@ -165,7 +165,8 @@ private:
 		uint16_t shieldHp = 0, shieldMaxHp = 0;
 		uint8_t slot0Type = 0, slot1Type = 0, deathMarks = 0;
 		uint16_t slot0Bp = 0, slot1Bp = 0;
-		uint32_t lastPosTick = 0;
+		uint32_t lastPosTick = 0, sampleTick = 0;
+		int16_t sampleX = 0;
 		std::vector<int8_t> trackGroups; // indexed by track index (up to 192)
 	};
 
@@ -216,6 +217,7 @@ private:
 	// Shadow state
 	EnvHudSection mEnvShadow{};
 	bool mHasEnvShadow = false;
+	bool mHadCustomSprites = false;
 	std::optional<uint8_t> mMowerMaskShadow;
 	CoopExtSection mCoopShadow{};
 	bool mHasCoopShadow = false;

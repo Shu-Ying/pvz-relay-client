@@ -291,6 +291,7 @@ public:
 	bool IsPointBlockedByTopHud(int x, int y);
 	bool GiftBankHit(int x, int y, HitResult* hit);
 	void UpdatePlantInfoHover(bool pool, bool roof);
+	void DrawPlantInfoHint(Graphics* g);
 	uint32_t                        mStageSunDropCount = 0;
 	bool                            mScoreDockPrepStarted = false;
 	std::unique_ptr<RelayClient::RoomInfo> mBeforeTestResult;

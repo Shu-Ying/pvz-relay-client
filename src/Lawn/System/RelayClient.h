@@ -451,6 +451,7 @@ public:
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
 	bool HasSyncV2SpectatorView() const;
+	BackgroundType SyncV2SpectatorScene() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
 	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);

@@ -17,6 +17,7 @@
 #include "RelaySpectatorView.h"
 #include "widget/WidgetManager.h"
 #include "graphics/Image.h"
+#include "graphics/GLInterface.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -313,13 +314,15 @@ namespace
 std::span<const PlantEntry> VisibleEntries(Board& board, bool refresh)
 {
 	auto* relay = board.mApp->mRelay.get();
-	const auto* snapshot = relay ? relay->SpectatorSnapshot() : nullptr;
-	const uint64_t source = snapshot ? relay->SpectatorDisplayMember() : 0;
+	const bool v2 = relay && relay->HasSyncV2SpectatorView();
+	const auto* snapshot = relay && !v2 ? relay->SpectatorSnapshot() : nullptr;
+	const uint64_t source = snapshot || v2 ? relay->SpectatorDisplayMember() : 0;
 	if (board.mPlantStatusSource != source)
 	{
 		board.mPlantStatusSource = source;
 		board.mPlantStatusSelected = board.mPlantStatusPressed = 0;
 	}
+	if (v2) return relay->SyncV2SpectatorPlantStatuses();
 	if (snapshot)
 		return RelaySpectatorView::PlantStatuses(*snapshot);
 	if (refresh) CaptureInto(board, board.mPlantStatusLocal);
@@ -774,6 +777,116 @@ void Board::LostFocus()
 	Widget::LostFocus();
 }
 
+namespace
+{
+void DrawCellHint(Graphics* g, const Rect& bounds, uint64_t elapsed, bool active)
+{
+	GLInterface::ScopedOpacity opacity(std::min(1.0f, elapsed / 160.0f));
+	const int side = BattleHud::InfoButtonSize;
+	BattleHud::DrawInfoButton(g, Rect(bounds.mX + bounds.mWidth - side - 4,
+		bounds.mY + bounds.mHeight - side - 4, side, side), true, active);
+}
+
+Rect DrawCellPanel(LawnApp& app, Graphics* g, std::span<const PlantEntry> entries,
+	const PlantEntry* selected, const Rect& bounds, uint64_t since, int width)
+{
+	const Color ink(68, 45, 32);
+	Graphics draw(*g);
+	int height = 8;
+	for (const auto& e : entries)
+		if (SameCell(e, *selected)) height += 84 + std::min<int>(4, EffectRows(e).size()) * 17;
+	const int left = bounds.mX + bounds.mWidth + 324 <= width ?
+		bounds.mX + bounds.mWidth + 4 : bounds.mX - 324;
+	const int top = std::clamp(bounds.mY - 24, 64, std::max(64, BOARD_HEIGHT - height - 8));
+	const auto panel = Rect(left, top, 320, height);
+	BattleHud::DrawBeveledRect(&draw, left, top, 320, height, 4, Color(96, 63, 35));
+	int y = top + 4;
+	for (const auto& e : entries)
+	{
+		if (!SameCell(e, *selected)) continue;
+		const auto rows = EffectRows(e);
+		const int h = 84 + std::min<int>(4, rows.size()) * 17;
+		draw.SetColor(Color(247, 212, 154));
+		draw.FillRect(left + 3, y, 314, h - 2);
+		const auto name = Plant::GetNameString(e.seed, SEED_NONE);
+		RelaySlateUi::DrawTextClipped(&draw, name, RelaySlateUi::HudFont(13), ink, {left + 10, y, 170, 22}, DS_ALIGN_LEFT, false);
+		const auto rate = std::format("{:g}", e.criticalRateBasisPoints / 100.0);
+		const auto crit = std::vformat(app.GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"), std::make_format_args(rate));
+		RelaySlateUi::DrawTextClipped(&draw, crit, RelaySlateUi::HudFont(11), ink, {left + 180, y, 130, 22}, DS_ALIGN_RIGHT, false);
+		DrawStatSummary(draw, app, Rect(left, y - 35, 320, 113), e, ink, true);
+		for (int i = 0; i < std::min<int>(4, rows.size()); ++i)
+		{
+			const size_t page = ((SDL_GetTicks() - since) / 3000) % ((rows.size() + 3) / 4);
+			const size_t index = page * 4 + i;
+			if (index >= rows.size()) break;
+			const auto text = Describe(app, e, *rows[index], false);
+			RelaySlateUi::DrawTextClipped(&draw, text.title, RelaySlateUi::HudFont(10), ink,
+				{left + 10, y + 80 + i * 17, 300, 17}, DS_ALIGN_LEFT, false);
+		}
+		y += h;
+	}
+	return panel;
+}
+}
+
+namespace PlantStatusView
+{
+const PlantEntry* FindCell(std::span<const PlantEntry> entries, int col, int row)
+{
+	for (const auto& e : entries)
+		if (e.row == row && e.column == col) return &e;
+	return nullptr;
+}
+
+void RemoteHover::Press(int x, int y, uint64_t now)
+{
+	*this = {};
+	downX = x;
+	downY = y;
+	since = now;
+	touch = true;
+}
+
+void RemoteHover::Move(int x, int y)
+{
+	if (touch && std::hypot(x - downX, y - downY) > 12.0) *this = {};
+}
+
+void DrawRemoteHover(LawnApp& app, Graphics* g, RemoteHover& hover, std::span<const PlantEntry> entries,
+	int x, int y, bool pool, bool roof, uint64_t source, bool panel)
+{
+	if (hover.source && hover.source != source) hover = {};
+#ifdef __ANDROID__
+	if (!hover.touch) return;
+	x = hover.downX;
+	y = hover.downY;
+#endif
+	const int col = (x - LAWN_XMIN) / LAWN_TILE_WIDTH;
+	const int row = LawnEnvironment::GridRowAt(y, col, pool, roof);
+	const int height = LawnEnvironment::GridRowHeight(pool, roof);
+	const Rect bounds(LAWN_XMIN + col * LAWN_TILE_WIDTH,
+		LawnEnvironment::GridHitTopY(col, roof) + row * height, LAWN_TILE_WIDTH, height);
+	const auto* plant = FindCell(entries, col, row);
+	if (!plant || !bounds.Contains(x, y)) { hover = {}; return; }
+	const auto now = SDL_GetTicks();
+	if (hover.cell != row * 9 + col || hover.plantId != plant->id)
+	{
+		if (hover.touch && hover.cell >= 0) { hover = {}; return; }
+		hover.source = source;
+		hover.cell = row * 9 + col;
+		hover.plantId = plant->id;
+		if (!hover.touch) hover.since = now;
+	}
+	const auto elapsed = now - hover.since;
+	bool active = elapsed >= 400;
+#ifndef __ANDROID__
+	active |= (SDL_GetModState() & SDL_KMOD_ALT) != 0;
+#endif
+	if (!panel) DrawCellHint(g, bounds, elapsed, active);
+	else if (active) DrawCellPanel(app, g, entries, plant, bounds, hover.since, BOARD_WIDTH);
+}
+}
+
 void Board::UpdatePlantInfoHover(bool pool, bool roof)
 {
 	if (!mInfoPointerValid) return;
@@ -789,20 +902,21 @@ void Board::UpdatePlantInfoHover(bool pool, bool roof)
 #endif
 	// Widget events are already in board coordinates. Account for panoramic camera movement once.
 	const int offset = mInfoSeat ? 0 : GetCameraDrawX() - mX;
-	const int x = mInfoX - offset;
+	const int x = (mInfoTouch ? mInfoDownX : mInfoX) - offset;
+	const int y = mInfoTouch ? mInfoDownY : mInfoY;
 	if (!LawnEnvironment::IsLawnColumn(x)) { ClearPlantInfoHover(); return; }
 	const int col = (x - LAWN_XMIN) / LAWN_TILE_WIDTH;
 	const int height = LawnEnvironment::GridRowHeight(pool, roof);
 	const int top = LawnEnvironment::GridHitTopY(col, roof);
-	if (mInfoY < top || mInfoY >= top + height * (pool && !roof ? 6 : 5))
+	if (y < top || y >= top + height * (pool && !roof ? 6 : 5))
 	{
 		ClearPlantInfoHover();
 		return;
 	}
-	const int row = LawnEnvironment::GridRowAt(mInfoY, col, pool, roof);
+	const int row = LawnEnvironment::GridRowAt(y, col, pool, roof);
 	const auto entries = VisibleEntries(*this, true);
-	const auto plant = std::ranges::find_if(entries, [&](const auto& e) { return e.row == row && e.column == col; });
-	if (plant == entries.end()) { ClearPlantInfoHover(); return; }
+	const auto* plant = FindCell(entries, col, row);
+	if (!plant) { ClearPlantInfoHover(); return; }
 	const auto now = SDL_GetTicks();
 	if (mInfoCell != row * 9 + col || mPlantStatusPressed != plant->id)
 	{
@@ -822,47 +936,19 @@ void Board::UpdatePlantInfoHover(bool pool, bool roof)
 	else mPlantStatusSelected = 0;
 }
 
+void Board::DrawPlantInfoHint(Graphics* g)
+{
+	if (mInfoPointerValid && mInfoCell >= 0 && mPlantStatusPressed)
+		DrawCellHint(g, mInfoBounds, SDL_GetTicks() - mInfoSince, mPlantStatusSelected != 0);
+}
+
 void Board::DrawPlantStatus(Graphics* g)
 {
 	if (!mPlantStatusSelected || !mInfoPointerValid || !CanShowPlantStatus()) return;
 	const auto entries = VisibleEntries(*this, false);
 	const auto* selected = Selected(*this, entries);
 	if (!selected) { ClearPlantInfoHover(); return; }
-	const Color ink(68, 45, 32);
-	Graphics draw(*g);
-	int height = 8;
-	for (const auto& e : entries)
-		if (SameCell(e, *selected)) height += 84 + std::min<int>(4, EffectRows(e).size()) * 17;
-	const int left = mInfoBounds.mX + mInfoBounds.mWidth + 324 <= mWidth ?
-		mInfoBounds.mX + mInfoBounds.mWidth + 4 : mInfoBounds.mX - 324;
-	const int top = std::clamp(mInfoBounds.mY - 24, 64, std::max(64, BOARD_HEIGHT - height - 8));
-	mInfoPanel = Rect(left, top, 320, height);
-	BattleHud::DrawBeveledRect(&draw, left, top, 320, height, 4, Color(96, 63, 35));
-	int y = top + 4;
-	for (const auto& e : entries)
-	{
-		if (!SameCell(e, *selected)) continue;
-		const auto rows = EffectRows(e);
-		const int h = 84 + std::min<int>(4, rows.size()) * 17;
-		draw.SetColor(Color(247, 212, 154));
-		draw.FillRect(left + 3, y, 314, h - 2);
-		const auto name = Plant::GetNameString(e.seed, SEED_NONE);
-		RelaySlateUi::DrawTextClipped(&draw, name, RelaySlateUi::HudFont(13), ink, {left + 10, y, 170, 22}, DS_ALIGN_LEFT, false);
-		const auto rate = std::format("{:g}", e.criticalRateBasisPoints / 100.0);
-		const auto crit = std::vformat(mApp->GetString("PLANT_STATUS_CRITICAL_RATE", "Crit Rate {}%"), std::make_format_args(rate));
-		RelaySlateUi::DrawTextClipped(&draw, crit, RelaySlateUi::HudFont(11), ink, {left + 180, y, 130, 22}, DS_ALIGN_RIGHT, false);
-		DrawStatSummary(draw, *mApp, Rect(left, y - 35, 320, 113), e, ink, true);
-		for (int i = 0; i < std::min<int>(4, rows.size()); ++i)
-		{
-			const size_t page = ((SDL_GetTicks() - mInfoSince) / 3000) % ((rows.size() + 3) / 4);
-			const size_t index = page * 4 + i;
-			if (index >= rows.size()) break;
-			const auto text = Describe(*mApp, e, *rows[index], false);
-			RelaySlateUi::DrawTextClipped(&draw, text.title, RelaySlateUi::HudFont(10), ink,
-				{left + 10, y + 80 + i * 17, 300, 17}, DS_ALIGN_LEFT, false);
-		}
-		y += h;
-	}
+	mInfoPanel = DrawCellPanel(*mApp, g, entries, selected, mInfoBounds, mInfoSince, mWidth);
 }
 
 bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)

@@ -69,6 +69,9 @@ public:
 
 private:
 	void DrawObserver(Sexy::Graphics* g);
+	bool CanInspectReplica(int x, int y) const;
+	void DrawReplicaHover(Sexy::Graphics* g, bool panel);
+	PlantStatusView::RemoteHover mReplicaHover;
 	bool mMenuOpen = false;
 	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
 	void ShowNotice(const std::string& text);
