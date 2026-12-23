@@ -570,8 +570,7 @@ void OnBoardUpdateEnd(LawnApp&, Board& board)
 							{
 								if (h.action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp))
 								{
-									const uint16_t netId = static_cast<uint16_t>(h.stableId);
-									const uint32_t liveFullId = gBench.syncEnc.ResolveCoinDataArrayId(netId, boardTick);
+									const auto liveFullId = static_cast<uint32_t>(h.stableId);
 									if (Coin* c = board.mCoins.DataArrayTryToGet(liveFullId); c && !c->mDead)
 									{
 										c->Die();

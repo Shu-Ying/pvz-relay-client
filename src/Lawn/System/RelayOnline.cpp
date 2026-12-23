@@ -35,7 +35,7 @@ extern "C"
 	bool pvz_coop_status(const PvzCoopPeer*, std::uint64_t*);
 	std::uint16_t pvz_coop_upload_spacing_ms(const PvzCoopPeer*, std::uint16_t*);
 	bool pvz_coop_send(const PvzCoopPeer*, const unsigned char*, std::size_t);
-	std::size_t pvz_coop_poll(const PvzCoopPeer*, unsigned char*, std::size_t);
+	std::ptrdiff_t pvz_coop_poll(const PvzCoopPeer*, unsigned char*, std::size_t);
 	PvzOnlinePeer* pvz_online_peer_open(const PvzRelayEndpoint* endpoint, const char* password, bool allowInsecure, const char* cachePath);
 	void pvz_online_peer_free(PvzOnlinePeer* peer);
 	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
@@ -180,7 +180,7 @@ public:
 	bool Active() const override
 	{
 		uint64_t generation = 0;
-		return pvz_coop_status(mPeer.get(), &generation);
+		return !mReceiveError && pvz_coop_status(mPeer.get(), &generation);
 	}
 	uint64_t Generation() const override
 	{
@@ -197,10 +197,18 @@ public:
 	}
 	size_t Poll(std::span<char> bytes) override
 	{
-		return pvz_coop_poll(mPeer.get(), reinterpret_cast<unsigned char*>(bytes.data()), bytes.size());
+		const auto size = pvz_coop_poll(mPeer.get(), reinterpret_cast<unsigned char*>(bytes.data()), bytes.size());
+		if (size < 0)
+		{
+			SDL_Log("Co-op receive error %td (capacity %zu), rebinding", size, bytes.size());
+			mReceiveError = true;
+			return 0;
+		}
+		return static_cast<size_t>(size);
 	}
 
 private:
+	bool mReceiveError = false;
 	std::unique_ptr<PvzCoopPeer, decltype(&pvz_coop_close)> mPeer;
 };
 

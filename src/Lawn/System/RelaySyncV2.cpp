@@ -1,4 +1,5 @@
 #include "RelaySyncV2.h"
+#include "ConstEnums.h"
 
 #include <algorithm>
 #include <cstring>
@@ -301,7 +302,8 @@ DecodeError DecodeCursorSub(std::span<const uint8_t> bytes, CursorSubV2& out)
 	if (bytes.size() > CursorSubSize) return DecodeError::TrailingBytes;
 	if (bytes[0] != MagicCursorSub[0] || bytes[1] != MagicCursorSub[1]) return DecodeError::InvalidMagic;
 	if ((bytes[2] & 0x0F) != ProtocolVersion) return DecodeError::UnsupportedVersion;
-	out.target_seat = static_cast<uint8_t>((bytes[2] >> 4) & 0x0F);
+	if ((bytes[2] >> 4) > 4) return DecodeError::InvalidHeader;
+	out.target_seat = static_cast<uint8_t>(bytes[2] >> 4);
 	out.switch_gen = bytes[3];
 	Reader r{bytes, 4};
 	if (!r.ReadU16(out.have_epoch) || !r.ReadU32(out.have_seq) || !r.ReadU16(out.flags))
@@ -647,8 +649,25 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushI16(out, cur->x_q4);
 			PushI16(out, cur->y_q4);
 		}
-		PushU8(out, static_cast<uint8_t>(ce.p2_slots.size()));
+		const bool interactive = !ce.hotspots.empty() || ce.tracks.has_value();
+		PushU8(out, static_cast<uint8_t>(ce.p2_slots.size() | (interactive ? 0x80 : 0)));
 		for (const auto& s : ce.p2_slots) WriteSlot(out, s);
+		if (interactive)
+		{
+			if (ce.hotspots.size() > 1024) return DecodeError::CountOutOfBounds;
+			PushU16(out, static_cast<uint16_t>(ce.hotspots.size()));
+			for (const auto& h : ce.hotspots)
+			{
+				PushU8(out, h.action);
+				PushI64(out, static_cast<int64_t>(h.stableId));
+				PushI16(out, h.x);
+				PushI16(out, h.y);
+				PushU16(out, h.radius);
+			}
+			PushU8(out, ce.tracks ? 1 : 0);
+			if (ce.tracks)
+				for (auto value : *ce.tracks) PushU8(out, value);
+		}
 	}
 
 	if (payload.custom_sprites)
@@ -675,9 +694,17 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 	return DecodeError::Ok;
 }
 
-DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, SyncFramePayloadV2& out)
+bool ValidReplicaPlant(int seed, int imitater, int col, int row)
 {
-	out = {};
+	// A transformed imitater retains SEED_IMITATER as a marker on its resulting plant.
+	return IsPlantSeed(seed) && (imitater == static_cast<uint8_t>(SEED_NONE) ||
+		IsImitaterTarget(imitater) || (seed != SEED_IMITATER && imitater == SEED_IMITATER)) &&
+		col >= 0 && col < 9 && row >= 0 && row < 6;
+}
+
+DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, SyncFramePayloadV2& result)
+{
+	SyncFramePayloadV2 out{};
 	if ((sectionMask & ~AllSectionsMask) != 0)
 		return DecodeError::InvalidHeader;
 	if (raw.size() > MaxRawPayloadLen)
@@ -757,6 +784,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				|| !r.ReadI32(s.hp) || !r.ReadI32(s.max_hp) || !r.ReadU16(s.armor) || !r.ReadU16(s.max_armor)
 				|| !r.ReadU8(s.action_tag) || !r.ReadU8(s.phase_q8))
 				return DecodeError::Truncated;
+			if (!ValidReplicaPlant(s.seed_type, s.imitater_type, s.col, s.row))
+				return DecodeError::InvalidHeader;
 		}
 		pl.patches.resize(pn);
 		for (auto& p : pl.patches)
@@ -950,10 +979,38 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				return DecodeError::Truncated;
 		uint8_t n = 0;
 		if (!r.ReadU8(n)) return DecodeError::Truncated;
+		const bool interactive = (n & 0x80) != 0;
+		n &= 0x7F;
 		if (n > 12) return DecodeError::CountOutOfBounds;
 		ce.p2_slots.resize(n);
 		for (auto& s : ce.p2_slots)
 			if (!ReadSlot(r, s)) return DecodeError::Truncated;
+		if (interactive)
+		{
+			uint16_t count = 0;
+			if (!r.ReadU16(count)) return DecodeError::Truncated;
+			if (count > 1024) return DecodeError::CountOutOfBounds;
+			ce.hotspots.resize(count);
+			for (auto& h : ce.hotspots)
+			{
+				int64_t id = 0;
+				if (!r.ReadU8(h.action) || !r.ReadI64(id) || !r.ReadI16(h.x) ||
+					!r.ReadI16(h.y) || !r.ReadU16(h.radius)) return DecodeError::Truncated;
+				h.stableId = static_cast<uint64_t>(id);
+			}
+			uint8_t tracks = 0;
+			if (!r.ReadU8(tracks)) return DecodeError::Truncated;
+			if (tracks > 1) return DecodeError::InvalidHeader;
+			if (tracks)
+			{
+				auto& values = ce.tracks.emplace();
+				for (size_t i = 0; i < values.size(); ++i)
+				{
+					if (!r.ReadU8(values[i])) return DecodeError::Truncated;
+					if (values[i] > (i % 2 ? 2 : 240)) return DecodeError::InvalidHeader;
+				}
+			}
+		}
 		out.coop_ext = std::move(ce);
 	}
 
@@ -974,6 +1031,7 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 
 	if (r.pos != raw.size())
 		return DecodeError::TrailingBytes;
+	result = std::move(out);
 	return DecodeError::Ok;
 }
 

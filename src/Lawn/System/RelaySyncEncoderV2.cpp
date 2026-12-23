@@ -14,6 +14,7 @@
 #include "PvzpLib/Reanimator.h"
 
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -151,6 +152,9 @@ uint8_t ComputePlantStarAndFlags(const Board& board, const Plant& p)
 		out |= 0x40;
 	return out;
 }
+
+static_assert(CobReadyAction == STATE_COBCANNON_READY);
+static_assert(MAX_GRID_SIZE_X == 9 && MAX_GRID_SIZE_Y == 6);
 
 uint8_t ComputePlantActionTag(const Plant& p)
 {
@@ -541,6 +545,7 @@ void RelaySyncEncoderV2::ClearAll()
 	mProjShadow.clear();
 	mGridShadow.clear();
 	mCoinTombstones.clear();
+	mPickupIds.clear();
 	mHasEnvShadow = false;
 	mEnvShadow = {};
 	mMowerMaskShadow.reset();
@@ -576,13 +581,13 @@ void RelaySyncEncoderV2::ForceNextIFrame()
 	mForceIFrame = true;
 }
 
-uint32_t RelaySyncEncoderV2::ResolveCoinDataArrayId(uint16_t netCoinId, uint32_t currentBoardTick) const
+uint32_t RelaySyncEncoderV2::ResolveCoinDataArrayId(uint16_t netCoinId, uint64_t nowMs) const
 {
-	if (const uint32_t live = mCoinIds.LookupFullId(netCoinId); live != 0)
-		return live;
+	if (const auto live = mPickupIds.find(netCoinId); live != mPickupIds.end())
+		return live->second;
 	for (auto it = mCoinTombstones.rbegin(); it != mCoinTombstones.rend(); ++it)
 	{
-		if (it->netCoinId == netCoinId && currentBoardTick <= it->expireTick)
+		if (it->netCoinId == netCoinId && nowMs <= it->expiresAtMs)
 			return it->fullCoinId;
 	}
 	return 0;
@@ -610,6 +615,8 @@ bool RelaySyncEncoderV2::CaptureSample(
 	uint64_t& outCaptureUs)
 {
 	CheckEpochBoundary(board);
+	if (!mHasSampled && mIncludeCoopExt)
+		board.mCoopHotspotHistory.Clear();
 	if (!forceSample && !mForceIFrame && mHasSampled &&
 		static_cast<int>(boardTick - mLastSampleTick) < mSampleIntervalTicks)
 	{
@@ -688,7 +695,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			const uint8_t col = ClampU8(p->mPlantCol);
 			const uint8_t layer = ComputePlantLayer(*p);
 			const uint8_t seedType = ClampU8(static_cast<int>(p->mSeedType));
-			const uint8_t imitaterType = ClampU8(static_cast<int>(p->mImitaterType));
+			const uint8_t imitaterType = static_cast<uint8_t>(p->mImitaterType);
 			const uint8_t starFlags = ComputePlantStarAndFlags(board, *p);
 			const int32_t hp = p->mPlantHealth;
 			const int32_t maxHp = p->mPlantMaxHealth;
@@ -801,7 +808,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			const uint16_t netId = mCoinIds.Lookup(fullId);
 			if (netId == 0) continue;
 			sec.snapshots.push_back(LootItem{
-				netId, ClampU8(static_cast<int>(c->mType)), 0, 255,
+				netId, ClampU8(static_cast<int>(c->mType)), static_cast<uint8_t>(c->mVisualOnlyNoCredit ? 0x80 : 0), 255,
 				ClampQ4(c->mPosX), ClampQ4(c->mPosY), ClampQ4(c->mPosX), ClampQ4(static_cast<float>(c->mGroundY)), 0
 			});
 		}
@@ -963,6 +970,8 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		if (!p || p->mDead || !p->mVisible || p->mOnBungeeState != NOT_ON_BUNGEE)
 			continue;
 		const uint32_t fullId = static_cast<uint32_t>(board.mPlants.DataArrayGetID(p));
+		if (!ValidReplicaPlant(p->mSeedType, static_cast<uint8_t>(p->mImitaterType), p->mPlantCol, p->mRow))
+			continue;
 		const auto acq = mPlantIds.Acquire(fullId, visitGen);
 		if (acq.netId == 0)
 			continue;
@@ -977,7 +986,7 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		cur.col = ClampU8(p->mPlantCol);
 		cur.layer = ComputePlantLayer(*p);
 		cur.seedType = ClampU8(static_cast<int>(p->mSeedType));
-		cur.imitaterType = ClampU8(static_cast<int>(p->mImitaterType));
+		cur.imitaterType = static_cast<uint8_t>(p->mImitaterType);
 		cur.starAndFlags = ComputePlantStarAndFlags(board, *p);
 		cur.hp = p->mPlantHealth;
 		cur.maxHp = p->mPlantMaxHealth;
@@ -1438,7 +1447,15 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 
 void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGen, uint32_t boardTick, SyncFramePayloadV2& out)
 {
-	while (!mCoinTombstones.empty() && boardTick > mCoinTombstones.front().expireTick)
+	const auto nowMs = SDL_GetTicks();
+	const auto retire = [&](uint16_t netId) {
+		if (auto old = mPickupIds.extract(netId); !old.empty())
+		{
+			mCoinTombstones.push_back({netId, old.mapped(), nowMs + 600});
+			if (mCoinTombstones.size() > 512) mCoinTombstones.pop_front();
+		}
+	};
+	while (!mCoinTombstones.empty() && nowMs > mCoinTombstones.front().expiresAtMs)
 		mCoinTombstones.pop_front();
 
 	LootEventsSection sec{};
@@ -1448,8 +1465,11 @@ void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGe
 			continue;
 		const uint32_t fullId = static_cast<uint32_t>(board.mCoins.DataArrayGetID(c));
 		const auto acq = mCoinIds.Acquire(fullId, visitGen);
+		if (acq.replacedOldNetId) retire(acq.replacedOldNetId);
 		if (acq.netId == 0)
 			continue;
+		if (!c->mVisualOnlyNoCredit && (c->IsSun() || c->IsMoney() || c->mType == COIN_USABLE_SEED_PACKET))
+			mPickupIds[acq.netId] = fullId;
 		if (!isIFrame && acq.replacedOldNetId != 0)
 		{
 			sec.gones.push_back(LootGone{acq.replacedOldNetId, 0});
@@ -1478,12 +1498,10 @@ void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGe
 
 	std::vector<std::pair<uint16_t, uint32_t>> dead;
 	mCoinIds.CollectDead(visitGen, dead);
-	for (const auto& [netId, fullId] : dead)
+	for (const auto& item : dead)
 	{
-		// Keep 600ms (60 ticks) tombstone for Coop 2P delayed hotspot clicks
-		mCoinTombstones.push_back(CoinTombstone{netId, fullId, boardTick + 60});
-		if (mCoinTombstones.size() > 512)
-			mCoinTombstones.pop_front();
+		const auto netId = item.first;
+		retire(netId);
 		if (!isIFrame)
 			sec.gones.push_back(LootGone{netId, 1});
 	}
@@ -1616,6 +1634,36 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 void RelaySyncEncoderV2::BuildCoopExt(Board& board, bool isIFrame, SyncFramePayloadV2& out)
 {
 	CoopExtSection cur{};
+	const uint64_t capturedAt = SDL_GetTicks();
+	for (const auto& h : board.CoopHotspots())
+	{
+		// Keep the interaction set in lockstep with this sample's entity set.
+		const uint32_t fullId = static_cast<uint32_t>(h.netId);
+		if (h.action == RelayCoop::InputAction::FireCannon)
+		{
+			const auto plant = mPlantShadow.find(mPlantIds.Lookup(fullId));
+			if (plant == mPlantShadow.end() || plant->second.actionTag != CobReadyAction) continue;
+		}
+		if ((h.action == RelayCoop::InputAction::PickUp || h.action == RelayCoop::InputAction::SelectableDropCard) &&
+			ResolveCoinDataArrayId(mCoinIds.Lookup(fullId), capturedAt) != fullId)
+			continue;
+		cur.hotspots.push_back({static_cast<uint8_t>(h.action), h.netId,
+			static_cast<int16_t>(std::clamp(h.x, -32768, 32767)),
+			static_cast<int16_t>(std::clamp(h.y, -32768, 32767)), ClampU16(h.radius)});
+	}
+	// Also record unchanged/empty sets. Stamped planting validates the frame, not the delta.
+	board.RecordCoopHotspotSnapshot(mFrameSeq, capturedAt, cur.hotspots);
+	if (board.HasWaterwayTracks())
+	{
+		static_assert(WaterwayTracks::WireTrackCount == 2);
+		auto& values = cur.tracks.emplace();
+		size_t i = 0;
+		for (const auto& track : board.mWaterwayTracks)
+		{
+			values[i++] = ClampU8(track.position);
+			values[i++] = ClampU8(track.moveOwnerSeat ? track.moveOwnerSeat : track.lockOwnerSeat);
+		}
+	}
 	cur.butter_cd_ms = ClampU16(board.mCoopButterCooldown * 10);
 	if (board.mCursorObject)
 	{
@@ -1692,6 +1740,7 @@ void RelaySyncEncodePipelineV2::Configure(uint8_t seatIndex, bool includeCoopExt
 void RelaySyncEncodePipelineV2::Reset(const Board* board)
 {
 	std::lock_guard lock(mMutex);
+	++mWorkGen;
 	mInputQueue.clear();
 	mOutputQueue.clear();
 	mOverflowForceIFrame = false;
@@ -1702,12 +1751,6 @@ void RelaySyncEncodePipelineV2::ForceNextIFrame()
 {
 	std::lock_guard lock(mMutex);
 	mEncoder.ForceNextIFrame();
-}
-
-uint32_t RelaySyncEncodePipelineV2::ResolveCoinDataArrayId(uint16_t netCoinId, uint32_t boardTick) const
-{
-	std::lock_guard lock(mMutex);
-	return mEncoder.ResolveCoinDataArrayId(netCoinId, boardTick);
 }
 
 bool RelaySyncEncodePipelineV2::TickCapture(Board& board, uint32_t boardTick, bool forceSample)
@@ -1725,18 +1768,20 @@ bool RelaySyncEncodePipelineV2::TickCapture(Board& board, uint32_t boardTick, bo
 			job = std::move(mFreePool.back());
 			mFreePool.pop_back();
 		}
-	}
-
-	if (!mEncoder.CaptureSample(board, boardTick, forceSample, job.meta, job.payload, job.captureUs))
-	{
-		std::lock_guard lock(mMutex);
-		if (mFreePool.size() < QueueCapacity)
-			mFreePool.push_back(std::move(job));
-		return false;
-	}
-
-	{
-		std::lock_guard lock(mMutex);
+		const auto epoch = mEncoder.CurrentEpoch();
+		if (!mEncoder.CaptureSample(board, boardTick, forceSample, job.meta, job.payload, job.captureUs))
+		{
+			if (mFreePool.size() < QueueCapacity)
+				mFreePool.push_back(std::move(job));
+			return false;
+		}
+		if (epoch != mEncoder.CurrentEpoch())
+		{
+			++mWorkGen;
+			mInputQueue.clear();
+			mOutputQueue.clear();
+		}
+		job.workGen = mWorkGen;
 		if (mInputQueue.size() >= QueueCapacity)
 		{
 			// Drop unsent queued P-Frames and force clean next I-Frame to prevent broken chain!
@@ -1805,37 +1850,48 @@ void RelaySyncEncodePipelineV2::WorkerLoop()
 		const uint64_t encodeUs = static_cast<uint64_t>(
 			std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - tStart).count());
 
-		{
-			std::lock_guard lock(mMutex);
-			if (err == DecodeError::Ok)
-			{
-				RelaySyncHeaderV2 finalHdr{};
-				ParseHeader(wire, finalHdr);
-				EncodedPacket pkt{};
-				pkt.stats.captureUs = job.captureUs;
-				pkt.stats.encodeUs = encodeUs;
-				pkt.stats.rawBytes = HeaderSize + finalHdr.raw_payload_len;
-				pkt.stats.wireBytes = wire.size();
-				pkt.stats.isIFrame = finalHdr.IsIFrame();
-				pkt.stats.compressed = finalHdr.IsCompressed();
-				pkt.stats.frameSeq = finalHdr.frame_seq;
-				pkt.stats.baseSeq = finalHdr.base_seq;
-				pkt.stats.epochId = finalHdr.epoch_id;
-				pkt.wire = std::move(wire);
-				if (mOutputQueue.size() < 256)
-					mOutputQueue.push_back(std::move(pkt));
-			}
-			else
-			{
-				mOverflowForceIFrame = true;
-			}
-			if (mFreePool.size() < QueueCapacity)
-				mFreePool.push_back(std::move(job));
-			mWorkerBusy = false;
-			if (mInputQueue.empty())
-				mDoneCv.notify_all();
-		}
+		FinishJob(std::move(job), err, std::move(wire), encodeUs);
 	}
+}
+
+void RelaySyncEncodePipelineV2::FinishJob(EncodeJob&& job, DecodeError err, std::vector<uint8_t>&& wire, uint64_t encodeUs)
+{
+	std::lock_guard lock(mMutex);
+	if (job.workGen != mWorkGen)
+	{
+		mWorkerBusy = false;
+		mDoneCv.notify_all();
+		return;
+	}
+	if (err == DecodeError::Ok)
+	{
+		RelaySyncHeaderV2 finalHdr{};
+		ParseHeader(wire, finalHdr);
+		EncodedPacket pkt{};
+		pkt.stats.captureUs = job.captureUs;
+		pkt.stats.encodeUs = encodeUs;
+		pkt.stats.rawBytes = HeaderSize + finalHdr.raw_payload_len;
+		pkt.stats.wireBytes = wire.size();
+		pkt.stats.isIFrame = finalHdr.IsIFrame();
+		pkt.stats.compressed = finalHdr.IsCompressed();
+		pkt.stats.frameSeq = finalHdr.frame_seq;
+		pkt.stats.baseSeq = finalHdr.base_seq;
+		pkt.stats.epochId = finalHdr.epoch_id;
+		pkt.wire = std::move(wire);
+		if (mOutputQueue.size() < 256)
+			mOutputQueue.push_back(std::move(pkt));
+		else
+			mOverflowForceIFrame = true;
+	}
+	else
+	{
+		mOverflowForceIFrame = true;
+	}
+	if (mFreePool.size() < QueueCapacity)
+		mFreePool.push_back(std::move(job));
+	mWorkerBusy = false;
+	if (mInputQueue.empty())
+		mDoneCv.notify_all();
 }
 
 // ---------------------------------------------------------------------------

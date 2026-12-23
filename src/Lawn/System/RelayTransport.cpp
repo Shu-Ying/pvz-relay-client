@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <string>
 
 #ifdef _WIN32
@@ -255,7 +256,7 @@ class LanCoopChannel final : public RelayCoop::Channel
 	static constexpr size_t DatagramBytes = 1200;
 	static constexpr size_t FragmentHeader = 23;
 	static constexpr size_t FragmentBytes = DatagramBytes - FragmentHeader;
-	static constexpr size_t FragmentLimit = 28;
+	static constexpr size_t FragmentLimit = (RelaySyncV2::MaxWireFrameBytes + FragmentBytes - 1) / FragmentBytes;
 
 public:
 	LanCoopChannel(std::unique_ptr<TcpRelayTransport> transport, bool frame, std::string ticket)
@@ -274,9 +275,34 @@ public:
 			return false;
 		if (mFrame)
 		{
-			if (bytes.size() > RelayCoop::MaxFrameBytes)
-				return false;
-			mLatestUpload.assign(bytes);
+			const bool data = bytes.starts_with("RS");
+			const bool control = bytes.starts_with("RI") || bytes.starts_with("RN") || bytes.starts_with("RC");
+			if (control)
+			{
+				if (!((bytes.starts_with("RI") && bytes.size() == RelaySyncV2::ReqIframeSize) ||
+					(bytes.starts_with("RN") && bytes.size() == RelaySyncV2::SyncNackSize) ||
+					(bytes.starts_with("RC") && bytes.size() == RelaySyncV2::CursorSubSize)))
+					return false;
+			}
+			else if (data)
+			{
+				if (bytes.size() < RelaySyncV2::HeaderSize || bytes.size() > RelaySyncV2::MaxWireFrameBytes)
+					return false;
+			}
+			else
+			{
+				if (bytes.size() < 21 || bytes.size() > RelayCoop::MaxFrameBytes) return false;
+				mLatestUpload.assign(bytes);
+				return true;
+			}
+			if (mQueue.size() >= 16)
+			{
+				mUpload.clear();
+				mQueue.clear();
+				return false; // Host resets the compression pipeline and starts with an I-frame.
+			}
+			if (data) mLatestUpload.clear();
+			mQueue.emplace_back(bytes);
 			return true;
 		}
 		if (bytes.size() > RelayCoop::MaxControlBytes)
@@ -387,24 +413,34 @@ private:
 				for (size_t j = 0; j < parts; ++j)
 					latest += mFragments[j];
 				mCompleted = sequence;
+				break; // Return each completed packet before consuming its successor.
 			}
 		}
 		for (int i = 0; mGeneration && i < 8; ++i)
 		{
 			if (mUpload.empty())
 			{
-				if (mLatestUpload.size() < 21)
+				if (!mQueue.empty())
+				{
+					mUpload = std::move(mQueue.front());
+					mQueue.pop_front();
+				}
+				else if (!mLatestUpload.empty())
+					mUpload.swap(mLatestUpload);
+				else
 					break;
-				mUpload.swap(mLatestUpload);
+				if (++mUploadSequence == 0) ++mUploadSequence;
 				mOffset = 0;
 			}
 			const auto length = std::min(FragmentBytes, mUpload.size() - mOffset);
-			auto packet = std::string(1, '\5') + mToken + mUpload.substr(16, 4);
+			auto packet = std::string(1, '\5') + mToken;
+			RelayCoop::AppendLE(packet, mUploadSequence);
 			packet.push_back(static_cast<char>(mOffset / FragmentBytes));
 			packet.push_back(static_cast<char>((mUpload.size() + FragmentBytes - 1) / FragmentBytes));
 			packet.append(mUpload, mOffset, length);
+			if (!mTransport->SendSpectator(packet)) break;
 			mOffset += length;
-			if (!mTransport->SendSpectator(packet) || mOffset == mUpload.size())
+			if (mOffset == mUpload.size())
 				mUpload.clear();
 		}
 		if (latest.size() > bytes.size())
@@ -419,6 +455,8 @@ private:
 	Clock::time_point mDeadline, mHeartbeat{};
 	uint64_t mGeneration = 0;
 	std::string mRead, mUpload, mLatestUpload;
+	std::deque<std::string> mQueue;
+	uint32_t mUploadSequence = 0;
 	size_t mOffset = 0, mParts = 0, mReceived = 0;
 	uint32_t mSequence = 0, mCompleted = 0;
 	std::array<std::string, FragmentLimit> mFragments;

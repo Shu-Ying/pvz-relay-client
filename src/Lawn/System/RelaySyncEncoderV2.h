@@ -92,7 +92,7 @@ struct CoinTombstone
 {
 	uint16_t netCoinId = 0;
 	uint32_t fullCoinId = 0;
-	uint32_t expireTick = 0;
+	uint64_t expiresAtMs = 0;
 };
 
 struct EncoderStats
@@ -121,7 +121,7 @@ public:
 	void ClearAll();
 
 	// Resolve a network coin_id (including 600ms tombstones) back to CoinID for 2P CoopHotspots.
-	uint32_t ResolveCoinDataArrayId(uint16_t netCoinId, uint32_t currentBoardTick) const;
+	uint32_t ResolveCoinDataArrayId(uint16_t netCoinId, uint64_t nowMs) const;
 
 	// Returns true when a sync frame was captured (either I-Frame or P-Frame).
 	bool CaptureSample(
@@ -233,6 +233,7 @@ private:
 	std::unordered_map<uint16_t, ZombieShadow> mZombieShadow;
 	std::unordered_map<uint16_t, ProjShadow> mProjShadow;
 	std::unordered_map<uint16_t, GridShadow> mGridShadow;
+	std::unordered_map<uint16_t, uint32_t> mPickupIds;
 	std::deque<CoinTombstone> mCoinTombstones;
 };
 
@@ -264,11 +265,11 @@ public:
 	// Flush pending worker jobs synchronously (used by benchmarks/tests).
 	void DrainAll(std::vector<EncodedPacket>& outPackets);
 
-	uint32_t ResolveCoinDataArrayId(uint16_t netCoinId, uint32_t boardTick) const;
-
 private:
+	friend struct PipelineRegression;
 	struct EncodeJob
 	{
+		uint64_t workGen = 0;
 		RelaySyncHeaderV2 meta{};
 		SyncFramePayloadV2 payload{};
 		uint64_t captureUs = 0;
@@ -276,6 +277,7 @@ private:
 	};
 
 	void WorkerLoop();
+	void FinishJob(EncodeJob&& job, DecodeError error, std::vector<uint8_t>&& wire, uint64_t encodeUs);
 
 	RelaySyncEncoderV2 mEncoder;
 	mutable std::mutex mMutex;
@@ -286,6 +288,7 @@ private:
 	std::vector<EncodeJob> mFreePool;
 	std::thread mWorker;
 	bool mStopping = false;
+	uint64_t mWorkGen = 0;
 	bool mOverflowForceIFrame = false;
 	bool mWorkerBusy = false;
 };

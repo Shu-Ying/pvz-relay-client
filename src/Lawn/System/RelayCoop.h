@@ -19,7 +19,8 @@ inline constexpr uint8_t Version = 1;
 inline constexpr uint32_t Capabilities = 1;
 inline constexpr size_t HeaderBytes = 40;
 inline constexpr size_t MaxControlBytes = 4096;
-inline constexpr size_t MaxFrameBytes = 32956;
+inline constexpr size_t MaxFrameBytes = 32956; // legacy envelope
+inline constexpr size_t MaxFrameMessage = 64 * 1024; // includes v2 catch-up bundles
 
 enum class Phase : uint8_t { Loading = 1, Choosing, Draft, Intro, Playing, Settling, Transition };
 enum class Kind : uint8_t

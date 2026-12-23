@@ -196,7 +196,7 @@ public:
 	// Synthesize single-tile multi-layer [i] PlantStatusView entries directly from replica state.
 	void BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEntry>& outEntries) const;
 
-	// Synthesize CoopHotspots (sun, coins, non-visual money bags, Cob Cannons) for Coop 2P input.
+	// Copy the authoritative hotspot set for the last applied frame.
 	void BuildCoopHotspots(std::vector<RelayCoopFrame::HotspotEntry>& outHotspots) const;
 
 	// Drain newly triggered live audio cues (historical >150ms cues already suppressed).

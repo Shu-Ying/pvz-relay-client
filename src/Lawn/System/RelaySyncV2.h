@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RelayCoopFrameMath.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -460,12 +461,18 @@ struct CoopCursorState
 	bool operator==(const CoopCursorState&) const = default;
 };
 
+bool ValidReplicaPlant(int seed, int imitater, int col, int row);
+constexpr uint8_t CobReadyAction = 37;
+
 struct CoopExtSection
 {
 	uint16_t butter_cd_ms = 0;
 	CoopCursorState p1_cursor;
 	CoopCursorState p2_cursor;
 	std::vector<SeedSlotDelta> p2_slots;
+	// A complete replacement, including on delta frames. IDs are authoritative, never net IDs.
+	std::vector<RelayCoopFrame::HotspotEntry> hotspots;
+	std::optional<std::array<uint8_t, 4>> tracks; // position + owner per wire track
 	bool operator==(const CoopExtSection&) const = default;
 };
 

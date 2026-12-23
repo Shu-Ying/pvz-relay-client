@@ -2616,7 +2616,7 @@ std::vector<Board::CoopHotspot> Board::CoopHotspots()
 		return hotspots;
 	for (auto* coin : mCoins)
 	{
-		if (!coin->mVisible || coin->mDead || coin->mIsBeingCollected)
+		if (!coin->mVisible || coin->mDead || coin->mIsBeingCollected || coin->mVisualOnlyNoCredit)
 			continue;
 		if (coin->mType == COIN_USABLE_SEED_PACKET)
 		{
@@ -6400,8 +6400,13 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const size_t base = action == InputAction::Plant ? 8 : 7;
 		if (thePayload.size() == base + 5 || thePayload.size() == base + 9)
 		{
-			if (thePayload.back() != 1 || !mCoopHotspotHistory.IsRecentFrame(
-				ReadLE<uint32_t>(thePayload.substr(thePayload.size() - 5)), SDL_GetTicks()))
+			const auto seq = ReadLE<uint32_t>(thePayload.substr(thePayload.size() - 5));
+			const auto now = SDL_GetTicks();
+			if (thePayload.back() != 1 || !seq || !mCoopHotspotHistory.IsRecentFrame(seq, now))
+				return Result::Expired;
+			// SelectableDropCard packs seed metadata above the generational CoinID.
+			if (action == InputAction::PlantDropCard && !mCoopHotspotHistory.Find(seq,
+				static_cast<uint8_t>(InputAction::SelectableDropCard), ReadLE<uint32_t>(thePayload.substr(1)), now, 600, UINT32_MAX))
 				return Result::Expired;
 			thePayload.remove_suffix(5);
 		}
@@ -6500,29 +6505,20 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const int16_t clickY = thePayload.size() == 13 ? static_cast<int16_t>(ReadLE<uint16_t>(thePayload.substr(11))) : -1;
 		const uint64_t nowMs = SDL_GetTicks();
 		const auto* hist = mCoopHotspotHistory.Find(frameSeq, static_cast<uint8_t>(InputAction::PickUp), coinId, nowMs);
-		auto* coin = mCoins.DataArrayTryToGet(coinId);
-		if (!coin && coinId > 0 && coinId <= 0xFFFFu && mApp->mRelay)
-		{
-			if (const uint32_t resolvedId = mApp->mRelay->ResolveSyncV2CoinId(static_cast<uint16_t>(coinId), mMainCounter); resolvedId != 0)
-				coin = mCoins.DataArrayTryToGet(resolvedId);
-		}
-		if (coin && !coin->mDead && coin->mIsBeingCollected && (coin->IsSun() || coin->IsMoney()))
-		{
-			if (mApp->mRelay)
-				mApp->mRelay->RecordCoopHotspotAttempt(true);
-			return Result::Applied;
-		}
-		if ((!coin || coin->mDead || coin->mIsBeingCollected || (!coin->IsSun() && !coin->IsMoney())) &&
-			thePayload.size() == 13 && clickX >= 0 && clickY >= 0)
-		{
+		if (coinId && thePayload.size() == 13 && (!frameSeq || !hist))
+			return Result::Expired;
+		const auto lookup = [&](uint32_t id) { return mCoins.DataArrayTryToGet(id); };
+		auto* coin = RelayCoopFrame::ResolvePickup(coinId, lookup, [&]() -> Coin* {
+			if (thePayload.size() != 13 || clickX < 0 || clickY < 0) return nullptr;
+			Coin* nearby = nullptr;
 			if (const auto* byCoord = mCoopHotspotHistory.FindByCoords(
 				frameSeq, static_cast<uint8_t>(InputAction::PickUp), clickX, clickY, nowMs))
 			{
-				coin = mCoins.DataArrayTryToGet(static_cast<uint32_t>(byCoord->stableId));
+				nearby = mCoins.DataArrayTryToGet(static_cast<uint32_t>(byCoord->stableId));
 			}
-			if (!coin || coin->mDead || coin->mIsBeingCollected || (!coin->IsSun() && !coin->IsMoney()))
+			if (!nearby || nearby->mDead || nearby->mIsBeingCollected || (!nearby->IsSun() && !nearby->IsMoney()))
 			{
-				// Fallback spatial match for RelaySync v2 swipe pickup (excludes visual-only coins)
+				// Only legacy coordinate-only requests may search for a nearby drop.
 				float bestD2 = 48.0f * 48.0f;
 				for (Coin* c : mCoins)
 				{
@@ -6534,11 +6530,12 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 					if (d2 <= bestD2)
 					{
 						bestD2 = d2;
-						coin = c;
+						nearby = c;
 					}
 				}
 			}
-		}
+			return nearby;
+		});
 		if (coin && !coin->mDead && coin->mIsBeingCollected && (coin->IsSun() || coin->IsMoney()))
 		{
 			if (mApp->mRelay)
@@ -6567,8 +6564,9 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const int16_t clickY = thePayload.size() == 17 ? static_cast<int16_t>(ReadLE<uint16_t>(thePayload.substr(15))) : -1;
 		const uint64_t nowMs = SDL_GetTicks();
 		const auto* hist = mCoopHotspotHistory.Find(frameSeq, static_cast<uint8_t>(InputAction::SmashDriftwood), netId, nowMs);
-		bool ok = SmashDriftwoodById(netId);
-		if (!ok && thePayload.size() == 17 && clickX >= 0 && clickY >= 0)
+		if (netId && thePayload.size() == 17 && (!frameSeq || !hist)) return Result::Expired;
+		bool ok = netId && SmashDriftwoodById(netId);
+		if (!netId && thePayload.size() == 17 && clickX >= 0 && clickY >= 0)
 		{
 			if (const auto* byCoord = mCoopHotspotHistory.FindByCoords(
 				frameSeq, static_cast<uint8_t>(InputAction::SmashDriftwood), clickX, clickY, nowMs))
@@ -6586,6 +6584,7 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const int x = ReadLE<uint16_t>(thePayload.substr(5)), y = ReadLE<uint16_t>(thePayload.substr(7));
 		const uint32_t frameSeq = thePayload.size() == 13 ? ReadLE<uint32_t>(thePayload.substr(9)) : 0;
 		const auto* hist = mCoopHotspotHistory.Find(frameSeq, static_cast<uint8_t>(InputAction::FireCannon), id, SDL_GetTicks());
+		if (thePayload.size() == 13 && (!frameSeq || !hist)) return Result::Expired;
 		const bool ok = x < BOARD_WIDTH && y >= 80 && y < BOARD_HEIGHT && TryFireCobCannon(mPlants.DataArrayTryToGet(id), x, y, 1);
 		if (mApp->mRelay)
 			mApp->mRelay->RecordCoopHotspotAttempt(ok);

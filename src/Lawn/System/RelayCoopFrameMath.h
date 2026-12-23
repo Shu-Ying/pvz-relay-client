@@ -47,6 +47,7 @@ struct HotspotEntry
 	int16_t x = 0;
 	int16_t y = 0;
 	uint16_t radius = 0;
+	bool operator==(const HotspotEntry&) const = default;
 };
 
 struct AudioEvent
@@ -230,6 +231,14 @@ struct PlaybackClock
 	}
 };
 
+// A generational ID is final even when the object disappeared between capture and click.
+template<class Lookup, class Nearby>
+auto ResolvePickup(uint32_t id, Lookup lookup, Nearby nearby)
+{
+	auto* coin = id ? lookup(id) : nearby();
+	return coin && !coin->mVisualOnlyNoCredit ? coin : nullptr;
+}
+
 class HotspotHistory
 {
 public:
@@ -276,7 +285,8 @@ public:
 		uint8_t action,
 		uint64_t stableId,
 		uint64_t nowMs,
-		uint64_t maxWindowMs = 600) const
+		uint64_t maxWindowMs = 600,
+		uint64_t idMask = UINT64_MAX) const
 	{
 		for (size_t i = 0; i < mCount; ++i)
 		{
@@ -288,7 +298,7 @@ public:
 				continue;
 			for (const auto& entry : frame.hotspots)
 			{
-				if (entry.action == action && entry.stableId == stableId)
+				if (entry.action == action && (entry.stableId & idMask) == stableId)
 					return &entry;
 			}
 		}

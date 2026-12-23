@@ -443,12 +443,12 @@ bool ReplicaWorld::IngestWirePacket(std::span<const uint8_t> wire, uint64_t nowM
 		if (DecodeSingleFrame(sub, item.hdr, item.payload) != DecodeError::Ok)
 		{
 			++mStats.droppedFrames;
-			continue;
+			return false;
 		}
 		if (item.hdr.SeatIndex() != mSeatIndex)
 		{
 			++mStats.droppedFrames;
-			continue;
+			return false;
 		}
 		latestTickInBatch = std::max(latestTickInBatch, item.hdr.board_tick);
 		batch.push_back(std::move(item));
@@ -615,8 +615,11 @@ void ReplicaWorld::ApplyDecodedFrame(
 	else if (isIFrame)
 		mGridItems.clear();
 
+	if (isIFrame) mCoopExt = {};
 	if (payload.coop_ext)
 	{
+		mCoopExt.hotspots = payload.coop_ext->hotspots;
+		mCoopExt.tracks = payload.coop_ext->tracks;
 		if (isIFrame || payload.coop_ext->p2_slots.empty())
 		{
 			mCoopExt.butter_cd_ms = payload.coop_ext->butter_cd_ms;
@@ -1327,6 +1330,7 @@ void ReplicaWorld::BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEnt
 	outEntries.reserve(mPlants.size());
 	for (const auto& [_, p] : mPlants)
 	{
+		if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row)) continue;
 		PlantStatusView::PlantEntry e{};
 		e.id = p.id;
 		e.seed = static_cast<SeedType>(p.seedType);
@@ -1349,34 +1353,7 @@ void ReplicaWorld::BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEnt
 
 void ReplicaWorld::BuildCoopHotspots(std::vector<RelayCoopFrame::HotspotEntry>& outHotspots) const
 {
-	outHotspots.clear();
-	for (const auto& [_, l] : mLoot)
-	{
-		if (l.IsVisualOnly())
-			continue; // Decorative variant money-bag shower coins are non-pickup!
-		RelayCoopFrame::HotspotEntry h{};
-		h.action = static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
-		h.stableId = l.id; // 16-bit net_coin_id resolved on 1P via ResolveCoinDataArrayId (incl. 600ms tombstones)
-		h.x = static_cast<int16_t>(std::lround(l.xVis));
-		h.y = static_cast<int16_t>(std::lround(l.yVis));
-		h.radius = 44;
-		outHotspots.push_back(h);
-	}
-	const bool pool = SceneBackground() == BACKGROUND_3_POOL || SceneBackground() == BACKGROUND_4_FOG;
-	const bool roof = SceneBackground() == BACKGROUND_5_ROOF || SceneBackground() == BACKGROUND_6_BOSS;
-	for (const auto& [_, p] : mPlants)
-	{
-		if (static_cast<SeedType>(p.seedType) == SEED_COBCANNON && p.actionTag == 3)
-		{
-			RelayCoopFrame::HotspotEntry h{};
-			h.action = static_cast<uint8_t>(RelayCoop::InputAction::FireCannon);
-			h.stableId = p.id;
-			h.x = static_cast<int16_t>(LAWN_XMIN + p.col * LAWN_TILE_WIDTH + 60);
-			h.y = static_cast<int16_t>(LawnEnvironment::GridDrawY(p.col, p.row, pool, roof) + 40);
-			h.radius = 52;
-			outHotspots.push_back(h);
-		}
-	}
+	outHotspots = mCoopExt.hotspots;
 }
 
 void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool isCoop2P, bool showZombieMeters, Board* hostBoard)
@@ -1453,7 +1430,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool isCoop2P, b
 		std::array<std::vector<const ReplicaPlant*>, 6> rowPlants;
 		std::array<std::vector<const ReplicaZombie*>, 6> rowZombies;
 		for (const auto& [_, p] : mPlants)
-			if (p.row < 6) rowPlants[p.row].push_back(&p);
+			if (ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row)) rowPlants[p.row].push_back(&p);
 		for (const auto& [_, z] : mZombies)
 			if (z.row < 6) rowZombies[z.row].push_back(&z);
 
@@ -1608,7 +1585,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool isCoop2P, b
 			lawn.SetColor(Sexy::Color(255, 224, 64, 240));
 			lawn.FillRect(static_cast<int>(l.xVis - 14.0f), static_cast<int>(l.yVis - 14.0f), 28, 28);
 		}
-		else if (ct == COIN_USABLE_SEED_PACKET && l.seedType < NUM_SEEDS_IN_CHOOSER)
+		else if (ct == COIN_USABLE_SEED_PACKET && IsChooserSeed(l.seedType))
 		{
 			SeedPacketDrawSeed(&hud, l.xVis - 24.0f, l.yVis - 34.0f, static_cast<SeedType>(l.seedType), SEED_NONE, 0.0f, 0.0f, 1.0f);
 		}
@@ -1967,6 +1944,7 @@ ReplicaSelfTestReport RunReplicaSelfTests()
 		ls.snapshots.push_back(LootItem{77, static_cast<uint8_t>(COIN_SUN), 0, 255, 300 * 16, 200 * 16, 300 * 16, 200 * 16, 100});
 		ls.snapshots.push_back(LootItem{78, static_cast<uint8_t>(COIN_GOLD), 0x80u, 255, 320 * 16, 210 * 16, 320 * 16, 210 * 16, 100}); // visual only!
 		p.loot_events = std::move(ls);
+		p.coop_ext.emplace().hotspots.push_back({static_cast<uint8_t>(RelayCoop::InputAction::PickUp), 0x1004D, 300, 200, 44});
 		std::vector<uint8_t> w;
 		EncodeSingleFrame(true, true, 0, 0, 1, 1, 0, 100, p, w);
 		ReplicaWorld rw;
@@ -1975,7 +1953,7 @@ ReplicaSelfTestReport RunReplicaSelfTests()
 		std::vector<RelayCoopFrame::HotspotEntry> hs;
 		rw.BuildCoopHotspots(hs);
 		r.coopCoinHotspotClosureOk = rw.HasFreshFrame(1500, 1000) && !rw.HasFreshFrame(2100, 1000) &&
-			hs.size() == 1 && hs[0].stableId == 77 && hs[0].action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
+			hs.size() == 1 && hs[0].stableId == 0x1004D && hs[0].action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
 	}
 
 	r.allPassed = r.multiBundleSilentFastForwardOk && r.f8HotDeltaResumeAndDebounceOk &&

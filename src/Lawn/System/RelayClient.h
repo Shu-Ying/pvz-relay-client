@@ -355,10 +355,17 @@ public:
 	bool RecordCoopPartnerCoins(int amount);
 	bool SendCoopFrame(std::string_view frame);
 	std::string TakeCoopFrame();
-	bool CoopDecodedFrames(
-		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outPrev,
-		std::shared_ptr<const RelaySpectatorView::CoopFrame>& outCurr,
-		double& outAdaptiveDelayMs, uint64_t renderNowMs = 0) const;
+	struct CoopStream
+	{
+		std::shared_ptr<const RelaySpectatorView::CoopFrame> prev, curr;
+		double delayMs = 0;
+		bool v2 = false, freshBattle = false;
+		uint32_t frameSeq = 0;
+		std::span<const RelayCoopFrame::HotspotEntry> hotspots;
+		std::optional<WaterwayTracks::Visuals> tracks;
+		std::optional<BackgroundType> background;
+	};
+	CoopStream ActiveCoopStream(uint64_t nowMs, bool render = false) const;
 	CoopPerfSnapshot CoopPerfStats() const;
 	void RecordCoopDrawTimeUs(uint64_t drawUs);
 	void RecordCoopHotspotAttempt(bool hit);
@@ -446,14 +453,9 @@ public:
 	bool HasSyncV2SpectatorView() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
-	bool HasSyncV2CoopBattleFrame(uint64_t nowMs) const;
 	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);
-	const std::vector<RelayCoopFrame::HotspotEntry>& SyncV2CoopHotspots() const;
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
-	uint32_t SyncV2CoopFrameSeq() const;
 	uint32_t SyncV2CoopBoardTick() const;
-	BackgroundType SyncV2CoopBackground() const;
-	uint32_t ResolveSyncV2CoinId(uint16_t netCoinId, uint32_t currentBoardTick) const;
 	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;
