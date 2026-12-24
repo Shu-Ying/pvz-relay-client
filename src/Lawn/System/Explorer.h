@@ -70,7 +70,7 @@ struct ExplorerState
 		case SEED_SPIKEWEED: case SEED_SPIKEROCK: case SEED_TANGLEKELP:
 			return true;
 		case SEED_JALAPENO: case SEED_CHERRYBOMB: case SEED_DOOMSHROOM:
-		case SEED_ICESHROOM: case SEED_HYPNOSHROOM:
+		case SEED_ICESHROOM:
 			return !asleep;
 		default:
 			return false;
