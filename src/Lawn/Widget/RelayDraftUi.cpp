@@ -1339,8 +1339,11 @@ void DrawAllyStatWing(
 	}};
 
 	const int rowCount = static_cast<int>(rows.size());
-	const int rowPitch = std::max(28, contentBox.h / rowCount);
-	const int startY = contentBox.y + std::max(0, (contentBox.h - rowPitch * rowCount) / 2);
+	const int totalRows = rowCount + 1; // 6 global regular stats + 1 independent Sunflower Trophy final DMG row
+	constexpr int kDividerGap = 6;
+	const int rowPitch = std::max(24, (contentBox.h - kDividerGap) / totalRows);
+	const int totalH = rowPitch * totalRows + kDividerGap;
+	const int startY = contentBox.y + std::max(0, (contentBox.h - totalH) / 2);
 	Sexy::_Font* labelFont = StatPanelFont(12);
 	Sexy::_Font* valFont = StatPanelFont(12);
 	Sexy::_Font* compactFont = StatPanelFont(11);
@@ -1417,6 +1420,22 @@ void DrawAllyStatWing(
 		DrawTextClipped(&cg, r.label, labelFont, lCol, {rowBox.x + 2, rowBox.y, labelW + 4, rowBox.h}, DS_ALIGN_LEFT, r.cur > 0 || changed);
 		DrawTextClipped(&cg, vText, usedValFont, vCol, {rowBox.x + labelW + 4, rowBox.y, std::max(1, rowBox.w - labelW - 6), rowBox.h}, DS_ALIGN_RIGHT, r.cur > 0 || changed);
 	}
+
+	// Thin warm-gold divider + Row 7: Independent Sunflower Trophy final-damage multiplier (static on hex hover preview)
+	const int divY = startY + rowCount * rowPitch + kDividerGap / 2;
+	cg.SetColor(Sexy::Color(245, 215, 110, 125));
+	cg.FillRect(contentBox.x + 2, divY, std::max(1, contentBox.w - 4), 1);
+
+	const int sfY = startY + rowCount * rowPitch + kDividerGap;
+	const Box sfBox{contentBox.x, sfY + 2, contentBox.w, rowPitch - 4};
+	const int sfPct = std::max(0, stats.mSunflowerFinalDmgPct);
+	const std::string sfLabel = app.GetString("RELAY_DRAFT_STAT_SUNFLOWER_DMG", "Sunflower DMG");
+	const std::string sfVal = sfPct > 0 ? std::format("+{}%", sfPct) : std::string("0%");
+	const Sexy::Color sfLabelCol = sfPct > 0 ? activeLabel : dimLabel;
+	const Sexy::Color sfValCol = sfPct > 0 ? capGold : dimVal;
+	const int sfLabelW = labelFont->StringWidth(sfLabel);
+	DrawTextClipped(&cg, sfLabel, labelFont, sfLabelCol, {sfBox.x + 2, sfBox.y, sfLabelW + 4, sfBox.h}, DS_ALIGN_LEFT, sfPct > 0);
+	DrawTextClipped(&cg, sfVal, valFont, sfValCol, {sfBox.x + sfLabelW + 4, sfBox.y, std::max(1, sfBox.w - sfLabelW - 6), sfBox.h}, DS_ALIGN_RIGHT, sfPct > 0);
 	cg.PopState();
 }
 
@@ -2036,7 +2055,7 @@ bool WantsHexStatWingsMouse(const HexDraftLayout& layout, const HexDraftStatsSta
 	return false;
 }
 
-HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* /*board*/, int openCollapsedWing)
+HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing)
 {
 	HexDraftStatsState out;
 	out.mOpenCollapsedWing = openCollapsedWing;
@@ -2070,6 +2089,27 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* /*board*/, int 
 	out.mCooldownRemainingRatio = perks.GlobalCooldownRemainingRatio(seatReduction);
 	out.mElementStrengthPct = perks.ElementBuildupBonusPercent();
 	out.mHasCriticalRhythm = perks.HasEffect(RelayPerkEffect::CriticalRhythm, SEED_NONE);
+	{
+		int sfSelfPct = 0;
+		int sfTeamPct = 0;
+		int sfSelfTier = 0;
+		if (board)
+		{
+			board->GetSunflowerTrophyBonusBreakdown(sfSelfPct, sfTeamPct, sfSelfTier);
+		}
+		else if (app.mAugmentTestActive && ActiveGameConfig::SunflowerTrophyBonusEnabled())
+		{
+			sfSelfTier = std::clamp(app.mAugmentTest.simSelfTrophy, 0, 2);
+			sfSelfPct = ActiveGameConfig::SunflowerTrophySelfPercent(sfSelfTier);
+			sfTeamPct = std::clamp(app.mAugmentTest.simTeammateTrophyPct, 0, 100);
+		}
+		else if (app.IsRelayRoomMatch() && !app.IsLanAugmentTest() && app.mRelay)
+		{
+			Board::ResolveRoomSunflowerTrophyBonus(app.mRelay->GetRoom(), sfSelfPct, sfTeamPct, sfSelfTier);
+		}
+		out.mSunflowerFinalDmgPct = std::max(0, sfSelfPct + sfTeamPct);
+		out.mSunflowerSelfTier = sfSelfTier;
+	}
 
 	// 2. Zombie Caliber-A unified 5 numeric stats + opening sun penalty + active mechanisms (zero double-counting)
 	for (std::size_t i = 0; i < 5; ++i)

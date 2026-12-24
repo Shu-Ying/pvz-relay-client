@@ -19,6 +19,7 @@
 #include "PvzpLib/Trail.h"
 #include "PvzpLib/PvzpParticle.h"
 #include "PvzpLib/EffectSystem.h"
+#include "Lawn/System/AttributeResolution.h"
 #include "Lawn/System/PlantStatusView.h"
 #include "Lawn/System/BattleHud.h"
 #include <SDL3/SDL_stdinc.h>
@@ -1324,6 +1325,107 @@ static void SpectatorWidescreenBushAndHudSuppression()
 	CHECK(!seat1.BushState().mInitialized && seat1.BushState().mLeaves.empty());
 }
 
+static void SunflowerTrophyBonusAndRounding(LawnApp& app)
+{
+	auto makeMember = [](int seat, uint64_t id, uint8_t trophy) {
+		RelayClient::RoomMember m;
+		m.seat = seat;
+		m.id = id;
+		m.sunflowerTrophy = trophy;
+		return m;
+	};
+	auto evalRoom = [](const RelayClient::RoomInfo& room, int expectedSelf, int expectedTeam, int expectedTier) {
+		int selfPct = -1, teamPct = -1, selfTier = -1;
+		Board::ResolveRoomSunflowerTrophyBonus(room, selfPct, teamPct, selfTier);
+		CHECK(selfPct == expectedSelf && teamPct == expectedTeam && selfTier == expectedTier);
+		return 1.0 + static_cast<double>(selfPct + teamPct) / 100.0;
+	};
+
+	// 1) Single Silver = 1.03
+	{
+		RelayClient::RoomInfo room;
+		room.self = 1;
+		room.members.push_back(makeMember(1, 1, 1));
+		CHECK(std::abs(evalRoom(room, 3, 0, 1) - 1.03) < 1e-9);
+	}
+	// 2) Single Gold = 1.05
+	{
+		RelayClient::RoomInfo room;
+		room.self = 1;
+		room.members.push_back(makeMember(1, 1, 2));
+		CHECK(std::abs(evalRoom(room, 5, 0, 2) - 1.05) < 1e-9);
+	}
+	// 3) A(Silver) + B(Gold) -> A=1.05, B=1.06
+	{
+		RelayClient::RoomInfo room;
+		room.members.push_back(makeMember(1, 1, 1));
+		room.members.push_back(makeMember(2, 2, 2));
+		room.self = 1;
+		CHECK(std::abs(evalRoom(room, 3, 2, 1) - 1.05) < 1e-9);
+		room.self = 2;
+		CHECK(std::abs(evalRoom(room, 5, 1, 2) - 1.06) < 1e-9);
+	}
+	// 4) 1P(None) + 2P(Gold) single seat = 1.05 (no teammate self-count)
+	{
+		RelayClient::RoomInfo room;
+		room.self = 1;
+		auto m1 = makeMember(1, 1, 0);
+		RelayClient::CoopPartner p2;
+		p2.id = 99;
+		p2.sunflowerTrophy = 2;
+		m1.coopPartner = p2;
+		room.members.push_back(m1);
+		CHECK(std::abs(evalRoom(room, 5, 0, 2) - 1.05) < 1e-9);
+		// Add Seat 2 (Silver): Seat 1 -> 5+1=1.06, Seat 2 -> 3+2=1.05
+		room.members.push_back(makeMember(2, 2, 1));
+		CHECK(std::abs(evalRoom(room, 5, 1, 2) - 1.06) < 1e-9);
+		room.self = 2;
+		CHECK(std::abs(evalRoom(room, 3, 2, 1) - 1.05) < 1e-9);
+	}
+	// 5) 4 Gold full squad = 1.11
+	{
+		RelayClient::RoomInfo room;
+		room.self = 3;
+		for (int s = 1; s <= 4; ++s)
+			room.members.push_back(makeMember(s, static_cast<uint64_t>(s), 2));
+		CHECK(std::abs(evalRoom(room, 5, 6, 2) - 1.11) < 1e-9);
+	}
+	// 6) Spectators contribute 0 (both as observer viewer and as non-seat room observers)
+	{
+		RelayClient::RoomInfo room;
+		room.self = 1;
+		room.members.push_back(makeMember(1, 1, 0));
+		room.observers[0] = makeMember(0, 10, 2);
+		room.observers[1] = makeMember(0, 11, 2);
+		CHECK(std::abs(evalRoom(room, 0, 0, 0) - 1.0) < 1e-9);
+		room.self = 0; // observer viewer
+		CHECK(std::abs(evalRoom(room, 0, 0, 0) - 1.0) < 1e-9);
+	}
+	// 7) Solo / AugmentTest default = 1.0, simulated Gold + 6% team = 1.11
+	{
+		CaptureFixture f(app);
+		app.mAugmentTestActive = false;
+		CHECK(std::abs(f.board.SunflowerTrophyDamageMultiplier() - 1.0) < 1e-9);
+		app.mAugmentTestActive = true;
+		app.mAugmentTest.simSelfTrophy = 0;
+		app.mAugmentTest.simTeammateTrophyPct = 0;
+		CHECK(std::abs(f.board.SunflowerTrophyDamageMultiplier() - 1.0) < 1e-9);
+		app.mAugmentTest.simSelfTrophy = 2;
+		app.mAugmentTest.simTeammateTrophyPct = 6;
+		CHECK(std::abs(f.board.SunflowerTrophyDamageMultiplier() - 1.11) < 1e-9);
+		app.mAugmentTest.simSelfTrophy = 0;
+		app.mAugmentTest.simTeammateTrophyPct = 0;
+		app.mAugmentTestActive = false;
+	}
+	// 8) Base 20 damage std::lround verification (+1%/+2%/+3%/+5%/+6%/+11%)
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.01) == 20);
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.02) == 20);
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.03) == 21);
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.05) == 21);
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.06) == 21);
+	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.11) == 22);
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1374,6 +1476,8 @@ int main()
 	std::puts("SpectatorGiftBankSunAndLayout passed");
 	SpectatorWidescreenBushAndHudSuppression();
 	std::puts("SpectatorWidescreenBushAndHudSuppression passed");
+	SunflowerTrophyBonusAndRounding(*app);
+	std::puts("SunflowerTrophyBonusAndRounding passed");
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;

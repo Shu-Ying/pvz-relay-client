@@ -29,6 +29,30 @@ inline float WalkLimit(bool ice)
         "hex_corruption.globalMaxWalkSpeedMultiplier", ice ? 2.4 : 2.2, 1.0, 10.0));
 }
 bool Flag(std::string_view path, bool fallback);
+inline double MultiplayerBodyHealthBonusPerExtraSeat()
+{
+	return Number("waves.multiplayerBodyHealthBonusPerExtraSeat", 0.05, 0.0, 1.0);
+}
+inline bool SunflowerTrophyBonusEnabled()
+{
+	return Flag("sunflower_trophy_bonus.enabled", true);
+}
+inline int SunflowerTrophySelfPercent(int tier)
+{
+	if (tier == 2)
+		return Int("sunflower_trophy_bonus.gold.selfPercent", 5, 0, 100);
+	if (tier == 1)
+		return Int("sunflower_trophy_bonus.silver.selfPercent", 3, 0, 100);
+	return 0;
+}
+inline int SunflowerTrophyTeammatePercent(int tier)
+{
+	if (tier == 2)
+		return Int("sunflower_trophy_bonus.gold.teammatePercent", 2, 0, 100);
+	if (tier == 1)
+		return Int("sunflower_trophy_bonus.silver.teammatePercent", 1, 0, 100);
+	return 0;
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }

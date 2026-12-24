@@ -3122,7 +3122,7 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 
 		aTarget->mFrostPulseCooldown = IceShroomAftershock::TargetCooldown;
 		const auto aBonus = theDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
-		const int aDamage = AttributeResolution::ResolveAdditiveValue(IceShroomAftershock::Damage, 0.0, aBonus / 100.0);
+		const int aDamage = AttributeResolution::ResolveAdditiveValue(IceShroomAftershock::Damage, 0.0, aBonus / 100.0, SunflowerTrophyDamageMultiplier());
 		aTarget->TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal,
 			theOwnerPlayerId, 0, IceShroomAftershock::FreezeBuildupPercent, -1, 0, false, -1, theRelayIceSequence);
 	}
@@ -3251,7 +3251,7 @@ void Board::UpdateAbsoluteZero()
 			if (!aZombie || !aZombie->CanReceiveMushroomDamage())
 				continue;
 			const auto aBonus = aCast.mDamageBonusPercent + PlantTargetDamageBonusPercent(aZombie, aDamageFlags);
-			const int aDamage = AttributeResolution::ResolveAdditiveValue(RelayPerkNumber("ice-shroom-absolute-zero", "damage", AbsoluteZeroDamage, 0, 100000), aCast.mFlatDamage, aBonus / 100.0);
+			const int aDamage = AttributeResolution::ResolveAdditiveValue(RelayPerkNumber("ice-shroom-absolute-zero", "damage", AbsoluteZeroDamage, 0, 100000), aCast.mFlatDamage, aBonus / 100.0, SunflowerTrophyDamageMultiplier());
 			aZombie->TakeDamage(aDamage, aDamageFlags, SEED_ICESHROOM, DamageTag::Normal, aCast.mOwnerPlayerId,
 				0, 0, -1, 0, false, aCast.mSourcePlantId, aCast.mRelaySequence);
 		}
@@ -3300,7 +3300,7 @@ void Board::UpdateDoomRadiation()
 
 			aTarget->mRadiationTickCooldown = DoomShroomRadiation::TickInterval;
 			const auto aBonus = aField.mDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
-			const int aDamage = AttributeResolution::ResolveAdditiveValue(DoomShroomRadiation::Damage, 0.0, aBonus / 100.0);
+			const int aDamage = AttributeResolution::ResolveAdditiveValue(DoomShroomRadiation::Damage, 0.0, aBonus / 100.0, SunflowerTrophyDamageMultiplier());
 			aTarget->TakeDamage(aDamage, aDamageFlags, SEED_DOOMSHROOM, DamageTag::Normal, aField.mOwnerPlayerId);
 		}
 	}
@@ -3352,7 +3352,7 @@ void Board::UpdatePotatoScorch()
 				continue;
 
 			const auto aBonus = aField.mDamageBonusPercent + PlantTargetDamageBonusPercent(aTarget, aDamageFlags);
-			const int aDamage = AttributeResolution::ResolveAdditiveValue(RelayPerkNumber("potato-blazing-mine", "damagePerTick", PotatoScorchDamage, 0, 100000), 0.0, aBonus / 100.0);
+			const int aDamage = AttributeResolution::ResolveAdditiveValue(RelayPerkNumber("potato-blazing-mine", "damagePerTick", PotatoScorchDamage, 0, 100000), 0.0, aBonus / 100.0, SunflowerTrophyDamageMultiplier());
 			aTarget->TakeDamage(aDamage, aDamageFlags, SEED_POTATOMINE, DamageTag::Fire, aField.mOwnerPlayerId,
 				0, 0, -1, ZombieElementComponent::ScorchPercent);
 		}
@@ -3366,11 +3366,68 @@ Point Board::PotatoScorchDrawPosition(const PotatoScorchField& theField)
 	return Point(aX - 8, GridToPixelY(theField.mCol, theField.mRow) + 40);
 }
 
+void Board::ResolveRoomSunflowerTrophyBonus(const RelayClient::RoomInfo& theRoom, int& outSelfPct, int& outTeammatePct, int& outSelfTier)
+{
+	outSelfPct = 0;
+	outTeammatePct = 0;
+	outSelfTier = 0;
+	if (!ActiveGameConfig::SunflowerTrophyBonusEnabled() || theRoom.self < 1 || theRoom.self > 4)
+		return;
+	auto seatEffectiveTier = [](const RelayClient::RoomMember& member) {
+		int tier = std::clamp<int>(member.sunflowerTrophy, 0, 2);
+		if (member.coopPartner && member.coopPartner->id != 0)
+			tier = std::max(tier, std::clamp<int>(member.coopPartner->sunflowerTrophy, 0, 2));
+		return tier;
+	};
+	for (const auto& member : theRoom.members)
+	{
+		if (member.seat < 1 || member.seat > 4)
+			continue;
+		const int tier = seatEffectiveTier(member);
+		if (member.seat == theRoom.self)
+		{
+			outSelfTier = tier;
+			outSelfPct = ActiveGameConfig::SunflowerTrophySelfPercent(tier);
+		}
+		else
+		{
+			outTeammatePct += ActiveGameConfig::SunflowerTrophyTeammatePercent(tier);
+		}
+	}
+}
+
+void Board::GetSunflowerTrophyBonusBreakdown(int& outSelfPct, int& outTeammatePct, int& outSelfTier) const
+{
+	outSelfPct = 0;
+	outTeammatePct = 0;
+	outSelfTier = 0;
+	if (!mApp || !ActiveGameConfig::SunflowerTrophyBonusEnabled())
+		return;
+	if (mApp->mAugmentTestActive)
+	{
+		outSelfTier = std::clamp(mApp->mAugmentTest.simSelfTrophy, 0, 2);
+		outSelfPct = ActiveGameConfig::SunflowerTrophySelfPercent(outSelfTier);
+		outTeammatePct = std::clamp(mApp->mAugmentTest.simTeammateTrophyPct, 0, 100);
+		return;
+	}
+	if (!mApp->IsRelayRoomMatch() || !mApp->mRelay || mApp->IsLanAugmentTest())
+		return;
+	ResolveRoomSunflowerTrophyBonus(mApp->mRelay->GetRoom(), outSelfPct, outTeammatePct, outSelfTier);
+}
+
+double Board::SunflowerTrophyDamageMultiplier() const
+{
+	int aSelfPct = 0, aTeammatePct = 0, aSelfTier = 0;
+	GetSunflowerTrophyBonusBreakdown(aSelfPct, aTeammatePct, aSelfTier);
+	const int aTotalPct = aSelfPct + aTeammatePct;
+	return aTotalPct > 0 ? 1.0 + static_cast<double>(aTotalPct) / 100.0 : 1.0;
+}
+
 int Board::RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier, const Zombie* theTarget, unsigned int theDamageFlags, int theExtraPercent, int theStarLevelOverride) const
 {
 	const int aTargetBonus = thePlant != SEED_NONE ? PlantTargetDamageBonusPercent(theTarget, theDamageFlags) : 0;
 	return mApp->GetRelayPerks().Damage(theDamage, thePlant, StarDamagePercent(thePlant, theStarLevelOverride) +
-		aTargetBonus + theExtraPercent + ChosenPlantBonusPercent(thePlant), theIndependentMultiplier);
+		aTargetBonus + theExtraPercent + ChosenPlantBonusPercent(thePlant), theIndependentMultiplier * SunflowerTrophyDamageMultiplier());
 }
 
 int Board::ProjectileLocalDamageBonus(const Projectile* theProjectile, bool theIncludeFlowerPot)
@@ -3487,7 +3544,8 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		(theProjectile && aSource != SEED_NONE && IsLocalPlantOwner(theProjectile->mSourceSeat) ?
 			mApp->GetRelayPerks().SlowTempoDamagePercent() : 0);
 	return AttributeResolution::ResolveAdditiveValue(theDamage, 0.0,
-		static_cast<double>(aSourceBonus + aExtraPercent) / 100.0, anIndependentMultiplier);
+		static_cast<double>(aSourceBonus + aExtraPercent) / 100.0,
+		anIndependentMultiplier * SunflowerTrophyDamageMultiplier());
 }
 
 SeedType Board::RelayProjectileSource(const Projectile* theProjectile) const
@@ -3954,7 +4012,7 @@ void Board::FadeOutLevel()
 		{
 			mApp->PlayFoley(FoleyType::FOLEY_FINAL_FANFARE);
 		}
-		else if (mApp->TrophiesNeedForGoldSunflower() == 1)
+		else if (!mApp->IsCustomMinigame() && mApp->TrophiesNeedForGoldSunflower() == 1)
 		{
 			mApp->PlayFoley(FoleyType::FOLEY_FINAL_FANFARE);
 		}
@@ -21819,7 +21877,8 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 		// Keep the caster's bonus fixed for the cast, even if a kill raises its rank.
 		const int aDamage = theSource != SEED_NONE
 			? AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
-				(aSourceBonus + PlantTargetDamageBonusPercent(aZombie, aDamageFlags)) / 100.0, theIndependentMultiplier)
+				(aSourceBonus + PlantTargetDamageBonusPercent(aZombie, aDamageFlags)) / 100.0,
+				theIndependentMultiplier * SunflowerTrophyDamageMultiplier())
 			: theBaseDamage;
 		if (theBurn)
 			aZombie->ApplyBurn(aDamage, theSource, theDamageTag, aDamageFlags, theBurnBuildupPercent, anOwner, theSourcePlantId, aCrit, theProjectile);

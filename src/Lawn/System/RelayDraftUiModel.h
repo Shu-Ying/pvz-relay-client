@@ -166,6 +166,9 @@ struct HexDraftStatsState
 	double mCooldownRemainingRatio = 1.0; // Product of (1 - seatReduction) * prod(1 - hasteCd)
 	int mElementStrengthPct = 0;
 	bool mHasCriticalRhythm = false;
+	// Independent Sunflower Trophy final-damage multiplier (outer multiplier, separate from global additive pool)
+	int mSunflowerFinalDmgPct = 0;
+	int mSunflowerSelfTier = 0;
 
 	// Zombie Caliber-A unified 5 numeric stats: [0]=hp, [1]=armor, [2]=speed, [3]=bite, [4]=elemResist
 	std::array<int, 5> mZombieStats{};

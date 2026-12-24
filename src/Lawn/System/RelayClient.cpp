@@ -133,7 +133,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 44;
+constexpr int RelayRoomHandshakeVersion = 45;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -3930,13 +3930,14 @@ struct RelayClient::State
 		if (line.starts_with("COOP_SEAT "))
 		{
 			std::istringstream fields(line.substr(10));
-			int target, capability, online, takeover;
+			int target, capability, online, takeover, trophy = 0;
 			CoopPartner partner;
-			std::string name, extra;
-			if (!(fields >> target >> capability >> partner.id >> online >> takeover >> partner.avatar >> name) ||
+			std::string name, marker, extra;
+			if (!(fields >> target >> capability >> partner.id >> online >> takeover >> partner.avatar >> name >> marker >> trophy) ||
 				capability != 1 || online < 0 || online > 1 || takeover < 0 || takeover > 1 ||
-				partner.avatar < 0 || partner.avatar > 4)
+				partner.avatar < 0 || partner.avatar > 4 || marker != "TROPHY" || trophy < 0 || trophy > 2)
 				return false;
+			partner.sunflowerTrophy = static_cast<uint8_t>(trophy);
 			if (IsOnlineRoom())
 			{
 				std::string qqTok;
@@ -4218,6 +4219,15 @@ struct RelayClient::State
 				}
 				member.loadoutPreview = std::format("{} {} {}", member.loadoutSlots, pool, picked);
 				member.loadoutReady = ready != 0;
+				marker.clear();
+				input >> marker;
+			}
+			if (marker == "TROPHY")
+			{
+				int trophy = 0;
+				if (!(input >> trophy) || trophy < 0 || trophy > 2)
+					return false;
+				member.sunflowerTrophy = static_cast<uint8_t>(trophy);
 				marker.clear();
 				input >> marker;
 			}
@@ -6168,9 +6178,10 @@ std::unique_ptr<RelayClient> RelayClient::CreateOnline(const RoomSettings& setti
 	}
 	auto state = State::OpenOnline(std::move(server), "-", std::move(cloudOptions));
 	state->initialAvatar = avatar;
-	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
+	const int trophy = gLawnApp ? static_cast<int>(gLawnApp->LocalSunflowerTrophyTier()) : 0;
+	state->roomHello = std::format("CREATE {} {} {} {} {} {} {} {} {} {}\n", settings.capacity, settings.difficulty,
 		EncodeRelayText(settings.name), EncodeRelayText(settings.password), identity, avatar,
-		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0, static_cast<int>(settings.gameMode));
+		EncodeRelayText(playerName), settings.allowSpectate ? 1 : 0, static_cast<int>(settings.gameMode), trophy);
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
 	(void)settings; (void)identity; (void)avatar; (void)playerName; (void)cloud;
@@ -6203,8 +6214,9 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 		state->initialAvatar = avatar;
 		state->onlineWatching = watch;
 		state->token = NewRelayToken();
-		state->roomHello = std::format("{} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
-			EncodeRelayText(name), EncodeRelayText(password));
+		const int trophy = gLawnApp ? static_cast<int>(gLawnApp->LocalSunflowerTrophyTier()) : 0;
+		state->roomHello = std::format("{} {} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
+			EncodeRelayText(name), EncodeRelayText(password), trophy);
 		return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 	}
 #endif
@@ -6224,10 +6236,11 @@ std::unique_ptr<RelayClient> RelayClient::ConnectRoom(std::string_view address, 
 	state->createdAt = SDL_GetTicks();
 	state->lastContact = state->createdAt;
 	state->token = NewRelayToken();
-	state->roomHello = host ? std::format("HOST {} {} {} {} {} {} {}\n", RelayRoomHandshakeVersion, state->expectedRoom, hostSecret,
-		state->token, identity, avatar, EncodeRelayText(name)) :
-		std::format("{} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
-			EncodeRelayText(name), EncodeRelayText(password));
+	const int trophy = gLawnApp ? static_cast<int>(gLawnApp->LocalSunflowerTrophyTier()) : 0;
+	state->roomHello = host ? std::format("HOST {} {} {} {} {} {} {} {}\n", RelayRoomHandshakeVersion, state->expectedRoom, hostSecret,
+		state->token, identity, avatar, EncodeRelayText(name), trophy) :
+		std::format("{} {} {} {} {} {} {} {} {}\n", watch ? "WATCH" : "JOIN", RelayRoomHandshakeVersion, state->expectedRoom, state->token, identity, avatar,
+			EncodeRelayText(name), EncodeRelayText(password), trophy);
 	return std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
 #else
 	(void)address; (void)port; (void)roomId; (void)identity; (void)avatar; (void)name; (void)password; (void)host;
@@ -7006,7 +7019,9 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	if (mState->roomMode && IsScoreMode())
 		command += std::format(" VALUE {}", zombie.ScoreModeValueBp());
 	command += std::format(" {}", zombie.mInitialArmorExperience);
-	if (mState->roomMode && (theBounce || IsScoreMode() || mState->room.difficulty >= 2 || !mState->room.activeEnemyHexes.empty() || zombie.HasPersonalCorruption()) && !zombie.mMindControlled)
+	const bool hasMpStageBodyScale = mState->room.hasStage && !IsScoreMode() &&
+		mState->room.stage.index >= 2 && mState->room.stage.participants > 1;
+	if (mState->roomMode && (theBounce || IsScoreMode() || mState->room.difficulty >= 2 || hasMpStageBodyScale || !mState->room.activeEnemyHexes.empty() || zombie.HasPersonalCorruption()) && !zombie.mMindControlled)
 		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {}",
 			std::max(zombie.mBodyHealth, zombie.mBodyMaxHealth), zombie.mHelmMaxHealth,
 			zombie.ExtraHelmMaxHealth(), zombie.mShieldMaxHealth, zombie.mEnemyHexInitialPoints,

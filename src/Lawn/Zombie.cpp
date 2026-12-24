@@ -308,17 +308,25 @@ double Zombie::RelayFlagHealthBonus() const
 
 void Zombie::ApplyRelayStageBodyHealth()
 {
+	const double aMpBonusPerSeat = ActiveGameConfig::MultiplayerBodyHealthBonusPerExtraSeat();
 	if (mApp->IsRelayRoomMatch() && !mApp->IsRelayScoreMode())
 	{
 		const auto& aRoom = mApp->mRelay->GetRoom();
-		if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1)
+		if (aRoom.hasStage && aRoom.stage.index >= 2 && aRoom.stage.participants > 1 && aMpBonusPerSeat > 0.0)
 		{
-			const double aMult = 1.0 + 0.05 * (aRoom.stage.participants - 1);
+			const double aMult = 1.0 + aMpBonusPerSeat * (aRoom.stage.participants - 1);
 			mBodyHealth = mBodyMaxHealth = std::max(1, AttributeResolution::ApplyIndependentMultiplier(mBodyHealth, aMult));
 		}
 		const double aFlagBonus = RelayFlagHealthBonus();
 		mBodyHealth = mBodyMaxHealth = AttributeResolution::ResolveAdditiveValue(mBodyMaxHealth, 0, aFlagBonus);
 		mFlyingHealth = mFlyingMaxHealth = AttributeResolution::ResolveAdditiveValue(mFlyingMaxHealth, 0, aFlagBonus);
+	}
+	else if (mApp->mAugmentTestActive && mApp->mAugmentTest.runMode == AugmentTestRunMode::Race &&
+		mApp->mAugmentTest.raceStageIndex >= 2 && mApp->mAugmentTest.simPlayerCount > 1 && aMpBonusPerSeat > 0.0)
+	{
+		const int aParticipants = std::clamp(mApp->mAugmentTest.simPlayerCount, 1, 4);
+		const double aMult = 1.0 + aMpBonusPerSeat * (aParticipants - 1);
+		mBodyHealth = mBodyMaxHealth = std::max(1, AttributeResolution::ApplyIndependentMultiplier(mBodyHealth, aMult));
 	}
 	if (mBoard && mBoard->HasColumnMutator())
 	{
@@ -10443,7 +10451,7 @@ bool Zombie::TrySpawnLevelAward()
 		{
 			aCoinType = CoinType::COIN_AWARD_MONEY_BAG;
 		}
-		else if (mApp->TrophiesNeedForGoldSunflower() == 1)
+		else if (!mApp->IsCustomMinigame() && mApp->TrophiesNeedForGoldSunflower() == 1)
 		{
 			aCoinType = CoinType::COIN_AWARD_GOLD_SUNFLOWER;
 		}
@@ -11998,7 +12006,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 				const int aFallHit = theProjectile && theProjectile->mSourceStatsCaptured
 					? AttributeResolution::ResolveAdditiveValue(aFallDamage, 0.0,
 						(theProjectile->mSourceDamageBonusPercent + theSourceBonusPercent + aStar.damagePercent +
-							mBoard->PlantTargetDamageBonusPercent(this, theDamageFlags)) / 100.0)
+							mBoard->PlantTargetDamageBonusPercent(this, theDamageFlags)) / 100.0,
+						mBoard->SunflowerTrophyDamageMultiplier())
 					: mBoard->RelayPlantDamage(aFallDamage, theSource, 1.0, this, theDamageFlags, theSourceBonusPercent, theStarLevelOverride);
 				aDamageRemaining += std::min(aFallHit, INT_MAX - aDamageRemaining);
 			}
@@ -12622,7 +12631,8 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 		(1U << DamageFlags::DAMAGE_FREEZE) | (1U << DamageFlags::DAMAGE_PLANT_DIRECT) |
 		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
 	const auto aBonus = theDamageBonusPercent + mBoard->PlantTargetDamageBonusPercent(this, aDamageFlags);
-	const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, theFlatDamage, aBonus / 100.0);
+	const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, theFlatDamage, aBonus / 100.0,
+		mBoard ? mBoard->SunflowerTrophyDamageMultiplier() : 1.0);
 	const bool aReaction = mElement.IsActive(ElementType::Fire) ||
 		(FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f);
 	const int aFreezeTicks = IceShroomFreezeDuration();

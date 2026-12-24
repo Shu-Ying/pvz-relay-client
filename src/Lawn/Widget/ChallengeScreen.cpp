@@ -346,8 +346,9 @@ public:
 				g->FillRect(38, aHeaderY + 2, BOARD_WIDTH - 84, 2);
 
 				const int aGot = mScreen->mApp->GetNumCustomMinigameTrophies();
-				const std::string aSection = std::format("{} ({}/5)",
-					mScreen->mApp->GetString("CUSTOM_MINIGAME_SECTION", "Custom Minigames"), aGot);
+				const std::string aSection = std::format("{} ({}/{})",
+					mScreen->mApp->GetString("CUSTOM_MINIGAME_SECTION", "Custom Minigames"),
+					aGot, CustomMinigameSave::kNumCustomMinigames);
 				PvzpDrawString(g, aSection, 42, aHeaderY + 22, Sexy::FONT_BRIANNETOD12, Color(64, 48, 28), DS_ALIGN_LEFT);
 			}
 		}
@@ -537,6 +538,8 @@ void ChallengeScreen::SetUnlockChallengeIndex(ChallengePage thePage, bool theIsI
 	for (int aChallengeMode = 0; aChallengeMode < NUM_CHALLENGE_MODES; aChallengeMode++)
 	{
 		const ChallengeDefinition& aDef = GetChallengeDefinition(aChallengeMode);
+		if (LawnApp::IsCustomMinigame(aDef.mChallengeMode))
+			continue;
 		if (aDef.mPage == thePage)
 		{
 			if (thePage != CHALLENGE_PAGE_PUZZLE || (!theIsIZombie && IsScaryPotterLevel(aDef.mChallengeMode)) || (theIsIZombie && IsIZombieLevel(aDef.mChallengeMode)))

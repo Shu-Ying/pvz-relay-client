@@ -8,6 +8,7 @@
 #include "../System/RelayCloudSaveLayout.h"
 #include "../System/RelayOnlinePermission.h"
 #endif
+#include "../Board.h"
 #include "../Plant.h"
 #include "../Zombie.h"
 #include "../System/ExtensionPlants.h"
@@ -16,6 +17,7 @@
 #include "../System/BattleHud.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
+#include "../../PvzpLib/PvzpCommon.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "graphics/Font.h"
 #include "graphics/Graphics.h"
@@ -51,6 +53,46 @@ constexpr int FirstObserverButtonId = 1170;
 constexpr int LanPanelHeight = 277;
 constexpr int ObserverRowsHeight = 38;
 constexpr Color ErrorColor(255, 175, 146);
+
+bool IsLanHexTestRoom(const RelayClient::RoomInfo& theRoom)
+{
+	return theRoom.serverAddress.empty() && theRoom.name == "Hex Test";
+}
+
+uint8_t HighestRoomSunflowerTrophyTier(const RelayClient::RoomInfo& theRoom)
+{
+	uint8_t best = 0;
+	for (const auto& member : theRoom.members)
+	{
+		if (member.sunflowerTrophy <= 2)
+			best = std::max(best, member.sunflowerTrophy);
+		if (member.coopPartner.has_value() && member.coopPartner->sunflowerTrophy <= 2)
+			best = std::max(best, member.coopPartner->sunflowerTrophy);
+	}
+	return best;
+}
+
+void DrawSunflowerTrophyBadge(Graphics* g, int theCenterX, int theCenterY, int theSize, uint8_t theTier)
+{
+	if (!g || theTier < 1 || theTier > 2)
+		return;
+	const int cel = static_cast<int>(theTier) - 1;
+	if (Sexy::IMAGE_SUNFLOWER_TROPHY && Sexy::IMAGE_SUNFLOWER_TROPHY->mNumCols >= 2)
+	{
+		const int celW = Sexy::IMAGE_SUNFLOWER_TROPHY->GetCelWidth();
+		const int celH = Sexy::IMAGE_SUNFLOWER_TROPHY->GetCelHeight();
+		const float scale = static_cast<float>(theSize) / static_cast<float>(std::max(1, std::max(celW, celH)));
+		PvzpDrawImageCelCenterScaledF(g, Sexy::IMAGE_SUNFLOWER_TROPHY,
+			static_cast<float>(theCenterX) - celW * 0.5f,
+			static_cast<float>(theCenterY) - celH * 0.5f,
+			cel, scale, scale);
+		return;
+	}
+	const int half = std::max(3, theSize / 2 - 2);
+	const Color fill = (theTier == 2) ? Color(245, 215, 110, 240) : Color(204, 214, 228, 240);
+	BattleHud::DrawBeveledRect(g, theCenterX - half, theCenterY - half, half * 2, half * 2, 1, fill);
+	BattleHud::DrawBeveledOutline(g, theCenterX - half, theCenterY - half, half * 2, half * 2, 1, Color(24, 30, 42, 235));
+}
 
 #endif
 #ifdef PVZ_RELAY_ONLINE
@@ -1637,7 +1679,16 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 	const int left = thePanel.mX + 12;
 	const int w = thePanel.mWidth - 24;
 	const int right = left + w;
-	int y = thePanel.mY + 8;
+	const bool isResumed = theRoom.cloudRoomState.isResumedRoom;
+	const int cap = std::clamp(theRoom.capacity, 1, MaxSeats);
+	int auraSelfPct = 0;
+	int auraTeamPct = 0;
+	int auraSelfTier = 0;
+	if (!IsLanHexTestRoom(theRoom))
+		Board::ResolveRoomSunflowerTrophyBonus(theRoom, auraSelfPct, auraTeamPct, auraSelfTier);
+	const bool hasAuraBar = (auraSelfPct + auraTeamPct) > 0;
+	const bool compactResumed = isResumed && hasAuraBar && cap >= 3;
+	int y = thePanel.mY + (compactResumed ? 6 : 8);
 
 	// Row 1: Top action bar (room name left, compact dark-slate buttons right, zero overlap)
 	constexpr int topH = 30;
@@ -1663,38 +1714,45 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 		btnRight = out.settingsBtn.x - btnGap;
 	}
 	out.headerName = {left, y, std::max(60, btnRight - left - 4), topH};
-	y += topH + 8;
+	y += topH + (compactResumed ? 5 : 8);
 
 	// Row 2: Dedicated full-width 4-pill room info bar (auto-fitted widths, never truncated)
-	out.infoBar = {left, y, w, 26};
-	y = out.infoBar.Bottom() + 6;
+	out.infoBar = {left, y, w, compactResumed ? 24 : 26};
+	y = out.infoBar.Bottom() + (compactResumed ? 4 : 6);
 
 	// Optional Row 2b: Cloud-resume info bar directly below room info bar
-	const bool isResumed = theRoom.cloudRoomState.isResumedRoom;
 	if (isResumed)
 	{
-		out.cloudInfoBar = {left, y, w, 30};
+		const int cloudH = compactResumed ? 26 : 30;
+		out.cloudInfoBar = {left, y, w, cloudH};
 		constexpr int copyW = 52;
-		constexpr int copyH = 22;
+		const int copyH = compactResumed ? 20 : 22;
 		out.copyCodeBtn = {out.cloudInfoBar.Right() - 6 - copyW, out.cloudInfoBar.y + (out.cloudInfoBar.h - copyH) / 2, copyW, copyH};
-		y = out.cloudInfoBar.Bottom() + 6;
+		y = out.cloudInfoBar.Bottom() + (compactResumed ? 4 : 6);
+	}
+
+	// Optional Row 2c: Sunflower Trophy independent final-damage aura summary strip (hidden when 0%)
+	if (hasAuraBar)
+	{
+		const int auraH = compactResumed ? 18 : 20;
+		out.sunflowerAuraBar = {left, y, w, auraH};
+		y = out.sunflowerAuraBar.Bottom() + 4;
 	}
 
 	// Row 3: Dynamic main seat cards (1 / 2 / 3-4)
-	const int cap = std::clamp(theRoom.capacity, 1, MaxSeats);
 	constexpr int seatGapX = 10;
-	constexpr int seatGapY = 6;
+	const int seatGapY = compactResumed ? 4 : (hasAuraBar && cap >= 3 ? 5 : 6);
 	int seatsBottom = y;
 	if (cap == 1)
 	{
-		const int cardH = isResumed ? 92 : 96;
+		const int cardH = isResumed ? (hasAuraBar ? 74 : 92) : (hasAuraBar ? 84 : 96);
 		out.seatCards[0] = {left, y, w, cardH};
 		seatsBottom = out.seatCards[0].Bottom();
 	}
 	else if (cap == 2)
 	{
 		const int cardW = (w - seatGapX) / 2;
-		const int cardH = isResumed ? 86 : 92;
+		const int cardH = isResumed ? (hasAuraBar ? 74 : 86) : (hasAuraBar ? 82 : 92);
 		out.seatCards[0] = {left, y, cardW, cardH};
 		out.seatCards[1] = {left + cardW + seatGapX, y, w - cardW - seatGapX, cardH};
 		seatsBottom = out.seatCards[0].Bottom();
@@ -1702,7 +1760,7 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 	else
 	{
 		const int cardW = (w - seatGapX) / 2;
-		const int cardH = isResumed ? 64 : 68;
+		const int cardH = compactResumed ? 60 : (isResumed ? 64 : (hasAuraBar ? 62 : 68));
 		for (int i = 0; i < cap; ++i)
 		{
 			const int col = i % 2;
@@ -1719,7 +1777,10 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 		if (sc.Empty())
 			continue;
 		if (isResumed)
-			out.seatBuildBars[i] = {sc.x + 6, sc.Bottom() - 22, sc.w - 12, 18};
+		{
+			const int barH = compactResumed ? 16 : 18;
+			out.seatBuildBars[i] = {sc.x + 6, sc.Bottom() - barH - 4, sc.w - 12, barH};
+		}
 
 		const int seatNum = i + 1;
 		// Compact "Leave Co-op" button inside paired seat card bottom-right
@@ -1728,7 +1789,7 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 			const std::string splitLabel = mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op");
 			const int btnW = std::clamp(RelaySlateUi::BodyFont()->StringWidth(splitLabel) + 16, 66, 96);
 			const int btnH = 22;
-			const int btnY = isResumed ? (sc.y + 42) : (sc.Bottom() - btnH - 5);
+			const int btnY = isResumed ? std::min(sc.y + 42, sc.Bottom() - btnH - 1) : (sc.Bottom() - btnH - 5);
 			out.splitCoopBtn = {sc.Right() - 8 - btnW, btnY, btnW, btnH};
 		}
 		// Compact "Request 2P" button inside occupied main seat card when current player is an observer
@@ -1737,20 +1798,20 @@ RelayLobbyDialog::WaitingRoomLayout RelayLobbyDialog::ComputeWaitingRoomLayout(c
 			const std::string applyLabel = mApp->GetString("RELAY_ROOM_APPLY_2P", "Request 2P");
 			const int btnW = std::clamp(RelaySlateUi::BodyFont()->StringWidth(applyLabel) + 16, 66, 96);
 			const int btnH = 22;
-			const int btnY = isResumed ? (sc.y + 42) : (sc.Bottom() - btnH - 5);
+			const int btnY = isResumed ? std::min(sc.y + 42, sc.Bottom() - btnH - 1) : (sc.Bottom() - btnH - 5);
 			out.seatApply2pBtns[i] = {sc.Right() - 8 - btnW, btnY, btnW, btnH};
 		}
 	}
-	y = seatsBottom + 8;
+	y = seatsBottom + (compactResumed ? 4 : (hasAuraBar && cap >= 3 ? 6 : 8));
 
 	// Row 4: Observer cards (1x2) ONLY when observerSeatsAvailable && allowSpectate
 	if (theRoom.observerSeatsAvailable && theRoom.allowSpectate)
 	{
 		const int obsW = (w - seatGapX) / 2;
-		constexpr int obsH = 38;
+		const int obsH = compactResumed ? 34 : 38;
 		out.observerCards[0] = {left, y, obsW, obsH};
 		out.observerCards[1] = {left + obsW + seatGapX, y, w - obsW - seatGapX, obsH};
-		y = out.observerCards[0].Bottom() + 6;
+		y = out.observerCards[0].Bottom() + (compactResumed ? 4 : 6);
 	}
 
 	// Missing extensions warning or seat action / prompt area
@@ -1846,7 +1907,8 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			? mApp->GetString("RELAY_CLOUD_READONLY_TAG", "Cloud Read-Only")
 			: mApp->GetString("RELAY_CLOUD_RESUME_TAG", "Cloud Resume");
 		const int tagW = std::min(104, RelaySlateUi::BodyFont()->StringWidth(tagText) + 14);
-		const RelaySlateUi::Box tagBox{layout.cloudInfoBar.x + 6, layout.cloudInfoBar.y + 5, tagW, 20};
+		const int tagH = std::min(20, layout.cloudInfoBar.h - 6);
+		const RelaySlateUi::Box tagBox{layout.cloudInfoBar.x + 6, layout.cloudInfoBar.y + (layout.cloudInfoBar.h - tagH) / 2, tagW, tagH};
 		RelaySlateUi::DrawGoldBadge(g, tagBox, tagText);
 
 		const std::string aCode = !theRoom.cloudRoomState.resumeSaveCode.empty()
@@ -1875,6 +1937,30 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			{sumX, layout.cloudInfoBar.y, std::max(30, codeBox.x - sumX - 8), layout.cloudInfoBar.h}, DS_ALIGN_LEFT);
 	}
 #endif
+
+	// Optional Row 2c: Sunflower Trophy independent final-damage aura summary strip
+	if (!layout.sunflowerAuraBar.Empty() && !IsLanHexTestRoom(theRoom))
+	{
+		int auraSelfPct = 0;
+		int auraTeamPct = 0;
+		int auraSelfTier = 0;
+		Board::ResolveRoomSunflowerTrophyBonus(theRoom, auraSelfPct, auraTeamPct, auraSelfTier);
+		const int totalPct = auraSelfPct + auraTeamPct;
+		if (totalPct > 0)
+		{
+			const auto& ab = layout.sunflowerAuraBar;
+			BattleHud::DrawBeveledRect(g, ab.x, ab.y, ab.w, ab.h, 2, Color(38, 32, 20, 228));
+			BattleHud::DrawBeveledOutline(g, ab.x, ab.y, ab.w, ab.h, 2, Color(196, 162, 76, 210));
+			const uint8_t badgeTier = auraSelfTier >= 1 ? static_cast<uint8_t>(auraSelfTier)
+				: std::max<uint8_t>(1, HighestRoomSunflowerTrophyTier(theRoom));
+			DrawSunflowerTrophyBadge(g, ab.x + 12, ab.y + ab.h / 2, 14, badgeTier);
+			const std::string auraLine = std::vformat(
+				mApp->GetString("RELAY_ROOM_SUNFLOWER_AURA", "Sunflower Aura: Final DMG +{}% (Self +{}% · Team +{}%)"),
+				std::make_format_args(totalPct, auraSelfPct, auraTeamPct));
+			RelaySlateUi::DrawTextClipped(g, auraLine, RelaySlateUi::BodyFont(), Color(245, 215, 110),
+				{ab.x + 24, ab.y, std::max(40, ab.w - 30), ab.h}, DS_ALIGN_LEFT, true);
+		}
+	}
 
 	// Row 3: Dynamic main seat cards (only 0..capacity-1)
 	int hoveredTooltipSeat = 0;
@@ -2234,10 +2320,23 @@ void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const 
 	};
 	drawAvatar(aPortrait, aMember->avatar, aMember->avatarToken, aMember->avatarRev,
 		paired ? mApp->GetString("RELAY_ROOM_COOP_P1", "1P") : "", aMember->online);
+	if (aMember->sunflowerTrophy >= 1 && aMember->sunflowerTrophy <= 2)
+	{
+		const int badgeCy = paired ? (aPortrait.mY + 7) : (aPortrait.mY + aPortrait.mHeight - 6);
+		DrawSunflowerTrophyBadge(g, aPortrait.mX + aPortrait.mWidth - 6, badgeCy, 16, aMember->sunflowerTrophy);
+	}
 	if (paired)
-		drawAvatar(Rect(aPortrait.mX + anAvatarWidth + 4, aPortrait.mY, anAvatarWidth, aPortrait.mHeight),
+	{
+		const Rect aPartnerPortrait(aPortrait.mX + anAvatarWidth + 4, aPortrait.mY, anAvatarWidth, aPortrait.mHeight);
+		drawAvatar(aPartnerPortrait,
 			aMember->coopPartner->avatar, aMember->coopPartner->avatarToken, aMember->coopPartner->avatarRev,
 			mApp->GetString("RELAY_ROOM_COOP_P2", "2P"), aMember->coopPartner->online);
+		if (aMember->coopPartner->sunflowerTrophy >= 1 && aMember->coopPartner->sunflowerTrophy <= 2)
+		{
+			DrawSunflowerTrophyBadge(g, aPartnerPortrait.mX + aPartnerPortrait.mWidth - 6, aPartnerPortrait.mY + 7,
+				16, aMember->coopPartner->sunflowerTrophy);
+		}
+	}
 
 	const int aLeft = aPortrait.mX + (paired ? 2 * anAvatarWidth + 4 : anAvatarWidth) + 8;
 	const int aRight = aTile.Right() - 8;

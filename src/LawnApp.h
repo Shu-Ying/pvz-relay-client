@@ -562,6 +562,8 @@ public:
 	bool							IsCustomMinigame() const { return IsCustomMinigame(mGameMode); }
 	std::string						GetChallengeDisplayName(GameMode theGameMode);
 	bool					EarnedGoldTrophy();
+	static uint8_t					ComputeSunflowerTrophyTier(const PlayerInfo* theProfile);
+	uint8_t							LocalSunflowerTrophyTier() const;
 	inline bool						IsRegistered() { return false; }
 	inline bool						IsExpired() { return false; }
 	inline bool						IsDRMConnected() { return false; }

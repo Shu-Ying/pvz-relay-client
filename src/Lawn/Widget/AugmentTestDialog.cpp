@@ -58,6 +58,7 @@ const Rect ScorePrepBtn(34, 200, 156, 38), ScoreFightBtn(198, 200, 156, 38), Sco
 const Rect ScoreClearBtn(34, 248, 208, 38), ScoreP4Btn(250, 248, 210, 38), RaceVoteBtn(468, 248, 210, 38);
 const Rect SimPlayersBtn(34, 298, 208, 38), SimMowersBtn(250, 298, 210, 38), RaceClearBtn(468, 298, 210, 38);
 const Rect FinScoreWin(34, 346, 156, 38), FinScoreLose(198, 346, 156, 38), FinRaceWin(362, 346, 156, 38), FinRaceLose(526, 346, 152, 38);
+const Rect SimSelfTrophyBtn(34, 396, 316, 38), SimTeamTrophyBtn(358, 396, 320, 38);
 
 constexpr int StageColumns = 2;
 constexpr int StageRowHeight = 42;
@@ -363,7 +364,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", "Enemy Hex (19)"), mEnemySub != EnemySub::EnemyHex);
 		aButton(EnemySub1, mApp->GetString("HEX_TEST_SUB_CORRUPT", "Corruption (7)"), mEnemySub != EnemySub::Corruption);
 		aButton(EnemySub2, mApp->GetString("HEX_TEST_SUB_MODES", "Modes & Finish"), mEnemySub != EnemySub::ModesAndFinish);
-		aButton(EnemyClearBtn, mApp->GetString("HEX_TEST_CLEAR_ALL", "Clear All"), mEnemySub != EnemySub::ModesAndFinish);
+		aButton(EnemyClearBtn, mApp->GetString("HEX_TEST_CLEAR_ALL", "Clear All"),
+			mEnemySub != EnemySub::ModesAndFinish || aSetup.simSelfTrophy != 0 || aSetup.simTeammateTrophyPct != 0);
 
 		if (mEnemySub == EnemySub::ModesAndFinish)
 		{
@@ -398,6 +400,13 @@ void AugmentTestDialog::Draw(Graphics* g)
 			aButton(FinScoreLose, mApp->GetString("HEX_TEST_FIN_SCORE_LOSE", "Score Defeat"), aSolo);
 			aButton(FinRaceWin, mApp->GetString("HEX_TEST_FIN_RACE_WIN", "Race Victory"), aSolo);
 			aButton(FinRaceLose, mApp->GetString("HEX_TEST_FIN_RACE_LOSE", "Race Defeat"), aSolo);
+			const int selfTrophy = std::clamp(aSetup.simSelfTrophy, 0, 2);
+			const std::string trophyName = selfTrophy == 2 ? mApp->GetString("HEX_TEST_TROPHY_GOLD", "Gold")
+				: selfTrophy == 1 ? mApp->GetString("HEX_TEST_TROPHY_SILVER", "Silver")
+				: mApp->GetString("HEX_TEST_TROPHY_NONE", "None");
+			aButton(SimSelfTrophyBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_TROPHY_SELF", "Sim Trophy: {}"), std::make_format_args(trophyName)));
+			const int teamPct = std::clamp(aSetup.simTeammateTrophyPct, 0, 6);
+			aButton(SimTeamTrophyBtn, std::vformat(mApp->GetString("HEX_TEST_SIM_TROPHY_TEAM", "Sim Team Aura: +{}%"), std::make_format_args(teamPct)));
 		}
 		else
 		{
@@ -714,6 +723,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		{
 			if (mEnemySub == EnemySub::EnemyHex) aSetup.enemyHexes.fill(false);
 			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedTraits=0; }
+			else if (mEnemySub == EnemySub::ModesAndFinish) { aSetup.simSelfTrophy = 0; aSetup.simTeammateTrophyPct = 0; }
 		}
 		else if (mEnemySub == EnemySub::ModesAndFinish)
 		{
@@ -737,6 +747,10 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 				aSetup.simPlayerCount = aCycle(aSetup.simPlayerCount - 1, 4) + 1;
 			else if (SimMowersBtn.Contains(p))
 				aSetup.simMowersLeft = aCycle(aSetup.simMowersLeft, 8);
+			else if (SimSelfTrophyBtn.Contains(p))
+				aSetup.simSelfTrophy = aCycle(aSetup.simSelfTrophy, 3);
+			else if (SimTeamTrophyBtn.Contains(p))
+				aSetup.simTeammateTrophyPct = aCycle(aSetup.simTeammateTrophyPct, 7);
 			else if (aLeft && aSolo)
 			{
 				if (ScorePrepBtn.Contains(p)) { mApp->mBoard->EnterTestScorePrep(); mApp->KillDialog(DIALOG_AUGMENT_TEST); }

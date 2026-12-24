@@ -140,6 +140,7 @@ public:
 	{
 		uint64_t id = 0;
 		bool online = false, takeover = false;
+		uint8_t sunflowerTrophy = 0;
 		int avatar = 0;
 		std::string name;
 		std::string avatarToken;
@@ -150,6 +151,7 @@ public:
 		int seat = 0;
 		uint64_t id = 0;
 		bool online = false, ready = false;
+		uint8_t sunflowerTrophy = 0;
 		int avatar = 0;
 		std::string name;
 		std::string avatarToken;

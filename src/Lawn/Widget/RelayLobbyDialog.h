@@ -116,6 +116,7 @@ private:
 		RelaySlateUi::Box infoBar;
 		RelaySlateUi::Box cloudInfoBar;
 		RelaySlateUi::Box copyCodeBtn;
+		RelaySlateUi::Box sunflowerAuraBar;
 		std::array<RelaySlateUi::Box, MaxSeats> seatCards;
 		std::array<RelaySlateUi::Box, MaxSeats> seatBuildBars;
 		std::array<RelaySlateUi::Box, MaxSeats> seatApply2pBtns;

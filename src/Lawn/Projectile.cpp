@@ -1948,7 +1948,8 @@ void Projectile::DoImpact(Zombie* theZombie)
 				const int aDamage = mSourceStatsCaptured
 					? AttributeResolution::ResolveAdditiveValue(aBurstDamage, 0.0,
 						(mSourceDamageBonusPercent + aSourceBonus + mBoard->StarDamagePercent(mSourcePlant, mStarLevelOverride) +
-							mBoard->PlantTargetDamageBonusPercent(aOther, aSplashFlags)) / 100.0)
+							mBoard->PlantTargetDamageBonusPercent(aOther, aSplashFlags)) / 100.0,
+						mBoard->SunflowerTrophyDamageMultiplier())
 					: mBoard->RelayPlantDamage(aBurstDamage, mSourcePlant, 1.0, aOther, aSplashFlags, aSourceBonus, mStarLevelOverride);
 				aOther->TakeDamage(aDamage, aSplashFlags, mSourcePlant, DamageTag::Normal, mSourceSeat);
 			}
@@ -2389,9 +2390,10 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 		const unsigned int aFlags = aPrimary && HitsDoorFromFront(*aTarget)
 			? aBlastFlags & ~(1U << DAMAGE_BYPASSES_SHIELD) : aBlastFlags;
 		const int aLanceDamage = RelayPerkNumber("snow-pea-frost-rail", "lanceDamage", 60, 0, 100000);
-		const int aBase = aTarget->IsVaseDropTarget() ? aLanceDamage :
-			mBoard->RelayProjectileDamage(aLanceDamage, this, aPrimary, aTarget, false, aFlags);
-		const int aDamage = AttributeResolution::ApplyIndependentMultiplier(aBase, theDamageMultiplier);
+		const int aDamage = aTarget->IsVaseDropTarget()
+			? AttributeResolution::ApplyIndependentMultiplier(aLanceDamage, theDamageMultiplier * mBoard->SunflowerTrophyDamageMultiplier())
+			: AttributeResolution::ApplyIndependentMultiplier(
+				mBoard->RelayProjectileDamage(aLanceDamage, this, aPrimary, aTarget, false, aFlags), theDamageMultiplier);
 		aTarget->TakeDamage(aDamage, aFlags, mSourcePlant, DamageTag::Normal, mSourceSeat, 0,
 			aPrimary ? 35 : 25, mStarLevelOverride, 0, false, mSourcePlantId, 0, false, GetDamageCritSnapshot(), this);
 	}

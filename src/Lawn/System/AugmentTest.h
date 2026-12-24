@@ -95,6 +95,8 @@ struct AugmentTestSetup
 	// Settlement simulation
 	int simPlayerCount = 2; // 1..4
 	int simMowersLeft = 5;  // 0..7
+	int simSelfTrophy = 0;        // 0=None, 1=Silver, 2=Gold
+	int simTeammateTrophyPct = 0; // 0..6 simulated teammate sunflower aura %
 
 	std::vector<EnemyHex> ActiveEnemyHexList() const
 	{

@@ -371,6 +371,8 @@ void LawnApp::KillBoard()
 			mAugmentTestStars = 0;
 			mLanAugmentTestNoSeedCooldown = false;
 			mAugmentTest.refreshOverride = AugmentTestRefreshOverride::Default;
+			mAugmentTest.simSelfTrophy = 0;
+			mAugmentTest.simTeammateTrophyPct = 0;
 		}
 	}
 
@@ -2068,7 +2070,6 @@ bool LawnApp::UpdatePlayerProfileForFinishingLevel()
 	}
 	else if (IsCustomMinigame(mGameMode))
 	{
-		aUnlockedNewChallenge = !HasBeatenChallenge(mGameMode);
 		mPlayerInfo->IncrementCustomMinigameRecord(mGameMode);
 	}
 	else
@@ -2731,9 +2732,13 @@ bool LawnApp::ApplyLanAugmentTestSetup()
 
 void LawnApp::StartAugmentTest(bool theBaseline)
 {
+	const int aSavedSimSelfTrophy = theBaseline ? 0 : mAugmentTest.simSelfTrophy;
+	const int aSavedSimTeammateTrophyPct = theBaseline ? 0 : mAugmentTest.simTeammateTrophyPct;
 	KillDialog(DIALOG_AUGMENT_TEST);
 	KillGameSelector();
 	KillBoard();
+	mAugmentTest.simSelfTrophy = aSavedSimSelfTrophy;
+	mAugmentTest.simTeammateTrophyPct = aSavedSimTeammateTrophyPct;
 	SRand(9467);
 	mGameMode = GAMEMODE_ADVENTURE;
 	mBoardResult = BOARDRESULT_NONE;
@@ -5133,6 +5138,50 @@ int LawnApp::TrophiesNeedForGoldSunflower()
 bool LawnApp::EarnedGoldTrophy()
 {
 	return HasFinishedAdventure() && TrophiesNeedForGoldSunflower() <= 0;
+}
+
+uint8_t LawnApp::ComputeSunflowerTrophyTier(const PlayerInfo* theProfile)
+{
+	if (!theProfile || theProfile->mFinishedAdventure == 0)
+		return 0;
+
+	int aTotalTrophies = 0;
+	for (int i = 0; i < NUM_CHALLENGE_MODES; i++)
+	{
+		const ChallengeDefinition& aDef = GetChallengeDefinition(i);
+		if (IsCustomMinigame(aDef.mChallengeMode))
+			continue;
+		if (aDef.mPage != CHALLENGE_PAGE_SURVIVAL &&
+			aDef.mPage != CHALLENGE_PAGE_CHALLENGE &&
+			aDef.mPage != CHALLENGE_PAGE_PUZZLE)
+			continue;
+		if (IsSurvivalEndless(aDef.mChallengeMode) ||
+			IsEndlessScaryPotter(aDef.mChallengeMode) ||
+			IsEndlessIZombie(aDef.mChallengeMode))
+			continue;
+
+		const int aChallengeIndex = static_cast<int>(aDef.mChallengeMode) -
+			static_cast<int>(GameMode::GAMEMODE_SURVIVAL_NORMAL_STAGE_1);
+		if (aChallengeIndex < 0 || aChallengeIndex >= 100)
+			continue;
+
+		const uint32_t aRecord = theProfile->mChallengeRecords[aChallengeIndex];
+		bool aBeaten = false;
+		if (IsSurvivalNormal(aDef.mChallengeMode))
+			aBeaten = aRecord >= SURVIVAL_NORMAL_FLAGS;
+		else if (IsSurvivalHard(aDef.mChallengeMode))
+			aBeaten = aRecord >= SURVIVAL_HARD_FLAGS;
+		else
+			aBeaten = aRecord > 0;
+		if (aBeaten)
+			aTotalTrophies++;
+	}
+	return aTotalTrophies >= 48 ? 2 : 1;
+}
+
+uint8_t LawnApp::LocalSunflowerTrophyTier() const
+{
+	return ComputeSunflowerTrophyTier(RealPlayerProfile());
 }
 
 void LawnApp::FinishZenGardenToturial()
