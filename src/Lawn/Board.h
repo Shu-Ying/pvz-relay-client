@@ -897,7 +897,7 @@ public:
 	bool							HasSuperGlove() const;
 	bool                            PickUpSuperGlove();
 	Point							SuperGloveTarget(int theX, int theY);
-	bool							MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview = false);
+	bool							MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview = false, bool thePrototypePull = false);
 	void							MouseMove(int x, int y) override;
 	void							MouseDrag(int x, int y) override;
 	void							MouseDown(int x, int y, int theClickCount) override;

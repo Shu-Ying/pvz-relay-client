@@ -535,6 +535,15 @@ void Zombie::EndEnemyHexElement()
 
 void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
+
+    mPrototypeBoss = mPrototypeTick = mPrototypeSkill = 0;
+    mPrototypeParent = ZOMBIEID_NULL;
+    mPrototypePuppetHP = 2700;
+    mPrototypeWindow = mPrototypePullCount = 0;
+    mPrototypeTravelTicks = 0;
+    mPrototypeLastCell = -1;
+    mPrototypeStartX = mPrototypeStartY = mPrototypeEndX = mPrototypeEndY = 0;
+
 	mIcebergFields.clear();
 	mIcebergEventPending = false;
 	mIcebergEventDepth = 0;
@@ -6172,6 +6181,13 @@ void Zombie::UpdateBurn()
 
 void Zombie::Update()
 {
+
+    if (mPrototypeBoss && mApp->mAugmentTestActive && !IsDeadOrDying())
+    {
+        UpdatePrototypeBoss();
+        return;
+    }
+
 	LawnApp::CoopOperatorScope coopScope(*mApp, mMindControlled ? mHypnoCoopOperator : 0);
 	if (mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
 		return;
@@ -9060,6 +9076,13 @@ void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsig
 
 void Zombie::Draw(Graphics* g)
 {
+
+    if (mPrototypeBoss && mApp->mAugmentTestActive && !IsDeadOrDying())
+    {
+        DrawPrototypeBoss(g);
+        return;
+    }
+
 	if (mElectricCharred)
 	{
 		if (auto* anim = mApp->ReanimationTryToGet(mMoweredReanimID))
@@ -11374,6 +11397,10 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	int theSourcePlantId, uint64_t theRelayIceSequence, bool theDelayedBurn, bool theFinalExecution,
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
+
+    if (mPrototypeBoss && mApp->mAugmentTestActive && !PrototypeVulnerable())
+        return;
+
 	if (mElectricCharred)
 		return;
 	const bool anAshAttack = theSource == SEED_CHERRYBOMB || theSource == SEED_JALAPENO ||
@@ -11851,6 +11878,24 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
+    if (mApp->mAugmentTestActive && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
+    {
+        if (mDead || !PrototypeVulnerable() || theDamage <= 0)
+        {
+            if (resolvedDirect) *resolvedDirect = 0;
+            return false;
+        }
+        const int actual = std::min(mBodyHealth,theDamage);
+        mBodyHealth -= actual;
+        if (resolvedDirect) *resolvedDirect = actual;
+        if (mBodyHealth <= 0)
+        {
+            mApp->AddPvzpParticle(mPosX+40,mPosY+55,mRenderOrder+1,PARTICLE_PUFF_SPLAT);
+            DieNoLoot();
+        }
+        return actual > 0;
+    }
+
 	IcebergEventScope event(*this, theSource == SEED_ICEBERG_LETTUCE && TestBit(theDamageFlags, DAMAGE_FREEZE));
 	const auto* plant = mBoard && theSourcePlantId != -1 ? mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(theSourcePlantId)) : nullptr;
 	LawnApp::CoopOperatorScope coopScope(*mApp, theProjectile ? theProjectile->mCoopOperator :
@@ -12282,6 +12327,10 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
+
+    if (mPrototypeBoss && mApp->mAugmentTestActive && !PrototypeVulnerable())
+        return false;
+
 	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
 		return false;
 	if (!TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_DYING)) && IsDeadOrDying())
@@ -16693,3 +16742,5 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 
 	DieNoLoot();
 }
+
+#include "System/SandboxBossPrototype.inl"
