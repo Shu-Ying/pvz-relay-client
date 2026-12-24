@@ -8196,6 +8196,16 @@ bool Board::WantsWideMouse(int x, int y)
 
 void Board::MouseDown(int x, int y, int theClickCount)
 {
+    if (mApp->mGameScene == SCENE_LEVEL_INTRO &&
+        mCutScene->IsShowingCrazyDave() &&
+        mApp->mCrazyDaveMessageIndex != -1 &&
+        !mApp->GetDialogCount() && !mPaused && theClickCount > 0)
+    {
+        mIgnoreMouseUp = true;
+        mCutScene->MouseDown(x, y);
+        return;
+    }
+
 	const bool overHud = IsPointBlockedByTopHud(x, y);
 	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
 	ClearPlantInfoHover();
