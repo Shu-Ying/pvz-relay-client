@@ -5447,9 +5447,9 @@ void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& 
 	}
 }
 
-bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview)
+bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview, bool thePrototypePull)
 {
-	if (!HasSuperGlove() || mSuperGloveCooldown > 0 || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
+	if ((thePrototypePull ? !mApp->mAugmentTestActive : (!HasSuperGlove() || mSuperGloveCooldown > 0)) || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;
@@ -5474,7 +5474,7 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 	for (int i = 0; i < aWidth; ++i)
 	{
 		GetPlantsOnLawn(anOldCol + i, anOldRow, &aSource[i]);
-		if (aWidth == 2 || aSource[i].mNormalPlant || aSource[i].mPumpkinPlant)
+		if (!thePrototypePull && (aWidth == 2 || aSource[i].mNormalPlant || aSource[i].mPumpkinPlant))
 			aSource[i].mUnderPlant = nullptr;
 		for (auto aLayer : aLayers)
 		{
@@ -5565,7 +5565,8 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 	RefreshPlanternAuras();
 	for (Plant* aPlant : aStack)
 		aPlant->UpdateReanim(false);
-	mSuperGloveCooldown = IsRelayScorePrep() ? 0 : SuperGloveCooldownTicks();
+	if (!thePrototypePull)
+		mSuperGloveCooldown = IsRelayScorePrep() ? 0 : SuperGloveCooldownTicks();
 	return true;
 }
 
@@ -15121,7 +15122,9 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		const int aFrameBottomY = aBarY + 4;
 		const int aFrameY = aFrameBottomY - aFrameH;
 
-		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
+		const bool aShowHp = mApp->mClientSettings.mShowHealthBars &&
+            !(mApp->mAugmentTestActive &&
+              (aZombie->mPrototypeBoss == 1 || aZombie->mPrototypeBoss == 11));
 		const bool aShowElemTip = mApp->mClientSettings.mShowElementAndTooltip;
 		if (aShowHp)
 		{
