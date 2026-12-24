@@ -336,7 +336,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 		}
 
         if (aSolo && !mApp->mBoard->IsBossTestStage())
-            aButton(PuppeteerButton, "提线傀儡师");
+            aButton(PuppeteerButton, mApp->GetString("HEX_TEST_BOSS_PUPPETEER", "Puppeteer"));
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
 			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
 	}
