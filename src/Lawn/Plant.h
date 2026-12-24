@@ -459,6 +459,8 @@ public:
 	void                    SetSleeping(bool theIsAsleep);
 	void                    UpdateShooting();
 	void                    DrawShadow(Graphics* g, float theOffsetX, float theOffsetY);
+	static void DrawShadow(Graphics* g, float x, float y, SeedType type, PlantState state, bool night,
+		float phase, Plant* local = nullptr);
 	void                    UpdateScaredyShroom();
 	int                     DistanceToClosestZombie();
 	void                    UpdateSpikeweed();

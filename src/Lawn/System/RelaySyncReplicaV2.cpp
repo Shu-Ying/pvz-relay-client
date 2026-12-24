@@ -49,11 +49,12 @@ float Q8ToFloat(int16_t v) { return static_cast<float>(v) / 256.0f; }
 // inherits Batch 1-3 GPU atlas batching & Reanimator per-frame group directory!).
 struct ReplicaReanimCache
 {
-	WidescreenBush::BushController bush;
-	std::array<std::unique_ptr<Reanimation>, static_cast<size_t>(ReanimationType::NUM_REANIMS)> pool;
+	WidescreenBush::BushAssets bushAssets;
+	std::array<std::unique_ptr<Reanimation>, static_cast<size_t>(ReanimationType::NUM_REANIMS)> bodies, heads;
 
-	Reanimation* Get(ReanimationType type)
+	Reanimation* Get(ReanimationType type, bool head = false)
 	{
+		auto& pool = head ? heads : bodies;
 		const auto idx = static_cast<size_t>(type);
 		if (idx >= pool.size() || !gReanimatorDefArray || idx >= gReanimatorDefCount)
 			return nullptr;
@@ -66,13 +67,32 @@ struct ReplicaReanimCache
 			r->ReanimationInitializeType(0.0f, 0.0f, type);
 			pool[idx] = std::move(r);
 		}
-		return pool[idx].get();
+		auto* anim = pool[idx].get();
+		anim->mOverlayMatrix.LoadIdentity();
+		anim->mFrameBasePose = -1;
+		anim->mFrameStart = 0;
+		anim->mFrameCount = anim->mDefinition->mTracks.tracks[0].mTransforms.count;
+		anim->mAnimTime = 0;
+		anim->mAnimRate = 0;
+		anim->mLoopType = REANIM_LOOP;
+		anim->mColorOverride = Sexy::Color::White;
+		anim->mEnableExtraAdditiveDraw = false;
+		for (int i = 0; i < anim->mDefinition->mTracks.count; ++i)
+			{
+			auto& track = anim->mTrackInstances[i];
+			track.mImageOverride = nullptr;
+			track.mBlendCounter = track.mBlendTime = 0;
+			if (track.mRenderGroup != RENDER_GROUP_NORMAL)
+				anim->SetTrackRenderGroup(i, RENDER_GROUP_NORMAL);
+		}
+		return anim;
 	}
 
 	void Reset()
 	{
-		for (auto& p : pool) p.reset();
-		bush = {};
+		for (auto& p : bodies) p.reset();
+		for (auto& p : heads) p.reset();
+		bushAssets = {};
 	}
 };
 
@@ -84,9 +104,113 @@ ReplicaReanimCache& SharedReanimCache()
 
 } // namespace
 
+void ReplicaAnimation::Set(const AnimClip& sample)
+{
+	const bool same = clip.count && clip.start == sample.start && clip.count == sample.count && clip.loop == sample.loop;
+	const float target = sample.phase / 255.0f;
+	float delta = target - phase;
+	if (sample.loop <= REANIM_LOOP_FULL_LAST_FRAME) delta = std::remainder(delta, 1.0f);
+	if (same && std::abs(delta) < 0.12f)
+		phaseError = delta;
+	else
+	{
+		blendLeft = !same && clip.count ? sample.blend_ticks : 0;
+		blendDuration = sample.blend_ticks;
+		previousStart = clip.start;
+		previousCount = clip.count;
+		previousLoop = clip.loop;
+		previousPhase = phase;
+		phase = target;
+		phaseError = 0;
+	}
+	clip = sample;
+}
+
+void ReplicaAnimation::Advance(float seconds)
+{
+	blendLeft = std::max(0.0f, blendLeft - seconds * kTicksPerSec);
+	if (!clip.count || !clip.rate_q8) return;
+	const float step = seconds * Q8ToFloat(clip.rate_q8) / clip.count;
+	const float limit = std::abs(step) * 0.15f;
+	const float correction = std::clamp(phaseError * (1 - std::exp(-8 * seconds)), -limit, limit);
+	phaseError -= correction;
+	phase += step + correction;
+	if (clip.loop <= REANIM_LOOP_FULL_LAST_FRAME)
+		phase -= std::floor(phase);
+	else
+		phase = std::clamp(phase, 0.0f, 1.0f);
+}
+
+bool ReplicaAnimation::Apply(Reanimation& anim) const
+{
+	if (!clip.count || !anim.mDefinition || !anim.mDefinition->mTracks.count ||
+		clip.start + clip.count > anim.mDefinition->mTracks.tracks[0].mTransforms.count)
+		return false;
+	if (anim.mTrackInstances && blendLeft > 0 && previousCount &&
+		previousStart + previousCount <= anim.mDefinition->mTracks.tracks[0].mTransforms.count)
+	{
+		anim.mFrameStart = previousStart;
+		anim.mFrameCount = previousCount;
+		anim.mLoopType = static_cast<ReanimLoopType>(previousLoop);
+		anim.mAnimTime = previousPhase;
+		anim.StartBlend(blendDuration);
+		for (int i = 0; i < anim.mDefinition->mTracks.count; ++i)
+			if (anim.mTrackInstances[i].mBlendCounter)
+				anim.mTrackInstances[i].mBlendCounter = static_cast<int>(std::ceil(blendLeft));
+	}
+	for (const auto& style : clip.styles)
+	{
+		if (!anim.mTrackInstances || style.index >= anim.mDefinition->mTracks.count) continue;
+		anim.SetTrackRenderGroup(style.index, std::clamp<int>(style.group, RENDER_GROUP_HIDDEN, RENDER_GROUP_MAX));
+		anim.mTrackInstances[style.index].mImageOverride = RelaySpectatorView::ResolveOverrideImage(style.image);
+	}
+	anim.mFrameStart = clip.start;
+	anim.mFrameCount = clip.count;
+	anim.mAnimRate = Q8ToFloat(clip.rate_q8);
+	anim.mLoopType = static_cast<ReanimLoopType>(clip.loop);
+	anim.mAnimTime = phase;
+	return true;
+}
+
+void ReplicaPlant::SetClips(const PlantClips& clips)
+{
+	for (size_t i = 0; i < clips.size(); ++i)
+		animations[i].Set(clips[i]);
+}
+
 void ResetReplicaRendererCache()
 {
 	SharedReanimCache().Reset();
+}
+
+Sexy::Color ReplicaPlantArmorColor()
+{
+	return BattleHud::COLOR_PUMPKIN_ARMOR;
+}
+
+Sexy::Color ReplicaPlantHpColor(float ratio)
+{
+	return BattleHud::PlantHpColor(ratio);
+}
+
+Sexy::Color ReplicaZombieHpColor()
+{
+	return BattleHud::COLOR_ZOMBIE_HP;
+}
+
+Sexy::Color ReplicaZombieShieldColor()
+{
+	return BattleHud::COLOR_ARMOR_T2;
+}
+
+std::pair<Sexy::Color, Sexy::Color> ReplicaZombieHelmetColors()
+{
+	return {BattleHud::COLOR_ARMOR_T1, BattleHud::COLOR_ARMOR_T1_ALT};
+}
+
+Sexy::Color ReplicaElementColor(uint8_t elemType)
+{
+	return BattleHud::ElementColor(static_cast<ElementType>(elemType));
 }
 
 namespace
@@ -124,12 +248,6 @@ ReanimationType ZombieBodyReanim(ZombieType zt)
 	}
 }
 
-bool HasBushlessWidescreenEdge(BackgroundType bg)
-{
-	return bg == BACKGROUND_3_POOL || bg == BACKGROUND_4_FOG ||
-		bg == BACKGROUND_5_ROOF || bg == BACKGROUND_6_BOSS;
-}
-
 float ComputeRightEdgeOpacity(float x, float spawnFadeTicks, bool bushlessWide)
 {
 	float op = 1.0f;
@@ -143,32 +261,6 @@ float ComputeRightEdgeOpacity(float x, float spawnFadeTicks, bool bushlessWide)
 		op = std::min(op, std::clamp((960.0f - x) / 50.0f, 0.0f, 1.0f));
 	}
 	return std::clamp(op, 0.0f, 1.0f);
-}
-
-void DrawCapsuleBar(Sexy::Graphics* g, int x, int y, int w, int h, float ratio, const Sexy::Color& fill, const Sexy::Color& bg = Sexy::Color(20, 20, 24, 190))
-{
-	if (w <= 0 || h <= 0) return;
-	const float r = std::clamp(ratio, 0.0f, 1.0f);
-	g->SetColor(bg);
-	g->FillRect(x, y, w, h);
-	const int fw = static_cast<int>(std::lround(r * static_cast<float>(w - 2)));
-	if (fw > 0)
-	{
-		g->SetColor(fill);
-		g->FillRect(x + 1, y + 1, fw, std::max(1, h - 2));
-	}
-}
-
-Sexy::Color ElementColor(uint8_t elemType)
-{
-	switch (elemType)
-	{
-	case 1: return Sexy::Color(92, 198, 255);  // Ice
-	case 2: return Sexy::Color(255, 118, 42);  // Fire
-	case 3: return Sexy::Color(152, 232, 82);  // Poison
-	case 4: return Sexy::Color(186, 128, 255); // Shock
-	default: return Sexy::Color(220, 220, 220);
-	}
 }
 
 Sexy::Image* ProjectileSprite(uint8_t kind, uint16_t visualFlags, int& outCelCol)
@@ -260,7 +352,7 @@ void PlaybackClockV2::OnAuthoritativeFrame(uint32_t boardTick, uint64_t arrivalM
 		const double targetTick = static_cast<double>(mLatestAuthTick) - (mTargetDelayMs / 10.0);
 		if (targetTick - mRenderTick > 40.0 || mRenderTick > static_cast<double>(mLatestAuthTick) + 20.0)
 		{
-			mRenderTick = std::max(0.0, targetTick);
+			mRenderTick = std::max(mRenderTick, targetTick);
 			mCoastMs = 0.0f;
 		}
 	}
@@ -335,6 +427,7 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mPlants.clear();
 	mZombies.clear();
 	mProjectiles.clear();
+	mPendingProjectiles.clear();
 	mLoot.clear();
 	mGridItems.clear();
 	mEffects.clear();
@@ -344,7 +437,85 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mGapDetectedAtMs = 0;
 	mLastNackSentMs = 0;
 	mPoolCounter = 0;
+	mFullPool = false;
+	ResetBushState();
 	mStats = {};
+}
+
+bool ReplicaWorld::IsBushEnabledScene(BackgroundType bg, bool fullPool)
+{
+	return !fullPool && (bg == BACKGROUND_1_DAY || bg == BACKGROUND_2_NIGHT);
+}
+
+void ReplicaWorld::SetFullPool(bool fullPool)
+{
+	if (mFullPool == fullPool)
+		return;
+	mFullPool = fullPool;
+	if (!IsBushEnabledScene(SceneBackground(), mFullPool))
+		ResetBushState();
+}
+
+void ReplicaWorld::ResetBushState()
+{
+	mBush.Reset();
+	mPendingBushRustleSound = false;
+}
+
+bool ReplicaWorld::TakePendingBushRustleSound()
+{
+	const bool pending = mPendingBushRustleSound;
+	mPendingBushRustleSound = false;
+	return pending;
+}
+
+bool ReplicaWorld::ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide) const
+{
+	if (z.kind == ZOMBIE_BOSS || z.dying || z.bodyMaxHp <= 0)
+		return true;
+	if (bushEnabled && mBush.IsRowActive(z.row) && z.xVis > WidescreenBush::kHudSuppressX)
+		return true;
+	const float op = ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide);
+	return op * 255.0f < 180.0f;
+}
+
+void ReplicaWorld::UpdateBushSimulation(float dt)
+{
+	const BackgroundType scene = SceneBackground();
+	if (!IsBushEnabledScene(scene, mFullPool))
+	{
+		if (mBush.mInitialized || mBush.mVisibilityAlpha > 0.0f || !mBush.mLeaves.empty())
+			mBush.Reset();
+		mPendingBushRustleSound = false;
+		return;
+	}
+	const bool snow = mEnvHud.terrain && (mEnvHud.terrain->weather_kind & WeatherSnow) != 0;
+	mBush.Configure({scene, GAMEMODE_ADVENTURE, false, snow});
+	mBush.UpdateVisibility(dt, false);
+	mBush.UpdateTimers(dt);
+
+	for (const auto& [_, z] : mZombies)
+	{
+		if (z.dying || z.kind == ZOMBIE_BOSS || !mBush.IsRowActive(z.row))
+			continue;
+		if (z.xVis >= 775.0f && z.xVis <= 825.0f)
+		{
+			if (mBush.mTriggeredZombies.insert(z.id).second)
+			{
+				bool playSound = false;
+				mBush.TriggerRustle(z.row, playSound);
+				if (playSound)
+					mPendingBushRustleSound = true;
+			}
+		}
+	}
+	if (mBush.mTriggeredZombies.size() > 128)
+	{
+		std::erase_if(mBush.mTriggeredZombies, [this](uint32_t id) {
+			const auto it = mZombies.find(static_cast<uint16_t>(id));
+			return it == mZombies.end() || it->second.dying || it->second.xVis < 760.0f;
+		});
+	}
 }
 
 void ReplicaWorld::SetCoopMode(bool coopMode)
@@ -643,6 +814,7 @@ void ReplicaWorld::ApplyDecodedFrame(
 		mEffects.clear();
 		mAudioQueue.clear();
 		mNextCueMs.fill(0);
+		ResetBushState();
 		mClock.Reset(mCoopMode);
 	}
 
@@ -668,6 +840,7 @@ void ReplicaWorld::ApplyDecodedFrame(
 	else if (isIFrame)
 		mZombies.clear();
 
+	if (isIFrame || stateOnlySilent) mPendingProjectiles.clear();
 	if (payload.proj_events)
 		ApplyProjectiles(*payload.proj_events, isIFrame, stateOnlySilent, hdr.board_tick);
 	else if (isIFrame)
@@ -719,29 +892,21 @@ void ReplicaWorld::ApplyDecodedFrame(
 
 void ReplicaWorld::ApplyEnvHud(const EnvHudSection& env, bool isIFrame)
 {
-	if (isIFrame)
-	{
-		mEnvHud = env;
-		return;
-	}
+	if (isIFrame) mEnvHud = {};
 	if (env.core) mEnvHud.core = env.core;
 	if (env.score) mEnvHud.score = env.score;
 	if (env.terrain) mEnvHud.terrain = env.terrain;
 	if (env.boss) mEnvHud.boss = env.boss;
 	if (env.slots)
 	{
-		if (!mEnvHud.slots)
-			mEnvHud.slots = env.slots;
-		else
-		{
-			mEnvHud.slots->glove_cd_ms = env.slots->glove_cd_ms;
-			for (const auto& ds : env.slots->slots)
-			{
-				auto it = std::ranges::find(mEnvHud.slots->slots, ds.slot_idx, &SeedSlotDelta::slot_idx);
-				if (it != mEnvHud.slots->slots.end()) *it = ds;
-				else mEnvHud.slots->slots.push_back(ds);
-			}
-		}
+		if (!mEnvHud.slots) mEnvHud.slots.emplace();
+		auto& bank = *mEnvHud.slots;
+		bank.glove_cd_ms = env.slots->glove_cd_ms;
+		bank.tools = env.slots->tools;
+		bank.slot_count = env.slots->slot_count;
+		bank.slots.resize(bank.slot_count, SeedSlotDelta{0, 255, 255});
+		for (const auto& slot : env.slots->slots)
+			bank.slots[slot.slot_idx] = slot;
 	}
 }
 
@@ -766,11 +931,13 @@ void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool sta
 			rp.armor = s.armor;
 			rp.maxArmor = s.max_armor;
 			rp.actionTag = s.action_tag;
-			rp.phaseQ8 = s.phase_q8;
-			if (auto prev = mPlants.find(s.plant_id); prev != mPlants.end())
-				rp.localAnimPhase = prev->second.localAnimPhase;
-			else
-				rp.localAnimPhase = static_cast<float>(s.phase_q8) / 255.0f;
+			if (auto old = mPlants.find(rp.id); old != mPlants.end() && old->second.seedType == rp.seedType && !stateOnlySilent)
+			{
+				rp.animations = std::move(old->second.animations);
+				rp.pendingClips = std::move(old->second.pendingClips);
+				rp.pendingClips.emplace_back(mLastBoardTick, s.clips);
+			}
+			else rp.SetClips(s.clips);
 			fresh[rp.id] = rp;
 		}
 		mPlants = std::move(fresh);
@@ -809,10 +976,13 @@ void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool sta
 			rp.armor = s.armor;
 			rp.maxArmor = s.max_armor;
 			rp.actionTag = s.action_tag;
-			rp.phaseQ8 = s.phase_q8;
-			rp.localAnimPhase = static_cast<float>(s.phase_q8) / 255.0f;
-			if (auto old = mPlants.find(rp.id); old != mPlants.end() && old->second.actionTag == rp.actionTag)
-				rp.localAnimPhase = old->second.localAnimPhase;
+			if (auto old = mPlants.find(rp.id); old != mPlants.end() && old->second.seedType == rp.seedType && !stateOnlySilent)
+			{
+				rp.animations = std::move(old->second.animations);
+				rp.pendingClips = std::move(old->second.pendingClips);
+				rp.pendingClips.emplace_back(mLastBoardTick, s.clips);
+			}
+			else rp.SetClips(s.clips);
 			mPlants.insert_or_assign(rp.id, rp);
 		}
 	}
@@ -825,8 +995,9 @@ void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool sta
 		if (p.dirty_bits & PlantDirtyAction)
 		{
 			rp.actionTag = p.action_tag;
-			rp.phaseQ8 = p.phase_q8;
-			rp.localAnimPhase = static_cast<float>(p.phase_q8) / 255.0f;
+			if (!stateOnlySilent && mClock.RenderTick() < mLastBoardTick)
+				rp.pendingClips.emplace_back(mLastBoardTick, p.clips);
+			else rp.SetClips(p.clips);
 		}
 		if (p.dirty_bits & PlantDirtyHealth)
 		{
@@ -859,6 +1030,9 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 		rz.vx = Q8ToFloat(s.vx_q8);
 		rz.altitude = Q4ToFloat(s.altitude_q4);
 		rz.stateFlags = s.state_flags;
+		if (prev && prev->kind == rz.kind && !stateOnlySilent) rz.animation = prev->animation;
+		rz.animation.Set(s.clip);
+		rz.dying = s.dying != 0;
 		rz.charmOwnerSeat = s.charm_owner_seat;
 		rz.helmType = s.helm_type;
 		rz.extraHelmType = s.extra_helm_type;
@@ -876,7 +1050,7 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 			if (tg.render_group != 0)
 				rz.nonZeroTracks[tg.track_idx] = tg.render_group;
 
-		if (prev && prev->kind == rz.kind && (std::abs(prev->xVis - rz.xAuth) <= kSnapJumpThresholdPx ||
+		if (!rz.dying && prev && prev->kind == rz.kind && (std::abs(prev->xVis - rz.xAuth) <= kSnapJumpThresholdPx ||
 			((prev->stateFlags | rz.stateFlags) & ZombieFreeMotion) ||
 			((prev->stateFlags ^ rz.stateFlags) & ZombieHardCC)))
 		{
@@ -888,7 +1062,6 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 			rz.prevXVis = prev->xVis;
 			rz.settling = prev->settling || ((prev->stateFlags ^ rz.stateFlags) & (ZombieHardCC | ZombieFreeMotion)) != 0;
 			rz.spawnFadeTicks = prev->spawnFadeTicks;
-			rz.localAnimPhase = prev->localAnimPhase;
 		}
 		else
 		{
@@ -941,6 +1114,11 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 		auto it = mZombies.find(p.zombie_id);
 		if (it == mZombies.end()) continue;
 		auto& rz = it->second;
+		if (p.dirty_bits & ZombieDirtyAnim)
+		{
+			rz.animation.Set(p.clip);
+			rz.dying = p.dying != 0;
+		}
 		if (p.dirty_bits & ZombieDirtyPos)
 		{
 			const float newAuthX = Q4ToFloat(p.x_q4);
@@ -1001,7 +1179,7 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 				else rz.nonZeroTracks[tg.track_idx] = tg.render_group;
 				const size_t byteIdx = static_cast<size_t>(tg.track_idx >> 3);
 				if (byteIdx >= rz.trackBitmap.size())
-					rz.trackBitmap.resize(byteIdx + 1, 0);
+					rz.trackBitmap.resize(byteIdx + 1, 0xff);
 				if (tg.render_group == RENDER_GROUP_HIDDEN)
 					rz.trackBitmap[byteIdx] &= static_cast<uint8_t>(~(1u << (tg.track_idx & 7)));
 				else
@@ -1016,6 +1194,7 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 	decltype(mProjectiles) previous;
 	if (isIFrame) previous.swap(mProjectiles);
 	// The same snapshot record anchors I-frame entities and newly sampled P-frame entities.
+	auto& oldProjectiles = isIFrame ? previous : mProjectiles;
 	for (const auto& s : sec.snapshots)
 	{
 		ReplicaProjectile pr{};
@@ -1030,12 +1209,23 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 		pr.vx = Q8ToFloat(s.vx_q8);
 		pr.vy = Q8ToFloat(s.vy_q8);
 		pr.vz = Q8ToFloat(s.vz_q8);
-		pr.refTick = latestTick; // Snapshot coordinates are already at latestTick
+		pr.refTick = latestTick;
+		pr.spawnTick = std::min(s.spawn_tick, latestTick);
+		pr.accZ = s.acc_z_q12 / 4096.0f;
+		pr.shadowY = Q4ToFloat(s.shadow_y_q4);
 		pr.targetZombieId = s.target_id;
-		if (auto it = previous.find(pr.id); it != previous.end() && it->second.kind == pr.kind)
+		if (auto it = oldProjectiles.find(pr.id); it != oldProjectiles.end() && it->second.kind == pr.kind)
 		{
 			auto& old = it->second;
 			pr.releasedTargets = std::move(old.releasedTargets);
+			if (old.visible && old.row == pr.row && old.vx * pr.vx > 0)
+			{
+				pr.visible = true;
+				pr.xVis = old.xVis;
+				pr.yVis = old.yVis;
+				pr.zVis = old.zVis;
+				pr.releaseErrX = old.xVis - (pr.spawnX + pr.vx * static_cast<float>(mClock.RenderTick() - latestTick));
+			}
 			if (old.pendingImpactHold && pr.AllowsHold() && old.row == pr.row)
 			{
 				pr.pendingImpactHold = true;
@@ -1061,12 +1251,22 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 		pr.vx = Q8ToFloat(s.vx_q8);
 		pr.vy = Q8ToFloat(s.vy_q8);
 		pr.vz = Q8ToFloat(s.vz_q8);
-		pr.refTick = s.spawn_tick; // Only transient spawn+impact pairs carry the original origin.
+		pr.spawnTick = pr.refTick = s.spawn_tick;
+		pr.shadowY = pr.spawnY + 60; // Only transient spawn+impact pairs carry the original origin.
 		pr.targetZombieId = s.target_id;
 		const float dtTicks = static_cast<float>(latestTick > pr.refTick ? (latestTick - pr.refTick) : 0u);
 		pr.xVis = pr.spawnX + pr.vx * dtTicks;
 		pr.yVis = pr.spawnY + pr.vy * dtTicks;
 		mProjectiles[pr.id] = pr;
+	}
+
+	// Keep the old trajectory until the presentation clock crosses the event.
+	if (!stateOnlySilent && latestTick > mClock.RenderTick() && (!sec.modifies.empty() || !sec.impacts.empty()))
+	{
+		auto& pending = mPendingProjectiles.emplace_back(latestTick, ProjEventsSection{}).second;
+		pending.modifies = sec.modifies;
+		pending.impacts = sec.impacts;
+		return;
 	}
 
 	for (const auto& m : sec.modifies)
@@ -1078,10 +1278,14 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 		pr.row = m.new_row;
 		pr.visualFlags = m.visual_flags;
 		pr.targetZombieId = m.target_id;
-		// Re-anchor motion smoothly at current visual/modified coordinates
-		pr.spawnX = pr.xVis = Q4ToFloat(m.x_q4);
-		pr.spawnY = pr.yVis = Q4ToFloat(m.y_q4);
-		pr.refTick = latestTick;
+		if (m.modify_kind == 2 || m.modify_kind == 3)
+		{
+			pr.spawnX = Q4ToFloat(m.x_q4);
+			pr.spawnY = Q4ToFloat(m.y_q4);
+			pr.refTick = latestTick;
+			pr.releaseErrX = 0;
+			pr.visible = false;
+		}
 		if (m.modify_kind == 3 && pr.vx > 0.0f) // Boomerang turnaround
 			pr.vx = -pr.vx;
 		if (!pr.AllowsHold() || m.modify_kind == 2) pr.pendingImpactHold = false;
@@ -1118,35 +1322,104 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 
 void ReplicaWorld::ApplyLoot(const LootEventsSection& sec, bool isIFrame, uint32_t latestTick)
 {
-	auto makeLoot = [&](const LootItem& item) {
-		ReplicaLoot l{};
-		l.id = item.coin_id;
-		l.kind = item.kind;
-		l.motionType = item.motion_type;
-		l.seedType = item.seed_type;
-		l.startX = Q4ToFloat(item.start_x_q4);
-		l.startY = Q4ToFloat(item.start_y_q4);
-		l.endX = Q4ToFloat(item.end_x_q4);
-		l.endY = Q4ToFloat(item.end_y_q4);
-		l.spawnTick = item.spawn_tick;
-		const float age = static_cast<float>(latestTick > l.spawnTick ? (latestTick - l.spawnTick) : 0u);
-		const float t = std::clamp(age / 45.0f, 0.0f, 1.0f);
-		l.xVis = std::lerp(l.startX, l.endX, t);
-		l.yVis = std::lerp(l.startY, l.endY, t);
-		return l;
-	};
-
+	// Positions are samples of Coin::Update, including its accelerating collection path.
 	if (isIFrame)
+		for (auto& [_, loot] : mLoot) loot.goneTick = latestTick;
+	for (const auto& gone : sec.gones)
+		if (auto it = mLoot.find(gone.coin_id); it != mLoot.end()) it->second.goneTick = latestTick;
+	for (const auto& item : isIFrame ? sec.snapshots : sec.spawns)
 	{
-		mLoot.clear();
-		for (const auto& s : sec.snapshots)
-			mLoot[s.coin_id] = makeLoot(s);
-		return;
+		auto& loot = mLoot[item.coin_id];
+		if (!loot.samples.empty() && (loot.samples.back().second.kind != item.kind ||
+			loot.samples.back().second.spawn_tick != item.spawn_tick))
+			loot = {};
+		loot.goneTick = 0;
+		// A stationary item may have skipped hundreds of unchanged samples.
+		if (!loot.samples.empty() && loot.samples.back().first < mClock.LatestAuthTick())
+			loot.samples.emplace_back(mClock.LatestAuthTick(), loot.samples.back().second);
+		while (loot.samples.size() >= 32) loot.samples.erase(loot.samples.begin());
+		loot.samples.emplace_back(latestTick, item);
+		loot.Sample(mClock.RenderTick());
 	}
-	for (const auto& g : sec.gones)
-		mLoot.erase(g.coin_id);
-	for (const auto& s : sec.spawns)
-		mLoot[s.coin_id] = makeLoot(s);
+}
+
+void ReplicaLoot::Sample(double tick)
+{
+	while (samples.size() > 1 && samples[1].first <= tick) samples.erase(samples.begin());
+	const auto& [t0, a] = samples.front();
+	const auto& [t1, b] = samples[samples.size() > 1 ? 1 : 0];
+	visible = tick >= a.spawn_tick;
+	age = static_cast<float>(std::max(0.0, tick - a.spawn_tick));
+	const float f = t1 > t0 ? std::clamp(static_cast<float>((tick - t0) / (t1 - t0)), 0.0f, 1.0f) : 0;
+	xVis = std::lerp(Q4ToFloat(a.start_x_q4), Q4ToFloat(b.start_x_q4), f);
+	yVis = std::lerp(Q4ToFloat(a.start_y_q4), Q4ToFloat(b.start_y_q4), f);
+	scale = std::lerp(a.scale_q8 / 256.0f, b.scale_q8 / 256.0f, f);
+	alpha = std::lerp(static_cast<float>(a.alpha), static_cast<float>(b.alpha), f);
+}
+
+ReanimationType ReplicaLoot::AnimationType() const
+{
+	const auto& item = samples.front().second;
+	switch (item.kind)
+	{
+	case COIN_SUN: case COIN_SMALLSUN: case COIN_LARGESUN: return REANIM_SUN;
+	case COIN_DIAMOND: return REANIM_DIAMOND;
+	case COIN_GOLD: case COIN_SILVER:
+		if ((item.flags & (LootGrounded | LootCollecting)) == LootGrounded)
+			return item.kind == COIN_GOLD ? REANIM_COIN_GOLD : REANIM_COIN_SILVER;
+	}
+	return REANIM_NONE;
+}
+
+static void DrawLoot(Sexy::Graphics& g, LawnApp& app, const ReplicaLoot& loot)
+{
+	if (!loot.visible || loot.alpha <= 0 || loot.scale <= 0) return;
+	const auto& item = loot.samples.front().second;
+	if (item.kind <= COIN_NONE || item.kind > COIN_PRESENT_SURVIVAL_MODE) return;
+	if (item.kind == COIN_USABLE_SEED_PACKET &&
+		(!IsChooserSeed(item.seed_type) || (item.seed_type == SEED_IMITATER && !IsChooserSeed(item.imitater)))) return;
+
+	// A detached draw-only coin never allocates an attachment or enters the local Board.
+	Coin coin;
+	coin.mAttachmentID = ATTACHMENTID_NULL;
+	coin.mBoard = nullptr;
+	coin.mApp = &app;
+	coin.mType = static_cast<CoinType>(item.kind);
+	coin.mCoinMotion = static_cast<CoinMotion>(item.motion_type & 0x7f);
+	coin.mWidth = item.width;
+	coin.mHeight = item.height;
+	coin.mPosX = loot.xVis;
+	coin.mPosY = loot.yVis;
+	coin.mScale = loot.scale;
+	coin.mCoinAge = static_cast<int>(loot.age);
+	coin.mDisappearCounter = coin.mFadeCount = 0;
+	coin.mCollectionDistance = 100;
+	coin.mHasBouncyArrow = false;
+	coin.mHitGround = (item.flags & LootGrounded) != 0;
+	coin.mIsVaseDropCard = (item.flags & LootVaseCard) != 0;
+	coin.mIsBeingCollected = (item.flags & LootCollecting) && item.kind != COIN_PRESENT_PLANT && item.kind != COIN_AWARD_PRESENT;
+	coin.mUsableSeedType = IsChooserSeed(item.seed_type) ? static_cast<SeedType>(item.seed_type) : SEED_NONE;
+	coin.mUsableSeedImitater = IsChooserSeed(item.imitater) ? static_cast<SeedType>(item.imitater) : SEED_NONE;
+	const auto type = loot.AnimationType();
+	auto* anim = SharedReanimCache().Get(type);
+	if (anim)
+	{
+		const bool sun = type == REANIM_SUN, diamond = type == REANIM_DIAMOND;
+		const float x = sun ? item.width * 0.5f : diamond ? -3 + 18 * (1 - loot.scale) : 9;
+		const float y = sun ? item.height * 0.5f : diamond ? 4 + 13 * (1 - loot.scale) : 9;
+		anim->SetPosition(loot.xVis + x, loot.yVis + y);
+		anim->OverrideScale(loot.scale, loot.scale);
+		anim->mAnimRate = sun ? 6.0f : diamond ? 65.0f : anim->mDefinition->mFPS;
+		anim->mAnimTime = std::fmod(loot.age * anim->mAnimRate / (kTicksPerSec * std::max(1, anim->mFrameCount)), 1.0f);
+		if (item.kind == COIN_LARGESUN && loot.scale > 2)
+		{
+			anim->mEnableExtraAdditiveDraw = true;
+			anim->mExtraAdditiveColor = Sexy::Color(255, 185, 55, 48);
+		}
+	}
+	Sexy::GLInterface::ScopedOpacity opacity(loot.alpha / 255.0f);
+	Sexy::Graphics draw(g);
+	coin.Draw(&draw, anim);
 }
 
 void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bool stateOnlySilent)
@@ -1208,16 +1481,27 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	if (!mHasAnchor || dtSec <= 0.0f)
 		return;
 	const float dt = std::min(dtSec, 0.1f);
+	const double oldTick = mClock.RenderTick();
 	mClock.Advance(dt, nowMs);
-	const float simTicks = dt * kTicksPerSec * mClock.CurrentRate();
 	const float coastMs = mClock.CoastMs();
 	const double renderTick = mClock.RenderTick();
+	const float simTicks = static_cast<float>(renderTick - oldTick);
 	mPoolCounter += static_cast<uint32_t>(std::max(1.0f, dt * 100.0f));
 
-	// 1) Plants: continuous idle animation even when clock coasts at rate = 0
 	for (auto& [_, p] : mPlants)
 	{
-		p.localAnimPhase = std::fmod(p.localAnimPhase + dt * 0.75f, 1.0f);
+		double cursor = oldTick;
+		auto advance = [&](double tick) {
+			for (auto& anim : p.animations) anim.Advance(static_cast<float>(tick - cursor) / kTicksPerSec);
+			cursor = tick;
+		};
+		while (!p.pendingClips.empty() && p.pendingClips.front().first <= renderTick)
+		{
+			advance(std::max(cursor, static_cast<double>(p.pendingClips.front().first)));
+			p.SetClips(p.pendingClips.front().second);
+			p.pendingClips.erase(p.pendingClips.begin());
+		}
+		advance(renderTick);
 	}
 
 	// 2) Zombies: 5-regime residual decoupling & coasting plant soft-collision wall
@@ -1230,6 +1514,13 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		const bool hardCC = IsZombieHardCC(z);
 		const bool walking = z.RegularWalk();
 
+		if (z.dying)
+		{
+			z.animation.Advance(dt);
+			z.xVis = z.xAuth;
+			z.yVis = z.yAuth;
+			continue;
+		}
 		if (hardCC)
 		{
 			// Regime 2: Hard CC (frozen/buttered/shocked) -> vx = 0 & freeze residual e_x (no sliding!)
@@ -1238,7 +1529,7 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 			continue;
 		}
 
-		z.localAnimPhase = std::fmod(z.localAnimPhase + dt * 0.85f, 1.0f);
+		z.animation.Advance(simTicks / kTicksPerSec);
 
 		// Advance authoritative dead-reckoning coordinate
 		float nextAuthX = z.xAuth + z.vx * simTicks;
@@ -1296,10 +1587,19 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	}
 
 	// 3) Projectiles: absolute-time parametric solver + non-piercing PendingImpactHold
+	while (!mPendingProjectiles.empty() && mPendingProjectiles.front().first <= renderTick)
+	{
+		auto& [tick, events] = mPendingProjectiles.front();
+		ApplyProjectiles(events, false, false, tick);
+		mPendingProjectiles.pop_front();
+	}
 	const bool hasRoof = SceneBackground() == BACKGROUND_5_ROOF || SceneBackground() == BACKGROUND_6_BOSS;
 	for (auto& [_, pr] : mProjectiles)
 	{
-		const float dtTicks = static_cast<float>(std::max(0.0, renderTick - static_cast<double>(pr.refTick)));
+		if (renderTick < pr.spawnTick) continue;
+		const bool wasVisible = pr.visible;
+		pr.visible = true;
+		const float dtTicks = static_cast<float>(renderTick - pr.refTick);
 		const auto motion = static_cast<ProjectileMotion>(pr.motionType);
 
 		float solvedX = pr.spawnX + pr.vx * dtTicks;
@@ -1308,11 +1608,18 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 
 		if (motion == MOTION_LOBBED)
 		{
-			solvedZ = pr.spawnZ + pr.vz * dtTicks + 0.5f * 0.115f * dtTicks * dtTicks;
-			if (hasRoof)
-				solvedY += (std::max(0.0f, 440.0f - solvedX) - std::max(0.0f, 440.0f - pr.spawnX)) * 0.20f;
+			solvedZ = pr.spawnZ + pr.vz * dtTicks + 0.5f * pr.accZ * dtTicks * (dtTicks + 1.0f);
+			if (hasRoof && pr.kind != PROJECTILE_COBBIG)
+			{
+				// Board::GetPosYBasedOnRow and Projectile::UpdateMotion offset Y and Z in opposite directions.
+				const float slope = (std::max(0.0f, 440.0f - solvedX) - std::max(0.0f, 440.0f - pr.spawnX)) * 0.25f;
+				solvedY += slope;
+				solvedZ -= slope;
+			}
 		}
-		else if (motion == MOTION_HOMING && pr.targetZombieId != 0)
+		else if (motion == MOTION_THREEPEATER)
+			solvedY = pr.spawnY + pr.vy * (1.0f - std::pow(0.97f, dtTicks)) / 0.03f;
+		else if (wasVisible && motion == MOTION_HOMING && pr.targetZombieId != 0)
 		{
 			if (auto zIt = mZombies.find(pr.targetZombieId); zIt != mZombies.end())
 			{
@@ -1331,13 +1638,13 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		}
 
 		// Non-piercing PendingImpactHold (max 120 ms) to prevent visual chest-clipping before ProjImpact arrives
-		if (pr.AllowsHold() && motion == MOTION_STRAIGHT && pr.vx > 0.0f)
+		if (wasVisible && pr.AllowsHold() && motion == MOTION_STRAIGHT && pr.vx > 0.0f)
 		{
 			if (pr.pendingImpactHold)
 			{
 				pr.holdElapsedMs += dt * 1000.0f;
 				const auto target = mZombies.find(pr.holdTargetId);
-				const bool targetAlive = target != mZombies.end() && target->second.row == pr.row &&
+				const bool targetAlive = target != mZombies.end() && target->second.row == pr.row && !target->second.dying &&
 					!(target->second.stateFlags & ZombieCharmed);
 				if (!targetAlive || pr.holdElapsedMs >= PendingImpactMaxHoldMs)
 				{
@@ -1359,10 +1666,10 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 				uint16_t bestZid = 0;
 				for (const auto& [zid, z] : mZombies)
 				{
-					if (z.row != pr.row || (z.stateFlags & ZombieCharmed) ||
+					if (z.row != pr.row || z.dying || std::abs(z.yVis - z.altitude - solvedY - solvedZ) > 90 || (z.stateFlags & ZombieCharmed) ||
 						std::ranges::find(pr.releasedTargets, zid) != pr.releasedTargets.end()) continue;
 					const float edgeX = z.xVis + 18.0f;
-					if (edgeX >= pr.xVis - 8.0f && solvedX >= edgeX && edgeX < bestEdge)
+					if (edgeX >= pr.xVis && solvedX >= edgeX && solvedX - edgeX <= PendingImpactMatchPx && edgeX < bestEdge)
 					{
 						bestEdge = edgeX;
 						bestZid = zid;
@@ -1391,23 +1698,25 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		{
 			pr.releaseErrX = 0.0f;
 		}
+		if (wasVisible && motion == MOTION_STRAIGHT && (solvedX - pr.xVis) * pr.vx < 0)
+			solvedX = pr.xVis;
 		pr.xVis = solvedX;
 		pr.yVis = solvedY;
 		pr.zVis = solvedZ;
 	}
 
-	// 4) Loot smooth parabolic settle
-	for (auto& [_, l] : mLoot)
-	{
-		const float age = static_cast<float>(std::max(0.0, renderTick - static_cast<double>(l.spawnTick)));
-		const float t = std::clamp(age / 45.0f, 0.0f, 1.0f);
-		l.xVis = std::lerp(l.startX, l.endX, t);
-		l.yVis = std::lerp(l.startY, l.endY, t);
-	}
+	// 4) Sample loot on the same buffered clock as the world.
+	std::erase_if(mLoot, [renderTick](const auto& pair) {
+		return pair.second.goneTick && pair.second.goneTick <= renderTick;
+	});
+	for (auto& [_, loot] : mLoot) loot.Sample(renderTick);
 
 	// 5) Age & prune transient effects
 	for (auto& ef : mEffects) ef.ageSec += dt;
 	std::erase_if(mEffects, [](const TransientEffect& ef) { return ef.ageSec >= ef.durationSec; });
+
+	// 6) Advance per-seat widescreen bush fade-in, rustle damping, falling leaves & zombie triggers
+	UpdateBushSimulation(dt);
 }
 
 void ReplicaWorld::DrainAudioCues(std::vector<ReplicaAudioCue>& outCues)
@@ -1527,9 +1836,34 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 		break;
 	}
 	default:
-		g.SetColor(Sexy::Color(161, 124, 89, 200));
-		g.FillRect(x + 22, y + 40, 36, 22);
+		break;
 	}
+}
+
+bool DrawPlantAnimation(Sexy::Graphics& g, const ReplicaPlant& plant, float x, float y)
+{
+	if (!plant.animations[0].clip.count) return false;
+	const auto seed = static_cast<SeedType>(plant.seedType);
+	const auto type = GetPlantDefinition(seed).mReanimationType;
+	auto* body = SharedReanimCache().Get(type);
+	if (!body || !plant.animations[0].Apply(*body)) return false;
+	body->SetPosition(x, y);
+	body->DrawAllRenderGroups(&g);
+	static constexpr const char* threepeaterTracks[] = {"anim_head1", "anim_head2", "anim_head3"};
+	for (size_t i = 1; i < plant.animations.size(); ++i)
+	{
+		if (!plant.animations[i].clip.count) continue;
+		auto* head = SharedReanimCache().Get(type, true);
+		if (!head || !plant.animations[i].Apply(*head)) continue;
+		const char* track = seed == SEED_THREEPEATER ? threepeaterTracks[i - 1] :
+			(seed != SEED_SPLITPEA && body->TrackExists("anim_stem") ? "anim_stem" : "anim_idle");
+		if (body->TrackExists(track) && body->mFrameStart + 1 < body->mDefinition->mTracks.tracks[0].mTransforms.count)
+			body->GetAttachmentOverlayMatrix(body->FindTrackIndex(track), head->mOverlayMatrix);
+		else
+			head->SetPosition(x, y);
+		head->DrawAllRenderGroups(&g);
+	}
+	return true;
 }
 
 float SpritePhase(const CustomSpriteEntry& sprite, const Reanimation& anim)
@@ -1543,12 +1877,7 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite)
 	const float x = Q4ToFloat(sprite.x_q4), y = Q4ToFloat(sprite.y_q4);
 	auto* anim = ReplicaDrawSet::IsPlaceholder(sprite) ? nullptr :
 		SharedReanimCache().Get(static_cast<ReanimationType>(sprite.asset_hash));
-	if (!anim)
-	{
-		g.SetColor(Sexy::Color(255, 202, 99, 210));
-		g.FillRect(static_cast<int>(x) - 4, static_cast<int>(y) - 4, 9, 9);
-		return;
-	}
+	if (!anim) return;
 	Sexy::Graphics draw(g);
 	Sexy::GLInterface::ScopedOpacity opacity(sprite.alpha / 255.0f);
 	draw.SetScale(std::clamp(Q8ToFloat(sprite.scale_x_q8), -4.0f, 4.0f),
@@ -1596,7 +1925,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const BackgroundType scene = SceneBackground();
 	const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
 	const bool roof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-	const bool bushlessWide = panoramic && (HasBushlessWidescreenEdge(scene) || !app.mClientSettings.mEnableWidescreenBush);
+	const bool fullPool = app.IsRelayRoomMatch() && app.mRelay->GetRoom().hasStage &&
+		app.mRelay->GetRoom().stage.activeMutatorId == "full_pool";
+	SetFullPool(fullPool);
+	const bool bushEnabled = panoramic && app.mClientSettings.mEnableWidescreenBush &&
+		IsBushEnabledScene(scene, mFullPool);
+	const bool bushlessWide = panoramic && !bushEnabled;
 
 	// Layer 1: Background, Pool, Ice Lanes
 	if (auto* bg = RelaySpectatorView::LoadSceneBackground(scene))
@@ -1642,6 +1976,39 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		for (auto* sprite : drawSet.ground) DrawSprite(lawn, *sprite);
 		const int maxRows = (pool && !roof) ? 6 : 5;
 
+		// Ground shadows share native geometry and lighting, below all moving sprites.
+		for (const auto& [_, p] : mPlants)
+		{
+			if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row) || p.row >= maxRows) continue;
+			const float x = p.hasRollPos ? p.rollX : static_cast<float>(LAWN_XMIN + p.col * LAWN_TILE_WIDTH);
+			const float y = p.hasRollPos ? p.rollY : static_cast<float>(LawnEnvironment::GridDrawY(p.col, p.row, pool, roof));
+			Plant::DrawShadow(&lawn, x, y, static_cast<SeedType>(p.seedType), static_cast<PlantState>(p.actionTag),
+				night, p.animations[0].phase);
+		}
+		for (const auto& [_, z] : mZombies)
+		{
+			if (z.kind == ZOMBIE_BOSS || z.dying || z.row >= maxRows) continue;
+			Sexy::GLInterface::ScopedOpacity fade(ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide));
+			const float scale = z.kind == ZOMBIE_IMP ? 0.6f :
+				(z.kind == ZOMBIE_GARGANTUAR || z.kind == ZOMBIE_REDEYE_GARGANTUAR) ? 1.5f : 1.0f;
+			Zombie::DrawShadow(&lawn, z.xVis + 23, z.yVis, scale, night, (z.stateFlags & ZombieInPool) != 0);
+		}
+		for (const auto& [_, pr] : mProjectiles)
+		{
+			if (!pr.visible) continue;
+			Projectile::DrawShadow(&lawn, static_cast<ProjectileType>(pr.kind), pr.motionType == MOTION_LOBBED,
+				pr.kind == PROJECTILE_COBBIG, pr.xVis, pr.shadowY + pr.yVis - pr.spawnY, pr.zVis, night ? 1 : 0);
+		}
+		for (const auto& [_, loot] : mLoot)
+		{
+			const auto& item = loot.samples.front().second;
+			if (!loot.visible || (item.flags & LootCollecting)) continue;
+			Sexy::GLInterface::ScopedOpacity fade(loot.alpha / 255.0f);
+			const float scale = std::clamp(loot.scale * 0.5f, 0.1f, 1.0f);
+			PvzpDrawImageCelCenterScaledF(&lawn, night ? IMAGE_PLANTSHADOW2 : IMAGE_PLANTSHADOW,
+				loot.xVis + item.width * 0.5f - 40 * scale, Q4ToFloat(item.end_y_q4) + item.height * 0.8f, 0, scale, scale);
+		}
+
 		// 2a. Grid items & Lawn Mowers
 		for (int row = 0; row < maxRows; ++row)
 		{
@@ -1671,9 +2038,10 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			{
 				const float px = p->hasRollPos ? p->rollX : static_cast<float>(LAWN_XMIN + p->col * LAWN_TILE_WIDTH);
 				const float py = p->hasRollPos ? p->rollY : static_cast<float>(LawnEnvironment::GridDrawY(p->col, p->row, pool, roof));
-				Plant::DrawSeedType(&lawn, static_cast<SeedType>(p->seedType),
-					p->imitaterType < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(p->imitaterType) : SEED_NONE,
-					VARIATION_NORMAL, px, py);
+				if (!DrawPlantAnimation(lawn, *p, px, py))
+					Plant::DrawSeedType(&lawn, static_cast<SeedType>(p->seedType),
+						p->imitaterType < NUM_SEEDS_IN_CHOOSER ? static_cast<SeedType>(p->imitaterType) : SEED_NONE,
+						VARIATION_NORMAL, px, py);
 				if (darkAlpha)
 				{
 					int radius = 0;
@@ -1715,8 +2083,15 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				if (reanim)
 				{
 					reanim->SetPosition(z->xVis, z->yVis - z->altitude);
-					reanim->mAnimTime = z->kind == ZOMBIE_BOSS && drawSet.bossPose ?
-						SpritePhase(*drawSet.bossPose, *reanim) : z->localAnimPhase;
+					const bool placeholder = z->kind == ZOMBIE_EXPLORER && reanim->mReanimationType == REANIM_ZOMBIE;
+					if (z->kind == ZOMBIE_BOSS && drawSet.bossPose)
+						reanim->mAnimTime = SpritePhase(*drawSet.bossPose, *reanim);
+					else if (placeholder || !z->animation.Apply(*reanim))
+					{
+						const char* layer = z->dying ? "anim_death" : (z->stateFlags & ZombieEating) ? "anim_eat" : "anim_walk";
+						if (reanim->TrackExists(layer)) reanim->SetFramesForLayer(layer);
+						else reanim->mFrameCount = 1;
+					}
 					reanim->mColorOverride = Sexy::Color::White;
 					if (z->stateFlags & ZombieCharmed)
 						reanim->mColorOverride = Sexy::Color(128, 64, 192);
@@ -1724,22 +2099,18 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						reanim->mColorOverride = Sexy::Color(75, 75, 255);
 					else if (z->stateFlags & ZombieShocked)
 						reanim->mColorOverride = Sexy::Color(210, 250, 255);
-					if (reanim->mDefinition && reanim->mTrackInstances)
+					if (z->trackBitmap.empty() && reanim->mReanimationType == REANIM_ZOMBIE)
+						Zombie::SetupReanimLayers(reanim, static_cast<ZombieType>(z->kind));
+					else if (!placeholder && reanim->mDefinition && reanim->mTrackInstances)
 					{
-						const bool placeholder = z->kind == ZOMBIE_EXPLORER && reanim->mReanimationType == REANIM_ZOMBIE;
 						const int tc = std::min<int>(reanim->mDefinition->mTracks.count, 192);
 						for (int ti = 0; ti < tc; ++ti)
 						{
-							if (placeholder)
-							{
-								reanim->mTrackInstances[ti].mRenderGroup = RENDER_GROUP_NORMAL;
-								continue;
-							}
 							auto git = z->nonZeroTracks.find(static_cast<uint8_t>(ti));
 							const bool hidden = static_cast<size_t>(ti / 8) < z->trackBitmap.size() && !(z->trackBitmap[ti / 8] & (1u << (ti % 8)));
 							const int group = git != z->nonZeroTracks.end() ? git->second : RENDER_GROUP_NORMAL;
-							reanim->mTrackInstances[ti].mRenderGroup = hidden ? RENDER_GROUP_HIDDEN :
-								std::clamp(group, static_cast<int>(RENDER_GROUP_HIDDEN), static_cast<int>(RENDER_GROUP_MAX));
+							reanim->SetTrackRenderGroup(ti, hidden ? RENDER_GROUP_HIDDEN :
+								std::clamp(group, static_cast<int>(RENDER_GROUP_HIDDEN), static_cast<int>(RENDER_GROUP_MAX)));
 						}
 					}
 					reanim->DrawAllRenderGroups(&lawn);
@@ -1757,6 +2128,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		// 2c. Projectiles
 		for (const auto& [_, pr] : mProjectiles)
 		{
+			if (!pr.visible) continue;
 			const float op = pr.xVis > 880.0f ? std::clamp((940.0f - pr.xVis) / 60.0f, 0.0f, 1.0f) : 1.0f;
 			if (op <= 0.0f) continue;
 			Sexy::GLInterface::ScopedOpacity fade(op);
@@ -1820,14 +2192,23 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 			else if (ef.kind == 5 || ef.kind == 6)
 			{
-				// BurnAsh (0.40s) / ElectricChar (0.35s) silhouette fade
-				lawn.SetColor(ef.kind == 6 ? Sexy::Color(115, 196, 255, alpha) : Sexy::Color(42, 36, 34, alpha));
-				lawn.FillRect(static_cast<int>(ef.x + 12.0f), static_cast<int>(ef.y + 16.0f), 44, 58);
+				Sexy::GLInterface::ScopedOpacity opacity(alpha / 255.0f);
+				if (ef.kind == 6)
+				{
+					if (auto* anim = SharedReanimCache().Get(REANIM_ZOMBIE_CHARRED))
+					{
+						anim->SetPosition(ef.x, ef.y);
+						anim->mAnimTime = progress;
+						anim->Draw(&lawn);
+					}
+				}
+				else if (IMAGE_DUST_PUFFS)
+					lawn.DrawImageCel(IMAGE_DUST_PUFFS, static_cast<int>(ef.x), static_cast<int>(ef.y), 0);
 			}
-			else
+			else if (IMAGE_PEA_SPLATS)
 			{
-				lawn.SetColor(Sexy::Color(220, 248, 170, alpha));
-				lawn.FillRect(static_cast<int>(ef.x - 6.0f), static_cast<int>(ef.y - 6.0f), 12, 12);
+				Sexy::GLInterface::ScopedOpacity opacity(alpha / 255.0f);
+				lawn.DrawImageCel(IMAGE_PEA_SPLATS, static_cast<int>(ef.x), static_cast<int>(ef.y), 0);
 			}
 		}
 	}
@@ -1843,12 +2224,21 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 
 	// Atmospheric overlays finish before any attached meters, even during a blackout.
-	if (panoramic && app.mClientSettings.mEnableWidescreenBush)
+	if (bushEnabled)
 	{
-		auto& bush = SharedReanimCache().bush;
-		bush.Configure({scene, GAMEMODE_ADVENTURE, false, snow});
-		bush.UpdateVisibility(0.016f, false);
-		bush.Draw(app, &lawn, static_cast<float>(lawn.mClipRect.mX + lawn.mClipRect.mWidth) - lawn.mTransX);
+		mBush.Configure({scene, GAMEMODE_ADVENTURE, false, snow});
+		if (mBush.mVisibilityAlpha <= 0.001f)
+			mBush.UpdateVisibility(0.016f, false);
+		if (TakePendingBushRustleSound())
+			app.PlayFoley(FoleyType::FOLEY_GRASSSTEP);
+		mBush.DrawWithAssets(app, SharedReanimCache().bushAssets, &lawn,
+			static_cast<float>(lawn.mClipRect.mX + lawn.mClipRect.mWidth) - lawn.mTransX);
+	}
+	else
+	{
+		if (mBush.mInitialized || mBush.mVisibilityAlpha > 0.0f || !mBush.mLeaves.empty())
+			mBush.Reset();
+		mPendingBushRustleSound = false;
 	}
 	if (fog && (scene == BACKGROUND_4_FOG || RelaySpectatorView::LoadSceneBackground(BACKGROUND_4_FOG)))
 	{
@@ -1870,69 +2260,230 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	if (lightning) LawnEnvironment::DrawLightning(&lawn, darkAlpha, lights);
 
 	// Layer 4: Full-brightness Deferred HUD (Loot, Health/Armor/Element Bars, Boss UI)
-	for (const auto& [_, l] : mLoot)
-	{
-		const auto ct = static_cast<CoinType>(l.kind);
-		if (ct == COIN_SUN || ct == COIN_SMALLSUN || ct == COIN_LARGESUN)
-		{
-			lawn.SetColor(Sexy::Color(255, 224, 64, 240));
-			lawn.FillRect(static_cast<int>(l.xVis - 14.0f), static_cast<int>(l.yVis - 14.0f), 28, 28);
-		}
-		else if (ct == COIN_USABLE_SEED_PACKET && IsChooserSeed(l.seedType))
-		{
-			SeedPacketDrawSeed(&hud, l.xVis - 24.0f, l.yVis - 34.0f, static_cast<SeedType>(l.seedType), SEED_NONE, 0.0f, 0.0f, 1.0f);
-		}
-		else
-		{
-			const Sexy::Color col = ct == COIN_DIAMOND ? Sexy::Color(115, 232, 255)
-				: (ct == COIN_GOLD ? Sexy::Color(255, 208, 52) : Sexy::Color(210, 218, 226));
-			lawn.SetColor(col);
-			lawn.FillRect(static_cast<int>(l.xVis - 10.0f), static_cast<int>(l.yVis - 10.0f), 20, 20);
-		}
-	}
+	for (const auto& [_, loot] : mLoot) DrawLoot(lawn, app, loot);
 
 	if (showHealth || showElements)
 	{
-		// Plant HP + Armor + Element bars (shown in both Coop 2P & Spectator)
+		// Plant HP + Armor + Element bars (grouped per cell using BattleHud constants, identical to local battle)
+		struct ReplicaPlantCell
+		{
+			const ReplicaPlant* carrier = nullptr;
+			const ReplicaPlant* main = nullptr;
+			const ReplicaPlant* pumpkin = nullptr;
+		};
+		std::array<std::array<ReplicaPlantCell, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> plantCells{};
 		for (const auto& [_, p] : mPlants)
 		{
-			if (p.maxHp <= 0) continue;
-			const bool damaged = p.hp < p.maxHp || p.armor > 0 || p.elemGaugeBp > 0;
-			if (!damaged || !ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row)) continue;
-			const int px = LAWN_XMIN + p.col * LAWN_TILE_WIDTH + 10;
-			const int py = LawnEnvironment::GridDrawY(p.col, p.row, pool, roof) + 66;
-			if (showHealth) DrawCapsuleBar(&lawn, px, py, 56, 6, static_cast<float>(p.hp) / static_cast<float>(p.maxHp), Sexy::Color(88, 228, 92));
-			if (showHealth && p.maxArmor > 0 && p.armor > 0)
-				DrawCapsuleBar(&lawn, px, py - 6, 56, 5, static_cast<float>(p.armor) / static_cast<float>(p.maxArmor), Sexy::Color(168, 198, 238));
-			if (showElements && p.elemType != 0 && p.elemGaugeBp > 0)
-				DrawCapsuleBar(&lawn, px, py + 7, 56, 4, static_cast<float>(p.elemGaugeBp) / 10000.0f, ElementColor(p.elemType));
+			if (p.maxHp <= 0 || !ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row)) continue;
+			auto& cell = plantCells[p.row][p.col];
+			if (p.layer == 0) { if (!cell.carrier) cell.carrier = &p; }
+			else if (p.layer == 2 || p.seedType == SEED_PUMPKINSHELL) { if (!cell.pumpkin) cell.pumpkin = &p; }
+			else { if (!cell.main) cell.main = &p; }
 		}
-
-		// Health and elemental overlays have independent settings.
+		const bool alwaysShowFull = app.mClientSettings.mAlwaysShowFullHpBars;
+		constexpr int plantInnerW = 42;
+		constexpr int plantFrameW = plantInnerW + 2;
+		for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 		{
-			for (const auto& [_, z] : mZombies)
+			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
 			{
-				const float op = ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide);
-				if (z.kind == ZOMBIE_BOSS || op * 255.0f < 180.0f || z.bodyMaxHp <= 0) continue;
-				const int zx = static_cast<int>(z.xVis) + 18;
-				const int zy = static_cast<int>(z.yVis - z.altitude) - 6;
-				if (showHealth) DrawCapsuleBar(&lawn, zx, zy, 52, 6, static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), Sexy::Color(236, 74, 74));
-				if (showHealth && z.helmMaxHp > 0 && z.helmHp > 0)
-					DrawCapsuleBar(&lawn, zx, zy - 6, 52, 5, static_cast<float>(z.helmHp) / static_cast<float>(z.helmMaxHp), Sexy::Color(235, 192, 68));
-				if (showHealth && z.extraHelmMaxHp > 0 && z.extraHelmHp > 0)
-					DrawCapsuleBar(&lawn, zx, zy - 18, 52, 5, static_cast<float>(z.extraHelmHp) / z.extraHelmMaxHp, Sexy::Color(235, 192, 68));
-				if (showElements && z.deathMarks) ZombieStatusMeter::DrawDeathMark(lawn, zx + 26, zy - 25, z.deathMarks);
-				if (showHealth && z.shieldMaxHp > 0 && z.shieldHp > 0)
-					DrawCapsuleBar(&lawn, zx, zy - 12, 52, 5, static_cast<float>(z.shieldHp) / static_cast<float>(z.shieldMaxHp), Sexy::Color(148, 182, 228));
-				if (showElements)
+				const auto& cell = plantCells[row][col];
+				if (!cell.carrier && !cell.main && !cell.pumpkin) continue;
+
+				auto plantFull = [](const ReplicaPlant* p) {
+					if (!p) return true;
+					if (p->hp < p->maxHp) return false;
+					if (p->maxArmor > 0 && p->armor < p->maxArmor) return false;
+					return true;
+				};
+				const bool hasArmor = (cell.pumpkin && cell.pumpkin->armor > 0 && cell.pumpkin->maxArmor > 0) ||
+					(cell.main && cell.main->armor > 0 && cell.main->maxArmor > 0);
+				const bool allFull = plantFull(cell.carrier) && plantFull(cell.main) && plantFull(cell.pumpkin);
+
+				std::array<BattleHud::ElementReadout, 2> elems{};
+				int elemCount = 0;
+				auto addElem = [&](const ReplicaPlant* p) {
+					if (!p || elemCount >= 2 || p->elemType == 0 || p->elemGaugeBp == 0) return;
+					const auto type = static_cast<ElementType>(p->elemType);
+					if (elemCount == 1 && elems[0].type == type) return;
+					const float ratio = std::clamp(static_cast<float>(p->elemGaugeBp) / 10000.0f, 0.0f, 1.0f);
+					elems[elemCount++] = {type, ratio, std::clamp(static_cast<int>(std::lround(ratio * 100.0f)), 1, 100), 0};
+				};
+				addElem(cell.pumpkin);
+				addElem(cell.main);
+				addElem(cell.carrier);
+
+				if (!alwaysShowFull && allFull && !hasArmor && elemCount == 0) continue;
+
+				std::array<BattleHud::PlantTrack, 6> tracks{};
+				int trackCount = 0;
+				const bool carrierDamaged = cell.carrier && cell.carrier->hp < cell.carrier->maxHp;
+				const Sexy::Color armorColor = ReplicaPlantArmorColor();
+
+				if (cell.pumpkin)
 				{
-					if (z.slot0Type != 0 && z.slot0Bp > 0)
-						DrawCapsuleBar(&lawn, zx, zy + 7, 25, 4, static_cast<float>(z.slot0Bp) / 10000.0f, ElementColor(z.slot0Type));
-					if (z.slot1Type != 0 && z.slot1Bp > 0)
-						DrawCapsuleBar(&lawn, zx + 27, zy + 7, 25, 4, static_cast<float>(z.slot1Bp) / 10000.0f, ElementColor(z.slot1Type));
+					if (cell.pumpkin->armor > 0 && cell.pumpkin->maxArmor > 0)
+						tracks[trackCount++] = {3, static_cast<float>(cell.pumpkin->armor) / static_cast<float>(cell.pumpkin->maxArmor), armorColor};
+					const float pumpkinRatio = static_cast<float>(cell.pumpkin->hp) / static_cast<float>(cell.pumpkin->maxHp);
+					if (cell.main)
+					{
+						tracks[trackCount++] = {3, pumpkinRatio, armorColor};
+						if (cell.main->armor > 0 && cell.main->maxArmor > 0)
+							tracks[trackCount++] = {3, static_cast<float>(cell.main->armor) / static_cast<float>(cell.main->maxArmor), armorColor};
+						const float mainRatio = static_cast<float>(cell.main->hp) / static_cast<float>(cell.main->maxHp);
+						tracks[trackCount++] = {4, mainRatio, ReplicaPlantHpColor(mainRatio)};
+					}
+					else
+					{
+						tracks[trackCount++] = {4, pumpkinRatio, armorColor};
+					}
+					if (carrierDamaged)
+					{
+						const float carrierRatio = static_cast<float>(cell.carrier->hp) / static_cast<float>(cell.carrier->maxHp);
+						tracks[trackCount++] = {2, carrierRatio, BattleHud::COLOR_CARRIER_WARN};
+					}
+				}
+				else if (cell.main)
+				{
+					if (cell.main->armor > 0 && cell.main->maxArmor > 0)
+						tracks[trackCount++] = {3, static_cast<float>(cell.main->armor) / static_cast<float>(cell.main->maxArmor), armorColor};
+					const float mainRatio = static_cast<float>(cell.main->hp) / static_cast<float>(cell.main->maxHp);
+					tracks[trackCount++] = {4, mainRatio, ReplicaPlantHpColor(mainRatio)};
+					if (carrierDamaged)
+					{
+						const float carrierRatio = static_cast<float>(cell.carrier->hp) / static_cast<float>(cell.carrier->maxHp);
+						tracks[trackCount++] = {2, carrierRatio, BattleHud::COLOR_CARRIER_WARN};
+					}
+				}
+				else if (cell.carrier)
+				{
+					const float carrierRatio = static_cast<float>(cell.carrier->hp) / static_cast<float>(cell.carrier->maxHp);
+					tracks[trackCount++] = {4, carrierRatio, ReplicaPlantHpColor(carrierRatio)};
+				}
+				if (trackCount <= 0) continue;
+
+				int sumTrackH = 0;
+				for (int i = 0; i < trackCount; ++i) sumTrackH += tracks[i].height;
+				const int frameH = sumTrackH + (trackCount - 1) + 2;
+				const int centerX = LAWN_XMIN + col * LAWN_TILE_WIDTH + (cell.main && cell.main->seedType == SEED_COBCANNON ? 80 : 40);
+				const int anchorY = LawnEnvironment::GridDrawY(col, row, pool, roof) + 74;
+				const int frameX = centerX - plantFrameW / 2;
+				const int frameY = anchorY - frameH;
+
+				if (showHealth)
+				{
+					BattleHud::DrawBeveledRect(&lawn, frameX, frameY, plantFrameW, frameH, 1, BattleHud::COLOR_HUD_FRAME);
+					int cursorY = frameY + 1;
+					for (int i = 0; i < trackCount; ++i)
+					{
+						BattleHud::DrawHBarFill(&lawn, frameX + 1, cursorY, plantInnerW, tracks[i].height, tracks[i].ratio, tracks[i].color);
+						cursorY += tracks[i].height + 1;
+					}
+				}
+				if (showElements && elemCount > 0)
+				{
+					BattleHud::DrawDualElementBar(&lawn, frameX, frameY, plantInnerW,
+						std::span<const BattleHud::ElementReadout>(elems.data(), static_cast<size_t>(elemCount)));
 				}
 			}
 		}
+
+		// Zombie HP + Armor + Element bars (using BattleHud constants & local bush/fade suppression)
+		for (const auto& [_, z] : mZombies)
+		{
+			if (ShouldSuppressZombieHud(z, bushEnabled, bushlessWide)) continue;
+
+			const bool isLarge = z.kind == ZOMBIE_GARGANTUAR || z.kind == ZOMBIE_REDEYE_GARGANTUAR ||
+				z.kind == ZOMBIE_ZAMBONI || z.kind == ZOMBIE_CATAPULT;
+			const int innerW = isLarge ? 48 : 44;
+			const int frameW = innerW + 2;
+
+			std::array<float, 2> t1Ratios{};
+			int t1Count = 0;
+			if (z.helmMaxHp > 0 && z.helmHp > 0)
+				t1Ratios[t1Count++] = static_cast<float>(z.helmHp) / static_cast<float>(z.helmMaxHp);
+			if (z.extraHelmMaxHp > 0 && z.extraHelmHp > 0)
+				t1Ratios[t1Count++] = static_cast<float>(z.extraHelmHp) / static_cast<float>(z.extraHelmMaxHp);
+			const bool hasT2 = z.shieldMaxHp > 0 && z.shieldHp > 0;
+
+			int trackCount = 1;
+			int sumTrackH = 4;
+			if (t1Count > 0) { ++trackCount; sumTrackH += 3; }
+			if (hasT2) { ++trackCount; sumTrackH += 3; }
+
+			const int frameH = sumTrackH + (trackCount - 1) + 2;
+			const int centerX = static_cast<int>(z.xVis) + 44;
+			const int frameX = centerX - frameW / 2;
+			const int frameBottomY = static_cast<int>(z.yVis - z.altitude) - 2;
+			const int frameY = frameBottomY - frameH;
+
+			if (showHealth)
+			{
+				BattleHud::DrawBeveledRect(&lawn, frameX, frameY, frameW, frameH, 1, BattleHud::COLOR_HUD_FRAME);
+				const int innerX = frameX + 1;
+				int cursorY = frameY + 1;
+				if (hasT2)
+				{
+					BattleHud::DrawHBarFill(&lawn, innerX, cursorY, innerW, 3,
+						static_cast<float>(z.shieldHp) / static_cast<float>(z.shieldMaxHp), ReplicaZombieShieldColor());
+					cursorY += 4;
+				}
+				if (t1Count > 0)
+				{
+					BattleHud::DrawHelmetSegments(&lawn, innerX, cursorY, innerW, std::span(t1Ratios).first(static_cast<size_t>(t1Count)));
+					cursorY += 4;
+				}
+				BattleHud::DrawHBarFill(&lawn, innerX, cursorY, innerW, 4,
+					static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), ReplicaZombieHpColor());
+			}
+
+			int topSlotY = frameY;
+			if (showElements)
+			{
+				std::array<BattleHud::ElementReadout, 2> zElems{};
+				int zElemCount = 0;
+				auto addZElem = [&](uint8_t typeVal, uint16_t bp) {
+					if (zElemCount >= 2 || typeVal == 0 || bp == 0) return;
+					const auto type = static_cast<ElementType>(typeVal);
+					if (zElemCount == 1 && zElems[0].type == type) return;
+					const float ratio = std::clamp(static_cast<float>(bp) / 10000.0f, 0.0f, 1.0f);
+					zElems[zElemCount++] = {type, ratio, std::clamp(static_cast<int>(std::lround(ratio * 100.0f)), 1, 100), 0};
+				};
+				addZElem(z.slot0Type, z.slot0Bp);
+				addZElem(z.slot1Type, z.slot1Bp);
+				if (zElemCount > 0)
+				{
+					topSlotY = BattleHud::DrawDualElementBar(&lawn, frameX, frameY, innerW,
+						std::span<const BattleHud::ElementReadout>(zElems.data(), static_cast<size_t>(zElemCount)));
+				}
+				if (z.deathMarks)
+					ZombieStatusMeter::DrawDeathMark(lawn, centerX, topSlotY - 12, z.deathMarks);
+				if (z.stateFlags & ZombieShocked)
+					ZombieStatusMeter::DrawShockIcon(lawn, frameX + frameW + 3, frameBottomY - 8);
+			}
+		}
+	}
+
+	if (!mCoopMode && mEnvHud.core && (!app.mRelay || !app.mRelay->CoopHud()))
+	{
+		const auto& core = *mEnvHud.core;
+		if (mEnvHud.slots)
+		{
+			Sexy::Graphics top(*graphics);
+			top.SetLinearBlend(true);
+			SeedBank bank;
+			bank.Draw(&top, &mEnvHud, mLastBoardTick);
+			const auto& slots = *mEnvHud.slots;
+			if (slots.tools & HudShovel)
+			{
+				const auto shovel = Board::SoloShovelRect(app, slots.slot_count);
+				const auto glove = (slots.tools & HudGlove) ? Board::SoloGloveRect(shovel) : Sexy::Rect();
+				Board::DrawShovel(&top, app, shovel, glove, (slots.tools & HudShovelHeld) != 0,
+					(slots.tools & HudGloveHeld) != 0, slots.glove_cd_ms / 10);
+			}
+		}
+		if (core.total_waves && core.total_waves <= MAX_ZOMBIE_WAVES)
+			Board::DrawProgressMeter(&hud, app, core.wave, core.total_waves, core.progress, core.waves_per_flag, core.flag_raise);
 	}
 
 	if (hostBoard)
@@ -2005,7 +2556,13 @@ bool ReplicaHubV2::RouteWirePacket(std::span<const uint8_t> wire, uint64_t nowMs
 
 void ReplicaHubV2::RequestWatchSeat(int seat1Based, uint64_t nowMs)
 {
-	mDesiredSeat1Based = std::clamp(seat1Based, 0, 4);
+	const int prevDesired = mDesiredSeat1Based;
+	const int nextDesired = std::clamp(seat1Based, 0, 4);
+	if (prevDesired >= 1 && prevDesired <= 4)
+		mSeatReplicas[static_cast<size_t>(prevDesired - 1)].ResetBushState();
+	if (nextDesired >= 1 && nextDesired <= 4)
+		mSeatReplicas[static_cast<size_t>(nextDesired - 1)].ResetBushState();
+	mDesiredSeat1Based = nextDesired;
 	++mSwitchGen;
 	if (mSwitchGen == 0) mSwitchGen = 1;
 	mPendingCursorSub = true;

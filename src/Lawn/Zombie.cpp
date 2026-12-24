@@ -14991,16 +14991,14 @@ void Zombie::DrawShadow(Graphics* g)
 		aShadowG.SetColorizeImages(true);
 		aShadowG.SetColor(Color(255, 255, 255, aShadowFadeAlpha));
 	}
-	if (mInPool)
-	{
-		PvzpDrawImageCenterScaledF(&aShadowG, IMAGE_WHITEWATER_SHADOW, aShadowOffsetX, aShadowOffsetY + 67.0f, aScale, aScale);
-	}
-	else
-	{
-		PvzpDrawImageCenterScaledF(&aShadowG, aShadowType == 0 ? IMAGE_PLANTSHADOW : IMAGE_PLANTSHADOW2, aShadowOffsetX, aShadowOffsetY + 92.0f, aScale, aScale);
-	}
-
+	DrawShadow(&aShadowG, aShadowOffsetX, aShadowOffsetY, aScale, aShadowType != 0, mInPool);
 	g->ClearClipRect();
+}
+
+void Zombie::DrawShadow(Graphics* g, float x, float y, float scale, bool night, bool pool)
+{
+	Image* image = pool ? IMAGE_WHITEWATER_SHADOW : night ? IMAGE_PLANTSHADOW2 : IMAGE_PLANTSHADOW;
+	PvzpDrawImageCenterScaledF(g, image, x, y + (pool ? 67.0f : 92.0f), scale, scale);
 }
 
 void Zombie::GetTrackPosition(const char* theTrackName, float& thePosX, float& thePosY)

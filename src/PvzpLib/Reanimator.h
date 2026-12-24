@@ -242,6 +242,7 @@ public:
 	Image*               GetImageOverride(const char* theTrackName);
 	void                            ShowOnlyTrack(const char* theTrackName);
 	void                            GetTrackMatrix(int theTrackIndex, SexyTransform2D& theMatrix);
+	void                            SetTrackRenderGroup(int index, int group);
 	void                            AssignRenderGroupToTrack(const char* theTrackName, int theRenderGroup);
 	void                            AssignRenderGroupToPrefix(const char* theTrackName, int theRenderGroup);
 	void                            PropogateColorToAttachments();

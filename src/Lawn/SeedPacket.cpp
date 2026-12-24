@@ -33,6 +33,7 @@
 #include "SeedPacket.h"
 #include "System/ScoreModeRules.h"
 #include "System/RelayClient.h"
+#include "System/RelaySyncV2.h"
 #include "../LawnApp.h"
 #include "CursorObject.h"
 #include "../Resources.h"
@@ -888,11 +889,14 @@ void DrawSeedCooldown(Graphics* g, int x, int y, int tenths)
 	BattleHud::DrawOutlinedString(g, text, center, baseline, FONT_CONTINUUMBOLD14, Color::White, 1);
 }
 
-void SeedPacket::Draw(Graphics* g)
+void SeedPacket::Draw(Graphics* g, const RelaySyncV2::SeedSlotDelta* remote, unsigned tick)
 {
-	const bool aMagazine = mMaxCharges == 2 && mApp->mGameScene == GameScenes::SCENE_PLAYING;
-	if (aMagazine && mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
-		mBoard->mCursorObject->mSeedBankIndex == mIndex)
+	using namespace RelaySyncV2;
+	const bool playing = remote || mApp->mGameScene == SCENE_PLAYING;
+	if (!remote) tick = mBoard->mMainCounter;
+	const bool aMagazine = mMaxCharges == 2 && playing;
+	if (aMagazine && (remote ? (remote->flags & SlotHeld) != 0 : mBoard->mCursorObject->mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK &&
+		mBoard->mCursorObject->mSeedBankIndex == mIndex))
 		return;
 	float aPercentDark = 0.0f;
 	if (mMaxCharges == 2 ? mCharges == 0 : !mActive)
@@ -926,19 +930,21 @@ void SeedPacket::Draw(Graphics* g)
 		}
 
 		bool aDrawCost = true;
-		if (mBoard->HasConveyorBeltSeedBank() || mApp->IsSlotMachineLevel())
+		if (!remote && (mBoard->HasConveyorBeltSeedBank() || mApp->IsSlotMachineLevel()))
 		{
 			aDrawCost = false;
 		}
 		const auto* aRelay = mApp->mRelay.get();
-		const int aGiftTarget = aRelay ? aRelay->SpectatorTarget() : 0;
-		const bool aSlotMachine = GetRelaySlotMachineBonus().slotCount > 0;
-		const int aPocketTick = !aSlotMachine && mIndex == mBoard->BonusSlotIndex() ? mBoard->mMainCounter : -1;
-		const bool aPocketDim = mApp->mGameScene == SCENE_PLAYING &&
+		const int aGiftTarget = !remote && aRelay ? aRelay->SpectatorTarget() : 0;
+		const bool aSlotMachine = remote ? (remote->flags & SlotMachine) != 0 : GetRelaySlotMachineBonus().slotCount > 0;
+		const int aPocketTick = !remote && !aSlotMachine && mIndex == mBoard->BonusSlotIndex() ? mBoard->mMainCounter : -1;
+		const bool aPocketDim = !remote && mApp->mGameScene == SCENE_PLAYING &&
 			(aPercentDark > 0.0f || !mBoard->CanTakeSunMoney(PlantingCost(), mBoard->IsCoopHost() ? mIndex % 2 : 0));
 
 		int aGrayness = 255;
-		if (aGiftTarget)
+		if (remote)
+			aGrayness = (remote->flags & SlotDim) ? 128 : 255;
+		else if (aGiftTarget)
 		{
 			aGrayness = aRelay->CanGiftPlant(*mBoard, aGiftTarget, mIndex) ? 255 : 128;
 		}
@@ -978,7 +984,7 @@ void SeedPacket::Draw(Graphics* g)
 			aGrayness = 128;
 		}
 
-		const bool prepLocked = !aGiftTarget && mBoard->IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(aUseSeedType);
+		const bool prepLocked = !remote && !aGiftTarget && mBoard->IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(aUseSeedType);
 		if (prepLocked)
 			aPercentDark = 0.0f;
 		if (mSlotMachineFlipTicks > 0)
@@ -997,13 +1003,13 @@ void SeedPacket::Draw(Graphics* g)
 				DrawMagazineCardBack(g, mOffsetX, 0, mPacketType, mImitaterType, mCharges, mMagazineSlideTicks, mMagazineBurstTicks);
 			DrawSeedPacket(g, mOffsetX, aMagazine && mMagazineBurstTicks > 14 ? -1.0f : 0.0f,
 				mPacketType, mImitaterType, aPercentDark, aGrayness, aDrawCost, true,
-				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, PlantingCost(!aGiftTarget), aMagazine, false, true, aPocketTick, aPocketDim);
+				aGiftTarget && !aRelay->IsInScorePrep() ? RelayClient::PlantGiftFee : 0, remote ? remote->cost : PlantingCost(!aGiftTarget), aMagazine, false, !remote, aPocketTick, aPocketDim);
 		}
-		DrawRelaySeedPacketEffects(g, mOffsetX, 0, mBoard->mMainCounter,
-			mBoard->ChosenSlotBonusPercent(mIndex) > 0,
+		DrawRelaySeedPacketEffects(g, mOffsetX, 0, tick,
+			remote ? (remote->flags & SlotChosen) != 0 : mBoard->ChosenSlotBonusPercent(mIndex) > 0,
 			aSlotMachine, aSlotMachine && mSlotMachineJackpot);
 		if (aMagazine)
-			DrawMagazineDetails(g, mOffsetX, 0, mBoard->mMainCounter, mCharges, MagazineProgress(), mMagazineBurstTicks);
+			DrawMagazineDetails(g, mOffsetX, 0, tick, mCharges, MagazineProgress(), mMagazineBurstTicks);
 		if (prepLocked)
 		{
 			Graphics overlay(*g);
@@ -1014,13 +1020,13 @@ void SeedPacket::Draw(Graphics* g)
 			RelaySlateUi::DrawTextClipped(&overlay, mApp->GetString("RELAY_SCORE_PREP_UNLOCK", "On start"),
 				RelaySlateUi::HudFont(10), Color(255, 231, 163), {mOffsetX, 0, mWidth, mHeight}, DS_ALIGN_CENTER, true);
 		}
-		else if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
+		else if (playing)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
-		const bool aLocked = !mBoard->IsCoopHost() &&
+		const bool aLocked = !remote && !mBoard->IsCoopHost() &&
 			mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
 			mBoard->IsStageLockedSeed(mPacketType);
-		if ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0)
-			DrawSeedStarBadge(g, mOffsetX, 0, mBoard->ActivePlantStarLevel(mPacketType), aLocked);
+		if (remote || ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0))
+			DrawSeedStarBadge(g, mOffsetX, 0, remote ? remote->stars : mBoard->ActivePlantStarLevel(mPacketType), aLocked);
 		if (aLocked && mSlotMachineFlipTicks == 0 && IMAGE_LOCK)
 			PvzpDrawImageScaledF(g, IMAGE_LOCK, mOffsetX + 3, 3,
 				12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
@@ -1486,24 +1492,57 @@ void DrawRelaySunSupply(Graphics* g, int amount, int ticks)
 	PvzpDrawString(g, text, 34, y, FONT_CONTINUUMBOLD14, Color(255, 224, 101, alpha), DS_ALIGN_CENTER);
 }
 
-void SeedBank::Draw(Graphics* g)
+void SeedBank::LoadReplica(SeedPacket& packet, const RelaySyncV2::SeedSlotDelta& slot, int count)
 {
-	if (mBoard->mCutScene && mBoard->mCutScene->IsBeforePreloading())
+	using namespace RelaySyncV2;
+	packet.mIndex = slot.slot_idx;
+	packet.mX = Board::SoloPacketX(packet.mIndex, count);
+	packet.mY = 8;
+	packet.mPacketType = IsPlantSeed(slot.seed_type) ? static_cast<SeedType>(slot.seed_type) : SEED_NONE;
+	packet.mImitaterType = IsImitaterTarget(slot.imitater_type) ? static_cast<SeedType>(slot.imitater_type) : SEED_NONE;
+	packet.mActive = (slot.flags & SlotActive) != 0;
+	packet.mRefreshing = (slot.flags & SlotRefreshing) != 0;
+	packet.mSlotMachineJackpot = (slot.flags & SlotJackpot) != 0;
+	packet.mMaxCharges = (slot.flags & SlotMagazine) ? 2 : 1;
+	packet.mCharges = std::min<int>(slot.charges, packet.mMaxCharges);
+	packet.mMagazineSlideTicks = slot.slide;
+	packet.mMagazineBurstTicks = slot.burst;
+	packet.mRefreshTime = slot.cd_total_cs;
+	packet.mRefreshCounter = std::max(0, packet.mRefreshTime - slot.cd_remaining_cs);
+}
+
+void SeedBank::Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote, unsigned tick)
+{
+	if (!remote && mBoard->mCutScene && mBoard->mCutScene->IsBeforePreloading())
 	{
 		return;
 	}
 
+	// The wire supports 12 slots. Keep the spare packet outside the persisted 11-slot bank.
+	const int count = remote ? remote->slots->slot_count : mNumPackets;
+	std::optional<SeedPacket> extra;
+	if (remote && count > SEEDBANK_MAX) extra.emplace();
+	auto packetAt = [&](int i) -> SeedPacket& { return i < SEEDBANK_MAX ? mSeedPackets[i] : *extra; };
+	if (remote)
+		for (int i = 0; i < count; ++i)
+			LoadReplica(packetAt(i), remote->slots->slots[i], count);
+
 	Graphics bankGraphics(*g);
 	const auto viewportClip = g->mClipRect;
 	g = &bankGraphics;
-	g->Translate(mBoard->IsCoopHost() ? -mX : mBoard->GetSeedBankHudX() - mX, 0);
-	if (mApp->mGameScene != GameScenes::SCENE_PLAYING)
+	const bool coop = !remote && mBoard->IsCoopHost();
+	const bool conveyor = !remote && mBoard->HasConveyorBeltSeedBank();
+	const bool slotMachine = !remote && mApp->IsSlotMachineLevel();
+	const int bankX = remote ? SEED_BANK_OFFSET_X_END + CoopHudView::GetLayout(*mApp, count).SoloShift() :
+		(coop ? 0 : mBoard->GetSeedBankHudX());
+	g->Translate(bankX - mX, 0);
+	if (!remote && mApp->mGameScene != GameScenes::SCENE_PLAYING)
 	{
 		g->mTransX -= mBoard->mX;
 		g->mTransY -= mBoard->mY;
 	}
 
-	if (mBoard->IsCoopHost())
+	if (coop)
 	{
 		const bool choosing = mApp->mGameScene != SCENE_PLAYING;
 		if (choosing || (mApp->mRelay && mApp->mRelay->SpectatorSnapshot()))
@@ -1519,11 +1558,11 @@ void SeedBank::Draw(Graphics* g)
 		}
 		return;
 	}
-	if (mApp->IsSlotMachineLevel())
+	if (slotMachine)
 	{
 		g->DrawImage(IMAGE_SUNBANK, 0, 0);
 	}
-	else if (mBoard->HasConveyorBeltSeedBank())
+	else if (conveyor)
 	{
 		g->DrawImage(IMAGE_CONVEYORBELT_BACKDROP, 83, 0);
 		g->DrawImageCel(IMAGE_CONVEYORBELT, 90, 63, mConveyorBeltCounter / 4 % 6);
@@ -1531,29 +1570,29 @@ void SeedBank::Draw(Graphics* g)
 	}
 	else
 	{
-		int aExtraWidth = mBoard->GetSeedBankExtraWidth();
+		int aExtraWidth = Board::SoloBankExtraWidth(count);
 		Rect theSrcRect(IMAGE_SEEDBANK->mWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight);
 		g->DrawImage(IMAGE_SEEDBANK, 0, 0);
 		g->DrawImage(IMAGE_SEEDBANK, IMAGE_SEEDBANK->mWidth - 12, 0, theSrcRect);
 	}
 
-	const bool aShowShortcuts = mApp->mGameScene == GameScenes::SCENE_PLAYING && !mApp->IsSlotMachineLevel();
+	const bool aShowShortcuts = !remote && mApp->mGameScene == GameScenes::SCENE_PLAYING && !mApp->IsSlotMachineLevel();
 	const auto& aSlotKeys = mApp->mClientSettings.mSeedSlotKeys;
 	if (aShowShortcuts)
 		DrawRelaySunSupply(g, mBoard->mRelaySupplySun, mBoard->RelaySupplyTicks());
-	if (mApp->UsesRelayCombatRules() && mApp->mGameScene == GameScenes::SCENE_PLAYING && mNumPackets > 0)
+	if (remote || (mApp->UsesRelayCombatRules() && mApp->mGameScene == GameScenes::SCENE_PLAYING && count > 0))
 	{
-		for (int i = 0; i < mNumPackets; ++i)
+		for (int i = 0; i < count; ++i)
 		{
-			const auto& packet = mSeedPackets[i];
-			if (packet.MagazineCapacity() == 2)
+			const auto& packet = packetAt(i);
+			if ((remote ? packet.mMaxCharges : packet.MagazineCapacity()) == 2)
 				DrawMagazineBase(g, packet.mX, packet.mY);
 		}
 	}
-	for (int i = 0; i < mNumPackets; i++)
+	for (int i = 0; i < count; i++)
 	{
-		SeedPacket* aSeedPacket = &mSeedPackets[i];
-		if (aShowShortcuts && mApp->IsRelayRoomMatch() && aSeedPacket->mPacketType == SEED_NONE)
+		SeedPacket* aSeedPacket = &packetAt(i);
+		if ((remote || (aShowShortcuts && mApp->IsRelayRoomMatch())) && aSeedPacket->mPacketType == SEED_NONE)
 		{
 			Graphics aSlot(*g);
 			const Rect aRect(aSeedPacket->mX + 1, aSeedPacket->mY + 1, aSeedPacket->mWidth - 2, aSeedPacket->mHeight - 2);
@@ -1562,12 +1601,12 @@ void SeedBank::Draw(Graphics* g)
 			aSlot.SetColor(Color(213, 198, 163, 110));
 			aSlot.DrawRect(aRect);
 		}
-		if (aSeedPacket->mPacketType == SEED_NONE && i == mBoard->BonusSlotIndex() &&
+		if (!remote && aSeedPacket->mPacketType == SEED_NONE && i == mBoard->BonusSlotIndex() &&
 			(!mBoard->mCutScene || !mBoard->mCutScene->mSeedChoosing))
 			DrawPocketSlotLight(g, aSeedPacket->mX, aSeedPacket->mY, mBoard->mMainCounter, true);
 		if (aSeedPacket->mPacketType != SeedType::SEED_NONE && aSeedPacket->BeginDraw(g))
 		{
-			aSeedPacket->Draw(g);
+			aSeedPacket->Draw(g, remote ? &remote->slots->slots[i] : nullptr, tick);
 			if (aShowShortcuts && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()) &&
 				i < SEEDBANK_BASE_MAX && i < static_cast<int>(aSlotKeys.size()) && aSeedPacket->mSlotMachineCountDown == 0 &&
 				aSeedPacket->mX + aSeedPacket->mOffsetX <= mWidth - 5)
@@ -1582,16 +1621,16 @@ void SeedBank::Draw(Graphics* g)
 	}
 
 	g->mClipRect = viewportClip;
-	if (mApp->IsSlotMachineLevel() && mY > -IMAGE_SEEDBANK->GetHeight())
+	if (slotMachine && mY > -IMAGE_SEEDBANK->GetHeight())
 	{
 		g->DrawImage(IMAGE_SLOTMACHINE_OVERLAY, 189, -2);
 	}
 
-	if (!mBoard->HasConveyorBeltSeedBank())
+	if (!conveyor)
 	{
-		std::string aMoneyLabel = std::to_string(std::max(mBoard->mSunMoney, 0));
+		std::string aMoneyLabel = std::to_string(std::max(remote ? remote->core->sun : mBoard->mSunMoney, 0));
 		Color aMoneyColor(0, 0, 0);
-		if (mBoard->mOutOfMoneyCounter > 0 && mBoard->mOutOfMoneyCounter % 20 < 10)
+		if (!remote && mBoard->mOutOfMoneyCounter > 0 && mBoard->mOutOfMoneyCounter % 20 < 10)
 		{
 			aMoneyColor = Color(255, 0, 0);
 		}

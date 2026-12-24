@@ -161,7 +161,8 @@ private:
 		uint8_t row = 0, col = 0, layer = 0, seedType = 0, imitaterType = 0, starAndFlags = 0;
 		int32_t hp = 0, maxHp = 0;
 		uint16_t armor = 0, maxArmor = 0;
-		uint8_t actionTag = 0, phaseQ8 = 0;
+		uint8_t actionTag = 0;
+		PlantClips clips{};
 		uint8_t elemType = 0;
 		uint16_t elemGaugeBp = 0;
 		int16_t rollXQ4 = 0, rollYQ4 = 0;
@@ -172,6 +173,8 @@ private:
 		uint8_t kind = 0, row = 0;
 		int16_t xQ4 = 0, yQ4 = 0, vxQ8 = 0, altQ4 = 0;
 		uint16_t stateFlags = 0;
+		AnimClip clip{};
+		bool dying = false;
 		uint8_t charmOwnerSeat = 0;
 		uint8_t helmType = 0, extraHelmType = 0, shieldType = 0;
 		int32_t bodyHp = 0, bodyMaxHp = 0;
@@ -253,6 +256,7 @@ private:
 	std::unordered_map<uint16_t, GridShadow> mGridShadow;
 	std::unordered_map<uint16_t, uint32_t> mPickupIds;
 	std::deque<CoinTombstone> mCoinTombstones;
+	std::unordered_map<uint16_t, LootItem> mLootShadow;
 };
 
 // Causal FIFO background compression pipeline (zero main-thread zlib work).

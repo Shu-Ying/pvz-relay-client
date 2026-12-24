@@ -180,9 +180,17 @@ struct BushAssets
 			{
 				if (const char* base = SDL_GetBasePath())
 				{
-					img.reset(app.GetImage(std::string(base) + relPath));
-					if (!img)
-						img.reset(app.GetImage(std::string(base) + "../../../" + relPath));
+					std::string baseDir(base);
+					std::replace(baseDir.begin(), baseDir.end(), '\\', '/');
+					if (!baseDir.empty() && baseDir.back() != '/')
+						baseDir.push_back('/');
+					constexpr std::array<const char*, 4> prefixes{{"", "../", "../../", "../../../"}};
+					for (const char* prefix : prefixes)
+					{
+						img.reset(app.GetImage(baseDir + prefix + relPath));
+						if (img)
+							break;
+					}
 				}
 			}
 #endif
@@ -471,15 +479,21 @@ public:
 	template <typename AppT>
 	void Draw(AppT& app, Sexy::Graphics* g, float viewportRightX)
 	{
+		DrawWithAssets(app, mAssets, g, viewportRightX);
+	}
+
+	template <typename AppT>
+	void DrawWithAssets(AppT& app, BushAssets& assets, Sexy::Graphics* g, float viewportRightX)
+	{
 		if (!mProfile.IsEnabled() || viewportRightX <= static_cast<float>(BOARD_WIDTH))
 			return;
 		if (mVisibilityAlpha <= 0.001f)
 			return;
-		mAssets.EnsureLoaded(app);
+		assets.EnsureLoaded(app);
 
 		const bool night = mProfile.useNightTexture;
-		Sexy::GLImage* cover = night ? mAssets.nightCover.get() : mAssets.dayCover.get();
-		Sexy::GLImage* leafImg = night ? mAssets.nightLeaf.get() : mAssets.dayLeaf.get();
+		Sexy::GLImage* cover = night ? assets.nightCover.get() : assets.dayCover.get();
+		Sexy::GLImage* leafImg = night ? assets.nightLeaf.get() : assets.dayLeaf.get();
 		const int globalAlpha = std::clamp(static_cast<int>(std::lround(mVisibilityAlpha * 255.0f)), 0, 255);
 		if (globalAlpha <= 0)
 			return;
@@ -528,8 +542,8 @@ public:
 				{
 					const size_t idx = static_cast<size_t>(p.spriteIndex % 10);
 					Sexy::GLImage* img = night
-						? mAssets.nightClusters[idx].get()
-						: mAssets.dayClusters[idx].get();
+						? assets.nightClusters[idx].get()
+						: assets.dayClusters[idx].get();
 					if (!img)
 						continue;
 					const LogicalSize sz = night

@@ -508,6 +508,7 @@ public:
 	void                            PlayDeathAnim(unsigned int theDamageFlags, bool theAshDeath = false);
 	void                            UpdateDeath();
 	void                            DrawShadow(Graphics* g);
+	static void DrawShadow(Graphics* g, float x, float y, float scale, bool night, bool pool);
 	bool                            HasShadow();
 	Reanimation*                    LoadReanim(ReanimationType theReanimationType);
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);

@@ -1882,13 +1882,19 @@ void Reanimation::ShowOnlyTrack(const char* theTrackName)
 	gReanimFrameCache.InvalidateSlotGroups(this);
 }
 
+void Reanimation::SetTrackRenderGroup(int index, int group)
+{
+	if (mTrackInstances[index].mRenderGroup == group) return;
+	mTrackInstances[index].mRenderGroup = group;
+	gReanimFrameCache.InvalidateSlotGroups(this);
+}
+
 void Reanimation::AssignRenderGroupToTrack(const char* theTrackName, int theRenderGroup)
 {
 	for (int i = 0; i < mDefinition->mTracks.count; i++)
 		if (strcasecmp(mDefinition->mTracks.tracks[i].mName, theTrackName) == 0)
 		{
-			mTrackInstances[i].mRenderGroup = theRenderGroup;  // only the first exact match
-			gReanimFrameCache.InvalidateSlotGroups(this);
+			SetTrackRenderGroup(i, theRenderGroup);  // only the first exact match
 			return;
 		}
 }

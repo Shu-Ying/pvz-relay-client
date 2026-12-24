@@ -26,6 +26,7 @@
 #include "GameObject.h"
 #include "../GameConstants.h"
 
+namespace RelaySyncV2 { struct EnvHudSection; struct SeedSlotDelta; }
 class HitResult;
 struct RelaySlotMachineBonus;
 class SeedPacket : public GameObject
@@ -70,7 +71,7 @@ public:
 	SeedPacket();
 
 	void                Update();
-	void                Draw(Graphics* g);
+	void                Draw(Graphics* g, const RelaySyncV2::SeedSlotDelta* remote = nullptr, unsigned tick = 0);
 	void                MouseDown(int x, int y, int theClickCount);
 	bool                MouseHitTest(int theX, int theY, HitResult* theHitResult);
 	void                Deactivate();
@@ -95,8 +96,9 @@ public:
 
 public:
 	SeedBank();
+	static void LoadReplica(SeedPacket& packet, const RelaySyncV2::SeedSlotDelta& slot, int count);
 
-	void			    Draw(Graphics* g);
+	void			    Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote = nullptr, unsigned tick = 0);
 	bool			    MouseHitTest(int x, int y, HitResult* theHitResult);
 	inline void		    Move(int x, int y) { mX = x; mY = y; }
 	bool			    ContainsPoint(int theX, int theY);

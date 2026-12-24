@@ -28,6 +28,7 @@
 
 class HitResult;
 class CursorObject;
+class Reanimation;
 namespace Sexy
 {
 	class Graphics;
@@ -87,7 +88,7 @@ public:
 	void                    Die();
 	void                    StartFade();
 	void                    Update();
-	void                    Draw(Graphics* g);
+	void                    Draw(Graphics* g, Reanimation* replicaAttachment = nullptr);
 	void                    Collect();
 	int          GetSunValue();
 	static int   GetCoinValue(CoinType theCoinType);

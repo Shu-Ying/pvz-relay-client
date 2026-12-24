@@ -215,6 +215,7 @@ public:
 	void                    Update();
 	void                    Draw(Graphics* g, int& thePeaSpritesLeft);
 	void                    DrawShadow(Graphics* g);
+	static void DrawShadow(Graphics* g, ProjectileType type, bool lobbed, bool artillery, float x, float y, float z, int cel);
 	Image*                  GetDrawAppearance(float& theScale, Color& theTint) const;
 	void                    Die();
 	void                    DoImpact(Zombie* theZombie);
@@ -247,6 +248,7 @@ public:
 	bool                    IsMelonProjectile() const;
 	Rect                    GetProjectileRect();
 	void                    UpdateNormalMotion();
+	float                   ForwardStep() const;
 	Plant*                  FindCollisionTargetPlant();
 	bool                    ConvertToFireball(int theGridX, int theTorchwoodDirectPercent = 0, bool theBlueFire = false);
 	bool                    IsSplashDamage(Zombie* theZombie/* = nullptr*/);

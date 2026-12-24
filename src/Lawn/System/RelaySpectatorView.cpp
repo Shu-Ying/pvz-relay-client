@@ -4043,6 +4043,19 @@ static void AshPuff(Plant& plant, int elapsed)
     burst(PARTICLE_MOWER_CLOUD, elapsed ? 0.38f : 0.65f, Color(32, 25, 24, 175));
 }
 
+uint8_t OverrideImageId(const Sexy::Image* image)
+{
+    if (image)
+        for (size_t i = 0; i < std::size(OverrideImages); ++i)
+            if (*OverrideImages[i] == image) return static_cast<uint8_t>(i + 1);
+    return 0;
+}
+
+Sexy::Image* ResolveOverrideImage(uint8_t id)
+{
+    return id && id <= std::size(OverrideImages) ? *OverrideImages[id - 1] : nullptr;
+}
+
 void FreezeBurnAsh(Plant& plant)
 {
     Board& board = *plant.mBoard;

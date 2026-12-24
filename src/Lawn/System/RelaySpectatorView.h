@@ -39,6 +39,8 @@ struct FrameStats
 };
 struct CoopCaptureData;
 struct CoopRenderData;
+uint8_t OverrideImageId(const Sexy::Image* image);
+Sexy::Image* ResolveOverrideImage(uint8_t id);
 void FreezeBurnAsh(Plant& plant);
 void DrawBurnAsh(Sexy::Graphics* graphics, const Plant& layer);
 void AdvanceBurnAsh(Board& board);

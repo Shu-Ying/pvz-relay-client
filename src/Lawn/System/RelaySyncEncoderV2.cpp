@@ -1,5 +1,6 @@
 #include "RelaySyncEncoderV2.h"
 #include "LawnEnvironment.h"
+#include "RelaySpectatorView.h"
 
 #include "LawnApp.h"
 #include "Lawn/Board.h"
@@ -167,17 +168,40 @@ uint8_t ComputePlantActionTag(const Plant& p)
 	return static_cast<uint8_t>(static_cast<int>(p.mState) & 0x7F);
 }
 
-uint8_t ComputePlantPhaseQ8(const Board& board, const Plant& p)
+AnimClip CaptureClip(const Board& board, ReanimationID id, bool zombie = false)
 {
-	if (p.mBodyReanimID != REANIMATIONID_NULL)
+	const auto* anim = id == REANIMATIONID_NULL ? nullptr : board.mApp->ReanimationTryToGet(id);
+	if (!anim || anim->mDead || anim->mFrameCount <= 0) return {};
+	AnimClip clip{ClampU16(anim->mFrameStart), ClampU16(anim->mFrameCount), ClampQ8(anim->mAnimRate),
+		ClampU8(static_cast<int>(std::round(anim->mAnimTime * 255.0f))), ClampU8(anim->mLoopType)};
+	if (anim->mDefinition && anim->mTrackInstances)
 	{
-		if (const Reanimation* r = board.mApp->ReanimationTryToGet(p.mBodyReanimID))
+		const int count = std::min(255, anim->mDefinition->mTracks.count);
+		for (int i = 0; i < count; ++i)
 		{
-			const float frac = r->mAnimTime - std::floor(r->mAnimTime);
-			return static_cast<uint8_t>(std::clamp(static_cast<int>(frac * 255.0f), 0, 255));
+			const auto& track = anim->mTrackInstances[i];
+			clip.blend_ticks = std::max(clip.blend_ticks, ClampU8(track.mBlendCounter));
+			const auto image = RelaySpectatorView::OverrideImageId(track.mImageOverride);
+			// Zombie groups already use a bitmap and sparse deltas.
+			if (image || (!zombie && track.mRenderGroup != RENDER_GROUP_NORMAL))
+				clip.styles.push_back({static_cast<uint8_t>(i), static_cast<int8_t>(track.mRenderGroup), image});
 		}
 	}
-	return 0;
+	return clip;
+}
+
+PlantClips CapturePlantClips(const Board& board, const Plant& p)
+{
+	return {CaptureClip(board, p.mBodyReanimID), CaptureClip(board, p.mHeadReanimID),
+		CaptureClip(board, p.mHeadReanimID2), CaptureClip(board, p.mHeadReanimID3)};
+}
+
+// Continuous playback is local. Resend a clip on a switch, restart, or seek while stopped.
+bool SamePlayback(const AnimClip& a, const AnimClip& b)
+{
+	return a.start == b.start && a.count == b.count && a.rate_q8 == b.rate_q8 && a.loop == b.loop && a.styles == b.styles &&
+		(a.phase == b.phase || (a.rate_q8 && (a.loop <= REANIM_LOOP_FULL_LAST_FRAME ||
+			(a.rate_q8 > 0 ? a.phase > b.phase : a.phase < b.phase))));
 }
 
 uint16_t ComputeZombieStateFlags(Zombie& z)
@@ -211,7 +235,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 
 float SignedZombieSpeed(Zombie& z, uint16_t flags)
 {
-	if (flags & (ZombieEating | ZombieHardCC)) return 0.0f;
+	if (z.IsDeadOrDying() || (flags & (ZombieEating | ZombieHardCC))) return 0.0f;
 	if (flags & ZombieKnockback)
 	{
 		// First sample inside the 15-tick quadratic draw slide. The offset points back to the hit.
@@ -254,10 +278,49 @@ void ExtractZombieTracks(
 		{
 			outBitmap[static_cast<size_t>(i >> 3)] |= static_cast<uint8_t>(1u << (i & 7));
 		}
-		if (clamped != 0 && outNonZero.size() < 64)
+		if (clamped != RENDER_GROUP_HIDDEN && clamped != RENDER_GROUP_NORMAL && outNonZero.size() < 64)
 		{
 			outNonZero.push_back(TrackGroupChange{static_cast<uint8_t>(i), clamped});
 		}
+	}
+}
+
+LootItem CaptureLoot(Coin& coin, uint16_t netId, uint32_t boardTick)
+{
+	// High bit of motion_type marks non-credit decorative visual coins (e.g. variant money bag shower)
+	uint8_t motion = static_cast<uint8_t>(static_cast<int>(coin.mCoinMotion) & 0x7F);
+	if (coin.mVisualOnlyNoCredit)
+		motion |= 0x80u;
+	LootItem item{
+		netId,
+		ClampU8(static_cast<int>(coin.mType)),
+		motion,
+		coin.mUsableSeedType >= 0 ? ClampU8(static_cast<int>(coin.mUsableSeedType)) : static_cast<uint8_t>(255),
+		ClampQ4(coin.mPosX),
+		ClampQ4(coin.mPosY),
+		ClampQ4(coin.mPosX),
+		ClampQ4(static_cast<float>(coin.mGroundY)),
+		boardTick - std::min(boardTick, static_cast<uint32_t>(std::max(0, coin.mCoinAge))),
+		ClampU16(static_cast<int>(std::round(coin.mScale * 256.0f))), ClampU8(coin.GetColor().mAlpha),
+		static_cast<uint8_t>((coin.mIsBeingCollected ? LootCollecting : 0) | (coin.mHitGround ? LootGrounded : 0)
+			| (coin.mIsVaseDropCard ? LootVaseCard : 0)), static_cast<uint8_t>(coin.mUsableSeedImitater),
+		ClampU8(coin.mWidth), ClampU8(coin.mHeight)
+	};
+	if (coin.mType == COIN_FINAL_SEED_PACKET) item.seed_type = static_cast<uint8_t>(coin.GetFinalSeedPacketType());
+	return item;
+}
+
+float ProjectileStepX(const Projectile& pr)
+{
+	if (pr.mIsRicochet || pr.IsReflected() || pr.mProjectileType == PROJECTILE_BLOOMERANG) return pr.mVelX;
+	switch (pr.mMotionType)
+	{
+	case MOTION_STRAIGHT: case MOTION_PUFF: return pr.ForwardStep();
+	case MOTION_BACKWARDS: case MOTION_BEE_BACKWARDS: return -FORWARD_PROJECTILE_SPEED;
+	case MOTION_BEE: case MOTION_THREEPEATER: return FORWARD_PROJECTILE_SPEED;
+	case MOTION_FLOAT_OVER: return 0.4f;
+	case MOTION_HOMING: return pr.mVelX * (1 + pr.mCattailSpikeSpeedPercent / 100.0f);
+	default: return pr.mVelX;
 	}
 }
 
@@ -273,7 +336,7 @@ uint16_t ComputeProjVisualFlags(const Projectile& pr)
 	if (pr.mPortalTeleports > 0) f |= ProjPortal;
 	if (pr.mGroundPea) f |= ProjGround;
 	if (pr.mIsTidalSpore) f |= ProjTidal;
-	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && pr.mVelX > 0 &&
+	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && ProjectileStepX(pr) > 0 &&
 		pr.mProjectileType != PROJECTILE_BLOOMERANG && !pr.mReturning && !pr.mGroundPea &&
 		!pr.IsBarragePea() && !pr.mIsRicochet && !pr.mIsGoldStar && !pr.mIsTidalSpore &&
 		!pr.remainingPierces && pr.mPiercedZombieIds[0] == ZOMBIEID_NULL)
@@ -361,7 +424,7 @@ void TapProjectileSpawn(const Board& board, const Projectile& proj, uint32_t pro
 		sp.visualFlags = ComputeProjVisualFlags(proj);
 		sp.xQ4 = ClampQ4(proj.mPosX);
 		sp.yQ4 = ClampQ4(proj.mPosY);
-		sp.vxQ8 = ClampQ8(proj.mVelX);
+		sp.vxQ8 = ClampQ8(ProjectileStepX(proj));
 		sp.vyQ8 = ClampQ8(proj.mVelY);
 		sp.vzQ8 = ClampQ8(proj.mVelZ);
 		sp.spawnTick = board.mMainCounter;
@@ -590,6 +653,7 @@ void RelaySyncEncoderV2::ClearAll()
 	mProjShadow.clear();
 	mGridShadow.clear();
 	mCoinTombstones.clear();
+	mLootShadow.clear();
 	mPickupIds.clear();
 	mHasEnvShadow = false;
 	mHadCustomSprites = false;
@@ -781,7 +845,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			}
 			sec.spawns.push_back(PlantSpawn{
 				netId, row, col, layer, seedType, imitaterType, starFlags,
-				hp, maxHp, armor, maxArmor, 0, 0
+				hp, maxHp, armor, maxArmor, ComputePlantActionTag(*p), CapturePlantClips(board, *p)
 			});
 			if (elemType != 0 || elemBp != 0)
 			{
@@ -833,7 +897,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 				ClampQ4(z->mPosY), ClampQ8(SignedZombieSpeed(*z, flags)), ClampQ4(z->mAltitude),
 				flags, ClampU8(z->mCharmOwnerSeat), helmType, extraHelmType, shieldType,
 				bodyHp, bodyMaxHp, helmHp, helmMaxHp, extraHelmHp, extraHelmMaxHp, shieldHp, shieldMaxHp,
-				trackBitmap, nonZeroTracks
+				trackBitmap, nonZeroTracks, CaptureClip(board, z->mBodyReanimID, true), static_cast<uint8_t>(z->IsDeadOrDying())
 			});
 			if (s0Type != 0 || s1Type != 0 || dMarks != 0)
 			{
@@ -865,8 +929,11 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 				netId, ClampU8(static_cast<int>(pr->mProjectileType)), ClampU8(pr->mRow),
 				ClampU8(static_cast<int>(pr->mMotionType)), ComputeProjVisualFlags(*pr),
 				ClampQ4(pr->mPosX), ClampQ4(pr->mPosY), ClampQ4(pr->mPosZ),
-				ClampQ8(pr->mVelX), ClampQ8(pr->mVelY), ClampQ8(pr->mVelZ),
-				boardTick, 0
+				ClampQ8(ProjectileStepX(*pr)), ClampQ8(pr->mVelY), ClampQ8(pr->mVelZ),
+				boardTick - std::min(boardTick, static_cast<uint32_t>(std::max(0, pr->mProjectileAge))),
+				mZombieIds.Lookup(static_cast<uint32_t>(pr->mTargetZombieID)),
+				ClampQ8(pr->mAccZ * (board.mApp->mGameMode == GAMEMODE_CHALLENGE_HIGH_GRAVITY ? 32.0f : 16.0f)),
+				ClampQ4(pr->mShadowY)
 			});
 		}
 		if (!sec.snapshots.empty())
@@ -881,10 +948,7 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			const uint32_t fullId = static_cast<uint32_t>(board.mCoins.DataArrayGetID(c));
 			const uint16_t netId = mCoinIds.Lookup(fullId);
 			if (netId == 0) continue;
-			sec.snapshots.push_back(LootItem{
-				netId, ClampU8(static_cast<int>(c->mType)), static_cast<uint8_t>(c->mVisualOnlyNoCredit ? 0x80 : 0), 255,
-				ClampQ4(c->mPosX), ClampQ4(c->mPosY), ClampQ4(c->mPosX), ClampQ4(static_cast<float>(c->mGroundY)), 0
-			});
+			sec.snapshots.push_back(CaptureLoot(*c, netId, boardTick));
 		}
 		if (!sec.snapshots.empty())
 			outPayload.loot_events = std::move(sec);
@@ -921,6 +985,9 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 	core.flags = (board.IsRelayScorePrep() ? 1u : 0u)
 		| (board.mPaused ? 2u : 0u)
 		| (board.mScoreRushUnlocked ? 4u : 0u);
+	core.progress = ClampU8(std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER));
+	core.waves_per_flag = board.ProgressMeterHasFlags() ? ClampU8(board.GetNumWavesPerFlag()) : 0;
+	core.flag_raise = ClampU8(std::clamp(board.mFlagRaiseCounter, 0, 100));
 	cur.core = core;
 
 	if (board.IsRelayScoreMode())
@@ -970,17 +1037,42 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 	{
 		EnvSlotsData sl{};
 		sl.glove_cd_ms = ClampU16(board.mSuperGloveCooldown * 10);
-		const int n = std::min<int>(board.mSeedBank->mNumPackets, 12);
+		const int n = std::clamp(board.mSeedBank->mNumPackets, 0, SEEDBANK_MAX);
+		sl.slot_count = static_cast<uint8_t>(n);
+		const auto* cursor = board.mCursorObject.get();
+		if (board.mShowShovel) sl.tools |= HudShovel;
+		if (board.HasSuperGlove()) sl.tools |= HudGlove;
+		if (cursor && cursor->mCursorType == CURSOR_TYPE_SHOVEL) sl.tools |= HudShovelHeld;
+		if (cursor && (cursor->mCursorType == CURSOR_TYPE_GLOVE || cursor->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE))
+			sl.tools |= HudGloveHeld;
 		sl.slots.reserve(static_cast<size_t>(n));
 		for (int i = 0; i < n; ++i)
 		{
 			const auto& pkt = board.mSeedBank->mSeedPackets[i];
 			SeedSlotDelta d{};
 			d.slot_idx = static_cast<uint8_t>(i);
-			d.seed_type = ClampU8(static_cast<int>(pkt.mPacketType));
-			d.imitater_type = ClampU8(static_cast<int>(pkt.mImitaterType));
+			const bool valid = IsPlantSeed(pkt.mPacketType);
+			d.seed_type = static_cast<uint8_t>(valid ? pkt.mPacketType : SEED_NONE);
+			d.imitater_type = static_cast<uint8_t>(pkt.mImitaterType);
 			d.charges = ClampU8(pkt.mCharges);
-			d.flags = (pkt.mActive ? 1u : 0u) | (pkt.mRefreshing ? 2u : 0u) | (pkt.mSlotMachineJackpot ? 4u : 0u);
+			d.flags = (pkt.mActive ? SlotActive : 0) | (pkt.mRefreshing ? SlotRefreshing : 0)
+				| (pkt.mSlotMachineJackpot ? SlotJackpot : 0);
+			if (pkt.mMaxCharges == 2)
+			{
+				d.flags |= SlotMagazine;
+				if (cursor && cursor->mCursorType == CURSOR_TYPE_PLANT_FROM_BANK && cursor->mSeedBankIndex == i)
+					d.flags |= SlotHeld;
+				d.slide = ClampU8(pkt.mMagazineSlideTicks);
+				d.burst = ClampU8(pkt.mMagazineBurstTicks);
+			}
+			if (valid)
+			{
+				d.cost = ClampU16(pkt.PlantingCost());
+				if (!board.CanTakeSunMoney(d.cost) || !pkt.PlantingRequirementsMet()) d.flags |= SlotDim;
+				if (pkt.GetRelaySlotMachineBonus().slotCount > 0) d.flags |= SlotMachine;
+				if (board.ChosenSlotBonusPercent(i) > 0) d.flags |= SlotChosen;
+				d.stars = ClampU8(board.ActivePlantStarLevel(pkt.mPacketType));
+			}
 			d.cd_remaining_cs = ClampU16(pkt.mRefreshing ? std::max(0, pkt.mRefreshTime - pkt.mRefreshCounter) : 0);
 			d.cd_total_cs = ClampU16(pkt.mRefreshTime);
 			sl.slots.push_back(d);
@@ -1023,6 +1115,8 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 		{
 			EnvSlotsData dsl{};
 			dsl.glove_cd_ms = cur.slots->glove_cd_ms;
+			dsl.slot_count = cur.slots->slot_count;
+			dsl.tools = cur.slots->tools;
 			for (size_t i = 0; i < cur.slots->slots.size(); ++i)
 			{
 				if (!(cur.slots->slots[i] == mEnvShadow.slots->slots[i]))
@@ -1081,7 +1175,7 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		cur.armor = ClampU16(p->mArmorHealth);
 		cur.maxArmor = ClampU16(p->mArmorMaxHealth);
 		cur.actionTag = ComputePlantActionTag(*p);
-		cur.phaseQ8 = ComputePlantPhaseQ8(board, *p);
+		cur.clips = CapturePlantClips(board, *p);
 		if (auto it = board.mPlantElements.find(static_cast<PlantID>(fullId)); it != board.mPlantElements.end())
 		{
 			cur.elemType = static_cast<uint8_t>(it->second.slot.type);
@@ -1100,7 +1194,7 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		{
 			sec.spawns.push_back(PlantSpawn{
 				acq.netId, cur.row, cur.col, cur.layer, cur.seedType, cur.imitaterType,
-				cur.starAndFlags, cur.hp, cur.maxHp, cur.armor, cur.maxArmor, cur.actionTag, cur.phaseQ8
+				cur.starAndFlags, cur.hp, cur.maxHp, cur.armor, cur.maxArmor, cur.actionTag, cur.clips
 			});
 			if (cur.elemType != 0 || cur.elemGaugeBp != 0)
 			{
@@ -1117,7 +1211,9 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		{
 			auto& sh = mPlantShadow[acq.netId];
 			uint8_t dirty = 0;
-			if (cur.actionTag != sh.actionTag) dirty |= PlantDirtyAction;
+			if (cur.actionTag != sh.actionTag || !std::ranges::equal(cur.clips, sh.clips, SamePlayback))
+				dirty |= PlantDirtyAction;
+			sh.clips = cur.clips;
 			if (cur.hp != sh.hp || cur.armor != sh.armor) dirty |= PlantDirtyHealth;
 			if (cur.elemType != sh.elemType || cur.elemGaugeBp != sh.elemGaugeBp) dirty |= PlantDirtyElement;
 			if (cur.rollXQ4 != sh.rollXQ4 || cur.rollYQ4 != sh.rollYQ4) dirty |= PlantDirtyRolling;
@@ -1127,7 +1223,7 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 				patch.plant_id = acq.netId;
 				patch.dirty_bits = dirty;
 				patch.action_tag = cur.actionTag;
-				patch.phase_q8 = cur.phaseQ8;
+				patch.clips = cur.clips;
 				patch.hp = cur.hp;
 				patch.armor = cur.armor;
 				patch.elem_type = cur.elemType;
@@ -1232,6 +1328,8 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		cur.xQ4 = ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + board.SnowSlideOffset(z));
 		cur.yQ4 = ClampQ4(z->mPosY);
 		cur.stateFlags = ComputeZombieStateFlags(*z);
+		cur.clip = CaptureClip(board, z->mBodyReanimID, true);
+		cur.dying = z->IsDeadOrDying();
 		cur.vxQ8 = ClampQ8(SignedZombieSpeed(*z, cur.stateFlags));
 		cur.altQ4 = ClampQ4(z->mAltitude);
 		cur.charmOwnerSeat = z->mCharmOwnerSeat > 0 ? ClampU8(z->mCharmOwnerSeat) : 0;
@@ -1256,7 +1354,7 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 
 		const auto previous = mZombieShadow.find(acq.netId);
 		if (previous != mZombieShadow.end() && boardTick > previous->second.sampleTick &&
-			!(cur.stateFlags & ZombieHardCC) && ((cur.stateFlags & ZombieFreeMotion) ||
+			!cur.dying && !(cur.stateFlags & (ZombieEating | ZombieHardCC)) && ((cur.stateFlags & ZombieFreeMotion) ||
 				(cur.xQ4 != previous->second.sampleX && !(previous->second.stateFlags & (ZombieHardCC | ZombieFreeMotion)))))
 		{
 			// Include actual walk modifiers and slides. On release, use the new walking direction
@@ -1276,7 +1374,7 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 				cur.stateFlags, cur.charmOwnerSeat, cur.helmType, cur.extraHelmType, cur.shieldType,
 				cur.bodyHp, cur.bodyMaxHp, cur.helmHp, cur.helmMaxHp,
 				cur.extraHelmHp, cur.extraHelmMaxHp, cur.shieldHp, cur.shieldMaxHp,
-				trackBitmap, nonZeroTracks
+				trackBitmap, nonZeroTracks, cur.clip, static_cast<uint8_t>(cur.dying)
 			});
 			if (cur.slot0Type != 0 || cur.slot1Type != 0 || cur.deathMarks != 0)
 			{
@@ -1306,7 +1404,11 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 			const int32_t errVx = std::abs(static_cast<int32_t>(cur.vxQ8) - static_cast<int32_t>(sh.vxQ8));
 			const bool knockback = (cur.stateFlags & ZombieKnockback) != 0;
 			const bool transition = ((cur.stateFlags ^ sh.stateFlags) & (ZombieHardCC | ZombieFreeMotion)) != 0;
-			const bool snap = !transition && !(cur.stateFlags & ZombieFreeMotion) && (errXQ4 > 1152 || errYQ4 > 1152);
+			const bool snap = (cur.dying && !sh.dying) ||
+				(!transition && !(cur.stateFlags & ZombieFreeMotion) && (errXQ4 > 1152 || errYQ4 > 1152));
+			if (cur.dying != sh.dying || !SamePlayback(cur.clip, sh.clip)) dirty |= ZombieDirtyAnim;
+			sh.clip = cur.clip;
+			sh.dying = cur.dying;
 			if (errXQ4 >= 8 || errYQ4 >= 8 || errVx >= 4 || transition || knockback || snap)
 				dirty |= ZombieDirtyPos;
 
@@ -1336,6 +1438,8 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 				ZombiePatch patch{};
 				patch.zombie_id = acq.netId;
 				patch.dirty_bits = dirty;
+				patch.clip = cur.clip;
+				patch.dying = cur.dying;
 				if (dirty & ZombieDirtyPos)
 				{
 					patch.pos_mode = snap ? 2 : (knockback ? 1 : 0);
@@ -1473,7 +1577,7 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		const int16_t xQ4 = ClampQ4(pr->mPosX);
 		const int16_t yQ4 = ClampQ4(pr->mPosY);
 		const int16_t zQ4 = ClampQ4(pr->mPosZ);
-		const int16_t vxQ8 = ClampQ8(pr->mVelX);
+		const int16_t vxQ8 = ClampQ8(ProjectileStepX(*pr));
 		const int16_t vyQ8 = ClampQ8(pr->mVelY);
 		const int16_t vzQ8 = ClampQ8(pr->mVelZ);
 		const uint16_t targetNetId = pr->mTargetZombieID != ZOMBIEID_NULL
@@ -1483,7 +1587,9 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		{
 			sec.snapshots.push_back(ActiveProjSnapshot{
 				acq.netId, kind, row, motion, vflags, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8,
-				boardTick, targetNetId
+				boardTick - std::min(boardTick, static_cast<uint32_t>(std::max(0, pr->mProjectileAge))), targetNetId,
+				ClampQ8(pr->mAccZ * (board.mApp->mGameMode == GAMEMODE_CHALLENGE_HIGH_GRAVITY ? 32.0f : 16.0f)),
+				ClampQ4(pr->mShadowY)
 			});
 			mProjShadow[acq.netId] = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, pr->mPortalTeleports, pr->mReturning};
 		}
@@ -1589,6 +1695,7 @@ void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGe
 {
 	const auto nowMs = SDL_GetTicks();
 	const auto retire = [&](uint16_t netId) {
+		mLootShadow.erase(netId);
 		if (auto old = mPickupIds.extract(netId); !old.empty())
 		{
 			mCoinTombstones.push_back({netId, old.mapped(), nowMs + 600});
@@ -1627,25 +1734,12 @@ void RelaySyncEncoderV2::BuildLoot(Board& board, bool isIFrame, uint32_t visitGe
 			sec.gones.push_back(LootGone{acq.replacedOldNetId, 0});
 		}
 
-		// High bit of motion_type marks non-credit decorative visual coins (e.g. variant money bag shower)
-		uint8_t motion = static_cast<uint8_t>(static_cast<int>(c->mCoinMotion) & 0x7F);
-		if (c->mVisualOnlyNoCredit)
-			motion |= 0x80u;
-		LootItem item{
-			acq.netId,
-			ClampU8(static_cast<int>(c->mType)),
-			motion,
-			c->mUsableSeedType >= 0 ? ClampU8(static_cast<int>(c->mUsableSeedType)) : static_cast<uint8_t>(255),
-			ClampQ4(c->mPosX),
-			ClampQ4(c->mPosY),
-			ClampQ4(c->mPosX),
-			ClampQ4(static_cast<float>(c->mGroundY)),
-			boardTick - static_cast<uint32_t>(std::max(0, c->mCoinAge))
-		};
+		const auto item = CaptureLoot(*c, acq.netId, boardTick);
 		if (isIFrame)
 			sec.snapshots.push_back(item);
-		else if (acq.spawned)
-			sec.spawns.push_back(item);
+		else if (acq.spawned || mLootShadow[acq.netId] != item)
+			sec.spawns.push_back(item); // upsert moving, collecting and fading loot
+		mLootShadow[acq.netId] = item;
 	}
 
 	std::vector<std::pair<uint16_t, uint32_t>> dead;
@@ -1908,7 +2002,7 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 	{
 		const auto& env = *payload.env_hud;
 		bytes += 2;
-		if (env.core) bytes += 10;
+		if (env.core) bytes += 13;
 		if (env.score) bytes += 19;
 		if (env.terrain)
 		{
@@ -1916,17 +2010,24 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 			if (env.terrain->weather_kind & WeatherFog)
 				bytes += 1 + 2 + env.terrain->fog_alpha.size();
 		}
-		if (env.slots) bytes += 3 + env.slots->slots.size() * 9;
+		if (env.slots) bytes += 5 + env.slots->slots.size() * 14;
 		if (env.boss) bytes += 18;
 	}
 	if (payload.plants)
 	{
 		const auto& pl = *payload.plants;
+		const auto clipBytes = [](const PlantClips& clips) {
+			size_t size = 0;
+			for (const auto& clip : clips)
+				if (clip.count) size += 10 + 3 * clip.styles.size();
+			return size;
+		};
 		bytes += 6 + pl.spawns.size() * 22 + pl.removes.size() * 3;
+		for (const auto& s : pl.spawns) bytes += clipBytes(s.clips);
 		for (const auto& p : pl.patches)
 		{
 			bytes += 3;
-			if (p.dirty_bits & PlantDirtyAction) bytes += 2;
+			if (p.dirty_bits & PlantDirtyAction) bytes += 2 + clipBytes(p.clips);
 			if (p.dirty_bits & PlantDirtyHealth) bytes += 6;
 			if (p.dirty_bits & PlantDirtyElement) bytes += 3;
 			if (p.dirty_bits & PlantDirtyRolling) bytes += 4;
@@ -1937,10 +2038,11 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 		const auto& zb = *payload.zombies;
 		bytes += 6 + zb.removes.size() * 3;
 		for (const auto& s : zb.spawns)
-			bytes += 40 + s.track_bitmap.size() + s.track_groups.size() * 2;
+			bytes += 51 + 3 * s.clip.styles.size() + s.track_bitmap.size() + s.track_groups.size() * 2;
 		for (const auto& p : zb.patches)
 		{
 			bytes += 3;
+			if (p.dirty_bits & ZombieDirtyAnim) bytes += 11 + 3 * p.clip.styles.size();
 			if (p.dirty_bits & ZombieDirtyPos) bytes += 7;
 			if (p.dirty_bits & ZombieDirtyHealth) bytes += 10;
 			if (p.dirty_bits & ZombieDirtyElements) bytes += 9;
@@ -1950,13 +2052,13 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 	if (payload.proj_events)
 	{
 		const auto& pr = *payload.proj_events;
-		bytes += 8 + pr.snapshots.size() * 25 + pr.spawns.size() * 23
+		bytes += 8 + pr.snapshots.size() * 29 + pr.spawns.size() * 23
 			+ pr.modifies.size() * 14 + pr.impacts.size() * 5;
 	}
 	if (payload.loot_events)
 	{
 		const auto& lt = *payload.loot_events;
-		bytes += 6 + lt.snapshots.size() * 17 + lt.spawns.size() * 17 + lt.gones.size() * 3;
+		bytes += 6 + (lt.snapshots.size() + lt.spawns.size()) * 24 + lt.gones.size() * 3;
 	}
 	if (payload.grid_and_fx)
 	{
@@ -1968,7 +2070,7 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 	if (payload.coop_ext)
 	{
 		const auto& ce = *payload.coop_ext;
-		bytes += 2 + 6 + 6 + 1 + ce.p2_slots.size() * 9;
+		bytes += 2 + 6 + 6 + 1 + ce.p2_slots.size() * 14;
 		if (!ce.hotspots.empty() || ce.tracks.has_value())
 			bytes += 2 + ce.hotspots.size() * 15 + 1 + (ce.tracks ? 4 : 0);
 	}
@@ -2073,40 +2175,8 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
 		return;
 
-	// Tier 5c: Strip sparse non-core zombie track overrides (keep shadow in sync so no phantom diffs).
-	if (out.zombies)
-	{
-		for (auto& sp : out.zombies->spawns)
-		{
-			if (!sp.track_groups.empty())
-			{
-				sp.track_groups.clear();
-				if (auto it = mZombieShadow.find(sp.zombie_id); it != mZombieShadow.end())
-					it->second.trackGroups.clear();
-			}
-		}
-		for (auto& pa : out.zombies->patches)
-		{
-			if (pa.dirty_bits & ZombieDirtyTracks)
-			{
-				pa.dirty_bits &= static_cast<uint8_t>(~ZombieDirtyTracks);
-				pa.track_changes.clear();
-			}
-		}
-		std::erase_if(out.zombies->patches, [](const ZombiePatch& pa) { return pa.dirty_bits == 0; });
-		if (EstimatePayloadBytes(out) > MaxRawPayloadLen)
-		{
-			// Strip track bitmaps on non-Explorer zombies if still over budget.
-			for (auto& sp : out.zombies->spawns)
-			{
-				if (sp.kind != static_cast<uint8_t>(ZOMBIE_EXPLORER) && !sp.track_bitmap.empty())
-					sp.track_bitmap.clear();
-			}
-		}
-	}
-	if (EstimatePayloadBytes(out) <= MaxRawPayloadLen)
-		return;
-
+	// Keep visibility bitmaps and track deltas atomic with the retained bodies.
+	// Dropping them would resurrect missing limbs and armor until the next keyframe.
 	// Tier 4: Trim lowest-priority projectiles (already sorted highest-priority first on I-frames).
 	if (out.proj_events)
 	{
@@ -2166,7 +2236,10 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 		if (!isIFrame)
 		{
 			while (!zb.patches.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+			{
+				mZombieShadow.erase(zb.patches.back().zombie_id);
 				zb.patches.pop_back();
+			}
 		}
 		if (zb.spawns.empty() && zb.patches.empty() && zb.removes.empty())
 			out.zombies.reset();
@@ -2178,8 +2251,13 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 	if (out.loot_events)
 	{
 		auto& lt = *out.loot_events;
-		std::erase_if(lt.snapshots, [](const LootItem& item) { return (item.motion_type & 0x80u) != 0; });
-		std::erase_if(lt.spawns, [](const LootItem& item) { return (item.motion_type & 0x80u) != 0; });
+		auto decorative = [&](const LootItem& item) {
+			if (!(item.motion_type & 0x80u)) return false;
+			mLootShadow.erase(item.coin_id);
+			return true;
+		};
+		std::erase_if(lt.snapshots, decorative);
+		std::erase_if(lt.spawns, decorative);
 		if (lt.snapshots.empty() && lt.spawns.empty() && lt.gones.empty())
 			out.loot_events.reset();
 	}
@@ -2187,6 +2265,34 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 	{
 		out.custom_sprites->entries.clear();
 		if (!mHadCustomSprites) out.custom_sprites.reset();
+	}
+	// Full banks of multi-track plants plus moving loot can alone exceed the raw limit.
+	// Invalidate each omitted sample so it is retried on the next capture.
+	if (out.loot_events)
+	{
+		auto& items = isIFrame ? out.loot_events->snapshots : out.loot_events->spawns;
+		while (!items.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			mLootShadow.erase(items.back().coin_id);
+			items.pop_back();
+		}
+	}
+	if (out.plants)
+	{
+		auto& pl = *out.plants;
+		while (!pl.spawns.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			const auto id = pl.spawns.back().plant_id;
+			pl.spawns.pop_back();
+			std::erase_if(pl.patches, [id](const PlantPatch& p) { return p.plant_id == id; });
+			mPlantShadow.erase(id);
+			mPlantIds.ReleaseByNetId(id);
+		}
+		while (!pl.patches.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
+		{
+			mPlantShadow.erase(pl.patches.back().plant_id);
+			pl.patches.pop_back();
+		}
 	}
 }
 

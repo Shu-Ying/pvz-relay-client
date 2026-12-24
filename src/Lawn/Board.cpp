@@ -1774,7 +1774,13 @@ Rect Board::GetShovelButtonRect() const
 	const auto layout = CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets);
 	if (IsCoopHost())
 		return CoopHudView::ToolRect(layout, 0);
-	const int x = mApp->IsSlotMachineLevel() || mApp->IsSquirrelLevel() ? 600 : GetSeedBankExtraWidth() + 456;
+	return SoloShovelRect(*mApp, mSeedBank->mNumPackets);
+}
+
+Rect Board::SoloShovelRect(LawnApp& app, int count)
+{
+	const auto layout = CoopHudView::GetLayout(app, count);
+	const int x = app.IsSlotMachineLevel() || app.IsSquirrelLevel() ? 600 : SoloBankExtraWidth(count) + 456;
 	return Rect(x + layout.SoloShift(), 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight());
 }
 
@@ -1784,7 +1790,11 @@ Rect Board::GetSuperGloveButtonRect() const
 		return Rect(0, 0, 0, 0);
 	if (IsCoopHost())
 		return CoopHudView::GloveRect(CoopHudView::GetLayout(*mApp, mSeedBank->mNumPackets));
-	const auto shovel = GetShovelButtonRect();
+	return SoloGloveRect(GetShovelButtonRect());
+}
+
+Rect Board::SoloGloveRect(const Rect& shovel)
+{
 	return Rect(shovel.mX + shovel.mWidth, shovel.mY, shovel.mWidth, shovel.mHeight);
 }
 
@@ -7627,28 +7637,17 @@ constexpr int WaveProgressMeterY = 575;
 namespace
 {
 const Rect SpectatorReturn(631, 528, 157, 44);
-struct GiftBankLayout
-{
-	Rect bank, hint;
-	int pitch = 0;
-};
 
-GiftBankLayout GiftBank(Board& board)
+Board::SpectatorGiftBankLayout GiftBank(Board& board)
 {
 	const auto* relay = board.mApp->mRelay.get();
 	if (!relay || !relay->SpectatorTarget() || (!relay->SpectatorSnapshot() && !relay->HasSyncV2SpectatorView()) || relay->GetRoom().observerSeat ||
 		Chat::IsOpen() || !board.mSeedBank || !board.mSeedBank->mNumPackets)
 		return {};
 	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
-	const int left = bounds.entry.mX + bounds.entry.mWidth + 8 - board.mX;
-	const int right = std::min(SpectatorReturn.mX - 12, bounds.safe.mX + bounds.safe.mWidth - board.mX);
-	const int count = board.mSeedBank->mNumPackets;
-	const int pitch = std::min(51, (right - left) / count);
-	if (pitch < 1) return {};
-	const int width = pitch * count;
-	const int x = std::clamp(board.GetSeedBankHudX() + board.mSeedBank->mSeedPackets[0].mX, left, right - width);
-	const int y = bounds.safe.mY + bounds.safe.mHeight - board.mY - 70;
-	return {{x, y, width, 70}, {x, y - 18, width, 18}, pitch};
+	const int bankHeight = IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 87;
+	return Board::ComputeSpectatorGiftBankLayout(bounds.safe, bounds.entry, board.mX, board.mY,
+		board.GetSeedBankHudX(), board.mSeedBank->mNumPackets, bankHeight);
 }
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 const Rect SpectatorResume(100, 107, 268, 44);
@@ -7927,7 +7926,12 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 					mSpectatorGiftDragged = false;
 				}
 				else
+				{
+					const int aGiftCost = aPacket->PlantingCost(false) + (relay.IsInScorePrep() ? 0 : RelayClient::PlantGiftFee);
+					if (SunBalance(0) < aGiftCost)
+						mOutOfMoneyCounter = 70;
 					mApp->PlaySample(Sexy::SOUND_BUZZER);
+				}
 			}
 			else if (relay.SpectatorSnapshot() || relay.HasSyncV2SpectatorView())
 				HandlePlantStatusClick(x, y, true);
@@ -8131,7 +8135,7 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 			auto gift = SpectatorGiftRect(mApp);
 			if (relay->IsInScorePrep()) gift.mHeight += 18;
 			return (!relay->SpectatorSnapshot() && !relay->HasSyncV2SpectatorView()) || SpectatorReturn.Contains(x, y) ||
-				layout.bank.Contains(x, y) || layout.hint.Contains(x, y) ||
+				layout.frame.Contains(x, y) || layout.hint.Contains(x, y) ||
 				(SpectatorSunGiftTarget(*relay) && gift.Contains(x, y)) ||
 				y < mSeedBank->mY + mSeedBank->mHeight ||
 				Rect(120, mSeedBank->mY + mSeedBank->mHeight + 2, 432, 30).Contains(x, y) ||
@@ -8151,11 +8155,42 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 		(!IsRelayScoreMode() && Rect(600, 568, 200, 32).Contains(x, y));
 }
 
+Board::SpectatorGiftBankLayout Board::ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
+	int boardX, int boardY, int preferredBankX, int count, int bankHeight)
+{
+	if (count <= 0) return {};
+	using L = SpectatorGiftBankLayout;
+	static_assert(L::EndCapWidth == CoopHudLayout::EndCapWidth);
+	const int leftOuter = chatEntry.mX + chatEntry.mWidth + 8 - boardX;
+	const int rightObstacle = std::min(L::ProgressMeterLeftX, L::ReturnButtonLeftX) - 8;
+	const int rightOuter = std::min(rightObstacle, safe.mX + safe.mWidth - boardX);
+	const int cardsAvailable = rightOuter - leftOuter - L::SunSlotWidth - L::EndCapWidth;
+	if (cardsAvailable < count) return {};
+	const int pitch = std::min(51, cardsAvailable / count);
+	if (pitch < 1) return {};
+	const int cardsWidth = pitch * count;
+	const int frameWidth = L::SunSlotWidth + cardsWidth + L::EndCapWidth;
+	const int frameH = std::max(bankHeight, L::CardTopOffsetY + L::CardHeight + 8);
+	const int frameX = std::clamp(preferredBankX, leftOuter, rightOuter - frameWidth);
+	const int frameY = safe.mY + safe.mHeight - boardY - frameH;
+	return {
+		Rect(frameX, frameY, frameWidth, frameH),
+		Rect(frameX, frameY, L::SunSlotWidth, frameH),
+		Rect(frameX + L::SunSlotWidth, frameY + L::CardTopOffsetY, cardsWidth, L::CardHeight),
+		Rect(frameX, frameY - 20, frameWidth, 18),
+		frameX + L::SunTextOffsetX,
+		frameY + L::SunTextOffsetY,
+		pitch,
+		count,
+	};
+}
+
 bool Board::GiftBankHit(int x, int y, HitResult* hit)
 {
 	const auto layout = GiftBank(*this);
-	if (!layout.pitch || !layout.bank.Contains(x, y)) return false;
-	auto& packet = mSeedBank->mSeedPackets[(x - layout.bank.mX) / layout.pitch];
+	const int slot = layout.HitSlot(x, y);
+	if (slot < 0 || !mSeedBank || slot >= mSeedBank->mNumPackets) return false;
+	auto& packet = mSeedBank->mSeedPackets[slot];
 	return packet.MouseHitTest(packet.mX + packet.mOffsetX, packet.mY, hit);
 }
 
@@ -8189,7 +8224,7 @@ bool Board::WantsWideMouse(int x, int y)
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
 		const auto layout = GiftBank(*this);
-		return layout.bank.Contains(x, y) || layout.hint.Contains(x, y);
+		return layout.frame.Contains(x, y) || layout.hint.Contains(x, y);
 	}
 	return mSeedBank->MouseHitTest(x, y, &hit);
 }
@@ -14116,10 +14151,17 @@ void Board::DrawProgressMeter(Graphics* g)
 	if (!HasProgressMeter())
 		return;
 
+	DrawProgressMeter(g, *mApp, mCurrentWave, mNumWaves, mProgressMeterWidth,
+		ProgressMeterHasFlags() ? GetNumWavesPerFlag() : 0, mFlagRaiseCounter, this);
+}
+
+void Board::DrawProgressMeter(Graphics* g, LawnApp& app, int wave, int waves, int width, int wavesPerFlag,
+	int flagRaise, Board* local)
+{
 	g->DrawImageCel(Sexy::IMAGE_FLAGMETER, 600, WaveProgressMeterY, 0);
 	int aCelWidth = Sexy::IMAGE_FLAGMETER->GetCelWidth();
 	int aCelHeight = Sexy::IMAGE_FLAGMETER->GetCelHeight();
-	int aClipWidth = PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, mProgressMeterWidth, 0, 143, PvzpCurves::CURVE_LINEAR);
+	int aClipWidth = PvzpAnimateCurve(0, PROGRESS_METER_COUNTER, width, 0, 143, PvzpCurves::CURVE_LINEAR);
 	Rect aSrcRect(aCelWidth - aClipWidth - 7, aCelHeight, aClipWidth, aCelHeight);
 	Rect aDstRect(aCelWidth - aClipWidth + 593, WaveProgressMeterY, aClipWidth, aCelHeight);
 	if (aClipWidth > 0)
@@ -14128,74 +14170,73 @@ void Board::DrawProgressMeter(Graphics* g)
 	// Draw mode-specific text or flags on the meter
 	int aPosX = aCelWidth / 2 + 600;
 	Color aColor(224, 187, 98);
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST)
+	if (local && (app.mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED || app.mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST))
 	{
-		std::string aMatchStr = std::format("{}/{} {}", mChallenge->mChallengeScore, 75, PvzpStringTranslate("[MATCHES]"));
+		std::string aMatchStr = std::format("{}/{} {}", local->mChallenge->mChallengeScore, 75, PvzpStringTranslate("[MATCHES]"));
 		PvzpDrawString(g, aMatchStr, aPosX, 589, Sexy::FONT_DWARVENTODCRAFT12, aColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
-	else if (mApp->IsSquirrelLevel())
+	else if (local && app.IsSquirrelLevel())
 	{
-		std::string aMatchStr = std::format("{}/{} {}", mChallenge->mChallengeScore, 7, PvzpStringTranslate("[SQUIRRELS]"));
+		std::string aMatchStr = std::format("{}/{} {}", local->mChallenge->mChallengeScore, 7, PvzpStringTranslate("[SQUIRRELS]"));
 		PvzpDrawString(g, aMatchStr, aPosX, 589, Sexy::FONT_DWARVENTODCRAFT12, aColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
-	else if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_SLOT_MACHINE)
+	else if (local && app.mGameMode == GameMode::GAMEMODE_CHALLENGE_SLOT_MACHINE)
 	{
-		int aSunMoney = std::clamp(mSunMoney, 0, 2000);
+		int aSunMoney = std::clamp(local->mSunMoney, 0, 2000);
 		std::string aMatchStr = std::format("{}/{} {}", aSunMoney, 2000, PvzpStringTranslate("[SUN]"));
 		PvzpDrawString(g, aMatchStr, aPosX, 589, Sexy::FONT_DWARVENTODCRAFT12, aColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
-	else if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
+	else if (local && app.mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
 	{
-		int aSunMoney = std::clamp(mSunMoney, 0, 1000);
+		int aSunMoney = std::clamp(local->mSunMoney, 0, 1000);
 		std::string aMatchStr = std::format("{}/{} {}", aSunMoney, 1000, PvzpStringTranslate("[SUN]"));
 		PvzpDrawString(g, aMatchStr, aPosX, 589, Sexy::FONT_DWARVENTODCRAFT12, aColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
-	else if (mApp->IsIZombieLevel())
+	else if (local && app.IsIZombieLevel())
 	{
-		std::string aMatchStr = std::format("{}/{} {}", mChallenge->mChallengeScore, 5, PvzpStringTranslate("[BRAINS]"));
+		std::string aMatchStr = std::format("{}/{} {}", local->mChallenge->mChallengeScore, 5, PvzpStringTranslate("[BRAINS]"));
 		PvzpDrawString(g, aMatchStr, aPosX, 589, Sexy::FONT_DWARVENTODCRAFT12, aColor, DrawStringJustification::DS_ALIGN_CENTER);
 	}
-	else if (ProgressMeterHasFlags())
+	else if (wavesPerFlag > 0)
 	{
-		int aNumWavesPerFlag = GetNumWavesPerFlag();
-		int aNumFlagWaves = mNumWaves / aNumWavesPerFlag;
+		int aNumFlagWaves = waves / wavesPerFlag;
 		int aFlagsPosEnd = 590 + aCelWidth;
 		for (int aFlagWave = 1; aFlagWave <= aNumFlagWaves; aFlagWave++)
 		{
 			int aHeight = 0;
-			int aTotalWavesAtFlag = aFlagWave * aNumWavesPerFlag;
-			if (aTotalWavesAtFlag < mCurrentWave)
+			int aTotalWavesAtFlag = aFlagWave * wavesPerFlag;
+			if (aTotalWavesAtFlag < wave)
 			{
 				aHeight = 14;
 			}
-			else if (aTotalWavesAtFlag == mCurrentWave)
+			else if (aTotalWavesAtFlag == wave)
 			{
-				aHeight = PvzpAnimateCurve(100, 0, mFlagRaiseCounter, 0, 14, PvzpCurves::CURVE_LINEAR);
+				aHeight = PvzpAnimateCurve(100, 0, flagRaise, 0, 14, PvzpCurves::CURVE_LINEAR);
 			}
-			int aPosX = PvzpAnimateCurve(0, mNumWaves, aTotalWavesAtFlag, aFlagsPosEnd, 606, PvzpCurves::CURVE_LINEAR);
+			int aPosX = PvzpAnimateCurve(0, waves, aTotalWavesAtFlag, aFlagsPosEnd, 606, PvzpCurves::CURVE_LINEAR);
 			g->DrawImageCel(Sexy::IMAGE_FLAGMETERPARTS, aPosX, 571, 1, 0);
 			g->DrawImageCel(Sexy::IMAGE_FLAGMETERPARTS, aPosX, 572 - aHeight, 2, 0);
 		}
 	}
 
 	g->DrawImage(Sexy::IMAGE_FLAGMETERLEVELPROGRESS, 638, 589);
-	if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
+	if (app.IsRelayRoomMatch() && app.mRelay->GetRoom().hasStage)
 	{
-		const auto& aStage = mApp->mRelay->GetRoom().stage;
+		const auto& aStage = app.mRelay->GetRoom().stage;
 		const std::string aStageStr = std::format("{} {}/{}",
-			mApp->GetString("RELAY_STAGE_PROGRESS", "Stage"), aStage.index, aStage.total);
+			app.GetString("RELAY_STAGE_PROGRESS", "Stage"), aStage.index, aStage.total);
 		BattleHud::DrawOutlinedString(g, aStageStr, aPosX, 553, RelaySlateUi::HudFont(13),
 			Color(255, 235, 176), 1);
 	}
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
-		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST ||
-		mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM ||
-		mApp->IsSquirrelLevel() ||
-		mApp->IsSlotMachineLevel() ||
-		mApp->IsIZombieLevel() ||
-		mApp->IsFinalBossLevel())
+	if (local && (app.mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED ||
+		app.mGameMode == GameMode::GAMEMODE_CHALLENGE_BEGHOULED_TWIST ||
+		app.mGameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM ||
+		app.IsSquirrelLevel() ||
+		app.IsSlotMachineLevel() ||
+		app.IsIZombieLevel() ||
+		app.IsFinalBossLevel()))
 		return;
-	int aHeadProgress = PvzpAnimateCurve(0, 150, mProgressMeterWidth, 0, 135, CURVE_LINEAR);
+	int aHeadProgress = PvzpAnimateCurve(0, 150, width, 0, 135, CURVE_LINEAR);
 	g->DrawImageCel(Sexy::IMAGE_FLAGMETERPARTS, aCelWidth - aHeadProgress + 580, 572, 0, 0);
 }
 
@@ -14541,36 +14582,44 @@ void Board::DrawShovel(Graphics* g)
 		if (mShowShovel)
 		{
 			Rect aShovelRect = GetShovelButtonRect();
-			g->DrawImage(Sexy::IMAGE_SHOVELBANK, aShovelRect.mX, aShovelRect.mY);
-
-			if (HasSuperGlove())
-				CoopHudView::DrawGlove(*mApp, g, GetSuperGloveButtonRect(), false,
-					mCursorObject->mCursorType == CURSOR_TYPE_GLOVE || mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE,
-					mSuperGloveCooldown, true);
-			if (mCursorObject->mCursorType != CursorType::CURSOR_TYPE_SHOVEL)
-			{
-				if (mChallenge->mChallengeState == (ChallengeState)15)
-				{
-					g->SetColorizeImages(true);
-					g->SetColor(GetFlashingColor(mMainCounter, 75));
-				}
-				g->DrawImage(Sexy::IMAGE_SHOVEL, aShovelRect.mX - 7, aShovelRect.mY - 3);
-				g->SetColorizeImages(false);
-			}
-
-			if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mCutScene->IsInShovelTutorial())
-			{
-				const auto& aSettings = mApp->mClientSettings;
-				const std::string aLabel = mApp->GetClientShortcutLabel(aSettings.mShovelKeys);
-				DrawShortcutLabel(g, aLabel, aShovelRect.mX + aShovelRect.mWidth - 3,
-					aShovelRect.mY + aShovelRect.mHeight - 4, aShovelRect.mWidth - 6);
-			}
+			DrawShovel(g, *mApp, aShovelRect, GetSuperGloveButtonRect(), mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL,
+				mCursorObject->mCursorType == CURSOR_TYPE_GLOVE || mCursorObject->mCursorType == CURSOR_TYPE_PLANT_FROM_GLOVE,
+				mSuperGloveCooldown, this);
 		}
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
 		DrawZenButtons(g);
+	}
+}
+
+void Board::DrawShovel(Graphics* g, LawnApp& app, const Rect& aShovelRect, const Rect& glove,
+	bool shovelHeld, bool gloveHeld, int cooldown, Board* local)
+{
+	g->DrawImage(Sexy::IMAGE_SHOVELBANK, aShovelRect.mX, aShovelRect.mY);
+
+	if (glove.mWidth > 0)
+		CoopHudView::DrawGlove(app, g, glove, false,
+			gloveHeld,
+			cooldown, local != nullptr);
+	if (!shovelHeld)
+	{
+		if (local && local->mChallenge->mChallengeState == (ChallengeState)15)
+		{
+			g->SetColorizeImages(true);
+			g->SetColor(GetFlashingColor(local->mMainCounter, 75));
+		}
+		g->DrawImage(Sexy::IMAGE_SHOVEL, aShovelRect.mX - 7, aShovelRect.mY - 3);
+		g->SetColorizeImages(false);
+	}
+
+	if (local && (app.mGameScene == GameScenes::SCENE_PLAYING || local->mCutScene->IsInShovelTutorial()))
+	{
+		const auto& aSettings = app.mClientSettings;
+		const std::string aLabel = app.GetClientShortcutLabel(aSettings.mShovelKeys);
+		DrawShortcutLabel(g, aLabel, aShovelRect.mX + aShovelRect.mWidth - 3,
+			aShovelRect.mY + aShovelRect.mHeight - 4, aShovelRect.mWidth - 6);
 	}
 }
 
@@ -16484,11 +16533,9 @@ void Board::DrawRelaySpectatorControls(Graphics* g)
 		if (bank.pitch)
 		{
 			Graphics hint(*g);
-			hint.SetColor(Color(44, 31, 22, 225));
-			hint.FillRect(bank.hint);
 			const bool prep = relay.IsInScorePrep();
-			const auto label = prep ? mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_PREP", "Free during prep · Select a card to gift")
-				: mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Select a card to gift it");
+			const auto label = prep ? mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_PREP", "Gift a card for free during prep")
+				: mApp->GetString("RELAY_SPECTATOR_GIFT_CARD_HINT", "Tap a card to gift");
 			DockText(&hint, bank.hint, label, 11, prep ? Color(245, 215, 110) : Color(255, 235, 176));
 		}
 	}
@@ -19289,13 +19336,27 @@ void Board::Draw(Graphics* g)
 		if (bank.pitch)
 		{
 			Graphics strip(*g);
-			strip.SetColor(Color(51, 36, 22, 230));
-			strip.FillRect(bank.bank);
-			for (int i = 0; i < mSeedBank->mNumPackets; ++i)
+			// Reuse the complete native IMAGE_SEEDBANK left sun slot + card trough + right cap.
+			using L = SpectatorGiftBankLayout;
+			const int sunW = L::SunSlotWidth;
+			const int cap = L::EndCapWidth;
+			const int h = IMAGE_SEEDBANK->GetHeight();
+			const int w = IMAGE_SEEDBANK->GetWidth();
+			strip.DrawImage(IMAGE_SEEDBANK, bank.frame.mX, bank.frame.mY, Rect(0, 0, sunW, h));
+			strip.DrawImage(IMAGE_SEEDBANK, Rect(bank.cards.mX, bank.frame.mY, bank.cards.mWidth, h),
+				Rect(sunW, 0, w - sunW - cap, h));
+			strip.DrawImage(IMAGE_SEEDBANK, bank.cards.mX + bank.cards.mWidth, bank.frame.mY,
+				Rect(w - cap, 0, cap, h));
+			const std::string sunLabel = std::to_string(std::max(SunBalance(0), 0));
+			const Color sunColor = (mOutOfMoneyCounter > 0 && mOutOfMoneyCounter % 20 < 10)
+				? Color(255, 0, 0) : Color(0, 0, 0);
+			PvzpDrawString(&strip, sunLabel, bank.sunTextX, bank.sunTextY,
+				FONT_CONTINUUMBOLD14, sunColor, DrawStringJustification::DS_ALIGN_CENTER);
+			for (int i = 0; i < bank.count; ++i)
 			{
 				auto& packet = mSeedBank->mSeedPackets[i];
 				if (!packet.mVisible || packet.mPacketType == SEED_NONE) continue;
-				const Rect box(bank.bank.mX + i * bank.pitch, bank.bank.mY, bank.pitch, 70);
+				const Rect box = bank.SlotRect(i);
 				Graphics card(strip);
 				card.ClipRect(box);
 				card.Translate(box.mX - packet.mOffsetX, box.mY);
@@ -20965,7 +21026,11 @@ int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
 	if (mApp->IsSlotMachineLevel())			return theIndex * 59 + 247;
 	if (HasConveyorBeltSeedBank())			return theIndex * 50 + 91;
 
-	const int aCount = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	return SoloPacketX(theIndex, thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets);
+}
+
+int Board::SoloPacketX(int theIndex, int aCount)
+{
 	if (aCount <= 7)		return theIndex * 59 + 85;
 	else if (aCount == 8)	return theIndex * 54 + 81;
 	else if (aCount == 9)	return theIndex * 52 + 80;
@@ -20974,7 +21039,11 @@ int Board::GetSeedPacketPositionX(int theIndex, int thePacketCount)
 
 int Board::GetSeedBankExtraWidth(int thePacketCount) const
 {
-	const int aNumPackets = thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets;
+	return SoloBankExtraWidth(thePacketCount > 0 ? thePacketCount : mSeedBank->mNumPackets);
+}
+
+int Board::SoloBankExtraWidth(int aNumPackets)
+{
 	if (aNumPackets > SEEDBANK_BASE_MAX)
 		return 153 + 51 * (aNumPackets - SEEDBANK_BASE_MAX);
 	return aNumPackets <= 6 ? 0 : aNumPackets == 7 ? 60 : aNumPackets == 8 ? 76 : aNumPackets == 9 ? 112 : 153;

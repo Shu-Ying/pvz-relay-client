@@ -874,7 +874,7 @@ static bool PrepGiftLocked(const Coin& coin)
 			coin.mUsableSeedImitater : coin.mUsableSeedType);
 }
 
-void Coin::Draw(Graphics* g)
+void Coin::Draw(Graphics* g, Reanimation* replicaAttachment)
 {
 	g->SetColor(GetColor());
 	if (mType == CoinType::COIN_DIAMOND)
@@ -902,6 +902,11 @@ void Coin::Draw(Graphics* g)
 		g->SetColorizeImages(false);
 	}
 
+	if (replicaAttachment)
+	{
+		replicaAttachment->Draw(g);
+		return;
+	}
 	if (mAttachmentID != AttachmentID::ATTACHMENTID_NULL)
 	{
 		Graphics theAttachmentGraphics(*g);
@@ -966,7 +971,7 @@ void Coin::Draw(Graphics* g)
 	}
 	else if (mType == CoinType::COIN_FINAL_SEED_PACKET)
 	{
-		SeedType aSeedType = GetFinalSeedPacketType();
+		SeedType aSeedType = mBoard ? GetFinalSeedPacketType() : mUsableSeedType;
 		g->SetScale(mScale, mScale, 0.0f, 0.0f);
 		DrawSeedPacket(g, 0.5f * (mWidth - mScale * mWidth) + mPosX, 0.5f * (mHeight - mScale * mHeight) + mPosY, aSeedType, SeedType::SEED_NONE, 0.0f, 255, true, false);
 		g->SetScale(1.0f, 1.0f, 0.0f, 0.0f);

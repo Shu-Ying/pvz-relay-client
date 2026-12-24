@@ -93,6 +93,7 @@ constexpr uint16_t ZombieColdTint = ZombieChilled | ZombieFrozen;
 constexpr uint8_t ZombieDirtyPos = 1u << 0;
 constexpr uint8_t ZombieDirtyHealth = 1u << 1;
 constexpr uint8_t ZombieDirtyElements = 1u << 2;
+constexpr uint8_t ZombieDirtyAnim = 1u << 4;
 constexpr uint8_t ZombieDirtyTracks = 1u << 3;
 
 constexpr size_t MaxRawPayloadLen = 32768;
@@ -209,6 +210,10 @@ struct IceLaneEntry
 	bool operator==(const IceLaneEntry&) const = default;
 };
 
+constexpr uint8_t HudShovel = 1, HudGlove = 2, HudShovelHeld = 4, HudGloveHeld = 8;
+constexpr uint8_t SlotActive = 1, SlotRefreshing = 2, SlotJackpot = 4, SlotMagazine = 8,
+	SlotDim = 16, SlotHeld = 32, SlotChosen = 64, SlotMachine = 128;
+
 struct SeedSlotDelta
 {
 	uint8_t slot_idx = 0;
@@ -218,6 +223,8 @@ struct SeedSlotDelta
 	uint8_t flags = 0;
 	uint16_t cd_remaining_cs = 0;
 	uint16_t cd_total_cs = 0;
+	uint16_t cost = 0;
+	uint8_t slide = 0, burst = 0, stars = 0;
 	bool operator==(const SeedSlotDelta&) const = default;
 };
 
@@ -228,6 +235,7 @@ struct EnvCoreData
 	uint16_t total_waves = 0;
 	uint8_t game_mode = 0;
 	uint8_t flags = 0;
+	uint8_t progress = 0, waves_per_flag = 0, flag_raise = 0;
 	bool operator==(const EnvCoreData&) const = default;
 };
 
@@ -258,6 +266,7 @@ struct EnvSlotsData
 {
 	uint16_t glove_cd_ms = 0;
 	std::vector<SeedSlotDelta> slots;
+	uint8_t slot_count = 0, tools = 0;
 	bool operator==(const EnvSlotsData&) const = default;
 };
 
@@ -284,6 +293,26 @@ struct EnvHudSection
 	bool operator==(const EnvHudSection&) const = default;
 };
 
+// mAnimTime is normalized within [start, start + count), never the whole definition.
+struct TrackStyle
+{
+	uint8_t index = 0;
+	int8_t group = 0;
+	uint8_t image = 0; // one-based index into the shared spectator override table
+	bool operator==(const TrackStyle&) const = default;
+};
+
+struct AnimClip
+{
+	uint16_t start = 0, count = 0;
+	int16_t rate_q8 = 0;
+	uint8_t phase = 0, loop = 0;
+	uint8_t blend_ticks = 0;
+	std::vector<TrackStyle> styles;
+	bool operator==(const AnimClip&) const = default;
+};
+using PlantClips = std::array<AnimClip, 4>; // body, then heads 1..3
+
 struct PlantSpawn
 {
 	uint16_t plant_id = 0;
@@ -298,7 +327,7 @@ struct PlantSpawn
 	uint16_t armor = 0;
 	uint16_t max_armor = 0;
 	uint8_t action_tag = 0;
-	uint8_t phase_q8 = 0;
+	PlantClips clips{};
 	bool operator==(const PlantSpawn&) const = default;
 };
 
@@ -307,7 +336,7 @@ struct PlantPatch
 	uint16_t plant_id = 0;
 	uint8_t dirty_bits = 0;
 	uint8_t action_tag = 0;
-	uint8_t phase_q8 = 0;
+	PlantClips clips{};
 	int32_t hp = 0;
 	uint16_t armor = 0;
 	uint8_t elem_type = 0;
@@ -363,6 +392,8 @@ struct ZombieSpawn
 	uint16_t shield_max_hp = 0;
 	std::vector<uint8_t> track_bitmap;
 	std::vector<TrackGroupChange> track_groups;
+	AnimClip clip{};
+	uint8_t dying = 0;
 	bool operator==(const ZombieSpawn&) const = default;
 };
 
@@ -385,6 +416,8 @@ struct ZombiePatch
 	uint8_t death_mark_stacks = 0;
 	uint16_t state_flags = 0;
 	std::vector<TrackGroupChange> track_changes;
+	AnimClip clip{};
+	uint8_t dying = 0;
 	bool operator==(const ZombiePatch&) const = default;
 };
 
@@ -418,6 +451,7 @@ struct ActiveProjSnapshot
 	int16_t vz_q8 = 0;
 	uint32_t spawn_tick = 0;
 	uint16_t target_id = 0;
+	int16_t acc_z_q12 = 0, shadow_y_q4 = 0;
 	bool operator==(const ActiveProjSnapshot&) const = default;
 };
 
@@ -469,6 +503,8 @@ struct ProjEventsSection
 	bool operator==(const ProjEventsSection&) const = default;
 };
 
+constexpr uint8_t LootCollecting = 1, LootGrounded = 2, LootVaseCard = 4;
+
 struct LootItem
 {
 	uint16_t coin_id = 0;
@@ -480,6 +516,8 @@ struct LootItem
 	int16_t end_x_q4 = 0;
 	int16_t end_y_q4 = 0;
 	uint32_t spawn_tick = 0;
+	uint16_t scale_q8 = 256;
+	uint8_t alpha = 255, flags = 0, imitater = 255, width = 60, height = 60;
 	bool operator==(const LootItem&) const = default;
 };
 

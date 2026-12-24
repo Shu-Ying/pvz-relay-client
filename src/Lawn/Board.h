@@ -973,6 +973,46 @@ public:
 	void							CallNextWave();
 	void							DrawNextWaveButton(Graphics* g);
 	void							DrawProgressMeter(Graphics* g);
+	static void DrawProgressMeter(Graphics* g, LawnApp& app, int wave, int waves, int width, int wavesPerFlag,
+		int flagRaise, Board* local = nullptr);
+	static int SoloPacketX(int index, int count);
+	static int SoloBankExtraWidth(int count);
+	static Rect SoloShovelRect(LawnApp& app, int count);
+	static Rect SoloGloveRect(const Rect& shovel);
+	static void DrawShovel(Graphics* g, LawnApp& app, const Rect& shovel, const Rect& glove,
+		bool shovelHeld, bool gloveHeld, int cooldown, Board* local = nullptr);
+	struct SpectatorGiftBankLayout
+	{
+		static constexpr int SunSlotWidth = 79;
+		static constexpr int SunTextOffsetX = 34;
+		static constexpr int SunTextOffsetY = 78;
+		static constexpr int CardTopOffsetY = 8;
+		static constexpr int CardHeight = 70;
+		static constexpr int EndCapWidth = 7;
+		static constexpr int ProgressMeterLeftX = 600;
+		static constexpr int ReturnButtonLeftX = 631;
+
+		Rect frame, sun, cards, hint;
+		int sunTextX = 0;
+		int sunTextY = 0;
+		int pitch = 0;
+		int count = 0;
+
+		Rect SlotRect(int index) const
+		{
+			if (pitch <= 0 || index < 0 || index >= count) return {};
+			return Rect(cards.mX + index * pitch, cards.mY, pitch, cards.mHeight);
+		}
+
+		int HitSlot(int x, int y) const
+		{
+			if (pitch <= 0 || count <= 0 || !cards.Contains(x, y)) return -1;
+			const int idx = (x - cards.mX) / pitch;
+			return (idx >= 0 && idx < count) ? idx : -1;
+		}
+	};
+	static SpectatorGiftBankLayout ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
+		int boardX, int boardY, int preferredBankX, int count, int bankHeight);
 	void							UpdateToolTip(const HitResult* theHitResult = nullptr);
 	Plant*							GetTopPlantAt(int theGridX, int theGridY, PlantPriority thePriority);
 	void							GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn,

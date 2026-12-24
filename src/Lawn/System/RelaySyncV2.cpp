@@ -101,6 +101,54 @@ struct Reader
 	}
 };
 
+void WriteClip(std::vector<uint8_t>& out, const AnimClip& c)
+{
+	PushU16(out, c.start);
+	PushU16(out, c.count);
+	PushI16(out, c.rate_q8);
+	PushU8(out, c.phase);
+	PushU8(out, c.loop);
+	PushU8(out, c.blend_ticks);
+	PushU8(out, static_cast<uint8_t>(c.styles.size()));
+	for (const auto& style : c.styles)
+	{
+		PushU8(out, style.index);
+		PushI8(out, style.group);
+		PushU8(out, style.image);
+	}
+}
+
+bool ReadClip(Reader& r, AnimClip& c)
+{
+	uint8_t count = 0;
+	if (!r.ReadU16(c.start) || !r.ReadU16(c.count) || !r.ReadI16(c.rate_q8) ||
+		!r.ReadU8(c.phase) || !r.ReadU8(c.loop) || c.loop > 5 ||
+		!r.ReadU8(c.blend_ticks) || !r.ReadU8(count)) return false;
+	c.styles.resize(count);
+	for (auto& style : c.styles)
+		if (!r.ReadU8(style.index) || !r.ReadI8(style.group) || !r.ReadU8(style.image)) return false;
+	return true;
+}
+
+void WritePlantClips(std::vector<uint8_t>& out, const PlantClips& clips)
+{
+	uint8_t mask = 0;
+	for (size_t i = 0; i < clips.size(); ++i)
+		if (clips[i].count) mask |= 1u << i;
+	PushU8(out, mask);
+	for (const auto& clip : clips)
+		if (clip.count) WriteClip(out, clip);
+}
+
+bool ReadPlantClips(Reader& r, PlantClips& clips)
+{
+	uint8_t mask = 0;
+	if (!r.ReadU8(mask) || mask > 15) return false;
+	for (size_t i = 0; i < clips.size(); ++i)
+		if ((mask & (1u << i)) && !ReadClip(r, clips[i])) return false;
+	return true;
+}
+
 void WriteSlot(std::vector<uint8_t>& out, const SeedSlotDelta& s)
 {
 	PushU8(out, s.slot_idx);
@@ -110,13 +158,18 @@ void WriteSlot(std::vector<uint8_t>& out, const SeedSlotDelta& s)
 	PushU8(out, s.flags);
 	PushU16(out, s.cd_remaining_cs);
 	PushU16(out, s.cd_total_cs);
+	PushU16(out, s.cost);
+	PushU8(out, s.slide);
+	PushU8(out, s.burst);
+	PushU8(out, s.stars);
 }
 
 bool ReadSlot(Reader& r, SeedSlotDelta& s)
 {
 	return r.ReadU8(s.slot_idx) && r.ReadU8(s.seed_type) && r.ReadU8(s.imitater_type)
 		&& r.ReadU8(s.charges) && r.ReadU8(s.flags)
-		&& r.ReadU16(s.cd_remaining_cs) && r.ReadU16(s.cd_total_cs);
+		&& r.ReadU16(s.cd_remaining_cs) && r.ReadU16(s.cd_total_cs)
+		&& r.ReadU16(s.cost) && r.ReadU8(s.slide) && r.ReadU8(s.burst) && r.ReadU8(s.stars);
 }
 
 void WriteLootItem(std::vector<uint8_t>& out, const LootItem& item)
@@ -130,13 +183,21 @@ void WriteLootItem(std::vector<uint8_t>& out, const LootItem& item)
 	PushI16(out, item.end_x_q4);
 	PushI16(out, item.end_y_q4);
 	PushU32(out, item.spawn_tick);
+	PushU16(out, item.scale_q8);
+	PushU8(out, item.alpha);
+	PushU8(out, item.flags);
+	PushU8(out, item.imitater);
+	PushU8(out, item.width);
+	PushU8(out, item.height);
 }
 
 bool ReadLootItem(Reader& r, LootItem& item)
 {
 	return r.ReadU16(item.coin_id) && r.ReadU8(item.kind) && r.ReadU8(item.motion_type)
 		&& r.ReadU8(item.seed_type) && r.ReadI16(item.start_x_q4) && r.ReadI16(item.start_y_q4)
-		&& r.ReadI16(item.end_x_q4) && r.ReadI16(item.end_y_q4) && r.ReadU32(item.spawn_tick);
+		&& r.ReadI16(item.end_x_q4) && r.ReadI16(item.end_y_q4) && r.ReadU32(item.spawn_tick)
+		&& r.ReadU16(item.scale_q8) && r.ReadU8(item.alpha) && r.ReadU8(item.flags)
+		&& r.ReadU8(item.imitater) && r.ReadU8(item.width) && r.ReadU8(item.height);
 }
 } // namespace
 
@@ -333,6 +394,9 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushU16(out, env.core->total_waves);
 			PushU8(out, env.core->game_mode);
 			PushU8(out, env.core->flags);
+			PushU8(out, env.core->progress);
+			PushU8(out, env.core->waves_per_flag);
+			PushU8(out, env.core->flag_raise);
 		}
 		if (env.score)
 		{
@@ -366,6 +430,8 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 		{
 			if (env.slots->slots.size() > 12) return DecodeError::CountOutOfBounds;
 			PushU16(out, env.slots->glove_cd_ms);
+			PushU8(out, env.slots->slot_count);
+			PushU8(out, env.slots->tools);
 			PushU8(out, static_cast<uint8_t>(env.slots->slots.size()));
 			for (const auto& s : env.slots->slots)
 				WriteSlot(out, s);
@@ -405,7 +471,7 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushU16(out, s.armor);
 			PushU16(out, s.max_armor);
 			PushU8(out, s.action_tag);
-			PushU8(out, s.phase_q8);
+			WritePlantClips(out, s.clips);
 		}
 		for (const auto& p : pl.patches)
 		{
@@ -414,7 +480,7 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			if (p.dirty_bits & PlantDirtyAction)
 			{
 				PushU8(out, p.action_tag);
-				PushU8(out, p.phase_q8);
+				WritePlantClips(out, p.clips);
 			}
 			if (p.dirty_bits & PlantDirtyHealth)
 			{
@@ -471,6 +537,8 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushU16(out, s.extra_helm_max_hp);
 			PushU16(out, s.shield_hp);
 			PushU16(out, s.shield_max_hp);
+			WriteClip(out, s.clip);
+			PushU8(out, s.dying);
 			PushU8(out, static_cast<uint8_t>(s.track_bitmap.size()));
 			out.insert(out.end(), s.track_bitmap.begin(), s.track_bitmap.end());
 			PushU8(out, static_cast<uint8_t>(s.track_groups.size()));
@@ -484,6 +552,11 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 		{
 			PushU16(out, p.zombie_id);
 			PushU8(out, p.dirty_bits);
+			if (p.dirty_bits & ZombieDirtyAnim)
+			{
+				WriteClip(out, p.clip);
+				PushU8(out, p.dying);
+			}
 			if (p.dirty_bits & ZombieDirtyPos)
 			{
 				PushU8(out, p.pos_mode);
@@ -549,6 +622,8 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushI16(out, s.vz_q8);
 			PushU32(out, s.spawn_tick);
 			PushU16(out, s.target_id);
+			PushI16(out, s.acc_z_q12);
+			PushI16(out, s.shadow_y_q4);
 		}
 		for (const auto& s : pr.spawns)
 		{
@@ -727,7 +802,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		{
 			EnvCoreData c{};
 			if (!r.ReadI32(c.sun) || !r.ReadU16(c.wave) || !r.ReadU16(c.total_waves)
-				|| !r.ReadU8(c.game_mode) || !r.ReadU8(c.flags))
+				|| !r.ReadU8(c.game_mode) || !r.ReadU8(c.flags)
+				|| !r.ReadU8(c.progress) || !r.ReadU8(c.waves_per_flag) || !r.ReadU8(c.flag_raise))
 				return DecodeError::Truncated;
 			env.core = c;
 		}
@@ -762,12 +838,12 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		{
 			EnvSlotsData sl{};
 			uint8_t n = 0;
-			if (!r.ReadU16(sl.glove_cd_ms) || !r.ReadU8(n))
+			if (!r.ReadU16(sl.glove_cd_ms) || !r.ReadU8(sl.slot_count) || !r.ReadU8(sl.tools) || !r.ReadU8(n))
 				return DecodeError::Truncated;
-			if (n > 12) return DecodeError::CountOutOfBounds;
+			if (sl.slot_count > 12 || n > sl.slot_count) return DecodeError::CountOutOfBounds;
 			sl.slots.resize(n);
 			for (auto& s : sl.slots)
-				if (!ReadSlot(r, s)) return DecodeError::Truncated;
+				if (!ReadSlot(r, s) || s.slot_idx >= sl.slot_count) return DecodeError::InvalidHeader;
 			env.slots = std::move(sl);
 		}
 		if (subMask & EnvSubBoss)
@@ -794,7 +870,7 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 			if (!r.ReadU16(s.plant_id) || !r.ReadU8(s.row) || !r.ReadU8(s.col) || !r.ReadU8(s.layer)
 				|| !r.ReadU8(s.seed_type) || !r.ReadU8(s.imitater_type) || !r.ReadU8(s.star_and_flags)
 				|| !r.ReadI32(s.hp) || !r.ReadI32(s.max_hp) || !r.ReadU16(s.armor) || !r.ReadU16(s.max_armor)
-				|| !r.ReadU8(s.action_tag) || !r.ReadU8(s.phase_q8))
+				|| !r.ReadU8(s.action_tag) || !ReadPlantClips(r, s.clips))
 				return DecodeError::Truncated;
 			if (!ValidReplicaPlant(s.seed_type, s.imitater_type, s.col, s.row))
 				return DecodeError::InvalidHeader;
@@ -804,7 +880,7 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		{
 			if (!r.ReadU16(p.plant_id) || !r.ReadU8(p.dirty_bits)) return DecodeError::Truncated;
 			if (p.dirty_bits & PlantDirtyAction)
-				if (!r.ReadU8(p.action_tag) || !r.ReadU8(p.phase_q8)) return DecodeError::Truncated;
+				if (!r.ReadU8(p.action_tag) || !ReadPlantClips(r, p.clips)) return DecodeError::Truncated;
 			if (p.dirty_bits & PlantDirtyHealth)
 				if (!r.ReadI32(p.hp) || !r.ReadU16(p.armor)) return DecodeError::Truncated;
 			if (p.dirty_bits & PlantDirtyElement)
@@ -835,7 +911,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				|| !r.ReadI32(s.body_hp) || !r.ReadI32(s.body_max_hp)
 				|| !r.ReadU16(s.helm_hp) || !r.ReadU16(s.helm_max_hp)
 				|| !r.ReadU16(s.extra_helm_hp) || !r.ReadU16(s.extra_helm_max_hp)
-				|| !r.ReadU16(s.shield_hp) || !r.ReadU16(s.shield_max_hp) || !r.ReadU8(bmpLen))
+				|| !r.ReadU16(s.shield_hp) || !r.ReadU16(s.shield_max_hp) || !ReadClip(r, s.clip)
+				|| !r.ReadU8(s.dying) || !r.ReadU8(bmpLen))
 				return DecodeError::Truncated;
 			if (bmpLen > 24) return DecodeError::CountOutOfBounds;
 			if (!r.ReadBytes(bmpLen, s.track_bitmap) || !r.ReadU8(grpLen)) return DecodeError::Truncated;
@@ -848,6 +925,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		for (auto& p : zb.patches)
 		{
 			if (!r.ReadU16(p.zombie_id) || !r.ReadU8(p.dirty_bits)) return DecodeError::Truncated;
+			if ((p.dirty_bits & ZombieDirtyAnim) && (!ReadClip(r, p.clip) || !r.ReadU8(p.dying)))
+				return DecodeError::Truncated;
 			if (p.dirty_bits & ZombieDirtyPos)
 			{
 				if (!r.ReadU8(p.pos_mode) || !r.ReadI16(p.x_q4) || !r.ReadI16(p.y_q4) || !r.ReadI16(p.vx_q8))
@@ -891,7 +970,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 			if (!r.ReadU16(s.proj_id) || !r.ReadU8(s.kind) || !r.ReadU8(s.row) || !r.ReadU8(s.motion_type)
 				|| !r.ReadU16(s.visual_flags) || !r.ReadI16(s.x_q4) || !r.ReadI16(s.y_q4) || !r.ReadI16(s.z_q4)
 				|| !r.ReadI16(s.vx_q8) || !r.ReadI16(s.vy_q8) || !r.ReadI16(s.vz_q8)
-				|| !r.ReadU32(s.spawn_tick) || !r.ReadU16(s.target_id))
+				|| !r.ReadU32(s.spawn_tick) || !r.ReadU16(s.target_id)
+				|| !r.ReadI16(s.acc_z_q12) || !r.ReadI16(s.shadow_y_q4))
 				return DecodeError::Truncated;
 		}
 		pr.spawns.resize(spN);

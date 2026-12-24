@@ -1365,6 +1365,23 @@ void Projectile::UpdateLobMotion()
 	}
 }
 
+float Projectile::ForwardStep() const
+{
+	const float aBaseStep = mProjectileType == PROJECTILE_MAGNET_SCRAP
+		? mVelX : FORWARD_PROJECTILE_SPEED * (mIsSniper ? 1.5f : 1.0f) * (1.0f + mGatlingSpeedPercent / 100.0f);
+	float aStepScale = IsIceLance()
+		? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "lanceSpeedPercent", 15, 0, 200) / 100.0f
+		: mIceLaneBoosted ? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "trailSpeedPercent", 30, 0, 200) / 100.0f : 1.0f;
+	if (mMotionType == MOTION_PUFF)
+	{
+		// Count distance in tenths of the original step, including the final partial step.
+		const int aDistanceBefore = 10 * (mProjectileAge - 1) + 3 * mPuffBoostedSteps;
+		const int aDistanceLeft = 10 * mPuffMaxAge - aDistanceBefore;
+		aStepScale = std::min(aStepScale, std::max(0, aDistanceLeft) / 10.0f);
+	}
+	return aBaseStep * aStepScale;
+}
+
 void Projectile::UpdateNormalMotion()
 {
 	if (mMotionType == ProjectileMotion::MOTION_BACKWARDS)
@@ -1474,21 +1491,9 @@ void Projectile::UpdateNormalMotion()
 	}
 	else
 	{
-		const float aBaseStep = mProjectileType == PROJECTILE_MAGNET_SCRAP
-			? mVelX : FORWARD_PROJECTILE_SPEED * (mIsSniper ? 1.5f : 1.0f) * (1.0f + mGatlingSpeedPercent / 100.0f);
-		float aStepScale = IsIceLance()
-			? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "lanceSpeedPercent", 15, 0, 200) / 100.0f
-			: mIceLaneBoosted ? 1.0f + RelayPerkNumber("snow-pea-frost-rail", "trailSpeedPercent", 30, 0, 200) / 100.0f : 1.0f;
-		if (mMotionType == MOTION_PUFF)
-		{
-			// Count distance in tenths of the original step, including the final partial step.
-			const int aDistanceBefore = 10 * (mProjectileAge - 1) + 3 * mPuffBoostedSteps;
-			const int aDistanceLeft = 10 * mPuffMaxAge - aDistanceBefore;
-			aStepScale = std::min(aStepScale, std::max(0, aDistanceLeft) / 10.0f);
-			if (mIceLaneBoosted)
-				++mPuffBoostedSteps;
-		}
-		mPosX += aBaseStep * aStepScale;
+		mPosX += ForwardStep();
+		if (mMotionType == MOTION_PUFF && mIceLaneBoosted)
+			++mPuffBoostedSteps;
 	}
 
 	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_HIGH_GRAVITY)
@@ -2763,8 +2768,6 @@ void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 void Projectile::DrawShadow(Graphics* g)
 {
 	int aCelCol = 0;
-	float aScale = 1.0f;
-	float aStretch = 1.0f;
 	float aOffsetX = mPosX - mX;
 	float aOffsetY = mPosY - mY;
 
@@ -2788,7 +2791,16 @@ void Projectile::DrawShadow(Graphics* g)
 		aCelCol = 1;
 	}
 
-	switch (mProjectileType)
+	DrawShadow(g, mProjectileType, mMotionType == MOTION_LOBBED, IsCobCannonArtillery(),
+		aOffsetX, mShadowY - mPosY + aOffsetY, mPosZ, aCelCol);
+}
+
+void Projectile::DrawShadow(Graphics* g, ProjectileType type, bool lobbed, bool artillery,
+	float aOffsetX, float aOffsetY, float z, int aCelCol)
+{
+	float aScale = 1.0f;
+	float aStretch = 1.0f;
+	switch (type)
 	{
 	case ProjectileType::PROJECTILE_PEA:
 	case ProjectileType::PROJECTILE_ZOMBIE_PEA:
@@ -2819,7 +2831,7 @@ void Projectile::DrawShadow(Graphics* g)
 
 	case ProjectileType::PROJECTILE_COBBIG:
 		aScale = 1.0f;
-		if (IsCobCannonArtillery())
+		if (artillery)
 		{
 			aStretch = 3.0f;
 			aOffsetX += 57.0f;
@@ -2838,13 +2850,13 @@ void Projectile::DrawShadow(Graphics* g)
 		break;
 	}
 
-	if (mMotionType == ProjectileMotion::MOTION_LOBBED)
+	if (lobbed)
 	{
-		float aHeight = std::clamp(-mPosZ, 0.0f, 200.0f);
+		float aHeight = std::clamp(-z, 0.0f, 200.0f);
 		aScale *= 200.0f / (aHeight + 200.0f);
 	}
 
-	PvzpDrawImageCelScaledF(g, IMAGE_PEA_SHADOWS, aOffsetX, (mShadowY - mPosY + aOffsetY), aCelCol, 0, aScale * aStretch, aScale);
+	PvzpDrawImageCelScaledF(g, IMAGE_PEA_SHADOWS, aOffsetX, aOffsetY, aCelCol, 0, aScale * aStretch, aScale);
 }
 
 void Projectile::Die()

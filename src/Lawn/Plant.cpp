@@ -6398,29 +6398,30 @@ Image* Plant::GetImage(SeedType theSeedType)
 
 void Plant::DrawShadow(Sexy::Graphics* g, float theOffsetX, float theOffsetY)
 {
+	if (mOnBungeeState == PlantOnBungeeState::RISING_WITH_BUNGEE ||
+		(IsOnBoard() && mApp->mGameMode == GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mZenGarden->mGardenType == GARDEN_MAIN))
+		return;
+	DrawShadow(g, theOffsetX, theOffsetY, mSeedType, mState, mBoard && mBoard->StageIsNight(), 0, this);
+}
+
+void Plant::DrawShadow(Graphics* g, float theOffsetX, float theOffsetY, SeedType mSeedType, PlantState mState,
+	bool night, float phase, Plant* local)
+{
 	if (mSeedType == SeedType::SEED_LILYPAD || mSeedType == SeedType::SEED_STARFRUIT || mSeedType == SeedType::SEED_TANGLEKELP ||
 		mSeedType == SeedType::SEED_SEASHROOM || mSeedType == SeedType::SEED_COBCANNON || mSeedType == SeedType::SEED_SPIKEWEED ||
-		mSeedType == SeedType::SEED_SPIKEROCK || mSeedType == SeedType::SEED_GRAVEBUSTER || mSeedType == SeedType::SEED_CATTAIL ||
-		mOnBungeeState == PlantOnBungeeState::RISING_WITH_BUNGEE)
+		mSeedType == SeedType::SEED_SPIKEROCK || mSeedType == SeedType::SEED_GRAVEBUSTER || mSeedType == SeedType::SEED_CATTAIL)
 		return;
 
-	if (IsOnBoard() && mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mZenGarden->mGardenType == GardenType::GARDEN_MAIN)
-		return;
-
-	int aShadowType = 0;
+	Board* board = local ? local->mBoard : nullptr;
 	float aShadowOffsetX = -3.0f;
 	float aShadowOffsetY = 51.0f;
 	float aScale = 1.0f;
-	if (mBoard && mBoard->StageIsNight())
-	{
-		aShadowType = 1;
-	}
 
 	if (mSeedType == SeedType::SEED_SQUASH)
 	{
-		if (mBoard)
+		if (board)
 		{
-			aShadowOffsetY += mBoard->GridToPixelY(mPlantCol, mRow) - mY;
+			aShadowOffsetY += board->GridToPixelY(local->mPlantCol, local->mRow) - local->mY;
 		}
 		aShadowOffsetY += 5.0f;
 	}
@@ -6438,8 +6439,8 @@ void Plant::DrawShadow(Sexy::Graphics* g, float theOffsetX, float theOffsetY)
 		}
 		else if (mState == PlantState::STATE_SUNSHROOM_GROWING)
 		{
-			Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
-			aScale = 0.5f + 0.5f * aBodyReanim->mAnimTime;
+			if (local) phase = local->mApp->ReanimationGet(local->mBodyReanimID)->mAnimTime;
+			aScale = 0.5f + 0.5f * phase;
 		}
 	}
 	else if (mSeedType == SeedType::SEED_UMBRELLA)
@@ -6510,11 +6511,11 @@ void Plant::DrawShadow(Sexy::Graphics* g, float theOffsetX, float theOffsetY)
 	if (Plant::IsFlying(mSeedType))
 	{
 		aShadowOffsetY += 10.0f;
-		if (mBoard && (mBoard->GetTopPlantAt(mPlantCol, mRow, TOPPLANT_ONLY_NORMAL_POSITION) || mBoard->GetTopPlantAt(mPlantCol, mRow, TOPPLANT_ONLY_PUMPKIN)))
+		if (board && (board->GetTopPlantAt(local->mPlantCol, local->mRow, TOPPLANT_ONLY_NORMAL_POSITION) || board->GetTopPlantAt(local->mPlantCol, local->mRow, TOPPLANT_ONLY_PUMPKIN)))
 			return;
 	}
 
-	if (aShadowType == 0)
+	if (!night)
 	{
 		PvzpDrawImageCelCenterScaledF(g, IMAGE_PLANTSHADOW, theOffsetX + aShadowOffsetX, theOffsetY + aShadowOffsetY, 0, aScale, aScale);
 	}

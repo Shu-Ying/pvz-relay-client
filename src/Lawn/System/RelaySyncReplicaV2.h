@@ -3,6 +3,7 @@
 #include "RelaySyncV2.h"
 #include "PlantStatusView.h"
 #include "RelayCoopFrameMath.h"
+#include "WidescreenBush.h"
 
 #include <array>
 #include <cstddef>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 class Board;
@@ -56,6 +58,18 @@ private:
 	float mCurrentRate = 1.0f;
 };
 
+struct ReplicaAnimation
+{
+	AnimClip clip{};
+	float phase = 0.0f, phaseError = 0.0f;
+	float blendLeft = 0.0f, previousPhase = 0.0f;
+	uint16_t previousStart = 0, previousCount = 0;
+	uint8_t previousLoop = 0, blendDuration = 0;
+	void Set(const AnimClip& sample);
+	void Advance(float seconds);
+	bool Apply(Reanimation& anim) const;
+};
+
 struct ReplicaPlant
 {
 	uint16_t id = 0;
@@ -63,12 +77,14 @@ struct ReplicaPlant
 	uint8_t seedType = 0, imitaterType = 255, starAndFlags = 0;
 	int32_t hp = 0, maxHp = 0;
 	uint16_t armor = 0, maxArmor = 0;
-	uint8_t actionTag = 0, phaseQ8 = 0;
+	uint8_t actionTag = 0;
 	uint8_t elemType = 0;
 	uint16_t elemGaugeBp = 0;
 	float rollX = 0.0f, rollY = 0.0f;
 	bool hasRollPos = false;
-	float localAnimPhase = 0.0f;
+	std::array<ReplicaAnimation, 4> animations{};
+	std::vector<std::pair<uint32_t, PlantClips>> pendingClips;
+	void SetClips(const PlantClips& clips);
 };
 
 struct ReplicaZombie
@@ -95,7 +111,8 @@ struct ReplicaZombie
 	std::vector<uint8_t> trackBitmap;
 	std::map<uint8_t, int8_t> nonZeroTracks;
 	float spawnFadeTicks = 35.0f; // 0..35 fade-in for right-edge spawns on bushless wide maps
-	float localAnimPhase = 0.0f;
+	ReplicaAnimation animation{};
+	bool dying = false;
 	bool settling = false;
 	bool ColdTint() const { return (stateFlags & ZombieColdTint) != 0; }
 	bool RegularWalk() const { return !settling && lastPosMode == 0 && vx != 0 && !(stateFlags & (ZombieFreeMotion | ZombieEating | ZombieHardCC)); }
@@ -112,7 +129,9 @@ struct ReplicaProjectile
 	uint16_t visualFlags = 0;
 	float spawnX = 0.0f, spawnY = 0.0f, spawnZ = 0.0f;
 	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
-	uint32_t refTick = 0;
+	uint32_t refTick = 0, spawnTick = 0;
+	float accZ = 0, shadowY = 0;
+	bool visible = false;
 	uint16_t targetZombieId = 0;
 	float xVis = 0.0f, yVis = 0.0f, zVis = 0.0f;
 	bool pendingImpactHold = false;
@@ -126,12 +145,12 @@ struct ReplicaProjectile
 
 struct ReplicaLoot
 {
-	uint16_t id = 0;
-	uint8_t kind = 0, motionType = 0, seedType = 255;
-	float startX = 0.0f, startY = 0.0f, endX = 0.0f, endY = 0.0f;
-	uint32_t spawnTick = 0;
-	float xVis = 0.0f, yVis = 0.0f;
-	bool IsVisualOnly() const { return (motionType & 0x80u) != 0; }
+	std::vector<std::pair<uint32_t, LootItem>> samples;
+	uint32_t goneTick = 0;
+	float xVis = 0, yVis = 0, scale = 1, age = 0, alpha = 255;
+	bool visible = false;
+	ReanimationType AnimationType() const;
+	void Sample(double tick);
 };
 
 struct ReplicaGridItem
@@ -212,6 +231,13 @@ public:
 	// widescreen bush + 35-tick fade-in, BurnAsh / ElectricChar, and Lightning Reed arcs.
 	void Draw(LawnApp& app, Sexy::Graphics* g, bool showHealth, bool showElements, Board* hostBoard = nullptr);
 
+	static bool IsBushEnabledScene(BackgroundType bg, bool fullPool = false);
+	void SetFullPool(bool fullPool);
+	void ResetBushState();
+	bool ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide) const;
+	const WidescreenBush::BushController& BushState() const { return mBush; }
+	bool TakePendingBushRustleSound();
+
 	ReplicaDrawSet BuildDrawSet() const;
 	bool IsZombieHardCC(const ReplicaZombie& z) const;
 
@@ -265,6 +291,7 @@ private:
 	void ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame, bool stateOnlySilent, uint32_t latestTick);
 	void ApplyLoot(const LootEventsSection& sec, bool isIFrame, uint32_t latestTick);
 	void ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bool stateOnlySilent);
+	void UpdateBushSimulation(float dt);
 	float FindEdiblePlantFrontX(uint8_t row, float zombieX) const;
 	bool IsZombiePlantWallExempt(const ReplicaZombie& z) const;
 
@@ -288,6 +315,7 @@ private:
 	std::unordered_map<uint16_t, ReplicaPlant> mPlants;
 	std::unordered_map<uint16_t, ReplicaZombie> mZombies;
 	std::unordered_map<uint16_t, ReplicaProjectile> mProjectiles;
+	std::deque<std::pair<uint32_t, ProjEventsSection>> mPendingProjectiles;
 	std::unordered_map<uint16_t, ReplicaLoot> mLoot;
 	std::unordered_map<uint16_t, ReplicaGridItem> mGridItems;
 	std::vector<TransientEffect> mEffects;
@@ -298,6 +326,9 @@ private:
 	uint64_t mGapDetectedAtMs = 0;
 	uint64_t mLastNackSentMs = 0;
 	uint32_t mPoolCounter = 0;
+	WidescreenBush::BushController mBush;
+	bool mFullPool = false;
+	bool mPendingBushRustleSound = false;
 	ReplicaStats mStats{};
 };
 
@@ -352,6 +383,14 @@ private:
 };
 
 void ResetReplicaRendererCache();
+
+// Shared BattleHud color bindings used by ReplicaWorld::Draw (single source of truth with local battle).
+Sexy::Color ReplicaPlantArmorColor();
+Sexy::Color ReplicaPlantHpColor(float ratio);
+Sexy::Color ReplicaZombieHpColor();
+Sexy::Color ReplicaZombieShieldColor();
+std::pair<Sexy::Color, Sexy::Color> ReplicaZombieHelmetColors();
+Sexy::Color ReplicaElementColor(uint8_t elemType);
 
 // Automated unit & E2E self-test suite for Batch 5C verification (runs headless in <20 ms).
 struct ReplicaSelfTestReport

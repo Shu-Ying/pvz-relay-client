@@ -57,6 +57,28 @@ namespace
 constexpr int RelayMowerSlotCount = 7;
 constexpr unsigned RelayMaxMowerMask = (1U << RelayMowerSlotCount) - 1U;
 constexpr int RelayMaxDifficulty = 3;
+constexpr int kMaxScoreModeSunBudget = 200000;
+constexpr int kMaxRaceOpeningSun = 4000;
+
+// Never echo an unrecognised first word. It can itself be a credential or payload.
+std::string_view SafeRoomCommand(std::string_view line)
+{
+	static constexpr std::string_view commands[] = {
+		"PVZ", "ERR", "GAMECFG", "GAMECFG_DATA", "JOINED", "SYNC_REV", "SYNC_OK", "EXTENSIONS",
+		"MEMBER", "ROOM", "ALLOW_SPECTATE", "GAME_MODE", "OPENING_SUN", "STAGE_SUN", "STAGE",
+		"WAVE", "PREP", "ENDLESS", "RUSH_STATE", "SCORE", "NEXT_STAGE", "SCORE_LEDGER",
+		"PLANT_PREVIEW", "HELD_AUGMENTS", "AUGMENT", "AUGMENT_REROLL_FX", "PERSONAL_CORRUPTIONS",
+		"RESULTCAP", "RESULTS", "RESULTROW", "DEFEATSCENE", "STATE", "BOSS", "SPECTATE",
+		"WATCH_SELF", "WATCH_SEAT", "COOP_SELF", "COOP_SEAT", "COOP_SUN", "CHAT_MSG",
+		"ZOMBIE", "SUN", "CARD", "CARDHEX", "REFUND", "CHARMKILLXP", "ICEFIELDS"
+	};
+	const auto token = line.substr(0, line.find_first_of(" \t\r\n"));
+	for (auto command : commands)
+		if (token == command)
+			return command;
+	return "UNKNOWN";
+}
+
 constexpr unsigned RelayZombieWalkingBobsled = 1U << 3;
 constexpr unsigned RelayZombieVaseHasteShift = 8;
 constexpr unsigned RelayZombieVaseHasteMask = 0xffU << RelayZombieVaseHasteShift;
@@ -2275,7 +2297,14 @@ struct RelayClient::State
 		std::unique_ptr<RelaySpectatorView::SpectatorFramePipeline> pipeline;
 		std::unique_ptr<RelaySyncV2::RelaySyncEncodePipelineV2> syncV2;
 		RelaySyncV2::ReplicaHubV2 syncV2Replica;
-		uint64_t syncV2LastStepMs = 0;
+		uint64_t syncV2LastStepNs = 0;
+		float FrameSeconds()
+		{
+			const auto now = SDL_GetTicksNS();
+			const float dt = syncV2LastStepNs ? static_cast<float>(now - syncV2LastStepNs) * 1e-9f : 0.0f;
+			syncV2LastStepNs = now;
+			return dt;
+		}
 		std::vector<PlantStatusView::PlantEntry> syncV2CoopPlantStatuses;
 		std::vector<PlantStatusView::PlantEntry> syncV2SpecPlantStatuses;
 		RelaySyncV2::RelaySyncEncodePipelineV2& SyncV2()
@@ -3376,6 +3405,22 @@ struct RelayClient::State
 		}
 	}
 
+	void LogRoomParseFailure(std::string_view line, std::string_view reason) const
+	{
+		if (!roomMode || Sexy::GetAppDataFolder().empty())
+			return;
+		const auto path = Sexy::PathFromU8(Sexy::GetAppDataPath("relay-network.log"));
+		std::error_code error;
+		std::filesystem::create_directories(path.parent_path(), error);
+		if (error)
+			return;
+		std::ofstream log(path, std::ios::app);
+		if (log)
+			log << std::format("token={} length={} phase={} match={} syncRev={} reason={}\n",
+				SafeRoomCommand(line), line.size(), room.phase, room.match,
+				pendingSyncRev ? pendingSyncRev : lastSyncRev, reason);
+	}
+
 	void PollTransport(Board* board, uint64_t now)
 	{
 		if (roomClosed)
@@ -3459,11 +3504,13 @@ struct RelayClient::State
 		{
 			if (newline >= lineLimit())
 			{
+				LogRoomParseFailure(std::string_view(incoming).substr(0, newline), "line_too_long");
 				Disconnect(now);
 				return;
 			}
 			const auto line = incoming.substr(0, newline);
 			incoming.erase(0, newline + 1);
+			std::string_view failure = "invalid_room_line";
 			if (line == "JOINED" && !roomMode)
 			{
 				joined = true;
@@ -3474,7 +3521,7 @@ struct RelayClient::State
 					return;
 				replayAfter = 0;
 			}
-			else if (roomMode && HandleRoomLine(board, line, now))
+			else if (roomMode && HandleRoomLine(board, line, now, failure))
 			{
 				if (!HasTransport())
 					return;
@@ -3482,7 +3529,9 @@ struct RelayClient::State
 			}
 			else if (roomMode || !board || !HandleLine(board, line))
 			{
-				if (!roomMode)
+				if (roomMode)
+					LogRoomParseFailure(line, failure);
+				else
 					joinRejected = line == "ERR JOIN";
 				Disconnect(now);
 				return;
@@ -3492,6 +3541,7 @@ struct RelayClient::State
 		}
 		if (incoming.size() > lineLimit())
 		{
+			LogRoomParseFailure(incoming, "line_too_long");
 			Disconnect(now);
 			return;
 		}
@@ -3508,7 +3558,7 @@ struct RelayClient::State
 		}
 	}
 
-	bool HandleRoomLine(Board* board, const std::string& line, uint64_t now)
+	bool HandleRoomLine(Board* board, const std::string& line, uint64_t now, std::string_view& failure)
 	{
 		if (IsOnlineRoom() && line.starts_with("PVZ "))
 			return serverStatus.Read(line, now);
@@ -4580,17 +4630,33 @@ struct RelayClient::State
 			room.hasTransitionLedger = true;
 			return true;
 		}
-		if (line.starts_with("STAGE_SUN "))
+		if (line.starts_with("STAGE_SUN ") || line.starts_with("OPENING_SUN "))
 		{
-			std::istringstream input(line.substr(10));
+			const bool opening = line.starts_with("OPENING_SUN ");
+			std::istringstream input(line.substr(opening ? 12 : 10));
 			uint64_t matchId = 0;
 			int sun = 0;
 			unsigned r0 = 0, r1 = 0, r2 = 0;
 			int freeRerolls = 0;
 			std::string extra;
-			if (!(input >> matchId >> sun >> r0 >> r1 >> r2 >> freeRerolls) || (input >> extra) ||
-				matchId != room.match || sun < 0 || sun > 200000 || freeRerolls < 0 || freeRerolls > 20)
+			// Every full player snapshot sends GAME_MODE before either budget.
+			const int limit = opening && room.gameMode != GameMode::Score ? kMaxRaceOpeningSun : kMaxScoreModeSunBudget;
+			if (!(input >> matchId >> sun) || (!opening && !(input >> r0 >> r1 >> r2 >> freeRerolls)) || (input >> extra))
+			{
+				failure = "invalid_sun_fields";
 				return false;
+			}
+			if (matchId != room.match || sun < 0 || sun > limit || freeRerolls < 0 || freeRerolls > 20)
+			{
+				failure = matchId != room.match ? "match_mismatch" :
+					(sun < 0 || sun > limit ? "sun_out_of_range" : "rerolls_out_of_range");
+				return false;
+			}
+			if (opening)
+			{
+				room.openingSun = sun;
+				return true;
+			}
 			room.stageSunBalance = sun;
 			room.hasStageSun = true;
 			room.plantRerollTiers = {r0, r1, r2};
@@ -4961,17 +5027,6 @@ struct RelayClient::State
 			{
 				room.pendingRestoreBuild = std::move(parsed);
 			}
-			return true;
-		}
-		if (line.starts_with("OPENING_SUN "))
-		{
-			std::istringstream input(line.substr(12));
-			uint64_t matchId = 0;
-			int sun = 0;
-			std::string extra;
-			if (!(input >> matchId >> sun) || (input >> extra) || matchId != room.match || sun < 0 || sun > 4000)
-				return false;
-			room.openingSun = sun;
 			return true;
 		}
 		if (line.starts_with("WAVE "))
@@ -7463,8 +7518,7 @@ void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* ho
 	const std::lock_guard lock(mState->mSpectateMutex);
 	if (!mState->HasSyncV2SpectatorView()) return;
 	const uint64_t now = SDL_GetTicks();
-	const float dt = mState->spectator.syncV2LastStepMs ? std::clamp(static_cast<float>(now - mState->spectator.syncV2LastStepMs) / 1000.0f, 0.001f, 0.05f) : 0.016f;
-	mState->spectator.syncV2LastStepMs = now;
+	const float dt = mState->spectator.FrameSeconds();
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
 	auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
 	rep.SetCoopMode(false);
@@ -7482,8 +7536,7 @@ void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs
 	const std::lock_guard lock(mState->mSpectateMutex);
 	auto& rep = mState->coop.battle;
 	if (!rep.HasValidState()) return;
-	const float dt = mState->spectator.syncV2LastStepMs ? std::clamp(static_cast<float>(nowMs - mState->spectator.syncV2LastStepMs) / 1000.0f, 0.001f, 0.05f) : 0.016f;
-	mState->spectator.syncV2LastStepMs = nowMs;
+	const float dt = mState->spectator.FrameSeconds();
 	rep.SetCoopMode(true);
 	rep.StepSimulation(dt, nowMs);
 	rep.BuildPlantStatusEntries(mState->spectator.syncV2CoopPlantStatuses);
