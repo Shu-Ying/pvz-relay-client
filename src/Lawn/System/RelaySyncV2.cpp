@@ -425,6 +425,43 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 				PushI16(out, env.terrain->fog_offset_q4);
 				for (auto alpha : env.terrain->fog_alpha) PushU8(out, alpha);
 			}
+			if (env.terrain->weather_kind & WeatherFullPool)
+			{
+				if (env.terrain->driftwood.size() > 64) return DecodeError::CountOutOfBounds;
+				PushU8(out, static_cast<uint8_t>(env.terrain->driftwood.size()));
+				for (const auto& dw : env.terrain->driftwood)
+				{
+					PushI16(out, dw.x_q4);
+					PushI16(out, dw.y_q4);
+					PushI16(out, dw.angle_q7);
+					PushU8(out, dw.kind);
+					PushU8(out, dw.value);
+				}
+			}
+			if (env.terrain->weather_kind & WeatherAcidRain)
+			{
+				PushU8(out, env.terrain->acid_shade);
+				PushU16(out, env.terrain->acid_ticks_left);
+			}
+			if (env.terrain->weather_kind & WeatherWaterway)
+			{
+				PushU8(out, env.terrain->waterway_flags);
+				for (const uint16_t rowMask : env.terrain->waterway_pool_mask)
+					PushU16(out, rowMask);
+				if (env.terrain->waterway_flags & 1u)
+				{
+					for (const uint8_t pos : env.terrain->waterway_track_pos) PushU8(out, pos);
+					for (const uint8_t owner : env.terrain->waterway_track_owner) PushU8(out, owner);
+				}
+			}
+			if (env.terrain->weather_kind & WeatherSnowDetails)
+			{
+				PushU8(out, env.terrain->snow_frozen_pool);
+				PushU16(out, env.terrain->snow_phase);
+				PushU8(out, env.terrain->snow_fade);
+				PushU8(out, env.terrain->snow_slide_ticks);
+				PushU16(out, env.terrain->snow_slide_columns);
+			}
 		}
 		if (env.slots)
 		{
@@ -831,6 +868,40 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				if (!r.ReadU8(t.fog_left) || !r.ReadI16(t.fog_offset_q4)) return DecodeError::Truncated;
 				for (auto& alpha : t.fog_alpha)
 					if (!r.ReadU8(alpha)) return DecodeError::Truncated;
+			}
+			if (t.weather_kind & WeatherFullPool)
+			{
+				uint8_t dwCount = 0;
+				if (!r.ReadU8(dwCount)) return DecodeError::Truncated;
+				if (dwCount > 64) return DecodeError::CountOutOfBounds;
+				t.driftwood.resize(dwCount);
+				for (auto& dw : t.driftwood)
+					if (!r.ReadI16(dw.x_q4) || !r.ReadI16(dw.y_q4) || !r.ReadI16(dw.angle_q7) ||
+						!r.ReadU8(dw.kind) || !r.ReadU8(dw.value))
+						return DecodeError::Truncated;
+			}
+			if (t.weather_kind & WeatherAcidRain)
+			{
+				if (!r.ReadU8(t.acid_shade) || !r.ReadU16(t.acid_ticks_left)) return DecodeError::Truncated;
+			}
+			if (t.weather_kind & WeatherWaterway)
+			{
+				if (!r.ReadU8(t.waterway_flags)) return DecodeError::Truncated;
+				for (auto& rowMask : t.waterway_pool_mask)
+					if (!r.ReadU16(rowMask)) return DecodeError::Truncated;
+				if (t.waterway_flags & 1u)
+				{
+					for (auto& pos : t.waterway_track_pos)
+						if (!r.ReadU8(pos)) return DecodeError::Truncated;
+					for (auto& owner : t.waterway_track_owner)
+						if (!r.ReadU8(owner)) return DecodeError::Truncated;
+				}
+			}
+			if (t.weather_kind & WeatherSnowDetails)
+			{
+				if (!r.ReadU8(t.snow_frozen_pool) || !r.ReadU16(t.snow_phase) || !r.ReadU8(t.snow_fade) ||
+					!r.ReadU8(t.snow_slide_ticks) || !r.ReadU16(t.snow_slide_columns))
+					return DecodeError::Truncated;
 			}
 			env.terrain = std::move(t);
 		}

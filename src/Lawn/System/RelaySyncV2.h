@@ -78,10 +78,20 @@ constexpr uint16_t ProjPortal = 1u << 6;
 constexpr uint16_t ProjGround = 1u << 7;
 constexpr uint16_t ProjTidal = 1u << 8;
 constexpr uint16_t ProjAllowHold = 1u << 9;
+constexpr uint16_t ProjCobArtillery = 1u << 10;
+constexpr uint16_t ProjFamilyMeteor = 1u << 11;
+constexpr uint16_t ProjIceLance = 1u << 12;
+constexpr uint16_t ProjSporeWave = 1u << 13;
+constexpr uint16_t ProjReflected = 1u << 14;
+constexpr uint16_t ProjGoldStar = 1u << 15;
 constexpr uint8_t WeatherNone = 0;
 constexpr uint8_t WeatherSnow = 1;
 constexpr uint8_t WeatherLightning = 2;
 constexpr uint8_t WeatherFog = 4;
+constexpr uint8_t WeatherFullPool = 1u << 3;
+constexpr uint8_t WeatherAcidRain = 1u << 4;
+constexpr uint8_t WeatherWaterway = 1u << 5;
+constexpr uint8_t WeatherSnowDetails = 1u << 6;
 constexpr uint8_t SpriteBossPose = 1;
 constexpr uint8_t SpriteGround = 2;
 constexpr uint8_t SpriteAbsoluteFrame = 4;
@@ -250,6 +260,16 @@ struct EnvScoreData
 	bool operator==(const EnvScoreData&) const = default;
 };
 
+struct DriftwoodEntry
+{
+	int16_t x_q4 = 0;
+	int16_t y_q4 = 0;
+	int16_t angle_q7 = 0;
+	uint8_t kind = 0;
+	uint8_t value = 0;
+	bool operator==(const DriftwoodEntry&) const = default;
+};
+
 struct EnvTerrainData
 {
 	uint8_t bg_type = 0;
@@ -259,6 +279,18 @@ struct EnvTerrainData
 	int16_t fog_offset_q4 = 0;
 	std::array<uint8_t, 9 * 7> fog_alpha{}; // column-major, only when WeatherFog is set
 	std::vector<IceLaneEntry> ice_lanes;
+	std::vector<DriftwoodEntry> driftwood; // only when WeatherFullPool is set
+	uint8_t acid_shade = 0;
+	uint16_t acid_ticks_left = 0; // only when WeatherAcidRain is set
+	uint8_t waterway_flags = 0; // bit 0 = has_tracks, only when WeatherWaterway is set
+	std::array<uint16_t, 5> waterway_pool_mask{};
+	std::array<uint8_t, 2> waterway_track_pos{};
+	std::array<uint8_t, 2> waterway_track_owner{};
+	uint8_t snow_frozen_pool = 0; // only when WeatherSnowDetails is set
+	uint16_t snow_phase = 0;
+	uint8_t snow_fade = 0;
+	uint8_t snow_slide_ticks = 0;
+	uint16_t snow_slide_columns = 0;
 	bool operator==(const EnvTerrainData&) const = default;
 };
 

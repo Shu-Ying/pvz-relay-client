@@ -22,6 +22,7 @@
 #pragma once
 
 #include "widget/Widget.h"
+#include "../Board.h"
 #include "../System/RelayCoop.h"
 #include "../System/PlantStatusView.h"
 #include "../System/RelayPerks.h"
@@ -39,6 +40,16 @@ class MessageWidget;
 class CoopStageWidget : public Sexy::Widget
 {
 public:
+	struct ObserverOverlayLayout
+	{
+		Board::TeammateAvatarLayout avatars;
+		Sexy::Rect leaveRect;
+		Sexy::Rect statusBarRect;
+
+		static ObserverOverlayLayout Compute(const Sexy::Rect& viewport, const Sexy::Rect& safe,
+			int memberCount, int leaveWidth, int bankBottom);
+	};
+
 	struct PendingGhost
 	{
 		uint64_t cmdSeq = 0;

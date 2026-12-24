@@ -635,7 +635,8 @@ public:
 		uint32_t ticks, Board* board = nullptr);
 	static void             DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& boss,
 		Board* board = nullptr, const Point* remoteMouse = nullptr,
-		const RelaySpectatorView::Snapshot* snapshot = nullptr);
+		const RelaySpectatorView::Snapshot* snapshot = nullptr,
+		std::span<const BattleHud::ElementReadout> replicaBossElements = {});
 	bool                    IsAcidRainFalling() const { return mAcidRainTicksLeft > 0; }
 	void                    ScheduleAcidRain();
 	void                    UpdateAcidRain();
@@ -1118,6 +1119,27 @@ public:
 	static void                     DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomInfo& room,
 		uint64_t remainingMs, bool hasTeammates, Board* board = nullptr);
 	void							UpdateRelayDefeatScene();
+	struct TeammateAvatarLayout
+	{
+		static constexpr int CompactSize = 36;
+		static constexpr int CompactMargin = 6;
+		Rect safeArea;
+		int visibleLeft = 0;
+		int x = 0;
+		int top = 0;
+		int bottom = 0;
+		int size = 0;
+		int gap = 0;
+		int count = 0;
+		float stack = 0.0f;
+
+		static TeammateAvatarLayout Compute(const Rect& viewport, const Rect& safe, const Rect& chatEntry,
+			int bankBottom, int boardX, int boardY, int count);
+		Rect GetTeammateAvatarRect(int index, bool pool, bool roof) const;
+	};
+	static TeammateAvatarLayout     ComputeTeammateAvatarLayout(const LawnApp& app, int count, const Board* board = nullptr);
+	static int                      HitObserverAvatar(const LawnApp& app, int x, int y, bool pool, bool roof);
+	static void                     DrawObserverAvatars(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof);
 	void							DrawRelaySupport(Graphics* g);
 	static int                      CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof);
 	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);

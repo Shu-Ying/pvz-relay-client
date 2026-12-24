@@ -396,7 +396,7 @@ bool LawnApp::CanPauseNow()
 	if (mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
 		return false;
 
-	return GetDialogCount() <= 0;
+	return !HasVisibleDialog();
 }
 
 void LawnApp::GotFocus()
@@ -2599,7 +2599,21 @@ bool LawnApp::IsRelayRoomMatch() const
 bool LawnApp::IsRelayScoreMode() const
 {
 	return (mAugmentTestActive && mAugmentTest.runMode == AugmentTestRunMode::Score) ||
-		(IsRelayRoomMatch() && mRelay && mRelay->IsScoreMode());
+		((IsRelayRoomMatch() || mCoopStageWidget != nullptr) && mRelay && mRelay->IsScoreMode());
+}
+
+int LawnApp::GetVisibleDialogCount() const
+{
+	int aCount = 0;
+	for (const auto& [aId, aDialog] : mDialogMap)
+	{
+		if (!aDialog)
+			continue;
+		if (aId == Dialogs::DIALOG_RELAY_LOBBY && !aDialog->mVisible)
+			continue;
+		++aCount;
+	}
+	return aCount;
 }
 
 const RelayPerkState& LawnApp::GetRelayPerks() const
@@ -3151,7 +3165,10 @@ void LawnApp::UpdateRelayRoom()
 	// The app loop dispatches pending keyboard and mouse input before UpdateFrames.
 	mRelay->PollRoom(mBoard);
 	if (mCoopStageWidget && (mRelayLeavingRoom || mRelay->IsRoomClosed() ||
-		mRelay->GetRoom().phase != 'P' || mRelay->GetRoom().finish != RelayClient::FinishKind::None))
+		mRelay->GetRoom().finish != RelayClient::FinishKind::None ||
+		(mRelay->GetRoom().observerSeat
+			? (mRelay->GetRoom().phase == 'W' || mRelay->GetRoom().phase == 'X')
+			: mRelay->GetRoom().phase != 'P')))
 		Chat::Close(*this);
 	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
@@ -3208,11 +3225,10 @@ void LawnApp::UpdateRelayRoom()
 	}
 	if (aRoom.observerSeat)
 	{
-		if (!mRelayLeavingRoom && (aRoom.phase == 'P' || aRoom.phase == 'F'))
+		if (!mRelayLeavingRoom && aRoom.phase != 'W' && aRoom.phase != 'X')
 		{
 			ShowCoopStage();
-			if (aRoom.phase == 'P')
-				mRelay->AutoWatchTeammate(*this);
+			mRelay->AutoWatchTeammate(*this);
 			if (mMusic->mCurMusicTune != MUSIC_TUNE_NONE)
 				mMusic->StopAllMusic();
 		}

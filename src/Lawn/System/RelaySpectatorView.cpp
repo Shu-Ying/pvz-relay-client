@@ -195,6 +195,9 @@ Image** const OverrideImages[] = {
     &IMAGE_REANIM_ZOMBIE_SNORKLE_OUTERARM_UPPER2, &IMAGE_REANIM_ZOMBIE_YETI_OUTERARM_UPPER2,
     &IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE1, &IMAGE_REANIM_ZOMBIE_ZAMBONI_1_DAMAGE2,
     &IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE1, &IMAGE_REANIM_ZOMBIE_ZAMBONI_2_DAMAGE2,
+    &IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE1, &IMAGE_REANIM_ZOMBIE_LADDER_1_DAMAGE2,
+    &IMAGE_REANIM_ZOMBIE_HEAD_SUNGLASSES1, &IMAGE_REANIM_ZOMBIE_HEAD_SUNGLASSES2,
+    &IMAGE_REANIM_ZOMBIE_HEAD_SUNGLASSES3, &IMAGE_REANIM_ZOMBIE_HEAD_SUNGLASSES4,
 };
 static_assert(std::size(OverrideImages) <= 256);
 
@@ -2911,12 +2914,12 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
     {
         if (item.type == REANIM_EXPLORER)
             app.mReanimatorCache->DrawCachedZombie(graphics, pose.x - 105, pose.y - 160, ZOMBIE_NORMAL);
-        else
+        else if (IMAGE_PROJECTILEPEA)
         {
-            graphics->SetColor(Color(255, 116, 24));
-            graphics->FillRect(static_cast<int>(pose.x) - 5, static_cast<int>(pose.y) - 11, 10, 22);
-            graphics->SetColor(Color(255, 227, 87));
-            graphics->FillRect(static_cast<int>(pose.x) - 3, static_cast<int>(pose.y) - 6, 6, 12);
+            Graphics flame(*graphics);
+            flame.SetColorizeImages(true);
+            flame.SetColor(Color(255, 148, 48));
+            PvzpDrawImageCelCenterScaledF(&flame, IMAGE_PROJECTILEPEA, pose.x - 14.0f, pose.y - 14.0f, 0, 1.0f, 1.0f);
         }
         return;
     }
@@ -3150,6 +3153,8 @@ Image* LoadSceneBackground(BackgroundType background)
     if (background < BACKGROUND_1_DAY || background > BACKGROUND_6_BOSS)
         return nullptr;
     const auto& [group, image] = backgrounds[background];
+    if (*image)
+        return *image;
     return PvzpLoadResources(group) ? *image : nullptr;
 }
 
@@ -3973,7 +3978,7 @@ void DrawRemoteHudHover(
     bool hideHover)
 {
     if (hideHover || !app.mClientSettings.mShowElementAndTooltip || !app.mWidgetManager ||
-        !app.mWidgetManager->mMouseIn || app.GetDialogCount() != 0)
+        !app.mWidgetManager->mMouseIn || app.HasVisibleDialog())
         return;
 
     const Point mouse(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY);
@@ -4152,7 +4157,7 @@ int BossElements(const Snapshot& snapshot, BattleHud::ElementReadout* out)
 static void DrawPlantHover(LawnApp& app, Graphics& lawn, const Frame& frame, bool pool, bool roof)
 {
     if (!app.mClientSettings.mShowElementAndTooltip || !app.mWidgetManager ||
-        !app.mWidgetManager->mMouseIn || app.GetDialogCount()) return;
+        !app.mWidgetManager->mMouseIn || app.HasVisibleDialog()) return;
     const int x = app.mWidgetManager->mLastMouseX, y = app.mWidgetManager->mLastMouseY;
     if (!LawnEnvironment::IsLawnColumn(x)) return;
     const int col = (x-LAWN_XMIN)/LAWN_TILE_WIDTH;
@@ -5095,20 +5100,21 @@ CoopRawFrame CaptureCoopRaw(
         });
     }
     raw.audio.assign(audio.begin(), audio.end());
-    for (size_t i = 0; i < std::size(CoopLoopedFoley); ++i)
-        if (board.mApp->mSoundSystem->IsFoleyPlaying(CoopLoopedFoley[i]))
-            raw.loopedFoley |= 1u << i;
+    if (board.mApp->mSoundSystem)
+        for (size_t i = 0; i < std::size(CoopLoopedFoley); ++i)
+            if (board.mApp->mSoundSystem->IsFoleyPlaying(CoopLoopedFoley[i]))
+                raw.loopedFoley |= 1u << i;
 
     auto data = std::make_shared<CoopCaptureData>();
     data->background = static_cast<BackgroundType>(std::clamp<int>(board.mBackground, BACKGROUND_1_DAY, BACKGROUND_6_BOSS));
-    data->poolCounter = board.HasWaterTerrain() ? board.mApp->mPoolEffect->mPoolCounter : 0;
+    data->poolCounter = (board.HasWaterTerrain() && board.mApp->mPoolEffect) ? board.mApp->mPoolEffect->mPoolCounter : 0;
     data->waveCount = static_cast<uint8_t>(std::clamp(board.mNumWaves, 0, MAX_ZOMBIE_WAVES));
     data->wave = static_cast<uint8_t>(std::clamp(board.mCurrentWave, 0, static_cast<int>(data->waveCount)));
     data->waveProgress = static_cast<uint8_t>(std::clamp(board.mProgressMeterWidth, 0, PROGRESS_METER_COUNTER));
     data->zombossWarningRow = -1;
 
     Writer envWriter;
-    const bool hugeWaveWarning = board.mAdvice->mMessageStyle == MESSAGE_STYLE_HUGE_WAVE && board.mAdvice->IsBeingDisplayed();
+    const bool hugeWaveWarning = board.mAdvice && board.mAdvice->mMessageStyle == MESSAGE_STYLE_HUGE_WAVE && board.mAdvice->IsBeingDisplayed();
     data->arcLayout = WriteEnvironment(envWriter, board, hugeWaveWarning);
     data->environmentBytes = std::move(envWriter.bytes);
 

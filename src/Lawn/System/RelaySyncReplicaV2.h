@@ -2,6 +2,7 @@
 
 #include "RelaySyncV2.h"
 #include "PlantStatusView.h"
+#include "RelayClient.h"
 #include "RelayCoopFrameMath.h"
 #include "WidescreenBush.h"
 
@@ -22,7 +23,10 @@ class Reanimation;
 enum ReanimationType : uint32_t;
 class LawnApp;
 enum BackgroundType : int32_t;
+struct ZombieHelmVisual;
 
+namespace BattleHud { struct ElementReadout; }
+namespace LawnEnvironment { struct LightSource; }
 namespace Sexy { class Graphics; }
 
 namespace RelaySyncV2
@@ -65,7 +69,7 @@ struct ReplicaAnimation
 	float blendLeft = 0.0f, previousPhase = 0.0f;
 	uint16_t previousStart = 0, previousCount = 0;
 	uint8_t previousLoop = 0, blendDuration = 0;
-	void Set(const AnimClip& sample);
+	void Set(const AnimClip& sample, bool forceSnap = false);
 	void Advance(float seconds);
 	bool Apply(Reanimation& anim) const;
 };
@@ -93,7 +97,11 @@ struct ReplicaZombie
 	uint8_t kind = 0, row = 0;
 	float xAuth = 0.0f, yAuth = 0.0f;
 	float vx = 0.0f; // px per 100Hz tick
-	float altitude = 0.0f;
+	float altitude = 0.0f; // smoothed visual altitude (altAuth + errAlt)
+	float altAuth = 0.0f;
+	float errAlt = 0.0f;
+	float vz = 0.0f; // px per 100Hz tick
+	uint32_t lastAltTick = 0;
 	// Decoupled visual residual: xVis = xAuth + errX, yVis = yAuth + errY
 	float errX = 0.0f, errY = 0.0f;
 	float xVis = 0.0f, yVis = 0.0f;
@@ -118,6 +126,10 @@ struct ReplicaZombie
 	bool RegularWalk() const { return !settling && lastPosMode == 0 && vx != 0 && !(stateFlags & (ZombieFreeMotion | ZombieEating | ZombieHardCC)); }
 	ReanimationType BodyType() const;
 	bool TorchLit(const Reanimation* body) const;
+	bool IsFacingRight(Reanimation* body = nullptr) const;
+	float ReanimScale() const;
+	void ApplyReanimTransform(Reanimation& body, bool facingRight) const;
+	ZombieHelmVisual BuildHelmVisual() const;
 	bool clampedByPlantWall = false;
 	bool lightSnapReset = false;
 };
@@ -134,6 +146,12 @@ struct ReplicaProjectile
 	bool visible = false;
 	uint16_t targetZombieId = 0;
 	float xVis = 0.0f, yVis = 0.0f, zVis = 0.0f;
+	float curX = 0.0f, curY = 0.0f;
+	float curVx = 0.0f, curVy = 0.0f, curVz = 0.0f;
+	float residualX = 0.0f, residualY = 0.0f;
+	float rotation = 0.0f, rotationSpeed = 0.0f;
+	float ageTicks = 0.0f, stepRemainder = 0.0f, homingSpeedScale = 1.0f;
+	bool simInitialized = false;
 	bool pendingImpactHold = false;
 	float holdElapsedMs = 0.0f;
 	float holdX = 0.0f;
@@ -193,6 +211,20 @@ struct ReplicaStats
 using WireBatch = std::vector<std::vector<uint8_t>>;
 uint32_t CatchupTargetTick(const WireBatch& packets, uint8_t seat);
 
+enum class PlantDrawPass : uint8_t
+{
+	Carrier = 0,      // FlowerPot / LilyPad (RENDER_GROUP_NORMAL)
+	PumpkinBack = 1,  // Pumpkin back shell (RenderGroup 1)
+	Main = 2,         // Main plant body + heads (RENDER_GROUP_NORMAL)
+	PumpkinFront = 3, // Pumpkin front carved shell (RENDER_GROUP_NORMAL)
+};
+
+struct PlantDrawOp
+{
+	const ReplicaPlant* plant = nullptr;
+	PlantDrawPass pass = PlantDrawPass::Main;
+};
+
 struct ReplicaDrawSet
 {
 	std::array<std::vector<const ReplicaGridItem*>, 6> grid;
@@ -234,7 +266,15 @@ public:
 	static bool IsBushEnabledScene(BackgroundType bg, bool fullPool = false);
 	void SetFullPool(bool fullPool);
 	void ResetBushState();
-	bool ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide) const;
+	std::vector<LawnEnvironment::LightSource> BuildLightningLightSources(bool pool, bool roof) const;
+	bool IsPointInLightningDarkness(float x, float y, int darkAlpha, std::span<const LawnEnvironment::LightSource> lights) const;
+	bool IsPointInFog(float x, float y, bool accelerated) const;
+	bool ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide,
+		int darkAlpha = 0, std::span<const LawnEnvironment::LightSource> lights = {},
+		bool fogEnabled = false, bool accelerated = true) const;
+	void BuildTilePlantDrawOrder(uint8_t row, uint8_t col, std::vector<PlantDrawOp>& outOps) const;
+	std::optional<RelayClient::StageInfo::BossInfo> ResolveBossInfo(const LawnApp* app = nullptr) const;
+	int ReadBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	const WidescreenBush::BushController& BushState() const { return mBush; }
 	bool TakePendingBushRustleSound();
 

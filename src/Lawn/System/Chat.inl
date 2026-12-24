@@ -286,7 +286,7 @@ static bool keyboard(const SDL_Event &ev) {
     blur();
     return false;
   }
-  if (s.owner->GetDialogCount() || ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+  if (s.owner->HasVisibleDialog() || ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
     blur();
     return false;
   }
@@ -488,7 +488,7 @@ bool Event(const SDL_Event &ev) {
   View b(*app);
   b.board = s.board;
   bool active =
-      app->mClientSettings.mShowInGameChat && !app->GetDialogCount() &&
+      app->mClientSettings.mShowInGameChat && !app->HasVisibleDialog() &&
       (b.board
            ? app->mBoard == b.board && app->mGameScene == SCENE_PLAYING &&
                  (!app->IsRelayRoomMatch() || app->mRelay->GetRoom().finish ==

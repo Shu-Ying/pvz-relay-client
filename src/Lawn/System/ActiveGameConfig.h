@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -27,6 +28,11 @@ inline float WalkLimit(bool ice)
 {
     return static_cast<float>(Number(ice ? "hex_corruption.globalMaxIceWalkSpeedMultiplier" :
         "hex_corruption.globalMaxWalkSpeedMultiplier", ice ? 2.4 : 2.2, 1.0, 10.0));
+}
+inline float JackRushSpeedMultiplier()
+{
+    return static_cast<float>(std::clamp(
+        Number("zombie_mechanics.jack_rush_speed_multiplier", 1.65, -1e6, 1e6), 1.0, 3.0));
 }
 bool Flag(std::string_view path, bool fallback);
 inline double MultiplayerBodyHealthBonusPerExtraSeat()

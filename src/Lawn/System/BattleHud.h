@@ -359,6 +359,130 @@ struct PlantTrack
 	Sexy::Color color;
 };
 
+struct PlantTrackInput
+{
+	int hp = 0;
+	int maxHp = 0;
+	int armor = 0;
+	int maxArmor = 0;
+	bool present = false;
+
+	bool IsFull() const
+	{
+		if (!present)
+			return true;
+		if (hp < maxHp)
+			return false;
+		if (maxArmor > 0 && armor < maxArmor)
+			return false;
+		return true;
+	}
+};
+
+struct PlantCellTrackConfig
+{
+	PlantTrackInput carrier;
+	PlantTrackInput pumpkin;
+	PlantTrackInput main;
+	bool mainIsBonkChoy = false;
+	int bonkEnergy = 0;
+	bool bonkPulse = false;
+	int sunCritChargePercent = 0;
+};
+
+// Single source of truth for multi-layer tile HP/armor/charge track assembly (used by local Board & spectator ReplicaWorld).
+inline int BuildPlantCellTracks(const PlantCellTrackConfig& cfg, std::array<PlantTrack, 6>& outTracks)
+{
+	int count = 0;
+	const bool carrierDamaged = cfg.carrier.present && cfg.carrier.maxHp > 0 && cfg.carrier.hp < cfg.carrier.maxHp;
+
+	if (cfg.pumpkin.present && cfg.pumpkin.maxHp > 0)
+	{
+		if (cfg.mainIsBonkChoy && cfg.pumpkin.armor > 0 && cfg.pumpkin.maxArmor > 0)
+			outTracks[count++] = {3, static_cast<float>(cfg.pumpkin.armor) / static_cast<float>(cfg.pumpkin.maxArmor), COLOR_PUMPKIN_ARMOR};
+		const float pumpkinRatio = static_cast<float>(cfg.pumpkin.hp) / static_cast<float>(cfg.pumpkin.maxHp);
+		if (cfg.main.present && cfg.main.maxHp > 0)
+		{
+			outTracks[count++] = {3, pumpkinRatio, COLOR_PUMPKIN_ARMOR};
+			if (cfg.mainIsBonkChoy && cfg.main.armor > 0 && cfg.main.maxArmor > 0)
+				outTracks[count++] = {3, static_cast<float>(cfg.main.armor) / static_cast<float>(cfg.main.maxArmor), COLOR_PUMPKIN_ARMOR};
+			const float mainRatio = static_cast<float>(cfg.main.hp) / static_cast<float>(cfg.main.maxHp);
+			outTracks[count++] = {4, mainRatio, PlantHpColor(mainRatio)};
+		}
+		else
+		{
+			outTracks[count++] = {4, pumpkinRatio, COLOR_PUMPKIN_ARMOR};
+		}
+		if (carrierDamaged)
+		{
+			const float carrierRatio = static_cast<float>(cfg.carrier.hp) / static_cast<float>(cfg.carrier.maxHp);
+			outTracks[count++] = {2, carrierRatio, COLOR_CARRIER_WARN};
+		}
+	}
+	else if (cfg.main.present && cfg.main.maxHp > 0)
+	{
+		if (cfg.main.armor > 0 && cfg.main.maxArmor > 0)
+		{
+			const float armorRatio = static_cast<float>(cfg.main.armor) / static_cast<float>(cfg.main.maxArmor);
+			outTracks[count++] = {3, armorRatio, COLOR_PUMPKIN_ARMOR};
+		}
+		const float mainRatio = static_cast<float>(cfg.main.hp) / static_cast<float>(cfg.main.maxHp);
+		outTracks[count++] = {4, mainRatio, PlantHpColor(mainRatio)};
+		if (carrierDamaged)
+		{
+			const float carrierRatio = static_cast<float>(cfg.carrier.hp) / static_cast<float>(cfg.carrier.maxHp);
+			outTracks[count++] = {2, carrierRatio, COLOR_CARRIER_WARN};
+		}
+	}
+	else if (cfg.carrier.present && cfg.carrier.maxHp > 0)
+	{
+		const float carrierRatio = static_cast<float>(cfg.carrier.hp) / static_cast<float>(cfg.carrier.maxHp);
+		outTracks[count++] = {4, carrierRatio, PlantHpColor(carrierRatio)};
+	}
+
+	if (cfg.mainIsBonkChoy && cfg.bonkEnergy > 0 && count < 6)
+	{
+		outTracks[count++] = {cfg.bonkPulse ? 3 : 2, static_cast<float>(cfg.bonkEnergy) / 10000.0f, COLOR_SUN_CRIT};
+	}
+	if (cfg.sunCritChargePercent > 0 && count < 4)
+	{
+		outTracks[count++] = {2, static_cast<float>(cfg.sunCritChargePercent) / 100.0f, COLOR_SUN_CRIT};
+	}
+	return count;
+}
+
+inline Sexy::Rect ComputePlantCellFrameRect(int centerX, int anchorY, std::span<const PlantTrack> tracks, int innerW = 42)
+{
+	if (tracks.empty())
+		return {};
+	int sumTrackH = 0;
+	for (const auto& tr : tracks)
+		sumTrackH += tr.height;
+	const int frameW = innerW + 2;
+	const int frameH = sumTrackH + (static_cast<int>(tracks.size()) - 1) + 2;
+	return Sexy::Rect(centerX - frameW / 2, anchorY - frameH, frameW, frameH);
+}
+
+inline void DrawPlantCellTracks(Sexy::Graphics* g, const Sexy::Rect& frame, std::span<const PlantTrack> tracks, int firstTrack = 0)
+{
+	if (tracks.empty() || firstTrack < 0 || firstTrack >= static_cast<int>(tracks.size()))
+		return;
+	const int innerW = frame.mWidth - 2;
+	int visibleH = 2;
+	for (int i = firstTrack; i < static_cast<int>(tracks.size()); ++i)
+		visibleH += tracks[static_cast<size_t>(i)].height + (i > firstTrack ? 1 : 0);
+	const int visibleY = frame.mY + frame.mHeight - visibleH;
+	DrawBeveledRect(g, frame.mX, visibleY, frame.mWidth, visibleH, 1, COLOR_HUD_FRAME);
+	int cursorY = visibleY + 1;
+	for (int i = firstTrack; i < static_cast<int>(tracks.size()); ++i)
+	{
+		const auto& tr = tracks[static_cast<size_t>(i)];
+		DrawHBarFill(g, frame.mX + 1, cursorY, innerW, tr.height, tr.ratio,
+			tr.height == 3 && tr.color == COLOR_SUN_CRIT ? Sexy::Color(255, 255, 210) : tr.color);
+		cursorY += tr.height + 1;
+	}
+}
+
 struct PlantCell
 {
 	int row, col;

@@ -265,7 +265,8 @@ enum DamageFlags : int32_t
 	DAMAGE_SOURCE_RESOLVED = 14, // The original hit already resolved its crit and source damage multiplier.
 	DAMAGE_EXACT_ARMOR_LOSS = 15, // Armor removal or synchronization with an authoritative health value.
 	DAMAGE_DANCER_SHARE = 16,
-	DAMAGE_ELECTRIC_ARC = 17 // Electric finisher without a second elemental application.
+	DAMAGE_ELECTRIC_ARC = 17, // Electric finisher without a second elemental application.
+	DAMAGE_HITS_POPPING_JACK = 18 // Explicit hard-counter penetration for popping Jack-in-the-Box.
 };
 enum class DamageTag : int32_t
 {

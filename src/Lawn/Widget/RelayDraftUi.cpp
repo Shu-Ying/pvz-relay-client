@@ -618,9 +618,7 @@ void DrawDraftCountdownCapsule(Sexy::Graphics* g, int centerX, int y, int second
 		return;
 	const float clamped = std::clamp(ratio, 0.0f, 1.0f);
 	const bool urgent = seconds <= 5;
-	const std::string text = label.empty()
-		? std::format("{}s", std::max(0, seconds))
-		: std::format("{} {}s", label, std::max(0, seconds));
+	const std::string text = FormatDraftCountdownText(seconds, label);
 	Sexy::_Font* font = SmallBoldFont();
 	const int pillW = std::clamp(font->StringWidth(text) + 28, 128, 260);
 	constexpr int pillH = 24;
@@ -1880,6 +1878,13 @@ bool IsPurpleUpgradeSeed(SeedType seed)
 		seed == SEED_WINTERMELON ||
 		seed == SEED_SPIKEROCK ||
 		seed == SEED_COBCANNON;
+}
+
+std::string FormatDraftCountdownText(int seconds, std::string_view label)
+{
+	return label.empty()
+		? std::format("{}s", std::max(0, seconds))
+		: std::string(label);
 }
 
 std::string PlantCooldownBadgeText(LawnApp& app, SeedType seed)

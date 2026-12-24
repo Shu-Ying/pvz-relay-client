@@ -7606,11 +7606,72 @@ BattleChatBounds GetBattleChatBounds(const LawnApp& app, const Board* board = nu
 	const int entryY = viewport.mY + viewport.mHeight - kChatButtonSize - kChatBottomMargin;
 	return {viewport, safe, Rect(entryX, entryY, kChatButtonSize, kChatButtonSize), bank};
 }
+} // namespace
 
+Board::TeammateAvatarLayout Board::TeammateAvatarLayout::Compute(const Rect& viewport, const Rect& safeIn,
+	const Rect& chatEntry, int bankBottom, int boardX, int boardY, int count)
+{
+	Rect safe = safeIn;
+	const float leftExt = static_cast<float>(std::max(0, -safe.mX));
+	const float t = std::clamp(leftExt / 120.0f, 0.0f, 1.0f);
+	const int margin = static_cast<int>(std::lround(std::lerp(
+		static_cast<float>(CompactMargin), 14.0f, t)));
+	const int x = safe.mX + margin;
+	safe.Offset(-boardX, -boardY);
+
+	// The progress strip and incoming sun labels share the bank's top HUD band.
+	// Keep reserving it while spectating, even when the local gift bank moves to the bottom.
+	const int seedBankBottom = bankBottom - boardY;
+	const int top = std::max({seedBankBottom + 20, 110 - boardY, safe.mY + 6});
+	const int bottom = chatEntry.mY - boardY - 10;
+	const int available = std::max(0, bottom - top);
+	int size = std::min(static_cast<int>(std::lround(std::lerp(
+		static_cast<float>(CompactSize), 64.0f, t))), std::max(0, safe.mWidth - margin * 2));
+	// At 4:3 the six-pixel margin leaves 34 pixels before the first plantable column.
+	if (x <= CompactMargin)
+		size = std::min(size, LAWN_XMIN - x);
+	int gap = static_cast<int>(std::lround(std::lerp(8.0f, 14.0f, t)));
+	if (available < count * size + (count - 1) * gap)
+	{
+		gap = std::max(0, available - count * size) / std::max(1, count - 1);
+		size = std::min(size, available / std::max(1, count));
+	}
+	const float stack = std::clamp(static_cast<float>(-x - size) / 40.0f, 0.0f, 1.0f);
+	return {safe, viewport.mX - boardX, x - boardX, top, bottom, size, gap, count, stack};
+}
+
+Rect Board::TeammateAvatarLayout::GetTeammateAvatarRect(int index, bool pool, bool roof) const
+{
+	const int step = size + gap;
+	const int stackedY = top + index * step;
+	const int mowerGaps = pool ? MAX_GRID_SIZE_Y / 2 : MAX_GRID_SIZE_Y - 1;
+	if (stack == 1.0f || count > mowerGaps)
+		return Rect(x, stackedY, size, size);
+
+	// Keep the narrow layout between the parked mowers while the portraits still cross into the lawn.
+	const int row = pool ? index * 2 : index;
+	const int rowGap = (LawnEnvironment::GridDrawY(0, row, pool, roof) + LawnEnvironment::GridDrawY(0, row + 1, pool, roof)) / 2;
+	const int mowerCenter = roof ? 75 : (pool && row == 2 ? 72 : 80);
+	const int compactY = std::clamp(rowGap + mowerCenter - size / 2, stackedY,
+		bottom - size - (count - index - 1) * step);
+	return Rect(x, static_cast<int>(std::lround(std::lerp(static_cast<float>(compactY),
+		static_cast<float>(stackedY), stack))), size, size);
+}
+
+Board::TeammateAvatarLayout Board::ComputeTeammateAvatarLayout(const LawnApp& app, int count, const Board* board)
+{
+	auto [viewport, safe, entry, bankBottom] = GetBattleChatBounds(app, board);
+	return TeammateAvatarLayout::Compute(viewport, safe, entry, bankBottom,
+		board ? board->mX : 0, board ? board->mY : 0, count);
+}
+
+namespace
+{
 struct RelayPortraitLayout
 {
-	static constexpr int CompactSize = 36;
-	static constexpr int CompactMargin = 6;
+	static constexpr int CompactSize = Board::TeammateAvatarLayout::CompactSize;
+	static constexpr int CompactMargin = Board::TeammateAvatarLayout::CompactMargin;
+	Board::TeammateAvatarLayout inner;
 	Rect safeArea;
 	int visibleLeft;
 	int x;
@@ -7623,53 +7684,14 @@ struct RelayPortraitLayout
 
 	Rect Portrait(Board& board, int index) const
 	{
-		const int step = size + gap;
-		const int stackedY = top + index * step;
-		const bool pool = board.StageHasPool();
-		const int mowerGaps = pool ? MAX_GRID_SIZE_Y / 2 : MAX_GRID_SIZE_Y - 1;
-		if (stack == 1.0f || count > mowerGaps)
-			return Rect(x, stackedY, size, size);
-
-		// Keep the narrow layout between the parked mowers while the portraits still cross into the lawn.
-		const int row = pool ? index * 2 : index;
-		const int rowGap = (board.GridToPixelY(0, row) + board.GridToPixelY(0, row + 1)) / 2;
-		const int mowerCenter = board.StageHasRoof() ? 75 : (pool && row == 2 ? 72 : 80);
-		const int compactY = std::clamp(rowGap + mowerCenter - size / 2, stackedY,
-			bottom - size - (count - index - 1) * step);
-		return Rect(x, static_cast<int>(std::lround(std::lerp(static_cast<float>(compactY),
-			static_cast<float>(stackedY), stack))), size, size);
+		return inner.GetTeammateAvatarRect(index, board.StageHasPool(), board.StageHasRoof());
 	}
 };
 
 RelayPortraitLayout GetRelayPortraitLayout(const Board& board, int count)
 {
-	auto [viewport, safe, entry, bankBottom] = GetBattleChatBounds(*board.mApp, &board);
-	const float leftExt = static_cast<float>(std::max(0, -safe.mX));
-	const float t = std::clamp(leftExt / 120.0f, 0.0f, 1.0f);
-	const int margin = static_cast<int>(std::lround(std::lerp(
-		static_cast<float>(RelayPortraitLayout::CompactMargin), 14.0f, t)));
-	const int x = safe.mX + margin;
-	safe.Offset(-board.mX, -board.mY);
-
-	// The progress strip and incoming sun labels share the bank's top HUD band.
-	// Keep reserving it while spectating, even when the local gift bank moves to the bottom.
-	const int seedBankBottom = bankBottom - board.mY;
-	const int top = std::max({seedBankBottom + 20, 110 - board.mY, safe.mY + 6});
-	const int bottom = entry.mY - board.mY - 10;
-	const int available = std::max(0, bottom - top);
-	int size = std::min(static_cast<int>(std::lround(std::lerp(
-		static_cast<float>(RelayPortraitLayout::CompactSize), 64.0f, t))), std::max(0, safe.mWidth - margin * 2));
-	// At 4:3 the six-pixel margin leaves 34 pixels before the first plantable column.
-	if (x <= RelayPortraitLayout::CompactMargin)
-		size = std::min(size, LAWN_XMIN - x);
-	int gap = static_cast<int>(std::lround(std::lerp(8.0f, 14.0f, t)));
-	if (available < count * size + (count - 1) * gap)
-	{
-		gap = std::max(0, available - count * size) / std::max(1, count - 1);
-		size = std::min(size, available / std::max(1, count));
-	}
-	const float stack = std::clamp(static_cast<float>(-x - size) / 40.0f, 0.0f, 1.0f);
-	return {safe, viewport.mX - board.mX, x - board.mX, top, bottom, size, gap, count, stack};
+	const auto inner = Board::ComputeTeammateAvatarLayout(*board.mApp, count, &board);
+	return {inner, inner.safeArea, inner.visibleLeft, inner.x, inner.top, inner.bottom, inner.size, inner.gap, inner.count, inner.stack};
 }
 
 bool RelayPortraitsInteractive(const Board& board, const RelayClient& relay)
@@ -10982,11 +11004,16 @@ void Board::DrawRelayZombossUI(Graphics* g)
 {
 	if (!IsRelayZombossStage())
 		return;
-	DrawRelayZombossUI(g, ActiveBossInfo(), this, nullptr, mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr);
+	std::array<BattleHud::ElementReadout, 2> aReplicaElems{};
+	int aReplicaElemCount = 0;
+	if (mApp->mRelay && mApp->mRelay->HasSyncV2SpectatorView())
+		aReplicaElemCount = mApp->mRelay->SyncV2SpectatorBossElements(aReplicaElems);
+	DrawRelayZombossUI(g, ActiveBossInfo(), this, nullptr, mApp->mRelay ? mApp->mRelay->SpectatorSnapshot() : nullptr,
+		std::span<const BattleHud::ElementReadout>(aReplicaElems.data(), static_cast<size_t>(aReplicaElemCount)));
 }
 
 void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossInfo& aBoss, Board* board, const Point* remoteMouse,
-	const RelaySpectatorView::Snapshot* snapshot)
+	const RelaySpectatorView::Snapshot* snapshot, std::span<const BattleHud::ElementReadout> replicaBossElements)
 {
 	Graphics bossG(*g);
 	g = &bossG;
@@ -11103,8 +11130,16 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 	const bool aSpectating = !board || (board->mApp->mRelay && board->mApp->mRelay->SpectatorTarget());
 	Zombie* aBossZombie = aSpectating ? nullptr : board->ZombieTryToGet(board->mBossZombieId);
 	std::array<BattleHud::ElementReadout, 2> aElems{};
-	const int aElemCount = snapshot ? RelaySpectatorView::BossElements(*snapshot, aElems.data()) :
-		aBossZombie ? BattleHud::ReadZombieElements(*aBossZombie, aElems) : 0;
+	int aElemCount = 0;
+	if (!replicaBossElements.empty())
+	{
+		aElemCount = static_cast<int>(std::min<size_t>(replicaBossElements.size(), aElems.size()));
+		std::copy_n(replicaBossElements.begin(), aElemCount, aElems.begin());
+	}
+	else if (snapshot)
+		aElemCount = RelaySpectatorView::BossElements(*snapshot, aElems.data());
+	else if (aBossZombie)
+		aElemCount = BattleHud::ReadZombieElements(*aBossZombie, aElems);
 	int aLeftMostX = aFrameX;
 
 	if (aElemCount > 0)
@@ -15071,89 +15106,29 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 			std::array<BattleHud::ElementReadout, 2> aElems{};
 			const int aElemCount = aCollectPlantElements(aSlot, aElems);
 
-			auto aPlantFull = [](Plant* p) {
-				if (!p)
-					return true;
-				if (p->mPlantHealth < p->mPlantMaxHealth)
-					return false;
-				if (p->mArmorMaxHealth > 0 && p->mArmorHealth < p->mArmorMaxHealth)
-					return false;
-				return true;
-			};
-			const bool bonk = aSlot.main && aSlot.main->mSeedType == SEED_BONKCHOY;
-			const bool aHasSunCharge = aSlot.main && aSlot.main->MakesSun() && aSlot.main->mSunCritChargePercent > 0;
-			const bool aAllFull = aPlantFull(aSlot.carrier) && aPlantFull(aSlot.main) && aPlantFull(aSlot.pumpkin) && !aHasSunCharge;
+			BattleHud::PlantCellTrackConfig aTrackCfg{};
+			if (aSlot.carrier) aTrackCfg.carrier = {aSlot.carrier->mPlantHealth, aSlot.carrier->mPlantMaxHealth, aSlot.carrier->mArmorHealth, aSlot.carrier->mArmorMaxHealth, true};
+			if (aSlot.pumpkin) aTrackCfg.pumpkin = {aSlot.pumpkin->mPlantHealth, aSlot.pumpkin->mPlantMaxHealth, aSlot.pumpkin->mArmorHealth, aSlot.pumpkin->mArmorMaxHealth, true};
+			if (aSlot.main)
+			{
+				aTrackCfg.main = {aSlot.main->mPlantHealth, aSlot.main->mPlantMaxHealth, aSlot.main->mArmorHealth, aSlot.main->mArmorMaxHealth, true};
+				aTrackCfg.mainIsBonkChoy = aSlot.main->mSeedType == SEED_BONKCHOY;
+				aTrackCfg.bonkEnergy = aSlot.main->mBonkEnergy;
+				aTrackCfg.bonkPulse = aSlot.main->mBonkEnergy >= 10000 && mMainCounter % 60 < 30;
+				aTrackCfg.sunCritChargePercent = aSlot.main->MakesSun() ? aSlot.main->mSunCritChargePercent : 0;
+			}
+			const bool aHasSunCharge = aTrackCfg.sunCritChargePercent > 0;
+			const bool aAllFull = aTrackCfg.carrier.IsFull() && aTrackCfg.main.IsFull() && aTrackCfg.pumpkin.IsFull() && !aHasSunCharge;
 
-			// Assemble tracks top-to-bottom.
+			// Assemble tracks top-to-bottom via shared BattleHud::BuildPlantCellTracks.
 			std::array<BattleHud::PlantTrack, 6> aTracks{};
-			int aTrackCount = 0;
-			const bool aCarrierDamaged = aSlot.carrier && aSlot.carrier->mPlantHealth < aSlot.carrier->mPlantMaxHealth;
-
-			if (aSlot.pumpkin)
-			{
-				if (bonk && aSlot.pumpkin->mArmorHealth > 0 && aSlot.pumpkin->mArmorMaxHealth > 0)
-					aTracks[aTrackCount++] = {3, float(aSlot.pumpkin->mArmorHealth) / aSlot.pumpkin->mArmorMaxHealth, BattleHud::COLOR_PUMPKIN_ARMOR};
-				const float aPumpkinRatio = static_cast<float>(aSlot.pumpkin->mPlantHealth) / static_cast<float>(aSlot.pumpkin->mPlantMaxHealth);
-				if (aSlot.main)
-				{
-					aTracks[aTrackCount++] = {3, aPumpkinRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
-					if (bonk && aSlot.main->mArmorHealth > 0 && aSlot.main->mArmorMaxHealth > 0)
-						aTracks[aTrackCount++] = {3, float(aSlot.main->mArmorHealth) / aSlot.main->mArmorMaxHealth, BattleHud::COLOR_PUMPKIN_ARMOR};
-					const float aMainRatio = static_cast<float>(aSlot.main->mPlantHealth) / static_cast<float>(aSlot.main->mPlantMaxHealth);
-					aTracks[aTrackCount++] = {4, aMainRatio, BattleHud::PlantHpColor(aMainRatio)};
-				}
-				else
-				{
-					aTracks[aTrackCount++] = {4, aPumpkinRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
-				}
-				if (aCarrierDamaged)
-				{
-					const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
-					aTracks[aTrackCount++] = {2, aCarrierRatio, BattleHud::COLOR_CARRIER_WARN};
-				}
-			}
-			else if (aSlot.main)
-			{
-				if (aSlot.main->mArmorHealth > 0 && aSlot.main->mArmorMaxHealth > 0)
-				{
-					const float anArmorRatio = static_cast<float>(aSlot.main->mArmorHealth) / static_cast<float>(aSlot.main->mArmorMaxHealth);
-					aTracks[aTrackCount++] = {3, anArmorRatio, BattleHud::COLOR_PUMPKIN_ARMOR};
-				}
-				const float aMainRatio = static_cast<float>(aSlot.main->mPlantHealth) / static_cast<float>(aSlot.main->mPlantMaxHealth);
-				aTracks[aTrackCount++] = {4, aMainRatio, BattleHud::PlantHpColor(aMainRatio)};
-				if (aCarrierDamaged)
-				{
-					const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
-					aTracks[aTrackCount++] = {2, aCarrierRatio, BattleHud::COLOR_CARRIER_WARN};
-				}
-			}
-			else if (aSlot.carrier)
-			{
-				const float aCarrierRatio = static_cast<float>(aSlot.carrier->mPlantHealth) / static_cast<float>(aSlot.carrier->mPlantMaxHealth);
-				aTracks[aTrackCount++] = {4, aCarrierRatio, BattleHud::PlantHpColor(aCarrierRatio)};
-			}
-
-			if (bonk && aSlot.main->mBonkEnergy > 0)
-			{
-				const int energy = aSlot.main->mBonkEnergy;
-				const bool pulse = energy >= 10000 && mMainCounter % 60 < 30;
-				aTracks[aTrackCount++] = {pulse ? 3 : 2, energy / 10000.0f, BattleHud::COLOR_SUN_CRIT};
-			}
-			if (aHasSunCharge && aTrackCount < 4)
-			{
-				aTracks[aTrackCount++] = {2, static_cast<float>(aSlot.main->mSunCritChargePercent) / 100.0f, BattleHud::COLOR_SUN_CRIT};
-			}
-
+			const int aTrackCount = BattleHud::BuildPlantCellTracks(aTrackCfg, aTracks);
 			if (aTrackCount <= 0)
 				continue;
 
-			int aSumTrackH = 0;
-			for (int i = 0; i < aTrackCount; ++i)
-				aSumTrackH += aTracks[i].height;
-			const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
-			const int aFrameX = aCenterX - aFrameW / 2;
-			const int aFrameY = anAnchorY - aFrameH;
-			cells.push_back({aRow, aCol, aCellBounds, Rect(aFrameX, aFrameY, aFrameW, aFrameH),
+			const Rect aFrame = BattleHud::ComputePlantCellFrameRect(aCenterX, anAnchorY,
+				std::span<const BattleHud::PlantTrack>(aTracks.data(), static_cast<size_t>(aTrackCount)), aInnerW);
+			cells.push_back({aRow, aCol, aCellBounds, aFrame,
 				aAllFull, aSlot.carrier, aSlot.pumpkin, aSlot.main, aTracks, aTrackCount, aElems, aElemCount});
 		}
 	}
@@ -15167,7 +15142,7 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 	{
 		const auto& [aRow, aCol, aCellBounds, frame, aAllFull, carrier, pumpkin, main,
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
-		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth, aFrameH = frame.mHeight;
+		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth;
 		const int aInnerW = aFrameW - 2;
 		const bool aHovered = theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
@@ -15181,16 +15156,8 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 
 		if (aShowHp)
 		{
-			const int aVisibleH = aHideHealth ? aTracks[aFirstTrack].height + 2 : aFrameH;
-			const int aVisibleY = aFrameY + aFrameH - aVisibleH;
-			BattleHud::DrawBeveledRect(g, aFrameX, aVisibleY, aFrameW, aVisibleH, 1, BattleHud::COLOR_HUD_FRAME);
-			int aCursorY = aVisibleY + 1;
-			for (int i = aFirstTrack; i < aTrackCount; ++i)
-			{
-				BattleHud::DrawHBarFill(g, aFrameX + 1, aCursorY, aInnerW, aTracks[i].height, aTracks[i].ratio,
-					aTracks[i].height == 3 && aTracks[i].color == BattleHud::COLOR_SUN_CRIT ? Color(255, 255, 210) : aTracks[i].color);
-				aCursorY += aTracks[i].height + 1;
-			}
+			BattleHud::DrawPlantCellTracks(g, frame,
+				std::span<const BattleHud::PlantTrack>(aTracks.data(), static_cast<size_t>(aTrackCount)), aFirstTrack);
 		}
 
 		if (aShowElemTip)
@@ -15983,7 +15950,13 @@ void Board::AddLightningArcVfx(float theX1, float theY1, float theX2, float theY
 {
 	if (!reedChain && std::ranges::count(mLightningArcs, 0, &LightningArcVfx::reedChain) >= 24)
 		mLightningArcs.erase(std::ranges::find(mLightningArcs, 0, &LightningArcVfx::reedChain));
-	mLightningArcs.push_back({theX1, theY1, theX2, theY2, theColor, theTicks, std::max(1, theTicks), reedChain});
+	const int maxTicks = std::max(1, theTicks);
+	mLightningArcs.push_back({theX1, theY1, theX2, theY2, theColor, theTicks, maxTicks, reedChain});
+	if (RelaySyncV2::IsSyncV2CaptureActive())
+		RelaySyncV2::TapLightningArc(*this, theX1, theY1, theX2, theY2,
+			static_cast<uint8_t>(std::clamp(theColor.mRed, 0, 255)),
+			static_cast<uint8_t>(std::clamp(theColor.mGreen, 0, 255)),
+			static_cast<uint8_t>(std::clamp(theColor.mBlue, 0, 255)), maxTicks, reedChain);
 }
 
 namespace
@@ -16370,6 +16343,99 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 			DrawRelayTooltip(g, rect, RelaySeatName(app, member), RelayTooltipSide::Right);
 	}
 	return target;
+}
+
+int Board::HitObserverAvatar(const LawnApp& app, int x, int y, bool pool, bool roof)
+{
+	if (Chat::IsOpen() || !app.mRelay)
+		return 0;
+	const auto& room = app.mRelay->GetRoom();
+	if (room.phase != 'P' || room.members.empty())
+		return 0;
+	const auto layout = ComputeTeammateAvatarLayout(app, static_cast<int>(room.members.size()), nullptr);
+	if (layout.size <= 0)
+		return 0;
+	for (size_t i = 0; i < room.members.size(); ++i)
+	{
+		const auto& member = room.members[i];
+		if (!member.online)
+			continue;
+		if (layout.GetTeammateAvatarRect(static_cast<int>(i), pool, roof).Contains(x, y))
+			return member.seat;
+	}
+	return 0;
+}
+
+void Board::DrawObserverAvatars(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof)
+{
+	if (Chat::IsOpen() || !app.mRelay || !g)
+		return;
+	const auto& relay = *app.mRelay;
+	const auto& room = relay.GetRoom();
+	if (room.phase != 'P' || room.members.empty())
+		return;
+	const auto layout = ComputeTeammateAvatarLayout(app, static_cast<int>(room.members.size()), nullptr);
+	if (layout.size <= 0 || !IMAGE_BUTTON_LEFT || !IMAGE_BUTTON_RIGHT)
+		return;
+
+	const bool canHover = app.mActive && app.mWidgetManager && app.mWidgetManager->mMouseIn && !app.HasVisibleDialog();
+	const int aStoneWidth = IMAGE_BUTTON_LEFT->GetWidth() + IMAGE_BUTTON_RIGHT->GetWidth();
+	const int aStoneHeight = IMAGE_BUTTON_LEFT->GetHeight();
+	const float scale = static_cast<float>(layout.size) / TeammateAvatarLayout::CompactSize;
+	const auto scaled = [scale](int value) { return std::max(1, static_cast<int>(std::lround(value * scale))); };
+	const int padding = scaled(2);
+	const int badgeSize = scaled(13);
+	const Color aLabelColor(255, 235, 176);
+	const Color anInactiveColor(208, 198, 172);
+
+	for (size_t i = 0; i < room.members.size(); ++i)
+	{
+		const auto& member = room.members[i];
+		const Rect rect = layout.GetTeammateAvatarRect(static_cast<int>(i), pool, roof);
+		const bool hovered = canHover && rect.Contains(mouseX, mouseY);
+		const bool watching = relay.SpectatorTarget() == member.seat;
+
+		Graphics aCard(*g);
+		aCard.ClipRect(rect);
+		Graphics aStone(aCard);
+		aStone.SetScale(static_cast<float>(rect.mWidth) / aStoneWidth, static_cast<float>(rect.mHeight) / aStoneHeight,
+			rect.mX + aStone.mTransX, rect.mY + aStone.mTransY);
+		aStone.SetColorizeImages(!member.online);
+		aStone.SetColor(Color(170, 170, 170));
+		DrawStoneButton(&aStone, rect.mX, rect.mY, aStoneWidth, aStoneHeight, false, false, "");
+
+		const Rect aFrame(rect.mX + padding, rect.mY + padding,
+			rect.mWidth - 2 * padding, rect.mHeight - 2 * padding);
+		if (aFrame.mWidth > 0 && aFrame.mHeight > 0 && app.mReanimatorCache)
+		{
+			Graphics aPortrait(aCard);
+			aPortrait.SetFastStretch(false);
+			if (!member.online)
+			{
+				aPortrait.SetColorizeImages(true);
+				aPortrait.SetColor(Color(255, 255, 255, 128));
+			}
+			app.mReanimatorCache->DrawRelayAvatar(&aPortrait, aFrame,
+				member.avatar, member.avatarToken, member.avatarRev);
+		}
+
+		const Rect badge(rect.mX + rect.mWidth - padding - badgeSize, rect.mY + padding, badgeSize, badgeSize);
+		aCard.SetColor(Color(44, 31, 22, 220));
+		aCard.FillRect(badge);
+		DrawRelayPortraitLabel(&aCard, badge, std::to_string(member.seat), FONT_DWARVENTODCRAFT15,
+			member.online ? aLabelColor : anInactiveColor, scale);
+
+		if (hovered || watching)
+		{
+			aCard.SetColor(watching ? Color(224, 255, 138) : aLabelColor);
+			for (int inset = 0; inset < padding && inset * 2 + 1 < rect.mWidth; ++inset)
+				aCard.DrawRect(rect.mX + inset, rect.mY + inset, rect.mWidth - 1 - inset * 2, rect.mHeight - 1 - inset * 2);
+		}
+		if (hovered)
+		{
+			DrawRelayTooltip(g, rect, RelaySeatName(app, member), RelayTooltipSide::Right, layout.safeArea);
+		}
+	}
 }
 
 void Board::DrawRelaySupport(Graphics* g)
@@ -21846,6 +21912,7 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 		? (1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) | (1U << DamageFlags::DAMAGE_BYPASSES_HELM)
 		: 18U;
 	SetBit(aDamageFlags, DAMAGE_AREA_OR_PIERCING, true);
+	SetBit(aDamageFlags, DAMAGE_HITS_POPPING_JACK, true);
 	if (theSourcePlantId != -1)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK), true);
 	if (theSourcePlantId != -1 || theSource == SEED_COBCANNON)

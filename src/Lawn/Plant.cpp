@@ -947,7 +947,7 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 
 	auto aIsTarget = [&](Zombie* theZombie)
 	{
-		if (theZombie->mDead)
+		if (theZombie->mDead || theZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING)
 			return false;
 		int aDiffY = (theZombie->mZombieType == ZombieType::ZOMBIE_BOSS) ? 0 : (theZombie->mRow - mRow);
 		if (mSeedType == SeedType::SEED_GLOOMSHROOM)
@@ -1270,7 +1270,7 @@ bool Plant::FindStarFruitTarget()
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
-		if (aZombie->mDead)
+		if (aZombie->mDead || aZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING)
 			continue;
 		Rect aZombieRect = aZombie->GetZombieRect();
 		if (aZombie->EffectedByDamage(aDamageRangeFlags) || aZombie->CanHitVaseDrop(aDamageRangeFlags))
@@ -1768,8 +1768,13 @@ void Plant::UpdateShooter()
 	if ((aGloom || aCattail) && mBurstShotsRemaining > 0 && --mBurstSubCountdown <= 0)
 	{
 		if (aGloom)
+		{
 			AddAttachedParticle(mX + 40, mY + 40, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0),
 				ParticleEffect::PARTICLE_GLOOMCLOUD);
+			if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
+				RelaySyncV2::TapFxEvent(*mBoard, 8, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)),
+					static_cast<float>(mX + 40), static_cast<float>(mY + 40), 0, nullptr, 0);
+		}
 		Zombie* aTarget = aCattail ? FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) : nullptr;
 		Fire(aTarget, mRow, PlantWeapon::WEAPON_PRIMARY);
 		--mBurstShotsRemaining;
@@ -2347,6 +2352,8 @@ void Plant::PlayBodyReanim(const char* theTrackName, ReanimLoopType theLoopType,
 	aBodyReanim->mLoopType = theLoopType;
 	aBodyReanim->mLoopCount = 0;
 	aBodyReanim->SetFramesForLayer(theTrackName);
+	if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
+		RelaySyncV2::TapPlantAnimRestart(*mBoard, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)));
 }
 
 namespace
@@ -2355,6 +2362,7 @@ bool IcebergTarget(Zombie* z)
 {
 	// Moving blind-box shells are ground enemies. Dropped vases are stationary props.
 	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->IsVaseDropTarget() &&
+		z->mZombiePhase != ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&
 		z->mHasHead && !z->IsFlying() && z->EffectedByDamage(1U << DAMAGES_GROUND);
 }
 }
@@ -2634,6 +2642,7 @@ void Plant::UpdateBonk(bool advance)
 	};
 	const auto valid = [&](Zombie* z) {
 		return z && !z->IsDeadOrDying() && !z->mMindControlled && !z->mBlowingAway && !z->IsFlying() &&
+			z->mZombiePhase != ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&
 			!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(z))) &&
 			!z->IsTangleKelpTarget() && (z->CanHitVaseDrop(1U << DAMAGES_GROUND) ||
 			(z->mHasHead && z->EffectedByDamage(1U << DAMAGES_GROUND)));
@@ -3291,7 +3300,7 @@ void Plant::DoSquashDamage()
 {
 	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
 	constexpr unsigned int aHitFlags = 18U | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
-		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT);
+		(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT) | (1U << DamageFlags::DAMAGE_HITS_POPPING_JACK);
 	const int aSourceId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
 	Rect aAttackRect = GetPlantAttackRect(PlantWeapon::WEAPON_PRIMARY);
 	const int aRadiusPercent = mBoard ? ActiveStarEffects().radiusPercent : 0;
@@ -4116,8 +4125,9 @@ void Plant::MagnetShroomAttactItem(Zombie* theZombie)
 	else if (theZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_RUNNING)
 	{
 		theZombie->StopZombieSound();
-		theZombie->PickRandomSpeed();
+		theZombie->mJackRushing = false;
 		theZombie->mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+		theZombie->PickRandomSpeed();
 		theZombie->ReanimShowPrefix("Zombie_jackbox_box", RENDER_GROUP_HIDDEN);
 		theZombie->ReanimShowPrefix("Zombie_jackbox_handle", RENDER_GROUP_HIDDEN);
 		theZombie->GetTrackPosition("Zombie_jackbox_box", aMagnetItem->mPosX, aMagnetItem->mPosY);
@@ -5819,6 +5829,9 @@ void Plant::UpdateShooting()
 	{
 		int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
 		AddAttachedParticle(mX + 85, mY + 31, aRenderPosition, ParticleEffect::PARTICLE_FUMECLOUD);
+		if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
+			RelaySyncV2::TapFxEvent(*mBoard, 7, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)),
+				static_cast<float>(mX + 85), static_cast<float>(mY + 31), 0, nullptr, 0);
 	}
 
 	if (mSeedType == SeedType::SEED_GLOOMSHROOM)
@@ -5827,6 +5840,9 @@ void Plant::UpdateShooting()
 		{
 			int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
 			AddAttachedParticle(mX + 40, mY + 40, aRenderPosition, ParticleEffect::PARTICLE_GLOOMCLOUD);
+			if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
+				RelaySyncV2::TapFxEvent(*mBoard, 8, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)),
+					static_cast<float>(mX + 40), static_cast<float>(mY + 40), 0, nullptr, 0);
 		}
 		if (mBurstSubInterval == 0 && (mShootingCounter == 126 || mShootingCounter == 98 || mShootingCounter == 70 || mShootingCounter == 42))
 		{
@@ -6124,49 +6140,22 @@ float PlantFlowerPotHeightOffset(SeedType theSeedType, float theFlowerPotScale)
 	return aHeightOffset + (theFlowerPotScale * aScaleOffsetFix - aScaleOffsetFix);
 }
 
-float PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedType, int theCol, int theRow)
+float PlantDrawHeightOffset(SeedType theSeedType, int theCol, int theRow,
+	bool theHasFlowerPot, bool theIsPoolSquare, bool theHasRoof, bool theHas6Rows, uint32_t theCounter, bool theSquished)
 {
 	float aHeightOffset = 0.0f;
-	Plant* aFlowerPot = theBoard ? theBoard->GetFlowerPotAt(theCol, theRow) : nullptr;
 
-	bool doFloating = false;
-	if (Plant::IsFlying(theSeedType))
+	if (theIsPoolSquare && !Plant::IsFlying(theSeedType))
 	{
-		doFloating = false;
-	}
-	else if (theBoard == nullptr)
-	{
-		if (Plant::IsAquatic(theSeedType))
-		{
-			doFloating = true;
-		}
-	}
-	else if (theBoard->IsPoolSquare(theCol, theRow))
-	{
-		doFloating = true;
-	}
-	else if (thePlant != nullptr && theBoard->mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM)
-	{
-		doFloating = true;
-	}
-
-	if (doFloating)
-	{
-		uint32_t aCounter = theBoard ? theBoard->mMainCounter : gLawnApp->mAppCounter;
-
 		float aPos = theRow * PI + theCol * 0.25f * PI;
-		float aTime = static_cast<float>(aCounter % 200) * (2.0f * PI / 200.0f);
+		float aTime = static_cast<float>(theCounter % 200) * (2.0f * PI / 200.0f);
 		float aFloatingHeight = sin(aPos + aTime) * 2.0f;
 		aHeightOffset += aFloatingHeight;
 	}
 
-	if (theBoard && (thePlant == nullptr || !thePlant->mSquished))
+	if (theHasFlowerPot && !theSquished && theSeedType != SeedType::SEED_FLOWERPOT)
 	{
-		Plant* aPot = aFlowerPot;
-		if (aPot && !aPot->mSquished && theSeedType != SeedType::SEED_FLOWERPOT)
-		{
-			aHeightOffset += PlantFlowerPotHeightOffset(theSeedType, 1.0f);
-		}
+		aHeightOffset += PlantFlowerPotHeightOffset(theSeedType, 1.0f);
 	}
 
 	if (theSeedType == SeedType::SEED_FLOWERPOT)
@@ -6193,10 +6182,6 @@ float PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedTy
 	{
 		aHeightOffset -= 20.0f;
 	}
-	//else if (Plant::IsFlying(theSeedType))
-	//{
-	//    aHeightOffset -= 30.0f;
-	//}
 	else if (theSeedType == SeedType::SEED_CACTUS)
 	{
 		return aHeightOffset;
@@ -6219,30 +6204,26 @@ float PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedTy
 	}
 	else if (theSeedType == SeedType::SEED_SPIKEWEED || theSeedType == SeedType::SEED_SPIKEROCK)
 	{
-		int aBottomRow = 4;
-		if (theBoard && theBoard->StageHas6Rows())
-		{
-			aBottomRow = 5;
-		}
+		int aBottomRow = theHas6Rows ? 5 : 4;
 
 		if (theSeedType == SeedType::SEED_SPIKEROCK)
 		{
 			aHeightOffset += 6.0f;
 		}
 
-		if (aFlowerPot && gLawnApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
+		if (theHasFlowerPot && gLawnApp && gLawnApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 		{
 			aHeightOffset += 5.0f;
 		}
-		else if (theBoard && theBoard->StageHasRoof())
+		else if (theHasRoof)
 		{
 			aHeightOffset += 15.0f;
 		}
-		else if (theBoard && theBoard->IsPoolSquare(theCol, theRow))
+		else if (theIsPoolSquare)
 		{
 			aHeightOffset += 0.0f;
 		}
-		else if (theRow == aBottomRow && theCol >= 7 && theBoard->StageHas6Rows())
+		else if (theRow == aBottomRow && theCol >= 7 && theHas6Rows)
 		{
 			aHeightOffset += 1.0f;
 		}
@@ -6257,6 +6238,24 @@ float PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedTy
 	}
 
 	return aHeightOffset;
+}
+
+float PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedType, int theCol, int theRow)
+{
+	Plant* aFlowerPot = theBoard ? theBoard->GetFlowerPotAt(theCol, theRow) : nullptr;
+	const bool aHasFlowerPot = theBoard && aFlowerPot && !aFlowerPot->mSquished;
+	const bool aSquished = thePlant && thePlant->mSquished;
+	bool aIsPool = false;
+	if (!Plant::IsFlying(theSeedType))
+	{
+		if (theBoard == nullptr)
+			aIsPool = Plant::IsAquatic(theSeedType);
+		else if (theBoard->IsPoolSquare(theCol, theRow) || (thePlant != nullptr && theBoard->mBackground == BackgroundType::BACKGROUND_ZOMBIQUARIUM))
+			aIsPool = true;
+	}
+	const uint32_t aCounter = theBoard ? theBoard->mMainCounter : (gLawnApp ? gLawnApp->mAppCounter : 0u);
+	return PlantDrawHeightOffset(theSeedType, theCol, theRow, aHasFlowerPot, aIsPool,
+		theBoard && theBoard->StageHasRoof(), theBoard && theBoard->StageHas6Rows(), aCounter, aSquished);
 }
 
 void Plant::GetPeaHeadOffset(int& theOffsetX, int& theOffsetY)
@@ -7713,6 +7712,10 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
 		if (aZombie->mDead || aZombie == theExcludedZombie)
+			continue;
+		if (aZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&
+			mSeedType != SeedType::SEED_POTATOMINE && mSeedType != SeedType::SEED_CHOMPER &&
+			mSeedType != SeedType::SEED_EXPLODE_O_NUT)
 			continue;
 		if (aZombie->IsVaseDropTarget() && (mSeedType == SEED_CHOMPER || mSeedType == SEED_TANGLEKELP ||
 			mSeedType == SEED_MAGNETSHROOM || mSeedType == SEED_POTATOMINE))

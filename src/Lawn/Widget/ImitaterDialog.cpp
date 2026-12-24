@@ -163,8 +163,7 @@ void ImitaterDialog::Update()
 		const auto* relay = mApp->mRelay.get();
 		const auto& hud = relay ? relay->CoopHud() : std::nullopt;
 		if (!mApp->mCoopStageWidget || !relay || relay->CoopPhase() != RelayCoop::Phase::Choosing ||
-			!hud || !hud->loadoutRevision || (hud->readyMask & 2) ||
-			CoopHudView::ChoosingSlotForSeed(*hud, SEED_IMITATER) != nullptr)
+			!hud || !hud->loadoutRevision || !CoopHudView::CanChooseImitater(*hud))
 		{
 			mApp->KillDialog(mId);
 			return;

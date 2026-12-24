@@ -978,7 +978,7 @@ namespace PlantStatusView
 void DrawRemote(LawnApp& app, Graphics* g, RemoteState& state,
 	const std::vector<PlantEntry>* frameEntries, int mouseX, int mouseY, bool mouseIn)
 {
-	if (app.GetDialogCount() != 0)
+	if (app.HasVisibleDialog())
 		return;
 	if (frameEntries && !frameEntries->empty())
 	{
@@ -1041,7 +1041,7 @@ void DrawRemote(LawnApp& app, Graphics* g, RemoteState& state,
 
 bool HandleRemoteClick(LawnApp& app, RemoteState& state, int x, int y)
 {
-	if (app.GetDialogCount() != 0 || state.entries.empty())
+	if (app.HasVisibleDialog() || state.entries.empty())
 		return false;
 	if (state.selected != 0)
 	{

@@ -1680,6 +1680,7 @@ void CutScene::DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winne
 {
 	if (ticks <= 0 || winner < 0 || winner >= MutatorCardCount || ticks >= MutatorRevealEndTick)
 		return;
+	Plant::PreloadPlantResources(SEED_UMBRELLA);
 
 	constexpr int centerX = BOARD_WIDTH / 2;
 	constexpr int top = 214, cardWidth = 124, cardHeight = 126, pitch = 136;

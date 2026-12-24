@@ -458,6 +458,8 @@ public:
 	void							Start() override;
 	Dialog*							NewDialog(int theDialogId, bool isModal, const std::string& theDialogHeader, const std::string& theDialogLines, const std::string& theDialogFooter, int theButtonMode) override;
 	bool							KillDialog(int theDialogId) override;
+	int								GetVisibleDialogCount() const;
+	bool							HasVisibleDialog() const { return GetVisibleDialogCount() > 0; }
 	void							ModalOpen() override;
 	void							ModalClose() override;
 	void							PreDisplayHook() override;

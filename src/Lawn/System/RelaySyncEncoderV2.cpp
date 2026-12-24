@@ -1,5 +1,8 @@
 #include "RelaySyncEncoderV2.h"
+#include "ActiveGameConfig.h"
+#include "AttributeResolution.h"
 #include "LawnEnvironment.h"
+#include "PlantStars.h"
 #include "RelaySpectatorView.h"
 
 #include "LawnApp.h"
@@ -112,6 +115,8 @@ struct TapEventBuffers
 	std::vector<TappedProjModify> projModifies;
 	std::vector<TappedProjImpact> projImpacts;
 	std::vector<TappedFx> fxEvents;
+	std::vector<FxEvent> lightningArcs;
+	std::unordered_set<uint32_t> plantAnimRestarts;
 	std::vector<uint8_t> sounds;
 
 	void ClearLocked(const Board* b)
@@ -123,6 +128,8 @@ struct TapEventBuffers
 		projModifies.clear();
 		projImpacts.clear();
 		fxEvents.clear();
+		lightningArcs.clear();
+		plantAnimRestarts.clear();
 		sounds.clear();
 	}
 };
@@ -141,7 +148,7 @@ uint8_t ComputePlantLayer(const Plant& p)
 	return 1;
 }
 
-uint8_t ComputePlantStarAndFlags(const Board& board, const Plant& p)
+uint8_t ComputePlantStarAndFlags(Board& board, Plant& p)
 {
 	const int star = p.mStarLevelOverride >= 0 ? static_cast<int>(p.mStarLevelOverride) : 0;
 	uint8_t out = static_cast<uint8_t>(star & 0x07);
@@ -153,6 +160,8 @@ uint8_t ComputePlantStarAndFlags(const Board& board, const Plant& p)
 		out |= 0x20;
 	if (p.mIsAsleep)
 		out |= 0x40;
+	if (board.IsGoldenSunflower(&p) || board.IsGoldenFlowerPot(&p))
+		out |= 0x80;
 	return out;
 }
 
@@ -236,6 +245,13 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 float SignedZombieSpeed(Zombie& z, uint16_t flags)
 {
 	if (z.IsDeadOrDying() || (flags & (ZombieEating | ZombieHardCC))) return 0.0f;
+	if (z.mThrowMotion == ZombieThrowMotion::Grabbed || z.mZombiePhase == PHASE_LADDER_PLACING)
+		return 0.0f;
+	if (z.mZombiePhase == PHASE_DOLPHIN_IN_JUMP)
+	{
+		const float tiles = static_cast<float>(ActiveGameConfig::Number("zombie_mechanics.dolphin_jump_tiles", 2.0, 0.5, 6.0));
+		return (z.IsWalkingBackwards() ? 1.0f : -1.0f) * (tiles * 80.0f / 120.0f);
+	}
 	if (flags & ZombieKnockback)
 	{
 		// First sample inside the 15-tick quadratic draw slide. The offset points back to the hit.
@@ -245,7 +261,30 @@ float SignedZombieSpeed(Zombie& z, uint16_t flags)
 		return offset * ((left - 1) * (left - 1) / (left * left) - 1);
 	}
 	if (z.mThrowMotion != ZombieThrowMotion::None) return -z.mVelX;
-	return z.IsWalkingBackwards() || z.mZombiePhase == PHASE_DANCER_DANCING_IN ? z.mVelX : -z.mVelX;
+	return (z.IsWalkingBackwards() || z.mZombiePhase == PHASE_DANCER_DANCING_IN ? z.mVelX : -z.mVelX) *
+		z.JackRushMoveMultiplier();
+}
+
+void ComputeDolphinPhaseDrawDelta(const Board& board, const Zombie& z, float& outDx, float& outDy)
+{
+	outDx = 0.0f;
+	outDy = 0.0f;
+	if (z.mZombieType != ZOMBIE_DOLPHIN_RIDER)
+		return;
+	if (board.mHasWaterwayMap && z.IsOnBoard())
+	{
+		if (z.mInPool && !z.mHasObject)
+			outDy += 50.0f;
+		if (z.mZombiePhase == PHASE_DOLPHIN_IN_JUMP)
+			outDx += z.mAltitude;
+		return;
+	}
+	if (z.mZombiePhase == PHASE_DOLPHIN_RIDING)
+		outDx += 70.0f;
+	else if (z.mZombiePhase == PHASE_DOLPHIN_IN_JUMP)
+		outDx += 70.0f + z.mAltitude;
+	else if (z.mZombiePhase == PHASE_DOLPHIN_WALKING_IN_POOL || z.mZombiePhase == PHASE_ZOMBIE_DYING)
+		outDy += 50.0f;
 }
 
 void ExtractZombieTracks(
@@ -310,18 +349,88 @@ LootItem CaptureLoot(Coin& coin, uint16_t netId, uint32_t boardTick)
 	return item;
 }
 
-float ProjectileStepX(const Projectile& pr)
+void ProjectileVelocity(const Projectile& pr, const Board* board, float& outVx, float& outVy, float& outVz)
 {
-	if (pr.mIsRicochet || pr.IsReflected() || pr.mProjectileType == PROJECTILE_BLOOMERANG) return pr.mVelX;
+	outVz = pr.mVelZ;
+	if (pr.IsCobCannonArtillery())
+	{
+		using namespace CobCannonTuning;
+		const double ratio = 1.0 - pr.mCobFlightReducePercent / 100.0;
+		const int ascent = std::max(1, AttributeResolution::ResolveReducedDuration(AscentDuration, ratio, AttributeResolution::MIN_CD_RATIO));
+		const int descent = std::max(1, AttributeResolution::ResolveReducedDuration(DescentDuration, ratio, AttributeResolution::MIN_CD_RATIO));
+		outVx = 0.0f;
+		outVy = 0.0f;
+		outVz = pr.mProjectileAge < ascent
+			? (ApexHeight / static_cast<float>(ascent))
+			: ((ImpactHeight - ApexHeight) / static_cast<float>(descent));
+		return;
+	}
+	if (pr.mIsRicochet)
+	{
+		if (board && pr.mTargetZombieID != ZOMBIEID_NULL)
+		{
+			if (Zombie* z = const_cast<Board*>(board)->ZombieTryToGet(pr.mTargetZombieID))
+			{
+				const Rect zr = z->GetZombieRect();
+				const float dx = (zr.mX + zr.mWidth * 0.5f) - (pr.mPosX + pr.mWidth * 0.5f);
+				const float dy = (zr.mY + zr.mHeight * 0.5f) - (pr.mPosY + pr.mHeight * 0.5f);
+				const float dist = std::hypot(dx, dy);
+				if (dist > 0.01f)
+				{
+					const float speed = 3.0f * FORWARD_PROJECTILE_SPEED;
+					outVx = (dx / dist) * speed;
+					outVy = (dy / dist) * speed;
+					return;
+				}
+			}
+		}
+		outVx = pr.mVelX;
+		outVy = pr.mVelY;
+		return;
+	}
+	if (pr.IsReflected() || pr.mProjectileType == PROJECTILE_BLOOMERANG)
+	{
+		outVx = pr.mVelX;
+		outVy = pr.mVelY;
+		return;
+	}
 	switch (pr.mMotionType)
 	{
-	case MOTION_STRAIGHT: case MOTION_PUFF: return pr.ForwardStep();
-	case MOTION_BACKWARDS: case MOTION_BEE_BACKWARDS: return -FORWARD_PROJECTILE_SPEED;
-	case MOTION_BEE: case MOTION_THREEPEATER: return FORWARD_PROJECTILE_SPEED;
-	case MOTION_FLOAT_OVER: return 0.4f;
-	case MOTION_HOMING: return pr.mVelX * (1 + pr.mCattailSpikeSpeedPercent / 100.0f);
-	default: return pr.mVelX;
+	case MOTION_STRAIGHT: case MOTION_PUFF:
+		outVx = pr.ForwardStep();
+		outVy = pr.mVelY;
+		return;
+	case MOTION_BACKWARDS: case MOTION_BEE_BACKWARDS:
+		outVx = -FORWARD_PROJECTILE_SPEED;
+		outVy = pr.mVelY;
+		return;
+	case MOTION_BEE: case MOTION_THREEPEATER:
+		outVx = FORWARD_PROJECTILE_SPEED;
+		outVy = pr.mVelY;
+		return;
+	case MOTION_FLOAT_OVER:
+		outVx = 0.4f;
+		outVy = pr.mVelY;
+		return;
+	case MOTION_HOMING:
+	{
+		const float speedScale = 1.0f + pr.mCattailSpikeSpeedPercent / 100.0f;
+		outVx = pr.mVelX * speedScale;
+		outVy = pr.mVelY * speedScale;
+		return;
 	}
+	default:
+		outVx = pr.mVelX;
+		outVy = pr.mVelY;
+		return;
+	}
+}
+
+float ProjectileStepX(const Projectile& pr)
+{
+	float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+	ProjectileVelocity(pr, nullptr, vx, vy, vz);
+	return vx;
 }
 
 uint16_t ComputeProjVisualFlags(const Projectile& pr)
@@ -336,9 +445,16 @@ uint16_t ComputeProjVisualFlags(const Projectile& pr)
 	if (pr.mPortalTeleports > 0) f |= ProjPortal;
 	if (pr.mGroundPea) f |= ProjGround;
 	if (pr.mIsTidalSpore) f |= ProjTidal;
+	if (pr.IsCobCannonArtillery()) f |= ProjCobArtillery;
+	if (pr.IsFamilyMeteor()) f |= ProjFamilyMeteor;
+	if (pr.IsIceLance()) f |= ProjIceLance;
+	if (pr.IsSporeWave()) f |= ProjSporeWave;
+	if (pr.IsReflected()) f |= ProjReflected;
+	if (pr.mIsGoldStar) f |= ProjGoldStar;
 	if (pr.mMotionType == MOTION_STRAIGHT && pr.HasDirectProjectilePath() && ProjectileStepX(pr) > 0 &&
 		pr.mProjectileType != PROJECTILE_BLOOMERANG && !pr.mReturning && !pr.mGroundPea &&
 		!pr.IsBarragePea() && !pr.mIsRicochet && !pr.mIsGoldStar && !pr.mIsTidalSpore &&
+		!pr.IsSporeWave() && !pr.IsReflected() &&
 		!pr.remainingPierces && pr.mPiercedZombieIds[0] == ZOMBIEID_NULL)
 		f |= ProjAllowHold;
 	return f;
@@ -481,6 +597,36 @@ void TapFxEvent(const Board& board, uint8_t fxKind, uint32_t sourcePlantDataId, 
 			ev.targetZombieDataIds.assign(targetZombieDataIds, targetZombieDataIds + n);
 		bus.fxEvents.push_back(std::move(ev));
 	}
+}
+
+void TapLightningArc(const Board& board, float x1, float y1, float x2, float y2,
+	uint8_t r, uint8_t g, uint8_t b, int maxTicks, int reedChain)
+{
+	if (!IsSyncV2CaptureActive()) return;
+	auto& bus = TapBus();
+	std::lock_guard lock(bus.mutex);
+	if (bus.board != &board) bus.ClearLocked(&board);
+	if (bus.lightningArcs.size() < 256)
+	{
+		const uint16_t rg = static_cast<uint16_t>((static_cast<uint16_t>(r) << 8) | g);
+		const uint16_t bt = static_cast<uint16_t>((static_cast<uint16_t>(b) << 8) | std::clamp(maxTicks, 1, 255));
+		bus.lightningArcs.push_back(FxEvent{
+			1, static_cast<uint16_t>(reedChain & 0xFFFF),
+			ClampQ4(x1), ClampQ4(y1),
+			static_cast<uint16_t>(ClampQ4(x2)),
+			{static_cast<uint16_t>(ClampQ4(y2)), rg, bt}
+		});
+	}
+}
+
+void TapPlantAnimRestart(const Board& board, uint32_t plantDataId)
+{
+	if (!IsSyncV2CaptureActive()) return;
+	auto& bus = TapBus();
+	std::lock_guard lock(bus.mutex);
+	if (bus.board != &board) bus.ClearLocked(&board);
+	if (bus.plantAnimRestarts.size() < 512)
+		bus.plantAnimRestarts.insert(plantDataId);
 }
 
 void TapSoundEvent(const Board& board, uint8_t soundId)
@@ -893,8 +1039,8 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			const uint8_t dMarks = ClampU8(z->mDeathMarks);
 			const auto flags = ComputeZombieStateFlags(*z);
 			sec.spawns.push_back(ZombieSpawn{
-				netId, kind, row, ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + board.SnowSlideOffset(z)),
-				ClampQ4(z->mPosY), ClampQ8(SignedZombieSpeed(*z, flags)), ClampQ4(z->mAltitude),
+				netId, kind, row, ClampQ4(z->mPosX + z->GetKnockbackDrawOffset()),
+				ClampQ4(z->mPosY + board.SnowSlideOffset(z)), ClampQ8(SignedZombieSpeed(*z, flags)), ClampQ4(z->mAltitude),
 				flags, ClampU8(z->mCharmOwnerSeat), helmType, extraHelmType, shieldType,
 				bodyHp, bodyMaxHp, helmHp, helmMaxHp, extraHelmHp, extraHelmMaxHp, shieldHp, shieldMaxHp,
 				trackBitmap, nonZeroTracks, CaptureClip(board, z->mBodyReanimID, true), static_cast<uint8_t>(z->IsDeadOrDying())
@@ -1010,7 +1156,8 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 
 	EnvTerrainData terr{};
 	terr.bg_type = ClampU8(static_cast<int>(board.mBackground));
-	if (board.mSnowTicksLeft > 0 || board.mSnowFadeTicks > 0) terr.weather_kind |= WeatherSnow;
+	if (board.mSnowTicksLeft > 0 || board.mSnowFadeTicks > 0 || board.HasSnowSkating())
+		terr.weather_kind |= WeatherSnow;
 	if (const int alpha = board.RelayLightningDarkAlpha(); alpha >= 0)
 	{
 		terr.weather_kind |= WeatherLightning;
@@ -1025,6 +1172,60 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 		for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
 			for (int row = 0; row <= MAX_GRID_SIZE_Y; ++row)
 				terr.fog_alpha[col * 7 + row] = ClampU8(board.mGridCelFog[col][row]);
+	}
+	if (board.HasFullPool())
+	{
+		terr.weather_kind |= WeatherFullPool;
+		const auto visuals = board.DriftwoodVisuals();
+		const size_t count = std::min<size_t>(visuals.size(), 64);
+		terr.driftwood.reserve(count);
+		for (size_t i = 0; i < count; ++i)
+		{
+			const auto& v = visuals[i];
+			const int16_t angleQ7 = static_cast<int16_t>(std::clamp(std::round(v.angle * 128.0f), -32768.0f, 32767.0f));
+			terr.driftwood.push_back(DriftwoodEntry{
+				ClampQ4(v.x), ClampQ4(v.y), angleQ7, ClampU8(v.kind), ClampU8(v.value)
+			});
+		}
+	}
+	if (const auto rain = board.AcidRainVisual(); rain.shade > 0)
+	{
+		terr.weather_kind |= WeatherAcidRain;
+		terr.acid_shade = ClampU8(rain.shade);
+		terr.acid_ticks_left = ClampU16(rain.ticksLeft);
+	}
+	if (board.mHasWaterwayMap || board.HasWaterwayTracks())
+	{
+		terr.weather_kind |= WeatherWaterway;
+		for (int row = 0; row < WaterwayTracks::RowCount; ++row)
+		{
+			uint16_t mask = 0;
+			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
+				if (board.IsPoolSquare(col, row))
+					mask |= static_cast<uint16_t>(1u << col);
+			terr.waterway_pool_mask[static_cast<size_t>(row)] = mask;
+		}
+		if (board.HasWaterwayTracks())
+		{
+			terr.waterway_flags |= 1u;
+			static_assert(WaterwayTracks::WireTrackCount == 2);
+			for (size_t i = 0; i < 2; ++i)
+			{
+				const auto& track = board.mWaterwayTracks[i];
+				terr.waterway_track_pos[i] = ClampU8(track.position);
+				terr.waterway_track_owner[i] = ClampU8(track.moveOwnerSeat ? track.moveOwnerSeat : track.lockOwnerSeat);
+			}
+		}
+	}
+	if (board.HasSnowSkating())
+	{
+		terr.weather_kind |= WeatherSnowDetails;
+		const auto snow = board.SnowVisual();
+		terr.snow_frozen_pool = snow.frozenPool ? 1 : 0;
+		terr.snow_phase = ClampU16(snow.phase);
+		terr.snow_fade = ClampU8(snow.fade);
+		terr.snow_slide_ticks = ClampU8(snow.slideTicks);
+		terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0xFFFFu);
 	}
 	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 	{
@@ -1140,11 +1341,15 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 {
 	PlantsSection sec{};
 	std::unordered_map<uint32_t, uint8_t> removeReasons;
+	std::unordered_set<uint32_t> animRestarts;
 	{
 		auto& bus = TapBus();
 		std::lock_guard lock(bus.mutex);
 		if (bus.board == &board)
+		{
 			removeReasons = bus.plantRemoveReasons;
+			animRestarts = bus.plantAnimRestarts;
+		}
 	}
 
 	for (Plant* p : board.mPlants)
@@ -1181,10 +1386,22 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 			cur.elemType = static_cast<uint8_t>(it->second.slot.type);
 			cur.elemGaugeBp = ClampU16(it->second.slot.gaugeBp);
 		}
+		const float snowOffset = board.SnowSlideOffset(p);
+		const int baseGridY = board.GridToPixelY(p->mPlantCol, p->mRow);
+		const bool onMovingCart = board.HasWaterwayTracks() && p->mPlantCol == WaterwayTracks::TrackCol() &&
+			p->mY != baseGridY;
 		if (p->mSeedType == SEED_WALLNUT && p->mState == STATE_BOWLING_UP)
 		{
 			cur.rollXQ4 = ClampQ4(static_cast<float>(p->mX));
 			cur.rollYQ4 = ClampQ4(static_cast<float>(p->mY));
+		}
+		else if (onMovingCart || snowOffset != 0.0f)
+		{
+			const float gridX = static_cast<float>(LAWN_XMIN + p->mPlantCol * LAWN_TILE_WIDTH);
+			const float gridY = static_cast<float>(LawnEnvironment::GridDrawY(p->mPlantCol, p->mRow,
+				board.StageHasPool(), board.StageHasRoof()));
+			cur.rollXQ4 = ClampQ4(gridX);
+			cur.rollYQ4 = ClampQ4(gridY + static_cast<float>(p->mY - baseGridY) + snowOffset);
 		}
 
 		const auto previous = mPlantShadow.find(acq.netId);
@@ -1196,13 +1413,22 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 				acq.netId, cur.row, cur.col, cur.layer, cur.seedType, cur.imitaterType,
 				cur.starAndFlags, cur.hp, cur.maxHp, cur.armor, cur.maxArmor, cur.actionTag, cur.clips
 			});
-			if (cur.elemType != 0 || cur.elemGaugeBp != 0)
+			if (cur.elemType != 0 || cur.elemGaugeBp != 0 || cur.rollXQ4 != 0 || cur.rollYQ4 != 0)
 			{
 				PlantPatch ep{};
 				ep.plant_id = acq.netId;
-				ep.dirty_bits = PlantDirtyElement;
-				ep.elem_type = cur.elemType;
-				ep.elem_gauge_bp = cur.elemGaugeBp;
+				if (cur.elemType != 0 || cur.elemGaugeBp != 0)
+				{
+					ep.dirty_bits |= PlantDirtyElement;
+					ep.elem_type = cur.elemType;
+					ep.elem_gauge_bp = cur.elemGaugeBp;
+				}
+				if (cur.rollXQ4 != 0 || cur.rollYQ4 != 0)
+				{
+					ep.dirty_bits |= PlantDirtyRolling;
+					ep.roll_x_q4 = cur.rollXQ4;
+					ep.roll_y_q4 = cur.rollYQ4;
+				}
 				sec.patches.push_back(ep);
 			}
 			mPlantShadow[acq.netId] = cur;
@@ -1211,7 +1437,8 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		{
 			auto& sh = mPlantShadow[acq.netId];
 			uint8_t dirty = 0;
-			if (cur.actionTag != sh.actionTag || !std::ranges::equal(cur.clips, sh.clips, SamePlayback))
+			if (cur.actionTag != sh.actionTag || animRestarts.contains(fullId) ||
+				!std::ranges::equal(cur.clips, sh.clips, SamePlayback))
 				dirty |= PlantDirtyAction;
 			sh.clips = cur.clips;
 			if (cur.hp != sh.hp || cur.armor != sh.armor) dirty |= PlantDirtyHealth;
@@ -1325,8 +1552,10 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		ZombieShadow cur{};
 		cur.kind = ClampU8(static_cast<int>(z->mZombieType));
 		cur.row = ClampU8(z->mRow);
-		cur.xQ4 = ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + board.SnowSlideOffset(z));
-		cur.yQ4 = ClampQ4(z->mPosY);
+		float dolphinDx = 0.0f, dolphinDy = 0.0f;
+		ComputeDolphinPhaseDrawDelta(board, *z, dolphinDx, dolphinDy);
+		cur.xQ4 = ClampQ4(z->mPosX + z->GetKnockbackDrawOffset() + dolphinDx);
+		cur.yQ4 = ClampQ4(z->mPosY + board.SnowSlideOffset(z) + dolphinDy);
 		cur.stateFlags = ComputeZombieStateFlags(*z);
 		cur.clip = CaptureClip(board, z->mBodyReanimID, true);
 		cur.dying = z->IsDeadOrDying();
@@ -1350,20 +1579,56 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		cur.slot1Bp = ClampU16(static_cast<int>(std::lround(z->mElementSlots[1].mGauge * 100.0f)));
 		cur.deathMarks = ClampU8(z->mDeathMarks);
 		cur.lastPosTick = boardTick;
+		cur.zombiePhase = ClampU8(static_cast<int>(z->mZombiePhase));
+		cur.zombieHeight = ClampU8(static_cast<int>(z->mZombieHeight));
+		cur.throwMotion = static_cast<uint8_t>(z->mThrowMotion);
+		cur.lastPortalX = z->mLastPortalX;
+		cur.inPool = z->mInPool;
 		cur.trackGroups = denseTracks;
 
 		const auto previous = mZombieShadow.find(acq.netId);
-		if (previous != mZombieShadow.end() && boardTick > previous->second.sampleTick &&
-			!cur.dying && !(cur.stateFlags & (ZombieEating | ZombieHardCC)) && ((cur.stateFlags & ZombieFreeMotion) ||
-				(cur.xQ4 != previous->second.sampleX && !(previous->second.stateFlags & (ZombieHardCC | ZombieFreeMotion)))))
+		bool atomicHandoff = false;
+		if (previous != mZombieShadow.end())
 		{
-			// Include actual walk modifiers and slides. On release, use the new walking direction
-			// instead of averaging the tail of a preceding knockback into the next step.
-			cur.vxQ8 = ClampQ8(static_cast<float>(cur.xQ4 - previous->second.sampleX) /
-				(16.0f * static_cast<float>(boardTick - previous->second.sampleTick)));
+			const auto& prev = previous->second;
+			const float rawDxPx = std::abs(static_cast<float>(cur.xQ4 - prev.sampleX)) / 16.0f;
+			const float rawDyPx = std::abs(static_cast<float>(cur.yQ4 - prev.sampleY)) / 16.0f;
+			const bool clipSwitched = cur.clip.start != prev.clip.start || cur.clip.count != prev.clip.count;
+			const bool poleVaultLand = prev.zombiePhase == static_cast<uint8_t>(PHASE_POLEVAULTER_IN_VAULT) &&
+				cur.zombiePhase != static_cast<uint8_t>(PHASE_POLEVAULTER_IN_VAULT);
+			const bool dolphinJumpLand = prev.zombiePhase == static_cast<uint8_t>(PHASE_DOLPHIN_IN_JUMP) &&
+				cur.zombiePhase != static_cast<uint8_t>(PHASE_DOLPHIN_IN_JUMP);
+			const bool dolphinWaterwaySnap = prev.zombiePhase == static_cast<uint8_t>(PHASE_DOLPHIN_INTO_POOL) &&
+				cur.inPool != prev.inPool && rawDxPx > 20.0f;
+			const bool gargGrabSnap = cur.throwMotion == static_cast<uint8_t>(ZombieThrowMotion::Grabbed) &&
+				prev.throwMotion != static_cast<uint8_t>(ZombieThrowMotion::Grabbed);
+			const bool throwTallNutSnap = prev.throwMotion == static_cast<uint8_t>(ZombieThrowMotion::Thrown) &&
+				cur.throwMotion == static_cast<uint8_t>(ZombieThrowMotion::Landing) && rawDxPx > 24.0f;
+			const bool portalTeleport = cur.lastPortalX != prev.lastPortalX ||
+				(cur.row != prev.row && (rawDxPx > 32.0f || rawDyPx > 48.0f));
+			const bool genericClipHandoff = clipSwitched && (rawDxPx > 40.0f || rawDyPx > 40.0f);
+			atomicHandoff = poleVaultLand || dolphinJumpLand || dolphinWaterwaySnap ||
+				gargGrabSnap || throwTallNutSnap || portalTeleport || genericClipHandoff;
+			if (atomicHandoff)
+				cur.clip.blend_ticks = 0;
+
+			const float sampleDt = boardTick > prev.sampleTick ? static_cast<float>(boardTick - prev.sampleTick) : 0.0f;
+			const float maxPlausibleStepPx = 36.0f * std::max(1.0f, sampleDt / 5.0f);
+			const bool allowFiniteDiff = sampleDt > 0.0f && !atomicHandoff && cur.row == prev.row &&
+				rawDxPx <= maxPlausibleStepPx && rawDyPx <= 36.0f &&
+				z->mThrowMotion != ZombieThrowMotion::Grabbed &&
+				z->mZombiePhase != PHASE_DOLPHIN_IN_JUMP &&
+				!cur.dying && !(cur.stateFlags & (ZombieEating | ZombieHardCC)) && ((cur.stateFlags & ZombieFreeMotion) ||
+					(cur.xQ4 != prev.sampleX && !(prev.stateFlags & (ZombieHardCC | ZombieFreeMotion))));
+			if (allowFiniteDiff)
+			{
+				// Include actual walk modifiers and slides. Never average across root-motion handoffs or teleports.
+				cur.vxQ8 = ClampQ8(static_cast<float>(cur.xQ4 - prev.sampleX) / (16.0f * sampleDt));
+			}
 		}
 		cur.sampleTick = boardTick;
 		cur.sampleX = cur.xQ4;
+		cur.sampleY = cur.yQ4;
 		if (isIFrame || acq.spawned || previous == mZombieShadow.end() ||
 			cur.row != previous->second.row || cur.kind != previous->second.kind ||
 			cur.helmType != previous->second.helmType || cur.extraHelmType != previous->second.extraHelmType ||
@@ -1396,6 +1661,12 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 			auto& sh = mZombieShadow[acq.netId];
 			sh.sampleTick = cur.sampleTick;
 			sh.sampleX = cur.sampleX;
+			sh.sampleY = cur.sampleY;
+			sh.zombiePhase = cur.zombiePhase;
+			sh.zombieHeight = cur.zombieHeight;
+			sh.throwMotion = cur.throwMotion;
+			sh.lastPortalX = cur.lastPortalX;
+			sh.inPool = cur.inPool;
 			uint8_t dirty = 0;
 			const int32_t dt = static_cast<int32_t>(boardTick - sh.lastPosTick);
 			const int32_t predXQ4 = static_cast<int32_t>(sh.xQ4) + (static_cast<int32_t>(sh.vxQ8) * dt) / 16;
@@ -1404,9 +1675,9 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 			const int32_t errVx = std::abs(static_cast<int32_t>(cur.vxQ8) - static_cast<int32_t>(sh.vxQ8));
 			const bool knockback = (cur.stateFlags & ZombieKnockback) != 0;
 			const bool transition = ((cur.stateFlags ^ sh.stateFlags) & (ZombieHardCC | ZombieFreeMotion)) != 0;
-			const bool snap = (cur.dying && !sh.dying) ||
+			const bool snap = atomicHandoff || (cur.dying && !sh.dying) ||
 				(!transition && !(cur.stateFlags & ZombieFreeMotion) && (errXQ4 > 1152 || errYQ4 > 1152));
-			if (cur.dying != sh.dying || !SamePlayback(cur.clip, sh.clip)) dirty |= ZombieDirtyAnim;
+			if (atomicHandoff || cur.dying != sh.dying || !SamePlayback(cur.clip, sh.clip)) dirty |= ZombieDirtyAnim;
 			sh.clip = cur.clip;
 			sh.dying = cur.dying;
 			if (errXQ4 >= 8 || errYQ4 >= 8 || errVx >= 4 || transition || knockback || snap)
@@ -1577,13 +1848,31 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 		const int16_t xQ4 = ClampQ4(pr->mPosX);
 		const int16_t yQ4 = ClampQ4(pr->mPosY);
 		const int16_t zQ4 = ClampQ4(pr->mPosZ);
-		const int16_t vxQ8 = ClampQ8(ProjectileStepX(*pr));
-		const int16_t vyQ8 = ClampQ8(pr->mVelY);
-		const int16_t vzQ8 = ClampQ8(pr->mVelZ);
+		float velX = 0.0f, velY = 0.0f, velZ = 0.0f;
+		ProjectileVelocity(*pr, &board, velX, velY, velZ);
+		const int16_t vxQ8 = ClampQ8(velX);
+		const int16_t vyQ8 = ClampQ8(velY);
+		const int16_t vzQ8 = ClampQ8(velZ);
 		const uint16_t targetNetId = pr->mTargetZombieID != ZOMBIEID_NULL
 			? mZombieIds.Lookup(static_cast<uint32_t>(pr->mTargetZombieID)) : 0;
 
-		if (isIFrame || acq.spawned)
+		const auto prevIt = mProjShadow.find(acq.netId);
+		bool resnapshot = isIFrame || acq.spawned || prevIt == mProjShadow.end();
+		if (!resnapshot)
+		{
+			const auto& sh = prevIt->second;
+			const bool starBounce = motion == MOTION_STAR &&
+				(std::abs(vxQ8 - sh.vxQ8) >= 32 || std::abs(vyQ8 - sh.vyQ8) >= 32);
+			const bool bloomerangCurve = kind == PROJECTILE_BLOOMERANG &&
+				(sh.returning != pr->mReturning || std::abs(vxQ8 - sh.vxQ8) >= 64);
+			const bool cobPhaseShift = (vflags & ProjCobArtillery) != 0 &&
+				(sh.row != row || (sh.vzQ8 < 0 && vzQ8 > 0) || std::abs(xQ4 - sh.xQ4) > 256);
+			const bool homingSync = (motion == MOTION_HOMING || (vflags & ProjRicochet) != 0) &&
+				(sh.targetNetId != targetNetId || std::abs(vxQ8 - sh.vxQ8) >= 64 || std::abs(vyQ8 - sh.vyQ8) >= 64);
+			resnapshot = starBounce || bloomerangCurve || cobPhaseShift || homingSync;
+		}
+
+		if (resnapshot)
 		{
 			sec.snapshots.push_back(ActiveProjSnapshot{
 				acq.netId, kind, row, motion, vflags, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8,
@@ -1591,11 +1880,11 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 				ClampQ8(pr->mAccZ * (board.mApp->mGameMode == GAMEMODE_CHALLENGE_HIGH_GRAVITY ? 32.0f : 16.0f)),
 				ClampQ4(pr->mShadowY)
 			});
-			mProjShadow[acq.netId] = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, pr->mPortalTeleports, pr->mReturning};
+			mProjShadow[acq.netId] = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8, pr->mPortalTeleports, pr->mReturning};
 		}
 		else
 		{
-			auto& sh = mProjShadow[acq.netId];
+			auto& sh = prevIt->second;
 			if (sh.kind != kind || sh.row != row || sh.visualFlags != vflags ||
 				sh.targetNetId != targetNetId || sh.returning != pr->mReturning ||
 				sh.portalTeleports != pr->mPortalTeleports)
@@ -1608,7 +1897,7 @@ void RelaySyncEncoderV2::BuildProjectiles(Board& board, bool isIFrame, uint32_t 
 					acq.netId, modKind, kind, row, vflags, xQ4, yQ4, targetNetId, pr->mPortalTeleports
 				});
 			}
-			sh = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, pr->mPortalTeleports, pr->mReturning};
+			sh = ProjShadow{kind, row, motion, vflags, targetNetId, xQ4, yQ4, zQ4, vxQ8, vyQ8, vzQ8, pr->mPortalTeleports, pr->mReturning};
 		}
 	}
 
@@ -1785,11 +2074,17 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			sec.grid_ops.push_back(GridOp{1, acq.replacedOldNetId, 0, 0, 0, 0, 0});
 			mGridShadow.erase(acq.replacedOldNetId);
 		}
+		uint16_t gridHp = ClampU16(g->mGridItemCounter);
+		if (g->mGridItemType == GRIDITEM_VASE_DROP)
+		{
+			gridHp = g->mGridItemReanimID != ReanimationID::REANIMATIONID_NULL
+				? ClampU16(g->mGridItemCounter + 1000) : 0;
+		}
 		GridShadow cur{
 			ClampU8(static_cast<int>(g->mGridItemType)),
 			ClampU8(g->mGridY),
 			ClampU8(g->mGridX),
-			ClampU16(g->mGridItemCounter),
+			gridHp,
 			ClampU16(static_cast<int>(g->mGridItemState))
 		};
 		auto it = mGridShadow.find(acq.netId);
@@ -1813,28 +2108,15 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			sec.grid_ops.push_back(GridOp{1, netId, 0, 0, 0, 0, 0});
 	}
 
-	// Capture newly spawned Lightning Reed arcs, Pea Shockwaves, and Soul Blasts
-	if (board.mLightningArcs.size() > mLastLightningArcCount && sec.fx_events.size() < 256)
-	{
-		for (size_t i = mLastLightningArcCount; i < board.mLightningArcs.size() && sec.fx_events.size() < 256; ++i)
-		{
-			const auto& arc = board.mLightningArcs[i];
-			sec.fx_events.push_back(FxEvent{
-				1, static_cast<uint16_t>(arc.reedChain & 0xFFFF),
-				ClampQ4(arc.x1), ClampQ4(arc.y1),
-				static_cast<uint16_t>(ClampQ4(arc.x2)),
-				{static_cast<uint16_t>(ClampQ4(arc.y2))}
-			});
-		}
-	}
-	mLastLightningArcCount = board.mLightningArcs.size();
-
+	// Capture newly spawned Lightning Reed arcs (via 100 Hz tap), Pea Shockwaves, and Soul Blasts
 	for (const auto& sw : board.mPeaShockwaves)
 	{
 		if (sw.startTick > mLastShockwaveTick && sec.fx_events.size() < 256)
 		{
+			const uint16_t rg = static_cast<uint16_t>((ClampU8(sw.color.mRed) << 8) | ClampU8(sw.color.mGreen));
+			const uint16_t b = static_cast<uint16_t>((ClampU8(sw.color.mBlue) << 8) | 255u);
 			sec.fx_events.push_back(FxEvent{2, 0, ClampQ4(static_cast<float>(sw.x)), ClampQ4(static_cast<float>(sw.y)),
-				static_cast<uint16_t>(sw.radius), {}});
+				static_cast<uint16_t>(sw.radius), {rg, b}});
 			mLastShockwaveTick = std::max(mLastShockwaveTick, sw.startTick);
 		}
 	}
@@ -1847,12 +2129,19 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 		}
 	}
 
-	// Merge 100 Hz tapped FX & sounds
+	// Merge 100 Hz tapped Lightning arcs, FX & sounds
+	bool hadTappedArcs = false;
 	{
 		auto& bus = TapBus();
 		std::lock_guard lock(bus.mutex);
 		if (bus.board == &board)
 		{
+			hadTappedArcs = !bus.lightningArcs.empty();
+			for (const auto& arc : bus.lightningArcs)
+			{
+				if (sec.fx_events.size() >= 256) break;
+				sec.fx_events.push_back(arc);
+			}
 			for (const auto& ev : bus.fxEvents)
 			{
 				if (sec.fx_events.size() >= 256) break;
@@ -1872,6 +2161,28 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			sec.sounds = bus.sounds;
 		}
 	}
+	// Fallback for direct mLightningArcs pushes when tap capture is inactive (e.g. headless unit fixtures):
+	// only emit brand-new arcs (timer == maxTimer) past the previous watermark so shrinking never re-emits old arcs.
+	if (!hadTappedArcs && !IsSyncV2CaptureActive())
+	{
+		if (mLastLightningArcCount > board.mLightningArcs.size())
+			mLastLightningArcCount = 0;
+		for (size_t i = mLastLightningArcCount; i < board.mLightningArcs.size() && sec.fx_events.size() < 256; ++i)
+		{
+			const auto& arc = board.mLightningArcs[i];
+			if (arc.timer < arc.maxTimer)
+				continue;
+			const uint16_t rg = static_cast<uint16_t>((ClampU8(arc.color.mRed) << 8) | ClampU8(arc.color.mGreen));
+			const uint16_t bt = static_cast<uint16_t>((ClampU8(arc.color.mBlue) << 8) | std::clamp(arc.maxTimer, 1, 255));
+			sec.fx_events.push_back(FxEvent{
+				1, static_cast<uint16_t>(arc.reedChain & 0xFFFF),
+				ClampQ4(arc.x1), ClampQ4(arc.y1),
+				static_cast<uint16_t>(ClampQ4(arc.x2)),
+				{static_cast<uint16_t>(ClampQ4(arc.y2)), rg, bt}
+			});
+		}
+	}
+	mLastLightningArcCount = board.mLightningArcs.size();
 
 	if (sec.mower_mask || !sec.grid_ops.empty() || !sec.fx_events.empty() || !sec.sounds.empty())
 		out.grid_and_fx = std::move(sec);
@@ -2009,6 +2320,14 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 			bytes += 4 + env.terrain->ice_lanes.size() * 3;
 			if (env.terrain->weather_kind & WeatherFog)
 				bytes += 1 + 2 + env.terrain->fog_alpha.size();
+			if (env.terrain->weather_kind & WeatherFullPool)
+				bytes += 1 + env.terrain->driftwood.size() * 8;
+			if (env.terrain->weather_kind & WeatherAcidRain)
+				bytes += 3;
+			if (env.terrain->weather_kind & WeatherWaterway)
+				bytes += 1 + 10 + ((env.terrain->waterway_flags & 1u) ? 4 : 0);
+			if (env.terrain->weather_kind & WeatherSnowDetails)
+				bytes += 7;
 		}
 		if (env.slots) bytes += 5 + env.slots->slots.size() * 14;
 		if (env.boss) bytes += 18;

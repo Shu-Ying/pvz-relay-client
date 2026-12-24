@@ -515,6 +515,8 @@ public:
 };
 
 float                       PlantDrawHeightOffset(Board* theBoard, Plant* thePlant, SeedType theSeedType, int theCol, int theRow);
+float                       PlantDrawHeightOffset(SeedType theSeedType, int theCol, int theRow,
+	bool theHasFlowerPot, bool theIsPoolSquare, bool theHasRoof, bool theHas6Rows, uint32_t theCounter, bool theSquished = false);
 float                       PlantFlowerPotHeightOffset(SeedType theSeedType, float theFlowerPotScale);
 
 class PlantDefinition

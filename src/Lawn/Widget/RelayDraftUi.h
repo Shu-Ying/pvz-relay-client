@@ -34,6 +34,7 @@ struct HitResult
 };
 
 bool IsPurpleUpgradeSeed(SeedType seed);
+std::string FormatDraftCountdownText(int seconds, std::string_view label);
 std::string PlantCooldownBadgeText(LawnApp& app, SeedType seed);
 std::string PlantSunCostBadgeText(LawnApp& app, SeedType seed);
 

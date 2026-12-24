@@ -24,6 +24,7 @@ class LawnApp;
 enum class PlantStarStat;
 struct IceShroomCast;
 class Zombie;
+namespace BattleHud { struct ElementReadout; }
 namespace RelaySpectatorView { struct Snapshot; }
 
 class RelayClient
@@ -343,6 +344,7 @@ public:
 	RelayCoop::PauseState CoopPause() const;
 	bool RequestCoopPause(bool paused);
 	bool SendCoopInput(std::string_view payload, bool* limited = nullptr);
+	static std::string CoopClickKey(std::string_view payload);
 	const std::optional<RelayCoop::DualHudState>& CoopHud() const;
 	void SetCoopCursor(RelayCoop::CursorState cursor);
 	const std::optional<RelayCoop::CursorState>& CoopPeerCursor() const;
@@ -452,11 +454,18 @@ public:
 	void AutoWatchTeammate(LawnApp& app);
 	SpectatorStatus GetSpectatorStatus() const;
 	const RelaySpectatorView::Snapshot* SpectatorSnapshot() const;
+	struct SpectatorIntroStream
+	{
+		std::shared_ptr<const RelaySpectatorView::CoopFrame> prev, curr;
+	};
+	SpectatorIntroStream SpectatorIntroFrames() const;
 	bool HasSyncV2SpectatorView() const;
 	BackgroundType SyncV2SpectatorScene() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
+	int SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
 	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);
+	int SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
 	uint32_t SyncV2CoopBoardTick() const;
 	uint64_t SpectatorDisplayMember() const;
@@ -473,6 +482,7 @@ public:
 	int ReservedSun(int sender = -1) const;
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;
+	static bool RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError);
 
 private:
 	struct State;

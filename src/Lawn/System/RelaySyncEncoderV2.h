@@ -49,6 +49,9 @@ void TapProjectileModify(const Board& board, uint32_t projDataId, uint8_t modify
 void TapProjectileImpact(const Board& board, uint32_t projDataId, float hitX, uint8_t vfxKind, bool keepAlive);
 void TapFxEvent(const Board& board, uint8_t fxKind, uint32_t sourcePlantDataId, float x, float y,
 	uint16_t param, const uint32_t* targetZombieDataIds, size_t targetCount);
+void TapLightningArc(const Board& board, float x1, float y1, float x2, float y2,
+	uint8_t r, uint8_t g, uint8_t b, int maxTicks, int reedChain);
+void TapPlantAnimRestart(const Board& board, uint32_t plantDataId);
 void TapSoundEvent(const Board& board, uint8_t soundId);
 
 // ABA-free DataArray slot -> u16 net_id mapper (O(1) lookup, zero entity sizeof bloat).
@@ -184,7 +187,10 @@ private:
 		uint8_t slot0Type = 0, slot1Type = 0, deathMarks = 0;
 		uint16_t slot0Bp = 0, slot1Bp = 0;
 		uint32_t lastPosTick = 0, sampleTick = 0;
-		int16_t sampleX = 0;
+		int16_t sampleX = 0, sampleY = 0;
+		uint8_t zombiePhase = 0, zombieHeight = 0, throwMotion = 0;
+		int lastPortalX = -1;
+		bool inPool = false;
 		std::vector<int8_t> trackGroups; // indexed by track index (up to 192)
 	};
 
@@ -193,7 +199,8 @@ private:
 		uint8_t kind = 0, row = 0, motionType = 0;
 		uint16_t visualFlags = 0;
 		uint16_t targetNetId = 0;
-		int16_t xQ4 = 0, yQ4 = 0;
+		int16_t xQ4 = 0, yQ4 = 0, zQ4 = 0;
+		int16_t vxQ8 = 0, vyQ8 = 0, vzQ8 = 0;
 		uint8_t portalTeleports = 0;
 		bool returning = false;
 	};

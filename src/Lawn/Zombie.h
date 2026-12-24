@@ -479,6 +479,7 @@ public:
 	int                             GetHelmDamageIndex();
 	int                             GetExtraHelmDamageIndex() const;
 	static int                      LayeredHelmHealth(HelmType theType);
+	static Image*                   LayeredHelmImage(HelmType theType, int theStage);
 	static int                      LayeredShieldHealth(ShieldType theType);
 	static bool                     SupportsLayeredArmor(ZombieType theType);
 	bool                            UsesLayeredArmor() const;
@@ -489,6 +490,7 @@ public:
 	ZombieHelmVisual                GetHelmVisual();
 	void                            GetBodyDrawColors(Color& theTint, Color& theAdditive, bool& theUseAdditive);
 	static void                     DrawLayeredHelms(Graphics* g, Reanimation* theBody, const ZombieHelmVisual& theVisual);
+	static void                     DrawLayeredNewspaper(Graphics* g, Reanimation* theBody, int theDamageIndex);
 	void                            DrawLayeredNewspaper(Graphics* g, Reanimation* theBody);
 	bool                            GetLayeredNewspaperDrawInfo(Reanimation* theBody, Sexy::Image*& theImage,
 	                                                            Sexy::SexyMatrix3& theMatrix, float& theAlpha);
@@ -534,6 +536,10 @@ public:
 	Zombie*                         FindCatapultZombieTarget();
 	void                            UseCarriedLadder();
 	void                            BeginJackCountdown();
+	bool                            HasValidJackBlastTarget();
+	void                            StartJackRush();
+	void                            TriggerJackRushOrCountdown();
+	float                           JackRushMoveMultiplier() const;
 	int32_t                         mPoleRunTicks = 0;
 	int32_t                         mCarriedLadders = 0;
 	int32_t                         mJackRiskTicks = 0;
@@ -631,6 +637,7 @@ public:
 	int32_t                         mAllyThrowCooldown = 0;
 	bool                            mHasBeenBounced = false;
 	bool                            mDeathBoxPending = false;
+	bool                            mJackRushing = false;
 	void                            SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackType);
 	void                            RemoveIceTrap();
 	bool                            IsBouncingPogo();

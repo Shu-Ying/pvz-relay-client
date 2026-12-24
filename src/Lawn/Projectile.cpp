@@ -216,6 +216,7 @@ void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage
 	{
 		Zombie* aTarget = mBoard->ZombieTryToGet(anId);
 		if (!aTarget || aTarget == theDirectTarget || aTarget->IsDeadOrDying() || aTarget->IsVaseDropTarget() ||
+			aTarget->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 			aTarget->IsTangleKelpTarget() || aTarget->mBlowingAway ||
 			!aTarget->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags), true))
 			continue;
@@ -695,6 +696,9 @@ Zombie* Projectile::FindCollisionTarget()
 		if (aZombie->mDead || (IsIceLance() && mApp->mRelay &&
 			mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
 			continue;
+		if (aZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING &&
+			!(mProjectileType == ProjectileType::PROJECTILE_COBBIG && mFamilyDamagePercent == 0))
+			continue;
 		if (HasDirectProjectilePath() && (mMotionType != MOTION_STAR || mVelY == 0.0f) &&
 			aZombie->IsPogoAboveProjectile())
 			continue;
@@ -783,7 +787,8 @@ void Projectile::CheckForCollision()
 	if (mMotionType == ProjectileMotion::MOTION_HOMING)
 	{
 		Zombie* aZombie = mBoard->ZombieTryToGet(mTargetZombieID);
-		if (aZombie && (aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) ||
+		if (aZombie && aZombie->mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
+			(aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) ||
 			aZombie->CanHitVaseDrop(static_cast<unsigned int>(mDamageRangeFlags))))
 		{
 			Rect aProjectileRect = GetProjectileRect();
@@ -1043,6 +1048,8 @@ bool Projectile::IsZombieHitBySplash(Zombie* theZombie, int theSplashCenterX)
 		return false;
 
 	Rect aProjectileRect = GetProjectileRect();
+	if (theZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
+		return false;
 	if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
 	{
 		aProjectileRect.mWidth = 100;
@@ -1391,7 +1398,8 @@ void Projectile::UpdateNormalMotion()
 	else if (mMotionType == ProjectileMotion::MOTION_HOMING)
 	{
 		Zombie* aZombie = mBoard->ZombieTryToGet(mTargetZombieID);
-		if (aZombie && (aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) ||
+		if (aZombie && aZombie->mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
+			(aZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags)) ||
 			aZombie->CanHitVaseDrop(static_cast<unsigned int>(mDamageRangeFlags))))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
@@ -1574,6 +1582,7 @@ void Projectile::UpdateMotion()
 bool Projectile::CanRicochetTo(Zombie* theZombie)
 {
 	return theZombie && !theZombie->IsDeadOrDying() && !theZombie->IsTangleKelpTarget() &&
+		theZombie->mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
 		!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(theZombie))) &&
 		theZombie->EffectedByDamage(static_cast<unsigned int>(mDamageRangeFlags));
 }
@@ -1775,7 +1784,8 @@ void Projectile::RockImpact(Zombie& primary, int damage, bool allowControl)
 	{
 		auto* target = mBoard->ZombieTryToGet(id);
 		if (!target || target == &primary || target->mRow != mRow || target->mMindControlled ||
-			target->IsDeadOrDying() || !target->EffectedByDamage(mDamageRangeFlags)) continue;
+			target->IsDeadOrDying() || target->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
+			!target->EffectedByDamage(mDamageRangeFlags)) continue;
 		const auto rect = target->GetZombieRect();
 		if (std::abs(rect.mX + rect.mWidth / 2 - center) <= star.rockRadiusPx)
 			target->TakeDamage(splash, flags, mSourcePlant, DamageTag::Normal, mSourceSeat, 0, 0,
@@ -2000,6 +2010,8 @@ void Projectile::DoImpact(Zombie* theZombie)
 		int aRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GROUND, aCobBlastRow, 2);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, aRenderOrder, ParticleEffect::PARTICLE_BLASTMARK);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, mRenderOrder + 1, ParticleEffect::PARTICLE_POPCORNSPLASH);
+		if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
+			RelaySyncV2::TapFxEvent(*mBoard, 9, 0, aCobBlastX, aCobBlastY, 115, nullptr, 0);
 		mApp->PlaySample(SOUND_DOOMSHROOM);
 		mBoard->ShakeBoard(3, -4);
 		break;
@@ -2201,6 +2213,7 @@ void Projectile::UpdateBloomerang()
 	{
 		if (next == end) break;
 		if (z->mRow != mRow || z->mDead || (!z->IsVaseDropTarget() && z->IsDeadOrDying()) || z->mBlowingAway || z->IsTangleKelpTarget() ||
+			z->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 			(!z->EffectedByDamage(mDamageRangeFlags) && !z->CanHitVaseDrop(mDamageRangeFlags))) continue;
 		const auto id = mBoard->ZombieGetID(z);
 		const auto box = z->GetZombieRect();
@@ -2374,7 +2387,7 @@ void Projectile::DetonateIceLance(Zombie* thePrimary, double theDamageMultiplier
 	std::vector<ZombieID> aTargets;
 	for (Zombie* aTarget : mBoard->mZombies)
 	{
-		if (aTarget->mDead || aTarget->mRow != mRow ||
+		if (aTarget->mDead || aTarget->mRow != mRow || aTarget->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 			!(aTarget->EffectedByDamage(mDamageRangeFlags) || aTarget->CanHitVaseDrop(mDamageRangeFlags)))
 			continue;
 		const Rect aBounds = aTarget->GetZombieRect();

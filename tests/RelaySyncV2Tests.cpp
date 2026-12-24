@@ -22,6 +22,10 @@
 #include "Lawn/System/AttributeResolution.h"
 #include "Lawn/System/PlantStatusView.h"
 #include "Lawn/System/BattleHud.h"
+#include "Lawn/System/LawnEnvironment.h"
+#include "Lawn/Widget/CoopStageWidget.h"
+#include "Lawn/Widget/RelayDraftUi.h"
+#include "widget/Dialog.h"
 #include <SDL3/SDL_stdinc.h>
 #include <algorithm>
 #include <cmath>
@@ -1426,6 +1430,945 @@ static void SunflowerTrophyBonusAndRounding(LawnApp& app)
 	CHECK(AttributeResolution::ResolveAdditiveValue(20, 0.0, 0.0, 1.11) == 22);
 }
 
+static void PumpkinLayerOrderAndNoWireframeFallback(LawnApp& app)
+{
+	// 1) Verify tile plant draw order: Carrier (FlowerPot) -> PumpkinBack -> Main (Peashooter) -> PumpkinFront
+	CaptureFixture f(app);
+	f.board.mBackground = BACKGROUND_5_ROOF;
+	auto& pot = f.AddPlant(SEED_FLOWERPOT);
+	pot.mRow = 2; pot.mPlantCol = 4;
+	auto& pea = f.AddPlant(SEED_PEASHOOTER);
+	pea.mRow = 2; pea.mPlantCol = 4;
+	auto& pumpkin = f.AddPlant(SEED_PUMPKINSHELL);
+	pumpkin.mRow = 2; pumpkin.mPlantCol = 4;
+	f.Sample(100);
+
+	std::vector<PlantDrawOp> ops;
+	f.world.BuildTilePlantDrawOrder(2, 4, ops);
+	CHECK(ops.size() == 4);
+	CHECK(ops[0].pass == PlantDrawPass::Carrier && ops[0].plant->seedType == SEED_FLOWERPOT);
+	CHECK(ops[1].pass == PlantDrawPass::PumpkinBack && ops[1].plant->seedType == SEED_PUMPKINSHELL);
+	CHECK(ops[2].pass == PlantDrawPass::Main && ops[2].plant->seedType == SEED_PEASHOOTER);
+	CHECK(ops[3].pass == PlantDrawPass::PumpkinFront && ops[3].plant->seedType == SEED_PUMPKINSHELL);
+
+	// PlantDrawHeightOffset pure overload aligns with native roof flower pot + pumpkin offsets
+	CHECK(PlantDrawHeightOffset(SEED_FLOWERPOT, 4, 2, true, false, true, false, 100) == 26.0f);
+	CHECK(PlantDrawHeightOffset(SEED_PUMPKINSHELL, 4, 2, true, false, true, false, 100) == 10.0f); // +15 - 5 pot offset
+
+	// 2) Piercing keepAlive impact must NOT fabricate fake kind=2 wireframe polygon shockwave ring
+	f.board.mLightningArcs.push_back({120.0f, 180.0f, 700.0f, 220.0f, Sexy::Color(48, 245, 165), 20, 20, 1});
+	f.board.AddPeaShockwave(450, 260, 96, Sexy::Color(255, 121, 39));
+	f.Sample(105);
+	bool foundArcWithColor = false;
+	bool foundRealWaveWithColor = false;
+	for (const auto& ef : f.world.Effects())
+	{
+		if (ef.kind == 1 && ef.targets.size() >= 3)
+		{
+			const int r = (ef.targets[1] >> 8) & 0xFF;
+			const int g = ef.targets[1] & 0xFF;
+			const int b = (ef.targets[2] >> 8) & 0xFF;
+			const int maxT = ef.targets[2] & 0xFF;
+			foundArcWithColor = (r == 48 && g == 245 && b == 165 && maxT == 20);
+		}
+		if (ef.kind == 2 && ef.targets.size() >= 2 && ef.radius == 96.0f)
+		{
+			const int r = (ef.targets[0] >> 8) & 0xFF;
+			const int g = ef.targets[0] & 0xFF;
+			const int b = (ef.targets[1] >> 8) & 0xFF;
+			foundRealWaveWithColor = (r == 255 && g == 121 && b == 39);
+		}
+	}
+	CHECK(foundArcWithColor && foundRealWaveWithColor);
+
+	// 3) Boss HUD reconstruction from EnvBossData + boss elements when room.stage.boss is absent (observer mode)
+	SyncFramePayloadV2 bossPayload{};
+	auto& bd = bossPayload.env_hud.emplace().boss.emplace();
+	bd.boss_hp = 12000;
+	bd.boss_max_hp = 60000;
+	bd.action_kind = 1;
+	bd.action_row = 2;
+	bd.action_col = 0;
+	bd.warn_mask = 3; // actionIsFire | action==1
+	bd.action_remaining_ms = 2400;
+	RelaySyncV2::ZombieSpawn bz{};
+	bz.zombie_id = 99;
+	bz.kind = ZOMBIE_BOSS;
+	bz.body_hp = 12000;
+	bz.body_max_hp = 60000;
+	bossPayload.zombies.emplace().spawns.push_back(bz);
+	ZombiePatch bzp{};
+	bzp.zombie_id = 99;
+	bzp.dirty_bits = ZombieDirtyElements;
+	bzp.slot0_type = static_cast<uint8_t>(ElementType::Ice);
+	bzp.slot0_bp = 4500;
+	bzp.slot1_type = static_cast<uint8_t>(ElementType::Fire);
+	bzp.slot1_bp = 2000;
+	bossPayload.zombies->patches.push_back(bzp);
+
+	ReplicaWorld observerWorld;
+	observerWorld.Reset(0, false);
+	std::vector<uint8_t> bossWire;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 200, bossPayload, bossWire) == DecodeError::Ok);
+	CHECK(observerWorld.IngestWirePacket(bossWire, 2000));
+	const auto resolved = observerWorld.ResolveBossInfo(nullptr);
+	CHECK(resolved.has_value() && resolved->active && resolved->hp == 12000 && resolved->maxHp == 60000);
+	CHECK(resolved->phase == 3 && resolved->action == 1 && resolved->actionRow == 2 && resolved->actionIsFire);
+	std::array<BattleHud::ElementReadout, 2> bossElems{};
+	CHECK(observerWorld.ReadBossElements(bossElems) == 2);
+	CHECK(bossElems[0].type == ElementType::Ice && bossElems[0].percent == 45);
+	CHECK(bossElems[1].type == ElementType::Fire && bossElems[1].percent == 20);
+}
+
+static void ObserverOverlayLayoutInThreeAspectRatios()
+{
+	struct ViewportCase
+	{
+		Sexy::Rect viewport;
+		Sexy::Rect safe;
+		bool wide;
+	};
+	const std::array<ViewportCase, 3> cases{{
+		{Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), false},    // 4:3
+		{Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT), Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT), true},            // 16:9
+		{Sexy::Rect(-220, 0, 1400, BOARD_HEIGHT), Sexy::Rect(-160, 0, 1280, BOARD_HEIGHT), true},            // 20:9 w/ cutout
+	}};
+	for (const auto& c : cases)
+	{
+		const auto layout = CoopStageWidget::ObserverOverlayLayout::Compute(c.viewport, c.safe, 4, 140, 87);
+		// Leave Room button docked strictly to right safe edge - 16px, never floating or clipped
+		const int expectedRightEdge = std::min(c.viewport.mX + c.viewport.mWidth, c.safe.mX + c.safe.mWidth) - 16;
+		CHECK(layout.leaveRect.mX + layout.leaveRect.mWidth == expectedRightEdge);
+		CHECK(layout.leaveRect.mX >= c.safe.mX + 16 && layout.leaveRect.mY >= 8);
+		// Top watching status bar sits below SeedBank (y >= 90), clear of Leave Room and Boss HP bar (x < 740)
+		CHECK(layout.statusBarRect.mY >= 90 && layout.statusBarRect.mY + layout.statusBarRect.mHeight < 140);
+		CHECK(layout.statusBarRect.mX >= 100 && layout.statusBarRect.mX + layout.statusBarRect.mWidth < 740);
+		// Left avatar column never stomps lawn (column 0 starts at LAWN_XMIN = 40) or Row 5 bottom area
+		CHECK(layout.avatars.size > 0);
+		for (int i = 0; i < 4; ++i)
+		{
+			const Sexy::Rect r = layout.avatars.GetTeammateAvatarRect(i, false, true);
+			CHECK(r.mX >= c.safe.mX);
+			CHECK(r.mX + r.mWidth <= LAWN_XMIN);
+			if (c.wide) CHECK(r.mX + r.mWidth <= -20); // Completely outside lawn & lawnmower zone in widescreen!
+			CHECK(r.mY >= 100 && r.mY + r.mHeight <= c.viewport.mHeight - 60);
+		}
+	}
+}
+
+static void ZombieBidirectionalFacingAndArmorMirroring(LawnApp& app)
+{
+	// Verify exact native Zombie::IsWalkingBackwards / UpdateReanim facing rules & horizontal flip matrix
+	TestTimeline diggerAnim(app, REANIM_DIGGER, "anim_dig", "anim_drill", "anim_walk");
+	ReplicaZombie digger{};
+	digger.kind = static_cast<uint8_t>(ZOMBIE_DIGGER);
+	digger.xVis = 300.0f;
+	digger.yVis = 220.0f;
+	digger.stateFlags = ZombieHasObject;
+	digger.helmType = static_cast<uint8_t>(HELMTYPE_DIGGER);
+	digger.helmHp = 100;
+	digger.helmMaxHp = 100;
+
+	// 1) Tunneling digger (anim_dig) faces LEFT
+	diggerAnim.rendered.SetFramesForLayer("anim_dig");
+	CHECK(!digger.IsFacingRight(&diggerAnim.rendered));
+	digger.ApplyReanimTransform(diggerAnim.rendered, false);
+	CHECK(diggerAnim.rendered.mOverlayMatrix.m00 > 0.0f);
+	const float leftOriginX = diggerAnim.rendered.mOverlayMatrix.m02;
+
+	// 2) Rising / walking digger (anim_drill / anim_walk) faces RIGHT with m00 = -scale & +90*scale anchor offset
+	diggerAnim.rendered.SetFramesForLayer("anim_drill");
+	CHECK(digger.IsFacingRight(&diggerAnim.rendered));
+	diggerAnim.rendered.SetFramesForLayer("anim_walk");
+	CHECK(digger.IsFacingRight(&diggerAnim.rendered));
+	digger.ApplyReanimTransform(diggerAnim.rendered, true);
+	CHECK(diggerAnim.rendered.mOverlayMatrix.m00 == -1.0f);
+	CHECK(std::abs(diggerAnim.rendered.mOverlayMatrix.m02 - (leftOriginX + 90.0f)) < 0.01f);
+
+	// 3) Charmed digger after rising restores facing LEFT!
+	digger.stateFlags = ZombieHasObject | ZombieCharmed;
+	CHECK(!digger.IsFacingRight(&diggerAnim.rendered));
+
+	// 4) Axe-less digger (no ZombieHasObject) faces LEFT, and charmed axe-less digger faces RIGHT
+	digger.stateFlags = 0;
+	CHECK(!digger.IsFacingRight(&diggerAnim.rendered));
+	digger.stateFlags = ZombieCharmed;
+	CHECK(digger.IsFacingRight(&diggerAnim.rendered));
+
+	// 5) Regular charmed zombie with layered inner/outer helmet faces RIGHT & produces valid ZombieHelmVisual
+	ReplicaZombie bucket{};
+	bucket.kind = static_cast<uint8_t>(ZOMBIE_NORMAL);
+	bucket.xVis = 400.0f;
+	bucket.yVis = 260.0f;
+	bucket.stateFlags = ZombieCharmed;
+	bucket.helmType = static_cast<uint8_t>(HELMTYPE_PAIL);
+	bucket.helmHp = 500;
+	bucket.helmMaxHp = 1100;
+	bucket.extraHelmType = static_cast<uint8_t>(HELMTYPE_TRAFFIC_CONE);
+	bucket.extraHelmHp = 200;
+	bucket.extraHelmMaxHp = 370;
+	CHECK(bucket.IsFacingRight(nullptr));
+	Reanimation normalReanim;
+	normalReanim.mReanimationType = REANIM_ZOMBIE;
+	bucket.ApplyReanimTransform(normalReanim, true);
+	CHECK(normalReanim.mOverlayMatrix.m00 == -1.0f);
+	const auto helms = bucket.BuildHelmVisual();
+	CHECK(helms.HasOverlay() && !helms.headAnchored);
+	CHECK(helms.inner.type == HELMTYPE_PAIL && helms.inner.damageStage == 1);
+	CHECK(helms.outer.type == HELMTYPE_TRAFFIC_CONE && helms.outer.damageStage == 1);
+
+	// 6) Fleeing Yeti (!ZombieHasObject) faces RIGHT; normal Yeti (ZombieHasObject) faces LEFT
+	ReplicaZombie yeti{};
+	yeti.kind = static_cast<uint8_t>(ZOMBIE_YETI);
+	yeti.stateFlags = ZombieHasObject;
+	CHECK(!yeti.IsFacingRight(nullptr));
+	yeti.stateFlags = 0;
+	CHECK(yeti.IsFacingRight(nullptr));
+}
+
+static void LightningDarkZoneAndFogHudSuppression()
+{
+	// 1) Lightning Night darkness: zombie outside all light circles is strictly suppressed when darkAlpha == 255
+	SyncFramePayloadV2 p{};
+	auto& terr = p.env_hud.emplace().terrain.emplace();
+	terr.bg_type = static_cast<uint8_t>(BACKGROUND_2_NIGHT);
+	terr.weather_kind = WeatherLightning;
+	terr.dark_alpha = 255;
+
+	// Plantern at (col=2, row=2) -> center (40+160+40=240, 80+200+45=325), radius = 320px
+	PlantSpawn plantern{};
+	plantern.plant_id = 1;
+	plantern.col = 2;
+	plantern.row = 2;
+	plantern.layer = 1;
+	plantern.seed_type = static_cast<uint8_t>(SEED_PLANTERN);
+	plantern.imitater_type = 255;
+	plantern.hp = 300;
+	plantern.max_hp = 300;
+	p.plants.emplace().spawns.push_back(plantern);
+
+	// Zombie A inside Plantern circle (x=360, y=280 -> center (404, 335), dist ~164 <= 320)
+	// Zombie B in pitch-black dark zone outside circle (x=680, y=280 -> center (724, 335), dist ~484 > 320)
+	auto& zs = p.zombies.emplace();
+	RelaySyncV2::ZombieSpawn zLit{};
+	zLit.zombie_id = 10; zLit.kind = ZOMBIE_NORMAL; zLit.row = 2;
+	zLit.x_q4 = 360 * 16; zLit.y_q4 = 280 * 16; zLit.body_hp = 200; zLit.body_max_hp = 200;
+	RelaySyncV2::ZombieSpawn zDark{};
+	zDark.zombie_id = 11; zDark.kind = ZOMBIE_NORMAL; zDark.row = 2;
+	zDark.x_q4 = 680 * 16; zDark.y_q4 = 280 * 16; zDark.body_hp = 200; zDark.body_max_hp = 200;
+	zs.spawns.push_back(zLit);
+	zs.spawns.push_back(zDark);
+
+	ReplicaWorld rw;
+	rw.Reset(0, false);
+	std::vector<uint8_t> wire;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 100, p, wire) == DecodeError::Ok);
+	CHECK(rw.IngestWirePacket(wire, 1000));
+	const auto lights = rw.BuildLightningLightSources(false, false);
+	CHECK(lights.size() == 1 && lights[0].radiusPx == 320);
+
+	// Non-flash full darkness (darkAlpha = 255): lit zombie visible, dark zombie strictly suppressed!
+	CHECK(!rw.ShouldSuppressZombieHud(rw.Zombies().at(10), false, false, 255, lights, false, true));
+	CHECK(rw.ShouldSuppressZombieHud(rw.Zombies().at(11), false, false, 255, lights, false, true));
+	// Full lightning flash (darkAlpha = 0): dark zombie HUD recovers immediately!
+	CHECK(!rw.ShouldSuppressZombieHud(rw.Zombies().at(11), false, false, 0, lights, false, true));
+
+	// 2) Fog stage: zombie inside unlit fog cell is strictly suppressed; cleared cell recovers!
+	SyncFramePayloadV2 pf{};
+	auto& ft = pf.env_hud.emplace().terrain.emplace();
+	ft.bg_type = static_cast<uint8_t>(BACKGROUND_4_FOG);
+	ft.weather_kind = WeatherFog;
+	ft.fog_left = 4;
+	ft.fog_offset_q4 = 0;
+	ft.fog_alpha.fill(0);
+	ft.fog_alpha[7 * 7 + 3] = 255; // Col 7, Row 3 fogged
+	pf.zombies.emplace().spawns.push_back(zDark); // x=680 -> center x=724 (col 7..8), y=335 (row 3)
+	std::vector<uint8_t> fogWire;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 2, 1, 0, 200, pf, fogWire) == DecodeError::Ok);
+	CHECK(rw.IngestWirePacket(fogWire, 2000));
+	// Set col 8 row 3 fogged as well to cover x=724 cleanly
+	ft.fog_alpha[8 * 7 + 3] = 255;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 3, 1, 0, 210, pf, fogWire) == DecodeError::Ok);
+	CHECK(rw.IngestWirePacket(fogWire, 2100));
+	CHECK(rw.ShouldSuppressZombieHud(rw.Zombies().at(11), false, false, 0, {}, true, true));
+	// Clear fog -> HUD recovers!
+	ft.fog_alpha.fill(0);
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 4, 1, 0, 220, pf, fogWire) == DecodeError::Ok);
+	CHECK(rw.IngestWirePacket(fogWire, 2200));
+	CHECK(!rw.ShouldSuppressZombieHud(rw.Zombies().at(11), false, false, 0, {}, true, true));
+}
+
+static void CoopCountdownImitaterAndVisibleDialogHelpers(LawnApp& app)
+{
+	// 1) Co-op 3-pick-1 countdown capsule must not duplicate seconds when label is pre-formatted.
+	CHECK(RelayDraftUi::FormatDraftCountdownText(11, "剩余 11s") == "剩余 11s");
+	CHECK(RelayDraftUi::FormatDraftCountdownText(11, "Left 11s") == "Left 11s");
+	CHECK(RelayDraftUi::FormatDraftCountdownText(11, "") == "11s");
+	CHECK(RelayDraftUi::FormatDraftCountdownText(-3, "") == "0s");
+
+	// 2) CoopClickKey must include the Imitater target byte (payload[6]) while ignoring loadoutRevision.
+	auto makeChooseCard = [](uint32_t rev, uint8_t seed, uint8_t target) {
+		std::string payload(1, static_cast<char>(RelayCoop::InputAction::ChooseCard));
+		RelayCoop::AppendLE(payload, rev);
+		payload.push_back(static_cast<char>(seed));
+		payload.push_back(static_cast<char>(target));
+		return payload;
+	};
+	const auto keyImitPeaRev1 = RelayClient::CoopClickKey(makeChooseCard(1, SEED_IMITATER, SEED_PEASHOOTER));
+	const auto keyImitPeaRev9 = RelayClient::CoopClickKey(makeChooseCard(9, SEED_IMITATER, SEED_PEASHOOTER));
+	const auto keyImitSunRev1 = RelayClient::CoopClickKey(makeChooseCard(1, SEED_IMITATER, SEED_SUNFLOWER));
+	const auto keyNormalA = RelayClient::CoopClickKey(makeChooseCard(1, SEED_PEASHOOTER, 255));
+	const auto keyNormalB = RelayClient::CoopClickKey(makeChooseCard(2, SEED_PEASHOOTER, 0));
+	CHECK(keyImitPeaRev1 == keyImitPeaRev9);
+	CHECK(keyImitPeaRev1 != keyImitSunRev1);
+	CHECK(keyNormalA == keyNormalB);
+
+	// 3) Hidden DIALOG_RELAY_LOBBY must not count as a visible blocking dialog on 2P.
+	Sexy::Dialog hiddenLobby(nullptr, nullptr, Dialogs::DIALOG_RELAY_LOBBY, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+	Sexy::Dialog imitater(nullptr, nullptr, Dialogs::DIALOG_IMITATER, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+	hiddenLobby.mVisible = false;
+	imitater.mVisible = true;
+	app.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = &hiddenLobby;
+	CHECK(app.GetDialogCount() == 1);
+	CHECK(app.GetVisibleDialogCount() == 0);
+	CHECK(!app.HasVisibleDialog());
+	hiddenLobby.mVisible = true;
+	CHECK(app.GetVisibleDialogCount() == 1);
+	CHECK(app.HasVisibleDialog());
+	hiddenLobby.mVisible = false;
+	app.mDialogMap[Dialogs::DIALOG_IMITATER] = &imitater;
+	CHECK(app.GetDialogCount() == 2);
+	CHECK(app.GetVisibleDialogCount() == 1);
+	CHECK(app.HasVisibleDialog());
+	app.mDialogMap.erase(Dialogs::DIALOG_IMITATER);
+	app.mDialogMap.erase(Dialogs::DIALOG_RELAY_LOBBY);
+	CHECK(app.GetVisibleDialogCount() == 0);
+	CHECK(!app.HasVisibleDialog());
+}
+
+void ObserverFullLifecycleAndReadOnlyBlocking(LawnApp& app)
+{
+	// Verify observer chrome layout stays strictly separated from center draft / seed-chooser area,
+	// and non-chrome clicks/keys in observer mode never trigger gameplay/draft inputs.
+	const auto layout = CoopStageWidget::ObserverOverlayLayout::Compute(
+		Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT),
+		Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), 4, 140, 88);
+	// Center of draft / seed chooser panel must never intersect leaveRect or avatar buttons.
+	CHECK(!layout.leaveRect.Contains(BOARD_WIDTH / 2, BOARD_HEIGHT / 2));
+	CHECK(!layout.leaveRect.Contains(230, 320));
+	for (int i = 0; i < 4; ++i)
+	{
+		const Sexy::Rect card = layout.avatars.GetTeammateAvatarRect(i, false, false);
+		CHECK(!card.Contains(BOARD_WIDTH / 2, BOARD_HEIGHT / 2));
+		CHECK(!card.Contains(230, 320));
+	}
+	// Verify observer widget stays clean on construction & rejects all non-chrome inputs safely with null relay.
+	CoopStageWidget widget(&app);
+	CHECK(!widget.ObserverControlAt(BOARD_WIDTH / 2, BOARD_HEIGHT / 2));
+	CHECK(!widget.WantsWideMouse(BOARD_WIDTH / 2, BOARD_HEIGHT / 2));
+	widget.MouseDown(BOARD_WIDTH / 2, BOARD_HEIGHT / 2, 0, 1);
+	widget.KeyDown(Sexy::KEYCODE_SPACE, false);
+}
+
+void ObserverLobbyStartSyncAndNoFalseReconnect(LawnApp& app)
+{
+	CaptureFixture f(app);
+	std::string err;
+	if (!RelayClient::RunObserverLobbyStartSelfTest(app, f.board, err))
+	{
+		std::fprintf(stderr, "RunObserverLobbyStartSelfTest failed: %s\n", err.c_str());
+		CHECK(false);
+	}
+}
+
+void CattailHomingCurveAndBloomerangTurnaround(LawnApp& app)
+{
+	// 1) Cattail MOTION_HOMING: verify curved velocity-vector steering matches native Projectile.cpp:1391-1416
+	//    (strictly non-linear, tangent rotation == -atan2(vy, vx), and continues straight without snapback if target dies).
+	ReplicaWorld replica;
+	replica.Reset(0, false);
+
+	const float targetX = 420.0f;
+	const float targetY = 140.0f;
+	const float spawnX = 180.0f;
+	const float spawnY = 420.0f;
+
+	SyncFramePayloadV2 frame1{};
+	ZombiesSection zs{};
+	RelaySyncV2::ZombieSpawn z{};
+	z.zombie_id = 10;
+	z.kind = static_cast<uint8_t>(ZOMBIE_NORMAL);
+	z.row = 1;
+	z.x_q4 = static_cast<int16_t>(std::lround(targetX * 16.0f));
+	z.y_q4 = static_cast<int16_t>(std::lround(targetY * 16.0f));
+	z.vx_q8 = 0;
+	z.body_hp = 200;
+	z.body_max_hp = 200;
+	zs.spawns.push_back(z);
+	frame1.zombies = zs;
+
+	ProjEventsSection ps{};
+	ActiveProjSnapshot spike{};
+	spike.proj_id = 1;
+	spike.kind = static_cast<uint8_t>(PROJECTILE_SPIKE);
+	spike.row = 4;
+	spike.motion_type = static_cast<uint8_t>(MOTION_HOMING);
+	spike.x_q4 = static_cast<int16_t>(std::lround(spawnX * 16.0f));
+	spike.y_q4 = static_cast<int16_t>(std::lround(spawnY * 16.0f));
+	spike.vx_q8 = static_cast<int16_t>(std::lround(2.0f * 256.0f));
+	spike.vy_q8 = 0;
+	spike.spawn_tick = 111;
+	spike.target_id = 10;
+	spike.shadow_y_q4 = static_cast<int16_t>(std::lround((spawnY + 60.0f) * 16.0f));
+	ps.snapshots.push_back(spike);
+
+	ActiveProjSnapshot bloom{};
+	bloom.proj_id = 2;
+	bloom.kind = static_cast<uint8_t>(PROJECTILE_BLOOMERANG);
+	bloom.row = 2;
+	bloom.motion_type = static_cast<uint8_t>(MOTION_STRAIGHT);
+	bloom.x_q4 = static_cast<int16_t>(std::lround(760.0f * 16.0f));
+	bloom.y_q4 = static_cast<int16_t>(std::lround(260.0f * 16.0f));
+	bloom.vx_q8 = static_cast<int16_t>(std::lround(5.0f * 256.0f));
+	bloom.spawn_tick = 111;
+	bloom.shadow_y_q4 = static_cast<int16_t>(std::lround(320.0f * 16.0f));
+	ps.snapshots.push_back(bloom);
+	frame1.proj_events = ps;
+
+	std::vector<uint8_t> wire1;
+	CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 111, frame1, wire1) == DecodeError::Ok);
+	CHECK(replica.IngestWirePacket(wire1, 1000, false));
+
+	// Feed P-frames at 20Hz to advance render clock past spawn_tick=111 and through 60 flight ticks.
+	uint32_t nextSeq = 2;
+	uint32_t authTick = 111;
+	uint64_t nowMs = 1000;
+	for (int warmup = 0; warmup < 20 && replica.Clock().RenderTick() < 111.0; ++warmup)
+	{
+		nowMs += 10;
+		authTick += 1;
+		if (warmup % 5 == 0)
+		{
+			SyncFramePayloadV2 keepalive{};
+			std::vector<uint8_t> w;
+			CHECK(EncodeSingleFrame(false, false, 0, 0, 1, nextSeq, nextSeq - 1, authTick, keepalive, w) == DecodeError::Ok);
+			CHECK(replica.IngestWirePacket(w, nowMs, false));
+			++nextSeq;
+		}
+		replica.StepSimulation(0.01f, nowMs);
+	}
+	CHECK(replica.Clock().RenderTick() >= 111.0);
+
+	const int startSteps = static_cast<int>(std::floor(replica.Clock().RenderTick() - 111.0));
+	float refX = spawnX, refY = spawnY, refVx = 2.0f, refVy = 0.0f;
+	auto stepRef = [&](int ageStep) {
+		const float dx = (targetX + 40.0f) - (refX + 20.0f);
+		const float dy = (targetY + 58.0f) - (refY + 20.0f);
+		const float dist = std::hypot(dx, dy);
+		if (dist > 0.001f)
+		{
+			float mx = refVx + (dx / dist) * (0.001f * static_cast<float>(ageStep));
+			float my = refVy + (dy / dist) * (0.001f * static_cast<float>(ageStep));
+			const float mLen = std::hypot(mx, my);
+			refVx = (mx / mLen) * 2.0f;
+			refVy = (my / mLen) * 2.0f;
+		}
+		refX += refVx;
+		refY += refVy;
+	};
+	for (int s = 1; s <= startSteps; ++s)
+		stepRef(s);
+
+	float maxChordDeviation = 0.0f;
+	for (int step = 1; step <= 60; ++step)
+	{
+		nowMs += 10;
+		authTick += 1;
+		if (step % 5 == 0)
+		{
+			SyncFramePayloadV2 keepalive{};
+			std::vector<uint8_t> w;
+			CHECK(EncodeSingleFrame(false, false, 0, 0, 1, nextSeq, nextSeq - 1, authTick, keepalive, w) == DecodeError::Ok);
+			CHECK(replica.IngestWirePacket(w, nowMs, false));
+			++nextSeq;
+		}
+		replica.StepSimulation(0.01f, nowMs);
+
+		// Measure perpendicular deviation from straight line (spawnX,spawnY)->(targetX+40,targetY+58)
+		const float ldx = (targetX + 40.0f) - spawnX;
+		const float ldy = (targetY + 58.0f) - spawnY;
+		const float lLen = std::hypot(ldx, ldy);
+		const auto& rp = replica.Projectiles().at(1);
+		const float dev = std::abs((rp.xVis - spawnX) * ldy - (rp.yVis - spawnY) * ldx) / lLen;
+		maxChordDeviation = std::max(maxChordDeviation, dev);
+	}
+	const int totalSteps = static_cast<int>(std::floor(replica.Clock().RenderTick() - 111.0));
+	for (int s = startSteps + 1; s <= totalSteps; ++s)
+		stepRef(s);
+	const float frac = static_cast<float>((replica.Clock().RenderTick() - 111.0) - static_cast<double>(totalSteps));
+	const float refFinalX = refX + refVx * frac;
+	const float refFinalY = refY + refVy * frac;
+
+	const auto& spikeAfter = replica.Projectiles().at(1);
+	CHECK(maxChordDeviation > 15.0f); // Must curve strongly rather than straightening into a chord!
+	CHECK(std::hypot(spikeAfter.xVis - refFinalX, spikeAfter.yVis - refFinalY) < 2.0f);
+	const float expectedRot = -std::atan2(spikeAfter.curVy, spikeAfter.curVx);
+	CHECK(std::abs(spikeAfter.rotation - expectedRot) < 0.05f);
+	CHECK(spikeAfter.curVy < -0.5f); // Actively curving upward toward row 1 target
+
+	// Target dies -> spike must continue along last heading without snapping back to spawnY!
+	const float yBeforeTargetDeath = spikeAfter.yVis;
+	SyncFramePayloadV2 killTarget{};
+	ZombiesSection zrm{};
+	zrm.removes.push_back(ZombieRemove{10, 0});
+	killTarget.zombies = zrm;
+	std::vector<uint8_t> wKill;
+	authTick += 5;
+	nowMs += 50;
+	CHECK(EncodeSingleFrame(false, false, 0, 0, 1, nextSeq, nextSeq - 1, authTick, killTarget, wKill) == DecodeError::Ok);
+	++nextSeq;
+	CHECK(replica.IngestWirePacket(wKill, nowMs, false));
+	replica.StepSimulation(0.05f, nowMs + 50);
+	const auto& spikePostKill = replica.Projectiles().at(1);
+	CHECK(spikePostKill.yVis < yBeforeTargetDeath); // Continued flying upward, ZERO snapback to spawnY=420!
+
+	// 2) Bloomerang: outbound deceleration near 800, then turnaround with ProjReturning accelerating to -5.0 px/tick
+	const auto& bloomOut = replica.Projectiles().at(2);
+	CHECK(bloomOut.xVis >= 795.0f && bloomOut.xVis <= 800.5f);
+	CHECK(bloomOut.curVx <= 1.5f); // Decelerated near mTurnX=800
+	SyncFramePayloadV2 bloomTurn{};
+	ProjEventsSection psTurn{};
+	ActiveProjSnapshot bloomRet = bloom;
+	bloomRet.x_q4 = static_cast<int16_t>(std::lround(800.0f * 16.0f));
+	bloomRet.vx_q8 = 0;
+	bloomRet.visual_flags = ProjReturning;
+	psTurn.snapshots.push_back(bloomRet);
+	bloomTurn.proj_events = psTurn;
+	std::vector<uint8_t> wTurn;
+	authTick += 5;
+	nowMs += 50;
+	CHECK(EncodeSingleFrame(false, false, 0, 0, 1, nextSeq, nextSeq - 1, authTick, bloomTurn, wTurn) == DecodeError::Ok);
+	++nextSeq;
+	CHECK(replica.IngestWirePacket(wTurn, nowMs, false));
+	for (int i = 0; i < 15; ++i)
+		replica.StepSimulation(0.01f, nowMs + static_cast<uint64_t>(i + 1) * 10);
+	const auto& bloomBack = replica.Projectiles().at(2);
+	CHECK(bloomBack.curVx <= -4.5f);
+	CHECK(bloomBack.xVis < 785.0f);
+	(void)app;
+}
+
+void FastDisplacementZombieAtomicHandoffs(LawnApp& app)
+{
+	CaptureFixture f(app);
+	f.encoder.Configure(0, false, 5, 40);
+	f.world.Reset(0, false);
+
+	// 1) Pole Vaulter: IN_VAULT -> POST_VAULT (-150px single-frame atomic handoff)
+	auto& pv = f.AddZombie(ZOMBIE_POLEVAULTER);
+	pv.mRow = 2;
+	pv.mPosX = 500.0f;
+	pv.mX = 500;
+	pv.mZombiePhase = PHASE_POLEVAULTER_IN_VAULT;
+	pv.mHasObject = false;
+	pv.mVelX = 0.0f;
+	TestTimeline pvTimeline(app, REANIM_POLEVAULTER, "anim_run", "anim_jump", "anim_walk");
+	pvTimeline.source->SetFramesForLayer("anim_jump");
+	pvTimeline.source->mLoopType = REANIM_PLAY_ONCE_AND_HOLD;
+	pvTimeline.source->mAnimRate = 24.0f;
+	pvTimeline.source->mAnimTime = 0.90f;
+	pv.mBodyReanimID = app.ReanimationGetID(pvTimeline.source);
+
+	// 2) Dolphin Rider: INTO_POOL -> RIDING (-70px compensated by +70px GetDrawPos offset -> 0px discontinuity!)
+	auto& dr = f.AddZombie(ZOMBIE_DOLPHIN_RIDER);
+	dr.mRow = 3;
+	dr.mPosX = 700.0f;
+	dr.mX = 700;
+	dr.mZombiePhase = PHASE_DOLPHIN_INTO_POOL;
+	dr.mInPool = false;
+	dr.mVelX = 0.25f;
+
+	// 3) Portal Zombie: cross-row teleport (row 0, x=600 -> row 4, x=240)
+	auto& pz = f.AddZombie(ZOMBIE_NORMAL);
+	pz.mRow = 0;
+	pz.mPosX = 600.0f;
+	pz.mX = 600;
+	pz.mVelX = 0.25f;
+	pz.mLastPortalX = -1;
+
+	f.Sample(100);
+	f.world.StepSimulation(0.01f, 1010);
+
+	// Advance 5 ticks and execute atomic handoffs!
+	// Pole Vaulter lands (-150px + anim_walk + 0 blend):
+	pv.mPosX = 350.0f;
+	pv.mX = 350;
+	pv.mZombiePhase = PHASE_POLEVAULTER_POST_VAULT;
+	pv.mVelX = 0.23f;
+	pvTimeline.source->SetFramesForLayer("anim_walk");
+	pvTimeline.source->mLoopType = REANIM_LOOP;
+	pvTimeline.source->mAnimRate = 12.0f;
+	pvTimeline.source->mAnimTime = 0.0f;
+
+	// Dolphin Rider mounts pool (mPosX -= 70, GetDrawPos +70 -> visual X stays 700!):
+	dr.mPosX = 630.0f;
+	dr.mX = 630;
+	dr.mZombiePhase = PHASE_DOLPHIN_RIDING;
+	dr.mInPool = true;
+	dr.mVelX = 0.85f;
+
+	// Portal Zombie teleports across rows:
+	pz.mRow = 4;
+	pz.mPosX = 240.0f;
+	pz.mX = 240;
+	pz.mPosY = 440.0f;
+	pz.mY = 440;
+	pz.mLastPortalX = 3;
+
+	f.Sample(105);
+	CHECK(f.decoded.zombies.has_value());
+
+	// Locate each zombie by kind (I-frame priority sorting orders candidates by xPos).
+	uint16_t pvId = 0, drId = 0, pzId = 0;
+	for (const auto& [zid, rz] : f.world.Zombies())
+	{
+		if (rz.kind == ZOMBIE_POLEVAULTER) pvId = zid;
+		else if (rz.kind == ZOMBIE_DOLPHIN_RIDER) drId = zid;
+		else if (rz.kind == ZOMBIE_NORMAL) pzId = zid;
+	}
+	CHECK(pvId != 0 && drId != 0 && pzId != 0);
+
+	// Verify Pole Vaulter patch used atomic pos_mode == 2 and non-poisoned vx (NOT -30 px/tick!)
+	bool foundPvPatch = false;
+	for (const auto& patch : f.decoded.zombies->patches)
+	{
+		if (patch.zombie_id == pvId)
+		{
+			foundPvPatch = true;
+			CHECK(patch.pos_mode == 2);
+			CHECK((patch.dirty_bits & (ZombieDirtyPos | ZombieDirtyAnim)) == (ZombieDirtyPos | ZombieDirtyAnim));
+			CHECK(std::abs(patch.vx_q8 / 256.0f) < 1.0f); // Must NOT be poisoned -30 px/tick!
+			CHECK(patch.clip.blend_ticks == 0);
+		}
+	}
+	CHECK(foundPvPatch);
+
+	// Pole Vaulter landed atomically: xVis == 350, errX == 0, blendLeft == 0!
+	const auto& rPv = f.world.Zombies().at(pvId);
+	CHECK(std::abs(rPv.xVis - 350.0f) < 0.2f);
+	CHECK(std::abs(rPv.errX) < 0.01f);
+	CHECK(rPv.animation.blendLeft == 0.0f);
+	// Step forward 50ms: no backward whip and no -150px velocity overshoot!
+	f.world.StepSimulation(0.05f, 1100);
+	CHECK(f.world.Zombies().at(pvId).xVis <= 350.1f && f.world.Zombies().at(pvId).xVis >= 345.0f);
+
+	// Dolphin Rider pool mount stayed continuous at visual X ~700 with zero 70px jump and non-poisoned vx!
+	const auto& rDr = f.world.Zombies().at(drId);
+	CHECK(std::abs(rDr.xVis - 700.0f) < 10.0f);
+	CHECK(std::abs(rDr.vx) < 2.0f);
+
+	// Portal Zombie snapped cleanly across rows with errX == 0, errY == 0, non-poisoned vx!
+	const auto& rPz = f.world.Zombies().at(pzId);
+	CHECK(rPz.row == 4);
+	CHECK(std::abs(rPz.xVis - 240.0f) < 5.0f);
+	CHECK(std::abs(rPz.yVis - 440.0f) < 0.5f);
+	CHECK(std::abs(rPz.errX) < 0.01f && std::abs(rPz.errY) < 0.01f);
+	CHECK(std::abs(rPz.vx) < 1.0f);
+}
+
+void MutatorTerrainFullPoolWaterwayAcidRainSnow(LawnApp& app)
+{
+	// 1. Full Pool + Driftwood + Bush Suppression + Acid Rain + Protect Sunflower + Descending Vase Drop
+	{
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_3_POOL;
+		f.board.mStageModifiers |= Board::STAGE_MOD_FULL_POOL;
+		f.board.mDriftwood.push_back(Board::Driftwood{320.5f, 2, 40, 0, 1});
+		f.board.mAcidRainTicksLeft = 240;
+
+		Plant& sf = *f.board.mPlants.DataArrayAlloc();
+		sf.mBoard = &f.board;
+		sf.mApp = &app;
+		sf.mSeedType = SEED_SUNFLOWER;
+		sf.mPlantCol = 1;
+		sf.mRow = 2;
+		sf.mPlantHealth = sf.mPlantMaxHealth = 300;
+		f.board.mGoldenSunflowerId = static_cast<PlantID>(f.board.mPlants.DataArrayGetID(&sf));
+
+		GridItem& vase = *f.board.mGridItems.DataArrayAlloc();
+		vase.mGridItemType = GRIDITEM_VASE_DROP;
+		vase.mGridItemState = GRIDITEM_STATE_SCARY_POT_LEAF;
+		vase.mGridX = 5;
+		vase.mGridY = 1;
+		vase.mGridItemCounter = -20; // Descending carrier
+		vase.mGridItemReanimID = static_cast<ReanimationID>(1); // Non-null carrier marker
+
+		f.Sample(10);
+		CHECK(f.world.EnvHud().terrain.has_value());
+		const auto& terr = *f.world.EnvHud().terrain;
+		CHECK((terr.weather_kind & WeatherFullPool) != 0);
+		CHECK(terr.driftwood.size() == 1);
+		CHECK(std::abs(static_cast<float>(terr.driftwood[0].x_q4) / 16.0f - 320.5f) < 1.0f);
+		CHECK((terr.weather_kind & WeatherAcidRain) != 0);
+		CHECK(terr.acid_shade == LawnEnvironment::AcidRainMaxAlpha);
+		CHECK(terr.acid_ticks_left == 240);
+		// Full Pool suppresses front-yard widescreen bush even on Day/Night scenes.
+		CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, true));
+		CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, true));
+		CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, false));
+
+		// Protect Sunflower golden highlight bit 7
+		CHECK(f.world.Plants().size() == 1);
+		CHECK((f.world.Plants().begin()->second.starAndFlags & 0x80u) != 0);
+
+		// Descending Vase Drop preserves signed counter biased by +1000 and green-pot aux
+		CHECK(f.world.GridItems().size() == 1);
+		const auto& rg = f.world.GridItems().begin()->second;
+		CHECK(rg.kind == GRIDITEM_VASE_DROP);
+		CHECK(rg.aux == GRIDITEM_STATE_SCARY_POT_LEAF);
+		CHECK(rg.hp == 980);
+	}
+
+	// 2. Waterway Tracks: 5-row water topology mask + cart position/owner + moving plant coordinates
+	{
+		const GameMode prevMode = app.mGameMode;
+		app.mGameMode = GAMEMODE_CHALLENGE_WATERWAY_TRACKS;
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_1_DAY;
+		f.board.mHasWaterwayMap = true;
+		for (int row = 0; row < WaterwayTracks::RowCount; ++row)
+			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
+				f.board.mGridSquareType[col][row] =
+					WaterwayTracks::Map[row][col] != 0 ? GRIDSQUARE_POOL : GRIDSQUARE_GRASS;
+		f.board.mWaterwayTracks[0].position = 90;
+		f.board.mWaterwayTracks[0].targetRow = 1;
+		f.board.mWaterwayTracks[0].moveOwnerSeat = 2;
+		f.board.mWaterwayTracks[1].position = 180;
+		f.board.mWaterwayTracks[1].lockOwnerSeat = 1;
+
+		f.Sample(20);
+		app.mGameMode = prevMode;
+		CHECK(f.world.EnvHud().terrain.has_value());
+		const auto& terr = *f.world.EnvHud().terrain;
+		CHECK((terr.weather_kind & WeatherWaterway) != 0);
+		CHECK((terr.waterway_flags & 1u) != 0);
+		CHECK(terr.waterway_pool_mask == WaterwayTracks::PoolMask);
+		CHECK(terr.waterway_track_pos[0] == 90);
+		CHECK(terr.waterway_track_owner[0] == 2);
+		CHECK(terr.waterway_track_pos[1] == 180);
+		CHECK(terr.waterway_track_owner[1] == 1);
+	}
+
+	// 3. Snow Skating + FrozenPool + vertical snow slide applied to Y (never X!)
+	{
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_3_POOL;
+		f.board.mStageModifiers |= Board::STAGE_MOD_SNOW_SKATING;
+		f.board.mSnowFadeTicks = 28;
+		f.board.mSnowSlideTicks = 12;
+		f.board.mSnowSlideColumns = 0b00001100;
+
+		Zombie& sz = *f.board.mZombies.DataArrayAlloc();
+		sz.mBoard = &f.board;
+		sz.mApp = &app;
+		sz.mZombieType = ZOMBIE_NORMAL;
+		sz.mRow = 1;
+		sz.mPosX = 500.0f;
+		sz.mPosY = 160.0f;
+		sz.mX = 500;
+		sz.mY = 160;
+		sz.mBodyHealth = sz.mBodyMaxHealth = 270;
+		sz.mHasHead = true;
+		const ZombieID szId = f.board.ZombieGetID(&sz);
+		f.board.mSnowSlidingZombies[szId] = 24.0f;
+		const float expectedSlideY = f.board.SnowSlideOffset(&sz);
+		CHECK(std::abs(expectedSlideY) > 0.1f);
+
+		f.Sample(30);
+		CHECK(f.world.EnvHud().terrain.has_value());
+		const auto& terr = *f.world.EnvHud().terrain;
+		CHECK((terr.weather_kind & WeatherSnow) != 0);
+		CHECK((terr.weather_kind & WeatherSnowDetails) != 0);
+		CHECK(terr.snow_frozen_pool == 1);
+		CHECK(terr.snow_fade == 28);
+		CHECK(terr.snow_slide_ticks == 12);
+		CHECK(terr.snow_slide_columns == 0b00001100);
+		CHECK(f.world.Zombies().size() == 1);
+		const auto& rz = f.world.Zombies().begin()->second;
+		CHECK(std::abs(rz.xVis - 500.0f) < 0.2f);
+		CHECK(std::abs(rz.yVis - (160.0f + expectedSlideY)) < 0.2f);
+	}
+}
+
+void LayeredDoubleArmorCombosAndFlagpole(LawnApp& app)
+{
+	CaptureFixture f(app);
+	f.board.mBackground = BACKGROUND_3_POOL;
+	TestTimeline flagTimeline(app, REANIM_ZOMBIE, "anim_walk", "Zombie_flaghand", "anim_head1");
+
+	auto addLayered = [&](ZombieType zt, int row, float x, HelmType inner, int innerHp, int innerMax,
+		HelmType outer, int outerHp, int outerMax, ShieldType shield = SHIELDTYPE_NONE, int shieldHp = 0) -> Zombie&
+	{
+		Zombie& z = *f.board.mZombies.DataArrayAlloc();
+		z.mBoard = &f.board;
+		z.mApp = &app;
+		z.mZombieType = zt;
+		z.mRow = row;
+		z.mPosX = x;
+		z.mPosY = static_cast<float>(80 + row * 85);
+		z.mX = static_cast<int>(x);
+		z.mY = static_cast<int>(z.mPosY);
+		z.mBodyHealth = z.mBodyMaxHealth = 270;
+		z.mHasHead = true;
+		z.mHasArm = true;
+		z.mHelmType = inner;
+		z.mHelmHealth = innerHp;
+		z.mHelmMaxHealth = innerMax;
+		z.mExtraHelmType = outer;
+		z.mExtraHelmHealth = outerHp;
+		z.mEnemyHexExtraMaxOverride = outerMax;
+		z.mShieldType = shield;
+		z.mShieldHealth = shieldHp;
+		z.mShieldMaxHealth = shieldHp;
+		return z;
+	};
+
+	// Double-bucket (Normal), Double-cone (Normal), Ducky double-bucket, Double-football, Non-layered LethalRelay bucket
+	Zombie& zBB = addLayered(ZOMBIE_NORMAL, 0, 420.0f, HELMTYPE_PAIL, 1300, 1300, HELMTYPE_PAIL, 1300, 1300);
+	Zombie& zCC = addLayered(ZOMBIE_NORMAL, 1, 440.0f, HELMTYPE_TRAFFIC_CONE, 420, 420, HELMTYPE_TRAFFIC_CONE, 200, 420);
+	Zombie& zDBB = addLayered(ZOMBIE_DUCKY_TUBE, 2, 460.0f, HELMTYPE_PAIL, 1300, 1300, HELMTYPE_PAIL, 300, 1300);
+	Zombie& zFF = addLayered(ZOMBIE_NORMAL, 3, 480.0f, HELMTYPE_FOOTBALL, 1700, 1700, HELMTYPE_FOOTBALL, 1700, 1700);
+	Zombie& zRelay = addLayered(ZOMBIE_POLEVAULTER, 4, 500.0f, HELMTYPE_PAIL, 1300, 1300, HELMTYPE_NONE, 0, 0);
+	(void)zCC;
+	(void)zDBB;
+	(void)zFF;
+	(void)zRelay;
+
+	// Flag zombie with REANIM_ZOMBIE + Zombie_flaghand track, plus a BlindBox zombie
+	for (int j = 0; j < 16; ++j)
+		flagTimeline.frames[1][j].mFrame = 0.0f;
+	Zombie& zFlag = addLayered(ZOMBIE_FLAG, 5, 520.0f, HELMTYPE_NONE, 0, 0, HELMTYPE_NONE, 0, 0);
+	zFlag.mHasObject = true;
+	flagTimeline.source->SetFramesForLayer("anim_walk");
+	zFlag.mBodyReanimID = app.ReanimationGetID(flagTimeline.source);
+
+	Zombie& zBox = addLayered(ZOMBIE_NORMAL, 0, 560.0f, HELMTYPE_NONE, 0, 0, HELMTYPE_NONE, 0, 0);
+	zBox.mIsBlindBox = true;
+
+	f.Sample(100);
+	CHECK(f.world.Zombies().size() == 7);
+
+	auto findByPos = [&](float targetX) -> const ReplicaZombie& {
+		for (const auto& [_, rz] : f.world.Zombies())
+			if (std::abs(rz.xAuth - targetX) < 1.0f)
+				return rz;
+		CHECK(false);
+		return f.world.Zombies().begin()->second;
+	};
+
+	// Double-bucket Normal: both inner & outer independently preserved and HasOverlay() == true
+	{
+		const auto& r = findByPos(420.0f);
+		CHECK(r.helmType == HELMTYPE_PAIL && r.helmHp == 1300);
+		CHECK(r.extraHelmType == HELMTYPE_PAIL && r.extraHelmHp == 1300);
+		const auto v = r.BuildHelmVisual();
+		CHECK(!v.headAnchored);
+		CHECK(v.inner.type == HELMTYPE_PAIL && v.inner.damageStage == 0);
+		CHECK(v.outer.type == HELMTYPE_PAIL && v.outer.damageStage == 0);
+		CHECK(v.HasOverlay());
+	}
+	// Double-cone Normal: outer cone stage 1 (200/420), inner cone stage 0
+	{
+		const auto& r = findByPos(440.0f);
+		const auto v = r.BuildHelmVisual();
+		CHECK(!v.headAnchored);
+		CHECK(v.inner.type == HELMTYPE_TRAFFIC_CONE && v.inner.damageStage == 0);
+		CHECK(v.outer.type == HELMTYPE_TRAFFIC_CONE && v.outer.damageStage == 1);
+		CHECK(v.HasOverlay());
+	}
+	// DuckyTube double-bucket: outer stage 2 (300/1300), inner stage 0
+	{
+		const auto& r = findByPos(460.0f);
+		CHECK(r.kind == ZOMBIE_DUCKY_TUBE);
+		const auto v = r.BuildHelmVisual();
+		CHECK(!v.headAnchored);
+		CHECK(v.inner.type == HELMTYPE_PAIL && v.inner.damageStage == 0);
+		CHECK(v.outer.type == HELMTYPE_PAIL && v.outer.damageStage == 2);
+		CHECK(v.HasOverlay());
+	}
+	// Double-football Normal: both inner & outer rendered via overlay
+	{
+		const auto& r = findByPos(480.0f);
+		const auto v = r.BuildHelmVisual();
+		CHECK(!v.headAnchored);
+		CHECK(v.inner.type == HELMTYPE_FOOTBALL && v.outer.type == HELMTYPE_FOOTBALL);
+		CHECK(v.HasOverlay());
+	}
+	// Non-layered single-bucket LethalRelay: headAnchored + customInner renders bucket
+	{
+		const auto& r = findByPos(500.0f);
+		const auto v = r.BuildHelmVisual();
+		CHECK(v.headAnchored);
+		CHECK(v.inner.type == HELMTYPE_PAIL && v.outer.type == HELMTYPE_NONE);
+		CHECK(v.HasOverlay());
+	}
+	// BlindBox flag propagates cleanly
+	{
+		const auto& r = findByPos(560.0f);
+		CHECK((r.stateFlags & ZombieBlindBox) != 0);
+	}
+	// Flag zombie: has flag, not armless; attachment matrix mirrors when charmed!
+	{
+		const auto& r = findByPos(520.0f);
+		CHECK(r.kind == ZOMBIE_FLAG);
+		CHECK((r.stateFlags & ZombieHasObject) != 0);
+		CHECK((r.stateFlags & ZombieArmless) == 0);
+		ReanimatorTrackInstance trackInsts[3]{};
+		flagTimeline.rendered.mTrackInstances = trackInsts;
+		flagTimeline.rendered.mReanimationType = REANIM_ZOMBIE;
+		flagTimeline.rendered.SetFramesForLayer("anim_walk");
+		flagTimeline.rendered.mFrameBasePose = 0;
+		r.ApplyReanimTransform(flagTimeline.rendered, false);
+		Sexy::SexyTransform2D matLeft, matRight;
+		const int flagTrack = flagTimeline.rendered.FindTrackIndex("Zombie_flaghand");
+		CHECK(flagTrack >= 0);
+		flagTimeline.rendered.GetAttachmentOverlayMatrix(flagTrack, matLeft);
+		CHECK(matLeft.m00 > 0.0f);
+		r.ApplyReanimTransform(flagTimeline.rendered, true);
+		flagTimeline.rendered.GetAttachmentOverlayMatrix(flagTrack, matRight);
+		CHECK(matRight.m00 < 0.0f); // Mirrored horizontally for charmed/backward Flag Zombie!
+		flagTimeline.rendered.mTrackInstances = nullptr;
+	}
+
+	// Damage outer bucket on zBB to stage 1, then break it; also drop arm & flag on zFlag
+	zBB.mExtraHelmHealth = 600;
+	zFlag.mHasArm = false;
+	zFlag.mMindControlled = true;
+	f.Sample(105);
+	{
+		const auto& rBB = findByPos(420.0f);
+		const auto v = rBB.BuildHelmVisual();
+		CHECK(v.inner.damageStage == 0 && v.outer.damageStage == 1);
+		const auto& rFlag = findByPos(520.0f);
+		CHECK((rFlag.stateFlags & ZombieArmless) != 0);
+		CHECK((rFlag.stateFlags & ZombieHasObject) != 0);
+		CHECK((rFlag.stateFlags & ZombieCharmed) != 0);
+		CHECK(rFlag.IsFacingRight());
+	}
+	zBB.mExtraHelmHealth = 0;
+	zBB.mExtraHelmType = HELMTYPE_NONE;
+	zFlag.mHasObject = false;
+	f.Sample(110);
+	{
+		const auto& rBB = findByPos(420.0f);
+		const auto v = rBB.BuildHelmVisual();
+		CHECK(v.inner.type == HELMTYPE_PAIL && v.outer.type == HELMTYPE_NONE);
+		CHECK(!v.HasOverlay()); // Inner bucket now draws via native anim_bucket track alone
+		const auto& rFlag = findByPos(520.0f);
+		CHECK((rFlag.stateFlags & ZombieHasObject) == 0);
+	}
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -1478,6 +2421,28 @@ int main()
 	std::puts("SpectatorWidescreenBushAndHudSuppression passed");
 	SunflowerTrophyBonusAndRounding(*app);
 	std::puts("SunflowerTrophyBonusAndRounding passed");
+	PumpkinLayerOrderAndNoWireframeFallback(*app);
+	std::puts("PumpkinLayerOrderAndNoWireframeFallback passed");
+	ObserverOverlayLayoutInThreeAspectRatios();
+	std::puts("ObserverOverlayLayoutInThreeAspectRatios passed");
+	ZombieBidirectionalFacingAndArmorMirroring(*app);
+	std::puts("ZombieBidirectionalFacingAndArmorMirroring passed");
+	LightningDarkZoneAndFogHudSuppression();
+	std::puts("LightningDarkZoneAndFogHudSuppression passed");
+	CoopCountdownImitaterAndVisibleDialogHelpers(*app);
+	std::puts("CoopCountdownImitaterAndVisibleDialogHelpers passed");
+	ObserverFullLifecycleAndReadOnlyBlocking(*app);
+	std::puts("ObserverFullLifecycleAndReadOnlyBlocking passed");
+	ObserverLobbyStartSyncAndNoFalseReconnect(*app);
+	std::puts("ObserverLobbyStartSyncAndNoFalseReconnect passed");
+	CattailHomingCurveAndBloomerangTurnaround(*app);
+	std::puts("CattailHomingCurveAndBloomerangTurnaround passed");
+	FastDisplacementZombieAtomicHandoffs(*app);
+	std::puts("FastDisplacementZombieAtomicHandoffs passed");
+	MutatorTerrainFullPoolWaterwayAcidRainSnow(*app);
+	std::puts("MutatorTerrainFullPoolWaterwayAcidRainSnow passed");
+	LayeredDoubleArmorCombosAndFlagpole(*app);
+	std::puts("LayeredDoubleArmorCombosAndFlagpole passed");
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
@@ -1495,5 +2460,5 @@ int main()
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 26 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 37 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

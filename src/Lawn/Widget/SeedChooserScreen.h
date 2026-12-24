@@ -229,6 +229,8 @@ public:
 	static Sexy::Rect       PageButton(int offset) { return Sexy::Rect(offset + 318, 84, 125, 34); }
 	static void             DrawPageButton(LawnApp& app, Sexy::Graphics* g, int offset, bool extension);
 	static void             DrawSeedChooserBackground(Graphics* g, bool theHasImitater);
+	static void             DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& app, const RelayClient::RoomMember& theMember, bool extensionPage = false);
+	static void             DrawRelayObserverChoosingOverlay(Graphics* g, LawnApp& app, const RelayClient::RoomMember& theMember, int width);
 	static void             DrawTransmutationCards(Graphics* g, LawnApp& app, int width,
 		const RelayPerkDefinition& selected, RelayPerkQuality quality,
 		std::span<const RelayPerkState::HeldPerk> rewards, int ticks);

@@ -2351,6 +2351,233 @@ void SeedChooserScreen::DrawRelayAugmentObserver(Graphics* g)
 	}
 }
 
+void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& app,
+	const RelayClient::RoomMember& theMember, bool extensionPage)
+{
+	if (!g || !app.mRelay)
+		return;
+	const auto& aRoom = app.mRelay->GetRoom();
+	const bool aHasImitater = std::ranges::find(theMember.loadoutPool, SEED_IMITATER) != theMember.loadoutPool.end();
+	DrawSeedChooserBackground(g, aHasImitater);
+	const int aExtraWidth = Board::SoloBankExtraWidth(theMember.loadoutSlots);
+	const int aBankWidth = IMAGE_SEEDBANK->mWidth;
+	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
+	g->DrawImage(IMAGE_SEEDBANK, aBankWidth - 12, 0,
+		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
+	const auto& aCards = theMember.loadoutCards;
+	const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
+	const bool aFullPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "full_pool";
+	const bool aFrozenPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "frozen_pool";
+	const bool aWaterway = aRoom.hasStage && aRoom.stage.activeMutatorId == "waterway";
+	const bool aGiantToss = aRoom.hasStage && aRoom.stage.activeMutatorId == "giant_toss_arena";
+	const bool aLightning = aRoom.hasStage && aRoom.stage.lightning;
+	const bool aBossStage = aRoom.hasStage && aRoom.stage.boss.active;
+	const bool aLockPot4 = aBossStage && ActiveGameConfig::Flag("boss_zomboss.lockFlowerPotSlot4", false);
+	const int aBonusSlot = theMember.loadoutSlots > 0 &&
+		theMember.heldAugments.HasEffect(RelayPerkEffect::BottomlessPocket, SEED_NONE) ? theMember.loadoutSlots - 1 : -1;
+	const int aBaseSlots = aBonusSlot >= 0 && aBonusSlot == theMember.loadoutSlots - 1 ? aBonusSlot : theMember.loadoutSlots;
+	int aLockSlot = -1;
+	if (aWaterway)
+		aLockSlot = theMember.loadoutSlots > 3 ? 3 : -1;
+	else if (theMember.coopPartner.has_value())
+		aLockSlot = RelayCoop::LastP1Slot(aBaseSlots);
+	else if (aBaseSlots > 0)
+		aLockSlot = (aFullPool || aFrozenPool || aLockPot4) ? 3 : aBaseSlots - 1;
+	const auto isLockedSeed = [&](SeedType seed) {
+		return (aWaterway && seed == SEED_LILYPAD) ||
+			(aFrozenPool && seed == SEED_FLOWERPOT) ||
+			(aFullPool && seed == SEED_LILYPAD) ||
+			(aLightning && seed == SEED_PLANTERN) ||
+			(aGiantToss && (seed == SEED_UMBRELLA || seed == SEED_BLOVER)) ||
+			(aLockPot4 && seed == SEED_FLOWERPOT);
+	};
+	const auto aLockCard = std::ranges::find_if(aCards, [&](const auto& card) {
+		return isLockedSeed(card.first);
+	});
+	const int aLockIndex = static_cast<int>(aLockCard - aCards.begin());
+	const bool aLockedSeed = aLockCard != aCards.end();
+	for (int i = 0; i < theMember.loadoutSlots; ++i)
+	{
+		const int x = Board::SoloPacketX(i, theMember.loadoutSlots);
+		const bool aMagazine = !((aFullPool || aFrozenPool || aWaterway) && i == aLockSlot) &&
+			theMember.heldAugments.MagazineCapacity(i, theMember.loadoutSlots) == 2;
+		if (aMagazine)
+			DrawMagazineBase(g, x, 8);
+		const bool aLockedSlot = aLockedSeed && i == aLockSlot;
+		int aCardIndex = i - (aLockedSeed && i > aLockSlot);
+		if (aLockedSlot)
+			aCardIndex = aLockIndex;
+		else if (aLockedSeed && aCardIndex >= aLockIndex)
+			++aCardIndex;
+		if (static_cast<size_t>(aCardIndex) < aCards.size())
+		{
+			const auto [aSeed, anImitater] = aCards[aCardIndex];
+			DrawSeedPacket(g, x, 8, aSeed, anImitater, 0, 255, true, false, 0, -1, aMagazine, false, true,
+				i == aBonusSlot ? static_cast<int>(anEffectTick) : -1);
+			if (aMagazine)
+				DrawMagazineDetails(g, x, 8, anEffectTick, 0, 0, 0);
+		}
+		else if (!aMagazine)
+		{
+			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, x, 8);
+			if (i == aBonusSlot)
+				DrawPocketSlotLight(g, x, 8, static_cast<int>(anEffectTick), true);
+		}
+		const bool aReservedSlot = (aGiantToss || aLightning || aFullPool || aFrozenPool || aWaterway) && i == aLockSlot;
+		const bool aSlotMachine = !aReservedSlot && theMember.heldAugments.SlotMachineBonus(i).slotCount > 0;
+		DrawRelaySeedPacketEffects(g, x, 8, anEffectTick, false, aSlotMachine, false);
+	}
+	const auto aTitle = std::vformat(app.GetString("RELAY_LOADOUT_WATCH", "{}'s plant selection"),
+		std::make_format_args(theMember.name));
+	Graphics aTitleGraphics(*g);
+	const bool pages = ExtensionPlants::InPool(theMember.loadoutPool);
+	const bool extra = pages && extensionPage;
+	if (pages) DrawPageButton(app, g, 0, extra);
+	aTitleGraphics.ClipRect(58, 91, pages ? 250 : 342, 27);
+	PvzpDrawString(&aTitleGraphics, aTitle, pages ? 180 : 229, 110, FONT_DWARVENTODCRAFT18YELLOW, Color::White, DS_ALIGN_CENTER);
+
+	for (int i = SEED_PEASHOOTER; i < NUM_SEEDS_IN_CHOOSER; ++i)
+	{
+		const auto aSeed = static_cast<SeedType>(i);
+		if (!IsChooserSeed(i) || (i != SEED_IMITATER && ((i >= SEED_EXT_FIRST) != extra || (extra && !ExtensionPlants::Available(i))))) continue;
+		const Rect rect = RelaySeedRect(aSeed);
+		const bool aSelected = std::ranges::find(theMember.loadoutCards, aSeed, &std::pair<SeedType, SeedType>::first) !=
+			theMember.loadoutCards.end();
+		if (aSeed == SEED_IMITATER)
+		{
+			if (aHasImitater)
+				g->DrawImage(aSelected ? IMAGE_IMITATERSEEDDISABLED : IMAGE_IMITATERSEED, rect.mX, rect.mY);
+		}
+		else if (std::ranges::find(theMember.loadoutPool, aSeed) != theMember.loadoutPool.end())
+			DrawSeedPacket(g, rect.mX, rect.mY, aSeed, SEED_NONE, 0, aSelected ? 55 : 255, true, false);
+		else
+			g->DrawImage(IMAGE_SEEDPACKETSILHOUETTE, rect.mX, rect.mY);
+	}
+	PvzpDrawString(g, theMember.loadoutReady ?
+		app.GetString("RELAY_LOADOUT_WATCH_READY", "Ready") :
+		app.GetString("RELAY_LOADOUT_WATCH_PICKING", "Choosing plants..."),
+		229, 569, FONT_BRIANNETOD16, Color::White, DS_ALIGN_CENTER);
+}
+
+void SeedChooserScreen::DrawRelayObserverChoosingOverlay(Graphics* g, LawnApp& app,
+	const RelayClient::RoomMember& theMember, int width)
+{
+	if (!g || !app.mRelay)
+		return;
+	const auto& aRoom = app.mRelay->GetRoom();
+	if (aRoom.enemyHexVote.candidates[0] >= 0)
+	{
+		DrawEnemyHexVotePanel(g, app, aRoom, width, BOARD_HEIGHT, -9999, -9999, -1, 0);
+		return;
+	}
+	const auto aObsMode = aRoom.gameMode == RelayClient::GameMode::Score
+		? RelayDraftUi::DraftGameMode::Score : RelayDraftUi::DraftGameMode::Race;
+	const double aTimeSec = static_cast<double>(SDL_GetTicks()) / 1000.0;
+	const RelayDraftUi::HitResult noPress;
+	if (theMember.loadoutSlots > 0)
+	{
+		const bool autoExt = !theMember.loadoutCards.empty() &&
+			theMember.loadoutCards.back().first >= SEED_EXT_FIRST &&
+			theMember.loadoutCards.back().first != SEED_IMITATER;
+		DrawRelayWatchedLoadoutReadOnly(g, app, theMember, autoExt);
+		return;
+	}
+	if (!theMember.plantDraftCandidates.empty())
+	{
+		RelayDraftUi::PlantDraftViewModel vm;
+		vm.mHeader.mMode = aObsMode;
+		vm.mHeader.mQueueCurrent = std::max(1, theMember.plantDraftRound);
+		vm.mHeader.mQueueTotal = std::max(vm.mHeader.mQueueCurrent, theMember.plantDraftTotal);
+		vm.mHeader.mCoinBalance = app.GetCoinBalance() * 10;
+		vm.mTitle = app.GetString("RELAY_DRAFT_PLANT_TITLE", "Choose a Plant Card");
+		vm.mInteractive = false;
+		vm.mFooterCaption = theMember.name;
+		const int aCount = std::min<int>(static_cast<int>(theMember.plantDraftCandidates.size()), 3);
+		vm.mOptionCount = aCount;
+		RelayDraftUi::DraftRefreshSlotState noRefresh;
+		for (int i = 0; i < aCount; ++i)
+			vm.mSlots[static_cast<std::size_t>(i)] = RelayDraftUi::BuildPlantSlotState(app, theMember.plantDraftCandidates[i], noRefresh);
+		RelayDraftUi::DrawPlantDraft(g, app, vm, width, -9999, -9999, noPress, aTimeSec);
+		return;
+	}
+	const RelayClient::AugmentDraft* aDraft = nullptr;
+	for (const auto& candidate : aRoom.augments)
+	{
+		if (candidate.member == theMember.id && (!aDraft || candidate.round >= aDraft->round))
+			aDraft = &candidate;
+	}
+	if (!aDraft && aRoom.hasStage && aRoom.stage.augmentRounds == 0 && aRoom.stage.plantPicks == 0)
+		return;
+	RelayDraftUi::HexDraftViewModel vm;
+	vm.mHeader.mMode = aObsMode;
+	vm.mHeader.mCoinBalance = app.GetCoinBalance() * 10;
+	vm.mTitle = std::vformat(app.GetString("RELAY_AUGMENT_WATCH", "{}'s Augments"), std::make_format_args(theMember.name));
+	vm.mInteractive = false;
+	vm.mShowSkipButton = false;
+	vm.mLowFxMode = app.mClientSettings.mReduceHighWaveEffects;
+	vm.mHeader.mIsYetiBonusHex = (aDraft && aDraft->source == RelayClient::AugmentSource::Yeti);
+	std::string aStatus;
+	RelayDraftUi::DraftRefreshSlotState noRefresh;
+	if (!aDraft || aDraft->revision == 0)
+		aStatus = app.GetString("RELAY_AUGMENT_WATCH_WAIT", "Waiting for their augment choices...");
+	else if (aDraft->status == RelayClient::AugmentStatus::Skipped || aDraft->status == RelayClient::AugmentStatus::Empty)
+		aStatus = app.GetString("RELAY_AUGMENT_WATCH_SKIPPED", "Augment skipped.");
+	else
+	{
+		const auto aDefinitions = GetRelayPerkDefinitions();
+		if (!aDraft->rewards.empty())
+		{
+			const int aCount = std::min<int>(static_cast<int>(aDraft->rewards.size()), 3);
+			int placed = 0;
+			for (int i = 0; i < aCount; ++i)
+			{
+				const auto& [aQuality, anId] = aDraft->rewards[i];
+				const auto aReward = std::ranges::find(aDefinitions, anId, &RelayPerkDefinition::id);
+				if (aReward != aDefinitions.end())
+					vm.mSlots[static_cast<std::size_t>(placed++)] = RelayDraftUi::BuildHexSlotState(app, *aReward, aQuality, true, noRefresh);
+			}
+			vm.mOptionCount = placed;
+			aStatus = app.GetString("RELAY_TRANSMUTATION_RESULT", "Transmutation rewards");
+		}
+		else if (aDraft->status == RelayClient::AugmentStatus::Selected)
+		{
+			const auto aSelected = std::ranges::find(aDefinitions, aDraft->selected, &RelayPerkDefinition::id);
+			if (aSelected != aDefinitions.end())
+			{
+				const auto aIdx = std::distance(aDraft->candidates.begin(),
+					std::ranges::find(aDraft->candidates, aDraft->selected));
+				const auto& aSlotMeta = (aIdx >= 0 && aIdx < 3)
+					? aDraft->slots[static_cast<size_t>(aIdx)] : RelayClient::HexSlotState{0, static_cast<int>(aDraft->quality), 0, 0, {}};
+				const auto aTier = static_cast<RelayPerkQuality>(std::clamp(aSlotMeta.effectiveTier, 1, 3));
+				vm.mSlots[0] = RelayDraftUi::BuildHexSlotState(app, *aSelected, aTier, false, noRefresh,
+					aSlotMeta.frameState, aSlotMeta.promotionSteps, aSlotMeta.pollutionId);
+				vm.mOptionCount = 1;
+			}
+			aStatus = app.GetString("RELAY_AUGMENT_WATCH_SELECTED", "Augment selected.");
+		}
+		else
+		{
+			const int aCount = std::min<int>(static_cast<int>(aDraft->candidates.size()), 3);
+			int placed = 0;
+			for (int i = 0; i < aCount; ++i)
+			{
+				const auto aPerk = std::ranges::find(aDefinitions, aDraft->candidates[i], &RelayPerkDefinition::id);
+				if (aPerk != aDefinitions.end())
+				{
+					const auto& aSlotMeta = aDraft->slots[static_cast<size_t>(i)];
+					const auto aTier = static_cast<RelayPerkQuality>(std::clamp(aSlotMeta.effectiveTier, 1, 3));
+					vm.mSlots[static_cast<std::size_t>(placed++)] = RelayDraftUi::BuildHexSlotState(
+						app, *aPerk, aTier, false, noRefresh,
+						aSlotMeta.frameState, aSlotMeta.promotionSteps, aSlotMeta.pollutionId);
+				}
+			}
+			vm.mOptionCount = placed;
+		}
+	}
+	vm.mFooterCaption = aStatus;
+	RelayDraftUi::DrawHexDraft(g, app, vm, width, -9999, -9999, noPress, aTimeSec);
+}
+
 void SeedChooserScreen::DrawRelaySetupAvatars(Graphics* g)
 {
 	const auto& aRoom = mApp->mRelay->GetRoom();

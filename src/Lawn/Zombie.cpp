@@ -569,7 +569,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mThrowMotionTicks = 0;
 	mThrowStartX = mThrowLandX = 0.0f;
 	mAllyThrowCount = mAllyThrowCooldown = 0;
-	mHasBeenBounced = mDeathBoxPending = false;
+	mHasBeenBounced = mDeathBoxPending = mJackRushing = false;
 	mWidth = 120;
 	mHeight = 120;
 	mFrame = 0;
@@ -3304,10 +3304,114 @@ void Zombie::UpdateZombieSnorkel()
 	}
 }
 
+static bool IsEmptyJackBasePlant(Board& theBoard, const Plant* thePlant)
+{
+	if (!thePlant || (thePlant->mSeedType != SeedType::SEED_FLOWERPOT && thePlant->mSeedType != SeedType::SEED_LILYPAD))
+		return false;
+	PlantsOnLawn aOnLawn{};
+	theBoard.GetPlantsOnLawn(thePlant->mPlantCol, thePlant->mRow, &aOnLawn);
+	const bool aHasCarrierContent =
+		(aOnLawn.mNormalPlant && !aOnLawn.mNormalPlant->mDead && !aOnLawn.mNormalPlant->mSquished && aOnLawn.mNormalPlant->mPlantHealth > 0) ||
+		(aOnLawn.mPumpkinPlant && !aOnLawn.mPumpkinPlant->mDead && !aOnLawn.mPumpkinPlant->mSquished && aOnLawn.mPumpkinPlant->mPlantHealth > 0) ||
+		(aOnLawn.mFlyingPlant && !aOnLawn.mFlyingPlant->mDead && !aOnLawn.mFlyingPlant->mSquished && aOnLawn.mFlyingPlant->mPlantHealth > 0);
+	return !aHasCarrierContent;
+}
+
+float Zombie::JackRushMoveMultiplier() const
+{
+	return (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing)
+		? ActiveGameConfig::JackRushSpeedMultiplier() : 1.0f;
+}
+
+bool Zombie::HasValidJackBlastTarget()
+{
+	if (!mBoard || !IsOnBoard())
+		return false;
+
+	const int aPosX = static_cast<int>(mPosX) + mWidth / 2;
+	const int aPosY = static_cast<int>(mPosY) + mHeight / 2;
+
+	if (mMindControlled)
+	{
+		for (Zombie* aZombie : mBoard->mZombies)
+		{
+			if (!aZombie || aZombie == this || aZombie->mDead || aZombie->IsDeadOrDying() || aZombie->mMindControlled)
+				continue;
+			if (!aZombie->EffectedByDamage(127))
+				continue;
+			const int aRowDist = aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ? 0 : aZombie->mRow - mRow;
+			if (std::abs(aRowDist) <= 1 &&
+				GetCircleRectOverlap(aPosX, aPosY, JACK_IN_THE_BOX_ZOMBIE_RADIUS, aZombie->GetZombieRect()))
+				return true;
+		}
+		return false;
+	}
+
+	if (mBoard->PixelToGridX(aPosX, aPosY) <= 1)
+		return true;
+
+	if (mIsEating)
+	{
+		if (mMindControlled)
+		{
+			if (FindZombieTarget() != nullptr)
+				return true;
+		}
+		else
+		{
+			Plant* aBiteTarget = FindPlantTarget(ZombieAttackType::ATTACKTYPE_CHEW);
+			if (aBiteTarget && !IsEmptyJackBasePlant(*mBoard, aBiteTarget))
+				return true;
+		}
+	}
+
+	for (Plant* aPlant : mBoard->mPlants)
+	{
+		if (!aPlant || aPlant->mDead || aPlant->mSquished || aPlant->mPlantHealth <= 0 || aPlant->IsSquashInvulnerable())
+			continue;
+		if (!GetCircleRectOverlap(aPosX, aPosY, JACK_IN_THE_BOX_PLANT_RADIUS, aPlant->GetPlantRect()))
+			continue;
+		if (IsEmptyJackBasePlant(*mBoard, aPlant))
+			continue;
+		return true;
+	}
+	return false;
+}
+
+void Zombie::StartJackRush()
+{
+	if (mZombiePhase != PHASE_JACK_IN_THE_BOX_RUNNING || mJackRushing)
+		return;
+	mJackRushing = true;
+	mApp->PlayFoleyPitch(FOLEY_JACK_SURPRISE, 4.0f);
+	UpdateAnimSpeed();
+}
+
+void Zombie::TriggerJackRushOrCountdown()
+{
+	if (mZombiePhase != PHASE_JACK_IN_THE_BOX_RUNNING || !mHasHead || mBodyHealth <= 0)
+		return;
+	if (HasValidJackBlastTarget())
+		BeginJackCountdown();
+	else
+		StartJackRush();
+}
+
 void Zombie::BeginJackCountdown()
 {
-	mPhaseCounter = ActiveGameConfig::Int("zombie_mechanics.jack_countdown_ticks", 150, 1, 6000);
+	mJackRushing = false;
+	mPhaseCounter = ActiveGameConfig::Int("zombie_mechanics.jack_countdown_ticks", 110, 1, 6000);
 	mZombiePhase = PHASE_JACK_IN_THE_BOX_POPPING;
+	if (mIceTrapCounter > 0)
+	{
+		mIceTrapCounter = 0;
+		if (mElement.IsActive(ElementType::Ice))
+			EndEnemyHexElement();
+		mHasIceShroomAftershock = false;
+	}
+	mButteredCounter = 0;
+	mPlantStunTimer = 0;
+	mElementReactions.mShockParalyzeTimer = 0;
 	StopEating();
 	StopZombieSound();
 	mApp->PlaySample(SOUND_BOING);
@@ -3326,10 +3430,16 @@ void Zombie::UpdateZombieJackInTheBox()
 			BeginJackCountdown();
 			return;
 		}
+		if (mJackRushing)
+		{
+			if (HasValidJackBlastTarget())
+				BeginJackCountdown();
+			return;
+		}
 		const int aHealthPercent = ActiveGameConfig::Int("zombie_mechanics.jack_forced_health_percent", 30, 0, 100);
 		if (int64_t{mBodyHealth} * 100 < int64_t{mBodyMaxHealth} * aHealthPercent)
 		{
-			BeginJackCountdown();
+			TriggerJackRushOrCountdown();
 			return;
 		}
 		const int aStartTiles = ActiveGameConfig::Int("zombie_mechanics.jack_risk_start_tiles", 2, 0, MAX_GRID_SIZE_X);
@@ -3346,7 +3456,7 @@ void Zombie::UpdateZombieJackInTheBox()
 		const auto aChance = std::min<int64_t>(aMaxChance,
 			aStartChance + int64_t{aChanceStep} * (mJackRiskTicks / aCheckInterval - 1));
 		if (Rand(10000) < aChance)
-			BeginJackCountdown();
+			TriggerJackRushOrCountdown();
 	}
 	else if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING)
 	{
@@ -3808,6 +3918,7 @@ void Zombie::StartBounceArrival(ZombieBounceSource theSource, int theColumn, boo
 	{
 		StopZombieSound();
 		mZombiePhase = PHASE_ZOMBIE_NORMAL;
+		mJackRushing = false;
 		ReanimShowPrefix("Zombie_jackbox_box", RENDER_GROUP_HIDDEN);
 		ReanimShowPrefix("Zombie_jackbox_handle", RENDER_GROUP_HIDDEN);
 	}
@@ -5696,6 +5807,7 @@ float Zombie::ZombieTargetLeadX(float theTime)
 	aSpeed *= GroundSlowMultiplier(mChilledCounter > 0 ? CHILLED_SPEED_FACTOR : 1.0f);
 	if (mZombieType == ZOMBIE_EXPLORER)
 		aSpeed *= ExplorerState::Speed();
+	aSpeed *= JackRushMoveMultiplier();
 	if (IsWalkingBackwards())
 	{
 		aSpeed = -aSpeed;
@@ -5943,10 +6055,12 @@ void Zombie::UpdateZombieWalking()
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
 		0.0, aFrozenPoolBoost + anIceTrackBoost, aSnowSkatingRatio * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
+	const float aJackRush = JackRushMoveMultiplier();
 	if (aBodyReanim)
 	{
 		float aSpeed;
 		float aMoveRatio = 1.0f;
+		bool aUsedGroundTrack = false;
 		if (mZombieType == ZOMBIE_EXPLORER || IsBouncingPogo() || mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
 			mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL || mZombieType == ZombieType::ZOMBIE_CATAPULT)
 		{
@@ -5965,6 +6079,7 @@ void Zombie::UpdateZombieWalking()
 		}
 		else if (aBodyReanim->TrackExists("_ground"))
 		{
+			aUsedGroundTrack = true;
 			aSpeed = aBodyReanim->GetTrackVelocity("_ground") * mScaleZombie;
 			if (IsMovingAtChilledSpeed())
 				aMoveRatio = EnemyHexSlow(CHILLED_ANIM_RATE_FACTOR);
@@ -5981,8 +6096,9 @@ void Zombie::UpdateZombieWalking()
 
 		// Both the ground animation and the velocity path already include the wave bonus.
 		const float explorer = mZombieType == ZOMBIE_EXPLORER ? ExplorerState::Speed() : 1.0f;
-		const float finalFactor = aVaseSpeed * explorer * GroundSlowMultiplier(aMoveRatio);
-		aSpeed *= std::min(finalFactor, walkLimit / std::max(1.0f, aMutatorSpeed));
+		const float aGroundScale = aUsedGroundTrack ? aJackRush : 1.0f;
+		const float finalFactor = aVaseSpeed * explorer * (aUsedGroundTrack ? 1.0f : aJackRush) * GroundSlowMultiplier(aMoveRatio);
+		aSpeed *= std::min(finalFactor, walkLimit / std::max(1.0f, aMutatorSpeed * aGroundScale));
 		if (IsWalkingBackwards() || mZombiePhase == ZombiePhase::PHASE_DANCER_DANCING_IN)
 		{
 			mPosX += aSpeed;
@@ -6045,7 +6161,7 @@ void Zombie::UpdateZombieWalking()
 		if (doWalk)
 		{
 			const float aMoveRatio = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_SPEED_FACTOR) : 1.0f;
-			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * std::min(walkLimit, aMutatorSpeed * aVaseSpeed);
+			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * std::min(walkLimit, aMutatorSpeed * aVaseSpeed * aJackRush);
 
 			if (IsWalkingBackwards())
 			{
@@ -6233,7 +6349,8 @@ void Zombie::Update()
 		{
 			if (mPoleRunTicks > 0 && --mPoleRunTicks == 0 && mZombiePhase == PHASE_POLEVAULTER_POST_VAULT)
 				PickRandomSpeed();
-			if (mPhaseCounter > 0 && !IsImmobilizied() && mThrowMotion == ZombieThrowMotion::None)
+			if (mPhaseCounter > 0 && mThrowMotion == ZombieThrowMotion::None &&
+				(mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING || !IsImmobilizied()))
 			{
 				mPhaseCounter--;
 			}
@@ -6742,6 +6859,10 @@ void Zombie::UpdatePlaying()
 			return;
 		CheckForHighGround();
 		CheckForBoardEdge();
+	}
+	else if (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
+	{
+		UpdateZombieJackInTheBox();
 	}
 	else if (mPlantStunTimer > 0 && mZombieHeight == ZombieHeight::HEIGHT_FALLING)
 	{
@@ -8041,6 +8162,13 @@ void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor
 		aExtraAdditiveColor = aColorOverride;
 		aEnableExtraAdditiveDraw = true;
 	}
+	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing && !IsDeadOrDying() && mBoard)
+	{
+		const int aPulse = PvzpAnimateCurve(0, 19, mBoard->mMainCounter % 20, 45, 200, PvzpCurves::CURVE_BOUNCE);
+		const Color aRushGlow(aPulse, aPulse / 3, 0, aFadeAlpha);
+		aExtraAdditiveColor = ColorAdd(aRushGlow, aExtraAdditiveColor);
+		aEnableExtraAdditiveDraw = true;
+	}
 	if (mBoard && IsOnBoard() && !IsDeadOrDying() && mBoard->PlanternExposureAt(this) > 0)
 	{
 		aExtraAdditiveColor = ColorAdd(Color(23, 15, 4, aFadeAlpha), aExtraAdditiveColor);
@@ -8325,6 +8453,11 @@ bool GetLayeredHelmPlacements(const ZombieHelmVisual& theVisual, Reanimation* th
 }
 }
 
+Image* Zombie::LayeredHelmImage(HelmType theType, int theStage)
+{
+	return ::LayeredHelmImage(theType, theStage);
+}
+
 void Zombie::RefreshLayeredArmorTracks()
 {
 	if (!UsesLayeredArmor())
@@ -8432,6 +8565,16 @@ bool Zombie::GetLayeredNewspaperDrawInfo(Reanimation* theBody, Image*& theImage,
 	theMatrix = CenterArmorImage(aPose, theImage, aLeft, -4.0f);
 	theAlpha = aPose.alpha;
 	return true;
+}
+
+void Zombie::DrawLayeredNewspaper(Graphics* g, Reanimation* theBody, int theDamageIndex)
+{
+	ArmorTrackPose aPose;
+	Image* anImage = theDamageIndex == 2 ? IMAGE_REANIM_ZOMBIE_PAPER_PAPER3 : IMAGE_REANIM_ZOMBIE_PAPER_PAPER2;
+	if (!theBody || !anImage || !IMAGE_REANIM_ZOMBIE_SCREENDOOR1 || !ReadArmorTrackPose(theBody, "anim_screendoor", aPose))
+		return;
+	const float aLeft = (IMAGE_REANIM_ZOMBIE_SCREENDOOR1->mWidth - anImage->mWidth) * 0.5f + 5.0f;
+	DrawArmorImage(g, theBody, anImage, CenterArmorImage(aPose, anImage, aLeft, -4.0f), aPose.alpha);
 }
 
 void Zombie::DrawLayeredNewspaper(Graphics* g, Reanimation* theBody)
@@ -9525,7 +9668,7 @@ bool Zombie::GetPlantStunStarPosition(int theIndex, float& theX, float& theY)
 
 void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
 {
-	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS)
+	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 	if (theUseEnemyHexModifiers)
 	{
@@ -9700,7 +9843,7 @@ void Zombie::UpdateAnimSpeed()
 			if (aDistance >= 1e-6f)
 			{
 				float aOneOverSpeed = aBodyReanim->mFrameCount / aDistance;
-				float aAnimRate = mVelX * aOneOverSpeed * 47.0f / mScaleZombie;
+				float aAnimRate = mVelX * JackRushMoveMultiplier() * aOneOverSpeed * 47.0f / mScaleZombie;
 				ApplyAnimRate(aAnimRate);
 			}
 		}
@@ -9716,6 +9859,7 @@ void Zombie::ConvertToNormalZombie()
 
 	mZombieType = ZombieType::ZOMBIE_NORMAL;
 	mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+	mJackRushing = false;
 	mZombieAttackRect = Rect(50, 0, 20, 115);
 
 	mAnimFrames = 12;
@@ -10205,6 +10349,12 @@ void Zombie::EatPlant(Plant* thePlant)
 		return;
 	}
 
+	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing && !IsEmptyJackBasePlant(*mBoard, thePlant))
+	{
+		BeginJackCountdown();
+		return;
+	}
+
 	StartEating();
 	if (thePlant->mSeedType == SeedType::SEED_JALAPENO ||
 		thePlant->mSeedType == SeedType::SEED_CHERRYBOMB ||
@@ -10309,6 +10459,11 @@ SeedType Zombie::RelayHypnotizedAttackSource() const
 
 void Zombie::EatZombie(Zombie* theZombie)
 {
+	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing)
+	{
+		BeginJackCountdown();
+		return;
+	}
 	// Fervent hypnosis bite bonus lives in the attacker's additive pool.
 	const bool aNewspaperBite = mZombiePhase == PHASE_NEWSPAPER_MAD;
 	const double aHypnoBonus = mHypnoDamagePercent / 100.0;
@@ -11475,7 +11630,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		int64_t{mBodyHealth} * 100 < int64_t{mBodyMaxHealth} *
 			ActiveGameConfig::Int("zombie_mechanics.jack_forced_health_percent", 30, 0, 100))
 	{
-		BeginJackCountdown();
+		TriggerJackRushOrCountdown();
 	}
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
 		theDamage > 0 && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
@@ -11660,7 +11815,7 @@ bool Zombie::TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, See
 	const PlantDamageCritSnapshot* theCritSnapshot, int theSourcePlantId)
 {
 	if (!TestBit(theDamageFlags, DAMAGE_CAN_PLANT_CRIT) || theSource == SEED_NONE ||
-		IsDeadOrDying() || mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING ||
+		IsDeadOrDying() || (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING && !TestBit(theDamageFlags, DAMAGE_HITS_POPPING_JACK)) ||
 		(!theCritSnapshot && theDamageTag == DamageTag::Fire && mElement.IsActive(ElementType::Ice) && !mElement.frostbite) ||
 		!mBoard || !mApp->mPlayerInfo || !mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 		return false;
@@ -11830,6 +11985,8 @@ void Zombie::DispatchIcebergEvent()
 
 void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 {
+	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
+		return;
 	ExtinguishExplorer();
 	IcebergEventScope event(*this);
 	// This is a contact effect. Do not fake direct damage to reach the slots.
@@ -11872,7 +12029,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	}
 	if (mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this)))
 		return false;
-	if (IsDeadOrDying() || (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING && !TestBit(theDamageFlags, DAMAGE_FREEZE)))
+	if (IsDeadOrDying() || (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING && !TestBit(theDamageFlags, DAMAGE_HITS_POPPING_JACK)))
 		return false;
 	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
 	const bool aCritical = !aSourceResolved && !theCriticalResolved &&
@@ -12257,6 +12414,7 @@ bool Zombie::CanBeFrozen()
 		return false;
 
 	if (mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_IN_VAULT ||
+		mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING ||
 		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_INTO_POOL ||
 		mZombiePhase == ZombiePhase::PHASE_DOLPHIN_IN_JUMP ||
 		mZombiePhase == ZombiePhase::PHASE_SNORKEL_INTO_POOL ||
@@ -12610,7 +12768,8 @@ void Zombie::RemoveIceTrap()
 
 bool Zombie::CanReceiveMushroomDamage(bool theCanFreezeJack)
 {
-	return !IsDeadOrDying() && (theCanFreezeJack || mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING) &&
+	(void)theCanFreezeJack;
+	return !IsDeadOrDying() && mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING &&
 		!(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))) && EffectedByDamage(127U);
 }
 
@@ -12624,7 +12783,7 @@ int Zombie::IceShroomFreezeDuration()
 bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent,
 	bool theAftershock, int theFreezeBuildupPercent, uint64_t theRelayIceSequence, int theSourcePlantId)
 {
-	if (!CanReceiveMushroomDamage(true))
+	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING || !CanReceiveMushroomDamage(false))
 		return false;
 
 	constexpr unsigned int aDamageFlags = (1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
@@ -12758,7 +12917,7 @@ void Zombie::RemoveButter()
 
 bool Zombie::ApplyButter()
 {
-	if (IsDeadOrDying() || !mHasHead || !CanBeFrozen() ||
+	if (IsDeadOrDying() || !mHasHead || !CanBeFrozen() || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;
 
@@ -12946,6 +13105,7 @@ void Zombie::ApplyRockImpact(bool guaranteed, int bonus)
 bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 {
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || IsVaseDropTarget() || IsDeadOrDying() || mMindControlled || IsFlying() ||
+		mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_BUNGEE ||
 		mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_CATAPULT ||
 		(!allowGiant && (mZombieType == ZOMBIE_GARGANTUAR || mZombieType == ZOMBIE_REDEYE_GARGANTUAR)) ||
@@ -12965,7 +13125,7 @@ bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 
 void Zombie::ApplyKnockback(float theDestination)
 {
-	if (HasEnemyHex(EnemyHex::UnyieldingMarch))
+	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 	StopEating();
 	if (theDestination != mPosX)
@@ -13531,7 +13691,8 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 	}
 	mElementReactions.mShockOverloadCd = Rules::ShockOverloadCdTicks;
 
-	if (!HasEnemyHex(EnemyHex::UnyieldingMarch) && CanBeChilled() && !IsDeadOrDying() && !mMindControlled && !IsVaseDropTarget())
+	if (!HasEnemyHex(EnemyHex::UnyieldingMarch) && CanBeChilled() && !IsDeadOrDying() && !mMindControlled && !IsVaseDropTarget() &&
+		mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING)
 	{
 		const int aParalyze = EnemyHexControlDuration(Rules::ShockParalyzeTicks);
 		mElementReactions.mShockParalyzeTimer = std::max(mElementReactions.mShockParalyzeTimer, aParalyze);
@@ -13963,7 +14124,7 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 
 void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerPlayerId, ElementType theType)
 {
-	if (theDamage <= 0 || IsDeadOrDying())
+	if (theDamage <= 0 || IsDeadOrDying() || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 
 	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH;
@@ -14016,6 +14177,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		return;
 	if (IsDeadOrDying())
 		return;
+	SetBit(theDamageFlags, DAMAGE_HITS_POPPING_JACK, true);
 	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
 	const bool aCritical = !aSourceResolved &&
 		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot, theSourcePlantId);
@@ -14473,6 +14635,7 @@ void Zombie::ClearDeathStatus()
 	kelpSlowTimer = spikeSlowTimer = 0;
 	mGarlicWeakTimer = mCorrodedTimer = mCorrodeBonusPercent = mCorrodeArmorExtraPercent = 0;
 	mDeathMarks = 0;
+	mJackRushing = false;
 	if (mYuckyFace && mApp->ReanimationTryToGet(mBodyReanimID))
 		ShowYuckyFace(false);
 	mYuckyFace = false;
