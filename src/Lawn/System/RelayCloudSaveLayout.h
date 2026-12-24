@@ -245,117 +245,132 @@ struct ResumeDialogLayout
 };
 
 inline ResumeDialogLayout ComputeResumeDialogLayout(int contentLeft, int contentTop, int contentWidth,
-	bool showSlotCards, bool hasStatus)
+	bool showSlotCards, bool hasStatus, float scale = 1.0f)
 {
+	const auto s = [scale](int px) {
+		return scale >= 0.999f ? px : static_cast<int>(std::lround(static_cast<float>(px) * scale));
+	};
 	ResumeDialogLayout out;
-	const int left = contentLeft + 8;
-	const int w = std::max(360, contentWidth - 16);
+	const int padOuter = std::max(6, s(8));
+	const int left = contentLeft + padOuter;
+	const int w = std::max(s(360), contentWidth - padOuter * 2);
 	int y = contentTop;
 
-	// 1. Top compact Server & Key Status Bar (34px)
+	// 1. Top compact Server & Key Status Bar (34px scaled)
 	{
-		out.statusBar = {left, y, w, 34};
-		constexpr int btnW = 86;
-		constexpr int btnH = 24;
-		out.keyActionButton = {out.statusBar.Right() - 8 - btnW,
+		const int barH = std::max(26, s(34));
+		out.statusBar = {left, y, w, barH};
+		const int btnW = std::max(68, s(86));
+		const int btnH = std::max(20, s(24));
+		const int btnPad = std::max(6, s(8));
+		out.keyActionButton = {out.statusBar.Right() - btnPad - btnW,
 			out.statusBar.y + (out.statusBar.h - btnH) / 2, btnW, btnH};
-		out.statusPill = {out.statusBar.x + 10, out.statusBar.y,
-			std::max(80, out.keyActionButton.x - out.statusBar.x - 18), out.statusBar.h};
-		y = out.statusBar.Bottom() + 6;
+		out.statusPill = {out.statusBar.x + std::max(8, s(10)), out.statusBar.y,
+			std::max(80, out.keyActionButton.x - out.statusBar.x - std::max(14, s(18))), out.statusBar.h};
+		y = out.statusBar.Bottom() + std::max(4, s(6));
 	}
 
-	// 2. Upper section: Cross-device Progress Sync (44px)
+	// 2. Upper section: Cross-device Progress Sync (44px scaled)
 	{
-		out.syncSection = {left, y, w, 44};
-		constexpr int btnW = 86;
-		constexpr int btnH = 28;
-		out.syncNowButton = {out.syncSection.Right() - 8 - btnW,
+		const int syncH = std::max(36, s(44));
+		out.syncSection = {left, y, w, syncH};
+		const int btnW = std::max(68, s(86));
+		const int btnH = std::max(22, s(28));
+		const int btnPad = std::max(6, s(8));
+		out.syncNowButton = {out.syncSection.Right() - btnPad - btnW,
 			out.syncSection.y + (out.syncSection.h - btnH) / 2, btnW, btnH};
-		out.syncTextArea = {out.syncSection.x + 10, out.syncSection.y + 4,
-			std::max(80, out.syncNowButton.x - out.syncSection.x - 18), out.syncSection.h - 8};
-		y = out.syncSection.Bottom() + 6;
+		const int textPadY = std::max(3, s(4));
+		out.syncTextArea = {out.syncSection.x + std::max(8, s(10)), out.syncSection.y + textPadY,
+			std::max(80, out.syncNowButton.x - out.syncSection.x - std::max(14, s(18))), out.syncSection.h - textPadY * 2};
+		y = out.syncSection.Bottom() + std::max(4, s(6));
 	}
 
 	// 3. Middle section: My Cloud Saves (3 horizontal cards when bound & valid, compact 44px banner otherwise)
 	if (showSlotCards)
 	{
-		constexpr int pad = 8;
-		constexpr int titleH = 16;
-		constexpr int gap = 5;
-		constexpr int cardH = 96;
-		constexpr int cardGap = 8;
+		const int pad = std::max(6, s(8));
+		const int titleH = std::max(13, s(16));
+		const int gap = std::max(4, s(5));
+		const int cardH = std::max(76, s(96));
+		const int cardGap = std::max(6, s(8));
 		out.topSection = {left, y, w, pad + titleH + gap + cardH + pad};
 		const int innerX = left + pad;
 		const int innerW = w - pad * 2;
 		const int cardsY = out.topSection.y + pad + titleH + gap;
 		const int cardW = (innerW - cardGap * 2) / 3;
+		const int btnW = std::max(52, s(64));
+		const int btnH = std::max(19, s(23));
+		const int btnBotPad = std::max(4, s(6));
 		for (int i = 0; i < 3; ++i)
 		{
 			const int cx = innerX + i * (cardW + cardGap);
 			const int cw = (i == 2) ? (innerX + innerW - cx) : cardW;
 			out.slotCards[i] = {cx, cardsY, cw, cardH};
-			constexpr int btnW = 64;
-			constexpr int btnH = 23;
-			out.slotResumeButtons[i] = {cx + (cw - btnW) / 2, cardsY + cardH - btnH - 6, btnW, btnH};
+			out.slotResumeButtons[i] = {cx + (cw - btnW) / 2, cardsY + cardH - btnH - btnBotPad, btnW, btnH};
 		}
-		out.bindKeyButton = {out.topSection.Right() - 10 - 76, out.topSection.y + 5, 76, 22};
+		out.bindKeyButton = {out.topSection.Right() - std::max(8, s(10)) - std::max(60, s(76)),
+			out.topSection.y + std::max(4, s(5)), std::max(60, s(76)), std::max(18, s(22))};
 	}
 	else
 	{
-		out.topSection = {left, y, w, 44};
-		constexpr int bindW = 86;
-		constexpr int bindH = 28;
-		out.bindKeyButton = {out.topSection.Right() - 8 - bindW,
+		const int bannerH = std::max(36, s(44));
+		out.topSection = {left, y, w, bannerH};
+		const int bindW = std::max(68, s(86));
+		const int bindH = std::max(22, s(28));
+		out.bindKeyButton = {out.topSection.Right() - std::max(6, s(8)) - bindW,
 			out.topSection.y + (out.topSection.h - bindH) / 2, bindW, bindH};
 	}
-	y = out.topSection.Bottom() + 6;
+	y = out.topSection.Bottom() + std::max(4, s(6));
 
 	// 4. Lower section: Resume by 8-char Save Code
 	{
-		constexpr int pad = 8;
-		constexpr int titleH = 16;
-		constexpr int gap = 5;
-		constexpr int inputH = 30;
-		constexpr int toggleH = 24;
-		out.bottomSection = {left, y, w, pad + titleH + gap + inputH + 6 + toggleH + 6};
+		const int pad = std::max(6, s(8));
+		const int titleH = std::max(13, s(16));
+		const int gap = std::max(4, s(5));
+		const int inputH = std::max(24, s(30));
+		const int toggleH = std::max(20, s(24));
+		const int midGap = std::max(4, s(6));
+		out.bottomSection = {left, y, w, pad + titleH + gap + inputH + midGap + toggleH + midGap};
 		const int innerX = left + pad;
 		const int innerW = w - pad * 2;
 		const int row1Y = out.bottomSection.y + pad + titleH + gap;
-		constexpr int pasteW = 84;
-		constexpr int loadW = 108;
-		constexpr int hGap = 8;
+		const int pasteW = std::max(68, s(84));
+		const int loadW = std::max(86, s(108));
+		const int hGap = std::max(6, s(8));
 		out.loadCreateButton = {innerX + innerW - loadW, row1Y, loadW, inputH};
 		out.pasteCodeButton = {out.loadCreateButton.x - hGap - pasteW, row1Y, pasteW, inputH};
 		out.codeField = {innerX, row1Y, std::max(80, out.pasteCodeButton.x - innerX - hGap), inputH};
 
-		const int row2Y = row1Y + inputH + 6;
-		out.saveProgressCheckVisual = {innerX, row2Y + (toggleH - 20) / 2, 20, 20};
-		out.saveProgressToggle = {innerX, row2Y, 204, toggleH};
-		out.saveProgressSuffix = {out.saveProgressToggle.Right() + 4, row2Y,
-			std::max(0, innerX + innerW - (out.saveProgressToggle.Right() + 4)), toggleH};
+		const int row2Y = row1Y + inputH + midGap;
+		const int checkSize = std::max(16, s(20));
+		out.saveProgressCheckVisual = {innerX, row2Y + (toggleH - checkSize) / 2, checkSize, checkSize};
+		out.saveProgressToggle = {innerX, row2Y, s(204), toggleH};
+		out.saveProgressSuffix = {out.saveProgressToggle.Right() + std::max(3, s(4)), row2Y,
+			std::max(0, innerX + innerW - (out.saveProgressToggle.Right() + std::max(3, s(4)))), toggleH};
 	}
-	y = out.bottomSection.Bottom() + 5;
+	y = out.bottomSection.Bottom() + std::max(4, s(5));
 
 	// 5. Spectate permission row
 	{
-		constexpr int labelW = 72;
-		constexpr int rowH = 24;
-		out.spectateLabel = {left, y, labelW - 6, rowH};
+		const int labelW = s(72);
+		const int rowH = std::max(20, s(24));
+		const int checkSize = std::max(16, s(20));
+		out.spectateLabel = {left, y, labelW - std::max(4, s(6)), rowH};
 		const int ctrlX = left + labelW;
-		out.spectateCheckVisual = {ctrlX, y + (rowH - 20) / 2, 20, 20};
-		out.spectateCheckHit = {ctrlX, y, 20 + 8 + 88, rowH};
-		out.spectateHint = {out.spectateCheckHit.Right() + 4, y,
-			std::max(0, left + w - (out.spectateCheckHit.Right() + 4)), rowH};
+		out.spectateCheckVisual = {ctrlX, y + (rowH - checkSize) / 2, checkSize, checkSize};
+		out.spectateCheckHit = {ctrlX, y, checkSize + std::max(6, s(8)) + s(88), rowH};
+		out.spectateHint = {out.spectateCheckHit.Right() + std::max(3, s(4)), y,
+			std::max(0, left + w - (out.spectateCheckHit.Right() + std::max(3, s(4)))), rowH};
 		y += rowH;
 	}
 
 	if (hasStatus)
 	{
-		y += 3;
-		out.statusArea = {left, y, w, 17};
+		y += std::max(2, s(3));
+		out.statusArea = {left, y, w, std::max(14, s(17))};
 		y = out.statusArea.Bottom();
 	}
-	out.totalHeight = (y - contentTop) + 2;
+	out.totalHeight = (y - contentTop) + std::max(2, s(2));
 	return out;
 }
 

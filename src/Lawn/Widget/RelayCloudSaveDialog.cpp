@@ -478,6 +478,7 @@ RelayCloudResumeDialog::RelayCloudResumeDialog(LawnApp* theApp)
 		mAuthResult = *cached;
 	}
 	StartAuthRefresh();
+	EnableAutoViewportScale(true);
 	RecalcDialogSize();
 }
 
@@ -518,24 +519,30 @@ void RelayCloudResumeDialog::RecalcDialogSize()
 {
 	constexpr int contentW = 564;
 	const auto layout = RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		0, 0, contentW, ShowSlotCards(), !mStatus.empty());
+		0, 0, contentW, ShowSlotCards(), !mStatus.empty(), 1.0f);
 	const int extraW = std::max(0, contentW - mHeaderFont->StringWidth(mDialogHeader));
 	CalcSize(extraW, layout.totalHeight);
-	if (mApp && mWidgetManager)
-		mApp->CenterDialog(this, mWidth, mHeight);
+	CenterInSafeViewport();
 }
 
 void RelayCloudResumeDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	LawnDialog::Resize(theX, theY, theWidth, theHeight);
+	if (std::abs(mUiScale - mAppliedEditScale) > 0.001f)
+	{
+		mAppliedEditScale = mUiScale;
+		RelaySlateUi::StyleEditWidget(mCodeField.get(), mUiScale);
+	}
 	const auto layout = ComputeLayout();
-	RelaySlateUi::PositionEditWidget(mCodeField.get(), layout.codeField);
+	RelaySlateUi::PositionEditWidget(mCodeField.get(), layout.codeField, mUiScale);
 	if (mLawnYesButton)
 	{
 		const int aCapW = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
 		const int aMidW = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
-		const int aTargetW = std::min(210, std::max(160, GetWidth() - 40));
-		const int btnW = std::clamp(aCapW + std::max(0, (aTargetW - aCapW) / aMidW) * aMidW, 180, 220);
+		const int aTargetW = std::min(RelaySlateUi::ScalePx(210, mUiScale), std::max(RelaySlateUi::ScalePx(160, mUiScale), GetWidth() - RelaySlateUi::ScalePx(40, mUiScale)));
+		const int btnW = (mUiScale < 0.999f)
+			? std::clamp(aTargetW, RelaySlateUi::ScalePx(180, mUiScale), RelaySlateUi::ScalePx(220, mUiScale))
+			: std::clamp(aCapW + std::max(0, (aTargetW - aCapW) / aMidW) * aMidW, 180, 220);
 		mLawnYesButton->Resize(GetLeft() + (GetWidth() - btnW) / 2, mLawnYesButton->mY, btnW, mLawnYesButton->mHeight);
 	}
 }
@@ -543,7 +550,7 @@ void RelayCloudResumeDialog::Resize(int theX, int theY, int theWidth, int theHei
 RelayCloudSaveLayout::ResumeDialogLayout RelayCloudResumeDialog::ComputeLayout()
 {
 	return RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		GetLeft(), GetTop() - 18, GetWidth(), ShowSlotCards(), !mStatus.empty());
+		GetLeft(), GetTop() - RelaySlateUi::ScalePx(18, mUiScale), GetWidth(), ShowSlotCards(), !mStatus.empty(), mUiScale);
 }
 
 const RelayCloudSave::SlotInfo* RelayCloudResumeDialog::FindSlot(int theSlotIndex) const
@@ -906,7 +913,7 @@ void RelayCloudResumeDialog::Draw(Graphics* g)
 			mStatusIsError ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextTitle,
 			layout.statusArea, DS_ALIGN_CENTER);
 	}
-	RelaySlateUi::DrawCustomStoneButton(g, mLawnYesButton, false);
+	RelaySlateUi::DrawCustomStoneButton(g, mLawnYesButton, false, RelaySlateUi::ButtonFont(mUiScale));
 }
 
 void RelayCloudResumeDialog::Update()

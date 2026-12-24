@@ -1010,6 +1010,40 @@ public:
 			const int idx = (x - cards.mX) / pitch;
 			return (idx >= 0 && idx < count) ? idx : -1;
 		}
+
+		static SpectatorGiftBankLayout Compute(const Rect& safe, const Rect& chatEntry,
+			int boardX, int boardY, int preferredBankX, int count, int bankHeight)
+		{
+			if (count <= 0) return {};
+			const int chatClearX = chatEntry.mX + chatEntry.mWidth + 8 - boardX;
+			const int rightObstacle = std::min(ProgressMeterLeftX, ReturnButtonLeftX) - 8;
+			const int rightOuter = std::min(rightObstacle, safe.mX + safe.mWidth - boardX);
+			// Keep the native 0..79px sun slot inside core x >= 0 whenever [0, rightOuter] fits all cards,
+			// preventing negative-X clipping and left-rail portrait / Android cutout overlap on 16:9 and 20:9.
+			const int coreLeft = std::max(chatClearX, 0);
+			const int coreCardsAvailable = rightOuter - coreLeft - SunSlotWidth - EndCapWidth;
+			const int leftOuter = coreCardsAvailable >= count ? coreLeft : chatClearX;
+			const int cardsAvailable = rightOuter - leftOuter - SunSlotWidth - EndCapWidth;
+			if (cardsAvailable < count) return {};
+			const int pitch = std::min(51, cardsAvailable / count);
+			if (pitch < 1) return {};
+			const int cardsWidth = pitch * count;
+			const int frameWidth = SunSlotWidth + cardsWidth + EndCapWidth;
+			const int frameH = std::max(bankHeight, CardTopOffsetY + CardHeight + 8);
+			const int anchorX = (leftOuter >= 0 && preferredBankX < 0) ? SEED_BANK_OFFSET_X_END : preferredBankX;
+			const int frameX = std::clamp(anchorX, leftOuter, rightOuter - frameWidth);
+			const int frameY = safe.mY + safe.mHeight - boardY - frameH;
+			return {
+				Rect(frameX, frameY, frameWidth, frameH),
+				Rect(frameX, frameY, SunSlotWidth, frameH),
+				Rect(frameX + SunSlotWidth, frameY + CardTopOffsetY, cardsWidth, CardHeight),
+				Rect(frameX, frameY - 20, frameWidth, 18),
+				frameX + SunTextOffsetX,
+				frameY + SunTextOffsetY,
+				pitch,
+				count,
+			};
+		}
 	};
 	static SpectatorGiftBankLayout ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
 		int boardX, int boardY, int preferredBankX, int count, int bankHeight);

@@ -7538,7 +7538,15 @@ BattleChatBounds GetBattleChatBounds(const LawnApp& app, const Board* board = nu
 	const Rect safe = display ? display->GetSafeLogicalArea() : viewport;
 	const int bank = board && board->mSeedBank ? board->mY + board->mSeedBank->mY + board->mSeedBank->mHeight
 		: IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 88;
-	return {viewport, safe, Rect(safe.mX + 10, safe.mY + safe.mHeight - 60, 48, 48), bank};
+	constexpr int kChatButtonSize = 48;
+	constexpr int kChatLeftMargin = 10;
+	constexpr int kChatBottomMargin = 10;
+	constexpr int kMaxLeftSafeInset = 48;
+	const int screenLeft = viewport.mX;
+	const int safeLeft = std::clamp(safe.mX - viewport.mX, 0, kMaxLeftSafeInset);
+	const int entryX = screenLeft + safeLeft + kChatLeftMargin;
+	const int entryY = viewport.mY + viewport.mHeight - kChatButtonSize - kChatBottomMargin;
+	return {viewport, safe, Rect(entryX, entryY, kChatButtonSize, kChatButtonSize), bank};
 }
 
 struct RelayPortraitLayout
@@ -7967,34 +7975,84 @@ struct BattleDockLayout
 	Rect tab;
 	Rect ready;
 	Rect wave;
+	bool rightDocked = false;
 };
+
+static BattleDockLayout ComputeBattleDockLayout(const Rect& viewport, const Rect& safe, const Rect& leftOccupied,
+	int boardX, int boardY, bool scoreMode, bool hasCrest, bool rushing, bool chatOpen, float slideT)
+{
+	constexpr int kDockHeight = 52;
+	constexpr int kDockMaxWidth = 380;
+	constexpr int kMinRightDockWidth = 240;
+	constexpr int kTabWidth = 52;
+	constexpr int kTabHeight = 22;
+	constexpr int kWaveSize = 60;
+	constexpr int kBottomMargin = 6;
+	constexpr int kEdgeMargin = 8;
+	constexpr int kProgressMeterRightX = 780;
+	constexpr int kRightZoneLeftX = kProgressMeterRightX + kEdgeMargin;
+	constexpr int kMaxRightSafeInset = 48;
+
+	const int viewportBottom = viewport.mY + viewport.mHeight - boardY;
+	const int bottom = viewportBottom - kBottomMargin;
+	const int rawSafeRight = std::max(0, (viewport.mX + viewport.mWidth) - (safe.mX + safe.mWidth));
+	const int safeRightInset = std::min(rawSafeRight, kMaxRightSafeInset);
+	const int rightBound = viewport.mX + viewport.mWidth - safeRightInset - boardX;
+	const int clipLeft = viewport.mX - boardX;
+	const Rect clipRect(clipLeft, viewport.mY - boardY, std::max(0, rightBound - clipLeft), viewport.mHeight);
+
+	const int crest = hasCrest ? 6 : 0;
+	const int slideOffsetY = int(std::lround((kDockHeight + kBottomMargin + crest) * slideT));
+
+	const int rightZoneRight = rightBound - kEdgeMargin;
+	const int rightDockAvail = rightZoneRight - kRightZoneLeftX;
+	const bool useRightDock = scoreMode && rightDockAvail >= kMinRightDockWidth;
+
+	if (useRightDock)
+	{
+		const int width = std::min(kDockMaxWidth, rightDockAvail);
+		const int dockX = rightZoneRight - width;
+		const Rect dock(dockX, bottom - kDockHeight + slideOffsetY, width, kDockHeight);
+		const int center = dock.mX + width / 2;
+		// Overlap the upper rim by 2px, then pin the tab as the rim leaves the viewport bottom.
+		const Rect tab(center - kTabWidth / 2, std::min(dock.mY - crest - (kTabHeight - 2), viewportBottom - kTabHeight),
+			kTabWidth, kTabHeight);
+		const int buttonWidth = std::min(132, width / 3);
+		const Rect ready(dock.mX + width - buttonWidth - 10, dock.mY + 9, buttonWidth, 34);
+		// Place the rush medallion above the expanded tab in the right extension zone, below top-right HUD buttons.
+		const int expandedTabTop = bottom - kDockHeight - crest - (kTabHeight - 2);
+		const Rect wave(rightZoneRight - kWaveSize, expandedTabTop - kEdgeMargin - kWaveSize, kWaveSize, kWaveSize);
+		return {clipRect, dock, tab, ready, wave, true};
+	}
+
+	const bool waveInRightExt = rightDockAvail >= kWaveSize;
+	const int waveRight = waveInRightExt ? rightZoneRight : std::min(590, rightBound - 6);
+	const Rect wave(waveRight - kWaveSize, bottom - kWaveSize, kWaveSize, kWaveSize);
+	const int limit = (rushing && !waveInRightExt) ? wave.mX - 6 : std::min(590, rightBound - 6);
+	const int left = leftOccupied.mX + leftOccupied.mWidth + kEdgeMargin - boardX;
+	const int center = chatOpen ? (left + limit) / 2 :
+		std::clamp(safe.mX + safe.mWidth / 2 - boardX, left + 110, std::max(left + 110, limit - 110));
+	const int width = std::clamp(2 * std::min(center - left, limit - center), 0, kDockMaxWidth);
+	const Rect dock(center - width / 2, bottom - kDockHeight + slideOffsetY, width, kDockHeight);
+	const Rect tab(center - kTabWidth / 2, std::min(dock.mY - crest - (kTabHeight - 2), viewportBottom - kTabHeight),
+		kTabWidth, kTabHeight);
+	const int buttonWidth = std::min(132, width / 3);
+	const Rect ready(dock.mX + width - buttonWidth - 10, dock.mY + 9, buttonWidth, 34);
+	return {clipRect, dock, tab, ready, wave, false};
+}
 
 static BattleDockLayout BattleDock(Board& board)
 {
 	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
-	const auto& safe = bounds.safe;
-	const int bottom = safe.mY + safe.mHeight - board.mY - 6;
-	const int right = safe.mX + safe.mWidth - board.mX;
-	const int waveRight = std::min(590, right - 6);
-	const Rect wave(waveRight - 60, bottom - 60, 60, 60);
-	const bool rushing = !board.IsRelayScorePrep() && !board.IsRelayScoreEndless() &&
+	const bool chatOpen = Chat::IsOpen();
+	const Rect leftOccupied = chatOpen ? Chat::layout(board).panel : bounds.entry;
+	const bool scoreMode = board.IsRelayScoreMode();
+	const bool hasCrest = scoreMode && !board.IsRelayScorePrep() && !board.IsRelayScoreEndless();
+	const bool rushing = scoreMode && !board.IsRelayScorePrep() && !board.IsRelayScoreEndless() &&
 		board.mScoreRushUnlocked && board.mScoreRushWindowMs > 0 &&
 		board.mCurrentWave > 0 && board.mCurrentWave < board.mNumWaves;
-	const int limit = rushing ? wave.mX - 6 : waveRight;
-	const auto occupied = Chat::IsOpen() ? Chat::layout(board).panel : bounds.entry;
-	const int left = occupied.mX + occupied.mWidth + 8 - board.mX;
-	const int center = Chat::IsOpen() ? (left + limit) / 2 :
-		std::clamp(safe.mX + safe.mWidth / 2 - board.mX, left + 110, std::max(left + 110, limit - 110));
-	const int width = std::clamp(2 * std::min(center - left, limit - center), 0, 380);
-	const int crest = board.IsRelayScoreMode() && !board.IsRelayScorePrep() && !board.IsRelayScoreEndless() ? 6 : 0;
-	const int safeBottom = bottom + 6;
-	const int slideOffsetY = int(std::lround((58 + crest) * board.mScoreDockSlideT));
-	const Rect dock(center - width / 2, bottom - 52 + slideOffsetY, width, 52);
-	// Overlap the upper rim by 2px, then pin the tab as the rim leaves the safe area.
-	const Rect tab(center - 26, std::min(dock.mY - crest - 20, safeBottom - 22), 52, 22);
-	const int buttonWidth = std::min(132, width / 3);
-	const Rect ready(dock.mX + width - buttonWidth - 10, dock.mY + 9, buttonWidth, 34);
-	return {{safe.mX - board.mX, safe.mY - board.mY, safe.mWidth, safe.mHeight}, dock, tab, ready, wave};
+	return ComputeBattleDockLayout(bounds.viewport, bounds.safe, leftOccupied,
+		board.mX, board.mY, scoreMode, hasCrest, rushing, chatOpen, board.mScoreDockSlideT);
 }
 
 static Rect NextWaveButtonRect(Board& board)
@@ -8147,7 +8205,7 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 	if (IsRelayScoreMode())
 	{
 		const auto d = BattleDock(*this);
-		if (d.tab.Contains(x, y) || d.dock.Contains(x, y) ||
+		if (d.tab.Contains(x, y) || (mScoreDockSlideT < 1.0f && d.dock.Contains(x, y)) ||
 			(!IsRelayScorePrep() && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
 				mCurrentWave > 0 && mCurrentWave < mNumWaves && d.wave.Contains(x, y))) return true;
 	}
@@ -8158,31 +8216,8 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 Board::SpectatorGiftBankLayout Board::ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
 	int boardX, int boardY, int preferredBankX, int count, int bankHeight)
 {
-	if (count <= 0) return {};
-	using L = SpectatorGiftBankLayout;
-	static_assert(L::EndCapWidth == CoopHudLayout::EndCapWidth);
-	const int leftOuter = chatEntry.mX + chatEntry.mWidth + 8 - boardX;
-	const int rightObstacle = std::min(L::ProgressMeterLeftX, L::ReturnButtonLeftX) - 8;
-	const int rightOuter = std::min(rightObstacle, safe.mX + safe.mWidth - boardX);
-	const int cardsAvailable = rightOuter - leftOuter - L::SunSlotWidth - L::EndCapWidth;
-	if (cardsAvailable < count) return {};
-	const int pitch = std::min(51, cardsAvailable / count);
-	if (pitch < 1) return {};
-	const int cardsWidth = pitch * count;
-	const int frameWidth = L::SunSlotWidth + cardsWidth + L::EndCapWidth;
-	const int frameH = std::max(bankHeight, L::CardTopOffsetY + L::CardHeight + 8);
-	const int frameX = std::clamp(preferredBankX, leftOuter, rightOuter - frameWidth);
-	const int frameY = safe.mY + safe.mHeight - boardY - frameH;
-	return {
-		Rect(frameX, frameY, frameWidth, frameH),
-		Rect(frameX, frameY, L::SunSlotWidth, frameH),
-		Rect(frameX + L::SunSlotWidth, frameY + L::CardTopOffsetY, cardsWidth, L::CardHeight),
-		Rect(frameX, frameY - 20, frameWidth, 18),
-		frameX + L::SunTextOffsetX,
-		frameY + L::SunTextOffsetY,
-		pitch,
-		count,
-	};
+	static_assert(SpectatorGiftBankLayout::EndCapWidth == CoopHudLayout::EndCapWidth);
+	return SpectatorGiftBankLayout::Compute(safe, chatEntry, boardX, boardY, preferredBankX, count, bankHeight);
 }
 
 bool Board::GiftBankHit(int x, int y, HitResult* hit)
@@ -8217,6 +8252,16 @@ bool Board::WantsWideMouse(int x, int y)
 #endif
 	}
 	if (!mApp->mAugmentTestButtonHidden && HasAugmentTestControls() && AugmentTestButtonRect(*mApp).Contains(x, y))
+		return true;
+	if (IsRelayScoreMode() && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
+	{
+		const auto d = BattleDock(*this);
+		if (d.tab.Contains(x, y) || (mScoreDockSlideT < 1.0f && d.dock.Contains(x, y)) ||
+			(!IsRelayScorePrep() && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
+				mCurrentWave > 0 && mCurrentWave < mNumWaves && d.wave.Contains(x, y)))
+			return true;
+	}
+	if (HasNextWaveButton() && NextWaveButtonRect(*this).Contains(x, y))
 		return true;
 	if (mShowShovel && (GetShovelButtonRect().Contains(x, y) || GetSuperGloveButtonRect().Contains(x, y)))
 		return true;
@@ -17170,15 +17215,19 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 	}
 	if (IsRelayScorePrep())
 	{
-		if (!mScoreDockExpanded || mScoreDockSlideT >= 1.0f || !layout.ready.Contains(x, y))
+		if (!mScoreDockExpanded || mScoreDockSlideT >= 1.0f)
 			return false;
-		mScoreDockAutoHidePending = false;
-		mApp->PlaySample(SOUND_BUTTONCLICK);
-		if (mApp->mAugmentTestActive)
-			ExitTestScorePrep();
-		else
-			mApp->mRelay->SendPrepReady(!state->prepSelfReady);
-		return true;
+		if (layout.ready.Contains(x, y))
+		{
+			mScoreDockAutoHidePending = false;
+			mApp->PlaySample(SOUND_BUTTONCLICK);
+			if (mApp->mAugmentTestActive)
+				ExitTestScorePrep();
+			else
+				mApp->mRelay->SendPrepReady(!state->prepSelfReady);
+			return true;
+		}
+		return layout.dock.Contains(x, y);
 	}
 	if (mApp->mAugmentTestActive)
 	{
@@ -17217,10 +17266,10 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 				mZombieCountDown = 1;
 			return true;
 		}
-		return false;
+		return mScoreDockSlideT < 1.0f && layout.dock.Contains(x, y);
 	}
 	if (!mApp->mRelay)
-		return false;
+		return mScoreDockSlideT < 1.0f && layout.dock.Contains(x, y);
 	if (!IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
 		mCurrentWave > 0 && mCurrentWave < mNumWaves && layout.wave.Contains(x, y))
 	{
@@ -17236,7 +17285,7 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			mZombieCountDown = 1;
 		return true;
 	}
-	return false;
+	return mScoreDockSlideT < 1.0f && layout.dock.Contains(x, y);
 }
 
 static void DrawScorePrepStoneButton(Graphics* g, const Rect& button, bool down, bool hover)
@@ -19333,16 +19382,19 @@ void Board::Draw(Graphics* g)
 		else if (const auto* snapshot = mApp->mRelay->SpectatorSnapshot())
 			RelaySpectatorView::Draw(*this, &aSpectator, *snapshot);
 		const auto bank = GiftBank(*this);
-		if (bank.pitch)
+		if (bank.pitch && IMAGE_SEEDBANK)
 		{
 			Graphics strip(*g);
+			if (auto* display = mApp->mGLInterface.get(); display && display->HasPanoramicViewport() &&
+				strip.mDestImage == display->GetScreenImage())
+				strip.mClipRect = display->GetLogicalViewport();
 			// Reuse the complete native IMAGE_SEEDBANK left sun slot + card trough + right cap.
 			using L = SpectatorGiftBankLayout;
 			const int sunW = L::SunSlotWidth;
 			const int cap = L::EndCapWidth;
 			const int h = IMAGE_SEEDBANK->GetHeight();
 			const int w = IMAGE_SEEDBANK->GetWidth();
-			strip.DrawImage(IMAGE_SEEDBANK, bank.frame.mX, bank.frame.mY, Rect(0, 0, sunW, h));
+			strip.DrawImage(IMAGE_SEEDBANK, bank.sun.mX, bank.sun.mY, Rect(0, 0, sunW, h));
 			strip.DrawImage(IMAGE_SEEDBANK, Rect(bank.cards.mX, bank.frame.mY, bank.cards.mWidth, h),
 				Rect(sunW, 0, w - sunW - cap, h));
 			strip.DrawImage(IMAGE_SEEDBANK, bank.cards.mX + bank.cards.mWidth, bank.frame.mY,

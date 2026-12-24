@@ -71,14 +71,31 @@ public:
 	std::unique_ptr<LawnStoneButton>	mLawnNoButton;
 	bool					mTallBottom;
 	bool					mVerticalCenterText;
+	float					mUiScale = 1.0f;
+	int						mNaturalWidth = 0;
+	int						mNaturalHeight = 0;
+	bool					mAutoScaleToViewport = false;
+
+	static constexpr int	kSafeViewportTop = 6;
+	static constexpr int	kSafeViewportBottom = 594;
+	static constexpr int	kSafeViewportHeight = kSafeViewportBottom - kSafeViewportTop;
+	static constexpr float	kMinUiScale = 0.80f;
 
 public:
 	LawnDialog(LawnApp* theApp, int theId, bool isModal, const std::string& theDialogHeader, const std::string& theDialogLines, const std::string& theDialogFooter, int theButtonMode);
 	~LawnDialog() override;
 
-	int						GetLeft();
-	int						GetWidth();
-	int						GetTop();
+	int						GetLeft() const;
+	int						GetWidth() const;
+	int						GetTop() const;
+	float					GetUiScale() const { return mUiScale; }
+	int						ScaleMetric(int theValue) const;
+	// IMAGE_DIALOG_HEADER (187x64) is drawn at local y=0 inside [0, mHeight] with tombstone top at DIALOG_HEADER_OFFSET=45,
+	// so the skull arch overhang above mY is 0 while its 45px protrusion above the tombstone body is included in mHeight.
+	int						GetNaturalHeaderOverhang() const { return 0; }
+	int						GetScaledHeaderOverhang() const { return 0; }
+	void					EnableAutoViewportScale(bool theEnable = true) { mAutoScaleToViewport = theEnable; }
+	void					CenterInSafeViewport();
 	virtual void			SetButtonDelay(int theDelay);
 	void					Update() override;
 	void					ButtonPress(int theId) override;

@@ -270,6 +270,7 @@ RelayDialog::RelayDialog(LawnApp* theApp, Mode theMode, const RelayClient::RoomL
 		}
 	}
 #endif
+	EnableAutoViewportScale(true);
 	RecalcDialogSize();
 }
 
@@ -280,120 +281,153 @@ bool RelayDialog::IsConfigMode() const
 	return mMode == Mode::CreateLan || mMode == Mode::CreateOnline || mMode == Mode::Settings;
 }
 
-RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int contentTop, int contentWidth) const
+std::string RelayDialog::BuildStatusPillText(Sexy::_Font* theFont, int theMaxTextWidth) const
 {
+#ifdef PVZ_RELAY_ONLINE
+	if (mMode == Mode::CreateOnline)
+	{
+		const auto server = RelayOnline::Selected();
+		const std::string tmpl = mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}");
+		const std::string emptyName;
+		const int prefixW = theFont ? theFont->StringWidth(std::vformat(tmpl, std::make_format_args(emptyName))) : 0;
+		const int maxNameW = std::max(40, theMaxTextWidth - prefixW);
+		const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), theFont, maxNameW);
+		return std::vformat(tmpl, std::make_format_args(srvName));
+	}
+#endif
+	(void)theFont;
+	(void)theMaxTextWidth;
+	return mApp->GetString("RELAY_CREATE_LAN_PILL", "LAN Multiplayer");
+}
+
+RelayDialog::FormLayout RelayDialog::ComputeCurrentFormLayout() const
+{
+	const int padX = RelaySlateUi::ScalePx(8, mUiScale);
+	const int contentLeft = GetLeft() + padX;
+	const int contentWidth = GetWidth() - padX * 2;
+	const int contentTop = GetTop() - RelaySlateUi::ScalePx(2, mUiScale);
+	return ComputeFormLayout(contentLeft, contentTop, contentWidth, mUiScale);
+}
+
+RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int contentTop, int contentWidth, float scale) const
+{
+	const auto s = [scale](int px) { return RelaySlateUi::ScalePx(px, scale); };
+	Sexy::_Font* bodyFont = RelaySlateUi::BodyFont(scale);
+
 	FormLayout out;
 	int y = contentTop;
 
-	// Status pill centered below title (auto-fitted to text width, max 260px)
+	// Status pill centered below title (auto-fitted to text width, max 320px scaled, clamped to contentWidth)
 	if (mMode == Mode::CreateOnline || mMode == Mode::CreateLan)
 	{
-		std::string pillText;
-#ifdef PVZ_RELAY_ONLINE
-		if (mMode == Mode::CreateOnline)
-		{
-			const auto server = RelayOnline::Selected();
-			const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 190);
-			pillText = std::vformat(mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"),
-				std::make_format_args(srvName));
-		}
-		else
-#endif
-		{
-			pillText = mApp->GetString("RELAY_CREATE_LAN_PILL", "LAN Multiplayer");
-		}
-		const int textW = RelaySlateUi::BodyFont()->StringWidth(pillText);
-		const int padW = (mMode == Mode::CreateOnline) ? 30 : 24;
-		const int pillW = std::min(260, std::min(contentWidth, textW + padW));
-		out.statusPill = {contentLeft + (contentWidth - pillW) / 2, y, pillW, 24};
-		y = out.statusPill.Bottom() + 12;
+		const int maxPillW = std::min(contentWidth, s(320));
+		constexpr int padW = 28; // 8px left + 6px dot + 4px gap + 8px right + 2px rounding slack
+		const std::string pillText = BuildStatusPillText(bodyFont, std::max(40, maxPillW - padW));
+		const int textW = bodyFont ? bodyFont->StringWidth(pillText) : 0;
+		const int pillW = std::min(maxPillW, std::max(s(120), textW + padW));
+		const int pillH = std::max(20, s(24));
+		out.statusPill = {contentLeft + (contentWidth - pillW) / 2, y, pillW, pillH};
+		y = out.statusPill.Bottom() + std::max(8, s(12));
 	}
 	else
 	{
-		y += 4;
+		y += s(4);
 	}
 
-	constexpr int labelW = 76;
-	constexpr int rowGap = 10;
+	const int fieldH = std::max(26, s(FieldHeight));
+	const int labelW = s(76);
+	const int labelGap = std::max(4, s(6));
+	const int rowGap = std::max(6, s(10));
 	const int ctrlX = contentLeft + labelW;
 	const int ctrlW = std::max(120, contentWidth - labelW);
 
 	// Row 1: Room Name
-	out.nameLabel = {contentLeft, y, labelW - 6, FieldHeight};
-	out.nameInput = {ctrlX, y, ctrlW, FieldHeight};
-	y += FieldHeight + rowGap;
+	out.nameLabel = {contentLeft, y, labelW - labelGap, fieldH};
+	out.nameInput = {ctrlX, y, ctrlW, fieldH};
+	y += fieldH + rowGap;
 
 	// Row 2: Room Password
-	out.passwordLabel = {contentLeft, y, labelW - 6, FieldHeight};
-	out.passwordInput = {ctrlX, y, ctrlW, FieldHeight};
-	y += FieldHeight + rowGap;
+	out.passwordLabel = {contentLeft, y, labelW - labelGap, fieldH};
+	out.passwordInput = {ctrlX, y, ctrlW, fieldH};
+	y += fieldH + rowGap;
 
 	// Optional LAN Port row
 	if (HasVisiblePort())
 	{
-		out.portLabel = {contentLeft, y, labelW - 6, FieldHeight};
-		out.portInput = {ctrlX, y, std::min(160, ctrlW), FieldHeight};
-		y += FieldHeight + rowGap;
+		out.portLabel = {contentLeft, y, labelW - labelGap, fieldH};
+		out.portInput = {ctrlX, y, std::min(s(160), ctrlW), fieldH};
+		y += fieldH + rowGap;
 	}
 
 	// Mode Switcher row (Race Mode / Score Mode)
-	out.modeLabel = {contentLeft, y, labelW - 6, FieldHeight};
-	out.modeSwitcher = RelaySlateUi::ComputeArrowSwitcher({ctrlX, y, ctrlW, FieldHeight});
-	y += FieldHeight + rowGap;
+	out.modeLabel = {contentLeft, y, labelW - labelGap, fieldH};
+	out.modeSwitcher = RelaySlateUi::ComputeArrowSwitcher({ctrlX, y, ctrlW, fieldH});
+	y += fieldH + rowGap;
 
 	// Row 3: Capacity + Difficulty side-by-side
-	constexpr int colGap = 16;
-	constexpr int diffLabelW = 44;
+	const int colGap = std::max(10, s(16));
+	const int diffLabelW = s(44);
 	const int pairTotalW = contentWidth - labelW - colGap - diffLabelW;
 	const int capCtrlW = pairTotalW / 2;
 	const int diffCtrlW = pairTotalW - capCtrlW;
-	out.capacityLabel = {contentLeft, y, labelW - 6, FieldHeight};
-	out.capacitySwitcher = RelaySlateUi::ComputeArrowSwitcher({ctrlX, y, capCtrlW, FieldHeight});
+	out.capacityLabel = {contentLeft, y, labelW - labelGap, fieldH};
+	out.capacitySwitcher = RelaySlateUi::ComputeArrowSwitcher({ctrlX, y, capCtrlW, fieldH});
 	const int diffLabelX = out.capacitySwitcher.frame.Right() + colGap;
-	out.difficultyLabel = {diffLabelX, y, diffLabelW - 4, FieldHeight};
-	out.difficultySwitcher = RelaySlateUi::ComputeArrowSwitcher({diffLabelX + diffLabelW, y, diffCtrlW, FieldHeight});
-	y += FieldHeight;
+	out.difficultyLabel = {diffLabelX, y, diffLabelW - std::max(3, s(4)), fieldH};
+	out.difficultySwitcher = RelaySlateUi::ComputeArrowSwitcher({diffLabelX + diffLabelW, y, diffCtrlW, fieldH});
+	y += fieldH;
 
 	if (mMode == Mode::Settings && mCloudResumeLocked)
 	{
-		y += 6;
-		out.lockNotice = {ctrlX, y, ctrlW, 18};
-		y += 18;
+		const int lockGap = std::max(4, s(6));
+		const int lockH = std::max(15, s(18));
+		y += lockGap;
+		out.lockNotice = {ctrlX, y, ctrlW, lockH};
+		y += lockH;
 	}
 	y += rowGap;
 
-	// Row 4: Spectate permission (tight 8px spacing after measured "Allow Spectate" text)
-	constexpr int spectateRowH = 30;
-	out.spectateLabel = {contentLeft, y, labelW - 6, spectateRowH};
-	out.spectateCheckVisual = {ctrlX, y + (spectateRowH - 20) / 2, 20, 20};
-	const int allowTextW = RelaySlateUi::BodyFont()->StringWidth(
-		mApp->GetString("RELAY_SPECTATE_ALLOW", "Allow Spectate"));
-	out.spectateCheckHit = {ctrlX, y, 20 + 8 + allowTextW, spectateRowH};
-	out.spectateHint = {out.spectateCheckHit.Right() + 8, y,
-		std::max(0, contentLeft + contentWidth - (out.spectateCheckHit.Right() + 8)), spectateRowH};
+	// Row 4: Spectate permission (tight spacing after measured "Allow Spectate" text)
+	const int spectateRowH = std::max(24, s(30));
+	const int checkSize = std::max(16, s(20));
+	const int checkGap = std::max(6, s(8));
+	out.spectateLabel = {contentLeft, y, labelW - labelGap, spectateRowH};
+	out.spectateCheckVisual = {ctrlX, y + (spectateRowH - checkSize) / 2, checkSize, checkSize};
+	const int allowTextW = bodyFont ? bodyFont->StringWidth(
+		mApp->GetString("RELAY_SPECTATE_ALLOW", "Allow Spectate")) : 0;
+	out.spectateCheckHit = {ctrlX, y, checkSize + checkGap + allowTextW, spectateRowH};
+	out.spectateHint = {out.spectateCheckHit.Right() + checkGap, y,
+		std::max(0, contentLeft + contentWidth - (out.spectateCheckHit.Right() + checkGap)), spectateRowH};
 	y += spectateRowH;
 
 #ifdef PVZ_RELAY_ONLINE
 	if (ShowCloudSaveControls())
 	{
-		y += 12;
+		y += std::max(8, s(12));
 		if (HasCloudSaveBound())
 		{
 			// State A: Secondary panel with toggle row + 3 horizontal cards
-			constexpr int pad = 12;
-			constexpr int headerH = 24;
-			constexpr int cardH = 82;
-			constexpr int cardGap = 10;
-			const int panelH = pad + headerH + 10 + cardH + pad;
+			const int pad = std::max(8, s(12));
+			const int headerH = std::max(20, s(24));
+			const int headerGap = std::max(6, s(10));
+			const int cardH = std::max(66, s(82));
+			const int cardGap = std::max(6, s(10));
+			const int panelH = pad + headerH + headerGap + cardH + pad;
 			out.cloudPanel = {contentLeft, y, contentWidth, panelH};
 			const int innerX = out.cloudPanel.x + pad;
 			const int innerW = out.cloudPanel.w - pad * 2;
 			const int headerY = out.cloudPanel.y + pad;
-			out.cloudCheckVisual = {innerX, headerY + (headerH - 20) / 2, 20, 20};
-			out.cloudCheckHit = {innerX, headerY - 3, 180, 30};
-			out.cloudHint = {out.cloudCheckHit.Right() + 4, headerY,
-				std::max(0, innerX + innerW - (out.cloudCheckHit.Right() + 4)), headerH};
-			const int cardsY = headerY + headerH + 10;
+			const int cloudLabelW = bodyFont ? bodyFont->StringWidth(
+				mApp->GetString("RELAY_CLOUD_ENABLE_MATCH", "Enable Cloud Save")) : s(110);
+			const int toggleW = std::min(innerW / 2, checkSize + checkGap + cloudLabelW);
+			const int hitPadY = std::max(2, s(3));
+			out.cloudCheckVisual = {innerX, headerY + (headerH - checkSize) / 2, checkSize, checkSize};
+			out.cloudCheckHit = {innerX, headerY - hitPadY, toggleW, headerH + hitPadY * 2};
+			const int hintGap = std::max(12, s(12)); // strictly >= 12px clearance from toggle label
+			const int hintX = out.cloudCheckHit.Right() + hintGap;
+			out.cloudHint = {hintX, headerY,
+				std::max(0, innerX + innerW - hintX), headerH};
+			const int cardsY = headerY + headerH + headerGap;
 			const int cardW = (innerW - cardGap * 2) / 3;
 			for (int i = 0; i < 3; ++i)
 			{
@@ -406,20 +440,24 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 		else
 		{
 			// State B: Compact unbound banner
-			out.cloudPanel = {contentLeft, y, contentWidth, 46};
-			constexpr int bindW = 76;
-			constexpr int bindH = 30;
-			out.cloudBindButton = {out.cloudPanel.Right() - 12 - bindW,
+			const int bannerH = std::max(38, s(46));
+			out.cloudPanel = {contentLeft, y, contentWidth, bannerH};
+			const int bindW = std::max(64, s(76));
+			const int bindH = std::max(24, s(30));
+			const int bindPad = std::max(8, s(12));
+			out.cloudBindButton = {out.cloudPanel.Right() - bindPad - bindW,
 				out.cloudPanel.y + (out.cloudPanel.h - bindH) / 2, bindW, bindH};
 			y = out.cloudPanel.Bottom();
 		}
 	}
 #endif
 
-	out.statusY = y + 8;
-	const int warningH = UsesPlaintextRoomConnection() ? (HasPlaintextServerPassword() ? 38 : 20) : 0;
-	const int errH = mStatus.empty() ? 0 : 22;
-	out.totalHeight = (out.statusY - contentTop) + warningH + errH + 10;
+	out.statusY = y + std::max(6, s(8));
+	const int statusLineH = std::max(15, s(18));
+	const int warningH = UsesPlaintextRoomConnection()
+		? (HasPlaintextServerPassword() ? (statusLineH * 2 + 2) : (statusLineH + 2)) : 0;
+	const int errH = mStatus.empty() ? 0 : std::max(18, s(22));
+	out.totalHeight = (out.statusY - contentTop) + warningH + errH + std::max(8, s(10));
 	return out;
 }
 
@@ -427,11 +465,10 @@ void RelayDialog::RecalcDialogSize()
 {
 	if (IsConfigMode())
 	{
-		const auto layout = ComputeFormLayout(0, 0, ConfigContentWidth);
+		const auto layout = ComputeFormLayout(0, 0, ConfigContentWidth, 1.0f);
 		const int extraW = std::max(0, ConfigContentWidth + 16 - mHeaderFont->StringWidth(mDialogHeader));
 		CalcSize(extraW, layout.totalHeight + 28);
-		if (mApp && mWidgetManager)
-			mApp->CenterDialog(this, mWidth, mHeight);
+		CenterInSafeViewport();
 		return;
 	}
 	if (mMode == Mode::Discovered)
@@ -440,12 +477,12 @@ void RelayDialog::RecalcDialogSize()
 		const int warningH = UsesPlaintextRoomConnection() ? (HasPlaintextServerPassword() ? 38 : 20) : 0;
 		const int errH = mStatus.empty() ? 0 : 22;
 		CalcSize(std::max(0, contentW - mHeaderFont->StringWidth(mDialogHeader)), 126 + warningH + errH);
-		if (mApp && mWidgetManager)
-			mApp->CenterDialog(this, mWidth, mHeight);
+		CenterInSafeViewport();
 		return;
 	}
 	const int aWarningHeight = UsesPlaintextRoomConnection() ? (HasPlaintextServerPassword() ? 42 : 23) : 0;
 	CalcSize(std::max(0, 460 - mHeaderFont->StringWidth(mDialogHeader)), 205 + aWarningHeight);
+	CenterInSafeViewport();
 }
 
 void RelayDialog::AddedToManager(WidgetManager* theManager)
@@ -472,20 +509,28 @@ void RelayDialog::RemovedFromManager(WidgetManager* theManager)
 void RelayDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	LawnDialog::Resize(theX, theY, theWidth, theHeight);
+	if (std::abs(mUiScale - mAppliedEditScale) > 0.001f)
+	{
+		mAppliedEditScale = mUiScale;
+		for (const auto& aField : mFields)
+			if (aField)
+				RelaySlateUi::StyleEditWidget(aField.get(), mUiScale);
+	}
 	if (IsConfigMode())
 	{
-		const int contentLeft = GetLeft() + 8;
-		const int contentWidth = GetWidth() - 16;
-		const auto layout = ComputeFormLayout(contentLeft, GetTop() - 2, contentWidth);
+		const int padX = RelaySlateUi::ScalePx(8, mUiScale);
+		const int contentLeft = GetLeft() + padX;
+		const int contentWidth = GetWidth() - padX * 2;
+		const auto layout = ComputeCurrentFormLayout();
 		if (mFields[Name])
-			RelaySlateUi::PositionEditWidget(mFields[Name].get(), layout.nameInput);
+			RelaySlateUi::PositionEditWidget(mFields[Name].get(), layout.nameInput, mUiScale);
 		if (mFields[Password])
-			RelaySlateUi::PositionEditWidget(mFields[Password].get(), layout.passwordInput);
+			RelaySlateUi::PositionEditWidget(mFields[Password].get(), layout.passwordInput, mUiScale);
 		if (mFields[Port])
-			RelaySlateUi::PositionEditWidget(mFields[Port].get(), layout.portInput);
+			RelaySlateUi::PositionEditWidget(mFields[Port].get(), layout.portInput, mUiScale);
 		if (mLawnYesButton && mLawnNoButton)
 		{
-			constexpr int btnGap = 16;
+			const int btnGap = std::max(10, RelaySlateUi::ScalePx(16, mUiScale));
 			const int btnW = (contentWidth - btnGap) / 2;
 			const int btnY = mLawnYesButton->mY;
 			const int btnH = mLawnYesButton->mHeight;
@@ -544,68 +589,62 @@ void RelayDialog::Draw(Graphics* g)
 
 	if (IsConfigMode())
 	{
-		const int contentLeft = GetLeft() + 8;
-		const int contentWidth = GetWidth() - 16;
-		const auto layout = ComputeFormLayout(contentLeft, GetTop() - 2, contentWidth);
+		const auto s = [this](int px) { return RelaySlateUi::ScalePx(px, mUiScale); };
+		Sexy::_Font* bodyFont = RelaySlateUi::BodyFont(mUiScale);
+		Sexy::_Font* headingFont = RelaySlateUi::HeadingFont(mUiScale);
+		Sexy::_Font* buttonFont = RelaySlateUi::ButtonFont(mUiScale);
+		const int padX = s(8);
+		const int contentLeft = GetLeft() + padX;
+		const int contentWidth = GetWidth() - padX * 2;
+		const auto layout = ComputeCurrentFormLayout();
 
-		// Status pill
+		// Status pill (server name only for online; LAN label for LAN; no redundant mode prefix)
 		if (!layout.statusPill.Empty())
 		{
-			std::string pillText;
-			const std::string modeText = RelayGameModeName(*mApp, mGameMode);
-#ifdef PVZ_RELAY_ONLINE
-			if (mMode == Mode::CreateOnline)
-			{
-				const auto server = RelayOnline::Selected();
-				const std::string srvName = RelaySlateUi::TruncateUtf8(server.Label(), RelaySlateUi::BodyFont(), 160);
-				pillText = modeText + " · " + std::vformat(mApp->GetString("RELAY_CREATE_SERVER_PILL", "Server: {}"),
-					std::make_format_args(srvName));
-			}
-			else
-#endif
-			{
-				pillText = modeText + " · " + mApp->GetString("RELAY_CREATE_LAN_PILL", "LAN Multiplayer");
-			}
-			RelaySlateUi::DrawStatusPill(g, layout.statusPill, pillText, mMode == Mode::CreateOnline);
+			const std::string pillText = BuildStatusPillText(bodyFont, std::max(40, layout.statusPill.w - 28));
+			RelaySlateUi::DrawStatusPill(g, layout.statusPill, pillText, true, bodyFont);
 		}
 
 		// Row 1: Room Name
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_NAME_SHORT", "Room Name"),
-			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary, layout.nameLabel, DS_ALIGN_LEFT);
+			bodyFont, RelaySlateUi::Colors::TextPrimary, layout.nameLabel, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawInputBox(g, layout.nameInput, mFields[Name].get(),
-			mApp->GetString("RELAY_ROOM_NAME_PLACEHOLDER", "Leave blank for default name"), isFocused(Name));
+			mApp->GetString("RELAY_ROOM_NAME_PLACEHOLDER", "Leave blank for default name"), isFocused(Name),
+			bodyFont, mUiScale);
 
 		// Row 2: Room Password
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_PASSWORD", "Password"),
-			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary, layout.passwordLabel, DS_ALIGN_LEFT);
+			bodyFont, RelaySlateUi::Colors::TextPrimary, layout.passwordLabel, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawInputBox(g, layout.passwordInput, mFields[Password].get(),
-			mApp->GetString("RELAY_ROOM_PASSWORD_PLACEHOLDER", "Optional, blank for public room"), isFocused(Password));
+			mApp->GetString("RELAY_ROOM_PASSWORD_PLACEHOLDER", "Optional, blank for public room"), isFocused(Password),
+			bodyFont, mUiScale);
 
 		// Optional LAN Port
 		if (HasVisiblePort())
 		{
 			RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_PORT", "Port"),
-				RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary, layout.portLabel, DS_ALIGN_LEFT);
-			RelaySlateUi::DrawInputBox(g, layout.portInput, mFields[Port].get(), "27015", isFocused(Port));
+				bodyFont, RelaySlateUi::Colors::TextPrimary, layout.portLabel, DS_ALIGN_LEFT);
+			RelaySlateUi::DrawInputBox(g, layout.portInput, mFields[Port].get(), "27015", isFocused(Port),
+				bodyFont, mUiScale);
 		}
 
 		// Mode Switcher (Race Mode / Score Mode)
 		const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_MODE_LABEL", "Mode"),
-			RelaySlateUi::BodyFont(),
+			bodyFont,
 			modeEditable ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
 			layout.modeLabel, DS_ALIGN_LEFT);
 		RelaySlateUi::DrawArrowSwitcher(g, layout.modeSwitcher, RelayGameModeName(*mApp, mGameMode),
 			modeEditable, modeEditable,
 			layout.modeSwitcher.leftBtn.Contains(mx, my),
 			layout.modeSwitcher.rightBtn.Contains(mx, my),
-			modeEditable);
+			modeEditable, {}, {}, headingFont);
 
 		// Row 3: Capacity & Difficulty switchers
 		const bool capDiffEnabled = !(mMode == Mode::Settings && mCloudResumeLocked);
 		const bool diffEnabled = capDiffEnabled && mGameMode != RelayClient::GameMode::Score;
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_CAPACITY", "Max Players"),
-			RelaySlateUi::BodyFont(),
+			bodyFont,
 			capDiffEnabled ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
 			layout.capacityLabel, DS_ALIGN_LEFT);
 		const std::string capNum = std::to_string(mCapacity);
@@ -614,10 +653,10 @@ void RelayDialog::Draw(Graphics* g)
 			mCapacity > 1, mCapacity < 4,
 			layout.capacitySwitcher.leftBtn.Contains(mx, my),
 			layout.capacitySwitcher.rightBtn.Contains(mx, my),
-			capDiffEnabled, capNum, capUnit);
+			capDiffEnabled, capNum, capUnit, headingFont);
 
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_DIFFICULTY", "Difficulty"),
-			RelaySlateUi::BodyFont(),
+			bodyFont,
 			diffEnabled ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
 			layout.difficultyLabel, DS_ALIGN_LEFT);
 		const std::string diffText = mGameMode == RelayClient::GameMode::Score
@@ -627,32 +666,34 @@ void RelayDialog::Draw(Graphics* g)
 			mDifficulty > 0, mDifficulty < 3,
 			layout.difficultySwitcher.leftBtn.Contains(mx, my),
 			layout.difficultySwitcher.rightBtn.Contains(mx, my),
-			diffEnabled);
+			diffEnabled, {}, {}, headingFont);
 
 		if (!layout.lockNotice.Empty())
 		{
 			RelaySlateUi::DrawTextClipped(g,
 				mApp->GetString("RELAY_SETTINGS_CLOUD_LOCKED",
 					"Cloud-save room locks players & difficulty; only name, password & spectate can change."),
-				RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary, layout.lockNotice, DS_ALIGN_LEFT);
+				bodyFont, RelaySlateUi::Colors::TextSecondary, layout.lockNotice, DS_ALIGN_LEFT);
 		}
 
 		// Row 4: Spectate permission
+		const int checkGap = std::max(6, s(8));
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_SPECTATE_LABEL", "Spectating"),
-			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary, layout.spectateLabel, DS_ALIGN_LEFT);
+			bodyFont, RelaySlateUi::Colors::TextPrimary, layout.spectateLabel, DS_ALIGN_LEFT);
 		const bool specHover = layout.spectateCheckHit.Contains(mx, my);
 		RelaySlateUi::DrawVectorCheckbox(g, layout.spectateCheckVisual, mAllowSpectate, specHover, true);
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_SPECTATE_ALLOW", "Allow Spectate"),
-			RelaySlateUi::BodyFont(),
+			bodyFont,
 			mAllowSpectate ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::TextSecondary,
-			{layout.spectateCheckVisual.Right() + 8, layout.spectateCheckHit.y,
-				layout.spectateCheckHit.w - 28, layout.spectateCheckHit.h},
+			{layout.spectateCheckVisual.Right() + checkGap, layout.spectateCheckHit.y,
+				std::max(1, layout.spectateCheckHit.Right() - (layout.spectateCheckVisual.Right() + checkGap)),
+				layout.spectateCheckHit.h},
 			DS_ALIGN_LEFT);
 		if (!layout.spectateHint.Empty())
 		{
 			RelaySlateUi::DrawTextClipped(g,
 				mApp->GetString("RELAY_SPECTATE_HINT", "(Hides observer seats & disables lobby spectate when off)"),
-				RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary, layout.spectateHint, DS_ALIGN_LEFT);
+				bodyFont, RelaySlateUi::Colors::TextSecondary, layout.spectateHint, DS_ALIGN_LEFT);
 		}
 
 		// Cloud Save section (3 states)
@@ -665,16 +706,35 @@ void RelayDialog::Draw(Graphics* g)
 				const bool togHover = layout.cloudCheckHit.Contains(mx, my);
 				RelaySlateUi::DrawVectorCheckbox(g, layout.cloudCheckVisual, mEnableCloudSave, togHover, true);
 				RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_ENABLE_MATCH", "Enable Cloud Save"),
-					RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
-					{layout.cloudCheckVisual.Right() + 8, layout.cloudCheckHit.y,
-						layout.cloudCheckHit.w - 28, layout.cloudCheckHit.h},
+					bodyFont, RelaySlateUi::Colors::TextTitle,
+					{layout.cloudCheckVisual.Right() + checkGap, layout.cloudCheckHit.y,
+						std::max(1, layout.cloudCheckHit.Right() - (layout.cloudCheckVisual.Right() + checkGap)),
+						layout.cloudCheckHit.h},
 					DS_ALIGN_LEFT);
 				if (!layout.cloudHint.Empty())
 				{
-					RelaySlateUi::DrawTextClipped(g,
-						mApp->GetString("RELAY_CLOUD_CREATE_HINT", "Saves/overwrites after Stage 1; leaving Stage 1 keeps old save"),
-						RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary, layout.cloudHint, DS_ALIGN_RIGHT);
+					const bool warnOverwrite = mEnableCloudSave && (FindCloudSlot(mSelectedCloudSlot) != nullptr);
+					const std::string hintText = warnOverwrite
+						? mApp->GetString("RELAY_CLOUD_CREATE_OVERWRITE_HINT",
+							"New run: overwrites slot after Stage 1 (resume in Saves)")
+						: mApp->GetString("RELAY_CLOUD_CREATE_HINT",
+							"Saves after Stage 1; leaving Stage 1 keeps old save");
+					const Color hintColor = warnOverwrite
+						? RelaySlateUi::Colors::TextAmber
+						: RelaySlateUi::Colors::TextSecondary;
+					RelaySlateUi::DrawTextClipped(g, hintText, bodyFont, hintColor, layout.cloudHint, DS_ALIGN_RIGHT);
 				}
+
+				const int cardPadX = std::max(6, s(8));
+				const int cardTitleY = std::max(4, s(6));
+				const int cardTitleH = std::max(15, s(18));
+				const int badgeW = std::max(32, s(38));
+				const int badgeH = std::max(14, s(17));
+				const int badgeRightPad = std::max(5, s(6));
+				const int midY = std::max(24, s(30));
+				const int midH = std::max(16, s(20));
+				const int botY = std::max(44, s(54));
+				const int botH = std::max(15, s(18));
 
 				for (int i = 0; i < 3; ++i)
 				{
@@ -686,26 +746,28 @@ void RelayDialog::Draw(Graphics* g)
 
 					const std::string slotTitle = std::vformat(
 						mApp->GetString("RELAY_CLOUD_SLOT_TITLE", "Slot {}"), std::make_format_args(slotNum));
-					RelaySlateUi::DrawTextClipped(g, slotTitle, RelaySlateUi::BodyFont(),
+					const int titleW = card.w - (selected ? (cardPadX + badgeW + badgeRightPad + 4) : (cardPadX * 2));
+					RelaySlateUi::DrawTextClipped(g, slotTitle, bodyFont,
 						mEnableCloudSave ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
-						{card.x + 8, card.y + 6, card.w - (selected ? 52 : 16), 18}, DS_ALIGN_LEFT);
+						{card.x + cardPadX, card.y + cardTitleY, std::max(1, titleW), cardTitleH}, DS_ALIGN_LEFT);
 					if (selected)
 					{
-						RelaySlateUi::DrawGoldBadge(g, {card.Right() - 44, card.y + 6, 38, 17},
-							mApp->GetString("RELAY_CLOUD_SELECTED_BADGE", "Used"));
+						RelaySlateUi::DrawGoldBadge(g,
+							{card.Right() - badgeRightPad - badgeW, card.y + cardTitleY, badgeW, badgeH},
+							mApp->GetString("RELAY_CLOUD_SELECTED_BADGE", "Used"), bodyFont);
 					}
 
 					const auto* existing = FindCloudSlot(slotNum);
 					if (!existing)
 					{
 						RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_EMPTY_SLOT", "Empty Slot"),
-							RelaySlateUi::BodyFont(),
+							bodyFont,
 							mEnableCloudSave ? RelaySlateUi::Colors::TextSecondary : RelaySlateUi::Colors::DisabledText,
-							{card.x + 8, card.y + 30, card.w - 16, 20}, DS_ALIGN_CENTER);
+							{card.x + cardPadX, card.y + midY, card.w - cardPadX * 2, midH}, DS_ALIGN_CENTER);
 						RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_CLOUD_NEW_SAVE", "New Cloud Save"),
-							RelaySlateUi::BodyFont(),
+							bodyFont,
 							mEnableCloudSave ? RelaySlateUi::Colors::TextSecondary : RelaySlateUi::Colors::DisabledText,
-							{card.x + 8, card.y + 54, card.w - 16, 18}, DS_ALIGN_CENTER);
+							{card.x + cardPadX, card.y + botY, card.w - cardPadX * 2, botH}, DS_ALIGN_CENTER);
 					}
 					else
 					{
@@ -713,55 +775,57 @@ void RelayDialog::Draw(Graphics* g)
 						const std::string mid = std::vformat(
 							mApp->GetString("RELAY_CLOUD_STAGE_DIFF", "Stage {}/{} · {}"),
 							std::make_format_args(existing->summary.stageIndex, existing->summary.totalStages, diff));
-						RelaySlateUi::DrawTextClipped(g, mid, RelaySlateUi::BodyFont(),
+						RelaySlateUi::DrawTextClipped(g, mid, bodyFont,
 							mEnableCloudSave ? RelaySlateUi::Colors::TextGreen : RelaySlateUi::Colors::DisabledText,
-							{card.x + 8, card.y + 30, card.w - 16, 20}, DS_ALIGN_CENTER);
-						RelaySlateUi::DrawTextClipped(g, existing->saveCode, RelaySlateUi::BodyFont(),
+							{card.x + cardPadX, card.y + midY, card.w - cardPadX * 2, midH}, DS_ALIGN_CENTER);
+						RelaySlateUi::DrawTextClipped(g, existing->saveCode, bodyFont,
 							mEnableCloudSave ? RelaySlateUi::Colors::TextPrimary : RelaySlateUi::Colors::DisabledText,
-							{card.x + 8, card.y + 54, card.w - 16, 18}, DS_ALIGN_CENTER);
+							{card.x + cardPadX, card.y + botY, card.w - cardPadX * 2, botH}, DS_ALIGN_CENTER);
 					}
 				}
 			}
 			else
 			{
 				// State B: Unbound compact banner
+				const int bannerPad = std::max(8, s(12));
 				RelaySlateUi::DrawTextClipped(g,
 					mApp->GetString("RELAY_CLOUD_UNBOUND_BANNER", "No cloud save key bound. Bind one to enable cloud save."),
-					RelaySlateUi::BodyFont(), Color(200, 211, 228),
-					{layout.cloudPanel.x + 12, layout.cloudPanel.y,
-						std::max(40, layout.cloudBindButton.x - layout.cloudPanel.x - 20), layout.cloudPanel.h},
+					bodyFont, Color(200, 211, 228),
+					{layout.cloudPanel.x + bannerPad, layout.cloudPanel.y,
+						std::max(40, layout.cloudBindButton.x - layout.cloudPanel.x - bannerPad - 8), layout.cloudPanel.h},
 					DS_ALIGN_LEFT);
 				RelaySlateUi::DrawSlateButton(g, layout.cloudBindButton,
 					mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind"),
-					true, layout.cloudBindButton.Contains(mx, my), true);
+					true, layout.cloudBindButton.Contains(mx, my), true, bodyFont);
 			}
 		}
 #endif
 
 		int statusY = layout.statusY;
+		const int statusLineH = std::max(15, s(18));
 		if (HasPlaintextServerPassword())
 		{
 			RelaySlateUi::DrawTextClipped(g,
 				mApp->GetString("RELAY_ONLINE_PLAINTEXT_SERVER_PASSWORD", "Your server password will be sent unencrypted."),
-				RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
-				{contentLeft, statusY, contentWidth, 18}, DS_ALIGN_CENTER);
-			statusY += 18;
+				bodyFont, RelaySlateUi::Colors::TextCoral,
+				{contentLeft, statusY, contentWidth, statusLineH}, DS_ALIGN_CENTER);
+			statusY += statusLineH;
 		}
 		if (HasPlaintextRoomPassword())
 		{
 			RelaySlateUi::DrawTextClipped(g,
 				mApp->GetString("RELAY_ONLINE_PLAINTEXT_ROOM_PASSWORD", "Your room password will be sent unencrypted."),
-				RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextCoral,
-				{contentLeft, statusY, contentWidth, 18}, DS_ALIGN_CENTER);
-			statusY += 18;
+				bodyFont, RelaySlateUi::Colors::TextCoral,
+				{contentLeft, statusY, contentWidth, statusLineH}, DS_ALIGN_CENTER);
+			statusY += statusLineH;
 		}
 		if (!mStatus.empty())
 		{
-			RelaySlateUi::DrawTextClipped(g, mStatus, RelaySlateUi::BodyFont(),
-				RelaySlateUi::Colors::TextCoral, {contentLeft, statusY, contentWidth, 20}, DS_ALIGN_CENTER);
+			RelaySlateUi::DrawTextClipped(g, mStatus, bodyFont,
+				RelaySlateUi::Colors::TextCoral, {contentLeft, statusY, contentWidth, std::max(17, s(20))}, DS_ALIGN_CENTER);
 		}
-		RelaySlateUi::DrawCustomStoneButton(g, mLawnYesButton, true);
-		RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false);
+		RelaySlateUi::DrawCustomStoneButton(g, mLawnYesButton, true, buttonFont);
+		RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false, buttonFont);
 		return;
 	}
 
@@ -970,9 +1034,7 @@ void RelayDialog::MouseDown(int x, int y, int theClickCount)
 	if (mRegisteringRoom || !IsConfigMode())
 		return;
 
-	const int contentLeft = GetLeft() + 8;
-	const int contentWidth = GetWidth() - 16;
-	const auto layout = ComputeFormLayout(contentLeft, GetTop() - 2, contentWidth);
+	const auto layout = ComputeCurrentFormLayout();
 
 	const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
 	if (modeEditable && (layout.modeSwitcher.leftBtn.Contains(x, y) || layout.modeSwitcher.rightBtn.Contains(x, y)))

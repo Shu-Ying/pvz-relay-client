@@ -96,6 +96,7 @@ private:
 	bool mSaveFutureProgress = false;
 	bool mAllowSpectate = true;
 	bool mRegisteringRoom = false;
+	float mAppliedEditScale = 1.0f;
 };
 
 #endif

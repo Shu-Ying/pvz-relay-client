@@ -1169,21 +1169,25 @@ static void SpectatorArmorColorsMatchBattleHud()
 
 static void SpectatorGiftBankSunAndLayout(LawnApp& app)
 {
-	// Verify native sun slot geometry, click hit-boxes, and collision clearance across 6..11 cards in 4:3 and 16:9.
-	struct ViewportCase { Sexy::Rect safe; int preferredX; bool expectFullPitch; };
-	const std::array<ViewportCase, 2> cases{{
-		{Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), 10, false},
-		{Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT), -90, true},
+	// Verify native sun slot geometry, non-negative core X bounds, click hit-boxes, and collision clearance
+	// across 6..11 cards in 4:3, 16:9, and Android 20:9 ultrawide (with and without left cutout safe inset).
+	struct ViewportCase { Sexy::Rect safe; int preferredX; };
+	const std::array<ViewportCase, 4> cases{{
+		{Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), 10},       // 4:3 / 1:1 desktop
+		{Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT), -90},          // 16:9 desktop wide
+		{Sexy::Rect(-220, 0, 1400, BOARD_HEIGHT), -90},          // 20:9 Android ultrawide (mPadLeft=220, no cutout)
+		{Sexy::Rect(-160, 0, 1280, BOARD_HEIGHT), -90},          // 20:9 Android ultrawide (with 60px left safe inset)
 	}};
 	for (const auto& vc : cases)
 	{
 		const Sexy::Rect chatEntry(vc.safe.mX + 10, vc.safe.mY + vc.safe.mHeight - 60, 48, 48);
 		for (int count = 6; count <= 11; ++count)
 		{
-			const auto layout = Board::ComputeSpectatorGiftBankLayout(vc.safe, chatEntry, 0, 0, vc.preferredX, count, 87);
+			const auto layout = Board::SpectatorGiftBankLayout::Compute(vc.safe, chatEntry, 0, 0, vc.preferredX, count, 87);
 			CHECK(layout.pitch > 0 && layout.count == count);
-			if (vc.expectFullPitch) CHECK(layout.pitch == 51);
-			// Native left sun slot present & aligned with SeedBank::Draw (34, 78)
+			if (count <= 9 && vc.safe.mX < 0) CHECK(layout.pitch == 51);
+			// Native left sun slot stays inside core x >= 0 on widescreen/Android so it can never be clipped at x = 0.
+			CHECK(layout.frame.mX >= 0 && layout.sun.mX >= 0);
 			CHECK(layout.sun.mX == layout.frame.mX && layout.sun.mWidth == Board::SpectatorGiftBankLayout::SunSlotWidth);
 			CHECK(layout.sunTextX == layout.frame.mX + 34 && layout.sunTextY == layout.frame.mY + 78);
 			CHECK(layout.cards.mX == layout.sun.mX + layout.sun.mWidth);

@@ -62,6 +62,7 @@ inline constexpr Sexy::Color TextSecondary(154, 168, 190, 255);
 inline constexpr Sexy::Color StatusText(216, 226, 240, 255);
 inline constexpr Sexy::Color MutedLightText(200, 211, 228, 255);
 inline constexpr Sexy::Color TextGreen(92, 224, 122, 255);
+inline constexpr Sexy::Color TextAmber(245, 185, 81, 255);
 inline constexpr Sexy::Color TextCoral(255, 107, 107, 255);
 inline constexpr Sexy::Color TextShadow(10, 14, 22, 210);
 
@@ -300,9 +301,19 @@ public:
 
 struct FontSlotCache
 {
+	struct ScaledFontEntry
+	{
+		int mPixelSize = 0;
+		bool mBold = false;
+		bool mAttempted = false;
+		std::string mAttemptedResDir;
+		std::unique_ptr<UprightMixedFont> mFont;
+	};
+
 	std::array<std::unique_ptr<UprightMixedFont>, 8> mFonts{};
 	std::array<bool, 8> mAttempted{};
 	std::array<std::string, 8> mAttemptedResDir{};
+	std::vector<ScaledFontEntry> mScaledFonts;
 	bool mLoggedMiss = false;
 
 	void Release()
@@ -312,6 +323,7 @@ struct FontSlotCache
 		mAttempted.fill(false);
 		for (auto& dir : mAttemptedResDir)
 			dir.clear();
+		mScaledFonts.clear();
 		mLoggedMiss = false;
 	}
 };
@@ -356,7 +368,70 @@ inline Sexy::_Font* CachedUprightFont(int slot, int pixelSize, bool bold, Sexy::
 	}
 	return uprightFallback;
 }
+
+inline Sexy::_Font* CachedScaledUprightFont(int pixelSize, bool bold, Sexy::_Font* fallback)
+{
+	const int clampedSize = std::clamp(pixelSize, 9, 28);
+	// Reuse fixed slots whenever (pixelSize, bold) matches a standard slot.
+	if (!bold)
+	{
+		if (clampedSize == 13) return CachedUprightFont(0, 13, false, fallback);
+		if (clampedSize == 11) return CachedUprightFont(4, 11, false, fallback);
+	}
+	else
+	{
+		if (clampedSize == 15) return CachedUprightFont(1, 15, true, fallback);
+		if (clampedSize == 16) return CachedUprightFont(2, 16, true, fallback);
+		if (clampedSize == 19) return CachedUprightFont(3, 19, true, fallback);
+		if (clampedSize == 11) return CachedUprightFont(5, 11, true, fallback);
+		if (clampedSize == 14) return CachedUprightFont(6, 14, true, fallback);
+		if (clampedSize == 10) return CachedUprightFont(7, 10, true, fallback);
+	}
+
+	Sexy::_Font* uprightFallback = Sexy::FONT_CONTINUUMBOLD14 ? Sexy::FONT_CONTINUUMBOLD14 : fallback;
+	auto& cache = SharedFontCache();
+	const std::string& curResDir = Sexy::GetResourceFolder();
+	FontSlotCache::ScaledFontEntry* entry = nullptr;
+	for (auto& e : cache.mScaledFonts)
+	{
+		if (e.mPixelSize == clampedSize && e.mBold == bold)
+		{
+			entry = &e;
+			break;
+		}
+	}
+	if (!entry)
+	{
+		cache.mScaledFonts.push_back({clampedSize, bold, false, {}, nullptr});
+		entry = &cache.mScaledFonts.back();
+	}
+	if (!entry->mFont && (!entry->mAttempted || entry->mAttemptedResDir != curResDir))
+	{
+		entry->mAttempted = true;
+		entry->mAttemptedResDir = curResDir;
+		if (auto sysFont = LoadUprightFont(clampedSize, bold))
+		{
+			entry->mFont = std::make_unique<UprightMixedFont>(
+				std::shared_ptr<Sexy::SysFont>(std::move(sysFont)),
+				Sexy::FONT_CONTINUUMBOLD14,
+				clampedSize);
+		}
+	}
+	if (entry->mFont)
+	{
+		entry->mFont->SyncAsciiFont(Sexy::FONT_CONTINUUMBOLD14);
+		return static_cast<Sexy::_Font*>(entry->mFont.get());
+	}
+	return uprightFallback;
+}
 } // namespace Detail
+
+inline int ScalePx(int px, float scale)
+{
+	if (scale >= 0.999f)
+		return px;
+	return static_cast<int>(std::lround(static_cast<float>(px) * scale));
+}
 
 inline void ReleaseSharedResources()
 {
@@ -378,14 +453,35 @@ inline Sexy::_Font* BodyFont()
 	return Detail::CachedUprightFont(0, 13, false, Sexy::FONT_BRIANNETOD12);
 }
 
+inline Sexy::_Font* BodyFont(float scale)
+{
+	if (scale >= 0.999f)
+		return BodyFont();
+	return Detail::CachedScaledUprightFont(ScalePx(13, scale), false, Sexy::FONT_BRIANNETOD12);
+}
+
 inline Sexy::_Font* HeadingFont()
 {
 	return Detail::CachedUprightFont(1, 15, true, Sexy::FONT_BRIANNETOD16);
 }
 
+inline Sexy::_Font* HeadingFont(float scale)
+{
+	if (scale >= 0.999f)
+		return HeadingFont();
+	return Detail::CachedScaledUprightFont(ScalePx(15, scale), true, Sexy::FONT_BRIANNETOD16);
+}
+
 inline Sexy::_Font* ButtonFont()
 {
 	return Detail::CachedUprightFont(2, 16, true, Sexy::FONT_BRIANNETOD16);
+}
+
+inline Sexy::_Font* ButtonFont(float scale)
+{
+	if (scale >= 0.999f)
+		return ButtonFont();
+	return Detail::CachedScaledUprightFont(ScalePx(16, scale), true, Sexy::FONT_BRIANNETOD16);
 }
 
 inline Sexy::_Font* TitleFont()
@@ -604,40 +700,45 @@ inline void DrawDangerButton(Sexy::Graphics* g, const Box& box, std::string_view
 		DS_ALIGN_CENTER, enabled);
 }
 
-inline void DrawStatusPill(Sexy::Graphics* g, const Box& box, std::string_view text, bool showGreenDot = false)
+inline void DrawStatusPill(Sexy::Graphics* g, const Box& box, std::string_view text, bool showGreenDot = false,
+	Sexy::_Font* font = nullptr)
 {
 	if (!g || box.Empty())
 		return;
+	if (!font)
+		font = BodyFont();
 	DrawClosedBeveledBox(g, box, 2, Colors::StatusPillBg, Colors::StatusPillBorder, 1, false);
 	if (showGreenDot)
 	{
 		const int dotX = box.x + 8;
 		const int dotY = box.y + (box.h - 6) / 2;
 		DrawFilledDot6(g, dotX, dotY, Colors::TextGreen);
-		DrawTextClipped(g, text, BodyFont(), Colors::StatusText,
+		DrawTextClipped(g, text, font, Colors::StatusText,
 			{dotX + 10, box.y, std::max(1, box.Right() - (dotX + 10) - 8), box.h}, DS_ALIGN_LEFT, false);
 	}
 	else
 	{
-		DrawTextClipped(g, text, BodyFont(), Colors::StatusText,
+		DrawTextClipped(g, text, font, Colors::StatusText,
 			{box.x + 8, box.y, std::max(1, box.w - 16), box.h}, DS_ALIGN_CENTER, false);
 	}
 }
 
-inline void DrawGoldBadge(Sexy::Graphics* g, const Box& box, std::string_view text)
+inline void DrawGoldBadge(Sexy::Graphics* g, const Box& box, std::string_view text, Sexy::_Font* font = nullptr)
 {
 	if (!g || box.Empty())
 		return;
+	if (!font)
+		font = BodyFont();
 	BattleHud::DrawBeveledRect(g, box.x, box.y, box.w, box.h, 2, Colors::GoldPillBg);
-	DrawTextClipped(g, text, BodyFont(), Colors::GoldPillText,
+	DrawTextClipped(g, text, font, Colors::GoldPillText,
 		{box.x + 3, box.y, std::max(1, box.w - 6), box.h}, DS_ALIGN_CENTER, false);
 }
 
-inline void StyleEditWidget(Sexy::EditWidget* widget)
+inline void StyleEditWidget(Sexy::EditWidget* widget, float scale = 1.0f)
 {
 	if (!widget)
 		return;
-	widget->SetFont(HeadingFont());
+	widget->SetFont(HeadingFont(scale));
 	widget->mColors.mBkg = Sexy::Color(0, 0, 0, 0);
 	widget->mColors.mOutline = Sexy::Color(0, 0, 0, 0);
 	widget->mColors.mText = Colors::TextPrimary;
@@ -645,29 +746,37 @@ inline void StyleEditWidget(Sexy::EditWidget* widget)
 	widget->mColors.mHiliteText = Sexy::Color::White;
 }
 
-inline void PositionEditWidget(Sexy::EditWidget* widget, const Box& box)
+inline int EditWidgetInsetX(float scale = 1.0f)
+{
+	return std::max(6, ScalePx(10, scale));
+}
+
+inline void PositionEditWidget(Sexy::EditWidget* widget, const Box& box, float scale = 1.0f)
 {
 	if (!widget)
 		return;
-	const int insetX = 10;
-	const int insetY = 5;
-	widget->Resize(box.x + insetX, box.y + insetY, std::max(24, box.w - insetX * 2), std::max(18, box.h - insetY * 2));
+	const int insetX = EditWidgetInsetX(scale);
+	const int insetY = std::max(3, ScalePx(5, scale));
+	widget->Resize(box.x + insetX, box.y + insetY, std::max(24, box.w - insetX * 2), std::max(16, box.h - insetY * 2));
 }
 
 inline void DrawInputBox(Sexy::Graphics* g, const Box& box, Sexy::EditWidget* widget,
-	std::string_view placeholder, bool focused)
+	std::string_view placeholder, bool focused, Sexy::_Font* font = nullptr, float scale = 1.0f)
 {
 	if (!g || box.Empty())
 		return;
+	if (!font)
+		font = BodyFont(scale);
 	const Sexy::Color bg = focused ? Colors::InputFocusBg : Colors::CardBg;
 	const Sexy::Color border = focused ? Colors::GoldBorder : Colors::CardBorder;
 	DrawClosedBeveledBox(g, box, 2, bg, border, focused ? 2 : 1, true);
 	if (widget && widget->mString.empty() && !placeholder.empty())
 	{
-		// When focused & empty, shift placeholder right to box.x + 16 (>= 4px clear of cursor at box.x + 10)
-		const int phX = box.x + (focused ? 16 : 10);
-		DrawTextClipped(g, placeholder, BodyFont(), Colors::TextSecondary,
-			{phX, box.y, std::max(1, box.Right() - phX - 10), box.h}, DS_ALIGN_LEFT, false);
+		// Caret draws at [box.x + insetX + 4, box.x + insetX + 6]; shift placeholder to insetX + 8 when focused.
+		const int insetX = EditWidgetInsetX(scale);
+		const int phX = box.x + (focused ? insetX + 8 : insetX);
+		DrawTextClipped(g, placeholder, font, Colors::TextSecondary,
+			{phX, box.y, std::max(1, box.Right() - phX - insetX), box.h}, DS_ALIGN_LEFT, false);
 	}
 }
 
@@ -710,8 +819,9 @@ inline void DrawVectorCheckbox(Sexy::Graphics* g, const Box& visualBox, bool che
 		const int y2 = visualBox.y + visualBox.h * 74 / 100;
 		const int x3 = visualBox.x + visualBox.w * 80 / 100;
 		const int y3 = visualBox.y + visualBox.h * 27 / 100;
-		DrawThickSegment(g, x1, y1, x2, y2, 3, checkCol);
-		DrawThickSegment(g, x2, y2, x3, y3, 3, checkCol);
+		const int stroke = visualBox.w >= 18 ? 3 : 2;
+		DrawThickSegment(g, x1, y1, x2, y2, stroke, checkCol);
+		DrawThickSegment(g, x2, y2, x3, y3, stroke, checkCol);
 	}
 }
 
@@ -727,8 +837,8 @@ inline ArrowSwitcherLayout ComputeArrowSwitcher(const Box& frame)
 {
 	ArrowSwitcherLayout out;
 	out.frame = frame;
-	const int btnH = std::max(20, frame.h - 2);
-	const int btnW = std::min(32, std::max(24, frame.w / 4));
+	const int btnH = std::max(18, frame.h - 2);
+	const int btnW = std::min(32, std::max(22, frame.w / 4));
 	out.leftBtn = {frame.x + 1, frame.y + 1, btnW, btnH};
 	out.rightBtn = {frame.Right() - 1 - btnW, frame.y + 1, btnW, btnH};
 	out.valueBox = {out.leftBtn.Right() + 2, frame.y + 1,
@@ -746,7 +856,8 @@ inline void DrawFilledTriangle(Sexy::Graphics* g, int x0, int y0, int x1, int y1
 inline void DrawArrowSwitcher(Sexy::Graphics* g, const ArrowSwitcherLayout& layout,
 	std::string_view valueText, bool canDecrement, bool canIncrement,
 	bool leftHovered, bool rightHovered, bool enabled,
-	std::string_view greenPrefix = {}, std::string_view whiteSuffix = {})
+	std::string_view greenPrefix = {}, std::string_view whiteSuffix = {},
+	Sexy::_Font* font = nullptr)
 {
 	if (!g || layout.frame.Empty())
 		return;
@@ -766,16 +877,20 @@ inline void DrawArrowSwitcher(Sexy::Graphics* g, const ArrowSwitcherLayout& layo
 		DrawClosedBeveledBox(g, btn, 2, btnBg, btnBorder, 1, false);
 		const int cx = btn.x + btn.w / 2;
 		const int cy = btn.y + btn.h / 2;
+		const int triH = std::clamp(btn.h / 6, 3, 5);
+		const int triTip = triH;
+		const int triBack = std::max(3, triH - 1);
 		if (isLeft)
-			DrawFilledTriangle(g, cx - 5, cy, cx + 4, cy - 5, cx + 4, cy + 5, triCol);
+			DrawFilledTriangle(g, cx - triTip, cy, cx + triBack, cy - triH, cx + triBack, cy + triH, triCol);
 		else
-			DrawFilledTriangle(g, cx + 5, cy, cx - 4, cy - 5, cx - 4, cy + 5, triCol);
+			DrawFilledTriangle(g, cx + triTip, cy, cx - triBack, cy - triH, cx - triBack, cy + triH, triCol);
 	};
 
 	drawArrowBtn(layout.leftBtn, true, canDecrement, leftHovered);
 	drawArrowBtn(layout.rightBtn, false, canIncrement, rightHovered);
 
-	Sexy::_Font* font = HeadingFont();
+	if (!font)
+		font = HeadingFont();
 	if (!greenPrefix.empty() && enabled)
 	{
 		const std::string pStr(greenPrefix);
@@ -799,23 +914,32 @@ inline void DrawArrowSwitcher(Sexy::Graphics* g, const ArrowSwitcherLayout& layo
 	}
 }
 
+// Forward declaration so DrawCustomStoneButton can delegate scaled stone frames cleanly.
+inline void DrawNativeStoneButtonFrame(Sexy::Graphics* g, const Box& box, bool pressed, bool hovered, bool enabled);
+
 // Draws a native stone button texture with custom upright text (#F5D76E gold primary or #F2F6FC white secondary).
-inline void DrawCustomStoneButton(Sexy::Graphics* g, LawnStoneButton* btn, bool primaryGold)
+inline void DrawCustomStoneButton(Sexy::Graphics* g, LawnStoneButton* btn, bool primaryGold, Sexy::_Font* font = nullptr)
 {
 	if (!g || !btn || !btn->mVisible || btn->mWidth <= 0)
 		return;
+	if (!font)
+		font = ButtonFont();
 	const bool isDown = btn->IsButtonDown();
-	DrawStoneButton(g, btn->mX, btn->mY, btn->mWidth, btn->mHeight, isDown, btn->mIsOver, "");
+	if (Sexy::IMAGE_BUTTON_LEFT && btn->mHeight != Sexy::IMAGE_BUTTON_LEFT->mHeight)
+		DrawNativeStoneButtonFrame(g, {btn->mX, btn->mY, btn->mWidth, btn->mHeight}, isDown, btn->mIsOver, !btn->mDisabled);
+	else
+		DrawStoneButton(g, btn->mX, btn->mY, btn->mWidth, btn->mHeight, isDown, btn->mIsOver, "");
 	const Sexy::Color textCol = btn->mDisabled ? Colors::DisabledText
 		: primaryGold ? Colors::TextTitle : Colors::TextPrimary;
-	DrawTextClipped(g, btn->mLabel, ButtonFont(), textCol,
+	DrawTextClipped(g, btn->mLabel, font, textCol,
 		{btn->mX + 8, btn->mY + (isDown ? 1 : 0), std::max(1, btn->mWidth - 16), btn->mHeight},
 		DS_ALIGN_CENTER, !btn->mDisabled);
 }
 
-inline void DrawCustomStoneButton(Sexy::Graphics* g, const std::unique_ptr<LawnStoneButton>& btn, bool primaryGold)
+inline void DrawCustomStoneButton(Sexy::Graphics* g, const std::unique_ptr<LawnStoneButton>& btn, bool primaryGold,
+	Sexy::_Font* font = nullptr)
 {
-	DrawCustomStoneButton(g, btn.get(), primaryGold);
+	DrawCustomStoneButton(g, btn.get(), primaryGold, font);
 }
 
 inline void StyleStoneButton(LawnStoneButton* btn, bool primaryGold)

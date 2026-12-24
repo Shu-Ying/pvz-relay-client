@@ -31,6 +31,8 @@
 #include "../../PvzpLib/EffectSystem.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "graphics/ImageFont.h"
+#include <algorithm>
+#include <cmath>
 
 constexpr const int DIALOG_HEADER_OFFSET = 45;
 
@@ -80,19 +82,38 @@ LawnDialog::LawnDialog(LawnApp* theApp, int theId, bool isModal, const std::stri
 
 LawnDialog::~LawnDialog() = default;
 
-int LawnDialog::GetLeft()
+int LawnDialog::ScaleMetric(int theValue) const
 {
-	return mContentInsets.mLeft + mBackgroundInsets.mLeft;
+	if (mUiScale >= 0.999f)
+		return theValue;
+	return static_cast<int>(std::lround(static_cast<float>(theValue) * mUiScale));
 }
 
-int LawnDialog::GetWidth()
+void LawnDialog::CenterInSafeViewport()
 {
-	return mWidth - mContentInsets.mLeft - mContentInsets.mRight - mBackgroundInsets.mLeft - mBackgroundInsets.mRight;
+	const int aScaledOverhang = GetScaledHeaderOverhang();
+	const int aScaledVisualHeight = mHeight + aScaledOverhang;
+	const int aVisualTop = std::max(kSafeViewportTop, (BOARD_HEIGHT - aScaledVisualHeight) / 2);
+	const int aMaxY = std::max(kSafeViewportTop + aScaledOverhang, kSafeViewportBottom - mHeight);
+	const int aTargetY = std::clamp(aVisualTop + aScaledOverhang, kSafeViewportTop + aScaledOverhang, aMaxY);
+	const int aTargetX = (BOARD_WIDTH - mWidth) / 2;
+	Resize(aTargetX, aTargetY, mWidth, mHeight);
 }
 
-int LawnDialog::GetTop()
+int LawnDialog::GetLeft() const
 {
-	return mContentInsets.mTop + mBackgroundInsets.mTop + 99;
+	return ScaleMetric(mContentInsets.mLeft + mBackgroundInsets.mLeft);
+}
+
+int LawnDialog::GetWidth() const
+{
+	return mWidth - ScaleMetric(mContentInsets.mLeft + mBackgroundInsets.mLeft)
+		- ScaleMetric(mContentInsets.mRight + mBackgroundInsets.mRight);
+}
+
+int LawnDialog::GetTop() const
+{
+	return ScaleMetric(mContentInsets.mTop + mBackgroundInsets.mTop + 99);
 }
 
 void LawnDialog::CalcSize(int theExtraX, int theExtraY)
@@ -148,6 +169,33 @@ void LawnDialog::CalcSize(int theExtraX, int theExtraY)
 		int aCenterHeight = Sexy::IMAGE_DIALOG_CENTERLEFT->mHeight;
 		int anExtraHeight = (aHeight - aImageHeight) % aCenterHeight;
 		if (anExtraHeight) aHeight += aCenterHeight - anExtraHeight;
+	}
+
+	mNaturalWidth = aWidth;
+	mNaturalHeight = aHeight;
+	if (mAutoScaleToViewport)
+	{
+		const int aFullVisualHeight = mNaturalHeight + GetNaturalHeaderOverhang();
+		if (aFullVisualHeight > kSafeViewportHeight)
+		{
+			mUiScale = std::clamp(
+				static_cast<float>(kSafeViewportHeight) / static_cast<float>(aFullVisualHeight),
+				kMinUiScale, 1.0f);
+		}
+		else
+		{
+			mUiScale = 1.0f;
+		}
+		if (mUiScale < 0.999f)
+		{
+			aWidth = static_cast<int>(std::floor(static_cast<float>(mNaturalWidth) * mUiScale));
+			aHeight = std::min(kSafeViewportHeight - GetScaledHeaderOverhang(),
+				static_cast<int>(std::floor(static_cast<float>(mNaturalHeight) * mUiScale)));
+		}
+	}
+	else
+	{
+		mUiScale = 1.0f;
 	}
 
 	Resize(mX, mY, aWidth, aHeight);
@@ -240,22 +288,31 @@ void LawnDialog::KeyDown(KeyCode theKey)
 
 void LawnDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
+	if (mAutoScaleToViewport)
+	{
+		const int aMinY = kSafeViewportTop + GetScaledHeaderOverhang();
+		const int aMaxY = std::max(aMinY, kSafeViewportBottom - theHeight);
+		theY = std::clamp(theY, aMinY, aMaxY);
+	}
 	Dialog::Resize(theX, theY, theWidth, theHeight);
 
-	int aButtonAreaX = mContentInsets.mLeft + mBackgroundInsets.mLeft - 5;
-	int aButtonAreaY = mHeight - mContentInsets.mBottom - mBackgroundInsets.mBottom - IMAGE_BUTTON_LEFT->mHeight + 2;
-	int aButtonAreaWidth = mWidth - mContentInsets.mRight - mBackgroundInsets.mRight - mBackgroundInsets.mLeft - mContentInsets.mLeft + 8;
+	const int aButtonHeight = (mUiScale < 0.999f)
+		? std::max(28, ScaleMetric(IMAGE_BUTTON_LEFT->mHeight))
+		: IMAGE_BUTTON_LEFT->mHeight;
+	int aButtonAreaX = GetLeft() - ScaleMetric(5);
+	int aButtonAreaY = mHeight - ScaleMetric(mContentInsets.mBottom + mBackgroundInsets.mBottom) - aButtonHeight + ScaleMetric(2);
+	int aButtonAreaWidth = GetWidth() + ScaleMetric(8);
 	// minimum width imposed by the button images
-	int aButtonMinWidth = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
+	int aButtonMinWidth = ScaleMetric(IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth);
 	// extra width available in the button area
-	int aBtnMidWidth = IMAGE_BUTTON_MIDDLE->mWidth;
-	int aButtonExtraWidth = (aButtonAreaWidth - 10) / 2 - aBtnMidWidth - aButtonMinWidth + 1;
+	int aBtnMidWidth = std::max(1, ScaleMetric(IMAGE_BUTTON_MIDDLE->mWidth));
+	int aButtonExtraWidth = (aButtonAreaWidth - ScaleMetric(10)) / 2 - aBtnMidWidth - aButtonMinWidth + 1;
 	// clamp to zero, otherwise round up to whole middle tiles
 	if (aButtonExtraWidth <= 0)
 	{
 		aButtonExtraWidth = 0;
 	}
-	else if (aBtnMidWidth > 0)
+	else if (mUiScale >= 0.999f && aBtnMidWidth > 0)
 	{
 		int anExtraWidth = aButtonExtraWidth % aBtnMidWidth;
 		if (anExtraWidth)
@@ -267,13 +324,13 @@ void LawnDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 
 	if (mTallBottom)
 	{
-		aButtonAreaY += 5;
+		aButtonAreaY += ScaleMetric(5);
 	}
 
 	if (mLawnYesButton && mLawnNoButton)
 	{
-		mLawnYesButton->Resize(aButtonAreaX, aButtonAreaY, aButtonWidth, IMAGE_BUTTON_LEFT->mHeight);
-		mLawnNoButton->Resize(aButtonAreaWidth - aButtonWidth + aButtonAreaX, aButtonAreaY, aButtonWidth, IMAGE_BUTTON_LEFT->mHeight);
+		mLawnYesButton->Resize(aButtonAreaX, aButtonAreaY, aButtonWidth, aButtonHeight);
+		mLawnNoButton->Resize(aButtonAreaWidth - aButtonWidth + aButtonAreaX, aButtonAreaY, aButtonWidth, aButtonHeight);
 	}
 	else if (mLawnYesButton)
 	{
@@ -282,7 +339,7 @@ void LawnDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		{
 			aButtonExtraWidth = 0;
 		}
-		else if (aBtnMidWidth > 0)
+		else if (mUiScale >= 0.999f && aBtnMidWidth > 0)
 		{
 			int anExtraWidth = aButtonExtraWidth % aBtnMidWidth;
 			if (anExtraWidth)
@@ -292,12 +349,12 @@ void LawnDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		}
 		int aButtonWidth = aButtonMinWidth + aButtonExtraWidth;
 
-		mLawnYesButton->Resize(aButtonAreaX + (aButtonAreaWidth - aButtonWidth) / 2, aButtonAreaY, aButtonWidth, IMAGE_BUTTON_LEFT->mHeight);
+		mLawnYesButton->Resize(aButtonAreaX + (aButtonAreaWidth - aButtonWidth) / 2, aButtonAreaY, aButtonWidth, aButtonHeight);
 	}
 
 	if (mReanimation->mReanim)
 	{
-		mReanimation->Resize(mReanimation->mPosX, mReanimation->mPosY + DIALOG_HEADER_OFFSET, mReanimation->mWidth, mReanimation->mHeight);
+		mReanimation->Resize(mReanimation->mPosX, mReanimation->mPosY + ScaleMetric(DIALOG_HEADER_OFFSET), mReanimation->mWidth, mReanimation->mHeight);
 	}
 }
 
@@ -305,6 +362,18 @@ void LawnDialog::Draw(Graphics* g)
 {
 	if (!mDrawStandardBack)
 		return;
+
+	const bool isScaled = mUiScale < 0.999f && mNaturalWidth > 0 && mNaturalHeight > 0;
+	const int aDrawWidth = isScaled ? mNaturalWidth : mWidth;
+	const int aDrawHeight = isScaled ? mNaturalHeight : mHeight;
+	Graphics aScaledG(*g);
+	Graphics* aDrawG = g;
+	if (isScaled)
+	{
+		aScaledG.SetLinearBlend(true);
+		aScaledG.SetScale(mUiScale, mUiScale, 0.0f, 0.0f);
+		aDrawG = &aScaledG;
+	}
 
 	Image* aBottomLeftImage = IMAGE_DIALOG_BOTTOMLEFT;
 	Image* aBottomMiddleImage = IMAGE_DIALOG_BOTTOMMIDDLE;
@@ -316,74 +385,77 @@ void LawnDialog::Draw(Graphics* g)
 		aBottomRightImage = IMAGE_DIALOG_BIGBOTTOMRIGHT;
 	}
 
-	int aRepeatX = (mWidth - IMAGE_DIALOG_TOPRIGHT->mWidth - IMAGE_DIALOG_TOPLEFT->mWidth) / IMAGE_DIALOG_TOPMIDDLE->mWidth;
-	int aRepeatY = (mHeight - IMAGE_DIALOG_TOPLEFT->mHeight - aBottomLeftImage->mHeight - DIALOG_HEADER_OFFSET) / IMAGE_DIALOG_CENTERLEFT->mHeight;
+	int aRepeatX = (aDrawWidth - IMAGE_DIALOG_TOPRIGHT->mWidth - IMAGE_DIALOG_TOPLEFT->mWidth) / IMAGE_DIALOG_TOPMIDDLE->mWidth;
+	int aRepeatY = (aDrawHeight - IMAGE_DIALOG_TOPLEFT->mHeight - aBottomLeftImage->mHeight - DIALOG_HEADER_OFFSET) / IMAGE_DIALOG_CENTERLEFT->mHeight;
 
 	int aPosX = 0;
 	int aPosY = DIALOG_HEADER_OFFSET;
-	g->DrawImage(IMAGE_DIALOG_TOPLEFT, aPosX, aPosY);
+	aDrawG->DrawImage(IMAGE_DIALOG_TOPLEFT, aPosX, aPosY);
 	aPosX += IMAGE_DIALOG_TOPLEFT->mWidth;
 	for (int i = 0; i < aRepeatX; i++)
 	{
-		g->DrawImage(IMAGE_DIALOG_TOPMIDDLE, aPosX, aPosY);
+		aDrawG->DrawImage(IMAGE_DIALOG_TOPMIDDLE, aPosX, aPosY);
 		aPosX += IMAGE_DIALOG_TOPMIDDLE->mWidth;
 	}
-	g->DrawImage(IMAGE_DIALOG_TOPRIGHT, aPosX, aPosY);
+	aDrawG->DrawImage(IMAGE_DIALOG_TOPRIGHT, aPosX, aPosY);
 
 	aPosY += IMAGE_DIALOG_TOPRIGHT->mHeight;
 	for (int y = 0; y < aRepeatY; y++)
 	{
 		aPosX = 0;
 
-		g->DrawImage(IMAGE_DIALOG_CENTERLEFT, aPosX, aPosY);
+		aDrawG->DrawImage(IMAGE_DIALOG_CENTERLEFT, aPosX, aPosY);
 		aPosX += IMAGE_DIALOG_CENTERLEFT->mWidth;
 
 		for (int x = 0; x < aRepeatX; x++)
 		{
-			g->DrawImage(IMAGE_DIALOG_CENTERMIDDLE, aPosX, aPosY);
+			aDrawG->DrawImage(IMAGE_DIALOG_CENTERMIDDLE, aPosX, aPosY);
 			aPosX += IMAGE_DIALOG_CENTERMIDDLE->mWidth;
 		}
 
-		g->DrawImage(IMAGE_DIALOG_CENTERRIGHT, aPosX, aPosY);
+		aDrawG->DrawImage(IMAGE_DIALOG_CENTERRIGHT, aPosX, aPosY);
 		aPosY += IMAGE_DIALOG_CENTERLEFT->mHeight;
 	}
 
 	aPosX = 0;
-	g->DrawImage(aBottomLeftImage, aPosX, aPosY);
+	aDrawG->DrawImage(aBottomLeftImage, aPosX, aPosY);
 	aPosX += aBottomLeftImage->mWidth;
 	for (int i = 0; i < aRepeatX; i++)
 	{
-		g->DrawImage(aBottomMiddleImage, aPosX, aPosY);
+		aDrawG->DrawImage(aBottomMiddleImage, aPosX, aPosY);
 		aPosX += aBottomMiddleImage->mWidth;
 	}
-	g->DrawImage(aBottomRightImage, aPosX, aPosY);
-	g->DrawImage(IMAGE_DIALOG_HEADER, (mWidth - IMAGE_DIALOG_HEADER->mWidth) / 2 - 5, 0);
+	aDrawG->DrawImage(aBottomRightImage, aPosX, aPosY);
+	aDrawG->DrawImage(IMAGE_DIALOG_HEADER, (aDrawWidth - IMAGE_DIALOG_HEADER->mWidth) / 2 - 5, 0);
 
 	int aFontY = mContentInsets.mTop + mBackgroundInsets.mTop + DIALOG_HEADER_OFFSET;
 	if (mDialogHeader.size() > 0)
 	{
 		int aOffsetY = aFontY - mHeaderFont->GetAscentPadding() + mHeaderFont->GetAscent();
-		g->SetFont(mHeaderFont.get());
-		g->SetColor(mColors.mHeader);
-		WriteCenteredLine(g, aOffsetY, mDialogHeader);
+		aDrawG->SetFont(mHeaderFont.get());
+		aDrawG->SetColor(mColors.mHeader);
+		if (isScaled)
+			aDrawG->DrawString(mDialogHeader, (aDrawWidth - mHeaderFont->StringWidth(mDialogHeader)) / 2, aOffsetY);
+		else
+			WriteCenteredLine(aDrawG, aOffsetY, mDialogHeader);
 		aFontY = aOffsetY - mHeaderFont->GetAscent() + mHeaderFont->GetHeight() + mSpaceAfterHeader;
 	}
 
-	g->SetFont(mLinesFont.get());
-	g->SetColor(mColors.mLines);
-	int aLinesAreaWidth = mWidth - mContentInsets.mLeft - mContentInsets.mRight - mBackgroundInsets.mLeft - mBackgroundInsets.mRight - 4;
+	aDrawG->SetFont(mLinesFont.get());
+	aDrawG->SetColor(mColors.mLines);
+	int aLinesAreaWidth = aDrawWidth - mContentInsets.mLeft - mContentInsets.mRight - mBackgroundInsets.mLeft - mBackgroundInsets.mRight - 4;
 	Rect aRect(mBackgroundInsets.mLeft + mContentInsets.mLeft + 2, aFontY, aLinesAreaWidth, 0);
 	if (mVerticalCenterText)
 	{
-		int aLinesHeight = GetWordWrappedHeight(g, aLinesAreaWidth, mDialogLines, mLinesFont->GetLineSpacing() + mLineSpacingOffset);
-		int aLinesAreaHeight = mHeight - mContentInsets.mBottom - mBackgroundInsets.mBottom - mButtonHeight - aFontY - 55;
+		int aLinesHeight = GetWordWrappedHeight(aDrawG, aLinesAreaWidth, mDialogLines, mLinesFont->GetLineSpacing() + mLineSpacingOffset);
+		int aLinesAreaHeight = aDrawHeight - mContentInsets.mBottom - mBackgroundInsets.mBottom - mButtonHeight - aFontY - 55;
 		if (mTallBottom)
 		{
 			aLinesAreaHeight -= 36;
 		}
 		aRect.mY += (aLinesAreaHeight - aLinesHeight) / 2;
 	}
-	WriteWordWrapped(g, aRect, mDialogLines, mLinesFont->GetLineSpacing() + mLineSpacingOffset, mTextAlign);
+	WriteWordWrapped(aDrawG, aRect, mDialogLines, mLinesFont->GetLineSpacing() + mLineSpacingOffset, mTextAlign);
 }
 
 ReanimationWidget::ReanimationWidget()

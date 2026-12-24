@@ -66,7 +66,9 @@ private:
 		int totalHeight = 0;
 	};
 	bool IsConfigMode() const;
-	FormLayout ComputeFormLayout(int contentLeft, int contentTop, int contentWidth) const;
+	std::string BuildStatusPillText(Sexy::_Font* theFont, int theMaxTextWidth) const;
+	FormLayout ComputeFormLayout(int contentLeft, int contentTop, int contentWidth, float scale = 1.0f) const;
+	FormLayout ComputeCurrentFormLayout() const;
 	void RecalcDialogSize();
 	void Submit();
 	bool HasVisiblePort() const;
@@ -108,6 +110,7 @@ private:
 	bool mCrossNetwork = false;
 	bool mRegisteringRoom = false;
 	bool mWaitingPermission = false;
+	float mAppliedEditScale = 1.0f;
 };
 
 #endif
