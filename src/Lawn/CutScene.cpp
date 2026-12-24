@@ -1419,11 +1419,11 @@ bool CutScene::AdvanceMutatorReveal()
 	return true;
 }
 
-void CutScene::PlayReadySetPlant()
+void CutScene::PlayReadySetPlant(bool theFadeMusic)
 {
 	mApp->AddReanimation(400, 324, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_SCREEN_FADE, 0, 0), ReanimationType::REANIM_READYSETPLANT);
 	mApp->PlaySample(SOUND_READYSETPLANT);
-	if (!mApp->IsFinalBossLevel())
+	if (theFadeMusic && !mApp->IsFinalBossLevel())
 		mApp->mMusic->FadeOut(150);
 }
 

@@ -70,7 +70,7 @@ public:
 	int                         MutatorRevealCard() const;
 	static void                 DrawMutatorReveal(Graphics* g, LawnApp& app, int ticks, int winner);
 	bool                        AdvanceMutatorReveal();
-	void                        PlayReadySetPlant();
+	void PlayReadySetPlant(bool theFadeMusic = true);
 	void                        AnimateBoard();
 	void             StartSeedChooser();
 	void             EndSeedChooser();
