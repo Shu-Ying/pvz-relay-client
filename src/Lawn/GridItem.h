@@ -22,6 +22,7 @@
 #ifndef __GRIDITEM_H__
 #define __GRIDITEM_H__
 
+#include <cstddef>
 #include <cstdint>
 #include "ZombieSpawn.h"
 
@@ -30,6 +31,7 @@ constexpr const int NUM_MOTION_TRAIL_FRAMES = 12;
 class LawnApp;
 class Board;
 class Zombie;
+enum MagnetItemType : int32_t;
 namespace Sexy
 {
 	class Graphics;
@@ -42,6 +44,20 @@ public:
 	float					mPosY;
 	float					mAnimTime;
 };
+
+struct GroundArmorData
+{
+	HelmType				mHelmType[2];     // [0] inner, [1] outer
+	int32_t					mHelmHp[2];
+	int32_t					mHelmMaxHp[2];
+	ShieldType				mShieldType;
+	int32_t					mShieldHp;
+	int32_t					mShieldMaxHp;
+	uint8_t					mIsSinking;
+	uint8_t					mHitFlashTicks;
+	uint16_t				mSinkTicks;
+};
+static_assert(sizeof(GroundArmorData) <= sizeof(MotionTrailFrame) * NUM_MOTION_TRAIL_FRAMES + sizeof(int32_t));
 
 class GridItem
 {
@@ -67,8 +83,15 @@ public:
 	bool					mHighlighted;
 	int32_t					mTransparentCounter;
 	int32_t					mSunCount;
-	MotionTrailFrame		mMotionTrailFrames[NUM_MOTION_TRAIL_FRAMES];
-	int32_t					mMotionTrailCount;
+	union
+	{
+		struct
+		{
+			MotionTrailFrame	mMotionTrailFrames[NUM_MOTION_TRAIL_FRAMES];
+			int32_t				mMotionTrailCount;
+		};
+		GroundArmorData			mGroundArmor;
+	};
 	ZombieSpawn				mVaseZombieSpawn;
 
 public:
@@ -96,6 +119,27 @@ public:
 	void					UpdateBrain();
 	void					DrawStinky(Sexy::Graphics* g);
 	bool			IsOpenPortal();
+
+	static constexpr int GroundArmorSinkDurationTicks = 60;
+	static int				GroundArmorDamageIndex(int theHp, int theMaxHp);
+	static void				DrawGroundArmorVisual(Sexy::Graphics* g, float theX, float theY,
+		HelmType theInnerHelm, int theInnerDmg, HelmType theOuterHelm, int theOuterDmg,
+		ShieldType theShield, int theShieldDmg, bool theIsSinking, int theSinkTicks, bool theHitFlash);
+	bool					IsGroundArmorActive() const;
+	bool					GroundArmorEmpty() const;
+	int						GroundArmorHelmCount() const;
+	bool					HasGroundArmorMetal() const;
+	bool					AddGroundArmorHelm(HelmType theType, int theMaxHp);
+	bool					AddGroundArmorShield(ShieldType theType, int theMaxHp);
+	void					NormalizeGroundArmorHelms();
+	bool					PopGroundArmorHelm(HelmType& outType, int& outHp, int& outMaxHp);
+	bool					PopGroundArmorShield(ShieldType& outType, int& outHp, int& outMaxHp);
+	bool					PopGroundArmorMetal(MagnetItemType& outMagnetType);
+	void					UpdateGroundArmor();
+	void					DrawGroundArmor(Sexy::Graphics* g);
 };
+
+static_assert(sizeof(GridItem) == 256);
+static_assert(offsetof(GridItem, mVaseZombieSpawn) == 240);
 
 #endif

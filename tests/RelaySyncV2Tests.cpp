@@ -36,8 +36,10 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 
 using namespace RelaySyncV2;
-static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832 && sizeof(Zombie) == 1136);
+// sizeof(Zombie) == 1224 is pre-existing on HEAD 4b4f7a0 from PR #7 (mPrototypeBoss block).
+static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832 && sizeof(Zombie) == 1224);
 static_assert(sizeof(Projectile) == 616 && sizeof(Coin) == 248 && sizeof(GridItem) == 256);
+static_assert(offsetof(GridItem, mVaseZombieSpawn) == 240);
 static_assert(sizeof(LawnMower) == 80 && sizeof(Reanimation) == 176 && sizeof(ReanimatorTrackInstance) == 112);
 static_assert(CobReadyAction == STATE_COBCANNON_READY && CobReadyAction == 37);
 static_assert(RelaySpectatorView::CoopVersion + 1 == 10 && sizeof(RelaySyncHeaderV2) == 24);
@@ -2443,6 +2445,43 @@ int main()
 	std::puts("MutatorTerrainFullPoolWaterwayAcidRainSnow passed");
 	LayeredDoubleArmorCombosAndFlagpole(*app);
 	std::puts("LayeredDoubleArmorCombosAndFlagpole passed");
+	{
+		CaptureFixture f(*app);
+		auto* g = f.board.mGridItems.DataArrayAlloc();
+		g->mGridItemType = GRIDITEM_GROUND_ARMOR;
+		g->mGridX = 4;
+		g->mGridY = 2;
+		g->mGroundArmor = {};
+		CHECK(g->AddGroundArmorHelm(HELMTYPE_TRAFFIC_CONE, 420));
+		CHECK(g->AddGroundArmorHelm(HELMTYPE_PAIL, 1300));
+		CHECK(g->AddGroundArmorShield(SHIELDTYPE_DOOR, 1300));
+		g->mGroundArmor.mHelmHp[0] = 200; // stage 1
+		g->mGroundArmor.mHelmHp[1] = 300; // stage 2
+		g->mGroundArmor.mShieldHp = 1300; // stage 0
+
+		f.Sample(100, true);
+		CHECK(f.decoded.grid_and_fx.has_value());
+		CHECK(f.decoded.grid_and_fx->grid_ops.size() == 1);
+		const auto& op = f.decoded.grid_and_fx->grid_ops[0];
+		CHECK(op.kind == GRIDITEM_GROUND_ARMOR && op.col == 4 && op.row == 2 && op.hp == 0);
+		CHECK((op.aux & 0xFu) == static_cast<uint16_t>(HELMTYPE_TRAFFIC_CONE));
+		CHECK(((op.aux >> 4) & 0x3u) == 1u);
+		CHECK(((op.aux >> 6) & 0xFu) == static_cast<uint16_t>(HELMTYPE_PAIL));
+		CHECK(((op.aux >> 10) & 0x3u) == 2u);
+		CHECK(((op.aux >> 12) & 0x3u) == static_cast<uint16_t>(SHIELDTYPE_DOOR));
+		CHECK(((op.aux >> 14) & 0x3u) == 0u);
+
+		// Static ground armor produces 0 grid_ops on subsequent P-frame.
+		f.Sample(101, false);
+		CHECK(!f.decoded.grid_and_fx.has_value() || f.decoded.grid_and_fx->grid_ops.empty());
+
+		// Transition to sinking (isSinking 0 -> 1) emits 1 op and records replica sinkStartTick.
+		g->mGroundArmor.mIsSinking = 1;
+		f.Sample(105, false);
+		CHECK(f.decoded.grid_and_fx.has_value() && f.decoded.grid_and_fx->grid_ops.size() == 1);
+		CHECK((f.decoded.grid_and_fx->grid_ops[0].hp & 1u) != 0);
+		std::puts("GroundArmorGridSyncRoundTrip passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;

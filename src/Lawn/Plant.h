@@ -163,6 +163,7 @@ public:
 
 class Coin;
 class Zombie;
+class GridItem;
 class Reanimation;
 class PvzpParticleSystem;
 
@@ -362,6 +363,7 @@ public:
 	void                    EvolveRepeater();
 	bool                    HasMatchingBurstHits(int theBurstId, int theZombieId, int thePriorShots) const;
 	Zombie*                 FindTargetZombie(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY, bool theFocusThreepeater = false, const Zombie* theExcludedZombie = nullptr);
+	GridItem*               FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY);
 	void                    Die();
 	bool                    HasArmor() const { return mArmorHealth > 0; }
 	bool                    IsSquashInvulnerable() const;
@@ -402,6 +404,7 @@ public:
 	bool                    CanTargetWithTangleKelp(Zombie* theZombie);
 	void                    GrabTangleKelpTarget(Zombie* theZombie);
 	static Image*           GetImage(SeedType theSeedType);
+	static int              GetBaseCost(SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	static int              GetCost(SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	static std::string       GetNameString(SeedType theSeedType, SeedType theImitaterType = SeedType::SEED_NONE);
 	static std::string       GetToolTip(SeedType theSeedType);
@@ -411,6 +414,7 @@ public:
 	static bool  IsAquatic(SeedType theSeedType);
 	static bool  IsFlying(SeedType theSeedtype);
 	static bool  IsUpgrade(SeedType theSeedtype);
+	static bool  IsShopPurpleCard(SeedType theSeedType);
 	void                    UpdateAbilities(bool theRateTick, bool theParalyzed);
 	void                    UpdateGarlicRegen();
 	void                    Squish(const Zombie* theAttacker = nullptr);

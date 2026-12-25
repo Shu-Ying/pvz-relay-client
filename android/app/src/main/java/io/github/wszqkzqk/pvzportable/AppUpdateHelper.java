@@ -60,9 +60,9 @@ final class AppUpdateHelper {
     private AppUpdateHelper() {}
 
     static File getBaseCacheDir(Context context) {
-        File dir = context.getExternalCacheDir();
+        File dir = context.getCacheDir();
         if (dir == null) {
-            dir = context.getCacheDir();
+            dir = context.getExternalCacheDir();
         }
         return dir;
     }
@@ -208,6 +208,7 @@ final class AppUpdateHelper {
             deleteLegacyUpdateFile(new File(baseDir, LEGACY_APK_NAME), keepCanonical);
             deleteLegacyUpdateFile(new File(baseDir, LEGACY_APK_NAME + PART_SUFFIX), keepCanonical);
         }
+        cleanupLegacyExternalCache(context, baseDir, keepCanonical);
     }
 
     private static void cleanupOnStartupSync(Context context) {
@@ -244,6 +245,36 @@ final class AppUpdateHelper {
                 }
             }
         }
+        cleanupLegacyExternalCache(context, baseDir, null);
+    }
+
+    private static void cleanupLegacyExternalCache(Context context, File activeBaseDir, String keepCanonical) {
+        File externalCache = context.getExternalCacheDir();
+        if (externalCache == null) {
+            return;
+        }
+        String activePath = activeBaseDir != null ? canonicalOrAbsolute(activeBaseDir.getAbsolutePath()) : null;
+        String externalPath = canonicalOrAbsolute(externalCache.getAbsolutePath());
+        if (externalPath == null || externalPath.equals(activePath)) {
+            return;
+        }
+        File legacyUpdatesDir = new File(externalCache, UPDATES_SUBDIR);
+        if (legacyUpdatesDir.isDirectory()) {
+            File[] files = legacyUpdatesDir.listFiles();
+            if (files != null) {
+                for (File file : files) {
+                    if (!file.isFile()) {
+                        continue;
+                    }
+                    String name = file.getName();
+                    if (name.endsWith(APK_SUFFIX) || name.endsWith(PART_SUFFIX)) {
+                        deleteLegacyUpdateFile(file, keepCanonical);
+                    }
+                }
+            }
+        }
+        deleteLegacyUpdateFile(new File(externalCache, LEGACY_APK_NAME), keepCanonical);
+        deleteLegacyUpdateFile(new File(externalCache, LEGACY_APK_NAME + PART_SUFFIX), keepCanonical);
     }
 
     private static void deleteLegacyUpdateFile(File file, String keepCanonical) {

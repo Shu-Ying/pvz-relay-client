@@ -151,6 +151,7 @@ struct RelayPerkDefinition
 	PlantFamily family = PlantFamily::None;
 	ElementType familyElement{};
 	constexpr bool IsCommon() const { return quality == RelayPerkQuality::None; }
+	bool SupportsQuality(RelayPerkQuality theQuality) const;
 	int Percent(RelayPerkQuality theQuality) const;
 	int Weight() const;
 	int MaxLevel() const;
@@ -189,6 +190,7 @@ public:
 	int Interval(int theBase, RelayPerkEffect theEffect, SeedType thePlant = SEED_NONE, int theExtraPercent = 0, int theMinInterval = 12) const;
 	int SunflowerProductionSpeedPercent(int theSunflowerCount) const;
 	int SeedCost(int theBaseCost, SeedType thePlant) const;
+	bool HasSeedCostModifier(SeedType thePlant) const;
 	int PuffShroomRangeBonusPx() const;
 	int MatureSunShroomYield(int theBaseYield) const;
 	int LilyPadCarrierAttackPercent() const;

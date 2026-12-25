@@ -182,14 +182,35 @@ Color VariantCategoryColor(VariantCategory cat)
 	return Color(0x8C, 0x97, 0xA8);
 }
 
-void DrawQualityStrip(Graphics* g, int x, int y, int w, int h, bool isMulti, RelayPerkQuality q, AlmanacHexPage::QualityFilter filter)
+void DrawQualityStrip(Graphics* g, int x, int y, int w, int h, bool isMulti, RelayPerkQuality q, AlmanacHexPage::QualityFilter filter, const RelayPerkDefinition* perk = nullptr)
 {
 	if (isMulti && filter == AlmanacHexPage::QualityFilter::All)
 	{
-		const int seg = std::max(1, (h - 2) / 3);
-		DrawVerticalGradient(g, x, y, w, seg, Color(0x8C, 0x97, 0xA8), Color(0xCF, 0xD8, 0xE3));
-		DrawVerticalGradient(g, x, y + seg + 1, w, seg, Color(0xD9, 0x82, 0x0B), Color(0xFF, 0xD4, 0x5C));
-		DrawPrismaticVerticalBar(g, x, y + 2 * seg + 2, w, std::max(1, h - 2 * seg - 2));
+		constexpr std::array<RelayPerkQuality, 3> allTiers = {
+			RelayPerkQuality::Silver, RelayPerkQuality::Gold, RelayPerkQuality::Prismatic
+		};
+		std::vector<RelayPerkQuality> tiers;
+		for (RelayPerkQuality t : allTiers)
+		{
+			if (!perk || perk->SupportsQuality(t))
+				tiers.push_back(t);
+		}
+		if (tiers.empty())
+			tiers.assign(allTiers.begin(), allTiers.end());
+		const int count = static_cast<int>(tiers.size());
+		const int gap = count > 1 ? 1 : 0;
+		const int seg = std::max(1, (h - gap * (count - 1)) / count);
+		for (int i = 0; i < count; ++i)
+		{
+			const int sy = y + i * (seg + gap);
+			const int sh = (i + 1 == count) ? std::max(1, y + h - sy) : seg;
+			if (tiers[static_cast<size_t>(i)] == RelayPerkQuality::Prismatic)
+				DrawPrismaticVerticalBar(g, x, sy, w, sh);
+			else if (tiers[static_cast<size_t>(i)] == RelayPerkQuality::Gold)
+				DrawVerticalGradient(g, x, sy, w, sh, Color(0xD9, 0x82, 0x0B), Color(0xFF, 0xD4, 0x5C));
+			else
+				DrawVerticalGradient(g, x, sy, w, sh, Color(0x8C, 0x97, 0xA8), Color(0xCF, 0xD8, 0xE3));
+		}
 		return;
 	}
 
@@ -843,10 +864,10 @@ void AlmanacHexPage::RebuildEntries(bool resetSelection)
 			}
 			else
 			{
-				if (mQualityFilter != QualityFilter::All && !isMulti)
+				if (mQualityFilter != QualityFilter::All)
 				{
 					const auto targetQ = static_cast<RelayPerkQuality>(static_cast<int>(mQualityFilter));
-					if (q != targetQ)
+					if (!perk.SupportsQuality(targetQ))
 						continue;
 				}
 				if (mScopeFilter == ScopeFilter::General && (isExclusive || isFamily))
@@ -900,6 +921,8 @@ void AlmanacHexPage::RebuildEntries(bool resetSelection)
 		for (size_t i = 0; i < EnemyHexDefinitions.size(); ++i)
 		{
 			const auto& def = EnemyHexDefinitions[i];
+			if (def.retired)
+				continue;
 			const RelayPerkQuality q = EnemyHexQuality(def.tier);
 			if (mQualityFilter != QualityFilter::All)
 			{
@@ -1008,6 +1031,8 @@ void AlmanacHexPage::RebuildDetailLayout()
 			};
 			for (RelayPerkQuality t : tiers)
 			{
+				if (!perk.SupportsQuality(t))
+					continue;
 				const bool hl = (mQualityFilter != QualityFilter::All &&
 					static_cast<int>(mQualityFilter) == static_cast<int>(t));
 				const std::string qName = QualityDisplayName(t);
@@ -1635,7 +1660,7 @@ void AlmanacHexPage::Draw(Graphics* g, int theMouseX, int theMouseY)
 			}
 			else
 			{
-				DrawQualityStrip(g, stripX, stripY, 6, stripH, entry.isMultiQuality, entry.quality, mQualityFilter);
+				DrawQualityStrip(g, stripX, stripY, 6, stripH, entry.isMultiQuality, entry.quality, mQualityFilter, entry.perk);
 			}
 
 			// 7px breathing gap after color strip
@@ -1720,7 +1745,26 @@ void AlmanacHexPage::Draw(Graphics* g, int theMouseX, int theMouseY)
 		}
 		else if (isMultiBadge)
 		{
-			badgeText = mApp->GetString("ALMANAC_HEX_BADGE_MULTI", "Silver / Gold / Prismatic");
+			if (!entry.perk || (entry.perk->SupportsQuality(RelayPerkQuality::Silver) &&
+				entry.perk->SupportsQuality(RelayPerkQuality::Gold) &&
+				entry.perk->SupportsQuality(RelayPerkQuality::Prismatic)))
+			{
+				badgeText = mApp->GetString("ALMANAC_HEX_BADGE_MULTI", "Silver / Gold / Prismatic");
+			}
+			else
+			{
+				constexpr std::array<RelayPerkQuality, 3> tiers = {
+					RelayPerkQuality::Silver, RelayPerkQuality::Gold, RelayPerkQuality::Prismatic
+				};
+				for (RelayPerkQuality t : tiers)
+				{
+					if (!entry.perk->SupportsQuality(t))
+						continue;
+					if (!badgeText.empty())
+						badgeText += " / ";
+					badgeText += QualityDisplayName(t);
+				}
+			}
 		}
 		else
 		{

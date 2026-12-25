@@ -171,6 +171,7 @@ void LawnMower::MowZombie(Zombie* theZombie)
 			reanim->PlayReanim(layer, ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 10, 35.0f);
 		}
 
+		theZombie->mSecondhandArmorMask |= 0x07u;
 		theZombie->DieWithLoot();
 	}
 	else

@@ -13,6 +13,7 @@
 #include "RelayClient.h"
 #include "RelayCoop.h"
 #include "RelaySpectatorView.h"
+#include "SeedTrophyFrameStyle.h"
 #include "ReanimationLawn.h"
 #include "../Board.h"
 #include "../Coin.h"
@@ -775,8 +776,9 @@ ZombieHelmVisual ReplicaZombie::BuildHelmVisual() const
 	const auto zt = static_cast<ZombieType>(kind);
 	const auto ht = static_cast<HelmType>(helmType);
 	const auto eht = static_cast<HelmType>(extraHelmType);
-	visual.headAnchored = !Zombie::SupportsLayeredArmor(zt);
-	const bool customInner = zt != ZOMBIE_PAIL && ht == HELMTYPE_PAIL;
+	visual.headAnchored = !Zombie::UsesPlainLayeredTracks(zt);
+	const bool customInner = (zt == ZOMBIE_IMP && Zombie::LayeredHelmHealth(ht) > 0) ||
+		(zt != ZOMBIE_PAIL && ht == HELMTYPE_PAIL);
 	if (helmHp > 0 && (!visual.headAnchored || customInner) && Zombie::LayeredHelmHealth(ht) > 0)
 		visual.inner = {ht, ReplicaDamageIndex(helmHp, helmMaxHp)};
 	if (extraHelmHp > 0 && Zombie::LayeredHelmHealth(eht) > 0)
@@ -1771,7 +1773,16 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 	for (const auto& op : sec.grid_ops)
 	{
 		if (op.op == 0)
-			mGridItems[op.grid_id] = ReplicaGridItem{op.grid_id, op.kind, op.row, op.col, op.hp, op.aux};
+		{
+			auto prevIt = mGridItems.find(op.grid_id);
+			const bool wasSinking = prevIt != mGridItems.end() &&
+				prevIt->second.kind == GRIDITEM_GROUND_ARMOR && (prevIt->second.hp & 1u) != 0;
+			const bool nowSinking = op.kind == GRIDITEM_GROUND_ARMOR && (op.hp & 1u) != 0;
+			uint32_t sinkStart = wasSinking ? prevIt->second.sinkStartTick : 0;
+			if (nowSinking && !wasSinking)
+				sinkStart = mLastBoardTick;
+			mGridItems[op.grid_id] = ReplicaGridItem{op.grid_id, op.kind, op.row, op.col, op.hp, op.aux, sinkStart};
+		}
 		else
 			mGridItems.erase(op.grid_id);
 	}
@@ -2426,7 +2437,7 @@ void RefreshReplicaLayeredArmorTracks(Reanimation& reanim, const ReplicaZombie& 
 	const int helmDmg = ReplicaDamageIndex(z.helmHp, z.helmMaxHp);
 	const int shieldDmg = ReplicaDamageIndex(z.shieldHp, z.shieldMaxHp);
 
-	if (reanim.mReanimationType == REANIM_ZOMBIE && Zombie::SupportsLayeredArmor(zt))
+	if (reanim.mReanimationType == REANIM_ZOMBIE && Zombie::UsesPlainLayeredTracks(zt))
 	{
 		const bool showCone = !headless && z.helmHp > 0 && ht == HELMTYPE_TRAFFIC_CONE;
 		const bool showBucket = !headless && z.helmHp > 0 && ht == HELMTYPE_PAIL;
@@ -2727,6 +2738,31 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 			}
 		}
 		break;
+	case GRIDITEM_GROUND_ARMOR:
+	{
+		const auto innerType = static_cast<HelmType>(item.aux & 0xFu);
+		const int innerDmg = static_cast<int>((item.aux >> 4) & 0x3u);
+		const auto outerType = static_cast<HelmType>((item.aux >> 6) & 0xFu);
+		const int outerDmg = static_cast<int>((item.aux >> 10) & 0x3u);
+		const auto shieldType = static_cast<ShieldType>((item.aux >> 12) & 0x3u);
+		const int shieldDmg = static_cast<int>((item.aux >> 14) & 0x3u);
+		const bool isSinking = (item.hp & 1u) != 0;
+		const bool hitFlash = (item.hp & 2u) != 0;
+		const int sinkTicks = isSinking && tick >= item.sinkStartTick ? static_cast<int>(tick - item.sinkStartTick) : 0;
+		GridItem::DrawGroundArmorVisual(&g, static_cast<float>(x), static_cast<float>(y),
+			innerType, innerDmg, outerType, outerDmg, shieldType, shieldDmg, isSinking, sinkTicks, hitFlash);
+		if (isSinking && sinkTicks < 35)
+		{
+			if (auto* splash = SharedReanimCache().Get(REANIM_SPLASH))
+			{
+				splash->SetPosition(static_cast<float>(x) + 10.0f, static_cast<float>(y) + 29.0f);
+				splash->OverrideScale(0.65f, 0.65f);
+				splash->mAnimTime = std::clamp(static_cast<float>(sinkTicks) / 35.0f, 0.0f, 1.0f);
+				splash->Draw(&g);
+			}
+		}
+		break;
+	}
 	case GRIDITEM_PORTAL_CIRCLE:
 	case GRIDITEM_PORTAL_SQUARE:
 	{
@@ -3469,9 +3505,9 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 
 						if (z->shieldType != SHIELDTYPE_NONE)
 						{
-							reanim->mColorOverride = Sexy::Color::White;
+							reanim->mColorOverride = (z->stateFlags & ZombieCharmed) ? bodyColor : Sexy::Color::White;
 							reanim->DrawRenderGroup(&zDraw, RENDER_GROUP_SHIELD);
-							if (Zombie::SupportsLayeredArmor(static_cast<ZombieType>(z->kind)) &&
+							if (Zombie::UsesPlainLayeredTracks(static_cast<ZombieType>(z->kind)) &&
 								z->shieldType == SHIELDTYPE_NEWSPAPER && z->shieldHp > 0)
 							{
 								Zombie::DrawLayeredNewspaper(&zDraw, reanim, ReplicaDamageIndex(z->shieldHp, z->shieldMaxHp));
@@ -3925,15 +3961,16 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		{
 			Sexy::Graphics top(*graphics);
 			top.SetLinearBlend(true);
+			const uint8_t seatTrophyTier = SeedTrophyFrameStyle::ResolveSeatTrophyTier(app, static_cast<int>(mSeatIndex) + 1);
 			SeedBank bank;
-			bank.Draw(&top, &mEnvHud, mLastBoardTick);
+			bank.Draw(&top, &mEnvHud, mLastBoardTick, seatTrophyTier);
 			const auto& slots = *mEnvHud.slots;
 			if (slots.tools & HudShovel)
 			{
 				const auto shovel = Board::SoloShovelRect(app, slots.slot_count);
 				const auto glove = (slots.tools & HudGlove) ? Board::SoloGloveRect(shovel) : Sexy::Rect();
 				Board::DrawShovel(&top, app, shovel, glove, (slots.tools & HudShovelHeld) != 0,
-					(slots.tools & HudGloveHeld) != 0, slots.glove_cd_ms / 10);
+					(slots.tools & HudGloveHeld) != 0, slots.glove_cd_ms / 10, nullptr, seatTrophyTier);
 			}
 		}
 		if (core.total_waves && core.total_waves <= MAX_ZOMBIE_WAVES)

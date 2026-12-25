@@ -21,6 +21,7 @@
 
 #include "Board.h"
 #include "GridItem.h"
+#include "Zombie.h"
 #include "Challenge.h"
 #include "ZenGarden.h"
 #include "../LawnApp.h"
@@ -29,11 +30,13 @@
 #include "../Resources.h"
 #include "MessageWidget.h"
 #include "System/ReanimationLawn.h"
+#include "../PvzpLib/Definition.h"
 #include "../PvzpLib/PvzpFoley.h"
 #include "../PvzpLib/Reanimator.h"
 #include "../PvzpLib/PvzpParticle.h"
 #include "widget/WidgetManager.h"
 #include <algorithm>
+#include <cstring>
 
 using namespace Sexy;
 
@@ -59,6 +62,7 @@ GridItem::GridItem()
 	mHighlighted = false;
 	mTransparentCounter = 0;
 	mSunCount = 0;
+	std::memset(&mMotionTrailFrames, 0, sizeof(mMotionTrailFrames));
 	mMotionTrailCount = 0;
 }
 
@@ -107,6 +111,9 @@ void GridItem::DrawGridItem(Graphics* g)
 	case GridItemType::GRIDITEM_VASE_DROP:
 		DrawDroppedVase(g);
 		return;
+	case GridItemType::GRIDITEM_GROUND_ARMOR:
+		DrawGroundArmor(g);
+		break;
 	case GridItemType::GRIDITEM_SCARY_POT:          DrawScaryPot(g);                                break;
 	// squirrels are invisible in the original
 	case GridItemType::GRIDITEM_SQUIRREL:                                                           break;
@@ -644,6 +651,10 @@ void GridItem::Update()
 	{
 		UpdateBrain();
 	}
+	if (mGridItemType == GridItemType::GRIDITEM_GROUND_ARMOR)
+	{
+		UpdateGroundArmor();
+	}
 }
 
 Zombie* GridItem::RakeFindZombie()
@@ -699,4 +710,280 @@ void GridItem::UpdateRake()
 			GridItemDie();
 		}
 	}
+}
+
+int GridItem::GroundArmorDamageIndex(int theHp, int theMaxHp)
+{
+	if (theHp <= 0 || theMaxHp <= 0)
+		return 0;
+	if (theHp * 3 <= theMaxHp)
+		return 2;
+	if (theHp * 3 <= theMaxHp * 2)
+		return 1;
+	return 0;
+}
+
+bool GridItem::IsGroundArmorActive() const
+{
+	return mGridItemType == GridItemType::GRIDITEM_GROUND_ARMOR && !mDead && !mGroundArmor.mIsSinking;
+}
+
+bool GridItem::GroundArmorEmpty() const
+{
+	return mGroundArmor.mHelmHp[0] <= 0 && mGroundArmor.mHelmHp[1] <= 0 && mGroundArmor.mShieldHp <= 0;
+}
+
+int GridItem::GroundArmorHelmCount() const
+{
+	return (mGroundArmor.mHelmHp[0] > 0 && mGroundArmor.mHelmType[0] != HELMTYPE_NONE ? 1 : 0) +
+		(mGroundArmor.mHelmHp[1] > 0 && mGroundArmor.mHelmType[1] != HELMTYPE_NONE ? 1 : 0);
+}
+
+bool GridItem::HasGroundArmorMetal() const
+{
+	if (mGroundArmor.mShieldHp > 0 && mGroundArmor.mShieldType == SHIELDTYPE_DOOR)
+		return true;
+	for (int i = 0; i < 2; ++i)
+	{
+		if (mGroundArmor.mHelmHp[i] > 0 &&
+			(mGroundArmor.mHelmType[i] == HELMTYPE_PAIL || mGroundArmor.mHelmType[i] == HELMTYPE_FOOTBALL))
+			return true;
+	}
+	return false;
+}
+
+void GridItem::NormalizeGroundArmorHelms()
+{
+	for (int i = 0; i < 2; ++i)
+	{
+		if (mGroundArmor.mHelmHp[i] <= 0 || mGroundArmor.mHelmType[i] == HELMTYPE_NONE)
+		{
+			mGroundArmor.mHelmType[i] = HELMTYPE_NONE;
+			mGroundArmor.mHelmHp[i] = 0;
+			mGroundArmor.mHelmMaxHp[i] = 0;
+		}
+	}
+	if (mGroundArmor.mHelmHp[0] <= 0 && mGroundArmor.mHelmHp[1] > 0)
+	{
+		mGroundArmor.mHelmType[0] = mGroundArmor.mHelmType[1];
+		mGroundArmor.mHelmHp[0] = mGroundArmor.mHelmHp[1];
+		mGroundArmor.mHelmMaxHp[0] = mGroundArmor.mHelmMaxHp[1];
+		mGroundArmor.mHelmType[1] = HELMTYPE_NONE;
+		mGroundArmor.mHelmHp[1] = 0;
+		mGroundArmor.mHelmMaxHp[1] = 0;
+	}
+	if (mGroundArmor.mShieldHp <= 0 || mGroundArmor.mShieldType == SHIELDTYPE_NONE)
+	{
+		mGroundArmor.mShieldType = SHIELDTYPE_NONE;
+		mGroundArmor.mShieldHp = 0;
+		mGroundArmor.mShieldMaxHp = 0;
+	}
+}
+
+bool GridItem::AddGroundArmorHelm(HelmType theType, int theMaxHp)
+{
+	if (theMaxHp <= 0 || (theType != HELMTYPE_TRAFFIC_CONE && theType != HELMTYPE_PAIL && theType != HELMTYPE_FOOTBALL))
+		return false;
+	NormalizeGroundArmorHelms();
+	for (int i = 0; i < 2; ++i)
+	{
+		if (mGroundArmor.mHelmHp[i] <= 0)
+		{
+			mGroundArmor.mHelmType[i] = theType;
+			mGroundArmor.mHelmHp[i] = theMaxHp;
+			mGroundArmor.mHelmMaxHp[i] = theMaxHp;
+			return true;
+		}
+	}
+	return false;
+}
+
+bool GridItem::AddGroundArmorShield(ShieldType theType, int theMaxHp)
+{
+	if (theMaxHp <= 0 || (theType != SHIELDTYPE_DOOR && theType != SHIELDTYPE_NEWSPAPER))
+		return false;
+	NormalizeGroundArmorHelms();
+	if (mGroundArmor.mShieldHp > 0)
+		return false;
+	mGroundArmor.mShieldType = theType;
+	mGroundArmor.mShieldHp = theMaxHp;
+	mGroundArmor.mShieldMaxHp = theMaxHp;
+	return true;
+}
+
+bool GridItem::PopGroundArmorHelm(HelmType& outType, int& outHp, int& outMaxHp)
+{
+	NormalizeGroundArmorHelms();
+	for (int i = 1; i >= 0; --i)
+	{
+		if (mGroundArmor.mHelmHp[i] > 0 && mGroundArmor.mHelmType[i] != HELMTYPE_NONE)
+		{
+			outType = mGroundArmor.mHelmType[i];
+			outHp = mGroundArmor.mHelmHp[i];
+			outMaxHp = mGroundArmor.mHelmMaxHp[i];
+			mGroundArmor.mHelmType[i] = HELMTYPE_NONE;
+			mGroundArmor.mHelmHp[i] = 0;
+			mGroundArmor.mHelmMaxHp[i] = 0;
+			NormalizeGroundArmorHelms();
+			return true;
+		}
+	}
+	return false;
+}
+
+bool GridItem::PopGroundArmorShield(ShieldType& outType, int& outHp, int& outMaxHp)
+{
+	NormalizeGroundArmorHelms();
+	if (mGroundArmor.mShieldHp <= 0 || mGroundArmor.mShieldType == SHIELDTYPE_NONE)
+		return false;
+	outType = mGroundArmor.mShieldType;
+	outHp = mGroundArmor.mShieldHp;
+	outMaxHp = mGroundArmor.mShieldMaxHp;
+	mGroundArmor.mShieldType = SHIELDTYPE_NONE;
+	mGroundArmor.mShieldHp = 0;
+	mGroundArmor.mShieldMaxHp = 0;
+	return true;
+}
+
+bool GridItem::PopGroundArmorMetal(MagnetItemType& outMagnetType)
+{
+	NormalizeGroundArmorHelms();
+	if (mGroundArmor.mShieldHp > 0 && mGroundArmor.mShieldType == SHIELDTYPE_DOOR)
+	{
+		const int aStage = GroundArmorDamageIndex(mGroundArmor.mShieldHp, mGroundArmor.mShieldMaxHp);
+		outMagnetType = static_cast<MagnetItemType>(static_cast<int>(MagnetItemType::MAGNET_ITEM_DOOR_1) + aStage);
+		mGroundArmor.mShieldType = SHIELDTYPE_NONE;
+		mGroundArmor.mShieldHp = 0;
+		mGroundArmor.mShieldMaxHp = 0;
+		return true;
+	}
+	for (int i = 1; i >= 0; --i)
+	{
+		if (mGroundArmor.mHelmHp[i] > 0 &&
+			(mGroundArmor.mHelmType[i] == HELMTYPE_PAIL || mGroundArmor.mHelmType[i] == HELMTYPE_FOOTBALL))
+		{
+			const int aStage = GroundArmorDamageIndex(mGroundArmor.mHelmHp[i], mGroundArmor.mHelmMaxHp[i]);
+			const auto aBase = mGroundArmor.mHelmType[i] == HELMTYPE_PAIL
+				? MagnetItemType::MAGNET_ITEM_PAIL_1
+				: MagnetItemType::MAGNET_ITEM_FOOTBALL_HELMET_1;
+			outMagnetType = static_cast<MagnetItemType>(static_cast<int>(aBase) + aStage);
+			mGroundArmor.mHelmType[i] = HELMTYPE_NONE;
+			mGroundArmor.mHelmHp[i] = 0;
+			mGroundArmor.mHelmMaxHp[i] = 0;
+			NormalizeGroundArmorHelms();
+			return true;
+		}
+	}
+	return false;
+}
+
+void GridItem::UpdateGroundArmor()
+{
+	if (mGroundArmor.mHitFlashTicks > 0)
+		--mGroundArmor.mHitFlashTicks;
+	if (mGroundArmor.mIsSinking)
+	{
+		++mGroundArmor.mSinkTicks;
+		if (mGroundArmor.mSinkTicks >= GroundArmorSinkDurationTicks)
+			GridItemDie();
+		return;
+	}
+	NormalizeGroundArmorHelms();
+	if (GroundArmorEmpty())
+		GridItemDie();
+}
+
+static Image* GroundArmorShieldImage(ShieldType theType, int theStage)
+{
+	if (theType == SHIELDTYPE_DOOR)
+	{
+		return theStage >= 2 ? IMAGE_REANIM_ZOMBIE_SCREENDOOR3 :
+			theStage == 1 ? IMAGE_REANIM_ZOMBIE_SCREENDOOR2 : IMAGE_REANIM_ZOMBIE_SCREENDOOR1;
+	}
+	if (theType == SHIELDTYPE_NEWSPAPER)
+	{
+		return theStage >= 2 ? IMAGE_REANIM_ZOMBIE_PAPER_PAPER3 : IMAGE_REANIM_ZOMBIE_PAPER_PAPER2;
+	}
+	return nullptr;
+}
+
+void GridItem::DrawGroundArmorVisual(Graphics* g, float theX, float theY,
+	HelmType theInnerHelm, int theInnerDmg, HelmType theOuterHelm, int theOuterDmg,
+	ShieldType theShield, int theShieldDmg, bool theIsSinking, int theSinkTicks, bool theHitFlash)
+{
+	if (!g)
+		return;
+	const int aClampedSink = std::clamp(theSinkTicks, 0, GroundArmorSinkDurationTicks);
+	const float aSinkY = theIsSinking
+		? PvzpAnimateCurveFloat(0, GroundArmorSinkDurationTicks, aClampedSink, 0.0f, 44.0f, PvzpCurves::CURVE_EASE_IN)
+		: 0.0f;
+	const int anAlpha = theIsSinking
+		? PvzpAnimateCurve(0, GroundArmorSinkDurationTicks, aClampedSink, 255, 0, PvzpCurves::CURVE_LINEAR)
+		: 255;
+	if (anAlpha <= 0)
+		return;
+
+	Graphics aDraw(*g);
+	if (theIsSinking)
+	{
+		const int aWaterlineY = static_cast<int>(theY + 68.0f);
+		aDraw.ClipRect(static_cast<int>(theX) - 20, static_cast<int>(theY) - 40, 120, aWaterlineY - (static_cast<int>(theY) - 40));
+	}
+	else if (IMAGE_PLANTSHADOW)
+	{
+		PvzpDrawImageScaledF(&aDraw, IMAGE_PLANTSHADOW, theX + 4.0f, theY + 54.0f, 0.9f, 0.85f);
+	}
+
+	auto drawPiece = [&](Image* img, float px, float py, float scale) {
+		if (!img)
+			return;
+		if (anAlpha < 255)
+		{
+			aDraw.SetColorizeImages(true);
+			aDraw.SetColor(Color(255, 255, 255, anAlpha));
+		}
+		PvzpDrawImageScaledF(&aDraw, img, px, py + aSinkY, scale, scale);
+		if (theHitFlash && !theIsSinking)
+		{
+			aDraw.SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+			aDraw.SetColorizeImages(true);
+			aDraw.SetColor(Color(255, 255, 255, 160));
+			PvzpDrawImageScaledF(&aDraw, img, px, py + aSinkY, scale, scale);
+			aDraw.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+		}
+		aDraw.SetColorizeImages(false);
+	};
+
+	if (theInnerHelm != HELMTYPE_NONE)
+	{
+		if (Image* img = Zombie::LayeredHelmImage(theInnerHelm, theInnerDmg))
+			drawPiece(img, theX + 16.0f, theY + 26.0f, 0.85f);
+	}
+	if (theOuterHelm != HELMTYPE_NONE)
+	{
+		if (Image* img = Zombie::LayeredHelmImage(theOuterHelm, theOuterDmg))
+			drawPiece(img, theX + 12.0f, theY + 8.0f, 0.88f);
+	}
+	if (theShield != SHIELDTYPE_NONE)
+	{
+		if (Image* img = GroundArmorShieldImage(theShield, theShieldDmg))
+			drawPiece(img, theX + 34.0f, theY + 18.0f, theShield == SHIELDTYPE_DOOR ? 0.78f : 0.82f);
+	}
+}
+
+void GridItem::DrawGroundArmor(Graphics* g)
+{
+	if (!mBoard || mDead)
+		return;
+	const float aX = static_cast<float>(mBoard->GridToPixelX(mGridX, mGridY));
+	const float aY = static_cast<float>(mBoard->GridToPixelY(mGridX, mGridY));
+	const HelmType aInner = mGroundArmor.mHelmHp[0] > 0 ? mGroundArmor.mHelmType[0] : HELMTYPE_NONE;
+	const HelmType aOuter = mGroundArmor.mHelmHp[1] > 0 ? mGroundArmor.mHelmType[1] : HELMTYPE_NONE;
+	const ShieldType aShield = mGroundArmor.mShieldHp > 0 ? mGroundArmor.mShieldType : SHIELDTYPE_NONE;
+	DrawGroundArmorVisual(
+		g, aX, aY,
+		aInner, GroundArmorDamageIndex(mGroundArmor.mHelmHp[0], mGroundArmor.mHelmMaxHp[0]),
+		aOuter, GroundArmorDamageIndex(mGroundArmor.mHelmHp[1], mGroundArmor.mHelmMaxHp[1]),
+		aShield, GroundArmorDamageIndex(mGroundArmor.mShieldHp, mGroundArmor.mShieldMaxHp),
+		mGroundArmor.mIsSinking != 0, mGroundArmor.mSinkTicks, mGroundArmor.mHitFlashTicks > 0);
 }

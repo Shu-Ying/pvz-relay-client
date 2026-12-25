@@ -34,6 +34,7 @@
 #include "System/ScoreModeRules.h"
 #include "System/RelayClient.h"
 #include "System/RelaySyncV2.h"
+#include "System/SeedTrophyFrameStyle.h"
 #include "../LawnApp.h"
 #include "CursorObject.h"
 #include "../Resources.h"
@@ -66,21 +67,43 @@ RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
 	return mApp->GetRelayPerks().SlotMachineBonus(mIndex);
 }
 
+int SeedPacket::PreFlowerPlantingCost() const
+{
+	int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
+	const auto aBonus = GetRelaySlotMachineBonus();
+	if (aBonus.slotCount != 0 && !(mBoard->HasFullPool() && mPacketType == SEED_LILYPAD))
+	{
+		if (mSlotMachineJackpot)
+			aCost = 0;
+		else
+			aCost = static_cast<int>(static_cast<int64_t>(aCost) * (100 - aBonus.sunDiscountPercent) / 500) * 5;
+	}
+	return aCost;
+}
+
+bool SeedPacket::IsEligibleForFlowerDiscount() const
+{
+	if (!mBoard || !mApp || mPacketType == SEED_NONE)
+		return false;
+	if (mApp->GetRelayPerks().FlowerDiscountSun() <= 0)
+		return false;
+	if (GetRelaySlotMachineBonus().slotCount != 0)
+		return false;
+	const SeedType aPlant = mPacketType == SEED_IMITATER && mImitaterType != SEED_NONE ? mImitaterType : mPacketType;
+	if (mApp->GetRelayPerks().HasSeedCostModifier(aPlant))
+		return false;
+	const int baseNativeCost = mBoard->GetNativePlantCost(mPacketType, mImitaterType);
+	const int preFlowerCost = PreFlowerPlantingCost();
+	return baseNativeCost > 0 && preFlowerCost == baseNativeCost;
+}
+
 int SeedPacket::PlantingCost(bool includeFlower) const
 {
-    int aCost = mBoard->GetCurrentPlantCost(mPacketType, mImitaterType);
-    const auto aBonus = GetRelaySlotMachineBonus();
-    if (aBonus.slotCount != 0 && !(mBoard->HasFullPool() && mPacketType == SEED_LILYPAD))
-    {
-        if (mSlotMachineJackpot)
-            aCost = 0;
-        else
-            aCost = static_cast<int>(static_cast<int64_t>(aCost) * (100 - aBonus.sunDiscountPercent) / 500) * 5;
-    }
-    const int owner = mBoard->IsCoopHost() && mIndex >= 0 ? mIndex % 2 : 0;
-    if (includeFlower && aCost > 0 && mBoard->mFlowerDiscountReady[owner])
-        aCost = std::max(0, aCost - mApp->GetRelayPerks().FlowerDiscountSun());
-    return aCost;
+	int aCost = PreFlowerPlantingCost();
+	const int owner = mBoard->IsCoopHost() && mIndex >= 0 ? mIndex % 2 : 0;
+	if (includeFlower && mBoard->mFlowerDiscountReady[owner] && IsEligibleForFlowerDiscount())
+		aCost = std::max(0, aCost - mApp->GetRelayPerks().FlowerDiscountSun());
+	return aCost;
 }
 
 bool SeedPacket::PlantingRequirementsMet() const
@@ -1511,7 +1534,7 @@ void SeedBank::LoadReplica(SeedPacket& packet, const RelaySyncV2::SeedSlotDelta&
 	packet.mRefreshCounter = std::max(0, packet.mRefreshTime - slot.cd_remaining_cs);
 }
 
-void SeedBank::Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote, unsigned tick)
+void SeedBank::Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote, unsigned tick, int remoteTrophyTier)
 {
 	if (!remote && mBoard->mCutScene && mBoard->mCutScene->IsBeforePreloading())
 	{
@@ -1570,10 +1593,17 @@ void SeedBank::Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote, unsig
 	}
 	else
 	{
+		const uint8_t aTrophyTier = remoteTrophyTier >= 0
+			? static_cast<uint8_t>(std::clamp(remoteTrophyTier, 0, 2))
+			: (remote ? SeedTrophyFrameStyle::ResolveSpectatorTargetTrophyTier(mApp)
+					  : SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(mBoard));
+		Image* aBankImage = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, aTrophyTier);
 		int aExtraWidth = Board::SoloBankExtraWidth(count);
-		Rect theSrcRect(IMAGE_SEEDBANK->mWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight);
-		g->DrawImage(IMAGE_SEEDBANK, 0, 0);
-		g->DrawImage(IMAGE_SEEDBANK, IMAGE_SEEDBANK->mWidth - 12, 0, theSrcRect);
+		Rect theSrcRect(aBankImage->mWidth - aExtraWidth - 12, 0, aExtraWidth + 12, aBankImage->mHeight);
+		g->DrawImage(aBankImage, 0, 0);
+		g->DrawImage(aBankImage, aBankImage->mWidth - 12, 0, theSrcRect);
+		if (aTrophyTier > 0)
+			SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(g, 0, 0, aBankImage->mWidth + aExtraWidth, aBankImage->mHeight, aTrophyTier);
 	}
 
 	const bool aShowShortcuts = !remote && mApp->mGameScene == GameScenes::SCENE_PLAYING && !mApp->IsSlotMachineLevel();

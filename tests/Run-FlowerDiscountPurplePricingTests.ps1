@@ -1,0 +1,32 @@
+# Run from an x64 MSVC developer shell after building the Windows Release client.
+# Uses the same compiled objects and static libraries as the game, replacing only main.obj.
+$ErrorActionPreference = 'Stop'
+Push-Location (Join-Path $PSScriptRoot '..\..\build\windows')
+try {
+    $linkLog = 'pvz-portable.dir\Release\pvz-portable.tlog\link.command.1.tlog'
+    $objects = Get-Content -LiteralPath $linkLog -Encoding Unicode | Where-Object {
+        $_ -match '^"PVZ-PORTABLE.DIR\\RELEASE\\.+\.OBJ"$' -and $_ -notmatch '\\MAIN\.OBJ'
+    }
+    [xml]$project = Get-Content -LiteralPath 'pvz-portable.vcxproj' -Raw
+    $release = $project.Project.ItemDefinitionGroup | Where-Object { $_.Condition -like "*'Release|x64'*" }
+    $libs = $release.Link.AdditionalDependencies
+    if (!$objects -or !$libs) { throw 'Build the x64 Release client first.' }
+
+    $flags = @('/nologo', '/std:c++20', '/EHsc', '/MT', '/utf-8', '/W1', '/DWIN32', '/D_WINDOWS',
+        '/DNDEBUG', '/DWINDOWS', '/DNOMINMAX', '/DPVZ_RELAY_ONLINE=1', '/DPVZ_PERF_PROBE=0',
+        '/I../../client/src/SexyAppFramework/platform/default', '/I.', '/I../../client/src',
+        '/I../../client/src/SexyAppFramework', '/Ivcpkg_installed/x64-windows-static/include')
+    $source = Join-Path $PSScriptRoot 'FlowerDiscountPurplePricingTests.cpp'
+    cl.exe @flags /Zs $source
+    if ($LASTEXITCODE) { throw 'FlowerDiscountPurplePricingTests syntax check failed.' }
+    cl.exe @flags /O2 /GL /c /FoFlowerDiscountPurplePricingTests.obj $source
+    if ($LASTEXITCODE) { throw 'FlowerDiscountPurplePricingTests compilation failed.' }
+    $arguments = @('/NOLOGO /LTCG /OPT:REF /SUBSYSTEM:CONSOLE /OUT:FlowerDiscountPurplePricingTests.exe FlowerDiscountPurplePricingTests.obj')
+    Set-Content -LiteralPath 'FlowerDiscountPurplePricingTests.rsp' -Value ($arguments + $objects + $libs.Split(';')) -Encoding ascii
+    link.exe '@FlowerDiscountPurplePricingTests.rsp'
+    if ($LASTEXITCODE) { throw 'FlowerDiscountPurplePricingTests link failed.' }
+    .\FlowerDiscountPurplePricingTests.exe
+    if ($LASTEXITCODE) { throw 'FlowerDiscountPurplePricingTests failed.' }
+} finally {
+    Pop-Location
+}

@@ -88,9 +88,9 @@ struct AugmentTestSetup
 	AugmentTestRefreshOverride refreshOverride = AugmentTestRefreshOverride::Default;
 	std::array<unsigned, 3> plantInheritTiers{}; // Inherited plant slot sun tiers (0..5)
 
-	// Enemy hexes (19) & Personal corruption (7)
-	std::array<bool, 19> enemyHexes{};
-	std::array<int, 7> personalCorruptionTiers{}; // 0=Off, 1=Silver, 2=Gold, 3=Prismatic
+	// Enemy hexes (20, 2 retired) & Personal corruption (9)
+	std::array<bool, 20> enemyHexes{};
+	std::array<int, 9> personalCorruptionTiers{}; // 0=Off, 1=Silver, 2=Gold, 3=Prismatic
 
 	// Settlement simulation
 	int simPlayerCount = 2; // 1..4
@@ -102,32 +102,41 @@ struct AugmentTestSetup
 	{
 		std::vector<EnemyHex> out;
 		for (size_t i = 0; i < enemyHexes.size(); ++i)
-			if (enemyHexes[i])
+			if (enemyHexes[i] && !EnemyHexDefinitions[i].retired)
 				out.push_back(static_cast<EnemyHex>(i));
 		return out;
 	}
 
-	std::array<int,7> pickedStats{};
+	std::array<int, 9> pickedStats{};
+	std::array<std::vector<int>, 2> pickedMultiplicativeBp{};
 	uint8_t pickedTraits = 0;
 
 	int Effective(size_t i) const
 	{
 		const auto& def = PersonalCorruptionAffixDefinitions[i];
 		const auto tier = personalCorruptionTiers[i];
-		constexpr int votes[] = {25,25,18,35,25};
+		if (def.IsMultiplicativeBp())
+		{
+			std::vector<int> bps = pickedMultiplicativeBp[i - 7];
+			if (tier > 0 && !(tier == 3 && draftScoreMode))
+				bps.push_back(def.ValueBp(tier));
+			return ResolveMultiplicativeBp(bps, def.CapBp());
+		}
+		constexpr int votes[] = {25, 25, 18, 35, 25};
 		int total = pickedStats[i] + (i < 5 && enemyHexes[i] ? votes[i] : 0);
 		if (tier > 0 && !(tier == 3 && draftScoreMode))
 			total += def.Value(tier);
-		return std::min(total,def.Cap());
+		return std::min(total, def.Cap());
 	}
 
 	PersonalCorruption BuildPersonalCorruption() const
 	{
-		PersonalCorruption pc{uint16_t(Effective(0)),uint16_t(Effective(1)),uint16_t(Effective(2)),
-			uint16_t(Effective(3)),uint16_t(Effective(4)),pickedTraits};
-		for (size_t i=0; i<ScoreTraits.size(); ++i)
-			if (draftScoreMode && personalCorruptionTiers[i]==3) pc.prismaticMask |= 1U<<i;
-		if (simPlayerCount==1) pc.prismaticMask &= ~(1U<<4);
+		PersonalCorruption pc{uint16_t(Effective(0)), uint16_t(Effective(1)), uint16_t(Effective(2)),
+			uint16_t(Effective(3)), uint16_t(Effective(4)), pickedTraits,
+			uint16_t(Effective(7)), uint16_t(Effective(8))};
+		for (size_t i = 0; i < ScoreTraits.size(); ++i)
+			if (!IsEnemyHexRetired(ScoreTraits[i]) && draftScoreMode && personalCorruptionTiers[i] == 3)
+				pc.prismaticMask |= 1U << i;
 		return pc;
 	}
 

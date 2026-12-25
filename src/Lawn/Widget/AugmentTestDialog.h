@@ -7,6 +7,7 @@ class AugmentTestDialog final : public LawnDialog
 {
 public:
 	explicit AugmentTestDialog(LawnApp* theApp);
+	static std::vector<const RelayPerkDefinition*> VisiblePerksForQuality(RelayPerkQuality theQuality);
 	void Draw(Graphics* g) override;
 	void MouseDown(int x, int y, int theClickCount) override;
 	void MouseUp(int x, int y, int theClickCount) override;

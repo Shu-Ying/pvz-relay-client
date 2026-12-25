@@ -32,6 +32,7 @@
 #include "../System/RelayClient.h"
 #include "../System/RelayPerks.h"
 #include "../System/BattleHud.h"
+#include "../System/SeedTrophyFrameStyle.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../GameConstants.h"
@@ -88,18 +89,21 @@ void DrawSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool
 			12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
 }
 
-void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner)
+void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner, uint8_t trophyTier)
 {
 	using namespace CoopHudLayout;
-	const int height = IMAGE_SEEDBANK->GetHeight();
-	const int width = IMAGE_SEEDBANK->GetWidth();
+	Image* bankImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, trophyTier);
+	const int height = bankImg->GetHeight();
+	const int width = bankImg->GetWidth();
 	const int middle = cards * pitch;
 	const int totalW = SunWidth + middle + EndCapWidth;
-	g->DrawImage(IMAGE_SEEDBANK, Rect(x, 0, SunWidth, height), Rect(0, 0, 74, height));
+	g->DrawImage(bankImg, Rect(x, 0, SunWidth, height), Rect(0, 0, 74, height));
 	if (middle > 0)
-		g->DrawImage(IMAGE_SEEDBANK, Rect(x + SunWidth, 0, middle, height),
+		g->DrawImage(bankImg, Rect(x + SunWidth, 0, middle, height),
 			Rect(85, 0, std::min(cards * CardWidth, width - 85 - EndCapWidth), height));
-	g->DrawImage(IMAGE_SEEDBANK, x + SunWidth + middle, 0, Rect(width - EndCapWidth, 0, EndCapWidth, height));
+	g->DrawImage(bankImg, x + SunWidth + middle, 0, Rect(width - EndCapWidth, 0, EndCapWidth, height));
+	if (trophyTier > 0)
+		SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(g, x, 0, totalW, height, trophyTier, SunWidth);
 	const int playerNum = owner ? 2 : 1;
 	g->SetColor(BattleHud::PlayerIdentityColor(playerNum));
 	g->FillRect(x + 2, 0, std::max(0, totalW - 4), 2);
@@ -107,7 +111,7 @@ void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner
 	PvzpDrawString(g, std::to_string(sun), x + 25, 78, FONT_CONTINUUMBOLD14, Color::Black, DS_ALIGN_CENTER);
 }
 
-void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool selected, int cooldown, int duration = 4500)
+void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool selected, int cooldown, int duration = 4500, uint8_t trophyTier = 0)
 {
 	Graphics tool(*g);
 	if (selected)
@@ -115,8 +119,11 @@ void DrawWoodenTool(Graphics* g, const Rect& r, int owner, Image* icon, bool sel
 		tool.SetColorizeImages(true);
 		tool.SetColor(Color(255, 239, 169));
 	}
-	tool.DrawImage(IMAGE_SHOVELBANK, r, Rect(0, 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight()));
+	Image* toolImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SHOVELBANK, trophyTier);
+	tool.DrawImage(toolImg, r, Rect(0, 0, toolImg->GetWidth(), toolImg->GetHeight()));
 	tool.SetColorizeImages(false);
+	if (trophyTier > 0)
+		SeedTrophyFrameStyle::DrawToolSlotTrophyOverlay(&tool, r, trophyTier);
 	const int playerNum = owner ? 2 : 1;
 	tool.SetColor(BattleHud::PlayerIdentityColor(playerNum));
 	if (owner >= 0)
@@ -160,9 +167,10 @@ Rect GloveRect(const CoopHudLayout::TopHudLayout& layout)
 	return r;
 }
 
-void DrawGlove(LawnApp& app, Graphics* g, const Rect& r, bool coop, bool held, int ticks, bool local)
+void DrawGlove(LawnApp& app, Graphics* g, const Rect& r, bool coop, bool held, int ticks, bool local, int trophyTier)
 {
-	DrawWoodenTool(g, r, coop ? 0 : -1, held ? nullptr : IMAGE_ZEN_GARDENGLOVE, held, ticks, SuperGloveCooldownTicks());
+	DrawWoodenTool(g, r, coop ? 0 : -1, held ? nullptr : IMAGE_ZEN_GARDENGLOVE, held, ticks, SuperGloveCooldownTicks(),
+		static_cast<uint8_t>(std::clamp(trophyTier, 0, 2)));
 	if (local)
 		DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mSuperGloveKeys),
 			r.mX + r.mWidth - 3, r.mY + r.mHeight - 4, r.mWidth - 6);
@@ -283,10 +291,12 @@ void DrawDualHud(
 	g = &hudG;
 	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()), hud.superGloveOwned);
 	const auto localRole = ctx.hostBoard ? RelayCoop::Role::P1 : ctx.localRole;
+	uint8_t p1TrophyTier = 0, p2TrophyTier = 0;
+	SeedTrophyFrameStyle::ResolveCoopTeamTrophyTiers(app, 0, p1TrophyTier, p2TrophyTier);
 	if (ctx.drawBanks && IMAGE_SEEDBANK)
 	{
-		DrawWoodenBank(g, layout.BankX(0), layout.p1Count, layout.cardPitch, hud.p1Sun, 0);
-		DrawWoodenBank(g, layout.BankX(1), layout.p2Count, layout.cardPitch, hud.p2Sun, 1);
+		DrawWoodenBank(g, layout.BankX(0), layout.p1Count, layout.cardPitch, hud.p1Sun, 0, p1TrophyTier);
+		DrawWoodenBank(g, layout.BankX(1), layout.p2Count, layout.cardPitch, hud.p2Sun, 1, p2TrophyTier);
 	}
 	if (ctx.drawCards)
 	{
@@ -340,17 +350,17 @@ void DrawDualHud(
 		const auto tool = ctx.p1Cursor ? ctx.p1Cursor->tool : 0;
 		const bool legacy = !layout.glove && hud.superGloveReady;
 		auto* icon = legacy ? IMAGE_ZEN_GARDENGLOVE : IMAGE_SHOVEL;
-		DrawWoodenTool(g, shovelRect, 0, ctx.shovelVisible ? icon : nullptr, tool == RelayCoop::CursorToolShovel, 0);
+		DrawWoodenTool(g, shovelRect, 0, ctx.shovelVisible ? icon : nullptr, tool == RelayCoop::CursorToolShovel, 0, 4500, p1TrophyTier);
 		if (layout.glove)
 			DrawGlove(app, g, GloveRect(layout), true,
 				tool == RelayCoop::CursorToolGloveIdle || tool == RelayCoop::CursorToolGloveHolding,
-				ctx.hostBoard ? ctx.hostBoard->mSuperGloveCooldown : hud.superGloveCooldown, ctx.hostBoard != nullptr);
+				ctx.hostBoard ? ctx.hostBoard->mSuperGloveCooldown : hud.superGloveCooldown, ctx.hostBoard != nullptr, p1TrophyTier);
 		if (ctx.hostBoard && ctx.hostBoard->mShowShovel)
 			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
 				shovelRect.mX + shovelRect.mWidth - 3, shovelRect.mY + shovelRect.mHeight - 4, shovelRect.mWidth - 6);
 		const auto butterRect = ToolRect(layout, 1);
 		DrawWoodenTool(g, butterRect, 1, IMAGE_REANIM_CORNPULT_BUTTER,
-			ctx.localSelectedTool == 2 || (ctx.p2Cursor && ctx.p2Cursor->tool == 2), hud.butterCooldownTicks);
+			ctx.localSelectedTool == 2 || (ctx.p2Cursor && ctx.p2Cursor->tool == 2), hud.butterCooldownTicks, 4500, p2TrophyTier);
 		if (localRole == RelayCoop::Role::P2)
 			DrawShortcutLabel(g, app.GetClientShortcutLabel(app.mClientSettings.mShovelKeys),
 				butterRect.mX + butterRect.mWidth - 3, butterRect.mY + butterRect.mHeight - 4, butterRect.mWidth - 6);
@@ -748,9 +758,11 @@ void DrawChoosingOverlay(
 	chooser.SetLinearBlend(true);
 	const bool hasImitater = std::ranges::find(hud.seedPool, SEED_IMITATER) != hud.seedPool.end();
 	const auto layout = GetLayout(app, static_cast<int>(hud.slots.size()), hud.superGloveOwned);
+	uint8_t p1TrophyTier = 0, p2TrophyTier = 0;
+	SeedTrophyFrameStyle::ResolveCoopTeamTrophyTiers(app, 0, p1TrophyTier, p2TrophyTier);
 	Graphics panel(chooser);
 	panel.Translate(layout.coopX, 0);
-	SeedChooserScreen::DrawSeedChooserBackground(&panel, hasImitater);
+	SeedChooserScreen::DrawSeedChooserBackground(&panel, hasImitater, p1TrophyTier);
 	const bool pages = ExtensionPlants::InPool(hud.seedPool);
 	if (pages) SeedChooserScreen::DrawPageButton(app, &chooser, layout.coopX, extension);
 	DrawChoosingBanks(app, &chooser, hud);
@@ -793,7 +805,11 @@ void DrawChoosingOverlay(
 	});
 	const bool btnClickable = ready || p2Full;
 	const Rect button = ChoosingReadyRect(layout);
-	chooser.DrawImage(btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, button.mX, button.mY);
+	Image* btnImg = SeedTrophyFrameStyle::GetTrophyImage(
+		btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, p1TrophyTier);
+	chooser.DrawImage(btnImg, button.mX, button.mY);
+	if (p1TrophyTier > 0)
+		SeedTrophyFrameStyle::DrawStartButtonTrophyOverlay(&chooser, button, p1TrophyTier, btnClickable);
 	if (btnClickable && button.Contains(mouseX, mouseY))
 		chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON_GLOW, button.mX, button.mY);
 	if (btnClickable)

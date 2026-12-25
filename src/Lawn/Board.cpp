@@ -5,6 +5,7 @@
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
+#include "System/SeedTrophyFrameStyle.h"
 #include "Widget/RelaySlateUi.h"
 #include "Widget/RelayTombUi.h"
 #include "Widget/RelayDialog.h"
@@ -1330,7 +1331,7 @@ bool Board::IsZombieWaveDistributionOk()
 
 bool Board::HasEnemyHex(EnemyHex theHex) const
 {
-	if (theHex == EnemyHex::LethalRelay || theHex == EnemyHex::SteelReinforcement)
+	if (theHex == EnemyHex::SteelReinforcement)
 	{
 		if (mApp->mAugmentTestActive && mApp->mAugmentTest.BuildPersonalCorruption().HasPrismatic(theHex)) return true;
 		if (mApp->IsRelayRoomMatch() && mApp->mRelay && mApp->mRelay->GetRoom().SelfPersonalCorruption().HasPrismatic(theHex)) return true;
@@ -1348,33 +1349,29 @@ bool Board::HasEnemyHex(EnemyHex theHex) const
 
 void Board::ApplyLethalRelayFirstWaveTiming()
 {
-	if (!mLethalRelayFirstWaveAdjusted && !IsRelayScoreEndless() && HasEnemyHex(EnemyHex::LethalRelay))
-	{
-		mLethalRelayFirstWaveAdjusted = true;
-		mZombieCountDownStart = mZombieCountDown = mZombieCountDown * 88 / 100;
-	}
 }
 
-static std::array<int,7> EffectiveCorruption(LawnApp& app)
+static std::array<int, 9> EffectiveCorruption(LawnApp& app)
 {
 	if (app.mAugmentTestActive)
 	{
-		std::array<int,7> values{};
-		for (size_t i=0; i<values.size(); ++i) values[i]=app.mAugmentTest.Effective(i);
+		std::array<int, 9> values{};
+		for (size_t i = 0; i < values.size(); ++i) values[i] = app.mAugmentTest.Effective(i);
 		return values;
 	}
-	const auto& room=app.mRelay->GetRoom();
-	const auto pc=room.SelfPersonalCorruption();
-	return {pc.hpBonusPct,pc.armorBonusPct,pc.speedBonusPct,pc.biteBonusPct,pc.elemResistPct,
-		room.SelfOpeningSunPenalty(),room.SelfSupplyShortagePenalty()};
+	const auto& room = app.mRelay->GetRoom();
+	const auto pc = room.SelfPersonalCorruption();
+	return {pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct, pc.biteBonusPct, pc.elemResistPct,
+		room.SelfOpeningSunPenalty(), room.SelfSupplyShortagePenalty(), pc.globalDrBp, pc.explosiveResistBp};
 }
 
 static std::vector<EnemyHex> VisibleEnemyHexes(LawnApp& app)
 {
-	auto active=app.mAugmentTestActive ? app.mAugmentTest.ActiveEnemyHexList() : app.mRelay->GetRoom().activeEnemyHexes;
-	const auto pc=app.mAugmentTestActive ? app.mAugmentTest.BuildPersonalCorruption() : app.mRelay->GetRoom().SelfPersonalCorruption();
+	auto active = app.mAugmentTestActive ? app.mAugmentTest.ActiveEnemyHexList() : app.mRelay->GetRoom().activeEnemyHexes;
+	const auto pc = app.mAugmentTestActive ? app.mAugmentTest.BuildPersonalCorruption() : app.mRelay->GetRoom().SelfPersonalCorruption();
 	for (auto id : ScoreTraits)
-		if (pc.HasPrismatic(id) && std::ranges::find(active,id)==active.end()) active.push_back(id);
+		if (!IsEnemyHexRetired(id) && pc.HasPrismatic(id) && std::ranges::find(active, id) == active.end()) active.push_back(id);
+	std::erase_if(active, IsEnemyHexRetired);
 	return active;
 }
 
@@ -1410,7 +1407,8 @@ void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int the
 	for (size_t i=0;i<values.size();++i)
 	{
 		if (!values[i]) continue;
-		const bool capped=values[i]>=PersonalCorruptionAffixDefinitions[i].Cap();
+		const auto& def = PersonalCorruptionAffixDefinitions[i];
+		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
 		PvzpDrawString(g, capped ? "!" : "+", badgeX+8,y+21,RelaySlateUi::HeadingFont(),
 			capped ? Color(255,205,92) : Color(255,115,112),DS_ALIGN_CENTER);
 		badgeX+=badgeWidth;
@@ -1447,8 +1445,11 @@ void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int the
 	{
 		if (!values[i]) continue;
 		const auto& def=PersonalCorruptionAffixDefinitions[i];
-		auto label=mApp->GetString(def.nameKey,def.name) + std::format(" {}{}{}", i<4 ? "+" : "-",values[i],i<5 ? "%" : "");
-		if (values[i]>=def.Cap()) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
+		auto label = def.IsMultiplicativeBp()
+			? mApp->GetString(def.nameKey, def.name) + " -" + FormatBpPercent(values[i])
+			: mApp->GetString(def.nameKey, def.name) + std::format(" {}{}{}", i < 4 ? "+" : "-", values[i], i < 5 ? "%" : "");
+		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
+		if (capped) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
 		PvzpDrawString(g,label,panelX+12,lineY+16,RelaySlateUi::BodyFont(),Color(255,190,150),DS_ALIGN_LEFT);
 		lineY+=23;
 	}
@@ -4525,6 +4526,22 @@ int Board::CountPlantByType(SeedType theSeedType)
 	return aCount;
 }
 
+int Board::CountAlivePlantsForPricing(SeedType theSeedType) const
+{
+	int aCount = 0;
+	for (const Plant* aPlant : mPlants)
+	{
+		if (aPlant->mDead || aPlant->mSquished)
+			continue;
+		if (aPlant->mSeedType == theSeedType ||
+			(aPlant->mSeedType == SeedType::SEED_IMITATER && aPlant->mImitaterType == theSeedType))
+		{
+			++aCount;
+		}
+	}
+	return aCount;
+}
+
 int Board::CountEmptyPotsOrLilies(SeedType theSeedType)
 {
 	int aCount = 0;
@@ -4901,7 +4918,8 @@ Zombie* Board::AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int t
 			ReportAchievement::GiveAchievement(mApp, Zombologist, true);
 	}
 
-	const bool aInitializeStats = theFromWave != Zombie::ZOMBIE_WAVE_DEBUG && theFromWave != Zombie::ZOMBIE_WAVE_RELAY;
+	const bool aInitializeStats = (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG || (mApp && mApp->mAugmentTestActive)) &&
+		theFromWave != Zombie::ZOMBIE_WAVE_RELAY;
 	Zombie* aZombie = mZombies.DataArrayAlloc();
 	aZombie->ZombieInitialize(theRow, theZombieType, !Rand(5), nullptr, theFromWave, theWalkingBobsled);
 	if (aInitializeStats)
@@ -4933,7 +4951,8 @@ Zombie* Board::AddBlindBoxZombieInRow(const ZombieSpawn& theSpawn, int theRow, i
 		return nullptr;
 	Zombie* aZombie = mZombies.DataArrayAlloc();
 	aZombie->ZombieInitialize(theRow, ZombieType::ZOMBIE_NORMAL, !Rand(5), nullptr, theFromWave, false);
-	if (theFromWave != Zombie::ZOMBIE_WAVE_DEBUG && theFromWave != Zombie::ZOMBIE_WAVE_RELAY)
+	if ((theFromWave != Zombie::ZOMBIE_WAVE_DEBUG || (mApp && mApp->mAugmentTestActive)) &&
+		theFromWave != Zombie::ZOMBIE_WAVE_RELAY)
 		aZombie->StampLocalPersonalCorruption();
 	const int aSunEggChance = IsRelayScoreMode() ? 0 : ActiveGameConfig::Int("blind_box.sunEggChancePercent", 4, 0, 100);
 	aZombie->ConvertToBlindBoxShell(theSpawn.kind, theSpawn.helm, theSpawn.extraHelm, theSpawn.shield, Rand(100) < aSunEggChance);
@@ -5030,6 +5049,8 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	if (theGridY == 0 && mSnowReservationTicks > 0 && (mSnowAwaitingColumns & (1 << theGridX)))
 		return PLANTING_NOT_HERE;
 	if (GetGridItemAt(GRIDITEM_VASE_DROP, theGridX, theGridY))
+		return PLANTING_NOT_HERE;
+	if (GetActiveGroundArmorAt(theGridX, theGridY))
 		return PLANTING_NOT_HERE;
 	const int aTrack = WaterwayTrackIndexAt(theGridX);
 	const bool onTrack = aTrack >= 0;
@@ -6946,7 +6967,7 @@ bool Board::CommitPlanting(CursorObject& theCursor, int theOperator, int aGridX,
 	if (!mApp->mEasyPlantingCheat && theCursor.mCursorType == CursorType::CURSOR_TYPE_PLANT_FROM_BANK && !HasConveyorBeltSeedBank())
 	{
 		const auto& packet = mSeedBank->mSeedPackets[theCursor.mSeedBankIndex];
-		flowerEligible = packet.PlantingCost(false) > 0 && mApp->GetRelayPerks().FlowerDiscountSun() > 0;
+		flowerEligible = packet.IsEligibleForFlowerDiscount();
 		aPaidSun = packet.PlantingCost();
 		if (!TakeSunMoney(aPaidSun, theOperator))
 		{
@@ -7060,8 +7081,7 @@ bool Board::CommitPlanting(CursorObject& theCursor, int theOperator, int aGridX,
 				++mStagePlantSequence;
 			}
 		}
-		if (flowerEligible)
-		    mFlowerDiscountReady[theOperator == 1 ? 1 : 0] = !mFlowerDiscountReady[theOperator == 1 ? 1 : 0];
+		CommitFlowerDiscountPlanting(theOperator, flowerEligible);
 		aPacket.WasPlanted();
 	}
 	else
@@ -9903,10 +9923,9 @@ void Board::UpdateTestZomboss()
 			}
 			if (mTestBoss.actionCol == 0 && remaining == 1500)
 				mTestBossBallEnd = mTestBossElapsedMs;
-			// A cancelled ball keeps the head down for the full (possibly extended)
-			// window, matching the relay server. Only a plain no-ball bend (col==1)
-			// ends early at SPIT_MS.
-			if (!remaining || (mTestBoss.actionCol == 1 && remaining <= 3500))
+			// Plain bends (col==1) and cancelled-ball bends (col==2) both run their full
+			// configured/remaining window down to 0, matching the relay server.
+			if (!remaining)
 				EndTestBossBend();
 			return;
 		}
@@ -9971,7 +9990,7 @@ void Board::UpdateTestZomboss()
 		mTestBoss.actionCol = ball ? 0 : 1;
 		mTestBoss.actionIsFire = ball && (mTestBossLastBall && ActiveGameConfig::Flag(
 			"boss_zomboss.actions.preventConsecutiveSameBall", true) ? !mTestBossLastFire : Rand(2) == 0);
-		mTestBoss.actionRemainingMs = 12000;
+		mTestBoss.actionRemainingMs = ball ? 12000 : static_cast<uint64_t>(BossActionRules::BendOnlyDurationMs());
 		break;
 	}
 	case 2:
@@ -10207,10 +10226,15 @@ void Board::TriggerTestEnemyHexVote()
 	vote = {};
 	vote.tier = std::clamp(mApp->mAugmentTest.raceDifficulty >= 2 ? 2 : 1, 1, 3);
 	vote.ready = true;
-	vote.candidates = {Rand(static_cast<int>(EnemyHexDefinitions.size())),
-		Rand(static_cast<int>(EnemyHexDefinitions.size()))};
-	if (vote.candidates[1] == vote.candidates[0])
-		vote.candidates[1] = (vote.candidates[0] + 1) % static_cast<int>(EnemyHexDefinitions.size());
+	std::vector<int> activeIndices;
+	for (size_t i = 0; i < EnemyHexDefinitions.size(); ++i)
+		if (!EnemyHexDefinitions[i].retired)
+			activeIndices.push_back(static_cast<int>(i));
+	const int firstPick = Rand(static_cast<int>(activeIndices.size()));
+	int secondPick = Rand(static_cast<int>(activeIndices.size()));
+	if (secondPick == firstPick)
+		secondPick = (firstPick + 1) % static_cast<int>(activeIndices.size());
+	vote.candidates = {activeIndices[static_cast<size_t>(firstPick)], activeIndices[static_cast<size_t>(secondPick)]};
 	vote.endsAt = SDL_GetTicks() + 15000;
 }
 
@@ -10437,7 +10461,8 @@ void Board::ReportBossInterruptLocal(uint64_t theActionSeq, int rawMilli)
 		mTestBossBallEnd = mTestBossElapsedMs;
 		return;
 	}
-	if (mTestBoss.action == 1 && mTestBoss.actionSeq == theActionSeq && mTestBoss.hp > 0 &&
+	if ((mTestBoss.phase < 3 || BossActionRules::AllowElementInterruptInPhase3()) &&
+		mTestBoss.action == 1 && mTestBoss.actionSeq == theActionSeq && mTestBoss.hp > 0 &&
 		mTestBoss.actionCol == 0 && mTestBoss.actionRemainingMs > 3500 &&
 		rawMilli > 0 && rawMilli / 1000.0 * BossActionRules::InterruptBuildupMultiplier() >= mTestBossThreshold)
 	{
@@ -12144,8 +12169,6 @@ void Board::UpdateZombieSpawning()
 				mZombieCountDown = anInterval + Rand(aJitter);
 			}
 		}
-		if (!IsRelayScoreEndless() && HasEnemyHex(EnemyHex::LethalRelay))
-			mZombieCountDown = mZombieCountDown * 88 / 100;
 		mZombieCountDownStart = mZombieCountDown;
 	}
 }
@@ -14599,7 +14622,13 @@ void Board::DrawZenButtons(Graphics* g)
 		else
 		{
 			GetZenButtonRect(aTool, aButtonRect);
-			g->DrawImage(Sexy::IMAGE_SHOVELBANK, aButtonRect.mX, aButtonRect.mY + aOffsetY);
+			const uint8_t aZenTrophyTier = SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(this);
+			Image* aZenToolImg = SeedTrophyFrameStyle::GetTrophyImage(Sexy::IMAGE_SHOVELBANK, aZenTrophyTier);
+			g->DrawImage(aZenToolImg, aButtonRect.mX, aButtonRect.mY + aOffsetY);
+			if (aZenTrophyTier > 0)
+				SeedTrophyFrameStyle::DrawToolSlotTrophyOverlay(g,
+					Rect(aButtonRect.mX, aButtonRect.mY + aOffsetY, aButtonRect.mWidth, aButtonRect.mHeight),
+					aZenTrophyTier);
 			if (static_cast<int>(mCursorObject->mCursorType) == static_cast<int>(CursorType::CURSOR_TYPE_WATERING_CAN) + static_cast<int>(aTool) - 6)
 			{
 				continue;  // skip drawing a tool currently held by the cursor
@@ -14734,14 +14763,19 @@ void Board::DrawShovel(Graphics* g)
 }
 
 void Board::DrawShovel(Graphics* g, LawnApp& app, const Rect& aShovelRect, const Rect& glove,
-	bool shovelHeld, bool gloveHeld, int cooldown, Board* local)
+	bool shovelHeld, bool gloveHeld, int cooldown, Board* local, int trophyTierOverride)
 {
-	g->DrawImage(Sexy::IMAGE_SHOVELBANK, aShovelRect.mX, aShovelRect.mY);
+	const uint8_t aTrophyTier = trophyTierOverride >= 0
+		? static_cast<uint8_t>(std::clamp(trophyTierOverride, 0, 2))
+		: SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(local);
+	g->DrawImage(SeedTrophyFrameStyle::GetTrophyImage(Sexy::IMAGE_SHOVELBANK, aTrophyTier), aShovelRect.mX, aShovelRect.mY);
+	if (aTrophyTier > 0)
+		SeedTrophyFrameStyle::DrawToolSlotTrophyOverlay(g, aShovelRect, aTrophyTier);
 
 	if (glove.mWidth > 0)
 		CoopHudView::DrawGlove(app, g, glove, false,
 			gloveHeld,
-			cooldown, local != nullptr);
+			cooldown, local != nullptr, aTrophyTier);
 	if (!shovelHeld)
 	{
 		if (local && local->mChallenge->mChallengeState == (ChallengeState)15)
@@ -19521,11 +19555,15 @@ void Board::Draw(Graphics* g)
 			const int cap = L::EndCapWidth;
 			const int h = IMAGE_SEEDBANK->GetHeight();
 			const int w = IMAGE_SEEDBANK->GetWidth();
-			strip.DrawImage(IMAGE_SEEDBANK, bank.sun.mX, bank.sun.mY, Rect(0, 0, sunW, h));
-			strip.DrawImage(IMAGE_SEEDBANK, Rect(bank.cards.mX, bank.frame.mY, bank.cards.mWidth, h),
+			const uint8_t aGiftTrophyTier = SeedTrophyFrameStyle::ResolveLocalSeedFrameTrophyTier(mApp);
+			Image* aGiftBankImage = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, aGiftTrophyTier);
+			strip.DrawImage(aGiftBankImage, bank.sun.mX, bank.sun.mY, Rect(0, 0, sunW, h));
+			strip.DrawImage(aGiftBankImage, Rect(bank.cards.mX, bank.frame.mY, bank.cards.mWidth, h),
 				Rect(sunW, 0, w - sunW - cap, h));
-			strip.DrawImage(IMAGE_SEEDBANK, bank.cards.mX + bank.cards.mWidth, bank.frame.mY,
+			strip.DrawImage(aGiftBankImage, bank.cards.mX + bank.cards.mWidth, bank.frame.mY,
 				Rect(w - cap, 0, cap, h));
+			if (aGiftTrophyTier > 0)
+				SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(&strip, bank.frame.mX, bank.frame.mY, bank.frame.mWidth, h, aGiftTrophyTier, sunW);
 			const std::string sunLabel = std::to_string(std::max(SunBalance(0), 0));
 			const Color sunColor = (mOutOfMoneyCounter > 0 && mOutOfMoneyCounter % 20 < 10)
 				? Color(255, 0, 0) : Color(0, 0, 0);
@@ -21916,6 +21954,7 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 		: 18U;
 	SetBit(aDamageFlags, DAMAGE_AREA_OR_PIERCING, true);
 	SetBit(aDamageFlags, DAMAGE_HITS_POPPING_JACK, true);
+	SetBit(aDamageFlags, DAMAGE_EXPLOSION, true);
 	if (theSourcePlantId != -1)
 		SetBit(aDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK), true);
 	if (theSourcePlantId != -1 || theSource == SEED_COBCANNON)
@@ -21939,6 +21978,32 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 		if (std::abs(aRowDist) <= theRowRange && GetCircleRectOverlap(theX, theY, theRadius, aZombie->GetZombieRect()))
 			aTargetIds.push_back(ZombieGetID(aZombie));
 	}
+	int aGridX = PixelToGridXKeepOnBoard(theX, theY);
+	int aGridY = PixelToGridYKeepOnBoard(theX, theY);
+	for (GridItem* aGridItem : mGridItems)
+	{
+		if (aGridItem->mDead)
+			continue;
+		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_LADDER)
+		{
+			if (GridInRange(aGridItem->mGridX, aGridItem->mGridY, aGridX, aGridY, theRowRange, theRowRange))
+			{
+				aGridItem->GridItemDie();
+			}
+		}
+		else if (theSource != SEED_NONE && aGridItem->IsGroundArmorActive())
+		{
+			if (std::abs(aGridItem->mGridY - theRow) <= theRowRange &&
+				GetCircleRectOverlap(theX, theY, theRadius, GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
+			{
+				const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
+					static_cast<double>(aSourceBonus) / 100.0,
+					theIndependentMultiplier * SunflowerTrophyDamageMultiplier());
+				DamageGroundArmor(aGridItem, aDamage, aDamageFlags, theDamageTag, false, true);
+			}
+		}
+	}
+
 	for (const ZombieID anId : aTargetIds)
 	{
 		Zombie* aZombie = ZombieTryToGet(anId);
@@ -21959,22 +22024,227 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 			aKilledZombies++;
 	}
 
-	int aGridX = PixelToGridXKeepOnBoard(theX, theY);
-	int aGridY = PixelToGridYKeepOnBoard(theX, theY);
-	for (GridItem* aGridItem : mGridItems)
+	return aKilledZombies;
+}
+
+bool Board::SupportsArmorRelayAndEggs() const
+{
+	return mApp && (mApp->IsRelayRoomMatch() || mApp->mAugmentTestActive);
+}
+
+int Board::ScaledGroundArmorMaxHealth(int theBaseHp) const
+{
+	if (theBaseHp <= 0)
+		return 0;
+	const PersonalCorruption aPc = mApp && mApp->mAugmentTestActive
+		? mApp->mAugmentTest.BuildPersonalCorruption()
+		: (mApp && mApp->IsRelayRoomMatch() && mApp->mRelay ? mApp->mRelay->GetRoom().SelfPersonalCorruption() : PersonalCorruption{});
+	const double aBonus = static_cast<double>(aPc.armorBonusPct) / 100.0;
+	int aMaxHp = aBonus > 0.0 ? AttributeResolution::ResolveAdditiveValue(theBaseHp, 0, aBonus) : theBaseHp;
+	if (HasColumnMutator())
 	{
-		if (aGridItem->mDead)
-			continue;
-		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_LADDER)
+		const double aMult = ActiveGameConfig::Number("stage_mutators.column_like_you_see_em.armorHealthMultiplier", 0.55, 0.05, 5.0);
+		aMaxHp = std::max(1, AttributeResolution::ApplyIndependentMultiplier(aMaxHp, aMult));
+	}
+	return std::max(1, aMaxHp);
+}
+
+GridItem* Board::GetActiveGroundArmorAt(int theCol, int theRow) const
+{
+	for (GridItem* aItem : mGridItems)
+	{
+		if (aItem && aItem->IsGroundArmorActive() && aItem->mGridX == theCol && aItem->mGridY == theRow)
+			return aItem;
+	}
+	return nullptr;
+}
+
+Rect Board::GetGroundArmorRect(int theCol, int theRow)
+{
+	return Rect(GridToPixelX(theCol, theRow) + 10, GridToPixelY(theCol, theRow) + 20, 60, 70);
+}
+
+void Board::SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData)
+{
+	GridItem* aItem = mGridItems.DataArrayAlloc();
+	aItem->mGridItemType = GridItemType::GRIDITEM_GROUND_ARMOR;
+	aItem->mGridX = theCol;
+	aItem->mGridY = theRow;
+	aItem->mPosX = static_cast<float>(GridToPixelX(theCol, theRow));
+	aItem->mPosY = static_cast<float>(GridToPixelY(theCol, theRow));
+	aItem->mRenderOrder = MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, theRow, 2);
+	aItem->mGroundArmor = theVisualData;
+	aItem->mGroundArmor.mIsSinking = 1;
+	aItem->mGroundArmor.mSinkTicks = 0;
+	aItem->mGroundArmor.mHitFlashTicks = 0;
+
+	const float aCenterX = aItem->mPosX + 40.0f;
+	const float aCenterY = aItem->mPosY + 54.0f;
+	if (mApp && gReanimatorDefArray)
+	{
+		if (Reanimation* aSplash = mApp->AddReanimation(aCenterX - 30.0f, aCenterY - 25.0f, aItem->mRenderOrder + 1, ReanimationType::REANIM_SPLASH))
 		{
-			if (GridInRange(aGridItem->mGridX, aGridItem->mGridY, aGridX, aGridY, theRowRange, theRowRange))
-			{
-				aGridItem->GridItemDie();
-			}
+			aSplash->OverrideScale(0.65f, 0.65f);
+			aSplash->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE;
 		}
 	}
+	if (mApp && gParticleDefArray)
+		mApp->AddPvzpParticle(aCenterX, aCenterY, aItem->mRenderOrder + 1, ParticleEffect::PARTICLE_POOL_SPLASH);
+	if (mApp)
+		mApp->PlayFoley(FoleyType::FOLEY_ZOMBIESPLASH);
+}
 
-	return aKilledZombies;
+bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp)
+{
+	if (theMaxHp <= 0 || (theHelm == HELMTYPE_NONE && theShield == SHIELDTYPE_NONE))
+		return false;
+	const int aMaxRows = StageHas6Rows() ? 6 : 5;
+	constexpr std::array<std::pair<int, int>, 9> kSearchOrder{{
+		{0, 0}, {1, 0}, {-1, 0}, {0, -1}, {0, 1}, {1, -1}, {1, 1}, {-1, -1}, {-1, 1}
+	}};
+	for (const auto& [dx, dy] : kSearchOrder)
+	{
+		const int aCol = theDeathCol + dx;
+		const int aRow = theDeathRow + dy;
+		if (aCol < 0 || aCol >= MAX_GRID_SIZE_X || aRow < 0 || aRow >= aMaxRows)
+			continue;
+		if (IsPoolSquare(aCol, aRow))
+			continue;
+		const GridSquareType aSquare = mGridSquareType[aCol][aRow];
+		if (aSquare == GridSquareType::GRIDSQUARE_DIRT || aSquare == GridSquareType::GRIDSQUARE_NONE)
+			continue;
+		PlantsOnLawn aPlants{};
+		GetPlantsOnLawn(aCol, aRow, &aPlants);
+		if (aPlants.mUnderPlant || aPlants.mPumpkinPlant || aPlants.mFlyingPlant || aPlants.mNormalPlant)
+			continue;
+		if (GetGridItemAt(GridItemType::GRIDITEM_VASE_DROP, aCol, aRow))
+			continue;
+
+		GridItem* aExisting = GetActiveGroundArmorAt(aCol, aRow);
+		if (aExisting)
+		{
+			if (theHelm != HELMTYPE_NONE ? aExisting->AddGroundArmorHelm(theHelm, theMaxHp) : aExisting->AddGroundArmorShield(theShield, theMaxHp))
+				return true;
+			continue;
+		}
+		GridItem* aItem = mGridItems.DataArrayAlloc();
+		aItem->mGridItemType = GridItemType::GRIDITEM_GROUND_ARMOR;
+		aItem->mGridX = aCol;
+		aItem->mGridY = aRow;
+		aItem->mPosX = static_cast<float>(GridToPixelX(aCol, aRow));
+		aItem->mPosY = static_cast<float>(GridToPixelY(aCol, aRow));
+		aItem->mRenderOrder = MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, aRow, 2);
+		aItem->mGroundArmor = {};
+		const bool aAdded = theHelm != HELMTYPE_NONE
+			? aItem->AddGroundArmorHelm(theHelm, theMaxHp)
+			: aItem->AddGroundArmorShield(theShield, theMaxHp);
+		if (!aAdded)
+		{
+			aItem->GridItemDie();
+			continue;
+		}
+		return true;
+	}
+	return false;
+}
+
+bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
+	DamageTag theDamageTag, bool theBypassShield, bool theHitsShieldAndHelm)
+{
+	if (!theItem || !theItem->IsGroundArmorActive() || theRawDamage <= 0)
+		return false;
+
+	const PersonalCorruption aPc = mApp && mApp->mAugmentTestActive
+		? mApp->mAugmentTest.BuildPersonalCorruption()
+		: (mApp && mApp->IsRelayRoomMatch() && mApp->mRelay ? mApp->mRelay->GetRoom().SelfPersonalCorruption() : PersonalCorruption{});
+	const bool aPiercingOrSplash = TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING) || theDamageTag == DamageTag::Explosive;
+	const bool aIsExplosion = TestBit(theDamageFlags, DAMAGE_EXPLOSION);
+	double aRedMult = 1.0;
+	if (aPiercingOrSplash && HasEnemyHex(EnemyHex::DeflectiveArmor))
+		aRedMult *= 0.85;
+	if (aIsExplosion && aPc.explosiveResistBp > 0)
+		aRedMult *= (1.0 - std::clamp<int>(aPc.explosiveResistBp, 0, 10000) / 10000.0);
+	if (aPc.globalDrBp > 0)
+		aRedMult *= (1.0 - std::clamp<int>(aPc.globalDrBp, 0, 10000) / 10000.0);
+	const int aDamage = aRedMult < 1.0
+		? AttributeResolution::ApplyIndependentMultiplier(theRawDamage, AttributeResolution::ResolveDamageReduction(aRedMult))
+		: theRawDamage;
+	if (aDamage <= 0)
+		return false;
+
+	auto& a = theItem->mGroundArmor;
+	theItem->NormalizeGroundArmorHelms();
+	bool aDealt = false;
+	bool aHitMetal = false;
+	auto applyToHelms = [&](int dmg) {
+		for (int i = 1; i >= 0 && dmg > 0; --i)
+		{
+			if (a.mHelmHp[i] <= 0)
+				continue;
+			const int aTake = std::min(a.mHelmHp[i], dmg);
+			a.mHelmHp[i] -= aTake;
+			dmg -= aTake;
+			aDealt = true;
+			if (a.mHelmType[i] == HELMTYPE_PAIL || a.mHelmType[i] == HELMTYPE_FOOTBALL)
+				aHitMetal = true;
+		}
+	};
+
+	if (theHitsShieldAndHelm)
+	{
+		if (a.mShieldHp > 0)
+		{
+			a.mShieldHp = std::max(0, a.mShieldHp - aDamage);
+			aDealt = true;
+			if (a.mShieldType == SHIELDTYPE_DOOR)
+				aHitMetal = true;
+		}
+		applyToHelms(aDamage);
+	}
+	else if (theBypassShield)
+	{
+		applyToHelms(aDamage);
+	}
+	else
+	{
+		int aRem = aDamage;
+		if (a.mShieldHp > 0)
+		{
+			const int aTake = std::min(a.mShieldHp, aRem);
+			a.mShieldHp -= aTake;
+			aRem -= aTake;
+			aDealt = true;
+			if (a.mShieldType == SHIELDTYPE_DOOR)
+				aHitMetal = true;
+		}
+		applyToHelms(aRem);
+	}
+
+	if (!aDealt)
+		return false;
+	theItem->NormalizeGroundArmorHelms();
+	a.mHitFlashTicks = 15;
+	if (mApp)
+		mApp->PlayFoley(aHitMetal ? FoleyType::FOLEY_SHIELD_HIT : FoleyType::FOLEY_PLASTIC_HIT);
+	if (theItem->GroundArmorEmpty())
+		theItem->GridItemDie();
+	return true;
+}
+
+bool Board::HasValidTargetZombieInRow(int theRow) const
+{
+	for (Zombie* aZombie : mZombies)
+	{
+		if (!aZombie || aZombie->mDead || aZombie->mRow != theRow || aZombie->mMindControlled ||
+			aZombie->IsDeadOrDying() || aZombie->mBlowingAway || !aZombie->IsOnBoard())
+			continue;
+		if (aZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING || aZombie->IsTangleKelpTarget())
+			continue;
+		if (aZombie->mPosX > WIDE_BOARD_WIDTH)
+			continue;
+		return true;
+	}
+	return false;
 }
 
 int Board::GetNumWavesPerSurvivalStage()
@@ -22008,7 +22278,23 @@ void Board::RemoveParticleByType(ParticleEffect theEffectType, int theRenderOrde
 
 bool Board::PlantUsesAcceleratedPricing(SeedType theSeedType)
 {
+	if (mApp->UsesRelayCombatRules())
+		return Plant::IsShopPurpleCard(theSeedType);
 	return Plant::IsUpgrade(theSeedType) && mApp->IsSurvivalEndless(mApp->mGameMode);
+}
+
+int Board::GetNativePlantCost(SeedType theSeedType, SeedType theImitaterType)
+{
+	int aCost = Plant::GetBaseCost(theSeedType, theImitaterType);
+	const auto target = theSeedType == SEED_IMITATER && IsImitaterTarget(theImitaterType) ? theImitaterType : theSeedType;
+	if (PlantUsesAcceleratedPricing(target))
+	{
+		const int aCount = mApp->UsesRelayCombatRules()
+			? CountAlivePlantsForPricing(target)
+			: CountPlantByType(target);
+		aCost += aCount * 50;
+	}
+	return aCost;
 }
 
 int Board::GetCurrentPlantCost(SeedType theSeedType, SeedType theImitaterType)
@@ -22017,9 +22303,18 @@ int Board::GetCurrentPlantCost(SeedType theSeedType, SeedType theImitaterType)
 	const auto target = theSeedType == SEED_IMITATER && IsImitaterTarget(theImitaterType) ? theImitaterType : theSeedType;
 	if (PlantUsesAcceleratedPricing(target))
 	{
-		aCost += CountPlantByType(target) * 50;
+		const int aCount = mApp->UsesRelayCombatRules()
+			? CountAlivePlantsForPricing(target)
+			: CountPlantByType(target);
+		aCost += aCount * 50;
 	}
 	return aCost;
+}
+
+void Board::CommitFlowerDiscountPlanting(int theOperator, bool theFlowerEligible)
+{
+	if (theFlowerEligible)
+		mFlowerDiscountReady[theOperator == 1 ? 1 : 0] = !mFlowerDiscountReady[theOperator == 1 ? 1 : 0];
 }
 
 bool Board::CanUseGameObject(GameObjectType theGameObject)

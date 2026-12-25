@@ -26,10 +26,15 @@ void ApplyTestPollution(AugmentTestSetup& setup, const RelayClient::HexSlotState
 	{
 		const auto& def=PersonalCorruptionAffixDefinitions[i];
 		if (def.id==slot.pollutionId)
-			setup.pickedStats[i]=std::min(def.Cap(),setup.pickedStats[i]+def.Value(slot.effectiveTier));
+		{
+			if (def.IsMultiplicativeBp())
+				setup.pickedMultiplicativeBp[i - 7].push_back(def.ValueBp(slot.effectiveTier));
+			else
+				setup.pickedStats[i]=std::min(def.Cap(),setup.pickedStats[i]+def.Value(slot.effectiveTier));
+		}
 	}
 	for (size_t i=0; i<ScoreTraits.size(); ++i)
-		if (EnemyHexDefinitions[size_t(ScoreTraits[i])].id==slot.pollutionId) setup.pickedTraits|=1U<<i;
+		if (!IsEnemyHexRetired(ScoreTraits[i]) && EnemyHexDefinitions[size_t(ScoreTraits[i])].id==slot.pollutionId) setup.pickedTraits|=1U<<i;
 }
 
 void RollTestPollution(const AugmentTestSetup& setup, RelayClient::HexSlotState& slot,
@@ -43,19 +48,33 @@ void RollTestPollution(const AugmentTestSetup& setup, RelayClient::HexSlotState&
 	{
 		const auto held=setup.BuildPersonalCorruption();
 		for (auto hex : ScoreTraits)
-			if (!(setup.simPlayerCount==1 && hex==EnemyHex::LethalRelay) && !held.HasPrismatic(hex) &&
+			if (!IsEnemyHexRetired(hex) && !held.HasPrismatic(hex) &&
 				!setup.enemyHexes[size_t(hex)])
 				pool.emplace_back(EnemyHexDefinitions[size_t(hex)].id);
 	}
-	else for (size_t i=0; i<7; ++i)
+	else for (size_t i=0; i<PersonalCorruptionAffixDefinitions.size(); ++i)
 	{
 		if (i == (setup.draftScoreMode ? 5 : 6)) continue;
 		const auto& def=PersonalCorruptionAffixDefinitions[i];
-		const int value=def.Value(slot.effectiveTier);
-		const int remaining=def.Cap()-setup.Effective(i);
+		int value = 0;
+		int remaining = 0;
+		if (def.IsMultiplicativeBp())
+		{
+			value = def.ValueBp(slot.effectiveTier);
+			const int curBp = setup.Effective(i);
+			const int capBp = def.CapBp();
+			if (value <= 0 || curBp >= capBp) continue;
+			const int nextBp = CombineMultiplicativeBp(curBp, value, capBp);
+			remaining = nextBp - curBp;
+		}
+		else
+		{
+			value = def.Value(slot.effectiveTier);
+			remaining = def.Cap() - setup.Effective(i);
+		}
 		if (value<=0 || remaining<=0) continue;
 		if (remaining*2>=value) pool.emplace_back(def.id);
-		if (remaining*denominator>best*value)
+		if (static_cast<int64_t>(remaining) * denominator > static_cast<int64_t>(best) * value)
 		{
 			best=remaining;
 			denominator=value;
@@ -198,7 +217,7 @@ const RelayPerkDefinition* AugmentTestDraftDialog::PickPerkForTier(RelayPerkQual
 			if (!mApp->mAugmentTest.draftScoreMode || stageIdx > ScoreModeRules::ScoreExclusiveHexMaxStage(perk.id))
 				continue;
 		}
-		if (perk.IsCommon() || perk.OfferQuality() == theQuality)
+		if (perk.SupportsQuality(theQuality))
 			cands.push_back(&perk);
 	}
 	if (cands.empty())

@@ -135,7 +135,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 30000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 46;
+constexpr int RelayRoomHandshakeVersion = 47;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -169,7 +169,7 @@ struct RelayArmor
 	struct EnemyHexCarry
 	{
 		int bodyMax, helmMax, extraMax, shieldMax, initialPoints, initialMax, age;
-		int barrierTriggered, barrierHp, barrierTicks, lethalBuffed, repairTicks;
+		int barrierTriggered, barrierHp, barrierTicks, lethalBuffed, repairTicks, secondhandArmorMask;
 	};
 	std::optional<EnemyHexCarry> enemyHex;
 	int initialScoreBp = -1;
@@ -306,10 +306,11 @@ bool ReadRelayCharm(std::istream& input, RelayCharm& charm, const PersonalCorrup
 
 bool ReadRelayPersonalCorruption(std::istream& input, PersonalCorruption& personal)
 {
-	int hp = 0, armor = 0, speed = 0, bite = 0, elem = 0, mask = 0;
-	if (!(input >> hp >> armor >> speed >> bite >> elem >> mask) ||
+	int hp = 0, armor = 0, speed = 0, bite = 0, elem = 0, mask = 0, globalDrBp = 0, explosiveResistBp = 0;
+	if (!(input >> hp >> armor >> speed >> bite >> elem >> mask >> globalDrBp >> explosiveResistBp) ||
 		hp < 0 || hp > 2000 || armor < 0 || armor > 100 || speed < 0 || speed > 500 ||
-		bite < 0 || bite > 2000 || elem < 0 || elem > 60 || mask < 0 || mask > 0x3F)
+		bite < 0 || bite > 2000 || elem < 0 || elem > 60 || mask < 0 || mask > 0x3F ||
+		globalDrBp < 0 || globalDrBp > 10000 || explosiveResistBp < 0 || explosiveResistBp > 10000)
 		return false;
 	personal.hpBonusPct = static_cast<uint16_t>(hp);
 	personal.armorBonusPct = static_cast<uint16_t>(armor);
@@ -317,6 +318,8 @@ bool ReadRelayPersonalCorruption(std::istream& input, PersonalCorruption& person
 	personal.biteBonusPct = static_cast<uint16_t>(bite);
 	personal.elemResistPct = static_cast<uint16_t>(elem);
 	personal.prismaticMask = static_cast<uint8_t>(mask);
+	personal.globalDrBp = static_cast<uint16_t>(globalDrBp);
+	personal.explosiveResistBp = static_cast<uint16_t>(explosiveResistBp);
 	return true;
 }
 
@@ -393,13 +396,14 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Perso
 					RelayArmor::EnemyHexCarry hex{};
 					if (extra != "HEX" || !(input >> hex.bodyMax >> hex.helmMax >> hex.extraMax >> hex.shieldMax >>
 						hex.initialPoints >> hex.initialMax >> hex.age >> hex.barrierTriggered >> hex.barrierHp >>
-						hex.barrierTicks >> hex.lethalBuffed >> hex.repairTicks) ||
+						hex.barrierTicks >> hex.lethalBuffed >> hex.repairTicks >> hex.secondhandArmorMask) ||
 						hex.bodyMax <= 0 || hex.helmMax < helmHp || hex.extraMax < extraHelmHp || hex.shieldMax < shieldHp ||
 						hex.initialPoints < 0 || hex.initialPoints > 32 || hex.initialMax < hex.bodyMax ||
 						hex.age < 0 || hex.age > 4800 || hex.barrierTriggered < 0 || hex.barrierTriggered > 1 ||
 						hex.barrierHp < 0 || hex.barrierHp > 500 || hex.barrierTicks < 0 || hex.barrierTicks > 400 ||
 						(hex.barrierHp > 0 && (!hex.barrierTriggered || !hex.barrierTicks)) ||
-						hex.lethalBuffed < 0 || hex.lethalBuffed > 1 || hex.repairTicks < 0 || hex.repairTicks >= 300)
+						hex.lethalBuffed < 0 || hex.lethalBuffed > 1 || hex.repairTicks < 0 || hex.repairTicks >= 300 ||
+						hex.secondhandArmorMask < 0 || hex.secondhandArmorMask > 7)
 						return false;
 					enemyHex = hex;
 					if (input >> extra)
@@ -426,18 +430,32 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Perso
 			return 0;
 		if (enemyHex)
 			return carriedMax;
-		const int pct = 100 + std::max(charm.mindControlled ? 25 : 0, static_cast<int>(personal.armorBonusPct));
+		const int pct = 100 + std::max(charm.mindControlled ? 100 : 0, static_cast<int>(personal.armorBonusPct));
 		return std::min(maxArmorLimit, static_cast<int>((static_cast<int64_t>(hp) * pct + 50) / 100));
 	};
 	if (kind == ZOMBIE_EXPLORER && (helmHp || extraHelmHp || shieldHp)) return false;
-	if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
-		(Zombie::SupportsLayeredArmor(static_cast<ZombieType>(kind)) ?
-			(helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) || shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType), enemyHex ? enemyHex->shieldMax : 0) ||
-				(kind == ZOMBIE_DUCKY_TUBE && (shieldHp > 0 || enraged != 0)) ||
-				(shield == SHIELDTYPE_NEWSPAPER && enraged != 0)) :
-			((extraHelmHp > 0 && (!relayArmor || extraType != HELMTYPE_PAIL)) ||
-				(enraged != 0 && (kind != ZOMBIE_NEWSPAPER || shieldHp != 0)))))
-		return false;
+	if (Zombie::UsesPlainLayeredTracks(static_cast<ZombieType>(kind)))
+	{
+		if (helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) ||
+			extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
+			shieldHp > maxArmor(Zombie::LayeredShieldHealth(shieldType), enemyHex ? enemyHex->shieldMax : 0) ||
+			(kind == ZOMBIE_DUCKY_TUBE && (shieldHp > 0 || enraged != 0)) ||
+			(shield == SHIELDTYPE_NEWSPAPER && enraged != 0))
+			return false;
+	}
+	else if (kind == ZOMBIE_IMP)
+	{
+		if (helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) ||
+			extraHelmHp > 0 || shieldHp > 0 || enraged != 0)
+			return false;
+	}
+	else
+	{
+		if (extraHelmHp > maxArmor(Zombie::LayeredHelmHealth(extraType), enemyHex ? enemyHex->extraMax : 0) ||
+			(extraHelmHp > 0 && (!relayArmor || extraType != HELMTYPE_PAIL)) ||
+			(enraged != 0 && (kind != ZOMBIE_NEWSPAPER || shieldHp != 0)))
+			return false;
+	}
 	const int maxXp = kind == ZOMBIE_NORMAL ? 110 : kind == ZOMBIE_DUCKY_TUBE ? 80 : 0;
 	if (xp < 0 || xp > maxXp || xp % 10 != 0)
 		return false;
@@ -3936,8 +3954,9 @@ struct RelayClient::State
 						return selfHeal();
 					room.stage.boss.actionRemainingMs = actMs;
 					room.stage.boss.hijackRemainingMs = hijMs;
-					if (room.stage.boss.action != 1 || room.stage.boss.actionSeq != interruptAction ||
-						room.stage.boss.actionRemainingMs <= 3500)
+					if (room.stage.boss.action != 1 || room.stage.boss.actionCol != 0 ||
+						room.stage.boss.actionSeq != interruptAction || room.stage.boss.actionRemainingMs <= 3500 ||
+						(room.stage.boss.phase >= 3 && !BossActionRules::AllowElementInterruptInPhase3()))
 						interruptRawMilli = 0;
 				}
 				else if (tag == "E")
@@ -4887,9 +4906,11 @@ struct RelayClient::State
 			std::istringstream input(line.substr(21));
 			uint64_t aMatch = 0, aMemberId = 0;
 			int hp = 0, armor = 0, speed = 0, bite = 0, elem = 0, mask = 0, sunPen = 0, supplyShortage = 0;
-			if (!(input >> aMatch >> aMemberId >> hp >> armor >> speed >> bite >> elem >> mask >> sunPen >> supplyShortage) ||
+			int globalDrBp = 0, explosiveResistBp = 0;
+			if (!(input >> aMatch >> aMemberId >> hp >> armor >> speed >> bite >> elem >> mask >> sunPen >> supplyShortage >> globalDrBp >> explosiveResistBp) ||
 				aMatch != room.match || hp < 0 || armor < 0 || speed < 0 || bite < 0 || elem < 0 ||
-				mask < 0 || mask > 0x3F || sunPen < 0 || supplyShortage < 0)
+				mask < 0 || mask > 0x3F || sunPen < 0 || supplyShortage < 0 ||
+				globalDrBp < 0 || globalDrBp > 10000 || explosiveResistBp < 0 || explosiveResistBp > 10000)
 				return false;
 			auto aMember = std::ranges::find(room.members, aMemberId, &RoomMember::id);
 			if (aMember == room.members.end())
@@ -4901,6 +4922,8 @@ struct RelayClient::State
 				static_cast<uint16_t>(std::min(bite, 2000)),
 				static_cast<uint16_t>(std::min(elem, 500)),
 				static_cast<uint8_t>(mask),
+				static_cast<uint16_t>(globalDrBp),
+				static_cast<uint16_t>(explosiveResistBp),
 			};
 			aMember->openingSunPenalty = sunPen;
 			aMember->supplyShortagePenalty = supplyShortage;
@@ -5127,7 +5150,9 @@ struct RelayClient::State
 			}
 			if (!boss.hp)
 				bossDamage.clear();
-			if (boss.action != 1 || boss.actionSeq != interruptAction || boss.actionRemainingMs <= 3500)
+			if (boss.action != 1 || boss.actionCol != 0 || boss.actionSeq != interruptAction ||
+				boss.actionRemainingMs <= 3500 ||
+				(boss.phase >= 3 && !BossActionRules::AllowElementInterruptInPhase3()))
 				interruptRawMilli = 0;
 			room.stage.boss = std::move(boss);
 			return true;
@@ -5517,6 +5542,7 @@ struct RelayClient::State
 						zombie->mBodyMaxHealth = delivery.charm.bodyMax;
 						zombie->mHypnoHealthPercent = delivery.charm.healthPercent;
 						zombie->mHypnoDamagePercent = delivery.charm.damagePercent;
+						zombie->mSecondhandArmorMask = 0x07u;
 						zombie->mLastPortalX = -1;
 						if (delivery.kind == ZOMBIE_JALAPENO_HEAD && delivery.charm.charmOwnerSeat > 0)
 							incomingJalapenos.insert_or_assign(board.ZombieGetID(zombie),
@@ -5554,7 +5580,7 @@ struct RelayClient::State
 								zombie->mEnemyHexExtraMaxOverride = charm.extraMax;
 								zombie->mShieldHealth = zombie->mShieldType == SHIELDTYPE_NONE ? 0 : delivery.shield;
 								zombie->mShieldMaxHealth = charm.shieldMax;
-								zombie->mEnemyHexLethalRelayBuffed = charm.relayArmor != 0;
+								zombie->mEnemyHexLethalRelayBuffed = false;
 								zombie->RefreshEnemyHexArmorImages();
 							}
 						}
@@ -5576,8 +5602,9 @@ struct RelayClient::State
 							zombie->mEnemyHexBarrierTriggered = hex.barrierTriggered != 0;
 							zombie->mEnemyHexBarrierHealth = hex.barrierHp;
 							zombie->mEnemyHexBarrierTicks = hex.barrierTicks;
-							zombie->mEnemyHexLethalRelayBuffed = hex.lethalBuffed != 0;
-								zombie->mEnemyHexRepairTicks = hex.repairTicks;
+							zombie->mEnemyHexLethalRelayBuffed = false;
+							zombie->mEnemyHexRepairTicks = hex.repairTicks;
+							zombie->mSecondhandArmorMask = static_cast<uint8_t>(hex.secondhandArmorMask & 0x7);
 							if (delivery.bounceSource == ZombieBounceSource::None)
 								zombie->ApplyEnemyHexArrival();
 							else
@@ -6636,12 +6663,21 @@ void RelayClient::PollRoom(Board* board)
 		}
 		if (state.interruptRawMilli > 0)
 		{
-			const bool raw = state.supportsRawBossInterrupt;
-			const int total = raw ? state.interruptRawMilli :
-				static_cast<int>(state.interruptRawMilli / 1000.0 * BossActionRules::InterruptBuildupMultiplier());
-			if (total > 0 && !state.Queue(state.BattleLine(std::format("{} {} {}",
-				raw ? "BOSS_RAW" : "BOSS_INT", state.interruptAction, total)), now))
-				return;
+			if (boss.action != 1 || boss.actionCol != 0 || boss.actionSeq != state.interruptAction ||
+				boss.actionRemainingMs <= 3500 ||
+				(boss.phase >= 3 && !BossActionRules::AllowElementInterruptInPhase3()))
+			{
+				state.interruptRawMilli = 0;
+			}
+			else
+			{
+				const bool raw = state.supportsRawBossInterrupt;
+				const int total = raw ? state.interruptRawMilli :
+					static_cast<int>(state.interruptRawMilli / 1000.0 * BossActionRules::InterruptBuildupMultiplier());
+				if (total > 0 && !state.Queue(state.BattleLine(std::format("{} {} {}",
+					raw ? "BOSS_RAW" : "BOSS_INT", state.interruptAction, total)), now))
+					return;
+			}
 		}
 		if (!state.bossDamage.empty())
 		{
@@ -7250,19 +7286,20 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	command += std::format(" {}", zombie.mInitialArmorExperience);
 	const bool hasMpStageBodyScale = mState->room.hasStage && !IsScoreMode() &&
 		mState->room.stage.index >= 2 && mState->room.stage.participants > 1;
-	if (mState->roomMode && (theBounce || IsScoreMode() || mState->room.difficulty >= 2 || hasMpStageBodyScale || !mState->room.activeEnemyHexes.empty() || zombie.HasPersonalCorruption()) && !zombie.mMindControlled)
-		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {}",
+	if (mState->roomMode && (theBounce || IsScoreMode() || mState->room.difficulty >= 2 || hasMpStageBodyScale || !mState->room.activeEnemyHexes.empty() || zombie.HasPersonalCorruption() || zombie.mSecondhandArmorMask != 0) && !zombie.mMindControlled)
+		command += std::format(" HEX {} {} {} {} {} {} {} {} {} {} {} {} {}",
 			std::max(zombie.mBodyHealth, zombie.mBodyMaxHealth), zombie.mHelmMaxHealth,
 			zombie.ExtraHelmMaxHealth(), zombie.mShieldMaxHealth, zombie.mEnemyHexInitialPoints,
 			std::max(zombie.mBodyMaxHealth, zombie.mEnemyHexInitialMaxHealth), zombie.mEnemyHexAge,
 			zombie.mEnemyHexBarrierTriggered ? 1 : 0, zombie.mEnemyHexBarrierHealth, zombie.mEnemyHexBarrierTicks,
-			zombie.mEnemyHexLethalRelayBuffed ? 1 : 0, zombie.mEnemyHexRepairTicks);
+			0, zombie.mEnemyHexRepairTicks, static_cast<int>(zombie.mSecondhandArmorMask & 0x7u));
 	if (mState->roomMode && zombie.HasPersonalCorruption())
 	{
 		const auto& pc = zombie.mPersonalCorruption;
-		command += std::format(" PHEX {} {} {} {} {} {}",
+		command += std::format(" PHEX {} {} {} {} {} {} {} {}",
 			pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct,
-			pc.biteBonusPct, pc.elemResistPct, static_cast<unsigned>(pc.prismaticMask));
+			pc.biteBonusPct, pc.elemResistPct, static_cast<unsigned>(pc.prismaticMask),
+			pc.globalDrBp, pc.explosiveResistBp);
 	}
 	if (mState->roomMode && zombie.mIsBlindBox)
 	{
@@ -7504,6 +7541,9 @@ void RelayClient::ReportBossInterrupt(uint64_t theActionSeq, int rawMilli)
 		mState->counteredBall = theActionSeq;
 		return;
 	}
+	const auto& boss = mState->room.stage.boss;
+	if (boss.phase >= 3 && !BossActionRules::AllowElementInterruptInPhase3())
+		return;
 	mState->interruptAction = theActionSeq;
 	mState->interruptRawMilli = rawMilli;
 }

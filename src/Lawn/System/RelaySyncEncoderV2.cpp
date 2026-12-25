@@ -2075,17 +2075,35 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			mGridShadow.erase(acq.replacedOldNetId);
 		}
 		uint16_t gridHp = ClampU16(g->mGridItemCounter);
+		uint16_t gridAux = ClampU16(static_cast<int>(g->mGridItemState));
 		if (g->mGridItemType == GRIDITEM_VASE_DROP)
 		{
 			gridHp = g->mGridItemReanimID != ReanimationID::REANIMATIONID_NULL
 				? ClampU16(g->mGridItemCounter + 1000) : 0;
+		}
+		else if (g->mGridItemType == GRIDITEM_GROUND_ARMOR)
+		{
+			const auto& a = g->mGroundArmor;
+			const uint16_t innerType = a.mHelmHp[0] > 0 ? (static_cast<uint16_t>(a.mHelmType[0]) & 0xFu) : 0u;
+			const uint16_t innerDmg = a.mHelmHp[0] > 0
+				? (static_cast<uint16_t>(GridItem::GroundArmorDamageIndex(a.mHelmHp[0], a.mHelmMaxHp[0])) & 0x3u) : 0u;
+			const uint16_t outerType = a.mHelmHp[1] > 0 ? (static_cast<uint16_t>(a.mHelmType[1]) & 0xFu) : 0u;
+			const uint16_t outerDmg = a.mHelmHp[1] > 0
+				? (static_cast<uint16_t>(GridItem::GroundArmorDamageIndex(a.mHelmHp[1], a.mHelmMaxHp[1])) & 0x3u) : 0u;
+			const uint16_t shieldType = a.mShieldHp > 0 ? (static_cast<uint16_t>(a.mShieldType) & 0x3u) : 0u;
+			const uint16_t shieldDmg = a.mShieldHp > 0
+				? (static_cast<uint16_t>(GridItem::GroundArmorDamageIndex(a.mShieldHp, a.mShieldMaxHp)) & 0x3u) : 0u;
+			gridAux = static_cast<uint16_t>(
+				innerType | (innerDmg << 4) | (outerType << 6) | (outerDmg << 10) |
+				(shieldType << 12) | (shieldDmg << 14));
+			gridHp = static_cast<uint16_t>((a.mIsSinking ? 1u : 0u) | (a.mHitFlashTicks > 0 ? 2u : 0u));
 		}
 		GridShadow cur{
 			ClampU8(static_cast<int>(g->mGridItemType)),
 			ClampU8(g->mGridY),
 			ClampU8(g->mGridX),
 			gridHp,
-			ClampU16(static_cast<int>(g->mGridItemState))
+			gridAux
 		};
 		auto it = mGridShadow.find(acq.netId);
 		if (isIFrame || acq.spawned || it == mGridShadow.end() ||

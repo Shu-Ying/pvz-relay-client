@@ -2,6 +2,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
+#include "Lawn/System/SeedTrophyFrameStyle.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -260,6 +261,7 @@ LawnApp::~LawnApp()
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
+	SeedTrophyFrameStyle::ReleaseSharedResources();
 
 	FilterEffectDisposeForApp();
 	PvzpParticleFreeDefinitions();
@@ -293,6 +295,7 @@ void LawnApp::ShutdownHook()
 	RelayTombUi::Texture() = {};
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
+	SeedTrophyFrameStyle::ReleaseSharedResources();
 	if (mBoard)
 		SavePlantStars();
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.

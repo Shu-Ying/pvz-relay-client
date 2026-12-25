@@ -176,6 +176,7 @@ struct ReplicaGridItem
 	uint16_t id = 0;
 	uint8_t kind = 0, row = 0, col = 0;
 	uint16_t hp = 0, aux = 0;
+	uint32_t sinkStartTick = 0;
 };
 
 struct TransientEffect

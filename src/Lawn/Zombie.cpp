@@ -250,10 +250,6 @@ float Zombie::EnemyHexMoveMultiplier() const
 	float speed = 1.0f + baseBonus;
 	if (EnemyHexFrenzy())
 		speed *= 1.30f;
-	if (mEnemyHexMomentumTicks > 0 && HasEnemyHex(EnemyHex::RelayMomentum))
-		speed *= 1.20f;
-	if (mEnemyHexLethalRelayBuffed)
-		speed *= 1.25f;
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch))
 		speed *= 1.0f + 0.05f * (mEnemyHexAge / 600);
 	return speed;
@@ -308,6 +304,8 @@ double Zombie::RelayFlagHealthBonus() const
 
 void Zombie::ApplyRelayStageBodyHealth()
 {
+	if (mZombieType == ZombieType::ZOMBIE_BOSS)
+		return;
 	const double aMpBonusPerSeat = ActiveGameConfig::MultiplayerBodyHealthBonusPerExtraSeat();
 	if (mApp->IsRelayRoomMatch() && !mApp->IsRelayScoreMode())
 	{
@@ -391,12 +389,31 @@ void Zombie::InitializeEnemyHexArmor()
 
 void Zombie::UpdateEnemyHexes()
 {
-	if (!mBoard || !mApp->IsRelayRoomMatch() || mMindControlled || !IsOnBoard() || IsDeadOrDying())
+	if (!mBoard || !IsOnBoard() || IsDeadOrDying())
+		return;
+	if (mArmorPickupSpeedTicks > 0)
+		--mArmorPickupSpeedTicks;
+	if (mArmorPickupHealTicks > 0)
+	{
+		--mArmorPickupHealTicks;
+		if (mHasHead && mBodyHealth > 0 && mBodyHealth < mBodyMaxHealth)
+		{
+			const int aHealPct = ActiveGameConfig::Int("enemy_hexes.armor_relay.pickupHealPercent", 25, 0, 100);
+			const int aDurTicks = std::max(1, static_cast<int>(std::lround(
+				ActiveGameConfig::Number("enemy_hexes.armor_relay.pickupDurationSec", 3.0, 0.1, 30.0) * 100.0)));
+			const bool aHalved = mElement.IsActive(ElementType::Fire) || mElement.IsActive(ElementType::Poison);
+			const uint32_t aDenom = static_cast<uint32_t>(aDurTicks) * 100u * (aHalved ? 2u : 1u);
+			const uint32_t anAcc = static_cast<uint32_t>(mArmorPickupHealCarry) +
+				static_cast<uint32_t>(mBodyMaxHealth) * static_cast<uint32_t>(aHealPct);
+			mBodyHealth = std::min(mBodyMaxHealth, mBodyHealth + static_cast<int>(anAcc / aDenom));
+			mArmorPickupHealCarry = static_cast<uint16_t>(std::min<uint32_t>(anAcc % aDenom, 65535u));
+		}
+	}
+	TryPickupGroundArmor();
+	if (mMindControlled || !mApp->IsRelayRoomMatch())
 		return;
 	if (mEnemyHexBarrierTicks > 0 && --mEnemyHexBarrierTicks == 0)
 		mEnemyHexBarrierHealth = 0;
-	if (mEnemyHexMomentumTicks > 0)
-		--mEnemyHexMomentumTicks;
 	if (mEnemyHexAge < 4800 && HasEnemyHex(EnemyHex::UnyieldingMarch))
 		++mEnemyHexAge;
 	if (!HasEnemyHex(EnemyHex::NanoRepair))
@@ -427,50 +444,260 @@ void Zombie::UpdateEnemyHexes()
 
 void Zombie::ApplyEnemyHexArrival()
 {
-	if (!mEnemyHexLethalRelayBuffed && mZombieType != ZOMBIE_BOSS && mBoard->HasEnemyHex(EnemyHex::LethalRelay))
-	{
-		// Preserve the relay movement buff without granting Explorer any armor.
-		if (mZombieType != ZOMBIE_EXPLORER)
-		{
-			if (mHelmHealth <= 0)
-			{
-				mHelmType = HELMTYPE_PAIL;
-				mHelmMaxHealth = mHelmHealth = LayeredHelmHealth(HELMTYPE_PAIL);
-				RefreshLayeredArmorTracks();
-			}
-			else if (mExtraHelmHealth <= 0)
-			{
-				mExtraHelmType = HELMTYPE_PAIL;
-				mEnemyHexExtraMaxOverride = mExtraHelmHealth = LayeredHelmHealth(HELMTYPE_PAIL);
-			}
-			else if (mShieldHealth > 0)
-				mShieldHealth = mShieldMaxHealth;
-			else
-				mExtraHelmHealth = ExtraHelmMaxHealth();
-		}
-		mEnemyHexLethalRelayBuffed = true;
-	}
-	if (HasEnemyHex(EnemyHex::RelayMomentum))
-	{
-		const auto heal = [](int& health, int maximum) {
-			if (health > 0)
-				health = std::min(maximum, health + (maximum + 2) / 5);
-		};
-		heal(mBodyHealth, mBodyMaxHealth);
-		heal(mHelmHealth, mHelmMaxHealth);
-		heal(mExtraHelmHealth, ExtraHelmMaxHealth());
-		heal(mShieldHealth, mShieldMaxHealth);
-		mEnemyHexMomentumTicks = 300;
-	}
 	RefreshEnemyHexArmorImages();
 }
 
-int Zombie::ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash)
+void Zombie::ApplyArmorPickupBuff()
+{
+	const int aDurTicks = std::max(1, static_cast<int>(std::lround(
+		ActiveGameConfig::Number("enemy_hexes.armor_relay.pickupDurationSec", 3.0, 0.1, 30.0) * 100.0)));
+	mArmorPickupSpeedTicks = static_cast<uint16_t>(std::min(aDurTicks, 6000));
+	mArmorPickupHealTicks = static_cast<uint16_t>(std::min(aDurTicks, 6000));
+	mArmorPickupHealCarry = 0;
+}
+
+void Zombie::TryDropGroundArmorOnDeath()
+{
+	if (!mBoard || !mApp || !mBoard->SupportsArmorRelayAndEggs() || mDead ||
+		IsVaseDropTarget() || mIsBlindBox || mBlowingAway ||
+		mPrototypeBoss != 0 || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED ||
+		mMoweredReanimID != ReanimationID::REANIMATIONID_NULL || !IsOnBoard() ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return;
+
+	const auto isDropHelm = [](HelmType t) {
+		return t == HELMTYPE_TRAFFIC_CONE || t == HELMTYPE_PAIL || t == HELMTYPE_FOOTBALL;
+	};
+	const auto isDropShield = [](ShieldType t) {
+		return t == SHIELDTYPE_DOOR || t == SHIELDTYPE_NEWSPAPER;
+	};
+
+	const HelmType aInnerHelm = (mHelmHealth > 0 && isDropHelm(mHelmType) && (mSecondhandArmorMask & 0x01u) == 0)
+		? mHelmType : HELMTYPE_NONE;
+	const HelmType aOuterHelm = (mExtraHelmHealth > 0 && isDropHelm(mExtraHelmType) && (mSecondhandArmorMask & 0x02u) == 0)
+		? mExtraHelmType : HELMTYPE_NONE;
+	const ShieldType aShield = (mShieldHealth > 0 && isDropShield(mShieldType) && (mSecondhandArmorMask & 0x04u) == 0)
+		? mShieldType : SHIELDTYPE_NONE;
+
+	mSecondhandArmorMask |= 0x07u;
+	if (aInnerHelm == HELMTYPE_NONE && aOuterHelm == HELMTYPE_NONE && aShield == SHIELDTYPE_NONE)
+		return;
+
+	if (!mBoard->HasEnemyHex(EnemyHex::ArmorRelay))
+	{
+		const int anEggPct = ActiveGameConfig::Int("enemy_hexes.armor_relay.easterEggDropPercent", 1, 0, 100);
+		if (anEggPct <= 0 || Sexy::Rand(100) >= anEggPct)
+			return;
+	}
+
+	const int aDeathCol = mBoard->PixelToGridXKeepOnBoard(
+		static_cast<int>(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f), static_cast<int>(mPosY));
+	const int aDeathRow = mRow;
+
+	if (mBoard->IsPoolSquare(aDeathCol, aDeathRow))
+	{
+		GroundArmorData aVisual{};
+		int aHelmSlot = 0;
+		if (aInnerHelm != HELMTYPE_NONE)
+		{
+			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aInnerHelm));
+			aVisual.mHelmType[aHelmSlot] = aInnerHelm;
+			aVisual.mHelmHp[aHelmSlot] = aVisual.mHelmMaxHp[aHelmSlot] = aHp;
+			++aHelmSlot;
+		}
+		if (aOuterHelm != HELMTYPE_NONE && aHelmSlot < 2)
+		{
+			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aOuterHelm));
+			aVisual.mHelmType[aHelmSlot] = aOuterHelm;
+			aVisual.mHelmHp[aHelmSlot] = aVisual.mHelmMaxHp[aHelmSlot] = aHp;
+		}
+		if (aShield != SHIELDTYPE_NONE)
+		{
+			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredShieldHealth(aShield));
+			aVisual.mShieldType = aShield;
+			aVisual.mShieldHp = aVisual.mShieldMaxHp = aHp;
+		}
+		mBoard->SpawnGroundArmorSinking(aDeathCol, aDeathRow, aVisual);
+		return;
+	}
+
+	if (aInnerHelm != HELMTYPE_NONE)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aInnerHelm, SHIELDTYPE_NONE,
+			mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aInnerHelm)));
+	if (aOuterHelm != HELMTYPE_NONE)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aOuterHelm, SHIELDTYPE_NONE,
+			mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aOuterHelm)));
+	if (aShield != SHIELDTYPE_NONE)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, HELMTYPE_NONE, aShield,
+			mBoard->ScaledGroundArmorMaxHealth(LayeredShieldHealth(aShield)));
+}
+
+void Zombie::TryPickupGroundArmor()
+{
+	if (!mBoard || !mApp || mDead || IsDeadOrDying() || !mHasHead ||
+		mBlowingAway || mIsBlindBox || IsVaseDropTarget() || mPrototypeBoss != 0 ||
+		!IsOnBoard() || mZombieHeight != ZombieHeight::HEIGHT_ZOMBIE_NORMAL ||
+		mThrowMotion != ZombieThrowMotion::None ||
+		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
+		return;
+
+	const bool aIsPlain = UsesPlainLayeredTracks();
+	const bool aIsImp = mZombieType == ZombieType::ZOMBIE_IMP;
+	if (!aIsPlain && !aIsImp)
+		return;
+
+	const bool aCanTakeShield = aIsPlain && mZombieType != ZombieType::ZOMBIE_DUCKY_TUBE &&
+		!mInPool && mBoard->mPlantRow[mRow] != PlantRowType::PLANTROW_POOL &&
+		mShieldType == ShieldType::SHIELDTYPE_NONE && mShieldHealth <= 0;
+	const bool aCanTakeInnerHelm = mHelmType == HelmType::HELMTYPE_NONE && mHelmHealth <= 0;
+	const bool aCanTakeOuterHelm = aIsPlain && mExtraHelmType == HelmType::HELMTYPE_NONE && mExtraHelmHealth <= 0;
+	if (!aCanTakeShield && !aCanTakeInnerHelm && !aCanTakeOuterHelm)
+		return;
+
+	const int aCol = mBoard->PixelToGridX(
+		static_cast<int>(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f), static_cast<int>(mPosY));
+	if (aCol < 0 || aCol >= MAX_GRID_SIZE_X)
+		return;
+	GridItem* aItem = mBoard->GetActiveGroundArmorAt(aCol, mRow);
+	if (!aItem)
+		return;
+
+	bool aPickedAny = false;
+	auto lockScoreOnce = [&]() {
+		if (!aPickedAny)
+		{
+			mInitialScoreValueBp = ScoreModeValueBp();
+			aPickedAny = true;
+		}
+	};
+
+	if (aCanTakeShield && aItem->mGroundArmor.mShieldHp > 0)
+	{
+		ShieldType aType = SHIELDTYPE_NONE;
+		int aHp = 0, aMaxHp = 0;
+		if (aItem->PopGroundArmorShield(aType, aHp, aMaxHp))
+		{
+			lockScoreOnce();
+			mShieldType = aType;
+			mShieldHealth = aHp;
+			mShieldMaxHealth = aMaxHp;
+			mSecondhandArmorMask |= 0x04u;
+			AttachShield();
+			UpdateShieldDamageImage();
+		}
+	}
+
+	if (aCanTakeInnerHelm && aItem->GroundArmorHelmCount() > 0)
+	{
+		HelmType aType = HELMTYPE_NONE;
+		int aHp = 0, aMaxHp = 0;
+		if (aItem->PopGroundArmorHelm(aType, aHp, aMaxHp))
+		{
+			lockScoreOnce();
+			mHelmType = aType;
+			mHelmHealth = aHp;
+			mHelmMaxHealth = aMaxHp;
+			mSecondhandArmorMask |= 0x01u;
+		}
+	}
+
+	if (aIsPlain && mExtraHelmType == HELMTYPE_NONE && mExtraHelmHealth <= 0 && aItem->GroundArmorHelmCount() > 0)
+	{
+		HelmType aType = HELMTYPE_NONE;
+		int aHp = 0, aMaxHp = 0;
+		if (aItem->PopGroundArmorHelm(aType, aHp, aMaxHp))
+		{
+			lockScoreOnce();
+			mExtraHelmType = aType;
+			mExtraHelmHealth = aHp;
+			mEnemyHexExtraMaxOverride = aMaxHp;
+			mSecondhandArmorMask |= 0x02u;
+		}
+	}
+
+	if (!aPickedAny)
+		return;
+
+	RefreshEnemyHexArmorImages();
+	ApplyArmorPickupBuff();
+	if (aItem->GroundArmorEmpty())
+		aItem->GridItemDie();
+}
+
+void Zombie::TryImpAirPickupGroundArmor()
+{
+	if (!mBoard || !mApp || !mBoard->SupportsArmorRelayAndEggs())
+		return;
+	if (mZombieType != ZombieType::ZOMBIE_IMP ||
+		mZombiePhase != ZombiePhase::PHASE_IMP_GETTING_THROWN ||
+		mThrowMotion != ZombieThrowMotion::Thrown ||
+		mBounceSource != ZombieBounceSource::None ||
+		mHasBeenBounced ||
+		mBlowingAway || IsDeadOrDying() || !mHasHead ||
+		mHelmType != HelmType::HELMTYPE_NONE || mHelmHealth > 0)
+		return;
+	if ((mThrowArmorRollState & (1u << 9)) != 0)
+		return;
+
+	const int aRawCol = mBoard->PixelToGridX(
+		static_cast<int>(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f), static_cast<int>(mPosY));
+	if (aRawCol < 0 || aRawCol >= MAX_GRID_SIZE_X || mBoard->IsPoolSquare(aRawCol, mRow))
+		return;
+	const uint16_t aColBit = static_cast<uint16_t>(1u << aRawCol);
+	if ((mThrowArmorRollState & aColBit) != 0)
+		return;
+
+	GridItem* aItem = mBoard->GetActiveGroundArmorAt(aRawCol, mRow);
+	if (!aItem || aItem->GroundArmorHelmCount() <= 0)
+		return;
+
+	mThrowArmorRollState |= aColBit;
+	const int aChance = ActiveGameConfig::Int("enemy_hexes.armor_relay.impAirPickupPercent", 1, 0, 100);
+	if (aChance <= 0 || Sexy::Rand(100) >= aChance)
+		return;
+
+	HelmType aType = HELMTYPE_NONE;
+	int aHp = 0, aMaxHp = 0;
+	if (!aItem->PopGroundArmorHelm(aType, aHp, aMaxHp))
+		return;
+
+	mInitialScoreValueBp = ScoreModeValueBp();
+	mHelmType = aType;
+	mHelmHealth = aHp;
+	mHelmMaxHealth = aMaxHp;
+	mSecondhandArmorMask |= 0x01u;
+	mThrowArmorRollState |= static_cast<uint16_t>(1u << 9);
+	ApplyArmorPickupBuff();
+	if (aItem->GroundArmorEmpty())
+		aItem->GridItemDie();
+}
+
+int Zombie::EffectiveGlobalDrBp() const
+{
+	return PersonalCorruptionActive() ? std::clamp<int>(mPersonalCorruption.globalDrBp, 0, 10000) : 0;
+}
+
+int Zombie::EffectiveExplosionResistBp() const
+{
+	return PersonalCorruptionActive() ? std::clamp<int>(mPersonalCorruption.explosiveResistBp, 0, 10000) : 0;
+}
+
+int Zombie::ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash, bool theIsExplosion, bool theApplyGlobalDr)
 {
 	if (theDamage <= 0)
 		return theDamage;
+	double aRedMult = 1.0;
 	if (thePiercingOrSplash && HasEnemyHex(EnemyHex::DeflectiveArmor))
-		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, 0.85);
+		aRedMult *= 0.85;
+	const int aExplResistBp = theIsExplosion ? EffectiveExplosionResistBp() : 0;
+	if (aExplResistBp > 0)
+		aRedMult *= (1.0 - aExplResistBp / 10000.0);
+	const int aGlobalDrBp = theApplyGlobalDr ? EffectiveGlobalDrBp() : 0;
+	if (aGlobalDrBp > 0)
+		aRedMult *= (1.0 - aGlobalDrBp / 10000.0);
+	if (aRedMult < 1.0)
+		theDamage = AttributeResolution::ApplyIndependentMultiplier(
+			theDamage, AttributeResolution::ResolveDamageReduction(aRedMult));
 	if (mEnemyHexInitialPoints >= 6 && HasEnemyHex(EnemyHex::DamageCap))
 		theDamage = std::min(theDamage, std::max(250, mEnemyHexInitialMaxHealth / 5));
 	if (!mEnemyHexBarrierTriggered && HasEnemyHex(EnemyHex::EmergencyBarrier))
@@ -665,10 +892,15 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mBlindBoxRealShieldType = ShieldType::SHIELDTYPE_NONE;
 	mBlindBoxRealBodyMaxHealth = 0;
 	mIsEnraged = false;
+	mSecondhandArmorMask = 0;
+	mArmorPickupSpeedTicks = 0;
+	mArmorPickupHealTicks = 0;
+	mArmorPickupHealCarry = 0;
+	mThrowArmorRollState = 0;
 	mInitialArmorExperience = 0;
 	mInitialScoreValueBp = -1;
 	mEnemyHexInitialPoints = mEnemyHexInitialMaxHealth = mEnemyHexAge = 0;
-	mEnemyHexBarrierHealth = mEnemyHexBarrierTicks = mEnemyHexMomentumTicks = mEnemyHexRepairTicks = 0;
+	mEnemyHexBarrierHealth = mEnemyHexBarrierTicks = mEnemyHexRepairTicks = 0;
 	mEnemyHexBarrierTriggered = mEnemyHexLethalRelayBuffed = mEnemyHexDeathBurst = false;
 	mEnemyHexExtraMaxOverride = 0;
 	mPersonalCorruption = {};
@@ -1408,7 +1640,8 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	if (mApp->UsesRelayCombatRules() && ActiveGameConfig::HasOverrides() &&
 		(theType != ZOMBIE_BOSS || (mBoard && mBoard->IsRelayZombossStage())))
 	{
-		mBodyHealth = ActiveGameConfig::Int("zombie_health." + std::to_string(static_cast<int>(theType)), mBodyHealth, 1, 60000);
+		const int aMaxBodyHealth = theType == ZOMBIE_BOSS ? 2000000 : 60000;
+		mBodyHealth = ActiveGameConfig::Int("zombie_health." + std::to_string(static_cast<int>(theType)), mBodyHealth, 1, aMaxBodyHealth);
 		if (mHelmHealth > 0)
 			mHelmHealth = ActiveGameConfig::Int("armor.helm." + std::to_string(static_cast<int>(mHelmType)), mHelmHealth, 1, 8000);
 		if (mShieldHealth > 0)
@@ -3247,7 +3480,7 @@ void Zombie::UpdateZombieSnorkel()
 	{
 		if (!mHasHead)
 		{
-			TakeDamage(1800, 9U);
+			TakeDamage(1800, 9U | (1U << DamageFlags::DAMAGE_BYPASSES_GLOBAL_DR));
 		}
 		else if (aWaterway && TryWaterwayTurn())
 		{
@@ -3825,6 +4058,7 @@ void Zombie::StartThrownZombie(float theX, float theAltitude, float theVelX, flo
 	mThrowMotion = ZombieThrowMotion::Thrown;
 	mThrowMotionTicks = 0;
 	mHasBeenBounced = false;
+	mThrowArmorRollState = 0;
 	mZombiePhase = PHASE_IMP_GETTING_THROWN;
 	mPosX = theX;
 	mPosY = GetPosYBasedOnRow(mRow);
@@ -4081,9 +4315,13 @@ void Zombie::UpdateThrownZombie()
 	const int aCol = mBoard->PixelToGridXKeepOnBoard(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f, mPosY);
 	const bool aHighGround = mBoard->mGridSquareType[aCol][mRow] == GRIDSQUARE_HIGH_GROUND;
 	if (mAltitude > (aHighGround ? HIGH_GROUND_HEIGHT : 0.0f))
+	{
+		TryImpAirPickupGroundArmor();
 		return;
+	}
 	if (UmbrellaWear::Bounce(mBoard->FindUmbrellaPlant(aCol, mRow), *this, ZombieBounceSource::Umbrella))
 		return;
+	TryImpAirPickupGroundArmor();
 	mOnHighGround = aHighGround;
 	LandThrownZombie();
 }
@@ -4342,7 +4580,7 @@ void Zombie::UpdateZombieSquashHead()
 						Rect aZombieRect = aZombie->GetZombieRect();
 						if (GetRectOverlap(aAttackRect, aZombieRect) > (aZombie->mZombieType == ZombieType::ZOMBIE_FOOTBALL ? -20 : 0))
 						{
-							aZombie->TakeDamage(1800, 18U, RelayHypnotizedAttackSource(), DamageTag::Normal, mCharmOwnerSeat);
+							aZombie->TakeDamage(1800, 18U | (1U << DamageFlags::DAMAGE_BYPASSES_GLOBAL_DR), RelayHypnotizedAttackSource(), DamageTag::Normal, mCharmOwnerSeat);
 						if (aZombie->mBodyHealth <= 0 || aZombie->IsDeadOrDying())
 							aZombie->mLastZombieAttackerID = mBoard->ZombieGetID(this);
 						}
@@ -4374,7 +4612,7 @@ void Zombie::UpdateZombieSquashHead()
 		aHeadReanim->ReanimationDie();
 		mSpecialHeadReanimID = ReanimationID::REANIMATIONID_NULL;
 
-		TakeDamage(1800, 9U);
+		TakeDamage(1800, 9U | (1U << DamageFlags::DAMAGE_BYPASSES_GLOBAL_DR));
 	}
 }
 
@@ -5381,7 +5619,7 @@ void Zombie::DropHead(unsigned int theDamageFlags)
 		StopEating();
 	mHasHead = false;
 	SetupReanimForLostHead();
-	if (UsesLayeredArmor())
+	if (UsesPlainLayeredTracks())
 		RefreshLayeredArmorTracks();
 	if (mZombieType == ZOMBIE_EXPLORER || TestBit(theDamageFlags, DamageFlags::DAMAGE_DOESNT_LEAVE_BODY))
 	{
@@ -6063,6 +6301,9 @@ void Zombie::UpdateZombieWalking()
 	const float aVaseSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		(mBoard ? mBoard->VaseDropMoveMultiplier(this) : 1.0f) * EnemyHexMoveMultiplier(),
 		0.0, aFrozenPoolBoost + anIceTrackBoost, aSnowSkatingRatio * (1.0 + aVehicleBoost) * (1.0 + aClimbingBoost)));
+	const float aPickupSpeed = mArmorPickupSpeedTicks > 0
+		? (1.0f + ActiveGameConfig::Int("enemy_hexes.armor_relay.pickupMoveSpeedPercent", 20, 0, 200) / 100.0f)
+		: 1.0f;
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	const float aJackRush = JackRushMoveMultiplier();
 	if (aBodyReanim)
@@ -6106,7 +6347,7 @@ void Zombie::UpdateZombieWalking()
 		// Both the ground animation and the velocity path already include the wave bonus.
 		const float explorer = mZombieType == ZOMBIE_EXPLORER ? ExplorerState::Speed() : 1.0f;
 		const float aGroundScale = aUsedGroundTrack ? aJackRush : 1.0f;
-		const float finalFactor = aVaseSpeed * explorer * (aUsedGroundTrack ? 1.0f : aJackRush) * GroundSlowMultiplier(aMoveRatio);
+		const float finalFactor = aVaseSpeed * explorer * aPickupSpeed * (aUsedGroundTrack ? 1.0f : aJackRush) * GroundSlowMultiplier(aMoveRatio);
 		aSpeed *= std::min(finalFactor, walkLimit / std::max(1.0f, aMutatorSpeed * aGroundScale));
 		if (IsWalkingBackwards() || mZombiePhase == ZombiePhase::PHASE_DANCER_DANCING_IN)
 		{
@@ -6170,7 +6411,7 @@ void Zombie::UpdateZombieWalking()
 		if (doWalk)
 		{
 			const float aMoveRatio = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_SPEED_FACTOR) : 1.0f;
-			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * std::min(walkLimit, aMutatorSpeed * aVaseSpeed * aJackRush);
+			const float aSpeed = mVelX * aMoveRatio * GroundSlowMultiplier(aMoveRatio) * std::min(walkLimit, aMutatorSpeed * aVaseSpeed * aJackRush * aPickupSpeed);
 
 			if (IsWalkingBackwards())
 			{
@@ -8030,6 +8271,13 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 			aBodyReanim->mExtraAdditiveColor = Color::White;
 			aBodyReanim->mEnableExtraAdditiveDraw = true;
 		}
+		else if (mMindControlled)
+		{
+			aBodyReanim->mColorOverride = ZOMBIE_MINDCONTROLLED_COLOR;
+			aBodyReanim->mColorOverride.mAlpha = aFadeAlpha;
+			aBodyReanim->mExtraAdditiveColor = aBodyReanim->mColorOverride;
+			aBodyReanim->mEnableExtraAdditiveDraw = true;
+		}
 		else
 		{
 			aBodyReanim->mColorOverride = Color(255, 255, 255, aFadeAlpha);
@@ -8045,7 +8293,7 @@ void Zombie::DrawReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, int t
 
 		g->mTransX += aShieldHitOffset;
 		aBodyReanim->DrawRenderGroup(g, RENDER_GROUP_SHIELD);
-		if (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER && mShieldHealth > 0)
+		if (UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER && mShieldHealth > 0)
 			DrawLayeredNewspaper(g, aBodyReanim);
 		g->mTransX -= aShieldHitOffset;
 	}
@@ -8247,6 +8495,17 @@ bool Zombie::UsesLayeredArmor() const
 	return SupportsLayeredArmor(mZombieType);
 }
 
+bool Zombie::UsesPlainLayeredTracks(ZombieType theType)
+{
+	return theType == ZOMBIE_NORMAL || theType == ZOMBIE_TRAFFIC_CONE ||
+		theType == ZOMBIE_PAIL || theType == ZOMBIE_DOOR || theType == ZOMBIE_DUCKY_TUBE;
+}
+
+bool Zombie::UsesPlainLayeredTracks() const
+{
+	return UsesPlainLayeredTracks(mZombieType);
+}
+
 void Zombie::EquipLayeredArmor(HelmType theHelm, HelmType theExtraHelm, ShieldType theShield)
 {
 	if (theHelm == HELMTYPE_NONE)
@@ -8278,7 +8537,7 @@ void Zombie::RestoreArmor(HelmType theHelm, int theHelmHp, HelmType theExtraHelm
 		return;
 	constexpr unsigned int aFlags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH) |
 		(1U << DAMAGE_EXACT_ARMOR_LOSS);
-	if (UsesLayeredArmor())
+	if (UsesPlainLayeredTracks())
 	{
 		if (mShieldType != SHIELDTYPE_NONE)
 			DetachShield();
@@ -8301,6 +8560,12 @@ void Zombie::RestoreArmor(HelmType theHelm, int theHelmHp, HelmType theExtraHelm
 			UpdateShieldDamageImage();
 		}
 		RefreshLayeredArmorTracks();
+	}
+	else if (mZombieType == ZOMBIE_IMP)
+	{
+		mHelmMaxHealth = LayeredHelmHealth(theHelm);
+		mHelmHealth = std::clamp(theHelmHp, 0, mHelmMaxHealth);
+		mHelmType = mHelmHealth > 0 ? theHelm : HELMTYPE_NONE;
 	}
 	else
 	{
@@ -8476,7 +8741,7 @@ Image* Zombie::LayeredHelmImage(HelmType theType, int theStage)
 
 void Zombie::RefreshLayeredArmorTracks()
 {
-	if (!UsesLayeredArmor())
+	if (!UsesPlainLayeredTracks())
 		return;
 	auto* aBody = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (!aBody)
@@ -8502,7 +8767,7 @@ void Zombie::RefreshEnemyHexArmorImages()
 {
 	if (mShieldHealth > 0)
 		UpdateShieldDamageImage();
-	if (UsesLayeredArmor())
+	if (UsesPlainLayeredTracks())
 		RefreshLayeredArmorTracks();
 	else if (mHelmType == HELMTYPE_PAIL || mHelmType == HELMTYPE_FOOTBALL || mHelmType == HELMTYPE_TRAFFIC_CONE)
 	{
@@ -8519,9 +8784,9 @@ ZombieHelmVisual Zombie::GetHelmVisual()
 	if (!mHasHead)
 		return aVisual;
 
-	aVisual.headAnchored = !UsesLayeredArmor();
-	const bool aCustomInner = (mZombieType == ZOMBIE_IMP || mEnemyHexLethalRelayBuffed || mExtraHelmHealth > 0) &&
-		mZombieType != ZOMBIE_PAIL && mHelmType == HELMTYPE_PAIL;
+	aVisual.headAnchored = !UsesPlainLayeredTracks();
+	const bool aCustomInner = (mZombieType == ZOMBIE_IMP && LayeredHelmHealth(mHelmType) > 0) ||
+		(mExtraHelmHealth > 0 && mZombieType != ZOMBIE_PAIL && mHelmType == HELMTYPE_PAIL);
 	if (mHelmHealth > 0 && (!aVisual.headAnchored || aCustomInner) && LayeredHelmHealth(mHelmType) > 0)
 		aVisual.inner = {mHelmType, static_cast<uint8_t>(GetHelmDamageIndex())};
 	if (mExtraHelmHealth > 0 && LayeredHelmHealth(mExtraHelmType) > 0)
@@ -8571,7 +8836,7 @@ bool Zombie::GetLayeredNewspaperDrawInfo(Reanimation* theBody, Image*& theImage,
 {
 	ArmorTrackPose aPose;
 	theImage = GetShieldDamageIndex() == 2 ? IMAGE_REANIM_ZOMBIE_PAPER_PAPER3 : IMAGE_REANIM_ZOMBIE_PAPER_PAPER2;
-	if (!UsesLayeredArmor() || mShieldType != SHIELDTYPE_NEWSPAPER || mShieldHealth <= 0 ||
+	if (!UsesPlainLayeredTracks() || mShieldType != SHIELDTYPE_NEWSPAPER || mShieldHealth <= 0 ||
 		!theBody || !theImage || !IMAGE_REANIM_ZOMBIE_SCREENDOOR1 || !ReadArmorTrackPose(theBody, "anim_screendoor", aPose))
 		return false;
 
@@ -9921,7 +10186,7 @@ void Zombie::StartEating()
 				ReanimShowPrefix("Zombie_dolphinrider_dolphin", RENDER_GROUP_HIDDEN);
 		}
 
-		if (mShieldType == SHIELDTYPE_DOOR || (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER))
+		if (mShieldType == SHIELDTYPE_DOOR || (UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER))
 		{
 			ShowDoorArms(false);
 		}
@@ -10013,7 +10278,7 @@ void Zombie::StopEating()
 		StartWalkAnim(20);
 	}
 
-	if (mShieldType == SHIELDTYPE_DOOR || (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER))
+	if (mShieldType == SHIELDTYPE_DOOR || (UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER))
 	{
 		AttachShield();
 	}
@@ -10719,6 +10984,7 @@ void Zombie::DieWithLoot()
 	if (!mDead) AwardBonkEnergy();
 	if (IsVaseDropTarget())
 		return;
+	TryDropGroundArmorOnDeath();
 	DieNoLoot();
 	DropLoot();
 }
@@ -11228,7 +11494,8 @@ int Zombie::TakeExtraHelmDamage(int theDamage, unsigned int theFlags)
 	{
 		mExtraHelmType = HELMTYPE_NONE;
 		mEnemyHexExtraMaxOverride = 0;
-		if (UsesLayeredArmor())
+		mSecondhandArmorMask &= ~0x02u;
+		if (UsesPlainLayeredTracks())
 			RefreshLayeredArmorTracks();
 	}
 	return aRemaining;
@@ -11238,7 +11505,9 @@ void Zombie::DropHelm(unsigned int theDamageFlags)
 {
 	if (mHelmType == HelmType::HELMTYPE_NONE)
 		return;
-	if (mHelmType == HELMTYPE_PAIL && !UsesLayeredArmor() && mZombieType != ZOMBIE_PAIL)
+	mSecondhandArmorMask &= ~0x01u;
+	if ((mZombieType == ZOMBIE_IMP && LayeredHelmHealth(mHelmType) > 0) ||
+		(mHelmType == HELMTYPE_PAIL && !UsesPlainLayeredTracks() && mZombieType != ZOMBIE_PAIL))
 	{
 		mHelmType = HELMTYPE_NONE;
 		mHelmHealth = mHelmMaxHealth = 0;
@@ -11250,7 +11519,7 @@ void Zombie::DropHelm(unsigned int theDamageFlags)
 	float aPosX = mPosX + aDrawPos.mImageOffsetX + aDrawPos.mHeadX + 14.0f;
 	float aPosY = mPosY + aDrawPos.mImageOffsetY + aDrawPos.mHeadY + aDrawPos.mBodyY + 18.0f;
 	ParticleEffect aEffect = ParticleEffect::PARTICLE_NONE;
-	if (UsesLayeredArmor())
+	if (UsesPlainLayeredTracks())
 	{
 		mHelmType = HELMTYPE_NONE;
 		mHelmHealth = 0;
@@ -11320,47 +11589,42 @@ int Zombie::TakeHelmDamage(int theDamage, unsigned int theDamageFlags, SeedType 
 	int aDamageIndexAfterDamage = GetHelmDamageIndex();
 	if (aDamageIndexBeforeDamage != aDamageIndexAfterDamage)
 	{
-		if (UsesLayeredArmor())
+		if (UsesPlainLayeredTracks())
 		{
 			RefreshLayeredArmorTracks();
 			return aDamageRemaining;
 		}
 		Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
-		if (mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE && aDamageIndexAfterDamage == 1 && aBodyReanim)
+		if (mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE && aDamageIndexAfterDamage == 1 && aBodyReanim && aBodyReanim->TrackExists("anim_cone"))
 		{
 			aBodyReanim->SetImageOverride("anim_cone", IMAGE_REANIM_ZOMBIE_CONE2);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE && aDamageIndexAfterDamage == 2 && aBodyReanim)
+		else if (mHelmType == HelmType::HELMTYPE_TRAFFIC_CONE && aDamageIndexAfterDamage == 2 && aBodyReanim && aBodyReanim->TrackExists("anim_cone"))
 		{
 			aBodyReanim->SetImageOverride("anim_cone", IMAGE_REANIM_ZOMBIE_CONE3);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_PAIL && aDamageIndexAfterDamage == 1)
+		else if (mHelmType == HelmType::HELMTYPE_PAIL && aDamageIndexAfterDamage == 1 && aBodyReanim && aBodyReanim->TrackExists("anim_bucket"))
 		{
 			aBodyReanim->SetImageOverride("anim_bucket", IMAGE_REANIM_ZOMBIE_BUCKET2);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_PAIL && aDamageIndexAfterDamage == 2)
+		else if (mHelmType == HelmType::HELMTYPE_PAIL && aDamageIndexAfterDamage == 2 && aBodyReanim && aBodyReanim->TrackExists("anim_bucket"))
 		{
-			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetImageOverride("anim_bucket", IMAGE_REANIM_ZOMBIE_BUCKET3);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_DIGGER && aDamageIndexAfterDamage == 1)
+		else if (mHelmType == HelmType::HELMTYPE_DIGGER && aDamageIndexAfterDamage == 1 && aBodyReanim && aBodyReanim->TrackExists("Zombie_digger_hardhat"))
 		{
-			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetImageOverride("Zombie_digger_hardhat", IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT2);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_DIGGER && aDamageIndexAfterDamage == 2)
+		else if (mHelmType == HelmType::HELMTYPE_DIGGER && aDamageIndexAfterDamage == 2 && aBodyReanim && aBodyReanim->TrackExists("Zombie_digger_hardhat"))
 		{
-			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetImageOverride("Zombie_digger_hardhat", IMAGE_REANIM_ZOMBIE_DIGGER_HARDHAT3);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_FOOTBALL && aDamageIndexAfterDamage == 1)
+		else if (mHelmType == HelmType::HELMTYPE_FOOTBALL && aDamageIndexAfterDamage == 1 && aBodyReanim && aBodyReanim->TrackExists("zombie_football_helmet"))
 		{
-			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetImageOverride("zombie_football_helmet", IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET2);
 		}
-		else if (mHelmType == HelmType::HELMTYPE_FOOTBALL && aDamageIndexAfterDamage == 2)
+		else if (mHelmType == HelmType::HELMTYPE_FOOTBALL && aDamageIndexAfterDamage == 2 && aBodyReanim && aBodyReanim->TrackExists("zombie_football_helmet"))
 		{
-			PVZP_ASSERT(aBodyReanim);
 			aBodyReanim->SetImageOverride("zombie_football_helmet", IMAGE_REANIM_ZOMBIE_FOOTBALL_HELMET3);
 		}
 		else if (mHelmType == HelmType::HELMTYPE_WALLNUT && aDamageIndexAfterDamage == 1)
@@ -11536,6 +11800,7 @@ void Zombie::ApplyElectricChar(SeedType source, int owner)
 	mElectricCharred = true;
 	mElectricCharTimer = ElectricCharTicks;
 	EnemyHexDeathBurst();
+	TryDropGroundArmorOnDeath();
 	DropLoot();
 	AttachmentDie(mAttachmentID);
 	// Share the terminal animation slot with mower deaths (mutually exclusive phases).
@@ -11831,6 +12096,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	{
 		mBodyHealth = 0;
 		TryHypnoContagion();
+		TryDropGroundArmorOnDeath();
 		PlayDeathAnim(theDamageFlags, anAshDeath);
 		DropLoot();
 	}
@@ -12136,8 +12402,22 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	// Reaction multipliers cannot turn a fully blocked hit into a reaction.
 	const bool aPiercingOrSplash = TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING) ||
 		theDamageTag == DamageTag::Explosive;
-	const int aProvisionalDamage = aPiercingOrSplash && HasEnemyHex(EnemyHex::DeflectiveArmor)
-		? AttributeResolution::ApplyIndependentMultiplier(theDamage, 0.85) : theDamage;
+	const bool aIsExplosion = TestBit(theDamageFlags, DAMAGE_EXPLOSION);
+	const bool aGlobalDrExcluded = theSource == SEED_SQUASH ||
+		TestBit(theDamageFlags, DAMAGE_BYPASSES_GLOBAL_DR) ||
+		TestBit(theDamageFlags, DAMAGE_PYRO_TICK) ||
+		(theSource == SEED_NONE && TestBit(theDamageFlags, DAMAGE_DOESNT_CAUSE_FLASH));
+	const bool aApplyGlobalDr = !aGlobalDrExcluded;
+	double aProvRedMult = 1.0;
+	if (aPiercingOrSplash && HasEnemyHex(EnemyHex::DeflectiveArmor))
+		aProvRedMult *= 0.85;
+	if (aIsExplosion && EffectiveExplosionResistBp() > 0)
+		aProvRedMult *= (1.0 - EffectiveExplosionResistBp() / 10000.0);
+	if (aApplyGlobalDr && EffectiveGlobalDrBp() > 0)
+		aProvRedMult *= (1.0 - EffectiveGlobalDrBp() / 10000.0);
+	const int aProvisionalDamage = aProvRedMult < 1.0
+		? AttributeResolution::ApplyIndependentMultiplier(theDamage, AttributeResolution::ResolveDamageReduction(aProvRedMult))
+		: theDamage;
 	const int aCappedDamage = mEnemyHexInitialPoints >= 6 && HasEnemyHex(EnemyHex::DamageCap)
 		? std::min(aProvisionalDamage, std::max(250, mEnemyHexInitialMaxHealth / 5)) : aProvisionalDamage;
 	const int aBarrier = !mEnemyHexBarrierTriggered && HasEnemyHex(EnemyHex::EmergencyBarrier)
@@ -12173,7 +12453,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	}
 	const bool aCanApplyHitChill = !TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_NO_CHILL));
 
-	theDamage = ApplyEnemyHexDamage(theDamage, aPiercingOrSplash);
+	theDamage = ApplyEnemyHexDamage(theDamage, aPiercingOrSplash, aIsExplosion, aApplyGlobalDr);
 	if (theDamage <= 0)
 		return false;
 	int aDamageRemaining = theDamage;
@@ -12540,7 +12820,8 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
 			return false;
 		}
 
-		if (mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT &&
+		if (mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_ENTER &&
+			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT &&
 			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT &&
 			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_SPIT)
 		{
@@ -13010,6 +13291,7 @@ bool Zombie::ApplyButter()
 void Zombie::MowDown()
 {
 	mDeathBoxPending = false;
+	mSecondhandArmorMask |= 0x07u;
 	SpreadPoisonOnDeath();
 	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED || mZombieType == ZombieType::ZOMBIE_BOSS)
 		return;
@@ -13901,10 +14183,11 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		mZombiePhase == PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT && aDeltaGauge > 0.0f)
 	{
 		const auto& boss = mBoard->ActiveBossInfo();
+		const bool aAllowElementInterrupt = boss.phase < 3 || BossActionRules::AllowElementInterruptInPhase3();
 		const bool counter = (mIsFireBall && theType == ElementType::Ice) ||
 			(!mIsFireBall && theType == ElementType::Fire);
-		if (counter && !theEnvironmental && mBoard->IsLocalPlantOwner(theOwnerPlayerId) && boss.actionCol == 0 &&
-			boss.action == 1 && boss.actionSeq == mBossActionSeq &&
+		if (aAllowElementInterrupt && counter && !theEnvironmental && mBoard->IsLocalPlantOwner(theOwnerPlayerId) &&
+			boss.actionCol == 0 && boss.action == 1 && boss.actionSeq == mBossActionSeq &&
 			boss.actionRemainingMs > 3500)
 		{
 			// Keep fractional hits. The room applies the boss multiplier to the cumulative report.
@@ -14179,7 +14462,7 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 	constexpr unsigned int aFlags = 1U << DamageFlags::DAMAGE_DOESNT_CAUSE_FLASH;
 	if (mElementReactions.mShockedVulnTimer > 0)
 		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, ZombieElementComponent::ShockVulnMultiplier);
-	theDamage = ApplyEnemyHexDamage(theDamage, false);
+	theDamage = ApplyEnemyHexDamage(theDamage, false, false, false);
 	// Poison starts at the outer helmet, without running direct-hit modifiers or reactions.
 	if (theType == ElementType::Poison)
 		theDamage = TakeHelmetLayersDamage(theDamage, aFlags, theSource, theOwnerPlayerId, 0, true);
@@ -14227,6 +14510,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	if (IsDeadOrDying())
 		return;
 	SetBit(theDamageFlags, DAMAGE_HITS_POPPING_JACK, true);
+	SetBit(theDamageFlags, DAMAGE_EXPLOSION, true);
 	const bool aSourceResolved = TestBit(theDamageFlags, DAMAGE_SOURCE_RESOLVED);
 	const bool aCritical = !aSourceResolved &&
 		TryPlantDamageCrit(theDamage, theDamageFlags, theSource, theDamageTag, theOwnerPlayerId, theCritSnapshot, theSourcePlantId);
@@ -14267,6 +14551,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		(theDamageTag == DamageTag::Fire && mElement.IsActive(ElementType::Fire) ? ZombieElementComponent::BurningFireMultiplier : 1.0));
 
 	if (mBodyHealth >= aFinalDamage || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		EffectiveExplosionResistBp() > 0 || EffectiveGlobalDrBp() > 0 ||
 		(mEnemyHexInitialPoints >= 6 && HasEnemyHex(EnemyHex::DamageCap)) ||
 		((!mEnemyHexBarrierTriggered || mEnemyHexBarrierHealth > 0) && HasEnemyHex(EnemyHex::EmergencyBarrier)) ||
 		((TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING) || theDamageTag == DamageTag::Explosive) &&
@@ -14372,6 +14657,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		mPhaseCounter = 300;
 		mJustGotShotCounter = 0;
 		RecordStarKill(aKillSource, theOwnerPlayerId);
+		TryDropGroundArmorOnDeath();
 		DropLoot();
 
 		if (mZombieType == ZombieType::ZOMBIE_BALLOON)
@@ -14401,8 +14687,10 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 void Zombie::AttachShield()
 {
 	const char* aTrackName;
-	Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
-	if (mShieldType == SHIELDTYPE_DOOR || (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER))
+	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
+	if (!aBodyReanim)
+		return;
+	if (mShieldType == SHIELDTYPE_DOOR || (UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER))
 	{
 		ShowDoorArms(true);
 		ReanimShowPrefix("Zombie_outerarm_screendoor", RENDER_GROUP_OVER_SHIELD);
@@ -14425,17 +14713,18 @@ void Zombie::AttachShield()
 	}
 
 	aBodyReanim->AssignRenderGroupToTrack(aTrackName,
-		UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER ? RENDER_GROUP_HIDDEN : RENDER_GROUP_SHIELD);
+		UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER ? RENDER_GROUP_HIDDEN : RENDER_GROUP_SHIELD);
 }
 
 void Zombie::DetachShield()
 {
 	mCarriedLadders = 0;
 	mDoorReflectionHits = 0;
+	mSecondhandArmorMask &= ~0x04u;
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	if (aBodyReanim)
 	{
-		if (mShieldType == SHIELDTYPE_DOOR || (UsesLayeredArmor() && mShieldType == SHIELDTYPE_NEWSPAPER))
+		if (mShieldType == SHIELDTYPE_DOOR || (UsesPlainLayeredTracks() && mShieldType == SHIELDTYPE_NEWSPAPER))
 		{
 			ReanimShowTrack("anim_screendoor", RENDER_GROUP_HIDDEN);
 			aBodyReanim->SetImageOverride("anim_screendoor", nullptr);
@@ -16104,9 +16393,10 @@ void Zombie::UpdateBoss()
 		mBossMode = mode;
 		if (mBossMode >= 2)
 			ApplyBossSmokeParticles(true);
-		// A cancelled ball (column != 0) is no longer charging; drop stale accumulation
-		// so it cannot leak into a later ball or keep a warning countdown alive.
-		if (aBoss.action != 1 || aBoss.actionCol != 0 || aBoss.actionRemainingMs <= 3500)
+		// A cancelled ball (column != 0) is no longer charging, and P3 disables element
+		// charge interrupts by default; drop stale accumulation so it cannot leak.
+		if (aBoss.action != 1 || aBoss.actionCol != 0 || aBoss.actionRemainingMs <= 3500 ||
+			(aBoss.phase >= 3 && !BossActionRules::AllowElementInterruptInPhase3()))
 			mChargeInterruptProgress = 0;
 		if (aBoss.action != 1 &&
 			(mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER ||

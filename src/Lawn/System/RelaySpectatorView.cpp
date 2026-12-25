@@ -1,6 +1,7 @@
 #include "RelaySpectatorView.h"
 #include "RelaySyncReplicaV2.h"
 #include "BattleLighting.h"
+#include "SeedTrophyFrameStyle.h"
 #include "SpectatorFrameMath.h"
 #include <chrono>
 #include "graphics/GLImage.h"
@@ -3044,11 +3045,15 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
     const bool hasBonusSlot = (frame.seedSlots[numPackets - 1].effects & 8) != 0;
     const int lockedSlot = board.StageLockedSlot(numPackets, hasBonusSlot ? numPackets - 1 : -1, false);
     const int extraWidth = board.GetSeedBankExtraWidth(numPackets);
+    const uint8_t trophyTier = SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(&board);
+    Image* bankImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, trophyTier);
     Graphics bank(*graphics);
     bank.Translate(board.GetSeedBankHudX(), 0);
-    const Rect srcRect(IMAGE_SEEDBANK->mWidth - extraWidth - 12, 0, extraWidth + 12, IMAGE_SEEDBANK->mHeight);
-    bank.DrawImage(IMAGE_SEEDBANK, 0, 0);
-    bank.DrawImage(IMAGE_SEEDBANK, IMAGE_SEEDBANK->mWidth - 12, 0, srcRect);
+    const Rect srcRect(bankImg->mWidth - extraWidth - 12, 0, extraWidth + 12, bankImg->mHeight);
+    bank.DrawImage(bankImg, 0, 0);
+    bank.DrawImage(bankImg, bankImg->mWidth - 12, 0, srcRect);
+    if (trophyTier > 0)
+        SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(&bank, 0, 0, bankImg->mWidth + extraWidth, bankImg->mHeight, trophyTier);
 
     for (int i = 0; i < numPackets; ++i)
         if (frame.seedSlots[i].magazine)

@@ -55,7 +55,7 @@ struct DualHudDrawContext
 
 CoopHudLayout::TopHudLayout GetLayout(const LawnApp& app, int slots = 0, bool remoteGlove = false);
 Sexy::Rect GloveRect(const CoopHudLayout::TopHudLayout& layout);
-void DrawGlove(LawnApp& app, Sexy::Graphics* g, const Sexy::Rect& rect, bool coop, bool held, int ticks, bool local);
+void DrawGlove(LawnApp& app, Sexy::Graphics* g, const Sexy::Rect& rect, bool coop, bool held, int ticks, bool local, int trophyTier = 0);
 Sexy::Rect SlotRect(const CoopHudLayout::TopHudLayout& layout, int owner, int displayOrder);
 Sexy::Rect ToolRect(const CoopHudLayout::TopHudLayout& layout, int owner);
 Sexy::Rect MenuRect(const LawnApp& app);

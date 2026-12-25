@@ -208,13 +208,27 @@ AugmentTestDialog::AugmentTestDialog(LawnApp* theApp)
 		mTab = Tab::Battle;
 }
 
-std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerks() const
+std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerksForQuality(RelayPerkQuality theQuality)
 {
 	std::vector<const RelayPerkDefinition*> aPerks;
 	for (const auto& aPerk : GetRelayPerkDefinitions())
-		if (aPerk.IsCommon() || aPerk.OfferQuality() == mQuality)
+		if (aPerk.SupportsQuality(theQuality))
 			aPerks.push_back(&aPerk);
 	return aPerks;
+}
+
+std::vector<const RelayPerkDefinition*> AugmentTestDialog::VisiblePerks() const
+{
+	return VisiblePerksForQuality(mQuality);
+}
+
+static std::vector<size_t> ActiveEnemyHexIndices()
+{
+	std::vector<size_t> out;
+	for (size_t i = 0; i < EnemyHexDefinitions.size(); ++i)
+		if (!EnemyHexDefinitions[i].retired)
+			out.push_back(i);
+	return out;
 }
 
 int AugmentTestDialog::ItemCount() const
@@ -226,7 +240,7 @@ int AugmentTestDialog::ItemCount() const
 	if (mTab == Tab::Enemy)
 	{
 		if (mEnemySub == EnemySub::EnemyHex)
-			return static_cast<int>(EnemyHexDefinitions.size());
+			return static_cast<int>(ActiveEnemyHexIndices().size());
 		if (mEnemySub == EnemySub::Corruption)
 			return static_cast<int>(PersonalCorruptionAffixDefinitions.size());
 	}
@@ -235,6 +249,8 @@ int AugmentTestDialog::ItemCount() const
 
 void AugmentTestDialog::ChangeStack(const RelayPerkDefinition& thePerk, int theDelta)
 {
+	if (theDelta > 0 && !thePerk.SupportsQuality(mQuality))
+		return;
 	auto& aPerks = mApp->mAugmentTest.perks;
 	const auto aMatch = std::ranges::find_if(aPerks, [&](const auto& aHeld) {
 		return aHeld.definition == &thePerk && aHeld.quality == mQuality;
@@ -365,8 +381,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 	}
 	else if (mTab == Tab::Enemy)
 	{
-		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", "Enemy Hex (19)"), mEnemySub != EnemySub::EnemyHex);
-		aButton(EnemySub1, mApp->GetString("HEX_TEST_SUB_CORRUPT", "Corruption (7)"), mEnemySub != EnemySub::Corruption);
+		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", "Enemy Hex (17)"), mEnemySub != EnemySub::EnemyHex);
+		aButton(EnemySub1, mApp->GetString("HEX_TEST_SUB_CORRUPT", "Corruption (9)"), mEnemySub != EnemySub::Corruption);
 		aButton(EnemySub2, mApp->GetString("HEX_TEST_SUB_MODES", "Modes & Finish"), mEnemySub != EnemySub::ModesAndFinish);
 		aButton(EnemyClearBtn, mApp->GetString("HEX_TEST_CLEAR_ALL", "Clear All"),
 			mEnemySub != EnemySub::ModesAndFinish || aSetup.simSelfTrophy != 0 || aSetup.simTeammateTrophyPct != 0);
@@ -422,10 +438,12 @@ void AugmentTestDialog::Draw(Graphics* g)
 				g->FillRect(aRect);
 				if (mEnemySub == EnemySub::EnemyHex)
 				{
-					const auto& def = EnemyHexDefinitions[static_cast<size_t>(idx)];
+					const auto activeIndices = ActiveEnemyHexIndices();
+					const size_t hexIdx = activeIndices[static_cast<size_t>(idx)];
+					const auto& def = EnemyHexDefinitions[hexIdx];
 					const std::string tierTag = "[" + RelayQualityLabel(mApp, static_cast<RelayPerkQuality>(def.tier)) + "] ";
 					aText(tierTag + mApp->GetString(def.nameKey, def.name), aRect.mX + 10, aRect.mY + 27);
-					const bool on = aSetup.enemyHexes[static_cast<size_t>(idx)];
+					const bool on = aSetup.enemyHexes[hexIdx];
 					aText(on ? mApp->GetString("HEX_TEST_STATE_ON", "ON") : mApp->GetString("HEX_TEST_STATE_OFF", "OFF"),
 						aRect.mX + 585, aRect.mY + 27, on ? Color(148, 240, 148) : Color(170, 170, 170));
 				}
@@ -434,15 +452,23 @@ void AugmentTestDialog::Draw(Graphics* g)
 					const auto& def = PersonalCorruptionAffixDefinitions[static_cast<size_t>(idx)];
 					const int t = aSetup.personalCorruptionTiers[static_cast<size_t>(idx)];
 					auto label=mApp->GetString(def.nameKey,def.name);
-					if (aSetup.draftScoreMode && t==3 && idx<6)
+					if (aSetup.draftScoreMode && t==3 && idx<6 && !IsEnemyHexRetired(ScoreTraits[static_cast<size_t>(idx)]))
 					{
 						const auto& trait=EnemyHexDefinitions[size_t(ScoreTraits[idx])];
 						label=mApp->GetString(trait.nameKey,trait.name);
 					}
 					else if (const int v=aSetup.Effective(idx);v>0)
 					{
-						label+=std::format(" {}{}{}",idx<4?"+":"-",v,idx<5?"%":"");
-						if (v>=def.Cap()) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
+						if (def.IsMultiplicativeBp())
+						{
+							label += " -" + FormatBpPercent(v);
+							if (v >= def.CapBp()) label += mApp->GetString("RELAY_CORRUPT_CAP", " (capped)");
+						}
+						else
+						{
+							label+=std::format(" {}{}{}",idx<4?"+":"-",v,idx<5?"%":"");
+							if (v>=def.Cap()) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
+						}
 					}
 					aText(label,aRect.mX+10,aRect.mY+27);
 					const std::string tLabel = t == 0 ? mApp->GetString("HEX_TEST_STATE_OFF", "OFF")
@@ -726,7 +752,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		else if (aLeft && EnemyClearBtn.Contains(p))
 		{
 			if (mEnemySub == EnemySub::EnemyHex) aSetup.enemyHexes.fill(false);
-			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedTraits=0; }
+			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedMultiplicativeBp[0].clear(); aSetup.pickedMultiplicativeBp[1].clear(); aSetup.pickedTraits=0; }
 			else if (mEnemySub == EnemySub::ModesAndFinish) { aSetup.simSelfTrophy = 0; aSetup.simTeammateTrophyPct = 0; }
 		}
 		else if (mEnemySub == EnemySub::ModesAndFinish)
@@ -783,9 +809,14 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 					continue;
 				const int idx = mPage * Rows + i;
 				if (mEnemySub == EnemySub::EnemyHex)
-					aSetup.enemyHexes[static_cast<size_t>(idx)] = !aSetup.enemyHexes[static_cast<size_t>(idx)];
+				{
+					const auto activeIndices = ActiveEnemyHexIndices();
+					const size_t hexIdx = activeIndices[static_cast<size_t>(idx)];
+					aSetup.enemyHexes[hexIdx] = !aSetup.enemyHexes[hexIdx];
+				}
 				else
-					aSetup.personalCorruptionTiers[static_cast<size_t>(idx)] = aCycle(aSetup.personalCorruptionTiers[static_cast<size_t>(idx)], idx==6 || (idx==4 && aSetup.draftScoreMode && aSetup.simPlayerCount==1) ? 3 : 4);
+					aSetup.personalCorruptionTiers[static_cast<size_t>(idx)] = aCycle(aSetup.personalCorruptionTiers[static_cast<size_t>(idx)],
+						(idx == 6 || (aSetup.draftScoreMode && (idx == 4 || idx >= 7))) ? 3 : 4);
 				break;
 			}
 		}

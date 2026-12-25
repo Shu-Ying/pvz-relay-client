@@ -266,7 +266,9 @@ enum DamageFlags : int32_t
 	DAMAGE_EXACT_ARMOR_LOSS = 15, // Armor removal or synchronization with an authoritative health value.
 	DAMAGE_DANCER_SHARE = 16,
 	DAMAGE_ELECTRIC_ARC = 17, // Electric finisher without a second elemental application.
-	DAMAGE_HITS_POPPING_JACK = 18 // Explicit hard-counter penetration for popping Jack-in-the-Box.
+	DAMAGE_HITS_POPPING_JACK = 18, // Explicit hard-counter penetration for popping Jack-in-the-Box.
+	DAMAGE_EXPLOSION = 19, // Ash & explosive blasts (intercepts ApplyBurn & applies Explosion Resistance).
+	DAMAGE_BYPASSES_GLOBAL_DR = 20 // Squash / Squash-Head crush & internal kills that bypass Global Damage Reduction.
 };
 enum class DamageTag : int32_t
 {
@@ -547,7 +549,8 @@ enum GridItemType : int32_t
 	GRIDITEM_STINKY = 10,
 	GRIDITEM_RAKE = 11,
 	GRIDITEM_IZOMBIE_BRAIN = 12,
-	GRIDITEM_VASE_DROP = 13
+	GRIDITEM_VASE_DROP = 13,
+	GRIDITEM_GROUND_ARMOR = 14
 };
 enum GridItemState : int32_t
 {

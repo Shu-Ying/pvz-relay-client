@@ -48,6 +48,8 @@ public:
 	bool                mSlotMachineJackpot = false;
 	bool                mSlotMachineGuaranteedPurple = false;
 	RelaySlotMachineBonus GetRelaySlotMachineBonus() const;
+	int                 PreFlowerPlantingCost() const;
+	bool                IsEligibleForFlowerDiscount() const;
 	int                 PlantingCost(bool includeFlower = true) const;
 	bool                PlantingRequirementsMet() const;
 	void                RerollRelaySlotMachine(const RelaySlotMachineBonus& theBonus, bool theGuaranteedPurple);
@@ -98,7 +100,7 @@ public:
 	SeedBank();
 	static void LoadReplica(SeedPacket& packet, const RelaySyncV2::SeedSlotDelta& slot, int count);
 
-	void			    Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote = nullptr, unsigned tick = 0);
+	void			    Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote = nullptr, unsigned tick = 0, int remoteTrophyTier = -1);
 	bool			    MouseHitTest(int x, int y, HitResult* theHitResult);
 	inline void		    Move(int x, int y) { mX = x; mY = y; }
 	bool			    ContainsPoint(int theX, int theY);

@@ -1,6 +1,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "../System/ActiveGameConfig.h"
 #include "../System/ScoreModeRules.h"
+#include "../System/SeedTrophyFrameStyle.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -172,12 +173,15 @@ void SeedChooserScreen::DrawRelayDraftPanel(Graphics* g, int theWidth, const std
 		Color(255, 246, 207), DS_ALIGN_CENTER);
 }
 
-void SeedChooserScreen::DrawSeedChooserBackground(Graphics* g, bool theHasImitater)
+void SeedChooserScreen::DrawSeedChooserBackground(Graphics* g, bool theHasImitater, uint8_t theTrophyTier)
 {
 	g->SetLinearBlend(true);
-	g->DrawImage(IMAGE_SEEDCHOOSER_BACKGROUND, 0, 87);
+	Image* aBg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDCHOOSER_BACKGROUND, theTrophyTier);
+	g->DrawImage(aBg, 0, 87);
 	if (theHasImitater)
-		g->DrawImage(IMAGE_SEEDCHOOSER_IMITATERADDON, 459, 503);
+		g->DrawImage(SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDCHOOSER_IMITATERADDON, theTrophyTier), 459, 503);
+	if (theTrophyTier > 0)
+		SeedTrophyFrameStyle::DrawSeedChooserTrophyOverlay(g, 0, 87, aBg->GetWidth(), aBg->GetHeight(), theTrophyTier, theHasImitater);
 }
 
 void SeedChooserScreen::DrawRelayAugmentCard(Graphics* g, LawnApp* theApp, const Rect& theRect,
@@ -544,7 +548,7 @@ const RelayPerkDefinition* SeedChooserScreen::RollRelayAugmentForTier(RelayPerkQ
 	std::vector<const RelayPerkDefinition*> aCommon, aNative;
 	for (const auto& aPerk : GetRelayPerkDefinitions())
 	{
-		if (!(aPerk.IsCommon() || aPerk.OfferQuality() == theQuality))
+		if (!aPerk.SupportsQuality(theQuality))
 			continue;
 		if (!mApp->GetRelayPerks().CanOffer(aPerk, theQuality, mRelayOwnedSeeds, mApp))
 			continue;
@@ -2145,12 +2149,16 @@ void SeedChooserScreen::SyncRelayLoadoutPreview()
 void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::RoomMember& theMember)
 {
 	const bool aHasImitater = std::ranges::find(theMember.loadoutPool, SEED_IMITATER) != theMember.loadoutPool.end();
-	DrawSeedChooserBackground(g, aHasImitater);
+	const uint8_t aTrophyTier = static_cast<uint8_t>(std::clamp<int>(theMember.sunflowerTrophy, 0, 2));
+	DrawSeedChooserBackground(g, aHasImitater, aTrophyTier);
 	const int aExtraWidth = mBoard->GetSeedBankExtraWidth(theMember.loadoutSlots);
-	const int aBankWidth = IMAGE_SEEDBANK->mWidth;
-	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
-	g->DrawImage(IMAGE_SEEDBANK, aBankWidth - 12, 0,
-		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
+	Image* aBankImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, aTrophyTier);
+	const int aBankWidth = aBankImg->mWidth;
+	g->DrawImage(aBankImg, 0, 0);
+	g->DrawImage(aBankImg, aBankWidth - 12, 0,
+		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, aBankImg->mHeight));
+	if (aTrophyTier > 0)
+		SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(g, 0, 0, aBankWidth + aExtraWidth, aBankImg->mHeight, aTrophyTier);
 	const auto& aCards = theMember.loadoutCards;
 	const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
 	const int aBonusSlot = theMember.loadoutSlots > 0 && mBoard->CanOfferBottomlessPocket() &&
@@ -2358,12 +2366,16 @@ void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& ap
 		return;
 	const auto& aRoom = app.mRelay->GetRoom();
 	const bool aHasImitater = std::ranges::find(theMember.loadoutPool, SEED_IMITATER) != theMember.loadoutPool.end();
-	DrawSeedChooserBackground(g, aHasImitater);
+	const uint8_t aTrophyTier = static_cast<uint8_t>(std::clamp<int>(theMember.sunflowerTrophy, 0, 2));
+	DrawSeedChooserBackground(g, aHasImitater, aTrophyTier);
 	const int aExtraWidth = Board::SoloBankExtraWidth(theMember.loadoutSlots);
-	const int aBankWidth = IMAGE_SEEDBANK->mWidth;
-	g->DrawImage(IMAGE_SEEDBANK, 0, 0);
-	g->DrawImage(IMAGE_SEEDBANK, aBankWidth - 12, 0,
-		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, IMAGE_SEEDBANK->mHeight));
+	Image* aBankImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, aTrophyTier);
+	const int aBankWidth = aBankImg->mWidth;
+	g->DrawImage(aBankImg, 0, 0);
+	g->DrawImage(aBankImg, aBankWidth - 12, 0,
+		Rect(aBankWidth - aExtraWidth - 12, 0, aExtraWidth + 12, aBankImg->mHeight));
+	if (aTrophyTier > 0)
+		SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(g, 0, 0, aBankWidth + aExtraWidth, aBankImg->mHeight, aTrophyTier);
 	const auto& aCards = theMember.loadoutCards;
 	const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
 	const bool aFullPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "full_pool";
@@ -2852,9 +2864,10 @@ void SeedChooserScreen::Draw(Graphics* g)
 	const auto layout = CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets);
 	const bool coop = mBoard->IsCoopHost();
 	const int panelX = coop ? layout.coopX : 0;
+	const uint8_t aTrophyTier = SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(mBoard);
 	Graphics panel(*g);
 	panel.Translate(panelX, 0);
-	DrawSeedChooserBackground(&panel, HasSeedForChooser(SEED_IMITATER));
+	DrawSeedChooserBackground(&panel, HasSeedForChooser(SEED_IMITATER), aTrophyTier);
 	const bool pages = HasExtensionPage();
 	if (pages) DrawPageButton(*mApp, g, panelX, mExtensionPage);
 	// the localization key name is wrong
@@ -3008,7 +3021,13 @@ void SeedChooserScreen::Draw(Graphics* g)
 			DrawRelaySeedPacketEffects(&card, x, y, anEffectTick, false, true, false);
 		}
 	}
+	mStartButton->mButtonImage = SeedTrophyFrameStyle::GetTrophyImage(Sexy::IMAGE_SEEDCHOOSER_BUTTON, aTrophyTier);
+	mStartButton->mDisabledImage = SeedTrophyFrameStyle::GetTrophyImage(Sexy::IMAGE_SEEDCHOOSER_BUTTON_DISABLED, aTrophyTier);
 	mStartButton->Draw(g);
+	if (aTrophyTier > 0 && !mStartButton->mBtnNoDraw && !mStartButton->mDrawStoneButton)
+		SeedTrophyFrameStyle::DrawStartButtonTrophyOverlay(g,
+			Rect(mStartButton->mX, mStartButton->mY, mStartButton->mWidth, mStartButton->mHeight),
+			aTrophyTier, !mStartButton->mDisabled);
 	mRandomButton->Draw(g);
 	mViewLawnButton->Draw(g);
 	mAlmanacButton->Draw(g);
@@ -3193,7 +3212,6 @@ void SeedChooserScreen::Update()
 				{
 					if (vote.selected == static_cast<int>(EnemyHex::SteelReinforcement))
 						mBoard->InitZombieWaves();
-					mBoard->ApplyLethalRelayFirstWaveTiming();
 					mEnemyHexLoadoutFadeUntil = now + 180;
 					BeginRelayLoadout();
 				}

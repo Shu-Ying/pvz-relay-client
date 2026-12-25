@@ -92,6 +92,16 @@ inline int MinBendRemainingMs()
 	return static_cast<int>(std::lround(Number("boss_zomboss.minBendRemainingSecAfterInterrupt", 6.0, 0.0, 20.0) * 1000.0));
 }
 
+inline int BendOnlyDurationMs()
+{
+	return static_cast<int>(std::lround(Number("boss_zomboss.bendOnlyDurationSec", 10.0, 5.0, 20.0) * 1000.0));
+}
+
+inline bool AllowElementInterruptInPhase3()
+{
+	return ActiveGameConfig::Flag("boss_zomboss.allowElementInterruptInPhase3", false);
+}
+
 // HeadDown column used when a charging ball was cancelled: still head-down, no ball.
 inline constexpr int kBendBallCancelledCol = 2;
 

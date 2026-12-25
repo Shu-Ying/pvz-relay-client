@@ -43,6 +43,8 @@ struct TextureSource
 	bool mExplicitAlpha = false;
 	// Optional ARGB transform applied to decoded physical pixels before upload.
 	uint32_t (*mPixelFilter)(uint32_t) = nullptr;
+	// Optional coordinate-aware ARGB transform (argb, x, y, width, height) applied to decoded physical pixels before upload.
+	uint32_t (*mRegionPixelFilter)(uint32_t, int, int, int, int) = nullptr;
 };
 
 class Image

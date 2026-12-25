@@ -1665,6 +1665,11 @@ std::unique_ptr<Image> ImageLib::LoadHdOverride(const TextureSource& theSource, 
 		if (theSource.mPixelFilter)
 			for (int i = 0; i < aWidth * aHeight; ++i)
 				anImage->mBits[i] = theSource.mPixelFilter(anImage->mBits[i]);
+		if (theSource.mRegionPixelFilter)
+			for (int y = 0; y < aHeight; ++y)
+				for (int x = 0; x < aWidth; ++x)
+					anImage->mBits[y * aWidth + x] = theSource.mRegionPixelFilter(
+						anImage->mBits[y * aWidth + x], x, y, aWidth, aHeight);
 		return anImage;
 	}
 	return nullptr;

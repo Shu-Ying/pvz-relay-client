@@ -117,6 +117,7 @@ public:
 	std::array<ZombieID, 8> mHitSetOut{}, mHitSetBack{};
 	int                     mPassLimit = 3, mReturnBonus = 0, mTurnX = 800, mPassDamage = 20;
 	bool                    mReturning = false;
+	uint16_t                mGroundArmorHitCols = 0; // bits 0..8 dedup per column for piercing/bloomerang
 	void                    UpdateExplorerTorch();
 	void                    UpdateBloomerang();
 	float                   mOriginX = 0.0f;

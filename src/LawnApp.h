@@ -240,6 +240,7 @@ public:
 	bool                            ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
 	PlayerInfo*                     CoopPaymentProfile() const { return CoinProfile(); }
 	PlayerInfo*                     RealPlayerProfile() const { return CoinProfile(); }
+	const PlayerInfo*               LocalMainProfile() const { return mRelaySoloPlayerInfo ? mRelaySoloPlayerInfo : mPlayerInfo; }
 	RelayProfileSync&               ProfileSync() { return mRelayProfileSync; }
 	const RelayProfileSync&         ProfileSync() const { return mRelayProfileSync; }
 	RelayAvatarCache&               AvatarCache() { return mRelayAvatarCache; }

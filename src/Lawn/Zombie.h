@@ -292,13 +292,14 @@ public:
 	HelmType                        mExtraHelmType = HELMTYPE_NONE;
 	int32_t                         mExtraHelmHealth = 0;
 	bool                            mIsEnraged = false;
+	uint8_t                         mSecondhandArmorMask = 0; // bit0=inner helm, bit1=outer helm, bit2=shield
+	uint16_t                        mArmorPickupSpeedTicks = 0;
 
 	int mEnemyHexInitialPoints = 0;
 	int mEnemyHexInitialMaxHealth = 0;
 	int mEnemyHexAge = 0;
 	int mEnemyHexBarrierHealth = 0;
 	int mEnemyHexBarrierTicks = 0;
-	int mEnemyHexMomentumTicks = 0;
 	int mEnemyHexRepairTicks = 0;
 	int mEnemyHexExtraMaxOverride = 0;
 	bool mEnemyHexBarrierTriggered = false;
@@ -307,6 +308,7 @@ public:
 	PersonalCorruption mPersonalCorruption{};
 	bool mNoSunDrop = false;
 	bool mRelayedNoSunDrop = false;
+	uint16_t mArmorPickupHealTicks = 0;
 
 	static int GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theExtraHelm, ShieldType theShield);
 	bool HasPersonalCorruption() const { return !mPersonalCorruption.Empty(); }
@@ -326,10 +328,18 @@ public:
 	double RelayWaveSpeedBonus() const;
 	void UpdateEnemyHexes();
 	void ApplyEnemyHexArrival();
-	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash);
+	int EffectiveGlobalDrBp() const;
+	int EffectiveExplosionResistBp() const;
+	int ApplyEnemyHexDamage(int theDamage, bool thePiercingOrSplash, bool theIsExplosion = false, bool theApplyGlobalDr = false);
 	void EnemyHexDeathBurst();
 	void EndEnemyHexElement();
 	void RefreshEnemyHexArmorImages();
+	static bool UsesPlainLayeredTracks(ZombieType theType);
+	bool UsesPlainLayeredTracks() const;
+	void TryDropGroundArmorOnDeath();
+	void TryPickupGroundArmor();
+	void TryImpAirPickupGroundArmor();
+	void ApplyArmorPickupBuff();
 	int32_t                         mInitialArmorExperience = 0;
 	int32_t                         mInitialScoreValueBp = -1;
 	int                             ScoreModeValueBp() const;
@@ -339,6 +349,7 @@ public:
 	static int                      BlindBoxShellHealth();
 	bool                            mIsBlindBox = false;
 	bool                            mBlindBoxSunEgg = false;
+	uint16_t                        mArmorPickupHealCarry = 0;
 	ZombieType                      mBlindBoxRealType = ZombieType::ZOMBIE_INVALID;
 	HelmType                        mBlindBoxRealHelmType = HelmType::HELMTYPE_NONE;
 	HelmType                        mBlindBoxRealExtraHelmType = HelmType::HELMTYPE_NONE;
@@ -627,6 +638,7 @@ public:
 
 	ZombieThrowMotion               mThrowMotion = ZombieThrowMotion::None;
 	ZombieBounceSource              mBounceSource = ZombieBounceSource::None;
+	uint16_t                        mThrowArmorRollState = 0; // bits 0..8 rolled cols, bit 9 picked in flight
 	ZombiePhase                     mPhaseBeforeThrow = PHASE_ZOMBIE_NORMAL;
 	ZombieID                        mGargantuarThrowTarget = ZOMBIEID_NULL;
 	ZombieID                        mThrowGrabber = ZOMBIEID_NULL;

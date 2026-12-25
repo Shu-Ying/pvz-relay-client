@@ -2,8 +2,12 @@
 #define PVZ_ENEMY_HEX_H
 
 #include "ActiveGameConfig.h"
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <format>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -28,7 +32,13 @@ enum class EnemyHex
 	SteelReinforcement,
 	JackDeathBox,
 	GargantuarAllyThrow,
+	ArmorRelay,
 };
+
+inline constexpr bool IsEnemyHexRetired(EnemyHex theHex)
+{
+	return theHex == EnemyHex::RelayMomentum || theHex == EnemyHex::LethalRelay;
+}
 
 inline constexpr std::array ScoreTraits{EnemyHex::DamageCap, EnemyHex::UnyieldingMarch, EnemyHex::NanoRepair, EnemyHex::GargantuarAllyThrow, EnemyHex::LethalRelay, EnemyHex::SteelReinforcement};
 
@@ -40,11 +50,14 @@ struct PersonalCorruption
 	uint16_t biteBonusPct = 0;
 	uint16_t elemResistPct = 0;
 	uint8_t prismaticMask = 0;
+	uint16_t globalDrBp = 0;
+	uint16_t explosiveResistBp = 0;
 
 	constexpr bool Empty() const
 	{
 		return hpBonusPct == 0 && armorBonusPct == 0 && speedBonusPct == 0 &&
-			biteBonusPct == 0 && elemResistPct == 0 && prismaticMask == 0;
+			biteBonusPct == 0 && elemResistPct == 0 && prismaticMask == 0 &&
+			globalDrBp == 0 && explosiveResistBp == 0;
 	}
 
 	constexpr bool HasPrismatic(EnemyHex theHex) const
@@ -63,6 +76,28 @@ struct PersonalCorruption
 
 	constexpr bool operator==(const PersonalCorruption&) const = default;
 };
+static_assert(sizeof(PersonalCorruption) == 16);
+
+inline int CombineMultiplicativeBp(int curBp, int addBp, int capBp)
+{
+	curBp = std::clamp(curBp, 0, 10000);
+	addBp = std::clamp(addBp, 0, 10000);
+	return std::min(capBp, 10000 - ((10000 - curBp) * (10000 - addBp) + 5000) / 10000);
+}
+
+inline int ResolveMultiplicativeBp(std::span<const int> bps, int capBp)
+{
+	double rem = 1.0;
+	for (const int bp : bps)
+		rem *= (1.0 - std::clamp(bp, 0, 10000) / 10000.0);
+	return std::clamp(static_cast<int>(std::lround((1.0 - rem) * 10000.0)), 0, capBp);
+}
+
+inline std::string FormatBpPercent(int bp)
+{
+	bp = std::clamp(bp, 0, 10000);
+	return bp % 100 == 0 ? std::format("{}%", bp / 100) : std::format("{:.1f}%", bp / 100.0);
+}
 
 struct PersonalCorruptionEntry
 {
@@ -82,20 +117,30 @@ struct PersonalCorruptionAffixDef
 	int goldDefault;
 	int prismDefault;
 	int cap;
+
+	constexpr bool IsMultiplicativeBp() const
+	{
+		return id == "global_damage_reduction" || id == "explosion_resistance";
+	}
+
 	int Value(int tier) const
 	{
+		const int maxVal = IsMultiplicativeBp() ? 100 :
+			(tier == 3 || id == "corrupt_opening_sun" || id == "corrupt_supply_shortage" ? 1000 :
+			id == "corrupt_speed" ? 200 : id == "corrupt_elem_resist" ? 100 : 500);
 		return ActiveGameConfig::Int("hex_corruption.affixes." + std::string(id) +
 			(tier == 3 ? ".prismatic" : tier == 2 ? ".gold" : ".silver"),
-			tier == 3 ? prismDefault : tier == 2 ? goldDefault : silverDefault, 0,
-			tier == 3 || id == "corrupt_opening_sun" || id == "corrupt_supply_shortage" ? 1000 :
-			id == "corrupt_speed" ? 200 : id == "corrupt_elem_resist" ? 100 : 500);
+			tier == 3 ? prismDefault : tier == 2 ? goldDefault : silverDefault, 0, maxVal);
 	}
 	int Cap() const
 	{
-		return ActiveGameConfig::Int("hex_corruption.affixes." + std::string(id) + ".cap",cap,0,
-			id == "corrupt_armor" ? 100 : id == "corrupt_elem_resist" ? 60 : id == "corrupt_speed" ? 200 :
+		const int maxCap = IsMultiplicativeBp() ? 100 :
+			(id == "corrupt_armor" ? 100 : id == "corrupt_elem_resist" ? 60 : id == "corrupt_speed" ? 200 :
 			id == "corrupt_opening_sun" || id == "corrupt_supply_shortage" ? 1000 : 500);
+		return ActiveGameConfig::Int("hex_corruption.affixes." + std::string(id) + ".cap", cap, 0, maxCap);
 	}
+	int ValueBp(int tier) const { return Value(tier) * 100; }
+	int CapBp() const { return Cap() * 100; }
 };
 
 inline constexpr std::array PersonalCorruptionAffixDefinitions{
@@ -106,6 +151,8 @@ inline constexpr std::array PersonalCorruptionAffixDefinitions{
 	PersonalCorruptionAffixDef{"corrupt_elem_resist", "RELAY_CORRUPT_ELEM_RESIST_NAME", "Elemental Dampening", "RELAY_CORRUPT_ELEM_RESIST_DESC", "Element buildup efficiency -%d%%.", 12, 22, 35, 60},
 	PersonalCorruptionAffixDef{"corrupt_opening_sun", "RELAY_CORRUPT_OPENING_SUN_NAME", "Barren Start", "RELAY_CORRUPT_OPENING_SUN_DESC", "Stage opening sun -%d (min 50).", 25, 50, 75, 125},
 	PersonalCorruptionAffixDef{"corrupt_supply_shortage", "RELAY_CORRUPT_SUPPLY_SHORTAGE_NAME", "Scarce Supply", "RELAY_CORRUPT_SUPPLY_SHORTAGE_DESC", "Stage transition base supply sun -%d (min 100).", 100, 200, 0, 300},
+	PersonalCorruptionAffixDef{"global_damage_reduction", "RELAY_CORRUPT_GLOBAL_DR_NAME", "Resilient Body", "RELAY_CORRUPT_GLOBAL_DR_DESC", "Zombie incoming damage -%d%% (multiplicative).", 5, 10, 15, 25},
+	PersonalCorruptionAffixDef{"explosion_resistance", "RELAY_CORRUPT_EXPLOSION_RESIST_NAME", "Blast Plating", "RELAY_CORRUPT_EXPLOSION_RESIST_DESC", "Zombie ash & explosion damage -%d%%, blocks ash instant-kill.", 12, 22, 35, 55},
 };
 
 inline const PersonalCorruptionAffixDef* FindPersonalCorruptionAffix(std::string_view theId)
@@ -124,6 +171,7 @@ struct EnemyHexDefinition
 	const char* name;
 	const char* descriptionKey;
 	const char* description;
+	bool retired = false;
 };
 
 inline constexpr std::array EnemyHexDefinitions{
@@ -132,7 +180,7 @@ inline constexpr std::array EnemyHexDefinitions{
 	EnemyHexDefinition{"forced_march", 1, "RELAY_ENEMY_HEX_FORCED_MARCH", "Forced March", "RELAY_ENEMY_HEX_FORCED_MARCH_DESC", "Movement speed +18%."},
 	EnemyHexDefinition{"razor_bite", 1, "RELAY_ENEMY_HEX_RAZOR_BITE", "Razor Bite", "RELAY_ENEMY_HEX_RAZOR_BITE_DESC", "Bite damage +35%."},
 	EnemyHexDefinition{"elemental_ward", 1, "RELAY_ENEMY_HEX_ELEMENTAL_WARD", "Elemental Ward", "RELAY_ENEMY_HEX_ELEMENTAL_WARD_DESC", "Ice, fire and poison buildup -25%."},
-	EnemyHexDefinition{"relay_momentum", 1, "RELAY_ENEMY_HEX_RELAY_MOMENTUM", "Relay Momentum", "RELAY_ENEMY_HEX_RELAY_MOMENTUM_DESC", "On relay arrival, heal 20% of max body health and surviving armor. Move 20% faster for 3 s."},
+	EnemyHexDefinition{"relay_momentum", 1, "RELAY_ENEMY_HEX_RELAY_MOMENTUM", "Relay Momentum", "RELAY_ENEMY_HEX_RELAY_MOMENTUM_DESC", "On relay arrival, heal 20% of max body health and surviving armor. Move 20% faster for 3 s.", true},
 	EnemyHexDefinition{"heavy_tenacity", 2, "RELAY_ENEMY_HEX_HEAVY_TENACITY", "Heavy Tenacity", "RELAY_ENEMY_HEX_HEAVY_TENACITY_DESC", "Freeze, slow and stun durations -45%. Element fatigue lasts 8 s."},
 	EnemyHexDefinition{"low_hp_frenzy", 2, "RELAY_ENEMY_HEX_LOW_HP_FRENZY", "Low HP Frenzy", "RELAY_ENEMY_HEX_LOW_HP_FRENZY_DESC", "Below 50% body health, movement speed +30% and bite rate +35%."},
 	EnemyHexDefinition{"anti_magnet_rivets", 2, "RELAY_ENEMY_HEX_ANTI_MAGNET_RIVETS", "Anti-Magnet Rivets", "RELAY_ENEMY_HEX_ANTI_MAGNET_RIVETS_DESC", "Above 50% durability, metal armor resists removal and loses 45% of maximum durability instead."},
@@ -142,10 +190,11 @@ inline constexpr std::array EnemyHexDefinitions{
 	EnemyHexDefinition{"damage_cap", 3, "RELAY_ENEMY_HEX_DAMAGE_CAP", "Damage Cap", "RELAY_ENEMY_HEX_DAMAGE_CAP_DESC", "Enemies worth 6+ points cap each hit at 20% of initial total max health, with a minimum cap of 250."},
 	EnemyHexDefinition{"unyielding_march", 3, "RELAY_ENEMY_HEX_UNYIELDING_MARCH", "Unyielding March", "RELAY_ENEMY_HEX_UNYIELDING_MARCH_DESC", "Immune to freeze, stun and knockback. Half slow strength. Move speed +5% every 6 s, up to +40%."},
 	EnemyHexDefinition{"nano_repair", 3, "RELAY_ENEMY_HEX_NANO_REPAIR", "Nano Repair", "RELAY_ENEMY_HEX_NANO_REPAIR_DESC", "Heal outer armor 8% every 3 s or unarmored body 2% every 1 s. Burning and poison halve healing."},
-	EnemyHexDefinition{"lethal_relay", 3, "RELAY_ENEMY_HEX_LETHAL_RELAY", "Lethal Relay", "RELAY_ENEMY_HEX_LETHAL_RELAY_DESC", "Relay adds a 1100 HP metal helmet or refills outer armor, plus a one-time 25% speed boost. Wave intervals -12%."},
+	EnemyHexDefinition{"lethal_relay", 3, "RELAY_ENEMY_HEX_LETHAL_RELAY", "Lethal Relay", "RELAY_ENEMY_HEX_LETHAL_RELAY_DESC", "Relay adds a 1100 HP metal helmet or refills outer armor, plus a one-time 25% speed boost. Wave intervals -12%.", true},
 	EnemyHexDefinition{"steel_reinforcement", 3, "RELAY_ENEMY_HEX_STEEL_REINFORCEMENT", "Steel Reinforcement", "RELAY_ENEMY_HEX_STEEL_REINFORCEMENT_DESC", "Eligible enemies have a 35% chance for extra armor on flag and every third wave. Thrown imps get a 1100 HP helmet."},
 	EnemyHexDefinition{"jack_death_box", 2, "RELAY_ENEMY_HEX_JACK_DEATH_BOX", "Death Box", "RELAY_ENEMY_HEX_JACK_DEATH_BOX_DESC", "Defeated Jack-in-the-Box Zombies detonate their box when they fall. Ash attacks, swallowing and mowers prevent the blast."},
 	EnemyHexDefinition{"gargantuar_ally_throw", 3, "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW", "Ally Toss", "RELAY_ENEMY_HEX_GARGANTUAR_ALLY_THROW_DESC", "Low-health Gargantuars can also throw eligible special zombies in their lane."},
+	EnemyHexDefinition{"armor_relay", 2, "RELAY_ENEMY_HEX_ARMOR_RELAY", "Armor Relay", "RELAY_ENEMY_HEX_ARMOR_RELAY_DESC", "Zombies drop intact armor to a nearby land tile on death (sinks in pool). Dropped armor blocks shots and can be picked up by eligible zombies for +20% speed and 25% HP regen over 3 s."},
 };
 
 inline int FindEnemyHex(std::string_view theId)

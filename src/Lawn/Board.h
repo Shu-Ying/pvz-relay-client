@@ -984,7 +984,7 @@ public:
 	static Rect SoloShovelRect(LawnApp& app, int count);
 	static Rect SoloGloveRect(const Rect& shovel);
 	static void DrawShovel(Graphics* g, LawnApp& app, const Rect& shovel, const Rect& glove,
-		bool shovelHeld, bool gloveHeld, int cooldown, Board* local = nullptr);
+		bool shovelHeld, bool gloveHeld, int cooldown, Board* local = nullptr, int trophyTierOverride = -1);
 	struct SpectatorGiftBankLayout
 	{
 		static constexpr int SunSlotWidth = 79;
@@ -1246,6 +1246,7 @@ public:
 	void							UpdateTutorial();
 	SeedType						GetSeedTypeInCursor();
 	int					CountPlantByType(SeedType theSeedType);
+	int					CountAlivePlantsForPricing(SeedType theSeedType) const;
 	bool							PlantingRequirementsMet(SeedType theSeedType);
 	void							MouseDownCobcannonFire(int x, int y, int theClickCount);
 	int								KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius, int theRowRange, bool theBurn, int theDamageRangeFlags, int theBaseDamage = 1800, SeedType theSource = SEED_NONE, double theIndependentMultiplier = 1.0, int theExtraPercent = 0, int theStarLevelOverride = -1, DamageTag theDamageTag = DamageTag::Explosive, int theBurnBuildupPercent = 0, int theSourcePlantId = -1, const Projectile* theProjectile = nullptr, int theOwnerPlayerId = -1);
@@ -1304,11 +1305,22 @@ public:
 	void					ResetFPSStats();
 	int								CountEmptyPotsOrLilies(SeedType theSeedType);
 	GridItem*						GetGridItemAt(GridItemType theGridItemType, int theGridX, int theGridY);
+	bool							SupportsArmorRelayAndEggs() const;
+	int								ScaledGroundArmorMaxHealth(int theBaseHp) const;
+	GridItem*						GetActiveGroundArmorAt(int theCol, int theRow) const;
+	Rect							GetGroundArmorRect(int theCol, int theRow);
+	void							SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData);
+	bool							PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp);
+	bool							DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
+		DamageTag theDamageTag, bool theBypassShield, bool theHitsShieldAndHelm);
+	bool							HasValidTargetZombieInRow(int theRow) const;
 	bool							ProgressMeterHasFlags();
 	bool					IsLastStandFinalStage();
 	int					GetNumWavesPerFlag();
+	int								GetNativePlantCost(SeedType theSeedType, SeedType theImitaterType);
 	int								GetCurrentPlantCost(SeedType theSeedType, SeedType theImitaterType);
 	bool					PlantUsesAcceleratedPricing(SeedType theSeedType);
+	void					CommitFlowerDiscountPlanting(int theOperator, bool theFlowerEligible);
 	void							FreezeEffectsForCutscene(bool theFreeze);
 	void							LoadBackgroundImages();
 	bool							CanUseGameObject(GameObjectType theGameObject);

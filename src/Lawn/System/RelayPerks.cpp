@@ -209,8 +209,8 @@ constexpr RelayPerkDefinition RelayPerks[] = {
      "RELAY_PERK_BONK_MASTER", "Bonk Choy gains +200 maximum health, +{}% attack speed, 5% energy per successful strike, and area uppercuts with half-tile knockback.",
      RelayPerkEffect::BonkMaster, 25, 1, BonkMasterSeeds, {}, RelayPerkQuality::Prismatic},
     {"flower-discount", "RELAY_PERK_FLOWER_DISCOUNT_NAME", "Magic Touch",
-     "RELAY_PERK_FLOWER_DISCOUNT", "After planting without this discount, the next paid planting costs {} less sun.",
-     RelayPerkEffect::FlowerDiscount, 15, 1, {}, {}, RelayPerkQuality::None, {15, 25, 40}},
+     "RELAY_PERK_FLOWER_DISCOUNT", "After planting a paid plant at its original cost, the next paid plant planted at its original cost costs {} less sun.",
+     RelayPerkEffect::FlowerDiscount, 15, 1, {}, {}, RelayPerkQuality::None, {0, 15, 25}},
 
 };
 
@@ -289,9 +289,11 @@ constexpr bool ValidRelayPerkDefinitions()
 		if ((aPerk.effect == RelayPerkEffect::FallingSunRate && !aPerk.plants.empty()) ||
 			(aPerk.effect == RelayPerkEffect::SeedCooldown && aPerk.percentPerLevel > 100))
 			return false;
-		if (aPerk.IsCommon() && !aTransmutation && (IsFlagEffect(aPerk.effect) || !std::ranges::all_of(aPerk.qualityPercents, [&](int thePercent) {
-			return thePercent > 0 && (aPerk.effect != RelayPerkEffect::SeedCooldown || thePercent <= 100);
-		})))
+		if (aPerk.IsCommon() && !aTransmutation && (IsFlagEffect(aPerk.effect) ||
+			!std::ranges::all_of(aPerk.qualityPercents, [&](int thePercent) {
+				return thePercent >= 0 && (aPerk.effect != RelayPerkEffect::SeedCooldown || thePercent <= 100);
+			}) ||
+			std::ranges::none_of(aPerk.qualityPercents, [](int thePercent) { return thePercent > 0; })))
 			return false;
 		if (std::ranges::count(RelayPerks, aPerk.id, &RelayPerkDefinition::id) != 1)
 			return false;
@@ -517,6 +519,17 @@ int SuperGloveCooldownTicks()
 	return RelayPerkNumber("super-glove", "cooldownTicks", 500, 1, 10000);
 }
 
+bool RelayPerkDefinition::SupportsQuality(RelayPerkQuality theQuality) const
+{
+	if (theQuality == RelayPerkQuality::None)
+		return false;
+	if (!IsCommon())
+		return OfferQuality() == theQuality;
+	if (effect == RelayPerkEffect::Transmutation)
+		return true;
+	return Percent(theQuality) > 0;
+}
+
 int RelayPerkDefinition::Percent(RelayPerkQuality theQuality) const
 {
 	const auto aTier = static_cast<std::size_t>(theQuality);
@@ -576,6 +589,8 @@ bool RelayPerkState::AppliesTo(const RelayPerkDefinition& thePerk, SeedType theP
 bool RelayPerkState::CanOffer(const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality,
 	std::span<const SeedType> theOwnedSeeds, LawnApp* theApp) const
 {
+	if (!thePerk.SupportsQuality(theQuality))
+		return false;
 	if (theApp && theApp->IsRelayScoreMode() && ScoreModeRules::IsBannedHex(thePerk.id))
 		return false;
 	if (ScoreModeRules::IsScoreExclusiveHex(thePerk.id))
@@ -750,7 +765,7 @@ void RelayPerkState::AddLevel(const RelayPerkDefinition& thePerk, RelayPerkQuali
 	std::string_view pollutionId, int pollutionTier)
 {
 	const int aMaxLevel = thePerk.MaxLevel();
-	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || theQuality == RelayPerkQuality::None || (!thePerk.IsCommon() && thePerk.OfferQuality() != theQuality) ||
+	if (HasFamilyElementConflict(thePerk) || !thePerk.Enabled() || !thePerk.SupportsQuality(theQuality) ||
 		(aMaxLevel != 0 && SelectedCount(thePerk) >= aMaxLevel))
 		return;
 	if (thePerk.effect == RelayPerkEffect::Transmutation)
@@ -784,7 +799,7 @@ std::vector<RelayPerkState::HeldPerk> RelayPerkState::ResolveTransmutation(const
 			? 1 + Sexy::Rand(3) : static_cast<int>(theQuality) + 1);
 		std::vector<const RelayPerkDefinition*> aPool;
 		for (const auto& aCandidate : GetRelayPerkDefinitions())
-			if (aCandidate.effect != RelayPerkEffect::Transmutation && (aCandidate.IsCommon() || aCandidate.OfferQuality() == aQuality) &&
+			if (aCandidate.effect != RelayPerkEffect::Transmutation && aCandidate.SupportsQuality(aQuality) &&
 				CanOffer(aCandidate, aQuality, theOwnedSeeds, theApp) && (aRewards.empty() || aRewards.front().definition != &aCandidate))
 				aPool.push_back(&aCandidate);
 		const auto* aReward = PickWeightedRelayPerk(aPool);
@@ -885,6 +900,14 @@ int RelayPerkState::SeedCost(int theBaseCost, SeedType thePlant) const
 	if (thePlant == SEED_TANGLEKELP && HasEffect(RelayPerkEffect::TangleKelpCheapWeed, thePlant))
 		return std::max(0, theBaseCost - RelayPerkNumber("tangle-kelp-cheap-weed", "sunDiscount", 10, 0, 9990));
 	return theBaseCost;
+}
+
+bool RelayPerkState::HasSeedCostModifier(SeedType thePlant) const
+{
+	return (thePlant == SEED_CHERRYBOMB && HasEffect(RelayPerkEffect::CherryCheapPowder, thePlant)) ||
+		(thePlant == SEED_HYPNOSHROOM && HasEffect(RelayPerkEffect::HypnoShroomGeneticMutation, thePlant)) ||
+		(thePlant == SEED_THREEPEATER && HasEffect(RelayPerkEffect::ThreepeaterLightweight, thePlant)) ||
+		(thePlant == SEED_TANGLEKELP && HasEffect(RelayPerkEffect::TangleKelpCheapWeed, thePlant));
 }
 
 int RelayPerkState::PuffShroomRangeBonusPx() const
@@ -1008,5 +1031,5 @@ bool RelayPerkState::HasScoreFrugalReroll() const
 
 int RelayPerkState::FlowerDiscountSun() const
 {
-    return static_cast<int>(SumPercent(RelayPerkEffect::FlowerDiscount, SEED_PEASHOOTER));
+	return std::max(0, static_cast<int>(SumPercent(RelayPerkEffect::FlowerDiscount, SEED_PEASHOOTER)));
 }

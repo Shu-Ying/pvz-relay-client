@@ -601,6 +601,7 @@ static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_WAVE = 145U;
 static constexpr uint32_t PORTABLE_FIELD_BONK = 150U;
 static constexpr uint32_t PORTABLE_FIELD_REED = 152U;
 static constexpr uint32_t PORTABLE_FIELD_EXPLORER_V1 = 153U;
+static constexpr uint32_t PORTABLE_FIELD_GROUND_ARMOR = 154U;
 static constexpr uint32_t PORTABLE_FIELD_ELECTRIC_CHAR = 151U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
@@ -1081,9 +1082,49 @@ static void SyncGridItemTailPortable(PortableSaveContext& theContext, GridItem& 
 	theContext.SyncBool(theItem.mHighlighted);
 	theContext.SyncInt32(theItem.mTransparentCounter);
 	theContext.SyncInt32(theItem.mSunCount);
-	for (int i = 0; i < NUM_MOTION_TRAIL_FRAMES; i++)
-		SyncMotionTrailFramePortable(theContext, theItem.mMotionTrailFrames[i]);
-	theContext.SyncInt32(theItem.mMotionTrailCount);
+	if (theItem.mGridItemType == GridItemType::GRIDITEM_STINKY)
+	{
+		for (int i = 0; i < NUM_MOTION_TRAIL_FRAMES; i++)
+			SyncMotionTrailFramePortable(theContext, theItem.mMotionTrailFrames[i]);
+		theContext.SyncInt32(theItem.mMotionTrailCount);
+	}
+	else
+	{
+		for (int i = 0; i < NUM_MOTION_TRAIL_FRAMES; i++)
+		{
+			MotionTrailFrame aZero{};
+			SyncMotionTrailFramePortable(theContext, aZero);
+		}
+		int32_t aZeroCount = 0;
+		theContext.SyncInt32(aZeroCount);
+	}
+}
+
+static void SyncGroundArmorPortable(PortableSaveContext& theContext, GridItem& theItem)
+{
+	auto& a = theItem.mGroundArmor;
+	for (int i = 0; i < 2; ++i)
+	{
+		SyncEnum32(theContext, a.mHelmType[i]);
+		theContext.SyncInt32(a.mHelmHp[i]);
+		theContext.SyncInt32(a.mHelmMaxHp[i]);
+	}
+	SyncEnum32(theContext, a.mShieldType);
+	theContext.SyncInt32(a.mShieldHp);
+	theContext.SyncInt32(a.mShieldMaxHp);
+	uint32_t aSinking = a.mIsSinking;
+	uint32_t aFlash = a.mHitFlashTicks;
+	uint32_t aSinkTicks = a.mSinkTicks;
+	theContext.SyncUInt32(aSinking);
+	theContext.SyncUInt32(aFlash);
+	theContext.SyncUInt32(aSinkTicks);
+	if (theContext.mReading)
+	{
+		a.mIsSinking = aSinking ? 1 : 0;
+		a.mHitFlashTicks = static_cast<uint8_t>(std::min<uint32_t>(aFlash, 60u));
+		a.mSinkTicks = static_cast<uint16_t>(std::min<uint32_t>(aSinkTicks, static_cast<uint32_t>(GridItem::GroundArmorSinkDurationTicks)));
+		theItem.NormalizeGroundArmorHelms();
+	}
 }
 
 template <typename TWriterFn>
@@ -2387,6 +2428,12 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			if constexpr (std::is_base_of_v<GameObject, T>)
 				WriteGameObjectField(aOut, 1U, anItem);
 			AppendFieldWithSync(aOut, PORTABLE_FIELD_TAIL, [&](PortableSaveContext& c){ theTailSync(c, anItem); });
+			if constexpr (std::is_same_v<T, GridItem>)
+			{
+				if (anItem.mGridItemType == GridItemType::GRIDITEM_GROUND_ARMOR)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_GROUND_ARMOR,
+						[&](PortableSaveContext& c){ SyncGroundArmorPortable(c, anItem); });
+			}
 			if constexpr (std::is_same_v<T, Plant>)
 			{
 				if (anItem.mSeedType == SEED_LIGHTNING_REED)
@@ -3035,6 +3082,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 				if constexpr (std::is_same_v<T, Plant>)
 				{
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncWallnutThorns(c, anItem); }))
+						theContext.mFailed = true;
+				}
+				break;
+			case PORTABLE_FIELD_GROUND_ARMOR:
+				if constexpr (std::is_same_v<T, GridItem>)
+				{
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGroundArmorPortable(c, anItem); }))
 						theContext.mFailed = true;
 				}
 				break;
