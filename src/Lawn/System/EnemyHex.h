@@ -7,9 +7,12 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
+#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 enum class EnemyHex
 {
@@ -87,9 +90,65 @@ inline int CombineMultiplicativeBp(int curBp, int addBp, int capBp)
 
 inline int ResolveMultiplicativeBp(std::span<const int> bps, int capBp)
 {
+	capBp = std::clamp(capBp, 0, 10000);
+	if (capBp == 0 || bps.empty())
+		return 0;
+	std::vector<uint32_t> sorted;
+	sorted.reserve(bps.size());
+	for (const int raw : bps)
+	{
+		const uint32_t bp = static_cast<uint32_t>(std::clamp(raw, 0, 10000));
+		if (bp == 10000u)
+			return capBp;
+		if (bp > 0u)
+			sorted.push_back(bp);
+	}
+	if (sorted.empty())
+		return 0;
+	std::sort(sorted.begin(), sorted.end());
+
+	uint64_t num = 1;
+	uint64_t den = 1;
+	bool exact = true;
+	constexpr uint64_t kMaxDen = std::numeric_limits<uint64_t>::max() / 10ull;
+	for (const uint32_t bp : sorted)
+	{
+		uint64_t factor = 10000ull - bp;
+		uint64_t base = 10000ull;
+		const uint64_t g0 = std::gcd(factor, base);
+		factor /= g0;
+		base /= g0;
+		const uint64_t g1 = std::gcd(num, base);
+		const uint64_t g2 = std::gcd(den, factor);
+		const uint64_t nextNum = num / g1;
+		const uint64_t nextDen = den / g2;
+		const uint64_t nf = factor / g2;
+		const uint64_t df = base / g1;
+		if (nextDen > kMaxDen / df || nextNum > std::numeric_limits<uint64_t>::max() / nf)
+		{
+			exact = false;
+			break;
+		}
+		num = nextNum * nf;
+		den = nextDen * df;
+	}
+	if (exact)
+	{
+		uint64_t q = 0;
+		uint64_t r = den - num;
+		for (int d = 0; d < 4; ++d)
+		{
+			r *= 10ull;
+			q = q * 10ull + r / den;
+			r %= den;
+		}
+		if (r >= (den + 1ull) / 2ull)
+			++q;
+		return static_cast<int>(std::min<uint64_t>(q, static_cast<uint64_t>(capBp)));
+	}
 	double rem = 1.0;
-	for (const int bp : bps)
-		rem *= (1.0 - std::clamp(bp, 0, 10000) / 10000.0);
+	for (const uint32_t bp : sorted)
+		rem *= (1.0 - static_cast<double>(bp) / 10000.0);
 	return std::clamp(static_cast<int>(std::lround((1.0 - rem) * 10000.0)), 0, capBp);
 }
 

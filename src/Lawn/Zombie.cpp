@@ -402,11 +402,16 @@ void Zombie::UpdateEnemyHexes()
 			const int aDurTicks = std::max(1, static_cast<int>(std::lround(
 				ActiveGameConfig::Number("enemy_hexes.armor_relay.pickupDurationSec", 3.0, 0.1, 30.0) * 100.0)));
 			const bool aHalved = mElement.IsActive(ElementType::Fire) || mElement.IsActive(ElementType::Poison);
-			const uint32_t aDenom = static_cast<uint32_t>(aDurTicks) * 100u * (aHalved ? 2u : 1u);
-			const uint32_t anAcc = static_cast<uint32_t>(mArmorPickupHealCarry) +
-				static_cast<uint32_t>(mBodyMaxHealth) * static_cast<uint32_t>(aHealPct);
-			mBodyHealth = std::min(mBodyMaxHealth, mBodyHealth + static_cast<int>(anAcc / aDenom));
-			mArmorPickupHealCarry = static_cast<uint16_t>(std::min<uint32_t>(anAcc % aDenom, 65535u));
+			const uint64_t aDenom = static_cast<uint64_t>(aDurTicks) * 200ull;
+			const uint64_t aStepNum = static_cast<uint64_t>(mBodyMaxHealth) * static_cast<uint64_t>(aHealPct) * (aHalved ? 1ull : 2ull);
+			const uint64_t anAcc = static_cast<uint64_t>(mArmorPickupHealCarry) + aStepNum;
+			const uint64_t aHeal = anAcc / aDenom;
+			if (aHeal > 0)
+			{
+				const int aMissing = mBodyMaxHealth - mBodyHealth;
+				mBodyHealth += static_cast<int>(std::min<uint64_t>(aHeal, static_cast<uint64_t>(aMissing)));
+			}
+			mArmorPickupHealCarry = static_cast<uint32_t>(anAcc % aDenom);
 		}
 	}
 	TryPickupGroundArmor();
@@ -571,7 +576,8 @@ void Zombie::TryPickupGroundArmor()
 		}
 	};
 
-	if (aCanTakeShield && aItem->mGroundArmor.mShieldHp > 0)
+	if (aCanTakeShield && aItem->mGroundArmor.mShieldHp > 0 &&
+		(!mIsEnraged || aItem->mGroundArmor.mShieldType != ShieldType::SHIELDTYPE_NEWSPAPER))
 	{
 		ShieldType aType = SHIELDTYPE_NONE;
 		int aHp = 0, aMaxHp = 0;
@@ -3917,7 +3923,7 @@ void Zombie::UpdateZombieGargantuar()
 				return;
 			aZombieImp->mFromWave = mFromWave;
 			aZombieImp->mPersonalCorruption = mPersonalCorruption;
-			if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+			if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG || (mApp && mApp->mAugmentTestActive))
 			{
 				aZombieImp->ApplyRelayStageBodyHealth();
 				aZombieImp->InitializeEnemyHexes();
@@ -4885,7 +4891,7 @@ ZombieID Zombie::SummonBackupDancer(int theRow, int thePosX)
 		return ZombieID::ZOMBIEID_NULL;
 	aZombie->mFromWave = mFromWave;
 	aZombie->mPersonalCorruption = mPersonalCorruption;
-	if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+	if (mFromWave != Zombie::ZOMBIE_WAVE_DEBUG || (mApp && mApp->mAugmentTestActive))
 	{
 		aZombie->ApplyRelayStageBodyHealth();
 		aZombie->InitializeEnemyHexes();
@@ -12351,9 +12357,10 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		theDamage = AttributeResolution::ApplyIndependentMultiplier(theDamage, FinalExecutionDirectDamageMultiplier());
 
 	if (resolvedDirect) *resolvedDirect = theDamage;
+	bool aPeaShockwaveArmorSettled = false;
 	const auto aNotifyCritical = [&] {
 		if (theProjectile && theProjectile->IsBarragePea())
-			theProjectile->EmitPeaShockwave(this, theDamage);
+			theProjectile->EmitPeaShockwave(this, theDamage, !aPeaShockwaveArmorSettled);
 		else
 			LaunchFamilyCriticalAttack(theSource, theSourcePlantId, theProjectile, theFamilyAreaBaseDamage, theDamageFlags);
 		NotifyPlantDamageCrit(theSource, theSourcePlantId, theDamage);
@@ -12365,6 +12372,11 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 			return false;
 		if (mBodyHealth - theDamage <= 0)
 		{
+			if (aCritical && theProjectile && theProjectile->IsBarragePea())
+			{
+				theProjectile->DamageGroundArmorInPeaShockwave(this, theDamage);
+				aPeaShockwaveArmorSettled = true;
+			}
 			const int aOverflow = theDamage - mBodyHealth;
 			RecordRelayDamage(mBodyHealth, theSource, theOwnerPlayerId, theRelayIceSequence,
 				false, TestBit(theDamageFlags, DAMAGE_PYRO_TICK));
@@ -12456,6 +12468,11 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	theDamage = ApplyEnemyHexDamage(theDamage, aPiercingOrSplash, aIsExplosion, aApplyGlobalDr);
 	if (theDamage <= 0)
 		return false;
+	if (aCritical && theProjectile && theProjectile->IsBarragePea())
+	{
+		theProjectile->DamageGroundArmorInPeaShockwave(this, theDamage);
+		aPeaShockwaveArmorSettled = true;
+	}
 	int aDamageRemaining = theDamage;
 	const bool aPlantAttack = mBoard && !mMindControlled &&
 		TestBit(theDamageFlags, static_cast<int>(DamageFlags::DAMAGE_PLANT_ATTACK));
@@ -12811,7 +12828,8 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
 	if (mZombieType == ZombieType::ZOMBIE_BOSS)
 	{
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
-		if (mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER && aBodyReanim->mAnimTime < 0.5f)
+		const bool aRelayBossHeadEnter = mBoard && mBoard->IsRelayZombossStage();
+		if (aRelayBossHeadEnter && mZombiePhase == ZombiePhase::PHASE_BOSS_HEAD_ENTER && aBodyReanim->mAnimTime < 0.5f)
 		{
 			return false;
 		}
@@ -12820,7 +12838,7 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
 			return false;
 		}
 
-		if (mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_ENTER &&
+		if ((!aRelayBossHeadEnter || mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_ENTER) &&
 			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT &&
 			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_IDLE_AFTER_SPIT &&
 			mZombiePhase != ZombiePhase::PHASE_BOSS_HEAD_SPIT)
@@ -17136,17 +17154,18 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 		aReal->mHypnoHealthPercent = aHypnoHealthPercent;
 		aReal->mHypnoDamagePercent = aHypnoDamagePercent;
 
+		const bool aInitializeStats = aFromWave != Zombie::ZOMBIE_WAVE_DEBUG || (mApp && mApp->mAugmentTestActive);
 		if (aRealBodyMaxHealth > 0)
 		{
 			aReal->mBodyHealth = aRealBodyMaxHealth;
 			aReal->mBodyMaxHealth = aRealBodyMaxHealth;
 		}
-		else if (aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+		else if (aInitializeStats)
 			aReal->ApplyRelayStageBodyHealth();
 
 		if (aRealHelm != HELMTYPE_NONE || aRealExtraHelm != HELMTYPE_NONE || aRealShield != SHIELDTYPE_NONE)
 			aReal->EquipLayeredArmor(aRealHelm, aRealExtraHelm, aRealShield);
-		if (aFromWave != Zombie::ZOMBIE_WAVE_DEBUG)
+		if (aInitializeStats)
 		{
 			// A transmitted maximum already includes any body health bonuses from the sender.
 			if (aRealBodyMaxHealth > 0)

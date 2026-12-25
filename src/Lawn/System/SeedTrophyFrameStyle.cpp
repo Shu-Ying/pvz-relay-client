@@ -564,7 +564,7 @@ uint8_t ResolveSpectatorTargetTrophyTier(const LawnApp* app)
 {
 	if (!app || !app->mRelay)
 		return 0;
-	const int target = app->mRelay->SpectatorTarget();
+	const int target = app->mRelay->IsSpectateViewActive() ? app->mRelay->SpectatorTarget() : 0;
 	return target > 0 ? ResolveSeatTrophyTier(*app, target) : ResolveLocalSeedFrameTrophyTier(app);
 }
 
@@ -572,8 +572,8 @@ uint8_t ResolveBoardSeedFrameTrophyTier(const Board* board)
 {
 	if (!board || !board->mApp)
 		return 0;
-	if (board->mApp->mRelay && board->mApp->mRelay->SpectatorTarget() > 0)
-		return ResolveSeatTrophyTier(*board->mApp, board->mApp->mRelay->SpectatorTarget());
+	if (board->HasConveyorBeltSeedBank() || board->mApp->IsSlotMachineLevel())
+		return 0;
 	return ResolveLocalSeedFrameTrophyTier(board->mApp);
 }
 
@@ -588,7 +588,7 @@ void ResolveCoopTeamTrophyTiers(const LawnApp& app, int seatOverride, uint8_t& o
 	}
 
 	const auto& room = app.mRelay->GetRoom();
-	const int spectated = app.mRelay->SpectatorTarget();
+	const int spectated = app.mRelay->IsSpectateViewActive() ? app.mRelay->SpectatorTarget() : 0;
 	const int targetSeat = seatOverride > 0 ? seatOverride : (spectated > 0 ? spectated : room.self);
 
 	for (const auto& member : room.members)

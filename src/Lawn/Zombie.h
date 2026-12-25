@@ -349,7 +349,6 @@ public:
 	static int                      BlindBoxShellHealth();
 	bool                            mIsBlindBox = false;
 	bool                            mBlindBoxSunEgg = false;
-	uint16_t                        mArmorPickupHealCarry = 0;
 	ZombieType                      mBlindBoxRealType = ZombieType::ZOMBIE_INVALID;
 	HelmType                        mBlindBoxRealHelmType = HelmType::HELMTYPE_NONE;
 	HelmType                        mBlindBoxRealExtraHelmType = HelmType::HELMTYPE_NONE;
@@ -360,6 +359,7 @@ public:
 	bool                            mBossDeathStarted = false;
 	int                             mBossSmokeLevel = 0;
 	int                             mBossExecuteCooldown = 0;
+	uint32_t                        mArmorPickupHealCarry = 0;
 	double                          mChargeInterruptProgress = 0;
 	int                             mBossBungeeCount = NUM_BOSS_BUNGEES;
 	int                             mBossBungeeMinCol = 1;

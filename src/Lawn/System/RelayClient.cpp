@@ -5542,7 +5542,6 @@ struct RelayClient::State
 						zombie->mBodyMaxHealth = delivery.charm.bodyMax;
 						zombie->mHypnoHealthPercent = delivery.charm.healthPercent;
 						zombie->mHypnoDamagePercent = delivery.charm.damagePercent;
-						zombie->mSecondhandArmorMask = 0x07u;
 						zombie->mLastPortalX = -1;
 						if (delivery.kind == ZOMBIE_JALAPENO_HEAD && delivery.charm.charmOwnerSeat > 0)
 							incomingJalapenos.insert_or_assign(board.ZombieGetID(zombie),
@@ -5620,6 +5619,8 @@ struct RelayClient::State
 						if (zombie->mShieldHealth > delivery.shield)
 							zombie->TakeShieldDamage(zombie->mShieldHealth - delivery.shield, flags);
 					}
+					if (delivery.charm.mindControlled)
+						zombie->mSecondhandArmorMask = 0x07u;
 					const bool hasObject = (delivery.flags & 1U) != 0;
 					const bool postVault = (delivery.flags & 2U) != 0;
 					const bool balloonDropped = (delivery.flags & 4U) != 0;

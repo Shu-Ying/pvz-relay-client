@@ -806,10 +806,10 @@ void DrawChoosingOverlay(
 	const bool btnClickable = ready || p2Full;
 	const Rect button = ChoosingReadyRect(layout);
 	Image* btnImg = SeedTrophyFrameStyle::GetTrophyImage(
-		btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, p1TrophyTier);
+		btnClickable ? IMAGE_SEEDCHOOSER_BUTTON : IMAGE_SEEDCHOOSER_BUTTON_DISABLED, p2TrophyTier);
 	chooser.DrawImage(btnImg, button.mX, button.mY);
-	if (p1TrophyTier > 0)
-		SeedTrophyFrameStyle::DrawStartButtonTrophyOverlay(&chooser, button, p1TrophyTier, btnClickable);
+	if (p2TrophyTier > 0)
+		SeedTrophyFrameStyle::DrawStartButtonTrophyOverlay(&chooser, button, p2TrophyTier, btnClickable);
 	if (btnClickable && button.Contains(mouseX, mouseY))
 		chooser.DrawImage(IMAGE_SEEDCHOOSER_BUTTON_GLOW, button.mX, button.mY);
 	if (btnClickable)

@@ -12,7 +12,10 @@
 #include "Lawn/Board.h"
 #include "Lawn/Challenge.h"
 #include "Lawn/Plant.h"
+#include "Lawn/System/ActiveGameConfig.h"
+#include "Lawn/System/Music.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/SaveGame.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Projectile.h"
 #include "Lawn/Coin.h"
@@ -21,6 +24,7 @@
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/AugmentTest.h"
 #include "Lawn/System/EnemyHex.h"
+#include "Lawn/System/RelayPerks.h"
 #include "Lawn/System/ScoreModeRules.h"
 #include "LawnApp.h"
 #include "Resources.h"
@@ -29,10 +33,14 @@
 #include "PvzpLib/Trail.h"
 #include "PvzpLib/PvzpParticle.h"
 #include "PvzpLib/EffectSystem.h"
+#include "zlib.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
@@ -878,6 +886,426 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 	app.mAugmentTestActive = false;
 }
 
+void TestCodeReviewHardeningAndFixes(LawnApp& app)
+{
+	ScopedHeadlessFxStubs fxStubs(app);
+	app.mAugmentTestActive = true;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.personalCorruptionTiers.fill(0);
+	app.mAugmentTest.pickedMultiplicativeBp[0].clear();
+	app.mAugmentTest.pickedMultiplicativeBp[1].clear();
+	app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+
+	// 1. [P0-1] mGridItems at 127 / 128 / 129 capacity: TryAlloc safe degradation, no overflow.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_3_POOL);
+		CHECK(tb.board.mGridItems.mMaxSize == 128U);
+		for (int i = 0; i < 127; ++i)
+		{
+			GridItem* grave = tb.board.mGridItems.TryAlloc();
+			CHECK(grave != nullptr);
+			grave->mGridItemType = GridItemType::GRIDITEM_GRAVESTONE;
+			grave->mGridX = 0;
+			grave->mGridY = 0;
+			grave->mDead = false;
+		}
+		CHECK(tb.board.mGridItems.mSize == 127U);
+
+		// 128th slot succeeds as ground armor at (5, 1).
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 1, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 420));
+		CHECK(tb.board.mGridItems.mSize == 128U);
+		GridItem* existing = tb.board.GetActiveGroundArmorAt(5, 1);
+		CHECK(existing != nullptr && existing->GroundArmorHelmCount() == 1);
+
+		// At 128/128: pool sinking safely skips without crash or overflow.
+		GroundArmorData vis{};
+		vis.mHelmType[0] = HELMTYPE_PAIL;
+		vis.mHelmHp[0] = vis.mHelmMaxHp[0] = 1300;
+		tb.board.SpawnGroundArmorSinking(4, 2, vis);
+		CHECK(tb.board.mGridItems.mSize == 128U);
+
+		// At 128/128: placing at empty (4, 1) skips empty tile (TryAlloc fails) and stacks onto adjacent existing armor at (5, 1).
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1300));
+		CHECK(tb.board.mGridItems.mSize == 128U);
+		CHECK(existing->GroundArmorHelmCount() == 2);
+
+		// At 128/128: placing at (8, 0) with no adjacent non-full ground armor safely returns false (129th refused).
+		CHECK(!tb.board.PlaceGroundArmorPiece(8, 0, HELMTYPE_FOOTBALL, SHIELDTYPE_NONE, 1700));
+		CHECK(tb.board.mGridItems.mSize == 128U);
+	}
+
+	// 2. [P1-1] Enraged plain zombie refuses SHIELDTYPE_NEWSPAPER, still picks helmet and SHIELDTYPE_DOOR.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 420));
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_NONE, SHIELDTYPE_NEWSPAPER, 180));
+		auto& z = tb.AddZombie(ZOMBIE_NORMAL, 1, 4, 270);
+		z.mIsEnraged = true;
+		z.TryPickupGroundArmor();
+		CHECK(z.mHelmType == HELMTYPE_TRAFFIC_CONE);
+		CHECK(z.mShieldType == SHIELDTYPE_NONE && z.mShieldHealth == 0);
+		GridItem* remain = tb.board.GetActiveGroundArmorAt(4, 1);
+		CHECK(remain != nullptr && remain->mGroundArmor.mShieldType == SHIELDTYPE_NEWSPAPER && remain->mGroundArmor.mShieldHp == 180);
+
+		// Same enraged zombie CAN still pick up SHIELDTYPE_DOOR from another tile.
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 1, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1300));
+		z.mPosX = static_cast<float>(tb.board.GridToPixelX(5, 1) - 10);
+		z.TryPickupGroundArmor();
+		CHECK(z.mShieldType == SHIELDTYPE_DOOR && z.mShieldHealth == 1300);
+		CHECK(tb.board.GetActiveGroundArmorAt(5, 1) == nullptr);
+	}
+
+	// 3. [P2-1] Charmed native ScreenDoor via real RestoreArmor keeps mSecondhandArmorMask = 0x07u and never re-drops door.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& z = tb.AddZombie(ZOMBIE_DOOR, 1, 4, 270);
+		z.mShieldType = SHIELDTYPE_DOOR;
+		z.mShieldHealth = z.mShieldMaxHealth = 1300;
+		z.mMindControlled = true;
+		// RestoreArmor calls DetachShield() for plain layered zombies; setting 0x07u afterward (as RelayClient now does) preserves all 3 bits.
+		z.RestoreArmor(HELMTYPE_NONE, 0, HELMTYPE_NONE, 0, SHIELDTYPE_DOOR, 1100, false);
+		z.mSecondhandArmorMask = 0x07u;
+		CHECK(z.mShieldType == SHIELDTYPE_DOOR && z.mShieldHealth == 1100 && z.mSecondhandArmorMask == 0x07u);
+		z.ApplyElementDamage(500, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(tb.board.GetActiveGroundArmorAt(4, 1) == nullptr);
+	}
+
+	// 4. [P2-2] Pea Barrage critical shockwave damages pre-existing ground armor, never newly dropped main/secondary armor.
+	{
+		const RelayPerkDefinition* barragePerk = nullptr;
+		for (const auto& p : GetRelayPerkDefinitions())
+			if (p.id == "family-pea-barrage")
+				barragePerk = &p;
+		CHECK(barragePerk != nullptr);
+		app.mAugmentTest.perks.clear();
+		app.ApplyAugmentTestPerks();
+		app.AddRelayPerk(*barragePerk, RelayPerkQuality::Prismatic);
+
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		// Pre-existing Cone on (5, 2) at 1000 HP.
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 1000));
+		GridItem* pre = tb.board.GetActiveGroundArmorAt(5, 2);
+		CHECK(pre != nullptr);
+
+		// Main target: low-HP ScreenDoor on (5, 2) (shield bypassed by Primal Barrage Pea -> drops Door onto (5, 2)).
+		auto& zMain = tb.AddZombie(ZOMBIE_DOOR, 2, 5, 270);
+		zMain.mBodyHealth = 50;
+		zMain.mShieldType = SHIELDTYPE_DOOR;
+		zMain.mShieldHealth = zMain.mShieldMaxHealth = 1300;
+
+		// Secondary target within shockwave radius: low-HP Buckethead on (6, 2) -> killed by shockwave, drops Pail.
+		auto& zSec = tb.AddZombie(ZOMBIE_PAIL, 2, 6, 270);
+		zSec.mBodyHealth = 10;
+		zSec.mHelmType = HELMTYPE_PAIL;
+		zSec.mHelmHealth = zSec.mHelmMaxHealth = 1300;
+
+		auto& shot = *tb.board.mProjectiles.DataArrayAlloc();
+		shot.mBoard = &tb.board;
+		shot.mApp = &app;
+		shot.mDead = false;
+		shot.mProjectileType = PROJECTILE_PRIMAL_PEA;
+		shot.mMotionType = MOTION_STRAIGHT;
+		shot.mSourcePlant = SEED_PEASHOOTER;
+		shot.mSourceSeat = -1;
+		shot.mRow = 2;
+		shot.mPosX = static_cast<float>(tb.board.GridToPixelX(5, 2) + 20);
+		shot.mPosY = static_cast<float>(tb.board.GridToPixelY(5, 2) + 25);
+		shot.mWidth = 40;
+		shot.mHeight = 40;
+		shot.mDamageRangeFlags = 127;
+		shot.mBarrageHitsLeft = 2;
+		shot.mGroundPea = true;
+		shot.mSourceStatsCaptured = true;
+		shot.mDamageCrit.chance = 1.0;
+		shot.mDamageCrit.multiplier = 2.0;
+		shot.mDamageCrit.fixedRoll = 0;
+
+		const unsigned int flags = shot.GetDamageFlags(&zMain);
+		zMain.TakeDamage(100, flags, SEED_PEASHOOTER, DamageTag::Normal, -1,
+			0, 0, -1, 0, false, -1, 0, false, shot.GetDamageCritSnapshot(), &shot);
+
+		// Pre-existing Cone took shockwave damage (1000 -> <1000); newly dropped Door on same tile is at FULL HP!
+		GridItem* gMain = tb.board.GetActiveGroundArmorAt(5, 2);
+		CHECK(gMain != nullptr);
+		CHECK(gMain->mGroundArmor.mHelmType[0] == HELMTYPE_TRAFFIC_CONE && gMain->mGroundArmor.mHelmHp[0] < 1000);
+		CHECK(gMain->mGroundArmor.mShieldType == SHIELDTYPE_DOOR &&
+			gMain->mGroundArmor.mShieldHp == gMain->mGroundArmor.mShieldMaxHp);
+		// If secondary target died from shockwave, its dropped armor (if any) must also be at FULL HP.
+		if (GridItem* gSec = tb.board.GetActiveGroundArmorAt(6, 2))
+		{
+			CHECK(gSec->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
+				gSec->mGroundArmor.mHelmHp[0] == gSec->mGroundArmor.mHelmMaxHp[0]);
+		}
+
+		app.mAugmentTest.perks.clear();
+		app.ApplyAugmentTestPerks();
+	}
+
+	// 5. [P2-3] Long duration (10s) & mid-buff burn/poison toggle heal precision.
+	{
+		struct ScopedConfigReset { ~ScopedConfigReset() { ActiveGameConfig::Reset(); } } configGuard;
+		const std::string cfgJson = R"({"enemy_hexes":{"armor_relay":{"pickupDurationSec":10.0}}})";
+		constexpr std::string_view cfgSha = "67c2aaf2bc4009a8d46a2225f83d7d0c44a226e7fd98ce82c8f4160f22b1c4bc";
+		CHECK(ActiveGameConfig::Set(cfgJson, cfgSha));
+
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		// 10s (1000 ticks) on 270 max HP: 25% = 67.5 -> heals 67 HP (previously 0 due to uint16_t carry cap!).
+		auto& z1 = tb.AddZombie(ZOMBIE_NORMAL, 1, 4, 270);
+		z1.mBodyHealth = 100;
+		z1.ApplyArmorPickupBuff();
+		CHECK(z1.mArmorPickupHealTicks == 1000);
+		for (int t = 0; t < 1000; ++t)
+			z1.UpdateEnemyHexes();
+		CHECK(z1.mBodyHealth == 167 && z1.mArmorPickupHealTicks == 0);
+
+		// 500 ticks normal + 500 ticks Fire on 1000 max HP: 125 + 62.5 = 187.5 -> 187 HP.
+		auto& z2 = tb.AddZombie(ZOMBIE_NORMAL, 2, 4, 1000);
+		z2.mBodyHealth = 100;
+		z2.ApplyArmorPickupBuff();
+		for (int t = 0; t < 500; ++t)
+			z2.UpdateEnemyHexes();
+		z2.mElement.state = ElementState::Active;
+		z2.mElement.type = ElementType::Fire;
+		for (int t = 0; t < 500; ++t)
+			z2.UpdateEnemyHexes();
+		CHECK(z2.mBodyHealth == 287);
+
+		// Alternating normal/Fire every single tick over 1000 ticks yields exact same 187 HP (zero carry distortion).
+		auto& z3 = tb.AddZombie(ZOMBIE_NORMAL, 3, 4, 1000);
+		z3.mBodyHealth = 100;
+		z3.ApplyArmorPickupBuff();
+		for (int t = 0; t < 1000; ++t)
+		{
+			z3.mElement.state = (t % 2 == 0) ? ElementState::Idle : ElementState::Active;
+			z3.mElement.type = (t % 2 == 0) ? ElementType::None : ElementType::Poison;
+			z3.UpdateEnemyHexes();
+		}
+		CHECK(z3.mBodyHealth == 287);
+	}
+
+	// 6. [P2-4] Sandbox ZOMBIE_WAVE_DEBUG derived spawns (BlindBox, Gargantuar Imp, Dancer Backup).
+	{
+		app.mAugmentTestActive = true;
+		app.mAugmentTest.enemyHexes.fill(false);
+		app.mAugmentTest.personalCorruptionTiers = {1, 1, 0, 0, 0, 0, 0, 2, 0}; // +15% HP, +18% Armor, 10% GlobalDR
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		const int basePailHp = Zombie::LayeredHelmHealth(HELMTYPE_PAIL);
+
+		// 6a. BlindBox spawned in sandbox with ZOMBIE_WAVE_DEBUG -> BreakBlindBox initializes real zombie's HP & armor.
+		ZombieSpawn spawn{ZOMBIE_PAIL, HELMTYPE_PAIL, HELMTYPE_NONE, SHIELDTYPE_NONE};
+		Zombie* box = tb.board.AddBlindBoxZombieInRow(spawn, 1, Zombie::ZOMBIE_WAVE_DEBUG);
+		CHECK(box != nullptr && box->mIsBlindBox && box->mPersonalCorruption.hpBonusPct == 15);
+		box->BreakBlindBox(0, 0U, SEED_PEASHOOTER, DamageTag::Normal, -1, -1, nullptr, false);
+		Zombie* revealed = nullptr;
+		for (Zombie* z : tb.board.mZombies)
+			if (!z->mDead && z != box && z->mZombieType == ZOMBIE_PAIL)
+				revealed = z;
+		CHECK(revealed != nullptr && revealed->mBodyMaxHealth > 270 && revealed->mHelmMaxHealth > basePailHp &&
+			revealed->mPersonalCorruption.globalDrBp == 1000);
+
+		// 6b. Dancing Zombie spawned in sandbox -> SummonBackupDancer initializes Backup Dancer's HP & corruption.
+		Zombie* dancer = tb.board.AddZombieInRow(ZOMBIE_DANCER, 2, Zombie::ZOMBIE_WAVE_DEBUG);
+		CHECK(dancer != nullptr);
+		const ZombieID backupId = dancer->SummonBackupDancer(2, 500);
+		Zombie* backup = tb.board.ZombieTryToGet(backupId);
+		CHECK(backup != nullptr && backup->mBodyMaxHealth > 270 && backup->mPersonalCorruption.globalDrBp == 1000);
+
+		// 6c. Gargantuar spawned in sandbox -> throwing Imp initializes Imp's HP & corruption.
+		Zombie* garg = tb.board.AddZombieInRow(ZOMBIE_GARGANTUAR, 3, Zombie::ZOMBIE_WAVE_DEBUG);
+		CHECK(garg != nullptr && garg->mHasObject);
+		garg->mZombiePhase = ZombiePhase::PHASE_GARGANTUAR_THROWING;
+		if (Reanimation* gargReanim = app.ReanimationTryToGet(garg->mBodyReanimID))
+		{
+			gargReanim->mLastFrameTime = 0.70f;
+			gargReanim->mAnimTime = 0.75f;
+			garg->UpdateZombieGargantuar();
+		}
+		Zombie* thrownImp = nullptr;
+		for (Zombie* z : tb.board.mZombies)
+			if (!z->mDead && z->mZombieType == ZOMBIE_IMP && z->mRow == 3)
+				thrownImp = z;
+		CHECK(thrownImp != nullptr && thrownImp->mBodyMaxHealth > 270 && thrownImp->mPersonalCorruption.globalDrBp == 1000);
+	}
+
+	// 7. [Hardening-2] PORTABLE_FIELD_GROUND_ARMOR (TLV 154) roundtrip & type-mismatch safe skip.
+	{
+		const bool hadMusic = app.mMusic != nullptr;
+		if (!hadMusic)
+			app.mMusic = std::make_unique<Music>();
+
+		const auto tmpDir = std::filesystem::temp_directory_path();
+		const std::string savePath = (tmpDir / "pvz_tlv154_roundtrip.dat").string();
+		const std::string mutatedPath = (tmpDir / "pvz_tlv154_mutated.dat").string();
+		struct ScopedTempCleanup
+		{
+			std::string p1, p2;
+			~ScopedTempCleanup()
+			{
+				std::error_code ec;
+				std::filesystem::remove(p1, ec);
+				std::filesystem::remove(p2, ec);
+			}
+		} tmpCleanup{savePath, mutatedPath};
+
+		{
+			TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+			CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 420));
+			CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1300));
+			CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1100));
+			GridItem* stinky = tb.board.mGridItems.TryAlloc();
+			CHECK(stinky != nullptr);
+			stinky->mGridItemType = GridItemType::GRIDITEM_STINKY;
+			stinky->mGridX = 2;
+			stinky->mGridY = 2;
+			stinky->mDead = false;
+			stinky->mMotionTrailFrames[0] = {123.5f, 456.25f, 0.75f};
+			stinky->mMotionTrailCount = 3;
+			CHECK(LawnSaveGame(&tb.board, savePath));
+		}
+
+		// 7a. Normal roundtrip preserves both GRIDITEM_GROUND_ARMOR and GRIDITEM_STINKY.
+		{
+			TestBoard tbLoad(app, BackgroundType::BACKGROUND_1_DAY);
+			CHECK(LawnLoadGame(&tbLoad.board, savePath));
+			GridItem* gArmor = tbLoad.board.GetActiveGroundArmorAt(4, 1);
+			CHECK(gArmor != nullptr && gArmor->GroundArmorHelmCount() == 2 &&
+				gArmor->mGroundArmor.mHelmType[0] == HELMTYPE_TRAFFIC_CONE && gArmor->mGroundArmor.mHelmHp[0] == 420 &&
+				gArmor->mGroundArmor.mHelmType[1] == HELMTYPE_PAIL && gArmor->mGroundArmor.mHelmHp[1] == 1300 &&
+				gArmor->mGroundArmor.mShieldType == SHIELDTYPE_DOOR && gArmor->mGroundArmor.mShieldHp == 1100);
+			GridItem* gStinky = nullptr;
+			for (GridItem* it : tbLoad.board.mGridItems)
+				if (!it->mDead && it->mGridItemType == GridItemType::GRIDITEM_STINKY)
+					gStinky = it;
+			CHECK(gStinky != nullptr && gStinky->mMotionTrailCount == 3 &&
+				gStinky->mMotionTrailFrames[0].mPosX == 123.5f && gStinky->mMotionTrailFrames[0].mPosY == 456.25f);
+		}
+
+		// 7b. Mutate V4 binary: copy TLV 154 from item 0 (GROUND_ARMOR) onto item 1 (STINKY), update sizes & CRC32.
+		{
+			std::ifstream in(savePath, std::ios::binary);
+			std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+			CHECK(bytes.size() > 24);
+			auto readU32 = [&](size_t off) -> uint32_t {
+				uint32_t v = 0;
+				std::memcpy(&v, bytes.data() + off, 4);
+				return v;
+			};
+			auto writeU32 = [&](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+				std::memcpy(buf.data() + off, &v, 4);
+			};
+
+			// Locate SAVE4_CHUNK_GRIDITEMS (chunkType == 7) after 24-byte SaveFileHeaderV4.
+			size_t pos = 24;
+			size_t gridChunkHeaderOff = 0;
+			uint32_t gridChunkSize = 0;
+			while (pos + 8 <= bytes.size())
+			{
+				const uint32_t cType = readU32(pos);
+				const uint32_t cSize = readU32(pos + 4);
+				if (cType == 7U)
+				{
+					gridChunkHeaderOff = pos;
+					gridChunkSize = cSize;
+					break;
+				}
+				pos += 8 + cSize;
+			}
+			CHECK(gridChunkHeaderOff > 0 && gridChunkSize > 20);
+
+			// Parse 12-byte WriteChunkV4 sub-header (version, count=1, fieldLen) + 20-byte DataArray header (5 * u32),
+			// then item 0 (extract TLV 154) and item 1 (append TLV 154).
+			const size_t fieldLenOff = gridChunkHeaderOff + 8 + 8;
+			const uint32_t fieldLen = readU32(fieldLenOff);
+			size_t p = gridChunkHeaderOff + 8 + 12 + 20;
+			const uint32_t item0Size = readU32(p + 4);
+			const size_t item0DataOff = p + 8;
+			std::vector<uint8_t> tlv154;
+			for (size_t f = item0DataOff; f + 8 <= item0DataOff + item0Size; )
+			{
+				const uint32_t fid = readU32(f);
+				const uint32_t fsz = readU32(f + 4);
+				if (fid == 154U)
+				{
+					tlv154.assign(bytes.begin() + f, bytes.begin() + f + 8 + fsz);
+					break;
+				}
+				f += 8 + fsz;
+			}
+			CHECK(!tlv154.empty());
+
+			const size_t item1Off = item0DataOff + item0Size;
+			const uint32_t item1Size = readU32(item1Off + 4);
+			const size_t item1EndOff = item1Off + 8 + item1Size;
+			bytes.insert(bytes.begin() + item1EndOff, tlv154.begin(), tlv154.end());
+			writeU32(bytes, item1Off + 4, item1Size + static_cast<uint32_t>(tlv154.size()));
+			writeU32(bytes, fieldLenOff, fieldLen + static_cast<uint32_t>(tlv154.size()));
+			writeU32(bytes, gridChunkHeaderOff + 4, gridChunkSize + static_cast<uint32_t>(tlv154.size()));
+			const uint32_t newPayloadSize = static_cast<uint32_t>(bytes.size() - 24);
+			writeU32(bytes, 16, newPayloadSize);
+			const uint32_t newCrc = crc32(0, reinterpret_cast<const Bytef*>(bytes.data() + 24), newPayloadSize);
+			writeU32(bytes, 20, newCrc);
+
+			std::ofstream out(mutatedPath, std::ios::binary);
+			out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+			out.close();
+
+			TestBoard tbMut(app, BackgroundType::BACKGROUND_1_DAY);
+			CHECK(LawnLoadGame(&tbMut.board, mutatedPath));
+			GridItem* gStinky = nullptr;
+			for (GridItem* it : tbMut.board.mGridItems)
+				if (!it->mDead && it->mGridItemType == GridItemType::GRIDITEM_STINKY)
+					gStinky = it;
+			CHECK(gStinky != nullptr && gStinky->mMotionTrailCount == 3 &&
+				gStinky->mMotionTrailFrames[0].mPosX == 123.5f && gStinky->mMotionTrailFrames[0].mPosY == 456.25f);
+		}
+
+		if (!hadMusic)
+			app.mMusic.reset();
+	}
+
+	// 8. [Solo Isolation] Zomboss PHASE_BOSS_HEAD_ENTER hit window restricted to IsRelayZombossStage().
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_5_ROOF);
+		auto& boss = tb.AddZombie(ZOMBIE_BOSS, 2, 7, 40000);
+		Reanimation* reanim = app.AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_BOSS);
+		CHECK(reanim != nullptr);
+		boss.mBodyReanimID = app.ReanimationGetID(reanim);
+		boss.mZombiePhase = ZombiePhase::PHASE_BOSS_HEAD_ENTER;
+		reanim->mAnimTime = 0.7f;
+
+		// Solo Adventure 5-10 (IsFinalBossLevel -> HasConveyorBeltSeedBank -> !IsRelayZombossStage): NOT hittable.
+		app.mAugmentTestActive = false;
+		app.mGameMode = GameMode::GAMEMODE_ADVENTURE;
+		tb.board.mLevel = 50;
+		CHECK(!tb.board.IsRelayZombossStage());
+		CHECK(!boss.EffectedByDamage(127U));
+
+		// Dr. Zomboss's Revenge minigame: NOT hittable in PHASE_BOSS_HEAD_ENTER.
+		app.mGameMode = GameMode::GAMEMODE_CHALLENGE_FINAL_BOSS;
+		CHECK(!tb.board.IsRelayZombossStage());
+		CHECK(!boss.EffectedByDamage(127U));
+
+		// Sandbox Boss test (IsRelayZombossStage == true): < 0.5f NOT hittable, >= 0.5f hittable!
+		app.mGameMode = GameMode::GAMEMODE_ADVENTURE;
+		tb.board.mLevel = 1;
+		app.mAugmentTestActive = true;
+		app.mAugmentTest.stage = AugmentTestStage::BossZomboss;
+		tb.board.mTestBoss.active = true;
+		CHECK(tb.board.IsRelayZombossStage());
+		reanim->mAnimTime = 0.3f;
+		CHECK(!boss.EffectedByDamage(127U));
+		reanim->mAnimTime = 0.7f;
+		CHECK(boss.EffectedByDamage(127U));
+
+		tb.board.mTestBoss.active = false;
+		app.mAugmentTest.stage = AugmentTestStage::Standard;
+	}
+
+	app.mAugmentTest.personalCorruptionTiers.fill(0);
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
 } // namespace
 
 int main()
@@ -904,11 +1332,13 @@ int main()
 	std::puts("TestImpAirPickupEggAndBounceGuards passed");
 	TestEndToEndDeathAoeSuppressionAndSandboxSpawn(*app);
 	std::puts("TestEndToEndDeathAoeSuppressionAndSandboxSpawn passed");
+	TestCodeReviewHardeningAndFixes(*app);
+	std::puts("TestCodeReviewHardeningAndFixes passed");
 
 	app->mPlayerInfo = nullptr;
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
-	std::puts("EnemyHexBatch2Tests: 5 test suites passed. All 9 entity sizes + GridItem offsetof verified (+0B net).");
+	std::puts("EnemyHexBatch2Tests: 6 test suites passed. All 9 entity sizes + GridItem offsetof verified (+0B net).");
 	return 0;
 }

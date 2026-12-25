@@ -3045,7 +3045,7 @@ void DrawSeedBank(Board& board, Graphics* graphics, const Frame& frame)
     const bool hasBonusSlot = (frame.seedSlots[numPackets - 1].effects & 8) != 0;
     const int lockedSlot = board.StageLockedSlot(numPackets, hasBonusSlot ? numPackets - 1 : -1, false);
     const int extraWidth = board.GetSeedBankExtraWidth(numPackets);
-    const uint8_t trophyTier = SeedTrophyFrameStyle::ResolveBoardSeedFrameTrophyTier(&board);
+    const uint8_t trophyTier = SeedTrophyFrameStyle::ResolveSpectatorTargetTrophyTier(board.mApp);
     Image* bankImg = SeedTrophyFrameStyle::GetTrophyImage(IMAGE_SEEDBANK, trophyTier);
     Graphics bank(*graphics);
     bank.Translate(board.GetSeedBankHudX(), 0);

@@ -196,7 +196,8 @@ public:
 	void                    ConfigurePeaBarrage();
 	void                    RefreshPeaBarrage();
 	void                    FollowPeaGround();
-	void                    EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage) const;
+	void                    DamageGroundArmorInPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage) const;
+	void                    EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage, bool theDamageGroundArmor = true) const;
 	Color                   GroundPeaColor() const;
 	static constexpr int    GroundPeaFrameSpriteLimit = 240;
 	int                     GroundPeaTrailCount() const { return IsBarragePea() ? 5 : 2; }

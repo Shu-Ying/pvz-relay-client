@@ -9,6 +9,7 @@
 #include "Lawn/GridItem.h"
 #include "Lawn/LawnMower.h"
 #include "PvzpLib/Reanimator.h"
+#include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/RelaySyncReplicaV2.h"
 #include "Lawn/System/ScoreModeRules.h"
@@ -153,6 +154,31 @@ static void FlowerDiscountReworkAndSymmetry(LawnApp& app)
 	CHECK(!hasFlower(AugmentTestDialog::VisiblePerksForQuality(RelayPerkQuality::Silver)));
 	CHECK(hasFlower(AugmentTestDialog::VisiblePerksForQuality(RelayPerkQuality::Gold)));
 	CHECK(hasFlower(AugmentTestDialog::VisiblePerksForQuality(RelayPerkQuality::Prismatic)));
+
+	// Legacy external config with qualityPercents["1"] = 15 must STILL be hard-rejected on Silver.
+	{
+		struct ScopedConfigReset { ~ScopedConfigReset() { ActiveGameConfig::Reset(); } } configGuard;
+		const std::string legacyJson = R"({"perks":{"flower-discount":{"qualityPercents":{"1":15,"2":15,"3":25}}}})";
+		constexpr std::string_view legacySha = "58a8c0eda1480ef4a68352bcf32f0f66da0413850fa6844fb7df2eba2ecffa8f";
+		CHECK(ActiveGameConfig::Set(legacyJson, legacySha));
+		CHECK(flower.Percent(RelayPerkQuality::Silver) == 15);
+		CHECK(!flower.SupportsQuality(RelayPerkQuality::Silver));
+		CHECK(flower.SupportsQuality(RelayPerkQuality::Gold));
+		CHECK(flower.SupportsQuality(RelayPerkQuality::Prismatic));
+		RelayPerkState legacyState;
+		CHECK(!legacyState.CanOffer(flower, RelayPerkQuality::Silver, owned, &app));
+		legacyState.AddLevel(flower, RelayPerkQuality::Silver);
+		CHECK(legacyState.HeldPerks().empty() && legacyState.FlowerDiscountSun() == 0);
+		CHECK(!hasFlower(AugmentTestDialog::VisiblePerksForQuality(RelayPerkQuality::Silver)));
+		const auto& transmute = FindPerkById("transmutation");
+		for (int trial = 0; trial < 200; ++trial)
+		{
+			RelayPerkState state;
+			const auto rewards = state.ResolveTransmutation(transmute, RelayPerkQuality::Prismatic, owned, &app);
+			for (const auto& r : rewards)
+				CHECK(!(r.definition->id == "flower-discount" && r.quality == RelayPerkQuality::Silver));
+		}
+	}
 
 	// Symmetric state machine & isolation against 0-cost, Slot Machine, and cost-modifying hexes.
 	for (const auto [tier, expectedDiscount] : std::array<std::pair<RelayPerkQuality, int>, 2>{

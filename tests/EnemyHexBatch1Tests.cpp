@@ -254,6 +254,12 @@ void TestSandboxMultiplicativeStackingAndRetiredHexes()
 		CHECK(ResolveMultiplicativeBp(g3rev, 2500) == 2350);
 		CHECK(ResolveMultiplicativeBp(g4, 2500) == 2500);
 
+		// Half-bp boundary order invariance: 5% + 5% + 10% = exact 1877.5 bp -> 1878 bp across all 3 permutations
+		for (const auto& perm : std::array<std::array<int, 3>, 3>{{{500, 500, 1000}, {500, 1000, 500}, {1000, 500, 500}}})
+			CHECK(ResolveMultiplicativeBp(perm, 2500) == 1878);
+		for (const auto& perm : std::array<std::array<int, 3>, 3>{{{1200, 1200, 2200}, {1200, 2200, 1200}, {2200, 1200, 1200}}})
+			CHECK(ResolveMultiplicativeBp(perm, 5500) == 3960);
+
 		const std::array<int, 2> e1{1200, 1200};
 		const std::array<int, 2> e2{2200, 2200};
 		const std::array<int, 2> e3{2200, 3500};

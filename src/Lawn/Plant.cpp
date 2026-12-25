@@ -4428,7 +4428,7 @@ void Plant::UpdateMagnetShroom()
 		}
 
 		float aClosestGridDist = 0.0f;
-		GridItem* aClosestGridItem = nullptr;
+		unsigned int aClosestGridItemID = 0U;
 
 		for (GridItem* aGridItem : mBoard->mGridItems)
 		{
@@ -4444,39 +4444,48 @@ void Plant::UpdateMagnetShroom()
 				if (aSquareDistance <= MagnetShroomStars::BaseLadderRadius + aBonusTiles)
 				{
 					float aDistance = aSquareDistance + aDiffY * 0.05f;
-					if (aClosestGridItem == nullptr || aDistance < aClosestGridDist)
+					if (aClosestGridItemID == 0U || aDistance < aClosestGridDist)
 					{
-						aClosestGridItem = aGridItem;
+						aClosestGridItemID = mBoard->mGridItems.DataArrayGetID(aGridItem);
 						aClosestGridDist = aDistance;
 					}
 				}
 			}
 		}
 
-		if (aClosestGridItem)
+		if (GridItem* aClosestGridItem = aClosestGridItemID != 0U
+			? mBoard->mGridItems.DataArrayTryToGet(aClosestGridItemID)
+			: nullptr)
 		{
-			MagnetItem* aMagnetItem = GetFreeMagnetItem();
-			if (!aMagnetItem)
-				return;
-			aMagnetItem->mPosX = mBoard->GridToPixelX(aClosestGridItem->mGridX, aClosestGridItem->mGridY) + 40;
-			aMagnetItem->mPosY = mBoard->GridToPixelY(aClosestGridItem->mGridX, aClosestGridItem->mGridY);
-			aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + 10.0f;
-			aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f);
-			if (aClosestGridItem->mGridItemType == GridItemType::GRIDITEM_LADDER)
+			if (!aClosestGridItem->mDead)
 			{
-				aMagnetItem->mItemType = MagnetItemType::MAGNET_ITEM_LADDER_PLACED;
-				aClosestGridItem->GridItemDie();
-			}
-			else
-			{
-				MagnetItemType aPulledType = MagnetItemType::MAGNET_ITEM_NONE;
-				if (!aClosestGridItem->PopGroundArmorMetal(aPulledType))
+				MagnetItem* aMagnetItem = GetFreeMagnetItem();
+				if (!aMagnetItem)
 					return;
-				aMagnetItem->mItemType = aPulledType;
-				if (aClosestGridItem->GroundArmorEmpty())
+				aMagnetItem->mPosX = mBoard->GridToPixelX(aClosestGridItem->mGridX, aClosestGridItem->mGridY) + 40;
+				aMagnetItem->mPosY = mBoard->GridToPixelY(aClosestGridItem->mGridX, aClosestGridItem->mGridY);
+				aMagnetItem->mDestOffsetX = RandRangeFloat(-10.0f, 10.0f) + 10.0f;
+				aMagnetItem->mDestOffsetY = RandRangeFloat(-10.0f, 10.0f);
+				if (aClosestGridItem->mGridItemType == GridItemType::GRIDITEM_LADDER)
+				{
+					aMagnetItem->mItemType = MagnetItemType::MAGNET_ITEM_LADDER_PLACED;
 					aClosestGridItem->GridItemDie();
+				}
+				else if (aClosestGridItem->IsGroundArmorActive())
+				{
+					MagnetItemType aPulledType = MagnetItemType::MAGNET_ITEM_NONE;
+					if (!aClosestGridItem->PopGroundArmorMetal(aPulledType))
+						return;
+					aMagnetItem->mItemType = aPulledType;
+					if (aClosestGridItem->GroundArmorEmpty())
+						aClosestGridItem->GridItemDie();
+				}
+				else
+				{
+					return;
+				}
+				BeginMagnetDigestion();
 			}
-			BeginMagnetDigestion();
 		}
 	}
 }

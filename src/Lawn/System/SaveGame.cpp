@@ -1102,6 +1102,10 @@ static void SyncGridItemTailPortable(PortableSaveContext& theContext, GridItem& 
 
 static void SyncGroundArmorPortable(PortableSaveContext& theContext, GridItem& theItem)
 {
+	if (theItem.mGridItemType != GridItemType::GRIDITEM_GROUND_ARMOR)
+		return;
+	if (theContext.mReading)
+		theItem.mGroundArmor = {};
 	auto& a = theItem.mGroundArmor;
 	for (int i = 0; i < 2; ++i)
 	{
@@ -3088,8 +3092,11 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			case PORTABLE_FIELD_GROUND_ARMOR:
 				if constexpr (std::is_same_v<T, GridItem>)
 				{
-					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGroundArmorPortable(c, anItem); }))
-						theContext.mFailed = true;
+					if (anItem.mGridItemType == GridItemType::GRIDITEM_GROUND_ARMOR)
+					{
+						if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncGroundArmorPortable(c, anItem); }))
+							theContext.mFailed = true;
+					}
 				}
 				break;
 			default: break;

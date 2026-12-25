@@ -197,7 +197,32 @@ float Projectile::GroundPeaTrailScale(int theIndex) const
 	return IsBarragePea() ? 1.15f - 0.16f * theIndex : 0.72f - 0.18f * theIndex;
 }
 
-void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage) const
+void Projectile::DamageGroundArmorInPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage) const
+{
+	if (!mBoard || !theDirectTarget || theCriticalDamage <= 0)
+		return;
+	const auto aRules = GetPeaBarrageRules();
+	if (aRules.damagePercent == 0)
+		return;
+	const Rect aBounds = theDirectTarget->GetZombieRect();
+	const int anX = std::clamp(static_cast<int>(mPosX + mWidth * 0.5f), aBounds.mX, aBounds.mX + aBounds.mWidth);
+	const int aY = static_cast<int>(mBoard->GetPosYBasedOnRow(static_cast<float>(anX), mRow) + PeaGroundHeight);
+	const auto anElement = aRules.elementRatio > 0.0 ? mFamilyElement : FamilyElementHit{};
+	const unsigned int aFlags = anElement.DamageFlags(
+		(1U << DAMAGE_SOURCE_RESOLVED) | (1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_NO_CHILL));
+	const int aArmorDamage = AttributeResolution::ApplyIndependentMultiplier(theCriticalDamage, aRules.ShockwaveMultiplier(0));
+	if (aArmorDamage <= 0)
+		return;
+	for (GridItem* aGridItem : mBoard->mGridItems)
+	{
+		if (!aGridItem || !aGridItem->IsGroundArmorActive())
+			continue;
+		if (GetCircleRectOverlap(anX, aY, aRules.radiusPx, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
+			mBoard->DamageGroundArmor(aGridItem, aArmorDamage, aFlags, anElement.Tag(), false, false);
+	}
+}
+
+void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage, bool theDamageGroundArmor) const
 {
 	const auto aRules = GetPeaBarrageRules();
 	const Rect aBounds = theDirectTarget->GetZombieRect();
@@ -208,21 +233,12 @@ void Projectile::EmitPeaShockwave(Zombie* theDirectTarget, int theCriticalDamage
 
 	if (theCriticalDamage <= 0 || aRules.damagePercent == 0)
 		return;
+	if (theDamageGroundArmor)
+		DamageGroundArmorInPeaShockwave(theDirectTarget, theCriticalDamage);
 	const auto anElement = aRules.elementRatio > 0.0 ? mFamilyElement : FamilyElementHit{};
 	const int aBuildup = anElement.buildupPercent;
 	const unsigned int aFlags = anElement.DamageFlags(
 		(1U << DAMAGE_SOURCE_RESOLVED) | (1U << DAMAGE_AREA_OR_PIERCING) | (1U << DAMAGE_NO_CHILL));
-	const int aArmorDamage = AttributeResolution::ApplyIndependentMultiplier(theCriticalDamage, aRules.ShockwaveMultiplier(0));
-	if (aArmorDamage > 0)
-	{
-		for (GridItem* aGridItem : mBoard->mGridItems)
-		{
-			if (!aGridItem || !aGridItem->IsGroundArmorActive())
-				continue;
-			if (GetCircleRectOverlap(anX, aY, aRules.radiusPx, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
-				mBoard->DamageGroundArmor(aGridItem, aArmorDamage, aFlags, anElement.Tag(), false, false);
-		}
-	}
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
 		Zombie* aTarget = mBoard->ZombieTryToGet(anId);

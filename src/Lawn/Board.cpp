@@ -22066,7 +22066,9 @@ Rect Board::GetGroundArmorRect(int theCol, int theRow)
 
 void Board::SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData)
 {
-	GridItem* aItem = mGridItems.DataArrayAlloc();
+	GridItem* aItem = mGridItems.TryAlloc();
+	if (!aItem)
+		return;
 	aItem->mGridItemType = GridItemType::GRIDITEM_GROUND_ARMOR;
 	aItem->mGridX = theCol;
 	aItem->mGridY = theRow;
@@ -22127,7 +22129,9 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 				return true;
 			continue;
 		}
-		GridItem* aItem = mGridItems.DataArrayAlloc();
+		GridItem* aItem = mGridItems.TryAlloc();
+		if (!aItem)
+			continue;
 		aItem->mGridItemType = GridItemType::GRIDITEM_GROUND_ARMOR;
 		aItem->mGridX = aCol;
 		aItem->mGridY = aRow;

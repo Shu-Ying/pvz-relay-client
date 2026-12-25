@@ -381,7 +381,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 	}
 	else if (mTab == Tab::Enemy)
 	{
-		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", "Enemy Hex (17)"), mEnemySub != EnemySub::EnemyHex);
+		const std::string aEnemyHexFallback = std::format("Enemy Hex ({})", ActiveEnemyHexIndices().size());
+		aButton(EnemySub0, mApp->GetString("HEX_TEST_SUB_ENEMY_HEX", aEnemyHexFallback.c_str()), mEnemySub != EnemySub::EnemyHex);
 		aButton(EnemySub1, mApp->GetString("HEX_TEST_SUB_CORRUPT", "Corruption (9)"), mEnemySub != EnemySub::Corruption);
 		aButton(EnemySub2, mApp->GetString("HEX_TEST_SUB_MODES", "Modes & Finish"), mEnemySub != EnemySub::ModesAndFinish);
 		aButton(EnemyClearBtn, mApp->GetString("HEX_TEST_CLEAR_ALL", "Clear All"),

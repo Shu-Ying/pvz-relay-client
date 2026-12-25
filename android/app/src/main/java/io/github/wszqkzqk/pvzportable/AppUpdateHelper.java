@@ -183,6 +183,10 @@ final class AppUpdateHelper {
         EXECUTOR.execute(() -> cleanupOnStartupSync(appContext));
     }
 
+    private static boolean isPartFileName(String name) {
+        return name.endsWith(PART_SUFFIX) || name.contains(PART_SUFFIX + ".");
+    }
+
     private static void cleanupOldUpdatesSync(Context context, String keepCanonical) {
         File updateDir = getUpdateDir(context);
         if (updateDir != null) {
@@ -194,7 +198,7 @@ final class AppUpdateHelper {
                     }
                     String name = file.getName();
                     String path = canonicalOrAbsolute(file.getAbsolutePath());
-                    if (name.endsWith(PART_SUFFIX)) {
+                    if (isPartFileName(name)) {
                         deleteQuietly(file);
                     } else if (name.endsWith(APK_SUFFIX) && (keepCanonical == null || !keepCanonical.equals(path))) {
                         deleteQuietly(file);
@@ -222,7 +226,7 @@ final class AppUpdateHelper {
                         continue;
                     }
                     String name = file.getName();
-                    if (name.endsWith(PART_SUFFIX)) {
+                    if (isPartFileName(name)) {
                         deleteQuietly(file);
                     } else if (name.endsWith(APK_SUFFIX)) {
                         String cachedVersion = getCachedApkVersion(context, file);

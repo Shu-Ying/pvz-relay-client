@@ -527,6 +527,9 @@ bool RelayPerkDefinition::SupportsQuality(RelayPerkQuality theQuality) const
 		return OfferQuality() == theQuality;
 	if (effect == RelayPerkEffect::Transmutation)
 		return true;
+	if (effect == RelayPerkEffect::FlowerDiscount &&
+		theQuality != RelayPerkQuality::Gold && theQuality != RelayPerkQuality::Prismatic)
+		return false;
 	return Percent(theQuality) > 0;
 }
 
