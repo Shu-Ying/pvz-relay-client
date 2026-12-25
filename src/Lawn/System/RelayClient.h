@@ -482,7 +482,9 @@ public:
 	int ReservedSun(int sender = -1) const;
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;
+	static size_t RoomLineLimit(std::string_view line);
 	static bool RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError);
+	static bool RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError);
 
 private:
 	struct State;

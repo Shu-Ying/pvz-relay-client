@@ -1092,6 +1092,8 @@ GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 	{
 		if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != theRow)
 			continue;
+		if (mBoard->StageHasRoof() && mPlantCol <= 4 && aItem->mGridX > 4)
+			continue;
 		const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
 		if (GetRectOverlap(aAttackRect, aArmorRect) < 0)
 			continue;

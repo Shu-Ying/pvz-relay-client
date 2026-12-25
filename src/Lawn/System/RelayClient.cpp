@@ -835,6 +835,7 @@ struct RelayClient::State
 	};
 
 	std::map<uint64_t, Request> pending;
+	std::map<ZombieID, int> breachRejectCounts;
 	std::deque<Kill> pendingKills;
 	uint64_t nextKillSequence = 1, nextBossDmgSequence = 1;
 	uint64_t plantRerollSeq = 0;
@@ -3386,6 +3387,7 @@ struct RelayClient::State
 		finishUpdate = {};
 		finishDeadline = 0;
 		pending.clear();
+		breachRejectCounts.clear();
 		pendingKills.clear();
 		nextKillSequence = 1;
 		plantRerollSeq = 0;
@@ -3689,16 +3691,17 @@ struct RelayClient::State
 		if (count && !roomMode)
 			lastContact = now;
 		incoming.append(buffer, count);
-		const auto lineLimit = [&]() -> size_t {
+		const auto lineLimit = [&](std::string_view candidate) -> size_t {
 			if (!roomMode) return 256;
-			return incoming.starts_with("EXTENSIONS ") ? 11 + 21 * ExtensionPlants::MaxFingerprints : 1024;
+			return RelayClient::RoomLineLimit(candidate);
 		};
 		size_t newline;
 		while ((newline = incoming.find('\n')) != std::string::npos)
 		{
-			if (newline >= lineLimit())
+			const std::string_view lineView(incoming.data(), newline);
+			if (newline >= lineLimit(lineView))
 			{
-				LogRoomParseFailure(std::string_view(incoming).substr(0, newline), "line_too_long");
+				LogRoomParseFailure(lineView, "line_too_long");
 				Disconnect(now);
 				return;
 			}
@@ -3733,7 +3736,8 @@ struct RelayClient::State
 			if (!HasTransport())
 				return;
 		}
-		if (incoming.size() > lineLimit())
+		constexpr size_t kMaxSpecialPrefix = std::string_view("ERR EXTENSIONS_MISSING ").size();
+		if (incoming.size() >= kMaxSpecialPrefix && incoming.size() > lineLimit(incoming))
 		{
 			LogRoomParseFailure(incoming, "line_too_long");
 			Disconnect(now);
@@ -3784,6 +3788,15 @@ struct RelayClient::State
 			}
 			if (code == "COOP_TICKET")
 				return true;
+			if (code == "INVALID" && room.phase == 'P')
+			{
+				const auto iceIt = std::find_if(pending.begin(), pending.end(), [](const auto& entry) {
+					return !entry.second.zombie && entry.second.reservedSun == 0 &&
+						entry.second.giftPacket < 0 && entry.second.line.find(" ICECAST ") != std::string::npos;
+				});
+				if (iceIt != pending.end())
+					pending.erase(iceIt);
+			}
 			waitingForSync = false;
 			pendingSyncRev = 0;
 			memberUpdates.clear();
@@ -5064,6 +5077,15 @@ struct RelayClient::State
 					(downstream && downstream <= room.self))
 					return false;
 			}
+			if (mutatorId == "column_like_you_see_em" &&
+				(mapId != static_cast<int>(StageMap::Roof) || rows != 5))
+			{
+				SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+					"Relay STAGE column_like_you_see_em reported map=%d rows=%d; normalizing to Roof/5.",
+					mapId, rows);
+				mapId = static_cast<int>(StageMap::Roof);
+				rows = 5;
+			}
 			if (mutatorId.size() > 128 || mutatorId.find_first_not_of(
 				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
 				return false;
@@ -5953,6 +5975,7 @@ struct RelayClient::State
 				}
 				if (board && command == "BREACHED" && request->second.zombie)
 				{
+					breachRejectCounts.erase(*request->second.zombie);
 					auto* zombie = board->ZombieTryToGet(*request->second.zombie);
 					if (zombie && !zombie->mDead)
 						zombie->DieNoLoot();
@@ -5961,6 +5984,7 @@ struct RelayClient::State
 					(command == "BOUNCE_EXITED" || command == "REJECT"))
 				{
 					auto* zombie = board->ZombieTryToGet(*request->second.zombie);
+					breachRejectCounts.erase(*request->second.zombie);
 					pending.erase(request);
 					if (zombie && !zombie->mDead)
 						zombie->FinishBounceAsKill();
@@ -5968,8 +5992,30 @@ struct RelayClient::State
 				}
 				else if (command == "REJECT" && request->second.zombie)
 				{
+					const ZombieID rejectedZombieId = *request->second.zombie;
 					SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Relay request %llu rejected.",
 						static_cast<unsigned long long>(id));
+					if (ready && !paused && !RoomPauseHeld() && match == 'R')
+					{
+						const int rejects = ++breachRejectCounts[rejectedZombieId];
+						constexpr int kBreachRejectCircuitBreaker = 5;
+						if (board && rejects >= kBreachRejectCircuitBreaker)
+						{
+							auto* zombie = board->ZombieTryToGet(rejectedZombieId);
+							const bool hasDownstream = roomMode && std::any_of(teammates.begin(), teammates.end(),
+								[self = seat](const Teammate& teammate) { return teammate.seat > self; });
+							if (zombie && !zombie->mDead && (zombie->mMindControlled || hasDownstream))
+							{
+								SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+									"Relay breach circuit breaker triggered for zombie %u after %d rejects; removing stuck off-screen entity.",
+									static_cast<unsigned>(rejectedZombieId), rejects);
+								breachRejectCounts.erase(rejectedZombieId);
+								pending.erase(request);
+								zombie->DieNoLoot();
+								return true;
+							}
+						}
+					}
 				}
 				else if (board && command == "REJECT" && request->second.giftPacket >= 0 &&
 					!acceptedGifts.contains(id))
@@ -7202,6 +7248,37 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 	if (mState->match != 'R' || (theBounce && !mState->roomMode))
 		return !theBounce;
 	const auto id = mState->nextRequest++;
+	const auto rejectIt = mState->breachRejectCounts.find(zombieId);
+	const bool fallbackSanitize = !theBounce && rejectIt != mState->breachRejectCounts.end() && rejectIt->second >= 2;
+	if (fallbackSanitize)
+	{
+		const int maxRows = mState->roomMode
+			? (board.HasColumnMutator() ? 5 : std::clamp(mState->room.stage.rows, 5, 6))
+			: (board.StageHas6Rows() ? 6 : 5);
+		int safeRow = std::clamp(zombie.mRow, 0, std::max(0, maxRows - 1));
+		if (rejectIt->second >= 3)
+			safeRow = std::min(safeRow, 4);
+		const int safeBody = std::max(zombie.mBodyHealth, 1);
+		std::string command = std::format("BREACH {} {} {} {} 0 0 0 0 0 0",
+			id, static_cast<int>(zombie.mZombieType), safeRow, safeBody);
+		if (mState->roomMode)
+		{
+			command += " ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0";
+			if (zombie.mMindControlled)
+			{
+				const int safeBodyMax = std::clamp(std::max(safeBody, zombie.mBodyMaxHealth), safeBody, 150000);
+				command += std::format(" CHARM 1 {} -1 0 {} {} {}",
+					theUpstream ? 1 : 0, safeBodyMax,
+					std::clamp(zombie.mHypnoHealthPercent, 0, 100),
+					std::clamp(zombie.mHypnoDamagePercent, 0, 100));
+			}
+		}
+		auto line = mState->BattleLine(command);
+		const auto request = mState->pending.emplace(id, State::Request{std::move(line), zombieId, 0, -1, false}).first;
+		if (mState->joined && !mState->replayAfter)
+			mState->Queue(request->second.line);
+		return true;
+	}
 	const int shieldHp = std::max(zombie.mShieldHealth, 0);
 	unsigned flags = zombie.mHasObject ? 1U : 0U;
 	if (zombie.mZombieType == ZOMBIE_POLEVAULTER && zombie.mZombiePhase == ZombiePhase::PHASE_POLEVAULTER_POST_VAULT)
@@ -8061,6 +8138,17 @@ int RelayClient::Seat() const
 	return mState->seat;
 }
 
+size_t RelayClient::RoomLineLimit(std::string_view line)
+{
+	if (line.starts_with("EXTENSIONS "))
+		return 11 + 21 * ExtensionPlants::MaxFingerprints;
+	if (line.starts_with("ROOM_STATE ") ||
+		line.starts_with("RESTORE_BUILD ") ||
+		line.starts_with("ERR EXTENSIONS_MISSING "))
+		return 65536;
+	return 1024;
+}
+
 bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError)
 {
 	auto fail = [&](std::string msg) {
@@ -8235,6 +8323,288 @@ bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std:
 	}
 	if (client.SpectatorIntroFrames().curr != nullptr || !client.HasSyncV2SpectatorView())
 		return fail("Late CoopIntro packet oscillated/disrupted active SyncV2 battle view");
+
+	return true;
+}
+
+bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+
+	// 1) Pure RoomLineLimit classification checks.
+	if (RoomLineLimit("ROOM_STATE {\"a\":1}") != 65536)
+		return fail("RoomLineLimit did not allow 65536 for ROOM_STATE");
+	if (RoomLineLimit("RESTORE_BUILD 1 {\"owned_seeds\":[0]}") != 65536)
+		return fail("RoomLineLimit did not allow 65536 for RESTORE_BUILD");
+	if (RoomLineLimit("ERR EXTENSIONS_MISSING {}") != 65536)
+		return fail("RoomLineLimit did not allow 65536 for ERR EXTENSIONS_MISSING");
+	if (RoomLineLimit("EXTENSIONS 1 2 3") != 11 + 21 * ExtensionPlants::MaxFingerprints)
+		return fail("RoomLineLimit did not keep EXTENSIONS formula");
+	if (RoomLineLimit("CHAT_MSG 1 2 3") != 1024 || RoomLineLimit("ROOM W 0 2 1") != 1024)
+		return fail("RoomLineLimit did not keep 1024 for regular room lines");
+
+	struct ScriptedTransport final : RelayTransport
+	{
+		bool active = true;
+		std::deque<std::string> chunks;
+		std::vector<std::string> sent;
+
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char> buffer) override
+		{
+			if (!active || chunks.empty())
+				return 0;
+			auto& front = chunks.front();
+			const std::size_t n = std::min(buffer.size(), front.size());
+			std::memcpy(buffer.data(), front.data(), n);
+			front.erase(0, n);
+			if (front.empty())
+				chunks.pop_front();
+			return n;
+		}
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active)
+				return SendResult::Closed;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	auto makeClient = [&](std::deque<std::string> chunks, int selfSeat, int capacity) {
+		auto state = std::make_unique<State>();
+		state->roomMode = true;
+		state->joined = true;
+		state->joinedBefore = true;
+		state->expectedRoom = "RESM01";
+		state->localExtensions.emplace();
+		state->seat = selfSeat;
+		state->room.id = "RESM01";
+		state->room.port = 27015;
+		state->room.self = selfSeat;
+		state->room.host = 1;
+		state->room.capacity = capacity;
+		auto mock = std::make_unique<ScriptedTransport>();
+		mock->chunks = std::move(chunks);
+		state->transport = std::move(mock);
+		state->lastContact = 1000;
+		return RelayClient(std::move(state));
+	};
+
+	auto buildHeavyRoomState = [](size_t hexCount) {
+		std::string hexes;
+		for (size_t i = 0; i < hexCount; ++i)
+		{
+			if (i > 0) hexes += ',';
+			hexes += std::format(R"({{"tier":2,"id":"extra-sun-producer-{}","from_transmutation":false}})", i);
+		}
+		return std::format(
+			R"(ROOM_STATE {{"is_resumed_room":true,"resume_save_code":"ABCD-EFGH","resume_stage_index":3,"resume_total_stages":7,"resume_mowers_remaining":5,"resume_mowers_total":5,"recommended_coop_seat":null,"save_seat_preview":[{{"seat_id":1,"last_nickname":"WFBF","coop_partner_nickname":null,"level":3,"card_slot_limit":8,"unlocked_plant_count":14,"core_hexes":[{}]}},{{"seat_id":2,"last_nickname":"123","coop_partner_nickname":null,"level":3,"card_slot_limit":8,"unlocked_plant_count":14,"core_hexes":[{}]}}],"missing_extensions":[]}})",
+			hexes, hexes) + "\n";
+	};
+
+	// 2) >1024B (~2.5KB and ~8KB) ROOM_STATE fed across fragmented partial chunks (incl. <23B mid-prefix).
+	for (const size_t hexCount : {size_t{16}, size_t{60}})
+	{
+		const std::string rsLine = buildHeavyRoomState(hexCount);
+		if (rsLine.size() <= 2000)
+			return fail("Test ROOM_STATE payload was not large enough");
+		std::deque<std::string> chunks;
+		chunks.push_back(
+			"MEMBER 1 101 1 0 0 57464246 TROPHY 0 SEAT_MODIFIERS 1.2 1.15 75 0\n"
+			"MEMBER 2 102 1 0 1 313233 TROPHY 0 SEAT_MODIFIERS 1 1 0 0\n"
+			"ROOM W 0 2 1 27015 0 1 1 0 0 726f6f6d RESM01 - R\n"
+			"ALLOW_SPECTATE 0\n"
+			"GAME_MODE 0\n");
+		// Split ROOM_STATE into tiny 7B prefix fragment + 300B mid-JSON fragments.
+		chunks.push_back(rsLine.substr(0, 7));
+		for (size_t pos = 7; pos < rsLine.size(); pos += 300)
+			chunks.push_back(rsLine.substr(pos, std::min<size_t>(300, rsLine.size() - pos)));
+		chunks.push_back("SYNC_REV 1\nSTATE 0 0 R 0 -\n");
+
+		RelayClient client = makeClient(std::move(chunks), 1, 2);
+		for (int step = 0; step < 64 && !client.mState->transport->IsActive() == false; ++step)
+		{
+			client.mState->PollTransport(nullptr, 1000 + static_cast<uint64_t>(step) * 10);
+			if (client.GetRoom().cloudRoomState.isResumedRoom && client.mState->lastSyncRev == 1)
+				break;
+		}
+		if (!client.IsRoomConnected())
+			return fail("Fragmented heavy ROOM_STATE disconnected client");
+		if (!client.GetRoom().cloudRoomState.isResumedRoom ||
+			client.GetRoom().cloudRoomState.resumeSaveCode != "ABCD-EFGH" ||
+			client.GetRoom().cloudRoomState.seatPreviews.size() != 2 ||
+			client.GetRoom().cloudRoomState.seatPreviews[0].coreHexes.size() != hexCount)
+			return fail("Fragmented heavy ROOM_STATE failed to populate cloudRoomState");
+	}
+
+	// 3) >1024B RESTORE_BUILD fed in fragments during Choosing.
+	{
+		std::string hexes;
+		for (size_t i = 0; i < 20; ++i)
+		{
+			if (i > 0) hexes += ',';
+			hexes += std::format(R"({{"tier":2,"id":"perk-heavy-{}","from_transmutation":false}})", i);
+		}
+		const std::string rbLine = std::format(
+			R"(RESTORE_BUILD 1 {{"owned_seeds":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],"held_augments":[{}],"transmutation_used":false,"base_seed_slots":10,"bonus_slot_index":-1,"skip_stage_rewards":true}})",
+			hexes) + "\n";
+		if (rbLine.size() <= 1024)
+			return fail("Test RESTORE_BUILD payload was not > 1024B");
+		std::deque<std::string> chunks;
+		chunks.push_back(
+			"EXTENSIONS\n"
+			"MEMBER 1 101 1 0 0 57464246 TROPHY 0 SEAT_MODIFIERS 1 1 0 0\n"
+			"ROOM C 1 2 1 27015 0 1 1 0 0 726f6f6d RESM01 - R\n"
+			"ALLOW_SPECTATE 0\n"
+			"GAME_MODE 0\n"
+			"CLOUD_RUN 11111111-2222-4333-8444-555555555555 2\n");
+		chunks.push_back(rbLine.substr(0, 10));
+		chunks.push_back(rbLine.substr(10, 512));
+		chunks.push_back(rbLine.substr(522));
+		chunks.push_back("SYNC_REV 2\nSTATE 0 0 R 0 1-\n");
+
+		RelayClient client = makeClient(std::move(chunks), 1, 2);
+		for (int step = 0; step < 16; ++step)
+			client.mState->PollTransport(nullptr, 2000 + static_cast<uint64_t>(step) * 10);
+		if (!client.IsRoomConnected() || !client.GetRoom().pendingRestoreBuild.has_value() ||
+			client.GetRoom().pendingRestoreBuild->heldAugments.size() != 20)
+			return fail("Fragmented >1024B RESTORE_BUILD failed to parse cleanly");
+	}
+
+	// 4) Non-whitelisted >1024B line MUST still disconnect via line_too_long.
+	{
+		std::deque<std::string> chunks;
+		chunks.push_back(
+			"MEMBER 1 101 1 0 0 57464246 TROPHY 0 SEAT_MODIFIERS 1 1 0 0\n"
+			"ROOM W 0 2 1 27015 0 1 1 0 0 726f6f6d RESM01 - R\n");
+		chunks.push_back("UNKNOWN_LINE " + std::string(1100, 'x') + "\n");
+		RelayClient client = makeClient(std::move(chunks), 1, 2);
+		for (int step = 0; step < 8; ++step)
+			client.mState->PollTransport(nullptr, 3000 + static_cast<uint64_t>(step) * 10);
+		if (client.IsRoomConnected() || client.mState->HasTransport())
+			return fail("Non-whitelisted >1024B line was not disconnected");
+	}
+
+	// 5) Legacy STAGE line reporting column_like_you_see_em on Pool(2)/6 normalizes to Roof(4)/5 without disconnecting.
+	{
+		std::deque<std::string> chunks;
+		chunks.push_back(
+			"EXTENSIONS\n"
+			"MEMBER 1 101 1 1 0 57464246 TROPHY 0 SEAT_MODIFIERS 1.2 1.15 75 0\n"
+			"MEMBER 2 102 1 1 1 313233 TROPHY 0 SEAT_MODIFIERS 1 1 0 0\n"
+			"ROOM L 1 2 1 27015 0 1 1 0 0 726f6f6d RESM01 - R\n"
+			"ALLOW_SPECTATE 0\n"
+			"GAME_MODE 0\n"
+			"STAGE 1 3 7 2 6 0 2 20 0 0 0 4 1 column_like_you_see_em 0.3333 8000 12000 1500 500 0 0\n"
+			"STATE 0 0 R 0 11\n");
+		RelayClient client = makeClient(std::move(chunks), 1, 2);
+		client.mState->PollTransport(nullptr, 4000);
+		if (!client.IsRoomConnected() || !client.GetRoom().hasStage ||
+			client.GetRoom().stage.map != StageMap::Roof || client.GetRoom().stage.rows != 5)
+			return fail("column_like_you_see_em Pool/6 STAGE did not normalize to Roof/5");
+	}
+
+	// 6) ERR INVALID during Playing clears pending ICECAST without disturbing pending GIFT.
+	{
+		std::deque<std::string> chunks;
+		chunks.push_back("ERR INVALID\n");
+		RelayClient client = makeClient(std::move(chunks), 1, 2);
+		client.mState->hasRoomSnapshot = true;
+		client.mState->room.phase = 'P';
+		client.mState->room.match = 1;
+		client.mState->pending.emplace(10, State::Request{"M 1 GIFT 10 2\n", std::nullopt, 100, -1, false, 0});
+		client.mState->pending.emplace(11, State::Request{"M 1 ICECAST 11 100 40 0\n", std::nullopt});
+		client.mState->PollTransport(nullptr, 5000);
+		if (client.mState->pending.contains(11) || !client.mState->pending.contains(10))
+			return fail("ERR INVALID did not surgically clear pending ICECAST while keeping GIFT");
+	}
+
+	// 7) Non-bounce BREACH -> REJECT: reconnect_hold exemption, sanitized fallback on retry #2/#3,
+	//    non-last-seat circuit breaker on #5, and strict last-seat (守底位) no-free-kill guarantee.
+	{
+		// 7a) Non-last seat (seat 1 of 2): reconnect_hold does not count; reject #2 sanitizes; reject #5 removes entity.
+		RelayClient client = makeClient({}, 1, 2);
+		client.mState->hasRoomSnapshot = true;
+		client.mState->room.phase = 'P';
+		client.mState->room.match = 1;
+		client.mState->room.hasStage = true;
+		client.mState->room.stage.rows = 6;
+		client.mState->teammates = {{2, true}};
+		client.mState->match = 'R';
+		auto* z1 = board.mZombies.DataArrayAlloc();
+		z1->mBoard = &board;
+		z1->mApp = board.mApp;
+		z1->mZombieType = ZOMBIE_NORMAL;
+		z1->mRow = 5;
+		z1->mBodyHealth = z1->mBodyMaxHealth = 270;
+		z1->mDroppedLoot = true;
+		const ZombieID z1Id = board.ZombieGetID(z1);
+
+		// While ready == false (reconnect_hold), REJECT must not increment breachRejectCounts.
+		client.mState->ready = false;
+		if (!client.ReportBreach(board, *z1))
+			return fail("ReportBreach failed during reconnect_hold test");
+		const uint64_t holdId = client.mState->pending.begin()->first;
+		if (!client.mState->HandleLine(&board, std::format("REJECT {}", holdId)))
+			return fail("HandleLine REJECT failed during reconnect_hold test");
+		if (client.mState->breachRejectCounts.contains(z1Id) || z1->mDead)
+			return fail("reconnect_hold REJECT erroneously incremented reject count or killed zombie");
+
+		// Active battle: rejects 1..4 keep zombie alive; reject #2 triggers sanitized fallback; reject #5 fuses DieNoLoot().
+		client.mState->ready = true;
+		for (int attempt = 1; attempt <= 5; ++attempt)
+		{
+			if (!client.ReportBreach(board, *z1))
+				return fail("ReportBreach failed on non-last seat attempt");
+			const auto& req = *client.mState->pending.begin();
+			if (attempt >= 3 && req.second.line.find(" ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0") == std::string::npos)
+				return fail("Sanitized fallback BREACH was not emitted after 2 rejects");
+			if (!client.mState->HandleLine(&board, std::format("REJECT {}", req.first)))
+				return fail("HandleLine REJECT failed on non-last seat");
+			if (attempt < 5 && z1->mDead)
+				return fail("Non-last seat circuit breaker triggered too early");
+		}
+		if (!z1->mDead)
+			return fail("Non-last seat circuit breaker failed to remove stuck zombie after 5 rejects");
+
+		// 7b) Last seat (seat 2 of 2, 守底位): reject #2/#3 clamps row & strips element/armor,
+		//     and even after 6 rejects MUST NEVER free-kill the uncharmed enemy with DieNoLoot().
+		RelayClient lastSeat = makeClient({}, 2, 2);
+		lastSeat.mState->hasRoomSnapshot = true;
+		lastSeat.mState->room.phase = 'P';
+		lastSeat.mState->room.match = 1;
+		lastSeat.mState->room.hasStage = true;
+		lastSeat.mState->room.stage.rows = 6;
+		lastSeat.mState->teammates = {{1, true}};
+		lastSeat.mState->ready = true;
+		lastSeat.mState->match = 'R';
+		auto* zLast = board.mZombies.DataArrayAlloc();
+		zLast->mBoard = &board;
+		zLast->mApp = board.mApp;
+		zLast->mZombieType = ZOMBIE_NORMAL;
+		zLast->mRow = 5;
+		zLast->mBodyHealth = zLast->mBodyMaxHealth = 270;
+		for (int attempt = 1; attempt <= 6; ++attempt)
+		{
+			if (!lastSeat.ReportBreach(board, *zLast))
+				return fail("ReportBreach failed on last seat attempt");
+			const auto& req = *lastSeat.mState->pending.begin();
+			if (attempt >= 4 && req.second.line.find(" 0 4 270 0 0 0 0 0 0 ELEMENT 0 0 0 0 0 0 0 -1 -1 0 0 0 0 0 ARMOR 0 0 0 0 0 0") == std::string::npos)
+				return fail("Last seat sanitized fallback did not clamp row 5 -> 4 with clean element/armor");
+			if (!lastSeat.mState->HandleLine(&board, std::format("REJECT {}", req.first)))
+				return fail("HandleLine REJECT failed on last seat");
+			if (zLast->mDead)
+				return fail("Last seat erroneously free-killed uncharmed enemy on REJECT");
+		}
+		zLast->mDead = true;
+	}
 
 	return true;
 }

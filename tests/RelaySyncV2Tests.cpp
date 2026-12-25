@@ -2446,6 +2446,100 @@ int main()
 	LayeredDoubleArmorCombosAndFlagpole(*app);
 	std::puts("LayeredDoubleArmorCombosAndFlagpole passed");
 	{
+		CaptureFixture fSelf(*app);
+		std::string err;
+		if (!RelayClient::RunColumnAndCloudResumeSelfTest(fSelf.board, err))
+		{
+			std::fprintf(stderr, "RunColumnAndCloudResumeSelfTest failed: %s\n", err.c_str());
+			std::exit(1);
+		}
+		std::puts("ColumnAndCloudResumeSelfTest passed");
+	}
+	{
+		// Verify Zombie gameplay & Roof ground-armor fixes with real Board/Zombie/Plant instances.
+		CaptureFixture f(*app);
+
+		// 1) Poison + Shock spread (ActivatePoisonState) preserves ticks <= 600 + poisonExtendedTicks.
+		auto& zp = f.AddZombie(ZOMBIE_NORMAL);
+		zp.mBodyHealth = zp.mBodyMaxHealth = 270;
+		zp.ActivatePoisonState(850, SEED_LIGHTNING_REED, 1);
+		CHECK(zp.mElement.IsActive(ElementType::Poison));
+		CHECK(zp.mElement.ticks == 850);
+		CHECK(zp.mElement.poisonExtendedTicks == 250);
+		CHECK(zp.mElement.ticks <= ZombieElementComponent::PoisonDuration + zp.mElement.poisonExtendedTicks);
+		zp.ActivatePoisonState(1200, SEED_LIGHTNING_REED, 1);
+		CHECK(zp.mElement.ticks == ZombieElementComponent::PoisonDuration + ZombieElementComponent::MaxPoisonExtension);
+		CHECK(zp.mElement.poisonExtendedTicks == ZombieElementComponent::MaxPoisonExtension);
+		zp.mDead = true;
+
+		// 2) Roof sloped-column straight shooter (col <= 4) skips flat-column GRIDITEM_GROUND_ARMOR (col > 4),
+		//    while still targeting sloped-column ground armor (col <= 4) and non-roof ground armor.
+		f.board.mBackground = BACKGROUND_5_ROOF;
+		auto& pea = f.AddPlant(SEED_PEASHOOTER);
+		pea.mBoard = &f.board;
+		pea.mApp = app.get();
+		pea.mWidth = 80;
+		pea.mHeight = 80;
+		pea.mPlantCol = 2;
+		pea.mRow = 1;
+		pea.mX = f.board.GridToPixelX(2, 1);
+		pea.mY = f.board.GridToPixelY(2, 1);
+		auto* flatArmor = f.board.mGridItems.DataArrayAlloc();
+		flatArmor->mGridItemType = GRIDITEM_GROUND_ARMOR;
+		flatArmor->mGridX = 6;
+		flatArmor->mGridY = 1;
+		flatArmor->mGroundArmor = {};
+		CHECK(flatArmor->AddGroundArmorHelm(HELMTYPE_PAIL, 1300));
+		CHECK(pea.FindTargetGroundArmor(1, WEAPON_PRIMARY) == nullptr);
+		// Non-roof Day map CAN target col 6 ground armor.
+		f.board.mBackground = BACKGROUND_1_DAY;
+		pea.mX = f.board.GridToPixelX(2, 1);
+		pea.mY = f.board.GridToPixelY(2, 1);
+		CHECK(pea.FindTargetGroundArmor(1, WEAPON_PRIMARY) == flatArmor);
+		// Roof sloped-column armor at col 4 CAN still be targeted by col 2 peashooter.
+		f.board.mBackground = BACKGROUND_5_ROOF;
+		pea.mX = f.board.GridToPixelX(2, 1);
+		pea.mY = f.board.GridToPixelY(2, 1);
+		auto* slopeArmor = f.board.mGridItems.DataArrayAlloc();
+		slopeArmor->mGridItemType = GRIDITEM_GROUND_ARMOR;
+		slopeArmor->mGridX = 4;
+		slopeArmor->mGridY = 1;
+		slopeArmor->mGroundArmor = {};
+		CHECK(slopeArmor->AddGroundArmorHelm(HELMTYPE_TRAFFIC_CONE, 420));
+		CHECK(pea.FindTargetGroundArmor(1, WEAPON_PRIMARY) == slopeArmor);
+
+		// 3) EffectedByDamage() filters IsTransferring() and uncharmed Yeti turns around at left edge in relay mode.
+		app->mRelay = RelayClient::Create("127.0.0.1:27015:1", false);
+		CHECK(app->mRelay != nullptr);
+		auto& zRelay = f.AddZombie(ZOMBIE_NORMAL);
+		zRelay.mBoard = &f.board;
+		zRelay.mApp = app.get();
+		zRelay.mRow = 2;
+		zRelay.mPosX = -120.0f;
+		zRelay.mX = -120;
+		zRelay.mBodyHealth = zRelay.mBodyMaxHealth = 270;
+		CHECK(zRelay.EffectedByDamage(127U));
+		CHECK(app->mRelay->ReportBreach(f.board, zRelay));
+		CHECK(app->mRelay->IsTransferring(f.board.ZombieGetID(&zRelay)));
+		CHECK(!zRelay.EffectedByDamage(127U));
+
+		auto& yeti = f.AddZombie(ZOMBIE_YETI);
+		yeti.mBoard = &f.board;
+		yeti.mApp = app.get();
+		yeti.mRow = 2;
+		yeti.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+		yeti.mHasObject = true;
+		yeti.mPosX = -120.0f;
+		yeti.mX = -120;
+		yeti.CheckForBoardEdge();
+		CHECK(yeti.mZombiePhase == PHASE_YETI_RUNNING);
+		CHECK(!yeti.mHasObject);
+		CHECK(yeti.mX > yeti.HouseBreachX());
+		CHECK(!app->mRelay->IsTransferring(f.board.ZombieGetID(&yeti)));
+		app->mRelay.reset();
+		std::puts("RelayZombieBreachAndRoofGroundArmorChecks passed");
+	}
+	{
 		CaptureFixture f(*app);
 		auto* g = f.board.mGridItems.DataArrayAlloc();
 		g->mGridItemType = GRIDITEM_GROUND_ARMOR;

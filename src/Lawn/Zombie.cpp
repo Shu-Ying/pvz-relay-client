@@ -6863,6 +6863,14 @@ void Zombie::CheckForBoardEdge()
 		{
 			DieNoLoot();
 		}
+		else if (mZombieType == ZombieType::ZOMBIE_YETI && mApp->mRelay)
+		{
+			mZombiePhase = ZombiePhase::PHASE_YETI_RUNNING;
+			mHasObject = false;
+			mPosX = static_cast<float>(aEdgeX + 1);
+			mX = aEdgeX + 1;
+			PickRandomSpeed();
+		}
 		else
 		{
 			if (mApp->mRelay)
@@ -12786,7 +12794,8 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
     if (mPrototypeBoss && mApp->mAugmentTestActive && !PrototypeVulnerable())
         return false;
 
-	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
+	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving ||
+		(mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;
 	if (!TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_DYING)) && IsDeadOrDying())
 	{
@@ -13776,25 +13785,31 @@ void Zombie::ActivatePoisonState(int theMinTicks, SeedType theSource, int theOwn
 	using Rules = ZombieElementComponent;
 	if (mElement.IsActive(ElementType::Poison))
 	{
-		if (mElement.ticks < theMinTicks)
+		const int aMaxTicks = Rules::PoisonDuration + Rules::MaxPoisonExtension;
+		const int aTargetTicks = std::min(theMinTicks, aMaxTicks);
+		if (mElement.ticks < aTargetTicks)
 		{
-			const int aDelta = theMinTicks - mElement.ticks;
-			mElement.ticks = theMinTicks;
+			const int aDelta = aTargetTicks - mElement.ticks;
+			mElement.ticks = aTargetTicks;
 			mElement.dotRemainingScaled += mElement.dotRateScaled * aDelta;
 		}
+		mElement.poisonExtendedTicks = std::clamp(
+			std::max(mElement.poisonExtendedTicks, mElement.ticks - Rules::PoisonDuration),
+			0, Rules::MaxPoisonExtension);
 		return;
 	}
 	mElement.type = ElementType::Poison;
 	mElement.gaugeBp = Rules::FullGauge;
 	mElement.state = ElementState::Active;
 	mElement.decayTicks = 0;
-	mElement.poisonExtendedTicks = 0;
 	mElement.dotCarryScaled = 0;
 	mElement.frostbite = false;
 	mElement.triggerPlant = theSource;
 	mElement.owner = theOwnerPlayerId < 0 && mBoard ? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
 	mElement.coopOperator = static_cast<uint8_t>(mApp->mCoopOperator);
-	mElement.ticks = std::max(Rules::PoisonDuration, theMinTicks);
+	mElement.ticks = std::clamp(std::max(Rules::PoisonDuration, theMinTicks),
+		Rules::PoisonDuration, Rules::PoisonDuration + Rules::MaxPoisonExtension);
+	mElement.poisonExtendedTicks = std::clamp(mElement.ticks - Rules::PoisonDuration, 0, Rules::MaxPoisonExtension);
 	mElement.dotRateScaled = Rules::PoisonDamagePerTickScaled(mBodyMaxHealth, IsEliteOrGiant());
 	mElement.dotRemainingScaled = mElement.dotRateScaled * mElement.ticks;
 }

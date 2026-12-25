@@ -1925,14 +1925,21 @@ void Board::InitLevel()
 	}
 	else if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
 	{
-		switch (mApp->mRelay->GetRoom().stage.map)
+		if (HasColumnMutator())
 		{
-		case RelayClient::StageMap::Day: mLevel = 7; break;
-		case RelayClient::StageMap::Night: mLevel = 11; break;
-		case RelayClient::StageMap::Pool: mLevel = 21; break;
-		case RelayClient::StageMap::Fog: mLevel = 31; break;
-		case RelayClient::StageMap::Roof: mLevel = 41; break;
-		default: mLevel = 7; break;
+			mLevel = 41;
+		}
+		else
+		{
+			switch (mApp->mRelay->GetRoom().stage.map)
+			{
+			case RelayClient::StageMap::Day: mLevel = 7; break;
+			case RelayClient::StageMap::Night: mLevel = 11; break;
+			case RelayClient::StageMap::Pool: mLevel = 21; break;
+			case RelayClient::StageMap::Fog: mLevel = 31; break;
+			case RelayClient::StageMap::Roof: mLevel = 41; break;
+			default: mLevel = 7; break;
+			}
 		}
 	}
 	else
