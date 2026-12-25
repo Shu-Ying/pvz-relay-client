@@ -131,6 +131,8 @@ constinit const ZombieDefinition gZombieDefs[NUM_ZOMBIE_TYPES] = {
 	{ .mZombieType = ZOMBIE_TALLNUT_HEAD, .mReanimationType = REANIM_ZOMBIE, .mZombieValue = 4, .mStartingLevel = 99, .mFirstAllowedWave = 10, .mPickWeight = 2000, .mZombieName = "ZOMBIE" },
 	{ .mZombieType = ZOMBIE_REDEYE_GARGANTUAR, .mReanimationType = REANIM_GARGANTUAR, .mZombieValue = 10, .mStartingLevel = 48, .mFirstAllowedWave = 15, .mPickWeight = 6000, .mZombieName = "REDEYED_GARGANTUAR" },
 	{ .mZombieType = ZOMBIE_EXPLORER, .mReanimationType = REANIM_EXPLORER, .mZombieValue = 5, .mStartingLevel = 99, .mFirstAllowedWave = 4, .mPickWeight = 1400, .mZombieName = "ZOMBIE_EXPLORER" },
+    { .mZombieType = ZOMBIE_PUPPETEER, .mReanimationType = REANIM_PUPPETEER, .mZombieValue = 10, .mStartingLevel = 99, .mFirstAllowedWave = 99, .mPickWeight = 0, .mZombieName = "ZOMBIE_PUPPETEER" },
+    { .mZombieType = ZOMBIE_PUPPET, .mReanimationType = REANIM_PUPPET, .mZombieValue = 1, .mStartingLevel = 99, .mFirstAllowedWave = 99, .mPickWeight = 0, .mZombieName = "ZOMBIE_PUPPET" },
 };
 
 static ZombieType gBossZombieList[] = {
@@ -536,10 +538,16 @@ void Zombie::EndEnemyHexElement()
 void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
 
+    mPrototypeGeneration = 0;
+    mPrototypeNetwork = false;
+    mPrototypeDeparting = false;
+    mPrototypeDepartureReady = false;
     mPrototypeBoss = mPrototypeTick = mPrototypeSkill = 0;
     mPrototypeParent = ZOMBIEID_NULL;
     mPrototypePuppetHP = 2700;
     mPrototypeWindow = mPrototypePullCount = 0;
+    for(int i=0;i<3;++i)
+        mPrototypePullMoving[i]=false;
     mPrototypeTravelTicks = 0;
     mPrototypeLastCell = -1;
     mPrototypeStartX = mPrototypeStartY = mPrototypeEndX = mPrototypeEndY = 0;
@@ -759,6 +767,18 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 			LoadPlainZombieReanim();
 		RefreshExplorerVisualTracks();
 		break;
+
+    case ZOMBIE_PUPPETEER:
+    case ZOMBIE_PUPPET:
+        mZombieAttackRect = Rect(20, 0, 50, 115);
+        if (auto* body = mApp->ReanimationGet(mBodyReanimID))
+        {
+            if (body->TrackExists("Zombie_duckytube"))
+                LoadPlainZombieReanim();
+        }
+        mPrototypeBoss = theType == ZOMBIE_PUPPETEER ? 1 : 11;
+        mBodyHealth = theType == ZOMBIE_PUPPETEER ? 13500 : 2700;
+        break;
 
 	case ZombieType::ZOMBIE_NORMAL:
 		LoadPlainZombieReanim();
@@ -6298,7 +6318,7 @@ void Zombie::UpdateBurn()
 void Zombie::Update()
 {
 
-    if (mPrototypeBoss && mApp->mAugmentTestActive && !IsDeadOrDying())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !IsDeadOrDying())
     {
         UpdatePrototypeBoss();
         return;
@@ -9220,7 +9240,7 @@ void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsig
 void Zombie::Draw(Graphics* g)
 {
 
-    if (mPrototypeBoss && mApp->mAugmentTestActive && !IsDeadOrDying())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !IsDeadOrDying())
     {
         DrawPrototypeBoss(g);
         return;
@@ -10716,6 +10736,8 @@ void Zombie::DropLoot()
 
 void Zombie::DieWithLoot()
 {
+    if(mPrototypeBoss==1 && mBoard && mPrototypePullCount>0)
+        CancelPrototypePulls();
 	if (!mDead) AwardBonkEnergy();
 	if (IsVaseDropTarget())
 		return;
@@ -10928,6 +10950,12 @@ void Zombie::BungeeDie()
 
 void Zombie::DieNoLoot()
 {
+    if (!mDead && mPrototypeNetwork && mPrototypeBoss == 1 &&
+        mBodyHealth <= 0 && mApp->mRelay)
+        mApp->mRelay->ReportPuppeteerDeath(*this);
+
+    if(mPrototypeBoss==1 && mBoard && mPrototypePullCount>0)
+        CancelPrototypePulls();
 	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard && !mDead)
 	{
 		const uint8_t deathMode = mElectricCharred ? 2 : (mMoweredReanimID != REANIMATIONID_NULL ? 3 : (mZombiePhase == PHASE_ZOMBIE_BURNED ? 1 : 0));
@@ -11553,7 +11581,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
 
-    if (mPrototypeBoss && mApp->mAugmentTestActive && !PrototypeVulnerable())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !PrototypeVulnerable())
         return;
 
 	if (mElectricCharred)
@@ -12035,9 +12063,9 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
-    if (mApp->mAugmentTestActive && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
+    if ((mApp->mAugmentTestActive || mPrototypeNetwork) && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
     {
-        if (mDead || !PrototypeVulnerable() || theDamage <= 0)
+        if (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0)
         {
             if (resolvedDirect) *resolvedDirect = 0;
             return false;
@@ -12047,8 +12075,14 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
         if (resolvedDirect) *resolvedDirect = actual;
         if (mBodyHealth <= 0)
         {
-            mApp->AddPvzpParticle(mPosX+40,mPosY+55,mRenderOrder+1,PARTICLE_PUFF_SPLAT);
-            DieNoLoot();
+            if (mPrototypeBoss == 1)
+                CancelPrototypePulls();
+            auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+            if (!body || !body->TrackExists("anim_death"))
+            {
+                mApp->AddPvzpParticle(mPosX+40,mPosY+55,mRenderOrder+1,PARTICLE_PUFF_SPLAT);
+                DieNoLoot();
+            }
         }
         return actual > 0;
     }
@@ -12486,7 +12520,7 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
 
-    if (mPrototypeBoss && mApp->mAugmentTestActive && !PrototypeVulnerable())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !PrototypeVulnerable())
         return false;
 
 	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)

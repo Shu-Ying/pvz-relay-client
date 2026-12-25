@@ -70,7 +70,7 @@ std::string_view SafeRoomCommand(std::string_view line)
 		"MEMBER", "ROOM", "ALLOW_SPECTATE", "GAME_MODE", "OPENING_SUN", "STAGE_SUN", "STAGE",
 		"WAVE", "PREP", "ENDLESS", "RUSH_STATE", "SCORE", "NEXT_STAGE", "SCORE_LEDGER",
 		"PLANT_PREVIEW", "HELD_AUGMENTS", "AUGMENT", "AUGMENT_REROLL_FX", "PERSONAL_CORRUPTIONS",
-		"RESULTCAP", "RESULTS", "RESULTROW", "DEFEATSCENE", "STATE", "BOSS", "SPECTATE",
+		"RESULTCAP", "RESULTS", "RESULTROW", "DEFEATSCENE", "STATE", "BOSS", "PUPPETEER", "SPECTATE",
 		"WATCH_SELF", "WATCH_SEAT", "COOP_SELF", "COOP_SEAT", "COOP_SUN", "CHAT_MSG",
 		"ZOMBIE", "SUN", "CARD", "CARDHEX", "REFUND", "CHARMKILLXP", "ICEFIELDS"
 	};
@@ -725,6 +725,14 @@ std::string RelayClient::ServerStatus::Notice(LawnApp& app, uint64_t now) const
 
 struct RelayClient::State
 {
+    struct PuppeteerLocal
+    {
+        uint64_t match = 0, stage = 0, generation = 0, retryAt = 0;
+        unsigned bossHp = 0, puppetHp = 0;
+        bool spawned = false, finished = false;
+        Board* board = nullptr;
+    } puppeteerLocal;
+
 	struct Request
 	{
 		std::string line;
@@ -5046,6 +5054,7 @@ struct RelayClient::State
 				return false;
 			if (!room.hasStage || room.stage.index != stageIndex)
 			{
+				room.stage.puppeteer = {};
 				room.stage.boss = {};
 				bossDamage.clear();
 				counteredBall = 0;
@@ -5078,6 +5087,32 @@ struct RelayClient::State
 			room.stage.activeMutatorId = mutatorId.empty() || mutatorId == "-" ? std::nullopt
 				: std::optional<std::string>(std::move(mutatorId));
 			return true;
+		}
+		if (line.starts_with("PUPPETEER "))
+		{
+		    std::istringstream input(line.substr(10));
+		    StageInfo::PuppeteerInfo info{};
+		    std::string extra;
+		    if (!(input >> info.match >> info.stage >> info.status >>
+		        info.generation >> info.seat >> info.bossHp >> info.puppetHp) ||
+		        (input >> extra) || info.match != room.match || !room.hasStage ||
+		        info.stage != static_cast<uint64_t>(room.stage.index - 1) ||
+		        info.status > 2 || info.seat > 4 ||
+		        info.bossHp > 13500 || info.puppetHp > 2700)
+		        return false;
+		    if (info.status != 2 &&
+		        (!info.generation || !info.seat || !info.bossHp))
+		        return false;
+		    if (info.status == 2 &&
+		        (info.generation || info.seat || info.bossHp || info.puppetHp))
+		        return false;
+		    const auto& old = room.stage.puppeteer;
+		    if (old.match == info.match && old.stage == info.stage &&
+		        (old.status == 2 ||
+		         (info.status != 2 && info.generation < old.generation)))
+		        return true;
+		    room.stage.puppeteer = info;
+		    return true;
 		}
 		if (line.starts_with("BOSS "))
 		{
@@ -6624,6 +6659,121 @@ void RelayClient::PollRoom(Board* board)
 		(*cardSeats & (1U << (state.room.self - 1))) == 0 &&
 		!state.Queue(state.BattleLine(state.room.cardHexSeats ? "CARDREADY HEX" : "CARDREADY"), now))
 		return;
+    const auto& visit = state.room.stage.puppeteer;
+    auto& local = state.puppeteerLocal;
+    if (local.match != state.room.match ||
+        local.stage != visit.stage || local.generation != visit.generation)
+    {
+        local = {};
+        local.match = state.room.match;
+        local.stage = visit.stage;
+        local.generation = visit.generation;
+    }
+    const bool localOwner = board && state.room.hasStage &&
+        state.room.stage.index > 0 && visit.match == state.room.match &&
+        visit.stage == static_cast<uint64_t>(state.room.stage.index - 1) &&
+        visit.generation > 0 && visit.status == 1 &&
+        visit.seat == static_cast<unsigned>(state.room.self) &&
+        state.room.phase == 'P';
+    if (board)
+    {
+        if (local.board != board)
+        {
+            local.board = board;
+            if (!local.finished && local.spawned && local.bossHp == 0)
+            {
+                local.puppetHp = 0;
+                local.finished = true;
+            }
+            if (!local.finished)
+                local.spawned = false;
+        }
+        Zombie* boss = nullptr;
+        bool confirmedDeath = false;
+        for (auto* z : board->mZombies)
+        {
+            if (!z->mPrototypeNetwork)
+                continue;
+            if (z->mDead)
+            {
+                if (localOwner && z->mPrototypeGeneration == visit.generation &&
+                    z->mPrototypeBoss == 1 && z->mBodyHealth <= 0)
+                    confirmedDeath = true;
+                continue;
+            }
+            if (!localOwner || z->mPrototypeGeneration != visit.generation)
+                z->DieNoLoot();
+            else if (z->mPrototypeBoss == 1)
+                boss = z;
+        }
+        if (localOwner && !BlocksBattle() && board->mApp->mGameScene == SCENE_PLAYING)
+        {
+            if (!local.finished &&
+                (confirmedDeath || (!boss && local.spawned && local.bossHp == 0)))
+            {
+                local.bossHp = 0;
+                local.puppetHp = 0;
+                local.finished = true;
+            }
+            if (!local.spawned && !local.finished && !boss)
+            {
+                int row = -1;
+                for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+                    if (board->RowCanHaveZombieType(r, ZOMBIE_NORMAL))
+                    {
+                        row = r;
+                        break;
+                    }
+                if (row >= 0)
+                {
+                    Zombie::PreloadZombieResources(ZOMBIE_PUPPETEER);
+                    boss = board->AddZombieInRow(ZOMBIE_PUPPETEER, row, Zombie::ZOMBIE_WAVE_PUPPETEER);
+                    if (boss)
+                    {
+                        boss->mPrototypeNetwork = true;
+                        boss->mPrototypeGeneration = visit.generation;
+                        boss->mBodyHealth = static_cast<int>(local.bossHp > 0 ? std::min(local.bossHp, visit.bossHp) : visit.bossHp);
+                        boss->mBodyMaxHealth = 13500;
+                        boss->mPrototypePuppetHP = static_cast<int>(
+                            local.bossHp > 0 ? local.puppetHp : visit.puppetHp);
+                        boss->mPosX = static_cast<float>(board->GridToPixelX(7, row));
+                        boss->mX = static_cast<int>(boss->mPosX);
+                    }
+                }
+            }
+            if (boss && !local.finished)
+            {
+                local.spawned = true;
+                local.bossHp = std::max(0, boss->mBodyHealth);
+                local.puppetHp = std::max(0, boss->mPrototypePuppetHP);
+                for (auto* puppet : board->mZombies)
+                {
+                    if (puppet->mPrototypeNetwork &&
+                        puppet->mPrototypeBoss == 11 &&
+                        puppet->mPrototypeGeneration == visit.generation &&
+                        puppet->mPrototypeParent == board->ZombieGetID(boss) &&
+                        !puppet->mDead && !puppet->IsDeadOrDying())
+                    {
+                        local.puppetHp = std::clamp(puppet->mBodyHealth, 0, 2700);
+                        break;
+                    }
+                }
+                local.finished = boss->mPrototypeDepartureReady;
+            }
+            else if (local.spawned && !local.finished)
+            {
+                // Missing instances are not proof of defeat.
+                local.spawned = false;
+            }
+            if (local.finished && now >= local.retryAt)
+            {
+                if (state.Queue(state.BattleLine(std::format(
+                    "PUPPETEER_END {} {} {} {}", visit.stage, visit.generation,
+                    local.bossHp, local.puppetHp)), now))
+                    local.retryAt = now + 1000;
+            }
+        }
+    }
 	const auto& boss = state.room.stage.boss;
 	const bool aBossStage = state.room.hasStage && boss.active;
 	if (aBossStage && state.room.phase == 'P' && boss.hp)
@@ -6660,7 +6810,9 @@ void RelayClient::PollRoom(Board* board)
 	const bool slidePending = board && stage.activeMutatorId == "snow_skating" && !stage.snowTicks &&
 		stage.lightningSeq && (stage.lightningSeq != board->mSnowSequence || !board->mSnowCycleEnded);
 	if (board && !slidePending && board->mSnowOutgoing.empty() && !board->mSnowAwaitingColumns && (!aSunflowerStage || state.damage.epoch != 0) &&
-		!BlocksBattle() && aBossClearReady && (aBossStage || board->RelayWavesCleared()) &&
+		!BlocksBattle() && aBossClearReady &&
+        (!localOwner || local.finished) &&
+        (aBossStage || board->RelayWavesCleared()) &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
 		if (!state.FlushPlantStats(board, now, true))
@@ -7374,6 +7526,26 @@ void RelayClient::ReportPyroKill(Board& theBoard, const Zombie& theZombie, Zombi
 	const auto request = state.pending.emplace(id, State::Request{state.BattleLine(command), std::nullopt}).first;
 	if (state.joined && !state.replayAfter)
 		state.Queue(request->second.line);
+}
+
+void RelayClient::ReportPuppeteerDeath(const Zombie& zombie)
+{
+    auto& state = *mState;
+    auto& local = state.puppeteerLocal;
+    const auto& visit = state.room.stage.puppeteer;
+    if (!zombie.mPrototypeNetwork || zombie.mPrototypeBoss != 1 ||
+        zombie.mBodyHealth > 0 || visit.status != 1 ||
+        visit.match != state.room.match ||
+        visit.seat != static_cast<unsigned>(state.room.self) ||
+        zombie.mPrototypeGeneration != visit.generation ||
+        local.match != visit.match || local.stage != visit.stage ||
+        local.generation != visit.generation)
+        return;
+    local.bossHp = 0;
+    local.puppetHp = 0;
+    local.spawned = true;
+    local.finished = true;
+    local.retryAt = 0;
 }
 
 void RelayClient::ReportKill(const Zombie& theZombie)

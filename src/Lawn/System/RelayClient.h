@@ -57,6 +57,13 @@ public:
 		int augmentRounds = 1;
 		std::optional<std::string> activeMutatorId;
 		std::vector<std::vector<ZombieSpawn>> waves;
+		struct PuppeteerInfo
+		{
+		    uint64_t match = 0, stage = 0, generation = 0;
+		    unsigned status = 0, seat = 0;
+		    unsigned bossHp = 0, puppetHp = 0;
+		};
+		PuppeteerInfo puppeteer{};
 		struct BossInfo
 		{
 			bool active = false;
@@ -432,6 +439,7 @@ public:
 	void ReportScoreHoard(int hundreds);
 	void ReportEndlessBatch(uint32_t batchSeq);
 	void ReportStageRecycle(int stageIndex, int plantRefundSun, int remainingSun);
+	void ReportPuppeteerDeath(const Zombie& zombie);
 	void ReportKill(const Zombie& theZombie);
 	void ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreValueBp = 0);
 	void ReportBossDamage(uint32_t theAmount, uint64_t theBend, int theRepeater, SeedType source, int coopOperator);

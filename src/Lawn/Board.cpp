@@ -324,8 +324,19 @@ void Board::DisposeBoard()
 
 bool Board::RelayWavesCleared()
 {
-	if (mNumWaves <= 0 || mCurrentWave < mNumWaves || AreEnemyZombiesOnScreen())
-		return false;
+	if (mNumWaves <= 0 || mCurrentWave < mNumWaves)
+        return false;
+    for (auto* zombie : mZombies)
+    {
+        if (zombie->mDead || zombie->IsDeadOrDying())
+            continue;
+        if (zombie->mPrototypeNetwork &&
+            (zombie->mPrototypeBoss == 1 || zombie->mPrototypeBoss == 11))
+            continue;
+        if ((zombie->mHasHead && !zombie->mMindControlled) ||
+            zombie->HasPendingBungeePayload())
+            return false;
+    }
 	if (mRiseFromGraveCounter <= 0 || HasGiantTossArenaMutator() ||
 		mApp->mGameMode == GAMEMODE_CHALLENGE_WAR_AND_PEAS || mApp->mGameMode == GAMEMODE_CHALLENGE_WAR_AND_PEAS_2)
 		return true;
@@ -4885,6 +4896,10 @@ Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromW
 
 Zombie* Board::AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled)
 {
+    if ((theZombieType == ZOMBIE_PUPPETEER || theZombieType == ZOMBIE_PUPPET) &&
+        (!(mApp->mAugmentTestActive && theFromWave == Zombie::ZOMBIE_WAVE_DEBUG) &&
+         !(mApp->mRelay && theFromWave == Zombie::ZOMBIE_WAVE_PUPPETEER)))
+        return nullptr;
 	const bool aFullTeam = theZombieType == ZOMBIE_BOBSLED && !theWalkingBobsled &&
 		theFromWave != Zombie::ZOMBIE_WAVE_CUTSCENE && theFromWave != Zombie::ZOMBIE_WAVE_UI;
 	// Keep the existing spare slot and reserve all riders before creating the leader.
@@ -4901,7 +4916,7 @@ Zombie* Board::AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int t
 			ReportAchievement::GiveAchievement(mApp, Zombologist, true);
 	}
 
-	const bool aInitializeStats = theFromWave != Zombie::ZOMBIE_WAVE_DEBUG && theFromWave != Zombie::ZOMBIE_WAVE_RELAY;
+	const bool aInitializeStats = theFromWave != Zombie::ZOMBIE_WAVE_DEBUG && theFromWave != Zombie::ZOMBIE_WAVE_RELAY && theFromWave != Zombie::ZOMBIE_WAVE_PUPPETEER;
 	Zombie* aZombie = mZombies.DataArrayAlloc();
 	aZombie->ZombieInitialize(theRow, theZombieType, !Rand(5), nullptr, theFromWave, theWalkingBobsled);
 	if (aInitializeStats)
@@ -5517,7 +5532,7 @@ void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& 
 
 bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview, bool thePrototypePull)
 {
-	if ((thePrototypePull ? !mApp->mAugmentTestActive : (!HasSuperGlove() || mSuperGloveCooldown > 0)) || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
+	if ((thePrototypePull ? !(mApp->mAugmentTestActive || mApp->mRelay) : (!HasSuperGlove() || mSuperGloveCooldown > 0)) || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;

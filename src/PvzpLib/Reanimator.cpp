@@ -518,6 +518,8 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ REANIM_LIGHTNING_REED, ExtensionPlants::Units[ExtensionPlants::Index(SEED_LIGHTNING_REED)].body, 1 << REANIM_NO_ATLAS },
 	{ REANIM_EXPLORER, ExtensionPlants::ExplorerBody, 1 << REANIM_NO_ATLAS },
 	{ REANIM_EXPLORER_TORCH_PROJ, ExtensionPlants::ExplorerTorch, 1 << REANIM_NO_ATLAS },
+	{ REANIM_PUPPETEER, "ext_plants/Puppeteer.reanim", 1 << REANIM_NO_ATLAS },
+	{ REANIM_PUPPET, "ext_plants/Puppet.reanim", 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -1808,7 +1810,7 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 		// Parsing can stop at a missing part before transform inheritance runs.
 		DefinitionFreeMap(&gReanimatorDefMap, aReanimDef);
 		*aReanimDef = ReanimatorDefinition{};
-		const char* fallback = theReanimType == REANIM_EXPLORER ? "reanim/Zombie.reanim" :
+		const char* fallback = (theReanimType == REANIM_EXPLORER || theReanimType == REANIM_PUPPETEER || theReanimType == REANIM_PUPPET) ? "reanim/Zombie.reanim" :
 			theReanimType == REANIM_EXPLORER_TORCH_PROJ ? "reanim/FirePea.reanim" : "reanim/PeaShooterSingle.reanim";
 		loaded = ReanimationLoadDefinition(fallback, aReanimDef);
 	}
