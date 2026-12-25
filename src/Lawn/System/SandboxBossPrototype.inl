@@ -37,7 +37,7 @@ bool Zombie::PrototypeVulnerable() const
     if (mDead || mBodyHealth <= 0)
         return false;
     if (mPrototypeBoss == 1)
-        return mPrototypeNetwork
+        return (mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER)
             ? (!mPrototypeDeparting && mZombieAge > PrototypeArrivalTicks && mPrototypeWindow == 800)
             : mPrototypeWindow > 0;
     return mPrototypeBoss == 11;
@@ -82,6 +82,8 @@ void Zombie::UpdatePrototypeBoss()
     constexpr int NetworkSummonInterval = 700;
     if (mApp->mGameScene != SCENE_PLAYING || mPrototypeDepartureReady)
         return;
+    if (mJustGotShotCounter > 0)
+        --mJustGotShotCounter;
     if ((mPrototypeBoss == 1 || mPrototypeBoss == 11) && mBodyHealth <= 0)
     {
         auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
@@ -121,7 +123,7 @@ void Zombie::UpdatePrototypeBoss()
         const auto type = kind == 11 ? ZOMBIE_PUPPET : ZOMBIE_NORMAL;
         Zombie::PreloadZombieResources(type);
         auto* z = mBoard->AddZombieInRow(type, mRow,
-            mPrototypeNetwork && kind == 11 ? ZOMBIE_WAVE_PUPPETEER : ZOMBIE_WAVE_DEBUG);
+            kind == 11 ? ZOMBIE_WAVE_PUPPETEER : ZOMBIE_WAVE_DEBUG);
         if (!z) return;
         z->mPrototypeGeneration = mPrototypeGeneration;
         z->mPrototypeNetwork = mPrototypeNetwork && kind == 11;
@@ -143,9 +145,15 @@ void Zombie::UpdatePrototypeBoss()
                 const int active = t - 100;
                 const bool returning = active >= 2320 ||
                     (active >= 0 && active % 1160 >= 1040);
+                const int roundTick = active < 1160 ? active : active - 1160;
+                const float remainingX = mPrototypeEndX - mPosX;
+                const float remainingY = mPrototypeEndY - mPosY;
+                const bool moving = t <= 100 ||
+                    (active >= 0 && active < 2320 && roundTick >= 320 &&
+                     roundTick < 1040 && !IsImmobilizied() &&
+                     remainingX * remainingX + remainingY * remainingY > 1.0f);
                 clip = returning && body->TrackExists("anim_return") ? "anim_return" :
-                    (mIsEating ? "anim_eat" :
-                    (t <= 100 || mPrototypeTravelTicks > 0 ? "anim_walk" : "anim_idle"));
+                    (mIsEating ? "anim_eat" : (moving ? "anim_walk" : "anim_idle"));
             }
             else
             {
@@ -171,7 +179,9 @@ void Zombie::UpdatePrototypeBoss()
                 int start = 0, count = 0;
                 body->GetFramesForLayer(clip,start,count);
                 if (body->mFrameStart != start || body->mFrameCount != count)
-                    body->PlayReanim(clip,ReanimLoopType::REANIM_LOOP,0,12.0f);
+                    body->PlayReanim(clip,ReanimLoopType::REANIM_LOOP,
+                        role==11 ? 12 : 0,
+                        role==11 && mIsEating ? 36.0f : 12.0f);
                 else if(role==1 && body->mAnimRate<=0.0f)
                     body->mAnimRate=12.0f;
             }
@@ -256,7 +266,6 @@ void Zombie::UpdatePrototypeBoss()
                 {
                     StartEating();
                     UpdateAnimSpeed();
-                    SetAnimRate(18.0f);
                     if(mZombieAge%(TICKS_BETWEEN_EATS*2)==0)
                         EatPlant(prey);
                     if(mDead) return;
@@ -336,7 +345,7 @@ void Zombie::UpdatePrototypeBoss()
             mPrototypeWindow = 650;
             return;
         }
-        if (mPrototypeNetwork && !mPrototypeDeparting &&
+        if ((mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !mPrototypeDeparting &&
             mPrototypeWindow == 0 &&
             (mZombieAge - PrototypeArrivalTicks) % NetworkSummonInterval == 0)
         {
@@ -817,10 +826,37 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         if (!puppet && GetPrototypeMotion(mZombieAge,t,mPrototypeWindow,mPrototypeTravelTicks)
             == PrototypeMotion::Transit)
             return;
+        if (mFromWave == ZOMBIE_WAVE_PUPPETEER)
+        {
+            const float visibility = std::clamp(1.0f + lift / 350.0f, 0.0f, 1.0f);
+            const int rx = puppet ? 24 : 38;
+            const int ry = puppet ? 7 : 11;
+            for (int layer = 0; layer < 3; ++layer)
+            {
+                const int w = rx - layer * 5;
+                const int h = ry - layer * 2;
+                art.SetColor(Color(25, 30, 20, static_cast<int>((35 + layer * 18) * visibility)));
+                for (int y = -h; y <= h; ++y)
+                {
+                    const int half = static_cast<int>(w * std::sqrt(std::max(0.0f, 1.0f - float(y*y)/float(h*h))));
+                    art.FillRect(static_cast<int>(55 + pos.mImageOffsetX)-half,
+                        static_cast<int>(115 + pos.mImageOffsetY + pos.mBodyY)+y,
+                        2*half+1, 1);
+                }
+            }
+        }
         Graphics character(art);
         character.TranslateF(0.0f,lift);
         if (auto* body=mApp->ReanimationTryToGet(mBodyReanimID))
+        {
+            Color colorOverride, extraAdditiveColor;
+            bool enableExtraAdditiveDraw;
+            GetBodyDrawColors(colorOverride, extraAdditiveColor, enableExtraAdditiveDraw);
+            body->mColorOverride = colorOverride;
+            body->mExtraAdditiveColor = extraAdditiveColor;
+            body->mEnableExtraAdditiveDraw = enableExtraAdditiveDraw;
             body->DrawRenderGroup(&character,RENDER_GROUP_NORMAL);
+        }
         else
             DrawPuppetCharacter(character,puppet,PrototypeVulnerable(),
                 mIsEating,mZombieAge,
@@ -838,7 +874,8 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         if (puppet)
         {
             auto* parent = mBoard->ZombieTryToGet(mPrototypeParent);
-            if (parent && !parent->IsDeadOrDying())
+            if (mBodyHealth > 0 && parent && !parent->mDead &&
+                parent->mBodyHealth > 0 && !parent->IsDeadOrDying())
             {
                 auto* parentBody=mApp->ReanimationTryToGet(parent->mBodyReanimID);
                 auto source=PrototypeAnchor(parentBody,((parentBody) && (parentBody)->TrackExists("anchor_controller") ? "anchor_controller" : "Zombie_outerarm_hand"),20,45);
@@ -863,9 +900,7 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         }
         else
         {
-            // Wooden control bar, theatrical spotlight, and live plant strings.
-            if (IMAGE_SPOTLIGHT2 && !exposed && lift > -1.0f && mZombieAge>PrototypeArrivalTicks && mPrototypeWindow==0)
-                art.DrawImage(IMAGE_SPOTLIGHT2,0,65,90,38);
+            // Wooden control bar and live plant strings.
             const int pullTick=t>1160?t-1160:t;
             if(pullTick>=180 && pullTick<350 && !exposed && mPrototypeWindow==0 && lift>=-1.0f)
             {
@@ -902,6 +937,8 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
                 art.DrawImage(IMAGE_PROJECTILE_STAR,35,30,24,24);
         }
         art.TranslateF(0.0f,lift);
+        if (mFromWave == ZOMBIE_WAVE_PUPPETEER)
+            art.TranslateF(0.0f, puppet ? 0.0f : -105.0f);
         art.SetColor(Color(35,20,20,235));
         art.FillRect(12,-36,76,7);
         art.SetColor(exposed || puppet ? Color(245,175,65) : Color(130,180,240));

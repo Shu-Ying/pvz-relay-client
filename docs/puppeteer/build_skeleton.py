@@ -14,6 +14,8 @@ def parent(name):
         return "torso"
     if name=="hat": return "head"
     if name=="controller": return "hand_near"
+    if name=="book": return "hand_far"
+    if name=="cape": return "torso"
     for side in ("near","far"):
         for limb in ("arm","leg"):
             if name==f"{limb}_{side}_lower":
@@ -52,7 +54,7 @@ for asset in rig["assets"]:
             wave=math.sin(2*math.pi*u)
             arc=math.sin(math.pi*u)
             name=clip["name"]
-            angles={"head":3*wave,"torso":2*wave}
+            angles={"head":3*wave,"torso":2*wave,"cape":4*wave}
             if name=="anim_walk":
                 for side,sign in (("near",1),("far",-1)):
                     angles[f"leg_{side}_upper"]=22*wave*sign
@@ -65,7 +67,7 @@ for asset in rig["assets"]:
             elif name=="anim_exposed":
                 angles.update(torso=8*wave,head=-12*wave,arm_near_upper=-25)
             elif name in ("anim_enter","anim_exit","anim_return"):
-                angles.update(leg_near_upper=12*arc,leg_far_upper=-12*arc,head=6*arc)
+                angles.update(leg_near_upper=12*arc,leg_far_upper=-12*arc,head=6*arc,cape=12*arc)
             elif name=="anim_death":
                 angles.update(torso=-65*u,head=-25*u,arm_near_upper=45*u)
             cache={}
@@ -99,5 +101,5 @@ for asset in rig["assets"]:
     assert all(len(t.findall("t"))==total for t in root.findall("track"))
     ET.indent(root)
     dest=out/Path(asset["file"]).name
-    dest.write_text("\n".join(ET.tostring(e,encoding="unicode") for e in root)+"\n")
+    dest.write_text("\n".join(line.rstrip() for line in "\n".join(ET.tostring(e,encoding="unicode") for e in root).splitlines()).rstrip()+"\n")
     print(f"{dest.name}: {len(parts)}部件 / {len(clips)}动作 / {total}帧")

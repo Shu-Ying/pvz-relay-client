@@ -9,6 +9,13 @@
       "file": "ext_plants/Puppeteer.reanim",
       "parts": [
         {
+          "name": "cape",
+          "image": "ext_plants/Puppeteer_cape.png",
+          "rest_x": 91,
+          "rest_y": 82,
+          "pivot": "由正式贴图确定"
+        },
+        {
           "name": "leg_far_upper",
           "image": "ext_plants/Puppeteer_leg_far_upper.png",
           "rest_x": 92,
@@ -46,6 +53,13 @@
         {
           "name": "hand_far",
           "image": "ext_plants/Puppeteer_hand_far.png",
+          "rest_x": 126,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "book",
+          "image": "ext_plants/Puppeteer_book.png",
           "rest_x": 126,
           "rest_y": 124,
           "pivot": "由正式贴图确定"
@@ -357,5 +371,5 @@
       "total_frames": 111
     }
   ],
-  "status": "制作规范，尚非可播放动画资源"
+  "status": "正式美术制作清单，支点及静止姿态待贴图校准"
 }

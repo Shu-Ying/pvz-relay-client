@@ -6318,7 +6318,7 @@ void Zombie::UpdateBurn()
 void Zombie::Update()
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !IsDeadOrDying())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
     {
         UpdatePrototypeBoss();
         return;
@@ -7678,7 +7678,15 @@ void Zombie::UpdateReanim()
 	aBodyReanim->mOverlayMatrix.m21 = 0.0f;
 	aBodyReanim->OverrideScale(mScaleZombie, mScaleZombie);
 	aBodyReanim->SetPosition(anOffsetX + 30.0f - mScaleZombie * 30.0f, anOffsetY + 120.0f - mScaleZombie * 120.0f);
-	if (anOpposite)
+	if (mFromWave == ZOMBIE_WAVE_PUPPETEER &&
+        (mPrototypeBoss == 1 || mPrototypeBoss == 11) &&
+        aBodyReanim->TrackExists("anchor_shoulder"))
+    {
+        aBodyReanim->OverrideScale(1.0f, 1.0f);
+        aBodyReanim->SetPosition(aDrawPos.mImageOffsetX,
+            aDrawPos.mImageOffsetY + aDrawPos.mBodyY);
+    }
+    else if (anOpposite)
 	{
 		aBodyReanim->mOverlayMatrix.m00 = -mScaleZombie;
 	}
@@ -9240,7 +9248,7 @@ void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsig
 void Zombie::Draw(Graphics* g)
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !IsDeadOrDying())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
     {
         DrawPrototypeBoss(g);
         return;
@@ -11581,7 +11589,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !PrototypeVulnerable())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
         return;
 
 	if (mElectricCharred)
@@ -12063,7 +12071,7 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
-    if ((mApp->mAugmentTestActive || mPrototypeNetwork) && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
+    if ((mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
     {
         if (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0)
         {
@@ -12072,6 +12080,8 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
         }
         const int actual = std::min(mBodyHealth,theDamage);
         mBodyHealth -= actual;
+        if (actual > 0 && !TestBit(theDamageFlags, DAMAGE_DOESNT_CAUSE_FLASH))
+            mJustGotShotCounter = 25;
         if (resolvedDirect) *resolvedDirect = actual;
         if (mBodyHealth <= 0)
         {
@@ -12520,7 +12530,7 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork) && !PrototypeVulnerable())
+    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
         return false;
 
 	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
@@ -15059,6 +15069,10 @@ bool Zombie::SetupDrawZombieWon(Graphics* g)
 
 void Zombie::DrawShadow(Graphics* g)
 {
+    if ((mPrototypeBoss == 1 || mPrototypeBoss == 11) &&
+        mFromWave == ZOMBIE_WAVE_PUPPETEER)
+        return;
+
 	ZombieDrawPosition aDrawPos;
 	GetDrawPos(aDrawPos);
 	if (mApp->mGameScene == GameScenes::SCENE_ZOMBIES_WON && !SetupDrawZombieWon(g))

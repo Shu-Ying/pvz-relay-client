@@ -4887,6 +4887,31 @@ bool Board::CanAddBobSled()
 	return false;
 }
 
+Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generation, int bossHp, int puppetHp)
+{
+    if (mApp->mGameScene != SCENE_PLAYING || row < 0 || row >= MAX_GRID_SIZE_Y ||
+        col < 0 || col >= 9 || !RowCanHaveZombieType(row, ZOMBIE_NORMAL) ||
+        bossHp <= 0 || bossHp > 13500 || puppetHp < 0 || puppetHp > 2700 ||
+        (generation != 0 && !mApp->mRelay))
+        return nullptr;
+    for (auto* z : mZombies)
+        if (!z->mDead && z->mPrototypeBoss == 1)
+            return nullptr;
+    Zombie::PreloadZombieResources(ZOMBIE_PUPPETEER);
+    Zombie::PreloadZombieResources(ZOMBIE_PUPPET);
+    auto* boss = AddUnboxedZombieInRow(ZOMBIE_PUPPETEER, row, Zombie::ZOMBIE_WAVE_PUPPETEER, false);
+    if (!boss)
+        return nullptr;
+    boss->mPrototypeNetwork = generation != 0;
+    boss->mPrototypeGeneration = generation;
+    boss->mBodyHealth = bossHp;
+    boss->mBodyMaxHealth = 13500;
+    boss->mPrototypePuppetHP = puppetHp;
+    boss->mPosX = static_cast<float>(GridToPixelX(col, row));
+    boss->mX = static_cast<int>(boss->mPosX);
+    return boss;
+}
+
 Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled)
 {
 	if (HasBlindBoxMutator() && theFromWave >= 0 && theZombieType != ZOMBIE_BUNGEE)
@@ -4898,7 +4923,7 @@ Zombie* Board::AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int t
 {
     if ((theZombieType == ZOMBIE_PUPPETEER || theZombieType == ZOMBIE_PUPPET) &&
         (!(mApp->mAugmentTestActive && theFromWave == Zombie::ZOMBIE_WAVE_DEBUG) &&
-         !(mApp->mRelay && theFromWave == Zombie::ZOMBIE_WAVE_PUPPETEER)))
+         theFromWave != Zombie::ZOMBIE_WAVE_PUPPETEER))
         return nullptr;
 	const bool aFullTeam = theZombieType == ZOMBIE_BOBSLED && !theWalkingBobsled &&
 		theFromWave != Zombie::ZOMBIE_WAVE_CUTSCENE && theFromWave != Zombie::ZOMBIE_WAVE_UI;
@@ -5532,7 +5557,7 @@ void Board::DrawWaterwayTrackLayout(Graphics* g, const WaterwayTracks::Visuals& 
 
 bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool thePreview, bool thePrototypePull)
 {
-	if ((thePrototypePull ? !(mApp->mAugmentTestActive || mApp->mRelay) : (!HasSuperGlove() || mSuperGloveCooldown > 0)) || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
+	if ((thePrototypePull ? false : (!HasSuperGlove() || mSuperGloveCooldown > 0)) || !theAnchor || theAnchor->NotOnGround() || theAnchor->mPlantHealth <= 0)
 		return false;
 
 	const int anOldCol = theAnchor->mPlantCol;

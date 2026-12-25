@@ -6726,19 +6726,10 @@ void RelayClient::PollRoom(Board* board)
                     }
                 if (row >= 0)
                 {
-                    Zombie::PreloadZombieResources(ZOMBIE_PUPPETEER);
-                    boss = board->AddZombieInRow(ZOMBIE_PUPPETEER, row, Zombie::ZOMBIE_WAVE_PUPPETEER);
-                    if (boss)
-                    {
-                        boss->mPrototypeNetwork = true;
-                        boss->mPrototypeGeneration = visit.generation;
-                        boss->mBodyHealth = static_cast<int>(local.bossHp > 0 ? std::min(local.bossHp, visit.bossHp) : visit.bossHp);
-                        boss->mBodyMaxHealth = 13500;
-                        boss->mPrototypePuppetHP = static_cast<int>(
-                            local.bossHp > 0 ? local.puppetHp : visit.puppetHp);
-                        boss->mPosX = static_cast<float>(board->GridToPixelX(7, row));
-                        boss->mX = static_cast<int>(boss->mPosX);
-                    }
+                    boss = board->SpawnPuppeteerBoss(
+                        row, 7, visit.generation,
+                        static_cast<int>(local.bossHp > 0 ? std::min(local.bossHp, visit.bossHp) : visit.bossHp),
+                        static_cast<int>(local.bossHp > 0 ? local.puppetHp : visit.puppetHp));
                 }
             }
             if (boss && !local.finished)

@@ -1,4 +1,8 @@
 {
+  "ext_plants/Puppeteer_cape.png": [
+    null,
+    null
+  ],
   "ext_plants/Puppeteer_leg_far_upper.png": [
     null,
     null
@@ -20,6 +24,10 @@
     null
   ],
   "ext_plants/Puppeteer_hand_far.png": [
+    null,
+    null
+  ],
+  "ext_plants/Puppeteer_book.png": [
     null,
     null
   ],
