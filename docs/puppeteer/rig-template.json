@@ -1,0 +1,375 @@
+{
+  "format": "native Reanimation",
+  "fps": 12,
+  "coordinate_system": "local pixels, x right, y down",
+  "root_motion": "engine-owned",
+  "assets": [
+    {
+      "role": "Puppeteer",
+      "file": "ext_plants/Puppeteer.reanim",
+      "parts": [
+        {
+          "name": "cape",
+          "image": "ext_plants/Puppeteer_cape.png",
+          "rest_x": 91,
+          "rest_y": 82,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_far_upper",
+          "image": "ext_plants/Puppeteer_leg_far_upper.png",
+          "rest_x": 92,
+          "rest_y": 142,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_far_lower",
+          "image": "ext_plants/Puppeteer_leg_far_lower.png",
+          "rest_x": 95,
+          "rest_y": 177,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "foot_far",
+          "image": "ext_plants/Puppeteer_foot_far.png",
+          "rest_x": 97,
+          "rest_y": 207,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_far_upper",
+          "image": "ext_plants/Puppeteer_arm_far_upper.png",
+          "rest_x": 99,
+          "rest_y": 82,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_far_lower",
+          "image": "ext_plants/Puppeteer_arm_far_lower.png",
+          "rest_x": 112,
+          "rest_y": 109,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "hand_far",
+          "image": "ext_plants/Puppeteer_hand_far.png",
+          "rest_x": 126,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "book",
+          "image": "ext_plants/Puppeteer_book.png",
+          "rest_x": 126,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "torso",
+          "image": "ext_plants/Puppeteer_torso.png",
+          "rest_x": 80,
+          "rest_y": 95,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_near_upper",
+          "image": "ext_plants/Puppeteer_leg_near_upper.png",
+          "rest_x": 72,
+          "rest_y": 142,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_near_lower",
+          "image": "ext_plants/Puppeteer_leg_near_lower.png",
+          "rest_x": 74,
+          "rest_y": 177,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "foot_near",
+          "image": "ext_plants/Puppeteer_foot_near.png",
+          "rest_x": 76,
+          "rest_y": 207,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "head",
+          "image": "ext_plants/Puppeteer_head.png",
+          "rest_x": 76,
+          "rest_y": 48,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "hat",
+          "image": "ext_plants/Puppeteer_hat.png",
+          "rest_x": 76,
+          "rest_y": 15,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_near_upper",
+          "image": "ext_plants/Puppeteer_arm_near_upper.png",
+          "rest_x": 65,
+          "rest_y": 81,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_near_lower",
+          "image": "ext_plants/Puppeteer_arm_near_lower.png",
+          "rest_x": 49,
+          "rest_y": 108,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "hand_near",
+          "image": "ext_plants/Puppeteer_hand_near.png",
+          "rest_x": 38,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "controller",
+          "image": "ext_plants/Puppeteer_controller.png",
+          "rest_x": 35,
+          "rest_y": 119,
+          "pivot": "由正式贴图确定"
+        }
+      ],
+      "anchors": [
+        {
+          "name": "anchor_controller",
+          "x": 35,
+          "y": 119,
+          "parent": "controller"
+        },
+        {
+          "name": "anchor_shoulder",
+          "x": 65,
+          "y": 81,
+          "parent": "arm_near_upper"
+        },
+        {
+          "name": "anchor_head",
+          "x": 76,
+          "y": 48,
+          "parent": "head"
+        }
+      ],
+      "clips": [
+        {
+          "name": "anim_enter",
+          "start": 0,
+          "end": 17,
+          "frames": 18
+        },
+        {
+          "name": "anim_summon",
+          "start": 18,
+          "end": 29,
+          "frames": 12
+        },
+        {
+          "name": "anim_idle",
+          "start": 30,
+          "end": 53,
+          "frames": 24
+        },
+        {
+          "name": "anim_idle2",
+          "start": 54,
+          "end": 77,
+          "frames": 24
+        },
+        {
+          "name": "anim_exposed",
+          "start": 78,
+          "end": 101,
+          "frames": 24
+        },
+        {
+          "name": "anim_exit",
+          "start": 102,
+          "end": 125,
+          "frames": 24
+        },
+        {
+          "name": "anim_walk",
+          "start": 126,
+          "end": 149,
+          "frames": 24
+        },
+        {
+          "name": "anim_pull",
+          "start": 150,
+          "end": 161,
+          "frames": 12
+        },
+        {
+          "name": "anim_death",
+          "start": 162,
+          "end": 185,
+          "frames": 24
+        }
+      ],
+      "total_frames": 186
+    },
+    {
+      "role": "Puppet",
+      "file": "ext_plants/Puppet.reanim",
+      "parts": [
+        {
+          "name": "leg_far_upper",
+          "image": "ext_plants/Puppet_leg_far_upper.png",
+          "rest_x": 92,
+          "rest_y": 142,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_far_lower",
+          "image": "ext_plants/Puppet_leg_far_lower.png",
+          "rest_x": 95,
+          "rest_y": 177,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "foot_far",
+          "image": "ext_plants/Puppet_foot_far.png",
+          "rest_x": 97,
+          "rest_y": 207,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_far_upper",
+          "image": "ext_plants/Puppet_arm_far_upper.png",
+          "rest_x": 99,
+          "rest_y": 82,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_far_lower",
+          "image": "ext_plants/Puppet_arm_far_lower.png",
+          "rest_x": 112,
+          "rest_y": 109,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "hand_far",
+          "image": "ext_plants/Puppet_hand_far.png",
+          "rest_x": 126,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "torso",
+          "image": "ext_plants/Puppet_torso.png",
+          "rest_x": 80,
+          "rest_y": 95,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_near_upper",
+          "image": "ext_plants/Puppet_leg_near_upper.png",
+          "rest_x": 72,
+          "rest_y": 142,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "leg_near_lower",
+          "image": "ext_plants/Puppet_leg_near_lower.png",
+          "rest_x": 74,
+          "rest_y": 177,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "foot_near",
+          "image": "ext_plants/Puppet_foot_near.png",
+          "rest_x": 76,
+          "rest_y": 207,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "head",
+          "image": "ext_plants/Puppet_head.png",
+          "rest_x": 76,
+          "rest_y": 48,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_near_upper",
+          "image": "ext_plants/Puppet_arm_near_upper.png",
+          "rest_x": 65,
+          "rest_y": 81,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "arm_near_lower",
+          "image": "ext_plants/Puppet_arm_near_lower.png",
+          "rest_x": 49,
+          "rest_y": 108,
+          "pivot": "由正式贴图确定"
+        },
+        {
+          "name": "hand_near",
+          "image": "ext_plants/Puppet_hand_near.png",
+          "rest_x": 38,
+          "rest_y": 124,
+          "pivot": "由正式贴图确定"
+        }
+      ],
+      "anchors": [
+        {
+          "name": "anchor_controller",
+          "x": 35,
+          "y": 119,
+          "parent": "hand_near"
+        },
+        {
+          "name": "anchor_shoulder",
+          "x": 65,
+          "y": 81,
+          "parent": "arm_near_upper"
+        },
+        {
+          "name": "anchor_head",
+          "x": 76,
+          "y": 48,
+          "parent": "head"
+        }
+      ],
+      "clips": [
+        {
+          "name": "anim_idle",
+          "start": 0,
+          "end": 23,
+          "frames": 24
+        },
+        {
+          "name": "anim_walk",
+          "start": 24,
+          "end": 47,
+          "frames": 24
+        },
+        {
+          "name": "anim_eat",
+          "start": 48,
+          "end": 71,
+          "frames": 24
+        },
+        {
+          "name": "anim_death",
+          "start": 72,
+          "end": 95,
+          "frames": 24
+        },
+        {
+          "name": "anim_return",
+          "start": 96,
+          "end": 110,
+          "frames": 15
+        }
+      ],
+      "total_frames": 111
+    }
+  ],
+  "status": "正式美术制作清单，支点及静止姿态待贴图校准"
+}

@@ -1102,6 +1102,7 @@ public:
 	bool					CanAddBobSled();
 	void					ShakeBoard(int theShakeAmountX, int theShakeAmountY);
 	int								CountUntriggerLawnMowers();
+	Zombie* SpawnPuppeteerBoss(int row, int col = 7, unsigned long long generation = 0, int bossHp = 13500, int puppetHp = 2700);
 	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
 	Zombie* AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
 	Zombie* AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave);

@@ -1,0 +1,52 @@
+提线傀儡师：分层贴图规格
+
+定位：竞速模式巡回辅助小BOSS，负责操纵木偶、牵引植物和召唤普通僵尸。
+风格：原版PVZ卡通手绘，夸张比例、清晰轮廓、旧木质木偶与破旧戏服。
+首领手持十字提线控制器，木偶关节明显。两者朝左，采用游戏内侧视角。
+各部件采用2倍分辨率，宽高为偶数且不超过4096像素。骨骼坐标使用游戏逻辑尺寸。
+各部件独立透明PNG，不带背景、阴影底板、文字或预绘制牵引线。
+保持同一角色各部件比例、光照及接缝一致，关节处保留重叠区域。
+每个部件提供真实像素尺寸及旋转支点pivot_x、pivot_y（从PNG左上角计）。
+文件名严格遵循以下清单，不合并部件。动画由现有骨骼脚本生成。
+
+ext_plants/Puppeteer.reanim：16个部件
+  ext_plants/Puppeteer_leg_far_upper.png
+  ext_plants/Puppeteer_leg_far_lower.png
+  ext_plants/Puppeteer_foot_far.png
+  ext_plants/Puppeteer_arm_far_upper.png
+  ext_plants/Puppeteer_arm_far_lower.png
+  ext_plants/Puppeteer_hand_far.png
+  ext_plants/Puppeteer_torso.png
+  ext_plants/Puppeteer_leg_near_upper.png
+  ext_plants/Puppeteer_leg_near_lower.png
+  ext_plants/Puppeteer_foot_near.png
+  ext_plants/Puppeteer_head.png
+  ext_plants/Puppeteer_hat.png
+  ext_plants/Puppeteer_arm_near_upper.png
+  ext_plants/Puppeteer_arm_near_lower.png
+  ext_plants/Puppeteer_hand_near.png
+  ext_plants/Puppeteer_controller.png
+动作：anim_enter、anim_summon、anim_idle、anim_idle2、anim_exposed、anim_exit、anim_walk、anim_pull、anim_death
+
+ext_plants/Puppet.reanim：14个部件
+  ext_plants/Puppet_leg_far_upper.png
+  ext_plants/Puppet_leg_far_lower.png
+  ext_plants/Puppet_foot_far.png
+  ext_plants/Puppet_arm_far_upper.png
+  ext_plants/Puppet_arm_far_lower.png
+  ext_plants/Puppet_hand_far.png
+  ext_plants/Puppet_torso.png
+  ext_plants/Puppet_leg_near_upper.png
+  ext_plants/Puppet_leg_near_lower.png
+  ext_plants/Puppet_foot_near.png
+  ext_plants/Puppet_head.png
+  ext_plants/Puppet_arm_near_upper.png
+  ext_plants/Puppet_arm_near_lower.png
+  ext_plants/Puppet_hand_near.png
+动作：anim_idle、anim_walk、anim_eat、anim_death、anim_return
+
+合计30张透明PNG，附组装预览图及支点坐标JSON。
+首领入场、召唤、牵引、暴露、离场和死亡需具有明显动作区分。
+木偶步行、啃食、返回及死亡需保持关节自然衔接。
+牵引线由游戏实时绘制，控制器、头部和肩部锚点由骨骼跟随。
+首轮优先交付完整分层贴图，不需要另行绘制逐帧动画。
