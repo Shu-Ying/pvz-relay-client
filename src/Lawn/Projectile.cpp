@@ -2092,8 +2092,6 @@ void Projectile::DoImpact(Zombie* theZombie)
 		int aRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_GROUND, aCobBlastRow, 2);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, aRenderOrder, ParticleEffect::PARTICLE_BLASTMARK);
 		mApp->AddPvzpParticle(aCobBlastX, aCobBlastY, mRenderOrder + 1, ParticleEffect::PARTICLE_POPCORNSPLASH);
-		if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
-			RelaySyncV2::TapFxEvent(*mBoard, 9, 0, aCobBlastX, aCobBlastY, 115, nullptr, 0);
 		mApp->PlaySample(SOUND_DOOMSHROOM);
 		mBoard->ShakeBoard(3, -4);
 		break;

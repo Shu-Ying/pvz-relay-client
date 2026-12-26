@@ -65,9 +65,9 @@ constexpr const int ZOMBIE_START_RANDOM_OFFSET = 40;
 constexpr const int BUNGEE_ZOMBIE_HEIGHT = 3000;
 constexpr const int RENDER_GROUP_ARMS = 2;
 constexpr const int RENDER_GROUP_ZOMBATAR_HEAD = 3;
-constexpr const int RENDER_GROUP_BOSS_BACK_LEG = 4;
-constexpr const int RENDER_GROUP_BOSS_FRONT_LEG = 5;
-constexpr const int RENDER_GROUP_BOSS_BACK_ARM = 6;
+constexpr const int RENDER_GROUP_BOSS_BACK_LEG = Zombie::BossBackLegGroup;
+constexpr const int RENDER_GROUP_BOSS_FRONT_LEG = Zombie::BossFrontLegGroup;
+constexpr const int RENDER_GROUP_BOSS_BACK_ARM = Zombie::BossBackArmGroup;
 constexpr const int RENDER_GROUP_BOSS_FIREBALL_ADDITIVE = Zombie::BossFireballAdditiveGroup;
 constexpr const int RENDER_GROUP_BOSS_FIREBALL_TOP = 8;
 constexpr const int ZOMBIE_LIMP_SPEED_FACTOR = 2;
@@ -9421,25 +9421,24 @@ void Zombie::DrawButter(Graphics* g, const ZombieDrawPosition& theDrawPos)
 	PvzpDrawImageScaledF(g, IMAGE_REANIM_CORNPULT_BUTTER_SPLAT, aOffsetX, aOffsetY, aScale, aScale);
 }
 
-void Zombie::DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos)
+void Zombie::DrawGroundSlowEffects(Graphics* g, float theFootX, float theFootY, bool theInPool, bool theWalking,
+	bool theSpikeSlow, bool theKelpSlow, uint32_t theTick, int theSpikeTimer, int theKelpTimer)
 {
-	if ((spikeSlowTimer <= 0 && kelpSlowTimer <= 0) || !IsOnBoard() || IsDeadOrDying() || IsFlying())
+	if (!theSpikeSlow && !theKelpSlow)
 		return;
-
-	const int aFootX = static_cast<int>(theDrawPos.mImageOffsetX + 65.0f * mScaleZombie);
-	const int aFootY = static_cast<int>(theDrawPos.mImageOffsetY +
-		(mInPool ? 79.0f : theDrawPos.mBodyY + 106.0f * mScaleZombie));
+	const int aFootX = static_cast<int>(theFootX);
+	const int aFootY = static_cast<int>(theFootY);
 	Graphics anEffectGraphics(*g);
 	anEffectGraphics.SetColorizeImages(true);
 
-	if (spikeSlowTimer > 0 && IMAGE_DUST_PUFFS)
+	if (theSpikeSlow && IMAGE_DUST_PUFFS)
 	{
 		constexpr int aPuffDuration = 18;
 		constexpr int aPuffInterval = 50;
-		const int aTicksSinceHit = SpikeweedStars::SlowDuration - spikeSlowTimer;
-		const bool aHitPuff = aTicksSinceHit < aPuffDuration;
-		const int aPuffAge = aHitPuff ? aTicksSinceHit : mZombieAge % aPuffInterval;
-		if (aPuffAge >= 0 && aPuffAge < aPuffDuration && (aHitPuff || !ZombieNotWalking()))
+		const int aTicksSinceHit = theSpikeTimer > 0 ? (SpikeweedStars::SlowDuration - theSpikeTimer) : aPuffDuration;
+		const bool aHitPuff = aTicksSinceHit >= 0 && aTicksSinceHit < aPuffDuration;
+		const int aPuffAge = aHitPuff ? aTicksSinceHit : static_cast<int>(theTick % aPuffInterval);
+		if (aPuffAge >= 0 && aPuffAge < aPuffDuration && (aHitPuff || theWalking))
 		{
 			const int anAlpha = (aHitPuff ? 200 : 140) * (aPuffDuration - aPuffAge) / aPuffDuration;
 			anEffectGraphics.SetColor(Color(170, 128, 81, anAlpha));
@@ -9452,16 +9451,54 @@ void Zombie::DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDra
 		}
 	}
 
-	if (kelpSlowTimer > 0 && mInPool && IMAGE_ZOMBIE_SEAWEED)
+	if (theKelpSlow && theInPool && IMAGE_ZOMBIE_SEAWEED)
 	{
 		constexpr int aSinkDuration = 24;
-		const int aVisibleTicks = std::min(kelpSlowTimer, aSinkDuration);
+		const int aVisibleTicks = std::clamp(theKelpTimer, 0, aSinkDuration);
 		const int aSink = 7 * (aSinkDuration - aVisibleTicks) / aSinkDuration;
-		const int aSway = PvzpAnimateCurve(0, 79, mZombieAge % 80, -2, 2, PvzpCurves::CURVE_BOUNCE);
+		const int aSway = PvzpAnimateCurve(0, 79, static_cast<int>(theTick % 80), -2, 2, PvzpCurves::CURVE_BOUNCE);
 		anEffectGraphics.SetColor(Color(153, 190, 138, 220 * aVisibleTicks / aSinkDuration));
 		anEffectGraphics.DrawImageCel(IMAGE_ZOMBIE_SEAWEED, Rect(aFootX - 17 + aSway, aFootY - 10 + aSink, 13, 13), 0);
 		anEffectGraphics.DrawImageCel(IMAGE_ZOMBIE_SEAWEED, Rect(aFootX + 5 - aSway, aFootY - 8 + aSink, 10, 10), 1);
 	}
+}
+
+void Zombie::DrawPlantStunStars(Graphics* g, const Rect& theBounds, uint32_t theTick)
+{
+	if (!IMAGE_PROJECTILE_STAR)
+		return;
+	for (int i = 0; i < 3; ++i)
+	{
+		const float anAngle = static_cast<float>(theTick) * 0.12f + i * 2.0943951f;
+		const float x = theBounds.mX + theBounds.mWidth * 0.5f + std::cos(anAngle) * 17.0f - 8.0f;
+		const float y = theBounds.mY - 9.0f + std::sin(anAngle) * 6.0f;
+		PvzpDrawImageScaledF(g, IMAGE_PROJECTILE_STAR, x, y, PlantStunStarScale, PlantStunStarScale);
+	}
+}
+
+void Zombie::DrawPyroPoisonSparks(Graphics* g, const Rect& theBounds, uint32_t theTick)
+{
+	const int aBaseX = theBounds.mX;
+	const int aBaseY = theBounds.mY;
+	for (int i = 0; i < 3; ++i)
+	{
+		const int aPhase = static_cast<int>((theTick + i * 11u) % 30u);
+		const int aPx = aBaseX + ((i * 19 + 11) % std::max(12, theBounds.mWidth - 8));
+		const int aPy = aBaseY + theBounds.mHeight - 10 - aPhase * 2;
+		g->SetColor(i % 2 == 0 ? Color(220, 80, 190, 210) : Color(255, 100, 60, 210));
+		g->FillRect(aPx, aPy, 3, 3);
+	}
+}
+
+void Zombie::DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos)
+{
+	if ((spikeSlowTimer <= 0 && kelpSlowTimer <= 0) || !IsOnBoard() || IsDeadOrDying() || IsFlying())
+		return;
+	const float aFootX = theDrawPos.mImageOffsetX + 65.0f * mScaleZombie;
+	const float aFootY = theDrawPos.mImageOffsetY +
+		(mInPool ? 79.0f : theDrawPos.mBodyY + 106.0f * mScaleZombie);
+	DrawGroundSlowEffects(g, aFootX, aFootY, mInPool, !ZombieNotWalking(),
+		spikeSlowTimer > 0, kelpSlowTimer > 0, static_cast<uint32_t>(mZombieAge), spikeSlowTimer, kelpSlowTimer);
 }
 
 void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsigned tick, bool reduced)
@@ -9521,13 +9558,7 @@ void Zombie::Draw(Graphics* g)
 	if (mEnemyHexBarrierHealth > 0 && !mMindControlled && !IsDeadOrDying())
 	{
 		const Rect bounds = GetZombieRect();
-		const int x = bounds.mX - mX;
-		const int y = bounds.mY - mY + bounds.mHeight / 5;
-		const int width = bounds.mWidth;
-		g->SetColor(Color(139, 221, 251, 200));
-		g->DrawLine(x + width / 4, y, x + 3 * width / 4, y);
-		g->DrawLine(x + width / 8, y + 10, x + width / 4, y);
-		g->DrawLine(x + 3 * width / 4, y, x + 7 * width / 8, y + 10);
+		DrawEnemyHexBarrier(g, bounds.mX - mX, bounds.mY - mY + bounds.mHeight / 5, bounds.mWidth);
 	}
 	if (mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED)
 		return;
@@ -11036,46 +11067,53 @@ void Zombie::BobsledDie()
 	}
 }
 
+Zombie::CharredVisual Zombie::ResolveCharredVisual(ZombieType theType, bool theWalkingBackwards)
+{
+	CharredVisual aVis;
+	if (theType == ZombieType::ZOMBIE_BALLOON)
+	{
+		aVis.offsetY += 31.0f;
+	}
+	else if (theType == ZombieType::ZOMBIE_IMP)
+	{
+		aVis.offsetX -= 6.0f;
+		aVis.reanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_IMP;
+	}
+	else if (theType == ZombieType::ZOMBIE_DIGGER)
+	{
+		if (theWalkingBackwards)
+		{
+			aVis.offsetX += 14.0f;
+		}
+		aVis.reanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_DIGGER;
+	}
+	else if (theType == ZombieType::ZOMBIE_ZAMBONI)
+	{
+		aVis.reanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_ZAMBONI;
+		aVis.offsetX += 61.0f;
+		aVis.offsetY -= 16.0f;
+	}
+	else if (theType == ZombieType::ZOMBIE_CATAPULT)
+	{
+		aVis.reanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_CATAPULT;
+		aVis.offsetX -= 36.0f;
+		aVis.offsetY -= 20.0f;
+	}
+	else if (theType == ZombieType::ZOMBIE_GARGANTUAR || theType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
+	{
+		aVis.reanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_GARGANTUAR;
+		aVis.offsetX -= 15.0f;
+		aVis.offsetY -= 10.0f;
+	}
+	return aVis;
+}
+
 Reanimation* Zombie::PlayCharredAnimation()
 {
-	ReanimationType aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED;
-	float aCharredPosX = mPosX + 22.0f;
-	float aCharredPosY = mPosY - 10.0f;
-	if (mZombieType == ZombieType::ZOMBIE_BALLOON)
-	{
-		aCharredPosY += 31.0f;
-	}
-	if (mZombieType == ZombieType::ZOMBIE_IMP)
-	{
-		aCharredPosX -= 6.0f;
-		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_IMP;
-	}
-	if (mZombieType == ZombieType::ZOMBIE_DIGGER)
-	{
-		if (IsWalkingBackwards())
-		{
-			aCharredPosX += 14.0f;
-		}
-		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_DIGGER;
-	}
-	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI)
-	{
-		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_ZAMBONI;
-		aCharredPosX += 61.0f;
-		aCharredPosY -= 16.0f;
-	}
-	if (mZombieType == ZombieType::ZOMBIE_CATAPULT)
-	{
-		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_CATAPULT;
-		aCharredPosX -= 36.0f;
-		aCharredPosY -= 20.0f;
-	}
-	if (mZombieType == ZombieType::ZOMBIE_GARGANTUAR || mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
-	{
-		aReanimType = ReanimationType::REANIM_ZOMBIE_CHARRED_GARGANTUAR;
-		aCharredPosX -= 15.0f;
-		aCharredPosY -= 10.0f;
-	}
+	const CharredVisual aVis = ResolveCharredVisual(mZombieType, IsWalkingBackwards());
+	const ReanimationType aReanimType = aVis.reanimType;
+	const float aCharredPosX = mPosX + aVis.offsetX;
+	const float aCharredPosY = mPosY + aVis.offsetY;
 
 	if (Reanimation* aCharredReanim = mApp->AddReanimation(aCharredPosX, aCharredPosY, mRenderOrder, aReanimType))
 	{
@@ -15543,6 +15581,16 @@ void Zombie::DrawShadow(Graphics* g, float x, float y, float scale, bool night, 
 {
 	Image* image = pool ? IMAGE_WHITEWATER_SHADOW : night ? IMAGE_PLANTSHADOW2 : IMAGE_PLANTSHADOW;
 	PvzpDrawImageCenterScaledF(g, image, x, y + (pool ? 67.0f : 92.0f), scale, scale);
+}
+
+void Zombie::DrawEnemyHexBarrier(Graphics* g, int x, int y, int width)
+{
+	if (!g || width <= 0)
+		return;
+	g->SetColor(Color(139, 221, 251, 200));
+	g->DrawLine(x + width / 4, y, x + 3 * width / 4, y);
+	g->DrawLine(x + width / 8, y + 10, x + width / 4, y);
+	g->DrawLine(x + 3 * width / 4, y, x + 7 * width / 8, y + 10);
 }
 
 void Zombie::GetTrackPosition(const char* theTrackName, float& thePosX, float& thePosY)

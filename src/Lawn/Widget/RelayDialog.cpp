@@ -118,6 +118,10 @@ std::string RelayRoomError(LawnApp& theApp, std::string_view theError)
 		return theApp.GetString("RELAY_ROOM_ERR_PASSWORD", "Incorrect room password.");
 	if (theError == "KICKED")
 		return theApp.GetString("RELAY_ROOM_ERR_KICKED", "The host removed you from the room.");
+	if (theError == "VOTE_KICKED")
+		return theApp.GetString("RELAY_ROOM_ERR_VOTE_KICKED", "You were removed from the match by teammate vote after disconnecting.");
+	if (theError == "COOP_HOST_KICKED")
+		return theApp.GetString("RELAY_ROOM_ERR_COOP_HOST_KICKED", "Your 1P partner was removed after disconnecting, so you left the match.");
 	if (theError == "CLOSED")
 		return theApp.GetString("RELAY_ROOM_ERR_CLOSED", "The host closed the room.");
 	if (theError == "VERSION")

@@ -50,6 +50,7 @@ inline constexpr std::string_view BattleSyncCapability = "battle-sync-v1";
 inline constexpr std::string_view SuperGloveCapability = "super-glove";
 inline constexpr std::string_view GloveSlotCapability = "glove-slot";
 inline constexpr std::string_view HeldAugmentsCapability = "held-augments";
+inline constexpr std::string_view GiftHudCapability = "gift-hud-v1";
 
 constexpr Role SlotOwner(int index) { return index % 2 == 0 ? Role::P1 : Role::P2; }
 constexpr int SlotDisplayOrder(int index) { return index / 2; }
@@ -199,6 +200,13 @@ struct DualHudState
 	std::vector<uint8_t> plantOptions;
 	std::optional<std::array<uint16_t, 3>> refreshCosts; // zero means no replacement
 	std::optional<std::vector<RelayPerkState::HeldPerk>> heldAugments;
+	struct GiftHud
+	{
+		uint16_t giftableMask = 0;
+		uint16_t p2GiftFlowerOffset = 0;
+		bool operator==(const GiftHud&) const = default;
+	};
+	std::optional<GiftHud> giftHud;
 };
 
 struct Header
@@ -297,11 +305,11 @@ inline std::string EncodeHud(const DualHudState& hud)
 	data.push_back(static_cast<char>(hud.seedPool.size()));
 	for (const auto seed : hud.seedPool)
 		data.push_back(static_cast<char>(seed));
-	if (hud.progress || !hud.plantOptions.empty() || hud.bonusSlotIndex >= 0 || hud.refreshCosts ||
-		hud.heldAugments || hud.superGloveReady || hud.giftWaitSeconds || hud.superGloveOwned)
-		data.push_back(static_cast<char>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
-			(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0) |
-			(hud.superGloveReady ? 32 : 0) | (hud.giftWaitSeconds ? 64 : 0) | (hud.superGloveOwned ? 128 : 0)));
+	const uint8_t ext = static_cast<uint8_t>((hud.progress ? 1 : 0) | (hud.plantOptions.empty() ? 0 : 2) |
+		(hud.bonusSlotIndex >= 0 ? 4 : 0) | (hud.refreshCosts ? 8 : 0) | (hud.heldAugments ? 16 : 0) |
+		(hud.superGloveReady ? 32 : 0) | (hud.giftWaitSeconds ? 64 : 0) | (hud.superGloveOwned ? 128 : 0));
+	if (ext != 0 || (hud.giftHud && hud.plantOptions.empty()))
+		data.push_back(static_cast<char>(ext));
 	if (hud.superGloveOwned)
 		AppendLE(data, hud.superGloveCooldown);
 	if (hud.progress)
@@ -332,6 +340,11 @@ inline std::string EncodeHud(const DualHudState& hud)
 			data.push_back(static_cast<char>(static_cast<unsigned>(perk.quality) | (perk.fromTransmutation ? 0x80 : 0)));
 			AppendLE(data, static_cast<uint16_t>(std::clamp(perk.level, 1, 65535)));
 		}
+	}
+	if (hud.giftHud && hud.plantOptions.empty())
+	{
+		AppendLE(data, hud.giftHud->giftableMask);
+		AppendLE(data, hud.giftHud->p2GiftFlowerOffset);
 	}
 	if (!hud.plantOptions.empty())
 	{
@@ -415,7 +428,7 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 	{
 		extensions = static_cast<uint8_t>(data.front());
 		data.remove_prefix(1);
-		if (!extensions)
+		if (!extensions && data.size() != 4)
 			return std::nullopt;
 	}
 	hud.superGloveReady = (extensions & 32) != 0;
@@ -490,6 +503,15 @@ inline std::optional<DualHudState> DecodeHud(std::string_view data)
 			perks.push_back({&definitions[definition], quality, level, (encoded & 0x80) != 0});
 			data.remove_prefix(entryBytes);
 		}
+	}
+	if (!(extensions & 2) && data.size() == 4)
+	{
+		const auto mask = ReadLE<uint16_t>(data);
+		const auto flowerOffset = ReadLE<uint16_t>(data.substr(2));
+		if (flowerOffset > 1000)
+			return std::nullopt;
+		hud.giftHud = DualHudState::GiftHud{mask, flowerOffset};
+		data.remove_prefix(4);
 	}
 	if (extensions & 2)
 	{

@@ -2854,8 +2854,26 @@ void LawnApp::LeaveRelayRoom()
 	}
 
 	mRelayLeavingRoom = true;
+	mRelayPendingReturnToLobby = false;
+	mRelayDismissedFinishActive = false;
+	mRelayDismissedFinishMatchId = 0;
 	mRelayAvatarCache.ClearGpuCache();
 	mRelay->SendRoomCommand(aLocalHost ? "CLOSE" : "LEAVE");
+}
+
+void LawnApp::RequestReturnToRelayWaitingRoomFromFinish()
+{
+	if (!mRelay || !mRelay->IsRoom() || mRelayLeavingRoom)
+		return;
+	const auto& aRoom = mRelay->GetRoom();
+	if (aRoom.phase != 'F' ||
+		(aRoom.finish != RelayClient::FinishKind::Victory &&
+		 aRoom.finish != RelayClient::FinishKind::Defeat))
+		return;
+	mResultClock.acknowledged = true;
+	mRelayDismissedFinishActive = true;
+	mRelayDismissedFinishMatchId = aRoom.match;
+	mRelayPendingReturnToLobby = true;
 }
 
 void LawnApp::ConfirmRelayReady()
@@ -3114,7 +3132,7 @@ void LawnApp::RestoreRelayPlayerInfo()
 	}
 }
 
-void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
+void LawnApp::EndRelayRoomMatch(bool theRoomClosed, bool theKeepFinishDeadline)
 {
 	const std::string anError = mRelay->TakeRoomError();
 	CheckRelayVersionError(anError);
@@ -3151,11 +3169,14 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed)
 	{
 		mRelayLeavingRoom = false;
 		mRelayRoomWasConnected = false;
+		mRelayDismissedFinishActive = false;
+		mRelayDismissedFinishMatchId = 0;
+		mRelayPendingReturnToLobby = false;
 		mRelay.reset();
 	}
 	else
 	{
-		mRelay->ResetRoomMatch();
+		mRelay->ResetRoomMatch(theKeepFinishDeadline);
 	}
 	if (!mGameSelector)
 		ShowGameSelector();
@@ -3167,11 +3188,41 @@ void LawnApp::UpdateRelayRoom()
 {
 	// The app loop dispatches pending keyboard and mouse input before UpdateFrames.
 	mRelay->PollRoom(mBoard);
+	if (mRelay->IsRoomClosed() || mRelay->GetRoom().phase != 'F' ||
+		(mRelayDismissedFinishActive && mRelay->GetRoom().match != mRelayDismissedFinishMatchId))
+	{
+		mRelayDismissedFinishActive = false;
+		mRelayDismissedFinishMatchId = 0;
+		mRelayPendingReturnToLobby = false;
+	}
+	if (mRelayPendingReturnToLobby)
+	{
+		mRelayPendingReturnToLobby = false;
+		if (!mRelay->IsRoomClosed() && mRelay->GetRoom().phase == 'F' && !mRelayLeavingRoom)
+		{
+			if (IsRelayRoomMatch())
+			{
+				EndRelayRoomMatch(false, true);
+			}
+			else
+			{
+				mMusic->StopAllMusic();
+				mSoundSystem->CancelPausedFoley();
+				KillCoopStage();
+				RelaySpectatorView::ResetRendererCache();
+				mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
+				mRelay->ResetRoomMatch(true);
+				if (!mGameSelector)
+					ShowGameSelector();
+				if (!GetDialog(DIALOG_RELAY_LOBBY))
+					ShowRelayLobby();
+			}
+			return;
+		}
+	}
 	if (mCoopStageWidget && (mRelayLeavingRoom || mRelay->IsRoomClosed() ||
 		mRelay->GetRoom().finish != RelayClient::FinishKind::None ||
-		(mRelay->GetRoom().observerSeat
-			? (mRelay->GetRoom().phase == 'W' || mRelay->GetRoom().phase == 'X')
-			: mRelay->GetRoom().phase != 'P')))
+		mRelay->GetRoom().phase == 'W' || mRelay->GetRoom().phase == 'X'))
 		Chat::Close(*this);
 	mRelay->UpdateSpectatorAudio(*this);
 	const bool aConnected = mRelay->IsRoomConnected();
@@ -3228,7 +3279,8 @@ void LawnApp::UpdateRelayRoom()
 	}
 	if (aRoom.observerSeat)
 	{
-		if (!mRelayLeavingRoom && aRoom.phase != 'W' && aRoom.phase != 'X')
+		if (!mRelayLeavingRoom && aRoom.phase != 'W' && aRoom.phase != 'X' &&
+			!(mRelayDismissedFinishActive && mRelayDismissedFinishMatchId == aRoom.match && aRoom.phase == 'F'))
 		{
 			ShowCoopStage();
 			mRelay->AutoWatchTeammate(*this);
@@ -3239,7 +3291,8 @@ void LawnApp::UpdateRelayRoom()
 			KillCoopStage();
 		return;
 	}
-	if ((aConnected || mCoopStageWidget) && !mRelayLeavingRoom && aRoom.coopRole == RelayCoop::Role::P2 && aRoom.phase != 'W')
+	if ((aConnected || mCoopStageWidget) && !mRelayLeavingRoom && aRoom.coopRole == RelayCoop::Role::P2 &&
+		aRoom.phase != 'W' && !(mRelayDismissedFinishActive && mRelayDismissedFinishMatchId == aRoom.match && aRoom.phase == 'F'))
 	{
 		ShowCoopStage();
 		if (mCoopFinishAudioMatch && mCoopFinishAudioMatch != aRoom.match)
@@ -3322,6 +3375,14 @@ void LawnApp::UpdateRelayRoom()
 		// Reserved seats remain in the room until their players leave the match.
 		mBoard->InitLawnMowers(aRoom.usedMowerRows);
 		mRelayMowersGranted = true;
+	}
+	if (mBoard && mRelay->SpectatorTarget() &&
+		mRelay->GetSpectatorStatus() == RelayClient::SpectatorStatus::Left)
+	{
+		mRelay->ExitSpectate(*this);
+		mBoard->mSpectatorGiftSlot = -1;
+		mBoard->mRelaySupportMember = 0;
+		mBoard->ClearPlantInfoHover();
 	}
 
 	if (aRoom.phase == 'L' && (aNewMatch || aReconnected))
@@ -4285,7 +4346,22 @@ Reanimation* LawnApp::AddReanimation(float theX, float theY, int theRenderOrder,
 
 PvzpParticleSystem* LawnApp::AddPvzpParticle(float theX, float theY, int theRenderOrder, ParticleEffect theEffect)
 {
-	return mEffectSystem->mParticleHolder->AllocParticleSystem(theX, theY, theRenderOrder, theEffect);
+	const int aIdx = static_cast<int>(theEffect);
+	if (!mEffectSystem || !mEffectSystem->mParticleHolder || !gParticleDefArray || aIdx < 0 || aIdx >= gParticleDefCount)
+		return nullptr;
+	PvzpParticleSystem* aSys = mEffectSystem->mParticleHolder->AllocParticleSystem(theX, theY, theRenderOrder, theEffect);
+	if (aSys && mBoard && mGameScene == GameScenes::SCENE_PLAYING && !mBoard->mPaused && RelaySyncV2::IsSyncV2CaptureActive())
+	{
+		const auto aClass = RelaySyncV2::ClassifyParticleEffect(theEffect);
+		if (aClass == RelaySyncV2::ParticleSyncClass::Burst_P0 ||
+			aClass == RelaySyncV2::ParticleSyncClass::Burst_P1 ||
+			aClass == RelaySyncV2::ParticleSyncClass::Burst_P2)
+		{
+			RelaySyncV2::TapNativeParticleSpawn(*mBoard, static_cast<uint32_t>(ParticleGetID(aSys)),
+				theEffect, theX, theY, theRenderOrder);
+		}
+	}
+	return aSys;
 }
 
 ParticleSystemID LawnApp::ParticleGetID(PvzpParticleSystem* theParticle)

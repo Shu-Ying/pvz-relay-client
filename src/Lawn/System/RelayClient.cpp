@@ -72,6 +72,7 @@ std::string_view SafeRoomCommand(std::string_view line)
 		"PLANT_PREVIEW", "HELD_AUGMENTS", "AUGMENT", "AUGMENT_REROLL_FX", "PERSONAL_CORRUPTIONS",
 		"RESULTCAP", "RESULTS", "RESULTROW", "DEFEATSCENE", "STATE", "BOSS", "SPECTATE",
 		"WATCH_SELF", "WATCH_SEAT", "COOP_SELF", "COOP_SEAT", "COOP_SUN", "CHAT_MSG",
+		"KICK_VOTE",
 		"ZOMBIE", "SUN", "CARD", "CARDHEX", "REFUND", "CHARMKILLXP", "ICEFIELDS"
 	};
 	const auto token = line.substr(0, line.find_first_of(" \t\r\n"));
@@ -132,10 +133,10 @@ constexpr uint64_t RelayHeartbeatMs = 2000;
 constexpr uint64_t RelaySilenceMs = 6000;
 constexpr uint64_t RelayOnlineAdmissionMs = 17000;
 constexpr uint64_t RelayLobbyResumeMs = 15000;
-constexpr uint64_t RelayMatchResumeMs = 30000;
+constexpr uint64_t RelayMatchResumeMs = 300000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 47;
+constexpr int RelayRoomHandshakeVersion = 48;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -736,6 +737,18 @@ std::string RelayClient::ServerStatus::Notice(LawnApp& app, uint64_t now) const
 	if (target.empty())
 		return now < noticeUntil ? app.GetString("RELAY_ONLINE_MAINTENANCE_CANCEL", "Maintenance cancelled.") : "";
 	const auto seconds = deadline > now ? (deadline - now + 999) / 1000 : 0;
+	if (seconds >= 3600)
+	{
+		const auto hours = seconds / 3600;
+		const auto minutes = (seconds % 3600) / 60;
+		if (minutes > 0)
+			return std::vformat(
+				app.GetString("RELAY_ONLINE_MAINTENANCE_COUNTDOWN_HM", "Maintenance in {}h {}m (update to {})"),
+				std::make_format_args(hours, minutes, target));
+		return std::vformat(
+			app.GetString("RELAY_ONLINE_MAINTENANCE_COUNTDOWN_H", "Maintenance in {}h (update to {})"),
+			std::make_format_args(hours, target));
+	}
 	const auto time = std::format("{:02}:{:02}", seconds / 60, seconds % 60);
 	return std::vformat(app.GetString("RELAY_ONLINE_MAINTENANCE_COUNTDOWN", "Maintenance in {} (update to {})"),
 		std::make_format_args(time, target));
@@ -836,6 +849,8 @@ struct RelayClient::State
 
 	std::map<uint64_t, Request> pending;
 	std::map<ZombieID, int> breachRejectCounts;
+	uint64_t enemyHexVoteSettledAt = 0;
+	KickVote kickVote;
 	std::deque<Kill> pendingKills;
 	uint64_t nextKillSequence = 1, nextBossDmgSequence = 1;
 	uint64_t plantRerollSeq = 0;
@@ -926,6 +941,7 @@ struct RelayClient::State
 	std::string configHash, configJson, activeConfigHash;
 	std::size_t configLength = 0;
 	ServerStatus serverStatus;
+	std::optional<RoomSettings> pendingWaitingSettings;
 	std::deque<std::string> roomErrors;
 	RoomInfo room;
 	std::vector<RoomMember> memberUpdates;
@@ -995,7 +1011,7 @@ struct RelayClient::State
 		uint64_t savedStatsBatch = 0;
 		uint64_t nextRefreshQueryAt = 0;
 		bool partnerHeldAugments = false;
-		bool partnerSuperGlove = false, partnerBattleSync = false, partnerGloveSlot = false;
+		bool partnerSuperGlove = false, partnerBattleSync = false, partnerGloveSlot = false, partnerGiftHud = false;
 		RelayCoop::CursorState cursor;
 		std::optional<RelayCoop::CursorState> sentCursor, peerCursor;
 		uint64_t nextCursorAt = 0, refreshCursorAt = 0, peerCursorAt = 0;
@@ -1137,6 +1153,11 @@ struct RelayClient::State
 			coop.partnerHeldAugments = true;
 			return;
 		}
+		if (payload == RelayCoop::GiftHudCapability)
+		{
+			coop.partnerGiftHud = true;
+			return;
+		}
 		if (payload.size() > NUM_SEEDS_IN_CHOOSER || payload.size() < SEED_PRIMAL_SUNFLOWER)
 			return;
 		std::array<uint8_t, NUM_SEEDS_IN_CHOOSER> stars{};
@@ -1268,11 +1289,30 @@ struct RelayClient::State
 	{
 		using namespace RelayCoop;
 		if (payload.empty() || coop.role != Role::P2 || !coop.phase || coop.match != room.match ||
-			!hasRoomSnapshot || roomClosed || !departing.empty())
+			!hasRoomSnapshot || roomClosed || !departing.empty() || room.observerSeat)
 			return false;
 		const auto action = static_cast<InputAction>(payload.front());
-		if (spectator.pendingTarget && action != InputAction::StatsSaved && action != InputAction::RefreshReceipt)
-			return false;
+		if (spectator.pendingTarget)
+		{
+			const bool isGift = (action == InputAction::GiftSun && payload.size() == 2) ||
+				(action == InputAction::GiftCard && payload.size() == 7);
+			if (action != InputAction::StatsSaved && action != InputAction::RefreshReceipt && !isGift)
+				return false;
+			if (isGift)
+			{
+				const int targetSeat = static_cast<uint8_t>(payload[1]);
+				if (*coop.phase != Phase::Playing || room.phase != 'P' || room.result != 'R' ||
+					room.finish != FinishKind::None || paused || manual || coop.pause.paused ||
+					targetSeat <= 0 || targetSeat > room.capacity || targetSeat == room.self)
+					return false;
+				const auto member = std::ranges::find(room.members, targetSeat, &RoomMember::seat);
+				if (member == room.members.end() || !member->online)
+					return false;
+				if (action == InputAction::GiftCard &&
+					(!room.cardGiftSeats || (*room.cardGiftSeats & (1U << (targetSeat - 1))) == 0))
+					return false;
+			}
+		}
 		// Only buffer actions tied to an existing board and a stable target during a brief rebind.
 		const bool stableTarget = *coop.phase == Phase::Playing && room.phase == 'P' && coop.hud &&
 			(action == InputAction::Plant || action == InputAction::PlantDropCard || action == InputAction::PickUp);
@@ -1459,7 +1499,7 @@ struct RelayClient::State
 				{
 					SetPartnerAway(false);
 					BindCoopPartner(header->connGen, board);
-					coop.partnerGloveSlot = coop.partnerSuperGlove = coop.partnerBattleSync = false;
+					coop.partnerHeldAugments = coop.partnerGloveSlot = coop.partnerSuperGlove = coop.partnerBattleSync = coop.partnerGiftHud = false;
 					coop.peerCursor.reset();
 					coop.sentCursor.reset();
 					nextCoopStatsAt = 0;
@@ -1613,12 +1653,22 @@ struct RelayClient::State
 		if (!hasRoomSnapshot || roomClosed || room.phase == 'X' || !departing.empty() ||
 			!room.match || !room.coopSupported || room.observerSeat)
 		{
-			if (roomClosed || room.phase == 'X')
+			if (roomClosed || room.phase == 'X' || room.observerSeat)
 				if (auto* profile = app.CoopPaymentProfile())
 					if (const auto* payment = profile->PendingCoopRefresh(room.id))
 						profile->FinishCoopRefresh(room.id, payment->match, payment->sequence, false);
-			if (roomClosed || !departing.empty() || !room.match)
+			if (roomClosed || !departing.empty() || !room.match || room.observerSeat)
+			{
 				refundAbandonedRefreshes();
+				if (room.observerSeat)
+				{
+					coop.pendingInputs.clear();
+					coop.hud.reset();
+					coop.role = Role::Solo;
+					coop.seat = 0;
+					coop.partnerHeldAugments = coop.partnerGloveSlot = coop.partnerSuperGlove = coop.partnerBattleSync = coop.partnerGiftHud = false;
+				}
+			}
 			if (board && coop.role == Role::P1) board->mCoopHotspotHistory.Clear();
 			if (coop.frame.peer && coop.role == Role::P1 && spectator.syncV2) spectator.syncV2->Reset(nullptr);
 			if (roomClosed || room.phase == 'X' || !departing.empty() || (hasRoomSnapshot && !room.match))
@@ -1979,6 +2029,8 @@ struct RelayClient::State
 			{
 				coop.nextHudAt = now + 50;
 				auto hud = board->CoopHud();
+				if (!coop.partnerGiftHud || coop.phase != Phase::Playing)
+					hud.giftHud.reset();
 				if (coop.partnerHeldAugments)
 				{
 					const auto held = app.GetRelayPerks().HeldPerks();
@@ -1995,13 +2047,14 @@ struct RelayClient::State
 				{
 					hud.stateVersion = ++coop.stateVersion;
 					bool sent;
-					if (hud.heldAugments)
+					if (hud.heldAugments || hud.giftHud)
 					{
 						const auto privateHud = EncodeHud(hud);
 						hud.heldAugments.reset();
 						hud.superGloveOwned = hud.superGloveReady = false;
 						hud.superGloveCooldown = 0;
 						hud.giftWaitSeconds.reset();
+						hud.giftHud.reset();
 						sent = SendCoop(Kind::DualHudState, privateHud, 1) && SendCoop(Kind::DualHudState, EncodeHud(hud), 2);
 					}
 					else
@@ -2027,6 +2080,7 @@ struct RelayClient::State
 				if (gloveHudSupported)
 					SendCoop(Kind::PartnerStarTableSync, GloveSlotCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
+				SendCoop(Kind::PartnerStarTableSync, GiftHudCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
 				const int count = ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(NUM_SEEDS_IN_CHOOSER) :
 					ExtensionPlants::Available(SEED_BONKCHOY) ? int(SEED_LIGHTNING_REED) :
@@ -3388,6 +3442,8 @@ struct RelayClient::State
 		finishDeadline = 0;
 		pending.clear();
 		breachRejectCounts.clear();
+		enemyHexVoteSettledAt = 0;
+		kickVote = {};
 		pendingKills.clear();
 		nextKillSequence = 1;
 		plantRerollSeq = 0;
@@ -3811,7 +3867,8 @@ struct RelayClient::State
 				Disconnect(now);
 				return true;
 			}
-			if (!joined || code == "KICKED" || code == "CLOSED" || code == "EXTENSIONS" ||
+			if (!joined || code == "KICKED" || code == "VOTE_KICKED" || code == "COOP_HOST_KICKED" ||
+				code == "CLOSED" || code == "EXTENSIONS" ||
 				code == "VERSION" || code == "VERSION_OUTDATED" || code == "SPECTATE_DISABLED")
 			{
 				roomErrors.clear();
@@ -3854,10 +3911,18 @@ struct RelayClient::State
 			std::istringstream msg(line);
 			std::string op, label, kind, data;
 			uint64_t seq, sender;
-			if (msg >> op >> seq >> sender >> label >> kind >> data && kind == "pact" && data.size() > 2)
+			if (msg >> op >> seq >> sender >> label >> kind >> data)
 			{
-				Chat::Pact(*gLawnApp, sender, DecodeRelayText(label,192).value_or(label), data.substr(2), data[0]-'0');
-				return true;
+				if (kind == "pact" && data.size() > 2)
+				{
+					Chat::Pact(*gLawnApp, sender, DecodeRelayText(label,192).value_or(label), data.substr(2), data[0]-'0');
+					return true;
+				}
+				if (kind == "system")
+				{
+					Chat::SystemNotice(*gLawnApp, data);
+					return true;
+				}
 			}
 		}
 		if (joined && Chat::Receive(line)) return true;
@@ -4024,6 +4089,15 @@ struct RelayClient::State
 						return false;
 					room.enemyHexVote.endsAt = now + remMs;
 				}
+				else if (tag == "K")
+				{
+					uint64_t remMs = 0;
+					if (!(input >> remMs) || remMs > 30000)
+						return false;
+					if (!kickVote.active)
+						return selfHeal();
+					kickVote.endsAt = now + remMs;
+				}
 				else
 				{
 					return false;
@@ -4065,7 +4139,10 @@ struct RelayClient::State
 			if (!(fields >> batch >> amount) || !batch || amount <= 0 || amount > PlayerInfo::MaxCoins || (fields >> extra))
 				return false;
 			if (gLawnApp && gLawnApp->ApplyCoopCoinBatch(expectedRoom, batch, amount))
-				Queue(std::format("COOP_COINS_SAVED {}\n", batch), now);
+			{
+				if (incoming.find("ERR COOP_HOST_KICKED") == std::string::npos)
+					Queue(std::format("COOP_COINS_SAVED {}\n", batch), now);
+			}
 			return true;
 		}
 		if (line == "WATCH_CAPABLE")
@@ -4691,7 +4768,37 @@ struct RelayClient::State
 					board->mApp->SyncSpectatorAudio(0, false);
 				}
 			}
+			const bool migratedToObserver = room.coopRole == RelayCoop::Role::P2 && update.observerSeat != 0;
+			kickVote = {};
 			room = std::move(update);
+			if (migratedToObserver)
+			{
+				coop.phase.reset();
+				coop.hud.reset();
+				coop.role = RelayCoop::Role::Solo;
+				coop.seat = 0;
+				coop.partnerHeldAugments = coop.partnerGloveSlot = coop.partnerSuperGlove = coop.partnerBattleSync = coop.partnerGiftHud = false;
+				coop.peerCursor.reset();
+				coop.control.peer.reset();
+				coop.frame.peer.reset();
+				coop.pendingInputs.clear();
+				coop.boundState = 0;
+				coop.partnerGeneration = 0;
+				if (gLawnApp)
+				{
+					if (auto* profile = gLawnApp->CoopPaymentProfile())
+						if (const auto* payment = profile->PendingCoopRefresh(room.id))
+							profile->FinishCoopRefresh(room.id, payment->match, payment->sequence, false);
+					RelaySpectatorView::SyncCoopLoopingAudio(*gLawnApp, 0);
+					gLawnApp->StopSpectatorBattleSamples();
+				}
+				if (spectator.pendingTarget &&
+					std::ranges::none_of(room.members, [t = spectator.pendingTarget](const RoomMember& m) { return m.seat == t; }))
+				{
+					spectator.pendingTarget = 0;
+					spectator.pendingPeerId = 0;
+				}
+			}
 #ifdef PVZ_RELAY_ONLINE
 			if (IsOnlineRoom() && departing.empty() &&
 				(onlineWatching != (room.observerSeat != 0) || (!hasRoomSnapshot && roomAvatar)))
@@ -4742,6 +4849,7 @@ struct RelayClient::State
 			disconnectedAt = 0;
 			if (room.phase == 'W')
 			{
+				kickVote = {};
 				room.plantRerollTiers = {};
 				room.hasStageSun = false;
 				room.stageSunBalance = 0;
@@ -4772,6 +4880,34 @@ struct RelayClient::State
 			if (flag != "0" && flag != "1")
 				return false;
 			room.gameMode = flag == "1" ? GameMode::Score : GameMode::Race;
+			return true;
+		}
+		if (line.starts_with("KICK_VOTE "))
+		{
+			std::istringstream input(line.substr(10));
+			KickVote kv{};
+			uint64_t remMs = 0;
+			if (!(input >> kv.seq >> kv.targetSeat >> kv.targetId >> remMs >> kv.yesCount >> kv.noCount >>
+				kv.needed >> kv.total >> kv.myVote) ||
+				kv.seq == 0 || kv.targetSeat < 1 || kv.targetSeat > 4 || remMs > 30000 ||
+				kv.yesCount < 0 || kv.noCount < 0 || kv.needed < 1 || kv.total < 1 ||
+				kv.myVote < -2 || kv.myVote > 1)
+				return false;
+			kv.active = true;
+			kv.endsAt = now + remMs;
+			std::string tok;
+			while (input >> tok)
+			{
+				const auto colon = tok.find(':');
+				if (colon == std::string::npos || colon == 0 || colon + 1 >= tok.size())
+					return false;
+				const int voterSeat = std::atoi(tok.substr(0, colon).c_str());
+				const std::string choice = tok.substr(colon + 1);
+				if (voterSeat < 1 || voterSeat > 4 || (choice != "0" && choice != "1"))
+					return false;
+				kv.ballots[voterSeat] = (choice == "1");
+			}
+			kickVote = std::move(kv);
 			return true;
 		}
 		if (line.starts_with("PREP "))
@@ -4962,7 +5098,11 @@ struct RelayClient::State
 				int ready;
 				if (!(input >> vote.tier >> ready) || vote.tier < 0 || vote.tier > 3 || ready < 0 || ready > 1)
 					return false;
-				if (vote.tier == 0) vote = {};
+				if (vote.tier == 0)
+				{
+					vote = {};
+					enemyHexVoteSettledAt = 0;
+				}
 				vote.ready = ready != 0;
 				return true;
 			}
@@ -4974,6 +5114,8 @@ struct RelayClient::State
 					return false;
 				vote.candidates = {FindEnemyHex(id), FindEnemyHex(second)};
 				vote.endsAt = now + remaining;
+				if (vote.selected < 0)
+					enemyHexVoteSettledAt = 0;
 				vote.votes.clear();
 				vote.playerVotes = (input >> token) && token == "PLAYERS";
 				if (vote.playerVotes)
@@ -5022,9 +5164,12 @@ struct RelayClient::State
 				{
 					if (!(input >> id))
 						return false;
+					const int prevSelected = vote.selected;
 					vote.selected = FindEnemyHex(id);
 					if (vote.selected < 0 || std::ranges::find(vote.candidates, vote.selected) == vote.candidates.end())
 						return false;
+					if (prevSelected < 0 && enemyHexVoteSettledAt == 0)
+						enemyHexVoteSettledAt = now;
 				}
 				room.activeEnemyHexes.clear();
 				while (input >> id)
@@ -6650,8 +6795,18 @@ void RelayClient::PollRoom(Board* board)
 	else if (board || state.room.observerSeat || (partner && (state.spectator.pendingTarget || !state.spectator.token.empty())))
 		state.PollSpectator(partner ? nullptr : board, now);
 	state.ConsumeSpectator(now);
+	if (state.roomClosed || !state.departing.empty() || state.room.phase == 'X' || state.room.phase == 'L')
+		state.pendingWaitingSettings.reset();
 	if (state.roomClosed)
 		return;
+	if (state.joined && state.departing.empty() && state.room.phase == 'W' && state.pendingWaitingSettings)
+	{
+		auto pending = std::move(*state.pendingWaitingSettings);
+		state.pendingWaitingSettings.reset();
+		if (state.hasRoomSnapshot && state.room.coopRole != RelayCoop::Role::P2 &&
+			!state.room.observerSeat && state.room.self != 0 && state.room.self == state.room.host)
+			ChangeRoomSettings(pending);
+	}
 	const auto joinTimeout = state.IsOnlineRoom() ? RelayOnlineAdmissionMs : 10000;
 	if (!state.hasRoomSnapshot && ((!state.joinedBefore && now - state.createdAt >= joinTimeout) ||
 		(state.disconnectedAt && now - state.disconnectedAt >= (state.room.phase == 'W' ? RelayLobbyResumeMs : RelayMatchResumeMs))))
@@ -6791,6 +6946,7 @@ bool RelayClient::IsRoom() const { return mState->roomMode; }
 bool RelayClient::IsRoomConnected() const { return mState->roomMode && mState->hasRoomSnapshot; }
 bool RelayClient::IsRoomClosed() const { return mState->roomMode && mState->roomClosed; }
 const RelayClient::RoomInfo& RelayClient::GetRoom() const { return mState->room; }
+const RelayClient::KickVote& RelayClient::GetKickVote() const { return mState->kickVote; }
 
 void RelayClient::UpdateCoop(RelayCoop::Phase phase, Board* theBoard, LawnApp& theApp)
 {
@@ -6997,6 +7153,7 @@ void RelayClient::SendRoomCommand(std::string_view command)
 		if (state.room.phase == 'P' && gLawnApp)
 			state.FlushPlantStats(gLawnApp->mBoard, SDL_GetTicks());
 		state.departing = command;
+		state.pendingWaitingSettings.reset();
 		state.StopOnlineSpectator();
 		state.spectator.display.reset();
 		state.spectator.pipeline.reset();
@@ -7081,6 +7238,20 @@ int RelayClient::CastEnemyHexVote(int card)
 	return index;
 }
 
+bool RelayClient::CastKickVote(uint64_t voteSeq, bool approve)
+{
+	auto& state = *mState;
+	auto& vote = state.kickVote;
+	if (!IsRoomConnected() || state.roomClosed || !state.joined || !state.departing.empty() ||
+		!vote.CanVote() || vote.seq != voteSeq)
+		return false;
+	if (!state.Queue(std::format("KICK_VOTE_CAST {} {}\n", voteSeq, approve ? "yes" : "no")))
+		return false;
+	vote.myVote = approve ? 1 : 0;
+	state.nextPoll = 0;
+	return true;
+}
+
 bool RelayClient::QueueLanAugmentTestFlags(int flags)
 {
 	auto& state = *mState;
@@ -7106,6 +7277,13 @@ void RelayClient::ChangeRoomAvatar(int avatar)
 
 void RelayClient::ChangeRoomSettings(const RoomSettings& settings)
 {
+	if (mState->roomMode && mState->room.phase == 'F')
+	{
+		if (mState->departing.empty() && mState->room.coopRole != RelayCoop::Role::P2 &&
+			!mState->room.observerSeat && mState->room.self != 0 && mState->room.self == mState->room.host)
+			mState->pendingWaitingSettings = settings;
+		return;
+	}
 	if (mState->IsOnlineRoom())
 	{
 		SendRoomCommand(std::format("CONFIG {}", EncodeOnlineRoomSettings(settings)));
@@ -7116,10 +7294,14 @@ void RelayClient::ChangeRoomSettings(const RoomSettings& settings)
 	SendRoomCommand(std::format("CONFIG {}", EncodeRoomSettings(settings)));
 }
 
-void RelayClient::ResetRoomMatch()
+void RelayClient::ResetRoomMatch(bool theKeepFinishDeadline)
 {
-	if (mState->roomMode)
-		mState->ClearMatch();
+	if (!mState->roomMode)
+		return;
+	const uint64_t savedDeadline = theKeepFinishDeadline ? mState->finishDeadline : 0;
+	mState->ClearMatch();
+	if (theKeepFinishDeadline)
+		mState->finishDeadline = savedDeadline;
 }
 
 void RelayClient::NotifyBoardRebuilt()
@@ -7713,8 +7895,27 @@ bool RelayClient::HoldsManualPause() const
 void RelayClient::AutoWatchTeammate(LawnApp& app)
 {
 	const auto& state = *mState;
-	if (state.spectator.pendingTarget || !state.hasRoomSnapshot)
+	if (!state.hasRoomSnapshot)
 		return;
+	if (state.spectator.pendingTarget)
+	{
+		if (GetSpectatorStatus() != SpectatorStatus::Left)
+			return;
+		for (const auto& member : state.room.members)
+			if (member.online && !state.spectator.incompatiblePeers.contains(member.id))
+			{
+				WatchTeammate(member.seat, app);
+				return;
+			}
+		for (const auto& member : state.room.members)
+			if (member.online)
+			{
+				WatchTeammate(member.seat, app);
+				return;
+			}
+		ExitSpectate(app);
+		return;
+	}
 	for (const auto& member : state.room.members)
 		if (member.online && !state.spectator.incompatiblePeers.contains(member.id))
 		{
@@ -7877,6 +8078,16 @@ RelayClient::SpectatorIntroStream RelayClient::SpectatorIntroFrames() const
 bool RelayClient::HasSyncV2SpectatorView() const
 {
 	return mState->IsSpectateViewActive() && mState->HasSyncV2SpectatorView();
+}
+
+bool RelayClient::IsSpectatingCoopDualHud() const
+{
+	return !mState->room.observerSeat &&
+		mState->room.coopRole == RelayCoop::Role::Solo &&
+		mState->coop.role == RelayCoop::Role::Spectator &&
+		mState->spectator.pendingTarget != 0 &&
+		mState->coop.seat == mState->spectator.pendingTarget &&
+		mState->coop.hud.has_value();
 }
 
 BackgroundType RelayClient::SyncV2SpectatorScene() const
@@ -8147,6 +8358,159 @@ size_t RelayClient::RoomLineLimit(std::string_view line)
 		line.starts_with("ERR EXTENSIONS_MISSING "))
 		return 65536;
 	return 1024;
+}
+
+bool RelayClient::IsObserverEnemyHexVoteActive(const RoomMember* watchedMember,
+	uint64_t now, uint64_t* outConfirmUntil) const
+{
+	if (outConfirmUntil)
+		*outConfirmUntil = 0;
+	const auto& vote = mState->room.enemyHexVote;
+	if (vote.candidates[0] < 0)
+		return false;
+	if (vote.selected < 0)
+		return true;
+	// Players already entered loadout selection (e.g. observer joined mid-Choosing after vote settled).
+	if (watchedMember && watchedMember->loadoutSlots > 0)
+		return false;
+	// Match active player's 1000ms post-settlement reveal window (SeedChooserScreen.cpp:3207-3209).
+	constexpr uint64_t kRevealWindowMs = 1000;
+	const uint64_t confirmUntil = mState->enemyHexVoteSettledAt ? (mState->enemyHexVoteSettledAt + kRevealWindowMs) : 0;
+	if (outConfirmUntil)
+		*outConfirmUntil = confirmUntil;
+	return confirmUntil != 0 && now < confirmUntil;
+}
+
+bool RelayClient::RunObserverEnemyHexVoteExitSelfTest(std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+	auto state = std::make_unique<State>();
+	state->roomMode = true;
+	state->joined = true;
+	state->joinedBefore = true;
+	state->localExtensions.emplace();
+	state->expectedRoom = "OBSV01";
+	state->room.id = "OBSV01";
+	RelayClient client(std::move(state));
+
+	auto feed = [&](std::initializer_list<const char*> lines, uint64_t now) -> bool {
+		for (const char* line : lines)
+		{
+			std::string_view failure = "invalid_room_line";
+			if (!client.mState->HandleRoomLine(nullptr, line, now, failure))
+			{
+				outError = std::string("Rejected line [") + line + "] (" + std::string(failure) + ")";
+				return false;
+			}
+		}
+		return true;
+	};
+
+	// 1) Active enemy hex vote in Choosing phase ('C') for external observer (observerSeat == 1).
+	const uint64_t tVoteStart = 10000;
+	if (!feed({
+			"EXTENSIONS",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 2 102 1 1 1 5032 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 3 103 1 1 2 5033 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM C 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"ALLOW_SPECTATE 1",
+			"GAME_MODE 0",
+			"STAGE 7 2 7 2 6 0 3 10 0 0 0 0 1 - 0.0000 8000 12000 1500 500 0 0",
+			"ENEMY_HEX_NODE 7 1 1",
+			"ENEMY_HEX_VOTE_START 7 2 1 forced_march reinforced_plating 15000 12000 PLAYERS 101:0 102:0",
+			"ENEMY_HEX_VOTE_UPDATE 7 1:forced_march 2:forced_march",
+			"STATE 0 0 R 0 111",
+		}, tVoteStart))
+		return fail("Failed to ingest active enemy hex vote snapshot: " + outError);
+	const auto* watched = client.GetRoom().members.empty() ? nullptr : &client.GetRoom().members[0];
+	if (!watched || !client.IsObserverEnemyHexVoteActive(watched, tVoteStart))
+		return fail("Active enemy hex vote should remain visible while selected < 0");
+
+	// 2) All players vote & countdown hits 0 -> ENEMY_HEX_VOTE_RESULT arrives at tSettle.
+	const uint64_t tSettle = 22000;
+	if (!feed({
+			"EXTENSIONS",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 2 102 1 1 1 5032 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 3 103 1 1 2 5033 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM C 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"ENEMY_HEX_NODE 7 1 1",
+			"ENEMY_HEX_VOTE_START 7 2 1 forced_march reinforced_plating 15000 0 PLAYERS 101:0 102:0 103:0",
+			"ENEMY_HEX_VOTE_UPDATE 7 1:forced_march 2:forced_march 3:forced_march",
+			"ENEMY_HEX_VOTE_RESULT 7 forced_march forced_march",
+			"ACTIVE_ENEMY_HEXES 7 forced_march",
+			"STATE 0 0 R 0 111",
+		}, tSettle))
+		return fail("Failed to ingest settled enemy hex vote snapshot");
+	watched = &client.GetRoom().members[0];
+	uint64_t confirmUntil = 0;
+	if (!client.IsObserverEnemyHexVoteActive(watched, tSettle + 200, &confirmUntil) || confirmUntil != tSettle + 1000)
+		return fail("Settled vote should stay visible during 1000ms reveal window");
+
+	// 3) Server keeps resending settled ENEMY_HEX_* lines on subsequent SYNCs during Choosing ('C').
+	//    settledAt MUST NOT be overwritten and reveal MUST auto-dismiss at tSettle + 1000ms!
+	const uint64_t tAfterReveal = tSettle + 1050;
+	if (!feed({
+			"EXTENSIONS",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 2 102 1 1 1 5032 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 3 103 1 1 2 5033 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM C 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"PLANT_PREVIEW 7 101 1 1 0 1 2",
+			"ENEMY_HEX_NODE 7 1 1",
+			"ENEMY_HEX_VOTE_START 7 2 1 forced_march reinforced_plating 15000 0 PLAYERS 101:0 102:0 103:0",
+			"ENEMY_HEX_VOTE_UPDATE 7 1:forced_march 2:forced_march 3:forced_march",
+			"ENEMY_HEX_VOTE_RESULT 7 forced_march forced_march",
+			"ACTIVE_ENEMY_HEXES 7 forced_march",
+			"STATE 0 0 R 0 111",
+		}, tAfterReveal))
+		return fail("Failed to ingest post-reveal plant draft SYNC");
+	watched = &client.GetRoom().members[0];
+	if (client.mState->enemyHexVoteSettledAt != tSettle)
+		return fail("Repeated ENEMY_HEX_VOTE_RESULT overwrote original settledAt timestamp");
+	if (client.IsObserverEnemyHexVoteActive(watched, tAfterReveal))
+		return fail("Observer remained stuck on enemy hex vote overlay after 1000ms reveal window");
+	if (watched->plantDraftCandidates.size() != 3)
+		return fail("Post-vote plant draft candidates were not visible after vote dismissed");
+
+	// 4) Player moves to Seed Chooser (LOADOUT) -> even during reveal window, loadoutSlots > 0 dismisses vote immediately.
+	if (!feed({
+			"EXTENSIONS",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 LOADOUT 8 0,1,2 0,49,1,49 0 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 2 102 1 1 1 5032 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"MEMBER 3 103 1 1 2 5033 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM C 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"ENEMY_HEX_NODE 7 1 1",
+			"ENEMY_HEX_VOTE_START 7 2 1 forced_march reinforced_plating 15000 0 PLAYERS 101:0 102:0 103:0",
+			"ENEMY_HEX_VOTE_RESULT 7 forced_march forced_march",
+			"STATE 0 0 R 0 111",
+		}, tSettle + 300))
+		return fail("Failed to ingest loadout SYNC");
+	watched = &client.GetRoom().members[0];
+	if (watched->loadoutSlots != 8 || client.IsObserverEnemyHexVoteActive(watched, tSettle + 300))
+		return fail("Observer did not immediately show loadout once loadoutSlots > 0");
+
+	// 5) Transition to Playing ('P') clears Choosing overlay cleanly.
+	if (!feed({
+			"EXTENSIONS",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM P 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"STATE 0 0 R 0 111",
+		}, tAfterReveal + 5000))
+		return fail("Failed to ingest Playing phase SYNC");
+	if (client.GetRoom().phase != 'P')
+		return fail("Observer did not enter Playing phase 'P'");
+
+	return true;
 }
 
 bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError)
@@ -8606,5 +8970,557 @@ bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& out
 		zLast->mDead = true;
 	}
 
+	return true;
+}
+
+bool RelayClient::RunKickVoteSelfTest(std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+	if (RelayRoomHandshakeVersion != 48)
+		return fail("RelayRoomHandshakeVersion must be 48");
+	if (RelayMatchResumeMs != 300000)
+		return fail("RelayMatchResumeMs must be 300000");
+
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		std::vector<std::string> sent;
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active) return SendResult::Closed;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	auto state = std::make_unique<State>();
+	state->roomMode = true;
+	state->joined = true;
+	state->joinedBefore = true;
+	state->expectedRoom = "KVOT01";
+	state->localExtensions.emplace();
+	state->seat = 1;
+	state->room.id = "KVOT01";
+	state->room.port = 27015;
+	state->room.self = 1;
+	state->room.host = 1;
+	state->room.capacity = 3;
+	auto mock = std::make_unique<CaptureTransport>();
+	auto* mockPtr = mock.get();
+	state->transport = std::move(mock);
+	RelayClient client(std::move(state));
+
+	auto feed = [&](std::initializer_list<const char*> lines, uint64_t now) -> bool {
+		for (const char* line : lines)
+		{
+			std::string_view failure = "invalid_room_line";
+			if (!client.mState->HandleRoomLine(nullptr, std::string(line), now, failure))
+			{
+				outError = std::string("HandleRoomLine rejected (") + std::string(failure) + "): " + line;
+				return false;
+			}
+		}
+		return true;
+	};
+
+	const uint64_t t0 = 50000;
+	if (!feed({
+		"EXTENSIONS",
+		"MEMBER 1 101 1 1 0 416c696365 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		"MEMBER 2 102 0 1 1 426f62 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		"MEMBER 3 103 1 1 2 4361726f6c TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		"ROOM P 7 3 1 27015 0 1 1 0 0 726f6f6d KVOT01 - R",
+		"ALLOW_SPECTATE 1",
+		"GAME_MODE 0",
+		"KICK_VOTE 4 2 102 27500 1 0 2 2 -1 3:1",
+		"SYNC_REV 12",
+		"STATE 0 1 R 0 101",
+	}, t0))
+		return false;
+
+	const auto& kv = client.GetKickVote();
+	if (!kv.active || kv.seq != 4 || kv.targetSeat != 2 || kv.targetId != 102 ||
+		kv.endsAt != t0 + 27500 || kv.yesCount != 1 || kv.noCount != 0 ||
+		kv.needed != 2 || kv.total != 2 || kv.myVote != -1 || !kv.CanVote() ||
+		kv.ballots.size() != 1 || !kv.ballots.at(3))
+		return fail("KICK_VOTE line did not populate KickVote accurately");
+
+	const uint64_t t1 = t0 + 9500;
+	if (!feed({"SYNC_OK 12 K 18000"}, t1))
+		return false;
+	if (!client.GetKickVote().active || client.GetKickVote().endsAt != t1 + 18000)
+		return fail("SYNC_OK K did not refresh kickVote.endsAt");
+
+	if (!client.CastKickVote(4, true))
+		return fail("CastKickVote failed on eligible voter");
+	if (client.GetKickVote().myVote != 1 ||
+		std::ranges::none_of(mockPtr->sent, [](const std::string& s) { return s.find("KICK_VOTE_CAST 4 yes\n") != std::string::npos; }))
+		return fail("CastKickVote did not queue KICK_VOTE_CAST 4 yes");
+
+	if (!feed({
+		"EXTENSIONS",
+		"MEMBER 1 101 1 1 0 416c696365 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		"MEMBER 3 103 1 1 2 4361726f6c TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		"ROOM P 7 3 1 27015 0 1 1 0 0 726f6f6d KVOT01 - R",
+		"ALLOW_SPECTATE 1",
+		"GAME_MODE 0",
+		"SYNC_REV 13",
+		"STATE 1 0 R 0 1-1",
+	}, t1 + 200))
+		return false;
+	if (client.GetKickVote().active)
+		return fail("ROOM snapshot without KICK_VOTE did not clear kickVote");
+
+	for (const char* errLine : {"ERR VOTE_KICKED", "ERR COOP_HOST_KICKED"})
+	{
+		auto s2 = std::make_unique<State>();
+		s2->roomMode = true;
+		s2->joined = true;
+		s2->joinedBefore = true;
+		s2->expectedRoom = "KVOT02";
+		s2->room.phase = 'P';
+		std::string_view failure = "invalid_room_line";
+		if (!s2->HandleRoomLine(nullptr, errLine, t1, failure) || !s2->roomClosed || s2->room.phase != 'X')
+			return fail(std::string(errLine) + " did not terminally close the room");
+	}
+
+	// P1-2: Multi-batch COOP_COINS_CREDIT followed by ERR COOP_HOST_KICKED in the same buffer
+	// must parse cleanly without prematurely disconnecting before the terminal error.
+	{
+		auto s3 = std::make_unique<State>();
+		s3->roomMode = true;
+		s3->joined = true;
+		s3->joinedBefore = true;
+		s3->expectedRoom = "KVOT03";
+		s3->room.phase = 'P';
+		s3->incoming = "COOP_COINS_CREDIT 202 40\nERR COOP_HOST_KICKED\n";
+		std::string_view failure = "invalid_room_line";
+		if (!s3->HandleRoomLine(nullptr, "COOP_COINS_CREDIT 201 25", t1, failure) || s3->roomClosed)
+			return fail("First COOP_COINS_CREDIT before ERR COOP_HOST_KICKED failed or closed early");
+		s3->incoming = "ERR COOP_HOST_KICKED\n";
+		if (!s3->HandleRoomLine(nullptr, "COOP_COINS_CREDIT 202 40", t1, failure) || s3->roomClosed)
+			return fail("Second COOP_COINS_CREDIT before ERR COOP_HOST_KICKED failed or closed early");
+		s3->incoming.clear();
+		if (!s3->HandleRoomLine(nullptr, "ERR COOP_HOST_KICKED", t1, failure) || !s3->roomClosed || s3->room.phase != 'X')
+			return fail("Terminal ERR COOP_HOST_KICKED did not close room after coin credits");
+	}
+
+	// P2-4: pendingWaitingSettings must not flush CONFIG if host lost host role or is departing.
+	{
+		auto s4 = std::make_unique<State>();
+		s4->roomMode = true;
+		s4->joined = true;
+		s4->joinedBefore = true;
+		s4->hasRoomSnapshot = true;
+		s4->expectedRoom = "KVOT04";
+		s4->room.id = "KVOT04";
+		s4->room.phase = 'F';
+		s4->room.self = 1;
+		s4->room.host = 1;
+		auto m4 = std::make_unique<CaptureTransport>();
+		auto* m4Ptr = m4.get();
+		s4->transport = std::move(m4);
+		RelayClient c4(std::move(s4));
+		RoomSettings nextSettings{};
+		nextSettings.capacity = 3;
+		nextSettings.difficulty = 1;
+		nextSettings.port = 27015;
+		c4.ChangeRoomSettings(nextSettings);
+		if (!c4.mState->pendingWaitingSettings.has_value())
+			return fail("Host ChangeRoomSettings during phase F did not stash pendingWaitingSettings");
+		// Lose host role before returning to W -> must drop pendingWaitingSettings and emit zero CONFIG.
+		c4.mState->room.host = 2;
+		c4.mState->room.phase = 'W';
+		c4.PollRoom(nullptr);
+		if (c4.mState->pendingWaitingSettings.has_value() ||
+			std::ranges::any_of(m4Ptr->sent, [](const std::string& s) { return s.find("CONFIG ") != std::string::npos; }))
+			return fail("Lost-host client erroneously flushed CONFIG from pendingWaitingSettings");
+
+		// Departing during F must also clear pendingWaitingSettings immediately.
+		c4.mState->room.host = 1;
+		c4.mState->room.phase = 'F';
+		c4.ChangeRoomSettings(nextSettings);
+		c4.SendRoomCommand("LEAVE");
+		if (c4.mState->pendingWaitingSettings.has_value())
+			return fail("SendRoomCommand(LEAVE) did not clear pendingWaitingSettings");
+	}
+	return true;
+}
+
+bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) { outError = std::move(msg); return false; };
+	using namespace RelayCoop;
+
+	// 1) DualHudState gift-hud-v1 encode/decode roundtrip & backward compatibility.
+	{
+		DualHudState full{};
+		full.stateVersion = 42;
+		full.p1Sun = 250;
+		full.p2Sun = 175;
+		full.giftWaitSeconds = 2;
+		full.giftHud = DualHudState::GiftHud{0x0AAAu, 50u};
+		const auto defs = GetRelayPerkDefinitions();
+		if (!defs.empty())
+			full.heldAugments = std::vector<RelayPerkState::HeldPerk>{{&defs[0], RelayPerkQuality::Silver, 1, false}};
+		full.slots.push_back({0, Role::P1, 0, static_cast<uint8_t>(SEED_PEASHOOTER), 255, 1, 1, 100, 0, 0, 0, 1, 1});
+		full.slots.push_back({1, Role::P2, 0, static_cast<uint8_t>(SEED_SUNFLOWER), 255, 1, 1, 50, 0, 0, 0, 1, 2});
+
+		const auto wireFull = EncodeHud(full);
+		const auto decFull = DecodeHud(wireFull);
+		if (!decFull || !decFull->giftHud || *decFull->giftHud != *full.giftHud || decFull->giftWaitSeconds != 2)
+			return fail("DualHudState full gift-hud-v1 roundtrip failed");
+
+		DualHudState minimal{};
+		minimal.stateVersion = 7;
+		minimal.p2Sun = 150;
+		minimal.giftHud = DualHudState::GiftHud{0x002Au, 25u};
+		const auto wireMin = EncodeHud(minimal);
+		const auto decMin = DecodeHud(wireMin);
+		if (!decMin || !decMin->giftHud || *decMin->giftHud != *minimal.giftHud)
+			return fail("DualHudState minimal (extensions=0 + 4B) gift-hud-v1 roundtrip failed");
+
+		DualHudState legacy{};
+		legacy.stateVersion = 8;
+		legacy.p1Sun = 100;
+		legacy.p2Sun = 100;
+		legacy.giftWaitSeconds = 1;
+		const auto wireLegacy = EncodeHud(legacy);
+		const auto decLegacy = DecodeHud(wireLegacy);
+		if (!decLegacy || decLegacy->giftHud.has_value() || decLegacy->giftWaitSeconds != 1)
+			return fail("DualHudState legacy (no giftHud) compatibility failed");
+
+		// Malformed extensions=0 with non-4B trailing payload must be rejected.
+		std::string badMin = wireMin;
+		badMin.pop_back();
+		if (DecodeHud(badMin).has_value())
+			return fail("DecodeHud accepted malformed extensions=0 with 3 trailing bytes");
+	}
+
+	struct DummyCoopChannel final : RelayCoop::Channel
+	{
+		bool Active() const override { return true; }
+		uint64_t Generation() const override { return 1; }
+		bool Send(std::string_view) override { return true; }
+		size_t Poll(std::span<char>) override { return 0; }
+	};
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		std::vector<std::string> sent;
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active) return SendResult::Closed;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	// 2) QueueCoopInput whitelist while 2P is spectating another seat & pure observer block.
+	{
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->hasRoomSnapshot = true;
+		st->room.match = 5;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.capacity = 2;
+		st->room.self = 1;
+		st->room.coopRole = Role::P2;
+		st->room.cardGiftSeats = 0x3u;
+		st->room.members = {
+			RoomMember{1, 10, true, false, false, 0, "P1"},
+			RoomMember{2, 20, true, false, false, 0, "P2Target"}
+		};
+		st->coop.role = Role::P2;
+		st->coop.phase = Phase::Playing;
+		st->coop.match = 5;
+		st->coop.generation = 1;
+		st->coop.control.peer = std::make_unique<DummyCoopChannel>();
+		st->coop.hud = DualHudState{};
+		st->spectator.pendingTarget = 2;
+		RelayClient client(std::move(st));
+
+		// IsSpectatingCoopDualHud must be false for 2P holding own coop.hud while watching Seat 2.
+		if (client.IsSpectatingCoopDualHud())
+			return fail("IsSpectatingCoopDualHud returned true for P2 watching Seat 2");
+
+		// GiftSun (2B) & GiftCard (7B) allowed while spectating online Seat 2 with cardGiftSeats.
+		std::string giftSun{static_cast<char>(InputAction::GiftSun), static_cast<char>(2)};
+		if (!client.SendCoopInput(giftSun))
+			return fail("QueueCoopInput blocked GiftSun while 2P spectating");
+		std::string giftCard{static_cast<char>(InputAction::GiftCard), static_cast<char>(2), static_cast<char>(1)};
+		AppendLE<uint32_t>(giftCard, 1u);
+		if (!client.SendCoopInput(giftCard))
+			return fail("QueueCoopInput blocked GiftCard while 2P spectating");
+
+		// All battle lawn inputs must remain strictly blocked while spectating.
+		std::string plant(8, 0);
+		plant[0] = static_cast<char>(InputAction::Plant);
+		std::string butter{static_cast<char>(InputAction::ButterRain), 1, 1};
+		std::string pickup(13, 0);
+		pickup[0] = static_cast<char>(InputAction::PickUp);
+		std::string cannon(13, 0);
+		cannon[0] = static_cast<char>(InputAction::FireCannon);
+		std::string driftwood(17, 0);
+		driftwood[0] = static_cast<char>(InputAction::SmashDriftwood);
+		std::string lockCart{static_cast<char>(InputAction::LockCart), 0};
+		std::string dropCard(7, 0);
+		dropCard[0] = static_cast<char>(InputAction::PlantDropCard);
+		for (const auto& blocked : {plant, butter, pickup, cannon, driftwood, lockCart, dropCard})
+		{
+			if (client.SendCoopInput(blocked))
+				return fail("QueueCoopInput leaked a battle input while 2P spectating");
+		}
+
+		// Target without cardGiftSeats bit -> GiftCard must be blocked.
+		client.mState->room.cardGiftSeats = 0x1u;
+		client.mState->coop.clickCooldownUntilMs.clear();
+		client.mState->coop.pendingInputs.clear();
+		if (client.SendCoopInput(giftCard))
+			return fail("QueueCoopInput allowed GiftCard to target lacking cardGiftSeats");
+
+		// Pure observer -> both GiftSun & GiftCard must be blocked, and migrated observer with stale coop.hud
+		// must report IsSpectatingCoopDualHud() == false and have coop.hud cleared by PumpCoop.
+		client.mState->room.cardGiftSeats = 0x3u;
+		client.mState->room.observerSeat = 1;
+		client.mState->coop.clickCooldownUntilMs.clear();
+		if (client.SendCoopInput(giftSun) || client.SendCoopInput(giftCard))
+			return fail("QueueCoopInput allowed gift from pure observer");
+		client.mState->room.coopRole = Role::Solo;
+		client.mState->coop.partnerHeldAugments = true;
+		client.mState->coop.seat = 1;
+		client.mState->spectator.pendingTarget = 2;
+		if (client.IsSpectatingCoopDualHud())
+			return fail("IsSpectatingCoopDualHud returned true for migrated pure observer with stale coop.hud");
+		client.mState->PumpCoop(Phase::Playing, nullptr, app);
+		if (client.CoopHud().has_value() || client.mState->coop.role != Role::Solo ||
+			client.mState->coop.seat != 0 || client.mState->coop.partnerHeldAugments)
+			return fail("PumpCoop did not clear coop.hud/role/seat/partnerHeldAugments for observerSeat");
+
+		// Solo player watching a Co-op Seat 2 holding Seat 2's coop.hud -> IsSpectatingCoopDualHud must be true.
+		client.mState->room.observerSeat = 0;
+		client.mState->room.coopRole = Role::Solo;
+		client.mState->coop.role = Role::Spectator;
+		client.mState->coop.seat = 2;
+		client.mState->coop.hud = DualHudState{};
+		client.mState->spectator.pendingTarget = 2;
+		if (!client.IsSpectatingCoopDualHud())
+			return fail("IsSpectatingCoopDualHud returned false for Solo watching Co-op Seat 2");
+
+		// Solo player switching directly from Co-op Seat 2 to Solo Seat 3 before PumpCoop runs -> must be false.
+		client.mState->spectator.pendingTarget = 3;
+		if (client.IsSpectatingCoopDualHud())
+			return fail("IsSpectatingCoopDualHud returned true when coop.seat != spectator.pendingTarget");
+	}
+
+	// 3 & 4) 1P authoritative ApplyCoopBattleInput (GiftSun cooldown, FlowerDiscount GiftCard, GoldMagnet giftableMask,
+	//        CoopPartnerTakeover 1P-only restriction, and REFUND attribution without cooldown rollback).
+	{
+		auto savedRelay = std::move(app.mRelay);
+		const uint64_t savedMatchId = app.mRelayMatchId;
+		const auto savedScene = app.mGameScene;
+		const RelayPerkState savedPerks = app.mRelayPerks;
+		const int savedSun0 = board.mCoopSun[0];
+		const int savedSun1 = board.mCoopSun[1];
+		const int savedSunMoney = board.mSunMoney;
+		const bool savedPaused = board.mPaused;
+		const bool savedComplete = board.mLevelComplete;
+		const int savedFade = board.mBoardFadeOutCounter;
+		const bool savedFlower0 = board.mFlowerDiscountReady[0];
+		const bool savedFlower1 = board.mFlowerDiscountReady[1];
+		const int savedPackets = board.mSeedBank->mNumPackets;
+		const SeedPacket savedSlot0 = board.mSeedBank->mSeedPackets[0];
+		const SeedPacket savedSlot1 = board.mSeedBank->mSeedPackets[1];
+		const SeedPacket savedSlot3 = board.mSeedBank->mSeedPackets[3];
+		struct RestoreGuard
+		{
+			LawnApp& app;
+			Board& board;
+			std::unique_ptr<RelayClient>& savedRelay;
+			uint64_t savedMatchId;
+			GameScenes savedScene;
+			RelayPerkState savedPerks;
+			int savedSun0, savedSun1, savedSunMoney, savedFade, savedPackets;
+			bool savedPaused, savedComplete, savedFlower0, savedFlower1;
+			SeedPacket savedSlot0, savedSlot1, savedSlot3;
+			~RestoreGuard()
+			{
+				app.mRelay = std::move(savedRelay);
+				app.mRelayMatchId = savedMatchId;
+				app.mGameScene = savedScene;
+				app.mRelayPerks = savedPerks;
+				board.mCoopSun[0] = savedSun0;
+				board.mCoopSun[1] = savedSun1;
+				board.mSunMoney = savedSunMoney;
+				board.mPaused = savedPaused;
+				board.mLevelComplete = savedComplete;
+				board.mBoardFadeOutCounter = savedFade;
+				board.mFlowerDiscountReady[0] = savedFlower0;
+				board.mFlowerDiscountReady[1] = savedFlower1;
+				board.mSeedBank->mNumPackets = savedPackets;
+				board.mSeedBank->mSeedPackets[0] = savedSlot0;
+				board.mSeedBank->mSeedPackets[1] = savedSlot1;
+				board.mSeedBank->mSeedPackets[3] = savedSlot3;
+			}
+		} guard{app, board, savedRelay, savedMatchId, savedScene, savedPerks, savedSun0, savedSun1, savedSunMoney,
+			savedFade, savedPackets, savedPaused, savedComplete, savedFlower0, savedFlower1,
+			savedSlot0, savedSlot1, savedSlot3};
+
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->ready = true;
+		st->hasRoomSnapshot = true;
+		st->match = 'R';
+		st->seat = 1;
+		st->room.match = 9;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.capacity = 2;
+		st->room.self = 1;
+		st->room.coopRole = Role::P1;
+		st->room.cardGiftSeats = 0x3u;
+		st->room.cardHexSeats = 0x3u;
+		RoomMember selfM{1, 10, true, false, false, 0, "P1"};
+		selfM.coopPartner = CoopPartner{11, true, false, 0, 0, "P2"};
+		st->room.members = {selfM, RoomMember{2, 20, true, false, false, 0, "Seat2"}};
+		st->teammates = {{2, true}};
+		st->transport = std::make_unique<CaptureTransport>();
+		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
+		app.mRelayMatchId = 9;
+
+		app.mGameScene = SCENE_PLAYING;
+		board.mPaused = false;
+		board.mLevelComplete = false;
+		board.mBoardFadeOutCounter = -1;
+		board.mSeedBank->mNumPackets = 4;
+		auto setupSlot = [&](int idx, SeedType seed) {
+			auto& p = board.mSeedBank->mSeedPackets[idx];
+			p.mBoard = &board;
+			p.mApp = &app;
+			p.mIndex = idx;
+			p.mPacketType = seed;
+			p.mImitaterType = SEED_NONE;
+			p.mActive = true;
+			p.mRefreshing = false;
+			p.mRefreshCounter = 0;
+			p.mRefreshTime = 0;
+			p.mCharges = 1;
+			p.mMaxCharges = 1;
+			p.mSlotMachineCountDown = 0;
+			p.mSlotMachineFlipTicks = 0;
+			p.mCoopSlotVersion = 10u + static_cast<uint32_t>(idx);
+		};
+		setupSlot(0, SEED_PEASHOOTER);
+		setupSlot(1, SEED_PEASHOOTER);
+		setupSlot(3, SEED_GOLD_MAGNET);
+
+		// A) GiftSun: reserves 100 from P2, CoopHud().p2Sun immediately reflects 200 - 100 = 100,
+		//    and a second GiftSun while pending/cooling returns ToolCoolingDown (not InvalidTarget).
+		board.mCoopSun[0] = board.mSunMoney = 400;
+		board.mCoopSun[1] = 200;
+		std::string gs{static_cast<char>(InputAction::GiftSun), static_cast<char>(2)};
+		if (board.ApplyCoopBattleInput(gs) != Result::Applied)
+			return fail("ApplyCoopBattleInput GiftSun failed with 200 P2 sun");
+		if (app.mRelay->ReservedSun(1) != SunGiftCost || board.CoopHud().p2Sun != 100)
+			return fail("CoopHud().p2Sun did not subtract ReservedSun(1)");
+		if (board.ApplyCoopBattleInput(gs) != Result::ToolCoolingDown)
+			return fail("Second GiftSun while in-flight/cooldown did not return ToolCoolingDown");
+		board.mCoopSun[1] = 50;
+		if (board.ApplyCoopBattleInput(gs) != Result::InsufficientSun)
+			return fail("GiftSun with insufficient P2 sun did not return InsufficientSun");
+
+		// Clear pending GiftSun for GiftCard tests.
+		app.mRelay->mState->pending.clear();
+		app.mRelay->mState->nextSunGiftAt = 0;
+
+		// B) FlowerDiscount ready on P2: CoopHud().slots[1].price stays discounted, giftHud.p2GiftFlowerOffset > 0,
+		//    ApplyCoopBattleInput enforces undiscounted PlantingCost(false) + 50,
+		//    and GoldMagnet (slot 3) with 0 Magnet-shrooms still has giftableMask bit 3 set.
+		const auto defs = GetRelayPerkDefinitions();
+		const auto flowerDef = std::ranges::find(defs, RelayPerkEffect::FlowerDiscount, &RelayPerkDefinition::effect);
+		if (flowerDef != defs.end())
+		{
+			app.AddRelayPerk(*flowerDef, RelayPerkQuality::Gold);
+			const int discount = app.GetRelayPerks().FlowerDiscountSun();
+			board.mFlowerDiscountReady[1] = true;
+			board.mCoopSun[1] = 150 - std::min(discount, 25); // strictly below 150 (100 + 50), above discounted + 50
+			const auto hudLow = board.CoopHud();
+			if (!hudLow.giftHud || hudLow.giftHud->p2GiftFlowerOffset != static_cast<uint16_t>(discount))
+				return fail("CoopHud().giftHud->p2GiftFlowerOffset mismatch");
+			if (hudLow.slots[1].price != static_cast<uint16_t>(std::max(0, 100 - discount)))
+				return fail("CoopHud().slots[1].price did not preserve FlowerDiscount for normal planting");
+			if ((hudLow.giftHud->giftableMask & (1u << 1)) != 0)
+				return fail("giftableMask incorrectly marked P2 slot 1 giftable when P2 sun < PlantingCost(false)+50");
+
+			std::string gc1{static_cast<char>(InputAction::GiftCard), static_cast<char>(2), static_cast<char>(1)};
+			AppendLE<uint32_t>(gc1, board.mSeedBank->mSeedPackets[1].mCoopSlotVersion);
+			if (board.ApplyCoopBattleInput(gc1) != Result::InsufficientSun)
+				return fail("ApplyCoopBattleInput GiftCard did not enforce undiscounted PlantingCost(false)+50");
+
+			// With 150 sun: both slot 1 (100+50) and slot 3 GoldMagnet (50+50, 0 Magnet-shrooms) are giftable.
+			board.mCoopSun[1] = 150;
+			const auto hudReady = board.CoopHud();
+			if ((hudReady.giftHud->giftableMask & (1u << 1)) == 0)
+				return fail("giftableMask did not mark P2 slot 1 giftable at 150 sun");
+			if ((hudReady.giftHud->giftableMask & (1u << 3)) == 0)
+				return fail("giftableMask failed to mark P2 GoldMagnet slot 3 giftable without Magnet-shroom");
+
+			// Test GoldMagnet GiftCard succeeds.
+			std::string gc3{static_cast<char>(InputAction::GiftCard), static_cast<char>(2), static_cast<char>(3)};
+			AppendLE<uint32_t>(gc3, board.mSeedBank->mSeedPackets[3].mCoopSlotVersion);
+			if (board.ApplyCoopBattleInput(gc3) != Result::Applied)
+				return fail("ApplyCoopBattleInput failed for P2 GoldMagnet without Magnet-shroom");
+
+			// C) GIFTED + REFUND attribution: debit & refund affect mCoopSun[1] ONLY, never mCoopSun[0],
+			//    and REFUND does not roll back slot 3 cooldown.
+			if (app.mRelay->mState->pending.empty())
+				return fail("GiftCard did not enqueue pending request");
+			const uint64_t giftId = app.mRelay->mState->pending.begin()->first;
+			const int giftCost = app.mRelay->mState->pending.begin()->second.reservedSun;
+			const int p1Before = board.mCoopSun[0];
+			const int p2Before = board.mCoopSun[1];
+			if (!app.mRelay->mState->HandleLine(&board, std::format("GIFTED {}", giftId)))
+				return fail("HandleLine(GIFTED) failed");
+			if (board.mCoopSun[0] != p1Before || board.mCoopSun[1] != p2Before - giftCost)
+				return fail("ApplyGiftDebits did not debit mCoopSun[1] exclusively");
+			if (board.mSeedBank->mSeedPackets[3].mActive || !board.mSeedBank->mSeedPackets[3].mRefreshing)
+				return fail("ApplyGiftDebits did not trigger cooldown on gifted P2 packet");
+
+			if (!app.mRelay->mState->HandleLine(&board, std::format("REFUND {} {}", giftId, giftCost)))
+				return fail("HandleLine(REFUND) failed");
+			if (board.mCoopSun[0] != p1Before || board.mCoopSun[1] != p2Before)
+				return fail("ApplyGiftRefunds did not refund exclusively to mCoopSun[1]");
+			if (board.mSeedBank->mSeedPackets[3].mActive || !board.mSeedBank->mSeedPackets[3].mRefreshing)
+				return fail("ApplyGiftRefunds unexpectedly rolled back card cooldown");
+		}
+
+		// D) CoopPartnerTakeover(): 1P (sender=0) still cannot gift P2 slot 1 while spectating, can gift P1 slot 0.
+		app.mRelay->mState->room.members[0].coopPartner->takeover = true;
+		app.mRelay->mState->spectator.pendingTarget = 2;
+		app.mRelay->mState->spectator.pendingPeerId = 20;
+		app.mRelay->mState->spectator.activeTarget = 2;
+		app.mRelay->mState->spectator.lastFrameAt = SDL_GetTicks();
+		board.mCoopSun[0] = board.mSunMoney = 400;
+		if (app.mRelay->CanGiftPlant(board, 2, 1, 0))
+			return fail("CanGiftPlant allowed 1P to gift P2 slot during CoopPartnerTakeover");
+		if (!app.mRelay->CanGiftPlant(board, 2, 0, 0))
+			return fail("CanGiftPlant rejected 1P own slot 0 during CoopPartnerTakeover");
+	}
 	return true;
 }

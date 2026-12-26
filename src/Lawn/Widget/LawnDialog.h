@@ -88,6 +88,7 @@ public:
 	int						GetLeft() const;
 	int						GetWidth() const;
 	int						GetTop() const;
+	int						GetHeaderBottomY() const;
 	float					GetUiScale() const { return mUiScale; }
 	int						ScaleMetric(int theValue) const;
 	// IMAGE_DIALOG_HEADER (187x64) is drawn at local y=0 inside [0, mHeight] with tombstone top at DIALOG_HEADER_OFFSET=45,

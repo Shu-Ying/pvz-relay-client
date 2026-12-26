@@ -17,6 +17,15 @@ int main() {
   static_assert(Chat::laneGap(832, 80, 800, 0.25) < 16);
   static_assert(Chat::laneGap(832, 800, 80, 0.25) < 16);
   static_assert(Chat::laneGap(832, 80, 800, 0.6) >= 16);
+  // Same-duration ribbonGap matches laneGap.
+  static_assert(Chat::ribbonGap(832, 80, 7500.0, 80, 7500.0, 375.0) < 16.0);
+  static_assert(Chat::ribbonGap(832, 80, 7500.0, 800, 7500.0, 4500.0) >= 16.0);
+  // Faster big emoji (6200ms) catching up to slower text (7500ms) fails exit clearance even when entry gap >= 24.
+  static_assert(Chat::ribbonGap(832, 120, 7500.0, 70, 6200.0, 1500.0) < 24.0);
+  static_assert(Chat::ribbonGap(832, 120, 7500.0, 70, 6200.0, 3000.0) >= 24.0);
+  // Adjacent big emojis (6200ms) enforce >= 128px spacing.
+  static_assert(Chat::ribbonGap(832, 70, 6200.0, 70, 6200.0, 1000.0) < 128.0);
+  static_assert(Chat::ribbonGap(832, 70, 6200.0, 70, 6200.0, 1600.0) >= 128.0);
   Chat::Editor e;
   e.left();
   e.backspace();

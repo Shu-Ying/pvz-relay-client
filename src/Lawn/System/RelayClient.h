@@ -208,6 +208,21 @@ public:
 		uint64_t endsAt = 0;
 		int selected = -1;
 	};
+	struct KickVote
+	{
+		bool active = false;
+		uint64_t seq = 0;
+		int targetSeat = 0;
+		uint64_t targetId = 0;
+		uint64_t endsAt = 0;
+		int yesCount = 0;
+		int noCount = 0;
+		int needed = 0;
+		int total = 0;
+		int myVote = -2; // -2=read-only, -1=undecided, 0=no, 1=yes
+		std::map<int, bool> ballots;
+		bool CanVote() const { return active && myVote >= -1; }
+	};
 	struct SnowStack
 	{
 		uint32_t event = 0;
@@ -338,6 +353,7 @@ public:
 	bool IsRoomConnected() const;
 	bool IsRoomClosed() const;
 	const RoomInfo& GetRoom() const;
+	const KickVote& GetKickVote() const;
 	void UpdateCoop(RelayCoop::Phase phase, Board* theBoard, LawnApp& theApp);
 	std::optional<RelayCoop::Phase> CoopPhase() const;
 	bool CoopOpeningStreamReady() const;
@@ -391,10 +407,11 @@ public:
 	bool SendPlantReroll(int theRound, int theSlotIdx);
 	std::optional<AugmentRerollFx> TakeAugmentRerollFx();
 	int CastEnemyHexVote(int card);
+	bool CastKickVote(uint64_t voteSeq, bool approve);
 	bool QueueLanAugmentTestFlags(int theFlags);
 	void ChangeRoomAvatar(int theAvatar);
 	void ChangeRoomSettings(const RoomSettings& theSettings);
-	void ResetRoomMatch();
+	void ResetRoomMatch(bool theKeepFinishDeadline = false);
 	void NotifyBoardRebuilt();
 	bool SendLoadoutReady(std::string_view theRunId, std::size_t theStageIndex,
 		std::span<const std::int32_t> theSeeds, bool theTransmutationUsed,
@@ -460,6 +477,7 @@ public:
 	};
 	SpectatorIntroStream SpectatorIntroFrames() const;
 	bool HasSyncV2SpectatorView() const;
+	bool IsSpectatingCoopDualHud() const;
 	BackgroundType SyncV2SpectatorScene() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
 	int SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
@@ -483,8 +501,13 @@ public:
 	bool HandleShortcut(Board& theBoard, int theKey);
 	int Seat() const;
 	static size_t RoomLineLimit(std::string_view line);
+	bool IsObserverEnemyHexVoteActive(const RoomMember* watchedMember,
+		uint64_t now, uint64_t* outConfirmUntil = nullptr) const;
 	static bool RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError);
+	static bool RunObserverEnemyHexVoteExitSelfTest(std::string& outError);
 	static bool RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError);
+	static bool RunKickVoteSelfTest(std::string& outError);
+	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError);
 
 private:
 	struct State;

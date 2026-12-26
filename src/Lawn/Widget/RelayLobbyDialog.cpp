@@ -338,11 +338,14 @@ RelayLobbyDialog::RelayLobbyDialog(LawnApp* theApp)
 	}
 	mLawnYesButton->SetLabel("");
 	mLawnNoButton->SetLabel(mApp->GetString("RELAY_LOBBY_BACK", "Back"));
+	EnableAutoViewportScale(true);
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	CalcSize(560 - mHeaderFont->StringWidth(mDialogHeader), 326 + ObserverRowsHeight);
+	CenterInSafeViewport();
 	UpdateRoomControls();
 #else
 	CalcSize(405, 220);
+	CenterInSafeViewport();
 #endif
 }
 
@@ -412,29 +415,23 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 {
 	LawnDialog::Resize(theX, theY, theWidth, theHeight);
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-	const int aLeft = GetLeft() + 18;
-	const int aTop = GetTop();
-	const int aWidth = GetWidth() - 36;
-	const int aButtonHeight = IMAGE_BUTTON_LEFT->mHeight;
+	const auto layout = ComputeLobbyLayout();
+	const Rect& aPanel = layout.panelRect;
+	const int aLeft = aPanel.mX + 8;
+	const int aTop = aPanel.mY;
+	const int aWidth = std::max(40, aPanel.mWidth - 16);
+	const int aButtonHeight = layout.actionBtnH;
 
-	// Bottom core action bar: snap width to exact stone-tile width so left/center/right align flush with room list.
-	const int aLobbyActionY = aTop + 236;
-	const int aCapW = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
-	const int aMidW = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
-	const int aMaxTripleW = (aWidth - 2 * 10) / 3;
-	const int aTripleW = aCapW + std::max(0, (aMaxTripleW - aCapW) / aMidW) * aMidW;
-	const int aCenterBtnX = aLeft + (aWidth - aTripleW) / 2;
-	const int aRightBtnX = aLeft + aWidth - aTripleW;
-	mRoomButton->Resize(aLeft, aLobbyActionY, aTripleW, aButtonHeight);
-	mDirectButton->Resize(aCenterBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+	// Bottom core action bar aligned flush with room list inside panelRect.
+	mRoomButton->Resize(layout.leftBtnX, layout.actionBtnY, layout.actionBtnW, aButtonHeight);
+	mDirectButton->Resize(layout.centerBtnX, layout.actionBtnY, layout.actionBtnW, aButtonHeight);
 #ifdef PVZ_RELAY_ONLINE
-	mInviteButton->Resize(aCenterBtnX, aLobbyActionY, aTripleW, aButtonHeight);
-	mServerButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+	mInviteButton->Resize(layout.centerBtnX, layout.actionBtnY, layout.actionBtnW, aButtonHeight);
+	mServerButton->Resize(layout.rightBtnX, layout.actionBtnY, layout.actionBtnW, aButtonHeight);
 	if (mBrowseModeButton)
-		mBrowseModeButton->Resize(0, 0, 0, 0); // Replaced by inline segmented toggle [Public | LAN]
+		mBrowseModeButton->Resize(0, 0, 0, 0);
 #endif
 
-	// Room header action buttons (8px top & right safe margin inside inner panel).
 	const int aRoomHeaderBtnY = aTop + 8;
 	const int anAvatarBtnW = 118;
 	mAvatarButton->Resize(aLeft + aWidth - anAvatarBtnW, aRoomHeaderBtnY, anAvatarBtnW, aButtonHeight);
@@ -443,7 +440,6 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	mCopyInviteButton->Resize(mAvatarButton->mX - aCopyBtnW - 8, aRoomHeaderBtnY, aCopyBtnW, aButtonHeight);
 #endif
 
-	// Waiting-room seat action buttons (aligned below seats).
 	const int anActionWidth = (aWidth - 3 * 8) / 4;
 	const int anActionY = aTop + 193;
 	mJoinButton->Resize(aLeft + anActionWidth + 8, anActionY, anActionWidth, aButtonHeight);
@@ -451,12 +447,11 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	mProfileButton->Resize(aLeft + anActionWidth + 8, anActionY, anActionWidth, aButtonHeight);
 	mSeatActionButton->Resize(aLeft + 2 * (anActionWidth + 8), anActionY, anActionWidth, aButtonHeight);
 	mOtherSeatActionButton->Resize(aLeft + 3 * (anActionWidth + 8), anActionY, anActionWidth, aButtonHeight);
-	mPreviousButton->Resize(aLeft + aWidth / 2 - 78, aTop + 195, 52, 20);
-	mNextButton->Resize(aLeft + aWidth / 2 + 26, aTop + 195, 52, 20);
+	mPreviousButton->Resize(0, 0, 0, 0);
+	mNextButton->Resize(0, 0, 0, 0);
 
-	// Room list rows inside the recessed middle container (4 rows).
 	for (int i = 0; i < RoomRowCount; ++i)
-		mRoomRows[i]->Resize(aLeft + 6, aTop + 76 + 29 * i, aWidth - 12, 26);
+		mRoomRows[i]->Resize(0, 0, 0, 0);
 
 	const int aSeatWidth = (aWidth - 8) / 2;
 	for (int i = 0; i < MaxSeats; ++i)
@@ -468,6 +463,21 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	}
 	for (int i = 0; i < static_cast<int>(mObserverButtons.size()); ++i)
 		mObserverButtons[i]->Resize(mSeatButtons[i]->mX, aTop + 198, aSeatWidth, 34);
+
+	// Expandable 5-column x 2-row Avatar Grid inside recessed panelRect.
+	constexpr int GridPadX = 14;
+	constexpr int ChoiceGap = 8;
+	const int aGridLeft = aPanel.mX + GridPadX;
+	const int aGridW = std::max(100, aPanel.mWidth - GridPadX * 2);
+	const int aChoiceWidth = (aGridW - (AvatarGridCols - 1) * ChoiceGap) / AvatarGridCols;
+	const int aChoiceTop = aPanel.mY + 108;
+	for (int i = 0; i < AvatarPresetCount; ++i)
+	{
+		const int slot = i % AvatarsPerPage;
+		const int col = slot % AvatarGridCols;
+		const int row = slot / AvatarGridCols;
+		mAvatarChoices[i]->Resize(aGridLeft + col * (aChoiceWidth + ChoiceGap), aChoiceTop + row * 80, aChoiceWidth, 74);
+	}
 #else
 	constexpr int ButtonGap = 12;
 	const int aButtonCount = mDirectButton ? 3 : 2;
@@ -479,9 +489,7 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 	mAvatarButton->Resize(aRoomX + aButtonWidth + ButtonGap, anActionsY, aButtonWidth, IMAGE_BUTTON_LEFT->mHeight);
 	if (mDirectButton)
 		mDirectButton->Resize(aRoomX + 2 * (aButtonWidth + ButtonGap), anActionsY, aButtonWidth, IMAGE_BUTTON_LEFT->mHeight);
-#endif
 
-	// Expandable 5-column x 2-row Avatar Grid inside recessed container.
 	constexpr int GridPadX = 24;
 	constexpr int ChoiceGap = 8;
 	const int aGridLeft = GetLeft() + GridPadX;
@@ -495,96 +503,103 @@ void RelayLobbyDialog::Resize(int theX, int theY, int theWidth, int theHeight)
 		const int row = slot / AvatarGridCols;
 		mAvatarChoices[i]->Resize(aGridLeft + col * (aChoiceWidth + ChoiceGap), aChoiceTop + row * 82, aChoiceWidth, 76);
 	}
+#endif
 }
 
-Rect RelayLobbyDialog::AvatarQqCardRect()
+Rect RelayLobbyDialog::AvatarQqCardRect(const Rect& thePanel) const
 {
-	constexpr int GridPadX = 24;
-	return Rect(GetLeft() + GridPadX, GetTop() + 34, GetWidth() - GridPadX * 2, 68);
+	constexpr int GridPadX = 14;
+	return Rect(thePanel.mX + GridPadX, thePanel.mY + 32, std::max(80, thePanel.mWidth - GridPadX * 2), 68);
 }
 
 Rect RelayLobbyDialog::LobbyPlayerCardRect()
 {
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	return ComputeLobbyLayout().playerCard;
+#else
 	const int aLeft = GetLeft() + 18;
 	const int aWidth = GetWidth() - 36;
 	return Rect(aLeft, GetTop() + 5, aWidth * 51 / 100, 46);
+#endif
 }
 
 Rect RelayLobbyDialog::LobbyPublicTabRect()
 {
-	const Rect card = LobbyPlayerCardRect();
-	const int rightX = card.mX + card.mWidth + 10;
-	const int rightW = GetLeft() + GetWidth() - 18 - rightX;
-	return Rect(rightX, GetTop() + 5, (rightW - 6) / 2, 20);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	return ComputeLobbyLayout().publicTab;
+#else
+	return {};
+#endif
 }
 
 Rect RelayLobbyDialog::LobbyLanTabRect()
 {
-	const Rect pub = LobbyPublicTabRect();
-	const int rightEdge = GetLeft() + GetWidth() - 18;
-	return Rect(pub.mX + pub.mWidth + 6, pub.mY, rightEdge - (pub.mX + pub.mWidth + 6), pub.mHeight);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	return ComputeLobbyLayout().lanTab;
+#else
+	return {};
+#endif
 }
 
 Rect RelayLobbyDialog::LobbyServerPillRect()
 {
-	const Rect pub = LobbyPublicTabRect();
-	const int rightEdge = GetLeft() + GetWidth() - 18;
-	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(pub.mX, pub.mY + 26, rightEdge, false);
-	return Rect(pills.serverPill.x, pills.serverPill.y, pills.serverPill.w, pills.serverPill.h);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	return ComputeLobbyLayout().serverPill;
+#else
+	return {};
+#endif
 }
 
 Rect RelayLobbyDialog::LobbyRefreshPillRect()
 {
-	const int rightEdge = GetLeft() + GetWidth() - 24;
-	return Rect(rightEdge - 56, GetTop() + 195, 56, 18);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	return ComputeLobbyLayout().refreshBtn;
+#else
+	return {};
+#endif
 }
 
 Rect RelayLobbyDialog::RoomRowJoinRect(int theRow)
 {
-	const auto& btn = *mRoomRows[theRow];
-	return Rect(btn.mX + btn.mWidth - 114, btn.mY + 3, 56, btn.mHeight - 6);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	if (theRow < 0 || theRow >= MaxVisibleRoomRows)
+		return {};
+	return ComputeLobbyLayout().joinRects[static_cast<std::size_t>(theRow)];
+#else
+	(void)theRow;
+	return {};
+#endif
 }
 
 Rect RelayLobbyDialog::RoomRowWatchRect(int theRow)
 {
-	const auto& btn = *mRoomRows[theRow];
-	return Rect(btn.mX + btn.mWidth - 54, btn.mY + 3, 50, btn.mHeight - 6);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	if (theRow < 0 || theRow >= MaxVisibleRoomRows)
+		return {};
+	return ComputeLobbyLayout().watchRects[static_cast<std::size_t>(theRow)];
+#else
+	(void)theRow;
+	return {};
+#endif
 }
 
-Rect RelayLobbyDialog::AvatarConfirmRect()
+Rect RelayLobbyDialog::AvatarConfirmRect(const Rect& thePanel) const
 {
-	const int aRight = GetLeft() + GetWidth() - 24;
-	const int aY = GetTop() + 240;
+	const int aRight = thePanel.mX + thePanel.mWidth - 14;
+	const int aY = thePanel.mY + thePanel.mHeight - 40;
 	return Rect(aRight - 178, aY, 92, 30);
 }
 
-Rect RelayLobbyDialog::AvatarCancelRect()
+Rect RelayLobbyDialog::AvatarCancelRect(const Rect& thePanel) const
 {
-	const int aRight = GetLeft() + GetWidth() - 24;
-	const int aY = GetTop() + 240;
+	const int aRight = thePanel.mX + thePanel.mWidth - 14;
+	const int aY = thePanel.mY + thePanel.mHeight - 40;
 	return Rect(aRight - 80, aY, 80, 30);
 }
 
 #ifdef PVZ_RELAY_ONLINE
 namespace
 {
-std::unique_ptr<Sexy::SysFont> LoadAnnounceSysFont(LawnApp* app)
-{
-	constexpr const char* kFontPaths[] = {
-		"data/zh-CN-font.ttf",
-		"zh-CN-font.ttf",
-		"local/zh-CN-font.ttf",
-		"../../../local/zh-CN-font.ttf",
-		"data/chat.ttf",
-	};
-	for (const char* path : kFontPaths)
-	{
-		if (auto font = Sexy::SysFont::Load(app, path, 13, false, false, false, false))
-			return font;
-	}
-	return nullptr;
-}
-
 std::string SanitizeAnnounceText(Sexy::_Font* font, std::string_view text)
 {
 	if (!font)
@@ -650,55 +665,252 @@ std::vector<std::string> WrapAnnounceLines(Sexy::_Font* font, std::string_view t
 	return lines;
 }
 }
+#endif
 
-RelayLobbyDialog::TopBannerLayout RelayLobbyDialog::ComputeTopBannerLayout()
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+RelayLobbyDialog::LobbyLayout RelayLobbyDialog::ComputeLobbyLayout() const
 {
-	TopBannerLayout out;
+	LobbyLayout out;
+	Sexy::_Font* bodyFont = RelaySlateUi::BodyFont();
+	out.titleBottomY = GetHeaderBottomY();
+	int y = out.titleBottomY;
+
 	const auto* activeRoom = WaitingRoom();
+#ifdef PVZ_RELAY_ONLINE
 	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
 	const bool isOnlineContext = mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty()));
-	out.pillY = GetTop() - 24;
-	if (!isOnlineContext)
-		return out;
-
-	const auto maintenance = status.Notice(*mApp, SDL_GetTicks());
-	if (!maintenance.empty())
+	const bool showOnlinePill = status.online >= 0 && isOnlineContext;
+	if (showOnlinePill)
 	{
-		out.hasBanner = true;
-		out.isMaintenance = true;
-		out.dismissible = false;
-		out.text = maintenance;
-		out.pillY = GetTop() - 36;
-		out.bar = Rect(GetLeft() + 10, out.pillY + 21, GetWidth() - 20, 17);
-		return out;
+		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
+			std::make_format_args(status.online, status.rooms));
+		const std::string srvName = RelaySlateUi::TruncateUtf8(mOnlineServer.Label(), bodyFont, 150);
+		out.statusPillText = srvName.empty() ? stats
+			: std::vformat(mApp->GetString("RELAY_ONLINE_STATUS_PILL", "Server: {} · {}"),
+				std::make_format_args(srvName, stats));
+		out.showStatusPill = true;
+	}
+	else if (activeRoom && !activeRoom->crossNetwork && activeRoom->serverAddress.empty())
+	{
+		out.statusPillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
+			std::make_format_args(activeRoom->port));
+		out.showStatusPill = true;
+	}
+#elif defined(_WIN32)
+	if (activeRoom)
+	{
+		out.statusPillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
+			std::make_format_args(activeRoom->port));
+		out.showStatusPill = true;
+	}
+#endif
+
+	if (out.showStatusPill)
+	{
+		y += ScaleMetric(6);
+		const int pillH = ScaleMetric(24);
+		const int textW = bodyFont ? bodyFont->StringWidth(out.statusPillText) : 160;
+		const int pillW = std::min(GetWidth() - ScaleMetric(20), textW + ScaleMetric(36));
+		out.statusPill = Rect((mWidth - pillW) / 2, y, pillW, pillH);
+		y = out.statusPill.mY + out.statusPill.mHeight;
 	}
 
-	if (!mBrowseOnline || mApp->mRelay || !mAnnouncement)
-		return out;
-	const auto unixNow = static_cast<std::int64_t>(std::time(nullptr));
-	if (!mAnnouncement->IsActiveAt(unixNow))
-		return out;
-	const bool isWarn = mAnnouncement->level == "warn";
-	if (!isWarn && mAnnouncement->id == mDismissedAnnounceId)
-		return out;
+#ifdef PVZ_RELAY_ONLINE
+	if (isOnlineContext)
+	{
+		const auto maintenance = status.Notice(*mApp, SDL_GetTicks());
+		if (!maintenance.empty())
+		{
+			y += ScaleMetric(6);
+			const int barH = ScaleMetric(24);
+			out.hasBanner = true;
+			out.isMaintenance = true;
+			out.dismissible = false;
+			out.bannerText = maintenance;
+			out.bannerBar = Rect(GetLeft() + ScaleMetric(10), y, GetWidth() - ScaleMetric(20), barH);
+			y = out.bannerBar.mY + out.bannerBar.mHeight;
+		}
+		else if (mBrowseOnline && !mApp->mRelay && mAnnouncement)
+		{
+			const auto unixNow = static_cast<std::int64_t>(std::time(nullptr));
+			if (mAnnouncement->IsActiveAt(unixNow))
+			{
+				const bool isWarn = mAnnouncement->level == "warn";
+				if (isWarn || mAnnouncement->id != mDismissedAnnounceId)
+				{
+					const int barW = GetWidth() - ScaleMetric(20);
+					const int textW = std::max(40, barW - (isWarn ? 16 : 34));
+					const auto lines = WrapAnnounceLines(bodyFont, mAnnouncement->text, textW, 2);
+					const int barH = ScaleMetric(lines.size() >= 2 ? 36 : 24);
+					y += ScaleMetric(6);
+					out.hasBanner = true;
+					out.isWarn = isWarn;
+					out.dismissible = !isWarn;
+					out.bannerText = mAnnouncement->text;
+					out.bannerBar = Rect(GetLeft() + ScaleMetric(10), y, barW, barH);
+					if (out.dismissible)
+						out.bannerCloseBtn = Rect(out.bannerBar.mX + out.bannerBar.mWidth - 20,
+							out.bannerBar.mY + (out.bannerBar.mHeight - 16) / 2, 16, 16);
+					y = out.bannerBar.mY + out.bannerBar.mHeight;
+				}
+			}
+		}
+	}
+#endif
 
-	if (!mAnnounceFont)
-		mAnnounceFont = LoadAnnounceSysFont(mApp);
-	const int barW = GetWidth() - 20;
-	const int textW = std::max(40, barW - (isWarn ? 16 : 34));
-	const auto lines = WrapAnnounceLines(mAnnounceFont.get(), mAnnouncement->text, textW, 2);
-	const int barH = lines.size() >= 2 ? 32 : 19;
-	out.hasBanner = true;
-	out.isWarn = isWarn;
-	out.dismissible = !isWarn;
-	out.text = mAnnouncement->text;
-	out.pillY = GetTop() - (barH + 22);
-	out.bar = Rect(GetLeft() + 10, out.pillY + 21, barW, barH);
-	if (out.dismissible)
-		out.closeBtn = Rect(out.bar.mX + out.bar.mWidth - 18, out.bar.mY + (out.bar.mHeight - 14) / 2, 14, 14);
+	const int panelTop = y + ScaleMetric((out.showStatusPill || out.hasBanner) ? 6 : 8);
+	const int fallbackBottom = mHeight - ScaleMetric(mContentInsets.mBottom + mBackgroundInsets.mBottom) -
+		((mUiScale < 0.999f) ? std::max(28, ScaleMetric(IMAGE_BUTTON_LEFT->mHeight)) : IMAGE_BUTTON_LEFT->mHeight) +
+		ScaleMetric(2);
+	const int footerTopY = (mLawnNoButton && mLawnNoButton->mY > panelTop) ? mLawnNoButton->mY : fallbackBottom;
+	const int panelBottom = std::max(panelTop + ScaleMetric(180), footerTopY - ScaleMetric(10));
+	out.panelRect = Rect(GetLeft() + ScaleMetric(10), panelTop,
+		std::max(120, GetWidth() - ScaleMetric(20)), std::max(160, panelBottom - panelTop));
+
+	const int innerLeft = out.panelRect.mX + 8;
+	const int innerW = std::max(100, out.panelRect.mWidth - 16);
+	const int innerRight = innerLeft + innerW;
+	const int funcY = out.panelRect.mY + 8;
+
+	out.playerCard = Rect(innerLeft, funcY, innerW * 51 / 100, 46);
+	out.changeAvatarPill = Rect(out.playerCard.mX + out.playerCard.mWidth - 68, out.playerCard.mY + 11, 62, 22);
+	const int rightX = out.playerCard.mX + out.playerCard.mWidth + 10;
+	const int rightW = std::max(40, innerRight - rightX);
+#ifdef _WIN32
+	out.publicTab = Rect(rightX, funcY, (rightW - 6) / 2, 20);
+	out.lanTab = Rect(out.publicTab.mX + out.publicTab.mWidth + 6, funcY,
+		std::max(20, innerRight - (out.publicTab.mX + out.publicTab.mWidth + 6)), 20);
+#else
+	out.publicTab = Rect(rightX, funcY, rightW, 20);
+	out.lanTab = Rect(0, 0, 0, 0);
+#endif
+#ifdef PVZ_RELAY_ONLINE
+	const auto pills = RelayCloudSaveLayout::ComputeLobbyTopPills(rightX, funcY + 26, innerRight, false);
+	out.serverPill = Rect(pills.serverPill.x, pills.serverPill.y, pills.serverPill.w, pills.serverPill.h);
+#else
+	out.serverPill = Rect(rightX, funcY + 26, rightW, 20);
+#endif
+
+	// Bottom 3 stone action buttons inside panelRect with symmetric 10px bottom margin.
+	out.actionBtnH = (mUiScale < 0.999f)
+		? std::max(28, ScaleMetric(IMAGE_BUTTON_LEFT->mHeight))
+		: IMAGE_BUTTON_LEFT->mHeight;
+	out.actionBtnY = out.panelRect.mY + out.panelRect.mHeight - 10 - out.actionBtnH;
+	const int aCapW = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
+	const int aMidW = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
+	const int aMaxTripleW = (innerW - 2 * 10) / 3;
+	out.actionBtnW = (mUiScale < 0.999f)
+		? std::max(40, aMaxTripleW)
+		: (aCapW + std::max(0, (aMaxTripleW - aCapW) / aMidW) * aMidW);
+	out.leftBtnX = innerLeft;
+	out.centerBtnX = innerLeft + (innerW - out.actionBtnW) / 2;
+	out.rightBtnX = innerRight - out.actionBtnW;
+
+	// Determine notice text for Room List view so listBox height adapts cleanly.
+	out.noticeText = mApp->mRelayLobbyNotice;
+	out.noticeIsError = !out.noticeText.empty();
+	if (mLeavingRoom)
+	{
+		out.noticeText = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
+		out.noticeIsError = false;
+	}
+	else if (mApp->mRelay)
+	{
+		out.noticeText = mApp->GetString("RELAY_CONNECTING", "Connecting to server...");
+		out.noticeIsError = false;
+	}
+	else if (!out.noticeIsError)
+	{
+		const auto* aSelected = SelectedRoom();
+		if (aSelected && !CanJoinListing(*aSelected) && aSelected->occupied >= aSelected->capacity)
+			out.noticeText = RelayRoomError(*mApp, "FULL");
+#ifdef PVZ_RELAY_ONLINE
+		else if (mBrowseOnline && mPublicUnavailable && mPublicError != "NO_SERVER" && !mPublicError.empty())
+		{
+			out.noticeText = RelayServerError(*mApp, mPublicError);
+			out.noticeIsError = mPublicError != "LOCAL_PERMISSION_PENDING" && mPublicError != "CHECKING_SERVER" &&
+				mPublicError != "FETCHING_OFFICIAL_LIST";
+			const auto aName = mOnlineServer.Label();
+			if (out.noticeIsError && !aName.empty())
+				out.noticeText = std::vformat(mApp->GetString("RELAY_ONLINE_NODE_FAILURE", "{}: {}"),
+					std::make_format_args(aName, out.noticeText));
+		}
+#endif
+	}
+
+	const int listTop = funcY + 46 + 8;
+	int listBottom = out.actionBtnY - 10;
+	if (!out.noticeText.empty())
+	{
+		out.noticeRect = Rect(innerLeft, out.actionBtnY - 20, innerW, 16);
+		listBottom = out.noticeRect.mY - 4;
+	}
+	out.listBox = Rect(innerLeft, listTop, innerW, std::max(96, listBottom - listTop));
+	out.listHeaderBar = Rect(out.listBox.mX + 2, out.listBox.mY + 2, std::max(0, out.listBox.mWidth - 4), 20);
+	out.footerBar = Rect(out.listBox.mX + 2, out.listBox.mY + out.listBox.mHeight - 28,
+		std::max(0, out.listBox.mWidth - 4), 26);
+
+	const int rowLeft = out.listBox.mX + 6;
+	const int rowW = std::max(100, out.listBox.mWidth - 12);
+	constexpr int watchW = 54;
+	constexpr int btnGap = 6;
+	constexpr int joinW = 64;
+	constexpr int rightPad = 4;
+	const int watchX = rowLeft + rowW - rightPad - watchW;
+	const int joinX = watchX - btnGap - joinW;
+	out.colActionsX = joinX;
+	out.colActionsW = (watchX + watchW) - joinX;
+	out.colRoomX = rowLeft + 6;
+	out.colRoomW = rowW * 28 / 100;
+	out.colHostX = rowLeft + out.colRoomW;
+	out.colHostW = rowW * 19 / 100;
+	out.colInfoX = out.colHostX + out.colHostW;
+	out.colInfoW = std::max(40, joinX - out.colInfoX - 6);
+
+	out.rowsStartY = out.listHeaderBar.mY + out.listHeaderBar.mHeight + 4;
+	const int availRowsH = std::max(26, out.footerBar.mY - out.rowsStartY - 2);
+	out.rowGap = 3;
+	out.rowsPerPage = std::clamp((availRowsH + out.rowGap) / (26 + out.rowGap), 3, MaxVisibleRoomRows);
+	out.rowHeight = std::clamp((availRowsH - (out.rowsPerPage - 1) * out.rowGap) / out.rowsPerPage, 25, 32);
+	const int rowBtnH = std::clamp(out.rowHeight - 6, 19, 22);
+	for (int i = 0; i < out.rowsPerPage; ++i)
+	{
+		const int ry = out.rowsStartY + i * (out.rowHeight + out.rowGap);
+		const int by = ry + (out.rowHeight - rowBtnH) / 2;
+		out.rowRects[static_cast<std::size_t>(i)] = Rect(rowLeft, ry, rowW, out.rowHeight);
+		out.joinRects[static_cast<std::size_t>(i)] = Rect(joinX, by, joinW, rowBtnH);
+		out.watchRects[static_cast<std::size_t>(i)] = Rect(watchX, by, watchW, rowBtnH);
+	}
+
+	// Footer bar: left hint, right-aligned [Prev] 1/2 [Next]  [Refresh].
+	const int fBtnH = 22;
+	const int fBtnY = out.footerBar.mY + (out.footerBar.mHeight - fBtnH) / 2;
+	const std::string refreshLabel = mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh");
+	const int refreshW = std::max(54, (bodyFont ? bodyFont->StringWidth(refreshLabel) : 40) + 16);
+	out.refreshBtn = Rect(out.footerBar.mX + out.footerBar.mWidth - 6 - refreshW, fBtnY, refreshW, fBtnH);
+
+	out.totalPages = std::max(1, (static_cast<int>(mRooms.size()) + out.rowsPerPage - 1) / out.rowsPerPage);
+	out.hasPages = out.totalPages > 1;
+	if (out.hasPages)
+	{
+		const std::string prevLabel = mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous");
+		const std::string nextLabel = mApp->GetString("RELAY_ROOMS_NEXT", "Next");
+		const int curPage = std::clamp(mRoomPage + 1, 1, out.totalPages);
+		const std::string pageText = std::format("{}/{}", curPage, out.totalPages);
+		const int nextW = std::max(54, (bodyFont ? bodyFont->StringWidth(nextLabel) : 40) + 14);
+		const int prevW = std::max(54, (bodyFont ? bodyFont->StringWidth(prevLabel) : 40) + 14);
+		const int pageW = std::max(30, (bodyFont ? bodyFont->StringWidth(pageText) : 24) + 8);
+		out.nextPageBtn = Rect(out.refreshBtn.mX - 12 - nextW, fBtnY, nextW, fBtnH);
+		out.pageIndicator = Rect(out.nextPageBtn.mX - 6 - pageW, fBtnY, pageW, fBtnH);
+		out.prevPageBtn = Rect(out.pageIndicator.mX - 6 - prevW, fBtnY, prevW, fBtnH);
+	}
+	const int toolLeft = out.hasPages ? out.prevPageBtn.mX : out.refreshBtn.mX;
+	out.footerHint = Rect(out.footerBar.mX + 6, fBtnY, std::max(20, toolLeft - (out.footerBar.mX + 6) - 12), fBtnH);
 	return out;
 }
+#endif
 
+#ifdef PVZ_RELAY_ONLINE
 void RelayLobbyDialog::MaybeFetchAnnouncement(std::uint64_t theTime, bool theEnterDebounce)
 {
 	if (!mBrowseOnline || mApp->mRelay || mAnnounceQuery)
@@ -713,7 +925,7 @@ void RelayLobbyDialog::MaybeFetchAnnouncement(std::uint64_t theTime, bool theEnt
 
 Rect RelayLobbyDialog::UpdateEntryRect()
 {
-	return Rect(GetLeft() + 4, GetTop() - 90, 144, 36);
+	return Rect(GetLeft() + 4, std::max(8, GetHeaderBottomY() - 36), 144, 32);
 }
 #endif
 
@@ -734,77 +946,67 @@ void RelayLobbyDialog::Draw(Graphics* g)
 	}
 #endif
 	LawnDialog::Draw(g);
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	const LobbyLayout layout = ComputeLobbyLayout();
 #ifdef PVZ_RELAY_ONLINE
 	if (mApp->HasOptionalUpdate() && !mAvatarPickerOpen)
 	{
 		const Rect r = UpdateEntryRect();
-		DrawStoneButton(g, r.mX, r.mY, r.mWidth, r.mHeight, false,
-			r.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY),
-			mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available"));
+		const bool hover = mWidgetManager && r.Contains(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+		RelaySlateUi::DrawNativeStoneButtonFrame(g, {r.mX, r.mY, r.mWidth, r.mHeight}, false, hover, true);
+		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_UPDATE_AVAILABLE_BTN", "Update Available"),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+			{r.mX + 8, r.mY, std::max(1, r.mWidth - 16), r.mHeight}, DS_ALIGN_CENTER, true);
 	}
-	const auto& status = mApp->mRelay ? mApp->mRelay->GetServerStatus() : mServerStatus;
-	const bool showOnlinePill = status.online >= 0 && (mBrowseOnline || (activeRoom && (activeRoom->crossNetwork || !activeRoom->serverAddress.empty())));
-	const TopBannerLayout banner = ComputeTopBannerLayout();
-	if (showOnlinePill)
+#endif
+	if (layout.showStatusPill)
 	{
-		const auto stats = std::vformat(mApp->GetString("RELAY_ONLINE_STATS", "{} online · {} rooms"),
-			std::make_format_args(status.online, status.rooms));
-		const std::string srvName = RelaySlateUi::TruncateUtf8(mOnlineServer.Label(), RelaySlateUi::BodyFont(), 150);
-		const std::string pillText = srvName.empty() ? stats
-			: std::vformat(mApp->GetString("RELAY_ONLINE_STATUS_PILL", "Server: {} · {}"),
-				std::make_format_args(srvName, stats));
-		const int capY = banner.pillY;
-		const int textW = RelaySlateUi::BodyFont()->StringWidth(pillText);
-		const int capW = std::min(GetWidth() - 24, textW + 34);
-		const int capX = (mWidth - capW) / 2;
-		RelaySlateUi::DrawStatusPill(g, {capX, capY, capW, 20}, pillText, true);
+		RelaySlateUi::DrawStatusPill(g,
+			{layout.statusPill.mX, layout.statusPill.mY, layout.statusPill.mWidth, layout.statusPill.mHeight},
+			layout.statusPillText, true, RelaySlateUi::BodyFont(), 2);
 	}
-	if (banner.hasBanner)
+#ifdef PVZ_RELAY_ONLINE
+	if (layout.hasBanner)
 	{
-		if (banner.isMaintenance)
+		const RelaySlateUi::Box barBox{layout.bannerBar.mX, layout.bannerBar.mY, layout.bannerBar.mWidth, layout.bannerBar.mHeight};
+		if (layout.isMaintenance)
 		{
-			BattleHud::DrawBeveledRect(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 1, Color(108, 39, 22, 235));
-			RelaySlateUi::DrawTextClipped(g, banner.text, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
-				{banner.bar.mX + 4, banner.bar.mY, banner.bar.mWidth - 8, banner.bar.mHeight}, DS_ALIGN_CENTER);
+			RelaySlateUi::DrawClosedBeveledBox(g, barBox, 2,
+				Color(88, 30, 22, 238), Color(214, 96, 78, 240), 1, false);
+			RelaySlateUi::DrawTextClipped(g, layout.bannerText, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+				{barBox.x + 8, barBox.y, std::max(20, barBox.w - 16), barBox.h}, DS_ALIGN_CENTER, true);
 		}
 		else
 		{
-			const Color bg = banner.isWarn ? Color(122, 46, 22, 238) : Color(34, 58, 92, 235);
-			const Color border = banner.isWarn ? Color(235, 168, 76, 220) : Color(124, 176, 236, 200);
-			BattleHud::DrawBeveledRect(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 2, bg);
-			BattleHud::DrawBeveledOutline(g, banner.bar.mX, banner.bar.mY, banner.bar.mWidth, banner.bar.mHeight, 2, border);
-			if (!mAnnounceFont)
-				mAnnounceFont = LoadAnnounceSysFont(mApp);
-			const int rightPad = banner.dismissible ? 24 : 8;
-			const Rect textRect(banner.bar.mX + 8, banner.bar.mY + 1, std::max(20, banner.bar.mWidth - 8 - rightPad), banner.bar.mHeight - 2);
-			if (mAnnounceFont)
+			const Color bg = layout.isWarn ? Color(98, 36, 22, 240) : Color(34, 58, 92, 238);
+			const Color border = layout.isWarn ? Color(235, 168, 76, 235) : Color(124, 176, 236, 220);
+			RelaySlateUi::DrawClosedBeveledBox(g, barBox, 2, bg, border, 1, false);
+			Sexy::_Font* font = RelaySlateUi::BodyFont();
+			const int rightPad = layout.dismissible ? 26 : 8;
+			const RelaySlateUi::Box textBox{barBox.x + 8, barBox.y + 1, std::max(20, barBox.w - 8 - rightPad), barBox.h - 2};
+			const auto lines = WrapAnnounceLines(font, layout.bannerText, textBox.w, 2);
+			if (!lines.empty())
 			{
-				const auto lines = WrapAnnounceLines(mAnnounceFont.get(), banner.text, textRect.mWidth, 2);
-				g->PushState();
-				g->ClipRect(textRect.mX, textRect.mY, textRect.mWidth, textRect.mHeight);
-				const int lineH = 14;
-				const int totalH = static_cast<int>(lines.size()) * lineH;
-				int baseY = textRect.mY + (textRect.mHeight - totalH) / 2 + 11;
+				const int lineH = std::max(14, textBox.h / static_cast<int>(lines.size()));
+				const int totalH = lineH * static_cast<int>(lines.size());
+				int rowY = textBox.y + (textBox.h - totalH) / 2;
 				for (const auto& line : lines)
 				{
-					const int lw = mAnnounceFont->StringWidth(line);
-					const int lx = textRect.mX + std::max(0, (textRect.mWidth - lw) / 2);
-					mAnnounceFont->DrawString(g, lx + 1, baseY + 1, line, Color(0, 0, 0, 180), g->mClipRect);
-					mAnnounceFont->DrawString(g, lx, baseY, line, Color(252, 246, 232), g->mClipRect);
-					baseY += lineH;
+					RelaySlateUi::DrawTextClipped(g, line, font, Color(252, 246, 232),
+						{textBox.x, rowY, textBox.w, lineH}, DS_ALIGN_CENTER, true);
+					rowY += lineH;
 				}
-				g->PopState();
 			}
-			if (banner.dismissible)
+			if (layout.dismissible)
 			{
 				const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 				const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
-				const bool hovered = banner.closeBtn.Contains(mx, my);
+				const bool hovered = layout.bannerCloseBtn.Contains(mx, my);
 				g->SetColor(hovered ? Color(255, 255, 255, 255) : Color(210, 224, 240, 220));
-				const int x0 = banner.closeBtn.mX + 3;
-				const int y0 = banner.closeBtn.mY + 3;
-				const int x1 = banner.closeBtn.mX + banner.closeBtn.mWidth - 4;
-				const int y1 = banner.closeBtn.mY + banner.closeBtn.mHeight - 4;
+				const int x0 = layout.bannerCloseBtn.mX + 4;
+				const int y0 = layout.bannerCloseBtn.mY + 4;
+				const int x1 = layout.bannerCloseBtn.mX + layout.bannerCloseBtn.mWidth - 5;
+				const int y1 = layout.bannerCloseBtn.mY + layout.bannerCloseBtn.mHeight - 5;
 				g->DrawLineAA(x0, y0, x1, y1);
 				g->DrawLineAA(x0 + 1, y0, x1 + 1, y1);
 				g->DrawLineAA(x1, y0, x0, y1);
@@ -812,27 +1014,8 @@ void RelayLobbyDialog::Draw(Graphics* g)
 			}
 		}
 	}
-	if (!showOnlinePill && activeRoom && !activeRoom->crossNetwork && activeRoom->serverAddress.empty())
-	{
-		const std::string pillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
-			std::make_format_args(activeRoom->port));
-		const int capW = std::min(GetWidth() - 24, RelaySlateUi::BodyFont()->StringWidth(pillText) + 28);
-		RelaySlateUi::DrawStatusPill(g, {(mWidth - capW) / 2, GetTop() - 24, capW, 20}, pillText, true);
-	}
-#elif defined(_WIN32)
-	if (activeRoom)
-	{
-		const std::string pillText = std::vformat(mApp->GetString("RELAY_LAN_STATUS_PILL", "LAN Room · Port {}"),
-			std::make_format_args(activeRoom->port));
-		const int capW = std::min(GetWidth() - 24, RelaySlateUi::BodyFont()->StringWidth(pillText) + 28);
-		RelaySlateUi::DrawStatusPill(g, {(mWidth - capW) / 2, GetTop() - 24, capW, 20}, pillText, true);
-	}
 #endif
-#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-	const auto* room = WaitingRoom();
-	const bool showObsHeight = !room || (room->observerSeatsAvailable && room->allowSpectate);
-	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
-		LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
+	const Rect& aPanel = layout.panelRect;
 	DrawRoomPanel(g, aPanel, RelaySlateUi::Colors::PanelBg);
 	if (mAvatarPickerOpen)
 	{
@@ -842,7 +1025,7 @@ void RelayLobbyDialog::Draw(Graphics* g)
 		DrawWaitingRoom(g, aPanel, *aRoom);
 	else
 	{
-		DrawRooms(g, aPanel);
+		DrawRooms(g, layout);
 	}
 	{
 		Graphics toastG(*g);
@@ -1091,9 +1274,10 @@ void RelayLobbyDialog::Update()
 				return left.id < right.id;
 			return left.address < right.address;
 		});
-		const int aLastPage = std::max(0, (static_cast<int>(mRooms.size()) - 1) / RoomRowCount);
+		const int aRowsPerPage = ComputeLobbyLayout().rowsPerPage;
+		const int aLastPage = std::max(0, (static_cast<int>(mRooms.size()) - 1) / aRowsPerPage);
 		if (const auto* aRoom = SelectedRoom())
-			mRoomPage = static_cast<int>(aRoom - mRooms.data()) / RoomRowCount;
+			mRoomPage = static_cast<int>(aRoom - mRooms.data()) / aRowsPerPage;
 		else
 		{
 			mSelectedRoomId.clear();
@@ -1402,16 +1586,15 @@ void RelayLobbyDialog::OpenOnlineDialog(bool theInvitation)
 #endif
 
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
-void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
+void RelayLobbyDialog::DrawRooms(Graphics* g, const LobbyLayout& theLayout)
 {
-	const int aLeft = GetLeft() + 18;
-	const int aWidth = GetWidth() - 36;
-	const int aCenter = aLeft + aWidth / 2;
 	const int aMouseX = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int aMouseY = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
+	const bool aMouseDown = mWidgetManager && mWidgetManager->IsLeftButtonDown();
+	Sexy::_Font* bodyFont = RelaySlateUi::BodyFont();
 
-	// 1. Top dual-zone compact function bar: Left = local player card; Right = [Public | LAN] + Server / Cloud pills.
-	const Rect aPlayerCard = LobbyPlayerCardRect();
+	// 1. Top dual-zone compact function bar: Left = local player card; Right = [Public | LAN] + Server pill.
+	const Rect& aPlayerCard = theLayout.playerCard;
 	const RelaySlateUi::Box playerBox{aPlayerCard.mX, aPlayerCard.mY, aPlayerCard.mWidth, aPlayerCard.mHeight};
 	RelaySlateUi::DrawSecondaryPanel(g, playerBox, false);
 
@@ -1431,15 +1614,16 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			showSelfQq ? mApp->SelfQqAvatarRev() : 0);
 	}
 
-	const Rect aChangePill(aPlayerCard.mX + aPlayerCard.mWidth - 68, aPlayerCard.mY + 11, 62, 22);
+	const Rect& aChangePill = theLayout.changeAvatarPill;
 	RelaySlateUi::DrawSlateButton(g, {aChangePill.mX, aChangePill.mY, aChangePill.mWidth, aChangePill.mHeight},
 		mApp->GetString("RELAY_LOBBY_CHANGE_AVATAR", "Change Avatar"),
-		false, aChangePill.Contains(aMouseX, aMouseY), !mApp->mRelay);
+		false, aChangePill.Contains(aMouseX, aMouseY), !mApp->mRelay, bodyFont,
+		aMouseDown && aChangePill.Contains(aMouseX, aMouseY));
 
 	const int aNameX = aThumb.mX + aThumb.mWidth + 8;
 	const int aNameW = std::max(24, aChangePill.mX - aNameX - 6);
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_LOCAL_PLAYER", "Local player"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
+		bodyFont, RelaySlateUi::Colors::TextSecondary,
 		{aNameX, aPlayerCard.mY + 4, aNameW, 16}, DS_ALIGN_LEFT);
 	if (mApp->mPlayerInfo)
 		RelaySlateUi::DrawTextClipped(g, mApp->mPlayerInfo->mName,
@@ -1448,6 +1632,8 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 
 #ifdef PVZ_RELAY_ONLINE
 	const auto drawModeTab = [&](const Rect& r, const std::string& label, bool active) {
+		if (r.mWidth <= 0 || r.mHeight <= 0)
+			return;
 		const bool enabled = !mApp->mRelay;
 		const bool hovered = enabled && r.Contains(aMouseX, aMouseY);
 		const Color bg = !enabled ? RelaySlateUi::Colors::DisabledBg
@@ -1462,19 +1648,16 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		if (enabled && active)
 			BattleHud::DrawBeveledOutline(g, r.mX + 1, r.mY + 1, std::max(0, r.mWidth - 2), std::max(0, r.mHeight - 2), 1,
 				Color(232, 186, 84, 185));
-		RelaySlateUi::DrawTextClipped(g, label, RelaySlateUi::BodyFont(), textCol,
+		RelaySlateUi::DrawTextClipped(g, label, bodyFont, textCol,
 			{r.mX + 4, r.mY, std::max(1, r.mWidth - 8), r.mHeight}, DS_ALIGN_CENTER, enabled && active);
 	};
-	const Rect aPubTab = LobbyPublicTabRect();
-	const Rect aLanTab = LobbyLanTabRect();
-	drawModeTab(aPubTab, mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"), mBrowseOnline);
+	drawModeTab(theLayout.publicTab, mApp->GetString("RELAY_ONLINE_SWITCH_PUBLIC", "Online Rooms"), mBrowseOnline);
 #ifdef _WIN32
-	drawModeTab(aLanTab, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"), !mBrowseOnline);
+	drawModeTab(theLayout.lanTab, mApp->GetString("RELAY_ONLINE_SWITCH_LAN", "LAN Rooms"), !mBrowseOnline);
 #endif
-	// Full-width server info capsule (cool slate, unified colon format, aligned with Public | LAN tabs above)
 	if (mBrowseOnline)
 	{
-		const Rect aServerPill = LobbyServerPillRect();
+		const Rect& aServerPill = theLayout.serverPill;
 		const auto aServerName = mOnlineServer.Label();
 		const std::string aServerLabel = aServerName.empty()
 			? mApp->GetString("RELAY_ONLINE_SERVERS", "Servers")
@@ -1487,37 +1670,33 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 		const Color textCol = !enabled ? RelaySlateUi::Colors::DisabledText : RelaySlateUi::Colors::StatusText;
 		RelaySlateUi::DrawClosedBeveledBox(g, {aServerPill.mX, aServerPill.mY, aServerPill.mWidth, aServerPill.mHeight},
 			2, bg, border, 1, false);
-		RelaySlateUi::DrawTextClipped(g, aServerLabel, RelaySlateUi::BodyFont(), textCol,
+		RelaySlateUi::DrawTextClipped(g, aServerLabel, bodyFont, textCol,
 			{aServerPill.mX + 6, aServerPill.mY, std::max(1, aServerPill.mWidth - 12), aServerPill.mHeight}, DS_ALIGN_CENTER);
 	}
 #endif
 
-	// 2. Middle recessed dark-slate room list container.
-	const Rect aListBox(aLeft, GetTop() + 56, aWidth, 160);
+	// 2. Middle recessed dark-slate room list container (elastic height).
+	const Rect& aListBox = theLayout.listBox;
 	RelaySlateUi::DrawSecondaryPanel(g, {aListBox.mX, aListBox.mY, aListBox.mWidth, aListBox.mHeight}, false);
 
-	// Fixed table header row.
+	// Fixed table header row with symmetric column alignment.
+	const Rect& aHdr = theLayout.listHeaderBar;
 	{
 		g->SetColor(Color(30, 39, 56, 245));
-		g->FillRect(aListBox.mX + 2, aListBox.mY + 2, std::max(0, aListBox.mWidth - 4), 18);
+		g->FillRect(aHdr.mX, aHdr.mY, aHdr.mWidth, aHdr.mHeight);
 	}
-	const int aRowLeft = aLeft + 6;
-	const int aRowW = aWidth - 12;
-	const int aColNameW = aRowW * 30 / 100;
-	const int aColHostW = aRowW * 20 / 100;
-	const int aColInfoX = aRowLeft + aColNameW + aColHostW;
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_ROOM", "Room"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + 6, aListBox.mY + 2, aColNameW - 8, 18}, DS_ALIGN_LEFT);
+		bodyFont, RelaySlateUi::Colors::MutedLightText, {theLayout.colRoomX, aHdr.mY, theLayout.colRoomW - 8, aHdr.mHeight}, DS_ALIGN_LEFT);
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_HOST", "Host"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + aColNameW, aListBox.mY + 2, aColHostW - 6, 18}, DS_ALIGN_LEFT);
+		bodyFont, RelaySlateUi::Colors::MutedLightText, {theLayout.colHostX, aHdr.mY, theLayout.colHostW - 6, aHdr.mHeight}, DS_ALIGN_LEFT);
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_INFO", "Players / Mode"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aColInfoX, aListBox.mY + 2, 130, 18}, DS_ALIGN_LEFT);
+		bodyFont, RelaySlateUi::Colors::MutedLightText, {theLayout.colInfoX, aHdr.mY, theLayout.colInfoW, aHdr.mHeight}, DS_ALIGN_LEFT);
 	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_COL_ACTIONS", "Actions"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText, {aRowLeft + aRowW - 114, aListBox.mY + 2, 110, 18}, DS_ALIGN_CENTER);
+		bodyFont, RelaySlateUi::Colors::MutedLightText, {theLayout.colActionsX, aHdr.mY, theLayout.colActionsW, aHdr.mHeight}, DS_ALIGN_CENTER);
 	{
 		Graphics divG(*g);
 		divG.SetColor(Color(68, 82, 108, 220));
-		divG.FillRect(aListBox.mX + 2, aListBox.mY + 20, std::max(0, aListBox.mWidth - 4), 1);
+		divG.FillRect(aHdr.mX, aHdr.mY + aHdr.mHeight, aHdr.mWidth, 1);
 	}
 
 	auto aHint = mApp->GetString("RELAY_ROOMS_FALLBACK", "Create a room or enter the host's address.");
@@ -1529,22 +1708,24 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 
 	if (mRooms.empty())
 	{
+		const int emptyCenterY = aHdr.mY + aHdr.mHeight + (theLayout.footerBar.mY - (aHdr.mY + aHdr.mHeight)) / 2;
 		RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOMS_NONE", "No rooms found"),
 			RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
-			{aListBox.mX + 12, aListBox.mY + 60, aListBox.mWidth - 24, 24}, DS_ALIGN_CENTER);
-		RelaySlateUi::DrawTextClipped(g, aHint, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
-			{aListBox.mX + 12, aListBox.mY + 88, aListBox.mWidth - 24, 20}, DS_ALIGN_CENTER);
+			{aListBox.mX + 12, emptyCenterY - 22, aListBox.mWidth - 24, 24}, DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, aHint, bodyFont, RelaySlateUi::Colors::TextSecondary,
+			{aListBox.mX + 12, emptyCenterY + 4, aListBox.mWidth - 24, 20}, DS_ALIGN_CENTER);
 	}
 	else
 	{
-		const int aStart = mRoomPage * RoomRowCount;
-		const int aEnd = std::min(aStart + RoomRowCount, static_cast<int>(mRooms.size()));
+		const int aStart = mRoomPage * theLayout.rowsPerPage;
+		const int aEnd = std::min(aStart + theLayout.rowsPerPage, static_cast<int>(mRooms.size()));
 		for (int i = aStart; i < aEnd; ++i)
 		{
 			const int rowIdx = i - aStart;
 			const auto& aRoom = mRooms[i];
-			const auto& aButton = *mRoomRows[rowIdx];
-			const Rect aRow(aButton.mX, aButton.mY, aButton.mWidth, aButton.mHeight);
+			const Rect& aRow = theLayout.rowRects[static_cast<std::size_t>(rowIdx)];
+			const Rect& aJoinRect = theLayout.joinRects[static_cast<std::size_t>(rowIdx)];
+			const Rect& aWatchRect = theLayout.watchRects[static_cast<std::size_t>(rowIdx)];
 			const bool rowHovered = aRow.Contains(aMouseX, aMouseY);
 			const Color rowBg = rowHovered ? Color(48, 62, 86, 235)
 				: (rowIdx % 2 == 0) ? Color(28, 36, 52, 220) : Color(34, 44, 62, 220);
@@ -1555,121 +1736,115 @@ void RelayLobbyDialog::DrawRooms(Graphics* g, const Rect& thePanel)
 			const auto aHost = aRoom.host.empty() ? mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player") : aRoom.host;
 			const auto aName = !aRoom.name.empty() ? aRoom.name
 				: std::vformat(mApp->GetString("RELAY_ROOM_DEFAULT_NAMED", "{}'s Room"), std::make_format_args(aHost));
-			RelaySlateUi::DrawTextClipped(g, aName, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextPrimary,
-				{aRow.mX + 6, aRow.mY, aColNameW - 10, aRow.mHeight}, DS_ALIGN_LEFT);
-			RelaySlateUi::DrawTextClipped(g, aHost, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
-				{aRow.mX + aColNameW, aRow.mY, aColHostW - 6, aRow.mHeight}, DS_ALIGN_LEFT);
+			RelaySlateUi::DrawTextClipped(g, aName, bodyFont, RelaySlateUi::Colors::TextPrimary,
+				{theLayout.colRoomX, aRow.mY, theLayout.colRoomW - 10, aRow.mHeight}, DS_ALIGN_LEFT);
+			RelaySlateUi::DrawTextClipped(g, aHost, bodyFont, RelaySlateUi::Colors::MutedLightText,
+				{theLayout.colHostX, aRow.mY, theLayout.colHostW - 6, aRow.mHeight}, DS_ALIGN_LEFT);
 
-			const auto aLock = aRoom.locked ? mApp->GetString("RELAY_ROOM_LOCKED", "Locked")
-				: mApp->GetString("RELAY_ROOM_OPEN", "Open");
-			const std::string aModeTag = aRoom.gameMode == RelayClient::GameMode::Score
-				? mApp->GetString("RELAY_MODE_TAG_SCORE", "[Score]")
-				: mApp->GetString("RELAY_MODE_TAG_RACE", "[Race]");
-			const std::string aDiffStr = aRoom.gameMode == RelayClient::GameMode::Score
-				? mApp->GetString("RELAY_MODE_SCORE_DIFF_LOCKED", "Score Fixed")
-				: RelayDifficultyName(*mApp, aRoom.difficulty);
-			const std::string aDetails = std::format("{} {}/{} · {} · {}", aModeTag, aRoom.occupied, aRoom.capacity, aDiffStr, aLock);
-			const Rect aJoinRect = RoomRowJoinRect(rowIdx);
-			const Rect aWatchRect = RoomRowWatchRect(rowIdx);
-			RelaySlateUi::DrawTextClipped(g, aDetails, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::MutedLightText,
-				{aColInfoX, aRow.mY, std::max(20, aJoinRect.mX - aColInfoX - 6), aRow.mHeight}, DS_ALIGN_LEFT);
+			// Mode micro-capsule + players/difficulty info (never routed through PvzpStringTranslate).
+			const bool isScore = aRoom.gameMode == RelayClient::GameMode::Score;
+			const std::string modeLabel = isScore
+				? mApp->GetString("RELAY_MODE_SHORT_SCORE", "Score")
+				: mApp->GetString("RELAY_MODE_SHORT_RACE", "Race");
+			constexpr int pillH = 18;
+			const int pillW = std::max(34, (bodyFont ? bodyFont->StringWidth(modeLabel) : 26) + 12);
+			const int pillY = aRow.mY + (aRow.mHeight - pillH) / 2;
+			const RelaySlateUi::Box modePill{theLayout.colInfoX, pillY, pillW, pillH};
+			RelaySlateUi::DrawClosedBeveledBox(g, modePill, 2,
+				isScore ? Color(232, 186, 84, 240) : Color(42, 58, 86, 235),
+				isScore ? Color(245, 215, 110, 255) : Color(96, 128, 172, 255), 1, false);
+			RelaySlateUi::DrawTextClipped(g, modeLabel, bodyFont,
+				isScore ? Color(30, 24, 16) : Color(220, 232, 250),
+				{modePill.x + 2, modePill.y, std::max(1, modePill.w - 4), modePill.h}, DS_ALIGN_CENTER, false);
+
+			const int detailX = modePill.Right() + 6;
+			const int detailW = std::max(16, aJoinRect.mX - detailX - 6);
+			const std::string aDetails = isScore
+				? std::format("{}/{}", aRoom.occupied, aRoom.capacity)
+				: std::format("{}/{} · {}", aRoom.occupied, aRoom.capacity, RelayDifficultyName(*mApp, aRoom.difficulty));
+			RelaySlateUi::DrawTextClipped(g, aDetails, bodyFont, RelaySlateUi::Colors::MutedLightText,
+				{detailX, aRow.mY, detailW, aRow.mHeight}, DS_ALIGN_LEFT);
 
 			const bool canJoin = CanJoinListing(aRoom) && !mApp->mRelay;
-			const std::string aJoinLabel = aRoom.locked
-				? mApp->GetString("RELAY_LOBBY_ENTER_PASSWORD", "Password")
-				: mApp->GetString("RELAY_LOBBY_QUICK_JOIN", "Join");
+			std::string aJoinLabel;
+			if (aRoom.started)
+				aJoinLabel = mApp->GetString("RELAY_LOBBY_IN_GAME", "In Game");
+			else if (!CanJoinListing(aRoom))
+				aJoinLabel = mApp->GetString("RELAY_LOBBY_ROOM_FULL", "Full");
+			else if (aRoom.locked)
+				aJoinLabel = mApp->GetString("RELAY_LOBBY_ENTER_PASSWORD", "Password");
+			else
+				aJoinLabel = mApp->GetString("RELAY_LOBBY_QUICK_JOIN", "Join");
+			const bool joinHover = canJoin && aJoinRect.Contains(aMouseX, aMouseY);
 			RelaySlateUi::DrawSlateButton(g, {aJoinRect.mX, aJoinRect.mY, aJoinRect.mWidth, aJoinRect.mHeight},
-				aJoinLabel, true, canJoin && aJoinRect.Contains(aMouseX, aMouseY), canJoin, RelaySlateUi::BodyFont());
+				aJoinLabel, true, joinHover, canJoin, bodyFont, aMouseDown && joinHover);
 			const bool canWatch = aRoom.allowSpectate && !mApp->mRelay;
+			const bool watchHover = canWatch && aWatchRect.Contains(aMouseX, aMouseY);
 			RelaySlateUi::DrawSlateButton(g, {aWatchRect.mX, aWatchRect.mY, aWatchRect.mWidth, aWatchRect.mHeight},
 				mApp->GetString("RELAY_ROOM_WATCH_JOIN", "Spectate"),
-				false, canWatch && aWatchRect.Contains(aMouseX, aMouseY), canWatch, RelaySlateUi::BodyFont());
+				false, watchHover, canWatch, bodyFont, aMouseDown && watchHover);
 		}
 	}
 
-	// List footer bar: hint on left, page indicator in center, compact Refresh button on right.
-	const Rect aRefreshRect = LobbyRefreshPillRect();
+	// List footer bar: hint left-aligned, right-aligned [Prev] 1/2 [Next]  [Refresh].
 	RelaySlateUi::DrawTextClipped(g,
 		mApp->GetString("RELAY_LOBBY_ROW_HINT_BUTTONS", "Click Join or Spectate to enter a room"),
-		RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextSecondary,
-		{aListBox.mX + 8, aRefreshRect.mY, std::max(20, aRefreshRect.mX - aListBox.mX - 16), aRefreshRect.mHeight}, DS_ALIGN_LEFT);
-	if (static_cast<int>(mRooms.size()) > RoomRowCount)
+		bodyFont, RelaySlateUi::Colors::TextSecondary,
+		{theLayout.footerHint.mX, theLayout.footerHint.mY, theLayout.footerHint.mWidth, theLayout.footerHint.mHeight}, DS_ALIGN_LEFT);
+	if (theLayout.hasPages)
 	{
-		const int aPage = mRoomPage + 1;
-		const int aPages = (static_cast<int>(mRooms.size()) + RoomRowCount - 1) / RoomRowCount;
-		RelaySlateUi::DrawTextClipped(g, std::format("{}/{}", aPage, aPages), RelaySlateUi::BodyFont(),
-			RelaySlateUi::Colors::MutedLightText, {aCenter - 36, aRefreshRect.mY, 72, aRefreshRect.mHeight}, DS_ALIGN_CENTER);
+		const bool prevEnabled = !mApp->mRelay && mRoomPage > 0;
+		const bool nextEnabled = !mApp->mRelay && (mRoomPage + 1) < theLayout.totalPages;
+		const bool prevHover = prevEnabled && theLayout.prevPageBtn.Contains(aMouseX, aMouseY);
+		const bool nextHover = nextEnabled && theLayout.nextPageBtn.Contains(aMouseX, aMouseY);
+		RelaySlateUi::DrawSlateButton(g,
+			{theLayout.prevPageBtn.mX, theLayout.prevPageBtn.mY, theLayout.prevPageBtn.mWidth, theLayout.prevPageBtn.mHeight},
+			mApp->GetString("RELAY_ROOMS_PREVIOUS", "Previous"),
+			false, prevHover, prevEnabled, bodyFont, aMouseDown && prevHover);
+		RelaySlateUi::DrawTextClipped(g, std::format("{}/{}", std::clamp(mRoomPage + 1, 1, theLayout.totalPages), theLayout.totalPages),
+			bodyFont, RelaySlateUi::Colors::MutedLightText,
+			{theLayout.pageIndicator.mX, theLayout.pageIndicator.mY, theLayout.pageIndicator.mWidth, theLayout.pageIndicator.mHeight},
+			DS_ALIGN_CENTER);
+		RelaySlateUi::DrawSlateButton(g,
+			{theLayout.nextPageBtn.mX, theLayout.nextPageBtn.mY, theLayout.nextPageBtn.mWidth, theLayout.nextPageBtn.mHeight},
+			mApp->GetString("RELAY_ROOMS_NEXT", "Next"),
+			false, nextHover, nextEnabled, bodyFont, aMouseDown && nextHover);
 	}
-	RelaySlateUi::DrawSlateButton(g, {aRefreshRect.mX, aRefreshRect.mY, aRefreshRect.mWidth, aRefreshRect.mHeight},
+	const bool refreshEnabled = !mApp->mRelay;
+	const bool refreshHover = refreshEnabled && theLayout.refreshBtn.Contains(aMouseX, aMouseY);
+	RelaySlateUi::DrawSlateButton(g,
+		{theLayout.refreshBtn.mX, theLayout.refreshBtn.mY, theLayout.refreshBtn.mWidth, theLayout.refreshBtn.mHeight},
 		mApp->GetString("RELAY_LOBBY_REFRESH", "Refresh"),
-		false, aRefreshRect.Contains(aMouseX, aMouseY), !mApp->mRelay, RelaySlateUi::BodyFont());
+		false, refreshHover, refreshEnabled, bodyFont, aMouseDown && refreshHover);
 
-	// Middle bottom row: Create Room (native gray stone button + warm-gold #F5D76E text) + sibling stone buttons (#F2F6FC text)
+	// Bottom row inside panelRect: Create Room (native gray stone button + warm-gold #F5D76E text) + sibling stone buttons (#F2F6FC text).
 	if (mRoomButton && mRoomButton->mVisible && mRoomButton->mWidth > 0)
 	{
 		const bool disabled = mRoomButton->mDisabled;
 		const bool isDown = !disabled && mRoomButton->IsButtonDown();
 		const bool isHover = !disabled && mRoomButton->mIsOver;
-		DrawStoneButton(g, mRoomButton->mX, mRoomButton->mY, mRoomButton->mWidth, mRoomButton->mHeight,
-			isDown, isHover, "");
-		const Color textCol = disabled ? Color(165, 172, 184, 200) : RelaySlateUi::Colors::TextTitle;
-		RelaySlateUi::DrawTextClipped(g, mRoomButton->mLabel, RelaySlateUi::HeadingFont(), textCol,
-			{mRoomButton->mX + 6, mRoomButton->mY + (isDown ? 1 : 0), std::max(1, mRoomButton->mWidth - 12), mRoomButton->mHeight},
-			DS_ALIGN_CENTER, !disabled);
+		RelaySlateUi::DrawCustomStoneButton(g, mRoomButton, true, RelaySlateUi::HeadingFont(mUiScale));
+		(void)isDown;
+		(void)isHover;
 	}
 	const auto drawWhiteStoneButton = [&](const std::unique_ptr<LawnStoneButton>& btn) {
 		if (!btn || !btn->mVisible || btn->mWidth <= 0)
 			return;
-		const bool isDown = btn->IsButtonDown();
-		DrawStoneButton(g, btn->mX, btn->mY, btn->mWidth, btn->mHeight, isDown, btn->mIsOver, "");
-		const Color textCol = btn->mDisabled ? RelaySlateUi::Colors::DisabledText : RelaySlateUi::Colors::TextPrimary;
-		RelaySlateUi::DrawTextClipped(g, btn->mLabel, RelaySlateUi::HeadingFont(), textCol,
-			{btn->mX + 6, btn->mY + (isDown ? 1 : 0), std::max(1, btn->mWidth - 12), btn->mHeight},
-			DS_ALIGN_CENTER, !btn->mDisabled);
+		RelaySlateUi::DrawCustomStoneButton(g, btn, false, RelaySlateUi::HeadingFont(mUiScale));
 	};
 #ifdef PVZ_RELAY_ONLINE
 	drawWhiteStoneButton(mInviteButton);
 	drawWhiteStoneButton(mServerButton);
 #endif
 	drawWhiteStoneButton(mDirectButton);
-	RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false);
+	RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false, RelaySlateUi::ButtonFont(mUiScale));
 
-	std::string aNotice = mApp->mRelayLobbyNotice;
-	bool isError = !aNotice.empty();
-	if (mLeavingRoom)
+	if (!theLayout.noticeText.empty() && theLayout.noticeRect.mWidth > 0)
 	{
-		aNotice = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
-		isError = false;
-	}
-	else if (mApp->mRelay)
-	{
-		aNotice = mApp->GetString("RELAY_CONNECTING", "Connecting to server...");
-		isError = false;
-	}
-	else if (!isError)
-	{
-		const auto* aSelected = SelectedRoom();
-		if (aSelected && !CanJoinListing(*aSelected) && aSelected->occupied >= aSelected->capacity)
-			aNotice = RelayRoomError(*mApp, "FULL");
-#ifdef PVZ_RELAY_ONLINE
-		else if (mBrowseOnline && mPublicUnavailable && mPublicError != "NO_SERVER" && !mPublicError.empty())
-		{
-			aNotice = RelayServerError(*mApp, mPublicError);
-			isError = mPublicError != "LOCAL_PERMISSION_PENDING" && mPublicError != "CHECKING_SERVER" &&
-				mPublicError != "FETCHING_OFFICIAL_LIST";
-			const auto aName = mOnlineServer.Label();
-			if (isError && !aName.empty())
-				aNotice = std::vformat(mApp->GetString("RELAY_ONLINE_NODE_FAILURE", "{}: {}"),
-					std::make_format_args(aName, aNotice));
-		}
-#endif
-	}
-	if (!aNotice.empty())
-	{
-		// Positioned with clean vertical breathing room between list box bottom (GetTop()+216) and Create Room top (GetTop()+236)
-		RelaySlateUi::DrawTextClipped(g, aNotice, RelaySlateUi::BodyFont(),
-			isError ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextTitle,
-			{aLeft, GetTop() + 217, aWidth, 14}, DS_ALIGN_LEFT, true);
+		RelaySlateUi::DrawTextClipped(g, theLayout.noticeText, bodyFont,
+			theLayout.noticeIsError ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextTitle,
+			{theLayout.noticeRect.mX, theLayout.noticeRect.mY, theLayout.noticeRect.mWidth, theLayout.noticeRect.mHeight},
+			DS_ALIGN_LEFT, true);
 	}
 }
 
@@ -1837,7 +2012,9 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	const auto layout = ComputeWaitingRoomLayout(thePanel, theRoom);
 	const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
-	const bool isConnected = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && theRoom.phase == 'W';
+	const bool isWaiting = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && theRoom.phase == 'W';
+	const bool canBrowseInLobby = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
+		(theRoom.phase == 'W' || theRoom.phase == 'F');
 	const auto* hostMember = SeatMember(theRoom, theRoom.host);
 	const std::string hostName = hostMember ? PlayerName(*mApp, *hostMember)
 		: mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
@@ -1851,19 +2028,19 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	{
 		RelaySlateUi::DrawSlateButton(g, layout.settingsBtn,
 			mApp->GetString("RELAY_ROOM_SETTINGS", "Room Settings"),
-			false, isConnected && layout.settingsBtn.Contains(mx, my), isConnected);
+			false, canBrowseInLobby && layout.settingsBtn.Contains(mx, my), canBrowseInLobby);
 	}
 	if (!layout.copyInviteBtn.Empty())
 	{
 		RelaySlateUi::DrawSlateButton(g, layout.copyInviteBtn,
 			mApp->GetString("RELAY_ONLINE_COPY_INVITE", "Copy Invite"),
-			false, isConnected && layout.copyInviteBtn.Contains(mx, my), isConnected);
+			false, canBrowseInLobby && layout.copyInviteBtn.Contains(mx, my), canBrowseInLobby);
 	}
 	if (!layout.avatarBtn.Empty())
 	{
 		RelaySlateUi::DrawSlateButton(g, layout.avatarBtn,
 			mApp->GetString("RELAY_LOBBY_AVATAR", "Avatar"),
-			false, isConnected && layout.avatarBtn.Contains(mx, my), isConnected);
+			false, canBrowseInLobby && layout.avatarBtn.Contains(mx, my), canBrowseInLobby);
 	}
 
 	// Row 2: Dedicated full-width 4-pill room info bar (auto-fitted widths, never truncated)
@@ -1975,7 +2152,7 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	{
 		RelaySlateUi::DrawDangerButton(g, layout.splitCoopBtn,
 			mApp->GetString("RELAY_ROOM_COOP_SPLIT", "Leave Co-op"),
-			isConnected && layout.splitCoopBtn.Contains(mx, my), isConnected);
+			isWaiting && layout.splitCoopBtn.Contains(mx, my), isWaiting);
 	}
 	// Draw compact "Request 2P" buttons inside occupied main seats for observers
 	for (int i = 0; i < theRoom.capacity && i < MaxSeats; ++i)
@@ -1984,7 +2161,7 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 		{
 			RelaySlateUi::DrawSlateButton(g, layout.seatApply2pBtns[i],
 				mApp->GetString("RELAY_ROOM_APPLY_2P", "Request 2P"),
-				true, isConnected && layout.seatApply2pBtns[i].Contains(mx, my), isConnected);
+				true, isWaiting && layout.seatApply2pBtns[i].Contains(mx, my), isWaiting);
 		}
 	}
 
@@ -2077,6 +2254,15 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 			aPrompt = mApp->GetString("RELAY_MATCH_LOADING", "Waiting for all lawns to load...");
 		else if (auto wait = ResumeWaitStatus(*mApp, theRoom); theRoom.self == theRoom.host && !wait.empty())
 			aPrompt = std::move(wait);
+		else if (theRoom.phase == 'F')
+		{
+			const uint64_t remMs = mApp->mRelay ? mApp->mRelay->GetFinishRemainingMs() : 0;
+			const uint64_t remSec = (remMs + 999) / 1000;
+			aPrompt = remSec > 0
+				? std::vformat(mApp->GetString("RELAY_ROOM_FINISH_SETTLING", "Finalizing match results ({}s)..."),
+					std::make_format_args(remSec))
+				: mApp->GetString("RELAY_ROOM_FINISH_SETTLING_SOON", "Finalizing match results...");
+		}
 		else if (theRoom.coopRole == RelayCoop::Role::P2 && theRoom.phase != 'W')
 			aPrompt = CoopPhaseLabel(*mApp, *mApp->mRelay);
 		else if (theRoom.coopIncoming)
@@ -2127,7 +2313,8 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 
 		const auto& aNotice = mRoomStatus.empty() ? mApp->mRelayLobbyNotice : mRoomStatus;
 		const std::string lineText = !aNotice.empty() ? aNotice : aPrompt;
-		const Color lineCol = !aNotice.empty() ? RelaySlateUi::Colors::TextCoral : RelaySlateUi::Colors::TextSecondary;
+		const Color lineCol = !aNotice.empty() ? RelaySlateUi::Colors::TextCoral
+			: (theRoom.phase == 'F' ? RelaySlateUi::Colors::TextTitle : RelaySlateUi::Colors::TextSecondary);
 		if (!lineText.empty())
 		{
 			RelaySlateUi::DrawTextClipped(g, lineText, RelaySlateUi::BodyFont(), lineCol,
@@ -2196,19 +2383,18 @@ void RelayLobbyDialog::DrawSeatHexTooltip(Graphics* g, const Rect& thePanel, con
 void RelayLobbyDialog::DrawMemberProfile(Graphics* g, const Rect& thePanel, const RelayClient::RoomMember& theMember)
 {
 	const int aCenter = thePanel.mX + thePanel.mWidth / 2;
-	PvzpDrawString(g, mApp->GetString("RELAY_ROOM_PLAYER_PROFILE", "Player Profile"), aCenter, thePanel.mY + 35,
-		FONT_DWARVENTODCRAFT18, Gold, DS_ALIGN_CENTER);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_ROOM_PLAYER_PROFILE", "Player Profile"),
+		RelaySlateUi::TitleFont(), RelaySlateUi::Colors::TextTitle,
+		{thePanel.mX + 16, thePanel.mY + 14, thePanel.mWidth - 32, 26}, DS_ALIGN_CENTER, true);
 	const Rect aPortrait(aCenter - 61, thePanel.mY + 53, 122, 122);
 	DrawRoomPanel(g, aPortrait, Color(52, 60, 34));
 	mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aPortrait.mX + 10, aPortrait.mY + 10, 102, 102),
 		theMember.avatar, theMember.avatarToken, theMember.avatarRev);
 
 	const auto aName = PlayerName(*mApp, theMember);
-	const int aLeft = thePanel.mX + 16;
-	const int aTextLeft = std::max(aLeft, aCenter - FONT_DWARVENTODCRAFT18->StringWidth(aName) / 2);
-	DrawClippedLine(g, aName, FONT_DWARVENTODCRAFT18, Parchment, aTextLeft, thePanel.mY + 209,
-		thePanel.mX + thePanel.mWidth - 16 - aTextLeft);
-	RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false);
+	RelaySlateUi::DrawTextClipped(g, aName, RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+		{thePanel.mX + 16, thePanel.mY + 190, thePanel.mWidth - 32, 24}, DS_ALIGN_CENTER, true);
+	RelaySlateUi::DrawCustomStoneButton(g, mLawnNoButton, false, RelaySlateUi::ButtonFont(mUiScale));
 }
 
 void RelayLobbyDialog::DrawRoomSeat(Graphics* g, const RoomInfo& theRoom, const LawnStoneButton& theTile, int theSeat)
@@ -2459,36 +2645,29 @@ const RelayLobbyDialog::RoomListing* RelayLobbyDialog::SelectedRoom() const
 
 void RelayLobbyDialog::UpdateRoomControls()
 {
+	const auto lobbyLayout = ComputeLobbyLayout();
 	const auto* aRoom = WaitingRoom();
-	const auto* aListing = SelectedRoom();
 	const auto* aMember = aRoom ? SeatMember(*aRoom, mInspectedSeat) : nullptr;
 	const bool hasSelection = aMember && aMember->id == mInspectedMember;
 	const bool isViewingProfile = hasSelection && mShowingProfile;
-	const int aOffset = mRoomPage * RoomRowCount;
 	const bool isInRoom = aRoom != nullptr;
 	const bool isObserver = isInRoom && aRoom->observerSeat != 0;
 	const bool isPartner = isInRoom && aRoom->coopRole == RelayCoop::Role::P2;
 	const bool isHost = isInRoom && !isPartner && aRoom->self == aRoom->host;
 	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
+	const bool canBrowseInLobby = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() &&
+		(aRoom->phase == 'W' || aRoom->phase == 'F');
 	const bool isBrowsing = !mApp->mRelay && !mAvatarPickerOpen;
-	const bool canJoin = aListing && CanJoinListing(*aListing);
 	const bool isLoading = mApp->mRelay && !isInRoom;
-	const bool hasPages = static_cast<int>(mRooms.size()) > RoomRowCount;
-	const int aLeft = GetLeft() + 18;
-	const int aWidth = GetWidth() - 36;
-	const int aButtonHeight = IMAGE_BUTTON_LEFT->mHeight;
+	const Rect& aPanel = lobbyLayout.panelRect;
+	const int aLeft = aPanel.mX + 8;
+	const int aWidth = std::max(40, aPanel.mWidth - 16);
+	const int aButtonHeight = lobbyLayout.actionBtnH;
 	const int aCapW = IMAGE_BUTTON_LEFT->mWidth + IMAGE_BUTTON_RIGHT->mWidth;
 	const int aMidW = std::max(1, IMAGE_BUTTON_MIDDLE->mWidth);
-	const int aMaxTripleW = (aWidth - 2 * 10) / 3;
-	const int aTripleW = aCapW + std::max(0, (aMaxTripleW - aCapW) / aMidW) * aMidW;
-	const int aCenterBtnX = aLeft + (aWidth - aTripleW) / 2;
-	const int aRightBtnX = aLeft + aWidth - aTripleW;
-	const int aLobbyActionY = GetTop() + 236;
 	if (isInRoom)
 	{
 		const bool showObsHeight = aRoom->observerSeatsAvailable && aRoom->allowSpectate;
-		const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
-			LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
 		const auto layout = ComputeWaitingRoomLayout(aPanel, *aRoom);
 		for (int i = 0; i < MaxSeats; ++i)
 		{
@@ -2519,15 +2698,31 @@ void RelayLobbyDialog::UpdateRoomControls()
 	}
 	else
 	{
-		mRoomButton->Resize(aLeft, aLobbyActionY, aTripleW, aButtonHeight);
-		mDirectButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+		mRoomButton->Resize(lobbyLayout.leftBtnX, lobbyLayout.actionBtnY, lobbyLayout.actionBtnW, aButtonHeight);
+		mDirectButton->Resize(lobbyLayout.rightBtnX, lobbyLayout.actionBtnY, lobbyLayout.actionBtnW, aButtonHeight);
 #ifdef PVZ_RELAY_ONLINE
-		mInviteButton->Resize(aCenterBtnX, aLobbyActionY, aTripleW, aButtonHeight);
-		mServerButton->Resize(aRightBtnX, aLobbyActionY, aTripleW, aButtonHeight);
+		mInviteButton->Resize(lobbyLayout.centerBtnX, lobbyLayout.actionBtnY, lobbyLayout.actionBtnW, aButtonHeight);
+		mServerButton->Resize(lobbyLayout.rightBtnX, lobbyLayout.actionBtnY, lobbyLayout.actionBtnW, aButtonHeight);
 #endif
 	}
-	const int anAvatarY = GetTop() + 8;
+	const int anAvatarY = aPanel.mY + 8;
 	mAvatarButton->Move(mAvatarButton->mX, anAvatarY);
+	if (mAvatarPickerOpen)
+	{
+		constexpr int GridPadX = 14;
+		constexpr int ChoiceGap = 8;
+		const int aGridLeft = aPanel.mX + GridPadX;
+		const int aGridW = std::max(100, aPanel.mWidth - GridPadX * 2);
+		const int aChoiceWidth = (aGridW - (AvatarGridCols - 1) * ChoiceGap) / AvatarGridCols;
+		const int aChoiceTop = aPanel.mY + 108;
+		for (int i = 0; i < AvatarPresetCount; ++i)
+		{
+			const int slot = i % AvatarsPerPage;
+			const int col = slot % AvatarGridCols;
+			const int row = slot / AvatarGridCols;
+			mAvatarChoices[i]->Resize(aGridLeft + col * (aChoiceWidth + ChoiceGap), aChoiceTop + row * 80, aChoiceWidth, 74);
+		}
+	}
 #ifdef PVZ_RELAY_ONLINE
 	const bool isOnlineRoom = isInRoom && !aRoom->serverAddress.empty();
 	const bool onlineBlocked = IsOnlineProtocolIncompatible() || IsOnlineHealthBlocked();
@@ -2547,7 +2742,6 @@ void RelayLobbyDialog::UpdateRoomControls()
 		ShowButton(*mBrowseModeButton, false, false);
 #else
 	constexpr bool isOnlineRoom = false;
-	constexpr bool onlineBlocked = false;
 	ShowButton(*mRoomButton, isBrowsing && !isViewingProfile && !mAvatarPickerOpen, isBrowsing);
 	mRoomButton->mBtnNoDraw = isBrowsing;
 	ShowButton(*mDirectButton, !isInRoom && !mAvatarPickerOpen, isBrowsing);
@@ -2556,16 +2750,20 @@ void RelayLobbyDialog::UpdateRoomControls()
 	ShowButton(*mJoinButton, false, false);
 	ShowButton(*mWatchButton, false, false);
 	ShowButton(*mAvatarButton, false, false);
-	ShowButton(*mPreviousButton, isBrowsing && hasPages, mRoomPage > 0);
-	ShowButton(*mNextButton, isBrowsing && hasPages, aOffset + RoomRowCount < static_cast<int>(mRooms.size()));
+	// Legacy crushed stone pagination buttons are permanently replaced by RelaySlateUi footer buttons in DrawRooms/MouseDown.
+	ShowButton(*mPreviousButton, false, false);
+	ShowButton(*mNextButton, false, false);
 	// Disable room-row blank area clicks (anti-Android scroll misclick); Join & Spectate rects handle clicks in MouseDown
 	for (int i = 0; i < RoomRowCount; ++i)
 		ShowButton(*mRoomRows[i], false, false);
 	for (int i = 0; i < MaxSeats; ++i)
 	{
 		const bool seatAllowed = !isInRoom || IsValidResumedSeat(*aRoom, i + 1);
+		const bool seatOccupied = isInRoom && SeatMember(*aRoom, i + 1) != nullptr;
+		const bool seatEnabled = isConnected ? (!isPartner && seatAllowed)
+			: (canBrowseInLobby && seatOccupied);
 		ShowButton(*mSeatButtons[i], isInRoom && i < aRoom->capacity && !isViewingProfile && !mAvatarPickerOpen &&
-			(!isPartner || aRoom->phase == 'W'), isConnected && !isPartner && seatAllowed);
+			(!isPartner || aRoom->phase == 'W' || aRoom->phase == 'F'), seatEnabled);
 		const bool canInvite = isConnected && !isViewingProfile && !mAvatarPickerOpen && !mConfirmKick &&
 			CanInviteCoop(*aRoom, SeatMember(*aRoom, i + 1));
 		ShowButton(*mCoopAvatarButtons[i], canInvite, canInvite);
@@ -2578,7 +2776,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 			!aSelf->coopPartner && !aRoom->observers[i].id;
 		ShowButton(*mObserverButtons[i], show, canMove);
 	}
-	ShowButton(*mProfileButton, hasSelection && !isViewingProfile && !mConfirmKick && !mAvatarPickerOpen, isConnected);
+	ShowButton(*mProfileButton, hasSelection && !isViewingProfile && !mConfirmKick && !mAvatarPickerOpen, canBrowseInLobby);
 	if (isViewingProfile || mAvatarPickerOpen)
 	{
 		if (isViewingProfile)
@@ -2635,7 +2833,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 		}
 	}
 
-	if (isPartner && aRoom->phase != 'W')
+	if (isPartner && aRoom->phase != 'W' && aRoom->phase != 'F')
 	{
 		const bool canPause = mApp->mRelay->IsRoomConnected() && mApp->mRelay->CoopPhase() == RelayCoop::Phase::Playing;
 		LabelButton(*mSeatActionButton, mApp->mRelay->CoopPause().paused
@@ -2694,13 +2892,15 @@ void RelayLobbyDialog::UpdateRoomControls()
 
 void RelayLobbyDialog::ChangeRoomPage(int theStep)
 {
-	const int aPage = std::clamp(mRoomPage + theStep, 0, std::max(0, (static_cast<int>(mRooms.size()) - 1) / RoomRowCount));
+	const int aRowsPerPage = ComputeLobbyLayout().rowsPerPage;
+	const int aPage = std::clamp(mRoomPage + theStep, 0, std::max(0, (static_cast<int>(mRooms.size()) - 1) / aRowsPerPage));
 	if (mRoomPage != aPage)
 	{
 		mRoomPage = aPage;
 		mSelectedRoomId.clear();
 		mSelectedRoomAddress.clear();
 		UpdateRoomControls();
+		MarkDirty();
 	}
 }
 
@@ -2795,7 +2995,7 @@ void RelayLobbyDialog::JoinSelectedRoom(bool theWatch)
 
 void RelayLobbyDialog::SelectRoomRow(int theRow)
 {
-	const int anIndex = mRoomPage * RoomRowCount + theRow;
+	const int anIndex = mRoomPage * ComputeLobbyLayout().rowsPerPage + theRow;
 	if (anIndex < 0 || anIndex >= static_cast<int>(mRooms.size()))
 		return;
 	mSelectedRoomId = mRooms[anIndex].id;
@@ -2815,13 +3015,24 @@ void RelayLobbyDialog::ClearSeatSelection()
 void RelayLobbyDialog::SelectSeat(int theSeat)
 {
 	const auto* aRoom = WaitingRoom();
-	if (!aRoom || theSeat > aRoom->capacity || !mApp->mRelay->IsRoomConnected() || mLeavingRoom || aRoom->phase != 'W')
+	if (!aRoom || theSeat > aRoom->capacity || !mApp->mRelay->IsRoomConnected() || mLeavingRoom ||
+		(aRoom->phase != 'W' && aRoom->phase != 'F'))
 		return;
 
 	mSeatCursor = theSeat;
 	mRoomStatus.clear();
 	mApp->mRelayLobbyNotice.clear();
 	ClearSeatSelection();
+	if (aRoom->phase == 'F')
+	{
+		if (const auto* aMember = SeatMember(*aRoom, theSeat))
+		{
+			mInspectedSeat = theSeat;
+			mInspectedMember = aMember->id;
+		}
+		UpdateRoomControls();
+		return;
+	}
 	if (aRoom->observerSeat)
 	{
 		if (const auto* member = SeatMember(*aRoom, theSeat))
@@ -2901,23 +3112,28 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 {
 	const int aMouseX = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int aMouseY = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
-	PvzpDrawString(g, mApp->GetString("RELAY_LOBBY_PICK_AVATAR", "Choose an avatar"),
-		thePanel.mX + 14, thePanel.mY + 22, FONT_DWARVENTODCRAFT15, Parchment, DS_ALIGN_LEFT);
+	RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_LOBBY_PICK_AVATAR", "Choose an avatar"),
+		RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+		{thePanel.mX + 14, thePanel.mY + 6, std::max(80, thePanel.mWidth - 96), 20}, DS_ALIGN_LEFT, true);
 
 	const int aTotalPages = std::max(1, (AvatarPresetCount + AvatarsPerPage - 1) / AvatarsPerPage);
 	if (aTotalPages > 1)
 	{
-		PvzpDrawString(g, std::format("{}/{}", mAvatarPage + 1, aTotalPages),
-			thePanel.mX + thePanel.mWidth - 16, thePanel.mY + 22, FONT_BRIANNETOD12, Gold, DS_ALIGN_RIGHT);
+		RelaySlateUi::DrawTextClipped(g, std::format("{}/{}", mAvatarPage + 1, aTotalPages),
+			RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+			{thePanel.mX + thePanel.mWidth - 76, thePanel.mY + 6, 60, 20}, DS_ALIGN_RIGHT);
 	}
 
 	// Recessed dark container for QQ Avatar card + 5-col preset grid.
-	const Rect aGridBox(thePanel.mX + 10, thePanel.mY + 28, thePanel.mWidth - 20, 174);
+	const Rect aConfirm = AvatarConfirmRect(thePanel);
+	const Rect aCancel = AvatarCancelRect(thePanel);
+	const Rect aGridBox(thePanel.mX + 10, thePanel.mY + 28, thePanel.mWidth - 20,
+		std::max(150, aConfirm.mY - 12 - (thePanel.mY + 28)));
 	BattleHud::DrawBeveledRect(g, aGridBox.mX, aGridBox.mY, aGridBox.mWidth, aGridBox.mHeight, 2, Color(24, 18, 14, 190));
 	BattleHud::DrawBeveledOutline(g, aGridBox.mX, aGridBox.mY, aGridBox.mWidth, aGridBox.mHeight, 2, Color(165, 140, 115, 95));
 
 	// Top QQ Avatar card
-	const Rect aQqCard = AvatarQqCardRect();
+	const Rect aQqCard = AvatarQqCardRect(thePanel);
 	const bool aSettingOn = mApp->mClientSettings.mUseQqAvatar;
 #ifdef PVZ_RELAY_ONLINE
 	const bool aHasKey = RelayOnline::HasCloudSaveKey();
@@ -2958,12 +3174,12 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_NODE_UNAVAILABLE", "Available in online rooms when enabled on the node");
 	else
 		aQqHint = mApp->GetString("RELAY_AVATAR_QQ_HINT", "Shown in online rooms only; switch back or disable in Settings anytime");
-	DrawClippedLine(g, aQqTitle, FONT_DWARVENTODCRAFT15,
-		!aQqSelectable ? Color(148, 146, 142) : (aQqPicked ? BattleHud::COLOR_BOSS_TICK : Parchment),
-		aQqTextX, aQqCard.mY + 26, aQqTextW);
-	DrawClippedLine(g, aQqHint, FONT_BRIANNETOD12,
-		!aQqSelectable ? Color(140, 138, 134) : Gold,
-		aQqTextX, aQqCard.mY + 48, aQqTextW);
+	RelaySlateUi::DrawTextClipped(g, aQqTitle, RelaySlateUi::HeadingFont(),
+		!aQqSelectable ? Color(148, 146, 142) : (aQqPicked ? RelaySlateUi::Colors::TextTitle : RelaySlateUi::Colors::TextPrimary),
+		{aQqTextX, aQqCard.mY + 10, aQqTextW, 20}, DS_ALIGN_LEFT);
+	RelaySlateUi::DrawTextClipped(g, aQqHint, RelaySlateUi::BodyFont(),
+		!aQqSelectable ? Color(140, 138, 134) : RelaySlateUi::Colors::TextSecondary,
+		{aQqTextX, aQqCard.mY + 34, aQqTextW, 20}, DS_ALIGN_LEFT);
 
 	const int aStart = mAvatarPage * AvatarsPerPage;
 	const int aEnd = std::min(aStart + AvatarsPerPage, AvatarPresetCount);
@@ -2983,14 +3199,14 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 			hiG.SetColor(Color(255, 255, 255, 45));
 			hiG.FillRect(aTile.mX + 2, aTile.mY + 1, aTile.mWidth - 4, 1);
 		}
-		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aTile.mX + 10, aTile.mY + 6, aTile.mWidth - 20, 47), i);
-		PvzpDrawString(g, aChoice.mLabel, aTile.mX + aTile.mWidth / 2, aTile.mY + 67,
-			FONT_BRIANNETOD12, isPicked ? BattleHud::COLOR_BOSS_TICK : Parchment, DS_ALIGN_CENTER);
+		mApp->mReanimatorCache->DrawRelayAvatar(g, Rect(aTile.mX + 10, aTile.mY + 6, aTile.mWidth - 20, 45), i);
+		const std::string aLabelStr(PvzpStringTranslate(aChoice.mLabel));
+		RelaySlateUi::DrawTextClipped(g, aLabelStr, RelaySlateUi::BodyFont(),
+			isPicked ? RelaySlateUi::Colors::TextTitle : RelaySlateUi::Colors::TextPrimary,
+			{aTile.mX + 4, aTile.mY + 53, std::max(1, aTile.mWidth - 8), 18}, DS_ALIGN_CENTER);
 	}
 
 	// Bottom compact preview strip (left) + Confirm / Cancel buttons (right).
-	const Rect aConfirm = AvatarConfirmRect();
-	const Rect aCancel = AvatarCancelRect();
 	const Rect aPreview(thePanel.mX + 12, aConfirm.mY - 6, aConfirm.mX - (thePanel.mX + 12) - 10, 42);
 	BattleHud::DrawBeveledRect(g, aPreview.mX, aPreview.mY, aPreview.mWidth, aPreview.mHeight, 2, Color(32, 24, 18, 215));
 	BattleHud::DrawBeveledOutline(g, aPreview.mX, aPreview.mY, aPreview.mWidth, aPreview.mHeight, 2, Color(165, 140, 115, 100));
@@ -3000,9 +3216,12 @@ void RelayLobbyDialog::DrawAvatarPicker(Graphics* g, const Rect& thePanel)
 		aQqPicked ? mApp->SelfQqAvatarRev() : 0);
 	const int aTextX = aPreview.mX + 46;
 	const int aTextW = std::max(24, aPreview.mX + aPreview.mWidth - aTextX - 6);
-	DrawClippedLine(g, aQqPicked ? aQqTitle : mAvatarChoices[aPreviewIdx]->mLabel, FONT_DWARVENTODCRAFT15, Parchment, aTextX, aPreview.mY + 18, aTextW);
+	const std::string aPreviewTitle = aQqPicked ? aQqTitle : std::string(PvzpStringTranslate(mAvatarChoices[aPreviewIdx]->mLabel));
+	RelaySlateUi::DrawTextClipped(g, aPreviewTitle, RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextPrimary,
+		{aTextX, aPreview.mY + 4, aTextW, 18}, DS_ALIGN_LEFT);
 	if (mApp->mPlayerInfo)
-		DrawClippedLine(g, mApp->mPlayerInfo->mName, FONT_BRIANNETOD12, Moss, aTextX, aPreview.mY + 35, aTextW);
+		RelaySlateUi::DrawTextClipped(g, mApp->mPlayerInfo->mName, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextGreen,
+			{aTextX, aPreview.mY + 22, aTextW, 16}, DS_ALIGN_LEFT);
 
 	DrawMiniPillButton(g, aConfirm, mApp->GetString("RELAY_LOBBY_CONFIRM_AVATAR", "Confirm"),
 		true, aConfirm.Contains(aMouseX, aMouseY), true);
@@ -3019,42 +3238,42 @@ void RelayLobbyDialog::DrawPlayerCard(Graphics* g, const Rect& theCard, const st
 		Rect(aPortrait.mX + 4, aPortrait.mY + 4, aPortrait.mWidth - 8, aPortrait.mHeight - 8), mSelectedAvatar);
 
 	const int aTextX = aPortrait.mX + aPortrait.mWidth + 12;
-	Graphics aText(*g);
-	aText.ClipRect(aTextX, theCard.mY, theCard.mX + theCard.mWidth - aTextX - 8, theCard.mHeight);
-	PvzpDrawString(&aText, theHeading, aTextX, theCard.mY + 23, FONT_DWARVENTODCRAFT15, Gold, DS_ALIGN_LEFT);
+	const int aTextW = std::max(20, theCard.mX + theCard.mWidth - aTextX - 8);
+	RelaySlateUi::DrawTextClipped(g, theHeading, RelaySlateUi::BodyFont(), RelaySlateUi::Colors::TextTitle,
+		{aTextX, theCard.mY + 8, aTextW, 18}, DS_ALIGN_LEFT);
 	if (mApp->mPlayerInfo)
-	{
-		aText.SetColor(Moss);
-		aText.SetFont(FONT_BRIANNETOD16);
-		aText.DrawString(mApp->mPlayerInfo->mName, aTextX, theCard.mY + 46);
-	}
+		RelaySlateUi::DrawTextClipped(g, mApp->mPlayerInfo->mName, RelaySlateUi::HeadingFont(), RelaySlateUi::Colors::TextGreen,
+			{aTextX, theCard.mY + 28, aTextW, 22}, DS_ALIGN_LEFT);
 }
 
 void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 {
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	const LobbyLayout lobbyLayout = ComputeLobbyLayout();
+	const Rect& aPanel = lobbyLayout.panelRect;
+#else
+	const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20, RoomPanelHeight);
+#endif
 #ifdef PVZ_RELAY_ONLINE
 	if (theClickCount > 0 && !mAvatarPickerOpen && mApp->HasOptionalUpdate() && UpdateEntryRect().Contains(x, y))
 	{
 		mApp->ShowRelayUpdateDialog();
 		return;
 	}
+	if (lobbyLayout.hasBanner && lobbyLayout.dismissible && lobbyLayout.bannerCloseBtn.Contains(x, y))
 	{
-		const TopBannerLayout banner = ComputeTopBannerLayout();
-		if (banner.hasBanner && banner.dismissible && banner.closeBtn.Contains(x, y))
+		if (mAnnouncement)
 		{
-			if (mAnnouncement)
-			{
-				mDismissedAnnounceId = mAnnouncement->id;
-				RelayOnline::SaveDismissedAnnounceId(mDismissedAnnounceId);
-				MarkDirty();
-			}
-			return;
+			mDismissedAnnounceId = mAnnouncement->id;
+			RelayOnline::SaveDismissedAnnounceId(mDismissedAnnounceId);
+			MarkDirty();
 		}
+		return;
 	}
 #endif
 	if (mAvatarPickerOpen)
 	{
-		if (AvatarQqCardRect().Contains(x, y))
+		if (AvatarQqCardRect(aPanel).Contains(x, y))
 		{
 #ifdef PVZ_RELAY_ONLINE
 			const auto* aWaitingRoom = WaitingRoom();
@@ -3069,12 +3288,12 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 #endif
 			return;
 		}
-		if (AvatarConfirmRect().Contains(x, y))
+		if (AvatarConfirmRect(aPanel).Contains(x, y))
 		{
 			SelectAvatar(std::clamp(mFocusedAvatar, 0, AvatarPresetCount - 1));
 			return;
 		}
-		if (AvatarCancelRect().Contains(x, y))
+		if (AvatarCancelRect(aPanel).Contains(x, y))
 		{
 			SetAvatarPickerOpen(false);
 			return;
@@ -3083,36 +3302,35 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 #if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
 	else if (const auto* aRoom = WaitingRoom(); aRoom && !mShowingProfile)
 	{
-		const bool showObsHeight = aRoom->observerSeatsAvailable && aRoom->allowSpectate;
-		const Rect aPanel(GetLeft() + 10, GetTop(), GetWidth() - 20,
-			LanPanelHeight + (showObsHeight ? ObserverRowsHeight : 0));
 		const auto layout = ComputeWaitingRoomLayout(aPanel, *aRoom);
-		const bool isConnected = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
-		if (isConnected && layout.settingsBtn.Contains(x, y))
+		const bool isWaiting = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
+		const bool canBrowseInLobby = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
+			(aRoom->phase == 'W' || aRoom->phase == 'F');
+		if (canBrowseInLobby && layout.settingsBtn.Contains(x, y))
 		{
 			OpenRoomForm(true);
 			return;
 		}
 #ifdef PVZ_RELAY_ONLINE
-		if (isConnected && layout.copyInviteBtn.Contains(x, y))
+		if (canBrowseInLobby && layout.copyInviteBtn.Contains(x, y))
 		{
 			ButtonDepress(CopyInviteButtonId);
 			return;
 		}
 #endif
-		if (isConnected && layout.avatarBtn.Contains(x, y))
+		if (canBrowseInLobby && layout.avatarBtn.Contains(x, y))
 		{
 			SetAvatarPickerOpen(true);
 			return;
 		}
-		if (isConnected && !layout.splitCoopBtn.Empty() && layout.splitCoopBtn.Contains(x, y))
+		if (isWaiting && !layout.splitCoopBtn.Empty() && layout.splitCoopBtn.Contains(x, y))
 		{
 			mRoomStatus.clear();
 			mApp->mRelayLobbyNotice.clear();
 			mApp->mRelay->SendRoomCommand("COOP_LEAVE");
 			return;
 		}
-		if (isConnected && aRoom->observerSeat != 0)
+		if (isWaiting && aRoom->observerSeat != 0)
 		{
 			for (int i = 0; i < aRoom->capacity && i < MaxSeats; ++i)
 			{
@@ -3162,13 +3380,13 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (!WaitingRoom() && !mApp->mRelay)
 	{
-		if (LobbyPlayerCardRect().Contains(x, y))
+		if (lobbyLayout.playerCard.Contains(x, y))
 		{
 			SetAvatarPickerOpen(true);
 			return;
 		}
 #ifdef PVZ_RELAY_ONLINE
-		if (LobbyPublicTabRect().Contains(x, y))
+		if (lobbyLayout.publicTab.Contains(x, y))
 		{
 			if (!mBrowseOnline)
 			{
@@ -3179,37 +3397,55 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 #ifdef _WIN32
-		if (LobbyLanTabRect().Contains(x, y))
+		if (lobbyLayout.lanTab.Contains(x, y))
 		{
 			if (mBrowseOnline)
 				SetOnlineBrowsing(false);
 			return;
 		}
 #endif
-		if (mBrowseOnline && LobbyServerPillRect().Contains(x, y))
+		if (mBrowseOnline && lobbyLayout.serverPill.Contains(x, y))
 		{
 			OpenOnlineDialog(false);
 			return;
 		}
 #endif
-		if (LobbyRefreshPillRect().Contains(x, y))
+		if (lobbyLayout.hasPages)
 		{
+			if (mRoomPage > 0 && lobbyLayout.prevPageBtn.Contains(x, y))
+			{
+				mApp->PlaySample(SOUND_BUTTONCLICK);
+				ChangeRoomPage(-1);
+				return;
+			}
+			if ((mRoomPage + 1) < lobbyLayout.totalPages && lobbyLayout.nextPageBtn.Contains(x, y))
+			{
+				mApp->PlaySample(SOUND_BUTTONCLICK);
+				ChangeRoomPage(1);
+				return;
+			}
+		}
+		if (lobbyLayout.refreshBtn.Contains(x, y))
+		{
+			mApp->PlaySample(SOUND_BUTTONCLICK);
 			mManualRoomRefresh = mBrowseOnline;
 			mLastDiscovery = 0;
 			MarkDirty();
 			return;
 		}
-		const int aStart = mRoomPage * RoomRowCount;
-		const int aCount = std::min(RoomRowCount, static_cast<int>(mRooms.size()) - aStart);
+		const int aStart = mRoomPage * lobbyLayout.rowsPerPage;
+		const int aCount = std::min(lobbyLayout.rowsPerPage, static_cast<int>(mRooms.size()) - aStart);
 		for (int i = 0; i < aCount; ++i)
 		{
-			if (RoomRowJoinRect(i).Contains(x, y))
+			if (lobbyLayout.joinRects[static_cast<std::size_t>(i)].Contains(x, y))
 			{
+				if (aStart + i < static_cast<int>(mRooms.size()) && !CanJoinListing(mRooms[aStart + i]))
+					return;
 				SelectRoomRow(i);
 				JoinSelectedRoom(false);
 				return;
 			}
-			if (RoomRowWatchRect(i).Contains(x, y))
+			if (lobbyLayout.watchRects[static_cast<std::size_t>(i)].Contains(x, y))
 			{
 				if (aStart + i < static_cast<int>(mRooms.size()) && !mRooms[aStart + i].allowSpectate)
 					return;
@@ -3247,6 +3483,17 @@ void RelayLobbyDialog::MouseWheel(int theDelta)
 		}
 		return;
 	}
+#if defined(_WIN32) || defined(PVZ_RELAY_ONLINE)
+	if (!WaitingRoom() && !mApp->mRelay)
+	{
+		const auto layout = ComputeLobbyLayout();
+		if (layout.hasPages)
+		{
+			ChangeRoomPage(theDelta < 0 ? 1 : -1);
+			return;
+		}
+	}
+#endif
 	LawnDialog::MouseWheel(theDelta);
 }
 
@@ -3493,12 +3740,13 @@ void RelayLobbyDialog::KeyDown(KeyCode theKey)
 		}
 		if (theKey == KEYCODE_UP || theKey == KEYCODE_DOWN)
 		{
+			const int aRowsPerPage = ComputeLobbyLayout().rowsPerPage;
 			const auto* aSelected = SelectedRoom();
 			const int anIndex = aSelected ? static_cast<int>(aSelected - mRooms.data()) + (theKey == KEYCODE_UP ? -1 : 1)
-				: mRoomPage * RoomRowCount;
+				: mRoomPage * aRowsPerPage;
 			const int aNext = std::clamp(anIndex, 0, static_cast<int>(mRooms.size()) - 1);
-			mRoomPage = aNext / RoomRowCount;
-			SelectRoomRow(aNext % RoomRowCount);
+			mRoomPage = aNext / aRowsPerPage;
+			SelectRoomRow(aNext % aRowsPerPage);
 			return;
 		}
 	}

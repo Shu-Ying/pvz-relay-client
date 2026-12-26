@@ -43,11 +43,14 @@ public:
 	struct ObserverOverlayLayout
 	{
 		Board::TeammateAvatarLayout avatars;
+		Sexy::Rect viewport;
+		Sexy::Rect safe;
 		Sexy::Rect leaveRect;
 		Sexy::Rect statusBarRect;
 
 		static ObserverOverlayLayout Compute(const Sexy::Rect& viewport, const Sexy::Rect& safe,
 			int memberCount, int leaveWidth, int bankBottom);
+		Sexy::Rect ComputeStatusBarRect(bool choosingOverlay, int loadoutSlots, int textWidth) const;
 	};
 
 	struct PendingGhost
@@ -77,6 +80,11 @@ public:
 	void CancelTrackDrag();
 	void MouseLeave() override;
 	bool SendCoopImitaterChoice(SeedType theImitaterType);
+	static int CoopP2GiftBaseCost(const RelayCoop::DualHudState& hud, const RelayCoop::SlotState& slot);
+	static Sexy::Rect ComputeCoopSpectatorGiftButtonRect(const Sexy::Rect& viewport, const Sexy::Rect& safe,
+		int buttonWidth, int buttonHeight, int bankBottom);
+	static Sexy::Rect ComputeCoopSpectatorWatchingBarRect(const Sexy::Rect& viewport, const Sexy::Rect& safe,
+		const Sexy::Rect& giftButtonRect, int bankBottom);
 
 private:
 	void DrawObserver(Sexy::Graphics* g);
@@ -87,6 +95,7 @@ private:
 	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
 	void ShowNotice(const std::string& text);
 	void ClearSelection();
+	void ClearSpectatorGiftState();
 	bool HasFreshBattleFrame() const;
 	void SelectSeedSlot(const RelayCoop::SlotState& slot);
 	void ToggleButter(const RelayCoop::DualHudState& hud);
@@ -120,6 +129,11 @@ private:
 	int mTrackDrag = -1;
 	int mTrackStartY = 0;
 	uint64_t mTrackStartMs = 0;
+	int mSpectatorGiftSlot = -1;
+	int mSpectatorGiftView = 0;
+	int mSpectatorGiftX = 0, mSpectatorGiftY = 0;
+	bool mSpectatorGiftDragged = false;
+	int mOutOfMoneyCounter = 0;
 	std::deque<PendingGhost> mPendingGhosts;
 	RelayCoopFrame::FrameMatchCache mMatchCache;
 	std::unique_ptr<MessageWidget> mHugeWaveWarning;

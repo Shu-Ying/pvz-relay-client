@@ -499,6 +499,11 @@ inline Sexy::_Font* SmallBoldFont()
 	return Detail::CachedUprightFont(5, 11, true, Sexy::FONT_BRIANNETOD12);
 }
 
+inline Sexy::_Font* CompactFont()
+{
+	return Detail::CachedScaledUprightFont(12, false, Sexy::FONT_BRIANNETOD12);
+}
+
 inline Sexy::_Font* CardTitleFont()
 {
 	return Detail::CachedUprightFont(6, 14, true, Sexy::FONT_BRIANNETOD16);
@@ -622,6 +627,19 @@ inline void DrawFilledDot6(Sexy::Graphics* g, int x, int y, const Sexy::Color& c
 	g->FillRect(x + 1, y + 5, 4, 1);
 }
 
+inline void DrawStringLiteral(Sexy::Graphics* g, std::string_view text, int x, int y,
+	Sexy::_Font* font, const Sexy::Color& color, DrawStringJustification align = DS_ALIGN_LEFT)
+{
+	if (!g || !font || text.empty())
+		return;
+	int drawX = x;
+	if (align == DS_ALIGN_RIGHT || align == DS_ALIGN_RIGHT_VERTICAL_MIDDLE)
+		drawX -= font->StringWidth(text);
+	else if (align == DS_ALIGN_CENTER || align == DS_ALIGN_CENTER_VERTICAL_MIDDLE)
+		drawX -= font->StringWidth(text) / 2;
+	font->DrawString(g, drawX, y, text, color, g->mClipRect);
+}
+
 inline void DrawTextClipped(Sexy::Graphics* g, std::string_view text, Sexy::_Font* font,
 	const Sexy::Color& color, const Box& box, DrawStringJustification align = DS_ALIGN_LEFT, bool shadow = false)
 {
@@ -639,8 +657,8 @@ inline void DrawTextClipped(Sexy::Graphics* g, std::string_view text, Sexy::_Fon
 	else if (align == DS_ALIGN_RIGHT)
 		drawX = box.Right();
 	if (shadow)
-		PvzpDrawString(&textG, fitted, drawX + 1, baseY + 1, font, Colors::TextShadow, align);
-	PvzpDrawString(&textG, fitted, drawX, baseY, font, color, align);
+		DrawStringLiteral(&textG, fitted, drawX + 1, baseY + 1, font, Colors::TextShadow, align);
+	DrawStringLiteral(&textG, fitted, drawX, baseY, font, color, align);
 }
 
 inline void DrawSecondaryPanel(Sexy::Graphics* g, const Box& box, bool goldBorder = false)
@@ -701,13 +719,13 @@ inline void DrawDangerButton(Sexy::Graphics* g, const Box& box, std::string_view
 }
 
 inline void DrawStatusPill(Sexy::Graphics* g, const Box& box, std::string_view text, bool showGreenDot = false,
-	Sexy::_Font* font = nullptr)
+	Sexy::_Font* font = nullptr, int borderThickness = 1)
 {
 	if (!g || box.Empty())
 		return;
 	if (!font)
 		font = BodyFont();
-	DrawClosedBeveledBox(g, box, 2, Colors::StatusPillBg, Colors::StatusPillBorder, 1, false);
+	DrawClosedBeveledBox(g, box, 2, Colors::StatusPillBg, Colors::StatusPillBorder, borderThickness, false);
 	if (showGreenDot)
 	{
 		const int dotX = box.x + 8;
@@ -1119,8 +1137,8 @@ inline int DrawWrappedTextClipped(Sexy::Graphics* g, std::string_view text, Sexy
 		else if (align == DS_ALIGN_RIGHT || align == DS_ALIGN_RIGHT_VERTICAL_MIDDLE)
 			drawX = box.Right();
 		if (shadow)
-			PvzpDrawString(&textG, lines[i], drawX + 1, baseY + 1, font, Colors::TextShadow, align);
-		PvzpDrawString(&textG, lines[i], drawX, baseY, font, color, align);
+			DrawStringLiteral(&textG, lines[i], drawX + 1, baseY + 1, font, Colors::TextShadow, align);
+		DrawStringLiteral(&textG, lines[i], drawX, baseY, font, color, align);
 	}
 	return totalH;
 }

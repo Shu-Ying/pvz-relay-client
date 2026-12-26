@@ -830,12 +830,14 @@ public:
 	void                            AddElementMist(int theCol, int theRow);
 	void                            UpdateElementMist();
 	void                            DrawElementMist(Graphics* g);
+	static void                     DrawElementMist(Graphics* g, std::span<const ElementMistField> theFields, bool theHasPool, bool theHasRoof);
 	void                            UpdateAbsoluteZero();
 	void                            AddDoomRadiation(int theCol, int theRow, int theOwnerPlayerId, int64_t theDamageBonusPercent);
 	void                            UpdateDoomRadiation();
 	void                            AddPotatoScorch(int theCol, int theRow, int theExtraDamagePercent, int theStarLevelOverride);
 	void                            UpdatePotatoScorch();
 	Point                           PotatoScorchDrawPosition(const PotatoScorchField& theField);
+	static void                     DrawPotatoScorchFields(Graphics* g, std::span<const PotatoScorchField> theFields, bool theHasPool, bool theHasRoof);
 	int                             RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier = 1.0, const Zombie* theTarget = nullptr, unsigned int theDamageFlags = 0U, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
 	int                             RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit = true, const Zombie* theTarget = nullptr, bool theBlockedBySecondaryArmor = false, unsigned int theDamageFlags = 0U, int theExposureAndWeaknessOverride = -1, bool theIncludeFlowerPot = true);
 	static void                     ResolveRoomSunflowerTrophyBonus(const RelayClient::RoomInfo& theRoom, int& outSelfPct, int& outTeammatePct, int& outSelfTier);
@@ -1015,6 +1017,23 @@ public:
 			return (idx >= 0 && idx < count) ? idx : -1;
 		}
 
+		static constexpr int OwnedSlotCount(int totalSlots, RelayCoop::Role role)
+		{
+			if (totalSlots <= 0) return 0;
+			if (role == RelayCoop::Role::P1) return (totalSlots + 1) / 2;
+			if (role == RelayCoop::Role::P2) return totalSlots / 2;
+			return totalSlots;
+		}
+
+		static constexpr int OwnedSlotAt(int displayIndex, int totalSlots, RelayCoop::Role role)
+		{
+			if (displayIndex < 0) return -1;
+			const int slot = (role == RelayCoop::Role::P1) ? (displayIndex * 2)
+				: (role == RelayCoop::Role::P2) ? (displayIndex * 2 + 1)
+				: displayIndex;
+			return (slot >= 0 && slot < totalSlots) ? slot : -1;
+		}
+
 		static SpectatorGiftBankLayout Compute(const Rect& safe, const Rect& chatEntry,
 			int boardX, int boardY, int preferredBankX, int count, int bankHeight)
 		{
@@ -1051,6 +1070,7 @@ public:
 	};
 	static SpectatorGiftBankLayout ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
 		int boardX, int boardY, int preferredBankX, int count, int bankHeight);
+	static Rect SpectatorReturnRect();
 	void							UpdateToolTip(const HitResult* theHitResult = nullptr);
 	Plant*							GetTopPlantAt(int theGridX, int theGridY, PlantPriority thePriority);
 	void							GetPlantsOnLawn(int theGridX, int theGridY, PlantsOnLawn* thePlantOnLawn,

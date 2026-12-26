@@ -508,6 +508,7 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushU16(out, s.armor);
 			PushU16(out, s.max_armor);
 			PushU8(out, s.action_tag);
+			PushU8(out, s.visual_flags);
 			WritePlantClips(out, s.clips);
 		}
 		for (const auto& p : pl.patches)
@@ -533,6 +534,10 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			{
 				PushI16(out, p.roll_x_q4);
 				PushI16(out, p.roll_y_q4);
+			}
+			if (p.dirty_bits & PlantDirtyVisual)
+			{
+				PushU8(out, p.visual_flags);
 			}
 		}
 		for (const auto& rm : pl.removes)
@@ -576,6 +581,8 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 			PushU16(out, s.shield_max_hp);
 			WriteClip(out, s.clip);
 			PushU8(out, s.dying);
+			PushU8(out, s.zombie_phase);
+			PushU8(out, s.visual_flags);
 			PushU8(out, static_cast<uint8_t>(s.track_bitmap.size()));
 			out.insert(out.end(), s.track_bitmap.begin(), s.track_bitmap.end());
 			PushU8(out, static_cast<uint8_t>(s.track_groups.size()));
@@ -626,6 +633,11 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 					PushU8(out, g.track_idx);
 					PushI8(out, g.render_group);
 				}
+			}
+			if (p.dirty_bits & ZombieDirtyVisual)
+			{
+				PushU8(out, p.zombie_phase);
+				PushU8(out, p.visual_flags);
 			}
 		}
 		for (const auto& rm : zb.removes)
@@ -941,7 +953,7 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 			if (!r.ReadU16(s.plant_id) || !r.ReadU8(s.row) || !r.ReadU8(s.col) || !r.ReadU8(s.layer)
 				|| !r.ReadU8(s.seed_type) || !r.ReadU8(s.imitater_type) || !r.ReadU8(s.star_and_flags)
 				|| !r.ReadI32(s.hp) || !r.ReadI32(s.max_hp) || !r.ReadU16(s.armor) || !r.ReadU16(s.max_armor)
-				|| !r.ReadU8(s.action_tag) || !ReadPlantClips(r, s.clips))
+				|| !r.ReadU8(s.action_tag) || !r.ReadU8(s.visual_flags) || !ReadPlantClips(r, s.clips))
 				return DecodeError::Truncated;
 			if (!ValidReplicaPlant(s.seed_type, s.imitater_type, s.col, s.row))
 				return DecodeError::InvalidHeader;
@@ -958,6 +970,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				if (!r.ReadU8(p.elem_type) || !r.ReadU16(p.elem_gauge_bp)) return DecodeError::Truncated;
 			if (p.dirty_bits & PlantDirtyRolling)
 				if (!r.ReadI16(p.roll_x_q4) || !r.ReadI16(p.roll_y_q4)) return DecodeError::Truncated;
+			if (p.dirty_bits & PlantDirtyVisual)
+				if (!r.ReadU8(p.visual_flags)) return DecodeError::Truncated;
 		}
 		pl.removes.resize(rn);
 		for (auto& rm : pl.removes)
@@ -983,8 +997,9 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				|| !r.ReadU16(s.helm_hp) || !r.ReadU16(s.helm_max_hp)
 				|| !r.ReadU16(s.extra_helm_hp) || !r.ReadU16(s.extra_helm_max_hp)
 				|| !r.ReadU16(s.shield_hp) || !r.ReadU16(s.shield_max_hp) || !ReadClip(r, s.clip)
-				|| !r.ReadU8(s.dying) || !r.ReadU8(bmpLen))
+				|| !r.ReadU8(s.dying) || !r.ReadU8(s.zombie_phase) || !r.ReadU8(s.visual_flags) || !r.ReadU8(bmpLen))
 				return DecodeError::Truncated;
+			if ((s.dying & ~ZombieDyingFlagsMask) != 0) return DecodeError::InvalidHeader;
 			if (bmpLen > 24) return DecodeError::CountOutOfBounds;
 			if (!r.ReadBytes(bmpLen, s.track_bitmap) || !r.ReadU8(grpLen)) return DecodeError::Truncated;
 			if (grpLen > 64) return DecodeError::CountOutOfBounds;
@@ -996,8 +1011,13 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 		for (auto& p : zb.patches)
 		{
 			if (!r.ReadU16(p.zombie_id) || !r.ReadU8(p.dirty_bits)) return DecodeError::Truncated;
-			if ((p.dirty_bits & ZombieDirtyAnim) && (!ReadClip(r, p.clip) || !r.ReadU8(p.dying)))
-				return DecodeError::Truncated;
+			if (p.dirty_bits & ZombieDirtyAnim)
+			{
+				if (!ReadClip(r, p.clip) || !r.ReadU8(p.dying))
+					return DecodeError::Truncated;
+				if ((p.dying & ~ZombieDyingFlagsMask) != 0)
+					return DecodeError::InvalidHeader;
+			}
 			if (p.dirty_bits & ZombieDirtyPos)
 			{
 				if (!r.ReadU8(p.pos_mode) || !r.ReadI16(p.x_q4) || !r.ReadI16(p.y_q4) || !r.ReadI16(p.vx_q8))
@@ -1020,6 +1040,8 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				for (auto& g : p.track_changes)
 					if (!r.ReadU8(g.track_idx) || !r.ReadI8(g.render_group)) return DecodeError::Truncated;
 			}
+			if (p.dirty_bits & ZombieDirtyVisual)
+				if (!r.ReadU8(p.zombie_phase) || !r.ReadU8(p.visual_flags)) return DecodeError::Truncated;
 		}
 		zb.removes.resize(rn);
 		for (auto& rm : zb.removes)

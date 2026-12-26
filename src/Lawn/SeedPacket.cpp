@@ -1045,11 +1045,15 @@ void SeedPacket::Draw(Graphics* g, const RelaySyncV2::SeedSlotDelta* remote, uns
 		}
 		else if (playing)
 			DrawSeedCooldown(g, mOffsetX, 0, CooldownTenths());
-		const bool aLocked = !remote && !mBoard->IsCoopHost() &&
+		const bool aCoopGiftBank = !remote && aGiftTarget && mBoard->IsCoopHost();
+		const bool aLocked = !remote && (!mBoard->IsCoopHost() || aCoopGiftBank) &&
 			mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
 			mBoard->IsStageLockedSeed(mPacketType);
-		if (remote || ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost() && mSlotMachineFlipTicks == 0))
-			DrawSeedStarBadge(g, mOffsetX, 0, remote ? remote->stars : mBoard->ActivePlantStarLevel(mPacketType), aLocked);
+		if (remote || ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) &&
+			(!mBoard->IsCoopHost() || aCoopGiftBank) && mSlotMachineFlipTicks == 0))
+			DrawSeedStarBadge(g, mOffsetX, 0,
+				remote ? remote->stars : (aCoopGiftBank ? mBoard->CoopStarLevel(mPacketType, 0) : mBoard->ActivePlantStarLevel(mPacketType)),
+				aLocked);
 		if (aLocked && mSlotMachineFlipTicks == 0 && IMAGE_LOCK)
 			PvzpDrawImageScaledF(g, IMAGE_LOCK, mOffsetX + 3, 3,
 				12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());

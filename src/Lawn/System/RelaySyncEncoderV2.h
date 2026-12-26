@@ -1,7 +1,9 @@
 #pragma once
 
+#include "../../ConstEnums.h"
 #include "RelaySyncV2.h"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -23,6 +25,174 @@ class GridItem;
 
 namespace RelaySyncV2
 {
+
+// FxKindBoardTransient param sub-types.
+inline constexpr uint16_t BoardTransientIceBlast = 1;
+inline constexpr uint16_t BoardTransientShake = 2;
+
+// Layer buckets encoded into FxEvent::param high byte (`param = uint8_t(effect) | (layerBucket << 8)`).
+// 0..5: per-row combat layer (drawn after zombies in that row, before fog)
+// 6: ground/backdrop layer (below plants/zombies)
+// 7: top combat layer (above all rows, before lightmap/bush/fog)
+// 8: above-fog screen/HUD layer (screen flash, etc.)
+inline constexpr uint8_t ParticleLayerGround = 6;
+inline constexpr uint8_t ParticleLayerTop = 7;
+inline constexpr uint8_t ParticleLayerAboveFog = 8;
+
+// Synthetic GridOp ID bases for continuous board ground fields (GridKind* constants in RelaySyncV2.h).
+inline constexpr uint16_t GridIdScorchBase = 0xF000u;
+inline constexpr uint16_t GridIdMistBase = 0xF100u;
+inline constexpr uint16_t GridIdFriendlyIceBase = 0xF200u;
+
+enum class ParticleSyncClass : uint8_t
+{
+	Burst_P0 = 0,       // Critical explosions/shatters: sent at all fx_tier (0/1/2)
+	Burst_P1 = 1,       // Mid-priority combat FX: sent at fx_tier <= 1
+	Burst_P2 = 2,       // Fine debris/splats: sent at fx_tier == 0 only
+	ReplicaDerived = 3, // Continuous attached FX: locally derived by ReplicaWorld (0 wire bytes)
+	NonCombatUI = 4     // Menu/UI/Zen/Credits: never captured
+};
+
+struct ParticleSyncSpec
+{
+	ParticleEffect effect;
+	ParticleSyncClass syncClass;
+};
+
+// Compile-time exhaustive classification of every native ParticleEffect (0 .. NUM_PARTICLES - 1).
+// Adding a new ParticleEffect without registering it here triggers a static_assert failure.
+inline constexpr std::array<ParticleSyncSpec, static_cast<size_t>(NUM_PARTICLES)> kParticleSyncTable = {{
+	{ PARTICLE_MELONSPLASH,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_WINTERMELON,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_FUMECLOUD,               ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_POPCORNSPLASH,           ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_POWIE,                   ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_JACKEXPLODE,             ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_ZOMBIE_HEAD,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_ARM,              ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_TRAFFIC_CONE,     ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_PAIL,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_HELMET,           ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_FLAG,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_DOOR,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_NEWSPAPER,        ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_HEADLIGHT,        ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_POW,                     ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ZOMBIE_POGO,             ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_NEWSPAPER_HEAD,   ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_BALLOON_HEAD,     ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_SOD_ROLL,                ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_GRAVE_STONE_RISE,        ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_PLANTING,                ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_PLANTING_POOL,           ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ZOMBIE_RISE,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_GRAVE_BUSTER,            ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_GRAVE_BUSTER_DIE,        ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_POOL_SPLASH,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ICE_SPARKLE,             ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_SEED_PACKET,             ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_TALL_NUT_BLOCK,          ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_DOOM,                    ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_DIGGER_RISE,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_DIGGER_TUNNEL,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_DANCER_RISE,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_POOL_SPARKLY,            ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_WALLNUT_EAT_SMALL,       ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_WALLNUT_EAT_LARGE,       ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_PEA_SPLAT,               ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_BUTTER_SPLAT,            ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_CABBAGE_SPLAT,           ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_PUFF_SPLAT,              ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_STAR_SPLAT,              ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ICE_TRAP,                ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_SNOWPEA_SPLAT,           ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_SNOWPEA_PUFF,            ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_SNOWPEA_TRAIL,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_LANTERN_SHINE,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_SEED_PACKET_PICKUP,      ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_POTATO_MINE,             ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_POTATO_MINE_RISE,        ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_PUFFSHROOM_TRAIL,        ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_PUFFSHROOM_MUZZLE,       ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_SEED_PACKET_FLASH,       ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_WHACK_A_ZOMBIE_RISE,     ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ZOMBIE_LADDER,           ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_UMBRELLA_REFLECT,        ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_SEED_PACKET_PICK,        ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_ICE_TRAP_ZOMBIE,         ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ICE_TRAP_RELEASE,        ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZAMBONI_SMOKE,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_GLOOMCLOUD,              ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ZOMBIE_POGO_HEAD,        ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZAMBONI_TIRE,            ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_ZAMBONI_EXPLOSION,       ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_ZAMBONI_EXPLOSION2,      ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_CATAPULT_EXPLOSION,      ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_MOWER_CLOUD,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_BOSS_ICE_BALL,           ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_BLASTMARK,               ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_COIN_PICKUP_ARROW,       ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_PRESENT_PICKUP,          ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_IMITATER_MORPH,          ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_MOWERED_ZOMBIE_HEAD,     ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_MOWERED_ZOMBIE_ARM,      ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_HEAD_POOL,        ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_BOSS_FIREBALL,    ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_FIREBALL_DEATH,          ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_ICEBALL_DEATH,           ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_ICEBALL_TRAIL,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_FIREBALL_TRAIL,          ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_BOSS_EXPLOSION,          ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_SCREEN_FLASH,            ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_TROPHY_SPARKLE,          ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_PORTAL_CIRCLE,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_PORTAL_SQUARE,           ParticleSyncClass::ReplicaDerived },
+	{ PARTICLE_POTTED_PLANT_GLOW,       ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_POTTED_WATER_PLANT_GLOW, ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_POTTED_ZEN_GLOW,         ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_MIND_CONTROL,            ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_VASE_SHATTER,            ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_VASE_SHATTER_LEAF,       ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_VASE_SHATTER_ZOMBIE,     ParticleSyncClass::Burst_P0 },
+	{ PARTICLE_AWARD_PICKUP_ARROW,      ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_ZOMBIE_SEAWEED,          ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_MUSTACHE,         ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_SUNGLASS,         ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_PINATA,           ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_DUST_SQUASH,             ParticleSyncClass::Burst_P1 },
+	{ PARTICLE_DUST_FOOT,               ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_ZOMBIE_DAISIES,          ParticleSyncClass::Burst_P2 },
+	{ PARTICLE_CREDIT_STROBE,           ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_CREDITS_RAYSWIPE,        ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_CREDITS_ZOMBIEHEADWIPE,  ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_STARBURST,               ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_CREDITS_FOG,             ParticleSyncClass::NonCombatUI },
+	{ PARTICLE_PERSENT_PICK_UP_ARROW,   ParticleSyncClass::NonCombatUI },
+}};
+
+constexpr bool ValidateParticleSyncTable() noexcept
+{
+	if (kParticleSyncTable.size() != static_cast<size_t>(NUM_PARTICLES))
+		return false;
+	for (size_t i = 0; i < kParticleSyncTable.size(); ++i)
+	{
+		if (static_cast<size_t>(kParticleSyncTable[i].effect) != i)
+			return false;
+	}
+	return true;
+}
+static_assert(kParticleSyncTable.size() == static_cast<size_t>(NUM_PARTICLES),
+	"kParticleSyncTable must cover every ParticleEffect (0 .. NUM_PARTICLES - 1)");
+static_assert(ValidateParticleSyncTable(),
+	"kParticleSyncTable entries must be indexed 1:1 with ParticleEffect enum values");
+
+constexpr ParticleSyncClass ClassifyParticleEffect(ParticleEffect effect) noexcept
+{
+	const int idx = static_cast<int>(effect);
+	if (idx < 0 || idx >= static_cast<int>(NUM_PARTICLES))
+		return ParticleSyncClass::NonCombatUI;
+	return kParticleSyncTable[static_cast<size_t>(idx)].syncClass;
+}
 
 // Global zero-cost fast-path guard checked on every 100 Hz combat tap.
 // False whenever there are no spectators, no Coop 2P partner, and no active bench.
@@ -49,6 +219,10 @@ void TapProjectileModify(const Board& board, uint32_t projDataId, uint8_t modify
 void TapProjectileImpact(const Board& board, uint32_t projDataId, float hitX, uint8_t vfxKind, bool keepAlive);
 void TapFxEvent(const Board& board, uint8_t fxKind, uint32_t sourcePlantDataId, float x, float y,
 	uint16_t param, const uint32_t* targetZombieDataIds, size_t targetCount);
+void TapNativeParticleSpawn(const Board& board, uint32_t particleSysId, ParticleEffect effect,
+	float x, float y, int renderOrder);
+void TapBoardIceBlast(const Board& board, float x, float y);
+void TapBoardShake(const Board& board, int dx, int dy);
 void TapLightningArc(const Board& board, float x1, float y1, float x2, float y2,
 	uint8_t r, uint8_t g, uint8_t b, int maxTicks, int reedChain);
 void TapPlantAnimRestart(const Board& board, uint32_t plantDataId);
@@ -165,6 +339,7 @@ private:
 		int32_t hp = 0, maxHp = 0;
 		uint16_t armor = 0, maxArmor = 0;
 		uint8_t actionTag = 0;
+		uint8_t visualFlags = 0;
 		PlantClips clips{};
 		uint8_t elemType = 0;
 		uint16_t elemGaugeBp = 0;
@@ -177,7 +352,7 @@ private:
 		int16_t xQ4 = 0, yQ4 = 0, vxQ8 = 0, altQ4 = 0;
 		uint16_t stateFlags = 0;
 		AnimClip clip{};
-		bool dying = false;
+		uint8_t dyingFlags = 0;
 		uint8_t charmOwnerSeat = 0;
 		uint8_t helmType = 0, extraHelmType = 0, shieldType = 0;
 		int32_t bodyHp = 0, bodyMaxHp = 0;
@@ -189,6 +364,7 @@ private:
 		uint32_t lastPosTick = 0, sampleTick = 0;
 		int16_t sampleX = 0, sampleY = 0;
 		uint8_t zombiePhase = 0, zombieHeight = 0, throwMotion = 0;
+		uint8_t visualFlags = 0;
 		int lastPortalX = -1;
 		bool inPool = false;
 		std::vector<int8_t> trackGroups; // indexed by track index (up to 192)
@@ -217,7 +393,7 @@ private:
 	void BuildZombies(Board& board, bool isIFrame, uint32_t visitGen, uint32_t boardTick, SyncFramePayloadV2& out);
 	void BuildProjectiles(Board& board, bool isIFrame, uint32_t visitGen, uint32_t boardTick, SyncFramePayloadV2& out);
 	void BuildLoot(Board& board, bool isIFrame, uint32_t visitGen, uint32_t boardTick, SyncFramePayloadV2& out);
-	void BuildGridAndFx(Board& board, bool isIFrame, uint32_t visitGen, SyncFramePayloadV2& out);
+	void BuildGridAndFx(Board& board, bool isIFrame, uint32_t visitGen, uint8_t fxTier, SyncFramePayloadV2& out);
 	void BuildCoopExt(Board& board, bool isIFrame, SyncFramePayloadV2& out);
 	void BuildCustomSprites(Board& board, uint8_t fxTier, SyncFramePayloadV2& out);
 	void EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2& out);
@@ -261,6 +437,7 @@ private:
 	std::unordered_map<uint16_t, ZombieShadow> mZombieShadow;
 	std::unordered_map<uint16_t, ProjShadow> mProjShadow;
 	std::unordered_map<uint16_t, GridShadow> mGridShadow;
+	std::unordered_map<uint16_t, GridShadow> mGroundFieldShadow;
 	std::unordered_map<uint16_t, uint32_t> mPickupIds;
 	std::deque<CoinTombstone> mCoinTombstones;
 	std::unordered_map<uint16_t, LootItem> mLootShadow;

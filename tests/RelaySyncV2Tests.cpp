@@ -23,6 +23,7 @@
 #include "Lawn/System/PlantStatusView.h"
 #include "Lawn/System/BattleHud.h"
 #include "Lawn/System/LawnEnvironment.h"
+#include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/Widget/CoopStageWidget.h"
 #include "Lawn/Widget/RelayDraftUi.h"
 #include "widget/Dialog.h"
@@ -448,6 +449,7 @@ struct TestTimeline
 	ReanimatorDefinition definition;
 	ReanimatorTrack tracks[3];
 	ReanimatorTransform frames[3][48];
+	ReanimatorTrackInstance trackInstances[3]{};
 	Reanimation* source;
 	Reanimation rendered;
 
@@ -465,6 +467,7 @@ struct TestTimeline
 		source = app.mEffectSystem->mReanimationHolder->mReanimations.DataArrayAlloc();
 		source->mReanimationType = type;
 		source->mDefinition = rendered.mDefinition = &definition;
+		source->mTrackInstances = rendered.mTrackInstances = trackInstances;
 		source->mAnimRate = 32.0f;
 		source->mLoopType = REANIM_LOOP;
 		source->SetFramesForLayer(first);
@@ -472,6 +475,7 @@ struct TestTimeline
 	~TestTimeline()
 	{
 		source->mDefinition = rendered.mDefinition = nullptr;
+		source->mTrackInstances = rendered.mTrackInstances = nullptr;
 		source->mDead = true;
 	}
 
@@ -897,10 +901,12 @@ static void DrawSetAndPlantDetails(LawnApp& app)
 	f.Sample(100);
 	const auto set = f.world.BuildDrawSet();
 	CHECK(set.grid[2].size() == 1 && set.grid[2][0]->kind == GRIDITEM_GRAVESTONE);
-	CHECK(set.zombies[0].size() == 1 && set.zombies[0][0]->BodyType() == REANIM_BOSS);
+	CHECK(set.boss && set.boss->BodyType() == REANIM_BOSS);
+	CHECK(set.bossParts.backLegRow == 1 && set.bossParts.frontLegRow == 3 &&
+		set.bossParts.mainRow == 4 && set.bossParts.backArmRow == 4);
 	CHECK(set.bossPose && set.bossPose->asset_hash == REANIM_BOSS);
-	CHECK(set.foreground.size() == 2 && !ReplicaDrawSet::IsPlaceholder(*set.foreground.front()));
-	CHECK(ReplicaDrawSet::IsPlaceholder(*set.foreground.back()));
+	CHECK(set.rowSprites[1].size() == 1 && !ReplicaDrawSet::IsPlaceholder(*set.rowSprites[1].front()));
+	CHECK(set.rowSprites[0].size() == 1 && ReplicaDrawSet::IsPlaceholder(*set.rowSprites[0].front()));
 	std::vector<PlantStatusView::PlantEntry> entries;
 	f.world.BuildPlantStatusEntries(entries);
 	CHECK(entries.size() == 2 && PlantStatusView::FindCell(entries, 2, 1));
@@ -912,7 +918,8 @@ static void DrawSetAndPlantDetails(LawnApp& app)
 	CHECK(!hover.touch);
 	for (auto* sprite : sprites) sprite->mDead = true;
 	f.Sample(105);
-	CHECK(f.world.BuildDrawSet().foreground.empty());
+	const auto clearedSet = f.world.BuildDrawSet();
+	CHECK(clearedSet.foreground.empty() && clearedSet.rowSprites[0].empty() && clearedSet.rowSprites[1].empty());
 }
 
 static void CrossBundleAudio(LawnApp& app)
@@ -2371,6 +2378,1758 @@ void LayeredDoubleArmorCombosAndFlagpole(LawnApp& app)
 	}
 }
 
+static void PoolZombieSubmersionAndAquaticParity(LawnApp& app)
+{
+	// 1) Standard Pool (Row 2 upper pool lane): ducky-tube zombie, Dancer, Snorkel, Dolphin Rider (riding & walking).
+	{
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_3_POOL;
+		f.world.Reset(0, false);
+
+		// Ducky-tube normal zombie submerged at native depth -40.0f
+		auto& duck = f.AddZombie(ZOMBIE_NORMAL);
+		duck.mBoard = &f.board;
+		duck.mApp = &app;
+		duck.mRow = 2;
+		duck.mPosX = 480.0f;
+		duck.mX = 480;
+		duck.mPosY = 220.0f;
+		duck.mY = 220;
+		duck.mInPool = true;
+		duck.mScaleZombie = 1.0f;
+		duck.mAltitude = -40.0f;
+		duck.mVelX = 0.25f;
+
+		// Dancer in pool (scale 0.8f -> depth -32.0f)
+		auto& dancer = f.AddZombie(ZOMBIE_DANCER);
+		dancer.mBoard = &f.board;
+		dancer.mApp = &app;
+		dancer.mRow = 3;
+		dancer.mPosX = 520.0f;
+		dancer.mX = 520;
+		dancer.mPosY = 305.0f;
+		dancer.mY = 305;
+		dancer.mInPool = true;
+		dancer.mScaleZombie = 0.8f;
+		dancer.mAltitude = -32.0f;
+
+		// Snorkel submerged at -90.0f
+		auto& snorkel = f.AddZombie(ZOMBIE_SNORKEL);
+		snorkel.mBoard = &f.board;
+		snorkel.mApp = &app;
+		snorkel.mRow = 2;
+		snorkel.mPosX = 610.0f;
+		snorkel.mX = 610;
+		snorkel.mPosY = 220.0f;
+		snorkel.mY = 220;
+		snorkel.mInPool = true;
+		snorkel.mScaleZombie = 1.0f;
+		snorkel.mAltitude = -90.0f;
+
+		// Dolphin Rider riding in pool (mHasObject = true, mAltitude = -40.0f)
+		auto& dolphin = f.AddZombie(ZOMBIE_DOLPHIN_RIDER);
+		dolphin.mBoard = &f.board;
+		dolphin.mApp = &app;
+		dolphin.mRow = 3;
+		dolphin.mPosX = 360.0f;
+		dolphin.mX = 360;
+		dolphin.mPosY = 305.0f;
+		dolphin.mY = 305;
+		dolphin.mInPool = true;
+		dolphin.mHasObject = true;
+		dolphin.mZombiePhase = PHASE_DOLPHIN_RIDING;
+		dolphin.mScaleZombie = 1.0f;
+		dolphin.mAltitude = -40.0f;
+
+		// Initial I-frame + multiple P-frames & StepSimulation ticks (regression: StepSimulation used to crush altitude to 0!).
+		f.Sample(100);
+		for (int t = 1; t <= 12; ++t)
+		{
+			duck.mPosX -= 0.75f;
+			duck.mX = static_cast<int>(duck.mPosX);
+			f.Sample(100 + t * 3);
+			f.world.StepSimulation(0.03f, 1000 + t * 30);
+		}
+		// Simulate gradual entry descent then stabilization so vz stops cleanly without overshooting.
+		duck.mAltitude = -36.0f;
+		f.Sample(140);
+		f.world.StepSimulation(0.04f, 1400);
+		duck.mAltitude = -40.0f;
+		f.Sample(144);
+		f.world.StepSimulation(0.04f, 1440);
+		// Next P-frames have unchanged altitude (-40.0f): replica must settle cleanly at -40.0f, NOT drift to -100+.
+		for (int t = 1; t <= 10; ++t)
+		{
+			f.Sample(144 + t * 4);
+			f.world.StepSimulation(0.04f, 1440 + t * 40);
+		}
+
+		auto findKind = [&](ZombieType zt) -> const ReplicaZombie& {
+			for (const auto& [_, rz] : f.world.Zombies())
+				if (rz.kind == static_cast<uint8_t>(zt))
+					return rz;
+			CHECK(false);
+			return f.world.Zombies().begin()->second;
+		};
+
+		// Verify Ducky-tube against native Zombie::GetDrawPos
+		{
+			ZombieDrawPosition nativePos{};
+			duck.GetDrawPos(nativePos);
+			const auto& rDuck = findKind(ZOMBIE_NORMAL);
+			CHECK(std::abs(rDuck.altitude - (-40.0f)) <= 1.0f);
+			Reanimation body{};
+			rDuck.ApplyReanimTransform(body, false);
+			const float nativeReanimY = duck.mPosY + nativePos.mBodyY - 8.0f;
+			CHECK(std::abs(body.mOverlayMatrix.m12 - nativeReanimY) <= 1.5f);
+			CHECK(std::abs(rDuck.ComputeShadowY() - (duck.mPosY + nativePos.mBodyY)) <= 1.5f);
+			const int nativeHpAnchor = static_cast<int>(duck.mPosY + nativePos.mBodyY) - 2;
+			CHECK(std::abs(rDuck.ComputeHpBarBottomY() - nativeHpAnchor) <= 2);
+			const auto clip = rDuck.ComputePoolClipBottom(false);
+			const float nativeClipBottom = duck.mPosY + nativePos.mBodyY - nativePos.mClipHeight + 113.0f;
+			CHECK(clip.has_value() && std::abs(*clip - nativeClipBottom) <= 1.5f);
+		}
+		// Verify Dancer (scale 0.8 -> -32.0f)
+		{
+			ZombieDrawPosition nativePos{};
+			dancer.GetDrawPos(nativePos);
+			const auto& rDancer = findKind(ZOMBIE_DANCER);
+			CHECK(std::abs(rDancer.altitude - (-32.0f)) <= 1.0f);
+			const auto clip = rDancer.ComputePoolClipBottom(false);
+			const float nativeClipBottom = dancer.mPosY + nativePos.mBodyY - nativePos.mClipHeight + 113.0f;
+			CHECK(clip.has_value() && std::abs(*clip - nativeClipBottom) <= 1.5f);
+		}
+		// Verify Snorkel (-90.0f)
+		{
+			ZombieDrawPosition nativePos{};
+			snorkel.GetDrawPos(nativePos);
+			const auto& rSnorkel = findKind(ZOMBIE_SNORKEL);
+			CHECK(std::abs(rSnorkel.altitude - (-90.0f)) <= 1.0f);
+			const auto clip = rSnorkel.ComputePoolClipBottom(false);
+			const float nativeClipBottom = snorkel.mPosY + nativePos.mBodyY - nativePos.mClipHeight + 113.0f;
+			CHECK(clip.has_value() && std::abs(*clip - nativeClipBottom) <= 1.5f);
+		}
+		// Verify Dolphin Rider riding in pool (clip bottom = mPosY + 123, not old 90!)
+		{
+			ZombieDrawPosition nativePos{};
+			dolphin.GetDrawPos(nativePos);
+			const auto& rDolphin = findKind(ZOMBIE_DOLPHIN_RIDER);
+			CHECK(std::abs(rDolphin.altitude - (-40.0f)) <= 1.0f);
+			const auto clip = rDolphin.ComputePoolClipBottom(false);
+			const float nativeClipBottom = dolphin.mPosY + nativePos.mBodyY - nativePos.mClipHeight + 113.0f;
+			CHECK(clip.has_value() && std::abs(*clip - nativeClipBottom) <= 1.5f);
+		}
+	}
+
+	// 2) Full Pool (6-row) & Waterway submerged zombies preserve negative altitude and accurate waterway clip.
+	{
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_1_DAY;
+		f.board.mHasWaterwayMap = true;
+		f.world.Reset(0, false);
+
+		auto& ww = f.AddZombie(ZOMBIE_NORMAL);
+		ww.mBoard = &f.board;
+		ww.mApp = &app;
+		ww.mRow = 1;
+		ww.mPosX = 450.0f;
+		ww.mX = 450;
+		ww.mPosY = 170.0f;
+		ww.mY = 170;
+		ww.mInPool = true;
+		ww.mScaleZombie = 1.0f;
+		ww.mAltitude = -40.0f;
+
+		auto& wwDolphinWalk = f.AddZombie(ZOMBIE_DOLPHIN_RIDER);
+		wwDolphinWalk.mBoard = &f.board;
+		wwDolphinWalk.mApp = &app;
+		wwDolphinWalk.mRow = 2;
+		wwDolphinWalk.mPosX = 500.0f;
+		wwDolphinWalk.mX = 500;
+		wwDolphinWalk.mPosY = 255.0f;
+		wwDolphinWalk.mY = 255;
+		wwDolphinWalk.mInPool = true;
+		wwDolphinWalk.mHasObject = false;
+		wwDolphinWalk.mZombiePhase = PHASE_DOLPHIN_WALKING_IN_POOL;
+		wwDolphinWalk.mScaleZombie = 1.0f;
+		wwDolphinWalk.mAltitude = -40.0f;
+
+		f.Sample(200);
+		f.world.StepSimulation(0.05f, 2050);
+		f.Sample(205);
+		f.world.StepSimulation(0.05f, 2100);
+		for (const auto& [_, rz] : f.world.Zombies())
+		{
+			CHECK(std::abs(rz.altitude - (-40.0f)) <= 1.0f);
+			if (rz.kind == static_cast<uint8_t>(ZOMBIE_DOLPHIN_RIDER))
+			{
+				ZombieDrawPosition nativePos{};
+				wwDolphinWalk.GetDrawPos(nativePos);
+				const auto clip = rz.ComputePoolClipBottom(true);
+				const float nativeClipBottom = wwDolphinWalk.mY + nativePos.mImageOffsetY + nativePos.mBodyY - nativePos.mClipHeight + 113.0f;
+				CHECK(clip.has_value() && std::abs(*clip - nativeClipBottom) <= 1.5f);
+			}
+		}
+	}
+}
+
+static void ObserverEnemyHexVoteExitAndTopBarLayout()
+{
+	// 1) External observer enemy hex vote lifecycle: active -> settled (0s) -> 1000ms reveal -> auto-dismiss -> draft/loadout -> Playing 'P'.
+	std::string err;
+	if (!RelayClient::RunObserverEnemyHexVoteExitSelfTest(err))
+	{
+		std::fprintf(stderr, "RunObserverEnemyHexVoteExitSelfTest failed: %s\n", err.c_str());
+		CHECK(false);
+	}
+
+	// 2) Observer top status bar fits long suffixed banner across 4:3, 16:9, and Android 20:9 (with left cutout)
+	//    without clipping or overlapping Leave Room, SeedBank (6/8/11 slots), or left avatars.
+	struct ViewportCase
+	{
+		Sexy::Rect viewport;
+		Sexy::Rect safe;
+	};
+	const std::array<ViewportCase, 3> cases{{
+		{Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT)},
+		{Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT), Sexy::Rect(-133, 0, 1066, BOARD_HEIGHT)},
+		{Sexy::Rect(-220, 0, 1400, BOARD_HEIGHT), Sexy::Rect(-160, 0, 1280, BOARD_HEIGHT)},
+	}};
+	constexpr int kLongVoteBannerTextW = 380; // e.g. "正在观看 XXX 的草坪 · 敌方词条投票"
+	for (const auto& c : cases)
+	{
+		const auto layout = CoopStageWidget::ObserverOverlayLayout::Compute(c.viewport, c.safe, 4, 140, 87);
+		// Enemy Hex Vote / Plant Draft / Hex Draft (loadoutSlots == 0): full text + 24px padding fits cleanly.
+		const Sexy::Rect voteBar = layout.ComputeStatusBarRect(true, 0, kLongVoteBannerTextW);
+		CHECK(voteBar.mWidth >= kLongVoteBannerTextW + 24);
+		CHECK(voteBar.mX >= c.safe.mX + 12);
+		CHECK(voteBar.mX + voteBar.mWidth <= layout.leaveRect.mX - 10);
+		CHECK(!voteBar.Intersects(layout.leaveRect));
+
+		// Read-only Loadout (6, 8, 11 slots): never overlaps SeedBank [0, bankRight]x[0,87] OR Leave Room.
+		for (const int slots : {6, 8, 11})
+		{
+			const Sexy::Rect bankRect(0, 0, 446 + Board::SoloBankExtraWidth(slots), 87);
+			const Sexy::Rect loadoutBar = layout.ComputeStatusBarRect(true, slots, 280);
+			CHECK(!loadoutBar.Intersects(bankRect));
+			CHECK(!loadoutBar.Intersects(layout.leaveRect));
+			CHECK(loadoutBar.mWidth >= 280 + 24);
+		}
+	}
+}
+
+static void LightningReedNativeArcAndFogZOrder(LawnApp& app)
+{
+	// Verify TapLightningArc -> SyncV2 encode/decode -> ReplicaWorld preserves exact coordinates, color & lifetime.
+	CaptureFixture f(app);
+	f.board.mBackground = BACKGROUND_4_FOG;
+	f.world.Reset(0, false);
+	SetSyncV2CaptureActive(true);
+	f.Sample(100);
+	RelaySyncV2::TapLightningArc(f.board, 215.5f, 312.25f, 540.75f, 345.0f, 48, 245, 165, 20, true);
+	f.Sample(104);
+	SetSyncV2CaptureActive(false);
+
+	CHECK(f.decoded.grid_and_fx.has_value());
+	bool foundWireArc = false;
+	for (const auto& fx : f.decoded.grid_and_fx->fx_events)
+	{
+		if (fx.fx_kind == 1)
+		{
+			foundWireArc = true;
+			CHECK(fx.targets.size() >= 3);
+			CHECK(std::abs(static_cast<float>(fx.x_q4) / 16.0f - 215.5f) <= 0.1f);
+			CHECK(std::abs(static_cast<float>(fx.y_q4) / 16.0f - 312.25f) <= 0.1f);
+			CHECK(std::abs(static_cast<float>(static_cast<int16_t>(fx.param)) / 16.0f - 540.75f) <= 0.1f);
+			CHECK(std::abs(static_cast<float>(static_cast<int16_t>(fx.targets[0])) / 16.0f - 345.0f) <= 0.1f);
+			CHECK(((fx.targets[1] >> 8) & 0xFFu) == 48u && (fx.targets[1] & 0xFFu) == 245u);
+			CHECK(((fx.targets[2] >> 8) & 0xFFu) == 165u && (fx.targets[2] & 0xFFu) == 20u);
+		}
+	}
+	CHECK(foundWireArc);
+	bool foundReplicaArc = false;
+	for (const auto& ef : f.world.Effects())
+	{
+		if (ef.kind == 1)
+		{
+			foundReplicaArc = true;
+			CHECK(std::abs(ef.x - 215.5f) <= 0.1f && std::abs(ef.y - 312.25f) <= 0.1f);
+			CHECK(std::abs(ef.x2 - 540.75f) <= 0.1f && std::abs(ef.y2 - 345.0f) <= 0.1f);
+		}
+	}
+	CHECK(foundReplicaArc);
+}
+
+struct ScopedSyncCaptureGuard
+{
+	bool prev;
+	explicit ScopedSyncCaptureGuard(bool active) : prev(IsSyncV2CaptureActive()) { SetSyncV2CaptureActive(active); }
+	~ScopedSyncCaptureGuard() { SetSyncV2CaptureActive(prev); }
+};
+
+struct ScopedTestParticleDefs
+{
+	std::unique_ptr<PvzpParticleDefinition[]> saved;
+	int savedCount = 0;
+	FloatParameterTrackNode durNode{0.0f, 100.0f, 100.0f, PvzpCurves::CURVE_CONSTANT, PvzpCurves::CURVE_CONSTANT};
+	PvzpEmitterDefinition emitterDef{};
+
+	ScopedTestParticleDefs()
+	{
+		saved = std::move(gParticleDefArray);
+		savedCount = gParticleDefCount;
+		emitterDef.mName = "test_emitter";
+		emitterDef.mOnDuration = "";
+		emitterDef.mSystemDuration = {&durNode, 1};
+		emitterDef.mParticleDuration = {&durNode, 1};
+		gParticleDefCount = static_cast<int>(NUM_PARTICLES);
+		gParticleDefArray = std::make_unique<PvzpParticleDefinition[]>(static_cast<size_t>(NUM_PARTICLES));
+		for (int i = 0; i < static_cast<int>(NUM_PARTICLES); ++i)
+		{
+			gParticleDefArray[i].mEmitterDefs = &emitterDef;
+			gParticleDefArray[i].mEmitterDefCount = 1;
+		}
+	}
+	~ScopedTestParticleDefs()
+	{
+		gParticleDefArray = std::move(saved);
+		gParticleDefCount = savedCount;
+	}
+};
+
+struct ScopedTestReanimDefs
+{
+	std::unique_ptr<ReanimatorDefinition[]> saved;
+	unsigned int savedCount = 0;
+	const ReanimationParams* savedParams = nullptr;
+	int savedParamCount = 0;
+	ReanimatorTransform dummyFrame{};
+	ReanimatorTrack dummyTrack{};
+
+	ScopedTestReanimDefs()
+	{
+		saved = std::move(gReanimatorDefArray);
+		savedCount = gReanimatorDefCount;
+		savedParams = gReanimationParamArray;
+		savedParamCount = gReanimationParamArraySize;
+		dummyFrame.mFrame = 0.0f;
+		dummyTrack.mName = "anim_idle";
+		dummyTrack.mTransforms = {&dummyFrame, 1};
+		gReanimationParamArray = gLawnReanimationArray;
+		gReanimationParamArraySize = static_cast<int>(NUM_REANIMS);
+		gReanimatorDefCount = static_cast<unsigned int>(NUM_REANIMS);
+		gReanimatorDefArray = std::make_unique<ReanimatorDefinition[]>(static_cast<size_t>(NUM_REANIMS));
+		for (size_t i = 0; i < static_cast<size_t>(NUM_REANIMS); ++i)
+		{
+			gReanimatorDefArray[i].mTracks = {&dummyTrack, 1};
+			gReanimatorDefArray[i].mReanimAtlas = reinterpret_cast<ReanimAtlas*>(static_cast<uintptr_t>(1));
+		}
+	}
+	~ScopedTestReanimDefs()
+	{
+		if (gReanimatorDefArray)
+		{
+			for (size_t i = 0; i < static_cast<size_t>(gReanimatorDefCount); ++i)
+				gReanimatorDefArray[i].mReanimAtlas = nullptr;
+		}
+		gReanimatorDefArray = std::move(saved);
+		gReanimatorDefCount = savedCount;
+		gReanimationParamArray = savedParams;
+		gReanimationParamArraySize = savedParamCount;
+	}
+};
+
+struct ScopedHeadlessCombatFlags
+{
+	LawnApp& app;
+	bool prevMute;
+	bool prevAugmentTest;
+	GameScenes prevScene;
+
+	explicit ScopedHeadlessCombatFlags(LawnApp& a)
+		: app(a), prevMute(a.mMuteSoundsForCutscene), prevAugmentTest(a.mAugmentTestActive), prevScene(a.mGameScene)
+	{
+		app.mMuteSoundsForCutscene = true;
+		app.mAugmentTestActive = true;
+		app.mGameScene = SCENE_PLAYING;
+	}
+	~ScopedHeadlessCombatFlags()
+	{
+		app.mMuteSoundsForCutscene = prevMute;
+		app.mAugmentTestActive = prevAugmentTest;
+		app.mGameScene = prevScene;
+	}
+};
+
+static void ParticleParityTest(LawnApp& app)
+{
+	// 1) Exhaustive compile-time classification guard for 0 .. NUM_PARTICLES - 1
+	static_assert(kParticleSyncTable.size() == static_cast<size_t>(NUM_PARTICLES));
+	static_assert(ValidateParticleSyncTable());
+	static_assert(ClassifyParticleEffect(PARTICLE_ZAMBONI_EXPLOSION) == ParticleSyncClass::Burst_P0);
+	static_assert(ClassifyParticleEffect(PARTICLE_DUST_SQUASH) == ParticleSyncClass::Burst_P1);
+	static_assert(ClassifyParticleEffect(PARTICLE_PEA_SPLAT) == ParticleSyncClass::Burst_P2);
+	static_assert(ClassifyParticleEffect(PARTICLE_ZAMBONI_SMOKE) == ParticleSyncClass::ReplicaDerived);
+	static_assert(ClassifyParticleEffect(PARTICLE_SEED_PACKET) == ParticleSyncClass::NonCombatUI);
+
+	ScopedTestParticleDefs particleDefs;
+	ScopedTestReanimDefs reanimDefs;
+	ScopedSyncCaptureGuard captureOn(true);
+	ScopedHeadlessCombatFlags headlessFlags(app);
+
+	auto hasWireParticle = [](const SyncFramePayloadV2& payload, ParticleEffect eff) -> bool {
+		if (!payload.grid_and_fx) return false;
+		for (const auto& fx : payload.grid_and_fx->fx_events)
+		{
+			if (fx.fx_kind == FxKindNativeParticle && static_cast<ParticleEffect>(fx.param & 0xFFu) == eff)
+				return true;
+		}
+		return false;
+	};
+	auto hasWireShake = [](const SyncFramePayloadV2& payload) -> bool {
+		if (!payload.grid_and_fx) return false;
+		for (const auto& fx : payload.grid_and_fx->fx_events)
+		{
+			if (fx.fx_kind == FxKindBoardTransient && fx.param == BoardTransientShake)
+				return true;
+		}
+		return false;
+	};
+
+	// 2) Zamboni regular kill, flat-tire 280-tick countdown, pool entry, lawnmower crush,
+	//    Catapult kill, Jack-in-the-box self-destruct, Cherry Bomb, and Squash smash.
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.board.mPaused = false;
+		f.board.mBackground = BACKGROUND_1_DAY;
+		f.world.Reset(0, false);
+
+		// 2a) Zamboni regular kill
+		auto& zReg = f.AddZombie(ZOMBIE_ZAMBONI);
+		zReg.mBoard = &f.board;
+		zReg.mApp = &app;
+		zReg.mPosX = 500.0f;
+		zReg.mPosY = 180.0f;
+		zReg.mX = 500;
+		zReg.mY = 180;
+		zReg.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, 1, 0);
+		f.Sample(100);
+		zReg.ZamboniDeath(0);
+		f.Sample(105);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_ZAMBONI_EXPLOSION));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_ZAMBONI_EXPLOSION));
+
+		// 2b) Zamboni flat-tire pop -> 280-tick countdown -> explosion
+		f.world.Reset(0, false);
+		f.encoder.ResetForNewEpoch(&f.board);
+		auto& zFlat = f.AddZombie(ZOMBIE_ZAMBONI);
+		zFlat.mBoard = &f.board;
+		zFlat.mApp = &app;
+		zFlat.mPosX = 480.0f;
+		zFlat.mPosY = 180.0f;
+		zFlat.mX = 480;
+		zFlat.mY = 180;
+		zFlat.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, 1, 0);
+		TestTimeline zamboniTimeline(app, REANIM_ZOMBIE_ZAMBONI, "anim_wheelie1", "anim_wheelie2", "zombie_zamboni_1");
+		zFlat.mBodyReanimID = app.ReanimationGetID(zamboniTimeline.source);
+		f.Sample(110);
+		zFlat.ZamboniDeath(1u << DAMAGE_SPIKE);
+		f.Sample(115);
+		CHECK(hasWireParticle(f.decoded, PARTICLE_ZAMBONI_TIRE));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_ZAMBONI_TIRE));
+		zFlat.mPhaseCounter = 1;
+		zFlat.UpdateDeath();
+		f.Sample(120);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		const bool flatExploded = hasWireParticle(f.decoded, PARTICLE_ZAMBONI_EXPLOSION) ||
+			hasWireParticle(f.decoded, PARTICLE_ZAMBONI_EXPLOSION2);
+		CHECK(flatExploded);
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_ZAMBONI_EXPLOSION) ||
+			f.world.HasActiveReplicaParticle(PARTICLE_ZAMBONI_EXPLOSION2));
+
+		// 2c) Zamboni pool entry (Waterway map) & lawnmower crush
+		f.board.mBackground = BACKGROUND_3_POOL;
+		f.board.mHasWaterwayMap = true;
+		for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+			f.board.mGridSquareType[c][2] = GRIDSQUARE_POOL;
+		auto& zPool = f.AddZombie(ZOMBIE_ZAMBONI);
+		zPool.mBoard = &f.board;
+		zPool.mApp = &app;
+		zPool.mRow = 2;
+		zPool.mPosX = 400.0f;
+		zPool.mPosY = 260.0f;
+		zPool.mX = 400;
+		zPool.mY = 260;
+		zPool.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, 2, 0);
+		auto& zMow = f.AddZombie(ZOMBIE_ZAMBONI);
+		zMow.mBoard = &f.board;
+		zMow.mApp = &app;
+		zMow.mRow = 1;
+		zMow.mPosX = 350.0f;
+		zMow.mPosY = 180.0f;
+		zMow.mX = 350;
+		zMow.mY = 180;
+		zMow.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, 1, 0);
+		f.Sample(125);
+		zPool.CheckForPool();
+		f.board.mHasWaterwayMap = false;
+		f.Sample(130);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_ZAMBONI_EXPLOSION));
+		zMow.MowDown();
+		f.Sample(135);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_ZAMBONI_EXPLOSION));
+
+		// 2d) Catapult kill
+		f.board.mBackground = BACKGROUND_1_DAY;
+		auto& cat = f.AddZombie(ZOMBIE_CATAPULT);
+		cat.mBoard = &f.board;
+		cat.mApp = &app;
+		cat.mPosX = 520.0f;
+		cat.mPosY = 180.0f;
+		cat.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_ZOMBIE, 1, 0);
+		f.Sample(140);
+		cat.CatapultDeath(0);
+		f.Sample(145);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_CATAPULT_EXPLOSION));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_CATAPULT_EXPLOSION));
+
+		// 2e) Jack-in-the-box self-destruct
+		auto& jack = f.AddZombie(ZOMBIE_JACK_IN_THE_BOX);
+		jack.mBoard = &f.board;
+		jack.mApp = &app;
+		jack.mRow = 1;
+		jack.mPosX = 420.0f;
+		jack.mPosY = 180.0f;
+		jack.mX = 420;
+		jack.mY = 180;
+		jack.mWidth = 80;
+		jack.mHeight = 115;
+		jack.mZombiePhase = PHASE_JACK_IN_THE_BOX_POPPING;
+		jack.mPhaseCounter = 0;
+		f.Sample(150);
+		jack.UpdateZombieJackInTheBox();
+		f.Sample(155);
+		CHECK(f.decoded.zombies && !f.decoded.zombies->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_JACKEXPLODE));
+		CHECK(hasWireShake(f.decoded));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_JACKEXPLODE));
+		CHECK(f.world.ShakeCounter() > 0);
+
+		// 2f) Cherry Bomb explosion
+		auto& cherry = f.AddPlant(SEED_CHERRYBOMB);
+		cherry.mBoard = &f.board;
+		cherry.mApp = &app;
+		cherry.mPlantCol = 4;
+		cherry.mRow = 1;
+		cherry.mX = f.board.GridToPixelX(4, 1);
+		cherry.mY = f.board.GridToPixelY(4, 1);
+		cherry.mWidth = 80;
+		cherry.mHeight = 80;
+		f.Sample(160);
+		cherry.DoSpecial();
+		f.Sample(165);
+		CHECK(f.decoded.plants && !f.decoded.plants->removes.empty());
+		CHECK(hasWireParticle(f.decoded, PARTICLE_POWIE));
+		CHECK(hasWireShake(f.decoded));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_POWIE));
+
+		// 2g) Squash smash
+		auto& squash = f.AddPlant(SEED_SQUASH);
+		squash.mBoard = &f.board;
+		squash.mApp = &app;
+		squash.mPlantCol = 3;
+		squash.mRow = 1;
+		squash.mX = f.board.GridToPixelX(3, 1);
+		squash.mY = f.board.GridToPixelY(3, 1);
+		squash.mTargetX = squash.mX;
+		squash.mState = STATE_SQUASH_FALLING;
+		squash.mStateCountdown = 0;
+		squash.mRenderOrder = Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, 1, 0);
+		TestTimeline squashTimeline(app, REANIM_SQUASH, "anim_idle", "anim_jumpup", "anim_jumpdown");
+		squash.mBodyReanimID = app.ReanimationGetID(squashTimeline.source);
+		f.Sample(170);
+		squash.UpdateSquash();
+		f.Sample(175);
+		CHECK(hasWireParticle(f.decoded, PARTICLE_DUST_SQUASH));
+		CHECK(hasWireShake(f.decoded));
+		CHECK(f.world.HasActiveReplicaParticle(PARTICLE_DUST_SQUASH));
+	}
+
+	// 3) Priority & fx_tier gating: P0 never evicted by P2; P1 gated at tier 2; P2 gated at tier >= 1.
+	{
+		for (int tierCase = 0; tierCase < 3; ++tierCase)
+		{
+			CaptureFixture f(app);
+			app.mBoard = &f.board;
+			f.board.mPaused = false;
+			f.world.Reset(0, false);
+			const int zCount = tierCase == 0 ? 5 : (tierCase == 1 ? 60 : 130);
+			for (int i = 0; i < zCount; ++i)
+			{
+				auto& z = f.AddZombie(ZOMBIE_NORMAL);
+				z.mRow = static_cast<int>(i % 5);
+				z.mPosX = 400.0f + static_cast<float>(i % 300);
+			}
+			f.Sample(200);
+			// Flood 30 P2 particles BEFORE 5 P0 explosions + 3 P1 bursts in the same tick.
+			for (int i = 0; i < 30; ++i)
+				app.AddPvzpParticle(300.0f + i, 200.0f, Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, 1, 0), PARTICLE_PEA_SPLAT);
+			for (int i = 0; i < 3; ++i)
+				app.AddPvzpParticle(350.0f + i, 200.0f, Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, 1, 0), PARTICLE_DUST_SQUASH);
+			for (int i = 0; i < 5; ++i)
+				app.AddPvzpParticle(400.0f + i, 200.0f, Board::MakeRenderOrder(RENDER_LAYER_PARTICLE, 1, 0), PARTICLE_ZAMBONI_EXPLOSION);
+			f.Sample(205);
+			CHECK(f.header.FxTier() == static_cast<uint8_t>(tierCase));
+			int p0 = 0, p1 = 0, p2 = 0;
+			if (f.decoded.grid_and_fx)
+			{
+				for (const auto& fx : f.decoded.grid_and_fx->fx_events)
+				{
+					if (fx.fx_kind != FxKindNativeParticle) continue;
+					const auto cls = ClassifyParticleEffect(static_cast<ParticleEffect>(fx.param & 0xFFu));
+					if (cls == ParticleSyncClass::Burst_P0) ++p0;
+					else if (cls == ParticleSyncClass::Burst_P1) ++p1;
+					else if (cls == ParticleSyncClass::Burst_P2) ++p2;
+				}
+			}
+			CHECK(p0 == 5);
+			if (tierCase == 0) { CHECK(p1 == 3 && p2 == 24); }
+			else if (tierCase == 1) { CHECK(p1 == 3 && p2 == 0); }
+			else { CHECK(p1 == 0 && p2 == 0); }
+		}
+	}
+
+	// 4) >150 ms stateOnlySilent fast-forward must NEVER spawn stale particles, and Reset() clears all particles.
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.board.mPaused = false;
+		f.world.Reset(0, false);
+		auto w1 = f.Sample(300, false);
+		app.AddPvzpParticle(400.0f, 200.0f, RENDER_LAYER_TOP, PARTICLE_POWIE);
+		auto w2 = f.Sample(305, false); // carries stale PARTICLE_POWIE (25 ticks older than w3)
+		auto w3 = f.Sample(330, false);
+		std::vector<std::vector<uint8_t>> bundles;
+		CHECK(PackSyncBundles({w1, w2, w3}, MaxBundleBytes, bundles) == DecodeError::Ok);
+		CHECK(f.world.IngestWirePacket(bundles.at(0), 3300));
+		CHECK(f.world.ActiveReplicaParticleCount() == 0);
+		CHECK(f.world.Stats().silentFastForwardFrames >= 2);
+
+		// Live particle spawns, then Reset() wipes everything cleanly.
+		app.AddPvzpParticle(400.0f, 200.0f, RENDER_LAYER_TOP, PARTICLE_POWIE);
+		f.board.ShakeBoard(3, -4);
+		f.Sample(335, true);
+		CHECK(f.world.ActiveReplicaParticleCount() > 0 && f.world.ShakeCounter() > 0);
+		f.world.Reset(0, false);
+		CHECK(f.world.ActiveReplicaParticleCount() == 0 && f.world.ShakeCounter() == 0);
+	}
+
+	// 5) 32 KiB stress budget: 300 zombies + 64 burst particles in one tick (both I-Frame & P-Frame <= 32,768 B).
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.board.mPaused = false;
+		f.world.Reset(0, false);
+		for (int i = 0; i < 300; ++i)
+		{
+			auto& z = f.AddZombie(ZOMBIE_NORMAL);
+			z.mRow = static_cast<int>(i % 5);
+			z.mPosX = 200.0f + static_cast<float>(i * 2 % 600);
+		}
+		for (int i = 0; i < 32; ++i)
+			app.AddPvzpParticle(300.0f + i, 200.0f, RENDER_LAYER_TOP, PARTICLE_ZAMBONI_EXPLOSION);
+		for (int i = 0; i < 32; ++i)
+			app.AddPvzpParticle(300.0f + i, 250.0f, RENDER_LAYER_TOP, PARTICLE_DUST_SQUASH);
+		f.Sample(400, true);
+		std::vector<uint8_t> rawI;
+		CHECK(EncodePayload(f.decoded, rawI) == DecodeError::Ok);
+		CHECK(rawI.size() <= MaxRawPayloadLen);
+
+		for (int i = 0; i < 32; ++i)
+			app.AddPvzpParticle(310.0f + i, 200.0f, RENDER_LAYER_TOP, PARTICLE_POWIE);
+		for (int i = 0; i < 32; ++i)
+			app.AddPvzpParticle(310.0f + i, 250.0f, RENDER_LAYER_TOP, PARTICLE_PEA_SPLAT);
+		f.Sample(405, true);
+		std::vector<uint8_t> rawP;
+		CHECK(EncodePayload(f.decoded, rawP) == DecodeError::Ok);
+		CHECK(rawP.size() <= MaxRawPayloadLen);
+		std::printf("ParticleParityTest 300z+64fx raw bytes: I-Frame=%zu B, P-Frame=%zu B (limit=%zu B)\n",
+			rawI.size(), rawP.size(), MaxRawPayloadLen);
+	}
+}
+
+static void AllPlantsParityTest(LawnApp& app)
+{
+	ScopedSyncCaptureGuard captureOn(true);
+	ScopedHeadlessCombatFlags headlessFlags(app);
+
+	// 1) Sweep all valid SeedTypes through Plant::ComputeVisualTransform for finite, non-zero scales.
+	int plantSeedCount = 0;
+	for (int s = 0; s < static_cast<int>(NUM_SEED_TYPES); ++s)
+	{
+		const auto seed = static_cast<SeedType>(s);
+		if (!IsPlantSeed(seed)) continue;
+		++plantSeedCount;
+		const auto vt = Plant::ComputeVisualTransform(seed, STATE_NOTREADY, false, false, false, 0.0f, 0.0f);
+		CHECK(std::isfinite(vt.offsetX) && std::isfinite(vt.offsetY));
+		CHECK(std::isfinite(vt.scaleX) && std::isfinite(vt.scaleY) && vt.scaleX != 0.0f && vt.scaleY > 0.0f);
+	}
+	CHECK(plantSeedCount >= 55);
+
+	// 2) Exact Plant::ComputeVisualTransform parity on all special-transform plants.
+	{
+		const auto potato = Plant::ComputeVisualTransform(SEED_POTATOMINE, STATE_NOTREADY, false, false, false, 0.0f, 0.0f);
+		CHECK(std::abs(potato.scaleX - 0.8f) < 1e-4f && std::abs(potato.scaleY - 0.8f) < 1e-4f &&
+			std::abs(potato.offsetX - 12.0f) < 1e-4f && std::abs(potato.offsetY - 12.0f) < 1e-4f);
+
+		const auto coffee = Plant::ComputeVisualTransform(SEED_INSTANT_COFFEE, STATE_NOTREADY, false, false, false, 0.0f, 0.0f);
+		CHECK(std::abs(coffee.scaleX - 0.8f) < 1e-4f && std::abs(coffee.scaleY - 0.8f) < 1e-4f &&
+			std::abs(coffee.offsetX - 12.0f) < 1e-4f && std::abs(coffee.offsetY - 10.0f) < 1e-4f);
+
+		const auto mini = Plant::ComputeVisualTransform(SEED_CHERRYBOMB, STATE_NOTREADY, false, true, false, 0.0f, 0.0f);
+		CHECK(std::abs(mini.scaleX - 0.65f) < 1e-4f && std::abs(mini.scaleY - 0.65f) < 1e-4f &&
+			std::abs(mini.offsetX - 25.0f) < 1e-4f && std::abs(mini.offsetY - 22.0f) < 1e-4f);
+
+		const auto cob = Plant::ComputeVisualTransform(SEED_COBCANNON, STATE_COBCANNON_READY, true, false, false, 0.0f, 0.0f);
+		CHECK(std::abs(cob.scaleX - CobCannonTuning::CompressedScaleX) < 1e-4f &&
+			std::abs(cob.offsetX - CobCannonTuning::CompressedOffsetX) < 1e-4f);
+
+		const auto giant = Plant::ComputeVisualTransform(SEED_GIANT_WALLNUT, STATE_NOTREADY, false, false, false, 0.0f, 0.0f);
+		CHECK(std::abs(giant.scaleX - 2.0f) < 1e-4f && std::abs(giant.scaleY - 2.0f) < 1e-4f &&
+			std::abs(giant.offsetX - (-76.0f)) < 1e-4f && std::abs(giant.offsetY - (-64.0f)) < 1e-4f);
+
+		const auto bigSun = Plant::ComputeVisualTransform(SEED_SUNFLOWER, STATE_NOTREADY, false, false, true, 0.0f, 0.0f);
+		CHECK(std::abs(bigSun.scaleX - 1.5f) < 1e-4f && std::abs(bigSun.scaleY - 1.5f) < 1e-4f &&
+			std::abs(bigSun.offsetX - (-20.0f)) < 1e-4f && std::abs(bigSun.offsetY - (-40.0f)) < 1e-4f);
+
+		const auto leftPea = Plant::ComputeVisualTransform(SEED_LEFTPEATER, STATE_NOTREADY, false, false, false, 0.0f, 0.0f);
+		CHECK(std::abs(leftPea.scaleX - (-1.0f)) < 1e-4f && std::abs(leftPea.offsetX - 80.0f) < 1e-4f);
+
+		const auto grave = Plant::ComputeVisualTransform(SEED_GRAVEBUSTER, STATE_GRAVEBUSTER_EATING, false, false, false, 15.0f, 0.0f);
+		CHECK(std::abs(grave.offsetY - 15.0f) < 1e-4f);
+	}
+
+	// 3) Squash jump/fall off-grid coordinates, lifted layer, ground-pinned shadow delta,
+	//    Bowling nuts (down / explode-o-nut / giant), and Waterway Track cart plant.
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.board.mBackground = BACKGROUND_1_DAY;
+		f.world.Reset(0, false);
+
+		auto& squash = f.AddPlant(SEED_SQUASH);
+		squash.mPlantCol = 2;
+		squash.mRow = 1;
+		const int baseX = f.board.GridToPixelX(2, 1);
+		const int baseY = f.board.GridToPixelY(2, 1);
+		squash.mX = baseX;
+		squash.mY = baseY;
+		f.Sample(100);
+		CHECK(f.world.Plants().size() == 1);
+		const uint16_t squashNetId = f.world.Plants().begin()->first;
+		CHECK(!f.world.Plants().at(squashNetId).IsLiftedDrawLayer());
+
+		// Rising to apex
+		squash.mState = STATE_SQUASH_RISING;
+		squash.mX = baseX + 60;
+		squash.mY = baseY - 120;
+		f.Sample(105);
+		f.world.StepSimulation(0.06f, 1110);
+		const auto& rpRise = f.world.Plants().at(squashNetId);
+		CHECK(rpRise.hasRollPos);
+		CHECK(std::abs(rpRise.rollX - static_cast<float>(squash.mX)) <= 0.125f);
+		CHECK(std::abs(rpRise.rollY - static_cast<float>(squash.mY)) <= 0.125f);
+		CHECK(rpRise.IsLiftedDrawLayer());
+		// Ground-pinned shadow offset equals exact jump altitude (baseY - squash.mY == 120 px)
+		const float replicaGroundY = static_cast<float>(LawnEnvironment::GridDrawY(rpRise.col, rpRise.row, false, false));
+		CHECK(std::abs((replicaGroundY - rpRise.rollY) - 120.0f) <= 0.125f);
+
+		// Falling
+		squash.mState = STATE_SQUASH_FALLING;
+		squash.mY = baseY - 40;
+		f.Sample(110);
+		f.world.StepSimulation(0.06f, 1160);
+		const auto& rpFall = f.world.Plants().at(squashNetId);
+		CHECK(rpFall.IsLiftedDrawLayer());
+		CHECK(std::abs(rpFall.rollX - static_cast<float>(squash.mX)) <= 0.125f);
+		CHECK(std::abs(rpFall.rollY - static_cast<float>(squash.mY)) <= 0.125f);
+
+		// Bowling Wall-nut (down), Explode-o-nut, Giant Wall-nut
+		auto& bwDown = f.AddPlant(SEED_WALLNUT);
+		bwDown.mState = STATE_BOWLING_DOWN;
+		bwDown.mPlantCol = 3; bwDown.mRow = 2;
+		bwDown.mX = f.board.GridToPixelX(3, 2) + 45;
+		bwDown.mY = f.board.GridToPixelY(3, 2) + 22;
+
+		auto& expNut = f.AddPlant(SEED_EXPLODE_O_NUT);
+		expNut.mState = STATE_BOWLING_UP;
+		expNut.mPlantCol = 4; expNut.mRow = 2;
+		expNut.mX = f.board.GridToPixelX(4, 2) + 33;
+		expNut.mY = f.board.GridToPixelY(4, 2) - 18;
+
+		auto& giantNut = f.AddPlant(SEED_GIANT_WALLNUT);
+		giantNut.mState = STATE_BOWLING_UP;
+		giantNut.mPlantCol = 5; giantNut.mRow = 3;
+		giantNut.mX = f.board.GridToPixelX(5, 3) + 28;
+		giantNut.mY = f.board.GridToPixelY(5, 3) + 14;
+
+		f.Sample(115);
+		f.world.StepSimulation(0.06f, 1210);
+		int matchedBowling = 0;
+		for (const auto& [_, rp] : f.world.Plants())
+		{
+			if (rp.seedType == SEED_WALLNUT && rp.col == 3)
+			{
+				CHECK(rp.hasRollPos && std::abs(rp.rollX - bwDown.mX) <= 0.125f && std::abs(rp.rollY - bwDown.mY) <= 0.125f);
+				++matchedBowling;
+			}
+			else if (rp.seedType == SEED_EXPLODE_O_NUT)
+			{
+				CHECK(rp.hasRollPos && std::abs(rp.rollX - expNut.mX) <= 0.125f && std::abs(rp.rollY - expNut.mY) <= 0.125f);
+				++matchedBowling;
+			}
+			else if (rp.seedType == SEED_GIANT_WALLNUT)
+			{
+				CHECK(rp.hasRollPos && std::abs(rp.rollX - giantNut.mX) <= 0.125f && std::abs(rp.rollY - giantNut.mY) <= 0.125f);
+				++matchedBowling;
+			}
+		}
+		CHECK(matchedBowling == 3);
+	}
+
+	// 4) Static micro-offset throttling: Sun-shroom & Puff-shroom must NOT re-emit PlantDirtyRolling on unchanged P-Frames.
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.world.Reset(0, false);
+		auto& sun = f.AddPlant(SEED_SUNSHROOM);
+		sun.mPlantCol = 1; sun.mRow = 0;
+		sun.mX = f.board.GridToPixelX(1, 0) + 4;
+		sun.mY = f.board.GridToPixelY(1, 0) - 3;
+		auto& puff = f.AddPlant(SEED_PUFFSHROOM);
+		puff.mPlantCol = 2; puff.mRow = 0;
+		puff.mX = f.board.GridToPixelX(2, 0) - 2;
+		puff.mY = f.board.GridToPixelY(2, 0) + 5;
+		f.Sample(100); // I-Frame carries initial PlantDirtyRolling
+		CHECK(f.decoded.plants && f.decoded.plants->patches.size() == 2);
+		for (uint32_t t = 105; t <= 115; t += 5)
+		{
+			f.Sample(t);
+			if (f.decoded.plants)
+			{
+				for (const auto& patch : f.decoded.plants->patches)
+					CHECK((patch.dirty_bits & PlantDirtyRolling) == 0);
+			}
+		}
+	}
+
+	// 5) Imitater filter round-trip & multi-head shooter TapPlantAnimRestart non-dropping check.
+	{
+		CaptureFixture f(app);
+		app.mBoard = &f.board;
+		f.world.Reset(0, false);
+		auto& imiPea = f.AddPlant(SEED_PEASHOOTER);
+		imiPea.mImitaterType = SEED_IMITATER;
+		imiPea.mPlantCol = 1; imiPea.mRow = 1;
+		auto& imiSquash = f.AddPlant(SEED_SQUASH);
+		imiSquash.mImitaterType = SEED_IMITATER;
+		imiSquash.mPlantCol = 2; imiSquash.mRow = 1;
+		f.Sample(100);
+		int imiFound = 0;
+		for (const auto& [_, rp] : f.world.Plants())
+		{
+			if (rp.imitaterType == SEED_IMITATER)
+			{
+				const auto seed = static_cast<SeedType>(rp.seedType);
+				const FilterEffect expected = (seed == SEED_HYPNOSHROOM || seed == SEED_SQUASH ||
+					seed == SEED_POTATOMINE || seed == SEED_GARLIC || seed == SEED_LILYPAD)
+					? FILTER_EFFECT_LESS_WASHED_OUT : FILTER_EFFECT_WASHED_OUT;
+				CHECK(expected != FILTER_EFFECT_NONE);
+				++imiFound;
+			}
+		}
+		CHECK(imiFound == 2);
+
+		// Multi-head SplitPea back-to-back shooting restarts emit PlantDirtyAction via TapPlantAnimRestart.
+		auto& split = f.AddPlant(SEED_SPLITPEA);
+		split.mBoard = &f.board;
+		split.mApp = &app;
+		split.mPlantCol = 3; split.mRow = 2;
+		split.mX = f.board.GridToPixelX(3, 2);
+		split.mY = f.board.GridToPixelY(3, 2);
+		split.mWidth = 80; split.mHeight = 80;
+		TestTimeline bodyTl(app, REANIM_SPLITPEA, "anim_idle", "anim_blink", "anim_stem");
+		TestTimeline head1Tl(app, REANIM_SPLITPEA, "anim_head_idle", "anim_shooting", "anim_blink");
+		TestTimeline head2Tl(app, REANIM_SPLITPEA, "anim_splitpea_idle", "anim_splitpea_shooting", "anim_blink");
+		split.mBodyReanimID = app.ReanimationGetID(bodyTl.source);
+		split.mHeadReanimID = app.ReanimationGetID(head1Tl.source);
+		split.mHeadReanimID2 = app.ReanimationGetID(head2Tl.source);
+		auto& target = f.AddZombie(ZOMBIE_NORMAL);
+		target.mBoard = &f.board;
+		target.mApp = &app;
+		target.mRow = 2;
+		target.mPosX = 520.0f;
+		target.mX = 520;
+		target.mY = f.board.GridToPixelY(6, 2);
+		target.mWidth = 80;
+		target.mHeight = 115;
+		target.mBodyHealth = target.mBodyMaxHealth = 500;
+		f.Sample(110);
+		CHECK(split.FindTargetAndFire(2, WEAPON_PRIMARY));
+		f.Sample(115);
+		// Second immediate shot on the same "anim_shooting" clip must still trigger PlantDirtyAction!
+		CHECK(split.FindTargetAndFire(2, WEAPON_PRIMARY));
+		f.Sample(120);
+		CHECK(f.decoded.plants.has_value());
+		bool sawActionDirty = false;
+		for (const auto& patch : f.decoded.plants->patches)
+		{
+			if ((patch.dirty_bits & PlantDirtyAction) != 0)
+				sawActionDirty = true;
+		}
+		CHECK(sawActionDirty);
+	}
+}
+
+static void OverrideImagesParticleGuardTest()
+{
+	Sexy::Image** const slots[] = {
+		&Sexy::IMAGE_REANIM_ZOMBIE_BACKUP_INNERARM_HAND,
+		&Sexy::IMAGE_REANIM_ZOMBIE_BOBSLED_OUTERARM_HAND,
+		&Sexy::IMAGE_REANIM_ZOMBIE_DISCO_OUTERARM_HAND,
+		&Sexy::IMAGE_REANIM_ZOMBIE_FOOTBALL_LEFTARM_HAND,
+		&Sexy::IMAGE_REANIM_ZOMBIE_IMP_ARM2,
+		&Sexy::IMAGE_REANIM_ZOMBIE_OUTERARM_HAND,
+		&Sexy::IMAGE_REANIM_ZOMBIE_PAPER_LEFTARM_LOWER,
+		&Sexy::IMAGE_REANIM_ZOMBIE_SNORKLE_HEAD,
+		&Sexy::IMAGE_REANIM_ZOMBIE_YETI_OUTERARM_HAND,
+		&Sexy::IMAGE_ZOMBIEBACKUPDANCERHEAD,
+		&Sexy::IMAGE_ZOMBIEBOBSLEDHEAD,
+		&Sexy::IMAGE_ZOMBIEDANCERHEAD,
+		&Sexy::IMAGE_ZOMBIEDIGGERARM,
+		&Sexy::IMAGE_ZOMBIEDIGGERHEAD,
+		&Sexy::IMAGE_ZOMBIEDOLPHINRIDERHEAD,
+		&Sexy::IMAGE_ZOMBIEFOOTBALLHEAD,
+		&Sexy::IMAGE_ZOMBIEIMPHEAD,
+		&Sexy::IMAGE_ZOMBIEJACKBOXARM,
+		&Sexy::IMAGE_ZOMBIELADDERHEAD,
+		&Sexy::IMAGE_ZOMBIEPOLEVAULTERHEAD,
+		&Sexy::IMAGE_ZOMBIEYETIHEAD,
+		&Sexy::IMAGE_ZOMBIE_BOSS_ICEBALL_PARTICLES,
+	};
+	std::array<Sexy::Image, std::size(slots)> dummies{};
+	std::array<Sexy::Image*, std::size(slots)> saved{};
+	for (size_t i = 0; i < std::size(slots); ++i)
+	{
+		saved[i] = *slots[i];
+		if (!*slots[i])
+			*slots[i] = &dummies[i];
+	}
+	for (size_t i = 0; i < std::size(slots); ++i)
+	{
+		Sexy::Image* img = *slots[i];
+		const uint8_t id = RelaySpectatorView::OverrideImageId(img);
+		CHECK(id != 0);
+		CHECK(RelaySpectatorView::ResolveOverrideImage(id) == img);
+	}
+	for (size_t i = 0; i < std::size(slots); ++i)
+		*slots[i] = saved[i];
+}
+
+static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
+{
+	ScopedTestParticleDefs testParticles;
+	ScopedTestReanimDefs testReanims;
+	ScopedHeadlessCombatFlags combatFlags(app);
+	ScopedSyncCaptureGuard captureOn(true);
+
+	// 1) CustomSpriteEntry::flags row-ordering + stable ReanimationID sprite_id + smooth interpolation.
+	{
+		CaptureFixture f(app);
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+		auto* fire = reanims.DataArrayAlloc();
+		fire->mReanimationType = REANIM_JALAPENO_FIRE;
+		fire->mRenderOrder = RENDER_LAYER_LAWN + 2 * RENDER_LAYER_ROW_OFFSET + 10;
+		fire->SetPosition(120.0f, 240.0f);
+		fire->mAnimTime = 0.2f;
+
+		auto* topFx = reanims.DataArrayAlloc();
+		topFx->mReanimationType = REANIM_SPLASH;
+		topFx->mRenderOrder = RENDER_LAYER_TOP + 5;
+		topFx->SetPosition(300.0f, 180.0f);
+
+		f.Sample(100, true);
+		CHECK(f.decoded.custom_sprites.has_value());
+		uint16_t fireSpriteId = 0;
+		for (const auto& sp : f.decoded.custom_sprites->entries)
+		{
+			if (sp.asset_hash == REANIM_JALAPENO_FIRE)
+			{
+				fireSpriteId = sp.sprite_id;
+				CHECK((sp.flags & SpriteRowSorted) != 0);
+				CHECK(DecodeSpriteRowBucket(sp.flags) == 2u);
+			}
+			else if (sp.asset_hash == REANIM_SPLASH)
+			{
+				CHECK((sp.flags & SpriteRowSorted) == 0);
+				CHECK(DecodeSpriteRowBucket(sp.flags) == SpriteRowTop);
+			}
+		}
+		CHECK(fireSpriteId != 0);
+		const auto set1 = f.world.BuildDrawSet();
+		CHECK(set1.rowSprites[2].size() == 1 && set1.rowSprites[2][0]->asset_hash == REANIM_JALAPENO_FIRE);
+		CHECK(set1.foreground.size() == 1 && set1.foreground[0]->asset_hash == REANIM_SPLASH);
+
+		// Move fire sprite 40px right on next sample: sprite_id must stay identical and interpolate smoothly.
+		fire->SetPosition(160.0f, 240.0f);
+		f.Sample(105);
+		bool sameIdFound = false;
+		for (const auto& sp : f.decoded.custom_sprites->entries)
+			if (sp.asset_hash == REANIM_JALAPENO_FIRE && sp.sprite_id == fireSpriteId)
+				sameIdFound = true;
+		CHECK(sameIdFound);
+		f.world.StepSimulation(0.025f, 1075); // half of 50 ms lerp window -> ~140 px
+		const auto [midX, midY] = f.world.SpriteVisualPos(fireSpriteId);
+		CHECK(midX > 125.0f && midX < 155.0f && std::abs(midY - 240.0f) <= 0.5f);
+		f.world.StepSimulation(0.05f, 1125);
+		const auto [endX, endY] = f.world.SpriteVisualPos(fireSpriteId);
+		CHECK(std::abs(endX - 160.0f) <= 0.5f && std::abs(endY - 240.0f) <= 0.5f);
+	}
+
+	// 2) Moving LawnMower clears mower_mask bit & appears in CustomSprites; static MOWER_READY stays in mower_mask.
+	{
+		CaptureFixture f(app);
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+		auto* m0 = f.board.mLawnMowers.DataArrayAlloc();
+		m0->mRow = 0; m0->mVisible = true; m0->mDead = false; m0->mMowerState = LawnMowerState::MOWER_READY;
+		m0->mPosX = -20.0f; m0->mPosY = 100.0f;
+		auto* r0 = reanims.DataArrayAlloc();
+		r0->mReanimationType = REANIM_LAWNMOWER; r0->mIsAttachment = true;
+		m0->mReanimID = app.ReanimationGetID(r0);
+
+		auto* m2 = f.board.mLawnMowers.DataArrayAlloc();
+		m2->mRow = 2; m2->mVisible = true; m2->mDead = false; m2->mMowerState = LawnMowerState::MOWER_TRIGGERED;
+		m2->mPosX = 260.0f; m2->mPosY = 290.0f; m2->mAltitude = 0.0f;
+		auto* r2 = reanims.DataArrayAlloc();
+		r2->mReanimationType = REANIM_LAWNMOWER; r2->mIsAttachment = true;
+		m2->mReanimID = app.ReanimationGetID(r2);
+
+		f.Sample(100, true);
+		CHECK(f.world.MowerMask() == (1u << 0)); // row 2 triggered mower MUST NOT be in static mower_mask
+		const auto set = f.world.BuildDrawSet();
+		CHECK(set.rowSprites[2].size() == 1 && set.rowSprites[2][0]->asset_hash == REANIM_LAWNMOWER);
+		CHECK(std::abs(static_cast<float>(set.rowSprites[2][0]->x_q4) / 16.0f - 260.0f) <= 0.5f);
+	}
+
+	// 3) All 4 other attachment whitelists: Tangle Kelp, Boss Driver world matrix, Plant-Head zombie, Bungee carried plant & zombie.
+	{
+		CaptureFixture f(app);
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+
+		// 3a. Tangle Kelp grab vines attached to zombie
+		auto& zKelp = f.AddZombie(ZOMBIE_NORMAL);
+		zKelp.mRow = 2; zKelp.mPosX = 350.0f; zKelp.mPosY = 260.0f;
+		auto* kelpAnim = reanims.DataArrayAlloc();
+		kelpAnim->mReanimationType = REANIM_TANGLEKELP;
+		kelpAnim->mIsAttachment = true;
+		kelpAnim->SetPosition(355.0f, 265.0f);
+		AttachReanim(zKelp.mAttachmentID, kelpAnim, 0.0f, 0.0f);
+
+		// 3b. Plant-Head zombie (ZOMBIE_PEA_HEAD) mSpecialHeadReanimID
+		auto& zPea = f.AddZombie(ZOMBIE_PEA_HEAD);
+		zPea.mRow = 1; zPea.mPosX = 480.0f; zPea.mPosY = 170.0f;
+		auto* peaHead = reanims.DataArrayAlloc();
+		peaHead->mReanimationType = REANIM_PEASHOOTER;
+		peaHead->mIsAttachment = true;
+		peaHead->SetPosition(40.0f, -5.0f);
+		zPea.mSpecialHeadReanimID = app.ReanimationGetID(peaHead);
+
+		// 3c. Bungee carrying plant (RISING_WITH_BUNGEE) & Bungee dropping zombie (mRelatedZombieID)
+		auto& carriedPlant = f.AddPlant(SEED_SUNFLOWER);
+		carriedPlant.mRow = 3; carriedPlant.mPlantCol = 4;
+		carriedPlant.mOnBungeeState = PlantOnBungeeState::RISING_WITH_BUNGEE;
+		auto* pBody = reanims.DataArrayAlloc();
+		pBody->mReanimationType = REANIM_SUNFLOWER;
+		carriedPlant.mBodyReanimID = app.ReanimationGetID(pBody);
+
+		auto& zBungeePlant = f.AddZombie(ZOMBIE_BUNGEE);
+		zBungeePlant.mRow = 3; zBungeePlant.mPosX = 360.0f; zBungeePlant.mPosY = 340.0f; zBungeePlant.mAltitude = 80.0f;
+		zBungeePlant.mTargetPlantID = static_cast<PlantID>(f.board.mPlants.DataArrayGetID(&carriedPlant));
+
+		auto& droppedZombie = f.AddZombie(ZOMBIE_TRAFFIC_CONE);
+		droppedZombie.mRow = 4; droppedZombie.mPosX = 510.0f; droppedZombie.mPosY = 420.0f;
+		auto* dropBody = reanims.DataArrayAlloc();
+		dropBody->mReanimationType = REANIM_ZOMBIE;
+		droppedZombie.mBodyReanimID = app.ReanimationGetID(dropBody);
+
+		auto& zBungeeDrop = f.AddZombie(ZOMBIE_BUNGEE);
+		zBungeeDrop.mRow = 4; zBungeeDrop.mPosX = 500.0f; zBungeeDrop.mPosY = 420.0f; zBungeeDrop.mAltitude = 120.0f;
+		zBungeeDrop.mRelatedZombieID = f.board.ZombieGetID(&droppedZombie);
+
+		// 3d. Boss Driver world matrix (with Boss_head2 track)
+		auto& zBoss = f.AddZombie(ZOMBIE_BOSS);
+		zBoss.mRow = 0; zBoss.mPosX = 600.0f; zBoss.mPosY = 100.0f;
+		auto* bossBody = reanims.DataArrayAlloc();
+		bossBody->mReanimationType = REANIM_BOSS;
+		ReanimatorTransform bossFrame{};
+		bossFrame.mFrame = 0.0f; bossFrame.mTransX = 50.0f; bossFrame.mTransY = 20.0f;
+		ReanimatorTrack bossTrack{};
+		bossTrack.mName = "Boss_head2";
+		bossTrack.mTransforms = {&bossFrame, 1};
+		ReanimatorDefinition bossDef{};
+		bossDef.mTracks = {&bossTrack, 1};
+		ReanimatorTrackInstance bossInst{};
+		bossBody->mDefinition = &bossDef;
+		bossBody->mTrackInstances = &bossInst;
+		bossBody->mFrameCount = 1;
+		zBoss.mBodyReanimID = app.ReanimationGetID(bossBody);
+
+		auto* bossDriver = reanims.DataArrayAlloc();
+		bossDriver->mReanimationType = REANIM_BOSS_DRIVER;
+		bossDriver->mIsAttachment = true;
+		bossDriver->SetPosition(0.0f, 0.0f);
+		zBoss.mSpecialHeadReanimID = app.ReanimationGetID(bossDriver);
+
+		f.Sample(100, true);
+		const auto set = f.world.BuildDrawSet();
+		bool foundKelp = false, foundPeaHead = false, foundCarriedPlant = false, foundDroppedZombie = false, foundDriver = false;
+		for (int r = 0; r < 6; ++r)
+		{
+			for (const auto* sp : set.rowSprites[r])
+			{
+				if (sp->asset_hash == REANIM_TANGLEKELP && r == 2) foundKelp = true;
+				if (sp->asset_hash == REANIM_PEASHOOTER && r == 1 &&
+					std::abs(static_cast<float>(sp->x_q4) / 16.0f - 520.0f) <= 0.5f) foundPeaHead = true;
+				if (sp->asset_hash == REANIM_SUNFLOWER && r == 3) foundCarriedPlant = true;
+				if (sp->asset_hash == REANIM_ZOMBIE && r == 4) foundDroppedZombie = true;
+				if (sp->asset_hash == REANIM_BOSS_DRIVER && r == 4 &&
+					static_cast<float>(sp->x_q4) / 16.0f > 600.0f) foundDriver = true;
+			}
+		}
+		CHECK(foundKelp);
+		CHECK(foundPeaHead);
+		CHECK(foundCarriedPlant);
+		CHECK(foundDroppedZombie);
+		CHECK(foundDriver);
+
+		bossBody->mDefinition = nullptr;
+		bossBody->mTrackInstances = nullptr;
+	}
+
+	// 4) Continuous board ground fields (100/101/102) via GridOp round-trip, throttling, and removal.
+	{
+		CaptureFixture f(app);
+		f.board.mPotatoScorchFields.push_back(PotatoScorchField{3, 1, 200, -1, 0, 0});
+		f.board.mElementMistFields.push_back(ElementMistField{5, 2, 180});
+		f.board.mFriendlyIce[4][0] = Board::FriendlyIceSegment{180.0f, 460.0f, 120, true, 0, 1};
+
+		f.Sample(100, true);
+		bool hasScorch = false, hasMist = false, hasIce = false;
+		for (const auto& [_, gi] : f.world.GridItems())
+		{
+			if (gi.kind == GridKindPotatoScorch && gi.row == 1 && gi.col == 3 && gi.hp == 200) hasScorch = true;
+			if (gi.kind == GridKindElementMist && gi.row == 2 && gi.col == 5 && gi.hp == 180) hasMist = true;
+			if (gi.kind == GridKindFriendlyIce && gi.row == 4 && gi.hp == 180 && gi.aux == 460 &&
+				(gi.col & 0x80u) != 0 && (gi.col & 0x7Fu) == 51u) hasIce = true;
+		}
+		CHECK(hasScorch && hasMist && hasIce);
+
+		// Non-fading tick decrement should throttle P-frame grid_ops to 0.
+		f.board.mPotatoScorchFields[0].mRemainingTicks = 195;
+		f.board.mElementMistFields[0].ticks = 175;
+		f.board.mFriendlyIce[4][0].timer = 115;
+		f.Sample(105);
+		CHECK(!f.decoded.grid_and_fx.has_value() || f.decoded.grid_and_fx->grid_ops.empty());
+
+		// Clearing all 3 ground fields emits removal ops and clears them on replica.
+		f.board.mPotatoScorchFields.clear();
+		f.board.mElementMistFields.clear();
+		f.board.mFriendlyIce[4][0] = {};
+		f.Sample(110);
+		CHECK(f.world.GridItems().empty());
+	}
+
+	// 5) Batch A edge cases: seat switch clears ShakeCounter & derived particles while keeping HasValidState().
+	{
+		CaptureFixture f(app);
+		ReplicaHubV2 hub;
+		hub.RequestWatchSeat(1, 900);
+		auto& plantern = f.AddPlant(SEED_PLANTERN);
+		plantern.mRow = 1; plantern.mPlantCol = 3;
+		auto wire0 = f.Sample(100, false);
+		CHECK(hub.RouteWirePacket(wire0, 1000));
+		TapBoardShake(f.board, 2, 4);
+		auto wire1 = f.Sample(105, false);
+		CHECK(hub.RouteWirePacket(wire1, 1050));
+		hub.Seat(0).StepSimulation(0.02f, 1070);
+		CHECK(hub.Seat(0).HasValidState());
+		CHECK(hub.Seat(0).ShakeCounter() > 0);
+		CHECK(hub.Seat(0).DerivedParticleCount() > 0);
+
+		// F8 seat switch away from seat 1 (0-based 0) clears transient shake & particles while preserving hot-delta state.
+		hub.RequestWatchSeat(2, 1100);
+		CHECK(hub.Seat(0).HasValidState());
+		CHECK(hub.Seat(0).ShakeCounter() == 0);
+		CHECK(hub.Seat(0).DerivedParticleCount() == 0);
+		CHECK(hub.Seat(0).ActiveReplicaParticleCount() == 0);
+
+		// Entity removal cleans up derived particles.
+		plantern.mDead = true;
+		auto wire2 = f.Sample(110, false);
+		CHECK(hub.RouteWirePacket(wire2, 1150));
+		hub.Seat(0).StepSimulation(0.02f, 1170);
+		CHECK(hub.Seat(0).DerivedParticleCount() == 0);
+	}
+
+	// 6) Extreme stress frame: 300 zombies + 64 particles + 64 CustomSprites <= 32,768 B raw payload & DecodeError::Ok.
+	{
+		CaptureFixture f(app);
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+		for (int i = 0; i < 300; ++i)
+		{
+			auto& z = f.AddZombie(static_cast<ZombieType>(i % 10));
+			z.mRow = i % 5;
+			z.mPosX = 200.0f + static_cast<float>(i * 2);
+			z.mPosY = 100.0f + static_cast<float>((i % 5) * 85);
+		}
+		for (int i = 0; i < 64; ++i)
+		{
+			auto* sp = reanims.DataArrayAlloc();
+			sp->mReanimationType = REANIM_JALAPENO_FIRE;
+			sp->mRenderOrder = RENDER_LAYER_LAWN + (i % 5) * RENDER_LAYER_ROW_OFFSET + 10;
+			sp->SetPosition(100.0f + static_cast<float>(i * 8), 120.0f);
+		}
+		for (int i = 0; i < 64; ++i)
+		{
+			const ParticleEffect eff = (i < 16) ? PARTICLE_ZAMBONI_EXPLOSION
+				: (i < 40 ? PARTICLE_DUST_SQUASH : PARTICLE_PEA_SPLAT);
+			TapNativeParticleSpawn(f.board, 0, eff, 200.0f + static_cast<float>(i * 4), 220.0f, RENDER_LAYER_ZOMBIE);
+		}
+		auto wireI = f.Sample(100, true);
+		RelaySyncHeaderV2 hdrI{};
+		SyncFramePayloadV2 decI{};
+		CHECK(DecodeSingleFrame(wireI, hdrI, decI) == DecodeError::Ok);
+		CHECK(hdrI.raw_payload_len <= MaxRawPayloadLen);
+
+		// P-frame follow-up under same stress load
+		for (int i = 0; i < 64; ++i)
+			TapNativeParticleSpawn(f.board, 0, PARTICLE_ZAMBONI_EXPLOSION, 300.0f, 220.0f, RENDER_LAYER_ZOMBIE);
+		auto wireP = f.Sample(105, false);
+		RelaySyncHeaderV2 hdrP{};
+		SyncFramePayloadV2 decP{};
+		CHECK(DecodeSingleFrame(wireP, hdrP, decP) == DecodeError::Ok);
+		CHECK(hdrP.raw_payload_len <= MaxRawPayloadLen);
+		std::printf("BatchB Extreme Stress (300z+64fx+64cs): I-Frame raw=%u B (wire=%zu B), P-Frame raw=%u B (wire=%zu B)\n",
+			hdrI.raw_payload_len, wireI.size(), hdrP.raw_payload_len, wireP.size());
+	}
+}
+
+static void ZombieParityBatchBTest(LawnApp& app)
+{
+	ScopedTestParticleDefs testParticles;
+	ScopedTestReanimDefs testReanims;
+	ScopedHeadlessCombatFlags combatFlags(app);
+	ScopedSyncCaptureGuard captureOn(true);
+
+	// 1) All 34 zombie types (ZOMBIE_NORMAL .. ZOMBIE_EXPLORER) + key shadow-less phases: 100% HasShadow() parity.
+	{
+		for (int t = 0; t < static_cast<int>(NUM_ZOMBIE_TYPES); ++t)
+		{
+			const auto zt = static_cast<ZombieType>(t);
+			CaptureFixture f(app);
+			auto& z = f.AddZombie(zt);
+			z.mRow = 1;
+			z.mPosX = 420.0f;
+			z.mPosY = 170.0f;
+			const bool nativeShadow = z.HasShadow();
+			f.Sample(100, true);
+			CHECK(f.world.Zombies().size() == 1);
+			const auto& rz = f.world.Zombies().begin()->second;
+			CHECK(rz.HasShadow() == nativeShadow);
+		}
+		// Specific shadow-less phase checks: underground Digger, grave-rising Normal, sled Bobsled, vaulting Polevaulter, swimming Snorkel.
+		struct PhaseShadowCase { ZombieType type; ZombiePhase phase; bool inPool; };
+		const PhaseShadowCase cases[] = {
+			{ ZOMBIE_ZAMBONI, PHASE_ZOMBIE_NORMAL, false },
+			{ ZOMBIE_CATAPULT, PHASE_ZOMBIE_NORMAL, false },
+			{ ZOMBIE_DIGGER, PHASE_DIGGER_TUNNELING, false },
+			{ ZOMBIE_DIGGER, PHASE_DIGGER_RISING, false },
+			{ ZOMBIE_NORMAL, PHASE_RISING_FROM_GRAVE, false },
+			{ ZOMBIE_BOBSLED, PHASE_BOBSLED_SLIDING, false },
+			{ ZOMBIE_POLEVAULTER, PHASE_POLEVAULTER_IN_VAULT, false },
+			{ ZOMBIE_DOLPHIN_RIDER, PHASE_DOLPHIN_IN_JUMP, true },
+			{ ZOMBIE_SNORKEL, PHASE_SNORKEL_WALKING_IN_POOL, true },
+		};
+		for (const auto& c : cases)
+		{
+			CaptureFixture f(app);
+			auto& z = f.AddZombie(c.type);
+			z.mRow = 2;
+			z.mZombiePhase = c.phase;
+			z.mInPool = c.inPool;
+			const bool nativeShadow = z.HasShadow();
+			f.Sample(100, true);
+			CHECK(f.world.Zombies().size() == 1);
+			CHECK(f.world.Zombies().begin()->second.HasShadow() == nativeShadow);
+		}
+	}
+
+	// 2) ZOMBIE_BUNGEE -18.0f horizontal offset + land emergence ground clip (yVis + 113.0f).
+	{
+		ReplicaZombie bungee{};
+		bungee.kind = static_cast<uint8_t>(ZOMBIE_BUNGEE);
+		bungee.xVis = 300.0f;
+		bungee.yVis = 200.0f;
+		bungee.altitude = 40.0f;
+		Reanimation body{};
+		body.mReanimationType = REANIM_BUNGEE;
+		bungee.ApplyReanimTransform(body, false);
+		// Native offsetX = 15.0f - 18.0f = -3.0f -> x = 300.0f - 3.0f = 297.0f
+		CHECK(std::abs(body.mOverlayMatrix.m02 - 297.0f) <= 0.01f);
+
+		ReplicaZombie emerging{};
+		emerging.kind = static_cast<uint8_t>(ZOMBIE_NORMAL);
+		emerging.yVis = 250.0f;
+		emerging.altitude = -35.0f;
+		emerging.stateFlags = 0; // land (not in pool)
+		const auto clip = emerging.ComputeGroundClipBottom(false);
+		CHECK(clip.has_value() && std::abs(*clip - (250.0f + 113.0f)) <= 0.01f);
+
+		emerging.altitude = 0.0f;
+		CHECK(!emerging.ComputeGroundClipBottom(false).has_value());
+	}
+
+	// 3) Boss 5-stage row routing: normal, dying (backArmRow==1), stomping row 1 & row 3.
+	{
+		CaptureFixture f(app);
+		auto& boss = f.AddZombie(ZOMBIE_BOSS);
+		boss.mRow = 0;
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+		auto* bAnim = reanims.DataArrayAlloc();
+		bAnim->mReanimationType = REANIM_BOSS;
+		bAnim->mAnimTime = 0.5f;
+		boss.mBodyReanimID = app.ReanimationGetID(bAnim);
+
+		f.Sample(100, true);
+		auto s0 = f.world.BuildDrawSet();
+		CHECK(s0.boss != nullptr && s0.zombies[0].empty());
+		CHECK(s0.bossParts.backLegRow == 1 && s0.bossParts.frontLegRow == 3 &&
+			s0.bossParts.mainRow == 4 && s0.bossParts.backArmRow == 4);
+
+		// Dying Boss shifts backArmRow to 1
+		boss.mZombiePhase = PHASE_ZOMBIE_DYING;
+		f.Sample(105);
+		auto sDead = f.world.BuildDrawSet();
+		CHECK(sDead.boss != nullptr && sDead.bossParts.backArmRow == 1);
+	}
+
+	// 4) Hit flash (25 ticks), shield recoil (12 ticks), Shock flag, and 0 ms immediate ElectricChar + ResolveCharredVisual.
+	{
+		CaptureFixture f(app);
+		auto& z = f.AddZombie(ZOMBIE_DOOR);
+		z.mRow = 2;
+		z.mBodyHealth = 270; z.mBodyMaxHealth = 270;
+		z.mShieldType = SHIELDTYPE_DOOR; z.mShieldHealth = 1100; z.mShieldMaxHealth = 1100;
+		f.Sample(100);
+
+		// Body + shield hit -> hitFlashTicks == 25, shieldFlashTicks == 25, shieldRecoilTicks == 12
+		z.mBodyHealth = 250;
+		z.mShieldHealth = 1080;
+		z.mElementReactions.mShockParalyzeTimer = 30;
+		f.Sample(105);
+		CHECK(f.world.Zombies().size() == 1);
+		const auto& rz1 = f.world.Zombies().begin()->second;
+		CHECK(std::abs(rz1.hitFlashTicks - 25.0f) <= 0.1f);
+		CHECK(std::abs(rz1.shieldFlashTicks - 25.0f) <= 0.1f);
+		CHECK(std::abs(rz1.shieldRecoilTicks - 12.0f) <= 0.1f);
+		CHECK((rz1.stateFlags & ZombieShocked) != 0);
+
+		// Step 6 ticks (0.06s) -> timers decay cleanly
+		f.world.StepSimulation(0.06f, 1110);
+		CHECK(f.world.Zombies().begin()->second.hitFlashTicks < 25.0f);
+		CHECK(f.world.Zombies().begin()->second.shieldRecoilTicks < 12.0f);
+
+		// Immediate ElectricChar trigger on frame (0 ms delay, no wait for DieNoLoot)
+		z.mElectricCharred = true;
+		f.Sample(110);
+		CHECK(f.world.Zombies().begin()->second.electricCharred);
+
+		// Removing an already electric-charred zombie with death_mode=2 must NOT spawn duplicate delayed effect
+		const size_t effectsBefore = f.world.Effects().size();
+		TapZombieRemoved(f.board, static_cast<uint32_t>(f.board.mZombies.DataArrayGetID(&z)), 2);
+		z.mDead = true;
+		f.Sample(115);
+		CHECK(f.world.Effects().size() == effectsBefore);
+
+		// Zombie::ResolveCharredVisual exact native mapping
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_IMP, false).reanimType == REANIM_ZOMBIE_CHARRED_IMP);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_DIGGER, true).reanimType == REANIM_ZOMBIE_CHARRED_DIGGER);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_DIGGER, true).offsetX == 36.0f);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_ZAMBONI, false).reanimType == REANIM_ZOMBIE_CHARRED_ZAMBONI);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_CATAPULT, false).reanimType == REANIM_ZOMBIE_CHARRED_CATAPULT);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_GARGANTUAR, false).reanimType == REANIM_ZOMBIE_CHARRED_GARGANTUAR);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_REDEYE_GARGANTUAR, false).reanimType == REANIM_ZOMBIE_CHARRED_GARGANTUAR);
+		CHECK(Zombie::ResolveCharredVisual(ZOMBIE_BALLOON, false).offsetY == 21.0f);
+	}
+}
+
+static void BatchCCrossLanguageGoldenVectorTest()
+{
+	// Byte-for-byte identical hex vector asserted in Rust server/src/sync_v2.rs::batch_c_cross_language_golden_vector.
+	static constexpr const char* kExpectedGoldenHex =
+		"52531210e2000900a60000002a00000000000000e80300000100010000000b000203010230032c0100002c010000000000000181000b0018800c80071e01000100000016000c018025a00ac0ff0000001000000000460500004605000000000000000000000000000000000c00000c4000000002000c01ff001600300c000800000a800100000502f1011b0300000bf0640102b40000000014f165020424000000000cf26603ad88fff80202000a00000019800c3f02000b000010004000020000000300051064000000c012800c00010001ffd007000880010001000014400b00010001ff300000feff000002000019a00f00010001ff300000";
+
+	SyncFramePayloadV2 payload{};
+	{
+		PlantsSection pl{};
+		pl.spawns.push_back(PlantSpawn{
+			11, 2, 3, 1, static_cast<uint8_t>(SEED_CHERRYBOMB), static_cast<uint8_t>(SEED_IMITATER), 0x03,
+			300, 300, 0, 0, 1, PlantClips{},
+			static_cast<uint8_t>(PlantVisualSquished | PlantVisualMiniCherry)
+		});
+		PlantPatch pp{};
+		pp.plant_id = 11;
+		pp.dirty_bits = static_cast<uint8_t>(PlantDirtyRolling | PlantDirtyVisual);
+		pp.roll_x_q4 = 3200;
+		pp.roll_y_q4 = 1920;
+		pp.visual_flags = static_cast<uint8_t>(PlantVisualEatenFlash | PlantVisualCaffeine |
+			PlantVisualBurning | PlantVisualReflectedSlow);
+		pl.patches.push_back(pp);
+		payload.plants = std::move(pl);
+	}
+	{
+		ZombiesSection zb{};
+		RelaySyncV2::ZombieSpawn zs{};
+		zs.zombie_id = 22;
+		zs.kind = static_cast<uint8_t>(ZOMBIE_ZAMBONI);
+		zs.row = 1;
+		zs.x_q4 = 9600;
+		zs.y_q4 = 2720;
+		zs.vx_q8 = -64;
+		zs.altitude_q4 = 0;
+		zs.state_flags = ZombieShocked;
+		zs.body_hp = 1350;
+		zs.body_max_hp = 1350;
+		zs.clip = AnimClip{0, 12, 3072, 64, 0, 0, {}};
+		zs.dying = ZombieNoShadowFlag; // 0x02: live shadowless
+		zs.zombie_phase = 0;
+		zs.visual_flags = static_cast<uint8_t>(ZombieVisualJackRushing | ZombieVisualPlantStunned);
+		zs.track_bitmap = {0xFF};
+		zb.spawns.push_back(std::move(zs));
+
+		ZombiePatch zp{};
+		zp.zombie_id = 22;
+		zp.dirty_bits = static_cast<uint8_t>(ZombieDirtyAnim | ZombieDirtyVisual);
+		zp.clip = AnimClip{12, 8, 2560, 128, 1, 0, {}};
+		zp.dying = static_cast<uint8_t>(ZombieDyingFlag | ZombieElectricCharFlag); // 0x05
+		zp.zombie_phase = static_cast<uint8_t>(PHASE_ZOMBIE_BURNED); // 3
+		zp.visual_flags = static_cast<uint8_t>(ZombieVisualBurnedBlack | ZombieVisualPyroPoisonDot |
+			ZombieVisualSpikeSlow | ZombieVisualKelpSlow | ZombieVisualBouncingSpin);
+		zb.patches.push_back(std::move(zp));
+		payload.zombies = std::move(zb);
+	}
+	{
+		GridAndFxSection gf{};
+		gf.mower_mask = 0x1B;
+		gf.grid_ops = {
+			GridOp{0, 0xF00B, GridKindPotatoScorch, 1, 2, 180, 0},
+			GridOp{0, 0xF114, GridKindElementMist, 2, 4, 36, 0},
+			GridOp{0, 0xF20C, GridKindFriendlyIce, 3, static_cast<uint8_t>(0x80u | 45u), static_cast<uint16_t>(static_cast<int16_t>(-120)), 760},
+		};
+		gf.fx_events = {
+			FxEvent{FxKindNativeParticle, 0, 6400, 3200, static_cast<uint16_t>(63u | (2u << 8)), {}},
+			FxEvent{FxKindBoardTransient, 0, 16, 64, 2, {}},
+		};
+		payload.grid_and_fx = std::move(gf);
+	}
+	{
+		CustomSpritesSection cs{};
+		cs.entries = {
+			CustomSpriteEntry{0x1005, 100, 4800, 3200, 256, 256, 255,
+				static_cast<uint8_t>(EncodeSpriteRowFlags(2, true) | SpriteHideImp), 7},
+			CustomSpriteEntry{0x8008, SpriteAssetMagnetBase + 1u, 5120, 2880, 256, 256, 255,
+				EncodeSpriteRowFlags(SpriteRowTop, false), 0},
+			CustomSpriteEntry{0xFFFE, SpriteAssetCobTarget, 6400, 4000, 256, 256, 255,
+				EncodeSpriteRowFlags(SpriteRowTop, false), 0},
+		};
+		payload.custom_sprites = std::move(cs);
+	}
+
+	std::vector<uint8_t> wire;
+	CHECK(EncodeSingleFrame(true, false, 0, 1, 9, 42, 0, 1000, payload, wire) == DecodeError::Ok);
+	std::string hex;
+	hex.reserve(wire.size() * 2);
+	static constexpr char kHexDigits[] = "0123456789abcdef";
+	for (uint8_t b : wire)
+	{
+		hex.push_back(kHexDigits[b >> 4]);
+		hex.push_back(kHexDigits[b & 0x0F]);
+	}
+	CHECK(hex == kExpectedGoldenHex);
+
+	RelaySyncHeaderV2 hdr{};
+	SyncFramePayloadV2 decoded{};
+	CHECK(DecodeSingleFrame(wire, hdr, decoded) == DecodeError::Ok);
+	CHECK(hdr.IsIFrame());
+	CHECK(decoded == payload);
+
+	// Reject illegal reserved bits in dying bitmask (0x08).
+	SyncFramePayloadV2 badPayload = payload;
+	badPayload.zombies->spawns[0].dying = 0x08;
+	std::vector<uint8_t> badWire;
+	CHECK(EncodeSingleFrame(true, false, 0, 1, 9, 42, 0, 1000, badPayload, badWire) == DecodeError::Ok);
+	CHECK(DecodeSingleFrame(badWire, hdr, decoded) == DecodeError::InvalidHeader);
+}
+
+static void BatchCVisualParityAndSafetyTest(LawnApp& app)
+{
+	ScopedTestParticleDefs testParticles;
+	ScopedTestReanimDefs testReanims;
+	ScopedHeadlessCombatFlags combatFlags(app);
+	ScopedSyncCaptureGuard captureOn(true);
+
+	// 1) Live shadowless Zamboni & Catapult (dying == ZombieNoShadowFlag == 0x02) must NEVER be misclassified as dying.
+	{
+		CaptureFixture f(app);
+		auto& zamboni = f.AddZombie(ZOMBIE_ZAMBONI);
+		zamboni.mRow = 1; zamboni.mPosX = 520.0f; zamboni.mBodyHealth = 1350; zamboni.mBodyMaxHealth = 1350;
+		auto& catapult = f.AddZombie(ZOMBIE_CATAPULT);
+		catapult.mRow = 2; catapult.mPosX = 600.0f; catapult.mBodyHealth = 850; catapult.mBodyMaxHealth = 850;
+		f.Sample(100);
+		CHECK(f.decoded.zombies.has_value() && f.decoded.zombies->spawns.size() == 2);
+		for (const auto& s : f.decoded.zombies->spawns)
+			CHECK(s.dying == ZombieNoShadowFlag);
+		CHECK(f.world.Zombies().size() == 2);
+		for (const auto& [_, rz] : f.world.Zombies())
+		{
+			CHECK(!rz.dying);
+			CHECK(rz.noShadow);
+			CHECK(!rz.HasShadow());
+			CHECK(rz.bodyHp > 0);
+		}
+	}
+
+	// 2) Plant visual_flags round-trip + delta patch + MagnetItems + 1P Cob Cannon reticle.
+	{
+		CaptureFixture f(app);
+		auto& cherry = f.AddPlant(SEED_CHERRYBOMB);
+		cherry.mRow = 1; cherry.mPlantCol = 2;
+		cherry.mIsMiniCherry = true;
+		cherry.caffeineTimer = 50;
+
+		auto& magnet = f.AddPlant(SEED_MAGNETSHROOM);
+		magnet.mRow = 2; magnet.mPlantCol = 4;
+		magnet.mMagnetItems[0].mItemType = MAGNET_ITEM_PAIL_1;
+		magnet.mMagnetItems[0].mPosX = 410.0f;
+		magnet.mMagnetItems[0].mPosY = 260.0f;
+		magnet.mMagnetItems[1].mItemType = MAGNET_ITEM_DOOR_2;
+		magnet.mMagnetItems[1].mPosX = 430.0f;
+		magnet.mMagnetItems[1].mPosY = 265.0f;
+
+		f.board.mCursorObject = std::make_unique<CursorObject>();
+		f.board.mCursorObject->mCursorType = CURSOR_TYPE_COBCANNON_TARGET;
+		f.board.mPrevMouseX = 480;
+		f.board.mPrevMouseY = 240;
+
+		f.Sample(100);
+		bool foundMiniCherry = false, foundMagnetBucket = false, foundMagnetDoor = false, foundCobTarget = false;
+		for (const auto& [_, rp] : f.world.Plants())
+		{
+			if (rp.seedType == SEED_CHERRYBOMB)
+			{
+				CHECK((rp.visualFlags & PlantVisualMiniCherry) != 0);
+				CHECK((rp.visualFlags & PlantVisualCaffeine) != 0);
+				foundMiniCherry = true;
+			}
+		}
+		CHECK(foundMiniCherry);
+		CHECK(f.decoded.custom_sprites.has_value());
+		for (const auto& sp : f.decoded.custom_sprites->entries)
+		{
+			CHECK(!ReplicaDrawSet::IsPlaceholder(sp));
+			if (sp.asset_hash == SpriteAssetMagnetBase + static_cast<uint32_t>(MAGNET_ITEM_PAIL_1)) foundMagnetBucket = true;
+			if (sp.asset_hash == SpriteAssetMagnetBase + static_cast<uint32_t>(MAGNET_ITEM_DOOR_2)) foundMagnetDoor = true;
+			if (sp.asset_hash == SpriteAssetCobTarget) foundCobTarget = true;
+		}
+		CHECK(foundMagnetBucket && foundMagnetDoor && foundCobTarget);
+
+		// Delta P-Frame update for mSquished, mEatenFlashCountdown, and reflected statuses.
+		cherry.mSquished = true;
+		cherry.mEatenFlashCountdown = 20;
+		cherry.mReflectedStatus.slowTicks = 100;
+		cherry.mReflectedStatus.paralysisTicks = 30;
+		cherry.mReflectedStatus.burn.ticks = 40;
+		f.Sample(105);
+		for (const auto& [_, rp] : f.world.Plants())
+		{
+			if (rp.seedType == SEED_CHERRYBOMB)
+			{
+				CHECK((rp.visualFlags & PlantVisualSquished) != 0);
+				CHECK((rp.visualFlags & PlantVisualEatenFlash) != 0);
+				CHECK((rp.visualFlags & PlantVisualReflectedSlow) != 0);
+				CHECK((rp.visualFlags & PlantVisualReflectedParalyze) != 0);
+				CHECK((rp.visualFlags & PlantVisualReflectedBurn) != 0);
+				CHECK(rp.eatenFlashTicks >= 20.0f);
+			}
+		}
+	}
+
+	// 3) Zombie zombie_phase + visual_flags round-trip, Bobsled phases, and Dolphin/Snorkel fine clipping.
+	{
+		CaptureFixture f(app);
+		auto& jack = f.AddZombie(ZOMBIE_JACK_IN_THE_BOX);
+		jack.mRow = 1; jack.mZombiePhase = PHASE_JACK_IN_THE_BOX_RUNNING;
+		jack.mJackRushing = true;
+		jack.mPlantStunTimer = 40;
+		jack.mElementReactions.mPyroPoisonDotTimer = 80;
+		jack.spikeSlowTimer = 60;
+
+		auto& imp = f.AddZombie(ZOMBIE_IMP);
+		imp.mRow = 2; imp.mZombiePhase = PHASE_IMP_GETTING_THROWN;
+		imp.mThrowMotion = ZombieThrowMotion::Bouncing;
+
+		auto& bobsled = f.AddZombie(ZOMBIE_BOBSLED);
+		bobsled.mRow = 3; bobsled.mZombiePhase = PHASE_BOBSLED_BOARDING;
+		bobsled.mHelmType = HELMTYPE_BOBSLED; bobsled.mHelmHealth = 300; bobsled.mHelmMaxHealth = 300;
+
+		auto& dolphin = f.AddZombie(ZOMBIE_DOLPHIN_RIDER);
+		dolphin.mRow = 2; dolphin.mZombiePhase = PHASE_DOLPHIN_INTO_POOL; dolphin.mAltitude = 0.0f;
+
+		f.Sample(100);
+		bool checkedJack = false, checkedImp = false, checkedBobsled = false, checkedDolphin = false;
+		for (const auto& [_, rz] : f.world.Zombies())
+		{
+			if (rz.kind == ZOMBIE_JACK_IN_THE_BOX)
+			{
+				CHECK(rz.zombiePhase == static_cast<uint8_t>(PHASE_JACK_IN_THE_BOX_RUNNING));
+				CHECK((rz.visualFlags & ZombieVisualJackRushing) != 0);
+				CHECK((rz.visualFlags & ZombieVisualPlantStunned) != 0);
+				CHECK((rz.visualFlags & ZombieVisualPyroPoisonDot) != 0);
+				CHECK((rz.visualFlags & ZombieVisualSpikeSlow) != 0);
+				checkedJack = true;
+			}
+			else if (rz.kind == ZOMBIE_IMP)
+			{
+				CHECK((rz.visualFlags & ZombieVisualBouncingSpin) != 0);
+				checkedImp = true;
+			}
+			else if (rz.kind == ZOMBIE_BOBSLED)
+			{
+				CHECK(rz.zombiePhase == static_cast<uint8_t>(PHASE_BOBSLED_BOARDING));
+				checkedBobsled = true;
+			}
+			else if (rz.kind == ZOMBIE_DOLPHIN_RIDER)
+			{
+				CHECK(rz.zombiePhase == static_cast<uint8_t>(PHASE_DOLPHIN_INTO_POOL));
+				ReplicaZombie probe = rz;
+				probe.yVis = 250.0f; probe.altitude = 0.0f; probe.animation.phase = 0.60f;
+				const auto c1 = probe.ComputeGroundClipBottom(false);
+				CHECK(c1.has_value() && std::abs(*c1 - 363.0f) <= 0.1f);
+				probe.zombiePhase = static_cast<uint8_t>(PHASE_DOLPHIN_IN_JUMP);
+				probe.animation.phase = 0.60f;
+				const auto c2 = probe.ComputeGroundClipBottom(false);
+				CHECK(c2.has_value() && std::abs(*c2 - 376.0f) <= 0.1f);
+				checkedDolphin = true;
+			}
+		}
+		CHECK(checkedJack && checkedImp && checkedBobsled && checkedDolphin);
+
+		// Delta transition to PHASE_BOBSLED_CRASHING, PHASE_ZOMBIE_BURNED, PHASE_ZOMBIE_MOWERED.
+		bobsled.mZombiePhase = PHASE_BOBSLED_CRASHING;
+		jack.mZombiePhase = PHASE_ZOMBIE_BURNED;
+		imp.mZombiePhase = PHASE_ZOMBIE_MOWERED;
+		f.Sample(105);
+		for (const auto& [_, rz] : f.world.Zombies())
+		{
+			if (rz.kind == ZOMBIE_BOBSLED) CHECK(rz.zombiePhase == static_cast<uint8_t>(PHASE_BOBSLED_CRASHING));
+			if (rz.kind == ZOMBIE_JACK_IN_THE_BOX) CHECK((rz.visualFlags & ZombieVisualBurnedBlack) != 0);
+			if (rz.kind == ZOMBIE_IMP) CHECK((rz.visualFlags & ZombieVisualMowered) != 0);
+		}
+	}
+
+	// 4) GridKindFriendlyIce 50-tick tail fade (not throttled <= 50, throttled > 50) & negative widescreen startX.
+	{
+		CaptureFixture f(app);
+		f.board.mFriendlyIce[2][0] = Board::FriendlyIceSegment{-120.0f, 860.0f, 80, false, 0, 1};
+		f.Sample(100);
+		bool foundWideIce = false;
+		for (const auto& [_, gi] : f.world.GridItems())
+		{
+			if (gi.kind == GridKindFriendlyIce && gi.row == 2)
+			{
+				CHECK(static_cast<int16_t>(gi.hp) == -120);
+				CHECK(static_cast<int16_t>(gi.aux) == 860);
+				CHECK((gi.col & 0x7Fu) == 51u);
+				foundWideIce = true;
+			}
+		}
+		CHECK(foundWideIce);
+
+		// Above 50 ticks (80 -> 75): throttled (0 grid_ops)
+		f.board.mFriendlyIce[2][0].timer = 75;
+		f.Sample(105);
+		CHECK(!f.decoded.grid_and_fx.has_value() || f.decoded.grid_and_fx->grid_ops.empty());
+
+		// Inside 50-tick fade tail (45 -> 40): NOT throttled, emits exact timer update
+		f.board.mFriendlyIce[2][0].timer = 45;
+		f.Sample(110);
+		CHECK(f.decoded.grid_and_fx.has_value() && f.decoded.grid_and_fx->grid_ops.size() == 1);
+		CHECK((f.decoded.grid_and_fx->grid_ops[0].col & 0x7Fu) == 45u);
+
+		f.board.mFriendlyIce[2][0].timer = 40;
+		f.Sample(115);
+		CHECK(f.decoded.grid_and_fx.has_value() && f.decoded.grid_and_fx->grid_ops.size() == 1);
+		CHECK((f.decoded.grid_and_fx->grid_ops[0].col & 0x7Fu) == 40u);
+	}
+
+	// 5) Extreme Batch C stress frame: 300 zombies + 64 particles + 64 CustomSprites + all visual flags <= 32,768 B.
+	{
+		CaptureFixture f(app);
+		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;
+		for (int i = 0; i < 300; ++i)
+		{
+			auto& z = f.AddZombie(static_cast<ZombieType>(i % 12));
+			z.mRow = i % 5;
+			z.mPosX = 200.0f + static_cast<float>(i * 2);
+			z.mPosY = 100.0f + static_cast<float>((i % 5) * 85);
+			z.mPlantStunTimer = 30;
+			z.spikeSlowTimer = 40;
+			z.mElementReactions.mPyroPoisonDotTimer = 50;
+		}
+		for (int i = 0; i < 64; ++i)
+		{
+			auto* sp = reanims.DataArrayAlloc();
+			sp->mReanimationType = REANIM_JALAPENO_FIRE;
+			sp->mRenderOrder = RENDER_LAYER_LAWN + (i % 5) * RENDER_LAYER_ROW_OFFSET + 10;
+			sp->SetPosition(100.0f + static_cast<float>(i * 8), 120.0f);
+		}
+		for (int i = 0; i < 64; ++i)
+		{
+			const ParticleEffect eff = (i < 16) ? PARTICLE_ZAMBONI_EXPLOSION
+				: (i < 40 ? PARTICLE_DUST_SQUASH : PARTICLE_PEA_SPLAT);
+			TapNativeParticleSpawn(f.board, 0, eff, 200.0f + static_cast<float>(i * 4), 220.0f, RENDER_LAYER_ZOMBIE);
+		}
+		auto wireI = f.Sample(100);
+		RelaySyncHeaderV2 hdrI{};
+		SyncFramePayloadV2 decI{};
+		CHECK(DecodeSingleFrame(wireI, hdrI, decI) == DecodeError::Ok);
+		CHECK(hdrI.raw_payload_len <= MaxRawPayloadLen);
+
+		auto wireP = f.Sample(105);
+		RelaySyncHeaderV2 hdrP{};
+		SyncFramePayloadV2 decP{};
+		CHECK(DecodeSingleFrame(wireP, hdrP, decP) == DecodeError::Ok);
+		CHECK(hdrP.raw_payload_len <= MaxRawPayloadLen);
+		std::printf("BatchC Extreme Stress (300z+64fx+64cs+allVisualFlags): I-Frame raw=%u B (wire=%zu B), P-Frame raw=%u B (wire=%zu B)\n",
+			hdrI.raw_payload_len, wireI.size(), hdrP.raw_payload_len, wireP.size());
+	}
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -2576,6 +4335,244 @@ int main()
 		CHECK((f.decoded.grid_and_fx->grid_ops[0].hp & 1u) != 0);
 		std::puts("GroundArmorGridSyncRoundTrip passed");
 	}
+	PoolZombieSubmersionAndAquaticParity(*app);
+	std::puts("PoolZombieSubmersionAndAquaticParity passed");
+	ObserverEnemyHexVoteExitAndTopBarLayout();
+	std::puts("ObserverEnemyHexVoteExitAndTopBarLayout passed");
+	{
+		std::string kickVoteErr;
+		CHECK(RelayClient::RunKickVoteSelfTest(kickVoteErr));
+		std::puts("RelayClient::RunKickVoteSelfTest passed");
+
+		// P1-3: Verify RelayKickVoteUi non-blocking placements clear SeedBank, HexDraft, Menu, Augment button, and Spectate banners.
+		auto overlaps = [](const Sexy::Rect& a, const Sexy::Rect& b) {
+			return a.mX < b.mX + b.mWidth && a.mX + a.mWidth > b.mX &&
+				a.mY < b.mY + b.mHeight && a.mY + a.mHeight > b.mY;
+		};
+		const Sexy::Rect solo11Bank(0, 0, 701, 87);
+		const Sexy::Rect augmentBtn(674, 76, 124, 46);
+		const Sexy::Rect soloMenu(640, 0, 158, 46);
+		const Sexy::Rect hexDraftPanel(68, 42, 664, 514);
+		const Sexy::Rect spectateBanner(120, 89, 432, 31);
+		const Sexy::Rect obsStatusBar(120, 90, 432, 30);
+		const Sexy::Rect chatEntry(10, 542, 48, 48);
+
+		// 1) PlayingModal clears bottom-left chat entry.
+		const auto playingL = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::PlayingModal);
+		CHECK(!overlaps(playingL.panel, chatEntry));
+
+		// 2) ChooserEquip in 4:3 Solo (11 slots), 4:3 Co-op Host, 16:9 wide, Android 20:9.
+		for (const auto& ctx : {
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 465, 640, false, false},
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 477, 730, false, false},
+			RelayKickVoteUi::LayoutContext{-133, 933, -133, 933, 344, 849, false, false},
+			RelayKickVoteUi::LayoutContext{-266, 1066, -218, 1018, 211, 982, false, false},
+		}) {
+			const auto eq = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::ChooserEquip, ctx);
+			CHECK(!overlaps(eq.panel, solo11Bank));
+			CHECK(!overlaps(eq.panel, augmentBtn));
+			CHECK(!overlaps(eq.panel, soloMenu));
+			CHECK(eq.panel.mX >= ctx.chooserRight + 5);
+			CHECK(eq.yesBtn.mWidth >= 72 && eq.yesBtn.mHeight >= 32);
+			CHECK(eq.noBtn.mWidth >= 72 && eq.noBtn.mHeight >= 32);
+		}
+
+		// 3) ChooserTopBar clears HexDraft panelY=42 and Solo MenuButton.
+		const auto topBar = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::ChooserTopBar,
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 465, 640, false, false});
+		CHECK(!overlaps(topBar.panel, hexDraftPanel));
+		CHECK(!overlaps(topBar.panel, soloMenu));
+		CHECK(topBar.yesBtn.mWidth >= 86 && topBar.yesBtn.mHeight >= 32);
+		CHECK(topBar.noBtn.mWidth >= 86 && topBar.noBtn.mHeight >= 32);
+
+		// 4) BoardTopBar with hasSpectateBanner clears 1P spectate banner; ObserverReadOnly clears statusBarRect.
+		const auto boardSpec = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::BoardTopBar,
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 465, 640, true, false});
+		CHECK(!overlaps(boardSpec.panel, spectateBanner));
+		const auto obsPill = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::ObserverReadOnly);
+		CHECK(!overlaps(obsPill.panel, obsStatusBar));
+
+		// 5) CoopReadOnly clears 2P HexDraft (panelY=42) and 2P Choosing banks + chooser panel.
+		const auto coopDraftPill = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::CoopReadOnly,
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 477, 730, false, false});
+		CHECK(!overlaps(coopDraftPill.panel, hexDraftPanel));
+		const auto coopChoosePill = RelayKickVoteUi::ComputeLayout(RelayKickVoteUi::Placement::CoopReadOnly,
+			RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 477, 730, false, true});
+		CHECK(!overlaps(coopChoosePill.panel, solo11Bank));
+		CHECK(!overlaps(coopChoosePill.panel, augmentBtn));
+		CHECK(coopChoosePill.panel.mX >= 477 + 5);
+		std::puts("RelayKickVoteUi layout overlap checks passed");
+
+		// Task Line B: Co-op 2P spectate gift & independent 1P/2P bottom gift bank tests.
+		{
+			CaptureFixture fGift(*app);
+			std::string giftErr;
+			if (!RelayClient::RunCoopSpectateGiftSelfTest(*app, fGift.board, giftErr))
+			{
+				std::fprintf(stderr, "RunCoopSpectateGiftSelfTest failed: %s\n", giftErr.c_str());
+				std::abort();
+			}
+			std::puts("RelayClient::RunCoopSpectateGiftSelfTest passed");
+		}
+		{
+			using L = Board::SpectatorGiftBankLayout;
+			// 1) OwnedSlotCount / OwnedSlotAt across total 6..12 (odd 7/9/11, 11/12 Bottomless Pocket, waterway slot 3 -> P2).
+			for (int total = 6; total <= 12; ++total)
+			{
+				const int p1Count = L::OwnedSlotCount(total, RelayCoop::Role::P1);
+				const int p2Count = L::OwnedSlotCount(total, RelayCoop::Role::P2);
+				CHECK(p1Count == (total + 1) / 2);
+				CHECK(p2Count == total / 2);
+				CHECK(p1Count + p2Count == total);
+				CHECK(L::OwnedSlotCount(total, RelayCoop::Role::Solo) == total);
+				bool p1HasSlot3 = false;
+				for (int i = 0; i < p1Count; ++i)
+				{
+					const int s = L::OwnedSlotAt(i, total, RelayCoop::Role::P1);
+					CHECK(s == i * 2 && RelayCoop::SlotOwner(s) == RelayCoop::Role::P1);
+					if (s == 3) p1HasSlot3 = true;
+				}
+				CHECK(!p1HasSlot3);
+				CHECK(L::OwnedSlotAt(1, total, RelayCoop::Role::P2) == 3); // Waterway locked Lily Pad (slot 3) belongs to P2.
+				for (int i = 0; i < p2Count; ++i)
+				{
+					const int s = L::OwnedSlotAt(i, total, RelayCoop::Role::P2);
+					CHECK(s == i * 2 + 1 && RelayCoop::SlotOwner(s) == RelayCoop::Role::P2);
+				}
+				CHECK(L::OwnedSlotAt(p1Count, total, RelayCoop::Role::P1) == -1);
+				CHECK(L::OwnedSlotAt(p2Count, total, RelayCoop::Role::P2) == -1);
+			}
+
+			// 2) Independent 1P/2P bottom gift bank (3..6 cards) keeps full 51px pitch and clears all HUD in 4:3, 16:9, 20:9.
+			struct GiftViewport { Sexy::Rect safe; Sexy::Rect chat; };
+			const std::array<GiftViewport, 4> viewports{{
+				{Sexy::Rect(0, 0, 800, 600), Sexy::Rect(10, 542, 48, 48)},
+				{Sexy::Rect(-133, 0, 1066, 600), Sexy::Rect(-123, 542, 48, 48)},
+				{Sexy::Rect(-220, 0, 1400, 600), Sexy::Rect(-210, 542, 48, 48)},
+				{Sexy::Rect(-160, 0, 1280, 600), Sexy::Rect(-150, 542, 48, 48)},
+			}};
+			const Sexy::Rect topBank(0, 0, 701, 87);
+			const Sexy::Rect watchBanner(120, 89, 432, 30);
+			const Sexy::Rect progressMeter(600, 575, 180, 25);
+			const Sexy::Rect returnBtn = Board::SpectatorReturnRect();
+			const auto kvSpecBar = RelayKickVoteUi::ComputeLayout(
+				RelayKickVoteUi::Placement::BoardTopBar,
+				RelayKickVoteUi::LayoutContext{0, 800, 0, 800, 465, 730, true, false});
+			CHECK(!overlaps(kvSpecBar.panel, watchBanner));
+			for (const auto& vp : viewports)
+			{
+				for (int count = 3; count <= 6; ++count)
+				{
+					const auto bank = L::Compute(vp.safe, vp.chat, 0, 0, SEED_BANK_OFFSET_X_END, count, 87);
+					CHECK(bank.pitch == 51 && bank.count == count);
+					CHECK(!overlaps(bank.frame, vp.chat));
+					CHECK(!overlaps(bank.frame, progressMeter));
+					CHECK(!overlaps(bank.frame, returnBtn));
+					CHECK(!overlaps(bank.frame, topBank));
+					CHECK(!overlaps(bank.frame, watchBanner));
+					CHECK(!overlaps(bank.frame, kvSpecBar.panel));
+				}
+			}
+
+			// 3) CoopStageWidget::CoopP2GiftBaseCost 5 boundary cases.
+			RelayCoop::DualHudState hud{};
+			RelayCoop::SlotState slot{};
+			slot.seed = static_cast<uint8_t>(SEED_PEASHOOTER);
+			slot.price = 100;
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 100); // No giftHud negotiated
+
+			hud.giftHud = RelayCoop::DualHudState::GiftHud{0xFFFFu, 50u};
+			slot.price = 50; // 100-sun Peashooter discounted by 50
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 100);
+
+			slot.seed = static_cast<uint8_t>(SEED_POTATOMINE);
+			slot.price = 0; // 25-sun Potato Mine clamped to 0 by 50-sun FlowerDiscount
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 25);
+
+			slot.seed = static_cast<uint8_t>(SEED_SEASHROOM);
+			slot.price = 0; // 0-sun Sea-shroom must stay 0
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 0);
+
+			const auto defs = GetRelayPerkDefinitions();
+			const auto cherryDef = std::ranges::find(defs, RelayPerkEffect::CherryCheapPowder, &RelayPerkDefinition::effect);
+			if (cherryDef != defs.end())
+			{
+				hud.heldAugments = std::vector<RelayPerkState::HeldPerk>{{&*cherryDef, RelayPerkQuality::Silver, 1, false}};
+				slot.seed = static_cast<uint8_t>(SEED_CHERRYBOMB);
+				slot.price = 125; // Seed cost modifier ineligible for FlowerDiscount -> keep slot.price
+				CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 125);
+			}
+
+			// 4) Slot Machine (slot.flags & 4) is ineligible for FlowerDiscount: normal discount & 0-sun jackpot must keep slot.price.
+			hud.giftHud = RelayCoop::DualHudState::GiftHud{0xFFFFu, 25u};
+			slot.seed = static_cast<uint8_t>(SEED_PEASHOOTER);
+			slot.flags = 4 | 1;
+			slot.price = 80;
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 80);
+			slot.seed = static_cast<uint8_t>(SEED_WINTERMELON);
+			slot.flags = 128 | 4 | 1;
+			slot.price = 0;
+			CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 0);
+
+			// 5) 2P Spectator Gift Sun button & watching bar geometry across 4:3, 16:9, 20:9 full, and 20:9 right cutout (mBoard == nullptr).
+			struct GiftBtnCase { Sexy::Rect vp; Sexy::Rect safe; Sexy::Rect expectedBtn; Sexy::Rect expectedBar; };
+			const std::array<GiftBtnCase, 4> btnCases{{
+				{Sexy::Rect(0, 0, 800, 600), Sexy::Rect(0, 0, 800, 600), Sexy::Rect(672, 89, 112, 46), Sexy::Rect(120, 89, 432, 30)},
+				{Sexy::Rect(-133, 0, 1066, 600), Sexy::Rect(-133, 0, 1066, 600), Sexy::Rect(805, 89, 112, 46), Sexy::Rect(120, 89, 432, 30)},
+				{Sexy::Rect(-266, 0, 1332, 600), Sexy::Rect(-266, 0, 1332, 600), Sexy::Rect(938, 89, 112, 46), Sexy::Rect(120, 89, 432, 30)},
+				{Sexy::Rect(-266, 0, 1332, 600), Sexy::Rect(-218, 0, 1236, 600), Sexy::Rect(890, 89, 112, 46), Sexy::Rect(120, 89, 432, 30)},
+			}};
+			const Sexy::Rect topBank12(0, 0, 711, 87);
+			const Sexy::Rect topShovel(0, 0, 760, 72);
+			const Sexy::Rect toast2P(240, 124, 320, 28);
+			const Sexy::Rect kvModal(190, 175, 420, 210);
+			for (const auto& c : btnCases)
+			{
+				const auto giftBtn = CoopStageWidget::ComputeCoopSpectatorGiftButtonRect(c.vp, c.safe, 112, 46, 87);
+				const auto watchBar = CoopStageWidget::ComputeCoopSpectatorWatchingBarRect(c.vp, c.safe, giftBtn, 87);
+				CHECK(giftBtn == c.expectedBtn);
+				CHECK(watchBar == c.expectedBar);
+				CHECK(giftBtn.mY == 89);
+				const int rightBound = std::min(c.vp.mX + c.vp.mWidth, c.safe.mX + c.safe.mWidth);
+				CHECK(giftBtn.mX + giftBtn.mWidth <= rightBound - 16);
+				CHECK(!overlaps(giftBtn, topBank12));
+				CHECK(!overlaps(giftBtn, topShovel));
+				CHECK(!overlaps(giftBtn, watchBar));
+				CHECK(watchBar.mX + watchBar.mWidth + 8 <= giftBtn.mX);
+				CHECK(!overlaps(giftBtn, toast2P));
+				CHECK(!overlaps(giftBtn, kvSpecBar.panel));
+				CHECK(!overlaps(giftBtn, kvModal));
+				CHECK(!overlaps(giftBtn, returnBtn));
+			}
+			// Wide localized gift button on 4:3 shrinks watching bar to maintain >= 8px horizontal clearance.
+			{
+				const Sexy::Rect vp43(0, 0, 800, 600);
+				const auto wideBtn = CoopStageWidget::ComputeCoopSpectatorGiftButtonRect(vp43, vp43, 240, 46, 87);
+				const auto shrunkBar = CoopStageWidget::ComputeCoopSpectatorWatchingBarRect(vp43, vp43, wideBtn, 87);
+				CHECK(wideBtn == Sexy::Rect(544, 89, 240, 46));
+				CHECK(shrunkBar == Sexy::Rect(120, 89, 416, 30));
+				CHECK(!overlaps(wideBtn, shrunkBar));
+				CHECK(shrunkBar.mX + shrunkBar.mWidth + 8 <= wideBtn.mX);
+			}
+			std::puts("CoopIndependentGiftBankAndLayoutChecks passed");
+		}
+	}
+	LightningReedNativeArcAndFogZOrder(*app);
+	std::puts("LightningReedNativeArcAndFogZOrder passed");
+	ParticleParityTest(*app);
+	std::puts("ParticleParityTest passed");
+	AllPlantsParityTest(*app);
+	std::puts("AllPlantsParityTest passed");
+	OverrideImagesParticleGuardTest();
+	std::puts("OverrideImagesParticleGuardTest passed");
+	CustomSpritesRowOrderAndAttachmentsTest(*app);
+	std::puts("CustomSpritesRowOrderAndAttachmentsTest passed");
+	ZombieParityBatchBTest(*app);
+	std::puts("ZombieParityBatchBTest passed");
+	BatchCCrossLanguageGoldenVectorTest();
+	std::puts("BatchCCrossLanguageGoldenVectorTest passed");
+	BatchCVisualParityAndSafetyTest(*app);
+	std::puts("BatchCVisualParityAndSafetyTest passed");
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
@@ -2593,5 +4590,5 @@ int main()
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 37 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 47 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

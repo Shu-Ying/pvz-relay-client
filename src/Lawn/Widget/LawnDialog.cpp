@@ -116,6 +116,14 @@ int LawnDialog::GetTop() const
 	return ScaleMetric(mContentInsets.mTop + mBackgroundInsets.mTop + 99);
 }
 
+int LawnDialog::GetHeaderBottomY() const
+{
+	int aBottom = mContentInsets.mTop + mBackgroundInsets.mTop + DIALOG_HEADER_OFFSET;
+	if (!mDialogHeader.empty() && mHeaderFont)
+		aBottom += -mHeaderFont->GetAscentPadding() + mHeaderFont->GetHeight();
+	return ScaleMetric(aBottom);
+}
+
 void LawnDialog::CalcSize(int theExtraX, int theExtraY)
 {
 	// minimum width from the insets

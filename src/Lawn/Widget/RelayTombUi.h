@@ -30,20 +30,23 @@ std::string Format(LawnApp& app, std::string_view id, std::string_view fallback,
 	return std::vformat(app.GetString(id, fallback), std::make_format_args(args...));
 }
 
-// Use the TTF directly for the whole run. Never route ASCII through a bitmap face.
+// Use RelaySlateUi upright mixed fonts (zh-CN-font CJK + upright ContinuumBold ASCII) for crisp digits and names.
 inline _Font* Face(int size)
 {
-	const int slot = size >= 19 ? 3 : size >= 15 ? 1 : size == 14 ? 6 : size == 13 ? 0 : size == 11 ? 4 : 7;
-	RelaySlateUi::HudFont(size);
-	const auto& font = RelaySlateUi::Detail::SharedFontCache().mFonts[slot];
-	return font ? font->mCjkFont.get() : nullptr;
+	if (size >= 19) return RelaySlateUi::TitleFont();
+	if (size >= 15) return RelaySlateUi::HeadingFont();
+	if (size == 14) return RelaySlateUi::CardTitleFont();
+	if (size == 13) return RelaySlateUi::BodyFont();
+	if (size == 12) return RelaySlateUi::CompactFont();
+	if (size == 11) return RelaySlateUi::SmallFont();
+	return RelaySlateUi::MicroBoldFont();
 }
 
 inline void Text(Graphics* g, const Rect& r, std::string_view text, int size = 13, Color color = White,
 	DrawStringJustification align = DS_ALIGN_CENTER)
 {
 	auto* font = Face(size);
-	for (int smaller : {15, 13, 11, 10})
+	for (int smaller : {15, 13, 12, 11, 10})
 		if (smaller < size && font && font->StringWidth(std::string(text)) > r.mWidth)
 			font = Face(smaller);
 	RelaySlateUi::DrawTextClipped(g, text, font, color, {r.mX, r.mY, r.mWidth, r.mHeight}, align, true);

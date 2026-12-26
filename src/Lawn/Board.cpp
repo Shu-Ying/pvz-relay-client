@@ -56,6 +56,7 @@
 #include "System/AttributeResolution.h"
 #include "System/PlantStars.h"
 #include "System/LawnEnvironment.h"
+#include "System/RelayKickVoteUi.h"
 #include "System/PoolEffect.h"
 #include "System/TypingCheck.h"
 #include "Widget/StoreScreen.h"
@@ -2288,9 +2289,10 @@ void Board::InitLawnMowers(unsigned theUsedRows)
 			// Relay and augment tests skip the mower roll-in cutscene.
 			aLawnMower->mVisible = mApp->mRelay || mApp->mAugmentTestActive;
 			if (aLawnMower->mVisible)
+			{
 				aLawnMower->mPosX = -21.0f;
-			if (mApp->mAugmentTestActive)
 				aLawnMower->mPosY = GetPosYBasedOnRow(aLawnMower->mPosX + 40.0f, aRow) + 23.0f;
+			}
 		}
 	}
 }
@@ -2543,12 +2545,18 @@ RelayCoop::DualHudState Board::CoopHud()
 {
 	using namespace RelayCoop;
 	DualHudState hud;
+	const int reservedP2 = mApp->mRelay ? mApp->mRelay->ReservedSun(1) : 0;
 	hud.bonusSlotIndex = BonusSlotIndex();
 	hud.p1Sun = static_cast<uint16_t>(std::max(0, mCoopSun[0]));
-	hud.p2Sun = static_cast<uint16_t>(std::max(0, mCoopSun[1]));
+	hud.p2Sun = static_cast<uint16_t>(std::max(0, mCoopSun[1] - reservedP2));
 	hud.butterCooldownTicks = static_cast<uint16_t>(mCoopButterCooldown);
 	if (mApp->mSeedChooserScreen)
 		mApp->mSeedChooserScreen->FillCoopVoteHud(hud);
+	DualHudState::GiftHud giftHud{};
+	giftHud.p2GiftFlowerOffset = mFlowerDiscountReady[1]
+		? static_cast<uint16_t>(std::clamp(mApp->GetRelayPerks().FlowerDiscountSun(), 0, 1000))
+		: 0;
+	const int giftFee = (mApp->mRelay && mApp->mRelay->IsInScorePrep()) ? 0 : RelayClient::PlantGiftFee;
 	const auto ticks = [](int value) { return static_cast<uint16_t>(std::clamp(value, 0, 65535)); };
 	for (int i = 0; i < mSeedBank->mNumPackets; ++i)
 	{
@@ -2568,7 +2576,19 @@ RelayCoop::DualHudState Board::CoopHud()
 			ticks(hasCard ? packet.PlantingCost() : 0),
 			ticks(packet.mRefreshing ? packet.mRefreshTime - packet.mRefreshCounter : 0),
 			ticks(packet.mRefreshTime), ticks(packet.mSlotMachineFlipTicks), flags, packet.mCoopSlotVersion});
+		if (i < 16 && SlotOwner(i) == Role::P2 && hasCard)
+		{
+			const auto target = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
+			const bool validTarget = IsImitaterTarget(target) &&
+				(target < SEED_EXT_FIRST || ExtensionPlants::Available(target));
+			const bool cardReady = packet.mActive && packet.mSlotMachineCountDown == 0 &&
+				packet.mCharges > 0 && packet.mSlotMachineFlipTicks == 0;
+			const int giftCost = packet.PlantingCost(false) + giftFee;
+			if (!mPaused && validTarget && cardReady && (SunBalance(1) - reservedP2) >= giftCost)
+				giftHud.giftableMask |= static_cast<uint16_t>(1u << i);
+		}
 	}
+	hud.giftHud = giftHud;
 	if (mApp->mSeedChooserScreen)
 		mApp->mSeedChooserScreen->FillCoopLoadoutHud(hud);
 	if (mApp->mGameScene == SCENE_PLAYING && HasProgressMeter() && mNumWaves > 0)
@@ -2684,7 +2704,7 @@ void Board::RecordCoopHotspotSnapshot(
 void Board::DrawCoopSoloHud(Graphics* g)
 {
 	const auto* relay = mApp->mRelay.get();
-	if (!relay || !relay->SpectatorTarget() || relay->GetRoom().coopRole != RelayCoop::Role::Solo)
+	if (!relay || !relay->IsSpectatingCoopDualHud())
 		return;
 	const auto& coopHud = relay->CoopHud();
 	if (!coopHud)
@@ -3219,15 +3239,25 @@ void Board::UpdateElementMist()
 
 void Board::DrawElementMist(Graphics* g)
 {
-	if (mElementMistFields.empty())
+	DrawElementMist(g, mElementMistFields, StageHasPool(), StageHasRoof());
+}
+
+void Board::DrawElementMist(Graphics* g, std::span<const ElementMistField> theFields, bool theHasPool, bool theHasRoof)
+{
+	if (theFields.empty())
 		return;
-	for (const auto& aField : mElementMistFields)
+	const int aMaxRow = (theHasPool ? 6 : 5) - 1;
+	for (const auto& aField : theFields)
 	{
 		g->SetColor(Color(164, 216, 238, std::min(42, aField.ticks)));
-		for (int aRow = std::max(0, aField.row - 1); aRow <= std::min((StageHasPool() ? 6 : 5) - 1, aField.row + 1); ++aRow)
+		for (int aRow = std::max(0, aField.row - 1); aRow <= std::min(aMaxRow, aField.row + 1); ++aRow)
 		{
 			for (int aCol = std::max(0, aField.col - 1); aCol <= std::min(MAX_GRID_SIZE_X - 1, aField.col + 1); ++aCol)
-				g->FillRect(GridToPixelX(aCol, aRow), GridToPixelY(aCol, aRow) + 20, LAWN_TILE_WIDTH, 60);
+			{
+				const int aX = aCol * LAWN_TILE_WIDTH + LAWN_XMIN;
+				const int aY = LawnEnvironment::GridDrawY(aCol, aRow, theHasPool, theHasRoof);
+				g->FillRect(aX, aY + 20, LAWN_TILE_WIDTH, 60);
+			}
 		}
 	}
 }
@@ -3372,6 +3402,23 @@ Point Board::PotatoScorchDrawPosition(const PotatoScorchField& theField)
 {
 	const int aX = GridToPixelX(theField.mCol, theField.mRow);
 	return Point(aX - 8, GridToPixelY(theField.mCol, theField.mRow) + 40);
+}
+
+void Board::DrawPotatoScorchFields(Graphics* g, std::span<const PotatoScorchField> theFields, bool theHasPool, bool theHasRoof)
+{
+	if (theFields.empty())
+		return;
+	Graphics aScorchGraphics(*g);
+	aScorchGraphics.SetColorizeImages(true);
+	aScorchGraphics.SetColor(PotatoScorchField::Tint);
+	for (const auto& aField : theFields)
+	{
+		if (aField.mCol < 0 || aField.mCol >= MAX_GRID_SIZE_X || aField.mRow < 0 || aField.mRow >= MAX_GRID_SIZE_Y)
+			continue;
+		const int aX = aField.mCol * LAWN_TILE_WIDTH + LAWN_XMIN - 8;
+		const int aY = LawnEnvironment::GridDrawY(aField.mCol, aField.mRow, theHasPool, theHasRoof) + 40;
+		aScorchGraphics.DrawImageCel(IMAGE_CRATER_FADING, aX, aY, 0);
+	}
 }
 
 void Board::ResolveRoomSunflowerTrophyBonus(const RelayClient::RoomInfo& theRoom, int& outSelfPct, int& outTeammatePct, int& outSelfTier)
@@ -6460,6 +6507,8 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 	{
 		if (!CanTakeSunMoney(RelayClient::SunGiftCost, 1))
 			return Result::InsufficientSun;
+		if (mApp->mRelay->SunGiftWaitSeconds())
+			return Result::ToolCoolingDown;
 		return mApp->mRelay->GiftSun(*this, static_cast<uint8_t>(thePayload[1]), 1)
 			? Result::Applied : Result::InvalidTarget;
 	}
@@ -6471,9 +6520,11 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const auto& packet = mSeedBank->mSeedPackets[slot];
 		if (packet.mCoopSlotVersion != ReadLE<uint32_t>(thePayload.substr(3)))
 			return Result::StaleSlot;
-		if (packet.mPacketType == SEED_NONE || !packet.mActive)
+		if (packet.mPacketType == SEED_NONE || !packet.mActive ||
+			packet.mSlotMachineCountDown > 0 || packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0)
 			return Result::CardUnavailable;
-		if (!CanTakeSunMoney(packet.PlantingCost(false) + RelayClient::PlantGiftFee, 1))
+		const int fee = mApp->mRelay->IsInScorePrep() ? 0 : RelayClient::PlantGiftFee;
+		if (!CanTakeSunMoney(packet.PlantingCost(false) + fee, 1))
 			return Result::InsufficientSun;
 		return mApp->mRelay->GiftPlant(*this, static_cast<uint8_t>(thePayload[1]), slot, 1)
 			? Result::Applied : Result::CardUnavailable;
@@ -7622,8 +7673,11 @@ BattleChatBounds GetBattleChatBounds(const LawnApp& app, const Board* board = nu
 	const auto* display = app.mGLInterface.get();
 	const Rect viewport = display ? display->GetLogicalViewport() : Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 	const Rect safe = display ? display->GetSafeLogicalArea() : viewport;
-	const int bank = board && board->mSeedBank ? board->mY + board->mSeedBank->mY + board->mSeedBank->mHeight
-		: IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 88;
+	const int defaultBank = IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 87;
+	const int rawBank = (board && board->mSeedBank && board->mSeedBank->mY >= 0)
+		? (board->mY + board->mSeedBank->mY + board->mSeedBank->mHeight)
+		: defaultBank;
+	const int bank = std::max(rawBank, defaultBank);
 	constexpr int kChatButtonSize = 48;
 	constexpr int kChatLeftMargin = 10;
 	constexpr int kChatBottomMargin = 10;
@@ -7760,10 +7814,14 @@ Board::SpectatorGiftBankLayout GiftBank(Board& board)
 	if (!relay || !relay->SpectatorTarget() || (!relay->SpectatorSnapshot() && !relay->HasSyncV2SpectatorView()) || relay->GetRoom().observerSeat ||
 		Chat::IsOpen() || !board.mSeedBank || !board.mSeedBank->mNumPackets)
 		return {};
+	const int count = Board::SpectatorGiftBankLayout::OwnedSlotCount(board.mSeedBank->mNumPackets,
+		board.IsCoopHost() ? RelayCoop::Role::P1 : RelayCoop::Role::Solo);
+	if (count <= 0)
+		return {};
 	const auto bounds = GetBattleChatBounds(*board.mApp, &board);
 	const int bankHeight = IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 87;
 	return Board::ComputeSpectatorGiftBankLayout(bounds.safe, bounds.entry, board.mX, board.mY,
-		board.GetSeedBankHudX(), board.mSeedBank->mNumPackets, bankHeight);
+		board.GetSeedBankHudX(), count, bankHeight);
 }
 #if defined(PVZ_RELAY_ONLINE) && defined(__ANDROID__)
 const Rect SpectatorResume(100, 107, 268, 44);
@@ -8277,6 +8335,18 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
 		mRelayAugmentPage >= 0 || EnemyHexStatusContains(x, y)) return true;
 	if (const auto* room = ActiveRelayRoom(); room && room->finish != RelayClient::FinishKind::None) return true;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
+		RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+	{
+		const auto& room = mApp->mRelay->GetRoom();
+		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+		kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+		const auto placement = room.phase == 'P'
+			? RelayKickVoteUi::Placement::PlayingModal
+			: RelayKickVoteUi::Placement::BoardTopBar;
+		if (RelayKickVoteUi::Contains(room, mApp->mRelay->GetKickVote(), placement, x + mX, y + mY, kvCtx))
+			return true;
+	}
 	if (mMenuButton && !mMenuButton->mBtnNoDraw &&
 		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY)) return true;
 	if (mStoreButton && !mStoreButton->mBtnNoDraw &&
@@ -8328,11 +8398,19 @@ Board::SpectatorGiftBankLayout Board::ComputeSpectatorGiftBankLayout(const Rect&
 	return SpectatorGiftBankLayout::Compute(safe, chatEntry, boardX, boardY, preferredBankX, count, bankHeight);
 }
 
+Rect Board::SpectatorReturnRect()
+{
+	return SpectatorReturn;
+}
+
 bool Board::GiftBankHit(int x, int y, HitResult* hit)
 {
 	const auto layout = GiftBank(*this);
-	const int slot = layout.HitSlot(x, y);
-	if (slot < 0 || !mSeedBank || slot >= mSeedBank->mNumPackets) return false;
+	const int displayIdx = layout.HitSlot(x, y);
+	if (displayIdx < 0 || !mSeedBank) return false;
+	const int slot = SpectatorGiftBankLayout::OwnedSlotAt(displayIdx, mSeedBank->mNumPackets,
+		IsCoopHost() ? RelayCoop::Role::P1 : RelayCoop::Role::Solo);
+	if (slot < 0 || slot >= mSeedBank->mNumPackets) return false;
 	auto& packet = mSeedBank->mSeedPackets[slot];
 	return packet.MouseHitTest(packet.mX + packet.mOffsetX, packet.mY, hit);
 }
@@ -8401,15 +8479,41 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
 	{
 		const auto finish = mApp->mRelay->GetRoom().finish;
-		if ((finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
+		if (!mApp->mResultClock.acknowledged &&
+			(finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
 			RelayTombUi::ConfirmButton().Contains(x + mX, y + mY))
 		{
-			mApp->mResultClock.acknowledged = true;
+			mApp->PlaySample(SOUND_GRAVEBUTTON);
+			mApp->RequestReturnToRelayWaitingRoomFromFinish();
 			mIgnoreMouseUp = true;
 			return;
 		}
 	}
 	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY)) return;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
+	{
+		const auto& room = mApp->mRelay->GetRoom();
+		const auto& vote = mApp->mRelay->GetKickVote();
+		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+		kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+		const auto placement = room.phase == 'P'
+			? RelayKickVoteUi::Placement::PlayingModal
+			: RelayKickVoteUi::Placement::BoardTopBar;
+		if (RelayKickVoteUi::IsVisible(room, vote) && RelayKickVoteUi::Contains(room, vote, placement, x + mX, y + mY, kvCtx))
+		{
+			if (theClickCount > 0)
+			{
+				const auto hit = RelayKickVoteUi::HitTest(room, vote, placement, x + mX, y + mY, kvCtx);
+				if ((hit == RelayKickVoteUi::Hit::Yes || hit == RelayKickVoteUi::Hit::No) &&
+					mApp->mRelay->CastKickVote(vote.seq, hit == RelayKickVoteUi::Hit::Yes))
+				{
+					mApp->PlaySample(SOUND_GRAVEBUTTON);
+				}
+			}
+			mIgnoreMouseUp = true;
+			return;
+		}
+	}
 	UpdateTopHudMenu();
 	mSpectatorGiftSlot = -1;
 	mPlantStatusPressed = 0;
@@ -12921,6 +13025,8 @@ void Board::AddIceBlast(float theX, float theY, int theRow)
 {
 	auto* aSlot = &*std::ranges::min_element(mIceBlasts, {}, &IceBlastEffect::timer);
 	*aSlot = {theX, theY, IceBlastLifetime};
+	if (RelaySyncV2::IsSyncV2CaptureActive())
+		RelaySyncV2::TapBoardIceBlast(*this, theX, theY);
 	const int anOrder = MakeRenderOrder(RENDER_LAYER_PARTICLE, theRow, 3);
 	mApp->AddPvzpParticle(theX - 12.0f, theY, anOrder, PARTICLE_ICE_TRAP_RELEASE);
 	mApp->AddPvzpParticle(theX + 12.0f, theY, anOrder, PARTICLE_ICE_TRAP_RELEASE);
@@ -13114,16 +13220,7 @@ void Board::DrawBackdrop(Graphics* g)
 	if (HasWaterwayTracks())
 		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
-	{
-		Graphics aScorchGraphics(*g);
-		aScorchGraphics.SetColorizeImages(true);
-		aScorchGraphics.SetColor(PotatoScorchField::Tint);
-		for (const auto& aField : mPotatoScorchFields)
-		{
-			const Point aPosition = PotatoScorchDrawPosition(aField);
-			aScorchGraphics.DrawImageCel(IMAGE_CRATER_FADING, aPosition.mX, aPosition.mY, 0);
-		}
-	}
+		DrawPotatoScorchFields(g, mPotatoScorchFields, StageHasPool(), StageHasRoof());
 	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && StageHasGraveStones())
 	{
 		g->DrawImage(Sexy::IMAGE_NIGHT_GRAVE_GRAPHIC, 1092, 40);
@@ -14224,8 +14321,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 
 		case RenderObjectType::RENDER_ITEM_FOG:
+		{
+			const bool aShowingLocalLawn = !mApp->mRelay || (!mApp->mRelay->SpectatorSnapshot() && !mApp->mRelay->HasSyncV2SpectatorView());
+			if (aShowingLocalLawn && mApp->mGameScene == SCENE_PLAYING && RelayLightningDarkAlpha() < 0 && !mLightningArcs.empty())
+				DrawLightningArcs(g);
 			DrawFog(g);
 			break;
+		}
 
 		case RenderObjectType::RENDER_ITEM_STORM:
 			mChallenge->DrawWeather(g);
@@ -16067,22 +16169,6 @@ bool DrawReedBolt(Graphics* g, const Board::LightningArcVfx& arc, bool sky, bool
 	if (reduced) return true;
 	if (sky && elapsed < 3)
 		DrawLightningBoltSprite(g, img, arc.x1, y1, arc.x2, arc.y2, thickness, flip, 110, Graphics::DRAWMODE_ADDITIVE);
-
-	Graphics joint(*g);
-	joint.SetDrawMode(Graphics::DRAWMODE_NORMAL);
-	const int x = int(std::lround(arc.x2)), y = int(std::lround(arc.y2));
-	// Symmetric scanlines for a seven-pixel halo and a white core.
-	static constexpr int widths[] = {7, 7, 7, 6, 6, 5, 4, 2};
-	joint.SetColor(Color(48, 245, 165, alpha / 3));
-	for (int row = -7; row <= 7; ++row)
-	{
-		const int half = widths[std::abs(row)];
-		joint.FillRect(x - half, y + row, 2 * half + 1, 1);
-	}
-	joint.SetColor(Color(255, 255, 255, alpha));
-	joint.FillRect(x - 2, y - 1, 5, 3);
-	joint.FillRect(x - 1, y - 2, 3, 1);
-	joint.FillRect(x - 1, y + 2, 3, 1);
 	return true;
 }
 }
@@ -17836,7 +17922,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 	}
 	const int columns[] = {120,291,423,551,680};
 	const auto cell = [&](int i,int y,const std::string& label,Color color) {
-		Text(g,{columns[i]+2,y,columns[i+1]-columns[i]-4,20},label,11,color);
+		Text(g,{columns[i]+2,y,columns[i+1]-columns[i]-4,20},label,13,color);
 	};
 	Well(g,{114,326,572,109});
 	cell(0,330,app.GetString("RELAY_RESULT_PLAYER","Player"),Gold);
@@ -17862,7 +17948,9 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 	}
 	if (!sandbox)
 		Text(g,{115,461,570,22},countdown,13,Gold);
-	Button(g,ConfirmButton(),app.GetString("RELAY_RESULT_TOMB_CONFIRM","Confirm"),Gold,false);
+	const bool confirmHover = app.mWidgetManager &&
+		ConfirmButton().Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY);
+	Button(g,ConfirmButton(),app.GetString("RELAY_RESULT_TOMB_CONFIRM","Confirm"),Gold,confirmHover);
 }
 
 void Board::UpdateDriftwood()
@@ -19286,7 +19374,7 @@ void Board::DrawUITop(Graphics* g)
 	const bool aDrawLocalEffects = aShowingLocalLawn && mApp->mGameScene == SCENE_PLAYING && RelayLightningDarkAlpha() < 0;
 	if (aDrawLocalEffects && !mCharmArrivalPulses.empty())
 		DrawCharmArrivalPulses(g);
-	if (aDrawLocalEffects && !mLightningArcs.empty())
+	if (aDrawLocalEffects && !StageHasFog() && !mLightningArcs.empty())
 		DrawLightningArcs(g);
 	if (aDrawLocalEffects && !mReactionVfxs.empty())
 		DrawReactionVfxs(g);
@@ -19347,6 +19435,8 @@ void Board::DrawUITop(Graphics* g)
 				aStatus = mApp->GetString("RELAY_WAITING", "Waiting for the other player...");
 				break;
 			case RelayClient::Status::Paused:
+				if (aRoomMatch && RelayKickVoteUi::IsVisible(aRelay.GetRoom(), aRelay.GetKickVote()))
+					break;
 				if (aRoomMatch && std::any_of(aTeammates.begin(), aTeammates.end(),
 					[](const RelayClient::Teammate& aTeammate) { return !aTeammate.online; }))
 					aStatus = mApp->GetString("RELAY_MATCH_WAIT_RECONNECT", "Waiting for a teammate to reconnect...");
@@ -19467,7 +19557,10 @@ void Board::Draw(Graphics* g)
 	PVZ_PERF_SCOPE(aPerfBoardDraw, curFrame.boardDrawNs);
 	PVZ_PERF_MARK_BOARD_DRAWN();
 	PerfBenchP4::CaptureBoardSnapshot(*this);
-	if (mApp->mGameScene != SCENE_PLAYING ||
+	const bool relaySetupActive = mApp->IsRelayRoomMatch() && !mApp->IsLeavingRelayRoom() &&
+		mApp->mRelay && mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None &&
+		mApp->mGameScene == SCENE_LEVEL_INTRO;
+	if ((mApp->mGameScene != SCENE_PLAYING && !relaySetupActive) ||
 		(mApp->IsRelayRoomMatch() && (mApp->IsLeavingRelayRoom() ||
 			mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None)))
 		Chat::Close(*this);
@@ -19571,14 +19664,23 @@ void Board::Draw(Graphics* g)
 				Rect(w - cap, 0, cap, h));
 			if (aGiftTrophyTier > 0)
 				SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(&strip, bank.frame.mX, bank.frame.mY, bank.frame.mWidth, h, aGiftTrophyTier, sunW);
+			if (IsCoopHost())
+			{
+				strip.SetColor(BattleHud::PlayerIdentityColor(1));
+				strip.FillRect(bank.frame.mX + 2, bank.frame.mY, std::max(0, bank.frame.mWidth - 4), 2);
+				BattleHud::DrawPlayerBadge(&strip, bank.sun.mX + 3, bank.sun.mY + 3, 1, true);
+			}
 			const std::string sunLabel = std::to_string(std::max(SunBalance(0), 0));
 			const Color sunColor = (mOutOfMoneyCounter > 0 && mOutOfMoneyCounter % 20 < 10)
 				? Color(255, 0, 0) : Color(0, 0, 0);
 			PvzpDrawString(&strip, sunLabel, bank.sunTextX, bank.sunTextY,
 				FONT_CONTINUUMBOLD14, sunColor, DrawStringJustification::DS_ALIGN_CENTER);
+			const auto giftRole = IsCoopHost() ? RelayCoop::Role::P1 : RelayCoop::Role::Solo;
 			for (int i = 0; i < bank.count; ++i)
 			{
-				auto& packet = mSeedBank->mSeedPackets[i];
+				const int slotIdx = L::OwnedSlotAt(i, mSeedBank->mNumPackets, giftRole);
+				if (slotIdx < 0 || slotIdx >= mSeedBank->mNumPackets) continue;
+				auto& packet = mSeedBank->mSeedPackets[slotIdx];
 				if (!packet.mVisible || packet.mPacketType == SEED_NONE) continue;
 				const Rect box = bank.SlotRect(i);
 				Graphics card(strip);
@@ -19652,11 +19754,45 @@ void Board::Draw(Graphics* g)
 			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
 		DrawPlantStatus(g);
+		if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
+			RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+		{
+			const auto& kvRoom = mApp->mRelay->GetRoom();
+			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+			const bool chatBlocking = Chat::IsOpen() || Chat::Captured();
+			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
+			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
+			Graphics kvHud(*g);
+			kvHud.Translate(-mX, -mY);
+			RelayKickVoteUi::Draw(&kvHud, *mApp, kvRoom, mApp->mRelay->GetKickVote(),
+				kvRoom.phase == 'P' ? RelayKickVoteUi::Placement::PlayingModal : RelayKickVoteUi::Placement::BoardTopBar,
+				kvMx, kvMy, kvCtx);
+		}
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
 		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
 		if (!mPlantStatusSelected && mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
+	}
+	else if (relaySetupActive && !mApp->mSeedChooserScreen)
+	{
+		if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
+			RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+		{
+			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+			const bool chatBlocking = Chat::IsOpen() || Chat::Captured();
+			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
+			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
+			Graphics kvHud(*g);
+			kvHud.Translate(-mX, -mY);
+			RelayKickVoteUi::Draw(&kvHud, *mApp, mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote(),
+				RelayKickVoteUi::Placement::BoardTopBar, kvMx, kvMy, kvCtx);
+		}
+		Graphics chatHud(*g);
+		chatHud.Translate(-mX, -mY);
+		Chat::Draw(*this, &chatHud);
 	}
 	DrawMaintenance(*mApp, g);
 }
@@ -19670,10 +19806,13 @@ void Board::DrawMaintenance(LawnApp& app, Graphics* g)
 	if (now >= status.noticeUntil)
 		return;
 	const auto text = status.Notice(app, now);
+	if (text.empty())
+		return;
 	Graphics banner(*g);
-	banner.SetColor(Color(75, 33, 20, 220));
-	banner.FillRect(160, 91, 480, 26);
-	PvzpDrawString(&banner, text, 400, 110, FONT_BRIANNETOD12, Color(255, 228, 155), DS_ALIGN_CENTER);
+	RelaySlateUi::DrawClosedBeveledBox(&banner, {160, 91, 480, 26}, 2,
+		Color(88, 30, 22, 232), Color(214, 96, 78, 235), 1, false);
+	RelaySlateUi::DrawTextClipped(&banner, text, RelaySlateUi::BodyFont(),
+		Color(255, 228, 155), {168, 91, 464, 26}, DS_ALIGN_CENTER, true);
 }
 
 void Board::SetMustacheMode(bool theEnableMustache)
@@ -22375,6 +22514,8 @@ void Board::ShakeBoard(int theShakeAmountX, int theShakeAmountY)
 	mShakeCounter = 12;
 	mShakeAmountX = theShakeAmountX;
 	mShakeAmountY = theShakeAmountY;
+	if (RelaySyncV2::IsSyncV2CaptureActive())
+		RelaySyncV2::TapBoardShake(*this, theShakeAmountX, theShakeAmountY);
 }
 
 LawnMower* Board::FindLawnMowerInRow(int theRow)

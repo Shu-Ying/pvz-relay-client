@@ -16,10 +16,11 @@ struct Pack {
   int frames, fps;
 };
 struct Ribbon {
-  std::string text, emoji, fallback;
+  std::string text, emoji, fallback, signature;
   Color color;
-  int width, lane;
-  uint64_t start;
+  int width = 0, emojiSize = 0, lane = 0; // lane: 0/1 for text; -1 for cross-dual-track big emoji
+  bool isBigEmoji = false;
+  uint64_t start = 0, duration = 7500;
 };
 struct State {
   LawnApp *owner = nullptr;
@@ -138,10 +139,11 @@ void Close(View b) {
 static void append(std::deque<Message> &q, Message m) {
   if (q.size() >= 50)
     q.pop_front();
-  if (!s.snapshot && s.owner && !s.open && s.owner->mClientSettings.mShowInGameChat) {
-    s.unread = std::min(99, s.unread + 1);
+  if (!s.snapshot && s.owner && s.owner->mClientSettings.mShowInGameChat) {
+    if (!s.open)
+      s.unread = std::min(99, s.unread + 1);
     if (s.owner->mClientSettings.mChatDanmakuEnabled) {
-      if (s.waiting.size() >= 12)
+      if (s.waiting.size() >= 16)
         s.waiting.pop_front();
       s.waiting.push_back(m);
     }
@@ -161,6 +163,61 @@ void Pact(LawnApp& app, uint64_t sender, std::string_view player, std::string_vi
     : std::vformat(app.GetString("RELAY_CORRUPT_PACT_OTHER","{} chose a pact. Team effect: {}"),std::make_format_args(player,effect));
   append(local ? s.local : s.history, Message{0,app.GetString("RELAY_CORRUPT_PACT_SYSTEM","System"),text,false});
   if (local || !s.snapshot) pactNotices.push_back(text);
+}
+static std::string decodeHexName(std::string_view hex) {
+  if (hex.empty() || hex == "-" || (hex.size() & 1) != 0) return {};
+  std::string out;
+  out.reserve(hex.size() / 2);
+  auto nib = [](char c) -> int {
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+  };
+  for (size_t i = 1; i < hex.size(); i += 2) {
+    int a = nib(hex[i - 1]), b = nib(hex[i]);
+    if (a < 0 || b < 0) return {};
+    out.push_back(char(16 * a + b));
+  }
+  return out;
+}
+void SystemNotice(LawnApp& app, std::string_view payload) {
+  std::string text;
+  if (payload == "cloud_detached") {
+    text = app.GetString("RELAY_KICK_VOTE_NOTICE_CLOUD_DETACHED",
+      "Roster changed. Cloud save has been detached for this match; your original save is unaffected.");
+  } else {
+    const auto c1 = payload.find(':');
+    const auto c2 = c1 == std::string_view::npos ? std::string_view::npos : payload.find(':', c1 + 1);
+    if (c1 == std::string_view::npos || c2 == std::string_view::npos) return;
+    const auto event = payload.substr(0, c1);
+    const auto seatStr = payload.substr(c1 + 1, c2 - c1 - 1);
+    int seat = 0;
+    for (char ch : seatStr) {
+      if (ch < '0' || ch > '9') return;
+      seat = seat * 10 + (ch - '0');
+    }
+    std::string name = decodeHexName(payload.substr(c2 + 1));
+    if (name.empty()) name = app.GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player");
+    if (event == "kick_vote_pass") {
+      text = std::vformat(app.GetString("RELAY_KICK_VOTE_NOTICE_PASS",
+        "Seat {} ({}) was voted out of the match. Gameplay continues."),
+        std::make_format_args(seat, name));
+    } else if (event == "kick_vote_fail") {
+      text = std::vformat(app.GetString("RELAY_KICK_VOTE_NOTICE_FAIL",
+        "Vote to remove Seat {} ({}) did not pass. Continuing to wait."),
+        std::make_format_args(seat, name));
+    } else if (event == "kick_vote_cancel") {
+      text = std::vformat(app.GetString("RELAY_KICK_VOTE_NOTICE_CANCEL",
+        "Seat {} ({}) reconnected. Kick vote cancelled."),
+        std::make_format_args(seat, name));
+    } else if (event == "coop_migrated_watch") {
+      text = std::vformat(app.GetString("RELAY_KICK_VOTE_NOTICE_COOP_WATCH",
+        "1P left the match. {} has been moved to a spectator seat."),
+        std::make_format_args(name));
+    } else {
+      return;
+    }
+  }
+  append(s.history, Message{0, app.GetString("RELAY_CORRUPT_PACT_SYSTEM", "System"), text, false});
+  if (!s.snapshot) pactNotices.push_back(text);
 }
 void DrawPacts(Graphics* g) {
   if (pactNotices.empty() || !gLawnApp) return;
@@ -373,10 +430,28 @@ static Layout layout(View b) {
           {x + 8, top + 36, 252, y - top - 40},
           {x + 101, top + 2, 91, 31}};
 }
+static bool isChatActive(LawnApp *app, Board *board) {
+  if (!app || !app->mClientSettings.mShowInGameChat || app->HasVisibleDialog() ||
+      app->IsLeavingRelayRoom())
+    return false;
+  if (board) {
+    if (app->mBoard != board)
+      return false;
+    if (app->IsRelayRoomMatch()) {
+      return app->mRelay &&
+             app->mRelay->GetRoom().finish == RelayClient::FinishKind::None &&
+             (app->mGameScene == SCENE_PLAYING || app->mGameScene == SCENE_LEVEL_INTRO);
+    }
+    return app->mGameScene == SCENE_PLAYING;
+  }
+  return app->mCoopStageWidget && !app->mCoopStageWidget->ChatMenuOpen() &&
+         app->mRelay && app->mRelay->GetRoom().phase != 'W' &&
+         app->mRelay->GetRoom().phase != 'X' &&
+         app->mRelay->GetRoom().finish == RelayClient::FinishKind::None;
+}
 bool Hit(View b, int x, int y) {
   if (!b.mApp || s.owner != b.mApp || s.board != b.board ||
-      !b.mApp->mClientSettings.mShowInGameChat ||
-      (b.board && b.mApp->mGameScene != SCENE_PLAYING))
+      !isChatActive(b.mApp, b.board))
     return false;
   auto l = layout(b);
   return (s.open ? l.panel : l.entry).Contains(x, y);
@@ -396,8 +471,10 @@ static Rect inputArea(Rect r) {
   return {r.mX + 6, r.mY + 3, r.mWidth - 12, r.mHeight - 6};
 }
 static Sexy::_Font *inputFont() {
+  if (auto *f = RelaySlateUi::HeadingFont())
+    return f;
   return s.font ? static_cast<Sexy::_Font *>(s.font.get())
-                : Sexy::FONT_DWARVENTODCRAFT15;
+                : Sexy::FONT_CONTINUUMBOLD14;
 }
 static void down(View b, const Layout &l, int x, int y) {
   s.draggingGrid = s.draggingLog = s.moved = false;
@@ -405,7 +482,6 @@ static void down(View b, const Layout &l, int x, int y) {
   s.dragY = y;
   if (!s.open) {
     s.grid = false;
-    clearRibbons();
     s.open = true;
     s.unread = 0;
     return;
@@ -487,15 +563,7 @@ bool Event(const SDL_Event &ev) {
     return keyboard(ev);
   View b(*app);
   b.board = s.board;
-  bool active =
-      app->mClientSettings.mShowInGameChat && !app->HasVisibleDialog() &&
-      (b.board
-           ? app->mBoard == b.board && app->mGameScene == SCENE_PLAYING &&
-                 (!app->IsRelayRoomMatch() || app->mRelay->GetRoom().finish ==
-                                                  RelayClient::FinishKind::None)
-           : app->mCoopStageWidget && !app->mCoopStageWidget->ChatMenuOpen() &&
-                 app->mRelay && app->mRelay->GetRoom().phase == 'P' &&
-                 app->mRelay->GetRoom().finish == RelayClient::FinishKind::None);
+  bool active = isChatActive(app, b.board);
   if (!active) {
     blur();
     s.open = s.grid = false;
@@ -774,6 +842,29 @@ void Draw(View b, Graphics *g) {
       stroke(px(i), py(i), px(i + 1), py(i + 1), c);
     }
   };
+  auto ensureEmojiLoaded = [&](const std::string &id, std::string *outLabel = nullptr) -> bool {
+    for (auto &p : s.packs) {
+      if (p.id != id)
+        continue;
+      if (outLabel && !p.label.empty())
+        *outLabel = p.label;
+      if (p.path.empty())
+        return false;
+      auto it =
+          std::find_if(s.images.begin(), s.images.end(),
+                       [&](auto &item) { return item.first == p.cacheKey; });
+      if (it == s.images.end()) {
+        if (s.images.size() >= 24)
+          s.images.pop_back();
+        s.images.emplace_front(
+            p.cacheKey, std::unique_ptr<GLImage>(app->GetImage(p.path)));
+      } else
+        s.images.splice(s.images.begin(), s.images, it);
+      auto img = s.images.front().second.get();
+      return img && img->GetWidth() == 128 * p.frames && img->GetHeight() == 128;
+    }
+    return false;
+  };
   auto icon = [&](Rect r, const std::string &id, int alpha = 255, const Ribbon *ribbon = nullptr) {
     std::string label = id;
     for (auto &p : s.packs)
@@ -796,6 +887,7 @@ void Draw(View b, Graphics *g) {
         if (img && img->GetWidth() == 128 * p.frames &&
             img->GetHeight() == 128) {
           Graphics draw(*g);
+          draw.SetLinearBlend(true);
           draw.SetColorizeImages(true);
           draw.SetColor(Color(255, 255, 255, alpha));
           const int frameIndex = p.frames <= 1 || p.fps <= 0 ? 0 :
@@ -853,7 +945,7 @@ void Draw(View b, Graphics *g) {
       disk(bx, by, 12, Color::White);
       disk(bx, by, 10, Color(226, 32, 19));
       ui({bx - 10, by - 10, 20, 22}, std::to_string(s.unread),
-         FONT_DWARVENTODCRAFT15, Color::White, true, 1);
+         RelaySlateUi::SmallBoldFont(), Color::White, true, 1);
     }
   } else {
     frame(l.panel);
@@ -867,7 +959,7 @@ void Draw(View b, Graphics *g) {
                   : app->GetString("RELAY_CHAT_BLOCKED", "Not sent"))
            : (online(b) ? app->GetString("RELAY_CHAT_TEAM", "Team chat")
                         : app->GetString("RELAY_CHAT_LOCAL", "In-game chat")),
-       FONT_DWARVENTODCRAFT18, ivory);
+       RelaySlateUi::HeadingFont(), ivory);
     auto tool = [&](Rect r, bool close) {
       bool down = pressed(r);
       Rect body(r.mX + 1, r.mY + 4, 31, 28);
@@ -889,7 +981,9 @@ void Draw(View b, Graphics *g) {
     ui(l.danmaku, app->mClientSettings.mChatDanmakuEnabled
                        ? app->GetString("RELAY_CHAT_DANMAKU_ON", "Danmaku:On")
                        : app->GetString("RELAY_CHAT_DANMAKU_OFF", "Danmaku:Off"),
-       FONT_DWARVENTODCRAFT18GREENINSET, Color::White, true, 5);
+       RelaySlateUi::BodyFont(),
+       app->mClientSettings.mChatDanmakuEnabled ? gold : RelaySlateUi::Colors::MutedLightText,
+       true, 5);
     tool(l.refresh, false);
     tool(l.close, true);
     bool smiling = s.grid || pressed(l.toggle);
@@ -923,7 +1017,7 @@ void Draw(View b, Graphics *g) {
     field.mClipRect = area.Intersection(g->mClipRect);
     if (input.empty() && !s.focus)
       ui(l.input, app->GetString("RELAY_CHAT_HINT", "Tap to type..."),
-         FONT_DWARVENTODCRAFT15, Color(226, 201, 161), false, 6);
+         RelaySlateUi::BodyFont(), Color(226, 201, 161), false, 6);
     else {
       font->DrawString(&field, origin + 1, baseline + 1, input, Color::Black,
                        field.mClipRect);
@@ -952,9 +1046,9 @@ void Draw(View b, Graphics *g) {
     auto label = l.send;
     label.mY += int(sending) - 1;
     ui(label, cd(0).empty() ? app->GetString("RELAY_CHAT_SEND", "Send") : cd(0),
-       hovered(l.send) ? FONT_DWARVENTODCRAFT18BRIGHTGREENINSET
-                       : FONT_DWARVENTODCRAFT18GREENINSET,
-       Color::White, true, 10);
+       RelaySlateUi::HeadingFont(),
+       hovered(l.send) ? Color(255, 240, 165) : gold,
+       true, 8);
   }
   auto measure = [](std::string_view str) { return inputFont()->StringWidth(str); };
   auto identity = [&](const Message &m, int a) {
@@ -990,71 +1084,162 @@ void Draw(View b, Graphics *g) {
     }
     return std::tuple{name, tail, tag};
   };
-  if (!s.open) {
-    constexpr uint64_t duration = 7500;
+  // Danmaku always plays in the top seed-bank band Y in [4, bounds.bankBottom]
+  // regardless of whether the bottom-left chat drawer is open or closed.
+  if (app->mClientSettings.mChatDanmakuEnabled) {
+    constexpr uint64_t kTextDurationMs = 7500;
+    constexpr uint64_t kEmojiDurationMs = 6200;
+    constexpr int kTextAlpha = 215;
+    constexpr int kEmojiAlpha = 198;
+    constexpr size_t kMaxTotalFlying = 6;
+    constexpr size_t kMaxBigEmojis = 3;
+    constexpr double kMinTextGap = 16.0;
+    constexpr double kMinMixedGap = 24.0;
+    constexpr double kMinBigEmojiGap = 128.0;
+
     const int span = bounds.viewport.mWidth + 32;
     const int right = bounds.viewport.mX + bounds.viewport.mWidth + 16;
-    const int laneHeight = (bounds.bankBottom - 4) / 2;
-    if (laneHeight <= 0) return;
-    std::erase_if(s.flying, [&](const Ribbon &r) { return now - r.start >= duration; });
-    while (!s.waiting.empty() && s.flying.size() < 6) {
-      const auto &m = s.waiting.front();
-      auto [name, tail, tag] = identity(m, 215);
-      Ribbon next{name + tail + ": ", {}, {}, tag, 0, -1, now};
-      if (m.emoji) {
-        next.emoji = m.body;
-        next.fallback = app->GetString("RELAY_CHAT_EMOJI", "[Emoji]");
-        for (const auto &pack : s.packs)
-          if (pack.id == m.body && !pack.label.empty())
-            next.fallback = "[" + pack.label + "]";
-      } else {
-        next.text += m.body;
-        std::replace_if(next.text.begin(), next.text.end(),
-                        [](char c) { return c == '\r' || c == '\n'; }, ' ');
-      }
-      next.width = measure(next.text) + (m.emoji ? std::max(34, measure(next.fallback)) : 0);
-      // Relative motion is linear. Check both entry and the predecessor's exit.
-      double best = 16;
-      for (int lane = 0; lane < 2; ++lane) {
-        double gap = span;
-        for (const auto &r : s.flying) {
-          if (r.lane != lane) continue;
-          double age = double(now - r.start) / duration;
-          gap = std::min(gap, laneGap(span, r.width, next.width, age));
+    const int bandTop = 4;
+    const int bandBottom = bounds.bankBottom;
+    const int bandH = std::max(0, bandBottom - bandTop);
+    const int laneHeight = bandH / 2;
+    const int bigEmojiSize = std::min(std::max(1, bandH - 4), std::clamp(bandH - 15, 64, 70));
+    auto *sigFont = RelaySlateUi::SmallBoldFont();
+    auto measureSmall = [&](std::string_view str) {
+      return sigFont ? sigFont->StringWidth(str) : measure(str);
+    };
+
+    if (laneHeight > 0) {
+      std::erase_if(s.flying, [&](const Ribbon &r) { return now - r.start >= r.duration; });
+      size_t activeBigEmojis = 0;
+      for (const auto &r : s.flying)
+        if (r.isBigEmoji)
+          ++activeBigEmojis;
+
+      for (auto it = s.waiting.begin(); it != s.waiting.end() && s.flying.size() < kMaxTotalFlying; ) {
+        const auto &m = *it;
+        std::string packLabel;
+        const bool hasEmojiTexture = m.emoji && ensureEmojiLoaded(m.body, &packLabel);
+        auto [name, tail, tag] = identity(m, hasEmojiTexture ? kEmojiAlpha : kTextAlpha);
+
+        if (hasEmojiTexture) {
+          if (activeBigEmojis >= kMaxBigEmojis) {
+            ++it;
+            continue;
+          }
+          Ribbon next;
+          next.isBigEmoji = true;
+          next.lane = -1;
+          next.start = now;
+          next.duration = kEmojiDurationMs;
+          next.emoji = m.body;
+          next.emojiSize = bigEmojiSize;
+          next.signature = fitText(name, bigEmojiSize + 24, measureSmall);
+          next.width = std::max(bigEmojiSize, measureSmall(next.signature));
+          next.color = Color(tag.mRed, tag.mGreen, tag.mBlue, 220);
+
+          bool clear = true;
+          for (const auto &r : s.flying) {
+            const double req = r.isBigEmoji ? kMinBigEmojiGap : kMinMixedGap;
+            const double gap = ribbonGap(span, r.width, double(r.duration),
+                                         next.width, double(next.duration), double(now - r.start));
+            if (gap < req) {
+              clear = false;
+              break;
+            }
+          }
+          if (!clear) {
+            ++it;
+            continue;
+          }
+          s.flying.push_back(std::move(next));
+          ++activeBigEmojis;
+          it = s.waiting.erase(it);
+        } else {
+          Ribbon next;
+          next.isBigEmoji = false;
+          next.lane = -1;
+          next.start = now;
+          next.duration = kTextDurationMs;
+          next.color = Color(tag.mRed, tag.mGreen, tag.mBlue, kTextAlpha);
+          if (m.emoji) {
+            const std::string fallback = !packLabel.empty()
+                ? ("[" + packLabel + "]")
+                : app->GetString("RELAY_CHAT_EMOJI", "[Emoji]");
+            next.text = name + tail + ": " + fallback;
+          } else {
+            next.text = name + tail + ": " + m.body;
+            std::replace_if(next.text.begin(), next.text.end(),
+                            [](char c) { return c == '\r' || c == '\n'; }, ' ');
+          }
+          next.width = measure(next.text);
+
+          double bestGap = -1.0;
+          for (int lane = 0; lane < 2; ++lane) {
+            double laneMinGap = double(span);
+            bool fits = true;
+            for (const auto &r : s.flying) {
+              if (!r.isBigEmoji && r.lane != lane)
+                continue;
+              const double req = r.isBigEmoji ? kMinMixedGap : kMinTextGap;
+              const double gap = ribbonGap(span, r.width, double(r.duration),
+                                           next.width, double(next.duration), double(now - r.start));
+              if (gap < req) {
+                fits = false;
+                break;
+              }
+              laneMinGap = std::min(laneMinGap, gap);
+            }
+            if (fits && laneMinGap > bestGap) {
+              bestGap = laneMinGap;
+              next.lane = lane;
+            }
+          }
+          if (next.lane < 0) {
+            ++it;
+            continue;
+          }
+          s.flying.push_back(std::move(next));
+          it = s.waiting.erase(it);
         }
-        if (gap >= best) {
-          best = gap;
-          next.lane = lane;
+      }
+
+      for (const auto &r : s.flying) {
+        const int x = right - int((now - r.start) * (span + r.width) / r.duration);
+        if (r.isBigEmoji) {
+          Graphics band(*g);
+          band.mClipRect = g->mClipRect.Intersection(Rect(bounds.viewport.mX, bandTop, bounds.viewport.mWidth, bandH));
+          const int emojiX = x + (r.width - r.emojiSize) / 2;
+          const int emojiY = bandTop + (bandH - r.emojiSize) / 2;
+          icon({emojiX, emojiY, r.emojiSize, r.emojiSize}, r.emoji, kEmojiAlpha, &r);
+          if (!r.signature.empty() && sigFont) {
+            const int sigW = sigFont->StringWidth(r.signature);
+            const int sigX = x + (r.width - sigW) / 2;
+            const int sigBaseY = std::min(bandBottom - 3, emojiY + r.emojiSize - 1);
+            for (int dx : {-1, 0, 1})
+              for (int dy : {-1, 0, 1})
+                if (dx || dy)
+                  sigFont->DrawString(&band, sigX + dx, sigBaseY + dy, r.signature,
+                                      Color(0, 0, 0, 220), band.mClipRect);
+            sigFont->DrawString(&band, sigX, sigBaseY, r.signature, r.color, band.mClipRect);
+          }
+        } else {
+          const int top = bandTop + r.lane * laneHeight;
+          const int baseline = RelaySlateUi::BaselineY(top, laneHeight, inputFont());
+          Graphics lane(*g);
+          lane.mClipRect = g->mClipRect.Intersection(Rect(bounds.viewport.mX, top, bounds.viewport.mWidth, laneHeight));
+          for (int dx : {-2, 0, 2})
+            for (int dy : {-2, 0, 2})
+              if (dx || dy)
+                inputFont()->DrawString(&lane, x + dx, baseline + dy, r.text,
+                                        Color(0, 0, 0, kTextAlpha), lane.mClipRect);
+          inputFont()->DrawString(&lane, x, baseline, r.text, r.color, lane.mClipRect);
         }
       }
-      if (next.lane < 0) break;
-      s.flying.push_back(std::move(next));
-      s.waiting.pop_front();
     }
-    for (const auto &r : s.flying) {
-      int x = right - int((now - r.start) * (span + r.width) / duration);
-      int top = 4 + r.lane * laneHeight;
-      int center = top + laneHeight / 2;
-      Graphics lane(*g);
-      lane.mClipRect = g->mClipRect.Intersection(Rect(bounds.viewport.mX, top, bounds.viewport.mWidth, laneHeight));
-      auto outlined = [&](int left, const std::string &str) {
-        for (int dx : {-2, 0, 2})
-          for (int dy : {-2, 0, 2})
-            if (dx || dy)
-              inputFont()->DrawString(&lane, left + dx, center + 6 + dy, str,
-                                      Color(0, 0, 0, 215), lane.mClipRect);
-        inputFont()->DrawString(&lane, left, center + 6, str, r.color, lane.mClipRect);
-      };
-      outlined(x, r.text);
-      if (!r.emoji.empty()) {
-        int size = std::min(34, laneHeight);
-        int left = x + measure(r.text);
-        if (!icon({left, center - size / 2, size, size}, r.emoji, 215, &r))
-          outlined(left, r.fallback);
-      }
-    }
-    return;
   }
+  if (!s.open)
+    return;
   int y = l.input.mY - 4;
   for (int i = s.scroll; i < int(q.size()); ++i) {
     auto &m = q[q.size() - 1 - i];
@@ -1117,14 +1302,14 @@ void Draw(View b, Graphics *g) {
     if (s.packs.empty()) {
       fill({l.grid.mX + 10, l.grid.mY + 82, 248, 32}, hollow);
       ui(l.grid, app->GetString("RELAY_CHAT_EMPTY", "No emoji. Tap refresh"),
-         RelaySlateUi::HudFont(13), gold, true);
+         RelaySlateUi::BodyFont(), gold, true);
     }
     for (int direction : {-1, 1}) {
       if (s.page + direction < 0 || (s.page + direction) * 12 >= int(s.packs.size()))
         continue;
       const auto button = l.pageButton(direction);
       fill(button, hovered(button) ? wood : ink);
-      RelaySlateUi::DrawTextClipped(g, direction < 0 ? "<" : ">", RelaySlateUi::HudFont(14),
+      RelaySlateUi::DrawTextClipped(g, direction < 0 ? "<" : ">", RelaySlateUi::CardTitleFont(),
           gold, {button.mX, button.mY, button.mWidth, button.mHeight}, DS_ALIGN_CENTER);
     }
     fill({l.grid.mX + 92, l.grid.mY + 175, 84, 18}, ink);
@@ -1132,7 +1317,7 @@ void Draw(View b, Graphics *g) {
        cd(1).empty() ? std::format("{}/{}", s.page + 1,
                                    std::max(1, (int(s.packs.size()) + 11) / 12))
                      : cd(1),
-       RelaySlateUi::HudFont(13), gold, true);
+       RelaySlateUi::BodyFont(), gold, true);
   }
 
 }

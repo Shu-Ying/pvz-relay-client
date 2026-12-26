@@ -34,4 +34,20 @@ constexpr double laneGap(int span, int previous, int next, double age) {
   const double exit = span - (1 - age) * (span + next);
   return entry < exit ? entry : exit;
 }
+
+// Minimum horizontal separation between a flying predecessor (width prevW, duration prevDur)
+// launched elapsedMs ago and a new ribbon (width nextW, duration nextDur) launched now,
+// over their shared on-screen interval [0, min(prevDur - elapsedMs, nextDur)].
+constexpr double ribbonGap(int span, int prevW, double prevDur, int nextW, double nextDur, double elapsedMs) {
+  if (prevDur <= 0.0 || nextDur <= 0.0)
+    return static_cast<double>(span);
+  const double prevRemain = prevDur - elapsedMs;
+  if (prevRemain <= 0.0)
+    return static_cast<double>(span);
+  const double entry = elapsedMs * (span + prevW) / prevDur - prevW;
+  const double overlap = prevRemain < nextDur ? prevRemain : nextDur;
+  const double exit = (elapsedMs + overlap) * (span + prevW) / prevDur - prevW
+                    - overlap * (span + nextW) / nextDur;
+  return entry < exit ? entry : exit;
+}
 } // namespace Chat

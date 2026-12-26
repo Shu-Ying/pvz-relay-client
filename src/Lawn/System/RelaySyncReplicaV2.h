@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,13 +22,16 @@
 class Board;
 class Reanimation;
 enum ReanimationType : uint32_t;
+enum ParticleEffect : int32_t;
+class PvzpParticleHolder;
+class PvzpParticleSystem;
 class LawnApp;
 enum BackgroundType : int32_t;
 struct ZombieHelmVisual;
 
 namespace BattleHud { struct ElementReadout; }
 namespace LawnEnvironment { struct LightSource; }
-namespace Sexy { class Graphics; }
+namespace Sexy { class Graphics; class Color; }
 
 namespace RelaySyncV2
 {
@@ -82,13 +86,21 @@ struct ReplicaPlant
 	int32_t hp = 0, maxHp = 0;
 	uint16_t armor = 0, maxArmor = 0;
 	uint8_t actionTag = 0;
+	uint8_t visualFlags = 0;
+	float eatenFlashTicks = 0.0f;
 	uint8_t elemType = 0;
 	uint16_t elemGaugeBp = 0;
 	float rollX = 0.0f, rollY = 0.0f;
+	float prevRollX = 0.0f, prevRollY = 0.0f;
+	float targetRollX = 0.0f, targetRollY = 0.0f;
+	float rollLerp = 1.0f;
 	bool hasRollPos = false;
+	bool wasAsleep = false;
+	float wakeBounceTicks = 0.0f;
 	std::array<ReplicaAnimation, 4> animations{};
 	std::vector<std::pair<uint32_t, PlantClips>> pendingClips;
 	void SetClips(const PlantClips& clips);
+	bool IsLiftedDrawLayer() const;
 };
 
 struct ReplicaZombie
@@ -97,8 +109,9 @@ struct ReplicaZombie
 	uint8_t kind = 0, row = 0;
 	float xAuth = 0.0f, yAuth = 0.0f;
 	float vx = 0.0f; // px per 100Hz tick
-	float altitude = 0.0f; // smoothed visual altitude (altAuth + errAlt)
+	float altitude = 0.0f; // smoothed visual altitude (altAuth + errAlt); negative when submerged/rising
 	float altAuth = 0.0f;
+	float altSample = 0.0f; // latest authoritative altitude sample from encoder
 	float errAlt = 0.0f;
 	float vz = 0.0f; // px per 100Hz tick
 	uint32_t lastAltTick = 0;
@@ -121,6 +134,18 @@ struct ReplicaZombie
 	float spawnFadeTicks = 35.0f; // 0..35 fade-in for right-edge spawns on bushless wide maps
 	ReplicaAnimation animation{};
 	bool dying = false;
+	bool noShadow = false;
+	bool electricCharred = false;
+	uint8_t zombiePhase = 0;
+	uint8_t visualFlags = 0;
+	float electricCharAgeTicks = 0.0f;
+	float moweredAgeTicks = 0.0f;
+	float bounceSpinTicks = 0.0f;
+	float bobsledCrashTicks = 0.0f;
+	float corpseFadeTicks = -1.0f;
+	float hitFlashTicks = 0.0f;
+	float shieldFlashTicks = 0.0f;
+	float shieldRecoilTicks = 0.0f;
 	bool settling = false;
 	bool ColdTint() const { return (stateFlags & ZombieColdTint) != 0; }
 	bool RegularWalk() const { return !settling && lastPosMode == 0 && vx != 0 && !(stateFlags & (ZombieFreeMotion | ZombieEating | ZombieHardCC)); }
@@ -129,6 +154,11 @@ struct ReplicaZombie
 	bool IsFacingRight(Reanimation* body = nullptr) const;
 	float ReanimScale() const;
 	void ApplyReanimTransform(Reanimation& body, bool facingRight) const;
+	bool HasShadow() const;
+	float ComputeShadowY() const;
+	int ComputeHpBarBottomY() const;
+	std::optional<float> ComputePoolClipBottom(bool waterway) const;
+	std::optional<float> ComputeGroundClipBottom(bool waterway) const;
 	ZombieHelmVisual BuildHelmVisual() const;
 	bool clampedByPlantWall = false;
 	bool lightSnapReset = false;
@@ -228,10 +258,21 @@ struct PlantDrawOp
 
 struct ReplicaDrawSet
 {
+	struct BossDrawParts
+	{
+		int backLegRow = 1;
+		int frontLegRow = 3;
+		int mainRow = 4;
+		int backArmRow = 4;
+	};
 	std::array<std::vector<const ReplicaGridItem*>, 6> grid;
 	std::array<std::vector<const ReplicaZombie*>, 6> zombies;
+	std::array<std::vector<const CustomSpriteEntry*>, 6> rowSprites;
 	std::vector<const CustomSpriteEntry*> ground, foreground;
+	const ReplicaZombie* boss = nullptr;
+	BossDrawParts bossParts{};
 	const CustomSpriteEntry* bossPose = nullptr;
+	static bool IsStaticCustomSprite(uint32_t assetHash);
 	static bool IsPlaceholder(const CustomSpriteEntry& sprite);
 };
 
@@ -245,8 +286,15 @@ public:
 	static constexpr uint32_t SilentFastForwardThresholdTicks = 15; // 150 ms
 	static constexpr float PendingImpactMaxHoldMs = 120.0f;
 	static constexpr float PendingImpactMatchPx = 24.0f;
+	static constexpr size_t MaxReplicaParticleSystems = 192;
+
+	ReplicaWorld();
+	~ReplicaWorld();
+	ReplicaWorld(ReplicaWorld&&) noexcept;
+	ReplicaWorld& operator=(ReplicaWorld&&) noexcept;
 
 	void Reset(uint8_t seatIndex = 0, bool coopMode = false);
+	void ClearTransientVisualsOnSeatSwitch();
 	void SetCoopMode(bool coopMode);
 
 	// Ingest a raw wire packet (single frame or SyncBundle). Supports multi-bundle catchup,
@@ -316,12 +364,61 @@ public:
 	const std::unordered_map<uint16_t, ReplicaGridItem>& GridItems() const { return mGridItems; }
 	const std::vector<TransientEffect>& Effects() const { return mEffects; }
 
+	// Read-only particle & board-transient diagnostics (for automated Parity tests).
+	size_t ActiveReplicaParticleCount() const;
+	bool HasActiveReplicaParticle(ParticleEffect effect) const;
+	size_t DerivedParticleCount() const { return mDerivedParticles.size(); }
+	std::pair<float, float> SpriteVisualPos(uint16_t spriteId) const;
+	int ShakeCounter() const { return mShakeCounter; }
+	size_t ActiveIceBlastCount() const;
+
 private:
 	struct DecodedFrameItem
 	{
 		RelaySyncHeaderV2 hdr{};
 		SyncFramePayloadV2 payload{};
 	};
+
+	struct ReplicaIceBlast
+	{
+		float x = 0.0f;
+		float y = 0.0f;
+		int timer = 0;
+	};
+
+	struct ReplicaBurnAsh
+	{
+		uint8_t seedType = 0;
+		uint8_t imitaterType = 255;
+		uint8_t row = 0;
+		uint8_t col = 0;
+		float x = 0.0f;
+		float y = 0.0f;
+		int timer = 0;
+	};
+
+	struct SpriteInterpState
+	{
+		float prevX = 0.0f, prevY = 0.0f;
+		float targetX = 0.0f, targetY = 0.0f;
+		float x = 0.0f, y = 0.0f;
+		float prevFrame = 0.0f, targetFrame = 0.0f, frame = 0.0f;
+		float lerp = 1.0f;
+		uint32_t assetHash = 0;
+		uint8_t flags = 0;
+	};
+
+	void ReconcileSpriteInterpolation();
+	std::pair<float, float> InterpolatedSpritePos(const CustomSpriteEntry& sprite) const;
+	float InterpolatedSpriteFrame(const CustomSpriteEntry& sprite) const;
+
+	void ResetReplicaParticles();
+	PvzpParticleHolder* EnsureParticleHolder();
+	PvzpParticleSystem* SpawnReplicaParticle(ParticleEffect effect, float x, float y, uint8_t layerBucket,
+		uint8_t imageOverrideId = 0, const Sexy::Color* colorOverride = nullptr, float scaleOverride = 1.0f,
+		bool isDerived = false);
+	void UpdateDerivedReplicaParticles();
+	void DrawReplicaParticleBucket(Sexy::Graphics& g, uint8_t bucket) const;
 
 	void ApplyDecodedFrame(const RelaySyncHeaderV2& hdr, const SyncFramePayloadV2& payload,
 		uint64_t nowMs, bool stateOnlySilent);
@@ -371,6 +468,17 @@ private:
 	bool mFullPool = false;
 	bool mPendingBushRustleSound = false;
 	ReplicaStats mStats{};
+
+	// Isolated replica-private native particle holder (never touches LawnApp::AddPvzpParticle / 1P TapBus).
+	std::unique_ptr<PvzpParticleHolder> mParticleHolder;
+	float mParticleTickAccum = 0.0f;
+	std::unordered_map<uint64_t, uint32_t> mDerivedParticles;
+	int mShakeCounter = 0;
+	int mShakeAmountX = 0;
+	int mShakeAmountY = 0;
+	std::vector<ReplicaIceBlast> mIceBlasts;
+	std::vector<ReplicaBurnAsh> mBurnAsh;
+	std::unordered_map<uint16_t, SpriteInterpState> mSpriteInterp;
 };
 
 // 4-seat isolated replica hub with F8 80 ms trailing-edge cursor-sub debounce.

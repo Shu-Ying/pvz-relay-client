@@ -483,6 +483,10 @@ public:
 	void                            UpdateYuckyFace();
 	void                            DrawIceTrap(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theFront);
 	void                            DrawGroundSlowEffects(Graphics* g, const ZombieDrawPosition& theDrawPos);
+	static void                     DrawGroundSlowEffects(Graphics* g, float theFootX, float theFootY, bool theInPool, bool theWalking,
+		bool theSpikeSlow, bool theKelpSlow, uint32_t theTick, int theSpikeTimer = 0, int theKelpTimer = 24);
+	static void                     DrawPlantStunStars(Graphics* g, const Rect& theBounds, uint32_t theTick);
+	static void                     DrawPyroPoisonSparks(Graphics* g, const Rect& theBounds, uint32_t theTick);
 	bool                            GetIceTrapDrawInfo(const ZombieDrawPosition& theDrawPos, float& theX, float& theY, float& theScale) const;
 	bool                            HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayerId, int64_t theDamageBonusPercent, bool theAftershock, int theFreezeBuildupPercent, uint64_t theRelayIceSequence, int theSourcePlantId);
 	void                            MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
@@ -522,6 +526,7 @@ public:
 	void                            UpdateDeath();
 	void                            DrawShadow(Graphics* g);
 	static void DrawShadow(Graphics* g, float x, float y, float scale, bool night, bool pool);
+	static void DrawEnemyHexBarrier(Graphics* g, int x, int y, int width);
 	bool                            HasShadow();
 	Reanimation*                    LoadReanim(ReanimationType theReanimationType);
 	int                  TakeFlyingDamage(int theDamage, unsigned int theDamageFlags);
@@ -659,6 +664,13 @@ public:
 	BobsledDrawInfo                 GetBobsledDrawInfo(const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            DrawBobsledReanim(Graphics* g, const ZombieDrawPosition& theDrawPos, bool theBeforeZombie);
 	void                            BobsledDie();
+	struct CharredVisual
+	{
+		ReanimationType reanimType = REANIM_ZOMBIE_CHARRED;
+		float offsetX = 22.0f;
+		float offsetY = -10.0f;
+	};
+	static CharredVisual            ResolveCharredVisual(ZombieType theType, bool theWalkingBackwards);
 	Reanimation*                    PlayCharredAnimation();
 	bool                            CanBeElectricCharred();
 	void                            ApplyElectricChar(SeedType source, int owner);
@@ -734,6 +746,9 @@ public:
 	void                            BossStartDeath();
 	void                            RemoveColdEffects();
 	void                            BossHeadSpitEffect();
+	static constexpr int            BossBackLegGroup = 4;
+	static constexpr int            BossFrontLegGroup = 5;
+	static constexpr int            BossBackArmGroup = 6;
 	static constexpr int            BossFireballAdditiveGroup = 7;
 	void                            DrawBossFireBall(Graphics* g);
 	void                            UpdateZombiePeaHead();

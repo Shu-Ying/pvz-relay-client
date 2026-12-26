@@ -23,6 +23,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include "GameObject.h"
 #include "ReflectedProjectileStatus.h"
@@ -450,6 +451,7 @@ public:
 	void                    PlayBodyReanim(const char* theTrackName, ReanimLoopType theLoopType, int theBlendTime, float theAnimRate);
 	void                    UpdateMagnetShroom();
 	MagnetItem*             GetFreeMagnetItem();
+	static void             DrawMagnetItem(Graphics* g, MagnetItemType theItemType, float theX, float theY);
 	void                    DrawMagnetItems(Graphics* g);
 	void                    UpdateDoomShroom();
 	void                    UpdateIceShroom();
@@ -464,7 +466,17 @@ public:
 	void                    UpdateShooting();
 	void                    DrawShadow(Graphics* g, float theOffsetX, float theOffsetY);
 	static void DrawShadow(Graphics* g, float x, float y, SeedType type, PlantState state, bool night,
-		float phase, Plant* local = nullptr);
+		float phase, Plant* local = nullptr, std::optional<float> groundY = std::nullopt);
+	struct VisualTransform
+	{
+		float offsetX = 0.0f;
+		float offsetY = 0.0f;
+		float scaleX = 1.0f;
+		float scaleY = 1.0f;
+	};
+	static VisualTransform ComputeVisualTransform(SeedType seed, PlantState state,
+		bool isCompressedCob, bool isMiniCherry, bool isBigTime,
+		float graveBusterSinkPx, float wakeUpCounter);
 	void                    UpdateScaredyShroom();
 	int                     DistanceToClosestZombie();
 	void                    UpdateSpikeweed();

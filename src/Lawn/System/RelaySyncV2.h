@@ -50,6 +50,17 @@ constexpr uint8_t PlantDirtyAction = 1u << 0;
 constexpr uint8_t PlantDirtyHealth = 1u << 1;
 constexpr uint8_t PlantDirtyElement = 1u << 2;
 constexpr uint8_t PlantDirtyRolling = 1u << 3;
+constexpr uint8_t PlantDirtyVisual = 1u << 4;
+
+// PlantSpawn::visual_flags / PlantPatch::visual_flags (shared with server/src/sync_v2.rs).
+constexpr uint8_t PlantVisualSquished = 1u << 0;
+constexpr uint8_t PlantVisualEatenFlash = 1u << 1;
+constexpr uint8_t PlantVisualCaffeine = 1u << 2;
+constexpr uint8_t PlantVisualBurning = 1u << 3;
+constexpr uint8_t PlantVisualReflectedSlow = 1u << 4;
+constexpr uint8_t PlantVisualReflectedParalyze = 1u << 5;
+constexpr uint8_t PlantVisualReflectedBurn = 1u << 6;
+constexpr uint8_t PlantVisualMiniCherry = 1u << 7;
 
 // Shared bit assignments. Weather flags may coexist. See server/src/sync_v2.rs.
 constexpr uint16_t ZombieCharmed = 1u << 0;
@@ -95,6 +106,31 @@ constexpr uint8_t WeatherSnowDetails = 1u << 6;
 constexpr uint8_t SpriteBossPose = 1;
 constexpr uint8_t SpriteGround = 2;
 constexpr uint8_t SpriteAbsoluteFrame = 4;
+constexpr uint8_t SpriteRowShift = 3;
+constexpr uint8_t SpriteRowMask = 0x38u;     // bits 3..5: row 0..5, 6 = Top
+constexpr uint8_t SpriteRowTop = 6u;
+constexpr uint8_t SpriteRowSorted = 1u << 6; // bit 6: row-interleaved draw
+constexpr uint8_t SpriteHideImp = 1u << 7;   // bit 7: hide imphead/impblink on burned Gargantuar
+
+constexpr uint32_t SpriteAssetMagnetBase = 0x00010000u; // + MagnetItemType
+constexpr uint32_t SpriteAssetCobTarget = 0x00020000u;  // 1P Cob Cannon aiming reticle
+
+constexpr uint8_t FxKindNativeParticle = 10;
+constexpr uint8_t FxKindBoardTransient = 11;
+
+constexpr uint8_t GridKindPotatoScorch = 100;
+constexpr uint8_t GridKindElementMist = 101;
+constexpr uint8_t GridKindFriendlyIce = 102;
+
+constexpr uint8_t EncodeSpriteRowFlags(uint8_t rowBucket, bool rowSorted) noexcept
+{
+	return static_cast<uint8_t>(((rowBucket & 0x07u) << SpriteRowShift) | (rowSorted ? SpriteRowSorted : 0u));
+}
+
+constexpr uint8_t DecodeSpriteRowBucket(uint8_t flags) noexcept
+{
+	return static_cast<uint8_t>((flags & SpriteRowMask) >> SpriteRowShift);
+}
 
 constexpr uint16_t ZombieHardCC = ZombieFrozen | ZombieButtered | ZombieShocked;
 constexpr uint16_t ZombieFreeMotion = ZombieSpecialMotion | ZombieKnockback | ZombieCharmed | ZombieBlowingAway;
@@ -103,8 +139,25 @@ constexpr uint16_t ZombieColdTint = ZombieChilled | ZombieFrozen;
 constexpr uint8_t ZombieDirtyPos = 1u << 0;
 constexpr uint8_t ZombieDirtyHealth = 1u << 1;
 constexpr uint8_t ZombieDirtyElements = 1u << 2;
-constexpr uint8_t ZombieDirtyAnim = 1u << 4;
 constexpr uint8_t ZombieDirtyTracks = 1u << 3;
+constexpr uint8_t ZombieDirtyAnim = 1u << 4;
+constexpr uint8_t ZombieDirtyVisual = 1u << 5;
+
+// ZombieSpawn::dying / ZombiePatch::dying packed 3-bit mask (shared with server/src/sync_v2.rs).
+constexpr uint8_t ZombieDyingFlag = 1u << 0;
+constexpr uint8_t ZombieNoShadowFlag = 1u << 1;
+constexpr uint8_t ZombieElectricCharFlag = 1u << 2;
+constexpr uint8_t ZombieDyingFlagsMask = ZombieDyingFlag | ZombieNoShadowFlag | ZombieElectricCharFlag;
+
+// ZombieSpawn::visual_flags / ZombiePatch::visual_flags (shared with server/src/sync_v2.rs).
+constexpr uint8_t ZombieVisualBurnedBlack = 1u << 0;
+constexpr uint8_t ZombieVisualMowered = 1u << 1;
+constexpr uint8_t ZombieVisualJackRushing = 1u << 2;
+constexpr uint8_t ZombieVisualPlantStunned = 1u << 3;
+constexpr uint8_t ZombieVisualPyroPoisonDot = 1u << 4;
+constexpr uint8_t ZombieVisualSpikeSlow = 1u << 5;
+constexpr uint8_t ZombieVisualKelpSlow = 1u << 6;
+constexpr uint8_t ZombieVisualBouncingSpin = 1u << 7;
 
 constexpr size_t MaxRawPayloadLen = 32768;
 constexpr size_t MaxWireFrameBytes = 33000;
@@ -360,6 +413,7 @@ struct PlantSpawn
 	uint16_t max_armor = 0;
 	uint8_t action_tag = 0;
 	PlantClips clips{};
+	uint8_t visual_flags = 0;
 	bool operator==(const PlantSpawn&) const = default;
 };
 
@@ -375,6 +429,7 @@ struct PlantPatch
 	uint16_t elem_gauge_bp = 0;
 	int16_t roll_x_q4 = 0;
 	int16_t roll_y_q4 = 0;
+	uint8_t visual_flags = 0;
 	bool operator==(const PlantPatch&) const = default;
 };
 
@@ -425,7 +480,9 @@ struct ZombieSpawn
 	std::vector<uint8_t> track_bitmap;
 	std::vector<TrackGroupChange> track_groups;
 	AnimClip clip{};
-	uint8_t dying = 0;
+	uint8_t dying = 0; // Bitmask: ZombieDyingFlag | ZombieNoShadowFlag | ZombieElectricCharFlag
+	uint8_t zombie_phase = 0;
+	uint8_t visual_flags = 0;
 	bool operator==(const ZombieSpawn&) const = default;
 };
 
@@ -449,7 +506,9 @@ struct ZombiePatch
 	uint16_t state_flags = 0;
 	std::vector<TrackGroupChange> track_changes;
 	AnimClip clip{};
-	uint8_t dying = 0;
+	uint8_t dying = 0; // Bitmask: ZombieDyingFlag | ZombieNoShadowFlag | ZombieElectricCharFlag
+	uint8_t zombie_phase = 0;
+	uint8_t visual_flags = 0;
 	bool operator==(const ZombiePatch&) const = default;
 };
 

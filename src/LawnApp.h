@@ -261,6 +261,7 @@ public:
 	void                            ToggleMaxUnlockedPlantStars();
 	bool                            TrySpendRelayCoins(int theAmount);
 	void							LeaveRelayRoom();
+	void							RequestReturnToRelayWaitingRoomFromFinish();
 
 	// Client observation only. No server timing data is inferred from the score.
 	struct ResultClock
@@ -270,8 +271,12 @@ public:
 	} mResultClock;
 
 private:
+	friend class RelayClient;
 	uint64_t						mRelayMatchId = 0;
 	uint64_t						mRelayCoopOpeningWaitUntil = 0;
+	uint64_t						mRelayDismissedFinishMatchId = 0;
+	bool							mRelayDismissedFinishActive = false;
+	bool							mRelayPendingReturnToLobby = false;
 	char							mRelayMatchPhase = 'W';
 	bool							mRelayVictoryFoleyPlayed = false;
 	bool							mRelayRoomWasConnected = false;
@@ -314,7 +319,7 @@ private:
 
 	void							UpdateRelayRoom();
 	void							LoadRelayRoomMatch();
-	void							EndRelayRoomMatch(bool theRoomClosed);
+	void							EndRelayRoomMatch(bool theRoomClosed, bool theKeepFinishDeadline = false);
 	void							RestoreRelayPlayerInfo();
 
 public:
