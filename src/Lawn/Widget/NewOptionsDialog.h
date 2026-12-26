@@ -41,7 +41,7 @@ namespace Sexy
 class NewOptionsDialog : public Sexy::Dialog, public Sexy::SliderListener, public Sexy::CheckboxListener
 {
 public:
-	static constexpr int kFeatureOptionCount = 8;
+	static constexpr int kFeatureOptionCount = 9;
 
 protected:
 	enum

@@ -45,11 +45,19 @@ struct PlantEntry
 	int16_t elementBuildupPercent = 0;
 	uint8_t statFlags = 0;
 	std::vector<Effect> effects;
+	int32_t armor = 0;
+	int32_t maxArmor = 0;
+	uint8_t starLevel = 0;
+	uint8_t sunCritChargePercent = 0;
+	uint16_t actionIntervalTicks = 0;
 };
 
 inline constexpr uint8_t StatFlagAttacks = 1 << 0;
 inline constexpr uint8_t StatFlagProduces = 1 << 1;
 inline constexpr uint8_t StatFlagFinalExecution = 1 << 2;
+inline constexpr uint8_t StatFlagFiresProjectile = 1 << 3;
+inline constexpr uint8_t StatFlagMakesSun = 1 << 4;
+inline constexpr uint8_t StatFlagDealsDamage = 1 << 5;
 
 inline constexpr unsigned MaxCriticalRateBasisPoints = 10000;
 inline constexpr unsigned MaxPlants = 9 * 6 * 3;
@@ -74,6 +82,7 @@ struct RemoteHover
 	void Press(int x, int y, uint64_t now);
 	void Move(int x, int y);
 };
+
 const PlantEntry* FindCell(std::span<const PlantEntry> entries, int col, int row);
 void DrawRemoteHover(LawnApp& app, Sexy::Graphics* g, RemoteHover& hover,
 	std::span<const PlantEntry> entries, int x, int y, bool pool, bool roof, uint64_t source, bool panel);
@@ -84,4 +93,55 @@ std::vector<PlantEntry> CaptureAt(Board& board, int x, int y);
 void DrawRemote(LawnApp& app, Sexy::Graphics* g, RemoteState& state,
 	const std::vector<PlantEntry>* frameEntries, int mouseX, int mouseY, bool mouseIn);
 bool HandleRemoteClick(LawnApp& app, RemoteState& state, int x, int y);
+
+// Resource & session lifecycle (zero Board sizeof impact).
+void ReleaseSharedResources();
+void ClearBoard(Board* board);
+void ClearCoop(void* owner);
+
+// Board dual-layer UI & [!] dual-mode interaction APIs.
+void HandleBoardStateGuards(Board& board, int infoSeat, char phase, bool scorePrep,
+	bool chatOpen, bool cursorNormal, bool blockingOverlay);
+bool IsBoardOverlayOpen(const Board& board);
+bool IsBoardFloatingCardOpen(const Board& board);
+bool IsBoardDetailPanelOpen(const Board& board);
+bool IsPointInBoardFloatingCard(const Board& board, int x, int y);
+bool IsBoardCellRevealed(const Board& board, int row, int col);
+void DrawBoardDetailPanel(Board& board, Sexy::Graphics* g);
+void HandleBoardMouseMove(Board& board, int x, int y);
+bool HandleBoardDetailMouseDown(Board& board, int x, int y, int clickCount);
+bool HandleBoardDetailMouseMove(Board& board, int x, int y);
+bool HandleBoardDetailMouseDrag(Board& board, int x, int y);
+bool HandleBoardDetailMouseUp(Board& board, int x, int y, int clickCount);
+bool HandleBoardDetailMouseWheel(Board& board, int delta);
+bool HandleBoardCardClick(Board& board, int x, int y, int clickCount, bool overHud, bool coinHit);
+bool HandleBoardBadgeClick(Board& board, int x, int y, bool overHud);
+bool HandleBoardEscape(Board& board);
+
+// CoopStageWidget (2P co-op & observer/spectator) unified APIs.
+void UpdateCoopInspect(void* owner, LawnApp& app, std::span<const PlantEntry> entries,
+	int mouseX, int mouseY, bool pointerIn, bool canInspect, bool pool, bool roof, uint64_t source, bool spectating);
+void DrawCoopBadges(void* owner, LawnApp& app, Sexy::Graphics* g,
+	std::span<const PlantEntry> entries, bool pool, bool roof);
+void DrawCoopFloatingCard(void* owner, LawnApp& app, Sexy::Graphics* g,
+	std::span<const PlantEntry> entries, bool pool, bool roof);
+void DrawCoopDetailPanel(void* owner, LawnApp& app, Sexy::Graphics* g,
+	std::span<const PlantEntry> entries);
+bool IsCoopOverlayOpen(void* owner);
+bool IsCoopFloatingCardOpen(void* owner);
+bool IsCoopDetailPanelOpen(void* owner);
+bool IsPointInCoopFloatingCard(void* owner, int x, int y);
+bool HandleCoopDetailMouseDown(void* owner, LawnApp& app, int x, int y, int clickCount);
+bool HandleCoopDetailMouseMove(void* owner, int x, int y);
+bool HandleCoopDetailMouseDrag(void* owner, int x, int y);
+bool HandleCoopDetailMouseUp(void* owner, LawnApp& app, int x, int y, int clickCount);
+bool HandleCoopDetailMouseWheel(void* owner, int delta);
+bool HandleCoopCardClick(void* owner, LawnApp& app, std::span<const PlantEntry> entries,
+	int x, int y, int clickCount, bool overHud, bool hotspotHit, bool pool, bool roof, uint64_t source, bool spectating);
+bool HandleCoopBadgeClick(void* owner, LawnApp& app, std::span<const PlantEntry> entries,
+	int x, int y, bool canInspect, bool pool, bool roof, uint64_t source, bool spectating);
+bool HandleCoopLawnTap(void* owner, LawnApp& app, std::span<const PlantEntry> entries,
+	int x, int y, bool canInspect, bool pool, bool roof, uint64_t source, bool spectating);
+void HandleCoopMouseMove(void* owner, int x, int y, bool pointerIn);
+bool HandleCoopEscape(void* owner);
 }

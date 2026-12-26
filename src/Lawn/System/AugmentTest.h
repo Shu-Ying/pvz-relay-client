@@ -2,6 +2,7 @@
 
 #include "ActiveGameConfig.h"
 #include "EnemyHex.h"
+#include "MapThemeManager.h"
 #include "RelayPerks.h"
 #include <array>
 #include <cstdint>
@@ -58,6 +59,35 @@ inline constexpr bool IsGiantTossCounterSeed(SeedType theSeed)
 
 struct AugmentTestSetup
 {
+	static constexpr int kMapCount = 7; // 0..4 vanilla, 5=Ancient Egypt, 6=Dark Ages
+
+	static constexpr int BaseTerrainMap(int mapIndex)
+	{
+		if (mapIndex == 5) return 0; // Ancient Egypt -> Day
+		if (mapIndex == 6) return 1; // Dark Ages -> Night
+		return (mapIndex >= 0 && mapIndex <= 4) ? mapIndex : 0;
+	}
+
+	static constexpr MapTheme MapThemeForIndex(int mapIndex)
+	{
+		if (mapIndex == 5) return MapTheme::AncientEgypt;
+		if (mapIndex == 6) return MapTheme::DarkAges;
+		return MapTheme::Classic;
+	}
+
+	static constexpr MapTheme EffectiveSandboxMapTheme(int mapIndex, AugmentTestStage stage)
+	{
+		if (stage == AugmentTestStage::WaterwayTracks ||
+			stage == AugmentTestStage::FullPool ||
+			stage == AugmentTestStage::BossZomboss ||
+			stage == AugmentTestStage::Column)
+			return MapTheme::Classic;
+		const MapTheme theme = MapThemeForIndex(mapIndex);
+		if (stage == AugmentTestStage::LightningNight && theme == MapTheme::AncientEgypt)
+			return MapTheme::Classic;
+		return theme;
+	}
+
 	std::vector<RelayPerkState::HeldPerk> perks;
 	std::vector<SeedType> seeds{SEED_SUNFLOWER, SEED_PEASHOOTER, SEED_WALLNUT};
 	SeedType imitater = SEED_PEASHOOTER;

@@ -1304,6 +1304,14 @@ bool TextureData::CreateHdTextures(MemoryImage* theImage)
 void TextureData::CreateTextures(MemoryImage *theImage)
 {
 	GfxFlush();
+	if (theImage->mTextureSource.mRgbPath.starts_with("ext_maps/"))
+	{
+		if (ImageLib::HasHdOverride(theImage->mTextureSource) && CreateHdTextures(theImage))
+			return;
+		ReleaseTextures();
+		mPixelFormat = PixelFormat_Unknown;
+		return;
+	}
 	theImage->DeleteSWBuffers();
 	theImage->CommitBits();
 

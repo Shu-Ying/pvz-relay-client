@@ -74,6 +74,7 @@ struct FeatureOptionDef
 constexpr std::array<FeatureOptionDef, NewOptionsDialog::kFeatureOptionCount> kFeatureOptions = {{
 	{"MORE_SETTINGS_HEALTH_BARS", "Plant & Zombie HP", FeatureOptionKind::Bool, &ClientSettings::mShowHealthBars, true},
 	{"MORE_SETTINGS_ELEMENT_TOOLTIP", "Element Gauge & Tooltips", FeatureOptionKind::Bool, &ClientSettings::mShowElementAndTooltip, true},
+	{"MORE_SETTINGS_ALWAYS_PLANT_BADGE", "Always Show Plant Info Badge", FeatureOptionKind::Bool, &ClientSettings::mAlwaysShowPlantInfoBadge, false},
 	{"MORE_SETTINGS_SWIPE_COLLECT", "Swipe Collect Sun & Coins", FeatureOptionKind::Bool, &ClientSettings::mSwipeCollectCoins, true},
 	{"MORE_SETTINGS_REDUCE_EFFECTS", "Reduce High-Wave Effects", FeatureOptionKind::Bool, &ClientSettings::mReduceHighWaveEffects, false},
 	{"MORE_SETTINGS_COOP_CURSOR", "Show Co-op Partner Cursor", FeatureOptionKind::Bool, &ClientSettings::mShowCoopPartnerCursor, true},

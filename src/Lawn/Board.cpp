@@ -2,6 +2,7 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
+#include "System/MapThemeManager.h"
 #include "System/PuppeteerSideTable.h"
 #include "System/SnapdragonSideTable.h"
 #include "System/PuppeteerVisuals.h"
@@ -305,8 +306,10 @@ Board::Board(LawnApp* theApp)
 
 Board::~Board()
 {
+	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	MapThemeManager::ReleaseTextures();
 	Chat::Close(*this);
 }
 
@@ -321,8 +324,10 @@ void Board::DisposeBoard()
 		for (Zombie* z : mZombies)
 			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
+	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	MapThemeManager::ReleaseTextures();
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
 	mDoomRadiationFields.clear();
@@ -1510,7 +1515,7 @@ void Board::InitZombieWaves()
 		{
 			if (aTestScoreMode)
 			{
-				const int aMap = std::clamp(mApp->mAugmentTest.map, 0, 4);
+				const int aMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
 				const uint64_t aSeed = 9467ULL ^ (static_cast<uint64_t>(aTestScoreStage) * 0x9e3779b97f4a7c15ULL);
 				mCustomWaveSpawns = ScoreModeRules::GenerateStageWaves(
 					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed);
@@ -1950,20 +1955,29 @@ void Board::InitLevel()
 	if (mApp->mAugmentTestActive)
 	{
 		constexpr int aTestLevels[] = {7, 11, 21, 31, 41};
+		const int aBaseMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
+		const bool aOverrideStageMap = HasWaterwayTracks() || HasFullPool() || IsBossTestStage() || HasColumnMutator();
 		if (HasWaterwayTracks())
 			mLevel = aTestLevels[0];
 		else
-			mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[mApp->mAugmentTest.map];
+			mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[aBaseMap];
+		const MapTheme aSandboxTheme = aOverrideStageMap
+			? MapTheme::Classic
+			: AugmentTestSetup::EffectiveSandboxMapTheme(mApp->mAugmentTest.map, mApp->mAugmentTest.stage);
+		MapThemeManager::SetActiveTheme((HasLightningNight() && aSandboxTheme == MapTheme::AncientEgypt)
+			? MapTheme::Classic
+			: aSandboxTheme);
 	}
 	else if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
 	{
+		const auto& aStage = mApp->mRelay->GetRoom().stage;
 		if (HasColumnMutator())
 		{
 			mLevel = 41;
 		}
 		else
 		{
-			switch (mApp->mRelay->GetRoom().stage.map)
+			switch (aStage.map)
 			{
 			case RelayClient::StageMap::Day: mLevel = 7; break;
 			case RelayClient::StageMap::Night: mLevel = 11; break;
@@ -1973,9 +1987,13 @@ void Board::InitLevel()
 			default: mLevel = 7; break;
 			}
 		}
+		MapThemeManager::SetActiveTheme(HasColumnMutator()
+			? MapTheme::Classic
+			: MapThemeManager::FromUint8(aStage.mapTheme));
 	}
 	else
 	{
+		MapThemeManager::Reset();
 		mLevel = mApp->mRelay ? 7 : (mApp->IsAdventureMode() ? mApp->mPlayerInfo->mLevel : 0);
 	}
 	InitStageModifiers();
@@ -5954,32 +5972,46 @@ void Board::TrySwipeCollectCoin(int x, int y)
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
-	if (IsPointBlockedByTopHud(x, y))
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
-		ClearPlantInfoHover();
+		PlantStatusView::HandleBoardDetailMouseMove(*this, x, y);
 		return;
 	}
+	PlantStatusView::HandleBoardMouseMove(*this, x, y);
+	if (IsPointBlockedByTopHud(x, y))
+		return;
 #ifndef __ANDROID__
-	if (!mInfoBounds.Contains(x, y)) ClearPlantInfoHover();
 	mInfoX = x;
 	mInfoY = y;
 	mInfoPointerValid = mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
-	TrySwipeCollectCoin(x, y);
+	if (!PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		TrySwipeCollectCoin(x, y);
 #endif
 	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
 		mChallenge->MouseMove(x, y);
+}
+
+void Board::MouseWheel(int theDelta)
+{
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseWheel(*this, theDelta);
+		return;
+	}
+	Widget::MouseWheel(theDelta);
 }
 
 void Board::MouseDrag(int x, int y)
 {
 	if (Chat::Captured()) return;
 	Widget::MouseDrag(x, y);
-	if (mInfoTouch)
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
-		const int dx = x - mInfoDownX, dy = y - mInfoDownY;
-		if (dx * dx + dy * dy > 144 || IsPointBlockedByTopHud(x, y)) ClearPlantInfoHover();
-		else { mInfoX = x; mInfoY = y; }
+		PlantStatusView::HandleBoardDetailMouseDrag(*this, x, y);
+		return;
 	}
+	if (PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		return;
 	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
 		mWaterwayPreviewRow = std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4);
 	if (mSpectatorGiftSlot >= 0 &&
@@ -8420,7 +8452,6 @@ void Board::UpdateTopHudMenu()
 
 bool Board::IsPointBlockedByTopHud(int x, int y)
 {
-	if (mPlantStatusSelected && mInfoPanel.Contains(x, y)) return true;
 	if (mApp->GetDialogCount() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
 		mRelayAugmentPage >= 0 || EnemyHexStatusContains(x, y)) return true;
@@ -8507,6 +8538,8 @@ bool Board::GiftBankHit(int x, int y, HitResult* hit)
 
 bool Board::WantsWideMouse(int x, int y)
 {
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this) || PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		return true;
 	if (Chat::Hit(*this, x + mX, y + mY)) return true;
 	if (!CoopHudView::GetLayout(*mApp).IsWide())
 		return false;
@@ -8562,10 +8595,29 @@ void Board::MouseDown(int x, int y, int theClickCount)
         return;
     }
 
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseDown(*this, x, y, theClickCount);
+		mIgnoreMouseUp = true;
+		return;
+	}
+
 	const bool overHud = IsPointBlockedByTopHud(x, y);
-	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
-	ClearPlantInfoHover();
-	if (panelHit) { mIgnoreMouseUp = true; return; }
+	if (PlantStatusView::IsBoardFloatingCardOpen(*this))
+	{
+		bool coinHit = false;
+		if (!overHud && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
+		{
+			HitResult peekHit;
+			MouseHitTest(x, y, &peekHit);
+			coinHit = (peekHit.mObjectType == GameObjectType::OBJECT_TYPE_COIN);
+		}
+		if (PlantStatusView::HandleBoardCardClick(*this, x, y, theClickCount, overHud, coinHit))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
+	}
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
 	{
 		const auto finish = mApp->mRelay->GetRoom().finish;
@@ -8767,13 +8819,28 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			mPlantStatusSelected = 0;
 		return;
 	}
-	if (theClickCount > 0 && HandlePlantStatusClick(x, y,
-		mCursorObject->mCursorType == CURSOR_TYPE_NORMAL && !mMenuButton->IsMouseOver() &&
-		(!mStoreButton || !mStoreButton->IsMouseOver()) &&
-		(aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE || aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT)))
+	if (theClickCount > 0 && !overHud && mCursorObject->mCursorType == CURSOR_TYPE_NORMAL &&
+		!mMenuButton->IsMouseOver() && (!mStoreButton || !mStoreButton->IsMouseOver()) &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_COIN &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_SEEDPACKET &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_SHOVEL &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_GLOVE)
 	{
-		mIgnoreMouseUp = true;
-		return;
+		// Priority: Coin/Sun > Driftwood > Visible [!] Badge > Cob Cannon > Android tap-reveal.
+		if (PlantStatusView::HandleBoardBadgeClick(*this, x, y, overHud))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
+		const bool readyCob = aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT &&
+			aHitResult.mObject && static_cast<Plant*>(aHitResult.mObject)->CanAimCobCannon();
+		if (!readyCob && (aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE ||
+			aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT) &&
+			HandlePlantStatusClick(x, y, true))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
 	}
 	if (mMenuButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
 	{
@@ -9053,6 +9120,12 @@ void Board::MouseUp(int x, int y, int theClickCount)
 			aRecipient = mSpectatorGiftView;
 		if (aRecipient)
 			mApp->PlaySample(aRelay->GiftPlant(*this, aRecipient, aSlot) ? SOUND_SEEDLIFT : SOUND_BUZZER);
+		return;
+	}
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseUp(*this, x, y, theClickCount);
+		mIgnoreMouseUp = false;
 		return;
 	}
 	if (FinishPlantStatusPress(x, y))
@@ -10243,7 +10316,7 @@ void Board::InitTestRunMode()
 	mTestRoom.capacity = std::clamp(setup.simPlayerCount, 1, 4);
 	mTestRoom.difficulty = std::clamp(setup.raceDifficulty, 0, 3);
 	mTestRoom.hasStage = true;
-	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(std::clamp(setup.map, 0, 4));
+	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(AugmentTestSetup::BaseTerrainMap(setup.map));
 	mStageSunDropCount = 0;
 	mTestRoom.stage.index = setup.runMode == AugmentTestRunMode::Score
 		? std::clamp(setup.scoreStageIndex, 1, ScoreModeRules::kStageCount)
@@ -12835,6 +12908,10 @@ void Board::Update()
 		mCursorObject->mVisible = false;
 		return;
 	}
+	if (!mApp->mRelay && PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		return;
+	}
 
 	bool aDisabled = !CanInteractWithBoardButtons() || mIgnoreMouseUp;
 	if (!mMenuButton->mBtnNoDraw)
@@ -13232,6 +13309,12 @@ void Board::DrawIceStrip(Graphics* g, int theGridY)
 
 static void DrawFrozenPool(Graphics& g, bool night);
 
+static MapTheme EffectiveBoardMapTheme(const Board& board)
+{
+	const bool allowCustom = board.mApp && (board.mApp->IsRelayRoomMatch() || board.mApp->mAugmentTestActive);
+	return MapThemeManager::EffectiveTheme(board.mBackground, allowCustom);
+}
+
 void Board::DrawBackdrop(Graphics* g)
 {
 	Image* aBgImage = nullptr;
@@ -13250,6 +13333,8 @@ void Board::DrawBackdrop(Graphics* g)
 	default:											PVZP_ASSERT(false);											break;
 	}
 
+	const MapTheme aMapTheme = EffectiveBoardMapTheme(*this);
+	bool aCustomBackdropDrawn = false;
 	if (mLevel == 1 && mApp->IsFirstTimeAdventureMode())
 	{
 		g->DrawImage(Sexy::IMAGE_BACKGROUND1UNSODDED, -BOARD_OFFSET, 0);
@@ -13278,6 +13363,10 @@ void Board::DrawBackdrop(Graphics* g)
 		if (aBgImage == Sexy::IMAGE_BACKGROUND_MUSHROOMGARDEN || aBgImage == Sexy::IMAGE_BACKGROUND_GREENHOUSE || aBgImage == Sexy::IMAGE_AQUARIUM1)
 		{
 			g->DrawImage(aBgImage, 0, 0);
+		}
+		else if (MapThemeManager::DrawBackdrop(g, mBackground, aMapTheme))
+		{
+			aCustomBackdropDrawn = true;
 		}
 		else
 		{
@@ -13312,7 +13401,7 @@ void Board::DrawBackdrop(Graphics* g)
 		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
 		DrawPotatoScorchFields(g, mPotatoScorchFields, StageHasPool(), StageHasRoof());
-	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && StageHasGraveStones())
+	if (!aCustomBackdropDrawn && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && StageHasGraveStones())
 	{
 		g->DrawImage(Sexy::IMAGE_NIGHT_GRAVE_GRAPHIC, 1092, 40);
 	}
@@ -13589,6 +13678,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	const bool aFullRequested = mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
 	const bool aUseFullLightmap = aLightingActive &&
 		BattleLightingFrame::ShouldUseLightmap(aFullRequested, aReduceEffects, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+	const uint8_t aLightingMapTheme = MapThemeManager::ToUint8(EffectiveBoardMapTheme(*this));
 	const float aSceneGlowScale = aLightingActive
 		? BattleLightingFrame::SceneGlowScale(mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha)
 		: 0.0f;
@@ -13813,7 +13903,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0));
 	}
 	mPendingHudHover.Clear();
-	if ((mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip) &&
+	if ((mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip || CanShowPlantStatus()) &&
 		mApp->mGameScene == GameScenes::SCENE_PLAYING && !HasLevelAwardDropped() &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
@@ -14229,7 +14319,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
 			if (aLightingActive && !aUseFullLightmap)
-				mBattleLighting.DrawEnvironmentTint(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+				mBattleLighting.DrawEnvironmentTint(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
 			if (mApp->mGameScene == SCENE_PLAYING)
 				DrawRelayZombossWarnings(g);
 			DrawElementMist(g);
@@ -14264,7 +14354,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				PvzpBltMatrix(g, image, transform, g->mClipRect, tint, g->mDrawMode,
 					Rect(0, 0, image->GetCelWidth(), image->GetCelHeight()));
 			}
-			UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
 			DrawUITop(theHud);
 			break;
 		}
@@ -14406,7 +14495,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				}
 				mBattleLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(aUseFullLightmap, aReduceEffects));
 				if (aUseFullLightmap)
-					mBattleLighting.CompositeLightmapAndGlows(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+					mBattleLighting.CompositeLightmapAndGlows(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
 				else
 					mBattleLighting.DrawAdditiveGlows(g, 1.0f);
 			}
@@ -14658,6 +14747,14 @@ void Board::DrawLevel(Graphics* g)
 			else if (aStage.lightning)
 			{
 				aLevelStr = mApp->GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
+			}
+			else if (EffectiveBoardMapTheme(*this) == MapTheme::AncientEgypt)
+			{
+				aLevelStr = mApp->GetString("HEX_TEST_MAP_EGYPT", "Ancient Egypt");
+			}
+			else if (EffectiveBoardMapTheme(*this) == MapTheme::DarkAges)
+			{
+				aLevelStr = mApp->GetString("HEX_TEST_MAP_DARK_AGES", "Dark Ages");
 			}
 			else
 			{
@@ -15397,7 +15494,8 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
 		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth;
 		const int aInnerW = aFrameW - 2;
-		const bool aHovered = theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY);
+		const bool aHovered = (theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY)) ||
+			PlantStatusView::IsBoardCellRevealed(*this, aRow, aCol);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
 		const bool aHideHealth = !aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered;
 		// Charge is the bottom track. Keep it visible without exposing full HP or armor.
@@ -15626,11 +15724,21 @@ void Board::DrawHealthBars(Graphics* g)
 {
 	Graphics aGraphics(*g);
 	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->mActive && !IsPointBlockedByTopHud(aMouse.mX, aMouse.mY);
+	const bool aBlockedByPlantUi = PlantStatusView::IsBoardDetailPanelOpen(*this) ||
+		PlantStatusView::IsPointInBoardFloatingCard(*this, aMouse.mX, aMouse.mY);
+	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->mActive &&
+		!IsPointBlockedByTopHud(aMouse.mX, aMouse.mY) && !aBlockedByPlantUi;
 
 	mPendingHudHover.Clear();
-	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
-	DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
+	if (mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip)
+		DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
+	if (CanShowPlantStatus())
+	{
+		UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
+		DrawPlantInfoHint(&aGraphics);
+	}
+	if (mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip)
+		DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
@@ -15648,6 +15756,7 @@ WidescreenBush::BushContext Board::MakeWidescreenBushContext() const
 		mApp ? mApp->mGameMode : GameMode::GAMEMODE_ADVENTURE,
 		HasFullPool(),
 		HasSnowSkating(),
+		MapThemeManager::ToUint8(EffectiveBoardMapTheme(*this)),
 	};
 }
 
@@ -18496,7 +18605,8 @@ bool Board::HasSnowSkating() const
 	if (mStageModifiers & STAGE_MOD_SNOW_SKATING)
 		return true;
 	if (mApp->mAugmentTestActive)
-		return mApp->mAugmentTest.stage == AugmentTestStage::SnowSkating && mApp->mAugmentTest.map != 4;
+		return mApp->mAugmentTest.stage == AugmentTestStage::SnowSkating &&
+			AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map) != 4;
 	return mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage &&
 		mApp->mRelay->GetRoom().stage.activeMutatorId == "snow_skating";
 }
@@ -19761,14 +19871,10 @@ void Board::Draw(Graphics* g)
 		Chat::Close(*this);
 	const int infoSeat = mApp->mRelay ? mApp->mRelay->SpectatorTarget() : 0;
 	const char phase = ActiveRelayRoom() ? ActiveRelayRoom()->phase : 0;
-	if (mInfoChatOpen != Chat::IsOpen() || mInfoPhase != phase || mInfoSeat != infoSeat ||
-		!mApp->mActive || !mWidgetManager->mHasFocus || !mWidgetManager->mMouseIn ||
-		mApp->GetDialogCount() || mCursorObject->mCursorType != CURSOR_TYPE_NORMAL ||
-		(mInfoPointerValid && IsPointBlockedByTopHud(mInfoX, mInfoY)))
-		ClearPlantInfoHover();
-	mInfoChatOpen = Chat::IsOpen();
-	mInfoSeat = infoSeat;
-	mInfoPhase = phase;
+	const bool blockingOverlay = mRelayAugmentPage >= 0 || mTestEnemyHexVoteOpen ||
+		Chat::Captured() || (ActiveRelayRoom() && ActiveRelayRoom()->finish != RelayClient::FinishKind::None);
+	PlantStatusView::HandleBoardStateGuards(*this, infoSeat, phase, IsRelayScorePrep(),
+		Chat::IsOpen(), mCursorObject->mCursorType == CURSOR_TYPE_NORMAL, blockingOverlay);
 	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
@@ -19967,8 +20073,9 @@ void Board::Draw(Graphics* g)
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
 		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
-		if (!mPlantStatusSelected && mApp->mClientSettings.mShowElementAndTooltip)
+		if (!mPlantStatusSelected && !PlantStatusView::IsBoardOverlayOpen(*this) && mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
+		PlantStatusView::DrawBoardDetailPanel(*this, g);
 	}
 	else if (relaySetupActive && !mApp->mSeedChooserScreen)
 	{
@@ -20287,7 +20394,10 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 
 void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
-	if (theKey != KEYCODE_MENU) ClearPlantInfoHover();
+	if (!theIsRepeat && theKey == KEYCODE_ESCAPE && PlantStatusView::HandleBoardEscape(*this))
+		return;
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+		return;
 	if (mApp->mAugmentTestActive && (mTestRoom.finish != RelayClient::FinishKind::None || mTestEnemyHexVoteOpen))
 	{
 		if (!theIsRepeat && (theKey == KEYCODE_ESCAPE || theKey == KEYCODE_RETURN || theKey == KEYCODE_SPACE))

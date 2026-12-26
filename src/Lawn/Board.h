@@ -288,6 +288,7 @@ public:
 	void ClearPlantInfoHover();
 	void MouseLeave() override;
 	void LostFocus() override;
+	void MouseWheel(int theDelta) override;
 	bool IsPointBlockedByTopHud(int x, int y);
 	bool GiftBankHit(int x, int y, HitResult* hit);
 	void UpdatePlantInfoHover(bool pool, bool roof);

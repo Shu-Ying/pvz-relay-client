@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RelaySyncV2.h"
+#include "MapThemeManager.h"
 #include "PlantStatusView.h"
 #include "RelayClient.h"
 #include "RelayCoopFrameMath.h"
@@ -312,7 +313,8 @@ public:
 	// widescreen bush + 35-tick fade-in, BurnAsh / ElectricChar, and Lightning Reed arcs.
 	void Draw(LawnApp& app, Sexy::Graphics* g, bool showHealth, bool showElements, Board* hostBoard = nullptr);
 
-	static bool IsBushEnabledScene(BackgroundType bg, bool fullPool = false);
+	static bool IsBushEnabledScene(BackgroundType bg, bool fullPool = false, uint8_t mapTheme = 0);
+	MapTheme EffectiveRemoteMapTheme() const;
 	void SetFullPool(bool fullPool);
 	void ResetBushState();
 	std::vector<LawnEnvironment::LightSource> BuildLightningLightSources(bool pool, bool roof) const;

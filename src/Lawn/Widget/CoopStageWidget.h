@@ -77,6 +77,7 @@ public:
 	void MouseDrag(int x, int y) override;
 	void MouseDown(int x, int y, int theBtnNum, int theClickCount) override;
 	void MouseUp(int x, int y, int theBtnNum, int theClickCount) override;
+	void MouseWheel(int theDelta) override;
 	void KeyDown(Sexy::KeyCode theKey, bool theIsRepeat) override;
 	void CancelTrackDrag();
 	void MouseLeave() override;

@@ -467,6 +467,8 @@ relay-official-servers-cache.*.tmp
 
 ext_plants.pak
 ext_plants/
+ext_maps.pak
+ext_maps/
 *.wav
 *.wem
 *.ogg

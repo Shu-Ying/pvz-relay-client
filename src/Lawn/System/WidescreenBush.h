@@ -54,6 +54,7 @@ struct BushContext
 	GameMode gameMode = GameMode::GAMEMODE_ADVENTURE;
 	bool fullPool = false;
 	bool snowSkating = false;
+	uint8_t mapTheme = 0;
 };
 
 struct BushProfile
@@ -69,6 +70,11 @@ struct BushProfile
 
 inline BushProfile GetWidescreenBushProfile(const BushContext& ctx)
 {
+	if (ctx.mapTheme != 0)
+	{
+		return {};
+	}
+
 	if (ctx.gameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN ||
 		ctx.gameMode == GameMode::GAMEMODE_TREE_OF_WISDOM ||
 		ctx.gameMode == GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM)
@@ -293,6 +299,7 @@ public:
 	GameMode mConfiguredGameMode = GameMode::GAMEMODE_ADVENTURE;
 	bool mConfiguredFullPool = false;
 	bool mConfiguredSnowSkating = false;
+	uint8_t mConfiguredMapTheme = 0;
 	BushProfile mProfile{};
 	bool mInitialized = false;
 	float mElapsedSec = 0.0f;
@@ -338,7 +345,8 @@ public:
 			mConfiguredBg == ctx.background &&
 			mConfiguredGameMode == ctx.gameMode &&
 			mConfiguredFullPool == ctx.fullPool &&
-			mConfiguredSnowSkating == ctx.snowSkating)
+			mConfiguredSnowSkating == ctx.snowSkating &&
+			mConfiguredMapTheme == ctx.mapTheme)
 		{
 			return;
 		}
@@ -346,6 +354,7 @@ public:
 		mConfiguredGameMode = ctx.gameMode;
 		mConfiguredFullPool = ctx.fullPool;
 		mConfiguredSnowSkating = ctx.snowSkating;
+		mConfiguredMapTheme = ctx.mapTheme;
 		mProfile = GetWidescreenBushProfile(ctx);
 		mInitialized = true;
 		mVisibilityAlpha = 0.0f;

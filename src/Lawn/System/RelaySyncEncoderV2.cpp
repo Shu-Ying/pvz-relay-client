@@ -2,6 +2,7 @@
 #include "ActiveGameConfig.h"
 #include "AttributeResolution.h"
 #include "LawnEnvironment.h"
+#include "MapThemeManager.h"
 #include "PlantStars.h"
 #include "PuppeteerSideTable.h"
 #include "SnapdragonSideTable.h"
@@ -1397,6 +1398,13 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 	{
 		if (board.mIceTimer[row] > 0)
 			terr.ice_lanes.push_back(IceLaneEntry{static_cast<uint8_t>(row), ClampQ4(static_cast<float>(board.mIceMinX[row]))});
+	}
+	const bool allowCustomTheme = board.mApp && (board.mApp->IsRelayRoomMatch() || board.mApp->mAugmentTestActive);
+	const MapTheme activeTheme = MapThemeManager::EffectiveTheme(board.mBackground, allowCustomTheme);
+	if (activeTheme != MapTheme::Classic)
+	{
+		terr.weather_kind |= WeatherMapTheme;
+		terr.map_theme = MapThemeManager::ToUint8(activeTheme);
 	}
 	cur.terrain = std::move(terr);
 
@@ -2922,6 +2930,8 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 				bytes += 1 + 10 + ((env.terrain->waterway_flags & 1u) ? 4 : 0);
 			if (env.terrain->weather_kind & WeatherSnowDetails)
 				bytes += 7;
+			if ((env.terrain->weather_kind & WeatherMapTheme) && env.terrain->map_theme != 0)
+				bytes += 1;
 		}
 		if (env.slots) bytes += 5 + env.slots->slots.size() * 14;
 		if (env.boss) bytes += 18;

@@ -1094,6 +1094,65 @@ static void PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored()
 	CHECK(rep.LastSeq() == 2 && rep.LastBoardTick() == 10153);
 }
 
+static void MapThemeCrossLanguageGoldenVectorTest()
+{
+	// Must stay byte-for-byte identical to Rust sync_v2::tests::map_theme_cross_language_golden_vector.
+	SyncFramePayloadV2 payload;
+	payload.env_hud.emplace();
+	payload.env_hud->terrain = EnvTerrainData{};
+	payload.env_hud->terrain->bg_type = 1; // BACKGROUND_2_NIGHT
+	payload.env_hud->terrain->weather_kind = WeatherMapTheme | 2; // DarkAges + Lightning
+	payload.env_hud->terrain->dark_alpha = 120;
+	payload.env_hud->terrain->map_theme = 2; // DarkAges
+
+	std::vector<uint8_t> wire;
+	CHECK(EncodeSingleFrame(true, false, 0, 1, 7, 15, 0, 500, payload, wire) == DecodeError::Ok);
+
+	static constexpr char kHex[] = "0123456789abcdef";
+	std::string hex;
+	hex.reserve(wire.size() * 2);
+	for (uint8_t b : wire)
+	{
+		hex.push_back(kHex[b >> 4]);
+		hex.push_back(kHex[b & 0x0F]);
+	}
+	CHECK(hex == "5253121007000700010000000f00000000000000f401000004000182780002");
+
+	RelaySyncHeaderV2 hdr{};
+	SyncFramePayloadV2 dec;
+	CHECK(DecodeSingleFrame(wire, hdr, dec) == DecodeError::Ok);
+	CHECK(hdr.IsIFrame());
+	CHECK(dec.env_hud.has_value() && dec.env_hud->terrain.has_value());
+	CHECK(dec.env_hud->terrain->bg_type == 1);
+	CHECK(dec.env_hud->terrain->weather_kind == (WeatherMapTheme | 2));
+	CHECK(dec.env_hud->terrain->dark_alpha == 120);
+	CHECK(dec.env_hud->terrain->map_theme == 2);
+
+	// Classic (map_theme == 0) must clear bit 7 and add 0 bytes even if caller set WeatherMapTheme.
+	SyncFramePayloadV2 classicPayload = payload;
+	classicPayload.env_hud->terrain->map_theme = 0;
+	std::vector<uint8_t> classicWire;
+	CHECK(EncodeSingleFrame(true, false, 0, 1, 7, 15, 0, 500, classicPayload, classicWire) == DecodeError::Ok);
+	CHECK(classicWire.size() == wire.size() - 1);
+	SyncFramePayloadV2 classicDec;
+	CHECK(DecodeSingleFrame(classicWire, hdr, classicDec) == DecodeError::Ok);
+	CHECK(classicDec.env_hud->terrain->weather_kind == 2);
+	CHECK(classicDec.env_hud->terrain->map_theme == 0);
+
+	// Out-of-range map_theme (99) safely normalizes to 0 and clears bit 7 on decode.
+	std::vector<uint8_t> badWire = wire;
+	badWire.back() = 99;
+	SyncFramePayloadV2 badDec;
+	CHECK(DecodeSingleFrame(badWire, hdr, badDec) == DecodeError::Ok);
+	CHECK(badDec.env_hud->terrain->weather_kind == 2);
+	CHECK(badDec.env_hud->terrain->map_theme == 0);
+
+	// ReplicaWorld bush helper suppresses bush when mapTheme != 0.
+	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, false, 0));
+	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, false, 1));
+	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, false, 2));
+}
+
 static void ExtremeBattlefieldBudgetTrimmingProducesDecodableIFrame(LawnApp& app)
 {
 	CaptureFixture f(app);
@@ -4520,6 +4579,14 @@ int main(int argc, char** argv)
 		std::string kickVoteErr;
 		CHECK(RelayClient::RunKickVoteSelfTest(kickVoteErr));
 		std::puts("RelayClient::RunKickVoteSelfTest passed (including CoinDepartureSerialAndBounded)");
+		std::string weakNetErr;
+		while (SDL_GetTicks() <= 2050)
+			SDL_Delay(25);
+		const bool weakNetOk = RelayClient::RunWeakNetReconnectSelfTest(weakNetErr);
+		if (!weakNetOk)
+			std::fprintf(stderr, "RunWeakNetReconnectSelfTest failed: %s\n", weakNetErr.c_str());
+		CHECK(weakNetOk);
+		std::puts("WeakNetReconnectSelfTest passed");
 
 		// P1-3: Verify RelayKickVoteUi non-blocking placements clear SeedBank, HexDraft, Menu, Augment button, and Spectate banners.
 		auto overlaps = [](const Sexy::Rect& a, const Sexy::Rect& b) {
@@ -5082,6 +5149,8 @@ int main(int argc, char** argv)
 	std::puts("F8DebounceAndCrossSeatStaleFrameIsolation passed");
 	PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored();
 	std::puts("PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored passed");
+	MapThemeCrossLanguageGoldenVectorTest();
+	std::puts("MapThemeCrossLanguageGoldenVectorTest passed");
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);

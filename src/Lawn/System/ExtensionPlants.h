@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConstEnums.h"
+#include "MapThemeManager.h"
 #include "imagelib/ImageLib.h"
 
 #include <vector>
@@ -77,6 +78,14 @@ static_assert([] {
 // Slots 0..5 are plants 53, 75..79; slot 6 is Explorer; slot 7 is Puppeteer; slot 8 is Snapdragon (80).
 inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER, SEED_BONKCHOY, SEED_LIGHTNING_REED };
 inline constexpr size_t MaxFingerprints = 64;
+inline constexpr size_t MapThemeSlotBase = 32;
+inline constexpr size_t MapThemeSlotEnd = 64;
+inline constexpr size_t AncientEgyptSlot = 32;
+inline constexpr size_t DarkAgesSlot = 33;
+constexpr bool IsMapThemeSlot(size_t slot) noexcept
+{
+	return slot >= MapThemeSlotBase && slot < MapThemeSlotEnd;
+}
 inline constexpr size_t ExplorerSlot = 6;
 inline constexpr const char* ExplorerBody = "ext_plants/explorer/ZombieExplorer.reanim";
 inline constexpr const char* ExplorerTorch = "ext_plants/explorer/ExplorerTorchProj.reanim";
@@ -122,6 +131,19 @@ inline Versions LocalVersions()
 		if (!unit.Installed()) continue;
 		const std::string body(unit.body);
 		versions[i] = ImageLib::ExtensionFingerprint(body.substr(0, body.rfind('/') + 1));
+	}
+	for (const auto& themeSpec : MapThemeManager::kThemes)
+	{
+		if (themeSpec.extSlot < MaxFingerprints)
+		{
+			const uint64_t fp = MapThemeManager::ThemeFingerprint(themeSpec.theme);
+			if (fp != 0)
+			{
+				if (versions.size() <= themeSpec.extSlot)
+					versions.resize(static_cast<size_t>(themeSpec.extSlot) + 1, 0);
+				versions[themeSpec.extSlot] = fp;
+			}
+		}
 	}
 	while (!versions.empty() && !versions.back()) versions.pop_back();
 	return versions;

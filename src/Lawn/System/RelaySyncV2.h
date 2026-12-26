@@ -103,6 +103,7 @@ constexpr uint8_t WeatherFullPool = 1u << 3;
 constexpr uint8_t WeatherAcidRain = 1u << 4;
 constexpr uint8_t WeatherWaterway = 1u << 5;
 constexpr uint8_t WeatherSnowDetails = 1u << 6;
+constexpr uint8_t WeatherMapTheme = 1u << 7;
 constexpr uint8_t SpriteBossPose = 1;
 constexpr uint8_t SpriteGround = 2;
 constexpr uint8_t SpriteAbsoluteFrame = 4;
@@ -344,6 +345,7 @@ struct EnvTerrainData
 	uint8_t snow_fade = 0;
 	uint8_t snow_slide_ticks = 0;
 	uint16_t snow_slide_columns = 0;
+	uint8_t map_theme = 0; // only when WeatherMapTheme (bit 7) is set
 	bool operator==(const EnvTerrainData&) const = default;
 };
 

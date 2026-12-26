@@ -39,6 +39,7 @@ public:
 	{
 		int index = 1, total = 1;
 		StageMap map = StageMap::Day;
+		uint8_t mapTheme = 0;
 		int rows = 5;
 		bool lightning = false;
 		int participants = 1;
@@ -484,7 +485,14 @@ public:
 	BackgroundType SyncV2SpectatorScene() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
 	int SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
+	struct SpectatorSeedSlot
+	{
+		SeedType seed = SEED_NONE;
+		SeedType imitater = SEED_NONE;
+		uint8_t stars = 0;
+	};
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
+	std::vector<SpectatorSeedSlot> SyncV2SpectatorSeedSlots() const;
 	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);
 	int SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
@@ -517,6 +525,7 @@ public:
 	static bool ResumeCoinSettlementForTest(int port, std::string_view reason, bool expectSave);
 #endif
 	static bool RunKickVoteSelfTest(std::string& outError);
+	static bool RunWeakNetReconnectSelfTest(std::string& outError);
 	static bool RunPuppeteerSelfTest(Board& board, std::string& outError);
 	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
 		bool (*exchangeGift)(std::string_view, std::string&, std::string&));

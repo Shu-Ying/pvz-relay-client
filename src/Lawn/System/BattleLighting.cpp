@@ -1,4 +1,5 @@
 #include "BattleLighting.h"
+#include "MapThemeManager.h"
 
 #include "SexyAppFramework/SexyAppBase.h"
 #include "SexyAppFramework/graphics/Color.h"
@@ -238,14 +239,33 @@ bool BattleLightingFrame::ShouldUseLightmap(bool fullModeRequested, bool reduced
 }
 
 bool BattleLightingFrame::GetLightmapAmbientColor(BackgroundType bg, float fadeAlpha,
-	uint8_t& outR, uint8_t& outG, uint8_t& outB)
+	uint8_t& outR, uint8_t& outG, uint8_t& outB, uint8_t mapTheme)
 {
+	// Dark Ages (MapTheme::DarkAges) Lightmap ambient color; slightly brighter than vanilla Night (115, 130, 175)
+	// for cobblestone legibility and easy in-game tuning.
+	constexpr float kDarkAgesLightmapAmbientR = 145.0f;
+	constexpr float kDarkAgesLightmapAmbientG = 148.0f;
+	constexpr float kDarkAgesLightmapAmbientB = 195.0f;
+
 	float baseR = 255.0f;
 	float baseG = 255.0f;
 	float baseB = 255.0f;
 	switch (bg)
 	{
 	case BackgroundType::BACKGROUND_2_NIGHT:
+		if (mapTheme == MapThemeManager::ToUint8(MapTheme::DarkAges))
+		{
+			baseR = kDarkAgesLightmapAmbientR;
+			baseG = kDarkAgesLightmapAmbientG;
+			baseB = kDarkAgesLightmapAmbientB;
+		}
+		else
+		{
+			baseR = 115.0f;
+			baseG = 130.0f;
+			baseB = 175.0f;
+		}
+		break;
 	case BackgroundType::BACKGROUND_6_BOSS:
 		baseR = 115.0f;
 		baseG = 130.0f;
@@ -312,7 +332,7 @@ float BattleLightingFrame::SceneGlowScale(BackgroundType bg, bool isLightning, b
 }
 
 void BattleLightingFrame::DrawEnvironmentTint(Sexy::Graphics* g, BackgroundType bg, bool isLightning,
-	bool isFullyDark, bool isTimeStop, float fadeAlpha) const
+	bool isFullyDark, bool isTimeStop, float fadeAlpha, uint8_t mapTheme) const
 {
 	if (!g || !IsBattleBackground(bg) || isLightning || isFullyDark || isTimeStop)
 		return;
@@ -325,6 +345,16 @@ void BattleLightingFrame::DrawEnvironmentTint(Sexy::Graphics* g, BackgroundType 
 	switch (bg)
 	{
 	case BackgroundType::BACKGROUND_2_NIGHT:
+		if (mapTheme == MapThemeManager::ToUint8(MapTheme::DarkAges))
+		{
+			// Slightly lighter purple-blue Scheme A fallback tint than vanilla Night (12, 20, 48, 22) for Dark Ages.
+			tint = Sexy::Color(18, 20, 52, static_cast<int>(std::lround(14.0f * clampedFade)));
+		}
+		else
+		{
+			tint = Sexy::Color(12, 20, 48, static_cast<int>(std::lround(22.0f * clampedFade)));
+		}
+		break;
 	case BackgroundType::BACKGROUND_6_BOSS:
 		tint = Sexy::Color(12, 20, 48, static_cast<int>(std::lround(22.0f * clampedFade)));
 		break;
@@ -401,13 +431,13 @@ void BattleLightingFrame::DrawAdditiveGlows(Sexy::Graphics* g, float intensitySc
 }
 
 bool BattleLightingFrame::CompositeLightmapAndGlows(Sexy::Graphics* g, BackgroundType bg,
-	bool isLightning, bool isFullyDark, bool isTimeStop, float fadeAlpha) const
+	bool isLightning, bool isFullyDark, bool isTimeStop, float fadeAlpha, uint8_t mapTheme) const
 {
 	if (!g || isFullyDark || isTimeStop)
 		return false;
 
 	uint8_t ambR = 255, ambG = 255, ambB = 255;
-	if (!SupportsLightmapScene(bg, isLightning) || !GetLightmapAmbientColor(bg, fadeAlpha, ambR, ambG, ambB))
+	if (!SupportsLightmapScene(bg, isLightning) || !GetLightmapAmbientColor(bg, fadeAlpha, ambR, ambG, ambB, mapTheme))
 	{
 		DrawAdditiveGlows(g, 1.0f);
 		return false;

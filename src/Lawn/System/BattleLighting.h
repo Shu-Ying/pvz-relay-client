@@ -60,19 +60,19 @@ public:
 
 	// fadeAlpha: visibility factor in [0.0f, 1.0f] (1.0f = normal, 0.0f = fully faded out).
 	void DrawEnvironmentTint(Sexy::Graphics* g, BackgroundType bg, bool isLightning,
-		bool isFullyDark, bool isTimeStop, float fadeAlpha) const;
+		bool isFullyDark, bool isTimeStop, float fadeAlpha, uint8_t mapTheme = 0) const;
 	void DrawAdditiveGlows(Sexy::Graphics* g, float intensityScale = 1.0f) const;
 	// Scheme B: renders FBO lightmap, composites with Multiply, then draws limited additive highlights.
 	// Falls back seamlessly to Scheme A additive glows if FBO creation/binding fails.
 	bool CompositeLightmapAndGlows(Sexy::Graphics* g, BackgroundType bg, bool isLightning,
-		bool isFullyDark, bool isTimeStop, float fadeAlpha) const;
+		bool isFullyDark, bool isTimeStop, float fadeAlpha, uint8_t mapTheme = 0) const;
 
 	bool Empty() const { return mLights.empty(); }
 
 	static bool ShouldUseLightmap(bool fullModeRequested, bool reducedEffects,
 		BackgroundType bg, bool isLightning, bool isFullyDark, bool isTimeStop, float fadeAlpha);
 	static bool GetLightmapAmbientColor(BackgroundType bg, float fadeAlpha,
-		uint8_t& outR, uint8_t& outG, uint8_t& outB);
+		uint8_t& outR, uint8_t& outG, uint8_t& outB, uint8_t mapTheme = 0);
 	static float LightmapRadiusScale(BackgroundType bg);
 	static float SceneGlowScale(BackgroundType bg, bool isLightning, bool isFullyDark,
 		bool isTimeStop, float fadeAlpha);

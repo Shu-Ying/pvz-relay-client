@@ -139,6 +139,8 @@ std::string MapName(LawnApp& app, int map)
 	case 2: return app.GetString("HEX_TEST_MAP_POOL", "Pool");
 	case 3: return app.GetString("HEX_TEST_MAP_FOG", "Fog");
 	case 4: return app.GetString("HEX_TEST_MAP_ROOF", "Roof");
+	case 5: return app.GetString("HEX_TEST_MAP_EGYPT", "Ancient Egypt");
+	case 6: return app.GetString("HEX_TEST_MAP_DARK_AGES", "Dark Ages");
 	default: return app.GetString("HEX_TEST_MAP_DAY", "Day");
 	}
 }
@@ -843,7 +845,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		}
 
 		if (!aLan && aSetup.stage != AugmentTestStage::WaterwayTracks && Map.Contains(p))
-			aSetup.map = aCycle(aSetup.map, 5);
+			aSetup.map = aCycle(aSetup.map, AugmentTestSetup::kMapCount);
 		else if (Sun.Contains(p))
 		{
 			aSetup.sun = std::clamp(aSetup.sun + aDelta * 500, 0, 9500);

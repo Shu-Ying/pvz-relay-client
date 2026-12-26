@@ -1,6 +1,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #endif
 
 #include "RelayTransport.h"
@@ -54,6 +55,18 @@ public:
 			Close();
 			return false;
 		}
+		const int keepAlive = 1;
+		(void)setsockopt(mSocket, SOL_SOCKET, SO_KEEPALIVE, reinterpret_cast<const char*>(&keepAlive), sizeof(keepAlive));
+		tcp_keepalive ka{};
+		ka.onoff = 1;
+		ka.keepalivetime = 15000;
+		ka.keepaliveinterval = 5000;
+		DWORD bytesReturned = 0;
+		(void)WSAIoctl(mSocket, SIO_KEEPALIVE_VALS, &ka, sizeof(ka), nullptr, 0, &bytesReturned, nullptr, nullptr);
+#ifdef TCP_KEEPCNT
+		const int keepCnt = 3;
+		(void)setsockopt(mSocket, IPPROTO_TCP, TCP_KEEPCNT, reinterpret_cast<const char*>(&keepCnt), sizeof(keepCnt));
+#endif
 		const int result = connect(mSocket, reinterpret_cast<const sockaddr*>(&mAddress), sizeof(mAddress));
 		if (result == SOCKET_ERROR)
 		{
