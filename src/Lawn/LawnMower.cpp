@@ -152,6 +152,9 @@ void LawnMower::UpdatePool()
 
 void LawnMower::MowZombie(Zombie* theZombie)
 {
+	if (!theZombie || theZombie->mZombieType == ZombieType::ZOMBIE_PUPPETEER ||
+		theZombie->mZombieType == ZombieType::ZOMBIE_PUPPET)
+		return;
 	if (mMowerState == LawnMowerState::MOWER_READY)
 	{
 		StartMower();
@@ -214,7 +217,9 @@ void LawnMower::Update()
 	{
 		if (aZombie->mDead || aZombie->mMindControlled)
 			continue;
-		if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+		if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_PUPPETEER ||
+			aZombie->mZombieType == ZombieType::ZOMBIE_PUPPET)
 			continue;
 
 		if (aZombie->mRow - mRow)
@@ -223,6 +228,8 @@ void LawnMower::Update()
 			continue;
 
 		if (aZombie->mZombieType != ZombieType::ZOMBIE_BOSS &&
+			aZombie->mZombieType != ZombieType::ZOMBIE_PUPPETEER &&
+			aZombie->mZombieType != ZombieType::ZOMBIE_PUPPET &&
 			aZombie->mRow - mRow == 0 &&
 			aZombie->mZombiePhase != ZombiePhase::PHASE_ZOMBIE_MOWERED &&
 			!aZombie->IsTangleKelpTarget() &&

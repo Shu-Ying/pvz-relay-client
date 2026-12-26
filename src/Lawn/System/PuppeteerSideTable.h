@@ -15,6 +15,7 @@ struct State
 	bool network = false;
 	bool departing = false;
 	bool departureReady = false;
+	bool puppetSpawnPending = false;
 	int boss = 0;
 	int tick = 0;
 	int skill = 0;

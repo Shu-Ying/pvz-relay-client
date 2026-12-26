@@ -785,6 +785,9 @@ public:
 	void                            ResetPrototypePull(int index);
 	void                            CancelPrototypePulls();
 	bool                            PrototypeVulnerable() const;
+	bool                            IsPrototypePuppeteerUnit() const;
+	float                           GetPrototypeStageLift() const;
+	bool                            IsPrototypeTransit() const;
 	void                            UpdatePrototypeBoss();
 	void                            DrawPrototypeBoss(Graphics* g);
 };

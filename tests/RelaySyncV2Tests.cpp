@@ -10,6 +10,7 @@
 #include "Lawn/LawnMower.h"
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/RelayCoopStream.h"
+#include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
@@ -4739,7 +4740,7 @@ int main(int argc, char** argv)
 			PuppeteerSideTable::GetOrCreate(z2).boss = 11;
 			CHECK(PuppeteerSideTable::BoardEntryCount(&f.board) == 1);
 
-			// Verify RelayClient Puppeteer ClearMatch, config bounds, HP clamping & CLEAR ordering.
+			// Verify RelayClient Puppeteer ClearMatch, config bounds, HP clamping, CLEAR ordering & R2-1 full_pool fallback.
 			f.board.mNumWaves = 1;
 			f.board.mCurrentWave = 1;
 			f.board.mRiseFromGraveCounter = 0;
@@ -4752,6 +4753,161 @@ int main(int argc, char** argv)
 				std::abort();
 			}
 			std::puts("RelayClient::RunPuppeteerSelfTest passed");
+
+			// Stage 3 regression checks: R2-2, R2-3, R2-4, R2-8, R3-3, R3-4.
+			{
+				const auto prevScene = app->mGameScene;
+				app->mGameScene = SCENE_PLAYING;
+
+				auto& boss = f.AddZombie(ZOMBIE_PUPPETEER);
+				boss.mBoard = &f.board;
+				boss.mApp = app.get();
+				boss.mRow = 0;
+				boss.mFromWave = Zombie::ZOMBIE_WAVE_PUPPETEER;
+				boss.mBodyHealth = 13500;
+				boss.mBodyMaxHealth = 13500;
+				boss.mPosX = 560.0f;
+				boss.mPosY = 80.0f;
+				boss.mX = 560;
+				boss.mY = 80;
+				boss.mVisible = true;
+				auto& bst = PuppeteerSideTable::GetOrCreate(boss);
+				bst.boss = 1;
+				bst.network = true;
+				bst.generation = 1;
+
+				auto& puppet = f.AddZombie(ZOMBIE_PUPPET);
+				puppet.mBoard = &f.board;
+				puppet.mApp = app.get();
+				puppet.mRow = 0;
+				puppet.mFromWave = Zombie::ZOMBIE_WAVE_PUPPETEER;
+				puppet.mBodyHealth = 2700;
+				puppet.mBodyMaxHealth = 2700;
+				puppet.mPosX = 400.0f;
+				puppet.mPosY = 80.0f;
+				puppet.mX = 400;
+				puppet.mY = 80;
+				puppet.mVisible = true;
+				auto& pst = PuppeteerSideTable::GetOrCreate(puppet);
+				pst.boss = 11;
+				pst.network = true;
+				pst.generation = 1;
+				pst.parent = f.board.ZombieGetID(&boss);
+
+				// R2-2: Instant kill resistance, MowDown no-op, DropLoot adds 0 coins, ApplyBurn numerical only.
+				CHECK(boss.ResistsInstantKill());
+				CHECK(puppet.ResistsInstantKill());
+				const int coinsBefore = f.board.mCoins.mSize;
+				boss.MowDown();
+				CHECK(!boss.mDead && boss.mZombiePhase != PHASE_ZOMBIE_MOWERED);
+				puppet.MowDown();
+				CHECK(!puppet.mDead && puppet.mZombiePhase != PHASE_ZOMBIE_MOWERED);
+				boss.DropLoot();
+				puppet.DropLoot();
+				CHECK(f.board.mCoins.mSize == coinsBefore);
+
+				// Invulnerable boss blocks ApplyBurn & TakeDamage
+				boss.mZombieAge = 50;
+				boss.ApplyBurn(1800, SEED_CHERRYBOMB, DamageTag::Explosive);
+				CHECK(boss.mBodyHealth == 13500 && !boss.mDead);
+
+				// R2-3: Hypno immunity
+				CHECK(!boss.CanBeHypnotized());
+				CHECK(!puppet.CanBeHypnotized());
+
+				// R2-4: Boss CC immunity & knockback immunity (R2-8)
+				CHECK(!boss.CanBeChilled());
+				CHECK(!boss.CanBeFrozen());
+				CHECK(!boss.ApplyButter());
+				boss.ApplyPlantStun(50);
+				CHECK(boss.mPlantStunTimer == 0);
+				CHECK(!boss.TryClampedKnockback(120.0f, true));
+
+				// R2-4: Puppet CC timer decay in UpdatePrototypeBoss
+				puppet.mIceTrapCounter = 2;
+				puppet.mButteredCounter = 2;
+				puppet.mChilledCounter = 2;
+				puppet.mPlantStunTimer = 2;
+				puppet.mElementReactions.mShockParalyzeTimer = 2;
+				puppet.mYuckyFace = true;
+				puppet.mYuckyFaceCounter = 119;
+				puppet.UpdatePrototypeBoss();
+				CHECK(puppet.mIceTrapCounter == 1);
+				CHECK(puppet.mButteredCounter == 1);
+				CHECK(puppet.mChilledCounter == 1);
+				CHECK(puppet.mPlantStunTimer == 1);
+				CHECK(puppet.mElementReactions.mShockParalyzeTimer == 1);
+				CHECK(!puppet.mYuckyFace && puppet.mYuckyFaceCounter == 0);
+
+				// R2-8: Golden Sunflower protected from MoveSuperGloveStack pull
+				Plant* gSun = f.board.mPlants.DataArrayAlloc();
+				gSun->mBoard = &f.board;
+				gSun->mApp = app.get();
+				gSun->mSeedType = SEED_SUNFLOWER;
+				gSun->mPlantCol = 2;
+				gSun->mRow = 0;
+				gSun->mPlantHealth = 300;
+				gSun->mPlantMaxHealth = 300;
+				gSun->mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+				f.board.mGoldenSunflowerId = static_cast<PlantID>(f.board.mPlants.DataArrayGetID(gSun));
+				CHECK(!f.board.MoveSuperGloveStack(gSun, 3, 0, true, true));
+				f.board.mGoldenSunflowerId = PLANTID_NULL;
+				gSun->mDead = true;
+				f.board.mPlants.DataArrayFree(gSun);
+
+				// R3-3: RelaySyncEncoderV2 encodes Puppeteer with lift + shielded flag + high priority,
+				// and ReplicaWorld decodes + falls back to REANIM_ZOMBIE placeholder when ext is absent.
+				boss.mZombieAge = 75; // midway through entrance lift
+				const float expectedLift = boss.GetPrototypeStageLift();
+				CHECK(expectedLift < -100.0f);
+				f.Sample(100);
+				CHECK(f.decoded.zombies.has_value());
+				bool foundBoss = false;
+				bool foundPuppet = false;
+				for (const auto& sp : f.decoded.zombies->spawns)
+				{
+					if (sp.kind == static_cast<uint8_t>(ZOMBIE_PUPPETEER))
+					{
+						foundBoss = true;
+						CHECK(sp.altitude_q4 > 1600); // > 100px lift encoded as positive altitude
+						CHECK((sp.state_flags & ZombieHasObject) != 0); // shielded
+						CHECK((sp.state_flags & ZombieSpecialMotion) != 0);
+					}
+					if (sp.kind == static_cast<uint8_t>(ZOMBIE_PUPPET))
+					{
+						foundPuppet = true;
+						CHECK((sp.state_flags & ZombieSpecialMotion) != 0);
+					}
+				}
+				CHECK(foundBoss && foundPuppet);
+				CHECK(f.world.Zombies().size() >= 2);
+				bool checkedPlaceholder = false;
+				for (const auto& [_, rz] : f.world.Zombies())
+				{
+					if (rz.kind == ZOMBIE_PUPPETEER || rz.kind == ZOMBIE_PUPPET)
+					{
+						if (!ExtensionPlants::PuppeteerAvailable())
+							CHECK(rz.BodyType() == REANIM_ZOMBIE);
+						checkedPlaceholder = true;
+					}
+				}
+				CHECK(checkedPlaceholder);
+
+				// R3-4: Exposed Puppeteer takes direct TakeBodyDamage without decapitation or PHASE_ZOMBIE_DYING
+				boss.mZombieAge = 300;
+				bst.window = 800;
+				bst.travelTicks = 0;
+				CHECK(boss.PrototypeVulnerable());
+				boss.TakeBodyDamage(500, 0U, SEED_PEASHOOTER, -1);
+				CHECK(boss.mBodyHealth == 13000 && boss.mHasHead && boss.mZombiePhase != PHASE_ZOMBIE_DYING);
+				// Finish off with ApplyBurn -> numerical damage to 0, no PHASE_ZOMBIE_BURNED
+				boss.mBodyHealth = 200;
+				boss.ApplyBurn(1800, SEED_CHERRYBOMB, DamageTag::Explosive);
+				CHECK(boss.mBodyHealth == 0 && boss.mZombiePhase != PHASE_ZOMBIE_BURNED && boss.mHasHead);
+
+				app->mGameScene = prevScene;
+				std::puts("Stage3PuppeteerRegressionTests passed (R2-2/R2-3/R2-4/R2-8/R3-3/R3-4)");
+			}
 			// Destroying CaptureFixture invokes ~Board() -> ClearBoard().
 		}
 		CHECK(PuppeteerSideTable::TotalEntryCount() == 0);

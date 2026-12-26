@@ -1208,6 +1208,7 @@ public:
 	std::vector<BattleHud::PlantCell> CollectPlantHud();
 	void							DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
 	void							DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
+	void							DrawPuppeteerHud(Graphics* g);
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker, int theDamage = 0);

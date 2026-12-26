@@ -7450,6 +7450,12 @@ void Zombie::AnimateChewSound()
 	{
 		if (aPlant->mSeedType == SeedType::SEED_HYPNOSHROOM && !aPlant->mIsAsleep)
 		{
+			if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+			{
+				mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
+				aPlant->Die();
+				return;
+			}
 			mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
 			aPlant->Die();
 
@@ -7517,6 +7523,11 @@ void Zombie::AnimateChewSound()
 		}
 		else if (aPlant->mSeedType == SeedType::SEED_GARLIC)
 		{
+			if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+			{
+				mApp->PlayFoley(FoleyType::FOLEY_CHOMP);
+				return;
+			}
 			if (!mYuckyFace)
 			{
 				mYuckyFace = true;
@@ -10148,7 +10159,8 @@ bool Zombie::GetPlantStunStarPosition(int theIndex, float& theX, float& theY)
 
 void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
 {
-	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
+	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 	if (theUseEnemyHexModifiers)
 	{
@@ -11120,6 +11132,11 @@ void Zombie::DropLoot()
 {
 	if (!IsOnBoard())
 		return;
+	if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+	{
+		mDroppedLoot = true;
+		return;
+	}
 	// Hex test boards (sandbox and LAN "Hex Test") never create coins, presents or chocolate.
 	if (mApp->IsAugmentTestLootBlocked())
 	{
@@ -12027,8 +12044,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
 
-	if (const auto* st = PuppeteerSideTable::TryGet(*this);
-		st && st->boss && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
+	if (IsPrototypePuppeteerUnit() && (!PrototypeVulnerable() || mBodyHealth <= 0))
 		return;
 
 	if (mElectricCharred)
@@ -12152,6 +12168,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	const auto oldKills = starSave && starSave->IsWritable() ? starKills() : -1;
 #endif
 	if (!aSharedHit && !TestBit(theDamageFlags, DAMAGE_FREEZE) &&
+		mZombieType != ZombieType::ZOMBIE_PUPPETEER && mZombieType != ZombieType::ZOMBIE_PUPPET &&
 		(theSource != SEED_LIGHTNING_REED || (mShieldHealth <= 0 && mExtraHelmHealth <= 0 && mHelmHealth <= 0)) &&
 		ElectricDamage::ElectricFinisher(theDamageTag, TestBit(theDamageFlags, DAMAGE_ELECTRIC_ARC),
 			mElementReactions.mShockedVulnTimer, aBodyHealthOrigin, mBodyHealth, mBodyMaxHealth))
@@ -12278,6 +12295,21 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 			mBodyHealth = 1;
 		}
 	}
+	else if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+	{
+		if (mBodyHealth <= 0)
+		{
+			mBodyHealth = 0;
+			if (mZombieType == ZombieType::ZOMBIE_PUPPETEER)
+				CancelPrototypePulls();
+			auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+			if (!body || !body->TrackExists("anim_death"))
+			{
+				mApp->AddPvzpParticle(mPosX + 40, mPosY + 55, mRenderOrder + 1, PARTICLE_PUFF_SPLAT);
+				DieNoLoot();
+			}
+		}
+	}
 	else if (!electric)
 	{
 		UpdateDamageStates(theDamageFlags, anAshDeath);
@@ -12302,7 +12334,8 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		}
 	}
 
-	if (!electric && mBodyHealth <= 0)
+	if (!electric && mBodyHealth <= 0 &&
+		mZombieType != ZombieType::ZOMBIE_PUPPETEER && mZombieType != ZombieType::ZOMBIE_PUPPET)
 	{
 		mBodyHealth = 0;
 		TryHypnoContagion();
@@ -12512,31 +12545,10 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
-	if (const auto* st = PuppeteerSideTable::TryGet(*this);
-		st && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && (st->boss == 1 || st->boss == 11))
+	if (IsPrototypePuppeteerUnit() && (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0))
 	{
-		if (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0)
-		{
-			if (resolvedDirect) *resolvedDirect = 0;
-			return false;
-		}
-		const int actual = std::min(mBodyHealth, theDamage);
-		mBodyHealth -= actual;
-		if (actual > 0 && !TestBit(theDamageFlags, DAMAGE_DOESNT_CAUSE_FLASH))
-			mJustGotShotCounter = 25;
-		if (resolvedDirect) *resolvedDirect = actual;
-		if (mBodyHealth <= 0)
-		{
-			if (st->boss == 1)
-				CancelPrototypePulls();
-			auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
-			if (!body || !body->TrackExists("anim_death"))
-			{
-				mApp->AddPvzpParticle(mPosX + 40, mPosY + 55, mRenderOrder + 1, PARTICLE_PUFF_SPLAT);
-				DieNoLoot();
-			}
-		}
-		return actual > 0;
+		if (resolvedDirect) *resolvedDirect = 0;
+		return false;
 	}
 
 	IcebergEventScope event(*this, theSource == SEED_ICEBERG_LETTUCE && TestBit(theDamageFlags, DAMAGE_FREEZE));
@@ -12941,7 +12953,7 @@ Zombie::~Zombie()
 
 bool Zombie::CanBeChilled()
 {
-	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || IsBobsledTeamWithSled())
+	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_PUPPETEER || IsBobsledTeamWithSled())
 		return false;
 
 	if (IsDeadOrDying() || !mHasHead)
@@ -13402,7 +13414,8 @@ bool Zombie::IsTangleKelpTarget()
 
 bool Zombie::ResistsInstantKill() const
 {
-	return mInstantKillImmune || mZombieType == ZombieType::ZOMBIE_BOSS;
+	return mInstantKillImmune || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET;
 }
 
 bool Zombie::IsSquashTarget(Plant* theExcept)
@@ -13486,7 +13499,8 @@ bool Zombie::ApplyButter()
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;
 
-	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
+	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		mZombieType == ZombieType::ZOMBIE_PUPPETEER || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
 		return false;
 
 	mButteredCounter = EnemyHexControlDuration(KernelPultStars::ButterDuration);
@@ -13528,7 +13542,8 @@ void Zombie::MowDown()
 	mDeathBoxPending = false;
 	mSecondhandArmorMask |= 0x07u;
 	SpreadPoisonOnDeath();
-	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED || mZombieType == ZombieType::ZOMBIE_BOSS)
+	if (mDead || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
 		return;
 
 	if (mZombieType == ZombieType::ZOMBIE_CATAPULT)
@@ -13672,7 +13687,8 @@ bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 {
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || IsVaseDropTarget() || IsDeadOrDying() || mMindControlled || IsFlying() ||
 		mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
-		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_BUNGEE ||
+		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_PUPPETEER ||
+		mZombieType == ZombieType::ZOMBIE_BUNGEE ||
 		mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_CATAPULT ||
 		(!allowGiant && (mZombieType == ZOMBIE_GARGANTUAR || mZombieType == ZOMBIE_REDEYE_GARGANTUAR)) ||
 		IsBobsledTeamWithSled() || IsTangleKelpTarget() ||
@@ -13764,6 +13780,8 @@ bool Zombie::CanBeHypnotized()
 	case ZombieType::ZOMBIE_ZAMBONI:
 	case ZombieType::ZOMBIE_CATAPULT:
 	case ZombieType::ZOMBIE_BOSS:
+	case ZombieType::ZOMBIE_PUPPETEER:
+	case ZombieType::ZOMBIE_PUPPET:
 	case ZombieType::ZOMBIE_BUNGEE:
 		return false;
 	default:
@@ -14366,7 +14384,8 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		mElement.dotRemainingScaled += mElement.dotRateScaled * aTicks;
 		return false;
 	}
-	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 || (!CanBeFrozen() && mZombieType != ZOMBIE_BOSS)))
+	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 ||
+		(!CanBeFrozen() && mZombieType != ZOMBIE_BOSS && mZombieType != ZOMBIE_PUPPETEER)))
 		return false;
 	if (theType == ElementType::Shock && mElementReactions.mShockCdTimer > 0)
 		return false;
@@ -14812,6 +14831,7 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 		(theDamageTag == DamageTag::Fire && mElement.IsActive(ElementType::Fire) ? ZombieElementComponent::BurningFireMultiplier : 1.0));
 
 	if (mBodyHealth >= aFinalDamage || mZombieType == ZombieType::ZOMBIE_BOSS ||
+		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET ||
 		EffectiveExplosionResistBp() > 0 || EffectiveGlobalDrBp() > 0 ||
 		(mEnemyHexInitialPoints >= 6 && HasEnemyHex(EnemyHex::DamageCap)) ||
 		((!mEnemyHexBarrierTriggered || mEnemyHexBarrierHealth > 0) && HasEnemyHex(EnemyHex::EmergencyBarrier)) ||

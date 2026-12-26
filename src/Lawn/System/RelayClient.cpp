@@ -7148,10 +7148,11 @@ void RelayClient::PollRoom(Board* board)
                 }
                 else
                 {
-                    // Defensive fallback if no land row exists on this board.
+                    // Defensive fallback if no land row exists on this board (e.g. full_pool).
                     local.bossHp = std::clamp(visit.bossHp, 0u, maxBossHp);
                     local.puppetHp = std::clamp(visit.puppetHp, 0u, maxPuppetHp);
                     local.finished = true;
+                    local.retryAt = 0;
                 }
             }
             if (boss && !local.finished)
@@ -9542,9 +9543,39 @@ bool RelayClient::RunPuppeteerSelfTest(Board& board, std::string& outError)
 	for (const auto& s : cap->sent)
 		if (s.find("CLEAR") != std::string::npos)
 			sawClear = true;
-	board.mApp->mGameScene = prevScene;
 	if (!sawClear)
+	{
+		board.mApp->mGameScene = prevScene;
 		return fail("PollRoom must allow CLEAR once server confirms PUPPETEER_END (status=2)");
+	}
+
+	// 4. R2-1: full_pool fallback (zero land rows) must immediately mark finished & send PUPPETEER_END without soft-locking CLEAR.
+	GridSquareType savedGrid[MAX_GRID_SIZE_X][MAX_GRID_SIZE_Y]{};
+	std::memcpy(savedGrid, board.mGridSquareType, sizeof(savedGrid));
+	for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+		for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+			board.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_POOL;
+	cap->sent.clear();
+	client.mState->puppeteer = {};
+	client.mState->puppeteerLocal = {};
+	client.mState->clearSent.reset();
+	client.mState->waitingForSync = false;
+	client.mState->nextPoll = 0;
+	if (!client.mState->HandleRoomLine(nullptr, "PUPPETEER 1 0 1 2 1 12000 2000", 300, failure))
+	{
+		std::memcpy(board.mGridSquareType, savedGrid, sizeof(savedGrid));
+		board.mApp->mGameScene = prevScene;
+		return fail("PUPPETEER parser must accept gen=2 active line for full_pool fallback test");
+	}
+	client.PollRoom(&board);
+	bool sawFullPoolEnd = false;
+	for (const auto& s : cap->sent)
+		if (s.find("M 1 PUPPETEER_END 0 2 12000 2000\n") != std::string::npos)
+			sawFullPoolEnd = true;
+	std::memcpy(board.mGridSquareType, savedGrid, sizeof(savedGrid));
+	board.mApp->mGameScene = prevScene;
+	if (!client.mState->puppeteerLocal.finished || !sawFullPoolEnd)
+		return fail("R2-1 full_pool fallback must immediately finish and emit PUPPETEER_END with clamped HP");
 	return true;
 }
 

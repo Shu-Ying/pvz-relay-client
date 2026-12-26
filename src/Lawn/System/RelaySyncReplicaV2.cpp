@@ -293,6 +293,33 @@ ReanimationType ZombieBodyReanim(ZombieType zt)
 	}
 }
 
+void DrawReplicaPuppetString(Sexy::Graphics& g, float ax, float ay, float bx, float by, float phase)
+{
+	const float dx = bx - ax, dy = by - ay;
+	const float length = std::sqrt(dx * dx + dy * dy);
+	if (length < 1.0f) return;
+	const float sag = std::min(10.0f, length * 0.045f);
+	const float sway = std::sin(phase) * std::min(2.5f, length * 0.012f);
+	constexpr int segments = 12;
+	auto point = [&](int i) -> std::pair<float, float> {
+		const float u = static_cast<float>(i) / segments;
+		const float bend = 4.0f * u * (1.0f - u);
+		return {ax + dx * u + sway * bend, ay + dy * u + sag * bend};
+	};
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		g.SetColor(pass == 0 ? Sexy::Color(52, 38, 29, 175) : Sexy::Color(205, 183, 126, 205));
+		auto prev = point(0);
+		for (int i = 1; i <= segments; ++i)
+		{
+			auto next = point(i);
+			const float offset = pass == 0 ? 0.65f : 0.0f;
+			g.DrawLineAA(prev.first + offset, prev.second + offset, next.first + offset, next.second + offset);
+			prev = next;
+		}
+	}
+}
+
 float ComputeRightEdgeOpacity(float x, float spawnFadeTicks, bool bushlessWide)
 {
 	float op = 1.0f;
@@ -944,8 +971,10 @@ bool ReplicaWorld::IsPointInFog(float x, float y, bool accelerated) const
 bool ReplicaWorld::ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide,
 	int darkAlpha, std::span<const LawnEnvironment::LightSource> lights, bool fogEnabled, bool accelerated) const
 {
-	if (z.kind == ZOMBIE_BOSS || z.dying || z.bodyMaxHp <= 0)
+	if (z.kind == ZOMBIE_BOSS || z.dying || z.bodyHp <= 0 || z.bodyMaxHp <= 0)
 		return true;
+	if (z.kind == ZOMBIE_PUPPETEER)
+		return z.altitude > 350.0f;
 	if (bushEnabled && mBush.IsRowActive(z.row) && z.xVis > WidescreenBush::kHudSuppressX)
 		return true;
 	const float op = ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide);
@@ -4569,10 +4598,16 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					}
 					continue;
 				}
+				if (z->kind == ZOMBIE_PUPPETEER && z->altitude >= 899.0f)
+					continue;
 				auto* reanim = SharedReanimCache().Get(z->BodyType());
 				if (reanim)
 				{
-					const bool placeholder = z->kind == ZOMBIE_EXPLORER && reanim->mReanimationType == REANIM_ZOMBIE;
+					const bool isExtZombie = z->kind == ZOMBIE_EXPLORER ||
+						z->kind == ZOMBIE_PUPPETEER || z->kind == ZOMBIE_PUPPET;
+					const bool missingPuppeteerRig = (z->kind == ZOMBIE_PUPPETEER || z->kind == ZOMBIE_PUPPET) &&
+						!reanim->TrackExists("anchor_shoulder");
+					const bool placeholder = (isExtZombie && reanim->mReanimationType == REANIM_ZOMBIE) || missingPuppeteerRig;
 					if (!placeholder && z->animation.Apply(*reanim))
 					{
 						if (z->kind == ZOMBIE_BOSS && drawSet.bossPose)
@@ -4601,7 +4636,9 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					else if (z->stateFlags & ZombieShocked)
 						bodyColor = Sexy::Color(210, 250, 255);
 					reanim->mColorOverride = bodyColor;
-					if (z->trackBitmap.empty() && reanim->mReanimationType == REANIM_ZOMBIE)
+					if (placeholder && reanim->mReanimationType == REANIM_ZOMBIE)
+						Zombie::SetupReanimLayers(reanim, ZOMBIE_NORMAL);
+					else if (z->trackBitmap.empty() && reanim->mReanimationType == REANIM_ZOMBIE)
 						Zombie::SetupReanimLayers(reanim, static_cast<ZombieType>(z->kind));
 					else if (!placeholder && reanim->mDefinition && reanim->mTrackInstances)
 					{
@@ -4716,6 +4753,35 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						const auto helms = z->BuildHelmVisual();
 						if (helms.HasOverlay())
 							Zombie::DrawLayeredHelms(&zDraw, reanim, helms);
+
+						if (z->kind == ZOMBIE_PUPPETEER)
+						{
+							const float phase = static_cast<float>(mLastBoardTick) * 0.03f;
+							if (z->altitude > 1.0f && z->altitude < 899.0f)
+							{
+								const float sy = z->yVis - z->altitude;
+								DrawReplicaPuppetString(lawn, z->xVis + 65.0f, -420.0f, z->xVis + 65.0f, sy + 35.0f, phase);
+								DrawReplicaPuppetString(lawn, z->xVis + 45.0f, -420.0f, z->xVis + 45.0f, sy + 10.0f, phase + 1.0f);
+							}
+							const bool exposed = (z->stateFlags & ZombieHasObject) == 0;
+							if (exposed && !z->dying && z->bodyHp > 0 && z->altitude <= 1.0f && IMAGE_PROJECTILE_STAR)
+								lawn.DrawImage(IMAGE_PROJECTILE_STAR, static_cast<int>(z->xVis + 35.0f), static_cast<int>(z->yVis + 30.0f), 24, 24);
+						}
+						else if (z->kind == ZOMBIE_PUPPET && !z->dying && z->bodyHp > 0)
+						{
+							for (const auto& [_, boss] : mZombies)
+							{
+								if (boss.kind == ZOMBIE_PUPPETEER && !boss.dying && boss.bodyHp > 0 && boss.altitude < 899.0f)
+								{
+									const float phase = static_cast<float>(mLastBoardTick) * 0.025f;
+									const float sx = boss.xVis + 35.0f;
+									const float sy = boss.yVis - boss.altitude + 45.0f;
+									DrawReplicaPuppetString(lawn, sx, sy, z->xVis + 55.0f, z->yVis + 40.0f, phase);
+									DrawReplicaPuppetString(lawn, sx - 3.0f, sy + 1.0f, z->xVis + 25.0f, z->yVis + 65.0f, phase + 1.3f);
+									break;
+								}
+							}
+						}
 
 						// Native ZOMBIE_FLAG flagpole sub-animation attached to Zombie_flaghand.
 						if (z->kind == ZOMBIE_FLAG && (z->stateFlags & ZombieHasObject) != 0 && !(z->stateFlags & ZombieHeadless) &&
@@ -5083,11 +5149,17 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			if (t1Count > 0) { ++trackCount; sumTrackH += 3; }
 			if (hasT2) { ++trackCount; sumTrackH += 3; }
 
+			const bool isPuppeteerUnit = z.kind == ZOMBIE_PUPPETEER || z.kind == ZOMBIE_PUPPET;
 			const int frameH = sumTrackH + (trackCount - 1) + 2;
 			const int centerX = static_cast<int>(z.xVis) + 44;
-			const int frameX = centerX - frameW / 2;
-			const int frameBottomY = z.ComputeHpBarBottomY();
-			const int frameY = frameBottomY - frameH;
+			const int frameX = isPuppeteerUnit
+				? std::clamp(centerX - frameW / 2, 8, 800 - frameW - 8)
+				: (centerX - frameW / 2);
+			const int rawFrameY = z.ComputeHpBarBottomY() - frameH;
+			const int frameY = isPuppeteerUnit
+				? std::clamp(rawFrameY, 12, 600 - frameH - 8)
+				: rawFrameY;
+			const int frameBottomY = frameY + frameH;
 
 			if (showHealth)
 			{
@@ -5105,8 +5177,17 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					BattleHud::DrawHelmetSegments(&lawn, innerX, cursorY, innerW, std::span(t1Ratios).first(static_cast<size_t>(t1Count)));
 					cursorY += 4;
 				}
+				const bool puppeteerShielded = z.kind == ZOMBIE_PUPPETEER && (z.stateFlags & ZombieHasObject) != 0;
+				const Sexy::Color hpColor = z.kind == ZOMBIE_PUPPETEER
+					? (puppeteerShielded ? Sexy::Color(130, 180, 240) : Sexy::Color(245, 175, 65))
+					: (z.kind == ZOMBIE_PUPPET ? Sexy::Color(245, 175, 65) : ReplicaZombieHpColor());
 				BattleHud::DrawHBarFill(&lawn, innerX, cursorY, innerW, 4,
-					static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), ReplicaZombieHpColor());
+					static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), hpColor);
+				if (puppeteerShielded)
+				{
+					lawn.SetColor(Sexy::Color(65, 130, 220, 210));
+					lawn.DrawRect(frameX - 1, frameY - 1, frameW + 2, frameH + 2);
+				}
 			}
 
 			int topSlotY = frameY;

@@ -330,19 +330,30 @@ void Board::DisposeBoard()
 	mApp->mEffectSystem->EffectSystemFreeAll();
 }
 
+namespace
+{
+bool IsBlockingEnemyZombie(Zombie* zombie, bool ignoreNetworkPuppeteer)
+{
+	if (!zombie || zombie->mDead || zombie->IsDeadOrDying())
+		return false;
+	if (ignoreNetworkPuppeteer)
+	{
+		if (const auto* st = PuppeteerSideTable::TryGet(*zombie);
+			st && st->network && (st->boss == 1 || st->boss == 11))
+			return false;
+	}
+	return (zombie->mHasHead && !zombie->mMindControlled) ||
+		zombie->HasPendingBungeePayload();
+}
+}
+
 bool Board::RelayWavesCleared()
 {
 	if (mNumWaves <= 0 || mCurrentWave < mNumWaves)
         return false;
     for (auto* zombie : mZombies)
     {
-        if (zombie->mDead || zombie->IsDeadOrDying())
-            continue;
-        if (const auto* st = PuppeteerSideTable::TryGet(*zombie);
-            st && st->network && (st->boss == 1 || st->boss == 11))
-            continue;
-        if ((zombie->mHasHead && !zombie->mMindControlled) ||
-            zombie->HasPendingBungeePayload())
+        if (IsBlockingEnemyZombie(zombie, true))
             return false;
     }
 	if (mRiseFromGraveCounter <= 0 || HasGiantTossArenaMutator() ||
@@ -358,13 +369,8 @@ bool Board::AreEnemyZombiesOnScreen()
 {
 	for (Zombie* aZombie : mZombies)
 	{
-		if (aZombie->mDead)
-			continue;
-		if (!aZombie->IsDeadOrDying() &&
-			((aZombie->mHasHead && !aZombie->mMindControlled) || aZombie->HasPendingBungeePayload()))
-		{
+		if (IsBlockingEnemyZombie(aZombie, false))
 			return true;
-		}
 	}
 	return false;
 }
@@ -5683,7 +5689,8 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 			if (aPlant->mPlantHealth <= 0 || aPlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
 				aPlant->mState == STATE_DOINGSPECIAL || aPlant->IsSquashInvulnerable() ||
 				aPlant->mState == STATE_TANGLEKELP_GRABBING || aPlant->mState == STATE_GRAVEBUSTER_LANDING ||
-				aPlant->mState == STATE_GRAVEBUSTER_EATING || aPlant == aSource[i].mFlyingPlant)
+				aPlant->mState == STATE_GRAVEBUSTER_EATING || aPlant == aSource[i].mFlyingPlant ||
+				IsGoldenSunflower(aPlant) || IsGoldenFlowerPot(aPlant))
 				return false;
 			aPlants[aCount++] = aPlant;
 		}
@@ -15456,10 +15463,8 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		const int aFrameBottomY = aBarY + 4;
 		const int aFrameY = aFrameBottomY - aFrameH;
 
-		const auto* protoState = PuppeteerSideTable::TryGet(*aZombie);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars &&
-			!(mApp->mAugmentTestActive && protoState &&
-			  (protoState->boss == 1 || protoState->boss == 11));
+			!aZombie->IsPrototypePuppeteerUnit();
 		const bool aShowElemTip = mApp->mClientSettings.mShowElementAndTooltip;
 		if (aShowHp)
 		{
@@ -15551,6 +15556,55 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 	}
 }
 
+void Board::DrawPuppeteerHud(Graphics* g)
+{
+	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
+		return;
+	for (Zombie* z : mZombies)
+	{
+		if (!z || z->mDead || !z->mVisible || z->IsDeadOrDying() ||
+			z->mBodyHealth <= 0 || z->mBodyMaxHealth <= 0 || !z->IsPrototypePuppeteerUnit())
+			continue;
+		const auto* st = PuppeteerSideTable::TryGet(*z);
+		if (!st || st->departureReady || z->IsPrototypeTransit())
+			continue;
+		const bool puppet = st->boss == 11;
+		const float lift = z->GetPrototypeStageLift();
+		if (!puppet && lift <= -350.0f)
+			continue;
+		const bool exposed = !puppet && z->PrototypeVulnerable();
+		auto* body = mApp->ReanimationTryToGet(z->mBodyReanimID);
+		const bool hasCustomRig = body && body->TrackExists("anchor_shoulder");
+		const int barW = 76;
+		const int barX = std::clamp(z->mX + 12, 8, std::max(8, mWidth - barW - 8));
+		const int rawBarY = static_cast<int>(std::lround(z->mY + lift)) - 36 -
+			(hasCustomRig && !puppet && z->mFromWave == Zombie::ZOMBIE_WAVE_PUPPETEER ? 105 : 0);
+		const int barY = std::clamp(rawBarY, 12, std::max(12, mHeight - 36));
+
+		g->SetColor(Color(35, 20, 20, 235));
+		g->FillRect(barX, barY, barW, 7);
+		g->SetColor(exposed || puppet ? Color(245, 175, 65) : Color(130, 180, 240));
+		const int hpFill = std::clamp(74 * z->mBodyHealth / std::max(1, z->mBodyMaxHealth), 0, 74);
+		g->FillRect(barX + 1, barY + 1, hpFill, 5);
+		if (!puppet && !exposed)
+		{
+			g->SetColor(Color(65, 130, 220, 210));
+			g->DrawRect(barX - 1, barY - 1, barW + 2, 9);
+		}
+		if (!puppet && exposed && st->window > 0 && st->travelTicks == 0)
+		{
+			const int expY = barY + 10;
+			const int expFill = std::clamp(74 * std::max(0, st->window - st->tick) / std::max(1, st->window), 0, 74);
+			g->SetColor(Color(35, 20, 35, 255));
+			g->FillRect(barX, expY, barW, 8);
+			g->SetColor(Color(190, 115, 245));
+			g->FillRect(barX + 1, expY + 1, expFill, 6);
+			g->SetColor(Color(235, 205, 255));
+			g->DrawRect(barX, expY, barW - 1, 7);
+		}
+	}
+}
+
 void Board::DrawHealthBars(Graphics* g)
 {
 	Graphics aGraphics(*g);
@@ -15560,6 +15614,7 @@ void Board::DrawHealthBars(Graphics* g)
 	mPendingHudHover.Clear();
 	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
 	DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
+	DrawPuppeteerHud(&aGraphics);
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
@@ -16042,7 +16097,9 @@ static void DrawRelayPortraitLabel(Graphics* g, const Rect& bounds, std::string_
 
 void Board::ReportRelayKill(Zombie* theZombie)
 {
-	if (theZombie->mZombieType == ZOMBIE_BOSS && IsRelayZombossStage())
+	if ((theZombie->mZombieType == ZOMBIE_BOSS && IsRelayZombossStage()) ||
+		theZombie->mZombieType == ZOMBIE_PUPPETEER ||
+		theZombie->mZombieType == ZOMBIE_PUPPET)
 		return;
 	// Single-player sandbox in score test mode has no relay connection, so it credits the
 	// kill-value sun pool locally and never sends anything to a server.
@@ -18930,6 +18987,7 @@ void Board::SlideSnowColumns(int theMask)
 			zombie->mZombieHeight != HEIGHT_ZOMBIE_NORMAL || zombie->IsFlying() || zombie->mBlowingAway ||
 			zombie->mThrowMotion != ZombieThrowMotion::None || zombie->IsVaseDropTarget() ||
 			zombie->mZombieType == ZOMBIE_BUNGEE || zombie->mZombieType == ZOMBIE_BOSS ||
+			zombie->mZombieType == ZOMBIE_PUPPETEER || zombie->mZombieType == ZOMBIE_PUPPET ||
 			(mApp->mRelay && mApp->mRelay->IsTransferring(ZombieGetID(zombie))))
 			return false;
 
@@ -19044,6 +19102,11 @@ void Board::SlideSnowColumns(int theMask)
 				outgoingColumns |= 1 << column;
 			}
 	}
+	for (auto* z : mZombies)
+	{
+		if (z && !z->mDead && z->mZombieType == ZOMBIE_PUPPETEER)
+			z->CancelPrototypePulls();
+	}
 	const bool aDestroyTop = ActiveGameConfig::Flag("stage_mutators.snow_skating.destroyHostTopPlants", false) &&
 		(!mApp->IsRelayRoomMatch() || mApp->mRelay->GetRoom().self == 1);
 	for (int row = aRows - 1; row >= 0; --row)
@@ -19088,15 +19151,23 @@ void Board::SlideSnowColumns(int theMask)
 			}
 			if (next == aRows)
 				continue;
+			const int oldX = aPlant->mX;
 			const int oldY = aPlant->mY;
 			const int oldOrder = aPlant->mRenderOrder;
 			aPlant->mRow = aPlant->mStartRow = next;
+			aPlant->mX = GridToPixelX(column, next);
 			aPlant->mY = GridToPixelY(column, next);
 			aPlant->mRenderOrder = aPlant->CalcRenderOrder();
 			if (auto* aSleep = mApp->ReanimationTryToGet(aPlant->mSleepingReanimID))
 			{
+				aSleep->mOverlayMatrix.m02 += aPlant->mX - oldX;
 				aSleep->mOverlayMatrix.m12 += aPlant->mY - oldY;
 				aSleep->mRenderOrder += aPlant->mRenderOrder - oldOrder;
+			}
+			if (aPlant->mSeedType == SEED_PLANTERN)
+			{
+				if (auto* aLight = mApp->ParticleTryToGet(aPlant->mParticleID))
+					aLight->SystemMove(aPlant->mX + 40.0f, aPlant->mY + 40.0f);
 			}
 			if (aPlant->mSeedType == SEED_THREEPEATER)
 			{

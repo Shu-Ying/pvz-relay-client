@@ -4237,7 +4237,9 @@ void Plant::UpdateChomper()
 			if (aZombie)
 			{
 				if (aZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR || aZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
-					aZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+					aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
+					aZombie->mZombieType == ZombieType::ZOMBIE_PUPPETEER ||
+					aZombie->mZombieType == ZombieType::ZOMBIE_PUPPET)
 				{
 					doBite = true;
 				}
@@ -5092,6 +5094,7 @@ void Plant::OnArmorBroken(Zombie* theAttacker)
 				aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT;
 			const bool aCanKnockback = !aIsVehicle &&
 				aZombie->mZombieType != ZombieType::ZOMBIE_BOSS &&
+				aZombie->mZombieType != ZombieType::ZOMBIE_PUPPETEER &&
 				aZombie->mZombieType != ZombieType::ZOMBIE_BUNGEE &&
 				!aZombie->IsDeadOrDying();
 			if (aCanKnockback)

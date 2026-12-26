@@ -3,6 +3,7 @@
 #include "AttributeResolution.h"
 #include "LawnEnvironment.h"
 #include "PlantStars.h"
+#include "PuppeteerSideTable.h"
 #include "RelaySpectatorView.h"
 
 #include "LawnApp.h"
@@ -257,7 +258,15 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 	if (z.mIsEating) f |= ZombieEating;
 	if (!z.mHasHead) f |= ZombieHeadless;
 	if (!z.mHasArm) f |= ZombieArmless;
-	if (z.mHasObject) f |= ZombieHasObject;
+	if (z.mZombieType == ZOMBIE_PUPPETEER)
+	{
+		if (!z.PrototypeVulnerable() && z.mBodyHealth > 0)
+			f |= ZombieHasObject;
+	}
+	else if (z.mHasObject)
+	{
+		f |= ZombieHasObject;
+	}
 	if (z.mBlowingAway) f |= ZombieBlowingAway;
 	if (z.mElementReactions.mShockParalyzeTimer > 0 ||
 		(z.mElement.state == ElementState::Active && z.mElement.type == ElementType::Shock)) f |= ZombieShocked;
@@ -267,6 +276,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 		z.mZombieType == ZOMBIE_DIGGER || z.mZombieType == ZOMBIE_POLEVAULTER ||
 		z.mZombieType == ZOMBIE_POGO || z.mZombieType == ZOMBIE_DOLPHIN_RIDER ||
 		z.mZombieType == ZOMBIE_BOBSLED || z.mZombieType == ZOMBIE_BOSS ||
+		z.mZombieType == ZOMBIE_PUPPETEER || z.mZombieType == ZOMBIE_PUPPET ||
 		z.mZombieType == ZOMBIE_BUNGEE || z.mZombieType == ZOMBIE_BALLOON ||
 		(z.mBoard && z.mBoard->mSnowSlideTicks && z.mBoard->mSnowSlidingZombies.contains(z.mBoard->ZombieGetID(&z))))
 		f |= ZombieSpecialMotion;
@@ -1646,17 +1656,20 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 	{
 		if (!z || z->mDead || !z->mVisible || z->mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
 			continue;
+		if (const auto* st = PuppeteerSideTable::TryGet(*z); st && st->departureReady)
+			continue;
 		candidates.push_back(z);
 	}
 	auto zombiePriorityKey = [](const Zombie* z) -> std::pair<int, float> {
 		int tier = 0;
-		if (z->mZombieType == ZOMBIE_BOSS) tier = 3;
+		if (z->mZombieType == ZOMBIE_BOSS || z->mZombieType == ZOMBIE_PUPPETEER) tier = 3;
 		else if (z->mZombieType == ZOMBIE_GARGANTUAR || z->mZombieType == ZOMBIE_REDEYE_GARGANTUAR ||
 			z->mZombieType == ZOMBIE_ZAMBONI || z->mZombieType == ZOMBIE_CATAPULT ||
 			z->mZombieType == ZOMBIE_FOOTBALL || z->mZombieType == ZOMBIE_JACK_IN_THE_BOX ||
 			z->mZombieType == ZOMBIE_BALLOON || z->mZombieType == ZOMBIE_BUNGEE ||
 			z->mZombieType == ZOMBIE_DIGGER || z->mZombieType == ZOMBIE_LADDER ||
 			z->mZombieType == ZOMBIE_YETI || z->mZombieType == ZOMBIE_EXPLORER ||
+			z->mZombieType == ZOMBIE_PUPPET ||
 			z->mMindControlled || z->mEnemyHexBarrierHealth > 0)
 			tier = 2;
 		else if (z->mHelmHealth > 0 || z->mExtraHelmHealth > 0 || z->mShieldHealth > 0 || z->mIsBlindBox)
@@ -1702,12 +1715,15 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 		cur.yQ4 = ClampQ4(z->mPosY + board.SnowSlideOffset(z) + dolphinDy);
 		cur.stateFlags = ComputeZombieStateFlags(*z);
 		cur.clip = CaptureClip(board, z->mBodyReanimID, true);
+		const bool isPuppeteerBoss = z->mZombieType == ZOMBIE_PUPPETEER && z->IsPrototypePuppeteerUnit();
+		const float puppeteerLift = isPuppeteerBoss ? z->GetPrototypeStageLift() : 0.0f;
+		const bool puppeteerTransit = isPuppeteerBoss && z->IsPrototypeTransit();
 		cur.dyingFlags = static_cast<uint8_t>(
 			(z->IsDeadOrDying() ? ZombieDyingFlag : 0u) |
-			(!z->HasShadow() ? ZombieNoShadowFlag : 0u) |
+			((!z->HasShadow() || puppeteerTransit || (isPuppeteerBoss && puppeteerLift <= -350.0f)) ? ZombieNoShadowFlag : 0u) |
 			(z->mElectricCharred ? ZombieElectricCharFlag : 0u));
 		cur.vxQ8 = ClampQ8(SignedZombieSpeed(*z, cur.stateFlags));
-		cur.altQ4 = ClampQ4(z->mAltitude);
+		cur.altQ4 = ClampQ4(isPuppeteerBoss ? (puppeteerTransit ? 900.0f : std::max(0.0f, -puppeteerLift)) : z->mAltitude);
 		cur.charmOwnerSeat = z->mCharmOwnerSeat > 0 ? ClampU8(z->mCharmOwnerSeat) : 0;
 		cur.helmType = ClampU8(static_cast<int>(z->mHelmType));
 		cur.extraHelmType = ClampU8(static_cast<int>(z->mExtraHelmType));
@@ -3117,13 +3133,16 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 		while (!zb.spawns.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
 		{
 			// Prefer popping non-boss zombies from the back (rightmost / lowest-threat).
+			auto isProtectedBoss = [](uint8_t k) {
+				return k == static_cast<uint8_t>(ZOMBIE_BOSS) || k == static_cast<uint8_t>(ZOMBIE_PUPPETEER);
+			};
 			size_t victim = zb.spawns.size() - 1;
-			if (zb.spawns[victim].kind == static_cast<uint8_t>(ZOMBIE_BOSS))
+			if (isProtectedBoss(zb.spawns[victim].kind))
 			{
 				bool foundNonBoss = false;
 				for (size_t i = zb.spawns.size(); i > 0; --i)
 				{
-					if (zb.spawns[i - 1].kind != static_cast<uint8_t>(ZOMBIE_BOSS))
+					if (!isProtectedBoss(zb.spawns[i - 1].kind))
 					{
 						victim = i - 1;
 						foundNonBoss = true;
