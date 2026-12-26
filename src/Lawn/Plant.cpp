@@ -2784,16 +2784,46 @@ void Plant::UpdateSnapdragon()
 
 			mApp->PlayExtensionAudio(firedBurst ? ExtensionAudio::Slot::SnapdragonBurst : ExtensionAudio::Slot::SnapdragonFire);
 
-			const bool reduceVfx = mApp->mClientSettings.mReduceHighWaveEffects;
-			if (!reduceVfx || firedBurst || ((mBoard->mMainCounter + static_cast<uint32_t>(plantId)) % 2u == 0u))
+			const auto visualPlan = SnapdragonRules::ComputeBreathVisualPlan(
+				mPlantCol, mRow, maxRow + 1, cols, rowsHalf);
+			bool centerRowOnly = false;
+			if (mApp->mClientSettings.mReduceHighWaveEffects && !firedBurst &&
+				mApp->mEffectSystem && mApp->mEffectSystem->mReanimationHolder)
 			{
-				const ReanimationType fxType = firedBurst ? REANIM_SNAPDRAGON_BURST : REANIM_SNAPDRAGON_FIRE;
-				const float fxY = static_cast<float>(mY) + 40.0f + PlantDrawHeightOffset(mBoard, this, mSeedType, mPlantCol, mRow);
-				if (Reanimation* vfx = mApp->AddReanimation(static_cast<float>(mX) + 40.0f, fxY,
-					Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 10), fxType))
+				int activeFlames = 0;
+				for (const Reanimation* anim : mApp->mEffectSystem->mReanimationHolder->mReanimations)
+				{
+					if (anim && !anim->mDead &&
+						(anim->mReanimationType == REANIM_SNAPDRAGON_FIRE ||
+						 anim->mReanimationType == REANIM_SNAPDRAGON_BURST))
+					{
+						if (++activeFlames >= 24)
+						{
+							centerRowOnly = true;
+							break;
+						}
+					}
+				}
+			}
+
+			const ReanimationType fxType = firedBurst ? REANIM_SNAPDRAGON_BURST : REANIM_SNAPDRAGON_FIRE;
+			const float tileCenterY = mBoard->StageHas6Rows() ? 42.0f : 48.0f;
+			const float fxX = static_cast<float>(mX) + 40.0f;
+			for (int ri = 0; ri < visualPlan.rowCount; ++ri)
+			{
+				const auto& rowSpawn = visualPlan.rows[ri];
+				if (centerRowOnly && rowSpawn.targetRow != mRow)
+					continue;
+				const float fxY = static_cast<float>(mBoard->GridToPixelY(visualPlan.minCol, rowSpawn.targetRow)) + tileCenterY;
+				if (Reanimation* vfx = mApp->AddReanimation(fxX, fxY,
+					Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, rowSpawn.targetRow, 10), fxType))
 				{
 					vfx->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
-					vfx->mAnimRate = 30.0f;
+					vfx->mAnimRate = 24.0f;
+					vfx->mAnimTime = rowSpawn.initialPhase;
+					vfx->OverrideScale(visualPlan.scaleX, visualPlan.scaleY);
+					vfx->mColorOverride = Color::White;
+					vfx->mEnableExtraAdditiveDraw = false;
 				}
 			}
 

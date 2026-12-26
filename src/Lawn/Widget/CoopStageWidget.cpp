@@ -328,6 +328,34 @@ Sexy::Rect CoopStageWidget::ObserverOverlayLayout::ComputeStatusBarRect(
 	return Rect(barX, statusBarRect.mY, barW, statusBarRect.mHeight);
 }
 
+std::string CoopStageWidget::FormatObserverStatusMessage(LawnApp& app, RelayClient::SpectatorStatus status)
+{
+	using Status = RelayClient::SpectatorStatus;
+	switch (status)
+	{
+	case Status::Disabled:
+		return app.GetString("RELAY_SPECTATOR_DISABLED", "Spectating is disabled on this server.");
+	case Status::VersionMismatch:
+		return app.GetString("RELAY_SPECTATOR_VERSION", "Spectating requires compatible client versions.");
+	case Status::Reconnecting:
+		return app.GetString("RELAY_SPECTATOR_RECONNECT", "Teammate is reconnecting...");
+	case Status::Left:
+		return app.GetString("RELAY_SPECTATOR_LEFT", "Teammate left. Select another view.");
+	case Status::Unavailable:
+		return app.GetString("RELAY_SPECTATOR_UNAVAILABLE", "Spectating is unavailable. Select a player to retry.");
+	default:
+		return app.GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view...");
+	}
+}
+
+bool CoopStageWidget::ShouldAppendObserverLiveStatus(char phase, RelayClient::SpectatorStatus status,
+	bool hasSnapshot, bool hasV2View, bool hasIntro)
+{
+	if (phase != 'P' && phase != 'R')
+		return false;
+	return !(status == RelayClient::SpectatorStatus::Watching && (hasSnapshot || hasV2View || hasIntro));
+}
+
 CoopStageWidget::CoopStageWidget(LawnApp* theApp) : mApp(theApp)
 {
 	mClip = false;
@@ -1280,23 +1308,14 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 		SeedChooserScreen::DrawRelayObserverChoosingOverlay(g, *mApp, *watchedMemberIt, BOARD_WIDTH);
 	using Status = RelayClient::SpectatorStatus;
 	const auto status = relay.GetSpectatorStatus();
-	if (room.phase == 'P' && ((!snapshot && !hasV2View && !hasIntro) || status != Status::Watching))
+	if ((room.phase == 'P' || room.phase == 'R') && ((!snapshot && !hasV2View && !hasIntro) || status != Status::Watching))
 	{
 		if (snapshot || hasV2View || hasIntro)
 		{
 			view.SetColor(Color(0, 0, 0, 165));
 			view.FillRect(0, BOARD_HEIGHT / 2 - 35, BOARD_WIDTH, 56);
 		}
-		std::string message;
-		switch (status)
-		{
-		case Status::Disabled: message = mApp->GetString("RELAY_SPECTATOR_DISABLED", "Spectating is disabled on this server."); break;
-		case Status::VersionMismatch: message = mApp->GetString("RELAY_SPECTATOR_VERSION", "Spectating requires compatible client versions."); break;
-		case Status::Reconnecting: message = mApp->GetString("RELAY_SPECTATOR_RECONNECT", "Teammate is reconnecting..."); break;
-		case Status::Left: message = mApp->GetString("RELAY_SPECTATOR_LEFT", "Teammate left. Select another view."); break;
-		case Status::Unavailable: message = mApp->GetString("RELAY_SPECTATOR_UNAVAILABLE", "Spectating is unavailable. Select a player to retry."); break;
-		default: message = mApp->GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view..."); break;
-		}
+		const std::string message = FormatObserverStatusMessage(*mApp, status);
 		PvzpDrawString(g, message, BOARD_WIDTH / 2, BOARD_HEIGHT / 2,
 			FONT_DWARVENTODCRAFT18YELLOW, Color(255, 232, 164), DS_ALIGN_CENTER);
 	}
@@ -1484,11 +1503,9 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 			{
 				detail += " · " + mApp->GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view...");
 			}
-			else if (room.phase == 'P' && !(status == Status::Watching && (snapshot || hasV2View)))
+			else if (ShouldAppendObserverLiveStatus(room.phase, status, snapshot != nullptr, hasV2View, hasIntro))
 			{
-				detail += " · " + (status == Status::Reconnecting
-					? mApp->GetString("RELAY_SPECTATOR_RECONNECT", "Teammate is reconnecting...")
-					: mApp->GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view..."));
+				detail += " · " + FormatObserverStatusMessage(*mApp, status);
 			}
 		}
 		if (!detail.empty())

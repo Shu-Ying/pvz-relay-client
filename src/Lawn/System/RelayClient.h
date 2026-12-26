@@ -509,6 +509,7 @@ public:
 	bool IsObserverEnemyHexVoteActive(const RoomMember* watchedMember,
 		uint64_t now, uint64_t* outConfirmUntil = nullptr) const;
 	static bool RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError);
+	static bool RunLanIntroToSyncV2UploadSelfTest(LawnApp& app, Board& board, std::string& outError);
 	static bool RunObserverEnemyHexVoteExitSelfTest(std::string& outError);
 	static bool RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError);
 #if defined(_WIN32) && defined(PVZ_RELAY_ONLINE)

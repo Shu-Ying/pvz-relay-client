@@ -114,4 +114,51 @@ inline constexpr unsigned int GroundArmorHitFlags() noexcept
 		(1U << DamageFlags::DAMAGE_BYPASSES_SHIELD) |
 		(1U << DamageFlags::DAMAGE_AREA_OR_PIERCING);
 }
+
+struct BreathRowSpawn
+{
+	int targetRow = 0;
+	float initialPhase = 0.0f;
+};
+
+struct BreathVisualPlan
+{
+	BreathRowSpawn rows[3]{};
+	int rowCount = 0;
+	int minCol = 0;
+	int maxCol = 0;
+	float scaleX = 1.0f;
+	float scaleY = 1.0f;
+};
+
+// Computes the exact per-row visual flame spawn plan matching the logical 3x2 / 3x3 hitbox,
+// strictly clamped to valid board rows [0, maxRows - 1] and right-edge columns [0, maxCols - 1].
+inline constexpr BreathVisualPlan ComputeBreathVisualPlan(
+	int plantCol, int plantRow, int maxRows, int rangeCols, int rowsHalf,
+	int maxCols = 9) noexcept
+{
+	BreathVisualPlan plan{};
+	const int clampedMaxRows = maxRows < 1 ? 1 : maxRows;
+	const int clampedMaxCols = maxCols < 1 ? 1 : maxCols;
+	const int clampedRowsHalf = rowsHalf < 0 ? 0 : (rowsHalf > 1 ? 1 : rowsHalf);
+	const int requestedCols = rangeCols < 1 ? 1 : rangeCols;
+
+	const int rMin = std::max(0, plantRow - clampedRowsHalf);
+	const int rMax = std::min(clampedMaxRows - 1, plantRow + clampedRowsHalf);
+	for (int r = rMin; r <= rMax && plan.rowCount < 3; ++r)
+	{
+		plan.rows[plan.rowCount++] = {r, r == plantRow ? 0.0f : 0.04f};
+	}
+
+	plan.minCol = std::min(clampedMaxCols - 1, std::max(0, plantCol + 1));
+	plan.maxCol = std::min(clampedMaxCols - 1, std::max(0, plantCol + requestedCols));
+
+	const int availCols = std::max(0, (clampedMaxCols - 1) - plantCol);
+	const int availPx = availCols * LAWN_TILE_WIDTH + (LAWN_TILE_WIDTH / 2);
+	const int nominalPx = requestedCols * LAWN_TILE_WIDTH + 20;
+	const float rawScaleX = static_cast<float>(availPx) / static_cast<float>(nominalPx);
+	plan.scaleX = std::clamp(rawScaleX, 0.35f, 1.0f);
+	plan.scaleY = clampedMaxRows >= 6 ? 0.90f : 1.0f;
+	return plan;
+}
 }

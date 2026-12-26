@@ -138,6 +138,50 @@ void SideTableLifecycle()
 	SnapdragonSideTable::ClearBoard(b2);
 	assert(SnapdragonSideTable::TotalEntryCount() == 0);
 }
+
+void BreathVisualCoverageAndClamping()
+{
+	// 0-2 star interior (col=2, row=2, 5-row): 3 rows (1,2,3) x 2 cols (3..4), full scale.
+	const auto p2 = SnapdragonRules::ComputeBreathVisualPlan(2, 2, 5, 2, 1);
+	assert(p2.rowCount == 3);
+	assert(p2.rows[0].targetRow == 1 && std::fabs(p2.rows[0].initialPhase - 0.04f) < 1e-5f);
+	assert(p2.rows[1].targetRow == 2 && p2.rows[1].initialPhase == 0.0f);
+	assert(p2.rows[2].targetRow == 3 && std::fabs(p2.rows[2].initialPhase - 0.04f) < 1e-5f);
+	assert(p2.minCol == 3 && p2.maxCol == 4);
+	assert(std::fabs(p2.scaleX - 1.0f) < 1e-5f && std::fabs(p2.scaleY - 1.0f) < 1e-5f);
+
+	// 3-star interior (col=2, row=2, 5-row): 3 rows (1,2,3) x 3 cols (3..5), full scale.
+	const auto p3 = SnapdragonRules::ComputeBreathVisualPlan(2, 2, 5, 3, 1);
+	assert(p3.rowCount == 3 && p3.minCol == 3 && p3.maxCol == 5);
+	assert(std::fabs(p3.scaleX - 1.0f) < 1e-5f);
+
+	// Top row (row=0): strictly 2 rows (0, 1), never overflows above row 0.
+	const auto top = SnapdragonRules::ComputeBreathVisualPlan(3, 0, 5, 2, 1);
+	assert(top.rowCount == 2 && top.rows[0].targetRow == 0 && top.rows[1].targetRow == 1);
+	assert(top.rows[0].initialPhase == 0.0f && std::fabs(top.rows[1].initialPhase - 0.04f) < 1e-5f);
+
+	// Bottom row on 5-row map (row=4): strictly 2 rows (3, 4), never overflows below row 4.
+	const auto bot5 = SnapdragonRules::ComputeBreathVisualPlan(3, 4, 5, 2, 1);
+	assert(bot5.rowCount == 2 && bot5.rows[0].targetRow == 3 && bot5.rows[1].targetRow == 4);
+	assert(std::fabs(bot5.scaleY - 1.0f) < 1e-5f);
+
+	// Bottom row on 6-row Pool/Fog map (row=5): strictly 2 rows (4, 5), scaleY=0.90f.
+	const auto bot6 = SnapdragonRules::ComputeBreathVisualPlan(3, 5, 6, 3, 1);
+	assert(bot6.rowCount == 2 && bot6.rows[0].targetRow == 4 && bot6.rows[1].targetRow == 5);
+	assert(std::fabs(bot6.scaleY - 0.90f) < 1e-5f);
+
+	// Right-edge clamping: col=6 (2-col fits full, 3-col clamps), col=7 (both clamp), col=8 (min clamp 0.35).
+	const auto c6_2 = SnapdragonRules::ComputeBreathVisualPlan(6, 2, 5, 2, 1);
+	const auto c6_3 = SnapdragonRules::ComputeBreathVisualPlan(6, 2, 5, 3, 1);
+	const auto c7_2 = SnapdragonRules::ComputeBreathVisualPlan(7, 2, 5, 2, 1);
+	const auto c7_3 = SnapdragonRules::ComputeBreathVisualPlan(7, 2, 5, 3, 1);
+	const auto c8_2 = SnapdragonRules::ComputeBreathVisualPlan(8, 2, 5, 2, 1);
+	assert(c6_2.minCol == 7 && c6_2.maxCol == 8 && std::fabs(c6_2.scaleX - 1.0f) < 1e-5f);
+	assert(c6_3.minCol == 7 && c6_3.maxCol == 8 && c6_3.scaleX > 0.70f && c6_3.scaleX < 0.85f);
+	assert(c7_2.minCol == 8 && c7_2.maxCol == 8 && c7_2.scaleX > 0.60f && c7_2.scaleX < 0.72f);
+	assert(c7_3.minCol == 8 && c7_3.maxCol == 8 && c7_3.scaleX > 0.40f && c7_3.scaleX < 0.52f);
+	assert(c8_2.minCol == 8 && c8_2.maxCol == 8 && std::fabs(c8_2.scaleX - 0.35f) < 1e-5f);
+}
 }
 
 int main()
@@ -147,6 +191,7 @@ int main()
 	StarProgressionAndFormulas();
 	Star3CounterAndGroundArmorIsolation();
 	SideTableLifecycle();
+	BreathVisualCoverageAndClamping();
 	std::puts("SnapdragonTests passed");
 	return 0;
 }

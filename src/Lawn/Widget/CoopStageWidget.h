@@ -23,6 +23,7 @@
 
 #include "widget/Widget.h"
 #include "../Board.h"
+#include "../System/RelayClient.h"
 #include "../System/RelayCoop.h"
 #include "../System/PlantStatusView.h"
 #include "../System/RelayPerks.h"
@@ -85,6 +86,9 @@ public:
 		int buttonWidth, int buttonHeight, int bankBottom);
 	static Sexy::Rect ComputeCoopSpectatorWatchingBarRect(const Sexy::Rect& viewport, const Sexy::Rect& safe,
 		const Sexy::Rect& giftButtonRect, int bankBottom);
+	static std::string FormatObserverStatusMessage(LawnApp& app, RelayClient::SpectatorStatus status);
+	static bool ShouldAppendObserverLiveStatus(char phase, RelayClient::SpectatorStatus status,
+		bool hasSnapshot, bool hasV2View, bool hasIntro);
 
 private:
 	void DrawObserver(Sexy::Graphics* g);

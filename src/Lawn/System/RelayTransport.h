@@ -42,6 +42,7 @@ public:
 	virtual void SetSpectatorToken(std::string_view) {}
 	virtual std::size_t PollSpectator(std::span<char>) { return 0; }
 	virtual bool SendSpectator(std::string_view) { return false; }
+	virtual std::uint32_t NextLanSpectatorUploadSequence() { return 0; }
 	virtual bool SendSyncV2(std::span<const std::uint8_t>) { return false; }
 	virtual std::ptrdiff_t PollSyncV2(std::span<std::uint8_t>) { return 0; }
 	virtual bool TakeSyncV2ReqIframe(std::uint8_t&, std::uint16_t&) { return false; }

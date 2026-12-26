@@ -2858,6 +2858,21 @@ struct RelayClient::State
 		view.encodedBytes = view.encodedPeak = view.receivedBytes = view.receivedPeak = view.uploadBytes = 0;
 	}
 
+	uint32_t NextLanSpectatorUploadFrame()
+	{
+		if (transport)
+		{
+			if (const uint32_t seq = transport->NextLanSpectatorUploadSequence(); seq != 0)
+			{
+				spectator.uploadFrame = seq;
+				return seq;
+			}
+		}
+		if (++spectator.uploadFrame == 0)
+			++spectator.uploadFrame;
+		return spectator.uploadFrame;
+	}
+
 	void PumpLanSpectatorRawUpload()
 	{
 		auto& view = spectator;
@@ -2869,7 +2884,7 @@ struct RelayClient::State
 					break;
 				view.upload.swap(view.latest);
 				view.uploadOffset = 0;
-				++view.uploadFrame;
+				NextLanSpectatorUploadFrame();
 			}
 			const auto length = std::min(SpectatorFragmentBytes, view.upload.size() - view.uploadOffset);
 			std::string packet(1, '\2');
@@ -3015,7 +3030,7 @@ struct RelayClient::State
 					break;
 				view.upload.swap(view.latest);
 				view.uploadOffset = 0;
-				++view.uploadFrame;
+				NextLanSpectatorUploadFrame();
 			}
 			const auto length = std::min(SpectatorFragmentBytes, view.upload.size() - view.uploadOffset);
 			if (view.sendCredit < length + SpectatorUploadHeader)
@@ -5011,9 +5026,17 @@ struct RelayClient::State
 				match = room.result;
 			}
 			activeMowerRows = mowerRows;
-			if ((!TeammatePhase() || room.result != 'R') && !ObserverSpectatePhase() &&
-				(!spectator.token.empty() || spectator.pendingTarget))
-				ClearSpectator();
+			const bool stopSpectateTransport = !SpectateTransportPhase() ||
+				(!ObserverSpectatePhase() && room.phase == 'P' && room.result != 'R');
+			if (stopSpectateTransport)
+			{
+				if (!spectator.token.empty() || spectator.pendingTarget)
+					ClearSpectator();
+			}
+			else if ((!TeammatePhase() || room.result != 'R') && !ObserverSpectatePhase() && spectator.pendingTarget)
+			{
+				RequestSpectatorTarget(0, 0, now);
+			}
 			else if (ObserverSpectatePhase() && spectator.pendingTarget &&
 				((spectator.displayMatch && spectator.displayMatch != room.match) ||
 				 (spectator.introMatch && spectator.introMatch != room.match)))
@@ -9156,7 +9179,9 @@ bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std:
 		introView.curr->intro->revealTick != 60 || introView.curr->intro->revealCard != static_cast<uint8_t>(expectedCard))
 		return fail("Observer did not retain Mutator Reveal CoopIntro state");
 
-	// 3) Playing (P): STATE + HELD_AUGMENTS stay healthy; first RS frame takes over cleanly and blocks late CoopIntro oscillation.
+	// 3) Playing (P): STATE + HELD_AUGMENTS stay healthy; CoopIntro during ReadySetPlant stays Watching without top-bar WAIT,
+	//    while genuine 3.5s/5.0s silence transitions Waiting -> Unavailable with matching status messages;
+	//    then first RS frame takes over cleanly and blocks late CoopIntro oscillation.
 	const uint64_t t2 = SDL_GetTicks();
 	if (!feed({
 		"EXTENSIONS",
@@ -9171,6 +9196,33 @@ bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std:
 		"OK",
 	}, t2))
 		return false;
+
+	client.mState->spectator.lastFrameAt = SDL_GetTicks();
+	if (client.GetSpectatorStatus() != SpectatorStatus::Watching)
+		return fail("Observer in Playing with fresh CoopIntro did not stay Watching");
+	if (CoopStageWidget::ShouldAppendObserverLiveStatus('P', SpectatorStatus::Watching, false, false, true) ||
+		CoopStageWidget::ShouldAppendObserverLiveStatus('R', SpectatorStatus::Watching, false, false, true))
+		return fail("Top status bar appended wait suffix during healthy CoopIntro transition");
+	{
+		const uint64_t nowStale = SDL_GetTicks();
+		const uint64_t staleWait = (nowStale - 3600) ? (nowStale - 3600) : (nowStale - 3601);
+		client.mState->spectator.lastFrameAt = staleWait;
+		if (client.GetSpectatorStatus() != SpectatorStatus::Waiting)
+			return fail("Observer did not transition to Waiting after 3.6s silence");
+		if (!CoopStageWidget::ShouldAppendObserverLiveStatus('P', SpectatorStatus::Waiting, false, false, true) ||
+			CoopStageWidget::FormatObserverStatusMessage(app, SpectatorStatus::Waiting) !=
+				app.GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view..."))
+			return fail("Top status bar did not format Waiting message during 3.6s stall");
+		const uint64_t staleUnavail = (nowStale - 5100) ? (nowStale - 5100) : (nowStale - 5101);
+		client.mState->spectator.lastFrameAt = staleUnavail;
+		if (client.GetSpectatorStatus() != SpectatorStatus::Unavailable)
+			return fail("Observer did not transition to Unavailable after 5.1s silence");
+		if (!CoopStageWidget::ShouldAppendObserverLiveStatus('P', SpectatorStatus::Unavailable, false, false, true) ||
+			CoopStageWidget::FormatObserverStatusMessage(app, SpectatorStatus::Unavailable) !=
+				app.GetString("RELAY_SPECTATOR_UNAVAILABLE", "Spectating is unavailable. Select a player to retry."))
+			return fail("Top status bar did not format Unavailable message during 5.1s stall");
+		client.mState->spectator.lastFrameAt = SDL_GetTicks();
+	}
 
 	RelaySyncV2::SyncFramePayloadV2 payload{};
 	payload.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_2_NIGHT);
@@ -9197,6 +9249,324 @@ bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std:
 		return fail("Late CoopIntro packet oscillated/disrupted active SyncV2 battle view");
 
 	return true;
+}
+
+bool RelayClient::RunLanIntroToSyncV2UploadSelfTest(LawnApp& app, Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+#ifndef _WIN32
+	(void)app;
+	(void)board;
+	return true;
+#else
+	WSADATA wsa{};
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return fail("WSAStartup failed");
+
+	SOCKET tcpListen = INVALID_SOCKET;
+	SOCKET tcpAccepted = INVALID_SOCKET;
+	SOCKET udpRecv = INVALID_SOCKET;
+	const auto savedScene = app.mGameScene;
+	const bool savedV2Publish = RelaySyncV2::IsSyncV2PublishEnabled();
+	const bool savedV2Capture = RelaySyncV2::IsSyncV2CaptureActive();
+	auto cleanup = [&]() {
+		app.mGameScene = savedScene;
+		RelaySyncV2::SetSyncV2PublishEnabled(savedV2Publish);
+		RelaySyncV2::SetSyncV2CaptureActive(savedV2Capture);
+		if (udpRecv != INVALID_SOCKET) closesocket(udpRecv);
+		if (tcpAccepted != INVALID_SOCKET) closesocket(tcpAccepted);
+		if (tcpListen != INVALID_SOCKET) closesocket(tcpListen);
+		WSACleanup();
+	};
+
+	auto bindLoopback = [](int type, int proto, SOCKET& outSock, unsigned short& outPort) -> bool {
+		outSock = ::socket(AF_INET, type, proto);
+		if (outSock == INVALID_SOCKET) return false;
+		sockaddr_in addr{};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		addr.sin_port = 0;
+		if (bind(outSock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
+			return false;
+		int len = sizeof(addr);
+		if (getsockname(outSock, reinterpret_cast<sockaddr*>(&addr), &len) != 0)
+			return false;
+		outPort = ntohs(addr.sin_port);
+		return true;
+	};
+
+	unsigned short tcpPort = 0, udpPort = 0;
+	if (!bindLoopback(SOCK_STREAM, IPPROTO_TCP, tcpListen, tcpPort) || listen(tcpListen, 1) != 0 ||
+		!bindLoopback(SOCK_DGRAM, IPPROTO_UDP, udpRecv, udpPort))
+	{
+		cleanup();
+		return fail("Failed to bind local loopback sockets");
+	}
+	u_long nb = 1;
+	ioctlsocket(udpRecv, FIONBIO, &nb);
+	ioctlsocket(tcpListen, FIONBIO, &nb);
+
+	auto state = std::make_unique<State>();
+	state->roomMode = true;
+	state->expectedRoom = "TEST01";
+	state->localExtensions = ExtensionPlants::Versions{};
+	state->joined = true;
+	state->hasRoomSnapshot = true;
+	state->room.id = "TEST01";
+	state->room.match = 1;
+	state->room.phase = 'L';
+	state->room.result = 'R';
+	state->room.self = 1;
+	state->room.host = 1;
+	state->room.capacity = 2;
+	state->room.port = tcpPort;
+	state->room.allowSpectate = true;
+	state->transport = MakeRelayTcpTransport("127.0.0.1", tcpPort);
+	if (!state->transport || !state->transport->Start())
+	{
+		cleanup();
+		return fail("Failed to start TcpRelayTransport on loopback");
+	}
+	std::array<char, 64> scratch{};
+	for (int i = 0; i < 50 && tcpAccepted == INVALID_SOCKET; ++i)
+	{
+		tcpAccepted = accept(tcpListen, nullptr, nullptr);
+		state->transport->Poll(scratch);
+		if (tcpAccepted == INVALID_SOCKET) SDL_Delay(1);
+	}
+	for (int i = 0; i < 20; ++i)
+		state->transport->Poll(scratch);
+	if (tcpAccepted == INVALID_SOCKET || !state->transport->IsActive())
+	{
+		cleanup();
+		return fail("Loopback TCP transport did not connect");
+	}
+
+	RelayClient client(std::move(state));
+	const uint64_t t0 = SDL_GetTicks();
+	const std::string tokenAHex = "0123456789abcdef0123456789abcdef";
+	const std::string tokenBHex = "fedcba9876543210fedcba9876543210";
+	auto hexToBytes = [](std::string_view hex) {
+		std::string out;
+		for (size_t i = 0; i + 1 < hex.size(); i += 2)
+		{
+			unsigned v = 0;
+			std::from_chars(hex.data() + i, hex.data() + i + 2, v, 16);
+			out.push_back(static_cast<char>(v));
+		}
+		return out;
+	};
+	const std::string tokenA = hexToBytes(tokenAHex);
+	const std::string tokenB = hexToBytes(tokenBHex);
+
+	auto feedLines = [&](std::initializer_list<std::string> lines, uint64_t now) -> bool {
+		std::string_view failure = "invalid_room_line";
+		for (const auto& line : lines)
+		{
+			if (!client.mState->HandleRoomLine(&board, line, now, failure))
+			{
+				outError = "HandleRoomLine failed (" + std::string(failure) + "): " + line;
+				return false;
+			}
+		}
+		return true;
+	};
+
+	// 1) Acquire LAN SPECTATE token + demand in Loading, then verify repeated ROOM L / ROOM C snapshots do NOT call ClearSpectator().
+	if (!feedLines({std::format("SPECTATE {} 1 {} lan", tokenAHex, udpPort)}, t0))
+	{
+		cleanup();
+		return false;
+	}
+	const uint32_t initialGen = client.mState->spectator.generation;
+	const std::string roomL = std::format("ROOM L 1 2 1 {} 0 1 1 0 0 726f6f6d TEST01 - R", tcpPort);
+	const std::string roomC = std::format("ROOM C 1 2 1 {} 0 1 1 0 0 726f6f6d TEST01 - R", tcpPort);
+	for (const std::string& roomLine : {roomL, roomL, roomC, roomC})
+	{
+		if (!feedLines({
+			"EXTENSIONS",
+			"MEMBER 1 101 1 1 0 486f7374 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			roomLine,
+			"OK",
+		}, SDL_GetTicks()))
+		{
+			cleanup();
+			return false;
+		}
+		if (client.mState->spectator.token != tokenA || !client.mState->spectator.demand ||
+			client.mState->spectator.generation != initialGen)
+		{
+			cleanup();
+			return fail("ROOM L/C snapshot unexpectedly cleared LAN 1P spectator token/demand or bumped generation");
+		}
+	}
+
+	struct ReceivedFrame
+	{
+		std::string token;
+		uint32_t seq = 0;
+		std::string firstPayload;
+	};
+	auto drainUdpFrames = [&](std::vector<ReceivedFrame>& out) {
+		std::array<char, 1500> buf{};
+		for (int i = 0; i < 64; ++i)
+		{
+			const int n = recv(udpRecv, buf.data(), static_cast<int>(buf.size()), 0);
+			if (n <= 23) break;
+			if (buf[0] != '\2') continue;
+			const std::string tok(buf.data() + 1, 16);
+			const uint32_t seq = SpectatorNumber(buf.data() + 17);
+			const uint8_t idx = static_cast<uint8_t>(buf[21]);
+			if (idx == 0)
+				out.push_back({tok, seq, std::string(buf.data() + 23, static_cast<size_t>(n - 23))});
+		}
+	};
+
+	// 2) Send 20 CoopIntro v10 frames in SCENE_LEVEL_INTRO -> expect UDP \2 sequences 1..20 with tokenA.
+	app.mGameScene = SCENE_LEVEL_INTRO;
+	RelaySyncV2::SetSyncV2PublishEnabled(true);
+	std::vector<ReceivedFrame> introFrames;
+	for (int i = 0; i < 20; ++i)
+	{
+		client.mState->spectator.nextIntroCaptureMs = 0;
+		client.mState->PublishSpectator(board);
+		for (int pump = 0; pump < 8 && !client.mState->spectator.upload.empty(); ++pump)
+			client.mState->PumpLanSpectatorRawUpload();
+		drainUdpFrames(introFrames);
+	}
+	if (introFrames.size() != 20)
+	{
+		cleanup();
+		return fail("Expected 20 CoopIntro UDP frames, got " + std::to_string(introFrames.size()));
+	}
+	for (uint32_t i = 0; i < 20; ++i)
+	{
+		if (introFrames[i].token != tokenA || introFrames[i].seq != i + 1)
+		{
+			cleanup();
+			return fail("CoopIntro frame " + std::to_string(i) + " had unexpected seq=" + std::to_string(introFrames[i].seq));
+		}
+	}
+
+	// 3) Switch to SCENE_PLAYING -> first RS I-frame must continue monotonically at seq == 21.
+	const std::string roomP = std::format("ROOM P 1 2 1 {} 0 1 1 0 0 726f6f6d TEST01 - R", tcpPort);
+	if (!feedLines({
+		"EXTENSIONS",
+		"MEMBER 1 101 1 1 0 486f7374 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		roomP,
+		"OK",
+	}, SDL_GetTicks()))
+	{
+		cleanup();
+		return false;
+	}
+	app.mGameScene = SCENE_PLAYING;
+	std::vector<ReceivedFrame> battleFrames;
+	for (int attempt = 0; attempt < 100 && battleFrames.empty(); ++attempt)
+	{
+		client.mState->PublishSpectator(board);
+		drainUdpFrames(battleFrames);
+		if (battleFrames.empty()) SDL_Delay(2);
+	}
+	if (battleFrames.empty() || battleFrames[0].token != tokenA || battleFrames[0].seq != 21 ||
+		battleFrames[0].firstPayload.size() < 2 ||
+		battleFrames[0].firstPayload[0] != 'R' || battleFrames[0].firstPayload[1] != 'S')
+	{
+		cleanup();
+		return fail("First SyncV2 RS I-frame did not continue at seq=21 (got count=" +
+			std::to_string(battleFrames.size()) +
+			(battleFrames.empty() ? "" : ", seq=" + std::to_string(battleFrames[0].seq)) + ")");
+	}
+	uint32_t expectedNextSeq = battleFrames.back().seq + 1;
+
+	// 4) SendSyncV2CursorSub and SendSyncV2Nack must continue monotonically (22, 23).
+	std::vector<ReceivedFrame> ctrlFrames;
+	if (!client.mState->transport->SendSyncV2CursorSub(1, 1, 1, 1, 0) ||
+		!client.mState->transport->SendSyncV2Nack(0, 1, 1))
+	{
+		cleanup();
+		return fail("SendSyncV2CursorSub/SendSyncV2Nack failed on loopback");
+	}
+	drainUdpFrames(ctrlFrames);
+	if (ctrlFrames.size() != 2 || ctrlFrames[0].seq != expectedNextSeq || ctrlFrames[1].seq != expectedNextSeq + 1)
+	{
+		cleanup();
+		return fail("RC/RN control frames did not follow monotonic sequence");
+	}
+	expectedNextSeq += 2;
+
+	// 5) Transient empty token followed by same tokenA must NOT reset sequence back to 1.
+	client.mState->transport->SetSpectatorToken("");
+	client.mState->transport->SetSpectatorToken(tokenA);
+	ctrlFrames.clear();
+	if (!client.mState->transport->SendSyncV2Nack(0, 1, 2))
+	{
+		cleanup();
+		return fail("SendSyncV2Nack failed after same-token restore");
+	}
+	drainUdpFrames(ctrlFrames);
+	if (ctrlFrames.size() != 1 || ctrlFrames[0].token != tokenA || ctrlFrames[0].seq != expectedNextSeq)
+	{
+		cleanup();
+		return fail("Transient empty token + same tokenA reset upload sequence");
+	}
+	++expectedNextSeq;
+
+	// 6) Transition to Finished defeat cutscene ('F' / 'D' + SCENE_ZOMBIES_WON):
+	//    1P token & demand stay intact, artificial pendingTarget is cleared, and CoopIntro continues monotonically.
+	client.mState->spectator.pendingTarget = 2;
+	client.mState->spectator.pendingPeerId = 202;
+	const std::string roomF = std::format("ROOM F 1 2 1 {} 0 1 1 0 0 726f6f6d TEST01 - D", tcpPort);
+	if (!feedLines({
+		"EXTENSIONS",
+		"MEMBER 1 101 1 1 0 486f7374 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+		roomF,
+		"OK",
+	}, SDL_GetTicks()))
+	{
+		cleanup();
+		return false;
+	}
+	if (client.mState->spectator.token != tokenA || !client.mState->spectator.demand ||
+		client.mState->spectator.pendingTarget != 0)
+	{
+		cleanup();
+		return fail("ROOM F defeat phase did not preserve 1P token/demand or clear pendingTarget");
+	}
+	app.mGameScene = SCENE_ZOMBIES_WON;
+	client.mState->spectator.nextIntroCaptureMs = 0;
+	std::vector<ReceivedFrame> defeatFrames;
+	client.mState->PublishSpectator(board);
+	for (int pump = 0; pump < 8 && !client.mState->spectator.upload.empty(); ++pump)
+		client.mState->PumpLanSpectatorRawUpload();
+	drainUdpFrames(defeatFrames);
+	if (defeatFrames.size() != 1 || defeatFrames[0].token != tokenA || defeatFrames[0].seq != expectedNextSeq)
+	{
+		cleanup();
+		return fail("SCENE_ZOMBIES_WON CoopIntro did not continue monotonically after RS");
+	}
+
+	// 7) Cross-stage brand-new tokenB resets upload sequence cleanly to 1.
+	client.mState->transport->SetSpectatorToken(tokenB);
+	ctrlFrames.clear();
+	if (!client.mState->transport->SendSyncV2Nack(0, 1, 1))
+	{
+		cleanup();
+		return fail("SendSyncV2Nack failed after switching to new tokenB");
+	}
+	drainUdpFrames(ctrlFrames);
+	if (ctrlFrames.size() != 1 || ctrlFrames[0].token != tokenB || ctrlFrames[0].seq != 1)
+	{
+		cleanup();
+		return fail("New cross-stage tokenB did not reset upload sequence to 1");
+	}
+
+	cleanup();
+	return true;
+#endif
 }
 
 bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError)

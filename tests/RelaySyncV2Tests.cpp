@@ -1820,6 +1820,66 @@ void ObserverLobbyStartSyncAndNoFalseReconnect(LawnApp& app)
 	}
 }
 
+void LanIntroToSyncV2UploadSequenceMonotonicity(LawnApp& app)
+{
+	CaptureFixture f(app);
+	std::string err;
+	if (!RelayClient::RunLanIntroToSyncV2UploadSelfTest(app, f.board, err))
+	{
+		std::fprintf(stderr, "RunLanIntroToSyncV2UploadSelfTest failed: %s\n", err.c_str());
+		CHECK(false);
+	}
+}
+
+void ObserverPlayingIntroStatusAndGenuineUnavailable(LawnApp& app)
+{
+	using Status = RelayClient::SpectatorStatus;
+	// Healthy watching with CoopIntro / SyncV2 / Snapshot must never append wait suffix in Playing ('P') or Score Prep ('R').
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Watching, false, false, true));
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Watching, false, true, false));
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Watching, true, false, false));
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('R', Status::Watching, false, false, true));
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('C', Status::Unavailable, false, false, false));
+	CHECK(!CoopStageWidget::ShouldAppendObserverLiveStatus('L', Status::Waiting, false, false, false));
+
+	// Missing view or non-Watching status in 'P'/'R' must append matching status suffix.
+	CHECK(CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Watching, false, false, false));
+	CHECK(CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Waiting, false, false, true));
+	CHECK(CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Unavailable, false, false, true));
+	CHECK(CoopStageWidget::ShouldAppendObserverLiveStatus('R', Status::Unavailable, false, false, true));
+	CHECK(CoopStageWidget::ShouldAppendObserverLiveStatus('P', Status::Reconnecting, false, true, false));
+
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::Waiting) ==
+		app.GetString("RELAY_SPECTATOR_WAIT", "Connecting to teammate view..."));
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::Unavailable) ==
+		app.GetString("RELAY_SPECTATOR_UNAVAILABLE", "Spectating is unavailable. Select a player to retry."));
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::Reconnecting) ==
+		app.GetString("RELAY_SPECTATOR_RECONNECT", "Teammate is reconnecting..."));
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::Left) ==
+		app.GetString("RELAY_SPECTATOR_LEFT", "Teammate left. Select another view."));
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::Disabled) ==
+		app.GetString("RELAY_SPECTATOR_DISABLED", "Spectating is disabled on this server."));
+	CHECK(CoopStageWidget::FormatObserverStatusMessage(app, Status::VersionMismatch) ==
+		app.GetString("RELAY_SPECTATOR_VERSION", "Spectating requires compatible client versions."));
+
+	// 4:3 (800x600) and widescreen (1120x600) long UNAVAILABLE text status bar layout must stay within safe bounds
+	// and never overlap Leave Room or any of the 4 teammate avatar buttons.
+	for (const Sexy::Rect vp : {Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT), Sexy::Rect(-160, 0, 1120, BOARD_HEIGHT)})
+	{
+		const auto layout = CoopStageWidget::ObserverOverlayLayout::Compute(vp, vp, 4, 140, 87);
+		for (const int textW : {460, 620, 720})
+		{
+			const Sexy::Rect bar = layout.ComputeStatusBarRect(false, 0, textW);
+			CHECK(bar.mX >= 100);
+			CHECK(bar.mX + bar.mWidth <= 736);
+			CHECK(bar.mWidth >= 432);
+			CHECK(!bar.Intersects(layout.leaveRect));
+			for (int i = 0; i < 4; ++i)
+				CHECK(!bar.Intersects(layout.avatars.GetTeammateAvatarRect(i, false, false)));
+		}
+	}
+}
+
 void CattailHomingCurveAndBloomerangTurnaround(LawnApp& app)
 {
 	// 1) Cattail MOTION_HOMING: verify curved velocity-vector steering matches native Projectile.cpp:1391-1416
@@ -4309,6 +4369,10 @@ int main(int argc, char** argv)
 	std::puts("ObserverFullLifecycleAndReadOnlyBlocking passed");
 	ObserverLobbyStartSyncAndNoFalseReconnect(*app);
 	std::puts("ObserverLobbyStartSyncAndNoFalseReconnect passed");
+	LanIntroToSyncV2UploadSequenceMonotonicity(*app);
+	std::puts("LanIntroToSyncV2UploadSequenceMonotonicity passed");
+	ObserverPlayingIntroStatusAndGenuineUnavailable(*app);
+	std::puts("ObserverPlayingIntroStatusAndGenuineUnavailable passed");
 	CattailHomingCurveAndBloomerangTurnaround(*app);
 	std::puts("CattailHomingCurveAndBloomerangTurnaround passed");
 	FastDisplacementZombieAtomicHandoffs(*app);

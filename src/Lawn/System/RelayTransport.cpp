@@ -142,6 +142,18 @@ public:
 	void SetSpectatorToken(std::string_view token) override
 	{
 		mSpectatorToken.assign(token);
+		if (!token.empty() && token != mLastNonEmptySpectatorToken)
+		{
+			mLanUploadSeq = 0;
+			mLastNonEmptySpectatorToken.assign(token);
+		}
+	}
+
+	std::uint32_t NextLanSpectatorUploadSequence() override
+	{
+		if (++mLanUploadSeq == 0)
+			++mLanUploadSeq;
+		return mLanUploadSeq;
 	}
 
 	bool SendSyncV2(std::span<const std::uint8_t> frame) override
@@ -223,6 +235,8 @@ public:
 		mConnecting = false;
 		mOutgoing.clear();
 		mSpectatorToken.clear();
+		mLastNonEmptySpectatorToken.clear();
+		mLanUploadSeq = 0;
 	}
 
 private:
@@ -232,7 +246,7 @@ private:
 		constexpr std::size_t kFragmentLimit = 28;
 		if (mSpectatorToken.size() != 16 || payload.empty() || payload.size() > kFragmentBytes * kFragmentLimit)
 			return false;
-		const std::uint32_t seq = ++mLanV2UploadSeq;
+		const std::uint32_t seq = NextLanSpectatorUploadSequence();
 		const std::size_t parts = (payload.size() + kFragmentBytes - 1) / kFragmentBytes;
 		for (std::size_t idx = 0; idx < parts; ++idx)
 		{
@@ -259,7 +273,8 @@ private:
 	SOCKET mSpectatorSocket = INVALID_SOCKET;
 	unsigned short mSpectatorPort = 0;
 	std::string mSpectatorToken;
-	std::uint32_t mLanV2UploadSeq = 0;
+	std::string mLastNonEmptySpectatorToken;
+	std::uint32_t mLanUploadSeq = 0;
 	bool mWinsock = false;
 	bool mConnecting = false;
 	bool mConnectionRefused = false;

@@ -3987,6 +3987,8 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, flo
 	draw.SetScale(std::clamp(Q8ToFloat(sprite.scale_x_q8), -4.0f, 4.0f),
 		std::clamp(Q8ToFloat(sprite.scale_y_q8), -4.0f, 4.0f), x, y);
 	anim->SetPosition(x, y);
+	if (sprite.asset_hash == REANIM_SNAPDRAGON_FIRE || sprite.asset_hash == REANIM_SNAPDRAGON_BURST)
+		anim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
 	CustomSpriteEntry frameView = sprite;
 	frameView.frame_idx = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(interpFrame)), 0, 65535));
 	anim->mAnimTime = SpritePhase(frameView, *anim);
