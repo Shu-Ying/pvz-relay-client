@@ -1129,7 +1129,9 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
         }
         if (mBoard)
             PuppeteerSideTable::GetOrCreate(*this).boss = theType == ZOMBIE_PUPPETEER ? 1 : 11;
-        mBodyHealth = theType == ZOMBIE_PUPPETEER ? 13500 : 2700;
+        mBodyHealth = theType == ZOMBIE_PUPPETEER
+            ? ActiveGameConfig::PuppeteerBossHp()
+            : ActiveGameConfig::PuppeteerPuppetHp();
         break;
 
 	case ZombieType::ZOMBIE_NORMAL:

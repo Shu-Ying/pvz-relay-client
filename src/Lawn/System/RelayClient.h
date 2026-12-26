@@ -515,6 +515,7 @@ public:
 	static bool ResumeCoinSettlementForTest(int port, std::string_view reason, bool expectSave);
 #endif
 	static bool RunKickVoteSelfTest(std::string& outError);
+	static bool RunPuppeteerSelfTest(Board& board, std::string& outError);
 	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
 		bool (*exchangeGift)(std::string_view, std::string&, std::string&));
 

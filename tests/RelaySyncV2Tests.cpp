@@ -4738,6 +4738,20 @@ int main(int argc, char** argv)
 			z2.mApp = app.get();
 			PuppeteerSideTable::GetOrCreate(z2).boss = 11;
 			CHECK(PuppeteerSideTable::BoardEntryCount(&f.board) == 1);
+
+			// Verify RelayClient Puppeteer ClearMatch, config bounds, HP clamping & CLEAR ordering.
+			f.board.mNumWaves = 1;
+			f.board.mCurrentWave = 1;
+			f.board.mRiseFromGraveCounter = 0;
+			z2.mDead = true;
+			f.board.ProcessDeleteQueue();
+			std::string puppeteerErr;
+			if (!RelayClient::RunPuppeteerSelfTest(f.board, puppeteerErr))
+			{
+				std::fprintf(stderr, "RunPuppeteerSelfTest failed: %s\n", puppeteerErr.c_str());
+				std::abort();
+			}
+			std::puts("RelayClient::RunPuppeteerSelfTest passed");
 			// Destroying CaptureFixture invokes ~Board() -> ClearBoard().
 		}
 		CHECK(PuppeteerSideTable::TotalEntryCount() == 0);

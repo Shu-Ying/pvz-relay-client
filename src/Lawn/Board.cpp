@@ -4966,9 +4966,15 @@ bool Board::CanAddBobSled()
 
 Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generation, int bossHp, int puppetHp)
 {
+    const int maxBossHp = ActiveGameConfig::PuppeteerBossHp();
+    const int maxPuppetHp = ActiveGameConfig::PuppeteerPuppetHp();
+    if (bossHp < 0)
+        bossHp = maxBossHp;
+    if (puppetHp < 0)
+        puppetHp = maxPuppetHp;
     if (mApp->mGameScene != SCENE_PLAYING || row < 0 || row >= MAX_GRID_SIZE_Y ||
         col < 0 || col >= 9 || !RowCanHaveZombieType(row, ZOMBIE_NORMAL) ||
-        bossHp <= 0 || bossHp > 13500 || puppetHp < 0 || puppetHp > 2700 ||
+        bossHp <= 0 || bossHp > maxBossHp || puppetHp < 0 || puppetHp > maxPuppetHp ||
         (generation != 0 && !mApp->mRelay))
         return nullptr;
     for (auto* z : mZombies)
@@ -4985,7 +4991,7 @@ Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generatio
     st.network = generation != 0;
     st.generation = generation;
     boss->mBodyHealth = bossHp;
-    boss->mBodyMaxHealth = 13500;
+    boss->mBodyMaxHealth = maxBossHp;
     st.puppetHP = puppetHp;
     boss->mPosX = static_cast<float>(GridToPixelX(col, row));
     boss->mX = static_cast<int>(boss->mPosX);

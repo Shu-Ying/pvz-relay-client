@@ -16,7 +16,7 @@ PrototypeMotion GetPrototypeMotion(int age, int tick, int window, int travel)
         return PrototypeMotion::Enter;
     if (age <= PrototypeArrivalTicks)
         return PrototypeMotion::Summon;
-    if (window == 800)
+    if (window > 0 && travel == 0)
         return PrototypeMotion::Exposed;
     if (window > 0 && travel > 0)
     {
@@ -41,8 +41,8 @@ bool Zombie::PrototypeVulnerable() const
         return false;
     if (st->boss == 1)
         return (st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER)
-            ? (!st->departing && mZombieAge > PrototypeArrivalTicks && st->window == 800)
-            : st->window > 0;
+            ? (!st->departing && mZombieAge > PrototypeArrivalTicks && st->window > 0 && st->travelTicks == 0)
+            : (st->window > 0 && st->travelTicks == 0);
     return st->boss == 11;
 }
 
@@ -84,8 +84,10 @@ void Zombie::CancelPrototypePulls()
 
 void Zombie::UpdatePrototypeBoss()
 {
-    constexpr int NetworkVisitTicks = 3000;
-    constexpr int NetworkSummonInterval = 700;
+    const int maxPuppetHp = ActiveGameConfig::PuppeteerPuppetHp();
+    const int networkVisitTicks = ActiveGameConfig::PuppeteerVisitDurationTicks();
+    const int exposedWindowTicks = ActiveGameConfig::PuppeteerExposedWindowTicks();
+    const int networkSummonInterval = ActiveGameConfig::PuppeteerSummonIntervalTicks();
     auto* st = PuppeteerSideTable::TryGet(*this);
     if (!st || mApp->mGameScene != SCENE_PLAYING || st->departureReady)
         return;
@@ -342,7 +344,7 @@ void Zombie::UpdatePrototypeBoss()
             return;
         }
         if (st->network && !st->departing &&
-            (mZombieAge >= PrototypeArrivalTicks + NetworkVisitTicks ||
+            (mZombieAge >= PrototypeArrivalTicks + networkVisitTicks ||
              mBoard->RelayWavesCleared()))
         {
             for (auto* z : mBoard->mZombies)
@@ -351,7 +353,7 @@ void Zombie::UpdatePrototypeBoss()
                 if (zst && zst->boss == 11 && !z->mDead &&
                     zst->parent == mBoard->ZombieGetID(this))
                 {
-                    st->puppetHP = std::clamp(z->mBodyHealth, 0, 2700);
+                    st->puppetHP = std::clamp(z->mBodyHealth, 0, maxPuppetHp);
                     z->DieNoLoot();
                 }
             }
@@ -366,7 +368,7 @@ void Zombie::UpdatePrototypeBoss()
         }
         if ((st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !st->departing &&
             st->window == 0 &&
-            (mZombieAge - PrototypeArrivalTicks) % NetworkSummonInterval == 0)
+            (mZombieAge - PrototypeArrivalTicks) % networkSummonInterval == 0)
         {
             Zombie::PreloadZombieResources(ZOMBIE_NORMAL);
             if (mBoard->mZombies.HasCapacity())
@@ -388,7 +390,7 @@ void Zombie::UpdatePrototypeBoss()
         }
         if(st->window>0)
         {
-            if(st->window!=800)
+            if(st->travelTicks>0)
             {
                 if(t>200 && t<=200+st->travelTicks)
                 {
@@ -398,9 +400,10 @@ void Zombie::UpdatePrototypeBoss()
             }
             if(t>=st->window)
             {
-                if (st->window == 800)
-                    st->puppetHP = 2700;
+                if (st->travelTicks == 0)
+                    st->puppetHP = maxPuppetHp;
                 st->window=0;
+                st->travelTicks=0;
                 st->tick=0;
                 ++st->skill;
             }
@@ -408,7 +411,7 @@ void Zombie::UpdatePrototypeBoss()
         }
         if(t==1 && st->puppetHP>0)
         {
-            spawn(11,std::max(0,mBoard->PixelToGridXKeepOnBoard(mX+40,mY+40)-2),2700);
+            spawn(11,std::max(0,mBoard->PixelToGridXKeepOnBoard(mX+40,mY+40)-2),maxPuppetHp);
             if (!st) return;
         }
         Zombie* puppet=nullptr;
@@ -418,11 +421,12 @@ void Zombie::UpdatePrototypeBoss()
             if(zst && zst->boss==11 && !z->mDead && !z->IsDeadOrDying() &&
                zst->parent==mBoard->ZombieGetID(this)) puppet=z;
         }
-        if(t==1 && puppet) puppet->mBodyHealth=std::clamp(st->puppetHP,1,2700);
+        if(t==1 && puppet) puppet->mBodyHealth=std::clamp(st->puppetHP,1,maxPuppetHp);
         if(!puppet)
         {
             st->puppetHP=0;
-            st->window=800;
+            st->travelTicks=0;
+            st->window=exposedWindowTicks;
             st->tick=0;
             CancelPrototypePulls();
             return;
@@ -574,7 +578,7 @@ void Zombie::UpdatePrototypeBoss()
         const auto* puppetState = PuppeteerSideTable::TryGet(*puppet);
         if(puppetState && puppetState->tick>=2540)
         {
-            st->puppetHP=std::clamp(puppet->mBodyHealth,0,2700);
+            st->puppetHP=std::clamp(puppet->mBodyHealth,0,maxPuppetHp);
             puppet->DieNoLoot();
             st = PuppeteerSideTable::TryGet(*this);
             if (!st) return;
@@ -598,8 +602,6 @@ void Zombie::UpdatePrototypeBoss()
             const float dy=st->endY-st->startY;
             st->travelTicks=std::max(250,
                 static_cast<int>(std::ceil(std::sqrt(dx*dx+dy*dy)/0.48f)));
-            if(st->travelTicks==400)
-                ++st->travelTicks;
             st->window=400+st->travelTicks;
         }
         return;
@@ -615,7 +617,7 @@ static float PrototypeStageLift(int age, int tick, int window, int travelTicks)
     };
     if(age<=PrototypeEntranceTicks)
         return PrototypeOffscreenLift*(1.0f-ease(age/static_cast<float>(PrototypeEntranceTicks)));
-    if(window>0 && window!=800 && travelTicks>0)
+    if(window>0 && travelTicks>0)
     {
         if(tick<=200)
             return PrototypeOffscreenLift*ease(tick/200.0f);

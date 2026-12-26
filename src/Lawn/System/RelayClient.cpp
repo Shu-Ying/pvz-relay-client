@@ -141,7 +141,7 @@ constexpr uint64_t RelayLobbyResumeMs = 15000;
 constexpr uint64_t RelayMatchResumeMs = 300000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 48;
+constexpr int RelayRoomHandshakeVersion = 49;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -3467,6 +3467,8 @@ struct RelayClient::State
 	void ClearMatch()
 	{
 		ClearSpectator();
+		puppeteer = {};
+		puppeteerLocal = {};
 		damage = {};
 		finishUpdate = {};
 		finishDeadline = 0;
@@ -5401,6 +5403,7 @@ struct RelayClient::State
 			if (!room.hasStage || room.stage.index != stageIndex)
 			{
 				puppeteer = {};
+				puppeteerLocal = {};
 				room.stage.boss = {};
 				bossDamage.clear();
 				counteredBall = 0;
@@ -5439,12 +5442,15 @@ struct RelayClient::State
 		    std::istringstream input(line.substr(10));
 		    PuppeteerInfo info{};
 		    std::string extra;
+		    const unsigned maxBossHp = static_cast<unsigned>(ActiveGameConfig::PuppeteerBossHp());
+		    const unsigned maxPuppetHp = static_cast<unsigned>(ActiveGameConfig::PuppeteerPuppetHp());
 		    if (!(input >> info.match >> info.stage >> info.status >>
 		        info.generation >> info.seat >> info.bossHp >> info.puppetHp) ||
 		        (input >> extra) || info.match != room.match || !room.hasStage ||
+		        room.stage.index <= 0 ||
 		        info.stage != static_cast<uint64_t>(room.stage.index - 1) ||
 		        info.status > 2 || info.seat > 4 ||
-		        info.bossHp > 13500 || info.puppetHp > 2700)
+		        info.bossHp > maxBossHp || info.puppetHp > maxPuppetHp)
 		        return false;
 		    if (info.status != 2 &&
 		        (!info.generation || !info.seat || !info.bossHp))
@@ -7109,6 +7115,8 @@ void RelayClient::PollRoom(Board* board)
         }
         if (localOwner && !BlocksBattle() && board->mApp->mGameScene == SCENE_PLAYING)
         {
+            const unsigned maxBossHp = static_cast<unsigned>(ActiveGameConfig::PuppeteerBossHp());
+            const unsigned maxPuppetHp = static_cast<unsigned>(ActiveGameConfig::PuppeteerPuppetHp());
             if (!local.finished &&
                 (confirmedDeath || (!boss && local.spawned && local.bossHp == 0)))
             {
@@ -7127,18 +7135,33 @@ void RelayClient::PollRoom(Board* board)
                     }
                 if (row >= 0)
                 {
+                    const unsigned spawnBossHp = std::clamp(
+                        local.bossHp > 0 ? std::min(local.bossHp, visit.bossHp) : visit.bossHp,
+                        1u, maxBossHp);
+                    const unsigned spawnPuppetHp = std::clamp(
+                        local.bossHp > 0 ? local.puppetHp : visit.puppetHp,
+                        0u, maxPuppetHp);
                     boss = board->SpawnPuppeteerBoss(
                         row, 7, visit.generation,
-                        static_cast<int>(local.bossHp > 0 ? std::min(local.bossHp, visit.bossHp) : visit.bossHp),
-                        static_cast<int>(local.bossHp > 0 ? local.puppetHp : visit.puppetHp));
+                        static_cast<int>(spawnBossHp),
+                        static_cast<int>(spawnPuppetHp));
+                }
+                else
+                {
+                    // Defensive fallback if no land row exists on this board.
+                    local.bossHp = std::clamp(visit.bossHp, 0u, maxBossHp);
+                    local.puppetHp = std::clamp(visit.puppetHp, 0u, maxPuppetHp);
+                    local.finished = true;
                 }
             }
             if (boss && !local.finished)
             {
                 const auto* bossState = PuppeteerSideTable::TryGet(*boss);
                 local.spawned = true;
-                local.bossHp = std::max(0, boss->mBodyHealth);
-                local.puppetHp = bossState ? std::max(0, bossState->puppetHP) : 0;
+                local.bossHp = static_cast<unsigned>(std::clamp(boss->mBodyHealth, 0, static_cast<int>(maxBossHp)));
+                local.puppetHp = bossState
+                    ? static_cast<unsigned>(std::clamp(bossState->puppetHP, 0, static_cast<int>(maxPuppetHp)))
+                    : 0u;
                 for (auto* puppet : board->mZombies)
                 {
                     const auto* puppetState = PuppeteerSideTable::TryGet(*puppet);
@@ -7148,7 +7171,7 @@ void RelayClient::PollRoom(Board* board)
                         puppetState->parent == board->ZombieGetID(boss) &&
                         !puppet->mDead && !puppet->IsDeadOrDying())
                     {
-                        local.puppetHp = std::clamp(puppet->mBodyHealth, 0, 2700);
+                        local.puppetHp = static_cast<unsigned>(std::clamp(puppet->mBodyHealth, 0, static_cast<int>(maxPuppetHp)));
                         break;
                     }
                 }
@@ -7161,10 +7184,13 @@ void RelayClient::PollRoom(Board* board)
             }
             if (local.finished && now >= local.retryAt)
             {
-                if (state.Queue(state.BattleLine(std::format(
+                const unsigned reportBossHp = std::clamp(local.bossHp, 0u, maxBossHp);
+                const unsigned reportPuppetHp = std::clamp(local.puppetHp, 0u, maxPuppetHp);
+                if (!state.Queue(state.BattleLine(std::format(
                     "PUPPETEER_END {} {} {} {}", visit.stage, visit.generation,
-                    local.bossHp, local.puppetHp)), now))
-                    local.retryAt = now + 1000;
+                    reportBossHp, reportPuppetHp)), now))
+                    return;
+                local.retryAt = now + 1000;
             }
         }
     }
@@ -7214,7 +7240,7 @@ void RelayClient::PollRoom(Board* board)
 		stage.lightningSeq && (stage.lightningSeq != board->mSnowSequence || !board->mSnowCycleEnded);
 	if (board && !slidePending && board->mSnowOutgoing.empty() && !board->mSnowAwaitingColumns && (!aSunflowerStage || state.damage.epoch != 0) &&
 		!BlocksBattle() && aBossClearReady &&
-        (!localOwner || local.finished) &&
+        !localOwner &&
         (aBossStage || board->RelayWavesCleared()) &&
 		state.pending.empty() && state.pendingKills.empty() && state.clearSent != state.revision)
 	{
@@ -9389,14 +9415,147 @@ bool RelayClient::ReplayCoinSettlementForTest(size_t split, bool expectSave, std
 }
 #endif
 
+bool RelayClient::RunPuppeteerSelfTest(Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		bool rejectSend = false;
+		std::vector<std::string> sent;
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active) return SendResult::Closed;
+			if (rejectSend) return SendResult::Full;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	auto state = std::make_unique<State>();
+	auto transport = std::make_unique<CaptureTransport>();
+	auto* cap = transport.get();
+	state->transport = std::move(transport);
+	state->roomMode = true;
+	state->joined = true;
+	state->joinedBefore = true;
+	state->ready = true;
+	state->paused = false;
+	state->match = 'R';
+	state->hasRoomSnapshot = true;
+	state->seat = 1;
+	state->room.phase = 'P';
+	state->room.match = 1;
+	state->room.self = 1;
+	state->room.hasStage = true;
+	state->room.stage.index = 1;
+	state->room.stage.total = 5;
+	state->room.stage.rows = 5;
+	state->damage.epoch = 1;
+	state->puppeteer = {1, 0, 1, 1, 1, 13500, 2700};
+	state->puppeteerLocal = {1, 0, 1, 0, 13500, 2700, true, true, &board};
+
+	// 1. ClearMatch resets both puppeteer and puppeteerLocal (R2-7)
+	state->ClearMatch();
+	if (state->puppeteer.status != 0 || state->puppeteer.generation != 0 ||
+		state->puppeteerLocal.finished || state->puppeteerLocal.spawned ||
+		state->puppeteerLocal.match != 0 || state->puppeteerLocal.board != nullptr)
+		return fail("ClearMatch must reset puppeteer and puppeteerLocal");
+
+	// 2. PUPPETEER parser validates configured bounds and status=2 invariants
+	state->room.hasStage = true;
+	state->room.stage.index = 1;
+	state->room.match = 1;
+	std::string_view failure;
+	if (state->HandleRoomLine(nullptr, "PUPPETEER 1 0 1 1 1 13501 0", 100, failure))
+		return fail("PUPPETEER parser must reject bossHp > configured max");
+	if (state->HandleRoomLine(nullptr, "PUPPETEER 1 0 1 1 1 13500 2701", 100, failure))
+		return fail("PUPPETEER parser must reject puppetHp > configured max");
+	if (state->HandleRoomLine(nullptr, "PUPPETEER 1 0 2 1 0 0 0", 100, failure))
+		return fail("PUPPETEER parser must reject status=2 with non-zero generation");
+	if (!state->HandleRoomLine(nullptr, "PUPPETEER 1 0 1 1 1 13500 2700", 100, failure))
+		return fail("PUPPETEER parser must accept valid active line");
+
+	// 3. PollRoom: failed PUPPETEER_END returns early without CLEAR; succeeded PUPPETEER_END
+	//    clamps HP and still blocks CLEAR while localOwner remains true!
+	state->ready = true;
+	state->match = 'R';
+	state->room.phase = 'P';
+	state->room.self = 1;
+	state->damage.epoch = 1;
+	state->lastContact = SDL_GetTicks();
+	state->puppeteerLocal = {1, 0, 1, 0, 999999, 888888, true, true, &board};
+	const auto prevScene = board.mApp->mGameScene;
+	board.mApp->mGameScene = SCENE_PLAYING;
+	RelayClient client(std::move(state));
+
+	// 3a. Send failure -> returns early, no CLEAR, retryAt remains 0
+	cap->rejectSend = true;
+	client.PollRoom(&board);
+	if (!cap->sent.empty())
+		return fail("PollRoom must not queue commands when PUPPETEER_END send fails");
+
+	// 3b. Reattach healthy transport -> clamps HP to 13500/2700 and still blocks CLEAR while localOwner is true
+	auto transport2 = std::make_unique<CaptureTransport>();
+	cap = transport2.get();
+	client.mState->transport = std::move(transport2);
+	client.mState->hasRoomSnapshot = true;
+	client.mState->disconnectedAt = 0;
+	client.mState->paused = false;
+	client.mState->joined = true;
+	client.mState->ready = true;
+	client.mState->replayAfter.reset();
+	client.mState->lastContact = SDL_GetTicks();
+	client.mState->nextPoll = 0;
+	client.mState->waitingForSync = false;
+	client.PollRoom(&board);
+	bool sawClampedEnd = false;
+	bool sawClear = false;
+	for (const auto& s : cap->sent)
+	{
+		if (s.find("M 1 PUPPETEER_END 0 1 13500 2700\n") != std::string::npos)
+			sawClampedEnd = true;
+		if (s.find("CLEAR") != std::string::npos)
+			sawClear = true;
+	}
+	if (!sawClampedEnd)
+		return fail("PollRoom must clamp bossHp/puppetHp to configured max in PUPPETEER_END");
+	if (sawClear)
+		return fail("PollRoom must block CLEAR until server confirms PUPPETEER_END and clears ownership");
+
+	// 3c. Server confirms via SYNC (status=2) -> localOwner becomes false -> CLEAR is allowed
+	cap->sent.clear();
+	client.mState->waitingForSync = false;
+	client.mState->nextPoll = 0;
+	if (!client.mState->HandleRoomLine(nullptr, "PUPPETEER 1 0 2 0 0 0 0", 200, failure))
+		return fail("PUPPETEER parser must accept status=2 completion");
+	client.PollRoom(&board);
+	for (const auto& s : cap->sent)
+		if (s.find("CLEAR") != std::string::npos)
+			sawClear = true;
+	board.mApp->mGameScene = prevScene;
+	if (!sawClear)
+		return fail("PollRoom must allow CLEAR once server confirms PUPPETEER_END (status=2)");
+	return true;
+}
+
 bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 {
 	auto fail = [&](std::string msg) {
 		outError = std::move(msg);
 		return false;
 	};
-	if (RelayRoomHandshakeVersion != 48)
-		return fail("RelayRoomHandshakeVersion must be 48");
+	if (RelayRoomHandshakeVersion != 49)
+		return fail("RelayRoomHandshakeVersion must be 49");
 	if (RelayMatchResumeMs != 300000)
 		return fail("RelayMatchResumeMs must be 300000");
 

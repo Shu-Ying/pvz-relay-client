@@ -59,6 +59,30 @@ inline int SunflowerTrophyTeammatePercent(int tier)
 		return Int("sunflower_trophy_bonus.silver.teammatePercent", 1, 0, 100);
 	return 0;
 }
+inline bool PuppeteerEnabled()
+{
+	return Flag("boss_puppeteer.enabled", false);
+}
+inline int PuppeteerBossHp()
+{
+	return Int("boss_puppeteer.bossHp", 13500, 1000, 500000);
+}
+inline int PuppeteerPuppetHp()
+{
+	return Int("boss_puppeteer.puppetHp", 2700, 100, 100000);
+}
+inline int PuppeteerVisitDurationTicks()
+{
+	return Int("boss_puppeteer.visitDurationTicks", 3000, 500, 12000);
+}
+inline int PuppeteerExposedWindowTicks()
+{
+	return Int("boss_puppeteer.exposedWindowTicks", 800, 100, 3000);
+}
+inline int PuppeteerSummonIntervalTicks()
+{
+	return Int("boss_puppeteer.summonIntervalTicks", 700, 100, 3000);
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }
