@@ -75,6 +75,9 @@ inline constexpr size_t MaxFingerprints = 64;
 inline constexpr size_t ExplorerSlot = 6;
 inline constexpr const char* ExplorerBody = "ext_plants/explorer/ZombieExplorer.reanim";
 inline constexpr const char* ExplorerTorch = "ext_plants/explorer/ExplorerTorchProj.reanim";
+inline constexpr size_t PuppeteerSlot = 7;
+inline constexpr const char* PuppeteerBody = "ext_plants/puppeteer/Puppeteer.reanim";
+inline constexpr const char* PuppetBody = "ext_plants/puppeteer/Puppet.reanim";
 struct ExtensionSlot
 {
 	std::variant<SeedType, ZombieType> id;
@@ -89,16 +92,18 @@ struct ExtensionSlot
 	}
 };
 inline constexpr auto Slots = [] {
-	std::array<ExtensionSlot, std::size(WireSeeds) + 1> slots{};
+	std::array<ExtensionSlot, std::size(WireSeeds) + 2> slots{};
 	for (size_t i = 0; i < std::size(WireSeeds); ++i)
 	{
 		const auto& unit = Units[Index(WireSeeds[i])];
 		slots[i] = {unit.seed, unit.body, unit.projectile, unit.icon};
 	}
 	slots[ExplorerSlot] = {ZOMBIE_EXPLORER, ExplorerBody, ExplorerTorch, "ext_plants/explorer/sounds/burn_plant.wav"};
+	slots[PuppeteerSlot] = {ZOMBIE_PUPPETEER, PuppeteerBody, nullptr, PuppetBody};
 	return slots;
 }();
-static_assert(ExplorerSlot == std::size(WireSeeds) && Slots.size() <= MaxFingerprints);
+static_assert(ExplorerSlot == std::size(WireSeeds) && PuppeteerSlot == ExplorerSlot + 1 &&
+	Slots.size() == PuppeteerSlot + 1 && Slots.size() <= MaxFingerprints);
 using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {
@@ -119,6 +124,12 @@ inline bool ExplorerAvailable()
 {
 	return (!roomVersions || (roomVersions->size() > ExplorerSlot && (*roomVersions)[ExplorerSlot])) &&
 		Slots[ExplorerSlot].Installed();
+}
+
+inline bool PuppeteerAvailable()
+{
+	return (!roomVersions || (roomVersions->size() > PuppeteerSlot && (*roomVersions)[PuppeteerSlot])) &&
+		Slots[PuppeteerSlot].Installed();
 }
 
 inline bool Available(int seed)
