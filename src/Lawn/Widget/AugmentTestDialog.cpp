@@ -754,7 +754,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		else if (aLeft && EnemyClearBtn.Contains(p))
 		{
 			if (mEnemySub == EnemySub::EnemyHex) aSetup.enemyHexes.fill(false);
-			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedMultiplicativeBp[0].clear(); aSetup.pickedMultiplicativeBp[1].clear(); aSetup.pickedTraits=0; }
+			else if (mEnemySub == EnemySub::Corruption) { aSetup.personalCorruptionTiers.fill(0); aSetup.pickedStats.fill(0); aSetup.pickedMultiplicativeBp[0].clear(); aSetup.pickedMultiplicativeBp[1].clear(); aSetup.pickedTraits=0; aSetup.pickedCorruptionHistory.clear(); }
 			else if (mEnemySub == EnemySub::ModesAndFinish) { aSetup.simSelfTrophy = 0; aSetup.simTeammateTrophyPct = 0; }
 		}
 		else if (mEnemySub == EnemySub::ModesAndFinish)

@@ -109,6 +109,12 @@ struct AugmentTestSetup
 
 	std::array<int, 9> pickedStats{};
 	std::array<std::vector<int>, 2> pickedMultiplicativeBp{};
+	struct PickedCorruptionRecord
+	{
+		PersonalCorruptionEntry entry;
+		bool isPact = false;
+	};
+	std::vector<PickedCorruptionRecord> pickedCorruptionHistory;
 	uint8_t pickedTraits = 0;
 
 	int Effective(size_t i) const

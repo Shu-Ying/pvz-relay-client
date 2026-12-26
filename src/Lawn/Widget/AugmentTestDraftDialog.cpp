@@ -523,6 +523,8 @@ void AugmentTestDraftDialog::PickHexSlot(int theSlot)
 		if (!slot.pollutionId.empty())
 		{
 			ApplyTestPollution(mApp->mAugmentTest,slot);
+			mApp->mAugmentTest.pickedCorruptionHistory.push_back(
+				{PersonalCorruptionEntry{slot.pollutionId, std::clamp(slot.effectiveTier, 1, 3)}, slot.frameState == 3});
 			if (slot.frameState==3) Chat::Pact(*mApp,0,{},slot.pollutionId,slot.effectiveTier,true);
 		}
 		if (perk->effect == RelayPerkEffect::Transmutation)
@@ -747,7 +749,7 @@ void AugmentTestDraftDialog::MouseDown(int x, int y, int theClickCount)
 	const auto layout = RelayDraftUi::ComputeHexDraftLayout(mWidth, 3);
 	const auto stats = RelayDraftUi::BuildHexDraftStats(*mApp, mApp->mBoard, mOpenStatWing);
 	const auto wings = RelayDraftUi::ComputeHexStatWingsLayout(
-		layout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY);
+		layout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY, stats.mHasStageSun);
 	if (!wings.expanded)
 	{
 		const auto hit = RelayDraftUi::HitTestHexDraftWithWings(layout, wings, mOpenStatWing, true, true, x, y);
@@ -841,5 +843,13 @@ void AugmentTestDraftDialog::MouseUp(int x, int y, int theClickCount)
 void AugmentTestDraftDialog::KeyDown(KeyCode theKey)
 {
 	if (theKey == KEYCODE_ESCAPE)
+	{
+		if (!mShowingPlant && !mShowingTransmutation && mOpenStatWing != 0)
+		{
+			mOpenStatWing = 0;
+			MarkDirty();
+			return;
+		}
 		mApp->KillDialog(DIALOG_AUGMENT_TEST_DRAFT);
+	}
 }

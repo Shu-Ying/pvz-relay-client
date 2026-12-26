@@ -14,6 +14,7 @@
 #include "Widget/RelayDialog.h"
 #include <bit>
 #include "Widget/RelayDraftUi.h"
+#include "Widget/RelayHexOverviewUi.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -1381,120 +1382,6 @@ bool Board::HasEnemyHex(EnemyHex theHex) const
 
 void Board::ApplyLethalRelayFirstWaveTiming()
 {
-}
-
-static std::array<int, 9> EffectiveCorruption(LawnApp& app)
-{
-	if (app.mAugmentTestActive)
-	{
-		std::array<int, 9> values{};
-		for (size_t i = 0; i < values.size(); ++i) values[i] = app.mAugmentTest.Effective(i);
-		return values;
-	}
-	const auto& room = app.mRelay->GetRoom();
-	const auto pc = room.SelfPersonalCorruption();
-	return {pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct, pc.biteBonusPct, pc.elemResistPct,
-		room.SelfOpeningSunPenalty(), room.SelfSupplyShortagePenalty(), pc.globalDrBp, pc.explosiveResistBp};
-}
-
-static std::vector<EnemyHex> VisibleEnemyHexes(LawnApp& app)
-{
-	auto active = app.mAugmentTestActive ? app.mAugmentTest.ActiveEnemyHexList() : app.mRelay->GetRoom().activeEnemyHexes;
-	const auto pc = app.mAugmentTestActive ? app.mAugmentTest.BuildPersonalCorruption() : app.mRelay->GetRoom().SelfPersonalCorruption();
-	for (auto id : ScoreTraits)
-		if (!IsEnemyHexRetired(id) && pc.HasPrismatic(id) && std::ranges::find(active, id) == active.end()) active.push_back(id);
-	std::erase_if(active, IsEnemyHexRetired);
-	return active;
-}
-
-bool Board::EnemyHexStatusContains(int x, int y) const
-{
-	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
-		return false;
-	const auto count = VisibleEnemyHexes(*mApp).size() + std::ranges::count_if(EffectiveCorruption(*mApp), [](int v){return v>0;});
-	return count && Rect(8, 478, 8 + 24 * static_cast<int>(count), 44).Contains(x, y);
-}
-
-void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown)
-{
-	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
-		return;
-	const auto active=VisibleEnemyHexes(*mApp);
-	const auto values=EffectiveCorruption(*mApp);
-	const int stats=static_cast<int>(std::ranges::count_if(values, [](int v){return v>0;}));
-	if (active.empty() && stats==0)
-		return;
-	constexpr int badgeWidth = 24;
-	const int width = 8 + badgeWidth * (stats + static_cast<int>(active.size()));
-	const Rect bounds(x, y, width, 30);
-	const bool hovered = EnemyHexStatusContains(theMouseX, theMouseY);
-	const uint64_t now = SDL_GetTicks();
-	if (!hovered || !thePointerDown)
-		mEnemyHexHoldStarted = 0;
-	else if (!mEnemyHexHoldStarted)
-		mEnemyHexHoldStarted = now;
-	g->SetColor(Color(30, 25, 31, 240));
-	g->FillRect(bounds);
-	int badgeX = x + 5;
-	for (size_t i=0;i<values.size();++i)
-	{
-		if (!values[i]) continue;
-		const auto& def = PersonalCorruptionAffixDefinitions[i];
-		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
-		PvzpDrawString(g, capped ? "!" : "+", badgeX+8,y+21,RelaySlateUi::HeadingFont(),
-			capped ? Color(255,205,92) : Color(255,115,112),DS_ALIGN_CENTER);
-		badgeX+=badgeWidth;
-	}
-	for (EnemyHex id : active)
-	{
-		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
-		g->SetColor(definition.tier == 1 ? Color(211, 225, 237) :
-			definition.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255));
-		for (int dy = -8; dy <= 8; ++dy)
-			g->FillRect(badgeX + std::abs(dy), y + 15 + dy, 17 - 2 * std::abs(dy), 1);
-		g->SetColor(Color(46, 31, 53));
-		const int mark = static_cast<int>(id) % 6;
-		for (int dot = 0; dot <= mark % 3; ++dot)
-			g->FillRect(badgeX + 5 + dot * 3, y + (mark < 3 ? 14 : 11), 2, mark < 3 ? 2 : 7);
-		badgeX += badgeWidth;
-	}
-#ifdef __ANDROID__
-	if (!hovered || !thePointerDown || now - mEnemyHexHoldStarted < 450)
-#else
-	if (!hovered)
-#endif
-		return;
-	constexpr int panelWidth = 350;
-	const int panelX = std::clamp(x, 4, mApp->mWidth - panelWidth - 4);
-	const int panelHeight = 35 + 23 * stats + (active.size()>5 ? 26 : 72) * static_cast<int>(active.size());
-	const int panelY = y + 30 + panelHeight <= mApp->mHeight ? y + 30 : std::max(4, y - panelHeight);
-	g->SetColor(Color(27, 24, 32, 248));
-	g->FillRect(panelX, panelY, panelWidth, panelHeight);
-	PvzpDrawString(g, mApp->GetString("RELAY_ENEMY_HEX_TITLE", "Active Enemy Hexes"), panelX + 12,
-		panelY + 23, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
-	int lineY = panelY + 34;
-	for (size_t i=0;i<values.size();++i)
-	{
-		if (!values[i]) continue;
-		const auto& def=PersonalCorruptionAffixDefinitions[i];
-		auto label = def.IsMultiplicativeBp()
-			? mApp->GetString(def.nameKey, def.name) + " -" + FormatBpPercent(values[i])
-			: mApp->GetString(def.nameKey, def.name) + std::format(" {}{}{}", i < 4 ? "+" : "-", values[i], i < 5 ? "%" : "");
-		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
-		if (capped) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
-		PvzpDrawString(g,label,panelX+12,lineY+16,RelaySlateUi::BodyFont(),Color(255,190,150),DS_ALIGN_LEFT);
-		lineY+=23;
-	}
-	for (EnemyHex id : active)
-	{
-		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
-		PvzpDrawString(g, mApp->GetString(definition.nameKey, definition.name), panelX + 12,
-			lineY + 16, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
-		if (active.size()>5) { lineY+=26; continue; }
-		PvzpDrawStringWrapped(g, mApp->GetString(definition.descriptionKey, definition.description),
-			Rect(panelX + 12, lineY + 20, panelWidth - 24, 50), RelaySlateUi::BodyFont(), Color::White, DS_ALIGN_LEFT);
-		lineY += 72;
-	}
 }
 
 void Board::InitZombieWaves()
@@ -5812,10 +5699,24 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 	if (mApp->GetDialogCount() > 0)
 		return;
 
-	if (HasBattleAugmentButton() && RelayAugmentsContains(mRelayAugmentPage, aMouseX, aMouseY))
+	if (HasBattleAugmentButton())
 	{
-		mApp->SetCursor(CURSOR_HAND);
-		return;
+		if (mRelayAugmentPage >= 0)
+		{
+			if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, aMouseX + mX, aMouseY + mY))
+			{
+				mApp->SetCursor(CURSOR_POINTER);
+				return;
+			}
+			const bool hand = RelayHexOverviewUi::HandleMouseMove(*mApp, this, aMouseX, aMouseY);
+			mApp->SetCursor(hand ? CURSOR_HAND : CURSOR_POINTER);
+			return;
+		}
+		if (RelayAugmentsContains(mRelayAugmentPage, aMouseX, aMouseY))
+		{
+			mApp->SetCursor(CURSOR_HAND);
+			return;
+		}
 	}
 
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
@@ -5954,6 +5855,18 @@ void Board::TrySwipeCollectCoin(int x, int y)
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	{
+		ClearPlantInfoHover();
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
+		{
+			mApp->SetCursor(CURSOR_POINTER);
+			return;
+		}
+		const bool hand = RelayHexOverviewUi::HandleMouseMove(*mApp, this, x, y);
+		mApp->SetCursor(hand ? CURSOR_HAND : CURSOR_POINTER);
+		return;
+	}
 	if (IsPointBlockedByTopHud(x, y))
 	{
 		ClearPlantInfoHover();
@@ -5974,6 +5887,11 @@ void Board::MouseDrag(int x, int y)
 {
 	if (Chat::Captured()) return;
 	Widget::MouseDrag(x, y);
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	{
+		RelayHexOverviewUi::HandleMouseDrag(*mApp, this, x, y);
+		return;
+	}
 	if (mInfoTouch)
 	{
 		const int dx = x - mInfoDownX, dy = y - mInfoDownY;
@@ -7955,9 +7873,6 @@ Rect SpectatorResumeRect(const Board& board)
 	return rect;
 }
 
-constexpr int AugmentsPerPage = 3;
-constexpr int AugmentRowHeight = 116;
-
 int AugmentRowY(const LawnApp& app)
 {
 	const int belowTools = IMAGE_SHOVELBANK->GetHeight() + 4;
@@ -7973,35 +7888,6 @@ Rect AugmentButtonRect(const LawnApp& app, const std::string& theLabel)
 		AugmentRowY(app), aWidth, IMAGE_BUTTON_LEFT->GetHeight());
 }
 
-struct AugmentPanelLayout
-{
-	int first;
-	int count;
-	bool previous;
-	bool next;
-	Rect panel;
-
-	AugmentPanelLayout(LawnApp& app, int thePage, int theTotal)
-		: first(std::min(thePage, std::max(0, theTotal - 1) / AugmentsPerPage) * AugmentsPerPage),
-		  count(std::min(AugmentsPerPage, theTotal - first)),
-		  previous(first > 0), next(first + count < theTotal),
-		  panel(CoopHudView::GetLayout(app).RightAnchor(BOARD_WIDTH - 2) - 424,
-			  AugmentRowY(app) + IMAGE_BUTTON_LEFT->GetHeight() + 6, 424,
-			  16 + std::max(1, count) * AugmentRowHeight + (previous || next ? 52 : 0))
-	{
-		if (CoopHudView::GetLayout(app).IsWide() && app.IsLanAugmentTest())
-			panel.mX -= GetStoneButtonWidth(104, app.GetString("HEX_TEST_TOUCH", "Test")) + 6;
-	}
-
-	Rect PageButton(bool theNext, const std::string& theLabel) const
-	{
-		const int aWidth = GetStoneButtonWidth(112, theLabel);
-		const int aX = theNext ? panel.mX + panel.mWidth - aWidth - 8 : panel.mX + 8;
-		const int aHeight = IMAGE_BUTTON_LEFT->GetHeight();
-		return Rect(aX, panel.mY + panel.mHeight - aHeight - 7, aWidth, aHeight);
-	}
-};
-
 const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int seat)
 {
 	const auto& members = relay.GetRoom().members;
@@ -8009,31 +7895,6 @@ const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int s
 		return member.seat == seat;
 	});
 	return member != members.end() ? &*member : nullptr;
-}
-
-std::span<const RelayPerkState::HeldPerk> DisplayedRelayAugments(const LawnApp& theApp, uint64_t theMemberId)
-{
-	if (theMemberId && theApp.mRelay)
-	{
-		const auto& aRoom = theApp.mRelay->GetRoom();
-		const auto& aMembers = aRoom.members;
-		const auto aMember = std::ranges::find(aMembers, theMemberId, &RelayClient::RoomMember::id);
-		if (aMember == aMembers.end())
-			return {};
-		if (aRoom.coopRole == RelayCoop::Role::P2 && aMember->seat == aRoom.self)
-		{
-			const auto& aHud = theApp.mRelay->CoopHud();
-			if (aHud && aHud->heldAugments)
-				return *aHud->heldAugments;
-		}
-		return aMember->heldAugments.HeldPerks();
-	}
-	if (theApp.mRelay && theApp.mRelay->SpectatorTarget())
-	{
-		const auto* aSnapshot = theApp.mRelay->SpectatorSnapshot();
-		return aSnapshot ? RelaySpectatorView::HeldPerks(*aSnapshot) : std::span<const RelayPerkState::HeldPerk>{};
-	}
-	return theApp.GetRelayPerks().HeldPerks();
 }
 
 Rect SpectatorGiftRect(LawnApp* theApp)
@@ -8054,7 +7915,7 @@ int SpectatorSunGiftTarget(const RelayClient& relay)
 bool Board::HasBattleAugmentButton() const
 {
 	if (mApp->mAugmentTestActive && mApp->mGameScene == SCENE_PLAYING &&
-		mTestRoom.finish == RelayClient::FinishKind::None)
+		mTestRoom.finish == RelayClient::FinishKind::None && !mTestEnemyHexVoteOpen)
 		return true;
 	return mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_PLAYING &&
 		mApp->mRelay->GetRoom().phase == 'P' &&
@@ -8068,11 +7929,11 @@ bool Board::RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberI
 
 bool Board::RelayAugmentsContains(LawnApp& app, int thePage, int x, int y, uint64_t theMemberId)
 {
-	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
-	if (AugmentButtonRect(app, aLabel).Contains(x, y))
+	(void)theMemberId;
+	if (thePage >= 0)
 		return true;
-	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
-	return thePage >= 0 && AugmentPanelLayout(app, thePage, static_cast<int>(aHeld.size())).panel.Contains(x, y);
+	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
+	return AugmentButtonRect(app, aLabel).Contains(x, y);
 }
 
 bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
@@ -8090,19 +7951,29 @@ bool Board::HandleRelayAugmentClick(LawnApp& app, int& thePage, int x, int y, in
 	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
 	if (AugmentButtonRect(app, aLabel).Contains(x, y))
 	{
-		thePage = thePage < 0 ? 0 : -1;
+		if (thePage < 0)
+		{
+			thePage = 0;
+			RelayHexOverviewUi::ResetOnOpen(theMemberId);
+		}
+		else
+		{
+			thePage = -1;
+			RelayHexOverviewUi::CloseCleanup();
+		}
 		app.PlaySample(SOUND_GRAVEBUTTON);
 		return true;
 	}
 
-	const AugmentPanelLayout aLayout(app, thePage, static_cast<int>(DisplayedRelayAugments(app, theMemberId).size()));
-	const auto aPrevious = app.GetString("RELAY_ROOMS_PREVIOUS", "Previous");
-	const auto aNext = app.GetString("RELAY_ROOMS_NEXT", "Next");
-	if (aLayout.previous && aLayout.PageButton(false, aPrevious).Contains(x, y))
-		thePage = aLayout.first / AugmentsPerPage - 1;
-	else if (aLayout.next && aLayout.PageButton(true, aNext).Contains(x, y))
-		thePage = aLayout.first / AugmentsPerPage + 1;
-	return true;
+	if (thePage >= 0)
+	{
+		bool closeModal = false;
+		RelayHexOverviewUi::HandleMouseDown(app, app.mBoard, x, y, theClickCount, theMemberId, closeModal);
+		if (closeModal)
+			thePage = -1;
+		return true;
+	}
+	return false;
 }
 
 bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePortrait)
@@ -8423,7 +8294,7 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 	if (mPlantStatusSelected && mInfoPanel.Contains(x, y)) return true;
 	if (mApp->GetDialogCount() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
-		mRelayAugmentPage >= 0 || EnemyHexStatusContains(x, y)) return true;
+		mRelayAugmentPage >= 0) return true;
 	if (const auto* room = ActiveRelayRoom(); room && room->finish != RelayClient::FinishKind::None) return true;
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
 		RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
@@ -8508,6 +8379,8 @@ bool Board::GiftBankHit(int x, int y, HitResult* hit)
 bool Board::WantsWideMouse(int x, int y)
 {
 	if (Chat::Hit(*this, x + mX, y + mY)) return true;
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+		return true;
 	if (!CoopHudView::GetLayout(*mApp).IsWide())
 		return false;
 	UpdateTopHudMenu();
@@ -8562,10 +8435,6 @@ void Board::MouseDown(int x, int y, int theClickCount)
         return;
     }
 
-	const bool overHud = IsPointBlockedByTopHud(x, y);
-	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
-	ClearPlantInfoHover();
-	if (panelHit) { mIgnoreMouseUp = true; return; }
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
 	{
 		const auto finish = mApp->mRelay->GetRoom().finish;
@@ -8580,6 +8449,18 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		}
 	}
 	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY)) return;
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	{
+		ClearPlantInfoHover();
+		mPlantStatusSelected = mPlantStatusPressed = 0;
+		HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount);
+		mIgnoreMouseUp = true;
+		return;
+	}
+	const bool overHud = IsPointBlockedByTopHud(x, y);
+	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
+	ClearPlantInfoHover();
+	if (panelHit) { mIgnoreMouseUp = true; return; }
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
 	{
 		const auto& room = mApp->mRelay->GetRoom();
@@ -8612,12 +8493,6 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		IsPlantInCursor() && HasFullPool() && y < BOARD_HEIGHT &&
 		y >= LawnEnvironment::GridHitTopY(0, false) + (MAX_GRID_SIZE_Y - 1) * LawnEnvironment::GridRowHeight(true, false) &&
 		x >= LAWN_XMIN && x < LAWN_XMIN + MAX_GRID_SIZE_X * LAWN_TILE_WIDTH;
-	if (aPortrait < 0 && !aPlantingAtPoolBottom && mApp->mGameScene == SCENE_PLAYING &&
-		mApp->GetDialogCount() == 0 && EnemyHexStatusContains(x, y))
-	{
-		mIgnoreMouseUp = true;
-		return;
-	}
 	if (mApp->mAugmentTestActive && ((mTestRoom.finish != RelayClient::FinishKind::None &&
 		mTestRoom.finish != RelayClient::FinishKind::StageClear) || mTestEnemyHexVoteOpen))
 	{
@@ -8661,7 +8536,11 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	{
 		mIgnoreMouseUp = true;
 		if (mRelayAugmentPage >= 0)
+		{
 			mRelaySupportMember = 0;
+			mPlantStatusSelected = mPlantStatusPressed = 0;
+			ClearPlantInfoHover();
+		}
 		return;
 	}
 	if (auto* relay = mApp->mRelay.get())
@@ -9022,6 +8901,12 @@ bool Board::CanInteractWithBoardButtons(bool theCheckLocalCursor)
 
 void Board::MouseUp(int x, int y, int theClickCount)
 {
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	{
+		RelayHexOverviewUi::HandleMouseUp(*mApp, this, x, y, theClickCount);
+		mIgnoreMouseUp = false;
+		return;
+	}
 	if (mWaterwayDragTrack >= 0)
 	{
 		const int index = mWaterwayDragTrack;
@@ -12774,6 +12659,11 @@ void Board::Update()
 
 	mFoleyTickCounts.fill(0);
 	Widget::Update();
+	if (mRelayAugmentPage >= 0 && !HasBattleAugmentButton())
+	{
+		mRelayAugmentPage = -1;
+		RelayHexOverviewUi::CloseCleanup();
+	}
 	if (HasWaterwayTracks())
 	{
 		if (!mWidgetManager->mHasFocus || mApp->GetDialogCount() != 0)
@@ -16823,6 +16713,23 @@ void Board::DrawRelaySupport(Graphics* g)
 	}
 }
 
+void Board::MouseWheel(int theDelta)
+{
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0 && mWidgetManager)
+	{
+		const int mx = mWidgetManager->mLastMouseX - mX;
+		const int my = mWidgetManager->mLastMouseY - mY;
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, mx + mX, my + mY))
+		{
+			Widget::MouseWheel(theDelta);
+			return;
+		}
+		RelayHexOverviewUi::HandleMouseWheel(*mApp, this, mx, my, theDelta);
+		return;
+	}
+	Widget::MouseWheel(theDelta);
+}
+
 void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId)
 {
 	const bool hover = mApp->GetDialogCount() == 0;
@@ -16833,62 +16740,14 @@ void Board::DrawRelayAugments(LawnApp& app, Graphics* g, int thePage, int theMou
 {
 	Graphics aDraw(*g);
 	const bool aCanHover = app.mActive && app.mWidgetManager->mMouseIn;
-	const auto aButton = [&](const Rect& theRect, const std::string& theLabel)
-	{
-		DrawStoneButton(&aDraw, theRect.mX, theRect.mY, theRect.mWidth, theRect.mHeight,
-			false, aCanHover && theRect.Contains(theMouseX, theMouseY), theLabel);
-	};
 	const auto aLabel = app.GetString("RELAY_AUGMENT_LIST", "Augments");
-	aButton(AugmentButtonRect(app, aLabel), aLabel);
+	const Rect btnRect = AugmentButtonRect(app, aLabel);
+	DrawStoneButton(&aDraw, btnRect.mX, btnRect.mY, btnRect.mWidth, btnRect.mHeight,
+		thePage >= 0, aCanHover && btnRect.Contains(theMouseX, theMouseY), aLabel);
 	if (thePage < 0)
 		return;
-
-	const auto aHeld = DisplayedRelayAugments(app, theMemberId);
-	const AugmentPanelLayout aLayout(app, thePage, static_cast<int>(aHeld.size()));
-	const Rect& aPanel = aLayout.panel;
-	aDraw.SetColor(Color(48, 43, 58, 246));
-	aDraw.FillRect(aPanel);
-	aDraw.SetColor(Color(147, 140, 164));
-	aDraw.DrawRect(aPanel.mX, aPanel.mY, aPanel.mWidth - 1, aPanel.mHeight - 1);
-	const Color aText(255, 246, 220);
-	if (aHeld.empty())
-	{
-		const auto aEmpty = app.mRelay && app.mRelay->SpectatorTarget() && !app.mRelay->SpectatorSnapshot() && !app.mRelay->HasSyncV2SpectatorView()
-			? app.GetString("RELAY_SPECTATOR_WAIT", "Waiting for the teammate view...")
-			: app.GetString("RELAY_AUGMENT_LIST_EMPTY", "No augments acquired this run.");
-		PvzpDrawString(&aDraw, aEmpty,
-			aPanel.mX + aPanel.mWidth / 2, aPanel.mY + aPanel.mHeight / 2 + 6, RelaySlateUi::BodyFont(), aText, DS_ALIGN_CENTER);
-		return;
-	}
-
-	const int aTextX = aPanel.mX + 18;
-	const int aTextWidth = aPanel.mWidth - 36;
-	for (int i = 0; i < aLayout.count; ++i)
-	{
-		const auto& aPerk = aHeld[aLayout.first + i];
-		const int aY = aPanel.mY + 8 + i * AugmentRowHeight;
-		const auto aName = RelayPerkTitle(&app, *aPerk.definition, aPerk.quality, aPerk.fromTransmutation);
-		const auto aStacks = std::vformat(app.GetString("RELAY_AUGMENT_LIST_STACKS", "Stacks: {}"), std::make_format_args(aPerk.level));
-		const Color aQuality = aPerk.quality == RelayPerkQuality::Gold ? Color(248, 201, 97) :
-			aPerk.quality == RelayPerkQuality::Prismatic ? Color(215, 181, 255) : Color(211, 225, 237);
-		aDraw.SetColor(Color(68, 61, 79));
-		aDraw.FillRect(aPanel.mX + 8, aY, aPanel.mWidth - 16, AugmentRowHeight - 4);
-		PvzpDrawString(&aDraw, aName, aTextX, aY + 23, RelaySlateUi::HeadingFont(), aText, DS_ALIGN_LEFT);
-		PvzpDrawString(&aDraw, RelayQualityLabel(&app, aPerk.quality), aTextX, aY + 42, RelaySlateUi::BodyFont(), aQuality, DS_ALIGN_LEFT);
-		PvzpDrawString(&aDraw, aStacks, aTextX + aTextWidth, aY + 42, RelaySlateUi::BodyFont(), aText, DS_ALIGN_RIGHT);
-		PvzpDrawStringWrapped(&aDraw, RelayPerkDescription(&app, *aPerk.definition, aPerk.quality),
-			Rect(aTextX, aY + 49, aTextWidth, AugmentRowHeight - 54), RelaySlateUi::BodyFont(), aText, DS_ALIGN_LEFT);
-	}
-	if (aLayout.previous)
-	{
-		const auto aPrevious = app.GetString("RELAY_ROOMS_PREVIOUS", "Previous");
-		aButton(aLayout.PageButton(false, aPrevious), aPrevious);
-	}
-	if (aLayout.next)
-	{
-		const auto aNext = app.GetString("RELAY_ROOMS_NEXT", "Next");
-		aButton(aLayout.PageButton(true, aNext), aNext);
-	}
+	RelayHexOverviewUi::Draw(app, app.mBoard, &aDraw,
+		aCanHover ? theMouseX : -9999, aCanHover ? theMouseY : -9999, theMemberId);
 }
 
 void Board::DrawRelaySpectatorControls(Graphics* g)
@@ -19942,11 +19801,9 @@ void Board::Draw(Graphics* g)
 		mApp->DrawCloudSaveOverlay(&cloudHud, false, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	}
 	if (HasBattleAugmentButton())
-		DrawRelayAugments(g, mRelayAugmentPage, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+		DrawRelayAugments(g, -1, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
 	if (mApp->mGameScene == SCENE_PLAYING)
 	{
-		DrawEnemyHexStatus(g, 8, 478, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY,
-			mWidgetManager->mDownButtons != 0);
 		DrawRelayZombossUI(g);
 		DrawPlantStatus(g);
 		if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
@@ -19955,7 +19812,7 @@ void Board::Draw(Graphics* g)
 			const auto& kvRoom = mApp->mRelay->GetRoom();
 			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
 			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-			const bool chatBlocking = Chat::IsOpen() || Chat::Captured();
+			const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
 			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
 			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
 			Graphics kvHud(*g);
@@ -19964,11 +19821,18 @@ void Board::Draw(Graphics* g)
 				kvRoom.phase == 'P' ? RelayKickVoteUi::Placement::PlayingModal : RelayKickVoteUi::Placement::BoardTopBar,
 				kvMx, kvMy, kvCtx);
 		}
+		if (!mPlantStatusSelected && mRelayAugmentPage < 0 && mApp->mClientSettings.mShowElementAndTooltip)
+			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
+		if (HasBattleAugmentButton() && mRelayAugmentPage >= 0)
+		{
+			const bool aCanHover = mApp->mActive && mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+			RelayHexOverviewUi::Draw(*mApp, this, g,
+				aCanHover ? (mWidgetManager->mLastMouseX - mX) : -9999,
+				aCanHover ? (mWidgetManager->mLastMouseY - mY) : -9999);
+		}
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
 		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
-		if (!mPlantStatusSelected && mApp->mClientSettings.mShowElementAndTooltip)
-			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 	}
 	else if (relaySetupActive && !mApp->mSeedChooserScreen)
 	{
@@ -19977,7 +19841,7 @@ void Board::Draw(Graphics* g)
 		{
 			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
 			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-			const bool chatBlocking = Chat::IsOpen() || Chat::Captured();
+			const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
 			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
 			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
 			Graphics kvHud(*g);
@@ -20329,7 +20193,7 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 	}
 	if (theKey == KEYCODE_ESCAPE && HasBattleAugmentButton() && mRelayAugmentPage >= 0)
 	{
-		if (!theIsRepeat)
+		if (!theIsRepeat && !RelayHexOverviewUi::HandleEscape())
 			mRelayAugmentPage = -1;
 		return;
 	}
@@ -20339,12 +20203,6 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		{
 			if (mApp->IsLeavingRelayRoom() || mApp->mRelay->GetRoom().phase == 'F')
 				return;
-			if (theKey == KEYCODE_ESCAPE && HasBattleAugmentButton() && mRelayAugmentPage >= 0)
-			{
-				if (!theIsRepeat)
-					mRelayAugmentPage = -1;
-				return;
-			}
 			if (mApp->mGameScene == SCENE_LEVEL_INTRO)
 			{
 				if (!theIsRepeat && theKey == KEYCODE_ESCAPE)

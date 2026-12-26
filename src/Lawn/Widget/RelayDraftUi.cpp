@@ -9,6 +9,7 @@
 #include "../System/BattleHud.h"
 #include "../System/EnemyHex.h"
 #include "../System/RelayClient.h"
+#include "../System/RelaySpectatorView.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "graphics/GLImage.h"
@@ -746,7 +747,7 @@ struct HeaderDrawResult
 };
 
 HeaderDrawResult DrawDraftHeaderBar(Sexy::Graphics* g, LawnApp& app, const Box& bar,
-	const DraftHeaderContext& header, bool isPlantPage)
+	const DraftHeaderContext& header, bool isPlantPage, bool hideCenterStageInfo = false)
 {
 	HeaderDrawResult result;
 	if (!g || bar.Empty())
@@ -796,7 +797,8 @@ HeaderDrawResult DrawDraftHeaderBar(Sexy::Graphics* g, LawnApp& app, const Box& 
 		}
 	}
 
-	const int leftW = std::clamp(font->StringWidth(leftText) + 18, 76, 186);
+	const int leftMaxW = hideCenterStageInfo ? kNarrowLeftPillMaxW : 186;
+	const int leftW = std::clamp(font->StringWidth(leftText) + 18, 76, leftMaxW);
 	const Box leftPill{bar.x + pad, pillY, leftW, pillH};
 	if (yetiHighlight)
 	{
@@ -813,29 +815,32 @@ HeaderDrawResult DrawDraftHeaderBar(Sexy::Graphics* g, LawnApp& app, const Box& 
 
 	// 2. Right resource pills (right-to-left: Stage Sun [optional], Coin balance)
 	int rightEdge = bar.Right() - pad;
+	const int rightGap = (hideCenterStageInfo && header.mShowStageSun) ? kNarrowHeaderGap : gap;
 	if (header.mShowStageSun)
 	{
 		const std::string sunText = std::to_string(header.mStageSunBalance);
-		const int sunW = std::clamp(font->StringWidth(sunText) + 28, 62, 110);
+		const int sunMaxW = hideCenterStageInfo ? kNarrowSunPillMaxW : 110;
+		const int sunW = std::clamp(font->StringWidth(sunText) + 28, 62, sunMaxW);
 		const Box sunPill{rightEdge - sunW, pillY, sunW, pillH};
 		DrawIconPill(g, sunPill, C::StatusPillBg, Sexy::Color(156, 132, 68, 235),
 			sunText, font, C::TextSun, 4, 1, C::TextSun);
-		rightEdge = sunPill.x - gap;
+		rightEdge = sunPill.x - rightGap;
 	}
 
 	{
 		const std::string coinText = FormatDisplayCoins(header.mCoinBalance);
-		const int coinW = std::clamp(font->StringWidth(coinText) + 28, 72, 126);
+		const int coinMaxW = (hideCenterStageInfo && header.mShowStageSun) ? kNarrowCoinPillMaxW : kNarrowRaceCoinPillMaxW;
+		const int coinW = std::clamp(font->StringWidth(coinText) + 28, 72, coinMaxW);
 		const Box coinPill{rightEdge - coinW, pillY, coinW, pillH};
 		DrawIconPill(g, coinPill, C::StatusPillBg, C::StatusPillBorder,
 			coinText, font, C::TextPrimary, 3, 1, C::TextTitle);
-		rightEdge = coinPill.x - gap;
+		rightEdge = coinPill.x - rightGap;
 	}
 
 	// 3. Center context pill (strictly bounded between leftPill and rightEdge)
 	const int availX = leftPill.Right() + gap;
 	const int availW = rightEdge - availX;
-	if (availW >= 64)
+	if (!hideCenterStageInfo && availW >= 64)
 	{
 		if (isPlantPage)
 		{
@@ -1188,6 +1193,9 @@ struct DraftStatPreview
 	int zombieStatIdx = -1; // 0..4
 	int zombieStatDelta = 0;
 	int openingSunDelta = 0;
+	int supplyShortageDelta = 0;
+	int globalDrDeltaBp = 0;
+	int explosiveResistDeltaBp = 0;
 	bool hasMechPreview = false;
 	bool mechAlreadyOwned = false;
 	std::string mechName;
@@ -1250,22 +1258,42 @@ DraftStatPreview BuildDraftStatPreview(LawnApp& app, const HexDraftStatsState& s
 		p.isPact = (slot.mFrameState == HexSlotFrameState::PactLocked);
 		const int polTier = slot.mPollutionTier > 0 ? slot.mPollutionTier : slot.mTier;
 		bool matchedAffix = false;
-		for (std::size_t i = 0; i < 6; ++i)
+		for (std::size_t i = 0; i < PersonalCorruptionAffixDefinitions.size(); ++i)
 		{
 			const auto& def = PersonalCorruptionAffixDefinitions[i];
 			if (def.id == slot.mPollutionId)
 			{
-				const int val = def.Value(polTier);
 				if (i < 5)
 				{
+					const int val = def.Value(polTier);
 					p.zombieStatIdx = static_cast<int>(i);
 					p.zombieStatDelta = val;
+					p.zombieChanged = val > 0;
 				}
-				else
+				else if (i == 5)
 				{
+					const int val = def.Value(polTier);
 					p.openingSunDelta = val;
+					p.zombieChanged = val > 0;
 				}
-				p.zombieChanged = val > 0;
+				else if (i == 6)
+				{
+					const int val = def.Value(polTier);
+					p.supplyShortageDelta = val;
+					p.zombieChanged = val > 0;
+				}
+				else if (i == 7)
+				{
+					const int bp = def.ValueBp(polTier);
+					p.globalDrDeltaBp = bp;
+					p.zombieChanged = bp > 0;
+				}
+				else if (i == 8)
+				{
+					const int bp = def.ValueBp(polTier);
+					p.explosiveResistDeltaBp = bp;
+					p.zombieChanged = bp > 0;
+				}
 				matchedAffix = true;
 				break;
 			}
@@ -1294,6 +1322,109 @@ int EffectiveCooldownReducePct(double remainingRatio)
 	return std::clamp(static_cast<int>(std::lround((1.0 - clamped) * 100.0)), 0, 99);
 }
 
+struct CapsuleBarStyle
+{
+	Sexy::Color troughBg;
+	Sexy::Color innerShadow;
+	Sexy::Color frameBorder;
+	Sexy::Color capGlowBorder;
+	Sexy::Color fillTop;
+	Sexy::Color fillBottom;
+	Sexy::Color topHighlight;
+	Sexy::Color previewFill;
+	Sexy::Color cutoffTick;
+};
+
+// Pure-code recessed capsule progress bar using standard batched quads (GL 2.1 & GLES 2.0 safe).
+void DrawCapsuleStatBar(
+	Sexy::Graphics* g,
+	const Box& barBox,
+	float curRatio,
+	float nextRatio,
+	bool hasPreview,
+	bool atHardCap,
+	bool softOverflowGoldRim,
+	bool hitsHardCapOnPreview,
+	const CapsuleBarStyle& style,
+	const std::string& label,
+	const std::string& value,
+	Sexy::_Font* labelFont,
+	Sexy::_Font* valFont,
+	const Sexy::Color& labelCol,
+	const Sexy::Color& valCol,
+	float pulse)
+{
+	if (!g || barBox.Empty())
+		return;
+	const float clampedCur = std::clamp(curRatio, 0.0f, 1.0f);
+	const float clampedNext = std::clamp(nextRatio, clampedCur, 1.0f);
+
+	// 1. Dark recessed trough
+	BattleHud::DrawBeveledRect(g, barBox.x, barBox.y, barBox.w, barBox.h, 2, style.troughBg);
+
+	// Inner fill region (1px inset for frame)
+	const int ix = barBox.x + 1;
+	const int iy = barBox.y + 1;
+	const int iw = std::max(1, barBox.w - 2);
+	const int ih = std::max(1, barBox.h - 2);
+
+	// Subtle 1px inner top/left shadow inside empty trough
+	g->SetColor(style.innerShadow);
+	g->FillRect(ix, iy, iw, 1);
+	g->FillRect(ix, iy, 1, ih);
+
+	// 2. Current progress fill (dual-band gradient + 1px soft top highlight)
+	const int curW = clampedCur > 0.0001f ? std::clamp(static_cast<int>(std::lround(clampedCur * iw)), 2, iw) : 0;
+	if (curW > 0)
+	{
+		const int topH = std::max(1, ih / 2);
+		const int botH = std::max(0, ih - topH);
+		g->SetColor(style.fillTop);
+		g->FillRect(ix, iy, curW, topH);
+		if (botH > 0)
+		{
+			g->SetColor(style.fillBottom);
+			g->FillRect(ix, iy + topH, curW, botH);
+		}
+		g->SetColor(style.topHighlight);
+		g->FillRect(ix, iy, curW, 1);
+	}
+
+	// 3. Draft hover preview increment segment
+	if (hasPreview && clampedNext > clampedCur + 0.0001f)
+	{
+		const int nextW = std::clamp(static_cast<int>(std::lround(clampedNext * iw)), curW, iw);
+		const int segW = std::max(3, nextW - curW);
+		const int segX = std::min(ix + iw - segW, ix + curW);
+		const int alpha = static_cast<int>(std::lround((0.68f + 0.28f * pulse) * style.previewFill.mAlpha));
+		g->SetColor(Sexy::Color(style.previewFill.mRed, style.previewFill.mGreen, style.previewFill.mBlue, std::clamp(alpha, 80, 255)));
+		g->FillRect(segX, iy, std::min(segW, ix + iw - segX), ih);
+		g->SetColor(Sexy::Color(255, 255, 255, 110));
+		g->FillRect(segX, iy, std::min(segW, ix + iw - segX), 1);
+	}
+
+	// 4. Outer frame border (glowing gold/crimson at hard cap or soft >100% overflow)
+	const Sexy::Color borderCol = (atHardCap || hitsHardCapOnPreview) ? style.capGlowBorder
+		: softOverflowGoldRim ? Sexy::Color(245, 215, 110, 185)
+		: style.frameBorder;
+	BattleHud::DrawBeveledOutline(g, barBox.x, barBox.y, barBox.w, barBox.h, 2, borderCol);
+
+	// 5. Crisp hard-cap cutoff tick mark on right edge when preview collides with cap
+	if (hasPreview && hitsHardCapOnPreview)
+	{
+		g->SetColor(style.cutoffTick);
+		g->FillRect(barBox.Right() - 3, barBox.y - 1, 2, barBox.h + 2);
+	}
+
+	// 6. High-contrast overlaid text directly on top of the bar (left label, right value)
+	const int labelW = labelFont->StringWidth(label);
+	const Box labelBox{barBox.x + 5, barBox.y, std::min(labelW + 4, std::max(1, barBox.w - 36)), barBox.h};
+	const int valX = labelBox.Right() + 2;
+	const Box valBox{valX, barBox.y, std::max(1, barBox.Right() - 5 - valX), barBox.h};
+	DrawTextClipped(g, label, labelFont, labelCol, labelBox, DS_ALIGN_LEFT, true);
+	DrawTextClipped(g, value, valFont, valCol, valBox, DS_ALIGN_RIGHT, true);
+}
+
 void DrawAllyStatWing(
 	Sexy::Graphics* g,
 	LawnApp& app,
@@ -1313,7 +1444,14 @@ void DrawAllyStatWing(
 	const std::string title = app.GetString("RELAY_DRAFT_STAT_ALLY_TITLE", "Ally Stats");
 	DrawTextClipped(g, title, titleFont, Sexy::Color(245, 215, 110), titleBox, DS_ALIGN_CENTER, true);
 
-	// 6 fixed global regular stats
+	if (stats.mStatsPartialUnavailable)
+	{
+		const std::string unavail = app.GetString("RELAY_HEX_OVERVIEW_SPECTATE_UNAVAIL", "Teammate stats unavailable.");
+		DrawTextClipped(g, unavail, StatPanelFont(11), Sexy::Color(156, 170, 190), contentBox, DS_ALIGN_CENTER, false);
+		return;
+	}
+
+	// 6 fixed global regular stats + 1 independent Sunflower Trophy final-damage row
 	const int curCdPct = EffectiveCooldownReducePct(stats.mCooldownRemainingRatio);
 	const int nextCdPct = EffectiveCooldownReducePct(stats.mCooldownRemainingRatio * preview.cooldownFactor);
 	const int curCrit = std::clamp(stats.mCritChancePct, 0, 100);
@@ -1324,35 +1462,62 @@ void DrawAllyStatWing(
 		std::string label;
 		int cur;
 		int next;
+		int rawNext;
+		int cap;
+		bool hardCap;
 		bool isCooldown;
-		bool atCap;
+		bool hasDelta;
 	};
 	const std::array<RowInfo, 6> rows = {{
-		{app.GetString("RELAY_DRAFT_STAT_HEALTH", "Health"), stats.mHealthBonusPct, stats.mHealthBonusPct + preview.healthDelta, false, false},
-		{app.GetString("RELAY_DRAFT_STAT_DAMAGE", "Damage"), stats.mDamageBonusPct, stats.mDamageBonusPct + preview.damageDelta, false, false},
-		{app.GetString("RELAY_DRAFT_STAT_ATTACK_SPEED", "Atk Spd"), stats.mAttackSpeedPct, stats.mAttackSpeedPct + preview.attackSpeedDelta, false, false},
-		{app.GetString("RELAY_DRAFT_STAT_CRIT_CHANCE", "Crit"), curCrit, nextCrit, false, curCrit >= 100},
-		{app.GetString("RELAY_DRAFT_STAT_COOLDOWN", "CD Red"), curCdPct, nextCdPct, true, curCdPct >= 75},
-		{app.GetString("RELAY_DRAFT_STAT_ELEMENT", "Element"), stats.mElementStrengthPct, stats.mElementStrengthPct + preview.elementDelta, false, false},
+		{app.GetString("RELAY_DRAFT_STAT_HEALTH", "Health"), stats.mHealthBonusPct, stats.mHealthBonusPct + preview.healthDelta, stats.mHealthBonusPct + preview.healthDelta, 100, false, false, preview.healthDelta != 0},
+		{app.GetString("RELAY_DRAFT_STAT_DAMAGE", "Damage"), stats.mDamageBonusPct, stats.mDamageBonusPct + preview.damageDelta, stats.mDamageBonusPct + preview.damageDelta, 100, false, false, preview.damageDelta != 0},
+		{app.GetString("RELAY_DRAFT_STAT_ATTACK_SPEED", "Atk Spd"), stats.mAttackSpeedPct, stats.mAttackSpeedPct + preview.attackSpeedDelta, stats.mAttackSpeedPct + preview.attackSpeedDelta, 100, false, false, preview.attackSpeedDelta != 0},
+		{app.GetString("RELAY_DRAFT_STAT_CRIT_CHANCE", "Crit"), curCrit, nextCrit, stats.mCritChancePct + preview.critDelta, 100, true, false, preview.critDelta != 0},
+		{app.GetString("RELAY_DRAFT_STAT_COOLDOWN", "CD Red"), curCdPct, nextCdPct, nextCdPct, 75, true, true, preview.cooldownFactor < 0.9999},
+		{app.GetString("RELAY_DRAFT_STAT_ELEMENT", "Element"), stats.mElementStrengthPct, stats.mElementStrengthPct + preview.elementDelta, stats.mElementStrengthPct + preview.elementDelta, 100, false, false, preview.elementDelta != 0},
 	}};
 
 	const int rowCount = static_cast<int>(rows.size());
-	const int totalRows = rowCount + 1; // 6 global regular stats + 1 independent Sunflower Trophy final DMG row
-	constexpr int kDividerGap = 6;
-	const int rowPitch = std::max(24, (contentBox.h - kDividerGap) / totalRows);
+	const int totalRows = rowCount + 1;
+	constexpr int kDividerGap = 7;
+	const int rowPitch = std::max(22, (contentBox.h - kDividerGap) / totalRows);
+	const int barH = std::clamp(rowPitch - 4, 18, 24);
 	const int totalH = rowPitch * totalRows + kDividerGap;
 	const int startY = contentBox.y + std::max(0, (contentBox.h - totalH) / 2);
-	Sexy::_Font* labelFont = StatPanelFont(12);
-	Sexy::_Font* valFont = StatPanelFont(12);
-	Sexy::_Font* compactFont = StatPanelFont(11);
+	Sexy::_Font* labelFont = StatPanelFont(11);
+	Sexy::_Font* valFont = StatPanelFont(11);
+	Sexy::_Font* compactFont = StatPanelFont(10);
 
-	const float pulse = TriangleWave(timeSec, 1.5);
-	const Sexy::Color dimLabel(138, 150, 168);
-	const Sexy::Color dimVal(104, 116, 136);
-	const Sexy::Color activeLabel(230, 236, 245);
-	const Sexy::Color activeVal(124, 232, 154);
+	const float pulse = TriangleWave(timeSec, 1.4);
+	const Sexy::Color dimLabel(156, 170, 190);
+	const Sexy::Color dimVal(130, 146, 168);
+	const Sexy::Color activeLabel(234, 242, 250);
+	const Sexy::Color activeVal(226, 248, 255);
 	const Sexy::Color capGold(245, 215, 110);
-	const Sexy::Color previewVal = LerpColor(Sexy::Color(148, 245, 178), Sexy::Color(245, 215, 110), pulse * 0.45f);
+	const Sexy::Color previewCyan(146, 244, 255);
+
+	const CapsuleBarStyle allyBlueStyle{
+		Sexy::Color(18, 26, 38, 232),
+		Sexy::Color(8, 12, 20, 180),
+		Sexy::Color(64, 88, 116, 180),
+		Sexy::Color(245, 215, 110, 235),
+		Sexy::Color(44, 134, 172, 226),
+		Sexy::Color(28, 92, 126, 232),
+		Sexy::Color(126, 218, 246, 115),
+		Sexy::Color(92, 225, 255, 220),
+		Sexy::Color(245, 215, 110, 255),
+	};
+	const CapsuleBarStyle sunflowerGoldStyle{
+		Sexy::Color(28, 24, 16, 232),
+		Sexy::Color(12, 10, 6, 180),
+		Sexy::Color(126, 102, 54, 190),
+		Sexy::Color(245, 215, 110, 245),
+		Sexy::Color(196, 148, 48, 232),
+		Sexy::Color(138, 98, 24, 238),
+		Sexy::Color(255, 232, 148, 135),
+		Sexy::Color(245, 215, 110, 220),
+		Sexy::Color(245, 215, 110, 255),
+	};
 
 	auto fmtVal = [](int v, bool isCd) -> std::string {
 		if (v <= 0) return "0%";
@@ -1366,37 +1531,26 @@ void DrawAllyStatWing(
 	for (int i = 0; i < rowCount; ++i)
 	{
 		const auto& r = rows[static_cast<std::size_t>(i)];
-		const int ry = startY + i * rowPitch;
-		const Box rowBox{contentBox.x, ry + 2, contentBox.w, rowPitch - 4};
-		const bool changed = preview.active && (r.next != r.cur);
-
-		if (changed)
-		{
-			const int alpha = static_cast<int>(std::lround((0.12f + 0.06f * pulse) * 255.0f));
-			BattleHud::DrawBeveledRect(&cg, rowBox.x - 2, rowBox.y, rowBox.w + 4, rowBox.h, 2,
-				Sexy::Color(124, 232, 154, alpha));
-		}
-		else if (i > 0)
-		{
-			cg.SetColor(Sexy::Color(70, 84, 108, 70));
-			cg.FillRect(rowBox.x + 2, ry, std::max(1, rowBox.w - 4), 1);
-		}
-
-		const Sexy::Color lCol = (changed || r.cur > 0) ? activeLabel : dimLabel;
-		std::string vText;
-		Sexy::Color vCol = r.cur > 0 ? (r.atCap ? capGold : activeVal) : dimVal;
-		Sexy::_Font* usedValFont = valFont;
+		const int ry = startY + i * rowPitch + (rowPitch - barH) / 2;
+		const Box barBox{contentBox.x, ry, contentBox.w, barH};
+		const bool changed = preview.active && r.hasDelta;
+		const bool atCap = r.hardCap && r.cur >= r.cap;
+		const bool softOverflow = !r.hardCap && r.cur > r.cap;
+		const bool hitsCapOnPreview = changed && r.hardCap &&
+			(r.rawNext >= r.cap || (r.isCooldown && (r.next >= r.cap ||
+				stats.mCooldownRemainingRatio * preview.cooldownFactor <= AttributeResolution::MIN_CD_RATIO + 1e-6)));
 
 		const int labelW = labelFont->StringWidth(r.label);
-		const int maxValW = std::max(36, rowBox.w - labelW - 6);
+		const int maxValW = std::max(34, barBox.w - labelW - 14);
+		std::string vText;
+		Sexy::_Font* usedValFont = valFont;
+		Sexy::Color vCol = r.cur > 0 ? (atCap ? capGold : activeVal) : dimVal;
 
 		if (changed)
 		{
-			const std::string full = fmtVal(r.cur, r.isCooldown) + "\xE2\x86\x92" + fmtVal(r.next, r.isCooldown); // "→"
+			const std::string full = fmtVal(r.cur, r.isCooldown) + "\xE2\x86\x92" + fmtVal(r.next, r.isCooldown);
 			if (valFont->StringWidth(full) <= maxValW)
-			{
 				vText = full;
-			}
 			else if (compactFont->StringWidth(full) <= maxValW)
 			{
 				vText = full;
@@ -1407,33 +1561,40 @@ void DrawAllyStatWing(
 				vText = std::string("\xE2\x86\x92") + fmtVal(r.next, r.isCooldown);
 				usedValFont = compactFont;
 			}
-			const bool nextCapped = (r.isCooldown && r.next >= 75) || (!r.isCooldown && i == 3 && r.next >= 100);
-			vCol = nextCapped ? capGold : previewVal;
+			vCol = hitsCapOnPreview ? capGold : previewCyan;
 		}
 		else
 		{
 			vText = fmtVal(r.cur, r.isCooldown);
 		}
 
-		DrawTextClipped(&cg, r.label, labelFont, lCol, {rowBox.x + 2, rowBox.y, labelW + 4, rowBox.h}, DS_ALIGN_LEFT, r.cur > 0 || changed);
-		DrawTextClipped(&cg, vText, usedValFont, vCol, {rowBox.x + labelW + 4, rowBox.y, std::max(1, rowBox.w - labelW - 6), rowBox.h}, DS_ALIGN_RIGHT, r.cur > 0 || changed);
+		const float curRatio = static_cast<float>(std::max(0, r.cur)) / static_cast<float>(std::max(1, r.cap));
+		const float nextRatio = static_cast<float>(std::max(0, r.next)) / static_cast<float>(std::max(1, r.cap));
+		DrawCapsuleStatBar(&cg, barBox, curRatio, nextRatio, changed, atCap, softOverflow, hitsCapOnPreview,
+			allyBlueStyle, r.label, vText, labelFont, usedValFont,
+			(changed || r.cur > 0) ? activeLabel : dimLabel, vCol, pulse);
 	}
 
-	// Thin warm-gold divider + Row 7: Independent Sunflower Trophy final-damage multiplier (static on hex hover preview)
+	// Thin warm-gold divider + Row 7: Independent Sunflower Trophy final-damage multiplier (4-gold cap 11%)
 	const int divY = startY + rowCount * rowPitch + kDividerGap / 2;
-	cg.SetColor(Sexy::Color(245, 215, 110, 125));
+	cg.SetColor(Sexy::Color(245, 215, 110, 145));
 	cg.FillRect(contentBox.x + 2, divY, std::max(1, contentBox.w - 4), 1);
 
-	const int sfY = startY + rowCount * rowPitch + kDividerGap;
-	const Box sfBox{contentBox.x, sfY + 2, contentBox.w, rowPitch - 4};
+	const int sfY = startY + rowCount * rowPitch + kDividerGap + (rowPitch - barH) / 2;
+	const Box sfBox{contentBox.x, sfY, contentBox.w, barH};
 	const int sfPct = std::max(0, stats.mSunflowerFinalDmgPct);
+	const int kSunflowerFullCap = std::max(1,
+		ActiveGameConfig::SunflowerTrophySelfPercent(2) +
+		3 * ActiveGameConfig::SunflowerTrophyTeammatePercent(2));
 	const std::string sfLabel = app.GetString("RELAY_DRAFT_STAT_SUNFLOWER_DMG", "Sunflower DMG");
 	const std::string sfVal = sfPct > 0 ? std::format("+{}%", sfPct) : std::string("0%");
-	const Sexy::Color sfLabelCol = sfPct > 0 ? activeLabel : dimLabel;
-	const Sexy::Color sfValCol = sfPct > 0 ? capGold : dimVal;
-	const int sfLabelW = labelFont->StringWidth(sfLabel);
-	DrawTextClipped(&cg, sfLabel, labelFont, sfLabelCol, {sfBox.x + 2, sfBox.y, sfLabelW + 4, sfBox.h}, DS_ALIGN_LEFT, sfPct > 0);
-	DrawTextClipped(&cg, sfVal, valFont, sfValCol, {sfBox.x + sfLabelW + 4, sfBox.y, std::max(1, sfBox.w - sfLabelW - 6), sfBox.h}, DS_ALIGN_RIGHT, sfPct > 0);
+	DrawCapsuleStatBar(&cg, sfBox,
+		static_cast<float>(sfPct) / static_cast<float>(kSunflowerFullCap),
+		static_cast<float>(sfPct) / static_cast<float>(kSunflowerFullCap),
+		false, sfPct >= kSunflowerFullCap, false, false,
+		sunflowerGoldStyle, sfLabel, sfVal, labelFont, valFont,
+		sfPct > 0 ? activeLabel : dimLabel, sfPct > 0 ? capGold : dimVal, pulse);
+
 	cg.PopState();
 }
 
@@ -1473,6 +1634,13 @@ ZombieMechTooltipState DrawZombieStatWing(
 		(preview.zombieChanged && preview.isPact) ? Sexy::Color(255, 134, 156) : Sexy::Color(243, 196, 206),
 		titleBox, DS_ALIGN_CENTER, true);
 
+	if (stats.mStatsPartialUnavailable)
+	{
+		const std::string unavail = app.GetString("RELAY_HEX_OVERVIEW_SPECTATE_UNAVAIL", "Teammate stats unavailable.");
+		DrawTextClipped(g, unavail, StatPanelFont(11), Sexy::Color(168, 146, 156), contentBox, DS_ALIGN_CENTER, false);
+		return tipState;
+	}
+
 	const std::array<std::string, 5> statLabels = {
 		app.GetString("RELAY_DRAFT_STAT_ZOMBIE_HP", "Body HP"),
 		app.GetString("RELAY_DRAFT_STAT_ZOMBIE_ARMOR", "Armor"),
@@ -1480,129 +1648,145 @@ ZombieMechTooltipState DrawZombieStatWing(
 		app.GetString("RELAY_DRAFT_STAT_ZOMBIE_BITE", "Bite Dmg"),
 		app.GetString("RELAY_DRAFT_STAT_ZOMBIE_ELEM_RESIST", "Elem Damp"),
 	};
-	const std::string fullTag = app.GetString("RELAY_DRAFT_STAT_FULL", "MAX");
-	const std::string capWarnTag = app.GetString("RELAY_DRAFT_STAT_CAPPED_WARN", "CAP");
 
 	Sexy::_Font* labelFont = StatPanelFont(11);
 	Sexy::_Font* valFont = StatPanelFont(11);
 	Sexy::_Font* microFont = StatPanelFont(10);
 
 	const float pulse = TriangleWave(timeSec, 1.2);
-	const Sexy::Color dimLabel(150, 131, 141);   // #96838D
-	const Sexy::Color dimVal(110, 94, 103);      // #6E5E67
-	const Sexy::Color activeLabel(240, 220, 228);
-	const Sexy::Color activeVal(242, 198, 208);  // #F2C6D0
-	const Sexy::Color coralRed(255, 107, 107);   // #FF6B6B
-	const Sexy::Color barTrack(40, 25, 34);      // #281922
-	const Sexy::Color barCrimson(201, 75, 114);  // #C94B72
-	const Sexy::Color barWarn(232, 104, 90);     // #E8685A
-	const Sexy::Color barFull(255, 90, 95);      // #FF5A5F
+	const Sexy::Color dimLabel(162, 142, 152);
+	const Sexy::Color dimVal(132, 114, 124);
+	const Sexy::Color activeLabel(246, 228, 234);
+	const Sexy::Color activeVal(255, 224, 232);
+	const Sexy::Color capGlowText(255, 212, 116);
+	const Sexy::Color previewAmberText(255, 216, 128);
 
-	// Upper 5 Caliber-A stat rows (~64% of content height)
-	const int statsAreaH = std::max(135, std::min(165, contentBox.h * 64 / 100));
-	const int rowPitch = statsAreaH / 5;
+	const CapsuleBarStyle zombieCrimsonStyle{
+		Sexy::Color(30, 16, 24, 235),
+		Sexy::Color(14, 6, 12, 190),
+		Sexy::Color(108, 52, 74, 185),
+		Sexy::Color(255, 126, 112, 245),
+		Sexy::Color(166, 40, 74, 230),
+		Sexy::Color(116, 22, 52, 238),
+		Sexy::Color(240, 120, 152, 115),
+		Sexy::Color(255, 184, 77, 230),
+		Sexy::Color(245, 215, 110, 255),
+	};
+
+	struct ZombieBarRow
+	{
+		std::string label;
+		float curRatio = 0.0f;
+		float nextRatio = 0.0f;
+		std::string valText;
+		Sexy::_Font* usedFont = nullptr;
+		bool active = false;
+		bool isPreview = false;
+		bool atCap = false;
+		bool hitsCap = false;
+	};
+	std::vector<ZombieBarRow> barRows;
+	barRows.reserve(7);
+
+	auto fitValueFont = [&](const std::string& label, const std::string& full, const std::string& compact, std::string& outVal) -> Sexy::_Font* {
+		const int maxW = std::max(36, contentBox.w - labelFont->StringWidth(label) - 14);
+		if (valFont->StringWidth(full) <= maxW) { outVal = full; return valFont; }
+		if (microFont->StringWidth(full) <= maxW) { outVal = full; return microFont; }
+		if (!compact.empty() && valFont->StringWidth(compact) <= maxW) { outVal = compact; return valFont; }
+		outVal = compact.empty() ? full : compact;
+		return microFont;
+	};
+
+	// 1. Caliber-A 5 shared hard-cap stats
+	for (int i = 0; i < 5; ++i)
+	{
+		const int cur = stats.mZombieStats[static_cast<std::size_t>(i)];
+		const int cap = std::max(1, stats.mZombieCaps[static_cast<std::size_t>(i)]);
+		const bool isNeg = (i == 4);
+		const bool isPrev = (preview.zombieChanged && preview.zombieStatIdx == i && preview.zombieStatDelta > 0);
+		const int rawNext = isPrev ? (cur + preview.zombieStatDelta) : cur;
+		const int next = std::min(rawNext, cap);
+		auto fmtSigned = [isNeg](int v) -> std::string {
+			if (v <= 0) return "0%";
+			return isNeg ? std::format("-{}%", v) : std::format("+{}%", v);
+		};
+		ZombieBarRow row;
+		row.label = statLabels[static_cast<std::size_t>(i)];
+		row.curRatio = static_cast<float>(cur) / static_cast<float>(cap);
+		row.nextRatio = static_cast<float>(next) / static_cast<float>(cap);
+		row.active = (cur > 0 || isPrev);
+		row.isPreview = isPrev;
+		row.atCap = (cur >= cap);
+		row.hitsCap = isPrev && (rawNext >= cap);
+		if (isPrev)
+		{
+			const std::string full = fmtSigned(cur) + "\xE2\x86\x92" + fmtSigned(next) + std::format("/{}%", cap);
+			const std::string compact = std::string("\xE2\x86\x92") + fmtSigned(next) + std::format("/{}%", cap);
+			row.usedFont = fitValueFont(row.label, full, compact, row.valText);
+		}
+		else
+		{
+			const std::string full = fmtSigned(cur) + std::format("/{}%", cap);
+			row.usedFont = fitValueFont(row.label, full, {}, row.valText);
+		}
+		barRows.push_back(std::move(row));
+	}
+
+	// 2. Multiplicative DR pair (Resilient Body /25%, Blast Plating /55%)
+	// Always shown on normal heights (>= 200px); on ultra-short viewports shown dynamically when > 0 or previewing.
+	auto appendDrRow = [&](const char* key, const char* fallback, int curBp, int capBp, int addBp) {
+		const bool isPrev = (preview.zombieChanged && addBp > 0);
+		if (!ShouldShowZombieDrRow(contentBox.h, curBp, isPrev))
+			return;
+		const int safeCap = std::max(100, capBp);
+		const int nextBp = isPrev ? CombineMultiplicativeBp(curBp, addBp, safeCap) : curBp;
+		ZombieBarRow row;
+		row.label = app.GetString(key, fallback);
+		row.curRatio = static_cast<float>(curBp) / static_cast<float>(safeCap);
+		row.nextRatio = static_cast<float>(nextBp) / static_cast<float>(safeCap);
+		row.active = (curBp > 0 || isPrev);
+		row.isPreview = isPrev;
+		row.atCap = (curBp >= safeCap);
+		row.hitsCap = isPrev && (nextBp >= safeCap);
+		const std::string capStr = FormatBpPercent(safeCap);
+		if (isPrev)
+		{
+			const std::string full = FormatBpPercent(curBp) + "\xE2\x86\x92" + FormatBpPercent(nextBp) + "/" + capStr;
+			const std::string compact = std::string("\xE2\x86\x92") + FormatBpPercent(nextBp) + "/" + capStr;
+			row.usedFont = fitValueFont(row.label, full, compact, row.valText);
+		}
+		else
+		{
+			const std::string full = FormatBpPercent(curBp) + "/" + capStr;
+			row.usedFont = fitValueFont(row.label, full, {}, row.valText);
+		}
+		barRows.push_back(std::move(row));
+	};
+	appendDrRow("RELAY_DRAFT_STAT_ZOMBIE_GLOBAL_DR", "Resilient", stats.mGlobalDrBp, stats.mGlobalDrCapBp, preview.globalDrDeltaBp);
+	appendDrRow("RELAY_DRAFT_STAT_ZOMBIE_EXPLOSIVE_RESIST", "Blast Res", stats.mExplosiveResistBp, stats.mExplosiveResistCapBp, preview.explosiveResistDeltaBp);
+
+	const int numRows = static_cast<int>(barRows.size());
+	constexpr int kMinMechH = 44;
+	const int maxStatsAreaH = std::max(110, contentBox.h - kMinMechH - 5);
+	const int rowPitch = std::clamp(maxStatsAreaH / std::max(1, numRows), 18, 25);
+	const int barH = std::clamp(rowPitch - 3, 16, 21);
+	const int statsAreaH = numRows * rowPitch;
 
 	Sexy::Graphics cg(*g);
 	cg.PushState();
 	cg.ClipRect(contentBox.x - 2, contentBox.y, contentBox.w + 4, contentBox.h);
 
-	for (int i = 0; i < 5; ++i)
+	for (int i = 0; i < numRows; ++i)
 	{
-		const int cur = stats.mZombieStats[static_cast<std::size_t>(i)];
-		const int cap = std::max(1, stats.mZombieCaps[static_cast<std::size_t>(i)]);
-		const bool isNeg = (i == 4); // Elemental Dampening is displayed with '-'
-		const bool isPreviewRow = (preview.zombieChanged && preview.zombieStatIdx == i && preview.zombieStatDelta > 0);
-		const int rawNext = isPreviewRow ? (cur + preview.zombieStatDelta) : cur;
-		const int next = std::min(rawNext, cap);
-		const bool curFull = (cur >= cap);
-		const bool nextCapped = isPreviewRow && (rawNext >= cap);
-
-		const int ry = contentBox.y + i * rowPitch;
-		const int textH = std::max(15, rowPitch - 9);
-
-		if (isPreviewRow)
-		{
-			const int alpha = static_cast<int>(std::lround((0.14f + 0.08f * pulse) * 255.0f));
-			const Sexy::Color hiCol = preview.isPact ? Sexy::Color(255, 96, 118, alpha) : Sexy::Color(242, 109, 154, alpha);
-			BattleHud::DrawBeveledRect(&cg, contentBox.x - 2, ry, contentBox.w + 4, rowPitch - 1, 2, hiCol);
-		}
-
-		auto fmtSigned = [isNeg](int v) -> std::string {
-			if (v <= 0) return "0%";
-			return isNeg ? std::format("-{}%", v) : std::format("+{}%", v);
-		};
-
-		const std::string& lbl = statLabels[static_cast<std::size_t>(i)];
-		const int labelW = labelFont->StringWidth(lbl);
-		const int maxValW = std::max(44, contentBox.w - labelW - 4);
-
-		std::string valStr;
-		Sexy::_Font* usedValFont = valFont;
-		Sexy::Color valCol = curFull ? coralRed : (cur > 0 ? activeVal : dimVal);
-
-		if (isPreviewRow)
-		{
-			const std::string suffix = std::format("/{}%", cap) + (nextCapped ? (" " + capWarnTag) : "");
-			const std::string full = fmtSigned(cur) + "\xE2\x86\x92" + fmtSigned(next) + suffix;
-			const std::string compact = std::string("\xE2\x86\x92") + fmtSigned(next) + suffix;
-			if (valFont->StringWidth(full) <= maxValW)
-				valStr = full;
-			else if (microFont->StringWidth(full) <= maxValW)
-			{
-				valStr = full;
-				usedValFont = microFont;
-			}
-			else if (valFont->StringWidth(compact) <= maxValW)
-				valStr = compact;
-			else
-			{
-				valStr = compact;
-				usedValFont = microFont;
-			}
-			valCol = nextCapped ? coralRed : (preview.isPact ? Sexy::Color(255, 134, 156) : Sexy::Color(255, 154, 192));
-		}
-		else
-		{
-			valStr = fmtSigned(cur) + std::format("/{}%", cap);
-			if (curFull)
-				valStr += " " + fullTag;
-			if (valFont->StringWidth(valStr) > maxValW)
-				usedValFont = microFont;
-		}
-
-		DrawTextClipped(&cg, lbl, labelFont, (cur > 0 || isPreviewRow) ? activeLabel : dimLabel,
-			{contentBox.x + 1, ry, labelW + 2, textH}, DS_ALIGN_LEFT, cur > 0 || isPreviewRow);
-		DrawTextClipped(&cg, valStr, usedValFont, valCol,
-			{contentBox.x + labelW + 2, ry, std::max(1, contentBox.w - labelW - 3), textH}, DS_ALIGN_RIGHT, cur > 0 || isPreviewRow);
-
-		// 4-5px thin rounded-feel progress bar below text
-		const int barY = ry + textH + 1;
-		const int barH = 4;
-		const Box barBox{contentBox.x + 1, barY, std::max(12, contentBox.w - 2), barH};
-		cg.SetColor(barTrack);
-		cg.FillRect(barBox.x, barBox.y, barBox.w, barBox.h);
-		cg.SetColor(Sexy::Color(88, 50, 68, 175));
-		cg.DrawRect(barBox.x, barBox.y, barBox.w - 1, barBox.h - 1);
-
-		const int curW = static_cast<int>(std::lround(static_cast<double>(std::min(cur, cap)) / cap * barBox.w));
-		if (curW > 0)
-		{
-			const bool warn = (cur * 4 >= cap * 3) || (i == 2 && cur >= 24);
-			cg.SetColor(curFull ? barFull : (warn ? barWarn : barCrimson));
-			cg.FillRect(barBox.x, barBox.y, curW, barBox.h);
-		}
-		if (isPreviewRow && next > cur)
-		{
-			const int nextW = static_cast<int>(std::lround(static_cast<double>(next) / cap * barBox.w));
-			const int segW = std::max(2, nextW - curW);
-			const int segX = std::min(barBox.Right() - segW, barBox.x + curW);
-			const int alpha = static_cast<int>(std::lround((0.68f + 0.32f * pulse) * 255.0f));
-			const Sexy::Color segCol = preview.isPact
-				? Sexy::Color(255, 107, 107, alpha)
-				: Sexy::Color(242, 109, 154, alpha);
-			cg.SetColor(segCol);
-			cg.FillRect(segX, barBox.y, segW, barBox.h);
-		}
+		const auto& r = barRows[static_cast<std::size_t>(i)];
+		const int ry = contentBox.y + i * rowPitch + (rowPitch - barH) / 2;
+		const Box barBox{contentBox.x, ry, contentBox.w, barH};
+		const Sexy::Color vCol = r.isPreview ? (r.hitsCap ? capGlowText : previewAmberText)
+			: r.atCap ? capGlowText
+			: r.active ? activeVal : dimVal;
+		DrawCapsuleStatBar(&cg, barBox, r.curRatio, r.nextRatio, r.isPreview, r.atCap, false, r.hitsCap,
+			zombieCrimsonStyle, r.label, r.valText, labelFont, r.usedFont ? r.usedFont : valFont,
+			r.active ? activeLabel : dimLabel, vCol, pulse);
 	}
 
 	// Lower recessed mechanisms & extra affixes zone
@@ -1640,6 +1824,27 @@ ZombieMechTooltipState DrawZombieStatWing(
 			preview.openingSunDelta > 0 ? Sexy::Color(255, 168, 96) : Sexy::Color(196, 134, 72),
 			Sexy::Color(255, 224, 168),
 			preview.openingSunDelta > 0
+		});
+	}
+
+	// 1b. Score supply_shortage_penalty capsule (only when non-zero or previewed)
+	if (stats.mSupplyShortagePenalty > 0 || preview.supplyShortageDelta > 0)
+	{
+		const int curSup = stats.mSupplyShortagePenalty;
+		const int capSup = std::max(1, stats.mSupplyShortageCap);
+		const int nextSup = std::min(curSup + preview.supplyShortageDelta, capSup);
+		const std::string supPrefix = app.GetString("RELAY_DRAFT_STAT_SUPPLY_SHORTAGE", "Supply Sun");
+		std::string supText;
+		if (preview.supplyShortageDelta > 0)
+			supText = std::format("{} -{}\xE2\x86\x92-{}/{}", supPrefix, curSup, nextSup, capSup);
+		else
+			supText = std::format("{} -{}/{}", supPrefix, curSup, capSup);
+		pills.push_back({
+			supText,
+			Sexy::Color(68, 36, 26, 235),
+			preview.supplyShortageDelta > 0 ? Sexy::Color(255, 168, 96) : Sexy::Color(196, 134, 72),
+			Sexy::Color(255, 224, 168),
+			preview.supplyShortageDelta > 0
 		});
 	}
 
@@ -2033,9 +2238,9 @@ HitResult HitTestHexDraftWithWings(
 {
 	if (!wings.expanded)
 	{
-		if (wings.leftToggleBtn.Contains(x, y))
+		if (wings.leftToggleHitBtn.Contains(x, y))
 			return {HitKind::StatWingToggleLeft, 0};
-		if (wings.rightToggleBtn.Contains(x, y))
+		if (wings.rightToggleHitBtn.Contains(x, y))
 			return {HitKind::StatWingToggleRight, 0};
 		if (openCollapsedWing == 1 && wings.leftWing.Contains(x, y))
 			return {HitKind::StatWingBody, 1};
@@ -2048,10 +2253,10 @@ HitResult HitTestHexDraftWithWings(
 bool WantsHexStatWingsMouse(const HexDraftLayout& layout, const HexDraftStatsState& stats, int x, int y)
 {
 	const DraftStatWingsLayout wings = ComputeHexStatWingsLayout(
-		layout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY);
+		layout, stats.mVisibleLeftX, stats.mVisibleRightX, stats.mTopSafeY, stats.mBottomSafeY, stats.mHasStageSun);
 	if (wings.expanded)
 		return wings.leftWing.Contains(x, y) || wings.rightWing.Contains(x, y);
-	if (wings.leftToggleBtn.Contains(x, y) || wings.rightToggleBtn.Contains(x, y))
+	if (wings.leftToggleHitBtn.Contains(x, y) || wings.rightToggleHitBtn.Contains(x, y))
 		return true;
 	if (stats.mOpenCollapsedWing == 1 && wings.leftWing.Contains(x, y))
 		return true;
@@ -2060,10 +2265,11 @@ bool WantsHexStatWingsMouse(const HexDraftLayout& layout, const HexDraftStatsSta
 	return false;
 }
 
-HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing)
+HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing, uint64_t memberId)
 {
 	HexDraftStatsState out;
 	out.mOpenCollapsedWing = openCollapsedWing;
+	out.mHasStageSun = app.IsRelayScoreMode();
 
 	// Viewport & HUD avoidance bounds (including Android safe area insets)
 	if (const auto* display = app.mGLInterface.get())
@@ -2083,10 +2289,79 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int open
 	const bool hasTestBtn = app.mAugmentTestActive || app.IsLanAugmentTest();
 	out.mTopSafeY = hasTestBtn ? 178 : 132;
 
+	for (std::size_t i = 0; i < 5; ++i)
+		out.mZombieCaps[i] = PersonalCorruptionAffixDefinitions[i].Cap();
+	out.mOpeningSunCap = PersonalCorruptionAffixDefinitions[5].Cap();
+	out.mSupplyShortageCap = PersonalCorruptionAffixDefinitions[6].Cap();
+	out.mGlobalDrCapBp = PersonalCorruptionAffixDefinitions[7].CapBp();
+	out.mExplosiveResistCapBp = PersonalCorruptionAffixDefinitions[8].CapBp();
+
+	// Resolve whether we are inspecting a specific teammate / spectated target vs local player
+	const RelayClient::RoomMember* targetMember = nullptr;
+	bool inspectingRemote = false;
+	if (app.mRelay)
+	{
+		const auto& room = app.mRelay->GetRoom();
+		std::vector<MemberLookupEntry> lookup;
+		lookup.reserve(room.members.size());
+		for (const auto& m : room.members)
+			lookup.push_back({m.seat, m.id, m.coopPartner ? m.coopPartner->id : 0});
+		const int idx = ResolveOverviewTargetMemberIndex(
+			lookup, room.self, memberId, app.mRelay->SpectatorTarget(),
+			app.mRelay->SpectatorDisplayMember(), inspectingRemote);
+		if (idx >= 0 && static_cast<std::size_t>(idx) < room.members.size())
+			targetMember = &room.members[static_cast<std::size_t>(idx)];
+	}
+
+	if (inspectingRemote && !targetMember)
+	{
+		out.mStatsPartialUnavailable = true;
+		return out;
+	}
+
 	// 1. Ally 6 global regular stats (strictly aligned with RelayPerkState formulas, zero single-plant Almanac stars)
-	const RelayPerkState& perks = app.GetRelayPerks();
-	const double seatReduction = (app.IsRelayRoomMatch() && app.mRelay)
-		? app.mRelay->GetRoom().seedCooldownReduction : 0.0;
+	const RelayPerkState* perksPtr = &app.GetRelayPerks();
+	RelayPerkState resolvedPerks;
+	if (targetMember && (inspectingRemote || memberId != 0))
+	{
+		const auto& room = app.mRelay->GetRoom();
+		if (room.coopRole == RelayCoop::Role::P2 && targetMember->seat == room.self &&
+			app.mRelay->CoopHud() && app.mRelay->CoopHud()->heldAugments)
+		{
+			for (const auto& h : *app.mRelay->CoopHud()->heldAugments)
+			{
+				if (h.definition)
+				{
+					for (int lv = 0; lv < std::max(1, h.level); ++lv)
+						resolvedPerks.AddLevel(*h.definition, h.quality, h.fromTransmutation, h.pollutionId, h.pollutionTier);
+				}
+			}
+			perksPtr = &resolvedPerks;
+		}
+		else if (inspectingRemote && targetMember->heldAugments.HeldPerks().empty() &&
+			app.mRelay && !app.mRelay->HasSyncV2SpectatorView() && app.mRelay->SpectatorSnapshot())
+		{
+			for (const auto& h : RelaySpectatorView::HeldPerks(*app.mRelay->SpectatorSnapshot()))
+			{
+				if (h.definition)
+				{
+					for (int lv = 0; lv < std::max(1, h.level); ++lv)
+						resolvedPerks.AddLevel(*h.definition, h.quality, h.fromTransmutation, h.pollutionId, h.pollutionTier);
+				}
+			}
+			perksPtr = &resolvedPerks;
+		}
+		else
+		{
+			perksPtr = &targetMember->heldAugments;
+		}
+	}
+	const RelayPerkState& perks = *perksPtr;
+	double seatReduction = 0.0;
+	if (targetMember)
+		seatReduction = targetMember->seatModifiers ? targetMember->seatModifiers->seedCooldownReduction : 0.0;
+	else if (app.IsRelayRoomMatch() && app.mRelay)
+		seatReduction = app.mRelay->GetRoom().seedCooldownReduction;
 	out.mHealthBonusPct = static_cast<int>(perks.HealthBonusPercent(SEED_NONE));
 	out.mDamageBonusPct = static_cast<int>(perks.DamageBonusPercent(SEED_NONE));
 	out.mAttackSpeedPct = static_cast<int>(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_NONE));
@@ -2098,7 +2373,32 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int open
 		int sfSelfPct = 0;
 		int sfTeamPct = 0;
 		int sfSelfTier = 0;
-		if (board)
+		if (inspectingRemote && targetMember && app.mRelay && ActiveGameConfig::SunflowerTrophyBonusEnabled())
+		{
+			const auto& room = app.mRelay->GetRoom();
+			auto seatEffectiveTier = [](const RelayClient::RoomMember& member) {
+				int tier = std::clamp<int>(member.sunflowerTrophy, 0, 2);
+				if (member.coopPartner && member.coopPartner->id != 0)
+					tier = std::max(tier, std::clamp<int>(member.coopPartner->sunflowerTrophy, 0, 2));
+				return tier;
+			};
+			for (const auto& m : room.members)
+			{
+				if (m.seat < 1 || m.seat > 4)
+					continue;
+				const int tier = seatEffectiveTier(m);
+				if (m.seat == targetMember->seat)
+				{
+					sfSelfTier = tier;
+					sfSelfPct = ActiveGameConfig::SunflowerTrophySelfPercent(tier);
+				}
+				else
+				{
+					sfTeamPct += ActiveGameConfig::SunflowerTrophyTeammatePercent(tier);
+				}
+			}
+		}
+		else if (board)
 		{
 			board->GetSunflowerTrophyBonusBreakdown(sfSelfPct, sfTeamPct, sfSelfTier);
 		}
@@ -2116,11 +2416,7 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int open
 		out.mSunflowerSelfTier = sfSelfTier;
 	}
 
-	// 2. Zombie Caliber-A unified 5 numeric stats + opening sun penalty + active mechanisms (zero double-counting)
-	for (std::size_t i = 0; i < 5; ++i)
-		out.mZombieCaps[i] = PersonalCorruptionAffixDefinitions[i].Cap();
-	out.mOpeningSunCap = PersonalCorruptionAffixDefinitions[5].Cap();
-
+	// 2. Zombie Caliber-A unified 5 numeric stats + multiplicative DR + sun penalties + active mechanisms
 	std::vector<EnemyHex> rawActiveHexes;
 	PersonalCorruption pc{};
 	if (app.mAugmentTestActive)
@@ -2128,13 +2424,27 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int open
 		for (std::size_t i = 0; i < 5; ++i)
 			out.mZombieStats[i] = app.mAugmentTest.Effective(i);
 		out.mOpeningSunPenalty = app.mAugmentTest.OpeningSunPenalty();
+		out.mSupplyShortagePenalty = app.mAugmentTest.Effective(6);
+		out.mGlobalDrBp = app.mAugmentTest.Effective(7);
+		out.mExplosiveResistBp = app.mAugmentTest.Effective(8);
 		rawActiveHexes = app.mAugmentTest.ActiveEnemyHexList();
 		pc = app.mAugmentTest.BuildPersonalCorruption();
 	}
 	else if (app.IsRelayRoomMatch() && app.mRelay)
 	{
 		const auto& room = app.mRelay->GetRoom();
-		pc = room.SelfPersonalCorruption();
+		if (targetMember)
+		{
+			pc = targetMember->personalCorruption;
+			out.mOpeningSunPenalty = targetMember->openingSunPenalty;
+			out.mSupplyShortagePenalty = targetMember->supplyShortagePenalty;
+		}
+		else
+		{
+			pc = room.SelfPersonalCorruption();
+			out.mOpeningSunPenalty = room.SelfOpeningSunPenalty();
+			out.mSupplyShortagePenalty = room.SelfSupplyShortagePenalty();
+		}
 		out.mZombieStats = {
 			static_cast<int>(pc.hpBonusPct),
 			static_cast<int>(pc.armorBonusPct),
@@ -2142,7 +2452,8 @@ HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int open
 			static_cast<int>(pc.biteBonusPct),
 			static_cast<int>(pc.elemResistPct)
 		};
-		out.mOpeningSunPenalty = room.SelfOpeningSunPenalty();
+		out.mGlobalDrBp = static_cast<int>(pc.globalDrBp);
+		out.mExplosiveResistBp = static_cast<int>(pc.explosiveResistBp);
 		rawActiveHexes = room.activeEnemyHexes;
 	}
 
@@ -2189,11 +2500,18 @@ void DrawDraftModalShell(Sexy::Graphics* g, const Box& panel, const Box& titleBo
 		DrawHandPaintedPanelFrame(g, frameImg, panel);
 		if (!title.empty() && !titleBox.Empty())
 		{
-			// High-contrast dark antique bronze engraved title on the bright gold plaque (#231408 + #FBE094 highlight).
+			// Clamp title strictly inside the flat inner gold face (avoiding left/right ornate scrollwork),
+			// stepping down upright zh-CN-font size (18 -> 15 -> 14 -> 13) before ellipsis fallback.
+			const int safeW = ComputePlaqueSafeTitleWidth(panel.w, titleBox.w);
+			const Box safeBox{titleBox.x + (titleBox.w - safeW) / 2, titleBox.y, safeW, titleBox.h};
 			Sexy::_Font* font = TitleFont();
-			if (font->StringWidth(title) > titleBox.w - 14)
+			if (font->StringWidth(title) > safeW)
 				font = ButtonFont();
-			DrawEngravedPlaqueTitle(g, title, font, titleBox);
+			if (font->StringWidth(title) > safeW)
+				font = StatPanelFont(14);
+			if (font->StringWidth(title) > safeW)
+				font = StatPanelFont(13);
+			DrawEngravedPlaqueTitle(g, title, font, safeBox);
 		}
 		return;
 	}
@@ -2934,9 +3252,14 @@ void DrawHexDraft(
 	const float dt = vfx.StepDelta(timeSec);
 
 	const HexDraftLayout layout = ComputeHexDraftLayout(logicalWidth, vm.mOptionCount);
+	const DraftStatWingsLayout wings = vm.mShowStatPanels
+		? ComputeHexStatWingsLayout(layout, vm.mStats.mVisibleLeftX, vm.mStats.mVisibleRightX,
+			vm.mStats.mTopSafeY, vm.mStats.mBottomSafeY, vm.mHeader.mShowStageSun)
+		: DraftStatWingsLayout{};
+
 	DrawDraftModalShell(g, layout.panel, layout.titleBox, vm.mTitle, &app);
 
-	DrawDraftHeaderBar(g, app, layout.infoBar, vm.mHeader, false);
+	DrawDraftHeaderBar(g, app, layout.infoBar, vm.mHeader, false, vm.mShowStatPanels && !wings.expanded);
 	Sexy::GLImage* normalBtnImg = TexCache().Get(&app, DraftTexId::BtnNormal);
 
 	std::string hoveredDisabledReason;
@@ -3020,13 +3343,6 @@ void DrawHexDraft(
 	// Symmetric Ally / Zombie stat wings + hover preview (Hex Draft ONLY)
 	if (vm.mShowStatPanels)
 	{
-		const DraftStatWingsLayout wings = ComputeHexStatWingsLayout(
-			layout,
-			vm.mStats.mVisibleLeftX,
-			vm.mStats.mVisibleRightX,
-			vm.mStats.mTopSafeY,
-			vm.mStats.mBottomSafeY);
-
 		int hoveredCardIdx = -1;
 		if (vm.mInteractive)
 		{
@@ -3040,46 +3356,100 @@ void DrawHexDraft(
 			}
 		}
 
-		DraftStatPreview preview;
-		if (hoveredCardIdx >= 0)
-			preview = BuildDraftStatPreview(app, vm.mStats, vm.mSlots[static_cast<std::size_t>(hoveredCardIdx)]);
+		const HexSlotUiState* hoveredSlot = hoveredCardIdx >= 0
+			? &vm.mSlots[static_cast<std::size_t>(hoveredCardIdx)]
+			: nullptr;
+		const Box cardDimArea{
+			layout.panel.x + 14,
+			layout.infoBar.Bottom() + 2,
+			layout.panel.w - 28,
+			std::max(40, layout.panel.Bottom() - layout.infoBar.Bottom() - 14)
+		};
+		DrawSharedStatWings(g, app, wings, vm.mStats, hoveredSlot, mouseX, mouseY, timeSec, &cardDimArea);
+	}
+}
 
-		if (wings.expanded)
+void DrawSharedStatWings(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const DraftStatWingsLayout& wings,
+	const HexDraftStatsState& stats,
+	const HexSlotUiState* hoveredDraftSlot,
+	int mouseX,
+	int mouseY,
+	double timeSec,
+	const Box* collapsedDimArea)
+{
+	if (!g)
+		return;
+	DraftStatPreview preview;
+	if (hoveredDraftSlot)
+		preview = BuildDraftStatPreview(app, stats, *hoveredDraftSlot);
+
+	if (wings.expanded)
+	{
+		DrawAllyStatWing(g, app, wings.leftWing, stats, preview, timeSec);
+		const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, stats, preview, mouseX, mouseY, timeSec);
+		if (tipState.hovered)
+			DrawZombieMechTooltip(g, app, tipState.anchor, stats);
+		return;
+	}
+
+	const std::string allyLabel = app.GetString("RELAY_DRAFT_STAT_ALLY_TITLE", "Ally Stats");
+	const std::string zombieLabel = app.GetString("RELAY_DRAFT_STAT_ZOMBIE_TITLE", "Zombie Stats");
+	DrawCollapsedStatToggle(g, wings.leftToggleBtn, allyLabel, false,
+		stats.mOpenCollapsedWing == 1,
+		wings.leftToggleHitBtn.Contains(mouseX, mouseY),
+		preview.allyChanged, timeSec);
+	DrawCollapsedStatToggle(g, wings.rightToggleBtn, zombieLabel, true,
+		stats.mOpenCollapsedWing == 2,
+		wings.rightToggleHitBtn.Contains(mouseX, mouseY),
+		preview.zombieChanged, timeSec);
+
+	if (stats.mOpenCollapsedWing == 1 || stats.mOpenCollapsedWing == 2)
+	{
+		if (collapsedDimArea && !collapsedDimArea->Empty())
 		{
-			DrawAllyStatWing(g, app, wings.leftWing, vm.mStats, preview, timeSec);
-			const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, vm.mStats, preview, mouseX, mouseY, timeSec);
-			if (tipState.hovered)
-				DrawZombieMechTooltip(g, app, tipState.anchor, vm.mStats);
+			BattleHud::DrawBeveledRect(g, collapsedDimArea->x, collapsedDimArea->y,
+				collapsedDimArea->w, collapsedDimArea->h, 3, Sexy::Color(8, 12, 20, 148));
+		}
+		if (stats.mOpenCollapsedWing == 1)
+		{
+			BattleHud::DrawBeveledRect(g, wings.leftWing.x - 4, wings.leftWing.y - 4,
+				wings.leftWing.w + 8, wings.leftWing.h + 8, 4, Sexy::Color(0, 0, 0, 125));
+			DrawAllyStatWing(g, app, wings.leftWing, stats, preview, timeSec);
 		}
 		else
 		{
-			const std::string allyLabel = app.GetString("RELAY_DRAFT_STAT_ALLY_TITLE", "Ally Stats");
-			const std::string zombieLabel = app.GetString("RELAY_DRAFT_STAT_ZOMBIE_TITLE", "Zombie Stats");
-			DrawCollapsedStatToggle(g, wings.leftToggleBtn, allyLabel, false,
-				vm.mStats.mOpenCollapsedWing == 1,
-				wings.leftToggleBtn.Contains(mouseX, mouseY),
-				preview.allyChanged, timeSec);
-			DrawCollapsedStatToggle(g, wings.rightToggleBtn, zombieLabel, true,
-				vm.mStats.mOpenCollapsedWing == 2,
-				wings.rightToggleBtn.Contains(mouseX, mouseY),
-				preview.zombieChanged, timeSec);
-
-			if (vm.mStats.mOpenCollapsedWing == 1)
-			{
-				BattleHud::DrawBeveledRect(g, wings.leftWing.x - 4, wings.leftWing.y - 4,
-					wings.leftWing.w + 8, wings.leftWing.h + 8, 4, Sexy::Color(0, 0, 0, 110));
-				DrawAllyStatWing(g, app, wings.leftWing, vm.mStats, preview, timeSec);
-			}
-			else if (vm.mStats.mOpenCollapsedWing == 2)
-			{
-				BattleHud::DrawBeveledRect(g, wings.rightWing.x - 4, wings.rightWing.y - 4,
-					wings.rightWing.w + 8, wings.rightWing.h + 8, 4, Sexy::Color(0, 0, 0, 110));
-				const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, vm.mStats, preview, mouseX, mouseY, timeSec);
-				if (tipState.hovered)
-					DrawZombieMechTooltip(g, app, tipState.anchor, vm.mStats);
-			}
+			BattleHud::DrawBeveledRect(g, wings.rightWing.x - 4, wings.rightWing.y - 4,
+				wings.rightWing.w + 8, wings.rightWing.h + 8, 4, Sexy::Color(0, 0, 0, 125));
+			const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, stats, preview, mouseX, mouseY, timeSec);
+			if (tipState.hovered)
+				DrawZombieMechTooltip(g, app, tipState.anchor, stats);
 		}
 	}
+}
+
+void DrawSlateBeveledBox(
+	Sexy::Graphics* g,
+	const Box& box,
+	int bevel,
+	const Sexy::Color& fill,
+	const Sexy::Color& border,
+	int borderThickness,
+	bool recessed)
+{
+	DrawClosedBeveledBox(g, box, bevel, fill, border, borderThickness, recessed);
+}
+
+void DrawSlatePrismaticBorder(
+	Sexy::Graphics* g,
+	const Box& box,
+	int thickness,
+	double timeSec,
+	int alpha)
+{
+	DrawPrismaticBeveledBorder(g, box, thickness, timeSec, alpha);
 }
 
 void DrawHandPaintedGoldCardFrame(Sexy::Graphics* g, LawnApp& app, const Sexy::Rect& rect)

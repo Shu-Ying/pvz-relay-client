@@ -400,6 +400,12 @@ public:
 		bool Read(const std::string& line, uint64_t now);
 		std::string Notice(LawnApp& app, uint64_t now) const;
 	};
+	struct TeamPactRecord
+	{
+		uint64_t chatSeq = 0;
+		PersonalCorruptionEntry entry;
+	};
+	std::span<const TeamPactRecord> TeamPactRecords() const;
 	const ServerStatus& GetServerStatus() const;
 	std::string TakeRoomError();
 	void SendRoomCommand(std::string_view theCommand);

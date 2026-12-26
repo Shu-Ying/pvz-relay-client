@@ -28,6 +28,7 @@
 #include "widget/WidgetManager.h"
 #include "CoopHudView.h"
 #include "RelayDraftUi.h"
+#include "RelayHexOverviewUi.h"
 #include "RelaySlateUi.h"
 #include "RelayTombUi.h"
 #include "ImitaterDialog.h"
@@ -656,12 +657,28 @@ void CoopStageWidget::Update()
 		if (!hud || !hud->loadoutRevision || !CoopHudView::CanChooseImitater(*hud))
 			mApp->KillDialog(Dialogs::DIALOG_IMITATER);
 	}
-	if (phase == RelayCoop::Phase::Loading)
-		mRelayAugmentPage = -1;
+	const auto nowIntro = SDL_GetTicks();
+	const auto activeIntro = relay.ActiveCoopStream(nowIntro);
+	const bool introShowing = activeIntro.curr && activeIntro.curr->intro &&
+		nowIntro - activeIntro.curr->receivedAtMs < 1000 &&
+		!activeIntro.curr->intro->chooserVisible;
+	if (phase == RelayCoop::Phase::Loading || phase == RelayCoop::Phase::Draft ||
+		ShowEnemyHexVote(phase) || room.finish != RelayClient::FinishKind::None || introShowing)
+	{
+		if (mRelayAugmentPage >= 0)
+		{
+			mRelayAugmentPage = -1;
+			RelayHexOverviewUi::CloseCleanup();
+		}
+	}
 	if (room.observerSeat)
 	{
 		mMenuOpen = false;
-		mRelayAugmentPage = -1;
+		if (mRelayAugmentPage >= 0)
+		{
+			mRelayAugmentPage = -1;
+			RelayHexOverviewUi::CloseCleanup();
+		}
 		ClearSelection();
 		CancelTrackDrag();
 	}
@@ -799,8 +816,11 @@ bool CoopStageWidget::WantsWideMouse(int x, int y)
 	if (CoopHudView::MenuRect(*mApp).Contains(x, y) ||
 		(mMenuOpen && (CoopMenuEntry(*mApp, 0).Contains(x, y) || CoopMenuEntry(*mApp, 1).Contains(x, y))))
 		return true;
+	if (mRelayAugmentPage >= 0 && !room.observerSeat)
+		return true;
 	if (const auto* team = CoopTeamMember(room); team &&
-		Board::RelayAugmentsContains(*mApp, mRelayAugmentPage, x, y, team->id))
+		relay.CoopPhase() != RelayCoop::Phase::Draft && !ShowEnemyHexVote(relay.CoopPhase().value_or(RelayCoop::Phase::Loading)) &&
+		Board::RelayAugmentsContains(*mApp, mRelayAugmentPage, x, y, relay.SpectatorTarget() ? 0 : team->id))
 		return true;
 	if (!hud || x >= 0 || x < layout.coopX)
 		return false;
@@ -1170,8 +1190,9 @@ void CoopStageWidget::Draw(Graphics* g)
 			draw(0, pauseState.paused ? mApp->GetString("RESUME_GAME", "Resume") : mApp->GetString("PAUSE_GAME", "Pause"));
 		draw(1, mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room"));
 	}
-	else if (team && !introShowing)
-		Board::DrawRelayAugments(*mApp, g, mRelayAugmentPage, mMouseX, mMouseY, team->id);
+	else if (team && !introShowing && room.finish == RelayClient::FinishKind::None &&
+		phase != RelayCoop::Phase::Draft && !ShowEnemyHexVote(phase))
+		Board::DrawRelayAugments(*mApp, g, -1, mMouseX, mMouseY, relay.SpectatorTarget() ? 0 : team->id);
 
 	if (!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs)
 	{
@@ -1233,6 +1254,14 @@ void CoopStageWidget::Draw(Graphics* g)
 		RelayKickVoteUi::Draw(g, *mApp, room, relay.GetKickVote(),
 			room.phase == 'P' ? RelayKickVoteUi::Placement::PlayingModal : RelayKickVoteUi::Placement::CoopReadOnly,
 			-9999, -9999, kvCtx);
+	}
+	if (!mMenuOpen && team && !introShowing && room.finish == RelayClient::FinishKind::None &&
+		phase != RelayCoop::Phase::Draft && !ShowEnemyHexVote(phase) && mRelayAugmentPage >= 0)
+	{
+		const bool canHover = mApp->mActive && mWidgetManager->mMouseIn && !mApp->HasVisibleDialog();
+		RelayHexOverviewUi::Draw(*mApp, nullptr, g,
+			canHover ? mMouseX : -9999, canHover ? mMouseY : -9999,
+			relay.SpectatorTarget() ? 0 : team->id);
 	}
 	const bool chatAllowed = room.finish == RelayClient::FinishKind::None &&
 		room.phase != 'W' && room.phase != 'X' && !mApp->IsLeavingRelayRoom();
@@ -1621,6 +1650,20 @@ void CoopStageWidget::MouseMove(int x, int y)
 		}
 		return;
 	}
+	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
+		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
+	{
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y))
+		{
+			mApp->SetCursor(CURSOR_POINTER);
+			return;
+		}
+		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
+		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
+		const bool hand = RelayHexOverviewUi::HandleMouseMove(*mApp, nullptr, x, y, mid);
+		mApp->SetCursor(hand ? CURSOR_HAND : CURSOR_POINTER);
+		return;
+	}
 #ifndef __ANDROID__
 	TrySwipeCollectCoin(x, y);
 #endif
@@ -1650,6 +1693,16 @@ void CoopStageWidget::MouseMove(int x, int y)
 void CoopStageWidget::MouseDrag(int x, int y)
 {
 	if (Chat::Captured()) return;
+	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
+		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
+	{
+		mMouseX = x;
+		mMouseY = y;
+		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
+		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
+		RelayHexOverviewUi::HandleMouseDrag(*mApp, nullptr, x, y, mid);
+		return;
+	}
 	MouseMove(x, y);
 	TrySwipeCollectCoin(x, y);
 }
@@ -1777,6 +1830,20 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	}
 	if (relay.SpectatorTarget())
 		return;
+	const auto* team = CoopTeamMember(relay.GetRoom());
+	if (mRelayAugmentPage >= 0)
+	{
+		if (!mMenuOpen && team && relay.GetRoom().finish == RelayClient::FinishKind::None &&
+			phase != RelayCoop::Phase::Draft && !ShowEnemyHexVote(phase))
+		{
+			if (theBtnNum == 1 || theBtnNum < 0)
+				return;
+			Board::HandleRelayAugmentClick(*mApp, mRelayAugmentPage, x, y, theClickCount, team->id);
+			return;
+		}
+		mRelayAugmentPage = -1;
+		RelayHexOverviewUi::CloseCleanup();
+	}
 	if (theBtnNum == 1 || theBtnNum < 0)
 	{
 		CancelTrackDrag();
@@ -1789,7 +1856,11 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	if (CoopHudView::MenuRect(*mApp).Contains(x, y))
 	{
 		mMenuOpen = !mMenuOpen;
-		mRelayAugmentPage = -1;
+		if (mRelayAugmentPage >= 0)
+		{
+			mRelayAugmentPage = -1;
+			RelayHexOverviewUi::CloseCleanup();
+		}
 		return;
 	}
 	if (mMenuOpen)
@@ -1801,9 +1872,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 			relay.RequestCoopPause(!relay.CoopPause().paused);
 		return;
 	}
-	const auto* team = CoopTeamMember(relay.GetRoom());
-	if (team && (Board::HandleRelayAugmentClick(*mApp, mRelayAugmentPage, x, y, theClickCount, team->id) ||
-		mRelayAugmentPage >= 0))
+	if (team && relay.GetRoom().finish == RelayClient::FinishKind::None &&
+		phase != RelayCoop::Phase::Draft && !ShowEnemyHexVote(phase) &&
+		Board::HandleRelayAugmentClick(*mApp, mRelayAugmentPage, x, y, theClickCount, team->id))
 		return;
 
 	const auto& hud = relay.CoopHud();
@@ -2159,6 +2230,14 @@ void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 {
 	mReplicaHover = {};
 	Widget::MouseUp(x, y, theBtnNum, theClickCount);
+	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
+		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
+	{
+		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
+		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
+		RelayHexOverviewUi::HandleMouseUp(*mApp, nullptr, x, y, theClickCount, mid);
+		return;
+	}
 	if (mSpectatorGiftSlot >= 0)
 	{
 		const int slotIdx = mSpectatorGiftSlot;
@@ -2214,6 +2293,25 @@ void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 	mApp->mRelay->SendCoopInput(payload);
 }
 
+void CoopStageWidget::MouseWheel(int theDelta)
+{
+	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
+		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
+	{
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, mMouseX, mMouseY))
+		{
+			Widget::MouseWheel(theDelta);
+			return;
+		}
+		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
+		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
+		RelayHexOverviewUi::HandleMouseWheel(*mApp, nullptr, mMouseX, mMouseY, theDelta, mid);
+		MarkDirty();
+		return;
+	}
+	Widget::MouseWheel(theDelta);
+}
+
 void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
 	if (theIsRepeat)
@@ -2257,7 +2355,10 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 		if (mMenuOpen)
 			mMenuOpen = false;
 		else if (mRelayAugmentPage >= 0)
-			mRelayAugmentPage = -1;
+		{
+			if (!RelayHexOverviewUi::HandleEscape())
+				mRelayAugmentPage = -1;
+		}
 		else if (mAimingCannonId != 0 || mCursor.slotId != 255 || mCursor.tool != 0 || mDropCardId)
 			ClearSelection();
 		else if (mApp)

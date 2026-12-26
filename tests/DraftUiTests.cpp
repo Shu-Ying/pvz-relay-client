@@ -296,12 +296,146 @@ void CheckKinsokuWrapping()
 		}
 	}
 }
+void CheckStatWingsLayout()
+{
+	const auto l = ComputeHexDraftLayout(800, 3);
+
+	// 1. 4:3 Race Mode narrow screen: collapsed toggles sit strictly INSIDE infoBar, never riding titleBox/top stone rim
+	const auto narrowRace = ComputeHexStatWingsLayout(l, 0, 800, 132, 532, false);
+	assert(!narrowRace.expanded);
+	assert(narrowRace.leftToggleBtn.Inside(l.infoBar));
+	assert(narrowRace.rightToggleBtn.Inside(l.infoBar));
+	assert(!narrowRace.leftToggleBtn.Overlaps(narrowRace.rightToggleBtn));
+	assert(!narrowRace.leftToggleHitBtn.Overlaps(narrowRace.rightToggleHitBtn));
+	assert(!narrowRace.leftToggleHitBtn.Overlaps(l.titleBox));
+	assert(!narrowRace.rightToggleHitBtn.Overlaps(l.titleBox));
+	assert(narrowRace.leftToggleHitBtn.h >= 32 && narrowRace.rightToggleHitBtn.h >= 32);
+
+	// 1b. 4:3 Score Mode extreme dual-resource ($999,990 + 10000 sun): strict >=6px clearance on BOTH sides
+	const auto narrowScore = ComputeHexStatWingsLayout(l, 0, 800, 132, 532, true);
+	assert(!narrowScore.expanded);
+	assert(narrowScore.leftToggleBtn.Inside(l.infoBar));
+	assert(narrowScore.rightToggleBtn.Inside(l.infoBar));
+	assert(!narrowScore.leftToggleBtn.Overlaps(narrowScore.rightToggleBtn));
+	assert(!narrowScore.leftToggleHitBtn.Overlaps(narrowScore.rightToggleHitBtn));
+	assert(!narrowScore.leftToggleHitBtn.Overlaps(l.titleBox));
+	assert(!narrowScore.rightToggleHitBtn.Overlaps(l.titleBox));
+	for (int i = 0; i < l.optionCount; ++i)
+	{
+		assert(!narrowScore.leftToggleHitBtn.Overlaps(l.slots[static_cast<std::size_t>(i)].card));
+		assert(!narrowScore.rightToggleHitBtn.Overlaps(l.slots[static_cast<std::size_t>(i)].card));
+	}
+	assert(narrowScore.leftToggleHitBtn.h >= 32 && narrowScore.rightToggleHitBtn.h >= 32);
+	const int maxLeftPillRight = l.infoBar.x + kNarrowHeaderPadX + kNarrowLeftPillMaxW;
+	const int minScoreRightResourceLeft = l.infoBar.Right() -
+		(kNarrowHeaderPadX + kNarrowSunPillMaxW + kNarrowHeaderGap + kNarrowCoinPillMaxW);
+	assert(maxLeftPillRight + kNarrowToggleClearance <= narrowScore.leftToggleBtn.x);
+	assert(narrowScore.rightToggleBtn.Right() + kNarrowToggleClearance <= minScoreRightResourceLeft);
+
+	// 2. Ultra-short viewport fallback & multiplicative DR visibility rule (non-zero or preview ALWAYS visible)
+	const auto shortView = ComputeStatWingsForModal(
+		l.panel, l.infoBar, -133, 933, 178, 440, kNarrowLeftReservedW, kNarrowRightReservedScoreW);
+	assert(!shortView.expanded);
+	assert(shortView.leftWing.h >= 280 && shortView.rightWing.h >= 280);
+	assert(!ShouldShowZombieDrRow(170, 0, false));
+	assert(ShouldShowZombieDrRow(170, 500, false));
+	assert(ShouldShowZombieDrRow(170, 0, true));
+	assert(ShouldShowZombieDrRow(220, 0, false));
+
+	// 3. 16:9 widescreen: symmetric wings around central panel, matching ComputeStatWingsForModal
+	const auto wide = ComputeHexStatWingsLayout(l, -133, 933, 132, 532, true);
+	assert(wide.expanded);
+	assert(wide.leftWing.w == wide.rightWing.w);
+	assert(wide.leftWing.y == wide.rightWing.y && wide.leftWing.h == wide.rightWing.h);
+	assert(l.panel.x - wide.leftWing.Right() == wide.rightWing.x - l.panel.Right());
+
+	const auto overviewWide = ComputeStatWingsForModal(l.panel, l.infoBar, -133, 933, 132, 532, 16, 16);
+	assert(overviewWide.expanded);
+	assert(overviewWide.leftWing.x == wide.leftWing.x && overviewWide.leftWing.y == wide.leftWing.y &&
+		overviewWide.leftWing.w == wide.leftWing.w && overviewWide.leftWing.h == wide.leftWing.h);
+	assert(overviewWide.rightWing.x == wide.rightWing.x && overviewWide.rightWing.y == wide.rightWing.y &&
+		overviewWide.rightWing.w == wide.rightWing.w && overviewWide.rightWing.h == wide.rightWing.h);
+
+	// 4. Asymmetric 21:9 panoramic widescreen (-220..1120): wings stay strictly symmetric and inside safe margins
+	const auto asym = ComputeHexStatWingsLayout(l, -220, 1120, 132, 532, true);
+	assert(asym.expanded);
+	assert(asym.leftWing.w == asym.rightWing.w);
+	assert(asym.leftWing.y == asym.rightWing.y && asym.leftWing.h == asym.rightWing.h);
+	assert(l.panel.x - asym.leftWing.Right() == asym.rightWing.x - l.panel.Right());
+	assert(asym.leftWing.x >= -220 + 8 && asym.rightWing.Right() <= 1120 - 8);
+	assert(asym.leftWing.y >= 132 && asym.leftWing.Bottom() <= 532);
+}
+
+void CheckSpectatorTargetResolution()
+{
+	const std::array<MemberLookupEntry, 3> members = {{
+		{1, 1001, 1002},
+		{2, 2001, 0},
+		{3, 3001, 3002},
+	}};
+	bool spectating = false;
+
+	// Local player (no explicit id, no spectator seat)
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 0, 0, 0, spectating) == 0);
+	assert(!spectating);
+
+	// Spectating seat 2 by seat number
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 0, 2, 0, spectating) == 1);
+	assert(spectating);
+
+	// Spectating fallback by peerId (including co-op partner id) when seat doesn't match
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 0, 4, 3002, spectating) == 2);
+	assert(spectating);
+
+	// Explicit memberId matching self's co-op partner id -> NOT spectating
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 1002, 0, 0, spectating) == 0);
+	assert(!spectating);
+
+	// Explicit memberId matching teammate -> spectating
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 2001, 0, 0, spectating) == 1);
+	assert(spectating);
+
+	// Missing spectator target -> -1, spectating = true
+	assert(ResolveOverviewTargetMemberIndex(members, 1, 0, 4, 9999, spectating) == -1);
+	assert(spectating);
+}
+
+void CheckPlaqueTitleFitting()
+{
+	const int safeW = ComputePlaqueSafeTitleWidth(664, 220);
+	assert(safeW == 156);
+
+	// Short title fits untouched
+	const std::string shortFit = FitPlaqueTitleWithSuffix("海克斯与词条总览", "", "", safeW, MockMeasureWidth);
+	assert(shortFit == "海克斯与词条总览");
+	assert(MockMeasureWidth(shortFit) <= safeW);
+
+	// Medium ASCII nickname + Chinese suffix fits inside safeW
+	const std::string midFit = FitPlaqueTitleWithSuffix("124124的海克斯", "124124", "的海克斯", safeW, MockMeasureWidth);
+	assert(MockMeasureWidth(midFit) <= safeW);
+
+	// Very long nickname truncates ONLY nickname and preserves "…的海克斯" cleanly within safeW
+	const std::string longNick = "超级无敌巨长昵称测试玩家1234567890";
+	const std::string longTitle = longNick + "的海克斯";
+	const std::string fitted = FitPlaqueTitleWithSuffix(longTitle, longNick, "的海克斯", safeW, MockMeasureWidth);
+	assert(MockMeasureWidth(fitted) <= safeW);
+	assert(fitted.ends_with("\xE2\x80\xA6的海克斯"));
+
+	// Validate fitted UTF-8 is strictly well-formed
+	std::size_t off = 0;
+	char32_t cp = 0;
+	while (off < fitted.size())
+		assert(DecodeUtf8Char(fitted, off, cp));
+}
 } // namespace
 
 int main()
 {
 	CheckPlantLayout();
 	CheckHexLayout();
+	CheckStatWingsLayout();
+	CheckSpectatorTargetResolution();
+	CheckPlaqueTitleFitting();
 	CheckCleanHexCenteringAndVfx();
 	CheckViewModelsAndStateRules();
 	CheckRefreshDeduplication();

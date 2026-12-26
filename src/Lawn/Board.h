@@ -905,6 +905,7 @@ public:
 	void							MouseDrag(int x, int y) override;
 	void							MouseDown(int x, int y, int theClickCount) override;
 	void							MouseUp(int x, int y, int theClickCount) override;
+	void							MouseWheel(int theDelta) override;
 	void							KeyChar(char theChar) override;
 	void							KeyDown(KeyCode theKey) override { KeyDown(theKey, false); }
 	void							KeyDown(KeyCode theKey, bool theIsRepeat) override;
@@ -1221,9 +1222,7 @@ public:
 	void							PickBackground();
 	void							InitZombieWaves();
 	bool HasEnemyHex(EnemyHex theHex) const;
-	bool EnemyHexStatusContains(int x, int y) const;
-	void DrawEnemyHexStatus(Sexy::Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown);
-	uint64_t mEnemyHexHoldStarted = 0;
+	uint64_t mEnemyHexHoldStarted = 0; // Preserved for sizeof(Board) == 93952 ABI lock
 	bool mLethalRelayFirstWaveAdjusted = false;
 	void ApplyLethalRelayFirstWaveTiming();
 	void							InitSurvivalStage();

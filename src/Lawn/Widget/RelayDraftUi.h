@@ -73,8 +73,37 @@ HitResult HitTestHexDraftWithWings(
 	int x,
 	int y);
 
-HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing = 0);
+HexDraftStatsState BuildHexDraftStats(LawnApp& app, const Board* board, int openCollapsedWing = 0, uint64_t memberId = 0);
 bool WantsHexStatWingsMouse(const HexDraftLayout& layout, const HexDraftStatsState& stats, int x, int y);
+
+// Shared progress-bar Ally/Zombie stat wings renderer reused by both Hex Draft and In-Game Hex Overview.
+// Pass hoveredDraftSlot = nullptr outside Hex Draft to disable incremental hover preview bars.
+void DrawSharedStatWings(
+	Sexy::Graphics* g,
+	LawnApp& app,
+	const DraftStatWingsLayout& wings,
+	const HexDraftStatsState& stats,
+	const HexSlotUiState* hoveredDraftSlot,
+	int mouseX,
+	int mouseY,
+	double timeSec,
+	const Box* collapsedDimArea = nullptr);
+
+// Reusable beveled stone box & prismatic border primitives for Hex Overview cards.
+void DrawSlateBeveledBox(
+	Sexy::Graphics* g,
+	const Box& box,
+	int bevel,
+	const Sexy::Color& fill,
+	const Sexy::Color& border,
+	int borderThickness = 1,
+	bool recessed = false);
+void DrawSlatePrismaticBorder(
+	Sexy::Graphics* g,
+	const Box& box,
+	int thickness,
+	double timeSec,
+	int alpha = 255);
 
 void DrawPlantDraft(
 	Sexy::Graphics* g,

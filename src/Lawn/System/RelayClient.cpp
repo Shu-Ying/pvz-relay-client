@@ -762,6 +762,26 @@ std::string RelayClient::ServerStatus::Notice(LawnApp& app, uint64_t now) const
 
 struct RelayClient::State
 {
+    std::vector<RelayClient::TeamPactRecord> teamPactRecords;
+    uint64_t maxChatSeqSeen = 0;
+    uint64_t pactChatIdFloor = 0;
+    int lastRunStageIndex = 0;
+
+    void ResetRunPactState(bool advanceFloor)
+    {
+        teamPactRecords.clear();
+        if (advanceFloor)
+        {
+            pactChatIdFloor = std::max(pactChatIdFloor, maxChatSeqSeen);
+        }
+        else
+        {
+            maxChatSeqSeen = 0;
+            pactChatIdFloor = 0;
+        }
+        lastRunStageIndex = 0;
+    }
+
     struct PuppeteerInfo
     {
         uint64_t match = 0, stage = 0, generation = 0;
@@ -4055,6 +4075,7 @@ struct RelayClient::State
 				lanConnRefusedStreak = 0;
 				roomClosed = true;
 				room.phase = 'X';
+				ResetRunPactState(false);
 				Disconnect(now);
 			}
 			RoomError(code);
@@ -4068,6 +4089,7 @@ struct RelayClient::State
 			lanConnRefusedStreak = 0;
 			roomClosed = true;
 			room.phase = 'X';
+			ResetRunPactState(false);
 			Disconnect(now);
 			return true;
 		}
@@ -4097,9 +4119,25 @@ struct RelayClient::State
 			uint64_t seq, sender;
 			if (msg >> op >> seq >> sender >> label >> kind >> data)
 			{
+				if (seq > maxChatSeqSeen)
+					maxChatSeqSeen = seq;
 				if (kind == "pact" && data.size() > 2)
 				{
-					Chat::Pact(*gLawnApp, sender, DecodeRelayText(label,192).value_or(label), data.substr(2), data[0]-'0');
+					const int pactTier = std::clamp(data[0] - '0', 1, 3);
+					const std::string pactId = data.substr(2);
+					if (hasRoomSnapshot && (room.phase == 'W' || room.phase == 'X'))
+					{
+						pactChatIdFloor = std::max(pactChatIdFloor, seq);
+					}
+					else
+					{
+						const bool dup = (seq != 0) && std::ranges::any_of(teamPactRecords, [&](const auto& r) {
+							return r.chatSeq == seq;
+						});
+						if (!dup && (seq == 0 || seq > pactChatIdFloor))
+							teamPactRecords.push_back({seq, PersonalCorruptionEntry{pactId, pactTier}});
+					}
+					Chat::Pact(*gLawnApp, sender, DecodeRelayText(label,192).value_or(label), pactId, pactTier);
 					return true;
 				}
 				if (kind == "system")
@@ -4936,6 +4974,14 @@ struct RelayClient::State
 			if ((room.phase == 'P' || room.phase == 'F') && update.phase == 'F' && update.match == room.match &&
 				!FlushPlantStats(board, now))
 				return true;
+			const bool wasWaiting = hasRoomSnapshot && room.phase == 'W';
+			const bool wasTerminalFinish = hasRoomSnapshot && room.phase == 'F' &&
+				room.finish != FinishKind::None && room.finish != FinishKind::StageClear;
+			if (update.phase == 'W' || (wasWaiting && update.phase != 'W') ||
+				(wasTerminalFinish && update.match != room.match))
+			{
+				ResetRunPactState(true);
+			}
 			if (update.match != room.match)
 				ClearMatch();
 			else
@@ -4950,6 +4996,26 @@ struct RelayClient::State
 				update.transitionLedger = room.transitionLedger;
 				update.enemyHexVote = room.enemyHexVote;
 				update.activeEnemyHexes = std::move(room.activeEnemyHexes);
+				if (update.phase != 'W')
+				{
+					// Carry forward finalized per-member augments & corruptions across same-match SYNC updates.
+					// Authoritative HELD_AUGMENTS / PERSONAL_CORRUPTIONS lines following ROOM will overwrite these.
+					for (auto& nextM : update.members)
+					{
+						auto prevIt = std::ranges::find_if(room.members, [&](const RoomMember& prevM) {
+							return (nextM.id != 0 && prevM.id == nextM.id) ||
+								(nextM.id == 0 && prevM.seat == nextM.seat);
+						});
+						if (prevIt != room.members.end())
+						{
+							nextM.heldAugments = std::move(prevIt->heldAugments);
+							nextM.personalCorruption = prevIt->personalCorruption;
+							nextM.openingSunPenalty = prevIt->openingSunPenalty;
+							nextM.supplyShortagePenalty = prevIt->supplyShortagePenalty;
+							nextM.personalCorruptionEntries = std::move(prevIt->personalCorruptionEntries);
+						}
+					}
+				}
 				if (room.hasStage)
 				{
 					update.hasStage = true;
@@ -5466,6 +5532,9 @@ struct RelayClient::State
 			}
 			if (!room.hasStage || room.stage.index != stageIndex || static_cast<int>(room.stage.waves.size()) != waveCount)
 				room.stage.waves.assign(static_cast<size_t>(waveCount), {});
+			if (lastRunStageIndex > 0 && stageIndex < lastRunStageIndex)
+				ResetRunPactState(true);
+			lastRunStageIndex = stageIndex;
 			room.hasStage = true;
 			room.stage.index = stageIndex;
 			room.stage.progress = stageProgress;
@@ -7522,6 +7591,11 @@ uint64_t RelayClient::GetFinishRemainingMs() const
 const RelayClient::ServerStatus& RelayClient::GetServerStatus() const
 {
 	return mState->serverStatus;
+}
+
+std::span<const RelayClient::TeamPactRecord> RelayClient::TeamPactRecords() const
+{
+	return mState->teamPactRecords;
 }
 
 std::string RelayClient::TakeRoomError()

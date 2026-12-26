@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -173,9 +174,18 @@ struct HexDraftStatsState
 	// Zombie Caliber-A unified 5 numeric stats: [0]=hp, [1]=armor, [2]=speed, [3]=bite, [4]=elemResist
 	std::array<int, 5> mZombieStats{};
 	std::array<int, 5> mZombieCaps{100, 100, 36, 120, 60};
+	// Multiplicative damage-reduction corruption affixes (in basis points, 100 bp = 1%)
+	int mGlobalDrBp = 0;
+	int mGlobalDrCapBp = 2500;
+	int mExplosiveResistBp = 0;
+	int mExplosiveResistCapBp = 5500;
 	int mOpeningSunPenalty = 0;
 	int mOpeningSunCap = 125;
+	int mSupplyShortagePenalty = 0;
+	int mSupplyShortageCap = 300;
 	std::vector<HexDraftStatMechItem> mActiveMechs;
+	bool mStatsPartialUnavailable = false;
+	bool mHasStageSun = false;
 
 	// Viewport & HUD avoidance bounds (logical coordinates)
 	int mVisibleLeftX = 0;
@@ -194,6 +204,8 @@ struct DraftStatWingsLayout
 	Box rightWing;
 	Box leftToggleBtn;
 	Box rightToggleBtn;
+	Box leftToggleHitBtn;
+	Box rightToggleHitBtn;
 };
 
 struct HexDraftViewModel
@@ -282,6 +294,22 @@ inline constexpr int kLogicalWidth = 800;
 inline constexpr int kLogicalHeight = 600;
 inline constexpr int kMinTouchButtonHeight = 34;
 
+inline constexpr int kNarrowHeaderPadX = 6;
+inline constexpr int kNarrowHeaderGap = 4;
+inline constexpr int kNarrowLeftPillMaxW = 152;
+inline constexpr int kNarrowSunPillMaxW = 104;
+inline constexpr int kNarrowCoinPillMaxW = 118;
+inline constexpr int kNarrowRaceCoinPillMaxW = 126;
+inline constexpr int kNarrowToggleClearance = 6;
+inline constexpr int kNarrowLeftReservedW = kNarrowHeaderPadX + kNarrowLeftPillMaxW + kNarrowToggleClearance; // 164
+inline constexpr int kNarrowRightReservedScoreW = kNarrowHeaderPadX + kNarrowSunPillMaxW + kNarrowHeaderGap + kNarrowCoinPillMaxW + kNarrowToggleClearance; // 238
+inline constexpr int kNarrowRightReservedRaceW = kNarrowHeaderPadX + kNarrowRaceCoinPillMaxW + kNarrowToggleClearance; // 138
+
+inline constexpr bool ShouldShowZombieDrRow(int contentH, int curBp, bool isPreview) noexcept
+{
+	return contentH >= 200 || curBp > 0 || isPreview;
+}
+
 inline PlantDraftLayout ComputePlantDraftLayout(int logicalWidth, int optionCount)
 {
 	PlantDraftLayout out;
@@ -348,14 +376,14 @@ inline HexDraftLayout ComputeHexDraftLayout(int logicalWidth, int optionCount)
 	const int count = std::clamp(optionCount, 0, 3);
 	out.optionCount = count;
 	const int panelX = (logicalWidth - panelW) / 2;
-	constexpr int panelY = 42;
+	constexpr int panelY = 44;
 	out.panel = {panelX, panelY, panelW, panelH};
 	// Aligned directly with the measured top gold plaque face of draft_panel_frame.png;
-	// panel [42..556] stays clear of top menu and bottom setup avatars at y=560.
+	// panel [44..558] stays clear of top HUD and bottom setup avatars at y=560.
 	out.titleBox = {panelX + (panelW - 220) / 2, panelY + 18, 220, 28};
-	out.infoBar = {panelX + padX, panelY + 60, panelW - padX * 2, 28};
+	out.infoBar = {panelX + padX, panelY + 60, panelW - padX * 2, 30};
 
-	const int cardY = out.infoBar.Bottom() + 6;
+	const int cardY = out.infoBar.Bottom() + 4;
 	const int rowW = count > 0 ? (count * cardW + (count - 1) * cardGap) : 0;
 	const int startX = panelX + (panelW - rowW) / 2;
 	const int btnY = cardY + cardH + cardToBtnGap;
@@ -400,15 +428,20 @@ inline HexDraftLayout ComputeHexDraftLayout(int logicalWidth, int optionCount)
 	return out;
 }
 
-// Single coordinate source of truth for the Hex Draft left (Ally) & right (Zombie) stat wings.
-// Widescreen: strictly symmetric around the central modal frame, avoiding top/right buttons and bottom-left chat.
-// Narrow/4:3: collapses into two 34px-tall beveled toggle tabs flanking the title plaque with mutually exclusive drawers.
-inline DraftStatWingsLayout ComputeHexStatWingsLayout(
-	const HexDraftLayout& hexLayout,
+// Single coordinate source of truth for symmetric Ally (left) & Zombie (right) stat wings
+// attached to any centered draft_panel_frame.png modal (Hex Draft or In-Game Hex Overview).
+// Widescreen: strictly symmetric around modalPanel, avoiding top/right buttons and bottom-left chat.
+// Narrow/4:3: collapses into two compact beveled toggle capsules centered INSIDE subtitleBar
+// (never riding the top stone rim of draft_panel_frame.png), with mutually exclusive overlay drawers.
+inline DraftStatWingsLayout ComputeStatWingsForModal(
+	const Box& modalPanel,
+	const Box& subtitleBar,
 	int visibleLeftX,
 	int visibleRightX,
 	int topSafeY,
-	int bottomSafeY)
+	int bottomSafeY,
+	int subtitleLeftReservedW = 0,
+	int subtitleRightReservedW = 0)
 {
 	DraftStatWingsLayout out;
 	constexpr int kOuterSafeMargin = 8;
@@ -418,12 +451,12 @@ inline DraftStatWingsLayout ComputeHexStatWingsLayout(
 	constexpr int kMinWingHeight = 280;
 	constexpr int kMaxWingHeight = 340;
 
-	const int availLeft = hexLayout.panel.x - visibleLeftX - kOuterSafeMargin;
-	const int availRight = visibleRightX - hexLayout.panel.Right() - kOuterSafeMargin;
+	const int availLeft = modalPanel.x - visibleLeftX - kOuterSafeMargin;
+	const int availRight = visibleRightX - modalPanel.Right() - kOuterSafeMargin;
 	const int minAvail = std::min(availLeft, availRight);
 
-	const int clampedTop = std::max(hexLayout.panel.y + 84, topSafeY);
-	const int clampedBottom = std::min(hexLayout.panel.Bottom(), bottomSafeY);
+	const int clampedTop = std::max(modalPanel.y + 84, topSafeY);
+	const int clampedBottom = std::min(modalPanel.Bottom(), bottomSafeY);
 	const int availH = std::max(0, clampedBottom - clampedTop);
 
 	if (minAvail >= kMinWingWidth + kWingGap && availH >= kMinWingHeight)
@@ -432,27 +465,57 @@ inline DraftStatWingsLayout ComputeHexStatWingsLayout(
 		const int wingW = std::clamp(minAvail - kWingGap, kMinWingWidth, kMaxWingWidth);
 		const int wingH = std::clamp(availH, kMinWingHeight, kMaxWingHeight);
 		const int wingY = clampedTop + (availH - wingH) / 2;
-		out.leftWing = {hexLayout.panel.x - kWingGap - wingW, wingY, wingW, wingH};
-		out.rightWing = {hexLayout.panel.Right() + kWingGap, wingY, wingW, wingH};
+		out.leftWing = {modalPanel.x - kWingGap - wingW, wingY, wingW, wingH};
+		out.rightWing = {modalPanel.Right() + kWingGap, wingY, wingW, wingH};
 		return out;
 	}
 
-	// Narrow screen / 4:3 collapsed drawer fallback
+	// Narrow screen / 4:3 collapsed drawer fallback: toggles sit cleanly inside subtitleBar
 	out.expanded = false;
-	constexpr int toggleW = 106;
-	constexpr int toggleH = kMinTouchButtonHeight; // 34px touch-friendly
-	const int toggleY = hexLayout.titleBox.y - 2;
-	out.leftToggleBtn = {hexLayout.titleBox.x - 10 - toggleW, toggleY, toggleW, toggleH};
-	out.rightToggleBtn = {hexLayout.titleBox.Right() + 10, toggleY, toggleW, toggleH};
+	const int freeLeft = subtitleBar.x + std::max(4, subtitleLeftReservedW);
+	const int freeRight = subtitleBar.Right() - std::max(4, subtitleRightReservedW);
+	const int freeW = std::max(140, freeRight - freeLeft);
+	constexpr int toggleGap = 8;
+	const int toggleW = std::clamp((freeW - toggleGap) / 2, 78, 98);
+	const int toggleH = std::clamp(subtitleBar.h - 2, 26, 28);
+	const int totalW = toggleW * 2 + toggleGap;
+	const int startX = freeLeft + (freeW - totalW) / 2;
+	const int toggleY = subtitleBar.y + (subtitleBar.h - toggleH) / 2;
+	out.leftToggleBtn = {startX, toggleY, toggleW, toggleH};
+	out.rightToggleBtn = {startX + toggleW + toggleGap, toggleY, toggleW, toggleH};
+	const int hitTop = std::max(modalPanel.y + 48, toggleY - 3);
+	const int hitBottom = std::min(subtitleBar.Bottom() + 3, toggleY + toggleH + 3);
+	const int hitH = std::max(toggleH, hitBottom - hitTop);
+	out.leftToggleHitBtn = {out.leftToggleBtn.x, hitTop, out.leftToggleBtn.w, hitH};
+	out.rightToggleHitBtn = {out.rightToggleBtn.x, hitTop, out.rightToggleBtn.w, hitH};
 
 	constexpr int drawerW = 192;
-	const int drawerTop = std::max(hexLayout.infoBar.Bottom() + 8, 136);
-	const int drawerBottom = std::min(hexLayout.panel.Bottom() - 16, bottomSafeY);
+	const int drawerTop = std::max(subtitleBar.Bottom() + 6, modalPanel.y + 96);
+	const int drawerBottom = std::min(modalPanel.Bottom() - 12, bottomSafeY);
 	const int drawerH = std::clamp(drawerBottom - drawerTop, kMinWingHeight, kMaxWingHeight);
 	const int drawerY = drawerTop + std::max(0, (drawerBottom - drawerTop - drawerH) / 2);
-	out.leftWing = {hexLayout.panel.x + 14, drawerY, drawerW, drawerH};
-	out.rightWing = {hexLayout.panel.Right() - 14 - drawerW, drawerY, drawerW, drawerH};
+	out.leftWing = {modalPanel.x + 14, drawerY, drawerW, drawerH};
+	out.rightWing = {modalPanel.Right() - 14 - drawerW, drawerY, drawerW, drawerH};
 	return out;
+}
+
+inline DraftStatWingsLayout ComputeHexStatWingsLayout(
+	const HexDraftLayout& hexLayout,
+	int visibleLeftX,
+	int visibleRightX,
+	int topSafeY,
+	int bottomSafeY,
+	bool hasStageSun = false)
+{
+	return ComputeStatWingsForModal(
+		hexLayout.panel,
+		hexLayout.infoBar,
+		visibleLeftX,
+		visibleRightX,
+		topSafeY,
+		bottomSafeY,
+		kNarrowLeftReservedW,
+		hasStageSun ? kNarrowRightReservedScoreW : kNarrowRightReservedRaceW);
 }
 
 // Single coordinate source of truth for the Transmutation Result "Continue" button.
@@ -1222,5 +1285,135 @@ inline HexDraftViewModel BuildDebugPreviewHexModel(bool includeCleanNormal = fal
 	vm.mSlots[2].mRefresh.SyncDerivedFlags(vm.mHeader.mCoinBalance, vm.mHeader.mStageSunBalance, false);
 
 	return vm;
+}
+
+// Pure-logic spectator target -> RoomMember index resolver shared by Hex Overview & Stat Wings.
+struct MemberLookupEntry
+{
+	int seat = 0;
+	uint64_t id = 0;
+	uint64_t coopPartnerId = 0;
+};
+
+inline int ResolveOverviewTargetMemberIndex(
+	std::span<const MemberLookupEntry> entries,
+	int selfSeat,
+	uint64_t explicitMemberId,
+	int spectatorSeat,
+	uint64_t spectatorPeerId,
+	bool& outIsSpectating)
+{
+	auto findById = [&](uint64_t targetId) -> int {
+		if (targetId == 0)
+			return -1;
+		for (std::size_t i = 0; i < entries.size(); ++i)
+		{
+			if (entries[i].id == targetId || (entries[i].coopPartnerId != 0 && entries[i].coopPartnerId == targetId))
+				return static_cast<int>(i);
+		}
+		return -1;
+	};
+	auto findBySeat = [&](int targetSeat) -> int {
+		if (targetSeat <= 0)
+			return -1;
+		for (std::size_t i = 0; i < entries.size(); ++i)
+		{
+			if (entries[i].seat == targetSeat)
+				return static_cast<int>(i);
+		}
+		return -1;
+	};
+
+	if (explicitMemberId != 0)
+	{
+		const int idx = findById(explicitMemberId);
+		if (idx >= 0)
+		{
+			outIsSpectating = (entries[static_cast<std::size_t>(idx)].seat != selfSeat);
+			return idx;
+		}
+		outIsSpectating = true;
+		return -1;
+	}
+	if (spectatorSeat != 0)
+	{
+		outIsSpectating = true;
+		const int bySeat = findBySeat(spectatorSeat);
+		if (bySeat >= 0)
+			return bySeat;
+		return findById(spectatorPeerId);
+	}
+	outIsSpectating = false;
+	return findBySeat(selfSeat);
+}
+
+// Computes the inner safe text width of draft_panel_frame.png's top gold title plaque,
+// leaving symmetric clearance inside the left/right ornate gold scrollwork end-caps.
+inline int ComputePlaqueSafeTitleWidth(int panelW, int fallbackTitleBoxW)
+{
+	const float cornerScale = std::min(0.32f, static_cast<float>(panelW) / 1320.0f * 0.64f);
+	const int dstPlaqueW = static_cast<int>(std::lround(594.0f * cornerScale));
+	const int innerSafe = std::max(96, dstPlaqueW - 34);
+	return std::min(std::max(96, fallbackTitleBoxW - 12), innerSafe);
+}
+
+// Fits a plaque title into safeWidth. When nickname + suffix is provided (e.g. "124124" + "的海克斯"),
+// truncates ONLY the nickname on UTF-8 codepoint boundaries and preserves "…" + suffix.
+template <typename MeasureWidthFn>
+inline std::string FitPlaqueTitleWithSuffix(
+	std::string_view fullTitle,
+	std::string_view nickname,
+	std::string_view suffix,
+	int safeWidth,
+	MeasureWidthFn&& measureWidth)
+{
+	if (fullTitle.empty() || safeWidth <= 0)
+		return std::string(fullTitle);
+	if (measureWidth(fullTitle) <= safeWidth)
+		return std::string(fullTitle);
+
+	constexpr std::string_view kEllipsis = "\xE2\x80\xA6"; // "…" (U+2026)
+	if (!nickname.empty() && !suffix.empty())
+	{
+		const std::string tail = std::string(kEllipsis) + std::string(suffix);
+		if (measureWidth(tail) <= safeWidth)
+		{
+			std::string best = tail;
+			std::string prefix;
+			std::size_t off = 0;
+			while (off < nickname.size())
+			{
+				const std::size_t prev = off;
+				char32_t cp = 0;
+				if (!DecodeUtf8Char(nickname, off, cp))
+					break;
+				std::string nextPrefix = prefix;
+				nextPrefix.append(nickname.data() + prev, off - prev);
+				std::string candidate = nextPrefix + tail;
+				if (measureWidth(candidate) > safeWidth)
+					break;
+				prefix = std::move(nextPrefix);
+				best = std::move(candidate);
+			}
+			return best;
+		}
+	}
+
+	std::string out;
+	std::size_t off = 0;
+	while (off < fullTitle.size())
+	{
+		const std::size_t prev = off;
+		char32_t cp = 0;
+		if (!DecodeUtf8Char(fullTitle, off, cp))
+			break;
+		std::string next = out;
+		next.append(fullTitle.data() + prev, off - prev);
+		std::string candidate = next + std::string(kEllipsis);
+		if (measureWidth(candidate) > safeWidth)
+			break;
+		out = std::move(next);
+	}
+	return out.empty() ? std::string(kEllipsis) : (out + std::string(kEllipsis));
 }
 } // namespace RelayDraftUi

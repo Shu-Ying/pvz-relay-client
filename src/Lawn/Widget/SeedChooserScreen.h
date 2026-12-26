@@ -280,9 +280,12 @@ public:
 	void                    ShowToolTip();
 	void         RemoveToolTip();
 	void         CancelLawnView();
+	void                    MouseMove(int x, int y) override;
+	void                    MouseDrag(int x, int y) override;
 	void                    MouseUp(int x, int y, int theClickCount) override;
 	void                    UpdateImitaterButton();
 	void                    MouseDown(int x, int y, int theClickCount) override;
+	void                    MouseWheel(int theDelta) override;
 	bool         PickedPlantType(SeedType theSeedType);
 	void                    CloseSeedChooser();
 	void                    KeyDown(KeyCode theKey) override;
