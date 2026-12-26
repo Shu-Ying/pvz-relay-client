@@ -36,27 +36,31 @@ bool Zombie::PrototypeVulnerable() const
 {
     if (mDead || mBodyHealth <= 0)
         return false;
-    if (mPrototypeBoss == 1)
-        return (mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER)
-            ? (!mPrototypeDeparting && mZombieAge > PrototypeArrivalTicks && mPrototypeWindow == 800)
-            : mPrototypeWindow > 0;
-    return mPrototypeBoss == 11;
+    const auto* st = PuppeteerSideTable::TryGet(*this);
+    if (!st)
+        return false;
+    if (st->boss == 1)
+        return (st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER)
+            ? (!st->departing && mZombieAge > PrototypeArrivalTicks && st->window == 800)
+            : st->window > 0;
+    return st->boss == 11;
 }
 
 void Zombie::ResetPrototypePull(int index)
 {
-    if(!mPrototypePullMoving[index]) return;
-    mPrototypePullMoving[index]=false;
-    const int from=mPrototypePullFrom[index];
+    auto* st = PuppeteerSideTable::TryGet(*this);
+    if(!st || !st->pullMoving[index]) return;
+    st->pullMoving[index]=false;
+    const int from=st->pullFrom[index];
     for(int j=0;j<3;++j)
     {
-        if(!mPrototypePullMembers[index][j]) continue;
-        auto* q=mBoard->mPlants.DataArrayTryToGet(mPrototypePullMembers[index][j]);
+        if(!st->pullMembers[index][j]) continue;
+        auto* q=mBoard->mPlants.DataArrayTryToGet(st->pullMembers[index][j]);
         if(!q || q->mDead || q->mPlantCol!=from%MAX_GRID_SIZE_X ||
            q->mRow!=from/MAX_GRID_SIZE_X) continue;
         const int ox=q->mX,oy=q->mY;
-        q->mX=mPrototypePullOriginalX[index][j];
-        q->mY=mPrototypePullOriginalY[index][j];
+        q->mX=st->pullOriginalX[index][j];
+        q->mY=st->pullOriginalY[index][j];
         if(auto* sleep=mApp->ReanimationTryToGet(q->mSleepingReanimID))
         {
             sleep->mOverlayMatrix.m02+=q->mX-ox;
@@ -71,25 +75,28 @@ void Zombie::ResetPrototypePull(int index)
 
 void Zombie::CancelPrototypePulls()
 {
-    for(int i=0;i<mPrototypePullCount;++i)
+    auto* st = PuppeteerSideTable::TryGet(*this);
+    if(!st) return;
+    for(int i=0;i<st->pullCount;++i)
         ResetPrototypePull(i);
-    mPrototypePullCount=0;
+    st->pullCount=0;
 }
 
 void Zombie::UpdatePrototypeBoss()
 {
     constexpr int NetworkVisitTicks = 3000;
     constexpr int NetworkSummonInterval = 700;
-    if (mApp->mGameScene != SCENE_PLAYING || mPrototypeDepartureReady)
+    auto* st = PuppeteerSideTable::TryGet(*this);
+    if (!st || mApp->mGameScene != SCENE_PLAYING || st->departureReady)
         return;
     if (mJustGotShotCounter > 0)
         --mJustGotShotCounter;
-    if ((mPrototypeBoss == 1 || mPrototypeBoss == 11) && mBodyHealth <= 0)
+    if ((st->boss == 1 || st->boss == 11) && mBodyHealth <= 0)
     {
         auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
         if (body && body->TrackExists("anim_death"))
         {
-            if (mPrototypeBoss == 1)
+            if (st->boss == 1)
                 CancelPrototypePulls();
             int start = 0, count = 0;
             body->GetFramesForLayer("anim_death", start, count);
@@ -97,20 +104,20 @@ void Zombie::UpdatePrototypeBoss()
             {
                 StopEating();
                 body->PlayReanim("anim_death", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 0, 12.0f);
-                mPrototypeTick = 0;
+                st->tick = 0;
             }
-            ++mPrototypeTick;
+            ++st->tick;
             UpdateReanim();
-            if (mPrototypeTick < std::max(1, (count * 100 + 11) / 12))
+            if (st->tick < std::max(1, (count * 100 + 11) / 12))
                 return;
         }
         mApp->AddPvzpParticle(mPosX+40,mPosY+55,mRenderOrder+1,PARTICLE_PUFF_SPLAT);
         DieNoLoot();
         return;
     }
-    ++mPrototypeTick;
-    const int t = mPrototypeTick;
-    const int role = mPrototypeBoss;
+    ++st->tick;
+    const int t = st->tick;
+    const int role = st->boss;
     auto place = [](Zombie* z, int col)
     {
         z->mPosX = static_cast<float>(z->mBoard->GridToPixelX(col, z->mRow));
@@ -122,16 +129,20 @@ void Zombie::UpdatePrototypeBoss()
             return;
         const auto type = kind == 11 ? ZOMBIE_PUPPET : ZOMBIE_NORMAL;
         Zombie::PreloadZombieResources(type);
+        const uint64_t parentGen = st->generation;
+        const bool parentNet = st->network;
         auto* z = mBoard->AddZombieInRow(type, mRow,
             kind == 11 ? ZOMBIE_WAVE_PUPPETEER : ZOMBIE_WAVE_DEBUG);
         if (!z) return;
-        z->mPrototypeGeneration = mPrototypeGeneration;
-        z->mPrototypeNetwork = mPrototypeNetwork && kind == 11;
-        z->mPrototypeBoss = kind;
-        z->mPrototypeParent = mBoard->ZombieGetID(this);
+        auto& zst = PuppeteerSideTable::GetOrCreate(*z);
+        zst.generation = parentGen;
+        zst.network = parentNet && kind == 11;
+        zst.boss = kind;
+        zst.parent = mBoard->ZombieGetID(this);
         if (hp > 0)
             z->mBodyHealth = z->mBodyMaxHealth = hp;
         place(z, col);
+        st = PuppeteerSideTable::TryGet(*this);
     };
     if (role == 1 || role == 11)
     {
@@ -146,8 +157,8 @@ void Zombie::UpdatePrototypeBoss()
                 const bool returning = active >= 2320 ||
                     (active >= 0 && active % 1160 >= 1040);
                 const int roundTick = active < 1160 ? active : active - 1160;
-                const float remainingX = mPrototypeEndX - mPosX;
-                const float remainingY = mPrototypeEndY - mPosY;
+                const float remainingX = st->endX - mPosX;
+                const float remainingY = st->endY - mPosY;
                 const bool moving = t <= 100 ||
                     (active >= 0 && active < 2320 && roundTick >= 320 &&
                      roundTick < 1040 && !IsImmobilizied() &&
@@ -157,10 +168,10 @@ void Zombie::UpdatePrototypeBoss()
             }
             else
             {
-                if (mPrototypePullCount > 0 && !mPrototypeDeparting &&
-                    mPrototypeWindow == 0 && body->TrackExists("anim_pull"))
+                if (st->pullCount > 0 && !st->departing &&
+                    st->window == 0 && body->TrackExists("anim_pull"))
                     clip = "anim_pull";
-                else switch (GetPrototypeMotion(mZombieAge,t,mPrototypeWindow,mPrototypeTravelTicks))
+                else switch (GetPrototypeMotion(mZombieAge,t,st->window,st->travelTicks))
                 {
                 case PrototypeMotion::Enter: clip = "anim_enter"; break;
                 case PrototypeMotion::Summon: clip = "anim_summon"; fallback = "anim_idle2"; break;
@@ -196,16 +207,20 @@ void Zombie::UpdatePrototypeBoss()
     }
     auto destination = [&](Zombie* z,int c,int r)
     {
-        z->mPrototypeStartX=z->mPosX;
-        z->mPrototypeStartY=z->mPosY;
-        z->mPrototypeEndX=mBoard->GridToPixelX(c,r);
-        z->mPrototypeEndY=mBoard->GetPosYBasedOnRow(z->mPrototypeEndX,r);
+        auto* zst = PuppeteerSideTable::TryGet(*z);
+        if (!zst) return;
+        zst->startX=z->mPosX;
+        zst->startY=z->mPosY;
+        zst->endX=mBoard->GridToPixelX(c,r);
+        zst->endY=mBoard->GetPosYBasedOnRow(zst->endX,r);
     };
     auto travel = [&](Zombie* z,float f)
     {
+        auto* zst = PuppeteerSideTable::TryGet(*z);
+        if (!zst) return;
         f=std::clamp(f,0.0f,1.0f);
-        z->mPosX=z->mPrototypeStartX+(z->mPrototypeEndX-z->mPrototypeStartX)*f;
-        z->mPosY=z->mPrototypeStartY+(z->mPrototypeEndY-z->mPrototypeStartY)*f;
+        z->mPosX=zst->startX+(zst->endX-zst->startX)*f;
+        z->mPosY=zst->startY+(zst->endY-zst->startY)*f;
         z->mX=static_cast<int>(z->mPosX);
         z->mY=static_cast<int>(z->mPosY);
         float best=100000.0f;
@@ -219,8 +234,9 @@ void Zombie::UpdatePrototypeBoss()
     };
     if(role==11)
     {
-        auto* parent=mBoard->ZombieTryToGet(mPrototypeParent);
-        if(!parent || parent->mDead || parent->mBodyHealth<=0 || parent->mPrototypeWindow>0)
+        auto* parent=mBoard->ZombieTryToGet(st->parent);
+        const auto* parentState = parent ? PuppeteerSideTable::TryGet(*parent) : nullptr;
+        if(!parent || !parentState || parent->mDead || parent->mBodyHealth<=0 || parentState->window>0)
         {
             DieNoLoot();
             return;
@@ -251,11 +267,11 @@ void Zombie::UpdatePrototypeBoss()
                 if(score>best) {best=score;c=p->mPlantCol;r=p->mRow;}
             }
             destination(this,c,r);
-            mPrototypeLastCell=-1;
+            st->lastCell=-1;
         }
         if(active<2320 && roundTick==320)
         {
-            mPrototypeTravelTicks=0;
+            st->travelTicks=0;
             StartWalkAnim(12);
         }
         if(active<2320 && roundTick>=320 && roundTick<1040)
@@ -286,11 +302,11 @@ void Zombie::UpdatePrototypeBoss()
                     StopEating();
                     if(!IsImmobilizied())
                     {
-                        const float dx=mPrototypeEndX-mPrototypeStartX;
-                        const float dy=mPrototypeEndY-mPrototypeStartY;
+                        const float dx=st->endX-st->startX;
+                        const float dy=st->endY-st->startY;
                         const float distance=std::sqrt(dx*dx+dy*dy);
                         const float duration=std::max(1.0f,distance/0.85f);
-                        travel(this,++mPrototypeTravelTicks/duration);
+                        travel(this,++st->travelTicks/duration);
                     }
                 }
             }
@@ -305,10 +321,10 @@ void Zombie::UpdatePrototypeBoss()
         if(active==2320)
         {
             StopEating();
-            mPrototypeStartX=mPosX;
-            mPrototypeStartY=mPosY;
-            mPrototypeEndX=parent->mPosX;
-            mPrototypeEndY=parent->mPosY;
+            st->startX=mPosX;
+            st->startY=mPosY;
+            st->endX=parent->mPosX;
+            st->endY=parent->mPosY;
         }
         if(active>=2320)
         {
@@ -322,31 +338,34 @@ void Zombie::UpdatePrototypeBoss()
         // Keep the combat clock stopped until the entrance and summon pose finish.
         if (mZombieAge <= PrototypeArrivalTicks)
         {
-            mPrototypeTick = 0;
+            st->tick = 0;
             return;
         }
-        if (mPrototypeNetwork && !mPrototypeDeparting &&
+        if (st->network && !st->departing &&
             (mZombieAge >= PrototypeArrivalTicks + NetworkVisitTicks ||
              mBoard->RelayWavesCleared()))
         {
             for (auto* z : mBoard->mZombies)
             {
-                if (z->mPrototypeBoss == 11 && !z->mDead &&
-                    z->mPrototypeParent == mBoard->ZombieGetID(this))
+                const auto* zst = PuppeteerSideTable::TryGet(*z);
+                if (zst && zst->boss == 11 && !z->mDead &&
+                    zst->parent == mBoard->ZombieGetID(this))
                 {
-                    mPrototypePuppetHP = std::clamp(z->mBodyHealth, 0, 2700);
+                    st->puppetHP = std::clamp(z->mBodyHealth, 0, 2700);
                     z->DieNoLoot();
                 }
             }
+            st = PuppeteerSideTable::TryGet(*this);
+            if (!st) return;
             CancelPrototypePulls();
-            mPrototypeTick = 0;
-            mPrototypeDeparting = true;
-            mPrototypeTravelTicks = 250;
-            mPrototypeWindow = 650;
+            st->tick = 0;
+            st->departing = true;
+            st->travelTicks = 250;
+            st->window = 650;
             return;
         }
-        if ((mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !mPrototypeDeparting &&
-            mPrototypeWindow == 0 &&
+        if ((st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !st->departing &&
+            st->window == 0 &&
             (mZombieAge - PrototypeArrivalTicks) % NetworkSummonInterval == 0)
         {
             Zombie::PreloadZombieResources(ZOMBIE_NORMAL);
@@ -358,47 +377,53 @@ void Zombie::UpdatePrototypeBoss()
                     place(helper, 8);
             }
         }
-        if(mPrototypeNetwork && mPrototypeDeparting)
+        if(st->network && st->departing)
         {
             if(t>=200)
             {
-                mPrototypeTick=200;
-                mPrototypeDepartureReady=true;
+                st->tick=200;
+                st->departureReady=true;
             }
             return;
         }
-        if(mPrototypeWindow>0)
+        if(st->window>0)
         {
-            if(mPrototypeWindow!=800)
+            if(st->window!=800)
             {
-                if(t>200 && t<=200+mPrototypeTravelTicks)
+                if(t>200 && t<=200+st->travelTicks)
                 {
-                    float f=(t-200)/static_cast<float>(mPrototypeTravelTicks);
+                    float f=(t-200)/static_cast<float>(st->travelTicks);
                     travel(this,f*f*(3.0f-2.0f*f));
                 }
             }
-            if(t>=mPrototypeWindow)
+            if(t>=st->window)
             {
-                if (mPrototypeWindow == 800)
-                    mPrototypePuppetHP = 2700;
-                mPrototypeWindow=0;
-                mPrototypeTick=0;
-                ++mPrototypeSkill;
+                if (st->window == 800)
+                    st->puppetHP = 2700;
+                st->window=0;
+                st->tick=0;
+                ++st->skill;
             }
             return;
         }
-        if(t==1 && mPrototypePuppetHP>0)
+        if(t==1 && st->puppetHP>0)
+        {
             spawn(11,std::max(0,mBoard->PixelToGridXKeepOnBoard(mX+40,mY+40)-2),2700);
+            if (!st) return;
+        }
         Zombie* puppet=nullptr;
         for(Zombie* z:mBoard->mZombies)
-            if(z->mPrototypeBoss==11 && !z->mDead && !z->IsDeadOrDying() &&
-               z->mPrototypeParent==mBoard->ZombieGetID(this)) puppet=z;
-        if(t==1 && puppet) puppet->mBodyHealth=std::clamp(mPrototypePuppetHP,1,2700);
+        {
+            const auto* zst = PuppeteerSideTable::TryGet(*z);
+            if(zst && zst->boss==11 && !z->mDead && !z->IsDeadOrDying() &&
+               zst->parent==mBoard->ZombieGetID(this)) puppet=z;
+        }
+        if(t==1 && puppet) puppet->mBodyHealth=std::clamp(st->puppetHP,1,2700);
         if(!puppet)
         {
-            mPrototypePuppetHP=0;
-            mPrototypeWindow=800;
-            mPrototypeTick=0;
+            st->puppetHP=0;
+            st->window=800;
+            st->tick=0;
             CancelPrototypePulls();
             return;
         }
@@ -411,7 +436,7 @@ void Zombie::UpdatePrototypeBoss()
             const int bossCol=mBoard->PixelToGridXKeepOnBoard(mX+40,mY+40);
             for(Plant* p:mBoard->mPlants)
             {
-                if(mPrototypePullCount>=wanted) break;
+                if(st->pullCount>=wanted) break;
                 if(p->mDead || p->mPlantCol>=7 || p->mSeedType==SEED_COBCANNON) continue;
                 PlantsOnLawn stack{};
                 mBoard->GetPlantsOnLawn(p->mPlantCol,p->mRow,&stack);
@@ -420,12 +445,12 @@ void Zombie::UpdatePrototypeBoss()
                     continue;
                 int from=p->mRow*MAX_GRID_SIZE_X+p->mPlantCol;
                 bool used=false;
-                for(int i=0;i<mPrototypePullCount;++i)
-                    if(mPrototypePullFrom[i]==from || mPrototypePullTo[i]==from) used=true;
+                for(int i=0;i<st->pullCount;++i)
+                    if(st->pullFrom[i]==from || st->pullTo[i]==from) used=true;
                 if(used) continue;
                 for(int k=0;k<3;++k)
                 {
-                    int j=(k+mPrototypeSkill)%3;
+                    int j=(k+st->skill)%3;
                     int c=p->mPlantCol+dirs[j][0],r=p->mRow+dirs[j][1];
                     if(c>bossCol || std::abs(r-mRow)>std::abs(p->mRow-mRow))
                         continue;
@@ -435,21 +460,21 @@ void Zombie::UpdatePrototypeBoss()
                     bool occupied=false;
                     for(Plant* q:mBoard->mPlants)
                         if(!q->mDead && q->mRow==r && q->mPlantCol==c) occupied=true;
-                    for(int i=0;i<mPrototypePullCount;++i)
-                        if(mPrototypePullTo[i]==to || mPrototypePullFrom[i]==to) occupied=true;
+                    for(int i=0;i<st->pullCount;++i)
+                        if(st->pullTo[i]==to || st->pullFrom[i]==to) occupied=true;
                     if(occupied || !mBoard->MoveSuperGloveStack(p,c,r,true,true)) continue;
-                    int i=mPrototypePullCount++;
-                    mPrototypePullIDs[i]=mBoard->mPlants.DataArrayGetID(p);
-                    mPrototypePullFrom[i]=from;
-                    mPrototypePullTo[i]=to;
+                    int i=st->pullCount++;
+                    st->pullIDs[i]=mBoard->mPlants.DataArrayGetID(p);
+                    st->pullFrom[i]=from;
+                    st->pullTo[i]=to;
                     Plant* members[]={stack.mUnderPlant,stack.mNormalPlant,stack.mPumpkinPlant};
-                    mPrototypePullMoving[i]=false;
-                    for(int j=0;j<3;++j)
+                    st->pullMoving[i]=false;
+                    for(int m=0;m<3;++m)
                     {
-                        auto* q=members[j];
-                        mPrototypePullMembers[i][j]=q?mBoard->mPlants.DataArrayGetID(q):0;
-                        mPrototypePullOriginalX[i][j]=q?q->mX:0;
-                        mPrototypePullOriginalY[i][j]=q?q->mY:0;
+                        auto* q=members[m];
+                        st->pullMembers[i][m]=q?mBoard->mPlants.DataArrayGetID(q):0;
+                        st->pullOriginalX[i][m]=q?q->mX:0;
+                        st->pullOriginalY[i][m]=q?q->mY:0;
                     }
                     break;
                 }
@@ -459,11 +484,11 @@ void Zombie::UpdatePrototypeBoss()
         {
             const float u=std::clamp((pullTick-240)/90.0f,0.0f,1.0f);
             const float progress=u*u*(3.0f-2.0f*u);
-            for(int i=0;i<mPrototypePullCount;++i)
+            for(int i=0;i<st->pullCount;++i)
             {
-                const int from=mPrototypePullFrom[i],to=mPrototypePullTo[i];
+                const int from=st->pullFrom[i],to=st->pullTo[i];
                 if(from==to) continue;
-                Plant* anchor=mBoard->mPlants.DataArrayTryToGet(mPrototypePullIDs[i]);
+                Plant* anchor=mBoard->mPlants.DataArrayTryToGet(st->pullIDs[i]);
                 const int fc=from%MAX_GRID_SIZE_X,fr=from/MAX_GRID_SIZE_X;
                 const int tc=to%MAX_GRID_SIZE_X,tr=to/MAX_GRID_SIZE_X;
                 bool valid=anchor && !anchor->mDead &&
@@ -478,24 +503,24 @@ void Zombie::UpdatePrototypeBoss()
                 for(int j=0;j<3;++j)
                 {
                     const unsigned int id=layers[j]?mBoard->mPlants.DataArrayGetID(layers[j]):0;
-                    if(id!=mPrototypePullMembers[i][j]) valid=false;
+                    if(id!=st->pullMembers[i][j]) valid=false;
                 }
                 if(!valid || pullTick==330)
                     ResetPrototypePull(i);
                 else
                 {
-                    if (!mPrototypePullMoving[i])
+                    if (!st->pullMoving[i])
                     {
                         for (int j=0;j<3;++j)
                         {
                             if (auto* member=layers[j])
                             {
-                                mPrototypePullOriginalX[i][j]=member->mX;
-                                mPrototypePullOriginalY[i][j]=member->mY;
+                                st->pullOriginalX[i][j]=member->mX;
+                                st->pullOriginalY[i][j]=member->mY;
                             }
                         }
                     }
-                    mPrototypePullMoving[i]=true;
+                    st->pullMoving[i]=true;
                     const int dx=mBoard->GridToPixelX(tc,tr)-mBoard->GridToPixelX(fc,fr);
                     const int dy=mBoard->GridToPixelY(tc,tr)-mBoard->GridToPixelY(fc,fr);
                     for(int j=0;j<3;++j)
@@ -503,8 +528,8 @@ void Zombie::UpdatePrototypeBoss()
                         Plant* q=layers[j];
                         if(!q || q->mDead) continue;
                         const int ox=q->mX,oy=q->mY;
-                        q->mX=mPrototypePullOriginalX[i][j]+static_cast<int>(std::lround(dx*progress));
-                        q->mY=mPrototypePullOriginalY[i][j]+static_cast<int>(std::lround(dy*progress));
+                        q->mX=st->pullOriginalX[i][j]+static_cast<int>(std::lround(dx*progress));
+                        q->mY=st->pullOriginalY[i][j]+static_cast<int>(std::lround(dy*progress));
                         if(auto* sleep=mApp->ReanimationTryToGet(q->mSleepingReanimID))
                         {
                             sleep->mOverlayMatrix.m02+=q->mX-ox;
@@ -518,18 +543,18 @@ void Zombie::UpdatePrototypeBoss()
                 }
                 if(!valid)
                 {
-                    mPrototypePullIDs[i]=0;
-                    mPrototypePullTo[i]=from;
+                    st->pullIDs[i]=0;
+                    st->pullTo[i]=from;
                 }
             }
         }
         if(pullTick==330)
         {
-            for(int i=0;i<mPrototypePullCount;++i)
+            for(int i=0;i<st->pullCount;++i)
             {
-                int from=mPrototypePullFrom[i],to=mPrototypePullTo[i];
-                if(from==to || !mPrototypePullIDs[i]) continue;
-                Plant* p=mBoard->mPlants.DataArrayTryToGet(mPrototypePullIDs[i]);
+                int from=st->pullFrom[i],to=st->pullTo[i];
+                if(from==to || !st->pullIDs[i]) continue;
+                Plant* p=mBoard->mPlants.DataArrayTryToGet(st->pullIDs[i]);
                 bool occupied=false;
                 for(Plant* q:mBoard->mPlants)
                     if(!q->mDead && q->mRow==to/MAX_GRID_SIZE_X &&
@@ -540,19 +565,22 @@ void Zombie::UpdatePrototypeBoss()
                    p->mPlantCol!=from%MAX_GRID_SIZE_X ||
                    !mBoard->MoveSuperGloveStack(p,to%MAX_GRID_SIZE_X,to/MAX_GRID_SIZE_X,false,true))
                 {
-                    mPrototypePullIDs[i]=0;
-                    mPrototypePullTo[i]=from;
+                    st->pullIDs[i]=0;
+                    st->pullTo[i]=from;
                 }
             }
         }
         if(pullTick==350) CancelPrototypePulls();
-        if(puppet->mPrototypeTick>=2540)
+        const auto* puppetState = PuppeteerSideTable::TryGet(*puppet);
+        if(puppetState && puppetState->tick>=2540)
         {
-            mPrototypePuppetHP=std::clamp(puppet->mBodyHealth,0,2700);
+            st->puppetHP=std::clamp(puppet->mBodyHealth,0,2700);
             puppet->DieNoLoot();
-            mPrototypeTick=0;
+            st = PuppeteerSideTable::TryGet(*this);
+            if (!st) return;
+            st->tick=0;
             CancelPrototypePulls();
-            if(mPrototypeNetwork)
+            if(st->network)
             {
                 // The visit clock, not puppet survival, determines departure.
                 return;
@@ -566,13 +594,13 @@ void Zombie::UpdatePrototypeBoss()
             const int row=count>0?rows[Rand(count)]:mRow;
             const int col=5+Rand(4);
             destination(this,col,row);
-            const float dx=mPrototypeEndX-mPrototypeStartX;
-            const float dy=mPrototypeEndY-mPrototypeStartY;
-            mPrototypeTravelTicks=std::max(250,
+            const float dx=st->endX-st->startX;
+            const float dy=st->endY-st->startY;
+            st->travelTicks=std::max(250,
                 static_cast<int>(std::ceil(std::sqrt(dx*dx+dy*dy)/0.48f)));
-            if(mPrototypeTravelTicks==400)
-                ++mPrototypeTravelTicks;
-            mPrototypeWindow=400+mPrototypeTravelTicks;
+            if(st->travelTicks==400)
+                ++st->travelTicks;
+            st->window=400+st->travelTicks;
         }
         return;
     }
@@ -810,20 +838,20 @@ static void DrawPrototypeString(Graphics& g,PrototypeStringPoint a,PrototypeStri
 
 void Zombie::DrawPrototypeBoss(Graphics* g)
 {
-
-    if (mPrototypeBoss == 1 || mPrototypeBoss == 11)
+    const auto* st = PuppeteerSideTable::TryGet(*this);
+    if (st && (st->boss == 1 || st->boss == 11))
     {
-        const bool puppet = mPrototypeBoss == 11;
+        const bool puppet = st->boss == 11;
         const bool exposed = !puppet && PrototypeVulnerable();
-        if (mPrototypeDepartureReady) return;
-        const int t = mPrototypeTick;
+        if (st->departureReady) return;
+        const int t = st->tick;
         Graphics art(*g);
         ZombieDrawPosition pos;
         GetDrawPos(pos);
         const float lift = puppet ? 0.0f :
-            PrototypeStageLift(mZombieAge,t,mPrototypeWindow,mPrototypeTravelTicks);
+            PrototypeStageLift(mZombieAge,t,st->window,st->travelTicks);
         // Transit is entirely offscreen; do not draw dangling strings or HUD.
-        if (!puppet && GetPrototypeMotion(mZombieAge,t,mPrototypeWindow,mPrototypeTravelTicks)
+        if (!puppet && GetPrototypeMotion(mZombieAge,t,st->window,st->travelTicks)
             == PrototypeMotion::Transit)
             return;
         if (mFromWave == ZOMBIE_WAVE_PUPPETEER)
@@ -873,16 +901,17 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         }
         if (puppet)
         {
-            auto* parent = mBoard->ZombieTryToGet(mPrototypeParent);
-            if (mBodyHealth > 0 && parent && !parent->mDead &&
+            auto* parent = mBoard->ZombieTryToGet(st->parent);
+            const auto* parentState = parent ? PuppeteerSideTable::TryGet(*parent) : nullptr;
+            if (mBodyHealth > 0 && parent && parentState && !parent->mDead &&
                 parent->mBodyHealth > 0 && !parent->IsDeadOrDying())
             {
                 auto* parentBody=mApp->ReanimationTryToGet(parent->mBodyReanimID);
                 auto source=PrototypeAnchor(parentBody,((parentBody) && (parentBody)->TrackExists("anchor_controller") ? "anchor_controller" : "Zombie_outerarm_hand"),20,45);
                 source.x+=parent->mX-mX;
                 source.y+=parent->mY-mY+
-                    PrototypeStageLift(parent->mZombieAge,parent->mPrototypeTick,
-                        parent->mPrototypeWindow,parent->mPrototypeTravelTicks);
+                    PrototypeStageLift(parent->mZombieAge,parentState->tick,
+                        parentState->window,parentState->travelTicks);
                 auto shoulder=PrototypeAnchor(ownBody,((ownBody) && (ownBody)->TrackExists("anchor_shoulder") ? "anchor_shoulder" : "Zombie_outerarm_upper"),65,40);
                 auto wrist=PrototypeAnchor(ownBody,((ownBody) && (ownBody)->TrackExists("anchor_controller") ? "anchor_controller" : "Zombie_outerarm_hand"),20,65);
                 DrawPrototypeString(art,source,shoulder,t*0.025f);
@@ -890,8 +919,8 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
             }
             if((t>=350 && t<420) || (t>=1510 && t<1580))
             {
-                int x=static_cast<int>(mPrototypeEndX)-mX+40;
-                int y=static_cast<int>(mPrototypeEndY)-mY+75;
+                int x=static_cast<int>(st->endX)-mX+40;
+                int y=static_cast<int>(st->endY)-mY+75;
                 art.SetColor(Color(230,70,45,230));
                 art.DrawLineAA(40,75,x,y);
                 if(IMAGE_BUNGEETARGET)
@@ -902,12 +931,12 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         {
             // Wooden control bar and live plant strings.
             const int pullTick=t>1160?t-1160:t;
-            if(pullTick>=180 && pullTick<350 && !exposed && mPrototypeWindow==0 && lift>=-1.0f)
+            if(pullTick>=180 && pullTick<350 && !exposed && st->window==0 && lift>=-1.0f)
             {
-                for(int i=0;i<mPrototypePullCount;++i)
+                for(int i=0;i<st->pullCount;++i)
                 {
-                    int f=mPrototypePullFrom[i],d=mPrototypePullTo[i];
-                    if(f==d || !mPrototypePullIDs[i]) continue;
+                    int f=st->pullFrom[i],d=st->pullTo[i];
+                    if(f==d || !st->pullIDs[i]) continue;
                     int x=mBoard->GridToPixelX(f%MAX_GRID_SIZE_X,f/MAX_GRID_SIZE_X)-mX+40;
                     int y=mBoard->GridToPixelY(f%MAX_GRID_SIZE_X,f/MAX_GRID_SIZE_X)-mY+35;
                     int tx=mBoard->GridToPixelX(d%MAX_GRID_SIZE_X,d/MAX_GRID_SIZE_X)-mX+40;
@@ -918,7 +947,7 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
                     auto source=PrototypeAnchor(ownBody,((ownBody) && (ownBody)->TrackExists("anchor_controller") ? "anchor_controller" : "Zombie_outerarm_hand"),45,18);
                     source.y+=lift;
                     PrototypeStringPoint target{x+(tx-x)*progress,y+(ty-y)*progress};
-                    if (auto* anchor=mBoard->mPlants.DataArrayTryToGet(mPrototypePullIDs[i]))
+                    if (auto* anchor=mBoard->mPlants.DataArrayTryToGet(st->pullIDs[i]))
                     {
                         if (!anchor->mDead)
                         {
@@ -943,7 +972,7 @@ void Zombie::DrawPrototypeBoss(Graphics* g)
         art.FillRect(12,-36,76,7);
         art.SetColor(exposed || puppet ? Color(245,175,65) : Color(130,180,240));
         art.FillRect(13,-35,std::clamp(74*mBodyHealth/std::max(1,mBodyMaxHealth),0,74),5);
-        if (!puppet && mPrototypeWindow==800)
+        if (!puppet && st->window==800)
         {
             art.SetColor(Color(35,20,35,255));
             art.FillRect(8,-7,76,8);

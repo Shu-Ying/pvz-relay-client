@@ -10,6 +10,7 @@
 #include "Lawn/LawnMower.h"
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/RelayCoopStream.h"
+#include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
 #include "LawnApp.h"
@@ -45,8 +46,7 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 
 using namespace RelaySyncV2;
-// sizeof(Zombie) == 1224 is pre-existing on HEAD 4b4f7a0 from PR #7 (mPrototypeBoss block).
-static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832 && sizeof(Zombie) == 1224);
+static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832 && sizeof(Zombie) == 1136);
 static_assert(sizeof(Projectile) == 616 && sizeof(Coin) == 248 && sizeof(GridItem) == 256);
 static_assert(offsetof(GridItem, mVaseZombieSpawn) == 240);
 static_assert(sizeof(LawnMower) == 80 && sizeof(Reanimation) == 176 && sizeof(ReanimatorTrackInstance) == 112);
@@ -3644,7 +3644,7 @@ static void ZombieParityBatchBTest(LawnApp& app)
 	ScopedHeadlessCombatFlags combatFlags(app);
 	ScopedSyncCaptureGuard captureOn(true);
 
-	// 1) All 34 zombie types (ZOMBIE_NORMAL .. ZOMBIE_EXPLORER) + key shadow-less phases: 100% HasShadow() parity.
+	// 1) All 36 zombie types (ZOMBIE_NORMAL .. ZOMBIE_PUPPET) + key shadow-less phases: 100% HasShadow() parity.
 	{
 		for (int t = 0; t < static_cast<int>(NUM_ZOMBIE_TYPES); ++t)
 		{
@@ -4713,6 +4713,36 @@ int main(int argc, char** argv)
 	std::puts("BatchCCrossLanguageGoldenVectorTest passed");
 	BatchCVisualParityAndSafetyTest(*app);
 	std::puts("BatchCVisualParityAndSafetyTest passed");
+	{
+		// Verify PuppeteerSideTable lifecycle reclamation & print all 9 core entity sizes.
+		std::printf("CoreEntitySizes: Board=%zu Plant=%zu Zombie=%zu Projectile=%zu Coin=%zu GridItem=%zu LawnMower=%zu Reanimation=%zu ReanimatorTrackInstance=%zu\n",
+			sizeof(Board), sizeof(Plant), sizeof(Zombie), sizeof(Projectile), sizeof(Coin),
+			sizeof(GridItem), sizeof(LawnMower), sizeof(Reanimation), sizeof(ReanimatorTrackInstance));
+		CHECK(PuppeteerSideTable::TotalEntryCount() == 0);
+		{
+			CaptureFixture f(*app);
+			auto& z1 = f.AddZombie(ZOMBIE_PUPPETEER);
+			z1.mBoard = &f.board;
+			z1.mApp = app.get();
+			auto& st1 = PuppeteerSideTable::GetOrCreate(z1);
+			st1.boss = 1;
+			st1.generation = 42;
+			CHECK(PuppeteerSideTable::TryGet(z1) == &st1);
+			CHECK(PuppeteerSideTable::BoardEntryCount(&f.board) == 1);
+			z1.mDead = true;
+			f.board.ProcessDeleteQueue();
+			CHECK(PuppeteerSideTable::BoardEntryCount(&f.board) == 0);
+
+			auto& z2 = f.AddZombie(ZOMBIE_PUPPET);
+			z2.mBoard = &f.board;
+			z2.mApp = app.get();
+			PuppeteerSideTable::GetOrCreate(z2).boss = 11;
+			CHECK(PuppeteerSideTable::BoardEntryCount(&f.board) == 1);
+			// Destroying CaptureFixture invokes ~Board() -> ClearBoard().
+		}
+		CHECK(PuppeteerSideTable::TotalEntryCount() == 0);
+		std::puts("PuppeteerSideTableLifecycle passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;

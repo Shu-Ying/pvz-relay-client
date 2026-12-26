@@ -782,33 +782,11 @@ public:
 	void                            SetupReanimForLostArm(unsigned int theDamageFlags);
 	bool                            IsSquashTarget(Plant* theExcept);
 	static bool			IsZombotany(ZombieType theZombieType);
-    uint64_t mPrototypeGeneration = 0;
-    bool mPrototypeNetwork = false;
-    bool mPrototypeDeparting = false;
-    bool mPrototypeDepartureReady = false;
-    int mPrototypeBoss = 0;
-    int mPrototypeTick = 0;
-    int mPrototypeSkill = 0;
-    int mPrototypePuppetHP = 2700;
-    int mPrototypeWindow = 0;
-    int mPrototypeLastCell = -1;
-    float mPrototypeStartX = 0, mPrototypeStartY = 0;
-    float mPrototypeEndX = 0, mPrototypeEndY = 0;
-    int mPrototypePullCount = 0;
-    unsigned int mPrototypePullMembers[3][3] = {};
-    int mPrototypePullOriginalX[3][3] = {};
-    int mPrototypePullOriginalY[3][3] = {};
-    bool mPrototypePullMoving[3] = {};
-    void ResetPrototypePull(int index);
-    void CancelPrototypePulls();
-    int mPrototypeTravelTicks = 0;
-    unsigned int mPrototypePullIDs[3] = {};
-    int mPrototypePullFrom[3] = {};
-    int mPrototypePullTo[3] = {};
-    ZombieID mPrototypeParent = ZOMBIEID_NULL;
-    bool PrototypeVulnerable() const;
-    void UpdatePrototypeBoss();
-    void DrawPrototypeBoss(Graphics* g);
+	void                            ResetPrototypePull(int index);
+	void                            CancelPrototypePulls();
+	bool                            PrototypeVulnerable() const;
+	void                            UpdatePrototypeBoss();
+	void                            DrawPrototypeBoss(Graphics* g);
 };
 
 class ZombieDefinition

@@ -1338,6 +1338,8 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 
 	const ZombieDefinition& aZombieDef = GetZombieDefinition(mSelectedZombie);
 	std::string aName = mSelectedZombie == ZOMBIE_EXPLORER ? mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+		mSelectedZombie == ZOMBIE_PUPPETEER ? mApp->GetString("ZOMBIE_PUPPETEER", "Puppeteer") :
+		mSelectedZombie == ZOMBIE_PUPPET ? mApp->GetString("ZOMBIE_PUPPET", "Puppet") :
 		ZombieHasSilhouette(mSelectedZombie) ? "???" : std::format("[{}]", aZombieDef.mZombieName);
 	PvzpDrawString(g, aName, 613, 362, Sexy::FONT_DWARVENTODCRAFT18GREENINSET, Color(190, 255, 235, 255), DS_ALIGN_CENTER);
 

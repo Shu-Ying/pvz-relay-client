@@ -32,11 +32,10 @@
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "failed at line %d: %s\n", __LINE__, #x); std::abort(); } } while (false)
 
-// Verify all 9 core entity sizes (sizeof(Zombie) == 1224 is pre-existing on HEAD 4b4f7a0;
-// Batch 1 net delta is strictly +0B across all 9 entities).
+// Verify all 9 core entity sizes (zero-growth baseline restored).
 static_assert(sizeof(Board) == 93952);
 static_assert(sizeof(Plant) == 832);
-static_assert(sizeof(Zombie) == 1224);
+static_assert(sizeof(Zombie) == 1136);
 static_assert(sizeof(Projectile) == 616);
 static_assert(sizeof(Coin) == 248);
 static_assert(sizeof(GridItem) == 256);

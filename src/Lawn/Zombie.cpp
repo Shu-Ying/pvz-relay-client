@@ -26,11 +26,13 @@
 #include <climits>
 #include <cmath>
 #include <format>
+#include <unordered_map>
 
 #include "Plant.h"
 #include "Board.h"
 #include "System/UmbrellaWear.h"
 #include "System/ExtensionPlants.h"
+#include "System/PuppeteerSideTable.h"
 #include "../ConstEnums.h"
 #include "Zombie.h"
 #include "System/ElectricDamage.h"
@@ -156,6 +158,100 @@ const ZombieDefinition& GetZombieDefinition(ZombieType theZombieType)
 	PVZP_ASSERT(gZombieDefs[theZombieType].mZombieType == theZombieType);
 
 	return gZombieDefs[theZombieType];
+}
+
+namespace PuppeteerSideTable
+{
+namespace
+{
+std::unordered_map<const Board*, std::unordered_map<ZombieID, State>>& Table()
+{
+	static std::unordered_map<const Board*, std::unordered_map<ZombieID, State>> gTable;
+	return gTable;
+}
+
+ZombieID ResolveId(const Zombie& zombie)
+{
+	if (!zombie.mBoard)
+		return ZOMBIEID_NULL;
+	return static_cast<ZombieID>(zombie.mBoard->mZombies.DataArrayTryGetID(&zombie));
+}
+}
+
+State* TryGet(const Board* board, ZombieID id)
+{
+	if (!board || id == ZOMBIEID_NULL)
+		return nullptr;
+	auto& table = Table();
+	if (table.empty())
+		return nullptr;
+	const auto boardIt = table.find(board);
+	if (boardIt == table.end())
+		return nullptr;
+	const auto it = boardIt->second.find(id);
+	return it == boardIt->second.end() ? nullptr : &it->second;
+}
+
+State* TryGet(const Zombie& zombie)
+{
+	if (!zombie.mBoard || Table().empty())
+		return nullptr;
+	return TryGet(zombie.mBoard, ResolveId(zombie));
+}
+
+State& GetOrCreate(const Board* board, ZombieID id)
+{
+	return Table()[board][id];
+}
+
+State& GetOrCreate(const Zombie& zombie)
+{
+	return GetOrCreate(zombie.mBoard, ResolveId(zombie));
+}
+
+void Erase(const Board* board, ZombieID id)
+{
+	if (!board || id == ZOMBIEID_NULL)
+		return;
+	auto& table = Table();
+	const auto boardIt = table.find(board);
+	if (boardIt == table.end())
+		return;
+	boardIt->second.erase(id);
+	if (boardIt->second.empty())
+		table.erase(boardIt);
+}
+
+void Erase(const Zombie& zombie)
+{
+	if (!zombie.mBoard || Table().empty())
+		return;
+	Erase(zombie.mBoard, ResolveId(zombie));
+}
+
+void ClearBoard(const Board* board)
+{
+	if (!board)
+		return;
+	Table().erase(board);
+}
+
+size_t BoardEntryCount(const Board* board)
+{
+	if (!board)
+		return 0;
+	const auto& table = Table();
+	const auto it = table.find(board);
+	return it == table.end() ? 0 : it->second.size();
+}
+
+size_t TotalEntryCount()
+{
+	size_t total = 0;
+	for (const auto& [_, entries] : Table())
+		total += entries.size();
+	return total;
+}
 }
 
 Zombie::Zombie()
@@ -465,9 +561,10 @@ void Zombie::ApplyArmorPickupBuff()
 
 void Zombie::TryDropGroundArmorOnDeath()
 {
+	const auto* protoState = PuppeteerSideTable::TryGet(*this);
 	if (!mBoard || !mApp || !mBoard->SupportsArmorRelayAndEggs() || mDead ||
 		IsVaseDropTarget() || mIsBlindBox || mBlowingAway ||
-		mPrototypeBoss != 0 || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED ||
+		(protoState && protoState->boss != 0) || mZombiePhase == ZombiePhase::PHASE_ZOMBIE_MOWERED ||
 		mMoweredReanimID != ReanimationID::REANIMATIONID_NULL || !IsOnBoard() ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return;
@@ -564,8 +661,9 @@ void Zombie::TryDropGroundArmorOnDeath()
 
 void Zombie::TryPickupGroundArmor()
 {
+	const auto* protoState = PuppeteerSideTable::TryGet(*this);
 	if (!mBoard || !mApp || mDead || IsDeadOrDying() || !mHasHead ||
-		mBlowingAway || mIsBlindBox || IsVaseDropTarget() || mPrototypeBoss != 0 ||
+		mBlowingAway || mIsBlindBox || IsVaseDropTarget() || (protoState && protoState->boss != 0) ||
 		!IsOnBoard() || mZombieHeight != ZombieHeight::HEIGHT_ZOMBIE_NORMAL ||
 		mThrowMotion != ZombieThrowMotion::None ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
@@ -796,20 +894,7 @@ void Zombie::EndEnemyHexElement()
 
 void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
-
-    mPrototypeGeneration = 0;
-    mPrototypeNetwork = false;
-    mPrototypeDeparting = false;
-    mPrototypeDepartureReady = false;
-    mPrototypeBoss = mPrototypeTick = mPrototypeSkill = 0;
-    mPrototypeParent = ZOMBIEID_NULL;
-    mPrototypePuppetHP = 2700;
-    mPrototypeWindow = mPrototypePullCount = 0;
-    for(int i=0;i<3;++i)
-        mPrototypePullMoving[i]=false;
-    mPrototypeTravelTicks = 0;
-    mPrototypeLastCell = -1;
-    mPrototypeStartX = mPrototypeStartY = mPrototypeEndX = mPrototypeEndY = 0;
+	PuppeteerSideTable::Erase(*this);
 
 	mIcebergFields.clear();
 	mIcebergEventPending = false;
@@ -1042,7 +1127,8 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
             if (body->TrackExists("Zombie_duckytube"))
                 LoadPlainZombieReanim();
         }
-        mPrototypeBoss = theType == ZOMBIE_PUPPETEER ? 1 : 11;
+        if (mBoard)
+            PuppeteerSideTable::GetOrCreate(*this).boss = theType == ZOMBIE_PUPPETEER ? 1 : 11;
         mBodyHealth = theType == ZOMBIE_PUPPETEER ? 13500 : 2700;
         break;
 
@@ -1938,6 +2024,8 @@ std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 		}
 	}
 	aPool[ZOMBIE_EXPLORER] = false;
+	aPool[ZOMBIE_PUPPETEER] = false;
+	aPool[ZOMBIE_PUPPET] = false;
 	aPool[ZOMBIE_BUNGEE] = false;
 	aPool[ZOMBIE_BOSS] = false;
 	if (std::ranges::none_of(aPool, std::identity{}) &&
@@ -6592,12 +6680,12 @@ void Zombie::UpdateBurn()
 
 void Zombie::Update()
 {
-
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
-    {
-        UpdatePrototypeBoss();
-        return;
-    }
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && st->boss && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
+	{
+		UpdatePrototypeBoss();
+		return;
+	}
 
 	LawnApp::CoopOperatorScope coopScope(*mApp, mMindControlled ? mHypnoCoopOperator : 0);
 	if (mZombieHeight == HEIGHT_GETTING_BUNGEE_DROPPED)
@@ -7961,8 +8049,9 @@ void Zombie::UpdateReanim()
 	aBodyReanim->mOverlayMatrix.m21 = 0.0f;
 	aBodyReanim->OverrideScale(mScaleZombie, mScaleZombie);
 	aBodyReanim->SetPosition(anOffsetX + 30.0f - mScaleZombie * 30.0f, anOffsetY + 120.0f - mScaleZombie * 120.0f);
+	const auto* protoState = PuppeteerSideTable::TryGet(*this);
 	if (mFromWave == ZOMBIE_WAVE_PUPPETEER &&
-        (mPrototypeBoss == 1 || mPrototypeBoss == 11) &&
+        protoState && (protoState->boss == 1 || protoState->boss == 11) &&
         aBodyReanim->TrackExists("anchor_shoulder"))
     {
         aBodyReanim->OverrideScale(1.0f, 1.0f);
@@ -9591,12 +9680,12 @@ void Zombie::DrawElectricChar(Graphics* g, Reanimation& anim, Rect bounds, unsig
 
 void Zombie::Draw(Graphics* g)
 {
-
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
-    {
-        DrawPrototypeBoss(g);
-        return;
-    }
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && st->boss && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !IsDeadOrDying())
+	{
+		DrawPrototypeBoss(g);
+		return;
+	}
 
 	if (mElectricCharred)
 	{
@@ -11082,8 +11171,8 @@ void Zombie::DropLoot()
 
 void Zombie::DieWithLoot()
 {
-    if(mPrototypeBoss==1 && mBoard && mPrototypePullCount>0)
-        CancelPrototypePulls();
+	if (const auto* st = PuppeteerSideTable::TryGet(*this); st && st->boss == 1 && mBoard && st->pullCount > 0)
+		CancelPrototypePulls();
 	if (!mDead) AwardBonkEnergy();
 	if (IsVaseDropTarget())
 		return;
@@ -11304,12 +11393,14 @@ void Zombie::BungeeDie()
 
 void Zombie::DieNoLoot()
 {
-    if (!mDead && mPrototypeNetwork && mPrototypeBoss == 1 &&
-        mBodyHealth <= 0 && mApp->mRelay)
-        mApp->mRelay->ReportPuppeteerDeath(*this);
-
-    if(mPrototypeBoss==1 && mBoard && mPrototypePullCount>0)
-        CancelPrototypePulls();
+	if (const auto* st = PuppeteerSideTable::TryGet(*this))
+	{
+		if (!mDead && st->network && st->boss == 1 && mBodyHealth <= 0 && mApp->mRelay)
+			mApp->mRelay->ReportPuppeteerDeath(*this);
+		if (st->boss == 1 && mBoard && st->pullCount > 0)
+			CancelPrototypePulls();
+		PuppeteerSideTable::Erase(*this);
+	}
 	if (RelaySyncV2::IsSyncV2CaptureActive() && mBoard && !mDead)
 	{
 		const uint8_t deathMode = mElectricCharred ? 2 : (mMoweredReanimID != REANIMATIONID_NULL ? 3 : (mZombiePhase == PHASE_ZOMBIE_BURNED ? 1 : 0));
@@ -11934,8 +12025,9 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	DamageTag theDamageTag, const Projectile* theProjectile)
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
-        return;
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && st->boss && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
+		return;
 
 	if (mElectricCharred)
 		return;
@@ -12418,31 +12510,32 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 
 bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
 {
-    if ((mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && (mPrototypeBoss == 1 || mPrototypeBoss == 11))
-    {
-        if (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0)
-        {
-            if (resolvedDirect) *resolvedDirect = 0;
-            return false;
-        }
-        const int actual = std::min(mBodyHealth,theDamage);
-        mBodyHealth -= actual;
-        if (actual > 0 && !TestBit(theDamageFlags, DAMAGE_DOESNT_CAUSE_FLASH))
-            mJustGotShotCounter = 25;
-        if (resolvedDirect) *resolvedDirect = actual;
-        if (mBodyHealth <= 0)
-        {
-            if (mPrototypeBoss == 1)
-                CancelPrototypePulls();
-            auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
-            if (!body || !body->TrackExists("anim_death"))
-            {
-                mApp->AddPvzpParticle(mPosX+40,mPosY+55,mRenderOrder+1,PARTICLE_PUFF_SPLAT);
-                DieNoLoot();
-            }
-        }
-        return actual > 0;
-    }
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && (st->boss == 1 || st->boss == 11))
+	{
+		if (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0)
+		{
+			if (resolvedDirect) *resolvedDirect = 0;
+			return false;
+		}
+		const int actual = std::min(mBodyHealth, theDamage);
+		mBodyHealth -= actual;
+		if (actual > 0 && !TestBit(theDamageFlags, DAMAGE_DOESNT_CAUSE_FLASH))
+			mJustGotShotCounter = 25;
+		if (resolvedDirect) *resolvedDirect = actual;
+		if (mBodyHealth <= 0)
+		{
+			if (st->boss == 1)
+				CancelPrototypePulls();
+			auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+			if (!body || !body->TrackExists("anim_death"))
+			{
+				mApp->AddPvzpParticle(mPosX + 40, mPosY + 55, mRenderOrder + 1, PARTICLE_PUFF_SPLAT);
+				DieNoLoot();
+			}
+		}
+		return actual > 0;
+	}
 
 	IcebergEventScope event(*this, theSource == SEED_ICEBERG_LETTUCE && TestBit(theDamageFlags, DAMAGE_FREEZE));
 	const auto* plant = mBoard && theSourcePlantId != -1 ? mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned>(theSourcePlantId)) : nullptr;
@@ -12903,8 +12996,9 @@ bool Zombie::CanHitVaseDrop(unsigned int theRangeFlags) const
 bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeBobsledRiders)
 {
 
-    if (mPrototypeBoss && (mApp->mAugmentTestActive || mPrototypeNetwork || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
-        return false;
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && st->boss && (mApp->mAugmentTestActive || st->network || mFromWave == ZOMBIE_WAVE_PUPPETEER) && !PrototypeVulnerable())
+		return false;
 
 	if (mElectricCharred || IsVaseDropTarget() || mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving ||
 		(mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
@@ -15480,9 +15574,9 @@ bool Zombie::SetupDrawZombieWon(Graphics* g)
 
 void Zombie::DrawShadow(Graphics* g)
 {
-    if ((mPrototypeBoss == 1 || mPrototypeBoss == 11) &&
-        mFromWave == ZOMBIE_WAVE_PUPPETEER)
-        return;
+	if (const auto* st = PuppeteerSideTable::TryGet(*this);
+		st && (st->boss == 1 || st->boss == 11) && mFromWave == ZOMBIE_WAVE_PUPPETEER)
+		return;
 
 	ZombieDrawPosition aDrawPos;
 	GetDrawPos(aDrawPos);

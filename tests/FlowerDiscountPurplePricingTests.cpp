@@ -33,9 +33,8 @@
 
 using namespace RelaySyncV2;
 
-// All 8 entity sizes unaffected by upstream PR #7 Zombie fields remain exact.
-// (sizeof(Zombie) == 1224 is pre-existing on HEAD 4b4f7a0 from PR #7 / e9d3944.)
-static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832);
+// Verify all 9 core entity sizes match baseline.
+static_assert(sizeof(Board) == 93952 && sizeof(Plant) == 832 && sizeof(Zombie) == 1136);
 static_assert(sizeof(Projectile) == 616 && sizeof(Coin) == 248 && sizeof(GridItem) == 256);
 static_assert(sizeof(LawnMower) == 80 && sizeof(Reanimation) == 176 && sizeof(ReanimatorTrackInstance) == 112);
 

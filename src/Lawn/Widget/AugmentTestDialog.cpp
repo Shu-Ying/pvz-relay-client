@@ -41,6 +41,7 @@ const Rect Imitater(34, 150, 314, 36), ZombieChoice(356, 150, 322, 36);
 const Rect RowChoice(34, 194, 148, 36), Spawn(190, 194, 158, 36), ClearZombies(356, 194, 156, 36), AutoWaves(520, 194, 158, 36);
 const Rect Pause(34, 238, 208, 36), Step(250, 238, 210, 36), NoSeedCooldown(468, 238, 210, 36);
 const Rect GraveColumn(34, 282, 208, 36), SpawnGrave(250, 282, 210, 36), DeployMowers(468, 282, 210, 36);
+const Rect PuppeteerButton(34, 378, 156, 36);
 const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), BossFireBtn(362, 330, 156, 36), BossWinBtn(526, 330, 152, 36);
 
 // Draft tab rects
@@ -350,6 +351,9 @@ void AugmentTestDialog::Draw(Graphics* g)
 			aButton(BossFireBtn, mApp->GetString("HEX_TEST_BOSS_FIREBALL", "Boss Fire Ball"));
 			aButton(BossWinBtn, mApp->GetString("HEX_TEST_BOSS_VICTORY", "Boss Victory"));
 		}
+
+		if (aSolo && !mApp->mBoard->IsBossTestStage())
+			aButton(PuppeteerButton, mApp->GetString("HEX_TEST_BOSS_PUPPETEER", "Puppeteer"));
 
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
 			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
@@ -821,6 +825,22 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (mTab == Tab::Battle)
 	{
+		if (aLeft && aSolo && !mApp->mBoard->IsBossTestStage() &&
+			PuppeteerButton.Contains(p))
+		{
+			auto* board = mApp->mBoard;
+			if (!board->RowCanHaveZombieType(aSetup.row, ZOMBIE_NORMAL))
+			{
+				mNotice = mApp->GetString("HEX_TEST_INVALID_LANE", "That zombie cannot enter this lane.");
+				return;
+			}
+			if (board->SpawnPuppeteerBoss(aSetup.row))
+			{
+				mApp->mAugmentTestPaused = false;
+				mApp->KillDialog(DIALOG_AUGMENT_TEST);
+			}
+			return;
+		}
 
 		if (!aLan && aSetup.stage != AugmentTestStage::WaterwayTracks && Map.Contains(p))
 			aSetup.map = aCycle(aSetup.map, 5);

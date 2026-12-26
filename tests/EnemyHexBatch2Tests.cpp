@@ -24,6 +24,7 @@
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/AugmentTest.h"
 #include "Lawn/System/EnemyHex.h"
+#include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/RelayPerks.h"
 #include "Lawn/System/ScoreModeRules.h"
 #include "LawnApp.h"
@@ -47,7 +48,7 @@
 
 static_assert(sizeof(Board) == 93952);
 static_assert(sizeof(Plant) == 832);
-static_assert(sizeof(Zombie) == 1224);
+static_assert(sizeof(Zombie) == 1136);
 static_assert(sizeof(Projectile) == 616);
 static_assert(sizeof(Coin) == 248);
 static_assert(sizeof(GridItem) == 256);
@@ -387,7 +388,7 @@ void TestPickupWhitelistScoreLockBuffsAndSecondhand(LawnApp& app)
 
 	TestBoard tb(app, BackgroundType::BACKGROUND_3_POOL);
 
-	// 1. Gargantuar, Zomboni, and mPrototypeBoss != 0 are strictly blocked from pickup.
+	// 1. Gargantuar, Zomboni, and Puppeteer boss side-table entries are strictly blocked from pickup.
 	CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1300));
 	CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 420));
 	CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1300));
@@ -399,7 +400,7 @@ void TestPickupWhitelistScoreLockBuffsAndSecondhand(LawnApp& app)
 	}
 	{
 		auto& zProto = tb.AddZombie(ZOMBIE_NORMAL, 1, 4, 270);
-		zProto.mPrototypeBoss = 1;
+		PuppeteerSideTable::GetOrCreate(zProto).boss = 1;
 		zProto.TryPickupGroundArmor();
 		CHECK(zProto.mHelmType == HELMTYPE_NONE && zProto.mShieldType == SHIELDTYPE_NONE);
 	}

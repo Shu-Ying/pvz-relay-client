@@ -57,13 +57,6 @@ public:
 		int augmentRounds = 1;
 		std::optional<std::string> activeMutatorId;
 		std::vector<std::vector<ZombieSpawn>> waves;
-		struct PuppeteerInfo
-		{
-		    uint64_t match = 0, stage = 0, generation = 0;
-		    unsigned status = 0, seat = 0;
-		    unsigned bossHp = 0, puppetHp = 0;
-		};
-		PuppeteerInfo puppeteer{};
 		struct BossInfo
 		{
 			bool active = false;

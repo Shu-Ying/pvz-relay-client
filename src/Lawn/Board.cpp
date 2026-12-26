@@ -2,6 +2,7 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
+#include "System/PuppeteerSideTable.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
@@ -300,7 +301,11 @@ Board::Board(LawnApp* theApp)
 	}
 }
 
-Board::~Board() { Chat::Close(*this); }
+Board::~Board()
+{
+	PuppeteerSideTable::ClearBoard(this);
+	Chat::Close(*this);
+}
 
 void BoardInitForPlayer()
 {
@@ -309,6 +314,7 @@ void BoardInitForPlayer()
 
 void Board::DisposeBoard()
 {
+	PuppeteerSideTable::ClearBoard(this);
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
 	mDoomRadiationFields.clear();
@@ -332,8 +338,8 @@ bool Board::RelayWavesCleared()
     {
         if (zombie->mDead || zombie->IsDeadOrDying())
             continue;
-        if (zombie->mPrototypeNetwork &&
-            (zombie->mPrototypeBoss == 1 || zombie->mPrototypeBoss == 11))
+        if (const auto* st = PuppeteerSideTable::TryGet(*zombie);
+            st && st->network && (st->boss == 1 || st->boss == 11))
             continue;
         if ((zombie->mHasHead && !zombie->mMindControlled) ||
             zombie->HasPendingBungeePayload())
@@ -4966,18 +4972,21 @@ Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generatio
         (generation != 0 && !mApp->mRelay))
         return nullptr;
     for (auto* z : mZombies)
-        if (!z->mDead && z->mPrototypeBoss == 1)
-            return nullptr;
+        if (!z->mDead)
+            if (const auto* st = PuppeteerSideTable::TryGet(*z); st && st->boss == 1)
+                return nullptr;
     Zombie::PreloadZombieResources(ZOMBIE_PUPPETEER);
     Zombie::PreloadZombieResources(ZOMBIE_PUPPET);
     auto* boss = AddUnboxedZombieInRow(ZOMBIE_PUPPETEER, row, Zombie::ZOMBIE_WAVE_PUPPETEER, false);
     if (!boss)
         return nullptr;
-    boss->mPrototypeNetwork = generation != 0;
-    boss->mPrototypeGeneration = generation;
+    auto& st = PuppeteerSideTable::GetOrCreate(*boss);
+    st.boss = 1;
+    st.network = generation != 0;
+    st.generation = generation;
     boss->mBodyHealth = bossHp;
     boss->mBodyMaxHealth = 13500;
-    boss->mPrototypePuppetHP = puppetHp;
+    st.puppetHP = puppetHp;
     boss->mPosX = static_cast<float>(GridToPixelX(col, row));
     boss->mX = static_cast<int>(boss->mPosX);
     return boss;
@@ -6164,7 +6173,11 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 
 		std::string aZombieName = aZombie->mZombieType == ZOMBIE_EXPLORER
 			? std::string(mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
-			: std::format("[{}]", GetZombieDefinition(aZombie->mZombieType).mZombieName);
+			: aZombie->mZombieType == ZOMBIE_PUPPETEER
+				? std::string(mApp->GetString("ZOMBIE_PUPPETEER", "Puppeteer"))
+				: aZombie->mZombieType == ZOMBIE_PUPPET
+					? std::string(mApp->GetString("ZOMBIE_PUPPET", "Puppet"))
+					: std::format("[{}]", GetZombieDefinition(aZombie->mZombieType).mZombieName);
 		mToolTip->SetTitle(aZombieName);
 		if (mApp->CanShowAlmanac() && aZombie->mZombieType != ZombieType::ZOMBIE_REDEYE_GARGANTUAR)
 		{
@@ -15437,9 +15450,10 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		const int aFrameBottomY = aBarY + 4;
 		const int aFrameY = aFrameBottomY - aFrameH;
 
+		const auto* protoState = PuppeteerSideTable::TryGet(*aZombie);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars &&
-            !(mApp->mAugmentTestActive &&
-              (aZombie->mPrototypeBoss == 1 || aZombie->mPrototypeBoss == 11));
+			!(mApp->mAugmentTestActive && protoState &&
+			  (protoState->boss == 1 || protoState->boss == 11));
 		const bool aShowElemTip = mApp->mClientSettings.mShowElementAndTooltip;
 		if (aShowHp)
 		{
@@ -17955,7 +17969,9 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 		if (!won && aRoom.defeatScene.kind != ZOMBIE_INVALID)
 		{
 			const auto kind = aRoom.defeatScene.kind;
-			const auto name = kind == ZOMBIE_EXPLORER ? app.GetString("ZOMBIE_EXPLORER","Explorer Zombie") :
+			const auto name = kind == ZOMBIE_EXPLORER ? app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+				kind == ZOMBIE_PUPPETEER ? app.GetString("ZOMBIE_PUPPETEER", "Puppeteer") :
+				kind == ZOMBIE_PUPPET ? app.GetString("ZOMBIE_PUPPET", "Puppet") :
 				std::string(PvzpStringTranslate(std::format("[{}]",GetZombieDefinition(kind).mZombieName)));
 			detail = Format(app,"RELAY_RESULT_BREACH_ZOMBIE","Defeat - {} entered the house",name);
 		}
@@ -21182,6 +21198,7 @@ void Board::ProcessDeleteQueue()
 			if (aZombie->mDead)
 			{
 				const auto id = ZombieGetID(aZombie);
+				PuppeteerSideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
 				mZombies.DataArrayFree(aZombie);
@@ -22624,5 +22641,6 @@ int Board::NumberZombiesInWave(int theWaveIndex)
 
 bool Board::IsZombieTypeSpawnedOnly(ZombieType theZombieType)
 {
-	return (theZombieType == ZombieType::ZOMBIE_BACKUP_DANCER || theZombieType == ZombieType::ZOMBIE_BOBSLED || theZombieType == ZombieType::ZOMBIE_IMP);
+	return (theZombieType == ZombieType::ZOMBIE_BACKUP_DANCER || theZombieType == ZombieType::ZOMBIE_BOBSLED || theZombieType == ZombieType::ZOMBIE_IMP ||
+		theZombieType == ZombieType::ZOMBIE_PUPPETEER || theZombieType == ZombieType::ZOMBIE_PUPPET);
 }

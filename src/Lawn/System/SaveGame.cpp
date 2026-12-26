@@ -20,6 +20,7 @@
  */
 
 #include "Music.h"
+#include "PuppeteerSideTable.h"
 #include "SaveGame.h"
 #include "../Board.h"
 #include "../Challenge.h"
@@ -4819,6 +4820,7 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 
 bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 {
+	PuppeteerSideTable::ClearBoard(theBoard);
 	if (LawnLoadGameV4(theBoard, theFilePath))
 	{
 		PvzpLogLn("Loaded save game (v4)");

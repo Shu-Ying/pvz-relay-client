@@ -23,6 +23,7 @@
 #define __DATAARRAY_H__
 
 #include <chrono>
+#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -114,6 +115,25 @@ public:
 		unsigned int anId = mItemIds[anIndex];
 		PVZP_ASSERT(DataArrayGet(anId) == theItem, "Failed: DataArrayGetID({:p}) for {}", (void*)theItem, mName);
 		return anId;
+	}
+
+	unsigned int DataArrayTryGetID(const T* theItem) const
+	{
+		static_assert(sizeof(DataArrayItem) == sizeof(T));
+		if (!theItem || !mItems || !mItemIds || mMaxUsedCount == 0U)
+			return 0U;
+		const uintptr_t p = reinterpret_cast<uintptr_t>(theItem);
+		const uintptr_t b = reinterpret_cast<uintptr_t>(mItems.get());
+		if (p < b)
+			return 0U;
+		const uintptr_t diff = p - b;
+		if (diff % sizeof(DataArrayItem) != 0U)
+			return 0U;
+		const size_t idx = static_cast<size_t>(diff / sizeof(DataArrayItem));
+		if (idx >= mMaxUsedCount)
+			return 0U;
+		const unsigned int id = mItemIds[idx];
+		return (id & DATA_ARRAY_KEY_MASK) ? id : 0U;
 	}
 
 	// Index-ascending, live-slots-only iteration; end re-checked against the live mMaxUsedCount.

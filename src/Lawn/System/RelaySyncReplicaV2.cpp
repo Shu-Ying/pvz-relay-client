@@ -284,6 +284,10 @@ ReanimationType ZombieBodyReanim(ZombieType zt)
 	case ZOMBIE_IMP: return REANIM_IMP;
 	case ZOMBIE_EXPLORER:
 		return ExtensionPlants::ExplorerAvailable() ? REANIM_EXPLORER : REANIM_ZOMBIE;
+	case ZOMBIE_PUPPETEER:
+		return ExtensionPlants::PuppeteerAvailable() ? REANIM_PUPPETEER : REANIM_ZOMBIE;
+	case ZOMBIE_PUPPET:
+		return ExtensionPlants::PuppeteerAvailable() ? REANIM_PUPPET : REANIM_ZOMBIE;
 	default:
 		return REANIM_ZOMBIE;
 	}

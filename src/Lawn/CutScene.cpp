@@ -544,6 +544,8 @@ void CutScene::PlaceStreetZombies()
 
 			if (aZombieType == ZOMBIE_EXPLORER && !ExtensionPlants::ExplorerAvailable())
 				continue;
+			if (aZombieType == ZOMBIE_PUPPETEER || aZombieType == ZOMBIE_PUPPET)
+				continue;
 			if (aZombieType == ZombieType::ZOMBIE_FLAG)
 			{
 				continue;
@@ -573,7 +575,8 @@ void CutScene::PlaceStreetZombies()
 	{
 		for (int aZombieType = 0; aZombieType < static_cast<int>(ZombieType::NUM_ZOMBIE_TYPES); aZombieType++)
 		{
-			if (aZombieType != ZOMBIE_EXPLORER && aZombieType != ZombieType::ZOMBIE_YETI && mBoard->mZombieAllowed[aZombieType])
+			if (aZombieType != ZOMBIE_EXPLORER && aZombieType != ZOMBIE_PUPPETEER && aZombieType != ZOMBIE_PUPPET &&
+				aZombieType != ZombieType::ZOMBIE_YETI && mBoard->mZombieAllowed[aZombieType])
 			{
 				aZombieTypeCount[aZombieType] = std::max(aZombieTypeCount[aZombieType], 1);
 			}
