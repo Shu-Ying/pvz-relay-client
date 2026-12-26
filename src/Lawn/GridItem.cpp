@@ -780,9 +780,12 @@ void GridItem::NormalizeGroundArmorHelms()
 	}
 }
 
-bool GridItem::AddGroundArmorHelm(HelmType theType, int theMaxHp)
+bool GridItem::AddGroundArmorHelm(HelmType theType, int theMaxHp, int theCurrentHp)
 {
 	if (theMaxHp <= 0 || (theType != HELMTYPE_TRAFFIC_CONE && theType != HELMTYPE_PAIL && theType != HELMTYPE_FOOTBALL))
+		return false;
+	const int aHp = theCurrentHp > 0 ? std::min(theCurrentHp, theMaxHp) : theMaxHp;
+	if (aHp <= 0)
 		return false;
 	NormalizeGroundArmorHelms();
 	for (int i = 0; i < 2; ++i)
@@ -790,7 +793,7 @@ bool GridItem::AddGroundArmorHelm(HelmType theType, int theMaxHp)
 		if (mGroundArmor.mHelmHp[i] <= 0)
 		{
 			mGroundArmor.mHelmType[i] = theType;
-			mGroundArmor.mHelmHp[i] = theMaxHp;
+			mGroundArmor.mHelmHp[i] = aHp;
 			mGroundArmor.mHelmMaxHp[i] = theMaxHp;
 			return true;
 		}
@@ -798,15 +801,18 @@ bool GridItem::AddGroundArmorHelm(HelmType theType, int theMaxHp)
 	return false;
 }
 
-bool GridItem::AddGroundArmorShield(ShieldType theType, int theMaxHp)
+bool GridItem::AddGroundArmorShield(ShieldType theType, int theMaxHp, int theCurrentHp)
 {
 	if (theMaxHp <= 0 || (theType != SHIELDTYPE_DOOR && theType != SHIELDTYPE_NEWSPAPER))
+		return false;
+	const int aHp = theCurrentHp > 0 ? std::min(theCurrentHp, theMaxHp) : theMaxHp;
+	if (aHp <= 0)
 		return false;
 	NormalizeGroundArmorHelms();
 	if (mGroundArmor.mShieldHp > 0)
 		return false;
 	mGroundArmor.mShieldType = theType;
-	mGroundArmor.mShieldHp = theMaxHp;
+	mGroundArmor.mShieldHp = aHp;
 	mGroundArmor.mShieldMaxHp = theMaxHp;
 	return true;
 }

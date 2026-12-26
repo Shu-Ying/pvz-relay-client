@@ -444,7 +444,7 @@ public:
 	bool                    IsOnHighGround();
 	void                    UpdateTorchwood();
 	void                    LaunchStarFruit();
-	bool                    FindStarFruitTarget();
+	bool                    FindStarFruitTarget(bool* outHasZombieTarget = nullptr);
 	void                    UpdateChomper();
 	void                    DoBlink();
 	void                    UpdateBlink();

@@ -277,30 +277,40 @@ void TestGroundArmorDamageTargetingProjectilesAndMagnet(LawnApp& app)
 	CHECK(tb.board.DamageGroundArmor(g, 200, 1U << DAMAGE_BYPASSES_SHIELD, DamageTag::Normal, true, false));
 	CHECK(g->mGroundArmor.mShieldHp == 925 && g->mGroundArmor.mHelmHp[1] == 850);
 
-	// Explosion 1800 -> ExplResist 55% * GlobalDR 25% -> 607 on BOTH shield (925->318) and outer helm (850->243).
+	// Explosion 1800 -> ExplResist 55% * GlobalDR 25% -> 607 on ALL 3 pieces (Door 925->318, Pail 850->243, Cone 400->0).
 	CHECK(tb.board.DamageGroundArmor(g, 1800, 1U << DAMAGE_EXPLOSION, DamageTag::Explosive, false, true));
-	CHECK(g->mGroundArmor.mShieldHp == 318 && g->mGroundArmor.mHelmHp[1] == 243 && g->mGroundArmor.mHelmHp[0] == 400);
+	CHECK(g->mGroundArmor.mShieldHp == 318 && g->mGroundArmor.mHelmHp[0] == 243 && g->mGroundArmor.mHelmHp[1] == 0);
 
 	// Enemy Jack-in-the-Box (theSource == SEED_NONE) in KillAllZombiesInRadius must NOT damage ground armor!
 	tb.board.KillAllZombiesInRadius(2, tb.board.GridToPixelX(5, 2) + 40, tb.board.GridToPixelY(5, 2) + 50,
 		115, 1, true, 255, 1800, SEED_NONE);
-	CHECK(g->mGroundArmor.mShieldHp == 318 && g->mGroundArmor.mHelmHp[1] == 243);
+	CHECK(g->mGroundArmor.mShieldHp == 318 && g->mGroundArmor.mHelmHp[0] == 243);
 
-	// 3. Targeting: straight shooter targets ground armor ONLY when no zombie in row; lobber/bonk/cattail/chomper/squash ignore it.
+	// Restore Cone onto tile (5,2) for piercing/fume/magnet checks below: [Cone(400), Pail(243), Door(318)].
+	// Note: NormalizeGroundArmorHelms shifted Pail into slot 0, so adding Cone puts Cone in slot 1 (outer).
+	// Re-create clean stack [Cone(400), Pail(500), Door(318)] so Pail is outer (slot 1).
+	g->mGroundArmor.mHelmType[0] = HELMTYPE_TRAFFIC_CONE;
+	g->mGroundArmor.mHelmHp[0] = g->mGroundArmor.mHelmMaxHp[0] = 400;
+	g->mGroundArmor.mHelmType[1] = HELMTYPE_PAIL;
+	g->mGroundArmor.mHelmHp[1] = g->mGroundArmor.mHelmMaxHp[1] = 500;
+
+	// 3. Targeting: straight shooters & lobbers target ground armor when no zombie in range; chomper/squash/potato/spikeweed ignore it.
 	auto& pea = tb.AddPlant(SEED_PEASHOOTER, 2, 1);
 	auto& cabbage = tb.AddPlant(SEED_CABBAGEPULT, 2, 0);
 	auto& chomper = tb.AddPlant(SEED_CHOMPER, 2, 4);
-	auto& bonk = tb.AddPlant(SEED_BONKCHOY, 2, 4);
+	auto& squash = tb.AddPlant(SEED_SQUASH, 2, 4);
 	CHECK(pea.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == g);
-	CHECK(cabbage.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
+	CHECK(cabbage.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == g);
 	CHECK(chomper.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
-	CHECK(bonk.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
+	CHECK(squash.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
 
-	// Add a zombie in row 2 -> straight shooter yields to zombie (FindTargetGroundArmor returns nullptr).
+	// Add a zombie in row 2 -> both straight shooter and lobber yield to zombie (FindTargetGroundArmor returns nullptr).
 	auto& zInRow = tb.AddZombie(ZOMBIE_NORMAL, 2, 7);
 	CHECK(pea.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
+	CHECK(cabbage.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == nullptr);
 	zInRow.mDead = true;
 	CHECK(pea.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == g);
+	CHECK(cabbage.FindTargetGroundArmor(2, PlantWeapon::WEAPON_PRIMARY) == g);
 
 	// 4. Piercing projectile dedup: hits col 5 once, does NOT hit col 5 a second time on same column.
 	auto& shot = *tb.board.mProjectiles.DataArrayAlloc();
@@ -339,16 +349,19 @@ void TestGroundArmorDamageTargetingProjectilesAndMagnet(LawnApp& app)
 	shot.CheckForCollision();
 	CHECK(g->mGroundArmor.mHelmHp[1] == outerAfter1); // Deduped!
 
-	// 5. Fume-shroom / Gloom-shroom hit ground armor (bypassing shield), while Spikeweed/Spikerock do NOT!
+	// 5. Fume-shroom / Gloom-shroom hit ALL pieces on the ground armor tile simultaneously, while Spikeweed/Spikerock do NOT!
 	{
 		auto& fume = tb.AddPlant(SEED_FUMESHROOM, 2, 3);
 		auto& spike = tb.AddPlant(SEED_SPIKEWEED, 2, 5);
+		const int innerBefore = g->mGroundArmor.mHelmHp[0];
 		const int outerBefore = g->mGroundArmor.mHelmHp[1];
 		const int shieldBeforeFume = g->mGroundArmor.mShieldHp;
 		spike.DoRowAreaDamage(100, 0U);
-		CHECK(g->mGroundArmor.mHelmHp[1] == outerBefore && g->mGroundArmor.mShieldHp == shieldBeforeFume);
+		CHECK(g->mGroundArmor.mHelmHp[0] == innerBefore && g->mGroundArmor.mHelmHp[1] == outerBefore &&
+			g->mGroundArmor.mShieldHp == shieldBeforeFume);
 		fume.DoRowAreaDamage(100, 0U);
-		CHECK(g->mGroundArmor.mHelmHp[1] < outerBefore && g->mGroundArmor.mShieldHp == shieldBeforeFume);
+		CHECK(g->mGroundArmor.mHelmHp[0] < innerBefore && g->mGroundArmor.mHelmHp[1] < outerBefore &&
+			g->mGroundArmor.mShieldHp < shieldBeforeFume);
 	}
 
 	// 6. Magnet-shroom Stage 2 pulls metal in strict order: Door -> outer Pail -> skips non-metal Cone!
@@ -513,7 +526,8 @@ void TestImpAirPickupEggAndBounceGuards(LawnApp& app)
 		CHECK(imp.mThrowArmorRollState == stateAfterFirst);
 	}
 
-	// 3. Verify 1% air pickup eventually succeeds across repeated fresh flights and locks score + marks secondhand + bit 9.
+	// 3. Verify 1% air pickup eventually succeeds across repeated fresh flights, locks score + marks secondhand + bit 9,
+	//    and grants NO 3s buff without ArmorRelay (grants 300-tick buff WITH ArmorRelay).
 	{
 		bool picked = false;
 		for (int trial = 0; trial < 2000 && !picked; ++trial)
@@ -528,11 +542,30 @@ void TestImpAirPickupEggAndBounceGuards(LawnApp& app)
 			{
 				CHECK((imp.mSecondhandArmorMask & 0x01u) != 0);
 				CHECK((imp.mThrowArmorRollState & (1u << 9)) != 0);
-				CHECK(imp.mArmorPickupSpeedTicks == 300);
+				CHECK(imp.mArmorPickupSpeedTicks == 0 && imp.mArmorPickupHealTicks == 0);
 				picked = true;
 			}
 		}
 		CHECK(picked);
+
+		app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+		bool pickedRelay = false;
+		for (int trial = 0; trial < 2000 && !pickedRelay; ++trial)
+		{
+			tb.board.mZombies.DataArrayFreeAll();
+			tb.board.mGridItems.DataArrayFreeAll();
+			CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_FOOTBALL, SHIELDTYPE_NONE, 1700));
+			auto& imp = tb.AddZombie(ZOMBIE_IMP, 1, 4, 270);
+			imp.StartThrownZombie(static_cast<float>(tb.board.GridToPixelX(4, 1) - 10), 80.0f, -2.0f, 0.0f);
+			imp.TryImpAirPickupGroundArmor();
+			if (imp.mHelmType == HELMTYPE_FOOTBALL)
+			{
+				CHECK(imp.mArmorPickupSpeedTicks == 300 && imp.mArmorPickupHealTicks == 300);
+				pickedRelay = true;
+			}
+		}
+		CHECK(pickedRelay);
+		app.mAugmentTest.enemyHexes.fill(false);
 	}
 
 	// 4. Easter Egg 1: 1% drop without ArmorRelay in Sandbox (0% in solo Adventure).
@@ -573,14 +606,14 @@ struct ScopedHeadlessFxStubs
 {
 	LawnApp& app;
 	std::vector<ReanimationParams> params;
-	ReanimatorTrack tracks[4]{};
-	ReanimatorTransform frames[4][2]{};
+	ReanimatorTrack tracks[5]{};
+	ReanimatorTransform frames[5][2]{};
 
 	explicit ScopedHeadlessFxStubs(LawnApp& theApp)
 		: app(theApp), params(static_cast<size_t>(ReanimationType::NUM_REANIMS))
 	{
-		const char* names[4] = {"anim_walk", "anim_walk2", "anim_idle", "anim_death"};
-		for (int i = 0; i < 4; ++i)
+		const char* names[5] = {"anim_walk", "anim_walk2", "anim_idle", "anim_death", "anim_shoot"};
+		for (int i = 0; i < 5; ++i)
 		{
 			tracks[i].mName = names[i];
 			tracks[i].mTransforms = {frames[i], 2};
@@ -595,7 +628,7 @@ struct ScopedHeadlessFxStubs
 			params[i].mReanimationType = static_cast<ReanimationType>(i);
 			params[i].mReanimFileName = "";
 			params[i].mReanimParamFlags = 1 << static_cast<int>(ReanimFlags::REANIM_NO_ATLAS);
-			gReanimatorDefArray[i].mTracks = {tracks, 4};
+			gReanimatorDefArray[i].mTracks = {tracks, 5};
 			gReanimatorDefArray[i].mFPS = 12.0f;
 			gReanimatorDefArray[i].mReanimAtlas = nullptr;
 		}
@@ -652,26 +685,28 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 		fume.DoRowAreaDamage(100, 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD);
 		GridItem* g = tb.board.GetActiveGroundArmorAt(5, 2);
 		CHECK(g != nullptr && g->mGroundArmor.mShieldType == SHIELDTYPE_DOOR &&
-			g->mGroundArmor.mShieldHp == g->mGroundArmor.mShieldMaxHp);
+			g->mGroundArmor.mShieldHp == 550 && g->mGroundArmor.mShieldMaxHp == 1100);
 	}
 
-	// 2. Fire Burn DOT kill of Buckethead Zombie (passes through <1/3 HP DropLoot -> mDroppedLoot==true).
+	// 2. Fire Burn DOT 70/30 kill of Buckethead Zombie (allows decapitation & drops bucket at curHp/2).
 	{
 		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
 		auto& z = tb.AddZombie(ZOMBIE_PAIL, 1, 4, 270);
 		z.mHelmType = HELMTYPE_PAIL;
 		z.mHelmHealth = z.mHelmMaxHealth = 1100;
+		// 700 Fire DOT -> 70% = 490 to bucket (1100 -> 610), 30% = 210 to body (270 -> 60, decapitates!).
+		z.ApplyElementDamage(700, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(!z.mHasHead && z.mDroppedLoot && z.mBodyHealth == 60 && z.mHelmHealth == 610);
+		// 200 Fire DOT -> 140 to bucket (610 -> 470), 60 to body (60 -> 0, dies & drops bucket at 470/2 = 235!).
 		z.ApplyElementDamage(200, SEED_PEASHOOTER, -1, ElementType::Fire);
-		CHECK(!z.mHasHead && z.mDroppedLoot && z.mBodyHealth == 70 && z.mHelmHealth == 1100);
-		z.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
 		GridItem* g = tb.board.GetActiveGroundArmorAt(4, 1);
 		CHECK(g != nullptr && g->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
-			g->mGroundArmor.mHelmHp[0] == g->mGroundArmor.mHelmMaxHp[0]);
+			g->mGroundArmor.mHelmHp[0] == 235 && g->mGroundArmor.mHelmMaxHp[0] == 1100);
 	}
 
 	// 3. Cherry Bomb & Jalapeno do not evaporate newly-dropped armor, and protect same-tile stacking.
 	{
-		// 3a. Pre-existing old Cone (370 HP) destroyed first; newly-killed Buckethead drops full-HP Pail unscathed.
+		// 3a. Pre-existing old Cone (370 HP) destroyed first; newly-killed Buckethead drops Pail at curHp/2 unscathed.
 		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
 		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 370));
 		auto& z = tb.AddZombie(ZOMBIE_PAIL, 2, 5, 270);
@@ -682,10 +717,10 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 		GridItem* g = tb.board.GetActiveGroundArmorAt(5, 2);
 		CHECK(g != nullptr && g->GroundArmorHelmCount() == 1 &&
 			g->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
-			g->mGroundArmor.mHelmHp[0] == g->mGroundArmor.mHelmMaxHp[0]);
+			g->mGroundArmor.mHelmHp[0] == 550 && g->mGroundArmor.mHelmMaxHp[0] == 1100);
 	}
 	{
-		// 3b. Pre-existing high-HP Football (2500 HP) takes 1800 -> 700; new Pail stacks on same tile at FULL HP.
+		// 3b. Pre-existing high-HP Football (2500 HP) takes 1800 -> 700; new Pail stacks on same tile at curHp/2 = 550.
 		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
 		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_FOOTBALL, SHIELDTYPE_NONE, 2500));
 		auto& z = tb.AddZombie(ZOMBIE_PAIL, 2, 5, 270);
@@ -697,10 +732,10 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 		CHECK(g != nullptr && g->GroundArmorHelmCount() == 2 &&
 			g->mGroundArmor.mHelmType[0] == HELMTYPE_FOOTBALL && g->mGroundArmor.mHelmHp[0] == 700 &&
 			g->mGroundArmor.mHelmType[1] == HELMTYPE_PAIL &&
-			g->mGroundArmor.mHelmHp[1] == g->mGroundArmor.mHelmMaxHp[1]);
+			g->mGroundArmor.mHelmHp[1] == 550 && g->mGroundArmor.mHelmMaxHp[1] == 1100);
 	}
 	{
-		// 3c. Jalapeno BurnRow kills ScreenDoor Zombie: newly-dropped Door survives at full HP.
+		// 3c. Jalapeno BurnRow kills ScreenDoor Zombie: newly-dropped Door survives at curHp/2 = 550.
 		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
 		auto& jalapeno = tb.AddPlant(SEED_JALAPENO, 2, 2);
 		auto& z = tb.AddZombie(ZOMBIE_DOOR, 2, 6, 270);
@@ -709,7 +744,7 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 		jalapeno.BurnRow(2, false);
 		GridItem* g = tb.board.GetActiveGroundArmorAt(6, 2);
 		CHECK(g != nullptr && g->mGroundArmor.mShieldType == SHIELDTYPE_DOOR &&
-			g->mGroundArmor.mShieldHp == g->mGroundArmor.mShieldMaxHp);
+			g->mGroundArmor.mShieldHp == 550 && g->mGroundArmor.mShieldMaxHp == 1100);
 	}
 
 	// 4. Chomper swallow, Tangle Kelp drag, LawnMower (pool & land) drop ZERO armor; 1% egg rolls strictly once.
@@ -820,16 +855,16 @@ void TestEndToEndDeathAoeSuppressionAndSandboxSpawn(LawnApp& app)
 		app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
 		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
 
-		// 6a. Charmed Buckethead dying with ArmorRelay ON drops full-HP Pail.
+		// 6a. Charmed Buckethead dying with ArmorRelay ON drops Pail at curHp/2 = 235 (after 70/30 burn).
 		auto& zCharmedDrop = tb.AddZombie(ZOMBIE_PAIL, 1, 4, 270);
 		zCharmedDrop.mMindControlled = true;
 		zCharmedDrop.mHelmType = HELMTYPE_PAIL;
 		zCharmedDrop.mHelmHealth = zCharmedDrop.mHelmMaxHealth = 1100;
+		zCharmedDrop.ApplyElementDamage(700, SEED_PEASHOOTER, -1, ElementType::Fire);
 		zCharmedDrop.ApplyElementDamage(200, SEED_PEASHOOTER, -1, ElementType::Fire);
-		zCharmedDrop.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
 		GridItem* gDrop = tb.board.GetActiveGroundArmorAt(4, 1);
 		CHECK(gDrop != nullptr && gDrop->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
-			gDrop->mGroundArmor.mHelmHp[0] == gDrop->mGroundArmor.mHelmMaxHp[0]);
+			gDrop->mGroundArmor.mHelmHp[0] == 235 && gDrop->mGroundArmor.mHelmMaxHp[0] == 1100);
 
 		// 6b. Charmed Normal picks up Pail + Door via UpdateEnemyHexes(), gets 3s +20% rightward walk & 25% heal, no re-drop.
 		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1100));
@@ -1024,17 +1059,17 @@ void TestCodeReviewHardeningAndFixes(LawnApp& app)
 		zMain.TakeDamage(100, flags, SEED_PEASHOOTER, DamageTag::Normal, -1,
 			0, 0, -1, 0, false, -1, 0, false, shot.GetDamageCritSnapshot(), &shot);
 
-		// Pre-existing Cone took shockwave damage (1000 -> <1000); newly dropped Door on same tile is at FULL HP!
+		// Pre-existing Cone took shockwave damage (1000 -> <1000); newly dropped Door on same tile is at curHp/2 = 650 (unscathed by shockwave)!
 		GridItem* gMain = tb.board.GetActiveGroundArmorAt(5, 2);
 		CHECK(gMain != nullptr);
 		CHECK(gMain->mGroundArmor.mHelmType[0] == HELMTYPE_TRAFFIC_CONE && gMain->mGroundArmor.mHelmHp[0] < 1000);
 		CHECK(gMain->mGroundArmor.mShieldType == SHIELDTYPE_DOOR &&
-			gMain->mGroundArmor.mShieldHp == gMain->mGroundArmor.mShieldMaxHp);
-		// If secondary target died from shockwave, its dropped armor (if any) must also be at FULL HP.
+			gMain->mGroundArmor.mShieldHp == 650 && gMain->mGroundArmor.mShieldMaxHp == 1300);
+		// If secondary target died from shockwave, its dropped armor (if any) must also be at curHp/2 = 650 (unscathed).
 		if (GridItem* gSec = tb.board.GetActiveGroundArmorAt(6, 2))
 		{
 			CHECK(gSec->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
-				gSec->mGroundArmor.mHelmHp[0] == gSec->mGroundArmor.mHelmMaxHp[0]);
+				gSec->mGroundArmor.mHelmHp[0] == 650 && gSec->mGroundArmor.mHelmMaxHp[0] == 1300);
 		}
 
 		app.mAugmentTest.perks.clear();
@@ -1306,6 +1341,415 @@ void TestCodeReviewHardeningAndFixes(LawnApp& app)
 	app.mAugmentTestActive = false;
 }
 
+void TestBurnSplitAndBaseHp(LawnApp& app)
+{
+	ScopedHeadlessFxStubs fxStubs(app);
+	app.mAugmentTestActive = true;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.personalCorruptionTiers.fill(0);
+	app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+
+	// 1. Ignition base is strictly mBodyMaxHealth (270 HP Buckethead with 1300 HP bucket -> 25% = 67 over 300 ticks, NOT 392!).
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& z = tb.AddZombie(ZOMBIE_PAIL, 1, 5, 270);
+		z.mBodyHealth = 200; // Current body < max body: base still uses mBodyMaxHealth (270).
+		z.mHelmType = HELMTYPE_PAIL;
+		z.mHelmHealth = z.mHelmMaxHealth = 1300;
+		CHECK(z.AddElement(ElementType::Fire, 100, SEED_PEASHOOTER, -1));
+		CHECK(z.mElement.IsActive(ElementType::Fire));
+		CHECK(z.mElement.ticks == ZombieElementComponent::FireDuration);
+		CHECK(z.mElement.dotRemainingScaled == 67LL * ZombieElementComponent::DamageScale);
+
+		for (int t = 0; t < ZombieElementComponent::FireDuration; ++t)
+			z.UpdateElement();
+		// Exact 70/30 split across 67 1-dmg ticks: 46 to bucket (1300 -> 1254), 21 to body (200 -> 179), head intact!
+		CHECK(z.mHasHead && !z.IsDeadOrDying());
+		CHECK(z.mHelmHealth == 1254 && z.mBodyHealth == 179);
+	}
+
+	// Evaporating after the first point must retain its 70/100 bucket remainder.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& z = tb.AddZombie(ZOMBIE_PAIL, 1, 5, 200);
+		z.mHelmType = HELMTYPE_PAIL;
+		z.mHelmHealth = z.mHelmMaxHealth = 1300;
+		CHECK(z.AddElement(ElementType::Fire, 100, SEED_PEASHOOTER, -1));
+		CHECK(z.mElement.dotRemainingScaled == 50LL * ZombieElementComponent::DamageScale);
+		for (int t = 0; t < ZombieElementComponent::FireDuration && !z.mBurnHelmSplitCarry; ++t)
+			z.UpdateElement();
+		CHECK(z.mBurnHelmSplitCarry == 70 && z.mBodyHealth == 199);
+		z.ApplyIcebergPulse(100, 0, -1);
+		CHECK(z.mHelmHealth == 1265 && z.mBodyHealth == 185);
+		CHECK(!z.mBurnHelmSplitCarry && !z.mElement.IsActive(ElementType::Fire));
+	}
+
+	// 2. Elite/Giant 15% and cap 1200.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& garg = tb.AddZombie(ZOMBIE_GARGANTUAR, 2, 6, 3800);
+		CHECK(garg.AddElement(ElementType::Fire, 100, SEED_PEASHOOTER, -1));
+		CHECK(garg.mElement.dotRemainingScaled == 570LL * ZombieElementComponent::DamageScale); // 3800 * 15% = 570
+
+		auto& huge = tb.AddZombie(ZOMBIE_REDEYE_GARGANTUAR, 3, 6, 12000);
+		CHECK(huge.AddElement(ElementType::Fire, 100, SEED_PEASHOOTER, -1));
+		CHECK(huge.mElement.dotRemainingScaled == 1200LL * ZombieElementComponent::DamageScale); // capped at 1200
+	}
+
+	// 3. Dual helmets (outer Cone 30 HP + inner Pail 20 HP): 70% hits outer -> overflows inner -> overflows body.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& z = tb.AddZombie(ZOMBIE_NORMAL, 1, 5, 270);
+		z.mHelmType = HELMTYPE_PAIL;
+		z.mHelmHealth = 20;
+		z.mHelmMaxHealth = 1300;
+		z.mExtraHelmType = HELMTYPE_TRAFFIC_CONE;
+		z.mExtraHelmHealth = 30;
+		z.mEnemyHexExtraMaxOverride = 420;
+		// 100 Fire DOT -> 70 helm share breaks outer (30) + inner (20) + 20 overflow -> body takes 30 + 20 = 50 (270 -> 220).
+		z.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(z.mExtraHelmHealth == 0 && z.mHelmHealth == 0 && z.mBodyHealth == 220);
+	}
+
+	// 4. Tier-2 shield (Screen Door) does NOT participate in 70/30 split.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& zDoorOnly = tb.AddZombie(ZOMBIE_DOOR, 1, 5, 270);
+		zDoorOnly.mShieldType = SHIELDTYPE_DOOR;
+		zDoorOnly.mShieldHealth = zDoorOnly.mShieldMaxHealth = 1300;
+		zDoorOnly.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(zDoorOnly.mShieldHealth == 1300 && zDoorOnly.mBodyHealth == 170);
+
+		// Screen Door + Bucket: Door untouched (1300), Bucket takes 70 (1300 -> 1230), Body takes 30 (270 -> 240).
+		auto& zBoth = tb.AddZombie(ZOMBIE_DOOR, 2, 5, 270);
+		zBoth.mShieldType = SHIELDTYPE_DOOR;
+		zBoth.mShieldHealth = zBoth.mShieldMaxHealth = 1300;
+		zBoth.mHelmType = HELMTYPE_PAIL;
+		zBoth.mHelmHealth = zBoth.mHelmMaxHealth = 1300;
+		zBoth.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(zBoth.mShieldHealth == 1300 && zBoth.mHelmHealth == 1230 && zBoth.mBodyHealth == 240);
+	}
+
+	// 5. Decapitation allowed & naturally drops remaining helmet at curHp/2.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& z = tb.AddZombie(ZOMBIE_PAIL, 1, 5, 270);
+		z.mBodyHealth = 25;
+		z.mHelmType = HELMTYPE_PAIL;
+		z.mHelmHealth = z.mHelmMaxHealth = 1000;
+		z.ApplyElementDamage(100, SEED_PEASHOOTER, -1, ElementType::Fire);
+		CHECK(!z.mHasHead && z.mBodyHealth == 0);
+		GridItem* g = tb.board.GetActiveGroundArmorAt(5, 1);
+		CHECK(g != nullptr && g->mGroundArmor.mHelmType[0] == HELMTYPE_PAIL &&
+			g->mGroundArmor.mHelmHp[0] == 465 && g->mGroundArmor.mHelmMaxHp[0] == 1000);
+		CHECK(GridItem::GroundArmorDamageIndex(g->mGroundArmor.mHelmHp[0], g->mGroundArmor.mHelmMaxHp[0]) == 1);
+	}
+
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
+void TestPermanentDropThresholdHalfHpAndRelayGate(LawnApp& app)
+{
+	ScopedHeadlessFxStubs fxStubs(app);
+	app.mAugmentTestActive = true;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.personalCorruptionTiers.fill(0);
+
+	// 1. 15% shatter threshold boundary & curHp/2 (floor >= 1) under ArmorRelay (100%).
+	app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		// 149 / 1000 (< 15%) -> shatters, NO drop.
+		auto& zLow = tb.AddZombie(ZOMBIE_PAIL, 1, 4, 270);
+		zLow.mHelmType = HELMTYPE_PAIL;
+		zLow.mHelmHealth = 149;
+		zLow.mHelmMaxHealth = 1000;
+		zLow.TryDropGroundArmorOnDeath();
+		CHECK(tb.board.GetActiveGroundArmorAt(4, 1) == nullptr);
+
+		// 150 / 1000 (== 15%) -> drops at 150 / 2 = 75, maxHp = 1000.
+		auto& zExact = tb.AddZombie(ZOMBIE_PAIL, 2, 4, 270);
+		zExact.mHelmType = HELMTYPE_PAIL;
+		zExact.mHelmHealth = 150;
+		zExact.mHelmMaxHealth = 1000;
+		zExact.TryDropGroundArmorOnDeath();
+		GridItem* gExact = tb.board.GetActiveGroundArmorAt(4, 2);
+		CHECK(gExact != nullptr && gExact->mGroundArmor.mHelmHp[0] == 75 && gExact->mGroundArmor.mHelmMaxHp[0] == 1000);
+
+		// 1 / 5 (20% >= 15%) -> curHp / 2 = 0 -> clamped to 1 (<= curHp).
+		auto& zMin = tb.AddZombie(ZOMBIE_TRAFFIC_CONE, 3, 4, 270);
+		zMin.mHelmType = HELMTYPE_TRAFFIC_CONE;
+		zMin.mHelmHealth = 1;
+		zMin.mHelmMaxHealth = 5;
+		zMin.TryDropGroundArmorOnDeath();
+		GridItem* gMin = tb.board.GetActiveGroundArmorAt(4, 3);
+		CHECK(gMin != nullptr && gMin->mGroundArmor.mHelmHp[0] == 1 && gMin->mGroundArmor.mHelmMaxHp[0] == 5);
+	}
+
+	// 2. Permanent 30% drop without ArmorRelay: independent per-piece roll produces partial drops (1 or 2 of 3 pieces).
+	app.mAugmentTest.enemyHexes.fill(false);
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		int partialCount = 0;
+		int totalPiecesDropped = 0;
+		constexpr int kTrials = 400;
+		for (int i = 0; i < kTrials; ++i)
+		{
+			tb.board.mZombies.DataArrayFreeAll();
+			tb.board.mGridItems.DataArrayFreeAll();
+			auto& z = tb.AddZombie(ZOMBIE_NORMAL, 2, 5, 270);
+			z.mHelmType = HELMTYPE_PAIL;
+			z.mHelmHealth = z.mHelmMaxHealth = 1000;
+			z.mExtraHelmType = HELMTYPE_TRAFFIC_CONE;
+			z.mExtraHelmHealth = 400;
+			z.mEnemyHexExtraMaxOverride = 400;
+			z.mShieldType = SHIELDTYPE_DOOR;
+			z.mShieldHealth = z.mShieldMaxHealth = 1000;
+			z.TryDropGroundArmorOnDeath();
+			GridItem* g = tb.board.GetActiveGroundArmorAt(5, 2);
+			int count = 0;
+			if (g)
+			{
+				count = g->GroundArmorHelmCount() + (g->mGroundArmor.mShieldHp > 0 ? 1 : 0);
+				if (g->mGroundArmor.mShieldHp > 0)
+					CHECK(g->mGroundArmor.mShieldHp == 500 && g->mGroundArmor.mShieldMaxHp == 1000);
+			}
+			if (count == 1 || count == 2)
+				++partialCount;
+			totalPiecesDropped += count;
+		}
+		CHECK(partialCount > 50); // Strictly independent per-piece roll, never all-or-nothing!
+		CHECK(totalPiecesDropped > 200 && totalPiecesDropped < 520); // ~30% of 1200 = 360
+	}
+
+	// 3. Pickup buff isolation: without ArmorRelay, zombie wears damaged armor with ZERO speed/heal buff; WITH ArmorRelay, gets 300 ticks!
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		auto& zNoRelay = tb.AddZombie(ZOMBIE_NORMAL, 1, 4, 1000);
+		zNoRelay.mBodyHealth = 500;
+		zNoRelay.TryPickupGroundArmor();
+		CHECK(zNoRelay.mHelmType == HELMTYPE_PAIL && zNoRelay.mHelmHealth == 500 && zNoRelay.mHelmMaxHealth == 1000);
+		CHECK(zNoRelay.mArmorPickupSpeedTicks == 0 && zNoRelay.mArmorPickupHealTicks == 0);
+
+		app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		auto& zRelay = tb.AddZombie(ZOMBIE_NORMAL, 2, 4, 1000);
+		zRelay.mBodyHealth = 500;
+		zRelay.TryPickupGroundArmor();
+		CHECK(zRelay.mHelmType == HELMTYPE_PAIL && zRelay.mHelmHealth == 500 && zRelay.mHelmMaxHealth == 1000);
+		CHECK(zRelay.mArmorPickupSpeedTicks == 300 && zRelay.mArmorPickupHealTicks == 300);
+	}
+
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
+void TestAllPlantsGroundArmorCleanupAndAntiFarm(LawnApp& app)
+{
+	ScopedHeadlessFxStubs fxStubs(app);
+	app.mAugmentTestActive = true;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.personalCorruptionTiers.fill(0);
+
+	// 1. Single-target topmost-1-piece (no overflow) & lone-shield fallback vs AOE all-pieces.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 400, 400));
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 1000));
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1000, 20));
+		GridItem* g = tb.board.GetActiveGroundArmorAt(5, 2);
+		CHECK(g != nullptr);
+		// Single-target 50 dmg destroys 20 HP Door with ZERO overflow into Pail (1000) or Cone (400)!
+		CHECK(tb.board.DamageGroundArmor(g, 50, 0U, DamageTag::Normal, false, false));
+		CHECK(g->mGroundArmor.mShieldHp == 0 && g->mGroundArmor.mHelmHp[1] == 1000 && g->mGroundArmor.mHelmHp[0] == 400);
+
+		// Lone shield on tile (6, 2): bypass-shield single-target (lobber/Cactus/Reed) falls back and damages Door!
+		CHECK(tb.board.PlaceGroundArmorPiece(6, 2, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1000, 500));
+		GridItem* gDoor = tb.board.GetActiveGroundArmorAt(6, 2);
+		CHECK(tb.board.DamageGroundArmor(gDoor, 80, 1U << DAMAGE_BYPASSES_SHIELD, DamageTag::Normal, true, false));
+		CHECK(gDoor->mGroundArmor.mShieldHp == 420);
+	}
+
+	// 2. Class A Lobbers (Cabbage/Melon) on Roof: slope col 2 lobber clears flat col 6 ground armor, straight shooter skips it.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_5_ROOF);
+		CHECK(tb.board.PlaceGroundArmorPiece(6, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		GridItem* g = tb.board.GetActiveGroundArmorAt(6, 2);
+		auto& pea = tb.AddPlant(SEED_PEASHOOTER, 2, 2);
+		auto& cabbage = tb.AddPlant(SEED_CABBAGEPULT, 2, 1);
+		CHECK(pea.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+		CHECK(cabbage.FindTargetGroundArmor(2, WEAPON_PRIMARY) == g);
+
+		// Fire cabbage at ground armor across roof slope and step flight until landing!
+		cabbage.Fire(nullptr, 2, WEAPON_PRIMARY);
+		CHECK(tb.board.mProjectiles.mSize == 1);
+		for (int tick = 0; tick < 180 && tb.board.mProjectiles.mSize > 0; ++tick)
+		{
+			for (Projectile* p : tb.board.mProjectiles)
+				if (!p->mDead) p->Update();
+		}
+		CHECK(g->mGroundArmor.mHelmHp[0] < 500); // Landed & dealt damage!
+	}
+
+	// 3. Melon incidental splash hits pre-existing 3x3 ground armor (all pieces) and does NOT splash newly dropped armor.
+	{
+		app.mAugmentTest.enemyHexes[size_t(EnemyHex::ArmorRelay)] = true;
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(6, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 400, 400));
+		CHECK(tb.board.PlaceGroundArmorPiece(6, 2, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1000, 500));
+		GridItem* gPre = tb.board.GetActiveGroundArmorAt(6, 2);
+		auto& z = tb.AddZombie(ZOMBIE_PAIL, 2, 5, 270);
+		z.mBodyHealth = 10;
+		z.mHelmType = HELMTYPE_PAIL;
+		z.mHelmHealth = z.mHelmMaxHealth = 1000;
+		auto& melon = tb.AddPlant(SEED_MELONPULT, 2, 1);
+		melon.Fire(&z, 2, WEAPON_PRIMARY);
+		for (int tick = 0; tick < 180 && tb.board.mProjectiles.mSize > 0; ++tick)
+		{
+			for (Projectile* p : tb.board.mProjectiles)
+				if (!p->mDead) p->Update();
+		}
+		CHECK(gPre->mGroundArmor.mHelmHp[0] < 400 && gPre->mGroundArmor.mShieldHp < 500);
+		app.mAugmentTest.enemyHexes.fill(false);
+	}
+
+	// 4. Class B short-range/local AOE: Puff/Fume/Gloom keep clearing nearby ground armor even when far zombie spawns at col 8!
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(3, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 3, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 400, 200));
+		GridItem* gNear = tb.board.GetActiveGroundArmorAt(3, 2);
+		GridItem* gDiag = tb.board.GetActiveGroundArmorAt(4, 3);
+		auto& puff = tb.AddPlant(SEED_PUFFSHROOM, 2, 1);
+		auto& fume = tb.AddPlant(SEED_FUMESHROOM, 2, 1);
+		auto& gloom = tb.AddPlant(SEED_GLOOMSHROOM, 2, 3);
+		auto& zFar = tb.AddZombie(ZOMBIE_NORMAL, 2, 8, 270); // Far away at col 8, outside all three plants' attack rects!
+		CHECK(puff.FindTargetGroundArmor(2, WEAPON_PRIMARY) == gNear);
+		CHECK(fume.FindTargetGroundArmor(2, WEAPON_PRIMARY) == gNear);
+		CHECK(gloom.FindTargetGroundArmor(2, WEAPON_PRIMARY) == gNear || gloom.FindTargetGroundArmor(2, WEAPON_PRIMARY) == gDiag);
+		zFar.mDead = true;
+	}
+
+	// 5. Bonk Choy + BonkMaster ("功夫大师") anti-farm: punches ground armor (all pieces) with ZERO energy gain!
+	{
+		const RelayPerkDefinition* masterPerk = nullptr;
+		for (const auto& p : GetRelayPerkDefinitions())
+			if (p.id == "bonkchoy-master")
+				masterPerk = &p;
+		app.mAugmentTest.perks.clear();
+		app.ApplyAugmentTestPerks();
+		if (masterPerk)
+			app.AddRelayPerk(*masterPerk, RelayPerkQuality::Prismatic);
+
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 400, 400));
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 2, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1000, 500));
+		GridItem* g = tb.board.GetActiveGroundArmorAt(4, 2);
+		auto& bonk = tb.AddPlant(SEED_BONKCHOY, 2, 3);
+		bonk.mBonkEnergy = 0;
+		for (int t = 0; t < 40; ++t)
+			bonk.UpdateBonk(true);
+		CHECK(g->mGroundArmor.mHelmHp[0] < 400 && g->mGroundArmor.mShieldHp < 500); // Hit ALL pieces!
+		CHECK(bonk.mBonkEnergy == 0); // Strictly ZERO energy even with BonkMaster!
+		CHECK(!bonk.BonkActive());    // Never triggers Flurry on ground armor!
+
+		app.mAugmentTest.perks.clear();
+		app.ApplyAugmentTestPerks();
+	}
+
+	// 6. Starfruit: detects ground armor on 5 rays, fires stars that hit it, does NOT charge 3-star gold volley.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		auto& star = tb.AddPlant(SEED_STARFRUIT, 2, 4);
+		Reanimation* starReanim = app.AddReanimation(0.0f, 0.0f, 0, ReanimationType::REANIM_STARFRUIT);
+		CHECK(starReanim != nullptr);
+		star.mBodyReanimID = app.ReanimationGetID(starReanim);
+		CHECK(!star.FindStarFruitTarget());
+		// Armor on col 8, row 2 (far straight right) is NOT on Starfruit's 5 normal rays.
+		CHECK(tb.board.PlaceGroundArmorPiece(8, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		CHECK(!star.FindStarFruitTarget());
+		// Armor on col 4, row 1 (straight up) IS on Starfruit's up ray!
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 1, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 400, 200));
+		GridItem* gUp = tb.board.GetActiveGroundArmorAt(4, 1);
+		bool hasZombie = true;
+		CHECK(star.FindStarFruitTarget(&hasZombie) && !hasZombie);
+		star.LaunchStarFruit();
+		CHECK(!star.mStarVolleyPending);
+		star.StarFruitFire(false);
+		for (int tick = 0; tick < 80; ++tick)
+		{
+			for (Projectile* p : tb.board.mProjectiles)
+				if (!p->mDead) p->Update();
+		}
+		CHECK(gUp->mGroundArmor.mHelmHp[0] < 200);
+	}
+
+	// 7. Lightning Reed: chains ground armor when no zombie in window, does NOT advance mReedShotCounter, yields to zombie.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		CHECK(tb.board.PlaceGroundArmorPiece(5, 2, HELMTYPE_NONE, SHIELDTYPE_DOOR, 1000, 500));
+		GridItem* g1 = tb.board.GetActiveGroundArmorAt(4, 2);
+		GridItem* g2 = tb.board.GetActiveGroundArmorAt(5, 2);
+		auto& reed = tb.AddPlant(SEED_LIGHTNING_REED, 2, 2);
+		reed.mLaunchCounter = 0;
+		reed.mReedShotCounter = 0;
+		for (int t = 0; t < 120; ++t)
+			reed.UpdateLightningReed();
+		CHECK(g1->mGroundArmor.mHelmHp[0] < 500 && g2->mGroundArmor.mShieldHp < 500);
+		CHECK(reed.mReedShotCounter == 0); // No thunder counter farming!
+	}
+
+	// 8. Cattail: strict priority Balloon -> Ground Zombie anywhere -> Ground Armor anywhere; spike homes & hits armor.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_3_POOL);
+		auto& cat = tb.AddPlant(SEED_CATTAIL, 2, 3);
+		CHECK(tb.board.PlaceGroundArmorPiece(6, 0, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		GridItem* g = tb.board.GetActiveGroundArmorAt(6, 0);
+		auto& zGround = tb.AddZombie(ZOMBIE_NORMAL, 5, 7, 270);
+		auto& zBalloon = tb.AddZombie(ZOMBIE_BALLOON, 1, 7, 270);
+		zBalloon.mZombiePhase = PHASE_BALLOON_FLYING;
+		zBalloon.mAltitude = 25.0f;
+		// Priority 1: Balloon Zombie.
+		CHECK(cat.FindTargetZombie(2, WEAPON_PRIMARY) == &zBalloon);
+		CHECK(cat.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+		// Priority 2: Ground Zombie anywhere on board.
+		zBalloon.mDead = true;
+		CHECK(cat.FindTargetZombie(2, WEAPON_PRIMARY) == &zGround);
+		CHECK(cat.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+		// Priority 3: Ground Armor anywhere on board.
+		zGround.mDead = true;
+		CHECK(cat.FindTargetGroundArmor(2, WEAPON_PRIMARY) == g);
+
+		// Fire homing spike and step until it hits ground armor at (6, 0)!
+		cat.Fire(nullptr, 2, WEAPON_PRIMARY);
+		CHECK(tb.board.mProjectiles.mSize == 1);
+		for (int tick = 0; tick < 300 && tb.board.mProjectiles.mSize > 0; ++tick)
+		{
+			for (Projectile* p : tb.board.mProjectiles)
+				if (!p->mDead) p->Update();
+		}
+		CHECK(g->mGroundArmor.mHelmHp[0] < 500);
+	}
+
+	// 9. Class D exempt plants never target ground armor.
+	{
+		TestBoard tb(app, BackgroundType::BACKGROUND_1_DAY);
+		CHECK(tb.board.PlaceGroundArmorPiece(4, 2, HELMTYPE_PAIL, SHIELDTYPE_NONE, 1000, 500));
+		for (SeedType exempt : {SEED_SQUASH, SEED_CHOMPER, SEED_POTATOMINE, SEED_CHERRYBOMB, SEED_JALAPENO,
+			SEED_DOOMSHROOM, SEED_ICESHROOM, SEED_COBCANNON, SEED_HYPNOSHROOM, SEED_SPIKEWEED, SEED_SPIKEROCK})
+		{
+			auto& p = tb.AddPlant(exempt, 2, 3);
+			CHECK(p.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+		}
+	}
+
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
 } // namespace
 
 int main()
@@ -1334,11 +1778,17 @@ int main()
 	std::puts("TestEndToEndDeathAoeSuppressionAndSandboxSpawn passed");
 	TestCodeReviewHardeningAndFixes(*app);
 	std::puts("TestCodeReviewHardeningAndFixes passed");
+	TestBurnSplitAndBaseHp(*app);
+	std::puts("TestBurnSplitAndBaseHp passed");
+	TestPermanentDropThresholdHalfHpAndRelayGate(*app);
+	std::puts("TestPermanentDropThresholdHalfHpAndRelayGate passed");
+	TestAllPlantsGroundArmorCleanupAndAntiFarm(*app);
+	std::puts("TestAllPlantsGroundArmorCleanupAndAntiFarm passed");
 
 	app->mPlayerInfo = nullptr;
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
-	std::puts("EnemyHexBatch2Tests: 6 test suites passed. All 9 entity sizes + GridItem offsetof verified (+0B net).");
+	std::puts("EnemyHexBatch2Tests: 9 test suites passed. All 9 entity sizes + GridItem offsetof verified (+0B net).");
 	return 0;
 }

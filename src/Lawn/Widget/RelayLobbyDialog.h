@@ -136,6 +136,7 @@ private:
 	void ActivateRoomChoice(bool theSecond);
 	const RoomInfo* WaitingRoom() const;
 	const RoomListing* SelectedRoom() const;
+	bool IsLeaving() const;
 	void ClearSeatSelection();
 
 	std::unique_ptr<LawnStoneButton> mJoinButton;

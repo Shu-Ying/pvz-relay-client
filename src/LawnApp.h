@@ -35,6 +35,8 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 class Board;
@@ -237,7 +239,7 @@ public:
 	bool                            TryClickCloudSaveRetry(int theMouseX, int theMouseY);
 	int                             GetCoinBalance() const;
 	void                            CreditCoins(int theAmount);
-	bool                            ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
+	bool                            ApplyCoopCoinBatch(std::string_view theRoom, std::span<const std::pair<uint64_t, int>> credits);
 	PlayerInfo*                     CoopPaymentProfile() const { return CoinProfile(); }
 	PlayerInfo*                     RealPlayerProfile() const { return CoinProfile(); }
 	const PlayerInfo*               LocalMainProfile() const { return mRelaySoloPlayerInfo ? mRelaySoloPlayerInfo : mPlayerInfo; }

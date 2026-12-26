@@ -112,6 +112,14 @@ constexpr int ResolvePerkVote(int p1, int p2, bool partnerOnline, bool expired, 
 	return roll(2) == 0 ? p1 : p2;
 }
 
+// Local press snapshot only. The wire command still contains the slot and version.
+struct GiftQuote
+{
+	uint32_t version;
+	int seed, imitater, total;
+	bool operator==(const GiftQuote&) const = default;
+};
+
 struct SlotState
 {
 	uint16_t slotId = 0;

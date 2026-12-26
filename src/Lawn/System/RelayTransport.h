@@ -30,6 +30,8 @@ public:
 	virtual bool Start() = 0;
 	// Active includes a connection attempt that has yet to finish.
 	virtual bool IsActive() const = 0;
+	virtual bool IsDraining() const { return false; }
+	virtual bool HasBufferedReplies() const { return false; }
 	virtual std::size_t Poll(std::span<char> buffer) = 0;
 	virtual std::size_t SendCapacity() const = 0;
 	// Either copy all bytes into the ordered send queue or accept none.
@@ -53,6 +55,7 @@ public:
 	virtual bool SendCloudSaveRetry() { return false; }
 	virtual bool SendOnlineAvatar(int, bool, std::string_view) { return false; }
 	virtual std::string_view Error() const { return {}; }
+	virtual bool WasConnectionRefused() const { return false; }
 };
 
 std::unique_ptr<RelayTransport> MakeRelayTcpTransport(std::string_view host, int port);

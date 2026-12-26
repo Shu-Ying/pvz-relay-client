@@ -13,6 +13,8 @@
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
 #include "LawnApp.h"
+#include "widget/WidgetManager.h"
+#include "graphics/Font.h"
 #include "Resources.h"
 #include "graphics/Image.h"
 #include "PvzpLib/Attachment.h"
@@ -24,7 +26,13 @@
 #include "Lawn/System/BattleHud.h"
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
+#include "Lawn/System/PlayerInfo.h"
+#include "FileSystem.h"
+#include <chrono>
+#include <filesystem>
 #include "Lawn/Widget/CoopStageWidget.h"
+#include "Lawn/Widget/RelayDialog.h"
+#include <SDL3/SDL_timer.h>
 #include "Lawn/Widget/RelayDraftUi.h"
 #include "widget/Dialog.h"
 #include <SDL3/SDL_stdinc.h>
@@ -4130,11 +4138,94 @@ static void BatchCVisualParityAndSafetyTest(LawnApp& app)
 	}
 }
 
-int main()
+static void CoinSettlementFfiAndSaveRetry(LawnApp& app, int port = 0, std::string_view reason = "COOP_HOST_KICKED")
+{
+	namespace fs = std::filesystem;
+	const auto previous = Sexy::GetAppDataFolder();
+	const auto root = fs::temp_directory_path() /
+		("pvz-coin-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+	CHECK(fs::create_directory(root));
+	Sexy::SetAppDataFolder(Sexy::PathToU8(root));
+	auto* original = app.mPlayerInfo;
+	if (!port)
+	{
+		for (const std::string_view code : {"COOP_HOST_KICKED", "FULL", "STARTED"})
+		{
+			const auto terminal = std::string("COOP_COINS_CREDIT 4294967297 25\nCOOP_COINS_CREDIT 4294967298 40\nERR ") +
+				std::string(code) + "\n";
+			for (size_t split = 0; split <= terminal.size(); ++split)
+			{
+				PlayerInfo profile;
+				profile.mId = 1;
+				profile.mCoins = 7;
+				app.mPlayerInfo = &profile;
+				CHECK(RelayClient::ReplayCoinSettlementForTest(split, true, code));
+				CHECK(profile.mCoins == 72);
+			}
+			std::printf("CoinSettlementFfi8192 passed (%.*s, %zu cuts)\n",
+				static_cast<int>(code.size()), code.data(), terminal.size() + 1);
+		}
+	}
+
+	PlayerInfo profile;
+	profile.mId = 2;
+	profile.mCoins = 7;
+	app.mPlayerInfo = &profile;
+	CHECK(profile.SaveDetails(true));
+	// Block just the first atomic write. SaveDetails removes the empty obstacle
+	// on failure, so any erroneous second write would now succeed.
+	const auto obstacle = root / "userdata" / "user2.dat.coins.tmp";
+	CHECK(fs::create_directory(obstacle));
+	CHECK(port ? RelayClient::ResumeCoinSettlementForTest(port, reason, false)
+	           : RelayClient::ReplayCoinSettlementForTest(32, false));
+	CHECK(profile.mCoins == 7 && !fs::exists(obstacle));
+	PlayerInfo disk;
+	disk.mId = 2;
+	disk.LoadDetails();
+	CHECK(disk.mCoins == 7);
+	CHECK(port ? RelayClient::ResumeCoinSettlementForTest(port, reason, true)
+	           : RelayClient::ReplayCoinSettlementForTest(SIZE_MAX, true));
+	CHECK(profile.mCoins == 72);
+	disk.LoadDetails();
+	CHECK(disk.mCoins == 72);
+	app.mPlayerInfo = &disk;
+	CHECK(RelayClient::ReplayCoinSettlementForTest(SIZE_MAX, true, reason)); // same terminal via online FFI after reload
+	CHECK(disk.mCoins == 72);
+	if (port)
+	{
+		// A fresh JOIN on the same full/started room receives a bare refusal.
+		auto plain = RelayClient::ConnectRoom("127.0.0.1", port, "room-id", "i2", 0, "P2", "", false, false, false);
+		CHECK(plain);
+		const auto deadline = SDL_GetTicks() + 5000;
+		while (!plain->IsRoomClosed() && SDL_GetTicks() < deadline)
+		{
+			plain->PollJoin();
+			SDL_Delay(2);
+		}
+		CHECK(plain->IsRoomClosed() && plain->TakeRoomError() == reason && disk.mCoins == 72);
+		const auto expected = reason == "FULL" ? app.GetString("RELAY_ROOM_ERR_FULL", "The room is full.")
+		                                     : app.GetString("RELAY_ROOM_ERR_STARTED", "The match has already started.");
+		CHECK(RelayRoomError(app, reason) == expected);
+	}
+	app.mPlayerInfo = original;
+	Sexy::SetAppDataFolder(previous);
+	fs::remove_all(root);
+	std::printf("CoinSettlementAtomicSaveRetryAndReload passed (%.*s)\n", static_cast<int>(reason.size()), reason.data());
+}
+
+int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
 	auto app = std::make_unique<LawnApp>();
 	gLawnApp = app.get();
+	if (argc == 4 && std::string_view(argv[1]) == "--coin-settlement")
+	{
+		const int port = std::stoi(argv[2]);
+		CHECK(port > 0 && port <= 65535);
+		CoinSettlementFfiAndSaveRetry(*app, port, argv[3]);
+		return 0;
+	}
+	CoinSettlementFfiAndSaveRetry(*app);
 	CommandLineWins(*app);
 	std::puts("CommandLineWins passed");
 	// SeedBank reads the image dimensions during Board construction.
@@ -4342,7 +4433,7 @@ int main()
 	{
 		std::string kickVoteErr;
 		CHECK(RelayClient::RunKickVoteSelfTest(kickVoteErr));
-		std::puts("RelayClient::RunKickVoteSelfTest passed");
+		std::puts("RelayClient::RunKickVoteSelfTest passed (including CoinDepartureSerialAndBounded)");
 
 		// P1-3: Verify RelayKickVoteUi non-blocking placements clear SeedBank, HexDraft, Menu, Augment button, and Spectate banners.
 		auto overlaps = [](const Sexy::Rect& a, const Sexy::Rect& b) {
@@ -4405,14 +4496,62 @@ int main()
 
 		// Task Line B: Co-op 2P spectate gift & independent 1P/2P bottom gift bank tests.
 		{
+			// Board tests the adjacent sun button before it hit-tests card slots.
+			struct ButtonMetrics final : Sexy::_Font
+			{
+				int StringWidth(std::string_view text) override { return static_cast<int>(text.size()) * 8; }
+				int CharWidth(char32_t) override { return 8; }
+				int CharWidthKern(char32_t, char32_t) override { return 8; }
+				void DrawString(Sexy::Graphics*, int, int, std::string_view, const Sexy::Color&, const Sexy::Rect&) override {}
+				_Font* Duplicate() override { return new ButtonMetrics; }
+			} metrics;
+			Sexy::Image button;
+			button.mWidth = 16;
+			button.mHeight = 40;
+			auto* shovel = std::exchange(Sexy::IMAGE_SHOVELBANK, &button);
+			auto* left = std::exchange(Sexy::IMAGE_BUTTON_LEFT, &button);
+			auto* middle = std::exchange(Sexy::IMAGE_BUTTON_MIDDLE, &button);
+			auto* right = std::exchange(Sexy::IMAGE_BUTTON_RIGHT, &button);
+			auto* font = std::exchange(Sexy::FONT_DWARVENTODCRAFT18GREENINSET, &metrics);
+			ScopedTestReanimDefs giftDefs;
 			CaptureFixture fGift(*app);
+			fGift.board.mWidgetManager = app->mWidgetManager.get();
+			const bool oldFocus = app->mWidgetManager->mHasFocus;
+			app->mWidgetManager->mHasFocus = true;
+			fGift.board.mMainCounter = 1;
+			// The test script builds this peer from the same Rust room service as the server.
+			auto exchangeGift = [](std::string_view line, std::string& ack, std::string& refund) {
+				constexpr std::string_view prefix = "M 1 GIFTCARDHEX ";
+				if (!line.starts_with(prefix) || !line.ends_with('\n')) return false;
+				line.remove_suffix(1);
+				if (line.substr(prefix.size()).find_first_not_of("0123456789 -") != std::string_view::npos) return false;
+				const auto command = std::string(R"(..\..\server\target\debug\examples\gift_refund.exe )") + std::string(line);
+				FILE* peer = _popen(command.c_str(), "rt");
+				if (!peer) return false;
+				char first[128]{}, second[128]{};
+				const bool received = std::fgets(first, sizeof first, peer) && std::fgets(second, sizeof second, peer);
+				if (_pclose(peer) || !received) return false;
+				ack = first;
+				refund = second;
+				if (!ack.ends_with('\n') || !refund.ends_with('\n')) return false;
+				ack.pop_back();
+				refund.pop_back();
+				return true;
+			};
 			std::string giftErr;
-			if (!RelayClient::RunCoopSpectateGiftSelfTest(*app, fGift.board, giftErr))
+			if (!RelayClient::RunCoopSpectateGiftSelfTest(*app, fGift.board, giftErr, exchangeGift))
 			{
 				std::fprintf(stderr, "RunCoopSpectateGiftSelfTest failed: %s\n", giftErr.c_str());
 				std::abort();
 			}
-			std::puts("RelayClient::RunCoopSpectateGiftSelfTest passed");
+			app->mWidgetManager->mHasFocus = oldFocus;
+			fGift.board.mWidgetManager = nullptr;
+			Sexy::IMAGE_SHOVELBANK = shovel;
+			Sexy::IMAGE_BUTTON_LEFT = left;
+			Sexy::IMAGE_BUTTON_MIDDLE = middle;
+			Sexy::IMAGE_BUTTON_RIGHT = right;
+			Sexy::FONT_DWARVENTODCRAFT18GREENINSET = font;
+			std::puts("RelayClient::RunCoopSpectateGiftSelfTest passed (P1 idle roll, gift-hud-v1, P2 click, Rust refund)");
 		}
 		{
 			using L = Board::SpectatorGiftBankLayout;
@@ -4503,6 +4642,7 @@ int main()
 				CHECK(CoopStageWidget::CoopP2GiftBaseCost(hud, slot) == 125);
 			}
 
+			// Synthetic price boundary only. Co-op slot machines belong to P1, never P2.
 			// 4) Slot Machine (slot.flags & 4) is ineligible for FlowerDiscount: normal discount & 0-sun jackpot must keep slot.price.
 			hud.giftHud = RelayCoop::DualHudState::GiftHud{0xFFFFu, 25u};
 			slot.seed = static_cast<uint8_t>(SEED_PEASHOOTER);

@@ -311,10 +311,13 @@ void LawnApp::ShutdownHook()
 		const bool localHost = room.serverAddress.empty() && room.self == room.host && room.coopRole != RelayCoop::Role::P2;
 		mRelay->ResumeRoom();
 		mRelay->SendRoomCommand(localHost ? "CLOSE" : "LEAVE");
-		const auto aDeadline = SDL_GetTicks() + 2000;
+		uint64_t aDeadline = SDL_GetTicks() + 2000;
 		while (!mRelay->IsRoomClosed() && SDL_GetTicks() < aDeadline)
 		{
 			mRelay->PollRoom(nullptr);
+			// Preserve the normal two-second shutdown unless the server is still
+			// responding to a bounded coin drain. Allow the final LEAVE to flush.
+			aDeadline = std::max(aDeadline, mRelay->CoinDrainDeadline() + 300);
 			if (!mRelay->IsRoomClosed())
 				SDL_Delay(10);
 		}
@@ -580,11 +583,11 @@ bool LawnApp::TrySpendRelayCoins(int theAmount)
 	return false;
 }
 
-bool LawnApp::ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount)
+bool LawnApp::ApplyCoopCoinBatch(std::string_view theRoom, std::span<const std::pair<uint64_t, int>> credits)
 {
 	if (auto* aProfile = CoinProfile())
-		return aProfile->ApplyCoopCoinBatch(theRoom, theBatch, theAmount);
-	return mAugmentTestActive;
+		return aProfile->ApplyCoopCoinBatch(theRoom, credits);
+	return false;
 }
 
 void LawnApp::PreNewGame(GameMode theGameMode, bool theLookForSavedGame)

@@ -27,6 +27,10 @@
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
 #include "../Widget/SeedChooserScreen.h"
+#include "../Widget/CoopStageWidget.h"
+#include "graphics/GLInterface.h"
+#include "widget/Dialog.h"
+#include "widget/WidgetManager.h"
 #include "PlantStarSave.h"
 #include "PlayerInfo.h"
 #include "../../PvzpLib/Attachment.h"
@@ -871,6 +875,7 @@ struct RelayClient::State
 	// Prefix of pendingKills sent on the current connection and awaiting acknowledgment.
 	size_t sentKills = 0;
 	std::set<uint64_t> acceptedGifts;
+	std::optional<RelayCoop::GiftQuote> spectatorGift;
 	uint64_t nextSunGiftAt = 0;
 	uint8_t SunGiftWaitSeconds(uint64_t now) const
 	{
@@ -900,6 +905,8 @@ struct RelayClient::State
 	uint64_t nextRushSeq = 1, nextScoreKillSeq = 1, nextScoreHoardSeq = 1;
 	std::vector<RushAck> pendingRushAcks;
 	uint64_t createdAt = 0, disconnectedAt = 0, nextHeartbeat = 0;
+	uint64_t departingDeadline = 0;
+	uint32_t lanConnRefusedStreak = 0;
 	uint64_t foregroundAt = 0;
 	int seat = 0;
 	unsigned localUsedMowerRows = 0;
@@ -1058,8 +1065,14 @@ struct RelayClient::State
 		bool sent = false;
 	};
 	std::deque<CoinTransfer> coinTransfers;
+	// CREDIT lines can straddle arbitrary TCP/FFI reads. The following non-credit
+	// line terminates the transaction (including the terminal revocation error).
+	std::vector<std::pair<uint64_t, int>> receivedCoins;
+	uint64_t coinReceiptDeadline = 0;
+	std::string coinReceiptError;
 	uint64_t coinBatch = 0, nextCoinRetry = 0;
-	uint64_t coinDrainDeadline = 0, nextDrainPoll = 0;
+	static constexpr uint64_t CoinDrainWindowMs = 1700;
+	uint64_t coinDrainDeadline = 0, coinDrainLimit = 0, nextDrainPoll = 0;
 
 	std::string CoinLine(const CoinTransfer& transfer) const
 	{
@@ -1071,10 +1084,10 @@ struct RelayClient::State
 	{
 		if (!joined || departing.empty() || !coinDrainDeadline || (now < nextDrainPoll && now < coinDrainDeadline))
 			return;
-		// The stream orders the immutable batches before the drain query, including
-		// on resume. Duplicate submissions are acknowledged by batch number.
-		for (auto& transfer : coinTransfers)
+		// Only the acknowledged head may unlock the next batch, including on LEAVE.
+		if (!coinTransfers.empty())
 		{
+			auto& transfer = coinTransfers.front();
 			if (!Queue(CoinLine(transfer), now))
 				return;
 			transfer.sent = true;
@@ -1086,7 +1099,8 @@ struct RelayClient::State
 			return;
 		}
 		nextDrainPoll = now + 150;
-		Queue("COOP_COINS_DRAIN\n", now);
+		// DRAIN can return a standalone credit. PONG delimits it on the byte stream.
+		Queue("COOP_COINS_DRAIN\nPING\n", now);
 	}
 	std::string coopStatsPayload;
 	uint64_t coopStatsBatch = 0, nextCoopStatsAt = 0, coopStatsPartner = 0;
@@ -3601,6 +3615,9 @@ struct RelayClient::State
 			disconnectedAt = now;
 		for (auto& teammate : teammates)
 			teammate.online = false;
+		receivedCoins.clear();
+		coinReceiptDeadline = 0;
+		coinReceiptError.clear();
 		incoming.clear();
 		configHash.clear();
 		configJson.clear();
@@ -3610,13 +3627,27 @@ struct RelayClient::State
 		clearSent.reset();
 		replayAfter.reset();
 		retryAt = now + 500;
+		if (roomMode && !departing.empty() && !roomClosed && (joinedBefore || !HasTransport()))
+		{
+			departingDeadline = 0;
+			coinDrainDeadline = 0;
+			lanConnRefusedStreak = 0;
+			roomClosed = true;
+			room.phase = 'X';
+			roomErrors.clear();
+		}
 	}
 
 	bool Queue(std::string_view bytes, uint64_t now = SDL_GetTicks())
 	{
+		if (coinReceiptDeadline || (transport && transport->IsDraining()))
+			return false;
 		const auto result = transport ? transport->TrySend(bytes) : RelayTransport::SendResult::Closed;
 		if (result == RelayTransport::SendResult::Queued)
 			return true;
+		// The worker can enter terminal drain between the check and TrySend.
+		if (transport && transport->IsDraining())
+			return false;
 		if (result == RelayTransport::SendResult::Full)
 		{
 			SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Relay send queue full. Reconnecting.");
@@ -3677,6 +3708,21 @@ struct RelayClient::State
 	{
 		if (roomClosed)
 			return;
+		if (coinReceiptDeadline)
+		{
+			// Poll flushes the LAN socket. The online worker also closes after sending SAVED.
+			char ignored[256];
+			if (HasTransport())
+				transport->Poll(ignored);
+			if (!HasTransport() || now >= coinReceiptDeadline)
+			{
+				coinReceiptDeadline = 0;
+				std::string_view failure;
+				const auto terminal = std::move(coinReceiptError);
+				HandleRoomLine(board, terminal, now, failure);
+			}
+			return;
+		}
 		if (board)
 		{
 			ApplyGiftDebits(*board);
@@ -3698,6 +3744,23 @@ struct RelayClient::State
 				transport = makeTransport();
 			if (!transport || !transport->Start())
 			{
+				if (!IsOnlineRoom() && roomMode && joinedBefore && transport && transport->WasConnectionRefused())
+				{
+					if (++lanConnRefusedStreak >= 3)
+					{
+						lanConnRefusedStreak = 0;
+						departingDeadline = 0;
+						coinDrainDeadline = 0;
+						roomClosed = true;
+						room.phase = 'X';
+						if (departing.empty())
+							RoomError("CLOSED");
+						Disconnect(now);
+						return;
+					}
+				}
+				else
+					lanConnRefusedStreak = 0;
 				Disconnect(now);
 				return;
 			}
@@ -3727,6 +3790,7 @@ struct RelayClient::State
 		const auto silence = roomMode ? RelaySilenceMs : 5000;
 		if (!IsOnlineRoom() && now - lastContact >= silence)
 		{
+			lanConnRefusedStreak = 0;
 			Disconnect(now);
 			return;
 		}
@@ -3737,16 +3801,47 @@ struct RelayClient::State
 			const auto error = std::string(transport->Error());
 			if (!joinedBefore && !error.empty())
 			{
+				lanConnRefusedStreak = 0;
 				roomClosed = true;
 				room.phase = 'X';
 				RoomError(error);
 			}
+			else if (!IsOnlineRoom() && roomMode && joinedBefore && transport->WasConnectionRefused())
+			{
+				if (++lanConnRefusedStreak >= 3)
+				{
+					lanConnRefusedStreak = 0;
+					departingDeadline = 0;
+					coinDrainDeadline = 0;
+					roomClosed = true;
+					room.phase = 'X';
+					if (departing.empty())
+						RoomError("CLOSED");
+					Disconnect(now);
+					return;
+				}
+			}
+			else
+				lanConnRefusedStreak = 0;
 			Disconnect(now);
 			return;
 		}
+		if (count > 0)
+			lanConnRefusedStreak = 0;
 		if (count && !roomMode)
 			lastContact = now;
 		incoming.append(buffer, count);
+		// Drain the finite terminal queue before parsing, including replies queued
+		// ahead of the revocation. Never poll past the final positive read.
+		if (count == sizeof(buffer) && transport->IsDraining())
+		{
+			while (transport->HasBufferedReplies())
+			{
+				const auto more = transport->Poll(buffer);
+				if (!more) break;
+				incoming.append(buffer, more);
+			}
+		}
 		const auto lineLimit = [&](std::string_view candidate) -> size_t {
 			if (!roomMode) return 256;
 			return RelayClient::RoomLineLimit(candidate);
@@ -3776,7 +3871,7 @@ struct RelayClient::State
 			}
 			else if (roomMode && HandleRoomLine(board, line, now, failure))
 			{
-				if (!HasTransport())
+				if (!HasTransport() || coinReceiptDeadline)
 					return;
 				lastContact = now;
 			}
@@ -3814,6 +3909,36 @@ struct RelayClient::State
 
 	bool HandleRoomLine(Board* board, const std::string& line, uint64_t now, std::string_view& failure)
 	{
+		if (!receivedCoins.empty() && !line.starts_with("COOP_COINS_CREDIT "))
+		{
+			// Only a credit-prefixed admission refusal (or live partner eviction)
+			// may use the final receipt channel. Bare errors keep their usual handling.
+			const bool terminal = joined ? line == "ERR COOP_HOST_KICKED" :
+				line.starts_with("ERR ") && line.size() > 4 &&
+				line.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", 4) == std::string::npos;
+			if (!joined && !terminal)
+				return false;
+			if (!gLawnApp || !gLawnApp->ApplyCoopCoinBatch(expectedRoom, receivedCoins))
+			{
+				// No receipt and no later high-water mark. RESUME replays the entire debt.
+				Disconnect(now);
+				return true;
+			}
+			const auto ack = std::format("COOP_COINS_SAVED {}\n", receivedCoins.back().first);
+			receivedCoins.clear();
+			if (terminal)
+			{
+				// Only this final durable receipt may use the half-closed transport.
+				if (transport && transport->TrySend(ack) == RelayTransport::SendResult::Queued)
+				{
+					coinReceiptError = line;
+					coinReceiptDeadline = now + 6000;
+					return true;
+				}
+			}
+			else if (!Queue(ack, now) && !HasTransport())
+				return true;
+		}
 		if (IsOnlineRoom() && line.starts_with("PVZ "))
 			return serverStatus.Read(line, now);
 		if (line.starts_with("ERR "))
@@ -3872,6 +3997,9 @@ struct RelayClient::State
 				code == "VERSION" || code == "VERSION_OUTDATED" || code == "SPECTATE_DISABLED")
 			{
 				roomErrors.clear();
+				departingDeadline = 0;
+				coinDrainDeadline = 0;
+				lanConnRefusedStreak = 0;
 				roomClosed = true;
 				room.phase = 'X';
 				Disconnect(now);
@@ -3882,6 +4010,9 @@ struct RelayClient::State
 		if (line == "LEFT" || line == "CLOSED")
 		{
 			roomErrors.clear();
+			departingDeadline = 0;
+			coinDrainDeadline = 0;
+			lanConnRefusedStreak = 0;
 			roomClosed = true;
 			room.phase = 'X';
 			Disconnect(now);
@@ -3958,6 +4089,7 @@ struct RelayClient::State
 			if (resuming && !foregroundAt)
 				foregroundAt = disconnectedAt;
 			disconnectedAt = 0;
+			lanConnRefusedStreak = 0;
 			roomHello.clear();
 			joined = joinedBefore = true;
 			lastSyncRev = pendingSyncRev = 0;
@@ -3993,7 +4125,11 @@ struct RelayClient::State
 			}
 			return true;
 		}
-		if (!joined)
+		// A key-bearing JOIN/RESUME may settle without JOINED. Never persist an
+		// unscoped receipt (e.g. LAN discovery using the "-" wildcard).
+		if (!joined && !(line.starts_with("COOP_COINS_CREDIT ") && expectedRoom != "-" &&
+			IsRelayToken(expectedRoom) && (joinedBefore || (!token.empty() &&
+			(roomHello.starts_with("JOIN ") || roomHello.starts_with("WATCH "))))))
 			return false;
 		if (line.starts_with("SYNC_REV "))
 		{
@@ -4112,6 +4248,14 @@ struct RelayClient::State
 		}
 		if (line == "COOP_COINS_PENDING" || line == "COOP_COINS_DRAINED")
 		{
+			// Refresh only a live, backpressured departure. Repeated PENDING
+			// cannot move the absolute limit or reopen a completed departure.
+			if (line == "COOP_COINS_PENDING" && now < coinDrainDeadline &&
+				!coinTransfers.empty() && coinTransfers.front().sent)
+			{
+				coinDrainDeadline = std::min(coinDrainLimit, now + CoinDrainWindowMs);
+				departingDeadline = std::max(departingDeadline, coinDrainDeadline + 500);
+			}
 			if (line == "COOP_COINS_DRAINED" && coinDrainDeadline && coinTransfers.empty())
 			{
 				coinDrainDeadline = 0;
@@ -4126,8 +4270,12 @@ struct RelayClient::State
 			std::string extra;
 			if (!(fields >> batch) || !batch || (fields >> extra))
 				return false;
-			if (!coinTransfers.empty() && coinTransfers.front().batch == batch)
+			if (!coinTransfers.empty() && coinTransfers.front().sent && coinTransfers.front().batch == batch)
+			{
 				coinTransfers.pop_front();
+				if (coinDrainDeadline && !coinTransfers.empty())
+					nextDrainPoll = 0;
+			}
 			return true;
 		}
 		if (line.starts_with("COOP_COINS_CREDIT "))
@@ -4138,11 +4286,11 @@ struct RelayClient::State
 			std::string extra;
 			if (!(fields >> batch >> amount) || !batch || amount <= 0 || amount > PlayerInfo::MaxCoins || (fields >> extra))
 				return false;
-			if (gLawnApp && gLawnApp->ApplyCoopCoinBatch(expectedRoom, batch, amount))
-			{
-				if (incoming.find("ERR COOP_HOST_KICKED") == std::string::npos)
-					Queue(std::format("COOP_COINS_SAVED {}\n", batch), now);
-			}
+			if (!receivedCoins.empty() && batch == receivedCoins.back().first)
+				return amount == receivedCoins.back().second;
+			if (receivedCoins.size() >= 2 || (!receivedCoins.empty() && batch < receivedCoins.back().first))
+				return false;
+			receivedCoins.emplace_back(batch, amount);
 			return true;
 		}
 		if (line == "WATCH_CAPABLE")
@@ -6784,6 +6932,8 @@ void RelayClient::PollRoom(Board* board)
 	}
 #endif
 	state.PollTransport(board, now);
+	if (state.coinReceiptDeadline)
+		return;
 	const bool partner = state.room.coopRole == RelayCoop::Role::P2;
 	if (state.IsOnlineRoom())
 	{
@@ -6806,6 +6956,19 @@ void RelayClient::PollRoom(Board* board)
 		if (state.hasRoomSnapshot && state.room.coopRole != RelayCoop::Role::P2 &&
 			!state.room.observerSeat && state.room.self != 0 && state.room.self == state.room.host)
 			ChangeRoomSettings(pending);
+	}
+	if (!state.departing.empty() &&
+		((state.departingDeadline && now >= state.departingDeadline) ||
+		 (!state.joined && (state.joinedBefore || !state.HasTransport()))))
+	{
+		state.departingDeadline = 0;
+		state.coinDrainDeadline = 0;
+		state.lanConnRefusedStreak = 0;
+		state.roomClosed = true;
+		state.room.phase = 'X';
+		state.roomErrors.clear();
+		state.Disconnect(now);
+		return;
 	}
 	const auto joinTimeout = state.IsOnlineRoom() ? RelayOnlineAdmissionMs : 10000;
 	if (!state.hasRoomSnapshot && ((!state.joinedBefore && now - state.createdAt >= joinTimeout) ||
@@ -6945,6 +7108,7 @@ void RelayClient::ResumeRoom()
 bool RelayClient::IsRoom() const { return mState->roomMode; }
 bool RelayClient::IsRoomConnected() const { return mState->roomMode && mState->hasRoomSnapshot; }
 bool RelayClient::IsRoomClosed() const { return mState->roomMode && mState->roomClosed; }
+uint64_t RelayClient::CoinDrainDeadline() const { return mState->coinDrainDeadline; }
 const RelayClient::RoomInfo& RelayClient::GetRoom() const { return mState->room; }
 const RelayClient::KickVote& RelayClient::GetKickVote() const { return mState->kickVote; }
 
@@ -7160,20 +7324,39 @@ void RelayClient::SendRoomCommand(std::string_view command)
 		RelaySpectatorView::ResetSpectatorVisuals();
 		if (!state.roomHelloQueued)
 		{
+			state.departingDeadline = 0;
+			state.coinDrainDeadline = 0;
+			state.lanConnRefusedStreak = 0;
 			state.roomClosed = true;
 			state.room.phase = 'X';
+			state.roomErrors.clear();
+			state.Disconnect(SDL_GetTicks());
+			return;
+		}
+		const auto now = SDL_GetTicks();
+		if (!state.joined && (state.joinedBefore || !state.HasTransport()))
+		{
+			state.departingDeadline = 0;
+			state.coinDrainDeadline = 0;
+			state.lanConnRefusedStreak = 0;
+			state.roomClosed = true;
+			state.room.phase = 'X';
+			state.roomErrors.clear();
+			state.Disconnect(now);
 			return;
 		}
 		if (state.IsOnlineRoom() && !state.joinedBefore)
-			state.createdAt = SDL_GetTicks();
+			state.createdAt = now;
 		if (state.joinedBefore && (state.room.coopRole == RelayCoop::Role::P2 ||
 			(state.room.coopRole == RelayCoop::Role::P1 && (state.coinBatch || !state.coinTransfers.empty()))))
 		{
-			const auto now = SDL_GetTicks();
-			state.coinDrainDeadline = now + 1700;
+			state.coinDrainDeadline = now + State::CoinDrainWindowMs;
+			state.coinDrainLimit = now + 4500;
+			state.departingDeadline = now + 3000;
 			state.PumpDeparture(now);
 			return;
 		}
+		state.departingDeadline = now + 2500;
 	}
 	// The room service reads JOIN before the next command on the same stream.
 	if (!state.joined && !(departing && !state.IsOnlineRoom() && !state.joinedBefore && state.HasTransport()))
@@ -8226,6 +8409,22 @@ void RelayClient::ShareIceShroomCast(const IceShroomCast& theCast)
 		state.Queue(request->second.line);
 }
 
+static RelayCoop::GiftQuote SpectatorGiftQuote(const SeedPacket& packet, bool prep)
+{
+	return {packet.mCoopSlotVersion, packet.mPacketType, packet.mImitaterType,
+		packet.PlantingCost(false) + (prep ? 0 : RelayClient::PlantGiftFee)};
+}
+
+void RelayClient::BeginSpectatorGift(const SeedPacket& packet)
+{
+	mState->spectatorGift = SpectatorGiftQuote(packet, IsInScorePrep());
+}
+
+bool RelayClient::MatchesSpectatorGift(const SeedPacket& packet) const
+{
+	return mState->spectatorGift == SpectatorGiftQuote(packet, IsInScorePrep());
+}
+
 bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int sender) const
 {
 	if (BlocksBattle() || !mState->room.cardGiftSeats ||
@@ -8264,7 +8463,7 @@ bool RelayClient::CanGiftPlant(Board& board, int seat, int spectatorSlot, int se
 	if (fromSlot && (!packet.mActive || packet.mPacketType == SEED_NONE || packet.mSlotMachineCountDown > 0 ||
 		(board.IsCoopHost() && (packet.mCharges <= 0 || packet.mSlotMachineFlipTicks > 0))))
 		return false;
-	const int cost = packet.PlantingCost(false) + (IsInScorePrep() ? 0 : PlantGiftFee);
+	const int cost = SpectatorGiftQuote(packet, IsInScorePrep()).total;
 	return board.SunBalance(sender) - ReservedSun(sender) >= cost;
 }
 
@@ -8973,6 +9172,48 @@ bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& out
 	return true;
 }
 
+#if defined(_WIN32) && defined(PVZ_RELAY_ONLINE)
+bool RelayClient::ResumeCoinSettlementForTest(int port, std::string_view reason, bool expectSave)
+{
+	auto state = std::make_unique<State>();
+	state->roomMode = state->joinedBefore = true;
+	state->expectedRoom = "room-id";
+	state->token = "k2";
+	state->room.phase = 'P';
+	if (!state->OpenAddress("127.0.0.1", port))
+		return false;
+	RelayClient client(std::move(state));
+	const auto end = SDL_GetTicks() + 12000;
+	while (SDL_GetTicks() < end)
+	{
+		client.mState->PollTransport(nullptr, SDL_GetTicks());
+		if (client.IsRoomClosed())
+			return expectSave && client.TakeRoomError() == reason;
+		if (!client.mState->HasTransport() && client.mState->retryAt)
+			return !expectSave && client.TakeRoomError().empty();
+		SDL_Delay(2);
+	}
+	return false;
+}
+
+bool RelayClient::ReplayCoinSettlementForTest(size_t split, bool expectSave, std::string_view reason)
+{
+	auto state = std::make_unique<State>();
+	state->roomMode = state->joinedBefore = state->onlineHelloQueued = true;
+	state->joined = reason == "COOP_HOST_KICKED" && split != SIZE_MAX;
+	state->room.serverAddress = "replay";
+	state->expectedRoom = "room-id";
+	state->room.phase = 'P';
+	state->transport = RelayOnline::CoinReplayForTest(split, reason == "FULL" ? 1 : reason == "STARTED" ? 2 : 0);
+	if (!state->HasTransport() || !state->transport->IsDraining() || state->Queue("PING\n") || !state->HasTransport())
+		return false;
+	state->PollTransport(nullptr, 100);
+	return !state->HasTransport() && state->roomClosed == expectSave &&
+		(expectSave ? state->room.phase == 'X' && state->roomErrors.size() == 1 && state->roomErrors.front() == reason
+		            : state->retryAt > 100 && state->roomErrors.empty());
+}
+#endif
+
 bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 {
 	auto fail = [&](std::string msg) {
@@ -9092,27 +9333,6 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 			return fail(std::string(errLine) + " did not terminally close the room");
 	}
 
-	// P1-2: Multi-batch COOP_COINS_CREDIT followed by ERR COOP_HOST_KICKED in the same buffer
-	// must parse cleanly without prematurely disconnecting before the terminal error.
-	{
-		auto s3 = std::make_unique<State>();
-		s3->roomMode = true;
-		s3->joined = true;
-		s3->joinedBefore = true;
-		s3->expectedRoom = "KVOT03";
-		s3->room.phase = 'P';
-		s3->incoming = "COOP_COINS_CREDIT 202 40\nERR COOP_HOST_KICKED\n";
-		std::string_view failure = "invalid_room_line";
-		if (!s3->HandleRoomLine(nullptr, "COOP_COINS_CREDIT 201 25", t1, failure) || s3->roomClosed)
-			return fail("First COOP_COINS_CREDIT before ERR COOP_HOST_KICKED failed or closed early");
-		s3->incoming = "ERR COOP_HOST_KICKED\n";
-		if (!s3->HandleRoomLine(nullptr, "COOP_COINS_CREDIT 202 40", t1, failure) || s3->roomClosed)
-			return fail("Second COOP_COINS_CREDIT before ERR COOP_HOST_KICKED failed or closed early");
-		s3->incoming.clear();
-		if (!s3->HandleRoomLine(nullptr, "ERR COOP_HOST_KICKED", t1, failure) || !s3->roomClosed || s3->room.phase != 'X')
-			return fail("Terminal ERR COOP_HOST_KICKED did not close room after coin credits");
-	}
-
 	// P2-4: pendingWaitingSettings must not flush CONFIG if host lost host role or is departing.
 	{
 		auto s4 = std::make_unique<State>();
@@ -9152,10 +9372,268 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		if (c4.mState->pendingWaitingSettings.has_value())
 			return fail("SendRoomCommand(LEAVE) did not clear pendingWaitingSettings");
 	}
+
+	// Fault B-1 (1): Disconnected/half-open LEAVE must close locally immediately without waiting 300s.
+	for (const bool withHalfOpenTransport : {false, true})
+	{
+		auto s5 = std::make_unique<State>();
+		s5->roomMode = true;
+		s5->joinedBefore = true;
+		s5->joined = false;
+		s5->roomHelloQueued = true;
+		s5->hasRoomSnapshot = false;
+		s5->disconnectedAt = SDL_GetTicks();
+		s5->expectedRoom = "KVOT05";
+		s5->room.phase = 'P';
+		s5->room.coopRole = withHalfOpenTransport ? RelayCoop::Role::P1 : RelayCoop::Role::P2;
+		if (withHalfOpenTransport)
+			s5->transport = std::make_unique<CaptureTransport>();
+		RelayClient c5(std::move(s5));
+		c5.SendRoomCommand("LEAVE");
+		if (!c5.IsRoomClosed() || c5.GetRoom().phase != 'X' || !c5.TakeRoomError().empty() ||
+			c5.mState->departingDeadline != 0 || c5.mState->coinDrainDeadline != 0)
+			return fail("Disconnected/half-open LEAVE did not close locally immediately");
+	}
+
+	// Exercise departure through SendRoomCommand, the real FIFO and its reply parser.
+	auto coinDepartureSerialAndBounded = [&](bool responsive) -> bool {
+		auto departure = std::make_unique<State>();
+		departure->roomMode = departure->joined = departure->joinedBefore = departure->roomHelloQueued = true;
+		departure->room.coopRole = RelayCoop::Role::P1;
+		departure->room.match = 2;
+		departure->room.self = 1;
+		auto& member = departure->room.members.emplace_back();
+		member.seat = 1;
+		member.coopPartner.emplace().id = 5;
+		auto capture = std::make_unique<CaptureTransport>();
+		auto* wire = capture.get();
+		departure->transport = std::move(capture);
+		RelayClient owner(std::move(departure));
+		auto& s = *owner.mState;
+		if (!owner.RecordCoopPartnerCoins(10)) return false;
+		s.coinTransfers.front().sent = true; // B3 was already in flight before B4 was picked up.
+		if (!owner.RecordCoopPartnerCoins(20) || s.coinTransfers.size() != 2) return false;
+		owner.SendRoomCommand("LEAVE");
+		const auto start = s.coinDrainDeadline - State::CoinDrainWindowMs;
+		const auto b3 = "COOP_COINS 5 8589934593 10 SHARED\n";
+		const auto b4 = "COOP_COINS 5 8589934594 20 SHARED\n";
+		auto count = [&](const char* line) { return std::ranges::count(wire->sent, line); };
+		if (count(b3) != 1 || count(b4) != 0) return false;
+		if (!responsive)
+		{
+			s.PumpDeparture(start + 1700);
+			return count("LEAVE\n") == 1 && count(b4) == 0 && s.departingDeadline == start + 3000;
+		}
+		std::string_view failure;
+		auto reply = [&](const char* line, uint64_t offset) {
+			return s.HandleRoomLine(nullptr, line, start + offset, failure);
+		};
+		if (!reply("COOP_COINS_ACCEPTED 8589934594", 50)) return false;
+		for (uint64_t offset : {1000, 2000})
+		{
+			if (!reply("COOP_COINS_PENDING", offset)) return false;
+			s.PumpDeparture(start + offset);
+		}
+		if (count(b3) != 3 || count(b4) || count("LEAVE\n")) return false;
+		if (!reply("COOP_COINS_ACCEPTED 8589934593", 2010)) return false;
+		s.PumpDeparture(start + 2010);
+		if (count(b4) != 1 || count(b3) != 3) return false;
+		for (uint64_t offset : {3000, 4000, 4499})
+		{
+			if (!reply("COOP_COINS_PENDING", offset)) return false;
+			s.PumpDeparture(start + offset);
+		}
+		if (count("LEAVE\n") || s.coinDrainDeadline != start + 4500 || s.departingDeadline != start + 5000)
+			return false;
+		s.PumpDeparture(start + 4500);
+		return count("LEAVE\n") == 1 && count(b3) == 3 && !s.coinDrainDeadline;
+	};
+	if (!coinDepartureSerialAndBounded(false) || !coinDepartureSerialAndBounded(true))
+		return fail("CoinDepartureSerialAndBounded failed");
+
+	// Fault B-1 (2): Connected LEAVE must close when departingDeadline elapses or transport drops mid-leave.
+	{
+		auto s6 = std::make_unique<State>();
+		s6->roomMode = true;
+		s6->joined = true;
+		s6->joinedBefore = true;
+		s6->roomHelloQueued = true;
+		s6->hasRoomSnapshot = true;
+		s6->lastContact = SDL_GetTicks();
+		s6->expectedRoom = "KVOT06";
+		s6->room.phase = 'P';
+		s6->transport = std::make_unique<CaptureTransport>();
+		RelayClient c6(std::move(s6));
+		c6.SendRoomCommand("LEAVE");
+		if (c6.IsRoomClosed() || c6.mState->departingDeadline == 0)
+			return fail("Connected LEAVE should arm departingDeadline while waiting for LEFT");
+		c6.mState->departingDeadline = 1;
+		c6.PollRoom(nullptr);
+		if (!c6.IsRoomClosed() || c6.GetRoom().phase != 'X' || !c6.TakeRoomError().empty())
+			return fail("Connected LEAVE did not converge locally when departingDeadline elapsed");
+	}
+	{
+		struct DropOnPollTransport final : RelayTransport
+		{
+			bool active = true;
+			bool dropNextPoll = false;
+			bool Start() override { return false; }
+			bool IsActive() const override { return active; }
+			std::size_t Poll(std::span<char>) override
+			{
+				if (dropNextPoll)
+					active = false;
+				return 0;
+			}
+			SendResult TrySend(std::string_view) override { return active ? SendResult::Queued : SendResult::Closed; }
+			std::size_t SendCapacity() const override { return 65536; }
+			void Close() override { active = false; }
+		};
+		auto s7 = std::make_unique<State>();
+		s7->roomMode = true;
+		s7->joined = true;
+		s7->joinedBefore = true;
+		s7->roomHelloQueued = true;
+		s7->hasRoomSnapshot = true;
+		s7->lastContact = SDL_GetTicks();
+		s7->expectedRoom = "KVOT07";
+		s7->room.phase = 'P';
+		auto m7 = std::make_unique<DropOnPollTransport>();
+		auto* m7Ptr = m7.get();
+		s7->transport = std::move(m7);
+		RelayClient c7(std::move(s7));
+		c7.SendRoomCommand("LEAVE");
+		if (c7.IsRoomClosed())
+			return fail("Connected LEAVE closed prematurely before transport drop");
+		m7Ptr->dropNextPoll = true;
+		c7.PollRoom(nullptr);
+		if (!c7.IsRoomClosed() || c7.GetRoom().phase != 'X' || !c7.TakeRoomError().empty())
+			return fail("Connected LEAVE did not close locally when transport dropped mid-leave");
+	}
+
+	// Fault B-2: LAN joinedBefore closes with CLOSED after 3 consecutive WasConnectionRefused();
+	// cold-start (!joinedBefore), Online rooms, and non-refused disconnects must NOT trigger premature close.
+	{
+		struct RefuseTransport final : RelayTransport
+		{
+			bool active = false;
+			bool failStart = false;
+			bool refused = false;
+			bool Start() override
+			{
+				if (failStart)
+				{
+					active = false;
+					return false;
+				}
+				active = true;
+				return true;
+			}
+			bool IsActive() const override { return active; }
+			std::size_t Poll(std::span<char>) override
+			{
+				active = false;
+				return 0;
+			}
+			SendResult TrySend(std::string_view) override { return active ? SendResult::Queued : SendResult::Closed; }
+			std::size_t SendCapacity() const override { return 65536; }
+			void Close() override { active = false; }
+			bool WasConnectionRefused() const override { return refused; }
+		};
+
+		// (a) LAN joinedBefore: 3 consecutive refused polls -> closes with CLOSED.
+		auto sLan = std::make_unique<State>();
+		sLan->roomMode = true;
+		sLan->joinedBefore = true;
+		sLan->joined = false;
+		sLan->room.phase = 'P';
+		sLan->disconnectedAt = SDL_GetTicks();
+		sLan->makeTransport = [] {
+			auto t = std::make_unique<RefuseTransport>();
+			t->refused = true;
+			return t;
+		};
+		RelayClient cLan(std::move(sLan));
+		for (uint32_t i = 1; i <= 2; ++i)
+		{
+			cLan.mState->retryAt = 0;
+			cLan.PollRoom(nullptr);
+			if (cLan.IsRoomClosed() || cLan.mState->lanConnRefusedStreak != i)
+				return fail("LAN WasConnectionRefused closed too early or miscounted streak");
+		}
+		cLan.mState->retryAt = 0;
+		cLan.PollRoom(nullptr);
+		if (!cLan.IsRoomClosed() || cLan.GetRoom().phase != 'X' || cLan.TakeRoomError() != "CLOSED")
+			return fail("LAN 3rd consecutive WasConnectionRefused did not close with CLOSED");
+
+		// (b) LAN cold-start (!joinedBefore): 4 refused attempts must NOT close prematurely.
+		auto sCold = std::make_unique<State>();
+		sCold->roomMode = true;
+		sCold->joinedBefore = false;
+		sCold->createdAt = SDL_GetTicks();
+		sCold->roomHello = "JOIN 48 -\n";
+		sCold->makeTransport = [] {
+			auto t = std::make_unique<RefuseTransport>();
+			t->refused = true;
+			return t;
+		};
+		RelayClient cCold(std::move(sCold));
+		for (int i = 0; i < 4; ++i)
+		{
+			cCold.mState->retryAt = 0;
+			cCold.PollRoom(nullptr);
+			if (cCold.IsRoomClosed() || cCold.mState->lanConnRefusedStreak != 0)
+				return fail("LAN cold-start (!joinedBefore) erroneously triggered refused close");
+		}
+
+		// (c) Online room (serverAddress non-empty) + joinedBefore: 4 refused attempts must NOT trigger LAN shortcut.
+		auto sOnline = std::make_unique<State>();
+		sOnline->roomMode = true;
+		sOnline->joinedBefore = true;
+		sOnline->disconnectedAt = SDL_GetTicks();
+		sOnline->room.phase = 'P';
+		sOnline->room.serverAddress = "https://example.invalid";
+		sOnline->makeTransport = [] {
+			auto t = std::make_unique<RefuseTransport>();
+			t->refused = true;
+			return t;
+		};
+		RelayClient cOnline(std::move(sOnline));
+		for (int i = 0; i < 4; ++i)
+		{
+			cOnline.mState->retryAt = 0;
+			cOnline.PollRoom(nullptr);
+			if (cOnline.IsRoomClosed() || cOnline.mState->lanConnRefusedStreak != 0)
+				return fail("Online room erroneously triggered LAN WasConnectionRefused close");
+		}
+
+		// (d) LAN joinedBefore with non-refused disconnect (e.g. Wi-Fi drop) resets streak and stays open.
+		int step = 0;
+		auto sWifi = std::make_unique<State>();
+		sWifi->roomMode = true;
+		sWifi->joinedBefore = true;
+		sWifi->disconnectedAt = SDL_GetTicks();
+		sWifi->room.phase = 'P';
+		sWifi->makeTransport = [&step] {
+			auto t = std::make_unique<RefuseTransport>();
+			t->refused = (step != 2);
+			++step;
+			return t;
+		};
+		RelayClient cWifi(std::move(sWifi));
+		cWifi.mState->retryAt = 0; cWifi.PollRoom(nullptr);
+		cWifi.mState->retryAt = 0; cWifi.PollRoom(nullptr);
+		if (cWifi.mState->lanConnRefusedStreak != 2 || cWifi.IsRoomClosed())
+			return fail("LAN streak setup before non-refused disconnect failed");
+		cWifi.mState->retryAt = 0; cWifi.PollRoom(nullptr); // non-refused -> resets streak to 0
+		if (cWifi.mState->lanConnRefusedStreak != 0 || cWifi.IsRoomClosed())
+			return fail("Non-refused LAN disconnect did not reset lanConnRefusedStreak");
+	}
 	return true;
 }
 
-bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError)
+bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
+	bool (*exchangeGift)(std::string_view, std::string&, std::string&))
 {
 	auto fail = [&](std::string msg) { outError = std::move(msg); return false; };
 	using namespace RelayCoop;
@@ -9328,6 +9806,134 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 			return fail("IsSpectatingCoopDualHud returned true when coop.seat != spectator.pendingTarget");
 	}
 
+	// Drive the actual P2 widget with the board-generated gift-hud-v1 frame. CoopStageWidget::MouseDown -> MouseUp must emit 7-byte GiftCard when a hidden
+	//    DIALOG_RELAY_LOBBY is in mDialogMap (GetDialogCount() >= 1 && !HasVisibleDialog()),
+	//    and must block when a real visible dialog is open (HasVisibleDialog() == true).
+	auto clickGift = [&](const DualHudState& source, std::string& result) -> bool
+	{
+		auto savedRelay = std::move(app.mRelay);
+		const bool savedFocus = app.mWidgetManager ? app.mWidgetManager->mHasFocus : false;
+		const bool hadLobby = app.mDialogMap.contains(Dialogs::DIALOG_RELAY_LOBBY);
+		Sexy::Dialog* savedLobby = hadLobby ? app.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] : nullptr;
+		Sexy::Dialog hiddenLobby(nullptr, nullptr, Dialogs::DIALOG_RELAY_LOBBY, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+		hiddenLobby.mVisible = false;
+		app.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = &hiddenLobby;
+
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->hasRoomSnapshot = true;
+		st->room.match = 1;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.capacity = 2;
+		st->room.self = 1;
+		st->room.coopRole = Role::P2;
+		st->room.cardGiftSeats = 0x3u;
+		st->room.members = {
+			RoomMember{1, 10, true, false, false, 0, "P1"},
+			RoomMember{2, 20, true, false, false, 0, "Seat2"}
+		};
+		st->coop.role = Role::P2;
+		st->coop.phase = Phase::Playing;
+		st->coop.match = 1;
+		st->coop.generation = 1;
+		st->coop.control.peer = std::make_unique<DummyCoopChannel>();
+		st->spectator.pendingTarget = 2;
+		st->spectator.activeTarget = 2;
+		st->spectator.lastFrameAt = SDL_GetTicks();
+
+		st->coop.hud = DecodeHud(EncodeHud(source));
+		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
+
+		CoopStageWidget widget(&app);
+		widget.mWidgetManager = app.mWidgetManager.get();
+		if (app.mWidgetManager)
+			app.mWidgetManager->mHasFocus = true;
+
+		struct FaultAGuard
+		{
+			LawnApp& app;
+			CoopStageWidget& widget;
+			std::unique_ptr<RelayClient>& savedRelay;
+			bool savedFocus, hadLobby;
+			Sexy::Dialog* savedLobby;
+			~FaultAGuard()
+			{
+				widget.mWidgetManager = nullptr;
+				if (app.mWidgetManager)
+					app.mWidgetManager->mHasFocus = savedFocus;
+				if (hadLobby)
+					app.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = savedLobby;
+				else
+					app.mDialogMap.erase(Dialogs::DIALOG_RELAY_LOBBY);
+				app.mRelay = std::move(savedRelay);
+			}
+		} guard{app, widget, savedRelay, savedFocus, hadLobby, savedLobby};
+
+		if (app.GetDialogCount() < 1 || app.HasVisibleDialog())
+			return fail("Fault A test setup expected hidden DIALOG_RELAY_LOBBY (GetDialogCount >= 1 && !HasVisibleDialog)");
+
+		const auto* display = app.mGLInterface.get();
+		const Sexy::Rect vp = display ? display->GetLogicalViewport() : Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		const Sexy::Rect safe = display ? display->GetSafeLogicalArea() : vp;
+		const int safeLeft = std::clamp(safe.mX - vp.mX, 0, 48);
+		const Sexy::Rect chatEntry(vp.mX + safeLeft + 10, vp.mY + vp.mHeight - 48 - 10, 48, 48);
+		const int bankH = IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 87;
+		const auto bank = Board::ComputeSpectatorGiftBankLayout(safe, chatEntry, 0, 0, SEED_BANK_OFFSET_X_END, 2, bankH);
+		const int clickX = bank.cards.mX + bank.pitch + bank.pitch / 2;
+		const int clickY = bank.cards.mY + bank.cards.mHeight / 2;
+		if (bank.HitSlot(clickX, clickY) != 1)
+			return fail("Fault A test click coordinate missed second P2 gift slot");
+
+		auto& live = app.mRelay->mState->coop;
+		if (!live.hud || !live.hud->giftHud || live.hud->giftHud != source.giftHud || live.hud->slots.size() != 4)
+			return fail("Board gift HUD failed round trip");
+		for (int change = 0; change < 4; ++change)
+		{
+			widget.MouseDown(clickX, clickY, 0, 1);
+			auto& card = live.hud->slots[3];
+			const auto original = card;
+			if (change == 0) ++card.version;
+			if (change == 1) card.seed = SEED_PEASHOOTER;
+			if (change == 2) card.imitater = SEED_SUNFLOWER;
+			if (change == 3) ++card.price;
+			widget.MouseUp(clickX, clickY, 0, 1);
+			if (!live.pendingInputs.empty())
+				return fail("P2 sent a gift after the pressed card changed");
+			card = original;
+		}
+		widget.MouseDown(clickX, clickY, 0, 1);
+		widget.MouseUp(clickX, clickY, 0, 1);
+		if (app.mRelay->mState->coop.pendingInputs.size() != 1)
+			return fail("Fault A: CoopStageWidget::MouseUp blocked GiftCard with hidden DIALOG_RELAY_LOBBY");
+		const auto& payload = app.mRelay->mState->coop.pendingInputs.front().payload;
+		if (payload.size() != 7 ||
+			static_cast<InputAction>(payload[0]) != InputAction::GiftCard ||
+			static_cast<uint8_t>(payload[1]) != 2 ||
+			static_cast<uint8_t>(payload[2]) != 3)
+			return fail("Fault A: emitted GiftCard payload header/size mismatch");
+		uint32_t ver = 0;
+		for (int b = 0; b < 4; ++b)
+			ver |= static_cast<uint32_t>(static_cast<uint8_t>(payload[3 + b])) << (8 * b);
+		if (ver != source.slots[3].version)
+			return fail("Fault A: emitted GiftCard slot version mismatch");
+
+		result = payload;
+
+		// Now show a real visible dialog -> MouseUp must block GiftCard.
+		hiddenLobby.mVisible = true;
+		app.mRelay->mState->coop.pendingInputs.clear();
+		app.mRelay->mState->coop.clickCooldownUntilMs.clear();
+		if (!app.HasVisibleDialog())
+			return fail("Fault A test expected HasVisibleDialog() == true when dialog is visible");
+		widget.MouseDown(clickX, clickY, 0, 1);
+		widget.MouseUp(clickX, clickY, 0, 1);
+		if (!app.mRelay->mState->coop.pendingInputs.empty())
+			return fail("Fault A: CoopStageWidget::MouseUp leaked GiftCard while a visible dialog was open");
+		return true;
+	};
+
 	// 3 & 4) 1P authoritative ApplyCoopBattleInput (GiftSun cooldown, FlowerDiscount GiftCard, GoldMagnet giftableMask,
 	//        CoopPartnerTakeover 1P-only restriction, and REFUND attribution without cooldown rollback).
 	{
@@ -9346,6 +9952,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		const int savedPackets = board.mSeedBank->mNumPackets;
 		const SeedPacket savedSlot0 = board.mSeedBank->mSeedPackets[0];
 		const SeedPacket savedSlot1 = board.mSeedBank->mSeedPackets[1];
+		const SeedPacket savedSlot2 = board.mSeedBank->mSeedPackets[2];
 		const SeedPacket savedSlot3 = board.mSeedBank->mSeedPackets[3];
 		struct RestoreGuard
 		{
@@ -9357,7 +9964,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 			RelayPerkState savedPerks;
 			int savedSun0, savedSun1, savedSunMoney, savedFade, savedPackets;
 			bool savedPaused, savedComplete, savedFlower0, savedFlower1;
-			SeedPacket savedSlot0, savedSlot1, savedSlot3;
+			SeedPacket savedSlot0, savedSlot1, savedSlot2, savedSlot3;
 			~RestoreGuard()
 			{
 				app.mRelay = std::move(savedRelay);
@@ -9375,11 +9982,12 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 				board.mSeedBank->mNumPackets = savedPackets;
 				board.mSeedBank->mSeedPackets[0] = savedSlot0;
 				board.mSeedBank->mSeedPackets[1] = savedSlot1;
+				board.mSeedBank->mSeedPackets[2] = savedSlot2;
 				board.mSeedBank->mSeedPackets[3] = savedSlot3;
 			}
 		} guard{app, board, savedRelay, savedMatchId, savedScene, savedPerks, savedSun0, savedSun1, savedSunMoney,
 			savedFade, savedPackets, savedPaused, savedComplete, savedFlower0, savedFlower1,
-			savedSlot0, savedSlot1, savedSlot3};
+			savedSlot0, savedSlot1, savedSlot2, savedSlot3};
 
 		auto st = std::make_unique<State>();
 		st->roomMode = true;
@@ -9388,7 +9996,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		st->hasRoomSnapshot = true;
 		st->match = 'R';
 		st->seat = 1;
-		st->room.match = 9;
+		st->room.match = 1;
 		st->room.phase = 'P';
 		st->room.result = 'R';
 		st->room.capacity = 2;
@@ -9402,7 +10010,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		st->teammates = {{2, true}};
 		st->transport = std::make_unique<CaptureTransport>();
 		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
-		app.mRelayMatchId = 9;
+		app.mRelayMatchId = 1;
 
 		app.mGameScene = SCENE_PLAYING;
 		board.mPaused = false;
@@ -9428,6 +10036,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		};
 		setupSlot(0, SEED_PEASHOOTER);
 		setupSlot(1, SEED_PEASHOOTER);
+		setupSlot(2, SEED_SUNFLOWER);
 		setupSlot(3, SEED_GOLD_MAGNET);
 
 		// A) GiftSun: reserves 100 from P2, CoopHud().p2Sun immediately reflects 200 - 100 = 100,
@@ -9454,7 +10063,7 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		//    and GoldMagnet (slot 3) with 0 Magnet-shrooms still has giftableMask bit 3 set.
 		const auto defs = GetRelayPerkDefinitions();
 		const auto flowerDef = std::ranges::find(defs, RelayPerkEffect::FlowerDiscount, &RelayPerkDefinition::effect);
-		if (flowerDef != defs.end())
+		if (flowerDef == defs.end()) return fail("Missing FlowerDiscount perk");
 		{
 			app.AddRelayPerk(*flowerDef, RelayPerkQuality::Gold);
 			const int discount = app.GetRelayPerks().FlowerDiscountSun();
@@ -9482,8 +10091,8 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 				return fail("giftableMask failed to mark P2 GoldMagnet slot 3 giftable without Magnet-shroom");
 
 			// Test GoldMagnet GiftCard succeeds.
-			std::string gc3{static_cast<char>(InputAction::GiftCard), static_cast<char>(2), static_cast<char>(3)};
-			AppendLE<uint32_t>(gc3, board.mSeedBank->mSeedPackets[3].mCoopSlotVersion);
+			std::string gc3;
+			if (!clickGift(hudReady, gc3)) return false;
 			if (board.ApplyCoopBattleInput(gc3) != Result::Applied)
 				return fail("ApplyCoopBattleInput failed for P2 GoldMagnet without Magnet-shroom");
 
@@ -9495,14 +10104,18 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 			const int giftCost = app.mRelay->mState->pending.begin()->second.reservedSun;
 			const int p1Before = board.mCoopSun[0];
 			const int p2Before = board.mCoopSun[1];
-			if (!app.mRelay->mState->HandleLine(&board, std::format("GIFTED {}", giftId)))
+			std::string ack, refund;
+			if (giftCost != 100 || !exchangeGift(app.mRelay->mState->pending.begin()->second.line, ack, refund) ||
+				ack != std::format("GIFTED {}", giftId) || refund != std::format("REFUND {} {}", giftId, giftCost))
+				return fail("RoomState rejected the board gift or refunded the wrong amount");
+			if (!app.mRelay->mState->HandleLine(&board, ack))
 				return fail("HandleLine(GIFTED) failed");
 			if (board.mCoopSun[0] != p1Before || board.mCoopSun[1] != p2Before - giftCost)
 				return fail("ApplyGiftDebits did not debit mCoopSun[1] exclusively");
 			if (board.mSeedBank->mSeedPackets[3].mActive || !board.mSeedBank->mSeedPackets[3].mRefreshing)
 				return fail("ApplyGiftDebits did not trigger cooldown on gifted P2 packet");
 
-			if (!app.mRelay->mState->HandleLine(&board, std::format("REFUND {} {}", giftId, giftCost)))
+			if (!app.mRelay->mState->HandleLine(&board, refund) || !app.mRelay->mState->HandleLine(&board, refund))
 				return fail("HandleLine(REFUND) failed");
 			if (board.mCoopSun[0] != p1Before || board.mCoopSun[1] != p2Before)
 				return fail("ApplyGiftRefunds did not refund exclusively to mCoopSun[1]");
@@ -9521,6 +10134,39 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 			return fail("CanGiftPlant allowed 1P to gift P2 slot during CoopPartnerTakeover");
 		if (!app.mRelay->CanGiftPlant(board, 2, 0, 0))
 			return fail("CanGiftPlant rejected 1P own slot 0 during CoopPartnerTakeover");
+
+		// Press a real P1 packet, let the automatic roll finish, then release on the same slot.
+		const auto machine = std::ranges::find(defs, RelayPerkEffect::SlotMachine, &RelayPerkDefinition::effect);
+		if (machine == defs.end()) return fail("Missing SlotMachine perk");
+		app.AddRelayPerk(*machine, RelayPerkQuality::Gold);
+		auto& view = app.mRelay->mState->spectator;
+		view.display.emplace();
+		view.displayPeerId = view.pendingPeerId;
+		view.displayMatch = app.mRelayMatchId;
+		auto& card = board.mSeedBank->mSeedPackets[0];
+		card.mWidth = 50;
+		card.mHeight = 70;
+		const auto bonus = card.GetRelaySlotMachineBonus();
+		if (!bonus.slotCount || !app.UsesRelayCombatRules()) return fail("Slot machine not active");
+		card.mSlotMachineIdleTicks = bonus.idleTicks - 1;
+		const auto bank = Board::ComputeSpectatorGiftBankLayout({0, 0, 800, 600}, {10, 542, 48, 48},
+			board.mX, board.mY, board.GetSeedBankHudX(), 2, IMAGE_SEEDBANK ? IMAGE_SEEDBANK->GetHeight() : 87);
+		const int x = bank.cards.mX + bank.pitch / 2, y = bank.cards.mY + bank.cards.mHeight / 2;
+		if (!board.HandleRelaySpectatorClick(x, y, 1, -1) || board.mSpectatorGiftSlot != 0)
+			return fail("P1 press missed slot 0");
+		const auto version = card.mCoopSlotVersion;
+		card.Update();
+		if (card.mCoopSlotVersion == version || card.mPacketType == SEED_PEASHOOTER || !card.mSlotMachineFlipTicks)
+			return fail("Idle packet failed to roll");
+		for (int tick = 0; tick < 24; ++tick) card.Update();
+		if (!app.mRelay->CanGiftPlant(board, 2, 0, 0)) return fail("Rolled card should be giftable again");
+		board.MouseUp(x, y, 1);
+		if (board.mSpectatorGiftSlot != -1 || !app.mRelay->mState->pending.empty() ||
+			app.mRelay->ReservedSun(0) || board.mCoopSun[0] != 400 || !card.mActive)
+			return fail("P1 gifted a replacement card after a roll");
+		if (!board.HandleRelaySpectatorClick(x, y, 1, -1)) return fail("Failed to press rolled card");
+		board.MouseUp(x, y, 1);
+		if (app.mRelay->mState->pending.size() != 1) return fail("Fresh P1 click should send the rolled card");
 	}
 	return true;
 }

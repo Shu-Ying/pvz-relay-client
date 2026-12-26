@@ -476,6 +476,15 @@ void Zombie::TryDropGroundArmorOnDeath()
 	const auto isDropShield = [](ShieldType t) {
 		return t == SHIELDTYPE_DOOR || t == SHIELDTYPE_NEWSPAPER;
 	};
+	const auto resolveDrop = [](int curHp, int maxHp) -> std::pair<int, int> {
+		if (curHp <= 0)
+			return {0, 0};
+		const int effMax = std::max(maxHp, curHp);
+		if (effMax <= 0 || static_cast<int64_t>(curHp) * 100 < static_cast<int64_t>(effMax) * 15)
+			return {0, 0};
+		const int dropHp = std::clamp(curHp / 2, 1, curHp);
+		return {dropHp, effMax};
+	};
 
 	const HelmType aInnerHelm = (mHelmHealth > 0 && isDropHelm(mHelmType) && (mSecondhandArmorMask & 0x01u) == 0)
 		? mHelmType : HELMTYPE_NONE;
@@ -488,12 +497,29 @@ void Zombie::TryDropGroundArmorOnDeath()
 	if (aInnerHelm == HELMTYPE_NONE && aOuterHelm == HELMTYPE_NONE && aShield == SHIELDTYPE_NONE)
 		return;
 
-	if (!mBoard->HasEnemyHex(EnemyHex::ArmorRelay))
-	{
-		const int anEggPct = ActiveGameConfig::Int("enemy_hexes.armor_relay.easterEggDropPercent", 1, 0, 100);
-		if (anEggPct <= 0 || Sexy::Rand(100) >= anEggPct)
-			return;
-	}
+	const int aDropChance = mBoard->HasEnemyHex(EnemyHex::ArmorRelay)
+		? 100
+		: ActiveGameConfig::Int("enemy_hexes.armor_relay.easterEggDropPercent", 30, 0, 100);
+	const auto rollPiece = [aDropChance](int dropHp) {
+		return dropHp > 0 && (aDropChance >= 100 || (aDropChance > 0 && Sexy::Rand(100) < aDropChance));
+	};
+
+	const auto [aInnerDropHp, aInnerMaxHp] = aInnerHelm != HELMTYPE_NONE
+		? resolveDrop(mHelmHealth, mHelmMaxHealth > 0 ? mHelmMaxHealth : mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aInnerHelm)))
+		: std::pair<int, int>{0, 0};
+	const int aRawOuterMax = aOuterHelm != HELMTYPE_NONE ? ExtraHelmMaxHealth() : 0;
+	const auto [aOuterDropHp, aOuterMaxHp] = aOuterHelm != HELMTYPE_NONE
+		? resolveDrop(mExtraHelmHealth, aRawOuterMax > 0 ? aRawOuterMax : mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aOuterHelm)))
+		: std::pair<int, int>{0, 0};
+	const auto [aShieldDropHp, aShieldMaxHp] = aShield != SHIELDTYPE_NONE
+		? resolveDrop(mShieldHealth, mShieldMaxHealth > 0 ? mShieldMaxHealth : mBoard->ScaledGroundArmorMaxHealth(LayeredShieldHealth(aShield)))
+		: std::pair<int, int>{0, 0};
+
+	const bool aDropInner = rollPiece(aInnerDropHp);
+	const bool aDropOuter = rollPiece(aOuterDropHp);
+	const bool aDropShield = rollPiece(aShieldDropHp);
+	if (!aDropInner && !aDropOuter && !aDropShield)
+		return;
 
 	const int aDeathCol = mBoard->PixelToGridXKeepOnBoard(
 		static_cast<int>(mPosX + mZombieRect.mX + mZombieRect.mWidth * 0.5f), static_cast<int>(mPosY));
@@ -503,38 +529,35 @@ void Zombie::TryDropGroundArmorOnDeath()
 	{
 		GroundArmorData aVisual{};
 		int aHelmSlot = 0;
-		if (aInnerHelm != HELMTYPE_NONE)
+		if (aDropInner)
 		{
-			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aInnerHelm));
 			aVisual.mHelmType[aHelmSlot] = aInnerHelm;
-			aVisual.mHelmHp[aHelmSlot] = aVisual.mHelmMaxHp[aHelmSlot] = aHp;
+			aVisual.mHelmHp[aHelmSlot] = aInnerDropHp;
+			aVisual.mHelmMaxHp[aHelmSlot] = aInnerMaxHp;
 			++aHelmSlot;
 		}
-		if (aOuterHelm != HELMTYPE_NONE && aHelmSlot < 2)
+		if (aDropOuter && aHelmSlot < 2)
 		{
-			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aOuterHelm));
 			aVisual.mHelmType[aHelmSlot] = aOuterHelm;
-			aVisual.mHelmHp[aHelmSlot] = aVisual.mHelmMaxHp[aHelmSlot] = aHp;
+			aVisual.mHelmHp[aHelmSlot] = aOuterDropHp;
+			aVisual.mHelmMaxHp[aHelmSlot] = aOuterMaxHp;
 		}
-		if (aShield != SHIELDTYPE_NONE)
+		if (aDropShield)
 		{
-			const int aHp = mBoard->ScaledGroundArmorMaxHealth(LayeredShieldHealth(aShield));
 			aVisual.mShieldType = aShield;
-			aVisual.mShieldHp = aVisual.mShieldMaxHp = aHp;
+			aVisual.mShieldHp = aShieldDropHp;
+			aVisual.mShieldMaxHp = aShieldMaxHp;
 		}
 		mBoard->SpawnGroundArmorSinking(aDeathCol, aDeathRow, aVisual);
 		return;
 	}
 
-	if (aInnerHelm != HELMTYPE_NONE)
-		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aInnerHelm, SHIELDTYPE_NONE,
-			mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aInnerHelm)));
-	if (aOuterHelm != HELMTYPE_NONE)
-		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aOuterHelm, SHIELDTYPE_NONE,
-			mBoard->ScaledGroundArmorMaxHealth(LayeredHelmHealth(aOuterHelm)));
-	if (aShield != SHIELDTYPE_NONE)
-		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, HELMTYPE_NONE, aShield,
-			mBoard->ScaledGroundArmorMaxHealth(LayeredShieldHealth(aShield)));
+	if (aDropInner)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aInnerHelm, SHIELDTYPE_NONE, aInnerMaxHp, aInnerDropHp);
+	if (aDropOuter)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, aOuterHelm, SHIELDTYPE_NONE, aOuterMaxHp, aOuterDropHp);
+	if (aDropShield)
+		mBoard->PlaceGroundArmorPiece(aDeathCol, aDeathRow, HELMTYPE_NONE, aShield, aShieldMaxHp, aShieldDropHp);
 }
 
 void Zombie::TryPickupGroundArmor()
@@ -625,7 +648,8 @@ void Zombie::TryPickupGroundArmor()
 		return;
 
 	RefreshEnemyHexArmorImages();
-	ApplyArmorPickupBuff();
+	if (mBoard->HasEnemyHex(EnemyHex::ArmorRelay))
+		ApplyArmorPickupBuff();
 	if (aItem->GroundArmorEmpty())
 		aItem->GridItemDie();
 }
@@ -673,7 +697,8 @@ void Zombie::TryImpAirPickupGroundArmor()
 	mHelmMaxHealth = aMaxHp;
 	mSecondhandArmorMask |= 0x01u;
 	mThrowArmorRollState |= static_cast<uint16_t>(1u << 9);
-	ApplyArmorPickupBuff();
+	if (mBoard->HasEnemyHex(EnemyHex::ArmorRelay))
+		ApplyArmorPickupBuff();
 	if (aItem->GroundArmorEmpty())
 		aItem->GridItemDie();
 }
@@ -762,6 +787,7 @@ void Zombie::EnemyHexDeathBurst()
 void Zombie::EndEnemyHexElement()
 {
 	mElement.End();
+	mBurnHelmSplitCarry = 0;
 	if (HasEnemyHex(EnemyHex::HeavyTenacity))
 		mElement.ticks = ZombieElementComponent::TenaciousFatigueDuration;
 }
@@ -780,6 +806,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mIcebergFields.clear();
 	mIcebergEventPending = false;
 	mIcebergEventDepth = 0;
+	mBurnHelmSplitCarry = 0;
 	mDoorReflectionHits = 0;
 	mReflectedStatus = {};
 	mExplorer = {};
@@ -858,6 +885,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	mElementSlots[1] = {};
 	mElementReactions = {};
 	mElementResistance = {};
+	mBurnHelmSplitCarry = 0;
 	mCanSpreadHypnoOnDeath = false;
 	mHypnoOwnerPlayerId = -1;
 	mHypnoCoopOperator = 0;
@@ -12338,8 +12366,9 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 	const auto previous = mElement;
 	if (previous.IsActive(ElementType::Fire))
 	{
+		const auto carry = mBurnHelmSplitCarry;
 		EndEnemyHexElement();
-		ResolveElementReaction(previous, ElementType::Ice, SEED_ICEBERG_LETTUCE, owner);
+		ResolveElementReaction(previous, ElementType::Ice, SEED_ICEBERG_LETTUCE, owner, carry);
 		mIcebergEventPending = true;
 		return;
 	}
@@ -12489,6 +12518,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		FindElementSlot(ElementType::Ice) >= 0 && mElementSlots[FindElementSlot(ElementType::Ice)].mGauge >= 35.0f;
 	const bool aIceShroomFireSlotMelt = !aPyroTick && theSource == SEED_ICESHROOM && !mElement.IsActive(ElementType::Fire) &&
 		FindElementSlot(ElementType::Fire) >= 0 && mElementSlots[FindElementSlot(ElementType::Fire)].mGauge >= 35.0f;
+	const auto aBurnCarry = mBurnHelmSplitCarry;
 	const bool aIsMeltPair = (aPrevious.type == ElementType::Ice && anElement == ElementType::Fire) ||
 		(aPrevious.type == ElementType::Fire && anElement == ElementType::Ice);
 	if ((aReacts && aIsMeltPair) || aJalapenoIceSlotMelt || aIceShroomFireSlotMelt)
@@ -12609,7 +12639,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	if (aReacts)
 	{
 		if (aIsMeltPair)
-			ResolveElementReaction(aPrevious, anElement, theSource, theOwnerPlayerId);
+			ResolveElementReaction(aPrevious, anElement, theSource, theOwnerPlayerId, aBurnCarry);
 		else if (TryTriggerReactionPair(aPrevious.type, anElement, anElement, false, theSource, theOwnerPlayerId, theReactionOrigin))
 		{
 			if (aPrevious.type == ElementType::Fire)
@@ -14319,11 +14349,12 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		}
 		else if (theType == ElementType::Fire)
 		{
-			const int64_t aHealth = static_cast<int64_t>(mBodyHealth) + std::max(0, mHelmHealth) + mExtraHelmHealth;
-			const int64_t aTotal = std::min<int64_t>(1200, aHealth * (IsEliteOrGiant() ? 15 : 25) / 100);
+			const int64_t aTotal = std::min<int64_t>(1200,
+				static_cast<int64_t>(mBodyMaxHealth) * (IsEliteOrGiant() ? 15 : 25) / 100);
 			mElement.ticks = Rules::FireDuration;
 			mElement.dotRemainingScaled = aTotal * Rules::DamageScale;
 			mElement.dotRateScaled = mElement.dotRemainingScaled / mElement.ticks;
+			mBurnHelmSplitCarry = 0;
 		}
 		else
 		{
@@ -14469,7 +14500,7 @@ void Zombie::SpreadPoisonOnDeath()
 }
 
 void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, ElementType theIncoming,
-	SeedType theSource, int theOwnerPlayerId)
+	SeedType theSource, int theOwnerPlayerId, uint8_t theBurnCarry)
 {
 	using Rules = ZombieElementComponent;
 	const int aCol = mBoard->PixelToGridXKeepOnBoard(mX + mWidth / 2, mY);
@@ -14480,6 +14511,9 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 			SpreadElementPoison(theSource, theOwnerPlayerId);
 		return;
 	}
+	// EndEnemyHexElement cleared the live slot. Settle the old burn with its own remainder.
+	if (thePrevious.type == ElementType::Fire)
+		mBurnHelmSplitCarry = theBurnCarry;
 	const int aPending = static_cast<int>(thePrevious.dotRemainingScaled / Rules::DamageScale);
 	{
 		LawnApp::CoopOperatorScope coopScope(*mApp, thePrevious.coopOperator);
@@ -14487,6 +14521,7 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 	}
 	if (thePrevious.type == ElementType::Fire)
 	{
+		mBurnHelmSplitCarry = 0;
 		if (theIncoming == ElementType::Ice)
 			mBoard->AddElementMist(aCol, mRow);
 		else if (!IsDeadOrDying())
@@ -14536,7 +14571,22 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 	theDamage = ApplyEnemyHexDamage(theDamage, false, false, false);
 	// Poison starts at the outer helmet, without running direct-hit modifiers or reactions.
 	if (theType == ElementType::Poison)
+	{
 		theDamage = TakeHelmetLayersDamage(theDamage, aFlags, theSource, theOwnerPlayerId, 0, true);
+	}
+	else if (theType == ElementType::Fire && (mExtraHelmHealth > 0 || (mHelmType != HELMTYPE_NONE && mHelmHealth > 0)))
+	{
+		// Exact 70/30 Bresenham split across both single bursts and 1-damage DOT ticks.
+		// Tier-2 shields (door/newspaper/ladder) are untouched; outer helm -> inner helm -> body overflow.
+		const int aScaledHelm = theDamage * 70 + mBurnHelmSplitCarry;
+		const int aHelmShare = aScaledHelm / 100;
+		mBurnHelmSplitCarry = static_cast<uint8_t>(aScaledHelm % 100);
+		const int aBodyShare = theDamage - aHelmShare;
+		const int aHelmOverflow = aHelmShare > 0
+			? TakeHelmetLayersDamage(aHelmShare, aFlags, theSource, theOwnerPlayerId, 0, true)
+			: 0;
+		theDamage = aBodyShare + aHelmOverflow;
+	}
 	if (theDamage <= 0 || IsDeadOrDying())
 		return;
 
@@ -15035,6 +15085,7 @@ void Zombie::ClearDeathStatus()
 	mElementSlots[1] = {};
 	mElementReactions = {};
 	mElementResistance = {};
+	mBurnHelmSplitCarry = 0;
 	mHasIceShroomAftershock = false;
 	mIceShroomOwnerPlayerId = -1;
 	mIceShroomDamageBonusPercent = 0;

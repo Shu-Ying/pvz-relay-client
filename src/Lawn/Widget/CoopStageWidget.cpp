@@ -104,6 +104,12 @@ Board::SpectatorGiftBankLayout CoopSpectatorGiftBank(const LawnApp& app, const R
 	return Board::ComputeSpectatorGiftBankLayout(safe, chatEntry, 0, 0, SEED_BANK_OFFSET_X_END, p2Count, bankHeight);
 }
 
+RelayCoop::GiftQuote P2GiftQuote(const RelayCoop::DualHudState& hud, const RelayCoop::SlotState& slot)
+{
+	return {slot.version, slot.seed, slot.imitater,
+		CoopStageWidget::CoopP2GiftBaseCost(hud, slot) + RelayClient::PlantGiftFee};
+}
+
 bool CanCoopP2GiftSlot(const RelayClient::RoomInfo& room, const RelayCoop::DualHudState& hud, int targetSeat, int slotIdx)
 {
 	if (room.observerSeat || targetSeat < 1 || targetSeat > room.capacity || targetSeat == room.self)
@@ -121,7 +127,7 @@ bool CanCoopP2GiftSlot(const RelayClient::RoomInfo& room, const RelayCoop::DualH
 		return false;
 	if (hud.giftHud)
 		return slotIdx < 16 && (hud.giftHud->giftableMask & (1u << slotIdx)) != 0;
-	const int giftTotal = CoopStageWidget::CoopP2GiftBaseCost(hud, slot) + RelayClient::PlantGiftFee;
+	const int giftTotal = P2GiftQuote(hud, slot).total;
 	return (slot.flags & 1) != 0 &&
 		(slot.maxCharges > 1 ? slot.charges > 0 : slot.cooldownTicks == 0) &&
 		slot.slotMachineTicks == 0 &&
@@ -356,6 +362,7 @@ void CoopStageWidget::ClearSelection()
 void CoopStageWidget::ClearSpectatorGiftState()
 {
 	mSpectatorGiftSlot = -1;
+	mSpectatorGiftQuote = {};
 	mSpectatorGiftView = 0;
 	mSpectatorGiftX = 0;
 	mSpectatorGiftY = 0;
@@ -1299,7 +1306,7 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 	{
 		const auto& hud = relay.CoopHud();
 		const int targetSeat = relay.SpectatorTarget();
-		const bool hover = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && mApp->GetDialogCount() == 0;
+		const bool hover = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && !mApp->HasVisibleDialog();
 		const auto [pool, roof] = GetCoopGridTerrain(room, hud, relay.ActiveCoopStream(now).background);
 		Board::CoopTeammateAt(*mApp, g, mMouseX, mMouseY, pool, roof);
 
@@ -1731,6 +1738,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 						if (CanCoopP2GiftSlot(relay.GetRoom(), *hud, targetSeat, slotIdx))
 						{
 							mSpectatorGiftSlot = slotIdx;
+							mSpectatorGiftQuote = P2GiftQuote(*hud, hud->slots[slotIdx]);
 							mSpectatorGiftView = targetSeat;
 							mSpectatorGiftX = x;
 							mSpectatorGiftY = y;
@@ -2137,13 +2145,14 @@ void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 	if (mSpectatorGiftSlot >= 0)
 	{
 		const int slotIdx = mSpectatorGiftSlot;
+		const auto quote = mSpectatorGiftQuote;
 		const int viewSeat = mSpectatorGiftView;
 		const bool dragged = mSpectatorGiftDragged;
 		ClearSpectatorGiftState();
 		if (mApp && mApp->mRelay && !mApp->mRelay->GetRoom().observerSeat &&
 			theBtnNum == 0 && theClickCount > 0 && !dragged &&
 			mApp->mRelay->SpectatorTarget() == viewSeat &&
-			mWidgetManager && mWidgetManager->mHasFocus && !mApp->GetDialogCount() && !mApp->IsLeavingRelayRoom())
+			mWidgetManager && mWidgetManager->mHasFocus && !mApp->HasVisibleDialog() && !mApp->IsLeavingRelayRoom())
 		{
 			auto& relay = *mApp->mRelay;
 			if (const auto& hud = relay.CoopHud(); hud && static_cast<size_t>(slotIdx) < hud->slots.size())
@@ -2151,7 +2160,8 @@ void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 				const auto bank = CoopSpectatorGiftBank(*mApp, &*hud);
 				const int hitSlot = Board::SpectatorGiftBankLayout::OwnedSlotAt(
 					bank.HitSlot(x, y), static_cast<int>(hud->slots.size()), RelayCoop::Role::P2);
-				if (hitSlot == slotIdx && CanCoopP2GiftSlot(relay.GetRoom(), *hud, viewSeat, slotIdx))
+				if (hitSlot == slotIdx && quote == P2GiftQuote(*hud, hud->slots[slotIdx]) &&
+					CanCoopP2GiftSlot(relay.GetRoom(), *hud, viewSeat, slotIdx))
 				{
 					std::string payload{
 						static_cast<char>(RelayCoop::InputAction::GiftCard),

@@ -32,6 +32,8 @@ constexpr const int MAX_ZOMBATAR_HEADS = 100;
 #include <map>
 #include <set>
 #include <string_view>
+#include <span>
+#include <utility>
 #include <vector>
 #include "../../ConstEnums.h"
 #include "../../SexyAppFramework/Common.h"
@@ -125,7 +127,7 @@ public:
 	void                DeleteUserFiles();
 	void                LoadDetails();
 	bool                SaveDetails(bool theAtomic = false);
-	bool                ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount);
+	bool                ApplyCoopCoinBatch(std::string_view theRoom, std::span<const std::pair<uint64_t, int>> credits);
 	struct CoopRefreshPayment { uint64_t match, sequence; int32_t cost; bool prepaid; };
 	const CoopRefreshPayment* PendingCoopRefresh(std::string_view room) const;
 	bool BeginCoopRefresh(std::string_view room, uint64_t match, uint64_t sequence, int cost);

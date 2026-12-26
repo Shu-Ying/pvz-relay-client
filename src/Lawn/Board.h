@@ -1330,9 +1330,9 @@ public:
 	GridItem*						GetActiveGroundArmorAt(int theCol, int theRow) const;
 	Rect							GetGroundArmorRect(int theCol, int theRow);
 	void							SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData);
-	bool							PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp);
+	bool							PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp, int theCurrentHp = -1);
 	bool							DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
-		DamageTag theDamageTag, bool theBypassShield, bool theHitsShieldAndHelm);
+		DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces);
 	bool							HasValidTargetZombieInRow(int theRow) const;
 	bool							ProgressMeterHasFlags();
 	bool					IsLastStandFinalStage();

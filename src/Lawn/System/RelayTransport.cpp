@@ -42,6 +42,7 @@ public:
 
 	bool Start() override
 	{
+		mConnectionRefused = false;
 		mSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		if (mSocket == INVALID_SOCKET)
 			return false;
@@ -54,16 +55,23 @@ public:
 			return false;
 		}
 		const int result = connect(mSocket, reinterpret_cast<const sockaddr*>(&mAddress), sizeof(mAddress));
-		if (result == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)
+		if (result == SOCKET_ERROR)
 		{
-			Close();
-			return false;
+			const int err = WSAGetLastError();
+			if (err != WSAEWOULDBLOCK)
+			{
+				if (err == WSAECONNREFUSED)
+					mConnectionRefused = true;
+				Close();
+				return false;
+			}
 		}
 		mConnecting = result == SOCKET_ERROR;
 		return true;
 	}
 
 	bool IsActive() const override { return mSocket != INVALID_SOCKET; }
+	bool WasConnectionRefused() const override { return mConnectionRefused; }
 	std::unique_ptr<RelayCoop::Channel> OpenCoop(bool frame, std::string_view room, std::string_view ticket, unsigned short port) override;
 
 	void StartCoopUdp(unsigned short port)
@@ -87,6 +95,14 @@ public:
 			const int result = select(0, nullptr, &writable, &errors, &instant);
 			if (result == SOCKET_ERROR || FD_ISSET(mSocket, &errors))
 			{
+				if (result != SOCKET_ERROR && FD_ISSET(mSocket, &errors))
+				{
+					int soErr = 0;
+					int soErrLen = sizeof(soErr);
+					if (getsockopt(mSocket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &soErrLen) == 0 &&
+						soErr == WSAECONNREFUSED)
+						mConnectionRefused = true;
+				}
 				Close();
 				return 0;
 			}
@@ -246,6 +262,7 @@ private:
 	std::uint32_t mLanV2UploadSeq = 0;
 	bool mWinsock = false;
 	bool mConnecting = false;
+	bool mConnectionRefused = false;
 	std::string mOutgoing;
 };
 

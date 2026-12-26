@@ -25,6 +25,16 @@ try {
     Set-Content -LiteralPath 'RelaySyncV2Tests.rsp' -Value ($arguments + $objects + $libs.Split(';')) -Encoding ascii
     link.exe '@RelaySyncV2Tests.rsp'
     if ($LASTEXITCODE) { throw 'Regression test link failed.' }
+    cargo +stable build --locked --manifest-path ..\..\server\Cargo.toml --target-dir ..\..\server\target --example gift_refund
+    if ($LASTEXITCODE) { throw 'Gift refund peer build failed.' }
+    $previousCoinClient = $env:PVZ_RUN_COIN_CLIENT
+    try {
+        $env:PVZ_RUN_COIN_CLIENT = '1'
+        cargo +stable test --locked --manifest-path ..\..\server\Cargo.toml --lib -- waiting_coin_client_round_trip --nocapture
+        if ($LASTEXITCODE) { throw 'Coin settlement client/server regression failed.' }
+    } finally {
+        $env:PVZ_RUN_COIN_CLIENT = $previousCoinClient
+    }
     .\RelaySyncV2Tests.exe
     if ($LASTEXITCODE) { throw 'Regression tests failed.' }
 } finally {

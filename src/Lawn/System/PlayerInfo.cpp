@@ -549,17 +549,27 @@ void PlayerInfo::AddCoins(int theAmount)
 	mCoins = std::clamp(mCoins, 0, MaxCoins);
 }
 
-bool PlayerInfo::ApplyCoopCoinBatch(std::string_view theRoom, uint64_t theBatch, int theAmount)
+bool PlayerInfo::ApplyCoopCoinBatch(std::string_view theRoom, std::span<const std::pair<uint64_t, int>> credits)
 {
-	if (theRoom.empty() || theRoom.size() > 128 || !theBatch || theAmount <= 0 || theAmount > MaxCoins)
+	if (theRoom.empty() || theRoom.size() > 128 || credits.empty() || credits.size() > 2)
 		return false;
+	uint64_t previous = 0;
+	for (const auto& [batch, amount] : credits)
+	{
+		if (batch <= previous || amount <= 0 || amount > MaxCoins)
+			return false;
+		previous = batch;
+	}
+	// One atomic file replacement covers the balance and receipt for both slots.
 	auto [aReceipt, anInserted] = mCoopCoinReceipts.try_emplace(std::string(theRoom), 0);
-	if (aReceipt->second >= theBatch)
+	if (aReceipt->second >= credits.back().first)
 		return true;
 	const auto anOldBatch = aReceipt->second;
 	const int anOldBalance = mCoins;
-	aReceipt->second = theBatch;
-	AddCoins(theAmount);
+	for (const auto& [batch, amount] : credits)
+		if (batch > anOldBatch)
+			AddCoins(amount);
+	aReceipt->second = credits.back().first;
 	if (SaveDetails(true))
 		return true;
 	mCoins = anOldBalance;

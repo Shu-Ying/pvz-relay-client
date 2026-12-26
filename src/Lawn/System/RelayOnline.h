@@ -12,6 +12,9 @@ class RelayTransport;
 namespace RelayOnline
 {
 int ProtocolVersion() noexcept;
+#if defined(_WIN32) && defined(PVZ_RELAY_ONLINE)
+std::unique_ptr<RelayTransport> CoinReplayForTest(std::size_t split, unsigned char scenario);
+#endif
 
 enum class Source : std::uint8_t { Manual, Remote, Cached };
 

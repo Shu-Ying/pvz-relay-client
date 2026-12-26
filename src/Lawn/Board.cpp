@@ -8093,6 +8093,7 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 				const auto* aPacket = static_cast<const SeedPacket*>(aPacketHit.mObject);
 				if (relay.CanGiftPlant(*this, target, aPacket->mIndex))
 				{
+					relay.BeginSpectatorGift(*aPacket);
 					mSpectatorGiftSlot = aPacket->mIndex;
 					mSpectatorGiftView = target;
 					mSpectatorGiftX = x;
@@ -8958,7 +8959,8 @@ void Board::MouseUp(int x, int y, int theClickCount)
 		int aRecipient = 0;
 		HitResult aPacketHit;
 		if (!mSpectatorGiftDragged && GiftBankHit(x, y, &aPacketHit) &&
-			static_cast<const SeedPacket*>(aPacketHit.mObject)->mIndex == aSlot)
+			static_cast<const SeedPacket*>(aPacketHit.mObject)->mIndex == aSlot &&
+			aRelay->MatchesSpectatorGift(*static_cast<const SeedPacket*>(aPacketHit.mObject)))
 			aRecipient = mSpectatorGiftView;
 		if (aRecipient)
 			mApp->PlaySample(aRelay->GiftPlant(*this, aRecipient, aSlot) ? SOUND_SEEDLIFT : SOUND_BUZZER);
@@ -22242,7 +22244,7 @@ void Board::SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorDat
 		mApp->PlayFoley(FoleyType::FOLEY_ZOMBIESPLASH);
 }
 
-bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp)
+bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp, int theCurrentHp)
 {
 	if (theMaxHp <= 0 || (theHelm == HELMTYPE_NONE && theShield == SHIELDTYPE_NONE))
 		return false;
@@ -22271,7 +22273,7 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 		GridItem* aExisting = GetActiveGroundArmorAt(aCol, aRow);
 		if (aExisting)
 		{
-			if (theHelm != HELMTYPE_NONE ? aExisting->AddGroundArmorHelm(theHelm, theMaxHp) : aExisting->AddGroundArmorShield(theShield, theMaxHp))
+			if (theHelm != HELMTYPE_NONE ? aExisting->AddGroundArmorHelm(theHelm, theMaxHp, theCurrentHp) : aExisting->AddGroundArmorShield(theShield, theMaxHp, theCurrentHp))
 				return true;
 			continue;
 		}
@@ -22286,8 +22288,8 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 		aItem->mRenderOrder = MakeRenderOrder(RenderLayer::RENDER_LAYER_GRAVE_STONE, aRow, 2);
 		aItem->mGroundArmor = {};
 		const bool aAdded = theHelm != HELMTYPE_NONE
-			? aItem->AddGroundArmorHelm(theHelm, theMaxHp)
-			: aItem->AddGroundArmorShield(theShield, theMaxHp);
+			? aItem->AddGroundArmorHelm(theHelm, theMaxHp, theCurrentHp)
+			: aItem->AddGroundArmorShield(theShield, theMaxHp, theCurrentHp);
 		if (!aAdded)
 		{
 			aItem->GridItemDie();
@@ -22299,7 +22301,7 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 }
 
 bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
-	DamageTag theDamageTag, bool theBypassShield, bool theHitsShieldAndHelm)
+	DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces)
 {
 	if (!theItem || !theItem->IsGroundArmorActive() || theRawDamage <= 0)
 		return false;
@@ -22326,21 +22328,8 @@ bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int 
 	theItem->NormalizeGroundArmorHelms();
 	bool aDealt = false;
 	bool aHitMetal = false;
-	auto applyToHelms = [&](int dmg) {
-		for (int i = 1; i >= 0 && dmg > 0; --i)
-		{
-			if (a.mHelmHp[i] <= 0)
-				continue;
-			const int aTake = std::min(a.mHelmHp[i], dmg);
-			a.mHelmHp[i] -= aTake;
-			dmg -= aTake;
-			aDealt = true;
-			if (a.mHelmType[i] == HELMTYPE_PAIL || a.mHelmType[i] == HELMTYPE_FOOTBALL)
-				aHitMetal = true;
-		}
-	};
 
-	if (theHitsShieldAndHelm)
+	if (theHitAllPieces)
 	{
 		if (a.mShieldHp > 0)
 		{
@@ -22349,25 +22338,38 @@ bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int 
 			if (a.mShieldType == SHIELDTYPE_DOOR)
 				aHitMetal = true;
 		}
-		applyToHelms(aDamage);
-	}
-	else if (theBypassShield)
-	{
-		applyToHelms(aDamage);
-	}
-	else
-	{
-		int aRem = aDamage;
-		if (a.mShieldHp > 0)
+		for (int i = 1; i >= 0; --i)
 		{
-			const int aTake = std::min(a.mShieldHp, aRem);
-			a.mShieldHp -= aTake;
-			aRem -= aTake;
+			if (a.mHelmHp[i] <= 0)
+				continue;
+			a.mHelmHp[i] = std::max(0, a.mHelmHp[i] - aDamage);
 			aDealt = true;
-			if (a.mShieldType == SHIELDTYPE_DOOR)
+			if (a.mHelmType[i] == HELMTYPE_PAIL || a.mHelmType[i] == HELMTYPE_FOOTBALL)
 				aHitMetal = true;
 		}
-		applyToHelms(aRem);
+	}
+	else if (theBypassShield && (a.mHelmHp[1] > 0 || a.mHelmHp[0] > 0))
+	{
+		const int idx = a.mHelmHp[1] > 0 ? 1 : 0;
+		a.mHelmHp[idx] = std::max(0, a.mHelmHp[idx] - aDamage);
+		aDealt = true;
+		if (a.mHelmType[idx] == HELMTYPE_PAIL || a.mHelmType[idx] == HELMTYPE_FOOTBALL)
+			aHitMetal = true;
+	}
+	else if (a.mShieldHp > 0)
+	{
+		a.mShieldHp = std::max(0, a.mShieldHp - aDamage);
+		aDealt = true;
+		if (a.mShieldType == SHIELDTYPE_DOOR)
+			aHitMetal = true;
+	}
+	else if (a.mHelmHp[1] > 0 || a.mHelmHp[0] > 0)
+	{
+		const int idx = a.mHelmHp[1] > 0 ? 1 : 0;
+		a.mHelmHp[idx] = std::max(0, a.mHelmHp[idx] - aDamage);
+		aDealt = true;
+		if (a.mHelmType[idx] == HELMTYPE_PAIL || a.mHelmType[idx] == HELMTYPE_FOOTBALL)
+			aHitMetal = true;
 	}
 
 	if (!aDealt)

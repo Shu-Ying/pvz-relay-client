@@ -450,68 +450,68 @@ inline Sexy::_Font* HudFont(int size)
 
 inline Sexy::_Font* BodyFont()
 {
-	return Detail::CachedUprightFont(0, 13, false, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedUprightFont(0, 13, false, HudFont(13));
 }
 
 inline Sexy::_Font* BodyFont(float scale)
 {
 	if (scale >= 0.999f)
 		return BodyFont();
-	return Detail::CachedScaledUprightFont(ScalePx(13, scale), false, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedScaledUprightFont(ScalePx(13, scale), false, HudFont(13));
 }
 
 inline Sexy::_Font* HeadingFont()
 {
-	return Detail::CachedUprightFont(1, 15, true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedUprightFont(1, 15, true, HudFont(15));
 }
 
 inline Sexy::_Font* HeadingFont(float scale)
 {
 	if (scale >= 0.999f)
 		return HeadingFont();
-	return Detail::CachedScaledUprightFont(ScalePx(15, scale), true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedScaledUprightFont(ScalePx(15, scale), true, HudFont(15));
 }
 
 inline Sexy::_Font* ButtonFont()
 {
-	return Detail::CachedUprightFont(2, 16, true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedUprightFont(2, 16, true, HudFont(15));
 }
 
 inline Sexy::_Font* ButtonFont(float scale)
 {
 	if (scale >= 0.999f)
 		return ButtonFont();
-	return Detail::CachedScaledUprightFont(ScalePx(16, scale), true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedScaledUprightFont(ScalePx(16, scale), true, HudFont(15));
 }
 
 inline Sexy::_Font* TitleFont()
 {
-	return Detail::CachedUprightFont(3, 19, true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedUprightFont(3, 19, true, HudFont(15));
 }
 
 inline Sexy::_Font* SmallFont()
 {
-	return Detail::CachedUprightFont(4, 11, false, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedUprightFont(4, 11, false, HudFont(13));
 }
 
 inline Sexy::_Font* SmallBoldFont()
 {
-	return Detail::CachedUprightFont(5, 11, true, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedUprightFont(5, 11, true, HudFont(13));
 }
 
 inline Sexy::_Font* CompactFont()
 {
-	return Detail::CachedScaledUprightFont(12, false, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedScaledUprightFont(12, false, HudFont(13));
 }
 
 inline Sexy::_Font* CardTitleFont()
 {
-	return Detail::CachedUprightFont(6, 14, true, Sexy::FONT_BRIANNETOD16);
+	return Detail::CachedUprightFont(6, 14, true, HudFont(15));
 }
 
 inline Sexy::_Font* MicroBoldFont()
 {
-	return Detail::CachedUprightFont(7, 10, true, Sexy::FONT_BRIANNETOD12);
+	return Detail::CachedUprightFont(7, 10, true, HudFont(13));
 }
 
 inline int BaselineY(int y, int h, Sexy::_Font* font)

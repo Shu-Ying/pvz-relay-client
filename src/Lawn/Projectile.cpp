@@ -218,7 +218,7 @@ void Projectile::DamageGroundArmorInPeaShockwave(Zombie* theDirectTarget, int th
 		if (!aGridItem || !aGridItem->IsGroundArmorActive())
 			continue;
 		if (GetCircleRectOverlap(anX, aY, aRules.radiusPx, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
-			mBoard->DamageGroundArmor(aGridItem, aArmorDamage, aFlags, anElement.Tag(), false, false);
+			mBoard->DamageGroundArmor(aGridItem, aArmorDamage, aFlags, DamageTag::Normal, false, true);
 	}
 }
 
@@ -826,6 +826,40 @@ void Projectile::CheckForCollision()
 				DoImpact(aZombie);
 			}
 		}
+		else if (mTargetZombieID == ZombieID::ZOMBIEID_NULL && mCobTargetRow >= 0)
+		{
+			const Rect aProjRect = GetProjectileRect();
+			auto overlapsArmor = [&](GridItem* aItem) {
+				if (!aItem || !aItem->IsGroundArmorActive())
+					return false;
+				const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				return GetRectOverlap(aProjRect, aArmorRect) >= 0 &&
+					aProjRect.mY + aProjRect.mHeight >= aArmorRect.mY &&
+					aProjRect.mY <= aArmorRect.mY + aArmorRect.mHeight;
+			};
+			GridItem* aHitArmor = mBoard->GetActiveGroundArmorAt(static_cast<int>(mCobTargetX), mCobTargetRow);
+			if (!overlapsArmor(aHitArmor))
+			{
+				aHitArmor = nullptr;
+				for (GridItem* aItem : mBoard->mGridItems)
+				{
+					if (overlapsArmor(aItem))
+					{
+						aHitArmor = aItem;
+						break;
+					}
+				}
+			}
+			if (aHitArmor)
+			{
+				unsigned int aFlags = GetDamageFlags(nullptr);
+				const int aDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, nullptr, false, aFlags);
+				mBoard->DamageGroundArmor(aHitArmor, aDamage, aFlags, DamageTag::Normal,
+					TestBit(aFlags, DAMAGE_BYPASSES_SHIELD), false);
+				mApp->AddPvzpParticle(mPosX - 3.0f, mPosY + 17.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_PEA_SPLAT);
+				Die();
+			}
+		}
 		return;
 	}
 
@@ -886,6 +920,17 @@ void Projectile::CheckForCollision()
 		return;
 	}
 
+	const bool aPiercing = remainingPierces > 0 || IsBarragePea() || mIsGoldStar || IsIceLance();
+	std::vector<unsigned int> aPreArmorIds;
+	if (aPiercing)
+	{
+		for (GridItem* aGridItem : mBoard->mGridItems)
+		{
+			if (aGridItem && aGridItem->IsGroundArmorActive())
+				aPreArmorIds.push_back(mBoard->mGridItems.DataArrayGetID(aGridItem));
+		}
+	}
+
 	while (Zombie* aZombie = FindCollisionTarget())
 	{
 		if (aZombie->mOnHighGround && CantHitHighGround())
@@ -903,10 +948,11 @@ void Projectile::CheckForCollision()
 		const Rect aProjRect = GetProjectileRect();
 		const bool aStarLike = mProjectileType == ProjectileType::PROJECTILE_STAR ||
 			mMotionType == ProjectileMotion::MOTION_STAR;
-		const bool aPiercing = remainingPierces > 0 || IsBarragePea() || mIsGoldStar || IsIceLance();
 		for (GridItem* aGridItem : mBoard->mGridItems)
 		{
 			if (!aGridItem || !aGridItem->IsGroundArmorActive())
+				continue;
+			if (aPiercing && std::ranges::find(aPreArmorIds, mBoard->mGridItems.DataArrayGetID(aGridItem)) == aPreArmorIds.end())
 				continue;
 			if (!aStarLike && aGridItem->mGridY != mRow)
 				continue;
@@ -927,8 +973,8 @@ void Projectile::CheckForCollision()
 			unsigned int aFlags = GetDamageFlags(nullptr);
 			if (aPiercing)
 				SetBit(aFlags, DAMAGE_AREA_OR_PIERCING, true);
-			const int aDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, false, nullptr, false, aFlags);
-			mBoard->DamageGroundArmor(aGridItem, aDamage, aFlags, GetDirectDamageTag(),
+			const int aDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, nullptr, false, aFlags);
+			mBoard->DamageGroundArmor(aGridItem, aDamage, aFlags, DamageTag::Normal,
 				TestBit(aFlags, DAMAGE_BYPASSES_SHIELD), false);
 
 			if (IsBarragePea())
@@ -1240,6 +1286,53 @@ void Projectile::DoSplashDamage(Zombie* theZombie)
 
 	const DamageTag aDirectTag = GetDirectDamageTag();
 	const bool aFamilySplash = aMelon && mFamilyElement.type != ElementType::None;
+	// Damage pre-existing ground armor before zombies so newly dropped armor from killed zombies is never splashed.
+	if (aMelon)
+	{
+		const Rect aProjRect = GetProjectileRect();
+		const int aExtraRadius = mIsGiantMelon ? MelonPultStars::GiantSplashBonusPx : 0;
+		const int aImpactX = static_cast<int>(mPosX) + (aProjRect.mX - mX) + aProjRect.mWidth / 2;
+		const int aImpactCol = mBoard->PixelToGridXKeepOnBoard(aImpactX, mY);
+		const int aLaneHeight = mBoard->GridToPixelY(aImpactCol, 1) - mBoard->GridToPixelY(aImpactCol, 0);
+		unsigned int aArmorSplashFlags = GetDamageFlags(nullptr);
+		SetBit(aArmorSplashFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD), true);
+		SetBit(aArmorSplashFlags, DAMAGE_AREA_OR_PIERCING, true);
+		SetBit(aArmorSplashFlags, static_cast<int>(DamageFlags::DAMAGE_CAN_PLANT_CRIT), false);
+		for (GridItem* aGridItem : mBoard->mGridItems)
+		{
+			if (!aGridItem || !aGridItem->IsGroundArmorActive())
+				continue;
+			const Rect aArmorRect = mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY);
+			const int aArmorCenterX = aArmorRect.mX + aArmorRect.mWidth / 2;
+			const int aRowDev = aGridItem->mGridY - mRow;
+			if (std::abs(aArmorCenterX - aImpactX) > 3 * LAWN_TILE_WIDTH / 2 + aExtraRadius ||
+				std::abs(aRowDev) * aLaneHeight > 3 * aLaneHeight / 2 + aExtraRadius)
+				continue;
+			const bool aDirectArmorTile = (theZombie == nullptr && aRowDev == 0 && aGridItem->mGridX == aImpactCol);
+			const int aBase = aDirectArmorTile ? aOriginalDamage : aSplashDamage;
+			if (aBase <= 0)
+				continue;
+			const int aArmorDmg = mBoard->RelayProjectileDamage(aBase, this, aDirectArmorTile, nullptr, false, aArmorSplashFlags);
+			mBoard->DamageGroundArmor(aGridItem, aArmorDmg, aArmorSplashFlags, DamageTag::Normal, true, true);
+		}
+	}
+	else if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL && theZombie != nullptr && aSplashDamage > 0)
+	{
+		Rect aSplashRect = GetProjectileRect();
+		aSplashRect.mWidth = 100;
+		unsigned int aArmorSplashFlags = GetDamageFlags(nullptr);
+		SetBit(aArmorSplashFlags, static_cast<int>(DamageFlags::DAMAGE_BYPASSES_SHIELD), true);
+		SetBit(aArmorSplashFlags, DAMAGE_AREA_OR_PIERCING, true);
+		SetBit(aArmorSplashFlags, static_cast<int>(DamageFlags::DAMAGE_CAN_PLANT_CRIT), false);
+		const int aArmorDmg = mBoard->RelayProjectileDamage(aSplashDamage, this, false, nullptr, false, aArmorSplashFlags);
+		for (GridItem* aGridItem : mBoard->mGridItems)
+		{
+			if (!aGridItem || !aGridItem->IsGroundArmorActive() || aGridItem->mGridY != mRow)
+				continue;
+			if (GetRectOverlap(aSplashRect, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)) >= 0)
+				mBoard->DamageGroundArmor(aGridItem, aArmorDmg, aArmorSplashFlags, DamageTag::Normal, true, true);
+		}
+	}
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
@@ -1417,7 +1510,31 @@ void Projectile::UpdateLobMotion()
 	}
 
 	const bool hitGround = mPosZ > 80.0f;
-	if (aZombie == nullptr && aPlant == nullptr && !hitGround && !anAimedBasketball)
+	GridItem* aGroundArmor = nullptr;
+	if (aZombie == nullptr && aPlant == nullptr && !anAimedBasketball &&
+		mProjectileType != ProjectileType::PROJECTILE_BASKETBALL &&
+		mProjectileType != ProjectileType::PROJECTILE_ZOMBIE_PEA &&
+		(mPosZ >= 10.0f || hitGround))
+	{
+		const Rect aProjRect = GetProjectileRect();
+		const int aProjCenterX = aProjRect.mX + aProjRect.mWidth / 2;
+		int aBestDist = INT_MAX;
+		for (GridItem* aItem : mBoard->mGridItems)
+		{
+			if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != mRow)
+				continue;
+			const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+			if (GetRectOverlap(aProjRect, aArmorRect) < 0)
+				continue;
+			const int aDist = std::abs((aArmorRect.mX + aArmorRect.mWidth / 2) - aProjCenterX);
+			if (aDist < aBestDist)
+			{
+				aBestDist = aDist;
+				aGroundArmor = aItem;
+			}
+		}
+	}
+	if (aZombie == nullptr && aPlant == nullptr && aGroundArmor == nullptr && !hitGround && !anAimedBasketball)
 	{
 		return;
 	}
@@ -1450,6 +1567,13 @@ void Projectile::UpdateLobMotion()
 	}
 	else
 	{
+		if (aZombie == nullptr && aGroundArmor != nullptr && !IsMelonProjectile())
+		{
+			unsigned int aFlags = GetDamageFlags(nullptr);
+			const int aDamage = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, nullptr, false, aFlags);
+			mBoard->DamageGroundArmor(aGroundArmor, aDamage, aFlags, DamageTag::Normal,
+				TestBit(aFlags, DAMAGE_BYPASSES_SHIELD), false);
+		}
 		DoImpact(aZombie);
 	}
 }
@@ -1497,6 +1621,54 @@ void Projectile::UpdateNormalMotion()
 			mVelX = aMotion.x;
 			mVelY = aMotion.y;
 			mRotation = -atan2(mVelY, mVelX);
+		}
+		else if (mTargetZombieID == ZombieID::ZOMBIEID_NULL && mCobTargetRow >= 0)
+		{
+			GridItem* aArmor = mBoard->GetActiveGroundArmorAt(static_cast<int>(mCobTargetX), mCobTargetRow);
+			if (!aArmor)
+			{
+				float aBestDistSq = FLT_MAX;
+				for (GridItem* aItem : mBoard->mGridItems)
+				{
+					if (!aItem || !aItem->IsGroundArmorActive())
+						continue;
+					const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+					const float aDx = (aArmorRect.mX + aArmorRect.mWidth * 0.5f) - (mPosX + mWidth * 0.5f);
+					const float aDy = (aArmorRect.mY + aArmorRect.mHeight * 0.5f) - (mPosY + mHeight * 0.5f);
+					const float aDistSq = aDx * aDx + aDy * aDy;
+					if (aDistSq < aBestDistSq)
+					{
+						aBestDistSq = aDistSq;
+						aArmor = aItem;
+					}
+				}
+				if (aArmor)
+				{
+					mCobTargetX = static_cast<float>(aArmor->mGridX);
+					mCobTargetRow = aArmor->mGridY;
+				}
+				else
+				{
+					mCobTargetX = -1.0f;
+					mCobTargetRow = -1;
+				}
+			}
+			if (aArmor)
+			{
+				const Rect aArmorRect = mBoard->GetGroundArmorRect(aArmor->mGridX, aArmor->mGridY);
+				SexyVector2 aTargetCenter(aArmorRect.mX + aArmorRect.mWidth * 0.5f, aArmorRect.mY + aArmorRect.mHeight * 0.5f);
+				SexyVector2 aProjectileCenter(mPosX + mWidth * 0.5f, mPosY + mHeight * 0.5f);
+				SexyVector2 aToTarget = (aTargetCenter - aProjectileCenter).Normalize();
+				SexyVector2 aMotion(mVelX, mVelY);
+				aMotion += aToTarget * std::max(0.08f, 0.002f * mProjectileAge);
+				if (aMotion.Magnitude() < 1e-4f)
+					aMotion = aToTarget;
+				aMotion = aMotion.Normalize();
+				aMotion *= CattailSpikeBaseSpeed;
+				mVelX = aMotion.x;
+				mVelY = aMotion.y;
+				mRotation = -atan2(mVelY, mVelX);
+			}
 		}
 
 		const float aSpeedScale = 1.0f + mCattailSpikeSpeedPercent / 100.0f;
@@ -2289,6 +2461,25 @@ void Projectile::UpdateBloomerang()
 	auto& hits = mReturning ? mHitSetBack : mHitSetOut;
 	auto end = hits.begin() + mPassLimit;
 	auto next = std::find(hits.begin(), end, ZOMBIEID_NULL);
+	for (GridItem* aGridItem : mBoard->mGridItems)
+	{
+		if (!aGridItem || !aGridItem->IsGroundArmorActive() || aGridItem->mGridY != mRow)
+			continue;
+		if (aGridItem->mGridX < 0 || aGridItem->mGridX >= MAX_GRID_SIZE_X)
+			continue;
+		if ((mGroundArmorHitCols & static_cast<uint16_t>(1u << aGridItem->mGridX)) != 0)
+			continue;
+		const Rect aArmorRect = mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY);
+		if (mPosX + 12 < aArmorRect.mX || mPosX - 12 > aArmorRect.mX + aArmorRect.mWidth)
+			continue;
+		mGroundArmorHitCols |= static_cast<uint16_t>(1u << aGridItem->mGridX);
+		unsigned int aFlags = GetDamageFlags(nullptr);
+		SetBit(aFlags, DAMAGE_BYPASSES_SHIELD, true);
+		SetBit(aFlags, DAMAGE_AREA_OR_PIERCING, true);
+		const int aDamage = mBoard->RelayProjectileDamage(mPassDamage, this, true, nullptr, false, aFlags);
+		mBoard->DamageGroundArmor(aGridItem, aDamage, aFlags, DamageTag::Normal, true, true);
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangHit);
+	}
 	for (Zombie* z : mBoard->mZombies)
 	{
 		if (next == end) break;
@@ -2319,25 +2510,6 @@ void Projectile::UpdateBloomerang()
 				hit->OverrideScale(0.5f, 0.5f);
 			}
 		}
-	}
-	for (GridItem* aGridItem : mBoard->mGridItems)
-	{
-		if (!aGridItem || !aGridItem->IsGroundArmorActive() || aGridItem->mGridY != mRow)
-			continue;
-		if (aGridItem->mGridX < 0 || aGridItem->mGridX >= MAX_GRID_SIZE_X)
-			continue;
-		if ((mGroundArmorHitCols & static_cast<uint16_t>(1u << aGridItem->mGridX)) != 0)
-			continue;
-		const Rect aArmorRect = mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY);
-		if (mPosX + 12 < aArmorRect.mX || mPosX - 12 > aArmorRect.mX + aArmorRect.mWidth)
-			continue;
-		mGroundArmorHitCols |= static_cast<uint16_t>(1u << aGridItem->mGridX);
-		unsigned int aFlags = GetDamageFlags(nullptr);
-		SetBit(aFlags, DAMAGE_BYPASSES_SHIELD, true);
-		SetBit(aFlags, DAMAGE_AREA_OR_PIERCING, true);
-		const int aDamage = mBoard->RelayProjectileDamage(mPassDamage, this, true, nullptr, false, aFlags);
-		mBoard->DamageGroundArmor(aGridItem, aDamage, aFlags, GetDirectDamageTag(), true, false);
-		mApp->PlayExtensionAudio(ExtensionAudio::Slot::BloomerangHit);
 	}
 	const int aOriginRow = mOriginRow >= 0 ? mOriginRow : mRow;
 	const bool aCrossedOrigin = mReturning && mRow == aOriginRow && aPrevX > mOriginX && mPosX <= mOriginX;

@@ -250,6 +250,7 @@ public:
 	ElementSlot                     mElementSlots[2]{};
 	int32_t                         mIceShroomOwnerPlayerId = -1;
 	uint8_t                         mIceShroomCoopOperator = 0;
+	uint8_t                         mBurnHelmSplitCarry = 0;
 	int64_t                         mIceShroomDamageBonusPercent = 0;
 	uint64_t                        mIceShroomRelaySequence = 0;
 	int32_t                         mFrostPulseCooldown = 0;
@@ -606,7 +607,7 @@ public:
 	void                            UpdateElement();
 	void                            SpreadPoisonOnDeath();
 	void                            SpreadElementPoison(SeedType theSource, int theOwnerPlayerId);
-	void                            ResolveElementReaction(const ZombieElementComponent& thePrevious, ElementType theIncoming, SeedType theSource, int theOwnerPlayerId);
+	void                            ResolveElementReaction(const ZombieElementComponent& thePrevious, ElementType theIncoming, SeedType theSource, int theOwnerPlayerId, uint8_t theBurnCarry);
 	int                             TakeHelmetLayersDamage(int theDamage, unsigned int theFlags, SeedType theSource,
 		int theOwnerPlayerId, uint64_t theRelayIceSequence, bool theDelayedElement = false);
 	void                            ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerPlayerId, ElementType theType);

@@ -352,6 +352,7 @@ public:
 	bool IsRoom() const;
 	bool IsRoomConnected() const;
 	bool IsRoomClosed() const;
+	uint64_t CoinDrainDeadline() const;
 	const RoomInfo& GetRoom() const;
 	const KickVote& GetKickVote() const;
 	void UpdateCoop(RelayCoop::Phase phase, Board* theBoard, LawnApp& theApp);
@@ -495,6 +496,8 @@ public:
 	bool GiftSun(Board& theBoard, int theSeat, int sender = 0);
 	void ShareColonySun();
 	void ShareIceShroomCast(const IceShroomCast& theCast);
+	void BeginSpectatorGift(const class SeedPacket& packet);
+	bool MatchesSpectatorGift(const class SeedPacket& packet) const;
 	bool CanGiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1, int sender = 0) const;
 	bool GiftPlant(Board& theBoard, int theSeat, int theSpectatorSlot = -1, int sender = 0);
 	int ReservedSun(int sender = -1) const;
@@ -506,8 +509,13 @@ public:
 	static bool RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std::string& outError);
 	static bool RunObserverEnemyHexVoteExitSelfTest(std::string& outError);
 	static bool RunColumnAndCloudResumeSelfTest(Board& board, std::string& outError);
+#if defined(_WIN32) && defined(PVZ_RELAY_ONLINE)
+	static bool ReplayCoinSettlementForTest(size_t split, bool expectSave, std::string_view reason = "COOP_HOST_KICKED");
+	static bool ResumeCoinSettlementForTest(int port, std::string_view reason, bool expectSave);
+#endif
 	static bool RunKickVoteSelfTest(std::string& outError);
-	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError);
+	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
+		bool (*exchangeGift)(std::string_view, std::string&, std::string&));
 
 private:
 	struct State;

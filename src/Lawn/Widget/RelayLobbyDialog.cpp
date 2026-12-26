@@ -809,7 +809,7 @@ RelayLobbyDialog::LobbyLayout RelayLobbyDialog::ComputeLobbyLayout() const
 	// Determine notice text for Room List view so listBox height adapts cleanly.
 	out.noticeText = mApp->mRelayLobbyNotice;
 	out.noticeIsError = !out.noticeText.empty();
-	if (mLeavingRoom)
+	if (IsLeaving())
 	{
 		out.noticeText = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
 		out.noticeIsError = false;
@@ -1083,7 +1083,7 @@ void RelayLobbyDialog::Update()
 		mApp->CheckRelayVersionError(anError);
 		if (aRelay.IsRoomClosed() || aRelay.GetStatus() == RelayClient::Status::Rejected)
 		{
-			if (!mLeavingRoom)
+			if (!IsLeaving())
 			{
 #ifdef PVZ_RELAY_ONLINE
 				if (!aRelay.GetRoom().serverAddress.empty() && (anError == "VERSION" || anError == "VERSION_OUTDATED" || anError == "TIMEOUT"))
@@ -2012,8 +2012,8 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	const auto layout = ComputeWaitingRoomLayout(thePanel, theRoom);
 	const int mx = mWidgetManager ? mWidgetManager->mLastMouseX - mX : -1;
 	const int my = mWidgetManager ? mWidgetManager->mLastMouseY - mY : -1;
-	const bool isWaiting = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && theRoom.phase == 'W';
-	const bool canBrowseInLobby = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
+	const bool isWaiting = !IsLeaving() && mApp->mRelay && mApp->mRelay->IsRoomConnected() && theRoom.phase == 'W';
+	const bool canBrowseInLobby = !IsLeaving() && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
 		(theRoom.phase == 'W' || theRoom.phase == 'F');
 	const auto* hostMember = SeatMember(theRoom, theRoom.host);
 	const std::string hostName = hostMember ? PlayerName(*mApp, *hostMember)
@@ -2244,7 +2244,7 @@ void RelayLobbyDialog::DrawWaitingRoom(Graphics* g, const Rect& thePanel, const 
 	else
 	{
 		std::string aPrompt;
-		if (mLeavingRoom)
+		if (IsLeaving())
 			aPrompt = mApp->GetString("RELAY_MATCH_ENDING", "Leaving the room...");
 		else if (!mApp->mRelay->IsRoomConnected())
 			aPrompt = mApp->GetString("RELAY_MATCH_PICK_RECONNECT", "Reconnecting to the room...");
@@ -2643,6 +2643,11 @@ const RelayLobbyDialog::RoomListing* RelayLobbyDialog::SelectedRoom() const
 	return aRoom == mRooms.end() ? nullptr : &*aRoom;
 }
 
+bool RelayLobbyDialog::IsLeaving() const
+{
+	return mLeavingRoom || (mApp && mApp->IsLeavingRelayRoom());
+}
+
 void RelayLobbyDialog::UpdateRoomControls()
 {
 	const auto lobbyLayout = ComputeLobbyLayout();
@@ -2654,8 +2659,8 @@ void RelayLobbyDialog::UpdateRoomControls()
 	const bool isObserver = isInRoom && aRoom->observerSeat != 0;
 	const bool isPartner = isInRoom && aRoom->coopRole == RelayCoop::Role::P2;
 	const bool isHost = isInRoom && !isPartner && aRoom->self == aRoom->host;
-	const bool isConnected = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
-	const bool canBrowseInLobby = !mLeavingRoom && isInRoom && mApp->mRelay->IsRoomConnected() &&
+	const bool isConnected = !IsLeaving() && isInRoom && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
+	const bool canBrowseInLobby = !IsLeaving() && isInRoom && mApp->mRelay->IsRoomConnected() &&
 		(aRoom->phase == 'W' || aRoom->phase == 'F');
 	const bool isBrowsing = !mApp->mRelay && !mAvatarPickerOpen;
 	const bool isLoading = mApp->mRelay && !isInRoom;
@@ -2798,7 +2803,7 @@ void RelayLobbyDialog::UpdateRoomControls()
 	LabelButton(*mLawnNoButton, isInRoom ? (isHost && !isOnlineRoom ? mApp->GetString("RELAY_DISSOLVE_ROOM", "Close Room")
 		: mApp->GetString("RELAY_MATCH_ROOM_LEAVE", "Leave Room")) : isLoading ? mApp->GetString("BUTTON_CANCEL", "Cancel")
 		: mApp->GetString("RELAY_LOBBY_BACK", "Back"));
-	ShowButton(*mLawnNoButton, true, !mLeavingRoom);
+	ShowButton(*mLawnNoButton, true, !IsLeaving());
 	LabelButton(*mLawnYesButton, !isInRoom ? ""
 		: isHost ? mApp->GetString("RELAY_ROOM_START", "Start Match")
 		: aSelf && aSelf->ready
@@ -3015,7 +3020,7 @@ void RelayLobbyDialog::ClearSeatSelection()
 void RelayLobbyDialog::SelectSeat(int theSeat)
 {
 	const auto* aRoom = WaitingRoom();
-	if (!aRoom || theSeat > aRoom->capacity || !mApp->mRelay->IsRoomConnected() || mLeavingRoom ||
+	if (!aRoom || theSeat > aRoom->capacity || !mApp->mRelay->IsRoomConnected() || IsLeaving() ||
 		(aRoom->phase != 'W' && aRoom->phase != 'F'))
 		return;
 
@@ -3067,7 +3072,7 @@ void RelayLobbyDialog::SelectSeat(int theSeat)
 void RelayLobbyDialog::ActivateRoomChoice(bool theSecond)
 {
 	const auto* aRoom = WaitingRoom();
-	if (!aRoom || !mApp->mRelay->IsRoomConnected() || mLeavingRoom)
+	if (!aRoom || !mApp->mRelay->IsRoomConnected() || IsLeaving())
 		return;
 	if (aRoom->phase != 'W')
 	{
@@ -3303,8 +3308,8 @@ void RelayLobbyDialog::MouseDown(int x, int y, int theClickCount)
 	else if (const auto* aRoom = WaitingRoom(); aRoom && !mShowingProfile)
 	{
 		const auto layout = ComputeWaitingRoomLayout(aPanel, *aRoom);
-		const bool isWaiting = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
-		const bool canBrowseInLobby = !mLeavingRoom && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
+		const bool isWaiting = !IsLeaving() && mApp->mRelay && mApp->mRelay->IsRoomConnected() && aRoom->phase == 'W';
+		const bool canBrowseInLobby = !IsLeaving() && mApp->mRelay && mApp->mRelay->IsRoomConnected() &&
 			(aRoom->phase == 'W' || aRoom->phase == 'F');
 		if (canBrowseInLobby && layout.settingsBtn.Contains(x, y))
 		{
@@ -3627,7 +3632,7 @@ void RelayLobbyDialog::ButtonDepress(int theId)
 			UpdateRoomControls();
 			return;
 		}
-		if (mLeavingRoom)
+		if (IsLeaving())
 			return;
 		if (mApp->mRelay)
 		{

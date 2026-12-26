@@ -40,6 +40,10 @@ extern "C"
 	void pvz_online_peer_free(PvzOnlinePeer* peer);
 	bool pvz_online_peer_cancel_and_check_create(const PvzOnlinePeer* peer);
 	std::ptrdiff_t pvz_online_peer_poll(PvzOnlinePeer* peer, unsigned char* buffer, std::size_t length);
+	std::uint8_t pvz_online_peer_drain_state(const PvzOnlinePeer* peer);
+#ifdef _WIN32
+	PvzOnlinePeer* pvz_online_peer_coin_replay(std::size_t split, unsigned char scenario);
+#endif
 	bool pvz_online_peer_send(PvzOnlinePeer* peer, const unsigned char* bytes, std::size_t length);
 	std::size_t pvz_online_peer_capacity(PvzOnlinePeer* peer);
 	void pvz_online_spectate_update(PvzOnlinePeer* peer, std::uint64_t match, std::uint8_t seat,
@@ -215,6 +219,9 @@ private:
 class OnlineTransport final : public RelayTransport
 {
 public:
+#ifdef _WIN32
+	OnlineTransport(std::size_t split, unsigned char scenario) { mPeer.reset(pvz_online_peer_coin_replay(split, scenario)); }
+#endif
 	OnlineTransport(const Server& server, RelayCloudSave::CreateOptions cloud)
 		: mServer(server), mCloud(std::move(cloud)) {}
 
@@ -254,6 +261,9 @@ public:
 			Close();
 		return count > 0 ? static_cast<std::size_t>(count) : 0;
 	}
+
+	bool IsDraining() const override { return mPeer && pvz_online_peer_drain_state(mPeer.get()) != 0; }
+	bool HasBufferedReplies() const override { return mPeer && pvz_online_peer_drain_state(mPeer.get()) == 2; }
 
 	std::size_t SendCapacity() const override { return mPeer ? pvz_online_peer_capacity(mPeer.get()) : 0; }
 
@@ -380,6 +390,13 @@ private:
 };
 #endif
 }
+
+#if defined(_WIN32) && defined(PVZ_RELAY_ONLINE)
+std::unique_ptr<RelayTransport> CoinReplayForTest(std::size_t split, unsigned char scenario)
+{
+	return std::make_unique<OnlineTransport>(split, scenario);
+}
+#endif
 
 bool Load(std::vector<SavedServer>& entries, std::string& error)
 {

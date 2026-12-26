@@ -129,6 +129,7 @@ private:
 	int mTrackDrag = -1;
 	int mTrackStartY = 0;
 	uint64_t mTrackStartMs = 0;
+	RelayCoop::GiftQuote mSpectatorGiftQuote{};
 	int mSpectatorGiftSlot = -1;
 	int mSpectatorGiftView = 0;
 	int mSpectatorGiftX = 0, mSpectatorGiftY = 0;

@@ -998,7 +998,7 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 			if (mSeedType == SeedType::SEED_FUMESHROOM ? aRowDiff != 0 : aRowDiff > 1)
 				continue;
 			if (GetRectOverlap(aAttackRect, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)) >= 0)
-				mBoard->DamageGroundArmor(aGridItem, aDamage, aArmorHitFlags, DamageTag::Normal, true, false);
+				mBoard->DamageGroundArmor(aGridItem, aDamage, aArmorHitFlags, DamageTag::Normal, true, true);
 		}
 	}
 
@@ -1060,8 +1060,9 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 
 GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 {
-	if (!mBoard || mBoard->HasValidTargetZombieInRow(theRow))
+	if (!mBoard)
 		return nullptr;
+	bool aIsLobber = false;
 	switch (mSeedType)
 	{
 	case SeedType::SEED_PEASHOOTER:
@@ -1075,32 +1076,77 @@ GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 	case SeedType::SEED_PUFFSHROOM:
 	case SeedType::SEED_SEASHROOM:
 	case SeedType::SEED_SCAREDYSHROOM:
+	case SeedType::SEED_FUMESHROOM:
+	case SeedType::SEED_GLOOMSHROOM:
 	case SeedType::SEED_BLOOMERANG:
+	case SeedType::SEED_CATTAIL:
+		break;
+	case SeedType::SEED_CABBAGEPULT:
+	case SeedType::SEED_KERNELPULT:
+	case SeedType::SEED_MELONPULT:
+	case SeedType::SEED_WINTERMELON:
+		aIsLobber = true;
 		break;
 	case SeedType::SEED_CACTUS:
 		if (thePlantWeapon != PlantWeapon::WEAPON_SECONDARY)
+			return nullptr;
+		if (FindTargetZombie(theRow, PlantWeapon::WEAPON_PRIMARY) != nullptr)
 			return nullptr;
 		break;
 	default:
 		return nullptr;
 	}
 
+	if (FindTargetZombie(theRow, thePlantWeapon) != nullptr)
+		return nullptr;
+
 	const Rect aAttackRect = GetPlantAttackRect(thePlantWeapon);
+	const bool aSkipRoofFlat = mBoard->StageHasRoof() && mPlantCol <= 4 && !aIsLobber &&
+		mSeedType != SeedType::SEED_FUMESHROOM && mSeedType != SeedType::SEED_GLOOMSHROOM &&
+		mSeedType != SeedType::SEED_CATTAIL;
+
 	GridItem* aBest = nullptr;
+	if (mSeedType == SeedType::SEED_CATTAIL)
+	{
+		float aBestDistSq = FLT_MAX;
+		const float aOriginX = mX + 40.0f;
+		const float aOriginY = mY + 40.0f;
+		for (GridItem* aItem : mBoard->mGridItems)
+		{
+			if (!aItem || !aItem->IsGroundArmorActive())
+				continue;
+			const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+			const float aDx = (aArmorRect.mX + aArmorRect.mWidth * 0.5f) - aOriginX;
+			const float aDy = (aArmorRect.mY + aArmorRect.mHeight * 0.5f) - aOriginY;
+			const float aDistSq = aDx * aDx + aDy * aDy;
+			if (aDistSq < aBestDistSq)
+			{
+				aBestDistSq = aDistSq;
+				aBest = aItem;
+			}
+		}
+		return aBest;
+	}
+
 	int aBestDist = INT_MAX;
+	int aBestRowDiff = INT_MAX;
 	for (GridItem* aItem : mBoard->mGridItems)
 	{
-		if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != theRow)
+		if (!aItem || !aItem->IsGroundArmorActive())
 			continue;
-		if (mBoard->StageHasRoof() && mPlantCol <= 4 && aItem->mGridX > 4)
+		const int aRowDiff = std::abs(aItem->mGridY - (mSeedType == SeedType::SEED_GLOOMSHROOM ? mRow : theRow));
+		if (mSeedType == SeedType::SEED_GLOOMSHROOM ? aRowDiff > 1 : aRowDiff != 0)
+			continue;
+		if (aSkipRoofFlat && aItem->mGridX > 4)
 			continue;
 		const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
 		if (GetRectOverlap(aAttackRect, aArmorRect) < 0)
 			continue;
 		const int aDist = std::abs(aItem->mGridX - mPlantCol);
-		if (aDist < aBestDist)
+		if (aDist < aBestDist || (aDist == aBestDist && aRowDiff < aBestRowDiff))
 		{
 			aBestDist = aDist;
+			aBestRowDiff = aRowDiff;
 			aBest = aItem;
 		}
 	}
@@ -1344,10 +1390,16 @@ void Plant::UpdateThreepeaterHeads()
 	}
 }
 
-bool Plant::FindStarFruitTarget()
+bool Plant::FindStarFruitTarget(bool* outHasZombieTarget)
 {
+	if (outHasZombieTarget)
+		*outHasZombieTarget = false;
 	if (mRecentlyEatenCountdown > 0)
+	{
+		if (outHasZombieTarget)
+			*outHasZombieTarget = true;
 		return true;
+	}
 
 	int aDamageRangeFlags = GetDamageRangeFlags(PlantWeapon::WEAPON_PRIMARY);
 	int aCenterStarX = mX + 40;
@@ -1360,13 +1412,18 @@ bool Plant::FindStarFruitTarget()
 		Rect aZombieRect = aZombie->GetZombieRect();
 		if (aZombie->EffectedByDamage(aDamageRangeFlags) || aZombie->CanHitVaseDrop(aDamageRangeFlags))
 		{
-			if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS && mPlantCol >= 5)
+			auto foundZombie = [&]() {
+				if (outHasZombieTarget)
+					*outHasZombieTarget = true;
 				return true;
+			};
+			if (aZombie->mZombieType == ZombieType::ZOMBIE_BOSS && mPlantCol >= 5)
+				return foundZombie();
 
 			if (aZombie->mRow == mRow)
 			{
 				if (aZombieRect.mX + aZombieRect.mWidth < aCenterStarX)
-					return true;
+					return foundZombie();
 			}
 			else
 			{
@@ -1376,7 +1433,7 @@ bool Plant::FindStarFruitTarget()
 				float aProjectileTime = Distance2D(aCenterStarX, aCenterStarY, aZombieRect.mX + aZombieRect.mWidth / 2, aZombieRect.mY + aZombieRect.mHeight / 2) / 3.33f;
 				int aZombieHitX = aZombie->ZombieTargetLeadX(aProjectileTime) - aZombieRect.mWidth / 2;
 				if ((aZombieHitX + aZombieRect.mWidth > aCenterStarX) && (aZombieHitX < aCenterStarX))
-					return true;
+					return foundZombie();
 
 				int aCenterZombieX = aZombieHitX + aZombieRect.mWidth / 2;
 				int aCenterZombieY = aZombieRect.mY + aZombieRect.mHeight / 2;
@@ -1384,13 +1441,74 @@ bool Plant::FindStarFruitTarget()
 				if (abs(aZombie->mRow - mRow) < 2)
 				{
 					if ((angle > 20.0f && angle < 40.0f) || (angle < -25.0f && angle > -45.0f))
-						return true;
+						return foundZombie();
 				}
 				else
 				{
 					if ((angle > 25.0f && angle < 35.0f) || (angle < -28.0f && angle > -38.0f))
-						return true;
+						return foundZombie();
 				}
+			}
+		}
+	}
+
+	// No zombie on any of Starfruit's 5 fire rays -> check reachable ground armor on the same 5 rays.
+	const float aOriginX = static_cast<float>(mX + 25);
+	const float aOriginY = static_cast<float>(mY + 25);
+	const float aCos30 = cos(DEG_TO_RAD(30.0f));
+	const float aSin30 = sin(DEG_TO_RAD(30.0f));
+	const float aDirs[5][2] = {
+		{-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f},
+		{aCos30, aSin30}, {aCos30, -aSin30}
+	};
+	for (GridItem* aItem : mBoard->mGridItems)
+	{
+		if (!aItem || !aItem->IsGroundArmorActive())
+			continue;
+		if (mBoard->StageHasRoof() && mPlantCol <= 4 && aItem->mGridX > 4)
+			continue;
+		const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+		const float aMinX = static_cast<float>(aArmorRect.mX - 40);
+		const float aMaxX = static_cast<float>(aArmorRect.mX + aArmorRect.mWidth);
+		const float aMinY = static_cast<float>(aArmorRect.mY - 40);
+		const float aMaxY = static_cast<float>(aArmorRect.mY + aArmorRect.mHeight);
+		for (int i = 0; i < 5; ++i)
+		{
+			const float dx = aDirs[i][0];
+			const float dy = aDirs[i][1];
+			float tMin = 0.0f;
+			float tMax = 2000.0f;
+			if (dx == 0.0f)
+			{
+				if (aOriginX < aMinX || aOriginX > aMaxX)
+					continue;
+			}
+			else
+			{
+				float tx1 = (aMinX - aOriginX) / dx;
+				float tx2 = (aMaxX - aOriginX) / dx;
+				if (tx1 > tx2) std::swap(tx1, tx2);
+				tMin = std::max(tMin, tx1);
+				tMax = std::min(tMax, tx2);
+			}
+			if (dy == 0.0f)
+			{
+				if (aOriginY < aMinY || aOriginY > aMaxY)
+					continue;
+			}
+			else
+			{
+				float ty1 = (aMinY - aOriginY) / dy;
+				float ty2 = (aMaxY - aOriginY) / dy;
+				if (ty1 > ty2) std::swap(ty1, ty2);
+				tMin = std::max(tMin, ty1);
+				tMax = std::min(tMax, ty2);
+			}
+			if (tMax >= tMin && tMax > 0.0f)
+			{
+				const float hitY = aOriginY + dy * tMin;
+				if (hitY >= 40.0f && hitY <= 600.0f)
+					return true;
 			}
 		}
 	}
@@ -1400,11 +1518,12 @@ bool Plant::FindStarFruitTarget()
 
 void Plant::LaunchStarFruit()
 {
-	if (FindStarFruitTarget())
+	bool aHasZombie = false;
+	if (FindStarFruitTarget(&aHasZombie))
 	{
 		PlayBodyReanim("anim_shoot", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 28.0f);
 		mShootingCounter = std::min(40, mLaunchCounter + 1);
-		mStarVolleyPending = ActiveStarEffects().starGoldVolley;
+		mStarVolleyPending = ActiveStarEffects().starGoldVolley && aHasZombie;
 	}
 }
 
@@ -1862,13 +1981,14 @@ void Plant::UpdateShooter()
 				ParticleEffect::PARTICLE_GLOOMCLOUD);
 		}
 		Zombie* aTarget = aCattail ? FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) : nullptr;
-		Fire(aTarget, mRow, PlantWeapon::WEAPON_PRIMARY);
+		if (!aCattail || aTarget || FindTargetGroundArmor(mRow, PlantWeapon::WEAPON_PRIMARY))
+			Fire(aTarget, mRow, PlantWeapon::WEAPON_PRIMARY);
 		--mBurstShotsRemaining;
 		mBurstSubCountdown = mBurstSubInterval;
 		if (mBurstShotsRemaining == 0)
 		{
 			const int anExtraBurstEvery = ActiveStarEffects().extraBurstEvery;
-			if (anExtraBurstEvery > 0 && ++mAttackBurstCounter >= anExtraBurstEvery)
+			if (anExtraBurstEvery > 0 && (!aCattail || aTarget) && ++mAttackBurstCounter >= anExtraBurstEvery)
 				mAttackBurstCounter = 0;
 		}
 	}
@@ -1969,13 +2089,15 @@ void Plant::UpdateShooter()
 			// Sniper decision happens here at attack initiation, never inside
 			// Fire(), so extra-shot hexes cannot recurse into the counter.
 			const PlantStarTier aStar = ActiveStarEffects();
-			mNextShotSniper = aStar.sniperShot && mShotCounter >= 4;
-			if (FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY) && aStar.sniperShot)
+			const bool aHasZombie = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr;
+			mNextShotSniper = aStar.sniperShot && aHasZombie && mShotCounter >= 4;
+			if (FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY) && aStar.sniperShot && aHasZombie)
 				mShotCounter = mNextShotSniper ? 0 : static_cast<uint8_t>(mShotCounter + 1);
 		}
 		else if (mSeedType == SeedType::SEED_SEASHROOM)
 		{
-			mSeaShotPending = ActiveStarEffects().tidalSpore;
+			const bool aHasZombie = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr;
+			mSeaShotPending = ActiveStarEffects().tidalSpore && aHasZombie;
 			if (!FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY))
 				mSeaShotPending = false;
 			else if (mShootingCounter <= 0)
@@ -2645,7 +2767,65 @@ void Plant::UpdateLightningReed()
 	};
 
 	Target target = nearest(float(x), float(y), 0);
-	if (!target.z) return;
+	if (!target.z)
+	{
+		struct ArmorTarget { GridItem* item; unsigned id; float x, y; };
+		std::vector<unsigned> hitArmors;
+		const auto nearestArmor = [&](float fromX, float fromY, int radius) {
+			const bool primary = hitArmors.empty();
+			ArmorTarget best{};
+			decltype(Reed::Rank(false, false, 0, 0, 0)) rank{};
+			for (GridItem* aItem : mBoard->mGridItems)
+			{
+				if (!aItem || !aItem->IsGroundArmorActive()) continue;
+				const auto id = static_cast<unsigned>(mBoard->mGridItems.DataArrayGetID(aItem));
+				if (std::ranges::find(hitArmors, id) != hitArmors.end()) continue;
+				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				const float cx = r.mX + r.mWidth * .5f, cy = r.mY + r.mHeight * .5f;
+				const float dx = cx - fromX, dy = cy - fromY, d = dx * dx + dy * dy;
+				if (primary ? !Reed::InWindow(mRow, x, aItem->mGridY, r.mX, r.mWidth, back, front) : !Reed::InRadius(d, radius)) continue;
+				const auto key = Reed::Rank(primary, aItem->HasGroundArmorMetal(), d, r.mX, id);
+				if (!best.item || key < rank)
+				{
+					rank = key;
+					best = {aItem, id, cx, cy};
+				}
+			}
+			return best;
+		};
+		ArmorTarget armorTarget = nearestArmor(float(x), float(y), 0);
+		if (!armorTarget.item) return;
+		if (!release)
+		{
+			mLaunchRate = ActiveGameConfig::Int("lightning_reed.interval_ticks", 140, 12, 60000);
+			mLaunchCounter = PlantInterval(mLaunchRate, RateAuraPercent());
+			mReedDuration = std::min(100, mLaunchCounter);
+			mReedElapsed = 0;
+			play(true);
+			return;
+		}
+		const auto star = ActiveStarEffects();
+		mApp->PlayExtensionAudio(ExtensionAudio::Slot::ReedShot);
+		const int limit = Reed::HitLimit(ActiveGameConfig::Int("lightning_reed.bounces", 3, 0, 20), star.reedBounces);
+		const int radius = ActiveGameConfig::Int("lightning_reed.radius_px", 140, 1, 1000);
+		const int direct = ActiveGameConfig::Int("lightning_reed.damage", 12, 1, 100000);
+		const int chain = ActiveGameConfig::Int("lightning_reed.chain_damage", 10, 1, 100000);
+		constexpr unsigned aArmorFlags = (1u << DAMAGE_PLANT_ATTACK) | (1u << DAMAGE_BYPASSES_SHIELD) | (1u << DAMAGE_ELECTRIC_ARC);
+		const int chainId = mBoard->BeginReedChain();
+		float fromX = float(x), fromY = float(mY + 12);
+		for (int hop = 0; armorTarget.item && hop < limit; ++hop)
+		{
+			hitArmors.push_back(armorTarget.id);
+			mBoard->AddLightningArcVfx(fromX, fromY, armorTarget.x, armorTarget.y,
+				Color(hop ? 50 : 48, 245, 165), 20, chainId);
+			fromX = armorTarget.x;
+			fromY = armorTarget.y;
+			const int aDamage = ResolveDamage(hop ? chain : direct, 1.0, nullptr, aArmorFlags, 0);
+			mBoard->DamageGroundArmor(armorTarget.item, aDamage, aArmorFlags, DamageTag::Normal, true, false);
+			if (hop + 1 < limit) armorTarget = nearestArmor(fromX, fromY, radius);
+		}
+		return;
+	}
 	if (!release)
 	{
 		mLaunchRate = ActiveGameConfig::Int("lightning_reed.interval_ticks", 140, 12, 60000);
@@ -2771,10 +2951,28 @@ void Plant::UpdateBonk(bool advance)
 			play(FlurryStart, ActiveGameConfig::Int("bonkchoy.ult_start_ticks", 35, 1, 6000));
 			return;
 		}
+		GridItem* rightArmor = nullptr;
+		GridItem* leftArmor = nullptr;
+		if (!right && !left)
+		{
+			int frontA = 0, backA = 0;
+			for (GridItem* aItem : mBoard->mGridItems)
+			{
+				if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != mRow) continue;
+				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				if (!punch.overlaps(center, r)) continue;
+				if (r.mX + r.mWidth / 2 >= center)
+				{
+					if (!rightArmor || r.mX < frontA) { rightArmor = aItem; frontA = r.mX; }
+				}
+				else if (!leftArmor || r.mX + r.mWidth > backA) { leftArmor = aItem; backA = r.mX + r.mWidth; }
+			}
+		}
 		if (swinging)
 		{
 			if (!strike) return;
-			Zombie* z = second || mBonkAction == PunchLeft || mBonkAction == UpperLeft ? left : right;
+			const bool rear = second || mBonkAction == PunchLeft || mBonkAction == UpperLeft;
+			Zombie* z = rear ? left : right;
 			if (z)
 			{
 				const bool upper = (mBonkAction == UpperLeft || mBonkAction == UpperRight) && z->BonkUppercutReady();
@@ -2782,8 +2980,16 @@ void Plant::UpdateBonk(bool advance)
 				const bool master = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::BonkMaster, mSeedType);
 				if (master && upper)
 				{
+				    constexpr unsigned aArmorFlags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING);
+				    const int aArmorDamage = ResolveDamage(ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 100000), 1.0, nullptr, aArmorFlags);
+				    for (GridItem* aItem : mBoard->mGridItems)
+				    {
+				        if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != mRow) continue;
+				        const Rect aRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				        if (!punch.overlaps(center, aRect) || (aRect.mX + aRect.mWidth / 2 < center) != rear) continue;
+				        mBoard->DamageGroundArmor(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, false, true);
+				    }
 				    const auto primary = mBoard->ZombieGetID(z);
-				    const bool rear = mBonkAction == UpperLeft;
 				    const auto targets = mBoard->SnapshotZombieIds();
 				    BonkHit(*z, true, false);
 				    if (auto* hit = mBoard->ZombieTryToGet(primary))
@@ -2808,10 +3014,27 @@ void Plant::UpdateBonk(bool advance)
 				    mBonkEnergy = std::min(10000, mBonkEnergy + 500);
 
 			}
+			else if (!right && !left)
+			{
+				if (GridItem* aArmor = rear ? leftArmor : rightArmor)
+				{
+					mApp->PlayExtensionAudio(ExtensionAudio::Slot::BonkPunch);
+					constexpr unsigned aArmorFlags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING);
+					const int aBase = ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 100000);
+					mBoard->DamageGroundArmor(aArmor, ResolveDamage(aBase, 1.0, nullptr, aArmorFlags),
+						aArmorFlags, DamageTag::Normal, false, true);
+				}
+			}
 			return;
 		}
 		if (!right && !left)
 		{
+			if (rightArmor || leftArmor)
+			{
+				const int interval = PlantInterval(ActiveGameConfig::Int("bonkchoy.interval_ticks", 28, 12, 60000), RateAuraPercent());
+				play(rightArmor && leftArmor ? PunchBoth : rightArmor ? PunchRight : PunchLeft, interval);
+				return;
+			}
 			if (mBonkAction != BonkIdle) play(BonkIdle, 0);
 			return;
 		}
@@ -2840,6 +3063,17 @@ void Plant::UpdateBonk(bool advance)
 	if (mBonkAction != Flurry || mBonkElapsed % ActiveGameConfig::Int("bonkchoy.ult_step_ticks", 15, 1, 6000)) return;
 	mApp->PlayExtensionAudio(ExtensionAudio::Slot::BonkFlurry);
 	const auto area = BonkReach::flurry();
+	{
+		constexpr unsigned aArmorFlags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_AREA_OR_PIERCING);
+		const int aUltBase = ActiveGameConfig::Int("bonkchoy.ult_damage", 65, 1, 100000);
+		const int aArmorDamage = ResolveDamage(aUltBase, 1.0, nullptr, aArmorFlags);
+		for (GridItem* aItem : mBoard->mGridItems)
+		{
+			if (!aItem || !aItem->IsGroundArmorActive() || std::abs(aItem->mGridY - mRow) > 1) continue;
+			if (!area.overlaps(center, mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY))) continue;
+			mBoard->DamageGroundArmor(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, true, true);
+		}
+	}
 	for (auto id : mBoard->SnapshotZombieIds())
 	{
 		auto* z = mBoard->ZombieTryToGet(id);
@@ -5991,7 +6225,7 @@ void Plant::UpdateShooting()
 		if (mBurstSubInterval == 0 && mShootingCounter == 19)
 		{
 			Zombie* aZombie = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY);
-			if (aZombie)
+			if (aZombie || FindTargetGroundArmor(mRow, PlantWeapon::WEAPON_PRIMARY))
 			{
 				Fire(aZombie, mRow, PlantWeapon::WEAPON_PRIMARY);
 			}
@@ -6061,7 +6295,7 @@ void Plant::UpdateShooting()
 			Fire(aZombie, mRow, aPlantWeapon);
 			const int aThrowsPerExtra = mSeedType == SEED_CABBAGEPULT
 				? ActiveStarEffects().cabbageExtraEvery : 0;
-			if (aThrowsPerExtra > 0 && ++throwCounter >= aThrowsPerExtra)
+			if (aThrowsPerExtra > 0 && aZombie && ++throwCounter >= aThrowsPerExtra)
 			{
 				throwCounter = 0;
 				Zombie* aSecond = aZombie ? FindTargetZombie(mRow, aPlantWeapon, false, aZombie) : nullptr;
@@ -7447,9 +7681,10 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		theTargetZombie && theTargetZombie->IsFlying();
 	const bool aMagicCat = mSeedType == SEED_CATTAIL &&
         mApp->GetRelayPerks().HasEffect(RelayPerkEffect::CattailMagic, mSeedType);
-    const bool aUseRandomProjectile = (mBoard->HasRandomProjectilesMutator() || aMagicCat) &&
-        mSeedType != SeedType::SEED_COBCANNON &&
-        !aCactusAntiAir && !aCattailAntiAir;
+	const bool aUseRandomProjectile = (mBoard->HasRandomProjectilesMutator() || aMagicCat) &&
+		mSeedType != SeedType::SEED_COBCANNON &&
+		!aCactusAntiAir && !aCattailAntiAir &&
+		!(mSeedType == SeedType::SEED_CATTAIL && !theTargetZombie);
 	const bool aChaosShot = mSeedType == SEED_PEASHOOTER && mBoard->RelayPeaChaos(mSeedType) &&
 		Sexy::Rand(100) < RelayPerkNumber("pea-chaos-power", "chancePercent", 50, 0, 100);
 	bool anIceLance = false;
@@ -7691,7 +7926,7 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 	{
 		const PlantStarTier aStar = ActiveStarEffects();
 		const int aFlightPercent = aStar.cabbageFlightPercent + aStar.melonFlightPercent;
-		if (mSeedType == SEED_MELONPULT)
+		if (mSeedType == SEED_MELONPULT && theTargetZombie)
 		{
 			if (aStar.melonGiantEvery > 0 && ++mMelonThrowCounter >= aStar.melonGiantEvery)
 			{
@@ -7726,6 +7961,14 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 			{
 				aRangeY = mBoard->GridToPixelY(8, mRow) - aOriginY;
 			}
+		}
+		else if (GridItem* aTargetArmor = FindTargetGroundArmor(theRow, thePlantWeapon))
+		{
+			const Rect aArmorRect = mBoard->GetGroundArmorRect(aTargetArmor->mGridX, aTargetArmor->mGridY);
+			const float aProjCenterOffsetX = (aProjectileType == ProjectileType::PROJECTILE_MELON ||
+				aProjectileType == ProjectileType::PROJECTILE_WINTERMELON) ? 50.0f : 20.0f;
+			aRangeX = aArmorRect.mX + aArmorRect.mWidth * 0.5f - aOriginX - aProjCenterOffsetX;
+			aRangeY = mBoard->GridToPixelY(aTargetArmor->mGridX, aTargetArmor->mGridY) - aOriginY;
 		}
 		else
 		{
@@ -7785,6 +8028,19 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		aProjectile->mVelX = CattailSpikeBaseSpeed;
 		aProjectile->mMotionType = ProjectileMotion::MOTION_HOMING;
 		aProjectile->mTargetZombieID = theTargetZombie ? mBoard->ZombieGetID(theTargetZombie) : ZombieID::ZOMBIEID_NULL;
+		if (!theTargetZombie)
+		{
+			if (GridItem* aTargetArmor = FindTargetGroundArmor(mRow, PlantWeapon::WEAPON_PRIMARY))
+			{
+				aProjectile->mCobTargetX = static_cast<float>(aTargetArmor->mGridX);
+				aProjectile->mCobTargetRow = aTargetArmor->mGridY;
+			}
+			else
+			{
+				aProjectile->mCobTargetX = -1.0f;
+				aProjectile->mCobTargetRow = -1;
+			}
+		}
 		aProjectile->mCattailSpikeSpeedPercent = ActiveStarEffects().cattailSpikeSpeedPercent;
 	}
 	else if (mSeedType == SeedType::SEED_COBCANNON)

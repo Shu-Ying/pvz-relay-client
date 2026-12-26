@@ -129,8 +129,8 @@ public:
 	bool					GroundArmorEmpty() const;
 	int						GroundArmorHelmCount() const;
 	bool					HasGroundArmorMetal() const;
-	bool					AddGroundArmorHelm(HelmType theType, int theMaxHp);
-	bool					AddGroundArmorShield(ShieldType theType, int theMaxHp);
+	bool					AddGroundArmorHelm(HelmType theType, int theMaxHp, int theCurrentHp = -1);
+	bool					AddGroundArmorShield(ShieldType theType, int theMaxHp, int theCurrentHp = -1);
 	void					NormalizeGroundArmorHelms();
 	bool					PopGroundArmorHelm(HelmType& outType, int& outHp, int& outMaxHp);
 	bool					PopGroundArmorShield(ShieldType& outType, int& outHp, int& outMaxHp);
