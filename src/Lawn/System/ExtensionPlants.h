@@ -23,7 +23,8 @@ struct Unit
 
 	bool Available() const
 	{
-		return ImageLib::HasExtension(body) && (!projectile || ImageLib::HasExtension(projectile));
+		return ImageLib::HasExtension(body) && (!projectile || ImageLib::HasExtension(projectile)) &&
+			(seed != SEED_SNAPDRAGON || !hit || ImageLib::HasExtension(hit));
 	}
 };
 
@@ -43,6 +44,10 @@ inline constexpr Unit Units[] = {
 		"ext_plants/bonkchoy/icon.png", "bonkchoy.draft_weight" },
 	{ SEED_LIGHTNING_REED, "ext_plants/lightningreed/LightningReed.reanim", nullptr, nullptr,
 		"ext_plants/lightningreed/icon.png", "lightning_reed.draft_weight" },
+	{ SEED_SNAPDRAGON, "ext_plants/snapdragon/Snapdragon.reanim",
+		"ext_plants/snapdragon/SnapdragonFire.reanim",
+		"ext_plants/snapdragon/SnapdragonBurst.reanim",
+		"ext_plants/snapdragon/icon.png", "snapdragon.draft_weight" },
 };
 static_assert(std::size(Units) <= 40);
 
@@ -69,8 +74,8 @@ static_assert([] {
 }());
 
 // ID order is part of the room protocol, independent of the chooser layout.
+// Slots 0..5 are plants 53, 75..79; slot 6 is Explorer; slot 7 is Puppeteer; slot 8 is Snapdragon (80).
 inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER, SEED_BONKCHOY, SEED_LIGHTNING_REED };
-static_assert(std::size(WireSeeds) == std::size(Units));
 inline constexpr size_t MaxFingerprints = 64;
 inline constexpr size_t ExplorerSlot = 6;
 inline constexpr const char* ExplorerBody = "ext_plants/explorer/ZombieExplorer.reanim";
@@ -78,6 +83,7 @@ inline constexpr const char* ExplorerTorch = "ext_plants/explorer/ExplorerTorchP
 inline constexpr size_t PuppeteerSlot = 7;
 inline constexpr const char* PuppeteerBody = "ext_plants/puppeteer/Puppeteer.reanim";
 inline constexpr const char* PuppetBody = "ext_plants/puppeteer/Puppet.reanim";
+inline constexpr size_t SnapdragonSlot = 8;
 struct ExtensionSlot
 {
 	std::variant<SeedType, ZombieType> id;
@@ -92,7 +98,7 @@ struct ExtensionSlot
 	}
 };
 inline constexpr auto Slots = [] {
-	std::array<ExtensionSlot, std::size(WireSeeds) + 2> slots{};
+	std::array<ExtensionSlot, SnapdragonSlot + 1> slots{};
 	for (size_t i = 0; i < std::size(WireSeeds); ++i)
 	{
 		const auto& unit = Units[Index(WireSeeds[i])];
@@ -100,10 +106,12 @@ inline constexpr auto Slots = [] {
 	}
 	slots[ExplorerSlot] = {ZOMBIE_EXPLORER, ExplorerBody, ExplorerTorch, "ext_plants/explorer/sounds/burn_plant.wav"};
 	slots[PuppeteerSlot] = {ZOMBIE_PUPPETEER, PuppeteerBody, nullptr, PuppetBody};
+	const auto& snap = Units[Index(SEED_SNAPDRAGON)];
+	slots[SnapdragonSlot] = {snap.seed, snap.body, snap.projectile, snap.icon};
 	return slots;
 }();
-static_assert(ExplorerSlot == std::size(WireSeeds) && PuppeteerSlot == ExplorerSlot + 1 &&
-	Slots.size() == PuppeteerSlot + 1 && Slots.size() <= MaxFingerprints);
+static_assert(ExplorerSlot == 6 && PuppeteerSlot == 7 && SnapdragonSlot == 8 &&
+	Slots.size() == SnapdragonSlot + 1 && Slots.size() <= MaxFingerprints);
 using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {
@@ -137,8 +145,9 @@ inline bool Available(int seed)
 	const int index = Index(seed);
 	if (index < 0 || !Units[index].Available()) return false;
 	if (!roomVersions) return true;
-	for (size_t i = 0; i < std::size(WireSeeds) && i < roomVersions->size(); ++i)
-		if (WireSeeds[i] == seed) return (*roomVersions)[i] != 0;
+	for (size_t i = 0; i < Slots.size() && i < roomVersions->size(); ++i)
+		if (std::holds_alternative<SeedType>(Slots[i].id) && std::get<SeedType>(Slots[i].id) == seed)
+			return (*roomVersions)[i] != 0;
 	return false;
 }
 

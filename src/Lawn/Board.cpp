@@ -3,6 +3,7 @@
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
 #include "System/PuppeteerSideTable.h"
+#include "System/SnapdragonSideTable.h"
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -305,6 +306,7 @@ Board::Board(LawnApp* theApp)
 Board::~Board()
 {
 	PuppeteerSideTable::ClearBoard(this);
+	SnapdragonSideTable::ClearBoard(this);
 	Chat::Close(*this);
 }
 
@@ -320,6 +322,7 @@ void Board::DisposeBoard()
 			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
 	PuppeteerSideTable::ClearBoard(this);
+	SnapdragonSideTable::ClearBoard(this);
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
 	mDoomRadiationFields.clear();
@@ -13942,6 +13945,21 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 						});
 					}
 					break;
+				case SeedType::SEED_SNAPDRAGON:
+				{
+					const bool aBurstReady = aPlant->IsSnapdragonBurstReady();
+					const uint8_t aPriority = aBurstReady ? 2u : 1u;
+					if (aPriority >= aMinLightPriority)
+					{
+						mBattleLighting.Submit({
+							static_cast<float>(aPlant->mX) + 42.0f,
+							static_cast<float>(aPlant->mY) + 34.0f + aSlideOffset,
+							aBurstReady ? 110.0f : 68.0f, 255u, static_cast<uint8_t>(aBurstReady ? 150u : 135u), 45u,
+							(aBurstReady ? 0.32f : 0.18f) * aSceneGlowScale, aPriority, BattleLightCategory::Torchwood
+						});
+					}
+					break;
+				}
 				case SeedType::SEED_SUNFLOWER:
 				case SeedType::SEED_TWINSUNFLOWER:
 				case SeedType::SEED_PRIMAL_SUNFLOWER:
@@ -15282,7 +15300,10 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 				return;
 			const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(thePlant));
 			if (const auto aSnow = mPlantElements.find(anId); aSnow != mPlantElements.end())
-				aTryAdd(aSnow->second.slot);
+			{
+				if (!(IsFireElementPlant(thePlant->mSeedType) && aSnow->second.slot.type == ElementType::Ice))
+					aTryAdd(aSnow->second.slot);
+			}
 			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end() && !IsRelayScorePrep())
 				aTryAdd(aRain->second.element);
 		};
@@ -18487,7 +18508,7 @@ bool Board::HasFrozenPool() const
 
 bool Board::IsSnowPlantFrozen(Plant* thePlant)
 {
-	if (!HasSnowSkating() || IsRelayScorePrep())
+	if (!thePlant || IsFireElementPlant(thePlant->mSeedType) || !HasSnowSkating() || IsRelayScorePrep())
 		return false;
 	const auto anEntry = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
 	return anEntry != mPlantElements.end() && anEntry->second.slot.IsActive(ElementType::Ice);
@@ -18516,8 +18537,13 @@ void Board::AdvancePlantElements()
 	// Damage callbacks can remove this plant or a supported plant from the map.
 	std::vector<std::pair<PlantID, int>> hits;
 	for (auto& [id, state] : mPlantElements)
+	{
+		if (auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(id));
+			plant && !plant->mDead && IsFireElementPlant(plant->mSeedType))
+			state.ClearSnowIce();
 		if (const int damage = state.Advance(); damage > 0)
 			hits.emplace_back(id, damage);
+	}
 	std::erase_if(mPlantElements, [this](const auto& entry) {
 		auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(entry.first));
 		return !plant || plant->mDead || entry.second.Empty();
@@ -18605,6 +18631,7 @@ struct SnowPlantRecord
 	int splitProgressBits = 0, threepeaterRowOffset = 0;
 	int animLoopType = 0, animLoopCount = 0, animLastTime = -10000;
 	std::array<std::array<int, 5>, MAX_MAGNET_ITEMS> magnetItems{};
+	int snapBurstCounter = 0, snapAttackElapsed = 0, snapAttackDuration = 0, snapAttackFlags = 0;
 	int gauge = 0, freezeState = 0, freezeTicks = 0, decay = 0;
 	int frameStart = 0, frameCount = 0, animTime = 0, animRate = 0;
 
@@ -18637,6 +18664,13 @@ struct SnowPlantRecord
 #define SNOW_BONK_VISIT(member) visit(member);
 			SNOW_BONK_FIELDS(SNOW_BONK_VISIT)
 #undef SNOW_BONK_VISIT
+		}
+		if (seed == SEED_SNAPDRAGON)
+		{
+			visit(snapBurstCounter);
+			visit(snapAttackElapsed);
+			visit(snapAttackDuration);
+			visit(snapAttackFlags);
 		}
 		if (seed == SEED_MAGNETSHROOM || seed == SEED_GOLD_MAGNET)
 			for (auto& item : magnetItems)
@@ -18714,13 +18748,26 @@ std::string Board::TakeSnowPlantStack(int column, int row)
 					record.magnetItems[i] = {item.mItemType, FloatRoundToInt(item.mPosX - plant->mX),
 						FloatRoundToInt(item.mPosY - plant->mY), FloatRoundToInt(item.mDestOffsetX), FloatRoundToInt(item.mDestOffsetY)};
 			}
-		if (const auto it = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(plant))); it != mPlantElements.end())
+		if (record.seed == SEED_SNAPDRAGON)
 		{
-			const auto element = it->second.SnowState();
-			record.gauge = element.gaugeBp;
-			record.freezeState = static_cast<int>(element.state);
-			record.freezeTicks = element.ticks;
-			record.decay = element.decayTicks;
+			if (const auto* st = SnapdragonSideTable::TryGet(this, static_cast<PlantID>(mPlants.DataArrayGetID(plant))))
+			{
+				record.snapBurstCounter = st->burstHitCounter;
+				record.snapAttackElapsed = st->attackElapsed;
+				record.snapAttackDuration = st->attackDuration;
+				record.snapAttackFlags = (st->attackFired ? 1 : 0) | (st->attackIsBurst ? 2 : 0);
+			}
+		}
+		if (!IsFireElementPlant(plant->mSeedType))
+		{
+			if (const auto it = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(plant))); it != mPlantElements.end())
+			{
+				const auto element = it->second.SnowState();
+				record.gauge = element.gaugeBp;
+				record.freezeState = static_cast<int>(element.state);
+				record.freezeTicks = element.ticks;
+				record.decay = element.decayTicks;
+			}
 		}
 		if (auto* body = mApp->ReanimationTryToGet(plant->mBodyReanimID))
 		{
@@ -18788,6 +18835,10 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 			r.mBonkEnergy < 0 || r.mBonkEnergy > 10000 || r.mBonkSpeedTicks < 0 || r.mBonkSpeedTicks > 60000 ||
 			r.mBonkAction < 0 || r.mBonkAction > Plant::FlurryEnd || r.mBonkElapsed < 0 ||
 			r.mBonkDuration > 60000 || r.mBonkElapsed > r.mBonkDuration ||
+			r.snapBurstCounter < 0 || r.snapBurstCounter > 100 ||
+			r.snapAttackDuration < 0 || r.snapAttackDuration > 600 ||
+			r.snapAttackElapsed < 0 || r.snapAttackElapsed > r.snapAttackDuration ||
+			(r.snapAttackFlags & ~3) != 0 ||
 			r.mArmorHealth < 0 || r.mArmorMaxHealth < r.mArmorHealth ||
 			r.mState < STATE_NOTREADY || r.mState > STATE_LILYPAD_INVULNERABLE ||
 			r.freezeState < 0 || r.freezeState > static_cast<int>(ElementState::Fatigue) ||
@@ -18870,18 +18921,30 @@ void Board::ReceiveSnowPlantStack(int column, int source, const std::string& pay
 			plant->mStateCountdown = 0;
 		}
 		const auto id = static_cast<PlantID>(mPlants.DataArrayGetID(plant));
-		if (r.freezeState == static_cast<int>(ElementState::Fatigue))
-			mPlantElements[id].iceFatigue = r.freezeTicks;
-		else if (r.gauge > 0)
+		if (plant->mSeedType == SEED_SNAPDRAGON && r.hasProgress)
 		{
-			auto& element = mPlantElements[id].slot;
-			element.type = r.gauge > 0 ? ElementType::Ice : ElementType::None;
-			element.gaugeBp = r.gauge;
-			element.state = static_cast<ElementState>(r.freezeState);
-			element.ticks = r.freezeTicks;
-			element.decayTicks = element.state == ElementState::Active ? 0 : r.decay;
-			if (!element.IsValid())
-				mPlantElements.erase(id);
+			auto& st = SnapdragonSideTable::GetOrCreate(this, id);
+			st.burstHitCounter = static_cast<uint8_t>(r.snapBurstCounter);
+			st.attackElapsed = r.snapAttackElapsed;
+			st.attackDuration = r.snapAttackDuration;
+			st.attackFired = (r.snapAttackFlags & 1) != 0;
+			st.attackIsBurst = (r.snapAttackFlags & 2) != 0;
+		}
+		if (!IsFireElementPlant(plant->mSeedType))
+		{
+			if (r.freezeState == static_cast<int>(ElementState::Fatigue))
+				mPlantElements[id].iceFatigue = r.freezeTicks;
+			else if (r.gauge > 0)
+			{
+				auto& element = mPlantElements[id].slot;
+				element.type = r.gauge > 0 ? ElementType::Ice : ElementType::None;
+				element.gaugeBp = r.gauge;
+				element.state = static_cast<ElementState>(r.freezeState);
+				element.ticks = r.freezeTicks;
+				element.decayTicks = element.state == ElementState::Active ? 0 : r.decay;
+				if (!element.IsValid())
+					mPlantElements.erase(id);
+			}
 		}
 		if (auto* body = mApp->ReanimationTryToGet(plant->mBodyReanimID);
 			body && r.frameStart >= 0 && r.frameCount > 0 && r.frameStart < body->mFrameStart + body->mFrameCount + 1000 &&
@@ -19286,7 +19349,7 @@ void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 				continue;
 			}
 		}
-		if (!aPulse || aPlant->mSeedType == SEED_TORCHWOOD || aPlant->mSeedType == SEED_SNOWPEA ||
+		if (!aPulse || IsFireElementPlant(aPlant->mSeedType) || aPlant->mSeedType == SEED_SNOWPEA ||
 			aPlant->mSeedType == SEED_WINTERMELON || aPlant->mSeedType == SEED_ICESHROOM ||
 			(aPlant->mSeedType != SEED_PUMPKINSHELL && LivePumpkinAt(x, y)) ||
 			std::ranges::any_of(aWarm, [=](const auto& cell) {
@@ -21261,6 +21324,8 @@ void Board::ProcessDeleteQueue()
 		{
 			if (aPlant->mDead)
 			{
+				if (aPlant->mSeedType == SEED_SNAPDRAGON)
+					SnapdragonSideTable::Erase(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
 				mPlants.DataArrayFree(aPlant);
 			}
 		}

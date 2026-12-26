@@ -2131,7 +2131,8 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, GiftHudCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
-				const int count = ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(NUM_SEEDS_IN_CHOOSER) :
+				const int count = ExtensionPlants::Available(SEED_SNAPDRAGON) ? int(NUM_SEEDS_IN_CHOOSER) :
+					ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(SEED_SNAPDRAGON) :
 					ExtensionPlants::Available(SEED_BONKCHOY) ? int(SEED_LIGHTNING_REED) :
 					ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(SEED_BONKCHOY) :
 					ExtensionPlants::Available(SEED_PRIMAL_SUNFLOWER) ? int(SEED_PRIMAL_PEASHOOTER) : int(SEED_PRIMAL_SUNFLOWER);

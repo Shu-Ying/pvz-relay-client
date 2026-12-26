@@ -274,6 +274,40 @@ void Reflection()
 	for (int i = 0; i < 400; ++i) damage += status.AdvanceDamage();
 	assert(damage == 32);
 }
+
+void FirePlantSnowImmunity()
+{
+	// Single source of truth: Torchwood, Jalapeno, Snapdragon are immune to snow-skating freezing.
+	static_assert(IsFireElementPlant(SEED_TORCHWOOD));
+	static_assert(IsFireElementPlant(SEED_JALAPENO));
+	static_assert(IsFireElementPlant(SEED_SNAPDRAGON));
+	// Non-fire plants (and unmorphed Imitater) are not fire-element plants; morphed Imitater uses resulting mSeedType.
+	static_assert(!IsFireElementPlant(SEED_PEASHOOTER));
+	static_assert(!IsFireElementPlant(SEED_SUNFLOWER));
+	static_assert(!IsFireElementPlant(SEED_IMITATER));
+	static_assert(!IsFireElementPlant(SEED_LIGHTNING_REED));
+	static_assert(!IsFireElementPlant(SEED_SNOWPEA));
+
+	// ClearSnowIce clears residual snow ice gauge, active freeze, and ice fatigue.
+	PlantElements iceState;
+	iceState.Add(ElementType::Ice, 10000);
+	assert(iceState.slot.IsActive(ElementType::Ice));
+	assert(iceState.ClearSnowIce());
+	assert(iceState.Empty() && !iceState.slot.IsActive(ElementType::Ice));
+
+	PlantElements fatigueState;
+	fatigueState.iceFatigue = 350;
+	assert(fatigueState.ClearSnowIce());
+	assert(fatigueState.Empty() && fatigueState.iceFatigue == 0);
+
+	// ClearSnowIce preserves Explorer fire burn state on a fire-element plant.
+	PlantElements burnState;
+	burnState.AddFire(10000, 300);
+	burnState.iceFatigue = 120;
+	assert(burnState.ClearSnowIce());
+	assert(burnState.slot.IsActive(ElementType::Fire) && burnState.iceFatigue == 0);
+	assert(!burnState.ClearSnowIce());
+}
 }
 
 int main()
@@ -287,4 +321,5 @@ int main()
 	FrozenUmbrella();
 	Torch();
 	Reflection();
+	FirePlantSnowImmunity();
 }

@@ -106,6 +106,11 @@ static void AtomicPlantDecode()
 	plant.imitater_type = 255;
 	CHECK(rep.IngestWirePacket(Anchor(good, 9), 300));
 	CHECK(rep.LastSeq() == 9);
+	plant.seed_type = SEED_SNAPDRAGON;
+	plant.imitater_type = 255;
+	plant.action_tag = 162;
+	CHECK(rep.IngestWirePacket(Anchor(good, 10), 400));
+	CHECK(rep.LastSeq() == 10 && rep.Plants().at(13).seedType == SEED_SNAPDRAGON && rep.Plants().at(13).actionTag == 162);
 }
 
 static void IntroToBattleAndHotspots()

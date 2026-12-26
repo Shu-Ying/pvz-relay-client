@@ -12818,7 +12818,7 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	if (anIceHit && (aReachedTarget || aShieldBreakFreezePercent > 0) && !theIceTrapChill && !aIceShroomFireSlotMelt)
 		aNewFreeze = AddElement(ElementType::Ice, (aReachedTarget ? theFreezeBuildupPercent : 0) + aShieldBreakFreezePercent,
 			theSource, theOwnerPlayerId, false, false, ZOMBIEID_NULL, theElementBuildupRatio, true, anIceDuration);
-	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison || anElement == ElementType::Shock) && !aJalapenoIceSlotMelt)
+	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison || anElement == ElementType::Shock) && !aJalapenoIceSlotMelt && !(aReacts && aIsMeltPair && aPrevious.type == ElementType::Ice))
 		AddElement(anElement, theElementBuildupPercent, theSource, theOwnerPlayerId,
 			anElement == ElementType::Poison, false, theReactionOrigin, theElementBuildupRatio);
 	if (!anIceHit && aShieldBreakFreezePercent > 0)

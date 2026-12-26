@@ -92,6 +92,10 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
+		case SEED_SNAPDRAGON:
+			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_ONE", "Scorching Breath - Attack speed +12%.")
+				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_TWO", "Flame Resonance - +5% base Burn buildup. +15% damage to zombies already Burning, Poisoned, or Shocked.")
+				: theApp->GetString("ALMANAC_STAR_SNAPDRAGON_THREE", "Explosive Dragon Breath - Every 4 valid zombie hits charges the next breath to 3x3 range, 150% damage, and 1.5x Burn buildup.");
 		case SEED_LIGHTNING_REED:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_ONE", "Rapid Flash - Attack speed +12%")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_TWO", "High Voltage - Two extra jumps. +20% damage to shocked or metal-armored targets.")
@@ -1111,6 +1115,10 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
+	case SEED_SNAPDRAGON:
+		aDescription = mApp->GetString("SNAPDRAGON_DESCRIPTION",
+			"Snapdragon breathes scorching dragon fire across a 3x2 area in front, roasting groups of zombies.\n{SHORTLINE}{KEYWORD}Damage: {STAT}Medium (3x2 piercing, bypasses front shields)\n{KEYWORD}Element: {STAT}Fire, attacks build Burn\n{KEYWORD}Special: {STAT}Cannot hit zombies behind or airborne balloons\n{SHORTLINE}{FLAVOR}Snapdragon insists ancient dragon blood runs through its petals, though its neighbors mostly catch it warming Sunflowers' hands in winter. Still, any zombie bold enough to step within two tiles learns to stop questioning its lineage in three lanes of fire.");
+		break;
 	case SEED_LIGHTNING_REED:
 		aDescription = mApp->GetString("LIGHTNING_REED_DESCRIPTION",
 			"Lightning Reed strikes the nearest enemy in three lanes.\n{SHORTLINE}\n{KEYWORD}Chain lightning: {STAT}Jumps to three more targets, favoring metal armor and water. Bypasses shields. Only the first bolt can pop balloons.");

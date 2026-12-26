@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -82,6 +83,66 @@ inline int PuppeteerExposedWindowTicks()
 inline int PuppeteerSummonIntervalTicks()
 {
 	return Int("boss_puppeteer.summonIntervalTicks", 700, 100, 3000);
+}
+inline int SnapdragonSunCost()
+{
+	return Int("snapdragon.sunCost", 150, 0, 9999);
+}
+inline int SnapdragonCooldownTicks()
+{
+	return std::max(1, static_cast<int>(std::lround(Number("snapdragon.cooldownSec", 7.5, 0.01, 600.0) * 100.0)));
+}
+inline int SnapdragonMaxHealth()
+{
+	return Int("snapdragon.maxHealth", Int("plant_health.80", 300, 1, 100000), 1, 100000);
+}
+inline int SnapdragonAttackIntervalTicks()
+{
+	return std::max(12, static_cast<int>(std::lround(Number("snapdragon.attackIntervalSec", 1.9, 0.12, 600.0) * 100.0)));
+}
+inline int SnapdragonBaseDamage()
+{
+	return Int("snapdragon.baseDamage", 30, 1, 100000);
+}
+inline int SnapdragonBurnBuildupPercent()
+{
+	return Int("snapdragon.burnBuildupPercent", 20, 0, 100);
+}
+inline int SnapdragonRangeColsForward()
+{
+	return Int("snapdragon.rangeColsForward", 2, 1, 9);
+}
+inline int SnapdragonRangeRowsHalf()
+{
+	return Int("snapdragon.rangeRowsHalf", 1, 0, 5);
+}
+inline int SnapdragonStar1AttackSpeedPercent()
+{
+	return Int("snapdragon.stars.star1AttackSpeedBonusPercent", 12, 0, 500);
+}
+inline int SnapdragonStar2BurnBuildupFlatBonus()
+{
+	return Int("snapdragon.stars.star2BurnBuildupFlatBonusPercent", 5, 0, 100);
+}
+inline int SnapdragonStar2ElementalTargetDamagePercent()
+{
+	return Int("snapdragon.stars.star2ElementalTargetDamageBonusPercent", 15, 0, 500);
+}
+inline int SnapdragonStar3HitsPerBurst()
+{
+	return Int("snapdragon.stars.star3HitsPerBurst", 4, 1, 100);
+}
+inline int SnapdragonStar3BurstRangeColsForward()
+{
+	return Int("snapdragon.stars.star3BurstRangeColsForward", 3, 1, 9);
+}
+inline double SnapdragonStar3BurstDamageMultiplier()
+{
+	return Number("snapdragon.stars.star3BurstDamageMultiplier", 1.5, 0.1, 10.0);
+}
+inline double SnapdragonStar3BurstBurnBuildupMultiplier()
+{
+	return Number("snapdragon.stars.star3BurstBurnBuildupMultiplier", 1.5, 0.1, 10.0);
 }
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();

@@ -24,7 +24,11 @@
 
 #include "Coin.h"
 #include "Plant.h"
+#include "System/ExtensionPlants.h"
 #include "System/LightningReed.h"
+#include "System/SnapdragonRules.h"
+#include "System/SnapdragonSideTable.h"
+#include "../SexyAppFramework/imagelib/ImageLib.h"
 #include "Board.h"
 #include "Zombie.h"
 #include "Cutscene.h"
@@ -127,7 +131,10 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	  .mLaunchRate = 0, .mPlantName = "BONKCHOY", .mBaseHealth = 350 },
 	{ .mSeedType = SEED_LIGHTNING_REED, .mPlantImage = nullptr, .mReanimationType = REANIM_LIGHTNING_REED,
 	  .mPacketIndex = 0, .mSeedCost = 125, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
-	  .mLaunchRate = 0, .mPlantName = "LIGHTNING_REED", .mBaseHealth = 300 }
+	  .mLaunchRate = 0, .mPlantName = "LIGHTNING_REED", .mBaseHealth = 300 },
+	{ .mSeedType = SEED_SNAPDRAGON, .mPlantImage = nullptr, .mReanimationType = REANIM_SNAPDRAGON,
+	  .mPacketIndex = 0, .mSeedCost = 150, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
+	  .mLaunchRate = 0, .mPlantName = "SNAPDRAGON", .mBaseHealth = 300 }
 	};
 	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
 	for (const auto& def : definitions) result[def.mSeedType] = def;
@@ -216,7 +223,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mFrostRailMissCount = 0;
 	mSpikeRockDurability = -1;
 	mCobChargeTicks = 0;
-	mPlantHealth = GetPlantDefinition(theSeedType).mBaseHealth;
+	mPlantHealth = theSeedType == SEED_SNAPDRAGON ? ActiveGameConfig::SnapdragonMaxHealth() : GetPlantDefinition(theSeedType).mBaseHealth;
 	mArmorHealth = 0;
 	mArmorMaxHealth = 0;
 	mWallnutArmorRegenTimer = 0;
@@ -329,7 +336,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 			return;
 		}
 		aBodyReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER || mSeedType == SEED_BONKCHOY || mSeedType == SEED_LIGHTNING_REED) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
+		aBodyReanim->mAnimRate = (mSeedType == SEED_ICEBERG_LETTUCE || mSeedType == SEED_PRIMAL_SUNFLOWER || mSeedType == SEED_PRIMAL_PEASHOOTER || mSeedType == SEED_BONKCHOY || mSeedType == SEED_LIGHTNING_REED || mSeedType == SEED_SNAPDRAGON) ? 30.0f : RandRangeFloat(10.0f, 15.0f);
 
 		if (aBodyReanim->TrackExists("anim_idle"))
 			aBodyReanim->SetFramesForLayer("anim_idle");
@@ -1881,7 +1888,7 @@ void Plant::RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOn
 	// The new bonus is already active, through either RateAuraPercent or RelayPlantInterval.
 	const bool aProducesResources = MakesSun() || mSeedType == SEED_MARIGOLD;
 	const int anOtherRate = RateAuraPercent(!aProducesResources) - theNewBonus;
-	if (mSplitAttackBaseInterval == 0 && (mSubclass == PlantSubClass::SUBCLASS_SHOOTER || mSeedType == SEED_LIGHTNING_REED || aProducesResources) &&
+	if (mSplitAttackBaseInterval == 0 && (mSubclass == PlantSubClass::SUBCLASS_SHOOTER || mSeedType == SEED_LIGHTNING_REED || mSeedType == SEED_SNAPDRAGON || aProducesResources) &&
 		(!theAttackOnly || !aProducesResources))
 	{
 		const int aPrevious = mLaunchCounter;
@@ -2696,6 +2703,230 @@ struct BonkReach
 			ActiveGameConfig::Int("bonkchoy.ult_area_front_px", 150, 1, 800)};
 	}
 };
+}
+
+bool Plant::IsSnapdragonBurstReady() const
+{
+	auto* self = const_cast<Plant*>(this);
+	if (mSeedType != SEED_SNAPDRAGON || !self->IsOnBoard() || !self->IsInPlay() || mDead || mPlantHealth <= 0)
+		return false;
+	const auto star = ActiveStarEffects();
+	if (star.snapdragonHitsPerBurst <= 0)
+		return false;
+	const auto plantId = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(const_cast<Plant*>(this)));
+	const auto* state = SnapdragonSideTable::TryGet(mBoard, plantId);
+	return state && SnapdragonRules::IsBurstReady(true, state->burstHitCounter, star.snapdragonHitsPerBurst);
+}
+
+void Plant::UpdateSnapdragon()
+{
+	if (!IsOnBoard() || !IsInPlay() || mPlantHealth <= 0 || mOnBungeeState != NOT_ON_BUNGEE)
+		return;
+	if (mLaunchCounter > 0)
+		--mLaunchCounter;
+
+	const auto plantId = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
+	auto& st = SnapdragonSideTable::GetOrCreate(mBoard, plantId);
+	auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+	const auto playAnim = [&](bool attack) {
+		const char* track = attack ? "anim_shooting" : "anim_idle";
+		if (body && body->TrackExists(track))
+			PlayBodyReanim(track, attack ? REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD : REANIM_LOOP,
+				0, attack ? (100.0f * SnapdragonRules::AttackFrames / std::max(1, st.attackDuration)) : 30.0f);
+	};
+
+	const auto star = ActiveStarEffects();
+	const bool hasStar3 = star.snapdragonHitsPerBurst > 0;
+	const int baseCols = ActiveGameConfig::SnapdragonRangeColsForward();
+	const int burstCols = star.snapdragonBurstRangeCols > 0
+		? star.snapdragonBurstRangeCols
+		: ActiveGameConfig::SnapdragonStar3BurstRangeColsForward();
+	const int rowsHalf = ActiveGameConfig::SnapdragonRangeRowsHalf();
+	const int maxRow = mBoard->StageHas6Rows() ? 5 : 4;
+	const int topRow = std::max(0, mRow - rowsHalf);
+	const int botRow = std::min(maxRow, mRow + rowsHalf);
+	const int bandTopY = mBoard->GridToPixelY(mPlantCol, topRow);
+	const int bandBottomY = mBoard->GridToPixelY(mPlantCol, botRow) + (mBoard->StageHas6Rows() ? 85 : 100);
+
+	const auto eligibleZombie = [&](Zombie& z) {
+		if (z.IsDeadOrDying() || z.mBodyHealth <= 0 || z.mMindControlled || z.mBlowingAway ||
+			z.mZombieFade >= 0 || !z.IsOnBoard() ||
+			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(&z))))
+			return false;
+		if (z.IsVaseDropTarget())
+			return true;
+		if (!z.mVisible || !z.mHasHead || z.IsFlying() ||
+			z.mZombiePhase == PHASE_BALLOON_POPPING ||
+			z.mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
+			(z.mZombieType == ZOMBIE_BUNGEE && z.mZombiePhase != PHASE_BUNGEE_AT_BOTTOM))
+			return false;
+		return z.EffectedByDamage(1u << DAMAGES_GROUND) && !z.IsTangleKelpTarget();
+	};
+
+	const auto inRange = [&](int cols, int targetRow, const Rect& r, bool isBoss) {
+		return SnapdragonRules::RectOverlapsForwardRange(
+			mX, mRow, cols, rowsHalf, targetRow, r.mX, r.mWidth,
+			isBoss, r.mY, r.mHeight, bandTopY, bandBottomY);
+	};
+
+	if (st.attackDuration > 0)
+	{
+		const float prevPhase = static_cast<float>(st.attackElapsed) / static_cast<float>(st.attackDuration);
+		const float curPhase = static_cast<float>(st.attackElapsed + 1) / static_cast<float>(st.attackDuration);
+		const bool fireNow = !st.attackFired && SnapdragonRules::IsHitKeyframeCrossed(prevPhase, curPhase);
+		++st.attackElapsed;
+
+		if (fireNow)
+		{
+			st.attackFired = true;
+			const bool firedBurst = st.attackIsBurst;
+			const int cols = firedBurst ? burstCols : baseCols;
+
+			mApp->PlayExtensionAudio(firedBurst ? ExtensionAudio::Slot::SnapdragonBurst : ExtensionAudio::Slot::SnapdragonFire);
+
+			const bool reduceVfx = mApp->mClientSettings.mReduceHighWaveEffects;
+			if (!reduceVfx || firedBurst || ((mBoard->mMainCounter + static_cast<uint32_t>(plantId)) % 2u == 0u))
+			{
+				const ReanimationType fxType = firedBurst ? REANIM_SNAPDRAGON_BURST : REANIM_SNAPDRAGON_FIRE;
+				const float fxY = static_cast<float>(mY) + 40.0f + PlantDrawHeightOffset(mBoard, this, mSeedType, mPlantCol, mRow);
+				if (Reanimation* vfx = mApp->AddReanimation(static_cast<float>(mX) + 40.0f, fxY,
+					Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 10), fxType))
+				{
+					vfx->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME;
+					vfx->mAnimRate = 30.0f;
+				}
+			}
+
+			const int baseDmg = ActiveGameConfig::SnapdragonBaseDamage();
+			const double burstDmgMult = firedBurst
+				? (star.snapdragonBurstDamagePercent > 0
+					? star.snapdragonBurstDamagePercent / 100.0
+					: ActiveGameConfig::SnapdragonStar3BurstDamageMultiplier())
+				: 1.0;
+
+			// Ground Armor Rule 2: settle existing ground armor strictly BEFORE zombies
+			// to prevent same-frame evaporation of armor newly dropped by zombies killed on this tick.
+			std::vector<GridItem*> armorTargets;
+			for (GridItem* aItem : mBoard->mGridItems)
+			{
+				if (!aItem || !aItem->IsGroundArmorActive())
+					continue;
+				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				if (inRange(cols, aItem->mGridY, r, false))
+					armorTargets.push_back(aItem);
+			}
+			if (!armorTargets.empty())
+			{
+				const unsigned int armorFlags = SnapdragonRules::GroundArmorHitFlags();
+				const int armorDmg = ResolveDamage(baseDmg, burstDmgMult, nullptr, armorFlags, 0);
+				for (GridItem* aItem : armorTargets)
+				{
+					if (aItem && aItem->IsGroundArmorActive())
+						mBoard->DamageGroundArmor(aItem, armorDmg, armorFlags, DamageTag::Fire, true, true);
+				}
+			}
+
+			std::vector<Zombie*> zombieTargets;
+			for (Zombie* z : mBoard->mZombies)
+			{
+				if (!z || !eligibleZombie(*z))
+					continue;
+				const Rect r = z->GetZombieRect();
+				if (inRange(cols, z->mRow, r, z->mZombieType == ZOMBIE_BOSS))
+					zombieTargets.push_back(z);
+			}
+
+			const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
+			const double burstBurnMult = star.snapdragonBurstBurnPercent > 0
+				? star.snapdragonBurstBurnPercent / 100.0
+				: ActiveGameConfig::SnapdragonStar3BurstBurnBuildupMultiplier();
+			const auto burn = SnapdragonRules::ComputeBurnBuildup(
+				ActiveGameConfig::SnapdragonBurnBuildupPercent(),
+				star.snapdragonBurnBuildupBonus, firedBurst, burstBurnMult);
+			const unsigned int zombieFlags = SnapdragonRules::ZombieHitFlags();
+			bool hitValidLivingZombie = false;
+
+			for (Zombie* z : zombieTargets)
+			{
+				if (!z || !eligibleZombie(*z))
+					continue;
+				const bool isVase = z->IsVaseDropTarget();
+				const bool elemActive = SnapdragonRules::HasActiveElementalState(
+					isVase,
+					z->mElement.IsActive(ElementType::Fire),
+					z->mElement.IsActive(ElementType::Poison),
+					z->mElementReactions.mShockedVulnTimer,
+					z->mElementReactions.mShockParalyzeTimer);
+				const int extraAdditivePercent = elemActive ? star.snapdragonElemTargetDamagePercent : 0;
+				const int dmg = ResolveDamage(baseDmg, burstDmgMult, z, zombieFlags, extraAdditivePercent);
+				z->TakeDamage(dmg, zombieFlags, mSeedType, isVase ? DamageTag::Normal : DamageTag::Fire,
+					owner, 0, 0, mStarLevelOverride, isVase ? 0 : burn.basePercent, false,
+					static_cast<int>(plantId), 0, false, nullptr, nullptr, ZombieID::ZOMBIEID_NULL, 0,
+					isVase ? 1.0 : burn.ratio);
+				if (!isVase)
+					hitValidLivingZombie = true;
+			}
+
+			SnapdragonRules::UpdateBurstCounterAfterHit(
+				st.burstHitCounter, hasStar3, star.snapdragonHitsPerBurst, firedBurst, hitValidLivingZombie);
+		}
+
+		if (st.attackElapsed >= st.attackDuration)
+		{
+			st.attackDuration = 0;
+			st.attackElapsed = 0;
+			st.attackFired = false;
+			st.attackIsBurst = false;
+			playAnim(false);
+		}
+		return;
+	}
+
+	if (mLaunchCounter > 0)
+		return;
+
+	const bool burstReady = SnapdragonRules::IsBurstReady(hasStar3, st.burstHitCounter, star.snapdragonHitsPerBurst);
+	bool hasLivingZombieInBurstRange = false;
+	bool hasAnyTargetInNormalRange = false;
+	for (Zombie* z : mBoard->mZombies)
+	{
+		if (!z || !eligibleZombie(*z))
+			continue;
+		const Rect r = z->GetZombieRect();
+		const bool isBoss = z->mZombieType == ZOMBIE_BOSS;
+		if (!z->IsVaseDropTarget() && burstReady && inRange(burstCols, z->mRow, r, isBoss))
+			hasLivingZombieInBurstRange = true;
+		if (inRange(baseCols, z->mRow, r, isBoss))
+			hasAnyTargetInNormalRange = true;
+	}
+
+	bool hasGroundArmorInNormalRange = false;
+	if (!hasLivingZombieInBurstRange && !hasAnyTargetInNormalRange)
+	{
+		for (GridItem* aItem : mBoard->mGridItems)
+		{
+			if (!aItem || !aItem->IsGroundArmorActive())
+				continue;
+			const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+			if (inRange(baseCols, aItem->mGridY, r, false))
+			{
+				hasGroundArmorInNormalRange = true;
+				break;
+			}
+		}
+	}
+
+	const bool wantBurst = SnapdragonRules::ResolveShotType(burstReady, hasLivingZombieInBurstRange);
+	if (!wantBurst && !hasAnyTargetInNormalRange && !hasGroundArmorInNormalRange)
+		return;
+
+	mLaunchRate = ActiveGameConfig::SnapdragonAttackIntervalTicks();
+	mLaunchCounter = PlantInterval(mLaunchRate, RateAuraPercent());
+	st.attackDuration = std::clamp(std::min(137, mLaunchCounter), 35, 137);
+	st.attackElapsed = 0;
+	st.attackFired = false;
+	st.attackIsBurst = wantBurst;
+	playAnim(true);
 }
 
 void Plant::UpdateLightningReed()
@@ -5441,6 +5672,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SeedType::SEED_TORCHWOOD)                                             UpdateTorchwood();
 	else if (mSeedType == SeedType::SEED_PLANTERN)                                              UpdatePlantern();
 	else if (mSeedType == SEED_LIGHTNING_REED && !mSquished && theRateTick && !theParalyzed) UpdateLightningReed();
+	else if (mSeedType == SEED_SNAPDRAGON && !mSquished && theRateTick && !theParalyzed) UpdateSnapdragon();
 	else if (mSeedType == SEED_BONKCHOY && !mSquished) UpdateBonk(theRateTick && !theParalyzed);
 	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            { if (!aScorePrepFrozen) UpdatePotato(); }
@@ -5547,6 +5779,12 @@ void Plant::UpdateReanimColor()
 	{
 		int aGrayness = std::clamp(mEatenFlashCountdown * 3, 0, mImitaterType == SeedType::SEED_IMITATER ? 128 : 255);
 		aBodyReanim->mExtraAdditiveColor = Color(aGrayness, aGrayness, aGrayness);
+		aBodyReanim->mEnableExtraAdditiveDraw = true;
+	}
+	else if (mSeedType == SEED_SNAPDRAGON && IsSnapdragonBurstReady())
+	{
+		const int aAlpha = PvzpAnimateCurve(60, 0, mBoard->mMainCounter % 60, 28, 96, PvzpCurves::CURVE_BOUNCE);
+		aBodyReanim->mExtraAdditiveColor = Color(255, 140, 40, aAlpha);
 		aBodyReanim->mEnableExtraAdditiveDraw = true;
 	}
 	else
@@ -7028,6 +7266,23 @@ void Plant::Draw(Graphics* g)
 		{
 			DrawMagnetItems(g);
 		}
+		if (mSeedType == SEED_SNAPDRAGON && IsSnapdragonBurstReady())
+		{
+			static const std::string kGlowPath = "ext_plants/snapdragon/IMAGE_PLANT_SNAPDRAGON_SNAPDRAGON_89X88.png";
+			if (ImageLib::HasExtension(kGlowPath))
+			{
+				if (MemoryImage* glow = ImageLib::ExtensionImage(kGlowPath))
+				{
+					const int alpha = PvzpAnimateCurve(48, 0, mBoard->mMainCounter % 48, 70, 175, PvzpCurves::CURVE_BOUNCE);
+					g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+					g->SetColorizeImages(true);
+					g->SetColor(Color(255, 165, 55, alpha));
+					PvzpDrawImageScaledF(g, glow, aOffsetX + 26.0f, aOffsetY + 6.0f, 0.72f, 0.72f);
+					g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
+					g->SetColorizeImages(false);
+				}
+			}
+		}
 	}
 }
 
@@ -8322,6 +8577,8 @@ void Plant::Die()
 
 	if (IsOnBoard() && !mBoard->mPlantElements.empty())
 		mBoard->mPlantElements.erase(static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
+	if (IsOnBoard() && mSeedType == SEED_SNAPDRAGON)
+		SnapdragonSideTable::Erase(mBoard, static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
 	mDead = true;
 	RemoveEffects();
 	if (IsOnBoard() && mSeedType == SeedType::SEED_LILYPAD)
@@ -8414,7 +8671,8 @@ int Plant::GetBaseCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return aPlant == SEED_LIGHTNING_REED ?
+		return aPlant == SEED_SNAPDRAGON ?
+			ActiveGameConfig::SnapdragonSunCost() : aPlant == SEED_LIGHTNING_REED ?
 			ActiveGameConfig::Int("lightning_reed.cost", 125, 0, 9999) : aPlant == SEED_BONKCHOY ?
 			ActiveGameConfig::Int("bonkchoy.cost", 150, 0, 9999) : aPlant == SEED_PRIMAL_PEASHOOTER ?
 			ActiveGameConfig::Int("primal_peashooter.cost", 175, 0, 9999) : aPlant == SEED_PRIMAL_SUNFLOWER ?
@@ -8470,6 +8728,7 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_SNAPDRAGON) return gLawnApp->GetString("SNAPDRAGON", "Snapdragon");
 	if (theSeedType == SEED_LIGHTNING_REED) return gLawnApp->GetString("LIGHTNING_REED", "Lightning Reed");
 	if (theSeedType == SEED_BONKCHOY) return gLawnApp->GetString("BONKCHOY", "Bonk Choy");
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER) return gLawnApp->GetString("PRIMAL_PEASHOOTER", "Primal Peashooter");
@@ -8491,6 +8750,8 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_SNAPDRAGON)
+		return gLawnApp->GetString("SNAPDRAGON_TOOLTIP", "Breathes scorching dragon fire across a 3x2 area in front, bypassing front shields and building Burn.");
 	if (theSeedType == SEED_LIGHTNING_REED)
 		return gLawnApp->GetString("LIGHTNING_REED_TOOLTIP", "Chains shield-piercing lightning across three lanes. The first bolt can pop balloons.");
 	if (theSeedType == SEED_BONKCHOY)
@@ -8546,6 +8807,7 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else
 	{
+		if (theSeedType == SEED_SNAPDRAGON) return ActiveGameConfig::SnapdragonCooldownTicks();
 		if (theSeedType == SEED_LIGHTNING_REED) return ActiveGameConfig::Int("lightning_reed.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_BONKCHOY) return ActiveGameConfig::Int("bonkchoy.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_PRIMAL_PEASHOOTER) return ActiveGameConfig::Int("primal_peashooter.cooldown_ticks", 750, 1, 60000);
@@ -8672,6 +8934,14 @@ Rect Plant::GetPlantAttackRect(PlantWeapon thePlantWeapon)
 		(mBoard ? ActiveStarEffects().rangeBonusPx : 0), mHeight); break;
 	case SeedType::SEED_FUMESHROOM:     aRect = Rect(mX + 60,       mY,             340,                mHeight);               break;
 	case SeedType::SEED_GLOOMSHROOM:    aRect = Rect(mX - 80,       mY - 80,        240,                240);                   break;
+	case SeedType::SEED_SNAPDRAGON:
+	{
+		const auto span = SnapdragonRules::HorizontalSpan(mX,
+			IsSnapdragonBurstReady() ? ActiveGameConfig::SnapdragonStar3BurstRangeColsForward() : ActiveGameConfig::SnapdragonRangeColsForward());
+		const int rowsHalf = ActiveGameConfig::SnapdragonRangeRowsHalf();
+		aRect = Rect(span.xMin, mY - rowsHalf * 80, span.xMax - span.xMin, (rowsHalf * 2 + 1) * 80);
+		break;
+	}
 	case SeedType::SEED_TANGLEKELP:     aRect = Rect(mX,            mY,             mWidth,             mHeight);               break;
 	case SeedType::SEED_CATTAIL:        aRect = Rect(-BOARD_WIDTH,  -BOARD_HEIGHT,  BOARD_WIDTH * 2,    BOARD_HEIGHT * 2);      break;
 	default:                            aRect = Rect(mX + 60,       mY,             BOARD_WIDTH,        mHeight);               break;

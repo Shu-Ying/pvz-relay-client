@@ -9,6 +9,7 @@
 #include "WidescreenBush.h"
 #include "BattleLighting.h"
 #include "ExtensionPlants.h"
+#include "PlantElements.h"
 #include "LawnEnvironment.h"
 #include "LightningReed.h"
 #include "PoolEffect.h"
@@ -24,6 +25,7 @@
 #include "../SeedPacket.h"
 #include "../Zombie.h"
 #include "../../GameConstants.h"
+#include "../../SexyAppFramework/imagelib/ImageLib.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
 #include "../../PvzpLib/PvzpCommon.h"
@@ -68,7 +70,12 @@ struct ReplicaReanimCache
 			return nullptr;
 		if (!pool[idx])
 		{
-			if (type >= REANIM_BLOOMERANG && !gReanimatorDefArray[idx].mTracks.tracks) return nullptr;
+			if (type >= REANIM_BLOOMERANG && !gReanimatorDefArray[idx].mTracks.tracks)
+			{
+				if (!gReanimationParamArray || idx >= static_cast<size_t>(gReanimationParamArraySize) ||
+					!ImageLib::HasExtension(gReanimationParamArray[idx].mReanimFileName))
+					return nullptr;
+			}
 			ReanimatorEnsureDefinitionLoaded(type, false);
 			if (!gReanimatorDefArray[idx].mTracks.count) return nullptr;
 			auto r = std::make_unique<Reanimation>();
@@ -3660,6 +3667,12 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 			body->mExtraAdditiveColor = Sexy::Color(gval, gval, gval);
 			body->mEnableExtraAdditiveDraw = true;
 		}
+		else if (effectiveSeed == SEED_SNAPDRAGON && plant.actionTag == 162)
+		{
+			const int alpha = PvzpAnimateCurve(60, 0, static_cast<int>(boardTick % 60u), 28, 96, PvzpCurves::CURVE_BOUNCE);
+			body->mExtraAdditiveColor = Sexy::Color(255, 140, 40, alpha);
+			body->mEnableExtraAdditiveDraw = true;
+		}
 	}
 
 	const bool doomHeadShake = !isAsh && effectiveSeed == SEED_DOOMSHROOM && plant.actionTag == STATE_DOINGSPECIAL;
@@ -3730,6 +3743,24 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 
 	if (!isAsh && pass == PlantDrawPass::Main)
 	{
+		// Snapdragon 3-star ready native snout ember glow (zero geometry, synced via actionTag 162)
+		if (effectiveSeed == SEED_SNAPDRAGON && plant.actionTag == 162)
+		{
+			static const std::string kGlowPath = "ext_plants/snapdragon/IMAGE_PLANT_SNAPDRAGON_SNAPDRAGON_89X88.png";
+			if (ImageLib::HasExtension(kGlowPath))
+			{
+				if (MemoryImage* glow = ImageLib::ExtensionImage(kGlowPath))
+				{
+					const int alpha = PvzpAnimateCurve(48, 0, static_cast<int>(boardTick % 48u), 70, 175, PvzpCurves::CURVE_BOUNCE);
+					g.SetDrawMode(Sexy::Graphics::DRAWMODE_ADDITIVE);
+					g.SetColorizeImages(true);
+					g.SetColor(Sexy::Color(255, 165, 55, alpha));
+					PvzpDrawImageScaledF(&g, glow, x + 26.0f, y + offsetY + 6.0f, 0.72f, 0.72f);
+					g.SetDrawMode(Sexy::Graphics::DRAWMODE_NORMAL);
+					g.SetColorizeImages(false);
+				}
+			}
+		}
 		// Potato Mine armed pulsing red glow light (locally derived, distance-modulated to closest same-row zombie)
 		if (effectiveSeed == SEED_POTATOMINE && plant.actionTag == STATE_POTATO_ARMED && body->TrackExists("anim_light"))
 		{
@@ -4396,6 +4427,14 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 							remoteLighting.Submit({px + 40.0f, py + 32.0f, 220.0f, 255, 240, 150, 0.90f * sceneGlowScale, 2, BattleLightCategory::Plantern});
 						else if (st == SEED_LIGHTNING_REED && minLightPriority <= 1)
 							remoteLighting.Submit({px + 40.0f, py + 30.0f, 110.0f, 128, 198, 255, 0.55f * sceneGlowScale, 1, BattleLightCategory::LightningReed});
+						else if (st == SEED_SNAPDRAGON)
+						{
+							const bool burstReady = p->actionTag == 162;
+							const uint8_t prio = burstReady ? 2u : 1u;
+							if (minLightPriority <= prio)
+								remoteLighting.Submit({px + 42.0f, py + 32.0f, burstReady ? 140.0f : 96.0f,
+									255u, static_cast<uint8_t>(burstReady ? 155u : 140u), 48u, (burstReady ? 0.78f : 0.45f) * sceneGlowScale, prio, BattleLightCategory::Torchwood});
+						}
 					}
 				}
 			}
@@ -5062,6 +5101,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				auto addElem = [&](const ReplicaPlant* p) {
 					if (!p || elemCount >= 2 || p->elemType == 0 || p->elemGaugeBp == 0) return;
 					const auto type = static_cast<ElementType>(p->elemType);
+					if (type == ElementType::Ice && IsFireElementPlant(static_cast<SeedType>(p->seedType))) return;
 					if (elemCount == 1 && elems[0].type == type) return;
 					const float ratio = std::clamp(static_cast<float>(p->elemGaugeBp) / 10000.0f, 0.0f, 1.0f);
 					elems[elemCount++] = {type, ratio, std::clamp(static_cast<int>(std::lround(ratio * 100.0f)), 1, 100), 0};

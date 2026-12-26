@@ -21,6 +21,7 @@
 
 #include "Music.h"
 #include "PuppeteerSideTable.h"
+#include "SnapdragonSideTable.h"
 #include "SaveGame.h"
 #include "../Board.h"
 #include "../Challenge.h"
@@ -603,6 +604,7 @@ static constexpr uint32_t PORTABLE_FIELD_BONK = 150U;
 static constexpr uint32_t PORTABLE_FIELD_REED = 152U;
 static constexpr uint32_t PORTABLE_FIELD_EXPLORER_V1 = 153U;
 static constexpr uint32_t PORTABLE_FIELD_GROUND_ARMOR = 154U;
+static constexpr uint32_t PORTABLE_FIELD_SNAPDRAGON = 155U;
 static constexpr uint32_t PORTABLE_FIELD_ELECTRIC_CHAR = 151U;
 static constexpr uint32_t PORTABLE_FIELD_PRIMAL_ROCK = 148U;
 static constexpr uint32_t PORTABLE_FIELD_PROJECTILE_PORTAL = 149U;
@@ -1603,6 +1605,40 @@ static void SyncReed(PortableSaveContext& c, Plant& p)
 		c.mFailed = true;
 }
 
+static void SyncSnapdragon(PortableSaveContext& c, Board* board, PlantID id)
+{
+	int32_t counter = 0, elapsed = 0, duration = 0, flags = 0;
+	if (!c.mReading)
+	{
+		if (const auto* st = SnapdragonSideTable::TryGet(board, id))
+		{
+			counter = st->burstHitCounter;
+			elapsed = st->attackElapsed;
+			duration = st->attackDuration;
+			flags = (st->attackFired ? 1 : 0) | (st->attackIsBurst ? 2 : 0);
+		}
+	}
+	c.SyncInt32(counter);
+	c.SyncInt32(elapsed);
+	c.SyncInt32(duration);
+	c.SyncInt32(flags);
+	if (counter < 0 || counter > 100 || duration < 0 || duration > 600 ||
+		elapsed < 0 || elapsed > duration || (flags & ~3) != 0)
+	{
+		c.mFailed = true;
+		return;
+	}
+	if (c.mReading && board && id != PLANTID_NULL)
+	{
+		auto& st = SnapdragonSideTable::GetOrCreate(board, id);
+		st.burstHitCounter = static_cast<uint8_t>(counter);
+		st.attackElapsed = elapsed;
+		st.attackDuration = duration;
+		st.attackFired = (flags & 1) != 0;
+		st.attackIsBurst = (flags & 2) != 0;
+	}
+}
+
 static void SyncBonk(PortableSaveContext& c, Plant& p)
 {
 	c.SyncInt32(p.mBonkEnergy);
@@ -2420,7 +2456,7 @@ static void SyncPlantCriticalState(PortableSaveContext& theContext, Plant& thePl
 
 template <typename T, typename TTailSync, typename TCombatSync = std::nullptr_t>
 static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T>& theDataArray,
-	TTailSync theTailSync, TCombatSync theCombatSync = nullptr)
+	TTailSync theTailSync, TCombatSync theCombatSync = nullptr, Board* theBoard = nullptr)
 {
 	float aLegacyFreezeMeter = 0.0f;
 	int32_t aLegacyFreezeImmune = 0;
@@ -2443,6 +2479,10 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			{
 				if (anItem.mSeedType == SEED_LIGHTNING_REED)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_REED, [&](PortableSaveContext& c){ SyncReed(c, anItem); });
+				if (anItem.mSeedType == SEED_SNAPDRAGON)
+					AppendFieldWithSync(aOut, PORTABLE_FIELD_SNAPDRAGON, [&](PortableSaveContext& c){
+						SyncSnapdragon(c, theBoard, static_cast<PlantID>(theDataArray.DataArrayGetID(&anItem)));
+					});
 				if (anItem.mSeedType == SEED_BONKCHOY)
 					AppendFieldWithSync(aOut, PORTABLE_FIELD_BONK, [&](PortableSaveContext& c){ SyncBonk(c, anItem); });
 				if (anItem.mSeedType == SEED_ICEBERG_LETTUCE && anItem.mIcebergHit)
@@ -2691,6 +2731,13 @@ static void SyncDataArrayObjectsTLV(PortableSaveContext& theContext, DataArray<T
 			case PORTABLE_FIELD_REED:
 				if constexpr (std::is_same_v<T, Plant>)
 					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){ SyncReed(c, anItem); }))
+						theContext.mFailed = true;
+				break;
+			case PORTABLE_FIELD_SNAPDRAGON:
+				if constexpr (std::is_same_v<T, Plant>)
+					if (!ApplyFieldWithSync(aData, aSize, [&](PortableSaveContext& c){
+						SyncSnapdragon(c, theBoard, static_cast<PlantID>(theDataArray.DataArrayGetID(&anItem)));
+					}))
 						theContext.mFailed = true;
 				break;
 			case PORTABLE_FIELD_BONK:
@@ -3683,7 +3730,7 @@ static void SyncZombiesPortable(PortableSaveContext& theContext, Board* theBoard
 
 static void SyncPlantsPortable(PortableSaveContext& theContext, Board* theBoard)
 {
-	SyncDataArrayObjectsTLV(theContext, theBoard->mPlants, SyncPlantTailPortable, SyncPlantStarCombat);
+	SyncDataArrayObjectsTLV(theContext, theBoard->mPlants, SyncPlantTailPortable, SyncPlantStarCombat, theBoard);
 }
 
 static void SyncProjectilesPortable(PortableSaveContext& theContext, Board* theBoard)
@@ -4821,6 +4868,7 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 {
 	PuppeteerSideTable::ClearBoard(theBoard);
+	SnapdragonSideTable::ClearBoard(theBoard);
 	if (LawnLoadGameV4(theBoard, theFilePath))
 	{
 		PvzpLogLn("Loaded save game (v4)");

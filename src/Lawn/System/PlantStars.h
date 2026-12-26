@@ -152,6 +152,12 @@ struct PlantStarTier
 	int reedChainPercent = 0;
 	int reedBlastRadiusPx = 0;
 	int reedBlastDamage = 0;
+	int snapdragonBurnBuildupBonus = 0;
+	int snapdragonElemTargetDamagePercent = 0;
+	int snapdragonHitsPerBurst = 0;
+	int snapdragonBurstRangeCols = 0;
+	int snapdragonBurstDamagePercent = 0;
+	int snapdragonBurstBurnPercent = 0;
 	bool imitaterBoost = false;
 	bool garlicWeakness = false;
 	bool garlicRegen = false;

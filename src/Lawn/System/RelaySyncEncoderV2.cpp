@@ -4,6 +4,7 @@
 #include "LawnEnvironment.h"
 #include "PlantStars.h"
 #include "PuppeteerSideTable.h"
+#include "SnapdragonSideTable.h"
 #include "RelaySpectatorView.h"
 
 #include "LawnApp.h"
@@ -206,6 +207,16 @@ uint8_t ComputePlantActionTag(const Plant& p)
 		return static_cast<uint8_t>(128 + (p.mBonkAction & 0x1F));
 	if (p.mSeedType == SEED_LIGHTNING_REED && p.mReedElapsed > 0)
 		return 160;
+	if (p.mSeedType == SEED_SNAPDRAGON)
+	{
+		if (p.mBoard)
+		{
+			const auto pid = static_cast<PlantID>(p.mBoard->mPlants.DataArrayGetID(const_cast<Plant*>(&p)));
+			if (const auto* st = SnapdragonSideTable::TryGet(p.mBoard, pid); st && st->attackDuration > 0)
+				return st->attackIsBurst ? 164 : 163;
+		}
+		return p.IsSnapdragonBurstReady() ? 162 : 161;
+	}
 	return static_cast<uint8_t>(static_cast<int>(p.mState) & 0x7F);
 }
 
@@ -1101,8 +1112,11 @@ void RelaySyncEncoderV2::CaptureSameTickVerifyIFrame(Board& board, uint32_t boar
 			uint16_t elemBp = 0;
 			if (auto it = board.mPlantElements.find(static_cast<PlantID>(fullId)); it != board.mPlantElements.end())
 			{
-				elemType = static_cast<uint8_t>(it->second.slot.type);
-				elemBp = ClampU16(it->second.slot.gaugeBp);
+				if (!(IsFireElementPlant(p->mSeedType) && it->second.slot.type == ElementType::Ice))
+				{
+					elemType = static_cast<uint8_t>(it->second.slot.type);
+					elemBp = ClampU16(it->second.slot.gaugeBp);
+				}
 			}
 			sec.spawns.push_back(PlantSpawn{
 				netId, row, col, layer, seedType, imitaterType, starFlags,
@@ -1536,8 +1550,11 @@ void RelaySyncEncoderV2::BuildPlants(Board& board, bool isIFrame, uint32_t visit
 		cur.clips = CapturePlantClips(board, *p);
 		if (auto it = board.mPlantElements.find(static_cast<PlantID>(fullId)); it != board.mPlantElements.end())
 		{
-			cur.elemType = static_cast<uint8_t>(it->second.slot.type);
-			cur.elemGaugeBp = ClampU16(it->second.slot.gaugeBp);
+			if (!(IsFireElementPlant(p->mSeedType) && it->second.slot.type == ElementType::Ice))
+			{
+				cur.elemType = static_cast<uint8_t>(it->second.slot.type);
+				cur.elemGaugeBp = ClampU16(it->second.slot.gaugeBp);
+			}
 		}
 		const float snowOffset = board.SnowSlideOffset(p);
 		const int baseGridX = board.GridToPixelX(p->mPlantCol, p->mRow);

@@ -3,6 +3,13 @@
 #include "ZombieElementComponent.h"
 #include <cmath>
 
+// Single source of truth for fire-element plants immune to snow-skating freezing.
+// Imitater is evaluated post-morph by its resulting Plant::mSeedType.
+inline constexpr bool IsFireElementPlant(SeedType theSeed) noexcept
+{
+	return theSeed == SEED_TORCHWOOD || theSeed == SEED_JALAPENO || theSeed == SEED_SNAPDRAGON;
+}
+
 struct PlantElements
 {
 	using Rules = ZombieElementComponent;
@@ -85,6 +92,23 @@ struct PlantElements
 		if (iceFatigue)
 			return {.state = ElementState::Fatigue, .ticks = iceFatigue};
 		return slot.type == ElementType::Ice ? slot : Rules{};
+	}
+
+	// Clears any residual snow-skating ice state without disturbing Explorer fire burn.
+	bool ClearSnowIce()
+	{
+		bool cleared = false;
+		if (slot.type == ElementType::Ice)
+		{
+			slot = {};
+			cleared = true;
+		}
+		if (iceFatigue != 0)
+		{
+			iceFatigue = 0;
+			cleared = true;
+		}
+		return cleared;
 	}
 
 	static void ApplyBurn(auto& plant, int damage)

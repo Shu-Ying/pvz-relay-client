@@ -341,6 +341,8 @@ public:
 	int                     mReedElapsed = 0;
 	int                     mReedDuration = 0;
 	void                    UpdateLightningReed();
+	void                    UpdateSnapdragon();
+	bool                    IsSnapdragonBurstReady() const;
 	bool                    BonkActive() const { return mSeedType == SEED_BONKCHOY && mBonkAction >= FlurryStart; }
 	void                    UpdateBonk(bool advance);
 	void                    BonkHit(Zombie& target, bool upper, bool area);

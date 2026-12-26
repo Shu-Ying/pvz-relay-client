@@ -8,6 +8,12 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
+	{SEED_SNAPDRAGON, PlantStarStat::ZombiesKilled, {{
+		{.threshold = 1500, .ratePercent = 12},
+		{.threshold = 7500, .ratePercent = 12, .snapdragonBurnBuildupBonus = 5, .snapdragonElemTargetDamagePercent = 15},
+		{.threshold = 35000, .ratePercent = 12, .snapdragonBurnBuildupBonus = 5, .snapdragonElemTargetDamagePercent = 15,
+			.snapdragonHitsPerBurst = 4, .snapdragonBurstRangeCols = 3, .snapdragonBurstDamagePercent = 150, .snapdragonBurstBurnPercent = 150},
+	}}},
 	{SEED_LIGHTNING_REED, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1500, .ratePercent = 12},
 		{.threshold = 7500, .ratePercent = 12, .reedBounces = 2, .reedBonusPercent = 20},
@@ -445,6 +451,7 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_SNAPDRAGON: return "snapdragon";
 	case SEED_LIGHTNING_REED: return "lightning_reed";
 	case SEED_BONKCHOY: return "bonkchoy";
 	case SEED_PRIMAL_PEASHOOTER: return "primal_peashooter";
@@ -682,6 +689,30 @@ std::span<const PlantStarLine> GetPlantStarLines()
 				aValue = ActiveGameConfig::Flag(aPrefix + aField.name, aValue);
 			}
 			aTier.planternExposure = aTier.planternExposure && aTier.planternWarmAura;
+		}
+		if (aLine.plant == SEED_SNAPDRAGON)
+		{
+			const int star1Speed = ActiveGameConfig::SnapdragonStar1AttackSpeedPercent();
+			const int star2Burn = ActiveGameConfig::SnapdragonStar2BurnBuildupFlatBonus();
+			const int star2ElemDmg = ActiveGameConfig::SnapdragonStar2ElementalTargetDamagePercent();
+			const int star3Hits = ActiveGameConfig::SnapdragonStar3HitsPerBurst();
+			const int star3Cols = ActiveGameConfig::SnapdragonStar3BurstRangeColsForward();
+			const int star3DmgPct = static_cast<int>(std::lround(ActiveGameConfig::SnapdragonStar3BurstDamageMultiplier() * 100.0));
+			const int star3BurnPct = static_cast<int>(std::lround(ActiveGameConfig::SnapdragonStar3BurstBurnBuildupMultiplier() * 100.0));
+			aLine.tiers[0].threshold = ActiveGameConfig::Counter("snapdragon.stars.thresholds.0", aLine.tiers[0].threshold);
+			aLine.tiers[1].threshold = ActiveGameConfig::Counter("snapdragon.stars.thresholds.1", aLine.tiers[1].threshold);
+			aLine.tiers[2].threshold = ActiveGameConfig::Counter("snapdragon.stars.thresholds.2", aLine.tiers[2].threshold);
+			for (auto& aTier : aLine.tiers)
+				aTier.ratePercent = star1Speed;
+			for (std::size_t idx : {1u, 2u})
+			{
+				aLine.tiers[idx].snapdragonBurnBuildupBonus = star2Burn;
+				aLine.tiers[idx].snapdragonElemTargetDamagePercent = star2ElemDmg;
+			}
+			aLine.tiers[2].snapdragonHitsPerBurst = star3Hits;
+			aLine.tiers[2].snapdragonBurstRangeCols = star3Cols;
+			aLine.tiers[2].snapdragonBurstDamagePercent = star3DmgPct;
+			aLine.tiers[2].snapdragonBurstBurnPercent = star3BurnPct;
 		}
 		if (aLine.tiers[0].threshold >= aLine.tiers[1].threshold ||
 			aLine.tiers[1].threshold >= aLine.tiers[2].threshold)

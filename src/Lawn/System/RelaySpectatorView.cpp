@@ -971,7 +971,7 @@ bool IsLawnAnimation(unsigned type, bool coopIntro = false)
     if (type == REANIM_READYSETPLANT || type == REANIM_ZOMBIES_WON)
         return coopIntro;
     // The gameplay animation range is followed by the menu, garden and credits assets.
-    return (type >= REANIM_BLOOMERANG && type <= REANIM_PUPPET) ||
+    return (type >= REANIM_BLOOMERANG && type <= REANIM_SNAPDRAGON_BURST) ||
         (type >= REANIM_PEASHOOTER && type <= REANIM_LAWN_MOWERED_ZOMBIE) ||
         type == REANIM_SODROLL || type == REANIM_HAMMER || type == REANIM_RAIN_CIRCLE ||
         type == REANIM_RAIN_SPLASH || type == REANIM_ZOMBIE_SURPRISE ||
@@ -2936,12 +2936,16 @@ void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reani
         }
         return;
     }
+    if ((item.type == REANIM_SNAPDRAGON_FIRE || item.type == REANIM_SNAPDRAGON_BURST) &&
+        (!ExtensionPlants::Available(SEED_SNAPDRAGON) || definition.mTracks.count != static_cast<int>(item.groups.size())))
+        return;
     const bool sharedGroup = item.type == REANIM_BONKCHOY && item.groups.size() == 1;
     const int trackCount = sharedGroup ? anim.mDefinition->mTracks.count : static_cast<int>(item.groups.size());
     const int frameEnd = item.frameStart + item.frameCount;
     if ((item.type == REANIM_BONKCHOY && (!sharedGroup || !anim.TrackExists("anim_ult_loop"))) ||
         ((item.type == REANIM_ICEBERG_LETTUCE || item.type == REANIM_PRIMAL_SUNFLOWER ||
-          item.type == REANIM_PRIMAL_PEASHOOTER || item.type == REANIM_LIGHTNING_REED) && definition.mTracks.count != trackCount))
+          item.type == REANIM_PRIMAL_PEASHOOTER || item.type == REANIM_LIGHTNING_REED ||
+          item.type == REANIM_SNAPDRAGON) && definition.mTracks.count != trackCount))
     {
         // An older local pak can lack this plant. Never apply foreign track indices.
         Plant::DrawSeedType(graphics, SEED_PEASHOOTER, SEED_NONE, VARIATION_NORMAL, pose.x, pose.y);
@@ -4324,6 +4328,16 @@ void CollectRemoteDrawableLight(
                 });
             }
             break;
+        case REANIM_SNAPDRAGON:
+            if (isLivePlant && 1 >= minPriority)
+            {
+                const bool burstGlow = item.additive.mAlpha > 0 && item.additive.mRed > 200;
+                lighting.Submit({
+                    pose.x + 42.0f, pose.y + 34.0f, burstGlow ? 110.0f : 68.0f, 255u, static_cast<uint8_t>(burstGlow ? 150u : 135u), 45u,
+                    (burstGlow ? 0.32f : 0.18f) * sceneGlowScale * effOpacity, static_cast<uint8_t>(burstGlow ? 2u : 1u), BattleLightCategory::Torchwood
+                });
+            }
+            break;
         case REANIM_SUNFLOWER:
         case REANIM_TWIN_SUNFLOWER:
         case REANIM_PRIMAL_SUNFLOWER:
@@ -4389,6 +4403,15 @@ void CollectRemoteDrawableLight(
                 lighting.Submit({
                     pose.x + 40.0f, pose.y + 34.0f, 70.0f, 100, 215, 255,
                     0.20f * sceneGlowScale * effOpacity, 1, BattleLightCategory::LightningReed
+                });
+            }
+            break;
+        case SEED_SNAPDRAGON:
+            if (1 >= minPriority)
+            {
+                lighting.Submit({
+                    pose.x + 42.0f, pose.y + 34.0f, 68.0f, 255, 135, 45,
+                    0.18f * sceneGlowScale * effOpacity, 1, BattleLightCategory::Torchwood
                 });
             }
             break;
