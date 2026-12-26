@@ -36,6 +36,7 @@
 #include "PlayerInfo.h"
 #include "../../PvzpLib/Attachment.h"
 #include "../../PvzpLib/Reanimator.h"
+#include "../../PvzpLib/EffectSystem.h"
 #include "Common.h"
 #include "FileSystem.h"
 #include "misc/KeyCodes.h"
@@ -774,6 +775,24 @@ struct RelayClient::State
         unsigned bossHp = 0, puppetHp = 0;
         bool spawned = false, finished = false;
         Board* board = nullptr;
+        uint64_t firstFailure = 0;
+        unsigned failures = 0;
+        PuppeteerSideTable::Progress progress{};
+
+        void Restore(Zombie& boss) const
+        {
+            const auto& p = progress;
+            auto& st = PuppeteerSideTable::GetOrCreate(boss);
+            boss.mZombieAge = p.visitTicks + (p.arrived ? PuppeteerSideTable::ArrivalTicks : 0);
+            st.tick = p.tick;
+            st.skill = p.skill;
+            st.departing = p.departing;
+            st.travelTicks = p.departing ? 250 : 0;
+            st.window = p.departing ? 650 : (p.exposedTicks ? p.tick + p.exposedTicks : 0);
+            st.spawnFailures = p.spawnFailures;
+            st.resume = p.round;
+            st.puppetSpawnPending = p.round.active;
+        }
     } puppeteerLocal;
 
 	struct Request
@@ -4729,7 +4748,9 @@ struct RelayClient::State
 				const auto parsed = std::from_chars(token.data(), end, value);
 				if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
 				const auto local = i < localExtensions->size() ? (*localExtensions)[i] : 0;
-				if (value && value != local && !(i == ExtensionPlants::ExplorerSlot && !local)) return false;
+				const bool optionalForObserver = i == ExtensionPlants::ExplorerSlot || i == ExtensionPlants::PuppeteerSlot;
+				if (value && value != local && (local || !optionalForObserver))
+					return false;
 				required.push_back(value);
 			}
 			pendingExtensions = std::move(required);
@@ -4814,6 +4835,21 @@ struct RelayClient::State
 			update.password = *passwordText;
 			update.members.swap(memberUpdates);
 			update.observerSeat = std::exchange(observerUpdate, 0);
+			if (update.phase != 'W' && update.phase != 'X' && !pendingExtensions) return false;
+			if (pendingExtensions)
+			{
+				for (size_t slot : {ExtensionPlants::ExplorerSlot, ExtensionPlants::PuppeteerSlot})
+				{
+					if (slot >= pendingExtensions->size() || !(*pendingExtensions)[slot])
+						continue;
+					if (!localExtensions || slot >= localExtensions->size() || !(*localExtensions)[slot])
+					{
+						if (!update.observerSeat)
+							return false;
+						(*pendingExtensions)[slot] = 0; // Force the observer's native fallback.
+					}
+				}
+			}
 			update.observerSeatsAvailable = std::exchange(observerSeatsUpdate, false);
 			update.observers = std::exchange(observerMembersUpdate, {});
 			if (IsOnlineRoom() && gLawnApp)
@@ -4916,11 +4952,6 @@ struct RelayClient::State
 			tcpPort = update.port;
 			if (update.port == pendingPort)
 				pendingPort = 0;
-			if (update.phase != 'W' && update.phase != 'X' && !pendingExtensions) return false;
-			if (!update.observerSeat && pendingExtensions && pendingExtensions->size() > ExtensionPlants::ExplorerSlot &&
-				(*pendingExtensions)[ExtensionPlants::ExplorerSlot] &&
-				(!localExtensions || localExtensions->size() <= ExtensionPlants::ExplorerSlot || !(*localExtensions)[ExtensionPlants::ExplorerSlot]))
-				return false;
 			ExtensionPlants::roomVersions = pendingExtensions;
 			pendingExtensions.reset();
 			if (ScorePrep() && update.phase == 'P' && spectator.pendingTarget)
@@ -7124,11 +7155,11 @@ void RelayClient::PollRoom(Board* board)
                 local.puppetHp = 0;
                 local.finished = true;
             }
-            if (!local.spawned && !local.finished && !boss)
+            if (!local.spawned && !local.finished && !boss && now >= local.retryAt)
             {
                 int row = -1;
                 for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
-                    if (board->RowCanHaveZombieType(r, ZOMBIE_NORMAL))
+                    if (board->IsPuppeteerLanding(7, r))
                     {
                         row = r;
                         break;
@@ -7145,38 +7176,35 @@ void RelayClient::PollRoom(Board* board)
                         row, 7, visit.generation,
                         static_cast<int>(spawnBossHp),
                         static_cast<int>(spawnPuppetHp));
+                    if (boss)
+                    {
+                        local.failures = 0;
+                        local.retryAt = 0;
+                        local.Restore(*boss);
+                    }
+                    else
+                    {
+                        if (local.failures == 0)
+                            local.firstFailure = now;
+                        ++local.failures;
+                        local.retryAt = now + 250;
+                    }
                 }
-                else
+                if (row < 0 || (!boss && (local.failures >= 12 || now - local.firstFailure >= 3000)))
                 {
-                    // Defensive fallback if no land row exists on this board (e.g. full_pool).
-                    local.bossHp = std::clamp(visit.bossHp, 0u, maxBossHp);
-                    local.puppetHp = std::clamp(visit.puppetHp, 0u, maxPuppetHp);
+                    // No landing or persistent pool pressure: hand back the last known HP.
+                    if (!local.bossHp)
+                    {
+                        local.bossHp = std::min(visit.bossHp, maxBossHp);
+                        local.puppetHp = std::min(visit.puppetHp, maxPuppetHp);
+                    }
                     local.finished = true;
                     local.retryAt = 0;
                 }
             }
             if (boss && !local.finished)
             {
-                const auto* bossState = PuppeteerSideTable::TryGet(*boss);
-                local.spawned = true;
-                local.bossHp = static_cast<unsigned>(std::clamp(boss->mBodyHealth, 0, static_cast<int>(maxBossHp)));
-                local.puppetHp = bossState
-                    ? static_cast<unsigned>(std::clamp(bossState->puppetHP, 0, static_cast<int>(maxPuppetHp)))
-                    : 0u;
-                for (auto* puppet : board->mZombies)
-                {
-                    const auto* puppetState = PuppeteerSideTable::TryGet(*puppet);
-                    if (puppetState && puppetState->network &&
-                        puppetState->boss == 11 &&
-                        puppetState->generation == visit.generation &&
-                        puppetState->parent == board->ZombieGetID(boss) &&
-                        !puppet->mDead && !puppet->IsDeadOrDying())
-                    {
-                        local.puppetHp = static_cast<unsigned>(std::clamp(puppet->mBodyHealth, 0, static_cast<int>(maxPuppetHp)));
-                        break;
-                    }
-                }
-                local.finished = bossState && bossState->departureReady;
+                CapturePuppeteerProgress(*board, *boss);
             }
             else if (local.spawned && !local.finished)
             {
@@ -7668,9 +7696,45 @@ void RelayClient::ResetRoomMatch(bool theKeepFinishDeadline)
 		mState->finishDeadline = savedDeadline;
 }
 
+void RelayClient::CapturePuppeteerProgress(Board& board, Zombie& boss)
+{
+    auto& local = mState->puppeteerLocal;
+    const auto* st = PuppeteerSideTable::TryGet(boss);
+    if (!st || !st->network || st->boss != 1 || local.finished ||
+        local.board != &board || local.generation != st->generation)
+        return;
+    local.spawned = true;
+    local.bossHp = std::clamp(boss.mBodyHealth, 0, ActiveGameConfig::PuppeteerBossHp());
+    local.puppetHp = std::clamp(st->puppetHP, 0, ActiveGameConfig::PuppeteerPuppetHp());
+    local.finished = st->departureReady;
+    auto& p = local.progress;
+    p.arrived = boss.mZombieAge >= PuppeteerSideTable::ArrivalTicks;
+    p.visitTicks = boss.mZombieAge - (p.arrived ? PuppeteerSideTable::ArrivalTicks : 0);
+    p.tick = st->tick;
+    p.skill = st->skill;
+    p.departing = st->departing;
+    p.exposedTicks = st->travelTicks ? 0 : std::max(0, st->window - st->tick);
+    p.spawnFailures = st->spawnFailures;
+    p.round = st->resume;
+    if (p.departing || p.exposedTicks)
+        return;
+    for (auto* puppet : board.mZombies)
+    {
+        const auto* child = PuppeteerSideTable::TryGet(*puppet);
+        if (!child || child->boss != 11 || !child->network || child->generation != st->generation ||
+            child->parent != board.ZombieGetID(&boss))
+            continue;
+        local.puppetHp = std::clamp(puppet->mBodyHealth, 0, ActiveGameConfig::PuppeteerPuppetHp());
+        p.round = {child->tick, child->travelTicks, puppet->mRow, puppet->mPosX, puppet->mPosY,
+            child->startX, child->startY, child->endX, child->endY, puppet->mZombieAge, local.puppetHp > 0};
+        break;
+    }
+}
+
 void RelayClient::NotifyBoardRebuilt()
 {
 	auto& state = *mState;
+	state.puppeteerLocal.board = nullptr; // The allocator may reuse the old board address.
 	if (state.damage.boardCreated && state.supportsResults)
 	{
 		state.damage.rebuilding = true;
@@ -7969,6 +8033,8 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 void RelayClient::ReportElementKill(ZombieID theZombie, ZombieType theKind, SeedType theSource, int theOwnerPlayerId,
 	bool theAwardExperience, bool theAwardStar, int theArmorExperience)
 {
+	if (PuppeteerSideTable::IsUnit(theKind))
+		return;
 	auto& state = *mState;
 	const auto transfer = state.incomingElements.find(theZombie);
 	if (transfer == state.incomingElements.end() || transfer->second.source != theSource ||
@@ -8017,6 +8083,8 @@ void RelayClient::SetReactionPyroOrigin(ZombieID theTarget, ZombieID theOrigin, 
 void RelayClient::ReportPyroKill(Board& theBoard, const Zombie& theZombie, ZombieID theId,
 	SeedType theSource, int theOwner, bool theDefeated)
 {
+	if (PuppeteerSideTable::IsUnit(theZombie.mZombieType))
+		return;
 	auto& state = *mState;
 	const auto transfer = state.incomingPyro.find(theId);
 	if (transfer == state.incomingPyro.end() || transfer->second.source != theSource ||
@@ -8060,6 +8128,8 @@ void RelayClient::ReportPuppeteerDeath(const Zombie& zombie)
 
 void RelayClient::ReportKill(const Zombie& theZombie)
 {
+	if (PuppeteerSideTable::IsUnit(theZombie.mZombieType))
+		return;
 	const auto type = theZombie.mZombieType;
 	auto& state = *mState;
 	if (!state.room.hasProgress || state.room.phase != 'P' || state.room.result != 'R' ||
@@ -8141,6 +8211,8 @@ void RelayClient::ReportStageRecycle(int stageIndex, int recycleSun, int remaini
 
 void RelayClient::ReportCharmKillXp(const Zombie& theZombie, int theTargetSeat, int theScoreValueBp)
 {
+	if (PuppeteerSideTable::IsUnit(theZombie.mZombieType))
+		return;
 	auto& state = *mState;
 	if (!state.roomMode || !state.room.hasProgress || !state.room.hasStage ||
 		state.room.phase != 'P' || state.room.result != 'R' || state.match != 'R' ||
@@ -8911,6 +8983,40 @@ bool RelayClient::RunObserverEnemyHexVoteExitSelfTest(std::string& outError)
 	if (client.GetRoom().phase != 'P')
 		return fail("Observer did not enter Playing phase 'P'");
 
+	// Full 1P room, observer has the original seven slots. Repeat for reconnect.
+	const auto savedVersions = ExtensionPlants::roomVersions;
+	client.mState->localExtensions->assign(7, 1);
+	for (int attempt = 0; attempt < 2; ++attempt)
+	{
+		client.mState->puppeteer = {};
+		if (!feed({
+			"EXTENSIONS 1 1 1 1 1 1 1 9",
+			"WATCH_SELF 1",
+			"MEMBER 1 101 1 1 0 5031 TROPHY 0 SEAT_MODIFIERS 1 1 0 0",
+			"ROOM P 7 3 1 27015 0 0 1 0 0 726f6f6d OBSV01 - R",
+			"STAGE 7 2 7 2 6 0 3 10 0 0 0 0 1 - 0.0000 8000 12000 1500 500 0 0",
+			"PUPPETEER 7 1 1 1 1 13500 2700",
+			"STATE 0 0 R 0 111",
+		}, tAfterReveal + 6000 + attempt))
+			return false;
+		RelaySyncV2::ReplicaZombie replica{};
+		for (auto type : {ZOMBIE_PUPPETEER, ZOMBIE_PUPPET})
+		{
+			replica.kind = type;
+			if (client.mState->puppeteer.status != 1 || !client.GetRoom().observerSeat ||
+				replica.BodyType() != REANIM_ZOMBIE)
+				return fail("Missing slot 7 observer did not reach the native placeholder");
+		}
+	}
+	ExtensionPlants::roomVersions = savedVersions;
+	std::string_view reason;
+	if (!client.mState->HandleRoomLine(nullptr, "EXTENSIONS 1 1 1 1 1 1 1 9", 32000, reason) ||
+		client.mState->HandleRoomLine(nullptr, "ROOM P 7 3 1 27015 0 1 1 0 0 726f6f6d OBSV01 - R", 32000, reason))
+		return fail("A player without slot 7 must be rejected at ROOM");
+	client.mState->localExtensions->push_back(8);
+	if (client.mState->HandleRoomLine(nullptr, "EXTENSIONS 1 1 1 1 1 1 1 9", 32000, reason))
+		return fail("Observer accepted a conflicting nonzero slot 7 fingerprint");
+
 	return true;
 }
 
@@ -9576,6 +9682,129 @@ bool RelayClient::RunPuppeteerSelfTest(Board& board, std::string& outError)
 	board.mApp->mGameScene = prevScene;
 	if (!client.mState->puppeteerLocal.finished || !sawFullPoolEnd)
 		return fail("R2-1 full_pool fallback must immediately finish and emit PUPPETEER_END with clamped HP");
+
+	auto& app = *board.mApp;
+	const auto oldMatch = app.mRelayMatchId;
+	auto oldRelay = std::move(app.mRelay);
+	app.mRelay.reset(new RelayClient(std::make_unique<State>()));
+	app.mRelay->mState.swap(client.mState);
+	auto& live = *app.mRelay;
+	auto& roomState = *live.mState;
+	app.mRelayMatchId = 1;
+	app.mGameScene = SCENE_PLAYING;
+	roomState.room.capacity = 2;
+	roomState.room.hasProgress = true;
+	roomState.room.result = 'R';
+	roomState.room.stage.activeMutatorId = "snow_skating";
+	const auto savedRow = board.mPlantRow[0];
+	board.mPlantRow[0] = PLANTROW_NORMAL;
+	board.mGridSquareType[7][0] = GRIDSQUARE_GRASS;
+	auto poll = [&] {
+		roomState.waitingForSync = false;
+		roomState.nextPoll = 0;
+		roomState.lastContact = SDL_GetTicks();
+		live.PollRoom(&board);
+	};
+	auto sent = [&](std::string_view needle) {
+		return std::ranges::any_of(cap->sent, [&](const auto& line) { return line.find(needle) != std::string::npos; });
+	};
+	for (bool animation : {false, true})
+	{
+		auto& limit = animation ? app.mEffectSystem->mReanimationHolder->mReanimations.mMaxSize : board.mZombies.mMaxSize;
+		const auto previous = limit;
+		limit = 0;
+		cap->sent.clear();
+		roomState.puppeteerLocal = {};
+		roomState.clearSent.reset();
+		for (int attempt = 1; attempt <= 12; ++attempt)
+		{
+			roomState.puppeteerLocal.retryAt = 0;
+			poll();
+			if (attempt < 12 && (roomState.puppeteerLocal.finished || !roomState.puppeteerLocal.retryAt))
+				return fail("Pool retries did not respect backoff");
+		}
+		limit = previous;
+		if (!sent("PUPPETEER_END 0 2 12000 2000") || sent("CLEAR"))
+			return fail("Pool exhaustion did not hand off original HP");
+		if (!roomState.HandleRoomLine(nullptr, "PUPPETEER 1 0 2 0 0 0 0", 400, failure))
+			return fail("Pool completion rejected");
+		poll();
+		if (!sent("CLEAR")) return fail("Pool handoff blocked CLEAR");
+		roomState.puppeteer = {1, 0, 2, 1, 1, 12000, 2000};
+	}
+	roomState.clearSent.reset();
+	roomState.puppeteerLocal = {1, 0, 2, 0, 12000, 2000, true, false, &board};
+	auto unit = [&](Board& owner, ZombieType kind) {
+		auto* z = owner.mZombies.DataArrayAlloc();
+		z->mBoard = &owner;
+		z->mApp = &app;
+		z->mZombieType = kind;
+		z->mFromWave = Zombie::ZOMBIE_WAVE_PUPPETEER;
+		z->mHasHead = true;
+		z->mBodyMaxHealth = z->mBodyHealth = 100;
+		auto& st = PuppeteerSideTable::GetOrCreate(*z);
+		st.boss = kind == ZOMBIE_PUPPETEER ? 1 : 11;
+		st.generation = 2;
+		st.network = true;
+		return z;
+	};
+	auto* boss = unit(board, ZOMBIE_PUPPETEER);
+	boss->mZombieAge = 1850;
+	auto& st = PuppeteerSideTable::GetOrCreate(*boss);
+	st.window = 500;
+	st.tick = 431;
+	st.skill = 2;
+	live.CapturePuppeteerProgress(board, *boss);
+	live.NotifyBoardRebuilt();
+	{
+		Board rebuilt(&app);
+		auto* copy = unit(rebuilt, ZOMBIE_PUPPETEER);
+		roomState.puppeteerLocal.Restore(*copy);
+		auto& restored = PuppeteerSideTable::GetOrCreate(*copy);
+		if (copy->mZombieAge != 1850 || !copy->PrototypeVulnerable() ||
+			restored.window - restored.tick != 69 || restored.skill != 2)
+			return fail("Rebuilding the board refreshed visit or exposure");
+	}
+	app.mBoard = &board;
+	roomState.puppeteerLocal.board = &board;
+	auto* puppet = unit(board, ZOMBIE_PUPPET);
+	auto& round = PuppeteerSideTable::GetOrCreate(*puppet);
+	round.parent = board.ZombieGetID(boss);
+	round.tick = 1640;
+	round.travelTicks = 59;
+	st.window = 0;
+	live.CapturePuppeteerProgress(board, *boss);
+	const auto& snapshot = roomState.puppeteerLocal.progress;
+	if (!snapshot.arrived || snapshot.visitTicks != 1650 || !snapshot.round.active ||
+		snapshot.round.tick != 1640 || snapshot.round.travelTicks != 59)
+		return fail("Mid-round capture lost the visit or puppet travel clock");
+	cap->sent.clear();
+	if (!board.HasSnowSkating() || board.IsLocalPlantOwner(2))
+		return fail("Snow remote owner fixture is invalid");
+	boss->ApplyElementDamage(200, SEED_PEASHOOTER, 2, ElementType::Fire);
+	if (boss->mBodyHealth != 100) return fail("Shielded boss lost HP to remote DOT");
+	puppet->TakeBodyDamage(200, 0, SEED_PEASHOOTER, 2);
+	st.window = 500;
+	boss->ApplyElementDamage(200, SEED_PEASHOOTER, 2, ElementType::Poison);
+	if (boss->mBodyHealth || puppet->mBodyHealth || !roomState.pending.empty() || sent("CHARMKILLXP"))
+		return fail("Snow remote prototype kill left illegal XP pending");
+	roomState.pending.emplace(999, State::Request{"M 1 CHARMKILLXP 999 2 1 34 0", std::nullopt});
+	if (!roomState.HandleLine(&board, "REJECT 999") || !roomState.pending.empty())
+		return fail("REJECT did not retire stale settlement");
+	poll();
+	if (!sent("PUPPETEER_END 0 2 0 0") || sent("CLEAR"))
+		return fail("Snow kills did not settle owner death first");
+	if (!roomState.HandleRoomLine(nullptr, "PUPPETEER 1 0 2 0 0 0 0", 500, failure))
+		return fail("Snow completion rejected");
+	poll();
+	if (!sent("CLEAR")) return fail("Snow remote kill blocked CLEAR");
+	board.ProcessDeleteQueue();
+	board.mPlantRow[0] = savedRow;
+	std::memcpy(board.mGridSquareType, savedGrid, sizeof(savedGrid));
+	app.mRelayMatchId = oldMatch;
+	app.mGameScene = prevScene;
+	live.mState.swap(client.mState);
+	app.mRelay = std::move(oldRelay);
 	return true;
 }
 
@@ -9936,7 +10165,7 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		sCold->roomMode = true;
 		sCold->joinedBefore = false;
 		sCold->createdAt = SDL_GetTicks();
-		sCold->roomHello = "JOIN 48 -\n";
+		sCold->roomHello = "JOIN 49 -\n";
 		sCold->makeTransport = [] {
 			auto t = std::make_unique<RefuseTransport>();
 			t->refused = true;

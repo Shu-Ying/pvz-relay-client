@@ -606,6 +606,7 @@ public:
 	void                            MigrateLegacyElementSlot();
 	void                            RestoreElement(const ZombieElementComponent& theElement);
 	void                            UpdateElement();
+	void                            TickElementStatus();
 	void                            SpreadPoisonOnDeath();
 	void                            SpreadElementPoison(SeedType theSource, int theOwnerPlayerId);
 	void                            ResolveElementReaction(const ZombieElementComponent& thePrevious, ElementType theIncoming, SeedType theSource, int theOwnerPlayerId, uint8_t theBurnCarry);

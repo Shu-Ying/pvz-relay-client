@@ -3,6 +3,7 @@
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
 #include "System/PuppeteerSideTable.h"
+#include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
@@ -314,6 +315,10 @@ void BoardInitForPlayer()
 
 void Board::DisposeBoard()
 {
+	if (mApp->mRelay)
+		for (Zombie* z : mZombies)
+			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
+				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
 	PuppeteerSideTable::ClearBoard(this);
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
@@ -3224,6 +3229,8 @@ void Board::ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePe
 			aZombie->AddElement(ElementType::Ice, theFreezePercent, SEED_ICESHROOM, theCast.mOwnerPlayerId,
 				false, false, ZOMBIEID_NULL, 1.0, true, aFreezeTicks))
 		{
+			if (aZombie->mIceTrapCounter <= 0)
+				continue;
 			++aFrozenCount;
 			if (theCast.mAftershock)
 				aZombie->MarkIceShroomAftershock(theCast.mOwnerPlayerId, theCast.mDamageBonusPercent, theCast.mRelaySequence);
@@ -4970,6 +4977,17 @@ bool Board::CanAddBobSled()
 	return false;
 }
 
+bool Board::IsPuppeteerLanding(int col, int row)
+{
+	if (col < 0 || col >= MAX_GRID_SIZE_X || row < 0 || row >= MAX_GRID_SIZE_Y ||
+		HasFullPool() || !RowCanHaveZombies(row) || mPlantRow[row] == PLANTROW_POOL ||
+		WaterwayTrackIndexAt(col) >= 0 ||
+		(mHasWaterwayMap && (row >= 5 || mWaterways.terrain[row][col] == TileTerrain::POOL)))
+		return false;
+	const auto tile = mGridSquareType[col][row];
+	return tile == GRIDSQUARE_GRASS || tile == GRIDSQUARE_HIGH_GROUND;
+}
+
 Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generation, int bossHp, int puppetHp)
 {
     const int maxBossHp = ActiveGameConfig::PuppeteerBossHp();
@@ -4978,8 +4996,7 @@ Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generatio
         bossHp = maxBossHp;
     if (puppetHp < 0)
         puppetHp = maxPuppetHp;
-    if (mApp->mGameScene != SCENE_PLAYING || row < 0 || row >= MAX_GRID_SIZE_Y ||
-        col < 0 || col >= 9 || !RowCanHaveZombieType(row, ZOMBIE_NORMAL) ||
+    if (mApp->mGameScene != SCENE_PLAYING || !IsPuppeteerLanding(col, row) ||
         bossHp <= 0 || bossHp > maxBossHp || puppetHp < 0 || puppetHp > maxPuppetHp ||
         (generation != 0 && !mApp->mRelay))
         return nullptr;
@@ -4987,6 +5004,8 @@ Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generatio
         if (!z->mDead)
             if (const auto* st = PuppeteerSideTable::TryGet(*z); st && st->boss == 1)
                 return nullptr;
+    if (!mZombies.HasCapacity(2) || !mApp->CanAddReanimations(2))
+        return nullptr;
     Zombie::PreloadZombieResources(ZOMBIE_PUPPETEER);
     Zombie::PreloadZombieResources(ZOMBIE_PUPPET);
     auto* boss = AddUnboxedZombieInRow(ZOMBIE_PUPPETEER, row, Zombie::ZOMBIE_WAVE_PUPPETEER, false);
@@ -15399,6 +15418,8 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		return mGridCelFog[col][row] > 0;
 	};
 
+	const int darkAlpha = RelayLightningDarkAlpha();
+	const auto lights = darkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
 	for (Zombie* aZombie : mZombies)
 	{
 		if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
@@ -15408,24 +15429,36 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		{
 			continue;
 		}
-		if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
+		const bool prototype = aZombie->IsPrototypePuppeteerUnit();
+		const bool bush = IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX;
+		const float altitude = prototype ? -aZombie->GetPrototypeStageLift() : 0.0f;
+		const float visualX = aZombie->mPosX + aZombie->GetKnockbackDrawOffset();
+		const float visualY = aZombie->mPosY + SnowSlideOffset(aZombie);
+		const float cx = visualX + 44, cy = visualY - altitude + 55;
+		if (!PuppeteerVisuals::Visible(altitude, prototype && obscured(int(cx), int(cy)),
+			prototype && PuppeteerVisuals::InDarkness(cx, cy, darkAlpha, lights),
+			bush, aZombie->GetWidescreenSpawnFadeAlpha()))
 			continue;
-		if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
+		const auto* st = prototype ? PuppeteerSideTable::TryGet(*aZombie) : nullptr;
+		if (prototype && (!st || st->departureReady || aZombie->IsPrototypeTransit()))
 			continue;
+		auto* body = prototype ? mApp->ReanimationTryToGet(aZombie->mBodyReanimID) : nullptr;
+		const auto layout = prototype ? PuppeteerVisuals::Layout(visualX, visualY, altitude,
+			st->boss == 1 && body && body->TrackExists("anchor_shoulder")) : Rect{};
 
 		Rect aBounds = aZombie->GetZombieRect();
 		aBounds.mY += FloatRoundToInt(SnowSlideOffset(aZombie));
 		aBounds.mX += static_cast<int>(std::lround(aZombie->GetKnockbackDrawOffset()));
-		if (!aLawnRect.Intersects(aBounds))
+		if (!prototype && !aLawnRect.Intersects(aBounds))
 			continue;
 
 		const bool aIsLarge = aZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
 			aZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
 			aZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI ||
 			aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT;
-		const int aInnerW = aIsLarge ? 48 : 44;
+		const int aInnerW = prototype ? layout.mWidth - 2 : (aIsLarge ? 48 : 44);
 		const int aFrameW = aInnerW + 2;
-		const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+		const int aCenterX = prototype ? layout.mX + aFrameW / 2 : aBounds.mX + aBounds.mWidth / 2;
 		const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
 
 		// Collect Type-1 headgear armor slots (inner-left -> outer-right so damage drains right-to-left).
@@ -15458,15 +15491,27 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 			aSumTrackH += 3;
 		}
 
-		const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
+		const int aFrameH = prototype ? layout.mHeight : aSumTrackH + (aTrackCount - 1) + 2;
 		const int aFrameX = aCenterX - aFrameW / 2;
-		const int aFrameBottomY = aBarY + 4;
+		const int aFrameBottomY = prototype ? layout.mY + aFrameH : aBarY + 4;
 		const int aFrameY = aFrameBottomY - aFrameH;
 
-		const bool aShowHp = mApp->mClientSettings.mShowHealthBars &&
-			!aZombie->IsPrototypePuppeteerUnit();
-		const bool aShowElemTip = mApp->mClientSettings.mShowElementAndTooltip;
-		if (aShowHp)
+		const auto hud = PuppeteerVisuals::Layers(prototype, mApp->mClientSettings.mShowHealthBars,
+			mApp->mClientSettings.mShowElementAndTooltip);
+		const bool aShowElemTip = hud.elements;
+		if (hud.prototypeHealth)
+		{
+			const bool exposed = st->boss == 1 && aZombie->PrototypeVulnerable();
+			PuppeteerVisuals::DrawHealth(*g, layout, float(aZombie->mBodyHealth) / aZombie->mBodyMaxHealth,
+				st->boss == 1 && !exposed);
+			if (exposed && st->window > 0 && !st->travelTicks)
+			{
+				BattleHud::DrawBeveledRect(g, aFrameX, aFrameY + 10, aFrameW, 8, 1, BattleHud::COLOR_HUD_FRAME);
+				BattleHud::DrawHBarFill(g, aFrameX + 1, aFrameY + 11, aInnerW, 6,
+					float(st->window - st->tick) / st->window, Color(190, 115, 245));
+			}
+		}
+		else if (hud.standardHealth)
 		{
 			BattleHud::DrawBeveledRect(g, aFrameX, aFrameY, aFrameW, aFrameH, 1, BattleHud::COLOR_HUD_FRAME);
 			const int aInnerX = aFrameX + 1;
@@ -15556,55 +15601,6 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 	}
 }
 
-void Board::DrawPuppeteerHud(Graphics* g)
-{
-	if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL)
-		return;
-	for (Zombie* z : mZombies)
-	{
-		if (!z || z->mDead || !z->mVisible || z->IsDeadOrDying() ||
-			z->mBodyHealth <= 0 || z->mBodyMaxHealth <= 0 || !z->IsPrototypePuppeteerUnit())
-			continue;
-		const auto* st = PuppeteerSideTable::TryGet(*z);
-		if (!st || st->departureReady || z->IsPrototypeTransit())
-			continue;
-		const bool puppet = st->boss == 11;
-		const float lift = z->GetPrototypeStageLift();
-		if (!puppet && lift <= -350.0f)
-			continue;
-		const bool exposed = !puppet && z->PrototypeVulnerable();
-		auto* body = mApp->ReanimationTryToGet(z->mBodyReanimID);
-		const bool hasCustomRig = body && body->TrackExists("anchor_shoulder");
-		const int barW = 76;
-		const int barX = std::clamp(z->mX + 12, 8, std::max(8, mWidth - barW - 8));
-		const int rawBarY = static_cast<int>(std::lround(z->mY + lift)) - 36 -
-			(hasCustomRig && !puppet && z->mFromWave == Zombie::ZOMBIE_WAVE_PUPPETEER ? 105 : 0);
-		const int barY = std::clamp(rawBarY, 12, std::max(12, mHeight - 36));
-
-		g->SetColor(Color(35, 20, 20, 235));
-		g->FillRect(barX, barY, barW, 7);
-		g->SetColor(exposed || puppet ? Color(245, 175, 65) : Color(130, 180, 240));
-		const int hpFill = std::clamp(74 * z->mBodyHealth / std::max(1, z->mBodyMaxHealth), 0, 74);
-		g->FillRect(barX + 1, barY + 1, hpFill, 5);
-		if (!puppet && !exposed)
-		{
-			g->SetColor(Color(65, 130, 220, 210));
-			g->DrawRect(barX - 1, barY - 1, barW + 2, 9);
-		}
-		if (!puppet && exposed && st->window > 0 && st->travelTicks == 0)
-		{
-			const int expY = barY + 10;
-			const int expFill = std::clamp(74 * std::max(0, st->window - st->tick) / std::max(1, st->window), 0, 74);
-			g->SetColor(Color(35, 20, 35, 255));
-			g->FillRect(barX, expY, barW, 8);
-			g->SetColor(Color(190, 115, 245));
-			g->FillRect(barX + 1, expY + 1, expFill, 6);
-			g->SetColor(Color(235, 205, 255));
-			g->DrawRect(barX, expY, barW - 1, 7);
-		}
-	}
-}
-
 void Board::DrawHealthBars(Graphics* g)
 {
 	Graphics aGraphics(*g);
@@ -15614,7 +15610,6 @@ void Board::DrawHealthBars(Graphics* g)
 	mPendingHudHover.Clear();
 	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
 	DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
-	DrawPuppeteerHud(&aGraphics);
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
@@ -16133,8 +16128,9 @@ void Board::ReportRelayKill(Zombie* theZombie)
 
 void Board::ReportRelayCharmKill(Zombie* theZombie, int theOwnerSeat)
 {
-	if (!mApp->IsRelayRoomMatch() || !mApp->mRelay || mApp->mGameScene != SCENE_PLAYING ||
-		!theZombie || theZombie->mMindControlled || theZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE ||
+	if (!theZombie || PuppeteerSideTable::IsUnit(theZombie->mZombieType) ||
+		!mApp->IsRelayRoomMatch() || !mApp->mRelay || mApp->mGameScene != SCENE_PLAYING ||
+		theZombie->mMindControlled || theZombie->mFromWave == Zombie::ZOMBIE_WAVE_CUTSCENE ||
 		theZombie->IsVaseDropTarget() || theOwnerSeat <= 0)
 		return;
 

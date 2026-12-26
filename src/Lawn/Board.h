@@ -1122,6 +1122,7 @@ public:
 	bool					CanAddBobSled();
 	void					ShakeBoard(int theShakeAmountX, int theShakeAmountY);
 	int								CountUntriggerLawnMowers();
+	bool IsPuppeteerLanding(int col, int row);
 	Zombie* SpawnPuppeteerBoss(int row, int col = 7, unsigned long long generation = 0, int bossHp = -1, int puppetHp = -1);
 	Zombie*				AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
 	Zombie* AddUnboxedZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled = false);
@@ -1208,7 +1209,6 @@ public:
 	std::vector<BattleHud::PlantCell> CollectPlantHud();
 	void							DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
 	void							DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowValue);
-	void							DrawPuppeteerHud(Graphics* g);
 	void							DrawHealthBars(Graphics* g);
 	Zombie*							ZombieHitTest(int theMouseX, int theMouseY);
 	void							KillAllPlantsInRadius(int theX, int theY, int theRadius, Zombie* theAttacker, int theDamage = 0);

@@ -9,6 +9,29 @@ class Zombie;
 
 namespace PuppeteerSideTable
 {
+inline constexpr bool IsUnit(ZombieType kind)
+{
+	return kind == ZOMBIE_PUPPETEER || kind == ZOMBIE_PUPPET;
+}
+
+// Values only. IDs, plant pulls and pointers belong to the old board.
+struct PuppetRound
+{
+	int tick = 0, travelTicks = 0, row = 0;
+	float x = 0, y = 0, startX = 0, startY = 0, endX = 0, endY = 0;
+	int age = 0;
+	bool active = false;
+};
+
+inline constexpr int ArrivalTicks = 150 + 50;
+
+struct Progress
+{
+	int visitTicks = 0, exposedTicks = 0, tick = 0, skill = 0, spawnFailures = 0;
+	bool arrived = false, departing = false;
+	PuppetRound round;
+};
+
 struct State
 {
 	uint64_t generation = 0;
@@ -19,7 +42,9 @@ struct State
 	int boss = 0;
 	int tick = 0;
 	int skill = 0;
-	int puppetHP = 2700;
+	int puppetHP = 0;
+	int spawnFailures = 0;
+	PuppetRound resume;
 	int window = 0;
 	int lastCell = -1;
 	float startX = 0.0f;

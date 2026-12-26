@@ -3,6 +3,7 @@
 
 #include "ActiveGameConfig.h"
 #include "BattleHud.h"
+#include "PuppeteerVisuals.h"
 #include "Chat.h"
 #include "ZombieStatusMeter.h"
 #include "WidescreenBush.h"
@@ -290,33 +291,6 @@ ReanimationType ZombieBodyReanim(ZombieType zt)
 		return ExtensionPlants::PuppeteerAvailable() ? REANIM_PUPPET : REANIM_ZOMBIE;
 	default:
 		return REANIM_ZOMBIE;
-	}
-}
-
-void DrawReplicaPuppetString(Sexy::Graphics& g, float ax, float ay, float bx, float by, float phase)
-{
-	const float dx = bx - ax, dy = by - ay;
-	const float length = std::sqrt(dx * dx + dy * dy);
-	if (length < 1.0f) return;
-	const float sag = std::min(10.0f, length * 0.045f);
-	const float sway = std::sin(phase) * std::min(2.5f, length * 0.012f);
-	constexpr int segments = 12;
-	auto point = [&](int i) -> std::pair<float, float> {
-		const float u = static_cast<float>(i) / segments;
-		const float bend = 4.0f * u * (1.0f - u);
-		return {ax + dx * u + sway * bend, ay + dy * u + sag * bend};
-	};
-	for (int pass = 0; pass < 2; ++pass)
-	{
-		g.SetColor(pass == 0 ? Sexy::Color(52, 38, 29, 175) : Sexy::Color(205, 183, 126, 205));
-		auto prev = point(0);
-		for (int i = 1; i <= segments; ++i)
-		{
-			auto next = point(i);
-			const float offset = pass == 0 ? 0.65f : 0.0f;
-			g.DrawLineAA(prev.first + offset, prev.second + offset, next.first + offset, next.second + offset);
-			prev = next;
-		}
 	}
 }
 
@@ -937,17 +911,7 @@ std::vector<LawnEnvironment::LightSource> ReplicaWorld::BuildLightningLightSourc
 bool ReplicaWorld::IsPointInLightningDarkness(float x, float y, int darkAlpha,
 	std::span<const LawnEnvironment::LightSource> lights) const
 {
-	if (darkAlpha < 180)
-		return false;
-	for (const auto& light : lights)
-	{
-		const float dx = x - static_cast<float>(light.x);
-		const float dy = y - static_cast<float>(light.y);
-		const float r = static_cast<float>(light.radiusPx);
-		if (dx * dx + dy * dy <= r * r)
-			return false;
-	}
-	return true;
+	return PuppeteerVisuals::InDarkness(x, y, darkAlpha, lights);
 }
 
 bool ReplicaWorld::IsPointInFog(float x, float y, bool accelerated) const
@@ -973,20 +937,13 @@ bool ReplicaWorld::ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnab
 {
 	if (z.kind == ZOMBIE_BOSS || z.dying || z.bodyHp <= 0 || z.bodyMaxHp <= 0)
 		return true;
-	if (z.kind == ZOMBIE_PUPPETEER)
-		return z.altitude > 350.0f;
-	if (bushEnabled && mBush.IsRowActive(z.row) && z.xVis > WidescreenBush::kHudSuppressX)
-		return true;
+	const bool bush = bushEnabled && mBush.IsRowActive(z.row) && z.xVis > WidescreenBush::kHudSuppressX;
 	const float op = ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide);
-	if (op * 255.0f < 180.0f)
-		return true;
 	const float cx = z.xVis + 44.0f;
 	const float cy = z.yVis - z.altitude + 55.0f;
-	if (darkAlpha > 0 && IsPointInLightningDarkness(cx, cy, darkAlpha, lights))
-		return true;
-	if (fogEnabled && IsPointInFog(cx, cy, accelerated))
-		return true;
-	return false;
+	return !PuppeteerVisuals::Visible(z.kind == ZOMBIE_PUPPETEER ? z.altitude : 0.0f,
+		fogEnabled && IsPointInFog(cx, cy, accelerated),
+		IsPointInLightningDarkness(cx, cy, darkAlpha, lights), bush, op * 255.0f);
 }
 
 void ReplicaWorld::UpdateBushSimulation(float dt)
@@ -1117,7 +1074,9 @@ float ReplicaZombie::ReanimScale() const
 void ReplicaZombie::ApplyReanimTransform(Reanimation& body, bool facingRight) const
 {
 	body.mOverlayMatrix.LoadIdentity();
-	if (kind == ZOMBIE_BOSS)
+	// Custom rigs already contain the body offset. Mirror Zombie::UpdateReanim.
+	if (kind == ZOMBIE_BOSS || ((kind == ZOMBIE_PUPPETEER || kind == ZOMBIE_PUPPET) &&
+		body.TrackExists("anchor_shoulder")))
 	{
 		body.SetPosition(xVis, yVis - altitude);
 		return;
@@ -4759,9 +4718,8 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 							const float phase = static_cast<float>(mLastBoardTick) * 0.03f;
 							if (z->altitude > 1.0f && z->altitude < 899.0f)
 							{
-								const float sy = z->yVis - z->altitude;
-								DrawReplicaPuppetString(lawn, z->xVis + 65.0f, -420.0f, z->xVis + 65.0f, sy + 35.0f, phase);
-								DrawReplicaPuppetString(lawn, z->xVis + 45.0f, -420.0f, z->xVis + 45.0f, sy + 10.0f, phase + 1.0f);
+								PuppeteerVisuals::DrawLift(lawn, {placeholder ? nullptr : reanim,
+									z->xVis, z->yVis - z->altitude, true}, phase);
 							}
 							const bool exposed = (z->stateFlags & ZombieHasObject) == 0;
 							if (exposed && !z->dying && z->bodyHp > 0 && z->altitude <= 1.0f && IMAGE_PROJECTILE_STAR)
@@ -4774,10 +4732,17 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 								if (boss.kind == ZOMBIE_PUPPETEER && !boss.dying && boss.bodyHp > 0 && boss.altitude < 899.0f)
 								{
 									const float phase = static_cast<float>(mLastBoardTick) * 0.025f;
-									const float sx = boss.xVis + 35.0f;
-									const float sy = boss.yVis - boss.altitude + 45.0f;
-									DrawReplicaPuppetString(lawn, sx, sy, z->xVis + 55.0f, z->yVis + 40.0f, phase);
-									DrawReplicaPuppetString(lawn, sx - 3.0f, sy + 1.0f, z->xVis + 25.0f, z->yVis + 65.0f, phase + 1.3f);
+									auto* parent = SharedReanimCache().Get(boss.BodyType());
+									if (parent && parent != reanim && parent->TrackExists("anchor_controller"))
+									{
+										boss.animation.Apply(*parent);
+										boss.ApplyReanimTransform(*parent, boss.IsFacingRight(parent));
+									}
+									else
+										parent = nullptr;
+									PuppeteerVisuals::DrawTethers(lawn,
+										{parent, boss.xVis, boss.yVis - boss.altitude, true},
+										{placeholder ? nullptr : reanim, z->xVis, z->yVis - z->altitude, true}, phase);
 									break;
 								}
 							}
@@ -5133,7 +5098,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 
 			const bool isLarge = z.kind == ZOMBIE_GARGANTUAR || z.kind == ZOMBIE_REDEYE_GARGANTUAR ||
 				z.kind == ZOMBIE_ZAMBONI || z.kind == ZOMBIE_CATAPULT;
-			const int innerW = isLarge ? 48 : 44;
+			const bool prototype = z.kind == ZOMBIE_PUPPETEER || z.kind == ZOMBIE_PUPPET;
+			auto* rig = z.kind == ZOMBIE_PUPPETEER ? SharedReanimCache().Get(z.BodyType()) : nullptr;
+			const auto layout = prototype ? PuppeteerVisuals::Layout(z.xVis, z.yVis, z.altitude,
+				rig && rig->TrackExists("anchor_shoulder")) : Sexy::Rect{};
+			const int innerW = prototype ? layout.mWidth - 2 : (isLarge ? 48 : 44);
 			const int frameW = innerW + 2;
 
 			std::array<float, 2> t1Ratios{};
@@ -5149,19 +5118,17 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			if (t1Count > 0) { ++trackCount; sumTrackH += 3; }
 			if (hasT2) { ++trackCount; sumTrackH += 3; }
 
-			const bool isPuppeteerUnit = z.kind == ZOMBIE_PUPPETEER || z.kind == ZOMBIE_PUPPET;
-			const int frameH = sumTrackH + (trackCount - 1) + 2;
-			const int centerX = static_cast<int>(z.xVis) + 44;
-			const int frameX = isPuppeteerUnit
-				? std::clamp(centerX - frameW / 2, 8, 800 - frameW - 8)
-				: (centerX - frameW / 2);
-			const int rawFrameY = z.ComputeHpBarBottomY() - frameH;
-			const int frameY = isPuppeteerUnit
-				? std::clamp(rawFrameY, 12, 600 - frameH - 8)
-				: rawFrameY;
+			const int frameH = prototype ? layout.mHeight : sumTrackH + (trackCount - 1) + 2;
+			const int centerX = prototype ? layout.mX + frameW / 2 : static_cast<int>(z.xVis) + 44;
+			const int frameX = centerX - frameW / 2;
+			const int frameY = prototype ? layout.mY : z.ComputeHpBarBottomY() - frameH;
 			const int frameBottomY = frameY + frameH;
 
-			if (showHealth)
+			const auto hud = PuppeteerVisuals::Layers(prototype, showHealth, showElements);
+			if (hud.prototypeHealth)
+				PuppeteerVisuals::DrawHealth(lawn, layout, float(z.bodyHp) / z.bodyMaxHp,
+					z.kind == ZOMBIE_PUPPETEER && (z.stateFlags & ZombieHasObject));
+			else if (hud.standardHealth)
 			{
 				BattleHud::DrawBeveledRect(&lawn, frameX, frameY, frameW, frameH, 1, BattleHud::COLOR_HUD_FRAME);
 				const int innerX = frameX + 1;
@@ -5177,21 +5144,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					BattleHud::DrawHelmetSegments(&lawn, innerX, cursorY, innerW, std::span(t1Ratios).first(static_cast<size_t>(t1Count)));
 					cursorY += 4;
 				}
-				const bool puppeteerShielded = z.kind == ZOMBIE_PUPPETEER && (z.stateFlags & ZombieHasObject) != 0;
-				const Sexy::Color hpColor = z.kind == ZOMBIE_PUPPETEER
-					? (puppeteerShielded ? Sexy::Color(130, 180, 240) : Sexy::Color(245, 175, 65))
-					: (z.kind == ZOMBIE_PUPPET ? Sexy::Color(245, 175, 65) : ReplicaZombieHpColor());
 				BattleHud::DrawHBarFill(&lawn, innerX, cursorY, innerW, 4,
-					static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), hpColor);
-				if (puppeteerShielded)
-				{
-					lawn.SetColor(Sexy::Color(65, 130, 220, 210));
-					lawn.DrawRect(frameX - 1, frameY - 1, frameW + 2, frameH + 2);
-				}
+					static_cast<float>(z.bodyHp) / static_cast<float>(z.bodyMaxHp), ReplicaZombieHpColor());
 			}
 
 			int topSlotY = frameY;
-			if (showElements)
+			if (hud.elements)
 			{
 				std::array<BattleHud::ElementReadout, 2> zElems{};
 				int zElemCount = 0;

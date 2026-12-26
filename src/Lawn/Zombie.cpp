@@ -59,6 +59,7 @@
 #include "../PvzpLib/PvzpDebug.h"
 #include "../PvzpLib/PvzpCommon.h"
 #include "../PvzpLib/Reanimator.h"
+#include "System/PuppeteerVisuals.h"
 #include "../PvzpLib/Attachment.h"
 #include "../PvzpLib/PvzpParticle.h"
 #include <algorithm>
@@ -3877,6 +3878,8 @@ void Zombie::UpdateZombieJackInTheBox()
 
 bool Zombie::IsGargantuarThrowTarget(Zombie& theTarget)
 {
+	if (PuppeteerSideTable::IsUnit(theTarget.mZombieType))
+		return false;
 	const bool aCanThrowSpecials = !mBoard->HasGiantTossArenaMutator() && HasEnemyHex(EnemyHex::GargantuarAllyThrow);
 	if (!aCanThrowSpecials && theTarget.mZombieType != ZOMBIE_NORMAL &&
 		theTarget.mZombieType != ZOMBIE_TRAFFIC_CONE && theTarget.mZombieType != ZOMBIE_PAIL)
@@ -4197,6 +4200,8 @@ void Zombie::UpdateZombieGargantuar()
 
 void Zombie::StartThrownZombie(float theX, float theAltitude, float theVelX, float theVelZ)
 {
+	if (PuppeteerSideTable::IsUnit(mZombieType))
+		return;
 	StopEating();
 	mPhaseBeforeThrow = mZombiePhase;
 	mThrowMotion = ZombieThrowMotion::Thrown;
@@ -7087,11 +7092,18 @@ void Zombie::UpdateExplorer()
 		mExplorer.Thrown();
 }
 
-void Zombie::UpdatePlaying()
+void Zombie::TickElementStatus()
 {
 	mElementResistance.Tick();
+	if (mBodyHealth > 0)
+		UpdateElement();
+}
+
+void Zombie::UpdatePlaying()
+{
 	if (mThrowMotion == ZombieThrowMotion::Bouncing || mThrowMotion == ZombieThrowMotion::Arriving)
 	{
+		mElementResistance.Tick();
 		UpdateThrownZombie();
 		return;
 	}
@@ -7101,7 +7113,7 @@ void Zombie::UpdatePlaying()
 		TakeDamage(aDamage, (1U << DAMAGE_PYRO_TICK) | (1U << DAMAGE_SOURCE_RESOLVED));
 	if (IsDeadOrDying())
 		return;
-	UpdateElement();
+	TickElementStatus();
 	if (IsDeadOrDying())
 		return;
 
@@ -7450,7 +7462,8 @@ void Zombie::AnimateChewSound()
 	{
 		if (aPlant->mSeedType == SeedType::SEED_HYPNOSHROOM && !aPlant->mIsAsleep)
 		{
-			if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+			// Neither scripted unit may change allegiance.
+			if (PuppeteerSideTable::IsUnit(mZombieType))
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_FLOOP);
 				aPlant->Die();
@@ -7523,7 +7536,8 @@ void Zombie::AnimateChewSound()
 		}
 		else if (aPlant->mSeedType == SeedType::SEED_GARLIC)
 		{
-			if (mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombieType == ZombieType::ZOMBIE_PUPPET)
+			// Both units ignore garlic: forced lane changes invalidate the tether and recall path.
+			if (PuppeteerSideTable::IsUnit(mZombieType))
 			{
 				mApp->PlayFoley(FoleyType::FOLEY_CHOMP);
 				return;
@@ -12318,7 +12332,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 	// Relay clearance treats a zombie that has lost its head as defeated immediately.
 	const bool aBossDefeated = mZombieType == ZOMBIE_BOSS && aBodyHealthOrigin > 1 && mBodyHealth == 1 &&
 		(!mBoard || !mBoard->IsRelayZombossStage());
-	if (theSource != SEED_NONE && mBoard && aWasEnemyWithHead &&
+	if (!PuppeteerSideTable::IsUnit(mZombieType) && theSource != SEED_NONE && mBoard && aWasEnemyWithHead &&
 		(!mHasHead || mBodyHealth <= 0 || IsDeadOrDying() || aBossDefeated))
 	{
 		if (mBoard->IsLocalPlantOwner(theOwnerPlayerId))
@@ -13879,6 +13893,8 @@ void Zombie::TryHypnoContagion()
 
 void Zombie::StartTimedFreeze(int theDuration, bool theRestored)
 {
+	if (mZombieType == ZOMBIE_PUPPETEER)
+		return;
 	if (IsDeadOrDying() || (!theRestored && !mHasHead))
 		return;
 	mHasIceShroomAftershock = false;
@@ -14500,10 +14516,11 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		mElement.coopOperator = theEnvironmental ? 0 : static_cast<uint8_t>(mApp->mCoopOperator);
 		if (theType == ElementType::Ice)
 		{
-			mElement.ticks = aRelayBoss ? Rules::IceDuration : theIceDuration;
+			const bool independentIce = aRelayBoss || mZombieType == ZOMBIE_PUPPETEER;
+			mElement.ticks = independentIce ? Rules::IceDuration : theIceDuration;
 			mElement.dotRemainingScaled = 0;
 			mElement.dotRateScaled = 0;
-			if (!aRelayBoss)
+			if (!independentIce)
 				StartTimedFreeze(mElement.ticks);
 		}
 		else if (theType == ElementType::Fire)
@@ -14574,7 +14591,7 @@ void Zombie::RestoreElement(const ZombieElementComponent& theElement)
 	mElementSlots[1] = {};
 	MigrateLegacyElementSlot();
 	LimitRestoredPoisonDamage();
-	if (mElement.IsActive(ElementType::Ice) && mZombieType != ZOMBIE_BOSS)
+	if (mElement.IsActive(ElementType::Ice) && mZombieType != ZOMBIE_BOSS && mZombieType != ZOMBIE_PUPPETEER)
 		StartTimedFreeze(mElement.ticks, true);
 }
 
@@ -14608,7 +14625,8 @@ void Zombie::UpdateElement()
 	if (mElement.type == ElementType::Ice)
 	{
 		// The boss has no hard-freeze counter to advance its full ice slot.
-		if (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() && mIceTrapCounter == 0 && --mElement.ticks <= 0)
+		if ((mZombieType == ZOMBIE_PUPPETEER || (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage())) &&
+			mIceTrapCounter == 0 && --mElement.ticks <= 0)
 			EndEnemyHexElement();
 		return;
 	}
@@ -14699,7 +14717,7 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 			mElement.triggerPlant = theSource;
 			mElement.owner = theOwnerPlayerId < 0 ? mBoard->LocalPlantOwnerId() : theOwnerPlayerId;
 			mElement.coopOperator = static_cast<uint8_t>(mApp->mCoopOperator);
-			if (mZombieType != ZombieType::ZOMBIE_BOSS)
+			if (mZombieType != ZombieType::ZOMBIE_BOSS && mZombieType != ZOMBIE_PUPPETEER)
 				StartTimedFreeze(mElement.ticks);
 		}
 		return;
@@ -14721,6 +14739,8 @@ void Zombie::ResolveElementReaction(const ZombieElementComponent& thePrevious, E
 
 void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerPlayerId, ElementType theType)
 {
+	if (IsPrototypePuppeteerUnit() && (!PrototypeVulnerable() || mBodyHealth <= 0))
+		return;
 	if (theDamage <= 0 || IsDeadOrDying() || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 
@@ -14753,7 +14773,7 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 	const bool aBoss = mZombieType == ZombieType::ZOMBIE_BOSS;
 	const bool aDefeated = aBoss ? (!mBoard || !mBoard->IsRelayZombossStage()) &&
 		mBodyHealth > 1 && theDamage >= mBodyHealth - 1 : theDamage >= mBodyHealth;
-	const bool aCanCredit = !mMindControlled && theSource != SEED_NONE && mBoard;
+	const bool aCanCredit = !PuppeteerSideTable::IsUnit(mZombieType) && !mMindControlled && theSource != SEED_NONE && mBoard;
 	const bool aRemoteOwner = aCanCredit && mApp->mRelay && !mBoard->IsLocalPlantOwner(theOwnerPlayerId);
 	const bool aHadHead = mHasHead;
 	if (aDefeated && aBoss && aCanCredit && !aRemoteOwner)
@@ -14777,6 +14797,8 @@ void Zombie::ApplyBurn(int theDamage, SeedType theSource, DamageTag theDamageTag
 	int theBurnBuildupPercent, int theOwnerPlayerId, int theSourcePlantId, const PlantDamageCritSnapshot* theCritSnapshot,
 	const Projectile* theProjectile, ZombieID theReactionOrigin)
 {
+	if (IsPrototypePuppeteerUnit() && (!PrototypeVulnerable() || mBodyHealth <= 0))
+		return;
 	if (theSource != SEED_NONE && theOwnerPlayerId < 0 && mApp->mPlantCombatOwner > 0)
 		theOwnerPlayerId = mApp->mPlantCombatOwner;
 	LawnApp::PlantOwnerScope scope(*mApp, theOwnerPlayerId);

@@ -829,7 +829,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 			PuppeteerButton.Contains(p))
 		{
 			auto* board = mApp->mBoard;
-			if (!board->RowCanHaveZombieType(aSetup.row, ZOMBIE_NORMAL))
+			if (!board->IsPuppeteerLanding(7, aSetup.row))
 			{
 				mNotice = mApp->GetString("HEX_TEST_INVALID_LANE", "That zombie cannot enter this lane.");
 				return;

@@ -12,6 +12,7 @@
 #include "Lawn/System/RelayCoopStream.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PuppeteerSideTable.h"
+#include "Lawn/System/PuppeteerVisuals.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
 #include "LawnApp.h"
@@ -1709,6 +1710,21 @@ static void LightningDarkZoneAndFogHudSuppression()
 	CHECK(EncodeSingleFrame(true, false, 0, 0, 3, 1, 0, 210, pf, fogWire) == DecodeError::Ok);
 	CHECK(rw.IngestWirePacket(fogWire, 2100));
 	CHECK(rw.ShouldSuppressZombieHud(rw.Zombies().at(11), false, false, 0, {}, true, true));
+	auto prototype = rw.Zombies().at(11);
+	prototype.kind = ZOMBIE_PUPPETEER;
+	CHECK(rw.ShouldSuppressZombieHud(prototype, false, false, 0, {}, true, true));
+	CHECK(rw.ShouldSuppressZombieHud(prototype, false, false, 255, {}, false, true));
+	prototype.altitude = 351;
+	CHECK(rw.ShouldSuppressZombieHud(prototype, false, false));
+	prototype.altitude = 350;
+	CHECK(!rw.ShouldSuppressZombieHud(prototype, false, false));
+	const auto roof = PuppeteerVisuals::Layout(790, 80, 0, true);
+	CHECK(roof.mY >= 100 && roof.mX + roof.mWidth <= 792);
+	CHECK(PuppeteerVisuals::Layout(-70, 80, 0, false).mX == 8);
+	const auto elements = PuppeteerVisuals::Layers(true, false, true);
+	CHECK(!elements.prototypeHealth && !elements.standardHealth && elements.elements);
+	const auto health = PuppeteerVisuals::Layers(true, true, false);
+	CHECK(health.prototypeHealth && !health.standardHealth && !health.elements);
 	// Clear fog -> HUD recovers!
 	ft.fog_alpha.fill(0);
 	CHECK(EncodeSingleFrame(true, false, 0, 0, 4, 1, 0, 220, pf, fogWire) == DecodeError::Ok);
@@ -4839,6 +4855,36 @@ int main(int argc, char** argv)
 				CHECK(puppet.mElementReactions.mShockParalyzeTimer == 1);
 				CHECK(!puppet.mYuckyFace && puppet.mYuckyFaceCounter == 0);
 
+				CHECK(pst.tick == 0 && puppet.mX == 400);
+				pst.tick = 2420;
+				puppet.mIceTrapCounter = puppet.mButteredCounter = puppet.mChilledCounter = 0;
+				puppet.mElementReactions.mShockParalyzeTimer = 0;
+				puppet.mPlantStunTimer = 3;
+				puppet.mElementResistance.Timer(ElementType::Fire) = 1;
+				puppet.UpdatePrototypeBoss();
+				CHECK(!puppet.mElementResistance.HasEffects() && pst.tick == 2420 && puppet.mX == 400);
+				pst.tick = 0;
+
+				const auto wasSandbox = app->mAugmentTestActive;
+				app->mAugmentTestActive = true;
+				auto& hex = app->mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::GargantuarAllyThrow)];
+				const bool savedHex = hex;
+				hex = true;
+				auto& giant = f.AddZombie(ZOMBIE_GARGANTUAR);
+				giant.mRow = 0;
+				giant.mPosX = 480;
+				CHECK(giant.HasEnemyHex(EnemyHex::GargantuarAllyThrow));
+				for (auto* target : {&boss, &puppet})
+				{
+					CHECK(!giant.IsGargantuarThrowTarget(*target));
+					target->StartThrownZombie(450, 88, 1, 1);
+					CHECK(target->mThrowMotion == ZombieThrowMotion::None && target->mAltitude == 0);
+				}
+				giant.mDead = true;
+				f.board.ProcessDeleteQueue();
+				hex = savedHex;
+				app->mAugmentTestActive = wasSandbox;
+
 				// R2-8: Golden Sunflower protected from MoveSuperGloveStack pull
 				Plant* gSun = f.board.mPlants.DataArrayAlloc();
 				gSun->mBoard = &f.board;
@@ -4900,11 +4946,51 @@ int main(int argc, char** argv)
 				CHECK(boss.PrototypeVulnerable());
 				boss.TakeBodyDamage(500, 0U, SEED_PEASHOOTER, -1);
 				CHECK(boss.mBodyHealth == 13000 && boss.mHasHead && boss.mZombiePhase != PHASE_ZOMBIE_DYING);
+				// Independent ice clock, fatigue, full shock, poison and burn, including resistance expiry.
+				bst.network = false;
+				bst.window = 5000;
+				bst.tick = 1;
+				for (auto type : {ElementType::Ice, ElementType::Shock, ElementType::Poison, ElementType::Fire})
+				{
+					CHECK(boss.AddElement(type, 1000, SEED_PEASHOOTER, -1, false, false, ZOMBIEID_NULL, 1.0, false));
+					if (type == ElementType::Ice)
+						CHECK(boss.mElement.IsActive(type) && boss.mElement.ticks == ZombieElementComponent::IceDuration);
+					boss.mElementResistance.Timer(type) = 3;
+					for (int i = 0; i < 1200; ++i)
+					{
+						boss.UpdatePrototypeBoss();
+						CHECK(!boss.IsImmobilizied() && boss.mIceTrapCounter == 0);
+					}
+					CHECK(!boss.mElementResistance.HasEffects() && boss.mElement.state == ElementState::Idle);
+				}
+				CHECK(boss.AddElement(ElementType::Ice, 1000, SEED_ICESHROOM, -1));
+				CHECK(!boss.mIceTrapCounter && boss.mElement.IsActive(ElementType::Ice));
+				boss.mElement = {};
+				bst.network = true;
 				// Finish off with ApplyBurn -> numerical damage to 0, no PHASE_ZOMBIE_BURNED
 				boss.mBodyHealth = 200;
 				boss.ApplyBurn(1800, SEED_CHERRYBOMB, DamageTag::Explosive);
 				CHECK(boss.mBodyHealth == 0 && boss.mZombiePhase != PHASE_ZOMBIE_BURNED && boss.mHasHead);
 
+				f.board.ProcessDeleteQueue();
+				auto& sandbox = f.AddZombie(ZOMBIE_PUPPETEER);
+				sandbox.mFromWave = Zombie::ZOMBIE_WAVE_PUPPETEER;
+				sandbox.mZombieAge = PuppeteerSideTable::ArrivalTicks;
+				sandbox.mRow = 0;
+				f.board.mPlantRow[0] = PLANTROW_NORMAL;
+				f.board.mGridSquareType[5][0] = GRIDSQUARE_GRASS;
+				f.board.mGridSquareType[6][0] = GRIDSQUARE_POOL;
+				CHECK(f.board.IsPuppeteerLanding(5, 0) && !f.board.IsPuppeteerLanding(6, 0));
+				auto& ss = PuppeteerSideTable::GetOrCreate(sandbox);
+				ss.boss = 1;
+				ss.puppetHP = 100;
+				const auto savedCapacity = f.board.mZombies.mMaxSize;
+				f.board.mZombies.mMaxSize = f.board.mZombies.mSize;
+				for (int i = 0; i < 99; ++i) sandbox.UpdatePrototypeBoss();
+				CHECK(ss.puppetSpawnPending && !sandbox.PrototypeVulnerable());
+				sandbox.UpdatePrototypeBoss();
+				f.board.mZombies.mMaxSize = savedCapacity;
+				CHECK(!ss.puppetSpawnPending && sandbox.PrototypeVulnerable() && ss.window > 0);
 				app->mGameScene = prevScene;
 				std::puts("Stage3PuppeteerRegressionTests passed (R2-2/R2-3/R2-4/R2-8/R3-3/R3-4)");
 			}

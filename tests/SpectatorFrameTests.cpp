@@ -92,7 +92,9 @@ int main()
     assert(lan.Push(6,0,2,q) == q+"y");
     assert(!lan.Push(8,1,2,"z"));
     assert(!lan.Push(10,1,2,"w"));
-    assert(!lan.Push(8,0,2,p));
+    assert(lan.Push(8,0,2,p) == p+"z"); // Still inside the reorder window.
+    assert(!lan.Push(8,0,2,p)); // Already delivered.
+    assert(!lan.Push(10-Fragments::Window,0,1,"expired"));
     assert(lan.Push(9,0,1,"nine") == "nine");
     assert(lan.Push(10,0,2,q) == q+"w");
     std::cout << "Spectator v37 tests passed"<< std::endl;

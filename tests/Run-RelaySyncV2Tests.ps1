@@ -1,6 +1,10 @@
 # Run from an x64 MSVC developer shell after building the Windows Release client.
 # Use the same objects and static libraries as the game, replacing only main.obj.
 $ErrorActionPreference = 'Stop'
+$replica = Join-Path $PSScriptRoot '../src/Lawn/System/RelaySyncReplicaV2.cpp'
+if (Select-String -LiteralPath $replica -Pattern 'DrawLineAA|DrawLine|FillRect|DrawRect' -Quiet) {
+    throw 'Replica rendering must use shared native graphics.'
+}
 Push-Location (Join-Path $PSScriptRoot '..\..\build\windows')
 try {
     $linkLog = 'pvz-portable.dir\Release\pvz-portable.tlog\link.command.1.tlog'

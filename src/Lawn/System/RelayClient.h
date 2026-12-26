@@ -414,6 +414,7 @@ public:
 	void ChangeRoomSettings(const RoomSettings& theSettings);
 	void ResetRoomMatch(bool theKeepFinishDeadline = false);
 	void NotifyBoardRebuilt();
+	void CapturePuppeteerProgress(Board& board, Zombie& boss);
 	bool SendLoadoutReady(std::string_view theRunId, std::size_t theStageIndex,
 		std::span<const std::int32_t> theSeeds, bool theTransmutationUsed,
 		std::uint8_t theBaseSlots, std::int32_t theBonusSlotIndex);
