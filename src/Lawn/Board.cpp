@@ -8385,13 +8385,21 @@ bool Board::WantsWideMouse(int x, int y)
 void Board::MouseDown(int x, int y, int theClickCount)
 {
     if (mApp->mGameScene == SCENE_LEVEL_INTRO &&
-        mCutScene->IsShowingCrazyDave() &&
         mApp->mCrazyDaveMessageIndex != -1 &&
         !mApp->GetDialogCount() && !mPaused && theClickCount > 0)
     {
-        mIgnoreMouseUp = true;
-        mCutScene->MouseDown(x, y);
-        return;
+        if (mCutScene->IsShowingCrazyDave())
+        {
+            mIgnoreMouseUp = true;
+            mCutScene->MouseDown(x, y);
+            return;
+        }
+        if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mZenGarden)
+        {
+            mIgnoreMouseUp = true;
+            mApp->mZenGarden->AdvanceCrazyDaveDialog();
+            return;
+        }
     }
 
 	const bool overHud = IsPointBlockedByTopHud(x, y);
