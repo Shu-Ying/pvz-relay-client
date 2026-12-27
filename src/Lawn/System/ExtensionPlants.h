@@ -90,11 +90,11 @@ constexpr bool IsMapThemeSlot(size_t slot) noexcept
 	return slot >= MapThemeSlotBase && slot < MapThemeSlotEnd;
 }
 inline constexpr size_t ExplorerSlot = 6;
-inline constexpr const char* ExplorerBody = "ext_plants/explorer/ZombieExplorer.reanim";
-inline constexpr const char* ExplorerTorch = "ext_plants/explorer/ExplorerTorchProj.reanim";
+inline constexpr const char* ExplorerBody = "ext_zombies/explorer/ZombieExplorer.reanim";
+inline constexpr const char* ExplorerTorch = "ext_zombies/explorer/ExplorerTorchProj.reanim";
 inline constexpr size_t PuppeteerSlot = 7;
-inline constexpr const char* PuppeteerBody = "ext_plants/puppeteer/Puppeteer.reanim";
-inline constexpr const char* PuppetBody = "ext_plants/puppeteer/Puppet.reanim";
+inline constexpr const char* PuppeteerBody = "ext_zombies/puppeteer/Puppeteer.reanim";
+inline constexpr const char* PuppetBody = "ext_zombies/puppeteer/Puppet.reanim";
 inline constexpr size_t SnapdragonSlot = 8;
 inline constexpr size_t SolarSageSlot = 9;
 struct ExtensionSlot
@@ -117,7 +117,7 @@ inline constexpr auto Slots = [] {
 		const auto& unit = Units[Index(WireSeeds[i])];
 		slots[i] = {unit.seed, unit.body, unit.projectile, unit.icon};
 	}
-	slots[ExplorerSlot] = {ZOMBIE_EXPLORER, ExplorerBody, ExplorerTorch, "ext_plants/explorer/sounds/burn_plant.wav"};
+	slots[ExplorerSlot] = {ZOMBIE_EXPLORER, ExplorerBody, ExplorerTorch, "ext_zombies/explorer/sounds/burn_plant.wav"};
 	slots[PuppeteerSlot] = {ZOMBIE_PUPPETEER, PuppeteerBody, nullptr, PuppetBody};
 	const auto& snap = Units[Index(SEED_SNAPDRAGON)];
 	slots[SnapdragonSlot] = {snap.seed, snap.body, snap.projectile, snap.icon};

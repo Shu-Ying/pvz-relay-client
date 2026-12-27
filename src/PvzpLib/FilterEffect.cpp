@@ -150,7 +150,7 @@ MemoryImage* FilterEffectCreateImage(Image* theImage, FilterEffect theFilterEffe
 	// Extension images have logical dimensions but no 1x CPU bitmap.
 	// Keep their 2x source and apply the same filter when the texture is decoded.
 	if (auto* source = dynamic_cast<MemoryImage*>(theImage);
-		source && source->mTextureSource.mRgbPath.starts_with("ext_plants/"))
+		source && (source->mTextureSource.mRgbPath.starts_with("ext_plants/") || source->mTextureSource.mRgbPath.starts_with("ext_zombies/")))
 	{
 		aImage->mNumCols = source->mNumCols;
 		aImage->mNumRows = source->mNumRows;

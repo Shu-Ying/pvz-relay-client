@@ -106,7 +106,7 @@ public class GameLaunchActivity extends Activity {
                 throw e;
             }
             try {
-                for (String name : new String[]{"hd.pak", "ext_plants.pak", "ext_maps.pak"}) {
+                for (String name : new String[]{"hd.pak", "ext_plants.pak", "ext_zombies.pak", "ext_maps.pak"}) {
                     File oldPack = new File(previous, name);
                     File newPack = new File(installed, name);
                     if (oldPack.isFile() && !newPack.exists()) rename(oldPack, newPack);
@@ -158,6 +158,7 @@ public class GameLaunchActivity extends Activity {
         long kind = checkPakIndex(pakFile, true);
         if (kind == -2) return "ext_plants.pak";
         if (kind == -3) return "ext_maps.pak";
+        if (kind == -4) return "ext_zombies.pak";
         return "hd.pak";
     }
 
@@ -198,6 +199,7 @@ public class GameLaunchActivity extends Activity {
             }
             if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_plants/"))) return -2;
             if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_maps/"))) return -3;
+            if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_zombies/"))) return -4;
             return manifestLength;
         } catch (EOFException e) {
             throw new IOException("Truncated PAK index: " + pakFile, e);
@@ -313,7 +315,7 @@ public class GameLaunchActivity extends Activity {
     }
 
     private static void unpackOptionalPlants(Context context, File staging) throws IOException {
-        for (String packName : new String[]{"ext_plants.pak", "ext_maps.pak"}) {
+        for (String packName : new String[]{"ext_plants.pak", "ext_zombies.pak", "ext_maps.pak"}) {
             InputStream asset;
             try {
                 asset = context.getAssets().open(packName);

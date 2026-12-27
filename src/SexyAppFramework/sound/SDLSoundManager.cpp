@@ -124,7 +124,7 @@ bool SDLSoundManager::LoadSound(intptr_t theSfxID, const std::string& theFilenam
 	if (!Initialized())
 		return true;
 
-	if (theFilename.starts_with("ext_plants/") || theFilename.starts_with("ext_maps/"))
+	if (theFilename.starts_with("ext_plants/") || theFilename.starts_with("ext_zombies/") || theFilename.starts_with("ext_maps/"))
 	{
 		// Only register on first use, including LOW_MEMORY builds. Keep failed
 		// decodes out of the filename cache so the caller can use vanilla SFX.

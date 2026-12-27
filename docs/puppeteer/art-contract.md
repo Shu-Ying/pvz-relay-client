@@ -2,10 +2,10 @@
 
 ## 包内路径与槽位
 
-- 扩展包目录：`ext_plants/puppeteer/`（登记于 `ExtensionPlants::PuppeteerSlot = 7`）
-- 首领骨骼：`ext_plants/puppeteer/Puppeteer.reanim`（18 张 2× RGBA PNG，30 轨道，186 帧，12 FPS）
-- 傀儡骨骼：`ext_plants/puppeteer/Puppet.reanim`（15 张 2× RGBA PNG，24 轨道，127 帧，12 FPS）
-- 合计 33 张透明 PNG + 2 份 `.reanim`，离线存放于 `D:\pvz2_work\boss\puppeteer\`，通过 `Tools/Scripts/Pack-ExtPlants.py --puppeteer` 增量合入 `ext_plants.pak`。
+- 扩展包目录：`ext_zombies/puppeteer/`（登记于 `ExtensionPlants::PuppeteerSlot = 7`）
+- 首领骨骼：`ext_zombies/puppeteer/Puppeteer.reanim`（18 张 2× RGBA PNG，30 轨道，186 帧，12 FPS）
+- 傀儡骨骼：`ext_zombies/puppeteer/Puppet.reanim`（15 张 2× RGBA PNG，24 轨道，127 帧，12 FPS）
+- 合计 33 张透明 PNG + 2 份 `.reanim`，离线存放于 `D:\pvz2_work\boss\puppeteer\`，通过 `Tools/Scripts/Pack-ExtZombies.py --puppeteer` 增量合入 `ext_zombies.pak`。
 
 使用原生 Reanimation 分层轨道和逐帧变换，不使用整张角色序列帧替代骨骼结构。
 
@@ -23,7 +23,7 @@
 | `anim_pull` | 150–161 | 12 | 牵引植物 |
 | `anim_death` | 162–185 | 24 | 死亡 |
 
-部件贴图（18 张，位于 `ext_plants/puppeteer/`）：
+部件贴图（18 张，位于 `ext_zombies/puppeteer/`）：
 `Puppeteer_cape.png`、`Puppeteer_leg_far_upper.png`、`Puppeteer_leg_far_lower.png`、`Puppeteer_foot_far.png`、`Puppeteer_leg_near_upper.png`、`Puppeteer_leg_near_lower.png`、`Puppeteer_foot_near.png`、`Puppeteer_torso.png`、`Puppeteer_hat.png`、`Puppeteer_arm_far_upper.png`、`Puppeteer_arm_near_upper.png`、`Puppeteer_head.png`、`Puppeteer_arm_far_lower.png`、`Puppeteer_book.png`、`Puppeteer_hand_far.png`、`Puppeteer_arm_near_lower.png`、`Puppeteer_controller.png`、`Puppeteer_hand_near.png`。
 
 ## 傀儡动画（`Puppet.reanim`，127 帧）
@@ -36,7 +36,7 @@
 | `anim_death` | 88–111 | 24 | 死亡 |
 | `anim_return` | 112–126 | 15 | 返回本体 |
 
-部件贴图（15 张，位于 `ext_plants/puppeteer/`）：
+部件贴图（15 张，位于 `ext_zombies/puppeteer/`）：
 `Puppet_leg_far_upper.png`、`Puppet_leg_far_lower.png`、`Puppet_foot_far.png`、`Puppet_torso.png`、`Puppet_leg_near_upper.png`、`Puppet_leg_near_lower.png`、`Puppet_foot_near.png`、`Puppet_head.png`、`Puppet_jaw.png`、`Puppet_arm_far_upper.png`、`Puppet_arm_far_lower.png`、`Puppet_hand_far.png`、`Puppet_arm_near_upper.png`、`Puppet_arm_near_lower.png`、`Puppet_hand_near.png`。
 
 ## 分层及牵引锚点

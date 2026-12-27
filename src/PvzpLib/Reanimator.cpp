@@ -565,11 +565,13 @@ bool ReanimationLoadDefinition(const std::string& theFileName, ReanimatorDefinit
 		return false;
 
 	const bool map = theFileName.starts_with("ext_maps/");
-	if (map || theFileName.starts_with("ext_plants/"))
+	const bool zombies = theFileName.starts_with("ext_zombies/");
+	if (map || zombies || theFileName.starts_with("ext_plants/"))
 	{
 		const auto& tracks = theDefinition->mTracks;
 		if (!tracks.count || !tracks.tracks[0].mTransforms.count) return false;
 		if (map && (tracks.count > 192 || tracks.tracks[0].mTransforms.count != 60)) return false;
+		if (zombies && tracks.count >= 192) return false;
 		for (int i = 1; i < tracks.count; ++i)
 			if (tracks.tracks[i].mTransforms.count != tracks.tracks[0].mTransforms.count) return false;
 	}
@@ -1818,7 +1820,7 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 	PvzpHesitationBracket aHesitation("Load Reanim '{}'", aReanimParams->mReanimFileName);
 	const auto path = std::string(aReanimParams->mReanimFileName);
 	// A saved game or a remote snapshot can outlive an optional pack.
-	const bool extension = path.starts_with("ext_plants/");
+	const bool extension = path.starts_with("ext_plants/") || path.starts_with("ext_zombies/");
 	bool loaded = (!extension || ImageLib::HasExtension(path)) && ReanimationLoadDefinition(path, aReanimDef);
 	if (!loaded && path.starts_with("ext_maps/"))
 	{
@@ -1828,7 +1830,7 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 	}
 	if (extension && !loaded)
 	{
-		PvzpLogLn("[ext_plants] Missing or invalid {}, using fallback", path);
+		PvzpLogLn("{} Missing or invalid {}, using fallback", path.starts_with("ext_zombies/") ? "[ext_zombies]" : "[ext_plants]", path);
 		// Parsing can stop at a missing part before transform inheritance runs.
 		DefinitionFreeMap(&gReanimatorDefMap, aReanimDef);
 		*aReanimDef = ReanimatorDefinition{};

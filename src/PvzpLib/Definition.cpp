@@ -335,6 +335,15 @@ void* DefinitionAlloc(int theSize)
 	return aPtr;
 }
 
+std::string ResolveExtensionImageName(const std::string& theName)
+{
+	// Legacy explorer/puppeteer reanims keep their original ext_plants/ image
+	// references so migrated payloads stay byte-identical in ext_zombies.pak.
+	if (theName.starts_with("ext_plants/explorer/") || theName.starts_with("ext_plants/puppeteer/"))
+		return "ext_zombies/" + theName.substr(std::strlen("ext_plants/"));
+	return theName;
+}
+
 bool DefinitionLoadImage(Image** theImage, const std::string& theName)
 {
 	if (theName.empty())
@@ -343,9 +352,10 @@ bool DefinitionLoadImage(Image** theImage, const std::string& theName)
 		return true;
 	}
 
-	if (theName.starts_with("ext_plants/") || theName.starts_with("ext_maps/"))
+	const std::string aResolvedName = ResolveExtensionImageName(theName);
+	if (aResolvedName.starts_with("ext_plants/") || aResolvedName.starts_with("ext_zombies/") || aResolvedName.starts_with("ext_maps/"))
 	{
-		*theImage = ImageLib::ExtensionImage(theName + ".png");
+		*theImage = ImageLib::ExtensionImage(aResolvedName + ".png");
 		return *theImage != nullptr;
 	}
 	Image* anImage = (Image*)gSexyAppBase->mResourceManager->LoadImage(theName);
@@ -1143,7 +1153,8 @@ bool DefinitionReadImageField(XMLParser* theXmlParser, Image** theImage)
 	if (DefinitionLoadImage(theImage, aStringValue))
 		return true;
 
-	if (aStringValue.starts_with("ext_maps/")) return false;
+	const std::string aResolvedName = ResolveExtensionImageName(aStringValue);
+	if (aResolvedName.starts_with("ext_maps/") || aResolvedName.starts_with("ext_zombies/")) return false;
 	std::string aMessage = std::format("Failed to find image '{}' in {}", aStringValue, theXmlParser->GetFileName());
 	PvzpErrorMessageBox(aMessage, "Missing image");
 
@@ -1362,14 +1373,16 @@ bool DefinitionCompileFile(const std::string& theXMLFilePath, const std::string&
 
 bool DefinitionCompileAndLoad(const std::string& theXMLFilePath, const DefMap* theDefMap, void* theDefinition)
 {
-	if (theXMLFilePath.starts_with("ext_plants/") || theXMLFilePath.starts_with("ext_maps/"))
+	const bool aExtZombies = theXMLFilePath.starts_with("ext_zombies/");
+	if (theXMLFilePath.starts_with("ext_plants/") || aExtZombies || theXMLFilePath.starts_with("ext_maps/"))
 	{
 		auto xml = ImageLib::ReadExtension(theXMLFilePath);
 		if (xml.empty()) return false;
 		XMLParser parser;
 		parser.SetStringSource(xml);
 		const bool loaded = DefinitionLoadMap(&parser, theDefMap, theDefinition);
-		if (!theXMLFilePath.starts_with("ext_maps/")) PvzpLogLn("[ext_plants] {}: {}", theXMLFilePath, loaded ? "all image references bound" : "definition load failed");
+		if (!theXMLFilePath.starts_with("ext_maps/"))
+			PvzpLogLn("{} {}: {}", aExtZombies ? "[ext_zombies]" : "[ext_plants]", theXMLFilePath, loaded ? "all image references bound" : "definition load failed");
 		return loaded;
 	}
 #ifdef PVZ_DEBUG

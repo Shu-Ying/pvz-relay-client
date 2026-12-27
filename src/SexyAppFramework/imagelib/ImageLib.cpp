@@ -1305,8 +1305,9 @@ FilePtr gHdPakFile(nullptr, &fclose);
 std::mutex gHdPakMutex;
 std::mutex gMapFingerprintMutex;
 std::unordered_map<std::string, uint64_t> gMapFingerprints;
-HdPakIndex gHdPakIndex, gExtIndex, gExtMapsIndex;
+HdPakIndex gHdPakIndex, gExtIndex, gExtZombiesIndex, gExtMapsIndex;
 FilePtr gExtFile(nullptr, &fclose);
+FilePtr gExtZombiesFile(nullptr, &fclose);
 FilePtr gExtMapsFile(nullptr, &fclose);
 std::unordered_map<std::string, std::unique_ptr<Sexy::MemoryImage>> gExtImages;
 HdDirectoryIndex gHdDirectoryIndex;
@@ -1371,6 +1372,7 @@ bool IndexHdPak(const std::filesystem::path& thePak, FilePtr& file, HdPakIndex& 
 		}
 		const auto aPath = Sexy::CanonicalizePath(std::string_view(aName, aNameSize));
 		if ((&index == &gExtIndex && !aPath.starts_with("ext_plants/")) ||
+			(&index == &gExtZombiesIndex && !aPath.starts_with("ext_zombies/")) ||
 			(&index == &gExtMapsIndex && !aPath.starts_with("ext_maps/")) ||
 			!Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
 			!anIndex.try_emplace(aPath, HdEntry{aPayloadSize, anEntrySize}).second)
@@ -1462,7 +1464,7 @@ std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, c
 
 bool HasHdEntry(const std::string& thePath)
 {
-	return !thePath.empty() && (gExtIndex.contains(thePath) || gExtMapsIndex.contains(thePath) || gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
+	return !thePath.empty() && (gExtIndex.contains(thePath) || gExtZombiesIndex.contains(thePath) || gExtMapsIndex.contains(thePath) || gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
 }
 
 std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, int theHeight, bool theUsePak)
@@ -1477,6 +1479,12 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 		{
 			auto image = DecodeHdEntry({}, &entry->second, anExt, theWidth, theHeight, gExtFile.get());
 			if (!image) Sexy::LogErrorLn("[ext_plants] Texture decode failed: {}", thePath);
+			return image;
+		}
+		if (const auto entry = gExtZombiesIndex.find(thePath); entry != gExtZombiesIndex.end())
+		{
+			auto image = DecodeHdEntry({}, &entry->second, anExt, theWidth, theHeight, gExtZombiesFile.get());
+			if (!image) Sexy::LogErrorLn("[ext_zombies] Texture decode failed: {}", thePath);
 			return image;
 		}
 		if (const auto entry = gExtMapsIndex.find(thePath); entry != gExtMapsIndex.end())
@@ -1537,21 +1545,42 @@ std::string ReadExtMapBytes(const std::string& path, size_t prefix = 0, size_t m
 		return {};
 	return bytes;
 }
+
+std::string ReadExtZombieBytes(const std::string& path, size_t prefix = 0, size_t maxBytes = 16 * 1024 * 1024)
+{
+	if (!path.starts_with("ext_zombies/") || !gExtZombiesFile) return {};
+	const auto it = gExtZombiesIndex.find(path);
+	if (it == gExtZombiesIndex.end()) return {};
+	const auto& entry = it->second;
+	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
+	std::string bytes(prefix ? prefix : entry.mSize, 0);
+	std::scoped_lock lock(gHdPakMutex);
+	if (fseek(gExtZombiesFile.get(), entry.mOffset, SEEK_SET) || !ReadPakBytes(gExtZombiesFile.get(), bytes.data(), bytes.size()))
+		return {};
+	return bytes;
+}
 }
 
 uint64_t ImageLib::ExtensionFingerprint(const std::string& prefix)
 {
+	if (prefix.starts_with("ext_maps/"))
+		return ExtMapFingerprint(prefix);
+	if (prefix.starts_with("ext_zombies/"))
+		return ComputePakFingerprint(gExtZombiesFile.get(), gExtZombiesIndex, prefix);
 	return ComputePakFingerprint(gExtFile.get(), gExtIndex, prefix);
 }
 
 bool ImageLib::HasExtension(const std::string& path)
 {
+	if (path.starts_with("ext_zombies/"))
+		return gExtZombiesIndex.contains(path);
 	return path.starts_with("ext_plants/") && gExtIndex.contains(path);
 }
 
 std::string ImageLib::ReadExtension(const std::string& path, size_t prefix, size_t maxBytes)
 {
 	if (path.starts_with("ext_maps/")) return ReadExtMapBytes(path, prefix, maxBytes);
+	if (path.starts_with("ext_zombies/")) return ReadExtZombieBytes(path, prefix, maxBytes);
 	if (!HasExtension(path)) return {};
 	const auto& entry = gExtIndex.at(path);
 	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
@@ -1572,10 +1601,12 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 		if (!image) return nullptr;
 		return (gExtImages[path] = std::move(image)).get();
 	}
+	const bool aZombie = path.starts_with("ext_zombies/");
+	const char* aTag = aZombie ? "[ext_zombies]" : "[ext_plants]";
 	const auto header = ReadExtension(path, 24);
 	if (header.size() != 24 || header.substr(1, 3) != "PNG")
 	{
-		Sexy::LogErrorLn("[ext_plants] Missing or invalid PNG: {}", path);
+		Sexy::LogErrorLn("{} Missing or invalid PNG: {}", aTag, path);
 		return nullptr;
 	}
 	auto dimension = [&](int n) {
@@ -1585,7 +1616,7 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 	const int w = dimension(16), h = dimension(20);
 	if (!w || !h || w > 4096 || h > 4096 || (w | h) & 1)
 	{
-		Sexy::LogErrorLn("[ext_plants] Invalid 2x dimensions for {}: {}x{}", path, w, h);
+		Sexy::LogErrorLn("{} Invalid 2x dimensions for {}: {}x{}", aTag, path, w, h);
 		return nullptr;
 	}
 	auto image = std::make_unique<Sexy::MemoryImage>();
@@ -1676,12 +1707,14 @@ std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSprite(const std::string&
 bool ImageLib::InitHdOverrides(bool theEnabled)
 {
 	EgyptSandstormSystem::BeforeMapReload();
-	ClearExtensionImages(true);
+	ClearExtensionImages();
 	gHdPakFile.reset();
 	gHdPakIndex.clear();
 	gHdDirectoryIndex.clear();
 	gExtIndex.clear();
 	gExtFile.reset();
+	gExtZombiesIndex.clear();
+	gExtZombiesFile.reset();
 	std::scoped_lock fingerprintLock(gMapFingerprintMutex);
 	gMapFingerprints.clear();
 	gExtMapsIndex.clear();
@@ -1692,6 +1725,7 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 	{
 		const auto baseDir = Sexy::PathFromU8(base);
 		IndexHdPak(baseDir / "ext_plants.pak", gExtFile, gExtIndex);
+		IndexHdPak(baseDir / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
 		IndexHdPak(baseDir / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 	}
 #endif
@@ -1715,6 +1749,8 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 			continue;
 		if (!gExtFile)
 			IndexHdPak(aRoot / "ext_plants.pak", gExtFile, gExtIndex);
+		if (!gExtZombiesFile)
+			IndexHdPak(aRoot / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
 		if (!gExtMapsFile)
 			IndexHdPak(aRoot / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 		if (!theEnabled) continue;
@@ -1729,14 +1765,25 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 		if (!ec && !cwd.empty())
 			IndexHdPak(cwd / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 	}
+	if (!gExtZombiesFile)
+	{
+		std::error_code ec;
+		const auto cwd = std::filesystem::current_path(ec);
+		if (!ec && !cwd.empty())
+			IndexHdPak(cwd / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
+	}
 #if defined(__ANDROID__) && !defined(__TERMUX__)
 	if (!gExtFile)
 		IndexHdPak(aRoots.front() / "bundled" / "ext_plants.pak", gExtFile, gExtIndex);
+	if (!gExtZombiesFile)
+		IndexHdPak(aRoots.front() / "bundled" / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
 	if (!gExtMapsFile)
 		IndexHdPak(aRoots.front() / "bundled" / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 #endif
 	if (!gExtFile)
 		Sexy::LogInfoLn("[ext_plants] ext_plants.pak not found in resource/base roots");
+	if (!gExtZombiesFile)
+		Sexy::LogInfoLn("[ext_zombies] ext_zombies.pak not found in resource/base roots");
 	if (!gExtMapsFile)
 		Sexy::LogInfoLn("[ext_maps] ext_maps.pak not found in resource/base roots");
 	if (!theEnabled) return false;

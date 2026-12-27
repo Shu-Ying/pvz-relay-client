@@ -322,7 +322,7 @@ public class ResourceImportActivity extends AppCompatActivity {
     }
 
     private static boolean isKnownTopLevel(String name) {
-        return name.equals("ext_plants.pak") || name.equals("ext_maps.pak") || name.equals("hd.pak") || name.startsWith("hd_override/") ||
+        return name.equals("ext_plants.pak") || name.equals("ext_zombies.pak") || name.equals("ext_maps.pak") || name.equals("hd.pak") || name.startsWith("hd_override/") ||
                name.startsWith("main.pak") || name.startsWith("properties/") ||
                name.startsWith("Properties/") || name.startsWith("data/") ||
                name.startsWith("images/") || name.startsWith("particles/") ||

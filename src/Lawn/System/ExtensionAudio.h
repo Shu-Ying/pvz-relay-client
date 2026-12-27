@@ -33,7 +33,7 @@ inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
 	{176, 1, "ext_plants/bonkchoy/sounds/ult_hit", 75, 3, 0.41, FOLEY_THUMP, 1.05, 0.10},
 	{177, 3, "ext_plants/lightningreed/sounds/shoot_", 90, 3, 1.0, FOLEY_THUMP, 1.01, 0.07},
 	{180, 3, "ext_plants/lightningreed/sounds/shoot_", 90, 3, 1.15, FOLEY_THUMP, 0.75},
-	{183, 1, "ext_plants/explorer/sounds/burn_plant", 90, 3, 0.65, FOLEY_FIREPEA},
+	{183, 1, "ext_zombies/explorer/sounds/burn_plant", 90, 3, 0.65, FOLEY_FIREPEA},
 	{184, 3, "ext_plants/snapdragon/sounds/fire_", 90, 3, 0.72, FOLEY_FIREPEA},
 	{187, 2, "ext_plants/snapdragon/sounds/burst_", 90, 3, 0.85, FOLEY_JALAPENO_IGNITE},
 	{189, 2, "ext_plants/solarsage/sounds/intro_", 90, 3, 1.0, FOLEY_THUMP},
