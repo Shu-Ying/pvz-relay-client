@@ -10,10 +10,12 @@
 #include "SexyAppFramework/graphics/MemoryImage.h"
 #include "SexyAppFramework/imagelib/ImageLib.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -222,6 +224,73 @@ static void TestPackIsolation()
 	std::puts("TestPackIsolation passed");
 }
 
+static void TestAndroidBundledPakPriority()
+{
+	namespace fs = std::filesystem;
+	const fs::path tmp = fs::temp_directory_path() / "pvz_android_bundled_pak_priority";
+	const fs::path root = tmp / "pvz-game-resources";
+	const fs::path external = tmp / "external";
+	std::error_code ec;
+	fs::remove_all(tmp, ec);
+	fs::create_directories(root / "bundled", ec);
+	CHECK(!ec);
+	fs::create_directories(external, ec);
+	CHECK(!ec);
+
+	auto touch = [](const fs::path& path)
+	{
+		std::ofstream stream(path, std::ios::binary);
+		stream << "stub";
+		CHECK(stream.good());
+	};
+
+	// Scenario A: bundled/ and both legacy roots all provide ext_plants.pak.
+	// Android must resolve bundled/ first; Windows keeps root-first order.
+	touch(root / "bundled" / "ext_plants.pak");
+	touch(root / "ext_plants.pak");
+	touch(external / "ext_plants.pak");
+	const auto androidPlants = ImageLib::ExtensionPakSearchOrder({root, external}, "ext_plants.pak", true);
+	CHECK(androidPlants.size() >= 3);
+	CHECK(androidPlants.front() == root / "bundled" / "ext_plants.pak");
+	fs::path androidPlantsHit;
+	for (const auto& candidate : androidPlants)
+	{
+		if (fs::is_regular_file(candidate))
+		{
+			androidPlantsHit = candidate;
+			break;
+		}
+	}
+	CHECK(androidPlantsHit == root / "bundled" / "ext_plants.pak");
+
+	const auto desktopPlants = ImageLib::ExtensionPakSearchOrder({root, external}, "ext_plants.pak", false);
+	CHECK(!desktopPlants.empty());
+	CHECK(desktopPlants.front() == root / "ext_plants.pak");
+	CHECK(std::find(desktopPlants.begin(), desktopPlants.end(), root / "bundled" / "ext_plants.pak") == desktopPlants.end());
+
+	// Scenario B: bundled/ext_zombies.pak is absent while external provides it.
+	// Android falls back to the external manual import.
+	touch(external / "ext_zombies.pak");
+	const auto androidZombies = ImageLib::ExtensionPakSearchOrder({root, external}, "ext_zombies.pak", true);
+	CHECK(androidZombies.size() >= 3);
+	CHECK(androidZombies.front() == root / "bundled" / "ext_zombies.pak");
+	CHECK(!fs::is_regular_file(androidZombies.front()));
+	fs::path androidZombiesHit;
+	for (const auto& candidate : androidZombies)
+	{
+		if (fs::is_regular_file(candidate))
+		{
+			androidZombiesHit = candidate;
+			break;
+		}
+	}
+	CHECK(androidZombiesHit == external / "ext_zombies.pak");
+
+	std::error_code cleanEc;
+	fs::remove_all(tmp, cleanEc);
+	std::puts("TestAndroidBundledPakPriority passed");
+}
+
 int main()
 {
 	// MemoryImage descriptors require a live app plus GLInterface for the
@@ -233,6 +302,7 @@ int main()
 	TestMissingZombiesDegrade();
 	TestRealZombiesPack();
 	TestPackIsolation();
+	TestAndroidBundledPakPriority();
 
 	ExtensionPlants::roomVersions.reset();
 	ImageLib::ClearExtensionImages(false);

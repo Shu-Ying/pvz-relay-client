@@ -34,4 +34,5 @@
     <string name="hd_imported">Pack imported. Applies on next launch.</string>
     <string name="hd_removed">HD pack removed. Applies on next launch.</string>
     <string name="hd_operation_failed">Could not update the pack. Check the file and available storage.</string>
+    <string name="hd_bundled_pack_present">This build already includes the latest extension pack; no import is needed.</string>
 </resources>

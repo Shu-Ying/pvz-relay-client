@@ -26,8 +26,10 @@
 #define __IMAGELIB_H__
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace Sexy { class MemoryImage; }
 namespace ImageLib
@@ -81,6 +83,12 @@ uint64_t ExtMapFingerprint(const std::string& prefix);
 std::unique_ptr<Sexy::MemoryImage> LoadExtMapSlice(const std::string& path, bool hasAlpha = false);
 std::unique_ptr<Sexy::MemoryImage> LoadExtMapSprite(const std::string& path);
 bool InitHdOverrides(bool theEnabled);
+// Candidate order for ext_*.pak lookup. Android prefers <resourceRoot>/bundled first;
+// other platforms keep the legacy root order.
+std::vector<std::filesystem::path> ExtensionPakSearchOrder(
+	const std::vector<std::filesystem::path>& theRoots,
+	const std::string& thePakName,
+	bool thePreferBundled);
 bool HasHdOverride(const TextureSource& theSource);
 std::unique_ptr<Image> LoadHdOverride(const TextureSource& theSource, int theWidth, int theHeight);
 

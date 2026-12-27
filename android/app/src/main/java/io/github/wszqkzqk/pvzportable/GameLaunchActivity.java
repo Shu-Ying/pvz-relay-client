@@ -109,6 +109,7 @@ public class GameLaunchActivity extends Activity {
                 for (String name : new String[]{"hd.pak", "ext_plants.pak", "ext_zombies.pak", "ext_maps.pak"}) {
                     File oldPack = new File(previous, name);
                     File newPack = new File(installed, name);
+                    if (isBundledExtensionPack(name) && new File(installed, "bundled/" + name).isFile()) continue;
                     if (oldPack.isFile() && !newPack.exists()) rename(oldPack, newPack);
                 }
                 deleteTree(previous);
@@ -117,6 +118,10 @@ public class GameLaunchActivity extends Activity {
             }
             return installed;
         }
+    }
+
+    static boolean isBundledExtensionPack(String name) {
+        return "ext_plants.pak".equals(name) || "ext_zombies.pak".equals(name) || "ext_maps.pak".equals(name);
     }
 
     static boolean hasImportedResources(File root) {

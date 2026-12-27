@@ -222,6 +222,7 @@ public class ResourceImportActivity extends AppCompatActivity {
             final int message = uri == null ? R.string.hd_removed : R.string.hd_imported;
             File pending = null;
             try {
+                int resultMessage = message;
                 if (uri == null) {
                     removeHdPak(installedHdPak());
                     if (gameDir != null) removeHdPak(new File(gameDir, "hd.pak"));
@@ -244,9 +245,17 @@ public class ResourceImportActivity extends AppCompatActivity {
                         }
                     }
                     String name = GameLaunchActivity.optionalPakName(pending);
-                    GameLaunchActivity.rename(pending, new File(root, name));
+                    if (BuildConfig.BUNDLED_GAME_RESOURCES && GameLaunchActivity.isBundledExtensionPack(name) &&
+                        new File(root, "bundled/" + name).isFile()) {
+                        if (!pending.delete()) Log.w(TAG, "Could not remove skipped imported pack: " + pending);
+                        pending = null;
+                        resultMessage = R.string.hd_bundled_pack_present;
+                    } else {
+                        GameLaunchActivity.rename(pending, new File(root, name));
+                    }
                 }
-                runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_SHORT).show());
+                final int toastMessage = resultMessage;
+                runOnUiThread(() -> Toast.makeText(this, toastMessage, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
                 Log.e(TAG, "HD pack operation failed", e);
                 runOnUiThread(() -> Toast.makeText(this, R.string.hd_operation_failed, Toast.LENGTH_LONG).show());

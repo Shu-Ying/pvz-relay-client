@@ -1704,6 +1704,31 @@ std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSprite(const std::string&
 	return LoadExtMapSlice(path, true);
 }
 
+std::vector<std::filesystem::path> ImageLib::ExtensionPakSearchOrder(
+	const std::vector<std::filesystem::path>& theRoots,
+	const std::string& thePakName,
+	bool thePreferBundled)
+{
+	std::vector<std::filesystem::path> aCandidates;
+	const auto aAddCandidate = [&aCandidates](const std::filesystem::path& theCandidate)
+	{
+		if (theCandidate.empty() ||
+			std::find(aCandidates.begin(), aCandidates.end(), theCandidate) != aCandidates.end())
+			return;
+		aCandidates.push_back(theCandidate);
+	};
+	if (thePreferBundled && !theRoots.empty() && !theRoots.front().empty())
+		aAddCandidate(theRoots.front() / "bundled" / thePakName);
+	for (size_t i = 0; i < theRoots.size(); ++i)
+	{
+		const auto& aRoot = theRoots[i];
+		if (aRoot.empty() || std::find(theRoots.begin(), theRoots.begin() + i, aRoot) != theRoots.begin() + i)
+			continue;
+		aAddCandidate(aRoot / thePakName);
+	}
+	return aCandidates;
+}
+
 bool ImageLib::InitHdOverrides(bool theEnabled)
 {
 	EgyptSandstormSystem::BeforeMapReload();
@@ -1742,17 +1767,29 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 		std::error_code anError;
 		aRoot = std::filesystem::weakly_canonical(aRoot.empty() ? "." : aRoot, anError);
 	}
+#if defined(__ANDROID__) && !defined(__TERMUX__)
+	constexpr bool aPreferBundledExtensions = true;
+#else
+	constexpr bool aPreferBundledExtensions = false;
+#endif
+	const auto aIndexExtensionPak = [&](const std::string& thePakName, FilePtr& theFile, HdPakIndex& theIndex)
+	{
+		if (theFile)
+			return;
+		for (const auto& aCandidate : ExtensionPakSearchOrder(aRoots, thePakName, aPreferBundledExtensions))
+		{
+			if (IndexHdPak(aCandidate, theFile, theIndex))
+				return;
+		}
+	};
+	aIndexExtensionPak("ext_plants.pak", gExtFile, gExtIndex);
+	aIndexExtensionPak("ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
+	aIndexExtensionPak("ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 	for (size_t i = 0; i < aRoots.size(); ++i)
 	{
 		const auto& aRoot = aRoots[i];
 		if (aRoot.empty() || std::find(aRoots.begin(), aRoots.begin() + i, aRoot) != aRoots.begin() + i)
 			continue;
-		if (!gExtFile)
-			IndexHdPak(aRoot / "ext_plants.pak", gExtFile, gExtIndex);
-		if (!gExtZombiesFile)
-			IndexHdPak(aRoot / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
-		if (!gExtMapsFile)
-			IndexHdPak(aRoot / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 		if (!theEnabled) continue;
 		if (!gHdPakFile)
 			IndexHdPak(aRoot / "hd.pak", gHdPakFile, gHdPakIndex);
@@ -1772,14 +1809,6 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 		if (!ec && !cwd.empty())
 			IndexHdPak(cwd / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
 	}
-#if defined(__ANDROID__) && !defined(__TERMUX__)
-	if (!gExtFile)
-		IndexHdPak(aRoots.front() / "bundled" / "ext_plants.pak", gExtFile, gExtIndex);
-	if (!gExtZombiesFile)
-		IndexHdPak(aRoots.front() / "bundled" / "ext_zombies.pak", gExtZombiesFile, gExtZombiesIndex);
-	if (!gExtMapsFile)
-		IndexHdPak(aRoots.front() / "bundled" / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
-#endif
 	if (!gExtFile)
 		Sexy::LogInfoLn("[ext_plants] ext_plants.pak not found in resource/base roots");
 	if (!gExtZombiesFile)
