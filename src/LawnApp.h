@@ -102,6 +102,7 @@ struct ClientSettings
 	bool mEnableWidescreenBush = true;
 	bool mShowPlantStatusHints = true;
 	bool mShowElementAndTooltip = true;
+	bool mAlwaysShowPlantInfoBadge = false;
 	bool mSwipeCollectCoins = true;
 	bool mReduceHighWaveEffects = false;
 	bool mShowCoopPartnerCursor = true;

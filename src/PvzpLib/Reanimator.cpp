@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "imagelib/ImageLib.h"
 #include "PvzpDebug.h"
@@ -525,6 +526,8 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ REANIM_SNAPDRAGON_BURST, ExtensionPlants::Units[ExtensionPlants::Index(SEED_SNAPDRAGON)].hit, 1 << REANIM_NO_ATLAS },
 	{ REANIM_SOLARSAGE, ExtensionPlants::Units[ExtensionPlants::Index(SEED_SOLAR_SAGE)].body, 1 << REANIM_NO_ATLAS },
 	{ REANIM_SOLARSAGE_ENLIGHTENED, ExtensionPlants::Units[ExtensionPlants::Index(SEED_SOLAR_SAGE)].projectile, 1 << REANIM_NO_ATLAS },
+	{ REANIM_EGYPT_SANDSTORM_REAR, "ext_maps/ancient_egypt/sandstorm/sandstorm_rear.reanim", 1 << REANIM_NO_ATLAS },
+	{ REANIM_EGYPT_SANDSTORM_TOP, "ext_maps/ancient_egypt/sandstorm/sandstorm_top.reanim", 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -561,10 +564,12 @@ bool ReanimationLoadDefinition(const std::string& theFileName, ReanimatorDefinit
 	if (!DefinitionLoadXML(theFileName, &gReanimatorDefMap, theDefinition))
 		return false;
 
-	if (theFileName.starts_with("ext_plants/"))
+	const bool map = theFileName.starts_with("ext_maps/");
+	if (map || theFileName.starts_with("ext_plants/"))
 	{
 		const auto& tracks = theDefinition->mTracks;
 		if (!tracks.count || !tracks.tracks[0].mTransforms.count) return false;
+		if (map && (tracks.count > 192 || tracks.tracks[0].mTransforms.count != 60)) return false;
 		for (int i = 1; i < tracks.count; ++i)
 			if (tracks.tracks[i].mTransforms.count != tracks.tracks[0].mTransforms.count) return false;
 	}
@@ -598,6 +603,12 @@ bool ReanimationLoadDefinition(const std::string& theFileName, ReanimatorDefinit
 			ReanimationFillInMissingData(aPrevAlpha, aTransform.mAlpha);
 			ReanimationFillInMissingData((void*&)aPrevImage, (void*&)aTransform.mImage);
 			ReanimationFillInMissingData((void*&)aPrevFont, (void*&)aTransform.mFont);
+			if (map)
+			{
+				// PAM exports pivot-relative translations in 2x pixels. Sprite dimensions are already logical.
+				aTransform.mTransX *= 0.5f;
+				aTransform.mTransY *= 0.5f;
+			}
 			if (*aTransform.mText == '\0')
 				aTransform.mText = aPrevText;
 			else
@@ -1041,7 +1052,7 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 
 	// PAM removes the old layer at the next integer frame. Truncating it
 	// at the first fractional tick would erase single-frame throwing smears.
-	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && mReanimationType != REANIM_LIGHTNING_REED && mReanimationType != REANIM_EXPLORER && mReanimationType != REANIM_EXPLORER_TORCH_PROJ && mReanimationType != REANIM_PUPPETEER && mReanimationType != REANIM_PUPPET && mReanimationType != REANIM_SNAPDRAGON && mReanimationType != REANIM_SNAPDRAGON_FIRE && mReanimationType != REANIM_SNAPDRAGON_BURST && mReanimationType != REANIM_SOLARSAGE && mReanimationType != REANIM_SOLARSAGE_ENLIGHTENED && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && mReanimationType != REANIM_LIGHTNING_REED && mReanimationType != REANIM_EXPLORER && mReanimationType != REANIM_EXPLORER_TORCH_PROJ && mReanimationType != REANIM_PUPPETEER && mReanimationType != REANIM_PUPPET && mReanimationType != REANIM_SNAPDRAGON && mReanimationType != REANIM_SNAPDRAGON_FIRE && mReanimationType != REANIM_SNAPDRAGON_BURST && mReanimationType != REANIM_SOLARSAGE && mReanimationType != REANIM_SOLARSAGE_ENLIGHTENED && mReanimationType != REANIM_EGYPT_SANDSTORM_REAR && mReanimationType != REANIM_EGYPT_SANDSTORM_TOP && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
 		theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
 		theTransform->mFrame = -1.0f;  // cut the transition to a blank frame when the track truncates disappearing frames
 	else
@@ -1809,6 +1820,12 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 	// A saved game or a remote snapshot can outlive an optional pack.
 	const bool extension = path.starts_with("ext_plants/");
 	bool loaded = (!extension || ImageLib::HasExtension(path)) && ReanimationLoadDefinition(path, aReanimDef);
+	if (!loaded && path.starts_with("ext_maps/"))
+	{
+		DefinitionFreeMap(&gReanimatorDefMap, aReanimDef);
+		*aReanimDef = ReanimatorDefinition{};
+		return;
+	}
 	if (extension && !loaded)
 	{
 		PvzpLogLn("[ext_plants] Missing or invalid {}, using fallback", path);
@@ -1848,6 +1865,7 @@ void ReanimatorLoadDefinitions(const ReanimationParams* theReanimationParamArray
 
 void ReanimatorFreeDefinitions()
 {
+	EgyptSandstormSystem::ReleaseRenderCache();
 	for (unsigned int i = 0; i < gReanimatorDefCount; i++)
 		ReanimationFreeDefinition(&gReanimatorDefArray[i]);
 

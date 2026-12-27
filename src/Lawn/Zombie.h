@@ -546,6 +546,7 @@ public:
 	void                 PlayZombieAppearSound();
 	void                            StartMindControlled();
 	bool                            IsFlying();
+	bool                            IsSandstormFlying() const;
 	void                            DropHead(unsigned int theDamageFlags);
 	bool                            CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType);
 	void                            UpdateZombieCatapult();

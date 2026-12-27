@@ -103,6 +103,7 @@ constexpr uint8_t WeatherFullPool = 1u << 3;
 constexpr uint8_t WeatherAcidRain = 1u << 4;
 constexpr uint8_t WeatherWaterway = 1u << 5;
 constexpr uint8_t WeatherSnowDetails = 1u << 6;
+constexpr uint8_t WeatherMapTheme = 1u << 7;
 constexpr uint8_t SpriteBossPose = 1;
 constexpr uint8_t SpriteGround = 2;
 constexpr uint8_t SpriteAbsoluteFrame = 4;
@@ -117,6 +118,9 @@ constexpr uint32_t SpriteAssetCobTarget = 0x00020000u;  // 1P Cob Cannon aiming 
 
 constexpr uint8_t FxKindNativeParticle = 10;
 constexpr uint8_t FxKindBoardTransient = 11;
+// Q4 ground pivot, zombie net_id or zero. param 0..1 warning/active/outro,
+// 2..4 row, 5..15 remaining 100 Hz ticks. Refreshed on every sample.
+constexpr uint8_t FxKindEgyptSandstorm = 12;
 
 constexpr uint8_t GridKindPotatoScorch = 100;
 constexpr uint8_t GridKindElementMist = 101;
@@ -344,6 +348,7 @@ struct EnvTerrainData
 	uint8_t snow_fade = 0;
 	uint8_t snow_slide_ticks = 0;
 	uint16_t snow_slide_columns = 0;
+	uint8_t map_theme = 0; // only when WeatherMapTheme (bit 7) is set
 	bool operator==(const EnvTerrainData&) const = default;
 };
 
@@ -638,6 +643,49 @@ struct GridOp
 	uint16_t aux = 0;
 	bool operator==(const GridOp&) const = default;
 };
+
+constexpr uint8_t GridGraveWireEgyptDestructible = 2;
+constexpr uint16_t GridGraveAuxHitFlashBit = 1u << 12;
+constexpr uint16_t GridGraveAuxDestructibleBit = 1u << 13;
+
+struct DecodedDestructibleGraveAux
+{
+	bool destructible = false;
+	uint8_t wireVariant = 0;
+	uint8_t damageStage = 0;
+	uint8_t riseCounter = 0;
+	bool hitFlash = false;
+};
+
+inline uint16_t EncodeDestructibleGraveAux(uint8_t wireVariant, int damageStage, int riseCounter, bool hitFlash)
+{
+	const uint16_t v = static_cast<uint16_t>(wireVariant & 0x7u);
+	const uint16_t d = static_cast<uint16_t>((damageStage < 0 ? 0 : (damageStage > 2 ? 2 : damageStage)) & 0x3u);
+	const uint16_t r = static_cast<uint16_t>((riseCounter < 0 ? 0 : (riseCounter > 100 ? 100 : riseCounter)) & 0x7Fu);
+	return static_cast<uint16_t>(
+		v | (d << 3) | (r << 5) |
+		(hitFlash ? GridGraveAuxHitFlashBit : 0u) |
+		GridGraveAuxDestructibleBit);
+}
+
+inline uint16_t EncodeDestructibleGraveHpBp(int hp, int maxHp)
+{
+	if (hp <= 0 || maxHp <= 0)
+		return 0;
+	const int64_t bp = (static_cast<int64_t>(hp) * 10000) / static_cast<int64_t>(maxHp);
+	return static_cast<uint16_t>(bp < 0 ? 0 : (bp > 10000 ? 10000 : bp));
+}
+
+inline DecodedDestructibleGraveAux DecodeDestructibleGraveAux(uint16_t aux)
+{
+	DecodedDestructibleGraveAux out{};
+	out.destructible = (aux & GridGraveAuxDestructibleBit) != 0;
+	out.wireVariant = static_cast<uint8_t>(aux & 0x7u);
+	out.damageStage = static_cast<uint8_t>((aux >> 3) & 0x3u);
+	out.riseCounter = static_cast<uint8_t>((aux >> 5) & 0x7Fu);
+	out.hitFlash = (aux & GridGraveAuxHitFlashBit) != 0;
+	return out;
+}
 
 struct FxEvent
 {

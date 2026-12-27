@@ -343,7 +343,7 @@ bool DefinitionLoadImage(Image** theImage, const std::string& theName)
 		return true;
 	}
 
-	if (theName.starts_with("ext_plants/"))
+	if (theName.starts_with("ext_plants/") || theName.starts_with("ext_maps/"))
 	{
 		*theImage = ImageLib::ExtensionImage(theName + ".png");
 		return *theImage != nullptr;
@@ -1143,6 +1143,7 @@ bool DefinitionReadImageField(XMLParser* theXmlParser, Image** theImage)
 	if (DefinitionLoadImage(theImage, aStringValue))
 		return true;
 
+	if (aStringValue.starts_with("ext_maps/")) return false;
 	std::string aMessage = std::format("Failed to find image '{}' in {}", aStringValue, theXmlParser->GetFileName());
 	PvzpErrorMessageBox(aMessage, "Missing image");
 
@@ -1361,14 +1362,14 @@ bool DefinitionCompileFile(const std::string& theXMLFilePath, const std::string&
 
 bool DefinitionCompileAndLoad(const std::string& theXMLFilePath, const DefMap* theDefMap, void* theDefinition)
 {
-	if (theXMLFilePath.starts_with("ext_plants/"))
+	if (theXMLFilePath.starts_with("ext_plants/") || theXMLFilePath.starts_with("ext_maps/"))
 	{
 		auto xml = ImageLib::ReadExtension(theXMLFilePath);
 		if (xml.empty()) return false;
 		XMLParser parser;
 		parser.SetStringSource(xml);
 		const bool loaded = DefinitionLoadMap(&parser, theDefMap, theDefinition);
-		PvzpLogLn("[ext_plants] {}: {}", theXMLFilePath, loaded ? "all image references bound" : "definition load failed");
+		if (!theXMLFilePath.starts_with("ext_maps/")) PvzpLogLn("[ext_plants] {}: {}", theXMLFilePath, loaded ? "all image references bound" : "definition load failed");
 		return loaded;
 	}
 #ifdef PVZ_DEBUG

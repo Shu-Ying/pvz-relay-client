@@ -410,8 +410,12 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 		if (env.terrain)
 		{
 			if (env.terrain->ice_lanes.size() > 6) return DecodeError::CountOutOfBounds;
+			const bool hasTheme = (env.terrain->weather_kind & WeatherMapTheme) != 0 && env.terrain->map_theme != 0;
+			const uint8_t wireWeather = hasTheme
+				? static_cast<uint8_t>(env.terrain->weather_kind | WeatherMapTheme)
+				: static_cast<uint8_t>(env.terrain->weather_kind & ~WeatherMapTheme);
 			PushU8(out, env.terrain->bg_type);
-			PushU8(out, env.terrain->weather_kind);
+			PushU8(out, wireWeather);
 			PushU8(out, env.terrain->dark_alpha);
 			PushU8(out, static_cast<uint8_t>(env.terrain->ice_lanes.size()));
 			for (const auto& lane : env.terrain->ice_lanes)
@@ -461,6 +465,10 @@ DecodeError EncodePayload(const SyncFramePayloadV2& payload, std::vector<uint8_t
 				PushU8(out, env.terrain->snow_fade);
 				PushU8(out, env.terrain->snow_slide_ticks);
 				PushU16(out, env.terrain->snow_slide_columns);
+			}
+			if (hasTheme)
+			{
+				PushU8(out, env.terrain->map_theme);
 			}
 		}
 		if (env.slots)
@@ -914,6 +922,18 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				if (!r.ReadU8(t.snow_frozen_pool) || !r.ReadU16(t.snow_phase) || !r.ReadU8(t.snow_fade) ||
 					!r.ReadU8(t.snow_slide_ticks) || !r.ReadU16(t.snow_slide_columns))
 					return DecodeError::Truncated;
+			}
+			if (t.weather_kind & WeatherMapTheme)
+			{
+				uint8_t rawTheme = 0;
+				if (!r.ReadU8(rawTheme)) return DecodeError::Truncated;
+				t.map_theme = rawTheme <= 2 ? rawTheme : 0;
+				if (t.map_theme == 0)
+					t.weather_kind &= static_cast<uint8_t>(~WeatherMapTheme);
+			}
+			else
+			{
+				t.map_theme = 0;
 			}
 			env.terrain = std::move(t);
 		}

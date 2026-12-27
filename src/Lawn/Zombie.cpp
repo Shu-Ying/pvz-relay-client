@@ -1,4 +1,5 @@
 #include "System/SolarSageSideTable.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -896,6 +897,7 @@ void Zombie::EndEnemyHexElement()
 
 void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Zombie* theParentZombie, int theFromWave, bool theWalkingBobsled)
 {
+	EgyptSandstormSystem::Remove(*this);
 	PuppeteerSideTable::Erase(*this);
 
 	mIcebergFields.clear();
@@ -6745,6 +6747,7 @@ void Zombie::Update()
 		UpdateEnemyHexes();
 		if (IsDeadOrDying())
 		{
+			EgyptSandstormSystem::Remove(*this);
 			ClearDeathStatus();
 			EnemyHexDeathBurst();
 		}
@@ -6760,6 +6763,17 @@ void Zombie::Update()
 		{
 			UpdateDeath();
 			UpdateZombieWalking();
+		}
+		else if (IsSandstormFlying())
+		{
+			// Tick combat status, then let the storm own displacement. The shared
+			// feedback, attachment and skeletal animation tail still runs below.
+			UpdatePlaying();
+			if (IsDeadOrDying() || mMindControlled)
+				EgyptSandstormSystem::Remove(*this);
+			else
+				EgyptSandstormSystem::UpdateFlight(*this);
+			if (mDead) return;
 		}
 		else
 		{
@@ -7065,6 +7079,7 @@ Plant* Board::ExplorerTarget(int col, int row)
 
 void Zombie::UpdateExplorer()
 {
+	if (IsSandstormFlying()) return;
 	mExplorer.Tick();
 	// Headless zombies can still walk in the normal phase while bleeding out.
 	if (!mHasHead || mBodyHealth <= 0 || !IsOnBoard() || mApp->mGameScene != SCENE_PLAYING || mFromWave == ZOMBIE_WAVE_WINNER ||
@@ -7222,6 +7237,7 @@ void Zombie::UpdatePlaying()
 	}
 	if (mElementReactions.mShockParalyzeTimer > 0 && --mElementReactions.mShockParalyzeTimer == 0)
 		UpdateAnimSpeed();
+	if (IsSandstormFlying()) return;
 	if (mIceTrapCounter > 0)
 	{
 		mIceTrapCounter--;
@@ -10248,6 +10264,7 @@ void Zombie::UpdateTorchwoodBiteDamage()
 
 bool Zombie::IsMovingAtChilledSpeed()
 {
+	if (IsSandstormFlying()) return false;
 	if (mChilledCounter > 0)
 		return true;
 
@@ -10781,6 +10798,7 @@ void Zombie::StartMindControlled()
 {
 	mApp->PlaySample(SOUND_MINDCONTROLLED);
 	const bool aWasCharmed = mMindControlled;
+	EgyptSandstormSystem::Remove(*this);
 	mMindControlled = true;
 	if (!aWasCharmed && mBoard && mApp && mApp->IsRelayScoreMode() && !mNoSunDrop)
 	{
@@ -11227,6 +11245,7 @@ void Zombie::DropLoot()
 
 void Zombie::DieWithLoot()
 {
+	EgyptSandstormSystem::Remove(*this);
 	if (const auto* st = PuppeteerSideTable::TryGet(*this); st && st->boss == 1 && mBoard && st->pullCount > 0)
 		CancelPrototypePulls();
 	if (!mDead) AwardBonkEnergy();
@@ -11449,6 +11468,7 @@ void Zombie::BungeeDie()
 
 void Zombie::DieNoLoot()
 {
+	EgyptSandstormSystem::Remove(*this);
 	if (const auto* st = PuppeteerSideTable::TryGet(*this))
 	{
 		if (!mDead && st->network && st->boss == 1 && mBodyHealth <= 0 && mApp->mRelay)
@@ -11570,6 +11590,7 @@ void Zombie::ApplyChill(bool theIsIceTrap)
 
 void Zombie::ApplyChillForTicks(int theTicks, bool playSound)
 {
+	if (IsSandstormFlying()) return;
 	if (!CanBeChilled() || theTicks <= 0)
 		return;
 	theTicks = EnemyHexControlDuration(theTicks);
@@ -11621,7 +11642,7 @@ void Zombie::DropShield(unsigned int theDamageFlags)
 			GetTrackPosition(aNativeNewspaper ? "Zombie_paper_paper" : "anim_screendoor", aPosX, aPosY);
 		const bool aBrokenNewspaper = aNativeNewspaper && mShieldHealth <= 0 && mHasHead && IsOnBoard();
 		DetachShield();
-		if (aBrokenNewspaper)
+		if (aBrokenNewspaper && !IsSandstormFlying())
 		{
 			if (Reanimation* aBody = mApp->ReanimationTryToGet(mBodyReanimID))
 			{
@@ -12561,6 +12582,7 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 	ExtinguishExplorer();
+	if (IsSandstormFlying()) return;
 	IcebergEventScope event(*this);
 	// This is a contact effect. Do not fake direct damage to reach the slots.
 	const auto previous = mElement;
@@ -12988,8 +13010,11 @@ Zombie::~Zombie()
 	StopZombieSound();
 }
 
+bool Zombie::IsSandstormFlying() const { return EgyptSandstormSystem::Flying(*this); }
+
 bool Zombie::CanBeChilled()
 {
+	if (IsSandstormFlying()) return false;
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_PUPPETEER || IsBobsledTeamWithSled())
 		return false;
 
@@ -13134,7 +13159,8 @@ bool Zombie::EffectedByDamage(unsigned int theDamageRangeFlags, bool theIncludeB
 		return TestBit(theDamageRangeFlags, static_cast<int>(DamageRangeFlags::DAMAGES_OFF_GROUND));
 	}
 
-	if (mZombieType != ZombieType::ZOMBIE_BOBSLED && GetZombieRect().mX > WIDE_BOARD_WIDTH)
+	if (mZombieType != ZombieType::ZOMBIE_BOBSLED && GetZombieRect().mX > WIDE_BOARD_WIDTH &&
+		!EgyptSandstormSystem::TargetableAtEdge(*this))
 	{
 		return false;  // off-board zombies cannot be hit, except the bobsled team
 	}
@@ -13722,6 +13748,7 @@ void Zombie::ApplyRockImpact(bool guaranteed, int bonus)
 
 bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 {
+	if (IsSandstormFlying()) return false;
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || IsVaseDropTarget() || IsDeadOrDying() || mMindControlled || IsFlying() ||
 		mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		mZombieType == ZombieType::ZOMBIE_BOSS || mZombieType == ZombieType::ZOMBIE_PUPPETEER ||
@@ -13744,6 +13771,7 @@ bool Zombie::TryClampedKnockback(float theDistance, bool allowGiant)
 
 void Zombie::ApplyKnockback(float theDestination)
 {
+	if (IsSandstormFlying()) return;
 	if (HasEnemyHex(EnemyHex::UnyieldingMarch) || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
 	StopEating();

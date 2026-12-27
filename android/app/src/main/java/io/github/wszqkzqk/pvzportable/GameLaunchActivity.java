@@ -106,7 +106,7 @@ public class GameLaunchActivity extends Activity {
                 throw e;
             }
             try {
-                for (String name : new String[]{"hd.pak", "ext_plants.pak"}) {
+                for (String name : new String[]{"hd.pak", "ext_plants.pak", "ext_maps.pak"}) {
                     File oldPack = new File(previous, name);
                     File newPack = new File(installed, name);
                     if (oldPack.isFile() && !newPack.exists()) rename(oldPack, newPack);
@@ -155,7 +155,10 @@ public class GameLaunchActivity extends Activity {
     }
 
     static String optionalPakName(File pakFile) throws IOException {
-        return checkPakIndex(pakFile, true) == -2 ? "ext_plants.pak" : "hd.pak";
+        long kind = checkPakIndex(pakFile, true);
+        if (kind == -2) return "ext_plants.pak";
+        if (kind == -3) return "ext_maps.pak";
+        return "hd.pak";
     }
 
     private static long checkPakIndex(File pakFile, boolean hd) throws IOException {
@@ -194,6 +197,7 @@ public class GameLaunchActivity extends Activity {
                 throw new IOException("Invalid HD PAK length");
             }
             if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_plants/"))) return -2;
+            if (hd && hdNames.stream().allMatch(name -> name.startsWith("ext_maps/"))) return -3;
             return manifestLength;
         } catch (EOFException e) {
             throw new IOException("Truncated PAK index: " + pakFile, e);
@@ -309,21 +313,23 @@ public class GameLaunchActivity extends Activity {
     }
 
     private static void unpackOptionalPlants(Context context, File staging) throws IOException {
-        InputStream asset;
-        try {
-            asset = context.getAssets().open("ext_plants.pak");
-        } catch (java.io.FileNotFoundException missing) {
-            return;
-        }
-        // Keep the imported pack at the resource root across APK updates.
-        try (InputStream source = asset) {
-            File bundled = new File(staging, "bundled");
-            makeDirectory(bundled);
-            try (FileOutputStream target = new FileOutputStream(new File(bundled, "ext_plants.pak"))) {
-                byte[] buffer = new byte[64 * 1024];
-                int count;
-                while ((count = source.read(buffer)) != -1) {
-                    target.write(buffer, 0, count);
+        for (String packName : new String[]{"ext_plants.pak", "ext_maps.pak"}) {
+            InputStream asset;
+            try {
+                asset = context.getAssets().open(packName);
+            } catch (java.io.FileNotFoundException missing) {
+                continue;
+            }
+            // Keep the imported pack at the resource root across APK updates.
+            try (InputStream source = asset) {
+                File bundled = new File(staging, "bundled");
+                makeDirectory(bundled);
+                try (FileOutputStream target = new FileOutputStream(new File(bundled, packName))) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int count;
+                    while ((count = source.read(buffer)) != -1) {
+                        target.write(buffer, 0, count);
+                    }
                 }
             }
         }

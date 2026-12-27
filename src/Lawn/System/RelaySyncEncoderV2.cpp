@@ -1,8 +1,10 @@
 #include "SolarSageSideTable.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncEncoderV2.h"
 #include "ActiveGameConfig.h"
 #include "AttributeResolution.h"
 #include "LawnEnvironment.h"
+#include "MapThemeManager.h"
 #include "PlantStars.h"
 #include "PuppeteerSideTable.h"
 #include "SnapdragonSideTable.h"
@@ -284,7 +286,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 		(z.mElement.state == ElementState::Active && z.mElement.type == ElementType::Shock)) f |= ZombieShocked;
 	if (z.mEnemyHexBarrierHealth > 0) f |= ZombieBarrier;
 	if (z.GetKnockbackDrawOffset() != 0.0f) f |= ZombieKnockback;
-	if (z.mZombiePhase != PHASE_ZOMBIE_NORMAL || z.mZombieHeight != HEIGHT_ZOMBIE_NORMAL || z.mThrowMotion != ZombieThrowMotion::None ||
+	if (z.IsSandstormFlying() || z.mZombiePhase != PHASE_ZOMBIE_NORMAL || z.mZombieHeight != HEIGHT_ZOMBIE_NORMAL || z.mThrowMotion != ZombieThrowMotion::None ||
 		z.mZombieType == ZOMBIE_DIGGER || z.mZombieType == ZOMBIE_POLEVAULTER ||
 		z.mZombieType == ZOMBIE_POGO || z.mZombieType == ZOMBIE_DOLPHIN_RIDER ||
 		z.mZombieType == ZOMBIE_BOBSLED || z.mZombieType == ZOMBIE_BOSS ||
@@ -297,6 +299,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 
 float SignedZombieSpeed(Zombie& z, uint16_t flags)
 {
+	if (z.IsSandstormFlying()) return EgyptSandstormSystem::Velocity(z);
 	if (z.IsDeadOrDying() || (flags & (ZombieEating | ZombieHardCC))) return 0.0f;
 	if (z.mThrowMotion == ZombieThrowMotion::Grabbed || z.mZombiePhase == PHASE_LADDER_PLACING)
 		return 0.0f;
@@ -1399,6 +1402,13 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 		if (board.mIceTimer[row] > 0)
 			terr.ice_lanes.push_back(IceLaneEntry{static_cast<uint8_t>(row), ClampQ4(static_cast<float>(board.mIceMinX[row]))});
 	}
+	const bool allowCustomTheme = board.mApp && (board.mApp->IsRelayRoomMatch() || board.mApp->mAugmentTestActive);
+	const MapTheme activeTheme = MapThemeManager::EffectiveTheme(board.mBackground, allowCustomTheme);
+	if (activeTheme != MapTheme::Classic)
+	{
+		terr.weather_kind |= WeatherMapTheme;
+		terr.map_theme = MapThemeManager::ToUint8(activeTheme);
+	}
 	cur.terrain = std::move(terr);
 
 	if (board.mSeedBank)
@@ -2270,6 +2280,17 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			gridHp = g->mGridItemReanimID != ReanimationID::REANIMATIONID_NULL
 				? ClampU16(g->mGridItemCounter + 1000) : 0;
 		}
+		else if (g->mGridItemType == GRIDITEM_GRAVESTONE && g->IsDestructibleGraveStone())
+		{
+			const uint8_t wireVariant = g->mGraveStone.mVariant == GRAVE_VARIANT_ANCIENT_EGYPT
+				? GridGraveWireEgyptDestructible : 0u;
+			gridAux = EncodeDestructibleGraveAux(
+				wireVariant,
+				g->GetGraveStoneDamageStage(),
+				g->mGridItemCounter,
+				g->mGraveStone.mHitFlashTicks > 0);
+			gridHp = EncodeDestructibleGraveHpBp(g->mGraveStone.mHp, g->mGraveStone.mMaxHp);
+		}
 		else if (g->mGridItemType == GRIDITEM_GROUND_ARMOR)
 		{
 			const auto& a = g->mGroundArmor;
@@ -2389,6 +2410,14 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			}
 		}
 		mGroundFieldShadow = std::move(curFields);
+	}
+
+	for (const auto& v : EgyptSandstormSystem::Snapshot(board))
+	{
+		if (sec.fx_events.size() >= 256) break;
+		const uint16_t source = v.id == ZOMBIEID_NULL ? 0 : mZombieIds.Lookup(static_cast<uint32_t>(v.id));
+		const auto param = static_cast<uint16_t>((std::clamp(v.remaining, 1, 2047) << 5) | (v.row << 2) | v.phase);
+		sec.fx_events.push_back({FxKindEgyptSandstorm, source, ClampQ4(v.x), ClampQ4(v.y), param, {}});
 	}
 
 	// Capture newly spawned Lightning Reed arcs (via 100 Hz tap), Pea Shockwaves, and Soul Blasts
@@ -2932,6 +2961,8 @@ size_t RelaySyncEncoderV2::EstimatePayloadBytes(const SyncFramePayloadV2& payloa
 				bytes += 1 + 10 + ((env.terrain->waterway_flags & 1u) ? 4 : 0);
 			if (env.terrain->weather_kind & WeatherSnowDetails)
 				bytes += 7;
+			if ((env.terrain->weather_kind & WeatherMapTheme) && env.terrain->map_theme != 0)
+				bytes += 1;
 		}
 		if (env.slots) bytes += 5 + env.slots->slots.size() * 14;
 		if (env.boss) bytes += 18;
@@ -3109,7 +3140,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 		{
 			// Preserve Burst_P0 explosions and LightningArc (kind==1) before final fallback.
 			std::erase_if(out.grid_and_fx->fx_events, [](const FxEvent& ev) {
-				if (ev.fx_kind == 1) return false;
+				if (ev.fx_kind == 1 || ev.fx_kind == FxKindEgyptSandstorm) return false;
 				if (ev.fx_kind == FxKindNativeParticle)
 				{
 					const auto eff = static_cast<ParticleEffect>(ev.param & 0xFFu);

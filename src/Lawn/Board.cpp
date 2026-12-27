@@ -1,8 +1,11 @@
 #include "System/SolarSageSideTable.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/UmbrellaWear.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
+#include "System/EgyptGravestoneSystem.h"
+#include "System/MapThemeManager.h"
 #include "System/PuppeteerSideTable.h"
 #include "System/SnapdragonSideTable.h"
 #include "System/PuppeteerVisuals.h"
@@ -307,9 +310,13 @@ Board::Board(LawnApp* theApp)
 
 Board::~Board()
 {
+	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	EgyptSandstormSystem::Reset(*this);
+	EgyptGravestoneSystem::Reset(*this);
+	MapThemeManager::ReleaseTextures();
 	Chat::Close(*this);
 }
 
@@ -324,9 +331,13 @@ void Board::DisposeBoard()
 		for (Zombie* z : mZombies)
 			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
+	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	EgyptSandstormSystem::Reset(*this);
+	EgyptGravestoneSystem::Reset(*this);
+	MapThemeManager::ReleaseTextures();
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
 	mDoomRadiationFields.clear();
@@ -361,6 +372,7 @@ bool IsBlockingEnemyZombie(Zombie* zombie, bool ignoreNetworkPuppeteer)
 
 bool Board::RelayWavesCleared()
 {
+	if (EgyptSandstormSystem::HasPendingWarnings(*this)) return false;
 	if (mNumWaves <= 0 || mCurrentWave < mNumWaves)
         return false;
     for (auto* zombie : mZombies)
@@ -374,7 +386,7 @@ bool Board::RelayWavesCleared()
 	// The ice trap suppresses sky/pool spawns only if it lasts through the countdown.
 	if ((StageHasRoof() || StageHasPool()) && mIceTrapCounter < mRiseFromGraveCounter)
 		return false;
-	return StageHasPool() || GetGraveStonesCount() == 0;
+	return StageHasPool() || CountSpawnableGraveStones() == 0;
 }
 
 bool Board::AreEnemyZombiesOnScreen()
@@ -1387,6 +1399,134 @@ void Board::ApplyLethalRelayFirstWaveTiming()
 {
 }
 
+static std::array<int, 9> EffectiveCorruption(LawnApp& app)
+{
+	if (app.mAugmentTestActive)
+	{
+		std::array<int, 9> values{};
+		for (size_t i = 0; i < values.size(); ++i) values[i] = app.mAugmentTest.Effective(i);
+		return values;
+	}
+	const auto& room = app.mRelay->GetRoom();
+	const auto pc = room.SelfPersonalCorruption();
+	return {pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct, pc.biteBonusPct, pc.elemResistPct,
+		room.SelfOpeningSunPenalty(), room.SelfSupplyShortagePenalty(), pc.globalDrBp, pc.explosiveResistBp};
+}
+
+static std::vector<EnemyHex> VisibleEnemyHexes(LawnApp& app)
+{
+	auto active = app.mAugmentTestActive ? app.mAugmentTest.ActiveEnemyHexList() : app.mRelay->GetRoom().activeEnemyHexes;
+	const auto pc = app.mAugmentTestActive ? app.mAugmentTest.BuildPersonalCorruption() : app.mRelay->GetRoom().SelfPersonalCorruption();
+	for (auto id : ScoreTraits)
+		if (!IsEnemyHexRetired(id) && pc.HasPrismatic(id) && std::ranges::find(active, id) == active.end()) active.push_back(id);
+	std::erase_if(active, IsEnemyHexRetired);
+	return active;
+}
+
+bool Board::EnemyHexStatusContains(int x, int y) const
+{
+	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
+		return false;
+	const auto count = VisibleEnemyHexes(*mApp).size() + std::ranges::count_if(EffectiveCorruption(*mApp), [](int v){return v>0;});
+	return count && Rect(8, 478, 8 + 24 * static_cast<int>(count), 44).Contains(x, y);
+}
+
+void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown)
+{
+	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
+		return;
+	const auto active=VisibleEnemyHexes(*mApp);
+	const auto values=EffectiveCorruption(*mApp);
+	const int stats=static_cast<int>(std::ranges::count_if(values, [](int v){return v>0;}));
+	if (active.empty() && stats==0)
+		return;
+	constexpr int badgeWidth = 24;
+	const int width = 8 + badgeWidth * (stats + static_cast<int>(active.size()));
+	const Rect bounds(x, y, width, 30);
+	const bool hovered = EnemyHexStatusContains(theMouseX, theMouseY);
+	const uint64_t now = SDL_GetTicks();
+	if (!hovered || !thePointerDown)
+		mEnemyHexHoldStarted = 0;
+	else if (!mEnemyHexHoldStarted)
+		mEnemyHexHoldStarted = now;
+	g->SetColor(Color(30, 25, 31, 240));
+	g->FillRect(bounds);
+	int badgeX = x + 5;
+	for (size_t i=0;i<values.size();++i)
+	{
+		if (!values[i]) continue;
+		const auto& def = PersonalCorruptionAffixDefinitions[i];
+		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
+		PvzpDrawString(g, capped ? "!" : "+", badgeX+8,y+21,RelaySlateUi::HeadingFont(),
+			capped ? Color(255,205,92) : Color(255,115,112),DS_ALIGN_CENTER);
+		badgeX+=badgeWidth;
+	}
+	for (EnemyHex id : active)
+	{
+		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
+		g->SetColor(definition.tier == 1 ? Color(211, 225, 237) :
+			definition.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255));
+		for (int dy = -8; dy <= 8; ++dy)
+			g->FillRect(badgeX + std::abs(dy), y + 15 + dy, 17 - 2 * std::abs(dy), 1);
+		g->SetColor(Color(46, 31, 53));
+		const int mark = static_cast<int>(id) % 6;
+		for (int dot = 0; dot <= mark % 3; ++dot)
+			g->FillRect(badgeX + 5 + dot * 3, y + (mark < 3 ? 14 : 11), 2, mark < 3 ? 2 : 7);
+		badgeX += badgeWidth;
+	}
+#ifdef __ANDROID__
+	if (!hovered || !thePointerDown || now - mEnemyHexHoldStarted < 450)
+#else
+	if (!hovered)
+#endif
+		return;
+	constexpr int panelWidth = 350;
+	const int panelX = std::clamp(x, 4, mApp->mWidth - panelWidth - 4);
+	const int panelHeight = 35 + 23 * stats + (active.size()>5 ? 26 : 72) * static_cast<int>(active.size());
+	const int panelY = y + 30 + panelHeight <= mApp->mHeight ? y + 30 : std::max(4, y - panelHeight);
+	g->SetColor(Color(27, 24, 32, 248));
+	g->FillRect(panelX, panelY, panelWidth, panelHeight);
+	PvzpDrawString(g, mApp->GetString("RELAY_ENEMY_HEX_TITLE", "Active Enemy Hexes"), panelX + 12,
+		panelY + 23, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
+	int lineY = panelY + 34;
+	for (size_t i=0;i<values.size();++i)
+	{
+		if (!values[i]) continue;
+		const auto& def=PersonalCorruptionAffixDefinitions[i];
+		auto label = def.IsMultiplicativeBp()
+			? mApp->GetString(def.nameKey, def.name) + " -" + FormatBpPercent(values[i])
+			: mApp->GetString(def.nameKey, def.name) + std::format(" {}{}{}", i < 4 ? "+" : "-", values[i], i < 5 ? "%" : "");
+		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
+		if (capped) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
+		PvzpDrawString(g,label,panelX+12,lineY+16,RelaySlateUi::BodyFont(),Color(255,190,150),DS_ALIGN_LEFT);
+		lineY+=23;
+	}
+	for (EnemyHex id : active)
+	{
+		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
+		PvzpDrawString(g, mApp->GetString(definition.nameKey, definition.name), panelX + 12,
+			lineY + 16, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
+		if (active.size()>5) { lineY+=26; continue; }
+		PvzpDrawStringWrapped(g, mApp->GetString(definition.descriptionKey, definition.description),
+			Rect(panelX + 12, lineY + 20, panelWidth - 24, 50), RelaySlateUi::BodyFont(), Color::White, DS_ALIGN_LEFT);
+		lineY += 72;
+	}
+}
+
+static MapTheme ResolveSandboxMapTheme(const Board& board)
+{
+	if (!board.mApp)
+		return MapTheme::Classic;
+	const bool aOverrideStageMap = board.HasWaterwayTracks() || board.HasFullPool() ||
+		board.IsBossTestStage() || board.HasColumnMutator();
+	MapTheme aTheme = aOverrideStageMap
+		? MapTheme::Classic
+		: AugmentTestSetup::EffectiveSandboxMapTheme(board.mApp->mAugmentTest.map, board.mApp->mAugmentTest.stage);
+	if (board.HasLightningNight() && aTheme == MapTheme::AncientEgypt)
+		aTheme = MapTheme::Classic;
+	return aTheme;
+}
+
 void Board::InitZombieWaves()
 {
 	memset(mZombieAllowed, false, sizeof(mZombieAllowed));
@@ -1400,10 +1540,11 @@ void Board::InitZombieWaves()
 		{
 			if (aTestScoreMode)
 			{
-				const int aMap = std::clamp(mApp->mAugmentTest.map, 0, 4);
+				const int aMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
 				const uint64_t aSeed = 9467ULL ^ (static_cast<uint64_t>(aTestScoreStage) * 0x9e3779b97f4a7c15ULL);
 				mCustomWaveSpawns = ScoreModeRules::GenerateStageWaves(
-					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed);
+					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed,
+					MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this)));
 				mNumWaves = std::min(static_cast<int>(mCustomWaveSpawns.size()), MAX_ZOMBIE_WAVES);
 				for (int w = 0; w < mNumWaves; ++w)
 				{
@@ -1833,6 +1974,8 @@ void Board::InitLevel()
 	mPrevBoardResult = mApp->mBoardResult;
 
 	GameMode aGameMode = mApp->mGameMode;
+	EgyptSandstormSystem::Reset(*this);
+	EgyptGravestoneSystem::Reset(*this);
 	if (aGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM && aGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
 		mApp->mMusic->StopAllMusic();
@@ -1840,20 +1983,23 @@ void Board::InitLevel()
 	if (mApp->mAugmentTestActive)
 	{
 		constexpr int aTestLevels[] = {7, 11, 21, 31, 41};
+		const int aBaseMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
 		if (HasWaterwayTracks())
 			mLevel = aTestLevels[0];
 		else
-			mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[mApp->mAugmentTest.map];
+			mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[aBaseMap];
+		MapThemeManager::SetActiveTheme(ResolveSandboxMapTheme(*this));
 	}
 	else if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
 	{
+		const auto& aStage = mApp->mRelay->GetRoom().stage;
 		if (HasColumnMutator())
 		{
 			mLevel = 41;
 		}
 		else
 		{
-			switch (mApp->mRelay->GetRoom().stage.map)
+			switch (aStage.map)
 			{
 			case RelayClient::StageMap::Day: mLevel = 7; break;
 			case RelayClient::StageMap::Night: mLevel = 11; break;
@@ -1863,9 +2009,13 @@ void Board::InitLevel()
 			default: mLevel = 7; break;
 			}
 		}
+		MapThemeManager::SetActiveTheme(HasColumnMutator()
+			? MapTheme::Classic
+			: MapThemeManager::FromUint8(aStage.mapTheme));
 	}
 	else
 	{
+		MapThemeManager::Reset();
 		mLevel = mApp->mRelay ? 7 : (mApp->IsAdventureMode() ? mApp->mPlayerInfo->mLevel : 0);
 	}
 	InitStageModifiers();
@@ -3080,6 +3230,7 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 void Board::StartIceShroomCast(const IceShroomCast& theCast)
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, theCast.mCoopOperator);
+	EgyptSandstormSystem::HandleIceShroomCounter(*this);
 	if (theCast.mAbsoluteZero)
 	{
 		mAbsoluteZeroFields.push_back({theCast, RelayPerkNumber("ice-shroom-absolute-zero", "durationTicks", AbsoluteZeroDuration, 5, 10000)});
@@ -3782,6 +3933,7 @@ void Board::StartLevel()
 		PlaceGoldenSunflower();
 	if (HasRelayPortalMutator())
 		PlaceRelayPortals();
+	EgyptGravestoneSystem::SpawnInitial(*this);
 	SelectChosenPlant();
 	mCoinBankFadeCount = 0;
 	mApp->mLastLevelStats->Reset();
@@ -5120,15 +5272,22 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 		return PlantingReason::PLANTING_OK;
 	}
 
-	bool aHasGrave = GetGraveStoneAt(theGridX, theGridY);
+	GridItem* aGrave = GetGraveStoneAt(theGridX, theGridY);
 	if (theSeedType == SeedType::SEED_GRAVEBUSTER)
 	{
 		if (aPlantOnLawn.mNormalPlant)
 		{
 			return PlantingReason::PLANTING_NOT_HERE;
 		}
-
-		return aHasGrave ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_ONLY_ON_GRAVES;
+		if (!aGrave)
+		{
+			return PlantingReason::PLANTING_ONLY_ON_GRAVES;
+		}
+		if (aGrave->IsDestructibleGraveStone() && aGrave->mGridItemCounter < 100)
+		{
+			return PlantingReason::PLANTING_NOT_HERE;
+		}
+		return PlantingReason::PLANTING_OK;
 	}
 	if (theSeedType == SeedType::SEED_INSTANT_COFFEE)
 	{
@@ -5139,7 +5298,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 
 		return CoffeeTargetAt(theGridX, theGridY) ? PLANTING_OK : PLANTING_NEEDS_SLEEPING;
 	}
-	if (aHasGrave)
+	if (aGrave)
 	{
 		return Plant::IsFlying(theSeedType) ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_NOT_ON_GRAVE;
 	}
@@ -5858,6 +6017,11 @@ void Board::TrySwipeCollectCoin(int x, int y)
 void Board::MouseMove(int x, int y)
 {
 	Widget::MouseMove(x, y);
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseMove(*this, x, y);
+		return;
+	}
 	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
 	{
 		ClearPlantInfoHover();
@@ -5870,36 +6034,45 @@ void Board::MouseMove(int x, int y)
 		mApp->SetCursor(hand ? CURSOR_HAND : CURSOR_POINTER);
 		return;
 	}
+	PlantStatusView::HandleBoardMouseMove(*this, x, y);
 	if (IsPointBlockedByTopHud(x, y))
-	{
-		ClearPlantInfoHover();
 		return;
-	}
 #ifndef __ANDROID__
-	if (!mInfoBounds.Contains(x, y)) ClearPlantInfoHover();
 	mInfoX = x;
 	mInfoY = y;
 	mInfoPointerValid = mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
-	TrySwipeCollectCoin(x, y);
+	if (!PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		TrySwipeCollectCoin(x, y);
 #endif
 	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
 		mChallenge->MouseMove(x, y);
+}
+
+void Board::MouseWheel(int theDelta)
+{
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseWheel(*this, theDelta);
+		return;
+	}
+	Widget::MouseWheel(theDelta);
 }
 
 void Board::MouseDrag(int x, int y)
 {
 	if (Chat::Captured()) return;
 	Widget::MouseDrag(x, y);
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseDrag(*this, x, y);
+		return;
+	}
+	if (PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		return;
 	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
 	{
 		RelayHexOverviewUi::HandleMouseDrag(*mApp, this, x, y);
 		return;
-	}
-	if (mInfoTouch)
-	{
-		const int dx = x - mInfoDownX, dy = y - mInfoDownY;
-		if (dx * dx + dy * dy > 144 || IsPointBlockedByTopHud(x, y)) ClearPlantInfoHover();
-		else { mInfoX = x; mInfoY = y; }
 	}
 	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
 		mWaterwayPreviewRow = std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4);
@@ -6596,6 +6769,8 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 			packet.mSlotMachineFlipTicks > 0 || packet.mSlotMachineCountDown > 0 || !packet.PlantingRequirementsMet())
 			return Result::CardUnavailable;
 		const auto seed = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
+		if (IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(seed))
+			return Result::CardUnavailable;
 		row = plantingRow(seed, col, row, 8);
 		if (CheckPlantingClick(*this, col, row, seed) != PLANTING_OK)
 			return Result::InvalidTarget;
@@ -6622,6 +6797,8 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const int col = static_cast<uint8_t>(thePayload[5]);
 		const auto seed = coin->mUsableSeedType == SEED_IMITATER ? coin->mUsableSeedImitater : coin->mUsableSeedType;
 		if (!IsChooserSeed(seed) || seed == SEED_IMITATER)
+			return Result::CardUnavailable;
+		if (IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(seed))
 			return Result::CardUnavailable;
 		const int row = plantingRow(seed, col, static_cast<uint8_t>(thePayload[6]), 7);
 		if (CheckPlantingClick(*this, col, row, seed) != PLANTING_OK)
@@ -8294,7 +8471,6 @@ void Board::UpdateTopHudMenu()
 
 bool Board::IsPointBlockedByTopHud(int x, int y)
 {
-	if (mPlantStatusSelected && mInfoPanel.Contains(x, y)) return true;
 	if (mApp->GetDialogCount() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
 		mRelayAugmentPage >= 0) return true;
@@ -8381,6 +8557,8 @@ bool Board::GiftBankHit(int x, int y, HitResult* hit)
 
 bool Board::WantsWideMouse(int x, int y)
 {
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this) || PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		return true;
 	if (Chat::Hit(*this, x + mX, y + mY)) return true;
 	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
 		return true;
@@ -8438,6 +8616,29 @@ void Board::MouseDown(int x, int y, int theClickCount)
         return;
     }
 
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseDown(*this, x, y, theClickCount);
+		mIgnoreMouseUp = true;
+		return;
+	}
+
+	const bool overHud = IsPointBlockedByTopHud(x, y);
+	if (PlantStatusView::IsBoardFloatingCardOpen(*this))
+	{
+		bool coinHit = false;
+		if (!overHud && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
+		{
+			HitResult peekHit;
+			MouseHitTest(x, y, &peekHit);
+			coinHit = (peekHit.mObjectType == GameObjectType::OBJECT_TYPE_COIN);
+		}
+		if (PlantStatusView::HandleBoardCardClick(*this, x, y, theClickCount, overHud, coinHit))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
+	}
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
 	{
 		const auto finish = mApp->mRelay->GetRoom().finish;
@@ -8649,13 +8850,28 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			mPlantStatusSelected = 0;
 		return;
 	}
-	if (theClickCount > 0 && HandlePlantStatusClick(x, y,
-		mCursorObject->mCursorType == CURSOR_TYPE_NORMAL && !mMenuButton->IsMouseOver() &&
-		(!mStoreButton || !mStoreButton->IsMouseOver()) &&
-		(aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE || aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT)))
+	if (theClickCount > 0 && !overHud && mCursorObject->mCursorType == CURSOR_TYPE_NORMAL &&
+		!mMenuButton->IsMouseOver() && (!mStoreButton || !mStoreButton->IsMouseOver()) &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_COIN &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_SEEDPACKET &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_SHOVEL &&
+		aHitResult.mObjectType != GameObjectType::OBJECT_TYPE_GLOVE)
 	{
-		mIgnoreMouseUp = true;
-		return;
+		// Priority: Coin/Sun > Driftwood > Visible [!] Badge > Cob Cannon > Android tap-reveal.
+		if (PlantStatusView::HandleBoardBadgeClick(*this, x, y, overHud))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
+		const bool readyCob = aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT &&
+			aHitResult.mObject && static_cast<Plant*>(aHitResult.mObject)->CanAimCobCannon();
+		if (!readyCob && (aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE ||
+			aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT) &&
+			HandlePlantStatusClick(x, y, true))
+		{
+			mIgnoreMouseUp = true;
+			return;
+		}
 	}
 	if (mMenuButton->IsMouseOver() && CanInteractWithBoardButtons() && theClickCount > 0)
 	{
@@ -8941,6 +9157,12 @@ void Board::MouseUp(int x, int y, int theClickCount)
 			aRecipient = mSpectatorGiftView;
 		if (aRecipient)
 			mApp->PlaySample(aRelay->GiftPlant(*this, aRecipient, aSlot) ? SOUND_SEEDLIFT : SOUND_BUZZER);
+		return;
+	}
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
+		PlantStatusView::HandleBoardDetailMouseUp(*this, x, y, theClickCount);
+		mIgnoreMouseUp = false;
 		return;
 	}
 	if (FinishPlantStatusPress(x, y))
@@ -9258,7 +9480,8 @@ void Board::SpawnZombiesFromGraves()
 	{
 		if (aGridItem->mDead)
 			continue;
-		if (aGridItem->mGridItemType != GridItemType::GRIDITEM_GRAVESTONE || aGridItem->mGridItemCounter < 100)
+		if (aGridItem->mGridItemType != GridItemType::GRIDITEM_GRAVESTONE || aGridItem->mGridItemCounter < 100 ||
+			aGridItem->IsNoSpawnGraveStone())
 		{
 			continue;
 		}
@@ -9302,7 +9525,7 @@ int Board::TotalZombiesHealthInWave(int theWaveIndex)
 	return aTotalHealth;
 }
 
-static void GrantScoreSteel(Board& board, Zombie* z, bool eligible)
+void GrantScoreSteel(Board& board, Zombie* z, bool eligible)
 {
 	if (!eligible || !z || !board.IsRelayScoreMode() || !board.HasEnemyHex(EnemyHex::SteelReinforcement) ||
 		z->mIsBlindBox || (z->mZombieType != ZOMBIE_NORMAL && z->mZombieType != ZOMBIE_DUCKY_TUBE) ||
@@ -9369,6 +9592,7 @@ void Board::SpawnZombieWave()
 			: 0;
 		int aGroupRow = -1;
 		int aGiantIndex = -1;
+		auto storm = EgyptSandstormSystem::Begin(*this, mCurrentWave + 1, IsFlagWave(mCurrentWave), false);
 		for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
 		{
 			ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
@@ -9422,6 +9646,9 @@ void Board::SpawnZombieWave()
 						AddZombieInRow(aZombieType, aGroupRow, mCurrentWave);
 					continue;
 				}
+				if (EgyptSandstormSystem::Intercept(*this, storm,
+					aSpawn && aSpawn->kind == aZombieType ? *aSpawn : ZombieSpawn{aZombieType}))
+					continue;
 				Zombie* aSpawned = nullptr;
 				if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
 				{
@@ -9438,7 +9665,13 @@ void Board::SpawnZombieWave()
 		}
 	}
 
-	if (mCurrentWave == mNumWaves - 1 && !mApp->IsContinuousChallenge() && !IsRelayScoreMode())
+	if (!IsRelayZombossStage() && !IsRelayScoreEndless())
+	{
+		EgyptGravestoneSystem::OnWaveSpawned(*this, mCurrentWave, IsFlagWave(mCurrentWave));
+	}
+
+	if (mCurrentWave == mNumWaves - 1 && !mApp->IsContinuousChallenge() && !IsRelayScoreMode() &&
+		!EgyptGravestoneSystem::IsActiveOnBoard(*this))
 	{
 		mRiseFromGraveCounter = 200;
 	}
@@ -10115,6 +10348,7 @@ void Board::UpdateTestZomboss()
 
 void Board::InitTestRunMode()
 {
+	EgyptSandstormSystem::Reset(*this);
 	mTestRoom = {};
 	mTestFinishRemainingMs = 0;
 	mTestScorePrep = false;
@@ -10131,12 +10365,21 @@ void Board::InitTestRunMode()
 	mTestRoom.capacity = std::clamp(setup.simPlayerCount, 1, 4);
 	mTestRoom.difficulty = std::clamp(setup.raceDifficulty, 0, 3);
 	mTestRoom.hasStage = true;
-	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(std::clamp(setup.map, 0, 4));
+	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(AugmentTestSetup::BaseTerrainMap(setup.map));
 	mStageSunDropCount = 0;
-	mTestRoom.stage.index = setup.runMode == AugmentTestRunMode::Score
+	const bool aScoreMode = setup.runMode == AugmentTestRunMode::Score;
+	mTestRoom.stage.index = aScoreMode
 		? std::clamp(setup.scoreStageIndex, 1, ScoreModeRules::kStageCount)
 		: std::clamp(setup.raceStageIndex, 1, 7);
-	mTestRoom.gameMode = setup.runMode == AugmentTestRunMode::Score
+	constexpr int kRaceTotals[4] = { 3, 4, 5, 6 };
+	mTestRoom.stage.total = aScoreMode
+		? ScoreModeRules::kStageCount
+		: kRaceTotals[std::clamp(mTestRoom.difficulty, 0, 3)];
+	mTestRoom.stage.progress = mTestRoom.stage.total > 1
+		? std::clamp(static_cast<float>(mTestRoom.stage.index - 1) / static_cast<float>(mTestRoom.stage.total - 1), 0.0f, 1.0f)
+		: 0.0f;
+	mTestRoom.stage.mapTheme = MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this));
+	mTestRoom.gameMode = aScoreMode
 		? RelayClient::GameMode::Score : RelayClient::GameMode::Race;
 	mTestRoom.hasStageSun = setup.runMode == AugmentTestRunMode::Score;
 	mTestRoom.stageSunBalance = mSunMoney;
@@ -10161,6 +10404,7 @@ void Board::ClearAllTestZombies()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	for (Zombie* z : mZombies)
 	{
 		if (z && !z->mDead && z->mZombieType != ZOMBIE_BOSS)
@@ -10168,17 +10412,37 @@ void Board::ClearAllTestZombies()
 	}
 }
 
+static void ResetAndRespawnTestEgyptGravestones(Board& board)
+{
+	for (GridItem* aItem : board.mGridItems)
+	{
+		if (!aItem || aItem->mDead || !aItem->IsDestructibleGraveStone())
+			continue;
+		Plant* aBuster = board.GetTopPlantAt(aItem->mGridX, aItem->mGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+		if (aBuster && !aBuster->mDead && aBuster->mSeedType == SeedType::SEED_GRAVEBUSTER)
+			aBuster->Die();
+		aItem->GridItemDie();
+	}
+	EgyptSandstormSystem::Reset(board);
+	EgyptGravestoneSystem::Reset(board);
+	EgyptGravestoneSystem::SpawnInitial(board);
+}
+
 void Board::EnterTestScorePrep()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	const int targetStage = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	const bool switchedToScore = mTestRoom.gameMode != RelayClient::GameMode::Score;
 	const bool stageChanged = mTestRoom.stage.index != targetStage;
 	mApp->mAugmentTest.runMode = AugmentTestRunMode::Score;
 	mApp->mAugmentTest.autoWaves = true;
 	if (switchedToScore || stageChanged)
+	{
 		InitTestRunMode();
+		ResetAndRespawnTestEgyptGravestones(*this);
+	}
 	if (!IsRelayScoreEndless() && (switchedToScore || stageChanged ||
 		mCustomWaveSpawns.empty() || mNumWaves <= 1 ||
 		mZombiesInWave[0][0] == ZOMBIE_INVALID || mCurrentWave >= mNumWaves))
@@ -10202,13 +10466,17 @@ void Board::ExitTestScorePrep()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	const int targetStage = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	const bool switchedToScore = mTestRoom.gameMode != RelayClient::GameMode::Score;
 	const bool stageChanged = mTestRoom.stage.index != targetStage;
 	mApp->mAugmentTest.runMode = AugmentTestRunMode::Score;
 	mApp->mAugmentTest.autoWaves = true;
 	if (switchedToScore || stageChanged)
+	{
 		InitTestRunMode();
+		ResetAndRespawnTestEgyptGravestones(*this);
+	}
 	if (!IsRelayScoreEndless() && (switchedToScore || stageChanged ||
 		mCustomWaveSpawns.empty() || mNumWaves <= 1 ||
 		mZombiesInWave[0][0] == ZOMBIE_INVALID || mCurrentWave >= mNumWaves))
@@ -10288,6 +10556,7 @@ void Board::FastForwardTestScoreP4(uint64_t theMs)
 	mApp->mAugmentTest.scoreStageIndex = ScoreModeRules::kStageCount;
 	mApp->mAugmentTest.autoWaves = true;
 	InitTestRunMode();
+	ResetAndRespawnTestEgyptGravestones(*this);
 	mTestRoom.endlessRemainingMs = theMs;
 }
 
@@ -12085,6 +12354,7 @@ void Board::NextWaveComing()
 
 void Board::UpdateZombieSpawning()
 {
+	if (EgyptSandstormSystem::HasPendingWarnings(*this)) return;
 	if (IsRelayZombossStage() || IsRelayScoreEndless() || IsRelayScorePrep() ||
 		(mApp->mAugmentTestActive && !mApp->mAugmentTest.autoWaves) || mApp->IsLanAugmentTest())
 		return;
@@ -12569,6 +12839,7 @@ void Board::UpdateGame()
 		mNextWaveCooldown--;
 	if (!aScorePrep)
 	{
+		if (!aStageClear && mApp->mGameScene == SCENE_PLAYING) EgyptSandstormSystem::Update(*this);
 		UpdateSunSpawning();
 		UpdateAutoCollect();
 		UpdateZombieSpawning();
@@ -12727,6 +12998,10 @@ void Board::Update()
 		mChallenge->Update();
 		mCursorPreview->mVisible = false;
 		mCursorObject->mVisible = false;
+		return;
+	}
+	if (!mApp->mRelay && PlantStatusView::IsBoardDetailPanelOpen(*this))
+	{
 		return;
 	}
 
@@ -13126,6 +13401,12 @@ void Board::DrawIceStrip(Graphics* g, int theGridY)
 
 static void DrawFrozenPool(Graphics& g, bool night);
 
+static MapTheme EffectiveBoardMapTheme(const Board& board)
+{
+	const bool allowCustom = board.mApp && (board.mApp->IsRelayRoomMatch() || board.mApp->mAugmentTestActive);
+	return MapThemeManager::EffectiveTheme(board.mBackground, allowCustom);
+}
+
 void Board::DrawBackdrop(Graphics* g)
 {
 	Image* aBgImage = nullptr;
@@ -13144,6 +13425,8 @@ void Board::DrawBackdrop(Graphics* g)
 	default:											PVZP_ASSERT(false);											break;
 	}
 
+	const MapTheme aMapTheme = EffectiveBoardMapTheme(*this);
+	bool aCustomBackdropDrawn = false;
 	if (mLevel == 1 && mApp->IsFirstTimeAdventureMode())
 	{
 		g->DrawImage(Sexy::IMAGE_BACKGROUND1UNSODDED, -BOARD_OFFSET, 0);
@@ -13172,6 +13455,10 @@ void Board::DrawBackdrop(Graphics* g)
 		if (aBgImage == Sexy::IMAGE_BACKGROUND_MUSHROOMGARDEN || aBgImage == Sexy::IMAGE_BACKGROUND_GREENHOUSE || aBgImage == Sexy::IMAGE_AQUARIUM1)
 		{
 			g->DrawImage(aBgImage, 0, 0);
+		}
+		else if (MapThemeManager::DrawBackdrop(g, mBackground, aMapTheme))
+		{
+			aCustomBackdropDrawn = true;
 		}
 		else
 		{
@@ -13206,7 +13493,7 @@ void Board::DrawBackdrop(Graphics* g)
 		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
 		DrawPotatoScorchFields(g, mPotatoScorchFields, StageHasPool(), StageHasRoof());
-	if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && StageHasGraveStones())
+	if (!aCustomBackdropDrawn && mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO && StageHasGraveStones())
 	{
 		g->DrawImage(Sexy::IMAGE_NIGHT_GRAVE_GRAPHIC, 1092, 40);
 	}
@@ -13483,6 +13770,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	const bool aFullRequested = mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
 	const bool aUseFullLightmap = aLightingActive &&
 		BattleLightingFrame::ShouldUseLightmap(aFullRequested, aReduceEffects, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+	const uint8_t aLightingMapTheme = MapThemeManager::ToUint8(EffectiveBoardMapTheme(*this));
 	const float aSceneGlowScale = aLightingActive
 		? BattleLightingFrame::SceneGlowScale(mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha)
 		: 0.0f;
@@ -13698,6 +13986,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	if (EgyptSandstormSystem::HasLooseVisuals(*this))
+		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
 	if (aCollectGlows)
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
@@ -13707,7 +13997,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0));
 	}
 	mPendingHudHover.Clear();
-	if ((mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip) &&
+	if ((mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip || CanShowPlantStatus()) &&
 		mApp->mGameScene == GameScenes::SCENE_PLAYING && !HasLevelAwardDropped() &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN && mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM)
 	{
@@ -13923,11 +14213,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				aDraw.SetColorizeImages(false);
 			}
 			aDraw.Translate(0, offset);
+			EgyptSandstormSystem::DrawBound(*aZombie, aDraw, false);
 			if (aZombie->BeginDraw(&aDraw))
 			{
 				aZombie->Draw(&aDraw);
 				aZombie->EndDraw(&aDraw);
 			}
+			EgyptSandstormSystem::DrawBound(*aZombie, aDraw, true);
 			if (aCollectGlows && aZombie->mZombieType == ZombieType::ZOMBIE_EXPLORER &&
 				aZombie->mExplorer.lit && aZombie->mVisible && !aZombie->IsDeadOrDying() &&
 				!aZombie->mIsBlindBox && !aZombie->mBlowingAway)
@@ -14123,7 +14415,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		case RenderObjectType::RENDER_ITEM_BACKDROP:
 			DrawBackdrop(g);
 			if (aLightingActive && !aUseFullLightmap)
-				mBattleLighting.DrawEnvironmentTint(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+				mBattleLighting.DrawEnvironmentTint(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
 			if (mApp->mGameScene == SCENE_PLAYING)
 				DrawRelayZombossWarnings(g);
 			DrawElementMist(g);
@@ -14158,7 +14450,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				PvzpBltMatrix(g, image, transform, g->mClipRect, tint, g->mDrawMode,
 					Rect(0, 0, image->GetCelWidth(), image->GetCelHeight()));
 			}
-			UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
 			DrawUITop(theHud);
 			break;
 		}
@@ -14167,6 +14458,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			DrawWidescreenBush(g);
 			break;
 
+		case RenderObjectType::RENDER_ITEM_SANDSTORM:
+			EgyptSandstormSystem::DrawLoose(*this, *g);
+			break;
 		case RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING:
 		{
 			PVZ_PERF_SCOPE(aPerfLightingBlock, curFrame.lightingBlockNs);
@@ -14300,7 +14594,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				}
 				mBattleLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(aUseFullLightmap, aReduceEffects));
 				if (aUseFullLightmap)
-					mBattleLighting.CompositeLightmapAndGlows(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
+					mBattleLighting.CompositeLightmapAndGlows(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
 				else
 					mBattleLighting.DrawAdditiveGlows(g, 1.0f);
 			}
@@ -14357,7 +14651,7 @@ bool Board::HasNextWaveButton()
 
 bool Board::CanCallNextWave()
 {
-	return HasNextWaveButton() && mNextWaveCooldown <= 0 && mCurrentWave < mNumWaves && mZombieCountDown > 0 &&
+	return !EgyptSandstormSystem::HasPendingWarnings(*this) && HasNextWaveButton() && mNextWaveCooldown <= 0 && mCurrentWave < mNumWaves && mZombieCountDown > 0 &&
 		!mPaused && mTimeStopCounter <= 0 && mApp->GetDialogCount() == 0 && !HasLevelAwardDropped() &&
 		mApp->mCrazyDaveState == CRAZY_DAVE_OFF && !(mApp->mRelay && mApp->mRelay->BlocksBattle()) &&
 		!(mApp->IsFirstTimeAdventureMode() && mLevel == 2 && mCurrentWave == 0 && mTutorialState != TUTORIAL_LEVEL_2_COMPLETED);
@@ -14552,6 +14846,14 @@ void Board::DrawLevel(Graphics* g)
 			else if (aStage.lightning)
 			{
 				aLevelStr = mApp->GetString("RELAY_MUTATOR_LIGHTNING_NIGHT", "Lightning Night");
+			}
+			else if (EffectiveBoardMapTheme(*this) == MapTheme::AncientEgypt)
+			{
+				aLevelStr = mApp->GetString("HEX_TEST_MAP_EGYPT", "Ancient Egypt");
+			}
+			else if (EffectiveBoardMapTheme(*this) == MapTheme::DarkAges)
+			{
+				aLevelStr = mApp->GetString("HEX_TEST_MAP_DARK_AGES", "Dark Ages");
 			}
 			else
 			{
@@ -15292,7 +15594,8 @@ void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShow
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
 		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth;
 		const int aInnerW = aFrameW - 2;
-		const bool aHovered = theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY);
+		const bool aHovered = (theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY)) ||
+			PlantStatusView::IsBoardCellRevealed(*this, aRow, aCol);
 		const bool aShowHp = mApp->mClientSettings.mShowHealthBars;
 		const bool aHideHealth = !aAlwaysShowFull && aAllFull && aElemCount == 0 && !aHovered;
 		// Charge is the bottom track. Keep it visible without exposing full HP or armor.
@@ -15521,11 +15824,21 @@ void Board::DrawHealthBars(Graphics* g)
 {
 	Graphics aGraphics(*g);
 	const Point aMouse(mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
-	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->mActive && !IsPointBlockedByTopHud(aMouse.mX, aMouse.mY);
+	const bool aBlockedByPlantUi = PlantStatusView::IsBoardDetailPanelOpen(*this) ||
+		PlantStatusView::IsPointInBoardFloatingCard(*this, aMouse.mX, aMouse.mY);
+	const bool aCanShowValue = mWidgetManager->mMouseIn && mApp->mActive &&
+		!IsPointBlockedByTopHud(aMouse.mX, aMouse.mY) && !aBlockedByPlantUi;
 
 	mPendingHudHover.Clear();
-	DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
-	DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
+	if (mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip)
+		DrawPlantGridHUD(&aGraphics, aMouse, aCanShowValue);
+	if (CanShowPlantStatus())
+	{
+		UpdatePlantInfoHover(StageHasPool(), StageHasRoof());
+		DrawPlantInfoHint(&aGraphics);
+	}
+	if (mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip)
+		DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
@@ -15543,6 +15856,7 @@ WidescreenBush::BushContext Board::MakeWidescreenBushContext() const
 		mApp ? mApp->mGameMode : GameMode::GAMEMODE_ADVENTURE,
 		HasFullPool(),
 		HasSnowSkating(),
+		MapThemeManager::ToUint8(EffectiveBoardMapTheme(*this)),
 	};
 }
 
@@ -17245,17 +17559,20 @@ void Board::UpdateScoreModeCombat()
 			const int minInterval = ActiveGameConfig::Int("score_mode.endlessMinBatchIntervalMs", 1500, 200, 10000);
 			const int live = CountScoreEndlessLiveEnemies();
 			if (mScoreEndlessBatchCooldownMs == 0 && live < highWater &&
-				(mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
+				!EgyptSandstormSystem::HasPendingWarnings(*this) && (mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
 			{
 				++mScoreEndlessBatchSeq;
 				mScoreEndlessBatchCooldownMs = minInterval;
 				mScoreEndlessPeriodicMs = 0;
+				EgyptGravestoneSystem::OnScoreEndlessBatch(*this, mScoreEndlessBatchSeq);
 				const auto& stage = mTestRoom.stage;
 				const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 				const auto batch = ScoreModeRules::GenerateEndlessBatch(
-					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable());
+					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
+				auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 				for (const auto& sp : batch)
 				{
+					if (EgyptSandstormSystem::Intercept(*this, storm, sp)) continue;
 					const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
 						(sp.extraHelm != HELMTYPE_NONE || sp.shield != SHIELDTYPE_NONE);
 					GrantScoreSteel(*this, sp.HasArmor() ? AddZombieInRow(sp, PickRowForNewZombie(sp.kind, landOnly), 0) : AddZombie(sp.kind, 0), mScoreEndlessBatchSeq % 3 == 0);
@@ -17276,10 +17593,11 @@ void Board::UpdateScoreModeCombat()
 			const int unlockMs = ScoreModeRules::RushUnlockMs();
 			const int fastUnlockMs = ScoreModeRules::RushFastUnlockMs();
 			const int windowMs = ScoreModeRules::RushWindowMs();
-			const bool waveCleared = CountScoreEndlessLiveEnemies() == 0;
+			const bool waveCleared = !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0;
 			if (!mScoreRushUnlocked)
 			{
-				if (mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared))
+				if (!EgyptSandstormSystem::HasPendingWarnings(*this) &&
+				(mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared)))
 				{
 					mScoreRushUnlocked = true;
 					mScoreRushWindowMs = windowMs;
@@ -17299,7 +17617,7 @@ void Board::UpdateScoreModeCombat()
 				}
 			}
 		}
-		else if (mCurrentWave >= mNumWaves && mNumWaves > 1 && CountScoreEndlessLiveEnemies() == 0)
+		else if (mCurrentWave >= mNumWaves && mNumWaves > 1 && !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0)
 		{
 			TriggerTestScoreStageClear();
 		}
@@ -17392,18 +17710,21 @@ void Board::UpdateScoreModeCombat()
 		const int live = CountScoreEndlessLiveEnemies();
 
 		if (mScoreEndlessBatchCooldownMs == 0 && live < highWater &&
-			(mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
+			!EgyptSandstormSystem::HasPendingWarnings(*this) && (mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
 		{
 			++mScoreEndlessBatchSeq;
 			mScoreEndlessBatchCooldownMs = minInterval;
 			mScoreEndlessPeriodicMs = 0;
+			EgyptGravestoneSystem::OnScoreEndlessBatch(*this, mScoreEndlessBatchSeq);
 			const auto& stage = room.stage;
 			const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 			const bool hasExp = ExtensionPlants::ExplorerAvailable();
 			const auto batch = ScoreModeRules::GenerateEndlessBatch(
-				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp);
+				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp, stage.mapTheme);
+			auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 			for (const auto& sp : batch)
 			{
+				if (EgyptSandstormSystem::Intercept(*this, storm, sp)) continue;
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
 					(sp.extraHelm != HELMTYPE_NONE || sp.shield != SHIELDTYPE_NONE);
 				GrantScoreSteel(*this, sp.HasArmor() ? AddZombieInRow(sp, PickRowForNewZombie(sp.kind, landOnly), 0) : AddZombie(sp.kind, 0), mScoreEndlessBatchSeq % 3 == 0);
@@ -17427,10 +17748,11 @@ void Board::UpdateScoreModeCombat()
 		const int unlockMs = ScoreModeRules::RushUnlockMs();
 		const int fastUnlockMs = ScoreModeRules::RushFastUnlockMs();
 		const int windowMs = ScoreModeRules::RushWindowMs();
-		const bool waveCleared = CountScoreEndlessLiveEnemies() == 0;
+		const bool waveCleared = !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0;
 		if (!mScoreRushUnlocked)
 		{
-			if (mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared))
+			if (!EgyptSandstormSystem::HasPendingWarnings(*this) &&
+				(mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared)))
 			{
 				mScoreRushUnlocked = true;
 				mScoreRushWindowMs = windowMs;
@@ -17500,7 +17822,8 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			const int stageIdx0 = std::clamp(mTestRoom.stage.index - 1, 0, 2);
 			const auto tempSpawns = ScoreModeRules::GenerateRushTempZombies(
 				mTestRoom.endlessSeed, static_cast<uint64_t>(mCurrentWave * 100 + mTestRoom.rushCapsules.size()),
-				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{}, ExtensionPlants::ExplorerAvailable());
+				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{},
+				ExtensionPlants::ExplorerAvailable(), mTestRoom.stage.mapTheme);
 			for (const auto& sp : tempSpawns)
 			{
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -18361,7 +18684,8 @@ bool Board::HasSnowSkating() const
 	if (mStageModifiers & STAGE_MOD_SNOW_SKATING)
 		return true;
 	if (mApp->mAugmentTestActive)
-		return mApp->mAugmentTest.stage == AugmentTestStage::SnowSkating && mApp->mAugmentTest.map != 4;
+		return mApp->mAugmentTest.stage == AugmentTestStage::SnowSkating &&
+			AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map) != 4;
 	return mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage &&
 		mApp->mRelay->GetRoom().stage.activeMutatorId == "snow_skating";
 }
@@ -19627,14 +19951,10 @@ void Board::Draw(Graphics* g)
 		Chat::Close(*this);
 	const int infoSeat = mApp->mRelay ? mApp->mRelay->SpectatorTarget() : 0;
 	const char phase = ActiveRelayRoom() ? ActiveRelayRoom()->phase : 0;
-	if (mInfoChatOpen != Chat::IsOpen() || mInfoPhase != phase || mInfoSeat != infoSeat ||
-		!mApp->mActive || !mWidgetManager->mHasFocus || !mWidgetManager->mMouseIn ||
-		mApp->GetDialogCount() || mCursorObject->mCursorType != CURSOR_TYPE_NORMAL ||
-		(mInfoPointerValid && IsPointBlockedByTopHud(mInfoX, mInfoY)))
-		ClearPlantInfoHover();
-	mInfoChatOpen = Chat::IsOpen();
-	mInfoSeat = infoSeat;
-	mInfoPhase = phase;
+	const bool blockingOverlay = mRelayAugmentPage >= 0 || mTestEnemyHexVoteOpen ||
+		Chat::Captured() || (ActiveRelayRoom() && ActiveRelayRoom()->finish != RelayClient::FinishKind::None);
+	PlantStatusView::HandleBoardStateGuards(*this, infoSeat, phase, IsRelayScorePrep(),
+		Chat::IsOpen(), mCursorObject->mCursorType == CURSOR_TYPE_NORMAL, blockingOverlay);
 	mPendingHudHover.Clear();
 	if (mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ALMANAC))
 		return;
@@ -19840,6 +20160,9 @@ void Board::Draw(Graphics* g)
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);
 		if (!mApp->IsLeavingRelayRoom()) Chat::Draw(*this, &chatHud);
+		if (!mPlantStatusSelected && !PlantStatusView::IsBoardOverlayOpen(*this) && mApp->mClientSettings.mShowElementAndTooltip)
+			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
+		PlantStatusView::DrawBoardDetailPanel(*this, g);
 	}
 	else if (relaySetupActive && !mApp->mSeedChooserScreen)
 	{
@@ -20158,7 +20481,10 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 
 void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
-	if (theKey != KEYCODE_MENU) ClearPlantInfoHover();
+	if (!theIsRepeat && theKey == KEYCODE_ESCAPE && PlantStatusView::HandleBoardEscape(*this))
+		return;
+	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
+		return;
 	if (mApp->mAugmentTestActive && (mTestRoom.finish != RelayClient::FinishKind::None || mTestEnemyHexVoteOpen))
 	{
 		if (!theIsRepeat && (theKey == KEYCODE_ESCAPE || theKey == KEYCODE_RETURN || theKey == KEYCODE_SPACE))
@@ -21207,6 +21533,7 @@ void Board::ProcessDeleteQueue()
 				PuppeteerSideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
+				EgyptSandstormSystem::Remove(*aZombie);
 				mZombies.DataArrayFree(aZombie);
 			}
 		}
@@ -21767,7 +22094,8 @@ unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NOCTURNAL, true);
 	}
-	if (theSeedType == SeedType::SEED_GRAVEBUSTER && !StageHasGraveStones())
+	if (theSeedType == SeedType::SEED_GRAVEBUSTER && !StageHasGraveStones() &&
+		!EgyptGravestoneSystem::IsActiveOnBoard(*this))
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NEEDS_GRAVES, true);
 	}
@@ -22127,9 +22455,14 @@ void Board::UpdateGridItems()
 	{
 		if (aGridItem->mDead)
 			continue;
-		if (mEnableGraveStones && aGridItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE && aGridItem->mGridItemCounter < 100)
+		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE && aGridItem->mGridItemCounter < 100 &&
+			(mEnableGraveStones || (aGridItem->IsDestructibleGraveStone() && mApp->mGameScene == GameScenes::SCENE_PLAYING)))
 		{
 			aGridItem->mGridItemCounter++;
+			if (aGridItem->IsDestructibleGraveStone() && aGridItem->mGridItemCounter == 1 && mApp && gParticleDefArray)
+			{
+				aGridItem->AddGraveStoneParticles();
+			}
 		}
 
 		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_CRATER && mApp->mGameScene == GameScenes::SCENE_PLAYING)
@@ -22203,15 +22536,15 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 				aGridItem->GridItemDie();
 			}
 		}
-		else if (theSource != SEED_NONE && aGridItem->IsGroundArmorActive())
+		else if (theSource != SEED_NONE && aGridItem->IsDestructibleObstacleActive())
 		{
 			if (std::abs(aGridItem->mGridY - theRow) <= theRowRange &&
-				GetCircleRectOverlap(theX, theY, theRadius, GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
+				GetCircleRectOverlap(theX, theY, theRadius, GetDestructibleGridItemRect(aGridItem)))
 			{
 				const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
 					static_cast<double>(aSourceBonus) / 100.0,
 					theIndependentMultiplier * SunflowerTrophyDamageMultiplier());
-				DamageGroundArmor(aGridItem, aDamage, aDamageFlags, theDamageTag, false, true);
+				DamageDestructibleGridItem(aGridItem, aDamage, aDamageFlags, theDamageTag, false, true);
 			}
 		}
 	}
@@ -22271,9 +22604,42 @@ GridItem* Board::GetActiveGroundArmorAt(int theCol, int theRow) const
 	return nullptr;
 }
 
+GridItem* Board::GetActiveDestructibleGridItemAt(int theCol, int theRow) const
+{
+	for (GridItem* aItem : mGridItems)
+	{
+		if (aItem && aItem->IsDestructibleObstacleActive() && aItem->mGridX == theCol && aItem->mGridY == theRow)
+			return aItem;
+	}
+	return nullptr;
+}
+
 Rect Board::GetGroundArmorRect(int theCol, int theRow)
 {
 	return Rect(GridToPixelX(theCol, theRow) + 10, GridToPixelY(theCol, theRow) + 20, 60, 70);
+}
+
+Rect Board::GetDestructibleGridItemRect(const GridItem* theItem)
+{
+	if (!theItem)
+		return Rect(0, 0, 0, 0);
+	if (theItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE)
+		return Rect(GridToPixelX(theItem->mGridX, theItem->mGridY) + 8, GridToPixelY(theItem->mGridX, theItem->mGridY) + 12, 64, 80);
+	return GetGroundArmorRect(theItem->mGridX, theItem->mGridY);
+}
+
+int Board::CountSpawnableGraveStones() const
+{
+	int aCount = 0;
+	for (GridItem* aItem : mGridItems)
+	{
+		if (aItem && !aItem->mDead && aItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE &&
+			!aItem->IsNoSpawnGraveStone())
+		{
+			++aCount;
+		}
+	}
+	return aCount;
 }
 
 void Board::SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData)
@@ -22332,6 +22698,8 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 		if (aPlants.mUnderPlant || aPlants.mPumpkinPlant || aPlants.mFlyingPlant || aPlants.mNormalPlant)
 			continue;
 		if (GetGridItemAt(GridItemType::GRIDITEM_VASE_DROP, aCol, aRow))
+			continue;
+		if (GetGraveStoneAt(aCol, aRow))
 			continue;
 
 		GridItem* aExisting = GetActiveGroundArmorAt(aCol, aRow);
@@ -22444,6 +22812,42 @@ bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int 
 		mApp->PlayFoley(aHitMetal ? FoleyType::FOLEY_SHIELD_HIT : FoleyType::FOLEY_PLASTIC_HIT);
 	if (theItem->GroundArmorEmpty())
 		theItem->GridItemDie();
+	return true;
+}
+
+bool Board::DamageDestructibleGridItem(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
+	DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces)
+{
+	if (!theItem || theRawDamage <= 0)
+		return false;
+	if (theItem->IsGroundArmorActive())
+		return DamageGroundArmor(theItem, theRawDamage, theDamageFlags, theDamageTag, theBypassShield, theHitAllPieces);
+	if (!theItem->IsDestructibleGraveStoneActive())
+		return false;
+
+	theItem->mGraveStone.mHp = std::max(0, theItem->mGraveStone.mHp - theRawDamage);
+	theItem->mGraveStone.mHitFlashTicks = 12;
+	if (mApp && mApp->mSoundSystem)
+		mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
+	if (theItem->mGraveStone.mHp <= 0)
+	{
+		const int aGridX = theItem->mGridX;
+		const int aGridY = theItem->mGridY;
+		const int aPx = GridToPixelX(aGridX, aGridY) + 40;
+		const int aPy = GridToPixelY(aGridX, aGridY) + 75;
+		if (mApp && gParticleDefArray)
+			mApp->AddPvzpParticle(aPx, aPy, theItem->mRenderOrder + 1, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+		if (mApp && mApp->mSoundSystem)
+			mApp->PlayFoley(FoleyType::FOLEY_DIRT_RISE);
+		theItem->GridItemDie();
+		Plant* aBuster = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+		if (aBuster && !aBuster->mDead && aBuster->mSeedType == SeedType::SEED_GRAVEBUSTER)
+		{
+			if (mApp && gParticleDefArray)
+				mApp->AddPvzpParticle(aBuster->mX + 40, aBuster->mY + 80, aBuster->mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+			aBuster->Die();
+		}
+	}
 	return true;
 }
 

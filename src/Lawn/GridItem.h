@@ -59,6 +59,30 @@ struct GroundArmorData
 };
 static_assert(sizeof(GroundArmorData) <= sizeof(MotionTrailFrame) * NUM_MOTION_TRAIL_FRAMES + sizeof(int32_t));
 
+enum GraveStoneVariant : uint8_t
+{
+	GRAVE_VARIANT_CLASSIC = 0,
+	GRAVE_VARIANT_ANCIENT_EGYPT = 1,
+	// Reserved for Dark Ages: 2=DarkNormal, 3=DarkSun, 4=DarkPotion
+};
+
+enum GraveStoneFlags : uint8_t
+{
+	GRAVE_FLAG_DESTRUCTIBLE = 1u << 0,
+	GRAVE_FLAG_NO_ENDWAVE_SPAWN = 1u << 1,
+};
+
+struct GraveStoneData
+{
+	int32_t					mHp;
+	int32_t					mMaxHp;
+	uint8_t					mVariant;
+	uint8_t					mFlags;
+	uint8_t					mHitFlashTicks;
+	uint8_t					mStyleIndex;
+};
+static_assert(sizeof(GraveStoneData) <= sizeof(MotionTrailFrame) * NUM_MOTION_TRAIL_FRAMES + sizeof(int32_t));
+
 class GridItem
 {
 public:
@@ -91,6 +115,7 @@ public:
 			int32_t				mMotionTrailCount;
 		};
 		GroundArmorData			mGroundArmor;
+		GraveStoneData			mGraveStone;
 	};
 	ZombieSpawn				mVaseZombieSpawn;
 
@@ -137,6 +162,16 @@ public:
 	bool					PopGroundArmorMetal(MagnetItemType& outMagnetType);
 	void					UpdateGroundArmor();
 	void					DrawGroundArmor(Sexy::Graphics* g);
+
+	bool					IsDestructibleGraveStone() const;
+	bool					IsDestructibleGraveStoneActive() const;
+	bool					IsNoSpawnGraveStone() const;
+	bool					IsDestructibleObstacleActive() const;
+	int						GetGraveStoneDamageStage() const;
+	static void				DrawEgyptGraveStoneVisual(Sexy::Graphics* g, int theCellX, int theCellY,
+		int theRiseCounter, int theDamageStage, int theExtraTopClip, bool theHitFlash,
+		bool theAllowCustomTexture, int theCelLook, int theCelOffsetX, int theCelOffsetY,
+		int theGridY, GridItemState theState);
 };
 
 static_assert(sizeof(GridItem) == 256);

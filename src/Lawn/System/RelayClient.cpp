@@ -136,13 +136,13 @@ uint32_t SpectatorNumber(const char* bytes)
 	return value;
 }
 constexpr uint64_t RelayHeartbeatMs = 2000;
-constexpr uint64_t RelaySilenceMs = 6000;
+constexpr uint64_t RelaySilenceMs = 11000;
 constexpr uint64_t RelayOnlineAdmissionMs = 17000;
-constexpr uint64_t RelayLobbyResumeMs = 15000;
+constexpr uint64_t RelayLobbyResumeMs = 30000;
 constexpr uint64_t RelayMatchResumeMs = 300000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 49;
+constexpr int RelayRoomHandshakeVersion = 50;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -962,6 +962,7 @@ struct RelayClient::State
 	uint64_t createdAt = 0, disconnectedAt = 0, nextHeartbeat = 0;
 	uint64_t departingDeadline = 0;
 	uint32_t lanConnRefusedStreak = 0;
+	uint32_t reconnectAttempts = 0;
 	uint64_t foregroundAt = 0;
 	int seat = 0;
 	unsigned localUsedMowerRows = 0;
@@ -969,7 +970,7 @@ struct RelayClient::State
 	std::optional<unsigned> activeMowerRows;
 	char match = 'R';
 	bool joined = false, ready = false, paused = false, manual = false;
-	bool waitingForSync = false, testKeys = false;
+	bool waitingForSync = false, sawRoomInSync = false, testKeys = false;
 	uint64_t lastSyncRev = 0, pendingSyncRev = 0;
 	bool joinRejected = false;
 	bool joinedBefore = false;
@@ -3642,6 +3643,30 @@ struct RelayClient::State
 		return transport && transport->IsActive();
 	}
 
+	uint64_t NextReconnectDelayMs(uint64_t now)
+	{
+		static constexpr uint64_t BaseMs[3] = {500, 1000, 2000};
+		const uint32_t idx = reconnectAttempts < 2 ? reconnectAttempts : 2;
+		if (reconnectAttempts < 3)
+			++reconnectAttempts;
+		const uint64_t mix = now ^ (static_cast<uint64_t>(reconnectAttempts) * 0x9e3779b97f4a7c15ULL);
+		const int64_t jitter = static_cast<int64_t>(mix % 301ULL) - 150;
+		return static_cast<uint64_t>(static_cast<int64_t>(BaseMs[idx]) + jitter);
+	}
+
+	static bool IsOnlineResumeTerminalError(std::string_view code)
+	{
+		return code == "SESSION" || code == "NOT_FOUND" || code == "CLOSED" || code == "LEFT" ||
+			code == "KICKED" || code == "VOTE_KICKED" || code == "COOP_HOST_KICKED" ||
+			code == "VERSION" || code == "VERSION_OUTDATED" || code == "COOP_VERSION" ||
+			code == "EXTENSIONS" || code == "EXTENSIONS_MISSING" ||
+			code == "SPECTATE_DISABLED" || code == "COOP_DISABLED" || code == "CLOUD_SAVE_DISABLED" ||
+			code == "FULL" || code == "WATCH_FULL" || code == "STARTED" || code == "MATCH_STARTED" ||
+			code == "PASSWORD" || code == "SERVER_PASSWORD" || code == "SERVER_RETIRED" ||
+			code == "INVALID_SERVER" || code == "INSECURE" ||
+			code == "MAINTENANCE_DRAINING" || code == "HOST_BUSY" || code == "NOT_HOST" || code == "CAPACITY";
+	}
+
 	void Disconnect(uint64_t now)
 	{
 		if (transport)
@@ -3659,7 +3684,7 @@ struct RelayClient::State
 		observerUpdate = 0;
 		observerSeatsUpdate = false;
 		observerMembersUpdate = {};
-		joined = ready = paused = waitingForSync = false;
+		joined = ready = paused = waitingForSync = sawRoomInSync = false;
 		lastSyncRev = pendingSyncRev = 0;
 		onlineHelloQueued = false;
 		onlineSpectatorRequest = {};
@@ -3700,7 +3725,7 @@ struct RelayClient::State
 		sentPlantSequence.reset();
 		clearSent.reset();
 		replayAfter.reset();
-		retryAt = now + 500;
+		retryAt = now + ((roomMode && joinedBefore && !roomClosed) ? NextReconnectDelayMs(now) : 500);
 		if (roomMode && !departing.empty() && !roomClosed && (joinedBefore || !HasTransport()))
 		{
 			departingDeadline = 0;
@@ -4053,10 +4078,28 @@ struct RelayClient::State
 					pending.erase(iceIt);
 			}
 			waitingForSync = false;
+			sawRoomInSync = false;
 			pendingSyncRev = 0;
 			memberUpdates.clear();
-			if (IsOnlineRoom() && (joinedBefore || !token.empty()) &&
-				(code == "UNAVAILABLE" || code == "BUSY" || code == "TIMEOUT"))
+			if (IsOnlineRoom() && !joined && joinedBefore)
+			{
+				if (!IsOnlineResumeTerminalError(code))
+				{
+					Disconnect(now);
+					return true;
+				}
+				roomErrors.clear();
+				departingDeadline = 0;
+				coinDrainDeadline = 0;
+				lanConnRefusedStreak = 0;
+				roomClosed = true;
+				room.phase = 'X';
+				Disconnect(now);
+				RoomError(code);
+				return true;
+			}
+			if (IsOnlineRoom() && (joined || !token.empty()) &&
+				(code == "UNAVAILABLE" || code == "BUSY" || code == "TIMEOUT" || (joined && code == "RATE_LIMIT")))
 			{
 				Disconnect(now);
 				return true;
@@ -4182,6 +4225,7 @@ struct RelayClient::State
 				foregroundAt = disconnectedAt;
 			disconnectedAt = 0;
 			lanConnRefusedStreak = 0;
+			reconnectAttempts = 0;
 			roomHello.clear();
 			joined = joinedBefore = true;
 			lastSyncRev = pendingSyncRev = 0;
@@ -4240,6 +4284,7 @@ struct RelayClient::State
 			if (!(input >> rev) || !rev)
 				return false;
 			waitingForSync = false;
+			sawRoomInSync = false;
 			pendingSyncRev = 0;
 			auto selfHeal = [&]() {
 				lastSyncRev = 0;
@@ -4803,8 +4848,10 @@ struct RelayClient::State
 				const auto parsed = std::from_chars(token.data(), end, value);
 				if (parsed.ec != std::errc{} || parsed.ptr != end) return false;
 				const auto local = i < localExtensions->size() ? (*localExtensions)[i] : 0;
-				const bool optionalForObserver = i == ExtensionPlants::ExplorerSlot || i == ExtensionPlants::PuppeteerSlot;
-				if (value && value != local && (local || !optionalForObserver))
+				const bool optionalMapSlot = ExtensionPlants::IsMapThemeSlot(i);
+				const bool optionalForObserver = optionalMapSlot ||
+					i == ExtensionPlants::ExplorerSlot || i == ExtensionPlants::PuppeteerSlot;
+				if (!optionalMapSlot && value && value != local && (local || !optionalForObserver))
 					return false;
 				required.push_back(value);
 			}
@@ -5089,7 +5136,7 @@ struct RelayClient::State
 #endif
 			if (room.coopRole == RelayCoop::Role::P2 || room.observerSeat)
 			{
-				waitingForSync = false;
+				sawRoomInSync = true;
 				match = room.result;
 			}
 			activeMowerRows = mowerRows;
@@ -5501,14 +5548,29 @@ struct RelayClient::State
 				(isLightning && mapId == static_cast<int>(StageMap::Fog)) ||
 				(mutatorId == "full_pool" && (mapId != static_cast<int>(StageMap::Pool) || rows != 6)))
 				return false;
+			int mapThemeId = 0;
 			int upstream = -1, downstream = -1;
 			if (input >> extra)
 			{
-				if (extra != "SNOWROUTE" || mutatorId != "snow_skating" || snowTicks || !lightningSeq ||
-					!(input >> upstream >> downstream) || (input >> extra) ||
-					upstream < 0 || upstream >= room.self || downstream < 0 || downstream > 4 ||
-					(downstream && downstream <= room.self))
-					return false;
+				if (extra != "SNOWROUTE")
+				{
+					int parsedTheme = 0;
+					const auto* end = extra.data() + extra.size();
+					const auto res = std::from_chars(extra.data(), end, parsedTheme);
+					if (res.ec != std::errc{} || res.ptr != end || parsedTheme < 0 || parsedTheme > 255)
+						return false;
+					mapThemeId = static_cast<int>(MapThemeManager::FromUint8(static_cast<uint8_t>(parsedTheme)));
+					extra.clear();
+					input >> extra;
+				}
+				if (!extra.empty())
+				{
+					if (extra != "SNOWROUTE" || mutatorId != "snow_skating" || snowTicks || !lightningSeq ||
+						!(input >> upstream >> downstream) || (input >> extra) ||
+						upstream < 0 || upstream >= room.self || downstream < 0 || downstream > 4 ||
+						(downstream && downstream <= room.self))
+						return false;
+				}
 			}
 			if (mutatorId == "column_like_you_see_em" &&
 				(mapId != static_cast<int>(StageMap::Roof) || rows != 5))
@@ -5541,6 +5603,7 @@ struct RelayClient::State
 			room.stage.progress = stageProgress;
 			room.stage.total = totalStages;
 			room.stage.map = static_cast<StageMap>(mapId);
+			room.stage.mapTheme = static_cast<uint8_t>(mapThemeId);
 			room.stage.rows = rows;
 			room.stage.lightning = isLightning != 0;
 			room.stage.participants = participants;
@@ -6254,6 +6317,11 @@ struct RelayClient::State
 			// The co-op guest's room snapshot ends with OK instead of combat STATE.
 			if (roomMode && (room.coopRole == RelayCoop::Role::P2 || room.observerSeat))
 			{
+				if (sawRoomInSync || pendingSyncRev != 0)
+				{
+					waitingForSync = false;
+					sawRoomInSync = false;
+				}
 				if (pendingSyncRev)
 				{
 					lastSyncRev = pendingSyncRev;
@@ -6282,6 +6350,7 @@ struct RelayClient::State
 				std::string_view(roomMode ? "RVDA" : "RVD").find(result) == std::string_view::npos)
 				return false;
 			waitingForSync = false;
+			sawRoomInSync = false;
 			if (roomMode)
 			{
 				if (pendingSyncRev)
@@ -7166,17 +7235,21 @@ void RelayClient::PollRoom(Board* board)
 	state.PumpDeparture(now);
 	if (!state.joined || state.replayAfter || !state.departing.empty())
 		return;
-	if (state.room.coopRole == RelayCoop::Role::P2 || state.room.observerSeat)
-	{
-		if (now >= state.nextPoll && state.Queue(std::format("SYNC {}\n", state.lastSyncRev), now))
-			state.nextPoll = now + 150;
-		return;
-	}
 	if (now >= state.nextHeartbeat && now - state.lastContact >= RelayHeartbeatMs)
 	{
 		if (!state.Queue("PING\n", now))
 			return;
 		state.nextHeartbeat = now + RelayHeartbeatMs;
+	}
+	if (state.room.coopRole == RelayCoop::Role::P2 || state.room.observerSeat)
+	{
+		if (!state.waitingForSync && now >= state.nextPoll &&
+			state.Queue(std::format("SYNC {}\n", state.lastSyncRev), now))
+		{
+			state.waitingForSync = true;
+			state.nextPoll = now + 150;
+		}
+		return;
 	}
 	if (state.room.phase == 'P' && state.clearSent == state.revision && now >= state.nextPlantReport &&
 		!state.FlushPlantStats(board, now))
@@ -7404,6 +7477,7 @@ void RelayClient::ResumeRoom()
 			state.foregroundAt = now;
 		else
 			state.createdAt = now;
+		state.reconnectAttempts = 0;
 		state.retryAt = now;
 	}
 }
@@ -8677,6 +8751,33 @@ int RelayClient::SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadou
 const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlantStatuses() const
 {
 	return mState->spectator.syncV2SpecPlantStatuses;
+}
+
+std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlots() const
+{
+	std::vector<SpectatorSeedSlot> out;
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (!mState->HasSyncV2SpectatorView())
+		return out;
+	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	const auto& env = mState->spectator.syncV2Replica.Seat(seatIdx).EnvHud();
+	if (!env.slots)
+		return out;
+	const auto& bank = *env.slots;
+	const int count = std::min<int>(bank.slot_count, static_cast<int>(bank.slots.size()));
+	out.reserve(static_cast<size_t>(std::max(0, count)));
+	for (int i = 0; i < count; ++i)
+	{
+		const auto& slot = bank.slots[static_cast<size_t>(i)];
+		if (slot.seed_type >= NUM_SEED_TYPES)
+			continue;
+		const auto seed = static_cast<SeedType>(slot.seed_type);
+		if (seed == SEED_NONE)
+			continue;
+		const auto imitater = slot.imitater_type < NUM_SEED_TYPES ? static_cast<SeedType>(slot.imitater_type) : SEED_NONE;
+		out.push_back({seed, imitater, slot.stars});
+	}
+	return out;
 }
 
 void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs)
@@ -10260,8 +10361,8 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		outError = std::move(msg);
 		return false;
 	};
-	if (RelayRoomHandshakeVersion != 49)
-		return fail("RelayRoomHandshakeVersion must be 49");
+	if (RelayRoomHandshakeVersion != 50)
+		return fail("RelayRoomHandshakeVersion must be 50");
 	if (RelayMatchResumeMs != 300000)
 		return fail("RelayMatchResumeMs must be 300000");
 
@@ -10668,6 +10769,212 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		cWifi.mState->retryAt = 0; cWifi.PollRoom(nullptr); // non-refused -> resets streak to 0
 		if (cWifi.mState->lanConnRefusedStreak != 0 || cWifi.IsRoomClosed())
 			return fail("Non-refused LAN disconnect did not reset lanConnRefusedStreak");
+	}
+	return true;
+}
+
+bool RelayClient::RunWeakNetReconnectSelfTest(std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		bool refused = false;
+		bool failStart = false;
+		std::vector<std::string> sent;
+		bool Start() override
+		{
+			if (failStart)
+			{
+				active = false;
+				return false;
+			}
+			active = true;
+			return true;
+		}
+		bool IsActive() const override { return active; }
+		bool WasConnectionRefused() const override { return refused; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active) return SendResult::Closed;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	// 1) Online reconnect (!joined && joinedBefore): retryable network/portal/rate-limit errors
+	//    must NOT close the room, must back off 500 -> 1000 -> 2000ms (±150ms, <=2150ms), and reset on JOINED.
+	{
+		auto state = std::make_unique<State>();
+		state->roomMode = true;
+		state->joinedBefore = true;
+		state->joined = false;
+		state->room.phase = 'P';
+		state->room.serverAddress = "https://example.invalid";
+		state->expectedRoom = "room1";
+		state->token = "0123456789abcdef0123456789abcdef";
+		state->disconnectedAt = 1000;
+		RelayClient client(std::move(state));
+
+		const std::array<std::pair<const char*, std::pair<uint64_t, uint64_t>>, 4> cases = {{
+			{"ERR CONNECTION_REFUSED", {350, 650}},
+			{"ERR TLS", {850, 1150}},
+			{"ERR INVALID_RESPONSE", {1850, 2150}},
+			{"ERR RATE_LIMIT", {1850, 2150}},
+		}};
+		uint64_t ts = 1000;
+		for (const auto& [line, bounds] : cases)
+		{
+			client.mState->transport = std::make_unique<CaptureTransport>();
+			std::string_view reason;
+			if (!client.mState->HandleRoomLine(nullptr, line, ts, reason))
+				return fail(std::string("HandleRoomLine rejected ") + line);
+			if (client.IsRoomClosed() || !client.mState->roomErrors.empty())
+				return fail(std::string("Online reconnect erroneously closed on ") + line);
+			const uint64_t delta = client.mState->retryAt - ts;
+			if (delta < bounds.first || delta > bounds.second || delta > 2150)
+				return fail(std::format("Backoff out of bounds for {}: got {}ms, expected [{}..{}]", line, delta, bounds.first, bounds.second));
+			ts += 3000;
+		}
+
+		// Successful JOINED resets reconnectAttempts to 0.
+		client.mState->transport = std::make_unique<CaptureTransport>();
+		std::string_view reason;
+		if (!client.mState->HandleRoomLine(nullptr, "GAMECFG 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a 2", ts, reason) ||
+			!client.mState->HandleRoomLine(nullptr, "GAMECFG_DATA 7b7d", ts, reason) ||
+			!client.mState->HandleRoomLine(nullptr, "JOINED room1 0123456789abcdef0123456789abcdef", ts, reason))
+			return fail("Online reconnect JOINED handshake failed: " + std::string(reason));
+		if (!client.mState->joined || client.mState->reconnectAttempts != 0)
+			return fail("JOINED did not reset reconnectAttempts to 0");
+		client.mState->Disconnect(ts + 100);
+		const uint64_t resetDelta = client.mState->retryAt - (ts + 100);
+		if (resetDelta < 350 || resetDelta > 650)
+			return fail(std::format("Backoff did not reset after JOINED: {}ms", resetDelta));
+	}
+
+	// 2) Online reconnect terminal blacklist codes must immediately close room with exact error code.
+	for (const char* code : {"VOTE_KICKED", "COOP_HOST_KICKED", "SESSION", "NOT_FOUND", "CLOSED"})
+	{
+		auto state = std::make_unique<State>();
+		state->roomMode = true;
+		state->joinedBefore = true;
+		state->joined = false;
+		state->room.phase = 'P';
+		state->room.serverAddress = "https://example.invalid";
+		state->expectedRoom = "room1";
+		state->token = "0123456789abcdef0123456789abcdef";
+		state->disconnectedAt = 1000;
+		state->transport = std::make_unique<CaptureTransport>();
+		RelayClient client(std::move(state));
+
+		std::string_view reason;
+		if (!client.mState->HandleRoomLine(nullptr, std::string("ERR ") + code, 2000, reason))
+			return fail(std::string("HandleRoomLine failed on terminal code ") + code);
+		if (!client.IsRoomClosed() || client.GetRoom().phase != 'X' || client.TakeRoomError() != code)
+			return fail(std::string("Online reconnect did not close immediately on terminal code ") + code);
+	}
+
+	// 3) LAN 3x WasConnectionRefused anti-regression: must still close on 3rd attempt.
+	{
+		auto state = std::make_unique<State>();
+		state->roomMode = true;
+		state->joinedBefore = true;
+		state->joined = false;
+		state->room.phase = 'P';
+		state->disconnectedAt = SDL_GetTicks();
+		state->makeTransport = [] {
+			auto t = std::make_unique<CaptureTransport>();
+			t->refused = true;
+			t->failStart = true;
+			return t;
+		};
+		RelayClient client(std::move(state));
+		for (uint32_t i = 1; i <= 2; ++i)
+		{
+			client.mState->retryAt = 0;
+			client.PollRoom(nullptr);
+			if (client.IsRoomClosed() || client.mState->lanConnRefusedStreak != i)
+				return fail("LAN 3x refused regression: closed early or miscounted streak");
+		}
+		client.mState->retryAt = 0;
+		client.PollRoom(nullptr);
+		if (!client.IsRoomClosed() || client.GetRoom().phase != 'X' || client.TakeRoomError() != "CLOSED")
+			return fail("LAN 3x refused regression: 3rd attempt did not close with CLOSED");
+	}
+
+	// 4) Co-op 2P & pure Observer SYNC in-flight gating (waitingForSync), PING heartbeat, and recovery.
+	for (bool isObserver : {false, true})
+	{
+		auto state = std::make_unique<State>();
+		state->roomMode = true;
+		state->joined = true;
+		state->joinedBefore = true;
+		state->hasRoomSnapshot = true;
+		state->room.phase = 'P';
+		state->room.coopRole = isObserver ? RelayCoop::Role::Solo : RelayCoop::Role::P2;
+		state->room.observerSeat = isObserver ? 1 : 0;
+		auto transport = std::make_unique<CaptureTransport>();
+		auto* raw = transport.get();
+		state->transport = std::move(transport);
+		const uint64_t now = SDL_GetTicks();
+		state->lastContact = now;
+		state->nextHeartbeat = now + RelayHeartbeatMs;
+		state->nextPoll = 0;
+		RelayClient client(std::move(state));
+
+		// First PollRoom sends SYNC 0 and sets waitingForSync.
+		client.PollRoom(nullptr);
+		if (!client.mState->waitingForSync || raw->sent.size() != 1 || raw->sent[0] != "SYNC 0\n")
+			return fail(std::string(isObserver ? "Observer" : "P2") + " did not send initial SYNC 0 with waitingForSync");
+
+		// Second PollRoom with nextPoll=0 must NOT send duplicate SYNC while waitingForSync is true.
+		client.mState->nextPoll = 0;
+		client.PollRoom(nullptr);
+		if (raw->sent.size() != 1)
+			return fail(std::string(isObserver ? "Observer" : "P2") + " sent duplicate SYNC while waitingForSync");
+
+		// Unrelated OK (without sawRoomInSync / pendingSyncRev) must NOT clear waitingForSync.
+		std::string_view reason;
+		if (!client.mState->HandleRoomLine(nullptr, "OK", now + 100, reason) || !client.mState->waitingForSync)
+			return fail("Unrelated OK prematurely cleared waitingForSync");
+
+		// Heartbeat PING must still fire when lastContact is stale, while keeping waitingForSync intact.
+		client.mState->lastContact = now > RelayHeartbeatMs ? now - RelayHeartbeatMs - 10 : 0;
+		client.mState->nextHeartbeat = 0;
+		client.PollRoom(nullptr);
+		if (raw->sent.size() != 2 || raw->sent[1] != "PING\n" || !client.mState->waitingForSync)
+			return fail(std::string(isObserver ? "Observer" : "P2") + " did not send PING or cleared waitingForSync");
+
+		// SYNC_OK clears waitingForSync and allows next SYNC.
+		client.mState->lastSyncRev = 5;
+		if (!client.mState->HandleRoomLine(nullptr, "SYNC_OK 5", now + 200, reason) || client.mState->waitingForSync)
+			return fail("SYNC_OK did not clear waitingForSync");
+		client.mState->lastContact = SDL_GetTicks();
+		client.mState->nextHeartbeat = client.mState->lastContact + RelayHeartbeatMs;
+		client.mState->nextPoll = 0;
+		client.PollRoom(nullptr);
+		if (raw->sent.size() != 3 || raw->sent[2] != "SYNC 5\n" || !client.mState->waitingForSync)
+			return fail("Did not resume SYNC after SYNC_OK");
+
+		// Full snapshot ending with OK clears waitingForSync via sawRoomInSync.
+		client.mState->sawRoomInSync = true;
+		if (!client.mState->HandleRoomLine(nullptr, "OK", now + 300, reason) ||
+			client.mState->waitingForSync || client.mState->sawRoomInSync)
+			return fail("Snapshot trailing OK did not clear waitingForSync/sawRoomInSync");
+
+		// Disconnect() clears both flags cleanly.
+		client.mState->waitingForSync = true;
+		client.mState->sawRoomInSync = true;
+		client.mState->Disconnect(now + 400);
+		if (client.mState->waitingForSync || client.mState->sawRoomInSync)
+			return fail("Disconnect() did not clear waitingForSync/sawRoomInSync");
 	}
 	return true;
 }

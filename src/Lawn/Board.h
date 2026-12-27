@@ -288,6 +288,7 @@ public:
 	void ClearPlantInfoHover();
 	void MouseLeave() override;
 	void LostFocus() override;
+	void MouseWheel(int theDelta) override;
 	bool IsPointBlockedByTopHud(int x, int y);
 	bool GiftBankHit(int x, int y, HitResult* hit);
 	void UpdatePlantInfoHover(bool pool, bool roof);
@@ -1329,11 +1330,16 @@ public:
 	bool							SupportsArmorRelayAndEggs() const;
 	int								ScaledGroundArmorMaxHealth(int theBaseHp) const;
 	GridItem*						GetActiveGroundArmorAt(int theCol, int theRow) const;
+	GridItem*						GetActiveDestructibleGridItemAt(int theCol, int theRow) const;
 	Rect							GetGroundArmorRect(int theCol, int theRow);
+	Rect							GetDestructibleGridItemRect(const GridItem* theItem);
 	void							SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData);
 	bool							PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType theHelm, ShieldType theShield, int theMaxHp, int theCurrentHp = -1);
 	bool							DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
 		DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces);
+	bool							DamageDestructibleGridItem(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
+		DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces);
+	int								CountSpawnableGraveStones() const;
 	bool							HasValidTargetZombieInRow(int theRow) const;
 	bool							ProgressMeterHasFlags();
 	bool					IsLastStandFinalStage();

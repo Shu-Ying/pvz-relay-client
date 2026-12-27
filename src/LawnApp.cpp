@@ -1,5 +1,7 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/Chat.h"
 #include "Lawn/System/ExtensionPlants.h"
+#include "Lawn/System/MapThemeManager.h"
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SeedTrophyFrameStyle.h"
@@ -257,11 +259,14 @@ LawnApp::~LawnApp()
 	}
 
 	// Must die before the definition tables and allocators are freed below.
+	EgyptSandstormSystem::ReleaseRenderCache();
 	mGameSelector.reset();
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
+	PlantStatusView::ReleaseSharedResources();
+	MapThemeManager::Reset();
 
 	FilterEffectDisposeForApp();
 	PvzpParticleFreeDefinitions();
@@ -296,6 +301,8 @@ void LawnApp::ShutdownHook()
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
+	PlantStatusView::ReleaseSharedResources();
+	MapThemeManager::Reset();
 	if (mBoard)
 		SavePlantStars();
 	// Save mid-level game while the music is still alive, before Shutdown() stops it.
@@ -368,6 +375,9 @@ void LawnApp::KillBoard()
 		mWidgetManager->RemoveWidget(mBoard);
 		SafeDeleteWidget(mBoard);
 		mBoard = nullptr;
+		MapThemeManager::ReleaseTextures();
+		if (!IsRelayRoomMatch())
+			MapThemeManager::Reset();
 		if (mAugmentTestActive)
 		{
 			mAugmentTestActive = false;
@@ -1688,9 +1698,10 @@ bool ClientSettings::SaveSharpenMode(SharpenMode theMode)
 
 bool ClientSettings::SaveDisplayOptions()
 {
-	constexpr std::array<std::string_view, 9> aKeys = {
+	constexpr std::array<std::string_view, 10> aKeys = {
 		"showHealthBars",
 		"showElementAndTooltip",
+		"always_show_plant_info_badge",
 		"swipeCollectCoins",
 		"reduceHighWaveEffects",
 		"showCoopPartnerCursor",
@@ -1706,6 +1717,7 @@ bool ClientSettings::SaveDisplayOptions()
 			const auto b = [](bool v) { return v ? "true" : "false"; };
 			theOut << "showHealthBars=" << b(mShowHealthBars) << '\n';
 			theOut << "showElementAndTooltip=" << b(mShowElementAndTooltip) << '\n';
+			theOut << "always_show_plant_info_badge=" << b(mAlwaysShowPlantInfoBadge) << '\n';
 			theOut << "swipeCollectCoins=" << b(mSwipeCollectCoins) << '\n';
 			theOut << "reduceHighWaveEffects=" << b(mReduceHighWaveEffects) << '\n';
 			theOut << "showCoopPartnerCursor=" << b(mShowCoopPartnerCursor) << '\n';
@@ -1734,7 +1746,7 @@ void ClientSettings::Load()
 		std::ofstream aDefaultFile(aPath);
 		aDefaultFile << "; Use KEY, KEY|ALTERNATE, NONE|ALTERNATE or NONE.\n[Shortcuts]\n";
 		WriteClientShortcuts(aDefaultFile, *this);
-		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nchat_danmaku_enabled=true\nuse_qq_avatar=true\nlightingMode=1\nsharpen_mode=auto\nhd_textures=true\n";
+		aDefaultFile << "\n[Display]\nshowHealthBars=true\nalwaysShowFullHpBars=false\nenableWidescreenBush=true\nshowPlantStatusHints=true\nshowElementAndTooltip=true\nalways_show_plant_info_badge=false\nswipeCollectCoins=true\nreduceHighWaveEffects=false\nshowCoopPartnerCursor=true\nshowInGameChat=true\nchat_danmaku_enabled=true\nuse_qq_avatar=true\nlightingMode=1\nsharpen_mode=auto\nhd_textures=true\n";
 		PvzpParticleHolder::SetReducedEffectMode(mReduceHighWaveEffects);
 		return;
 	}
@@ -1806,6 +1818,8 @@ void ClientSettings::Load()
 				mShowPlantStatusHints = aTrue;
 			else if (aName == "showElementAndTooltip")
 				mShowElementAndTooltip = aTrue;
+			else if (aName == "always_show_plant_info_badge")
+				mAlwaysShowPlantInfoBadge = aTrue;
 			else if (aName == "swipeCollectCoins")
 				mSwipeCollectCoins = aTrue;
 			else if (aName == "reduceHighWaveEffects")
@@ -2550,6 +2564,8 @@ void LawnApp::KillCoopStage()
 		SetCursor(CURSOR_POINTER);
 		mWidgetManager->RemoveWidget(mCoopStageWidget.get());
 		mCoopStageWidget.reset();
+		if (!IsRelayRoomMatch() && !mAugmentTestActive)
+			MapThemeManager::Reset();
 		if (!mShutdown)
 			mRelayUpdate->CheckOnSceneChange();
 		if (!mShutdown && mGameSelector)
@@ -2861,6 +2877,8 @@ void LawnApp::LeaveRelayRoom()
 	mRelayDismissedFinishActive = false;
 	mRelayDismissedFinishMatchId = 0;
 	mRelayAvatarCache.ClearGpuCache();
+	if (!mAugmentTestActive)
+		MapThemeManager::Reset();
 	mRelay->SendRoomCommand(aLocalHost ? "CLOSE" : "LEAVE");
 }
 
@@ -3160,6 +3178,7 @@ void LawnApp::EndRelayRoomMatch(bool theRoomClosed, bool theKeepFinishDeadline)
 	}
 	KillBoard();
 	KillCoopStage();
+	MapThemeManager::Reset();
 	RelaySpectatorView::ResetRendererCache();
 	RestoreRelayPlayerInfo();
 	mRelayProfileSync.RequestSync(*this, RelayProfileSync::Trigger::AutoPostMatch);
@@ -3232,6 +3251,20 @@ void LawnApp::UpdateRelayRoom()
 	const bool aReconnected = aConnected && !mRelayRoomWasConnected;
 	mRelayRoomWasConnected = aConnected;
 	const auto& aRoom = mRelay->GetRoom();
+	if (!mAugmentTestActive)
+	{
+		const bool aActiveMatchPhase = aRoom.phase == 'L' || aRoom.phase == 'C' ||
+			aRoom.phase == 'R' || aRoom.phase == 'P' || aRoom.phase == 'F';
+		if (aActiveMatchPhase)
+		{
+			if (aRoom.hasStage)
+				MapThemeManager::SetActiveTheme(MapThemeManager::FromUint8(aRoom.stage.mapTheme));
+		}
+		else if (aRoom.phase == 'W' || aRoom.phase == 'X')
+		{
+			MapThemeManager::Reset();
+		}
+	}
 	auto& clock = mResultClock;
 	const uint64_t nowMs = SDL_GetTicks();
 	if (aRoom.phase == 'W' || aRoom.phase == 'X')
@@ -3860,9 +3893,11 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 	{
 		const auto& action = ExtensionAudio::Actions[static_cast<size_t>(slot)];
 		using Slot = ExtensionAudio::Slot;
+		if (slot == Slot::Storm || slot == Slot::StormEnd) sample = -1;
 		const bool reed = slot == Slot::ReedShot || slot == Slot::ReedThunder;
-		const auto active = [slot, reed](const BattleVoice& voice) {
-			return (voice.slot == slot || (reed && (voice.slot == Slot::ReedShot || voice.slot == Slot::ReedThunder))) &&
+		const bool storm = slot == Slot::Storm || slot == Slot::StormEnd;
+		const auto active = [slot, reed, storm](const BattleVoice& voice) {
+			return (voice.slot == slot || (storm && (voice.slot == Slot::Storm || voice.slot == Slot::StormEnd)) || (reed && (voice.slot == Slot::ReedShot || voice.slot == Slot::ReedThunder))) &&
 				voice.sample && voice.sample->IsPlaying();
 		};
 		const auto count = remote ? std::ranges::count_if(mSpectatorBattleSamples, active)
@@ -3887,7 +3922,7 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 		}
 		else if (count >= action.maxVoices) return;
 		const auto path = std::string(action.prefix) + (action.variants == 1 ? "" : std::to_string(code - action.firstCode + 1));
-		if (ImageLib::HasExtension(path + ".wav"))
+		if (ImageLib::HasExtension(path + ".wav") || ImageLib::HasExtMapAsset(path + ".wav"))
 		{
 			const auto id = mSoundManager->LoadSound(path);
 			if (id >= 0)

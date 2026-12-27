@@ -1,4 +1,5 @@
 #include "SolarSageSideTable.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
 #include "RelaySyncEncoderV2.h"
 
@@ -770,6 +771,8 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mLastSeq = 0;
 	mHighestSeenSeq = 0;
 	mLastBoardTick = 0;
+	mNextStormDustMs = 0;
+	mSandstorms.clear();
 	mLastFrameReceivedMs = 0;
 	mMowerMask = 0;
 	mClock.Reset(coopMode);
@@ -861,9 +864,21 @@ std::pair<float, float> ReplicaWorld::SpriteVisualPos(uint16_t spriteId) const
 	return {0.0f, 0.0f};
 }
 
-bool ReplicaWorld::IsBushEnabledScene(BackgroundType bg, bool fullPool)
+bool ReplicaWorld::IsBushEnabledScene(BackgroundType bg, bool fullPool, uint8_t mapTheme)
 {
-	return !fullPool && (bg == BACKGROUND_1_DAY || bg == BACKGROUND_2_NIGHT);
+	return mapTheme == 0 && !fullPool && (bg == BACKGROUND_1_DAY || bg == BACKGROUND_2_NIGHT);
+}
+
+MapTheme ReplicaWorld::EffectiveRemoteMapTheme() const
+{
+	if (!mEnvHud.terrain || (mEnvHud.terrain->weather_kind & WeatherMapTheme) == 0)
+		return MapTheme::Classic;
+	const MapTheme theme = MapThemeManager::FromUint8(mEnvHud.terrain->map_theme);
+	const BackgroundType scene = SceneBackground();
+	if (theme == MapTheme::Classic || !MapThemeManager::IsCompatibleWithBackground(theme, scene) ||
+		!MapThemeManager::IsThemeInstalled(theme) || MapThemeManager::IsLoadFailed(theme))
+		return MapTheme::Classic;
+	return theme;
 }
 
 void ReplicaWorld::SetFullPool(bool fullPool)
@@ -871,7 +886,7 @@ void ReplicaWorld::SetFullPool(bool fullPool)
 	if (mFullPool == fullPool)
 		return;
 	mFullPool = fullPool;
-	if (!IsBushEnabledScene(SceneBackground(), mFullPool))
+	if (!IsBushEnabledScene(SceneBackground(), mFullPool, MapThemeManager::ToUint8(EffectiveRemoteMapTheme())))
 		ResetBushState();
 }
 
@@ -957,7 +972,8 @@ bool ReplicaWorld::ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnab
 void ReplicaWorld::UpdateBushSimulation(float dt)
 {
 	const BackgroundType scene = SceneBackground();
-	if (!IsBushEnabledScene(scene, mFullPool))
+	const uint8_t remoteThemeId = MapThemeManager::ToUint8(EffectiveRemoteMapTheme());
+	if (!IsBushEnabledScene(scene, mFullPool, remoteThemeId))
 	{
 		if (mBush.mInitialized || mBush.mVisibilityAlpha > 0.0f || !mBush.mLeaves.empty())
 			mBush.Reset();
@@ -965,7 +981,7 @@ void ReplicaWorld::UpdateBushSimulation(float dt)
 		return;
 	}
 	const bool snow = mEnvHud.terrain && (mEnvHud.terrain->weather_kind & WeatherSnow) != 0;
-	mBush.Configure({scene, GAMEMODE_ADVENTURE, mFullPool, snow});
+	mBush.Configure({scene, GAMEMODE_ADVENTURE, mFullPool, snow, remoteThemeId});
 	mBush.UpdateVisibility(dt, false);
 	mBush.UpdateTimers(dt);
 
@@ -1540,6 +1556,7 @@ void ReplicaWorld::ApplyDecodedFrame(
 	mEpochId = hdr.epoch_id;
 	mLastSeq = hdr.frame_seq;
 	mLastBoardTick = hdr.board_tick;
+	mSandstorms.clear();
 	mLastFrameReceivedMs = nowMs;
 	++mStats.framesApplied;
 	if (isIFrame) ++mStats.iframesApplied;
@@ -2376,6 +2393,18 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 		else
 			mGridItems.erase(op.grid_id);
 	}
+	const bool dustDue = !stateOnlySilent && mLastFrameReceivedMs >= mNextStormDustMs;
+	for (const auto& fx : sec.fx_events)
+	{
+		if (fx.fx_kind != FxKindEgyptSandstorm || (fx.param & 3) > 2 ||
+			((fx.param >> 2) & 7) >= 5 || !(fx.param >> 5) || mSandstorms.size() >= 32) continue;
+		mSandstorms.push_back(fx);
+		if (dustDue && !EgyptSandstormSystem::Ready())
+		{
+			mNextStormDustMs = mLastFrameReceivedMs + 90;
+			SpawnReplicaParticle(PARTICLE_DUST_SQUASH, Q4ToFloat(fx.x_q4), Q4ToFloat(fx.y_q4), ParticleLayerTop);
+		}
+	}
 	if (stateOnlySilent)
 	{
 		mStats.historyAudioSkipped += static_cast<uint32_t>(sec.sounds.size());
@@ -2383,6 +2412,7 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 	}
 	for (const auto& fx : sec.fx_events)
 	{
+		if (fx.fx_kind == FxKindEgyptSandstorm) continue;
 		if (fx.fx_kind == FxKindNativeParticle)
 		{
 			const auto effect = static_cast<ParticleEffect>(fx.param & 0xFFu);
@@ -2542,7 +2572,7 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		}
 
 		const bool hardCC = IsZombieHardCC(z);
-		const bool walking = z.RegularWalk();
+		const bool walking = !(z.stateFlags & ZombieSpecialMotion) && z.RegularWalk();
 
 		if (z.dying)
 		{
@@ -3001,9 +3031,12 @@ void ReplicaWorld::BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEnt
 		e.y = static_cast<int16_t>(LawnEnvironment::GridDrawY(p.col, p.row, pool, roof));
 		e.health = p.hp;
 		e.maxHealth = p.maxHp;
+		e.armor = p.armor;
+		e.maxArmor = p.maxArmor;
+		const uint8_t star = p.starAndFlags & 0x07u;
+		e.starLevel = std::min<uint8_t>(star, 3);
 		if (p.armor > 0)
 			e.effects.push_back({PlantStatusView::Kind::Armor, p.armor, p.maxArmor, 0});
-		const uint8_t star = p.starAndFlags & 0x07u;
 		if (star > 0)
 			e.effects.push_back({PlantStatusView::Kind::Star, star, 0, 0});
 		outEntries.push_back(std::move(e));
@@ -3413,7 +3446,7 @@ void DrawReplicaButter(Sexy::Graphics& lawn, const ReplicaZombie& z, Reanimation
 	PvzpDrawImageScaledF(&lawn, IMAGE_REANIM_CORNPULT_BUTTER_SPLAT, bx, by, scale, scale);
 }
 
-void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool roof, bool night, uint32_t tick)
+void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool roof, bool night, uint32_t tick, MapTheme remoteTheme)
 {
 	if (item.kind >= GridKindPotatoScorch)
 		return;
@@ -3423,9 +3456,23 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 	switch (item.kind)
 	{
 	case GRIDITEM_GRAVESTONE:
+	{
+		const auto decoded = DecodeDestructibleGraveAux(item.aux);
+		if (decoded.destructible && decoded.wireVariant == GridGraveWireEgyptDestructible)
+		{
+			if (decoded.riseCounter > 0)
+			{
+				GridItem::DrawEgyptGraveStoneVisual(
+					&g, x, y, decoded.riseCounter, decoded.damageStage, 0, decoded.hitFlash,
+					remoteTheme == MapTheme::AncientEgypt,
+					item.col + item.row * 3, 0, 0, item.row, GRIDITEM_STATE_NORMAL);
+			}
+			break;
+		}
 		if (IMAGE_TOMBSTONES) g.DrawImageCel(IMAGE_TOMBSTONES, x, y, cel);
 		if (IMAGE_TOMBSTONE_MOUNDS) g.DrawImageCel(IMAGE_TOMBSTONE_MOUNDS, x, y, cel);
 		break;
+	}
 	case GRIDITEM_CRATER:
 	{
 		const bool fading = item.hp < 9000;
@@ -4078,13 +4125,18 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const bool acidRain = (weatherKind & WeatherAcidRain) != 0;
 	const bool waterway = (weatherKind & WeatherWaterway) != 0;
 	const bool hasWaterwayTracks = waterway && (mEnvHud.terrain->waterway_flags & 1u) != 0;
-	const bool bushEnabled = panoramic && app.mClientSettings.mEnableWidescreenBush &&
-		IsBushEnabledScene(scene, mFullPool);
-	const bool bushlessWide = panoramic && !bushEnabled;
 
 	// Layer 1: Background, Pool, FrozenPool / SnowGround, Waterway Tracks, Ice Lanes
-	if (auto* bg = RelaySpectatorView::LoadSceneBackground(scene))
+	const MapTheme remoteTheme = EffectiveRemoteMapTheme();
+	bool customBackdropDrawn = false;
+	if (remoteTheme != MapTheme::Classic && MapThemeManager::DrawBackdrop(&lawn, scene, remoteTheme))
+		customBackdropDrawn = true;
+	else if (auto* bg = RelaySpectatorView::LoadSceneBackground(scene))
 		lawn.DrawImage(bg, -BOARD_OFFSET, 0);
+	const uint8_t effectiveRemoteTheme = customBackdropDrawn ? MapThemeManager::ToUint8(remoteTheme) : 0;
+	const bool bushEnabled = panoramic && app.mClientSettings.mEnableWidescreenBush &&
+		IsBushEnabledScene(scene, mFullPool, effectiveRemoteTheme);
+	const bool bushlessWide = panoramic && !bushEnabled;
 	if ((pool || fullPool || waterway) && app.mPoolEffect)
 	{
 		if (!IMAGE_POOL || !IMAGE_POOL_BASE || !IMAGE_POOL_SHADING)
@@ -4154,7 +4206,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		: 0.0f;
 	const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
 	if (lightingActive && !useFullLightmap)
-		remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f);
+		remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f, effectiveRemoteTheme);
 	if (sceneGlowScale > 0.0f)
 		remoteLighting.SetVisibleBoundsFromGraphics(&lawn);
 
@@ -4402,7 +4454,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			};
 
 			for (auto* item : drawSet.grid[row])
-				if (item->kind != GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick);
+				if (item->kind != GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick, MapThemeManager::FromUint8(effectiveRemoteTheme));
 
 			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
 			{
@@ -4462,7 +4514,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 
 			for (auto* item : drawSet.grid[row])
-				if (item->kind == GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick);
+				if (item->kind == GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick, MapThemeManager::FromUint8(effectiveRemoteTheme));
 
 			auto& zs = rowZombies[row];
 			std::sort(zs.begin(), zs.end(), [](const ReplicaZombie* a, const ReplicaZombie* b) {
@@ -4658,6 +4710,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						}
 					}
 					RefreshReplicaLayeredArmorTracks(*reanim, *z);
+					auto drawStorm = [&](bool front) {
+						for (const auto& fx : mSandstorms)
+							if (fx.source_id == z->id && (fx.param & 3) == EgyptSandstormSystem::FlightActive)
+								EgyptSandstormSystem::DrawLayer(lawn, EgyptSandstormSystem::FlightActive,
+									fx.param >> 5, z->xVis + 40, z->yVis + 110, front);
+					};
+					drawStorm(false);
 
 					if ((z->stateFlags & ZombieBarrier) != 0 && !(z->stateFlags & ZombieCharmed) && !z->dying)
 					{
@@ -4910,6 +4969,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						DrawReplicaIceTrap(lawn, *z, true);
 					if ((z->stateFlags & ZombieButtered) != 0)
 						DrawReplicaButter(lawn, *z, reanim);
+					drawStorm(true);
 				}
 				if (sceneGlowScale > 0.0f && z->TorchLit(reanim) && minLightPriority <= 2)
 				{
@@ -5010,6 +5070,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 
 		// Native top-layer particles & IceBlast rings (drawn BEFORE lightmap, bush, HUD & Fog!)
+		for (const auto& fx : mSandstorms)
+		{
+			const auto phase = static_cast<EgyptSandstormSystem::Phase>(fx.param & 3);
+			if (phase == EgyptSandstormSystem::FlightActive) continue;
+			for (bool front : {false,true})
+				EgyptSandstormSystem::DrawLayer(lawn, phase, fx.param >> 5, Q4ToFloat(fx.x_q4), Q4ToFloat(fx.y_q4), front);
+		}
 		DrawReplicaParticleBucket(lawn, ParticleLayerTop);
 		if (!mIceBlasts.empty())
 		{
@@ -5034,7 +5101,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	{
 		remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects));
 		if (useFullLightmap)
-			remoteLighting.CompositeLightmapAndGlows(&lawn, scene, lightning, fullyDark, false, 1.0f);
+			remoteLighting.CompositeLightmapAndGlows(&lawn, scene, lightning, fullyDark, false, 1.0f, effectiveRemoteTheme);
 		else
 			remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
 	}
@@ -5042,7 +5109,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	// Widescreen bush overlays world entities before entity health bars, matching RENDER_ITEM_WIDESCREEN_BUSH < RENDER_ITEM_HEALTH_BARS.
 	if (bushEnabled)
 	{
-		mBush.Configure({scene, GAMEMODE_ADVENTURE, mFullPool, snow});
+		mBush.Configure({scene, GAMEMODE_ADVENTURE, mFullPool, snow, effectiveRemoteTheme});
 		if (mBush.mVisibilityAlpha <= 0.001f)
 			mBush.UpdateVisibility(0.016f, false);
 		if (TakePendingBushRustleSound())
@@ -5062,8 +5129,8 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	//   - Without snow: RENDER_ITEM_HEALTH_BARS draws BEFORE Fog, BEFORE Lightning Darkness, and BEFORE Dropped Coins/Sun!
 	//   - With snow: RENDER_ITEM_HEALTH_BARS draws right AFTER Snowfall, still BEFORE Dropped Coins/Sun!
 	const auto drawEntityAttachedHud = [&]() {
-		if (!showHealth && !showElements)
-			return;
+		if (showHealth || showElements)
+		{
 
 		struct ReplicaPlantCell
 		{
@@ -5221,6 +5288,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					ZombieStatusMeter::DrawShockIcon(lawn, frameX + frameW + 3, frameBottomY - 8);
 			}
 		}
+		} // if (showHealth || showElements)
+		if (hostBoard)
+		{
+			hostBoard->UpdatePlantInfoHover(pool, roof);
+			hostBoard->DrawPlantInfoHint(&lawn);
+		}
 	};
 
 	if (!snow)
@@ -5298,11 +5371,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			Board::DrawProgressMeter(&hud, app, core.wave, core.total_waves, core.progress, core.waves_per_flag, core.flag_raise);
 	}
 
-	if (hostBoard)
-	{
-		hostBoard->UpdatePlantInfoHover(pool, roof);
-		hostBoard->DrawPlantInfoHint(&lawn);
-	}
 	if (bossInfo && !hostBoard && !mCoopMode)
 	{
 		std::array<BattleHud::ElementReadout, 2> bossElems{};

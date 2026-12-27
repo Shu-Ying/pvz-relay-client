@@ -1,4 +1,5 @@
 #include "System/SolarSageSideTable.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
 #include "System/RelaySpectatorView.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -1003,13 +1004,13 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 		const int aDamage = ResolveDamage(theDamage, 1.0, nullptr, aArmorHitFlags);
 		for (GridItem* aGridItem : mBoard->mGridItems)
 		{
-			if (!aGridItem || !aGridItem->IsGroundArmorActive())
+			if (!aGridItem || !aGridItem->IsDestructibleObstacleActive())
 				continue;
 			const int aRowDiff = std::abs(aGridItem->mGridY - mRow);
 			if (mSeedType == SeedType::SEED_FUMESHROOM ? aRowDiff != 0 : aRowDiff > 1)
 				continue;
-			if (GetRectOverlap(aAttackRect, mBoard->GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)) >= 0)
-				mBoard->DamageGroundArmor(aGridItem, aDamage, aArmorHitFlags, DamageTag::Normal, true, true);
+			if (GetRectOverlap(aAttackRect, mBoard->GetDestructibleGridItemRect(aGridItem)) >= 0)
+				mBoard->DamageDestructibleGridItem(aGridItem, aDamage, aArmorHitFlags, DamageTag::Normal, true, true);
 		}
 	}
 
@@ -1071,7 +1072,7 @@ void Plant::DoRowAreaDamage(int theDamage, unsigned int theDamageFlags)
 
 GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 {
-	if (!mBoard)
+	if (!mBoard || mBoard->IsRelayScorePrep())
 		return nullptr;
 	bool aIsLobber = false;
 	switch (mSeedType)
@@ -1124,9 +1125,9 @@ GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 		const float aOriginY = mY + 40.0f;
 		for (GridItem* aItem : mBoard->mGridItems)
 		{
-			if (!aItem || !aItem->IsGroundArmorActive())
+			if (!aItem || !aItem->IsDestructibleObstacleActive())
 				continue;
-			const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+			const Rect aArmorRect = mBoard->GetDestructibleGridItemRect(aItem);
 			const float aDx = (aArmorRect.mX + aArmorRect.mWidth * 0.5f) - aOriginX;
 			const float aDy = (aArmorRect.mY + aArmorRect.mHeight * 0.5f) - aOriginY;
 			const float aDistSq = aDx * aDx + aDy * aDy;
@@ -1143,18 +1144,20 @@ GridItem* Plant::FindTargetGroundArmor(int theRow, PlantWeapon thePlantWeapon)
 	int aBestRowDiff = INT_MAX;
 	for (GridItem* aItem : mBoard->mGridItems)
 	{
-		if (!aItem || !aItem->IsGroundArmorActive())
+		if (!aItem || !aItem->IsDestructibleObstacleActive())
 			continue;
 		const int aRowDiff = std::abs(aItem->mGridY - (mSeedType == SeedType::SEED_GLOOMSHROOM ? mRow : theRow));
 		if (mSeedType == SeedType::SEED_GLOOMSHROOM ? aRowDiff > 1 : aRowDiff != 0)
 			continue;
 		if (aSkipRoofFlat && aItem->mGridX > 4)
 			continue;
-		const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+		const Rect aArmorRect = mBoard->GetDestructibleGridItemRect(aItem);
 		if (GetRectOverlap(aAttackRect, aArmorRect) < 0)
 			continue;
 		const int aDist = std::abs(aItem->mGridX - mPlantCol);
-		if (aDist < aBestDist || (aDist == aBestDist && aRowDiff < aBestRowDiff))
+		if (aDist < aBestDist ||
+			(aDist == aBestDist && aRowDiff < aBestRowDiff) ||
+			(aDist == aBestDist && aRowDiff == aBestRowDiff && (!aBest || aItem->mGridX < aBest->mGridX)))
 		{
 			aBestDist = aDist;
 			aBestRowDiff = aRowDiff;
@@ -1472,13 +1475,15 @@ bool Plant::FindStarFruitTarget(bool* outHasZombieTarget)
 		{-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f},
 		{aCos30, aSin30}, {aCos30, -aSin30}
 	};
+	if (mBoard->IsRelayScorePrep())
+		return false;
 	for (GridItem* aItem : mBoard->mGridItems)
 	{
-		if (!aItem || !aItem->IsGroundArmorActive())
+		if (!aItem || !aItem->IsDestructibleObstacleActive())
 			continue;
 		if (mBoard->StageHasRoof() && mPlantCol <= 4 && aItem->mGridX > 4)
 			continue;
-		const Rect aArmorRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+		const Rect aArmorRect = mBoard->GetDestructibleGridItemRect(aItem);
 		const float aMinX = static_cast<float>(aArmorRect.mX - 40);
 		const float aMaxX = static_cast<float>(aArmorRect.mX + aArmorRect.mWidth);
 		const float aMinY = static_cast<float>(aArmorRect.mY - 40);
@@ -1685,10 +1690,11 @@ bool Plant::UpdateStarredSplitPea()
 		aRearTarget = FindTargetZombie(mRow, PlantWeapon::WEAPON_SECONDARY) != nullptr;
 	const bool aRearFire = aRearTarget || FindTargetGroundArmor(mRow, PlantWeapon::WEAPON_SECONDARY) != nullptr;
 	mSplitLateRearChecked = aRearFire || mLaunchCounter < SplitPeaStars::Windup;
-	const bool aFrontTarget = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr ||
+	const bool aFrontZombie = FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr;
+	const bool aFrontTarget = aFrontZombie ||
 		FindTargetGroundArmor(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr;
 	bool anExtraFront = false;
-	if (aFrontTarget && !aRearFire)
+	if (aFrontZombie && !aRearFire)
 	{
 		anExtraFront = frontAssistCounter == SplitPeaStars::FrontAssistEvery - 1;
 		frontAssistCounter = anExtraFront ? 0 : static_cast<uint8_t>(frontAssistCounter + 1);
@@ -1988,6 +1994,8 @@ void Plant::UpdateShooter()
 	{
 		if (aGloom)
 		{
+			if (FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr)
+				mStarVolleyPending = true;
 			AddAttachedParticle(mX + 40, mY + 40, Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0),
 				ParticleEffect::PARTICLE_GLOOMCLOUD);
 		}
@@ -1999,7 +2007,10 @@ void Plant::UpdateShooter()
 		if (mBurstShotsRemaining == 0)
 		{
 			const int anExtraBurstEvery = ActiveStarEffects().extraBurstEvery;
-			if (anExtraBurstEvery > 0 && (!aCattail || aTarget) && ++mAttackBurstCounter >= anExtraBurstEvery)
+			const bool aHasRealZombie = aCattail ? (aTarget != nullptr) : mStarVolleyPending;
+			if (aGloom)
+				mStarVolleyPending = false;
+			if (anExtraBurstEvery > 0 && aHasRealZombie && ++mAttackBurstCounter >= anExtraBurstEvery)
 				mAttackBurstCounter = 0;
 		}
 	}
@@ -2060,8 +2071,11 @@ void Plant::UpdateShooter()
 		}
 		else if (aGloom || aCattail)
 		{
+			const bool aStartHadZombie = aGloom && FindTargetZombie(mRow, PlantWeapon::WEAPON_PRIMARY) != nullptr;
 			if (FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY))
 			{
+				if (aGloom)
+					mStarVolleyPending = aStartHadZombie;
 				const PlantBurstTiming& aTiming = aGloom ? GloomShroomBurst : CattailBurst;
 				const int anExtraBurstEvery = ActiveStarEffects().extraBurstEvery;
 				const bool anExtraShot = anExtraBurstEvery > 0 && mAttackBurstCounter == anExtraBurstEvery - 1;
@@ -2506,6 +2520,15 @@ void Plant::UpdateSunShroom()
 
 void Plant::UpdateGraveBuster()
 {
+	GridItem* aLiveGrave = mBoard ? mBoard->GetGraveStoneAt(mPlantCol, mRow) : nullptr;
+	if (!aLiveGrave || aLiveGrave->mDead)
+	{
+		if (mApp && gParticleDefArray)
+			mApp->AddPvzpParticle(mX + 40, mY + 80, mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+		Die();
+		return;
+	}
+
 	if (mState == PlantState::STATE_GRAVEBUSTER_LANDING)
 	{
 		if (mApp->ReanimationGet(mBodyReanimID)->mLoopCount > 0)
@@ -2522,6 +2545,7 @@ void Plant::UpdateGraveBuster()
 	else if (mState == PlantState::STATE_GRAVEBUSTER_EATING && mStateCountdown == 0)
 	{
 		GridItem* aGraveStone = mBoard->GetGraveStoneAt(mPlantCol, mRow);
+		const bool aWasDestructibleGrave = aGraveStone && aGraveStone->IsDestructibleGraveStone();
 		if (aGraveStone)
 		{
 			aGraveStone->GridItemDie();
@@ -2530,16 +2554,18 @@ void Plant::UpdateGraveBuster()
 			// mid-eat never reaches this branch.
 			if (!mApp->IsIZombieLevel())
 				mApp->RecordPlantStat(mSeedType, PlantStarStat::GravesEaten, 1);
-			// Grave sun: one full standard production event before self-removal.
-			if (ActiveStarEffects().graveSunValue > 0)
+			// Grave sun: one full standard production event before self-removal (blocked in Score Mode).
+			if (ActiveStarEffects().graveSunValue > 0 && !mBoard->IsRelayScoreMode())
 				TriggerProductionEvent(false);
 		}
 
-		mApp->AddPvzpParticle(mX + 40, mY + 80, mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+		if (mApp && gParticleDefArray)
+			mApp->AddPvzpParticle(mX + 40, mY + 80, mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
 		// Die() directly: never route through BreakArmor, so natural completion
 		// cannot fire OnArmorBroken hexes.
 		Die();
-		mBoard->DropLootPiece(mX + 40, mY, 12);
+		if (aGraveStone && !aWasDestructibleGrave)
+			mBoard->DropLootPiece(mX + 40, mY, 12);
 		if (aGraveStone && mApp->GetRelayPerks().HasEffect(RelayPerkEffect::GraveBusterBoneConversion, mSeedType))
 		{
 			std::vector<SeedType> aCandidates;
@@ -2577,12 +2603,13 @@ void Plant::PlayBodyReanim(const char* theTrackName, ReanimLoopType theLoopType,
 
 namespace
 {
-bool IcebergTarget(Zombie* z)
+bool IcebergTarget(Zombie* z, bool areaEffect = false)
 {
 	// Moving blind-box shells are ground enemies. Dropped vases are stationary props.
 	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->IsVaseDropTarget() &&
 		z->mZombiePhase != ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&
-		z->mHasHead && !z->IsFlying() && z->EffectedByDamage(1U << DAMAGES_GROUND);
+		z->mHasHead && !z->IsFlying() && (areaEffect || !z->IsSandstormFlying()) &&
+		z->EffectedByDamage(1U << DAMAGES_GROUND);
 }
 }
 
@@ -2843,9 +2870,9 @@ void Plant::UpdateSnapdragon()
 			std::vector<GridItem*> armorTargets;
 			for (GridItem* aItem : mBoard->mGridItems)
 			{
-				if (!aItem || !aItem->IsGroundArmorActive())
+				if (!aItem || !aItem->IsDestructibleObstacleActive())
 					continue;
-				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				const Rect r = mBoard->GetDestructibleGridItemRect(aItem);
 				if (inRange(cols, aItem->mGridY, r, false))
 					armorTargets.push_back(aItem);
 			}
@@ -2855,8 +2882,8 @@ void Plant::UpdateSnapdragon()
 				const int armorDmg = ResolveDamage(baseDmg, burstDmgMult, nullptr, armorFlags, 0);
 				for (GridItem* aItem : armorTargets)
 				{
-					if (aItem && aItem->IsGroundArmorActive())
-						mBoard->DamageGroundArmor(aItem, armorDmg, armorFlags, DamageTag::Fire, true, true);
+					if (aItem && aItem->IsDestructibleObstacleActive())
+						mBoard->DamageDestructibleGridItem(aItem, armorDmg, armorFlags, DamageTag::Fire, true, true);
 				}
 			}
 
@@ -2935,13 +2962,13 @@ void Plant::UpdateSnapdragon()
 	}
 
 	bool hasGroundArmorInNormalRange = false;
-	if (!hasLivingZombieInBurstRange && !hasAnyTargetInNormalRange)
+	if (!hasLivingZombieInBurstRange && !hasAnyTargetInNormalRange && !mBoard->IsRelayScorePrep())
 	{
 		for (GridItem* aItem : mBoard->mGridItems)
 		{
-			if (!aItem || !aItem->IsGroundArmorActive())
+			if (!aItem || !aItem->IsDestructibleObstacleActive())
 				continue;
-			const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+			const Rect r = mBoard->GetDestructibleGridItemRect(aItem);
 			if (inRange(baseCols, aItem->mGridY, r, false))
 			{
 				hasGroundArmorInNormalRange = true;
@@ -3034,6 +3061,8 @@ void Plant::UpdateLightningReed()
 	Target target = nearest(float(x), float(y), 0);
 	if (!target.z)
 	{
+		if (mBoard->IsRelayScorePrep())
+			return;
 		struct ArmorTarget { GridItem* item; unsigned id; float x, y; };
 		std::vector<unsigned> hitArmors;
 		const auto nearestArmor = [&](float fromX, float fromY, int radius) {
@@ -3042,14 +3071,15 @@ void Plant::UpdateLightningReed()
 			decltype(Reed::Rank(false, false, 0, 0, 0)) rank{};
 			for (GridItem* aItem : mBoard->mGridItems)
 			{
-				if (!aItem || !aItem->IsGroundArmorActive()) continue;
+				if (!aItem || !aItem->IsDestructibleObstacleActive()) continue;
 				const auto id = static_cast<unsigned>(mBoard->mGridItems.DataArrayGetID(aItem));
 				if (std::ranges::find(hitArmors, id) != hitArmors.end()) continue;
-				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				const Rect r = mBoard->GetDestructibleGridItemRect(aItem);
 				const float cx = r.mX + r.mWidth * .5f, cy = r.mY + r.mHeight * .5f;
 				const float dx = cx - fromX, dy = cy - fromY, d = dx * dx + dy * dy;
 				if (primary ? !Reed::InWindow(mRow, x, aItem->mGridY, r.mX, r.mWidth, back, front) : !Reed::InRadius(d, radius)) continue;
-				const auto key = Reed::Rank(primary, aItem->HasGroundArmorMetal(), d, r.mX, id);
+				const bool isMetal = aItem->IsGroundArmorActive() && aItem->HasGroundArmorMetal();
+				const auto key = Reed::Rank(primary, isMetal, d, r.mX, id);
 				if (!best.item || key < rank)
 				{
 					rank = key;
@@ -3086,7 +3116,7 @@ void Plant::UpdateLightningReed()
 			fromX = armorTarget.x;
 			fromY = armorTarget.y;
 			const int aDamage = ResolveDamage(hop ? chain : direct, 1.0, nullptr, aArmorFlags, 0);
-			mBoard->DamageGroundArmor(armorTarget.item, aDamage, aArmorFlags, DamageTag::Normal, true, false);
+			mBoard->DamageDestructibleGridItem(armorTarget.item, aDamage, aArmorFlags, DamageTag::Normal, true, false);
 			if (hop + 1 < limit) armorTarget = nearestArmor(fromX, fromY, radius);
 		}
 		return;
@@ -3218,13 +3248,13 @@ void Plant::UpdateBonk(bool advance)
 		}
 		GridItem* rightArmor = nullptr;
 		GridItem* leftArmor = nullptr;
-		if (!right && !left)
+		if (!right && !left && !mBoard->IsRelayScorePrep())
 		{
 			int frontA = 0, backA = 0;
 			for (GridItem* aItem : mBoard->mGridItems)
 			{
-				if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != mRow) continue;
-				const Rect r = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				if (!aItem || !aItem->IsDestructibleObstacleActive() || aItem->mGridY != mRow) continue;
+				const Rect r = mBoard->GetDestructibleGridItemRect(aItem);
 				if (!punch.overlaps(center, r)) continue;
 				if (r.mX + r.mWidth / 2 >= center)
 				{
@@ -3249,10 +3279,10 @@ void Plant::UpdateBonk(bool advance)
 				    const int aArmorDamage = ResolveDamage(ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 100000), 1.0, nullptr, aArmorFlags);
 				    for (GridItem* aItem : mBoard->mGridItems)
 				    {
-				        if (!aItem || !aItem->IsGroundArmorActive() || aItem->mGridY != mRow) continue;
-				        const Rect aRect = mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY);
+				        if (!aItem || !aItem->IsDestructibleObstacleActive() || aItem->mGridY != mRow) continue;
+				        const Rect aRect = mBoard->GetDestructibleGridItemRect(aItem);
 				        if (!punch.overlaps(center, aRect) || (aRect.mX + aRect.mWidth / 2 < center) != rear) continue;
-				        mBoard->DamageGroundArmor(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, false, true);
+				        mBoard->DamageDestructibleGridItem(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, false, true);
 				    }
 				    const auto primary = mBoard->ZombieGetID(z);
 				    const auto targets = mBoard->SnapshotZombieIds();
@@ -3286,7 +3316,7 @@ void Plant::UpdateBonk(bool advance)
 					mApp->PlayExtensionAudio(ExtensionAudio::Slot::BonkPunch);
 					constexpr unsigned aArmorFlags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_AREA_OR_PIERCING);
 					const int aBase = ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 100000);
-					mBoard->DamageGroundArmor(aArmor, ResolveDamage(aBase, 1.0, nullptr, aArmorFlags),
+					mBoard->DamageDestructibleGridItem(aArmor, ResolveDamage(aBase, 1.0, nullptr, aArmorFlags),
 						aArmorFlags, DamageTag::Normal, false, true);
 				}
 			}
@@ -3334,9 +3364,9 @@ void Plant::UpdateBonk(bool advance)
 		const int aArmorDamage = ResolveDamage(aUltBase, 1.0, nullptr, aArmorFlags);
 		for (GridItem* aItem : mBoard->mGridItems)
 		{
-			if (!aItem || !aItem->IsGroundArmorActive() || std::abs(aItem->mGridY - mRow) > 1) continue;
-			if (!area.overlaps(center, mBoard->GetGroundArmorRect(aItem->mGridX, aItem->mGridY))) continue;
-			mBoard->DamageGroundArmor(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, true, true);
+			if (!aItem || !aItem->IsDestructibleObstacleActive() || std::abs(aItem->mGridY - mRow) > 1) continue;
+			if (!area.overlaps(center, mBoard->GetDestructibleGridItemRect(aItem))) continue;
+			mBoard->DamageDestructibleGridItem(aItem, aArmorDamage, aArmorFlags, DamageTag::Normal, true, true);
 		}
 	}
 	for (auto id : mBoard->SnapshotZombieIds())
@@ -3603,10 +3633,15 @@ void Plant::UpdateIceberg()
 	for (const auto id : mBoard->SnapshotZombieIds())
 	{
 		auto* z = mBoard->ZombieTryToGet(id);
-		if (!IcebergTarget(z)) continue;
+		if (!IcebergTarget(z, true)) continue;
 		const int zone = IcebergZone(*z);
 		const int base = zone == 1 ? inner : zone == 2 ? star.icebergOuterPercent : 0;
 		if (!base) continue;
+		if (z->IsSandstormFlying())
+		{
+			z->ApplyIcebergPulse(0, 0, owner);
+			continue;
+		}
 		mIcebergHit = true;
 		if (star.icebergBlastDamage && std::ranges::find(z->mIcebergFields, field) == z->mIcebergFields.end())
 			z->mIcebergFields.push_back(field);
@@ -3636,7 +3671,7 @@ void Plant::IcebergBlast(Zombie& target)
 	for (const auto id : mBoard->SnapshotZombieIds())
 	{
 		auto* z = mBoard->ZombieTryToGet(id);
-		if (!IcebergTarget(z)) continue;
+		if (!IcebergTarget(z, true)) continue;
 		const auto hit = z->GetZombieRect();
 		const int dx = hit.mX + hit.mWidth / 2 - x, dy = hit.mY + hit.mHeight / 2 - y;
 		if (dx * dx + dy * dy > radius * radius) continue;
@@ -3826,6 +3861,7 @@ void Plant::UpdateTanglekelp()
 
 void Plant::SpikeweedHit(Zombie* theZombie, int theDamage, unsigned int theDamageFlags, bool theApplySlow)
 {
+	if (theZombie && theZombie->IsSandstormFlying()) return;
 	if (mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(theZombie)))
 		return;
 	const auto aTotalHealth = [theZombie]()
@@ -4097,7 +4133,7 @@ void Plant::DoSquashDamage()
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
 		if (!aZombie || aZombie->mDead)
 			continue;
-		if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(aDamageRangeFlags))
+		if (!aZombie->IsSandstormFlying() && (aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(aDamageRangeFlags))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 			if (GetRectOverlap(aAttackRect, aZombieRect) > (aZombie->mZombieType == ZombieType::ZOMBIE_FOOTBALL ? -20 : 0))
@@ -4122,7 +4158,7 @@ Zombie* Plant::FindSquashTarget()
 		if (aZombie->mDead)
 			continue;
 		if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) &&
-			aZombie->mHasHead && !aZombie->IsTangleKelpTarget() && aZombie->EffectedByDamage(aDamageRangeFlags))
+			!aZombie->IsSandstormFlying() && aZombie->mHasHead && !aZombie->IsTangleKelpTarget() && aZombie->EffectedByDamage(aDamageRangeFlags))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 
@@ -7668,14 +7704,14 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 		{
 			aGridItem->GridItemDie();
 		}
-		else if (aGridItem->IsGroundArmorActive() &&
+		else if (aGridItem->IsDestructibleObstacleActive() &&
 			(aGridItem->mGridY == theRow || (theCrossFire && aGridItem->mGridX == mPlantCol)))
 		{
 			constexpr unsigned int aFlags = (1U << DamageFlags::DAMAGE_HITS_SHIELD_AND_BODY) |
 				(1U << DamageFlags::DAMAGE_DOESNT_LEAVE_BODY) | (1U << DamageFlags::DAMAGE_PLANT_ATTACK) |
 				(1U << DamageFlags::DAMAGE_CAN_PLANT_CRIT) | (1U << DamageFlags::DAMAGE_EXPLOSION);
 			const double aMult = aGridItem->mGridY == theRow ? 1.0 : JalapenoStars::CrossFireMultiplier;
-			mBoard->DamageGroundArmor(aGridItem, ResolveDamage(aDef.mSpecialDamage, aMult, nullptr, aFlags),
+			mBoard->DamageDestructibleGridItem(aGridItem, ResolveDamage(aDef.mSpecialDamage, aMult, nullptr, aFlags),
 				aFlags, aDef.mDamageTag, false, true);
 		}
 	}
@@ -7703,9 +7739,11 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 void Plant::BlowAwayFliers()
 {
 	const PlantStarTier aStar = ActiveStarEffects();
-	bool anEffectiveCast = mBoard->HasVisibleFog();
+	const auto landed = EgyptSandstormSystem::HandleBloverCounter(*mBoard);
+	bool anEffectiveCast = !landed.empty() || mBoard->HasVisibleFog();
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
+		if (std::find(landed.begin(), landed.end(), anId) != landed.end()) continue;
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
 		if (!aZombie || aZombie->IsDeadOrDying() || aZombie->mMindControlled || !aZombie->IsOnBoard() || aZombie->mBlowingAway ||
 			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
@@ -8452,7 +8490,7 @@ void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon
 		}
 		else if (GridItem* aTargetArmor = FindTargetGroundArmor(theRow, thePlantWeapon))
 		{
-			const Rect aArmorRect = mBoard->GetGroundArmorRect(aTargetArmor->mGridX, aTargetArmor->mGridY);
+			const Rect aArmorRect = mBoard->GetDestructibleGridItemRect(aTargetArmor);
 			const float aProjCenterOffsetX = (aProjectileType == ProjectileType::PROJECTILE_MELON ||
 				aProjectileType == ProjectileType::PROJECTILE_WINTERMELON) ? 50.0f : 20.0f;
 			aRangeX = aArmorRect.mX + aArmorRect.mWidth * 0.5f - aOriginX - aProjCenterOffsetX;
@@ -8575,6 +8613,8 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
+		if (aZombie->IsSandstormFlying() && (mSeedType == SEED_CHOMPER || mSeedType == SEED_POTATOMINE ||
+			mSeedType == SEED_SQUASH || mSeedType == SEED_SPIKEWEED || mSeedType == SEED_SPIKEROCK)) continue;
 		if (aZombie->mDead || aZombie == theExcludedZombie)
 			continue;
 		if (aZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&

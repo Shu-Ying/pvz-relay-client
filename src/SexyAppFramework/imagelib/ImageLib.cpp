@@ -24,7 +24,10 @@
 
 #define XMD_H
 
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "graphics/MemoryImage.h"
+#include "graphics/GLInterface.h"
+#include "SexyAppBase.h"
 #include "Common.h"
 #include "FileSystem.h"
 #include "ImageLib.h"
@@ -1300,8 +1303,11 @@ using HdDirectoryIndex = std::unordered_map<std::string, std::filesystem::path, 
 
 FilePtr gHdPakFile(nullptr, &fclose);
 std::mutex gHdPakMutex;
-HdPakIndex gHdPakIndex, gExtIndex;
+std::mutex gMapFingerprintMutex;
+std::unordered_map<std::string, uint64_t> gMapFingerprints;
+HdPakIndex gHdPakIndex, gExtIndex, gExtMapsIndex;
 FilePtr gExtFile(nullptr, &fclose);
+FilePtr gExtMapsFile(nullptr, &fclose);
 std::unordered_map<std::string, std::unique_ptr<Sexy::MemoryImage>> gExtImages;
 HdDirectoryIndex gHdDirectoryIndex;
 
@@ -1364,7 +1370,9 @@ bool IndexHdPak(const std::filesystem::path& thePak, FilePtr& file, HdPakIndex& 
 			return false;
 		}
 		const auto aPath = Sexy::CanonicalizePath(std::string_view(aName, aNameSize));
-		if ((&index == &gExtIndex && !aPath.starts_with("ext_plants/")) || !Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
+		if ((&index == &gExtIndex && !aPath.starts_with("ext_plants/")) ||
+			(&index == &gExtMapsIndex && !aPath.starts_with("ext_maps/")) ||
+			!Sexy::IsCanonicalRelativePath(aPath) || aPath.find('\0') != std::string::npos ||
 			!anIndex.try_emplace(aPath, HdEntry{aPayloadSize, anEntrySize}).second)
 		{
 			Sexy::LogErrorLn("[HD] rejected pak entry '{}' in {}", aPath, Sexy::PathToU8(thePak));
@@ -1454,7 +1462,7 @@ std::unique_ptr<Image> DecodeHdEntry(const std::filesystem::path& theFileName, c
 
 bool HasHdEntry(const std::string& thePath)
 {
-	return !thePath.empty() && (gExtIndex.contains(thePath) || gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
+	return !thePath.empty() && (gExtIndex.contains(thePath) || gExtMapsIndex.contains(thePath) || gHdPakIndex.contains(thePath) || gHdDirectoryIndex.contains(thePath));
 }
 
 std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, int theHeight, bool theUsePak)
@@ -1471,6 +1479,12 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 			if (!image) Sexy::LogErrorLn("[ext_plants] Texture decode failed: {}", thePath);
 			return image;
 		}
+		if (const auto entry = gExtMapsIndex.find(thePath); entry != gExtMapsIndex.end())
+		{
+			auto image = DecodeHdEntry({}, &entry->second, anExt, theWidth, theHeight, gExtMapsFile.get());
+			if (!image) Sexy::LogErrorLn("[ext_maps] Texture decode failed: {}", thePath);
+			return image;
+		}
 		if (const auto anEntry = gHdPakIndex.find(thePath); anEntry != gHdPakIndex.end())
 			return DecodeHdEntry({}, &anEntry->second, anExt, theWidth, theHeight, gHdPakFile.get());
 	}
@@ -1478,13 +1492,13 @@ std::unique_ptr<Image> DecodeHdImage(const std::string& thePath, int theWidth, i
 		return DecodeHdEntry(anEntry->second, nullptr, anExt, theWidth, theHeight);
 	return nullptr;
 }
-}
 
-uint64_t ImageLib::ExtensionFingerprint(const std::string& prefix)
+uint64_t ComputePakFingerprint(FILE* file, const HdPakIndex& index, const std::string& prefix)
 {
+	if (!file) return 0;
 	// Hash the decoded files in stable order, independent of pack offsets and timestamps.
 	std::vector<std::string> paths;
-	for (const auto& [path, entry] : gExtIndex)
+	for (const auto& [path, entry] : index)
 		if (path.starts_with(prefix)) paths.push_back(path);
 	if (paths.empty()) return 0;
 	std::sort(paths.begin(), paths.end());
@@ -1494,20 +1508,40 @@ uint64_t ImageLib::ExtensionFingerprint(const std::string& prefix)
 	unsigned char buffer[16384];
 	for (const auto& path : paths)
 	{
-		const auto& entry = gExtIndex.at(path);
+		const auto& entry = index.at(path);
 		for (unsigned char byte : path) add(byte);
 		add(0);
 		for (int shift = 0; shift < 32; shift += 8) add(static_cast<unsigned char>(entry.mSize >> shift));
-		if (fseek(gExtFile.get(), entry.mOffset, SEEK_SET)) return 0;
+		if (fseek(file, entry.mOffset, SEEK_SET)) return 0;
 		for (size_t left = entry.mSize; left; )
 		{
 			const size_t count = std::min(left, sizeof(buffer));
-			if (!ReadPakBytes(gExtFile.get(), buffer, count)) return 0;
+			if (!ReadPakBytes(file, buffer, count)) return 0;
 			for (size_t i = 0; i < count; ++i) add(buffer[i]);
 			left -= count;
 		}
 	}
 	return hash ? hash : 1;
+}
+
+std::string ReadExtMapBytes(const std::string& path, size_t prefix = 0, size_t maxBytes = 16 * 1024 * 1024)
+{
+	if (!path.starts_with("ext_maps/") || !gExtMapsFile) return {};
+	const auto it = gExtMapsIndex.find(path);
+	if (it == gExtMapsIndex.end()) return {};
+	const auto& entry = it->second;
+	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
+	std::string bytes(prefix ? prefix : entry.mSize, 0);
+	std::scoped_lock lock(gHdPakMutex);
+	if (fseek(gExtMapsFile.get(), entry.mOffset, SEEK_SET) || !ReadPakBytes(gExtMapsFile.get(), bytes.data(), bytes.size()))
+		return {};
+	return bytes;
+}
+}
+
+uint64_t ImageLib::ExtensionFingerprint(const std::string& prefix)
+{
+	return ComputePakFingerprint(gExtFile.get(), gExtIndex, prefix);
 }
 
 bool ImageLib::HasExtension(const std::string& path)
@@ -1517,6 +1551,7 @@ bool ImageLib::HasExtension(const std::string& path)
 
 std::string ImageLib::ReadExtension(const std::string& path, size_t prefix, size_t maxBytes)
 {
+	if (path.starts_with("ext_maps/")) return ReadExtMapBytes(path, prefix, maxBytes);
 	if (!HasExtension(path)) return {};
 	const auto& entry = gExtIndex.at(path);
 	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
@@ -1531,6 +1566,12 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 {
 	// Keep only a logical image descriptor. GL reads the 2x payload on upload.
 	if (auto it = gExtImages.find(path); it != gExtImages.end()) return it->second.get();
+	if (path.starts_with("ext_maps/"))
+	{
+		auto image = LoadExtMapSprite(path);
+		if (!image) return nullptr;
+		return (gExtImages[path] = std::move(image)).get();
+	}
 	const auto header = ReadExtension(path, 24);
 	if (header.size() != 24 || header.substr(1, 3) != "PNG")
 	{
@@ -1555,19 +1596,104 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 	return (gExtImages[path] = std::move(image)).get();
 }
 
-void ImageLib::ClearExtensionImages() { gExtImages.clear(); }
+void ImageLib::ClearExtensionImages(bool mapsOnly)
+{
+	// Live plant definitions still own references during a map pack refresh.
+	if (mapsOnly)
+		std::erase_if(gExtImages, [](const auto& entry) { return entry.first.starts_with("ext_maps/"); });
+	else
+		gExtImages.clear();
+}
+
+bool ImageLib::HasExtMapAsset(const std::string& path)
+{
+	if (!path.starts_with("ext_maps/") || !gExtMapsFile)
+		return false;
+	if (path.ends_with('/'))
+	{
+		return gExtMapsIndex.contains(path + "bg_slice_0.png") &&
+			gExtMapsIndex.contains(path + "bg_slice_1.png") &&
+			gExtMapsIndex.contains(path + "bg_slice_2.png");
+	}
+	return gExtMapsIndex.contains(path);
+}
+
+uint64_t ImageLib::ExtMapFingerprint(const std::string& prefix)
+{
+	// The index is immutable until InitHdOverrides. Never scan the entire
+	// pack per frame while rendering a missing or broken extension.
+	std::scoped_lock lock(gMapFingerprintMutex);
+	if (auto it = gMapFingerprints.find(prefix); it != gMapFingerprints.end()) return it->second;
+	const auto fingerprint = ComputePakFingerprint(gExtMapsFile.get(), gExtMapsIndex, prefix);
+	if (fingerprint) gMapFingerprints.emplace(prefix, fingerprint);
+	return fingerprint;
+}
+
+std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSlice(const std::string& path, bool hasAlpha)
+{
+	if (!Sexy::gSexyAppBase || !Sexy::gSexyAppBase->mGLInterface ||
+		!path.starts_with("ext_maps/") || !gExtMapsFile || !gExtMapsIndex.contains(path))
+		return nullptr;
+
+	const auto header = ReadExtMapBytes(path, 24);
+	if (header.size() != 24 || header.substr(1, 3) != "PNG")
+	{
+		Sexy::LogErrorLn("[ext_maps] Missing or invalid PNG: {}", path);
+		return nullptr;
+	}
+	auto dimension = [&](int n) {
+		auto p = reinterpret_cast<const unsigned char*>(header.data() + n);
+		return p[0] || p[1] ? 0 : p[2] * 256 + p[3];
+	};
+	const int w = dimension(16), h = dimension(20);
+	if (!w || !h || w > 4096 || h > 4096 || ((w | h) & 1))
+	{
+		Sexy::LogErrorLn("[ext_maps] Invalid 2x dimensions for {}: {}x{}", path, w, h);
+		return nullptr;
+	}
+
+	auto image = std::make_unique<Sexy::MemoryImage>();
+	image->mWidth = w / 2;
+	image->mHeight = h / 2;
+	image->mHasAlpha = hasAlpha;
+	image->mHasTrans = hasAlpha;
+	image->mPurgeBits = true;
+	image->mTextureSource.mRgbPath = path;
+
+	if (!Sexy::gSexyAppBase->mGLInterface->CreateImageTexture(image.get()))
+	{
+		Sexy::LogErrorLn("[ext_maps] Failed to upload ext_maps texture: {}", path);
+		return nullptr;
+	}
+	return image;
+}
+
+std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSprite(const std::string& path)
+{
+	return LoadExtMapSlice(path, true);
+}
 
 bool ImageLib::InitHdOverrides(bool theEnabled)
 {
+	EgyptSandstormSystem::BeforeMapReload();
+	ClearExtensionImages(true);
 	gHdPakFile.reset();
 	gHdPakIndex.clear();
 	gHdDirectoryIndex.clear();
 	gExtIndex.clear();
 	gExtFile.reset();
+	std::scoped_lock fingerprintLock(gMapFingerprintMutex);
+	gMapFingerprints.clear();
+	gExtMapsIndex.clear();
+	gExtMapsFile.reset();
 #ifdef _WIN32
 	// A local executable can ship a newer incremental pack than its language directory.
 	if (const auto* base = SDL_GetBasePath())
-		IndexHdPak(Sexy::PathFromU8(base) / "ext_plants.pak", gExtFile, gExtIndex);
+	{
+		const auto baseDir = Sexy::PathFromU8(base);
+		IndexHdPak(baseDir / "ext_plants.pak", gExtFile, gExtIndex);
+		IndexHdPak(baseDir / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
+	}
 #endif
 
 	std::vector<std::filesystem::path> aRoots{Sexy::PathFromU8(Sexy::GetResourceFolder())};
@@ -1589,17 +1715,30 @@ bool ImageLib::InitHdOverrides(bool theEnabled)
 			continue;
 		if (!gExtFile)
 			IndexHdPak(aRoot / "ext_plants.pak", gExtFile, gExtIndex);
+		if (!gExtMapsFile)
+			IndexHdPak(aRoot / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 		if (!theEnabled) continue;
 		if (!gHdPakFile)
 			IndexHdPak(aRoot / "hd.pak", gHdPakFile, gHdPakIndex);
 		IndexHdDirectory(aRoot / "hd_override");
 	}
+	if (!gExtMapsFile)
+	{
+		std::error_code ec;
+		const auto cwd = std::filesystem::current_path(ec);
+		if (!ec && !cwd.empty())
+			IndexHdPak(cwd / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
+	}
 #if defined(__ANDROID__) && !defined(__TERMUX__)
 	if (!gExtFile)
 		IndexHdPak(aRoots.front() / "bundled" / "ext_plants.pak", gExtFile, gExtIndex);
+	if (!gExtMapsFile)
+		IndexHdPak(aRoots.front() / "bundled" / "ext_maps.pak", gExtMapsFile, gExtMapsIndex);
 #endif
 	if (!gExtFile)
 		Sexy::LogInfoLn("[ext_plants] ext_plants.pak not found in resource/base roots");
+	if (!gExtMapsFile)
+		Sexy::LogInfoLn("[ext_maps] ext_maps.pak not found in resource/base roots");
 	if (!theEnabled) return false;
 	// The generated Chinese font sheets are fallback assets, not an external HD pack.
 	const bool aHasHdPack = gHdPakFile || !gHdDirectoryIndex.empty();

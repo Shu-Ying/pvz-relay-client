@@ -234,7 +234,7 @@ public:
 	void                    UpdateLobMotion();
 	void                    CheckForHighGround();
 	bool                    CantHitHighGround();
-	void                    DoSplashDamage(Zombie* theZombie);
+	void                    DoSplashDamage(Zombie* theZombie, const GridItem* theSkipObstacle = nullptr);
 	void                    TryRicochet(Zombie* theZombie, unsigned int theDamageFlags);
 	bool                    CanRicochetTo(Zombie* theZombie);
 	void                    UpdateRicochetMotion();

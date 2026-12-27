@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "AugmentTestDialog.h"
 #include "AugmentTestDraftDialog.h"
@@ -41,6 +42,7 @@ const Rect Imitater(34, 150, 314, 36), ZombieChoice(356, 150, 322, 36);
 const Rect RowChoice(34, 194, 148, 36), Spawn(190, 194, 158, 36), ClearZombies(356, 194, 156, 36), AutoWaves(520, 194, 158, 36);
 const Rect Pause(34, 238, 208, 36), Step(250, 238, 210, 36), NoSeedCooldown(468, 238, 210, 36);
 const Rect GraveColumn(34, 282, 208, 36), SpawnGrave(250, 282, 210, 36), DeployMowers(468, 282, 210, 36);
+const Rect SandstormButton(206, 378, 210, 36);
 const Rect PuppeteerButton(34, 378, 156, 36);
 const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), BossFireBtn(362, 330, 156, 36), BossWinBtn(526, 330, 152, 36);
 
@@ -139,6 +141,8 @@ std::string MapName(LawnApp& app, int map)
 	case 2: return app.GetString("HEX_TEST_MAP_POOL", "Pool");
 	case 3: return app.GetString("HEX_TEST_MAP_FOG", "Fog");
 	case 4: return app.GetString("HEX_TEST_MAP_ROOF", "Roof");
+	case 5: return app.GetString("HEX_TEST_MAP_EGYPT", "Ancient Egypt");
+	case 6: return app.GetString("HEX_TEST_MAP_DARK_AGES", "Dark Ages");
 	default: return app.GetString("HEX_TEST_MAP_DAY", "Day");
 	}
 }
@@ -353,7 +357,19 @@ void AugmentTestDialog::Draw(Graphics* g)
 		}
 
 		if (aSolo && !mApp->mBoard->IsBossTestStage())
+		{
 			aButton(PuppeteerButton, mApp->GetString("HEX_TEST_BOSS_PUPPETEER", "Puppeteer"));
+			const bool egypt = AugmentTestSetup::EffectiveSandboxMapTheme(aSetup.map, aSetup.stage) == MapTheme::AncientEgypt;
+			aButton(SandstormButton, mApp->GetString("HEX_TEST_SPAWN_SANDSTORM", "Trigger Sandstorm"),
+				egypt && EgyptSandstormSystem::IsActiveOnBoard(*mApp->mBoard));
+			if (!egypt)
+			{
+				Graphics hint(*g);
+				hint.ClipRect(Rect(423, 378, 255, 36));
+				PvzpDrawString(&hint, mApp->GetString("HEX_TEST_SANDSTORM_REQUIRES_EGYPT", "Select Ancient Egypt first."),
+					423, 402, RelaySlateUi::BodyFont(), Color(230, 236, 245), DS_ALIGN_LEFT);
+			}
+		}
 
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
 			mApp->GetString("HEX_TEST_REOPEN", "Tap Test during battle to reopen this panel."), 36, 433);
@@ -825,6 +841,19 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (mTab == Tab::Battle)
 	{
+		if (aLeft && aSolo && !mApp->mBoard->IsBossTestStage() && SandstormButton.Contains(p))
+		{
+			if (AugmentTestSetup::EffectiveSandboxMapTheme(aSetup.map, aSetup.stage) == MapTheme::AncientEgypt &&
+				mApp->mBoard->IsRelayScorePrep())
+				mNotice = mApp->GetString("HEX_TEST_SANDSTORM_PREP", "Finish Prep before triggering a sandstorm.");
+			else if (AugmentTestSetup::EffectiveSandboxMapTheme(aSetup.map, aSetup.stage) == MapTheme::AncientEgypt &&
+				EgyptSandstormSystem::TriggerImmediateSandstorm(*mApp->mBoard))
+			{
+				mApp->mAugmentTestPaused = false;
+				mApp->KillDialog(DIALOG_AUGMENT_TEST);
+			}
+			return;
+		}
 		if (aLeft && aSolo && !mApp->mBoard->IsBossTestStage() &&
 			PuppeteerButton.Contains(p))
 		{
@@ -843,7 +872,7 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		}
 
 		if (!aLan && aSetup.stage != AugmentTestStage::WaterwayTracks && Map.Contains(p))
-			aSetup.map = aCycle(aSetup.map, 5);
+			aSetup.map = aCycle(aSetup.map, AugmentTestSetup::kMapCount);
 		else if (Sun.Contains(p))
 		{
 			aSetup.sun = std::clamp(aSetup.sun + aDelta * 500, 0, 9500);

@@ -31,6 +31,7 @@
 #include "PvzpLib/Reanimator.h"
 #include "ReanimationLawn.h"
 #include "ExtensionPlants.h"
+#include "MapThemeManager.h"
 #include "PoolEffect.h"
 #include "ZombieStatusMeter.h"
 #include "graphics/Font.h"
@@ -3208,6 +3209,9 @@ std::optional<intptr_t> AudioSample(const AudioCue& cue)
     // Validation can run on a decoder thread. Resolve only the built-in fallback
     // here and defer pak access and mixer work to the active view's main thread.
     const auto slot = ExtensionAudio::Lookup(cue.code);
+    // Optional map cues never resolve a vanilla sound, including during headless capture.
+    if (slot == ExtensionAudio::Slot::Storm || slot == ExtensionAudio::Slot::StormEnd)
+        return intptr_t{-1};
     if (slot != ExtensionAudio::Slot::Count)
         return AudioSample({cue.sequence, static_cast<uint8_t>(ExtensionAudio::Actions[static_cast<size_t>(slot)].fallback)});
     if (cue.code >= SampleCodeBase)
@@ -4552,8 +4556,14 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     lawn.SetLinearBlend(true);
     hud.SetLinearBlend(true);
     const auto scene = snapshot.frame->background;
-    if (auto* background = LoadSceneBackground(scene))
-        lawn.DrawImage(background, -BOARD_OFFSET, 0);
+    const MapTheme aTheme = (app.mRelay && app.mRelay->IsRoom() && app.mRelay->GetRoom().hasStage)
+        ? MapThemeManager::FromUint8(app.mRelay->GetRoom().stage.mapTheme)
+        : MapTheme::Classic;
+    if (!MapThemeManager::DrawBackdrop(&lawn, scene, aTheme))
+    {
+        if (auto* background = LoadSceneBackground(scene))
+            lawn.DrawImage(background, -BOARD_OFFSET, 0);
+    }
     const auto& snow = snapshot.frame->environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
     if (pool && (!snow || !snow->frozenPool))
@@ -4904,8 +4914,14 @@ void DrawRenderDataFrame(
     bool panoramic,
     bool intro)
 {
-    if (auto* background = LoadSceneBackground(scene))
-        lawn.DrawImage(background, -BOARD_OFFSET, 0);
+    const MapTheme aTheme = (app.mRelay && app.mRelay->IsRoom() && app.mRelay->GetRoom().hasStage)
+        ? MapThemeManager::FromUint8(app.mRelay->GetRoom().stage.mapTheme)
+        : MapTheme::Classic;
+    if (!MapThemeManager::DrawBackdrop(&lawn, scene, aTheme))
+    {
+        if (auto* background = LoadSceneBackground(scene))
+            lawn.DrawImage(background, -BOARD_OFFSET, 0);
+    }
     const auto& snow = environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
     if (pool && (!snow || !snow->frozenPool))

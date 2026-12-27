@@ -1,4 +1,5 @@
 #include "Lawn/System/ExtensionPlants.h"
+#include "../System/MapThemeManager.h"
 #include "../System/ActiveGameConfig.h"
 #include "../System/ScoreModeRules.h"
 #include "../System/SeedTrophyFrameStyle.h"
@@ -1791,7 +1792,17 @@ void SeedChooserScreen::DrawRelayOpening(Graphics* g)
 	if (aIsScoreMode && aRoom.hasStage)
 	{
 		std::string mapName;
-		switch (static_cast<int>(aRoom.stage.map))
+		const auto aStageBg = static_cast<BackgroundType>(aRoom.stage.map);
+		const MapTheme aRawTheme = MapThemeManager::FromUint8(aRoom.stage.mapTheme);
+		const bool aHasEffectiveTheme = aRawTheme != MapTheme::Classic &&
+			MapThemeManager::IsCompatibleWithBackground(aRawTheme, aStageBg) &&
+			MapThemeManager::IsThemeInstalled(aRawTheme) &&
+			!MapThemeManager::IsLoadFailed(aRawTheme);
+		if (aHasEffectiveTheme && aRawTheme == MapTheme::AncientEgypt)
+			mapName = mApp->GetString("HEX_TEST_MAP_EGYPT", "Ancient Egypt");
+		else if (aHasEffectiveTheme && aRawTheme == MapTheme::DarkAges)
+			mapName = mApp->GetString("HEX_TEST_MAP_DARK_AGES", "Dark Ages");
+		else switch (static_cast<int>(aRoom.stage.map))
 		{
 		case 0: mapName = mApp->GetString("HEX_TEST_MAP_DAY", "Day Lawn"); break;
 		case 1: mapName = mApp->GetString("HEX_TEST_MAP_NIGHT", "Night Lawn"); break;
