@@ -3405,6 +3405,77 @@ void Tick(Board& board)
 }
 }
 
+// The board scan and melee resolution share one clock and one atomic target selection.
+bool Plant::TriggerSolarSage(Zombie* attacker)
+{
+    using namespace SolarSageSideTable;
+    if (mSeedType != SEED_SOLAR_SAGE || !IsOnBoard() || mSquished || mDead ||
+        mPlantHealth <= 0 || mOnBungeeState != NOT_ON_BUNGEE) return false;
+    if (Locked(mSeedType, mState)) return true;
+    if (attacker && (attacker->mRow != mRow || !Eligible(*attacker))) return false;
+    auto& state = boards[mBoard];
+    auto& cast = state.casts[static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this))];
+    if (cast.age < std::lround(ActiveGameConfig::Number("solar_sage.armDelaySec", 0.25, 0, 60) * 100)) return false;
+    if (attacker && Reserved(state, mBoard->ZombieGetID(attacker))) return true;
+    cast.rank = mBoard->ActivePlantStarLevel(mSeedType, mStarLevelOverride);
+    const bool beam = cast.rank >= 3;
+    const int limit = Limit(cast.rank, ActiveGameConfig::Int("solar_sage.maxTargetsBase", 1, 1, 2),
+        ActiveGameConfig::Int("solar_sage.stars.star2ExtraTargets", 1, 0, 1),
+        ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodMaxTargets", 3, 1, 3));
+    const auto tile = GetPlantRect();
+    bool contact = false;
+    cast.count = 0;
+    const int cols = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeColsHalf", 1, 0, 8) : 0;
+    const int rows = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeRowsHalf", 1, 0, 5) : 0;
+    const bool precision = !beam || ActiveGameConfig::Flag("solar_sage.stars.star3PlantfoodPrecisionPick", true);
+    Pick fallback{};
+    for (Zombie* z : mBoard->mZombies)
+    {
+        if (!Eligible(*z) || Reserved(state, mBoard->ZombieGetID(z))) continue;
+        auto r = z->GetZombieRect();
+        const int dx = r.mX + r.mWidth / 2 - (mX + LAWN_TILE_WIDTH / 2);
+        const int dy = z->mRow - mRow;
+        const bool local = z == attacker || (z->mZombieType == ZOMBIE_BOSS ? IcebergZone(*z) == 1 :
+            dy == 0 && (GetRectOverlap(tile, r) > 0 || GetRectOverlap(tile, z->GetZombieAttackRect()) > 0));
+        contact |= local;
+        if (!local && (!beam || !InRange(dx, dy, LAWN_TILE_WIDTH / 2, cols, rows))) continue;
+        const int hp = z->mBodyHealth + std::max(0, z->mHelmHealth) + std::max(0, z->mExtraHelmHealth)
+            + std::max(0, z->mShieldHealth) + std::max(0, z->mEnemyHexBarrierHealth);
+        Pick pick{mBoard->ZombieGetID(z), hp, Derived(z->mZombieType)};
+        if (Immune(z->mZombieType))
+        {
+            if (local && hp > fallback.health) fallback = pick;
+        }
+        else
+        {
+            if (!precision) pick.health = 1;
+            cast.Consider(pick, limit, limit > 1);
+        }
+    }
+    if (!contact)
+    {
+        cast.count = 0;
+        return false;
+    }
+    if (!cast.count)
+    {
+        if (!fallback.health) return false;
+        cast.smite = true;
+        cast.Consider(fallback, 1, false);
+    }
+    LawnApp::PlantOwnerScope owner(*mApp, mBoard->SnowPlantOwner(this));
+    LawnApp::CoopOperatorScope op(*mApp, mCoopOperator);
+    cast.elapsed = 0;
+    mState = STATE_DOINGSPECIAL;
+    mDisappearCountdown = beam ? 197 : 230;
+    const char* clip = beam ? "anim_plantfood" : "anim_shooting";
+    auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+    if (body && body->TrackExists(clip))
+        PlayBodyReanim(clip, REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
+    mApp->PlayExtensionAudio(beam ? ExtensionAudio::Slot::SagePlantFood : ExtensionAudio::Slot::SageAttack);
+    return true;
+}
+
 void Plant::UpdateSolarSage()
 {
     using namespace SolarSageSideTable;
@@ -3424,50 +3495,7 @@ void Plant::UpdateSolarSage()
         }
         if (cast.age == 177 && body && body->TrackExists("anim_idle"))
             PlayBodyReanim("anim_idle", REANIM_LOOP, 0, 30);
-        if (cast.age < std::lround(ActiveGameConfig::Number("solar_sage.armDelaySec", 0.25, 0, 60) * 100)) return;
-        cast.rank = mBoard->ActivePlantStarLevel(mSeedType, mStarLevelOverride);
-        const bool beam = cast.rank >= 3;
-        const int limit = Limit(cast.rank, ActiveGameConfig::Int("solar_sage.maxTargetsBase", 1, 1, 2),
-            ActiveGameConfig::Int("solar_sage.stars.star2ExtraTargets", 1, 0, 1),
-            ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodMaxTargets", 2, 1, 2));
-        const int radius = ActiveGameConfig::Int("solar_sage.triggerRadiusPx", 45, 1, 800);
-        const int cols = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeColsHalf", 1, 0, 8) : 0;
-        const int rows = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeRowsHalf", 1, 0, 5) : 0;
-        const bool precision = !beam || ActiveGameConfig::Flag("solar_sage.stars.star3PlantfoodPrecisionPick", true);
-        Pick fallback{};
-        for (Zombie* z : mBoard->mZombies)
-        {
-            if (!Eligible(*z) || Reserved(state, mBoard->ZombieGetID(z))) continue;
-            auto r = z->GetZombieRect();
-            const int dx = r.mX + r.mWidth / 2 - (mX + 40);
-            const int dy = z->mRow - mRow;
-            const int hp = z->mBodyHealth + std::max(0, z->mHelmHealth) + std::max(0, z->mExtraHelmHealth)
-                + std::max(0, z->mShieldHealth) + std::max(0, z->mEnemyHexBarrierHealth);
-            Pick pick{mBoard->ZombieGetID(z), hp, Derived(z->mZombieType)};
-            if (Immune(z->mZombieType))
-            {
-                if ((z->mZombieType == ZOMBIE_BOSS ? IcebergZone(*z) == 1 : InRange(dx, dy, radius, 0, 0))
-                    && hp > fallback.health) fallback = pick;
-            }
-            else if (InRange(dx, dy, radius, cols, rows))
-            {
-                if (!precision) pick.health = 1;
-                cast.Consider(pick, limit, limit > 1);
-            }
-        }
-        if (!cast.count)
-        {
-            if (!fallback.health) return;
-            cast.smite = true;
-            cast.Consider(fallback, 1, false);
-        }
-        cast.elapsed = 0;
-        mState = STATE_DOINGSPECIAL;
-        mDisappearCountdown = beam ? 197 : 230;
-        const char* clip = beam ? "anim_plantfood" : "anim_shooting";
-        if (body && body->TrackExists(clip))
-            PlayBodyReanim(clip, REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
-        mApp->PlayExtensionAudio(beam ? ExtensionAudio::Slot::SagePlantFood : ExtensionAudio::Slot::SageAttack);
+        TriggerSolarSage(nullptr);
         return;
     }
 
@@ -3475,7 +3503,7 @@ void Plant::UpdateSolarSage()
     cast.fired = true;
     const bool score = mBoard->IsRelayScoreMode();
     const bool direct = ActiveGameConfig::Flag("solar_sage.scoreModeDirectSunEnabled", false);
-    const int cap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 150, 0, 150);
+    const int cap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 175, 0, cast.rank >= 3 ? 175 : cast.rank == 2 ? 150 : 125);
     const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
     int spent = 0, purified = 0;
     for (int i = 0; i < cast.count; ++i)
@@ -5380,7 +5408,7 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool theOnTarget)
 {
-	if (theIsBite && mSeedType == SEED_SOLAR_SAGE && mState == STATE_DOINGSPECIAL) return 0;
+	if (theIsBite && theAttacker && mSeedType == SEED_SOLAR_SAGE && TriggerSolarSage(theAttacker)) return 0;
 	if (theIsBite && BonkActive()) return 0;
 	if (theIsBite && mSeedType == SEED_ICEBERG_LETTUCE && TriggerIceberg(theAttacker)) return 0;
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);

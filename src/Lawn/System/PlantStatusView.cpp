@@ -1,3 +1,4 @@
+#include "SolarSageSideTable.h"
 #include "PlantStatusView.h"
 #include "BattleHud.h"
 #include "LawnEnvironment.h"
@@ -74,7 +75,8 @@ void CaptureInto(Board& board, std::vector<PlantEntry>& entries)
 	std::array<bool, MaxPlants> seen{};
 	for (Plant* plant : board.mPlants)
 	{
-		if (!plant->mVisible || !plant->IsInPlay() || plant->NotOnGround() ||
+		if (SolarSageSideTable::Locked(plant->mSeedType, plant->mState) ||
+			!plant->mVisible || !plant->IsInPlay() || plant->NotOnGround() ||
 			plant->mPlantHealth <= 0 || plant->mPlantCol < 0 || plant->mPlantCol >= MAX_GRID_SIZE_X ||
 			plant->mRow < 0 || plant->mRow >= MAX_GRID_SIZE_Y || plant->mSeedType >= NUM_SEED_TYPES ||
 			plant->mSeedType < 0 || plant->mSeedType == SEED_INSTANT_COFFEE)

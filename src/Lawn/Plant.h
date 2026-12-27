@@ -343,6 +343,7 @@ public:
 	void                    UpdateLightningReed();
 	void                    UpdateSnapdragon();
     void                    UpdateSolarSage();
+    bool                    TriggerSolarSage(Zombie* attacker);
 	bool                    IsSnapdragonBurstReady() const;
 	bool                    BonkActive() const { return mSeedType == SEED_BONKCHOY && mBonkAction >= FlurryStart; }
 	void                    UpdateBonk(bool advance);

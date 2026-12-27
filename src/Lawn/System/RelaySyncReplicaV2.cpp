@@ -1,3 +1,4 @@
+#include "SolarSageSideTable.h"
 #include "RelaySyncReplicaV2.h"
 #include "RelaySyncEncoderV2.h"
 
@@ -2988,6 +2989,7 @@ void ReplicaWorld::BuildPlantStatusEntries(std::vector<PlantStatusView::PlantEnt
 	for (const auto& [_, p] : mPlants)
 	{
 		if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row)) continue;
+		if (SolarSageSideTable::Locked(static_cast<SeedType>(p.seedType), static_cast<PlantState>(p.actionTag))) continue;
 		PlantStatusView::PlantEntry e{};
 		e.id = p.id;
 		e.seed = static_cast<SeedType>(p.seedType);
@@ -5076,6 +5078,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			const auto effective = (p.seedType == SEED_IMITATER && p.imitaterType < NUM_SEEDS_IN_CHOOSER)
 				? static_cast<SeedType>(p.imitaterType) : static_cast<SeedType>(p.seedType);
 			if (effective == SEED_INSTANT_COFFEE) continue;
+			if (SolarSageSideTable::Locked(static_cast<SeedType>(p.seedType), static_cast<PlantState>(p.actionTag))) continue;
 			auto& cell = plantCells[p.row][p.col];
 			if (p.layer == 0 || effective == SEED_FLOWERPOT || effective == SEED_LILYPAD) { if (!cell.carrier) cell.carrier = &p; }
 			else if (p.layer == 2 || effective == SEED_PUMPKINSHELL) { if (!cell.pumpkin) cell.pumpkin = &p; }

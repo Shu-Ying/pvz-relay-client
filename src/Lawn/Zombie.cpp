@@ -7080,6 +7080,7 @@ void Zombie::UpdateExplorer()
         {
             if (plant->mSeedType == SEED_SOLAR_SAGE)
             {
+                if (plant->TriggerSolarSage(this)) return;
                 auto* state = SolarSageSideTable::Find(mBoard);
                 const auto id = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(plant));
                 if (!state || !state->casts.contains(id) || state->casts.at(id).age < 40 ||
@@ -9841,17 +9842,8 @@ bool Zombie::CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType)
 	if (thePlant && theAttackType == ATTACKTYPE_CHEW && thePlant->BonkActive() &&
 		mZombieType != ZOMBIE_GARGANTUAR && mZombieType != ZOMBIE_REDEYE_GARGANTUAR &&
 		mZombieType != ZOMBIE_ZAMBONI && mZombieType != ZOMBIE_CATAPULT && mZombieType != ZOMBIE_BOSS) return false;
-	if (thePlant && thePlant->mSeedType == SEED_SOLAR_SAGE)
-    {
-        if (SolarSageSideTable::Locked(thePlant->mSeedType, thePlant->mState)) return false;
-        // A lit torch reaches the tile before the walker's centre.
-        if (mZombieType == ZOMBIE_EXPLORER && mExplorer.lit)
-        {
-            const auto r = GetZombieRect();
-            if (std::abs(r.mX + r.mWidth / 2 - thePlant->mX - 40) >
-                ActiveGameConfig::Int("solar_sage.triggerRadiusPx", 45, 1, 800)) return false;
-        }
-    }
+	if (thePlant && SolarSageSideTable::Locked(thePlant->mSeedType, thePlant->mState))
+		return false;
     if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE &&
 		(thePlant->mState == STATE_ICEBERG_WINDUP || thePlant->mState == STATE_ICEBERG_RELEASE))
 		return false;
@@ -10055,6 +10047,9 @@ void Zombie::SquishAllInSquare(int theX, int theY, ZombieAttackType theAttackTyp
 				if (aPlant->SpikeweedResistCrush())
 					continue;
 			}
+
+			if ((aIsGargantuar || theAttackType == ATTACKTYPE_DRIVE_OVER) && aPlant->TriggerSolarSage(this))
+				continue;
 
 			if (aIsGargantuar && aPlant->HasArmor())
 			{
@@ -10855,7 +10850,7 @@ void Zombie::AddNewspaperBiteStack()
 
 void Zombie::EatPlant(Plant* thePlant)
 {
-	if (thePlant && (thePlant->BonkActive() || (thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))))
+	if (thePlant && (thePlant->TriggerSolarSage(this) || thePlant->BonkActive() || (thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))))
 	{
 		StopEating();
 		return;

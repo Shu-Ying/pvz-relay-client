@@ -95,7 +95,7 @@ namespace
         case SEED_SOLAR_SAGE:
             return theStars == 0 ? theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_ONE", "Gather Light - Seed cooldown reduced by 15%.")
                 : theStars == 1 ? theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_TWO", "Twin Blessing - Purify two. The second grants 25 more sun. Smite deals 700 and slows by 40% for 2s.")
-                : theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_THREE", "Crown of Light - Purify the two toughest foes in a 3x3 area. Smite stays on this tile.");
+                : theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_THREE", "Crown of Light - On contact, a beam purifies up to 3 in a 3x3 area, main foes first by health plus armor. Sun caps at 175 (125+25+25). Smite stays on this tile.");
         case SEED_SNAPDRAGON:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_ONE", "Scorching Breath - Attack speed +12%.")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_TWO", "Flame Resonance - +5% base Burn buildup. +15% damage to zombies already Burning, Poisoned, or Shocked.")
@@ -1128,7 +1128,7 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	{
 	case SEED_SOLAR_SAGE:
         aDescription = mApp->GetString("SOLAR_SAGE_DESCRIPTION",
-            "Solar Sage can float on water. After 0.25s, contact purifies one zombie for 125 sun or smites an immune foe for 400 damage and refunds 50 sun.\n{SHORTLINE}{KEYWORD}Score: {STAT}No direct sun. Summons grant no rewards.\n{SHORTLINE}{FLAVOR}She teaches the restless to sit still. Her pupils rarely stay for a second lesson.");
+            "Solar Sage can float on water. At every rank she arms in 0.25s and waits for contact on her tile. At base rank she purifies one zombie for 125 sun or smites an immune foe for 400 damage and refunds 50 sun.\n{SHORTLINE}{KEYWORD}Score: {STAT}No direct sun. Summons grant no rewards.\n{SHORTLINE}{FLAVOR}She teaches the restless to sit still. Her pupils rarely stay for a second lesson.");
         break;
     case SEED_SNAPDRAGON:
         aDescription = mApp->GetString("SNAPDRAGON_DESCRIPTION",

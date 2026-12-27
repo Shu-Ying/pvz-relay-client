@@ -27,14 +27,14 @@ constexpr bool InRange(int dx, int dy, int radius, int cols, int rows)
     return dy >= -rows && dy <= rows && dx >= -radius - 80 * cols && dx <= radius + 80 * cols;
 }
 
-constexpr int Limit(int rank, int base = 1, int extra = 1, int precision = 2)
+constexpr int Limit(int rank, int base = 1, int extra = 1, int precision = 3)
 {
-    return std::min({2, base + (rank >= 2 ? extra : 0), rank >= 3 ? precision : 2});
+    return rank >= 3 ? std::clamp(precision, 1, 3) : rank == 2 ? std::clamp(base + extra, 1, 2) : 1;
 }
 
 constexpr int Reward(bool score, bool enabled, bool derived, int amount, int spent, int cap)
 {
-    return derived || (score && !enabled) ? 0 : std::clamp(amount, 0, std::max(0, std::min(150, cap) - spent));
+    return derived || (score && !enabled) ? 0 : std::clamp(amount, 0, std::max(0, std::min(175, cap) - spent));
 }
 
 struct Pick
@@ -51,7 +51,7 @@ struct Cast
     int rank = 0;
     bool smite = false;
     bool fired = false;
-    std::array<Pick, 2> targets{};
+    std::array<Pick, 3> targets{};
     int count = 0;
 
     void Consider(Pick next, int limit, bool prioritizeMain)
@@ -64,7 +64,7 @@ struct Cast
                 break;
         }
         if (pos >= limit) return;
-        if (!pos && count && limit > 1) targets[1] = targets[0];
+        for (int i = std::min(count, limit - 1); i > pos; --i) targets[i] = targets[i - 1];
         targets[pos] = next;
         count = std::min(count + 1, limit);
     }

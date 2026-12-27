@@ -15141,7 +15141,8 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 
 	for (Plant* aPlant : mPlants)
 	{
-		if (aPlant->mDead || aPlant->mSquished || !aPlant->mVisible || !aPlant->mIsOnBoard ||
+		if (SolarSageSideTable::Locked(aPlant->mSeedType, aPlant->mState) ||
+			aPlant->mDead || aPlant->mSquished || !aPlant->mVisible || !aPlant->mIsOnBoard ||
 			aPlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
 			aPlant->mPlantHealth <= 0 || aPlant->mPlantMaxHealth <= 0)
 		{
