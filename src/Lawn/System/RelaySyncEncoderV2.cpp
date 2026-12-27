@@ -2277,6 +2277,17 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 			gridHp = g->mGridItemReanimID != ReanimationID::REANIMATIONID_NULL
 				? ClampU16(g->mGridItemCounter + 1000) : 0;
 		}
+		else if (g->mGridItemType == GRIDITEM_GRAVESTONE && g->IsDestructibleGraveStone())
+		{
+			const uint8_t wireVariant = g->mGraveStone.mVariant == GRAVE_VARIANT_ANCIENT_EGYPT
+				? GridGraveWireEgyptDestructible : 0u;
+			gridAux = EncodeDestructibleGraveAux(
+				wireVariant,
+				g->GetGraveStoneDamageStage(),
+				g->mGridItemCounter,
+				g->mGraveStone.mHitFlashTicks > 0);
+			gridHp = EncodeDestructibleGraveHpBp(g->mGraveStone.mHp, g->mGraveStone.mMaxHp);
+		}
 		else if (g->mGridItemType == GRIDITEM_GROUND_ARMOR)
 		{
 			const auto& a = g->mGroundArmor;

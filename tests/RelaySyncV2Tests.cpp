@@ -1,5 +1,6 @@
 // Standalone Windows Release regression tests. No benchmark hooks in the shipping executable.
 #include "Lawn/Board.h"
+#include "Lawn/Challenge.h"
 #include "Lawn/Plant.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/CursorObject.h"
@@ -10,8 +11,10 @@
 #include "Lawn/LawnMower.h"
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/RelayCoopStream.h"
+#include "Lawn/System/EgyptGravestoneSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PuppeteerSideTable.h"
+#include "Lawn/System/SnapdragonSideTable.h"
 #include "Lawn/System/PuppeteerVisuals.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
@@ -5129,6 +5132,579 @@ int main(int argc, char** argv)
 				CHECK(!ss.puppetSpawnPending && sandbox.PrototypeVulnerable() && ss.window > 0);
 				app->mGameScene = prevScene;
 				std::puts("Stage3PuppeteerRegressionTests passed (R2-2/R2-3/R2-4/R2-8/R3-3/R3-4)");
+			}
+			// Ancient Egypt Batch A live-Board combat, isolation, armor avoidance, anti-farm & 10B GridOp sync tests
+			{
+				CaptureFixture f(*app);
+				Board& b = f.board;
+				app->mBoard = &b;
+				b.mPlants.DataArrayFreeAll();
+				b.mZombies.DataArrayFreeAll();
+				b.mProjectiles.DataArrayFreeAll();
+				b.mGridItems.DataArrayFreeAll();
+				b.mCoins.DataArrayFreeAll();
+				b.mBackground = BackgroundType::BACKGROUND_1_DAY;
+				for (int x = 0; x < MAX_GRID_SIZE_X; ++x)
+					for (int y = 0; y < MAX_GRID_SIZE_Y; ++y)
+						b.mGridSquareType[x][y] = (y < 5) ? GRIDSQUARE_GRASS : GRIDSQUARE_NONE;
+
+				// 1) CanSpawnAt: cols 0..3 permanently forbidden; cols 4..8 allowed only on empty grass
+				for (int c = 0; c <= 3; ++c)
+					CHECK(!EgyptGravestoneSystem::CanSpawnAt(b, c, 2));
+				CHECK(EgyptGravestoneSystem::CanSpawnAt(b, 5, 2));
+
+				Plant* blocker = b.mPlants.DataArrayAlloc();
+				blocker->mPlantCol = 5;
+				blocker->mRow = 2;
+				blocker->mSeedType = SEED_PEASHOOTER;
+				blocker->mX = b.GridToPixelX(5, 2);
+				blocker->mY = b.GridToPixelY(5, 2);
+				CHECK(!EgyptGravestoneSystem::CanSpawnAt(b, 5, 2));
+				blocker->mDead = true;
+				b.mPlants.DataArrayFree(blocker);
+				CHECK(EgyptGravestoneSystem::CanSpawnAt(b, 5, 2));
+
+				// 2) Rising Egypt gravestone (<100): blocks PlaceGroundArmorPiece, does NOT block straight pea
+				GridItem* grave = b.mGridItems.DataArrayAlloc();
+				grave->mApp = app.get();
+				grave->mBoard = &b;
+				grave->mGridItemType = GRIDITEM_GRAVESTONE;
+				grave->mGridItemState = GRIDITEM_STATE_NORMAL;
+				grave->mGridX = 6;
+				grave->mGridY = 2;
+				grave->mGridItemCounter = 50; // rising
+				grave->mGraveStone = {};
+				grave->mGraveStone.mHp = 350;
+				grave->mGraveStone.mMaxHp = 350;
+				grave->mGraveStone.mVariant = GRAVE_VARIANT_ANCIENT_EGYPT;
+				grave->mGraveStone.mFlags = static_cast<uint8_t>(GRAVE_FLAG_DESTRUCTIBLE | GRAVE_FLAG_NO_ENDWAVE_SPAWN);
+				CHECK(!EgyptGravestoneSystem::CanSpawnAt(b, 6, 2));
+				CHECK(!grave->IsDestructibleGraveStoneActive());
+
+				// PlaceGroundArmorPiece at (6, 2) must avoid the rising gravestone tile (places on adjacent tile instead)
+				CHECK(b.PlaceGroundArmorPiece(6, 2, HELMTYPE_TRAFFIC_CONE, SHIELDTYPE_NONE, 370, 370));
+				CHECK(b.GetActiveGroundArmorAt(6, 2) == nullptr);
+				for (GridItem* it : b.mGridItems)
+					if (it && it->mGridItemType == GRIDITEM_GROUND_ARMOR) it->GridItemDie();
+
+				// Peashooter at col 2, row 2: ignores rising Egypt gravestone (<100), targets settled Egypt gravestone (==100)
+				auto& shooter = f.AddPlant(SEED_PEASHOOTER);
+				shooter.mBoard = &b;
+				shooter.mApp = app.get();
+				shooter.mWidth = 80;
+				shooter.mHeight = 80;
+				shooter.mPlantCol = 2;
+				shooter.mRow = 2;
+				shooter.mX = b.GridToPixelX(2, 2);
+				shooter.mY = b.GridToPixelY(2, 2);
+				CHECK(shooter.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+
+				// Rising gravestone does not block pea (no zombie overlapping -> pea stays alive, grave untouched)
+				Projectile* pea1 = b.mProjectiles.DataArrayAlloc();
+				pea1->mApp = app.get();
+				pea1->mBoard = &b;
+				pea1->mProjectileType = PROJECTILE_PEA;
+				pea1->mMotionType = MOTION_STRAIGHT;
+				pea1->mRow = 2;
+				pea1->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+				pea1->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+				pea1->mX = static_cast<int>(pea1->mPosX);
+				pea1->mY = static_cast<int>(pea1->mPosY);
+				pea1->mWidth = 28;
+				pea1->mHeight = 28;
+				pea1->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+				pea1->CheckForCollision();
+				CHECK(!pea1->mDead);
+				CHECK(grave->mGraveStone.mHp == 350);
+				pea1->Die();
+
+				// Zombie slightly behind the gravestone's front edge (+8) in col 6, row 2
+				auto& behindZ = f.AddZombie(ZOMBIE_NORMAL);
+				behindZ.mApp = app.get();
+				behindZ.mBoard = &b;
+				behindZ.mVisible = true;
+				behindZ.mRow = 2;
+				behindZ.mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 5);
+				behindZ.mPosY = static_cast<float>(b.GridToPixelY(6, 2));
+				behindZ.mX = static_cast<int>(behindZ.mPosX);
+				behindZ.mY = static_cast<int>(behindZ.mPosY);
+				behindZ.mBodyHealth = 200;
+				behindZ.mBodyMaxHealth = 200;
+				behindZ.mHasHead = true;
+				behindZ.mZombieRect = Rect(36, 0, 42, 115);
+
+				// 3) Settled Egypt gravestone (==100): blocks non-piercing straight pea before zombie behind
+				grave->mGridItemCounter = 100;
+				CHECK(grave->IsDestructibleGraveStoneActive());
+				const int sunBefore = b.mSunMoney;
+				Projectile* pea2 = b.mProjectiles.DataArrayAlloc();
+				pea2->mApp = app.get();
+				pea2->mBoard = &b;
+				pea2->mProjectileType = PROJECTILE_PEA;
+				pea2->mMotionType = MOTION_STRAIGHT;
+				pea2->mRow = 2;
+				pea2->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+				pea2->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+				pea2->mX = static_cast<int>(pea2->mPosX);
+				pea2->mY = static_cast<int>(pea2->mPosY);
+				pea2->mWidth = 28;
+				pea2->mHeight = 28;
+				pea2->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+				pea2->CheckForCollision();
+				CHECK(pea2->mDead);
+				CHECK(grave->mGraveStone.mHp == 330);
+				CHECK(grave->mGraveStone.mHitFlashTicks > 0);
+				CHECK(behindZ.mBodyHealth == 200); // blocked!
+				CHECK(b.mSunMoney == sunBefore);
+
+				// 4) True piercing projectiles (Cactus spike & Barrage pea) pass through settled Egypt gravestone WITHOUT consuming pierce budget
+				Projectile* pierceSpike = b.mProjectiles.DataArrayAlloc();
+				pierceSpike->mApp = app.get();
+				pierceSpike->mBoard = &b;
+				pierceSpike->mSourcePlant = SEED_CACTUS;
+				pierceSpike->mProjectileType = PROJECTILE_SPIKE;
+				pierceSpike->mMotionType = MOTION_STRAIGHT;
+				pierceSpike->mRow = 2;
+				pierceSpike->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+				pierceSpike->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+				pierceSpike->mX = static_cast<int>(pierceSpike->mPosX);
+				pierceSpike->mY = static_cast<int>(pierceSpike->mPosY);
+				pierceSpike->mWidth = 28;
+				pierceSpike->mHeight = 28;
+				pierceSpike->remainingPierces = 2;
+				pierceSpike->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+				behindZ.mPosX = static_cast<float>(b.GridToPixelX(8, 2)); // move zombie out of overlap
+				behindZ.mX = static_cast<int>(behindZ.mPosX);
+				pierceSpike->CheckForCollision();
+				CHECK(!pierceSpike->mDead);
+				CHECK(pierceSpike->remainingPierces == 2); // NOT decremented by gravestone!
+				CHECK(grave->mGraveStone.mHp == 310);
+				pierceSpike->Die();
+
+				// P1-1: Tall Cactus anti-air spike (DAMAGES_FLYING only) must NOT be blocked by ground Egypt gravestone
+				{
+					Projectile* antiAir = b.mProjectiles.DataArrayAlloc();
+					antiAir->mApp = app.get();
+					antiAir->mBoard = &b;
+					antiAir->mSourcePlant = SEED_CACTUS;
+					antiAir->mProjectileType = PROJECTILE_SPIKE;
+					antiAir->mMotionType = MOTION_STRAIGHT;
+					antiAir->mRow = 2;
+					antiAir->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+					antiAir->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+					antiAir->mX = static_cast<int>(antiAir->mPosX);
+					antiAir->mY = static_cast<int>(antiAir->mPosY);
+					antiAir->mWidth = 28;
+					antiAir->mHeight = 28;
+					antiAir->mDamageRangeFlags = (1u << DAMAGES_FLYING);
+					antiAir->CheckForCollision();
+					CHECK(!antiAir->mDead);
+					CHECK(grave->mGraveStone.mHp == 310); // untouched!
+					antiAir->Die();
+				}
+
+				// P1-2a: 3-star Repeater volley pea (remainingPierces > 0) MUST be blocked by settled Egypt gravestone
+				{
+					Projectile* repPea = b.mProjectiles.DataArrayAlloc();
+					repPea->mApp = app.get();
+					repPea->mBoard = &b;
+					repPea->mSourcePlant = SEED_REPEATER;
+					repPea->mProjectileType = PROJECTILE_PEA;
+					repPea->mMotionType = MOTION_STRAIGHT;
+					repPea->mRow = 2;
+					repPea->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+					repPea->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+					repPea->mX = static_cast<int>(repPea->mPosX);
+					repPea->mY = static_cast<int>(repPea->mPosY);
+					repPea->mWidth = 28;
+					repPea->mHeight = 28;
+					repPea->remainingPierces = 1;
+					repPea->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+					repPea->CheckForCollision();
+					CHECK(repPea->mDead); // blocked!
+					CHECK(grave->mGraveStone.mHp == 290);
+				}
+
+				// P1-2b: Barrage Fireball pierces gravestone WITHOUT consuming mBarrageHitsLeft and WITHOUT illegal splash
+				{
+					GridItem* adjGrave = b.mGridItems.DataArrayAlloc();
+					adjGrave->mApp = app.get();
+					adjGrave->mBoard = &b;
+					adjGrave->mGridItemType = GRIDITEM_GRAVESTONE;
+					adjGrave->mGridItemState = GRIDITEM_STATE_NORMAL;
+					adjGrave->mGridX = 7;
+					adjGrave->mGridY = 2;
+					adjGrave->mGridItemCounter = 100;
+					adjGrave->mGraveStone = {};
+					adjGrave->mGraveStone.mHp = 350;
+					adjGrave->mGraveStone.mMaxHp = 350;
+					adjGrave->mGraveStone.mVariant = GRAVE_VARIANT_ANCIENT_EGYPT;
+					adjGrave->mGraveStone.mFlags = static_cast<uint8_t>(GRAVE_FLAG_DESTRUCTIBLE | GRAVE_FLAG_NO_ENDWAVE_SPAWN);
+
+					Projectile* barrageFire = b.mProjectiles.DataArrayAlloc();
+					barrageFire->mApp = app.get();
+					barrageFire->mBoard = &b;
+					barrageFire->mProjectileType = PROJECTILE_FIREBALL;
+					barrageFire->mMotionType = MOTION_STRAIGHT;
+					barrageFire->mRow = 2;
+					barrageFire->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+					barrageFire->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+					barrageFire->mX = static_cast<int>(barrageFire->mPosX);
+					barrageFire->mY = static_cast<int>(barrageFire->mPosY);
+					barrageFire->mWidth = 28;
+					barrageFire->mHeight = 28;
+					barrageFire->mBarrageHitsLeft = 3;
+					barrageFire->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+					barrageFire->CheckForCollision();
+					CHECK(!barrageFire->mDead);
+					CHECK(barrageFire->mBarrageHitsLeft == 3); // NOT decremented!
+					CHECK(grave->mGraveStone.mHp == 250);      // 40 direct fireball dmg
+					CHECK(adjGrave->mGraveStone.mHp == 350);   // NO illegal splash!
+					barrageFire->Die();
+
+					// P1-2c: Normal non-piercing Fireball hits direct grave ONCE (no self-splash) and splashes adjacent grave
+					Projectile* normFire = b.mProjectiles.DataArrayAlloc();
+					normFire->mApp = app.get();
+					normFire->mBoard = &b;
+					normFire->mProjectileType = PROJECTILE_FIREBALL;
+					normFire->mMotionType = MOTION_STRAIGHT;
+					normFire->mRow = 2;
+					normFire->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+					normFire->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 20);
+					normFire->mX = static_cast<int>(normFire->mPosX);
+					normFire->mY = static_cast<int>(normFire->mPosY);
+					normFire->mWidth = 28;
+					normFire->mHeight = 28;
+					normFire->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+					normFire->CheckForCollision();
+					CHECK(normFire->mDead);
+					CHECK(grave->mGraveStone.mHp == 210);     // 40 direct only (not 40+13)
+					CHECK(adjGrave->mGraveStone.mHp < 350);   // splashed!
+					adjGrave->GridItemDie();
+				}
+
+				// P2-2: Vertical upward Starfruit star hits lower gravestone before higher zombie in same column
+				{
+					auto& upperZ = f.AddZombie(ZOMBIE_NORMAL);
+					upperZ.mApp = app.get();
+					upperZ.mBoard = &b;
+					upperZ.mVisible = true;
+					upperZ.mRow = 2;
+					upperZ.mPosX = static_cast<float>(b.GridToPixelX(6, 2));
+					upperZ.mPosY = static_cast<float>(b.GridToPixelY(6, 2) - 25);
+					upperZ.mX = static_cast<int>(upperZ.mPosX);
+					upperZ.mY = static_cast<int>(upperZ.mPosY);
+					upperZ.mBodyHealth = 200;
+					upperZ.mBodyMaxHealth = 200;
+					upperZ.mHasHead = true;
+					upperZ.mZombieRect = Rect(10, 0, 50, 90);
+
+					Projectile* vStar = b.mProjectiles.DataArrayAlloc();
+					vStar->mApp = app.get();
+					vStar->mBoard = &b;
+					vStar->mProjectileType = PROJECTILE_STAR;
+					vStar->mMotionType = MOTION_STAR;
+					vStar->mRow = 2;
+					vStar->mVelX = 0.0f;
+					vStar->mVelY = -3.33f;
+					vStar->mPosX = static_cast<float>(b.GridToPixelX(6, 2) + 25);
+					vStar->mPosY = static_cast<float>(b.GridToPixelY(6, 2) + 30);
+					vStar->mX = static_cast<int>(vStar->mPosX);
+					vStar->mY = static_cast<int>(vStar->mPosY);
+					vStar->mWidth = 28;
+					vStar->mHeight = 28;
+					vStar->mDamageRangeFlags = (1u << DAMAGES_GROUND);
+					vStar->CheckForCollision();
+					CHECK(vStar->mDead);
+					CHECK(grave->mGraveStone.mHp == 190); // lower grave hit first!
+					CHECK(upperZ.mBodyHealth == 200);     // higher zombie untouched!
+					upperZ.mDead = true;
+				}
+
+				// Restore grave HP to 310 for GridOp snapshot assertion below
+				grave->mGraveStone.mHp = 310;
+				behindZ.mDead = true;
+
+				// Now with no zombies in row, Peashooter idle-targets the settled Egypt gravestone
+				CHECK(shooter.FindTargetGroundArmor(2, WEAPON_PRIMARY) == grave);
+				shooter.mDead = true;
+
+				// 5) RelayWavesCleared unblocked by Egypt gravestones (GRAVE_FLAG_NO_ENDWAVE_SPAWN)
+				b.mNumWaves = 10;
+				b.mCurrentWave = 10;
+				b.mRiseFromGraveCounter = 200;
+				CHECK(b.CountSpawnableGraveStones() == 0);
+				CHECK(b.RelayWavesCleared());
+
+				// 6) 10B GridOp encoding: Egypt vs classic gravestone
+				GridItem* classicGrave = b.mGridItems.DataArrayAlloc();
+				classicGrave->mApp = app.get();
+				classicGrave->mBoard = &b;
+				classicGrave->mGridItemType = GRIDITEM_GRAVESTONE;
+				classicGrave->mGridItemState = GRIDITEM_STATE_GRAVESTONE_SPECIAL;
+				classicGrave->mGridX = 7;
+				classicGrave->mGridY = 1;
+				classicGrave->mGridItemCounter = 100;
+				CHECK(!classicGrave->IsDestructibleGraveStone());
+				CHECK(!classicGrave->IsNoSpawnGraveStone());
+
+				f.Sample(200, true);
+				CHECK(f.decoded.grid_and_fx.has_value());
+				bool sawEgyptOp = false, sawClassicOp = false;
+				for (const auto& op : f.decoded.grid_and_fx->grid_ops)
+				{
+					if (op.kind != GRIDITEM_GRAVESTONE) continue;
+					if (op.col == 6 && op.row == 2)
+					{
+						const auto dec = RelaySyncV2::DecodeDestructibleGraveAux(op.aux);
+						CHECK(dec.destructible && dec.wireVariant == RelaySyncV2::GridGraveWireEgyptDestructible);
+						CHECK(dec.riseCounter == 100 && dec.hitFlash && dec.damageStage == 0);
+						CHECK(op.hp == RelaySyncV2::EncodeDestructibleGraveHpBp(310, 350));
+						sawEgyptOp = true;
+					}
+					else if (op.col == 7 && op.row == 1)
+					{
+						const auto dec = RelaySyncV2::DecodeDestructibleGraveAux(op.aux);
+						CHECK(!dec.destructible);
+						CHECK(op.hp == 100 && op.aux == static_cast<uint16_t>(GRIDITEM_STATE_GRAVESTONE_SPECIAL));
+						sawClassicOp = true;
+					}
+				}
+				CHECK(sawEgyptOp && sawClassicOp);
+
+				// P2-5 & P1-3: Grave Buster rising block, mid-eat grave destruction (0 coins), & Egypt completion (0 coins / Score 0 sun)
+				PlayerInfo testPlayer{};
+				PlayerInfo* prevPlayer = app->mPlayerInfo;
+				app->mPlayerInfo = &testPlayer;
+				b.mChallenge = std::make_unique<Challenge>();
+				b.mChallenge->mApp = app.get();
+				b.mChallenge->mBoard = &b;
+				{
+					grave->mGridItemCounter = 50; // rising
+					CHECK(b.CanPlantAt(6, 2, SEED_GRAVEBUSTER) == PLANTING_NOT_HERE);
+					grave->mGridItemCounter = 100; // settled
+					CHECK(b.CanPlantAt(6, 2, SEED_GRAVEBUSTER) == PLANTING_OK);
+
+					// Mid-eat destruction immediately kills Grave Buster and drops 0 coins
+					auto& busterMid = f.AddPlant(SEED_GRAVEBUSTER);
+					busterMid.mApp = app.get();
+					busterMid.mBoard = &b;
+					busterMid.mPlantCol = 6;
+					busterMid.mRow = 2;
+					busterMid.mX = b.GridToPixelX(6, 2);
+					busterMid.mY = b.GridToPixelY(6, 2);
+					busterMid.mState = STATE_GRAVEBUSTER_EATING;
+					busterMid.mStateCountdown = 120;
+					CHECK(b.DamageDestructibleGridItem(grave, 999, 0U, DamageTag::Normal, false, false));
+					CHECK(grave->mDead);
+					CHECK(busterMid.mDead);
+					CHECK(b.mCoins.mSize == 0);
+
+					// Even if UpdateGraveBuster runs with no grave underneath, it dies cleanly with 0 coins
+					auto& busterOrphan = f.AddPlant(SEED_GRAVEBUSTER);
+					busterOrphan.mApp = app.get();
+					busterOrphan.mBoard = &b;
+					busterOrphan.mPlantCol = 6;
+					busterOrphan.mRow = 2;
+					busterOrphan.mState = STATE_GRAVEBUSTER_EATING;
+					busterOrphan.mStateCountdown = 0;
+					busterOrphan.UpdateGraveBuster();
+					CHECK(busterOrphan.mDead);
+					CHECK(b.mCoins.mSize == 0);
+
+					// Natural Grave Buster completion on Egypt gravestone drops 0 coins (and 0 sun in Score mode even at 3-star)
+					app->mAugmentTestActive = true;
+					app->mAugmentTest.runMode = AugmentTestRunMode::Score;
+					b.mTestRoom.gameMode = RelayClient::GameMode::Score;
+					CHECK(b.IsRelayScoreMode());
+					const int sunScoreBefore = b.mSunMoney;
+					GridItem* egyptEat = b.mGridItems.DataArrayAlloc();
+					egyptEat->mApp = app.get();
+					egyptEat->mBoard = &b;
+					egyptEat->mGridItemType = GRIDITEM_GRAVESTONE;
+					egyptEat->mGridX = 5;
+					egyptEat->mGridY = 2;
+					egyptEat->mGridItemCounter = 100;
+					egyptEat->mGraveStone = { 350, 350, GRAVE_VARIANT_ANCIENT_EGYPT,
+						static_cast<uint8_t>(GRAVE_FLAG_DESTRUCTIBLE | GRAVE_FLAG_NO_ENDWAVE_SPAWN), 0, 0 };
+					auto& busterEat = f.AddPlant(SEED_GRAVEBUSTER);
+					busterEat.mApp = app.get();
+					busterEat.mBoard = &b;
+					busterEat.mPlantCol = 5;
+					busterEat.mRow = 2;
+					busterEat.mX = b.GridToPixelX(5, 2);
+					busterEat.mY = b.GridToPixelY(5, 2);
+					busterEat.mState = STATE_GRAVEBUSTER_EATING;
+					busterEat.mStateCountdown = 0;
+					busterEat.mStarLevelOverride = 3;
+					busterEat.UpdateGraveBuster();
+					CHECK(egyptEat->mDead);
+					CHECK(busterEat.mDead);
+					CHECK(b.mCoins.mSize == 0);
+					CHECK(b.mSunMoney == sunScoreBefore);
+					app->mAugmentTest.runMode = AugmentTestRunMode::Race;
+					app->mAugmentTestActive = false;
+
+					// Single-player Adventure classic gravestone isolation: indestructible, spawnable
+					CHECK(!b.DamageDestructibleGridItem(classicGrave, 999, 0U, DamageTag::Normal, false, false));
+					CHECK(!classicGrave->mDead);
+					CHECK(b.CountSpawnableGraveStones() == 1);
+				}
+
+				// P1-6: IsActiveOnBoard must NOT fall through to stale global theme on Classic room stage;
+				// missing-pak AncientEgypt must NOT flag SEED_GRAVEBUSTER as not recommended
+				{
+					b.mGridItems.DataArrayFreeAll();
+					b.mPlants.DataArrayFreeAll();
+					app->mAugmentTestActive = true;
+					app->mAugmentTest.map = 0; // Classic Day
+					app->mAugmentTest.stage = AugmentTestStage::Standard;
+					app->mAugmentTest.runMode = AugmentTestRunMode::Race;
+					b.InitTestRunMode();
+					MapThemeManager::SetActiveTheme(MapTheme::AncientEgypt); // stale global theme
+					CHECK(!EgyptGravestoneSystem::IsActiveOnBoard(b));
+
+					app->mAugmentTest.map = 5; // Ancient Egypt
+					b.InitTestRunMode();
+					MapThemeManager::Reset(); // simulate missing pak / unloaded custom textures
+					CHECK(EgyptGravestoneSystem::IsActiveOnBoard(b));
+					CHECK((b.SeedNotRecommendedForLevel(SEED_GRAVEBUSTER) & (1u << NOT_RECOMMENDED_NEEDS_GRAVES)) == 0);
+				}
+
+				// P2-6 & P1-5: End-to-end EgyptGravestoneSystem valves on real Board + 0.6x mutator + sandbox hot-switch
+				{
+					b.mGridItems.DataArrayFreeAll();
+					b.mPlants.DataArrayFreeAll();
+					app->mAugmentTestActive = true;
+					app->mAugmentTest.map = 5;
+					app->mAugmentTest.stage = AugmentTestStage::Standard;
+					app->mAugmentTest.runMode = AugmentTestRunMode::Race;
+					app->mAugmentTest.raceDifficulty = 0; // Fast: init=5, maxActive=9, hp=350, rowCap=2
+					app->mAugmentTest.raceStageIndex = 1;
+					b.InitTestRunMode();
+					// Put a plant at (5,2) and ground armor at (6,2) to prove SpawnInitial never overwrites them
+					Plant* guardP = b.mPlants.DataArrayAlloc();
+					guardP->mPlantCol = 5; guardP->mRow = 2; guardP->mSeedType = SEED_PEASHOOTER;
+					GridItem* guardA = b.mGridItems.DataArrayAlloc();
+					guardA->mGridItemType = GRIDITEM_GROUND_ARMOR; guardA->mGridX = 6; guardA->mGridY = 2;
+					guardA->mGroundArmor = {}; guardA->mGroundArmor.mHelmType[0] = HELMTYPE_TRAFFIC_CONE;
+					guardA->mGroundArmor.mHelmHp[0] = 370; guardA->mGroundArmor.mHelmMaxHp[0] = 370;
+
+					EgyptGravestoneSystem::Reset(b);
+					EgyptGravestoneSystem::SpawnInitial(b);
+					const int initCount = EgyptGravestoneSystem::CountAlive(b);
+					CHECK(initCount == 5);
+					std::array<int, 5> rowCounts{};
+					for (GridItem* it : b.mGridItems)
+					{
+						if (!it || it->mDead || !it->IsDestructibleGraveStone()) continue;
+						CHECK(it->mGridX >= 4 && it->mGridX <= 8);
+						CHECK(!(it->mGridX == 5 && it->mGridY == 2));
+						CHECK(!(it->mGridX == 6 && it->mGridY == 2));
+						CHECK(it->mGraveStone.mMaxHp == 350);
+						++rowCounts[it->mGridY];
+					}
+					for (int r = 0; r < 5; ++r)
+						CHECK(rowCounts[r] <= 2);
+
+					// Dynamic waves & endless batches must never exceed maxActive (9)
+					for (int w = 0; w < 20; ++w)
+						EgyptGravestoneSystem::OnWaveSpawned(b, w, (w % 5) == 4);
+					CHECK(EgyptGravestoneSystem::CountAlive(b) <= 9);
+
+					// High-occupancy mutator (VaseDrop) scales Fast init (5 -> 3) & maxActive (9 -> 5)
+					b.mGridItems.DataArrayFreeAll();
+					b.mPlants.DataArrayFreeAll();
+					app->mAugmentTest.stage = AugmentTestStage::VaseDrop;
+					b.InitTestRunMode();
+					EgyptGravestoneSystem::Reset(b);
+					EgyptGravestoneSystem::SpawnInitial(b);
+					CHECK(EgyptGravestoneSystem::CountAlive(b) == 3);
+					for (int w = 0; w < 15; ++w)
+						EgyptGravestoneSystem::OnWaveSpawned(b, w, true);
+					CHECK(EgyptGravestoneSystem::CountAlive(b) <= 5);
+
+					// P1-5: FastForwardTestScoreP4 clears old Race gravestones and respawns P4 (11 x 650 HP, cap 15)
+					app->mAugmentTest.stage = AugmentTestStage::Standard;
+					b.FastForwardTestScoreP4(150000);
+					CHECK(EgyptGravestoneSystem::CountAlive(b) == 11);
+					for (GridItem* it : b.mGridItems)
+						if (it && !it->mDead && it->IsDestructibleGraveStone())
+							CHECK(it->mGraveStone.mMaxHp == 650);
+					for (uint32_t seq = 1; seq <= 15; ++seq)
+						EgyptGravestoneSystem::OnScoreEndlessBatch(b, seq);
+					CHECK(EgyptGravestoneSystem::CountAlive(b) <= 15);
+				}
+
+				// Phase::Prep freeze + 2P ApplyCoopBattleInput SEED_GRAVEBUSTER block + Anti-farm counter assertions
+				{
+					b.mGridItems.DataArrayFreeAll();
+					b.mPlants.DataArrayFreeAll();
+					b.mZombies.DataArrayFreeAll();
+					b.mCoins.DataArrayFreeAll();
+					GridItem* prepGrave = b.mGridItems.DataArrayAlloc();
+					prepGrave->mApp = app.get();
+					prepGrave->mBoard = &b;
+					prepGrave->mGridItemType = GRIDITEM_GRAVESTONE;
+					prepGrave->mGridX = 6;
+					prepGrave->mGridY = 2;
+					prepGrave->mGridItemCounter = 100;
+					prepGrave->mGraveStone = { 350, 350, GRAVE_VARIANT_ANCIENT_EGYPT,
+						static_cast<uint8_t>(GRAVE_FLAG_DESTRUCTIBLE | GRAVE_FLAG_NO_ENDWAVE_SPAWN), 0, 0 };
+
+					// Phase::Prep: plants must NOT idle-target Egypt gravestones
+					app->mAugmentTestActive = true;
+					app->mAugmentTest.runMode = AugmentTestRunMode::Score;
+					b.mTestScorePrep = true;
+					CHECK(b.IsRelayScorePrep());
+					auto& pPea = f.AddPlant(SEED_PEASHOOTER);
+					pPea.mBoard = &b; pPea.mApp = app.get(); pPea.mPlantCol = 2; pPea.mRow = 2;
+					pPea.mX = b.GridToPixelX(2, 2); pPea.mY = b.GridToPixelY(2, 2); pPea.mWidth = 80; pPea.mHeight = 80;
+					CHECK(pPea.FindTargetGroundArmor(2, WEAPON_PRIMARY) == nullptr);
+
+					auto& pStar = f.AddPlant(SEED_STARFRUIT);
+					pStar.mBoard = &b; pStar.mApp = app.get(); pStar.mPlantCol = 2; pStar.mRow = 2;
+					pStar.mX = b.GridToPixelX(2, 2); pStar.mY = b.GridToPixelY(2, 2); pStar.mWidth = 80; pStar.mHeight = 80;
+					bool starHasZ = true;
+					CHECK(!pStar.FindStarFruitTarget(&starHasZ));
+					CHECK(!starHasZ);
+
+					// Anti-farm counters stay 0 after pure obstacle hits/destruction
+					b.mTestScorePrep = false;
+					auto& pSplit = f.AddPlant(SEED_SPLITPEA);
+					auto& pGloom = f.AddPlant(SEED_GLOOMSHROOM);
+					auto& pBonk = f.AddPlant(SEED_BONKCHOY);
+					auto& pReed = f.AddPlant(SEED_LIGHTNING_REED);
+					auto& pSnap = f.AddPlant(SEED_SNAPDRAGON);
+					const PlantID snapId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&pSnap));
+					const int sun0 = b.mSunMoney;
+					CHECK(b.DamageDestructibleGridItem(prepGrave, 100, 0U, DamageTag::Normal, false, false));
+					CHECK(b.DamageDestructibleGridItem(prepGrave, 999, 0U, DamageTag::Normal, false, false));
+					CHECK(prepGrave->mDead);
+					CHECK(b.mSunMoney == sun0);
+					CHECK(b.mCoins.mSize == 0);
+					CHECK(pSplit.frontAssistCounter == 0);
+					CHECK(pGloom.mAttackBurstCounter == 0);
+					CHECK(pStar.starShotCounter == 0);
+					CHECK(pBonk.mBonkEnergy == 0);
+					CHECK(pReed.mReedShotCounter == 0);
+					CHECK(SnapdragonSideTable::GetOrCreate(&b, snapId).burstHitCounter == 0);
+					SnapdragonSideTable::ClearBoard(&b);
+					CHECK(ScoreModeRules::IsPrepLockedInstantCard(SEED_GRAVEBUSTER));
+				}
+
+				app->mAugmentTestActive = false;
+				b.mTestScorePrep = false;
+				b.mChallenge.reset();
+				app->mPlayerInfo = prevPlayer;
+				b.mGridItems.DataArrayFreeAll();
+				b.mZombies.DataArrayFreeAll();
+				b.mProjectiles.DataArrayFreeAll();
+				b.mPlants.DataArrayFreeAll();
+				b.mCoins.DataArrayFreeAll();
+				EgyptGravestoneSystem::Reset(b);
+				MapThemeManager::Reset();
+				std::puts("EgyptBatchACombatAndSyncTests passed");
 			}
 			// Destroying CaptureFixture invokes ~Board() -> ClearBoard().
 		}

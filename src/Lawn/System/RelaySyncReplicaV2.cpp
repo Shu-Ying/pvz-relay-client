@@ -3427,7 +3427,7 @@ void DrawReplicaButter(Sexy::Graphics& lawn, const ReplicaZombie& z, Reanimation
 	PvzpDrawImageScaledF(&lawn, IMAGE_REANIM_CORNPULT_BUTTER_SPLAT, bx, by, scale, scale);
 }
 
-void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool roof, bool night, uint32_t tick)
+void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool roof, bool night, uint32_t tick, MapTheme remoteTheme)
 {
 	if (item.kind >= GridKindPotatoScorch)
 		return;
@@ -3437,9 +3437,23 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 	switch (item.kind)
 	{
 	case GRIDITEM_GRAVESTONE:
+	{
+		const auto decoded = DecodeDestructibleGraveAux(item.aux);
+		if (decoded.destructible && decoded.wireVariant == GridGraveWireEgyptDestructible)
+		{
+			if (decoded.riseCounter > 0)
+			{
+				GridItem::DrawEgyptGraveStoneVisual(
+					&g, x, y, decoded.riseCounter, decoded.damageStage, 0, decoded.hitFlash,
+					remoteTheme == MapTheme::AncientEgypt,
+					item.col + item.row * 3, 0, 0, item.row, GRIDITEM_STATE_NORMAL);
+			}
+			break;
+		}
 		if (IMAGE_TOMBSTONES) g.DrawImageCel(IMAGE_TOMBSTONES, x, y, cel);
 		if (IMAGE_TOMBSTONE_MOUNDS) g.DrawImageCel(IMAGE_TOMBSTONE_MOUNDS, x, y, cel);
 		break;
+	}
 	case GRIDITEM_CRATER:
 	{
 		const bool fading = item.hp < 9000;
@@ -4418,7 +4432,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			};
 
 			for (auto* item : drawSet.grid[row])
-				if (item->kind != GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick);
+				if (item->kind != GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick, MapThemeManager::FromUint8(effectiveRemoteTheme));
 
 			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
 			{
@@ -4478,7 +4492,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 
 			for (auto* item : drawSet.grid[row])
-				if (item->kind == GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick);
+				if (item->kind == GRIDITEM_LADDER) DrawGrid(lawn, *item, pool, roof, night, mLastBoardTick, MapThemeManager::FromUint8(effectiveRemoteTheme));
 
 			auto& zs = rowZombies[row];
 			std::sort(zs.begin(), zs.end(), [](const ReplicaZombie* a, const ReplicaZombie* b) {

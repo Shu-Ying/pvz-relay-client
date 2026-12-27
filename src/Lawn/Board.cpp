@@ -2,6 +2,7 @@
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/ExtensionPlants.h"
+#include "System/EgyptGravestoneSystem.h"
 #include "System/MapThemeManager.h"
 #include "System/PuppeteerSideTable.h"
 #include "System/SnapdragonSideTable.h"
@@ -309,6 +310,7 @@ Board::~Board()
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
 	Chat::Close(*this);
 }
@@ -327,6 +329,7 @@ void Board::DisposeBoard()
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
@@ -375,7 +378,7 @@ bool Board::RelayWavesCleared()
 	// The ice trap suppresses sky/pool spawns only if it lasts through the countdown.
 	if ((StageHasRoof() || StageHasPool()) && mIceTrapCounter < mRiseFromGraveCounter)
 		return false;
-	return StageHasPool() || GetGraveStonesCount() == 0;
+	return StageHasPool() || CountSpawnableGraveStones() == 0;
 }
 
 bool Board::AreEnemyZombiesOnScreen()
@@ -1502,6 +1505,20 @@ void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int the
 	}
 }
 
+static MapTheme ResolveSandboxMapTheme(const Board& board)
+{
+	if (!board.mApp)
+		return MapTheme::Classic;
+	const bool aOverrideStageMap = board.HasWaterwayTracks() || board.HasFullPool() ||
+		board.IsBossTestStage() || board.HasColumnMutator();
+	MapTheme aTheme = aOverrideStageMap
+		? MapTheme::Classic
+		: AugmentTestSetup::EffectiveSandboxMapTheme(board.mApp->mAugmentTest.map, board.mApp->mAugmentTest.stage);
+	if (board.HasLightningNight() && aTheme == MapTheme::AncientEgypt)
+		aTheme = MapTheme::Classic;
+	return aTheme;
+}
+
 void Board::InitZombieWaves()
 {
 	memset(mZombieAllowed, false, sizeof(mZombieAllowed));
@@ -1518,7 +1535,8 @@ void Board::InitZombieWaves()
 				const int aMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
 				const uint64_t aSeed = 9467ULL ^ (static_cast<uint64_t>(aTestScoreStage) * 0x9e3779b97f4a7c15ULL);
 				mCustomWaveSpawns = ScoreModeRules::GenerateStageWaves(
-					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed);
+					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed,
+					MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this)));
 				mNumWaves = std::min(static_cast<int>(mCustomWaveSpawns.size()), MAX_ZOMBIE_WAVES);
 				for (int w = 0; w < mNumWaves; ++w)
 				{
@@ -1948,6 +1966,7 @@ void Board::InitLevel()
 	mPrevBoardResult = mApp->mBoardResult;
 
 	GameMode aGameMode = mApp->mGameMode;
+	EgyptGravestoneSystem::Reset(*this);
 	if (aGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM && aGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
 		mApp->mMusic->StopAllMusic();
@@ -1956,17 +1975,11 @@ void Board::InitLevel()
 	{
 		constexpr int aTestLevels[] = {7, 11, 21, 31, 41};
 		const int aBaseMap = AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map);
-		const bool aOverrideStageMap = HasWaterwayTracks() || HasFullPool() || IsBossTestStage() || HasColumnMutator();
 		if (HasWaterwayTracks())
 			mLevel = aTestLevels[0];
 		else
 			mLevel = HasFullPool() ? 21 : (IsBossTestStage() || HasColumnMutator()) ? 41 : aTestLevels[aBaseMap];
-		const MapTheme aSandboxTheme = aOverrideStageMap
-			? MapTheme::Classic
-			: AugmentTestSetup::EffectiveSandboxMapTheme(mApp->mAugmentTest.map, mApp->mAugmentTest.stage);
-		MapThemeManager::SetActiveTheme((HasLightningNight() && aSandboxTheme == MapTheme::AncientEgypt)
-			? MapTheme::Classic
-			: aSandboxTheme);
+		MapThemeManager::SetActiveTheme(ResolveSandboxMapTheme(*this));
 	}
 	else if (mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage)
 	{
@@ -3910,6 +3923,7 @@ void Board::StartLevel()
 		PlaceGoldenSunflower();
 	if (HasRelayPortalMutator())
 		PlaceRelayPortals();
+	EgyptGravestoneSystem::SpawnInitial(*this);
 	SelectChosenPlant();
 	mCoinBankFadeCount = 0;
 	mApp->mLastLevelStats->Reset();
@@ -5248,15 +5262,22 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 		return PlantingReason::PLANTING_OK;
 	}
 
-	bool aHasGrave = GetGraveStoneAt(theGridX, theGridY);
+	GridItem* aGrave = GetGraveStoneAt(theGridX, theGridY);
 	if (theSeedType == SeedType::SEED_GRAVEBUSTER)
 	{
 		if (aPlantOnLawn.mNormalPlant)
 		{
 			return PlantingReason::PLANTING_NOT_HERE;
 		}
-
-		return aHasGrave ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_ONLY_ON_GRAVES;
+		if (!aGrave)
+		{
+			return PlantingReason::PLANTING_ONLY_ON_GRAVES;
+		}
+		if (aGrave->IsDestructibleGraveStone() && aGrave->mGridItemCounter < 100)
+		{
+			return PlantingReason::PLANTING_NOT_HERE;
+		}
+		return PlantingReason::PLANTING_OK;
 	}
 	if (theSeedType == SeedType::SEED_INSTANT_COFFEE)
 	{
@@ -5267,7 +5288,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 
 		return CoffeeTargetAt(theGridX, theGridY) ? PLANTING_OK : PLANTING_NEEDS_SLEEPING;
 	}
-	if (aHasGrave)
+	if (aGrave)
 	{
 		return Plant::IsFlying(theSeedType) ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_NOT_ON_GRAVE;
 	}
@@ -6707,6 +6728,8 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 			packet.mSlotMachineFlipTicks > 0 || packet.mSlotMachineCountDown > 0 || !packet.PlantingRequirementsMet())
 			return Result::CardUnavailable;
 		const auto seed = packet.mPacketType == SEED_IMITATER ? packet.mImitaterType : packet.mPacketType;
+		if (IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(seed))
+			return Result::CardUnavailable;
 		row = plantingRow(seed, col, row, 8);
 		if (CheckPlantingClick(*this, col, row, seed) != PLANTING_OK)
 			return Result::InvalidTarget;
@@ -6733,6 +6756,8 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		const int col = static_cast<uint8_t>(thePayload[5]);
 		const auto seed = coin->mUsableSeedType == SEED_IMITATER ? coin->mUsableSeedImitater : coin->mUsableSeedType;
 		if (!IsChooserSeed(seed) || seed == SEED_IMITATER)
+			return Result::CardUnavailable;
+		if (IsRelayScorePrep() && ScoreModeRules::IsPrepLockedInstantCard(seed))
 			return Result::CardUnavailable;
 		const int row = plantingRow(seed, col, static_cast<uint8_t>(thePayload[6]), 7);
 		if (CheckPlantingClick(*this, col, row, seed) != PLANTING_OK)
@@ -9443,7 +9468,8 @@ void Board::SpawnZombiesFromGraves()
 	{
 		if (aGridItem->mDead)
 			continue;
-		if (aGridItem->mGridItemType != GridItemType::GRIDITEM_GRAVESTONE || aGridItem->mGridItemCounter < 100)
+		if (aGridItem->mGridItemType != GridItemType::GRIDITEM_GRAVESTONE || aGridItem->mGridItemCounter < 100 ||
+			aGridItem->IsNoSpawnGraveStone())
 		{
 			continue;
 		}
@@ -9623,7 +9649,13 @@ void Board::SpawnZombieWave()
 		}
 	}
 
-	if (mCurrentWave == mNumWaves - 1 && !mApp->IsContinuousChallenge() && !IsRelayScoreMode())
+	if (!IsRelayZombossStage() && !IsRelayScoreEndless())
+	{
+		EgyptGravestoneSystem::OnWaveSpawned(*this, mCurrentWave, IsFlagWave(mCurrentWave));
+	}
+
+	if (mCurrentWave == mNumWaves - 1 && !mApp->IsContinuousChallenge() && !IsRelayScoreMode() &&
+		!EgyptGravestoneSystem::IsActiveOnBoard(*this))
 	{
 		mRiseFromGraveCounter = 200;
 	}
@@ -10318,10 +10350,19 @@ void Board::InitTestRunMode()
 	mTestRoom.hasStage = true;
 	mTestRoom.stage.map = static_cast<RelayClient::StageMap>(AugmentTestSetup::BaseTerrainMap(setup.map));
 	mStageSunDropCount = 0;
-	mTestRoom.stage.index = setup.runMode == AugmentTestRunMode::Score
+	const bool aScoreMode = setup.runMode == AugmentTestRunMode::Score;
+	mTestRoom.stage.index = aScoreMode
 		? std::clamp(setup.scoreStageIndex, 1, ScoreModeRules::kStageCount)
 		: std::clamp(setup.raceStageIndex, 1, 7);
-	mTestRoom.gameMode = setup.runMode == AugmentTestRunMode::Score
+	constexpr int kRaceTotals[4] = { 3, 4, 5, 6 };
+	mTestRoom.stage.total = aScoreMode
+		? ScoreModeRules::kStageCount
+		: kRaceTotals[std::clamp(mTestRoom.difficulty, 0, 3)];
+	mTestRoom.stage.progress = mTestRoom.stage.total > 1
+		? std::clamp(static_cast<float>(mTestRoom.stage.index - 1) / static_cast<float>(mTestRoom.stage.total - 1), 0.0f, 1.0f)
+		: 0.0f;
+	mTestRoom.stage.mapTheme = MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this));
+	mTestRoom.gameMode = aScoreMode
 		? RelayClient::GameMode::Score : RelayClient::GameMode::Race;
 	mTestRoom.hasStageSun = setup.runMode == AugmentTestRunMode::Score;
 	mTestRoom.stageSunBalance = mSunMoney;
@@ -10353,6 +10394,21 @@ void Board::ClearAllTestZombies()
 	}
 }
 
+static void ResetAndRespawnTestEgyptGravestones(Board& board)
+{
+	for (GridItem* aItem : board.mGridItems)
+	{
+		if (!aItem || aItem->mDead || !aItem->IsDestructibleGraveStone())
+			continue;
+		Plant* aBuster = board.GetTopPlantAt(aItem->mGridX, aItem->mGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+		if (aBuster && !aBuster->mDead && aBuster->mSeedType == SeedType::SEED_GRAVEBUSTER)
+			aBuster->Die();
+		aItem->GridItemDie();
+	}
+	EgyptGravestoneSystem::Reset(board);
+	EgyptGravestoneSystem::SpawnInitial(board);
+}
+
 void Board::EnterTestScorePrep()
 {
 	if (!mApp->mAugmentTestActive)
@@ -10363,7 +10419,10 @@ void Board::EnterTestScorePrep()
 	mApp->mAugmentTest.runMode = AugmentTestRunMode::Score;
 	mApp->mAugmentTest.autoWaves = true;
 	if (switchedToScore || stageChanged)
+	{
 		InitTestRunMode();
+		ResetAndRespawnTestEgyptGravestones(*this);
+	}
 	if (!IsRelayScoreEndless() && (switchedToScore || stageChanged ||
 		mCustomWaveSpawns.empty() || mNumWaves <= 1 ||
 		mZombiesInWave[0][0] == ZOMBIE_INVALID || mCurrentWave >= mNumWaves))
@@ -10393,7 +10452,10 @@ void Board::ExitTestScorePrep()
 	mApp->mAugmentTest.runMode = AugmentTestRunMode::Score;
 	mApp->mAugmentTest.autoWaves = true;
 	if (switchedToScore || stageChanged)
+	{
 		InitTestRunMode();
+		ResetAndRespawnTestEgyptGravestones(*this);
+	}
 	if (!IsRelayScoreEndless() && (switchedToScore || stageChanged ||
 		mCustomWaveSpawns.empty() || mNumWaves <= 1 ||
 		mZombiesInWave[0][0] == ZOMBIE_INVALID || mCurrentWave >= mNumWaves))
@@ -10473,6 +10535,7 @@ void Board::FastForwardTestScoreP4(uint64_t theMs)
 	mApp->mAugmentTest.scoreStageIndex = ScoreModeRules::kStageCount;
 	mApp->mAugmentTest.autoWaves = true;
 	InitTestRunMode();
+	ResetAndRespawnTestEgyptGravestones(*this);
 	mTestRoom.endlessRemainingMs = theMs;
 }
 
@@ -17494,10 +17557,11 @@ void Board::UpdateScoreModeCombat()
 				++mScoreEndlessBatchSeq;
 				mScoreEndlessBatchCooldownMs = minInterval;
 				mScoreEndlessPeriodicMs = 0;
+				EgyptGravestoneSystem::OnScoreEndlessBatch(*this, mScoreEndlessBatchSeq);
 				const auto& stage = mTestRoom.stage;
 				const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 				const auto batch = ScoreModeRules::GenerateEndlessBatch(
-					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable());
+					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
 				for (const auto& sp : batch)
 				{
 					const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -17641,11 +17705,12 @@ void Board::UpdateScoreModeCombat()
 			++mScoreEndlessBatchSeq;
 			mScoreEndlessBatchCooldownMs = minInterval;
 			mScoreEndlessPeriodicMs = 0;
+			EgyptGravestoneSystem::OnScoreEndlessBatch(*this, mScoreEndlessBatchSeq);
 			const auto& stage = room.stage;
 			const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 			const bool hasExp = ExtensionPlants::ExplorerAvailable();
 			const auto batch = ScoreModeRules::GenerateEndlessBatch(
-				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp);
+				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp, stage.mapTheme);
 			for (const auto& sp : batch)
 			{
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -17744,7 +17809,8 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			const int stageIdx0 = std::clamp(mTestRoom.stage.index - 1, 0, 2);
 			const auto tempSpawns = ScoreModeRules::GenerateRushTempZombies(
 				mTestRoom.endlessSeed, static_cast<uint64_t>(mCurrentWave * 100 + mTestRoom.rushCapsules.size()),
-				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{}, ExtensionPlants::ExplorerAvailable());
+				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{},
+				ExtensionPlants::ExplorerAvailable(), mTestRoom.stage.mapTheme);
 			for (const auto& sp : tempSpawns)
 			{
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -22009,7 +22075,8 @@ unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NOCTURNAL, true);
 	}
-	if (theSeedType == SeedType::SEED_GRAVEBUSTER && !StageHasGraveStones())
+	if (theSeedType == SeedType::SEED_GRAVEBUSTER && !StageHasGraveStones() &&
+		!EgyptGravestoneSystem::IsActiveOnBoard(*this))
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NEEDS_GRAVES, true);
 	}
@@ -22369,9 +22436,14 @@ void Board::UpdateGridItems()
 	{
 		if (aGridItem->mDead)
 			continue;
-		if (mEnableGraveStones && aGridItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE && aGridItem->mGridItemCounter < 100)
+		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE && aGridItem->mGridItemCounter < 100 &&
+			(mEnableGraveStones || (aGridItem->IsDestructibleGraveStone() && mApp->mGameScene == GameScenes::SCENE_PLAYING)))
 		{
 			aGridItem->mGridItemCounter++;
+			if (aGridItem->IsDestructibleGraveStone() && aGridItem->mGridItemCounter == 1 && mApp && gParticleDefArray)
+			{
+				aGridItem->AddGraveStoneParticles();
+			}
 		}
 
 		if (aGridItem->mGridItemType == GridItemType::GRIDITEM_CRATER && mApp->mGameScene == GameScenes::SCENE_PLAYING)
@@ -22445,15 +22517,15 @@ int Board::KillAllZombiesInRadius(int theRow, int theX, int theY, int theRadius,
 				aGridItem->GridItemDie();
 			}
 		}
-		else if (theSource != SEED_NONE && aGridItem->IsGroundArmorActive())
+		else if (theSource != SEED_NONE && aGridItem->IsDestructibleObstacleActive())
 		{
 			if (std::abs(aGridItem->mGridY - theRow) <= theRowRange &&
-				GetCircleRectOverlap(theX, theY, theRadius, GetGroundArmorRect(aGridItem->mGridX, aGridItem->mGridY)))
+				GetCircleRectOverlap(theX, theY, theRadius, GetDestructibleGridItemRect(aGridItem)))
 			{
 				const int aDamage = AttributeResolution::ResolveAdditiveValue(theBaseDamage, 0.0,
 					static_cast<double>(aSourceBonus) / 100.0,
 					theIndependentMultiplier * SunflowerTrophyDamageMultiplier());
-				DamageGroundArmor(aGridItem, aDamage, aDamageFlags, theDamageTag, false, true);
+				DamageDestructibleGridItem(aGridItem, aDamage, aDamageFlags, theDamageTag, false, true);
 			}
 		}
 	}
@@ -22513,9 +22585,42 @@ GridItem* Board::GetActiveGroundArmorAt(int theCol, int theRow) const
 	return nullptr;
 }
 
+GridItem* Board::GetActiveDestructibleGridItemAt(int theCol, int theRow) const
+{
+	for (GridItem* aItem : mGridItems)
+	{
+		if (aItem && aItem->IsDestructibleObstacleActive() && aItem->mGridX == theCol && aItem->mGridY == theRow)
+			return aItem;
+	}
+	return nullptr;
+}
+
 Rect Board::GetGroundArmorRect(int theCol, int theRow)
 {
 	return Rect(GridToPixelX(theCol, theRow) + 10, GridToPixelY(theCol, theRow) + 20, 60, 70);
+}
+
+Rect Board::GetDestructibleGridItemRect(const GridItem* theItem)
+{
+	if (!theItem)
+		return Rect(0, 0, 0, 0);
+	if (theItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE)
+		return Rect(GridToPixelX(theItem->mGridX, theItem->mGridY) + 8, GridToPixelY(theItem->mGridX, theItem->mGridY) + 12, 64, 80);
+	return GetGroundArmorRect(theItem->mGridX, theItem->mGridY);
+}
+
+int Board::CountSpawnableGraveStones() const
+{
+	int aCount = 0;
+	for (GridItem* aItem : mGridItems)
+	{
+		if (aItem && !aItem->mDead && aItem->mGridItemType == GridItemType::GRIDITEM_GRAVESTONE &&
+			!aItem->IsNoSpawnGraveStone())
+		{
+			++aCount;
+		}
+	}
+	return aCount;
 }
 
 void Board::SpawnGroundArmorSinking(int theCol, int theRow, const GroundArmorData& theVisualData)
@@ -22574,6 +22679,8 @@ bool Board::PlaceGroundArmorPiece(int theDeathCol, int theDeathRow, HelmType the
 		if (aPlants.mUnderPlant || aPlants.mPumpkinPlant || aPlants.mFlyingPlant || aPlants.mNormalPlant)
 			continue;
 		if (GetGridItemAt(GridItemType::GRIDITEM_VASE_DROP, aCol, aRow))
+			continue;
+		if (GetGraveStoneAt(aCol, aRow))
 			continue;
 
 		GridItem* aExisting = GetActiveGroundArmorAt(aCol, aRow);
@@ -22686,6 +22793,42 @@ bool Board::DamageGroundArmor(GridItem* theItem, int theRawDamage, unsigned int 
 		mApp->PlayFoley(aHitMetal ? FoleyType::FOLEY_SHIELD_HIT : FoleyType::FOLEY_PLASTIC_HIT);
 	if (theItem->GroundArmorEmpty())
 		theItem->GridItemDie();
+	return true;
+}
+
+bool Board::DamageDestructibleGridItem(GridItem* theItem, int theRawDamage, unsigned int theDamageFlags,
+	DamageTag theDamageTag, bool theBypassShield, bool theHitAllPieces)
+{
+	if (!theItem || theRawDamage <= 0)
+		return false;
+	if (theItem->IsGroundArmorActive())
+		return DamageGroundArmor(theItem, theRawDamage, theDamageFlags, theDamageTag, theBypassShield, theHitAllPieces);
+	if (!theItem->IsDestructibleGraveStoneActive())
+		return false;
+
+	theItem->mGraveStone.mHp = std::max(0, theItem->mGraveStone.mHp - theRawDamage);
+	theItem->mGraveStone.mHitFlashTicks = 12;
+	if (mApp && mApp->mSoundSystem)
+		mApp->PlayFoley(FoleyType::FOLEY_PLASTIC_HIT);
+	if (theItem->mGraveStone.mHp <= 0)
+	{
+		const int aGridX = theItem->mGridX;
+		const int aGridY = theItem->mGridY;
+		const int aPx = GridToPixelX(aGridX, aGridY) + 40;
+		const int aPy = GridToPixelY(aGridX, aGridY) + 75;
+		if (mApp && gParticleDefArray)
+			mApp->AddPvzpParticle(aPx, aPy, theItem->mRenderOrder + 1, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+		if (mApp && mApp->mSoundSystem)
+			mApp->PlayFoley(FoleyType::FOLEY_DIRT_RISE);
+		theItem->GridItemDie();
+		Plant* aBuster = GetTopPlantAt(aGridX, aGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+		if (aBuster && !aBuster->mDead && aBuster->mSeedType == SeedType::SEED_GRAVEBUSTER)
+		{
+			if (mApp && gParticleDefArray)
+				mApp->AddPvzpParticle(aBuster->mX + 40, aBuster->mY + 80, aBuster->mRenderOrder + 4, ParticleEffect::PARTICLE_GRAVE_BUSTER_DIE);
+			aBuster->Die();
+		}
+	}
 	return true;
 }
 

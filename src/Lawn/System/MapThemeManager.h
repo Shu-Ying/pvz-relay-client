@@ -6,6 +6,7 @@
 namespace Sexy
 {
 class Graphics;
+class MemoryImage;
 }
 
 enum class MapTheme : uint8_t
@@ -26,6 +27,7 @@ struct ThemeSpec
 };
 
 inline constexpr int kSliceCount = 3;
+inline constexpr int kGraveStoneStageCount = 3;
 inline constexpr int kSliceLogicalWidths[kSliceCount] = { 480, 480, 440 };
 inline constexpr int kSliceLogicalHeight = 600;
 inline constexpr int kSliceOffsetsX[kSliceCount] = { 0, 480, 960 };
@@ -80,7 +82,9 @@ void ReleaseTextures();
 
 bool IsThemeInstalled(MapTheme theme);
 bool IsLoadFailed(MapTheme theme);
+bool IsGraveStoneLoadFailed(MapTheme theme);
 uint64_t ThemeFingerprint(MapTheme theme);
 MapTheme EffectiveTheme(BackgroundType bg, bool allowCustomTheme);
 bool DrawBackdrop(Sexy::Graphics* g, BackgroundType bg, MapTheme theme);
+Sexy::MemoryImage* GetGraveStoneImage(MapTheme theme, int damageStage);
 } // namespace MapThemeManager

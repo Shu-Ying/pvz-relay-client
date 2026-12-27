@@ -29,6 +29,7 @@
 #include "CursorObject.h"
 #include "../Resources.h"
 #include "MessageWidget.h"
+#include "System/MapThemeManager.h"
 #include "System/ReanimationLawn.h"
 #include "../PvzpLib/Definition.h"
 #include "../PvzpLib/PvzpFoley.h"
@@ -169,6 +170,32 @@ void GridItem::DrawGraveStone(Graphics* g)
 	if (mGridItemCounter <= 0)
 		return;
 
+	int aExtraTopClip = 0;
+	Plant* aPlant = mBoard->GetTopPlantAt(mGridX, mGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
+	if (aPlant && aPlant->mState == PlantState::STATE_GRAVEBUSTER_EATING)
+	{
+		aExtraTopClip = PvzpAnimateCurveFloat(400, 0, aPlant->mStateCountdown, 10.0f, 40.0f, PvzpCurves::CURVE_LINEAR);
+	}
+
+	if (IsDestructibleGraveStone() && mGraveStone.mVariant == GRAVE_VARIANT_ANCIENT_EGYPT)
+	{
+		DrawEgyptGraveStoneVisual(
+			g,
+			mBoard->GridToPixelX(mGridX, mGridY),
+			mBoard->GridToPixelY(mGridX, mGridY),
+			mGridItemCounter,
+			GetGraveStoneDamageStage(),
+			aExtraTopClip,
+			mGraveStone.mHitFlashTicks > 0,
+			true,
+			mBoard->mGridCelLook[mGridX][mGridY],
+			mBoard->mGridCelOffset[mGridX][mGridY][0],
+			mBoard->mGridCelOffset[mGridX][mGridY][1],
+			mGridY,
+			mGridItemState);
+		return;
+	}
+
 	int aHeightPosition = PvzpAnimateCurve(0, 100, mGridItemCounter, 1000, 0, PvzpCurves::CURVE_EASE_IN_OUT);
 	int aGridCelLook = mBoard->mGridCelLook[mGridX][mGridY];
 	int aGridCelOffsetX = mBoard->mGridCelOffset[mGridX][mGridY][0];
@@ -193,12 +220,6 @@ void GridItem::DrawGraveStone(Graphics* g)
 	int aVisibleHeight = PvzpAnimateCurve(0, 1000, aHeightPosition, aCelHeight, 0, PvzpCurves::CURVE_EASE_IN_OUT);
 	int aExtraBottomClip = PvzpAnimateCurve(0, 50, aHeightPosition, 0, 14, PvzpCurves::CURVE_EASE_IN_OUT);
 	int aVisibleHeightDirt = PvzpAnimateCurve(500, 1000, aHeightPosition, aCelHeight, 0, PvzpCurves::CURVE_EASE_IN_OUT);
-	int aExtraTopClip = 0;
-	Plant* aPlant = mBoard->GetTopPlantAt(mGridX, mGridY, PlantPriority::TOPPLANT_ONLY_NORMAL_POSITION);
-	if (aPlant && aPlant->mState == PlantState::STATE_GRAVEBUSTER_EATING)
-	{
-		aExtraTopClip = PvzpAnimateCurveFloat(400, 0, aPlant->mStateCountdown, 10.0f, 40.0f, PvzpCurves::CURVE_LINEAR);
-	}
 
 	Rect aSrcRect(aCelWidth * aGraveCol, aCelHeight * aGraveRow + aExtraTopClip, aCelWidth, aVisibleHeight - aExtraBottomClip - aExtraTopClip);
 	Rect aSrcRectDirt(aCelWidth * aGraveCol, aCelHeight * aGraveRow, aCelWidth, aVisibleHeightDirt);
@@ -655,6 +676,10 @@ void GridItem::Update()
 	{
 		UpdateGroundArmor();
 	}
+	if (mGridItemType == GridItemType::GRIDITEM_GRAVESTONE && mGraveStone.mHitFlashTicks > 0)
+	{
+		--mGraveStone.mHitFlashTicks;
+	}
 }
 
 Zombie* GridItem::RakeFindZombie()
@@ -992,4 +1017,127 @@ void GridItem::DrawGroundArmor(Graphics* g)
 		aOuter, GroundArmorDamageIndex(mGroundArmor.mHelmHp[1], mGroundArmor.mHelmMaxHp[1]),
 		aShield, GroundArmorDamageIndex(mGroundArmor.mShieldHp, mGroundArmor.mShieldMaxHp),
 		mGroundArmor.mIsSinking != 0, mGroundArmor.mSinkTicks, mGroundArmor.mHitFlashTicks > 0);
+}
+
+bool GridItem::IsDestructibleGraveStone() const
+{
+	return mGridItemType == GridItemType::GRIDITEM_GRAVESTONE &&
+		(mGraveStone.mFlags & GRAVE_FLAG_DESTRUCTIBLE) != 0 &&
+		mGraveStone.mMaxHp > 0;
+}
+
+bool GridItem::IsDestructibleGraveStoneActive() const
+{
+	return !mDead && IsDestructibleGraveStone() && mGridItemCounter >= 100 && mGraveStone.mHp > 0;
+}
+
+bool GridItem::IsNoSpawnGraveStone() const
+{
+	return mGridItemType == GridItemType::GRIDITEM_GRAVESTONE &&
+		(mGraveStone.mFlags & GRAVE_FLAG_NO_ENDWAVE_SPAWN) != 0;
+}
+
+bool GridItem::IsDestructibleObstacleActive() const
+{
+	return IsGroundArmorActive() || IsDestructibleGraveStoneActive();
+}
+
+int GridItem::GetGraveStoneDamageStage() const
+{
+	if (!IsDestructibleGraveStone() || mGraveStone.mMaxHp <= 0)
+		return 0;
+	const int64_t hp = std::max<int64_t>(0, mGraveStone.mHp);
+	const int64_t maxHp = mGraveStone.mMaxHp;
+	if (hp * 3 > maxHp * 2)
+		return 0;
+	if (hp * 3 > maxHp)
+		return 1;
+	return 2;
+}
+
+void GridItem::DrawEgyptGraveStoneVisual(Graphics* g, int theCellX, int theCellY,
+	int theRiseCounter, int theDamageStage, int theExtraTopClip, bool theHitFlash,
+	bool theAllowCustomTexture, int theCelLook, int theCelOffsetX, int theCelOffsetY,
+	int theGridY, GridItemState theState)
+{
+	if (!g || theRiseCounter <= 0)
+		return;
+
+	const int aClampedCounter = std::clamp(theRiseCounter, 0, 100);
+	const int aHeightPosition = PvzpAnimateCurve(0, 100, aClampedCounter, 1000, 0, PvzpCurves::CURVE_EASE_IN_OUT);
+	MemoryImage* aImg = theAllowCustomTexture
+		? MapThemeManager::GetGraveStoneImage(MapTheme::AncientEgypt, theDamageStage)
+		: nullptr;
+	if (aImg && aImg->mWidth > 0 && aImg->mHeight > 0)
+	{
+		// 2x 180x212 -> logical 1x 90x106, anchor (45, 99), stone base aligned to cell_bottom - 5 (cellY + 95)
+		const int aImgW = aImg->mWidth;
+		const int aImgH = aImg->mHeight;
+		const int aAnchorX = aImgW / 2;
+		const int aAnchorY = aImgH - 7;
+		const int aDrawX = theCellX + 40 - aAnchorX;
+		const int aDrawY = (theCellY + 95) - aAnchorY;
+		const int aVisibleHeight = PvzpAnimateCurve(0, 1000, aHeightPosition, aImgH, 0, PvzpCurves::CURVE_EASE_IN_OUT);
+		const int aExtraBottomClip = PvzpAnimateCurve(0, 50, aHeightPosition, 0, 7, PvzpCurves::CURVE_EASE_IN_OUT);
+		const int aTopClip = std::clamp(theExtraTopClip, 0, aImgH);
+		const int aClipH = aVisibleHeight - aExtraBottomClip - aTopClip;
+		if (aClipH <= 0)
+			return;
+		const Rect aSrcRect(0, aTopClip, aImgW, aClipH);
+		const int aFinalY = aDrawY + aImgH - aVisibleHeight + aTopClip;
+		const bool aPrevLinear = g->GetLinearBlend();
+		const bool aPrevColorize = g->GetColorizeImages();
+		g->SetLinearBlend(true);
+		g->SetColorizeImages(false);
+		g->DrawImage(aImg, aDrawX, aFinalY, aSrcRect);
+		if (theHitFlash)
+		{
+			g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+			g->SetColorizeImages(true);
+			g->SetColor(Color(255, 255, 255, 160));
+			g->DrawImage(aImg, aDrawX, aFinalY, aSrcRect);
+			g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
+		}
+		g->SetColorizeImages(aPrevColorize);
+		g->SetLinearBlend(aPrevLinear);
+		return;
+	}
+
+	if (!IMAGE_TOMBSTONES)
+		return;
+	const int aCelWidth = IMAGE_TOMBSTONES->GetCelWidth();
+	const int aCelHeight = IMAGE_TOMBSTONES->GetCelHeight();
+	const int aGraveCol = (theCelLook >= 0 ? theCelLook : 0) % 5;
+	int aGraveRow = 2 + ((theCelLook >= 0 ? theCelLook : 0) % 2);
+	if (theGridY == 0)
+		aGraveRow = 1;
+	else if (theState == GridItemState::GRIDITEM_STATE_GRAVESTONE_SPECIAL)
+		aGraveRow = 0;
+
+	const int aVisibleHeight = PvzpAnimateCurve(0, 1000, aHeightPosition, aCelHeight, 0, PvzpCurves::CURVE_EASE_IN_OUT);
+	const int aExtraBottomClip = PvzpAnimateCurve(0, 50, aHeightPosition, 0, 14, PvzpCurves::CURVE_EASE_IN_OUT);
+	const int aVisibleHeightDirt = PvzpAnimateCurve(500, 1000, aHeightPosition, aCelHeight, 0, PvzpCurves::CURVE_EASE_IN_OUT);
+	const int aTopClip = std::clamp(theExtraTopClip, 0, aCelHeight);
+	const int aStoneH = aVisibleHeight - aExtraBottomClip - aTopClip;
+	const int x = theCellX + theCelOffsetX - 4;
+	const int y = theCellY + aCelHeight + theCelOffsetY - 9;
+	if (aStoneH > 0)
+	{
+		const Rect aSrcRect(aCelWidth * aGraveCol, aCelHeight * aGraveRow + aTopClip, aCelWidth, aStoneH);
+		g->DrawImage(IMAGE_TOMBSTONES, x, y - aVisibleHeight + aTopClip, aSrcRect);
+		if (theHitFlash)
+		{
+			g->SetDrawMode(Graphics::DRAWMODE_ADDITIVE);
+			g->SetColorizeImages(true);
+			g->SetColor(Color(255, 255, 255, 160));
+			g->DrawImage(IMAGE_TOMBSTONES, x, y - aVisibleHeight + aTopClip, aSrcRect);
+			g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
+			g->SetColorizeImages(false);
+		}
+	}
+	if (IMAGE_TOMBSTONE_MOUNDS && aVisibleHeightDirt > 0)
+	{
+		const Rect aSrcRectDirt(aCelWidth * aGraveCol, aCelHeight * aGraveRow, aCelWidth, aVisibleHeightDirt);
+		g->DrawImage(IMAGE_TOMBSTONE_MOUNDS, x, y - aVisibleHeightDirt, aSrcRectDirt);
+	}
 }

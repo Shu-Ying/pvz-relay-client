@@ -144,6 +144,22 @@ inline double SnapdragonStar3BurstBurnBuildupMultiplier()
 {
 	return Number("snapdragon.stars.star3BurstBurnBuildupMultiplier", 1.5, 0.1, 10.0);
 }
+inline double AncientEgyptExplorerWeightMultiplier()
+{
+	return Number("map_mechanics.ancient_egypt.explorerWeightMultiplier", 1.5, 0.1, 10.0);
+}
+inline double AncientEgyptHighOccupancyMutatorScale()
+{
+	return Number("map_mechanics.ancient_egypt.highOccupancyMutatorScale", 0.6, 0.1, 1.0);
+}
+inline int AncientEgyptGravestoneMinCol()
+{
+	return Int("map_mechanics.ancient_egypt.gravestones.minCol", 4, 0, 8);
+}
+inline int AncientEgyptGravestoneMaxCol()
+{
+	return Int("map_mechanics.ancient_egypt.gravestones.maxCol", 8, 0, 8);
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }

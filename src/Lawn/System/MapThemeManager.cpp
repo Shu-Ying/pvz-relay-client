@@ -5,6 +5,7 @@
 #include "SexyAppFramework/graphics/MemoryImage.h"
 #include "SexyAppFramework/imagelib/ImageLib.h"
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <string>
@@ -16,6 +17,9 @@ MapTheme gLoadedTheme = MapTheme::Classic;
 MapTheme gLoadFailedTheme = MapTheme::Classic;
 bool gLoadFailed = false;
 std::array<std::unique_ptr<Sexy::MemoryImage>, MapThemeManager::kSliceCount> gSlices{};
+std::array<std::unique_ptr<Sexy::MemoryImage>, MapThemeManager::kGraveStoneStageCount> gGraveStones{};
+bool gGraveStoneLoaded = false;
+bool gGraveStoneFailed = false;
 } // namespace
 
 MapTheme MapThemeManager::ActiveTheme()
@@ -28,7 +32,8 @@ void MapThemeManager::SetActiveTheme(MapTheme theme)
 	const MapTheme sanitized = FromUint8(ToUint8(theme));
 	if (gActiveTheme == sanitized)
 		return;
-	if (gLoadedTheme != MapTheme::Classic && gLoadedTheme != sanitized)
+	if ((gLoadedTheme != MapTheme::Classic && gLoadedTheme != sanitized) ||
+		((gGraveStoneLoaded || gGraveStoneFailed) && sanitized != MapTheme::AncientEgypt))
 	{
 		ReleaseTextures();
 	}
@@ -44,9 +49,13 @@ void MapThemeManager::ReleaseTextures()
 {
 	for (auto& slice : gSlices)
 		slice.reset();
+	for (auto& stone : gGraveStones)
+		stone.reset();
 	gLoadedTheme = MapTheme::Classic;
 	gLoadFailed = false;
 	gLoadFailedTheme = MapTheme::Classic;
+	gGraveStoneLoaded = false;
+	gGraveStoneFailed = false;
 }
 
 void MapThemeManager::Reset()
@@ -69,6 +78,11 @@ bool MapThemeManager::IsLoadFailed(MapTheme theme)
 {
 	const MapTheme sanitized = FromUint8(ToUint8(theme));
 	return sanitized != MapTheme::Classic && gLoadFailed && gLoadFailedTheme == sanitized;
+}
+
+bool MapThemeManager::IsGraveStoneLoadFailed(MapTheme theme)
+{
+	return FromUint8(ToUint8(theme)) == MapTheme::AncientEgypt && gGraveStoneFailed;
 }
 
 uint64_t MapThemeManager::ThemeFingerprint(MapTheme theme)
@@ -154,4 +168,48 @@ bool MapThemeManager::DrawBackdrop(Sexy::Graphics* g, BackgroundType bg, MapThem
 	g->SetColorizeImages(prevColorize);
 	g->SetLinearBlend(prevLinear);
 	return true;
+}
+
+Sexy::MemoryImage* MapThemeManager::GetGraveStoneImage(MapTheme theme, int damageStage)
+{
+	if (FromUint8(ToUint8(theme)) != MapTheme::AncientEgypt)
+		return nullptr;
+	if (gGraveStoneFailed || !IsThemeInstalled(MapTheme::AncientEgypt))
+		return nullptr;
+
+	const int stage = std::clamp(damageStage, 0, kGraveStoneStageCount - 1);
+	if (!gGraveStoneLoaded)
+	{
+		const auto* spec = GetSpec(MapTheme::AncientEgypt);
+		if (!spec)
+		{
+			gGraveStoneFailed = true;
+			return nullptr;
+		}
+		static constexpr const char* kGraveFiles[kGraveStoneStageCount] = {
+			"gravestone_0.png",
+			"gravestone_1.png",
+			"gravestone_2.png",
+		};
+		std::array<std::unique_ptr<Sexy::MemoryImage>, kGraveStoneStageCount> loaded{};
+		for (int i = 0; i < kGraveStoneStageCount; ++i)
+		{
+			const std::string path = std::string(spec->assetPrefix) + kGraveFiles[i];
+			if (!ImageLib::HasExtMapAsset(path))
+			{
+				gGraveStoneFailed = true;
+				return nullptr;
+			}
+			auto sprite = ImageLib::LoadExtMapSprite(path);
+			if (!sprite || sprite->mWidth <= 0 || sprite->mHeight <= 0)
+			{
+				gGraveStoneFailed = true;
+				return nullptr;
+			}
+			loaded[i] = std::move(sprite);
+		}
+		gGraveStones = std::move(loaded);
+		gGraveStoneLoaded = true;
+	}
+	return gGraveStones[stage].get();
 }

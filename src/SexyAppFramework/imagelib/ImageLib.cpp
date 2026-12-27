@@ -1606,7 +1606,7 @@ uint64_t ImageLib::ExtMapFingerprint(const std::string& prefix)
 	return ComputePakFingerprint(gExtMapsFile.get(), gExtMapsIndex, prefix);
 }
 
-std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSlice(const std::string& path)
+std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSlice(const std::string& path, bool hasAlpha)
 {
 	if (!Sexy::gSexyAppBase || !Sexy::gSexyAppBase->mGLInterface ||
 		!path.starts_with("ext_maps/") || !gExtMapsFile || !gExtMapsIndex.contains(path))
@@ -1632,17 +1632,22 @@ std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSlice(const std::string& 
 	auto image = std::make_unique<Sexy::MemoryImage>();
 	image->mWidth = w / 2;
 	image->mHeight = h / 2;
-	image->mHasAlpha = false;
-	image->mHasTrans = false;
+	image->mHasAlpha = hasAlpha;
+	image->mHasTrans = hasAlpha;
 	image->mPurgeBits = true;
 	image->mTextureSource.mRgbPath = path;
 
 	if (!Sexy::gSexyAppBase->mGLInterface->CreateImageTexture(image.get()))
 	{
-		Sexy::LogErrorLn("[ext_maps] Failed to upload slice texture: {}", path);
+		Sexy::LogErrorLn("[ext_maps] Failed to upload ext_maps texture: {}", path);
 		return nullptr;
 	}
 	return image;
+}
+
+std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSprite(const std::string& path)
+{
+	return LoadExtMapSlice(path, true);
 }
 
 bool ImageLib::InitHdOverrides(bool theEnabled)

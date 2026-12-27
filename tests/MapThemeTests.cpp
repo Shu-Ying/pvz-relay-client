@@ -9,8 +9,11 @@
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/AugmentTest.h"
 #include "Lawn/System/BattleLighting.h"
+#include "Lawn/System/EgyptGravestoneSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/MapThemeManager.h"
+#include "Lawn/System/RelaySyncV2.h"
+#include "Lawn/System/ScoreModeRules.h"
 #include "Lawn/System/WidescreenBush.h"
 #include "SexyAppFramework/FileSystem.h"
 #include "SexyAppFramework/graphics/Graphics.h"
@@ -261,6 +264,22 @@ static void TestMapThemeManagerFallbackAndPak()
 		MapThemeManager::Reset();
 		CHECK(!MapThemeManager::IsLoadFailed(MapTheme::DarkAges));
 		CHECK(MapThemeManager::ActiveTheme() == MapTheme::Classic);
+
+		// Gravestone sprite loading failure must be isolated from backdrop gLoadFailed.
+		CHECK(ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/gravestone_0.png"));
+		CHECK(ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/gravestone_1.png"));
+		CHECK(ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/gravestone_2.png"));
+		MapThemeManager::SetActiveTheme(MapTheme::AncientEgypt);
+		CHECK(!MapThemeManager::IsLoadFailed(MapTheme::AncientEgypt));
+		CHECK(MapThemeManager::GetGraveStoneImage(MapTheme::AncientEgypt, 0) == nullptr);
+		CHECK(MapThemeManager::IsGraveStoneLoadFailed(MapTheme::AncientEgypt));
+		CHECK(!MapThemeManager::IsLoadFailed(MapTheme::AncientEgypt));
+		CHECK(MapThemeManager::EffectiveTheme(BackgroundType::BACKGROUND_1_DAY, true) == MapTheme::AncientEgypt);
+		// P2-5: SetActiveTheme away from AncientEgypt must clear gravestone failed state even when gLoadedTheme == Classic.
+		MapThemeManager::SetActiveTheme(MapTheme::Classic);
+		CHECK(!MapThemeManager::IsGraveStoneLoadFailed(MapTheme::AncientEgypt));
+		MapThemeManager::Reset();
+		CHECK(!MapThemeManager::IsGraveStoneLoadFailed(MapTheme::AncientEgypt));
 	}
 	else
 	{
@@ -273,12 +292,144 @@ static void TestMapThemeManagerFallbackAndPak()
 	std::puts("TestMapThemeManagerFallbackAndPak passed");
 }
 
+static void TestEgyptBatchARulesAndSync()
+{
+	// 1. Tier valves: Race (Fast/Normal/HardEarly/HardLate/ExtremeEarly/ExtremeLate) & Score (P1-P4)
+	const auto rFast = EgyptGravestoneSystem::ResolveTier(false, 0, 1, 0.0f);
+	CHECK(rFast.initialCount == 5 && rFast.waveChancePercent == 50 && rFast.maxActive == 9 && rFast.hp == 350 && rFast.initialRowCap == 2);
+
+	const auto rNorm = EgyptGravestoneSystem::ResolveTier(false, 1, 2, 0.33f);
+	CHECK(rNorm.initialCount == 6 && rNorm.initialCountMax == 7 && rNorm.maxActive == 11 && rNorm.hp == 450 && rNorm.initialRowCap == 3);
+
+	const auto rHardEarly = EgyptGravestoneSystem::ResolveTier(false, 2, 2, 0.25f);
+	CHECK(rHardEarly.initialCount == 7 && rHardEarly.maxActive == 12 && rHardEarly.hp == 550);
+	const auto rHardLate = EgyptGravestoneSystem::ResolveTier(false, 2, 3, 0.50f);
+	CHECK(rHardLate.initialCount == 10 && rHardLate.maxActive == 14 && rHardLate.hp == 550);
+
+	const auto rExtEarly = EgyptGravestoneSystem::ResolveTier(false, 3, 2, 0.20f);
+	CHECK(rExtEarly.initialCount == 9 && rExtEarly.maxActive == 14 && rExtEarly.hp == 650);
+	const auto rExtLate = EgyptGravestoneSystem::ResolveTier(false, 3, 4, 0.60f);
+	CHECK(rExtLate.initialCount == 12 && rExtLate.maxActive == 16 && rExtLate.hp == 650);
+
+	const auto sP1 = EgyptGravestoneSystem::ResolveTier(true, 0, 1, 0.0f);
+	CHECK(sP1.initialCount == 5 && sP1.maxActive == 9 && sP1.hp == 350 && sP1.initialRowCap == 2);
+	const auto sP2 = EgyptGravestoneSystem::ResolveTier(true, 0, 2, 0.33f);
+	CHECK(sP2.initialCount == 7 && sP2.maxActive == 11 && sP2.hp == 450);
+	const auto sP3 = EgyptGravestoneSystem::ResolveTier(true, 0, 3, 0.66f);
+	CHECK(sP3.initialCount == 9 && sP3.maxActive == 13 && sP3.hp == 550);
+	const auto sP4 = EgyptGravestoneSystem::ResolveTier(true, 0, 4, 1.0f);
+	CHECK(sP4.initialCount == 11 && sP4.maxActive == 15 && sP4.hp == 650);
+
+	// 2. 0.6x high-occupancy mutator scaling
+	CHECK(EgyptGravestoneSystem::ApplyHighOccupancyScale(12, true, 0.6) == 7);
+	CHECK(EgyptGravestoneSystem::ApplyHighOccupancyScale(16, true, 0.6) == 9);
+	CHECK(EgyptGravestoneSystem::ApplyHighOccupancyScale(5, true, 0.6) == 3);
+	CHECK(EgyptGravestoneSystem::ApplyHighOccupancyScale(12, false, 0.6) == 12);
+
+	// 3. GridItem GraveStoneData rising vs settled & damage stage mapping
+	GridItem classic{};
+	classic.mGridItemType = GridItemType::GRIDITEM_GRAVESTONE;
+	classic.mGridItemCounter = 100;
+	CHECK(!classic.IsDestructibleGraveStone());
+	CHECK(!classic.IsDestructibleGraveStoneActive());
+	CHECK(!classic.IsNoSpawnGraveStone());
+	CHECK(!classic.IsDestructibleObstacleActive());
+
+	GridItem egypt{};
+	egypt.mGridItemType = GridItemType::GRIDITEM_GRAVESTONE;
+	egypt.mGridItemCounter = 50; // rising (< 100)
+	egypt.mGraveStone = {};
+	egypt.mGraveStone.mHp = 350;
+	egypt.mGraveStone.mMaxHp = 350;
+	egypt.mGraveStone.mVariant = GRAVE_VARIANT_ANCIENT_EGYPT;
+	egypt.mGraveStone.mFlags = static_cast<uint8_t>(GRAVE_FLAG_DESTRUCTIBLE | GRAVE_FLAG_NO_ENDWAVE_SPAWN);
+	CHECK(egypt.IsDestructibleGraveStone());
+	CHECK(egypt.IsNoSpawnGraveStone());
+	CHECK(!egypt.IsDestructibleGraveStoneActive()); // rising cannot be attacked / does not block
+	egypt.mGridItemCounter = 100;
+	CHECK(egypt.IsDestructibleGraveStoneActive());
+	CHECK(egypt.IsDestructibleObstacleActive());
+	CHECK(egypt.GetGraveStoneDamageStage() == 0);
+	egypt.mGraveStone.mHp = 230; // ~65.7% -> stage 1
+	CHECK(egypt.GetGraveStoneDamageStage() == 1);
+	egypt.mGraveStone.mHp = 110; // ~31.4% -> stage 2
+	CHECK(egypt.GetGraveStoneDamageStage() == 2);
+
+	// 4. 10B GridOp bit-packing round-trip & vanilla compatibility
+	const auto classicDec = RelaySyncV2::DecodeDestructibleGraveAux(static_cast<uint16_t>(GRIDITEM_STATE_GRAVESTONE_SPECIAL));
+	CHECK(!classicDec.destructible);
+	for (int stage = 0; stage <= 2; ++stage)
+	{
+		for (int rise : { 0, 1, 50, 100 })
+		{
+			for (bool flash : { false, true })
+			{
+				const uint16_t aux = RelaySyncV2::EncodeDestructibleGraveAux(
+					RelaySyncV2::GridGraveWireEgyptDestructible, stage, rise, flash);
+				const auto dec = RelaySyncV2::DecodeDestructibleGraveAux(aux);
+				CHECK(dec.destructible);
+				CHECK(dec.wireVariant == RelaySyncV2::GridGraveWireEgyptDestructible);
+				CHECK(dec.damageStage == stage);
+				CHECK(dec.riseCounter == rise);
+				CHECK(dec.hitFlash == flash);
+			}
+		}
+	}
+	CHECK(RelaySyncV2::EncodeDestructibleGraveHpBp(350, 350) == 10000);
+	CHECK(RelaySyncV2::EncodeDestructibleGraveHpBp(175, 350) == 5000);
+	CHECK(RelaySyncV2::EncodeDestructibleGraveHpBp(0, 350) == 0);
+
+	// 5. ScoreModeRules C++ Explorer 1.5x bias (18 -> 27) & P1 wave 1-3 guard
+	CHECK(!ScoreModeRules::AllowedSpawn(0, 1, ZOMBIE_EXPLORER));
+	CHECK(!ScoreModeRules::AllowedSpawn(0, 3, ZOMBIE_EXPLORER));
+	CHECK(ScoreModeRules::AllowedSpawn(0, 4, ZOMBIE_EXPLORER));
+	CHECK(ScoreModeRules::AllowedSpawn(1, 1, ZOMBIE_EXPLORER));
+
+	const auto classicCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 0);
+	const auto egyptCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 1);
+	uint32_t wClassic = 0, wEgypt = 0;
+	for (const auto& c : classicCands)
+		if (c.spawn.kind == ZOMBIE_EXPLORER) wClassic = c.weight;
+	for (const auto& c : egyptCands)
+		if (c.spawn.kind == ZOMBIE_EXPLORER) wEgypt = c.weight;
+	CHECK(wClassic == 18u);
+	CHECK(wEgypt == 27u);
+
+	// P1-4: GenerateStageWaves & GenerateRushTempZombies forward mapTheme and guard P1 waves 1-3 Explorer
+	bool sawEgyptStageExplorer = false;
+	for (uint64_t seed = 1; seed <= 32; ++seed)
+	{
+		const auto waves = ScoreModeRules::GenerateStageWaves(0, 0, "", true, seed, 1);
+		CHECK(waves.size() == 8);
+		for (size_t wi = 0; wi < waves.size(); ++wi)
+		{
+			for (const auto& sp : waves[wi])
+			{
+				if (wi < 3)
+					CHECK(sp.kind != ZOMBIE_EXPLORER);
+				else if (sp.kind == ZOMBIE_EXPLORER)
+					sawEgyptStageExplorer = true;
+			}
+		}
+		for (int w = 1; w <= 3; ++w)
+		{
+			const auto rush = ScoreModeRules::GenerateRushTempZombies(seed, 1, w, 0, 0, "", true, 1);
+			for (const auto& sp : rush)
+				CHECK(sp.kind != ZOMBIE_EXPLORER);
+		}
+	}
+	CHECK(sawEgyptStageExplorer);
+
+	std::puts("TestEgyptBatchARulesAndSync passed");
+}
+
 int main()
 {
 	TestWidescreenBushSuppression();
 	TestBattleLightingDarkAgesAndGuards();
 	TestAugmentTestMapMapping();
 	TestMapThemeManagerFallbackAndPak();
+	TestEgyptBatchARulesAndSync();
 	std::puts("MapThemeTests: all tests passed. 9 entity sizes verified.");
 	return 0;
 }
