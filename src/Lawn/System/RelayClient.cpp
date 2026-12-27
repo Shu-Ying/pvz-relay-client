@@ -1263,7 +1263,7 @@ struct RelayClient::State
 			const auto seed = static_cast<uint8_t>(payload[0]), stat = static_cast<uint8_t>(payload[1]);
 			const auto delta = ReadLE<uint64_t>(payload.substr(2));
 			payload.remove_prefix(StatsEntryBytes);
-			if (!IsChooserSeed(seed) || stat > static_cast<uint8_t>(PlantStarStat::SunProductionRounds) ||
+			if (!IsChooserSeed(seed) || stat > static_cast<uint8_t>(PlantStarStat::PurifiedZombies) ||
 				!delta || delta > INT64_MAX)
 				return;
 			const auto plant = PlantStarPlantKey(static_cast<SeedType>(seed));
@@ -2151,7 +2151,8 @@ struct RelayClient::State
 				SendCoop(Kind::PartnerStarTableSync, HeldAugmentsCapability, coop.nextSequence++);
 				SendCoop(Kind::PartnerStarTableSync, GiftHudCapability, coop.nextSequence++);
 				// Keep the two-extension table length for mixed-version rooms.
-				const int count = ExtensionPlants::Available(SEED_SNAPDRAGON) ? int(NUM_SEEDS_IN_CHOOSER) :
+				const int count = ExtensionPlants::Available(SEED_SOLAR_SAGE) ? int(NUM_SEEDS_IN_CHOOSER) :
+					ExtensionPlants::Available(SEED_SNAPDRAGON) ? int(SEED_SOLAR_SAGE) :
 					ExtensionPlants::Available(SEED_LIGHTNING_REED) ? int(SEED_SNAPDRAGON) :
 					ExtensionPlants::Available(SEED_BONKCHOY) ? int(SEED_LIGHTNING_REED) :
 					ExtensionPlants::Available(SEED_PRIMAL_PEASHOOTER) ? int(SEED_BONKCHOY) :

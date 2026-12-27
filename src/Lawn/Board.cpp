@@ -1,3 +1,4 @@
+#include "System/SolarSageSideTable.h"
 #include "System/UmbrellaWear.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
@@ -308,6 +309,7 @@ Board::~Board()
 {
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	SolarSageSideTable::ClearBoard(this);
 	Chat::Close(*this);
 }
 
@@ -324,6 +326,7 @@ void Board::DisposeBoard()
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	SolarSageSideTable::ClearBoard(this);
 	mBattleLighting.Reset();
 	ClearFriendlyIce();
 	mDoomRadiationFields.clear();
@@ -5191,7 +5194,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 	}
 	// non-aquatic plants need a lily pad on water, but a pumpkin shell may go on a cattail
 	Plant* aPumpkinPlant = aPlantOnLawn.mPumpkinPlant;
-	if (aGridSquare == GridSquareType::GRIDSQUARE_POOL && !onTrack && !aHasLilypad && theSeedType != SeedType::SEED_CATTAIL)
+	if (aGridSquare == GridSquareType::GRIDSQUARE_POOL && !onTrack && !aHasLilypad && theSeedType != SEED_SOLAR_SAGE && theSeedType != SeedType::SEED_CATTAIL)
 	{
 		if (!aNormalPlant || aNormalPlant->mSeedType != SeedType::SEED_CATTAIL || theSeedType != SeedType::SEED_PUMPKINSHELL)
 		{
@@ -5390,7 +5393,7 @@ void Board::ReleaseWaterwayTracks(int theSeat)
 
 static bool PlantLocksWaterwayTrack(Plant* thePlant)
 {
-	return thePlant && (thePlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
+	return thePlant && (SolarSageSideTable::Locked(thePlant->mSeedType, thePlant->mState) || thePlant->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
 		thePlant->IsSquashInvulnerable() || thePlant->mState == STATE_CHOMPER_BITING ||
 		thePlant->mState == STATE_CHOMPER_BITING_GOT_ONE || thePlant->mState == STATE_CHOMPER_SWALLOWING);
 }
@@ -11747,6 +11750,7 @@ void Board::UpdateGameObjects()
 	}
 	UpdateDoomRadiation();
 	UpdateAbsoluteZero();
+	if (!mPaused && mApp->mGameScene == SCENE_PLAYING) SolarSageSideTable::Tick(*this);
 	UpdateElementMist();
 	UpdatePotatoScorch();
 	UpdateSunflowerProductionSpeed();
@@ -17076,6 +17080,7 @@ int Board::ComputeScoreModeRecycleSun()
 			for (Plant* plant : layers)
 			{
 				if (!plant || plant->mDead || plant->mPlantHealth <= 0 || plant->mPlantedSunCost <= 0 ||
+					SolarSageSideTable::Locked(plant->mSeedType, plant->mState) ||
 					IsGoldenSunflower(plant) || IsGoldenFlowerPot(plant))
 					continue;
 				const PlantID pid = static_cast<PlantID>(mPlants.DataArrayGetID(plant));
@@ -18555,7 +18560,8 @@ bool Board::IsGridCellSlideAnchored(int column, int row)
 			continue;
 		const SeedType seed = plant->mSeedType == SEED_IMITATER ? plant->mImitaterType : plant->mSeedType;
 		// Keep the mist on its original tile while its pulses are active.
-		if ((seed == SEED_ICEBERG_LETTUCE && plant->mPlantCol == column &&
+		if ((SolarSageSideTable::Locked(seed, plant->mState) && plant->mPlantCol == column) ||
+			(seed == SEED_ICEBERG_LETTUCE && plant->mPlantCol == column &&
 				(plant->mState == STATE_ICEBERG_WINDUP || plant->mState == STATE_ICEBERG_RELEASE)) ||
 			(seed == SEED_PUMPKINSHELL && plant->mPlantCol == column) ||
 			(seed == SEED_COBCANNON && plant->OccupiesColumn(column)))
@@ -21182,8 +21188,11 @@ void Board::ProcessDeleteQueue()
 		{
 			if (aPlant->mDead)
 			{
-				if (aPlant->mSeedType == SEED_SNAPDRAGON)
-					SnapdragonSideTable::Erase(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
+				if (aPlant->mSeedType == SEED_SOLAR_SAGE)
+                    if (auto* state = SolarSageSideTable::Find(this))
+                        state->casts.erase(static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
+                if (aPlant->mSeedType == SEED_SNAPDRAGON)
+                    SnapdragonSideTable::Erase(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
 				mPlants.DataArrayFree(aPlant);
 			}
 		}

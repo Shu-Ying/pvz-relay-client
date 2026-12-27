@@ -1021,6 +1021,8 @@ enum ReanimationType : uint32_t {
 	REANIM_SNAPDRAGON,
 	REANIM_SNAPDRAGON_FIRE,
 	REANIM_SNAPDRAGON_BURST,
+	REANIM_SOLARSAGE,
+	REANIM_SOLARSAGE_ENLIGHTENED,
 	NUM_REANIMS
 };
 enum ReanimLoopType : int32_t
@@ -1178,6 +1180,7 @@ enum SeedType : int32_t
 	SEED_BONKCHOY = 78,
 	SEED_LIGHTNING_REED = 79,
 	SEED_SNAPDRAGON = 80,
+	SEED_SOLAR_SAGE = 81,
 	NUM_SEED_TYPES,
 	SEED_EXT_FIRST = SEED_BLOOMERANG,
 	NUM_SEEDS_IN_CHOOSER = NUM_SEED_TYPES,
@@ -1187,12 +1190,12 @@ enum SeedType : int32_t
 // Minigame packets keep their original IDs and are not plant definitions.
 constexpr bool IsPlantSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED || seed == SEED_SNAPDRAGON;
+	return (seed >= 0 && seed <= SEED_BLOOMERANG) || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED || seed == SEED_SNAPDRAGON || seed == SEED_SOLAR_SAGE;
 }
 
 constexpr bool IsChooserSeed(int seed)
 {
-	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED || seed == SEED_SNAPDRAGON;
+	return (seed >= 0 && seed <= SEED_IMITATER) || seed == SEED_BLOOMERANG || seed == SEED_ICEBERG_LETTUCE || seed == SEED_PRIMAL_SUNFLOWER || seed == SEED_PRIMAL_PEASHOOTER || seed == SEED_BONKCHOY || seed == SEED_LIGHTNING_REED || seed == SEED_SNAPDRAGON || seed == SEED_SOLAR_SAGE;
 }
 constexpr bool IsImitaterTarget(int seed)
 {

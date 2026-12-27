@@ -48,6 +48,9 @@ inline constexpr Unit Units[] = {
 		"ext_plants/snapdragon/SnapdragonFire.reanim",
 		"ext_plants/snapdragon/SnapdragonBurst.reanim",
 		"ext_plants/snapdragon/icon.png", "snapdragon.draft_weight" },
+	{ SEED_SOLAR_SAGE, "ext_plants/solarsage/Solarsage.reanim",
+        "ext_plants/solarsage/SolarsageEnlightened.reanim", nullptr,
+        "ext_plants/solarsage/icon.png", "solar_sage.draft_weight" },
 };
 static_assert(std::size(Units) <= 40);
 
@@ -74,7 +77,7 @@ static_assert([] {
 }());
 
 // ID order is part of the room protocol, independent of the chooser layout.
-// Slots 0..5 are plants 53, 75..79; slot 6 is Explorer; slot 7 is Puppeteer; slot 8 is Snapdragon (80).
+// Slots 0..5 are plants 53, 75..79; slot 6 is Explorer; slot 7 is Puppeteer; slot 8 is Snapdragon (80); slot 9 is Solar Sage (81).
 inline constexpr SeedType WireSeeds[] = { SEED_BLOOMERANG, SEED_ICEBERG_LETTUCE, SEED_PRIMAL_SUNFLOWER, SEED_PRIMAL_PEASHOOTER, SEED_BONKCHOY, SEED_LIGHTNING_REED };
 inline constexpr size_t MaxFingerprints = 64;
 inline constexpr size_t ExplorerSlot = 6;
@@ -84,6 +87,7 @@ inline constexpr size_t PuppeteerSlot = 7;
 inline constexpr const char* PuppeteerBody = "ext_plants/puppeteer/Puppeteer.reanim";
 inline constexpr const char* PuppetBody = "ext_plants/puppeteer/Puppet.reanim";
 inline constexpr size_t SnapdragonSlot = 8;
+inline constexpr size_t SolarSageSlot = 9;
 struct ExtensionSlot
 {
 	std::variant<SeedType, ZombieType> id;
@@ -98,7 +102,7 @@ struct ExtensionSlot
 	}
 };
 inline constexpr auto Slots = [] {
-	std::array<ExtensionSlot, SnapdragonSlot + 1> slots{};
+	std::array<ExtensionSlot, SolarSageSlot + 1> slots{};
 	for (size_t i = 0; i < std::size(WireSeeds); ++i)
 	{
 		const auto& unit = Units[Index(WireSeeds[i])];
@@ -108,10 +112,12 @@ inline constexpr auto Slots = [] {
 	slots[PuppeteerSlot] = {ZOMBIE_PUPPETEER, PuppeteerBody, nullptr, PuppetBody};
 	const auto& snap = Units[Index(SEED_SNAPDRAGON)];
 	slots[SnapdragonSlot] = {snap.seed, snap.body, snap.projectile, snap.icon};
+	const auto& sage = Units[Index(SEED_SOLAR_SAGE)];
+	slots[SolarSageSlot] = {sage.seed, sage.body, sage.projectile, sage.icon};
 	return slots;
 }();
 static_assert(ExplorerSlot == 6 && PuppeteerSlot == 7 && SnapdragonSlot == 8 &&
-	Slots.size() == SnapdragonSlot + 1 && Slots.size() <= MaxFingerprints);
+	Slots.size() == SolarSageSlot + 1 && Slots.size() <= MaxFingerprints);
 using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {

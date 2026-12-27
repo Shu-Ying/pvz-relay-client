@@ -92,7 +92,11 @@ namespace
 				: theStars == 1
 					? theApp->GetString("ALMANAC_STAR_REWARD_TWO", "-15% recharge time")
 					: theApp->GetString("ALMANAC_STAR_REWARD_THREE", "instant sun on planting (resets 24s cycle)");
-		case SEED_SNAPDRAGON:
+        case SEED_SOLAR_SAGE:
+            return theStars == 0 ? theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_ONE", "Gather Light - Seed cooldown reduced by 15%.")
+                : theStars == 1 ? theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_TWO", "Twin Blessing - Purify two. The second grants 25 more sun. Smite deals 700 and slows by 40% for 2s.")
+                : theApp->GetString("ALMANAC_STAR_SOLAR_SAGE_THREE", "Crown of Light - Purify the two toughest foes in a 3x3 area. Smite stays on this tile.");
+        case SEED_SNAPDRAGON:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_ONE", "Scorching Breath - Attack speed +12%.")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_SNAPDRAGON_TWO", "Flame Resonance - +5% base Burn buildup. +15% damage to zombies already Burning, Poisoned, or Shocked.")
 				: theApp->GetString("ALMANAC_STAR_SNAPDRAGON_THREE", "Explosive Dragon Breath - Every 4 valid zombie hits charges the next breath to 3x3 range, 150% damage, and 1.5x Burn buildup.");
@@ -494,7 +498,14 @@ namespace
 		aCountKey = "ALMANAC_STAR_SUN_ROUNDS_COUNT";
 		aCountDefault = "Sun production rounds: {TOTAL} / {TARGET}";
 	}
-	else if (theStat == PlantStarStat::EffectiveCasts)
+	else if (theStat == PlantStarStat::PurifiedZombies)
+    {
+        aMaxKey = "ALMANAC_STAR_PURIFIED_MAX";
+        aMaxDefault = "Zombies purified: {TOTAL} (max rank)";
+        aCountKey = "ALMANAC_STAR_PURIFIED_COUNT";
+        aCountDefault = "Zombies purified: {TOTAL} / {TARGET}";
+    }
+    else if (theStat == PlantStarStat::EffectiveCasts)
 	{
 		aMaxKey = "ALMANAC_STAR_EFFECTIVE_CASTS_MAX";
 		aMaxDefault = "Effective casts: {TOTAL} · Max rank";
@@ -1115,8 +1126,12 @@ void AlmanacDialog::DrawPlants(Graphics* g)
 	std::string aDescription;
 	switch (mSelectedSeed)
 	{
-	case SEED_SNAPDRAGON:
-		aDescription = mApp->GetString("SNAPDRAGON_DESCRIPTION",
+	case SEED_SOLAR_SAGE:
+        aDescription = mApp->GetString("SOLAR_SAGE_DESCRIPTION",
+            "Solar Sage can float on water. After 0.25s, contact purifies one zombie for 125 sun or smites an immune foe for 400 damage and refunds 50 sun.\n{SHORTLINE}{KEYWORD}Score: {STAT}No direct sun. Summons grant no rewards.\n{SHORTLINE}{FLAVOR}She teaches the restless to sit still. Her pupils rarely stay for a second lesson.");
+        break;
+    case SEED_SNAPDRAGON:
+        aDescription = mApp->GetString("SNAPDRAGON_DESCRIPTION",
 			"Snapdragon breathes scorching dragon fire across a 3x2 area in front, roasting groups of zombies.\n{SHORTLINE}{KEYWORD}Damage: {STAT}Medium (3x2 piercing, bypasses front shields)\n{KEYWORD}Element: {STAT}Fire, attacks build Burn\n{KEYWORD}Special: {STAT}Cannot hit zombies behind or airborne balloons\n{SHORTLINE}{FLAVOR}Snapdragon insists ancient dragon blood runs through its petals, though its neighbors mostly catch it warming Sunflowers' hands in winter. Still, any zombie bold enough to step within two tiles learns to stop questioning its lineage in three lanes of fire.");
 		break;
 	case SEED_LIGHTNING_REED:

@@ -9,7 +9,7 @@ namespace ExtensionAudio
 {
 // Wire codes are stable across installations, even with no local expansion.
 // Allocate contiguous variants per action, below the co-op loop mask (248).
-enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, BonkPunch, BonkUppercut, BonkFlurry, ReedShot, ReedThunder, ExplorerBurn, SnapdragonFire, SnapdragonBurst, Count };
+enum class Slot : uint8_t { BloomerangThrow, BloomerangHit, IcebergFreeze, RockShoot, RockHit, BonkPunch, BonkUppercut, BonkFlurry, ReedShot, ReedThunder, ExplorerBurn, SnapdragonFire, SnapdragonBurst, SageIntro, SageAttack, SagePlantFood, SageEnlighten, Count };
 struct Action
 {
 	uint8_t firstCode;
@@ -36,6 +36,10 @@ inline constexpr std::array<Action, static_cast<size_t>(Slot::Count)> Actions{{
 	{183, 1, "ext_plants/explorer/sounds/burn_plant", 90, 3, 0.65, FOLEY_FIREPEA},
 	{184, 3, "ext_plants/snapdragon/sounds/fire_", 90, 3, 0.72, FOLEY_FIREPEA},
 	{187, 2, "ext_plants/snapdragon/sounds/burst_", 90, 3, 0.85, FOLEY_JALAPENO_IGNITE},
+	{189, 2, "ext_plants/solarsage/sounds/intro_", 90, 3, 1.0, FOLEY_THUMP},
+	{191, 2, "ext_plants/solarsage/sounds/attack_", 90, 3, 1.0, FOLEY_THUMP},
+	{193, 1, "ext_plants/solarsage/sounds/plantfood", 90, 3, 1.0, FOLEY_THUMP},
+	{194, 2, "ext_plants/solarsage/sounds/enlighten_", 0, 4, 1.0, FOLEY_THUMP},
 }};
 static_assert([] {
 	unsigned next = 160;

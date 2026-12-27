@@ -1,3 +1,4 @@
+#include "System/SolarSageSideTable.h"
 #include "System/ActiveGameConfig.h"
 #include "System/RelaySpectatorView.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -134,7 +135,10 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	  .mLaunchRate = 0, .mPlantName = "LIGHTNING_REED", .mBaseHealth = 300 },
 	{ .mSeedType = SEED_SNAPDRAGON, .mPlantImage = nullptr, .mReanimationType = REANIM_SNAPDRAGON,
 	  .mPacketIndex = 0, .mSeedCost = 150, .mRefreshTime = 750, .mSubClass = SUBCLASS_NORMAL,
-	  .mLaunchRate = 0, .mPlantName = "SNAPDRAGON", .mBaseHealth = 300 }
+	  .mLaunchRate = 0, .mPlantName = "SNAPDRAGON", .mBaseHealth = 300 },
+    { .mSeedType = SEED_SOLAR_SAGE, .mPlantImage = nullptr, .mReanimationType = REANIM_SOLARSAGE,
+      .mPacketIndex = 0, .mSeedCost = 75, .mRefreshTime = 2500, .mSubClass = SUBCLASS_NORMAL,
+      .mLaunchRate = 0, .mPlantName = "SOLAR_SAGE", .mBaseHealth = 300 }
 	};
 	std::array<PlantDefinition, NUM_SEED_TYPES> result{};
 	for (const auto& def : definitions) result[def.mSeedType] = def;
@@ -223,7 +227,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 	mFrostRailMissCount = 0;
 	mSpikeRockDurability = -1;
 	mCobChargeTicks = 0;
-	mPlantHealth = theSeedType == SEED_SNAPDRAGON ? ActiveGameConfig::SnapdragonMaxHealth() : GetPlantDefinition(theSeedType).mBaseHealth;
+	mPlantHealth = theSeedType == SEED_SOLAR_SAGE ? ActiveGameConfig::Int("solar_sage.maxHealth", 300, 1, 100000) : theSeedType == SEED_SNAPDRAGON ? ActiveGameConfig::SnapdragonMaxHealth() : GetPlantDefinition(theSeedType).mBaseHealth;
 	mArmorHealth = 0;
 	mArmorMaxHealth = 0;
 	mWallnutArmorRegenTimer = 0;
@@ -3353,6 +3357,172 @@ void Plant::UpdateBonk(bool advance)
 	}
 }
 
+namespace SolarSageSideTable
+{
+static bool Eligible(Zombie& z)
+{
+    return z.IsOnBoard() && !z.IsDeadOrDying() && z.mBodyHealth > 0 && z.mHasHead && !z.mMindControlled &&
+        !z.mIsBlindBox && !z.IsVaseDropTarget() && !z.mBlowingAway && z.mZombieFade < 0 &&
+        z.mVisible && !z.IsTangleKelpTarget() && z.EffectedByDamage(1U << DAMAGES_GROUND);
+}
+
+static void Spawn(Board& board, Zombie& z, int sun)
+{
+    auto& app = *board.mApp;
+    const auto rect = z.GetZombieRect();
+    const int x = rect.mX + rect.mWidth / 2 - 40;
+    const int y = z.mY + z.mHeight - 76;
+    auto* anim = app.CanAddReanimations(1) ? app.AddReanimation(float(x), float(y), z.mRenderOrder, REANIM_SOLARSAGE_ENLIGHTENED) : nullptr;
+    if (anim && anim->TrackExists("anim_intro"))
+        anim->PlayReanim("anim_intro", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
+    boards[&board].spirits.push_back({anim ? app.ReanimationGetID(anim) : REANIMATIONID_NULL, x, y, z.mRow, sun});
+    app.PlayExtensionAudio(ExtensionAudio::Slot::SageEnlighten);
+}
+
+void Tick(Board& board)
+{
+    auto* state = Find(&board);
+    if (!state) return;
+    std::erase_if(state->slows, [](auto& entry) { return entry.second.ticks <= 0; });
+    for (auto& [id, slow] : state->slows) --slow.ticks;
+    std::erase_if(state->spirits, [&](Spirit& s) {
+        auto* anim = board.mApp->ReanimationTryToGet(s.anim);
+        ++s.age;
+        // 30 fps on a 100 Hz board. The eat clip starts after all 31 intro frames.
+        if (s.age == 104 && anim && anim->TrackExists("anim_eat"))
+            anim->PlayReanim("anim_eat", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
+        if (s.age == 134 && s.sun > 0 && (!board.IsRelayScoreMode() ||
+            ActiveGameConfig::Flag("solar_sage.scoreModeDirectSunEnabled", false)))
+            board.AddCoin(s.x, s.y, COIN_LARGESUN, COIN_MOTION_FROM_PLANT, s.sun);
+        if (s.age >= 194)
+        {
+            if (anim) anim->ReanimationDie();
+            return true;
+        }
+        if (anim && s.age >= 174) anim->mColorOverride.mAlpha = (194 - s.age) * 255 / 20;
+        return false;
+    });
+}
+}
+
+void Plant::UpdateSolarSage()
+{
+    using namespace SolarSageSideTable;
+    if (!IsOnBoard() || mSquished || mDead || mPlantHealth <= 0 || mOnBungeeState != NOT_ON_BUNGEE) return;
+    auto& state = boards[mBoard];
+    const auto id = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
+    auto& cast = state.casts[id];
+    auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+    if (cast.elapsed < 0)
+    {
+        // A legacy save can restore the spent plant without its transient cast.
+        if (mState == STATE_DOINGSPECIAL) { Die(); return; }
+        if (++cast.age == 1 && body && body->TrackExists("anim_intro"))
+        {
+            PlayBodyReanim("anim_intro", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 45);
+            mApp->PlayExtensionAudio(ExtensionAudio::Slot::SageIntro);
+        }
+        if (cast.age == 177 && body && body->TrackExists("anim_idle"))
+            PlayBodyReanim("anim_idle", REANIM_LOOP, 0, 30);
+        if (cast.age < std::lround(ActiveGameConfig::Number("solar_sage.armDelaySec", 0.25, 0, 60) * 100)) return;
+        cast.rank = mBoard->ActivePlantStarLevel(mSeedType, mStarLevelOverride);
+        const bool beam = cast.rank >= 3;
+        const int limit = Limit(cast.rank, ActiveGameConfig::Int("solar_sage.maxTargetsBase", 1, 1, 2),
+            ActiveGameConfig::Int("solar_sage.stars.star2ExtraTargets", 1, 0, 1),
+            ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodMaxTargets", 2, 1, 2));
+        const int radius = ActiveGameConfig::Int("solar_sage.triggerRadiusPx", 45, 1, 800);
+        const int cols = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeColsHalf", 1, 0, 8) : 0;
+        const int rows = beam ? ActiveGameConfig::Int("solar_sage.stars.star3PlantfoodRangeRowsHalf", 1, 0, 5) : 0;
+        const bool precision = !beam || ActiveGameConfig::Flag("solar_sage.stars.star3PlantfoodPrecisionPick", true);
+        Pick fallback{};
+        for (Zombie* z : mBoard->mZombies)
+        {
+            if (!Eligible(*z) || Reserved(state, mBoard->ZombieGetID(z))) continue;
+            auto r = z->GetZombieRect();
+            const int dx = r.mX + r.mWidth / 2 - (mX + 40);
+            const int dy = z->mRow - mRow;
+            const int hp = z->mBodyHealth + std::max(0, z->mHelmHealth) + std::max(0, z->mExtraHelmHealth)
+                + std::max(0, z->mShieldHealth) + std::max(0, z->mEnemyHexBarrierHealth);
+            Pick pick{mBoard->ZombieGetID(z), hp, Derived(z->mZombieType)};
+            if (Immune(z->mZombieType))
+            {
+                if ((z->mZombieType == ZOMBIE_BOSS ? IcebergZone(*z) == 1 : InRange(dx, dy, radius, 0, 0))
+                    && hp > fallback.health) fallback = pick;
+            }
+            else if (InRange(dx, dy, radius, cols, rows))
+            {
+                if (!precision) pick.health = 1;
+                cast.Consider(pick, limit, limit > 1);
+            }
+        }
+        if (!cast.count)
+        {
+            if (!fallback.health) return;
+            cast.smite = true;
+            cast.Consider(fallback, 1, false);
+        }
+        cast.elapsed = 0;
+        mState = STATE_DOINGSPECIAL;
+        mDisappearCountdown = beam ? 197 : 230;
+        const char* clip = beam ? "anim_plantfood" : "anim_shooting";
+        if (body && body->TrackExists(clip))
+            PlayBodyReanim(clip, REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
+        mApp->PlayExtensionAudio(beam ? ExtensionAudio::Slot::SagePlantFood : ExtensionAudio::Slot::SageAttack);
+        return;
+    }
+
+    if (cast.fired || ++cast.elapsed * 30 < (cast.rank >= 3 ? 2200 : 2000)) return;
+    cast.fired = true;
+    const bool score = mBoard->IsRelayScoreMode();
+    const bool direct = ActiveGameConfig::Flag("solar_sage.scoreModeDirectSunEnabled", false);
+    const int cap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 150, 0, 150);
+    const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
+    int spent = 0, purified = 0;
+    for (int i = 0; i < cast.count; ++i)
+    {
+        Zombie* z = mBoard->ZombieTryToGet(cast.targets[i].id);
+        if (!z || !Eligible(*z) || Immune(z->mZombieType) != cast.smite) continue;
+        if (cast.smite)
+        {
+            const int base = cast.rank >= 2 ? ActiveGameConfig::Int("solar_sage.stars.star2SmiteDamage", 700, 1, 100000)
+                : ActiveGameConfig::Int("solar_sage.smiteDamageBase", 400, 1, 100000);
+            constexpr unsigned flags = (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_PLANT_DIRECT) | (1U << DAMAGE_CAN_PLANT_CRIT);
+            z->TakeDamage(ResolveDamage(base, 1.0, z, flags), flags, mSeedType, DamageTag::Normal,
+                owner, 0, 0, mStarLevelOverride, 0, false, static_cast<int>(id));
+            if (cast.rank >= 2 && !z->IsDeadOrDying() && z->mZombieType != ZOMBIE_BOSS &&
+                z->mZombieType != ZOMBIE_PUPPETEER && z->mZombieType != ZOMBIE_PUPPET)
+            {
+                int ticks = int(std::lround(100 * ActiveGameConfig::Number("solar_sage.stars.star2SmiteSlowSec", 2, 0, 60)));
+                if (ticks > 0) state.slows[cast.targets[i].id] = {z->EnemyHexControlDuration(ticks),
+                    1.0f - ActiveGameConfig::Int("solar_sage.stars.star2SmiteSlowPercent", 40, 0, 100) / 100.0f};
+            }
+            int refund = Reward(score, direct, false, ActiveGameConfig::Int("solar_sage.smiteSunRefundRace", 50, 0, 150), 0, cap);
+            if (refund) mBoard->AddCoin(mX, mY, COIN_LARGESUN, COIN_MOTION_FROM_PLANT, refund);
+            return;
+        }
+        const bool derived = Derived(z->mZombieType);
+        const int amount = purified ? ActiveGameConfig::Int("solar_sage.sunPerExtraPurify", 25, 0, 150)
+            : ActiveGameConfig::Int("solar_sage.sunPerPrimaryPurify", 125, 0, 150);
+        const int sun = Reward(score, direct, derived, amount, spent, cap);
+        spent += sun;
+        Spawn(*mBoard, *z, sun);
+        if (!derived)
+        {
+            ++purified;
+            mBoard->ReportRelayKill(z);
+            if (CountsActiveBattleTime() && mBoard->IsLocalPlantOwner(owner) && !mApp->IsAugmentTestLootBlocked())
+                mApp->RecordPlantStat(mSeedType, PlantStarStat::PurifiedZombies, 1);
+        }
+        if (z->mZombieType == ZOMBIE_BUNGEE) z->ReleaseBungeePayload(true);
+        z->mSecondhandArmorMask |= 7U;
+        z->mDeathBoxPending = false;
+        if (ActiveGameConfig::Flag("solar_sage.purifySuppressesCorrosiveDeathrattle", true))
+            z->mEnemyHexDeathBurst = true;
+        z->mElement = {};
+        z->DieNoLoot();
+    }
+}
+
 void Plant::UpdateIceberg()
 {
 	if (mState != STATE_ICEBERG_WINDUP && mState != STATE_ICEBERG_RELEASE)
@@ -5210,6 +5380,7 @@ void Plant::TryWallnutThorns(int theDamageTaken)
 
 int Plant::TakeDamage(int theDamage, Zombie* theAttacker, bool theIsBite, bool theOnTarget)
 {
+	if (theIsBite && mSeedType == SEED_SOLAR_SAGE && mState == STATE_DOINGSPECIAL) return 0;
 	if (theIsBite && BonkActive()) return 0;
 	if (theIsBite && mSeedType == SEED_ICEBERG_LETTUCE && TriggerIceberg(theAttacker)) return 0;
 	LawnApp::PlantOwnerScope aScope(*mApp, IsOnBoard() ? mBoard->SnowPlantOwner(this) : 0);
@@ -5704,6 +5875,7 @@ void Plant::UpdateAbilities(bool theRateTick, bool theParalyzed)
 	else if (mSeedType == SEED_LIGHTNING_REED && !mSquished && theRateTick && !theParalyzed) UpdateLightningReed();
 	else if (mSeedType == SEED_SNAPDRAGON && !mSquished && theRateTick && !theParalyzed) UpdateSnapdragon();
 	else if (mSeedType == SEED_BONKCHOY && !mSquished) UpdateBonk(theRateTick && !theParalyzed);
+	else if (mSeedType == SEED_SOLAR_SAGE) UpdateSolarSage();
 	else if (mSeedType == SEED_ICEBERG_LETTUCE) UpdateIceberg();
 	else if (mSeedType == SeedType::SEED_POTATOMINE)                                            { if (!aScorePrepFrozen) UpdatePotato(); }
 	else if ((mSeedType == SeedType::SEED_SPIKEWEED || mSeedType == SeedType::SEED_SPIKEROCK) && theRateTick && !theParalyzed)    UpdateSpikeweed();
@@ -6064,7 +6236,7 @@ void Plant::Update()
 			(mSeedType == SeedType::SEED_PUMPKINSHELL || mSeedType == SeedType::SEED_MAGNETSHROOM || mSeedType == SEED_FLOWERPOT || mSeedType == SEED_IMITATER)))
 			Die();
 
-		UpdateReanim(BonkActive() || mSeedType == SEED_ICEBERG_LETTUCE || (aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD)));
+		UpdateReanim(BonkActive() || mSeedType == SEED_SOLAR_SAGE || mSeedType == SEED_ICEBERG_LETTUCE || (aRateTick && (!aParalyzed || MakesSun() || mSeedType == SEED_MARIGOLD)));
 	}
 }
 
@@ -8607,7 +8779,10 @@ void Plant::Die()
 
 	if (IsOnBoard() && !mBoard->mPlantElements.empty())
 		mBoard->mPlantElements.erase(static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
-	if (IsOnBoard() && mSeedType == SEED_SNAPDRAGON)
+	if (IsOnBoard() && mSeedType == SEED_SOLAR_SAGE)
+        if (auto* state = SolarSageSideTable::Find(mBoard))
+            state->casts.erase(static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
+    if (IsOnBoard() && mSeedType == SEED_SNAPDRAGON)
 		SnapdragonSideTable::Erase(mBoard, static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
 	mDead = true;
 	RemoveEffects();
@@ -8701,7 +8876,7 @@ int Plant::GetBaseCost(SeedType theSeedType, SeedType theImitaterType)
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
 		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
 			return 0;
-		return aPlant == SEED_SNAPDRAGON ?
+		return aPlant == SEED_SOLAR_SAGE ? ActiveGameConfig::Int("solar_sage.sunCost", 75, 0, 9999) : aPlant == SEED_SNAPDRAGON ?
 			ActiveGameConfig::SnapdragonSunCost() : aPlant == SEED_LIGHTNING_REED ?
 			ActiveGameConfig::Int("lightning_reed.cost", 125, 0, 9999) : aPlant == SEED_BONKCHOY ?
 			ActiveGameConfig::Int("bonkchoy.cost", 150, 0, 9999) : aPlant == SEED_PRIMAL_PEASHOOTER ?
@@ -8758,6 +8933,7 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (theSeedType == SEED_SOLAR_SAGE) return gLawnApp->GetString("SOLAR_SAGE", "Solar Sage");
 	if (theSeedType == SEED_SNAPDRAGON) return gLawnApp->GetString("SNAPDRAGON", "Snapdragon");
 	if (theSeedType == SEED_LIGHTNING_REED) return gLawnApp->GetString("LIGHTNING_REED", "Lightning Reed");
 	if (theSeedType == SEED_BONKCHOY) return gLawnApp->GetString("BONKCHOY", "Bonk Choy");
@@ -8780,6 +8956,7 @@ std::string Plant::GetNameString(SeedType theSeedType, SeedType theImitaterType)
 
 std::string Plant::GetToolTip(SeedType theSeedType)
 {
+	if (theSeedType == SEED_SOLAR_SAGE) return gLawnApp->GetString("SOLAR_SAGE_TOOLTIP", "Purifies a zombie on contact or smites an immune foe. No direct sun in Score.");
 	if (theSeedType == SEED_SNAPDRAGON)
 		return gLawnApp->GetString("SNAPDRAGON_TOOLTIP", "Breathes scorching dragon fire across a 3x2 area in front, bypassing front shields and building Burn.");
 	if (theSeedType == SEED_LIGHTNING_REED)
@@ -8837,6 +9014,7 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 	}
 	else
 	{
+		if (theSeedType == SEED_SOLAR_SAGE) return int(std::lround(100 * ActiveGameConfig::Number("solar_sage.cooldownSec", 25, 0.01, 600)));
 		if (theSeedType == SEED_SNAPDRAGON) return ActiveGameConfig::SnapdragonCooldownTicks();
 		if (theSeedType == SEED_LIGHTNING_REED) return ActiveGameConfig::Int("lightning_reed.cooldown_ticks", 750, 1, 60000);
 		if (theSeedType == SEED_BONKCHOY) return ActiveGameConfig::Int("bonkchoy.cooldown_ticks", 750, 1, 60000);

@@ -19,6 +19,7 @@
  * along with PvZ-Portable. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "SolarSageSideTable.h"
 #include "Music.h"
 #include "PuppeteerSideTable.h"
 #include "SnapdragonSideTable.h"
@@ -4066,6 +4067,9 @@ static bool ReadChunkV4(uint32_t theChunkType, const uint8_t* theData, size_t th
 
 static void FixBoardAfterLoad(Board* theBoard)
 {
+    // Discard transient actors restored by the generic reanimation chunk.
+    for (auto* anim : theBoard->mApp->mEffectSystem->mReanimationHolder->mReanimations)
+        if (anim->mReanimationType == REANIM_SOLARSAGE_ENLIGHTENED) anim->ReanimationDie();
 	// Plant gauges are transient, including when reusing a board for a legacy save.
 	theBoard->mPlantElements.clear();
 	theBoard->mBurnAshLayers.clear();
@@ -4869,6 +4873,7 @@ bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 {
 	PuppeteerSideTable::ClearBoard(theBoard);
 	SnapdragonSideTable::ClearBoard(theBoard);
+	SolarSageSideTable::ClearBoard(theBoard);
 	if (LawnLoadGameV4(theBoard, theFilePath))
 	{
 		PvzpLogLn("Loaded save game (v4)");

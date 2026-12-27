@@ -1,5 +1,6 @@
 // Standalone Windows Release regression tests. No benchmark hooks in the shipping executable.
 #include "Lawn/Board.h"
+#include "Lawn/System/SolarSageSideTable.h"
 #include "Lawn/Plant.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/CursorObject.h"
@@ -3438,7 +3439,167 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
 	ScopedHeadlessCombatFlags combatFlags(app);
 	ScopedSyncCaptureGuard captureOn(true);
 
-	// 1) CustomSpriteEntry::flags row-ordering + stable ReanimationID sprite_id + smooth interpolation.
+	{
+        using namespace SolarSageSideTable;
+        static_assert(Limit(0) == 1 && Limit(1) == 1 && Limit(2) == 2 && Limit(3) == 2);
+        static_assert(InRange(45, 0, 45, 0, 0) && !InRange(46, 0, 45, 0, 0));
+        static_assert(InRange(-120, 1, 45, 1, 1) && !InRange(0, 2, 45, 1, 1));
+        static_assert(Reward(true, false, false, 125, 0, 150) == 0);
+        static_assert(Reward(false, false, false, 125, 125, 999) == 25);
+        static_assert(Reward(false, false, true, 125, 0, 150) == 0);
+        static_assert(Derived(ZOMBIE_BACKUP_DANCER) && Derived(ZOMBIE_IMP));
+        static_assert(Immune(ZOMBIE_PUPPET) && Immune(ZOMBIE_BOSS) && !Immune(ZOMBIE_JACK_IN_THE_BOX));
+        Cast cast;
+        for (int hp : {600, 900, 400, 800, 1200})
+            cast.Consider({{}, hp, hp == 1200}, 2, true);
+        CHECK(cast.count == 2 && cast.targets[0].health == 900 && cast.targets[1].health == 800);
+        CaptureFixture f(app);
+        auto* spirit = app.mEffectSystem->mReanimationHolder->mReanimations.DataArrayAlloc();
+        spirit->mReanimationType = REANIM_SOLARSAGE_ENLIGHTENED;
+        spirit->mRenderOrder = RENDER_LAYER_LAWN + 3 * RENDER_LAYER_ROW_OFFSET + 10;
+        spirit->SetPosition(120, 240);
+        spirit->mColorOverride.mAlpha = 127;
+        spirit->mAnimTime = 0.25f;
+        boards[&f.board].spirits.push_back({app.ReanimationGetID(spirit), 120, 240, 3, 125});
+        f.Sample(50, true);
+        const auto set = f.world.BuildDrawSet();
+        CHECK(set.rowSprites[3].size() == 1);
+        const auto& entry = *set.rowSprites[3][0];
+        CHECK(entry.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED && entry.alpha == 127 && entry.frame_idx == 250);
+        spirit->ReanimationDie();
+    }
+
+    {
+        using namespace SolarSageSideTable;
+        CaptureFixture f(app);
+        app.mBoard = &f.board;
+        ScopedHeadlessCombatFlags sageFlags(app);
+        const auto mode = app.mAugmentTest.runMode;
+        const auto accum = app.mScoreKillValueBpAccum;
+        app.mAugmentTest.runMode = AugmentTestRunMode::Score;
+        f.board.mTestScorePrep = false;
+        f.board.mTestRoom.phase = 'P';
+        f.board.mTestRoom.stage.index = 2; // 400 bp first drop. Keep both 100 bp kills in the accumulator.
+        app.mScoreKillValueBpAccum = 0;
+        auto& sage = f.AddPlant(SEED_SOLAR_SAGE);
+        sage.mBoard = &f.board;
+        sage.mIsOnBoard = true;
+        sage.mState = STATE_NOTREADY;
+        sage.mStarLevelOverride = 3;
+        sage.mX = 300;
+        sage.mY = 180;
+        auto add = [&](ZombieType type, int x, int row, int hp) -> Zombie& {
+            auto& z = f.AddZombie(type);
+            z.mBoard = &f.board;
+            z.mFromWave = 1;
+            z.mRow = row;
+            z.mZombieFade = -1;
+            z.mVisible = true;
+            z.mX = x;
+            z.mY = 180;
+            z.mPosX = float(x);
+            z.mZombieRect = Sexy::Rect(0, 0, 40, 100);
+            z.mBodyHealth = z.mBodyMaxHealth = hp;
+            z.mInitialScoreValueBp = 100;
+            return z;
+        };
+        auto& jack = add(ZOMBIE_JACK_IN_THE_BOX, 320, 1, 300);
+        jack.mZombiePhase = PHASE_JACK_IN_THE_BOX_POPPING;
+        jack.mPlayingSong = false;
+        jack.mDeathBoxPending = true;
+        auto& armored = add(ZOMBIE_NORMAL, 400, 2, 100);
+        armored.mHelmHealth = 500;
+        auto& weak = add(ZOMBIE_NORMAL, 320, 1, 200);
+        auto& imp = add(ZOMBIE_IMP, 320, 1, 2000);
+        auto& shell = add(ZOMBIE_NORMAL, 320, 1, 3000);
+        shell.mIsBlindBox = true;
+        CHECK(!sage.FindTargetGroundArmor(1, WEAPON_PRIMARY));
+        for (int i = 0; i < 24; ++i) sage.UpdateSolarSage();
+        CHECK(!Locked(sage.mSeedType, sage.mState));
+        sage.UpdateSolarSage();
+        CHECK(Locked(sage.mSeedType, sage.mState));
+        CHECK(Reserved(*Find(&f.board), f.board.ZombieGetID(&jack)));
+        jack.mPhaseCounter = 0;
+        jack.UpdateZombieJackInTheBox();
+        for (int i = 0; i < 73; ++i) sage.UpdateSolarSage();
+        CHECK(!jack.mDead && !armored.mDead);
+        sage.UpdateSolarSage();
+        CHECK(jack.mDead && armored.mDead && !weak.mDead && !imp.mDead && !shell.mDead);
+        CHECK(!jack.mDeathBoxPending && jack.mEnemyHexDeathBurst && (armored.mSecondhandArmorMask & 7) == 7);
+        CHECK(Find(&f.board)->spirits.size() == 2);
+        for (const auto& actor : Find(&f.board)->spirits) CHECK(actor.sun == 0);
+        CHECK(app.mScoreKillValueBpAccum == 200);
+        for (int i = 0; i < 194; ++i) Tick(f.board);
+        CHECK(Find(&f.board)->spirits.empty());
+        // The second plant has only a vehicle on its tile. Its hit bypasses
+        // the front shield, slows the vehicle, and refunds sun just once.
+        app.mAugmentTest.runMode = AugmentTestRunMode::Race;
+        auto& second = f.AddPlant(SEED_SOLAR_SAGE);
+        second.mBoard = &f.board;
+        second.mIsOnBoard = true;
+        second.mState = STATE_NOTREADY;
+        second.mStarLevelOverride = 2;
+        second.mX = 500;
+        second.mY = 180;
+        auto& car = add(ZOMBIE_ZAMBONI, 520, 1, 3000);
+        auto* carBody = app.AddReanimation(0, 0, 0, REANIM_ZOMBIE_ZAMBONI);
+        car.mBodyReanimID = app.ReanimationGetID(carBody);
+        car.mShieldType = SHIELDTYPE_DOOR;
+        car.mShieldHealth = 300;
+        for (int i = 0; i < 91; ++i) second.UpdateSolarSage();
+        CHECK(car.mBodyHealth == 3000);
+        second.UpdateSolarSage();
+        CHECK(car.mBodyHealth == 2300 && car.mShieldHealth == 300);
+        const auto slow = Find(&f.board)->slows.at(f.board.ZombieGetID(&car));
+        CHECK(slow.ticks == 200 && std::abs(slow.ratio - 0.6f) < 0.001f);
+        second.UpdateSolarSage();
+        int refund = 0;
+        for (auto* coin : f.board.mCoins) refund += coin->GetSunValue();
+        CHECK(refund == 50);
+        carBody->ReanimationDie();
+        auto& twin = f.AddPlant(SEED_SOLAR_SAGE);
+        twin.mBoard = &f.board;
+        twin.mIsOnBoard = true;
+        twin.mState = STATE_NOTREADY;
+        twin.mStarLevelOverride = 2;
+        twin.mX = 300;
+        twin.mY = 180;
+        auto& extra = add(ZOMBIE_NORMAL, 320, 1, 250);
+        for (int i = 0; i < 92; ++i) twin.UpdateSolarSage();
+        CHECK(weak.mDead && extra.mDead && !imp.mDead);
+        auto& actors = Find(&f.board)->spirits;
+        CHECK(actors.size() == 2 && actors[0].sun == 125 && actors[1].sun == 25);
+        auto sumSun = [&]() {
+            int sum = 0;
+            for (auto* coin : f.board.mCoins) sum += coin->GetSunValue();
+            return sum;
+        };
+        for (int i = 0; i < 133; ++i) Tick(f.board);
+        CHECK(sumSun() == 50);
+        Tick(f.board);
+        CHECK(sumSun() == 200);
+        for (int i = 0; i < 60; ++i) Tick(f.board);
+        CHECK(actors.empty() && sumSun() == 200);
+        auto& base = f.AddPlant(SEED_SOLAR_SAGE);
+        base.mBoard = &f.board;
+        base.mIsOnBoard = true;
+        base.mState = STATE_NOTREADY;
+        base.mStarLevelOverride = 0;
+        base.mX = 300;
+        base.mY = 180;
+        for (int i = 0; i < 92; ++i) base.UpdateSolarSage();
+        CHECK(imp.mDead && !shell.mDead && actors.size() == 1 && actors.front().sun == 0);
+        for (int i = 0; i < 194; ++i) Tick(f.board);
+        CHECK(sumSun() == 200);
+        CHECK(Plant::GetRefreshTime(SEED_IMITATER, SEED_SOLAR_SAGE) == 2500);
+        CHECK(Plant::GetBaseCost(SEED_SOLAR_SAGE, SEED_NONE) == 75);
+        CHECK(f.board.ActivePlantStarEffects(SEED_SOLAR_SAGE, 1).cooldownReducePercent == 15);
+        CHECK(PlantStarStatKey(FindPlantStarLine(SEED_SOLAR_SAGE)->stat) == "purifiedZombies");
+        std::puts("Solar Sage: purification, score, Jack, armor, smite, refund and F09 sun passed");
+        app.mScoreKillValueBpAccum = accum;
+        app.mAugmentTest.runMode = mode;
+    }
+    // 1) CustomSpriteEntry::flags row-ordering + stable ReanimationID sprite_id + smooth interpolation.
 	{
 		CaptureFixture f(app);
 		auto& reanims = app.mEffectSystem->mReanimationHolder->mReanimations;

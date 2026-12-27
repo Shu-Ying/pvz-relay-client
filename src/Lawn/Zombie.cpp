@@ -1,3 +1,4 @@
+#include "System/SolarSageSideTable.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -3808,6 +3809,9 @@ void Zombie::BeginJackCountdown()
 
 void Zombie::UpdateZombieJackInTheBox()
 {
+    // A committed purification interrupts both the rush and the popping fuse.
+    if (auto* state = SolarSageSideTable::Find(mBoard);
+        state && SolarSageSideTable::Reserved(*state, mBoard->ZombieGetID(this))) return;
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_RUNNING)
 	{
 		if (!mHasHead || mBodyHealth <= 0)
@@ -6414,7 +6418,13 @@ float Zombie::GroundSlowMultiplier(float theMoveRatio) const
 	const float aKelpRatio = kelpSlowTimer > 0 ? TangleKelpStars::SlowMultiplier : 1.0f;
 	const float aSpikeRatio = spikeSlowTimer > 0 ? SpikeweedStars::SlowMultiplier : 1.0f;
 	const float aMistRatio = mElement.mistSlowTicks > 0 ? 0.7f : 1.0f;
-	return std::max(EnemyHexSlow(aKelpRatio * aSpikeRatio * aMistRatio), AttributeResolution::MIN_ZOMBIE_MOVE_RATIO / theMoveRatio);
+	float sage = 1.0f;
+    if (auto* state = SolarSageSideTable::Find(mBoard); state && !state->slows.empty())
+    {
+        const auto it = state->slows.find(mBoard->ZombieGetID(const_cast<Zombie*>(this)));
+        if (it != state->slows.end()) sage = it->second.ratio;
+    }
+    return std::max(EnemyHexSlow(aKelpRatio * aSpikeRatio * aMistRatio * sage), AttributeResolution::MIN_ZOMBIE_MOVE_RATIO / theMoveRatio);
 }
 
 void Zombie::UpdateZombieWalking()
@@ -7067,7 +7077,14 @@ void Zombie::UpdateExplorer()
 	{
 		auto* plant = FindPlantTarget(ATTACKTYPE_CHEW);
 		if (plant && plant == mBoard->ExplorerTarget(plant->mPlantCol, mRow))
-		{
+        {
+            if (plant->mSeedType == SEED_SOLAR_SAGE)
+            {
+                auto* state = SolarSageSideTable::Find(mBoard);
+                const auto id = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(plant));
+                if (!state || !state->casts.contains(id) || state->casts.at(id).age < 40 ||
+                    SolarSageSideTable::Locked(plant->mSeedType, plant->mState)) return;
+            }
 			if (plant->mSeedType == SEED_ICEBERG_LETTUCE)
 			{
 				plant->TriggerIceberg(this);
@@ -9824,7 +9841,18 @@ bool Zombie::CanTargetPlant(Plant* thePlant, ZombieAttackType theAttackType)
 	if (thePlant && theAttackType == ATTACKTYPE_CHEW && thePlant->BonkActive() &&
 		mZombieType != ZOMBIE_GARGANTUAR && mZombieType != ZOMBIE_REDEYE_GARGANTUAR &&
 		mZombieType != ZOMBIE_ZAMBONI && mZombieType != ZOMBIE_CATAPULT && mZombieType != ZOMBIE_BOSS) return false;
-	if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE &&
+	if (thePlant && thePlant->mSeedType == SEED_SOLAR_SAGE)
+    {
+        if (SolarSageSideTable::Locked(thePlant->mSeedType, thePlant->mState)) return false;
+        // A lit torch reaches the tile before the walker's centre.
+        if (mZombieType == ZOMBIE_EXPLORER && mExplorer.lit)
+        {
+            const auto r = GetZombieRect();
+            if (std::abs(r.mX + r.mWidth / 2 - thePlant->mX - 40) >
+                ActiveGameConfig::Int("solar_sage.triggerRadiusPx", 45, 1, 800)) return false;
+        }
+    }
+    if (thePlant && thePlant->mSeedType == SEED_ICEBERG_LETTUCE &&
 		(thePlant->mState == STATE_ICEBERG_WINDUP || thePlant->mState == STATE_ICEBERG_RELEASE))
 		return false;
 	if (mBoard->IsGoldenFlowerPot(thePlant))

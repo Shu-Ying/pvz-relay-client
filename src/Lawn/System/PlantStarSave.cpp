@@ -26,12 +26,12 @@ constexpr std::string_view kPlantKeys[] = {
 	"sunflower", "sunshroom", "twinsunflower", "peashooter", "repeater", "cherrybomb", "wallnut", "potatomine", "snowpea", "puffshroom", "fumeshroom", "gravebuster", "hypnoshroom", "scaredyshroom", "iceshroom", "doomshroom", "lilypad", "squash", "torchwood", "imitater",
 	"threepeater", "tanglekelp", "jalapeno", "spikeweed", "tallnut", "seashroom", "plantern", "cactus", "blover", "splitpea", "starfruit", "pumpkin", "magnetshroom",
 	"cabbagepult", "flowerpot", "kernelpult", "coffeebean", "garlic", "marigold", "melonpult", "gatlingpea", "gloomshroom", "cattail", "wintermelon",
-	"spikerock", "cobcannon", "bloomerang", "iceberg_lettuce", "primal_sunflower", "primal_peashooter", "bonkchoy", "lightning_reed", "snapdragon"
+	"spikerock", "cobcannon", "bloomerang", "iceberg_lettuce", "primal_sunflower", "primal_peashooter", "bonkchoy", "lightning_reed", "snapdragon", "solar_sage"
 };
 constexpr std::string_view kStatKeys[] = {
 	"sunProduced", "zombiesKilled", "projectilesConverted", "timesUsed", "damageTaken", "gravesEaten", "zombiesHypnotized", "zombiesFrozen", "carrierSeconds",
 	"damageDealt", "peasIgnited", "activeSeconds", "effectiveCasts", "metalItemsStolen", "butterApplications", "zombiesRedirected", "coinsProduced", "imitaterTransforms",
-	"sunProductionRounds"
+	"sunProductionRounds", "purifiedZombies"
 };
 
 bool KnownPlantKey(std::string_view theKey)

@@ -8,7 +8,12 @@
 namespace
 {
 constexpr PlantStarLine PlantStarLines[] = {
-	{SEED_SNAPDRAGON, PlantStarStat::ZombiesKilled, {{
+	{SEED_SOLAR_SAGE, PlantStarStat::PurifiedZombies, {{
+        {.threshold = 80, .cooldownReducePercent = 15},
+        {.threshold = 320, .cooldownReducePercent = 15},
+        {.threshold = 1200, .cooldownReducePercent = 15},
+    }}},
+    {SEED_SNAPDRAGON, PlantStarStat::ZombiesKilled, {{
 		{.threshold = 1500, .ratePercent = 12},
 		{.threshold = 7500, .ratePercent = 12, .snapdragonBurnBuildupBonus = 5, .snapdragonElemTargetDamagePercent = 15},
 		{.threshold = 35000, .ratePercent = 12, .snapdragonBurnBuildupBonus = 5, .snapdragonElemTargetDamagePercent = 15,
@@ -375,6 +380,7 @@ std::string_view PlantStarStatKey(PlantStarStat theStat)
 		return "peasIgnited";
 	case PlantStarStat::ActiveSeconds:
 		return "activeSeconds";
+	case PlantStarStat::PurifiedZombies: return "purifiedZombies";
 	case PlantStarStat::EffectiveCasts:
 		return "effectiveCasts";
 	case PlantStarStat::MetalItemsStolen:
@@ -451,6 +457,7 @@ std::string_view PlantStarPlantKey(SeedType thePlant)
 		return "gloomshroom";
 	case SeedType::SEED_CATTAIL:
 		return "cattail";
+	case SEED_SOLAR_SAGE: return "solar_sage";
 	case SEED_SNAPDRAGON: return "snapdragon";
 	case SEED_LIGHTNING_REED: return "lightning_reed";
 	case SEED_BONKCHOY: return "bonkchoy";
@@ -690,7 +697,16 @@ std::span<const PlantStarLine> GetPlantStarLines()
 			}
 			aTier.planternExposure = aTier.planternExposure && aTier.planternWarmAura;
 		}
-		if (aLine.plant == SEED_SNAPDRAGON)
+		if (aLine.plant == SEED_SOLAR_SAGE)
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                auto& tier = aLine.tiers[i];
+                tier.threshold = ActiveGameConfig::Counter("solar_sage.stars.thresholds." + std::to_string(i), tier.threshold);
+                tier.cooldownReducePercent = ActiveGameConfig::Int("solar_sage.stars.star1CooldownReductionPercent", 15, 0, 99);
+            }
+        }
+        if (aLine.plant == SEED_SNAPDRAGON)
 		{
 			const int star1Speed = ActiveGameConfig::SnapdragonStar1AttackSpeedPercent();
 			const int star2Burn = ActiveGameConfig::SnapdragonStar2BurnBuildupFlatBonus();

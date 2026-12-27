@@ -1,3 +1,4 @@
+#include "SolarSageSideTable.h"
 #include "RelaySyncEncoderV2.h"
 #include "ActiveGameConfig.h"
 #include "AttributeResolution.h"
@@ -2876,7 +2877,16 @@ void RelaySyncEncoderV2::BuildCustomSprites(Board& board, uint8_t fxTier, SyncFr
 				ClampQ8(1.0f), ClampQ8(1.0f), 255, EncodeSpriteRowFlags(SpriteRowTop, false), 0
 			});
 		}
-		for (GridItem* item : board.mGridItems) owned.insert(item->mGridItemReanimID);
+		// Reserve the native spirit clips before optional world effects. Absolute
+        // frames distinguish eat [0,21) from intro [21,52), including the fade.
+        if (const auto* state = SolarSageSideTable::Find(&board))
+            for (const auto& spirit : state->spirits)
+                if (auto* anim = board.mApp->ReanimationTryToGet(spirit.anim))
+                {
+                    owned.insert(spirit.anim);
+                    append(*anim, EncodeSpriteRowFlags(static_cast<uint8_t>(spirit.row), true));
+                }
+        for (GridItem* item : board.mGridItems) owned.insert(item->mGridItemReanimID);
 		for (Reanimation* anim : animations)
 		{
 			if (sec.entries.size() >= cap) break;

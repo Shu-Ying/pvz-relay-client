@@ -3979,6 +3979,7 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, flo
 		}
 		return;
 	}
+	if (sprite.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED && !ExtensionPlants::Available(SEED_SOLAR_SAGE)) return;
 	auto* anim = ReplicaDrawSet::IsPlaceholder(sprite) ? nullptr :
 		SharedReanimCache().Get(static_cast<ReanimationType>(sprite.asset_hash));
 	if (!anim) return;
@@ -3987,11 +3988,13 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, flo
 	draw.SetScale(std::clamp(Q8ToFloat(sprite.scale_x_q8), -4.0f, 4.0f),
 		std::clamp(Q8ToFloat(sprite.scale_y_q8), -4.0f, 4.0f), x, y);
 	anim->SetPosition(x, y);
-	if (sprite.asset_hash == REANIM_SNAPDRAGON_FIRE || sprite.asset_hash == REANIM_SNAPDRAGON_BURST)
+	if (sprite.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED || sprite.asset_hash == REANIM_SNAPDRAGON_FIRE || sprite.asset_hash == REANIM_SNAPDRAGON_BURST)
 		anim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
 	CustomSpriteEntry frameView = sprite;
 	frameView.frame_idx = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(interpFrame)), 0, 65535));
-	anim->mAnimTime = SpritePhase(frameView, *anim);
+	anim->mAnimTime = sprite.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED && (sprite.flags & SpriteAbsoluteFrame)
+        ? std::clamp(interpFrame / std::max(1, anim->mFrameCount), 0.0f, 1.0f)
+        : SpritePhase(frameView, *anim);
 	anim->mColorOverride = Sexy::Color::White;
 	const bool hideImp = sprite.asset_hash == REANIM_ZOMBIE_CHARRED_GARGANTUAR && (sprite.flags & SpriteHideImp) != 0;
 	struct ScopedImpHideGuard

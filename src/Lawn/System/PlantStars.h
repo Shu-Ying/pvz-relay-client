@@ -27,7 +27,8 @@ enum class PlantStarStat
 	ZombiesRedirected,
 	CoinsProduced,
 	ImitaterTransforms,
-	SunProductionRounds
+	SunProductionRounds,
+	PurifiedZombies
 };
 
 std::string_view PlantStarStatKey(PlantStarStat theStat);
