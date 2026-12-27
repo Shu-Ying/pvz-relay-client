@@ -1399,120 +1399,6 @@ void Board::ApplyLethalRelayFirstWaveTiming()
 {
 }
 
-static std::array<int, 9> EffectiveCorruption(LawnApp& app)
-{
-	if (app.mAugmentTestActive)
-	{
-		std::array<int, 9> values{};
-		for (size_t i = 0; i < values.size(); ++i) values[i] = app.mAugmentTest.Effective(i);
-		return values;
-	}
-	const auto& room = app.mRelay->GetRoom();
-	const auto pc = room.SelfPersonalCorruption();
-	return {pc.hpBonusPct, pc.armorBonusPct, pc.speedBonusPct, pc.biteBonusPct, pc.elemResistPct,
-		room.SelfOpeningSunPenalty(), room.SelfSupplyShortagePenalty(), pc.globalDrBp, pc.explosiveResistBp};
-}
-
-static std::vector<EnemyHex> VisibleEnemyHexes(LawnApp& app)
-{
-	auto active = app.mAugmentTestActive ? app.mAugmentTest.ActiveEnemyHexList() : app.mRelay->GetRoom().activeEnemyHexes;
-	const auto pc = app.mAugmentTestActive ? app.mAugmentTest.BuildPersonalCorruption() : app.mRelay->GetRoom().SelfPersonalCorruption();
-	for (auto id : ScoreTraits)
-		if (!IsEnemyHexRetired(id) && pc.HasPrismatic(id) && std::ranges::find(active, id) == active.end()) active.push_back(id);
-	std::erase_if(active, IsEnemyHexRetired);
-	return active;
-}
-
-bool Board::EnemyHexStatusContains(int x, int y) const
-{
-	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
-		return false;
-	const auto count = VisibleEnemyHexes(*mApp).size() + std::ranges::count_if(EffectiveCorruption(*mApp), [](int v){return v>0;});
-	return count && Rect(8, 478, 8 + 24 * static_cast<int>(count), 44).Contains(x, y);
-}
-
-void Board::DrawEnemyHexStatus(Graphics* g, int x, int y, int theMouseX, int theMouseY, bool thePointerDown)
-{
-	if (!mApp->IsRelayRoomMatch() && !mApp->mAugmentTestActive)
-		return;
-	const auto active=VisibleEnemyHexes(*mApp);
-	const auto values=EffectiveCorruption(*mApp);
-	const int stats=static_cast<int>(std::ranges::count_if(values, [](int v){return v>0;}));
-	if (active.empty() && stats==0)
-		return;
-	constexpr int badgeWidth = 24;
-	const int width = 8 + badgeWidth * (stats + static_cast<int>(active.size()));
-	const Rect bounds(x, y, width, 30);
-	const bool hovered = EnemyHexStatusContains(theMouseX, theMouseY);
-	const uint64_t now = SDL_GetTicks();
-	if (!hovered || !thePointerDown)
-		mEnemyHexHoldStarted = 0;
-	else if (!mEnemyHexHoldStarted)
-		mEnemyHexHoldStarted = now;
-	g->SetColor(Color(30, 25, 31, 240));
-	g->FillRect(bounds);
-	int badgeX = x + 5;
-	for (size_t i=0;i<values.size();++i)
-	{
-		if (!values[i]) continue;
-		const auto& def = PersonalCorruptionAffixDefinitions[i];
-		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
-		PvzpDrawString(g, capped ? "!" : "+", badgeX+8,y+21,RelaySlateUi::HeadingFont(),
-			capped ? Color(255,205,92) : Color(255,115,112),DS_ALIGN_CENTER);
-		badgeX+=badgeWidth;
-	}
-	for (EnemyHex id : active)
-	{
-		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
-		g->SetColor(definition.tier == 1 ? Color(211, 225, 237) :
-			definition.tier == 2 ? Color(248, 201, 97) : Color(215, 181, 255));
-		for (int dy = -8; dy <= 8; ++dy)
-			g->FillRect(badgeX + std::abs(dy), y + 15 + dy, 17 - 2 * std::abs(dy), 1);
-		g->SetColor(Color(46, 31, 53));
-		const int mark = static_cast<int>(id) % 6;
-		for (int dot = 0; dot <= mark % 3; ++dot)
-			g->FillRect(badgeX + 5 + dot * 3, y + (mark < 3 ? 14 : 11), 2, mark < 3 ? 2 : 7);
-		badgeX += badgeWidth;
-	}
-#ifdef __ANDROID__
-	if (!hovered || !thePointerDown || now - mEnemyHexHoldStarted < 450)
-#else
-	if (!hovered)
-#endif
-		return;
-	constexpr int panelWidth = 350;
-	const int panelX = std::clamp(x, 4, mApp->mWidth - panelWidth - 4);
-	const int panelHeight = 35 + 23 * stats + (active.size()>5 ? 26 : 72) * static_cast<int>(active.size());
-	const int panelY = y + 30 + panelHeight <= mApp->mHeight ? y + 30 : std::max(4, y - panelHeight);
-	g->SetColor(Color(27, 24, 32, 248));
-	g->FillRect(panelX, panelY, panelWidth, panelHeight);
-	PvzpDrawString(g, mApp->GetString("RELAY_ENEMY_HEX_TITLE", "Active Enemy Hexes"), panelX + 12,
-		panelY + 23, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
-	int lineY = panelY + 34;
-	for (size_t i=0;i<values.size();++i)
-	{
-		if (!values[i]) continue;
-		const auto& def=PersonalCorruptionAffixDefinitions[i];
-		auto label = def.IsMultiplicativeBp()
-			? mApp->GetString(def.nameKey, def.name) + " -" + FormatBpPercent(values[i])
-			: mApp->GetString(def.nameKey, def.name) + std::format(" {}{}{}", i < 4 ? "+" : "-", values[i], i < 5 ? "%" : "");
-		const bool capped = def.IsMultiplicativeBp() ? values[i] >= def.CapBp() : values[i] >= def.Cap();
-		if (capped) label+=mApp->GetString("RELAY_CORRUPT_CAP"," (capped)");
-		PvzpDrawString(g,label,panelX+12,lineY+16,RelaySlateUi::BodyFont(),Color(255,190,150),DS_ALIGN_LEFT);
-		lineY+=23;
-	}
-	for (EnemyHex id : active)
-	{
-		const auto& definition = EnemyHexDefinitions[static_cast<size_t>(id)];
-		PvzpDrawString(g, mApp->GetString(definition.nameKey, definition.name), panelX + 12,
-			lineY + 16, RelaySlateUi::HeadingFont(), Color(255, 220, 154), DS_ALIGN_LEFT);
-		if (active.size()>5) { lineY+=26; continue; }
-		PvzpDrawStringWrapped(g, mApp->GetString(definition.descriptionKey, definition.description),
-			Rect(panelX + 12, lineY + 20, panelWidth - 24, 50), RelaySlateUi::BodyFont(), Color::White, DS_ALIGN_LEFT);
-		lineY += 72;
-	}
-}
-
 static MapTheme ResolveSandboxMapTheme(const Board& board)
 {
 	if (!board.mApp)
@@ -6055,6 +5941,18 @@ void Board::MouseWheel(int theDelta)
 		PlantStatusView::HandleBoardDetailMouseWheel(*this, theDelta);
 		return;
 	}
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0 && mWidgetManager)
+	{
+		const int mx = mWidgetManager->mLastMouseX - mX;
+		const int my = mWidgetManager->mLastMouseY - mY;
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, mx + mX, my + mY))
+		{
+			Widget::MouseWheel(theDelta);
+			return;
+		}
+		RelayHexOverviewUi::HandleMouseWheel(*mApp, this, mx, my, theDelta);
+		return;
+	}
 	Widget::MouseWheel(theDelta);
 }
 
@@ -8661,7 +8559,6 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		mIgnoreMouseUp = true;
 		return;
 	}
-	const bool overHud = IsPointBlockedByTopHud(x, y);
 	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
 	ClearPlantInfoHover();
 	if (panelHit) { mIgnoreMouseUp = true; return; }
@@ -17030,23 +16927,6 @@ void Board::DrawRelaySupport(Graphics* g)
 			DrawRelayTooltip(g, rect, aName, RelayTooltipSide::Right, layout.safeArea);
 		}
 	}
-}
-
-void Board::MouseWheel(int theDelta)
-{
-	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0 && mWidgetManager)
-	{
-		const int mx = mWidgetManager->mLastMouseX - mX;
-		const int my = mWidgetManager->mLastMouseY - mY;
-		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, mx + mX, my + mY))
-		{
-			Widget::MouseWheel(theDelta);
-			return;
-		}
-		RelayHexOverviewUi::HandleMouseWheel(*mApp, this, mx, my, theDelta);
-		return;
-	}
-	Widget::MouseWheel(theDelta);
 }
 
 void Board::DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId)

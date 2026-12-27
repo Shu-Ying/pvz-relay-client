@@ -906,7 +906,6 @@ public:
 	void							MouseDrag(int x, int y) override;
 	void							MouseDown(int x, int y, int theClickCount) override;
 	void							MouseUp(int x, int y, int theClickCount) override;
-	void							MouseWheel(int theDelta) override;
 	void							KeyChar(char theChar) override;
 	void							KeyDown(KeyCode theKey) override { KeyDown(theKey, false); }
 	void							KeyDown(KeyCode theKey, bool theIsRepeat) override;

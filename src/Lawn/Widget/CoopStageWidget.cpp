@@ -1743,6 +1743,20 @@ void CoopStageWidget::MouseWheel(int theDelta)
 		PlantStatusView::HandleCoopDetailMouseWheel(this, theDelta);
 		return;
 	}
+	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
+		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
+	{
+		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, mMouseX, mMouseY))
+		{
+			Widget::MouseWheel(theDelta);
+			return;
+		}
+		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
+		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
+		RelayHexOverviewUi::HandleMouseWheel(*mApp, nullptr, mMouseX, mMouseY, theDelta, mid);
+		MarkDirty();
+		return;
+	}
 	Widget::MouseWheel(theDelta);
 }
 
@@ -2412,25 +2426,6 @@ void CoopStageWidget::MouseUp(int x, int y, int theBtnNum, int theClickCount)
 	payload.push_back(static_cast<char>(std::clamp((y - LAWN_YMIN) / LawnEnvironment::GridRowHeight(false, false), 0, 4)));
 	mTrackDrag = -1;
 	mApp->mRelay->SendCoopInput(payload);
-}
-
-void CoopStageWidget::MouseWheel(int theDelta)
-{
-	if (mRelayAugmentPage >= 0 && !mMenuOpen && mApp && mApp->mRelay &&
-		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
-	{
-		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, mMouseX, mMouseY))
-		{
-			Widget::MouseWheel(theDelta);
-			return;
-		}
-		const auto* team = CoopTeamMember(mApp->mRelay->GetRoom());
-		const uint64_t mid = mApp->mRelay->SpectatorTarget() ? 0 : (team ? team->id : 0);
-		RelayHexOverviewUi::HandleMouseWheel(*mApp, nullptr, mMouseX, mMouseY, theDelta, mid);
-		MarkDirty();
-		return;
-	}
-	Widget::MouseWheel(theDelta);
 }
 
 void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
