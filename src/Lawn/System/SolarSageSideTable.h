@@ -32,9 +32,15 @@ constexpr int Limit(int rank, int base = 1, int extra = 1, int precision = 3)
     return rank >= 3 ? std::clamp(precision, 1, 3) : rank == 2 ? std::clamp(base + extra, 1, 2) : 1;
 }
 
-constexpr int Reward(bool score, bool enabled, bool derived, int amount, int spent, int cap)
+constexpr int LifetimeCap(int rank, int globalCap)
 {
-    return derived || (score && !enabled) ? 0 : std::clamp(amount, 0, std::max(0, std::min(175, cap) - spent));
+    const int starCap = rank >= 3 ? 175 : rank == 2 ? 150 : 125;
+    return std::min(globalCap, starCap);
+}
+
+constexpr int Reward(bool score, bool derived, int amount, int spent, int cap)
+{
+    return derived || score ? 0 : std::clamp(amount, 0, std::max(0, std::min(175, cap) - spent));
 }
 
 struct Pick

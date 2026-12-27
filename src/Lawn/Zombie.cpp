@@ -3707,9 +3707,17 @@ static bool IsEmptyJackBasePlant(Board& theBoard, const Plant* thePlant)
 	return !aHasCarrierContent;
 }
 
+static bool IsJackReservedBySolarSage(const Zombie& z)
+{
+	if (z.mZombieType != ZOMBIE_JACK_IN_THE_BOX || !z.mBoard) return false;
+	const auto* state = SolarSageSideTable::Find(z.mBoard);
+	return state && SolarSageSideTable::Reserved(*state,
+		static_cast<ZombieID>(z.mBoard->mZombies.DataArrayTryGetID(&z)));
+}
+
 float Zombie::JackRushMoveMultiplier() const
 {
-	return (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing)
+	return (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing && !IsJackReservedBySolarSage(*this))
 		? ActiveGameConfig::JackRushSpeedMultiplier() : 1.0f;
 }
 
@@ -3779,6 +3787,7 @@ void Zombie::StartJackRush()
 
 void Zombie::TriggerJackRushOrCountdown()
 {
+	if (IsJackReservedBySolarSage(*this)) return;
 	if (mZombiePhase != PHASE_JACK_IN_THE_BOX_RUNNING || !mHasHead || mBodyHealth <= 0)
 		return;
 	if (HasValidJackBlastTarget())
@@ -3789,6 +3798,7 @@ void Zombie::TriggerJackRushOrCountdown()
 
 void Zombie::BeginJackCountdown()
 {
+	if (IsJackReservedBySolarSage(*this)) return;
 	mJackRushing = false;
 	mPhaseCounter = ActiveGameConfig::Int("zombie_mechanics.jack_countdown_ticks", 110, 1, 6000);
 	mZombiePhase = PHASE_JACK_IN_THE_BOX_POPPING;
@@ -3811,9 +3821,7 @@ void Zombie::BeginJackCountdown()
 
 void Zombie::UpdateZombieJackInTheBox()
 {
-    // A committed purification interrupts both the rush and the popping fuse.
-    if (auto* state = SolarSageSideTable::Find(mBoard);
-        state && SolarSageSideTable::Reserved(*state, mBoard->ZombieGetID(this))) return;
+	if (IsJackReservedBySolarSage(*this)) return;
 	if (mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_RUNNING)
 	{
 		if (!mHasHead || mBodyHealth <= 0)
@@ -6227,6 +6235,7 @@ float Zombie::ZombieTargetLeadX(float theTime)
 
 bool Zombie::ZombieNotWalking()
 {
+	if (IsJackReservedBySolarSage(*this)) return true;
 	if ((mZombieType == ZOMBIE_EXPLORER && mExplorer.stopTicks > 0) || mIsEating || IsImmobilizied() || mZombiePhase == PHASE_DOLPHIN_TURNING ||
 		(mBoard && mBoard->mHasWaterwayMap &&
 			(mZombiePhase == PHASE_DOLPHIN_INTO_POOL || mZombiePhase == PHASE_SNORKEL_INTO_POOL)))
@@ -6779,7 +6788,7 @@ void Zombie::Update()
 		{
 			if (mPoleRunTicks > 0 && --mPoleRunTicks == 0 && mZombiePhase == PHASE_POLEVAULTER_POST_VAULT)
 				PickRandomSpeed();
-			if (mPhaseCounter > 0 && mThrowMotion == ZombieThrowMotion::None &&
+			if (mPhaseCounter > 0 && mThrowMotion == ZombieThrowMotion::None && !IsJackReservedBySolarSage(*this) &&
 				(mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING || !IsImmobilizied()))
 			{
 				mPhaseCounter--;
@@ -10868,6 +10877,7 @@ void Zombie::AddNewspaperBiteStack()
 
 void Zombie::EatPlant(Plant* thePlant)
 {
+	if (IsJackReservedBySolarSage(*this)) return;
 	if (thePlant && (thePlant->TriggerSolarSage(this) || thePlant->BonkActive() || (thePlant->mSeedType == SEED_ICEBERG_LETTUCE && thePlant->TriggerIceberg(this))))
 	{
 		StopEating();
@@ -11006,6 +11016,7 @@ SeedType Zombie::RelayHypnotizedAttackSource() const
 
 void Zombie::EatZombie(Zombie* theZombie)
 {
+	if (IsJackReservedBySolarSage(*this)) return;
 	if (mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING && mJackRushing)
 	{
 		BeginJackCountdown();

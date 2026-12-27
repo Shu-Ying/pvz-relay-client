@@ -215,7 +215,8 @@ uint8_t ComputePlantActionTag(const Plant& p)
 		if (p.mBoard)
 		{
 			const auto pid = static_cast<PlantID>(p.mBoard->mPlants.DataArrayGetID(const_cast<Plant*>(&p)));
-			if (const auto* st = SnapdragonSideTable::TryGet(p.mBoard, pid); st && st->attackDuration > 0)
+			if (const auto* st = SnapdragonSideTable::TryGet(p.mBoard, pid); st && st->attackDuration > 0 &&
+				!(st->attackFired && p.IsSnapdragonBurstReady()))
 				return st->attackIsBurst ? 164 : 163;
 		}
 		return p.IsSnapdragonBurstReady() ? 162 : 161;

@@ -25,6 +25,7 @@ TierConfig ResolveTier(bool isScore, int raceDifficulty, int stageIndex1Based, f
 int ApplyHighOccupancyScale(int value, bool highOccupancy, double scale);
 
 bool IsActiveOnBoard(const Board& board);
+bool OccupiesCell(Board& board, int col, int row);
 bool CanSpawnAt(const Board& board, int col, int row);
 int CountAlive(const Board& board);
 

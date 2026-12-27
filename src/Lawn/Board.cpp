@@ -3113,10 +3113,32 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 	}
 }
 
+static bool ApplyIceShroomHit(Zombie& target, const IceShroomCast& cast)
+{
+	const auto& def = GetPlantDefinition(SEED_ICESHROOM);
+	return target.HitIceTrap(def.mSpecialDamage, cast.mFlatDamage, cast.mOwnerPlayerId,
+		cast.mDamageBonusPercent, cast.mAftershock, def.mFreezeBuildupPercent,
+		cast.mRelaySequence, cast.mSourcePlantId);
+}
+
+void Board::ApplyDeferredIceShroomHit(Zombie& target, const IceShroomCast& cast)
+{
+	LawnApp::CoopOperatorScope coopScope(*mApp, cast.mCoopOperator);
+	if (cast.mAbsoluteZero)
+	{
+		// The existing field handles subsequent pulses. Only restore the missed opening chill.
+		target.ExtinguishExplorer();
+		target.ApplyChillForTicks(AbsoluteZeroPulseInterval + 1, false);
+		return;
+	}
+	if (ApplyIceShroomHit(target, cast) && IsLocalPlantOwner(cast.mOwnerPlayerId) && !mApp->IsIZombieLevel())
+		mApp->RecordPlantStat(SEED_ICESHROOM, PlantStarStat::ZombiesFrozen, 1);
+}
+
 void Board::StartIceShroomCast(const IceShroomCast& theCast)
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, theCast.mCoopOperator);
-	EgyptSandstormSystem::HandleIceShroomCounter(*this);
+	EgyptSandstormSystem::HandleIceShroomCounter(*this, theCast);
 	if (theCast.mAbsoluteZero)
 	{
 		mAbsoluteZeroFields.push_back({theCast, RelayPerkNumber("ice-shroom-absolute-zero", "durationTicks", AbsoluteZeroDuration, 5, 10000)});
@@ -3124,14 +3146,11 @@ void Board::StartIceShroomCast(const IceShroomCast& theCast)
 	}
 	else
 	{
-		const auto& aDefinition = GetPlantDefinition(SEED_ICESHROOM);
 		int aFrozenCount = 0;
 		for (const ZombieID anId : SnapshotZombieIds())
 		{
 			Zombie* aZombie = ZombieTryToGet(anId);
-			if (aZombie && aZombie->HitIceTrap(aDefinition.mSpecialDamage, theCast.mFlatDamage, theCast.mOwnerPlayerId,
-				theCast.mDamageBonusPercent, theCast.mAftershock, aDefinition.mFreezeBuildupPercent,
-				theCast.mRelaySequence, theCast.mSourcePlantId))
+			if (aZombie && ApplyIceShroomHit(*aZombie, theCast))
 				++aFrozenCount;
 		}
 		if (aFrozenCount > 0 && IsLocalPlantOwner(theCast.mOwnerPlayerId) && !mApp->IsIZombieLevel())
@@ -9781,7 +9800,8 @@ void Board::UpdateVaseDrop()
 		const int aRow = aRows[aRowIndex];
 		aRows[aRowIndex] = aRows[--aRowCount];
 		int aCol = MAX_GRID_SIZE_X - 1;
-		while (aCol >= 5 && GetGridItemAt(GRIDITEM_VASE_DROP, aCol, aRow))
+		while (aCol >= 5 && (GetGridItemAt(GRIDITEM_VASE_DROP, aCol, aRow) ||
+			EgyptGravestoneSystem::OccupiesCell(*this, aCol, aRow)))
 			--aCol;
 		if (aCol < 5)
 			continue;

@@ -73,12 +73,13 @@ inline constexpr void UpdateBurstCounterAfterHit(
 	uint8_t& counter, bool hasStar3, int hitsPerBurst,
 	bool firedBurst, bool hitValidLivingZombie) noexcept
 {
+	if (!hitValidLivingZombie) return;
 	if (firedBurst)
 	{
 		counter = 0;
 		return;
 	}
-	if (hasStar3 && hitsPerBurst > 0 && hitValidLivingZombie)
+	if (hasStar3 && hitsPerBurst > 0)
 	{
 		const int next = static_cast<int>(counter) + 1;
 		counter = static_cast<uint8_t>(next > hitsPerBurst ? hitsPerBurst : next);

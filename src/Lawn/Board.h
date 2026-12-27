@@ -826,6 +826,7 @@ public:
 	int                             LocalPlantOwnerId() const;
 	bool                            IsLocalPlantOwner(int theOwnerPlayerId) const;
 	void                            ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence);
+	void                            ApplyDeferredIceShroomHit(Zombie& target, const IceShroomCast& cast);
 	void                            StartIceShroomCast(const IceShroomCast& theCast);
 	void                            ApplyAbsoluteZeroPulse(const IceShroomCast& theCast, int theFreezePercent, bool theRefreshChill);
 	void                            AddElementMist(int theCol, int theRow);

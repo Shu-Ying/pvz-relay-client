@@ -8,6 +8,7 @@
 #include "LawnApp.h"
 #include "PvzpLib/Reanimator.h"
 #include <SDL3/SDL_video.h>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include "GameConstants.h"
@@ -28,6 +29,7 @@ struct Pending
 	int row, col, wave, ticks;
 	bool steel;
 	enum Counter { None, Wind, Ice } counter = None;
+	std::optional<IceShroomCast> deferredIce;
 };
 struct Flight { int left, duration; float target; };
 struct State
@@ -56,7 +58,7 @@ void Queue(Board& b, Plan& p, const ZombieSpawn& spawn)
 	auto& s = states[&b];
 	const int row = static_cast<int>(NextRandom(p.seed) % 5);
 	s.pending.push_back({p.spawn, spawn, row, LandingColumn(p.seed, spawn.kind == ZOMBIE_EXPLORER),
-		p.wave, StormTicks("warningTicks", 135), p.steel});
+		p.wave, StormTicks("warningTicks", 135), p.steel, Pending::None, std::nullopt});
 	if (!p.started)
 	{
 		p.started = true;
@@ -116,6 +118,13 @@ void Materialize(Board& b, State& s, Pending::Counter counter, std::vector<Zombi
 		{
 			Position(*z, 780);
 			End(*z, p.counter);
+			// A fresh Ice-shroom cast will visit this zombie in its normal board pass.
+			if (p.deferredIce && counter != Pending::Ice)
+			{
+				const auto cast = *p.deferredIce;
+				p.deferredIce.reset();
+				b.ApplyDeferredIceShroomHit(*z, cast);
+			}
 			if (landed) landed->push_back(id);
 		}
 		else
@@ -256,7 +265,14 @@ void Remove(Zombie& z)
 	if (it->second.flights.contains(id)) End(z, Pending::None);
 }
 std::vector<ZombieID> HandleBloverCounter(Board& b) { return CounterAll(b, Pending::Wind); }
-void HandleIceShroomCounter(Board& b) { CounterAll(b, Pending::Ice); }
+void HandleIceShroomCounter(Board& b, const IceShroomCast& cast)
+{
+	CounterAll(b, Pending::Ice);
+	// Only failed allocations remain. Keep the original owner and damage snapshot.
+	if (auto it = states.find(&b); it != states.end())
+		for (auto& pending : it->second.pending)
+			pending.deferredIce = cast;
+}
 
 bool UpdateFlight(Zombie& z)
 {

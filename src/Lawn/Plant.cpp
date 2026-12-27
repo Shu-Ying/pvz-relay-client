@@ -2810,6 +2810,20 @@ void Plant::UpdateSnapdragon()
 		if (fireNow)
 		{
 			st.attackFired = true;
+			// Targets and the firing plant can move during windup. Resolve the shot before FX or damage.
+			if (st.attackIsBurst)
+			{
+				st.attackIsBurst = false;
+				for (Zombie* z : mBoard->mZombies)
+				{
+					if (z && eligibleZombie(*z) && !z->IsVaseDropTarget() &&
+						inRange(burstCols, z->mRow, z->GetZombieRect(), z->mZombieType == ZOMBIE_BOSS))
+					{
+						st.attackIsBurst = true;
+						break;
+					}
+				}
+			}
 			const bool firedBurst = st.attackIsBurst;
 			const int cols = firedBurst ? burstCols : baseCols;
 
@@ -3421,8 +3435,7 @@ void Tick(Board& board)
         // 30 fps on a 100 Hz board. The eat clip starts after all 31 intro frames.
         if (s.age == 104 && anim && anim->TrackExists("anim_eat"))
             anim->PlayReanim("anim_eat", REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD, 0, 30);
-        if (s.age == 134 && s.sun > 0 && (!board.IsRelayScoreMode() ||
-            ActiveGameConfig::Flag("solar_sage.scoreModeDirectSunEnabled", false)))
+        if (s.age == 134 && s.sun > 0 && !board.IsRelayScoreMode())
             board.AddCoin(s.x, s.y, COIN_LARGESUN, COIN_MOTION_FROM_PLANT, s.sun);
         if (s.age >= 194)
         {
@@ -3532,8 +3545,8 @@ void Plant::UpdateSolarSage()
     if (cast.fired || ++cast.elapsed * 30 < (cast.rank >= 3 ? 2200 : 2000)) return;
     cast.fired = true;
     const bool score = mBoard->IsRelayScoreMode();
-    const bool direct = ActiveGameConfig::Flag("solar_sage.scoreModeDirectSunEnabled", false);
-    const int cap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 175, 0, cast.rank >= 3 ? 175 : cast.rank == 2 ? 150 : 125);
+    const int globalCap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 175, 0, 175);
+    const int cap = LifetimeCap(cast.rank, globalCap);
     const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
     int spent = 0, purified = 0;
     for (int i = 0; i < cast.count; ++i)
@@ -3554,14 +3567,14 @@ void Plant::UpdateSolarSage()
                 if (ticks > 0) state.slows[cast.targets[i].id] = {z->EnemyHexControlDuration(ticks),
                     1.0f - ActiveGameConfig::Int("solar_sage.stars.star2SmiteSlowPercent", 40, 0, 100) / 100.0f};
             }
-            int refund = Reward(score, direct, false, ActiveGameConfig::Int("solar_sage.smiteSunRefundRace", 50, 0, 150), 0, cap);
-            if (refund) mBoard->AddCoin(mX, mY, COIN_LARGESUN, COIN_MOTION_FROM_PLANT, refund);
+            int refund = Reward(score, false, ActiveGameConfig::Int("solar_sage.smiteSunRefundRace", 50, 0, 150), 0, cap);
+            if (!score && refund) mBoard->AddCoin(mX, mY, COIN_LARGESUN, COIN_MOTION_FROM_PLANT, refund);
             return;
         }
         const bool derived = Derived(z->mZombieType);
         const int amount = purified ? ActiveGameConfig::Int("solar_sage.sunPerExtraPurify", 25, 0, 150)
             : ActiveGameConfig::Int("solar_sage.sunPerPrimaryPurify", 125, 0, 150);
-        const int sun = Reward(score, direct, derived, amount, spent, cap);
+        const int sun = Reward(score, derived, amount, spent, cap);
         spent += sun;
         Spawn(*mBoard, *z, sun);
         if (!derived)
