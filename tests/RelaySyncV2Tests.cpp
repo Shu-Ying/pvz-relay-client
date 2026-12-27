@@ -12,6 +12,8 @@
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/RelayCoopStream.h"
 #include "Lawn/System/EgyptGravestoneSystem.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
+#include "Lawn/System/ScoreModeRules.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/SnapdragonSideTable.h"
@@ -263,6 +265,23 @@ struct PipelineRegression
 
 struct EncoderRegression
 {
+	static void SandstormTier5b()
+	{
+		RelaySyncEncoderV2 encoder;
+		SyncFramePayloadV2 payload;
+		payload.proj_events.emplace().snapshots.resize(900);
+		auto& fx = payload.grid_and_fx.emplace().fx_events;
+		fx.push_back({FxKindEgyptSandstorm, 20, 800, 300, 65, {}});
+		fx.push_back({1, 11, 800, 300, 65, {}});
+		fx.resize(207, FxEvent{3, 0, 0, 0, 0, std::vector<uint16_t>(16)});
+		CHECK(RelaySyncEncoderV2::EstimatePayloadBytes(payload) > MaxRawPayloadLen);
+		encoder.EnforcePayloadBudget(true, payload);
+		CHECK(payload.grid_and_fx && payload.grid_and_fx->fx_events.size() == 2);
+		CHECK(fx.front().fx_kind == FxKindEgyptSandstorm && fx.back().fx_kind == 1);
+		CHECK(RelaySyncEncoderV2::EstimatePayloadBytes(payload) <= MaxRawPayloadLen);
+		std::puts("SandstormTier5b passed");
+	}
+
 	static void EpochRolloverAtHighWatermark(Board& board)
 	{
 		CHECK(NextFrameSeq(0) == 1 && NextFrameSeq(UINT32_MAX) == 1);
@@ -2913,6 +2932,286 @@ struct ScopedHeadlessCombatFlags
 	}
 };
 
+static Zombie* HeadlessStormSpawn(Board& b, const ::ZombieSpawn& sp, int row, int wave)
+{
+	auto* z = b.mZombies.DataArrayAlloc();
+	z->mBoard = &b;
+	z->mApp = b.mApp;
+	z->mFromWave = wave;
+	z->mRow = row;
+	z->mZombieType = sp.kind;
+	z->mZombiePhase = PHASE_ZOMBIE_NORMAL;
+	z->mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+	z->mHasHead = z->mHasArm = true;
+	z->mBodyHealth = z->mBodyMaxHealth = 500;
+	z->mScaleZombie = 1;
+	z->mZombieFade = -1;
+	z->mZombieRect = Rect(36,0,42,115);
+	z->mHelmType = sp.helm;
+	z->mExtraHelmType = sp.extraHelm;
+	z->mShieldType = sp.shield;
+	return z;
+}
+
+static void SandstormEdgeLifetime(CaptureFixture& f, Zombie& z, bool wind)
+{
+	namespace Storm = EgyptSandstormSystem;
+	auto& b = f.board;
+	for (int i = 0; i < 55; ++i)
+	{
+		++b.mMainCounter;
+		Storm::Update(b);
+		z.Update();
+	}
+	CHECK(Storm::Snapshot(b).empty() && Storm::TargetableAtEdge(z));
+	CHECK(wind ? z.mPlantStunTimer == 95 : z.mIceTrapCounter > 0);
+	auto& plant = f.AddPlant(SEED_PEASHOOTER);
+	plant.mRow = z.mRow;
+	plant.mIsOnBoard = true;
+	plant.mX = 200;
+	plant.mY = z.mY;
+	plant.mWidth = 80;
+	plant.mHeight = 100;
+	CHECK(plant.FindTargetZombie(z.mRow) == &z);
+	auto* pea = b.mProjectiles.DataArrayAlloc();
+	pea->mProjectileType = PROJECTILE_PEA;
+	pea->mDamageRangeFlags = 1U << DAMAGES_GROUND;
+	pea->mRow = z.mRow;
+	pea->mX = 797;
+	pea->mY = z.mY + 40;
+	pea->mWidth = 28;
+	pea->mHeight = 20;
+	CHECK(pea->FindCollisionTarget() == &z);
+	const auto hp = z.mBodyHealth;
+	z.TakeDamage(5, 1U << DAMAGE_BYPASSES_SHIELD, SEED_PEASHOOTER);
+	CHECK(z.mBodyHealth < hp);
+	if (wind) z.mPosX = static_cast<float>(z.mX = 750);
+	else z.mDead = true;
+	Storm::Update(b);
+	CHECK(!Storm::TargetableAtEdge(z));
+}
+
+static void SandstormFlightStatus(CaptureFixture& f, Zombie& z)
+{
+	TestTimeline body(*z.mApp, REANIM_ZOMBIE, "anim_walk", "anim_idle", "_ground");
+	z.mBodyReanimID = z.mApp->ReanimationGetID(body.source);
+	z.mJustGotShotCounter = z.mShieldJustGotShotCounter = z.mShieldRecoilCounter = 12;
+	z.mZombieFade = 50;
+	z.mArmorPickupSpeedTicks = 20;
+	z.mElementReactions.mPyroPoisonDotTimer = 10;
+	z.mElementReactions.mPyroPoisonDotAccum = 0;
+	const int health = z.mBodyHealth;
+	const auto time = body.source->mAnimTime;
+	const auto x = z.mPosX;
+	const float speed = EgyptSandstormSystem::Velocity(z);
+	for (int tick = 1; tick <= 5; ++tick)
+	{
+		z.Update();
+		CHECK(std::abs(z.mPosX - (x + speed * tick)) < 0.001f);
+	}
+	CHECK(z.mJustGotShotCounter == 7 && z.mShieldJustGotShotCounter == 7 && z.mShieldRecoilCounter == 7);
+	CHECK(z.mZombieFade == 45 && z.mArmorPickupSpeedTicks == 15);
+	CHECK(z.mBodyHealth < health && z.mElementReactions.mPyroPoisonDotTimer == 5);
+	CHECK(body.source->mAnimTime != time && z.IsSandstormFlying());
+	z.mBodyReanimID = REANIMATIONID_NULL;
+	z.mZombieFade = -1;
+	auto& lettuce = f.AddPlant(SEED_ICEBERG_LETTUCE);
+	lettuce.mRow = z.mRow;
+	lettuce.mIsOnBoard = true;
+	lettuce.mX = z.mX;
+	lettuce.mY = z.mY;
+	lettuce.mWidth = 80;
+	lettuce.mHeight = 100;
+	CHECK(lettuce.IsInPlay() && !lettuce.TriggerIceberg(&z));
+	z.mZombieType = ZOMBIE_EXPLORER;
+	z.mExplorer.lit = true;
+	z.ApplyIcebergPulse(100, 200, 1);
+	CHECK(!z.mExplorer.lit && !z.mIceTrapCounter && !z.mChilledCounter && z.IsSandstormFlying());
+	std::puts("SandstormFlightStatus and Iceberg passed");
+}
+
+static void SandstormCombat(LawnApp& app)
+{
+	namespace Storm = EgyptSandstormSystem;
+	ScopedHeadlessCombatFlags flags(app);
+	auto setup = app.mAugmentTest;
+	PlayerInfo profile{};
+	auto* oldPlayer = app.mPlayerInfo;
+	app.mPlayerInfo = &profile;
+	for (int mode = 0; mode < 7; ++mode)
+	{
+		CaptureFixture f(app);
+		auto& b = f.board;
+		app.mBoard = &b;
+		app.mMuteSoundsForCutscene = true;
+		b.mChallenge = std::make_unique<Challenge>();
+		b.mChallenge->mApp = &app;
+		b.mChallenge->mBoard = &b;
+		b.mBackground = BACKGROUND_1_DAY;
+		app.mAugmentTest.map = 5;
+		app.mAugmentTest.stage = AugmentTestStage::Standard;
+		app.mAugmentTest.runMode = AugmentTestRunMode::Score;
+		b.InitTestRunMode();
+		b.mTestScorePrep = true;
+		CHECK(!Storm::IsActiveOnBoard(b));
+		b.mTestScorePrep = false;
+		app.mAugmentTestActive = false;
+		CHECK(!Storm::IsActiveOnBoard(b));
+		const auto oldMode = app.mGameMode;
+		app.mGameMode = GAMEMODE_ADVENTURE;
+		CHECK(!Storm::IsActiveOnBoard(b));
+		for (int game = GAMEMODE_CHALLENGE_NEW_COLUMN; game <= GAMEMODE_CHALLENGE_WATERWAY_TRACKS; ++game)
+		{
+			app.mGameMode = static_cast<GameMode>(game);
+			CHECK(!Storm::IsActiveOnBoard(b));
+		}
+		app.mGameMode = oldMode;
+		app.mAugmentTestActive = true;
+		CHECK(Storm::IsActiveOnBoard(b));
+		if (mode == 0)
+		{
+			const auto stage = b.mTestRoom.stage.index;
+			b.mTestRoom.stage.index = 4;
+			CHECK(Storm::Begin(b,2,true,true).left == 0);
+			const auto first = Storm::Begin(b,3,true,true);
+			const auto repeat = Storm::Begin(b,3,true,true);
+			CHECK(first.left > 0 && first.left == repeat.left && first.seed == repeat.seed);
+			CHECK(Storm::Begin(b,6,true,true).seed != first.seed);
+			for (int seq = 5; seq <= 75; seq += 5)
+				CHECK((Storm::Begin(b,seq,seq % 5 == 0,true).left > 0) == (seq % 3 == 0));
+			b.mTestRoom.stage.index = stage;
+		}
+		b.mCurrentWave = b.mNumWaves = 5;
+		b.mRiseFromGraveCounter = 0;
+		CHECK(b.RelayWavesCleared());
+		b.mZombieHealthWaveStart = b.mZombieHealthToNextWave = 0;
+		if (mode == 6)
+		{
+			app.mAugmentTest.runMode = AugmentTestRunMode::Race;
+			b.mTestRoom.gameMode = RelayClient::GameMode::Race;
+			b.mNumWaves = 10;
+			b.mCurrentWave = 3;
+		}
+		Storm::Plan p;
+		p.spawn = HeadlessStormSpawn;
+		p.seed = 987;
+		p.left = 1;
+		p.wave = b.mCurrentWave - 1;
+		p.steel = true;
+		const int before = app.mScoreKillValueBpAccum;
+		CHECK(!Storm::Intercept(b,p,{ZOMBIE_YETI}));
+		CHECK(!Storm::HasPendingWarnings(b));
+		const ::ZombieSpawn sp = mode == 0 ? ::ZombieSpawn{ZOMBIE_NORMAL,HELMTYPE_PAIL,HELMTYPE_TRAFFIC_CONE,SHIELDTYPE_DOOR} : ::ZombieSpawn{};
+		CHECK(Storm::Intercept(b,p,sp));
+		CHECK(!Storm::Intercept(b,p,sp));
+		CHECK(Storm::HasPendingWarnings(b) && !b.RelayWavesCleared());
+		CHECK(!Storm::Ready());
+		f.Sample(1);
+		CHECK(f.decoded.grid_and_fx && !f.decoded.grid_and_fx->fx_events.empty());
+		const auto& warning = f.decoded.grid_and_fx->fx_events.front();
+		CHECK(warning.fx_kind == FxKindEgyptSandstorm && (warning.param >> 5) == 135);
+		if (mode == 0) Storm::HandleBloverCounter(b);
+		else if (mode == 1) b.StartIceShroomCast({});
+		else
+		{
+			for (int i = 0; i < 135; ++i) Storm::Update(b);
+		}
+		CHECK(!Storm::HasPendingWarnings(b) && b.mZombies.mSize == 1);
+		auto& z = *b.ZombieTryToGet(b.SnapshotZombieIds().front());
+		CHECK(z.mFromWave == p.wave && !z.mNoSunDrop && app.mScoreKillValueBpAccum == before);
+		CHECK(Zombie::GetUnitPointCost(z.mZombieType,z.mHelmType,z.mExtraHelmType,z.mShieldType) ==
+			Zombie::GetUnitPointCost(sp.kind,sp.helm,sp.extraHelm,sp.shield));
+		if (mode >= 2)
+		{
+			CHECK(z.IsSandstormFlying() && z.mPosX > 780 && !z.CanBeChilled());
+			CHECK(!z.TryClampedKnockback(50, false));
+			z.ApplyKnockback(900);
+			CHECK(z.mPosX == 820 && z.EffectedByDamage(127));
+			z.TakeDamage(5, 0U, SEED_PEASHOOTER);
+			CHECK(z.mBodyHealth < 500 && z.IsSandstormFlying());
+			f.Sample(136);
+			bool active = false;
+			CHECK(f.decoded.grid_and_fx);
+			for (auto& fx : f.decoded.grid_and_fx->fx_events)
+				if (fx.fx_kind == FxKindEgyptSandstorm && (fx.param & 3) == 1)
+					active = fx.source_id != 0;
+			CHECK(active);
+			if (mode == 2) Storm::HandleBloverCounter(b);
+			if (mode == 3)
+			{
+				z.mZombieType = ZOMBIE_EXPLORER;
+				z.mExplorer.lit = true;
+				b.StartIceShroomCast({});
+				CHECK(!z.mExplorer.lit);
+			}
+			if (mode == 4)
+			{
+				SandstormFlightStatus(f,z);
+				z.mZombieType = ZOMBIE_EXPLORER;
+				z.mExplorer.lit = true;
+				z.UpdateExplorer();
+				z.TakeDamage(5, 1U << DAMAGE_FREEZE, SEED_SNOWPEA);
+				CHECK(!z.mExplorer.lit && !z.mChilledCounter && z.IsSandstormFlying());
+				z.mMindControlled = true;
+				CHECK(!Storm::UpdateFlight(z));
+			}
+			if (mode == 5)
+			{
+				z.mDead = true;
+				Storm::Remove(z);
+			}
+			if (mode == 6)
+			{
+				CHECK(b.mZombieHealthWaveStart == 500);
+				CHECK(b.mZombieHealthToNextWave >= 250 && b.mZombieHealthToNextWave <= 325);
+				app.mAugmentTest.runMode = AugmentTestRunMode::Score;
+				b.mTestRoom.gameMode = RelayClient::GameMode::Score;
+				for (int col = 5; col <= 7; ++col)
+				{
+					auto* grave = b.mGridItems.DataArrayAlloc();
+					grave->mGridItemType = GRIDITEM_GRAVESTONE;
+					grave->mGridX = col;
+					grave->mGridY = z.mRow;
+				}
+				for (int tick = 0; tick < 115; ++tick) CHECK(Storm::UpdateFlight(z));
+				CHECK(z.mX >= b.GridToPixelX(5,z.mRow) && z.mX <= b.GridToPixelX(7,z.mRow));
+			}
+		}
+		CHECK(!z.IsSandstormFlying() && !z.mBlowingAway);
+		if (mode < 4) CHECK(z.mPosX == 780);
+		if (mode == 0 || mode == 2) CHECK(z.mPlantStunTimer == 150);
+		if (mode == 1 || mode == 3) CHECK(z.mIceTrapCounter > 0);
+		if (mode < 4) SandstormEdgeLifetime(f,z,mode == 0 || mode == 2);
+		Storm::Reset(b);
+		CHECK(Storm::Snapshot(b).empty());
+		b.mZombies.DataArrayFreeAll();
+		if (mode == 6)
+		{
+			// Exercise the production steel roll without requiring any particular RNG outcome.
+			auto& steel = app.mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::SteelReinforcement)];
+			steel = true;
+			CHECK(b.HasEnemyHex(EnemyHex::SteelReinforcement));
+			p.left = 8;
+			p.started = false;
+			for (int i = 0; i < 8; ++i) CHECK(Storm::Intercept(b,p,{ZOMBIE_NORMAL}));
+			CHECK(Storm::HandleBloverCounter(b).size() == 8);
+			int value = 0;
+			for (auto* landed : b.mZombies)
+			{
+				CHECK(!landed->mNoSunDrop && landed->mPlantStunTimer == 150);
+				value += landed->ScoreModeValueBp();
+			}
+			CHECK(value == 8 * ScoreModeRules::ZombieValueBp(ZOMBIE_NORMAL,HELMTYPE_NONE,HELMTYPE_NONE,SHIELDTYPE_NONE));
+			CHECK(app.mScoreKillValueBpAccum == before);
+			steel = false;
+			b.mZombies.DataArrayFreeAll();
+		}
+	}
+	app.mPlayerInfo = oldPlayer;
+	app.mAugmentTest = setup;
+	std::puts("SandstormCombat passed");
+}
+
 static void ParticleParityTest(LawnApp& app)
 {
 	// 1) Exhaustive compile-time classification guard for 0 .. NUM_PARTICLES - 1
@@ -4378,6 +4677,8 @@ int main(int argc, char** argv)
 	app->mGameScene = SCENE_PLAYING;
 	app->mEffectSystem = std::make_unique<EffectSystem>();
 	app->mEffectSystem->EffectSystemInitialize();
+	EncoderRegression::SandstormTier5b();
+	SandstormCombat(*app);
 	ZombieMotionAndTint(*app);
 	std::puts("ZombieMotionAndTint passed");
 	SameIdMoves(*app);

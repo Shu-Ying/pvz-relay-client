@@ -124,11 +124,11 @@ bool SDLSoundManager::LoadSound(intptr_t theSfxID, const std::string& theFilenam
 	if (!Initialized())
 		return true;
 
-	if (theFilename.starts_with("ext_plants/"))
+	if (theFilename.starts_with("ext_plants/") || theFilename.starts_with("ext_maps/"))
 	{
 		// Only register on first use, including LOW_MEMORY builds. Keep failed
 		// decodes out of the filename cache so the caller can use vanilla SFX.
-		const auto data = ImageLib::ReadExtension(theFilename + ".wav", 0, 512 * 1024);
+		const auto data = ImageLib::ReadExtension(theFilename + ".wav", 0, theFilename.starts_with("ext_maps/") ? 2097152 : 524288);
 		auto* io = data.empty() ? nullptr : SDL_IOFromConstMem(data.data(), data.size());
 		auto* audio = io ? MIX_LoadAudio_IO(mMixer, io, false, true) : nullptr;
 		if (!audio)

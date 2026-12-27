@@ -28,6 +28,8 @@ bool IsActiveOnBoard(const Board& board);
 bool CanSpawnAt(const Board& board, int col, int row);
 int CountAlive(const Board& board);
 
+uint64_t BoardSeed(const Board& board);
+uint64_t NextRandom(uint64_t& seed);
 void Reset(const Board& board);
 void SpawnInitial(Board& board);
 void OnWaveSpawned(Board& board, int waveIndex0Based, bool isFlagWave);

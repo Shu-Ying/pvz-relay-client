@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
 #include "RelaySyncEncoderV2.h"
 
@@ -769,6 +770,8 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mLastSeq = 0;
 	mHighestSeenSeq = 0;
 	mLastBoardTick = 0;
+	mNextStormDustMs = 0;
+	mSandstorms.clear();
 	mLastFrameReceivedMs = 0;
 	mMowerMask = 0;
 	mClock.Reset(coopMode);
@@ -1552,6 +1555,7 @@ void ReplicaWorld::ApplyDecodedFrame(
 	mEpochId = hdr.epoch_id;
 	mLastSeq = hdr.frame_seq;
 	mLastBoardTick = hdr.board_tick;
+	mSandstorms.clear();
 	mLastFrameReceivedMs = nowMs;
 	++mStats.framesApplied;
 	if (isIFrame) ++mStats.iframesApplied;
@@ -2388,6 +2392,18 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 		else
 			mGridItems.erase(op.grid_id);
 	}
+	const bool dustDue = !stateOnlySilent && mLastFrameReceivedMs >= mNextStormDustMs;
+	for (const auto& fx : sec.fx_events)
+	{
+		if (fx.fx_kind != FxKindEgyptSandstorm || (fx.param & 3) > 2 ||
+			((fx.param >> 2) & 7) >= 5 || !(fx.param >> 5) || mSandstorms.size() >= 32) continue;
+		mSandstorms.push_back(fx);
+		if (dustDue && !EgyptSandstormSystem::Ready())
+		{
+			mNextStormDustMs = mLastFrameReceivedMs + 90;
+			SpawnReplicaParticle(PARTICLE_DUST_SQUASH, Q4ToFloat(fx.x_q4), Q4ToFloat(fx.y_q4), ParticleLayerTop);
+		}
+	}
 	if (stateOnlySilent)
 	{
 		mStats.historyAudioSkipped += static_cast<uint32_t>(sec.sounds.size());
@@ -2395,6 +2411,7 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 	}
 	for (const auto& fx : sec.fx_events)
 	{
+		if (fx.fx_kind == FxKindEgyptSandstorm) continue;
 		if (fx.fx_kind == FxKindNativeParticle)
 		{
 			const auto effect = static_cast<ParticleEffect>(fx.param & 0xFFu);
@@ -2554,7 +2571,7 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		}
 
 		const bool hardCC = IsZombieHardCC(z);
-		const bool walking = z.RegularWalk();
+		const bool walking = !(z.stateFlags & ZombieSpecialMotion) && z.RegularWalk();
 
 		if (z.dying)
 		{
@@ -4688,6 +4705,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						}
 					}
 					RefreshReplicaLayeredArmorTracks(*reanim, *z);
+					auto drawStorm = [&](bool front) {
+						for (const auto& fx : mSandstorms)
+							if (fx.source_id == z->id && (fx.param & 3) == EgyptSandstormSystem::FlightActive)
+								EgyptSandstormSystem::DrawLayer(lawn, EgyptSandstormSystem::FlightActive,
+									fx.param >> 5, z->xVis + 40, z->yVis + 110, front);
+					};
+					drawStorm(false);
 
 					if ((z->stateFlags & ZombieBarrier) != 0 && !(z->stateFlags & ZombieCharmed) && !z->dying)
 					{
@@ -4940,6 +4964,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						DrawReplicaIceTrap(lawn, *z, true);
 					if ((z->stateFlags & ZombieButtered) != 0)
 						DrawReplicaButter(lawn, *z, reanim);
+					drawStorm(true);
 				}
 				if (sceneGlowScale > 0.0f && z->TorchLit(reanim) && minLightPriority <= 2)
 				{
@@ -5040,6 +5065,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 
 		// Native top-layer particles & IceBlast rings (drawn BEFORE lightmap, bush, HUD & Fog!)
+		for (const auto& fx : mSandstorms)
+		{
+			const auto phase = static_cast<EgyptSandstormSystem::Phase>(fx.param & 3);
+			if (phase == EgyptSandstormSystem::FlightActive) continue;
+			for (bool front : {false,true})
+				EgyptSandstormSystem::DrawLayer(lawn, phase, fx.param >> 5, Q4ToFloat(fx.x_q4), Q4ToFloat(fx.y_q4), front);
+		}
 		DrawReplicaParticleBucket(lawn, ParticleLayerTop);
 		if (!mIceBlasts.empty())
 		{

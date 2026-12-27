@@ -24,6 +24,7 @@
 
 #define XMD_H
 
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "graphics/MemoryImage.h"
 #include "graphics/GLInterface.h"
 #include "SexyAppBase.h"
@@ -1302,6 +1303,8 @@ using HdDirectoryIndex = std::unordered_map<std::string, std::filesystem::path, 
 
 FilePtr gHdPakFile(nullptr, &fclose);
 std::mutex gHdPakMutex;
+std::mutex gMapFingerprintMutex;
+std::unordered_map<std::string, uint64_t> gMapFingerprints;
 HdPakIndex gHdPakIndex, gExtIndex, gExtMapsIndex;
 FilePtr gExtFile(nullptr, &fclose);
 FilePtr gExtMapsFile(nullptr, &fclose);
@@ -1548,6 +1551,7 @@ bool ImageLib::HasExtension(const std::string& path)
 
 std::string ImageLib::ReadExtension(const std::string& path, size_t prefix, size_t maxBytes)
 {
+	if (path.starts_with("ext_maps/")) return ReadExtMapBytes(path, prefix, maxBytes);
 	if (!HasExtension(path)) return {};
 	const auto& entry = gExtIndex.at(path);
 	if (entry.mSize > maxBytes || prefix > entry.mSize) return {};
@@ -1562,6 +1566,12 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 {
 	// Keep only a logical image descriptor. GL reads the 2x payload on upload.
 	if (auto it = gExtImages.find(path); it != gExtImages.end()) return it->second.get();
+	if (path.starts_with("ext_maps/"))
+	{
+		auto image = LoadExtMapSprite(path);
+		if (!image) return nullptr;
+		return (gExtImages[path] = std::move(image)).get();
+	}
 	const auto header = ReadExtension(path, 24);
 	if (header.size() != 24 || header.substr(1, 3) != "PNG")
 	{
@@ -1586,7 +1596,14 @@ Sexy::MemoryImage* ImageLib::ExtensionImage(const std::string& path)
 	return (gExtImages[path] = std::move(image)).get();
 }
 
-void ImageLib::ClearExtensionImages() { gExtImages.clear(); }
+void ImageLib::ClearExtensionImages(bool mapsOnly)
+{
+	// Live plant definitions still own references during a map pack refresh.
+	if (mapsOnly)
+		std::erase_if(gExtImages, [](const auto& entry) { return entry.first.starts_with("ext_maps/"); });
+	else
+		gExtImages.clear();
+}
 
 bool ImageLib::HasExtMapAsset(const std::string& path)
 {
@@ -1603,7 +1620,13 @@ bool ImageLib::HasExtMapAsset(const std::string& path)
 
 uint64_t ImageLib::ExtMapFingerprint(const std::string& prefix)
 {
-	return ComputePakFingerprint(gExtMapsFile.get(), gExtMapsIndex, prefix);
+	// The index is immutable until InitHdOverrides. Never scan the entire
+	// pack per frame while rendering a missing or broken extension.
+	std::scoped_lock lock(gMapFingerprintMutex);
+	if (auto it = gMapFingerprints.find(prefix); it != gMapFingerprints.end()) return it->second;
+	const auto fingerprint = ComputePakFingerprint(gExtMapsFile.get(), gExtMapsIndex, prefix);
+	if (fingerprint) gMapFingerprints.emplace(prefix, fingerprint);
+	return fingerprint;
 }
 
 std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSlice(const std::string& path, bool hasAlpha)
@@ -1652,11 +1675,15 @@ std::unique_ptr<Sexy::MemoryImage> ImageLib::LoadExtMapSprite(const std::string&
 
 bool ImageLib::InitHdOverrides(bool theEnabled)
 {
+	EgyptSandstormSystem::BeforeMapReload();
+	ClearExtensionImages(true);
 	gHdPakFile.reset();
 	gHdPakIndex.clear();
 	gHdDirectoryIndex.clear();
 	gExtIndex.clear();
 	gExtFile.reset();
+	std::scoped_lock fingerprintLock(gMapFingerprintMutex);
+	gMapFingerprints.clear();
 	gExtMapsIndex.clear();
 	gExtMapsFile.reset();
 #ifdef _WIN32

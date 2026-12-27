@@ -19,6 +19,41 @@ std::string LanHostRequest();
 bool ElementResistanceEnabled(int difficulty);
 int ScoreThreshold(int stage, std::uint32_t drops);
 int Int(std::string_view path, int fallback, int minimum, int maximum);
+bool Flag(std::string_view path, bool fallback);
+struct StormTier
+{
+	int interval, limit, chance, flagChance, low, high;
+	bool football, explorer;
+};
+inline const std::string StormRoot = "map_mechanics.ancient_egypt.sandstorm.";
+inline int StormTicks(const char* field, int fallback)
+{
+	return Int(StormRoot + field, fallback, 1, 600);
+}
+inline StormTier SandstormTier(bool score, int level)
+{
+	constexpr StormTier defaults[] = {
+		{4,2,40,80,1,2,false,false}, {4,3,45,85,1,2,false,false},
+		{4,4,50,90,1,3,true,true}, {3,5,55,95,2,3,true,true},
+		{4,2,40,80,1,2,false,false}, {4,3,45,85,1,2,true,true},
+		{4,4,50,90,1,3,true,true}, {3,0,65,100,1,3,true,true}
+	};
+	constexpr const char* names[] = {"race.fast.", "race.normal.", "race.hard.", "race.extreme.",
+		"score.p1.", "score.p2.", "score.p3.", "score.p4."};
+	const int index = score ? 3 + std::clamp(level, 1, 4) : std::clamp(level, 0, 3);
+	const auto p = StormRoot + names[index];
+	auto t = defaults[index];
+	t.interval = Int(p + (index == 7 ? "everyNBatches" : "minWave"), t.interval, 1, 100);
+	t.limit = Int(p + "maxTriggers", t.limit, 0, 100);
+	t.chance = Int(p + "waveChancePercent", t.chance, 0, 100);
+	t.flagChance = Int(p + "flagChancePercent", t.flagChance, 0, 100);
+	t.low = Int(p + "minZombies", t.low, 1, 8);
+	t.high = std::max(t.low, Int(p + "maxZombies", t.high, 1, 8));
+	t.football = Flag(p + "allowFootball", t.football);
+	t.explorer = Flag(p + "allowExplorer", t.explorer);
+	return t;
+}
+
 inline int ReflectedFireGaugePercent()
 {
 	return Int("zombie_mechanics.iron_door.fire_burn_gauge_percent", 25, 0, 100);
@@ -35,7 +70,6 @@ inline float JackRushSpeedMultiplier()
     return static_cast<float>(std::clamp(
         Number("zombie_mechanics.jack_rush_speed_multiplier", 1.65, -1e6, 1e6), 1.0, 3.0));
 }
-bool Flag(std::string_view path, bool fallback);
 inline double MultiplayerBodyHealthBonusPerExtraSeat()
 {
 	return Number("waves.multiplayerBodyHealthBonusPerExtraSeat", 0.05, 0.0, 1.0);

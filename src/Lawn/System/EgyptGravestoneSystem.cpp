@@ -210,6 +210,9 @@ int EgyptGravestoneSystem::ApplyHighOccupancyScale(int value, bool highOccupancy
 	return std::max(0, static_cast<int>(std::floor(static_cast<double>(value) * clamped)));
 }
 
+uint64_t EgyptGravestoneSystem::BoardSeed(const Board& board) { return ComputeBoardBaseSeed(board); }
+uint64_t EgyptGravestoneSystem::NextRandom(uint64_t& seed) { return SplitMix64(seed); }
+
 bool EgyptGravestoneSystem::IsActiveOnBoard(const Board& board)
 {
 	if (!board.mApp)

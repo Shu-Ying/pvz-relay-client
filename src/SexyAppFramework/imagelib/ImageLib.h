@@ -75,7 +75,7 @@ uint64_t ExtensionFingerprint(const std::string& prefix);
 bool HasExtension(const std::string& path);
 std::string ReadExtension(const std::string& path, size_t prefix = 0, size_t maxBytes = 16 * 1024 * 1024);
 Sexy::MemoryImage* ExtensionImage(const std::string& path);
-void ClearExtensionImages();
+void ClearExtensionImages(bool mapsOnly = false);
 bool HasExtMapAsset(const std::string& path);
 uint64_t ExtMapFingerprint(const std::string& prefix);
 std::unique_ptr<Sexy::MemoryImage> LoadExtMapSlice(const std::string& path, bool hasAlpha = false);

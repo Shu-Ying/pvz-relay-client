@@ -3209,6 +3209,9 @@ std::optional<intptr_t> AudioSample(const AudioCue& cue)
     // Validation can run on a decoder thread. Resolve only the built-in fallback
     // here and defer pak access and mixer work to the active view's main thread.
     const auto slot = ExtensionAudio::Lookup(cue.code);
+    // Optional map cues never resolve a vanilla sound, including during headless capture.
+    if (slot == ExtensionAudio::Slot::Storm || slot == ExtensionAudio::Slot::StormEnd)
+        return intptr_t{-1};
     if (slot != ExtensionAudio::Slot::Count)
         return AudioSample({cue.sequence, static_cast<uint8_t>(ExtensionAudio::Actions[static_cast<size_t>(slot)].fallback)});
     if (cue.code >= SampleCodeBase)

@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
 #include "System/RelaySpectatorView.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -2598,12 +2599,13 @@ void Plant::PlayBodyReanim(const char* theTrackName, ReanimLoopType theLoopType,
 
 namespace
 {
-bool IcebergTarget(Zombie* z)
+bool IcebergTarget(Zombie* z, bool areaEffect = false)
 {
 	// Moving blind-box shells are ground enemies. Dropped vases are stationary props.
 	return z && !z->mDead && !z->IsDeadOrDying() && !z->mMindControlled && !z->IsVaseDropTarget() &&
 		z->mZombiePhase != ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&
-		z->mHasHead && !z->IsFlying() && z->EffectedByDamage(1U << DAMAGES_GROUND);
+		z->mHasHead && !z->IsFlying() && (areaEffect || !z->IsSandstormFlying()) &&
+		z->EffectedByDamage(1U << DAMAGES_GROUND);
 }
 }
 
@@ -3433,10 +3435,15 @@ void Plant::UpdateIceberg()
 	for (const auto id : mBoard->SnapshotZombieIds())
 	{
 		auto* z = mBoard->ZombieTryToGet(id);
-		if (!IcebergTarget(z)) continue;
+		if (!IcebergTarget(z, true)) continue;
 		const int zone = IcebergZone(*z);
 		const int base = zone == 1 ? inner : zone == 2 ? star.icebergOuterPercent : 0;
 		if (!base) continue;
+		if (z->IsSandstormFlying())
+		{
+			z->ApplyIcebergPulse(0, 0, owner);
+			continue;
+		}
 		mIcebergHit = true;
 		if (star.icebergBlastDamage && std::ranges::find(z->mIcebergFields, field) == z->mIcebergFields.end())
 			z->mIcebergFields.push_back(field);
@@ -3466,7 +3473,7 @@ void Plant::IcebergBlast(Zombie& target)
 	for (const auto id : mBoard->SnapshotZombieIds())
 	{
 		auto* z = mBoard->ZombieTryToGet(id);
-		if (!IcebergTarget(z)) continue;
+		if (!IcebergTarget(z, true)) continue;
 		const auto hit = z->GetZombieRect();
 		const int dx = hit.mX + hit.mWidth / 2 - x, dy = hit.mY + hit.mHeight / 2 - y;
 		if (dx * dx + dy * dy > radius * radius) continue;
@@ -3656,6 +3663,7 @@ void Plant::UpdateTanglekelp()
 
 void Plant::SpikeweedHit(Zombie* theZombie, int theDamage, unsigned int theDamageFlags, bool theApplySlow)
 {
+	if (theZombie && theZombie->IsSandstormFlying()) return;
 	if (mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(theZombie)))
 		return;
 	const auto aTotalHealth = [theZombie]()
@@ -3927,7 +3935,7 @@ void Plant::DoSquashDamage()
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
 		if (!aZombie || aZombie->mDead)
 			continue;
-		if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(aDamageRangeFlags))
+		if (!aZombie->IsSandstormFlying() && (aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) && aZombie->EffectedByDamage(aDamageRangeFlags))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 			if (GetRectOverlap(aAttackRect, aZombieRect) > (aZombie->mZombieType == ZombieType::ZOMBIE_FOOTBALL ? -20 : 0))
@@ -3952,7 +3960,7 @@ Zombie* Plant::FindSquashTarget()
 		if (aZombie->mDead)
 			continue;
 		if ((aZombie->mRow == mRow || aZombie->mZombieType == ZombieType::ZOMBIE_BOSS) &&
-			aZombie->mHasHead && !aZombie->IsTangleKelpTarget() && aZombie->EffectedByDamage(aDamageRangeFlags))
+			!aZombie->IsSandstormFlying() && aZombie->mHasHead && !aZombie->IsTangleKelpTarget() && aZombie->EffectedByDamage(aDamageRangeFlags))
 		{
 			Rect aZombieRect = aZombie->GetZombieRect();
 
@@ -7531,9 +7539,11 @@ void Plant::BurnRow(int theRow, bool theCrossFire)
 void Plant::BlowAwayFliers()
 {
 	const PlantStarTier aStar = ActiveStarEffects();
-	bool anEffectiveCast = mBoard->HasVisibleFog();
+	const auto landed = EgyptSandstormSystem::HandleBloverCounter(*mBoard);
+	bool anEffectiveCast = !landed.empty() || mBoard->HasVisibleFog();
 	for (const ZombieID anId : mBoard->SnapshotZombieIds())
 	{
+		if (std::find(landed.begin(), landed.end(), anId) != landed.end()) continue;
 		Zombie* aZombie = mBoard->ZombieTryToGet(anId);
 		if (!aZombie || aZombie->IsDeadOrDying() || aZombie->mMindControlled || !aZombie->IsOnBoard() || aZombie->mBlowingAway ||
 			(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(aZombie))))
@@ -8403,6 +8413,8 @@ Zombie* Plant::FindTargetZombie(int theRow, PlantWeapon thePlantWeapon, bool the
 
 	for (Zombie* aZombie : mBoard->mZombies)
 	{
+		if (aZombie->IsSandstormFlying() && (mSeedType == SEED_CHOMPER || mSeedType == SEED_POTATOMINE ||
+			mSeedType == SEED_SQUASH || mSeedType == SEED_SPIKEWEED || mSeedType == SEED_SPIKEROCK)) continue;
 		if (aZombie->mDead || aZombie == theExcludedZombie)
 			continue;
 		if (aZombie->mZombiePhase == ZombiePhase::PHASE_JACK_IN_THE_BOX_POPPING &&

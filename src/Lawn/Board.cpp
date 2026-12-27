@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/UmbrellaWear.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
@@ -310,6 +311,7 @@ Board::~Board()
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
 	Chat::Close(*this);
@@ -329,6 +331,7 @@ void Board::DisposeBoard()
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
+	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
 	mBattleLighting.Reset();
@@ -365,6 +368,7 @@ bool IsBlockingEnemyZombie(Zombie* zombie, bool ignoreNetworkPuppeteer)
 
 bool Board::RelayWavesCleared()
 {
+	if (EgyptSandstormSystem::HasPendingWarnings(*this)) return false;
 	if (mNumWaves <= 0 || mCurrentWave < mNumWaves)
         return false;
     for (auto* zombie : mZombies)
@@ -1966,6 +1970,7 @@ void Board::InitLevel()
 	mPrevBoardResult = mApp->mBoardResult;
 
 	GameMode aGameMode = mApp->mGameMode;
+	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	if (aGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM && aGameMode != GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN)
 	{
@@ -3221,6 +3226,7 @@ void Board::ApplyIceShroomAftershock(Zombie& theZombie, int theOwnerPlayerId, in
 void Board::StartIceShroomCast(const IceShroomCast& theCast)
 {
 	LawnApp::CoopOperatorScope coopScope(*mApp, theCast.mCoopOperator);
+	EgyptSandstormSystem::HandleIceShroomCounter(*this);
 	if (theCast.mAbsoluteZero)
 	{
 		mAbsoluteZeroFields.push_back({theCast, RelayPerkNumber("ice-shroom-absolute-zero", "durationTicks", AbsoluteZeroDuration, 5, 10000)});
@@ -9513,7 +9519,7 @@ int Board::TotalZombiesHealthInWave(int theWaveIndex)
 	return aTotalHealth;
 }
 
-static void GrantScoreSteel(Board& board, Zombie* z, bool eligible)
+void GrantScoreSteel(Board& board, Zombie* z, bool eligible)
 {
 	if (!eligible || !z || !board.IsRelayScoreMode() || !board.HasEnemyHex(EnemyHex::SteelReinforcement) ||
 		z->mIsBlindBox || (z->mZombieType != ZOMBIE_NORMAL && z->mZombieType != ZOMBIE_DUCKY_TUBE) ||
@@ -9580,6 +9586,7 @@ void Board::SpawnZombieWave()
 			: 0;
 		int aGroupRow = -1;
 		int aGiantIndex = -1;
+		auto storm = EgyptSandstormSystem::Begin(*this, mCurrentWave + 1, IsFlagWave(mCurrentWave), false);
 		for (int i = 0; i < MAX_ZOMBIES_IN_WAVE; i++)
 		{
 			ZombieType aZombieType = mZombiesInWave[mCurrentWave][i];
@@ -9633,6 +9640,9 @@ void Board::SpawnZombieWave()
 						AddZombieInRow(aZombieType, aGroupRow, mCurrentWave);
 					continue;
 				}
+				if (EgyptSandstormSystem::Intercept(*this, storm,
+					aSpawn && aSpawn->kind == aZombieType ? *aSpawn : ZombieSpawn{aZombieType}))
+					continue;
 				Zombie* aSpawned = nullptr;
 				if (aSpawn && aSpawn->kind == aZombieType && aSpawn->HasArmor())
 				{
@@ -10332,6 +10342,7 @@ void Board::UpdateTestZomboss()
 
 void Board::InitTestRunMode()
 {
+	EgyptSandstormSystem::Reset(*this);
 	mTestRoom = {};
 	mTestFinishRemainingMs = 0;
 	mTestScorePrep = false;
@@ -10387,6 +10398,7 @@ void Board::ClearAllTestZombies()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	for (Zombie* z : mZombies)
 	{
 		if (z && !z->mDead && z->mZombieType != ZOMBIE_BOSS)
@@ -10405,6 +10417,7 @@ static void ResetAndRespawnTestEgyptGravestones(Board& board)
 			aBuster->Die();
 		aItem->GridItemDie();
 	}
+	EgyptSandstormSystem::Reset(board);
 	EgyptGravestoneSystem::Reset(board);
 	EgyptGravestoneSystem::SpawnInitial(board);
 }
@@ -10413,6 +10426,7 @@ void Board::EnterTestScorePrep()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	const int targetStage = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	const bool switchedToScore = mTestRoom.gameMode != RelayClient::GameMode::Score;
 	const bool stageChanged = mTestRoom.stage.index != targetStage;
@@ -10446,6 +10460,7 @@ void Board::ExitTestScorePrep()
 {
 	if (!mApp->mAugmentTestActive)
 		return;
+	EgyptSandstormSystem::Reset(*this);
 	const int targetStage = std::clamp(mApp->mAugmentTest.scoreStageIndex, 1, ScoreModeRules::kStageCount);
 	const bool switchedToScore = mTestRoom.gameMode != RelayClient::GameMode::Score;
 	const bool stageChanged = mTestRoom.stage.index != targetStage;
@@ -12332,6 +12347,7 @@ void Board::NextWaveComing()
 
 void Board::UpdateZombieSpawning()
 {
+	if (EgyptSandstormSystem::HasPendingWarnings(*this)) return;
 	if (IsRelayZombossStage() || IsRelayScoreEndless() || IsRelayScorePrep() ||
 		(mApp->mAugmentTestActive && !mApp->mAugmentTest.autoWaves) || mApp->IsLanAugmentTest())
 		return;
@@ -12816,6 +12832,7 @@ void Board::UpdateGame()
 		mNextWaveCooldown--;
 	if (!aScorePrep)
 	{
+		if (!aStageClear && mApp->mGameScene == SCENE_PLAYING) EgyptSandstormSystem::Update(*this);
 		UpdateSunSpawning();
 		UpdateAutoCollect();
 		UpdateZombieSpawning();
@@ -13957,6 +13974,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	if (EgyptSandstormSystem::HasLooseVisuals(*this))
+		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
 	if (aCollectGlows)
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
@@ -14182,11 +14201,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				aDraw.SetColorizeImages(false);
 			}
 			aDraw.Translate(0, offset);
+			EgyptSandstormSystem::DrawBound(*aZombie, aDraw, false);
 			if (aZombie->BeginDraw(&aDraw))
 			{
 				aZombie->Draw(&aDraw);
 				aZombie->EndDraw(&aDraw);
 			}
+			EgyptSandstormSystem::DrawBound(*aZombie, aDraw, true);
 			if (aCollectGlows && aZombie->mZombieType == ZombieType::ZOMBIE_EXPLORER &&
 				aZombie->mExplorer.lit && aZombie->mVisible && !aZombie->IsDeadOrDying() &&
 				!aZombie->mIsBlindBox && !aZombie->mBlowingAway)
@@ -14425,6 +14446,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			DrawWidescreenBush(g);
 			break;
 
+		case RenderObjectType::RENDER_ITEM_SANDSTORM:
+			EgyptSandstormSystem::DrawLoose(*this, *g);
+			break;
 		case RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING:
 		{
 			PVZ_PERF_SCOPE(aPerfLightingBlock, curFrame.lightingBlockNs);
@@ -14615,7 +14639,7 @@ bool Board::HasNextWaveButton()
 
 bool Board::CanCallNextWave()
 {
-	return HasNextWaveButton() && mNextWaveCooldown <= 0 && mCurrentWave < mNumWaves && mZombieCountDown > 0 &&
+	return !EgyptSandstormSystem::HasPendingWarnings(*this) && HasNextWaveButton() && mNextWaveCooldown <= 0 && mCurrentWave < mNumWaves && mZombieCountDown > 0 &&
 		!mPaused && mTimeStopCounter <= 0 && mApp->GetDialogCount() == 0 && !HasLevelAwardDropped() &&
 		mApp->mCrazyDaveState == CRAZY_DAVE_OFF && !(mApp->mRelay && mApp->mRelay->BlocksBattle()) &&
 		!(mApp->IsFirstTimeAdventureMode() && mLevel == 2 && mCurrentWave == 0 && mTutorialState != TUTORIAL_LEVEL_2_COMPLETED);
@@ -17552,7 +17576,7 @@ void Board::UpdateScoreModeCombat()
 			const int minInterval = ActiveGameConfig::Int("score_mode.endlessMinBatchIntervalMs", 1500, 200, 10000);
 			const int live = CountScoreEndlessLiveEnemies();
 			if (mScoreEndlessBatchCooldownMs == 0 && live < highWater &&
-				(mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
+				!EgyptSandstormSystem::HasPendingWarnings(*this) && (mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
 			{
 				++mScoreEndlessBatchSeq;
 				mScoreEndlessBatchCooldownMs = minInterval;
@@ -17562,8 +17586,10 @@ void Board::UpdateScoreModeCombat()
 				const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 				const auto batch = ScoreModeRules::GenerateEndlessBatch(
 					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
+				auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 				for (const auto& sp : batch)
 				{
+					if (EgyptSandstormSystem::Intercept(*this, storm, sp)) continue;
 					const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
 						(sp.extraHelm != HELMTYPE_NONE || sp.shield != SHIELDTYPE_NONE);
 					GrantScoreSteel(*this, sp.HasArmor() ? AddZombieInRow(sp, PickRowForNewZombie(sp.kind, landOnly), 0) : AddZombie(sp.kind, 0), mScoreEndlessBatchSeq % 3 == 0);
@@ -17584,10 +17610,11 @@ void Board::UpdateScoreModeCombat()
 			const int unlockMs = ScoreModeRules::RushUnlockMs();
 			const int fastUnlockMs = ScoreModeRules::RushFastUnlockMs();
 			const int windowMs = ScoreModeRules::RushWindowMs();
-			const bool waveCleared = CountScoreEndlessLiveEnemies() == 0;
+			const bool waveCleared = !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0;
 			if (!mScoreRushUnlocked)
 			{
-				if (mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared))
+				if (!EgyptSandstormSystem::HasPendingWarnings(*this) &&
+				(mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared)))
 				{
 					mScoreRushUnlocked = true;
 					mScoreRushWindowMs = windowMs;
@@ -17607,7 +17634,7 @@ void Board::UpdateScoreModeCombat()
 				}
 			}
 		}
-		else if (mCurrentWave >= mNumWaves && mNumWaves > 1 && CountScoreEndlessLiveEnemies() == 0)
+		else if (mCurrentWave >= mNumWaves && mNumWaves > 1 && !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0)
 		{
 			TriggerTestScoreStageClear();
 		}
@@ -17700,7 +17727,7 @@ void Board::UpdateScoreModeCombat()
 		const int live = CountScoreEndlessLiveEnemies();
 
 		if (mScoreEndlessBatchCooldownMs == 0 && live < highWater &&
-			(mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
+			!EgyptSandstormSystem::HasPendingWarnings(*this) && (mScoreEndlessBatchSeq == 0 || live < lowWater || mScoreEndlessPeriodicMs >= 6000))
 		{
 			++mScoreEndlessBatchSeq;
 			mScoreEndlessBatchCooldownMs = minInterval;
@@ -17711,8 +17738,10 @@ void Board::UpdateScoreModeCombat()
 			const bool hasExp = ExtensionPlants::ExplorerAvailable();
 			const auto batch = ScoreModeRules::GenerateEndlessBatch(
 				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp, stage.mapTheme);
+			auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 			for (const auto& sp : batch)
 			{
+				if (EgyptSandstormSystem::Intercept(*this, storm, sp)) continue;
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
 					(sp.extraHelm != HELMTYPE_NONE || sp.shield != SHIELDTYPE_NONE);
 				GrantScoreSteel(*this, sp.HasArmor() ? AddZombieInRow(sp, PickRowForNewZombie(sp.kind, landOnly), 0) : AddZombie(sp.kind, 0), mScoreEndlessBatchSeq % 3 == 0);
@@ -17736,10 +17765,11 @@ void Board::UpdateScoreModeCombat()
 		const int unlockMs = ScoreModeRules::RushUnlockMs();
 		const int fastUnlockMs = ScoreModeRules::RushFastUnlockMs();
 		const int windowMs = ScoreModeRules::RushWindowMs();
-		const bool waveCleared = CountScoreEndlessLiveEnemies() == 0;
+		const bool waveCleared = !EgyptSandstormSystem::HasPendingWarnings(*this) && CountScoreEndlessLiveEnemies() == 0;
 		if (!mScoreRushUnlocked)
 		{
-			if (mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared))
+			if (!EgyptSandstormSystem::HasPendingWarnings(*this) &&
+				(mScoreWaveElapsedMs >= unlockMs || (mScoreWaveElapsedMs >= fastUnlockMs && waveCleared)))
 			{
 				mScoreRushUnlocked = true;
 				mScoreRushWindowMs = windowMs;
@@ -21515,6 +21545,7 @@ void Board::ProcessDeleteQueue()
 				PuppeteerSideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
+				EgyptSandstormSystem::Remove(*aZombie);
 				mZombies.DataArrayFree(aZombie);
 			}
 		}

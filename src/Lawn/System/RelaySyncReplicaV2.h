@@ -441,6 +441,8 @@ private:
 	uint16_t mEpochId = 0;
 	uint32_t mLastSeq = 0;
 	uint32_t mHighestSeenSeq = 0;
+	std::vector<FxEvent> mSandstorms;
+	uint64_t mNextStormDustMs = 0;
 	uint32_t mLastBoardTick = 0;
 	uint64_t mLastFrameReceivedMs = 0;
 	uint32_t mNextAudioEventId = 1;

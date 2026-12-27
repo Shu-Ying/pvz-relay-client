@@ -118,6 +118,9 @@ constexpr uint32_t SpriteAssetCobTarget = 0x00020000u;  // 1P Cob Cannon aiming 
 
 constexpr uint8_t FxKindNativeParticle = 10;
 constexpr uint8_t FxKindBoardTransient = 11;
+// Q4 ground pivot, zombie net_id or zero. param 0..1 warning/active/outro,
+// 2..4 row, 5..15 remaining 100 Hz ticks. Refreshed on every sample.
+constexpr uint8_t FxKindEgyptSandstorm = 12;
 
 constexpr uint8_t GridKindPotatoScorch = 100;
 constexpr uint8_t GridKindElementMist = 101;

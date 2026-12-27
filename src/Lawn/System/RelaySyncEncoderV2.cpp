@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncEncoderV2.h"
 #include "ActiveGameConfig.h"
 #include "AttributeResolution.h"
@@ -284,7 +285,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 		(z.mElement.state == ElementState::Active && z.mElement.type == ElementType::Shock)) f |= ZombieShocked;
 	if (z.mEnemyHexBarrierHealth > 0) f |= ZombieBarrier;
 	if (z.GetKnockbackDrawOffset() != 0.0f) f |= ZombieKnockback;
-	if (z.mZombiePhase != PHASE_ZOMBIE_NORMAL || z.mZombieHeight != HEIGHT_ZOMBIE_NORMAL || z.mThrowMotion != ZombieThrowMotion::None ||
+	if (z.IsSandstormFlying() || z.mZombiePhase != PHASE_ZOMBIE_NORMAL || z.mZombieHeight != HEIGHT_ZOMBIE_NORMAL || z.mThrowMotion != ZombieThrowMotion::None ||
 		z.mZombieType == ZOMBIE_DIGGER || z.mZombieType == ZOMBIE_POLEVAULTER ||
 		z.mZombieType == ZOMBIE_POGO || z.mZombieType == ZOMBIE_DOLPHIN_RIDER ||
 		z.mZombieType == ZOMBIE_BOBSLED || z.mZombieType == ZOMBIE_BOSS ||
@@ -297,6 +298,7 @@ uint16_t ComputeZombieStateFlags(Zombie& z)
 
 float SignedZombieSpeed(Zombie& z, uint16_t flags)
 {
+	if (z.IsSandstormFlying()) return EgyptSandstormSystem::Velocity(z);
 	if (z.IsDeadOrDying() || (flags & (ZombieEating | ZombieHardCC))) return 0.0f;
 	if (z.mThrowMotion == ZombieThrowMotion::Grabbed || z.mZombiePhase == PHASE_LADDER_PLACING)
 		return 0.0f;
@@ -2409,6 +2411,14 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 		mGroundFieldShadow = std::move(curFields);
 	}
 
+	for (const auto& v : EgyptSandstormSystem::Snapshot(board))
+	{
+		if (sec.fx_events.size() >= 256) break;
+		const uint16_t source = v.id == ZOMBIEID_NULL ? 0 : mZombieIds.Lookup(static_cast<uint32_t>(v.id));
+		const auto param = static_cast<uint16_t>((std::clamp(v.remaining, 1, 2047) << 5) | (v.row << 2) | v.phase);
+		sec.fx_events.push_back({FxKindEgyptSandstorm, source, ClampQ4(v.x), ClampQ4(v.y), param, {}});
+	}
+
 	// Capture newly spawned Lightning Reed arcs (via 100 Hz tap), Pea Shockwaves, and Soul Blasts
 	for (const auto& sw : board.mPeaShockwaves)
 	{
@@ -3120,7 +3130,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 		{
 			// Preserve Burst_P0 explosions and LightningArc (kind==1) before final fallback.
 			std::erase_if(out.grid_and_fx->fx_events, [](const FxEvent& ev) {
-				if (ev.fx_kind == 1) return false;
+				if (ev.fx_kind == 1 || ev.fx_kind == FxKindEgyptSandstorm) return false;
 				if (ev.fx_kind == FxKindNativeParticle)
 				{
 					const auto eff = static_cast<ParticleEffect>(ev.param & 0xFFu);

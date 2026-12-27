@@ -1,4 +1,5 @@
 // Standalone Windows Release unit tests for PvZ2 Extension Maps (Batch 1).
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/Board.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
@@ -206,7 +207,9 @@ static void TestMapThemeManagerFallbackAndPak()
 		const uint64_t fpEgypt2 = MapThemeManager::ThemeFingerprint(MapTheme::AncientEgypt);
 		const uint64_t fpDark = MapThemeManager::ThemeFingerprint(MapTheme::DarkAges);
 		CHECK(fpEgypt1 != 0 && fpEgypt1 == fpEgypt2);
-		CHECK(fpDark != 0 && fpDark != fpEgypt1);
+		CHECK(fpDark == 0xf75f7828e74b0bbbULL && fpDark != fpEgypt1);
+		CHECK(ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/sandstorm/sandstorm_top.reanim"));
+		CHECK(ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/sandstorm/sounds/end_3.wav"));
 		std::printf("Fingerprints verified: egypt=0x%016llx dark_ages=0x%016llx\n",
 			static_cast<unsigned long long>(fpEgypt1), static_cast<unsigned long long>(fpDark));
 
@@ -423,12 +426,80 @@ static void TestEgyptBatchARulesAndSync()
 	std::puts("TestEgyptBatchARulesAndSync passed");
 }
 
+static void TestSandstormRenderRetry()
+{
+	using namespace EgyptSandstormSystem;
+	int first = 0, second = 0;
+	RenderFailure failed{123, &first};
+	CHECK(failed.Blocks(123,&first));
+	CHECK(!failed.Blocks(456,&first) && !failed.Blocks(123,&second));
+	CHECK(!failed.Blocks(123,nullptr));
+	ReleaseRenderCache();
+	ReleaseRenderCache();
+	CHECK(!Ready());
+	const std::string path = "ext_maps/ancient_egypt/sandstorm/sandstorm_rear_sandstorm_back1.png";
+	if (!std::filesystem::is_regular_file("Release/ext_maps.pak")) return;
+	const auto installed = MapThemeManager::ThemeFingerprint(MapTheme::AncientEgypt);
+	CHECK(installed && ImageLib::HasExtMapAsset(path));
+	CHECK(!ImageLib::ExtensionImage(path));
+	MapThemeManager::SetActiveTheme(MapTheme::AncientEgypt);
+	Sexy::Graphics dummy(nullptr);
+	CHECK(!MapThemeManager::DrawBackdrop(&dummy, BackgroundType::BACKGROUND_1_DAY, MapTheme::AncientEgypt));
+	CHECK(MapThemeManager::IsLoadFailed(MapTheme::AncientEgypt));
+	failed = {installed, &first};
+	Sexy::SetResourceFolder("__nonexistent_ext_maps_dir__");
+	ImageLib::InitHdOverrides(false);
+	CHECK(!MapThemeManager::IsLoadFailed(MapTheme::AncientEgypt));
+	const auto missing = MapThemeManager::ThemeFingerprint(MapTheme::AncientEgypt);
+	CHECK(!missing && !failed.Blocks(missing, &first));
+	failed = {missing, &first};
+	Sexy::SetResourceFolder("Release");
+	ImageLib::InitHdOverrides(false);
+	const auto restored = MapThemeManager::ThemeFingerprint(MapTheme::AncientEgypt);
+	CHECK(restored == installed && !failed.Blocks(restored, &first));
+	MapThemeManager::Reset();
+	CHECK(ImageLib::HasExtMapAsset(path) && !Ready());
+	std::puts("TestSandstormRenderRetry passed");
+}
+
+static void TestSandstormRules()
+{
+	using namespace EgyptSandstormSystem;
+	for (int i = 0; i < 8; ++i)
+	{
+		auto t = ActiveGameConfig::SandstormTier(i >= 4, i < 4 ? i : i - 3);
+		const bool heavy = i == 2 || i == 3 || i >= 5;
+		CHECK(Eligible(ZOMBIE_FOOTBALL, t, true) == heavy);
+		CHECK(Eligible(ZOMBIE_EXPLORER, t, true) == heavy);
+		CHECK(!Eligible(ZOMBIE_EXPLORER, t, false));
+		for (auto k : {ZOMBIE_NORMAL,ZOMBIE_TRAFFIC_CONE,ZOMBIE_PAIL,ZOMBIE_POLEVAULTER,ZOMBIE_NEWSPAPER,ZOMBIE_DOOR})
+			CHECK(Eligible(k,t,false));
+		for (auto k : {ZOMBIE_GARGANTUAR,ZOMBIE_REDEYE_GARGANTUAR,ZOMBIE_DANCER,ZOMBIE_ZAMBONI,
+			ZOMBIE_JACK_IN_THE_BOX,ZOMBIE_CATAPULT,ZOMBIE_BUNGEE,ZOMBIE_DIGGER,ZOMBIE_BALLOON,
+			ZOMBIE_PUPPETEER,ZOMBIE_PUPPET,ZOMBIE_YETI,ZOMBIE_BOBSLED,ZOMBIE_BOSS})
+			CHECK(!Eligible(k,t,true));
+	}
+	uint64_t a = 1, b = 1, c = 2;
+	bool different = false;
+	for (int i = 0; i < 500; ++i)
+	{
+		const int col = LandingColumn(a,i%2 != 0);
+		CHECK(col >= 5 + i%2 && col <= 7);
+		CHECK(col == LandingColumn(b,i%2 != 0));
+		different |= col != LandingColumn(c,i%2 != 0);
+	}
+	CHECK(different);
+	std::puts("TestSandstormRules passed");
+}
+
 int main()
 {
+	TestSandstormRules();
 	TestWidescreenBushSuppression();
 	TestBattleLightingDarkAgesAndGuards();
 	TestAugmentTestMapMapping();
 	TestMapThemeManagerFallbackAndPak();
+	TestSandstormRenderRetry();
 	TestEgyptBatchARulesAndSync();
 	std::puts("MapThemeTests: all tests passed. 9 entity sizes verified.");
 	return 0;

@@ -1,3 +1,4 @@
+#include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/Chat.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/MapThemeManager.h"
@@ -258,6 +259,7 @@ LawnApp::~LawnApp()
 	}
 
 	// Must die before the definition tables and allocators are freed below.
+	EgyptSandstormSystem::ReleaseRenderCache();
 	mGameSelector.reset();
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
@@ -3891,9 +3893,11 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 	{
 		const auto& action = ExtensionAudio::Actions[static_cast<size_t>(slot)];
 		using Slot = ExtensionAudio::Slot;
+		if (slot == Slot::Storm || slot == Slot::StormEnd) sample = -1;
 		const bool reed = slot == Slot::ReedShot || slot == Slot::ReedThunder;
-		const auto active = [slot, reed](const BattleVoice& voice) {
-			return (voice.slot == slot || (reed && (voice.slot == Slot::ReedShot || voice.slot == Slot::ReedThunder))) &&
+		const bool storm = slot == Slot::Storm || slot == Slot::StormEnd;
+		const auto active = [slot, reed, storm](const BattleVoice& voice) {
+			return (voice.slot == slot || (storm && (voice.slot == Slot::Storm || voice.slot == Slot::StormEnd)) || (reed && (voice.slot == Slot::ReedShot || voice.slot == Slot::ReedThunder))) &&
 				voice.sample && voice.sample->IsPlaying();
 		};
 		const auto count = remote ? std::ranges::count_if(mSpectatorBattleSamples, active)
@@ -3918,7 +3922,7 @@ void LawnApp::PlayBattleVoice(intptr_t sample, bool remote, uint8_t code)
 		}
 		else if (count >= action.maxVoices) return;
 		const auto path = std::string(action.prefix) + (action.variants == 1 ? "" : std::to_string(code - action.firstCode + 1));
-		if (ImageLib::HasExtension(path + ".wav"))
+		if (ImageLib::HasExtension(path + ".wav") || ImageLib::HasExtMapAsset(path + ".wav"))
 		{
 			const auto id = mSoundManager->LoadSound(path);
 			if (id >= 0)
