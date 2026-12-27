@@ -110,6 +110,7 @@ public:
 	virtual void			WriteNumberFromStrip(Graphics* g, int theNumber, int theX, int theY, Image* theNumberStrip, int aSpacing);
 	virtual bool			Contains(int theX, int theY);
 	virtual Rect			GetInsetRect();
+	virtual Rect			GetInteractiveHitRect() { return GetInsetRect(); }
 	void					DeferOverlay(int thePriority = 0);
 
 	// Layout functions

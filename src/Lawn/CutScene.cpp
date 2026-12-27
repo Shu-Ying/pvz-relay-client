@@ -1830,6 +1830,11 @@ void CutScene::ZombieWonClick()
 	}
 }
 
+bool CutScene::HasInteractiveDaveDialogue()
+{
+	return IsShowingCrazyDave() && !mSeedChoosing && !IsInShovelTutorial();
+}
+
 void CutScene::AdvanceCrazyDaveDialog(bool theJustSkipping)
 {
 	if (mApp->mGameMode == GameMode::GAMEMODE_UPSELL || mApp->mCrazyDaveMessageIndex == -1)
@@ -1950,16 +1955,9 @@ void CutScene::MouseDown([[maybe_unused]] int theX, [[maybe_unused]] int theY)
 	{
 		mCrazyDaveCountDown = std::min(mCrazyDaveCountDown, 1);
 	}
-	else
+	else if (mApp->mCheatKeys && !IsShowingCrazyDave())
 	{
-		if (IsShowingCrazyDave())
-		{
-			AdvanceCrazyDaveDialog(false);
-		}
-		else if (mApp->mCheatKeys)
-		{
-			CancelIntro();
-		}
+		CancelIntro();
 	}
 }
 
@@ -1997,11 +1995,10 @@ void CutScene::KeyDown(KeyCode theKey)
 	}
 	else
 	{
+		// Board handles interactive dialogue. Preserve Escape and non-dialogue cheat skips.
 		if ((theKey == KeyCode::KEYCODE_SPACE || theKey == KeyCode::KEYCODE_RETURN) && IsShowingCrazyDave())
-		{
-			AdvanceCrazyDaveDialog(false);
-		}
-		else if (mApp->mCheatKeys && (theKey == KeyCode::KEYCODE_SPACE || theKey == KeyCode::KEYCODE_RETURN || theKey == KeyCode::KEYCODE_ESCAPE))
+			return;
+		if (mApp->mCheatKeys && (theKey == KeyCode::KEYCODE_SPACE || theKey == KeyCode::KEYCODE_RETURN || theKey == KeyCode::KEYCODE_ESCAPE))
 		{
 			CancelIntro();
 		}

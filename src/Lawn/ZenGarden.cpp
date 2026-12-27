@@ -2112,6 +2112,13 @@ void ZenGarden::ShowTutorialArrowOnWateringCan()
 	mBoard->mTutorialState = TutorialState::TUTORIAL_ZEN_GARDEN_PICKUP_WATER;
 }
 
+bool ZenGarden::HasInteractiveDaveDialogue()
+{
+	return mApp->mGameMode == GAMEMODE_CHALLENGE_ZEN_GARDEN && mBoard == mApp->mBoard &&
+		(mApp->mGameScene == SCENE_LEVEL_INTRO ||
+		 (mApp->mGameScene == SCENE_PLAYING && mApp->mCrazyDaveMessageIndex >= 2100 && mApp->mCrazyDaveMessageIndex <= 2104));
+}
+
 void ZenGarden::AdvanceCrazyDaveDialog()
 {
 	if (mApp->mCrazyDaveMessageIndex == -1 || mApp->GetDialog(Dialogs::DIALOG_STORE) || mApp->GetDialog(Dialogs::DIALOG_ZEN_SELL))
@@ -2199,7 +2206,7 @@ bool ZenGarden::MouseDownZenGarden(int x, int y, int theClickCount, HitResult* t
 
 	if (mApp->mCrazyDaveMessageIndex != -1)
 	{
-		AdvanceCrazyDaveDialog();
+		// The Board owns dialogue input, including rejected secondary clicks.
 		return true;
 	}
 

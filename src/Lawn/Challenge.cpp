@@ -998,6 +998,12 @@ void Challenge::MouseDownWhackAZombie(int theX, int theY)
 	}
 }
 
+bool Challenge::HasInteractiveDaveDialogue()
+{
+	return mApp->mGameScene == SCENE_PLAYING && mApp->IsAdventureMode() &&
+		mBoard->IsScaryPotterDaveTalking() && mApp->mCrazyDaveMessageIndex != -1;
+}
+
 void Challenge::AdvanceCrazyDaveDialog()
 {
 	if (!mBoard->IsScaryPotterDaveTalking() || mApp->mCrazyDaveMessageIndex == -1)
@@ -1030,7 +1036,7 @@ int Challenge::MouseDown(int x, int y, int theClickCount, HitResult* theHitResul
 
 	if (mBoard->IsScaryPotterDaveTalking() && mApp->mCrazyDaveMessageIndex != -1)
 	{
-		AdvanceCrazyDaveDialog();
+		// Board routes dialogue before gameplay. Never pass a blocked click to a vase.
 		return true;
 	}
 

@@ -2,6 +2,8 @@
 #include "Lawn/Board.h"
 #include "Lawn/System/SolarSageSideTable.h"
 #include "Lawn/Challenge.h"
+#include "Lawn/Cutscene.h"
+#include "Lawn/ZenGarden.h"
 #include "Lawn/Plant.h"
 #include "Lawn/SeedPacket.h"
 #include "Lawn/CursorObject.h"
@@ -4897,6 +4899,123 @@ static void CoinSettlementFfiAndSaveRetry(LawnApp& app, int port = 0, std::strin
 	std::printf("CoinSettlementAtomicSaveRetryAndReload passed (%.*s)\n", static_cast<int>(reason.size()), reason.data());
 }
 
+static void DaveDialogueInput(LawnApp& app)
+{
+	using Owner = Board::DaveInputOwner;
+	const auto oldMode = app.mGameMode;
+	const auto oldScene = app.mGameScene;
+	auto oldGarden = std::move(app.mZenGarden);
+	auto* oldPlayer = app.mPlayerInfo;
+	PlayerInfo profile{};
+	app.mPlayerInfo = &profile;
+	app.mZenGarden = std::make_unique<ZenGarden>();
+	auto* oldShop = Sexy::IMAGE_ZENSHOPBUTTON;
+	Sexy::IMAGE_ZENSHOPBUTTON = Sexy::IMAGE_SEEDBANK;
+	app.mGameMode = GAMEMODE_TREE_OF_WISDOM;
+	app.mGameScene = SCENE_LEVEL_INTRO;
+	CaptureFixture fixture(app);
+	auto& b = fixture.board;
+	app.mZenGarden->mBoard = &b;
+	app.mCrazyDaveState = CRAZY_DAVE_IDLING;
+	app.mCrazyDaveMessageText = "test";
+	app.mCrazyDaveMessageIndex = 3200;
+	b.mCutScene->mCrazyDaveTime = 2500;
+	b.mCutScene->mCutsceneTime = 2750;
+	CHECK(b.ResolveDaveInputOwner() == Owner::CutScene);
+	auto& wm = *app.mWidgetManager;
+	const auto oldDest = wm.mMouseDestRect, oldSource = wm.mMouseSourceRect;
+	const bool oldFocus = wm.mHasFocus;
+	wm.mHasFocus = true;
+	wm.Resize(Rect(0, 0, 800, 600), Rect(0, 0, 800, 600));
+	b.Resize(220, 0, 800, 600);
+	wm.AddWidget(&b);
+	int x = 0, y = 0;
+	CHECK(wm.GetWidgetAt(100, 300, &x, &y) == &b && x == -120 && y == 300);
+	CHECK(!b.GetInteractiveHitRect().Contains(-1, 300) && !b.GetInteractiveHitRect().Contains(800, 300));
+	// Supply a successor so the headless test never starts end-of-dialogue music.
+	app.mStringProperties.emplace("CRAZY_DAVE_3201", "test");
+	for (int button : {-1, 3})
+	{
+		b.MouseDown(x, y, button);
+		b.MouseUp(x, y, button);
+		CHECK(app.mCrazyDaveMessageIndex == 3200);
+	}
+	b.KeyDown(KEYCODE_RETURN, true);
+	CHECK(app.mCrazyDaveMessageIndex == 3200);
+	for (int input : {1, 2, 0, -1})
+	{
+		app.mCrazyDaveMessageIndex = 3200;
+		profile.mPurchases[STORE_ITEM_TREE_FOOD] = 0;
+		if (input > 0)
+		{
+			b.MouseDown(x, y, input);
+			CHECK(b.mIgnoreMouseUp);
+			b.MouseUp(x, y, 1);
+			CHECK(!b.mIgnoreMouseUp);
+		}
+		else
+			b.KeyDown(input == 0 ? KEYCODE_RETURN : KEYCODE_SPACE, false);
+		CHECK(app.mCrazyDaveMessageIndex == 3201);
+		CHECK(profile.mPurchases[STORE_ITEM_TREE_FOOD] == PURCHASE_COUNT_OFFSET + 5);
+	}
+	app.mStringProperties.erase("CRAZY_DAVE_3201");
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mCrazyDaveMessageIndex = 2406;
+	CHECK(b.ResolveDaveInputOwner() == Owner::CutScene);
+	b.mTutorialState = TUTORIAL_SHOVEL_PICKUP;
+	CHECK(b.ResolveDaveInputOwner() == Owner::None);
+	CHECK(wm.GetWidgetAt(100, 300, &x, &y) != &b);
+	b.mTutorialState = TUTORIAL_OFF;
+	b.mCutScene->mSeedChoosing = true;
+	CHECK(b.ResolveDaveInputOwner() == Owner::None);
+	b.mCutScene->mSeedChoosing = false;
+	b.mCutScene->mCrazyDaveTime = 0;
+	app.mGameMode = GAMEMODE_CHALLENGE_ZEN_GARDEN;
+	app.mCrazyDaveMessageIndex = 2100;
+	b.Move(0, 0);
+	CHECK(b.ResolveDaveInputOwner() == Owner::ZenGarden);
+	app.mStringProperties.emplace("CRAZY_DAVE_2101", "test");
+	b.MouseDown(400, 100, 1);
+	b.MouseUp(400, 100, 1);
+	CHECK(app.mCrazyDaveMessageIndex == 2101);
+	app.mStringProperties.erase("CRAZY_DAVE_2101");
+	app.mCrazyDaveMessageText = "{NO_CLICK}test";
+	CHECK(b.ResolveDaveInputOwner() == Owner::None);
+	app.mCrazyDaveMessageText = "test";
+	b.mPaused = true;
+	CHECK(b.ResolveDaveInputOwner() == Owner::None);
+	b.mPaused = false;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mGameScene = SCENE_PLAYING;
+	b.mLevel = 35;
+	b.mNextSurvivalStageCounter = 100;
+	for (int index : {2700, 2800})
+	{
+		app.mCrazyDaveMessageIndex = index;
+		CHECK(b.ResolveDaveInputOwner() == Owner::ScaryPotter);
+	}
+	app.mStringProperties.emplace("CRAZY_DAVE_2701", "test");
+	app.mCrazyDaveMessageIndex = 2700;
+	CHECK(b.IsPointBlockedByTopHud(700, 580));
+	b.MouseDown(700, 580, 1);
+	b.MouseUp(700, 580, 1);
+	CHECK(app.mCrazyDaveMessageIndex == 2701);
+	app.mStringProperties.erase("CRAZY_DAVE_2701");
+	app.mCrazyDaveState = CRAZY_DAVE_LEAVING;
+	CHECK(b.ResolveDaveInputOwner() == Owner::None);
+	app.mCrazyDaveState = CRAZY_DAVE_OFF;
+	app.mCrazyDaveMessageIndex = -1;
+	app.mCrazyDaveMessageText.clear();
+	wm.RemoveWidget(&b);
+	wm.Resize(oldDest, oldSource);
+	wm.mHasFocus = oldFocus;
+	app.mGameMode = oldMode;
+	app.mGameScene = oldScene;
+	app.mZenGarden = std::move(oldGarden);
+	app.mPlayerInfo = oldPlayer;
+	Sexy::IMAGE_ZENSHOPBUTTON = oldShop;
+}
+
 int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -4918,6 +5037,8 @@ int main(int argc, char** argv)
 	app->mGameScene = SCENE_PLAYING;
 	app->mEffectSystem = std::make_unique<EffectSystem>();
 	app->mEffectSystem->EffectSystemInitialize();
+	DaveDialogueInput(*app);
+	std::puts("DaveDialogueInput passed");
 	EncoderRegression::SandstormTier5b();
 	SandstormCombat(*app);
 	ZombieMotionAndTint(*app);

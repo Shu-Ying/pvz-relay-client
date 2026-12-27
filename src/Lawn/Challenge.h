@@ -206,6 +206,7 @@ public:
 	int                    IZombieEatBrain(Zombie* theZombie);
 	GridItem*               IZombieGetBrainTarget(Zombie* theZombie);
 	void         IZombiePlacePlantInSquare(SeedType theSeedType, int theGridX, int theGridY = -1);
+	bool HasInteractiveDaveDialogue();
 	void                    AdvanceCrazyDaveDialog();
 	void                    BeghouledFlashPlant(int theFlashX, int theFlashY, int theFromX, int theFromY, int theToX, int theToY);
 	void                    BeghouledFlashAMatch();

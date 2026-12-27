@@ -131,6 +131,7 @@ public:
 	void                    StinkyWakeUp(GridItem* theStinky);
 	void                    StinkyStartFallingAsleep(GridItem* theStinky);
 	void                    StinkyFinishFallingAsleep(GridItem* theStinky, int theBlendTime);
+	bool HasInteractiveDaveDialogue();
 	void                    AdvanceCrazyDaveDialog();
 	void                    LeaveGarden();
 	bool                    CanDropChocolate();

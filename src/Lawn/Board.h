@@ -916,6 +916,10 @@ public:
 	void							Update() override;
 	void							UpdateLayers();
 	void							Draw(Graphics* g) override;
+	enum class DaveInputOwner { None, CutScene, ZenGarden, ScaryPotter };
+	DaveInputOwner ResolveDaveInputOwner();
+	void AdvanceDaveDialogue(DaveInputOwner owner);
+	Rect GetInteractiveHitRect() override;
 	bool							WantsWideMouse(int x, int y) override;
 	void							UpdateTopHudMenu();
 	int								GetTopHudMenuY(int theWidth) const;

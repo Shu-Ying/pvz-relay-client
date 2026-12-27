@@ -8502,22 +8502,64 @@ bool Board::WantsWideMouse(int x, int y)
 	return mSeedBank->MouseHitTest(x, y, &hit);
 }
 
+Board::DaveInputOwner Board::ResolveDaveInputOwner()
+{
+	// The message is shared with the store and automatic presentations. Only a
+	// visible, interactive line owned by this board may take over gameplay input.
+	if (mApp->mCrazyDaveMessageIndex == -1 || mApp->mBoard != this || mPaused ||
+		mApp->GetDialogCount() || mApp->mGameMode == GAMEMODE_UPSELL ||
+		mApp->mCrazyDaveState == CRAZY_DAVE_OFF || mApp->mCrazyDaveState == CRAZY_DAVE_LEAVING ||
+		mApp->mCrazyDaveMessageText.empty() || mApp->mCrazyDaveMessageText.find("{NO_CLICK}") != std::string::npos ||
+		mApp->IsRelayRoomMatch() || mApp->mAugmentTestActive || mRelayAugmentPage >= 0 ||
+		mTestEnemyHexVoteOpen || Chat::Captured() || Chat::IsOpen() || PlantStatusView::IsBoardDetailPanelOpen(*this))
+		return DaveInputOwner::None;
+
+	if (mCutScene->HasInteractiveDaveDialogue())
+		return DaveInputOwner::CutScene;
+	if (mChallenge->HasInteractiveDaveDialogue())
+		return DaveInputOwner::ScaryPotter;
+	if (mApp->mZenGarden && mApp->mZenGarden->HasInteractiveDaveDialogue())
+		return DaveInputOwner::ZenGarden;
+	return DaveInputOwner::None;
+}
+
+void Board::AdvanceDaveDialogue(DaveInputOwner owner)
+{
+	switch (owner)
+	{
+	case DaveInputOwner::CutScene: mCutScene->AdvanceCrazyDaveDialog(false); break;
+	case DaveInputOwner::ZenGarden: mApp->mZenGarden->AdvanceCrazyDaveDialog(); break;
+	case DaveInputOwner::ScaryPotter: mChallenge->AdvanceCrazyDaveDialog(); break;
+	case DaveInputOwner::None: break;
+	}
+}
+
+Rect Board::GetInteractiveHitRect()
+{
+	// Dave is drawn in screen space even while the lawn camera is offset.
+	if (mApp->mGameScene == SCENE_LEVEL_INTRO && ResolveDaveInputOwner() != DaveInputOwner::None)
+		return Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+	return GetInsetRect();
+}
+
 void Board::MouseDown(int x, int y, int theClickCount)
 {
-    if (mApp->mGameScene == SCENE_LEVEL_INTRO &&
-        mCutScene->IsShowingCrazyDave() &&
-        mApp->mCrazyDaveMessageIndex != -1 &&
-        !mApp->GetDialogCount() && !mPaused && theClickCount > 0)
-    {
-        mIgnoreMouseUp = true;
-        mCutScene->MouseDown(x, y);
-        return;
-    }
-
 	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
 		PlantStatusView::HandleBoardDetailMouseDown(*this, x, y, theClickCount);
 		mIgnoreMouseUp = true;
+		return;
+	}
+
+	// Room overlays and test dialogs retain their existing handlers below.
+	if (const auto owner = ResolveDaveInputOwner(); owner != DaveInputOwner::None)
+	{
+		mIgnoreMouseUp = true;
+		ClearPlantInfoHover();
+		mWaterwayDragTrack = mWaterwayPreviewRow = mSpectatorGiftSlot = -1;
+		if ((theClickCount == 1 || theClickCount == 2) && !Chat::Hit(*this, x + mX, y + mY) &&
+			Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT).Contains(x + mX, y + mY))
+			AdvanceDaveDialogue(owner);
 		return;
 	}
 
@@ -20488,6 +20530,15 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		if (mApp->mRelay->BlocksBattle())
 			return;
 	}
+	if (theKey == KEYCODE_SPACE || theKey == KEYCODE_RETURN)
+	{
+		if (const auto owner = ResolveDaveInputOwner(); owner != DaveInputOwner::None)
+		{
+			if (!theIsRepeat)
+				AdvanceDaveDialogue(owner);
+			return;
+		}
+	}
 	DoTypingCheck(theKey);
 	if (theKey == static_cast<KeyCode>('I') && HasNextWaveButton() && mApp->IsClientShortcutKey(theKey) &&
 		!HasBattleShortcutModifier(*mWidgetManager))
@@ -20507,15 +20558,10 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 	}
 	else if (theKey == KeyCode::KEYCODE_RETURN || theKey == KeyCode::KEYCODE_SPACE)
 	{
-		if (IsScaryPotterDaveTalking() && mApp->mCrazyDaveMessageIndex != -1)
-		{
-			mChallenge->AdvanceCrazyDaveDialog();
-		}
-		else if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_ZEN_GARDEN || mApp->mGameMode == GameMode::GAMEMODE_TREE_OF_WISDOM)
-		{
-			mApp->mZenGarden->AdvanceCrazyDaveDialog();
-		}
-		else if (theKey == KeyCode::KEYCODE_SPACE && mApp->CanPauseNow())
+		if (IsScaryPotterDaveTalking() || mApp->mGameMode == GAMEMODE_CHALLENGE_ZEN_GARDEN ||
+			mApp->mGameMode == GAMEMODE_TREE_OF_WISDOM)
+			return;
+		if (theKey == KeyCode::KEYCODE_SPACE && mApp->CanPauseNow())
 		{
 			mApp->PlaySample(Sexy::SOUND_PAUSE);
 			mApp->DoPauseDialog();

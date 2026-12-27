@@ -89,6 +89,7 @@ public:
 	void                        ZombieWonClick();
 	void                        MouseDown(int theX, int theY);
 	void                        KeyDown(KeyCode theKey);
+	bool HasInteractiveDaveDialogue();
 	void             AdvanceCrazyDaveDialog(bool theJustSkipping);
 	void                        ShowShovel();
 	bool                        CanGetPacketUpgrade();

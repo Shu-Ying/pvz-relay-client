@@ -153,7 +153,7 @@ Widget* WidgetContainer::GetWidgetAtHelper(int x, int y, int theFlags, bool* fou
 					return aCheckWidget;
 				}
 
-				if (aWidget->mMouseVisible && (aWideHit || aWidget->GetInsetRect().Contains(x, y)))
+				if (aWidget->mMouseVisible && (aWideHit || aWidget->GetInteractiveHitRect().Contains(x, y)))
 				{
 					*found = true;
 
