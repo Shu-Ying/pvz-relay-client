@@ -232,6 +232,13 @@ bool EgyptGravestoneSystem::IsActiveOnBoard(const Board& board)
 	return MapThemeManager::EffectiveTheme(board.mBackground, allowCustom) == MapTheme::AncientEgypt;
 }
 
+bool EgyptGravestoneSystem::OccupiesCell(Board& board, int col, int row)
+{
+	const auto* grave = board.GetGraveStoneAt(col, row);
+	// A rising stone already owns its cell, even before it can take damage.
+	return grave && grave->IsDestructibleGraveStone() && grave->mGraveStone.mVariant == GRAVE_VARIANT_ANCIENT_EGYPT;
+}
+
 bool EgyptGravestoneSystem::CanSpawnAt(const Board& board, int col, int row)
 {
 	const int minCol = std::max(4, ActiveGameConfig::AncientEgyptGravestoneMinCol());

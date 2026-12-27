@@ -1,5 +1,6 @@
 // Standalone Windows Release regression tests. No benchmark hooks in the shipping executable.
 #include "Lawn/Board.h"
+#include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/SolarSageSideTable.h"
 #include "Lawn/Challenge.h"
 #include "Lawn/Cutscene.h"
@@ -3033,6 +3034,264 @@ static void SandstormFlightStatus(CaptureFixture& f, Zombie& z)
 	std::puts("SandstormFlightStatus and Iceberg passed");
 }
 
+static GridItem& HeadlessEgyptGrave(Board& b, int col, int row, int rise = 100)
+{
+	auto& g = *b.mGridItems.DataArrayAlloc();
+	g.mApp = b.mApp;
+	g.mBoard = &b;
+	g.mGridItemType = GRIDITEM_GRAVESTONE;
+	g.mGridX = col;
+	g.mGridY = row;
+	g.mGridItemCounter = rise;
+	g.mGraveStone = {350, 350, GRAVE_VARIANT_ANCIENT_EGYPT, GRAVE_FLAG_DESTRUCTIBLE, 0, 0};
+	return g;
+}
+
+static void VaseDropEgyptOccupancy(Board& b)
+{
+	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
+	{
+		b.mPlantRow[row] = row < 5 ? PLANTROW_NORMAL : PLANTROW_DIRT;
+		if (row >= 5) continue;
+		for (int col = 4; col <= 8; ++col)
+		{
+			HeadlessEgyptGrave(b, col, row, col % 2 ? 100 : 12);
+			CHECK(EgyptGravestoneSystem::OccupiesCell(b, col, row));
+		}
+	}
+	b.mVaseDropCountdown = 1;
+	b.UpdateVaseDrop();
+	CHECK(b.mGridItems.mSize == 25 && b.mVaseDropCountdown > 1);
+	for (int row = 0; row < 5; ++row)
+		b.GetGraveStoneAt(6, row)->mDead = true;
+	b.mVaseDropCountdown = 1;
+	b.UpdateVaseDrop();
+	int drops = 0;
+	for (auto* item : b.mGridItems)
+		if (item->mGridItemType == GRIDITEM_VASE_DROP)
+		{
+			CHECK(item->mGridX == 6);
+			++drops;
+		}
+	CHECK(drops > 0);
+	b.mGridItems.DataArrayFreeAll();
+	std::puts("VaseDropEgyptOccupancy passed");
+}
+
+static void SandstormIceRetry(Board& b)
+{
+	namespace Storm = EgyptSandstormSystem;
+	for (bool delay : {false, true})
+	{
+		Storm::Plan p;
+		p.spawn = [](Board& board, const ::ZombieSpawn& sp, int row, int wave) {
+			auto* z = HeadlessStormSpawn(board, sp, row, wave);
+			z->mZombieType = ZOMBIE_EXPLORER;
+			z->mExplorer.lit = true;
+			return z;
+		};
+		p.left = 1;
+		p.seed = 987;
+		p.wave = b.mCurrentWave - 1;
+		CHECK(Storm::Intercept(b, p, {ZOMBIE_NORMAL}));
+		const auto capacity = b.mZombies.mMaxSize;
+		if (delay) b.mZombies.mMaxSize = 1;
+		IceShroomCast cast{};
+		cast.mFlatDamage = 7;
+		b.StartIceShroomCast(cast);
+		CHECK(Storm::HasPendingWarnings(b) == delay);
+		if (delay)
+		{
+			Storm::Update(b);
+			CHECK(!b.mZombies.mSize);
+			b.mZombies.mMaxSize = capacity;
+			b.mIceTrapCounter = 123;
+			Storm::Update(b);
+			CHECK(b.mIceTrapCounter == 123);
+		}
+		CHECK(!Storm::HasPendingWarnings(b) && b.mZombies.mSize == 1);
+		auto& z = *b.ZombieTryToGet(b.SnapshotZombieIds().front());
+		CHECK(z.mPosX == 780 && Storm::TargetableAtEdge(z) && !z.IsSandstormFlying());
+		CHECK(z.mIceTrapCounter > 0 && !z.mExplorer.lit);
+		CHECK(z.mBodyHealth == 500 - GetPlantDefinition(SEED_ICESHROOM).mSpecialDamage - 7);
+		const int hp = z.mBodyHealth;
+		z.mExplorer.lit = true;
+		z.mIceTrapCounter = 13;
+		for (int i = 0; i < 4; ++i) Storm::Update(b);
+		CHECK(z.mBodyHealth == hp && z.mIceTrapCounter == 13 && z.mExplorer.lit);
+		Storm::Reset(b);
+		b.mZombies.DataArrayFreeAll();
+	}
+	std::puts("SandstormIceRetry passed");
+}
+
+static void SnapdragonHitFrame(LawnApp& app)
+{
+	ScopedHeadlessCombatFlags flags(app);
+	enum Shot { Zero, Three, Lost, Moved, Burst };
+	for (auto shot : {Zero, Three, Lost, Moved, Burst})
+	{
+		CaptureFixture f(app);
+		auto& b = f.board;
+		app.mBoard = &b;
+		app.mMuteSoundsForCutscene = true;
+		b.mBackground = BACKGROUND_1_DAY;
+		b.mChallenge = std::make_unique<Challenge>();
+		b.mChallenge->mApp = &app;
+		b.mChallenge->mBoard = &b;
+		auto& p = f.AddPlant(SEED_SNAPDRAGON);
+		p.mApp = &app;
+		p.mBoard = &b;
+		p.mWidth = p.mHeight = 80;
+		p.mIsOnBoard = true;
+		p.mStarLevelOverride = 3;
+		p.mLaunchCounter = 0;
+		p.mX = b.GridToPixelX(2, 1);
+		p.mY = b.GridToPixelY(2, 1);
+		auto& st = SnapdragonSideTable::GetOrCreate(&b, static_cast<PlantID>(b.mPlants.DataArrayGetID(&p)));
+		const int initial = shot == Zero ? 0 : shot == Three ? 3 : 4;
+		st.burstHitCounter = static_cast<uint8_t>(initial);
+		const int row = shot == Moved ? 3 : 1;
+		auto& nearGrave = HeadlessEgyptGrave(b, 3, row);
+		auto& farGrave = HeadlessEgyptGrave(b, 5, row);
+		auto& armor = *b.mGridItems.DataArrayAlloc();
+		armor.mBoard = &b;
+		armor.mApp = &app;
+		armor.mGridItemType = GRIDITEM_GROUND_ARMOR;
+		armor.mGridX = 3;
+		armor.mGridY = 0;
+		armor.mGroundArmor = {};
+		armor.mGroundArmor.mHelmType[0] = HELMTYPE_PAIL;
+		armor.mGroundArmor.mHelmHp[0] = armor.mGroundArmor.mHelmMaxHp[0] = 300;
+		auto add = [&](int col, int r, int wave) -> Zombie& {
+			auto& z = *HeadlessStormSpawn(b, {ZOMBIE_NORMAL}, r, wave);
+			z.mX = b.GridToPixelX(col, r);
+			z.mPosX = float(z.mX);
+			z.mY = b.GridToPixelY(col, r);
+			z.mPosY = float(z.mY);
+			z.mVisible = true;
+			z.mZombieRect = Rect(10, 0, 40, 100);
+			return z;
+		};
+		auto& vase = add(3, 0, Zombie::ZOMBIE_WAVE_VASE_DROP);
+		vase.mVisible = false;
+		vase.mHasHead = false;
+		auto* live = initial == 4 ? &add(5, 1, 1) : nullptr;
+		p.UpdateSnapdragon();
+		CHECK(st.attackDuration > 0 && !st.attackFired && st.attackIsBurst == (initial == 4));
+		if (shot == Lost) live->mDead = true;
+		if (shot == Moved)
+		{
+			b.mShowShovel = true;
+			b.mPlantRow[row] = PLANTROW_NORMAL;
+			b.mGridSquareType[2][row] = GRIDSQUARE_GRASS;
+			for (const auto& perk : GetRelayPerkDefinitions())
+				if (perk.effect == RelayPerkEffect::SuperGlove)
+					app.AddRelayPerk(perk, RelayPerkQuality::Prismatic);
+			CHECK(b.HasSuperGlove() && b.MoveSuperGloveStack(&p, 2, row, false, false));
+			CHECK(p.mRow == row);
+		}
+		auto countFx = [&](ReanimationType type) {
+			int count = 0;
+			for (const auto* anim : app.mEffectSystem->mReanimationHolder->mReanimations)
+				if (!anim->mDead && anim->mReanimationType == type) ++count;
+			return count;
+		};
+		const int normalFx = countFx(REANIM_SNAPDRAGON_FIRE);
+		const int burstFx = countFx(REANIM_SNAPDRAGON_BURST);
+		for (int tick = 0; tick < 140 && !st.attackFired; ++tick) p.UpdateSnapdragon();
+		const bool burst = shot == Burst;
+		CHECK(st.attackFired && st.attackIsBurst == burst);
+		CHECK(countFx(REANIM_SNAPDRAGON_FIRE) - normalFx == (burst ? 0 : 3));
+		CHECK(countFx(REANIM_SNAPDRAGON_BURST) - burstFx == (burst ? 3 : 0));
+		CHECK(st.burstHitCounter == (burst ? 0 : initial));
+		CHECK(p.IsSnapdragonBurstReady() == (initial == 4 && !burst));
+		CHECK(nearGrave.mGraveStone.mHp == 350 - (burst ? 45 : 30));
+		CHECK(farGrave.mGraveStone.mHp == (burst ? 305 : 350));
+		CHECK((armor.mGroundArmor.mHelmHp[0] < 300) == (shot != Moved));
+		CHECK((vase.mBodyHealth < 500) == (shot != Moved));
+		if (live) CHECK((live->mBodyHealth < 500) == burst);
+		CHECK(!b.mCoins.mSize && !b.mSunMoney);
+	}
+	std::puts("SnapdragonHitFrame passed");
+}
+
+static void SolarSageRushReservation(LawnApp& app)
+{
+	using namespace SolarSageSideTable;
+	ScopedHeadlessCombatFlags flags(app);
+	for (bool cancel : {false, true})
+	{
+		CaptureFixture f(app);
+		auto& b = f.board;
+		app.mBoard = &b;
+		app.mMuteSoundsForCutscene = true;
+		auto& sage = f.AddPlant(SEED_SOLAR_SAGE);
+		sage.mBoard = &b;
+		sage.mWidth = sage.mHeight = 80;
+		sage.mIsOnBoard = true;
+		sage.mState = STATE_NOTREADY;
+		sage.mStarLevelOverride = 3;
+		sage.mX = 300;
+		sage.mY = 180;
+		auto& bait = f.AddPlant(SEED_PEASHOOTER);
+		bait.mBoard = &b;
+		bait.mWidth = bait.mHeight = 80;
+		bait.mIsOnBoard = true;
+		bait.mX = 300;
+		bait.mY = 280;
+		bait.mRow = 2;
+		auto& jack = *HeadlessStormSpawn(b, {ZOMBIE_JACK_IN_THE_BOX}, 2, 1);
+		jack.mZombiePhase = PHASE_JACK_IN_THE_BOX_RUNNING;
+		jack.mJackRushing = true;
+		jack.mDeathBoxPending = true;
+		jack.mPlayingSong = false;
+		jack.mVelX = 0.4f;
+		jack.mFrame = 1;
+		jack.mVisible = true;
+		jack.mX = 300;
+		jack.mPosX = 300;
+		jack.mY = 280;
+		jack.mPosY = 280;
+		const auto id = b.ZombieGetID(&jack);
+		for (int i = 0; i < 30; ++i) sage.UpdateSolarSage();
+		CHECK(!Locked(sage.mSeedType, sage.mState));
+		auto& local = *HeadlessStormSpawn(b, {ZOMBIE_NORMAL}, 1, 1);
+		local.mVisible = true;
+		local.mX = 300;
+		local.mPosX = 300;
+		local.mY = 180;
+		local.mPosY = 180;
+		sage.UpdateSolarSage();
+		CHECK(Reserved(*Find(&b), id));
+		for (int tick = 0; tick < (cancel ? 20 : 74); ++tick)
+		{
+			CHECK(!jack.mDead && jack.JackRushMoveMultiplier() == 1.0f);
+			jack.UpdateZombieWalking();
+			jack.EatPlant(&bait);
+			jack.TriggerJackRushOrCountdown();
+			jack.UpdateZombieJackInTheBox();
+			CHECK(jack.mPosX == 300 && jack.mJackRushing && jack.mZombiePhase == PHASE_JACK_IN_THE_BOX_RUNNING);
+			sage.UpdateSolarSage();
+		}
+		if (cancel)
+		{
+			sage.Die();
+			CHECK(!Reserved(*Find(&b), id) && jack.JackRushMoveMultiplier() > 1.0f);
+			jack.UpdateZombieWalking();
+			CHECK(jack.mPosX < 300);
+			jack.EatPlant(&bait);
+			CHECK(jack.mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING);
+		}
+		else
+		{
+			CHECK(jack.mDead && local.mDead && !jack.mDeathBoxPending && jack.mEnemyHexDeathBurst);
+			CHECK((jack.mSecondhandArmorMask & 7) == 7 && !b.mGridItems.mSize && bait.mPlantHealth == 300);
+		}
+	}
+	std::puts("SolarSageRushReservation passed");
+}
+
 static void SandstormCombat(LawnApp& app)
 {
 	namespace Storm = EgyptSandstormSystem;
@@ -3087,6 +3346,11 @@ static void SandstormCombat(LawnApp& app)
 		b.mCurrentWave = b.mNumWaves = 5;
 		b.mRiseFromGraveCounter = 0;
 		CHECK(b.RelayWavesCleared());
+		if (mode == 0)
+		{
+			VaseDropEgyptOccupancy(b);
+			SandstormIceRetry(b);
+		}
 		b.mZombieHealthWaveStart = b.mZombieHealthToNextWave = 0;
 		if (mode == 6)
 		{
@@ -3807,9 +4071,10 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
         static_assert(Limit(0) == 1 && Limit(1) == 1 && Limit(2) == 2 && Limit(3) == 3);
         static_assert(InRange(120, 0, 40, 1, 1) && !InRange(121, 0, 40, 1, 1));
         static_assert(InRange(-120, 1, 40, 1, 1) && !InRange(0, 2, 40, 1, 1));
-        static_assert(Reward(true, false, false, 125, 0, 150) == 0);
-        static_assert(Reward(false, false, false, 125, 150, 999) == 25);
-        static_assert(Reward(false, false, true, 125, 0, 150) == 0);
+        static_assert(Reward(true, false, 125, 0, 150) == 0);
+        static_assert(Reward(false, false, 125, 150, 999) == 25);
+        static_assert(Reward(false, true, 125, 0, 150) == 0);
+        static_assert(LifetimeCap(0, 80) == 80 && LifetimeCap(2, 80) == 80 && LifetimeCap(3, 0) == 0);
         static_assert(Derived(ZOMBIE_BACKUP_DANCER) && Derived(ZOMBIE_IMP));
         static_assert(Immune(ZOMBIE_PUPPET) && Immune(ZOMBIE_BOSS) && !Immune(ZOMBIE_JACK_IN_THE_BOX));
         Cast cast;
@@ -3902,8 +4167,10 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
         CHECK(Find(&f.board)->spirits.size() == 3);
         for (const auto& actor : Find(&f.board)->spirits) CHECK(actor.sun == 0);
         CHECK(app.mScoreKillValueBpAccum == 300);
+        // Simulate a stale reward at F09. The execution gate must still reject it.
+        Find(&f.board)->spirits.front().sun = 125;
         for (int i = 0; i < 194; ++i) Tick(f.board);
-        CHECK(Find(&f.board)->spirits.empty());
+        CHECK(Find(&f.board)->spirits.empty() && !f.board.mCoins.mSize);
         // The second plant has only a vehicle on its tile. Its hit bypasses
         // the front shield, slows the vehicle, and refunds sun just once.
         app.mAugmentTest.runMode = AugmentTestRunMode::Race;
@@ -4001,6 +4268,22 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
                 for (int i = 0; i < 194; ++i) Tick(f.board);
             }
         }
+        // SolarSageLifetimeCaps: load a real non-default primary reward through the Rust FFI.
+        CHECK(!ActiveGameConfig::HasOverrides());
+        CHECK(ActiveGameConfig::Set(R"({"solar_sage":{"maxLifetimeSunCap":175,"sunPerPrimaryPurify":150}})",
+            "6e8a4d00dd02229095bb6732b1598331b758ca32e6a3880c89062c02c8d7de4d"));
+        for (int rank : {0, 1, 2, 3})
+        {
+            const int before = sumSun();
+            auto& p = trap(rank);
+            for (int i = 0; i < Limit(rank); ++i) add(ZOMBIE_NORMAL, 120, 1, 200);
+            for (int i = 0; i < 99; ++i) p.UpdateSolarSage();
+            CHECK(actors.size() == static_cast<size_t>(Limit(rank)));
+            for (int i = 0; i < 194; ++i) Tick(f.board);
+            CHECK(sumSun() == before + (rank < 2 ? 125 : rank == 2 ? 150 : 175));
+        }
+        ActiveGameConfig::Reset();
+        std::puts("SolarSageLifetimeCaps passed");
         for (bool copy : {false, true})
         {
             auto& p = trap(3);
@@ -4018,6 +4301,8 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
             for (int i = 0; i < 194; ++i) Tick(f.board);
             CHECK(sumSun() == before + 175);
         }
+        app.mAugmentTest.runMode = AugmentTestRunMode::Score;
+        const int beforeSmite = sumSun();
         auto& solo = trap(3);
         auto& flying = add(ZOMBIE_BALLOON, 120, 1, 300);
         flying.mZombiePhase = PHASE_BALLOON_FLYING;
@@ -4033,6 +4318,8 @@ static void CustomSpritesRowOrderAndAttachmentsTest(LawnApp& app)
         localCar.mBodyReanimID = app.ReanimationGetID(app.AddReanimation(0, 0, 0, REANIM_ZOMBIE_ZAMBONI));
         for (int i = 0; i < 75; ++i) solo.UpdateSolarSage();
         CHECK(localCar.mBodyHealth == 2300 && otherCar.mBodyHealth == 4000);
+        CHECK(sumSun() == beforeSmite);
+        std::puts("SolarSageScoreDirectSunLock passed");
         app.ReanimationTryToGet(localCar.mBodyReanimID)->ReanimationDie();
         CHECK(Plant::GetRefreshTime(SEED_IMITATER, SEED_SOLAR_SAGE) == 2500);
         CHECK(Plant::GetBaseCost(SEED_SOLAR_SAGE, SEED_NONE) == 75);
@@ -5040,7 +5327,21 @@ int main(int argc, char** argv)
 	DaveDialogueInput(*app);
 	std::puts("DaveDialogueInput passed");
 	EncoderRegression::SandstormTier5b();
-	SandstormCombat(*app);
+	{
+		ScopedTestParticleDefs particles;
+		ScopedTestReanimDefs reanims;
+		ReanimatorTrack carrier{};
+		carrier.mName = "anim_drop";
+		carrier.mTransforms = {&reanims.dummyFrame, 1};
+		gReanimatorDefArray[REANIM_BUNGEE].mTracks = {&carrier, 1};
+		PlayerInfo profile{};
+		auto* previous = app->mPlayerInfo;
+		app->mPlayerInfo = &profile;
+		SnapdragonHitFrame(*app);
+		SolarSageRushReservation(*app);
+		SandstormCombat(*app);
+		app->mPlayerInfo = previous;
+	}
 	ZombieMotionAndTint(*app);
 	std::puts("ZombieMotionAndTint passed");
 	SameIdMoves(*app);
@@ -6338,8 +6639,6 @@ int main(int argc, char** argv)
 					auto& pGloom = f.AddPlant(SEED_GLOOMSHROOM);
 					auto& pBonk = f.AddPlant(SEED_BONKCHOY);
 					auto& pReed = f.AddPlant(SEED_LIGHTNING_REED);
-					auto& pSnap = f.AddPlant(SEED_SNAPDRAGON);
-					const PlantID snapId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&pSnap));
 					const int sun0 = b.mSunMoney;
 					CHECK(b.DamageDestructibleGridItem(prepGrave, 100, 0U, DamageTag::Normal, false, false));
 					CHECK(b.DamageDestructibleGridItem(prepGrave, 999, 0U, DamageTag::Normal, false, false));
@@ -6351,8 +6650,6 @@ int main(int argc, char** argv)
 					CHECK(pStar.starShotCounter == 0);
 					CHECK(pBonk.mBonkEnergy == 0);
 					CHECK(pReed.mReedShotCounter == 0);
-					CHECK(SnapdragonSideTable::GetOrCreate(&b, snapId).burstHitCounter == 0);
-					SnapdragonSideTable::ClearBoard(&b);
 					CHECK(ScoreModeRules::IsPrepLockedInstantCard(SEED_GRAVEBUSTER));
 				}
 

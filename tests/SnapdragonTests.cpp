@@ -106,6 +106,10 @@ void Star3CounterAndGroundArmorIsolation()
 	SnapdragonRules::UpdateBurstCounterAfterHit(counter, true, 4, shotForArmorOnly, false);
 	assert(counter == 4 && SnapdragonRules::IsBurstReady(true, counter, 4));
 
+	// Even an attempted burst cannot spend a charge without a living hit.
+	SnapdragonRules::UpdateBurstCounterAfterHit(counter, true, 4, true, false);
+	assert(counter == 4);
+
 	// 5th breath with living zombie in 3x3 upgrades to burst and resets counter to 0.
 	const bool shotForZombie = SnapdragonRules::ResolveShotType(true, true);
 	assert(shotForZombie);

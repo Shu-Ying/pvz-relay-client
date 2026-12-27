@@ -4,6 +4,7 @@
 
 class Board;
 class Zombie;
+struct IceShroomCast;
 namespace Sexy { class Graphics; }
 
 namespace EgyptSandstormSystem
@@ -42,7 +43,7 @@ bool TargetableAtEdge(const Zombie&);
 float Velocity(const Zombie&);
 void Remove(Zombie&);
 std::vector<ZombieID> HandleBloverCounter(Board&);
-void HandleIceShroomCounter(Board&);
+void HandleIceShroomCounter(Board&, const IceShroomCast&);
 std::vector<Visual> Snapshot(const Board&);
 // A missing device is transient. Cache only an actual load failure on this device and pack.
 struct RenderFailure
