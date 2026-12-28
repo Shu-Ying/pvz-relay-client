@@ -37,6 +37,7 @@
 #include "Lawn/System/PlantStatusView.h"
 #include "Lawn/System/BattleHud.h"
 #include "Lawn/System/BattleLighting.h"
+#include "Lawn/System/PlantProjection.h"
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
@@ -6697,9 +6698,11 @@ int main(int argc, char** argv)
 		CHECK(r == 242 && g == 232 && b == 214);
 		CHECK(!BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_1_DAY, 1.0f, r, g, b, 0));
 		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_2_NIGHT, 1.0f, r, g, b, 0));
-		CHECK(r == 115 && g == 130 && b == 175);
+		CHECK(r == 68 && g == 84 && b == 132);
 		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_4_FOG, 1.0f, r, g, b, 0));
-		CHECK(r == 145 && g == 160 && b == 185);
+		CHECK(r == 80 && g == 100 && b == 140);
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_4_FOG, 0.0f, r, g, b, 0));
+		CHECK(r == 255 && g == 255 && b == 255);
 		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_6_BOSS, 1.0f, r, g, b, 0));
 		CHECK(r == 115 && g == 130 && b == 175);
 		// Reduced effects (low_fx_mode) must disable FBO lightmap even on supported scenes.
@@ -6739,7 +6742,118 @@ int main(int argc, char** argv)
 				68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
 		bf.Finalize(BattleLightingFrame::MaxLightsForPlatform(true, false));
 		CHECK(bf.LightCount() == 32);
+		// Night enhancement must preserve the 40px projectile merge and the two distinct torch rows.
+		bf.Reset();
+		bf.Submit({120, 284, 115, 255, 145, 45, 0.342f, 5, BattleLightCategory::Torchwood});
+		bf.Submit({120, 369, 115, 255, 145, 45, 0.342f, 5, BattleLightCategory::Torchwood});
+		bf.Submit({200, 320, 62, 100, 210, 255, 0.216f, 2, BattleLightCategory::IceProjectile});
+		bf.Submit({239, 320, 62, 100, 210, 255, 0.216f, 2, BattleLightCategory::IceProjectile});
+		bf.Finalize(32, true);
+		CHECK(bf.LightCount() == 3);
+		CHECK(BattleLightingFrame::SceneGlowScale(BACKGROUND_4_FOG, false, true, false, 1.0f) == 0.0f);
+		CHECK(BattleLightingFrame::SceneGlowScale(BACKGROUND_4_FOG, false, false, true, 1.0f) == 0.0f);
 		std::puts("BattleLightingPoolRoofAndProjectileMergeTest passed");
+	}
+	{
+		BattleLightingFrame lights;
+		PlantProjectionScene scene(lights);
+		auto torch = [](float x, float y) { return BattleLight{x, y, 100, 255, 155, 50, 0.36f, 4, BattleLightCategory::ExplorerTorch}; };
+		const auto day = scene.GroundShadows(200, 138, 12, false);
+		CHECK(day[0].footY == 150 && day[0].targetY == 150 && day[0].scaleY == -0.36f && day[0].shear == -0.25f);
+		CHECK(day[0].shadowAlpha == 67 && !day[1].shadowAlpha);
+		CHECK(!scene.GroundShadows(200, 138, 0, true)[0].shadowAlpha);
+		lights.Submit(torch(200, 100));
+		CHECK(!scene.GroundShadows(200, 138, 0, true)[0].shadowAlpha);
+		const auto left = scene.GroundShadows(120, 138, 0, true);
+		const auto right = scene.GroundShadows(280, 138, 0, true);
+		const auto farShadow = scene.GroundShadows(380, 138, 0, true);
+		CHECK(left[0].shear > 0 && right[0].shear < 0 && left[0].scaleY < 0 && !right[1].shadowAlpha);
+		CHECK(farShadow[0].shadowAlpha > 0 && farShadow[0].shadowAlpha < right[0].shadowAlpha);
+		CHECK(!scene.GroundShadows(446, 138, 0, true)[0].shadowAlpha);
+		lights.Submit(torch(340, 100));
+		const auto pair = scene.GroundShadows(280, 138, 0, true);
+		CHECK(pair[0].shear > 0 && pair[1].shear < 0 && pair[0].shadowAlpha <= 84);
+		CHECK(pair[1].shadowAlpha > 0 && pair[1].shadowAlpha <= 42 && pair[1].shadowAlpha < pair[0].shadowAlpha);
+		CHECK(!scene.GroundShadows(150, 138, 0, true)[1].shadowAlpha); // collinear
+		lights.Submit(torch(332, 102));
+		const auto three = scene.GroundShadows(280, 138, 0, true);
+		CHECK(three[0].shear > 0 && three[1].shear < 0); // skip overlapping runner-up
+		const auto lamp = BattleLightingFrame::PlanternLight(10, 20, 1);
+		CHECK(lamp.category == BattleLightCategory::Plantern && lamp.radius == 135 && lamp.x == 50 && lamp.y == 58);
+		BattleLightingFrame combined;
+		combined.Submit(BattleLightingFrame::PlanternLight(80, 62, 1));
+		combined.Submit(torch(280, 100));
+		combined.Finalize(32);
+		PlantProjectionScene mixed(combined);
+		const auto weighted = mixed.GroundShadows(200, 138, 0, true);
+		CHECK(weighted[0].shear > 0 && weighted[1].shear < 0);
+		for (int i = 0; i < 3; ++i)
+		{
+			const auto band = PlantProjectionScene::WaterBand(i, false, -12, 7);
+			CHECK(band.mX == 23 && band.mWidth == 720 && band.mY >= 286 && band.mY + band.mHeight <= 445);
+			if (i == 2) CHECK(band.mHeight == 14 && band.mY + band.mHeight == 445);
+			else CHECK(band.mHeight == 52);
+		}
+		for (int i = 0; i < 6; ++i)
+		{
+			const auto band = PlantProjectionScene::WaterBand(i, true, 0, 0);
+			CHECK(band.mHeight > 0 && band.mY + band.mHeight <= BOARD_HEIGHT);
+		}
+		std::puts("PlantProjectionGeometry passed");
+	}
+	{
+		BattleLightingFrame lights;
+		lights.Submit({600, 300, 62, 100, 210, 255, 0.45f, 2, BattleLightCategory::IceProjectile});
+		lights.SubmitFire(200, 288, 320, 3, true, false, 1);
+		lights.SubmitSun(COIN_SMALLSUN, 300, 312, 0.5f, 1);
+		lights.SubmitSun(COIN_LARGESUN, 400, 312, 1.5f, 1);
+		lights.SubmitSun(COIN_SUN, 500, 312, 1, 1);
+		lights.SubmitSun(COIN_GOLD, 50, 312, 1, 1);
+		lights.SubmitPlant(SEED_PLANTERN, 60, 280, 1, 1, false, false, false);
+		lights.Finalize(6);
+		CHECK(lights.LightCount() == 6);
+		CHECK(lights.Lights()[0].category == BattleLightCategory::Plantern);
+		CHECK(lights.Lights()[1].radius == 112 && lights.Lights()[2].radius == 94 && lights.Lights()[3].radius == 76);
+		CHECK(lights.Lights()[4].category == BattleLightCategory::FirePea && lights.Lights()[4].surfaceY == 320);
+		CHECK(lights.Lights()[5].category == BattleLightCategory::IceProjectile);
+		lights.Finalize(2);
+		CHECK(lights.LightCount() == 2 && lights.Lights()[1].category == BattleLightCategory::Sun);
+		CHECK(lights.ShadowLights(445, 312, 245)[0].dx == 45);
+		CHECK(PlantProjectionScene::ShotOverWater(PROJECTILE_SPIKE, 21, 279, false));
+		CHECK(!PlantProjectionScene::ShotOverWater(PROJECTILE_SPIKE, 20, 279, false));
+		CHECK(PlantProjectionScene::OverWater(754, 437, false));
+		CHECK(!PlantProjectionScene::OverWater(755, 437, false));
+		CHECK(!PlantProjectionScene::OverWater(754, 438, false));
+		CHECK(PlantProjectionScene::OverWater(799, 599, true));
+		CHECK(!PlantProjectionScene::OverWater(800, 599, true));
+		std::puts("UnifiedLightBudgetAndWaterShadowEdges passed");
+		PlantProjectionScene water(lights);
+		CHECK(!water.AddShot(PROJECTILE_PEA, 100, 278, 0, 3, false, false, false));
+		CHECK(!water.AddShot(PROJECTILE_FIREBALL, 100, 438, 0, 3, true, false, false));
+		CHECK(!water.AddShot(PROJECTILE_PEA, 741, 317, 0, 3, false, false, false));
+		CHECK(!water.AddShot(PROJECTILE_COBBIG, 100, 317, 0, 3, false, false, false));
+		CHECK(water.AddShot(PROJECTILE_WINTERMELON, 120, 402, -160, 3, false, false, false));
+		CHECK(water.AddShot(PROJECTILE_FIREBALL, 120, 317, 0, -3, true, true, false));
+		CHECK(water.AddShot(PROJECTILE_SNOWPEA, 120, 150, 0, 3, false, false, true));
+		for (int i = 3; i < PlantProjectionScene::MaxShots; ++i)
+			CHECK(water.AddShot(PROJECTILE_PEA, 200, 317, 0, 3, false, false, false));
+		CHECK(!water.AddShot(PROJECTILE_PEA, 200, 317, 0, 3, false, false, false));
+
+		const auto rig = [](Sexy::Graphics&, const ReanimProjection&) {};
+		CHECK(!water.AddSwimmer(ZOMBIE_SNORKEL, 2, 100, 338, -40, false, false, rig));
+		CHECK(!water.AddSwimmer(ZOMBIE_DUCKY_TUBE, 2, 100, 340, 8, false, false, rig));
+		CHECK(!water.AddSwimmer(ZOMBIE_DUCKY_TUBE, 1, 100, 279, -40, false, false, rig));
+		CHECK(!water.AddSwimmer(ZOMBIE_DUCKY_TUBE, 3, 756, 425, -40, false, false, rig));
+		for (int i = 0; i < PlantProjectionScene::MaxWakes; ++i)
+			CHECK(water.AddSwimmer(ZOMBIE_DUCKY_TUBE, 2 + i % 2, 75 + i / 2 * 40, 340 + i % 2 * 85, -40, false, false, rig));
+		CHECK(water.SwimmerCount() == PlantProjectionScene::MaxSwimmers);
+		CHECK(!water.AddSwimmer(ZOMBIE_DUCKY_TUBE, 2, 725, 340, -40, false, false, rig));
+		PlantProjectionScene overlap(lights);
+		CHECK(overlap.AddSwimmer(ZOMBIE_PAIL, 3, 150, 425, -40, false, false, rig));
+		CHECK(!overlap.AddSwimmer(ZOMBIE_NORMAL, 3, 160, 423, -40, false, false, rig));
+		CHECK(overlap.AddSwimmer(ZOMBIE_SNORKEL, 2, 150, 338, -40, true, false, rig));
+		CHECK(overlap.SwimmerCount() == 1);
+		std::puts("PoolSurfaceBudgetAndBounds passed");
 	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());

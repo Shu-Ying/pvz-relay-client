@@ -7461,17 +7461,6 @@ void Plant::Draw(Graphics* g)
 
 		DrawShadow(g, aOffsetX, aOffsetY);
 
-		if (IsOnBoard() && mBoard && !mBoard->HasFrozenPool() && mBoard->IsPoolSquare(mPlantCol, mRow))
-		{
-			const SeedType aEffectiveSeed = (mSeedType == SeedType::SEED_IMITATER && mImitaterType != SeedType::SEED_NONE)
-				? mImitaterType : mSeedType;
-			if (aEffectiveSeed == SeedType::SEED_LILYPAD)
-			{
-				WeatherVfx::DrawLilyPadRipple(g, aOffsetX + 40.0f, aOffsetY + 56.0f, mBoard->mMainCounter,
-					mPlantCol, mRow, mBoard->StageIsNight(), mApp && mApp->mClientSettings.mReduceHighWaveEffects);
-			}
-		}
-
 		if (Plant::IsFlying(mSeedType))
 		{
 			uint32_t aCounter = IsOnBoard() ? mBoard->mMainCounter : mApp->mAppCounter;

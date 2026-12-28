@@ -4763,6 +4763,13 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         else
             remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
     }
+    auto rainVis = environment.rain;
+    rainVis.hasPool = pool;
+    rainVis.frozenPool = frozenPool;
+    rainVis.fullPool = environment.fullPool;
+    rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+    rainVis.reducedEffects = reduceEffectsSpectator;
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     for (const size_t idx : deferredHudItems)
         drawItem(items[idx], false);
     DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), snapshot.frame->items, panoramic, false);
@@ -4787,15 +4794,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    {
-        auto rainVis = environment.rain;
-        rainVis.hasPool = pool;
-        rainVis.frozenPool = frozenPool;
-        rainVis.fullPool = environment.fullPool;
-        rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-        rainVis.reducedEffects = reduceEffectsSpectator;
-        LawnEnvironment::DrawAcidRain(&lawn, rainVis);
-    }
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     if (environment.fullPool)
     {
         if (board)
@@ -5113,6 +5112,13 @@ void DrawRenderDataFrame(
         else
             remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
     }
+    auto rainVis = environment.rain;
+    rainVis.hasPool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
+    rainVis.frozenPool = snow && snow->frozenPool;
+    rainVis.fullPool = environment.fullPool;
+    rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+    rainVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     for (const size_t idx : deferredHudItems)
         drawItem(items[idx], false);
     DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), items, panoramic, intro);
@@ -5139,15 +5145,7 @@ void DrawRenderDataFrame(
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    {
-        auto rainVis = environment.rain;
-        rainVis.hasPool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
-        rainVis.frozenPool = snow && snow->frozenPool;
-        rainVis.fullPool = environment.fullPool;
-        rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-        rainVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
-        LawnEnvironment::DrawAcidRain(&lawn, rainVis);
-    }
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
     DrawRemoteHudHover(app, lawn, environment, items, intro);
 

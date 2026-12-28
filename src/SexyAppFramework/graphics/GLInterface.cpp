@@ -88,6 +88,7 @@ static int gSupportedPixelFormats;
 static bool gTextureSizeMustBePow2;
 static int MAX_TEXTURE_SIZE;
 static bool gLinearFilter = false;
+static bool gPoolCapture = false;
 static bool gSharpenTextures = false;
 
 enum class GfxBatchKind : uint8_t
@@ -225,7 +226,10 @@ static void GfxApplyState(const GfxDrawState& state)
 	}
 	if (!gAppliedStateValid || gAppliedState.blendSrc != state.blendSrc || gAppliedState.blendDst != state.blendDst)
 	{
-		glBlendFunc(state.blendSrc, state.blendDst);
+		if (gPoolCapture)
+			glBlendFuncSeparate(state.blendSrc, state.blendDst, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		else
+			glBlendFunc(state.blendSrc, state.blendDst);
 		PVZ_PERF_COUNT(glBlendChanges, 1);
 	}
 	if (!gAppliedStateValid || gAppliedState.useTexture != state.useTexture)
@@ -1948,6 +1952,7 @@ GLInterface::~GLInterface()
 {
 	mWideBackdropPending = false;
 	ReleaseWideBackdrop();
+	ReleasePoolStrip();
 	ReleaseBattleLightmap();
 	mScreenImage.reset();
 	Flush();
@@ -2515,6 +2520,190 @@ struct BattleLightmapGLState
 };
 } // namespace
 
+namespace
+{
+constexpr char PoolStripShader[] = R"GLSL(
+V2F UV_PREC vec2 v_uv;
+V2F float v_depth;
+#ifdef VERTEX
+VERT_IN vec3 a_position;
+VERT_IN UV_PREC vec2 a_uv;
+uniform mat4 u_viewProj;
+void main() {
+	gl_Position = u_viewProj * vec4(a_position.xy, 0.0, 1.0);
+	v_uv = a_uv;
+	v_depth = a_position.z;
+}
+#endif
+#ifdef FRAGMENT
+uniform sampler2D u_texture;
+uniform vec2 u_wave;
+void main() {
+	bool plane = v_depth < 0.0;
+	float depth = plane ? v_depth + 2.0 : v_depth;
+	float wave = sin(depth * 19.0 + u_wave.x + v_uv.x * 9.0)
+	           + 0.42 * sin(depth * 43.0 - u_wave.x * 1.6);
+	UV_PREC vec2 uv = vec2(v_uv.x + u_wave.y * wave * (0.35 + depth), v_uv.y);
+	vec4 c = TEX2D(u_texture, uv);
+	float fade = plane ? 0.58 : 0.66 * (1.0 - smoothstep(0.60, 1.0, depth));
+	FRAG_OUT = vec4(c.rgb * vec3(0.79, 0.94, 1.0), c.a) * fade;
+}
+#endif
+)GLSL";
+}
+
+void GLInterface::ReleasePoolStrip()
+{
+	if (mPoolStrip.mFramebuffer && glDeleteFramebuffers)
+		glDeleteFramebuffers(1, &mPoolStrip.mFramebuffer);
+	if (mPoolStrip.mTexture)
+		glDeleteTextures(1, &mPoolStrip.mTexture);
+	if (mPoolProgram)
+		glDeleteProgram(mPoolProgram);
+	mPoolStrip = {};
+	mPoolProgram = 0;
+}
+
+bool GLInterface::PreparePoolStrip()
+{
+	if (mPoolStrip.mFramebuffer)
+		return true;
+#ifdef __ANDROID__
+	constexpr int width = 256;
+#else
+	constexpr int width = 512;
+#endif
+	mPoolStrip.mUnavailable = true;
+	if (MAX_TEXTURE_SIZE < width || !(mPoolProgram = shaderLoad(PoolStripShader)))
+		return false;
+	(void)glGetError();
+	glGenTextures(1, &mPoolStrip.mTexture);
+	glGenFramebuffers(1, &mPoolStrip.mFramebuffer);
+	if (mPoolStrip.mTexture && mPoolStrip.mFramebuffer)
+	{
+		glActiveTexture(GL_TEXTURE0);
+		glBindTexture(GL_TEXTURE_2D, mPoolStrip.mTexture);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glBindFramebuffer(GL_FRAMEBUFFER, mPoolStrip.mFramebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mPoolStrip.mTexture, 0);
+		if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+		{
+			mPoolStrip.mWidth = width;
+			mPoolStrip.mHeight = 64;
+			mPoolStrip.mUnavailable = false;
+			return true;
+		}
+	}
+	ReleasePoolStrip();
+	mPoolStrip.mUnavailable = true;
+	return false;
+}
+
+void GLInterface::RenderPoolStrip(std::span<const Rect> rows, const Rect& clip, uint32_t tick, bool movingPlane,
+	const std::function<void(int)>& drawRows)
+{
+	if (rows.empty() || rows.size() > (movingPlane ? 7u : 6u) || mPoolStrip.mUnavailable || !gProgram || !gVbo ||
+		!glBindFramebuffer || !glGenFramebuffers || !glDeleteFramebuffers || !glBlendFuncSeparate ||
+		!glFramebufferTexture2D || !glCheckFramebufferStatus || mHeight <= 0 || mLogicalWidth <= 0)
+		return;
+	GfxFlush();
+	BattleLightmapGLState saved;
+	if (!PreparePoolStrip())
+		return;
+
+	const int fixedRows = static_cast<int>(rows.size()) - int(movingPlane);
+	const int slice = fixedRows ? (movingPlane ? (fixedRows == 6 ? 42 : 48) : 64) / fixedRows : 0;
+	const auto previousState = gDrawState;
+	const bool previousFilter = gLinearFilter;
+	glBindFramebuffer(GL_FRAMEBUFFER, mPoolStrip.mFramebuffer);
+	GLint bound = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+	if (static_cast<GLuint>(bound) != mPoolStrip.mFramebuffer || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		ReleasePoolStrip();
+		mPoolStrip.mUnavailable = true;
+		return;
+	}
+	glViewport(0, 0, mPoolStrip.mWidth, 64);
+	glDisable(GL_SCISSOR_TEST);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glClearColor(0, 0, 0, 0);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_BLEND);
+	glUseProgram(gProgram);
+	float matrix[16];
+	// Slice coordinates increase from the bottom of the texture. Each rig is already flipped.
+	MakeOrthoMatrix(0, rows.front().mWidth, 0, 64, -10, 10, matrix);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, matrix);
+	glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+	GfxBindMainVertexAttribs();
+	gDrawState.scissor.reset();
+	gAppliedStateValid = gAppliedTextureValid = false;
+	gPoolCapture = true;
+	drawRows(slice);
+	GfxFlush();
+	gPoolCapture = false;
+	gDrawState = previousState;
+	SetLinearFilter(previousFilter);
+	MakeOrthoMatrix(-mPadLeft, mWidth + mPadRight, mHeight, 0, -10, 10, matrix);
+	glUniformMatrix4fv(gUfViewProjMtx, 1, GL_FALSE, matrix);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, saved.mFramebuffer);
+	glViewport(saved.mViewport[0], saved.mViewport[1], saved.mViewport[2], saved.mViewport[3]);
+	Rect bounds = clip.Intersection(GetLogicalViewport());
+	if (previousState.scissor)
+	{
+		const auto& sc = *previousState.scissor;
+		glEnable(GL_SCISSOR_TEST);
+		glScissor(sc.mX, sc.mY, sc.mWidth, sc.mHeight);
+	}
+	else
+		glDisable(GL_SCISSOR_TEST);
+	glUseProgram(mPoolProgram);
+	glUniformMatrix4fv(glGetUniformLocation(mPoolProgram, "u_viewProj"), 1, GL_FALSE, matrix);
+	glUniform1i(glGetUniformLocation(mPoolProgram, "u_texture"), 0);
+	glUniform2f(glGetUniformLocation(mPoolProgram, "u_wave"), (tick % 2000u) * 0.015707963f, 1.35f / rows.front().mWidth);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, mPoolStrip.mTexture);
+	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+	std::array<GLVertex, 42> vertices{};
+	int n = 0;
+	for (int i = 0; i < static_cast<int>(rows.size()); ++i)
+	{
+		const Rect& row = rows[i];
+		const Rect dst = bounds.Intersection(row);
+		if (dst.mWidth <= 0 || dst.mHeight <= 0)
+			continue;
+		auto vertex = [&](float x, float y) {
+			const float depth = (y - row.mY) / row.mHeight;
+			const bool plane = i == fixedRows;
+			const int pixels = plane ? 64 - i * slice : slice;
+			// Negative depth selects the moving plane, whose alpha comes from each sprite.
+			return GLVertex{x, y, plane ? depth - 2.f : depth, 0xFFFFFFFFu, (x - row.mX) / row.mWidth,
+				(i * slice + 0.5f + depth * (pixels - 1)) / 64.0f, 0, 0, 1, 1};
+		};
+		const int right = dst.mX + dst.mWidth, bottom = dst.mY + dst.mHeight;
+		vertices[n++] = vertex(dst.mX, dst.mY);
+		vertices[n++] = vertex(dst.mX, bottom);
+		vertices[n++] = vertex(right, dst.mY);
+		vertices[n++] = vertex(right, dst.mY);
+		vertices[n++] = vertex(dst.mX, bottom);
+		vertices[n++] = vertex(right, bottom);
+	}
+	if (n)
+	{
+		glBindBuffer(GL_ARRAY_BUFFER, gVbo);
+		GfxBindMainVertexAttribs();
+		glBufferData(GL_ARRAY_BUFFER, n * sizeof(GLVertex), vertices.data(), GL_DYNAMIC_DRAW);
+		glDrawArrays(GL_TRIANGLES, 0, n);
+	}
+}
+
 bool GLInterface::PrepareBattleLightmap()
 {
 	if (mBattleLightmap.mUnavailable)
@@ -2777,6 +2966,8 @@ void GLInterface::DiscardLostContext()
 	mWideBackdrop = {};
 	mWideBackdropPending = false;
 	mBattleLightmap = {};
+	mPoolStrip = {};
+	mPoolProgram = 0;
 
 	// Old texture names belong to the lost GL namespace. The existing image
 	// sources and CPU-side caches can upload again on their next draw.
@@ -2802,6 +2993,7 @@ int GLInterface::Init(bool IsWindowed)
 {
 	GfxFlush();
 	ReleaseWideBackdrop();
+	ReleasePoolStrip();
 	ReleaseBattleLightmap();
 	gGpuAtlas.ReleaseAll();
 	mBattleLightmap.mUnavailable = false;

@@ -46,6 +46,7 @@ struct VfxTexCache
 	std::array<std::unique_ptr<Sexy::GLImage>, static_cast<size_t>(VfxTexId::Count)> images{};
 	std::array<bool, static_cast<size_t>(VfxTexId::Count)> attempted{};
 	std::unique_ptr<Sexy::MemoryImage> trailImage;
+	std::unique_ptr<Sexy::MemoryImage> starImage;
 	Sexy::SexyAppBase* owner = nullptr;
 
 	void Release()
@@ -54,6 +55,7 @@ struct VfxTexCache
 			img.reset();
 		attempted.fill(false);
 		trailImage.reset();
+		starImage.reset();
 		owner = nullptr;
 	}
 
@@ -105,6 +107,38 @@ struct VfxTexCache
 			}
 		}
 		return images[idx].get();
+	}
+
+	Sexy::MemoryImage* EnsureStarTexture()
+	{
+		auto* app = Sexy::gSexyAppBase;
+		if (!app || !app->mGLInterface)
+			return nullptr;
+		if (owner && owner != app)
+			Release();
+		owner = app;
+		if (starImage && starImage->mBits)
+			return starImage.get();
+
+		constexpr int size = 32;
+		std::array<uint32_t, size * size> pixels{};
+		for (int y = 0; y < size; ++y)
+			for (int x = 0; x < size; ++x)
+			{
+				const float u = (x - 15.5f) / 15.5f;
+				const float v = (y - 15.5f) / 15.5f;
+				const float r2 = u * u + v * v;
+				const float rays = std::exp(-74.0f * u * u) + std::exp(-74.0f * v * v);
+				const float glow = std::exp(-9.0f * r2) + 0.44f * rays * std::max(0.0f, 1.0f - r2);
+				const auto a = static_cast<uint32_t>(std::lround(255 * std::min(1.0f, glow)));
+				pixels[y * size + x] = (a << 24) | 0x00FFFFFFu;
+			}
+		starImage = std::make_unique<Sexy::MemoryImage>(app);
+		starImage->mPurgeBits = false;
+		starImage->mRenderFlags = Sexy::RenderImageFlag_UseA8R8G8B8;
+		starImage->SetImageMode(true, true);
+		starImage->SetBits(pixels.data(), size, size, true);
+		return starImage.get();
 	}
 
 	Sexy::MemoryImage* EnsureTrailTexture()
@@ -204,6 +238,42 @@ inline uint32_t HashU32(uint32_t x) noexcept
 inline float HashFloat01(uint32_t seed) noexcept
 {
 	return static_cast<float>(HashU32(seed) & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+}
+
+// One batch of stationary stars and short rippled echoes, independent of the loose ribbon PNG.
+void DrawStarReflections(Sexy::Graphics& g, float left, float top, float width, float height, float time)
+{
+	auto* texture = SharedCache().EnsureStarTexture();
+	if (!texture)
+		return;
+#ifdef __ANDROID__
+	constexpr int columns = 10, rows = 3;
+#else
+	constexpr int columns = 14, rows = 4;
+#endif
+	Sexy::TriVertex tris[columns * rows * 4][3]{};
+	int count = 0;
+	auto sparkle = [&](float x, float y, float rx, float ry, uint32_t color) {
+		EmitQuad(tris, count,
+			Sexy::TriVertex(x - rx, y - ry, 0, 0, color), Sexy::TriVertex(x - rx, y + ry, 0, 1, color),
+			Sexy::TriVertex(x + rx, y - ry, 1, 0, color), Sexy::TriVertex(x + rx, y + ry, 1, 1, color));
+	};
+	for (int i = 0; i < columns * rows; ++i)
+	{
+		const uint32_t seed = 97u * i + 29u;
+		const float phase = HashFloat01(seed) * 2.0f * kPi;
+		const float drift = std::sin(time * 0.46f + phase);
+		const float pulse = 0.5f + 0.5f * std::sin(time * (0.85f + HashFloat01(seed + 1)) + phase);
+		const float x = left + 16 + (width - 32) * (i % columns + HashFloat01(seed + 2)) / columns + 1.6f * drift;
+		const float y = top + 8 + (height - 16) * (i / columns + HashFloat01(seed + 3)) / rows;
+		const float radius = 2.4f + 2.6f * HashFloat01(seed + 4);
+		const auto alpha = static_cast<uint8_t>(32 + 170 * pulse * pulse);
+		const auto rgb = i % 9 == 0 ? 0x00FFE9BAu : (i % 2 ? 0x00E6F5FFu : 0x009FDAFFu);
+		sparkle(x, y, radius, radius, (uint32_t(alpha) << 24) | rgb);
+		if (i % 2 == 0)
+			sparkle(x - drift, y + 3.0f, 7.0f + 5.0f * pulse, 1.25f, (uint32_t(alpha / 2) << 24) | rgb);
+	}
+	g.DrawTrianglesTex(texture, tris, count);
 }
 
 // Standalone local snowflake particle pool (completely isolated from PvzpParticleHolder P0/P1/P2 buckets).
@@ -352,7 +422,7 @@ void WeatherVfx::DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPo
 		return;
 
 	Sexy::GLImage* tex = SharedCache().Get(VfxTexId::AuroraRibbon);
-	if (!tex)
+	if (!tex && frozenPool)
 		return;
 
 	const float x0 = fullPool ? 0.0f : 35.0f;
@@ -397,7 +467,7 @@ void WeatherVfx::DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPo
 			Sexy::TriVertex(x1, y1, u1, 0.95f, colEdge));
 		g->DrawTrianglesTex(tex, tris, triCount);
 	}
-	else
+	else if (tex)
 	{
 		// Unfrozen night pool: 8 horizontal Quad strips with gentle sine UV ripples + soft counter-reflection.
 		constexpr int kStrips = 8;
@@ -447,18 +517,31 @@ void WeatherVfx::DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPo
 			}
 		};
 
-		// Primary aurora water reflection (restrained ~25% alpha to preserve zombie/plant readability).
-		emitRibbonLayer(uScroll1, 0.014f, 0.008f, 1.35f, 0.95f, false, 200, 255, 236, 62.0f * breath);
+		// Primary aurora water reflection (peak before breathing and edge attenuation).
+		emitRibbonLayer(uScroll1, 0.014f, 0.008f, 1.35f, 0.95f, false, 200, 255, 236, 96.0f * breath);
 		// Secondary soft inverted water shimmer.
-		emitRibbonLayer(uScroll2, 0.020f, 0.006f, 1.90f, 1.35f, true, 145, 228, 255, 28.0f * breath);
+		emitRibbonLayer(uScroll2, 0.020f, 0.006f, 1.90f, 1.35f, true, 145, 228, 255, 40.0f * breath);
 
 		g->DrawTrianglesTex(tex, tris, triCount);
 	}
+	if (!frozenPool)
+		DrawStarReflections(*g, x0, y0, w, h, timeSec);
 
 	g->SetColor(prevColor);
 	g->SetColorizeImages(prevColorize);
 	g->SetLinearBlend(prevLinear);
 	g->SetDrawMode(prevDrawMode);
+}
+
+void WeatherVfx::DrawSwimmerWake(Sexy::Graphics& water, float x, float y, uint32_t tick)
+{
+	auto* tex = SharedCache().Get(VfxTexId::LilyPadRipple);
+	if (!tex || tex->mWidth <= 0 || tex->mHeight <= 0) return;
+	const float wave = std::sin((tick % 360000u) * 0.032f + x * 0.031f + y * 0.07f);
+	const int width = static_cast<int>(96 + wave * 7);
+	water.SetColor(Sexy::Color(217, 244, 255, static_cast<int>(124 - wave * 23)));
+	water.DrawImage(tex, Sexy::Rect(static_cast<int>(x) - width / 2, static_cast<int>(y) - 17, width, 30),
+		Sexy::Rect(0, 0, tex->mWidth, tex->mHeight));
 }
 
 void WeatherVfx::DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float bottomY, uint32_t tick,
@@ -484,8 +567,9 @@ void WeatherVfx::DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float botto
 	g->SetFastStretch(false);
 
 	const Sexy::Rect srcRect(0, 0, tex->mWidth, tex->mHeight);
-	constexpr float kBaseW = 78.0f;
-	constexpr float kBaseH = 38.0f;
+	const bool nightRipple = isNight && !reducedEffects;
+	const float baseW = nightRipple ? 88.0f : 78.0f;
+	const float baseH = nightRipple ? 42.0f : 38.0f;
 	constexpr float kPeriodSec = 2.8f;
 
 	for (int r = 0; r < ringCount; ++r)
@@ -493,14 +577,14 @@ void WeatherVfx::DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float botto
 		const float phase = std::fmod(tSec / kPeriodSec + seed + static_cast<float>(r) * 0.5f, 1.0f);
 		const float scale = 0.84f + 0.30f * phase;
 		const float fade = std::sin(phase * kPi);
-		const int alpha = static_cast<int>(std::lround(fade * (isNight ? 130.0f : 152.0f)));
+		const int alpha = static_cast<int>(std::lround(nightRipple ? 184.0f * fade : fade * (isNight ? 130.0f : 152.0f)));
 		if (alpha <= 2)
 			continue;
 
-		const float dw = kBaseW * scale;
-		const float dh = kBaseH * scale;
+		const float dw = baseW * scale;
+		const float dh = baseH * scale;
 		const int left = static_cast<int>(std::lround(centerX - dw * 0.5f));
-		const int top = static_cast<int>(std::lround(bottomY - dh * 0.5f));
+		const int top = static_cast<int>(std::lround(bottomY + (nightRipple ? 5.0f : 0.0f) - dh * 0.5f));
 		const int iw = std::max(1, static_cast<int>(std::lround(dw)));
 		const int ih = std::max(1, static_cast<int>(std::lround(dh)));
 
@@ -514,14 +598,21 @@ void WeatherVfx::DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float botto
 	g->SetDrawMode(prevDrawMode);
 }
 
-void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& rain)
+void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& rain, LawnEnvironment::RainLayer layer)
 {
 	if (!g || rain.shade == 0)
 		return;
 
 	Sexy::Graphics aRain(*g);
-	aRain.SetColor(Sexy::Color(18, 63, 24, rain.shade));
-	aRain.FillRect(0, 92, BOARD_WIDTH, 465);
+	const bool surface = layer == LawnEnvironment::RainLayer::Surface;
+	if (surface)
+	{
+		// Cover the whole viewport, including panoramic margins and camera translation.
+		const auto& clip = g->mClipRect;
+		aRain.SetColor(Sexy::Color(18, 63, 24, rain.shade));
+		aRain.FillRect(static_cast<int>(std::floor(clip.mX - g->mTransX)) - 1,
+			static_cast<int>(std::floor(clip.mY - g->mTransY)) - 1, clip.mWidth + 2, clip.mHeight + 2);
+	}
 	if (rain.ticksLeft == 0)
 		return;
 
@@ -529,6 +620,7 @@ void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& ra
 	Sexy::GLImage* sheet = SharedCache().Get(VfxTexId::RainSplashSheet);
 	if (!sheet || sheet->mWidth < 512 || sheet->mHeight < 512)
 	{
+		if (surface) return;
 		// Safe fallback when loose texture is absent (e.g. headless test runs).
 		aRain.SetColor(Sexy::Color(173, 234, 104, 106));
 		for (int i = 0; i < 62; ++i)
@@ -549,18 +641,18 @@ void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& ra
 
 	// 1. Diagonal soft-edged rain streaks (Row 0: 4 x 128x256).
 #ifdef __ANDROID__
-	const int streakCount = rain.reducedEffects ? 22 : 42;
+	const int streakCount = rain.reducedEffects ? 22 : 48;
 	const int splashCount = rain.reducedEffects ? 4 : 14;
 	const int rippleCount = rain.reducedEffects ? 3 : 9;
 #else
-	const int streakCount = rain.reducedEffects ? 28 : 58;
+	const int streakCount = rain.reducedEffects ? 28 : 68;
 	const int splashCount = rain.reducedEffects ? 6 : 22;
 	const int rippleCount = rain.reducedEffects ? 4 : 14;
 #endif
 
 	constexpr float kWrapW = static_cast<float>(BOARD_WIDTH) + 40.0f;
 	constexpr float kWrapH = 475.0f;
-	for (int i = 0; i < streakCount; ++i)
+	for (int i = 0; !surface && i < streakCount; ++i)
 	{
 		const uint32_t h1 = HashU32(static_cast<uint32_t>(i) * 2654435761u + 17u);
 		const int variant = static_cast<int>(h1 & 3u);
@@ -578,11 +670,11 @@ void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& ra
 
 		const float topFade = std::clamp((y - 84.0f) / 28.0f, 0.0f, 1.0f);
 		const float botFade = std::clamp((558.0f - y) / 36.0f, 0.0f, 1.0f);
-		const int alpha = static_cast<int>(std::lround((105.0f + depth * 28.0f) * topFade * botFade));
+		const int alpha = static_cast<int>(std::lround(((rain.reducedEffects ? 105.0f : 126.0f) + depth * 28.0f) * topFade * botFade));
 		if (alpha <= 2)
 			continue;
 
-		const float dw = 18.0f + depth * 4.5f;
+		const float dw = (rain.reducedEffects ? 18.0f : 20.0f) + depth * 4.5f;
 		const float dh = dw * 2.0f;
 		const Sexy::Rect srcRect(variant * 128, 0, 128, 256);
 		const Sexy::Rect dstRect(
@@ -593,6 +685,8 @@ void WeatherVfx::DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& ra
 		aRain.SetColor(Sexy::Color(173, 234, 104, alpha));
 		aRain.DrawImage(sheet, dstRect, srcRect);
 	}
+
+	if (!surface) return;
 
 	// 2. Ground / Flower-pot splashes (Row 1: 4 x 128x128 progressive frames).
 	const int maxRows = (rain.hasPool && !rain.hasRoof) ? 6 : 5;

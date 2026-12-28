@@ -10,6 +10,7 @@ class Graphics;
 namespace LawnEnvironment
 {
 struct Rain;
+enum class RainLayer;
 struct Snow;
 }
 
@@ -27,12 +28,15 @@ enum class ProjectileTrailKind : uint8_t
 void DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPool, bool frozenPool,
 	bool fullPool, uint32_t poolCounter, bool reducedEffects);
 
+// Caller supplies a pool-clipped, colorized normal-blend layer.
+void DrawSwimmerWake(Sexy::Graphics& water, float x, float y, uint32_t tick);
+
 // Slowly pulsing crescent water ripple beneath a LilyPad on unfrozen water.
 void DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float bottomY, uint32_t tick,
 	int col, int row, bool isNight, bool reducedEffects);
 
 // Upgraded acid rain renderer: soft diagonal rain streaks + ground/pot splashes + unfrozen pool ripples.
-void DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& rain);
+void DrawAcidRain(Sexy::Graphics* g, const LawnEnvironment::Rain& rain, LawnEnvironment::RainLayer layer);
 
 // Independent lightweight local particle pool for soft-edged 3x3 snowflakes (never touches P0/P1/P2 buckets).
 void DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& snow);

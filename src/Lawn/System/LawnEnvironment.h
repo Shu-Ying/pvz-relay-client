@@ -78,6 +78,8 @@ struct Snow
 void DrawSnowGround(Sexy::Graphics* g, bool night, bool pool, const Snow& snow);
 void DrawSnowfall(Sexy::Graphics* g, const Snow& snow);
 
+enum class RainLayer { Surface, Air };
+
 struct Rain
 {
     int shade = 0;
@@ -99,6 +101,6 @@ struct LightSource
 int FogMaxAlpha(int column, int left);
 void ClearFogAroundPlant(FogGrid& grid, const Fog& fog, SeedType seed, int column, int row, int bonus, int amount);
 void DrawFog(Sexy::Graphics* g, const Fog& fog, const FogGrid& grid, const FogLooks& looks, bool accelerated);
-void DrawAcidRain(Sexy::Graphics* g, const Rain& rain);
+void DrawAcidRain(Sexy::Graphics* g, const Rain& rain, RainLayer layer);
 void DrawLightning(Sexy::Graphics* g, int darkAlpha, std::span<const LightSource> lights);
 }
