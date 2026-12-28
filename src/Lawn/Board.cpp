@@ -1,3 +1,4 @@
+#include "System/WeatherOverlaySystem.h"
 #include "System/SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/UmbrellaWear.h"
@@ -308,8 +309,329 @@ Board::Board(LawnApp* theApp)
 	}
 }
 
+namespace WeatherOverlaySystem
+{
+struct State
+{
+	Kind sandbox = Kind::Clear;
+	int age = 0, depth = 0, cardTicks = 0, pulseTicks = 0;
+	bool expanded = false;
+	std::unordered_map<std::string, std::unique_ptr<GLImage>> art;
+	std::unordered_map<PlantID, AcidRain::PlantExposure> plants;
+	std::unordered_map<ZombieID, int> zombies;
+};
+static std::unordered_map<const Board*, State> states;
+static State& Get(const Board& board) { return states[&board]; }
+void Reset(Board& board) { states.erase(&board); }
+bool Enabled(const Board& board)
+{
+	auto* app = board.mApp;
+	return app && (app->mAugmentTestActive || (app->IsRelayRoomMatch() && app->mRelay && app->mRelay->GetRoom().hasStage));
+}
+Kind Current(const Board& board)
+{
+	if (!Enabled(board)) return Kind::Clear;
+	if (board.mApp->mAugmentTestActive) return Get(board).sandbox;
+	return Decode(board.mApp->mRelay->GetRoom().stage.weather);
+}
+void Cycle(Board& b)
+{
+	if (!b.mApp->mAugmentTestActive) return;
+	const bool egypt = AugmentTestSetup::EffectiveSandboxMapTheme(b.mApp->mAugmentTest.map, b.mApp->mAugmentTest.stage) == MapTheme::AncientEgypt;
+	auto next = Current(b);
+	do { next = Decode((static_cast<unsigned>(next) + 1) % 6); }
+	while ((egypt && Snow(next)) || (b.HasLightningNight() && next == Kind::Fog));
+	Reset(b);
+	Get(b).sandbox = next;
+	b.mFogOffset = 0;
+	b.mFogBlownCountDown = 0;
+	for (auto& column : b.mGridCelFog) std::fill(std::begin(column), std::end(column), 0);
+	for (auto& entry : b.mPlantElements) entry.second.ClearSnowIce();
+	if (!b.StageHasPool()) return;
+	for (int y = 0; y < 6; ++y)
+		if (FrozenRow(b.HasFullPool(), y))
+		{
+			b.mPlantRow[y] = Snow(next) ? PLANTROW_NORMAL : PLANTROW_POOL;
+			for (auto& column : b.mGridSquareType) column[y] = Snow(next) ? GRIDSQUARE_ICE : GRIDSQUARE_POOL;
+		}
+	if (!Snow(next)) return;
+	for (auto* coin : b.mCoins)
+	{
+		coin->mUsableSeedType = Card(coin->mUsableSeedType, true);
+		coin->mUsableSeedImitater = Card(coin->mUsableSeedImitater, true);
+	}
+	for (int i = 0; i < b.mSeedBank->mNumPackets; ++i)
+	{
+		auto& card = b.mSeedBank->mSeedPackets[i];
+		if (card.mPacketType == SEED_LILYPAD) card.SetPacketType(SEED_FLOWERPOT, SEED_NONE);
+		if (card.mImitaterType == SEED_LILYPAD) card.mImitaterType = SEED_FLOWERPOT;
+	}
+	for (auto* plant : b.mPlants)
+		if (plant->mSeedType == SEED_LILYPAD && !plant->mDead)
+		{
+			const int x = plant->mPlantCol, y = plant->mRow;
+			plant->Die();
+			b.AddPlant(x, y, SEED_FLOWERPOT, SEED_NONE);
+		}
+}
+}
+
+namespace WeatherOverlaySystem
+{
+std::string Name(LawnApp& app, Kind k)
+{
+	switch (k)
+	{
+	case Kind::Rain: return app.GetString("RELAY_WEATHER_RAIN", "Rain");
+	case Kind::AcidRain: return app.GetString("RELAY_WEATHER_ACID", "Acid rain");
+	case Kind::LightSnow: return app.GetString("RELAY_WEATHER_LIGHT", "Light snow");
+	case Kind::HeavySnow: return app.GetString("RELAY_WEATHER_HEAVY", "Heavy snow");
+	case Kind::Fog: return app.GetString("RELAY_WEATHER_FOG", "Fog");
+	default: return app.GetString("RELAY_WEATHER_CLEAR", "Clear");
+	}
+}
+// Generated once if an optional texture is unavailable. Keep CPU bits for context restore.
+static std::unique_ptr<GLImage> Fallback(std::string_view path)
+{
+	const bool dome = path.find("dome") != std::string_view::npos;
+	const bool flakes = path.find("snowflakes") != std::string_view::npos;
+	const bool icons = path.find("icons") != std::string_view::npos;
+	const int w = icons ? 384 : flakes ? 96 : 128;
+	const int h = icons ? 256 : flakes ? 96 : 128;
+	auto image = std::make_unique<GLImage>();
+	image->Create(w, h);
+	auto* pixels = image->GetBits();
+	if (!pixels) return {};
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+		{
+			const int cell = flakes ? 32 : 128;
+			const float u = 2.f * (x % cell + .5f) / cell - 1.f;
+			const float v = 2.f * (y % cell + .5f) / cell - 1.f;
+			float opacity = 0;
+			uint32_t color = 0xffffff;
+			if (dome)
+			{
+				color = 0x83ffcc;
+				opacity = std::clamp(1.f - std::abs(std::hypot(u, (v - .8f) / 1.7f) - .8f) * 6.f, 0.f, 1.f);
+			}
+			else if (icons || flakes)
+			{
+				if (icons) color = 0xf5d76e;
+				opacity = std::clamp((.8f - std::hypot(u, v)) * (icons ? 6.f : 1.f), 0.f, 1.f);
+			}
+			else opacity = std::clamp((1.f - std::max(std::abs(u), std::abs(v))) * 8.f, 0.f, 1.f);
+			pixels[y * w + x] = color | (static_cast<uint32_t>(opacity * 255) << 24);
+		}
+	image->BitsChanged();
+	return image;
+}
+static constexpr char RainSheet[] = "assets/vfx/vfx_rain_splash_ripple_sheet.png";
+
+static bool PrepareRainSheet(GLImage& image)
+{
+	if (image.GetWidth() != 512 || image.GetHeight() != 512) return false;
+	// Retain the processed CPU copy for DiscardLostContext, including LOW_MEMORY builds.
+	image.mPurgeBits = false;
+	image.mRenderFlags &= ~RenderImageFlag_Repeat;
+	auto* bits = image.GetBits();
+	if (!bits) return false;
+	// One texel covers the GL_LINEAR footprint. Only write RGB into zero-alpha
+	// pixels, so a newly extended pixel can never propagate into another frame.
+	for (int y = 1; y < 511; ++y)
+		for (int x = 1; x < 511; ++x)
+		{
+			auto* pixel = bits + y * 512 + x;
+			if (*pixel >> 24) continue;
+			uint32_t best = 0;
+			for (int offset : {-513,-512,-511,-1,1,511,512,513})
+				if ((pixel[offset] >> 24) > (best >> 24)) best = pixel[offset];
+			if (best) *pixel = best & 0xffffff;
+		}
+	image.BitsChanged();
+	return true;
+}
+
+static Image* Art(LawnApp& app, const char* path)
+{
+	auto& cache = Get(*app.mBoard).art;
+	auto [it, fresh] = cache.try_emplace(path);
+	if (fresh)
+	{
+		it->second.reset(app.GetImage(path));
+#ifndef __ANDROID__
+		if (!it->second)
+			if (const char* base = SDL_GetBasePath()) it->second.reset(app.GetImage(std::string(base) + path));
+#endif
+		if (std::string_view(path) == RainSheet)
+		{
+			if (it->second && !PrepareRainSheet(*it->second)) it->second.reset();
+		}
+		else if (!it->second) it->second = Fallback(path);
+	}
+	return it->second.get();
+}
+static Rect BadgeRect(LawnApp& app)
+{
+	// Draft cards occupy the middle 664 pixels. Keep their hit regions unobstructed.
+	if (app.mSeedChooserScreen && app.mSeedChooserScreen->IsRelayDraftOpen())
+		return Rect(4, 182, 62, 74);
+	return Rect(478, 98, 94, 74);
+}
+bool Click(LawnApp& app, int x, int y)
+{
+	if (!app.mBoard || !Enabled(*app.mBoard)) return false;
+	auto& expanded = Get(*app.mBoard).expanded;
+	if (BadgeRect(app).Contains(x, y)) { expanded = !expanded; return true; }
+	if (expanded) { expanded = false; return true; }
+	return false;
+}
+void Badge(LawnApp& app, Graphics* g)
+{
+	if (!app.mBoard || !Enabled(*app.mBoard)) return;
+	const auto k = Current(*app.mBoard);
+	const auto r = BadgeRect(app);
+	const int idx = static_cast<int>(k);
+	const int cx = r.mX + r.mWidth / 2;
+	const Color bg(28, 34, 47, 224);
+	if (auto* icons = Art(app, "assets/ui/ui_weather_hud_icons.png"))
+		g->DrawImage(icons, Rect(cx - 26, r.mY, 52, 52), Rect(idx % 3 * 128, idx / 3 * 128, 128, 128));
+	BattleHud::DrawBeveledRect(g, r.mX, r.mY + 50, r.mWidth, 24, 4, bg);
+	PvzpDrawString(g, Name(app,k), cx, r.mY + 68, RelaySlateUi::BodyFont(r.mWidth < 80 ? 0.77f : 1.0f), Color(245,215,110), DS_ALIGN_CENTER);
+	if (!Get(*app.mBoard).expanded && (!app.mWidgetManager || !r.Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY))) return;
+	std::string tip, extra;
+	switch (k)
+	{
+	case Kind::Rain: tip = app.GetString("RELAY_WEATHER_RAIN_TIP", "No sky sun / -5% speed / cards / torches out"); break;
+	case Kind::AcidRain:
+		tip = app.GetString("RELAY_WEATHER_ACID_TIP", "No sky sun / -5% speed / more cards / torches out");
+		extra = app.GetString("RELAY_WEATHER_ACID_DAMAGE", "Corrosion and poison / use Umbrella Leaf"); break;
+	case Kind::LightSnow:
+		tip = app.GetString("RELAY_WEATHER_LIGHT_TIP", "No sky sun / -5% on land / slow frost");
+		if (app.mBoard->HasFrozenPool()) extra = app.GetString("RELAY_WEATHER_LIGHT_POOL", "Frozen pool / pots required / +6.4% on ice");
+		break;
+	case Kind::HeavySnow:
+		tip = app.GetString("RELAY_WEATHER_HEAVY_TIP", "No sky sun / -7% on land / fast frost");
+		if (app.mBoard->HasFrozenPool()) extra = app.GetString("RELAY_WEATHER_HEAVY_POOL", "Frozen pool / pots required / +4.16% on ice");
+		break;
+	case Kind::Fog: tip = app.GetString("RELAY_WEATHER_FOG_TIP", "Use Plantern or Blover to clear fog"); break;
+	default: tip = app.GetString("RELAY_WEATHER_CLEAR_TIP", "Normal conditions");
+	}
+	BattleHud::DrawBeveledRect(g, 240, 176, 520, extra.empty() ? 32 : 56, 5, bg);
+	PvzpDrawString(g, tip, 500, 198, RelaySlateUi::BodyFont(), Color(230,236,245), DS_ALIGN_CENTER);
+	if (!extra.empty()) PvzpDrawString(g, extra, 500, 222, RelaySlateUi::BodyFont(), Color(230,236,245), DS_ALIGN_CENTER);
+}
+}
+
+namespace WeatherOverlaySystem
+{
+void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const SurfaceGrid& grid)
+{
+	if (!app.mBoard || !Precipitation(k)) return;
+	Graphics draw(*g);
+	draw.SetColorizeImages(true);
+	if (Snow(k))
+	{
+		auto* frost = Art(app, "assets/vfx/vfx_weather_frost.png");
+		if (!frost) frost = IMAGE_ICE;
+		if (!frost) return;
+		const Rect src(0, 0, frost->GetWidth(), frost->GetHeight());
+		if (grid.pool)
+		{
+			draw.SetColor(Color(151, 216, 255, 230));
+			draw.DrawImage(frost, grid.full ? Rect(26, 76, 748, 490) : Rect(26, 230, 748, 174), src);
+		}
+		draw.SetColor(Color(226, 241, 255, 18 + std::clamp(depth, 0, 30) * (k == Kind::HeavySnow ? 2 : 1)));
+		draw.DrawImage(frost, Rect(0, 72, 800, 500), src);
+		return;
+	}
+	if (app.mClientSettings.mReduceHighWaveEffects) return;
+	auto* sheet = Art(app, RainSheet);
+	if (!sheet) return;
+	draw.SetFastStretch(false);
+	draw.SetLinearBlend(true);
+	for (int i = 0; i < 24; ++i)
+	{
+		const int clock = phase + i * 17;
+		const int age = clock % 43;
+		if (age >= 24) continue;
+		// Same cycle seed on host and replicas, independent of gameplay RNG.
+		uint32_t seed = (i + 1u) * 0x9e3779b9u + (clock / 43) * 0x85ebca6bu;
+		seed = (seed ^ (seed >> 16)) * 0x7feb352du;
+		seed ^= seed >> 15;
+		const int col = seed % 9, row = (seed >> 8) % (grid.pool ? 6 : 5);
+		const bool water = LiveWater(grid, col, row);
+		const bool pot = (grid.pots[row] & (1u << col)) != 0;
+		const int dx = pot ? ((seed & 1) ? 29 : -29) : int((seed >> 16) % 47) - 23;
+		const int x = LAWN_XMIN + col * LAWN_TILE_WIDTH + 40 + dx;
+		const int slope = grid.roof && col < 5 ? dx / 4 : 0;
+		const int y = LawnEnvironment::GridDrawY(col, row, grid.pool, grid.roof)
+			+ (pot ? 67 : 26 + int((seed >> 24) % 44)) - slope;
+		const auto& frame = water ? Ripples[age / 8] : Splashes[age / 6];
+		const int w = water ? 14 + age : 16 + age / 4;
+		const int h = (w * frame.h + frame.w / 2) / frame.w;
+		const int alpha = std::min({190, (age + 1) * 38, (24 - age) * 24});
+		draw.SetColor(k == Kind::AcidRain ? Color(196,255,86,alpha) : Color(202,244,255,alpha));
+		draw.DrawImage(sheet, Rect(x - w / 2, y - (water ? h / 2 : h), w, h),
+			Rect(frame.x, frame.y, frame.w, frame.h));
+	}
+}
+void Air(LawnApp& app, Graphics* g, Kind k, int phase)
+{
+	if (!app.mBoard || !Precipitation(k)) return;
+	const bool snow = Snow(k);
+	auto* image = Art(app, snow ? "assets/vfx/vfx_snowflakes_sheet_3x3.png" : RainSheet);
+	const bool fallback = !image;
+	if (!image && snow) image = IMAGE_ICE;
+	if (!image) return;
+	const bool low = app.mClientSettings.mReduceHighWaveEffects;
+#ifdef __ANDROID__
+	constexpr bool mobile = true;
+#else
+	constexpr bool mobile = false;
+#endif
+	const int count = Budget(snow, mobile, low, static_cast<int>(app.mClientSettings.mLightingMode)) /
+		(k == Kind::LightSnow ? 2 : 1);
+	Graphics draw(*g);
+	draw.SetColorizeImages(true);
+	draw.SetFastStretch(false);
+	draw.SetLinearBlend(true);
+	const int w = image->GetWidth() / 3, h = image->GetHeight() / 3;
+	// Analytical positions avoid per-frame allocation and engine particle buckets.
+	for (int i = 0; i < count; ++i)
+	{
+		const int y = (i * 173 + phase * (snow ? 1 + i % 2 : 7 + i % 4)) % 640 - 30;
+		const int x = (i * 307 + 850 - y / 5 + (snow ? static_cast<int>(13 * std::sin(phase * 0.025 + i)) : 0)) % 820 - 10;
+		const int size = 7 + i % 8;
+		draw.SetColor(Color(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, 95 + i % 76));
+		if (snow)
+		{
+			const Rect src = fallback ? Rect(0, 0, w, h) : Rect(i % 3 * w, i / 3 % 3 * h, w, h);
+			draw.DrawImage(image, Rect(x, y, size, size), src);
+			continue;
+		}
+		const unsigned cycle = (i * 173 + phase * (7 + i % 4)) / 640;
+		const auto& frame = Streaks[((i + 161u * cycle) * 2654435769u) >> 30];
+		const int length = 24 + (i * 7) % 15;
+		draw.DrawImage(image, Rect(x, y, (length * frame.w + frame.h / 2) / frame.h, length),
+			Rect(frame.x, frame.y, frame.w, frame.h));
+	}
+}
+void Dome(LawnApp& app, Graphics* g, int x, int y, int phase)
+{
+	if (!app.mBoard) return;
+	auto* image = Art(app, "assets/vfx/vfx_umbrella_dome_shield.png");
+	if (!image) return;
+	Graphics draw(*g);
+	draw.SetColorizeImages(true);
+	draw.SetColor(Color(255, 255, 255, app.mClientSettings.mReduceHighWaveEffects ? 37 : 51 + static_cast<int>(5 * std::sin(phase * 0.035))));
+	draw.DrawImage(image, Rect(x - 120, y - 118, 320, 160), Rect(0, 0, image->GetWidth(), image->GetHeight()));
+}
+}
+
 Board::~Board()
 {
+	Weather::Reset(*this);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
@@ -993,6 +1315,8 @@ void Board::LoadBackgroundImages()
 		break;
 	}
 
+	if (mBackground != BACKGROUND_4_FOG && (StageHasFog() || mApp->mAugmentTestActive))
+		mLoadedResourceNames.push_back("DelayLoad_Background4");
 	for (std::string& resource : mLoadedResourceNames)
 		PvzpLoadResources(resource.c_str());
 }
@@ -1221,10 +1545,11 @@ void Board::PickBackground()
 		PVZP_ASSERT(false);
 	}
 
-	if (HasFrozenPool())
-		mPlantRow[2] = mPlantRow[3] = PLANTROW_NORMAL;
 	if (HasFullPool())
 		std::fill(std::begin(mPlantRow), std::end(mPlantRow), PLANTROW_POOL);
+	if (HasFrozenPool())
+		for (int y = 0; y < 6; ++y)
+			if (Weather::FrozenRow(HasFullPool(), y)) mPlantRow[y] = PLANTROW_NORMAL;
 
 	for (int x = 0; x < MAX_GRID_SIZE_X; x++)
 	{
@@ -1262,7 +1587,8 @@ void Board::PickBackground()
 	MTRand aLevelRNG(GetLevelRandSeed());
 	if (HasFrozenPool())
 		for (int x = 0; x < MAX_GRID_SIZE_X; ++x)
-			mGridSquareType[x][2] = mGridSquareType[x][3] = GRIDSQUARE_ICE;
+			for (int y = 0; y < 6; ++y)
+				if (Weather::FrozenRow(HasFullPool(), y)) mGridSquareType[x][y] = GRIDSQUARE_ICE;
 	if (StageHasGraveStones())
 	{
 		if (mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_GRAVE_DANGER)
@@ -1799,6 +2125,7 @@ static int ColumnOpeningSunBonus(const Board& board)
 
 void Board::InitLevel()
 {
+	Weather::Reset(*this);
 	mStagePlantedCounts.clear();
 	mStagePlantSequence = 0;
 	mFlowerDiscountReady[0] = mFlowerDiscountReady[1] = false;
@@ -1912,11 +2239,12 @@ void Board::InitLevel()
 		mTestBoss = {};
 	if (HasFullPool())
 	{
-		Plant::PreloadPlantResources(SEED_LILYPAD);
+		const auto support = HasFrozenPool() ? SEED_FLOWERPOT : SEED_LILYPAD;
+		Plant::PreloadPlantResources(support);
 		constexpr std::array<int, 6> aRows{0, 2, 4, 1, 3, 5};
 		const int aPads = ActiveGameConfig::Int("stage_mutators.full_pool.startingLilypads", 15, 0, 18);
 		for (int i = 0; i < aPads; ++i)
-			NewPlant(i / 6, aRows[i % 6], SEED_LILYPAD, SEED_NONE);
+			NewPlant(i / 6, aRows[i % 6], support, SEED_NONE);
 	}
 	if ((mApp->UsesRelayCombatRules() || HasColumnMutator()) && StageHasRoof())
 	{
@@ -3814,8 +4142,7 @@ void Board::StartLevel()
 	ClearFriendlyIce();
 	if (HasVaseDropMutator())
 		mVaseDropCountdown = RandRangeInt(1200, 1800);
-	if (HasAcidRainMutator())
-		ScheduleAcidRain();
+
 	if (IsRelayZombossStage())
 	{
 		Zombie::PreloadZombieResources(ZombieType::ZOMBIE_BOSS);
@@ -4335,6 +4662,7 @@ void Board::DoPlantingEffects(int theGridX, int theGridY, Plant* thePlant)
 
 Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theSkipStarArmor, bool theImitaterBoosted, int8_t theStarLevelOverride, int8_t theImitaterTargetStarLevel, int theSlotMachinePercent, int theGiftChosen)
 {
+	if (HasFrozenPool() && theSeedType == SEED_LILYPAD) theSeedType = SEED_FLOWERPOT;
 	Plant* aPlant = NewPlant(theGridX, theGridY, theSeedType, theImitaterType, theImitaterBoosted, theStarLevelOverride, theImitaterTargetStarLevel, theSlotMachinePercent, theGiftChosen);
 	if (!aPlant)
 		return nullptr;
@@ -4795,7 +5123,7 @@ bool Board::RowCanHaveZombieType(int theRow, ZombieType theZombieType)
 		return false;
 	}
 
-	if (HasFullPool())
+	if (HasFullPool() && !HasFrozenPool())
 		return IsZombieTypePoolOnly(theZombieType) || theZombieType == ZOMBIE_BALLOON;
 
 	if (mHasWaterwayMap)
@@ -5234,7 +5562,9 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 		return PlantingReason::PLANTING_NOT_HERE;
 	}
 	Plant* aNormalPlant = aPlantOnLawn.mNormalPlant;
-	if (aGridSquare == GRIDSQUARE_ICE && theSeedType != SEED_FLOWERPOT && !aHasFlowerPot)
+	if (Weather::Enabled(*this) && Weather::ForbiddenAquatic(theSeedType, aGridSquare == GRIDSQUARE_ICE, aHasFlowerPot))
+		return PLANTING_NOT_HERE;
+	if (Weather::NeedsPot(theSeedType, aGridSquare == GRIDSQUARE_ICE, aHasFlowerPot))
 		return PLANTING_NEEDS_POT;
 	if (theSeedType == SeedType::SEED_LILYPAD || theSeedType == SeedType::SEED_TANGLEKELP || theSeedType == SeedType::SEED_SEASHROOM)
 	{
@@ -8582,6 +8912,8 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		return;
 	}
 
+	if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO && !mApp->mSeedChooserScreen && !Chat::Hit(*this, x + mX, y + mY) &&
+		Weather::Click(*mApp, x + mX, y + mY)) { mIgnoreMouseUp = true; return; }
 	const bool overHud = IsPointBlockedByTopHud(x, y);
 	if (PlantStatusView::IsBoardFloatingCardOpen(*this))
 	{
@@ -9896,7 +10228,7 @@ void Board::BreakDroppedVase(Zombie* theTarget)
 		auto* aCard = AddCoin(aX + 20, aY, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_PLANT);
 		if (!aCard)
 			return;
-		aCard->mUsableSeedType = aVase->mSeedType;
+		aCard->mUsableSeedType = Weather::Card(aVase->mSeedType, HasFrozenPool());
 		aCard->mIsVaseDropCard = true;
 	}
 	else if (aVase->mScaryPotType == SCARYPOT_SUN)
@@ -9941,17 +10273,7 @@ float Board::VaseDropMoveMultiplier(Zombie* theZombie)
 
 bool Board::HasAcidRainMutator() const
 {
-	if (IsBossTestStage())
-		return mTestBoss.active && mTestBoss.hijackRemainingMs > 0 && mTestBoss.hijackMutator == "acid_rain";
-	if (mApp->mAugmentTestActive)
-		return mApp->mAugmentTest.stage == AugmentTestStage::AcidRain;
-	if (!mApp->IsRelayRoomMatch())
-		return false;
-	const auto& aRoom = mApp->mRelay->GetRoom();
-	if (!aRoom.hasStage)
-		return false;
-	return aRoom.stage.activeMutatorId == "acid_rain" ||
-		(aRoom.stage.boss.active && aRoom.stage.boss.hijackRemainingMs > 0 && aRoom.stage.boss.hijackMutator == "acid_rain");
+	return Weather::Current(*this) == Weather::Kind::AcidRain;
 }
 
 void Board::InitStageModifiers()
@@ -11089,19 +11411,7 @@ void Board::UpdateRelayZomboss()
 	}
 
 	const std::string aHijack = aBoss.hijackRemainingMs > 0 ? aBoss.hijackMutator : std::string();
-	if (aHijack != mBossHijackLastMutator)
-	{
-		mBossHijackLastMutator = aHijack;
-		if (aHijack == "acid_rain")
-		{
-			mAcidRainUntilStart = 80;
-		}
-		else if (aHijack != "acid_rain")
-		{
-			mAcidRainUntilStart = 0;
-			mAcidRainTicksLeft = 0;
-		}
-	}
+	mBossHijackLastMutator = aHijack;
 	if (aHijack == "lightning_night" && !IsBossTestStage() && !IsRelayScorePrep())
 	{
 		const auto& aRoom = mApp->mRelay->GetRoom();
@@ -11567,15 +11877,6 @@ void Board::DrawRelayZombossUI(Graphics* g, const RelayClient::StageInfo::BossIn
 	}
 }
 
-void Board::ScheduleAcidRain()
-{
-	const int aDifficulty = mApp->IsRelayRoomMatch() ? std::clamp(mApp->mRelay->GetRoom().difficulty, 0, 3) : 1;
-	constexpr std::array aMinSeconds{70, 67, 63, 60};
-	constexpr std::array aMaxSeconds{75, 72, 68, 65};
-	mAcidRainUntilStart = RandRangeInt(aMinSeconds[aDifficulty] * AcidRain::TicksPerSecond,
-		aMaxSeconds[aDifficulty] * AcidRain::TicksPerSecond);
-}
-
 bool Board::CanAcidRainHitPlant(Plant* thePlant)
 {
 	if (!thePlant || !thePlant->IsInPlay() || thePlant->NotOnGround() || thePlant->mPlantHealth <= 0 ||
@@ -11622,108 +11923,61 @@ bool Board::CanAcidRainHitZombie(Zombie* theZombie)
 
 void Board::ApplyAcidRainPulse()
 {
-	for (Plant* aPlant : mPlants)
+	auto& state = Weather::Get(*this);
+	const int flat = ActiveGameConfig::Int("weather_system.acid_rain.body_flat_damage", 2, 0, 10000);
+	const int bp = ActiveGameConfig::Int("weather_system.acid_rain.body_percent_bp", 30, 0, 10000);
+	const int armor = ActiveGameConfig::Int("weather_system.acid_rain.armor_damage", 16, 0, 10000);
+	const int poison = ActiveGameConfig::Int("weather_system.acid_rain.poison_buildup_bp", 400, 0, 10000);
+	std::erase_if(state.plants, [&](const auto& e) { return !mPlants.DataArrayTryToGet(static_cast<unsigned>(e.first)); });
+	std::erase_if(state.zombies, [&](const auto& e) { return !ZombieTryToGet(e.first); });
+	for (auto* plant : mPlants)
 	{
-		if (!CanAcidRainHitPlant(aPlant))
-			continue;
-		const auto anId = static_cast<PlantID>(mPlants.DataArrayGetID(aPlant));
-		auto& anExposure = mAcidRainPlants[anId];
-		anExposure.corrosion.Refresh();
-		anExposure.element.Add(ElementType::Poison, AcidRain::PoisonPercent * 100);
-		if (aPlant->mArmorHealth > 0 && aPlant->mArmorHealth <= AcidRain::ArmorDamage)
-			aPlant->BreakArmor(nullptr);
-		else if (aPlant->mArmorHealth > AcidRain::ArmorDamage)
-		{
-			aPlant->mArmorHealth -= AcidRain::ArmorDamage;
-			aPlant->RecordDamageTakenStat(AcidRain::ArmorDamage);
-			aPlant->TryWallnutThorns(AcidRain::ArmorDamage);
-		}
+		if (!CanAcidRainHitPlant(plant) || plant->mSeedType == SEED_UMBRELLA) continue;
+		auto& exposure = state.plants[static_cast<PlantID>(mPlants.DataArrayGetID(plant))];
+		exposure.element.Add(ElementType::Poison, poison);
+		const int loss = std::min(plant->mPlantHealth, Weather::Damage(plant->mPlantMaxHealth, flat, bp, exposure.corrosion.damageRemainder));
+		plant->RecordDamageTakenStat(loss);
+		plant->mPlantHealth -= loss;
+		plant->TryWallnutThorns(loss);
+		if (!plant->mPlantHealth) plant->Die();
 	}
-
 	constexpr unsigned int aFlags = 1U << DAMAGE_DOESNT_CAUSE_FLASH;
-	for (Zombie* aZombie : mZombies)
+	for (auto* aZombie : mZombies)
 	{
-		if (!CanAcidRainHitZombie(aZombie))
-			continue;
-		mAcidRainZombies[ZombieGetID(aZombie)].Refresh();
+		if (!CanAcidRainHitZombie(aZombie)) continue;
+		const int loss = Weather::Damage(aZombie->mBodyMaxHealth, flat, bp, state.zombies[ZombieGetID(aZombie)]);
 		if (aZombie->mShieldHealth > 0)
-			aZombie->TakeShieldDamage(AcidRain::ArmorDamage, aFlags);
+			aZombie->TakeShieldDamage(std::min(armor, aZombie->mShieldHealth), aFlags);
 		else if (aZombie->mExtraHelmHealth > 0)
-			aZombie->TakeExtraHelmDamage(AcidRain::ArmorDamage, aFlags);
+			aZombie->TakeExtraHelmDamage(std::min(armor, aZombie->mExtraHelmHealth), aFlags);
 		else if (aZombie->mHelmHealth > 0)
-			aZombie->TakeHelmDamage(AcidRain::ArmorDamage, aFlags);
-		else if (aZombie->mFlyingHealth > 0 && aZombie->IsFlying())
-			aZombie->TakeFlyingDamage(AcidRain::ArmorDamage, aFlags);
-		aZombie->AddElement(ElementType::Poison, AcidRain::PoisonPercent, SEED_NONE, -1, false, true);
+			aZombie->TakeHelmDamage(std::min(armor, aZombie->mHelmHealth), aFlags);
+		else if (aZombie->mFlyingHealth > 0)
+			aZombie->TakeFlyingDamage(std::min(armor, aZombie->mFlyingHealth), aFlags);
+		aZombie->ApplyElementDamage(loss, SEED_NONE, -1, ElementType::None);
+		aZombie->AddElement(ElementType::Poison, poison, SEED_NONE, -1, false, true,
+			ZombieID::ZOMBIEID_NULL, 1.0, true, ZombieElementComponent::IceDuration, true);
 	}
+	for (auto* plant : mPlants)
+		UmbrellaWear::RainPulse(*this, plant);
 }
 
 void Board::UpdateAcidRain()
 {
-	for (auto anEntry = mAcidRainPlants.begin(); anEntry != mAcidRainPlants.end();)
+	if (IsRelayScorePrep() || !Weather::Wet(Weather::Current(*this))) return;
+	auto& state = Weather::Get(*this);
+	const bool acid = HasAcidRainMutator();
+	++state.age;
+	if (acid && ++state.pulseTicks >= ActiveGameConfig::Int("weather_system.acid_rain.pulse_interval_ticks", 200, 1, 360000))
 	{
-		auto* aPlant = mPlants.DataArrayTryToGet(anEntry->first);
-		auto& anExposure = anEntry->second;
-		if (!aPlant || aPlant->mDead)
-		{
-			anEntry = mAcidRainPlants.erase(anEntry);
-			continue;
-		}
-		anExposure.element.AdvanceGauge();
-		if (anExposure.corrosion.Advance() && CanAcidRainHitPlant(aPlant))
-		{
-			const int aDamage = std::min(aPlant->mPlantHealth, anExposure.corrosion.Damage(aPlant->mPlantMaxHealth));
-			aPlant->RecordDamageTakenStat(aDamage);
-			aPlant->mPlantHealth -= aDamage;
-			aPlant->TryWallnutThorns(aDamage);
-			if (aPlant->mPlantHealth == 0)
-				aPlant->Die();
-		}
-		if (anExposure.corrosion.ticksLeft == 0 && anExposure.element.gaugeBp == 0)
-			anEntry = mAcidRainPlants.erase(anEntry);
-		else
-			++anEntry;
-	}
-	for (auto anEntry = mAcidRainZombies.begin(); anEntry != mAcidRainZombies.end();)
-	{
-		auto* aZombie = ZombieTryToGet(anEntry->first);
-		auto& aCorrosion = anEntry->second;
-		if (!aZombie || aZombie->IsDeadOrDying())
-		{
-			anEntry = mAcidRainZombies.erase(anEntry);
-			continue;
-		}
-		if (aCorrosion.Advance() && CanAcidRainHitZombie(aZombie))
-			aZombie->ApplyElementDamage(aCorrosion.Damage(aZombie->mBodyMaxHealth), SEED_NONE, -1, ElementType::None);
-		if (aCorrosion.ticksLeft == 0)
-			anEntry = mAcidRainZombies.erase(anEntry);
-		else
-			++anEntry;
-	}
-
-	--mAcidRainUntilStart;
-	if (mAcidRainUntilStart == AcidRain::WarningTicks)
-		mApp->PlayFoley(FoleyType::FOLEY_THUNDER);
-	if (mAcidRainUntilStart == 0)
-	{
-		mAcidRainTicksLeft = AcidRain::RainTicks;
-		ScheduleAcidRain();
-		return;
-	}
-	if (mAcidRainTicksLeft <= 0)
-		return;
-
-	// Resolve the last protected pulse before wear can kill its umbrella.
-	if ((mAcidRainTicksLeft - 1) % AcidRain::TicksPerSecond == 0)
+		state.pulseTicks = 0;
 		ApplyAcidRainPulse();
-	const int rate = UmbrellaWear::RainRate();
-	for (auto* plant : mPlants)
-		if (plant->mSeedType == SEED_UMBRELLA)
-			UmbrellaWear::RainTick(*this, plant, rate);
-	--mAcidRainTicksLeft;
-
-	if (mAcidRainTicksLeft == 0 && mCoins.HasCapacity())
+	}
+	const int interval = acid ? ActiveGameConfig::Int("weather_system.card_drop.acid_rain_interval_ticks", 4500, 1, 360000)
+		: ActiveGameConfig::Int("weather_system.card_drop.rain_interval_ticks", 6000, 1, 360000);
+	if (++state.cardTicks >= interval && mCoins.HasCapacity())
 	{
+		state.cardTicks = 0;
 		SeedType aSeed = SEED_PEASHOOTER;
 		do
 		{
@@ -11733,42 +11987,20 @@ void Board::UpdateAcidRain()
 		auto* aCard = AddCoin(RandRangeInt(100, 649), 60, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_SKY);
 		if (!aCard)
 			return;
-		aCard->mUsableSeedType = aSeed;
+		aCard->mUsableSeedType = Weather::Card(aSeed, HasFrozenPool());
 	}
 }
 
 LawnEnvironment::Rain Board::AcidRainVisual() const
 {
-	const bool aWarning = mAcidRainUntilStart > 0 && mAcidRainUntilStart <= AcidRain::WarningTicks;
-	if (IsRelayScorePrep() || mApp->mGameScene != SCENE_PLAYING || (!aWarning && mAcidRainTicksLeft == 0))
-		return {};
-	return {aWarning ? 14 + (AcidRain::WarningTicks - mAcidRainUntilStart) / 12 : LawnEnvironment::AcidRainMaxAlpha,
-		mAcidRainTicksLeft};
-}
-
-void Board::DrawAcidRain(Graphics* g)
-{
-	LawnEnvironment::DrawAcidRain(g, AcidRainVisual());
+	return HasAcidRainMutator() ? LawnEnvironment::Rain{LawnEnvironment::AcidRainMaxAlpha, 1} : LawnEnvironment::Rain{};
 }
 
 void LawnEnvironment::DrawAcidRain(Graphics* g, const Rain& rain)
 {
-	if (rain.shade == 0)
-		return;
-	Graphics aRain(*g);
-	aRain.SetColor(Color(18, 63, 24, rain.shade));
-	aRain.FillRect(0, 92, BOARD_WIDTH, 465);
-	if (rain.ticksLeft == 0)
-		return;
-
-	aRain.SetColor(Color(173, 234, 104, 106));
-	const int anElapsed = AcidRain::RainTicks - rain.ticksLeft;
-	for (int i = 0; i < 62; ++i)
-	{
-		const int x = 18 + (i * 193 + anElapsed * 2) % (BOARD_WIDTH - 34);
-		const int y = 105 + (i * 251 + anElapsed * 7) % 434;
-		aRain.DrawLine(x, y, x - 4, y + 14);
-	}
+	// The intro decoder can still carry the legacy rain marker.
+	if (rain.shade && gLawnApp && gLawnApp->mBoard)
+		Weather::Air(*gLawnApp, g, Weather::Kind::AcidRain, gLawnApp->mBoard->mMainCounter % 36000);
 }
 
 bool Board::IsGoldenSunflower(Plant* thePlant)
@@ -12221,6 +12453,7 @@ bool Board::HasLevelAwardDropped()
 
 void Board::UpdateSunSpawning()
 {
+	if (Weather::Precipitation(Weather::Current(*this))) return;
 	if (IsRelayScoreMode())
 		return;
 	if ((StageIsNight() && !mApp->UsesRelayCombatRules()) ||
@@ -12787,11 +13020,11 @@ void Board::UpdateGame()
 		UpdateSnowSkating();
 	else if (!mPlantElements.empty() && !aStageClear && !aScorePrep)
 		AdvancePlantElements();
-	if (HasFullPool() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
+	if (HasFullPool() && !HasFrozenPool() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
 		UpdateDriftwood();
 	if (mVaseDropCountdown > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
 		UpdateVaseDrop();
-	if (mAcidRainUntilStart > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
+	if (Weather::Wet(Weather::Current(*this)) && Weather::Running(mApp->mGameScene == SCENE_PLAYING, aScorePrep, mLevelComplete || HasLevelAwardDropped() || aStageClear))
 		UpdateAcidRain();
 	UpdateWidescreenBush();
 	if (mNextWaveCooldown > 0 && !aScorePrep)
@@ -13442,12 +13675,27 @@ void Board::DrawBackdrop(Graphics* g)
 		aClipG.SetColorizeImages(false);
 	}
 	mChallenge->DrawBackdrop(g);
-	if (IsRelayScorePrep() && HasFrozenPool())
+	if (IsRelayScorePrep() && HasFrozenPool() && !Weather::Enabled(*this))
 		DrawFrozenPool(*g, StageIsNight() || StageHasFog());
-	else if (HasSnowSkating() && !IsRelayScorePrep())
+	else if (HasSnowSkating() && !IsRelayScorePrep() && !Weather::Enabled(*this))
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
+	if (Weather::Precipitation(Weather::Current(*this)))
+	{
+		Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
+		if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
+		{
+			for (int row = 0; row < 6; ++row)
+				for (int col = 0; col < 9; ++col)
+					if (IsPoolSquare(col, row)) grid.water[row] |= 1u << col;
+			for (auto* plant : mPlants)
+				if (plant->mSeedType == SEED_FLOWERPOT && !plant->mDead && plant->mPlantHealth > 0 &&
+					unsigned(plant->mRow) < 6 && unsigned(plant->mPlantCol) < 9 && !plant->NotOnGround())
+					grid.pots[plant->mRow] |= 1u << plant->mPlantCol;
+		}
+		Weather::Surface(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, grid);
+	}
 	if (HasWaterwayTracks())
 		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
@@ -13727,7 +13975,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		!(mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None);
 	const bool aIsFullyDark = aIsLightning && aDarkAlpha == LawnEnvironment::LightningDarkAlpha && LightningLightCenters().empty();
 	const bool aFullRequested = mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
-	const bool aUseFullLightmap = aLightingActive &&
+	const bool aUseFullLightmap = aLightingActive && !StageHasFog() &&
 		BattleLightingFrame::ShouldUseLightmap(aFullRequested, aReduceEffects, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
 	const uint8_t aLightingMapTheme = MapThemeManager::ToUint8(EffectiveBoardMapTheme(*this));
 	const float aSceneGlowScale = aLightingActive
@@ -13947,7 +14195,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	}
 	if (EgyptSandstormSystem::HasLooseVisuals(*this))
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
-	if (aCollectGlows)
+	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)))
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
 	}
@@ -14011,7 +14259,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	for (auto it = aRenderList.begin(); it != aRenderList.end(); ++it)
 	{
 		RenderItem& aRenderItem = *it;
-		if (it == aLightningOverlay && aSnow)
+		if (it == aLightningOverlay && aSnow && !Weather::Enabled(*this))
 		{
 			LawnEnvironment::DrawSnowfall(g, SnowVisual());
 		}
@@ -14557,6 +14805,11 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				else
 					mBattleLighting.DrawAdditiveGlows(g, 1.0f);
 			}
+			if (HasAcidRainMutator())
+				for (auto* plant : mPlants)
+					if (UmbrellaWear::Available(*this, plant))
+						Weather::Dome(*mApp, g, plant->mX, plant->mY, mMainCounter % 36000);
+			Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000);
 			break;
 		}
 
@@ -15460,8 +15713,11 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 				if (!(IsFireElementPlant(thePlant->mSeedType) && aSnow->second.slot.type == ElementType::Ice))
 					aTryAdd(aSnow->second.slot);
 			}
-			if (const auto aRain = mAcidRainPlants.find(anId); aRain != mAcidRainPlants.end() && !IsRelayScorePrep())
-				aTryAdd(aRain->second.element);
+			if (HasAcidRainMutator() && !IsRelayScorePrep())
+			{
+				const auto& exposures = Weather::Get(*this).plants;
+				if (const auto rain = exposures.find(anId); rain != exposures.end()) aTryAdd(rain->second.element);
+			}
 		};
 		aInspectPlant(theSlot.pumpkin);
 		aInspectPlant(theSlot.main);
@@ -16084,7 +16340,7 @@ void Board::DrawUICoinBank(Graphics* g, bool theChoosingSeeds)
 
 LawnEnvironment::Fog Board::FogVisual()
 {
-	return !IsRelayScorePrep() && StageHasFog() ? LawnEnvironment::Fog{
+	return StageHasFog() ? LawnEnvironment::Fog{
 		LeftFogColumn(), mFogOffset, static_cast<int>(mMainCounter % LawnEnvironment::FogPeriod)} :
 		LawnEnvironment::Fog{};
 }
@@ -17510,7 +17766,7 @@ void Board::UpdateScoreModeCombat()
 				const auto& stage = mTestRoom.stage;
 				const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 				const auto batch = ScoreModeRules::GenerateEndlessBatch(
-					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
+					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
 				auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 				for (const auto& sp : batch)
 				{
@@ -17662,7 +17918,7 @@ void Board::UpdateScoreModeCombat()
 			const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 			const bool hasExp = ExtensionPlants::ExplorerAvailable();
 			const auto batch = ScoreModeRules::GenerateEndlessBatch(
-				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), mutator, hasExp, stage.mapTheme);
+				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, hasExp, stage.mapTheme);
 			auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 			for (const auto& sp : batch)
 			{
@@ -17764,7 +18020,7 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			const int stageIdx0 = std::clamp(mTestRoom.stage.index - 1, 0, 2);
 			const auto tempSpawns = ScoreModeRules::GenerateRushTempZombies(
 				mTestRoom.endlessSeed, static_cast<uint64_t>(mCurrentWave * 100 + mTestRoom.rushCapsules.size()),
-				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), std::string_view{},
+				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), HasFrozenPool() ? "frozen_pool" : std::string_view{},
 				ExtensionPlants::ExplorerAvailable(), mTestRoom.stage.mapTheme);
 			for (const auto& sp : tempSpawns)
 			{
@@ -18324,7 +18580,7 @@ bool Board::BreakDriftwood(Driftwood& aLog)
 	auto* aCard = AddCoin(static_cast<int>(aLog.x) + 24, aY, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_PLANT);
 	if (!aCard)
 		return false;
-	aCard->mUsableSeedType = aSeed;
+	aCard->mUsableSeedType = Weather::Card(aSeed, HasFrozenPool());
 	aCard->mIsVaseDropCard = true;
 	aLog.hit = 6;
 	mApp->PlayFoley(FOLEY_VASE_BREAKING);
@@ -18616,6 +18872,11 @@ void LawnEnvironment::DrawSnowfall(Graphics* g, const Snow& snow)
 
 LawnEnvironment::Snow Board::SnowVisual()
 {
+	if (Weather::Enabled(*this))
+	{
+		auto& state = Weather::Get(*this);
+		return {HasFrozenPool(), static_cast<int>(mMainCounter % 36000), state.depth, 0, 0, {}};
+	}
 	return {HasFrozenPool(), mSnowAge % 36000, mSnowFadeTicks,
 		mSnowSlideTicks, mSnowSlideTicks ? mSnowSlideColumns : 0,
 		SnowWarmCells()};
@@ -18623,13 +18884,7 @@ LawnEnvironment::Snow Board::SnowVisual()
 
 bool Board::HasSnowSkating() const
 {
-	if (mStageModifiers & STAGE_MOD_SNOW_SKATING)
-		return true;
-	if (mApp->mAugmentTestActive)
-		return mApp->mAugmentTest.stage == AugmentTestStage::SnowSkating &&
-			AugmentTestSetup::BaseTerrainMap(mApp->mAugmentTest.map) != 4;
-	return mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().hasStage &&
-		mApp->mRelay->GetRoom().stage.activeMutatorId == "snow_skating";
+	return (mStageModifiers & STAGE_MOD_SNOW_SKATING) || Weather::Snow(Weather::Current(*this));
 }
 
 bool Board::HasFrozenPool() const
@@ -18639,7 +18894,7 @@ bool Board::HasFrozenPool() const
 
 bool Board::IsSnowPlantFrozen(Plant* thePlant)
 {
-	if (!thePlant || IsFireElementPlant(thePlant->mSeedType) || !HasSnowSkating() || IsRelayScorePrep())
+	if (!thePlant || IsFireElementPlant(thePlant->mSeedType) || (!HasSnowSkating() && !HasAcidRainMutator()) || IsRelayScorePrep())
 		return false;
 	const auto anEntry = mPlantElements.find(static_cast<PlantID>(mPlants.DataArrayGetID(thePlant)));
 	return anEntry != mPlantElements.end() && anEntry->second.slot.IsActive(ElementType::Ice);
@@ -18672,6 +18927,9 @@ void Board::AdvancePlantElements()
 		if (auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(id));
 			plant && !plant->mDead && IsFireElementPlant(plant->mSeedType))
 			state.ClearSnowIce();
+		// Snow intervals exceed the ordinary 200 tick decay delay.
+		if (Weather::Snow(Weather::Current(*this)) && state.slot.type == ElementType::Ice && state.slot.state == ElementState::Idle)
+			state.slot.decayTicks = 2;
 		if (const int damage = state.Advance(); damage > 0)
 			hits.emplace_back(id, damage);
 	}
@@ -19383,39 +19641,27 @@ void Board::SlideSnowColumns(int theMask)
 
 void Board::UpdateSnowSkating()
 {
+	if (Weather::Enabled(*this))
+	{
+		if (mApp->mGameScene != SCENE_PLAYING || IsRelayScorePrep()) return;
+		auto& state = Weather::Get(*this);
+		++state.age;
+		state.depth = std::min(30, state.age / 10 + 1);
+		const int interval = Weather::Current(*this) == Weather::Kind::LightSnow
+			? ActiveGameConfig::Int("weather_system.snow.light_freeze_interval_ticks", 1200, 1, 360000)
+			: ActiveGameConfig::Int("weather_system.snow.heavy_freeze_interval_ticks", 600, 1, 360000);
+		AdvancePlantElements();
+		const bool pulse = ++state.pulseTicks >= interval;
+		if (pulse) state.pulseTicks = 0;
+		if (pulse || state.age % 100 == 0) ApplySnowPulse(pulse, state.age % 100 == 0);
+		return;
+	}
+	// The standalone skating challenge retains its original local cycle.
+
 	++mSnowAge;
 	mSnowFadeTicks = std::clamp(mSnowFadeTicks + (mSnowTicksLeft ? 1 : -1), 0, 30);
 	mSnowSlideTicks = std::max(0, mSnowSlideTicks - 1);
 	mSnowReservationTicks = std::max(0, mSnowReservationTicks - 1);
-	if (mApp->IsRelayRoomMatch())
-	{
-		const auto& stage = mApp->mRelay->GetRoom().stage;
-		if (stage.lightningSeq > mSnowSequence)
-		{
-			// The server starts another storm only after all previous routes closed.
-			mSnowAwaitingColumns = 0;
-			mSnowUpstreamSeat = 0;
-			mSnowSequence = stage.lightningSeq;
-			mSnowCycleEnded = false;
-			mSnowTicksLeft = std::max(stage.snowTicks,
-				100 * ActiveGameConfig::Int("stage_mutators.snow_skating.durationSeconds", 5, 1, 30));
-		}
-		// Each crossed second belongs to the pre-slide lawn. Ignore repeated or
-		// older snapshots and finish the last pulse before moving any stacks.
-		if (!mSnowCycleEnded && stage.lightningSeq == mSnowSequence && stage.snowTicks < mSnowTicksLeft)
-		{
-			const int pulses = (mSnowTicksLeft + 99) / 100 - (stage.snowTicks + 99) / 100;
-			mSnowTicksLeft = stage.snowTicks;
-			for (int i = 0; i < pulses; ++i)
-				ApplySnowPulse(true, false);
-		}
-		if (!mSnowCycleEnded && stage.lightningSeq == mSnowSequence && stage.snowTicks == 0)
-		{
-			mSnowCycleEnded = true;
-			SlideSnowColumns(stage.snowColumns);
-		}
-	}
-	else
 	{
 		if (--mSnowCountdown == 0)
 		{
@@ -19442,7 +19688,6 @@ void Board::UpdateSnowSkating()
 	}
 
 	AdvancePlantElements();
-	SyncSnowPlantTransfers();
 	std::erase_if(mSnowPlantOwners, [this](const auto& entry) {
 		return !mPlants.DataArrayTryToGet(static_cast<unsigned>(entry.first));
 	});
@@ -19455,7 +19700,7 @@ void Board::UpdateSnowSkating()
 void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 {
 	const auto aWarm = aPulse ? SnowWarmCells() : std::vector<Sexy::Point>{};
-	if (aPulse)
+	if (aPulse && !Weather::Enabled(*this))
 	{
 		const int aBuildup = ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
 		for (auto* aZombie : mZombies)
@@ -19470,7 +19715,8 @@ void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 		if (aDamagePulse && mGridSquareType[x][y] == GRIDSQUARE_ICE &&
 			aPlant->mSeedType != SEED_FLOWERPOT && !GetFlowerPotAt(x, y))
 		{
-			const int aPercent = ActiveGameConfig::Int("stage_mutators.snow_skating.unsupportedIceDamagePercent", 18, 1, 100);
+			const int aPercent = ActiveGameConfig::Int("weather_system.snow.unsupported_ice_damage_percent", 18, 0, 100);
+			if (!aPercent) continue;
 			const int aDamage = std::min(aPlant->mPlantHealth,
 				std::max(1, static_cast<int>(int64_t{aPlant->mPlantMaxHealth} * aPercent / 100)));
 			aPlant->RecordDamageTakenStat(aDamage);
@@ -19481,15 +19727,15 @@ void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 				continue;
 			}
 		}
-		if (!aPulse || IsFireElementPlant(aPlant->mSeedType) || aPlant->mSeedType == SEED_SNOWPEA ||
-			aPlant->mSeedType == SEED_WINTERMELON || aPlant->mSeedType == SEED_ICESHROOM ||
+		if (!aPulse || IsFireElementPlant(aPlant->mSeedType) ||
+			(IsIceElementPlant(aPlant->mSeedType) && (aPlant->mSeedType != SEED_ICEBERG_LETTUCE || Weather::Enabled(*this))) ||
 			(aPlant->mSeedType != SEED_PUMPKINSHELL && LivePumpkinAt(x, y)) ||
 			std::ranges::any_of(aWarm, [=](const auto& cell) {
 				return std::abs(cell.mX - x) <= 1 && std::abs(cell.mY - y) <= 1;
 			}))
 			continue;
 		auto& element = mPlantElements[static_cast<PlantID>(mPlants.DataArrayGetID(aPlant))];
-		element.Add(ElementType::Ice, 2000);
+		element.Add(ElementType::Ice, Weather::Enabled(*this) ? 100 * ActiveGameConfig::Int("weather_system.snow.freeze_buildup_percent", 15, 0, 100) : 2000);
 	}
 }
 
@@ -19521,7 +19767,7 @@ int Board::StageLockedSlot(int theSlots, int theBonusSlotIndex, bool theCoop) co
 	const int aBaseSlots = theBonusSlotIndex >= 0 && theBonusSlotIndex == theSlots - 1 ? theBonusSlotIndex : theSlots;
 	if (theCoop)
 		return RelayCoop::LastP1Slot(aBaseSlots);
-	return (HasFullPool() || HasFrozenPool() ||
+	return ((HasFullPool() && !HasFrozenPool()) ||
 		(IsRelayZombossStage() && ActiveGameConfig::Flag("boss_zomboss.lockFlowerPotSlot4", false)))
 		? 3 : aBaseSlots - 1;
 }
@@ -19551,8 +19797,7 @@ bool Board::IsStageLockedSeed(SeedType theSeed) const
 		return true;
 	if (!mApp->UsesRelayCombatRules())
 		return false;
-	return (HasFrozenPool() && theSeed == SEED_FLOWERPOT) ||
-		(HasFullPool() && theSeed == SEED_LILYPAD) ||
+	return (HasFullPool() && !HasFrozenPool() && theSeed == SEED_LILYPAD) ||
 		(HasLightningNight() && theSeed == SEED_PLANTERN) ||
 		(HasGiantTossArenaMutator() && IsGiantTossCounterSeed(theSeed)) ||
 		(IsRelayZombossStage() && ActiveGameConfig::Flag("boss_zomboss.lockFlowerPotSlot4", false) && theSeed == SEED_FLOWERPOT);
@@ -20035,7 +20280,6 @@ void Board::Draw(Graphics* g)
 		DrawCoopLawnCursors(aScene);
 		if (RelayLightningDarkAlpha() < 0)
 			DrawIceBlasts(aScene);
-		DrawAcidRain(aScene);
 		if (HasFullPool())
 			DrawDriftwood(aScene, DriftwoodVisuals(), true);
 	}
@@ -21696,6 +21940,7 @@ bool Board::StageHasZombieWalkInFromRight()
 
 bool Board::StageHasFog()
 {
+	if (Weather::Enabled(*this)) return Weather::Current(*this) == Weather::Kind::Fog && !HasLightningNight();
 	return !mApp->IsStormyNightLevel() && mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL && mBackground == BackgroundType::BACKGROUND_4_FOG;
 }
 

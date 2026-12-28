@@ -40,6 +40,7 @@ public:
 		int index = 1, total = 1;
 		StageMap map = StageMap::Day;
 		uint8_t mapTheme = 0;
+		uint8_t weather = 0;
 		int rows = 5;
 		bool lightning = false;
 		int participants = 1;

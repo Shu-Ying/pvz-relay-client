@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "RelaySpectatorView.h"
 #include "RelaySyncReplicaV2.h"
 #include "BattleLighting.h"
@@ -5739,6 +5740,7 @@ void DrawCoop(
         worldClip.reset();
         if (currFrame.intro)
             CutScene::DrawMutatorReveal(&lawn, app, currFrame.intro->revealTick, currFrame.intro->revealCard);
+        if (currFrame.intro && currFrame.intro->chooserVisible && !app.mSeedChooserScreen) Weather::Badge(app, graphics);
         if (currFrame.readySetPlant)
         {
             for (const auto& item : items)

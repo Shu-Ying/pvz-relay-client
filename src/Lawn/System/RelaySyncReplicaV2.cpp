@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
@@ -4122,7 +4123,8 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const bool snow = (weatherKind & WeatherSnow) != 0;
 	const bool snowDetails = (weatherKind & WeatherSnowDetails) != 0;
 	const bool frozenPool = snowDetails && mEnvHud.terrain->snow_frozen_pool != 0;
-	const bool acidRain = (weatherKind & WeatherAcidRain) != 0;
+	const auto climate = snowDetails ? Weather::Decode(mEnvHud.terrain->snow_slide_columns >> 9)
+		: fog ? Weather::Kind::Fog : Weather::Kind::Clear;
 	const bool waterway = (weatherKind & WeatherWaterway) != 0;
 	const bool hasWaterwayTracks = waterway && (mEnvHud.terrain->waterway_flags & 1u) != 0;
 
@@ -4154,14 +4156,14 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		snowfall.phase = mEnvHud.terrain->snow_phase;
 		snowfall.fade = mEnvHud.terrain->snow_fade;
 		snowfall.slideTicks = mEnvHud.terrain->snow_slide_ticks;
-		snowfall.columns = mEnvHud.terrain->snow_slide_columns;
+		snowfall.columns = mEnvHud.terrain->snow_slide_columns & 0x1ff;
 	}
 	else
 	{
 		snowfall.phase = mLastBoardTick % 36000;
 		snowfall.fade = 30;
 	}
-	if (snow)
+	if (snow && !Weather::Snow(climate))
 	{
 		for (const auto& [_, p] : mPlants)
 		{
@@ -4174,6 +4176,33 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 	if (waterway && app.mPoolEffect)
 		app.mPoolEffect->DrawWaterway(&lawn, night, mPoolCounter, mEnvHud.terrain->waterway_pool_mask);
+	const auto isPoolSquare = [&](int col, int row) -> bool {
+		if (fullPool)
+			return !frozenPool;
+		if (waterway && row >= 0 && row < WaterwayTracks::RowCount && col >= 0 && col < MAX_GRID_SIZE_X)
+			return (mEnvHud.terrain->waterway_pool_mask[static_cast<size_t>(row)] & (1u << col)) != 0;
+		return pool && !frozenPool && (row == 2 || row == 3);
+	};
+	// Precompute flower-pot presence per tile for native PlantDrawHeightOffset alignment.
+	std::array<std::array<bool, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> hasPotGrid{};
+	for (const auto& [_, p] : mPlants)
+	{
+		if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
+			continue;
+		if (p.seedType == SEED_FLOWERPOT || (p.seedType == SEED_IMITATER && p.imitaterType == SEED_FLOWERPOT))
+			hasPotGrid[p.row][p.col] = true;
+	}
+	Weather::SurfaceGrid grid{pool, fullPool, roof, frozenPool};
+	if (Weather::Wet(climate) && !app.mClientSettings.mReduceHighWaveEffects)
+	{
+		for (int row = 0; row < 6; ++row)
+			for (int col = 0; col < 9; ++col)
+			{
+				if (isPoolSquare(col, row)) grid.water[row] |= 1u << col;
+				if (hasPotGrid[row][col]) grid.pots[row] |= 1u << col;
+			}
+	}
+	Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
 	if (hasWaterwayTracks)
 	{
 		WaterwayTracks::Visuals visuals{};
@@ -4200,7 +4229,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
 	const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
 	const bool useFullLightmap = lightingActive &&
-		BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+		!fog && BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
 	const float sceneGlowScale = lightingActive
 		? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
 		: 0.0f;
@@ -4213,13 +4242,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const auto bossInfo = ResolveBossInfo(&app);
 	const int maxRows = (pool && !roof) ? 6 : 5;
 	const bool has6Rows = maxRows == 6;
-	const auto isPoolSquare = [&](int col, int row) -> bool {
-		if (fullPool)
-			return true;
-		if (waterway && row >= 0 && row < WaterwayTracks::RowCount && col >= 0 && col < MAX_GRID_SIZE_X)
-			return (mEnvHud.terrain->waterway_pool_mask[static_cast<size_t>(row)] & (1u << col)) != 0;
-		return pool && !frozenPool && (row == 2 || row == 3);
-	};
+
 
 	// Layer 1: World Entities (Strict Native Board::DrawGameObjects Order)
 	if (bossInfo)
@@ -4290,16 +4313,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 
 		for (auto* sprite : drawSet.ground) drawCustomSprite(*sprite);
 		DrawReplicaParticleBucket(lawn, ParticleLayerGround);
-
-		// Precompute flower-pot presence per tile for native PlantDrawHeightOffset alignment.
-		std::array<std::array<bool, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> hasPotGrid{};
-		for (const auto& [_, p] : mPlants)
-		{
-			if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
-				continue;
-			if (p.seedType == SEED_FLOWERPOT || (p.seedType == SEED_IMITATER && p.imitaterType == SEED_FLOWERPOT))
-				hasPotGrid[p.row][p.col] = true;
-		}
 
 		// Ground shadows share native geometry and lighting, below all moving sprites.
 		for (const auto& [_, p] : mPlants)
@@ -5296,6 +5309,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 	};
 
+	if (climate == Weather::Kind::AcidRain)
+		for (const auto& [_, p] : mPlants)
+			if (p.seedType == SEED_UMBRELLA && p.hp > 0 && ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
+				Weather::Dome(app, &lawn, LAWN_XMIN + p.col * LAWN_TILE_WIDTH, LawnEnvironment::GridDrawY(p.col, p.row, pool, roof), mLastBoardTick % 36000);
+	Weather::Air(app, &lawn, climate, snowfall.phase);
 	if (!snow)
 		drawEntityAttachedHud();
 
@@ -5318,7 +5336,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	DrawReplicaParticleBucket(lawn, ParticleLayerAboveFog);
 	if (snow)
 	{
-		LawnEnvironment::DrawSnowfall(&lawn, snowfall);
+		if (!Weather::Snow(climate)) LawnEnvironment::DrawSnowfall(&lawn, snowfall);
 		drawEntityAttachedHud();
 	}
 	if (lightning)
@@ -5329,10 +5347,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	// Dropped Sun / Coins draw ABOVE entity health bars, ABOVE fog, and ABOVE lightning darkness (matching RENDER_LAYER_COIN_BANK).
 	for (const auto& [_, loot] : mLoot) DrawLoot(lawn, app, loot);
 
-	if (acidRain)
-	{
-		LawnEnvironment::DrawAcidRain(&lawn, {mEnvHud.terrain->acid_shade, mEnvHud.terrain->acid_ticks_left});
-	}
 	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
 	{
 		std::vector<Board::DriftwoodVisual> driftwoodVisuals;

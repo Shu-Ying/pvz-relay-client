@@ -47,16 +47,13 @@ struct StageVariantInfo
 	int defaultMaxStage;
 };
 
-constexpr std::array<StageVariantInfo, 12> kStageVariants = {{
+constexpr std::array<StageVariantInfo, 10> kStageVariants = {{
 	{"portal", "RELAY_MUTATOR_PORTAL", "Portal Combat",
 		"RELAY_MUTATOR_PORTAL_RULE", "Matching gates redirect zombies, shots, and lawn mowers.",
 		VariantCategory::Terrain, 1, 100},
 	{"protect-sunflower", "RELAY_MUTATOR_PROTECT_SUNFLOWER", "Protect the Sunflower",
 		"RELAY_MUTATOR_PROTECT_SUNFLOWER_RULE", "Keep every golden sunflower alive for a Prismatic Hex.",
 		VariantCategory::Event, 1, 100},
-	{"acid_rain", "RELAY_MUTATOR_ACID_RAIN", "Acid Rain",
-		"RELAY_MUTATOR_ACID_RAIN_RULE", "Shelter under Umbrella Leaves to avoid corrosive rain.",
-		VariantCategory::Weather, 1, 100},
 	{"random_projectiles", "RELAY_MUTATOR_RANDOM_PROJECTILES", "Random Projectiles",
 		"RELAY_MUTATOR_RANDOM_PROJECTILES_RULE", "Shots turn random; zombies move and bite 50% faster.",
 		VariantCategory::Event, 1, 100},
@@ -66,9 +63,6 @@ constexpr std::array<StageVariantInfo, 12> kStageVariants = {{
 	{"giant_toss_arena", "RELAY_MUTATOR_GIANT_TOSS_ARENA", "Gargantuar Legion",
 		"RELAY_MUTATOR_GIANT_TOSS_ARENA_RULE", "Gargantuars spawn with escorts. Imps move and bite faster. The last slot holds Blover or Umbrella Leaf.",
 		VariantCategory::Event, 4, 11},
-	{"snow_skating", "RELAY_MUTATOR_SNOW_SKATING", "Snow Skating",
-		"RELAY_MUTATOR_SNOW_SKATING_RULE", "Torchwoods shelter nearby plants from snow. Use Flower Pots on frozen water.",
-		VariantCategory::Weather, 1, 100},
 	{"waterway_tracks", "RELAY_MUTATOR_WATERWAY_TRACKS", "Waterway Switch",
 		"RELAY_MUTATOR_WATERWAY_TRACKS_RULE", "Move the platform along the track in column 5; slot 4 locks Lily Pad. Plants on a moving platform pause their attacks and production.",
 		VariantCategory::Terrain, 1, 100},

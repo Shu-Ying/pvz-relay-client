@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -4071,6 +4072,7 @@ static void FixBoardAfterLoad(Board* theBoard)
     for (auto* anim : theBoard->mApp->mEffectSystem->mReanimationHolder->mReanimations)
         if (anim->mReanimationType == REANIM_SOLARSAGE_ENLIGHTENED) anim->ReanimationDie();
 	// Plant gauges are transient, including when reusing a board for a legacy save.
+	Weather::Reset(*theBoard);
 	theBoard->mPlantElements.clear();
 	theBoard->mBurnAshLayers.clear();
 	theBoard->InitStageModifiers();
@@ -4746,6 +4748,11 @@ static void SyncTrail(Board* theBoard, Trail* theTrail, SaveGameContext& theCont
 template <typename T>
 constexpr size_t LegacyDataArrayCopySize = sizeof(T);
 
+#if defined(__clang__)
+// The legacy raw save format intentionally depends on this compiler's non-standard-layout ABI.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+#endif
 // Keep the previous raw slot layouts for the legacy reader.
 template <>
 constexpr size_t LegacyDataArrayCopySize<Zombie> = offsetof(Zombie, mHasIceShroomAftershock);
@@ -4756,6 +4763,9 @@ constexpr size_t LegacyDataArrayCopySize<Projectile> = offsetof(Projectile, mRic
 template <>
 constexpr size_t LegacyDataArrayCopySize<GridItem> = offsetof(GridItem, mVaseZombieSpawn);
 
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 template <typename T>
 struct LegacyDataArrayItem
 {
@@ -4834,6 +4844,11 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 	theContext.SyncBytes(theBoard->mAdvice.get(), sizeof(MessageWidget));
 	// The legacy dump predates magazine charges. Skip its alignment padding per packet.
 	auto& aBank = *theBoard->mSeedBank;
+#if defined(__clang__)
+// The legacy raw save format intentionally depends on this compiler's non-standard-layout ABI.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+#endif
 	constexpr auto aPacketPrefix = offsetof(SeedPacket, mCharges);
 	constexpr auto aLegacyStride = (aPacketPrefix + alignof(SeedPacket) - 1) / alignof(SeedPacket) * alignof(SeedPacket);
 	theContext.SyncBytes(&aBank, offsetof(SeedBank, mSeedPackets));
@@ -4848,6 +4863,9 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 		}
 	}
 	theContext.SyncBytes(&aBank.mSlotMachinePlantings, sizeof(SeedBank) - offsetof(SeedBank, mSlotMachinePlantings));
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 	theContext.SyncBytes(theBoard->mChallenge.get(), sizeof(Challenge));
 	theContext.SyncBytes(theBoard->mApp->mMusic.get(), sizeof(Music));
 

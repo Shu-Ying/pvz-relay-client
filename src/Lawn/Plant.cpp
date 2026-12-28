@@ -4582,10 +4582,6 @@ constexpr int UmbrellaOpenFrame = 3;
 
 void Plant::UpdateUmbrella()
 {
-	const bool aHoldOpen = IsInPlay() && mBoard->IsAcidRainFalling();
-	if (aHoldOpen && mState != STATE_UMBRELLA_TRIGGERED && mState != STATE_UMBRELLA_REFLECTING)
-		DoSpecial();
-
 	if (mState == PlantState::STATE_UMBRELLA_TRIGGERED)
 	{
 		if (mStateCountdown == 0)
@@ -4599,18 +4595,6 @@ void Plant::UpdateUmbrella()
 		Reanimation* aBodyReanim = mApp->ReanimationGet(mBodyReanimID);
 		const int aFrameSpan = std::max(1, aBodyReanim->mFrameCount - 1);
 		const float anOpenTime = static_cast<float>(std::min(UmbrellaOpenFrame, aFrameSpan)) / aFrameSpan;
-		if (aHoldOpen)
-		{
-			const double aNextTime = aBodyReanim->mAnimTime +
-				SECONDS_PER_UPDATE * aBodyReanim->mAnimRate / std::max(1, aBodyReanim->mFrameCount);
-			if (aNextTime >= anOpenTime)
-			{
-				aBodyReanim->mAnimTime = anOpenTime;
-				aBodyReanim->mAnimRate = 0.0f;
-				aBodyReanim->mLoopCount = 0;
-			}
-			return;
-		}
 		if (aBodyReanim->mAnimRate == 0.0f && aBodyReanim->mAnimTime == anOpenTime)
 			aBodyReanim->mAnimRate = UmbrellaBlockRate;
 		if (aBodyReanim->mLoopCount > 0)

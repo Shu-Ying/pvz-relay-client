@@ -590,7 +590,7 @@ public:
 	bool                            AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
 		bool theExtendPoison = false, bool theEnvironmental = false, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL,
 		double theBuildupRatio = 1.0, bool theAllowShockChains = true,
-		int theIceDuration = ZombieElementComponent::IceDuration);
+		int theIceDuration = ZombieElementComponent::IceDuration, bool theBasisPoints = false);
 	int                             FindElementSlot(ElementType theType) const;
 	static constexpr int            GetOtherSlotIndex(int theIdx) { return theIdx == 0 ? 1 : 0; }
 	void                            ClearElementSlot(int theIdx);
