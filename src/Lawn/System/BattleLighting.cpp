@@ -105,8 +105,24 @@ bool SupportsLightmapScene(BackgroundType bg, bool isLightning)
 	if (isLightning)
 		return false;
 	return bg == BackgroundType::BACKGROUND_2_NIGHT ||
+		bg == BackgroundType::BACKGROUND_3_POOL ||
 		bg == BackgroundType::BACKGROUND_4_FOG ||
+		bg == BackgroundType::BACKGROUND_5_ROOF ||
 		bg == BackgroundType::BACKGROUND_6_BOSS;
+}
+
+bool IsProjectileLightCategory(BattleLightCategory category)
+{
+	switch (category)
+	{
+	case BattleLightCategory::FirePea:
+	case BattleLightCategory::IceProjectile:
+	case BattleLightCategory::BossFireball:
+	case BattleLightCategory::BossIceball:
+		return true;
+	default:
+		return false;
+	}
 }
 } // namespace
 
@@ -174,6 +190,7 @@ void BattleLightingFrame::Finalize(int maxLights)
 	});
 
 	constexpr float kDedupDistSq = kDedupDistancePx * kDedupDistancePx;
+	constexpr float kProjDedupDistSq = kProjectileDedupDistancePx * kProjectileDedupDistancePx;
 	std::vector<BattleLight> merged;
 	std::vector<float> clusterCap;
 	merged.reserve(std::min<size_t>(mLights.size(), static_cast<size_t>(maxLights) * 2));
@@ -181,6 +198,9 @@ void BattleLightingFrame::Finalize(int maxLights)
 
 	for (const BattleLight& light : mLights)
 	{
+		const float dedupDistSq = IsProjectileLightCategory(light.category)
+			? kProjDedupDistSq
+			: kDedupDistSq;
 		bool combined = false;
 		for (size_t i = 0; i < merged.size(); ++i)
 		{
@@ -189,7 +209,7 @@ void BattleLightingFrame::Finalize(int maxLights)
 				continue;
 			const float dx = dst.x - light.x;
 			const float dy = dst.y - light.y;
-			if (dx * dx + dy * dy < kDedupDistSq)
+			if (dx * dx + dy * dy < dedupDistSq)
 			{
 				dst.radius = std::max(dst.radius, light.radius);
 				const float boosted = std::max(dst.intensity, light.intensity) + light.intensity * 0.12f;
@@ -271,10 +291,20 @@ bool BattleLightingFrame::GetLightmapAmbientColor(BackgroundType bg, float fadeA
 		baseG = 130.0f;
 		baseB = 175.0f;
 		break;
+	case BackgroundType::BACKGROUND_3_POOL:
+		baseR = 224.0f;
+		baseG = 236.0f;
+		baseB = 246.0f;
+		break;
 	case BackgroundType::BACKGROUND_4_FOG:
 		baseR = 145.0f;
 		baseG = 160.0f;
 		baseB = 185.0f;
+		break;
+	case BackgroundType::BACKGROUND_5_ROOF:
+		baseR = 242.0f;
+		baseG = 232.0f;
+		baseB = 214.0f;
 		break;
 	default:
 		outR = outG = outB = 255;
@@ -322,9 +352,10 @@ float BattleLightingFrame::SceneGlowScale(BackgroundType bg, bool isLightning, b
 		return 1.00f * clampedFade;
 	case BackgroundType::BACKGROUND_4_FOG:
 		return 0.90f * clampedFade;
-	case BackgroundType::BACKGROUND_1_DAY:
 	case BackgroundType::BACKGROUND_3_POOL:
 	case BackgroundType::BACKGROUND_5_ROOF:
+		return 0.55f * clampedFade;
+	case BackgroundType::BACKGROUND_1_DAY:
 		return 0.45f * clampedFade;
 	default:
 		return 0.0f;
@@ -358,8 +389,14 @@ void BattleLightingFrame::DrawEnvironmentTint(Sexy::Graphics* g, BackgroundType 
 	case BackgroundType::BACKGROUND_6_BOSS:
 		tint = Sexy::Color(12, 20, 48, static_cast<int>(std::lround(22.0f * clampedFade)));
 		break;
+	case BackgroundType::BACKGROUND_3_POOL:
+		tint = Sexy::Color(16, 42, 62, static_cast<int>(std::lround(10.0f * clampedFade)));
+		break;
 	case BackgroundType::BACKGROUND_4_FOG:
 		tint = Sexy::Color(16, 28, 42, static_cast<int>(std::lround(16.0f * clampedFade)));
+		break;
+	case BackgroundType::BACKGROUND_5_ROOF:
+		tint = Sexy::Color(42, 28, 12, static_cast<int>(std::lround(10.0f * clampedFade)));
 		break;
 	default:
 		return;

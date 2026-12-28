@@ -72,6 +72,7 @@ struct Snow
     int slideTicks = 0;
     int columns = 0;
     std::vector<Sexy::Point> warmCells;
+    bool reducedEffects = false;
 };
 
 void DrawSnowGround(Sexy::Graphics* g, bool night, bool pool, const Snow& snow);
@@ -81,6 +82,11 @@ struct Rain
 {
     int shade = 0;
     int ticksLeft = 0;
+    bool hasPool = false;
+    bool frozenPool = false;
+    bool fullPool = false;
+    bool hasRoof = false;
+    bool reducedEffects = false;
 };
 
 struct LightSource

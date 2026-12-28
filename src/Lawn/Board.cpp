@@ -13,6 +13,7 @@
 #include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
 #include "System/SeedTrophyFrameStyle.h"
+#include "System/WeatherVfx.h"
 #include "Widget/RelaySlateUi.h"
 #include "Widget/RelayTombUi.h"
 #include "Widget/RelayDialog.h"
@@ -11742,8 +11743,15 @@ LawnEnvironment::Rain Board::AcidRainVisual() const
 	const bool aWarning = mAcidRainUntilStart > 0 && mAcidRainUntilStart <= AcidRain::WarningTicks;
 	if (IsRelayScorePrep() || mApp->mGameScene != SCENE_PLAYING || (!aWarning && mAcidRainTicksLeft == 0))
 		return {};
+	const bool aHasPool = mBackground == BackgroundType::BACKGROUND_3_POOL || mBackground == BackgroundType::BACKGROUND_4_FOG;
+	const bool aHasRoof = mBackground == BackgroundType::BACKGROUND_5_ROOF || mBackground == BackgroundType::BACKGROUND_6_BOSS;
 	return {aWarning ? 14 + (AcidRain::WarningTicks - mAcidRainUntilStart) / 12 : LawnEnvironment::AcidRainMaxAlpha,
-		mAcidRainTicksLeft};
+		mAcidRainTicksLeft,
+		aHasPool,
+		HasFrozenPool(),
+		HasFullPool(),
+		aHasRoof,
+		mApp && mApp->mClientSettings.mReduceHighWaveEffects};
 }
 
 void Board::DrawAcidRain(Graphics* g)
@@ -11753,22 +11761,7 @@ void Board::DrawAcidRain(Graphics* g)
 
 void LawnEnvironment::DrawAcidRain(Graphics* g, const Rain& rain)
 {
-	if (rain.shade == 0)
-		return;
-	Graphics aRain(*g);
-	aRain.SetColor(Color(18, 63, 24, rain.shade));
-	aRain.FillRect(0, 92, BOARD_WIDTH, 465);
-	if (rain.ticksLeft == 0)
-		return;
-
-	aRain.SetColor(Color(173, 234, 104, 106));
-	const int anElapsed = AcidRain::RainTicks - rain.ticksLeft;
-	for (int i = 0; i < 62; ++i)
-	{
-		const int x = 18 + (i * 193 + anElapsed * 2) % (BOARD_WIDTH - 34);
-		const int y = 105 + (i * 251 + anElapsed * 7) % 434;
-		aRain.DrawLine(x, y, x - 4, y + 14);
-	}
+	WeatherVfx::DrawAcidRain(g, rain);
 }
 
 bool Board::IsGoldenSunflower(Plant* thePlant)
@@ -13432,6 +13425,8 @@ void Board::DrawBackdrop(Graphics* g)
 	if (StageHasPool() && !HasFrozenPool())
 	{
 		mApp->mPoolEffect->PoolEffectDraw(g, StageIsNight(), mApp->mPoolEffect->mPoolCounter, HasFullPool());
+		WeatherVfx::DrawNightPoolAurora(g, StageIsNight(), true, false, HasFullPool(),
+			mApp->mPoolEffect->mPoolCounter, mApp->mClientSettings.mReduceHighWaveEffects);
 	}
 	if (mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PLANT_PEASHOOTER)
 	{
@@ -13443,9 +13438,20 @@ void Board::DrawBackdrop(Graphics* g)
 	}
 	mChallenge->DrawBackdrop(g);
 	if (IsRelayScorePrep() && HasFrozenPool())
+	{
 		DrawFrozenPool(*g, StageIsNight() || StageHasFog());
+		WeatherVfx::DrawNightPoolAurora(g, StageIsNight() || StageHasFog(), StageHasPool(), true, HasFullPool(),
+			mApp->mPoolEffect->mPoolCounter, mApp->mClientSettings.mReduceHighWaveEffects);
+	}
 	else if (HasSnowSkating() && !IsRelayScorePrep())
+	{
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
+		if (HasFrozenPool())
+		{
+			WeatherVfx::DrawNightPoolAurora(g, StageIsNight() || StageHasFog(), StageHasPool(), true, HasFullPool(),
+				mApp->mPoolEffect->mPoolCounter, mApp->mClientSettings.mReduceHighWaveEffects);
+		}
+	}
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
 	if (HasWaterwayTracks())
@@ -18474,18 +18480,6 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 	}
 }
 
-static void DrawSnowOval(Graphics& g, int x, int y, float rx, float ry, const Color& color)
-{
-	static const std::array<Point, 12> outline{Point(100, 0), Point(87, 50), Point(50, 87), Point(0, 100),
-		Point(-50, 87), Point(-87, 50), Point(-100, 0), Point(-87, -50), Point(-50, -87),
-		Point(0, -100), Point(50, -87), Point(87, -50)};
-	std::array<Point, outline.size()> vertices;
-	for (size_t i = 0; i < outline.size(); ++i)
-		vertices[i] = Point(x + FloatRoundToInt(outline[i].mX * rx / 100), y + FloatRoundToInt(outline[i].mY * ry / 100));
-	g.SetColor(color);
-	g.PolyFillAA(vertices.data(), static_cast<int>(vertices.size()), true);
-}
-
 static void DrawFrozenPool(Graphics& g, bool night)
 {
 	// Use the vanilla still-water footprint. Its coordinates already exclude the stone coping.
@@ -18589,36 +18583,14 @@ void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const S
 
 void LawnEnvironment::DrawSnowfall(Graphics* g, const Snow& snow)
 {
-	constexpr int calmCount = 54;
-	constexpr int stormCount = 204;
-	const int count = calmCount + (stormCount - calmCount) * snow.fade / 30;
-	for (int i = 0; i < count; ++i)
-	{
-		const int layer = i % 3;
-		const bool calm = i < calmCount;
-		const int speed = calm ? 2 + layer : 4 + layer * 5;
-		const int wind = calm ? 1 : 2 + layer * 4;
-		const int drift = static_cast<int>(std::sin((snow.phase + i * 13) * 0.023f) * (4 + 4 * layer));
-		const int x = (BOARD_WIDTH + (i * 431 - snow.phase * wind / 12 + drift) % BOARD_WIDTH) % BOARD_WIDTH;
-		const int y = (i * 197 + snow.phase * speed / 12) % BOARD_HEIGHT;
-		const int alpha = calm ? 102 + layer * 15 : (100 + 30 * layer) * snow.fade / 30;
-		const float radius = calm ? 1.5f + layer : 1.25f + layer * 1.4f;
-		DrawSnowOval(*g, x, y, radius + 1.5f, radius + 1.5f, Color(200, 229, 255, alpha / 5));
-		DrawSnowOval(*g, x, y, radius, radius, Color(242, 250, 255, alpha));
-	}
-	for (int edge = 0; edge < 28 && snow.fade > 0; ++edge)
-	{
-		const int falloff = 28 - edge;
-		g->SetColor(Color(176, 221, 251, falloff * falloff * snow.fade / 620));
-		g->DrawRect(edge, edge, BOARD_WIDTH - 1 - 2 * edge, BOARD_HEIGHT - 1 - 2 * edge);
-	}
+	WeatherVfx::DrawSnowfall(g, snow);
 }
 
 LawnEnvironment::Snow Board::SnowVisual()
 {
 	return {HasFrozenPool(), mSnowAge % 36000, mSnowFadeTicks,
 		mSnowSlideTicks, mSnowSlideTicks ? mSnowSlideColumns : 0,
-		SnowWarmCells()};
+		SnowWarmCells(), mApp && mApp->mClientSettings.mReduceHighWaveEffects};
 }
 
 bool Board::HasSnowSkating() const

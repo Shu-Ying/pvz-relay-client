@@ -36,6 +36,7 @@
 #include "Lawn/System/AttributeResolution.h"
 #include "Lawn/System/PlantStatusView.h"
 #include "Lawn/System/BattleHud.h"
+#include "Lawn/System/BattleLighting.h"
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
@@ -6687,6 +6688,59 @@ int main(int argc, char** argv)
 	std::puts("PublisherReconnectSameEpochReanchorsWhileDuplicateStillIgnored passed");
 	MapThemeCrossLanguageGoldenVectorTest();
 	std::puts("MapThemeCrossLanguageGoldenVectorTest passed");
+	{
+		// BattleLighting Pool/Roof soft ambient coverage + 40px projectile light merging regression check.
+		uint8_t r = 0, g = 0, b = 0;
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_3_POOL, 1.0f, r, g, b, 0));
+		CHECK(r == 224 && g == 236 && b == 246);
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_5_ROOF, 1.0f, r, g, b, 0));
+		CHECK(r == 242 && g == 232 && b == 214);
+		CHECK(!BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_1_DAY, 1.0f, r, g, b, 0));
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_2_NIGHT, 1.0f, r, g, b, 0));
+		CHECK(r == 115 && g == 130 && b == 175);
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_4_FOG, 1.0f, r, g, b, 0));
+		CHECK(r == 145 && g == 160 && b == 185);
+		CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_6_BOSS, 1.0f, r, g, b, 0));
+		CHECK(r == 115 && g == 130 && b == 175);
+		// Reduced effects (low_fx_mode) must disable FBO lightmap even on supported scenes.
+		CHECK(!BattleLightingFrame::ShouldUseLightmap(true, true, BackgroundType::BACKGROUND_3_POOL, false, false, false, 1.0f));
+		CHECK(!BattleLightingFrame::ShouldUseLightmap(true, true, BackgroundType::BACKGROUND_5_ROOF, false, false, false, 1.0f));
+		CHECK(!BattleLightingFrame::ShouldUseLightmap(true, false, BackgroundType::BACKGROUND_1_DAY, false, false, false, 1.0f));
+		CHECK(BattleLightingFrame::MaxLightsForPlatform(true, false) == 32);
+
+		BattleLightingFrame bf;
+		bf.Reset();
+		bf.Submit({100.0f, 100.0f, 68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
+		bf.Submit({135.0f, 100.0f, 68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
+		bf.Finalize(32);
+		CHECK(bf.LightCount() == 1); // 35px < 40px projectile merge radius
+
+		bf.Reset();
+		bf.Submit({100.0f, 100.0f, 68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
+		bf.Submit({145.0f, 100.0f, 68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
+		bf.Finalize(32);
+		CHECK(bf.LightCount() == 2); // 45px >= 40px stays separate
+
+		bf.Reset();
+		bf.Submit({200.0f, 200.0f, 62.0f, 100, 210, 255, 0.24f, 2, BattleLightCategory::IceProjectile});
+		bf.Submit({235.0f, 200.0f, 62.0f, 100, 210, 255, 0.24f, 2, BattleLightCategory::IceProjectile});
+		bf.Finalize(32);
+		CHECK(bf.LightCount() == 1); // 35px < 40px ice projectile merge
+
+		bf.Reset();
+		bf.Submit({100.0f, 100.0f, 115.0f, 255, 145, 45, 0.38f, 5, BattleLightCategory::Torchwood});
+		bf.Submit({130.0f, 100.0f, 115.0f, 255, 145, 45, 0.38f, 5, BattleLightCategory::Torchwood});
+		bf.Finalize(32);
+		CHECK(bf.LightCount() == 2); // 30px >= 24px non-projectile dedup stays separate
+
+		bf.Reset();
+		for (int i = 0; i < 60; ++i)
+			bf.Submit({50.0f + static_cast<float>(i % 12) * 50.0f, 100.0f + static_cast<float>(i / 12) * 50.0f,
+				68.0f, 255, 130, 40, 0.30f, 2, BattleLightCategory::FirePea});
+		bf.Finalize(BattleLightingFrame::MaxLightsForPlatform(true, false));
+		CHECK(bf.LightCount() == 32);
+		std::puts("BattleLightingPoolRoofAndProjectileMergeTest passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);

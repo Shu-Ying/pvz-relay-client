@@ -46,6 +46,7 @@ public:
 	static constexpr float kMinIntensity = 0.01f;
 	static constexpr float kMinRadius = 4.0f;
 	static constexpr float kDedupDistancePx = 24.0f;
+	static constexpr float kProjectileDedupDistancePx = 40.0f;
 	static constexpr float kFullModeHighlightScale = 0.50f;
 	static constexpr float kPerfSlowThresholdMs = 22.0f;
 	static constexpr float kPerfFastThresholdMs = 14.0f;
@@ -68,6 +69,7 @@ public:
 		bool isFullyDark, bool isTimeStop, float fadeAlpha, uint8_t mapTheme = 0) const;
 
 	bool Empty() const { return mLights.empty(); }
+	size_t LightCount() const { return mLights.size(); }
 
 	static bool ShouldUseLightmap(bool fullModeRequested, bool reducedEffects,
 		BackgroundType bg, bool isLightning, bool isFullyDark, bool isTimeStop, float fadeAlpha);
