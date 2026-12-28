@@ -1,4 +1,5 @@
 #include "BattleLighting.h"
+#include "PoolSurface.h"
 #include "GameConstants.h"
 #include "MapThemeManager.h"
 
@@ -623,8 +624,7 @@ std::array<BattleLightingFrame::ShadowSource, 2> BattleLightingFrame::ShadowLigh
 
 void BattleLightingFrame::DrawSunGlint(Sexy::Graphics* g, float x, float y, bool fullPool, uint32_t tick, float opacity)
 {
-	const int left = fullPool ? 0 : 35, top = fullPool ? 0 : 279;
-	const int width = fullPool ? BOARD_WIDTH : 720, height = fullPool ? BOARD_HEIGHT : 159;
+	const auto [left, top, width, height] = PoolSurface::Water(fullPool);
 	if (x < left || x >= left + width || y < top - 60 || y >= top + height - 2 || opacity <= 0)
 		return;
 	auto* band = EnsureReflectionTexture();
@@ -651,9 +651,9 @@ void BattleLightingFrame::DrawPoolReflections(Sexy::Graphics* g, uint32_t tick, 
 		return;
 
 	Sexy::Graphics water(*g);
-	const int top = fullPool ? 0 : 279;
-	const int bottom = fullPool ? BOARD_HEIGHT : 438;
-	water.ClipRect(fullPool ? 0 : 35, top, fullPool ? BOARD_WIDTH : 720, bottom - top);
+	const auto bounds = PoolSurface::Water(fullPool);
+	const int top = bounds.y, bottom = bounds.Bottom();
+	water.ClipRect(bounds.x, top, bounds.width, bounds.height);
 	water.SetDrawMode(Sexy::Graphics::DRAWMODE_ADDITIVE);
 	water.SetColorizeImages(true);
 	water.SetFastStretch(false);
@@ -668,8 +668,7 @@ void BattleLightingFrame::DrawPoolReflections(Sexy::Graphics* g, uint32_t tick, 
 		}
 		if (light.category == BattleLightCategory::FirePea)
 		{
-			if (!(light.surfaceY >= top && light.surfaceY < bottom) ||
-				light.x < (fullPool ? 0 : 35) || light.x >= (fullPool ? BOARD_WIDTH : 755)) continue;
+			if (!bounds.Contains(light.x, light.surfaceY)) continue;
 			const bool big = light.spriteScale > 1, blue = light.b > light.r;
 			const int length = big ? 64 : 44, core = big ? 30 : 20;
 			const float wave = std::sin(time * 3.2f + light.x * 0.055f + light.surfaceY * 0.09f);

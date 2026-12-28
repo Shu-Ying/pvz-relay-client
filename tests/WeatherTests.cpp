@@ -1,3 +1,4 @@
+#include "Lawn/System/PoolSurface.h"
 #include "Lawn/System/WeatherOverlaySystem.h"
 #include "Lawn/System/PlantElements.h"
 #include "Lawn/System/ElectricDamage.h"
@@ -13,6 +14,26 @@ static_assert(Budget(true,true,false,2)==72 && Budget(false,false,false,2)==160)
 static_assert(Budget(false,true,false,2)==80 && Budget(true,false,false,2)==140);
 static_assert(!Precipitation(Kind::Fog) && !Precipitation(Kind::Clear));
 static_assert(Decode(255) == Kind::Clear);
+// PoolEffect anchors the logical 720x159 surface at (35,279), not at grid row 2.
+constexpr bool FrozenSurfaceBounds()
+{
+	constexpr auto pool = PoolSurface::Water(false);
+	constexpr auto full = PoolSurface::Water(true);
+	constexpr auto upper = PoolSurface::Bank(false), lower = PoolSurface::Bank(true);
+	if (pool.x != 35 || pool.y != 279 || pool.Right() != 755 || pool.Bottom() != 438 ||
+		pool.y < LAWN_YMIN + 2 * 85 || !pool.Contains(754, 437) ||
+		pool.Contains(35, 278) || pool.Contains(755, 437) || pool.Contains(754, 438)) return false;
+	if (upper.Bottom() > 250 || upper.Bottom() > pool.y || lower.y < 450 || lower.y < pool.Bottom()) return false;
+	if (full.x != 0 || full.y != 0 || full.Right() != 800 || full.Bottom() != 600) return false;
+	for (int row = 0; row < 6; ++row)
+	{
+		const int y = LAWN_YMIN + row * 85;
+		if (!full.Contains(0, y) || !full.Contains(799, y + 84)) return false;
+	}
+	return full.Contains(0, 0) && full.Contains(799, 599) && !full.Contains(800, 599) && !full.Contains(799, 600);
+}
+static_assert(FrozenSurfaceBounds());
+
 constexpr bool RainSheetBounds()
 {
 	constexpr RainFrame frames[] = {Streaks[0], Streaks[1], Streaks[2], Streaks[3],

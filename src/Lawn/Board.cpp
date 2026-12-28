@@ -1,4 +1,5 @@
 #include "System/WeatherOverlaySystem.h"
+#include "System/PoolSurface.h"
 #include "System/SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/UmbrellaWear.h"
@@ -453,6 +454,27 @@ static bool PrepareRainSheet(GLImage& image)
 	return true;
 }
 
+static constexpr char LandFrost[] = "assets/vfx/vfx_weather_frost.png";
+
+static void FeatherLandFrost(GLImage& image)
+{
+	image.mPurgeBits = false;
+	image.mRenderFlags &= ~RenderImageFlag_Repeat;
+	const int w = image.GetWidth(), h = image.GetHeight();
+	auto* bits = image.GetBits();
+	if (!bits) return;
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+		{
+			const int d = std::min({x, w - 1 - x, y, h - 1 - y});
+			const float t = std::min(1.f, d / 18.f);
+			auto& pixel = bits[y * w + x];
+			const uint32_t alpha = uint32_t((pixel >> 24) * t * t * (3 - 2 * t));
+			pixel = (pixel & 0xffffffu) | (alpha << 24);
+		}
+	image.BitsChanged();
+}
+
 static Image* Art(LawnApp& app, const char* path)
 {
 	auto& cache = Get(*app.mBoard).art;
@@ -468,7 +490,11 @@ static Image* Art(LawnApp& app, const char* path)
 		{
 			if (it->second && !PrepareRainSheet(*it->second)) it->second.reset();
 		}
-		else if (!it->second) it->second = Fallback(path);
+		else
+		{
+			if (!it->second) it->second = Fallback(path);
+			if (it->second && std::string_view(path) == LandFrost) FeatherLandFrost(*it->second);
+		}
 	}
 	return it->second.get();
 }
@@ -533,17 +559,25 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 	draw.SetColorizeImages(true);
 	if (Snow(k))
 	{
-		auto* frost = Art(app, "assets/vfx/vfx_weather_frost.png");
-		if (!frost) frost = IMAGE_ICE;
+		// The water pass owns the opaque ice and sub-ice aurora. Only frost dry ground here.
+		if (grid.full) return;
+		auto* frost = Art(app, LandFrost);
 		if (!frost) return;
 		const Rect src(0, 0, frost->GetWidth(), frost->GetHeight());
+		draw.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+		draw.SetFastStretch(false);
+		draw.SetLinearBlend(true);
+		draw.SetColor(Color(226, 241, 255, 18 + std::clamp(depth, 0, 30) * (k == Kind::HeavySnow ? 2 : 1)));
 		if (grid.pool)
 		{
-			draw.SetColor(Color(151, 216, 255, 230));
-			draw.DrawImage(frost, grid.full ? Rect(26, 76, 748, 490) : Rect(26, 230, 748, 174), src);
+			for (bool lower : {false, true})
+			{
+				const auto bank = PoolSurface::Bank(lower);
+				draw.DrawImage(frost, Rect(bank.x, bank.y, bank.width, bank.height), src);
+			}
 		}
-		draw.SetColor(Color(226, 241, 255, 18 + std::clamp(depth, 0, 30) * (k == Kind::HeavySnow ? 2 : 1)));
-		draw.DrawImage(frost, Rect(0, 72, 800, 500), src);
+		else
+			draw.DrawImage(frost, Rect(0, 72, BOARD_WIDTH, 500), src);
 		return;
 	}
 	if (k == Kind::AcidRain)
@@ -13608,8 +13642,6 @@ void Board::DrawIceStrip(Graphics* g, int theGridY)
 	g->SetColorizeImages(false);
 }
 
-static void DrawFrozenPool(Graphics& g, bool night);
-
 static MapTheme EffectiveBoardMapTheme(const Board& board)
 {
 	const bool allowCustom = board.mApp && (board.mApp->IsRelayRoomMatch() || board.mApp->mAugmentTestActive);
@@ -13679,10 +13711,12 @@ void Board::DrawBackdrop(Graphics* g)
 	{
 		DrawHouseDoorBottom(g);
 	}
-	if (StageHasPool() && !HasFrozenPool())
+	if (StageHasPool())
 	{
-		mApp->mPoolEffect->PoolEffectDraw(g, StageIsNight(), mApp->mPoolEffect->mPoolCounter, HasFullPool());
-
+		if (HasFrozenPool())
+			WeatherVfx::DrawFrozenPool(*g, StageIsNight(), HasFullPool());
+		else
+			mApp->mPoolEffect->PoolEffectDraw(g, StageIsNight(), mApp->mPoolEffect->mPoolCounter, HasFullPool());
 	}
 	if (mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PLANT_PEASHOOTER)
 	{
@@ -13693,9 +13727,7 @@ void Board::DrawBackdrop(Graphics* g)
 		aClipG.SetColorizeImages(false);
 	}
 	mChallenge->DrawBackdrop(g);
-	if (IsRelayScorePrep() && HasFrozenPool() && !Weather::Enabled(*this))
-		DrawFrozenPool(*g, StageIsNight() || StageHasFog());
-	else if (HasSnowSkating() && !IsRelayScorePrep() && !Weather::Enabled(*this))
+	if (HasSnowSkating() && !IsRelayScorePrep() && !Weather::Enabled(*this))
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
@@ -18800,78 +18832,15 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 	}
 }
 
-static void DrawFrozenPool(Graphics& g, bool night)
-{
-	// Use the vanilla still-water footprint. Its coordinates already exclude the stone coping.
-	const Rect water(35, 279, 720, 159);
-	Graphics ice(g);
-	ice.ClipRect(water.mX, water.mY, water.mWidth, water.mHeight);
-	ice.SetColor(night ? Color(33, 59, 94) : Color(92, 170, 216));
-	ice.FillRect(water);
-	if (IMAGE_ICE)
-	{
-		const int srcWidth = IMAGE_ICE->GetWidth();
-		const int srcHeight = IMAGE_ICE->GetHeight();
-		ice.SetColorizeImages(true);
-		ice.SetColor(night ? Color(107, 145, 189, 152) : Color(192, 224, 247, 183));
-		for (int band = 0; band < 2; ++band)
-			for (int x = water.mX - band * 83; x < water.mX + water.mWidth; x += 210)
-				ice.DrawImage(IMAGE_ICE, Rect(x, water.mY + band * 80, 210, 80),
-					Rect(0, 5, srcWidth, srcHeight - 10));
-		ice.SetColorizeImages(false);
-	}
-	const Color edge = night ? Color(28, 52, 92, 199) : Color(60, 130, 190, 166);
-	const Color center = night ? Color(75, 118, 165, 148) : Color(155, 220, 250, 128);
-	const auto mix = [](int a, int b, float t) { return FloatRoundToInt(a + (b - a) * t); };
-	for (int y = 0; y < water.mHeight; ++y)
-	{
-		const float t = std::sin(3.14159265f * y / (water.mHeight - 1));
-		ice.SetColor(Color(mix(edge.mRed, center.mRed, t), mix(edge.mGreen, center.mGreen, t),
-			mix(edge.mBlue, center.mBlue, t), mix(edge.mAlpha, center.mAlpha, t)));
-		ice.FillRect(water.mX, water.mY + y, water.mWidth, 1);
-	}
-	for (int x = 0; x < 20; ++x)
-	{
-		ice.SetColor(Color(edge.mRed, edge.mGreen, edge.mBlue, (20 - x) * 3));
-		ice.FillRect(water.mX + x, water.mY, 1, water.mHeight);
-		ice.FillRect(water.mX + water.mWidth - x - 1, water.mY, 1, water.mHeight);
-	}
-	ice.SetColor(Color(225, 247, 255, 31));
-	for (const int centerX : {water.mX + 210, water.mX + 495})
-	{
-		const int top = water.mY;
-		const int bottom = water.mY + water.mHeight;
-		const std::array<Point, 4> reflection{Point(centerX, top), Point(centerX + 28, top),
-			Point(centerX - 68, bottom), Point(centerX - 96, bottom)};
-		ice.PolyFillAA(reflection.data(), static_cast<int>(reflection.size()), true);
-	}
-	for (int inset = 0; inset < 7; ++inset)
-	{
-		const int radius = 7 - inset;
-		const int x = water.mX + inset, y = water.mY + inset;
-		const int right = water.mX + water.mWidth - 1 - inset, bottom = water.mY + water.mHeight - 1 - inset;
-		ice.SetColor(Color(222, 244, 255, (night ? 19 : 29) - inset * 2));
-		const std::array<Point, 8> edgePath{Point(x + radius, y), Point(right - radius, y),
-			Point(right, y + radius), Point(right, bottom - radius), Point(right - radius, bottom),
-			Point(x + radius, bottom), Point(x, bottom - radius), Point(x, y + radius)};
-		for (size_t i = 0; i < edgePath.size(); ++i)
-		{
-			const auto& a = edgePath[i];
-			const auto& b = edgePath[(i + 1) % edgePath.size()];
-			ice.DrawLine(a.mX, a.mY, b.mX, b.mY);
-		}
-	}
-}
-
 void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const Snow& snow)
 {
 	const int rows = pool ? 6 : 5;
 	const int height = pool ? 85 : 100;
 	Graphics background(*g);
 	background.SetColor(night ? Color(110, 155, 215, 56) : Color(215, 238, 255, 71));
-	background.FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
-	if (snow.frozenPool)
-		DrawFrozenPool(*g, night);
+	// Both live and frozen pools are already drawn at the backdrop stage.
+	if (!snow.frozenPool)
+		background.FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
 	for (const auto& cell : snow.warmCells)
 	{
 		for (int y = std::max(0, cell.mY - 1); y <= std::min(rows - 1, cell.mY + 1); ++y)

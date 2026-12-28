@@ -4571,7 +4571,9 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     const bool nightPool = scene == BACKGROUND_4_FOG;
     const bool frozenPool = snow && snow->frozenPool;
     const bool reduceEffectsSpectator = app.mClientSettings.mReduceHighWaveEffects;
-    if (pool && !frozenPool)
+    if (pool && frozenPool)
+        WeatherVfx::DrawFrozenPool(lawn, nightPool, snapshot.frame->environment.fullPool);
+    else if (pool)
     {
         app.mPoolEffect->PoolEffectDraw(&lawn, nightPool, snapshot.frame->poolCounter,
             snapshot.frame->environment.fullPool);
@@ -4949,7 +4951,13 @@ void DrawRenderDataFrame(
     }
     const auto& snow = environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
-    if (pool && (!snow || !snow->frozenPool))
+    if (pool && snow && snow->frozenPool)
+    {
+        WeatherVfx::DrawFrozenPool(lawn, scene == BACKGROUND_4_FOG, environment.fullPool);
+        WeatherVfx::DrawNightPoolAurora(&lawn, scene == BACKGROUND_4_FOG, true, true, environment.fullPool,
+            poolCounter, app.mClientSettings.mReduceHighWaveEffects);
+    }
+    else if (pool)
         app.mPoolEffect->PoolEffectDraw(&lawn, scene == BACKGROUND_4_FOG, poolCounter, environment.fullPool);
 
     if (snow)

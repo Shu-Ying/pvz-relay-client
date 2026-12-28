@@ -1,4 +1,5 @@
 #include "WeatherVfx.h"
+#include "PoolSurface.h"
 #include "LawnEnvironment.h"
 
 #include "GameConstants.h"
@@ -45,6 +46,7 @@ struct VfxTexCache
 	std::array<bool, static_cast<size_t>(VfxTexId::Count)> attempted{};
 	std::unique_ptr<Sexy::MemoryImage> trailImage;
 	std::unique_ptr<Sexy::MemoryImage> starImage;
+	std::array<std::unique_ptr<Sexy::MemoryImage>, 2> iceSheets;
 	Sexy::SexyAppBase* owner = nullptr;
 
 	void Release()
@@ -54,6 +56,7 @@ struct VfxTexCache
 		attempted.fill(false);
 		trailImage.reset();
 		starImage.reset();
+		for (auto& sheet : iceSheets) sheet.reset();
 		owner = nullptr;
 	}
 
@@ -413,6 +416,109 @@ void DrawSnowOvalFallback(Sexy::Graphics& g, int x, int y, float rx, float ry, c
 }
 } // namespace
 
+namespace
+{
+// Deterministic, board-independent texture. Generate once per footprint;
+// no frame RNG, additional targets or joins between the six rows.
+std::unique_ptr<Sexy::MemoryImage> MakeIceSheet(Sexy::SexyAppBase* app, PoolSurface::Bounds water)
+{
+	const int w = water.width, h = water.height;
+	auto image = std::make_unique<Sexy::MemoryImage>(app);
+	image->mPurgeBits = false;
+	image->mRenderFlags = Sexy::RenderImageFlag_UseA8R8G8B8;
+	image->Create(w, h);
+	auto* pixels = image->GetBits();
+	if (!pixels) return {};
+	uint32_t seed = 0x7ab34d29u;
+	auto sample = [&]() {
+		seed = seed * 1664525u + 1013904223u;
+		return float(seed >> 8) / 16777216.f;
+	};
+	auto channel = [](float c) { return uint8_t(std::clamp(c, 0.f, 255.f)); };
+	// Soft mineral streaks and glancing reflections across the whole sheet.
+	std::array<float, BOARD_WIDTH + BOARD_HEIGHT> sheen{};
+	for (int i = 0; i < w + h; ++i)
+	{
+		const float a = std::sin(i * 0.016f + 0.8f);
+		const float b = std::sin(i * 0.047f);
+		const float facet = std::max(0.f, (a + b * 0.35f - 0.65f) * 1.5f);
+		sheen[i] = 28 * facet * facet + 4 * b + 3 * a;
+	}
+	for (int y = 0; y < h; ++y)
+	{
+		const float depth = std::sin(float(PI) * (y + 0.5f) / h);
+		const float cloud = 5 * std::sin(y * 0.081f) + 2 * std::sin(y * 0.23f);
+		for (int x = 0; x < w; ++x)
+		{
+			const int d = std::min({x, w - x - 1, y, h - y - 1});
+			const float rim = std::max(0.f, 1.f - d / 16.f);
+			const float grain = sample() - 0.5f;
+			const float light = sheen[x + y * 2 / 3] + 21 * depth + cloud + 6 * grain
+				+ rim * (rim * (77 + 34 * grain) - 40);
+			pixels[y * w + x] = PackArgb(255, channel(108 + light), channel(181 + light * 0.77f), channel(214 + light * 0.51f));
+		}
+	}
+	// Tapered hairline fractures with short side branches, baked into the same opaque pixels.
+	auto fracture = [&](float x, float y, float dx, float dy, int length) {
+		for (int i = 0; i < length; ++i)
+		{
+			const int ix = int(x), iy = int(y);
+			if (ix < 1 || ix >= w - 1 || iy < 1 || iy >= h - 1) break;
+			const float fade = (1.f - float(i) / length) * 0.48f;
+			for (int py = iy - 1; py <= iy + 1; ++py)
+				for (int px = ix - 1; px <= ix + 1; ++px)
+				{
+					const float u = px - x, v = py - y;
+					const float a = fade * std::max(0.f, 1.f - u * u - v * v);
+					auto& c = pixels[py * w + px];
+					auto lift = [a](int value) { return uint8_t(value + (255 - value) * a); };
+					c = PackArgb(255, lift((c >> 16) & 255), lift((c >> 8) & 255), lift(c & 255));
+				}
+			if (i % 11 == 0)
+			{
+				dx = std::clamp(dx + (sample() - 0.5f) * 0.56f, -1.f, 1.f);
+				dy = std::clamp(dy + (sample() - 0.5f) * 0.48f, -1.f, 1.f);
+			}
+			x += dx;
+			y += dy;
+		}
+	};
+	for (int n = 0; n < w * h / 6700; ++n)
+	{
+		const float x = 2 + sample() * (w - 4);
+		const float y = 2 + sample() * (h - 4);
+		const float dx = sample() > 0.5f ? 0.86f : -0.86f;
+		const float dy = sample() - 0.5f;
+		fracture(x, y, dx, dy, 42 + int(sample() * 58));
+		fracture(x, y, -dx, -dy, 22 + int(sample() * 31));
+		fracture(x, y, -dy, dx * 0.64f, 16 + int(sample() * 23));
+	}
+	image->BitsChanged();
+	return image;
+}
+}
+
+void WeatherVfx::DrawFrozenPool(Sexy::Graphics& g, bool night, bool fullPool)
+{
+	auto& cache = SharedCache();
+	auto* app = Sexy::gSexyAppBase;
+	if (!app) return;
+	if (cache.owner && cache.owner != app) cache.Release();
+	cache.owner = app;
+	const auto water = PoolSurface::Water(fullPool);
+	auto& sheet = cache.iceSheets[fullPool ? 1 : 0];
+	if (!sheet) sheet = MakeIceSheet(app, water);
+	if (!sheet) return;
+	Sexy::Graphics ice(g);
+	ice.ClipRect(water.x, water.y, water.width, water.height);
+	ice.SetDrawMode(Sexy::Graphics::DRAWMODE_NORMAL);
+	ice.SetLinearBlend(true);
+	ice.SetFastStretch(false);
+	ice.SetColorizeImages(true);
+	ice.SetColor(night ? Sexy::Color(149, 172, 202) : Sexy::Color::White);
+	ice.DrawImage(sheet.get(), water.x, water.y);
+}
+
 void WeatherVfx::DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPool, bool frozenPool,
 	bool fullPool, uint32_t poolCounter, bool reducedEffects)
 {
@@ -423,10 +529,9 @@ void WeatherVfx::DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPo
 	if (!tex && frozenPool)
 		return;
 
-	const float x0 = fullPool ? 0.0f : 35.0f;
-	const float y0 = fullPool ? 0.0f : 279.0f;
-	const float w = fullPool ? static_cast<float>(BOARD_WIDTH) : 720.0f;
-	const float h = fullPool ? static_cast<float>(BOARD_HEIGHT) : 159.0f;
+	const auto water = PoolSurface::Water(fullPool);
+	const float x0 = float(water.x), y0 = float(water.y);
+	const float w = float(water.width), h = float(water.height);
 	const float x1 = x0 + w;
 	const float y1 = y0 + h;
 

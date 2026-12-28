@@ -21,6 +21,9 @@ enum class ProjectileTrailKind : uint8_t
 	Frost,
 };
 
+// Opaque replacement for the animated pool. Draw before the environment tint.
+void DrawFrozenPool(Sexy::Graphics& g, bool night, bool fullPool);
+
 // Night pool aurora ribbon + horizontal sine-wave water reflection (or faint sub-ice shimmer when frozen).
 // Suppressed cleanly under low_fx_mode (reducedEffects = true).
 void DrawNightPoolAurora(Sexy::Graphics* g, bool isNight, bool hasPool, bool frozenPool,

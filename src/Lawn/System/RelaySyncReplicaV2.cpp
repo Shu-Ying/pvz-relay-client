@@ -4186,9 +4186,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			RelaySpectatorView::LoadSceneBackground(BACKGROUND_4_FOG);
 	}
 	const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
-	if ((pool || fullPool) && !frozenPool && app.mPoolEffect)
+	if (pool || fullPool)
 	{
-		app.mPoolEffect->PoolEffectDraw(&lawn, night, mPoolCounter, fullPool);
+		if (frozenPool)
+			WeatherVfx::DrawFrozenPool(lawn, night, fullPool);
+		else if (app.mPoolEffect)
+			app.mPoolEffect->PoolEffectDraw(&lawn, night, mPoolCounter, fullPool);
 	}
 
 	LawnEnvironment::Snow snowfall{};

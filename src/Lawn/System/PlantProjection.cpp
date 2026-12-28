@@ -1,4 +1,5 @@
 #include "PlantProjection.h"
+#include "PoolSurface.h"
 #include "WeatherVfx.h"
 #include "Resources.h"
 #include "Lawn/Projectile.h"
@@ -69,13 +70,14 @@ Sexy::Rect PlantProjectionScene::WaterBand(int i, bool fullPool, int tx, int ty)
 		return Sexy::Rect(tx, ty + top, BOARD_WIDTH, std::min(52, BOARD_HEIGHT - top));
 	}
 	// Far bank, first pool row, then the narrow exposed water below the second lily row.
-	return Sexy::Rect(tx + 35, ty + (i == 0 ? 279 : i == 1 ? 339 : 424), 720, i == 2 ? 14 : 52);
+	constexpr auto basin = PoolSurface::Basin;
+	const int top = i == 0 ? basin.y : i == 1 ? 339 : 424;
+	return Sexy::Rect(tx + basin.x, ty + top, basin.width, std::min(52, basin.Bottom() - top));
 }
 
 bool PlantProjectionScene::OverWater(float x, float y, bool fullPool)
 {
-	return fullPool ? x >= 0 && x < BOARD_WIDTH && y >= 0 && y < BOARD_HEIGHT :
-		x >= 35 && x < 755 && y >= 279 && y < 438;
+	return PoolSurface::Water(fullPool).Contains(x, y);
 }
 
 static int ShotCenterOffset(ProjectileType type)
@@ -101,7 +103,7 @@ bool PlantProjectionScene::AddShot(ProjectileType type, float x, float shadowY, 
 {
 	if (ShotsFull() || !ShotOverWater(type, x, shadowY, fullPool) || !std::isfinite(z)) return false;
 	x += ShotCenterOffset(type);
-	shots.push_back({type, x, std::min(shadowY + 9, float(fullPool ? BOARD_HEIGHT - 5 : 433)), z, vx, big, blue});
+	shots.push_back({type, x, std::min(shadowY + 9, float(PoolSurface::Water(fullPool).Bottom() - 5)), z, vx, big, blue});
 	return true;
 }
 
@@ -142,7 +144,8 @@ void PlantProjectionScene::DrawWater(Sexy::Graphics& g, bool night, bool pool, b
 		}
 		WeatherVfx::DrawNightPoolAurora(&g, night, true, false, fullPool, tick, reduced);
 		Sexy::Graphics water(g);
-		water.ClipRect(fullPool ? 0 : 35, fullPool ? 0 : 279, fullPool ? BOARD_WIDTH : 720, fullPool ? BOARD_HEIGHT : 159);
+		const auto bounds = PoolSurface::Water(fullPool);
+		water.ClipRect(bounds.x, bounds.y, bounds.width, bounds.height);
 		for (const auto& lily : lilies)
 			WeatherVfx::DrawLilyPadRipple(&water, lily.x, lily.y, tick, lily.col, lily.row, night, reduced);
 		water.SetColorizeImages(true);
@@ -170,8 +173,8 @@ void PlantProjectionScene::DrawGround(Sexy::Graphics& g, bool night, bool pool, 
 		ground.SetColorizeImages(false);
 		if (pool && !frozen)
 		{
-			if (p.row < 2) ground.ClipRect(0, 0, BOARD_WIDTH, 279);
-			else if (p.row > 3) ground.ClipRect(0, 438, BOARD_WIDTH, BOARD_HEIGHT - 438);
+			if (p.row < 2) ground.ClipRect(0, 0, BOARD_WIDTH, PoolSurface::Basin.y);
+			else if (p.row > 3) ground.ClipRect(0, PoolSurface::Basin.Bottom(), BOARD_WIDTH, BOARD_HEIGHT - PoolSurface::Basin.Bottom());
 		}
 		for (const auto& projection : projections)
 		{
@@ -187,7 +190,8 @@ void PlantProjectionScene::DrawSilhouettes(Sexy::Graphics& g, bool fullPool, uin
 	auto* display = Sexy::gSexyAppBase->mGLInterface.get();
 	const int tx = static_cast<int>(std::lround(g.mTransX)), ty = static_cast<int>(std::lround(g.mTransY));
 	// Pack rows independently so the last 14px of water get as many samples as the upper row.
-	const int top = fullPool ? 0 : 279, height = fullPool ? BOARD_HEIGHT : 159;
+	const auto water = PoolSurface::Water(fullPool);
+	const int top = water.y, height = water.height;
 	const auto overPool = [&](const BattleLight& l) {
 		return l.category == BattleLightCategory::Sun && l.y >= top - 60 && l.y < top + height &&
 			OverWater(l.x, std::max(l.y, float(top)), fullPool);
@@ -199,10 +203,10 @@ void PlantProjectionScene::DrawSilhouettes(Sexy::Graphics& g, bool fullPool, uin
 	if (!moving && !rigs) return;
 	std::array<Sexy::Rect, 7> rows{};
 	const int count = rigs ? (fullPool ? 6 : 3) : 0;
-	const int left = fullPool ? 0 : 35;
+	const int left = water.x;
 	for (int i = 0; i < count; ++i)
 		rows[i] = WaterBand(i, fullPool, tx, ty);
-	if (moving) rows[count] = Sexy::Rect(tx + left, ty + top, fullPool ? BOARD_WIDTH : 720, height);
+	if (moving) rows[count] = Sexy::Rect(tx + left, ty + top, water.width, height);
 	display->RenderPoolStrip(std::span<const Sexy::Rect>(rows.data(), count + moving), g.mClipRect, tick, moving, [&](int slice) {
 		for (const auto& p : casters)
 		{
