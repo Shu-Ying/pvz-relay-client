@@ -1,3 +1,4 @@
+#include "../System/WeatherOverlaySystem.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "AugmentTestDialog.h"
@@ -42,6 +43,7 @@ const Rect Imitater(34, 150, 314, 36), ZombieChoice(356, 150, 322, 36);
 const Rect RowChoice(34, 194, 148, 36), Spawn(190, 194, 158, 36), ClearZombies(356, 194, 156, 36), AutoWaves(520, 194, 158, 36);
 const Rect Pause(34, 238, 208, 36), Step(250, 238, 210, 36), NoSeedCooldown(468, 238, 210, 36);
 const Rect GraveColumn(34, 282, 208, 36), SpawnGrave(250, 282, 210, 36), DeployMowers(468, 282, 210, 36);
+const Rect WeatherButton(424, 378, 254, 36);
 const Rect SandstormButton(206, 378, 210, 36);
 const Rect PuppeteerButton(34, 378, 156, 36);
 const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), BossFireBtn(362, 330, 156, 36), BossWinBtn(526, 330, 152, 36);
@@ -75,7 +77,6 @@ constexpr std::array StageOptions{
 	AugmentTestStage::Portal, AugmentTestStage::GiantTossArena,
 	AugmentTestStage::PortalHard, AugmentTestStage::LightningNight,
 	AugmentTestStage::ProtectSunflower, AugmentTestStage::FullPool,
-	AugmentTestStage::AcidRain, AugmentTestStage::SnowSkating,
 	AugmentTestStage::RandomProjectiles, AugmentTestStage::BossZomboss,
 	AugmentTestStage::VaseDrop, AugmentTestStage::Column,
 	AugmentTestStage::WaterwayTracks};
@@ -348,6 +349,8 @@ void AugmentTestDialog::Draw(Graphics* g)
 			aButton(DeployMowers, aSetup.deployMowers ?
 				mApp->GetString("HEX_TEST_MOWERS_ON", "Deploy mowers: On") :
 				mApp->GetString("HEX_TEST_MOWERS_OFF", "Deploy mowers: Off"));
+		if (aSolo)
+			aButton(WeatherButton, mApp->GetString("RELAY_WEATHER", "Weather") + " / " + Weather::Name(*mApp, Weather::Current(*mApp->mBoard)));
 		if (aSolo && mApp->mBoard->IsBossTestStage())
 		{
 			aButton(BossPhaseBtn, mApp->GetString("HEX_TEST_BOSS_NEXT_PHASE", "Boss Next Phase"));
@@ -362,13 +365,7 @@ void AugmentTestDialog::Draw(Graphics* g)
 			const bool egypt = AugmentTestSetup::EffectiveSandboxMapTheme(aSetup.map, aSetup.stage) == MapTheme::AncientEgypt;
 			aButton(SandstormButton, mApp->GetString("HEX_TEST_SPAWN_SANDSTORM", "Trigger Sandstorm"),
 				egypt && EgyptSandstormSystem::IsActiveOnBoard(*mApp->mBoard));
-			if (!egypt)
-			{
-				Graphics hint(*g);
-				hint.ClipRect(Rect(423, 378, 255, 36));
-				PvzpDrawString(&hint, mApp->GetString("HEX_TEST_SANDSTORM_REQUIRES_EGYPT", "Select Ancient Egypt first."),
-					423, 402, RelaySlateUi::BodyFont(), Color(230, 236, 245), DS_ALIGN_LEFT);
-			}
+
 		}
 
 		aText(aLan ? mApp->GetString("HEX_TEST_LAN_APPLY_HINT", "Apply edits to your lawn. The room sets the map.") :
@@ -841,6 +838,12 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 	}
 	else if (mTab == Tab::Battle)
 	{
+		if (aLeft && aSolo && WeatherButton.Contains(p))
+		{
+			Weather::Cycle(*mApp->mBoard);
+			MarkDirty();
+			return;
+		}
 		if (aLeft && aSolo && !mApp->mBoard->IsBossTestStage() && SandstormButton.Contains(p))
 		{
 			if (AugmentTestSetup::EffectiveSandboxMapTheme(aSetup.map, aSetup.stage) == MapTheme::AncientEgypt &&

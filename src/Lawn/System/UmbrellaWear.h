@@ -24,22 +24,10 @@ inline void Apply(auto* plant, int damage)
 		plant->Die();
 }
 
-inline int RainRate()
+inline void RainPulse(auto& board, auto* plant)
 {
-	return static_cast<int>(std::lround(10000 * ActiveGameConfig::Number(
-		"plant_mechanics.umbrella_leaf.acid_rain_damage_per_sec", 2.0, 0, 100000)));
-}
-
-inline void RainTick(auto& board, auto* plant, int rate)
-{
-	if (!rate || board.mPaused || !board.IsAcidRainFalling() || !Available(board, plant))
-		return;
-	const auto id = static_cast<PlantID>(board.mPlants.DataArrayGetID(plant));
-	auto& carry = board.mPlantElements[id].umbrellaRainCarry;
-	constexpr int unit = 10000 * AcidRain::TicksPerSecond;
-	const int total = carry + rate;
-	carry = total % unit;
-	Apply(plant, total / unit);
+	if (!board.mPaused && Available(board, plant))
+		Apply(plant, ActiveGameConfig::Int("weather_system.acid_rain.umbrella_damage_per_pulse", 1, 0, 10000));
 }
 
 // Only the terminal reflection frame consumes the projectile.

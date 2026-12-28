@@ -1134,7 +1134,20 @@ void Reanimation::ReanimBltMatrix(Graphics* g, Image* theImage, SexyMatrix3& the
 		PvzpBltMatrix(g, theImage, theTransform, theClipRect, theColor, theDrawMode, theSrcRect);
 }
 
-bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int theRenderGroup, PvzpTriangleGroup* theTriangleGroup, ReanimatorFrameTime* theFrameTime)
+void Reanimation::DrawProjectedGroup(Graphics* g, const ReanimProjection& projection)
+{
+	if (mDead || !mDefinition || !mTrackInstances || mFrameCount <= 0)
+		return;
+	ReanimatorFrameTime time;
+	GetFrameTime(&time);
+	PvzpTriangleGroup group;
+	for (int i = 0; i < mDefinition->mTracks.count; ++i)
+		if (mTrackInstances[i].mRenderGroup == RENDER_GROUP_NORMAL)
+			DrawTrack(g, i, RENDER_GROUP_NORMAL, &group, &time, &projection);
+	group.DrawGroup(g);
+}
+
+bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int theRenderGroup, PvzpTriangleGroup* theTriangleGroup, ReanimatorFrameTime* theFrameTime, const ReanimProjection* projection)
 {
 	ReanimatorTransform aTransform;
 	ReanimatorTrackInstance* aTrackInstance = &mTrackInstances[theTrackIndex];
@@ -1180,7 +1193,7 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 	}
 
 	Rect aClipRect = g->mClipRect;
-	if (aTrackInstance->mIgnoreClipRect)
+	if (!projection && aTrackInstance->mIgnoreClipRect)
 	{
 		aClipRect = Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 	}
@@ -1257,6 +1270,21 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 	SexyMatrix3Multiply(aMatrix, aTransformMatrix, aMatrix);  // apply the track transform
 	SexyMatrix3Multiply(aMatrix, mOverlayMatrix, aMatrix);  // apply the overlay matrix
 	SexyMatrix3Translation(aMatrix, aTrackInstance->mShakeX + g->mTransX, aTrackInstance->mShakeY + g->mTransY);  // apply track shake and g's translation
+	if (projection)
+	{
+		if (!aAtlasImage && !aImage)
+			return false;
+		const auto& p = *projection;
+		const float dy = aMatrix.m12 - p.footY;
+		aMatrix.m00 += p.shear * aMatrix.m10;
+		aMatrix.m01 += p.shear * aMatrix.m11;
+		aMatrix.m02 += p.shear * dy;
+		aMatrix.m10 *= p.scaleY;
+		aMatrix.m11 *= p.scaleY;
+		aMatrix.m12 = p.targetY + p.scaleY * dy;
+		if (p.shadowAlpha)
+			aColor = Color(9, 13, 25, ColorComponentMultiply(aImageAlpha, p.shadowAlpha));
+	}
 
 	if (aAtlasImage != nullptr)  // atlas exists, the frame has an image, and no override is set
 	{
@@ -1267,6 +1295,7 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 			aImage = FilterEffectGetImage(aImage, mFilterEffect);
 		}
 		theTriangleGroup->AddTriangle(g, aImage, aMatrix, aClipRect, aColor, g->mDrawMode, aSrcRect);
+		if (projection) return true;
 		if (mEnableExtraAdditiveDraw && !aTrackInstance->mIgnoreExtraAdditiveColor)
 		{
 			theTriangleGroup->AddTriangle(g, aImage, aMatrix, aClipRect, aExtraAdditiveColor, Graphics::DRAWMODE_ADDITIVE, aSrcRect);
@@ -1292,6 +1321,7 @@ bool Reanimation::DrawTrack(Graphics* g, int theTrackIndex, [[maybe_unused]] int
 		int aCelWidth = aImage->GetCelWidth();
 		Rect aSrcRect(aImageFrame * aCelWidth, 0, aCelWidth, aImage->GetCelHeight());
 		ReanimBltMatrix(g, aImage, aMatrix, aClipRect, aColor, g->mDrawMode, aSrcRect);
+		if (projection) return true;
 		if (mEnableExtraAdditiveDraw)
 		{
 			ReanimBltMatrix(g, aImage, aMatrix, aClipRect, aExtraAdditiveColor, Graphics::DRAWMODE_ADDITIVE, aSrcRect);

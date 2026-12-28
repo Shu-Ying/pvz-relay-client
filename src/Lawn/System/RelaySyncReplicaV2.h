@@ -420,7 +420,7 @@ private:
 		uint8_t imageOverrideId = 0, const Sexy::Color* colorOverride = nullptr, float scaleOverride = 1.0f,
 		bool isDerived = false);
 	void UpdateDerivedReplicaParticles();
-	void DrawReplicaParticleBucket(Sexy::Graphics& g, uint8_t bucket) const;
+	void DrawReplicaParticleBucket(Sexy::Graphics& g, uint8_t bucket, bool radialLantern = false) const;
 
 	void ApplyDecodedFrame(const RelaySyncHeaderV2& hdr, const SyncFramePayloadV2& payload,
 		uint64_t nowMs, bool stateOnlySilent);

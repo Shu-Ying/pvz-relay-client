@@ -1,3 +1,4 @@
+#include "System/WeatherOverlaySystem.h"
 #include "System/SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
@@ -6446,9 +6447,10 @@ void Zombie::UpdateZombieWalking()
 	const float aMutatorSpeed = static_cast<float>(AttributeResolution::ResolveAdditiveValueDouble(
 		mBoard && mBoard->HasRandomProjectilesMutator() ? 1.5 : 1.0, 0.0, GiantTossImpSpeedBonus() + RelayWaveSpeedBonus()));
 	const bool aSnowWeather = mBoard && mBoard->HasSnowSkating() && !mBoard->IsRelayScorePrep();
-	const double aFrozenPoolBoost = aSnowWeather && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
+	const bool legacySkating = aSnowWeather && !Weather::Enabled(*mBoard);
+	double aFrozenPoolBoost = legacySkating && mBoard->HasFrozenPool() && (mRow == 2 || mRow == 3) && !IsFlying()
 		? ActiveGameConfig::Int("stage_mutators.snow_skating.iceMoveBonusPercent", 35, 0, 300) / 100.0 : 0.0;
-	const double aSnowSkatingRatio = aSnowWeather
+	double aSnowSkatingRatio = legacySkating
 		? 1.0 - ActiveGameConfig::Int("stage_mutators.snow_skating.moveSlowPercent", 15, 0, 100) / 100.0 : 1.0;
 	double anIceTrackBoost = 0.0;
 	if (mBoard && IsOnBoard() && !IsFlying() && mZombiePhase != PHASE_DIGGER_TUNNELING &&
@@ -6462,6 +6464,18 @@ void Zombie::UpdateZombieWalking()
 		{
 			anIceTrackBoost = ActiveGameConfig::Int("zombie_mechanics.ice_track_move_bonus_percent", 35, 0, 300) / 100.0;
 		}
+	}
+	if (const auto kind = mBoard ? Weather::Current(*mBoard) : Weather::Kind::Clear;
+		Weather::Precipitation(kind) && !mBoard->IsRelayScorePrep())
+	{
+		const int percent = kind == Weather::Kind::Rain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.rain_percent", -5, -99, 0)
+			: kind == Weather::Kind::AcidRain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.acid_rain_percent", -5, -99, 0)
+			: kind == Weather::Kind::LightSnow ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.light_snow_percent", -5, -99, 0)
+			: ActiveGameConfig::Int("weather_system.zombie_speed_modifier.heavy_snow_percent", -7, -99, 0);
+		const bool ice = aSnowWeather && (anIceTrackBoost > 0 || (mBoard->HasFrozenPool() && Weather::FrozenRow(mBoard->HasFullPool(), mRow)));
+		aFrozenPoolBoost = 0;
+		if (ice) anIceTrackBoost = 0;
+		aSnowSkatingRatio = Weather::Speed(percent, ice ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.ice_bonus_percent", 12, 0, 100) : 0);
 	}
 	const double aVehicleBoost = mZombieType == ZOMBIE_CATAPULT && mSummonCounter == 0
 		? ActiveGameConfig::Int("zombie_mechanics.catapult_empty_speed_percent", 50, 0, 300) / 100.0 : 0.0;
@@ -7088,6 +7102,7 @@ Plant* Board::ExplorerTarget(int col, int row)
 
 void Zombie::UpdateExplorer()
 {
+	if (mBoard && Weather::Wet(Weather::Current(*mBoard))) ExtinguishExplorer();
 	if (IsSandstormFlying()) return;
 	mExplorer.Tick();
 	// Headless zombies can still walk in the normal phase while bleeding out.
@@ -14340,7 +14355,7 @@ int Zombie::CountAliveMetalArmor() const
 float Zombie::ShockConductivityMultiplier() const
 {
 	const int aMetalCount = CountAliveMetalArmor();
-	const bool aWetEnv = mInPool || (mBoard && (mBoard->HasAcidRainMutator() ||
+	const bool aWetEnv = mInPool || (mBoard && (Weather::Wet(Weather::Current(*mBoard)) ||
 		(mApp && mApp->IsRelayRoomMatch() && mApp->mRelay &&
 			mApp->mRelay->GetRoom().hasStage && mApp->mRelay->GetRoom().stage.lightning)));
 	return std::min(ElectricDamage::Conductivity(aMetalCount, aWetEnv), 2.00f);
@@ -14445,7 +14460,7 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 
 bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource, int theOwnerPlayerId,
 	bool theExtendPoison, bool theEnvironmental, ZombieID theReactionOrigin, double theBuildupRatio, bool theAllowShockChains,
-	int theIceDuration)
+	int theIceDuration, bool theBasisPoints)
 {
 	using Rules = ZombieElementComponent;
 	if (theType == ElementType::None || IsVaseDropTarget() || thePercent <= 0 || theBuildupRatio <= 0.0 || mBodyHealth <= 0 || IsDeadOrDying() || !mHasHead || (mMindControlled && !theEnvironmental) ||
@@ -14481,10 +14496,10 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	// resistance and armor multiplier. Keep hundredths of a percent so
 	// fractional results such as 1% * 1.30 = 1.3% stay exact.
 	const int64_t anEffectivePercentBp = std::min<int64_t>(
-		static_cast<int64_t>(thePercent) * (100 + aBonus), 10000);
+		static_cast<int64_t>(thePercent) * (theBasisPoints ? 1 : 100 + aBonus), 10000);
 	int anIncrease = theEnvironmental ? static_cast<int>(anEffectivePercentBp) :
 		static_cast<int>(anEffectivePercentBp * aSusceptibility * anIceSusceptibility * theBuildupRatio / 10000.0);
-	if (theType == ElementType::Poison && mElementReactions.mShockedVulnTimer <= 0)
+	if (!theBasisPoints && theType == ElementType::Poison && mElementReactions.mShockedVulnTimer <= 0)
 	{
 		const auto aHasMetalHelm = [](HelmType theHelm, int theHealth) {
 			return theHealth > 0 && (theHelm == HELMTYPE_PAIL || theHelm == HELMTYPE_FOOTBALL);
@@ -14492,7 +14507,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		const int aMetalHelms = aHasMetalHelm(mHelmType, mHelmHealth) + aHasMetalHelm(mExtraHelmType, mExtraHelmHealth);
 		anIncrease = Rules::ScalePoisonBuildup(anIncrease, aMetalHelms);
 	}
-	const bool aFixedSnowBuildup = theEnvironmental && theType == ElementType::Ice;
+	const bool aFixedSnowBuildup = theEnvironmental && (theType == ElementType::Ice || theBasisPoints);
 	const int aWardPenaltyPct = (PersonalCorruptionActive() ? static_cast<int>(mPersonalCorruption.elemResistPct) : 0);
 	if (!aFixedSnowBuildup && aWardPenaltyPct > 0)
 	{
@@ -14538,7 +14553,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	// Boss element-slot resistance applies even to environmental ice (snow), so a
 	// fixed-snow hit cannot bypass the 95% resistance and fill a slot outright.
 	// Normal zombies keep the original aFixedSnowBuildup behaviour untouched.
-	if (aRelayBoss)
+	if (aRelayBoss && !theBasisPoints)
 		aDeltaGauge *= static_cast<float>(BossActionRules::BuildupMultiplier());
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)
@@ -14833,6 +14848,8 @@ void Zombie::ApplyElementDamage(int theDamage, SeedType theSource, int theOwnerP
 
 	// The boss enters its scripted defeat at one health.
 	const bool aBoss = mZombieType == ZombieType::ZOMBIE_BOSS;
+	if (aBoss && theType == ElementType::None && theSource == SEED_NONE && mBoard && mBoard->HasAcidRainMutator())
+		theDamage = std::min(theDamage, std::max(0, mBodyHealth - 1));
 	const bool aDefeated = aBoss ? (!mBoard || !mBoard->IsRelayZombossStage()) &&
 		mBodyHealth > 1 && theDamage >= mBodyHealth - 1 : theDamage >= mBodyHealth;
 	const bool aCanCredit = !PuppeteerSideTable::IsUnit(mZombieType) && !mMindControlled && theSource != SEED_NONE && mBoard;

@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "SpectatorFramePipeline.h"
 #include "ActiveGameConfig.h"
 #include "BossActionRules.h"
@@ -142,7 +143,7 @@ constexpr uint64_t RelayLobbyResumeMs = 30000;
 constexpr uint64_t RelayMatchResumeMs = 300000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 50;
+constexpr int RelayRoomHandshakeVersion = 51;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -5616,7 +5617,8 @@ struct RelayClient::State
 			room.stage.lightningFlashMs = flashMs;
 			room.stage.lightningLocalFlashMs = localFlashMs;
 			room.stage.snowTicks = snowTicks;
-			room.stage.snowColumns = snowColumns;
+			room.stage.weather = mutatorId != "snow_skating" && snowColumns <= 5 ? static_cast<uint8_t>(snowColumns) : 0;
+			room.stage.snowColumns = mutatorId == "snow_skating" ? snowColumns : 0;
 			room.stage.snowUpstream = upstream;
 			room.stage.snowDownstream = downstream;
 			room.stage.plantPicks = plantPicks;
@@ -6058,8 +6060,8 @@ struct RelayClient::State
 						auto* card = board.AddCoin(190 + from * 100, 100, COIN_USABLE_SEED_PACKET, COIN_MOTION_FROM_SKY);
 						if (!card)
 							continue;
-						card->mUsableSeedType = static_cast<SeedType>(delivery.seed);
-						card->mUsableSeedImitater = static_cast<SeedType>(delivery.imitater);
+						card->mUsableSeedType = Weather::Card(static_cast<SeedType>(delivery.seed), board.HasFrozenPool());
+						card->mUsableSeedImitater = Weather::Card(static_cast<SeedType>(delivery.imitater), board.HasFrozenPool());
 						card->mIsRelayGiftCard = true;
 						card->mGiftStarLevel = static_cast<int8_t>(delivery.starLevel);
 						card->mGiftSlotDamage = delivery.slotDamage;
@@ -10242,7 +10244,7 @@ bool RelayClient::RunPuppeteerSelfTest(Board& board, std::string& outError)
 	roomState.room.capacity = 2;
 	roomState.room.hasProgress = true;
 	roomState.room.result = 'R';
-	roomState.room.stage.activeMutatorId = "snow_skating";
+	roomState.room.stage.weather = 4;
 	const auto savedRow = board.mPlantRow[0];
 	board.mPlantRow[0] = PLANTROW_NORMAL;
 	board.mGridSquareType[7][0] = GRIDSQUARE_GRASS;
@@ -10361,8 +10363,8 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		outError = std::move(msg);
 		return false;
 	};
-	if (RelayRoomHandshakeVersion != 50)
-		return fail("RelayRoomHandshakeVersion must be 50");
+	if (RelayRoomHandshakeVersion != 51)
+		return fail("RelayRoomHandshakeVersion must be 51");
 	if (RelayMatchResumeMs != 300000)
 		return fail("RelayMatchResumeMs must be 300000");
 

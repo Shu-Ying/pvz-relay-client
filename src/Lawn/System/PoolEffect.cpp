@@ -21,6 +21,7 @@
 
 #include <memory>
 #include "PoolEffect.h"
+#include "PoolSurface.h"
 #include "../Board.h"
 #include "LawnEnvironment.h"
 #include "../../LawnApp.h"
@@ -158,6 +159,7 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 		}
 		return;
 	}
+	constexpr auto basin = PoolSurface::Basin;
 	//pool background
 	float aGridSquareX = IMAGE_POOL->GetWidth() / 15.0f;
 	float aGridSquareY = IMAGE_POOL->GetHeight() / 5.0f;
@@ -239,8 +241,8 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 						//use correct colors depending on the scene
 						if (theFullPool)
 						{
-							pVert->x = (pVert->x - 35.0f) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
-							pVert->y = (pVert->y - 279.0f) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
+							pVert->x = (pVert->x - basin.x) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
+							pVert->y = (pVert->y - basin.y) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
 						}
 						if (!theFullPool && !g->mClipRect.Contains(pVert->x, pVert->y))
 						{
@@ -263,14 +265,14 @@ void PoolEffect::PoolEffectDraw(Sexy::Graphics* g, bool theIsNight, unsigned int
 					{
 						//update water outlines
 						pVert->color = 0xFFFFFFFFUL;
-						pVert->x = aIndexX * aGridSquareX + 35.0f;
-						pVert->y = aIndexY * aGridSquareY + 279.0f;
+						pVert->x = aIndexX * aGridSquareX + basin.x;
+						pVert->y = aIndexY * aGridSquareY + basin.y;
 						pVert->u = aOffsetArray[aLayer][aIndexX][aIndexY][0] + aIndexX / 15.0f;
 						pVert->v = aOffsetArray[aLayer][aIndexX][aIndexY][1] + aIndexY / 5.0f;
 						if (theFullPool)
 						{
-							pVert->x = (pVert->x - 35.0f) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
-							pVert->y = (pVert->y - 279.0f) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
+							pVert->x = (pVert->x - basin.x) * BOARD_WIDTH / IMAGE_POOL->GetWidth();
+							pVert->y = (pVert->y - basin.y) * BOARD_HEIGHT / IMAGE_POOL->GetHeight();
 						}
 						if (!theFullPool && !g->mClipRect.Contains(pVert->x, pVert->y))
 						{

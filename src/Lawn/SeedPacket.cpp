@@ -272,7 +272,7 @@ void SeedPacket::Activate()
 int SeedPacket::MagazineCapacity() const
 {
 	if (mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
-		(mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad()))
+		((mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad()))
 		return 1;
 	if (mBoard->IsCoopHost())
 	{
@@ -1806,6 +1806,11 @@ int SeedBank::CountOfTypeOnConveyorBelt(SeedType theSeedType)
 
 void SeedPacket::SetPacketType(SeedType theSeedType, SeedType theImitaterType)
 {
+	if (mBoard && (theSeedType == SEED_LILYPAD || theImitaterType == SEED_LILYPAD) && mBoard->HasFrozenPool())
+	{
+		if (theSeedType == SEED_LILYPAD) theSeedType = SEED_FLOWERPOT;
+		if (theImitaterType == SEED_LILYPAD) theImitaterType = SEED_FLOWERPOT;
+	}
 	++mCoopSlotVersion;
 	ResetRelaySlotMachine();
 	mCharges = mMaxCharges = 1;

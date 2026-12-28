@@ -508,7 +508,7 @@ inline std::vector<EndlessCandidate> BuildStageCandidates(
 {
 	const bool fullPool = theMutatorId == "full_pool";
 	const bool waterway = theMutatorId == "waterway_tracks";
-	const bool snow = theMutatorId == "snow_skating";
+	const bool snow = theMutatorId == "frozen_pool";
 	const bool isSixRow = (theMap == 2 || theMap == 3); // Pool or Fog
 	const bool isWaterMap = isSixRow || waterway;
 	const bool isMixedWater = isWaterMap || fullPool;

@@ -1,3 +1,4 @@
+#include "../System/WeatherOverlaySystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "../System/MapThemeManager.h"
 #include "../System/ActiveGameConfig.h"
@@ -449,9 +450,10 @@ void SeedChooserScreen::InitRelayOpening()
 	}
 	mRelayOwnedSeeds = aSavedOwned;
 	const auto& aRoom = mApp->mRelay->GetRoom();
-	if (mBoard->HasFrozenPool())
-		mRelayLockedSeed = SEED_FLOWERPOT;
-	else if (mBoard->HasFullPool() || mBoard->HasWaterwayLockedLilyPad())
+	if (mBoard->HasFrozenPool() && std::erase(mRelayOwnedSeeds, SEED_LILYPAD) &&
+		std::ranges::find(mRelayOwnedSeeds, SEED_FLOWERPOT) == mRelayOwnedSeeds.end())
+		mRelayOwnedSeeds.push_back(SEED_FLOWERPOT);
+	if ((mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad())
 		mRelayLockedSeed = SEED_LILYPAD;
 	else if (mBoard->HasLightningNight() && !mApp->IsRelayScoreMode())
 		mRelayLockedSeed = SEED_PLANTERN;
@@ -504,8 +506,10 @@ void SeedChooserScreen::InitRelayOpening()
 		const auto aSeed = static_cast<SeedType>(i);
 		if (mApp->IsRelayScoreMode() && ScoreModeRules::IsBannedSunPlant(aSeed))
 			continue;
-		if (mApp->HasSeedType(aSeed) && DraftWeight(aSeed) > 0 && !HasSeedForChooser(aSeed))
-			mRelayPlantPool.push_back(aSeed);
+		const auto offered = Weather::Card(aSeed, mBoard->HasFrozenPool());
+		if (mApp->HasSeedType(aSeed) && DraftWeight(offered) > 0 && !HasSeedForChooser(offered) &&
+			std::ranges::find(mRelayPlantPool, offered) == mRelayPlantPool.end())
+			mRelayPlantPool.push_back(offered);
 	}
 	RollRelayOptions(mRelayPlantPool, mRelayPlantOptions);
 	if (mBoard->IsCoopHost() && mRelayPlantPicksRemaining > 0 && !mRelayPlantPool.empty())
@@ -2214,7 +2218,7 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 	for (int i = 0; i < theMember.loadoutSlots; ++i)
 	{
 		const int x = mBoard->GetSeedPacketPositionX(i, theMember.loadoutSlots);
-		const bool aMagazine = !((mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad()) && i == aLockSlot) &&
+		const bool aMagazine = !(((mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad()) && i == aLockSlot) &&
 			theMember.heldAugments.MagazineCapacity(i, theMember.loadoutSlots) == 2;
 		if (aMagazine)
 			DrawMagazineBase(g, x, 8);
@@ -2239,7 +2243,7 @@ void SeedChooserScreen::DrawRelayWatchedLoadout(Graphics* g, const RelayClient::
 				DrawPocketSlotLight(g, x, 8, static_cast<int>(anEffectTick), true);
 		}
 		const bool aReservedSlot = (mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight() ||
-			mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad()) && i == aLockSlot;
+			(mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad()) && i == aLockSlot;
 		const bool aSlotMachine = !aReservedSlot && theMember.heldAugments.SlotMachineBonus(i).slotCount > 0;
 		DrawRelaySeedPacketEffects(g, x, 8, anEffectTick, false, aSlotMachine, false);
 	}
@@ -2420,8 +2424,8 @@ void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& ap
 		SeedTrophyFrameStyle::DrawSeedBankTrophyOverlay(g, 0, 0, aBankWidth + aExtraWidth, aBankImg->mHeight, aTrophyTier);
 	const auto& aCards = theMember.loadoutCards;
 	const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
-	const bool aFullPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "full_pool";
-	const bool aFrozenPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "frozen_pool";
+	const bool aFullPool = aRoom.hasStage && aRoom.stage.activeMutatorId == "full_pool" && !Weather::Snow(Weather::Decode(aRoom.stage.weather));
+
 	const bool aWaterway = aRoom.hasStage && aRoom.stage.activeMutatorId == "waterway";
 	const bool aGiantToss = aRoom.hasStage && aRoom.stage.activeMutatorId == "giant_toss_arena";
 	const bool aLightning = aRoom.hasStage && aRoom.stage.lightning;
@@ -2436,10 +2440,9 @@ void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& ap
 	else if (theMember.coopPartner.has_value())
 		aLockSlot = RelayCoop::LastP1Slot(aBaseSlots);
 	else if (aBaseSlots > 0)
-		aLockSlot = (aFullPool || aFrozenPool || aLockPot4) ? 3 : aBaseSlots - 1;
+		aLockSlot = (aFullPool || aLockPot4) ? 3 : aBaseSlots - 1;
 	const auto isLockedSeed = [&](SeedType seed) {
 		return (aWaterway && seed == SEED_LILYPAD) ||
-			(aFrozenPool && seed == SEED_FLOWERPOT) ||
 			(aFullPool && seed == SEED_LILYPAD) ||
 			(aLightning && seed == SEED_PLANTERN) ||
 			(aGiantToss && (seed == SEED_UMBRELLA || seed == SEED_BLOVER)) ||
@@ -2453,7 +2456,7 @@ void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& ap
 	for (int i = 0; i < theMember.loadoutSlots; ++i)
 	{
 		const int x = Board::SoloPacketX(i, theMember.loadoutSlots);
-		const bool aMagazine = !((aFullPool || aFrozenPool || aWaterway) && i == aLockSlot) &&
+		const bool aMagazine = !((aFullPool || aWaterway) && i == aLockSlot) &&
 			theMember.heldAugments.MagazineCapacity(i, theMember.loadoutSlots) == 2;
 		if (aMagazine)
 			DrawMagazineBase(g, x, 8);
@@ -2477,7 +2480,7 @@ void SeedChooserScreen::DrawRelayWatchedLoadoutReadOnly(Graphics* g, LawnApp& ap
 			if (i == aBonusSlot)
 				DrawPocketSlotLight(g, x, 8, static_cast<int>(anEffectTick), true);
 		}
-		const bool aReservedSlot = (aGiantToss || aLightning || aFullPool || aFrozenPool || aWaterway) && i == aLockSlot;
+		const bool aReservedSlot = (aGiantToss || aLightning || aFullPool || aWaterway) && i == aLockSlot;
 		const bool aSlotMachine = !aReservedSlot && theMember.heldAugments.SlotMachineBonus(i).slotCount > 0;
 		DrawRelaySeedPacketEffects(g, x, 8, anEffectTick, false, aSlotMachine, false);
 	}
@@ -2867,6 +2870,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		g = &hudGraphics;
 	}
 	auto drawOverlayChat = [&]() {
+		if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayOpeningStage != RelayOpeningStage::EnemyVote) Weather::Badge(*mApp, g);
 		if (mApp->IsRelayRoomMatch() && mBoard && !mApp->IsLeavingRelayRoom() &&
 			mApp->mRelay && mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
 		{
@@ -3560,7 +3564,7 @@ void SeedChooserScreen::OnStartButton()
 			return;
 		}
 	}
-	if (mBoard->HasWaterTerrain() && !PickedPlantType(SEED_LILYPAD) && !PickedPlantType(SEED_SEASHROOM) && !PickedPlantType(SEED_TANGLEKELP) && !mBoard->mCutScene->IsSurvivalRepick())
+	if (!mBoard->HasFrozenPool() && mBoard->HasWaterTerrain() && !PickedPlantType(SEED_LILYPAD) && !PickedPlantType(SEED_SEASHROOM) && !PickedPlantType(SEED_TANGLEKELP) && !mBoard->mCutScene->IsSurvivalRepick())
 	{
 		if (mApp->IsFirstTimeAdventureMode() && mBoard->mLevel == 21)
 		{
@@ -4109,6 +4113,7 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 	}
+	if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayOpeningStage != RelayOpeningStage::EnemyVote && Weather::Click(*mApp, x, y)) return;
 	if (mApp->IsRelayRoomMatch() && mApp->TryClickCloudSaveRetry(x, y))
 		return;
 	if (HasRelayAugmentButton() && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount, mRelayWatchedMember))

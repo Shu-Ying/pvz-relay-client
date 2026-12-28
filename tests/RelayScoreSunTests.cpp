@@ -48,7 +48,7 @@ struct RoomPeer
 		CHECK(socket != INVALID_SOCKET);
 		u_long nonblocking = 1;
 		CHECK(ioctlsocket(socket, FIONBIO, &nonblocking) == 0);
-		WaitFor("JOIN 50 ");
+		WaitFor("JOIN 51 ");
 	}
 
 	~RoomPeer() { closesocket(socket); }

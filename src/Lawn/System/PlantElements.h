@@ -10,6 +10,11 @@ inline constexpr bool IsFireElementPlant(SeedType theSeed) noexcept
 	return theSeed == SEED_TORCHWOOD || theSeed == SEED_JALAPENO || theSeed == SEED_SNAPDRAGON;
 }
 
+inline constexpr bool IsIceElementPlant(SeedType seed) noexcept
+{
+	return seed == SEED_SNOWPEA || seed == SEED_WINTERMELON || seed == SEED_ICESHROOM || seed == SEED_ICEBERG_LETTUCE;
+}
+
 struct PlantElements
 {
 	using Rules = ZombieElementComponent;

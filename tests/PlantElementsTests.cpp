@@ -138,7 +138,7 @@ struct RainLawn
 	void Rain(Target& target, int ticks)
 	{
 		for (int i = 0; i < ticks; ++i)
-			UmbrellaWear::RainTick(*this, &target, UmbrellaWear::RainRate());
+			if (raining && (i + 1) % 200 == 0) UmbrellaWear::RainPulse(*this, &target);
 	}
 };
 
@@ -166,24 +166,15 @@ void RainWear()
 	RainLawn board;
 	Target first{300}, second{300};
 	board.mPlants.first = &first;
-	board.Rain(first, 49);
-	board.Rain(second, 49);
-	assert(first.mPlantHealth == 300 && second.mPlantHealth == 300);
-	board.Rain(first, 1);
+	board.Rain(first, 200);
 	assert(first.mPlantHealth == 299);
-	board.Rain(first, 50);
-	assert(first.mPlantHealth == 298);
-	board.Rain(first, 150);
-	assert(first.mPlantHealth == 295);
-	board.raining = false;
-	board.Rain(first, 100);
-	assert(first.mPlantHealth == 295);
-	board.raining = true;
+	board.Rain(first, 59800);
+	assert(first.mDead && first.mPlantHealth == 0);
 	board.mPaused = true;
-	board.Rain(second, 100);
+	board.Rain(second, 200);
 	assert(second.mPlantHealth == 300);
 	board.mPaused = false;
-	board.Rain(second, 1);
+	board.Rain(second, 200);
 	assert(second.mPlantHealth == 299);
 }
 
@@ -191,7 +182,7 @@ void Interceptions()
 {
 	RainLawn board;
 	Target pumpkin{4000}, plant{300, 500, &pumpkin};
-	board.Rain(plant, 100);
+	board.Rain(plant, 400);
 	Ball ball, pea{PROJECTILE_ZOMBIE_PEA};
 	for (int frame = 0; frame < 10; ++frame)
 	{
@@ -225,7 +216,7 @@ void FrozenUmbrella()
 	board.frozen = true;
 	assert(!UmbrellaWear::Available(board, &plant));
 	assert(!UmbrellaWear::InterceptTorch(board, &plant));
-	board.Rain(plant, 100);
+	board.Rain(plant, 400);
 	assert(plant.mPlantHealth == 300 && board.mPlantElements.empty());
 	board.frozen = false;
 	plant.airborne = true;
