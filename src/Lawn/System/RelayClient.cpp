@@ -3,6 +3,7 @@
 #include "BossActionRules.h"
 #include "ExtensionPlants.h"
 #include "PuppeteerSideTable.h"
+#include "SolarSageSideTable.h"
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -6095,6 +6096,8 @@ struct RelayClient::State
 						zombie->mHypnoHealthPercent = delivery.charm.healthPercent;
 						zombie->mHypnoDamagePercent = delivery.charm.damagePercent;
 						zombie->mLastPortalX = -1;
+						if (kind == ZOMBIE_YETI)
+							zombie->mDroppedLoot = true;
 						if (delivery.kind == ZOMBIE_JALAPENO_HEAD && delivery.charm.charmOwnerSeat > 0)
 							incomingJalapenos.insert_or_assign(board.ZombieGetID(zombie),
 								IncomingElement{delivery.id, SEED_HYPNOSHROOM, delivery.charm.charmOwnerSeat});
@@ -11515,5 +11518,438 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		board.MouseUp(x, y, 1);
 		if (app.mRelay->mState->pending.size() != 1) return fail("Fresh P1 click should send the rolled card");
 	}
+	return true;
+}
+
+bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view) override { return active ? SendResult::Queued : SendResult::Closed; }
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	struct ScopeGuard
+	{
+		LawnApp& app;
+		Board& board;
+		std::unique_ptr<RelayClient> savedRelay;
+		uint64_t savedMatchId;
+		bool savedAugmentTest;
+		AugmentTestRunMode savedRunMode;
+		::GameMode savedGameMode;
+		GameScenes savedScene;
+		Board* savedBoard;
+		int savedBpAccum;
+		RelayPerkState savedPerks;
+		bool savedMute;
+
+		ScopeGuard(LawnApp& a, Board& b)
+			: app(a), board(b), savedRelay(std::move(a.mRelay)), savedMatchId(a.mRelayMatchId),
+			  savedAugmentTest(a.mAugmentTestActive), savedRunMode(a.mAugmentTest.runMode),
+			  savedGameMode(a.mGameMode), savedScene(a.mGameScene), savedBoard(a.mBoard),
+			  savedBpAccum(a.mScoreKillValueBpAccum), savedPerks(a.mRelayPerks),
+			  savedMute(a.mMuteSoundsForCutscene)
+		{
+			a.mBoard = &b;
+			a.mGameScene = SCENE_PLAYING;
+			a.mMuteSoundsForCutscene = true;
+		}
+		~ScopeGuard()
+		{
+			SolarSageSideTable::ClearBoard(&board);
+			for (Zombie* z : board.mZombies)
+				if (z) app.RemoveReanimation(z->mBodyReanimID);
+			board.mZombies.DataArrayFreeAll();
+			board.mPlants.DataArrayFreeAll();
+			board.mCoins.DataArrayFreeAll();
+			board.mLawnMowers.DataArrayFreeAll();
+			board.mGridItems.DataArrayFreeAll();
+			board.mRelayCreditedKills.clear();
+			app.mRelay = std::move(savedRelay);
+			app.mRelayMatchId = savedMatchId;
+			app.mAugmentTestActive = savedAugmentTest;
+			app.mAugmentTest.runMode = savedRunMode;
+			app.mGameMode = savedGameMode;
+			app.mGameScene = savedScene;
+			app.mBoard = savedBoard;
+			app.mScoreKillValueBpAccum = savedBpAccum;
+			app.mRelayPerks = savedPerks;
+			app.mMuteSoundsForCutscene = savedMute;
+		}
+	} guard(app, board);
+
+	auto resetBoard = [&]() {
+		SolarSageSideTable::ClearBoard(&board);
+		for (Zombie* z : board.mZombies)
+			if (z) app.RemoveReanimation(z->mBodyReanimID);
+		board.mZombies.DataArrayFreeAll();
+		board.mPlants.DataArrayFreeAll();
+		board.mCoins.DataArrayFreeAll();
+		board.mLawnMowers.DataArrayFreeAll();
+		board.mGridItems.DataArrayFreeAll();
+		board.mRelayCreditedKills.clear();
+		board.mKilledYeti = false;
+		board.mLevelAwardSpawned = false;
+		board.mLevelComplete = false;
+		board.mBoardFadeOutCounter = -1;
+		board.mNextSurvivalStageCounter = 0;
+		board.mLevel = 1;
+		board.mCurrentWave = 1;
+		board.mNumWaves = 1;
+		app.mScoreKillValueBpAccum = 0;
+		app.mRelayPerks = {};
+	};
+
+	auto setRelayMode = [&](bool scoreMode, bool lanHexTest) {
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->joinedBefore = true;
+		st->ready = true;
+		st->hasRoomSnapshot = true;
+		st->match = 'R';
+		st->seat = 1;
+		st->room.match = 1;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.hasProgress = true;
+		st->room.gameMode = scoreMode ? GameMode::Score : GameMode::Race;
+		st->room.serverAddress = lanHexTest ? "" : "127.0.0.1";
+		st->room.name = lanHexTest ? "Hex Test" : "Room";
+		st->room.self = 1;
+		st->room.capacity = 2;
+		st->room.stage.index = 1;
+		st->teammates = {{2, true}};
+		st->transport = std::make_unique<CaptureTransport>();
+		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
+		app.mRelayMatchId = 1;
+		app.mAugmentTestActive = false;
+		app.mGameMode = ::GameMode::GAMEMODE_ADVENTURE;
+	};
+
+	auto setSandboxMode = [&]() {
+		app.mRelay.reset();
+		app.mRelayMatchId = 0;
+		app.mAugmentTestActive = true;
+		app.mAugmentTest.runMode = AugmentTestRunMode::Race;
+		app.mGameMode = ::GameMode::GAMEMODE_ADVENTURE;
+	};
+
+	auto setSinglePlayerAdventure = [&]() {
+		app.mRelay.reset();
+		app.mRelayMatchId = 0;
+		app.mAugmentTestActive = false;
+		app.mGameMode = ::GameMode::GAMEMODE_ADVENTURE;
+		board.mLevel = 40;
+	};
+
+	auto countDiamonds = [&]() {
+		int n = 0;
+		for (Coin* c : board.mCoins)
+			if (c && !c->mDead && c->mType == CoinType::COIN_DIAMOND) ++n;
+		return n;
+	};
+	auto countAllCoins = [&]() {
+		int n = 0;
+		for (Coin* c : board.mCoins)
+			if (c && !c->mDead) ++n;
+		return n;
+	};
+
+	auto makeZombie = [&](ZombieType type, int x, int row) -> Zombie& {
+		auto& z = *board.mZombies.DataArrayAlloc();
+		z.mBoard = &board;
+		z.mApp = &app;
+		z.mZombieType = type;
+		z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+		z.mFromWave = 1;
+		z.mRow = row;
+		z.mZombieFade = -1;
+		z.mVisible = true;
+		z.mHasHead = true;
+		z.mHasArm = true;
+		z.mHasObject = true;
+		z.mWidth = 115;
+		z.mHeight = 115;
+		z.mScaleZombie = 1.0f;
+		z.mX = x;
+		z.mY = 180;
+		z.mPosX = static_cast<float>(x);
+		z.mPosY = 180.0f;
+		z.mZombieRect = Sexy::Rect(0, 0, 40, 100);
+		z.mZombieAttackRect = Sexy::Rect(20, 0, 50, 115);
+		z.mBodyHealth = z.mBodyMaxHealth = (type == ZOMBIE_YETI ? 1500 : 270);
+		z.mDroppedLoot = false;
+		z.mMindControlled = false;
+		if (auto* bodyReanim = app.AddReanimation(0.0f, 0.0f, 0, type == ZOMBIE_YETI ? REANIM_YETI : REANIM_ZOMBIE))
+			z.mBodyReanimID = app.ReanimationGetID(bodyReanim);
+		return z;
+	};
+
+	auto makeSolarSage = [&](int rank, bool imitater, int x, int row) -> Plant& {
+		auto& p = *board.mPlants.DataArrayAlloc();
+		p.mBoard = &board;
+		p.mApp = &app;
+		p.mSeedType = SEED_SOLAR_SAGE;
+		p.mImitaterType = imitater ? SEED_IMITATER : SEED_NONE;
+		p.mOnBungeeState = NOT_ON_BUNGEE;
+		p.mPlantHealth = p.mPlantMaxHealth = 300;
+		p.mPlantCol = 3;
+		p.mRow = row;
+		p.mX = x;
+		p.mY = 180;
+		p.mWidth = p.mHeight = 80;
+		p.mIsOnBoard = true;
+		p.mState = STATE_NOTREADY;
+		p.mStarLevelOverride = rank;
+		return p;
+	};
+
+	// 1) Solar Sage (0*, 3*, Imitater) purifying last-enemy Yeti in Relay Race & Score modes.
+	for (bool scoreMode : {false, true})
+	{
+		for (int rank : {0, 3})
+		{
+			resetBoard();
+			setRelayMode(scoreMode, false);
+			auto& sage = makeSolarSage(rank, rank == 3, 300, 1);
+			auto& yeti = makeZombie(ZOMBIE_YETI, 320, 1);
+			yeti.mDeathBoxPending = true;
+			for (int t = 0; t < (rank == 3 ? 105 : 96); ++t)
+				sage.UpdateSolarSage();
+			if (!yeti.mDead || !yeti.mDroppedLoot || !board.mKilledYeti)
+				return fail("Solar Sage relay Yeti purify did not set dead/droppedLoot/killedYeti");
+			if (countDiamonds() != 4 || countAllCoins() != 4)
+				return fail("Solar Sage relay Yeti purify did not drop exactly 4 diamonds");
+			if (yeti.mDeathBoxPending || !yeti.mEnemyHexDeathBurst || (yeti.mSecondhandArmorMask & 7u) != 7u)
+				return fail("Solar Sage relay Yeti purify broke feathering suppression flags");
+			if (scoreMode && app.mScoreKillValueBpAccum != 0)
+				return fail("Solar Sage score-mode Yeti purify polluted kill_value_bp_accum");
+			if (app.mRelay->mState->pendingKills.size() != 1 ||
+				app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+				return fail("Solar Sage relay Yeti purify did not report exactly 1 ZOMBIE_YETI kill");
+		}
+	}
+
+	// 2) Solar Sage purifying Yeti in Single-player Sandbox and LAN "Hex Test" (0 diamonds, mDroppedLoot == true).
+	for (bool lanHex : {false, true})
+	{
+		resetBoard();
+		if (lanHex) setRelayMode(false, true);
+		else setSandboxMode();
+		auto& sage = makeSolarSage(0, false, 300, 1);
+		auto& yeti = makeZombie(ZOMBIE_YETI, 320, 1);
+		for (int t = 0; t < 96; ++t)
+			sage.UpdateSolarSage();
+		if (!yeti.mDead || !yeti.mDroppedLoot || !board.mKilledYeti)
+			return fail("Solar Sage sandbox/HexTest Yeti purify did not mark dead/droppedLoot/killedYeti");
+		if (countDiamonds() != 0 || countAllCoins() != 0)
+			return fail("Solar Sage sandbox/HexTest Yeti purify leaked coins/diamonds");
+	}
+
+	// 3) Hypno-shroom StartMindControlled on last-enemy Yeti in Relay (Race & Score):
+	//    instant 4 diamonds + 1 ReportRelayKill, idempotent on repeat charm and later death.
+	for (bool scoreMode : {false, true})
+	{
+		resetBoard();
+		setRelayMode(scoreMode, false);
+		auto& yeti = makeZombie(ZOMBIE_YETI, 360, 1);
+		yeti.StartMindControlled();
+		if (!yeti.mMindControlled || !yeti.mDroppedLoot || !board.mKilledYeti)
+			return fail("Hypno relay Yeti did not set mindControlled/droppedLoot/killedYeti");
+		if (countDiamonds() != 4 || countAllCoins() != 4)
+			return fail("Hypno relay Yeti did not drop exactly 4 diamonds on charm");
+		if (app.mRelay->mState->pendingKills.size() != 1 ||
+			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail("Hypno relay Yeti did not report exactly 1 ZOMBIE_YETI kill");
+
+		// Repeat StartMindControlled must not double-trigger.
+		yeti.StartMindControlled();
+		if (countDiamonds() != 4 || app.mRelay->mState->pendingKills.size() != 1)
+			return fail("Repeat StartMindControlled double-triggered Yeti loot or kill report");
+
+		// Subsequent enemy kill of charmed Yeti must not drop diamonds or report kill again.
+		board.ReportRelayKill(&yeti);
+		yeti.DieWithLoot();
+		if (countDiamonds() != 4 || app.mRelay->mState->pendingKills.size() != 1)
+			return fail("Charmed Yeti death double-triggered diamonds or kill report");
+	}
+
+	// 4) Hypno-shroom death contagion (TryHypnoContagion) onto Yeti in Relay.
+	{
+		resetBoard();
+		setRelayMode(false, false);
+		auto& carrier = makeZombie(ZOMBIE_NORMAL, 360, 1);
+		carrier.mMindControlled = true;
+		carrier.mCanSpreadHypnoOnDeath = true;
+		auto& yeti = makeZombie(ZOMBIE_YETI, 390, 1);
+		carrier.TryHypnoContagion();
+		if (!yeti.mMindControlled || !yeti.mDroppedLoot || countDiamonds() != 4 ||
+			app.mRelay->mState->pendingKills.size() != 1 ||
+			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail("Hypno contagion onto Yeti failed to drop 4 diamonds and report 1 kill");
+	}
+
+	// 5) Hypno-shroom Genetic Mutation (AnimateChewSound -> aHypnotized != this) on Yeti in Relay.
+	{
+		resetBoard();
+		setRelayMode(false, false);
+		const auto defs = GetRelayPerkDefinitions();
+		const auto mutDef = std::ranges::find(defs, RelayPerkEffect::HypnoShroomGeneticMutation, &RelayPerkDefinition::effect);
+		if (mutDef == defs.end())
+			return fail("Missing HypnoShroomGeneticMutation perk definition");
+		app.AddRelayPerk(*mutDef, RelayPerkQuality::Prismatic);
+		auto& hypno = *board.mPlants.DataArrayAlloc();
+		hypno.mBoard = &board;
+		hypno.mApp = &app;
+		hypno.mSeedType = SEED_HYPNOSHROOM;
+		hypno.mImitaterType = SEED_NONE;
+		hypno.mOnBungeeState = NOT_ON_BUNGEE;
+		hypno.mPlantHealth = hypno.mPlantMaxHealth = 300;
+		hypno.mPlantCol = 3;
+		hypno.mRow = 1;
+		hypno.mX = 320;
+		hypno.mY = 180;
+		hypno.mWidth = hypno.mHeight = 80;
+		hypno.mIsOnBoard = true;
+		hypno.mIsAsleep = false;
+		auto& yeti = makeZombie(ZOMBIE_YETI, 320, 1);
+		yeti.AnimateChewSound();
+		if (!yeti.mDead || !yeti.mDroppedLoot || countDiamonds() != 4 ||
+			app.mRelay->mState->pendingKills.size() != 1 ||
+			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail(std::format("Hypno Genetic Mutation on Yeti failed: dead={} dropped={} diamonds={} kills={}",
+				yeti.mDead, yeti.mDroppedLoot, countDiamonds(), app.mRelay->mState->pendingKills.size()));
+	}
+
+	// 6) Cross-seat reconstruction (ApplyDeliveries) for charmed Yeti sets mDroppedLoot == true,
+	//    preventing duplicate diamonds and duplicate kill reports on upstream seat death.
+	{
+		resetBoard();
+		setRelayMode(false, false);
+		State::Delivery d{};
+		d.id = {2, 1};
+		d.kind = ZOMBIE_YETI;
+		d.row = 1;
+		d.body = 1500;
+		d.charm.mindControlled = true;
+		d.charm.charmOwnerSeat = 2;
+		d.charm.bodyMax = 1500;
+		d.charm.healthPercent = 100;
+		d.charm.damagePercent = 100;
+		app.mRelay->mState->deliveries.push_back(std::move(d));
+		app.mRelay->mState->ApplyDeliveries(board);
+		Zombie* reconstructed = nullptr;
+		for (Zombie* z : board.mZombies)
+			if (z && !z->mDead && z->mZombieType == ZOMBIE_YETI) { reconstructed = z; break; }
+		if (!reconstructed)
+			return fail("ApplyDeliveries failed to reconstruct cross-seat charmed Yeti");
+		if (!reconstructed->mMindControlled || !reconstructed->mDroppedLoot)
+			return fail("Cross-seat charmed Yeti missing mindControlled or mDroppedLoot guard");
+		board.ReportRelayKill(reconstructed);
+		reconstructed->DieWithLoot();
+		if (countDiamonds() != 0 || !app.mRelay->mState->pendingKills.empty())
+			return fail("Cross-seat charmed Yeti death leaked diamonds or duplicate kill report");
+	}
+
+	// 7) Hypno-shroom on Yeti in Single-player Sandbox and LAN "Hex Test": 0 diamonds, mDroppedLoot == true.
+	for (bool lanHex : {false, true})
+	{
+		resetBoard();
+		if (lanHex) setRelayMode(false, true);
+		else setSandboxMode();
+		auto& yeti = makeZombie(ZOMBIE_YETI, 360, 1);
+		yeti.StartMindControlled();
+		if (!yeti.mMindControlled || !yeti.mDroppedLoot || !board.mKilledYeti)
+			return fail("Hypno sandbox/HexTest Yeti did not set mindControlled/droppedLoot/killedYeti");
+		if (countDiamonds() != 0 || countAllCoins() != 0)
+			return fail("Hypno sandbox/HexTest Yeti leaked diamonds/coins");
+	}
+
+	// 8) Hypno-shroom on Yeti in Single-player Adventure (4-10): 100% vanilla (0 diamonds, mDroppedLoot == false).
+	{
+		resetBoard();
+		setSinglePlayerAdventure();
+		auto& yeti = makeZombie(ZOMBIE_YETI, 360, 1);
+		yeti.StartMindControlled();
+		if (!yeti.mMindControlled || yeti.mDroppedLoot || board.mKilledYeti)
+			return fail("Single-player Adventure Hypno Yeti altered vanilla mDroppedLoot/mKilledYeti");
+		if (countDiamonds() != 0 || countAllCoins() != 0)
+			return fail("Single-player Adventure Hypno Yeti unexpectedly dropped coins");
+	}
+
+	// 9) LawnMower (MowDown & LAWNMOWER_POOL MowZombie):
+	//    - Uncharmed Yeti: 1 ReportRelayKill + 4 diamonds (idempotent on repeat MowDown).
+	//    - Charmed Yeti: 0 ReportRelayKill, 0 diamonds.
+	//    - Normal zombie: 0 ReportRelayKill.
+	{
+		resetBoard();
+		setRelayMode(false, false);
+		auto& yeti = makeZombie(ZOMBIE_YETI, 200, 1);
+		yeti.MowDown();
+		if (!yeti.mDead || !yeti.mDroppedLoot || !board.mKilledYeti || countDiamonds() != 4 ||
+			app.mRelay->mState->pendingKills.size() != 1 ||
+			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail("MowDown on uncharmed Yeti failed to report 1 kill and drop 4 diamonds");
+		yeti.MowDown();
+		if (countDiamonds() != 4 || app.mRelay->mState->pendingKills.size() != 1)
+			return fail("Repeat MowDown double-triggered Yeti kill or diamonds");
+
+		resetBoard();
+		setRelayMode(false, false);
+		auto& poolMower = *board.mLawnMowers.DataArrayAlloc();
+		poolMower.mApp = &app;
+		poolMower.mBoard = &board;
+		poolMower.mMowerType = LawnMowerType::LAWNMOWER_POOL;
+		poolMower.mMowerState = LawnMowerState::MOWER_TRIGGERED;
+		poolMower.mMowerHeight = MowerHeight::MOWER_HEIGHT_IN_POOL;
+		poolMower.mRow = 1;
+		poolMower.mReanimID = REANIMATIONID_NULL;
+		auto& poolYeti = makeZombie(ZOMBIE_YETI, 200, 1);
+		poolMower.MowZombie(&poolYeti);
+		if (!poolYeti.mDead || !poolYeti.mDroppedLoot || countDiamonds() != 4 ||
+			app.mRelay->mState->pendingKills.size() != 1 ||
+			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail("LAWNMOWER_POOL MowZombie on uncharmed Yeti failed to report 1 kill and drop 4 diamonds");
+
+		resetBoard();
+		setRelayMode(false, false);
+		auto& charmedYeti = makeZombie(ZOMBIE_YETI, 200, 1);
+		charmedYeti.mMindControlled = true;
+		charmedYeti.mDroppedLoot = true;
+		charmedYeti.MowDown();
+		if (!app.mRelay->mState->pendingKills.empty() || countDiamonds() != 0)
+			return fail("MowDown on charmed Yeti erroneously reported kill or dropped diamonds");
+
+		auto& normal = makeZombie(ZOMBIE_NORMAL, 240, 1);
+		normal.MowDown();
+		if (!app.mRelay->mState->pendingKills.empty())
+			return fail("MowDown on ZOMBIE_NORMAL erroneously triggered ReportRelayKill");
+
+		auto& poolMower2 = *board.mLawnMowers.DataArrayAlloc();
+		poolMower2.mApp = &app;
+		poolMower2.mBoard = &board;
+		poolMower2.mMowerType = LawnMowerType::LAWNMOWER_POOL;
+		poolMower2.mMowerState = LawnMowerState::MOWER_TRIGGERED;
+		poolMower2.mMowerHeight = MowerHeight::MOWER_HEIGHT_IN_POOL;
+		poolMower2.mRow = 1;
+		poolMower2.mReanimID = REANIMATIONID_NULL;
+		auto& normalPool = makeZombie(ZOMBIE_NORMAL, 240, 1);
+		poolMower2.MowZombie(&normalPool);
+		if (!app.mRelay->mState->pendingKills.empty())
+			return fail("LAWNMOWER_POOL MowZombie on ZOMBIE_NORMAL erroneously triggered ReportRelayKill");
+	}
+
 	return true;
 }

@@ -533,6 +533,7 @@ public:
 	static bool RunKickVoteSelfTest(std::string& outError);
 	static bool RunWeakNetReconnectSelfTest(std::string& outError);
 	static bool RunPuppeteerSelfTest(Board& board, std::string& outError);
+	static bool RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::string& outError);
 	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
 		bool (*exchangeGift)(std::string_view, std::string&, std::string&));
 

@@ -7568,7 +7568,15 @@ void Zombie::AnimateChewSound()
 			}
 			mApp->AddPvzpParticle(mPosX + 60.0f, mPosY + 40.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_MIND_CONTROL);
 			if (aHypnotized != this)
+			{
+				if (!mMindControlled && mZombieType == ZombieType::ZOMBIE_YETI && mBoard && mApp && mApp->UsesRelayCombatRules())
+				{
+					mBoard->ReportRelayKill(this);
+					if (!mDroppedLoot)
+						DropLoot();
+				}
 				DieNoLoot();
+			}
 			else
 			{
 				TrySpawnLevelAward();
@@ -10808,6 +10816,12 @@ void Zombie::StartMindControlled()
 	mApp->PlaySample(SOUND_MINDCONTROLLED);
 	const bool aWasCharmed = mMindControlled;
 	EgyptSandstormSystem::Remove(*this);
+	if (!aWasCharmed && mZombieType == ZombieType::ZOMBIE_YETI && mBoard && mApp && mApp->UsesRelayCombatRules())
+	{
+		mBoard->ReportRelayKill(this);
+		if (!mDroppedLoot)
+			DropLoot();
+	}
 	mMindControlled = true;
 	if (!aWasCharmed && mBoard && mApp && mApp->IsRelayScoreMode() && !mNoSunDrop)
 	{
@@ -11053,7 +11067,7 @@ void Zombie::EatZombie(Zombie* theZombie)
 
 bool Zombie::TrySpawnLevelAward()
 {
-	if (mApp->mRelay || mApp->mAugmentTestActive || mApp->IsAugmentTestLootBlocked())
+	if (mApp->mRelay || mApp->IsRelayRoomMatch() || mApp->mAugmentTestActive || mApp->IsAugmentTestLootBlocked())
 		return false;
 
 	if (!IsOnBoard() || mBoard->HasLevelAwardDropped() || mBoard->mLevelComplete || mDroppedLoot)
@@ -13665,6 +13679,8 @@ void Zombie::MowDown()
 			DropShield(0U);
 		}
 
+		if (mZombieType == ZombieType::ZOMBIE_YETI && !mMindControlled && mBoard)
+			mBoard->ReportRelayKill(this);
 		DieWithLoot();
 		return;
 	}
