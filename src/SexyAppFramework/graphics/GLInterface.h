@@ -37,6 +37,7 @@
 #include "misc/SexyMatrix.h"
 #include <memory>
 #include <span>
+#include <functional>
 
 class BattleLightingFrame;
 
@@ -282,6 +283,10 @@ private:
 		bool mUnavailable = false;
 	};
 	BattleLightmapResources mBattleLightmap;
+	BattleLightmapResources mPoolStrip;
+	GLuint mPoolProgram = 0;
+	bool PreparePoolStrip();
+	void ReleasePoolStrip();
 	struct BattleLightmapLight
 	{
 		float x = 0.0f;
@@ -355,6 +360,9 @@ public:
 	void					SetCursorPos(int theCursorX, int theCursorY);
 
 public:
+	// Each destination row owns an isolated horizontal slice of the 64px target.
+	void RenderPoolStrip(std::span<const Rect> rows, const Rect& clip, uint32_t tick, bool movingPlane,
+		const std::function<void(int)>& drawRows);
 	void					PushTransform(const SexyMatrix3 &theTransform, bool concatenate = true);
 	void					PopTransform();
 

@@ -85,9 +85,11 @@ static void TestBattleLightingDarkAgesAndGuards()
 {
 	uint8_t r = 0, g = 0, b = 0;
 
-	// Vanilla Night unchanged: (115, 130, 175)
+	// Classic night and fog have separate high-contrast ambient colors.
 	CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_2_NIGHT, 1.0f, r, g, b, 0));
-	CHECK(r == 115 && g == 130 && b == 175);
+	CHECK(r == 68 && g == 84 && b == 132);
+	CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_4_FOG, 1.0f, r, g, b, 0));
+	CHECK(r == 80 && g == 100 && b == 140);
 
 	// Dark Ages dedicated ambient: (145, 148, 195)
 	const uint8_t darkAges = MapThemeManager::ToUint8(MapTheme::DarkAges);
@@ -103,7 +105,7 @@ static void TestBattleLightingDarkAgesAndGuards()
 	CHECK(!BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_1_DAY, 1.0f, r, g, b, egypt));
 	CHECK(r == 255 && g == 255 && b == 255);
 
-	// Boss stage stays vanilla Night ambient even if mapTheme is passed
+	// Boss retains its own ambient even if mapTheme is passed
 	CHECK(BattleLightingFrame::GetLightmapAmbientColor(BackgroundType::BACKGROUND_6_BOSS, 1.0f, r, g, b, darkAges));
 	CHECK(r == 115 && g == 130 && b == 175);
 

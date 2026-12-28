@@ -30,6 +30,7 @@
 #include "System/LightningReed.h"
 #include "System/SnapdragonRules.h"
 #include "System/SnapdragonSideTable.h"
+#include "System/WeatherVfx.h"
 #include "../SexyAppFramework/imagelib/ImageLib.h"
 #include "Board.h"
 #include "Zombie.h"

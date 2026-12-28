@@ -14,6 +14,8 @@
 #include "System/RelaySyncEncoderV2.h"
 #include "System/ScoreModeRules.h"
 #include "System/SeedTrophyFrameStyle.h"
+#include "System/WeatherVfx.h"
+#include "System/PlantProjection.h"
 #include "Widget/RelaySlateUi.h"
 #include "Widget/RelayTombUi.h"
 #include "Widget/RelayDialog.h"
@@ -394,10 +396,9 @@ std::string Name(LawnApp& app, Kind k)
 static std::unique_ptr<GLImage> Fallback(std::string_view path)
 {
 	const bool dome = path.find("dome") != std::string_view::npos;
-	const bool flakes = path.find("snowflakes") != std::string_view::npos;
 	const bool icons = path.find("icons") != std::string_view::npos;
-	const int w = icons ? 384 : flakes ? 96 : 128;
-	const int h = icons ? 256 : flakes ? 96 : 128;
+	const int w = icons ? 384 : 128;
+	const int h = icons ? 256 : 128;
 	auto image = std::make_unique<GLImage>();
 	image->Create(w, h);
 	auto* pixels = image->GetBits();
@@ -405,7 +406,7 @@ static std::unique_ptr<GLImage> Fallback(std::string_view path)
 	for (int y = 0; y < h; ++y)
 		for (int x = 0; x < w; ++x)
 		{
-			const int cell = flakes ? 32 : 128;
+			const int cell = 128;
 			const float u = 2.f * (x % cell + .5f) / cell - 1.f;
 			const float v = 2.f * (y % cell + .5f) / cell - 1.f;
 			float opacity = 0;
@@ -415,7 +416,7 @@ static std::unique_ptr<GLImage> Fallback(std::string_view path)
 				color = 0x83ffcc;
 				opacity = std::clamp(1.f - std::abs(std::hypot(u, (v - .8f) / 1.7f) - .8f) * 6.f, 0.f, 1.f);
 			}
-			else if (icons || flakes)
+			else if (icons)
 			{
 				if (icons) color = 0xf5d76e;
 				opacity = std::clamp((.8f - std::hypot(u, v)) * (icons ? 6.f : 1.f), 0.f, 1.f);
@@ -545,6 +546,13 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 		draw.DrawImage(frost, Rect(0, 72, 800, 500), src);
 		return;
 	}
+	if (k == Kind::AcidRain)
+	{
+		const auto& clip = g->mClipRect;
+		draw.SetColor(Color(18, 63, 24, LawnEnvironment::AcidRainMaxAlpha));
+		draw.FillRect(int(std::floor(clip.mX - g->mTransX)) - 1, int(std::floor(clip.mY - g->mTransY)) - 1,
+			clip.mWidth + 2, clip.mHeight + 2);
+	}
 	if (app.mClientSettings.mReduceHighWaveEffects) return;
 	auto* sheet = Art(app, RainSheet);
 	if (!sheet) return;
@@ -576,14 +584,10 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 			Rect(frame.x, frame.y, frame.w, frame.h));
 	}
 }
-void Air(LawnApp& app, Graphics* g, Kind k, int phase)
+void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
 {
 	if (!app.mBoard || !Precipitation(k)) return;
 	const bool snow = Snow(k);
-	auto* image = Art(app, snow ? "assets/vfx/vfx_snowflakes_sheet_3x3.png" : RainSheet);
-	const bool fallback = !image;
-	if (!image && snow) image = IMAGE_ICE;
-	if (!image) return;
 	const bool low = app.mClientSettings.mReduceHighWaveEffects;
 #ifdef __ANDROID__
 	constexpr bool mobile = true;
@@ -592,25 +596,28 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase)
 #endif
 	const int count = Budget(snow, mobile, low, static_cast<int>(app.mClientSettings.mLightingMode)) /
 		(k == Kind::LightSnow ? 2 : 1);
+	if (snow)
+	{
+		LawnEnvironment::Snow visual{};
+		visual.phase = phase;
+		visual.fade = std::clamp(depth, 0, 30);
+		visual.reducedEffects = low;
+		WeatherVfx::DrawSnowfall(g, visual, count);
+		return;
+	}
+	auto* image = Art(app, RainSheet);
+	if (!image) return;
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	draw.SetFastStretch(false);
 	draw.SetLinearBlend(true);
-	const int w = image->GetWidth() / 3, h = image->GetHeight() / 3;
-	// Analytical positions avoid per-frame allocation and engine particle buckets.
 	for (int i = 0; i < count; ++i)
 	{
-		const int y = (i * 173 + phase * (snow ? 1 + i % 2 : 7 + i % 4)) % 640 - 30;
-		const int x = (i * 307 + 850 - y / 5 + (snow ? static_cast<int>(13 * std::sin(phase * 0.025 + i)) : 0)) % 820 - 10;
-		const int size = 7 + i % 8;
+		const int elapsed = i * 173 + phase * (7 + i % 4);
+		const int y = elapsed % 640 - 30;
+		const int x = (i * 307 + 850 - y / 5) % 820 - 10;
 		draw.SetColor(Color(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, 95 + i % 76));
-		if (snow)
-		{
-			const Rect src = fallback ? Rect(0, 0, w, h) : Rect(i % 3 * w, i / 3 % 3 * h, w, h);
-			draw.DrawImage(image, Rect(x, y, size, size), src);
-			continue;
-		}
-		const unsigned cycle = (i * 173 + phase * (7 + i % 4)) / 640;
+		const unsigned cycle = elapsed / 640;
 		const auto& frame = Streaks[((i + 161u * cycle) * 2654435769u) >> 30];
 		const int length = 24 + (i * 7) % 15;
 		draw.DrawImage(image, Rect(x, y, (length * frame.w + frame.h / 2) / frame.h, length),
@@ -11996,11 +12003,21 @@ LawnEnvironment::Rain Board::AcidRainVisual() const
 	return HasAcidRainMutator() ? LawnEnvironment::Rain{LawnEnvironment::AcidRainMaxAlpha, 1} : LawnEnvironment::Rain{};
 }
 
-void LawnEnvironment::DrawAcidRain(Graphics* g, const Rain& rain)
+void LawnEnvironment::DrawAcidRain(Graphics* g, const Rain& rain, RainLayer layer)
 {
-	// The intro decoder can still carry the legacy rain marker.
-	if (rain.shade && gLawnApp && gLawnApp->mBoard)
-		Weather::Air(*gLawnApp, g, Weather::Kind::AcidRain, gLawnApp->mBoard->mMainCounter % 36000);
+	// Compatibility adapter for the opening snapshot. Battle frames use Surface/Air directly.
+	if (!rain.shade || !gLawnApp || !gLawnApp->mBoard) return;
+	const int phase = gLawnApp->mBoard->mMainCounter % 36000;
+	if (layer == RainLayer::Air)
+	{
+		Weather::Air(*gLawnApp, g, Weather::Kind::AcidRain, phase);
+		return;
+	}
+	Weather::SurfaceGrid grid{rain.hasPool, rain.fullPool, rain.hasRoof, rain.frozenPool};
+	if (grid.pool)
+		for (int row = 0; row < 6; ++row)
+			if (Weather::FrozenRow(grid.full, row)) grid.water[row] = 0x1ff;
+	Weather::Surface(*gLawnApp, g, Weather::Kind::AcidRain, phase, 0, grid);
 }
 
 bool Board::IsGoldenSunflower(Plant* thePlant)
@@ -13665,6 +13682,7 @@ void Board::DrawBackdrop(Graphics* g)
 	if (StageHasPool() && !HasFrozenPool())
 	{
 		mApp->mPoolEffect->PoolEffectDraw(g, StageIsNight(), mApp->mPoolEffect->mPoolCounter, HasFullPool());
+
 	}
 	if (mTutorialState == TutorialState::TUTORIAL_LEVEL_1_PLANT_PEASHOOTER)
 	{
@@ -13681,21 +13699,6 @@ void Board::DrawBackdrop(Graphics* g)
 		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
-	if (Weather::Precipitation(Weather::Current(*this)))
-	{
-		Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
-		if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
-		{
-			for (int row = 0; row < 6; ++row)
-				for (int col = 0; col < 9; ++col)
-					if (IsPoolSquare(col, row)) grid.water[row] |= 1u << col;
-			for (auto* plant : mPlants)
-				if (plant->mSeedType == SEED_FLOWERPOT && !plant->mDead && plant->mPlantHealth > 0 &&
-					unsigned(plant->mRow) < 6 && unsigned(plant->mPlantCol) < 9 && !plant->NotOnGround())
-					grid.pots[plant->mRow] |= 1u << plant->mPlantCol;
-		}
-		Weather::Surface(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, grid);
-	}
 	if (HasWaterwayTracks())
 		DrawWaterwayTracks(g);
 	if (!mPotatoScorchFields.empty())
@@ -13973,7 +13976,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		mApp->mGameMode != GameMode::GAMEMODE_TREE_OF_WISDOM &&
 		mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_ZOMBIQUARIUM &&
 		!(mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None);
-	const bool aIsFullyDark = aIsLightning && aDarkAlpha == LawnEnvironment::LightningDarkAlpha && LightningLightCenters().empty();
+	const bool aIsFullyDark = aIsLightning && aDarkAlpha == LawnEnvironment::LightningDarkAlpha;
 	const bool aFullRequested = mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
 	const bool aUseFullLightmap = aLightingActive && !StageHasFog() &&
 		BattleLightingFrame::ShouldUseLightmap(aFullRequested, aReduceEffects, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha);
@@ -14022,6 +14025,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			if (aCoin->mDead)
 				continue;
 			AddGameObjectRenderItemCoin(aRenderList, RenderObjectType::RENDER_ITEM_COIN, aCoin);
+			if (aCoin->IsSun() && !aCoin->mIsBeingCollected)
+				aRenderList.back().mZPos = MakeRenderOrder(RENDER_LAYER_TOP, 0, -4);
 		}
 	}
 	{
@@ -14064,6 +14069,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				continue;
 			AddGameObjectRenderItemProjectile(aRenderList, RenderObjectType::RENDER_ITEM_PROJECTILE, aProjectile);
 
+			if ((StageHasPool() || HasFullPool()) && !HasFrozenPool() &&
+				PlantProjectionScene::ShotOverWater(aProjectile->mProjectileType, aProjectile->mPosX, aProjectile->mShadowY, HasFullPool()))
+				continue;
 			if (aReduceEffects &&
 				aProjectile->mProjectileType != ProjectileType::PROJECTILE_COBBIG &&
 				aProjectile->mProjectileType != ProjectileType::PROJECTILE_MELON &&
@@ -14090,6 +14098,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	{
 		for (PvzpParticleSystem* aParticle : mApp->mEffectSystem->mParticleHolder->mParticleSystems)
 		{
+			// The native lantern emits two spinning rings above fog. Use the radial light exclusively.
+			if (aCollectGlows && aParticle->mEffectType == PARTICLE_LANTERN_SHINE)
+				continue;
 			if (aParticle->mDead || (HasFrozenPool() && aParticle->mEffectType == PARTICLE_POOL_SPARKLY))
 				continue;
 			if (!aParticle->mIsAttachment)
@@ -14231,15 +14242,16 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	}
 	auto aLightningOverlay = aRenderList.end();
 	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
-	if (aDarkAlpha >= 0 || aSnow)
+	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)))
 	{
 		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
-		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [aSnow](const RenderItem& item) {
+		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [](const RenderItem& item) {
 			switch (item.mRenderObjectType)
 			{
 			case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
-				return !aSnow;
+				return false;
 			case RenderObjectType::RENDER_ITEM_COIN:
+				return item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
 			case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
 			case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
 			case RenderObjectType::RENDER_ITEM_COIN_BANK:
@@ -14254,6 +14266,231 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 #if PVZ_PERF_PROBE
 	aCollectSortTimer.reset();
 #endif
+
+	// Finish the visible light budget once. No sprite draw may append to this table.
+	if (aCollectGlows)
+	{
+		for (const auto& item : aRenderList)
+		{
+			switch (item.mRenderObjectType)
+			{
+			case RENDER_ITEM_PLANT:
+			{
+				Plant* aPlant = item.mPlant;
+				if (aPlant->mVisible && !aPlant->mSquished && aPlant->IsInPlay() && !aPlant->IsBurningToAsh())
+				{
+					const auto seed = aPlant->mSeedType == SEED_IMITATER ? aPlant->mImitaterType : aPlant->mSeedType;
+					mBattleLighting.SubmitPlant(seed, aPlant->mX, aPlant->mY + SnowSlideOffset(aPlant),
+						aSceneGlowScale, aMinLightPriority, aPlant->mIsAsleep, aPlant->mState == STATE_SUNSHROOM_SMALL,
+						seed == SEED_SNAPDRAGON && aPlant->IsSnapdragonBurstReady());
+				}
+				break;
+			}
+			case RENDER_ITEM_ZOMBIE:
+			{
+				Zombie* aZombie = item.mZombie;
+				const float anOpacity = thePanoramic && aZombie->IsOnBoard() ? GLInterface::StreetOpacity(aZombie->mPosX) : 1.f;
+				const float offset = SnowSlideOffset(aZombie);
+				if (aZombie->mZombieType == ZombieType::ZOMBIE_EXPLORER &&
+					aZombie->mExplorer.lit && aZombie->mVisible && !aZombie->IsDeadOrDying() &&
+					!aZombie->mIsBlindBox && !aZombie->mBlowingAway)
+				{
+					const float aSpawnFade = static_cast<float>(aZombie->GetWidescreenSpawnFadeAlpha()) / 255.0f;
+					const float aDeathFade = aZombie->mZombieFade >= 0
+						? std::clamp(static_cast<float>(aZombie->mZombieFade) / 10.0f, 0.0f, 1.0f)
+						: 1.0f;
+					const float aTotalOpacity = anOpacity * aSpawnFade * aDeathFade;
+					if (aTotalOpacity > 0.01f)
+					{
+						float aTorchX = aZombie->mPosX + (aZombie->mMindControlled ? 85.0f : 22.0f);
+						float aTorchY = aZombie->mPosY + 56.0f + offset;
+						if (Reanimation* aBody = mApp->ReanimationTryToGet(aZombie->mBodyReanimID);
+							aBody && aBody->mReanimationType == ReanimationType::REANIM_EXPLORER &&
+							!aBody->TrackExists("anim_head1"))
+						{
+							const float aDir = aZombie->mMindControlled ? 36.0f : -36.0f;
+							aTorchX = aBody->mOverlayMatrix.m02 + aDir * aZombie->mScaleZombie;
+							aTorchY = aBody->mOverlayMatrix.m12 - 62.0f * aZombie->mScaleZombie + offset;
+						}
+						mBattleLighting.Submit({
+							aTorchX, aTorchY, 100.0f, 255, 155, 50,
+							0.36f * aSceneGlowScale * aTotalOpacity, 4, BattleLightCategory::ExplorerTorch
+						});
+					}
+				}
+				break;
+			}
+			case RENDER_ITEM_PROJECTILE:
+			{
+				Projectile* aProjectile = item.mProjectile;
+				const float anOpacity = thePanoramic ? GLInterface::ProjectileEdgeOpacity(aProjectile->mPosX) : 1.f;
+				if (2 >= aMinLightPriority && aProjectile->mVisible)
+				{
+					if (aProjectile->mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
+					{
+						mBattleLighting.SubmitFire(aProjectile->mPosX + 18, aProjectile->mPosY + aProjectile->mPosZ + 14,
+							aProjectile->mShadowY, aProjectile->mVelX, aProjectile->mIsBigPea || aProjectile->IsBarragePea(),
+							aProjectile->mIsBlueFire, aSceneGlowScale * anOpacity);
+					}
+					else if (aProjectile->IsIceLance() ||
+						aProjectile->mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
+						aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
+					{
+						const float aX = aProjectile->IsIceLance()
+							? (static_cast<float>(aProjectile->mX) + 24.0f)
+							: (aProjectile->mPosX + (aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON ? 22.0f : 14.0f));
+						const float aY = aProjectile->IsIceLance()
+							? (static_cast<float>(aProjectile->mY) + 18.0f)
+							: (aProjectile->mPosY + aProjectile->mPosZ + (aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON ? 22.0f : 14.0f));
+						mBattleLighting.Submit({
+							aX, aY, 62.0f, 100, 210, 255,
+							0.24f * aSceneGlowScale * anOpacity, 2, BattleLightCategory::IceProjectile
+						});
+					}
+				}
+				break;
+			}
+			case RENDER_ITEM_COIN:
+			{
+				Coin* coin = item.mCoin;
+				if (coin->mVisible && coin->IsSun() && !coin->mIsBeingCollected)
+					mBattleLighting.SubmitSun(coin->mType, coin->mPosX + coin->mWidth * 0.5f,
+						coin->mPosY + coin->mHeight * 0.5f, coin->mScale,
+						aSceneGlowScale * (coin->mFadeCount > 0 ? std::min(1.f, coin->mFadeCount / 15.f) : 1.f));
+				break;
+			}
+			default: break;
+			}
+		}
+		if (Zombie* aBoss = GetBossZombie(); aBoss && !aBoss->mDead)
+		{
+			for (const auto& aBall : aBoss->mBossFireballs)
+			{
+				if (Reanimation* aBallReanim = mApp->ReanimationTryToGet(aBall.reanimId);
+					aBallReanim && !aBallReanim->mDead)
+				{
+					mBattleLighting.Submit({
+						aBallReanim->mOverlayMatrix.m02 + 95.0f,
+						aBallReanim->mOverlayMatrix.m12 + 135.0f,
+						130.0f,
+						static_cast<uint8_t>(aBall.isFire ? 255 : 90),
+						static_cast<uint8_t>(aBall.isFire ? 110 : 200),
+						static_cast<uint8_t>(aBall.isFire ? 35 : 255),
+						0.42f * aSceneGlowScale,
+						5,
+						aBall.isFire ? BattleLightCategory::BossFireball : BattleLightCategory::BossIceball
+					});
+				}
+			}
+		}
+		for (const LightningArcVfx& anArc : mLightningArcs)
+		{
+			if (anArc.timer <= 0 || anArc.maxTimer <= 0)
+				continue;
+			const float aArcFade = std::clamp(static_cast<float>(anArc.timer) / static_cast<float>(anArc.maxTimer), 0.0f, 1.0f);
+			const bool aSkyRing = anArc.color.mRed == 130 && anArc.color.mGreen == 250 && anArc.color.mBlue == 255 && anArc.maxTimer == 18;
+			if (aSkyRing)
+			{
+				mBattleLighting.Submit({
+					anArc.x1, anArc.y1, 90.0f, 110, 225, 255,
+					0.34f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
+				});
+			}
+			else
+			{
+				const float aMidX = 0.5f * (anArc.x1 + anArc.x2);
+				const float aMidY = 0.5f * (anArc.y1 + anArc.y2);
+				mBattleLighting.Submit({
+					aMidX, aMidY, 90.0f, 110, 225, 255,
+					0.34f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
+				});
+				mBattleLighting.Submit({
+					anArc.x1, anArc.y1, 78.0f, 110, 225, 255,
+					0.26f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
+				});
+				mBattleLighting.Submit({
+					anArc.x2, anArc.y2, 78.0f, 110, 225, 255,
+					0.26f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
+				});
+			}
+		}
+		for (const auto& aWave : mPeaShockwaves)
+		{
+			if (const int aRadius = aWave.DrawRadius(mMainCounter); aRadius > 0)
+			{
+				const Color aCol = aWave.DrawColor(mMainCounter);
+				const float aWaveFade = std::clamp(static_cast<float>(aCol.mAlpha) / 255.0f, 0.0f, 1.0f);
+				const bool aHasRgb = (aCol.mRed | aCol.mGreen | aCol.mBlue) != 0;
+				mBattleLighting.Submit({
+					static_cast<float>(aWave.x),
+					static_cast<float>(aWave.y),
+					std::max(85.0f, static_cast<float>(aRadius)),
+					static_cast<uint8_t>(aHasRgb ? aCol.mRed : 120),
+					static_cast<uint8_t>(aHasRgb ? aCol.mGreen : 235),
+					static_cast<uint8_t>(aHasRgb ? aCol.mBlue : 255),
+					0.30f * aSceneGlowScale * aWaveFade,
+					3,
+					BattleLightCategory::PeaShockwave
+				});
+			}
+		}
+		if (aUseFullLightmap && IsRelayZombossStage())
+		{
+			const auto& aBoss = ActiveBossInfo();
+			const float aWarnIntensity = 0.85f * aFadeAlpha;
+			if (aBoss.action == 1 && aBoss.actionCol == 0 && aBoss.actionRow >= 0 && aBoss.actionRow < 5)
+			{
+				const int r = aBoss.actionRow;
+				for (int c = 0; c <= 8; c += 2)
+				{
+					mBattleLighting.Submit({
+						static_cast<float>(GridToPixelX(c, r) + LAWN_TILE_WIDTH / 2),
+						static_cast<float>(GridToPixelY(c, r) + 42),
+						195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+					});
+				}
+			}
+			else if (aBoss.action == 3)
+			{
+				const int r0 = std::max(0, aBoss.actionRow);
+				const int r1 = std::min(4, aBoss.actionRow + 1);
+				if (r0 <= r1)
+				{
+					const float yLeft = 0.5f * static_cast<float>(GridToPixelY(5, r0) + GridToPixelY(6, r1)) + 42.0f;
+					const float yRight = 0.5f * static_cast<float>(GridToPixelY(7, r0) + GridToPixelY(8, r1)) + 42.0f;
+					mBattleLighting.Submit({
+						0.5f * static_cast<float>(GridToPixelX(5, r0) + GridToPixelX(6, r0)) + LAWN_TILE_WIDTH * 0.5f,
+						yLeft, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+					});
+					mBattleLighting.Submit({
+						0.5f * static_cast<float>(GridToPixelX(7, r0) + GridToPixelX(8, r0)) + LAWN_TILE_WIDTH * 0.5f,
+						yRight, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+					});
+				}
+			}
+			else if (aBoss.action == 5)
+			{
+				const int rvCol = std::clamp(aBoss.actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
+				const int r0 = std::max(0, aBoss.actionRow);
+				const int r1 = std::min(4, aBoss.actionRow + 1);
+				if (r0 <= r1)
+				{
+					const float yLeft = 0.5f * static_cast<float>(GridToPixelY(rvCol, r0) + GridToPixelY(rvCol, r1)) + 42.0f;
+					const float yRight = 0.5f * static_cast<float>(GridToPixelY(rvCol + 2, r0) + GridToPixelY(rvCol + 2, r1)) + 42.0f;
+					mBattleLighting.Submit({
+						static_cast<float>(GridToPixelX(rvCol, r0)) + LAWN_TILE_WIDTH * 0.65f,
+						yLeft, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+					});
+					mBattleLighting.Submit({
+						static_cast<float>(GridToPixelX(rvCol + 2, r0)) + LAWN_TILE_WIDTH * 0.35f,
+						yRight, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+					});
+				}
+			}
+		}
+		mBattleLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(aUseFullLightmap, aReduceEffects),
+			!aReduceEffects && !aIsLightning && (mBackground == BACKGROUND_2_NIGHT || mBackground == BACKGROUND_4_FOG), mMainCounter);
+	}
 
 	PVZ_PERF_SCOPE(aPerfLoop, curFrame.loopTotalNs);
 	for (auto it = aRenderList.begin(); it != aRenderList.end(); ++it)
@@ -14279,6 +14516,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			switch (aRenderItem.mRenderObjectType)
 			{
 			case RenderObjectType::RENDER_ITEM_COIN:
+				if (aRenderItem.mCoin->IsSun() && !aRenderItem.mCoin->mIsBeingCollected) break;
+				[[fallthrough]];
 			case RenderObjectType::RENDER_ITEM_COIN_BANK:
 			case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
 			case RenderObjectType::RENDER_ITEM_TOP_UI:
@@ -14308,68 +14547,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				aPlant->Draw(&aPlantGraphics);
 				aPlant->EndDraw(&aPlantGraphics);
 			}
-			if (aCollectGlows && aPlant->mVisible && !aPlant->mSquished && aPlant->IsInPlay())
-			{
-				switch (aPlant->mSeedType)
-				{
-				case SeedType::SEED_TORCHWOOD:
-					mBattleLighting.Submit({
-						static_cast<float>(aPlant->mX) + 38.0f,
-						static_cast<float>(aPlant->mY) + 34.0f + aSlideOffset,
-						115.0f, 255, 145, 45, 0.38f * aSceneGlowScale, 5, BattleLightCategory::Torchwood
-					});
-					break;
-				case SeedType::SEED_PLANTERN:
-					mBattleLighting.Submit({
-						static_cast<float>(aPlant->mX) + 40.0f,
-						static_cast<float>(aPlant->mY) + 38.0f + aSlideOffset,
-						135.0f, 255, 220, 120, 0.26f * aSceneGlowScale, 5, BattleLightCategory::Plantern
-					});
-					break;
-				case SeedType::SEED_LIGHTNING_REED:
-					if (1 >= aMinLightPriority)
-					{
-						mBattleLighting.Submit({
-							static_cast<float>(aPlant->mX) + 40.0f,
-							static_cast<float>(aPlant->mY) + 34.0f + aSlideOffset,
-							70.0f, 100, 215, 255, 0.20f * aSceneGlowScale, 1, BattleLightCategory::LightningReed
-						});
-					}
-					break;
-				case SeedType::SEED_SNAPDRAGON:
-				{
-					const bool aBurstReady = aPlant->IsSnapdragonBurstReady();
-					const uint8_t aPriority = aBurstReady ? 2u : 1u;
-					if (aPriority >= aMinLightPriority)
-					{
-						mBattleLighting.Submit({
-							static_cast<float>(aPlant->mX) + 42.0f,
-							static_cast<float>(aPlant->mY) + 34.0f + aSlideOffset,
-							aBurstReady ? 110.0f : 68.0f, 255u, static_cast<uint8_t>(aBurstReady ? 150u : 135u), 45u,
-							(aBurstReady ? 0.32f : 0.18f) * aSceneGlowScale, aPriority, BattleLightCategory::Torchwood
-						});
-					}
-					break;
-				}
-				case SeedType::SEED_SUNFLOWER:
-				case SeedType::SEED_TWINSUNFLOWER:
-				case SeedType::SEED_PRIMAL_SUNFLOWER:
-				case SeedType::SEED_SUNSHROOM:
-					if (1 >= aMinLightPriority && !aPlant->mIsAsleep)
-					{
-						const float aSunRadius = (aPlant->mSeedType == SeedType::SEED_SUNSHROOM &&
-							aPlant->mState == PlantState::STATE_SUNSHROOM_SMALL) ? 45.0f : 65.0f;
-						mBattleLighting.Submit({
-							static_cast<float>(aPlant->mX) + 38.0f,
-							static_cast<float>(aPlant->mY) + 42.0f + aSlideOffset,
-							aSunRadius, 255, 215, 95, 0.18f * aSceneGlowScale, 1, BattleLightCategory::SunPlant
-						});
-					}
-					break;
-				default:
-					break;
-				}
-			}
+
 			break;
 		}
 
@@ -14427,33 +14605,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				aZombie->EndDraw(&aDraw);
 			}
 			EgyptSandstormSystem::DrawBound(*aZombie, aDraw, true);
-			if (aCollectGlows && aZombie->mZombieType == ZombieType::ZOMBIE_EXPLORER &&
-				aZombie->mExplorer.lit && aZombie->mVisible && !aZombie->IsDeadOrDying() &&
-				!aZombie->mIsBlindBox && !aZombie->mBlowingAway)
-			{
-				const float aSpawnFade = static_cast<float>(aZombie->GetWidescreenSpawnFadeAlpha()) / 255.0f;
-				const float aDeathFade = aZombie->mZombieFade >= 0
-					? std::clamp(static_cast<float>(aZombie->mZombieFade) / 10.0f, 0.0f, 1.0f)
-					: 1.0f;
-				const float aTotalOpacity = anOpacity * aSpawnFade * aDeathFade;
-				if (aTotalOpacity > 0.01f)
-				{
-					float aTorchX = aZombie->mPosX + (aZombie->mMindControlled ? 85.0f : 22.0f);
-					float aTorchY = aZombie->mPosY + 56.0f + offset;
-					if (Reanimation* aBody = mApp->ReanimationTryToGet(aZombie->mBodyReanimID);
-						aBody && aBody->mReanimationType == ReanimationType::REANIM_EXPLORER &&
-						!aBody->TrackExists("anim_head1"))
-					{
-						const float aDir = aZombie->mMindControlled ? 36.0f : -36.0f;
-						aTorchX = aBody->mOverlayMatrix.m02 + aDir * aZombie->mScaleZombie;
-						aTorchY = aBody->mOverlayMatrix.m12 - 62.0f * aZombie->mScaleZombie + offset;
-					}
-					mBattleLighting.Submit({
-						aTorchX, aTorchY, 100.0f, 255, 155, 50,
-						0.36f * aSceneGlowScale * aTotalOpacity, 4, BattleLightCategory::ExplorerTorch
-					});
-				}
-			}
+
 			break;
 		}
 
@@ -14495,10 +14647,11 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		case RenderObjectType::RENDER_ITEM_COIN:
 		{
 			Coin* aCoin = aRenderItem.mCoin;
-			if (aCoin->BeginDraw(theHud))
+			auto* target = aCoin->IsSun() && !aCoin->mIsBeingCollected ? g : theHud;
+			if (aCoin->BeginDraw(target))
 			{
-				aCoin->Draw(theHud);
-				aCoin->EndDraw(theHud);
+				aCoin->Draw(target);
+				aCoin->EndDraw(target);
 			}
 			break;
 		}
@@ -14515,40 +14668,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				aProjectile->Draw(g, aPeaSpritesLeft);
 				aProjectile->EndDraw(g);
 			}
-			if (aCollectGlows && 2 >= aMinLightPriority && aProjectile->mVisible)
-			{
-				if (aProjectile->mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
-				{
-					const auto* aFire = FindReanimAttachment(aProjectile->mAttachmentID);
-					if (!aFire)
-						break;
-					const auto& aMatrix = aFire->mOverlayMatrix;
-					const float aRadius = aProjectile->mIsBigPea || aProjectile->IsBarragePea() ? 82.0f : 68.0f;
-					const uint8_t aR = aProjectile->mIsBlueFire ? 90 : 255;
-					const uint8_t aG = aProjectile->mIsBlueFire ? 175 : 130;
-					const uint8_t aB = aProjectile->mIsBlueFire ? 255 : 40;
-					mBattleLighting.Submit({
-						aMatrix.m02 + Projectile::FirePeaPivotX * aMatrix.m00,
-						aMatrix.m12 + Projectile::FirePeaPivotY * aMatrix.m11,
-						aRadius, aR, aG, aB, 0.30f * aSceneGlowScale * anOpacity, 2, BattleLightCategory::FirePea
-					});
-				}
-				else if (aProjectile->IsIceLance() ||
-					aProjectile->mProjectileType == ProjectileType::PROJECTILE_SNOWPEA ||
-					aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
-				{
-					const float aX = aProjectile->IsIceLance()
-						? (static_cast<float>(aProjectile->mX) + 24.0f)
-						: (aProjectile->mPosX + (aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON ? 22.0f : 14.0f));
-					const float aY = aProjectile->IsIceLance()
-						? (static_cast<float>(aProjectile->mY) + 18.0f)
-						: (aProjectile->mPosY + aProjectile->mPosZ + (aProjectile->mProjectileType == ProjectileType::PROJECTILE_WINTERMELON ? 22.0f : 14.0f));
-					mBattleLighting.Submit({
-						aX, aY, 62.0f, 100, 210, 255,
-						0.24f * aSceneGlowScale * anOpacity, 2, BattleLightCategory::IceProjectile
-					});
-				}
-			}
+
 			break;
 		}
 
@@ -14623,6 +14743,82 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			DrawBackdrop(g);
 			if (aLightingActive && !aUseFullLightmap)
 				mBattleLighting.DrawEnvironmentTint(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
+			{
+				PlantProjectionScene scene(mBattleLighting);
+				const bool project = aCollectGlows && !aReduceEffects && !aIsLightning;
+				const bool pool = StageHasPool(), full = HasFullPool(), frozen = HasFrozenPool();
+				for (Plant* p : mPlants)
+				{
+					if (p->mDead || !p->mVisible || p->mSquished || !p->IsInPlay() || p->IsBurningToAsh() ||
+						p->mOnBungeeState != PlantOnBungeeState::NOT_ON_BUNGEE ||
+						p->mPlantCol < 0 || p->mPlantCol >= MAX_GRID_SIZE_X || p->mRow < 0 || p->mRow >= MAX_GRID_SIZE_Y)
+						continue;
+					const auto seed = p->mSeedType == SEED_IMITATER ? p->mImitaterType : p->mSeedType;
+					if (seed == SEED_NONE || (!project && seed != SEED_LILYPAD) || Plant::IsFlying(seed)) continue;
+					const float slide = SnowSlideOffset(p);
+					if (seed == SEED_LILYPAD && !frozen && IsPoolSquare(p->mPlantCol, p->mRow))
+						scene.AddLily(p->mX + 40, p->mY + slide + PlantDrawHeightOffset(this, p, seed, p->mPlantCol, p->mRow) + 56,
+							p->mPlantCol, p->mRow);
+					if (!project || seed == SEED_LILYPAD || p->mBodyReanimID == REANIMATIONID_NULL) continue;
+					scene.Add(seed, p->mRow, p->mX, p->mY + slide,
+						PlantDrawHeightOffset(this, p, seed, p->mPlantCol, p->mRow), !frozen && IsPoolSquare(p->mPlantCol, p->mRow),
+						[p, slide](Graphics& layer, const ReanimProjection& projection) {
+							layer.Translate(p->mX, p->mY + slide);
+							for (const auto id : {p->mBodyReanimID, p->mHeadReanimID, p->mHeadReanimID2, p->mHeadReanimID3})
+								if (id != REANIMATIONID_NULL)
+									if (auto* rig = p->mApp->ReanimationTryToGet(id))
+										rig->DrawProjectedGroup(&layer, projection);
+						});
+				}
+				if (project && (pool || full) && !frozen)
+				{
+					for (Projectile* shot : mProjectiles)
+					{
+						if (scene.ShotsFull()) break;
+						if (!shot->mDead && shot->mVisible)
+							scene.AddShot(shot->mProjectileType, shot->mPosX, shot->mShadowY, shot->mPosZ, shot->mVelX,
+								shot->mIsBigPea || shot->IsBarragePea(), shot->mIsBlueFire, full);
+					}
+					for (Zombie* z : mZombies)
+					{
+						if (scene.WakesFull()) break;
+						if (!z->mInPool || !z->mVisible || z->mDead || z->IsDeadOrDying() || z->mBlowingAway ||
+							z->mIsBlindBox || z->mAltitude >= 5 || (z->mZombieType == ZOMBIE_SNORKEL && !z->mIsEating))
+							continue;
+						ZombieDrawPosition pos;
+						z->GetDrawPos(pos);
+						const float x = z->mX + pos.mImageOffsetX + z->GetKnockbackDrawOffset() + 65.0f * z->mScaleZombie;
+						// Same waterline as Zombie::DrawReanim. Do not mirror submerged legs.
+						const float y = z->mY + pos.mImageOffsetY + pos.mBodyY - pos.mClipHeight + 113.0f;
+						scene.AddSwimmer(z->mZombieType, z->mRow, x, y, z->mAltitude, z->mIsEating, full,
+							[z](Graphics& layer, const ReanimProjection& projection) {
+								if (auto* body = z->mApp->ReanimationTryToGet(z->mBodyReanimID))
+								{
+									layer.Translate(z->mX + z->GetKnockbackDrawOffset(), z->mY);
+									body->DrawProjectedGroup(&layer, projection);
+								}
+							});
+					}
+				}
+				const bool darkScene = StageIsNight() || mBackground == BACKGROUND_6_BOSS;
+				scene.DrawWater(*g, darkScene, pool, full, frozen, mMainCounter, project, aReduceEffects);
+				if (Weather::Precipitation(Weather::Current(*this)))
+				{
+					Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
+					if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
+					{
+						for (int row = 0; row < 6; ++row)
+							for (int col = 0; col < 9; ++col)
+								if (IsPoolSquare(col, row)) grid.water[row] |= 1u << col;
+						for (auto* plant : mPlants)
+							if (plant->mSeedType == SEED_FLOWERPOT && !plant->mDead && plant->mPlantHealth > 0 &&
+								unsigned(plant->mRow) < 6 && unsigned(plant->mPlantCol) < 9 && !plant->NotOnGround())
+								grid.pots[plant->mRow] |= 1u << plant->mPlantCol;
+					}
+					Weather::Surface(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, grid);
+				}
+				scene.DrawGround(*g, darkScene, pool, full, frozen, project, aReduceEffects);
+			}
 			if (mApp->mGameScene == SCENE_PLAYING)
 				DrawRelayZombossWarnings(g);
 			DrawElementMist(g);
@@ -14673,133 +14869,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			PVZ_PERF_SCOPE(aPerfLightingBlock, curFrame.lightingBlockNs);
 			if (aCollectGlows)
 			{
-				if (Zombie* aBoss = GetBossZombie(); aBoss && !aBoss->mDead)
-				{
-					for (const auto& aBall : aBoss->mBossFireballs)
-					{
-						if (Reanimation* aBallReanim = mApp->ReanimationTryToGet(aBall.reanimId);
-							aBallReanim && !aBallReanim->mDead)
-						{
-							mBattleLighting.Submit({
-								aBallReanim->mOverlayMatrix.m02 + 95.0f,
-								aBallReanim->mOverlayMatrix.m12 + 135.0f,
-								130.0f,
-								static_cast<uint8_t>(aBall.isFire ? 255 : 90),
-								static_cast<uint8_t>(aBall.isFire ? 110 : 200),
-								static_cast<uint8_t>(aBall.isFire ? 35 : 255),
-								0.42f * aSceneGlowScale,
-								5,
-								aBall.isFire ? BattleLightCategory::BossFireball : BattleLightCategory::BossIceball
-							});
-						}
-					}
-				}
-				for (const LightningArcVfx& anArc : mLightningArcs)
-				{
-					if (anArc.timer <= 0 || anArc.maxTimer <= 0)
-						continue;
-					const float aArcFade = std::clamp(static_cast<float>(anArc.timer) / static_cast<float>(anArc.maxTimer), 0.0f, 1.0f);
-					const bool aSkyRing = anArc.color.mRed == 130 && anArc.color.mGreen == 250 && anArc.color.mBlue == 255 && anArc.maxTimer == 18;
-					if (aSkyRing)
-					{
-						mBattleLighting.Submit({
-							anArc.x1, anArc.y1, 90.0f, 110, 225, 255,
-							0.34f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
-						});
-					}
-					else
-					{
-						const float aMidX = 0.5f * (anArc.x1 + anArc.x2);
-						const float aMidY = 0.5f * (anArc.y1 + anArc.y2);
-						mBattleLighting.Submit({
-							aMidX, aMidY, 90.0f, 110, 225, 255,
-							0.34f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
-						});
-						mBattleLighting.Submit({
-							anArc.x1, anArc.y1, 78.0f, 110, 225, 255,
-							0.26f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
-						});
-						mBattleLighting.Submit({
-							anArc.x2, anArc.y2, 78.0f, 110, 225, 255,
-							0.26f * aSceneGlowScale * aArcFade, 4, BattleLightCategory::LightningArc
-						});
-					}
-				}
-				for (const auto& aWave : mPeaShockwaves)
-				{
-					if (const int aRadius = aWave.DrawRadius(mMainCounter); aRadius > 0)
-					{
-						const Color aCol = aWave.DrawColor(mMainCounter);
-						const float aWaveFade = std::clamp(static_cast<float>(aCol.mAlpha) / 255.0f, 0.0f, 1.0f);
-						const bool aHasRgb = (aCol.mRed | aCol.mGreen | aCol.mBlue) != 0;
-						mBattleLighting.Submit({
-							static_cast<float>(aWave.x),
-							static_cast<float>(aWave.y),
-							std::max(85.0f, static_cast<float>(aRadius)),
-							static_cast<uint8_t>(aHasRgb ? aCol.mRed : 120),
-							static_cast<uint8_t>(aHasRgb ? aCol.mGreen : 235),
-							static_cast<uint8_t>(aHasRgb ? aCol.mBlue : 255),
-							0.30f * aSceneGlowScale * aWaveFade,
-							3,
-							BattleLightCategory::PeaShockwave
-						});
-					}
-				}
-				if (aUseFullLightmap && IsRelayZombossStage())
-				{
-					const auto& aBoss = ActiveBossInfo();
-					const float aWarnIntensity = 0.85f * aFadeAlpha;
-					if (aBoss.action == 1 && aBoss.actionCol == 0 && aBoss.actionRow >= 0 && aBoss.actionRow < 5)
-					{
-						const int r = aBoss.actionRow;
-						for (int c = 0; c <= 8; c += 2)
-						{
-							mBattleLighting.Submit({
-								static_cast<float>(GridToPixelX(c, r) + LAWN_TILE_WIDTH / 2),
-								static_cast<float>(GridToPixelY(c, r) + 42),
-								195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
-							});
-						}
-					}
-					else if (aBoss.action == 3)
-					{
-						const int r0 = std::max(0, aBoss.actionRow);
-						const int r1 = std::min(4, aBoss.actionRow + 1);
-						if (r0 <= r1)
-						{
-							const float yLeft = 0.5f * static_cast<float>(GridToPixelY(5, r0) + GridToPixelY(6, r1)) + 42.0f;
-							const float yRight = 0.5f * static_cast<float>(GridToPixelY(7, r0) + GridToPixelY(8, r1)) + 42.0f;
-							mBattleLighting.Submit({
-								0.5f * static_cast<float>(GridToPixelX(5, r0) + GridToPixelX(6, r0)) + LAWN_TILE_WIDTH * 0.5f,
-								yLeft, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
-							});
-							mBattleLighting.Submit({
-								0.5f * static_cast<float>(GridToPixelX(7, r0) + GridToPixelX(8, r0)) + LAWN_TILE_WIDTH * 0.5f,
-								yRight, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
-							});
-						}
-					}
-					else if (aBoss.action == 5)
-					{
-						const int rvCol = std::clamp(aBoss.actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
-						const int r0 = std::max(0, aBoss.actionRow);
-						const int r1 = std::min(4, aBoss.actionRow + 1);
-						if (r0 <= r1)
-						{
-							const float yLeft = 0.5f * static_cast<float>(GridToPixelY(rvCol, r0) + GridToPixelY(rvCol, r1)) + 42.0f;
-							const float yRight = 0.5f * static_cast<float>(GridToPixelY(rvCol + 2, r0) + GridToPixelY(rvCol + 2, r1)) + 42.0f;
-							mBattleLighting.Submit({
-								static_cast<float>(GridToPixelX(rvCol, r0)) + LAWN_TILE_WIDTH * 0.65f,
-								yLeft, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
-							});
-							mBattleLighting.Submit({
-								static_cast<float>(GridToPixelX(rvCol + 2, r0)) + LAWN_TILE_WIDTH * 0.35f,
-								yRight, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
-							});
-						}
-					}
-				}
-				mBattleLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(aUseFullLightmap, aReduceEffects));
 				if (aUseFullLightmap)
 					mBattleLighting.CompositeLightmapAndGlows(g, mBackground, aIsLightning, aIsFullyDark, aIsTimeStop, aFadeAlpha, aLightingMapTheme);
 				else
@@ -14809,7 +14878,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				for (auto* plant : mPlants)
 					if (UmbrellaWear::Available(*this, plant))
 						Weather::Dome(*mApp, g, plant->mX, plant->mY, mMainCounter % 36000);
-			Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000);
+			if (Weather::Precipitation(Weather::Current(*this)))
+				Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth);
 			break;
 		}
 
@@ -14817,7 +14887,7 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		{
 			PVZ_PERF_SCOPE(aPerfHudHealth, curFrame.hudInLoopNs);
 			DrawHealthBars(theHud);
-			// Let the actual moving fog and cleared cells mask inspection values too.
+			// Attached HUD stays above world lighting and weather.
 			if (StageHasFog() && mPendingHudHover.active && !mPendingHudHover.isPlantCell)
 			{
 				BattleHud::DrawHoverTooltip(theHud, mPendingHudHover, mWidth, mHeight);
@@ -18730,18 +18800,6 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 	}
 }
 
-static void DrawSnowOval(Graphics& g, int x, int y, float rx, float ry, const Color& color)
-{
-	static const std::array<Point, 12> outline{Point(100, 0), Point(87, 50), Point(50, 87), Point(0, 100),
-		Point(-50, 87), Point(-87, 50), Point(-100, 0), Point(-87, -50), Point(-50, -87),
-		Point(0, -100), Point(50, -87), Point(87, -50)};
-	std::array<Point, outline.size()> vertices;
-	for (size_t i = 0; i < outline.size(); ++i)
-		vertices[i] = Point(x + FloatRoundToInt(outline[i].mX * rx / 100), y + FloatRoundToInt(outline[i].mY * ry / 100));
-	g.SetColor(color);
-	g.PolyFillAA(vertices.data(), static_cast<int>(vertices.size()), true);
-}
-
 static void DrawFrozenPool(Graphics& g, bool night)
 {
 	// Use the vanilla still-water footprint. Its coordinates already exclude the stone coping.
@@ -18845,29 +18903,7 @@ void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const S
 
 void LawnEnvironment::DrawSnowfall(Graphics* g, const Snow& snow)
 {
-	constexpr int calmCount = 54;
-	constexpr int stormCount = 204;
-	const int count = calmCount + (stormCount - calmCount) * snow.fade / 30;
-	for (int i = 0; i < count; ++i)
-	{
-		const int layer = i % 3;
-		const bool calm = i < calmCount;
-		const int speed = calm ? 2 + layer : 4 + layer * 5;
-		const int wind = calm ? 1 : 2 + layer * 4;
-		const int drift = static_cast<int>(std::sin((snow.phase + i * 13) * 0.023f) * (4 + 4 * layer));
-		const int x = (BOARD_WIDTH + (i * 431 - snow.phase * wind / 12 + drift) % BOARD_WIDTH) % BOARD_WIDTH;
-		const int y = (i * 197 + snow.phase * speed / 12) % BOARD_HEIGHT;
-		const int alpha = calm ? 102 + layer * 15 : (100 + 30 * layer) * snow.fade / 30;
-		const float radius = calm ? 1.5f + layer : 1.25f + layer * 1.4f;
-		DrawSnowOval(*g, x, y, radius + 1.5f, radius + 1.5f, Color(200, 229, 255, alpha / 5));
-		DrawSnowOval(*g, x, y, radius, radius, Color(242, 250, 255, alpha));
-	}
-	for (int edge = 0; edge < 28 && snow.fade > 0; ++edge)
-	{
-		const int falloff = 28 - edge;
-		g->SetColor(Color(176, 221, 251, falloff * falloff * snow.fade / 620));
-		g->DrawRect(edge, edge, BOARD_WIDTH - 1 - 2 * edge, BOARD_HEIGHT - 1 - 2 * edge);
-	}
+	WeatherVfx::DrawSnowfall(g, snow);
 }
 
 LawnEnvironment::Snow Board::SnowVisual()
@@ -18879,7 +18915,7 @@ LawnEnvironment::Snow Board::SnowVisual()
 	}
 	return {HasFrozenPool(), mSnowAge % 36000, mSnowFadeTicks,
 		mSnowSlideTicks, mSnowSlideTicks ? mSnowSlideColumns : 0,
-		SnowWarmCells()};
+		SnowWarmCells(), mApp && mApp->mClientSettings.mReduceHighWaveEffects};
 }
 
 bool Board::HasSnowSkating() const

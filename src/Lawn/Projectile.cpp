@@ -22,6 +22,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
+#include "Lawn/System/WeatherVfx.h"
 #include "imagelib/ImageLib.h"
 #include "Board.h"
 #include "System/UmbrellaWear.h"
@@ -396,8 +397,13 @@ void Projectile::ProjectileInitialize(int theX, int theY, int theRenderOrder, in
 		break;
 	case ProjectileType::PROJECTILE_SNOWPEA:
 	{
-		PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(mPosX + 8.0f, mPosY + 13.0f, 400000, ParticleEffect::PARTICLE_SNOWPEA_TRAIL);
-		AttachParticle(mAttachmentID, aParticle, 8.0f, 13.0f);
+		const bool aSuppressTrail = (mApp && mApp->mClientSettings.mReduceHighWaveEffects) ||
+			(mBoard && mBoard->mProjectiles.mSize > 24);
+		if (!aSuppressTrail)
+		{
+			PvzpParticleSystem* aParticle = mApp->AddPvzpParticle(mPosX + 8.0f, mPosY + 13.0f, 400000, ParticleEffect::PARTICLE_SNOWPEA_TRAIL);
+			AttachParticle(mAttachmentID, aParticle, 8.0f, 13.0f);
+		}
 		break;
 	}
 	case ProjectileType::PROJECTILE_FIREBALL:
@@ -3106,6 +3112,40 @@ void Projectile::Draw(Graphics* g, int& thePeaSpritesLeft)
 	{
 		DrawIceLance(g);
 		return;
+	}
+	{
+		const bool aReduced = mApp && mApp->mClientSettings.mReduceHighWaveEffects;
+		const float aVelX = mVelX;
+		const float aVelY = mVelY + mVelZ;
+		if (mProjectileType == ProjectileType::PROJECTILE_FIREBALL)
+		{
+			const bool aLarge = mIsBigPea || IsBarragePea();
+			WeatherVfx::DrawProjectileTrail(g,
+				mIsBlueFire ? WeatherVfx::ProjectileTrailKind::BlueFire : WeatherVfx::ProjectileTrailKind::Fire,
+				mPosX - static_cast<float>(mX) + 18.0f,
+				mPosY + mPosZ - static_cast<float>(mY) + 14.0f,
+				aVelX, aVelY,
+				aLarge ? 56.0f : 44.0f, aLarge ? 16.0f : 12.5f, 1.0f, aReduced);
+		}
+		else if (mProjectileType == ProjectileType::PROJECTILE_SNOWPEA)
+		{
+			const bool aLarge = mIsBigPea || IsBarragePea();
+			WeatherVfx::DrawProjectileTrail(g,
+				WeatherVfx::ProjectileTrailKind::Frost,
+				mPosX - static_cast<float>(mX) + 12.0f,
+				mPosY + mPosZ - static_cast<float>(mY) + 12.0f,
+				aVelX, aVelY,
+				aLarge ? 46.0f : 36.0f, aLarge ? 13.0f : 10.0f, 1.0f, aReduced);
+		}
+		else if (mProjectileType == ProjectileType::PROJECTILE_WINTERMELON)
+		{
+			WeatherVfx::DrawProjectileTrail(g,
+				WeatherVfx::ProjectileTrailKind::Frost,
+				mPosX - static_cast<float>(mX) + 20.0f,
+				mPosY + mPosZ - static_cast<float>(mY) + 20.0f,
+				aVelX, aVelY,
+				mIsGiantMelon ? 62.0f : 48.0f, mIsGiantMelon ? 19.0f : 14.5f, 1.0f, aReduced);
+		}
 	}
 	const ProjectileDefinition& aProjectileDef = GetProjectileDef();
 	float aScale;

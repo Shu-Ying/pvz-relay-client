@@ -5,6 +5,7 @@
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SeedTrophyFrameStyle.h"
+#include "Lawn/System/WeatherVfx.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -264,6 +265,7 @@ LawnApp::~LawnApp()
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
+	WeatherVfx::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
@@ -300,6 +302,7 @@ void LawnApp::ShutdownHook()
 	RelayTombUi::Texture() = {};
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
+	WeatherVfx::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
