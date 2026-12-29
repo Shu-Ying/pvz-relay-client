@@ -115,6 +115,8 @@ public:
 
 void				    SeedPacketDrawSeed(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float theOffsetX, float theOffsetY, float theScale);
 void				    DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedType theImitaterType, float thePercentDark, int theGrayness, bool theDrawCost, bool theUseCurrentCost, int theExtraCost = 0, int theCostOverride = -1, bool theMagazineTexture = false, bool theFreeSeedDrop = false, bool theUseLocalBoardArt = true, int thePocketTick = -1, bool thePocketDim = false);
+void				    DrawExtZombieCardPortrait(Graphics* g, ZombieType theZombieType, float x, float y, float width, float height, bool theSilhouette = false);
+void				    DrawExtZombieSeedPacket(Graphics* g, float x, float y, ZombieType theZombieType, int theCost, float thePercentDark = 0.0f, int theGrayness = 255, bool theDrawCost = true, bool theUsePurpleBack = true);
 inline constexpr int PocketSlotLightPeriodTicks = 450;
 void DrawPocketSlotLight(Graphics* g, int x, int y, int theTick, bool theDim);
 

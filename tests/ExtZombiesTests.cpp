@@ -49,6 +49,10 @@ static void TestMissingZombiesDegrade()
 	CHECK(!ImageLib::HasExtension("ext_zombies/explorer/ZombieExplorer.reanim"));
 	CHECK(!ImageLib::HasExtension("ext_zombies/puppeteer/Puppeteer.reanim"));
 	CHECK(!ImageLib::HasExtension(ExtensionPlants::TombRaiserBody));
+	CHECK(!ImageLib::HasExtension(ExtensionPlants::ExplorerCard));
+	CHECK(!ImageLib::HasExtension(ExtensionPlants::TombRaiserCard));
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_EXPLORER) == nullptr);
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_TOMB_RAISER) == nullptr);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/explorer/") == 0);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/puppeteer/") == 0);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/tomb_raiser/") == 0);
@@ -75,10 +79,12 @@ static void TestRealZombiesPack()
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/ZombieExplorer.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/ExplorerTorchProj.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/sounds/burn_plant.wav"));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::ExplorerCard));
 	CHECK(ImageLib::HasExtension("ext_zombies/puppeteer/Puppeteer.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/puppeteer/Puppet.reanim"));
 	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserBody));
 	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserBone));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserCard));
 
 	// Split removed the zombie directories from ext_plants.pak.
 	CHECK(!ImageLib::HasExtension("ext_plants/explorer/ZombieExplorer.reanim"));
@@ -146,6 +152,11 @@ static void TestRealZombiesPack()
 	CHECK(puppetPng != nullptr && puppetPng->mWidth == 99 && puppetPng->mHeight == 102);
 	auto* bonePng = ImageLib::ExtensionImage("ext_zombies/tomb_raiser/IMAGE_ZOMBIE_ZOMBIE_EGYPT_TOMBRAISER_ZOMBIE_EGYPT_TOMBRAISER_31X62.png");
 	CHECK(bonePng != nullptr && bonePng->mWidth == 31 && bonePng->mHeight == 62);
+	auto* expCard = ExtensionPlants::GetExtZombieCardImage(ZOMBIE_EXPLORER);
+	CHECK(expCard != nullptr && expCard->mWidth == 72 && expCard->mHeight == 72);
+	auto* trCard = ExtensionPlants::GetExtZombieCardImage(ZOMBIE_TOMB_RAISER);
+	CHECK(trCard != nullptr && trCard->mWidth == 72 && trCard->mHeight == 72);
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_NORMAL) == nullptr);
 	CHECK(ImageLib::ExtensionImage("ext_plants/explorer/IMAGE_ZOMBIE_ZOMBIE_EXPLORER_ZOMBIE_EXPLORER_27X127.png") == nullptr);
 
 	// Streaming WAV + Reanim entry reads.

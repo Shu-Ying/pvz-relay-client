@@ -14,7 +14,8 @@ namespace TombRaiserSideTable
 struct Config
 {
 	float speedMultiplier = 0.88f;
-	int triggerIntervalTiles = 1;
+	int triggerIntervalTiles = 2;
+	int targetRowSpan = 1;
 	int minTargetCol = 1;
 	int maxActiveTombsPerRow = 4;
 	int maxActiveTombsOnBoard = 18;
@@ -23,6 +24,13 @@ struct Config
 	int boneFlightTicks = 65;
 	bool umbrellaCanBlockBone = true;
 	bool nearestTargetMode = false;
+};
+
+struct TargetCell
+{
+	int row = -1;
+	int col = -1;
+	bool Valid() const noexcept { return row >= 0 && col >= 0; }
 };
 
 struct State
@@ -37,6 +45,7 @@ struct State
 	int castTicks = 0;
 	float castProgress = 0.0f;
 	int castRow = -1;
+	int pendingTargetRow = -1;
 	int pendingTargetCol = -1;
 	uint32_t castSeq = 0;
 
@@ -47,6 +56,7 @@ struct State
 		castTicks = 0;
 		castProgress = 0.0f;
 		castRow = -1;
+		pendingTargetRow = -1;
 		pendingTargetCol = -1;
 	}
 };
@@ -61,7 +71,7 @@ ReanimationType BoneProj(bool available);
 bool CanSpawnTombAt(const Board& board, int col, int row, int minTargetCol);
 int CountActiveDestructibleTombsInRow(const Board& board, int row);
 int CountActiveDestructibleTombsOnBoard(const Board& board);
-int SelectTargetCol(const Board& board, int row, int currentCol, uint32_t zombieId, uint32_t castSeq, const Config& cfg);
+TargetCell SelectTargetCell(const Board& board, int casterRow, int currentCol, uint32_t zombieId, uint32_t castSeq, const Config& cfg);
 bool ResolveBoneImpact(Board& board, int col, int row);
 
 State* TryGet(const Zombie& zombie);

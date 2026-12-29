@@ -92,6 +92,7 @@ constexpr bool IsMapThemeSlot(size_t slot) noexcept
 inline constexpr size_t ExplorerSlot = 6;
 inline constexpr const char* ExplorerBody = "ext_zombies/explorer/ZombieExplorer.reanim";
 inline constexpr const char* ExplorerTorch = "ext_zombies/explorer/ExplorerTorchProj.reanim";
+inline constexpr const char* ExplorerCard = "ext_zombies/explorer/explorer_card_2x.png";
 inline constexpr size_t PuppeteerSlot = 7;
 inline constexpr const char* PuppeteerBody = "ext_zombies/puppeteer/Puppeteer.reanim";
 inline constexpr const char* PuppetBody = "ext_zombies/puppeteer/Puppet.reanim";
@@ -100,6 +101,25 @@ inline constexpr size_t SolarSageSlot = 9;
 inline constexpr size_t TombRaiserSlot = 10;
 inline constexpr const char* TombRaiserBody = "ext_zombies/tomb_raiser/ZombieTombRaiser.reanim";
 inline constexpr const char* TombRaiserBone = "ext_zombies/tomb_raiser/TombRaiserBoneProj.reanim";
+inline constexpr const char* TombRaiserCard = "ext_zombies/tomb_raiser/tomb_raiser_card_2x.png";
+
+inline constexpr const char* ExtZombieCardPath(ZombieType type) noexcept
+{
+	switch (type)
+	{
+	case ZOMBIE_EXPLORER: return ExplorerCard;
+	case ZOMBIE_TOMB_RAISER: return TombRaiserCard;
+	default: return nullptr;
+	}
+}
+
+inline Sexy::MemoryImage* GetExtZombieCardImage(ZombieType type)
+{
+	const char* path = ExtZombieCardPath(type);
+	if (!path || !ImageLib::HasExtension(path))
+		return nullptr;
+	return ImageLib::ExtensionImage(path);
+}
 struct ExtensionSlot
 {
 	std::variant<SeedType, ZombieType> id;

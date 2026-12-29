@@ -2736,22 +2736,25 @@ void Projectile::UpdateExplorerTorch()
 	}
 }
 
-bool Board::LaunchTombRaiserBone(Zombie* zombie, int col)
+bool Board::LaunchTombRaiserBone(Zombie* zombie, int targetCol, int targetRow)
 {
-	if (!zombie || zombie->mDead || col < 0 || col >= MAX_GRID_SIZE_X ||
+	const int maxRows = StageHas6Rows() ? 6 : 5;
+	if (!zombie || zombie->mDead || targetCol < 0 || targetCol >= MAX_GRID_SIZE_X ||
+		targetRow < 0 || targetRow >= maxRows ||
 		mApp->mGameScene != SCENE_PLAYING || !zombie->IsOnBoard())
 		return false;
-	const int row = zombie->mRow;
 	const auto cfg = TombRaiserSideTable::ReadConfig();
 	const int flightTicks = std::max(25, cfg.boneFlightTicks);
+	const int renderRow = std::max(zombie->mRow, targetRow);
 	auto* shot = AddProjectile(static_cast<int>(zombie->mPosX + 22), static_cast<int>(zombie->mPosY + 48 - zombie->mAltitude),
-		MakeRenderOrder(RENDER_LAYER_PROJECTILE, row, 0), row, PROJECTILE_TOMB_RAISER_BONE);
+		MakeRenderOrder(RENDER_LAYER_PROJECTILE, renderRow, 0), targetRow, PROJECTILE_TOMB_RAISER_BONE);
 	if (!shot) return false;
 	shot->mMotionType = MOTION_LOBBED;
-	shot->mCobTargetX = static_cast<float>(GridToPixelX(col, row)) + LAWN_TILE_WIDTH * 0.5f;
-	shot->mCobTargetRow = row;
+	shot->mCobTargetX = static_cast<float>(GridToPixelX(targetCol, targetRow)) + LAWN_TILE_WIDTH * 0.5f;
+	shot->mCobTargetRow = targetRow;
 	shot->mVelX = (shot->mCobTargetX - shot->mPosX) / static_cast<float>(flightTicks);
-	shot->mVelY = (static_cast<float>(GridToPixelY(col, row)) + 52.0f - shot->mPosY) / static_cast<float>(flightTicks);
+	shot->mVelY = (static_cast<float>(GridToPixelY(targetCol, targetRow)) + 52.0f - shot->mPosY) / static_cast<float>(flightTicks);
+	shot->mShadowY = shot->mPosY + 15.0f;
 	shot->mRotationSpeed = 6.0f * PI / static_cast<float>(flightTicks);
 	if (gReanimatorDefArray)
 	{
@@ -2772,8 +2775,10 @@ void Projectile::UpdateTombRaiserBone()
 	const int flightTicks = std::max(25, TombRaiserSideTable::ReadConfig().boneFlightTicks);
 	if (++mProjectileAge >= flightTicks)
 	{
+		const int maxRows = mBoard->StageHas6Rows() ? 6 : 5;
 		const int col = mBoard->PixelToGridXKeepOnBoard(mCobTargetX, 0);
-		TombRaiserSideTable::ResolveBoneImpact(*mBoard, col, mRow);
+		const int row = (mCobTargetRow >= 0 && mCobTargetRow < maxRows) ? mCobTargetRow : mRow;
+		TombRaiserSideTable::ResolveBoneImpact(*mBoard, col, row);
 		Die();
 		return;
 	}
@@ -2783,7 +2788,7 @@ void Projectile::UpdateTombRaiserBone()
 	mPosZ = -4.0f * 145.0f * t * (1.0f - t);
 	mX = static_cast<int>(mPosX);
 	mY = static_cast<int>(mPosY + mPosZ);
-	mShadowY = mBoard->GetPosYBasedOnRow(mPosX, mRow) + 67.0f;
+	mShadowY = mPosY + 15.0f;
 	mRotation += mRotationSpeed;
 	AttachmentUpdateAndMove(mAttachmentID, mPosX, mPosY + mPosZ);
 	if (auto* spin = FindReanimAttachment(mAttachmentID))

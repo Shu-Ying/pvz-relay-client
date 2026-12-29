@@ -1135,7 +1135,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		break;
 
 	case ZOMBIE_TOMB_RAISER:
-		mBodyHealth = 500;
+		mBodyHealth = 450;
 		mZombieAttackRect = Rect(20, 0, 50, 115);
 		mVariant = false;
 		if (mApp->ReanimationGet(mBodyReanimID)->mReanimationType == REANIM_ZOMBIE)
@@ -7234,7 +7234,8 @@ void Zombie::UpdateTombRaiser()
 			if (!st.boneReleased && (body->mLoopCount > 0 || body->mAnimTime >= (59.0f / 90.0f)))
 			{
 				st.boneReleased = true;
-				if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
+				if (st.pendingTargetCol >= 0 && st.pendingTargetRow >= 0 &&
+					mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol, st.pendingTargetRow))
 					++st.throwsUsed;
 			}
 			if (body->mLoopCount > 0 || body->mAnimTime >= 1.0f)
@@ -7253,7 +7254,8 @@ void Zombie::UpdateTombRaiser()
 			if (!st.boneReleased && st.castProgress >= static_cast<float>(TombRaiserSideTable::ReleaseTick(cfg)))
 			{
 				st.boneReleased = true;
-				if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
+				if (st.pendingTargetCol >= 0 && st.pendingTargetRow >= 0 &&
+					mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol, st.pendingTargetRow))
 					++st.throwsUsed;
 			}
 			if (st.castProgress >= static_cast<float>(TombRaiserSideTable::TotalCastTicks(cfg)))
@@ -7280,15 +7282,16 @@ void Zombie::UpdateTombRaiser()
 	{
 		st.furthestCol = currentCol;
 		const uint32_t zid = static_cast<uint32_t>(mBoard->mZombies.DataArrayGetID(this));
-		const int targetCol = TombRaiserSideTable::SelectTargetCol(*mBoard, mRow, currentCol, zid, st.castSeq++, cfg);
-		if (targetCol >= 0)
+		const auto target = TombRaiserSideTable::SelectTargetCell(*mBoard, mRow, currentCol, zid, st.castSeq++, cfg);
+		if (target.Valid())
 		{
 			st.casting = true;
 			st.boneReleased = false;
 			st.castTicks = 0;
 			st.castProgress = 0.0f;
 			st.castRow = mRow;
-			st.pendingTargetCol = targetCol;
+			st.pendingTargetRow = target.row;
+			st.pendingTargetCol = target.col;
 			if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->TrackExists("anim_throw"))
 				PlayZombieReanim("anim_throw", REANIM_PLAY_ONCE_AND_HOLD, 10, cfg.throwAnimFps);
 			UpdateAnimSpeed();

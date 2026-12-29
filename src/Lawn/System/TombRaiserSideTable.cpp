@@ -81,7 +81,9 @@ Config ReadConfig()
 	cfg.speedMultiplier = static_cast<float>(
 		ActiveGameConfig::Number("zombie_mechanics.tomb_raiser.speed_multiplier", 0.88, 0.05, 5.0));
 	cfg.triggerIntervalTiles =
-		ActiveGameConfig::Int("zombie_mechanics.tomb_raiser.trigger_interval_tiles", 1, 1, 9);
+		ActiveGameConfig::Int("zombie_mechanics.tomb_raiser.trigger_interval_tiles", 2, 1, 9);
+	cfg.targetRowSpan =
+		ActiveGameConfig::Int("zombie_mechanics.tomb_raiser.target_row_span", 1, 0, MAX_GRID_SIZE_Y - 1);
 	cfg.minTargetCol =
 		ActiveGameConfig::Int("zombie_mechanics.tomb_raiser.min_target_col", 1, 0, MAX_GRID_SIZE_X - 1);
 	cfg.maxActiveTombsPerRow =
@@ -137,8 +139,12 @@ bool CanSpawnTombAt(const Board& board, int col, int row, int minTargetCol)
 		return false;
 	if (board.WaterwayTrackIndexAt(col) >= 0)
 		return false;
+	if (board.mPlantRow[row] == PlantRowType::PLANTROW_POOL)
+		return false;
 	const GridSquareType sq = board.mGridSquareType[col][row];
-	if (sq != GridSquareType::GRIDSQUARE_GRASS && sq != GridSquareType::GRIDSQUARE_HIGH_GROUND)
+	if (sq != GridSquareType::GRIDSQUARE_GRASS &&
+		sq != GridSquareType::GRIDSQUARE_HIGH_GROUND &&
+		sq != GridSquareType::GRIDSQUARE_ICE)
 		return false;
 	PlantsOnLawn plants{};
 	const_cast<Board&>(board).GetPlantsOnLawn(col, row, &plants);
@@ -189,64 +195,83 @@ int CountActiveDestructibleTombsOnBoard(const Board& board)
 	return count;
 }
 
-int SelectTargetCol(const Board& board, int row, int currentCol, uint32_t zombieId, uint32_t castSeq, const Config& cfg)
+TargetCell SelectTargetCell(const Board& board, int casterRow, int currentCol, uint32_t zombieId, uint32_t castSeq, const Config& cfg)
 {
-	int pendingRow = 0;
+	const int maxRows = const_cast<Board&>(board).StageHas6Rows() ? 6 : 5;
+	if (casterRow < 0 || casterRow >= maxRows)
+		return {};
+
+	int pendingPerRow[MAX_GRID_SIZE_Y]{};
 	int pendingBoard = 0;
-	bool reservedCols[MAX_GRID_SIZE_X]{};
+	bool reserved[MAX_GRID_SIZE_Y][MAX_GRID_SIZE_X]{};
 
 	for (Projectile* p : board.mProjectiles)
 	{
 		if (!p || p->mDead || p->mProjectileType != PROJECTILE_TOMB_RAISER_BONE)
 			continue;
 		++pendingBoard;
-		if (p->mRow == row)
+		const int tRow = (p->mCobTargetRow >= 0 && p->mCobTargetRow < maxRows) ? p->mCobTargetRow : p->mRow;
+		if (tRow >= 0 && tRow < maxRows)
 		{
-			++pendingRow;
+			++pendingPerRow[tRow];
 			const int targetCol = const_cast<Board&>(board).PixelToGridXKeepOnBoard(p->mCobTargetX, 0);
 			if (targetCol >= 0 && targetCol < MAX_GRID_SIZE_X)
-				reservedCols[targetCol] = true;
+				reserved[tRow][targetCol] = true;
 		}
 	}
 	for (const auto& [key, st] : Table())
 	{
 		if (key.board != &board || key.zombieId == zombieId ||
-			!st.casting || st.boneReleased || st.pendingTargetCol < 0 ||
+			!st.casting || st.boneReleased || st.pendingTargetRow < 0 || st.pendingTargetCol < 0 ||
 			!st.zombiePtr || st.zombiePtr->mDead)
 			continue;
 		++pendingBoard;
-		if (st.castRow == row)
+		if (st.pendingTargetRow < maxRows)
 		{
-			++pendingRow;
+			++pendingPerRow[st.pendingTargetRow];
 			if (st.pendingTargetCol < MAX_GRID_SIZE_X)
-				reservedCols[st.pendingTargetCol] = true;
+				reserved[st.pendingTargetRow][st.pendingTargetCol] = true;
 		}
 	}
 
-	if (CountActiveDestructibleTombsInRow(board, row) + pendingRow >= cfg.maxActiveTombsPerRow ||
-		CountActiveDestructibleTombsOnBoard(board) + pendingBoard >= cfg.maxActiveTombsOnBoard)
-	{
-		return -1;
-	}
+	if (CountActiveDestructibleTombsOnBoard(board) + pendingBoard >= cfg.maxActiveTombsOnBoard)
+		return {};
+
 	const int maxCol = std::min(currentCol - 1, MAX_GRID_SIZE_X - 1);
 	if (maxCol < cfg.minTargetCol)
-		return -1;
+		return {};
 
-	std::vector<int> candidates;
-	for (int col = maxCol; col >= cfg.minTargetCol; --col)
+	const int rowSpan = std::clamp(cfg.targetRowSpan, 0, maxRows - 1);
+	const int rMin = std::max(0, casterRow - rowSpan);
+	const int rMax = std::min(maxRows - 1, casterRow + rowSpan);
+
+	std::vector<TargetCell> candidates;
+	for (int r = rMin; r <= rMax; ++r)
 	{
-		if (!reservedCols[col] && CanSpawnTombAt(board, col, row, cfg.minTargetCol))
-			candidates.push_back(col);
+		if (CountActiveDestructibleTombsInRow(board, r) + pendingPerRow[r] >= cfg.maxActiveTombsPerRow)
+			continue;
+		for (int col = maxCol; col >= cfg.minTargetCol; --col)
+		{
+			if (!reserved[r][col] && CanSpawnTombAt(board, col, r, cfg.minTargetCol))
+				candidates.push_back(TargetCell{r, col});
+		}
 	}
 	if (candidates.empty())
-		return -1;
+		return {};
 	if (cfg.nearestTargetMode)
-		return candidates.front();
+	{
+		return *std::min_element(candidates.begin(), candidates.end(), [&](const TargetCell& a, const TargetCell& b) {
+			const int da = std::abs(a.row - casterRow);
+			const int db = std::abs(b.row - casterRow);
+			if (da != db) return da < db;
+			return a.col > b.col;
+		});
+	}
 
 	const uint64_t seed = EgyptGravestoneSystem::BoardSeed(board) ^
 		(static_cast<uint64_t>(zombieId) * 0x9E3779B97F4A7C15ULL) ^
 		(static_cast<uint64_t>(castSeq) * 0xBF58476D1CE4E5B9ULL) ^
-		(static_cast<uint64_t>(row) << 8);
+		(static_cast<uint64_t>(casterRow) << 8);
 	return candidates[static_cast<size_t>(SplitMix64(seed) % candidates.size())];
 }
 

@@ -123,8 +123,8 @@ struct TestBoard
 		z->mFlatTires = false;
 		z->mHitUmbrella = false;
 		z->mYuckyFace = false;
-		z->mBodyHealth = 500;
-		z->mBodyMaxHealth = 500;
+		z->mBodyHealth = 450;
+		z->mBodyMaxHealth = 450;
 		z->mHelmType = HELMTYPE_NONE;
 		z->mHelmHealth = 0;
 		z->mHelmMaxHealth = 0;
@@ -183,12 +183,15 @@ struct TestBoard
 	}
 };
 
-void TestOneTileTriggerAndKnockbackNoRepeat(LawnApp& app)
+void TestTwoTileTriggerAndKnockbackNoRepeat(LawnApp& app)
 {
 	app.mAugmentTestActive = true;
 	TestBoard tb(app);
 	Zombie* z = tb.SpawnTombRaiser(2, 8);
 	CHECK(!z->IsEliteOrGiant()); // Normal-tier CC immunity
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	CHECK(cfg.triggerIntervalTiles == 2);
+	CHECK(cfg.targetRowSpan == 1);
 
 	// Initial entry on col 8 records furthestCol = 8 without casting immediately.
 	z->UpdateTombRaiser();
@@ -196,16 +199,23 @@ void TestOneTileTriggerAndKnockbackNoRepeat(LawnApp& app)
 	const auto* st = TombRaiserSideTable::TryGet(*z);
 	CHECK(st != nullptr && st->furthestCol == 8);
 
-	// Advance 1 tile to col 7 -> starts cast!
+	// Advance only 1 tile to col 7 -> must NOT trigger (trigger_interval_tiles = 2).
 	tb.PlaceCenterAtCol(*z, 7);
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->furthestCol == 8);
+
+	// Advance full 2 tiles to col 6 -> starts cast!
+	tb.PlaceCenterAtCol(*z, 6);
 	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
 	CHECK(z->ZombieNotWalking());
+	const int targetRow = st->pendingTargetRow;
 	const int targetCol = st->pendingTargetCol;
-	CHECK(targetCol >= 1 && targetCol <= 6);
+	CHECK(targetRow >= 1 && targetRow <= 3);
+	CHECK(targetCol >= 1 && targetCol <= 5);
 
 	// Tick until bone is released and cast completes.
-	const auto cfg = TombRaiserSideTable::ReadConfig();
 	const int releaseTick = TombRaiserSideTable::ReleaseTick(cfg);
 	const int totalTicks = TombRaiserSideTable::TotalCastTicks(cfg);
 	for (int t = 0; t < releaseTick; ++t)
@@ -216,37 +226,46 @@ void TestOneTileTriggerAndKnockbackNoRepeat(LawnApp& app)
 		z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
 
-	// Tick bone projectile to landing -> spawns destructible gravestone at (targetCol, row 2).
+	// Tick bone projectile to landing -> spawns destructible gravestone at (targetCol, targetRow).
 	Projectile* bone = nullptr;
 	for (Projectile* p : tb.board.mProjectiles)
 		if (p && !p->mDead && p->mProjectileType == PROJECTILE_TOMB_RAISER_BONE) bone = p;
 	CHECK(bone != nullptr);
+	CHECK(bone->mCobTargetRow == targetRow);
 	for (int t = 0; t < cfg.boneFlightTicks + 2 && !bone->mDead; ++t)
 		bone->UpdateTombRaiserBone();
 	CHECK(bone->mDead);
 
 	GridItem* spawned = nullptr;
 	for (GridItem* gi : tb.board.mGridItems)
-		if (gi && !gi->mDead && gi->mGridX == targetCol && gi->mGridY == 2) spawned = gi;
+		if (gi && !gi->mDead && gi->mGridX == targetCol && gi->mGridY == targetRow) spawned = gi;
 	CHECK(spawned != nullptr);
 	CHECK(spawned->IsDestructibleGraveStone());
 	CHECK(spawned->mGraveStone.mHp == cfg.tombHealth);
 	CHECK((spawned->mGraveStone.mFlags & GRAVE_FLAG_NO_ENDWAVE_SPAWN) != 0);
 
-	// Knockback backward to col 8 and re-cross col 7 -> must NOT double-trigger!
+	// Knockback backward to col 8 and re-cross col 7 & col 6 -> must NOT double-trigger!
 	tb.PlaceCenterAtCol(*z, 8);
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
 	tb.PlaceCenterAtCol(*z, 7);
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
-	CHECK(st->furthestCol == 7 && st->throwsUsed == 1);
-
-	// Advance to new col 6 -> triggers second cast cleanly.
 	tb.PlaceCenterAtCol(*z, 6);
 	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->furthestCol == 6 && st->throwsUsed == 1);
+
+	// Advance 1 more tile to col 5 -> still not 2 tiles from col 6.
+	tb.PlaceCenterAtCol(*z, 5);
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+
+	// Advance 2nd full interval to col 4 -> triggers second cast cleanly.
+	tb.PlaceCenterAtCol(*z, 4);
+	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
-	CHECK(st->furthestCol == 6);
+	CHECK(st->furthestCol == 4);
 
 	app.mAugmentTestActive = false;
 }
@@ -284,7 +303,7 @@ void TestMindControlDisablesAndCancelsCast(LawnApp& app)
 	TestBoard tb(app);
 	Zombie* z = tb.SpawnTombRaiser(1, 8);
 	z->UpdateTombRaiser();
-	tb.PlaceCenterAtCol(*z, 7);
+	tb.PlaceCenterAtCol(*z, 6);
 	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
 
@@ -292,7 +311,7 @@ void TestMindControlDisablesAndCancelsCast(LawnApp& app)
 	z->mMindControlled = true;
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
-	tb.PlaceCenterAtCol(*z, 6);
+	tb.PlaceCenterAtCol(*z, 4);
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
 	CHECK(tb.board.mProjectiles.mSize == 0);
@@ -332,11 +351,15 @@ void TestRowCapBoardCapAndMinTargetCol(LawnApp& app)
 	CHECK(!TombRaiserSideTable::CanSpawnTombAt(tb.board, 0, 0, cfg.minTargetCol));
 	CHECK(!TombRaiserSideTable::ResolveBoneImpact(tb.board, 0, 0));
 
-	// Fill row 0 up to row cap (4) -> 5th attempt rejected.
+	// Fill row 0 up to row cap (4) -> single-row SelectTargetCell rejected, cross-row spills to row 1.
 	for (int c = 1; c <= 4; ++c)
 		CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, c, 0));
 	CHECK(TombRaiserSideTable::CountActiveDestructibleTombsInRow(tb.board, 0) == 4);
-	CHECK(TombRaiserSideTable::SelectTargetCol(tb.board, 0, 7, 1, 0, cfg) == -1);
+	auto sameRowCfg = cfg;
+	sameRowCfg.targetRowSpan = 0;
+	CHECK(!TombRaiserSideTable::SelectTargetCell(tb.board, 0, 7, 1, 0, sameRowCfg).Valid());
+	const auto spill = TombRaiserSideTable::SelectTargetCell(tb.board, 0, 7, 1, 0, cfg);
+	CHECK(spill.Valid() && spill.row == 1);
 	CHECK(!TombRaiserSideTable::ResolveBoneImpact(tb.board, 5, 0));
 
 	// Fill across rows until board cap (18) -> further spawn rejected on another row too.
@@ -349,7 +372,7 @@ void TestRowCapBoardCapAndMinTargetCol(LawnApp& app)
 		}
 	}
 	CHECK(TombRaiserSideTable::CountActiveDestructibleTombsOnBoard(tb.board) == 18);
-	CHECK(TombRaiserSideTable::SelectTargetCol(tb.board, 4, 8, 2, 0, cfg) == -1);
+	CHECK(!TombRaiserSideTable::SelectTargetCell(tb.board, 4, 8, 2, 0, cfg).Valid());
 	CHECK(!TombRaiserSideTable::ResolveBoneImpact(tb.board, 5, 4));
 
 	app.mAugmentTestActive = false;
@@ -488,6 +511,7 @@ void TestBlindBoxExclusionAndWireReject(LawnApp& app)
 
 		Zombie* z1 = tb.board.AddZombieInRow(ZOMBIE_TOMB_RAISER, 2, 0, false);
 		CHECK(z1 != nullptr && z1->mZombieType == ZOMBIE_TOMB_RAISER && !z1->mIsBlindBox);
+		CHECK(z1->mBodyHealth == 450 && z1->mBodyMaxHealth == 450);
 		ZombieSpawn sp{};
 		sp.kind = ZOMBIE_TOMB_RAISER;
 		Zombie* z2 = tb.board.AddZombieInRow(sp, 3, 0);
@@ -562,7 +586,7 @@ void TestGarlicYuckyFaceAndRowChangeCancelCast(LawnApp& app)
 	TestBoard tb(app);
 	Zombie* z = tb.SpawnTombRaiser(2, 8);
 	z->UpdateTombRaiser();
-	tb.PlaceCenterAtCol(*z, 7);
+	tb.PlaceCenterAtCol(*z, 6);
 	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
 	const auto* st = TombRaiserSideTable::TryGet(*z);
@@ -572,8 +596,8 @@ void TestGarlicYuckyFaceAndRowChangeCancelCast(LawnApp& app)
 	z->mYuckyFace = true;
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
-	CHECK(st->castRow == -1 && st->pendingTargetCol == -1);
-	tb.PlaceCenterAtCol(*z, 6);
+	CHECK(st->castRow == -1 && st->pendingTargetRow == -1 && st->pendingTargetCol == -1);
+	tb.PlaceCenterAtCol(*z, 4);
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
 
@@ -584,7 +608,7 @@ void TestGarlicYuckyFaceAndRowChangeCancelCast(LawnApp& app)
 	CHECK(st->castRow == 2);
 	z->SetRow(3);
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
-	CHECK(st->castRow == -1 && st->pendingTargetCol == -1);
+	CHECK(st->castRow == -1 && st->pendingTargetRow == -1 && st->pendingTargetCol == -1);
 	CHECK(tb.board.mProjectiles.mSize == 0);
 
 	app.mAugmentTestActive = false;
@@ -597,7 +621,7 @@ void TestChilledCastTimingSyncedWithSlowRate(LawnApp& app)
 	Zombie* z = tb.SpawnTombRaiser(2, 8);
 	z->mChilledCounter = 600;
 	z->UpdateTombRaiser();
-	tb.PlaceCenterAtCol(*z, 7);
+	tb.PlaceCenterAtCol(*z, 6);
 	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
 
@@ -622,43 +646,168 @@ void TestConcurrentTwoTombRaisersDisjointTargetsAndCap(LawnApp& app)
 	app.mAugmentTestActive = true;
 	TestBoard tb(app);
 
-	// P2-1a: Two Tomb Raisers in same row pick disjoint targets on the same tick.
+	// P2-1a: Two Tomb Raisers in same row pick disjoint (row, col) targets on the same tick.
 	Zombie* z1 = tb.SpawnTombRaiser(2, 8);
 	Zombie* z2 = tb.SpawnTombRaiser(2, 8);
 	z1->UpdateTombRaiser();
 	z2->UpdateTombRaiser();
-	tb.PlaceCenterAtCol(*z1, 7);
-	tb.PlaceCenterAtCol(*z2, 7);
+	tb.PlaceCenterAtCol(*z1, 6);
+	tb.PlaceCenterAtCol(*z2, 6);
 	z1->UpdateTombRaiser();
 	z2->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z1) && TombRaiserSideTable::IsCasting(*z2));
 	const auto* st1 = TombRaiserSideTable::TryGet(*z1);
 	const auto* st2 = TombRaiserSideTable::TryGet(*z2);
 	CHECK(st1 != nullptr && st2 != nullptr);
-	CHECK(st1->pendingTargetCol != st2->pendingTargetCol);
+	CHECK(st1->pendingTargetRow != st2->pendingTargetRow || st1->pendingTargetCol != st2->pendingTargetCol);
 
-	// P2-1b: With 3 existing tombs in row 0 (cap = 4), only 1 of 2 concurrent Tomb Raisers casts.
+	// P2-1b: With 3 existing tombs in row 0 AND row 1 full (cap = 4 each), only 1 of 2 concurrent Tomb Raisers on row 0 casts.
 	for (int c = 1; c <= 3; ++c)
 		CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, c, 0));
+	for (int c = 1; c <= 4; ++c)
+		CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, c, 1));
 	Zombie* r1 = tb.SpawnTombRaiser(0, 8);
 	Zombie* r2 = tb.SpawnTombRaiser(0, 8);
 	r1->UpdateTombRaiser();
 	r2->UpdateTombRaiser();
-	tb.PlaceCenterAtCol(*r1, 7);
-	tb.PlaceCenterAtCol(*r2, 7);
+	tb.PlaceCenterAtCol(*r1, 6);
+	tb.PlaceCenterAtCol(*r2, 6);
 	r1->UpdateTombRaiser();
 	r2->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*r1));
+	CHECK(TombRaiserSideTable::TryGet(*r1)->pendingTargetRow == 0);
 	CHECK(!TombRaiserSideTable::IsCasting(*r2));
 
-	// P2-1c: In-flight bone projectile also reserves its target col & row cap.
+	// P2-1c: In-flight cross-row bone projectile reserves its (mCobTargetRow, targetCol) & target row cap.
 	TombRaiserSideTable::CancelCast(*r1);
 	const auto cfg = TombRaiserSideTable::ReadConfig();
 	Projectile* bone = tb.board.AddProjectile(0, 0, 0, 0, PROJECTILE_TOMB_RAISER_BONE);
 	CHECK(bone != nullptr);
 	bone->mRow = 0;
+	bone->mCobTargetRow = 0;
 	bone->mCobTargetX = static_cast<float>(tb.board.GridToPixelX(4, 0) + 40);
-	CHECK(TombRaiserSideTable::SelectTargetCol(tb.board, 0, 7, 999, 0, cfg) == -1);
+	CHECK(!TombRaiserSideTable::SelectTargetCell(tb.board, 0, 7, 999, 0, cfg).Valid());
+
+	app.mAugmentTestActive = false;
+}
+
+void TestCrossRowSpreadAndRowSpanZero(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	auto cfg = TombRaiserSideTable::ReadConfig();
+	CHECK(cfg.targetRowSpan == 1);
+
+	bool hitAbove = false, hitSame = false, hitBelow = false;
+	for (uint32_t seq = 0; seq < 64 && !(hitAbove && hitSame && hitBelow); ++seq)
+	{
+		const auto cell = TombRaiserSideTable::SelectTargetCell(tb.board, 2, 7, 100 + seq, seq, cfg);
+		CHECK(cell.Valid() && cell.row >= 1 && cell.row <= 3 && cell.col >= 1 && cell.col <= 6);
+		if (cell.row == 1) hitAbove = true;
+		if (cell.row == 2) hitSame = true;
+		if (cell.row == 3) hitBelow = true;
+	}
+	CHECK(hitAbove && hitSame && hitBelow);
+
+	// target_row_span = 0 strictly restricts to caster's own row.
+	cfg.targetRowSpan = 0;
+	for (uint32_t seq = 0; seq < 24; ++seq)
+	{
+		const auto cell = TombRaiserSideTable::SelectTargetCell(tb.board, 2, 7, 200 + seq, seq, cfg);
+		CHECK(cell.Valid() && cell.row == 2);
+	}
+
+	app.mAugmentTestActive = false;
+}
+
+void TestLiquidPoolForbiddenAndFrozenIceAllowed(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	tb.board.mBackground = BackgroundType::BACKGROUND_3_POOL;
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+
+	// 1) Liquid pool rows 2-3: strictly forbidden for gravestone spawn & cross-row targeting.
+	for (int r = 2; r <= 3; ++r)
+	{
+		tb.board.mPlantRow[r] = PlantRowType::PLANTROW_POOL;
+		for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+			tb.board.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_POOL;
+	}
+	CHECK(!TombRaiserSideTable::CanSpawnTombAt(tb.board, 4, 2, cfg.minTargetCol));
+	CHECK(!TombRaiserSideTable::CanSpawnTombAt(tb.board, 4, 3, cfg.minTargetCol));
+	CHECK(!TombRaiserSideTable::ResolveBoneImpact(tb.board, 4, 2));
+	// Caster on land row 1 must NEVER select liquid pool row 2.
+	for (uint32_t seq = 0; seq < 32; ++seq)
+	{
+		const auto cell = TombRaiserSideTable::SelectTargetCell(tb.board, 1, 7, 300 + seq, seq, cfg);
+		CHECK(cell.Valid() && cell.row != 2 && cell.row != 3);
+	}
+
+	// 2) Frozen pool rows 2-3 (snow weather): GRIDSQUARE_ICE + PLANTROW_NORMAL -> ALLOWED!
+	for (int r = 2; r <= 3; ++r)
+	{
+		tb.board.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+		for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+			tb.board.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_ICE;
+	}
+	CHECK(TombRaiserSideTable::CanSpawnTombAt(tb.board, 4, 2, cfg.minTargetCol));
+	// Fill rows 0 and 1 to cap (4 each) so caster on row 1 MUST target frozen ice row 2.
+	for (int r = 0; r <= 1; ++r)
+		for (int c = 1; c <= 4; ++c)
+			CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, c, r));
+	const auto iceCell = TombRaiserSideTable::SelectTargetCell(tb.board, 1, 7, 400, 1, cfg);
+	CHECK(iceCell.Valid() && iceCell.row == 2 && iceCell.col >= 1 && iceCell.col <= 6);
+
+	// Spawn gravestone on frozen ice tile -> Grave Buster allowed, plant damage destroys it with 0 coins!
+	CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, iceCell.col, 2));
+	GridItem* iceGrave = nullptr;
+	for (GridItem* gi : tb.board.mGridItems)
+		if (gi && !gi->mDead && gi->mGridX == iceCell.col && gi->mGridY == 2) iceGrave = gi;
+	CHECK(iceGrave != nullptr && iceGrave->IsDestructibleGraveStone());
+	iceGrave->mGridItemCounter = 100;
+	CHECK(iceGrave->IsDestructibleGraveStoneActive());
+	CHECK(tb.board.CanPlantAt(iceCell.col, 2, SeedType::SEED_GRAVEBUSTER) == PlantingReason::PLANTING_OK);
+	const int coinsBefore = tb.board.mCoins.mSize;
+	CHECK(tb.board.DamageDestructibleGridItem(iceGrave, 500, 0U, DamageTag{}, false, false));
+	CHECK(iceGrave->mDead);
+	CHECK(tb.board.mCoins.mSize == coinsBefore);
+
+	app.mAugmentTestActive = false;
+}
+
+void TestCrossRowUmbrellaInterceptAtLandingCell(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	Zombie* z = tb.SpawnTombRaiser(2, 7);
+	Plant* umbrella = tb.SpawnPlant(SEED_UMBRELLA, 4, 1, 300);
+	umbrella->mState = PlantState::STATE_UMBRELLA_TRIGGERED;
+
+	// Launch bone from row 2 targeting row 1 col 5 (inside Umbrella's 3x3 at (4,1)).
+	CHECK(tb.board.LaunchTombRaiserBone(z, 5, 1));
+	Projectile* bone = nullptr;
+	for (Projectile* p : tb.board.mProjectiles)
+		if (p && !p->mDead && p->mProjectileType == PROJECTILE_TOMB_RAISER_BONE) bone = p;
+	CHECK(bone != nullptr && bone->mCobTargetRow == 1);
+	CHECK(bone->mVelY < -0.5f); // flying upward from row 2 to row 1
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	for (int t = 0; t < cfg.boneFlightTicks + 2 && !bone->mDead; ++t)
+		bone->UpdateTombRaiserBone();
+	CHECK(bone->mDead);
+	CHECK(TombRaiserSideTable::CountActiveDestructibleTombsOnBoard(tb.board) == 0);
+	CHECK(umbrella->mPlantHealth == 290);
+
+	// Bone landing at (1, 1) outside Umbrella (4, 1)'s 3x3 is NOT blocked.
+	CHECK(tb.board.LaunchTombRaiserBone(z, 1, 1));
+	bone = nullptr;
+	for (Projectile* p : tb.board.mProjectiles)
+		if (p && !p->mDead && p->mProjectileType == PROJECTILE_TOMB_RAISER_BONE) bone = p;
+	CHECK(bone != nullptr);
+	for (int t = 0; t < cfg.boneFlightTicks + 2 && !bone->mDead; ++t)
+		bone->UpdateTombRaiserBone();
+	CHECK(TombRaiserSideTable::CountActiveDestructibleTombsInRow(tb.board, 1) == 1);
+	CHECK(umbrella->mPlantHealth == 290);
 
 	app.mAugmentTestActive = false;
 }
@@ -678,8 +827,8 @@ int main()
 	app->mEffectSystem = std::make_unique<EffectSystem>();
 	app->mEffectSystem->EffectSystemInitialize();
 
-	TestOneTileTriggerAndKnockbackNoRepeat(*app);
-	std::puts("TestOneTileTriggerAndKnockbackNoRepeat passed");
+	TestTwoTileTriggerAndKnockbackNoRepeat(*app);
+	std::puts("TestTwoTileTriggerAndKnockbackNoRepeat passed");
 	TestMidFlightPlantProtectionAndDestructibleZeroDrop(*app);
 	std::puts("TestMidFlightPlantProtectionAndDestructibleZeroDrop passed");
 	TestMindControlDisablesAndCancelsCast(*app);
@@ -702,6 +851,12 @@ int main()
 	std::puts("TestChilledCastTimingSyncedWithSlowRate passed");
 	TestConcurrentTwoTombRaisersDisjointTargetsAndCap(*app);
 	std::puts("TestConcurrentTwoTombRaisersDisjointTargetsAndCap passed");
+	TestCrossRowSpreadAndRowSpanZero(*app);
+	std::puts("TestCrossRowSpreadAndRowSpanZero passed");
+	TestLiquidPoolForbiddenAndFrozenIceAllowed(*app);
+	std::puts("TestLiquidPoolForbiddenAndFrozenIceAllowed passed");
+	TestCrossRowUmbrellaInterceptAtLandingCell(*app);
+	std::puts("TestCrossRowUmbrellaInterceptAtLandingCell passed");
 
 	CHECK(TombRaiserSideTable::TotalEntryCount() == 0);
 	app->mPlayerInfo = nullptr;

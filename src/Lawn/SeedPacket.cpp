@@ -20,6 +20,7 @@
  */
 
 #include "Lawn/System/ExtensionPlants.h"
+#include "Lawn/System/ReanimationLawn.h"
 #include "graphics/MemoryImage.h"
 #include "imagelib/ImageLib.h"
 #include <array>
@@ -874,6 +875,104 @@ void DrawSeedPacket(Graphics* g, float x, float y, SeedType theSeedType, SeedTyp
 			{
 				g->SetLinearBlend(false);
 			}
+			PvzpDrawStringMatrix(g, aTextFont, aMatrix, aCostStr, Color::Black);
+			g->SetLinearBlend(true);
+		}
+	}
+
+	g->SetColorizeImages(false);
+}
+
+void DrawExtZombieCardPortrait(Graphics* g, ZombieType theZombieType, float x, float y, float width, float height, bool theSilhouette)
+{
+	if (!g || width <= 0.0f || height <= 0.0f)
+		return;
+
+	Graphics aPortraitG(*g);
+	aPortraitG.ClipRect(
+		FloatRoundToInt(x),
+		FloatRoundToInt(y),
+		FloatRoundToInt(width * g->mScaleX),
+		FloatRoundToInt(height * g->mScaleY));
+	if (theSilhouette)
+	{
+		aPortraitG.SetColor(Color(0, 0, 0, 40));
+		aPortraitG.SetColorizeImages(true);
+	}
+
+	if (Sexy::MemoryImage* img = ExtensionPlants::GetExtZombieCardImage(theZombieType);
+		img && img->mWidth > 0 && img->mHeight > 0)
+	{
+		const float fit = std::min(
+			width / static_cast<float>(img->mWidth),
+			height / static_cast<float>(img->mHeight));
+		const float drawX = x + (width - static_cast<float>(img->mWidth) * fit) * 0.5f * g->mScaleX;
+		const float drawY = y + (height - static_cast<float>(img->mHeight) * fit) * 0.5f * g->mScaleY;
+		PvzpDrawImageScaledF(&aPortraitG, img, drawX, drawY, fit * g->mScaleX, fit * g->mScaleY);
+	}
+	else if (gLawnApp && gLawnApp->mReanimatorCache)
+	{
+		// Safe fallback when ext_zombies.pak or card PNG is unavailable.
+		const float fbScale = (width / 144.0f) * g->mScaleX;
+		aPortraitG.Translate(FloatRoundToInt(x), FloatRoundToInt(y));
+		aPortraitG.mScaleX = fbScale;
+		aPortraitG.mScaleY = fbScale;
+		gLawnApp->mReanimatorCache->DrawCachedZombie(&aPortraitG, -4.0f * fbScale, -12.0f * fbScale, ZOMBIE_NORMAL);
+	}
+	aPortraitG.SetColorizeImages(false);
+}
+
+void DrawExtZombieSeedPacket(Graphics* g, float x, float y, ZombieType theZombieType, int theCost, float thePercentDark, int theGrayness, bool theDrawCost, bool theUsePurpleBack)
+{
+	if (!g)
+		return;
+	if (theGrayness != 255)
+	{
+		g->SetColor(Color(theGrayness, theGrayness, theGrayness));
+		g->SetColorizeImages(true);
+	}
+	else if (thePercentDark > 0.0f)
+	{
+		g->SetColor(Color(128, 128, 128, 255));
+		g->SetColorizeImages(true);
+	}
+
+	const int aPacketBackground = theUsePurpleBack ? 1 : 2;
+	PvzpDrawImageCelScaledF(g, Sexy::IMAGE_SEEDS, x, y, aPacketBackground, 0, g->mScaleX, g->mScaleY);
+	DrawExtZombieCardPortrait(g, theZombieType, x + 3.0f * g->mScaleX, y + 4.0f * g->mScaleY, 44.0f, 46.0f, false);
+
+	if (thePercentDark > 0.0f)
+	{
+		const int aDarknessHeight = FloatRoundToInt(68.0f * thePercentDark) + 2;
+		Graphics aDarkG(*g);
+		aDarkG.SetColor(Color(64, 64, 64, 255));
+		aDarkG.SetColorizeImages(true);
+		aDarkG.ClipRect(FloatRoundToInt(x), FloatRoundToInt(y),
+			FloatRoundToInt(SEED_PACKET_WIDTH * g->mScaleX),
+			FloatRoundToInt(aDarknessHeight * g->mScaleY));
+		PvzpDrawImageCelScaledF(&aDarkG, Sexy::IMAGE_SEEDS, x, y, aPacketBackground, 0, aDarkG.mScaleX, aDarkG.mScaleY);
+		DrawExtZombieCardPortrait(&aDarkG, theZombieType, x + 3.0f * aDarkG.mScaleX, y + 4.0f * aDarkG.mScaleY, 44.0f, 46.0f, false);
+	}
+
+	if (theDrawCost && Sexy::FONT_PICO129)
+	{
+		const std::string aCostStr = std::to_string(std::max(0, theCost));
+		_Font* aTextFont = Sexy::FONT_PICO129;
+		const int aTextOffsetX = 32 - aTextFont->StringWidth(aCostStr);
+		const int aTextOffsetY = aTextFont->GetAscent() + 54;
+		if (g->mScaleX == 1.0f && g->mScaleY == 1.0f)
+		{
+			PvzpDrawString(g, aCostStr, x + aTextOffsetX, y + aTextOffsetY, aTextFont, Color::Black, DS_ALIGN_LEFT);
+		}
+		else
+		{
+			SexyMatrix3 aMatrix;
+			PvzpScaleTransformMatrix(aMatrix,
+				x + aTextOffsetX * g->mScaleX + g->mTransX,
+				y + aTextOffsetY * g->mScaleY + g->mTransY,
+				g->mScaleX, g->mScaleY);
+			if (g->mScaleX > 1.8f)
+				g->SetLinearBlend(false);
 			PvzpDrawStringMatrix(g, aTextFont, aMatrix, aCostStr, Color::Black);
 			g->SetLinearBlend(true);
 		}

@@ -924,6 +924,53 @@ static void WeatherAndTorch(LawnApp& app)
 	body->mDead = true;
 }
 
+static void TombRaiserCrossRowBoneSync(LawnApp& app)
+{
+	CaptureFixture f(app);
+	auto& tr = f.AddZombie(ZOMBIE_TOMB_RAISER);
+	tr.mRow = 2;
+	tr.mPosX = 560.0f;
+	tr.mPosY = static_cast<float>(f.board.GridToPixelY(6, 2));
+	tr.mX = static_cast<int>(tr.mPosX);
+	tr.mY = static_cast<int>(tr.mPosY);
+	f.Sample(100);
+
+	CHECK(f.board.LaunchTombRaiserBone(&tr, 4, 1));
+	Projectile* hostBone = nullptr;
+	for (Projectile* p : f.board.mProjectiles)
+		if (p && !p->mDead && p->mProjectileType == PROJECTILE_TOMB_RAISER_BONE) hostBone = p;
+	CHECK(hostBone != nullptr && hostBone->mCobTargetRow == 1 && hostBone->mVelY < -0.5f);
+	const float startX = hostBone->mPosX;
+	const float startY = hostBone->mPosY;
+	f.Sample(101);
+	CHECK(f.world.Projectiles().size() == 1);
+
+	// Stream P-frames at 20 Hz while advancing both host and replica 32 ticks (~halfway through 65-tick flight).
+	for (int t = 1; t <= 32; ++t)
+	{
+		hostBone->UpdateTombRaiserBone();
+		if (t % 5 == 0 || t == 32)
+			f.Sample(101 + static_cast<uint32_t>(t));
+		f.world.StepSimulation(0.01f, 1010 + t * 10);
+	}
+	// Let the replica's jitter buffer catch up near tick 133.
+	for (int k = 1; k <= 12; ++k)
+		f.world.StepSimulation(0.01f, 1330 + k * 10);
+	const auto& rep = f.world.Projectiles().begin()->second;
+	CHECK(rep.kind == PROJECTILE_TOMB_RAISER_BONE);
+	CHECK(std::abs(rep.vx - hostBone->mVelX) < 0.02f);
+	CHECK(std::abs(rep.vy - hostBone->mVelY) < 0.02f);
+	CHECK(rep.vy < -0.5f);
+	CHECK(rep.yVis < startY - 30.0f); // cross-row upward interpolation toward row 1
+	const float tRep = (rep.xVis - startX) / hostBone->mVelX;
+	CHECK(tRep >= 20.0f && tRep <= 45.0f);
+	CHECK(std::abs(rep.yVis - (startY + tRep * hostBone->mVelY)) < 1.5f);
+	const float expectedZ = -580.0f * (tRep / 65.0f) * (1.0f - tRep / 65.0f);
+	CHECK(std::abs(rep.zVis - expectedZ) < 2.0f);
+	const float repShadowY = rep.shadowY + rep.yVis - rep.spawnY;
+	CHECK(std::abs(repShadowY - (rep.yVis + 15.0f)) < 1.5f);
+}
+
 static void DrawSetAndPlantDetails(LawnApp& app)
 {
 	CaptureFixture f(app);
@@ -5931,6 +5978,8 @@ int main(int argc, char** argv)
 	std::puts("ProjectileAnchorAndHold passed");
 	WeatherAndTorch(*app);
 	std::puts("WeatherAndTorch passed");
+	TombRaiserCrossRowBoneSync(*app);
+	std::puts("TombRaiserCrossRowBoneSync passed");
 	DrawSetAndPlantDetails(*app);
 	std::puts("DrawSetAndPlantDetails passed");
 	CrossBundleAudio(*app);
