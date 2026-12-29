@@ -7234,6 +7234,8 @@ void Zombie::UpdateTombRaiser()
 			if (!st.boneReleased && (body->mLoopCount > 0 || body->mAnimTime >= (59.0f / 90.0f)))
 			{
 				st.boneReleased = true;
+				if (st.castTriggerCol >= 0)
+					st.furthestCol = (st.furthestCol < 0) ? st.castTriggerCol : std::min(st.furthestCol, st.castTriggerCol);
 				if (st.pendingTargetCol >= 0 && st.pendingTargetRow >= 0 &&
 					mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol, st.pendingTargetRow))
 					++st.throwsUsed;
@@ -7254,6 +7256,8 @@ void Zombie::UpdateTombRaiser()
 			if (!st.boneReleased && st.castProgress >= static_cast<float>(TombRaiserSideTable::ReleaseTick(cfg)))
 			{
 				st.boneReleased = true;
+				if (st.castTriggerCol >= 0)
+					st.furthestCol = (st.furthestCol < 0) ? st.castTriggerCol : std::min(st.furthestCol, st.castTriggerCol);
 				if (st.pendingTargetCol >= 0 && st.pendingTargetRow >= 0 &&
 					mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol, st.pendingTargetRow))
 					++st.throwsUsed;
@@ -7280,7 +7284,6 @@ void Zombie::UpdateTombRaiser()
 	}
 	if (currentCol <= st.furthestCol - cfg.triggerIntervalTiles)
 	{
-		st.furthestCol = currentCol;
 		const uint32_t zid = static_cast<uint32_t>(mBoard->mZombies.DataArrayGetID(this));
 		const auto target = TombRaiserSideTable::SelectTargetCell(*mBoard, mRow, currentCol, zid, st.castSeq++, cfg);
 		if (target.Valid())
@@ -7290,11 +7293,16 @@ void Zombie::UpdateTombRaiser()
 			st.castTicks = 0;
 			st.castProgress = 0.0f;
 			st.castRow = mRow;
+			st.castTriggerCol = currentCol;
 			st.pendingTargetRow = target.row;
 			st.pendingTargetCol = target.col;
 			if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->TrackExists("anim_throw"))
 				PlayZombieReanim("anim_throw", REANIM_PLAY_ONCE_AND_HOLD, 10, cfg.throwAnimFps);
 			UpdateAnimSpeed();
+		}
+		else
+		{
+			st.furthestCol = currentCol;
 		}
 	}
 }
@@ -10857,6 +10865,7 @@ void Zombie::CheckIfPreyCaught()
 		mZombieHeight == ZombieHeight::HEIGHT_IN_TO_POOL ||
 		mZombieHeight == ZombieHeight::HEIGHT_OUT_OF_POOL ||
 		IsTangleKelpTarget() ||
+		(mZombieType == ZOMBIE_TOMB_RAISER && TombRaiserSideTable::IsCasting(*this)) ||
 		mZombieHeight == ZombieHeight::HEIGHT_FALLING ||
 		!mHasHead ||
 		mZombiePhase == PHASE_BALLOON_POPPING || mBlowingAway)

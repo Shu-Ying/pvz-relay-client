@@ -45,6 +45,7 @@ struct State
 	int castTicks = 0;
 	float castProgress = 0.0f;
 	int castRow = -1;
+	int castTriggerCol = -1;
 	int pendingTargetRow = -1;
 	int pendingTargetCol = -1;
 	uint32_t castSeq = 0;
@@ -56,6 +57,7 @@ struct State
 		castTicks = 0;
 		castProgress = 0.0f;
 		castRow = -1;
+		castTriggerCol = -1;
 		pendingTargetRow = -1;
 		pendingTargetCol = -1;
 	}

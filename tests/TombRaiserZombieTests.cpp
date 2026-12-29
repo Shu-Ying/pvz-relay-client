@@ -261,11 +261,14 @@ void TestTwoTileTriggerAndKnockbackNoRepeat(LawnApp& app)
 	z->UpdateTombRaiser();
 	CHECK(!TombRaiserSideTable::IsCasting(*z));
 
-	// Advance 2nd full interval to col 4 -> triggers second cast cleanly.
+	// Advance 2nd full interval to col 4 -> triggers second cast cleanly; furthestCol commits on bone release.
 	tb.PlaceCenterAtCol(*z, 4);
 	z->UpdateTombRaiser();
 	CHECK(TombRaiserSideTable::IsCasting(*z));
-	CHECK(st->furthestCol == 4);
+	CHECK(st->castTriggerCol == 4 && st->furthestCol == 6);
+	for (int t = 0; t < releaseTick; ++t)
+		z->UpdateTombRaiser();
+	CHECK(st->furthestCol == 4 && st->throwsUsed == 2);
 
 	app.mAugmentTestActive = false;
 }
@@ -811,6 +814,80 @@ void TestCrossRowUmbrellaInterceptAtLandingCell(LawnApp& app)
 
 	app.mAugmentTestActive = false;
 }
+
+void TestEatingAndPreReleaseInterruptPreserveTileProgress(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	const int releaseTick = TombRaiserSideTable::ReleaseTick(cfg);
+	const int totalTicks = TombRaiserSideTable::TotalCastTicks(cfg);
+
+	// 1) Eating a plant between trigger columns (col 7) does NOT reset furthestCol (8).
+	Zombie* z = tb.SpawnTombRaiser(2, 8);
+	z->UpdateTombRaiser();
+	const auto* st = TombRaiserSideTable::TryGet(*z);
+	CHECK(st != nullptr && st->furthestCol == 8);
+	tb.PlaceCenterAtCol(*z, 7);
+	z->mIsEating = true;
+	for (int t = 0; t < 20; ++t)
+		z->UpdateTombRaiser();
+	CHECK(st->furthestCol == 8 && !TombRaiserSideTable::IsCasting(*z));
+	z->mIsEating = false;
+
+	// 2) Advancing to col 6 starts cast; CheckIfPreyCaught does NOT interrupt an in-progress throw.
+	tb.PlaceCenterAtCol(*z, 6);
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->castTriggerCol == 6 && st->furthestCol == 8);
+	Plant* nut = tb.SpawnPlant(SEED_WALLNUT, 6, 2, 4000);
+	constexpr int kEatCadenceTicks = 4;
+	z->mZombieAge = kEatCadenceTicks; // align with chew cadence
+	z->CheckIfPreyCaught();
+	CHECK(!z->mIsEating && TombRaiserSideTable::IsCasting(*z));
+	for (int t = 0; t < totalTicks; ++t)
+		z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->furthestCol == 6 && st->throwsUsed == 1);
+	// Once cast completes, CheckIfPreyCaught starts eating the Wall-nut cleanly.
+	z->mZombieAge = kEatCadenceTicks * 2;
+	z->CheckIfPreyCaught();
+	CHECK(z->mIsEating);
+	nut->mDead = true;
+	z->mIsEating = false;
+
+	// 3) Pre-release interruption (forced mIsEating before ReleaseTick) preserves furthestCol (6)
+	//    so once eating finishes, Tomb Raiser immediately throws the owed bone at col 4!
+	tb.PlaceCenterAtCol(*z, 4);
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->castTriggerCol == 4 && st->furthestCol == 6);
+	for (int t = 0; t < releaseTick / 2; ++t)
+		z->UpdateTombRaiser();
+	CHECK(!st->boneReleased && st->furthestCol == 6);
+	z->mIsEating = true;
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->furthestCol == 6 && st->throwsUsed == 1);
+
+	// Finish eating at col 4 -> next UpdateTombRaiser immediately re-triggers the owed throw!
+	z->mIsEating = false;
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+	for (int t = 0; t < totalTicks; ++t)
+		z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->furthestCol == 4 && st->throwsUsed == 2);
+
+	// Knockback backward to col 6 and re-crossing col 4 still does NOT double-trigger!
+	tb.PlaceCenterAtCol(*z, 6);
+	z->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*z, 4);
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z) && st->throwsUsed == 2);
+
+	app.mAugmentTestActive = false;
+}
 } // namespace
 
 int main()
@@ -857,6 +934,8 @@ int main()
 	std::puts("TestLiquidPoolForbiddenAndFrozenIceAllowed passed");
 	TestCrossRowUmbrellaInterceptAtLandingCell(*app);
 	std::puts("TestCrossRowUmbrellaInterceptAtLandingCell passed");
+	TestEatingAndPreReleaseInterruptPreserveTileProgress(*app);
+	std::puts("TestEatingAndPreReleaseInterruptPreserveTileProgress passed");
 
 	CHECK(TombRaiserSideTable::TotalEntryCount() == 0);
 	app->mPlayerInfo = nullptr;
