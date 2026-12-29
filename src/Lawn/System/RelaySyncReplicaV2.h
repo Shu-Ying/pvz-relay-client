@@ -320,6 +320,9 @@ public:
 	std::vector<LawnEnvironment::LightSource> BuildLightningLightSources(bool pool, bool roof) const;
 	bool IsPointInLightningDarkness(float x, float y, int darkAlpha, std::span<const LawnEnvironment::LightSource> lights) const;
 	bool IsPointInFog(float x, float y, bool accelerated) const;
+	bool IsCellOccluded(int col, int row, bool pool, bool roof, bool accelerated,
+		int darkAlpha, std::span<const LawnEnvironment::LightSource> lights, bool fogEnabled) const;
+	bool IsCellOccluded(int col, int row, bool accelerated) const;
 	bool ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide,
 		int darkAlpha = 0, std::span<const LawnEnvironment::LightSource> lights = {},
 		bool fogEnabled = false, bool accelerated = true) const;

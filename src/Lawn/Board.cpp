@@ -12020,6 +12020,7 @@ bool Board::CanAcidRainHitPlant(Plant* thePlant)
 bool Board::CanAcidRainHitZombie(Zombie* theZombie)
 {
 	if (!theZombie || !theZombie->IsOnBoard() || theZombie->IsDeadOrDying() ||
+		theZombie->IsVaseDropTarget() || theZombie->mIsBlindBox ||
 		theZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(ZombieGetID(theZombie))))
 		return false;
@@ -14316,7 +14317,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	}
 	if (EgyptSandstormSystem::HasLooseVisuals(*this))
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
-	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)))
+	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
+	const bool aLegacySnow = aSnow && !Weather::Enabled(*this);
+	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)) || aLegacySnow)
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
 	}
@@ -14351,26 +14354,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
 	}
 	auto aLightningOverlay = aRenderList.end();
-	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
 	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)))
 	{
 		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
 		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [](const RenderItem& item) {
-			switch (item.mRenderObjectType)
-			{
-			case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
-				return false;
-			case RenderObjectType::RENDER_ITEM_COIN:
-				return item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
-			case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
-			case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
-			case RenderObjectType::RENDER_ITEM_COIN_BANK:
-			case RenderObjectType::RENDER_ITEM_TOP_UI:
-			case RenderObjectType::RENDER_ITEM_SCREEN_FADE:
-				return false;
-			default:
-				return true;
-			}
+			const bool isUncollectedSun = item.mRenderObjectType == RenderObjectType::RENDER_ITEM_COIN &&
+				item.mCoin && item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
+			return IsRenderItemBeforeLightningOverlay(item.mRenderObjectType, isUncollectedSun);
 		});
 	}
 #if PVZ_PERF_PROBE
@@ -14608,10 +14598,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	for (auto it = aRenderList.begin(); it != aRenderList.end(); ++it)
 	{
 		RenderItem& aRenderItem = *it;
-		if (it == aLightningOverlay && aSnow && !Weather::Enabled(*this))
-		{
-			LawnEnvironment::DrawSnowfall(g, SnowVisual());
-		}
 		if (it == aLightningOverlay && aDarkAlpha >= 0)
 		{
 			DrawIceBlasts(g);
@@ -14992,6 +14978,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 						Weather::Dome(*mApp, g, plant->mX, plant->mY, mMainCounter % 36000);
 			if (Weather::Precipitation(Weather::Current(*this)))
 				Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth);
+			if (aLegacySnow)
+				LawnEnvironment::DrawSnowfall(g, SnowVisual());
 			break;
 		}
 
@@ -15982,13 +15970,73 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 	return cells;
 }
 
+bool Board::IsRenderItemBeforeLightningOverlay(RenderObjectType theType, bool theIsUncollectedSun)
+{
+	switch (theType)
+	{
+	case RenderObjectType::RENDER_ITEM_COIN:
+		return theIsUncollectedSun;
+	case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
+	case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
+	case RenderObjectType::RENDER_ITEM_COIN_BANK:
+	case RenderObjectType::RENDER_ITEM_TOP_UI:
+	case RenderObjectType::RENDER_ITEM_SCREEN_FADE:
+		return false;
+	default:
+		return true;
+	}
+}
+
+bool Board::IsPointInFog(float theX, float theY)
+{
+	const auto fog = FogVisual();
+	if (!fog.left)
+		return false;
+	return LawnEnvironment::IsPointInFog(fog, mGridCelFog, mApp && mApp->Is3DAccelerated(), theX, theY);
+}
+
+bool Board::IsPointInLightningDarkness(float theX, float theY, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights) const
+{
+	return LawnEnvironment::IsPointInLightningDarkness(theX, theY, theDarkAlpha, theLights);
+}
+
+bool Board::IsCellOccluded(int theCol, int theRow, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights)
+{
+	const float cx = static_cast<float>(GridToPixelX(theCol, theRow) + LAWN_TILE_WIDTH / 2);
+	const float cy = static_cast<float>(GridToPixelY(theCol, theRow) + 45);
+	return IsPointInFog(cx, cy) || IsPointInLightningDarkness(cx, cy, theDarkAlpha, theLights);
+}
+
+bool Board::IsZombieHudOccluded(Zombie* theZombie, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights)
+{
+	if (!theZombie)
+		return true;
+	const bool prototype = theZombie->IsPrototypePuppeteerUnit();
+	const bool bush = IsWidescreenBushActiveForRow(theZombie->mRow) && theZombie->mPosX > WidescreenBush::kHudSuppressX;
+	const float altitude = prototype ? -theZombie->GetPrototypeStageLift() : 0.0f;
+	const float visualX = theZombie->mPosX + theZombie->GetKnockbackDrawOffset();
+	const float visualY = theZombie->mPosY + SnowSlideOffset(theZombie);
+	const float cx = visualX + 44.0f;
+	const float cy = visualY - altitude + 55.0f;
+	return !PuppeteerVisuals::Visible(altitude, IsPointInFog(cx, cy),
+		IsPointInLightningDarkness(cx, cy, theDarkAlpha, theLights),
+		bush, static_cast<float>(theZombie->GetWidescreenSpawnFadeAlpha()));
+}
+
 void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue)
 {
 	const bool aAlwaysShowFull = mApp->mClientSettings.mAlwaysShowFullHpBars;
+	const int aDarkAlpha = RelayLightningDarkAlpha();
+	const auto aLights = aDarkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
 	for (const auto& aSlot : CollectPlantHud())
 	{
 		const auto& [aRow, aCol, aCellBounds, frame, aAllFull, carrier, pumpkin, main,
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
+		if (IsCellOccluded(aCol, aRow, aDarkAlpha, aLights))
+			continue;
 		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth;
 		const int aInnerW = aFrameW - 2;
 		const bool aHovered = (theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY)) ||
@@ -16021,18 +16069,6 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 
 	const Rect aLawnRect(0, 0, mWidth, mHeight);
 	const bool aHasFinalExecution = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
-	const auto fog = FogVisual();
-	const auto obscured = [&](int x, int y) {
-		if (!fog.left)
-			return false;
-		const bool accelerated = mApp->Is3DAccelerated();
-		const float first = LawnEnvironment::FogColumnX(fog, fog.left, accelerated);
-		if (x < first)
-			return false;
-		const int col = std::min(MAX_GRID_SIZE_X - 1, fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
-		const int row = std::clamp((y - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
-		return mGridCelFog[col][row] > 0;
-	};
 
 	const int darkAlpha = RelayLightningDarkAlpha();
 	const auto lights = darkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
@@ -16045,16 +16081,12 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		{
 			continue;
 		}
+		if (IsZombieHudOccluded(aZombie, darkAlpha, lights))
+			continue;
 		const bool prototype = aZombie->IsPrototypePuppeteerUnit();
-		const bool bush = IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX;
 		const float altitude = prototype ? -aZombie->GetPrototypeStageLift() : 0.0f;
 		const float visualX = aZombie->mPosX + aZombie->GetKnockbackDrawOffset();
 		const float visualY = aZombie->mPosY + SnowSlideOffset(aZombie);
-		const float cx = visualX + 44, cy = visualY - altitude + 55;
-		if (!PuppeteerVisuals::Visible(altitude, prototype && obscured(int(cx), int(cy)),
-			prototype && PuppeteerVisuals::InDarkness(cx, cy, darkAlpha, lights),
-			bush, aZombie->GetWidescreenSpawnFadeAlpha()))
-			continue;
 		const auto* st = prototype ? PuppeteerSideTable::TryGet(*aZombie) : nullptr;
 		if (prototype && (!st || st->departureReady || aZombie->IsPrototypeTransit()))
 			continue;
@@ -16185,7 +16217,10 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		}
 
 		const Rect aHudHitRect(aFrameX, aTopSlotY, aFrameW, aFrameBottomY - aTopSlotY);
-		if (aShowElemTip && theCanShowValue && !obscured(aCenterX, aBounds.mY + aBounds.mHeight / 2) &&
+		const float aHoverY = static_cast<float>(aBounds.mY + aBounds.mHeight / 2);
+		if (aShowElemTip && theCanShowValue &&
+			!IsPointInFog(static_cast<float>(aCenterX), aHoverY) &&
+			!IsPointInLightningDarkness(static_cast<float>(aCenterX), aHoverY, darkAlpha, lights) &&
 			(aBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY)))
 		{
 			mDockedPlantHud.Clear();
@@ -16246,6 +16281,8 @@ void Board::DrawHealthBars(Graphics* g)
 		const bool aShowHealthBars = mApp->mClientSettings.mShowHealthBars;
 		const bool aShowElements = mApp->mClientSettings.mShowElementAndTooltip;
 		const bool aReducedFx = mApp->mClientSettings.mReduceHighWaveEffects;
+		const int aCcDarkAlpha = RelayLightningDarkAlpha();
+		const auto aCcLights = aCcDarkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
 		for (Zombie* aZombie : mZombies)
 		{
 			if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
@@ -16253,9 +16290,7 @@ void Board::DrawHealthBars(Graphics* g)
 				aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
 				aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
 				continue;
-			if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
-				continue;
-			if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
+			if (IsZombieHudOccluded(aZombie, aCcDarkAlpha, aCcLights))
 				continue;
 			if (!ZombieCcImmunitySideTable::TryGet(*aZombie))
 				continue;
@@ -16305,7 +16340,7 @@ void Board::DrawHealthBars(Graphics* g)
 			ZombieCcImmunitySideTable::DrawZombieOverlay(&aGraphics, *aZombie,
 				aShieldCx, aShieldCy, aBurstCx, aBurstCy, mMainCounter, aReducedFx);
 		}
-		ZombieCcImmunitySideTable::DrawBoardPopups(&aGraphics, *this);
+		ZombieCcImmunitySideTable::DrawBoardPopups(&aGraphics, *this, aCcDarkAlpha, aCcLights);
 	}
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
@@ -19856,12 +19891,18 @@ void Board::UpdateSnowSkating()
 void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 {
 	const auto aWarm = aPulse ? SnowWarmCells() : std::vector<Sexy::Point>{};
-	if (aPulse && !Weather::Enabled(*this))
+	if (aPulse)
 	{
-		const int aBuildup = ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
-		for (auto* aZombie : mZombies)
-			if (aZombie->mElement.state == ElementState::Idle && aZombie->EffectedByDamage(127U))
-				aZombie->AddElement(ElementType::Ice, aBuildup, SEED_NONE, -1, false, true);
+		const int aBuildup = Weather::Enabled(*this)
+			? ActiveGameConfig::Int("weather_system.snow.freeze_buildup_percent", 15, 0, 100)
+			: ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
+		if (aBuildup > 0)
+		{
+			for (auto* aZombie : mZombies)
+				if (aZombie->mElement.state == ElementState::Idle && !aZombie->mIsBlindBox &&
+					aZombie->EffectedByDamage(127U))
+					aZombie->AddElement(ElementType::Ice, aBuildup, SEED_NONE, -1, false, true);
+		}
 	}
 	for (auto* aPlant : mPlants)
 	{

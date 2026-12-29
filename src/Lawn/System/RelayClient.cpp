@@ -8759,6 +8759,16 @@ const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlan
 	return mState->spectator.syncV2SpecPlantStatuses;
 }
 
+bool RelayClient::IsSyncV2SpectatorCellOccluded(int col, int row, bool accelerated) const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (mState->spectator.pendingTarget < 1 || mState->spectator.pendingTarget > 4)
+		return false;
+	const auto seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	const auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
+	return rep.IsCellOccluded(col, row, accelerated);
+}
+
 std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlots() const
 {
 	std::vector<SpectatorSeedSlot> out;
@@ -8809,6 +8819,12 @@ int RelayClient::SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>
 const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2CoopPlantStatuses() const
 {
 	return mState->spectator.syncV2CoopPlantStatuses;
+}
+
+bool RelayClient::IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	return mState->coop.battle.IsCellOccluded(col, row, accelerated);
 }
 
 uint32_t RelayClient::SyncV2CoopBoardTick() const

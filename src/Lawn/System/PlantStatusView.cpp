@@ -2806,7 +2806,21 @@ bool HandleBoardCardClick(Board& board, int x, int y, int clickCount, bool overH
 		return false;
 	const bool spectating = BoardIsSpectating(board);
 	s.isSpectator = spectating;
-	const auto entries = VisibleEntries(board, true);
+	const auto rawEntries = VisibleEntries(board, true);
+	std::vector<PlantEntry> entries;
+	entries.reserve(rawEntries.size());
+	const bool accel = board.mApp && board.mApp->Is3DAccelerated();
+	const int darkAlpha = spectating ? -1 : board.RelayLightningDarkAlpha();
+	const auto lights = (!spectating && darkAlpha >= 180) ? board.LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
+	for (const auto& e : rawEntries)
+	{
+		const bool occ = spectating
+			? (board.mApp->mRelay && board.mApp->mRelay->HasSyncV2SpectatorView() &&
+				board.mApp->mRelay->IsSyncV2SpectatorCellOccluded(e.column, e.row, accel))
+			: board.IsCellOccluded(e.column, e.row, darkAlpha, lights);
+		if (!occ)
+			entries.push_back(e);
+	}
 	const bool pool = spectating && board.mApp->mRelay->HasSyncV2SpectatorView()
 		? (board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_3_POOL || board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_4_FOG)
 		: board.StageHasPool();
@@ -2826,7 +2840,21 @@ bool HandleBoardBadgeClick(Board& board, int x, int y, bool overHud)
 	auto& s = GetSession(&board);
 	const bool spectating = BoardIsSpectating(board);
 	s.isSpectator = spectating;
-	const auto entries = VisibleEntries(board, true);
+	const auto rawEntries = VisibleEntries(board, true);
+	std::vector<PlantEntry> entries;
+	entries.reserve(rawEntries.size());
+	const bool accel = board.mApp && board.mApp->Is3DAccelerated();
+	const int darkAlpha = spectating ? -1 : board.RelayLightningDarkAlpha();
+	const auto lights = (!spectating && darkAlpha >= 180) ? board.LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
+	for (const auto& e : rawEntries)
+	{
+		const bool occ = spectating
+			? (board.mApp->mRelay && board.mApp->mRelay->HasSyncV2SpectatorView() &&
+				board.mApp->mRelay->IsSyncV2SpectatorCellOccluded(e.column, e.row, accel))
+			: board.IsCellOccluded(e.column, e.row, darkAlpha, lights);
+		if (!occ)
+			entries.push_back(e);
+	}
 	const bool pool = spectating && board.mApp->mRelay->HasSyncV2SpectatorView()
 		? (board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_3_POOL || board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_4_FOG)
 		: board.StageHasPool();
@@ -3086,6 +3114,27 @@ void Board::LostFocus()
 	Widget::LostFocus();
 }
 
+static std::vector<PlantStatusView::PlantEntry> FilterBoardVisiblePlantEntries(Board& board,
+	std::span<const PlantStatusView::PlantEntry> rawEntries, bool spectating)
+{
+	std::vector<PlantStatusView::PlantEntry> out;
+	out.reserve(rawEntries.size());
+	const bool accel = board.mApp && board.mApp->Is3DAccelerated();
+	const int darkAlpha = spectating ? -1 : board.RelayLightningDarkAlpha();
+	const auto lights = (!spectating && darkAlpha >= 180)
+		? board.LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
+	for (const auto& e : rawEntries)
+	{
+		const bool occ = spectating
+			? (board.mApp && board.mApp->mRelay && board.mApp->mRelay->HasSyncV2SpectatorView() &&
+				board.mApp->mRelay->IsSyncV2SpectatorCellOccluded(e.column, e.row, accel))
+			: board.IsCellOccluded(e.column, e.row, darkAlpha, lights);
+		if (!occ)
+			out.push_back(e);
+	}
+	return out;
+}
+
 void Board::UpdatePlantInfoHover(bool pool, bool roof)
 {
 	auto& s = PlantStatusView::GetSession(this);
@@ -3096,7 +3145,7 @@ void Board::UpdatePlantInfoHover(bool pool, bool roof)
 	}
 	const bool spectating = PlantStatusView::BoardIsSpectating(*this);
 	s.isSpectator = spectating;
-	const auto entries = PlantStatusView::VisibleEntries(*this, true);
+	const auto entries = FilterBoardVisiblePlantEntries(*this, PlantStatusView::VisibleEntries(*this, true), spectating);
 	const int offsetX = PlantStatusView::BoardOffsetX(*this);
 	const bool pointerValid = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
 	const int mx = mWidgetManager ? (mWidgetManager->mLastMouseX - mX) : -9999;
@@ -3115,7 +3164,7 @@ void Board::DrawPlantInfoHint(Graphics* g)
 		return;
 	const auto& s = PlantStatusView::GetSession(this);
 	const bool spectating = PlantStatusView::BoardIsSpectating(*this);
-	const auto entries = PlantStatusView::VisibleEntries(*this, false);
+	const auto entries = FilterBoardVisiblePlantEntries(*this, PlantStatusView::VisibleEntries(*this, false), spectating);
 	const bool pool = spectating && mApp->mRelay->HasSyncV2SpectatorView()
 		? (mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_3_POOL || mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_4_FOG)
 		: StageHasPool();
@@ -3135,7 +3184,7 @@ void Board::DrawPlantStatus(Graphics* g)
 		return;
 	const bool spectating = PlantStatusView::BoardIsSpectating(*this);
 	s.isSpectator = spectating;
-	const auto entries = PlantStatusView::VisibleEntries(*this, false);
+	const auto entries = FilterBoardVisiblePlantEntries(*this, PlantStatusView::VisibleEntries(*this, false), spectating);
 	const bool pool = spectating && mApp->mRelay->HasSyncV2SpectatorView()
 		? (mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_3_POOL || mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_4_FOG)
 		: StageHasPool();
@@ -3157,7 +3206,7 @@ bool Board::HandlePlantStatusClick(int x, int y, bool theAllowInspect)
 	auto& s = PlantStatusView::GetSession(this);
 	const bool spectating = PlantStatusView::BoardIsSpectating(*this);
 	s.isSpectator = spectating;
-	const auto entries = PlantStatusView::VisibleEntries(*this, true);
+	const auto entries = FilterBoardVisiblePlantEntries(*this, PlantStatusView::VisibleEntries(*this, true), spectating);
 	const bool pool = spectating && mApp->mRelay->HasSyncV2SpectatorView()
 		? (mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_3_POOL || mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_4_FOG)
 		: StageHasPool();

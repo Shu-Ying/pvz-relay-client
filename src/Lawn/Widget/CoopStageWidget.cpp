@@ -913,6 +913,23 @@ bool CoopStageWidget::CanInspectReplica(int x, int y) const
 		!(layout.glove && CoopHudView::GloveRect(layout).Contains(x, y)) && CoopHudView::HitTestP2Slot(layout, *hud, x, y) < 0;
 }
 
+static std::vector<PlantStatusView::PlantEntry> FilterCoopVisiblePlantEntries(
+	RelayClient& relay, bool spectating, bool accelerated,
+	std::span<const PlantStatusView::PlantEntry> raw)
+{
+	std::vector<PlantStatusView::PlantEntry> out;
+	out.reserve(raw.size());
+	for (const auto& e : raw)
+	{
+		const bool occ = spectating
+			? relay.IsSyncV2SpectatorCellOccluded(e.column, e.row, accelerated)
+			: relay.IsSyncV2CoopCellOccluded(e.column, e.row, accelerated);
+		if (!occ)
+			out.push_back(e);
+	}
+	return out;
+}
+
 void CoopStageWidget::ReplicaInspect(Graphics* g, InspectPass pass)
 {
 	if (!mApp || !mApp->mRelay)
@@ -933,7 +950,8 @@ void CoopStageWidget::ReplicaInspect(Graphics* g, InspectPass pass)
 	const auto scene = spectating ? relay.SyncV2SpectatorScene() : relay.ActiveCoopStream(SDL_GetTicks()).background;
 	const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
 	const bool roof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-	const auto& entries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
+	const auto& rawEntries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
+	const auto entries = FilterCoopVisiblePlantEntries(relay, spectating, mApp->Is3DAccelerated(), rawEntries);
 	const uint64_t source = spectating ? relay.SpectatorDisplayMember() : room.match;
 	const bool pointerIn = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
 	if (pass == InspectPass::Update)
@@ -1852,7 +1870,8 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		const auto scene = spectating ? relay.SyncV2SpectatorScene() : relay.ActiveCoopStream(SDL_GetTicks()).background;
 		const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
 		const bool roof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-		const auto& entries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
+		const auto& rawEntries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
+		const auto entries = FilterCoopVisiblePlantEntries(relay, spectating, mApp->Is3DAccelerated(), rawEntries);
 		const uint64_t source = spectating ? relay.SpectatorDisplayMember() : relay.GetRoom().match;
 		const bool overHud = !CanInspectReplica(x, y);
 		const auto activeView = relay.ActiveCoopStream(SDL_GetTicks());
@@ -1895,7 +1914,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 					relay.WatchTeammate(seat, *mApp);
 				else if (relay.HasSyncV2SpectatorView())
 				{
-					const auto& entries = relay.SyncV2SpectatorPlantStatuses();
+					const auto entries = FilterCoopVisiblePlantEntries(relay, true, mApp->Is3DAccelerated(), relay.SyncV2SpectatorPlantStatuses());
 					const uint64_t source = relay.SpectatorDisplayMember();
 					const bool can = CanInspectReplica(x, y);
 					if (!PlantStatusView::HandleCoopBadgeClick(this, *mApp, entries, x, y, can, pool, roof, source, true))
@@ -1989,7 +2008,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 				const auto scene = relay.SyncV2SpectatorScene();
 				const bool sPool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
 				const bool sRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-				const auto& entries = relay.SyncV2SpectatorPlantStatuses();
+				const auto entries = FilterCoopVisiblePlantEntries(relay, true, mApp->Is3DAccelerated(), relay.SyncV2SpectatorPlantStatuses());
 				const uint64_t source = relay.SpectatorDisplayMember();
 				const bool can = CanInspectReplica(x, y);
 				if (!PlantStatusView::HandleCoopBadgeClick(this, *mApp, entries, x, y, can, sPool, sRoof, source, true))
@@ -2319,7 +2338,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	const int trackCol = WaterwayTracks::TrackCol();
 	if (!holdingAction && theBtnNum == 0 && theClickCount > 0 && active.v2)
 	{
-		const auto& entries = relay.SyncV2CoopPlantStatuses();
+		const auto entries = FilterCoopVisiblePlantEntries(relay, false, mApp->Is3DAccelerated(), relay.SyncV2CoopPlantStatuses());
 		const uint64_t source = room.match;
 		const bool can = CanInspectReplica(x, y);
 		if (PlantStatusView::HandleCoopBadgeClick(this, *mApp, entries, x, y, can, hasPool, hasRoof, source, false))
@@ -2388,7 +2407,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	}
 	if (!holdingAction && theBtnNum == 0 && theClickCount > 0 && active.v2)
 	{
-		const auto& entries = relay.SyncV2CoopPlantStatuses();
+		const auto entries = FilterCoopVisiblePlantEntries(relay, false, mApp->Is3DAccelerated(), relay.SyncV2CoopPlantStatuses());
 		PlantStatusView::HandleCoopLawnTap(this, *mApp, entries, x, y, CanInspectReplica(x, y), hasPool, hasRoof, room.match, false);
 	}
 }

@@ -499,10 +499,12 @@ public:
 		uint8_t stars = 0;
 	};
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2SpectatorPlantStatuses() const;
+	bool IsSyncV2SpectatorCellOccluded(int col, int row, bool accelerated) const;
 	std::vector<SpectatorSeedSlot> SyncV2SpectatorSeedSlots() const;
 	void DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs);
 	int SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
+	bool IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) const;
 	uint32_t SyncV2CoopBoardTick() const;
 	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;

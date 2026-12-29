@@ -14392,9 +14392,7 @@ int Zombie::CountAliveMetalArmor() const
 float Zombie::ShockConductivityMultiplier() const
 {
 	const int aMetalCount = CountAliveMetalArmor();
-	const bool aWetEnv = mInPool || (mBoard && (Weather::Wet(Weather::Current(*mBoard)) ||
-		(mApp && mApp->IsRelayRoomMatch() && mApp->mRelay &&
-			mApp->mRelay->GetRoom().hasStage && mApp->mRelay->GetRoom().stage.lightning)));
+	const bool aWetEnv = mInPool || (mBoard && (Weather::Wet(Weather::Current(*mBoard)) || mBoard->HasLightningNight()));
 	return std::min(ElectricDamage::Conductivity(aMetalCount, aWetEnv), 2.00f);
 }
 
@@ -14503,7 +14501,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	int theIceDuration, bool theBasisPoints)
 {
 	using Rules = ZombieElementComponent;
-	if (theType == ElementType::None || IsVaseDropTarget() || thePercent <= 0 || theBuildupRatio <= 0.0 || mBodyHealth <= 0 || IsDeadOrDying() || !mHasHead || (mMindControlled && !theEnvironmental) ||
+	if (theType == ElementType::None || IsVaseDropTarget() || mIsBlindBox || thePercent <= 0 || theBuildupRatio <= 0.0 || mBodyHealth <= 0 || IsDeadOrDying() || !mHasHead || (mMindControlled && !theEnvironmental) ||
 		(mBoard && mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return false;
 	const bool aRelayBoss = mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage();
@@ -14721,10 +14719,13 @@ void Zombie::UpdateElement()
 	if (mElement.mistSlowTicks > 0)
 		--mElement.mistSlowTicks;
 	const int aTick = CurrentElementTick();
+	const bool aSnowPreserveIce = mBoard && Weather::Snow(Weather::Current(*mBoard)) && !mBoard->IsRelayScorePrep();
 	for (int i = 0; i < 2; ++i)
 	{
 		auto& aSlot = mElementSlots[i];
 		if (aSlot.mType == ElementType::None)
+			continue;
+		if (aSnowPreserveIce && aSlot.mType == ElementType::Ice)
 			continue;
 		if (aTick - aSlot.mLastHitTick >= Rules::DecayDelay)
 		{

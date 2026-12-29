@@ -99,6 +99,10 @@ void SpawnPopup(Zombie& z, bool isTrigger)
 	Popup p{};
 	p.x = baseX + (isTrigger ? 0.0f : jitter);
 	p.y = baseY;
+	p.bodyX = z.mPosX + z.GetKnockbackDrawOffset() + 44.0f;
+	p.bodyY = z.mPosY + z.mBoard->SnowSlideOffset(&z) + 55.0f;
+	p.row = z.mRow;
+	p.zombieId = static_cast<uint32_t>(ResolveZombieId(z));
 	p.ageTicks = 0;
 	p.maxTicks = isTrigger ? 76 : 62;
 	p.isTrigger = isTrigger;
@@ -768,7 +772,36 @@ void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	}
 }
 
-void DrawBoardPopups(Sexy::Graphics* g, const Board& board)
+bool IsPopupOccluded(const Popup& pop, Board& board, int darkAlpha,
+	std::span<const LawnEnvironment::LightSource> lights)
+{
+	float bx = pop.bodyX;
+	float by = pop.bodyY;
+	int row = pop.row;
+	float posX = bx - 44.0f;
+	if (pop.zombieId != 0)
+	{
+		if (Zombie* z = board.ZombieTryToGet(static_cast<ZombieID>(pop.zombieId)); z && !z->mDead)
+		{
+			if (z->GetWidescreenSpawnFadeAlpha() < 180)
+				return true;
+			row = z->mRow;
+			posX = z->mPosX;
+			bx = z->mPosX + z->GetKnockbackDrawOffset() + 44.0f;
+			by = z->mPosY + board.SnowSlideOffset(z) + 55.0f;
+		}
+	}
+	if (row >= 0 && board.IsWidescreenBushActiveForRow(row) && posX > WidescreenBush::kHudSuppressX)
+		return true;
+	if (board.IsPointInFog(bx, by))
+		return true;
+	if (LawnEnvironment::IsPointInLightningDarkness(bx, by, darkAlpha, lights))
+		return true;
+	return false;
+}
+
+void DrawBoardPopups(Sexy::Graphics* g, Board& board, int darkAlpha,
+	std::span<const LawnEnvironment::LightSource> lights)
 {
 	if (!g || !board.mApp)
 		return;
@@ -785,6 +818,8 @@ void DrawBoardPopups(Sexy::Graphics* g, const Board& board)
 	Sexy::Graphics textG(*g);
 	for (const Popup& pop : it->second)
 	{
+		if (IsPopupOccluded(pop, board, darkAlpha, lights))
+			continue;
 		Sexy::_Font* font = pop.isTrigger ? triggerFont : blockFont;
 		if (!font)
 			continue;

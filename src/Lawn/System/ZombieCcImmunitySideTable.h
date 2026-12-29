@@ -1,8 +1,10 @@
 #pragma once
 
 #include "../../ConstEnums.h"
+#include "LawnEnvironment.h"
 #include <cstddef>
 #include <cstdint>
+#include <span>
 
 class Board;
 class Zombie;
@@ -34,6 +36,10 @@ struct Popup
 {
 	float x = 0.0f;
 	float y = 0.0f;
+	float bodyX = 0.0f;
+	float bodyY = 0.0f;
+	int32_t row = -1;
+	uint32_t zombieId = 0;
 	int32_t ageTicks = 0;
 	int32_t maxTicks = 70;
 	bool isTrigger = false; // true = "霸体" (amber gold), false = "免疫" (light gray-white)
@@ -66,10 +72,13 @@ size_t BoardPopupCount(const Board* board);
 size_t TotalEntryCount();
 
 bool HasBoardVisuals(const Board* board);
+bool IsPopupOccluded(const Popup& pop, Board& board, int darkAlpha,
+	std::span<const LawnEnvironment::LightSource> lights);
 void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	int shieldCenterX, int shieldCenterY,
 	float burstCenterX, float burstCenterY,
 	uint32_t boardTick, bool reducedEffects);
-void DrawBoardPopups(Sexy::Graphics* g, const Board& board);
+void DrawBoardPopups(Sexy::Graphics* g, Board& board, int darkAlpha = -1,
+	std::span<const LawnEnvironment::LightSource> lights = {});
 void ReleaseSharedResources();
 } // namespace ZombieCcImmunitySideTable
