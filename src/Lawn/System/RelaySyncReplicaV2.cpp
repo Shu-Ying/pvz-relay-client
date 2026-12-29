@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
@@ -10,6 +11,8 @@
 #include "ZombieStatusMeter.h"
 #include "WidescreenBush.h"
 #include "BattleLighting.h"
+#include "WeatherVfx.h"
+#include "PlantProjection.h"
 #include "ExtensionPlants.h"
 #include "PlantElements.h"
 #include "LawnEnvironment.h"
@@ -666,10 +669,11 @@ void ReplicaWorld::UpdateDerivedReplicaParticles()
 		}
 	};
 
+	const bool lowFxSnowTrail = (gLawnApp && gLawnApp->mClientSettings.mReduceHighWaveEffects) || mProjectiles.size() > 24u;
 	for (const auto& [_, pr] : mProjectiles)
 	{
 		if (!pr.visible) continue;
-		if (pr.kind == PROJECTILE_SNOWPEA)
+		if (pr.kind == PROJECTILE_SNOWPEA && !lowFxSnowTrail)
 			syncDerived((1ULL << 32) | pr.id, PARTICLE_SNOWPEA_TRAIL, pr.xVis + 12.0f, pr.yVis + pr.zVis + 12.0f, pr.row);
 		else if (pr.kind == PROJECTILE_PUFF)
 			syncDerived((2ULL << 32) | pr.id, PARTICLE_PUFFSHROOM_TRAIL, pr.xVis + 12.0f, pr.yVis + pr.zVis + 12.0f, pr.row);
@@ -749,13 +753,15 @@ void ReplicaWorld::UpdateDerivedReplicaParticles()
 	}
 }
 
-void ReplicaWorld::DrawReplicaParticleBucket(Sexy::Graphics& g, uint8_t bucket) const
+void ReplicaWorld::DrawReplicaParticleBucket(Sexy::Graphics& g, uint8_t bucket, bool radialLantern) const
 {
 	if (!mParticleHolder)
 		return;
 	for (PvzpParticleSystem* ps : mParticleHolder->mParticleSystems)
 	{
 		if (!ps || ps->mDead)
+			continue;
+		if (radialLantern && ps->mEffectType == PARTICLE_LANTERN_SHINE)
 			continue;
 		if (ParticleBucketFromRenderOrder(ps->mRenderOrder) == bucket)
 			ps->Draw(&g);
@@ -2322,7 +2328,7 @@ ReanimationType ReplicaLoot::AnimationType() const
 
 static void DrawLoot(Sexy::Graphics& g, LawnApp& app, const ReplicaLoot& loot)
 {
-	if (!loot.visible || loot.alpha <= 0 || loot.scale <= 0) return;
+	if (loot.samples.empty() || !loot.visible || loot.alpha <= 0 || loot.scale <= 0) return;
 	const auto& item = loot.samples.front().second;
 	if (item.kind <= COIN_NONE || item.kind > COIN_PRESENT_SURVIVAL_MODE) return;
 	if (item.kind == COIN_USABLE_SEED_PACKET &&
@@ -3324,6 +3330,27 @@ void RefreshReplicaLayeredArmorTracks(Reanimation& reanim, const ReplicaZombie& 
 	}
 }
 
+void SetupReplicaBodyTracks(Reanimation* reanim, const ReplicaZombie* z, bool placeholder)
+{
+	if (placeholder && reanim->mReanimationType == REANIM_ZOMBIE)
+		Zombie::SetupReanimLayers(reanim, ZOMBIE_NORMAL);
+	else if (z->trackBitmap.empty() && reanim->mReanimationType == REANIM_ZOMBIE)
+		Zombie::SetupReanimLayers(reanim, static_cast<ZombieType>(z->kind));
+	else if (!placeholder && reanim->mDefinition && reanim->mTrackInstances)
+	{
+		const int tc = std::min<int>(reanim->mDefinition->mTracks.count, 192);
+		for (int ti = 0; ti < tc; ++ti)
+		{
+			auto git = z->nonZeroTracks.find(static_cast<uint8_t>(ti));
+			const bool hidden = static_cast<size_t>(ti / 8) < z->trackBitmap.size() && !(z->trackBitmap[ti / 8] & (1u << (ti % 8)));
+			const int group = git != z->nonZeroTracks.end() ? git->second : RENDER_GROUP_NORMAL;
+			reanim->SetTrackRenderGroup(ti, hidden ? RENDER_GROUP_HIDDEN :
+				std::clamp(group, static_cast<int>(RENDER_GROUP_HIDDEN), static_cast<int>(RENDER_GROUP_MAX)));
+		}
+	}
+	RefreshReplicaLayeredArmorTracks(*reanim, *z);
+}
+
 void DrawReplicaIceStrip(Sexy::Graphics& g, int iceMinX, int posY)
 {
 	if (!IMAGE_ICE || !IMAGE_ICE_CAP)
@@ -3588,7 +3615,8 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 
 bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass pass, float x, float y,
 	bool hasPot, bool isPoolSquare, bool roof, bool has6Rows, uint32_t boardTick,
-	bool isCompressedCob, bool isBigTime, float closestZombieDistPx, int burnAshTicks = 0)
+	bool isCompressedCob, bool isBigTime, float closestZombieDistPx, int burnAshTicks = 0,
+	const ReanimProjection* projection = nullptr)
 {
 	const auto seed = static_cast<SeedType>(plant.seedType);
 	const auto effectiveSeed = (seed == SEED_IMITATER && plant.imitaterType < NUM_SEEDS_IN_CHOOSER)
@@ -3623,6 +3651,7 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 	const auto type = GetPlantDefinition(seed).mReanimationType;
 	auto* body = SharedReanimCache().Get(type);
 	const bool hasAnim = plant.animations[0].clip.count != 0 && body && plant.animations[0].Apply(*body);
+	if (projection && (!hasAnim || isAsh)) return false;
 	if (!hasAnim)
 	{
 		if (pass == PlantDrawPass::PumpkinBack)
@@ -3766,7 +3795,8 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 		return true;
 	}
 
-	body->DrawRenderGroup(&g, RENDER_GROUP_NORMAL);
+	if (projection) body->DrawProjectedGroup(&g, *projection);
+	else body->DrawRenderGroup(&g, RENDER_GROUP_NORMAL);
 	static constexpr const char* threepeaterTracks[] = {"anim_head1", "anim_head2", "anim_head3"};
 	for (size_t i = 1; i < plant.animations.size(); ++i)
 	{
@@ -3787,9 +3817,11 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 			head->OverrideScale(vt.scaleX, vt.scaleY);
 			head->SetPosition(x + vt.offsetX, y + offsetY + vt.offsetY);
 		}
-		head->DrawRenderGroup(&g, RENDER_GROUP_NORMAL);
+		if (projection) head->DrawProjectedGroup(&g, *projection);
+		else head->DrawRenderGroup(&g, RENDER_GROUP_NORMAL);
 	}
 
+	if (projection) return true;
 	if (!isAsh && pass == PlantDrawPass::Main)
 	{
 		// Snapdragon 3-star ready native snout ember glow (zero geometry, synced via actionTag 162)
@@ -3844,26 +3876,41 @@ bool DrawPlantPass(Sexy::Graphics& g, const ReplicaPlant& plant, PlantDrawPass p
 }
 
 void DrawReplicaProjectile(Sexy::Graphics& lawn, const ReplicaProjectile& pr, uint32_t boardTick, float op,
-	float sceneGlowScale, uint8_t minLightPriority, BattleLightingFrame& remoteLighting)
+	bool reducedEffects)
 {
 	const float py = pr.yVis + pr.zVis;
 	const auto pt = static_cast<ProjectileType>(pr.kind);
 	const bool isFire = (pr.visualFlags & ProjFire) != 0 || pt == PROJECTILE_FIREBALL;
 	const bool isBlueFire = (pr.visualFlags & ProjBlueFire) != 0;
 	const bool isBig = (pr.visualFlags & ProjBig) != 0;
+	const bool isIceLance = (pr.visualFlags & ProjIceLance) != 0;
+	const float velX = std::abs(pr.curVx) > 0.01f ? pr.curVx : pr.vx;
+	const float velY = (std::abs(pr.curVy) > 0.01f ? pr.curVy : pr.vy) + (std::abs(pr.curVz) > 0.01f ? pr.curVz : pr.vz);
 
-	auto submitFireGlow = [&]() {
-		if (sceneGlowScale > 0.0f && isFire && minLightPriority <= 1)
+	if (!isIceLance)
+	{
+		if (pt == PROJECTILE_FIREBALL)
 		{
-			remoteLighting.Submit({
-				pr.xVis + 14.0f, py + 14.0f, 76.0f,
-				static_cast<uint8_t>(isBlueFire ? 86 : 255),
-				static_cast<uint8_t>(isBlueFire ? 185 : 140),
-				static_cast<uint8_t>(isBlueFire ? 255 : 46),
-				0.55f * sceneGlowScale * op, 1, BattleLightCategory::FirePea
-			});
+			WeatherVfx::DrawProjectileTrail(&lawn,
+				isBlueFire ? WeatherVfx::ProjectileTrailKind::BlueFire : WeatherVfx::ProjectileTrailKind::Fire,
+				pr.xVis + 18.0f, py + 14.0f, velX, velY,
+				isBig ? 56.0f : 44.0f, isBig ? 16.0f : 12.5f, op, reducedEffects);
 		}
-	};
+		else if (pt == PROJECTILE_SNOWPEA)
+		{
+			WeatherVfx::DrawProjectileTrail(&lawn,
+				WeatherVfx::ProjectileTrailKind::Frost,
+				pr.xVis + 12.0f, py + 12.0f, velX, velY,
+				isBig ? 46.0f : 36.0f, isBig ? 13.0f : 10.0f, op, reducedEffects);
+		}
+		else if (pt == PROJECTILE_WINTERMELON)
+		{
+			WeatherVfx::DrawProjectileTrail(&lawn,
+				WeatherVfx::ProjectileTrailKind::Frost,
+				pr.xVis + 20.0f, py + 20.0f, velX, velY,
+				isBig ? 62.0f : 48.0f, isBig ? 19.0f : 14.5f, op, reducedEffects);
+		}
+	}
 
 	if (pt == PROJECTILE_FIREBALL || pt == PROJECTILE_BLOOMERANG || pt == PROJECTILE_EXPLORER_TORCH)
 	{
@@ -3893,7 +3940,6 @@ void DrawReplicaProjectile(Sexy::Graphics& lawn, const ReplicaProjectile& pr, ui
 			anim->mAnimTime = std::fmod(static_cast<float>(boardTick - pr.spawnTick) * 0.04f, 1.0f);
 			anim->mColorOverride = (pt == PROJECTILE_FIREBALL && isBlueFire) ? Sexy::Color(92, 188, 255) : Sexy::Color::White;
 			anim->DrawRenderGroup(&lawn, RENDER_GROUP_NORMAL);
-			submitFireGlow();
 			return;
 		}
 	}
@@ -3959,12 +4005,10 @@ void DrawReplicaProjectile(Sexy::Graphics& lawn, const ReplicaProjectile& pr, ui
 			}
 			pg.DrawImageF(img, pr.xVis, py);
 		}
-		submitFireGlow();
 	}
 }
 
-void DrawReplicaLightningArcs(Sexy::Graphics& lawn, const std::vector<TransientEffect>& effects, uint32_t boardTick,
-	float sceneGlowScale, uint8_t minLightPriority, BattleLightingFrame& remoteLighting)
+void DrawReplicaLightningArcs(Sexy::Graphics& lawn, const std::vector<TransientEffect>& effects, uint32_t boardTick)
 {
 	std::vector<Board::LightningArcVfx> arcs;
 	for (const auto& ef : effects)
@@ -3993,11 +4037,7 @@ void DrawReplicaLightningArcs(Sexy::Graphics& lawn, const std::vector<TransientE
 		}
 		const int remTicks = std::clamp(static_cast<int>(std::lround((1.0f - progress) * maxTicks)), 1, maxTicks);
 		arcs.push_back(Board::LightningArcVfx{ef.x, ef.y, ef.x2, ef.y2, col, remTicks, maxTicks, static_cast<int>(ef.sourceId)});
-		if (sceneGlowScale > 0.0f && minLightPriority <= 1)
-		{
-			remoteLighting.Submit({(ef.x + ef.x2) * 0.5f, (ef.y + ef.y2) * 0.5f, 95.0f, 140, 215, 255,
-				0.65f * (1.0f - progress) * sceneGlowScale, 1, BattleLightCategory::LightningArc});
-		}
+
 	}
 	if (!arcs.empty())
 		Board::DrawLightningArcs(&lawn, arcs, boardTick);
@@ -4122,7 +4162,8 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const bool snow = (weatherKind & WeatherSnow) != 0;
 	const bool snowDetails = (weatherKind & WeatherSnowDetails) != 0;
 	const bool frozenPool = snowDetails && mEnvHud.terrain->snow_frozen_pool != 0;
-	const bool acidRain = (weatherKind & WeatherAcidRain) != 0;
+	const auto climate = snowDetails ? Weather::Decode(mEnvHud.terrain->snow_slide_columns >> 9)
+		: fog ? Weather::Kind::Fog : Weather::Kind::Clear;
 	const bool waterway = (weatherKind & WeatherWaterway) != 0;
 	const bool hasWaterwayTracks = waterway && (mEnvHud.terrain->waterway_flags & 1u) != 0;
 
@@ -4144,8 +4185,14 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		if (night && (!IMAGE_POOL_BASE_NIGHT || !IMAGE_POOL_SHADING_NIGHT))
 			RelaySpectatorView::LoadSceneBackground(BACKGROUND_4_FOG);
 	}
-	if ((pool || fullPool) && !frozenPool && app.mPoolEffect)
-		app.mPoolEffect->PoolEffectDraw(&lawn, night, mPoolCounter, fullPool);
+	const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
+	if (pool || fullPool)
+	{
+		if (frozenPool)
+			WeatherVfx::DrawFrozenPool(lawn, night, fullPool);
+		else if (app.mPoolEffect)
+			app.mPoolEffect->PoolEffectDraw(&lawn, night, mPoolCounter, fullPool);
+	}
 
 	LawnEnvironment::Snow snowfall{};
 	if (snowDetails)
@@ -4154,14 +4201,15 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		snowfall.phase = mEnvHud.terrain->snow_phase;
 		snowfall.fade = mEnvHud.terrain->snow_fade;
 		snowfall.slideTicks = mEnvHud.terrain->snow_slide_ticks;
-		snowfall.columns = mEnvHud.terrain->snow_slide_columns;
+		snowfall.columns = mEnvHud.terrain->snow_slide_columns & 0x1ff;
 	}
 	else
 	{
 		snowfall.phase = mLastBoardTick % 36000;
 		snowfall.fade = 30;
 	}
-	if (snow)
+	snowfall.reducedEffects = reduceEffects;
+	if (snow && !Weather::Snow(climate))
 	{
 		for (const auto& [_, p] : mPlants)
 		{
@@ -4174,6 +4222,32 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 	if (waterway && app.mPoolEffect)
 		app.mPoolEffect->DrawWaterway(&lawn, night, mPoolCounter, mEnvHud.terrain->waterway_pool_mask);
+	const auto isPoolSquare = [&](int col, int row) -> bool {
+		if (fullPool)
+			return !frozenPool;
+		if (waterway && row >= 0 && row < WaterwayTracks::RowCount && col >= 0 && col < MAX_GRID_SIZE_X)
+			return (mEnvHud.terrain->waterway_pool_mask[static_cast<size_t>(row)] & (1u << col)) != 0;
+		return pool && !frozenPool && (row == 2 || row == 3);
+	};
+	// Precompute flower-pot presence per tile for native PlantDrawHeightOffset alignment.
+	std::array<std::array<bool, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> hasPotGrid{};
+	for (const auto& [_, p] : mPlants)
+	{
+		if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
+			continue;
+		if (p.seedType == SEED_FLOWERPOT || (p.seedType == SEED_IMITATER && p.imitaterType == SEED_FLOWERPOT))
+			hasPotGrid[p.row][p.col] = true;
+	}
+	Weather::SurfaceGrid grid{pool, fullPool, roof, frozenPool};
+	if (Weather::Wet(climate) && !app.mClientSettings.mReduceHighWaveEffects)
+	{
+		for (int row = 0; row < 6; ++row)
+			for (int col = 0; col < 9; ++col)
+			{
+				if (isPoolSquare(col, row)) grid.water[row] |= 1u << col;
+				if (hasPotGrid[row][col]) grid.pots[row] |= 1u << col;
+			}
+	}
 	if (hasWaterwayTracks)
 	{
 		WaterwayTracks::Visuals visuals{};
@@ -4194,13 +4268,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	if (lightning)
 		lights = BuildLightningLightSources(pool, roof);
 	const int darkAlpha = lightning ? mEnvHud.terrain->dark_alpha : 0;
-	const bool fullyDark = darkAlpha == LawnEnvironment::LightningDarkAlpha && lights.empty();
+	const bool fullyDark = darkAlpha == LawnEnvironment::LightningDarkAlpha;
 	const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
 	const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !fullyDark && !isFinished;
-	const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
 	const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
 	const bool useFullLightmap = lightingActive &&
-		BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+		!fog && BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
 	const float sceneGlowScale = lightingActive
 		? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
 		: 0.0f;
@@ -4213,13 +4286,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const auto bossInfo = ResolveBossInfo(&app);
 	const int maxRows = (pool && !roof) ? 6 : 5;
 	const bool has6Rows = maxRows == 6;
-	const auto isPoolSquare = [&](int col, int row) -> bool {
-		if (fullPool)
-			return true;
-		if (waterway && row >= 0 && row < WaterwayTracks::RowCount && col >= 0 && col < MAX_GRID_SIZE_X)
-			return (mEnvHud.terrain->waterway_pool_mask[static_cast<size_t>(row)] & (1u << col)) != 0;
-		return pool && !frozenPool && (row == 2 || row == 3);
-	};
 
 	// Layer 1: World Entities (Strict Native Board::DrawGameObjects Order)
 	if (bossInfo)
@@ -4256,12 +4322,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		auto drawCustomSprite = [&](const CustomSpriteEntry& sprite) {
 			const auto [sx, sy] = InterpolatedSpritePos(sprite);
 			DrawSprite(lawn, sprite, sx, sy, InterpolatedSpriteFrame(sprite));
-			const bool fire = sprite.asset_hash == REANIM_BOSS_FIREBALL;
-			if (sceneGlowScale > 0 && (fire || sprite.asset_hash == REANIM_BOSS_ICEBALL))
-				remoteLighting.Submit({sx + 80.0f, sy + 80.0f, 180.0f,
-					static_cast<uint8_t>(fire ? 255 : 100), static_cast<uint8_t>(fire ? 132 : 205),
-					static_cast<uint8_t>(fire ? 56 : 255), sceneGlowScale, 3,
-					fire ? BattleLightCategory::BossFireball : BattleLightCategory::BossIceball});
+
 		};
 
 		// Collect continuous board ground fields (GridOp::kind 100/101/102) for 100% native rendering.
@@ -4291,14 +4352,117 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		for (auto* sprite : drawSet.ground) drawCustomSprite(*sprite);
 		DrawReplicaParticleBucket(lawn, ParticleLayerGround);
 
-		// Precompute flower-pot presence per tile for native PlantDrawHeightOffset alignment.
-		std::array<std::array<bool, MAX_GRID_SIZE_X>, MAX_GRID_SIZE_Y> hasPotGrid{};
-		for (const auto& [_, p] : mPlants)
+		const bool isCompressedCob = hostBoard ? hostBoard->IsCobCannonCompressed()
+			: (app.UsesRelayCombatRules() && app.GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON));
+		const bool isBigTime = app.mGameMode == GAMEMODE_CHALLENGE_BIG_TIME;
 		{
-			if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
-				continue;
-			if (p.seedType == SEED_FLOWERPOT || (p.seedType == SEED_IMITATER && p.imitaterType == SEED_FLOWERPOT))
-				hasPotGrid[p.row][p.col] = true;
+			const bool project = sceneGlowScale > 0 && !reduceEffects && !lightning;
+			PlantProjectionScene projections(remoteLighting);
+			for (const auto& [_, p] : mPlants)
+			{
+				if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row) || p.row >= maxRows || p.hasRollPos ||
+					(p.visualFlags & PlantVisualSquished) || (p.starAndFlags & 0x10u)) continue;
+				const auto seed = static_cast<SeedType>(p.seedType == SEED_IMITATER && p.imitaterType < NUM_SEEDS_IN_CHOOSER
+					? p.imitaterType : p.seedType);
+				if (Plant::IsFlying(seed)) continue;
+				const bool water = isPoolSquare(p.col, p.row) && !frozenPool;
+				const float x = static_cast<float>(LAWN_XMIN + p.col * LAWN_TILE_WIDTH);
+				const float y = static_cast<float>(LawnEnvironment::GridDrawY(p.col, p.row, pool, roof));
+				if (sceneGlowScale > 0)
+					remoteLighting.SubmitPlant(seed, x, y, sceneGlowScale, minLightPriority, (p.starAndFlags & 0x40u) != 0,
+						p.actionTag == STATE_SUNSHROOM_SMALL, p.actionTag == 162);
+				if (!project && seed != SEED_LILYPAD) continue;
+				const bool pot = hasPotGrid[p.row][p.col];
+				const float offset = PlantDrawHeightOffset(seed, p.col, p.row, pot, water, roof, has6Rows, mLastBoardTick, false);
+				if (water && seed == SEED_LILYPAD)
+					projections.AddLily(x + 40, y + offset + 56, p.col, p.row);
+				if (!project || seed == SEED_LILYPAD || !p.animations[0].clip.count) continue;
+				projections.Add(seed, p.row, x, y, offset, water,
+					[&, plant = &p, x, y, water, pot](Sexy::Graphics& layer, const ReanimProjection& projection) {
+						DrawPlantPass(layer, *plant, PlantDrawPass::Main, x, y, pot, water, roof, has6Rows, mLastBoardTick,
+							isCompressedCob, isBigTime, 200.0f, 0, &projection);
+					});
+			}
+			const bool darkScene = night || scene == BACKGROUND_6_BOSS;
+			const bool reflect = project && (pool || fullPool) && !frozenPool;
+			if (sceneGlowScale > 0)
+			{
+				for (const auto& sprite : mCustomSprites.entries)
+				{
+					const auto [sx, sy] = InterpolatedSpritePos(sprite);
+					const bool fire = sprite.asset_hash == REANIM_BOSS_FIREBALL;
+					if (fire || sprite.asset_hash == REANIM_BOSS_ICEBALL)
+						remoteLighting.Submit({sx + 80.0f, sy + 80.0f, 180.0f,
+							static_cast<uint8_t>(fire ? 255 : 100), static_cast<uint8_t>(fire ? 132 : 205),
+							static_cast<uint8_t>(fire ? 56 : 255), sceneGlowScale, 3,
+							fire ? BattleLightCategory::BossFireball : BattleLightCategory::BossIceball});
+				}
+				if (minLightPriority <= 1)
+					for (const auto& ef : mEffects)
+					{
+						if (ef.kind != 1) continue;
+						const float progress = std::clamp(ef.ageSec / std::max(0.01f, ef.durationSec), 0.f, 1.f);
+						remoteLighting.Submit({(ef.x + ef.x2) * 0.5f, (ef.y + ef.y2) * 0.5f, 95, 140, 215, 255,
+							0.65f * (1 - progress) * sceneGlowScale, 1, BattleLightCategory::LightningArc});
+					}
+				for (const auto& [_, z] : mZombies)
+					if (z.kind == ZOMBIE_EXPLORER && !z.dying && !(z.stateFlags & ZombieBlindBox) &&
+						z.TorchLit(SharedReanimCache().Get(z.BodyType())))
+						remoteLighting.Submit({z.xVis + 22, z.yVis + 56, 100, 255, 155, 50,
+							0.36f * sceneGlowScale * ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide),
+							4, BattleLightCategory::ExplorerTorch});
+				for (const auto& [_, loot] : mLoot)
+				{
+					if (!loot.visible || loot.samples.empty() || loot.alpha <= 0 || loot.scale <= 0) continue;
+					const auto& item = loot.samples.front().second;
+					if (!(item.flags & LootCollecting))
+						remoteLighting.SubmitSun(static_cast<CoinType>(item.kind), loot.xVis + item.width * 0.5f,
+							loot.yVis + item.height * 0.5f, loot.scale, sceneGlowScale * loot.alpha / 255.f);
+				}
+				if (minLightPriority <= 2)
+					for (const auto& [_, pr] : mProjectiles)
+					{
+						if (!pr.visible) continue;
+						const auto type = (pr.visualFlags & ProjFire) ? PROJECTILE_FIREBALL : static_cast<ProjectileType>(pr.kind);
+						const float vx = std::abs(pr.curVx) > 0.01f ? pr.curVx : pr.vx;
+						const float ground = pr.shadowY + pr.yVis - pr.spawnY;
+						const bool big = (pr.visualFlags & ProjBig) != 0, blue = (pr.visualFlags & ProjBlueFire) != 0;
+						const float strength = sceneGlowScale * std::clamp((940.f - pr.xVis) / 60.f, 0.f, 1.f);
+						if (type == PROJECTILE_FIREBALL)
+							remoteLighting.SubmitFire(pr.xVis + 18, pr.yVis + pr.zVis + 14, ground, vx, big, blue, strength);
+						else if ((pr.visualFlags & ProjIceLance) || type == PROJECTILE_SNOWPEA || type == PROJECTILE_WINTERMELON)
+						{
+							const float off = type == PROJECTILE_WINTERMELON ? 22.f : 14.f;
+							remoteLighting.Submit({pr.xVis + off, pr.yVis + pr.zVis + off, 62, 100, 210, 255,
+								0.24f * strength, 1, BattleLightCategory::IceProjectile});
+						}
+						if (reflect) projections.AddShot(type, pr.xVis, ground, pr.zVis, vx, big, blue, fullPool);
+					}
+				remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects),
+					night && !reduceEffects && !lightning, mLastBoardTick);
+			}
+			if (reflect)
+			{
+				for (const auto& [_, z] : mZombies)
+				{
+					if (projections.WakesFull()) break;
+					if (z.dying || z.electricCharred || (z.stateFlags & ZombieBlindBox)) continue;
+					const auto bottom = z.ComputePoolClipBottom(waterway);
+					if (!bottom) continue;
+					projections.AddSwimmer(static_cast<ZombieType>(z.kind), z.row, z.xVis + 65.0f * z.ReanimScale(),
+						*bottom, z.altitude, (z.stateFlags & ZombieEating) != 0, fullPool,
+						[swimmer = &z](Sexy::Graphics& layer, const ReanimProjection& projection) {
+							auto* body = SharedReanimCache().Get(swimmer->BodyType());
+							if (!body || !swimmer->animation.Apply(*body)) return;
+							swimmer->ApplyReanimTransform(*body, swimmer->IsFacingRight(body));
+							SetupReplicaBodyTracks(body, swimmer, false);
+							body->DrawProjectedGroup(&layer, projection);
+						});
+				}
+			}
+			projections.DrawWater(lawn, darkScene, pool, fullPool, frozenPool, mLastBoardTick, project, reduceEffects);
+			Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
+			projections.DrawGround(lawn, darkScene, pool, fullPool, frozenPool, project, reduceEffects);
 		}
 
 		// Ground shadows share native geometry and lighting, below all moving sprites.
@@ -4328,13 +4492,20 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		for (const auto& [_, pr] : mProjectiles)
 		{
 			if (!pr.visible) continue;
+			const auto type = (pr.visualFlags & ProjFire) ? PROJECTILE_FIREBALL : static_cast<ProjectileType>(pr.kind);
+			if ((pool || fullPool) && !frozenPool &&
+				PlantProjectionScene::ShotOverWater(type, pr.xVis, pr.shadowY + pr.yVis - pr.spawnY, fullPool)) continue;
 			Projectile::DrawShadow(&lawn, static_cast<ProjectileType>(pr.kind), pr.motionType == MOTION_LOBBED,
 				pr.kind == PROJECTILE_COBBIG, pr.xVis, pr.shadowY + pr.yVis - pr.spawnY, pr.zVis, night ? 1 : 0);
 		}
 		for (const auto& [_, loot] : mLoot)
 		{
+			if (!loot.visible || loot.samples.empty()) continue;
 			const auto& item = loot.samples.front().second;
-			if (!loot.visible || (item.flags & LootCollecting)) continue;
+			if (item.flags & LootCollecting) continue;
+			if ((pool || fullPool) && !frozenPool && Coin::IsSun(static_cast<CoinType>(item.kind)) &&
+				PlantProjectionScene::OverWater(loot.xVis + item.width * 0.5f, Q4ToFloat(item.end_y_q4) + item.height * 0.8f, fullPool))
+				continue;
 			Sexy::GLInterface::ScopedOpacity fade(loot.alpha / 255.0f);
 			const float scale = std::clamp(loot.scale * 0.5f, 0.1f, 1.0f);
 			PvzpDrawImageCelCenterScaledF(&lawn, night ? IMAGE_PLANTSHADOW2 : IMAGE_PLANTSHADOW,
@@ -4354,9 +4525,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 
 		// 1b. Per-row entities: GridItems -> Plants (Carrier -> PumpkinBack -> Main -> PumpkinFront) -> Ladders -> Zombies -> Lifted Plants -> Row Particles
-		const bool isCompressedCob = hostBoard ? hostBoard->IsCobCannonCompressed()
-			: (app.UsesRelayCombatRules() && app.GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON));
-		const bool isBigTime = app.mGameMode == GAMEMODE_CHALLENGE_BIG_TIME;
+
 		auto& rowZombies = drawSet.zombies;
 		std::vector<PlantDrawOp> tileOps;
 		tileOps.reserve(8);
@@ -4473,28 +4642,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					}
 					else
 					{
-						DrawPlantPass(lawn, *p, op.pass, px, py, hasPotGrid[row][col], isPoolTile, roof, has6Rows,
-							mLastBoardTick, isCompressedCob, isBigTime, zDist);
+						DrawPlantPass(lawn, *p, op.pass, px, py, hasPotGrid[row][col], isPoolTile && !frozenPool, roof, has6Rows,
+							mLastBoardTick, isCompressedCob, isBigTime, zDist, 0);
 					}
 
-					if (op.pass != PlantDrawPass::PumpkinBack && sceneGlowScale > 0.0f)
-					{
-						const auto st = static_cast<SeedType>(p->seedType);
-						if (st == SEED_TORCHWOOD && minLightPriority <= 2)
-							remoteLighting.Submit({px + 40.0f, py + 24.0f, 150.0f, 255, 162, 62, 0.85f * sceneGlowScale, 2, BattleLightCategory::Torchwood});
-						else if (st == SEED_PLANTERN && minLightPriority <= 2)
-							remoteLighting.Submit({px + 40.0f, py + 32.0f, 220.0f, 255, 240, 150, 0.90f * sceneGlowScale, 2, BattleLightCategory::Plantern});
-						else if (st == SEED_LIGHTNING_REED && minLightPriority <= 1)
-							remoteLighting.Submit({px + 40.0f, py + 30.0f, 110.0f, 128, 198, 255, 0.55f * sceneGlowScale, 1, BattleLightCategory::LightningReed});
-						else if (st == SEED_SNAPDRAGON)
-						{
-							const bool burstReady = p->actionTag == 162;
-							const uint8_t prio = burstReady ? 2u : 1u;
-							if (minLightPriority <= prio)
-								remoteLighting.Submit({px + 42.0f, py + 32.0f, burstReady ? 140.0f : 96.0f,
-									255u, static_cast<uint8_t>(burstReady ? 155u : 140u), 48u, (burstReady ? 0.78f : 0.45f) * sceneGlowScale, prio, BattleLightCategory::Torchwood});
-						}
-					}
+
 				}
 			}
 
@@ -4693,23 +4845,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					else if (z->stateFlags & ZombieShocked)
 						bodyColor = Sexy::Color(210, 250, 255);
 					reanim->mColorOverride = bodyColor;
-					if (placeholder && reanim->mReanimationType == REANIM_ZOMBIE)
-						Zombie::SetupReanimLayers(reanim, ZOMBIE_NORMAL);
-					else if (z->trackBitmap.empty() && reanim->mReanimationType == REANIM_ZOMBIE)
-						Zombie::SetupReanimLayers(reanim, static_cast<ZombieType>(z->kind));
-					else if (!placeholder && reanim->mDefinition && reanim->mTrackInstances)
-					{
-						const int tc = std::min<int>(reanim->mDefinition->mTracks.count, 192);
-						for (int ti = 0; ti < tc; ++ti)
-						{
-							auto git = z->nonZeroTracks.find(static_cast<uint8_t>(ti));
-							const bool hidden = static_cast<size_t>(ti / 8) < z->trackBitmap.size() && !(z->trackBitmap[ti / 8] & (1u << (ti % 8)));
-							const int group = git != z->nonZeroTracks.end() ? git->second : RENDER_GROUP_NORMAL;
-							reanim->SetTrackRenderGroup(ti, hidden ? RENDER_GROUP_HIDDEN :
-								std::clamp(group, static_cast<int>(RENDER_GROUP_HIDDEN), static_cast<int>(RENDER_GROUP_MAX)));
-						}
-					}
-					RefreshReplicaLayeredArmorTracks(*reanim, *z);
+					SetupReplicaBodyTracks(reanim, z, placeholder);
 					auto drawStorm = [&](bool front) {
 						for (const auto& fx : mSandstorms)
 							if (fx.source_id == z->id && (fx.param & 3) == EgyptSandstormSystem::FlightActive)
@@ -4971,19 +5107,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						DrawReplicaButter(lawn, *z, reanim);
 					drawStorm(true);
 				}
-				if (sceneGlowScale > 0.0f && z->TorchLit(reanim) && minLightPriority <= 2)
-				{
-					remoteLighting.Submit({
-						z->xVis + 22.0f, z->yVis + 26.0f, 135.0f, 255, 148, 52,
-						0.80f * sceneGlowScale * op, 2, BattleLightCategory::ExplorerTorch
-					});
-				}
+
 			}
 			for (const auto& td : bobsledTeams) drawSledPass(td, false);
 			for (const auto& lp : liftedPlants)
 			{
-				DrawPlantPass(lawn, *lp.plant, PlantDrawPass::Main, lp.x, lp.y, lp.hasPot, lp.isPoolTile,
-					roof, has6Rows, mLastBoardTick, isCompressedCob, isBigTime, lp.closestZombieDist);
+				DrawPlantPass(lawn, *lp.plant, PlantDrawPass::Main, lp.x, lp.y, lp.hasPot, lp.isPoolTile && !frozenPool,
+					roof, has6Rows, mLastBoardTick, isCompressedCob, isBigTime, lp.closestZombieDist, 0);
 			}
 			if (preparedBossReanim)
 			{
@@ -4998,7 +5128,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 			for (auto* sprite : drawSet.rowSprites[row])
 				drawCustomSprite(*sprite);
-			DrawReplicaParticleBucket(lawn, static_cast<uint8_t>(row));
+			DrawReplicaParticleBucket(lawn, static_cast<uint8_t>(row), sceneGlowScale > 0.0f);
 		}
 		if (preparedBossReanim)
 		{
@@ -5013,7 +5143,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			const float op = pr.xVis > 880.0f ? std::clamp((940.0f - pr.xVis) / 60.0f, 0.0f, 1.0f) : 1.0f;
 			if (op <= 0.0f) continue;
 			Sexy::GLInterface::ScopedOpacity fade(op);
-			DrawReplicaProjectile(lawn, pr, mLastBoardTick, op, sceneGlowScale, minLightPriority, remoteLighting);
+			DrawReplicaProjectile(lawn, pr, mLastBoardTick, op, reduceEffects);
 		}
 
 		bool drewCobTarget = false;
@@ -5092,20 +5222,23 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 	}
 
-	// World lightning arcs draw in Layer 1d BEFORE 2D lightmap Finalize, widescreen bush, entity HUD, and Fog
-	// so arc light submissions take effect and arcs never pierce Fog.
-	DrawReplicaLightningArcs(lawn, mEffects, mLastBoardTick, sceneGlowScale, minLightPriority, remoteLighting);
+	DrawReplicaLightningArcs(lawn, mEffects, mLastBoardTick);
+	const auto worldSun = [](const ReplicaLoot& loot) {
+		if (loot.samples.empty()) return false;
+		const auto& item = loot.samples.front().second;
+		return !(item.flags & LootCollecting) && Coin::IsSun(static_cast<CoinType>(item.kind));
+	};
+	for (const auto& [_, loot] : mLoot)
+		if (worldSun(loot)) DrawLoot(lawn, app, loot);
 
-	// Layer 2: 2D Lightmap Multiply Composite & Additive Glows (STRICTLY before HUD meters, fog & loot!)
+	// The light budget was closed before all projections.
 	if (!fullyDark && sceneGlowScale > 0.0f)
 	{
-		remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects));
 		if (useFullLightmap)
 			remoteLighting.CompositeLightmapAndGlows(&lawn, scene, lightning, fullyDark, false, 1.0f, effectiveRemoteTheme);
 		else
 			remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
 	}
-
 	// Widescreen bush overlays world entities before entity health bars, matching RENDER_ITEM_WIDESCREEN_BUSH < RENDER_ITEM_HEALTH_BARS.
 	if (bushEnabled)
 	{
@@ -5125,9 +5258,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 
 	// Shared Entity Attached HUD drawer (Plant & Zombie HP/Armor/Element bars via BattleHud.h).
-	// In native Board::DrawGameObjects:
-	//   - Without snow: RENDER_ITEM_HEALTH_BARS draws BEFORE Fog, BEFORE Lightning Darkness, and BEFORE Dropped Coins/Sun!
-	//   - With snow: RENDER_ITEM_HEALTH_BARS draws right AFTER Snowfall, still BEFORE Dropped Coins/Sun!
+	// Visibility is checked per entity. Draw the surviving bars after weather and darkness.
 	const auto drawEntityAttachedHud = [&]() {
 		if (showHealth || showElements)
 		{
@@ -5296,8 +5427,13 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 	};
 
-	if (!snow)
-		drawEntityAttachedHud();
+	if (climate == Weather::Kind::AcidRain)
+		for (const auto& [_, p] : mPlants)
+			if (p.seedType == SEED_UMBRELLA && p.hp > 0 && !(p.visualFlags & PlantVisualSquished) &&
+				!(p.elemType == static_cast<uint8_t>(ElementType::Ice) && p.elemGaugeBp == ZombieElementComponent::FullGauge) &&
+				ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
+				Weather::Dome(app, &lawn, LAWN_XMIN + p.col * LAWN_TILE_WIDTH, LawnEnvironment::GridDrawY(p.col, p.row, pool, roof), mLastBoardTick % 36000);
+	Weather::Air(app, &lawn, climate, snowfall.phase, snowfall.fade);
 
 	if (fog && (scene == BACKGROUND_4_FOG || RelaySpectatorView::LoadSceneBackground(BACKGROUND_4_FOG)))
 	{
@@ -5318,21 +5454,16 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	DrawReplicaParticleBucket(lawn, ParticleLayerAboveFog);
 	if (snow)
 	{
-		LawnEnvironment::DrawSnowfall(&lawn, snowfall);
-		drawEntityAttachedHud();
+		if (!Weather::Snow(climate)) LawnEnvironment::DrawSnowfall(&lawn, snowfall);
 	}
 	if (lightning)
 	{
 		LawnEnvironment::DrawLightning(&lawn, darkAlpha, lights);
 	}
 
-	// Dropped Sun / Coins draw ABOVE entity health bars, ABOVE fog, and ABOVE lightning darkness (matching RENDER_LAYER_COIN_BANK).
-	for (const auto& [_, loot] : mLoot) DrawLoot(lawn, app, loot);
-
-	if (acidRain)
-	{
-		LawnEnvironment::DrawAcidRain(&lawn, {mEnvHud.terrain->acid_shade, mEnvHud.terrain->acid_ticks_left});
-	}
+	drawEntityAttachedHud();
+	for (const auto& [_, loot] : mLoot)
+		if (!worldSun(loot)) DrawLoot(lawn, app, loot);
 	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
 	{
 		std::vector<Board::DriftwoodVisual> driftwoodVisuals;

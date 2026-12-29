@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncEncoderV2.h"
@@ -1388,7 +1389,7 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 			}
 		}
 	}
-	if (board.HasSnowSkating())
+	if (Weather::Precipitation(Weather::Current(board)) || board.HasSnowSkating())
 	{
 		terr.weather_kind |= WeatherSnowDetails;
 		const auto snow = board.SnowVisual();
@@ -1396,7 +1397,8 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 		terr.snow_phase = ClampU16(snow.phase);
 		terr.snow_fade = ClampU8(snow.fade);
 		terr.snow_slide_ticks = ClampU8(snow.slideTicks);
-		terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0xFFFFu);
+		terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0x01ffu);
+		terr.snow_slide_columns |= static_cast<uint16_t>(static_cast<unsigned>(Weather::Current(board)) << 9);
 	}
 	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 	{

@@ -5,6 +5,7 @@
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SeedTrophyFrameStyle.h"
+#include "Lawn/System/WeatherVfx.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -264,6 +265,7 @@ LawnApp::~LawnApp()
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
+	WeatherVfx::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
@@ -300,6 +302,7 @@ void LawnApp::ShutdownHook()
 	RelayTombUi::Texture() = {};
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
+	WeatherVfx::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
@@ -2734,10 +2737,9 @@ bool LawnApp::ApplyLanAugmentTestSetup()
 	for (int i = 0; i < aBank.mNumPackets; ++i)
 	{
 		auto aSeed = static_cast<size_t>(i) < mRelayOwnedSeeds.size() ? mRelayOwnedSeeds[i] : SEED_NONE;
-		if (mBoard->HasLightningNight() || mBoard->HasFullPool() || mBoard->HasFrozenPool() || mBoard->HasWaterwayLockedLilyPad())
+		if (mBoard->HasLightningNight() || (mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad())
 		{
-			const auto aCounter = mBoard->HasFrozenPool() ? SEED_FLOWERPOT :
-				(mBoard->HasFullPool() || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD : SEED_PLANTERN;
+			const auto aCounter = ((mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD : SEED_PLANTERN;
 			if (i == mBoard->StageLockedSlot(aBank.mNumPackets))
 				aSeed = aCounter;
 			else if (aSeed == aCounter)
@@ -2791,8 +2793,7 @@ void LawnApp::StartAugmentTest(bool theBaseline)
 	mBoard->InitTestRunMode();
 	mBoard->InitLevel();
 	auto aTestSeeds = mAugmentTest.seeds;
-	SeedType aLockedSeed = mBoard->HasFrozenPool() ? SEED_FLOWERPOT :
-		(mBoard->HasFullPool() || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD :
+	SeedType aLockedSeed = ((mBoard->HasFullPool() && !mBoard->HasFrozenPool()) || mBoard->HasWaterwayLockedLilyPad()) ? SEED_LILYPAD :
 		mBoard->HasLightningNight() ? SEED_PLANTERN : SEED_NONE;
 	if (mBoard->HasGiantTossArenaMutator())
 	{

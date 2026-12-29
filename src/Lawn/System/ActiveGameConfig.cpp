@@ -168,14 +168,14 @@ std::vector<std::string> BossMutatorHijackPool()
 				if (q2 == std::string::npos || q2 >= arrEnd)
 					break;
 				auto item = gJson.substr(q1 + 1, q2 - q1 - 1);
-				if (!item.empty() && item != "-")
+				if (!item.empty() && item != "-" && item != "acid_rain" && item != "snow_skating")
 					result.push_back(std::move(item));
 				pos = q2 + 1;
 			}
 		}
 	}
 	if (result.empty())
-		result = {"lightning_night", "blind_box", "acid_rain"};
+		result = {"lightning_night", "blind_box"};
 	return result;
 }
 

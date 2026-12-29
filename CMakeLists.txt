@@ -245,6 +245,11 @@ if (WIN32)
 	else()
 		set(_PVZ_UI_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/ui")
 	endif()
+	if(EXISTS "${_PVZ_ROOT_ASSETS_DIR}/vfx")
+		set(_PVZ_VFX_ASSETS_SRC "${_PVZ_ROOT_ASSETS_DIR}/vfx")
+	elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/vfx")
+		set(_PVZ_VFX_ASSETS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/assets/vfx")
+	endif()
 	add_custom_command(TARGET pvz-portable POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${_PVZ_MOD_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/mod_assets"
@@ -253,6 +258,12 @@ if (WIN32)
 		COMMAND ${CMAKE_COMMAND} -E copy_directory
 			"${_PVZ_UI_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/assets/ui"
 		VERBATIM)
+	if(DEFINED _PVZ_VFX_ASSETS_SRC)
+		add_custom_command(TARGET pvz-portable POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_directory
+				"${_PVZ_VFX_ASSETS_SRC}" "$<TARGET_FILE_DIR:pvz-portable>/assets/vfx"
+			VERBATIM)
+	endif()
 	if(MSVC)
 		target_compile_options(pvz-portable PRIVATE /utf-8)
 	endif()

@@ -184,6 +184,13 @@ public:
 	ReanimatorTrackInstance();
 };
 
+// Post-transform in destination coordinates. Never edits the live animation or its attachments.
+struct ReanimProjection
+{
+	float footY, targetY, scaleY, shear;
+	int shadowAlpha; // zero preserves sprite colors for the water pass
+};
+
 class Reanimation
 {
 public:
@@ -221,7 +228,9 @@ public:
 	void                 Draw(Graphics* g);
 	void                            DrawAllRenderGroups(Graphics* g);
 	void                            DrawRenderGroup(Graphics* g, int theRenderGroup);
-	bool                            DrawTrack(Graphics* g, int theTrackIndex, int theRenderGroup, PvzpTriangleGroup* theTriangleGroup, ReanimatorFrameTime* theFrameTime = nullptr);
+	bool                            DrawTrack(Graphics* g, int theTrackIndex, int theRenderGroup, PvzpTriangleGroup* theTriangleGroup, ReanimatorFrameTime* theFrameTime = nullptr,
+		const ReanimProjection* projection = nullptr);
+	void                            DrawProjectedGroup(Graphics* g, const ReanimProjection& projection);
 	void                            GetCurrentTransform(int theTrackIndex, ReanimatorTransform* theTransformCurrent, ReanimatorFrameTime* theFrameTime = nullptr);
 	void                            GetTransformAtTime(int theTrackIndex, ReanimatorTransform* theTransform, ReanimatorFrameTime* theFrameTime);
 	bool                            IsNewspaperLungePose() const;

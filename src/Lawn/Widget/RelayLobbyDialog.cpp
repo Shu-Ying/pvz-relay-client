@@ -3696,6 +3696,8 @@ void RelayLobbyDialog::KeyDown(KeyCode theKey)
 		case KEYCODE_RETURN:
 			SelectAvatar(mFocusedAvatar);
 			break;
+		default:
+			break;
 		}
 		return;
 	}

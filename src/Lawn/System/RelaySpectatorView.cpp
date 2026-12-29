@@ -1,6 +1,8 @@
+#include "WeatherOverlaySystem.h"
 #include "RelaySpectatorView.h"
 #include "RelaySyncReplicaV2.h"
 #include "BattleLighting.h"
+#include "WeatherVfx.h"
 #include "SeedTrophyFrameStyle.h"
 #include "SpectatorFrameMath.h"
 #include <chrono>
@@ -4566,14 +4568,35 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     }
     const auto& snow = snapshot.frame->environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
-    if (pool && (!snow || !snow->frozenPool))
-        app.mPoolEffect->PoolEffectDraw(&lawn, scene == BACKGROUND_4_FOG, snapshot.frame->poolCounter,
+    const bool nightPool = scene == BACKGROUND_4_FOG;
+    const bool frozenPool = snow && snow->frozenPool;
+    const bool reduceEffectsSpectator = app.mClientSettings.mReduceHighWaveEffects;
+    if (pool && frozenPool)
+        WeatherVfx::DrawFrozenPool(lawn, nightPool, snapshot.frame->environment.fullPool);
+    else if (pool)
+    {
+        app.mPoolEffect->PoolEffectDraw(&lawn, nightPool, snapshot.frame->poolCounter,
             snapshot.frame->environment.fullPool);
+        WeatherVfx::DrawNightPoolAurora(&lawn, nightPool, true, false,
+            snapshot.frame->environment.fullPool, snapshot.frame->poolCounter, reduceEffectsSpectator);
+    }
 
     if (snow)
+    {
         LawnEnvironment::DrawSnowGround(&lawn, scene == BACKGROUND_2_NIGHT || scene == BACKGROUND_4_FOG, pool, *snow);
+        if (frozenPool)
+            WeatherVfx::DrawNightPoolAurora(&lawn, nightPool, pool, true,
+                snapshot.frame->environment.fullPool, snapshot.frame->poolCounter, reduceEffectsSpectator);
+    }
 
     const auto& environment = snapshot.frame->environment;
+    auto rainVis = environment.rain;
+    rainVis.hasPool = pool;
+    rainVis.frozenPool = frozenPool;
+    rainVis.fullPool = environment.fullPool;
+    rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+    rainVis.reducedEffects = reduceEffectsSpectator;
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     if (environment.tracks)
     {
         if (!IMAGE_POOL_BASE)
@@ -4761,7 +4784,11 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         environment.battle.Draw(&lawn);
     LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha, environment.lights);
     if (snow)
-        LawnEnvironment::DrawSnowfall(&lawn, *snow);
+    {
+        auto snowVis = *snow;
+        snowVis.reducedEffects = reduceEffectsSpectator;
+        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
+    }
     if (weather)
         for (const auto& item : snapshot.frame->items)
             if (aboveWeather(item))
@@ -4770,7 +4797,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    LawnEnvironment::DrawAcidRain(&lawn, environment.rain);
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     if (environment.fullPool)
     {
         if (board)
@@ -4924,11 +4951,24 @@ void DrawRenderDataFrame(
     }
     const auto& snow = environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
-    if (pool && (!snow || !snow->frozenPool))
+    if (pool && snow && snow->frozenPool)
+    {
+        WeatherVfx::DrawFrozenPool(lawn, scene == BACKGROUND_4_FOG, environment.fullPool);
+        WeatherVfx::DrawNightPoolAurora(&lawn, scene == BACKGROUND_4_FOG, true, true, environment.fullPool,
+            poolCounter, app.mClientSettings.mReduceHighWaveEffects);
+    }
+    else if (pool)
         app.mPoolEffect->PoolEffectDraw(&lawn, scene == BACKGROUND_4_FOG, poolCounter, environment.fullPool);
 
     if (snow)
         LawnEnvironment::DrawSnowGround(&lawn, scene == BACKGROUND_2_NIGHT || scene == BACKGROUND_4_FOG, pool, *snow);
+    auto rainVis = environment.rain;
+    rainVis.hasPool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
+    rainVis.frozenPool = snow && snow->frozenPool;
+    rainVis.fullPool = environment.fullPool;
+    rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+    rainVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     if (environment.tracks)
     {
         if (!IMAGE_POOL_BASE)
@@ -5101,7 +5141,11 @@ void DrawRenderDataFrame(
         environment.battle.Draw(&lawn);
     LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha, environment.lights);
     if (snow)
-        LawnEnvironment::DrawSnowfall(&lawn, *snow);
+    {
+        auto snowVis = *snow;
+        snowVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
+        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
+    }
     if (weather)
         for (const auto& item : items)
             if (aboveWeather(item))
@@ -5110,7 +5154,7 @@ void DrawRenderDataFrame(
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    LawnEnvironment::DrawAcidRain(&lawn, environment.rain);
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
     DrawRemoteHudHover(app, lawn, environment, items, intro);
 
@@ -5739,6 +5783,7 @@ void DrawCoop(
         worldClip.reset();
         if (currFrame.intro)
             CutScene::DrawMutatorReveal(&lawn, app, currFrame.intro->revealTick, currFrame.intro->revealCard);
+        if (currFrame.intro && currFrame.intro->chooserVisible && !app.mSeedChooserScreen) Weather::Badge(app, graphics);
         if (currFrame.readySetPlant)
         {
             for (const auto& item : items)

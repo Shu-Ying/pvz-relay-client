@@ -39,6 +39,6 @@ int main()
 
 	// Boss hijack pool fallback
 	const auto pool = ActiveGameConfig::BossMutatorHijackPool();
-	assert(pool.size() == 3);
+	assert(pool.size() == 2);
 	return 0;
 }

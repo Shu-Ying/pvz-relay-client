@@ -1408,8 +1408,8 @@ bool CutScene::AdvanceMutatorReveal()
 {
 	if ((!mApp->UsesRelayCombatRules() && !mBoard->HasWaterwayTracks()) || mMutatorRevealTicks >= MutatorRevealEndTick ||
 		(!mBoard->HasRelayPortalMutator() && !mBoard->HasProtectSunflowerMutator() &&
-			!mBoard->HasAcidRainMutator() && !mBoard->HasRandomProjectilesMutator() &&
-			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasSnowSkating() && !mBoard->HasColumnMutator() && !mBoard->HasWaterwayTracks()))
+			!mBoard->HasRandomProjectilesMutator() &&
+			!mBoard->HasVaseDropMutator() && !mBoard->HasBlindBoxMutator() && !mBoard->HasGiantTossArenaMutator() && !mBoard->HasLightningNight() && !mBoard->HasFullPool() && !mBoard->HasColumnMutator() && !mBoard->HasWaterwayTracks()))
 		return false;
 	++mMutatorRevealTicks;
 	if (mMutatorRevealTicks == 1)
@@ -1660,12 +1660,11 @@ int CutScene::MutatorRevealCard() const
 {
 	return mBoard->HasWaterwayTracks() ? WaterwaySwitch :
 		mBoard->HasProtectSunflowerMutator() ? Sunflower :
-		mBoard->HasAcidRainMutator() ? Rain : mBoard->HasVaseDropMutator() ? Vase :
+		mBoard->HasVaseDropMutator() ? Vase :
 		mBoard->HasBlindBoxMutator() ? BlindBox :
 		mBoard->HasGiantTossArenaMutator() ? GiantTossArena :
 		mBoard->HasLightningNight() ? LightningNight :
 		mBoard->HasFullPool() ? FullPool :
-		mBoard->HasSnowSkating() ? SnowSkating :
 		mBoard->HasColumnMutator() ? Column :
 		mBoard->HasRandomProjectilesMutator() ? Projectiles : Portal;
 }
