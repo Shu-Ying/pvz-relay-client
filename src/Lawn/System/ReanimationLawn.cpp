@@ -310,7 +310,7 @@ std::unique_ptr<MemoryImage> ReanimatorCache::MakeCachedZombieFrame(ZombieType t
 	else
 	{
 		const char* aTrackName = "anim_idle";
-		if (theZombieType == ZOMBIE_EXPLORER)
+		if (theZombieType == ZOMBIE_EXPLORER || theZombieType == ZOMBIE_TOMB_RAISER)
 		{
 			// Foot-anchored rig, centered in the visible 144 x 144 thumbnail crop.
 			aPosX = 84.0f;

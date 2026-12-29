@@ -38,6 +38,7 @@
 #include "System/UmbrellaWear.h"
 #include "System/ExtensionPlants.h"
 #include "System/PuppeteerSideTable.h"
+#include "System/TombRaiserSideTable.h"
 #include "../ConstEnums.h"
 #include "Zombie.h"
 #include "System/ElectricDamage.h"
@@ -141,6 +142,7 @@ constinit const ZombieDefinition gZombieDefs[NUM_ZOMBIE_TYPES] = {
 	{ .mZombieType = ZOMBIE_EXPLORER, .mReanimationType = REANIM_EXPLORER, .mZombieValue = 5, .mStartingLevel = 99, .mFirstAllowedWave = 4, .mPickWeight = 1400, .mZombieName = "ZOMBIE_EXPLORER" },
     { .mZombieType = ZOMBIE_PUPPETEER, .mReanimationType = REANIM_PUPPETEER, .mZombieValue = 10, .mStartingLevel = 99, .mFirstAllowedWave = 99, .mPickWeight = 0, .mZombieName = "ZOMBIE_PUPPETEER" },
     { .mZombieType = ZOMBIE_PUPPET, .mReanimationType = REANIM_PUPPET, .mZombieValue = 1, .mStartingLevel = 99, .mFirstAllowedWave = 99, .mPickWeight = 0, .mZombieName = "ZOMBIE_PUPPET" },
+	{ .mZombieType = ZOMBIE_TOMB_RAISER, .mReanimationType = REANIM_TOMB_RAISER, .mZombieValue = 5, .mStartingLevel = 99, .mFirstAllowedWave = 4, .mPickWeight = 1300, .mZombieName = "ZOMBIE_TOMB_RAISER" },
 };
 
 static ZombieType gBossZombieList[] = {
@@ -270,6 +272,8 @@ int Zombie::GetUnitPointCost(ZombieType theKind, HelmType theHelm, HelmType theE
 	constexpr int costs[] = {1, 1, 2, 4, 4, 2, 4, 6, 5, 0, 1, 4, 7, 6, 4, 6, 5, 6, 6, 10, 6, 6, 6, 10, 0};
 	if (theKind == ZOMBIE_EXPLORER)
 		return ActiveGameConfig::Int("waves.zombies.33.cost", 5, 1, 10000);
+	if (theKind == ZOMBIE_TOMB_RAISER)
+		return ActiveGameConfig::Int("waves.zombies.36.cost", 5, 1, 10000);
 	const int kind = static_cast<int>(theKind);
 	int cost = kind >= 0 && kind < static_cast<int>(std::size(costs)) ? costs[kind] :
 		theKind == ZOMBIE_REDEYE_GARGANTUAR ? 15 : 0;
@@ -902,6 +906,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 {
 	EgyptSandstormSystem::Remove(*this);
 	PuppeteerSideTable::Erase(*this);
+	TombRaiserSideTable::Erase(*this);
 	ZombieCcImmunitySideTable::Erase(*this);
 
 	mIcebergFields.clear();
@@ -1108,7 +1113,9 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 	int aRenderOffset = 4;
 	if (aZombieDef.mReanimationType != ReanimationType::REANIM_NONE)
 	{
-		const auto body = theType == ZOMBIE_EXPLORER ? ExplorerState::Body(ExtensionPlants::ExplorerAvailable()) : aZombieDef.mReanimationType;
+		const auto body = theType == ZOMBIE_EXPLORER ? ExplorerState::Body(ExtensionPlants::ExplorerAvailable()) :
+			theType == ZOMBIE_TOMB_RAISER ? TombRaiserSideTable::Body(ExtensionPlants::TombRaiserAvailable()) :
+			aZombieDef.mReanimationType;
 		if (!LoadReanim(body))
 		{
 			mDead = true;
@@ -1125,6 +1132,15 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 		if (mApp->ReanimationGet(mBodyReanimID)->mReanimationType == REANIM_ZOMBIE)
 			LoadPlainZombieReanim();
 		RefreshExplorerVisualTracks();
+		break;
+
+	case ZOMBIE_TOMB_RAISER:
+		mBodyHealth = 500;
+		mZombieAttackRect = Rect(20, 0, 50, 115);
+		mVariant = false;
+		if (mApp->ReanimationGet(mBodyReanimID)->mReanimationType == REANIM_ZOMBIE)
+			LoadPlainZombieReanim();
+		RefreshTombRaiserVisualTracks();
 		break;
 
     case ZOMBIE_PUPPETEER:
@@ -2034,6 +2050,7 @@ std::array<bool, NUM_ZOMBIE_TYPES> BungeePayloadPool(Board& theBoard)
 		}
 	}
 	aPool[ZOMBIE_EXPLORER] = false;
+	aPool[ZOMBIE_TOMB_RAISER] = false;
 	aPool[ZOMBIE_PUPPETEER] = false;
 	aPool[ZOMBIE_PUPPET] = false;
 	aPool[ZOMBIE_BUNGEE] = false;
@@ -5757,6 +5774,15 @@ void Zombie::RefreshExplorerVisualTracks()
 	ReanimShowPrefix("part_head_", mHasHead ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN);
 }
 
+void Zombie::RefreshTombRaiserVisualTracks()
+{
+	if (mZombieType != ZOMBIE_TOMB_RAISER) return;
+	auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
+	if (!body || body->mReanimationType != REANIM_TOMB_RAISER || body->TrackExists("anim_head1")) return;
+	ReanimShowPrefix("part_outer_arm_", mHasArm ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN);
+	ReanimShowPrefix("part_head_", mHasHead ? RENDER_GROUP_NORMAL : RENDER_GROUP_HIDDEN);
+}
+
 void Zombie::ExtinguishExplorer()
 {
 	if (mZombieType == ZOMBIE_EXPLORER && mExplorer.Extinguish())
@@ -5766,6 +5792,7 @@ void Zombie::ExtinguishExplorer()
 void Zombie::SetupReanimForLostHead()
 {
 	RefreshExplorerVisualTracks();
+	RefreshTombRaiserVisualTracks();
 	ReanimShowPrefix("anim_head", RENDER_GROUP_HIDDEN);
 	ReanimShowPrefix("anim_hair", RENDER_GROUP_HIDDEN);
 	ReanimShowPrefix("anim_tongue", RENDER_GROUP_HIDDEN);
@@ -5783,13 +5810,15 @@ void Zombie::DropHead(unsigned int theDamageFlags)
 	}
 
 	// Headless zombies skip CheckIfPreyCaught, including its StopEating path.
-	if (mZombieType == ZOMBIE_EXPLORER && mIsEating && mBodyHealth > 0 && !IsDeadOrDying())
+	if ((mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER) && mIsEating && mBodyHealth > 0 && !IsDeadOrDying())
 		StopEating();
+	if (mZombieType == ZOMBIE_TOMB_RAISER)
+		TombRaiserSideTable::CancelCast(*this);
 	mHasHead = false;
 	SetupReanimForLostHead();
 	if (UsesPlainLayeredTracks())
 		RefreshLayeredArmorTracks();
-	if (mZombieType == ZOMBIE_EXPLORER || TestBit(theDamageFlags, DamageFlags::DAMAGE_DOESNT_LEAVE_BODY))
+	if (mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER || TestBit(theDamageFlags, DamageFlags::DAMAGE_DOESNT_LEAVE_BODY))
 	{
 		return;
 	}
@@ -5968,6 +5997,11 @@ void Zombie::SetupReanimForLostArm(unsigned int theDamageFlags)
 	if (mZombieType == ZOMBIE_EXPLORER)
 	{
 		RefreshExplorerVisualTracks();
+		return;
+	}
+	if (mZombieType == ZOMBIE_TOMB_RAISER)
+	{
+		RefreshTombRaiserVisualTracks();
 		return;
 	}
 	switch (mZombieType)
@@ -6222,6 +6256,8 @@ float Zombie::ZombieTargetLeadX(float theTime)
 	aSpeed *= GroundSlowMultiplier(mChilledCounter > 0 ? CHILLED_SPEED_FACTOR : 1.0f);
 	if (mZombieType == ZOMBIE_EXPLORER)
 		aSpeed *= ExplorerState::Speed();
+	else if (mZombieType == ZOMBIE_TOMB_RAISER)
+		aSpeed *= TombRaiserSideTable::Speed();
 	aSpeed *= JackRushMoveMultiplier();
 	if (IsWalkingBackwards())
 	{
@@ -6241,7 +6277,9 @@ float Zombie::ZombieTargetLeadX(float theTime)
 bool Zombie::ZombieNotWalking()
 {
 	if (IsJackReservedBySolarSage(*this)) return true;
-	if ((mZombieType == ZOMBIE_EXPLORER && mExplorer.stopTicks > 0) || mIsEating || IsImmobilizied() || mZombiePhase == PHASE_DOLPHIN_TURNING ||
+	if ((mZombieType == ZOMBIE_EXPLORER && mExplorer.stopTicks > 0) ||
+		(mZombieType == ZOMBIE_TOMB_RAISER && TombRaiserSideTable::IsCasting(*this)) ||
+		mIsEating || IsImmobilizied() || mZombiePhase == PHASE_DOLPHIN_TURNING ||
 		(mBoard && mBoard->mHasWaterwayMap &&
 			(mZombiePhase == PHASE_DOLPHIN_INTO_POOL || mZombiePhase == PHASE_SNORKEL_INTO_POOL)))
 	{
@@ -6495,7 +6533,7 @@ void Zombie::UpdateZombieWalking()
 		float aSpeed;
 		float aMoveRatio = 1.0f;
 		bool aUsedGroundTrack = false;
-		if (mZombieType == ZOMBIE_EXPLORER || IsBouncingPogo() || mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
+		if (mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER || IsBouncingPogo() || mZombiePhase == ZombiePhase::PHASE_BALLOON_FLYING || mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING ||
 			mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL || mZombieType == ZombieType::ZOMBIE_CATAPULT)
 		{
 			aSpeed = mVelX * aMutatorSpeed;
@@ -6529,7 +6567,8 @@ void Zombie::UpdateZombieWalking()
 		}
 
 		// Both the ground animation and the velocity path already include the wave bonus.
-		const float explorer = mZombieType == ZOMBIE_EXPLORER ? ExplorerState::Speed() : 1.0f;
+		const float explorer = mZombieType == ZOMBIE_EXPLORER ? ExplorerState::Speed() :
+			mZombieType == ZOMBIE_TOMB_RAISER ? TombRaiserSideTable::Speed() : 1.0f;
 		const float aGroundScale = aUsedGroundTrack ? aJackRush : 1.0f;
 		const float finalFactor = aVaseSpeed * explorer * aPickupSpeed * (aUsedGroundTrack ? 1.0f : aJackRush) * GroundSlowMultiplier(aMoveRatio);
 		aSpeed *= std::min(finalFactor, walkLimit / std::max(1.0f, aMutatorSpeed * aGroundScale));
@@ -7149,6 +7188,78 @@ void Zombie::UpdateExplorer()
 		mExplorer.Thrown();
 }
 
+void Zombie::UpdateTombRaiser()
+{
+	if (!mBoard || !mApp || !mApp->UsesRelayCombatRules())
+	{
+		if (TombRaiserSideTable::IsCasting(*this))
+			TombRaiserSideTable::CancelCast(*this);
+		return;
+	}
+	const bool eligible = mHasHead && mBodyHealth > 0 && IsOnBoard() && mApp->mGameScene == SCENE_PLAYING &&
+		mFromWave != ZOMBIE_WAVE_WINNER && !mMindControlled && !mBlowingAway && !mIsBlindBox &&
+		!IsDeadOrDying() && !IsSandstormFlying() && mZombiePhase == PHASE_ZOMBIE_NORMAL &&
+		mZombieHeight == HEIGHT_ZOMBIE_NORMAL && mThrowMotion == ZombieThrowMotion::None &&
+		!IsTangleKelpTarget() && !mIsEating;
+	if (!eligible)
+	{
+		if (TombRaiserSideTable::IsCasting(*this))
+		{
+			TombRaiserSideTable::CancelCast(*this);
+			if (!IsDeadOrDying() && !mIsEating && mHasHead && mBodyHealth > 0)
+				StartWalkAnim(10);
+		}
+		return;
+	}
+
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	auto& st = TombRaiserSideTable::GetOrCreate(*this);
+	if (st.casting)
+	{
+		++st.castTicks;
+		if (!st.boneReleased && st.castTicks >= TombRaiserSideTable::ReleaseTick(cfg))
+		{
+			st.boneReleased = true;
+			if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
+				++st.throwsUsed;
+		}
+		if (st.castTicks >= TombRaiserSideTable::TotalCastTicks(cfg))
+		{
+			st.CancelCast();
+			StartWalkAnim(10);
+		}
+		return;
+	}
+
+	const float centerX = mPosX + static_cast<float>(mZombieRect.mX) + static_cast<float>(mZombieRect.mWidth) * 0.5f;
+	if (centerX > 780.0f)
+		return;
+	const int currentCol = std::clamp(
+		mBoard->PixelToGridXKeepOnBoard(static_cast<int>(centerX), static_cast<int>(mPosY)),
+		0, MAX_GRID_SIZE_X - 1);
+	if (st.furthestCol < 0)
+	{
+		st.furthestCol = currentCol;
+		return;
+	}
+	if (currentCol <= st.furthestCol - cfg.triggerIntervalTiles)
+	{
+		st.furthestCol = currentCol;
+		const uint32_t zid = static_cast<uint32_t>(mBoard->mZombies.DataArrayGetID(this));
+		const int targetCol = TombRaiserSideTable::SelectTargetCol(*mBoard, mRow, currentCol, zid, st.castSeq++, cfg);
+		if (targetCol >= 0)
+		{
+			st.casting = true;
+			st.boneReleased = false;
+			st.castTicks = 0;
+			st.pendingTargetCol = targetCol;
+			if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->TrackExists("anim_throw"))
+				PlayZombieReanim("anim_throw", REANIM_PLAY_ONCE_AND_HOLD, 10, cfg.throwAnimFps);
+			UpdateAnimSpeed();
+		}
+	}
+}
+
 void Zombie::TickElementStatus()
 {
 	mElementResistance.Tick();
@@ -7319,11 +7430,21 @@ void Zombie::UpdatePlaying()
 		return;
 	}
 
+	if (mZombieType == ZOMBIE_TOMB_RAISER && IsImmobilizied() && TombRaiserSideTable::IsCasting(*this))
+	{
+		TombRaiserSideTable::CancelCast(*this);
+		StartWalkAnim(10);
+	}
 	if (!IsImmobilizied())
 	{
 		if (mZombieType == ZOMBIE_EXPLORER)
 		{
 			UpdateExplorer();
+			if (IsDeadOrDying()) return;
+		}
+		else if (mZombieType == ZOMBIE_TOMB_RAISER)
+		{
+			UpdateTombRaiser();
 			if (IsDeadOrDying()) return;
 		}
 		const bool aBiteBeforeEntry = mBoard->mHasWaterwayMap && !mInPool &&
@@ -8142,8 +8263,9 @@ void Zombie::UpdateReanim()
 			anOpposite = !anOpposite;
 		}
 	}
-	// The Explorer root is the midpoint between the feet, not the upper left.
-	if (aBodyReanim->mReanimationType == REANIM_EXPLORER && !aBodyReanim->TrackExists("anim_head1"))
+	// The Explorer / Tomb Raiser root is the midpoint between the feet, not the upper left.
+	if ((aBodyReanim->mReanimationType == REANIM_EXPLORER || aBodyReanim->mReanimationType == REANIM_TOMB_RAISER) &&
+		!aBodyReanim->TrackExists("anim_head1"))
 	{
 		anOffsetX = aDrawPos.mImageOffsetX + 35.0f + 30.0f * mScaleZombie;
 		anOffsetY = aDrawPos.mImageOffsetY + aDrawPos.mBodyY + 120.0f * mScaleZombie;
@@ -8812,7 +8934,7 @@ int Zombie::ScoreModeValueBp() const
 void Zombie::RestoreArmor(HelmType theHelm, int theHelmHp, HelmType theExtraHelm, int theExtraHelmHp,
 	ShieldType theShield, int theShieldHp, bool theEnraged)
 {
-	if (mZombieType == ZOMBIE_EXPLORER)
+	if (mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER)
 		return;
 	constexpr unsigned int aFlags = (1U << DAMAGE_DOESNT_LEAVE_BODY) | (1U << DAMAGE_DOESNT_CAUSE_FLASH) |
 		(1U << DAMAGE_EXACT_ARMOR_LOSS);
@@ -9592,6 +9714,7 @@ bool Zombie::GetIceTrapDrawInfo(const ZombieDrawPosition& theDrawPos, float& the
 	switch (mZombieType)
 	{
 	case ZOMBIE_EXPLORER:
+	case ZOMBIE_TOMB_RAISER:
 		aOffsetX = theDrawPos.mImageOffsetX + 46.0f;
 		aOffsetY = theDrawPos.mImageOffsetY + theDrawPos.mBodyY + 92.0f;
 		break;
@@ -9656,6 +9779,7 @@ void Zombie::DrawButter(Graphics* g, const ZombieDrawPosition& theDrawPos)
 	switch (mZombieType)
 	{
 	case ZOMBIE_EXPLORER:
+	case ZOMBIE_TOMB_RAISER:
 		aOffsetY -= 5.0f;
 		break;
 	case ZombieType::ZOMBIE_POGO:
@@ -10416,6 +10540,13 @@ void Zombie::UpdateAnimSpeed()
 		ApplyAnimRate(mIsEating ? 30.0f : 30.0f * ExplorerState::Speed());
 		return;
 	}
+	if (mZombieType == ZOMBIE_TOMB_RAISER)
+	{
+		ApplyAnimRate(TombRaiserSideTable::IsCasting(*this)
+			? TombRaiserSideTable::ReadConfig().throwAnimFps
+			: (mIsEating ? 30.0f : 30.0f * TombRaiserSideTable::Speed()));
+		return;
+	}
 	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_UP_TO_EAT || mZombiePhase == ZombiePhase::PHASE_SNORKEL_DOWN_FROM_EAT)
 	{
 		ApplyAnimRate(mOriginalAnimRate);
@@ -10525,6 +10656,10 @@ void Zombie::StartWalkAnim(int theBlendTime)
 	if (mZombieType == ZOMBIE_EXPLORER)
 	{
 		PlayZombieReanim("anim_walk", REANIM_LOOP, theBlendTime, 30.0f * ExplorerState::Speed());
+	}
+	else if (mZombieType == ZOMBIE_TOMB_RAISER)
+	{
+		PlayZombieReanim("anim_walk", REANIM_LOOP, theBlendTime, 30.0f * TombRaiserSideTable::Speed());
 	}
 	else if (mZombiePhase == PHASE_BALLOON_FLYING)
 	{
@@ -10873,6 +11008,11 @@ void Zombie::StartMindControlled()
 		mNoSunDrop = true;
 	}
 	if (mZombieType == ZOMBIE_EXPLORER) mExplorer.stopTicks = 0;
+	if (mZombieType == ZOMBIE_TOMB_RAISER && TombRaiserSideTable::IsCasting(*this))
+	{
+		TombRaiserSideTable::CancelCast(*this);
+		StartWalkAnim(10);
+	}
 	mCharmOwnerSeat = (mBoard && mApp && mApp->IsRelayRoomMatch())
 		? (mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId()) : -1;
 	mLastPortalX = -1;
@@ -11281,7 +11421,8 @@ void Zombie::DropLoot()
 		return;
 
 	mDroppedLoot = true;
-	int aZombieValue = mZombieType == ZOMBIE_EXPLORER ? GetUnitPointCost(mZombieType, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE) :
+	int aZombieValue = (mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER) ?
+		GetUnitPointCost(mZombieType, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE) :
 		GetZombieDefinition(mZombieType).mZombieValue;
 	if (mApp->IsLittleTroubleLevel() && Rand(4) != 0)
 	{
@@ -11539,6 +11680,7 @@ void Zombie::DieNoLoot()
 {
 	EgyptSandstormSystem::Remove(*this);
 	ZombieCcImmunitySideTable::Erase(*this);
+	TombRaiserSideTable::Erase(*this);
 	if (const auto* st = PuppeteerSideTable::TryGet(*this))
 	{
 		if (!mDead && st->network && st->boss == 1 && mBodyHealth <= 0 && mApp->mRelay)
@@ -15477,6 +15619,7 @@ void Zombie::UpdateDeath()
 			break;
 
 		case ZOMBIE_EXPLORER:
+		case ZOMBIE_TOMB_RAISER:
 			aFallTime = 0.77f;
 			break;
 
@@ -15960,15 +16103,24 @@ void Zombie::GetTrackPosition(const char* theTrackName, float& thePosX, float& t
 		return;
 	}
 
-	if (mZombieType == ZOMBIE_EXPLORER && std::string_view(theTrackName) == "anim_head1" &&
+	if ((mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER) &&
+		std::string_view(theTrackName) == "anim_head1" &&
 		!aBodyReanim->TrackExists(theTrackName))
 	{
-		for (const char* skull : {"part_head_zombie_expl_skull@r21", "part_head_zombie_expl_skull@r22"})
+		static constexpr const char* kExplorerSkulls[] = {
+			"part_head_zombie_expl_skull@r21", "part_head_zombie_expl_skull@r22", nullptr, nullptr
+		};
+		static constexpr const char* kTombRaiserSkulls[] = {
+			"part_head_zombie_egypt_tr_head_top@r16", "part_head_zombie_egypt_tr_head_top@r17",
+			"part_head_zombie_egypt_tr_head_top@r18", "part_head_zombie_egypt_tr_head_top@r19"
+		};
+		const char* const* skulls = mZombieType == ZOMBIE_EXPLORER ? kExplorerSkulls : kTombRaiserSkulls;
+		for (int i = 0; i < 4 && skulls[i]; ++i)
 		{
 			ArmorTrackPose pose;
-			if (ReadArmorTrackPose(aBodyReanim, skull, pose))
+			if (ReadArmorTrackPose(aBodyReanim, skulls[i], pose))
 			{
-				// 97 x 100 logical pixels. Anchor butter at the helmet crown.
+				// Anchor butter at the head crown.
 				thePosX = mPosX + pose.matrix.m02 + 48.5f * pose.matrix.m00 + 24.0f * pose.matrix.m01;
 				thePosY = mPosY + pose.matrix.m12 + 48.5f * pose.matrix.m10 + 24.0f * pose.matrix.m11;
 				return;

@@ -257,6 +257,8 @@ std::string ExtensionSlotDisplayName(LawnApp& app, int slot)
 {
 	if (slot == static_cast<int>(ExtensionPlants::ExplorerSlot))
 		return app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie");
+	if (slot == static_cast<int>(ExtensionPlants::TombRaiserSlot))
+		return app.GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie");
 	if (slot >= 0 && static_cast<size_t>(slot) < std::size(ExtensionPlants::WireSeeds))
 	{
 		const SeedType seed = ExtensionPlants::WireSeeds[slot];

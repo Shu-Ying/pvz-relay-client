@@ -119,6 +119,7 @@ public:
 	bool                    mReturning = false;
 	uint16_t                mGroundArmorHitCols = 0; // bits 0..8 dedup per column for piercing/bloomerang
 	void                    UpdateExplorerTorch();
+	void                    UpdateTombRaiserBone();
 	void                    UpdateBloomerang();
 	float                   mOriginX = 0.0f;
 	alignas(void*) int32_t  mRicochetDamage = 0;

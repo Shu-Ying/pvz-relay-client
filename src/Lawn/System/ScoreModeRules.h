@@ -82,7 +82,8 @@ inline bool AllowedSpawn(int stage0, int wave, int kind)
 	case ZOMBIE_BALLOON:
 	case ZOMBIE_DIGGER:
 	case ZOMBIE_REDEYE_GARGANTUAR: return false;
-	case ZOMBIE_EXPLORER: return wave >= 4;
+	case ZOMBIE_EXPLORER:
+	case ZOMBIE_TOMB_RAISER: return wave >= 4;
 	case ZOMBIE_FOOTBALL: return wave >= ActiveGameConfig::Int("score_mode.p1FootballMinWave", 4, 4, 8);
 	case ZOMBIE_GARGANTUAR: return wave >= ActiveGameConfig::Int("score_mode.p1GargantuarMinWave", 6, 6, 8);
 	default: return true;
@@ -343,6 +344,7 @@ inline int ZombieValueCost(ZombieType theType, int theHelm = 0, int theExtraHelm
 	case ZOMBIE_DANCER:
 	case ZOMBIE_BALLOON:
 	case ZOMBIE_EXPLORER:
+	case ZOMBIE_TOMB_RAISER:
 		fallback = 5;
 		break;
 	case ZOMBIE_FOOTBALL:
@@ -504,7 +506,7 @@ inline size_t SpawnWireBytes(const ZombieSpawn& s) noexcept
 
 // Canonical order MUST match server/src/score_mode.rs::build_score_candidates
 inline std::vector<EndlessCandidate> BuildStageCandidates(
-	int theMap, std::string_view theMutatorId, bool theHasExplorer, int theStageIndex0Based, uint8_t theMapTheme = 0)
+	int theMap, std::string_view theMutatorId, bool theHasExplorer, int theStageIndex0Based, uint8_t theMapTheme = 0, bool theHasTombRaiser = false)
 {
 	const bool fullPool = theMutatorId == "full_pool";
 	const bool waterway = theMutatorId == "waterway_tracks";
@@ -558,6 +560,13 @@ inline std::vector<EndlessCandidate> BuildStageCandidates(
 			? static_cast<uint32_t>(std::max<long long>(1LL, std::llround(18.0 * ActiveGameConfig::AncientEgyptExplorerWeightMultiplier())))
 			: 18u;
 		push(ZOMBIE_EXPLORER, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, expWeight);
+	}
+	if (theHasTombRaiser && !isMixedWater)
+	{
+		const uint32_t trWeight = theMapTheme == 1u
+			? static_cast<uint32_t>(std::max<long long>(1LL, std::llround(16.0 * ActiveGameConfig::AncientEgyptTombRaiserWeightMultiplier())))
+			: 16u;
+		push(ZOMBIE_TOMB_RAISER, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, trWeight);
 	}
 	if (theMap != 4) // !Roof
 	{

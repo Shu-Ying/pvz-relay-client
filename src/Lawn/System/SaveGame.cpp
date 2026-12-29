@@ -23,6 +23,7 @@
 #include "SolarSageSideTable.h"
 #include "Music.h"
 #include "PuppeteerSideTable.h"
+#include "TombRaiserSideTable.h"
 #include "SnapdragonSideTable.h"
 #include "MeteorShowerSideTable.h"
 #include "SaveGame.h"
@@ -4148,6 +4149,8 @@ static void FixBoardAfterLoad(Board* theBoard)
 			aZombie->RefreshLayeredArmorTracks();
 			if (aZombie->mZombieType == ZOMBIE_EXPLORER)
 				aZombie->RefreshExplorerVisualTracks();
+			else if (aZombie->mZombieType == ZOMBIE_TOMB_RAISER)
+				aZombie->RefreshTombRaiserVisualTracks();
 
 			switch (aZombie->mZombieType)
 			{
@@ -4891,6 +4894,7 @@ static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 {
 	PuppeteerSideTable::ClearBoard(theBoard);
+	TombRaiserSideTable::ClearBoard(theBoard);
 	SnapdragonSideTable::ClearBoard(theBoard);
 	SolarSageSideTable::ClearBoard(theBoard);
 	MeteorShowerSideTable::ClearBoard(theBoard);

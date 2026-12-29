@@ -61,7 +61,7 @@ struct Lawn
 int main()
 {
 	static_assert(ZOMBIE_EXPLORER == 33 && ZOMBIE_PUPPETEER == 34 && ZOMBIE_PUPPET == 35 &&
-		NUM_ZOMBIE_TYPES == 36 && NUM_CACHED_ZOMBIE_TYPES == 38);
+		ZOMBIE_TOMB_RAISER == 36 && NUM_ZOMBIE_TYPES == 37 && NUM_CACHED_ZOMBIE_TYPES == 39);
 	ExplorerState e;
 	assert(e.Speed() == 1.35f && e.Extinguish() && !e.Extinguish());
 	assert(!e.lit && e.Speed() == 1.35f && e.BiteFirePercent(true) == 0);

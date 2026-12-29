@@ -1255,6 +1255,8 @@ public:
 	Plant*                  ExplorerTarget(int col, int row);
 	bool                    LaunchExplorerTorch(Zombie* zombie, int col);
 	bool                    HandleUmbrellaTorchIntercept(Plant* umbrella);
+	bool                    LaunchTombRaiserBone(Zombie* zombie, int col);
+	bool                    HandleUmbrellaTombBoneIntercept(Plant* umbrella);
 	Plant*							FindUmbrellaPlant(int theGridX, int theGridY);
 	void							SetTutorialState(TutorialState theTutorialState);
 	void							DoFwoosh(int theRow);

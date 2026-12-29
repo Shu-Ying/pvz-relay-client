@@ -182,6 +182,10 @@ inline double AncientEgyptExplorerWeightMultiplier()
 {
 	return Number("map_mechanics.ancient_egypt.explorerWeightMultiplier", 1.5, 0.1, 10.0);
 }
+inline double AncientEgyptTombRaiserWeightMultiplier()
+{
+	return Number("map_mechanics.ancient_egypt.tombRaiserWeightMultiplier", 1.5, 0.1, 10.0);
+}
 inline double AncientEgyptHighOccupancyMutatorScale()
 {
 	return Number("map_mechanics.ancient_egypt.highOccupancyMutatorScale", 0.6, 0.1, 1.0);

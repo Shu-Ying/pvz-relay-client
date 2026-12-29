@@ -12,6 +12,7 @@
 #include "System/SnapdragonSideTable.h"
 #include "System/MeteorShowerSideTable.h"
 #include "System/ZombieCcImmunitySideTable.h"
+#include "System/TombRaiserSideTable.h"
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -726,6 +727,7 @@ Board::~Board()
 	Weather::Reset(*this);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
 	MeteorShowerSideTable::ClearBoard(this);
@@ -749,6 +751,7 @@ void Board::DisposeBoard()
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
 	MeteorShowerSideTable::ClearBoard(this);
@@ -6665,7 +6668,9 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 
 		std::string aZombieName = aZombie->mZombieType == ZOMBIE_EXPLORER
 			? std::string(mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
-			: aZombie->mZombieType == ZOMBIE_PUPPETEER
+			: aZombie->mZombieType == ZOMBIE_TOMB_RAISER
+				? std::string(mApp->GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie"))
+				: aZombie->mZombieType == ZOMBIE_PUPPETEER
 				? std::string(mApp->GetString("ZOMBIE_PUPPETEER", "Puppeteer"))
 				: aZombie->mZombieType == ZOMBIE_PUPPET
 					? std::string(mApp->GetString("ZOMBIE_PUPPET", "Puppet"))
@@ -18689,6 +18694,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 		{
 			const auto kind = aRoom.defeatScene.kind;
 			const auto name = kind == ZOMBIE_EXPLORER ? app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+				kind == ZOMBIE_TOMB_RAISER ? app.GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie") :
 				kind == ZOMBIE_PUPPETEER ? app.GetString("ZOMBIE_PUPPETEER", "Puppeteer") :
 				kind == ZOMBIE_PUPPET ? app.GetString("ZOMBIE_PUPPET", "Puppet") :
 				std::string(PvzpStringTranslate(std::format("[{}]",GetZombieDefinition(kind).mZombieName)));
@@ -21879,6 +21885,7 @@ void Board::ProcessDeleteQueue()
 			{
 				const auto id = ZombieGetID(aZombie);
 				PuppeteerSideTable::Erase(this, id);
+				TombRaiserSideTable::Erase(this, id);
 				ZombieCcImmunitySideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
@@ -22730,6 +22737,11 @@ Plant* Board::FindUmbrellaPlant(int theGridX, int theGridY)
 bool Board::HandleUmbrellaTorchIntercept(Plant* umbrella)
 {
 	return UmbrellaWear::InterceptTorch(*this, umbrella);
+}
+
+bool Board::HandleUmbrellaTombBoneIntercept(Plant* umbrella)
+{
+	return UmbrellaWear::InterceptTombBone(*this, umbrella);
 }
 
 void Board::DoFwoosh(int theRow)

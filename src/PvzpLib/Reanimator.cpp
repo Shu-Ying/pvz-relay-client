@@ -528,6 +528,8 @@ constinit const ReanimationParams gLawnReanimationArray[ReanimationType::NUM_REA
 	{ REANIM_SOLARSAGE_ENLIGHTENED, ExtensionPlants::Units[ExtensionPlants::Index(SEED_SOLAR_SAGE)].projectile, 1 << REANIM_NO_ATLAS },
 	{ REANIM_EGYPT_SANDSTORM_REAR, "ext_maps/ancient_egypt/sandstorm/sandstorm_rear.reanim", 1 << REANIM_NO_ATLAS },
 	{ REANIM_EGYPT_SANDSTORM_TOP, "ext_maps/ancient_egypt/sandstorm/sandstorm_top.reanim", 1 << REANIM_NO_ATLAS },
+	{ REANIM_TOMB_RAISER, ExtensionPlants::TombRaiserBody, 1 << REANIM_NO_ATLAS },
+	{ REANIM_TOMB_RAISER_BONE_PROJ, ExtensionPlants::TombRaiserBone, 1 << REANIM_NO_ATLAS },
 };
 
 ReanimatorTransform::ReanimatorTransform() :
@@ -1054,7 +1056,7 @@ void Reanimation::GetTransformAtTime(int theTrackIndex, ReanimatorTransform* the
 
 	// PAM removes the old layer at the next integer frame. Truncating it
 	// at the first fractional tick would erase single-frame throwing smears.
-	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && mReanimationType != REANIM_LIGHTNING_REED && mReanimationType != REANIM_EXPLORER && mReanimationType != REANIM_EXPLORER_TORCH_PROJ && mReanimationType != REANIM_PUPPETEER && mReanimationType != REANIM_PUPPET && mReanimationType != REANIM_SNAPDRAGON && mReanimationType != REANIM_SNAPDRAGON_FIRE && mReanimationType != REANIM_SNAPDRAGON_BURST && mReanimationType != REANIM_SOLARSAGE && mReanimationType != REANIM_SOLARSAGE_ENLIGHTENED && mReanimationType != REANIM_EGYPT_SANDSTORM_REAR && mReanimationType != REANIM_EGYPT_SANDSTORM_TOP && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
+	if (mReanimationType != REANIM_BLOOMERANG && mReanimationType != REANIM_ICEBERG_LETTUCE && mReanimationType != REANIM_PRIMAL_SUNFLOWER && mReanimationType != REANIM_PRIMAL_PEASHOOTER && mReanimationType != REANIM_BONKCHOY && mReanimationType != REANIM_LIGHTNING_REED && mReanimationType != REANIM_EXPLORER && mReanimationType != REANIM_EXPLORER_TORCH_PROJ && mReanimationType != REANIM_PUPPETEER && mReanimationType != REANIM_PUPPET && mReanimationType != REANIM_SNAPDRAGON && mReanimationType != REANIM_SNAPDRAGON_FIRE && mReanimationType != REANIM_SNAPDRAGON_BURST && mReanimationType != REANIM_SOLARSAGE && mReanimationType != REANIM_SOLARSAGE_ENLIGHTENED && mReanimationType != REANIM_EGYPT_SANDSTORM_REAR && mReanimationType != REANIM_EGYPT_SANDSTORM_TOP && mReanimationType != REANIM_TOMB_RAISER && mReanimationType != REANIM_TOMB_RAISER_BONE_PROJ && aTransBefore.mFrame != -1.0f && aTransAfter.mFrame == -1.0f &&
 		theFrameTime->mFraction > 0.0f && mTrackInstances[theTrackIndex].mTruncateDisappearingFrames)
 		theTransform->mFrame = -1.0f;  // cut the transition to a blank frame when the track truncates disappearing frames
 	else
@@ -1864,8 +1866,8 @@ void ReanimatorEnsureDefinitionLoaded(ReanimationType theReanimType, bool theIsP
 		// Parsing can stop at a missing part before transform inheritance runs.
 		DefinitionFreeMap(&gReanimatorDefMap, aReanimDef);
 		*aReanimDef = ReanimatorDefinition{};
-		const char* fallback = (theReanimType == REANIM_EXPLORER || theReanimType == REANIM_PUPPETEER || theReanimType == REANIM_PUPPET) ? "reanim/Zombie.reanim" :
-			(theReanimType == REANIM_EXPLORER_TORCH_PROJ || theReanimType == REANIM_SNAPDRAGON_FIRE || theReanimType == REANIM_SNAPDRAGON_BURST) ? "reanim/FirePea.reanim" : "reanim/PeaShooterSingle.reanim";
+		const char* fallback = (theReanimType == REANIM_EXPLORER || theReanimType == REANIM_PUPPETEER || theReanimType == REANIM_PUPPET || theReanimType == REANIM_TOMB_RAISER) ? "reanim/Zombie.reanim" :
+			(theReanimType == REANIM_EXPLORER_TORCH_PROJ || theReanimType == REANIM_TOMB_RAISER_BONE_PROJ || theReanimType == REANIM_SNAPDRAGON_FIRE || theReanimType == REANIM_SNAPDRAGON_BURST) ? "reanim/FirePea.reanim" : "reanim/PeaShooterSingle.reanim";
 		loaded = ReanimationLoadDefinition(fallback, aReanimDef);
 	}
 	if (!loaded)

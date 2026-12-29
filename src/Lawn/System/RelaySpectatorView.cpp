@@ -2254,6 +2254,7 @@ void CaptureZombie(CaptureList& list, Zombie& zombie, bool carried = false)
         switch (zombie.mZombieType)
         {
         case ZOMBIE_EXPLORER:
+        case ZOMBIE_TOMB_RAISER:
         case ZOMBIE_POGO:
             butterY -= 5.0f;
             break;
@@ -2329,7 +2330,8 @@ void CaptureProjectile(CaptureList& list, Projectile& projectile, bool skipShado
         return;
     }
     list.AddAttachments(projectile.mAttachmentID, projectile.mRenderOrder, 0, 0);
-    if (type == PROJECTILE_BLOOMERANG || type == PROJECTILE_EXPLORER_TORCH) return;
+    if (type == PROJECTILE_BLOOMERANG || type == PROJECTILE_EXPLORER_TORCH ||
+        type == PROJECTILE_TOMB_RAISER_BONE) return;
 
     float scale;
     Color tint;
@@ -2924,11 +2926,13 @@ void DrawFriendlyIceRows(Graphics* graphics, const Environment& environment, Bac
 void DrawAnimation(LawnApp& app, Graphics* graphics, const Drawable& item, Reanimation& anim, DrawPose pose, bool ordinary = false)
 {
     const auto& definition = *anim.mDefinition;
-    // Never apply remote Explorer indices to a local substitute skeleton.
-    if ((item.type == REANIM_EXPLORER || item.type == REANIM_EXPLORER_TORCH_PROJ) &&
-        (!ExtensionPlants::ExplorerAvailable() || definition.mTracks.count != static_cast<int>(item.groups.size())))
+    // Never apply remote Explorer / Tomb Raiser indices to a local substitute skeleton.
+    if (((item.type == REANIM_EXPLORER || item.type == REANIM_EXPLORER_TORCH_PROJ) &&
+            (!ExtensionPlants::ExplorerAvailable() || definition.mTracks.count != static_cast<int>(item.groups.size()))) ||
+        ((item.type == REANIM_TOMB_RAISER || item.type == REANIM_TOMB_RAISER_BONE_PROJ) &&
+            (!ExtensionPlants::TombRaiserAvailable() || definition.mTracks.count != static_cast<int>(item.groups.size()))))
     {
-        if (item.type == REANIM_EXPLORER)
+        if (item.type == REANIM_EXPLORER || item.type == REANIM_TOMB_RAISER)
             app.mReanimatorCache->DrawCachedZombie(graphics, pose.x - 105, pose.y - 160, ZOMBIE_NORMAL);
         else if (IMAGE_PROJECTILEPEA)
         {

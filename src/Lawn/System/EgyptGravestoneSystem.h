@@ -35,4 +35,5 @@ void Reset(const Board& board);
 void SpawnInitial(Board& board);
 void OnWaveSpawned(Board& board, int waveIndex0Based, bool isFlagWave);
 void OnScoreEndlessBatch(Board& board, uint32_t batchSeq);
+GridItem* SpawnTombRaiserGravestone(Board& board, int col, int row, int hp);
 } // namespace EgyptGravestoneSystem
