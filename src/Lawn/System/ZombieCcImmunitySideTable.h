@@ -27,6 +27,7 @@ struct State
 	int32_t immuneDurationTicks = 0;
 	int32_t popupCooldownTicks = 0;
 	int32_t triggerBurstTicks = 0;
+	int32_t scaledPlantStunTicks = 0;
 };
 
 struct Popup
@@ -46,6 +47,9 @@ void TickZombie(Zombie& z);
 
 // Called by hard-CC application paths. Returns true if CC immunity blocked the hard CC.
 bool TryBlockHardCc(Zombie& z);
+
+// Records whether an applied mPlantStunTimer duration was scaled by HeavyTenacity.
+void OnPlantStunApplied(Zombie& z, int32_t appliedTicks, bool scaledByHeavyTenacity);
 
 bool IsImmune(const Zombie& z);
 

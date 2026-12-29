@@ -10254,10 +10254,12 @@ void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
 	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS ||
 		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
+	bool aScaledByHeavyTenacity = false;
 	if (theUseEnemyHexModifiers)
 	{
 		if (HasEnemyHex(EnemyHex::UnyieldingMarch))
 			return;
+		aScaledByHeavyTenacity = HasEnemyHex(EnemyHex::HeavyTenacity);
 		theTicks = EnemyHexControlDuration(theTicks);
 	}
 	if (theTicks <= mPlantStunTimer || IsDeadOrDying() || mMindControlled ||
@@ -10266,6 +10268,7 @@ void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
 	if (ZombieCcImmunitySideTable::TryBlockHardCc(*this))
 		return;
 	mPlantStunTimer = theTicks;
+	ZombieCcImmunitySideTable::OnPlantStunApplied(*this, theTicks, aScaledByHeavyTenacity);
 	UpdateAnimSpeed();
 }
 
@@ -14622,11 +14625,11 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		if (theType == ElementType::Ice)
 		{
 			const bool independentIce = aRelayBoss || mZombieType == ZOMBIE_PUPPETEER;
-			mElement.ticks = independentIce ? Rules::IceDuration : theIceDuration;
+			mElement.ticks = independentIce ? Rules::IceDuration : EnemyHexControlDuration(theIceDuration);
 			mElement.dotRemainingScaled = 0;
 			mElement.dotRateScaled = 0;
 			if (!independentIce)
-				StartTimedFreeze(mElement.ticks);
+				StartTimedFreeze(theIceDuration);
 		}
 		else if (theType == ElementType::Fire)
 		{

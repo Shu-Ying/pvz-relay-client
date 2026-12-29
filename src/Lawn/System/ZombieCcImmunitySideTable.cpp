@@ -107,32 +107,41 @@ void SpawnPopup(Zombie& z, bool isTrigger)
 
 void BreakFreeHardCc(Zombie& z)
 {
-	if (z.mIceTrapCounter > 0)
+	const bool hadIce = z.mIceTrapCounter > 0;
+	const bool hadButter = z.mButteredCounter > 0;
+	z.mButteredCounter = 0;
+	z.mPlantStunTimer = 0;
+	z.mElementReactions.mShockParalyzeTimer = 0;
+
+	if (hadIce)
 	{
 		if (z.mApp && z.mApp->mEffectSystem)
 			z.AddAttachedParticle(75, 106, ParticleEffect::PARTICLE_ICE_TRAP_RELEASE);
 		if (z.mZombieType != ZombieType::ZOMBIE_BALLOON || z.mBodyReanimID != ReanimationID::REANIMATIONID_NULL)
 		{
-			z.RemoveIceTrap();
+			z.FinishFreeze(true);
 		}
 		else
 		{
-			z.mIceTrapCounter = 0;
+			const bool anAftershock = z.mHasIceShroomAftershock;
+			z.mHasIceShroomAftershock = false;
 			if (z.mElement.IsActive(ElementType::Ice))
 				z.EndEnemyHexElement();
-			z.mHasIceShroomAftershock = false;
+			z.mIceTrapCounter = 0;
+			if (anAftershock && z.mBoard && z.mApp)
+			{
+				LawnApp::CoopOperatorScope coopScope(*z.mApp, z.mIceShroomCoopOperator);
+				z.mBoard->ApplyIceShroomAftershock(z, z.mIceShroomOwnerPlayerId, z.mIceShroomDamageBonusPercent, z.mIceShroomRelaySequence);
+			}
 		}
+		if (z.IsDeadOrDying())
+			return;
 	}
-	if (z.mButteredCounter > 0)
+	if (hadButter)
 	{
-		z.mButteredCounter = 0;
 		if (z.mZombieType != ZombieType::ZOMBIE_BALLOON || z.mBodyReanimID != ReanimationID::REANIMATIONID_NULL)
 			z.RemoveButter();
 	}
-	if (z.mPlantStunTimer > 0)
-		z.mPlantStunTimer = 0;
-	if (z.mElementReactions.mShockParalyzeTimer > 0)
-		z.mElementReactions.mShockParalyzeTimer = 0;
 	z.UpdateAnimSpeed();
 }
 
@@ -387,6 +396,26 @@ bool IsExempt(const Zombie& z)
 		return true;
 	if (z.mIsBlindBox || z.IsVaseDropTarget())
 		return true;
+	auto& mutableZ = const_cast<Zombie&>(z);
+	if (mutableZ.IsFlying() || mutableZ.IsBobsledTeamWithSled() || z.IsSandstormFlying())
+		return true;
+	if (z.mZombieType == ZombieType::ZOMBIE_BUNGEE &&
+		z.mZombiePhase != ZombiePhase::PHASE_BUNGEE_AT_BOTTOM)
+		return true;
+	switch (z.mZombiePhase)
+	{
+	case ZombiePhase::PHASE_DIGGER_TUNNELING:
+	case ZombiePhase::PHASE_DIGGER_RISING:
+	case ZombiePhase::PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE:
+	case ZombiePhase::PHASE_DIGGER_RISE_WITHOUT_AXE:
+	case ZombiePhase::PHASE_RISING_FROM_GRAVE:
+	case ZombiePhase::PHASE_DANCER_RISING:
+	case ZombiePhase::PHASE_IMP_GETTING_THROWN:
+	case ZombiePhase::PHASE_IMP_LANDING:
+		return true;
+	default:
+		break;
+	}
 	return false;
 }
 
@@ -426,6 +455,7 @@ void TickZombie(Zombie& z)
 
 	State& st = it->second;
 	const auto cfg = ActiveGameConfig::ZombieCcImmunity();
+	st.scaledPlantStunTicks = std::min(st.scaledPlantStunTicks, std::max(0, z.mPlantStunTimer));
 
 	if (st.popupCooldownTicks > 0)
 		--st.popupCooldownTicks;
@@ -436,6 +466,7 @@ void TickZombie(Zombie& z)
 	{
 		st.accumSec = 0.0;
 		st.quietSec = 0.0;
+		st.scaledPlantStunTicks = 0;
 		--st.immuneTicks;
 		if (st.immuneTicks == 0 && st.triggerBurstTicks == 0 && st.popupCooldownTicks == 0)
 			table.erase(it);
@@ -445,9 +476,16 @@ void TickZombie(Zombie& z)
 	if (immobilized)
 	{
 		st.quietSec = 0.0;
+		const bool hasScaledHardCc =
+			z.mIceTrapCounter > 0 ||
+			z.mButteredCounter > 0 ||
+			z.mElementReactions.mShockParalyzeTimer > 0 ||
+			(z.mPlantStunTimer > 0 && st.scaledPlantStunTicks > 0);
 		double stepSec = kTickSec;
-		if (z.HasEnemyHex(EnemyHex::HeavyTenacity))
+		if (hasScaledHardCc && z.HasEnemyHex(EnemyHex::HeavyTenacity))
 			stepSec /= kHeavyTenacityRemainingRatio;
+		if (st.scaledPlantStunTicks > 0)
+			--st.scaledPlantStunTicks;
 		st.accumSec += stepSec;
 
 		const bool elite = z.IsEliteOrGiant();
@@ -459,10 +497,12 @@ void TickZombie(Zombie& z)
 			st.immuneTicks = st.immuneDurationTicks;
 			st.accumSec = 0.0;
 			st.quietSec = 0.0;
-			st.popupCooldownTicks = 0;
+			st.scaledPlantStunTicks = 0;
+			st.popupCooldownTicks = std::max(30, static_cast<int32_t>(std::lround(cfg.immunePopupCooldownSec * 100.0)));
 			st.triggerBurstTicks = State::TriggerBurstMaxTicks;
 			BreakFreeHardCc(z);
-			SpawnPopup(z, true);
+			if (!z.IsDeadOrDying())
+				SpawnPopup(z, true);
 		}
 		return;
 	}
@@ -513,6 +553,38 @@ bool TryBlockHardCc(Zombie& z)
 		SpawnPopup(z, false);
 	}
 	return true;
+}
+
+void OnPlantStunApplied(Zombie& z, int32_t appliedTicks, bool scaledByHeavyTenacity)
+{
+	if (!scaledByHeavyTenacity || appliedTicks <= 0 || IsExempt(z))
+		return;
+
+	const ZombieID id = ResolveZombieId(z);
+	if (id == ZOMBIEID_NULL)
+		return;
+
+	auto& table = StateTable();
+	const Key key{z.mBoard, static_cast<uint32_t>(id)};
+	auto it = table.find(key);
+	if (it == table.end())
+	{
+		it = table.emplace(key, State{}).first;
+		StampState(it->second, z);
+	}
+	else if (!IsStateValidFor(it->second, z))
+	{
+		it->second = State{};
+		StampState(it->second, z);
+	}
+	else
+	{
+		it->second.lastSeenAge = z.mZombieAge;
+	}
+
+	if (it->second.immuneTicks > 0)
+		return;
+	it->second.scaledPlantStunTicks = std::max(it->second.scaledPlantStunTicks, appliedTicks);
 }
 
 bool IsImmune(const Zombie& z)
@@ -734,7 +806,7 @@ void DrawBoardPopups(Sexy::Graphics* g, const Board& board)
 			? Sexy::Color(32, 20, 6, alpha)
 			: Sexy::Color(18, 22, 30, alpha);
 		const Sexy::Color fillCol = pop.isTrigger
-			? Sexy::Color(255, 210, 76, alpha)
+			? Sexy::Color(245, 215, 110, alpha)
 			: Sexy::Color(230, 236, 245, alpha);
 
 		textG.SetFont(font);

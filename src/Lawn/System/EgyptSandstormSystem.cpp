@@ -75,16 +75,21 @@ void End(Zombie& z, Pending::Counter counter)
 		z.mZombiePhase = PHASE_NEWSPAPER_MAD;
 		z.PickRandomSpeed();
 	}
-	if (counter == Pending::Wind)
-		z.ApplyPlantStun(StormTicks("bloverStunTicks", 150), false);
 	auto it = states.find(z.mBoard);
-	if (it == states.end()) return;
+	if (it == states.end())
+	{
+		if (counter == Pending::Wind)
+			z.ApplyPlantStun(StormTicks("bloverStunTicks", 150), false);
+		return;
+	}
 	auto& s = it->second;
 	const auto id = z.mBoard->ZombieGetID(&z);
+	s.flights.erase(id);
 	if (counter != Pending::None && z.GetZombieRect().mX > WIDE_BOARD_WIDTH && !z.IsDeadOrDying())
 		s.edgeTargetable.insert(id);
-	s.flights.erase(id);
 	s.fading.push_back({FlightOutro, id, z.mRow, 34, z.mPosX + 40, z.mPosY + 110});
+	if (counter == Pending::Wind)
+		z.ApplyPlantStun(StormTicks("bloverStunTicks", 150), false);
 	z.mApp->PlayExtensionAudio(ExtensionAudio::Slot::StormEnd);
 }
 

@@ -16171,7 +16171,8 @@ void Board::DrawHealthBars(Graphics* g)
 		ZombieCcImmunitySideTable::HasBoardVisuals(this))
 	{
 		const Rect aLawnRect(0, 0, mWidth, mHeight);
-		const bool aBarsShown = mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip;
+		const bool aShowHealthBars = mApp->mClientSettings.mShowHealthBars;
+		const bool aShowElements = mApp->mClientSettings.mShowElementAndTooltip;
 		const bool aReducedFx = mApp->mClientSettings.mReduceHighWaveEffects;
 		for (Zombie* aZombie : mZombies)
 		{
@@ -16181,6 +16182,8 @@ void Board::DrawHealthBars(Graphics* g)
 				aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
 				continue;
 			if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
+				continue;
+			if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
 				continue;
 			if (!ZombieCcImmunitySideTable::TryGet(*aZombie))
 				continue;
@@ -16200,9 +16203,31 @@ void Board::DrawHealthBars(Graphics* g)
 			const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
 			const int aFrameX = aCenterX - aFrameW / 2;
 			const int aFrameBottomY = aBarY + 4;
-			const bool aHasIncoming = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
-			const int aShieldCx = aBarsShown ? (aFrameX - (aHasIncoming ? 24 : 11)) : aCenterX;
-			const int aShieldCy = aBarsShown ? (aFrameBottomY - 6) : (aBarY - 6);
+			int aShieldCx = aCenterX;
+			int aShieldCy = aBarY - 6;
+			if (aShowHealthBars)
+			{
+				const bool aHasIncoming = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
+				aShieldCx = aFrameX - (aHasIncoming ? 24 : 11);
+				aShieldCy = aFrameBottomY - 6;
+			}
+			else if (aShowElements)
+			{
+				std::array<BattleHud::ElementReadout, 2> aElems{};
+				if (BattleHud::ReadZombieElements(*aZombie, aElems) > 0)
+				{
+					const bool aHasT1 = (aZombie->mHelmHealth > 0 && aZombie->mHelmMaxHealth > 0) ||
+						(aZombie->mExtraHelmHealth > 0 && std::max(aZombie->mExtraHelmHealth, aZombie->ExtraHelmMaxHealth()) > 0) ||
+						(aZombie->mFlyingHealth > 0 && aZombie->mFlyingMaxHealth > 0);
+					const bool aHasT2 = aZombie->mShieldHealth > 0 && aZombie->mShieldMaxHealth > 0;
+					const int aTrackCount = 1 + (aHasT1 ? 1 : 0) + (aHasT2 ? 1 : 0);
+					const int aSumTrackH = 4 + (aHasT1 ? 3 : 0) + (aHasT2 ? 3 : 0);
+					const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
+					const int aFrameY = aFrameBottomY - aFrameH;
+					aShieldCx = aFrameX - 11;
+					aShieldCy = aFrameY - 5;
+				}
+			}
 			const float aBurstCx = static_cast<float>(aBounds.mX) + static_cast<float>(aBounds.mWidth) * 0.5f;
 			const float aBurstCy = static_cast<float>(aBounds.mY) + static_cast<float>(aBounds.mHeight) * 0.5f;
 			ZombieCcImmunitySideTable::DrawZombieOverlay(&aGraphics, *aZombie,

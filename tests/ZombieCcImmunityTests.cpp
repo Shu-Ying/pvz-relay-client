@@ -9,6 +9,7 @@
 // - UnyieldingMarch short-circuit, MindControl clear, Boss/Puppeteer/Vehicle/JackPopping/BlindBox/VaseDrop exemptions,
 //   Solo Adventure isolation, cross-seat reset & full side-table cleanup
 #include "Lawn/Board.h"
+#include "Lawn/Challenge.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Projectile.h"
@@ -17,6 +18,8 @@
 #include "Lawn/LawnMower.h"
 #include "PvzpLib/Reanimator.h"
 #include "Lawn/System/EnemyHex.h"
+#include "Lawn/System/EgyptSandstormSystem.h"
+#include "Lawn/System/PlayerInfo.h"
 #include "Lawn/System/ZombieCcImmunitySideTable.h"
 #include "LawnApp.h"
 #include "Resources.h"
@@ -55,9 +58,16 @@ struct TestBoard
 	explicit TestBoard(LawnApp& app) : board(&app)
 	{
 		app.mBoard = &board;
+		app.mMuteSoundsForCutscene = true;
+		if (board.mChallenge)
+			board.mChallenge->mBoard = &board;
+		board.mBackground = BackgroundType::BACKGROUND_1_DAY;
 		board.mLevel = 1;
 		board.mCurrentWave = board.mNumWaves = board.mSunMoney = 0;
 		std::fill_n(board.mIceTimer, MAX_GRID_SIZE_Y, 0);
+		std::fill_n(board.mIceMinX, MAX_GRID_SIZE_Y, BOARD_ICE_START);
+		for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+			board.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
 	}
 	~TestBoard()
 	{
@@ -65,13 +75,13 @@ struct TestBoard
 		board.mApp->mBoard = nullptr;
 	}
 
-	Zombie& AddZombie(ZombieType type, int hp = 2000)
+	static void InitZombieFields(Board& b, Zombie& z, ZombieType type, int hp)
 	{
-		auto& z = *board.mZombies.DataArrayAlloc();
-		z.mBoard = &board;
-		z.mApp = board.mApp;
+		z.mBoard = &b;
+		z.mApp = b.mApp;
 		z.mZombieType = type;
 		z.mZombiePhase = ZombiePhase::PHASE_ZOMBIE_NORMAL;
+		z.mZombieHeight = ZombieHeight::HEIGHT_ZOMBIE_NORMAL;
 		z.mRow = 1;
 		z.mPosX = 400.0f;
 		z.mPosY = 180.0f;
@@ -80,16 +90,61 @@ struct TestBoard
 		z.mWidth = 100;
 		z.mHeight = 115;
 		z.mZombieRect = Rect(36, 0, 42, 115);
+		z.mZombieAttackRect = Rect(50, 0, 20, 115);
 		z.mHasHead = true;
+		z.mHasArm = true;
 		z.mDead = false;
 		z.mMindControlled = false;
 		z.mIsBlindBox = false;
+		z.mDroppedLoot = false;
+		z.mBlowingAway = false;
+		z.mInPool = false;
+		z.mPlayingSong = false;
+		z.mIsEating = false;
+		z.mOnHighGround = false;
+		z.mFlatTires = false;
+		z.mHitUmbrella = false;
+		z.mYuckyFace = false;
+		z.mHelmType = HELMTYPE_NONE;
+		z.mHelmHealth = 0;
+		z.mHelmMaxHealth = 0;
+		z.mShieldType = SHIELDTYPE_NONE;
+		z.mShieldHealth = 0;
+		z.mShieldMaxHealth = 0;
+		z.mFlyingHealth = 0;
+		z.mFlyingMaxHealth = 0;
+		z.mBodyReanimID = REANIMATIONID_NULL;
+		z.mMoweredReanimID = REANIMATIONID_NULL;
+		z.mSpecialHeadReanimID = REANIMATIONID_NULL;
+		z.mZombatarHeadReanimID = REANIMATIONID_NULL;
+		z.mAttachmentID = ATTACHMENTID_NULL;
+		z.mRelatedZombieID = ZOMBIEID_NULL;
+		for (int i = 0; i < MAX_ZOMBIE_FOLLOWERS; ++i)
+			z.mFollowerZombieID[i] = ZOMBIEID_NULL;
+		z.mChilledCounter = 0;
+		z.mButteredCounter = 0;
+		z.mIceTrapCounter = 0;
+		z.mCorrodedTimer = 0;
+		z.mPhaseCounter = 0;
+		z.mGroanCounter = 9999;
+		z.mAllyThrowCooldown = 0;
 		z.mFromWave = 1;
 		z.mZombieAge = 10;
+		z.mAltitude = 0.0f;
+		z.mVelX = 0.25f;
+		z.mFrame = 1;
+		z.mScaleZombie = 1.0f;
+		z.mOriginalAnimRate = 12.0f;
 		z.mBodyHealth = hp;
 		z.mBodyMaxHealth = hp;
 		z.mEnemyHexInitialMaxHealth = hp;
 		z.mEnemyHexInitialPoints = 1;
+	}
+
+	Zombie& AddZombie(ZombieType type, int hp = 2000)
+	{
+		auto& z = *board.mZombies.DataArrayAlloc();
+		InitZombieFields(board, z, type, hp);
 		return z;
 	}
 };
@@ -243,9 +298,20 @@ void TestImmunityBlockingPopupThrottleSlowAndElementReactions(LawnApp& app)
 	for (int i = 0; i < 800; ++i)
 		StepCcTick(z);
 	CHECK(ZombieCcImmunitySideTable::IsImmune(z));
-	// Clear the initial trigger popup so we can precisely test "免疫" popup throttling.
-	for (int i = 0; i < 80; ++i)
+	// Trigger frame itself has popupCooldownTicks > 0 so an immediate hard-CC hit does NOT overlap "免疫" onto "霸体".
+	CHECK(ZombieCcImmunitySideTable::BoardPopupCount(&tb.board) == 1);
+	CHECK(!z.ApplyButter());
+	CHECK(z.mButteredCounter == 0);
+	z.ApplyPlantStun(50);
+	CHECK(z.mPlantStunTimer == 0);
+	CHECK(ZombieCcImmunitySideTable::BoardPopupCount(&tb.board) == 1);
+
+	// Advance 90 ticks so both the initial trigger popup expires and the trigger popup cooldown finishes.
+	for (int i = 0; i < 90; ++i)
+	{
+		StepCcTick(z);
 		ZombieCcImmunitySideTable::TickBoardPopups(tb.board);
+	}
 	CHECK(ZombieCcImmunitySideTable::BoardPopupCount(&tb.board) == 0);
 
 	// 1. Blocked Butter spawns 1 "免疫" popup, rapid follow-up PlantStun/Freeze within 0.9s is throttled.
@@ -417,6 +483,289 @@ void TestExemptionsIsolationAndCleanup(LawnApp& app)
 	CHECK(ZombieCcImmunitySideTable::TotalEntryCount() == 0);
 	app.mAugmentTestActive = false;
 }
+
+void TestUnscaledStunVsScaledStunUnderHeavyTenacity(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::HeavyTenacity)] = true;
+	TestBoard tb(app);
+
+	auto stepWithPlantStun = [](Zombie& z, int ticks) {
+		for (int i = 0; i < ticks; ++i)
+		{
+			StepCcTick(z);
+			if (z.mPlantStunTimer > 0)
+				--z.mPlantStunTimer;
+		}
+	};
+
+	// 1. Pure unscaled stun (e.g. Blover sandstorm counter / Tallnut imp intercept / reflected paralysis)
+	//    accumulates at 1.0x (1.50s), NOT 1.82x (2.727s).
+	auto& zUnscaled = tb.AddZombie(ZOMBIE_NORMAL);
+	zUnscaled.ApplyPlantStun(150, false);
+	CHECK(zUnscaled.mPlantStunTimer == 150);
+	stepWithPlantStun(zUnscaled, 150);
+	CHECK(zUnscaled.mPlantStunTimer == 0);
+	CHECK(!ZombieCcImmunitySideTable::IsImmune(zUnscaled));
+	const auto* stUnscaled = ZombieCcImmunitySideTable::TryGet(zUnscaled);
+	CHECK(stUnscaled != nullptr && std::abs(stUnscaled->accumSec - 1.50) < 1e-4);
+	CHECK(stUnscaled->scaledPlantStunTicks == 0);
+
+	// 2. Default scaled stun (theUseEnemyHexModifiers = true): 150 -> 82 ticks, compensated by /0.55 (~1.4909s).
+	auto& zScaled = tb.AddZombie(ZOMBIE_NORMAL);
+	zScaled.ApplyPlantStun(150, true);
+	CHECK(zScaled.mPlantStunTimer == 82);
+	stepWithPlantStun(zScaled, 82);
+	CHECK(zScaled.mPlantStunTimer == 0);
+	const auto* stScaled = ZombieCcImmunitySideTable::TryGet(zScaled);
+	CHECK(stScaled != nullptr && std::abs(stScaled->accumSec - (82.0 * 0.01 / 0.55)) < 1e-4);
+	CHECK(stScaled->scaledPlantStunTicks == 0);
+
+	// 3. Mixed overlap: scaled stun (100 -> 55 ticks) followed after 10 ticks by longer unscaled stun (150 ticks).
+	//    First 55 ticks accumulate at 1/0.55 (1.00s), remaining 105 unscaled ticks accumulate at 1.0x (1.05s) -> 2.05s total.
+	auto& zMixed = tb.AddZombie(ZOMBIE_NORMAL);
+	zMixed.ApplyPlantStun(100, true);
+	CHECK(zMixed.mPlantStunTimer == 55);
+	stepWithPlantStun(zMixed, 10);
+	zMixed.ApplyPlantStun(150, false);
+	CHECK(zMixed.mPlantStunTimer == 150);
+	stepWithPlantStun(zMixed, 150);
+	CHECK(zMixed.mPlantStunTimer == 0);
+	const auto* stMixed = ZombieCcImmunitySideTable::TryGet(zMixed);
+	CHECK(stMixed != nullptr && std::abs(stMixed->accumSec - 2.05) < 1e-3);
+	CHECK(stMixed->scaledPlantStunTicks == 0);
+
+	tb.board.mZombies.DataArrayFreeAll();
+	ZombieCcImmunitySideTable::ClearBoard(&tb.board);
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
+void TestExemptNonGroundStatesAndSandstormCounter(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::HeavyTenacity)] = true;
+	TestBoard tb(app);
+
+	// 1. Flying Balloon hit by Shock Overload is exempt and never accumulates or triggers immunity.
+	auto& balloon = tb.AddZombie(ZOMBIE_BALLOON, 2000);
+	balloon.mZombiePhase = PHASE_BALLOON_FLYING;
+	balloon.mAltitude = 40.0f;
+	CHECK(balloon.IsFlying());
+	CHECK(ZombieCcImmunitySideTable::IsExempt(balloon));
+	balloon.TriggerShockOverload(SEED_STARFRUIT, -1, 100, 1.0, false);
+	for (int i = 0; i < 20; ++i)
+		StepCcTick(balloon);
+	CHECK(ZombieCcImmunitySideTable::TryGet(balloon) == nullptr);
+
+	// 2. Full Bobsled with sled (leader + follower linked) is exempt.
+	auto& sled = tb.AddZombie(ZOMBIE_BOBSLED, 2000);
+	auto& sledFollower = tb.AddZombie(ZOMBIE_BOBSLED, 2000);
+	sled.mZombiePhase = PHASE_BOBSLED_SLIDING;
+	sledFollower.mZombiePhase = PHASE_BOBSLED_SLIDING;
+	sled.mFollowerZombieID[0] = tb.board.ZombieGetID(&sledFollower);
+	sledFollower.mRelatedZombieID = tb.board.ZombieGetID(&sled);
+	CHECK(sled.IsBobsledTeamWithSled());
+	CHECK(sledFollower.IsBobsledTeamWithSled());
+	CHECK(ZombieCcImmunitySideTable::IsExempt(sled));
+	CHECK(ZombieCcImmunitySideTable::IsExempt(sledFollower));
+	sled.ApplyPlantStun(100);
+	for (int i = 0; i < 20; ++i)
+		StepCcTick(sled);
+	CHECK(ZombieCcImmunitySideTable::TryGet(sled) == nullptr);
+
+	// 3. Unlanded / rising Bungee is exempt.
+	auto& bungee = tb.AddZombie(ZOMBIE_BUNGEE, 2000);
+	for (ZombiePhase ph : {PHASE_BUNGEE_DIVING, PHASE_BUNGEE_DIVING_SCREAMING, PHASE_BUNGEE_GRABBING, PHASE_BUNGEE_RISING})
+	{
+		bungee.mZombiePhase = ph;
+		CHECK(ZombieCcImmunitySideTable::IsExempt(bungee));
+		bungee.mPlantStunTimer = 50;
+		StepCcTick(bungee);
+		CHECK(ZombieCcImmunitySideTable::TryGet(bungee) == nullptr);
+	}
+
+	// 4. Underground Digger, rising from grave, dancer rising, thrown/landing imp are exempt.
+	auto& digger = tb.AddZombie(ZOMBIE_DIGGER, 2000);
+	for (ZombiePhase ph : {
+			PHASE_DIGGER_TUNNELING, PHASE_DIGGER_RISING,
+			PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE, PHASE_DIGGER_RISE_WITHOUT_AXE,
+			PHASE_RISING_FROM_GRAVE, PHASE_DANCER_RISING,
+			PHASE_IMP_GETTING_THROWN, PHASE_IMP_LANDING})
+	{
+		digger.mZombiePhase = ph;
+		CHECK(ZombieCcImmunitySideTable::IsExempt(digger));
+		digger.mPlantStunTimer = 50;
+		StepCcTick(digger);
+		CHECK(ZombieCcImmunitySideTable::TryGet(digger) == nullptr);
+	}
+
+	// 5. Sandstorm Blover counter: exits flight BEFORE ApplyPlantStun(150, false), so landing stun takes effect
+	//    and accumulates at 1.0x under HeavyTenacity.
+	EgyptSandstormSystem::Plan plan{};
+	plan.left = 1;
+	plan.wave = 1;
+	plan.spawn = [](Board& b, const ZombieSpawn& spawn, int row, int wave) -> Zombie* {
+		auto* z = b.mZombies.DataArrayAlloc();
+		TestBoard::InitZombieFields(b, *z, spawn.kind, 2000);
+		z->mRow = row;
+		z->mPosX = 820.0f;
+		z->mX = 820;
+		z->mFromWave = wave;
+		return z;
+	};
+	CHECK(EgyptSandstormSystem::Intercept(tb.board, plan, ZombieSpawn{ZOMBIE_NORMAL}));
+	for (int i = 0; i < 140; ++i)
+		EgyptSandstormSystem::Update(tb.board);
+
+	Zombie* stormZombie = nullptr;
+	for (Zombie* z : tb.board.mZombies)
+	{
+		if (z && z->IsSandstormFlying())
+		{
+			stormZombie = z;
+			break;
+		}
+	}
+	CHECK(stormZombie != nullptr);
+	CHECK(ZombieCcImmunitySideTable::IsExempt(*stormZombie));
+
+	const auto countered = EgyptSandstormSystem::HandleBloverCounter(tb.board);
+	CHECK(!countered.empty());
+	CHECK(!stormZombie->IsSandstormFlying());
+	CHECK(!ZombieCcImmunitySideTable::IsExempt(*stormZombie));
+	CHECK(stormZombie->mPlantStunTimer == 150);
+	for (int i = 0; i < 150; ++i)
+	{
+		StepCcTick(*stormZombie);
+		if (stormZombie->mPlantStunTimer > 0)
+			--stormZombie->mPlantStunTimer;
+	}
+	const auto* stStorm = ZombieCcImmunitySideTable::TryGet(*stormZombie);
+	CHECK(stStorm != nullptr && std::abs(stStorm->accumSec - 1.50) < 1e-4);
+
+	EgyptSandstormSystem::Reset(tb.board);
+	tb.board.mZombies.DataArrayFreeAll();
+	ZombieCcImmunitySideTable::ClearBoard(&tb.board);
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
+
+void TestRealUpdatePlayingHitIceTrapAndAftershockPreserved(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mAugmentTest.enemyHexes.fill(false);
+	TestBoard tb(app);
+
+	auto& target = tb.AddZombie(ZOMBIE_NORMAL, 5000);
+	target.mPosX = 600.0f;
+	target.mX = 600;
+	target.mGroanCounter = 9999;
+
+	auto& neighbor = tb.AddZombie(ZOMBIE_NORMAL, 5000);
+	neighbor.mPosX = 620.0f;
+	neighbor.mX = 620;
+	neighbor.mGroanCounter = 9999;
+
+	// First HitIceTrap (450 ticks, no aftershock) advanced via real Zombie::UpdatePlaying().
+	CHECK(target.HitIceTrap(20, 0, -1, 0, false, 0, 0, -1));
+	CHECK(target.mIceTrapCounter == 450);
+	for (int i = 0; i < 450; ++i)
+	{
+		++target.mZombieAge;
+		target.UpdatePlaying();
+	}
+	CHECK(target.mIceTrapCounter == 0);
+	CHECK(!ZombieCcImmunitySideTable::IsImmune(target));
+	const auto* stMid = ZombieCcImmunitySideTable::TryGet(target);
+	CHECK(stMid != nullptr && std::abs(stMid->accumSec - 4.50) < 1e-3);
+
+	// Second HitIceTrap WITH 3-star aftershock: chill expired during first 450-tick freeze so this freezes
+	// for 450 ticks and crosses 8.0s on tick 350 mid-freeze, triggering immunity & firing aftershock.
+	CHECK(target.HitIceTrap(20, 0, -1, 0, true, 0, 0, -1));
+	CHECK(target.mIceTrapCounter == 450 && target.mHasIceShroomAftershock);
+	const int targetHpBeforeBreak = target.mBodyHealth;
+	const int neighborHpBeforeBreak = neighbor.mBodyHealth;
+
+	bool triggered = false;
+	for (int i = 0; i < 400; ++i)
+	{
+		++target.mZombieAge;
+		target.UpdatePlaying();
+		if (ZombieCcImmunitySideTable::IsImmune(target))
+		{
+			triggered = true;
+			break;
+		}
+	}
+	CHECK(triggered);
+	CHECK(target.mIceTrapCounter == 0);
+	CHECK(!target.IsImmobilizied());
+	CHECK(!target.mHasIceShroomAftershock);
+	// 3-star Ice-shroom aftershock must have fired on break-free (not silently dropped).
+	CHECK(target.mBodyHealth < targetHpBeforeBreak);
+	CHECK(neighbor.mBodyHealth < neighborHpBeforeBreak);
+
+	tb.board.mZombies.DataArrayFreeAll();
+	ZombieCcImmunitySideTable::ClearBoard(&tb.board);
+	app.mAugmentTestActive = false;
+}
+
+void TestHeavyTenacityActiveIceWindowDuringImmunity(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::HeavyTenacity)] = true;
+	TestBoard tb(app);
+
+	auto& z = tb.AddZombie(ZOMBIE_NORMAL, 5000);
+	z.mIceTrapCounter = 500;
+	for (int i = 0; i < 440; ++i)
+		StepCcTick(z);
+	CHECK(ZombieCcImmunitySideTable::IsImmune(z));
+	CHECK(z.mIceTrapCounter == 0);
+
+	// 1. Full Ice gauge during CC immunity + HeavyTenacity: mElement.ticks is scaled by EnemyHexControlDuration (110, not 200).
+	CHECK(z.AddElement(ElementType::Ice, 100, SEED_SNOWPEA, -1));
+	CHECK(z.mElement.IsActive(ElementType::Ice));
+	CHECK(z.mIceTrapCounter == 0);
+	const int expectedTicks = z.EnemyHexControlDuration(ZombieElementComponent::IceDuration);
+	CHECK(expectedTicks == 110);
+	CHECK(z.mElement.ticks == expectedTicks);
+
+	for (int i = 0; i < expectedTicks - 1; ++i)
+	{
+		z.UpdateElement();
+		CHECK(z.mElement.IsActive(ElementType::Ice));
+	}
+	z.UpdateElement();
+	CHECK(z.mElement.state == ElementState::Fatigue);
+	CHECK(z.mElement.ticks == ZombieElementComponent::TenaciousFatigueDuration);
+
+	// 2. Fire hits CC-immune Active Ice -> exact 2.5x Melt once, then immediately enters Fatigue (2nd Fire deals 1x).
+	z.mElement = {};
+	z.mElementSlots[0] = {};
+	z.mElementSlots[1] = {};
+	CHECK(z.AddElement(ElementType::Ice, 100, SEED_SNOWPEA, -1));
+	CHECK(z.mElement.IsActive(ElementType::Ice) && z.mElement.ticks == expectedTicks && z.mIceTrapCounter == 0);
+	const int hp0 = z.mBodyHealth;
+	z.TakeDamage(100, 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD, SEED_TORCHWOOD, DamageTag::Fire);
+	CHECK(z.mBodyHealth == hp0 - 250);
+	CHECK(z.mElement.state == ElementState::Fatigue);
+	z.TakeDamage(100, 1U << DamageFlags::DAMAGE_BYPASSES_SHIELD, SEED_TORCHWOOD, DamageTag::Fire);
+	CHECK(z.mBodyHealth == hp0 - 350);
+
+	tb.board.mZombies.DataArrayFreeAll();
+	ZombieCcImmunitySideTable::ClearBoard(&tb.board);
+	app.mAugmentTest.enemyHexes.fill(false);
+	app.mAugmentTestActive = false;
+}
 } // namespace
 
 int main()
@@ -426,7 +775,10 @@ int main()
 	gLawnApp = app.get();
 	Sexy::Image bank;
 	Sexy::IMAGE_SEEDBANK = &bank;
+	PlayerInfo playerInfo{};
+	app->mPlayerInfo = &playerInfo;
 	app->mGameScene = SCENE_PLAYING;
+	app->mMuteSoundsForCutscene = true;
 	app->mEffectSystem = std::make_unique<EffectSystem>();
 	app->mEffectSystem->EffectSystemInitialize();
 
@@ -440,7 +792,16 @@ int main()
 	std::puts("TestImmunityBlockingPopupThrottleSlowAndElementReactions passed");
 	TestExemptionsIsolationAndCleanup(*app);
 	std::puts("TestExemptionsIsolationAndCleanup passed");
+	TestUnscaledStunVsScaledStunUnderHeavyTenacity(*app);
+	std::puts("TestUnscaledStunVsScaledStunUnderHeavyTenacity passed");
+	TestExemptNonGroundStatesAndSandstormCounter(*app);
+	std::puts("TestExemptNonGroundStatesAndSandstormCounter passed");
+	TestRealUpdatePlayingHitIceTrapAndAftershockPreserved(*app);
+	std::puts("TestRealUpdatePlayingHitIceTrapAndAftershockPreserved passed");
+	TestHeavyTenacityActiveIceWindowDuringImmunity(*app);
+	std::puts("TestHeavyTenacityActiveIceWindowDuringImmunity passed");
 
+	app->mPlayerInfo = nullptr;
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
