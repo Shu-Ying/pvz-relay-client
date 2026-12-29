@@ -209,9 +209,8 @@ void DirectSettleHit(Board& board, Plant& plant, Zombie& primaryTarget, Projecti
 			directExtra += star.chilledDamagePercent;
 	}
 
-	const bool kernelBurst = allowCrit && !isMeteorLocalSplash &&
-		plant.mSeedType == SEED_KERNELPULT && projType == PROJECTILE_KERNEL &&
-		star.kernelBurstDamage > 0 && primaryTarget.mButteredCounter > 0;
+	const bool kernelBurst = allowCrit && KernelPultStars::CanBurst(plant.mSeedType, projType,
+		isMeteorLocalSplash, star.kernelBurstDamage, primaryTarget.mButteredCounter);
 	const int burstDamage = kernelBurst ? star.kernelBurstDamage : 0;
 	const auto burstTargets = burstDamage > 0 ? board.SnapshotZombieIds() : std::vector<ZombieID>{};
 

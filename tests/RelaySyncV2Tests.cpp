@@ -1,3 +1,4 @@
+#include "Lawn/System/PlantStars.h"
 #include <format>
 #include "Lawn/System/WeatherOverlaySystem.h"
 // Standalone Windows Release regression tests. No benchmark hooks in the shipping executable.
@@ -32,6 +33,7 @@
 #include "graphics/Font.h"
 #include "Resources.h"
 #include "graphics/Image.h"
+#include "graphics/Graphics.h"
 #include "PvzpLib/Attachment.h"
 #include "PvzpLib/Trail.h"
 #include "PvzpLib/PvzpParticle.h"
@@ -5755,6 +5757,32 @@ static void MeteorShowerReworkIntegration()
 			auto& kernel3 = makePlant(SEED_KERNELPULT, 0, 2, 3);
 			auto& buttered = makeZombie(ZOMBIE_NORMAL, 5, 2, 500);
 			buttered.mButteredCounter = 200;
+			{
+				using namespace MeteorShowerSideTable;
+				const MeteorShowerRules rules{};
+				CHECK(EvaluateHighLoadTier(399, 4096, 0, rules) == HighLoadTier::L1Merge);
+				CHECK(EvaluateHighLoadTier(400, 4096, 0, rules) == HighLoadTier::L2DirectSettle);
+				CHECK(!KernelPultStars::CanBurst(SEED_KERNELPULT, PROJECTILE_KERNEL, true, 20, 200));
+				CHECK(KernelPultStars::CanBurst(SEED_KERNELPULT, PROJECTILE_KERNEL, false, 20, 200));
+				auto& meteor = *f.board.mProjectiles.DataArrayAlloc();
+				meteor.mBoard = &f.board;
+				meteor.mApp = &testApp;
+				meteor.mSourcePlantId = static_cast<int>(f.board.mPlants.DataArrayGetID(&kernel3));
+				meteor.mSourcePlant = SEED_KERNELPULT;
+				meteor.mStarLevelOverride = 3;
+				meteor.mProjectileType = PROJECTILE_KERNEL;
+				meteor.mMotionType = MOTION_LOBBED;
+				meteor.mFamilyDamagePercent = rules.meteorDamagePercent;
+				meteor.CaptureSourceStats();
+				const auto flags = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_BYPASSES_SHIELD);
+				const int base = gProjectileDefinition[PROJECTILE_KERNEL].mDamage;
+				const int hit = f.board.RelayProjectileDamage(base, &meteor, true, &buttered, false, flags);
+				const int before = buttered.mBodyHealth;
+				DirectSettleHit(f.board, kernel3, buttered, PROJECTILE_KERNEL, 0.30, 0.50, false, true);
+				CHECK(hit > 0 && before - buttered.mBodyHealth == hit);
+				f.board.FreeAllProjectiles();
+				std::puts("MeteorKernelLoadParity passed");
+			}
 			auto& nearSameRow = makeZombie(ZOMBIE_NORMAL, 5, 2, 500);
 			nearSameRow.mPosX = buttered.mPosX + 30.0f;
 			nearSameRow.mX = static_cast<int>(nearSameRow.mPosX);
@@ -5789,6 +5817,68 @@ static void MeteorShowerReworkIntegration()
 	std::puts("MeteorShowerReworkIntegration passed");
 }
 
+static void ReviewRegression(LawnApp& app)
+{
+	using namespace PlantStatusView;
+	CHECK(RevealValid(2, 0, 9000));
+	CHECK(RevealValid(2, 4000, 3999));
+	CHECK(!RevealValid(2, 4000, 4000));
+	CHECK(!RevealValid(-1, 0, 100));
+	CHECK(!ShowLiveCrit(true) && ShowLiveCrit(false));
+	std::vector<DetailDeckItem> deck{{SEED_PEASHOOTER, SEED_NONE, 1, true}};
+	PlantEntry entries[4]{};
+	entries[0].seed = SEED_PEASHOOTER;
+	entries[1].seed = SEED_LILYPAD;
+	entries[2].seed = SEED_FLOWERPOT;
+	entries[3].seed = SEED_LILYPAD;
+	AppendFieldPlants(deck, entries, [](SeedType) { return 2; });
+	CHECK(deck.size() == 3 && deck[0].inDeck && deck[0].starLevel == 1);
+	CHECK(deck[1].seed == SEED_LILYPAD && deck[2].seed == SEED_FLOWERPOT && !deck[2].inDeck);
+	// A visible empty-handed hover survives until the next pointer update.
+	int owner = 0;
+	const auto saved = app.mClientSettings.mAlwaysShowPlantInfoBadge;
+	app.mClientSettings.mAlwaysShowPlantInfoBadge = false;
+	UpdateCoopInspect(&owner, app, entries, LAWN_XMIN + 30, LAWN_YMIN + 40, true, true, false, false, 1, true);
+	CHECK(IsCellRevealed(&owner, 0, 0));
+	UpdateCoopInspect(&owner, app, entries, LAWN_XMIN + 74, LAWN_YMIN + 94, true, true, false, false, 1, true);
+	CHECK(IsCellRevealed(&owner, 0, 0));
+	UpdateCoopInspect(&owner, app, entries, LAWN_XMIN + 100, LAWN_YMIN + 40, true, true, false, false, 1, true);
+	CHECK(!IsCellRevealed(&owner, 0, 0));
+	ClearCoop(&owner);
+	app.mClientSettings.mAlwaysShowPlantInfoBadge = saved;
+	std::puts("ReviewPlantInspect passed");
+
+	CHECK(!app.mBoard);
+	// Exercise real drawing without a GL context or a local Board. Low FX skips the sprite sheet.
+	struct CaptureSurface final : Sexy::Image
+	{
+		int fills = 0;
+		void FillRect(const Sexy::Rect&, const Sexy::Color&, int) override { ++fills; }
+	} target;
+	target.mWidth = 800;
+	target.mHeight = 600;
+	Sexy::Graphics graphics(&target);
+	Weather::SurfaceGrid grid{true, true, false, true};
+	Weather::Surface(app, &graphics, Weather::Kind::HeavySnow, 0, 20, grid);
+	CHECK(target.fills == 0);
+	const bool reduced = app.mClientSettings.mReduceHighWaveEffects;
+	app.mClientSettings.mReduceHighWaveEffects = true;
+	grid.frozen = false;
+	Weather::Surface(app, &graphics, Weather::Kind::AcidRain, 0, 0, grid);
+	CHECK(target.fills == 1);
+	app.mClientSettings.mReduceHighWaveEffects = reduced;
+	Weather::Surface(app, nullptr, Weather::Kind::HeavySnow, 0, 0, grid);
+	Weather::Air(app, nullptr, Weather::Kind::Rain, 1);
+	Weather::Dome(app, nullptr, 0, 0, 1);
+	Weather::Badge(app, nullptr);
+	CHECK(!Weather::Click(app, 500, 110));
+	CHECK(Weather::SpeedChange(Weather::Speed(-5, 0), false) == "5");
+	CHECK(Weather::SpeedChange(Weather::Speed(-5, 12), true) == "+6.4");
+	CHECK(Weather::SpeedChange(Weather::Speed(-7, 12), true) == "+4.16");
+	CHECK(Weather::SpeedChange(Weather::Speed(-10, 5), true) == "-5.5");
+	std::puts("ReviewWeather passed");
+}
+
 int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -5801,6 +5891,7 @@ int main(int argc, char** argv)
 		CoinSettlementFfiAndSaveRetry(*app, port, argv[3]);
 		return 0;
 	}
+	ReviewRegression(*app);
 	CoinSettlementFfiAndSaveRetry(*app);
 	CommandLineWins(*app);
 	std::puts("CommandLineWins passed");

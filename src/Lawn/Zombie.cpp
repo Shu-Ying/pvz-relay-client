@@ -6472,14 +6472,10 @@ void Zombie::UpdateZombieWalking()
 	if (const auto kind = mBoard ? Weather::Current(*mBoard) : Weather::Kind::Clear;
 		Weather::Precipitation(kind) && !mBoard->IsRelayScorePrep())
 	{
-		const int percent = kind == Weather::Kind::Rain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.rain_percent", -5, -99, 0)
-			: kind == Weather::Kind::AcidRain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.acid_rain_percent", -5, -99, 0)
-			: kind == Weather::Kind::LightSnow ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.light_snow_percent", -5, -99, 0)
-			: ActiveGameConfig::Int("weather_system.zombie_speed_modifier.heavy_snow_percent", -7, -99, 0);
 		const bool ice = aSnowWeather && (anIceTrackBoost > 0 || (mBoard->HasFrozenPool() && Weather::FrozenRow(mBoard->HasFullPool(), mRow)));
 		aFrozenPoolBoost = 0;
 		if (ice) anIceTrackBoost = 0;
-		aSnowSkatingRatio = Weather::Speed(percent, ice ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.ice_bonus_percent", 12, 0, 100) : 0);
+		aSnowSkatingRatio = Weather::MovementSpeed(kind, ice);
 	}
 	const double aVehicleBoost = mZombieType == ZOMBIE_CATAPULT && mSummonCounter == 0
 		? ActiveGameConfig::Int("zombie_mechanics.catapult_empty_speed_percent", 50, 0, 300) / 100.0 : 0.0;

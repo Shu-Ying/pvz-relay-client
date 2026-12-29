@@ -94,7 +94,8 @@ public:
 private:
 	void DrawObserver(Sexy::Graphics* g);
 	bool CanInspectReplica(int x, int y) const;
-	void DrawReplicaHover(Sexy::Graphics* g, bool panel);
+	enum class InspectPass { Update, Badges, Card };
+	void ReplicaInspect(Sexy::Graphics* g, InspectPass pass);
 	PlantStatusView::RemoteHover mReplicaHover;
 	bool mMenuOpen = false;
 	bool ScreenToGrid(int x, int y, bool hasPool, bool hasRoof, uint8_t& outCol, uint8_t& outRow) const;
@@ -129,6 +130,8 @@ private:
 	uint32_t mAimingCannonId = 0;
 	uint32_t mAimingFrameSeq = 0;
 	int mRelayAugmentPage = -1;
+	char mInspectPhase = 0;
+	bool mWeatherBadgeVisible = false;
 	int mMouseX = -1;
 	int mMouseY = -1;
 	int mTrackDrag = -1;

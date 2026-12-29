@@ -5783,7 +5783,7 @@ void DrawCoop(
         worldClip.reset();
         if (currFrame.intro)
             CutScene::DrawMutatorReveal(&lawn, app, currFrame.intro->revealTick, currFrame.intro->revealCard);
-        if (currFrame.intro && currFrame.intro->chooserVisible && !app.mSeedChooserScreen) Weather::Badge(app, graphics);
+        if (currFrame.intro && currFrame.intro->chooserVisible && !app.mSeedChooserScreen && !app.mCoopStageWidget) Weather::Badge(app, graphics);
         if (currFrame.readySetPlant)
         {
             for (const auto& item : items)

@@ -705,7 +705,7 @@ PlantEntry EnrichRemoteEntry(LawnApp& app, const PlantEntry& raw, bool spectatin
 // ============================================================================
 // Dynamic Floating Card Stat Builder (Hides Irrelevant Fields Per Plant Type)
 // ============================================================================
-std::vector<std::string> BuildFloatingCardStats(LawnApp& app, const PlantEntry& plant)
+std::vector<std::string> BuildFloatingCardStats(LawnApp& app, const PlantEntry& plant, bool showCrit)
 {
 	std::vector<std::string> items;
 	items.reserve(6);
@@ -742,6 +742,7 @@ std::vector<std::string> BuildFloatingCardStats(LawnApp& app, const PlantEntry& 
 			items.push_back(std::vformat(app.GetString("PLANT_STATUS_STAT_SUN_INTERVAL", "Sun Int {}s"),
 				std::make_format_args(secStr)));
 		}
+		if (!showCrit) return items;
 		const int charge = static_cast<int>(plant.sunCritChargePercent);
 		items.push_back(std::vformat(app.GetString("PLANT_STATUS_STAT_SUN_CHARGE", "Crit Charge {}%"),
 			std::make_format_args(charge)));
@@ -917,14 +918,6 @@ DetailPanelLayout ComputeDetailPanelLayout()
 // ============================================================================
 // Module-Owned Inspect Session State (Zero Board sizeof Impact!)
 // ============================================================================
-struct DetailDeckItem
-{
-	SeedType seed = SEED_NONE;
-	SeedType imitater = SEED_NONE;
-	int starLevel = 0;
-	bool inDeck = true;
-};
-
 struct InspectSession
 {
 	uint64_t source = 0;
@@ -1105,7 +1098,7 @@ std::optional<HitCellResult> FindVisibleBadgeAtPoint(const InspectSession& s, co
 			}
 			return std::nullopt;
 		};
-		if (s.revealCol >= 0)
+		if (RevealValid(s.revealCol, s.revealExpireMs, SDL_GetTicks()))
 			if (auto hit = checkCell(s.revealCol, s.revealRow))
 				return hit;
 		if (s.cardOpen && (s.lockedCol != s.revealCol || s.lockedRow != s.revealRow))
@@ -1138,16 +1131,7 @@ void BuildDetailDeck(InspectSession& s, LawnApp& app, Board* board, std::span<co
 	s.detailLivePlantId = focusPlantId;
 
 	auto addDeckItem = [&](SeedType seed, SeedType imitater, int starLevel, bool inDeck) {
-		if (seed < 0 || seed >= NUM_SEED_TYPES || seed == SEED_NONE)
-			return;
-		if (seed != SEED_IMITATER)
-			imitater = SEED_NONE;
-		for (const auto& existing : s.detailDeck)
-		{
-			if (existing.seed == seed && existing.imitater == imitater)
-				return;
-		}
-		s.detailDeck.push_back({seed, imitater, std::clamp(starLevel, 0, 3), inDeck});
+		AddDetailPlant(s.detailDeck, seed, imitater, starLevel, inDeck);
 	};
 
 	auto starFromEntries = [&](SeedType seed) -> int {
@@ -1225,7 +1209,8 @@ void BuildDetailDeck(InspectSession& s, LawnApp& app, Board* board, std::span<co
 		}
 	}
 
-	// Ensure the focused lawn plant is ALWAYS present (e.g. gifted card, preset FlowerPot/LilyPad, legacy save).
+	AppendFieldPlants(s.detailDeck, entries, starFromEntries);
+
 	int focusIdx = -1;
 	for (int i = 0; i < static_cast<int>(s.detailDeck.size()); ++i)
 	{
@@ -1241,13 +1226,6 @@ void BuildDetailDeck(InspectSession& s, LawnApp& app, Board* board, std::span<co
 		addDeckItem(focusSeed, SEED_NONE, starFromEntries(focusSeed), false);
 		focusIdx = static_cast<int>(s.detailDeck.size()) - 1;
 	}
-	// If deck is still empty (e.g. conveyor/special), populate from field plants.
-	if (s.detailDeck.empty())
-	{
-		for (const auto& e : entries)
-			addDeckItem(e.seed, SEED_NONE, starFromEntries(e.seed), false);
-	}
-
 	s.detailSelectedIdx = std::clamp(focusIdx >= 0 ? focusIdx : 0, 0, std::max(0, static_cast<int>(s.detailDeck.size()) - 1));
 	s.rightScrollY = 0;
 
@@ -1450,7 +1428,7 @@ void DrawFloatingCardImpl(InspectSession& s, LawnApp& app, Graphics* g,
 
 	const bool hasCob = std::ranges::any_of(cellPlants, [](const PlantEntry& p) { return p.seed == SEED_COBCANNON; });
 	s.lockedCellBounds = ComputeCellBounds(s.lockedCol, s.lockedRow, hasCob, offsetX, pool, roof);
-	const auto statItems = BuildFloatingCardStats(app, *selected);
+	const auto statItems = BuildFloatingCardStats(app, *selected, ShowLiveCrit(enrichRemote));
 	s.cardLayout = ComputeFloatingCardLayout(boardWidth, s.lockedCellBounds, cellPlants, static_cast<int>(statItems.size()));
 	s.hasCardLayout = true;
 
@@ -1476,7 +1454,7 @@ void DrawFloatingCardImpl(InspectSession& s, LawnApp& app, Graphics* g,
 
 	_Font* nameFont = RelaySlateUi::HudFont(14);
 	_Font* smallFont = RelaySlateUi::HudFont(11);
-	const int critW = smallFont ? std::min(110, smallFont->StringWidth(critLabel) + 6) : 90;
+	const int critW = ShowLiveCrit(enrichRemote) ? (smallFont ? std::min(110, smallFont->StringWidth(critLabel) + 6) : 90) : 0;
 	const int starsW = (hasStarLine && smallFont) ? smallFont->StringWidth(starsText) + 8 : 0;
 	const int nameMaxW = std::max(40, lo.header.mWidth - critW - starsW - 4);
 	const std::string fittedName = RelaySlateUi::TruncateUtf8(plantName, nameFont, nameMaxW);
@@ -1489,7 +1467,8 @@ void DrawFloatingCardImpl(InspectSession& s, LawnApp& app, Graphics* g,
 		RelaySlateUi::DrawTextClipped(&draw, starsText, smallFont, Color(184, 114, 16),
 			{lo.header.mX + actualNameW + 6, lo.header.mY + 1, starsW, lo.header.mHeight}, DS_ALIGN_LEFT, false);
 	}
-	RelaySlateUi::DrawTextClipped(&draw, critLabel, smallFont, Color(116, 72, 34),
+	if (critW)
+		RelaySlateUi::DrawTextClipped(&draw, critLabel, smallFont, Color(116, 72, 34),
 		{lo.header.mX + lo.header.mWidth - critW, lo.header.mY + 1, critW, lo.header.mHeight}, DS_ALIGN_RIGHT, false);
 
 	// 2. Multi-layer tabs (only when cell has >= 2 plants)
@@ -2762,12 +2741,17 @@ bool IsPointInBoardFloatingCard(const Board& board, int x, int y)
 
 bool IsBoardCellRevealed(const Board& board, int row, int col)
 {
-	const auto* s = FindSession(&board);
+	return IsCellRevealed(&board, row, col);
+}
+
+bool IsCellRevealed(const void* owner, int row, int col)
+{
+	const auto* s = FindSession(owner);
 	if (!s || s->detailOpen)
 		return false;
 	if (s->cardOpen && s->lockedRow == row && s->lockedCol == col)
 		return true;
-	return s->revealRow == row && s->revealCol == col;
+	return s->revealRow == row && s->revealCol == col && RevealValid(col, s->revealExpireMs, SDL_GetTicks());
 }
 
 void DrawBoardDetailPanel(Board& board, Graphics* g)

@@ -320,14 +320,12 @@ struct State
 {
 	Kind sandbox = Kind::Clear;
 	int age = 0, depth = 0, cardTicks = 0, pulseTicks = 0;
-	bool expanded = false;
-	std::unordered_map<std::string, std::unique_ptr<GLImage>> art;
 	std::unordered_map<PlantID, AcidRain::PlantExposure> plants;
 	std::unordered_map<ZombieID, int> zombies;
 };
 static std::unordered_map<const Board*, State> states;
 static State& Get(const Board& board) { return states[&board]; }
-void Reset(Board& board) { states.erase(&board); }
+void Reset(Board& board) { states.erase(&board); CloseBadge(); }
 bool Enabled(const Board& board)
 {
 	auto* app = board.mApp;
@@ -477,9 +475,43 @@ static void FeatherLandFrost(GLImage& image)
 	image.BitsChanged();
 }
 
+struct RenderState
+{
+	bool expanded = false;
+	std::unordered_map<std::string, std::unique_ptr<GLImage>> art;
+};
+static RenderState render;
+void ReleaseArt() { render = {}; }
+void CloseBadge() { render.expanded = false; }
+
+double MovementSpeed(Kind kind, bool ice)
+{
+	if (!Precipitation(kind)) return 1.0;
+	const int percent = kind == Weather::Kind::Rain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.rain_percent", -5, -99, 0)
+		: kind == Weather::Kind::AcidRain ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.acid_rain_percent", -5, -99, 0)
+		: kind == Weather::Kind::LightSnow ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.light_snow_percent", -5, -99, 0)
+		: ActiveGameConfig::Int("weather_system.zombie_speed_modifier.heavy_snow_percent", -7, -99, 0);
+	return Weather::Speed(percent, ice ? ActiveGameConfig::Int("weather_system.zombie_speed_modifier.ice_bonus_percent", 12, 0, 100) : 0);
+}
+
+std::string SpeedChange(double speed, bool signedValue)
+{
+	const int bp = static_cast<int>(std::lround((speed - 1.0) * 10000));
+	auto value = std::format("{}.{:02}", std::abs(bp) / 100, std::abs(bp) % 100);
+	while (value.back() == '0') value.pop_back();
+	if (value.back() == '.') value.pop_back();
+	if (signedValue && bp) value.insert(0, bp > 0 ? "+" : "-");
+	return value;
+}
+
+static bool HasWeather(LawnApp& app)
+{
+	return app.mBoard ? Enabled(*app.mBoard) : app.mRelay && app.mRelay->GetRoom().hasStage;
+}
+
 static Image* Art(LawnApp& app, const char* path)
 {
-	auto& cache = Get(*app.mBoard).art;
+	auto& cache = render.art;
 	auto [it, fresh] = cache.try_emplace(path);
 	if (fresh)
 	{
@@ -509,16 +541,22 @@ static Rect BadgeRect(LawnApp& app)
 }
 bool Click(LawnApp& app, int x, int y)
 {
-	if (!app.mBoard || !Enabled(*app.mBoard)) return false;
-	auto& expanded = Get(*app.mBoard).expanded;
+	if (!HasWeather(app)) return false;
+	auto& expanded = render.expanded;
 	if (BadgeRect(app).Contains(x, y)) { expanded = !expanded; return true; }
 	if (expanded) { expanded = false; return true; }
 	return false;
 }
 void Badge(LawnApp& app, Graphics* g)
 {
-	if (!app.mBoard || !Enabled(*app.mBoard)) return;
-	const auto k = Current(*app.mBoard);
+	if (!g || !HasWeather(app)) return;
+	const auto k = app.mBoard ? Current(*app.mBoard) : Decode(app.mRelay->GetRoom().stage.weather);
+	const auto frozen = [&] {
+		if (app.mBoard) return app.mBoard->HasFrozenPool();
+		const auto& stage = app.mRelay->GetRoom().stage;
+		return Snow(k) && (stage.map == RelayClient::StageMap::Pool || stage.map == RelayClient::StageMap::Fog ||
+			stage.activeMutatorId == "full_pool");
+	};
 	const auto r = BadgeRect(app);
 	const int idx = static_cast<int>(k);
 	const int cx = r.mX + r.mWidth / 2;
@@ -526,29 +564,39 @@ void Badge(LawnApp& app, Graphics* g)
 	if (auto* icons = Art(app, "assets/ui/ui_weather_hud_icons.png"))
 		g->DrawImage(icons, Rect(cx - 26, r.mY, 52, 52), Rect(idx % 3 * 128, idx / 3 * 128, 128, 128));
 	BattleHud::DrawBeveledRect(g, r.mX, r.mY + 50, r.mWidth, 24, 4, bg);
-	PvzpDrawString(g, Name(app,k), cx, r.mY + 68, RelaySlateUi::BodyFont(r.mWidth < 80 ? 0.77f : 1.0f), Color(245,215,110), DS_ALIGN_CENTER);
-	if (!Get(*app.mBoard).expanded && (!app.mWidgetManager || !r.Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY))) return;
+	PvzpDrawString(g, Name(app,k), cx, r.mY + 68, RelaySlateUi::HudFont(r.mWidth < 80 ? 10 : 13), Color(245,215,110), DS_ALIGN_CENTER);
+	if (!render.expanded && (!app.mWidgetManager || !r.Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY))) return;
 	std::string tip, extra;
 	switch (k)
 	{
-	case Kind::Rain: tip = app.GetString("RELAY_WEATHER_RAIN_TIP", "No sky sun / -5% speed / cards / torches out"); break;
+	case Kind::Rain: tip = app.GetString("RELAY_WEATHER_RAIN_TIP", "No sky sun / -{}% speed / cards / torches out"); break;
 	case Kind::AcidRain:
-		tip = app.GetString("RELAY_WEATHER_ACID_TIP", "No sky sun / -5% speed / more cards / torches out");
+		tip = app.GetString("RELAY_WEATHER_ACID_TIP", "No sky sun / -{}% speed / more cards / torches out");
 		extra = app.GetString("RELAY_WEATHER_ACID_DAMAGE", "Corrosion and poison / use Umbrella Leaf"); break;
 	case Kind::LightSnow:
-		tip = app.GetString("RELAY_WEATHER_LIGHT_TIP", "No sky sun / -5% on land / slow frost");
-		if (app.mBoard->HasFrozenPool()) extra = app.GetString("RELAY_WEATHER_LIGHT_POOL", "Frozen pool / pots required / +6.4% on ice");
+		tip = app.GetString("RELAY_WEATHER_LIGHT_TIP", "No sky sun / -{}% on land / slow frost");
+		if (frozen()) extra = app.GetString("RELAY_WEATHER_LIGHT_POOL", "Frozen pool / pots required / {}% on ice");
 		break;
 	case Kind::HeavySnow:
-		tip = app.GetString("RELAY_WEATHER_HEAVY_TIP", "No sky sun / -7% on land / fast frost");
-		if (app.mBoard->HasFrozenPool()) extra = app.GetString("RELAY_WEATHER_HEAVY_POOL", "Frozen pool / pots required / +4.16% on ice");
+		tip = app.GetString("RELAY_WEATHER_HEAVY_TIP", "No sky sun / -{}% on land / fast frost");
+		if (frozen()) extra = app.GetString("RELAY_WEATHER_HEAVY_POOL", "Frozen pool / pots required / {}% on ice");
 		break;
 	case Kind::Fog: tip = app.GetString("RELAY_WEATHER_FOG_TIP", "Use Plantern or Blover to clear fog"); break;
 	default: tip = app.GetString("RELAY_WEATHER_CLEAR_TIP", "Normal conditions");
 	}
+	if (Precipitation(k))
+	{
+		const auto land = SpeedChange(MovementSpeed(k, false), false);
+		tip = std::vformat(tip, std::make_format_args(land));
+		if (Snow(k) && !extra.empty())
+		{
+			const auto ice = SpeedChange(MovementSpeed(k, true), true);
+			extra = std::vformat(extra, std::make_format_args(ice));
+		}
+	}
 	BattleHud::DrawBeveledRect(g, 240, 176, 520, extra.empty() ? 32 : 56, 5, bg);
-	PvzpDrawString(g, tip, 500, 198, RelaySlateUi::BodyFont(), Color(230,236,245), DS_ALIGN_CENTER);
-	if (!extra.empty()) PvzpDrawString(g, extra, 500, 222, RelaySlateUi::BodyFont(), Color(230,236,245), DS_ALIGN_CENTER);
+	PvzpDrawString(g, tip, 500, 198, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
+	if (!extra.empty()) PvzpDrawString(g, extra, 500, 222, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
 }
 }
 
@@ -556,7 +604,7 @@ namespace WeatherOverlaySystem
 {
 void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const SurfaceGrid& grid)
 {
-	if (!app.mBoard || !Precipitation(k)) return;
+	if (!g || !Precipitation(k)) return;
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	if (Snow(k))
@@ -622,7 +670,7 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 }
 void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
 {
-	if (!app.mBoard || !Precipitation(k)) return;
+	if (!g || !Precipitation(k)) return;
 	const bool snow = Snow(k);
 	const bool low = app.mClientSettings.mReduceHighWaveEffects;
 #ifdef __ANDROID__
@@ -662,11 +710,12 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
 }
 void Dome(LawnApp& app, Graphics* g, int x, int y, int phase)
 {
-	if (!app.mBoard) return;
+	if (!g) return;
 	auto* image = Art(app, "assets/vfx/vfx_umbrella_dome_shield.png");
 	if (!image) return;
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
+	draw.SetLinearBlend(true);
 	draw.SetColor(Color(255, 255, 255, app.mClientSettings.mReduceHighWaveEffects ? 37 : 51 + static_cast<int>(5 * std::sin(phase * 0.035))));
 	draw.DrawImage(image, Rect(x - 120, y - 118, 320, 160), Rect(0, 0, image->GetWidth(), image->GetHeight()));
 }
@@ -3943,8 +3992,8 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 			anIndependentMultiplier = aStar.rockDirectPercent / 100.0;
 		else if (theProjectile->mProjectileType == PROJECTILE_BLOOMERANG && theProjectile->mReturning)
 			anIndependentMultiplier = 1.0 + theProjectile->mReturnBonus / 100.0;
-		else if (aKernelHit && theProjectile->mProjectileType == ProjectileType::PROJECTILE_KERNEL &&
-			aStar.kernelBurstDamage > 0 && theTarget && theTarget->mButteredCounter > 0)
+		else if (theTarget && KernelPultStars::CanBurst(aSource, theProjectile->mProjectileType,
+			theProjectile->mFamilyDamagePercent > 0, aStar.kernelBurstDamage, theTarget->mButteredCounter))
 			anIndependentMultiplier = KernelPultStars::BurstDirectMultiplier;
 		else if (theProjectile->mIsBigPea || theProjectile->mIsSniper)
 			anIndependentMultiplier = 2.0;
@@ -9019,9 +9068,6 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		mIgnoreMouseUp = true;
 		return;
 	}
-	const bool panelHit = mPlantStatusSelected && mInfoPanel.Contains(x, y);
-	ClearPlantInfoHover();
-	if (panelHit) { mIgnoreMouseUp = true; return; }
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
 	{
 		const auto& room = mApp->mRelay->GetRoom();

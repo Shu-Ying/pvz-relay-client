@@ -1,3 +1,4 @@
+#include "WeatherOverlaySystem.h"
 #include "WeatherVfx.h"
 #include "PoolSurface.h"
 #include "LawnEnvironment.h"
@@ -909,6 +910,7 @@ void WeatherVfx::DrawProjectileTrail(Sexy::Graphics* g, ProjectileTrailKind kind
 
 void WeatherVfx::ReleaseSharedResources()
 {
+	Weather::ReleaseArt();
 	SharedCache().Release();
 	SharedSnowPool().Reset();
 }

@@ -5269,6 +5269,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 
 	// Shared Entity Attached HUD drawer (Plant & Zombie HP/Armor/Element bars via BattleHud.h).
 	// Visibility is checked per entity. Draw the surviving bars after weather and darkness.
+	if (hostBoard) hostBoard->UpdatePlantInfoHover(pool, roof);
 	const auto drawEntityAttachedHud = [&]() {
 		if (showHealth || showElements)
 		{
@@ -5326,7 +5327,9 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				addElem(cell.main);
 				addElem(cell.carrier);
 
-				if (!alwaysShowFull && allFull && elemCount == 0) continue;
+				if (!alwaysShowFull && allFull && elemCount == 0 &&
+					!PlantStatusView::IsCellRevealed(hostBoard ? static_cast<const void*>(hostBoard) :
+						static_cast<const void*>(app.mCoopStageWidget.get()), row, col)) continue;
 
 				std::array<BattleHud::PlantTrack, 6> tracks{};
 				const int trackCount = BattleHud::BuildPlantCellTracks(cfg, tracks);
@@ -5432,7 +5435,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		} // if (showHealth || showElements)
 		if (hostBoard)
 		{
-			hostBoard->UpdatePlantInfoHover(pool, roof);
 			hostBoard->DrawPlantInfoHint(&lawn);
 		}
 	};

@@ -2293,9 +2293,10 @@ void Projectile::DoImpact(Zombie* theZombie)
 		unsigned int aDamageFlags = GetDamageFlags(theZombie);
 		if (aVolleyPierce && !(theZombie->mShieldType == SHIELDTYPE_DOOR && CanReflectFromDoor(*theZombie)))
 			SetBit(aDamageFlags, DAMAGE_BYPASSES_SHIELD, true);
-		const bool aKernelBurst = mFamilyDamagePercent == 0 && mProjectileType == ProjectileType::PROJECTILE_KERNEL && mSourcePlant == SEED_KERNELPULT &&
-			theZombie->mButteredCounter > 0;
-		const int aBurstDamage = aKernelBurst ? mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).kernelBurstDamage : 0;
+		const int aStarBurst = mProjectileType == PROJECTILE_KERNEL
+			? mBoard->ActivePlantStarEffects(mSourcePlant, mStarLevelOverride).kernelBurstDamage : 0;
+		const int aBurstDamage = KernelPultStars::CanBurst(mSourcePlant, mProjectileType,
+			mFamilyDamagePercent > 0, aStarBurst, theZombie->mButteredCounter) ? aStarBurst : 0;
 		const Rect aBurstBounds = aBurstDamage > 0 ? theZombie->GetZombieRect() : Rect();
 		const auto aBurstTargets = aBurstDamage > 0 ? mBoard->SnapshotZombieIds() : std::vector<ZombieID>{};
 		const int aBaseNoChilled = mBoard->RelayProjectileDamage(GetProjectileDef().mDamage, this, true, theZombie, true, aDamageFlags);

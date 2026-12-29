@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../ConstEnums.h"
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 #include <span>
@@ -106,6 +107,35 @@ bool IsBoardOverlayOpen(const Board& board);
 bool IsBoardFloatingCardOpen(const Board& board);
 bool IsBoardDetailPanelOpen(const Board& board);
 bool IsPointInBoardFloatingCard(const Board& board, int x, int y);
+struct DetailDeckItem
+{
+	SeedType seed = SEED_NONE;
+	SeedType imitater = SEED_NONE;
+	int starLevel = 0;
+	bool inDeck = true;
+};
+
+inline void AddDetailPlant(std::vector<DetailDeckItem>& deck, SeedType seed, SeedType imitater, int level, bool inDeck)
+{
+	if (seed < 0 || seed >= NUM_SEED_TYPES || seed == SEED_NONE) return;
+	if (seed != SEED_IMITATER) imitater = SEED_NONE;
+	for (const auto& item : deck)
+		if (item.seed == seed && item.imitater == imitater) return;
+	deck.push_back({seed, imitater, std::clamp(level, 0, 3), inDeck});
+}
+
+inline void AppendFieldPlants(std::vector<DetailDeckItem>& deck, std::span<const PlantEntry> entries, auto starFromEntries)
+{
+	for (const auto& e : entries)
+		AddDetailPlant(deck, e.seed, SEED_NONE, starFromEntries(e.seed), false);
+}
+
+constexpr bool RevealValid(int col, uint64_t expiry, uint64_t now)
+{
+	return col >= 0 && (!expiry || now < expiry);
+}
+constexpr bool ShowLiveCrit(bool remote) { return !remote; }
+bool IsCellRevealed(const void* owner, int row, int col);
 bool IsBoardCellRevealed(const Board& board, int row, int col);
 void DrawBoardDetailPanel(Board& board, Sexy::Graphics* g);
 void HandleBoardMouseMove(Board& board, int x, int y);

@@ -1,3 +1,4 @@
+#include "../System/WeatherOverlaySystem.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -845,6 +846,35 @@ bool CoopStageWidget::ObserverControlAt(int x, int y) const
 	return Board::HitObserverAvatar(*mApp, x, y, pool, roof) != 0;
 }
 
+static const RelayCoopFrame::HotspotEntry* BestLawnHotspot(
+	std::span<const RelayCoopFrame::HotspotEntry> clickHotspots, int x, int y, bool holdingAction)
+{
+	const RelayCoopFrame::HotspotEntry* best = nullptr;
+	int64_t bestDistSq = INT64_MAX;
+	for (const auto& h : clickHotspots)
+	{
+		const bool pickup = h.action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
+		if (!pickup && holdingAction)
+			continue;
+		const int64_t limit = static_cast<int64_t>(h.radius) + 10;
+		const int64_t dx = static_cast<int64_t>(x) - h.x;
+		const int64_t dy = static_cast<int64_t>(y) - h.y;
+		const int64_t d2 = dx * dx + dy * dy;
+		const bool bestIsPickup = best && best->action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
+		if (d2 <= limit * limit && ((pickup && !bestIsPickup) || (pickup == bestIsPickup && d2 < bestDistSq)))
+		{
+			bestDistSq = d2;
+			best = &h;
+		}
+	}
+	return best;
+}
+
+static bool InspectPhase(const RelayClient::RoomInfo& room)
+{
+	return room.phase == 'P' || (room.observerSeat && room.phase == 'R');
+}
+
 bool CoopStageWidget::CanInspectReplica(int x, int y) const
 {
 	if (!mApp || !mApp->mRelay || !mApp->mActive || !mWidgetManager || !mWidgetManager->mHasFocus ||
@@ -852,7 +882,7 @@ bool CoopStageWidget::CanInspectReplica(int x, int y) const
 		mRelayAugmentPage >= 0 || Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y)) return false;
 	auto& relay = *mApp->mRelay;
 	const auto& room = relay.GetRoom();
-	if (room.phase != 'P' || room.finish != RelayClient::FinishKind::None ||
+	if (!InspectPhase(room) || room.finish != RelayClient::FinishKind::None ||
 		(!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs &&
 			Rect(BOARD_WIDTH / 2 - 160, relay.SpectatorTarget() && !room.observerSeat ? 124 : 84, 320, 28).Contains(x, y)) ||
 		ObserverControlAt(x, y) || y < 85 ||
@@ -883,7 +913,7 @@ bool CoopStageWidget::CanInspectReplica(int x, int y) const
 		!(layout.glove && CoopHudView::GloveRect(layout).Contains(x, y)) && CoopHudView::HitTestP2Slot(layout, *hud, x, y) < 0;
 }
 
-void CoopStageWidget::DrawReplicaHover(Graphics* g, bool panel)
+void CoopStageWidget::ReplicaInspect(Graphics* g, InspectPass pass)
 {
 	if (!mApp || !mApp->mRelay)
 		return;
@@ -892,7 +922,7 @@ void CoopStageWidget::DrawReplicaHover(Graphics* g, bool panel)
 	const bool focusLost = !mApp->mActive || !mWidgetManager || !mWidgetManager->mHasFocus;
 	const bool holding = mCursor.slotId != 255 || mCursor.tool != 0 || mDropCardId != 0 || mAimingCannonId != 0;
 	const bool blockedState = focusLost || mApp->HasVisibleDialog() || mMenuOpen || mRelayAugmentPage >= 0 ||
-		Chat::IsOpen() || Chat::Captured() || room.phase != 'P' || room.finish != RelayClient::FinishKind::None ||
+		Chat::IsOpen() || Chat::Captured() || !InspectPhase(room) || room.finish != RelayClient::FinishKind::None ||
 		(!room.observerSeat && !relay.SpectatorTarget() && (holding || relay.CoopPause().paused));
 	if (blockedState)
 	{
@@ -906,10 +936,13 @@ void CoopStageWidget::DrawReplicaHover(Graphics* g, bool panel)
 	const auto& entries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
 	const uint64_t source = spectating ? relay.SpectatorDisplayMember() : room.match;
 	const bool pointerIn = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
-	if (!panel)
+	if (pass == InspectPass::Update)
 	{
 		PlantStatusView::UpdateCoopInspect(this, *mApp, entries, mMouseX, mMouseY, pointerIn,
 			CanInspectReplica(mMouseX, mMouseY), pool, roof, source, spectating);
+	}
+	else if (pass == InspectPass::Badges)
+	{
 		PlantStatusView::DrawCoopBadges(this, *mApp, g, entries, pool, roof);
 	}
 	else
@@ -952,11 +985,24 @@ void CoopStageWidget::Draw(Graphics* g)
 	auto& relay = *mApp->mRelay;
 	const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
 	const auto& room = relay.GetRoom();
+	if (mInspectPhase != room.phase)
+	{
+		Weather::CloseBadge();
+		PlantStatusView::ClearCoop(this);
+		mInspectPhase = room.phase;
+	}
+	mWeatherBadgeVisible = false;
 	if (room.observerSeat || (relay.SpectatorTarget() && phase == RelayCoop::Phase::Playing &&
 		room.phase == 'P' && room.finish == RelayClient::FinishKind::None))
 	{
 		DrawObserver(g);
-		DrawReplicaHover(g, true);
+		if (room.phase == 'C' && !Chat::IsOpen())
+		{
+			const auto preview = relay.SpectatorIntroFrames();
+			mWeatherBadgeVisible = preview.curr && preview.curr->intro && preview.curr->intro->chooserVisible;
+		}
+		if (mWeatherBadgeVisible) Weather::Badge(*mApp, g);
+		ReplicaInspect(g, InspectPass::Card);
 		if (RelayKickVoteUi::IsVisible(room, relay.GetKickVote()))
 		{
 			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
@@ -1023,8 +1069,9 @@ void CoopStageWidget::Draw(Graphics* g)
 		aSpectator.mAllowWideScreenEffects = false;
 		if (hasSyncV2Battle)
 		{
+			ReplicaInspect(g, InspectPass::Update);
 			relay.DrawSyncV2Coop(*mApp, &aSpectator, now);
-			DrawReplicaHover(g, false);
+			ReplicaInspect(g, InspectPass::Badges);
 		}
 		else
 			RelaySpectatorView::DrawCoop(*mApp, &aSpectator, prevFrame.get(), *currFrame, now, adaptiveDelayMs, mMatchCache);
@@ -1088,6 +1135,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		const int hoverSeed = CoopHudView::HitTestChoosingSeed(CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size()), hud->superGloveOwned),
 			*hud, hoverX, hoverY, mExtensionPage);
 		CoopHudView::DrawChoosingOverlay(*mApp, g, *hud, mExtensionPage, hoverSeed, hoverX, hoverY);
+		mWeatherBadgeVisible = !mMenuOpen && !Chat::IsOpen();
+		if (mWeatherBadgeVisible) Weather::Badge(*mApp, g);
 	}
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && !hud->voteOptions.empty())
 	{
@@ -1273,7 +1322,7 @@ void CoopStageWidget::Draw(Graphics* g)
 				seed, imitater, 0, 0, 1.0f);
 		}
 	}
-	if (battleActive && hasSyncV2Battle) DrawReplicaHover(g, true);
+	if (battleActive && hasSyncV2Battle) ReplicaInspect(g, InspectPass::Card);
 	else mReplicaHover = {};
 	if (RelayKickVoteUi::IsVisible(room, relay.GetKickVote()))
 	{
@@ -1318,8 +1367,9 @@ void CoopStageWidget::DrawObserver(Graphics* g)
 	const bool introCutsceneOnly = hasIntro && intro.curr->intro && !intro.curr->intro->chooserVisible;
 	if (hasV2View)
 	{
+		ReplicaInspect(g, InspectPass::Update);
 		relay.DrawSyncV2Spectator(*mApp, &view, nullptr);
-		DrawReplicaHover(g, false);
+		ReplicaInspect(g, InspectPass::Badges);
 	}
 	else if (snapshot)
 	{
@@ -1805,8 +1855,12 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		const auto& entries = spectating ? relay.SyncV2SpectatorPlantStatuses() : relay.SyncV2CoopPlantStatuses();
 		const uint64_t source = spectating ? relay.SpectatorDisplayMember() : relay.GetRoom().match;
 		const bool overHud = !CanInspectReplica(x, y);
+		const auto activeView = relay.ActiveCoopStream(SDL_GetTicks());
+		const auto* hit = !spectating && !overHud && activeView.freshBattle
+			? BestLawnHotspot(activeView.hotspots, x, y, false) : nullptr;
+		const bool pickup = hit && hit->action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
 		if (PlantStatusView::HandleCoopCardClick(this, *mApp, entries, x, y, theBtnNum == 1 ? -1 : theClickCount,
-			overHud, false, pool, roof, source, spectating))
+			overHud, pickup, pool, roof, source, spectating))
 			return;
 	}
 	if (Chat::Captured() || (mApp && !mMenuOpen && Chat::Hit(*mApp, x, y))) return;
@@ -1815,6 +1869,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	auto& relay = *mApp->mRelay;
 	MouseMove(x, y);
+	if (mWeatherBadgeVisible && theBtnNum == 0 && Weather::Click(*mApp, x, y)) return;
 	const auto finish = relay.GetRoom().finish;
 	if (!mApp->mResultClock.acknowledged &&
 		(finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
@@ -2211,24 +2266,7 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	// A delayed pickup hotspot must not turn a grid click into a different action.
 	if (!(gridHit && holdingAction) && !clickHotspots.empty())
 	{
-		const RelayCoopFrame::HotspotEntry* best = nullptr;
-		int64_t bestDistSq = INT64_MAX;
-		for (const auto& h : clickHotspots)
-		{
-			const bool pickup = h.action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
-			if (!pickup && holdingAction)
-				continue;
-			const int64_t limit = static_cast<int64_t>(h.radius) + 10;
-			const int64_t dx = static_cast<int64_t>(x) - h.x;
-			const int64_t dy = static_cast<int64_t>(y) - h.y;
-			const int64_t d2 = dx * dx + dy * dy;
-			const bool bestIsPickup = best && best->action == static_cast<uint8_t>(RelayCoop::InputAction::PickUp);
-			if (d2 <= limit * limit && ((pickup && !bestIsPickup) || (pickup == bestIsPickup && d2 < bestDistSq)))
-			{
-				bestDistSq = d2;
-				best = &h;
-			}
-		}
+		const auto* best = BestLawnHotspot(clickHotspots, x, y, holdingAction);
 		if (best)
 		{
 			using RelayCoop::InputAction;

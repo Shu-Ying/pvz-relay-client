@@ -374,6 +374,10 @@ namespace FlowerPotStars
 
 namespace KernelPultStars
 {
+	inline constexpr bool CanBurst(SeedType source, ProjectileType shot, bool meteor, int burstDamage, int butterTicks)
+	{
+		return !meteor && source == SEED_KERNELPULT && shot == PROJECTILE_KERNEL && burstDamage > 0 && butterTicks > 0;
+	}
 	inline constexpr int ButterChancePercent = 25;
 	inline constexpr int ButterDuration = 400;
 	inline constexpr int BurstRangePx = 48;

@@ -34,6 +34,10 @@ constexpr int Budget(bool snow, bool mobile, bool reduced, int lighting)
 	const int cap = mobile ? (snow ? 72 : 80) : (snow ? 140 : 160);
 	return reduced ? cap / 3 : lighting == 2 ? cap : lighting == 1 ? cap * 3 / 4 : cap / 2;
 }
+double MovementSpeed(Kind kind, bool ice);
+std::string SpeedChange(double speed, bool signedValue);
+void ReleaseArt();
+void CloseBadge();
 bool Enabled(const Board& board);
 Kind Current(const Board& board);
 void Reset(Board& board);
