@@ -860,6 +860,7 @@ void Board::ResetFPSStats()
 
 bool Board::LoadGame(const std::string& theFileName)
 {
+	MeteorShowerSideTable::ClearBoard(this);
 	ZombieCcImmunitySideTable::ClearBoard(this);
 	if (!LawnLoadGame(this, theFileName))
 		return false;
@@ -2175,6 +2176,7 @@ void Board::InitLevel()
 {
 	Weather::Reset(*this);
 	MeteorShowerSideTable::ClearBoard(this);
+	ZombieCcImmunitySideTable::ClearBoard(this);
 	mStagePlantedCounts.clear();
 	mStagePlantSequence = 0;
 	mFlowerDiscountReady[0] = mFlowerDiscountReady[1] = false;
