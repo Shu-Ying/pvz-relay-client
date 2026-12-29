@@ -13,6 +13,7 @@ static_assert(!Running(true,true,false) && !Running(false,false,false) && Runnin
 static_assert(Budget(true,true,false,2)==72 && Budget(false,false,false,2)==160);
 static_assert(Budget(false,true,false,2)==80 && Budget(true,false,false,2)==140);
 static_assert(!Precipitation(Kind::Fog) && !Precipitation(Kind::Clear));
+static_assert(Snow(Kind::LightSnow) && Snow(Kind::HeavySnow) && !Snow(Kind::Rain) && !Snow(Kind::AcidRain));
 static_assert(Decode(255) == Kind::Clear);
 // PoolEffect anchors the logical 720x159 surface at (35,279), not at grid row 2.
 constexpr bool FrozenSurfaceBounds()

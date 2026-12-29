@@ -25,6 +25,7 @@
 #include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/SnapdragonSideTable.h"
 #include "Lawn/System/MeteorShowerSideTable.h"
+#include "Lawn/System/ZombieCcImmunitySideTable.h"
 #include "Lawn/System/PuppeteerVisuals.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
@@ -51,6 +52,7 @@
 #include <filesystem>
 #include "Lawn/Widget/CoopStageWidget.h"
 #include "Lawn/Widget/RelayDialog.h"
+#include "Lawn/Widget/RelayHexOverviewUi.h"
 #include <SDL3/SDL_timer.h>
 #include "Lawn/Widget/RelayDraftUi.h"
 #include "widget/Dialog.h"
@@ -7318,6 +7320,526 @@ int main(int argc, char** argv)
 		app->mPlayerInfo = prevPlayer;
 		std::puts("RelayClient::RunYetiLootCompatSelfTest passed");
 	}
+	{
+		// WeatherSnowZombieAndBoundaryRegression: LightSnow/HeavySnow zombie ice buildup,
+		// decay pause during snow, 1:1 ice/fire cancellation, aquatic/blindbox/vase/unfreezable/boss/prep/solo boundaries,
+		// fire/ice plant immunity & Torchwood 3x3 aura, and LightningNight ShockConductivityMultiplier.
+		LawnApp& testApp = *app;
+		const auto savedTest = testApp.mAugmentTest;
+		const bool savedActive = testApp.mAugmentTestActive;
+		const auto savedScene = testApp.mGameScene;
+		const auto savedMode = testApp.mGameMode;
+		const bool savedMute = testApp.mMuteSoundsForCutscene;
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mAugmentTestActive = true;
+		testApp.mAugmentTest.stage = AugmentTestStage::LightningNight;
+		testApp.mAugmentTest.runMode = AugmentTestRunMode::Score;
+		testApp.mAugmentTest.enemyHexes.fill(false);
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+		testApp.mGameScene = SCENE_PLAYING;
+
+		CaptureFixture f(testApp);
+		auto& b = f.board;
+		b.mBackground = BACKGROUND_2_NIGHT;
+		b.mSeedBank->mNumPackets = 0;
+
+		auto makeZombie = [&](ZombieType type, float x, int row) -> Zombie& {
+			auto& z = f.AddZombie(type);
+			z.mApp = &testApp;
+			z.mBoard = &b;
+			z.mPosX = x;
+			z.mPosY = 180.0f;
+			z.mX = static_cast<int>(x);
+			z.mY = 180;
+			z.mRow = row;
+			z.mWidth = 100;
+			z.mHeight = 115;
+			z.mZombieRect = Rect(36, 0, 42, 115);
+			z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			z.mBodyHealth = z.mBodyMaxHealth = 2000;
+			z.mVisible = true;
+			z.mDead = false;
+			z.mMindControlled = false;
+			z.mIsBlindBox = false;
+			z.mInPool = false;
+			z.mBlowingAway = false;
+			z.mPlayingSong = false;
+			z.mBodyReanimID = REANIMATIONID_NULL;
+			z.mMoweredReanimID = REANIMATIONID_NULL;
+			z.mSpecialHeadReanimID = REANIMATIONID_NULL;
+			z.mZombatarHeadReanimID = REANIMATIONID_NULL;
+			z.mAttachmentID = ATTACHMENTID_NULL;
+			return z;
+		};
+
+		// Cycle Clear -> Rain -> AcidRain -> LightSnow
+		Weather::Cycle(b);
+		Weather::Cycle(b);
+		Weather::Cycle(b);
+		CHECK(Weather::Current(b) == Weather::Kind::LightSnow);
+
+		// Shock conductivity in sandbox LightningNight must grant +0.25x (1.25f)
+		auto& zNormal = makeZombie(ZOMBIE_NORMAL, 400.0f, 1);
+		CHECK(std::abs(zNormal.ShockConductivityMultiplier() - 1.25f) < 1e-4f);
+
+		auto& zPool = makeZombie(ZOMBIE_DUCKY_TUBE, 400.0f, 2);
+		zPool.mInPool = true;
+		auto& zBlind = makeZombie(ZOMBIE_NORMAL, 400.0f, 1);
+		zBlind.mIsBlindBox = true;
+		auto& zZamboni = makeZombie(ZOMBIE_ZAMBONI, 400.0f, 1);
+
+		// BlindBox must be excluded from AcidRain hit check as well.
+		CHECK(!b.CanAcidRainHitZombie(&zBlind));
+		CHECK(b.CanAcidRainHitZombie(&zNormal));
+
+		// Score Mode Phase::Prep strictly pauses both plant & zombie snow buildup.
+		auto& pPea = f.AddPlant(SEED_PEASHOOTER);
+		pPea.mApp = &testApp; pPea.mBoard = &b; pPea.mIsOnBoard = true; pPea.mVisible = true; pPea.mDead = false; pPea.mSquished = false; pPea.mPlantCol = 1; pPea.mRow = 1;
+		auto& pWarmTarget = f.AddPlant(SEED_PEASHOOTER);
+		pWarmTarget.mApp = &testApp; pWarmTarget.mBoard = &b; pWarmTarget.mIsOnBoard = true; pWarmTarget.mVisible = true; pWarmTarget.mDead = false; pWarmTarget.mSquished = false; pWarmTarget.mPlantCol = 4; pWarmTarget.mRow = 1;
+		auto& pTorch = f.AddPlant(SEED_TORCHWOOD);
+		pTorch.mApp = &testApp; pTorch.mBoard = &b; pTorch.mIsOnBoard = true; pTorch.mVisible = true; pTorch.mDead = false; pTorch.mSquished = false; pTorch.mPlantCol = 5; pTorch.mRow = 1;
+		auto& pSnowPea = f.AddPlant(SEED_SNOWPEA);
+		pSnowPea.mApp = &testApp; pSnowPea.mBoard = &b; pSnowPea.mIsOnBoard = true; pSnowPea.mVisible = true; pSnowPea.mDead = false; pSnowPea.mSquished = false; pSnowPea.mPlantCol = 1; pSnowPea.mRow = 3;
+
+		b.mTestScorePrep = true;
+		for (int t = 0; t < 1200; ++t) b.UpdateSnowSkating();
+		CHECK(b.mPlantElements.empty());
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::None);
+
+		// Active play: 1 LightSnow pulse (1200 ticks) -> +15% ice on zNormal & pPea; exempt targets stay at 0%.
+		b.mTestScorePrep = false;
+		for (int t = 0; t < 1200; ++t)
+		{
+			++b.mEffectCounter;
+			b.UpdateSnowSkating();
+			zNormal.UpdateElement();
+		}
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::Ice && std::abs(zNormal.mElementSlots[0].mGauge - 15.0f) < 0.01f);
+		CHECK(zPool.mElementSlots[0].mType == ElementType::None);
+		CHECK(zBlind.mElementSlots[0].mType == ElementType::None);
+		CHECK(zZamboni.mElementSlots[0].mType == ElementType::None);
+		// Fire/Ice plants and Torchwood 3x3 neighbor stay at 0% ice, unprotected Peashooter gets 1500 bp.
+		CHECK(b.mPlantElements.contains(static_cast<PlantID>(b.mPlants.DataArrayGetID(&pPea))));
+		CHECK(!b.mPlantElements.contains(static_cast<PlantID>(b.mPlants.DataArrayGetID(&pWarmTarget))));
+		CHECK(!b.mPlantElements.contains(static_cast<PlantID>(b.mPlants.DataArrayGetID(&pTorch))));
+		CHECK(!b.mPlantElements.contains(static_cast<PlantID>(b.mPlants.DataArrayGetID(&pSnowPea))));
+
+		// Ice gauge on zombie must NOT decay over 500 ticks while snow is active!
+		for (int t = 0; t < 500; ++t)
+		{
+			++b.mEffectCounter;
+			zNormal.UpdateElement();
+		}
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::Ice && std::abs(zNormal.mElementSlots[0].mGauge - 15.0f) < 0.01f);
+
+		// 1:1 Ice-Fire cancellation during snow: 10% Fire reduces 15% Ice -> 5% Ice; 20% Fire leaves 15% Fire which DOES decay.
+		zNormal.AddElement(ElementType::Fire, 10, SEED_TORCHWOOD, -1);
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::Ice && std::abs(zNormal.mElementSlots[0].mGauge - 5.0f) < 0.01f);
+		zNormal.AddElement(ElementType::Fire, 20, SEED_TORCHWOOD, -1);
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::Fire && std::abs(zNormal.mElementSlots[0].mGauge - 15.0f) < 0.01f);
+		for (int t = 0; t < 400; ++t)
+		{
+			++b.mEffectCounter;
+			zNormal.UpdateElement();
+		}
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::None);
+
+		// HeavySnow (600 ticks/pulse): 7 pulses fill 15%*7 -> 100% and freeze zombie; thaw enters Fatigue and blocks next pulse.
+		Weather::Cycle(b);
+		CHECK(Weather::Current(b) == Weather::Kind::HeavySnow);
+		for (int pulse = 0; pulse < 7; ++pulse)
+		{
+			for (int t = 0; t < 600; ++t)
+			{
+				++b.mEffectCounter;
+				b.UpdateSnowSkating();
+				zNormal.UpdateElement();
+			}
+		}
+		CHECK(zNormal.mElement.IsActive(ElementType::Ice) && zNormal.mIceTrapCounter > 0);
+		zNormal.FinishFreeze(false);
+		CHECK(zNormal.mElement.state == ElementState::Fatigue);
+		b.ApplySnowPulse(true, false);
+		CHECK(zNormal.mElementSlots[0].mType == ElementType::None);
+
+		// UnyieldingMarch immune to snow ice buildup.
+		testApp.mAugmentTest.enemyHexes[static_cast<size_t>(EnemyHex::UnyieldingMarch)] = true;
+		auto& zMarch = makeZombie(ZOMBIE_NORMAL, 400.0f, 1);
+		b.ApplySnowPulse(true, false);
+		CHECK(zMarch.mElementSlots[0].mType == ElementType::None);
+		testApp.mAugmentTest.enemyHexes.fill(false);
+
+		// Relay Zomboss keeps 95% resistance (0.05x) on environmental snow pulse (15 * 0.05 = 0.75%).
+		testApp.mAugmentTest.stage = AugmentTestStage::BossZomboss;
+		b.mTestBoss.active = true;
+		b.mTestBoss.hijackMutator = "lightning_night";
+		b.mTestBoss.hijackRemainingMs = 15000;
+		auto& zBoss = makeZombie(ZOMBIE_BOSS, 600.0f, 0);
+		zBoss.mZombiePhase = PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT;
+		CHECK(std::abs(zBoss.ShockConductivityMultiplier() - 1.25f) < 1e-4f);
+		CHECK(!zBoss.AddElement(ElementType::Ice, 15, SEED_NONE, -1, false, true));
+		CHECK(zBoss.mElementSlots[0].mType == ElementType::Ice &&
+			std::abs(zBoss.mElementSlots[0].mGauge - 0.75f) < 0.05f);
+		b.mTestBoss = {};
+
+		// Standalone Adventure isolation: Weather::Enabled == false, HasSnowSkating == false, normal decay applies.
+		testApp.mAugmentTestActive = false;
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+		CHECK(!Weather::Enabled(b) && !b.HasSnowSkating());
+		auto& zSolo = makeZombie(ZOMBIE_NORMAL, 400.0f, 1);
+		zSolo.AddElement(ElementType::Ice, 15, SEED_SNOWPEA, -1);
+		for (int t = 0; t < 400; ++t)
+		{
+			++b.mEffectCounter;
+			zSolo.UpdateElement();
+		}
+		CHECK(zSolo.mElementSlots[0].mType == ElementType::None);
+
+		ZombieCcImmunitySideTable::ClearBoard(&b);
+		b.mZombies.DataArrayFreeAll();
+		b.mPlants.DataArrayFreeAll();
+		testApp.mMuteSoundsForCutscene = savedMute;
+		testApp.mGameMode = savedMode;
+		testApp.mGameScene = savedScene;
+		testApp.mAugmentTest = savedTest;
+		testApp.mAugmentTestActive = savedActive;
+		std::puts("WeatherSnowZombieAndBoundaryRegression passed");
+	}
+	{
+		// LightningFogSnowHudOcclusionAndOrderRegression:
+		// 1) Board::IsRenderItemBeforeLightningOverlay keeps HEALTH_BARS before DrawFog/DrawLightning
+		//    and keeps BOTTOM_UI/TOP_UI/non-sun COIN above darkness.
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_HEALTH_BARS, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_FOG, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, true));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, false));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_BOTTOM_UI, false));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_TOP_UI, false));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN_BANK, false));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW, false));
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_SCREEN_FADE, false));
+
+		// 2) Local Board occlusion across LightningNight + LightSnow/HeavySnow & Fog.
+		LawnApp& testApp = *app;
+		const auto savedTest = testApp.mAugmentTest;
+		const bool savedActive = testApp.mAugmentTestActive;
+		const auto savedScene = testApp.mGameScene;
+		testApp.mAugmentTestActive = true;
+		testApp.mAugmentTest.stage = AugmentTestStage::LightningNight;
+		testApp.mGameScene = SCENE_PLAYING;
+
+		CaptureFixture f(testApp);
+		auto& b = f.board;
+		b.mBackground = BACKGROUND_2_NIGHT;
+		b.mSeedBank->mNumPackets = 0;
+		// Cycle to LightSnow
+		Weather::Cycle(b); Weather::Cycle(b); Weather::Cycle(b);
+		CHECK(Weather::Current(b) == Weather::Kind::LightSnow && b.HasLightningNight());
+
+		auto& zDark = f.AddZombie(ZOMBIE_NORMAL);
+		zDark.mApp = &testApp; zDark.mBoard = &b; zDark.mPosX = 680.0f; zDark.mPosY = 280.0f;
+		zDark.mX = 680; zDark.mY = 280; zDark.mRow = 2; zDark.mVisible = true; zDark.mDead = false;
+		auto& zBlind = f.AddZombie(ZOMBIE_NORMAL);
+		zBlind.mApp = &testApp; zBlind.mBoard = &b; zBlind.mPosX = 680.0f; zBlind.mPosY = 280.0f;
+		zBlind.mX = 680; zBlind.mY = 280; zBlind.mRow = 2; zBlind.mVisible = true; zBlind.mDead = false; zBlind.mIsBlindBox = true;
+		auto& zHypno = f.AddZombie(ZOMBIE_NORMAL);
+		zHypno.mApp = &testApp; zHypno.mBoard = &b; zHypno.mPosX = 680.0f; zHypno.mPosY = 280.0f;
+		zHypno.mX = 680; zHypno.mY = 280; zHypno.mRow = 2; zHypno.mVisible = true; zHypno.mDead = false; zHypno.mMindControlled = true;
+
+		// Full darkness with no light sources -> all dark-zone zombies and cells occluded!
+		auto lights = b.LightningLightCenters();
+		CHECK(lights.empty());
+		CHECK(b.IsZombieHudOccluded(&zDark, 255, lights));
+		CHECK(b.IsZombieHudOccluded(&zBlind, 255, lights));
+		CHECK(b.IsZombieHudOccluded(&zHypno, 255, lights));
+		CHECK(b.IsCellOccluded(8, 2, 255, lights));
+
+		// Plant Plantern at (6, 2) -> radius 320px illuminates zDark (cx=724, cy=335) and cell (8, 2).
+		auto& lantern = f.AddPlant(SEED_PLANTERN);
+		lantern.mApp = &testApp; lantern.mBoard = &b; lantern.mPlantCol = 6; lantern.mRow = 2;
+		lantern.mIsOnBoard = true; lantern.mVisible = true; lantern.mDead = false; lantern.mSquished = false;
+		lights = b.LightningLightCenters();
+		CHECK(lights.size() == 1 && lights[0].radiusPx == 4 * LAWN_TILE_WIDTH);
+		CHECK(!b.IsZombieHudOccluded(&zDark, 255, lights));
+		CHECK(!b.IsCellOccluded(8, 2, 255, lights));
+		// Cell (0, 0) far outside Plantern circle remains occluded.
+		CHECK(b.IsCellOccluded(0, 0, 255, lights));
+
+		// Kill Plantern -> dark zone immediately re-occludes; lightning flash (darkAlpha = 0) reveals again!
+		lantern.mDead = true;
+		lights = b.LightningLightCenters();
+		CHECK(lights.empty());
+		CHECK(b.IsZombieHudOccluded(&zDark, 255, lights));
+		CHECK(!b.IsZombieHudOccluded(&zDark, 0, lights));
+		CHECK(!b.IsCellOccluded(8, 2, 0, lights));
+
+		// Fog stage occlusion on local Board
+		testApp.mAugmentTest.stage = AugmentTestStage::Standard;
+		while (Weather::Current(b) != Weather::Kind::Fog)
+			Weather::Cycle(b);
+		CHECK(b.StageHasFog());
+		b.mFogOffset = 0.0f;
+		for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
+			for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)
+				b.mGridCelFog[c][r] = 255;
+		CHECK(b.IsZombieHudOccluded(&zDark, -1, {}));
+		CHECK(b.IsCellOccluded(7, 2, -1, {}));
+		CHECK(!b.IsCellOccluded(1, 2, -1, {}));
+		for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
+			for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)
+				b.mGridCelFog[c][r] = 0;
+		CHECK(!b.IsZombieHudOccluded(&zDark, -1, {}));
+		CHECK(!b.IsCellOccluded(7, 2, -1, {}));
+
+		// 3) ReplicaWorld::BuildLightningLightSources ignores squished/dead plants & ReplicaWorld::IsCellOccluded works.
+		SyncFramePayloadV2 rp{};
+		auto& rt = rp.env_hud.emplace().terrain.emplace();
+		rt.bg_type = static_cast<uint8_t>(BACKGROUND_2_NIGHT);
+		rt.weather_kind = WeatherLightning;
+		rt.dark_alpha = 255;
+		PlantSpawn squishedLantern{};
+		squishedLantern.plant_id = 1; squishedLantern.seed_type = SEED_PLANTERN; squishedLantern.imitater_type = 255; squishedLantern.col = 6; squishedLantern.row = 2;
+		squishedLantern.hp = 300; squishedLantern.max_hp = 300; squishedLantern.visual_flags = PlantVisualSquished;
+		PlantSpawn liveTorch{};
+		liveTorch.plant_id = 2; liveTorch.seed_type = SEED_TORCHWOOD; liveTorch.imitater_type = 255; liveTorch.col = 1; liveTorch.row = 2;
+		liveTorch.hp = 300; liveTorch.max_hp = 300;
+		rp.plants.emplace().spawns = {squishedLantern, liveTorch};
+		ReplicaWorld rw;
+		rw.Reset(2, false);
+		CHECK(rw.IngestWirePacket(Anchor(rp, 1), 1000));
+		const auto rLights = rw.BuildLightningLightSources(false, false);
+		CHECK(rLights.size() == 1 && rLights[0].radiusPx == 3 * LAWN_TILE_WIDTH);
+		CHECK(!rw.IsCellOccluded(1, 2, true));
+		CHECK(rw.IsCellOccluded(8, 2, true));
+
+		b.mZombies.DataArrayFreeAll();
+		b.mPlants.DataArrayFreeAll();
+		testApp.mGameScene = savedScene;
+		testApp.mAugmentTest = savedTest;
+		testApp.mAugmentTestActive = savedActive;
+		std::puts("LightningFogSnowHudOcclusionAndOrderRegression passed");
+	}
+	{
+		// HoverCollectOverlayAndStageClearRegression:
+		// 1) Race & Score StageClear (with/without variant money bag) allow hover-collect inside & outside tomb.
+		// 2) Variant money bag (COIN_AWARD_MONEY_BAG) & visual fan-out coins (mVisualOnlyNoCredit) stay excluded.
+		// 3) Hidden DIALOG_RELAY_LOBBY does not block; visible dialogs strictly block.
+		// 4) Non-paused panels (Plant Detail Panel, Hex Overview) block inside chrome and allow exposed lawn outside.
+		// 5) Holding plant/shovel/glove allows hover-collect without cancelling cursor; waterway drag & hard-blocks deny.
+		LawnApp& testApp = *app;
+		const auto savedTest = testApp.mAugmentTest;
+		const bool savedActive = testApp.mAugmentTestActive;
+		const auto savedScene = testApp.mGameScene;
+		const auto savedMode = testApp.mGameMode;
+		const bool savedSwipe = testApp.mClientSettings.mSwipeCollectCoins;
+		const bool savedMute = testApp.mMuteSoundsForCutscene;
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mClientSettings.mSwipeCollectCoins = true;
+		testApp.mAugmentTestActive = true;
+		testApp.mAugmentTest.stage = AugmentTestStage::Standard;
+		testApp.mAugmentTest.runMode = AugmentTestRunMode::Race;
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+		testApp.mGameScene = SCENE_PLAYING;
+
+		CaptureFixture f(testApp);
+		auto& b = f.board;
+		b.mWidth = BOARD_WIDTH;
+		b.mHeight = BOARD_HEIGHT;
+		b.mBackground = BACKGROUND_1_DAY;
+		b.mSeedBank->mNumPackets = 0;
+		b.mSeedBank->mVisible = true;
+		b.mSeedBank->mX = 10;
+		b.mSeedBank->mY = 0;
+		b.mSeedBank->mWidth = 446;
+		b.mSeedBank->mHeight = 87;
+		b.mShowShovel = true;
+		b.mPaused = false;
+		b.mLevelComplete = false;
+		b.mLevelAwardSpawned = false;
+		b.mBoardFadeOutCounter = -1;
+
+		auto addCoin = [&](CoinType type, float x, float y) -> Coin& {
+			Coin* c = b.mCoins.DataArrayAlloc();
+			c->mApp = &testApp;
+			c->mBoard = &b;
+			c->mType = type;
+			c->mCoinMotion = COIN_MOTION_COIN;
+			c->mPosX = x;
+			c->mPosY = y;
+			c->mWidth = 78;
+			c->mHeight = 78;
+			c->mScale = 1.0f;
+			c->mVisible = true;
+			c->mDead = false;
+			c->mIsBeingCollected = false;
+			c->mAttachmentID = ATTACHMENTID_NULL;
+			return *c;
+		};
+
+		// 1) Race StageClear: tomb rect (208, 104, 384, 206) is 100% pass-through; coins inside & outside collect via MouseMove.
+		b.mTestRoom.gameMode = RelayClient::GameMode::Race;
+		b.mTestRoom.finish = RelayClient::FinishKind::StageClear;
+		b.mTestFinishRemainingMs = 4500;
+		CHECK(b.IsRelayStageClear());
+		CHECK(b.CanHoverCollectCoinAt(400, 200)); // inside centered stage-clear tomb
+		CHECK(b.CanHoverCollectCoinAt(120, 420)); // outside tomb on lawn
+		auto& cInsideTomb = addCoin(COIN_SUN, 380.0f, 180.0f);
+		auto& cOutsideTomb = addCoin(COIN_DIAMOND, 100.0f, 400.0f);
+		auto& cBag = addCoin(COIN_AWARD_MONEY_BAG, 460.0f, 400.0f);
+		cBag.mIsRelayVariantMoneyBag = true;
+		auto& cFanOut = addCoin(COIN_GOLD, 520.0f, 400.0f);
+		cFanOut.mVisualOnlyNoCredit = true;
+
+		b.MouseMove(400, 200);
+		CHECK(cInsideTomb.mIsBeingCollected);
+		b.MouseMove(120, 420);
+		CHECK(cOutsideTomb.mIsBeingCollected);
+		// Variant money bag & visual-only fan-out coin must NOT be collected by swipe-collect!
+		b.MouseMove(480, 420);
+		CHECK(!cBag.mIsBeingCollected);
+		b.MouseMove(540, 420);
+		CHECK(!cFanOut.mIsBeingCollected);
+
+		// Score StageClear also allows hover-collect inside & outside tomb.
+		b.mTestRoom.gameMode = RelayClient::GameMode::Score;
+		CHECK(b.CanHoverCollectCoinAt(400, 260));
+		CHECK(b.CanHoverCollectCoinAt(120, 420));
+
+		// Reset to active play
+		b.mTestRoom.finish = RelayClient::FinishKind::None;
+		b.mTestRoom.gameMode = RelayClient::GameMode::Race;
+
+		// 2) Hidden DIALOG_RELAY_LOBBY must NOT block; visible modal dialog MUST block.
+		Sexy::Dialog hiddenLobby(nullptr, nullptr, Dialogs::DIALOG_RELAY_LOBBY, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+		hiddenLobby.mVisible = false;
+		testApp.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = &hiddenLobby;
+		CHECK(testApp.GetDialogCount() == 1 && !testApp.HasVisibleDialog());
+		CHECK(b.CanHoverCollectCoinAt(400, 300));
+		hiddenLobby.mVisible = true;
+		CHECK(testApp.HasVisibleDialog());
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mDialogMap.erase(Dialogs::DIALOG_RELAY_LOBBY);
+
+		// 3) Non-paused Hex & Affix Overview modal: inside central panel blocked, exposed lawn outside allowed & collects!
+		b.mRelayAugmentPage = 0;
+		RelayHexOverviewUi::ResetOnOpen(0);
+		CHECK(RelayHexOverviewUi::ContainsPoint(testApp, &b, 400, 300));
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		CHECK(!RelayHexOverviewUi::ContainsPoint(testApp, &b, 20, 300));
+		CHECK(b.CanHoverCollectCoinAt(20, 300));
+		auto& cSideLawn = addCoin(COIN_SILVER, 10.0f, 285.0f);
+		b.MouseMove(20, 300);
+		CHECK(cSideLawn.mIsBeingCollected);
+		b.mRelayAugmentPage = -1;
+		RelayHexOverviewUi::CloseCleanup();
+
+		// 3b) Layer-1 Plant Floating Card & Layer-4 Plant Detail Panel: block inside rect, allow & collect on exposed lawn!
+		{
+			const bool savedAlwaysBadge = testApp.mClientSettings.mAlwaysShowPlantInfoBadge;
+			testApp.mClientSettings.mAlwaysShowPlantInfoBadge = true;
+			Plant* p = b.mPlants.DataArrayAlloc();
+			p->mApp = &testApp;
+			p->mBoard = &b;
+			p->mSeedType = SEED_PEASHOOTER;
+			p->mPlantCol = 1;
+			p->mRow = 2;
+			p->mPlantHealth = p->mPlantMaxHealth = 300;
+			p->mVisible = true;
+			p->mIsOnBoard = true;
+			p->mDead = false;
+			p->mSquished = false;
+			p->mOnBungeeState = NOT_ON_BUNGEE;
+			// Click [!] badge at bottom-right of cell (col=1, row=2) -> opens Layer-1 Floating Card at x=206..512
+			CHECK(PlantStatusView::HandleBoardBadgeClick(b, 188, 368, false));
+			CHECK(PlantStatusView::IsBoardFloatingCardOpen(b));
+			CHECK(PlantStatusView::IsPointInBoardFloatingCard(b, 260, 300));
+			CHECK(!b.CanHoverCollectCoinAt(260, 300));
+			CHECK(!PlantStatusView::IsPointInBoardFloatingCard(b, 640, 300));
+			CHECK(b.CanHoverCollectCoinAt(640, 300));
+			auto& cOutsideCard = addCoin(COIN_SUN, 620.0f, 280.0f);
+			b.MouseMove(640, 300);
+			CHECK(cOutsideCard.mIsBeingCollected);
+
+			// Click "Details" button near bottom-right of Floating Card -> opens Layer-4 Plant Detail Panel
+			int cardBottomY = -1;
+			for (int scanY = 264; scanY <= 580; ++scanY)
+			{
+				if (PlantStatusView::IsPointInBoardFloatingCard(b, 460, scanY))
+					cardBottomY = scanY;
+			}
+			CHECK(cardBottomY > 300);
+			CHECK(PlantStatusView::HandleBoardCardClick(b, 460, cardBottomY - 16, 1, false, false));
+			CHECK(PlantStatusView::IsBoardDetailPanelOpen(b));
+			CHECK(PlantStatusView::IsPointInBoardDetailPanel(b, 400, 300));
+			CHECK(!b.CanHoverCollectCoinAt(400, 300));
+			CHECK(!PlantStatusView::IsPointInBoardDetailPanel(b, 20, 300));
+			CHECK(b.CanHoverCollectCoinAt(20, 300));
+			auto& cOutsideDetail = addCoin(COIN_GOLD, 10.0f, 285.0f);
+			b.MouseMove(20, 300);
+			CHECK(cOutsideDetail.mIsBeingCollected);
+
+			PlantStatusView::ClearBoard(&b);
+			b.mPlants.DataArrayFreeAll();
+			testApp.mClientSettings.mAlwaysShowPlantInfoBadge = savedAlwaysBadge;
+		}
+
+		// 4) Non-paused Top HUD controls block ONLY locally (SeedBank / Shovel), open lawn below allowed.
+		CHECK(!b.CanHoverCollectCoinAt(120, 40)); // inside SeedBank
+		CHECK(b.CanHoverCollectCoinAt(120, 200)); // below SeedBank on lawn
+
+		// 5) Holding plant card / shovel / super glove allows hover-collect WITHOUT cancelling cursor!
+		b.mCursorObject->mCursorType = CURSOR_TYPE_SHOVEL;
+		auto& cShovel = addCoin(COIN_SUN, 220.0f, 300.0f);
+		CHECK(b.CanHoverCollectCoinAt(240, 320));
+		b.MouseMove(240, 320);
+		CHECK(cShovel.mIsBeingCollected && b.mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL);
+		b.mCursorObject->mCursorType = CURSOR_TYPE_NORMAL;
+
+		// 6) Dedicated waterway drag & hard-blocks strictly deny hover-collect.
+		b.mWaterwayDragTrack = 0;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mWaterwayDragTrack = -1;
+
+		b.mPaused = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mPaused = false;
+
+		b.mTestRoom.finish = RelayClient::FinishKind::Victory;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::Defeat;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::DefeatPending;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::None;
+
+		b.mTestEnemyHexVoteOpen = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestEnemyHexVoteOpen = false;
+
+		b.mLevelAwardSpawned = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mLevelAwardSpawned = false;
+
+		testApp.mGameScene = SCENE_LEVEL_INTRO;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mGameScene = SCENE_PLAYING;
+
+		testApp.mClientSettings.mSwipeCollectCoins = false;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mClientSettings.mSwipeCollectCoins = true;
+
+		PlantStatusView::ClearBoard(&b);
+		b.mCoins.DataArrayFreeAll();
+		testApp.mMuteSoundsForCutscene = savedMute;
+		testApp.mClientSettings.mSwipeCollectCoins = savedSwipe;
+		testApp.mGameMode = savedMode;
+		testApp.mGameScene = savedScene;
+		testApp.mAugmentTest = savedTest;
+		testApp.mAugmentTestActive = savedActive;
+		std::puts("HoverCollectOverlayAndStageClearRegression passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
@@ -7506,5 +8028,5 @@ int main(int argc, char** argv)
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 49 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 52 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

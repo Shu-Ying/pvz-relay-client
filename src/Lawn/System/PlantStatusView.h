@@ -107,6 +107,8 @@ bool IsBoardOverlayOpen(const Board& board);
 bool IsBoardFloatingCardOpen(const Board& board);
 bool IsBoardDetailPanelOpen(const Board& board);
 bool IsPointInBoardFloatingCard(const Board& board, int x, int y);
+bool IsPointInBoardDetailPanel(const Board& board, int x, int y);
+bool IsBoardDetailDragging(const Board& board);
 struct DetailDeckItem
 {
 	SeedType seed = SEED_NONE;
@@ -161,6 +163,8 @@ bool IsCoopOverlayOpen(void* owner);
 bool IsCoopFloatingCardOpen(void* owner);
 bool IsCoopDetailPanelOpen(void* owner);
 bool IsPointInCoopFloatingCard(void* owner, int x, int y);
+bool IsPointInCoopDetailPanel(void* owner, int x, int y);
+bool IsCoopDetailDragging(void* owner);
 bool HandleCoopDetailMouseDown(void* owner, LawnApp& app, int x, int y, int clickCount);
 bool HandleCoopDetailMouseMove(void* owner, int x, int y);
 bool HandleCoopDetailMouseDrag(void* owner, int x, int y);

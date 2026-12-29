@@ -2635,9 +2635,8 @@ int LawnApp::GetVisibleDialogCount() const
 	int aCount = 0;
 	for (const auto& [aId, aDialog] : mDialogMap)
 	{
-		if (!aDialog)
-			continue;
-		if (aId == Dialogs::DIALOG_RELAY_LOBBY && !aDialog->mVisible)
+		(void)aId;
+		if (!aDialog || !aDialog->mVisible)
 			continue;
 		++aCount;
 	}

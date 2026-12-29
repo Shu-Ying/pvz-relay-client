@@ -2159,7 +2159,9 @@ Rect Board::SoloShovelRect(LawnApp& app, int count)
 {
 	const auto layout = CoopHudView::GetLayout(app, count);
 	const int x = app.IsSlotMachineLevel() || app.IsSquirrelLevel() ? 600 : SoloBankExtraWidth(count) + 456;
-	return Rect(x + layout.SoloShift(), 0, IMAGE_SHOVELBANK->GetWidth(), IMAGE_SHOVELBANK->GetHeight());
+	const int w = IMAGE_SHOVELBANK ? IMAGE_SHOVELBANK->GetWidth() : 70;
+	const int h = IMAGE_SHOVELBANK ? IMAGE_SHOVELBANK->GetHeight() : 72;
+	return Rect(x + layout.SoloShift(), 0, w, h);
 }
 
 Rect Board::GetSuperGloveButtonRect() const
@@ -3040,7 +3042,8 @@ std::vector<Board::CoopHotspot> Board::CoopHotspots()
 {
 	using RelayCoop::InputAction;
 	std::vector<CoopHotspot> hotspots;
-	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused || IsRelayStageClear() || mLevelComplete)
+	const bool aStageClear = IsRelayStageClear();
+	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused || mLevelComplete)
 		return hotspots;
 	for (auto* coin : mCoins)
 	{
@@ -3048,6 +3051,8 @@ std::vector<Board::CoopHotspot> Board::CoopHotspots()
 			continue;
 		if (coin->mType == COIN_USABLE_SEED_PACKET)
 		{
+			if (aStageClear)
+				continue;
 			const auto id = mCoins.DataArrayGetID(coin);
 			const auto seed = static_cast<uint8_t>(coin->mUsableSeedType);
 			const auto imitater = static_cast<uint8_t>(coin->mUsableSeedImitater);
@@ -3064,6 +3069,8 @@ std::vector<Board::CoopHotspot> Board::CoopHotspots()
 			static_cast<int>(coin->mPosX) + coin->mWidth / 2, static_cast<int>(coin->mPosY) + coin->mHeight / 2,
 			std::max(coin->mWidth, coin->mHeight) / 2 + padding});
 	}
+	if (aStageClear)
+		return hotspots;
 	for (const auto& log : mDriftwood)
 	{
 		if (log.hit)
@@ -6338,25 +6345,15 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 
 void Board::TrySwipeCollectCoin(int x, int y)
 {
-	if (!mApp->mClientSettings.mSwipeCollectCoins ||
-		mApp->mGameScene != GameScenes::SCENE_PLAYING ||
-		mPaused || mLevelComplete || HasLevelAwardDropped() ||
-		mApp->GetDialogCount() != 0 ||
-		(mApp->mRelay && mApp->mRelay->SpectatorTarget()) ||
-		mWaterwayDragTrack >= 0 || mSpectatorGiftSlot >= 0 || mRelayAugmentPage >= 0 ||
-		y < 85)
-		return;
-	if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
-		return;
-	if ((mMenuButton && !mMenuButton->mBtnNoDraw && Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x, y)) ||
-		(mStoreButton && !mStoreButton->mBtnNoDraw && Rect(mStoreButton->mX, mStoreButton->mY, mStoreButton->mWidth, mStoreButton->mHeight).Contains(x, y)))
+	if (!CanHoverCollectCoinAt(x, y))
 		return;
 
 	Coin* aTopCoin = nullptr;
 	int aBestOrder = std::numeric_limits<int>::min();
 	for (Coin* aCoin : mCoins)
 	{
-		if (aCoin->mDead || aCoin->mIsBeingCollected || (!aCoin->IsSun() && !aCoin->IsMoney()))
+		if (aCoin->mDead || !aCoin->mVisible || aCoin->mIsBeingCollected ||
+			aCoin->mVisualOnlyNoCredit || (!aCoin->IsSun() && !aCoin->IsMoney()))
 			continue;
 		HitResult aHit{};
 		if (aCoin->MouseHitTest(x, y, &aHit) && aCoin->mRenderOrder >= aBestOrder)
@@ -6378,31 +6375,38 @@ void Board::MouseMove(int x, int y)
 	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
 		PlantStatusView::HandleBoardDetailMouseMove(*this, x, y);
+#ifndef __ANDROID__
+		TrySwipeCollectCoin(x, y);
+#endif
 		return;
 	}
-	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && !mApp->HasVisibleDialog())
 	{
 		ClearPlantInfoHover();
-		if (Chat::IsOpen() || Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
+		if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
 		{
 			mApp->SetCursor(CURSOR_POINTER);
 			return;
 		}
 		const bool hand = RelayHexOverviewUi::HandleMouseMove(*mApp, this, x, y);
 		mApp->SetCursor(hand ? CURSOR_HAND : CURSOR_POINTER);
+#ifndef __ANDROID__
+		TrySwipeCollectCoin(x, y);
+#endif
 		return;
 	}
 	PlantStatusView::HandleBoardMouseMove(*this, x, y);
+#ifndef __ANDROID__
+	TrySwipeCollectCoin(x, y);
+#endif
 	if (IsPointBlockedByTopHud(x, y))
 		return;
 #ifndef __ANDROID__
 	mInfoX = x;
 	mInfoY = y;
-	mInfoPointerValid = mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
-	if (!PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
-		TrySwipeCollectCoin(x, y);
+	mInfoPointerValid = mWidgetManager && mWidgetManager->mMouseIn && mApp->mActive && !mWidgetManager->mDownButtons;
 #endif
-	if (!mApp->mRelay || !mApp->mRelay->SpectatorTarget())
+	if (mChallenge && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
 		mChallenge->MouseMove(x, y);
 }
 
@@ -6413,7 +6417,7 @@ void Board::MouseWheel(int theDelta)
 		PlantStatusView::HandleBoardDetailMouseWheel(*this, theDelta);
 		return;
 	}
-	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0 && mWidgetManager)
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && !mApp->HasVisibleDialog() && mWidgetManager)
 	{
 		const int mx = mWidgetManager->mLastMouseX - mX;
 		const int my = mWidgetManager->mLastMouseY - mY;
@@ -6435,13 +6439,17 @@ void Board::MouseDrag(int x, int y)
 	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
 		PlantStatusView::HandleBoardDetailMouseDrag(*this, x, y);
+		if (!PlantStatusView::IsBoardDetailDragging(*this))
+			TrySwipeCollectCoin(x, y);
 		return;
 	}
 	if (PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
 		return;
-	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && !mApp->HasVisibleDialog())
 	{
 		RelayHexOverviewUi::HandleMouseDrag(*mApp, this, x, y);
+		if (!RelayHexOverviewUi::IsDragging())
+			TrySwipeCollectCoin(x, y);
 		return;
 	}
 	if (mWaterwayDragTrack >= 0 && std::abs(y - mWaterwayDragStartY) > WaterwayTracks::DragThreshold)
@@ -7054,8 +7062,14 @@ RelayCoop::Result Board::ApplyCoopBattleInput(std::string_view thePayload)
 		ReleaseWaterwayTracks(2);
 		return Result::Applied;
 	}
-	if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused ||
-		!CanInteractWithBoardButtons(false) || mLevelComplete || HasLevelAwardDropped() || IsRelayStageClear())
+	if (IsRelayStageClear())
+	{
+		if (action != InputAction::PickUp || !IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused ||
+			mLevelComplete || HasLevelAwardDropped() || mApp->HasVisibleDialog() || mBoardFadeOutCounter >= 0)
+			return Result::StalePhase;
+	}
+	else if (!IsCoopHost() || mApp->mGameScene != SCENE_PLAYING || mPaused ||
+		!CanInteractWithBoardButtons(false) || mLevelComplete || HasLevelAwardDropped())
 		return Result::StalePhase;
 
 	if (action == InputAction::GiftSun && thePayload.size() == 2)
@@ -8427,9 +8441,11 @@ Rect SpectatorResumeRect(const Board& board)
 
 int AugmentRowY(const LawnApp& app)
 {
-	const int belowTools = IMAGE_SHOVELBANK->GetHeight() + 4;
+	const int belowTools = (IMAGE_SHOVELBANK ? IMAGE_SHOVELBANK->GetHeight() : 72) + 4;
 	const auto* board = app.mBoard;
-	const int belowMenu = board ? board->GetTopHudMenuY(board->mMenuButton->mWidth) + board->mMenuButton->mHeight + 6 : 42;
+	const int belowMenu = board && board->mMenuButton
+		? board->GetTopHudMenuY(board->mMenuButton->mWidth) + board->mMenuButton->mHeight + 6
+		: 42;
 	return std::max(belowTools, belowMenu);
 }
 
@@ -8437,7 +8453,7 @@ Rect AugmentButtonRect(const LawnApp& app, const std::string& theLabel)
 {
 	const int aWidth = GetStoneButtonWidth(104, theLabel);
 	return Rect(CoopHudView::GetLayout(app).RightAnchor(BOARD_WIDTH - 2) - aWidth,
-		AugmentRowY(app), aWidth, IMAGE_BUTTON_LEFT->GetHeight());
+		AugmentRowY(app), aWidth, IMAGE_BUTTON_LEFT ? IMAGE_BUTTON_LEFT->GetHeight() : 46);
 }
 
 const RelayClient::RoomMember* RelayMemberBySeat(const RelayClient& relay, int seat)
@@ -8490,7 +8506,7 @@ bool Board::RelayAugmentsContains(LawnApp& app, int thePage, int x, int y, uint6
 
 bool Board::HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
 {
-	return mApp->GetDialogCount() == 0 && HandleRelayAugmentClick(*mApp, thePage, x, y, theClickCount, theMemberId);
+	return !mApp->HasVisibleDialog() && HandleRelayAugmentClick(*mApp, thePage, x, y, theClickCount, theMemberId);
 }
 
 bool Board::HandleRelayAugmentClick(LawnApp& app, int& thePage, int x, int y, int theClickCount, uint64_t theMemberId)
@@ -8829,7 +8845,7 @@ int Board::GetTopHudMenuY(int theWidth) const
 		if (hud && mApp->mRelay->GetRoom().coopRole == RelayCoop::Role::Solo)
 			bankRight = std::max(bankRight, CoopHudView::GetLayout(*mApp, static_cast<int>(hud->slots.size())).End() + 12);
 	}
-	return std::max(toolRight, bankRight) > x ? IMAGE_SHOVELBANK->GetHeight() + 4 : -10;
+	return std::max(toolRight, bankRight) > x ? (IMAGE_SHOVELBANK ? IMAGE_SHOVELBANK->GetHeight() : 72) + 4 : -10;
 }
 
 void Board::UpdateTopHudMenu()
@@ -8843,7 +8859,7 @@ void Board::UpdateTopHudMenu()
 
 bool Board::IsPointBlockedByTopHud(int x, int y)
 {
-	if (mApp->GetDialogCount() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
+	if (mApp->HasVisibleDialog() || mPaused || mApp->mGameScene != SCENE_PLAYING ||
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
 		mRelayAugmentPage >= 0) return true;
 	if (const auto* room = ActiveRelayRoom(); room && room->finish != RelayClient::FinishKind::None) return true;
@@ -8901,6 +8917,108 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 	}
 	return (HasNextWaveButton() && NextWaveButtonRect(*this).Contains(x, y)) ||
 		(!IsRelayScoreMode() && Rect(600, 568, 200, 32).Contains(x, y));
+}
+
+bool Board::CanHoverCollectCoinAt(int x, int y)
+{
+	// 1. Global hard-blocks: disabled setting, non-playing scene, real pause, level award/fade,
+	//    visible modal dialog, seed chooser, interactive Crazy Dave dialogue, leaving room,
+	//    spectator/observer view, non-StageClear finish, enemy hex vote, or conflicting drag.
+	if (!mApp || !mApp->mClientSettings.mSwipeCollectCoins ||
+		mApp->mGameScene != GameScenes::SCENE_PLAYING ||
+		mPaused || mTimeStopCounter > 0 || mLevelComplete || HasLevelAwardDropped() ||
+		mApp->HasVisibleDialog() ||
+		mApp->mSeedChooserScreen != nullptr ||
+		ResolveDaveInputOwner() != DaveInputOwner::None ||
+		mApp->IsLeavingRelayRoom() ||
+		mWaterwayDragTrack >= 0 || mSpectatorGiftSlot >= 0)
+		return false;
+	if (mApp->mRelay && (mApp->mRelay->SpectatorTarget() != 0 || mApp->mRelay->GetRoom().observerSeat != 0))
+		return false;
+	if (mApp->mAugmentTestActive && mTestEnemyHexVoteOpen)
+		return false;
+
+	const bool aStageClear = IsRelayStageClear();
+	if (const auto* room = ActiveRelayRoom())
+	{
+		if (room->finish != RelayClient::FinishKind::None && !aStageClear)
+			return false;
+		if (mApp->IsRelayRoomMatch() && room->finish == RelayClient::FinishKind::None &&
+			room->phase != 'P' && room->phase != 'R')
+			return false;
+	}
+	if (mApp->mRelay && !aStageClear && (mApp->mRelay->HoldsManualPause() || mApp->mRelay->BlocksBattle()))
+		return false;
+
+	// 2. Local visible HUD rects always active in SCENE_PLAYING (including StageClear).
+	if (mMenuButton && !mMenuButton->mBtnNoDraw &&
+		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY))
+		return false;
+	if (mStoreButton && !mStoreButton->mBtnNoDraw &&
+		Rect(mStoreButton->mX, mStoreButton->mY, mStoreButton->mWidth, mStoreButton->mHeight).Contains(x, y))
+		return false;
+	if (mSeedBank && mSeedBank->mVisible && mSeedBank->ContainsPoint(x, y))
+		return false;
+	if (mShowShovel && (GetShovelButtonRect().Contains(x, y) ||
+		(HasSuperGlove() && GetSuperGloveButtonRect().Contains(x, y))))
+		return false;
+
+	// 3. StageClear tomb (Race 5s / Score 3.5s) is 100% click-through; battle overlays below are not drawn.
+	if (aStageClear)
+		return true;
+
+	// 4. Local visible-rect blocking for non-paused overlays, panels, drawers, and interactive HUD buttons.
+	if (PlantStatusView::IsPointInBoardDetailPanel(*this, x, y))
+		return false;
+	if (PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
+		return false;
+	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 &&
+		RelayHexOverviewUi::ContainsPoint(*mApp, this, x, y))
+		return false;
+	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
+		return false;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
+		RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+	{
+		const auto& room = mApp->mRelay->GetRoom();
+		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+		kvCtx.hasSpectateBanner = false;
+		const auto placement = room.phase == 'P'
+			? RelayKickVoteUi::Placement::PlayingModal
+			: RelayKickVoteUi::Placement::BoardTopBar;
+		if (RelayKickVoteUi::Contains(room, mApp->mRelay->GetKickVote(), placement, x + mX, y + mY, kvCtx))
+			return false;
+	}
+	if (HasBattleAugmentButton() && mRelayAugmentPage < 0 && RelayAugmentsContains(-1, x, y))
+		return false;
+	if (HasAugmentTestControls() && !mApp->mAugmentTestButtonHidden && AugmentTestButtonRect(*mApp).Contains(x, y))
+		return false;
+	if (const auto* relay = mApp->mRelay.get())
+	{
+		if (HitRelayPortrait(*this, *relay, x, y) >= 0)
+			return false;
+#if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
+		if (const auto* member = OpenSupportGiftMember(*relay, mRelaySupportMember))
+		{
+			auto rect = SpectatorSupportGiftRect(*this, *relay, member->seat);
+			if (relay->IsInScorePrep()) rect.mHeight += 18;
+			if (rect.Contains(x, y))
+				return false;
+		}
+#endif
+	}
+	if (IsRelayScoreMode())
+	{
+		const auto d = BattleDock(*this);
+		if (d.tab.Contains(x, y) || (mScoreDockSlideT < 1.0f && d.dock.Contains(x, y)) ||
+			(!IsRelayScorePrep() && !IsRelayScoreEndless() && mScoreRushUnlocked && mScoreRushWindowMs > 0 &&
+				mCurrentWave > 0 && mCurrentWave < mNumWaves && d.wave.Contains(x, y)))
+			return false;
+	}
+	if (HasNextWaveButton() && NextWaveButtonRect(*this).Contains(x, y))
+		return false;
+
+	return true;
 }
 
 Board::SpectatorGiftBankLayout Board::ComputeSpectatorGiftBankLayout(const Rect& safe, const Rect& chatEntry,
@@ -9516,7 +9634,7 @@ bool Board::CanInteractWithBoardButtons(bool theCheckLocalCursor)
 	if (mBoardFadeOutCounter >= 0)
 		return false;
 
-	if (mPaused || mApp->GetDialogCount() > 0)
+	if (mPaused || mApp->HasVisibleDialog())
 		return false;
 
 	if (theCheckLocalCursor && mCursorObject->mCursorType != CursorType::CURSOR_TYPE_NORMAL &&
@@ -12029,6 +12147,7 @@ bool Board::CanAcidRainHitPlant(Plant* thePlant)
 bool Board::CanAcidRainHitZombie(Zombie* theZombie)
 {
 	if (!theZombie || !theZombie->IsOnBoard() || theZombie->IsDeadOrDying() ||
+		theZombie->IsVaseDropTarget() || theZombie->mIsBlindBox ||
 		theZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(ZombieGetID(theZombie))))
 		return false;
@@ -14325,7 +14444,9 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	}
 	if (EgyptSandstormSystem::HasLooseVisuals(*this))
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
-	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)))
+	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
+	const bool aLegacySnow = aSnow && !Weather::Enabled(*this);
+	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)) || aLegacySnow)
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
 	}
@@ -14360,26 +14481,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
 	}
 	auto aLightningOverlay = aRenderList.end();
-	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
 	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)))
 	{
 		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
 		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [](const RenderItem& item) {
-			switch (item.mRenderObjectType)
-			{
-			case RenderObjectType::RENDER_ITEM_HEALTH_BARS:
-				return false;
-			case RenderObjectType::RENDER_ITEM_COIN:
-				return item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
-			case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
-			case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
-			case RenderObjectType::RENDER_ITEM_COIN_BANK:
-			case RenderObjectType::RENDER_ITEM_TOP_UI:
-			case RenderObjectType::RENDER_ITEM_SCREEN_FADE:
-				return false;
-			default:
-				return true;
-			}
+			const bool isUncollectedSun = item.mRenderObjectType == RenderObjectType::RENDER_ITEM_COIN &&
+				item.mCoin && item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
+			return IsRenderItemBeforeLightningOverlay(item.mRenderObjectType, isUncollectedSun);
 		});
 	}
 #if PVZ_PERF_PROBE
@@ -14617,10 +14725,6 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	for (auto it = aRenderList.begin(); it != aRenderList.end(); ++it)
 	{
 		RenderItem& aRenderItem = *it;
-		if (it == aLightningOverlay && aSnow && !Weather::Enabled(*this))
-		{
-			LawnEnvironment::DrawSnowfall(g, SnowVisual());
-		}
 		if (it == aLightningOverlay && aDarkAlpha >= 0)
 		{
 			DrawIceBlasts(g);
@@ -15001,6 +15105,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 						Weather::Dome(*mApp, g, plant->mX, plant->mY, mMainCounter % 36000);
 			if (Weather::Precipitation(Weather::Current(*this)))
 				Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth);
+			if (aLegacySnow)
+				LawnEnvironment::DrawSnowfall(g, SnowVisual());
 			break;
 		}
 
@@ -15991,13 +16097,73 @@ std::vector<BattleHud::PlantCell> Board::CollectPlantHud()
 	return cells;
 }
 
+bool Board::IsRenderItemBeforeLightningOverlay(RenderObjectType theType, bool theIsUncollectedSun)
+{
+	switch (theType)
+	{
+	case RenderObjectType::RENDER_ITEM_COIN:
+		return theIsUncollectedSun;
+	case RenderObjectType::RENDER_ITEM_CURSOR_PREVIEW:
+	case RenderObjectType::RENDER_ITEM_BOTTOM_UI:
+	case RenderObjectType::RENDER_ITEM_COIN_BANK:
+	case RenderObjectType::RENDER_ITEM_TOP_UI:
+	case RenderObjectType::RENDER_ITEM_SCREEN_FADE:
+		return false;
+	default:
+		return true;
+	}
+}
+
+bool Board::IsPointInFog(float theX, float theY)
+{
+	const auto fog = FogVisual();
+	if (!fog.left)
+		return false;
+	return LawnEnvironment::IsPointInFog(fog, mGridCelFog, mApp && mApp->Is3DAccelerated(), theX, theY);
+}
+
+bool Board::IsPointInLightningDarkness(float theX, float theY, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights) const
+{
+	return LawnEnvironment::IsPointInLightningDarkness(theX, theY, theDarkAlpha, theLights);
+}
+
+bool Board::IsCellOccluded(int theCol, int theRow, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights)
+{
+	const float cx = static_cast<float>(GridToPixelX(theCol, theRow) + LAWN_TILE_WIDTH / 2);
+	const float cy = static_cast<float>(GridToPixelY(theCol, theRow) + 45);
+	return IsPointInFog(cx, cy) || IsPointInLightningDarkness(cx, cy, theDarkAlpha, theLights);
+}
+
+bool Board::IsZombieHudOccluded(Zombie* theZombie, int theDarkAlpha,
+	std::span<const LawnEnvironment::LightSource> theLights)
+{
+	if (!theZombie)
+		return true;
+	const bool prototype = theZombie->IsPrototypePuppeteerUnit();
+	const bool bush = IsWidescreenBushActiveForRow(theZombie->mRow) && theZombie->mPosX > WidescreenBush::kHudSuppressX;
+	const float altitude = prototype ? -theZombie->GetPrototypeStageLift() : 0.0f;
+	const float visualX = theZombie->mPosX + theZombie->GetKnockbackDrawOffset();
+	const float visualY = theZombie->mPosY + SnowSlideOffset(theZombie);
+	const float cx = visualX + 44.0f;
+	const float cy = visualY - altitude + 55.0f;
+	return !PuppeteerVisuals::Visible(altitude, IsPointInFog(cx, cy),
+		IsPointInLightningDarkness(cx, cy, theDarkAlpha, theLights),
+		bush, static_cast<float>(theZombie->GetWidescreenSpawnFadeAlpha()));
+}
+
 void Board::DrawPlantGridHUD(Graphics* g, const Point& theMouse, bool theCanShowValue)
 {
 	const bool aAlwaysShowFull = mApp->mClientSettings.mAlwaysShowFullHpBars;
+	const int aDarkAlpha = RelayLightningDarkAlpha();
+	const auto aLights = aDarkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
 	for (const auto& aSlot : CollectPlantHud())
 	{
 		const auto& [aRow, aCol, aCellBounds, frame, aAllFull, carrier, pumpkin, main,
 			aTracks, aTrackCount, aElems, aElemCount] = aSlot;
+		if (IsCellOccluded(aCol, aRow, aDarkAlpha, aLights))
+			continue;
 		const int aFrameX = frame.mX, aFrameY = frame.mY, aFrameW = frame.mWidth;
 		const int aInnerW = aFrameW - 2;
 		const bool aHovered = (theCanShowValue && aCellBounds.Contains(theMouse.mX, theMouse.mY)) ||
@@ -16030,18 +16196,6 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 
 	const Rect aLawnRect(0, 0, mWidth, mHeight);
 	const bool aHasFinalExecution = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE);
-	const auto fog = FogVisual();
-	const auto obscured = [&](int x, int y) {
-		if (!fog.left)
-			return false;
-		const bool accelerated = mApp->Is3DAccelerated();
-		const float first = LawnEnvironment::FogColumnX(fog, fog.left, accelerated);
-		if (x < first)
-			return false;
-		const int col = std::min(MAX_GRID_SIZE_X - 1, fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
-		const int row = std::clamp((y - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
-		return mGridCelFog[col][row] > 0;
-	};
 
 	const int darkAlpha = RelayLightningDarkAlpha();
 	const auto lights = darkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
@@ -16054,16 +16208,12 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		{
 			continue;
 		}
+		if (IsZombieHudOccluded(aZombie, darkAlpha, lights))
+			continue;
 		const bool prototype = aZombie->IsPrototypePuppeteerUnit();
-		const bool bush = IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX;
 		const float altitude = prototype ? -aZombie->GetPrototypeStageLift() : 0.0f;
 		const float visualX = aZombie->mPosX + aZombie->GetKnockbackDrawOffset();
 		const float visualY = aZombie->mPosY + SnowSlideOffset(aZombie);
-		const float cx = visualX + 44, cy = visualY - altitude + 55;
-		if (!PuppeteerVisuals::Visible(altitude, prototype && obscured(int(cx), int(cy)),
-			prototype && PuppeteerVisuals::InDarkness(cx, cy, darkAlpha, lights),
-			bush, aZombie->GetWidescreenSpawnFadeAlpha()))
-			continue;
 		const auto* st = prototype ? PuppeteerSideTable::TryGet(*aZombie) : nullptr;
 		if (prototype && (!st || st->departureReady || aZombie->IsPrototypeTransit()))
 			continue;
@@ -16194,7 +16344,10 @@ void Board::DrawZombieHUD(Graphics* g, const Point& theMouse, bool theCanShowVal
 		}
 
 		const Rect aHudHitRect(aFrameX, aTopSlotY, aFrameW, aFrameBottomY - aTopSlotY);
-		if (aShowElemTip && theCanShowValue && !obscured(aCenterX, aBounds.mY + aBounds.mHeight / 2) &&
+		const float aHoverY = static_cast<float>(aBounds.mY + aBounds.mHeight / 2);
+		if (aShowElemTip && theCanShowValue &&
+			!IsPointInFog(static_cast<float>(aCenterX), aHoverY) &&
+			!IsPointInLightningDarkness(static_cast<float>(aCenterX), aHoverY, darkAlpha, lights) &&
 			(aBounds.Contains(theMouse.mX, theMouse.mY) || aHudHitRect.Contains(theMouse.mX, theMouse.mY)))
 		{
 			mDockedPlantHud.Clear();
@@ -16255,6 +16408,8 @@ void Board::DrawHealthBars(Graphics* g)
 		const bool aShowHealthBars = mApp->mClientSettings.mShowHealthBars;
 		const bool aShowElements = mApp->mClientSettings.mShowElementAndTooltip;
 		const bool aReducedFx = mApp->mClientSettings.mReduceHighWaveEffects;
+		const int aCcDarkAlpha = RelayLightningDarkAlpha();
+		const auto aCcLights = aCcDarkAlpha >= 180 ? LightningLightCenters() : std::vector<LawnEnvironment::LightSource>{};
 		for (Zombie* aZombie : mZombies)
 		{
 			if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
@@ -16262,9 +16417,7 @@ void Board::DrawHealthBars(Graphics* g)
 				aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
 				aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
 				continue;
-			if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
-				continue;
-			if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
+			if (IsZombieHudOccluded(aZombie, aCcDarkAlpha, aCcLights))
 				continue;
 			if (!ZombieCcImmunitySideTable::TryGet(*aZombie))
 				continue;
@@ -16314,7 +16467,7 @@ void Board::DrawHealthBars(Graphics* g)
 			ZombieCcImmunitySideTable::DrawZombieOverlay(&aGraphics, *aZombie,
 				aShieldCx, aShieldCy, aBurstCx, aBurstCy, mMainCounter, aReducedFx);
 		}
-		ZombieCcImmunitySideTable::DrawBoardPopups(&aGraphics, *this);
+		ZombieCcImmunitySideTable::DrawBoardPopups(&aGraphics, *this, aCcDarkAlpha, aCcLights);
 	}
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
@@ -19867,12 +20020,18 @@ void Board::UpdateSnowSkating()
 void Board::ApplySnowPulse(bool aPulse, bool aDamagePulse)
 {
 	const auto aWarm = aPulse ? SnowWarmCells() : std::vector<Sexy::Point>{};
-	if (aPulse && !Weather::Enabled(*this))
+	if (aPulse)
 	{
-		const int aBuildup = ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
-		for (auto* aZombie : mZombies)
-			if (aZombie->mElement.state == ElementState::Idle && aZombie->EffectedByDamage(127U))
-				aZombie->AddElement(ElementType::Ice, aBuildup, SEED_NONE, -1, false, true);
+		const int aBuildup = Weather::Enabled(*this)
+			? ActiveGameConfig::Int("weather_system.snow.freeze_buildup_percent", 15, 0, 100)
+			: ActiveGameConfig::Int("stage_mutators.snow_skating.zombieIceBuildupPercent", 20, 0, 100);
+		if (aBuildup > 0)
+		{
+			for (auto* aZombie : mZombies)
+				if (aZombie->mElement.state == ElementState::Idle && !aZombie->mIsBlindBox &&
+					aZombie->EffectedByDamage(127U))
+					aZombie->AddElement(ElementType::Ice, aBuildup, SEED_NONE, -1, false, true);
+		}
 	}
 	for (auto* aPlant : mPlants)
 	{
@@ -20505,7 +20664,7 @@ void Board::Draw(Graphics* g)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
 		if (HasBattleAugmentButton() && mRelayAugmentPage >= 0)
 		{
-			const bool aCanHover = mApp->mActive && mWidgetManager->mMouseIn && mApp->GetDialogCount() == 0;
+			const bool aCanHover = mApp->mActive && mWidgetManager->mMouseIn && !mApp->HasVisibleDialog();
 			RelayHexOverviewUi::Draw(*mApp, this, g,
 				aCanHover ? (mWidgetManager->mLastMouseX - mX) : -9999,
 				aCanHover ? (mWidgetManager->mLastMouseY - mY) : -9999);

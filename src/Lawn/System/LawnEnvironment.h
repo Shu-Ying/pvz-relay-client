@@ -99,6 +99,38 @@ struct LightSource
 };
 
 int FogMaxAlpha(int column, int left);
+inline bool FogCellAt(const Fog& fog, bool accelerated, float x, float y, int& outCol, int& outRow)
+{
+    if (!fog.left)
+        return false;
+    const float first = FogColumnX(fog, fog.left, accelerated);
+    if (x < first)
+        return false;
+    outCol = std::min(MAX_GRID_SIZE_X - 1, fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
+    outRow = std::clamp((static_cast<int>(y) - FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
+    return true;
+}
+
+inline bool IsPointInFog(const Fog& fog, const FogGrid& grid, bool accelerated, float x, float y)
+{
+    int col = 0, row = 0;
+    return FogCellAt(fog, accelerated, x, y, col, row) && grid[col][row] > 0;
+}
+
+inline bool IsPointInLightningDarkness(float x, float y, int darkAlpha, std::span<const LightSource> lights)
+{
+    if (darkAlpha < 180)
+        return false;
+    for (const auto& light : lights)
+    {
+        const float dx = x - static_cast<float>(light.x);
+        const float dy = y - static_cast<float>(light.y);
+        if (dx * dx + dy * dy <= static_cast<float>(light.radiusPx) * static_cast<float>(light.radiusPx))
+            return false;
+    }
+    return true;
+}
+
 void ClearFogAroundPlant(FogGrid& grid, const Fog& fog, SeedType seed, int column, int row, int bonus, int amount);
 void DrawFog(Sexy::Graphics* g, const Fog& fog, const FogGrid& grid, const FogLooks& looks, bool accelerated);
 void DrawAcidRain(Sexy::Graphics* g, const Rain& rain, RainLayer layer);

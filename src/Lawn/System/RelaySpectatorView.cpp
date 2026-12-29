@@ -4013,16 +4013,10 @@ void DrawRemoteHudHover(
         return;
 
     const Point mouse(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY);
-    const auto obscured = [&](int x, int y) {
-        if (!environment.fog.left)
-            return false;
-        const bool accelerated = app.Is3DAccelerated();
-        const float first = LawnEnvironment::FogColumnX(environment.fog, environment.fog.left, accelerated);
-        if (x < first)
-            return false;
-        const int col = std::min(MAX_GRID_SIZE_X - 1, environment.fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
-        const int row = std::clamp((y - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
-        return environment.fogGrid[col][row] > 0;
+    const bool accelerated = app.Is3DAccelerated();
+    const auto occluded = [&](float x, float y) {
+        return LawnEnvironment::IsPointInFog(environment.fog, environment.fogGrid, accelerated, x, y) ||
+            LawnEnvironment::IsPointInLightningDarkness(x, y, environment.darkAlpha, environment.lights);
     };
 
     BattleHud::HoverTooltipState tip;
@@ -4036,8 +4030,8 @@ void DrawRemoteHudHover(
             std::max(1, (item.hoverFrameRect.mY + item.hoverFrameRect.mHeight) - item.hoverTopSlotY));
         if (!item.hoverHitRect.Contains(mouse.mX, mouse.mY) && !hudHitRect.Contains(mouse.mX, mouse.mY))
             continue;
-        if (!isPlant && obscured(item.hoverHitRect.mX + item.hoverHitRect.mWidth / 2,
-            item.hoverHitRect.mY + item.hoverHitRect.mHeight / 2))
+        if (occluded(static_cast<float>(item.hoverHitRect.mX + item.hoverHitRect.mWidth / 2),
+            static_cast<float>(item.hoverHitRect.mY + item.hoverHitRect.mHeight / 2)))
             continue;
         tip.Clear();
         tip.active = true;
@@ -4747,11 +4741,12 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         }
     };
     const auto aboveWeather = [&](const Drawable& item) {
-        return item.aboveLightning || (snow && (item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::ShockIcon));
+        return item.aboveLightning;
     };
     const auto isDeferredSpectatorHud = [](const Drawable& item) {
         return item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::FreeCard;
     };
+    const bool deferHud = useFullLightmap || snow || rainVis.shade > 0;
     std::vector<size_t> deferredHudItems;
     if (!fullyDark)
     {
@@ -4760,7 +4755,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
             const auto& item = items[idx];
             if (weather && aboveWeather(item))
                 continue;
-            if (useFullLightmap && isDeferredSpectatorHud(item))
+            if (deferHud && isDeferredSpectatorHud(item))
             {
                 deferredHudItems.push_back(idx);
                 continue;
@@ -4777,9 +4772,16 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         else
             remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
     }
+    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), snapshot.frame->items, panoramic, false);
+    if (snow)
+    {
+        auto snowVis = *snow;
+        snowVis.reducedEffects = reduceEffectsSpectator;
+        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
+    }
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     for (const size_t idx : deferredHudItems)
         drawItem(items[idx], false);
-    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), snapshot.frame->items, panoramic, false);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
     if (lightning && environment.friendlyIce)
@@ -4787,12 +4789,6 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     if (lightning)
         environment.battle.Draw(&lawn);
     LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha, environment.lights);
-    if (snow)
-    {
-        auto snowVis = *snow;
-        snowVis.reducedEffects = reduceEffectsSpectator;
-        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
-    }
     if (weather)
         for (const auto& item : snapshot.frame->items)
             if (aboveWeather(item))
@@ -4801,7 +4797,6 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     if (environment.fullPool)
     {
         if (board)
@@ -5101,12 +5096,13 @@ void DrawRenderDataFrame(
     };
 
     const auto aboveWeather = [&](const Drawable& item) {
-        return item.aboveLightning || (snow && (item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::ShockIcon));
+        return item.aboveLightning;
     };
     const auto isDeferredCoopHud = [](const Drawable& item) {
         return item.kind == Kind::Meter || item.kind == Kind::DualMeter || item.kind == Kind::FreeCard ||
             item.kind == Kind::ShockIcon || item.kind == Kind::DeathMark;
     };
+    const bool deferHud = useFullLightmap || snow || rainVis.shade > 0;
     std::vector<size_t> deferredHudItems;
     if (!fullyDark)
     {
@@ -5115,7 +5111,7 @@ void DrawRenderDataFrame(
             const auto& item = items[idx];
             if (weather && aboveWeather(item))
                 continue;
-            if (useFullLightmap && isDeferredCoopHud(item))
+            if (deferHud && isDeferredCoopHud(item))
             {
                 deferredHudItems.push_back(idx);
                 continue;
@@ -5132,9 +5128,16 @@ void DrawRenderDataFrame(
         else
             remoteLighting.DrawAdditiveGlows(&lawn, 1.0f);
     }
+    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), items, panoramic, intro);
+    if (snow)
+    {
+        auto snowVis = *snow;
+        snowVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
+        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
+    }
+    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     for (const size_t idx : deferredHudItems)
         drawItem(items[idx], false);
-    DrawRemoteWidescreenBush(app, lawn, scene, environment.fullPool, static_cast<bool>(snow), items, panoramic, intro);
     if (fog && (scene == BACKGROUND_4_FOG || LoadSceneBackground(BACKGROUND_4_FOG)))
         LawnEnvironment::DrawFog(&lawn, environment.fog, environment.fogGrid, environment.fogLooks, app.Is3DAccelerated());
     if (lightning && app.mBoard)
@@ -5144,12 +5147,6 @@ void DrawRenderDataFrame(
     if (lightning)
         environment.battle.Draw(&lawn);
     LawnEnvironment::DrawLightning(&lawn, environment.darkAlpha, environment.lights);
-    if (snow)
-    {
-        auto snowVis = *snow;
-        snowVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
-        LawnEnvironment::DrawSnowfall(&lawn, snowVis);
-    }
     if (weather)
         for (const auto& item : items)
             if (aboveWeather(item))
@@ -5158,7 +5155,6 @@ void DrawRenderDataFrame(
         Board::DrawIceBlasts(&lawn, environment.friendlyIce->blasts);
     if (!lightning)
         environment.battle.Draw(&lawn);
-    LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
     Board::DrawDriftwoodVisuals(app, &lawn, environment.driftwood, gRendererCache.driftwoodArt);
     DrawRemoteHudHover(app, lawn, environment, items, intro);
 

@@ -40,9 +40,13 @@ static constexpr ButtonColorScheme gGameButtonColors{
 
 int GetStoneButtonWidth(int theMinimumWidth, const std::string& theLabel)
 {
+	if (!Sexy::IMAGE_BUTTON_LEFT || !Sexy::IMAGE_BUTTON_RIGHT || !Sexy::IMAGE_BUTTON_MIDDLE)
+		return theMinimumWidth;
 	const int aCapWidth = Sexy::IMAGE_BUTTON_LEFT->mWidth + Sexy::IMAGE_BUTTON_RIGHT->mWidth;
-	const int aTileWidth = Sexy::IMAGE_BUTTON_MIDDLE->mWidth;
-	const int aLabelWidth = Sexy::FONT_DWARVENTODCRAFT18GREENINSET->StringWidth(theLabel);
+	const int aTileWidth = std::max(1, Sexy::IMAGE_BUTTON_MIDDLE->mWidth);
+	const int aLabelWidth = Sexy::FONT_DWARVENTODCRAFT18GREENINSET
+		? Sexy::FONT_DWARVENTODCRAFT18GREENINSET->StringWidth(theLabel)
+		: static_cast<int>(theLabel.size()) * 9;
 	const int aRequiredWidth = std::max({theMinimumWidth, aCapWidth, aLabelWidth + 24});
 	return aCapWidth + (aRequiredWidth - aCapWidth + aTileWidth - 1) / aTileWidth * aTileWidth;
 }

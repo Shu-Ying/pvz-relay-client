@@ -9,14 +9,7 @@ namespace PuppeteerVisuals
 {
 inline bool InDarkness(float x, float y, int alpha, std::span<const LawnEnvironment::LightSource> lights)
 {
-	if (alpha < 180) return false;
-	for (const auto& light : lights)
-	{
-		const float dx = x - light.x, dy = y - light.y;
-		if (dx * dx + dy * dy <= float(light.radiusPx) * light.radiusPx)
-			return false;
-	}
-	return true;
+	return LawnEnvironment::IsPointInLightningDarkness(x, y, alpha, lights);
 }
 
 struct HudLayers

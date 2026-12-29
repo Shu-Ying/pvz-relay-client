@@ -11,6 +11,7 @@
 #include "Lawn/Board.h"
 #include "Lawn/Challenge.h"
 #include "Lawn/Plant.h"
+#include "Lawn/SeedPacket.h"
 #include "Lawn/Zombie.h"
 #include "Lawn/Projectile.h"
 #include "Lawn/Coin.h"
@@ -20,6 +21,7 @@
 #include "Lawn/System/EnemyHex.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/WeatherOverlaySystem.h"
 #include "Lawn/System/ZombieCcImmunitySideTable.h"
 #include "LawnApp.h"
 #include "Resources.h"
@@ -766,6 +768,87 @@ void TestHeavyTenacityActiveIceWindowDuringImmunity(LawnApp& app)
 	app.mAugmentTest.enemyHexes.fill(false);
 	app.mAugmentTestActive = false;
 }
+
+void TestSnowIntegrationAndHudPopupOcclusion(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	app.mGameMode = GAMEMODE_ADVENTURE;
+	app.mAugmentTest.stage = AugmentTestStage::LightningNight;
+	app.mAugmentTest.enemyHexes.fill(false);
+	TestBoard tb(app);
+	tb.board.mBackground = BACKGROUND_2_NIGHT;
+	tb.board.mSeedBank->mNumPackets = 0;
+
+	// Cycle Clear -> Rain -> AcidRain -> LightSnow -> HeavySnow
+	Weather::Cycle(tb.board);
+	Weather::Cycle(tb.board);
+	Weather::Cycle(tb.board);
+	Weather::Cycle(tb.board);
+	CHECK(Weather::Current(tb.board) == Weather::Kind::HeavySnow);
+
+	auto& z = tb.AddZombie(ZOMBIE_NORMAL, 5000);
+	z.mPosX = 680.0f;
+	z.mPosY = 280.0f;
+	z.mX = 680;
+	z.mY = 280;
+	z.mRow = 2;
+
+	// Trigger CC immunity (8s = 800 ticks).
+	z.mPlantStunTimer = 900;
+	for (int i = 0; i < 800; ++i)
+		StepCcTick(z);
+	CHECK(ZombieCcImmunitySideTable::IsImmune(z));
+
+	// Clear initial trigger popup & cooldown.
+	for (int i = 0; i < 95; ++i)
+	{
+		StepCcTick(z);
+		ZombieCcImmunitySideTable::TickBoardPopups(tb.board);
+	}
+	CHECK(ZombieCcImmunitySideTable::BoardPopupCount(&tb.board) == 0);
+
+	// 7 HeavySnow pulses fill Ice to 100%: Active Ice is entered (enabling Melt), hard freeze is blocked,
+	// and an "Immune" popup is spawned.
+	for (int pulse = 0; pulse < 7; ++pulse)
+		tb.board.ApplySnowPulse(true, false);
+	CHECK(z.mElement.IsActive(ElementType::Ice));
+	CHECK(z.mIceTrapCounter == 0);
+	CHECK(ZombieCcImmunitySideTable::BoardPopupCount(&tb.board) == 1);
+
+	// Popup occlusion checks: dark zone (255, no lights) -> occluded; inside light circle -> visible;
+	// lightning flash (darkAlpha = 0) -> visible; fogged cell -> occluded.
+	ZombieCcImmunitySideTable::Popup pop{};
+	pop.bodyX = z.mPosX + 44.0f;
+	pop.bodyY = z.mPosY + 55.0f;
+	pop.row = z.mRow;
+	pop.zombieId = static_cast<uint32_t>(tb.board.ZombieGetID(&z));
+
+	std::vector<LawnEnvironment::LightSource> noLights;
+	CHECK(ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, 255, noLights));
+	CHECK(!ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, 0, noLights));
+
+	std::vector<LawnEnvironment::LightSource> nearLight{{680, 280, 320}};
+	CHECK(!ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, 255, nearLight));
+
+	// Fog occlusion check
+	app.mAugmentTest.stage = AugmentTestStage::Standard;
+	Weather::Cycle(tb.board); // HeavySnow -> Fog
+	CHECK(tb.board.StageHasFog());
+	tb.board.mFogOffset = 0.0f;
+	for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
+		for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)
+			tb.board.mGridCelFog[c][r] = 255;
+	CHECK(ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, -1, noLights));
+	for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
+		for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)
+			tb.board.mGridCelFog[c][r] = 0;
+	CHECK(!ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, -1, noLights));
+
+	tb.board.mZombies.DataArrayFreeAll();
+	ZombieCcImmunitySideTable::ClearBoard(&tb.board);
+	app.mAugmentTest.stage = AugmentTestStage::Standard;
+	app.mAugmentTestActive = false;
+}
 } // namespace
 
 int main()
@@ -800,6 +883,8 @@ int main()
 	std::puts("TestRealUpdatePlayingHitIceTrapAndAftershockPreserved passed");
 	TestHeavyTenacityActiveIceWindowDuringImmunity(*app);
 	std::puts("TestHeavyTenacityActiveIceWindowDuringImmunity passed");
+	TestSnowIntegrationAndHudPopupOcclusion(*app);
+	std::puts("TestSnowIntegrationAndHudPopupOcclusion passed");
 
 	app->mPlayerInfo = nullptr;
 	Sexy::IMAGE_SEEDBANK = nullptr;

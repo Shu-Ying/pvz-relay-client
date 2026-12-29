@@ -31,6 +31,7 @@
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
 #include "../Widget/SeedChooserScreen.h"
+#include "../Widget/CoopHudView.h"
 #include "../Widget/CoopStageWidget.h"
 #include "graphics/GLInterface.h"
 #include "widget/Dialog.h"
@@ -1529,7 +1530,10 @@ struct RelayClient::State
 				if (ack.result == Result::Applied)
 					ack.version = ++coop.stateVersion;
 			}
-			else if (header.kind == Kind::InputCmd && header.phase == Phase::Playing && board)
+			else if (header.kind == Kind::InputCmd && board &&
+				(header.phase == Phase::Playing ||
+				 (header.phase == Phase::Settling && room.finish == FinishKind::StageClear &&
+				  !payload.empty() && static_cast<InputAction>(payload[0]) == InputAction::PickUp)))
 			{
 				ack.result = board->ApplyCoopBattleInput(payload);
 				if (ack.result == Result::Applied)
@@ -8771,6 +8775,16 @@ const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlan
 	return mState->spectator.syncV2SpecPlantStatuses;
 }
 
+bool RelayClient::IsSyncV2SpectatorCellOccluded(int col, int row, bool accelerated) const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (mState->spectator.pendingTarget < 1 || mState->spectator.pendingTarget > 4)
+		return false;
+	const auto seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	const auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
+	return rep.IsCellOccluded(col, row, accelerated);
+}
+
 std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlots() const
 {
 	std::vector<SpectatorSeedSlot> out;
@@ -8821,6 +8835,12 @@ int RelayClient::SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>
 const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2CoopPlantStatuses() const
 {
 	return mState->spectator.syncV2CoopPlantStatuses;
+}
+
+bool RelayClient::IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	return mState->coop.battle.IsCellOccluded(col, row, accelerated);
 }
 
 uint32_t RelayClient::SyncV2CoopBoardTick() const
@@ -11532,6 +11552,222 @@ bool RelayClient::RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::s
 		if (!board.HandleRelaySpectatorClick(x, y, 1, -1)) return fail("Failed to press rolled card");
 		board.MouseUp(x, y, 1);
 		if (app.mRelay->mState->pending.size() != 1) return fail("Fresh P1 click should send the rolled card");
+
+		// E) StageClear & UI overlay hover-collect regression (1P host + 2P CoopStageWidget):
+		{
+			struct MuteGuard
+			{
+				LawnApp& app;
+				bool prevMute;
+				bool prevSwipe;
+				explicit MuteGuard(LawnApp& a)
+					: app(a), prevMute(a.mMuteSoundsForCutscene), prevSwipe(a.mClientSettings.mSwipeCollectCoins)
+				{
+					app.mMuteSoundsForCutscene = true;
+					app.mClientSettings.mSwipeCollectCoins = true;
+				}
+				~MuteGuard()
+				{
+					app.mMuteSoundsForCutscene = prevMute;
+					app.mClientSettings.mSwipeCollectCoins = prevSwipe;
+				}
+			} muteGuard(app);
+
+			auto& st = *app.mRelay->mState;
+			st.room.members[0].coopPartner->takeover = false;
+			st.spectator.display.reset();
+			st.spectator.pendingTarget = 0;
+			st.spectator.activeTarget = 0;
+			st.room.observerSeat = 0;
+			st.room.coopRole = Role::P1;
+			st.coop.role = Role::P1;
+			st.coop.phase = Phase::Settling;
+			st.room.gameMode = GameMode::Race;
+			st.room.phase = 'F';
+			st.room.finish = FinishKind::StageClear;
+			st.coop.pause = {};
+			st.paused = false;
+			st.manual = false;
+			app.mRelayMatchId = st.room.match;
+			app.mGameScene = SCENE_PLAYING;
+			board.mPaused = false;
+			board.mLevelComplete = false;
+			board.mLevelAwardSpawned = false;
+			board.mBoardFadeOutCounter = -1;
+			board.mSeedBank->mNumPackets = 0;
+			board.mCoins.DataArrayFreeAll();
+
+			auto makeTestCoin = [&](CoinType type, float x, float y) -> Coin* {
+				auto* c = board.mCoins.DataArrayAlloc();
+				c->mApp = &app;
+				c->mBoard = &board;
+				c->mType = type;
+				c->mCoinMotion = COIN_MOTION_COIN;
+				c->mPosX = x;
+				c->mPosY = y;
+				c->mWidth = 78;
+				c->mHeight = 78;
+				c->mScale = 1.0f;
+				c->mVisible = true;
+				c->mDead = false;
+				c->mIsBeingCollected = false;
+				c->mAttachmentID = ATTACHMENTID_NULL;
+				return c;
+			};
+
+			auto* cSun = makeTestCoin(COIN_SUN, 360.0f, 200.0f);
+			auto* cVisual = makeTestCoin(COIN_GOLD, 300.0f, 200.0f);
+			cVisual->mVisualOnlyNoCredit = true;
+			auto* cBag = makeTestCoin(COIN_AWARD_MONEY_BAG, 420.0f, 400.0f);
+			cBag->mIsRelayVariantMoneyBag = true;
+			auto* cDrop = makeTestCoin(COIN_USABLE_SEED_PACKET, 240.0f, 260.0f);
+			cDrop->mUsableSeedType = SEED_PEASHOOTER;
+
+			const auto hotspots = board.CoopHotspots();
+			if (hotspots.size() != 1 || hotspots[0].action != InputAction::PickUp ||
+				hotspots[0].netId != board.mCoins.DataArrayGetID(cSun))
+				return fail("1P CoopHotspots during StageClear must emit only PickUp for normal sun/coins");
+
+			std::string pickup(5, 0);
+			pickup[0] = static_cast<char>(InputAction::PickUp);
+			const uint32_t sunId = static_cast<uint32_t>(board.mCoins.DataArrayGetID(cSun));
+			std::memcpy(pickup.data() + 1, &sunId, sizeof(sunId));
+			if (board.ApplyCoopBattleInput(pickup) != Result::Applied || !cSun->mIsBeingCollected)
+				return fail("1P ApplyCoopBattleInput rejected PickUp during StageClear");
+			std::string lockCart{static_cast<char>(InputAction::LockCart), 0};
+			if (board.ApplyCoopBattleInput(lockCart) != Result::StalePhase)
+				return fail("1P ApplyCoopBattleInput allowed non-PickUp action during StageClear");
+
+			// 1P non-paused KickVote: Score Prep BoardTopBar & Race Playing PlayingModal block locally, allow exposed lawn.
+			st.kickVote = {};
+			st.kickVote.active = true;
+			st.kickVote.seq = 1;
+			st.kickVote.targetSeat = 2;
+			st.kickVote.total = 2;
+			st.kickVote.endsAt = SDL_GetTicks() + 20000;
+			st.room.gameMode = GameMode::Score;
+			st.room.phase = 'R';
+			st.room.finish = FinishKind::None;
+			if (board.CanHoverCollectCoinAt(400, 120))
+				return fail("1P CanHoverCollectCoinAt allowed hover inside visible KickVote BoardTopBar");
+			if (!board.CanHoverCollectCoinAt(400, 320))
+				return fail("1P CanHoverCollectCoinAt blocked open lawn outside KickVote BoardTopBar");
+			st.room.gameMode = GameMode::Race;
+			st.room.phase = 'P';
+			if (board.CanHoverCollectCoinAt(400, 250))
+				return fail("1P CanHoverCollectCoinAt allowed hover inside visible KickVote PlayingModal");
+			if (!board.CanHoverCollectCoinAt(100, 450))
+				return fail("1P CanHoverCollectCoinAt blocked open lawn outside KickVote PlayingModal");
+			st.kickVote = {};
+
+			// 1P open bottom-left Chat drawer: inside drawer (X<=278) blocked, exposed right lawn allowed & not swallowed.
+			{
+				struct ChatGuard
+				{
+					LawnApp& app;
+					Board& board;
+					Board* prevBoard;
+					bool prevShow;
+					Sexy::Rect prevSrc;
+					Sexy::Rect prevDst;
+					ChatGuard(LawnApp& a, Board& b)
+						: app(a), board(b), prevBoard(a.mBoard), prevShow(a.mClientSettings.mShowInGameChat),
+						  prevSrc(a.mWidgetManager->mMouseSourceRect), prevDst(a.mWidgetManager->mMouseDestRect)
+					{
+						app.mBoard = &board;
+						app.mClientSettings.mShowInGameChat = true;
+						app.mWidgetManager->mMouseSourceRect = Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+						app.mWidgetManager->mMouseDestRect = Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+					}
+					~ChatGuard()
+					{
+						Chat::Close(board);
+						app.mBoard = prevBoard;
+						app.mClientSettings.mShowInGameChat = prevShow;
+						app.mWidgetManager->mMouseSourceRect = prevSrc;
+						app.mWidgetManager->mMouseDestRect = prevDst;
+					}
+				} chatGuard(app, board);
+
+				Sexy::Image chatSurf;
+				chatSurf.mWidth = BOARD_WIDTH;
+				chatSurf.mHeight = BOARD_HEIGHT;
+				Sexy::Graphics chatG(&chatSurf);
+				Chat::Draw(board, &chatG);
+
+				SDL_Event downEv{};
+				downEv.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+				downEv.button.button = SDL_BUTTON_LEFT;
+				downEv.button.x = 34.0f;
+				downEv.button.y = 566.0f;
+				Chat::Event(downEv);
+				SDL_Event upEv = downEv;
+				upEv.type = SDL_EVENT_MOUSE_BUTTON_UP;
+				Chat::Event(upEv);
+				if (!Chat::IsOpen() || Chat::Captured())
+					return fail("Chat drawer failed to open cleanly on entry button click");
+				if (board.CanHoverCollectCoinAt(120, 480))
+					return fail("1P CanHoverCollectCoinAt allowed hover inside open left Chat drawer");
+				if (!board.CanHoverCollectCoinAt(500, 300))
+					return fail("1P CanHoverCollectCoinAt blocked exposed right lawn while Chat drawer open");
+				SDL_Event moveEv{};
+				moveEv.type = SDL_EVENT_MOUSE_MOTION;
+				moveEv.motion.x = 500.0f;
+				moveEv.motion.y = 300.0f;
+				if (Chat::Event(moveEv))
+					return fail("Chat::Event swallowed mouse motion on exposed right lawn while open");
+			}
+
+			// 2P CoopStageWidget::CanHoverCollectCoinAt across StageClear, Playing, modals, and hard-blocks.
+			CoopStageWidget coopWidget(&app);
+			st.room.gameMode = GameMode::Race;
+			st.room.coopRole = Role::P2;
+			st.coop.role = Role::P2;
+			st.coop.phase = Phase::Settling;
+			st.room.phase = 'F';
+			st.room.finish = FinishKind::StageClear;
+			if (!coopWidget.CanHoverCollectCoinAt(400, 200) || !coopWidget.CanHoverCollectCoinAt(140, 420))
+				return fail("2P CanHoverCollectCoinAt blocked StageClear inside/outside tomb");
+			const auto menuR = CoopHudView::MenuRect(app);
+			if (coopWidget.CanHoverCollectCoinAt(menuR.mX + 8, menuR.mY + 8))
+				return fail("2P CanHoverCollectCoinAt allowed hover inside MenuRect");
+			st.room.finish = FinishKind::Victory;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover during Victory");
+			st.room.finish = FinishKind::StageClear;
+			st.coop.phase = Phase::Transition;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover during Transition");
+			st.coop.phase = Phase::Playing;
+			st.room.phase = 'P';
+			st.room.finish = FinishKind::None;
+			if (!coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt blocked normal Playing open lawn");
+			st.coop.pause.paused = true;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover while CoopPause active");
+			st.coop.pause.paused = false;
+			st.room.observerSeat = 1;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover for pure observer");
+			st.room.observerSeat = 0;
+			st.spectator.pendingTarget = 2;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover while spectating teammate");
+			st.spectator.pendingTarget = 0;
+
+			Sexy::Dialog hiddenLobby(nullptr, nullptr, Dialogs::DIALOG_RELAY_LOBBY, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+			hiddenLobby.mVisible = false;
+			app.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = &hiddenLobby;
+			if (!coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt blocked by hidden DIALOG_RELAY_LOBBY");
+			hiddenLobby.mVisible = true;
+			if (coopWidget.CanHoverCollectCoinAt(400, 300))
+				return fail("2P CanHoverCollectCoinAt allowed hover while visible dialog open");
+			app.mDialogMap.erase(Dialogs::DIALOG_RELAY_LOBBY);
+
+			board.mCoins.DataArrayFreeAll();
+		}
 	}
 	return true;
 }

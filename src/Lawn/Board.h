@@ -669,6 +669,14 @@ public:
 	float                   SnowSlideOffset(Zombie* theZombie);
 	void                    UpdateSnowSkating();
 	void                    ApplySnowPulse(bool aPulse, bool aDamagePulse);
+	static bool             IsRenderItemBeforeLightningOverlay(RenderObjectType theType, bool theIsUncollectedSun);
+	bool                    IsPointInFog(float theX, float theY);
+	bool                    IsPointInLightningDarkness(float theX, float theY, int theDarkAlpha,
+		std::span<const LawnEnvironment::LightSource> theLights) const;
+	bool                    IsCellOccluded(int theCol, int theRow, int theDarkAlpha,
+		std::span<const LawnEnvironment::LightSource> theLights);
+	bool                    IsZombieHudOccluded(Zombie* theZombie, int theDarkAlpha,
+		std::span<const LawnEnvironment::LightSource> theLights);
 	void                    SlideSnowColumns(int theMask);
 	void                    SyncSnowPlantTransfers();
 	std::string             TakeSnowPlantStack(int column, int row);
@@ -766,6 +774,7 @@ public:
 	void                    RememberPortalMowerRow(LawnMower* theMower);
 	int                     PortalMowerOriginRow(LawnMower* theMower);
 	LawnMower*						FindLawnMowerInRow(int theRow);
+	bool							CanHoverCollectCoinAt(int x, int y);
 	void							TrySwipeCollectCoin(int x, int y);
 //  inline bool						SyncState(DataSync& theDataSync) { /* not found */return true; }
 	void					SaveGame(const std::string& theFileName);

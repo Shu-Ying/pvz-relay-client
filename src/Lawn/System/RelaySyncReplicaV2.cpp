@@ -918,7 +918,8 @@ std::vector<LawnEnvironment::LightSource> ReplicaWorld::BuildLightningLightSourc
 	std::vector<LawnEnvironment::LightSource> lights;
 	for (const auto& [_, p] : mPlants)
 	{
-		if (!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
+		if (p.hp <= 0 || (p.visualFlags & PlantVisualSquished) || (p.starAndFlags & 0x10u) ||
+			!ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
 			continue;
 		int radius = 0;
 		switch (static_cast<SeedType>(p.seedType))
@@ -957,12 +958,34 @@ bool ReplicaWorld::IsPointInFog(float x, float y, bool accelerated) const
 		std::clamp(Q4ToFloat(t.fog_offset_q4), 0.0f, static_cast<float>(LawnEnvironment::MaxFogOffset)),
 		static_cast<int>(mLastBoardTick % LawnEnvironment::FogPeriod)
 	};
-	const float first = LawnEnvironment::FogColumnX(fog, fog.left, accelerated);
-	if (x < first)
+	int col = 0, row = 0;
+	return LawnEnvironment::FogCellAt(fog, accelerated, x, y, col, row) && t.fog_alpha[col * 7 + row] > 0;
+}
+
+bool ReplicaWorld::IsCellOccluded(int col, int row, bool pool, bool roof, bool accelerated,
+	int darkAlpha, std::span<const LawnEnvironment::LightSource> lights, bool fogEnabled) const
+{
+	const float cx = static_cast<float>(LAWN_XMIN + col * LAWN_TILE_WIDTH + LAWN_TILE_WIDTH / 2);
+	const float cy = static_cast<float>(LawnEnvironment::GridDrawY(col, row, pool, roof) + 45);
+	return (fogEnabled && IsPointInFog(cx, cy, accelerated)) ||
+		IsPointInLightningDarkness(cx, cy, darkAlpha, lights);
+}
+
+bool ReplicaWorld::IsCellOccluded(int col, int row, bool accelerated) const
+{
+	if (!mHasAnchor || !mEnvHud.terrain)
 		return false;
-	const int col = std::min(MAX_GRID_SIZE_X - 1, fog.left + static_cast<int>((x - first) / LAWN_TILE_WIDTH));
-	const int row = std::clamp((static_cast<int>(y) - LawnEnvironment::FogRowY(0, accelerated)) / 85, 0, MAX_GRID_SIZE_Y);
-	return t.fog_alpha[col * 7 + row] > 0;
+	const uint8_t weatherKind = mEnvHud.terrain->weather_kind;
+	const bool fogEnabled = (weatherKind & WeatherFog) != 0;
+	const bool lightning = (weatherKind & WeatherLightning) != 0;
+	const int darkAlpha = lightning ? mEnvHud.terrain->dark_alpha : 0;
+	if (!fogEnabled && darkAlpha < 180)
+		return false;
+	const BackgroundType scene = SceneBackground();
+	const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
+	const bool roof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
+	const auto lights = darkAlpha >= 180 ? BuildLightningLightSources(pool, roof) : std::vector<LawnEnvironment::LightSource>{};
+	return IsCellOccluded(col, row, pool, roof, accelerated, darkAlpha, lights, fogEnabled);
 }
 
 bool ReplicaWorld::ShouldSuppressZombieHud(const ReplicaZombie& z, bool bushEnabled, bool bushlessWide,
@@ -5313,12 +5336,15 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 
 		const bool alwaysShowFull = app.mClientSettings.mAlwaysShowFullHpBars;
+		const bool accel = app.Is3DAccelerated();
+		const int hudDarkAlpha = lightning ? darkAlpha : 0;
 		for (int row = 0; row < maxRows; ++row)
 		{
 			for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
 			{
 				const auto& cell = plantCells[row][col];
 				if (!cell.carrier && !cell.main && !cell.pumpkin) continue;
+				if (IsCellOccluded(col, row, pool, roof, accel, hudDarkAlpha, lights, fog)) continue;
 
 				BattleHud::PlantCellTrackConfig cfg{};
 				if (cell.carrier) cfg.carrier = {cell.carrier->hp, cell.carrier->maxHp, cell.carrier->armor, cell.carrier->maxArmor, true};
@@ -5367,10 +5393,9 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 
 		// Zombie HP + Armor + Element bars (strictly suppressed in bush, right-edge fade, lightning dark zone, and fog!)
-		const bool accel = app.Is3DAccelerated();
 		for (const auto& [_, z] : mZombies)
 		{
-			if (ShouldSuppressZombieHud(z, bushEnabled, bushlessWide, lightning ? darkAlpha : 0, lights, fog, accel))
+			if (ShouldSuppressZombieHud(z, bushEnabled, bushlessWide, hudDarkAlpha, lights, fog, accel))
 				continue;
 
 			const bool isLarge = z.kind == ZOMBIE_GARGANTUAR || z.kind == ZOMBIE_REDEYE_GARGANTUAR ||
@@ -5464,6 +5489,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
 				Weather::Dome(app, &lawn, LAWN_XMIN + p.col * LAWN_TILE_WIDTH, LawnEnvironment::GridDrawY(p.col, p.row, pool, roof), mLastBoardTick % 36000);
 	Weather::Air(app, &lawn, climate, snowfall.phase, snowfall.fade);
+	if (snow && !Weather::Snow(climate))
+		LawnEnvironment::DrawSnowfall(&lawn, snowfall);
+
+	// Draw attached entity HUD above weather particles and below fog / lightning darkness, matching Board.cpp.
+	drawEntityAttachedHud();
 
 	if (fog && (scene == BACKGROUND_4_FOG || RelaySpectatorView::LoadSceneBackground(BACKGROUND_4_FOG)))
 	{
@@ -5482,16 +5512,10 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			static_cast<int>(mLastBoardTick % LawnEnvironment::FogPeriod)}, grid, looks, app.Is3DAccelerated());
 	}
 	DrawReplicaParticleBucket(lawn, ParticleLayerAboveFog);
-	if (snow)
-	{
-		if (!Weather::Snow(climate)) LawnEnvironment::DrawSnowfall(&lawn, snowfall);
-	}
 	if (lightning)
 	{
 		LawnEnvironment::DrawLightning(&lawn, darkAlpha, lights);
 	}
-
-	drawEntityAttachedHud();
 	for (const auto& [_, loot] : mLoot)
 		if (!worldSun(loot)) DrawLoot(lawn, app, loot);
 	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
