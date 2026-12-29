@@ -1551,4 +1551,17 @@ bool HandleEscape()
 	CloseCleanup();
 	return false;
 }
+
+bool ContainsPoint(LawnApp& app, const Board* board, int x, int y, uint64_t memberId)
+{
+	const auto stats = RelayDraftUi::BuildHexDraftStats(app, board, State().openCollapsedWing, memberId);
+	const OverviewLayout l = ComputeLayout(stats);
+	return PointInsideOverviewChrome(l, x, y);
+}
+
+bool IsDragging()
+{
+	const auto& st = State();
+	return st.pointerDown || st.dragging;
+}
 } // namespace RelayHexOverviewUi

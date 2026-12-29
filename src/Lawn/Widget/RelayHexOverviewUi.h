@@ -31,4 +31,9 @@ bool HandleMouseWheel(LawnApp& app, const Board* board, int mouseX, int mouseY, 
 // Returns true if Escape closed an open 4:3 stat drawer (modal stays open);
 // returns false if caller should close the entire overview modal.
 bool HandleEscape();
+
+// Returns true when (x, y) lies inside the visible overview panel, side wings,
+// narrow-mode toggle buttons, or open narrow stat drawer (false on exposed lawn).
+bool ContainsPoint(LawnApp& app, const Board* board, int x, int y, uint64_t memberId = 0);
+bool IsDragging();
 } // namespace RelayHexOverviewUi

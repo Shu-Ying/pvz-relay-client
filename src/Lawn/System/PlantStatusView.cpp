@@ -2270,6 +2270,22 @@ bool HandleCardClickImpl(InspectSession& s, LawnApp& app, Board* board, std::spa
 			s.lockedPlantId = hit->frontId;
 			s.lockedCellBounds = hit->cellBounds;
 			s.cardOpen = true;
+			{
+				std::vector<PlantEntry> cellPlants;
+				for (const auto& e : entries)
+					if (e.column == s.lockedCol && e.row == s.lockedRow)
+						cellPlants.push_back(e);
+				if (!cellPlants.empty())
+				{
+					const PlantEntry* selected = &cellPlants.front();
+					for (const auto& p : cellPlants)
+						if (p.id == s.lockedPlantId) { selected = &p; break; }
+					const auto statItems = BuildFloatingCardStats(app, *selected, ShowLiveCrit(s.isSpectator || s.isCoop2P));
+					s.cardLayout = ComputeFloatingCardLayout(
+						board ? board->mWidth : BOARD_WIDTH, s.lockedCellBounds, cellPlants, static_cast<int>(statItems.size()));
+					s.hasCardLayout = true;
+				}
+			}
 		}
 		app.PlaySample(SOUND_TAP);
 		return true;
@@ -2281,8 +2297,35 @@ bool HandleCardClickImpl(InspectSession& s, LawnApp& app, Board* board, std::spa
 	return true;
 }
 
+void SyncOpenedCardLayout(InspectSession& s, LawnApp& app, std::span<const PlantEntry> entries, int boardWidth)
+{
+	std::vector<PlantEntry> cellPlants;
+	for (const auto& e : entries)
+	{
+		if (e.column == s.lockedCol && e.row == s.lockedRow)
+			cellPlants.push_back(e);
+	}
+	if (cellPlants.empty())
+	{
+		s.hasCardLayout = false;
+		return;
+	}
+	const PlantEntry* selected = &cellPlants.front();
+	for (const auto& p : cellPlants)
+	{
+		if (p.id == s.lockedPlantId)
+		{
+			selected = &p;
+			break;
+		}
+	}
+	const auto statItems = BuildFloatingCardStats(app, *selected, ShowLiveCrit(s.isSpectator || s.isCoop2P));
+	s.cardLayout = ComputeFloatingCardLayout(boardWidth, s.lockedCellBounds, cellPlants, static_cast<int>(statItems.size()));
+	s.hasCardLayout = true;
+}
+
 bool HandleBadgeClickImpl(InspectSession& s, LawnApp& app, std::span<const PlantEntry> entries,
-	int x, int y, int offsetX, bool pool, bool roof)
+	int x, int y, int offsetX, bool pool, bool roof, int boardWidth = BOARD_WIDTH)
 {
 	if (auto hit = FindVisibleBadgeAtPoint(s, app, entries, x, y, offsetX, pool, roof))
 	{
@@ -2298,6 +2341,7 @@ bool HandleBadgeClickImpl(InspectSession& s, LawnApp& app, std::span<const Plant
 			s.lockedRow = hit->row;
 			s.lockedPlantId = hit->frontId;
 			s.lockedCellBounds = hit->cellBounds;
+			SyncOpenedCardLayout(s, app, entries, boardWidth);
 		}
 		app.PlaySample(SOUND_TAP);
 		return true;
@@ -2739,6 +2783,18 @@ bool IsPointInBoardFloatingCard(const Board& board, int x, int y)
 	return s && s->cardOpen && !s->detailOpen && s->hasCardLayout && s->cardLayout.card.Contains(x, y);
 }
 
+bool IsPointInBoardDetailPanel(const Board& board, int x, int y)
+{
+	const auto* s = FindSession(&board);
+	return s && s->detailOpen && ComputeDetailPanelLayout().panel.Contains(x, y);
+}
+
+bool IsBoardDetailDragging(const Board& board)
+{
+	const auto* s = FindSession(&board);
+	return s && s->detailOpen && (s->draggingLeft || s->draggingRight || s->draggingRightThumb);
+}
+
 bool IsBoardCellRevealed(const Board& board, int row, int col)
 {
 	return IsCellRevealed(&board, row, col);
@@ -2861,7 +2917,7 @@ bool HandleBoardBadgeClick(Board& board, int x, int y, bool overHud)
 	const bool roof = spectating && board.mApp->mRelay->HasSyncV2SpectatorView()
 		? (board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_5_ROOF || board.mApp->mRelay->SyncV2SpectatorScene() == BACKGROUND_6_BOSS)
 		: board.StageHasRoof();
-	const bool handled = HandleBadgeClickImpl(s, *board.mApp, entries, x, y, BoardOffsetX(board), pool, roof);
+	const bool handled = HandleBadgeClickImpl(s, *board.mApp, entries, x, y, BoardOffsetX(board), pool, roof, board.mWidth);
 	board.mPlantStatusSelected = (s.cardOpen || s.detailOpen) ? 1u : 0u;
 	return handled;
 }
@@ -2968,6 +3024,18 @@ bool IsPointInCoopFloatingCard(void* owner, int x, int y)
 {
 	const auto* s = FindSession(owner);
 	return s && s->cardOpen && !s->detailOpen && s->hasCardLayout && s->cardLayout.card.Contains(x, y);
+}
+
+bool IsPointInCoopDetailPanel(void* owner, int x, int y)
+{
+	const auto* s = FindSession(owner);
+	return s && s->detailOpen && ComputeDetailPanelLayout().panel.Contains(x, y);
+}
+
+bool IsCoopDetailDragging(void* owner)
+{
+	const auto* s = FindSession(owner);
+	return s && s->detailOpen && (s->draggingLeft || s->draggingRight || s->draggingRightThumb);
 }
 
 bool HandleCoopDetailMouseDown(void* owner, LawnApp& app, int x, int y, int clickCount)
@@ -3081,7 +3149,7 @@ bool HandleCoopEscape(void* owner)
 // ============================================================================
 bool Board::CanShowPlantStatus()
 {
-	return mApp->mGameScene == SCENE_PLAYING && !mApp->GetDialogCount() && !HasLevelAwardDropped() &&
+	return mApp->mGameScene == SCENE_PLAYING && !mApp->HasVisibleDialog() && !HasLevelAwardDropped() &&
 		!mApp->IsIZombieLevel() && mApp->mGameMode != GAMEMODE_CHALLENGE_ZEN_GARDEN &&
 		mApp->mGameMode != GAMEMODE_TREE_OF_WISDOM;
 }

@@ -52,6 +52,7 @@
 #include <filesystem>
 #include "Lawn/Widget/CoopStageWidget.h"
 #include "Lawn/Widget/RelayDialog.h"
+#include "Lawn/Widget/RelayHexOverviewUi.h"
 #include <SDL3/SDL_timer.h>
 #include "Lawn/Widget/RelayDraftUi.h"
 #include "widget/Dialog.h"
@@ -7571,6 +7572,225 @@ int main(int argc, char** argv)
 		testApp.mAugmentTestActive = savedActive;
 		std::puts("LightningFogSnowHudOcclusionAndOrderRegression passed");
 	}
+	{
+		// HoverCollectOverlayAndStageClearRegression:
+		// 1) Race & Score StageClear (with/without variant money bag) allow hover-collect inside & outside tomb.
+		// 2) Variant money bag (COIN_AWARD_MONEY_BAG) & visual fan-out coins (mVisualOnlyNoCredit) stay excluded.
+		// 3) Hidden DIALOG_RELAY_LOBBY does not block; visible dialogs strictly block.
+		// 4) Non-paused panels (Plant Detail Panel, Hex Overview) block inside chrome and allow exposed lawn outside.
+		// 5) Holding plant/shovel/glove allows hover-collect without cancelling cursor; waterway drag & hard-blocks deny.
+		LawnApp& testApp = *app;
+		const auto savedTest = testApp.mAugmentTest;
+		const bool savedActive = testApp.mAugmentTestActive;
+		const auto savedScene = testApp.mGameScene;
+		const auto savedMode = testApp.mGameMode;
+		const bool savedSwipe = testApp.mClientSettings.mSwipeCollectCoins;
+		const bool savedMute = testApp.mMuteSoundsForCutscene;
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mClientSettings.mSwipeCollectCoins = true;
+		testApp.mAugmentTestActive = true;
+		testApp.mAugmentTest.stage = AugmentTestStage::Standard;
+		testApp.mAugmentTest.runMode = AugmentTestRunMode::Race;
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+		testApp.mGameScene = SCENE_PLAYING;
+
+		CaptureFixture f(testApp);
+		auto& b = f.board;
+		b.mWidth = BOARD_WIDTH;
+		b.mHeight = BOARD_HEIGHT;
+		b.mBackground = BACKGROUND_1_DAY;
+		b.mSeedBank->mNumPackets = 0;
+		b.mSeedBank->mVisible = true;
+		b.mSeedBank->mX = 10;
+		b.mSeedBank->mY = 0;
+		b.mSeedBank->mWidth = 446;
+		b.mSeedBank->mHeight = 87;
+		b.mShowShovel = true;
+		b.mPaused = false;
+		b.mLevelComplete = false;
+		b.mLevelAwardSpawned = false;
+		b.mBoardFadeOutCounter = -1;
+
+		auto addCoin = [&](CoinType type, float x, float y) -> Coin& {
+			Coin* c = b.mCoins.DataArrayAlloc();
+			c->mApp = &testApp;
+			c->mBoard = &b;
+			c->mType = type;
+			c->mCoinMotion = COIN_MOTION_COIN;
+			c->mPosX = x;
+			c->mPosY = y;
+			c->mWidth = 78;
+			c->mHeight = 78;
+			c->mScale = 1.0f;
+			c->mVisible = true;
+			c->mDead = false;
+			c->mIsBeingCollected = false;
+			c->mAttachmentID = ATTACHMENTID_NULL;
+			return *c;
+		};
+
+		// 1) Race StageClear: tomb rect (208, 104, 384, 206) is 100% pass-through; coins inside & outside collect via MouseMove.
+		b.mTestRoom.gameMode = RelayClient::GameMode::Race;
+		b.mTestRoom.finish = RelayClient::FinishKind::StageClear;
+		b.mTestFinishRemainingMs = 4500;
+		CHECK(b.IsRelayStageClear());
+		CHECK(b.CanHoverCollectCoinAt(400, 200)); // inside centered stage-clear tomb
+		CHECK(b.CanHoverCollectCoinAt(120, 420)); // outside tomb on lawn
+		auto& cInsideTomb = addCoin(COIN_SUN, 380.0f, 180.0f);
+		auto& cOutsideTomb = addCoin(COIN_DIAMOND, 100.0f, 400.0f);
+		auto& cBag = addCoin(COIN_AWARD_MONEY_BAG, 460.0f, 400.0f);
+		cBag.mIsRelayVariantMoneyBag = true;
+		auto& cFanOut = addCoin(COIN_GOLD, 520.0f, 400.0f);
+		cFanOut.mVisualOnlyNoCredit = true;
+
+		b.MouseMove(400, 200);
+		CHECK(cInsideTomb.mIsBeingCollected);
+		b.MouseMove(120, 420);
+		CHECK(cOutsideTomb.mIsBeingCollected);
+		// Variant money bag & visual-only fan-out coin must NOT be collected by swipe-collect!
+		b.MouseMove(480, 420);
+		CHECK(!cBag.mIsBeingCollected);
+		b.MouseMove(540, 420);
+		CHECK(!cFanOut.mIsBeingCollected);
+
+		// Score StageClear also allows hover-collect inside & outside tomb.
+		b.mTestRoom.gameMode = RelayClient::GameMode::Score;
+		CHECK(b.CanHoverCollectCoinAt(400, 260));
+		CHECK(b.CanHoverCollectCoinAt(120, 420));
+
+		// Reset to active play
+		b.mTestRoom.finish = RelayClient::FinishKind::None;
+		b.mTestRoom.gameMode = RelayClient::GameMode::Race;
+
+		// 2) Hidden DIALOG_RELAY_LOBBY must NOT block; visible modal dialog MUST block.
+		Sexy::Dialog hiddenLobby(nullptr, nullptr, Dialogs::DIALOG_RELAY_LOBBY, true, "", "", "", Sexy::Dialog::BUTTONS_NONE);
+		hiddenLobby.mVisible = false;
+		testApp.mDialogMap[Dialogs::DIALOG_RELAY_LOBBY] = &hiddenLobby;
+		CHECK(testApp.GetDialogCount() == 1 && !testApp.HasVisibleDialog());
+		CHECK(b.CanHoverCollectCoinAt(400, 300));
+		hiddenLobby.mVisible = true;
+		CHECK(testApp.HasVisibleDialog());
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mDialogMap.erase(Dialogs::DIALOG_RELAY_LOBBY);
+
+		// 3) Non-paused Hex & Affix Overview modal: inside central panel blocked, exposed lawn outside allowed & collects!
+		b.mRelayAugmentPage = 0;
+		RelayHexOverviewUi::ResetOnOpen(0);
+		CHECK(RelayHexOverviewUi::ContainsPoint(testApp, &b, 400, 300));
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		CHECK(!RelayHexOverviewUi::ContainsPoint(testApp, &b, 20, 300));
+		CHECK(b.CanHoverCollectCoinAt(20, 300));
+		auto& cSideLawn = addCoin(COIN_SILVER, 10.0f, 285.0f);
+		b.MouseMove(20, 300);
+		CHECK(cSideLawn.mIsBeingCollected);
+		b.mRelayAugmentPage = -1;
+		RelayHexOverviewUi::CloseCleanup();
+
+		// 3b) Layer-1 Plant Floating Card & Layer-4 Plant Detail Panel: block inside rect, allow & collect on exposed lawn!
+		{
+			const bool savedAlwaysBadge = testApp.mClientSettings.mAlwaysShowPlantInfoBadge;
+			testApp.mClientSettings.mAlwaysShowPlantInfoBadge = true;
+			Plant* p = b.mPlants.DataArrayAlloc();
+			p->mApp = &testApp;
+			p->mBoard = &b;
+			p->mSeedType = SEED_PEASHOOTER;
+			p->mPlantCol = 1;
+			p->mRow = 2;
+			p->mPlantHealth = p->mPlantMaxHealth = 300;
+			p->mVisible = true;
+			p->mIsOnBoard = true;
+			p->mDead = false;
+			p->mSquished = false;
+			p->mOnBungeeState = NOT_ON_BUNGEE;
+			// Click [!] badge at bottom-right of cell (col=1, row=2) -> opens Layer-1 Floating Card at x=206..512
+			CHECK(PlantStatusView::HandleBoardBadgeClick(b, 188, 368, false));
+			CHECK(PlantStatusView::IsBoardFloatingCardOpen(b));
+			CHECK(PlantStatusView::IsPointInBoardFloatingCard(b, 260, 300));
+			CHECK(!b.CanHoverCollectCoinAt(260, 300));
+			CHECK(!PlantStatusView::IsPointInBoardFloatingCard(b, 640, 300));
+			CHECK(b.CanHoverCollectCoinAt(640, 300));
+			auto& cOutsideCard = addCoin(COIN_SUN, 620.0f, 280.0f);
+			b.MouseMove(640, 300);
+			CHECK(cOutsideCard.mIsBeingCollected);
+
+			// Click "Details" button near bottom-right of Floating Card -> opens Layer-4 Plant Detail Panel
+			int cardBottomY = -1;
+			for (int scanY = 264; scanY <= 580; ++scanY)
+			{
+				if (PlantStatusView::IsPointInBoardFloatingCard(b, 460, scanY))
+					cardBottomY = scanY;
+			}
+			CHECK(cardBottomY > 300);
+			CHECK(PlantStatusView::HandleBoardCardClick(b, 460, cardBottomY - 16, 1, false, false));
+			CHECK(PlantStatusView::IsBoardDetailPanelOpen(b));
+			CHECK(PlantStatusView::IsPointInBoardDetailPanel(b, 400, 300));
+			CHECK(!b.CanHoverCollectCoinAt(400, 300));
+			CHECK(!PlantStatusView::IsPointInBoardDetailPanel(b, 20, 300));
+			CHECK(b.CanHoverCollectCoinAt(20, 300));
+			auto& cOutsideDetail = addCoin(COIN_GOLD, 10.0f, 285.0f);
+			b.MouseMove(20, 300);
+			CHECK(cOutsideDetail.mIsBeingCollected);
+
+			PlantStatusView::ClearBoard(&b);
+			b.mPlants.DataArrayFreeAll();
+			testApp.mClientSettings.mAlwaysShowPlantInfoBadge = savedAlwaysBadge;
+		}
+
+		// 4) Non-paused Top HUD controls block ONLY locally (SeedBank / Shovel), open lawn below allowed.
+		CHECK(!b.CanHoverCollectCoinAt(120, 40)); // inside SeedBank
+		CHECK(b.CanHoverCollectCoinAt(120, 200)); // below SeedBank on lawn
+
+		// 5) Holding plant card / shovel / super glove allows hover-collect WITHOUT cancelling cursor!
+		b.mCursorObject->mCursorType = CURSOR_TYPE_SHOVEL;
+		auto& cShovel = addCoin(COIN_SUN, 220.0f, 300.0f);
+		CHECK(b.CanHoverCollectCoinAt(240, 320));
+		b.MouseMove(240, 320);
+		CHECK(cShovel.mIsBeingCollected && b.mCursorObject->mCursorType == CURSOR_TYPE_SHOVEL);
+		b.mCursorObject->mCursorType = CURSOR_TYPE_NORMAL;
+
+		// 6) Dedicated waterway drag & hard-blocks strictly deny hover-collect.
+		b.mWaterwayDragTrack = 0;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mWaterwayDragTrack = -1;
+
+		b.mPaused = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mPaused = false;
+
+		b.mTestRoom.finish = RelayClient::FinishKind::Victory;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::Defeat;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::DefeatPending;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestRoom.finish = RelayClient::FinishKind::None;
+
+		b.mTestEnemyHexVoteOpen = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mTestEnemyHexVoteOpen = false;
+
+		b.mLevelAwardSpawned = true;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		b.mLevelAwardSpawned = false;
+
+		testApp.mGameScene = SCENE_LEVEL_INTRO;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mGameScene = SCENE_PLAYING;
+
+		testApp.mClientSettings.mSwipeCollectCoins = false;
+		CHECK(!b.CanHoverCollectCoinAt(400, 300));
+		testApp.mClientSettings.mSwipeCollectCoins = true;
+
+		PlantStatusView::ClearBoard(&b);
+		b.mCoins.DataArrayFreeAll();
+		testApp.mMuteSoundsForCutscene = savedMute;
+		testApp.mClientSettings.mSwipeCollectCoins = savedSwipe;
+		testApp.mGameMode = savedMode;
+		testApp.mGameScene = savedScene;
+		testApp.mAugmentTest = savedTest;
+		testApp.mAugmentTestActive = savedActive;
+		std::puts("HoverCollectOverlayAndStageClearRegression passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;
@@ -7759,5 +7979,5 @@ int main(int argc, char** argv)
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 51 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 52 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }
