@@ -151,44 +151,63 @@ if(BUILD_STATIC)
 	endif()
 endif()
 
-# Android requires a shared library loaded by SDLActivity; other platforms use an executable.
+# Compile C++ objects in an OBJECT library decoupled from Rust custom targets so
+# Ninja and MSBuild compile all C++ sources and the Rust staticlib in parallel.
+add_library(pvz-portable-objs OBJECT ${SOURCES})
 if(ANDROID)
-	add_library(pvz-portable SHARED ${SOURCES})
-elseif(IOS)
-	add_executable(pvz-portable MACOSX_BUNDLE ${SOURCES})
-else()
-	add_executable(pvz-portable ${SOURCES})
+	set_target_properties(pvz-portable-objs PROPERTIES POSITION_INDEPENDENT_CODE ON)
 endif()
 
-target_include_directories(pvz-portable PRIVATE
+# Android requires a shared library loaded by SDLActivity; other platforms use an executable.
+if(ANDROID)
+	add_library(pvz-portable SHARED $<TARGET_OBJECTS:pvz-portable-objs>)
+elseif(IOS)
+	add_executable(pvz-portable MACOSX_BUNDLE $<TARGET_OBJECTS:pvz-portable-objs>)
+else()
+	add_executable(pvz-portable $<TARGET_OBJECTS:pvz-portable-objs>)
+endif()
+
+target_include_directories(pvz-portable-objs PRIVATE
 	${PLAT_INCLUDES}
 	${OPENMPT_INCLUDE_DIR}
 	${PROJECT_BINARY_DIR}
 	${PROJECT_SOURCE_DIR}/src
 	${PROJECT_SOURCE_DIR}/src/SexyAppFramework
 )
-target_compile_definitions(pvz-portable PRIVATE
+target_compile_definitions(pvz-portable-objs PRIVATE
 	$<$<BOOL:${PVZ_DEBUG}>:PVZ_DEBUG>
 	$<$<BOOL:${DO_FIX_BUGS}>:DO_FIX_BUGS>
 	PVZ_PERF_PROBE=$<IF:$<BOOL:${PVZ_PERF_PROBE}>,1,0>
 )
-target_compile_features(pvz-portable PRIVATE cxx_std_20)
-set_target_properties(pvz-portable PROPERTIES CXX_EXTENSIONS OFF)
+target_compile_features(pvz-portable-objs PRIVATE cxx_std_20)
+set_target_properties(pvz-portable-objs PROPERTIES CXX_EXTENSIONS OFF)
+
+set(PVZ_PREFIX_MAP_ROOT "" CACHE STRING "Source root prefix to normalize for compiler caching")
+if(ANDROID AND NOT PVZ_PREFIX_MAP_ROOT STREQUAL "")
+	file(TO_CMAKE_PATH "${PVZ_PREFIX_MAP_ROOT}" _pvz_prefix_map_root)
+	target_compile_options(pvz-portable-objs PRIVATE "-ffile-prefix-map=${_pvz_prefix_map_root}=.")
+	unset(_pvz_prefix_map_root)
+endif()
 
 if(PVZ_ENABLE_LTO)
 	if(MSVC)
-		target_compile_options(pvz-portable PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:/GL>>)
+		target_compile_options(pvz-portable-objs PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:/GL>>)
 		target_link_options(pvz-portable PRIVATE $<$<CONFIG:Release>:/LTCG;/INCREMENTAL:NO>)
 	elseif(ANDROID)
-		target_compile_options(pvz-portable PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:-flto=thin>>)
+		target_compile_options(pvz-portable-objs PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:$<$<CONFIG:Release>:-flto=thin>>)
 		target_link_options(pvz-portable PRIVATE $<$<CONFIG:Release>:-flto=thin>)
 	endif()
 endif()
 
 if (LOW_MEMORY)
-	target_compile_definitions(pvz-portable PRIVATE LOW_MEMORY)
+	target_compile_definitions(pvz-portable-objs PRIVATE LOW_MEMORY)
 endif()
 
+target_link_libraries(pvz-portable-objs PRIVATE
+	${PVZP_SDL3_TARGET}
+	${PVZP_SDL3_MIXER_TARGET}
+	${OPENMPT_LIB}
+)
 target_link_libraries(pvz-portable PRIVATE
 	${PVZP_SDL3_TARGET}
 	${PVZP_SDL3_MIXER_TARGET}
@@ -218,6 +237,13 @@ if(EMSCRIPTEN)
 	)
 	set_target_properties(pvz-portable PROPERTIES SUFFIX ".html")
 else()
+	target_link_libraries(pvz-portable-objs PRIVATE
+		Freetype::Freetype
+		PNG::PNG
+		JPEG::JPEG
+		ZLIB::ZLIB
+		Threads::Threads
+	)
 	target_link_libraries(pvz-portable PRIVATE
 		Freetype::Freetype
 		PNG::PNG
@@ -265,7 +291,7 @@ if (WIN32)
 			VERBATIM)
 	endif()
 	if(MSVC)
-		target_compile_options(pvz-portable PRIVATE /utf-8)
+		target_compile_options(pvz-portable-objs PRIVATE /utf-8)
 	endif()
 
 	target_sources(pvz-portable PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/SexyAppFramework/LawnProject.rc)
@@ -278,7 +304,7 @@ if (WIN32)
 	)
 
 	target_link_libraries(pvz-portable PRIVATE ws2_32 user32 gdi32 winmm imm32 shlwapi shell32)
-	target_compile_definitions(pvz-portable PRIVATE WINDOWS NOMINMAX)
+	target_compile_definitions(pvz-portable-objs PRIVATE WINDOWS NOMINMAX)
 	if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
 			AND EXISTS "${RELAY_SERVER_DIR}/Cargo.toml")
 		find_program(RELAY_CARGO_EXECUTABLE cargo REQUIRED)
@@ -289,19 +315,31 @@ if (WIN32)
 		if(CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded" AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL$")
 			set(RELAY_RUST_CRT "+crt-static")
 		endif()
+		set(_relay_win_rustflags "-C target-feature=${RELAY_RUST_CRT}")
+		if(DEFINED ENV{CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS}
+				AND NOT "$ENV{CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS}" STREQUAL "")
+			set(_relay_win_env_rustflags "$ENV{CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS}")
+			if(_relay_win_env_rustflags MATCHES "target-feature=")
+				set(_relay_win_rustflags "${_relay_win_env_rustflags}")
+			else()
+				set(_relay_win_rustflags "${_relay_win_env_rustflags} ${_relay_win_rustflags}")
+			endif()
+			unset(_relay_win_env_rustflags)
+		endif()
 		add_custom_target(pvz-relay-windows-build
 			COMMAND "${CMAKE_COMMAND}" -E env
-				"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=${RELAY_RUST_CRT}"
+				"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=${_relay_win_rustflags}"
 				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
 				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
 				--lib --features online-client --release --locked
 			BYPRODUCTS "${RELAY_WINDOWS_LIBRARY}"
 			VERBATIM
 		)
+		unset(_relay_win_rustflags)
 		add_dependencies(pvz-portable pvz-relay-windows-build)
 		# Rust's MSVC target uses the release CRT even when Cargo builds debug code.
 		set(RELAY_WINDOWS_ONLINE "$<NOT:$<CONFIG:Debug>>")
-		target_compile_definitions(pvz-portable PRIVATE "$<${RELAY_WINDOWS_ONLINE}:PVZ_RELAY_ONLINE=1>")
+		target_compile_definitions(pvz-portable-objs PRIVATE "$<${RELAY_WINDOWS_ONLINE}:PVZ_RELAY_ONLINE=1>")
 		target_link_libraries(pvz-portable PRIVATE
 			"$<${RELAY_WINDOWS_ONLINE}:${RELAY_WINDOWS_LIBRARY};advapi32;bcrypt;crypt32;dbghelp;iphlpapi;ntdll;userenv;ws2_32>"
 		)
@@ -342,22 +380,34 @@ elseif (ANDROID)
 		endif()
 		set(RELAY_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/relay-rust")
 		set(RELAY_ANDROID_LIBRARY "${RELAY_CARGO_TARGET_DIR}/${RELAY_RUST_TARGET}/release/libpvz_relay.a")
+		set(_relay_android_rustflags "-C link-arg=--target=${RELAY_NDK_TARGET}")
+		if(DEFINED ENV{CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS}
+				AND NOT "$ENV{CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS}" STREQUAL "")
+			set(_relay_android_env_rustflags "$ENV{CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS}")
+			if(_relay_android_env_rustflags MATCHES "link-arg=--target=")
+				set(_relay_android_rustflags "${_relay_android_env_rustflags}")
+			else()
+				set(_relay_android_rustflags "${_relay_android_env_rustflags} ${_relay_android_rustflags}")
+			endif()
+			unset(_relay_android_env_rustflags)
+		endif()
 		add_custom_target(pvz-relay-android-build
 			COMMAND "${CMAKE_COMMAND}" -E env
 				"CC_aarch64_linux_android=${CMAKE_C_COMPILER}"
 				"AR_aarch64_linux_android=${CMAKE_AR}"
 				"CFLAGS_aarch64_linux_android=--target=${RELAY_NDK_TARGET}"
 				"CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=${CMAKE_C_COMPILER}"
-				"CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=-C link-arg=--target=${RELAY_NDK_TARGET}"
+				"CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS=${_relay_android_rustflags}"
 				"${RELAY_CARGO_EXECUTABLE}" build --manifest-path "${RELAY_SERVER_DIR}/Cargo.toml"
 				--target-dir "${RELAY_CARGO_TARGET_DIR}" --target "${RELAY_RUST_TARGET}"
 				--lib --features online-client --release --locked
 			BYPRODUCTS "${RELAY_ANDROID_LIBRARY}"
 			VERBATIM
 		)
+		unset(_relay_android_rustflags)
 		add_dependencies(pvz-portable pvz-relay-android-build)
 		target_link_libraries(pvz-portable PRIVATE "${RELAY_ANDROID_LIBRARY}" android log dl m unwind)
-		target_compile_definitions(pvz-portable PRIVATE PVZ_RELAY_ONLINE=1)
+		target_compile_definitions(pvz-portable-objs PRIVATE PVZ_RELAY_ONLINE=1)
 	endif()
 elseif (IOS)
 	target_link_libraries(pvz-portable PRIVATE

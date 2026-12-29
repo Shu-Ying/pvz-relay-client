@@ -6778,6 +6778,25 @@ int main(int argc, char** argv)
 		CHECK(PuppeteerSideTable::TotalEntryCount() == 0);
 		std::puts("PuppeteerSideTableLifecycle passed");
 	}
+	{
+		ScopedTestParticleDefs particles;
+		ScopedTestReanimDefs reanims;
+		PlayerInfo profile{};
+		auto* prevPlayer = app->mPlayerInfo;
+		app->mPlayerInfo = &profile;
+		CaptureFixture f(*app);
+		std::string yetiErr;
+		if (!RelayClient::RunYetiLootCompatSelfTest(*app, f.board, yetiErr))
+		{
+			app->mPlayerInfo = prevPlayer;
+			std::fprintf(stderr, "RunYetiLootCompatSelfTest failed: %s\n", yetiErr.c_str());
+			std::abort();
+		}
+		// ReanimationDelete reads track counts from the scoped definitions during teardown.
+		app->mEffectSystem->EffectSystemFreeAll();
+		app->mPlayerInfo = prevPlayer;
+		std::puts("RelayClient::RunYetiLootCompatSelfTest passed");
+	}
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;

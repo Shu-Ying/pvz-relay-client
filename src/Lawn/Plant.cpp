@@ -3597,7 +3597,10 @@ void Plant::UpdateSolarSage()
         if (ActiveGameConfig::Flag("solar_sage.purifySuppressesCorrosiveDeathrattle", true))
             z->mEnemyHexDeathBurst = true;
         z->mElement = {};
+        const bool dropYetiLoot = z->mZombieType == ZOMBIE_YETI && !z->mDroppedLoot;
         z->DieNoLoot();
+        if (dropYetiLoot)
+            z->DropLoot();
     }
 }
 

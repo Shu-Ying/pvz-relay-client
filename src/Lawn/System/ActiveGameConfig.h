@@ -194,6 +194,36 @@ inline int AncientEgyptGravestoneMaxCol()
 {
 	return Int("map_mechanics.ancient_egypt.gravestones.maxCol", 8, 0, 8);
 }
+struct ZombieCcImmunityConfig
+{
+	bool enabled = true;
+	double normalTriggerSec = 8.0;
+	double normalDurationSec = 6.0;
+	double eliteTriggerSec = 8.0;
+	double eliteDurationSec = 9.0;
+	double decayDelaySec = 2.0;
+	double decayRatePerSec = 1.5;
+	double warningThresholdRatio = 0.70;
+	double immunePopupCooldownSec = 0.90;
+};
+inline bool ZombieCcImmunityEnabled()
+{
+	return Flag("zombie_cc_immunity.enabled", true);
+}
+inline ZombieCcImmunityConfig ZombieCcImmunity()
+{
+	return {
+		Flag("zombie_cc_immunity.enabled", true),
+		Number("zombie_cc_immunity.normalTriggerSec", 8.0, 0.1, 60.0),
+		Number("zombie_cc_immunity.normalDurationSec", 6.0, 0.1, 60.0),
+		Number("zombie_cc_immunity.eliteTriggerSec", 8.0, 0.1, 60.0),
+		Number("zombie_cc_immunity.eliteDurationSec", 9.0, 0.1, 60.0),
+		Number("zombie_cc_immunity.decayDelaySec", 2.0, 0.0, 30.0),
+		Number("zombie_cc_immunity.decayRatePerSec", 1.5, 0.0, 30.0),
+		Number("zombie_cc_immunity.warningThresholdRatio", 0.70, 0.0, 1.0),
+		Number("zombie_cc_immunity.immunePopupCooldownSec", 0.90, 0.0, 10.0),
+	};
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }

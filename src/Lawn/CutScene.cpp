@@ -21,6 +21,7 @@
 
 #include "Board.h"
 #include "System/ExtensionPlants.h"
+#include "System/ZombieCcImmunitySideTable.h"
 #include "Plant.h"
 #include "Zombie.h"
 #include "GridItem.h"
@@ -2038,6 +2039,7 @@ void CutScene::ClearUpsellBoard()
 		mBoard->mIceMinX[i] = BOARD_WIDTH;
 	}
 
+	ZombieCcImmunitySideTable::ClearBoard(mBoard);
 	mBoard->mZombies.DataArrayFreeAll();
 	mBoard->mPlants.DataArrayFreeAll();
 	mBoard->RefreshPlanternAuras();

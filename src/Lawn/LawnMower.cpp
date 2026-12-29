@@ -174,6 +174,8 @@ void LawnMower::MowZombie(Zombie* theZombie)
 			reanim->PlayReanim(layer, ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 10, 35.0f);
 		}
 
+		if (mBoard && !theZombie->mDead && theZombie->mZombieType == ZombieType::ZOMBIE_YETI && !theZombie->mMindControlled)
+			mBoard->ReportRelayKill(theZombie);
 		theZombie->mSecondhandArmorMask |= 0x07u;
 		theZombie->DieWithLoot();
 	}
