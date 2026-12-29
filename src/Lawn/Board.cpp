@@ -10,6 +10,7 @@
 #include "System/MapThemeManager.h"
 #include "System/PuppeteerSideTable.h"
 #include "System/SnapdragonSideTable.h"
+#include "System/ZombieCcImmunitySideTable.h"
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -677,6 +678,7 @@ Board::~Board()
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	ZombieCcImmunitySideTable::ClearBoard(this);
 	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
@@ -698,6 +700,7 @@ void Board::DisposeBoard()
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	ZombieCcImmunitySideTable::ClearBoard(this);
 	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
@@ -854,6 +857,7 @@ void Board::ResetFPSStats()
 
 bool Board::LoadGame(const std::string& theFileName)
 {
+	ZombieCcImmunitySideTable::ClearBoard(this);
 	if (!LawnLoadGame(this, theFileName))
 		return false;
 
@@ -12261,7 +12265,11 @@ void Board::UpdateGameObjects()
 	}
 	UpdateDoomRadiation();
 	UpdateAbsoluteZero();
-	if (!mPaused && mApp->mGameScene == SCENE_PLAYING) SolarSageSideTable::Tick(*this);
+	if (!mPaused && mApp->mGameScene == SCENE_PLAYING)
+	{
+		SolarSageSideTable::Tick(*this);
+		ZombieCcImmunitySideTable::TickBoardPopups(*this);
+	}
 	UpdateElementMist();
 	UpdatePotatoScorch();
 	UpdateSunflowerProductionSpeed();
@@ -16156,6 +16164,77 @@ void Board::DrawHealthBars(Graphics* g)
 	}
 	if (mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip)
 		DrawZombieHUD(&aGraphics, aMouse, aCanShowValue);
+
+	const bool aShowingLocalLawn = !mApp->mRelay || (!mApp->mRelay->SpectatorSnapshot() && !mApp->mRelay->HasSyncV2SpectatorView());
+	if (aShowingLocalLawn && mApp->mGameMode != GameMode::GAMEMODE_CHALLENGE_INVISIGHOUL &&
+		ZombieCcImmunitySideTable::IsSystemEnabled(this) &&
+		ZombieCcImmunitySideTable::HasBoardVisuals(this))
+	{
+		const Rect aLawnRect(0, 0, mWidth, mHeight);
+		const bool aShowHealthBars = mApp->mClientSettings.mShowHealthBars;
+		const bool aShowElements = mApp->mClientSettings.mShowElementAndTooltip;
+		const bool aReducedFx = mApp->mClientSettings.mReduceHighWaveEffects;
+		for (Zombie* aZombie : mZombies)
+		{
+			if (!aZombie->mVisible || aZombie->IsDeadOrDying() || !aZombie->IsOnBoard() ||
+				aZombie->mZombieType == ZombieType::ZOMBIE_BOSS ||
+				aZombie->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
+				aZombie->mBodyHealth <= 0 || aZombie->mBodyMaxHealth <= 0)
+				continue;
+			if (IsWidescreenBushActiveForRow(aZombie->mRow) && aZombie->mPosX > WidescreenBush::kHudSuppressX)
+				continue;
+			if (aZombie->GetWidescreenSpawnFadeAlpha() < 180)
+				continue;
+			if (!ZombieCcImmunitySideTable::TryGet(*aZombie))
+				continue;
+
+			Rect aBounds = aZombie->GetZombieRect();
+			aBounds.mY += FloatRoundToInt(SnowSlideOffset(aZombie));
+			aBounds.mX += static_cast<int>(std::lround(aZombie->GetKnockbackDrawOffset()));
+			if (!aLawnRect.Intersects(aBounds))
+				continue;
+
+			const bool aIsLarge = aZombie->mZombieType == ZombieType::ZOMBIE_GARGANTUAR ||
+				aZombie->mZombieType == ZombieType::ZOMBIE_REDEYE_GARGANTUAR ||
+				aZombie->mZombieType == ZombieType::ZOMBIE_ZAMBONI ||
+				aZombie->mZombieType == ZombieType::ZOMBIE_CATAPULT;
+			const int aFrameW = (aIsLarge ? 48 : 44) + 2;
+			const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
+			const int aBarY = aZombie->GetHealthBarY(aBounds.mY - 6);
+			const int aFrameX = aCenterX - aFrameW / 2;
+			const int aFrameBottomY = aBarY + 4;
+			int aShieldCx = aCenterX;
+			int aShieldCy = aBarY - 6;
+			if (aShowHealthBars)
+			{
+				const bool aHasIncoming = mIncomingRelayZombies.contains(ZombieGetID(aZombie));
+				aShieldCx = aFrameX - (aHasIncoming ? 24 : 11);
+				aShieldCy = aFrameBottomY - 6;
+			}
+			else if (aShowElements)
+			{
+				std::array<BattleHud::ElementReadout, 2> aElems{};
+				if (BattleHud::ReadZombieElements(*aZombie, aElems) > 0)
+				{
+					const bool aHasT1 = (aZombie->mHelmHealth > 0 && aZombie->mHelmMaxHealth > 0) ||
+						(aZombie->mExtraHelmHealth > 0 && std::max(aZombie->mExtraHelmHealth, aZombie->ExtraHelmMaxHealth()) > 0) ||
+						(aZombie->mFlyingHealth > 0 && aZombie->mFlyingMaxHealth > 0);
+					const bool aHasT2 = aZombie->mShieldHealth > 0 && aZombie->mShieldMaxHealth > 0;
+					const int aTrackCount = 1 + (aHasT1 ? 1 : 0) + (aHasT2 ? 1 : 0);
+					const int aSumTrackH = 4 + (aHasT1 ? 3 : 0) + (aHasT2 ? 3 : 0);
+					const int aFrameH = aSumTrackH + (aTrackCount - 1) + 2;
+					const int aFrameY = aFrameBottomY - aFrameH;
+					aShieldCx = aFrameX - 11;
+					aShieldCy = aFrameY - 5;
+				}
+			}
+			const float aBurstCx = static_cast<float>(aBounds.mX) + static_cast<float>(aBounds.mWidth) * 0.5f;
+			const float aBurstCy = static_cast<float>(aBounds.mY) + static_cast<float>(aBounds.mHeight) * 0.5f;
+			ZombieCcImmunitySideTable::DrawZombieOverlay(&aGraphics, *aZombie,
+				aShieldCx, aShieldCy, aBurstCx, aBurstCy, mMainCounter, aReducedFx);
+		}
+		ZombieCcImmunitySideTable::DrawBoardPopups(&aGraphics, *this);
+	}
 
 	if (mPendingHudHover.active && !mPendingHudHover.placeLeftOfAnchor)
 	{
@@ -21726,6 +21805,7 @@ void Board::ProcessDeleteQueue()
 			{
 				const auto id = ZombieGetID(aZombie);
 				PuppeteerSideTable::Erase(this, id);
+				ZombieCcImmunitySideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
 				EgyptSandstormSystem::Remove(*aZombie);

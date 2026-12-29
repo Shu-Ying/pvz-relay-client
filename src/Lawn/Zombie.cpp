@@ -1,5 +1,6 @@
 #include "System/WeatherOverlaySystem.h"
 #include "System/SolarSageSideTable.h"
+#include "System/ZombieCcImmunitySideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
@@ -900,6 +901,7 @@ void Zombie::ZombieInitialize(int theRow, ZombieType theType, bool theVariant, Z
 {
 	EgyptSandstormSystem::Remove(*this);
 	PuppeteerSideTable::Erase(*this);
+	ZombieCcImmunitySideTable::Erase(*this);
 
 	mIcebergFields.clear();
 	mIcebergEventPending = false;
@@ -3813,6 +3815,7 @@ void Zombie::BeginJackCountdown()
 	mButteredCounter = 0;
 	mPlantStunTimer = 0;
 	mElementReactions.mShockParalyzeTimer = 0;
+	ZombieCcImmunitySideTable::Erase(*this);
 	StopEating();
 	StopZombieSound();
 	mApp->PlaySample(SOUND_BOING);
@@ -7173,6 +7176,9 @@ void Zombie::UpdatePlaying()
 	TickElementStatus();
 	if (IsDeadOrDying())
 		return;
+	ZombieCcImmunitySideTable::TickZombie(*this);
+	if (IsDeadOrDying())
+		return;
 
 	if (mGarlicWeakTimer > 0)
 		--mGarlicWeakTimer;
@@ -8703,6 +8709,15 @@ void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor
 	if (mBoard && IsOnBoard() && !IsDeadOrDying() && mBoard->PlanternExposureAt(this) > 0)
 	{
 		aExtraAdditiveColor = ColorAdd(Color(23, 15, 4, aFadeAlpha), aExtraAdditiveColor);
+		aEnableExtraAdditiveDraw = true;
+	}
+	if (ZombieCcImmunitySideTable::IsImmune(*this) && !IsDeadOrDying() && mBoard)
+	{
+		const float aWave = 0.5f + 0.5f * std::sin(static_cast<float>(mBoard->mMainCounter % 36000u) * 0.06f);
+		const int aR = static_cast<int>(std::lround(72.0f + 56.0f * aWave));
+		const int aG = static_cast<int>(std::lround(56.0f + 46.0f * aWave));
+		const int aB = static_cast<int>(std::lround(16.0f + 32.0f * aWave));
+		aExtraAdditiveColor = ColorAdd(Color(aR, aG, aB, aFadeAlpha), aExtraAdditiveColor);
 		aEnableExtraAdditiveDraw = true;
 	}
 	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())
@@ -10262,16 +10277,21 @@ void Zombie::ApplyPlantStun(int theTicks, bool theUseEnemyHexModifiers)
 	if (theTicks <= 0 || mZombieType == ZombieType::ZOMBIE_BOSS ||
 		mZombieType == ZombieType::ZOMBIE_PUPPETEER || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING)
 		return;
+	bool aScaledByHeavyTenacity = false;
 	if (theUseEnemyHexModifiers)
 	{
 		if (HasEnemyHex(EnemyHex::UnyieldingMarch))
 			return;
+		aScaledByHeavyTenacity = HasEnemyHex(EnemyHex::HeavyTenacity);
 		theTicks = EnemyHexControlDuration(theTicks);
 	}
 	if (theTicks <= mPlantStunTimer || IsDeadOrDying() || mMindControlled ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
 		return;
+	if (ZombieCcImmunitySideTable::TryBlockHardCc(*this))
+		return;
 	mPlantStunTimer = theTicks;
+	ZombieCcImmunitySideTable::OnPlantStunApplied(*this, theTicks, aScaledByHeavyTenacity);
 	UpdateAnimSpeed();
 }
 
@@ -10848,6 +10868,7 @@ void Zombie::StartMindControlled()
 	EgyptSandstormSystem::Remove(*this);
 	if (!aWasCharmed)
 		SettleCharmedYeti(*this);
+	ZombieCcImmunitySideTable::Erase(*this);
 	mMindControlled = true;
 	if (!aWasCharmed && mBoard && mApp && mApp->IsRelayScoreMode() && !mNoSunDrop)
 	{
@@ -11520,6 +11541,7 @@ void Zombie::BungeeDie()
 void Zombie::DieNoLoot()
 {
 	EgyptSandstormSystem::Remove(*this);
+	ZombieCcImmunitySideTable::Erase(*this);
 	if (const auto* st = PuppeteerSideTable::TryGet(*this))
 	{
 		if (!mDead && st->network && st->boss == 1 && mBodyHealth <= 0 && mApp->mRelay)
@@ -13495,7 +13517,7 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 	}
 	if (aNewFreeze && theAftershock && mIceTrapCounter > 0 && !IsDeadOrDying())
 		MarkIceShroomAftershock(theOwnerPlayerId, theDamageBonusPercent, theRelayIceSequence);
-	return aNewFreeze;
+	return aNewFreeze && mIceTrapCounter > 0;
 }
 
 void Zombie::MarkIceShroomAftershock(int theOwnerPlayerId, int64_t theDamageBonusPercent, uint64_t theRelayIceSequence)
@@ -13615,6 +13637,9 @@ bool Zombie::ApplyButter()
 
 	if (mZombieType == ZombieType::ZOMBIE_ZAMBONI || mZombieType == ZombieType::ZOMBIE_BOSS ||
 		mZombieType == ZombieType::ZOMBIE_PUPPETEER || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
+		return false;
+
+	if (ZombieCcImmunitySideTable::TryBlockHardCc(*this))
 		return false;
 
 	mButteredCounter = EnemyHexControlDuration(KernelPultStars::ButterDuration);
@@ -14000,6 +14025,8 @@ void Zombie::StartTimedFreeze(int theDuration, bool theRestored)
 	if (mZombieType == ZOMBIE_PUPPETEER)
 		return;
 	if (IsDeadOrDying() || (!theRestored && !mHasHead))
+		return;
+	if (!theRestored && ZombieCcImmunitySideTable::TryBlockHardCc(*this))
 		return;
 	mHasIceShroomAftershock = false;
 	mIceTrapCounter = theRestored ? theDuration : EnemyHexControlDuration(theDuration);
@@ -14404,9 +14431,12 @@ void Zombie::TriggerShockOverload(SeedType theSource, int theOwnerPlayerId,
 	if (!HasEnemyHex(EnemyHex::UnyieldingMarch) && CanBeChilled() && !IsDeadOrDying() && !mMindControlled && !IsVaseDropTarget() &&
 		mZombiePhase != PHASE_JACK_IN_THE_BOX_POPPING)
 	{
-		const int aParalyze = EnemyHexControlDuration(Rules::ShockParalyzeTicks);
-		mElementReactions.mShockParalyzeTimer = std::max(mElementReactions.mShockParalyzeTimer, aParalyze);
-		UpdateAnimSpeed();
+		if (!ZombieCcImmunitySideTable::TryBlockHardCc(*this))
+		{
+			const int aParalyze = EnemyHexControlDuration(Rules::ShockParalyzeTicks);
+			mElementReactions.mShockParalyzeTimer = std::max(mElementReactions.mShockParalyzeTimer, aParalyze);
+			UpdateAnimSpeed();
+		}
 	}
 
 	std::vector<Zombie*> aHitList;
@@ -14505,6 +14535,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		return false;
 	}
 	if (theType == ElementType::Ice && (mInPool || mIceTrapCounter > 0 ||
+		(mElement.IsActive(ElementType::Ice) && mZombieType != ZOMBIE_BOSS && mZombieType != ZOMBIE_PUPPETEER) ||
 		(!CanBeFrozen() && mZombieType != ZOMBIE_BOSS && mZombieType != ZOMBIE_PUPPETEER)))
 		return false;
 	if (theType == ElementType::Shock && mElementReactions.mShockCdTimer > 0)
@@ -14621,11 +14652,11 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 		if (theType == ElementType::Ice)
 		{
 			const bool independentIce = aRelayBoss || mZombieType == ZOMBIE_PUPPETEER;
-			mElement.ticks = independentIce ? Rules::IceDuration : theIceDuration;
+			mElement.ticks = independentIce ? Rules::IceDuration : EnemyHexControlDuration(theIceDuration);
 			mElement.dotRemainingScaled = 0;
 			mElement.dotRateScaled = 0;
 			if (!independentIce)
-				StartTimedFreeze(mElement.ticks);
+				StartTimedFreeze(theIceDuration);
 		}
 		else if (theType == ElementType::Fire)
 		{
@@ -14728,9 +14759,8 @@ void Zombie::UpdateElement()
 	}
 	if (mElement.type == ElementType::Ice)
 	{
-		// The boss has no hard-freeze counter to advance its full ice slot.
-		if ((mZombieType == ZOMBIE_PUPPETEER || (mZombieType == ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage())) &&
-			mIceTrapCounter == 0 && --mElement.ticks <= 0)
+		// Boss, Puppeteer, and CC-immune zombies have no hard-freeze counter to advance their active ice state.
+		if (mIceTrapCounter == 0 && --mElement.ticks <= 0)
 			EndEnemyHexElement();
 		return;
 	}
@@ -15368,6 +15398,7 @@ void Zombie::DoDaisies()
 
 void Zombie::ClearDeathStatus()
 {
+	ZombieCcImmunitySideTable::Erase(*this);
 	mElement = {};
 	mElementSlots[0] = {};
 	mElementSlots[1] = {};
@@ -17412,6 +17443,7 @@ static int FindBlindBoxPoolRow(Board& theBoard, int theRow)
 void Zombie::ConvertToBlindBoxShell(ZombieType theRealType, HelmType theRealHelm, HelmType theRealExtraHelm, ShieldType theRealShield, bool theSunEgg, int theShellHp, int theRealBodyMaxHealth)
 {
 	PVZP_ASSERT(mZombieType == ZOMBIE_NORMAL);
+	ZombieCcImmunitySideTable::Erase(*this);
 	mIsBlindBox = true;
 	mBlindBoxSunEgg = theSunEgg;
 	mBlindBoxRealType = theRealType;
