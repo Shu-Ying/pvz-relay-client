@@ -22,6 +22,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
+#include "Lawn/System/MeteorShowerSideTable.h"
 #include "Lawn/System/WeatherVfx.h"
 #include "imagelib/ImageLib.h"
 #include "Board.h"
@@ -1429,6 +1430,7 @@ void Projectile::DoSplashDamage(Zombie* theZombie, const GridItem* theSkipObstac
 	// Damage pre-existing ground armor before zombies so newly dropped armor from killed zombies is never splashed.
 	if (aMelon)
 	{
+		const bool aMeteorSplash = IsFamilyMeteor();
 		const Rect aProjRect = GetProjectileRect();
 		const int aExtraRadius = mIsGiantMelon ? MelonPultStars::GiantSplashBonusPx : 0;
 		const int aImpactX = static_cast<int>(mPosX) + (aProjRect.mX - mX) + aProjRect.mWidth / 2;
@@ -1445,7 +1447,12 @@ void Projectile::DoSplashDamage(Zombie* theZombie, const GridItem* theSkipObstac
 			const Rect aArmorRect = mBoard->GetDestructibleGridItemRect(aGridItem);
 			const int aArmorCenterX = aArmorRect.mX + aArmorRect.mWidth / 2;
 			const int aRowDev = aGridItem->mGridY - mRow;
-			if (std::abs(aArmorCenterX - aImpactX) > 3 * LAWN_TILE_WIDTH / 2 + aExtraRadius ||
+			if (aMeteorSplash)
+			{
+				if (aRowDev != 0 || std::abs(aArmorCenterX - aImpactX) > LAWN_TILE_WIDTH / 2)
+					continue;
+			}
+			else if (std::abs(aArmorCenterX - aImpactX) > 3 * LAWN_TILE_WIDTH / 2 + aExtraRadius ||
 				std::abs(aRowDev) * aLaneHeight > 3 * aLaneHeight / 2 + aExtraRadius)
 				continue;
 			const bool aDirectArmorTile = (theZombie == nullptr && aRowDev == 0 && aGridItem->mGridX == aImpactCol);
@@ -2349,12 +2356,13 @@ void Projectile::DoImpact(Zombie* theZombie)
 				const Rect aBounds = aOther->GetZombieRect();
 				if (std::abs(aBounds.mX + aBounds.mWidth / 2 - aCenterX) > KernelPultStars::BurstRangePx)
 					continue;
+				const double aBarrageScale = MeteorShowerSideTable::BarrageDamageScale(mBoard, this);
 				const int aDamage = mSourceStatsCaptured
 					? AttributeResolution::ResolveAdditiveValue(aBurstDamage, 0.0,
 						(mSourceDamageBonusPercent + aSourceBonus + mBoard->StarDamagePercent(mSourcePlant, mStarLevelOverride) +
 							mBoard->PlantTargetDamageBonusPercent(aOther, aSplashFlags)) / 100.0,
-						mBoard->SunflowerTrophyDamageMultiplier())
-					: mBoard->RelayPlantDamage(aBurstDamage, mSourcePlant, 1.0, aOther, aSplashFlags, aSourceBonus, mStarLevelOverride);
+						aBarrageScale * mBoard->SunflowerTrophyDamageMultiplier())
+					: mBoard->RelayPlantDamage(aBurstDamage, mSourcePlant, aBarrageScale, aOther, aSplashFlags, aSourceBonus, mStarLevelOverride);
 				aOther->TakeDamage(aDamage, aSplashFlags, mSourcePlant, DamageTag::Normal, mSourceSeat);
 			}
 		}
@@ -2451,7 +2459,9 @@ void Projectile::DoImpact(Zombie* theZombie)
 
 		if (theZombie && !aButterBlockedByShield)
 		{
-			if (theZombie->ApplyButter() && mSourcePlant == SEED_KERNELPULT && !mApp->IsIZombieLevel())
+			const double aCtrlScale = MeteorShowerSideTable::ControlAndElementScale(mBoard, this);
+			const int aButterTicks = MeteorShowerSideTable::ComputeScaledControlTicks(KernelPultStars::ButterDuration, aCtrlScale);
+			if (aButterTicks > 0 && theZombie->ApplyButter(aButterTicks) && mSourcePlant == SEED_KERNELPULT && !mApp->IsIZombieLevel())
 				mApp->RecordPlantStat(mSourcePlant, PlantStarStat::ButterApplications, 1);
 		}
 		break;
@@ -3322,6 +3332,8 @@ void Projectile::DrawShadow(Graphics* g, ProjectileType type, bool lobbed, bool 
 
 void Projectile::Die()
 {
+	if (mBoard)
+		MeteorShowerSideTable::EraseProjectile(mBoard, static_cast<uint32_t>(mBoard->mProjectiles.DataArrayGetID(this)));
 	mDead = true;
 	mHexTraitFlags = 0;
 	mIceLaneBoosted = false;

@@ -1,5 +1,6 @@
 #include "System/WeatherOverlaySystem.h"
 #include "System/SolarSageSideTable.h"
+#include "System/MeteorShowerSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
 #include "System/BossActionRules.h"
@@ -12479,35 +12480,28 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 {
 	const auto& aPerks = mApp->GetRelayPerks();
 	const auto* aPerk = aPerks.FamilyCritical(theSource);
-	// Melon splash keeps its own crit roll, but only the direct hit can spawn meteors.
-	if (!aPerk || aPerk->family == PlantFamily::Pea ||
-		(aPerk->family == PlantFamily::Lobber && (!theProjectile || TestBit(theDamageFlags, DAMAGE_AREA_OR_PIERCING))) ||
+	if (!aPerk || aPerk->family != PlantFamily::Mushroom ||
 		(theProjectile ? theProjectile->mFamilyDamagePercent > 0 : theAreaBaseDamage <= 0))
 		return;
 	const int aDamagePercent = RelayPerkNumber(aPerk->id, "damagePercent", aPerk->percentPerLevel, 0, 100);
 	if (aDamagePercent == 0)
 		return;
 
-	const auto aFamily = aPerk->family;
 	const Rect aBounds = GetZombieRect();
 	const int aCenterX = aBounds.mX + aBounds.mWidth / 2;
 	const int aCenterY = aBounds.mY + aBounds.mHeight / 2;
 	Plant* aPlant = mBoard->mPlants.DataArrayTryToGet(static_cast<unsigned int>(theSourcePlantId));
 	auto anElement = aPerks.FamilyElement(theSource);
-	const auto aShotType = theProjectile && aFamily != PlantFamily::Mushroom ?
-		theProjectile->mProjectileType : PROJECTILE_PUFF;
-	if (aFamily == PlantFamily::Mushroom)
-	{
-		if (anElement.type == ElementType::None)
-			anElement.type = ElementType::Poison;
-		anElement.buildupPercent = theSource == SEED_FUMESHROOM ? RelayPerkNumber(aPerk->id, "fumeBuildupPercent", 16, 1, 100) :
-			theSource == SEED_GLOOMSHROOM ? RelayPerkNumber(aPerk->id, "gloomBuildupPercent", 6, 1, 100) :
-			RelayPerkNumber(aPerk->id, "puffBuildupPercent", 12, 1, 100);
-	}
+	const auto aShotType = PROJECTILE_PUFF;
+	if (anElement.type == ElementType::None)
+		anElement.type = ElementType::Poison;
+	anElement.buildupPercent = theSource == SEED_FUMESHROOM ? RelayPerkNumber(aPerk->id, "fumeBuildupPercent", 16, 1, 100) :
+		theSource == SEED_GLOOMSHROOM ? RelayPerkNumber(aPerk->id, "gloomBuildupPercent", 6, 1, 100) :
+		RelayPerkNumber(aPerk->id, "puffBuildupPercent", 12, 1, 100);
 
 	const auto aSpawn = [&](int theX, int theY, int theRow) -> Projectile* {
 		auto* aShot = mBoard->AddProjectile(theX, theY, Board::MakeRenderOrder(RENDER_LAYER_PROJECTILE, theRow, 0),
-			theRow, aShotType == PROJECTILE_FIREBALL ? PROJECTILE_PEA : aShotType, theSource);
+			theRow, aShotType, theSource);
 		if (!aShot)
 			return nullptr;
 		aShot->mProjectileType = aShotType;
@@ -12543,28 +12537,10 @@ void Zombie::LaunchFamilyCriticalAttack(SeedType theSource, int theSourcePlantId
 		return aShot;
 	};
 
-	if (aFamily == PlantFamily::Lobber && theProjectile)
+	if (auto* aWave = aSpawn(aCenterX, aCenterY, mRow))
 	{
-		constexpr int aOffsets[] = {-44, 44};
-		for (int anOffset : aOffsets)
-		{
-			const int aX = std::clamp(aCenterX + anOffset - 18, 25, WIDE_BOARD_WIDTH - 40);
-			if (auto* aShot = aSpawn(aX, aCenterY - 18, mRow))
-			{
-				aShot->mMotionType = MOTION_LOBBED;
-				aShot->mPosZ = -180.0f - std::abs(anOffset);
-				aShot->mVelZ = 8.0f;
-				aShot->mY = static_cast<int>(aShot->mPosY + aShot->mPosZ);
-			}
-		}
-	}
-	else if (aFamily == PlantFamily::Mushroom)
-	{
-		if (auto* aWave = aSpawn(aCenterX, aCenterY, mRow))
-		{
-			aWave->InitSporeWave(theProjectile ? theProjectile->GetProjectileDef().mDamage : theAreaBaseDamage);
-			AttachmentDie(aWave->mAttachmentID);
-		}
+		aWave->InitSporeWave(theProjectile ? theProjectile->GetProjectileDef().mDamage : theAreaBaseDamage);
+		AttachmentDie(aWave->mAttachmentID);
 	}
 }
 
@@ -12628,7 +12604,7 @@ void Zombie::ApplyIcebergPulse(int percent, int chill, int owner)
 	AddElement(ElementType::Ice, percent, SEED_ICEBERG_LETTUCE, owner);
 }
 
-bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect)
+bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId, int theSourceBonusPercent, int theFreezeBuildupPercent, int theStarLevelOverride, int theElementBuildupPercent, bool theIceTrapChill, int theSourcePlantId, uint64_t theRelayIceSequence, bool theCriticalResolved, const PlantDamageCritSnapshot* theCritSnapshot, const Projectile* theProjectile, ZombieID theReactionOrigin, int theFamilyAreaBaseDamage, double theElementBuildupRatio, int* resolvedDirect, double theChillDurationRatio)
 {
 	if (IsPrototypePuppeteerUnit() && (mDead || mBodyHealth <= 0 || !PrototypeVulnerable() || theDamage <= 0))
 	{
@@ -12858,8 +12834,17 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 	// External shields can stop the hit. Helmets protect the body but do not block the mark.
 	if (aFinalExecution && aReachedTarget)
 		mDeathMarks = std::min(mDeathMarks + RelayPerkNumber("final-execution", "thresholdPercentPerMark", 1, 0, 100), DeathMarkThresholdCap());
+	const double aProjScale = theProjectile ? MeteorShowerSideTable::ControlAndElementScale(mBoard, theProjectile) : 1.0;
 	if (anIceHit && aReachedTarget && !(aReacts && aPrevious.type == ElementType::Ice) && aCanApplyHitChill)
-		ApplyChill(theIceTrapChill);
+	{
+		const double aChillScale = theChillDurationRatio * aProjScale;
+		if (theIceTrapChill)
+			ApplyChill(true);
+		else if (aChillScale >= 0.9999)
+			ApplyChill(false);
+		else if (const int aChillTicks = MeteorShowerSideTable::ComputeScaledControlTicks(1000, aChillScale); aChillTicks > 0)
+			ApplyChillForTicks(aChillTicks);
+	}
 
 	const int aDamageBeforeHelms = aDamageRemaining;
 	aDamageRemaining = TakeHelmetLayersDamage(aDamageRemaining, theDamageFlags, theSource, theOwnerPlayerId, theRelayIceSequence);
@@ -12886,12 +12871,13 @@ bool Zombie::TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType the
 		!(aReacts && aPrevious.type == ElementType::Fire && anElement == ElementType::Ice))
 		TryTriggerReactionPair(ElementType::Shock, anElement, anElement, false, theSource, theOwnerPlayerId);
 
+	const double anEffectiveElemRatio = theElementBuildupRatio * aProjScale;
 	if (anIceHit && (aReachedTarget || aShieldBreakFreezePercent > 0) && !theIceTrapChill && !aIceShroomFireSlotMelt)
 		aNewFreeze = AddElement(ElementType::Ice, (aReachedTarget ? theFreezeBuildupPercent : 0) + aShieldBreakFreezePercent,
-			theSource, theOwnerPlayerId, false, false, ZOMBIEID_NULL, theElementBuildupRatio, true, anIceDuration);
+			theSource, theOwnerPlayerId, false, false, ZOMBIEID_NULL, anEffectiveElemRatio, true, anIceDuration);
 	else if (aReachedTarget && (anElement == ElementType::Fire || anElement == ElementType::Poison || anElement == ElementType::Shock) && !aJalapenoIceSlotMelt && !(aReacts && aIsMeltPair && aPrevious.type == ElementType::Ice))
 		AddElement(anElement, theElementBuildupPercent, theSource, theOwnerPlayerId,
-			anElement == ElementType::Poison, false, theReactionOrigin, theElementBuildupRatio);
+			anElement == ElementType::Poison, false, theReactionOrigin, anEffectiveElemRatio);
 	if (!anIceHit && aShieldBreakFreezePercent > 0)
 		aNewFreeze = AddElement(ElementType::Ice, aShieldBreakFreezePercent, theSource, theOwnerPlayerId);
 	if (aCritical)
@@ -13582,7 +13568,7 @@ void Zombie::RemoveButter()
 	StartZombieSound();
 }
 
-bool Zombie::ApplyButter()
+bool Zombie::ApplyButter(int theBaseDuration)
 {
 	if (IsDeadOrDying() || !mHasHead || !CanBeFrozen() || mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(mBoard->ZombieGetID(this))))
@@ -13592,7 +13578,8 @@ bool Zombie::ApplyButter()
 		mZombieType == ZombieType::ZOMBIE_PUPPETEER || IsTangleKelpTarget() || IsBobsledTeamWithSled() || IsFlying())
 		return false;
 
-	mButteredCounter = EnemyHexControlDuration(KernelPultStars::ButterDuration);
+	const int aDuration = EnemyHexControlDuration(std::max(1, theBaseDuration));
+	mButteredCounter = std::max(mButteredCounter, aDuration);
 	Zombie* aZombie = mBoard->ZombieTryToGet(mRelatedZombieID);
 	if (aZombie)
 	{

@@ -1,4 +1,5 @@
 #include "WeatherOverlaySystem.h"
+#include "MeteorShowerSideTable.h"
 #include "SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
@@ -4355,6 +4356,10 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		const bool isCompressedCob = hostBoard ? hostBoard->IsCobCannonCompressed()
 			: (app.UsesRelayCombatRules() && app.GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON));
 		const bool isBigTime = app.mGameMode == GAMEMODE_CHALLENGE_BIG_TIME;
+		const auto meteorRules = MeteorShowerSideTable::GetMeteorShowerRules();
+		const int replicaL1Threshold = MeteorShowerSideTable::ComputeEffectiveL1Threshold(
+			MeteorShowerSideTable::kDefaultProjectilePoolCapacity, meteorRules);
+		const bool skipMeteorVfx = reduceEffects || static_cast<int>(mProjectiles.size()) >= replicaL1Threshold;
 		{
 			const bool project = sceneGlowScale > 0 && !reduceEffects && !lightning;
 			PlantProjectionScene projections(remoteLighting);
@@ -4427,14 +4432,18 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						const float vx = std::abs(pr.curVx) > 0.01f ? pr.curVx : pr.vx;
 						const float ground = pr.shadowY + pr.yVis - pr.spawnY;
 						const bool big = (pr.visualFlags & ProjBig) != 0, blue = (pr.visualFlags & ProjBlueFire) != 0;
-						const float strength = sceneGlowScale * std::clamp((940.f - pr.xVis) / 60.f, 0.f, 1.f);
-						if (type == PROJECTILE_FIREBALL)
-							remoteLighting.SubmitFire(pr.xVis + 18, pr.yVis + pr.zVis + 14, ground, vx, big, blue, strength);
-						else if ((pr.visualFlags & ProjIceLance) || type == PROJECTILE_SNOWPEA || type == PROJECTILE_WINTERMELON)
+						const bool skipLight = ((pr.visualFlags & ProjFamilyMeteor) != 0) && skipMeteorVfx;
+						if (!skipLight)
 						{
-							const float off = type == PROJECTILE_WINTERMELON ? 22.f : 14.f;
-							remoteLighting.Submit({pr.xVis + off, pr.yVis + pr.zVis + off, 62, 100, 210, 255,
-								0.24f * strength, 1, BattleLightCategory::IceProjectile});
+							const float strength = sceneGlowScale * std::clamp((940.f - pr.xVis) / 60.f, 0.f, 1.f);
+							if (type == PROJECTILE_FIREBALL)
+								remoteLighting.SubmitFire(pr.xVis + 18, pr.yVis + pr.zVis + 14, ground, vx, big, blue, strength);
+							else if ((pr.visualFlags & ProjIceLance) || type == PROJECTILE_SNOWPEA || type == PROJECTILE_WINTERMELON)
+							{
+								const float off = type == PROJECTILE_WINTERMELON ? 22.f : 14.f;
+								remoteLighting.Submit({pr.xVis + off, pr.yVis + pr.zVis + off, 62, 100, 210, 255,
+									0.24f * strength, 1, BattleLightCategory::IceProjectile});
+							}
 						}
 						if (reflect) projections.AddShot(type, pr.xVis, ground, pr.zVis, vx, big, blue, fullPool);
 					}
@@ -4492,6 +4501,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		for (const auto& [_, pr] : mProjectiles)
 		{
 			if (!pr.visible) continue;
+			if ((pr.visualFlags & ProjFamilyMeteor) != 0 && skipMeteorVfx) continue;
 			const auto type = (pr.visualFlags & ProjFire) ? PROJECTILE_FIREBALL : static_cast<ProjectileType>(pr.kind);
 			if ((pool || fullPool) && !frozenPool &&
 				PlantProjectionScene::ShotOverWater(type, pr.xVis, pr.shadowY + pr.yVis - pr.spawnY, fullPool)) continue;

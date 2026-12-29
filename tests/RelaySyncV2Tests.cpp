@@ -23,6 +23,7 @@
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PuppeteerSideTable.h"
 #include "Lawn/System/SnapdragonSideTable.h"
+#include "Lawn/System/MeteorShowerSideTable.h"
 #include "Lawn/System/PuppeteerVisuals.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SpectatorFrameMath.h"
@@ -6960,6 +6961,382 @@ int main(int argc, char** argv)
 		CHECK(overlap.AddSwimmer(ZOMBIE_SNORKEL, 2, 150, 338, -40, true, false, rig));
 		CHECK(overlap.SwimmerCount() == 1);
 		std::puts("PoolSurfaceBudgetAndBounds passed");
+	}
+	{
+		// Meteor Shower rework integration: +50% lobber attack speed, 0% crit, Cob Cannon excluded,
+		// live config & legacy critRatePercent/damagePercent compatibility.
+		const RelayPerkDefinition* meteorPerk = nullptr;
+		for (const auto& def : GetRelayPerkDefinitions())
+		{
+			if (def.id == "family-lobber-meteor-rain")
+			{
+				meteorPerk = &def;
+				break;
+			}
+		}
+		CHECK(meteorPerk != nullptr);
+		CHECK(meteorPerk->effect == RelayPerkEffect::LobberMeteorShower);
+		CHECK(meteorPerk->quality == RelayPerkQuality::Prismatic);
+		CHECK(meteorPerk->MaxLevel() == 1);
+		CHECK(meteorPerk->family == PlantFamily::Lobber);
+
+		RelayPerkState perks;
+		perks.AddLevel(*meteorPerk, RelayPerkQuality::Prismatic);
+		CHECK(perks.FamilyCritical(SEED_CABBAGEPULT) == nullptr);
+		CHECK(perks.FamilyCritical(SEED_KERNELPULT) == nullptr);
+		CHECK(perks.FamilyCritical(SEED_MELONPULT) == nullptr);
+		CHECK(perks.FamilyCritical(SEED_WINTERMELON) == nullptr);
+		CHECK(perks.CriticalRatePercent(SEED_CABBAGEPULT) == 0);
+		CHECK(perks.CriticalRatePercent(SEED_KERNELPULT) == 0);
+		CHECK(perks.CriticalRatePercent(SEED_MELONPULT) == 0);
+		CHECK(perks.CriticalRatePercent(SEED_WINTERMELON) == 0);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_CABBAGEPULT) == 50);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_KERNELPULT) == 50);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_MELONPULT) == 50);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_WINTERMELON) == 50);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_COBCANNON) == 0);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_PEASHOOTER) == 0);
+		CHECK(perks.RateBonusPercent(RelayPerkEffect::PlantRate, SEED_NONE) == 0);
+
+		const auto defaultRules = MeteorShowerSideTable::GetMeteorShowerRules();
+		CHECK(defaultRules.attackSpeedBonusPercent == 50 && defaultRules.barrageEveryNAttacks == 3);
+		CHECK(defaultRules.barrageDamagePercent == 75 && defaultRules.barrageControlAndElementPercent == 50);
+		CHECK(defaultRules.meteorBaseChancePercent == 20 && defaultRules.meteorMissBonusPercent == 20);
+		CHECK(defaultRules.meteorDropCount == 2 && defaultRules.meteorDamagePercent == 30);
+		CHECK(defaultRules.highLoadMergeMaxProjectiles == 200);
+		CHECK(defaultRules.highLoadDirectSettleMaxProjectiles == 400);
+
+		// P1-3 & P1-4: Config fallback parity against Rust GameConfig::meteor_shower() via FFI.
+		{
+			CHECK(!ActiveGameConfig::HasOverrides());
+			CHECK(ActiveGameConfig::Set(
+				R"({"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":2.0}}})",
+				"057f1ef2014ac0898a810ca0d4efdee04503b02be90fdff48c8e9d351302f808"));
+			auto r1 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(std::fabs(r1.highLoadMergePoolRatio - 0.55) < 1e-9);
+			CHECK(std::fabs(r1.highLoadDirectSettlePoolRatio - 0.75) < 1e-9);
+
+			CHECK(ActiveGameConfig::Set(
+				R"({"meteorShower":{"highLoadMergePoolRatio":0.6},"perks":{"family-lobber-meteor-rain":{"highLoadMergePoolRatio":2.0}}})",
+				"2a8c07f352d69ba8258e68673a9cd960b5c2aee43c6fd7571e20556312aa3cfb"));
+			auto r2 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(std::fabs(r2.highLoadMergePoolRatio - 0.60) < 1e-9);
+			CHECK(std::fabs(r2.highLoadDirectSettlePoolRatio - 0.75) < 1e-9);
+
+			CHECK(ActiveGameConfig::Set(
+				R"({"perks":{"family-lobber-meteor-rain":{"highLoadDirectSettlePoolRatio":0.01,"highLoadMergePoolRatio":0.65}}})",
+				"ed065a12f1c219393049ba63be11e1769816e30b346f0ed31c9c18f3f2bd687d"));
+			auto r3 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(std::fabs(r3.highLoadMergePoolRatio - 0.65) < 1e-9);
+			CHECK(std::fabs(r3.highLoadDirectSettlePoolRatio - 0.75) < 1e-9);
+
+			CHECK(ActiveGameConfig::Set(
+				R"({"perks":{"family-lobber-meteor-rain":{"highLoadDirectSettlePoolRatio":0.6,"highLoadMergePoolRatio":0.8}}})",
+				"81867ba7b9bee08c4b503b6ce0c95953e9a69b3a9e95c88e3d82a51ef62171f3"));
+			auto r4 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(std::fabs(r4.highLoadMergePoolRatio - 0.80) < 1e-9);
+			CHECK(std::fabs(r4.highLoadDirectSettlePoolRatio - 0.80) < 1e-9);
+
+			CHECK(ActiveGameConfig::Set(
+				R"({"perks":{"family-lobber-meteor-rain":{"highLoadDirectSettleMaxProjectiles":5000,"highLoadMergeMaxProjectiles":0}}})",
+				"9c89a719c33117a11991917a85e0d61e7a3264ab7170227b319dd072880c85eb"));
+			auto r5 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(r5.highLoadMergeMaxProjectiles == 200 && r5.highLoadDirectSettleMaxProjectiles == 400);
+
+			CHECK(ActiveGameConfig::Set(
+				R"({"perks":{"family-lobber-meteor-rain":{"highLoadDirectSettleMaxProjectiles":150,"highLoadMergeMaxProjectiles":300}}})",
+				"543fec44cba929f93ea2facb339be5be8ff0b8969de28ad451abcab3a9130780"));
+			auto r6 = MeteorShowerSideTable::GetMeteorShowerRules();
+			CHECK(r6.highLoadMergeMaxProjectiles == 300 && r6.highLoadDirectSettleMaxProjectiles == 300);
+
+			ActiveGameConfig::Reset();
+			std::puts("MeteorShowerConfigFallbackParity passed");
+		}
+
+		// Real-board runtime tests for P1-1, P1-2, P2-1, P2-2, P2-4.
+		{
+			auto localApp = std::make_unique<LawnApp>();
+			LawnApp& testApp = *localApp;
+			gLawnApp = &testApp;
+			Sexy::Image meteorSeedBank{};
+			Sexy::IMAGE_SEEDBANK = &meteorSeedBank;
+			PlayerInfo meteorPlayer{};
+			testApp.mPlayerInfo = &meteorPlayer;
+			testApp.mGameScene = SCENE_PLAYING;
+			testApp.mEffectSystem = std::make_unique<EffectSystem>();
+			testApp.mEffectSystem->EffectSystemInitialize();
+			{
+				ScopedTestParticleDefs meteorParticles;
+				ScopedTestReanimDefs meteorReanims;
+				ScopedHeadlessCombatFlags meteorFlags(testApp);
+				const auto savedPerks = testApp.mAugmentTest.perks;
+				testApp.mAugmentTest.perks.clear();
+				const auto findPerk = [](std::string_view id) -> const RelayPerkDefinition* {
+					for (const auto& d : GetRelayPerkDefinitions())
+						if (d.id == id) return &d;
+					return nullptr;
+				};
+				if (const auto* td = findPerk("tap-dance"))
+					testApp.mAugmentTest.perks.push_back({td, RelayPerkQuality::Prismatic, 1});
+				if (const auto* ex = findPerk("execute"))
+					testApp.mAugmentTest.perks.push_back({ex, RelayPerkQuality::Gold, 1});
+				testApp.mAugmentTest.perks.push_back({meteorPerk, RelayPerkQuality::Prismatic, 1});
+				testApp.ApplyAugmentTestPerks();
+
+				auto fPtr = std::make_unique<CaptureFixture>(testApp);
+				auto& f = *fPtr;
+				testApp.mBoard = &f.board;
+				f.board.mPaused = false;
+				f.board.mBackground = BackgroundType::BACKGROUND_1_DAY;
+				f.board.mChallenge = std::make_unique<Challenge>();
+				f.board.mChallenge->mApp = &testApp;
+				f.board.mChallenge->mBoard = &f.board;
+				for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+					for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+						f.board.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_GRASS;
+				for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+					f.board.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+
+				auto makePlant = [&](SeedType seed, int col, int row, int8_t starOverride = -1) -> Plant& {
+					auto& p = *f.board.mPlants.DataArrayAlloc();
+					p.mBoard = &f.board;
+					p.mApp = &testApp;
+					p.mIsOnBoard = true;
+					p.mSeedType = seed;
+					p.mImitaterType = SEED_NONE;
+					p.mPlantCol = col;
+					p.mRow = p.mStartRow = row;
+					p.mX = f.board.GridToPixelX(col, row);
+					p.mY = f.board.GridToPixelY(col, row);
+					p.mWidth = p.mHeight = 80;
+					p.mPlantHealth = p.mPlantMaxHealth = 300;
+					p.mStarLevelOverride = starOverride;
+					p.mVisible = true;
+					p.mDead = false;
+					p.mSquished = false;
+					p.mIsAsleep = false;
+					p.mSubclass = SUBCLASS_SHOOTER;
+					p.mLaunchCounter = 0;
+					p.mLaunchRate = 300;
+					p.mShootingCounter = 0;
+					p.mDoSpecialCountdown = 0;
+					p.mFrame = 0;
+					p.mState = PlantState::STATE_NOTREADY;
+					p.mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+					p.mSupportingFlowerPot = PlantID::PLANTID_NULL;
+					p.mBodyReanimID = p.mHeadReanimID = p.mHeadReanimID2 = p.mHeadReanimID3 =
+						p.mBlinkReanimID = p.mLightReanimID = p.mSleepingReanimID = ReanimationID::REANIMATIONID_NULL;
+					return p;
+				};
+			auto makeZombie = [&](ZombieType type, int col, int row, int hp, int maxHp = -1) -> Zombie& {
+				auto& z = *f.board.mZombies.DataArrayAlloc();
+				z.mBoard = &f.board;
+				z.mApp = &testApp;
+				z.mZombieType = type;
+				z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+				z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+				z.mRow = row;
+				z.mPosX = static_cast<float>(f.board.GridToPixelX(col, row));
+				z.mPosY = static_cast<float>(f.board.GridToPixelY(col, row) - 20);
+				z.mX = static_cast<int>(z.mPosX);
+				z.mY = static_cast<int>(z.mPosY);
+				z.mWidth = 100;
+				z.mHeight = 115;
+				z.mZombieRect = Sexy::Rect(36, 0, 42, 115);
+				z.mHasHead = z.mHasArm = true;
+				z.mDead = false;
+				z.mVisible = true;
+				z.mFromWave = 1;
+				z.mZombieFade = -1;
+				z.mScaleZombie = 1.0f;
+				z.mHelmType = HELMTYPE_NONE;
+				z.mHelmHealth = z.mHelmMaxHealth = 0;
+				z.mShieldType = SHIELDTYPE_NONE;
+				z.mShieldHealth = z.mShieldMaxHealth = 0;
+				z.mBodyReanimID = z.mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
+				z.mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
+				z.mMindControlled = z.mIsBlindBox = z.mDroppedLoot = z.mBlowingAway = z.mInPool = false;
+				z.mChilledCounter = z.mButteredCounter = z.mIceTrapCounter = 0;
+				z.mBodyHealth = hp;
+				z.mBodyMaxHealth = maxHp > 0 ? maxHp : hp;
+				return z;
+			};
+
+			// P1-1: L2 Melon splash sets DAMAGE_PLANT_ATTACK (TapDance + Execute).
+			{
+				auto& melon = makePlant(SEED_MELONPULT, 1, 1);
+				auto& primary = makeZombie(ZOMBIE_NORMAL, 5, 1, 500);
+				auto& splashed = makeZombie(ZOMBIE_NORMAL, 5, 2, 35, 500);
+				MeteorShowerSideTable::DirectSettleHit(
+					f.board, melon, primary, PROJECTILE_MELON, 0.75, 0.50, false, false);
+				CHECK(primary.mBodyHealth < 500);
+				CHECK(splashed.IsDeadOrDying());
+				CHECK(f.board.TapDanceAttackPercent(melon) >= 2);
+				std::puts("MeteorShowerL2SplashPlantAttackFlags passed");
+			}
+
+			// P1-2: L2 target validation skips invulnerable Boss head-up & underground Digger.
+			{
+				auto& melon = makePlant(SEED_MELONPULT, 1, 3);
+				auto& boss = makeZombie(ZOMBIE_BOSS, 7, 3, 5000);
+				boss.mZombiePhase = PHASE_BOSS_IDLE;
+				const unsigned int rangeFlags = static_cast<unsigned int>(melon.GetDamageRangeFlags(WEAPON_PRIMARY));
+				CHECK(!MeteorShowerSideTable::CanDirectSettleTarget(f.board, boss, rangeFlags));
+				MeteorShowerSideTable::DirectSettleHit(
+					f.board, melon, boss, PROJECTILE_MELON, 0.75, 0.50, false, false);
+				CHECK(boss.mBodyHealth == 5000);
+
+				auto& digger = makeZombie(ZOMBIE_DIGGER, 5, 3, 400);
+				digger.mZombiePhase = PHASE_DIGGER_TUNNELING;
+				CHECK(!MeteorShowerSideTable::CanDirectSettleTarget(f.board, digger, rangeFlags));
+				auto& st = MeteorShowerSideTable::GetOrCreatePlant(
+					&f.board, static_cast<PlantID>(f.board.mPlants.DataArrayGetID(&melon)));
+				st.pendingBarrageCount = 2;
+				st.roundExtraLobCount = 2;
+				MeteorShowerSideTable::FlushResidualBarrage(f.board, melon, &digger);
+				CHECK(digger.mBodyHealth == 400);
+				std::puts("MeteorShowerL2TargetValidation passed");
+			}
+
+			// P2-1: Melon MeteorDrop ground armor splash narrowed to same-row +/-40px.
+			{
+				auto addArmor = [&](int col, int row) -> GridItem& {
+					auto* gi = f.board.mGridItems.TryAlloc();
+					CHECK(gi != nullptr);
+					gi->mBoard = &f.board;
+					gi->mApp = &testApp;
+					gi->mGridItemType = GridItemType::GRIDITEM_GROUND_ARMOR;
+					gi->mGridX = col;
+					gi->mGridY = row;
+					gi->mDead = false;
+					gi->mGroundArmor = {};
+					gi->mGroundArmor.mHelmType[0] = HelmType::HELMTYPE_TRAFFIC_CONE;
+					gi->mGroundArmor.mHelmHp[0] = 200;
+					gi->mGroundArmor.mHelmMaxHp[0] = 200;
+					return *gi;
+				};
+				auto& sameNear = addArmor(4, 0);
+				auto& sameFar = addArmor(5, 0);
+				auto& adjRow = addArmor(4, 1);
+				auto* proj = f.board.AddProjectile(
+					f.board.GridToPixelX(4, 0) + 20, f.board.GridToPixelY(4, 0),
+					0, 0, PROJECTILE_MELON, SEED_MELONPULT);
+				CHECK(proj != nullptr);
+				proj->mMotionType = MOTION_LOBBED;
+				proj->mFamilyDamagePercent = 30;
+				proj->mDamageRangeFlags = 1U << DAMAGES_GROUND;
+				proj->DoSplashDamage(nullptr);
+				CHECK(sameNear.mGroundArmor.mHelmHp[0] < 200);
+				CHECK(sameFar.mGroundArmor.mHelmHp[0] == 200);
+				CHECK(adjRow.mGroundArmor.mHelmHp[0] == 200);
+				f.board.FreeAllProjectiles();
+				std::puts("MeteorShowerDropGroundArmorSplashRadius passed");
+			}
+
+			// P2-2: Kernel-Pult meteor drops roll 25% butter independently; Cabbage 3* copies healthy bonus.
+			{
+				auto& kernel = makePlant(SEED_KERNELPULT, 1, 4);
+				auto& target = makeZombie(ZOMBIE_NORMAL, 5, 4, 2000);
+				int butterFromButter = 0, kernelFromButter = 0;
+				for (int i = 0; i < 40; ++i)
+				{
+					MeteorShowerSideTable::SpawnOrSettleMeteorRain(
+						f.board, kernel, target, PROJECTILE_BUTTER, WEAPON_SECONDARY, defaultRules);
+					for (Projectile* pr : f.board.mProjectiles)
+					{
+						if (pr->mProjectileType == PROJECTILE_BUTTER) ++butterFromButter;
+						else if (pr->mProjectileType == PROJECTILE_KERNEL) ++kernelFromButter;
+					}
+					f.board.FreeAllProjectiles();
+				}
+				CHECK(butterFromButter > 0 && kernelFromButter > 0);
+
+				int butterFromKernel = 0, kernelFromKernel = 0;
+				for (int i = 0; i < 40; ++i)
+				{
+					MeteorShowerSideTable::SpawnOrSettleMeteorRain(
+						f.board, kernel, target, PROJECTILE_KERNEL, WEAPON_PRIMARY, defaultRules);
+					for (Projectile* pr : f.board.mProjectiles)
+					{
+						if (pr->mProjectileType == PROJECTILE_BUTTER) ++butterFromKernel;
+						else if (pr->mProjectileType == PROJECTILE_KERNEL) ++kernelFromKernel;
+					}
+					f.board.FreeAllProjectiles();
+				}
+				CHECK(butterFromKernel > 0 && kernelFromKernel > 0);
+
+				auto& cabbage3 = makePlant(SEED_CABBAGEPULT, 0, 4, 3);
+				MeteorShowerSideTable::SpawnOrSettleMeteorRain(
+					f.board, cabbage3, target, PROJECTILE_CABBAGE, WEAPON_PRIMARY, defaultRules);
+				int checkedCab = 0;
+				for (Projectile* pr : f.board.mProjectiles)
+				{
+					if (pr->mProjectileType == PROJECTILE_CABBAGE)
+					{
+						CHECK(pr->mCabbageHealthyDamagePercent == cabbage3.ActiveStarEffects().cabbageHealthyDamagePercent);
+						CHECK(pr->mCabbageHealthyDamagePercent > 0);
+						++checkedCab;
+					}
+				}
+				CHECK(checkedCab == defaultRules.meteorDropCount);
+				f.board.FreeAllProjectiles();
+				std::puts("MeteorShowerKernelIndependentButterAndCabbageStar passed");
+			}
+
+			// P2-4: Super Glove cross-row clears pendingBarrageCount (keeps attackCount/meteorMissCount)
+			//       and L2 3* Kernel-Pult burst splash hits nearby same-row targets.
+			{
+				auto& cab = makePlant(SEED_CABBAGEPULT, 2, 0);
+				const auto cabId = static_cast<PlantID>(f.board.mPlants.DataArrayGetID(&cab));
+				auto& st = MeteorShowerSideTable::GetOrCreatePlant(&f.board, cabId);
+				st.attackCount = 2;
+				st.meteorMissCount = 1;
+				st.pendingBarrageCount = 3;
+				st.nextBarrageTick = 5;
+
+				CHECK(f.board.MoveSuperGloveStack(&cab, 3, 0, false, true));
+				CHECK(st.pendingBarrageCount == 3 && st.nextBarrageTick == 5);
+				CHECK(st.attackCount == 2 && st.meteorMissCount == 1);
+
+				CHECK(f.board.MoveSuperGloveStack(&cab, 3, 1, false, true));
+				CHECK(st.pendingBarrageCount == 0 && st.nextBarrageTick == 0);
+				CHECK(st.attackCount == 2 && st.meteorMissCount == 1);
+
+				auto& kernel3 = makePlant(SEED_KERNELPULT, 0, 2, 3);
+				auto& buttered = makeZombie(ZOMBIE_NORMAL, 5, 2, 500);
+				buttered.mButteredCounter = 200;
+				auto& nearSameRow = makeZombie(ZOMBIE_NORMAL, 5, 2, 500);
+				nearSameRow.mPosX = buttered.mPosX + 30.0f;
+				nearSameRow.mX = static_cast<int>(nearSameRow.mPosX);
+				auto& farSameRow = makeZombie(ZOMBIE_NORMAL, 8, 2, 500);
+				auto& otherRow = makeZombie(ZOMBIE_NORMAL, 5, 3, 500);
+				MeteorShowerSideTable::DirectSettleHit(
+					f.board, kernel3, buttered, PROJECTILE_KERNEL, 0.75, 0.50, true, false);
+				CHECK(nearSameRow.mBodyHealth < 500);
+				CHECK(farSameRow.mBodyHealth == 500);
+				CHECK(otherRow.mBodyHealth == 500);
+				std::puts("MeteorShowerSuperGloveCrossRowAndL2KernelBurst passed");
+			}
+
+				MeteorShowerSideTable::ClearBoard(&f.board);
+				testApp.mAugmentTest.perks = savedPerks;
+				testApp.ApplyAugmentTestPerks();
+				f.board.mChallenge.reset();
+				f.board.mGridItems.DataArrayFreeAll();
+				f.board.mZombies.DataArrayFreeAll();
+				f.board.mProjectiles.DataArrayFreeAll();
+				f.board.mPlants.DataArrayFreeAll();
+				f.board.mCoins.DataArrayFreeAll();
+				testApp.mBoard = nullptr;
+				fPtr.reset();
+			}
+			testApp.mPlayerInfo = nullptr;
+			Sexy::IMAGE_SEEDBANK = nullptr;
+			localApp.reset();
+			gLawnApp = nullptr;
+		}
+
+		std::puts("MeteorShowerReworkIntegration passed");
 	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());

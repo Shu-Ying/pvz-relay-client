@@ -24,6 +24,7 @@
 #include "Music.h"
 #include "PuppeteerSideTable.h"
 #include "SnapdragonSideTable.h"
+#include "MeteorShowerSideTable.h"
 #include "SaveGame.h"
 #include "../Board.h"
 #include "../Challenge.h"
@@ -4892,6 +4893,7 @@ bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 	PuppeteerSideTable::ClearBoard(theBoard);
 	SnapdragonSideTable::ClearBoard(theBoard);
 	SolarSageSideTable::ClearBoard(theBoard);
+	MeteorShowerSideTable::ClearBoard(theBoard);
 	if (LawnLoadGameV4(theBoard, theFilePath))
 	{
 		PvzpLogLn("Loaded save game (v4)");

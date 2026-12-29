@@ -30,6 +30,7 @@
 #include "System/LightningReed.h"
 #include "System/SnapdragonRules.h"
 #include "System/SnapdragonSideTable.h"
+#include "System/MeteorShowerSideTable.h"
 #include "System/WeatherVfx.h"
 #include "../SexyAppFramework/imagelib/ImageLib.h"
 #include "Board.h"
@@ -169,6 +170,11 @@ int Plant::ChosenBonusAdjustment() const
 int Plant::PlantInterval(int theTicks, int theExtraRatePercent, bool theIsAttack) const
 {
 	return mBoard ? mBoard->RelayPlantInterval(theTicks, mSeedType, theExtraRatePercent + ChosenBonusAdjustment(), theIsAttack, mStarLevelOverride) : theTicks;
+}
+
+int Plant::TotalAttackSpeedBonusPercent() const
+{
+	return mBoard ? mBoard->RelayPlantRateBonusPercent(mSeedType, RateAuraPercent(true) + ChosenBonusAdjustment(), true, mStarLevelOverride) : 0;
 }
 
 int Plant::PlantArmTime(int theTicks) const
@@ -6649,6 +6655,9 @@ void Plant::UpdateShooting()
 			Fire(aTarget, mRow, PlantWeapon::WEAPON_PRIMARY, true);
 	}
 
+	if (mBoard && MeteorShowerSideTable::IsEligibleLobber(mSeedType))
+		MeteorShowerSideTable::TickPlantBarrage(*mBoard, *this);
+
 	if (mSeedType == SeedType::SEED_THREEPEATER)
 	{
 		if (mShootingCounter == 0)
@@ -6798,6 +6807,8 @@ void Plant::UpdateShooting()
 
 			Zombie* aZombie = FindTargetZombie(mRow, aPlantWeapon);
 			Fire(aZombie, mRow, aPlantWeapon);
+			if (mBoard)
+				MeteorShowerSideTable::OnRegularLobberAttack(*mBoard, *this, aZombie, aPlantWeapon);
 			const int aThrowsPerExtra = mSeedType == SEED_CABBAGEPULT
 				? ActiveStarEffects().cabbageExtraEvery : 0;
 			if (aThrowsPerExtra > 0 && aZombie && ++throwCounter >= aThrowsPerExtra)
@@ -8130,6 +8141,125 @@ void Plant::CobCannonFire(int theTargetX, int theTargetY)
 	aTrackInstance->mTrackColor = Color::White;
 }
 
+Projectile* Plant::FireMeteorBarrageLob(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon,
+	double theDamageScale, double theControlAndElementScale, bool theIsMergedHighLoad)
+{
+	if (!mBoard || !MeteorShowerSideTable::IsEligibleLobber(mSeedType))
+		return nullptr;
+
+	ProjectileType aProjectileType = ProjectileType::PROJECTILE_CABBAGE;
+	switch (mSeedType)
+	{
+	case SeedType::SEED_CABBAGEPULT:
+		aProjectileType = ProjectileType::PROJECTILE_CABBAGE;
+		break;
+	case SeedType::SEED_KERNELPULT:
+		aProjectileType = thePlantWeapon == PlantWeapon::WEAPON_SECONDARY
+			? ProjectileType::PROJECTILE_BUTTER : ProjectileType::PROJECTILE_KERNEL;
+		break;
+	case SeedType::SEED_MELONPULT:
+		aProjectileType = ProjectileType::PROJECTILE_MELON;
+		break;
+	case SeedType::SEED_WINTERMELON:
+		aProjectileType = ProjectileType::PROJECTILE_WINTERMELON;
+		break;
+	default:
+		return nullptr;
+	}
+
+	mApp->PlayFoley(FoleyType::FOLEY_THROW);
+	if (mSeedType == SeedType::SEED_WINTERMELON)
+		mApp->PlayFoley(FoleyType::FOLEY_SNOW_PEA_SPARKLES);
+
+	int aOriginX = mX + 10;
+	int aOriginY = mY + 5;
+	if (mSeedType == SeedType::SEED_CABBAGEPULT)
+	{
+		aOriginX = mX + 5;
+		aOriginY = mY - 12;
+	}
+	else if (mSeedType == SeedType::SEED_MELONPULT || mSeedType == SeedType::SEED_WINTERMELON)
+	{
+		aOriginX = mX + 25;
+		aOriginY = mY - 46;
+	}
+	else if (mSeedType == SeedType::SEED_KERNELPULT && thePlantWeapon == PlantWeapon::WEAPON_PRIMARY)
+	{
+		aOriginX = mX + 19;
+		aOriginY = mY - 37;
+	}
+	else if (mSeedType == SeedType::SEED_KERNELPULT && thePlantWeapon == PlantWeapon::WEAPON_SECONDARY)
+	{
+		aOriginX = mX + 12;
+		aOriginY = mY - 56;
+	}
+	if (mBoard->GetFlowerPotAt(mPlantCol, mRow))
+		aOriginY -= 5;
+
+	Projectile* aProjectile = mBoard->AddProjectile(aOriginX, aOriginY, mRenderOrder - 1, theRow, aProjectileType, mSeedType);
+	if (!aProjectile)
+		return nullptr;
+
+	aProjectile->mDamageRangeFlags = GetDamageRangeFlags(thePlantWeapon);
+	aProjectile->mSourcePlantId = static_cast<int>(mBoard->mPlants.DataArrayGetID(this));
+	aProjectile->mSlotMachinePercent = mSlotMachinePercent;
+	aProjectile->mStarLevelOverride = mStarLevelOverride;
+	aProjectile->mFromBoostedImitater = mIsImitaterBoosted;
+	aProjectile->mSupportingFlowerPot = mSupportingFlowerPot;
+	aProjectile->CaptureSourceStats();
+	aProjectile->SetFamilyElement(mApp->GetRelayPerks().FamilyElement(mSeedType));
+	aProjectile->mBurstId = mCurrentBurstId;
+
+	const PlantStarTier aStar = ActiveStarEffects();
+	const int aFlightPercent = aStar.cabbageFlightPercent + aStar.melonFlightPercent;
+	const float aSpeedScale = 1.0f + aFlightPercent / 100.0f;
+	const float aFlightDuration = 120.0f / aSpeedScale;
+	float aRangeX, aRangeY;
+	if (theTargetZombie)
+	{
+		Rect aZombieRect = theTargetZombie->GetZombieRect();
+		aRangeX = theTargetZombie->ZombieTargetLeadX(50.0f / aSpeedScale) - aOriginX - 30.0f;
+		aRangeY = aZombieRect.mY - aOriginY;
+		if (theTargetZombie->IsVaseDropTarget())
+			aRangeX = aZombieRect.mX + aZombieRect.mWidth * 0.5f - aOriginX - 15.0f;
+		if (theTargetZombie->mZombiePhase == ZombiePhase::PHASE_DOLPHIN_RIDING)
+			aRangeX -= 60.0f;
+		if (theTargetZombie->mZombieType == ZombieType::ZOMBIE_POGO && theTargetZombie->mHasObject)
+			aRangeX -= 60.0f;
+		if (theTargetZombie->mZombiePhase == ZombiePhase::PHASE_SNORKEL_WALKING_IN_POOL)
+			aRangeX -= 40.0f;
+		if (theTargetZombie->mZombieType == ZombieType::ZOMBIE_BOSS)
+			aRangeY = mBoard->GridToPixelY(8, mRow) - aOriginY;
+	}
+	else
+	{
+		aRangeX = 700.0f - aOriginX;
+		aRangeY = 0.0f;
+	}
+	if (aRangeX < 40.0f)
+		aRangeX = 40.0f;
+
+	aProjectile->mMotionType = ProjectileMotion::MOTION_LOBBED;
+	aProjectile->mVelX = aRangeX / aFlightDuration;
+	aProjectile->mVelY = 0.0f;
+	constexpr float aBaseGravity = 0.115f;
+	const float aGravityPerTick = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_HIGH_GRAVITY ? aBaseGravity * 2.0f : aBaseGravity;
+	aProjectile->mVelZ = aRangeY / aFlightDuration - 7.0f * aSpeedScale +
+		aGravityPerTick * (aSpeedScale - aSpeedScale * aSpeedScale) / 2.0f;
+	aProjectile->mAccZ = aBaseGravity * aSpeedScale * aSpeedScale;
+	aProjectile->mLobFlightPercent = aFlightPercent;
+	aProjectile->mCabbageHealthyDamagePercent = aStar.cabbageHealthyDamagePercent;
+
+	const auto aProjId = static_cast<uint32_t>(mBoard->mProjectiles.DataArrayGetID(aProjectile));
+	MeteorShowerSideTable::SetProjectile(mBoard, aProjId, {
+		MeteorShowerSideTable::ProjectileKind::BarrageExtra,
+		theDamageScale,
+		theControlAndElementScale,
+		theIsMergedHighLoad
+	});
+	return aProjectile;
+}
+
 void Plant::Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon, bool theExtraCabbage, bool theGatlingTail, uint8_t theVolleyPriorShots)
 {
 	if (mSeedType == SeedType::SEED_FUMESHROOM)
@@ -8850,6 +8980,8 @@ void Plant::Die()
             state->casts.erase(static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
     if (IsOnBoard() && mSeedType == SEED_SNAPDRAGON)
 		SnapdragonSideTable::Erase(mBoard, static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
+	if (IsOnBoard() && MeteorShowerSideTable::IsEligibleLobber(mSeedType))
+		MeteorShowerSideTable::ErasePlant(mBoard, static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this)));
 	mDead = true;
 	RemoveEffects();
 	if (IsOnBoard() && mSeedType == SeedType::SEED_LILYPAD)

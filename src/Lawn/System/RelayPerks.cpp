@@ -1,5 +1,6 @@
 #include "ZombieElementComponent.h"
 #include "ActiveGameConfig.h"
+#include "MeteorShowerSideTable.h"
 #include "RelayPerks.h"
 #include "ScoreModeRules.h"
 
@@ -155,8 +156,9 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_LOBBER_SHOCK", "Lobber family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Shock},
 	{"family-lobber-meteor-rain", "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME", "Lobber Family: Meteor Rain",
-	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN", "Lobber crit +{0}%. A direct critical hit drops two meteors, each dealing {1}% damage. Splash crits do not trigger meteors.",
-	 RelayPerkEffect::FamilyCritical, 30, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
+	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN",
+	 "Lobber family attack speed +{0}%. Every {1} attacks triggers a Barrage, lobbing 1 extra projectile per {2}% bonus attack speed (uncapped; {3}% damage, {4}% control/element). Each Barrage rolls once for Meteor Rain, dropping {5} mini projectiles beside the target ({6}% damage, {7}% control/element). Starts at {8}% chance (+{9}% per extra {2}% speed; +{10}% per miss until triggered).",
+	 RelayPerkEffect::LobberMeteorShower, 50, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
 	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
 	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Fire},
@@ -376,6 +378,24 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 				std::make_format_args(aBonus.jackpotPercent));
 		return aDescription;
 	}
+	if (thePerk.effect == RelayPerkEffect::LobberMeteorShower)
+	{
+		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
+		const std::string_view aFormat = aText.find("{10}") != std::string::npos
+			? std::string_view(aText) : std::string_view(thePerk.description);
+		return std::vformat(aFormat, std::make_format_args(
+			r.attackSpeedBonusPercent,
+			r.barrageEveryNAttacks,
+			r.extraLobPerAttackSpeedPercent,
+			r.barrageDamagePercent,
+			r.barrageControlAndElementPercent,
+			r.meteorDropCount,
+			r.meteorDamagePercent,
+			r.meteorControlAndElementPercent,
+			r.meteorBaseChancePercent,
+			r.meteorBaseChanceStepPer50SpeedPercent,
+			r.meteorMissBonusPercent));
+	}
 	if (thePerk.effect == RelayPerkEffect::FamilyCritical)
 	{
 		const int aPercent = RelayPerkNumber(thePerk.id, "damagePercent", thePerk.percentPerLevel, 0, 100);
@@ -491,6 +511,36 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		std::make_format_args(aPercent));
 }
 
+std::string RelayPerkAlmanacDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality)
+{
+	if (thePerk.effect == RelayPerkEffect::LobberMeteorShower)
+	{
+		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
+		constexpr const char* kFallback =
+			"Applies to: Cabbage-pult, Kernel-pult, Melon-pult, Winter Melon (excludes Cob Cannon). "
+			"1) Attack Speed: Lobber family gains +{0}% attack speed. "
+			"2) Uncapped Barrage: Every {1} attacks triggers Barrage, lobbing 1 extra projectile per {2}% bonus attack speed (floored, uncapped); extra lobs deal {3}% damage and {4}% control/element buildup. "
+			"3) Meteor Rain: Rolled once per Barrage, dropping {5} mini projectiles beside the target for {6}% base damage (no crits/chains), keeping same-row splash and {7}% control/element. "
+			"4) Chance & Pity: Starts at {8}% (+{9}% per extra {2}% speed); +{10}% per miss until triggered.";
+		const auto aText = theApp->GetString("RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_ALMANAC", kFallback);
+		const std::string_view aFormat = aText.find("{10}") != std::string::npos
+			? std::string_view(aText) : std::string_view(kFallback);
+		return std::vformat(aFormat, std::make_format_args(
+			r.attackSpeedBonusPercent,
+			r.barrageEveryNAttacks,
+			r.extraLobPerAttackSpeedPercent,
+			r.barrageDamagePercent,
+			r.barrageControlAndElementPercent,
+			r.meteorDropCount,
+			r.meteorDamagePercent,
+			r.meteorControlAndElementPercent,
+			r.meteorBaseChancePercent,
+			r.meteorBaseChanceStepPer50SpeedPercent,
+			r.meteorMissBonusPercent));
+	}
+	return RelayPerkDescription(theApp, thePerk, theQuality);
+}
+
 int RelayPerkNumber(std::string_view theId, std::string_view theField, int theDefault, int theMin, int theMax)
 {
 	if (!ActiveGameConfig::HasOverrides())
@@ -549,7 +599,12 @@ RelayPerkQuality RelayPerkDefinition::OfferQuality() const
 		: quality;
 }
 
-int RelayPerkDefinition::Weight() const { return RelayPerkNumber(id, "weight", 1, 0, 10000); }
+int RelayPerkDefinition::Weight() const
+{
+	if (effect == RelayPerkEffect::LobberMeteorShower)
+		return MeteorShowerSideTable::GetMeteorShowerRules().weight;
+	return RelayPerkNumber(id, "weight", 1, 0, 10000);
+}
 int RelayPerkDefinition::MaxLevel() const
 {
 	return family != PlantFamily::None || effect == RelayPerkEffect::BottomlessPocket
@@ -558,6 +613,8 @@ int RelayPerkDefinition::MaxLevel() const
 
 bool RelayPerkDefinition::Enabled() const
 {
+	if (effect == RelayPerkEffect::LobberMeteorShower)
+		return MeteorShowerSideTable::GetMeteorShowerRules().enabled;
 	return !ActiveGameConfig::HasOverrides() ||
 		ActiveGameConfig::Flag(std::string("perks.") + std::string(id) + ".enabled", true);
 }
@@ -861,7 +918,11 @@ std::int64_t RelayPerkState::RateBonusPercent(RelayPerkEffect theEffect, SeedTyp
 {
 	const auto aPlantBonus = theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_PUFFSHROOM
 		? SumPercent(RelayPerkEffect::PuffNightRaid, thePlant) : 0;
-	return SumPercent(theEffect, thePlant) + aPlantBonus +
+	const auto aMeteorBonus = theEffect == RelayPerkEffect::PlantRate &&
+		GetPlantFamily(thePlant) == PlantFamily::Lobber &&
+		HasEffect(RelayPerkEffect::LobberMeteorShower, thePlant)
+		? static_cast<std::int64_t>(MeteorShowerSideTable::GetMeteorShowerRules().attackSpeedBonusPercent) : 0;
+	return SumPercent(theEffect, thePlant) + aPlantBonus + aMeteorBonus +
         (theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_CATTAIL
             ? SumPercent(RelayPerkEffect::CattailMagic, thePlant) : 0) +
         (theEffect == RelayPerkEffect::PlantRate && thePlant == SEED_BONKCHOY

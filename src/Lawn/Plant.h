@@ -29,6 +29,8 @@
 #include "ReflectedProjectileStatus.h"
 #include "System/PlantStars.h"
 
+class Projectile;
+
 constexpr const int MAX_MAGNET_ITEMS = 5;
 
 enum PlantSubClass : int32_t
@@ -355,6 +357,7 @@ public:
 	void                    PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, SeedType theImitaterType, bool theImitaterBoosted = false, int8_t theStarLevelOverride = -1, int8_t theImitaterTargetStarLevel = -1, int theSlotMachinePercent = 0, int theGiftChosen = -1);
 	PlantStarTier           ActiveStarEffects() const;
 	int                     PlantInterval(int theTicks, int theExtraRatePercent = 0, bool theIsAttack = true) const;
+	int                     TotalAttackSpeedBonusPercent() const;
 	int                     PlantArmTime(int theTicks) const;
 	int                     PlantHealth(int theHealth, int theExtraPercent = 0) const;
 	int                     PlantRadius(int theBaseRadius) const;
@@ -364,6 +367,7 @@ public:
 	void                    MouseDown(int x, int y, int theClickCount);
 	void                    DoSpecial();
 	void                    Fire(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon = PlantWeapon::WEAPON_PRIMARY, bool theExtraCabbage = false, bool theGatlingTail = false, uint8_t theVolleyPriorShots = 0);
+	Projectile*             FireMeteorBarrageLob(Zombie* theTargetZombie, int theRow, PlantWeapon thePlantWeapon, double theDamageScale, double theControlAndElementScale, bool theIsMergedHighLoad);
 	void                    RecordRepeaterKill();
 	void                    EvolveRepeater();
 	bool                    HasMatchingBurstHits(int theBurstId, int theZombieId, int thePriorShots) const;

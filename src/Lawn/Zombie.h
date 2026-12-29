@@ -408,7 +408,7 @@ public:
 //  void                            DrawZombieWithParts(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	void                            DrawZombiePart(Graphics* g, Image* theImage, int theFrame, int theRow, const ZombieDrawPosition& theDrawPos);
 	void                            DrawBungeeCord(Graphics* g, int theOffsetX);
-	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0, double theElementBuildupRatio = 1.0, int* resolvedDirect = nullptr);
+	bool                            TakeDamage(int theDamage, unsigned int theDamageFlags, SeedType theSource = SEED_NONE, DamageTag theDamageTag = DamageTag::Normal, int theOwnerPlayerId = -1, int theSourceBonusPercent = 0, int theFreezeBuildupPercent = 0, int theStarLevelOverride = -1, int theElementBuildupPercent = 0, bool theIceTrapChill = false, int theSourcePlantId = -1, uint64_t theRelayIceSequence = 0, bool theCriticalResolved = false, const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, const Projectile* theProjectile = nullptr, ZombieID theReactionOrigin = ZombieID::ZOMBIEID_NULL, int theFamilyAreaBaseDamage = 0, double theElementBuildupRatio = 1.0, int* resolvedDirect = nullptr, double theChillDurationRatio = 1.0);
 	bool                            TryPlantDamageCrit(int& theDamage, unsigned int theDamageFlags, SeedType theSource, DamageTag theDamageTag, int theOwnerPlayerId,
 		const struct PlantDamageCritSnapshot* theCritSnapshot = nullptr, int theSourcePlantId = -1);
 	void                            NotifyPlantDamageCrit(SeedType theSource, int theSourcePlantId, int theFinalDamage);
@@ -633,7 +633,7 @@ public:
 	bool                 IsOnBoard() const;
 	void                            DrawButter(Graphics* g, const ZombieDrawPosition& theDrawPos);
 	bool                            IsImmobilizied();
-	bool                            ApplyButter();
+	bool                            ApplyButter(int theBaseDuration = 400);
 	float                           ZombieTargetLeadX(float theTime);
 	void                            UpdateThrownZombie();
 	void                            LandThrownZombie();

@@ -815,6 +815,7 @@ public:
 	int                             ChosenSlotBonusPercent(int theSlot) const;
 	int                             ChosenPlantBonusPercent(SeedType thePlant) const;
 	void                            SelectChosenPlant();
+	int                             RelayPlantRateBonusPercent(SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;
 	int                             RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent = 0, bool theIsAttack = true, int theStarLevelOverride = -1) const;
 	void                            SetBloverHasteTimer(int theTicks);
 	int                             GetLilypadAuraRateAt(int theCol, int theRow) const;

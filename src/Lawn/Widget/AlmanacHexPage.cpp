@@ -6,6 +6,7 @@
 #include "../System/BattleHud.h"
 #include "../System/EnemyHex.h"
 #include "../System/ExtensionPlants.h"
+#include "../System/MeteorShowerSideTable.h"
 #include "../System/ScoreModeRules.h"
 #include "../../GameConstants.h"
 #include "../../LawnApp.h"
@@ -393,9 +394,17 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 	}
 	else if (id == "family-lobber-meteor-rain")
 	{
-		const int crit = RelayPerkNumber(id, "critRatePercent", 25, 0, 100);
-		const int dmg = RelayPerkNumber(id, "damagePercent", 30, 0, 100);
-		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRIT_DMG", "Crit Chance: +{}%  |  Meteor Damage: {}%"), std::make_format_args(crit, dmg)));
+		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
+		out.push_back(std::vformat(
+			app->GetString("ALMANAC_HEX_P_METEOR_BARRAGE_1", "Attack Speed: +{}%  |  Barrage: every {} attacks (+1 per {}% speed)"),
+			std::make_format_args(r.attackSpeedBonusPercent, r.barrageEveryNAttacks, r.extraLobPerAttackSpeedPercent)));
+		out.push_back(std::vformat(
+			app->GetString("ALMANAC_HEX_P_METEOR_BARRAGE_2", "Barrage Damage: {}%  |  Control/Element: {}%  |  Stagger: {}-{} ticks"),
+			std::make_format_args(r.barrageDamagePercent, r.barrageControlAndElementPercent, r.barrageMinStaggerTicks, r.barrageStaggerTicks)));
+		out.push_back(std::vformat(
+			app->GetString("ALMANAC_HEX_P_METEOR_DROP", "Meteors: {}  |  Damage: {}%  |  Control/Element: {}%  |  Chance: {}% (per {}% spd +{}%, +{}%/miss)"),
+			std::make_format_args(r.meteorDropCount, r.meteorDamagePercent, r.meteorControlAndElementPercent,
+				r.meteorBaseChancePercent, r.extraLobPerAttackSpeedPercent, r.meteorBaseChanceStepPer50SpeedPercent, r.meteorMissBonusPercent)));
 	}
 	else if (id == "family-mushroom-spore-burst")
 	{
@@ -1039,7 +1048,7 @@ void AlmanacHexPage::RebuildDetailLayout()
 		}
 		else
 		{
-			eff.items.push_back({RelayPerkDescription(mApp, perk, perk.OfferQuality()), false, false});
+			eff.items.push_back({RelayPerkAlmanacDescription(mApp, perk, perk.OfferQuality()), false, false});
 		}
 
 		// Live parameters block (weight hidden, rich live ActiveGameConfig stats included)

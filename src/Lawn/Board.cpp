@@ -10,6 +10,7 @@
 #include "System/MapThemeManager.h"
 #include "System/PuppeteerSideTable.h"
 #include "System/SnapdragonSideTable.h"
+#include "System/MeteorShowerSideTable.h"
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -677,6 +678,7 @@ Board::~Board()
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	MeteorShowerSideTable::ClearBoard(this);
 	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
@@ -698,6 +700,7 @@ void Board::DisposeBoard()
 	PuppeteerSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
+	MeteorShowerSideTable::ClearBoard(this);
 	EgyptSandstormSystem::Reset(*this);
 	EgyptGravestoneSystem::Reset(*this);
 	MapThemeManager::ReleaseTextures();
@@ -2167,6 +2170,7 @@ static int ColumnOpeningSunBonus(const Board& board)
 void Board::InitLevel()
 {
 	Weather::Reset(*this);
+	MeteorShowerSideTable::ClearBoard(this);
 	mStagePlantedCounts.clear();
 	mStagePlantSequence = 0;
 	mFlowerDiscountReady[0] = mFlowerDiscountReady[1] = false;
@@ -3126,16 +3130,25 @@ bool Board::FullPoolBoostsPlant(SeedType theSeed)
 	return theSeed == SEED_SEASHROOM || theSeed == SEED_TANGLEKELP || theSeed == SEED_CATTAIL;
 }
 
-int Board::RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent, bool theIsAttack, int theStarLevelOverride) const
+int Board::RelayPlantRateBonusPercent(SeedType thePlant, int theExtraRatePercent, bool theIsAttack, int theStarLevelOverride) const
 {
 	const int aHaste = theIsAttack && bloverHasteTimer > 0 ? BloverStars::HastePercent : 0;
 	const int aPoolRate = theIsAttack && HasFullPool() && FullPoolBoostsPlant(thePlant)
 		? ActiveGameConfig::Int("stage_mutators.full_pool.aquaticRatePercent", 25, 0, 100) : 0;
 	const int aSunflowerSpeed = !theIsAttack && thePlant == SEED_SUNFLOWER ? mSunflowerProductionSpeedPercent : 0;
-	return mApp->GetRelayPerks().Interval(theTicks,
-		theIsAttack ? RelayPerkEffect::PlantRate : (Plant::ProducesSun(thePlant) ? RelayPerkEffect::SunProductionRate : RelayPerkEffect::ProductionOnly), thePlant,
+	const auto aEffect = theIsAttack ? RelayPerkEffect::PlantRate
+		: (Plant::ProducesSun(thePlant) ? RelayPerkEffect::SunProductionRate : RelayPerkEffect::ProductionOnly);
+	return static_cast<int>(mApp->GetRelayPerks().RateBonusPercent(aEffect, thePlant)) +
 		StarRatePercent(thePlant, theStarLevelOverride) + theExtraRatePercent + aHaste + aSunflowerSpeed + aPoolRate +
-		ChosenPlantBonusPercent(thePlant));
+		ChosenPlantBonusPercent(thePlant);
+}
+
+int Board::RelayPlantInterval(int theTicks, SeedType thePlant, int theExtraRatePercent, bool theIsAttack, int theStarLevelOverride) const
+{
+	const int aTotalPercent = RelayPlantRateBonusPercent(thePlant, theExtraRatePercent, theIsAttack, theStarLevelOverride);
+	if (aTotalPercent == 0)
+		return theTicks;
+	return AttributeResolution::ResolveInterval(theTicks, static_cast<double>(aTotalPercent) / 100.0);
 }
 
 void Board::UpdateSunflowerProductionSpeed()
@@ -3942,6 +3955,8 @@ int Board::RelayProjectileDamage(int theDamage, const Projectile* theProjectile,
 		anIndependentMultiplier *= ThreepeaterStars::RicochetDamageMultiplier;
 	if (theProjectile && theProjectile->mFamilyDamagePercent > 0)
 		anIndependentMultiplier *= theProjectile->FamilyDamageMultiplier();
+	if (theProjectile)
+		anIndependentMultiplier *= MeteorShowerSideTable::BarrageDamageScale(this, theProjectile);
 	const auto aSourceBonus = aCaptured ? theProjectile->mSourceDamageBonusPercent :
 		mApp->GetRelayPerks().DamageBonusPercent(aSource) + ChosenPlantBonusPercent(aSource) +
 		(theProjectile && aSource != SEED_NONE && IsLocalPlantOwner(theProjectile->mSourceSeat) ?
@@ -4707,6 +4722,7 @@ Plant* Board::AddPlant(int theGridX, int theGridY, SeedType theSeedType, SeedTyp
 	Plant* aPlant = NewPlant(theGridX, theGridY, theSeedType, theImitaterType, theImitaterBoosted, theStarLevelOverride, theImitaterTargetStarLevel, theSlotMachinePercent, theGiftChosen);
 	if (!aPlant)
 		return nullptr;
+	MeteorShowerSideTable::ErasePlant(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
 	aPlant->mSkipStarArmor = theSkipStarArmor;
 	DoPlantingEffects(theGridX, theGridY, aPlant);
 	if (theSeedType != SEED_IMITATER && mApp->mGameScene == SCENE_PLAYING &&
@@ -4974,6 +4990,7 @@ Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int the
 		return nullptr;
 	}
 	Projectile* aProjectile = mProjectiles.DataArrayAlloc();
+	MeteorShowerSideTable::EraseProjectile(this, static_cast<uint32_t>(mProjectiles.DataArrayGetID(aProjectile)));
 	aProjectile->ProjectileInitialize(theX, theY, theRenderOrder, theRow, theProjectileType, theIsSniper);
 	aProjectile->mSourcePlant = theSourcePlant;
 	aProjectile->mCoopOperator = theSourcePlant == SEED_NONE ? 0 : static_cast<uint8_t>(mApp->mCoopOperator);
@@ -4986,6 +5003,7 @@ Projectile* Board::AddProjectile(int theX, int theY, int theRenderOrder, int the
 
 void Board::FreeAllProjectiles()
 {
+	MeteorShowerSideTable::ClearProjectiles(this);
 	mProjectiles.DataArrayFreeAll();
 }
 
@@ -6105,6 +6123,8 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 			aPlant->mBurstShotsRemaining = 0;
 			aPlant->mShootingCounter = 0;
 		}
+		if (MeteorShowerSideTable::IsEligibleLobber(aPlant->mSeedType) && anOldRow != theRow)
+			MeteorShowerSideTable::ClearPendingBarrage(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
 	}
 	for (int i = 0; i < aWidth; ++i)
 	{
@@ -14104,6 +14124,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			if ((StageHasPool() || HasFullPool()) && !HasFrozenPool() &&
 				PlantProjectionScene::ShotOverWater(aProjectile->mProjectileType, aProjectile->mPosX, aProjectile->mShadowY, HasFullPool()))
 				continue;
+			if (MeteorShowerSideTable::ShouldSkipShadowAndLight(this, aProjectile, aReduceEffects))
+				continue;
 			if (aReduceEffects &&
 				aProjectile->mProjectileType != ProjectileType::PROJECTILE_COBBIG &&
 				aProjectile->mProjectileType != ProjectileType::PROJECTILE_MELON &&
@@ -14355,6 +14377,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			case RENDER_ITEM_PROJECTILE:
 			{
 				Projectile* aProjectile = item.mProjectile;
+				if (MeteorShowerSideTable::ShouldSkipShadowAndLight(this, aProjectile, aReduceEffects))
+					break;
 				const float anOpacity = thePanoramic ? GLInterface::ProjectileEdgeOpacity(aProjectile->mPosX) : 1.f;
 				if (2 >= aMinLightPriority && aProjectile->mVisible)
 				{
@@ -21715,6 +21739,8 @@ void Board::ProcessDeleteQueue()
                         state->casts.erase(static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
                 if (aPlant->mSeedType == SEED_SNAPDRAGON)
                     SnapdragonSideTable::Erase(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
+				if (MeteorShowerSideTable::IsEligibleLobber(aPlant->mSeedType))
+					MeteorShowerSideTable::ErasePlant(this, static_cast<PlantID>(mPlants.DataArrayGetID(aPlant)));
 				mPlants.DataArrayFree(aPlant);
 			}
 		}
@@ -21737,7 +21763,10 @@ void Board::ProcessDeleteQueue()
 		for (Projectile* aProjectile : mProjectiles)
 		{
 			if (aProjectile->mDead)
+			{
+				MeteorShowerSideTable::EraseProjectile(this, static_cast<uint32_t>(mProjectiles.DataArrayGetID(aProjectile)));
 				mProjectiles.DataArrayFree(aProjectile);
+			}
 		}
 	}
 	{

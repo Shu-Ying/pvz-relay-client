@@ -56,6 +56,7 @@ enum class RelayPerkEffect
     CattailMagic,
     BonkMaster,
     FlowerDiscount,
+    LobberMeteorShower,
 };
 
 namespace ChosenOneRules
@@ -174,6 +175,7 @@ WallnutThornsRules GetWallnutThornsRules();
 std::string RelayPerkTitle(LawnApp* app, const RelayPerkDefinition& perk, RelayPerkQuality quality, bool transformed = false);
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
 std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
+std::string RelayPerkAlmanacDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);
 
 class RelayPerkState
 {
