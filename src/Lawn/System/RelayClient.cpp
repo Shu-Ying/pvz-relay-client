@@ -45,6 +45,7 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -11804,9 +11805,11 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 	}
 
 	// 5) Hypno-shroom Genetic Mutation (AnimateChewSound -> aHypnotized != this) on Yeti in Relay.
+	for (auto expected : {ZOMBIE_YETI, ZOMBIE_FOOTBALL, ZOMBIE_GARGANTUAR})
 	{
 		resetBoard();
-		setRelayMode(false, false);
+		const bool scoreMode = expected != ZOMBIE_YETI;
+		setRelayMode(scoreMode, false);
 		const auto defs = GetRelayPerkDefinitions();
 		const auto mutDef = std::ranges::find(defs, RelayPerkEffect::HypnoShroomGeneticMutation, &RelayPerkDefinition::effect);
 		if (mutDef == defs.end())
@@ -11826,8 +11829,32 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 		hypno.mWidth = hypno.mHeight = 80;
 		hypno.mIsOnBoard = true;
 		hypno.mIsAsleep = false;
+		const auto drops = board.mStageSunDropCount;
+		const auto scoreSeq = app.mRelay->mState->nextScoreKillSeq;
+		if (scoreMode)
+		{
+			// Canonical in-memory config with only the selected replacement enabled.
+			const bool configured = expected == ZOMBIE_FOOTBALL
+				? ActiveGameConfig::Set(R"({"perks":{"hypno-shroom-genetic-mutation":{"mutationWeights":{"23":0,"28":0,"31":0,"7":1}}}})",
+					"275c0f33be54b779ab9da62b1459711d4ac171fb68e5b9c1f5a13245aec5a98e")
+				: ActiveGameConfig::Set(R"({"perks":{"hypno-shroom-genetic-mutation":{"mutationWeights":{"23":1,"28":0,"31":0,"7":0}}}})",
+					"826acc9c5f4a5074aa261aa8a452b7a3790a334f354f356cf7da8604a05a69cf");
+			if (!configured)
+				return fail("Cannot configure deterministic Yeti mutation");
+		}
 		auto& yeti = makeZombie(ZOMBIE_YETI, 320, 1);
 		yeti.AnimateChewSound();
+		if (scoreMode)
+		{
+			ActiveGameConfig::Reset();
+			bool found = false;
+			for (Zombie* z : board.mZombies)
+				if (z && !z->mDead && z->mZombieType == expected && z->mMindControlled && z->mNoSunDrop)
+					found = true;
+			if (!found || app.mScoreKillValueBpAccum != 0 || board.mStageSunDropCount != drops ||
+				app.mRelay->mState->nextScoreKillSeq != scoreSeq || countAllCoins() != 4)
+				return fail(std::format("Score Yeti mutation {} gained sun or personal score", static_cast<int>(expected)));
+		}
 		if (!yeti.mDead || !yeti.mDroppedLoot || countDiamonds() != 4 ||
 			app.mRelay->mState->pendingKills.size() != 1 ||
 			app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
@@ -11835,29 +11862,68 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 				yeti.mDead, yeti.mDroppedLoot, countDiamonds(), app.mRelay->mState->pendingKills.size()));
 	}
 
-	// 6) Cross-seat reconstruction (ApplyDeliveries) for charmed Yeti sets mDroppedLoot == true,
-	//    preventing duplicate diamonds and duplicate kill reports on upstream seat death.
+	// 6) Settle on seat 2, then round-trip the actual breach payload to seat 1.
+	enum class YetiCase { Direct, Shell, SunEgg, LethalOverflow };
+	for (auto scenario : {YetiCase::Direct, YetiCase::Shell, YetiCase::SunEgg, YetiCase::LethalOverflow})
 	{
 		resetBoard();
 		setRelayMode(false, false);
-		State::Delivery d{};
-		d.id = {2, 1};
-		d.kind = ZOMBIE_YETI;
-		d.row = 1;
-		d.body = 1500;
-		d.charm.mindControlled = true;
-		d.charm.charmOwnerSeat = 2;
-		d.charm.bodyMax = 1500;
-		d.charm.healthPercent = 100;
-		d.charm.damagePercent = 100;
-		app.mRelay->mState->deliveries.push_back(std::move(d));
+		app.mRelay->mState->room.self = 2;
+		app.mRelay->mState->seat = 2;
+		Zombie* source = nullptr;
+		if (scenario == YetiCase::Direct)
+		{
+			source = &makeZombie(ZOMBIE_YETI, 360, 1);
+			source->StartMindControlled();
+		}
+		else
+		{
+			auto& shell = makeZombie(ZOMBIE_NORMAL, 360, 1);
+			shell.ConvertToBlindBoxShell(ZOMBIE_YETI, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE,
+				scenario == YetiCase::SunEgg);
+			shell.StartMindControlled();
+			if (!shell.mMindControlled || countDiamonds() || !app.mRelay->mState->pendingKills.empty())
+				return fail("Blind box rewarded before reveal");
+			shell.TakeDamage(shell.mBodyHealth + (scenario == YetiCase::LethalOverflow ? 100000 : 0), 9U);
+			if (!shell.mDead)
+				return fail("Charmed shell did not break");
+			for (Zombie* z : board.mZombies)
+				if (z && z->mZombieType == ZOMBIE_YETI) source = z;
+			if (scenario == YetiCase::SunEgg)
+			{
+				if (source || countDiamonds() || countAllCoins() < 2 || !app.mRelay->mState->pendingKills.empty())
+					return fail("Sun egg incorrectly granted a Yeti reward");
+				continue;
+			}
+		}
+		if (!source || !source->mMindControlled || !source->mDroppedLoot || countDiamonds() != 4 ||
+			app.mRelay->mState->pendingKills.size() != 1 || app.mRelay->mState->pendingKills.front().kind != ZOMBIE_YETI)
+			return fail("Source seat must settle exactly one Yeti kill and four diamonds");
+		if (scenario == YetiCase::LethalOverflow)
+		{
+			if (!source->mDead && !source->IsDeadOrDying() && source->mBodyHealth > 0)
+				return fail("Lethal shell overflow did not kill Yeti");
+			continue;
+		}
+		if (source->mDead || source->IsDeadOrDying() || !app.mRelay->ReportBreach(board, *source, true) ||
+			app.mRelay->mState->pending.size() != 1)
+			return fail("Charmed Yeti failed to transfer upstream");
+		const auto& breach = app.mRelay->mState->pending.begin()->second.line;
+		const auto pos = breach.find("BREACH ");
+		if (pos == std::string::npos)
+			return fail("Missing Yeti BREACH payload");
+		const auto delivery = "ZOMBIE 2 " + breach.substr(pos + 7);
+		resetBoard();
+		setRelayMode(false, false);
+		if (!app.mRelay->mState->HandleLine(&board, delivery))
+			return fail("Upstream failed to parse charmed Yeti delivery");
 		app.mRelay->mState->ApplyDeliveries(board);
 		Zombie* reconstructed = nullptr;
 		for (Zombie* z : board.mZombies)
 			if (z && !z->mDead && z->mZombieType == ZOMBIE_YETI) { reconstructed = z; break; }
 		if (!reconstructed)
 			return fail("ApplyDeliveries failed to reconstruct cross-seat charmed Yeti");
-		if (!reconstructed->mMindControlled || !reconstructed->mDroppedLoot)
+		if (!reconstructed->mMindControlled || !reconstructed->mDroppedLoot || reconstructed->mCharmOwnerSeat != 2)
 			return fail("Cross-seat charmed Yeti missing mindControlled or mDroppedLoot guard");
 		board.ReportRelayKill(reconstructed);
 		reconstructed->DieWithLoot();
@@ -11953,5 +12019,6 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 			return fail("LAWNMOWER_POOL MowZombie on ZOMBIE_NORMAL erroneously triggered ReportRelayKill");
 	}
 
+	std::puts("Yeti regression checks passed: Score Football/Gargantuar, blind box/direct transfer, sun egg, lethal overflow");
 	return true;
 }

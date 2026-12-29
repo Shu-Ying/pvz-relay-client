@@ -7510,6 +7510,23 @@ void Zombie::UpdateYuckyFace()
 	}
 }
 
+static void SettleCharmedYeti(Zombie& theZombie, int theOwnerSeat = -1)
+{
+	if (theZombie.mZombieType != ZOMBIE_YETI || theZombie.mMindControlled || theZombie.mDroppedLoot ||
+		!theZombie.mBoard || !theZombie.mApp || !theZombie.mApp->UsesRelayCombatRules())
+		return;
+
+	Board& aBoard = *theZombie.mBoard;
+	if (theOwnerSeat > 0 && theZombie.mApp->IsRelayRoomMatch() && !aBoard.IsLocalPlantOwner(theOwnerSeat))
+		aBoard.ReportRelayCharmKill(&theZombie, theOwnerSeat);
+	else
+	{
+		LawnApp::PlantOwnerScope aScope(*theZombie.mApp, theOwnerSeat);
+		aBoard.ReportRelayKill(&theZombie);
+	}
+	theZombie.DropLoot();
+}
+
 void Zombie::AnimateChewSound()
 {
 	if (mZombiePhase == ZombiePhase::PHASE_SNORKEL_UP_TO_EAT)
@@ -7573,6 +7590,9 @@ void Zombie::AnimateChewSound()
 					aHypnotized = aMutation;
 				}
 			}
+			// Only the original Yeti earns a reward, never the friendly replacement.
+			if (aHypnotized != this && mZombieType == ZOMBIE_YETI && mApp->IsRelayScoreMode())
+				aHypnotized->mNoSunDrop = true;
 			aHypnotized->StartMindControlled();
 			aHypnotized->mHypnoCoopOperator = aPlant->mCoopOperator;
 			aHypnotized->ApplyHypnoStarSnapshot(aHypnoStar.hypnoHealthPercent, aHypnoStar.hypnoDamagePercent, anOwnerPlayer, aHypnoStar.hypnoContagion);
@@ -7584,12 +7604,7 @@ void Zombie::AnimateChewSound()
 			mApp->AddPvzpParticle(mPosX + 60.0f, mPosY + 40.0f, mRenderOrder + 1, ParticleEffect::PARTICLE_MIND_CONTROL);
 			if (aHypnotized != this)
 			{
-				if (!mMindControlled && mZombieType == ZombieType::ZOMBIE_YETI && mBoard && mApp && mApp->UsesRelayCombatRules())
-				{
-					mBoard->ReportRelayKill(this);
-					if (!mDroppedLoot)
-						DropLoot();
-				}
+				SettleCharmedYeti(*this);
 				DieNoLoot();
 			}
 			else
@@ -10831,12 +10846,8 @@ void Zombie::StartMindControlled()
 	mApp->PlaySample(SOUND_MINDCONTROLLED);
 	const bool aWasCharmed = mMindControlled;
 	EgyptSandstormSystem::Remove(*this);
-	if (!aWasCharmed && mZombieType == ZombieType::ZOMBIE_YETI && mBoard && mApp && mApp->UsesRelayCombatRules())
-	{
-		mBoard->ReportRelayKill(this);
-		if (!mDroppedLoot)
-			DropLoot();
-	}
+	if (!aWasCharmed)
+		SettleCharmedYeti(*this);
 	mMindControlled = true;
 	if (!aWasCharmed && mBoard && mApp && mApp->IsRelayScoreMode() && !mNoSunDrop)
 	{
@@ -17544,7 +17555,8 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 		aReal->mPosX = aPosX;
 		aReal->mPosY = aRevealRow == aRow ? aPosY : aReal->GetPosYBasedOnRow(aRevealRow);
 		aReal->mOnHighGround = aRevealRow == aRow && aOnHighGround;
-		aReal->mMindControlled = aMindControlled;
+		const bool aSettleYeti = aMindControlled && aRevealType == ZOMBIE_YETI && mApp->UsesRelayCombatRules();
+		aReal->mMindControlled = aMindControlled && !aSettleYeti;
 		aReal->mCharmOwnerSeat = aCharmOwnerSeat;
 		aReal->mHypnoHealthPercent = aHypnoHealthPercent;
 		aReal->mHypnoDamagePercent = aHypnoDamagePercent;
@@ -17590,6 +17602,12 @@ void Zombie::BreakBlindBox(int theOverflowDamage, unsigned int theDamageFlags, S
 			}
 		}
 		aReal->SyncSpawnedPoolState(true);
+		if (aSettleYeti)
+		{
+			// ReportRelayKill rejects charmed targets. Settle before restoring allegiance and applying overflow.
+			SettleCharmedYeti(*aReal, aCharmOwnerSeat);
+			aReal->mMindControlled = true;
+		}
 
 		if (theOverflowDamage > 0)
 		{

@@ -6791,6 +6791,8 @@ int main(int argc, char** argv)
 			std::fprintf(stderr, "RunYetiLootCompatSelfTest failed: %s\n", yetiErr.c_str());
 			std::abort();
 		}
+		// ReanimationDelete reads track counts from the scoped definitions during teardown.
+		app->mEffectSystem->EffectSystemFreeAll();
 		app->mPlayerInfo = prevPlayer;
 		std::puts("RelayClient::RunYetiLootCompatSelfTest passed");
 	}
