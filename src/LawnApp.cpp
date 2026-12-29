@@ -6,6 +6,7 @@
 #include "Lawn/System/RelaySyncEncoderV2.h"
 #include "Lawn/System/SeedTrophyFrameStyle.h"
 #include "Lawn/System/WeatherVfx.h"
+#include "Lawn/System/ZombieCcImmunitySideTable.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -266,6 +267,7 @@ LawnApp::~LawnApp()
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
 	WeatherVfx::ReleaseSharedResources();
+	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
@@ -303,6 +305,7 @@ void LawnApp::ShutdownHook()
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
 	WeatherVfx::ReleaseSharedResources();
+	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
 	MapThemeManager::Reset();
