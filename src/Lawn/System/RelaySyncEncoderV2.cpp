@@ -1699,7 +1699,7 @@ void RelaySyncEncoderV2::BuildZombies(Board& board, bool isIFrame, uint32_t visi
 			z->mZombieType == ZOMBIE_FOOTBALL || z->mZombieType == ZOMBIE_JACK_IN_THE_BOX ||
 			z->mZombieType == ZOMBIE_BALLOON || z->mZombieType == ZOMBIE_BUNGEE ||
 			z->mZombieType == ZOMBIE_DIGGER || z->mZombieType == ZOMBIE_LADDER ||
-			z->mZombieType == ZOMBIE_YETI || z->mZombieType == ZOMBIE_EXPLORER ||
+			z->mZombieType == ZOMBIE_YETI || z->mZombieType == ZOMBIE_EXPLORER || z->mZombieType == ZOMBIE_TOMB_RAISER ||
 			z->mZombieType == ZOMBIE_PUPPET ||
 			z->mMindControlled || z->mEnemyHexBarrierHealth > 0)
 			tier = 2;

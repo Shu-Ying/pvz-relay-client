@@ -92,11 +92,34 @@ constexpr bool IsMapThemeSlot(size_t slot) noexcept
 inline constexpr size_t ExplorerSlot = 6;
 inline constexpr const char* ExplorerBody = "ext_zombies/explorer/ZombieExplorer.reanim";
 inline constexpr const char* ExplorerTorch = "ext_zombies/explorer/ExplorerTorchProj.reanim";
+inline constexpr const char* ExplorerCard = "ext_zombies/explorer/explorer_card_2x.png";
 inline constexpr size_t PuppeteerSlot = 7;
 inline constexpr const char* PuppeteerBody = "ext_zombies/puppeteer/Puppeteer.reanim";
 inline constexpr const char* PuppetBody = "ext_zombies/puppeteer/Puppet.reanim";
 inline constexpr size_t SnapdragonSlot = 8;
 inline constexpr size_t SolarSageSlot = 9;
+inline constexpr size_t TombRaiserSlot = 10;
+inline constexpr const char* TombRaiserBody = "ext_zombies/tomb_raiser/ZombieTombRaiser.reanim";
+inline constexpr const char* TombRaiserBone = "ext_zombies/tomb_raiser/TombRaiserBoneProj.reanim";
+inline constexpr const char* TombRaiserCard = "ext_zombies/tomb_raiser/tomb_raiser_card_2x.png";
+
+inline constexpr const char* ExtZombieCardPath(ZombieType type) noexcept
+{
+	switch (type)
+	{
+	case ZOMBIE_EXPLORER: return ExplorerCard;
+	case ZOMBIE_TOMB_RAISER: return TombRaiserCard;
+	default: return nullptr;
+	}
+}
+
+inline Sexy::MemoryImage* GetExtZombieCardImage(ZombieType type)
+{
+	const char* path = ExtZombieCardPath(type);
+	if (!path || !ImageLib::HasExtension(path))
+		return nullptr;
+	return ImageLib::ExtensionImage(path);
+}
 struct ExtensionSlot
 {
 	std::variant<SeedType, ZombieType> id;
@@ -111,7 +134,7 @@ struct ExtensionSlot
 	}
 };
 inline constexpr auto Slots = [] {
-	std::array<ExtensionSlot, SolarSageSlot + 1> slots{};
+	std::array<ExtensionSlot, TombRaiserSlot + 1> slots{};
 	for (size_t i = 0; i < std::size(WireSeeds); ++i)
 	{
 		const auto& unit = Units[Index(WireSeeds[i])];
@@ -123,10 +146,11 @@ inline constexpr auto Slots = [] {
 	slots[SnapdragonSlot] = {snap.seed, snap.body, snap.projectile, snap.icon};
 	const auto& sage = Units[Index(SEED_SOLAR_SAGE)];
 	slots[SolarSageSlot] = {sage.seed, sage.body, sage.projectile, sage.icon};
+	slots[TombRaiserSlot] = {ZOMBIE_TOMB_RAISER, TombRaiserBody, TombRaiserBone, TombRaiserBody};
 	return slots;
 }();
-static_assert(ExplorerSlot == 6 && PuppeteerSlot == 7 && SnapdragonSlot == 8 &&
-	Slots.size() == SolarSageSlot + 1 && Slots.size() <= MaxFingerprints);
+static_assert(ExplorerSlot == 6 && PuppeteerSlot == 7 && SnapdragonSlot == 8 && TombRaiserSlot == 10 &&
+	Slots.size() == TombRaiserSlot + 1 && Slots.size() <= MaxFingerprints);
 using Versions = std::vector<uint64_t>;
 inline Versions LocalVersions()
 {
@@ -166,6 +190,12 @@ inline bool PuppeteerAvailable()
 {
 	return (!roomVersions || (roomVersions->size() > PuppeteerSlot && (*roomVersions)[PuppeteerSlot])) &&
 		Slots[PuppeteerSlot].Installed();
+}
+
+inline bool TombRaiserAvailable()
+{
+	return (!roomVersions || (roomVersions->size() > TombRaiserSlot && (*roomVersions)[TombRaiserSlot])) &&
+		Slots[TombRaiserSlot].Installed();
 }
 
 inline bool Available(int seed)

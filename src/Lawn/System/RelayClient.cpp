@@ -4,6 +4,7 @@
 #include "BossActionRules.h"
 #include "ExtensionPlants.h"
 #include "PuppeteerSideTable.h"
+#include "TombRaiserSideTable.h"
 #include "SolarSageSideTable.h"
 #ifdef _WIN32
 #include <winsock2.h>
@@ -112,6 +113,7 @@ bool IsBreachableRelayZombie(int kind, bool mindControlled = false)
 	return (kind >= ZOMBIE_NORMAL && kind <= ZOMBIE_POGO) ||
 		(kind >= ZOMBIE_LADDER && kind <= ZOMBIE_IMP) ||
 		kind == ZOMBIE_REDEYE_GARGANTUAR || kind == ZOMBIE_EXPLORER ||
+		kind == ZOMBIE_TOMB_RAISER ||
 		(mindControlled && (kind == ZOMBIE_YETI || (kind >= ZOMBIE_PEA_HEAD && kind <= ZOMBIE_TALLNUT_HEAD)));
 }
 
@@ -145,7 +147,7 @@ constexpr uint64_t RelayLobbyResumeMs = 30000;
 constexpr uint64_t RelayMatchResumeMs = 300000;
 constexpr uint64_t RelayFinishMaxMs = 11000;
 constexpr int RelayDiscoveryPort = 27016;
-constexpr int RelayRoomHandshakeVersion = 51;
+constexpr int RelayRoomHandshakeVersion = 52;
 constexpr unsigned RelayZombieDiggerWithoutAxe = 1U << 4;
 constexpr unsigned RelayZombieJackWithoutBox = 1U << 5;
 constexpr std::string_view RelayDiscoveryQuery = "PVZ_RELAY_DISCOVER 4";
@@ -266,6 +268,7 @@ bool ReadRelayBlindBox(std::istream& input, RelayBlindBox& blindBox)
 		flag != 1 || (sunEgg != 0 && sunEgg != 1) ||
 		blindBox.shellHp <= 0 || blindBox.shellHp > Zombie::BlindBoxShellHealth() ||
 		blindBox.realKind < ZOMBIE_NORMAL || blindBox.realKind >= NUM_ZOMBIE_TYPES ||
+		blindBox.realKind == ZOMBIE_TOMB_RAISER ||
 		blindBox.realHelm < HELMTYPE_NONE || blindBox.realHelm > HELMTYPE_TALLNUT ||
 		blindBox.realExtraHelm < HELMTYPE_NONE || blindBox.realExtraHelm > HELMTYPE_FOOTBALL ||
 		blindBox.realShield < SHIELDTYPE_NONE || blindBox.realShield > SHIELDTYPE_LADDER ||
@@ -443,7 +446,7 @@ bool ReadRelayArmor(std::istream& input, std::optional<RelayArmor>& armor, Perso
 		const int pct = 100 + std::max(charm.mindControlled ? 100 : 0, static_cast<int>(personal.armorBonusPct));
 		return std::min(maxArmorLimit, static_cast<int>((static_cast<int64_t>(hp) * pct + 50) / 100));
 	};
-	if (kind == ZOMBIE_EXPLORER && (helmHp || extraHelmHp || shieldHp)) return false;
+	if ((kind == ZOMBIE_EXPLORER || kind == ZOMBIE_TOMB_RAISER) && (helmHp || extraHelmHp || shieldHp)) return false;
 	if (Zombie::UsesPlainLayeredTracks(static_cast<ZombieType>(kind)))
 	{
 		if (helmHp > maxArmor(Zombie::LayeredHelmHealth(helmType), enemyHex ? enemyHex->helmMax : 0) ||
@@ -6188,6 +6191,11 @@ struct RelayClient::State
 						zombie->mExplorer.Decode(subtypeState);
 						zombie->RefreshExplorerVisualTracks();
 					}
+					else if (zombie->mZombieType == ZOMBIE_TOMB_RAISER)
+					{
+						TombRaiserSideTable::DecodeSubtypeState(*zombie, subtypeState);
+						zombie->RefreshTombRaiserVisualTracks();
+					}
 					else if (zombie->mZombieType == ZOMBIE_POLEVAULTER && (postVault || !hasObject))
 					{
 						zombie->mHasObject = false;
@@ -6667,6 +6675,8 @@ struct RelayClient::State
 			}
 			if (!ReadRelayArmor(input, delivery.armor, delivery.personalCorruption, delivery.blindBox, delivery.charm, delivery.kind, delivery.helmet, delivery.shield) ||
 				(delivery.kind == ZOMBIE_EXPLORER && (((delivery.flags & RelayZombieSubtypeStateMask) >> RelayZombieSubtypeStateShift) > 7 ||
+					delivery.shield || delivery.helmet || delivery.blindBox.isBlindBox)) ||
+				(delivery.kind == ZOMBIE_TOMB_RAISER && (((delivery.flags & RelayZombieSubtypeStateMask) >> RelayZombieSubtypeStateShift) > 63 ||
 					delivery.shield || delivery.helmet || delivery.blindBox.isBlindBox)) ||
 				!IsBreachableRelayZombie(delivery.kind, delivery.charm.mindControlled || delivery.hasBeenBounced) ||
 				(delivery.bounceSource != ZombieBounceSource::None && delivery.charm.mindControlled) ||
@@ -8074,6 +8084,8 @@ bool RelayClient::ReportBreach(Board& board, Zombie& zombie, bool theUpstream, b
 		flags |= 2U;
 	if (zombie.mZombieType == ZOMBIE_EXPLORER)
 		flags |= static_cast<unsigned>(zombie.mExplorer.Encode()) << RelayZombieSubtypeStateShift;
+	else if (zombie.mZombieType == ZOMBIE_TOMB_RAISER)
+		flags |= static_cast<unsigned>(TombRaiserSideTable::EncodeSubtypeState(zombie)) << RelayZombieSubtypeStateShift;
 	else if (zombie.mZombieType == ZOMBIE_POLEVAULTER)
 		flags |= static_cast<unsigned>(std::clamp(zombie.mPoleRunTicks, 0, 6000)) << RelayZombieSubtypeStateShift;
 	else if (zombie.mZombieType == ZOMBIE_LADDER && zombie.mShieldType == SHIELDTYPE_LADDER)
@@ -10367,8 +10379,8 @@ bool RelayClient::RunKickVoteSelfTest(std::string& outError)
 		outError = std::move(msg);
 		return false;
 	};
-	if (RelayRoomHandshakeVersion != 51)
-		return fail("RelayRoomHandshakeVersion must be 51");
+	if (RelayRoomHandshakeVersion != 52)
+		return fail("RelayRoomHandshakeVersion must be 52");
 	if (RelayMatchResumeMs != 300000)
 		return fail("RelayMatchResumeMs must be 300000");
 
@@ -12021,4 +12033,11 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 
 	std::puts("Yeti regression checks passed: Score Football/Gargantuar, blind box/direct transfer, sun egg, lethal overflow");
 	return true;
+}
+
+bool RelayClient::ParseRelayBlindBoxLineForTest(const std::string& line)
+{
+	std::istringstream input(line);
+	RelayBlindBox blindBox{};
+	return ReadRelayBlindBox(input, blindBox);
 }

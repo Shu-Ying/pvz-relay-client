@@ -468,3 +468,8 @@ void EgyptGravestoneSystem::OnScoreEndlessBatch(Board& board, uint32_t batchSeq)
 	st.lastEndlessBatchHandled = batchSeq;
 	SpawnDynamicWaveGravestones(board, 0x40000000ULL + static_cast<uint64_t>(batchSeq), (batchSeq % 5u) == 0u);
 }
+
+GridItem* EgyptGravestoneSystem::SpawnTombRaiserGravestone(Board& board, int col, int row, int hp)
+{
+	return AllocateEgyptGravestone(board, col, row, std::max(1, hp), 1, true);
+}

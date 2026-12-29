@@ -54,7 +54,11 @@ namespace
 		ZOMBIE_JACK_IN_THE_BOX, ZOMBIE_BALLOON, ZOMBIE_DIGGER, ZOMBIE_POGO, ZOMBIE_YETI,
 		ZOMBIE_BUNGEE, ZOMBIE_LADDER, ZOMBIE_CATAPULT, ZOMBIE_GARGANTUAR, ZOMBIE_IMP, ZOMBIE_BOSS
 	};
-	constexpr ZombieType ExtendedZombies[] = { ZOMBIE_EXPLORER };
+	constexpr ZombieType ExtendedZombies[] = { ZOMBIE_EXPLORER, ZOMBIE_TOMB_RAISER };
+	bool IsExtendedAlmanacZombie(ZombieType theType)
+	{
+		return std::ranges::find(ExtendedZombies, theType) != std::end(ExtendedZombies);
+	}
 	static_assert(std::size(ClassicZombies) == NUM_ALMANAC_ZOMBIES);
 	constexpr int PlantColumns = 8, PlantRows = 6, PlantPitch = 78;
 	const Rect PlantGrid(26, 92, PlantColumns * 52, (PlantRows - 1) * PlantPitch + SEED_PACKET_HEIGHT);
@@ -763,13 +767,14 @@ void AlmanacDialog::SetPage(AlmanacPage thePage)
 {
 	mTitlePressStart.reset();
 	mOpenPage = thePage;
-	const bool pages = thePage == ALMANAC_PAGE_ZOMBIES && ExtensionPlants::ExplorerAvailable();
-	if (!pages && mSelectedZombie == ZOMBIE_EXPLORER)
+	const bool pages = thePage == ALMANAC_PAGE_ZOMBIES &&
+		(ExtensionPlants::ExplorerAvailable() || ExtensionPlants::TombRaiserAvailable());
+	if (!pages && IsExtendedAlmanacZombie(mSelectedZombie))
 		mSelectedZombie = ZOMBIE_NORMAL;
 	mClassicButton->SetVisible(pages);
 	mExtendedButton->SetVisible(pages);
-	mClassicButton->SetDisabled(mSelectedZombie != ZOMBIE_EXPLORER);
-	mExtendedButton->SetDisabled(mSelectedZombie == ZOMBIE_EXPLORER);
+	mClassicButton->SetDisabled(!IsExtendedAlmanacZombie(mSelectedZombie));
+	mExtendedButton->SetDisabled(IsExtendedAlmanacZombie(mSelectedZombie));
 	UpdatePlantPage();
 	ClearPlantsAndZombies();
 
@@ -986,7 +991,7 @@ void AlmanacDialog::Update()
 
 ZombieType AlmanacDialog::GetZombieType(int index) const
 {
-	const std::span<const ZombieType> page = mSelectedZombie == ZOMBIE_EXPLORER
+	const std::span<const ZombieType> page = IsExtendedAlmanacZombie(mSelectedZombie)
 		? std::span<const ZombieType>(ExtendedZombies) : std::span<const ZombieType>(ClassicZombies);
 	return static_cast<size_t>(index) < page.size() ? page[index] : ZOMBIE_INVALID;
 }
@@ -1282,43 +1287,57 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 					g->SetColorizeImages(false);
 				}
 
-				ZombieType aZombieTypeToDraw = aZombieType;
-				Graphics aZombieGraphics = Graphics(*g);
-				aZombieGraphics.SetClipRect(aPosX + 2, aPosY + 2, 72, 72);
-				aZombieGraphics.Translate(aPosX + 1, aPosY - 6);
-				aZombieGraphics.mScaleX = 0.5f;
-				aZombieGraphics.mScaleY = 0.5f;
-				switch (aZombieType)
+				if (ExtensionPlants::ExtZombieCardPath(aZombieType) != nullptr)
 				{
-				case ZombieType::ZOMBIE_POLEVAULTER:
-					aZombieGraphics.TranslateF(2, -3);
-					aZombieTypeToDraw = ZombieType::ZOMBIE_CACHED_POLEVAULTER_WITH_POLE;		break;
-				case ZombieType::ZOMBIE_FLAG:			aZombieGraphics.TranslateF(2, 10);	break;
-				case ZombieType::ZOMBIE_TRAFFIC_CONE:	aZombieGraphics.TranslateF(0, 12);	break;
-				case ZombieType::ZOMBIE_PAIL:			aZombieGraphics.TranslateF(0, 9);		break;
-				case ZombieType::ZOMBIE_FOOTBALL:		aZombieGraphics.TranslateF(-15, -1);	break;
-				case ZombieType::ZOMBIE_ZAMBONI:		aZombieGraphics.TranslateF(0, 3);		break;
-				case ZombieType::ZOMBIE_DOLPHIN_RIDER:	aZombieGraphics.TranslateF(-2, -10);	break;
-				case ZombieType::ZOMBIE_POGO:			aZombieGraphics.TranslateF(0, -3);	break;
-				case ZombieType::ZOMBIE_GARGANTUAR:		aZombieGraphics.TranslateF(15, 17);	break;
-				case ZombieType::ZOMBIE_IMP:			aZombieGraphics.TranslateF(-8, -7);	break;
-				case ZombieType::ZOMBIE_BUNGEE:			aZombieGraphics.TranslateF(-4, 3);	break;
-				case ZombieType::ZOMBIE_DANCER:			aZombieGraphics.TranslateF(0, 15);	break;
-				case ZombieType::ZOMBIE_BACKUP_DANCER:	aZombieGraphics.TranslateF(-4, 20);	break;
-				case ZombieType::ZOMBIE_SNORKEL:		aZombieGraphics.TranslateF(-10, 0);	break;
-				case ZombieType::ZOMBIE_YETI:			aZombieGraphics.TranslateF(0, 4);		break;
-				case ZombieType::ZOMBIE_CATAPULT:		aZombieGraphics.TranslateF(-24, -1);	break;
-				case ZombieType::ZOMBIE_BOBSLED:		aZombieGraphics.TranslateF(0, -8);	break;
-				case ZombieType::ZOMBIE_LADDER:			aZombieGraphics.TranslateF(0, -3);	break;
-				default: break;
+					DrawExtZombieCardPortrait(
+						g,
+						aZombieType,
+						static_cast<float>(aPosX + 2),
+						static_cast<float>(aPosY + 2),
+						72.0f,
+						72.0f,
+						ZombieHasSilhouette(aZombieType));
 				}
-				if (ZombieHasSilhouette(aZombieType))
+				else
 				{
-					aZombieGraphics.SetColor(Color(0, 0, 0, 40));
-					aZombieGraphics.SetColorizeImages(true);
+					ZombieType aZombieTypeToDraw = aZombieType;
+					Graphics aZombieGraphics = Graphics(*g);
+					aZombieGraphics.SetClipRect(aPosX + 2, aPosY + 2, 72, 72);
+					aZombieGraphics.Translate(aPosX + 1, aPosY - 6);
+					aZombieGraphics.mScaleX = 0.5f;
+					aZombieGraphics.mScaleY = 0.5f;
+					switch (aZombieType)
+					{
+					case ZombieType::ZOMBIE_POLEVAULTER:
+						aZombieGraphics.TranslateF(2, -3);
+						aZombieTypeToDraw = ZombieType::ZOMBIE_CACHED_POLEVAULTER_WITH_POLE;		break;
+					case ZombieType::ZOMBIE_FLAG:			aZombieGraphics.TranslateF(2, 10);	break;
+					case ZombieType::ZOMBIE_TRAFFIC_CONE:	aZombieGraphics.TranslateF(0, 12);	break;
+					case ZombieType::ZOMBIE_PAIL:			aZombieGraphics.TranslateF(0, 9);		break;
+					case ZombieType::ZOMBIE_FOOTBALL:		aZombieGraphics.TranslateF(-15, -1);	break;
+					case ZombieType::ZOMBIE_ZAMBONI:		aZombieGraphics.TranslateF(0, 3);		break;
+					case ZombieType::ZOMBIE_DOLPHIN_RIDER:	aZombieGraphics.TranslateF(-2, -10);	break;
+					case ZombieType::ZOMBIE_POGO:			aZombieGraphics.TranslateF(0, -3);	break;
+					case ZombieType::ZOMBIE_GARGANTUAR:		aZombieGraphics.TranslateF(15, 17);	break;
+					case ZombieType::ZOMBIE_IMP:			aZombieGraphics.TranslateF(-8, -7);	break;
+					case ZombieType::ZOMBIE_BUNGEE:			aZombieGraphics.TranslateF(-4, 3);	break;
+					case ZombieType::ZOMBIE_DANCER:			aZombieGraphics.TranslateF(0, 15);	break;
+					case ZombieType::ZOMBIE_BACKUP_DANCER:	aZombieGraphics.TranslateF(-4, 20);	break;
+					case ZombieType::ZOMBIE_SNORKEL:		aZombieGraphics.TranslateF(-10, 0);	break;
+					case ZombieType::ZOMBIE_YETI:			aZombieGraphics.TranslateF(0, 4);		break;
+					case ZombieType::ZOMBIE_CATAPULT:		aZombieGraphics.TranslateF(-24, -1);	break;
+					case ZombieType::ZOMBIE_BOBSLED:		aZombieGraphics.TranslateF(0, -8);	break;
+					case ZombieType::ZOMBIE_LADDER:			aZombieGraphics.TranslateF(0, -3);	break;
+					default: break;
+					}
+					if (ZombieHasSilhouette(aZombieType))
+					{
+						aZombieGraphics.SetColor(Color(0, 0, 0, 40));
+						aZombieGraphics.SetColorizeImages(true);
+					}
+					mApp->mReanimatorCache->DrawCachedZombie(&aZombieGraphics, 0, 0, aZombieTypeToDraw);
+					aZombieGraphics.SetColorizeImages(false);
 				}
-				mApp->mReanimatorCache->DrawCachedZombie(&aZombieGraphics, 0, 0, aZombieTypeToDraw);
-				aZombieGraphics.SetColorizeImages(false);
 
 				g->DrawImage(Sexy::IMAGE_ALMANAC_ZOMBIEWINDOW2, aPosX, aPosY);
 				if (aZombieType == aZombieMouseOn || aZombieType == mSelectedZombie)
@@ -1361,6 +1380,7 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 
 	const ZombieDefinition& aZombieDef = GetZombieDefinition(mSelectedZombie);
 	std::string aName = mSelectedZombie == ZOMBIE_EXPLORER ? mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+		mSelectedZombie == ZOMBIE_TOMB_RAISER ? mApp->GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie") :
 		mSelectedZombie == ZOMBIE_PUPPETEER ? mApp->GetString("ZOMBIE_PUPPETEER", "Puppeteer") :
 		mSelectedZombie == ZOMBIE_PUPPET ? mApp->GetString("ZOMBIE_PUPPET", "Puppet") :
 		ZombieHasSilhouette(mSelectedZombie) ? "???" : std::format("[{}]", aZombieDef.mZombieName);
@@ -1373,6 +1393,9 @@ void AlmanacDialog::DrawZombies(Graphics* g)
 		if (mSelectedZombie == ZOMBIE_EXPLORER)
 			aDescription = mApp->GetString("ZOMBIE_EXPLORER_DESCRIPTION",
 				"His torch burns plants on contact. He also throws torches down his lane. Umbrella Leaves can block them, but catch fire. Hit him with ice to put out his torch for good.");
+		else if (mSelectedZombie == ZOMBIE_TOMB_RAISER)
+			aDescription = mApp->GetString("ZOMBIE_TOMB_RAISER_DESCRIPTION",
+				"Every two tiles he advances, he hurls a bone to raise a destructible gravestone on an empty land or frozen-ice tile in his lane or an adjacent lane (never in open water). Umbrella Leaves can deflect incoming bones.");
 		else
 			aDescription = PvzpStringTranslate(std::format("[{}_DESCRIPTION]", aZombieDef.mZombieName));
 		aAlign = DS_ALIGN_LEFT;
@@ -1465,7 +1488,8 @@ bool AlmanacDialog::ZombieIsShown(ZombieType theZombieType)
 	// Unlock all 26 standard Almanac zombies (ZOMBIE_NORMAL .. ZOMBIE_BOSS) at the display layer
 	// without exposing internal/derived zombie enums outside the Almanac grid.
 	return std::ranges::find(ClassicZombies, theZombieType) != std::end(ClassicZombies) ||
-		(theZombieType == ZOMBIE_EXPLORER && ExtensionPlants::ExplorerAvailable());
+		(theZombieType == ZOMBIE_EXPLORER && ExtensionPlants::ExplorerAvailable()) ||
+		(theZombieType == ZOMBIE_TOMB_RAISER && ExtensionPlants::TombRaiserAvailable());
 }
 
 bool AlmanacDialog::ZombieHasDescription(ZombieType theZombieType)
@@ -1676,7 +1700,7 @@ void AlmanacDialog::ButtonDepress(int theId)
 	if (theId == ALMANAC_BUTTON_CLASSIC)
 		ShowZombie(ClassicZombies[0]);
 	else if (theId == ALMANAC_BUTTON_EXTENDED)
-		ShowZombie(ExtendedZombies[0]);
+		ShowZombie(ExtensionPlants::ExplorerAvailable() ? ZOMBIE_EXPLORER : ZOMBIE_TOMB_RAISER);
 	else if (theId == ALMANAC_BUTTON_STAR_EFFECTS)
 		ShowStarEffects();
 	else if (theId == ALMANAC_BUTTON_RELATED_HEX)

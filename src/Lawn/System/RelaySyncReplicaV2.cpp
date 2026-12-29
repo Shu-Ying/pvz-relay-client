@@ -1,6 +1,7 @@
 #include "WeatherOverlaySystem.h"
 #include "MeteorShowerSideTable.h"
 #include "SolarSageSideTable.h"
+#include "TombRaiserSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
 #include "RelaySyncEncoderV2.h"
@@ -298,6 +299,8 @@ ReanimationType ZombieBodyReanim(ZombieType zt)
 	case ZOMBIE_IMP: return REANIM_IMP;
 	case ZOMBIE_EXPLORER:
 		return ExtensionPlants::ExplorerAvailable() ? REANIM_EXPLORER : REANIM_ZOMBIE;
+	case ZOMBIE_TOMB_RAISER:
+		return ExtensionPlants::TombRaiserAvailable() ? REANIM_TOMB_RAISER : REANIM_ZOMBIE;
 	case ZOMBIE_PUPPETEER:
 		return ExtensionPlants::PuppeteerAvailable() ? REANIM_PUPPETEER : REANIM_ZOMBIE;
 	case ZOMBIE_PUPPET:
@@ -1113,7 +1116,8 @@ void ReplicaZombie::ApplyReanimTransform(Reanimation& body, bool facingRight) co
 		return;
 	}
 	const float scale = ReanimScale();
-	if (body.mReanimationType == REANIM_EXPLORER && body.mDefinition && !body.TrackExists("anim_head1"))
+	if ((body.mReanimationType == REANIM_EXPLORER || body.mReanimationType == REANIM_TOMB_RAISER) &&
+		body.mDefinition && !body.TrackExists("anim_head1"))
 	{
 		body.OverrideScale(scale, scale);
 		body.SetPosition(xVis + 35.0f + 30.0f * scale, yVis - altitude + 120.0f * scale);
@@ -2155,7 +2159,9 @@ void ReplicaWorld::ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame,
 			pr.rotationSpeed = (pr.id & 1u) ? 0.075f : -0.075f;
 			pr.rotation = pr.ageTicks * pr.rotationSpeed;
 		}
-		else if (motion == MOTION_LOBBED && pt != PROJECTILE_COBBIG && pt != PROJECTILE_EXPLORER_TORCH && !(pr.visualFlags & ProjFamilyMeteor))
+		else if (motion == MOTION_LOBBED && pt != PROJECTILE_COBBIG &&
+			pt != PROJECTILE_EXPLORER_TORCH && pt != PROJECTILE_TOMB_RAISER_BONE &&
+			!(pr.visualFlags & ProjFamilyMeteor))
 		{
 			if (pt == PROJECTILE_CABBAGE || pt == PROJECTILE_BUTTER) { pr.rotation = -7.0f * static_cast<float>(PI) / 25.0f; pr.rotationSpeed = -0.05f; }
 			else if (pt == PROJECTILE_MELON || pt == PROJECTILE_WINTERMELON) { pr.rotation = -2.0f * static_cast<float>(PI) / 5.0f; pr.rotationSpeed = -0.05f; }
@@ -2827,6 +2833,13 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 			solvedZ = -640.0f * t * (1.0f - t);
 			pr.rotation = totalAge * (4.0f * static_cast<float>(PI) / 60.0f);
 		}
+		else if (pt == PROJECTILE_TOMB_RAISER_BONE)
+		{
+			const float flight = static_cast<float>(std::max(25, TombRaiserSideTable::ReadConfig().boneFlightTicks));
+			const float t = std::clamp(totalAge / flight, 0.0f, 1.0f);
+			solvedZ = -580.0f * t * (1.0f - t);
+			pr.rotation = totalAge * (6.0f * static_cast<float>(PI) / flight);
+		}
 		else if ((pr.visualFlags & ProjCobArtillery) != 0)
 		{
 			solvedX = pr.spawnX;
@@ -3466,6 +3479,7 @@ void DrawReplicaButter(Sexy::Graphics& lawn, const ReplicaZombie& z, Reanimation
 	switch (static_cast<ZombieType>(z.kind))
 	{
 	case ZOMBIE_EXPLORER:
+	case ZOMBIE_TOMB_RAISER:
 	case ZOMBIE_POGO: by -= 5.0f; break;
 	case ZOMBIE_GARGANTUAR:
 	case ZOMBIE_REDEYE_GARGANTUAR: bx -= 5.0f; by -= 15.0f; scale = 1.2f; break;
@@ -3492,7 +3506,7 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 			{
 				GridItem::DrawEgyptGraveStoneVisual(
 					&g, x, y, decoded.riseCounter, decoded.damageStage, 0, decoded.hitFlash,
-					remoteTheme == MapTheme::AncientEgypt,
+					true,
 					item.col + item.row * 3, 0, 0, item.row, GRIDITEM_STATE_NORMAL);
 			}
 			break;
@@ -3913,10 +3927,13 @@ void DrawReplicaProjectile(Sexy::Graphics& lawn, const ReplicaProjectile& pr, ui
 		}
 	}
 
-	if (pt == PROJECTILE_FIREBALL || pt == PROJECTILE_BLOOMERANG || pt == PROJECTILE_EXPLORER_TORCH)
+	if (pt == PROJECTILE_FIREBALL || pt == PROJECTILE_BLOOMERANG ||
+		pt == PROJECTILE_EXPLORER_TORCH || pt == PROJECTILE_TOMB_RAISER_BONE)
 	{
 		const ReanimationType rt = pt == PROJECTILE_FIREBALL ? REANIM_FIRE_PEA :
-			(pt == PROJECTILE_BLOOMERANG ? REANIM_BLOOMERANG_PROJ : REANIM_EXPLORER_TORCH_PROJ);
+			pt == PROJECTILE_BLOOMERANG ? REANIM_BLOOMERANG_PROJ :
+			pt == PROJECTILE_EXPLORER_TORCH ? REANIM_EXPLORER_TORCH_PROJ :
+			REANIM_TOMB_RAISER_BONE_PROJ;
 		if (auto* anim = SharedReanimCache().Get(rt))
 		{
 			anim->mOverlayMatrix.LoadIdentity();
@@ -3926,7 +3943,7 @@ void DrawReplicaProjectile(Sexy::Graphics& lawn, const ReplicaProjectile& pr, ui
 				anim->OverrideScale(dirX, 0.65f);
 				anim->SetPosition(pr.xVis + 20.0f, py + 20.0f);
 			}
-			else if (pt == PROJECTILE_EXPLORER_TORCH)
+			else if (pt == PROJECTILE_EXPLORER_TORCH || pt == PROJECTILE_TOMB_RAISER_BONE)
 			{
 				PvzpScaleRotateTransformMatrix(anim->mOverlayMatrix, pr.xVis + 20.0f, py + 20.0f, pr.rotation, 1.0f, 1.0f);
 			}
@@ -4823,6 +4840,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				if (reanim)
 				{
 					const bool isExtZombie = z->kind == ZOMBIE_EXPLORER ||
+						z->kind == ZOMBIE_TOMB_RAISER ||
 						z->kind == ZOMBIE_PUPPETEER || z->kind == ZOMBIE_PUPPET;
 					const bool missingPuppeteerRig = (z->kind == ZOMBIE_PUPPETEER || z->kind == ZOMBIE_PUPPET) &&
 						!reanim->TrackExists("anchor_shoulder");

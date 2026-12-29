@@ -625,6 +625,8 @@ public:
 	void                            RefreshExplorerVisualTracks();
 	void                            ExtinguishExplorer();
 	void                            UpdateExplorer();
+	void                            RefreshTombRaiserVisualTracks();
+	void                            UpdateTombRaiser();
 	void                            StartWalkAnim(int theBlendTime);
 	Reanimation*                    AddAttachedReanim(int thePosX, int thePosY, ReanimationType theReanimType);
 	void                            DragUnder();

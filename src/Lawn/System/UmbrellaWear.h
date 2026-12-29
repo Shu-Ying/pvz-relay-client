@@ -75,4 +75,13 @@ inline bool InterceptTorch(auto& board, auto* plant)
 		board.ResolvePlantFireHit(plant, 0, ZombieElementComponent::FullGauge, true);
 	return true;
 }
+
+inline bool InterceptTombBone(auto& board, auto* plant)
+{
+	if (!Available(board, plant))
+		return false;
+	plant->DoSpecial();
+	Apply(plant, ActiveGameConfig::Int("plant_mechanics.umbrella_leaf.tomb_bone_damage", 10, 0, 100000));
+	return true;
+}
 }

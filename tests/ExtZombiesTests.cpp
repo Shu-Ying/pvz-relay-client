@@ -48,17 +48,25 @@ static void TestMissingZombiesDegrade()
 
 	CHECK(!ImageLib::HasExtension("ext_zombies/explorer/ZombieExplorer.reanim"));
 	CHECK(!ImageLib::HasExtension("ext_zombies/puppeteer/Puppeteer.reanim"));
+	CHECK(!ImageLib::HasExtension(ExtensionPlants::TombRaiserBody));
+	CHECK(!ImageLib::HasExtension(ExtensionPlants::ExplorerCard));
+	CHECK(!ImageLib::HasExtension(ExtensionPlants::TombRaiserCard));
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_EXPLORER) == nullptr);
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_TOMB_RAISER) == nullptr);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/explorer/") == 0);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/puppeteer/") == 0);
+	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/tomb_raiser/") == 0);
 	CHECK(ImageLib::ExtensionImage("ext_zombies/explorer/IMAGE_ZOMBIE_ZOMBIE_EXPLORER_ZOMBIE_EXPLORER_27X127.png") == nullptr);
 
 	ExtensionPlants::roomVersions.reset();
 	CHECK(!ExtensionPlants::ExplorerAvailable());
 	CHECK(!ExtensionPlants::PuppeteerAvailable());
+	CHECK(!ExtensionPlants::TombRaiserAvailable());
 
 	ReanimatorDefinition def{};
 	CHECK(!ReanimationLoadDefinition("ext_zombies/explorer/ZombieExplorer.reanim", &def));
 	CHECK(!ReanimationLoadDefinition("ext_zombies/puppeteer/Puppeteer.reanim", &def));
+	CHECK(!ReanimationLoadDefinition(ExtensionPlants::TombRaiserBody, &def));
 	std::puts("TestMissingZombiesDegrade passed");
 }
 
@@ -71,8 +79,12 @@ static void TestRealZombiesPack()
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/ZombieExplorer.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/ExplorerTorchProj.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/sounds/burn_plant.wav"));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::ExplorerCard));
 	CHECK(ImageLib::HasExtension("ext_zombies/puppeteer/Puppeteer.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/puppeteer/Puppet.reanim"));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserBody));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserBone));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserCard));
 
 	// Split removed the zombie directories from ext_plants.pak.
 	CHECK(!ImageLib::HasExtension("ext_plants/explorer/ZombieExplorer.reanim"));
@@ -93,17 +105,19 @@ static void TestRealZombiesPack()
 	// Unified fingerprint routing by prefix.
 	const uint64_t explorerFp = ImageLib::ExtensionFingerprint("ext_zombies/explorer/");
 	const uint64_t puppeteerFp = ImageLib::ExtensionFingerprint("ext_zombies/puppeteer/");
+	const uint64_t tombRaiserFp = ImageLib::ExtensionFingerprint("ext_zombies/tomb_raiser/");
 	const uint64_t bloomerangFp = ImageLib::ExtensionFingerprint("ext_plants/bloomerang/");
 	const uint64_t egyptFp = ImageLib::ExtensionFingerprint("ext_maps/ancient_egypt/");
-	CHECK(explorerFp != 0 && puppeteerFp != 0 && bloomerangFp != 0 && egyptFp != 0);
+	CHECK(explorerFp != 0 && puppeteerFp != 0 && tombRaiserFp != 0 && bloomerangFp != 0 && egyptFp != 0);
 	CHECK(egyptFp == MapThemeManager::ThemeFingerprint(MapTheme::AncientEgypt));
 
 	const auto versions = ExtensionPlants::LocalVersions();
-	CHECK(versions.size() >= ExtensionPlants::SolarSageSlot + 1);
-	for (size_t i = 0; i <= ExtensionPlants::SolarSageSlot; ++i)
+	CHECK(versions.size() >= ExtensionPlants::TombRaiserSlot + 1);
+	for (size_t i = 0; i <= ExtensionPlants::TombRaiserSlot; ++i)
 		CHECK(versions[i] != 0);
 	CHECK(versions[ExtensionPlants::ExplorerSlot] == explorerFp);
 	CHECK(versions[ExtensionPlants::PuppeteerSlot] == puppeteerFp);
+	CHECK(versions[ExtensionPlants::TombRaiserSlot] == tombRaiserFp);
 	CHECK(versions[ExtensionPlants::Index(SEED_BLOOMERANG)] == bloomerangFp);
 	CHECK(versions[ExtensionPlants::SnapdragonSlot] != 0);
 	CHECK(versions[ExtensionPlants::SolarSageSlot] != 0);
@@ -112,15 +126,19 @@ static void TestRealZombiesPack()
 	ExtensionPlants::roomVersions.reset();
 	CHECK(ExtensionPlants::ExplorerAvailable());
 	CHECK(ExtensionPlants::PuppeteerAvailable());
+	CHECK(ExtensionPlants::TombRaiserAvailable());
 	auto withoutZombies = versions;
 	withoutZombies[ExtensionPlants::ExplorerSlot] = 0;
 	withoutZombies[ExtensionPlants::PuppeteerSlot] = 0;
+	withoutZombies[ExtensionPlants::TombRaiserSlot] = 0;
 	ExtensionPlants::roomVersions = withoutZombies;
 	CHECK(!ExtensionPlants::ExplorerAvailable());
 	CHECK(!ExtensionPlants::PuppeteerAvailable());
+	CHECK(!ExtensionPlants::TombRaiserAvailable());
 	ExtensionPlants::roomVersions = versions;
 	CHECK(ExtensionPlants::ExplorerAvailable());
 	CHECK(ExtensionPlants::PuppeteerAvailable());
+	CHECK(ExtensionPlants::TombRaiserAvailable());
 	ExtensionPlants::roomVersions.reset();
 
 	// Streaming 2x texture descriptors expose logical dimensions without GL.
@@ -132,6 +150,13 @@ static void TestRealZombiesPack()
 	CHECK(ImageLib::ExtensionImage(explorerPng) == png);
 	auto* puppetPng = ImageLib::ExtensionImage("ext_zombies/puppeteer/Puppeteer_hat.png");
 	CHECK(puppetPng != nullptr && puppetPng->mWidth == 99 && puppetPng->mHeight == 102);
+	auto* bonePng = ImageLib::ExtensionImage("ext_zombies/tomb_raiser/IMAGE_ZOMBIE_ZOMBIE_EGYPT_TOMBRAISER_ZOMBIE_EGYPT_TOMBRAISER_31X62.png");
+	CHECK(bonePng != nullptr && bonePng->mWidth == 31 && bonePng->mHeight == 62);
+	auto* expCard = ExtensionPlants::GetExtZombieCardImage(ZOMBIE_EXPLORER);
+	CHECK(expCard != nullptr && expCard->mWidth == 72 && expCard->mHeight == 72);
+	auto* trCard = ExtensionPlants::GetExtZombieCardImage(ZOMBIE_TOMB_RAISER);
+	CHECK(trCard != nullptr && trCard->mWidth == 72 && trCard->mHeight == 72);
+	CHECK(ExtensionPlants::GetExtZombieCardImage(ZOMBIE_NORMAL) == nullptr);
 	CHECK(ImageLib::ExtensionImage("ext_plants/explorer/IMAGE_ZOMBIE_ZOMBIE_EXPLORER_ZOMBIE_EXPLORER_27X127.png") == nullptr);
 
 	// Streaming WAV + Reanim entry reads.
@@ -146,16 +171,25 @@ static void TestRealZombiesPack()
 	CheckReanimBound("ext_zombies/explorer/ZombieExplorer.reanim");
 	CheckReanimBound("ext_zombies/puppeteer/Puppeteer.reanim");
 	CheckReanimBound("ext_zombies/puppeteer/Puppet.reanim");
+	CheckReanimBound(ExtensionPlants::TombRaiserBody);
+	CheckReanimBound(ExtensionPlants::TombRaiserBone);
 
-	// Egypt slot 6 Explorer 1.5x weight + sandstorm whitelist zero-regression.
-	const auto classicCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 0);
-	const auto egyptCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 1);
-	uint32_t wClassic = 0, wEgypt = 0;
+	// Egypt slot 6 Explorer & slot 10 Tomb Raiser 1.5x weight + sandstorm whitelist zero-regression.
+	const auto classicCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 0, true);
+	const auto egyptCands = ScoreModeRules::BuildStageCandidates(0, "", true, 0, 1, true);
+	uint32_t wClassic = 0, wEgypt = 0, trClassic = 0, trEgypt = 0;
 	for (const auto& c : classicCands)
+	{
 		if (c.spawn.kind == ZOMBIE_EXPLORER) wClassic = c.weight;
+		if (c.spawn.kind == ZOMBIE_TOMB_RAISER) trClassic = c.weight;
+	}
 	for (const auto& c : egyptCands)
+	{
 		if (c.spawn.kind == ZOMBIE_EXPLORER) wEgypt = c.weight;
+		if (c.spawn.kind == ZOMBIE_TOMB_RAISER) trEgypt = c.weight;
+	}
 	CHECK(wClassic == 18u && wEgypt == 27u);
+	CHECK(trClassic > 0u && trEgypt > trClassic);
 	for (int i = 0; i < 8; ++i)
 	{
 		const auto tier = ActiveGameConfig::SandstormTier(i >= 4, i < 4 ? i : i - 3);
@@ -196,6 +230,7 @@ static void TestPackIsolation()
 		CHECK(versions[ExtensionPlants::SolarSageSlot] != 0);
 		CHECK(versions[ExtensionPlants::ExplorerSlot] == 0);
 		CHECK(versions[ExtensionPlants::PuppeteerSlot] == 0);
+		CHECK(versions[ExtensionPlants::TombRaiserSlot] == 0);
 		CHECK(versions[ExtensionPlants::AncientEgyptSlot] != 0);
 	}
 
@@ -203,18 +238,20 @@ static void TestPackIsolation()
 	ImageLib::InitHdOverrides(false);
 	CHECK(ImageLib::HasExtension("ext_zombies/explorer/ZombieExplorer.reanim"));
 	CHECK(ImageLib::HasExtension("ext_zombies/puppeteer/Puppet.reanim"));
+	CHECK(ImageLib::HasExtension(ExtensionPlants::TombRaiserBody));
 	CHECK(!ImageLib::HasExtension("ext_plants/bloomerang/Bloomerang.reanim"));
 	CHECK(!ImageLib::HasExtension("ext_plants/solarsage/Solarsage.reanim"));
 	CHECK(!ImageLib::HasExtMapAsset("ext_maps/ancient_egypt/"));
 	CHECK(ImageLib::ExtensionFingerprint("ext_plants/bloomerang/") == 0);
 	CHECK(ImageLib::ExtensionFingerprint("ext_maps/ancient_egypt/") == 0);
 	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/explorer/") != 0);
+	CHECK(ImageLib::ExtensionFingerprint("ext_zombies/tomb_raiser/") != 0);
 	{
 		const auto versions = ExtensionPlants::LocalVersions();
-		CHECK(versions.size() <= ExtensionPlants::PuppeteerSlot + 1);
-		CHECK(versions.size() == ExtensionPlants::PuppeteerSlot + 1);
+		CHECK(versions.size() == ExtensionPlants::TombRaiserSlot + 1);
 		CHECK(versions[ExtensionPlants::ExplorerSlot] != 0);
 		CHECK(versions[ExtensionPlants::PuppeteerSlot] != 0);
+		CHECK(versions[ExtensionPlants::TombRaiserSlot] != 0);
 	}
 
 	std::error_code cleanEc;

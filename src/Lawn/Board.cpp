@@ -12,6 +12,7 @@
 #include "System/SnapdragonSideTable.h"
 #include "System/MeteorShowerSideTable.h"
 #include "System/ZombieCcImmunitySideTable.h"
+#include "System/TombRaiserSideTable.h"
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
@@ -726,6 +727,7 @@ Board::~Board()
 	Weather::Reset(*this);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
 	MeteorShowerSideTable::ClearBoard(this);
@@ -749,6 +751,7 @@ void Board::DisposeBoard()
 				mApp->mRelay->CapturePuppeteerProgress(*this, *z);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	SnapdragonSideTable::ClearBoard(this);
 	SolarSageSideTable::ClearBoard(this);
 	MeteorShowerSideTable::ClearBoard(this);
@@ -911,6 +914,7 @@ bool Board::LoadGame(const std::string& theFileName)
 {
 	MeteorShowerSideTable::ClearBoard(this);
 	ZombieCcImmunitySideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	if (!LawnLoadGame(this, theFileName))
 		return false;
 
@@ -1854,7 +1858,7 @@ void Board::InitZombieWaves()
 				const uint64_t aSeed = 9467ULL ^ (static_cast<uint64_t>(aTestScoreStage) * 0x9e3779b97f4a7c15ULL);
 				mCustomWaveSpawns = ScoreModeRules::GenerateStageWaves(
 					aTestScoreStage - 1, aMap, std::string_view{}, ExtensionPlants::ExplorerAvailable(), aSeed,
-					MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this)));
+					MapThemeManager::ToUint8(ResolveSandboxMapTheme(*this)), ExtensionPlants::TombRaiserAvailable());
 				mNumWaves = std::min(static_cast<int>(mCustomWaveSpawns.size()), MAX_ZOMBIE_WAVES);
 				for (int w = 0; w < mNumWaves; ++w)
 				{
@@ -2226,6 +2230,7 @@ void Board::InitLevel()
 	Weather::Reset(*this);
 	MeteorShowerSideTable::ClearBoard(this);
 	ZombieCcImmunitySideTable::ClearBoard(this);
+	TombRaiserSideTable::ClearBoard(this);
 	mStagePlantedCounts.clear();
 	mStagePlantSequence = 0;
 	mFlowerDiscountReady[0] = mFlowerDiscountReady[1] = false;
@@ -5417,7 +5422,8 @@ Zombie* Board::SpawnPuppeteerBoss(int row, int col, unsigned long long generatio
 
 Zombie* Board::AddZombieInRow(ZombieType theZombieType, int theRow, int theFromWave, bool theWalkingBobsled)
 {
-	if (HasBlindBoxMutator() && theFromWave >= 0 && theZombieType != ZOMBIE_BUNGEE)
+	if (HasBlindBoxMutator() && theFromWave >= 0 && theZombieType != ZOMBIE_BUNGEE &&
+		theZombieType != ZOMBIE_TOMB_RAISER)
 		return AddBlindBoxZombieInRow({theZombieType}, theRow, theFromWave);
 	return AddUnboxedZombieInRow(theZombieType, theRow, theFromWave, theWalkingBobsled);
 }
@@ -5488,7 +5494,8 @@ Zombie* Board::AddBlindBoxZombieInRow(const ZombieSpawn& theSpawn, int theRow, i
 
 Zombie* Board::AddZombieInRow(const ZombieSpawn& theSpawn, int theRow, int theFromWave)
 {
-	if (HasBlindBoxMutator() && theFromWave >= 0 && theSpawn.kind != ZOMBIE_BUNGEE)
+	if (HasBlindBoxMutator() && theFromWave >= 0 && theSpawn.kind != ZOMBIE_BUNGEE &&
+		theSpawn.kind != ZOMBIE_TOMB_RAISER)
 		return AddBlindBoxZombieInRow(theSpawn, theRow, theFromWave);
 	auto* aZombie = AddZombieInRow(theSpawn.kind, theRow, theFromWave);
 	if (aZombie && theSpawn.HasArmor())
@@ -6665,7 +6672,9 @@ void Board::UpdateToolTip(const HitResult* theHitResult)
 
 		std::string aZombieName = aZombie->mZombieType == ZOMBIE_EXPLORER
 			? std::string(mApp->GetString("ZOMBIE_EXPLORER", "Explorer Zombie"))
-			: aZombie->mZombieType == ZOMBIE_PUPPETEER
+			: aZombie->mZombieType == ZOMBIE_TOMB_RAISER
+				? std::string(mApp->GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie"))
+				: aZombie->mZombieType == ZOMBIE_PUPPETEER
 				? std::string(mApp->GetString("ZOMBIE_PUPPETEER", "Puppeteer"))
 				: aZombie->mZombieType == ZOMBIE_PUPPET
 					? std::string(mApp->GetString("ZOMBIE_PUPPET", "Puppet"))
@@ -18019,7 +18028,7 @@ void Board::UpdateScoreModeCombat()
 				const auto& stage = mTestRoom.stage;
 				const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 				const auto batch = ScoreModeRules::GenerateEndlessBatch(
-					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme);
+					mTestRoom.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, ExtensionPlants::ExplorerAvailable(), stage.mapTheme, ExtensionPlants::TombRaiserAvailable());
 				auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 				for (const auto& sp : batch)
 				{
@@ -18170,8 +18179,9 @@ void Board::UpdateScoreModeCombat()
 			const auto& stage = room.stage;
 			const std::string_view mutator = stage.activeMutatorId ? std::string_view(*stage.activeMutatorId) : std::string_view{};
 			const bool hasExp = ExtensionPlants::ExplorerAvailable();
+			const bool hasTombRaiser = ExtensionPlants::TombRaiserAvailable();
 			const auto batch = ScoreModeRules::GenerateEndlessBatch(
-				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, hasExp, stage.mapTheme);
+				room.endlessSeed, mScoreEndlessBatchSeq, static_cast<int>(stage.map), HasFrozenPool() ? "frozen_pool" : mutator, hasExp, stage.mapTheme, hasTombRaiser);
 			auto storm = EgyptSandstormSystem::Begin(*this, mScoreEndlessBatchSeq, mScoreEndlessBatchSeq % 5 == 0, true);
 			for (const auto& sp : batch)
 			{
@@ -18274,7 +18284,7 @@ bool Board::HandleScoreModeHudClick(int x, int y)
 			const auto tempSpawns = ScoreModeRules::GenerateRushTempZombies(
 				mTestRoom.endlessSeed, static_cast<uint64_t>(mCurrentWave * 100 + mTestRoom.rushCapsules.size()),
 				mCurrentWave, stageIdx0, static_cast<int>(mTestRoom.stage.map), HasFrozenPool() ? "frozen_pool" : std::string_view{},
-				ExtensionPlants::ExplorerAvailable(), mTestRoom.stage.mapTheme);
+				ExtensionPlants::ExplorerAvailable(), mTestRoom.stage.mapTheme, ExtensionPlants::TombRaiserAvailable());
 			for (const auto& sp : tempSpawns)
 			{
 				const bool landOnly = sp.kind == ZOMBIE_NORMAL &&
@@ -18689,6 +18699,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 		{
 			const auto kind = aRoom.defeatScene.kind;
 			const auto name = kind == ZOMBIE_EXPLORER ? app.GetString("ZOMBIE_EXPLORER", "Explorer Zombie") :
+				kind == ZOMBIE_TOMB_RAISER ? app.GetString("ZOMBIE_TOMB_RAISER", "Tomb Raiser Zombie") :
 				kind == ZOMBIE_PUPPETEER ? app.GetString("ZOMBIE_PUPPETEER", "Puppeteer") :
 				kind == ZOMBIE_PUPPET ? app.GetString("ZOMBIE_PUPPET", "Puppet") :
 				std::string(PvzpStringTranslate(std::format("[{}]",GetZombieDefinition(kind).mZombieName)));
@@ -21879,6 +21890,7 @@ void Board::ProcessDeleteQueue()
 			{
 				const auto id = ZombieGetID(aZombie);
 				PuppeteerSideTable::Erase(this, id);
+				TombRaiserSideTable::Erase(this, id);
 				ZombieCcImmunitySideTable::Erase(this, id);
 				mIncomingRelayZombies.erase(id);
 				mRelayCreditedKills.erase(id);
@@ -22730,6 +22742,11 @@ Plant* Board::FindUmbrellaPlant(int theGridX, int theGridY)
 bool Board::HandleUmbrellaTorchIntercept(Plant* umbrella)
 {
 	return UmbrellaWear::InterceptTorch(*this, umbrella);
+}
+
+bool Board::HandleUmbrellaTombBoneIntercept(Plant* umbrella)
+{
+	return UmbrellaWear::InterceptTombBone(*this, umbrella);
 }
 
 void Board::DoFwoosh(int theRow)

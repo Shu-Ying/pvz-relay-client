@@ -22,6 +22,7 @@
 #include "../Plant.h"
 #include "../Zombie.h"
 #include "../../LawnApp.h"
+#include "ExtensionPlants.h"
 #include "ReanimationLawn.h"
 #include "../../PvzpLib/PvzpDebug.h"
 #include "graphics/Color.h"
@@ -310,7 +311,7 @@ std::unique_ptr<MemoryImage> ReanimatorCache::MakeCachedZombieFrame(ZombieType t
 	else
 	{
 		const char* aTrackName = "anim_idle";
-		if (theZombieType == ZOMBIE_EXPLORER)
+		if (theZombieType == ZOMBIE_EXPLORER || theZombieType == ZOMBIE_TOMB_RAISER)
 		{
 			// Foot-anchored rig, centered in the visible 144 x 144 thumbnail crop.
 			aPosX = 84.0f;
@@ -422,6 +423,13 @@ void ReanimatorCache::DrawCachedMower(Graphics* g, float thePosX, float thePosY,
 void ReanimatorCache::DrawCachedZombie(Graphics* g, float thePosX, float thePosY, ZombieType theZombieType)
 {
 	PVZP_ASSERT(theZombieType >= 0 && theZombieType < ZombieType::NUM_CACHED_ZOMBIE_TYPES);
+	// Extension zombies use GPU-only 2x textures that cannot composite into a CPU MemoryImage.
+	if (Sexy::MemoryImage* card = ExtensionPlants::GetExtZombieCardImage(theZombieType))
+	{
+		PvzpDrawImageScaledF(g, card, thePosX + 20.0f * g->mScaleX, thePosY + 14.0f * g->mScaleY,
+			2.0f * g->mScaleX, 2.0f * g->mScaleY);
+		return;
+	}
 
 	if (mZombieImages[theZombieType] == nullptr)
 		mZombieImages[theZombieType] = MakeCachedZombieFrame(theZombieType);
