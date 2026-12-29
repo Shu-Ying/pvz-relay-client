@@ -6,6 +6,7 @@
 #include "../Board.h"
 #include "../GridItem.h"
 #include "../Plant.h"
+#include "../Projectile.h"
 #include "../Zombie.h"
 #include "../../LawnApp.h"
 #include "../../Resources.h"
@@ -134,6 +135,8 @@ bool CanSpawnTombAt(const Board& board, int col, int row, int minTargetCol)
 	const int maxRows = const_cast<Board&>(board).StageHas6Rows() ? 6 : 5;
 	if (col < minTargetCol || col >= MAX_GRID_SIZE_X || row < 0 || row >= maxRows)
 		return false;
+	if (board.WaterwayTrackIndexAt(col) >= 0)
+		return false;
 	const GridSquareType sq = board.mGridSquareType[col][row];
 	if (sq != GridSquareType::GRIDSQUARE_GRASS && sq != GridSquareType::GRIDSQUARE_HIGH_GROUND)
 		return false;
@@ -188,8 +191,40 @@ int CountActiveDestructibleTombsOnBoard(const Board& board)
 
 int SelectTargetCol(const Board& board, int row, int currentCol, uint32_t zombieId, uint32_t castSeq, const Config& cfg)
 {
-	if (CountActiveDestructibleTombsInRow(board, row) >= cfg.maxActiveTombsPerRow ||
-		CountActiveDestructibleTombsOnBoard(board) >= cfg.maxActiveTombsOnBoard)
+	int pendingRow = 0;
+	int pendingBoard = 0;
+	bool reservedCols[MAX_GRID_SIZE_X]{};
+
+	for (Projectile* p : board.mProjectiles)
+	{
+		if (!p || p->mDead || p->mProjectileType != PROJECTILE_TOMB_RAISER_BONE)
+			continue;
+		++pendingBoard;
+		if (p->mRow == row)
+		{
+			++pendingRow;
+			const int targetCol = const_cast<Board&>(board).PixelToGridXKeepOnBoard(p->mCobTargetX, 0);
+			if (targetCol >= 0 && targetCol < MAX_GRID_SIZE_X)
+				reservedCols[targetCol] = true;
+		}
+	}
+	for (const auto& [key, st] : Table())
+	{
+		if (key.board != &board || key.zombieId == zombieId ||
+			!st.casting || st.boneReleased || st.pendingTargetCol < 0 ||
+			!st.zombiePtr || st.zombiePtr->mDead)
+			continue;
+		++pendingBoard;
+		if (st.castRow == row)
+		{
+			++pendingRow;
+			if (st.pendingTargetCol < MAX_GRID_SIZE_X)
+				reservedCols[st.pendingTargetCol] = true;
+		}
+	}
+
+	if (CountActiveDestructibleTombsInRow(board, row) + pendingRow >= cfg.maxActiveTombsPerRow ||
+		CountActiveDestructibleTombsOnBoard(board) + pendingBoard >= cfg.maxActiveTombsOnBoard)
 	{
 		return -1;
 	}
@@ -200,7 +235,7 @@ int SelectTargetCol(const Board& board, int row, int currentCol, uint32_t zombie
 	std::vector<int> candidates;
 	for (int col = maxCol; col >= cfg.minTargetCol; --col)
 	{
-		if (CanSpawnTombAt(board, col, row, cfg.minTargetCol))
+		if (!reservedCols[col] && CanSpawnTombAt(board, col, row, cfg.minTargetCol))
 			candidates.push_back(col);
 	}
 	if (candidates.empty())

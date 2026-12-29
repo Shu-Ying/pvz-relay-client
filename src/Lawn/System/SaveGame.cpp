@@ -4150,7 +4150,15 @@ static void FixBoardAfterLoad(Board* theBoard)
 			if (aZombie->mZombieType == ZOMBIE_EXPLORER)
 				aZombie->RefreshExplorerVisualTracks();
 			else if (aZombie->mZombieType == ZOMBIE_TOMB_RAISER)
+			{
 				aZombie->RefreshTombRaiserVisualTracks();
+				if (!aZombie->IsDeadOrDying() && !aZombie->mIsEating && aZombie->mBodyHealth > 0)
+				{
+					if (auto* aBodyReanim = theBoard->mApp->ReanimationTryToGet(aZombie->mBodyReanimID);
+						aBodyReanim && aBodyReanim->TrackExists("anim_throw") && aBodyReanim->IsAnimPlaying("anim_throw"))
+						aZombie->StartWalkAnim(0);
+				}
+			}
 
 			switch (aZombie->mZombieType)
 			{

@@ -5812,10 +5812,16 @@ void Zombie::DropHead(unsigned int theDamageFlags)
 	// Headless zombies skip CheckIfPreyCaught, including its StopEating path.
 	if ((mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER) && mIsEating && mBodyHealth > 0 && !IsDeadOrDying())
 		StopEating();
-	if (mZombieType == ZOMBIE_TOMB_RAISER)
+	bool aWasTombRaiserCasting = false;
+	if (mZombieType == ZOMBIE_TOMB_RAISER && TombRaiserSideTable::IsCasting(*this))
+	{
+		aWasTombRaiserCasting = true;
 		TombRaiserSideTable::CancelCast(*this);
+	}
 	mHasHead = false;
 	SetupReanimForLostHead();
+	if (aWasTombRaiserCasting && !mIsEating && mBodyHealth > 0 && !IsDeadOrDying())
+		StartWalkAnim(10);
 	if (UsesPlainLayeredTracks())
 		RefreshLayeredArmorTracks();
 	if (mZombieType == ZOMBIE_EXPLORER || mZombieType == ZOMBIE_TOMB_RAISER || TestBit(theDamageFlags, DamageFlags::DAMAGE_DOESNT_LEAVE_BODY))
@@ -7198,7 +7204,7 @@ void Zombie::UpdateTombRaiser()
 	}
 	const bool eligible = mHasHead && mBodyHealth > 0 && IsOnBoard() && mApp->mGameScene == SCENE_PLAYING &&
 		mFromWave != ZOMBIE_WAVE_WINNER && !mMindControlled && !mBlowingAway && !mIsBlindBox &&
-		!IsDeadOrDying() && !IsSandstormFlying() && mZombiePhase == PHASE_ZOMBIE_NORMAL &&
+		!IsDeadOrDying() && !IsSandstormFlying() && !mYuckyFace && mZombiePhase == PHASE_ZOMBIE_NORMAL &&
 		mZombieHeight == HEIGHT_ZOMBIE_NORMAL && mThrowMotion == ZombieThrowMotion::None &&
 		!IsTangleKelpTarget() && !mIsEating;
 	if (!eligible)
@@ -7206,7 +7212,7 @@ void Zombie::UpdateTombRaiser()
 		if (TombRaiserSideTable::IsCasting(*this))
 		{
 			TombRaiserSideTable::CancelCast(*this);
-			if (!IsDeadOrDying() && !mIsEating && mHasHead && mBodyHealth > 0)
+			if (!IsDeadOrDying() && !mIsEating && !mYuckyFace && mHasHead && mBodyHealth > 0)
 				StartWalkAnim(10);
 		}
 		return;
@@ -7216,23 +7222,51 @@ void Zombie::UpdateTombRaiser()
 	auto& st = TombRaiserSideTable::GetOrCreate(*this);
 	if (st.casting)
 	{
-		++st.castTicks;
-		if (!st.boneReleased && st.castTicks >= TombRaiserSideTable::ReleaseTick(cfg))
-		{
-			st.boneReleased = true;
-			if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
-				++st.throwsUsed;
-		}
-		if (st.castTicks >= TombRaiserSideTable::TotalCastTicks(cfg))
+		if (st.castRow != mRow)
 		{
 			st.CancelCast();
 			StartWalkAnim(10);
+			return;
+		}
+		Reanimation* body = mApp->ReanimationTryToGet(mBodyReanimID);
+		if (body && body->TrackExists("anim_throw") && body->IsAnimPlaying("anim_throw"))
+		{
+			if (!st.boneReleased && (body->mLoopCount > 0 || body->mAnimTime >= (59.0f / 90.0f)))
+			{
+				st.boneReleased = true;
+				if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
+					++st.throwsUsed;
+			}
+			if (body->mLoopCount > 0 || body->mAnimTime >= 1.0f)
+			{
+				st.CancelCast();
+				StartWalkAnim(10);
+			}
+		}
+		else
+		{
+			float step = IsMovingAtChilledSpeed() ? EnemyHexSlow(CHILLED_ANIM_RATE_FACTOR) : 1.0f;
+			if (mBoard->HasRandomProjectilesMutator())
+				step *= 1.5f;
+			st.castProgress += step;
+			st.castTicks = static_cast<int>(st.castProgress);
+			if (!st.boneReleased && st.castProgress >= static_cast<float>(TombRaiserSideTable::ReleaseTick(cfg)))
+			{
+				st.boneReleased = true;
+				if (st.pendingTargetCol >= 0 && mBoard->LaunchTombRaiserBone(this, st.pendingTargetCol))
+					++st.throwsUsed;
+			}
+			if (st.castProgress >= static_cast<float>(TombRaiserSideTable::TotalCastTicks(cfg)))
+			{
+				st.CancelCast();
+				StartWalkAnim(10);
+			}
 		}
 		return;
 	}
 
 	const float centerX = mPosX + static_cast<float>(mZombieRect.mX) + static_cast<float>(mZombieRect.mWidth) * 0.5f;
-	if (centerX > 780.0f)
+	if (centerX > 760.0f)
 		return;
 	const int currentCol = std::clamp(
 		mBoard->PixelToGridXKeepOnBoard(static_cast<int>(centerX), static_cast<int>(mPosY)),
@@ -7252,6 +7286,8 @@ void Zombie::UpdateTombRaiser()
 			st.casting = true;
 			st.boneReleased = false;
 			st.castTicks = 0;
+			st.castProgress = 0.0f;
+			st.castRow = mRow;
 			st.pendingTargetCol = targetCol;
 			if (auto* body = mApp->ReanimationTryToGet(mBodyReanimID); body && body->TrackExists("anim_throw"))
 				PlayZombieReanim("anim_throw", REANIM_PLAY_ONCE_AND_HOLD, 10, cfg.throwAnimFps);
@@ -13386,7 +13422,14 @@ void Zombie::SetRow(int theRow)
 {
 	PVZP_ASSERT(theRow >= 0 && theRow <= MAX_GRID_SIZE_Y);
 
+	const int prevRow = mRow;
 	mRow = theRow;
+	if (mZombieType == ZOMBIE_TOMB_RAISER && theRow != prevRow && TombRaiserSideTable::IsCasting(*this))
+	{
+		TombRaiserSideTable::CancelCast(*this);
+		if (!IsDeadOrDying() && !mIsEating && mHasHead && mBodyHealth > 0)
+			StartWalkAnim(10);
+	}
 	if (UsesLayeredArmor() && mShieldHealth > 0 && mBoard &&
 		theRow < MAX_GRID_SIZE_Y && mBoard->mPlantRow[theRow] == PLANTROW_POOL)
 		DetachShield();
@@ -15524,6 +15567,7 @@ void Zombie::DoDaisies()
 void Zombie::ClearDeathStatus()
 {
 	ZombieCcImmunitySideTable::Erase(*this);
+	TombRaiserSideTable::Erase(*this);
 	mElement = {};
 	mElementSlots[0] = {};
 	mElementSlots[1] = {};

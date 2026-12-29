@@ -21,6 +21,8 @@
 #include "Lawn/System/EgyptGravestoneSystem.h"
 #include "Lawn/System/ExtensionPlants.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/RelayClient.h"
+#include "Lawn/System/ScoreModeRules.h"
 #include "Lawn/System/TombRaiserSideTable.h"
 #include "Lawn/System/UmbrellaWear.h"
 #include "LawnApp.h"
@@ -388,6 +390,276 @@ void TestSideTableSubtypeStateAndCleanup(LawnApp& app)
 	TombRaiserSideTable::Erase(*z);
 	CHECK(TombRaiserSideTable::BoardEntryCount(&tb.board) == 0);
 
+	// P1-6: ClearDeathStatus erases side-table entry cleanly.
+	TombRaiserSideTable::GetOrCreate(*z);
+	CHECK(TombRaiserSideTable::BoardEntryCount(&tb.board) == 1);
+	z->ClearDeathStatus();
+	CHECK(TombRaiserSideTable::TryGet(*z) == nullptr);
+	CHECK(TombRaiserSideTable::BoardEntryCount(&tb.board) == 0);
+
+	// P2-4: centerX > 760.0f (outside col 8 right edge) does NOT register furthestCol.
+	Zombie* zEdge = tb.SpawnTombRaiser(1, 8);
+	zEdge->mPosX = 770.0f - (zEdge->mZombieRect.mX + zEdge->mZombieRect.mWidth * 0.5f);
+	zEdge->mX = static_cast<int>(zEdge->mPosX);
+	zEdge->UpdateTombRaiser();
+	const auto* edgeSt = TombRaiserSideTable::TryGet(*zEdge);
+	CHECK(edgeSt != nullptr && edgeSt->furthestCol == -1 && !edgeSt->casting);
+
+	app.mAugmentTestActive = false;
+}
+
+struct ScopedHeadlessFxStubs
+{
+	LawnApp& app;
+	std::vector<ReanimationParams> params;
+	ReanimatorTrack tracks[5]{};
+	ReanimatorTransform frames[5][2]{};
+
+	explicit ScopedHeadlessFxStubs(LawnApp& theApp)
+		: app(theApp), params(static_cast<size_t>(ReanimationType::NUM_REANIMS))
+	{
+		const char* names[5] = { "anim_walk", "anim_walk2", "anim_idle", "anim_death", "anim_shoot" };
+		for (int i = 0; i < 5; ++i)
+		{
+			tracks[i].mName = names[i];
+			tracks[i].mTransforms = { frames[i], 2 };
+			for (int j = 0; j < 2; ++j)
+				frames[i][j].mFrame = 0.0f;
+		}
+		const auto nReanims = static_cast<size_t>(ReanimationType::NUM_REANIMS);
+		gReanimatorDefCount = static_cast<unsigned int>(nReanims);
+		gReanimatorDefArray = std::make_unique<ReanimatorDefinition[]>(nReanims);
+		for (size_t i = 0; i < nReanims; ++i)
+		{
+			params[i].mReanimationType = static_cast<ReanimationType>(i);
+			params[i].mReanimFileName = "";
+			params[i].mReanimParamFlags = 1 << static_cast<int>(ReanimFlags::REANIM_NO_ATLAS);
+			gReanimatorDefArray[i].mTracks = { tracks, 5 };
+			gReanimatorDefArray[i].mFPS = 12.0f;
+			gReanimatorDefArray[i].mReanimAtlas = nullptr;
+		}
+		gReanimationParamArray = params.data();
+		gReanimationParamArraySize = static_cast<unsigned int>(nReanims);
+
+		const auto nParticles = static_cast<int>(ParticleEffect::NUM_PARTICLES);
+		gParticleDefCount = nParticles;
+		gParticleDefArray = std::make_unique<PvzpParticleDefinition[]>(static_cast<size_t>(nParticles));
+		for (int i = 0; i < nParticles; ++i)
+		{
+			gParticleDefArray[i].mEmitterDefs = nullptr;
+			gParticleDefArray[i].mEmitterDefCount = 0;
+		}
+	}
+
+	~ScopedHeadlessFxStubs()
+	{
+		if (app.mEffectSystem)
+			app.mEffectSystem->EffectSystemFreeAll();
+		if (gReanimatorDefArray)
+		{
+			for (unsigned int i = 0; i < gReanimatorDefCount; ++i)
+				gReanimatorDefArray[i].mTracks = { nullptr, 0 };
+		}
+		gReanimatorDefArray.reset();
+		gReanimationParamArray = nullptr;
+		gReanimationParamArraySize = 0;
+		gReanimatorDefCount = 0;
+		gParticleDefArray.reset();
+		gParticleDefCount = 0;
+	}
+};
+
+void TestBlindBoxExclusionAndWireReject(LawnApp& app)
+{
+	// P0-1 wire contract: ReadRelayBlindBox rejects realKind == ZOMBIE_TOMB_RAISER (36)
+	// while accepting valid normal zombies (realKind == 0).
+	const int validShellHp = std::max(1, Zombie::BlindBoxShellHealth());
+	CHECK(!RelayClient::ParseRelayBlindBoxLineForTest("1 " + std::to_string(validShellHp) + " 0 36 0 0 0 500"));
+	CHECK(RelayClient::ParseRelayBlindBoxLineForTest("1 " + std::to_string(validShellHp) + " 0 0 0 0 0 270"));
+
+	// P0-1 Board::AddZombieInRow both overloads skip blind-box wrapping for ZOMBIE_TOMB_RAISER.
+	app.mAugmentTestActive = true;
+	const auto savedStage = app.mAugmentTest.stage;
+	app.mAugmentTest.stage = AugmentTestStage::BlindBox;
+	{
+		ScopedHeadlessFxStubs fx(app);
+		TestBoard tb(app);
+		CHECK(tb.board.HasBlindBoxMutator());
+
+		Zombie* z1 = tb.board.AddZombieInRow(ZOMBIE_TOMB_RAISER, 2, 0, false);
+		CHECK(z1 != nullptr && z1->mZombieType == ZOMBIE_TOMB_RAISER && !z1->mIsBlindBox);
+		ZombieSpawn sp{};
+		sp.kind = ZOMBIE_TOMB_RAISER;
+		Zombie* z2 = tb.board.AddZombieInRow(sp, 3, 0);
+		CHECK(z2 != nullptr && z2->mZombieType == ZOMBIE_TOMB_RAISER && !z2->mIsBlindBox);
+
+		// Control: normal zombie under BlindBox mutator IS wrapped in a blind-box shell.
+		Zombie* zNorm = tb.board.AddZombieInRow(ZOMBIE_NORMAL, 1, 0, false);
+		CHECK(zNorm != nullptr && zNorm->mIsBlindBox);
+	}
+	if (app.mEffectSystem)
+		app.mEffectSystem->EffectSystemInitialize();
+	app.mAugmentTest.stage = savedStage;
+	app.mAugmentTestActive = false;
+}
+
+void TestScoreModeEndlessAndSandboxWaveInclusion()
+{
+	auto hasTombRaiserCand = [](const std::vector<ScoreModeRules::EndlessCandidate>& cands) {
+		for (const auto& c : cands)
+			if (c.spawn.kind == ZOMBIE_TOMB_RAISER) return true;
+		return false;
+	};
+	auto hasTombRaiserSpawn = [](const std::vector<ZombieSpawn>& spawns) {
+		for (const auto& s : spawns)
+			if (s.kind == ZOMBIE_TOMB_RAISER) return true;
+		return false;
+	};
+
+	// P0-2: BuildEndlessCandidates includes Tomb Raiser iff enabled & non-water-excluded.
+	CHECK(hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(0, "", false, 0, true)));
+	CHECK(!hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(0, "", false, 0, false)));
+	CHECK(!hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(2, "full_pool", false, 0, true)));
+	CHECK(!hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(0, "waterway_tracks", false, 0, true)));
+
+	// GenerateStageWaves, GenerateRushTempZombies, GenerateEndlessBatch forward theHasTombRaiser.
+	bool sawStage = false, sawRush = false, sawEndless = false;
+	for (uint64_t seed = 1; seed <= 40 && !(sawStage && sawRush && sawEndless); ++seed)
+	{
+		if (!sawStage)
+		{
+			auto waves = ScoreModeRules::GenerateStageWaves(1, 0, "", false, seed, 1, true);
+			for (const auto& w : waves)
+				if (hasTombRaiserSpawn(w)) { sawStage = true; break; }
+		}
+		if (!sawRush)
+		{
+			auto rush = ScoreModeRules::GenerateRushTempZombies(seed, seed, 6, 1, 0, "", false, 1, true);
+			if (hasTombRaiserSpawn(rush)) sawRush = true;
+		}
+		if (!sawEndless)
+		{
+			auto batch = ScoreModeRules::GenerateEndlessBatch(seed, static_cast<uint32_t>(seed), 0, "", false, 1, true);
+			if (hasTombRaiserSpawn(batch)) sawEndless = true;
+		}
+	}
+	CHECK(sawStage && sawRush && sawEndless);
+
+	// Disabled -> strictly never spawned across all 3 generators.
+	for (uint64_t seed = 1; seed <= 20; ++seed)
+	{
+		auto waves = ScoreModeRules::GenerateStageWaves(1, 0, "", false, seed, 1, false);
+		for (const auto& w : waves)
+			CHECK(!hasTombRaiserSpawn(w));
+		CHECK(!hasTombRaiserSpawn(ScoreModeRules::GenerateRushTempZombies(seed, seed, 6, 1, 0, "", false, 1, false)));
+		CHECK(!hasTombRaiserSpawn(ScoreModeRules::GenerateEndlessBatch(seed, static_cast<uint32_t>(seed), 0, "", false, 1, false)));
+	}
+}
+
+void TestGarlicYuckyFaceAndRowChangeCancelCast(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	Zombie* z = tb.SpawnTombRaiser(2, 8);
+	z->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*z, 7);
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+	const auto* st = TombRaiserSideTable::TryGet(*z);
+	CHECK(st != nullptr && st->castRow == 2);
+
+	// P1-1a: mYuckyFace immediately cancels active cast and blocks further casting.
+	z->mYuckyFace = true;
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->castRow == -1 && st->pendingTargetCol == -1);
+	tb.PlaceCenterAtCol(*z, 6);
+	z->UpdateTombRaiser();
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+
+	// P1-1b: Recover from yucky face, start cast on row 2, then SetRow(3) cancels cast immediately.
+	z->mYuckyFace = false;
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->castRow == 2);
+	z->SetRow(3);
+	CHECK(!TombRaiserSideTable::IsCasting(*z));
+	CHECK(st->castRow == -1 && st->pendingTargetCol == -1);
+	CHECK(tb.board.mProjectiles.mSize == 0);
+
+	app.mAugmentTestActive = false;
+}
+
+void TestChilledCastTimingSyncedWithSlowRate(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	Zombie* z = tb.SpawnTombRaiser(2, 8);
+	z->mChilledCounter = 600;
+	z->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*z, 7);
+	z->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	const int normalRelease = TombRaiserSideTable::ReleaseTick(cfg);
+	// P1-2: At normal release tick, chilled zombie must NOT have released the bone yet.
+	for (int t = 0; t < normalRelease; ++t)
+		z->UpdateTombRaiser();
+	CHECK(tb.board.mProjectiles.mSize == 0);
+	CHECK(TombRaiserSideTable::IsCasting(*z));
+
+	// After ~2x normal release ticks, bone IS released.
+	for (int t = normalRelease; t < normalRelease * 2 + 5; ++t)
+		z->UpdateTombRaiser();
+	CHECK(tb.board.mProjectiles.mSize == 1);
+
+	app.mAugmentTestActive = false;
+}
+
+void TestConcurrentTwoTombRaisersDisjointTargetsAndCap(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+
+	// P2-1a: Two Tomb Raisers in same row pick disjoint targets on the same tick.
+	Zombie* z1 = tb.SpawnTombRaiser(2, 8);
+	Zombie* z2 = tb.SpawnTombRaiser(2, 8);
+	z1->UpdateTombRaiser();
+	z2->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*z1, 7);
+	tb.PlaceCenterAtCol(*z2, 7);
+	z1->UpdateTombRaiser();
+	z2->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*z1) && TombRaiserSideTable::IsCasting(*z2));
+	const auto* st1 = TombRaiserSideTable::TryGet(*z1);
+	const auto* st2 = TombRaiserSideTable::TryGet(*z2);
+	CHECK(st1 != nullptr && st2 != nullptr);
+	CHECK(st1->pendingTargetCol != st2->pendingTargetCol);
+
+	// P2-1b: With 3 existing tombs in row 0 (cap = 4), only 1 of 2 concurrent Tomb Raisers casts.
+	for (int c = 1; c <= 3; ++c)
+		CHECK(TombRaiserSideTable::ResolveBoneImpact(tb.board, c, 0));
+	Zombie* r1 = tb.SpawnTombRaiser(0, 8);
+	Zombie* r2 = tb.SpawnTombRaiser(0, 8);
+	r1->UpdateTombRaiser();
+	r2->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*r1, 7);
+	tb.PlaceCenterAtCol(*r2, 7);
+	r1->UpdateTombRaiser();
+	r2->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*r1));
+	CHECK(!TombRaiserSideTable::IsCasting(*r2));
+
+	// P2-1c: In-flight bone projectile also reserves its target col & row cap.
+	TombRaiserSideTable::CancelCast(*r1);
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+	Projectile* bone = tb.board.AddProjectile(0, 0, 0, 0, PROJECTILE_TOMB_RAISER_BONE);
+	CHECK(bone != nullptr);
+	bone->mRow = 0;
+	bone->mCobTargetX = static_cast<float>(tb.board.GridToPixelX(4, 0) + 40);
+	CHECK(TombRaiserSideTable::SelectTargetCol(tb.board, 0, 7, 999, 0, cfg) == -1);
+
 	app.mAugmentTestActive = false;
 }
 } // namespace
@@ -420,6 +692,16 @@ int main()
 	std::puts("TestSinglePlayerAdventureIsolation passed");
 	TestSideTableSubtypeStateAndCleanup(*app);
 	std::puts("TestSideTableSubtypeStateAndCleanup passed");
+	TestBlindBoxExclusionAndWireReject(*app);
+	std::puts("TestBlindBoxExclusionAndWireReject passed");
+	TestScoreModeEndlessAndSandboxWaveInclusion();
+	std::puts("TestScoreModeEndlessAndSandboxWaveInclusion passed");
+	TestGarlicYuckyFaceAndRowChangeCancelCast(*app);
+	std::puts("TestGarlicYuckyFaceAndRowChangeCancelCast passed");
+	TestChilledCastTimingSyncedWithSlowRate(*app);
+	std::puts("TestChilledCastTimingSyncedWithSlowRate passed");
+	TestConcurrentTwoTombRaisersDisjointTargetsAndCap(*app);
+	std::puts("TestConcurrentTwoTombRaisersDisjointTargetsAndCap passed");
 
 	CHECK(TombRaiserSideTable::TotalEntryCount() == 0);
 	app->mPlayerInfo = nullptr;

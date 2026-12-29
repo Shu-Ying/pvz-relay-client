@@ -35,6 +35,8 @@ struct State
 	bool casting = false;
 	bool boneReleased = false;
 	int castTicks = 0;
+	float castProgress = 0.0f;
+	int castRow = -1;
 	int pendingTargetCol = -1;
 	uint32_t castSeq = 0;
 
@@ -43,6 +45,8 @@ struct State
 		casting = false;
 		boneReleased = false;
 		castTicks = 0;
+		castProgress = 0.0f;
+		castRow = -1;
 		pendingTargetCol = -1;
 	}
 };

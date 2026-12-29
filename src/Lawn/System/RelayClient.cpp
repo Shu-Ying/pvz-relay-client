@@ -268,6 +268,7 @@ bool ReadRelayBlindBox(std::istream& input, RelayBlindBox& blindBox)
 		flag != 1 || (sunEgg != 0 && sunEgg != 1) ||
 		blindBox.shellHp <= 0 || blindBox.shellHp > Zombie::BlindBoxShellHealth() ||
 		blindBox.realKind < ZOMBIE_NORMAL || blindBox.realKind >= NUM_ZOMBIE_TYPES ||
+		blindBox.realKind == ZOMBIE_TOMB_RAISER ||
 		blindBox.realHelm < HELMTYPE_NONE || blindBox.realHelm > HELMTYPE_TALLNUT ||
 		blindBox.realExtraHelm < HELMTYPE_NONE || blindBox.realExtraHelm > HELMTYPE_FOOTBALL ||
 		blindBox.realShield < SHIELDTYPE_NONE || blindBox.realShield > SHIELDTYPE_LADDER ||
@@ -12032,4 +12033,11 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 
 	std::puts("Yeti regression checks passed: Score Football/Gargantuar, blind box/direct transfer, sun egg, lethal overflow");
 	return true;
+}
+
+bool RelayClient::ParseRelayBlindBoxLineForTest(const std::string& line)
+{
+	std::istringstream input(line);
+	RelayBlindBox blindBox{};
+	return ReadRelayBlindBox(input, blindBox);
 }

@@ -1,6 +1,7 @@
 #include "WeatherOverlaySystem.h"
 #include "MeteorShowerSideTable.h"
 #include "SolarSageSideTable.h"
+#include "TombRaiserSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "RelaySyncReplicaV2.h"
 #include "RelaySyncEncoderV2.h"
@@ -2834,9 +2835,10 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 		}
 		else if (pt == PROJECTILE_TOMB_RAISER_BONE)
 		{
-			const float t = std::clamp(totalAge / 65.0f, 0.0f, 1.0f);
+			const float flight = static_cast<float>(std::max(25, TombRaiserSideTable::ReadConfig().boneFlightTicks));
+			const float t = std::clamp(totalAge / flight, 0.0f, 1.0f);
 			solvedZ = -580.0f * t * (1.0f - t);
-			pr.rotation = totalAge * (6.0f * static_cast<float>(PI) / 65.0f);
+			pr.rotation = totalAge * (6.0f * static_cast<float>(PI) / flight);
 		}
 		else if ((pr.visualFlags & ProjCobArtillery) != 0)
 		{
@@ -3504,7 +3506,7 @@ void DrawGrid(Sexy::Graphics& g, const ReplicaGridItem& item, bool pool, bool ro
 			{
 				GridItem::DrawEgyptGraveStoneVisual(
 					&g, x, y, decoded.riseCounter, decoded.damageStage, 0, decoded.hitFlash,
-					remoteTheme == MapTheme::AncientEgypt,
+					true,
 					item.col + item.row * 3, 0, 0, item.row, GRIDITEM_STATE_NORMAL);
 			}
 			break;
