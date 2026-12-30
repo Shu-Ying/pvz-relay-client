@@ -4265,7 +4265,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			if (eff == SEED_TORCHWOOD && ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
 				snowfall.warmCells.push_back(Sexy::Point(p.col, p.row));
 		}
-		LawnEnvironment::DrawSnowGround(&lawn, night, pool, snowfall);
+		const bool legacyFullLightmap = app.mClientSettings.IsLightingEnabled() &&
+			app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full &&
+			!reduceEffects && !fog && !lightning;
+		LawnEnvironment::DrawSnowGround(&lawn, night || scene == BACKGROUND_6_BOSS, pool, snowfall,
+			fullPool, legacyFullLightmap, true);
 	}
 	if (waterway && app.mPoolEffect)
 		app.mPoolEffect->DrawWaterway(&lawn, night, mPoolCounter, mEnvHud.terrain->waterway_pool_mask);
@@ -4538,7 +4542,11 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			// 7-step surface order matching Board.cpp: DrawWater -> Weather::Surface -> DrawGround -> ground overlays.
 			projections.DrawWater(lawn, darkScene, pool, fullPool, frozenPool, mLastBoardTick, project, reduceEffects);
 			if (Weather::Precipitation(climate))
+			{
+				grid.night = darkScene;
+				grid.fullLightmap = useFullLightmap;
 				Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
+			}
 			projections.DrawGround(lawn, darkScene, pool, fullPool, frozenPool, project, reduceEffects);
 		}
 

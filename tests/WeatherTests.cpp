@@ -4,6 +4,7 @@
 #include "Lawn/System/ElectricDamage.h"
 #include "Lawn/System/Explorer.h"
 #include <cassert>
+#include <vector>
 
 using namespace WeatherOverlaySystem;
 static_assert(Speed(-5,0) == .95 && Speed(-7,0) == .93);
@@ -15,6 +16,36 @@ static_assert(Budget(false,true,false,2)==80 && Budget(true,false,false,2)==140)
 static_assert(!Precipitation(Kind::Fog) && !Precipitation(Kind::Clear));
 static_assert(Snow(Kind::LightSnow) && Snow(Kind::HeavySnow) && !Snow(Kind::Rain) && !Snow(Kind::AcidRain));
 static_assert(Decode(255) == Kind::Clear);
+static_assert(IsNightBackground(BACKGROUND_2_NIGHT) && IsNightBackground(BACKGROUND_4_FOG) && IsNightBackground(BACKGROUND_6_BOSS));
+static_assert(!IsNightBackground(BACKGROUND_1_DAY) && !IsNightBackground(BACKGROUND_3_POOL) && !IsNightBackground(BACKGROUND_5_ROOF));
+
+constexpr bool LandFrostTintPolicy()
+{
+	const auto dayLight0 = LandFrostTint(Kind::LightSnow, 0, false, false);
+	const auto dayLight30 = LandFrostTint(Kind::LightSnow, 30, false, false);
+	const auto dayHeavy30 = LandFrostTint(Kind::HeavySnow, 30, false, false);
+	if (dayLight0.r != 226 || dayLight0.g != 241 || dayLight0.b != 255 || dayLight0.a != 18) return false;
+	if (dayLight30.a != 48 || dayHeavy30.a != 78) return false;
+
+	const auto nightFullLight = LandFrostTint(Kind::LightSnow, 30, true, true);
+	const auto nightFullHeavy = LandFrostTint(Kind::HeavySnow, 30, true, true);
+	if (nightFullLight.r != 149 || nightFullLight.g != 172 || nightFullLight.b != 202) return false;
+	if (nightFullLight.a != 28 || nightFullHeavy.a != 42) return false;
+	if (nightFullLight.a >= dayLight30.a || nightFullHeavy.a >= dayHeavy30.a) return false;
+
+	const auto nightLowLight = LandFrostTint(Kind::LightSnow, 30, true, false);
+	const auto nightLowHeavy = LandFrostTint(Kind::HeavySnow, 30, true, false);
+	if (nightLowLight.r != 118 || nightLowLight.g != 140 || nightLowLight.b != 172) return false;
+	if (!(nightLowLight.b > nightLowLight.g && nightLowLight.g > nightLowLight.r)) return false;
+	if (nightLowLight.a != 20 || nightLowHeavy.a != 30) return false;
+	if (nightLowLight.a > nightFullLight.a || nightLowHeavy.a > nightFullHeavy.a) return false;
+
+	const auto negClamp = LandFrostTint(Kind::HeavySnow, -5, true, true);
+	const auto zeroClamp = LandFrostTint(Kind::HeavySnow, 0, true, true);
+	const auto highClamp = LandFrostTint(Kind::HeavySnow, 999, true, true);
+	return negClamp.a == zeroClamp.a && highClamp.a == nightFullHeavy.a;
+}
+static_assert(LandFrostTintPolicy());
 // PoolEffect anchors the logical 720x159 surface at (35,279), not at grid row 2.
 constexpr bool FrozenSurfaceBounds()
 {
@@ -95,4 +126,34 @@ int main()
 	int carry=0,total=0;
 	for (int i=0;i<10;++i) total+=Damage(333,2,30,carry);
 	assert(total==29 && carry==9900);
+
+	// Land frost texture feathering: strict Alpha == 0 along all four outer edges (and 1px inner ring),
+	// smooth non-hard-step ramp, RGB preservation, and intact daytime interior.
+	for (const auto [w, h] : {std::pair{512, 256}, std::pair{128, 128}})
+	{
+		std::vector<uint32_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h), 0xFFFFFFFFu);
+		FeatherLandFrostPixels(pixels.data(), w, h);
+		for (int x = 0; x < w; ++x)
+		{
+			for (int y : {0, 1, h - 2, h - 1})
+				assert((pixels[static_cast<size_t>(y) * w + x] >> 24) == 0u);
+		}
+		for (int y = 0; y < h; ++y)
+		{
+			for (int x : {0, 1, w - 2, w - 1})
+				assert((pixels[static_cast<size_t>(y) * w + x] >> 24) == 0u);
+		}
+		for (const uint32_t p : pixels)
+			assert((p & 0x00FFFFFFu) == 0x00FFFFFFu);
+		const uint32_t centerAlpha = pixels[static_cast<size_t>(h / 2) * w + (w / 2)] >> 24;
+		assert(centerAlpha == 255u);
+		if (w == 512)
+		{
+			const uint32_t nearEdgeAlpha = pixels[static_cast<size_t>(h / 2) * w + 4] >> 24;
+			assert(nearEdgeAlpha <= 8u);
+		}
+	}
+	std::vector<uint32_t> emptyBuf(4, 0xFFFFFFFFu);
+	FeatherLandFrostPixels(nullptr, 512, 256);
+	FeatherLandFrostPixels(emptyBuf.data(), 0, 0);
 }

@@ -819,13 +819,6 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 			DrawSnowOvalFallback(*g, x, y, radius, radius, Sexy::Color(242, 250, 255, alpha));
 		}
 	}
-
-	for (int edge = 0; edge < 28 && snow.fade > 0; ++edge)
-	{
-		const int falloff = 28 - edge;
-		g->SetColor(Sexy::Color(176, 221, 251, falloff * falloff * snow.fade / 620));
-		g->DrawRect(edge, edge, BOARD_WIDTH - 1 - 2 * edge, BOARD_HEIGHT - 1 - 2 * edge);
-	}
 }
 
 void WeatherVfx::DrawProjectileTrail(Sexy::Graphics* g, ProjectileTrailKind kind,

@@ -75,7 +75,8 @@ struct Snow
     bool reducedEffects = false;
 };
 
-void DrawSnowGround(Sexy::Graphics* g, bool night, bool pool, const Snow& snow);
+void DrawSnowGround(Sexy::Graphics* g, bool night, bool pool, const Snow& snow,
+    bool fullPool = false, bool fullLightmap = false, bool heavySnow = true);
 void DrawSnowfall(Sexy::Graphics* g, const Snow& snow);
 
 enum class RainLayer { Surface, Air };

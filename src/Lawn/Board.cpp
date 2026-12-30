@@ -423,9 +423,17 @@ static std::unique_ptr<GLImage> Fallback(std::string_view path)
 				if (icons) color = 0xf5d76e;
 				opacity = std::clamp((.8f - std::hypot(u, v)) * (icons ? 6.f : 1.f), 0.f, 1.f);
 			}
-			else opacity = std::clamp((1.f - std::max(std::abs(u), std::abs(v))) * 8.f, 0.f, 1.f);
+			else
+			{
+				uint32_t hVal = static_cast<uint32_t>(x * 374761393u + y * 668265263u) ^ 0x5BF03635u;
+				hVal = (hVal ^ (hVal >> 13)) * 1274126177u;
+				const float grain = static_cast<float>((hVal ^ (hVal >> 16)) & 0xFFu) / 255.0f;
+				opacity = 0.45f + 0.37f * grain;
+			}
 			pixels[y * w + x] = color | (static_cast<uint32_t>(opacity * 255) << 24);
 		}
+	image->mPurgeBits = false;
+	image->mRenderFlags |= RenderImageFlag_UseA8R8G8B8;
 	image->BitsChanged();
 	return image;
 }
@@ -460,19 +468,12 @@ static constexpr char LandFrost[] = "assets/vfx/vfx_weather_frost.png";
 static void FeatherLandFrost(GLImage& image)
 {
 	image.mPurgeBits = false;
-	image.mRenderFlags &= ~RenderImageFlag_Repeat;
+	image.mRenderFlags = (image.mRenderFlags & ~RenderImageFlag_Repeat) | RenderImageFlag_UseA8R8G8B8;
+	image.mTextureSource = {};
 	const int w = image.GetWidth(), h = image.GetHeight();
 	auto* bits = image.GetBits();
 	if (!bits) return;
-	for (int y = 0; y < h; ++y)
-		for (int x = 0; x < w; ++x)
-		{
-			const int d = std::min({x, w - 1 - x, y, h - 1 - y});
-			const float t = std::min(1.f, d / 18.f);
-			auto& pixel = bits[y * w + x];
-			const uint32_t alpha = uint32_t((pixel >> 24) * t * t * (3 - 2 * t));
-			pixel = (pixel & 0xffffffu) | (alpha << 24);
-		}
+	FeatherLandFrostPixels(bits, w, h);
 	image.BitsChanged();
 }
 
@@ -519,7 +520,22 @@ static Image* Art(LawnApp& app, const char* path)
 		it->second.reset(app.GetImage(path));
 #ifndef __ANDROID__
 		if (!it->second)
-			if (const char* base = SDL_GetBasePath()) it->second.reset(app.GetImage(std::string(base) + path));
+		{
+			if (const char* base = SDL_GetBasePath())
+			{
+				std::string baseDir(base);
+				std::replace(baseDir.begin(), baseDir.end(), '\\', '/');
+				if (!baseDir.empty() && baseDir.back() != '/')
+					baseDir.push_back('/');
+				constexpr std::array<const char*, 4> kPrefixes{{"", "../", "../../", "../../../"}};
+				for (const char* prefix : kPrefixes)
+				{
+					it->second.reset(app.GetImage(baseDir + prefix + path));
+					if (it->second)
+						break;
+				}
+			}
+		}
 #endif
 		if (std::string_view(path) == RainSheet)
 		{
@@ -618,7 +634,8 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 		draw.SetDrawMode(Graphics::DRAWMODE_NORMAL);
 		draw.SetFastStretch(false);
 		draw.SetLinearBlend(true);
-		draw.SetColor(Color(226, 241, 255, 18 + std::clamp(depth, 0, 30) * (k == Kind::HeavySnow ? 2 : 1)));
+		const auto tint = LandFrostTint(k, depth, grid.night, grid.fullLightmap);
+		draw.SetColor(Color(tint.r, tint.g, tint.b, tint.a));
 		if (grid.pool)
 		{
 			for (bool lower : {false, true})
@@ -14014,7 +14031,13 @@ void Board::DrawBackdrop(Graphics* g)
 	}
 	mChallenge->DrawBackdrop(g);
 	if (HasSnowSkating() && !IsRelayScorePrep() && !Weather::Enabled(*this))
-		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual());
+	{
+		const bool aLegacyFullLightmap = mApp &&
+			mApp->mClientSettings.mLightingMode == ClientSettings::LightingMode::Full &&
+			!mApp->mClientSettings.mReduceHighWaveEffects && !StageHasFog() && !HasLightningNight();
+		LawnEnvironment::DrawSnowGround(g, StageIsNight() || StageHasFog(), StageHasPool(), SnowVisual(),
+			HasFullPool(), aLegacyFullLightmap, true);
+	}
 	if (mHasWaterwayMap)
 		mApp->mPoolEffect->DrawWaterway(g, *this);
 	if (HasWaterwayTracks())
@@ -15114,6 +15137,8 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				if (Weather::Precipitation(Weather::Current(*this)))
 				{
 					Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
+					grid.night = darkScene;
+					grid.fullLightmap = aUseFullLightmap;
 					if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
 					{
 						for (int row = 0; row < 6; ++row)
@@ -19239,15 +19264,19 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 	}
 }
 
-void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const Snow& snow)
+void LawnEnvironment::DrawSnowGround(Graphics* g, bool night, bool pool, const Snow& snow,
+	bool fullPool, bool fullLightmap, bool heavySnow)
 {
 	const int rows = pool ? 6 : 5;
 	const int height = pool ? 85 : 100;
-	Graphics background(*g);
-	background.SetColor(night ? Color(110, 155, 215, 56) : Color(215, 238, 255, 71));
-	// Both live and frozen pools are already drawn at the backdrop stage.
-	if (!snow.frozenPool)
-		background.FillFullScreenRect(Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT));
+	if (gLawnApp && !fullPool)
+	{
+		Weather::SurfaceGrid grid{pool, fullPool, false, snow.frozenPool};
+		grid.night = night;
+		grid.fullLightmap = fullLightmap;
+		Weather::Surface(*gLawnApp, g, heavySnow ? Weather::Kind::HeavySnow : Weather::Kind::LightSnow,
+			snow.phase, snow.fade, grid);
+	}
 	for (const auto& cell : snow.warmCells)
 	{
 		for (int y = std::max(0, cell.mY - 1); y <= std::min(rows - 1, cell.mY + 1); ++y)

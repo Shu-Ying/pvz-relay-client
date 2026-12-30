@@ -4564,36 +4564,58 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         if (auto* background = LoadSceneBackground(scene))
             lawn.DrawImage(background, -BOARD_OFFSET, 0);
     }
-    const auto& snow = snapshot.frame->environment.snow;
+    const auto& environment = snapshot.frame->environment;
+    const auto& snow = environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
     const bool nightPool = scene == BACKGROUND_4_FOG;
+    const bool darkScene = Weather::IsNightBackground(scene);
     const bool frozenPool = snow && snow->frozenPool;
-    const bool reduceEffectsSpectator = app.mClientSettings.mReduceHighWaveEffects;
+    const bool lightning = environment.darkAlpha >= 0;
+    const bool fog = environment.fog.left != 0;
+    const bool weather = lightning || fog || snow;
+    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
+        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
+    });
+    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
+    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !fullyDark && !hasZombiesWon && !isFinished;
+    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
+    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
+    const bool useFullLightmap = lightingActive &&
+        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+    const float sceneGlowScale = lightingActive
+        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
+        : 0.0f;
+    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
+    const auto roomClimate = (app.mRelay && app.mRelay->IsRoom() && app.mRelay->GetRoom().hasStage)
+        ? Weather::Decode(app.mRelay->GetRoom().stage.weather)
+        : Weather::Kind::Clear;
+    const bool heavySnow = roomClimate != Weather::Kind::LightSnow;
     if (pool && frozenPool)
-        WeatherVfx::DrawFrozenPool(lawn, nightPool, snapshot.frame->environment.fullPool);
+        WeatherVfx::DrawFrozenPool(lawn, nightPool, environment.fullPool);
     else if (pool)
     {
         app.mPoolEffect->PoolEffectDraw(&lawn, nightPool, snapshot.frame->poolCounter,
-            snapshot.frame->environment.fullPool);
+            environment.fullPool);
         WeatherVfx::DrawNightPoolAurora(&lawn, nightPool, true, false,
-            snapshot.frame->environment.fullPool, snapshot.frame->poolCounter, reduceEffectsSpectator);
+            environment.fullPool, snapshot.frame->poolCounter, reduceEffects);
     }
 
     if (snow)
     {
-        LawnEnvironment::DrawSnowGround(&lawn, scene == BACKGROUND_2_NIGHT || scene == BACKGROUND_4_FOG, pool, *snow);
         if (frozenPool)
             WeatherVfx::DrawNightPoolAurora(&lawn, nightPool, pool, true,
-                snapshot.frame->environment.fullPool, snapshot.frame->poolCounter, reduceEffectsSpectator);
+                environment.fullPool, snapshot.frame->poolCounter, reduceEffects);
+        LawnEnvironment::DrawSnowGround(&lawn, darkScene, pool, *snow,
+            environment.fullPool, useFullLightmap, heavySnow);
     }
 
-    const auto& environment = snapshot.frame->environment;
     auto rainVis = environment.rain;
     rainVis.hasPool = pool;
     rainVis.frozenPool = frozenPool;
     rainVis.fullPool = environment.fullPool;
     rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-    rainVis.reducedEffects = reduceEffectsSpectator;
+    rainVis.reducedEffects = reduceEffects;
     LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     if (environment.tracks)
     {
@@ -4616,23 +4638,6 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
         gObservedTimelineResetGen = resetGen;
     remoteLighting.Reset();
 
-    const bool lightning = environment.darkAlpha >= 0;
-    const bool fog = environment.fog.left != 0;
-    const bool weather = lightning || fog || snow;
-    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
-    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
-        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
-    });
-    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
-    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !fullyDark && !hasZombiesWon && !isFinished;
-    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
-    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
-    const bool useFullLightmap = lightingActive &&
-        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
-    const float sceneGlowScale = lightingActive
-        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
-        : 0.0f;
-    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
     if (lightingActive && !useFullLightmap)
         remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f);
     if (sceneGlowScale > 0.0f)
@@ -4776,7 +4781,7 @@ void Draw(LawnApp& app, Graphics* graphics, const Snapshot& snapshot, Board* boa
     if (snow)
     {
         auto snowVis = *snow;
-        snowVis.reducedEffects = reduceEffectsSpectator;
+        snowVis.reducedEffects = reduceEffects;
         LawnEnvironment::DrawSnowfall(&lawn, snowVis);
     }
     LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Air);
@@ -4950,23 +4955,46 @@ void DrawRenderDataFrame(
     }
     const auto& snow = environment.snow;
     const bool pool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
+    const bool darkScene = Weather::IsNightBackground(scene);
+    const bool lightning = environment.darkAlpha >= 0;
+    const bool fog = environment.fog.left != 0;
+    const bool weather = lightning || fog || snow;
+    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
+    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
+        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
+    });
+    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
+    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !intro && !fullyDark && !hasZombiesWon && !isFinished;
+    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
+    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
+    const bool useFullLightmap = lightingActive &&
+        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
+    const float sceneGlowScale = lightingActive
+        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
+        : 0.0f;
+    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
+    const auto roomClimate = (app.mRelay && app.mRelay->IsRoom() && app.mRelay->GetRoom().hasStage)
+        ? Weather::Decode(app.mRelay->GetRoom().stage.weather)
+        : Weather::Kind::Clear;
+    const bool heavySnow = roomClimate != Weather::Kind::LightSnow;
     if (pool && snow && snow->frozenPool)
     {
         WeatherVfx::DrawFrozenPool(lawn, scene == BACKGROUND_4_FOG, environment.fullPool);
         WeatherVfx::DrawNightPoolAurora(&lawn, scene == BACKGROUND_4_FOG, true, true, environment.fullPool,
-            poolCounter, app.mClientSettings.mReduceHighWaveEffects);
+            poolCounter, reduceEffects);
     }
     else if (pool)
         app.mPoolEffect->PoolEffectDraw(&lawn, scene == BACKGROUND_4_FOG, poolCounter, environment.fullPool);
 
     if (snow)
-        LawnEnvironment::DrawSnowGround(&lawn, scene == BACKGROUND_2_NIGHT || scene == BACKGROUND_4_FOG, pool, *snow);
+        LawnEnvironment::DrawSnowGround(&lawn, darkScene, pool, *snow,
+            environment.fullPool, useFullLightmap, heavySnow);
     auto rainVis = environment.rain;
     rainVis.hasPool = scene == BACKGROUND_3_POOL || scene == BACKGROUND_4_FOG;
     rainVis.frozenPool = snow && snow->frozenPool;
     rainVis.fullPool = environment.fullPool;
     rainVis.hasRoof = scene == BACKGROUND_5_ROOF || scene == BACKGROUND_6_BOSS;
-    rainVis.reducedEffects = app.mClientSettings.mReduceHighWaveEffects;
+    rainVis.reducedEffects = reduceEffects;
     LawnEnvironment::DrawAcidRain(&lawn, rainVis, LawnEnvironment::RainLayer::Surface);
     if (environment.tracks)
     {
@@ -4986,23 +5014,6 @@ void DrawRenderDataFrame(
     auto& remoteLighting = BattleLightingFrame::RemoteInstance();
     remoteLighting.Reset();
 
-    const bool lightning = environment.darkAlpha >= 0;
-    const bool fog = environment.fog.left != 0;
-    const bool weather = lightning || fog || snow;
-    const bool fullyDark = environment.darkAlpha == LawnEnvironment::LightningDarkAlpha && environment.lights.empty();
-    const bool hasZombiesWon = std::ranges::any_of(items, [](const Drawable& item) {
-        return item.kind == Kind::Animation && item.type == REANIM_ZOMBIES_WON;
-    });
-    const bool isFinished = app.IsRelayRoomMatch() && app.mRelay->GetRoom().finish != RelayClient::FinishKind::None;
-    const bool lightingActive = app.mClientSettings.IsLightingEnabled() && !intro && !fullyDark && !hasZombiesWon && !isFinished;
-    const bool reduceEffects = app.mClientSettings.mReduceHighWaveEffects;
-    const bool fullRequested = app.mClientSettings.mLightingMode == ClientSettings::LightingMode::Full;
-    const bool useFullLightmap = lightingActive &&
-        BattleLightingFrame::ShouldUseLightmap(fullRequested, reduceEffects, scene, lightning, fullyDark, false, 1.0f);
-    const float sceneGlowScale = lightingActive
-        ? BattleLightingFrame::SceneGlowScale(scene, lightning, fullyDark, false, 1.0f)
-        : 0.0f;
-    const uint8_t minLightPriority = BattleLightingFrame::MinPriorityForEffects(reduceEffects);
     if (lightingActive && !useFullLightmap)
         remoteLighting.DrawEnvironmentTint(&lawn, scene, lightning, fullyDark, false, 1.0f);
     if (sceneGlowScale > 0.0f)
