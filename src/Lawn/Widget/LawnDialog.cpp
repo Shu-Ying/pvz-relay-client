@@ -31,6 +31,7 @@
 #include "../../PvzpLib/EffectSystem.h"
 #include "../../PvzpLib/PvzpStringFile.h"
 #include "graphics/ImageFont.h"
+#include "widget/WidgetManager.h"
 #include <algorithm>
 #include <cmath>
 
@@ -91,6 +92,14 @@ int LawnDialog::ScaleMetric(int theValue) const
 
 void LawnDialog::CenterInSafeViewport()
 {
+	if (mDragging)
+	{
+		mDragging = false;
+		if (mApp)
+			mApp->SetCursor(CURSOR_POINTER);
+		else if (mWidgetManager && mWidgetManager->mApp)
+			mWidgetManager->mApp->SetCursor(CURSOR_POINTER);
+	}
 	const int aScaledOverhang = GetScaledHeaderOverhang();
 	const int aScaledVisualHeight = mHeight + aScaledOverhang;
 	const int aVisualTop = std::max(kSafeViewportTop, (BOARD_HEIGHT - aScaledVisualHeight) / 2);
@@ -206,6 +215,14 @@ void LawnDialog::CalcSize(int theExtraX, int theExtraY)
 		mUiScale = 1.0f;
 	}
 
+	if (mDragging)
+	{
+		mDragging = false;
+		if (mApp)
+			mApp->SetCursor(CURSOR_POINTER);
+		else if (mWidgetManager && mWidgetManager->mApp)
+			mWidgetManager->mApp->SetCursor(CURSOR_POINTER);
+	}
 	Resize(mX, mY, aWidth, aHeight);
 }
 

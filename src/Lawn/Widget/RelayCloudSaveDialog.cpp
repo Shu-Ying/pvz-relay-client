@@ -518,8 +518,9 @@ void RelayCloudResumeDialog::RemovedFromManager(WidgetManager* theManager)
 void RelayCloudResumeDialog::RecalcDialogSize()
 {
 	constexpr int contentW = 564;
+	// Permanently reserve the status row so status text changes never resize or jump the dialog.
 	const auto layout = RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		0, 0, contentW, ShowSlotCards(), !mStatus.empty(), 1.0f);
+		0, 0, contentW, ShowSlotCards(), true, 1.0f);
 	const int extraW = std::max(0, contentW - mHeaderFont->StringWidth(mDialogHeader));
 	CalcSize(extraW, layout.totalHeight);
 	CenterInSafeViewport();
@@ -550,7 +551,7 @@ void RelayCloudResumeDialog::Resize(int theX, int theY, int theWidth, int theHei
 RelayCloudSaveLayout::ResumeDialogLayout RelayCloudResumeDialog::ComputeLayout()
 {
 	return RelayCloudSaveLayout::ComputeResumeDialogLayout(
-		GetLeft(), GetTop() - RelaySlateUi::ScalePx(18, mUiScale), GetWidth(), ShowSlotCards(), !mStatus.empty(), mUiScale);
+		GetLeft(), GetTop() - RelaySlateUi::ScalePx(18, mUiScale), GetWidth(), ShowSlotCards(), true, mUiScale);
 }
 
 const RelayCloudSave::SlotInfo* RelayCloudResumeDialog::FindSlot(int theSlotIndex) const
@@ -1032,104 +1033,101 @@ void RelayCloudResumeDialog::ButtonDepress(int theId)
 
 void RelayCloudResumeDialog::MouseDown(int x, int y, int theClickCount)
 {
-	LawnDialog::MouseDown(x, y, theClickCount);
-	if (mRegisteringRoom)
-		return;
-	const auto layout = ComputeLayout();
-
-	if (layout.keyActionButton.Contains(x, y))
+	if (!mRegisteringRoom)
 	{
-		OpenKeyDialog();
-		return;
-	}
+		const auto layout = ComputeLayout();
 
-	if (layout.syncNowButton.Contains(x, y))
-	{
-		TriggerManualSync();
-		return;
-	}
-
-	if (!ShowSlotCards() && layout.bindKeyButton.Contains(x, y))
-	{
-		OpenKeyDialog();
-		return;
-	}
-
-	if (ShowSlotCards() && !mAuthError.empty() && !mAuthResult && layout.bindKeyButton.Contains(x, y))
-	{
-		StartAuthRefresh();
-		MarkDirty();
-		return;
-	}
-
-	if (ShowSlotCards() && mAuthResult)
-	{
-		for (int i = 0; i < 3; ++i)
+		if (layout.keyActionButton.Contains(x, y))
 		{
-			const auto* slot = FindSlot(i + 1);
-			if (slot && layout.slotResumeButtons[i].Contains(x, y))
-			{
-				SubmitResume(slot->saveCode, true, static_cast<std::uint8_t>(slot->slotIndex));
-				return;
-			}
+			OpenKeyDialog();
+			return;
 		}
-	}
 
-	if (layout.pasteCodeButton.Contains(x, y))
-	{
-		const std::string clip = RelayCloudSave::NormalizeSaveCode(ReadClipboardTrimmed());
-		if (clip.empty())
+		if (layout.syncNowButton.Contains(x, y))
 		{
-			mStatus = mApp->GetString("RELAY_CLOUD_CLIPBOARD_EMPTY", "Clipboard is empty.");
-			mStatusIsError = true;
-			RecalcDialogSize();
+			TriggerManualSync();
+			return;
 		}
-		else
+
+		if (!ShowSlotCards() && layout.bindKeyButton.Contains(x, y))
 		{
-			mCodeField->SetText(clip, true);
-			if (!mStatus.empty())
-			{
-				mStatus.clear();
-				RecalcDialogSize();
-			}
+			OpenKeyDialog();
+			return;
 		}
-		MarkDirty();
-		return;
-	}
 
-	if (layout.saveProgressToggle.Contains(x, y))
-	{
-		const int emptySlot = FindFirstEmptySlot();
-		if (ShowSlotCards() && emptySlot > 0)
+		if (ShowSlotCards() && !mAuthError.empty() && !mAuthResult && layout.bindKeyButton.Contains(x, y))
 		{
-			mSaveFutureProgress = !mSaveFutureProgress;
-			MarkDirty();
-		}
-		return;
-	}
-
-	if (layout.spectateCheckHit.Contains(x, y))
-	{
-		mAllowSpectate = !mAllowSpectate;
-		MarkDirty();
-		return;
-	}
-
-	if (layout.loadCreateButton.Contains(x, y))
-	{
-		const std::string code = RelayCloudSave::NormalizeSaveCode(mCodeField->mString);
-		if (code.empty())
-		{
-			mStatus = mApp->GetString("RELAY_CLOUD_CODE_REQUIRED", "Please enter an 8-character save code.");
-			mStatusIsError = true;
-			RecalcDialogSize();
+			StartAuthRefresh();
 			MarkDirty();
 			return;
 		}
-		const int emptySlot = FindFirstEmptySlot();
-		const bool writeToOwn = mSaveFutureProgress && emptySlot > 0;
-		SubmitResume(code, writeToOwn, static_cast<std::uint8_t>(writeToOwn ? emptySlot : 0));
+
+		if (ShowSlotCards() && mAuthResult)
+		{
+			for (int i = 0; i < 3; ++i)
+			{
+				const auto* slot = FindSlot(i + 1);
+				if (slot && layout.slotResumeButtons[i].Contains(x, y))
+				{
+					SubmitResume(slot->saveCode, true, static_cast<std::uint8_t>(slot->slotIndex));
+					return;
+				}
+			}
+		}
+
+		if (layout.pasteCodeButton.Contains(x, y))
+		{
+			const std::string clip = RelayCloudSave::NormalizeSaveCode(ReadClipboardTrimmed());
+			if (clip.empty())
+			{
+				mStatus = mApp->GetString("RELAY_CLOUD_CLIPBOARD_EMPTY", "Clipboard is empty.");
+				mStatusIsError = true;
+			}
+			else
+			{
+				mCodeField->SetText(clip, true);
+				mStatus.clear();
+			}
+			MarkDirty();
+			return;
+		}
+
+		if (layout.saveProgressToggle.Contains(x, y))
+		{
+			const int emptySlot = FindFirstEmptySlot();
+			if (ShowSlotCards() && emptySlot > 0)
+			{
+				mSaveFutureProgress = !mSaveFutureProgress;
+				MarkDirty();
+			}
+			return;
+		}
+
+		if (layout.spectateCheckHit.Contains(x, y))
+		{
+			mAllowSpectate = !mAllowSpectate;
+			MarkDirty();
+			return;
+		}
+
+		if (layout.loadCreateButton.Contains(x, y))
+		{
+			const std::string code = RelayCloudSave::NormalizeSaveCode(mCodeField->mString);
+			if (code.empty())
+			{
+				mStatus = mApp->GetString("RELAY_CLOUD_CODE_REQUIRED", "Please enter an 8-character save code.");
+				mStatusIsError = true;
+				MarkDirty();
+				return;
+			}
+			const int emptySlot = FindFirstEmptySlot();
+			const bool writeToOwn = mSaveFutureProgress && emptySlot > 0;
+			SubmitResume(code, writeToOwn, static_cast<std::uint8_t>(writeToOwn ? emptySlot : 0));
+			return;
+		}
 	}
+
+	LawnDialog::MouseDown(x, y, theClickCount);
 }
 
 void RelayCloudResumeDialog::KeyDown(KeyCode theKey)
@@ -1164,7 +1162,6 @@ void RelayCloudResumeDialog::RegistrationFailed(std::string theError)
 	mRegisteringRoom = false;
 	mStatus = std::move(theError);
 	mStatusIsError = true;
-	RecalcDialogSize();
 	MarkDirty();
 }
 
@@ -1232,7 +1229,6 @@ void RelayCloudResumeDialog::SubmitResume(std::string_view theSaveCode, bool the
 	mRegisteringRoom = true;
 	mStatus = mApp->GetString("RELAY_CONNECTING", "Connecting to server...");
 	mStatusIsError = false;
-	RecalcDialogSize();
 	MarkDirty();
 }
 

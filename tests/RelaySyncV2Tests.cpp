@@ -6497,6 +6497,20 @@ static void ReviewRegression(LawnApp& app)
 	std::puts("ReviewWeather passed");
 }
 
+struct RelayDialogRegressionAccess
+{
+	static auto Layout(const RelayDialog& d) { return d.ComputeCurrentFormLayout(); }
+	static auto Mode(const RelayDialog& d) { return d.mGameMode; }
+	static void TriggerError(RelayDialog& d, std::string msg) { d.ShowError(std::move(msg)); }
+#ifdef PVZ_RELAY_ONLINE
+	static void SetOnlineCloudAvailable(RelayDialog& d, bool available)
+	{
+		d.mOnlineCloudSaveAvailable = available;
+		d.RecalcDialogSize();
+	}
+#endif
+};
+
 int main(int argc, char** argv)
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -9276,6 +9290,173 @@ int main(int argc, char** argv)
 		}
 
 		std::puts("Batch3PreReleaseRegressions passed");
+	}
+	{
+		// Dialog flicker / mUiScale stability / accidental drag reset regressions.
+		struct AppGuard
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			~AppGuard()
+			{
+				Sexy::gSexyAppBase = prevSexy;
+				gLawnApp = prevLawn;
+			}
+		} appGuard{Sexy::gSexyAppBase, gLawnApp};
+		LawnApp dlgApp;
+		gLawnApp = &dlgApp;
+		struct MockDialogFont final : Sexy::_Font
+		{
+			explicit MockDialogFont(int h, int asc, int charW)
+			{
+				mHeight = h;
+				mAscent = asc;
+				mAscentPadding = 0;
+				mCharW = charW;
+			}
+			int mCharW = 12;
+			int CharWidth(char32_t) override { return mCharW; }
+			int CharWidthKern(char32_t, char32_t) override { return mCharW; }
+			int StringWidth(std::string_view s) override
+			{
+				int count = 0;
+				std::size_t pos = 0;
+				while (pos < s.size())
+				{
+					char32_t ch = 0;
+					if (!Sexy::UTF8DecodeNext(s, pos, ch)) break;
+					++count;
+				}
+				return count * mCharW;
+			}
+			void DrawString(Sexy::Graphics*, int, int, std::string_view, const Sexy::Color&, const Sexy::Rect&) override {}
+			Sexy::_Font* Duplicate() override { return new MockDialogFont(*this); }
+		};
+		MockDialogFont headerFont(36, 27, 24);
+		MockDialogFont bodyFont(20, 16, 10);
+		MockDialogFont btnFont(22, 17, 12);
+		MockDialogFont editFont(20, 16, 10);
+		MockDialogFont asciiFont(16, 13, 8);
+
+		Sexy::Image dlgTopLeft, dlgTopMid, dlgTopRight, dlgCenterLeft, dlgBottomLeft;
+		dlgTopLeft.mWidth = 107; dlgTopLeft.mHeight = 97;
+		dlgTopMid.mWidth = 93; dlgTopMid.mHeight = 97;
+		dlgTopRight.mWidth = 120; dlgTopRight.mHeight = 97;
+		dlgCenterLeft.mWidth = 107; dlgCenterLeft.mHeight = 54;
+		dlgBottomLeft.mWidth = 107; dlgBottomLeft.mHeight = 112;
+		Sexy::Image btnLeft, btnMid, btnRight;
+		btnLeft.mWidth = 36; btnLeft.mHeight = 46;
+		btnMid.mWidth = 46; btnMid.mHeight = 46;
+		btnRight.mWidth = 35; btnRight.mHeight = 46;
+
+		auto* oldTopLeft = std::exchange(Sexy::IMAGE_DIALOG_TOPLEFT, &dlgTopLeft);
+		auto* oldTopMid = std::exchange(Sexy::IMAGE_DIALOG_TOPMIDDLE, &dlgTopMid);
+		auto* oldTopRight = std::exchange(Sexy::IMAGE_DIALOG_TOPRIGHT, &dlgTopRight);
+		auto* oldCenterLeft = std::exchange(Sexy::IMAGE_DIALOG_CENTERLEFT, &dlgCenterLeft);
+		auto* oldBottomLeft = std::exchange(Sexy::IMAGE_DIALOG_BOTTOMLEFT, &dlgBottomLeft);
+		auto* oldBtnLeft = std::exchange(Sexy::IMAGE_BUTTON_LEFT, &btnLeft);
+		auto* oldBtnMid = std::exchange(Sexy::IMAGE_BUTTON_MIDDLE, &btnMid);
+		auto* oldBtnRight = std::exchange(Sexy::IMAGE_BUTTON_RIGHT, &btnRight);
+		auto* oldHFont = std::exchange(Sexy::FONT_DWARVENTODCRAFT24, &headerFont);
+		auto* oldLFont = std::exchange(Sexy::FONT_DWARVENTODCRAFT15, &bodyFont);
+		auto* oldBFont = std::exchange(Sexy::FONT_DWARVENTODCRAFT18GREENINSET, &btnFont);
+		auto* oldEFont = std::exchange(Sexy::FONT_BRIANNETOD16, &editFont);
+		auto* oldAFont = std::exchange(Sexy::FONT_CONTINUUMBOLD14, &asciiFont);
+
+		// 1) LawnDialog::CalcSize & CenterInSafeViewport clear stale mDragging and lock Bound State A to 632 -> 643x588.
+		{
+			LawnDialog dlg(&dlgApp, DIALOG_RELAY, true, "Create Room", "", "", Dialog::BUTTONS_OK_CANCEL);
+			dlg.EnableAutoViewportScale(true);
+			dlg.mDragging = true;
+			dlgApp.SetCursor(CURSOR_DRAGGING);
+			const int extraW = std::max(0, 536 + 16 - headerFont.StringWidth("Create Room"));
+			dlg.CalcSize(extraW, 408 + 28);
+			CHECK(!dlg.mDragging && dlgApp.GetCursor() == CURSOR_POINTER);
+			CHECK(dlg.mNaturalWidth == 692 && dlg.mNaturalHeight == 632);
+			CHECK(std::abs(dlg.GetUiScale() - (588.0f / 632.0f)) < 1e-4f);
+			CHECK(dlg.mWidth == 643 && dlg.mHeight == 588);
+
+			dlg.mDragging = true;
+			dlgApp.SetCursor(CURSOR_DRAGGING);
+			dlg.CenterInSafeViewport();
+			CHECK(!dlg.mDragging && dlgApp.GetCursor() == CURSOR_POINTER);
+			CHECK(dlg.mX == 78 && dlg.mY == 6 && dlg.mWidth == 643 && dlg.mHeight == 588);
+		}
+
+		// 2) RelayDialog CreateLan: fixed 692x524 @ 1.0, mode click does not drag or move, ShowError does not resize.
+		{
+			RelayDialog dlg(&dlgApp, RelayDialog::Mode::CreateLan);
+			dlg.mWidgetManager = dlgApp.mWidgetManager.get();
+			CHECK(dlg.mX == 54 && dlg.mY == 38 && dlg.mWidth == 692 && dlg.mHeight == 524);
+			CHECK(std::abs(dlg.GetUiScale() - 1.0f) < 1e-4f);
+			const auto layout = RelayDialogRegressionAccess::Layout(dlg);
+			const int rx = layout.modeSwitcher.rightBtn.x + layout.modeSwitcher.rightBtn.w / 2;
+			const int ry = layout.modeSwitcher.rightBtn.y + layout.modeSwitcher.rightBtn.h / 2;
+			dlg.MouseDown(rx, ry, 1);
+			CHECK(RelayDialogRegressionAccess::Mode(dlg) == RelayClient::GameMode::Score);
+			CHECK(!dlg.mDragging);
+			CHECK(dlg.mX == 54 && dlg.mY == 38 && dlg.mWidth == 692 && dlg.mHeight == 524);
+			CHECK(std::abs(dlg.GetUiScale() - 1.0f) < 1e-4f);
+			RelayDialogRegressionAccess::TriggerError(dlg, "Port invalid");
+			CHECK(dlg.mX == 54 && dlg.mY == 38 && dlg.mWidth == 692 && dlg.mHeight == 524);
+			// Empty tombstone background click still allows dialog drag.
+			dlg.MouseDown(10, 10, 1);
+			CHECK(dlg.mDragging);
+			dlg.mDragging = false;
+			dlg.mWidgetManager = nullptr;
+		}
+
+#ifdef PVZ_RELAY_ONLINE
+		// 3) RelayDialog CreateOnline (cloud available): Race <-> Score & ShowError keep exact rect & scale invariant.
+		{
+			RelayDialog dlg(&dlgApp, RelayDialog::Mode::CreateOnline);
+			dlg.mWidgetManager = dlgApp.mWidgetManager.get();
+			RelayDialogRegressionAccess::SetOnlineCloudAvailable(dlg, true);
+			const int initX = dlg.mX, initY = dlg.mY, initW = dlg.mWidth, initH = dlg.mHeight;
+			const float initScale = dlg.GetUiScale();
+			CHECK(initW == 692 || initW == 643);
+			CHECK(initH == 578 || initH == 588);
+			const auto layout = RelayDialogRegressionAccess::Layout(dlg);
+			const int rx = layout.modeSwitcher.rightBtn.x + layout.modeSwitcher.rightBtn.w / 2;
+			const int ry = layout.modeSwitcher.rightBtn.y + layout.modeSwitcher.rightBtn.h / 2;
+			dlg.MouseDown(rx, ry, 1);
+			CHECK(RelayDialogRegressionAccess::Mode(dlg) == RelayClient::GameMode::Score);
+			CHECK(!dlg.mDragging);
+			CHECK(dlg.mX == initX && dlg.mY == initY && dlg.mWidth == initW && dlg.mHeight == initH);
+			CHECK(std::abs(dlg.GetUiScale() - initScale) < 1e-4f);
+			// Clicking disabled cloud panel in Score mode must not start dragging.
+			CHECK(!layout.cloudPanel.Empty());
+			dlg.MouseDown(layout.cloudPanel.x + 10, layout.cloudPanel.y + 10, 1);
+			CHECK(!dlg.mDragging);
+			RelayDialogRegressionAccess::TriggerError(dlg, "Connecting to server...");
+			CHECK(dlg.mX == initX && dlg.mY == initY && dlg.mWidth == initW && dlg.mHeight == initH);
+			CHECK(std::abs(dlg.GetUiScale() - initScale) < 1e-4f);
+			dlg.mWidgetManager = nullptr;
+		}
+#endif
+
+		// 4) Cloud Save Center reserved status row stays within safe viewport bounds (Bound 375 <= 376, Unbound 286).
+		{
+			const auto boundLayout = RelayCloudSaveLayout::ComputeResumeDialogLayout(0, 0, 564, true, true, 1.0f);
+			const auto unboundLayout = RelayCloudSaveLayout::ComputeResumeDialogLayout(0, 0, 564, false, true, 1.0f);
+			CHECK(boundLayout.totalHeight == 375 && boundLayout.totalHeight <= 376);
+			CHECK(unboundLayout.totalHeight == 286 && !unboundLayout.statusArea.Empty());
+		}
+
+		Sexy::IMAGE_DIALOG_TOPLEFT = oldTopLeft;
+		Sexy::IMAGE_DIALOG_TOPMIDDLE = oldTopMid;
+		Sexy::IMAGE_DIALOG_TOPRIGHT = oldTopRight;
+		Sexy::IMAGE_DIALOG_CENTERLEFT = oldCenterLeft;
+		Sexy::IMAGE_DIALOG_BOTTOMLEFT = oldBottomLeft;
+		Sexy::IMAGE_BUTTON_LEFT = oldBtnLeft;
+		Sexy::IMAGE_BUTTON_MIDDLE = oldBtnMid;
+		Sexy::IMAGE_BUTTON_RIGHT = oldBtnRight;
+		Sexy::FONT_DWARVENTODCRAFT24 = oldHFont;
+		Sexy::FONT_DWARVENTODCRAFT15 = oldLFont;
+		Sexy::FONT_DWARVENTODCRAFT18GREENINSET = oldBFont;
+		Sexy::FONT_BRIANNETOD16 = oldEFont;
+		Sexy::FONT_CONTINUUMBOLD14 = oldAFont;
+		std::puts("DialogFlickerAndDragResetRegressions passed");
 	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());

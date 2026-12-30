@@ -19,6 +19,7 @@ std::string RelayGameModeName(LawnApp& theApp, RelayClient::GameMode theMode);
 
 class RelayDialog : public LawnDialog, public EditListener
 {
+	friend struct RelayDialogRegressionAccess;
 public:
 	enum class Mode { Direct, Discovered, Settings, CreateLan, CreateOnline, Invitation };
 	explicit RelayDialog(LawnApp* theApp, Mode theMode = Mode::Direct, const RelayClient::RoomListing* theRoom = nullptr,
@@ -88,6 +89,7 @@ private:
 	int mRoomCapacity = 0;
 	int mRoomDifficulty = 1;
 #ifdef PVZ_RELAY_ONLINE
+	bool HasCloudSaveSection() const;
 	bool ShowCloudSaveControls() const;
 	bool HasCloudSaveBound() const;
 	void OpenCloudKeyDialog();
