@@ -1,5 +1,6 @@
 #include "SolarSageSideTable.h"
 #include "PlantStatusView.h"
+#include "LawnWeatherHud.h"
 #include "AttributeResolution.h"
 #include "BattleHud.h"
 #include "LawnEnvironment.h"
@@ -3184,12 +3185,14 @@ void Board::MouseLeave()
 	auto& s = PlantStatusView::GetSession(this);
 	s.pointerIn = false;
 	s.ClearReveal();
+	LawnWeatherHud::HandleMouseLeave(this);
 	Widget::MouseLeave();
 }
 
 void Board::LostFocus()
 {
 	ClearPlantInfoHover();
+	LawnWeatherHud::ClearInteraction(this);
 	Widget::LostFocus();
 }
 

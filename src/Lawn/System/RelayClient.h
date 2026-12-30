@@ -25,6 +25,7 @@ enum class PlantStarStat;
 struct IceShroomCast;
 class Zombie;
 namespace BattleHud { struct ElementReadout; }
+namespace WeatherOverlaySystem { enum class Kind : uint8_t; }
 namespace RelaySpectatorView { struct Snapshot; }
 
 class RelayClient
@@ -490,6 +491,17 @@ public:
 	bool HasSyncV2SpectatorView() const;
 	bool IsSpectatingCoopDualHud() const;
 	BackgroundType SyncV2SpectatorScene() const;
+	std::optional<WeatherOverlaySystem::Kind> SyncV2SpectatorWeather() const;
+	bool SyncV2SpectatorFrozenPool() const;
+	bool ResolveSpectatorWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const;
+	bool ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const;
+	struct SpectatorTopHudInfo
+	{
+		uint8_t slotCount = 0;
+		uint8_t tools = 0;
+		bool valid = false;
+	};
+	SpectatorTopHudInfo SyncV2SpectatorTopHudInfo() const;
 	void DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard = nullptr);
 	int SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadout, 2>& out) const;
 	struct SpectatorSeedSlot

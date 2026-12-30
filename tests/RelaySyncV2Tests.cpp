@@ -1,6 +1,7 @@
 #include "Lawn/System/PlantStars.h"
 #include <format>
 #include "Lawn/System/WeatherOverlaySystem.h"
+#include "Lawn/System/LawnWeatherHud.h"
 // Standalone Windows Release regression tests. No benchmark hooks in the shipping executable.
 #include "Lawn/Board.h"
 #include "Lawn/System/ActiveGameConfig.h"
@@ -896,10 +897,14 @@ static void WeatherAndTorch(LawnApp& app)
 	app.mAugmentTestActive = true;
 	app.mAugmentTest.stage = AugmentTestStage::LightningNight;
 	f.Sample(105);
-	CHECK(f.world.EnvHud().terrain->weather_kind == WeatherLightning && f.world.EnvHud().terrain->dark_alpha == 255);
+	CHECK(f.world.EnvHud().terrain->weather_kind == (WeatherLightning | WeatherSnowDetails) &&
+		f.world.EnvHud().terrain->dark_alpha == 255);
+	CHECK(f.world.SyncedWeather() == Weather::Kind::Clear && !f.world.SyncedFrozenPool());
 	f.board.mRelayLightningFlashTicks = 150;
 	f.Sample(110);
-	CHECK(f.world.EnvHud().terrain->weather_kind == WeatherLightning && f.world.EnvHud().terrain->dark_alpha == 0);
+	CHECK(f.world.EnvHud().terrain->weather_kind == (WeatherLightning | WeatherSnowDetails) &&
+		f.world.EnvHud().terrain->dark_alpha == 0);
+	CHECK(f.world.SyncedWeather() == Weather::Kind::Clear && !f.world.SyncedFrozenPool());
 	app.mAugmentTestActive = false;
 	f.board.mBackground = BACKGROUND_4_FOG;
 	f.board.mFogOffset = 12.5f;
@@ -920,6 +925,7 @@ static void WeatherAndTorch(LawnApp& app)
 	f.Sample(115);
 	const auto& env = *f.world.EnvHud().terrain;
 	CHECK(env.weather_kind == WeatherFog && env.fog_left == 4 && env.fog_offset_q4 == 200 && env.fog_alpha.back() == 231);
+	CHECK(!f.world.SyncedWeather().has_value());
 	const auto& z = f.world.Zombies().begin()->second;
 	Reanimation fallback;
 	fallback.mReanimationType = REANIM_ZOMBIE;
@@ -2428,6 +2434,313 @@ void FastDisplacementZombieAtomicHandoffs(LawnApp& app)
 	CHECK(std::abs(rPz.yVis - 440.0f) < 0.5f);
 	CHECK(std::abs(rPz.errX) < 0.01f && std::abs(rPz.errY) < 0.01f);
 	CHECK(std::abs(rPz.vx) < 1.0f);
+}
+
+static void LawnWeatherHudAndSpectateClosureTest(LawnApp& app)
+{
+	const bool savedAugActive = app.mAugmentTestActive;
+	const auto savedAugCfg = app.mAugmentTest;
+	const auto savedScene = app.mGameScene;
+	const auto savedMode = app.mGameMode;
+	const bool savedMute = app.mMuteSoundsForCutscene;
+	const bool savedSwipe = app.mClientSettings.mSwipeCollectCoins;
+	const bool savedActive = app.mActive;
+	const bool savedHasFocus = app.mWidgetManager ? app.mWidgetManager->mHasFocus : false;
+	const bool savedMouseIn = app.mWidgetManager ? app.mWidgetManager->mMouseIn : false;
+	const int savedDownButtons = app.mWidgetManager ? app.mWidgetManager->mDownButtons : 0;
+	app.mMuteSoundsForCutscene = true;
+	app.mClientSettings.mSwipeCollectCoins = true;
+	app.mGameScene = GameScenes::SCENE_PLAYING;
+
+	// 1. Out-of-room /spectate 6-tier weather sync closure (NO /game ROOM_STATE!).
+	{
+		// Fresh unsynced ReplicaWorld must NOT pretend to be Clear.
+		ReplicaWorld fresh;
+		fresh.Reset(0, false);
+		CHECK(!fresh.SyncedWeather().has_value() && !fresh.SyncedFrozenPool());
+
+		// Non-unified-weather single-player board must NOT emit unified weather.
+		app.mAugmentTestActive = false;
+		{
+			CaptureFixture f(app);
+			f.board.mBackground = BACKGROUND_1_DAY;
+			f.Sample(10);
+			CHECK(!f.world.SyncedWeather().has_value());
+			CHECK(!f.world.SyncedFrozenPool());
+		}
+
+		// All 6 unified weathers through real RelaySyncEncoderV2 -> wire -> ReplicaWorld.
+		app.mAugmentTestActive = true;
+		app.mAugmentTest = {};
+		CaptureFixture f(app);
+		f.board.mBackground = BACKGROUND_3_POOL;
+
+		const std::array<Weather::Kind, 6> expectedOrder = {
+			Weather::Kind::Clear,
+			Weather::Kind::Rain,
+			Weather::Kind::AcidRain,
+			Weather::Kind::LightSnow,
+			Weather::Kind::HeavySnow,
+			Weather::Kind::Fog,
+		};
+		for (size_t i = 0; i < expectedOrder.size(); ++i)
+		{
+			const Weather::Kind expected = expectedOrder[i];
+			CHECK(Weather::Current(f.board) == expected);
+			// Also verify Clear on BACKGROUND_4_FOG does NOT mis-decode as Fog!
+			f.board.mBackground = (expected == Weather::Kind::Clear) ? BACKGROUND_4_FOG : BACKGROUND_3_POOL;
+			f.Sample(static_cast<uint32_t>(20 + i * 10));
+			CHECK(f.world.HasValidState() && f.world.EnvHud().terrain.has_value());
+			const auto& terr = *f.world.EnvHud().terrain;
+			CHECK((terr.weather_kind & WeatherSnowDetails) != 0);
+			CHECK(f.world.SyncedWeather() == expected);
+			if (Weather::Snow(expected))
+			{
+				CHECK((terr.weather_kind & WeatherSnow) != 0);
+				CHECK(f.world.SyncedFrozenPool());
+			}
+			else
+			{
+				CHECK((terr.weather_kind & WeatherSnow) == 0);
+				CHECK(!f.world.SyncedFrozenPool());
+				if (!Weather::Precipitation(expected))
+					CHECK(terr.snow_phase == 0 && terr.snow_fade == 0 && terr.snow_slide_ticks == 0);
+			}
+			if (i + 1 < expectedOrder.size())
+				Weather::Cycle(f.board);
+		}
+
+		// Phase::Prep sync + multi-seat switch + reconnect fresh I-frame.
+		f.board.mTestScorePrep = true;
+		f.Sample(200);
+		CHECK(f.world.SyncedWeather() == Weather::Kind::Fog);
+		f.board.mTestScorePrep = false;
+
+		ReplicaHubV2 hub;
+		auto encodeSeatIframe = [&](uint8_t seat, uint32_t tick) {
+			RelaySyncEncoderV2 enc;
+			enc.Configure(seat, false, 1, 64);
+			f.board.mMainCounter = tick;
+			RelaySyncHeaderV2 hdr{};
+			SyncFramePayloadV2 pl{};
+			uint64_t us = 0;
+			CHECK(enc.CaptureSample(f.board, tick, true, hdr, pl, us));
+			std::vector<uint8_t> wire;
+			CHECK(EncodeSingleFrame(hdr.IsIFrame(), true, hdr.FxTier(), hdr.SeatIndex(),
+				hdr.epoch_id, hdr.frame_seq, hdr.base_seq, tick, pl, wire) == DecodeError::Ok);
+			return wire;
+		};
+		Weather::Reset(f.board);
+		Weather::Cycle(f.board); // Rain
+		f.board.mBackground = BACKGROUND_1_DAY;
+		const auto wireSeat0 = encodeSeatIframe(0, 300);
+		Weather::Cycle(f.board); // AcidRain
+		Weather::Cycle(f.board); // LightSnow
+		Weather::Cycle(f.board); // HeavySnow
+		f.board.mBackground = BACKGROUND_3_POOL;
+		const auto wireSeat1 = encodeSeatIframe(1, 310);
+		CHECK(hub.RouteWirePacket(wireSeat0, 1000));
+		CHECK(hub.RouteWirePacket(wireSeat1, 1010));
+		CHECK(hub.Seat(0).SyncedWeather() == Weather::Kind::Rain && !hub.Seat(0).SyncedFrozenPool());
+		CHECK(hub.Seat(1).SyncedWeather() == Weather::Kind::HeavySnow && hub.Seat(1).SyncedFrozenPool());
+		// Reconnect fresh I-frame on seat 1 with Clear weather updates immediately.
+		Weather::Reset(f.board); // Clear
+		const auto wireReconnect = encodeSeatIframe(1, 320);
+		CHECK(hub.RouteWirePacket(wireReconnect, 1020));
+		CHECK(hub.Seat(1).SyncedWeather() == Weather::Kind::Clear && !hub.Seat(1).SyncedFrozenPool());
+	}
+
+	// 2. Single-player isolation (Adventure + 6 vanilla minigames): hidden & zero input interception.
+	{
+		app.mAugmentTestActive = false;
+		app.mGameMode = GAMEMODE_ADVENTURE;
+		CaptureFixture f(app);
+		f.board.mWidgetManager = app.mWidgetManager.get();
+		const std::array<GameMode, 7> vanillaModes = {
+			GAMEMODE_ADVENTURE,
+			GAMEMODE_CHALLENGE_WAR_AND_PEAS,
+			GAMEMODE_CHALLENGE_WALLNUT_BOWLING,
+			GAMEMODE_CHALLENGE_SLOT_MACHINE,
+			GAMEMODE_CHALLENGE_RAINING_SEEDS,
+			GAMEMODE_CHALLENGE_BEGHOULED,
+			GAMEMODE_CHALLENGE_INVISIGHOUL,
+		};
+		for (GameMode mode : vanillaModes)
+		{
+			app.mGameMode = mode;
+			CHECK(!LawnWeatherHud::IsBoardEligible(f.board));
+			LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+			CHECK(!LawnWeatherHud::ContainsPoint(&f.board, 750, 56));
+			CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, 750, 56, 1) == LawnWeatherHud::ClickResult::None);
+		}
+		f.board.mWidgetManager = nullptr;
+	}
+
+	// 3. Sandbox / Relay interactive pin, HUD blocking, tool pickup & modal auto-dismissal.
+	{
+		app.mGameMode = GAMEMODE_ADVENTURE;
+		app.mAugmentTestActive = true;
+		app.mActive = true;
+		CaptureFixture f(app);
+		f.board.mWidth = BOARD_WIDTH;
+		f.board.mHeight = BOARD_HEIGHT;
+		f.board.mWidgetManager = app.mWidgetManager.get();
+		app.mWidgetManager->mHasFocus = true;
+		app.mWidgetManager->mMouseIn = true;
+		app.mWidgetManager->mDownButtons = 0;
+		f.board.mSeedBank->mVisible = true;
+		f.board.mSeedBank->mX = 10;
+		f.board.mSeedBank->mY = 0;
+		f.board.mSeedBank->mNumPackets = 8;
+		f.board.mSeedBank->mWidth = 446 + Board::SoloBankExtraWidth(8);
+		f.board.mSeedBank->mHeight = 87;
+		f.board.mShowShovel = true;
+		f.board.UpdateTopHudMenu();
+
+		CHECK(LawnWeatherHud::IsBoardEligible(f.board));
+		LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+		const Rect badge = LawnWeatherHud::CurrentBadgeRect(&f.board);
+		CHECK(badge.mWidth >= 60 && badge.mHeight >= 24);
+		CHECK(!LawnWeatherHud::RectsOverlap(badge, LawnWeatherHud::PlantableLawnCoreRect(false)));
+
+		const int bx = badge.mX + badge.mWidth / 2;
+		const int by = badge.mY + badge.mHeight / 2;
+		CHECK(LawnWeatherHud::ContainsPoint(&f.board, bx, by));
+		CHECK(f.board.IsPointBlockedByTopHud(bx, by));
+		CHECK(f.board.CanHoverCollectCoinAt(400, 300));
+		CHECK(!f.board.CanHoverCollectCoinAt(bx, by));
+
+		// Click badge pins tooltip; Esc dismisses it.
+		CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, bx, by, 1) == LawnWeatherHud::ClickResult::Consumed);
+		CHECK(LawnWeatherHud::IsTooltipOpen(&f.board));
+		CHECK(LawnWeatherHud::HandleEscape(&f.board));
+		CHECK(!LawnWeatherHud::IsTooltipOpen(&f.board));
+
+		// Pin again, then picking up shovel must auto-clear tooltip.
+		CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, bx, by, 1) == LawnWeatherHud::ClickResult::Consumed);
+		CHECK(LawnWeatherHud::IsTooltipOpen(&f.board));
+		f.board.mCursorObject->mCursorType = CURSOR_TYPE_SHOVEL;
+		LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+		CHECK(!LawnWeatherHud::IsTooltipOpen(&f.board));
+		f.board.mCursorObject->mCursorType = CURSOR_TYPE_NORMAL;
+
+		// Pin again, then opening Hex Overview must auto-clear tooltip.
+		LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+		CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, bx, by, 1) == LawnWeatherHud::ClickResult::Consumed);
+		CHECK(LawnWeatherHud::IsTooltipOpen(&f.board));
+		f.board.mRelayAugmentPage = 0;
+		LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+		CHECK(!LawnWeatherHud::IsTooltipOpen(&f.board));
+		f.board.mRelayAugmentPage = -1;
+
+		// Pin again, then clicking outside dismisses without consuming (returns Dismissed).
+		LawnWeatherHud::UpdateAndDrawBoardBadge(f.board, nullptr);
+		CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, bx, by, 1) == LawnWeatherHud::ClickResult::Consumed);
+		CHECK(LawnWeatherHud::IsTooltipOpen(&f.board));
+		CHECK(LawnWeatherHud::HandleMouseDown(&f.board, app, 400, 300, 1) == LawnWeatherHud::ClickResult::Dismissed);
+		CHECK(!LawnWeatherHud::IsTooltipOpen(&f.board));
+		f.board.mWidgetManager = nullptr;
+	}
+
+	// 4. 4:3 & 16:9 multi-view layout zero-overlap assertions (1P/11-slot+Glove, Score, 2P Coop, In-room Spectate, Observer).
+	{
+		auto checkLayout = [](const LawnWeatherHud::LayoutInput& in, int cardW, int cardH) {
+			const auto res = LawnWeatherHud::ComputeBadgeLayout(in);
+			CHECK(res.valid);
+			const Rect& b = res.badgeRect;
+			const int visLeft = std::max(in.viewport.mX, in.safe.mX);
+			const int visRight = std::min(in.viewport.mX + in.viewport.mWidth, in.safe.mX + in.safe.mWidth);
+			const int visTop = std::max(in.viewport.mY, in.safe.mY);
+			const int visBottom = std::min(in.viewport.mY + in.viewport.mHeight, in.safe.mY + in.safe.mHeight);
+			CHECK(b.mX >= visLeft && b.mX + b.mWidth <= visRight);
+			CHECK(b.mY >= visTop && b.mY + b.mHeight <= visBottom);
+			CHECK(!LawnWeatherHud::RectsOverlap(b, LawnWeatherHud::PlantableLawnCoreRect(in.hasPool)));
+			for (int i = 0; i < in.obstacleCount; ++i)
+				CHECK(!LawnWeatherHud::RectsOverlap(b, in.obstacles[static_cast<std::size_t>(i)]));
+			const Rect tip = LawnWeatherHud::ComputeTooltipRect(b, in.viewport, in.safe, cardW, cardH);
+			CHECK(tip.mX >= visLeft && tip.mX + tip.mWidth <= visRight);
+			CHECK(tip.mY >= visTop && tip.mY + tip.mHeight <= visBottom);
+			CHECK(!LawnWeatherHud::RectsOverlap(b, tip));
+		};
+		const Rect vp43(0, 0, 800, 600);
+		const Rect vp169(-133, 0, 1066, 600);
+		const Rect safe169(-85, 0, 970, 600);
+
+		// 1P 11-slot + Glove + Score bottom dock (4:3 & 16:9)
+		for (const auto& [vp, safe, rightX, shift] : {
+			std::tuple{vp43, vp43, 798, 0},
+			std::tuple{vp169, safe169, 917, -100}})
+		{
+			LawnWeatherHud::LayoutInput in{};
+			in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 42; in.preferredWidth = 92;
+			in.AddObstacle({10 + shift, 0, 650, 87});
+			in.AddObstacle({660 + shift, 0, 70, 72});
+			in.AddObstacle({730 + shift, 0, 70, 72});
+			in.AddObstacle({rightX - 117, shift == 0 ? 76 : -10, 117, 46});
+			in.AddObstacle({rightX - 104, shift == 0 ? 128 : 76, 104, 46});
+			in.AddObstacle({210, 536, 380, 64}); // Score collapsible tomb dock + tab
+			in.AddObstacle({10, 542, 48, 48});
+			checkLayout(in, 320, 110);
+		}
+		// 2P Coop dual top bar (4:3 & 16:9)
+		for (const auto& [vp, safe, rightX] : {
+			std::tuple{vp43, vp43, 798},
+			std::tuple{vp169, safe169, 917}})
+		{
+			LawnWeatherHud::LayoutInput in{};
+			in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 42; in.preferredWidth = 96;
+			in.AddObstacle({12, 0, 706, 87});
+			in.AddObstacle({rightX - 68, -10, 68, 46});
+			in.AddObstacle({rightX - 104, 76, 104, 46});
+			in.AddObstacle({600, 550, 200, 50});
+			checkLayout(in, 300, 96);
+		}
+		// In-room Spectate (Watching banner + Gift + Return + bottom Gift Bank)
+		for (const auto& [vp, safe, rightX] : {
+			std::tuple{vp43, vp43, 798},
+			std::tuple{vp169, safe169, 917}})
+		{
+			LawnWeatherHud::LayoutInput in{};
+			in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 42; in.preferredWidth = 88;
+			in.AddObstacle({10, 0, 599, 87});
+			in.AddObstacle({120, 89, 432, 30}); // Watching banner
+			in.AddObstacle({rightX - 104, 76, 104, 46}); // Augments
+			in.AddObstacle({rightX - 222, 76, 112, 64}); // Gift
+			in.AddObstacle({650, 535, 138, 46}); // Return
+			in.AddObstacle({180, 508, 390, 87}); // Bottom Gift Bank
+			checkLayout(in, 300, 96);
+		}
+		// Out-of-room /spectate Observer (Leave Room + StatusBar + 4 avatars)
+		for (const auto& [vp, safe, rightX] : {
+			std::tuple{vp43, vp43, 784},
+			std::tuple{vp169, safe169, 869}})
+		{
+			LawnWeatherHud::LayoutInput in{};
+			in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 50; in.preferredWidth = 88;
+			in.AddObstacle({10, 0, 599, 87});
+			in.AddObstacle({rightX - 124, 8, 124, 38}); // Leave Room
+			in.AddObstacle({120, 90, 432, 30});          // Status bar
+			in.AddObstacle({6, 110, 34, 34});
+			in.AddObstacle({6, 152, 34, 34});
+			in.AddObstacle({6, 194, 34, 34});
+			in.AddObstacle({6, 236, 34, 34});
+			checkLayout(in, 300, 96);
+		}
+	}
+
+	app.mAugmentTestActive = savedAugActive;
+	app.mAugmentTest = savedAugCfg;
+	app.mGameScene = savedScene;
+	app.mGameMode = savedMode;
+	app.mMuteSoundsForCutscene = savedMute;
+	app.mClientSettings.mSwipeCollectCoins = savedSwipe;
+	app.mActive = savedActive;
+	if (app.mWidgetManager)
+	{
+		app.mWidgetManager->mHasFocus = savedHasFocus;
+		app.mWidgetManager->mMouseIn = savedMouseIn;
+		app.mWidgetManager->mDownButtons = savedDownButtons;
+	}
 }
 
 void MutatorTerrainFullPoolWaterwayAcidRainSnow(LawnApp& app)
@@ -8425,6 +8738,8 @@ int main(int argc, char** argv)
 		testApp.mAugmentTestActive = savedActive;
 		std::puts("HoverCollectOverlayAndStageClearRegression passed");
 	}
+	LawnWeatherHudAndSpectateClosureTest(*app);
+	std::puts("LawnWeatherHudAndSpectateClosureTest passed");
 	Sexy::IMAGE_SEEDBANK = nullptr;
 	app.reset();
 	gLawnApp = nullptr;

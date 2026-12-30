@@ -1,4 +1,5 @@
 #include "WeatherOverlaySystem.h"
+#include "LawnWeatherHud.h"
 #include "SpectatorFramePipeline.h"
 #include "ActiveGameConfig.h"
 #include "BossActionRules.h"
@@ -8626,6 +8627,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 		app.StopSpectatorBattleSamples();
 	}
 	state.spectator.incompatiblePeers.erase(member->id);
+	LawnWeatherHud::ClearAllInteraction();
 	state.RequestSpectatorTarget(seat, member->id, SDL_GetTicks());
 	app.SyncSpectatorAudio(state.IsSpectateViewActive() ? seat : 0, false);
 }
@@ -8633,6 +8635,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 void RelayClient::ExitSpectate(LawnApp& app)
 {
 	if (SpectatorTarget()) Chat::Close(app);
+	LawnWeatherHud::ClearAllInteraction();
 	if (mState->room.coopRole == RelayCoop::Role::P2 && mState->spectator.pendingTarget)
 		app.StopSpectatorBattleSamples();
 	mState->RequestSpectatorTarget(0, 0, SDL_GetTicks());
@@ -8765,6 +8768,107 @@ BackgroundType RelayClient::SyncV2SpectatorScene() const
 {
 	return HasSyncV2SpectatorView() ? mState->spectator.syncV2Replica.Seat(
 		static_cast<uint8_t>(mState->spectator.pendingTarget - 1)).SceneBackground() : BACKGROUND_1_DAY;
+}
+
+std::optional<WeatherOverlaySystem::Kind> RelayClient::SyncV2SpectatorWeather() const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (!mState->HasSyncV2SpectatorView())
+		return std::nullopt;
+	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	return mState->spectator.syncV2Replica.Seat(seatIdx).SyncedWeather();
+}
+
+bool RelayClient::SyncV2SpectatorFrozenPool() const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (!mState->HasSyncV2SpectatorView())
+		return false;
+	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	return mState->spectator.syncV2Replica.Seat(seatIdx).SyncedFrozenPool();
+}
+
+bool RelayClient::ResolveSpectatorWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const
+{
+	bool hasLegacyTerrain = false;
+	uint8_t legacyWeatherKind = 0;
+	bool legacyFrozen = false;
+	{
+		const std::lock_guard lock(mState->mSpectateMutex);
+		if (mState->HasSyncV2SpectatorView())
+		{
+			const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+			const auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
+			if (const auto synced = rep.SyncedWeather())
+			{
+				outKind = *synced;
+				outFrozenPool = rep.SyncedFrozenPool();
+				return true;
+			}
+			if (rep.HasValidState() && rep.EnvHud().terrain)
+			{
+				hasLegacyTerrain = true;
+				legacyWeatherKind = rep.EnvHud().terrain->weather_kind;
+				legacyFrozen = rep.SyncedFrozenPool();
+			}
+		}
+	}
+	if (mState->room.hasStage)
+	{
+		const auto& stage = mState->room.stage;
+		outKind = WeatherOverlaySystem::Decode(stage.weather);
+		outFrozenPool = WeatherOverlaySystem::Snow(outKind) &&
+			(stage.map == StageMap::Pool || stage.map == StageMap::Fog ||
+				stage.activeMutatorId == "full_pool");
+		return true;
+	}
+	if (hasLegacyTerrain)
+	{
+		outKind = (legacyWeatherKind & RelaySyncV2::WeatherFog) ? WeatherOverlaySystem::Kind::Fog
+			: (legacyWeatherKind & RelaySyncV2::WeatherAcidRain) ? WeatherOverlaySystem::Kind::AcidRain
+			: WeatherOverlaySystem::Kind::Clear;
+		outFrozenPool = legacyFrozen;
+		return true;
+	}
+	return false;
+}
+
+bool RelayClient::ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const
+{
+	{
+		const std::lock_guard lock(mState->mSpectateMutex);
+		if (mState->coop.battle.HasValidState())
+		{
+			if (const auto synced = mState->coop.battle.SyncedWeather())
+			{
+				outKind = *synced;
+				outFrozenPool = mState->coop.battle.SyncedFrozenPool();
+				return true;
+			}
+		}
+	}
+	if (mState->room.hasStage)
+	{
+		const auto& stage = mState->room.stage;
+		outKind = WeatherOverlaySystem::Decode(stage.weather);
+		outFrozenPool = WeatherOverlaySystem::Snow(outKind) &&
+			(stage.map == StageMap::Pool || stage.map == StageMap::Fog ||
+				stage.activeMutatorId == "full_pool");
+		return true;
+	}
+	return false;
+}
+
+RelayClient::SpectatorTopHudInfo RelayClient::SyncV2SpectatorTopHudInfo() const
+{
+	const std::lock_guard lock(mState->mSpectateMutex);
+	if (!mState->HasSyncV2SpectatorView())
+		return {};
+	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+	const auto& env = mState->spectator.syncV2Replica.Seat(seatIdx).EnvHud();
+	if (!env.slots)
+		return {};
+	return {env.slots->slot_count, env.slots->tools, true};
 }
 
 void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard)

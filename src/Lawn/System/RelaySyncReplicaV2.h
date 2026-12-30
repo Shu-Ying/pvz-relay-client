@@ -32,6 +32,7 @@ struct ZombieHelmVisual;
 
 namespace BattleHud { struct ElementReadout; }
 namespace LawnEnvironment { struct LightSource; }
+namespace WeatherOverlaySystem { enum class Kind : uint8_t; }
 namespace Sexy { class Graphics; class Color; }
 
 namespace RelaySyncV2
@@ -356,6 +357,8 @@ public:
 	uint32_t LastBoardTick() const { return mLastBoardTick; }
 	uint64_t LastFrameReceivedMs() const { return mLastFrameReceivedMs; }
 	BackgroundType SceneBackground() const;
+	std::optional<WeatherOverlaySystem::Kind> SyncedWeather() const;
+	bool SyncedFrozenPool() const;
 	uint8_t MowerMask() const { return mMowerMask; }
 	const EnvHudSection& EnvHud() const { return mEnvHud; }
 	const CoopExtSection& CoopExt() const { return mCoopExt; }

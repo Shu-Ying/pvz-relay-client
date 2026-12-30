@@ -1,5 +1,6 @@
 #include "Lawn/System/PoolSurface.h"
 #include "Lawn/System/WeatherOverlaySystem.h"
+#include "Lawn/System/LawnWeatherHud.h"
 #include "Lawn/System/PlantElements.h"
 #include "Lawn/System/ElectricDamage.h"
 #include "Lawn/System/Explorer.h"
@@ -156,4 +157,131 @@ int main()
 	std::vector<uint32_t> emptyBuf(4, 0xFFFFFFFFu);
 	FeatherLandFrostPixels(nullptr, 512, 256);
 	FeatherLandFrostPixels(emptyBuf.data(), 0, 0);
+
+	// LawnWeatherHud SSOT geometry assertions across 4:3 and 16:9 (normal, 11-slot, Glove, 2P Coop, Observer, Zomboss).
+	auto verifyScenario = [](const LawnWeatherHud::LayoutInput& in, int cardW, int cardH) {
+		const auto res = LawnWeatherHud::ComputeBadgeLayout(in);
+		assert(res.valid);
+		const Sexy::Rect& b = res.badgeRect;
+		assert(b.mWidth >= 34 && b.mHeight >= 24);
+		const int visLeft = std::max(in.viewport.mX, in.safe.mX);
+		const int visRight = std::min(in.viewport.mX + in.viewport.mWidth, in.safe.mX + in.safe.mWidth);
+		const int visTop = std::max(in.viewport.mY, in.safe.mY);
+		const int visBottom = std::min(in.viewport.mY + in.viewport.mHeight, in.safe.mY + in.safe.mHeight);
+		assert(b.mX >= visLeft && b.mX + b.mWidth <= visRight);
+		assert(b.mY >= visTop && b.mY + b.mHeight <= visBottom);
+		assert(!LawnWeatherHud::RectsOverlap(b, LawnWeatherHud::PlantableLawnCoreRect(in.hasPool)));
+		for (int i = 0; i < in.obstacleCount; ++i)
+			assert(!LawnWeatherHud::RectsOverlap(b, in.obstacles[static_cast<size_t>(i)]));
+
+		const Sexy::Rect tip = LawnWeatherHud::ComputeTooltipRect(b, in.viewport, in.safe, cardW, cardH);
+		assert(tip.mWidth >= 120 && tip.mHeight >= 48);
+		assert(tip.mX >= visLeft && tip.mX + tip.mWidth <= visRight);
+		assert(tip.mY >= visTop && tip.mY + tip.mHeight <= visBottom);
+		assert(!LawnWeatherHud::RectsOverlap(b, tip));
+	};
+
+	const Sexy::Rect vp43(0, 0, 800, 600);
+	const Sexy::Rect vp169(-133, 0, 1066, 600);
+	const Sexy::Rect safe169Notch(-85, 0, 970, 600);
+
+	// 1) 4:3 1P 10-slot (no glove) + Menu + Augments + Chat + Progress
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp43; in.safe = vp43; in.rightAnchorX = 798; in.topBelowY = 42; in.preferredWidth = 84;
+		in.AddObstacle({10, 0, 599, 87});   // 10-slot SeedBank
+		in.AddObstacle({609, 0, 70, 72});   // Shovel
+		in.AddObstacle({681, -10, 117, 46}); // Menu
+		in.AddObstacle({694, 76, 104, 46});  // Augments
+		in.AddObstacle({10, 542, 48, 48});   // Chat
+		in.AddObstacle({600, 568, 200, 32}); // Progress
+		verifyScenario(in, 300, 96);
+	}
+	// 2) 4:3 1P 11-slot Universal Pocket + Glove + pushed Menu/Augments + Zomboss + 3 Avatars
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp43; in.safe = vp43; in.rightAnchorX = 798; in.topBelowY = 42; in.preferredWidth = 92;
+		in.AddObstacle({10, 0, 650, 87});    // 11-slot SeedBank
+		in.AddObstacle({660, 0, 70, 72});    // Shovel
+		in.AddObstacle({730, 0, 70, 72});    // Super Glove
+		in.AddObstacle({681, 76, 117, 46});  // Menu pushed down
+		in.AddObstacle({694, 128, 104, 46}); // Augments pushed down
+		in.AddObstacle({755, 110, 45, 452}); // Zomboss vertical bar
+		in.AddObstacle({6, 110, 34, 34});    // Avatar 1
+		in.AddObstacle({6, 152, 34, 34});    // Avatar 2
+		in.AddObstacle({6, 194, 34, 34});    // Avatar 3
+		in.AddObstacle({10, 542, 48, 48});   // Chat
+		in.AddObstacle({600, 568, 200, 32}); // Progress
+		verifyScenario(in, 320, 110);
+	}
+	// 3) 4:3 2P Coop dual top bar (End=718) + Menu + Augments + English long label (104px)
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp43; in.safe = vp43; in.rightAnchorX = 798; in.topBelowY = 42; in.preferredWidth = 104;
+		in.AddObstacle({12, 0, 706, 87});    // Dual top bar up to X=718
+		in.AddObstacle({730, -10, 68, 46});  // 2P Menu
+		in.AddObstacle({694, 76, 104, 46});  // Augments
+		in.AddObstacle({10, 542, 48, 48});   // Chat
+		in.AddObstacle({600, 550, 200, 50}); // Progress
+		verifyScenario(in, 300, 96);
+	}
+	// 4) 16:9 widescreen (with mobile notch safe inset) 1P 11-slot + Glove + Menu + Augments + Test + Zomboss
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp169; in.safe = safe169Notch; in.rightAnchorX = 917; in.topBelowY = 42; in.preferredWidth = 96;
+		in.AddObstacle({-90, 0, 650, 87});   // 11-slot shifted
+		in.AddObstacle({560, 0, 70, 72});    // Shovel
+		in.AddObstacle({630, 0, 70, 72});    // Glove
+		in.AddObstacle({800, -10, 117, 46}); // Menu
+		in.AddObstacle({813, 76, 104, 46});  // Augments
+		in.AddObstacle({813, 128, 104, 46}); // Test
+		in.AddObstacle({755, 110, 45, 452}); // Zomboss
+		verifyScenario(in, 320, 110);
+	}
+	// 5) 4:3 & 16:9 Out-of-room /spectate Observer (Leave Room Y=8..46, StatusBar Y=90..120)
+	for (const auto& [vp, safe, rightX] : {
+		std::tuple{vp43, vp43, 784},
+		std::tuple{vp169, safe169Notch, 869}})
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 50; in.preferredWidth = 84;
+		in.AddObstacle({10, 0, 599, 87});
+		in.AddObstacle({609, 0, 70, 72});
+		in.AddObstacle({rightX - 124, 8, 124, 38}); // Leave Room
+		in.AddObstacle({120, 90, 432, 30});          // Status bar
+		in.AddObstacle({600, 568, 200, 32});
+		verifyScenario(in, 300, 96);
+	}
+	// 6) 4:3 & 16:9 Score mode with bottom collapsible tomb dock + tab (Y=536..600)
+	for (const auto& [vp, safe, rightX, shift] : {
+		std::tuple{vp43, vp43, 798, 0},
+		std::tuple{vp169, safe169Notch, 917, -100}})
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 42; in.preferredWidth = 92;
+		in.AddObstacle({10 + shift, 0, 650, 87});
+		in.AddObstacle({660 + shift, 0, 70, 72});
+		in.AddObstacle({730 + shift, 0, 70, 72});
+		in.AddObstacle({rightX - 117, shift == 0 ? 76 : -10, 117, 46});
+		in.AddObstacle({rightX - 104, shift == 0 ? 128 : 76, 104, 46});
+		in.AddObstacle({210, 536, 380, 64}); // Score collapsible tomb dock + tab
+		in.AddObstacle({10, 542, 48, 48});
+		verifyScenario(in, 320, 110);
+	}
+	// 7) 4:3 & 16:9 In-room Spectate (Watching banner + Gift + Return + bottom Gift Bank)
+	for (const auto& [vp, safe, rightX] : {
+		std::tuple{vp43, vp43, 798},
+		std::tuple{vp169, safe169Notch, 917}})
+	{
+		LawnWeatherHud::LayoutInput in{};
+		in.viewport = vp; in.safe = safe; in.rightAnchorX = rightX; in.topBelowY = 42; in.preferredWidth = 88;
+		in.AddObstacle({10, 0, 599, 87});
+		in.AddObstacle({120, 89, 432, 30});          // Watching banner
+		in.AddObstacle({rightX - 104, 76, 104, 46}); // Augments
+		in.AddObstacle({rightX - 222, 76, 112, 64}); // Gift
+		in.AddObstacle({650, 535, 138, 46});         // Return
+		in.AddObstacle({180, 508, 390, 87});         // Bottom Gift Bank
+		in.AddObstacle({10, 542, 48, 48});
+		verifyScenario(in, 300, 96);
+	}
 }

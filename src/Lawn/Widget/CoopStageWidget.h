@@ -82,6 +82,7 @@ public:
 	void KeyDown(Sexy::KeyCode theKey, bool theIsRepeat) override;
 	void CancelTrackDrag();
 	void MouseLeave() override;
+	void LostFocus() override;
 	bool SendCoopImitaterChoice(SeedType theImitaterType);
 	static int CoopP2GiftBaseCost(const RelayCoop::DualHudState& hud, const RelayCoop::SlotState& slot);
 	static Sexy::Rect ComputeCoopSpectatorGiftButtonRect(const Sexy::Rect& viewport, const Sexy::Rect& safe,
