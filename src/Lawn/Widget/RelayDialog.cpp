@@ -331,7 +331,7 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 		const int pillW = std::min(maxPillW, std::max(s(120), textW + padW));
 		const int pillH = std::max(20, s(24));
 		out.statusPill = {contentLeft + (contentWidth - pillW) / 2, y, pillW, pillH};
-		y = out.statusPill.Bottom() + std::max(8, s(12));
+		y = out.statusPill.Bottom() + std::max(6, s(10));
 	}
 	else
 	{
@@ -341,7 +341,7 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 	const int fieldH = std::max(26, s(FieldHeight));
 	const int labelW = s(76);
 	const int labelGap = std::max(4, s(6));
-	const int rowGap = std::max(6, s(10));
+	const int rowGap = std::max(5, s(8));
 	const int ctrlX = contentLeft + labelW;
 	const int ctrlW = std::max(120, contentWidth - labelW);
 
@@ -405,15 +405,15 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 	y += spectateRowH;
 
 #ifdef PVZ_RELAY_ONLINE
-	if (ShowCloudSaveControls())
+	if (HasCloudSaveSection())
 	{
-		y += std::max(8, s(12));
+		y += std::max(6, s(10));
 		if (HasCloudSaveBound())
 		{
 			// State A: Secondary panel with toggle row + 3 horizontal cards
-			const int pad = std::max(8, s(12));
+			const int pad = std::max(6, s(10));
 			const int headerH = std::max(20, s(24));
-			const int headerGap = std::max(6, s(10));
+			const int headerGap = std::max(5, s(8));
 			const int cardH = std::max(66, s(82));
 			const int cardGap = std::max(6, s(10));
 			const int panelH = pad + headerH + headerGap + cardH + pad;
@@ -456,12 +456,13 @@ RelayDialog::FormLayout RelayDialog::ComputeFormLayout(int contentLeft, int cont
 	}
 #endif
 
-	out.statusY = y + std::max(6, s(8));
+	out.statusY = y + std::max(4, s(6));
 	const int statusLineH = std::max(15, s(18));
 	const int warningH = UsesPlaintextRoomConnection()
 		? (HasPlaintextServerPassword() ? (statusLineH * 2 + 2) : (statusLineH + 2)) : 0;
-	const int errH = mStatus.empty() ? 0 : std::max(18, s(22));
-	out.totalHeight = (out.statusY - contentTop) + warningH + errH + std::max(8, s(10));
+	// Permanently reserve a single status/error row in config mode so status updates never resize the dialog.
+	const int errH = std::max(18, s(20));
+	out.totalHeight = (out.statusY - contentTop) + warningH + errH + std::max(4, s(6));
 	return out;
 }
 
@@ -700,10 +701,24 @@ void RelayDialog::Draw(Graphics* g)
 				bodyFont, RelaySlateUi::Colors::TextSecondary, layout.spectateHint, DS_ALIGN_LEFT);
 		}
 
-		// Cloud Save section (3 states)
+		// Cloud Save section (Race active states or Score in-place disabled state)
 #ifdef PVZ_RELAY_ONLINE
-		if (ShowCloudSaveControls() && !layout.cloudPanel.Empty())
+		if (HasCloudSaveSection() && !layout.cloudPanel.Empty())
 		{
+			if (!ShowCloudSaveControls())
+			{
+				RelaySlateUi::DrawClosedBeveledBox(g, layout.cloudPanel, 2,
+					RelaySlateUi::Colors::DisabledBg, RelaySlateUi::Colors::DisabledBorder, 1, true);
+				const int disabledPad = std::max(8, s(12));
+				RelaySlateUi::DrawTextClipped(g,
+					mApp->GetString("RELAY_MODE_SCORE_CLOUD_DISABLED", "Cloud save is unavailable in Score Mode."),
+					bodyFont, RelaySlateUi::Colors::DisabledText,
+					{layout.cloudPanel.x + disabledPad, layout.cloudPanel.y,
+						std::max(1, layout.cloudPanel.w - disabledPad * 2), layout.cloudPanel.h},
+					DS_ALIGN_CENTER);
+			}
+			else
+			{
 			RelaySlateUi::DrawSecondaryPanel(g, layout.cloudPanel, false);
 			if (HasCloudSaveBound())
 			{
@@ -801,6 +816,7 @@ void RelayDialog::Draw(Graphics* g)
 				RelaySlateUi::DrawSlateButton(g, layout.cloudBindButton,
 					mApp->GetString("RELAY_CLOUD_BIND_BTN", "Bind"),
 					true, layout.cloudBindButton.Contains(mx, my), true, bodyFont);
+			}
 			}
 		}
 #endif
@@ -1034,103 +1050,122 @@ void RelayDialog::ButtonDepress(int theId)
 
 void RelayDialog::MouseDown(int x, int y, int theClickCount)
 {
-	LawnDialog::MouseDown(x, y, theClickCount);
-	if (mRegisteringRoom || !IsConfigMode())
-		return;
-
-	const auto layout = ComputeCurrentFormLayout();
-
-	const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
-	if (modeEditable && (layout.modeSwitcher.leftBtn.Contains(x, y) || layout.modeSwitcher.rightBtn.Contains(x, y)))
+	if (!mRegisteringRoom && IsConfigMode())
 	{
-		mGameMode = (mGameMode == RelayClient::GameMode::Score)
-			? RelayClient::GameMode::Race
-			: RelayClient::GameMode::Score;
+		const auto layout = ComputeCurrentFormLayout();
+
+		const bool modeEditable = (mMode == Mode::CreateLan || mMode == Mode::CreateOnline);
+		if (layout.modeSwitcher.frame.Contains(x, y))
+		{
+			if (modeEditable && (layout.modeSwitcher.leftBtn.Contains(x, y) || layout.modeSwitcher.rightBtn.Contains(x, y)))
+			{
+				mGameMode = (mGameMode == RelayClient::GameMode::Score)
+					? RelayClient::GameMode::Race
+					: RelayClient::GameMode::Score;
 #ifdef PVZ_RELAY_ONLINE
-		if (mGameMode == RelayClient::GameMode::Score)
-			mEnableCloudSave = false;
+				if (mGameMode == RelayClient::GameMode::Score)
+					mEnableCloudSave = false;
 #endif
-		RecalcDialogSize();
-		MarkDirty();
-		return;
-	}
+				MarkDirty();
+			}
+			return;
+		}
 
-	const bool capDiffEnabled = !(mMode == Mode::Settings && mCloudResumeLocked);
-	const bool diffEnabled = capDiffEnabled && mGameMode != RelayClient::GameMode::Score;
-	if (capDiffEnabled)
-	{
-		if (layout.capacitySwitcher.leftBtn.Contains(x, y) && mCapacity > 1)
+		const bool capDiffEnabled = !(mMode == Mode::Settings && mCloudResumeLocked);
+		const bool diffEnabled = capDiffEnabled && mGameMode != RelayClient::GameMode::Score;
+		if (layout.capacitySwitcher.frame.Contains(x, y))
 		{
-			--mCapacity;
-			MarkDirty();
+			if (capDiffEnabled)
+			{
+				if (layout.capacitySwitcher.leftBtn.Contains(x, y) && mCapacity > 1)
+				{
+					--mCapacity;
+					MarkDirty();
+				}
+				else if (layout.capacitySwitcher.rightBtn.Contains(x, y) && mCapacity < 4)
+				{
+					++mCapacity;
+					MarkDirty();
+				}
+			}
 			return;
 		}
-		if (layout.capacitySwitcher.rightBtn.Contains(x, y) && mCapacity < 4)
+		if (layout.difficultySwitcher.frame.Contains(x, y))
 		{
-			++mCapacity;
-			MarkDirty();
+			if (diffEnabled)
+			{
+				if (layout.difficultySwitcher.leftBtn.Contains(x, y) && mDifficulty > 0)
+				{
+					--mDifficulty;
+					MarkDirty();
+				}
+				else if (layout.difficultySwitcher.rightBtn.Contains(x, y) && mDifficulty < 3)
+				{
+					++mDifficulty;
+					MarkDirty();
+				}
+			}
 			return;
 		}
-		if (diffEnabled && layout.difficultySwitcher.leftBtn.Contains(x, y) && mDifficulty > 0)
-		{
-			--mDifficulty;
-			MarkDirty();
-			return;
-		}
-		if (diffEnabled && layout.difficultySwitcher.rightBtn.Contains(x, y) && mDifficulty < 3)
-		{
-			++mDifficulty;
-			MarkDirty();
-			return;
-		}
-	}
 
-	if (layout.spectateCheckHit.Contains(x, y))
-	{
-		mAllowSpectate = !mAllowSpectate;
-		MarkDirty();
-		return;
-	}
+		if (layout.spectateCheckHit.Contains(x, y))
+		{
+			mAllowSpectate = !mAllowSpectate;
+			MarkDirty();
+			return;
+		}
 
 #ifdef PVZ_RELAY_ONLINE
-	if (ShowCloudSaveControls())
-	{
-		if (HasCloudSaveBound())
+		if (HasCloudSaveSection() && layout.cloudPanel.Contains(x, y))
 		{
-			if (layout.cloudCheckHit.Contains(x, y))
+			if (ShowCloudSaveControls())
 			{
-				mEnableCloudSave = !mEnableCloudSave;
-				if (mEnableCloudSave && !mCloudAuthResult)
-					RefreshCloudSlots();
-				MarkDirty();
-				return;
-			}
-			if (mEnableCloudSave)
-			{
-				for (int i = 0; i < 3; ++i)
+				if (HasCloudSaveBound())
 				{
-					if (layout.cloudSlotCards[i].Contains(x, y))
+					if (layout.cloudCheckHit.Contains(x, y))
 					{
-						mSelectedCloudSlot = i + 1;
+						mEnableCloudSave = !mEnableCloudSave;
+						if (mEnableCloudSave && !mCloudAuthResult)
+							RefreshCloudSlots();
 						MarkDirty();
 						return;
 					}
+					if (mEnableCloudSave)
+					{
+						for (int i = 0; i < 3; ++i)
+						{
+							if (layout.cloudSlotCards[i].Contains(x, y))
+							{
+								mSelectedCloudSlot = i + 1;
+								MarkDirty();
+								return;
+							}
+						}
+					}
+				}
+				else if (layout.cloudBindButton.Contains(x, y))
+				{
+					OpenCloudKeyDialog();
+					return;
 				}
 			}
-		}
-		else if (layout.cloudBindButton.Contains(x, y))
-		{
-			OpenCloudKeyDialog();
 			return;
 		}
-	}
 #endif
+	}
+
+	LawnDialog::MouseDown(x, y, theClickCount);
 }
 
 #ifdef PVZ_RELAY_ONLINE
+bool RelayDialog::HasCloudSaveSection() const
+{
+	return mMode == Mode::CreateOnline && mOnlineCloudSaveAvailable;
+}
+
 bool RelayDialog::ShowCloudSaveControls() const
 {
-	return mMode == Mode::CreateOnline && mOnlineCloudSaveAvailable && mGameMode != RelayClient::GameMode::Score;
+	return HasCloudSaveSection() && mGameMode != RelayClient::GameMode::Score;
 }
 
 bool RelayDialog::HasCloudSaveBound() const
@@ -1229,10 +1264,7 @@ void RelayDialog::RegistrationFailed(std::string theError)
 
 void RelayDialog::ShowError(std::string theText, Field theField)
 {
-	const bool hadStatus = !mStatus.empty();
 	mStatus = std::move(theText);
-	if (IsConfigMode() && hadStatus != !mStatus.empty())
-		RecalcDialogSize();
 	if (theField < FieldCount && mFields[theField] && mFields[theField]->mVisible && mWidgetManager)
 		mWidgetManager->SetFocus(mFields[theField].get());
 	MarkDirty();
