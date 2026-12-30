@@ -547,13 +547,22 @@ std::string RelayPerkAlmanacDescription(LawnApp* theApp, const RelayPerkDefiniti
 	{
 		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
 		constexpr const char* kFallback =
-			"Applies to: Cabbage-pult, Kernel-pult, Melon-pult, Winter Melon (excludes Cob Cannon). "
-			"1) Attack Speed: Lobber family gains +{0}% attack speed. "
-			"2) Uncapped Barrage: Every {1} attacks triggers Barrage, lobbing 1 extra projectile per {2}% bonus attack speed (floored, uncapped); extra lobs deal {3}% damage and {4}% control/element buildup. "
-			"3) Meteor Rain: Rolled once per Barrage, dropping {5} mini projectiles beside the target for {6}% base damage (no crits/chains), keeping same-row splash and {7}% control/element. "
-			"4) Chance & Pity: Starts at {8}% (+{9}% per extra {2}% speed); +{10}% per miss until triggered.";
+			"Lobbers gain +{0}% attack speed. Every {1} attacks triggers Barrage, launching 1 extra matching projectile per +{2}% bonus attack speed for {3}% damage and {4}% control/element effect.\n"
+			"During Barrage, Meteor Rain can trigger once, dropping {5} mini projectiles flanking the target for {6}% damage and {7}% control/element effect each.";
 		const auto aText = theApp->GetString("RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_ALMANAC", kFallback);
-		const std::string_view aFormat = aText.find("{10}") != std::string::npos
+		const bool aHasAlmanacFields =
+			aText.find("{0}") != std::string::npos &&
+			aText.find("{1}") != std::string::npos &&
+			aText.find("{2}") != std::string::npos &&
+			aText.find("{3}") != std::string::npos &&
+			aText.find("{4}") != std::string::npos &&
+			aText.find("{5}") != std::string::npos &&
+			aText.find("{6}") != std::string::npos &&
+			aText.find("{7}") != std::string::npos &&
+			aText.find("{8}") == std::string::npos &&
+			aText.find("{9}") == std::string::npos &&
+			aText.find("{10}") == std::string::npos;
+		const std::string_view aFormat = aHasAlmanacFields
 			? std::string_view(aText) : std::string_view(kFallback);
 		return std::vformat(aFormat, std::make_format_args(
 			r.attackSpeedBonusPercent,
@@ -563,10 +572,7 @@ std::string RelayPerkAlmanacDescription(LawnApp* theApp, const RelayPerkDefiniti
 			r.barrageControlAndElementPercent,
 			r.meteorDropCount,
 			r.meteorDamagePercent,
-			r.meteorControlAndElementPercent,
-			r.meteorBaseChancePercent,
-			r.meteorBaseChanceStepPer50SpeedPercent,
-			r.meteorMissBonusPercent));
+			r.meteorControlAndElementPercent));
 	}
 	return RelayPerkDescription(theApp, thePerk, theQuality);
 }

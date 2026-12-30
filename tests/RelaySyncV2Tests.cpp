@@ -9439,7 +9439,11 @@ int main(int argc, char** argv)
 		CHECK(peaDesc.find("1.4 格") != std::string::npos && peaDesc.find("像素") == std::string::npos && peaDesc.find("Pea crit") == std::string::npos);
 		CHECK(sporeDesc.find("2.1 格") != std::string::npos && sporeDesc.find("像素") == std::string::npos && sporeDesc.find("Mushroom crit") == std::string::npos);
 		CHECK(meteorShort.find("投手攻速 +") != std::string::npos && meteorShort.find("小弹") != std::string::npos && meteorShort.find("Lobber") == std::string::npos);
-		CHECK(meteorAlmanac.find("适用卷心菜") != std::string::npos && meteorAlmanac.find("保底 +") != std::string::npos && meteorAlmanac.find("Applies to") == std::string::npos);
+		CHECK(meteorAlmanac.find("每第 3 次攻击触发连射") != std::string::npos &&
+			meteorAlmanac.find("降下 2 颗小弹") != std::string::npos &&
+			meteorAlmanac.find("各造成 30% 伤害与 50% 控场/元素效果") != std::string::npos &&
+			meteorAlmanac.find("Lobbers gain") == std::string::npos &&
+			meteorAlmanac.find("Applies to") == std::string::npos);
 
 		const auto peaLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), peaBarrage);
 		const auto sporeLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), sporeBurst);
