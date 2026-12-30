@@ -47,6 +47,7 @@
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/SaveGame.h"
 #include "FileSystem.h"
 #include <chrono>
 #include <filesystem>
@@ -281,6 +282,11 @@ struct PipelineRegression
 
 struct EncoderRegression
 {
+	static void EnforceBudget(RelaySyncEncoderV2& enc, bool isIFrame, SyncFramePayloadV2& out)
+	{
+		enc.EnforcePayloadBudget(isIFrame, out);
+	}
+
 	static void SandstormTier5b()
 	{
 		RelaySyncEncoderV2 encoder;
@@ -8661,11 +8667,16 @@ int main(int argc, char** argv)
 			return out;
 		};
 
-		auto l10nApp = std::make_unique<LawnApp>();
 		struct RestoreGuard
 		{
-			~RestoreGuard() { ActiveGameConfig::Reset(); }
-		} restore{};
+			Sexy::SexyAppBase* prev;
+			~RestoreGuard()
+			{
+				ActiveGameConfig::Reset();
+				Sexy::gSexyAppBase = prev;
+			}
+		} restore{Sexy::gSexyAppBase};
+		auto l10nApp = std::make_unique<LawnApp>();
 
 		l10nApp->mStringProperties = parseFlatStringJson(readTextFile("../../config/relay-zh-CN.json"));
 		CHECK(!l10nApp->mStringProperties.empty());
@@ -8747,6 +8758,444 @@ int main(int argc, char** argv)
 		std::printf("L10N_SAMPLE ALMANAC_HEX_P_METEOR_BARRAGE_2: %s\n", meteorLive.size() > 1 ? meteorLive[1].c_str() : "");
 		std::printf("L10N_SAMPLE ALMANAC_HEX_ENEMY_JACK_PARAMS: %s\n", jackLive.c_str());
 		std::puts("L10nUnitsAndFormatRegression passed");
+	}
+	// Batch 2 pre-release review regression suite (A-01..A-15, B-03, B-12, B-13).
+	{
+		struct Batch2AppCleanup
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			bool disposeFoley = false;
+			~Batch2AppCleanup()
+			{
+				ActiveGameConfig::Reset();
+				if (disposeFoley && gFoleyParamArray)
+					PvzpFoleyDispose();
+				Sexy::IMAGE_SEEDBANK = nullptr;
+				gLawnApp = prevLawn;
+				Sexy::gSexyAppBase = prevSexy;
+			}
+		} batch2Cleanup{Sexy::gSexyAppBase, gLawnApp};
+
+		auto localApp = std::make_unique<LawnApp>();
+		if (!gFoleyParamArray)
+		{
+			PvzpFoleyInitialize(gLawnFoleyParamArray, static_cast<int>(FoleyType::NUM_FOLEY));
+			batch2Cleanup.disposeFoley = true;
+		}
+		LawnApp& testApp = *localApp;
+		gLawnApp = &testApp;
+		Sexy::Image batch2SeedBank{};
+		Sexy::IMAGE_SEEDBANK = &batch2SeedBank;
+		PlayerInfo batch2Player{};
+		testApp.mPlayerInfo = &batch2Player;
+		testApp.mGameScene = SCENE_PLAYING;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+		ScopedTestParticleDefs batch2Particles;
+		ScopedTestReanimDefs batch2Reanims;
+		ScopedHeadlessCombatFlags batch2Flags(testApp);
+
+		auto initBoard = [&](CaptureFixture& f) -> Board& {
+			Board& b = f.board;
+			testApp.mBoard = &b;
+			testApp.mMuteSoundsForCutscene = true;
+			b.mPaused = false;
+			b.mBackground = BackgroundType::BACKGROUND_1_DAY;
+			b.mChallenge = std::make_unique<Challenge>();
+			b.mChallenge->mApp = &testApp;
+			b.mChallenge->mBoard = &b;
+			for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+				for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+					b.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_GRASS;
+			for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+				b.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+			return b;
+		};
+		auto makePlant = [&](Board& b, SeedType seed, int col, int row, int8_t starOverride = -1) -> Plant& {
+			auto& p = *b.mPlants.DataArrayAlloc();
+			p.mBoard = &b;
+			p.mApp = &testApp;
+			p.mIsOnBoard = true;
+			p.mSeedType = seed;
+			p.mImitaterType = SEED_NONE;
+			p.mPlantCol = col;
+			p.mRow = p.mStartRow = row;
+			p.mX = b.GridToPixelX(col, row);
+			p.mY = b.GridToPixelY(col, row);
+			p.mWidth = p.mHeight = 80;
+			p.mPlantHealth = p.mPlantMaxHealth = 300;
+			p.mStarLevelOverride = starOverride;
+			p.mVisible = true;
+			p.mDead = false;
+			p.mSquished = false;
+			p.mIsAsleep = false;
+			p.mSubclass = SUBCLASS_SHOOTER;
+			p.mLaunchCounter = 0;
+			p.mLaunchRate = 300;
+			p.mShootingCounter = 0;
+			p.mDoSpecialCountdown = 0;
+			p.mFrame = 0;
+			p.mState = PlantState::STATE_NOTREADY;
+			p.mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+			p.mSupportingFlowerPot = PlantID::PLANTID_NULL;
+			p.mBodyReanimID = p.mHeadReanimID = p.mHeadReanimID2 = p.mHeadReanimID3 =
+				p.mBlinkReanimID = p.mLightReanimID = p.mSleepingReanimID = ReanimationID::REANIMATIONID_NULL;
+			return p;
+		};
+		auto makeZombie = [&](Board& b, ZombieType type, int col, int row, int hp) -> Zombie& {
+			auto& z = *b.mZombies.DataArrayAlloc();
+			z.mBoard = &b;
+			z.mApp = &testApp;
+			z.mZombieType = type;
+			z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+			z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			z.mRow = row;
+			z.mPosX = static_cast<float>(b.GridToPixelX(col, row));
+			z.mPosY = static_cast<float>(b.GridToPixelY(col, row) - 20);
+			z.mX = static_cast<int>(z.mPosX);
+			z.mY = static_cast<int>(z.mPosY);
+			z.mWidth = 100;
+			z.mHeight = 115;
+			z.mZombieRect = Sexy::Rect(36, 0, 42, 115);
+			z.mHasHead = z.mHasArm = true;
+			z.mDead = false;
+			z.mVisible = true;
+			z.mFromWave = 1;
+			z.mZombieFade = -1;
+			z.mScaleZombie = 1.0f;
+			z.mBodyHealth = z.mBodyMaxHealth = hp;
+			z.mHelmType = HELMTYPE_NONE;
+			z.mHelmHealth = z.mHelmMaxHealth = 0;
+			z.mShieldType = SHIELDTYPE_NONE;
+			z.mShieldHealth = z.mShieldMaxHealth = 0;
+			return z;
+		};
+
+		ActiveGameConfig::Reset();
+		// B-03: PERSONAL_CORRUPTIONS & HELD_AUGMENTS whitelisted to 65536 B.
+		CHECK(RelayClient::RoomLineLimit("PERSONAL_CORRUPTIONS 1 1 0 0 0 0 0 0 0 0 0 0") == 65536);
+		CHECK(RelayClient::RoomLineLimit("HELD_AUGMENTS 1 1 1:0:pea-rapid-fire") == 65536);
+		CHECK(RelayClient::RoomLineLimit("ROOM W 0 2 1") == 1024);
+
+		// B-13: Idle RelaySyncEncodePipelineV2::Reset(nullptr) is idempotent and does not bump mEpochId.
+		{
+			RelaySyncEncodePipelineV2 pipe;
+			pipe.Reset(nullptr);
+			const uint16_t epochAfterFirst = pipe.CurrentEpoch();
+			for (int i = 0; i < 20; ++i)
+				pipe.Reset(nullptr);
+			CHECK(pipe.CurrentEpoch() == epochAfterFirst);
+		}
+
+		// A-03: Zomboss is elite/giant, immune to acid rain, SEED_NONE env dmg excluded, Tomb Raiser elite reads config.
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			auto& boss = makeZombie(b, ZOMBIE_BOSS, 6, 2, 50000);
+			CHECK(boss.IsEliteOrGiant());
+			CHECK(!b.CanAcidRainHitZombie(&boss));
+
+			testApp.mAugmentTestActive = true;
+			const auto savedSetup = testApp.mAugmentTest;
+			testApp.mAugmentTest.runMode = AugmentTestRunMode::Race;
+			testApp.mAugmentTest.stage = AugmentTestStage::BossZomboss;
+			testApp.mAugmentTest.raceDifficulty = 1;
+			testApp.mAugmentTest.simPlayerCount = 1;
+			testApp.mAugmentTest.bossStartPhase = 1;
+			b.InitTestZomboss();
+			b.TriggerTestBossAction(1, false);
+			boss.mBossLastBend = b.mTestBoss.actionSeq;
+			const int localOwner = b.LocalPlantOwnerId();
+			boss.TakeBodyDamage(500, 0, SEED_NONE, localOwner);
+			b.TriggerTestFinish(false, false);
+			CHECK(!b.mTestRoom.resultRows.empty() && b.mTestRoom.resultRows[0].damage == 0);
+			b.CloseTestResult();
+			boss.TakeBodyDamage(500, 0, SEED_PEASHOOTER, localOwner);
+			b.TriggerTestFinish(false, false);
+			CHECK(!b.mTestRoom.resultRows.empty() && b.mTestRoom.resultRows[0].damage == 500);
+			b.CloseTestResult();
+			b.InitTestZomboss();
+			testApp.mAugmentTest = savedSetup;
+			testApp.mAugmentTestActive = false;
+
+			auto& tr = makeZombie(b, ZOMBIE_TOMB_RAISER, 6, 2, 500);
+			CHECK(!tr.IsEliteOrGiant());
+			CHECK(ActiveGameConfig::Set(R"({"waves":{"zombies":{"36":{"elite":true}}}})", "bbd3cf03fa3906b996d5fcd6192b7e31882b8cf4dbea041ac87bd295a53c7142"));
+			CHECK(tr.IsEliteOrGiant());
+			ActiveGameConfig::Reset();
+			b.mChallenge.reset();
+		}
+
+		// A-04: Pre-v4 legacy save header is safely rejected without crashing Board destruction.
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			const std::string legacyPath = (std::filesystem::temp_directory_path() / "pvz_batch2_legacy_save.dat").string();
+			{
+				std::ofstream out(legacyPath, std::ios::binary | std::ios::trunc);
+				const uint32_t hdr[3] = {0xBEEFDEADu, 12u, 0u};
+				out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
+			}
+			CHECK(!LawnLoadGame(&b, legacyPath));
+			std::error_code ec;
+			std::filesystem::remove(legacyPath, ec);
+			b.mChallenge.reset();
+			std::puts("Batch2 A-04 passed"); std::fflush(stdout);
+		}
+
+		// A-06 & A-07: High-speed 0* SplitPea front fire & 3* Repeater (pulseTripleShot) at mLaunchCounter==12.
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			testApp.mAugmentTestActive = true;
+			makeZombie(b, ZOMBIE_NORMAL, 6, 2, 5000);
+
+			// A-06: 0* SplitPea at high speed (mLaunchCounter <= 25) still fires front pea.
+			auto& sp = makePlant(b, SEED_SPLITPEA, 2, 2, 0);
+			sp.mLaunchRate = 20;
+			TestTimeline spBody(testApp, REANIM_SPLITPEA, "anim_idle", "anim_head_idle", "anim_shooting");
+			TestTimeline frontHead(testApp, REANIM_SPLITPEA, "anim_idle", "anim_head_idle", "anim_shooting");
+			TestTimeline backHead(testApp, REANIM_SPLITPEA, "anim_idle", "anim_splitpea_idle", "anim_splitpea_shooting");
+			spBody.definition.mFPS = frontHead.definition.mFPS = backHead.definition.mFPS = 12.0f;
+			sp.mBodyReanimID = testApp.ReanimationGetID(spBody.source);
+			sp.mHeadReanimID = testApp.ReanimationGetID(frontHead.source);
+			sp.mHeadReanimID2 = testApp.ReanimationGetID(backHead.source);
+			const int spPid = static_cast<int>(b.mPlants.DataArrayGetID(&sp));
+			for (int h = 0; h < 1200; ++h)
+				b.RecordTapDanceHit(spPid);
+			sp.mLaunchCounter = 1;
+			sp.mShootingCounter = 0;
+			sp.UpdateShooter();
+			CHECK(sp.mLaunchCounter <= 25);
+			CHECK(sp.mStarVolleyPending);
+			CHECK(sp.mShootingCounter >= 2);
+			const int projBefore = static_cast<int>(b.mProjectiles.mSize);
+			for (int t = 0; t < 30 && sp.mShootingCounter > 0; ++t)
+			{
+				sp.UpdateShooting();
+				frontHead.source->Update();
+				backHead.source->Update();
+			}
+			CHECK(static_cast<int>(b.mProjectiles.mSize) > projBefore);
+			CHECK(!sp.mStarVolleyPending);
+			std::puts("Batch2 A-06 passed"); std::fflush(stdout);
+
+			// A-07: 3* Repeater (pulseTripleShot) at mLaunchCounter == 12 extends mLaunchCounter so 3rd shot is not swallowed.
+			auto& rep = makePlant(b, SEED_REPEATER, 1, 2, 3);
+			rep.mLaunchRate = 12;
+			TestTimeline repBody(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+			TestTimeline repHead(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+			repBody.definition.mFPS = repHead.definition.mFPS = 12.0f;
+			rep.mBodyReanimID = testApp.ReanimationGetID(repBody.source);
+			rep.mHeadReanimID = testApp.ReanimationGetID(repHead.source);
+			const int repPid = static_cast<int>(b.mPlants.DataArrayGetID(&rep));
+			for (int h = 0; h < 1200; ++h)
+				b.RecordTapDanceHit(repPid);
+			rep.mAttackCount = 1;
+			rep.mLaunchCounter = 1;
+			rep.mShootingCounter = 0;
+			rep.UpdateShooter();
+			CHECK(rep.mBurstShotsRemaining == 2);
+			CHECK(rep.mLaunchCounter >= rep.mBurstSubCountdown + (rep.mBurstShotsRemaining - 1) * rep.mBurstSubInterval + 2);
+
+			b.FreeAllProjectiles();
+			testApp.mAugmentTestActive = false;
+			b.mChallenge.reset();
+			std::puts("Batch2 A-06/A-07 passed"); std::fflush(stdout);
+		}
+
+		// A-08: Post-CC-immunity active ice + HitIceTrap preserves mElement.IsValid().
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			testApp.mAugmentTestActive = true;
+			auto& z = makeZombie(b, ZOMBIE_NORMAL, 6, 2, 2000);
+			z.mElement.type = ElementType::Ice;
+			z.mElement.state = ElementState::Active;
+			z.mElement.gaugeBp = ZombieElementComponent::FullGauge;
+			z.mElement.ticks = 150;
+			z.mElement.triggerPlant = SEED_SNOWPEA;
+			z.mElement.frostbite = true;
+			z.mIceTrapCounter = 0;
+			CHECK(z.mElement.IsValid());
+			CHECK(z.HitIceTrap(20, 0, 1, 0, false, 0, 0, -1));
+			CHECK(z.mIceTrapCounter > 0);
+			CHECK(z.mElement.triggerPlant == SEED_ICESHROOM);
+			CHECK(!z.mElement.frostbite);
+			CHECK(z.mElement.IsValid());
+			testApp.mAugmentTestActive = false;
+			b.mChallenge.reset();
+			std::puts("Batch2 A-08 passed"); std::fflush(stdout);
+		}
+
+		// A-10: Plant::Squish() immediately clears SolarSage Reserved & MeteorShower pending barrage.
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			auto& sage = makePlant(b, SEED_SOLAR_SAGE, 3, 2);
+			const auto sageId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&sage));
+			auto& z = makeZombie(b, ZOMBIE_NORMAL, 5, 2, 500);
+			const auto zid = b.ZombieGetID(&z);
+			auto& st = SolarSageSideTable::boards[&b];
+			auto& cast = st.casts[sageId];
+			cast.elapsed = 1;
+			cast.fired = false;
+			cast.smite = false;
+			cast.count = 1;
+			cast.targets[0].id = zid;
+			CHECK(SolarSageSideTable::Reserved(st, zid));
+			MeteorShowerSideTable::GetOrCreatePlant(&b, sageId).pendingBarrageCount = 3;
+			sage.Squish(nullptr);
+			CHECK(sage.mSquished);
+			CHECK(!SolarSageSideTable::Reserved(st, zid));
+			CHECK(MeteorShowerSideTable::TryGetPlant(&b, sageId)->pendingBarrageCount == 0);
+			SolarSageSideTable::ClearBoard(&b);
+			MeteorShowerSideTable::ClearBoard(&b);
+			b.mChallenge.reset();
+			std::puts("Batch2 A-10 passed"); std::fflush(stdout);
+		}
+
+		// A-01, A-02, A-09, A-13: Snapdragon, SolarSage Bobsled/Bungee, and Kernel-Pult L2 butter retarget.
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initBoard(*fPtr);
+			testApp.mAugmentTestActive = true;
+
+			// A-02: SolarSage purifying Bobsled leader suppresses deathrattle on followers too.
+			auto& sage = makePlant(b, SEED_SOLAR_SAGE, 3, 2);
+			const auto sageId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&sage));
+			auto& leader = makeZombie(b, ZOMBIE_BOBSLED, 4, 2, 300);
+			auto& f0 = makeZombie(b, ZOMBIE_BOBSLED, 5, 2, 300);
+			auto& f1 = makeZombie(b, ZOMBIE_BOBSLED, 5, 2, 300);
+			auto& f2 = makeZombie(b, ZOMBIE_BOBSLED, 5, 2, 300);
+			leader.mFollowerZombieID[0] = b.ZombieGetID(&f0);
+			leader.mFollowerZombieID[1] = b.ZombieGetID(&f1);
+			leader.mFollowerZombieID[2] = b.ZombieGetID(&f2);
+			auto& st = SolarSageSideTable::boards[&b];
+			auto& cast = st.casts[sageId];
+			cast.elapsed = 100;
+			cast.rank = 1;
+			cast.smite = false;
+			cast.fired = false;
+			cast.count = 1;
+			cast.targets[0].id = b.ZombieGetID(&leader);
+			sage.UpdateSolarSage();
+			CHECK(leader.mEnemyHexDeathBurst);
+			CHECK(f0.mEnemyHexDeathBurst && f1.mEnemyHexDeathBurst && f2.mEnemyHexDeathBurst);
+			SolarSageSideTable::ClearBoard(&b);
+			std::puts("Batch2 A-02 passed"); std::fflush(stdout);
+
+			// A-01: UpdateSnapdragon re-fetches side-table cleanly after damage loop.
+			{
+				auto& snap = makePlant(b, SEED_SNAPDRAGON, 3, 2);
+				const auto snapId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&snap));
+				auto& stSnap = SnapdragonSideTable::GetOrCreate(&b, snapId);
+				stSnap.attackDuration = 10;
+				stSnap.attackElapsed = 4;
+				stSnap.attackFired = false;
+				makeZombie(b, ZOMBIE_NORMAL, 4, 2, 10);
+				snap.UpdateSnapdragon();
+				CHECK(SnapdragonSideTable::TryGet(&b, snapId) != nullptr);
+				SnapdragonSideTable::ClearBoard(&b);
+				std::puts("Batch2 A-01 passed"); std::fflush(stdout);
+			}
+
+			// A-13: Singleplayer SolarSage purifying grabbing Bungee releases grabbed plant via BungeeDropPlant.
+			{
+				testApp.mAugmentTestActive = false;
+				b.mNumWaves = 10;
+				b.mCurrentWave = 1;
+				auto& grabbed = makePlant(b, SEED_PEASHOOTER, 4, 1);
+				grabbed.mOnBungeeState = GETTING_GRABBED_BY_BUNGEE;
+				auto& bungee = makeZombie(b, ZOMBIE_BUNGEE, 4, 1, 500);
+				bungee.mDroppedLoot = true;
+				bungee.mZombiePhase = PHASE_BUNGEE_GRABBING;
+				bungee.mTargetCol = 4;
+				bungee.mTargetRow = 1;
+				bungee.mTargetPlantID = static_cast<PlantID>(b.mPlants.DataArrayGetID(&grabbed));
+				auto& spSage = makePlant(b, SEED_SOLAR_SAGE, 4, 1);
+				const auto spSageId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&spSage));
+				auto& spCast = SolarSageSideTable::boards[&b].casts[spSageId];
+				spCast.elapsed = 100;
+				spCast.rank = 1;
+				spCast.smite = false;
+				spCast.fired = false;
+				spCast.count = 1;
+				spCast.targets[0].id = b.ZombieGetID(&bungee);
+				spSage.UpdateSolarSage();
+				CHECK(grabbed.mOnBungeeState == NOT_ON_BUNGEE);
+				SolarSageSideTable::ClearBoard(&b);
+				std::puts("Batch2 A-13 passed"); std::fflush(stdout);
+			}
+
+			// A-09: L2 Kernel-Pult FlushResidualBarrage retargets butter when kernelUnits kills primary target.
+			{
+				testApp.mAugmentTestActive = true;
+				auto& kp = makePlant(b, SEED_KERNELPULT, 1, 3);
+				auto& z1 = makeZombie(b, ZOMBIE_NORMAL, 5, 3, 1);
+				auto& z2 = makeZombie(b, ZOMBIE_NORMAL, 6, 3, 500);
+				const auto kpId = static_cast<PlantID>(b.mPlants.DataArrayGetID(&kp));
+				auto& kpSt = MeteorShowerSideTable::GetOrCreatePlant(&b, kpId);
+				kpSt.pendingBarrageCount = 40;
+				while (static_cast<int>(b.mProjectiles.mSize) < 400 && b.mProjectiles.mSize < b.mProjectiles.mMaxSize)
+					b.mProjectiles.DataArrayAlloc();
+				MeteorShowerSideTable::FlushResidualBarrage(b, kp, &z1);
+				b.FreeAllProjectiles();
+				CHECK(z1.IsDeadOrDying());
+				CHECK(z2.mBodyHealth < 500 || z2.mButteredCounter > 0);
+				MeteorShowerSideTable::ClearBoard(&b);
+				testApp.mAugmentTestActive = false;
+				std::puts("Batch2 A-09 passed"); std::fflush(stdout);
+			}
+			b.mChallenge.reset();
+		}
+
+		// B-12: P-frame EnforcePayloadBudget trim preserves live net_id (no duplicate ghost ID).
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			CaptureFixture& f = *fPtr;
+			Board& b = initBoard(f);
+			makeZombie(b, ZOMBIE_NORMAL, 5, 2, 500);
+			f.Sample(1);
+			CHECK(f.decoded.zombies.has_value() && f.decoded.zombies->spawns.size() == 1);
+			const uint16_t originalNetId = f.decoded.zombies->spawns[0].zombie_id;
+			CHECK(originalNetId != 0);
+
+			SyncFramePayloadV2 oversized{};
+			auto& zb = oversized.zombies.emplace();
+			zb.spawns.reserve(513);
+			for (int i = 0; i < 512; ++i)
+			{
+				auto dummy = f.decoded.zombies->spawns[0];
+				dummy.zombie_id = static_cast<uint16_t>(50000 + i);
+				zb.spawns.push_back(dummy);
+			}
+			zb.spawns.push_back(f.decoded.zombies->spawns[0]);
+			EncoderRegression::EnforceBudget(f.encoder, false, oversized);
+			CHECK(oversized.zombies->spawns.size() == 512);
+			f.Sample(10);
+			bool sawOriginal = false;
+			bool sawDuplicate = false;
+			if (f.decoded.zombies)
+			{
+				for (const auto& sp : f.decoded.zombies->spawns)
+				{
+					if (sp.zombie_id == originalNetId) sawOriginal = true;
+					else sawDuplicate = true;
+				}
+				for (const auto& pa : f.decoded.zombies->patches)
+				{
+					if (pa.zombie_id == originalNetId) sawOriginal = true;
+					else sawDuplicate = true;
+				}
+			}
+			CHECK(sawOriginal && !sawDuplicate);
+			b.mChallenge.reset();
+		}
+
+		testApp.mPlayerInfo = nullptr;
+		std::puts("Batch2PreReleaseRegressions passed");
 	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());

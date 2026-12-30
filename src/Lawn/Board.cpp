@@ -12217,6 +12217,7 @@ bool Board::CanAcidRainHitPlant(Plant* thePlant)
 bool Board::CanAcidRainHitZombie(Zombie* theZombie)
 {
 	if (!theZombie || !theZombie->IsOnBoard() || theZombie->IsDeadOrDying() ||
+		theZombie->mZombieType == ZOMBIE_BOSS ||
 		theZombie->IsVaseDropTarget() || theZombie->mIsBlindBox ||
 		theZombie->mZombiePhase == PHASE_JACK_IN_THE_BOX_POPPING ||
 		(mApp->mRelay && mApp->mRelay->IsTransferring(ZombieGetID(theZombie))))

@@ -2991,7 +2991,7 @@ struct RelayClient::State
 		if (RelaySyncV2::IsSyncV2PublishEnabled())
 		{
 			// If Coop P1 is actively streaming battle frames on coop.frame.peer, avoid double publishing.
-			if (coop.role == RelayCoop::Role::P1 && coop.phase == RelayCoop::Phase::Playing &&
+			if (coop.role == RelayCoop::Role::P1 && coop.phase && *coop.phase >= RelayCoop::Phase::Playing &&
 				!coop.partnerAwayUntil && coop.frame.peer && coop.frame.peer->Active())
 				return;
 			auto& pipe = spectator.SyncV2();
@@ -3161,8 +3161,11 @@ struct RelayClient::State
 	void StopOnlineSpectator()
 	{
 		if (spectator.pipeline) spectator.pipeline->Idle();
-		if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
-		if (RelaySyncV2::IsSyncV2PublishEnabled()) RelaySyncV2::SetSyncV2CaptureActive(false);
+		if (coop.role != RelayCoop::Role::P1)
+		{
+			if (spectator.syncV2) spectator.syncV2->Reset(nullptr);
+			if (RelaySyncV2::IsSyncV2PublishEnabled()) RelaySyncV2::SetSyncV2CaptureActive(false);
+		}
 		if (!onlineSpectatorRequest.match)
 			return;
 		if (transport)
@@ -3183,7 +3186,7 @@ struct RelayClient::State
 		if (RelaySyncV2::IsSyncV2PublishEnabled())
 		{
 			// When Coop P1 is actively publishing on /coop/frame (ingested into shared SeatSyncCache), skip duplicate /spectate upload!
-			if (coop.role == RelayCoop::Role::P1 && coop.phase == RelayCoop::Phase::Playing &&
+			if (coop.role == RelayCoop::Role::P1 && coop.phase && *coop.phase >= RelayCoop::Phase::Playing &&
 				!coop.partnerAwayUntil && coop.frame.peer && coop.frame.peer->Active())
 				return;
 			if (!limits.framesPerSecond || !limits.frameBytes)
@@ -3534,6 +3537,8 @@ struct RelayClient::State
 	void ClearMatch()
 	{
 		ClearSpectator();
+		supportsResults = false;
+		supportsDefeatScene = false;
 		puppeteer = {};
 		puppeteerLocal = {};
 		damage = {};
@@ -3691,6 +3696,8 @@ struct RelayClient::State
 		coopIdentity.reset();
 		coopProbe = gloveProbe = gloveHudSupported = false;
 		watchProbe = false;
+		supportsResults = false;
+		supportsDefeatScene = false;
 		observerUpdate = 0;
 		observerSeatsUpdate = false;
 		observerMembersUpdate = {};
@@ -4075,6 +4082,11 @@ struct RelayClient::State
 			{
 				gloveProbe = false; // Legacy servers have already acknowledged revision 2.
 				return true;
+			}
+			if (code == "WATCH_ROLE" || code == "COOP_ROLE")
+			{
+				supportsResults = false;
+				supportsDefeatScene = false;
 			}
 			if (code == "COOP_TICKET")
 				return true;
@@ -4860,7 +4872,9 @@ struct RelayClient::State
 				const auto local = i < localExtensions->size() ? (*localExtensions)[i] : 0;
 				const bool optionalMapSlot = ExtensionPlants::IsMapThemeSlot(i);
 				const bool optionalForObserver = optionalMapSlot ||
-					i == ExtensionPlants::ExplorerSlot || i == ExtensionPlants::PuppeteerSlot;
+					i == ExtensionPlants::ExplorerSlot ||
+					i == ExtensionPlants::PuppeteerSlot ||
+					i == ExtensionPlants::TombRaiserSlot;
 				if (!optionalMapSlot && value && value != local && (local || !optionalForObserver))
 					return false;
 				required.push_back(value);
@@ -4950,7 +4964,7 @@ struct RelayClient::State
 			if (update.phase != 'W' && update.phase != 'X' && !pendingExtensions) return false;
 			if (pendingExtensions)
 			{
-				for (size_t slot : {ExtensionPlants::ExplorerSlot, ExtensionPlants::PuppeteerSlot})
+				for (size_t slot : {ExtensionPlants::ExplorerSlot, ExtensionPlants::PuppeteerSlot, ExtensionPlants::TombRaiserSlot})
 				{
 					if (slot >= pendingExtensions->size() || !(*pendingExtensions)[slot])
 						continue;
@@ -5035,6 +5049,11 @@ struct RelayClient::State
 			const bool wasWaiting = hasRoomSnapshot && room.phase == 'W';
 			const bool wasTerminalFinish = hasRoomSnapshot && room.phase == 'F' &&
 				room.finish != FinishKind::None && room.finish != FinishKind::StageClear;
+			if (update.phase == 'W')
+			{
+				supportsResults = false;
+				supportsDefeatScene = false;
+			}
 			if (update.phase == 'W' || (wasWaiting && update.phase != 'W') ||
 				(wasTerminalFinish && update.match != room.match))
 			{
@@ -9066,7 +9085,9 @@ size_t RelayClient::RoomLineLimit(std::string_view line)
 		return 11 + 21 * ExtensionPlants::MaxFingerprints;
 	if (line.starts_with("ROOM_STATE ") ||
 		line.starts_with("RESTORE_BUILD ") ||
-		line.starts_with("ERR EXTENSIONS_MISSING "))
+		line.starts_with("ERR EXTENSIONS_MISSING ") ||
+		line.starts_with("PERSONAL_CORRUPTIONS ") ||
+		line.starts_with("HELD_AUGMENTS "))
 		return 65536;
 	return 1024;
 }
@@ -9797,6 +9818,10 @@ bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& out
 		return fail("RoomLineLimit did not allow 65536 for RESTORE_BUILD");
 	if (RoomLineLimit("ERR EXTENSIONS_MISSING {}") != 65536)
 		return fail("RoomLineLimit did not allow 65536 for ERR EXTENSIONS_MISSING");
+	if (RoomLineLimit("PERSONAL_CORRUPTIONS 1 1 0 0 0 0 0 0 0 0 0 0") != 65536)
+		return fail("RoomLineLimit did not allow 65536 for PERSONAL_CORRUPTIONS");
+	if (RoomLineLimit("HELD_AUGMENTS 1 1 1:0:pea-rapid-fire") != 65536)
+		return fail("RoomLineLimit did not allow 65536 for HELD_AUGMENTS");
 	if (RoomLineLimit("EXTENSIONS 1 2 3") != 11 + 21 * ExtensionPlants::MaxFingerprints)
 		return fail("RoomLineLimit did not keep EXTENSIONS formula");
 	if (RoomLineLimit("CHAT_MSG 1 2 3") != 1024 || RoomLineLimit("ROOM W 0 2 1") != 1024)
@@ -9980,6 +10005,32 @@ bool RelayClient::RunColumnAndCloudResumeSelfTest(Board& board, std::string& out
 		client.mState->PollTransport(nullptr, 5000);
 		if (client.mState->pending.contains(11) || !client.mState->pending.contains(10))
 			return fail("ERR INVALID did not surgically clear pending ICECAST while keeping GIFT");
+	}
+
+	// 6b) B-02 & B-04: ERR WATCH_ROLE resets supportsResults/supportsDefeatScene, and observer missing TombRaiserSlot accepts EXTENSIONS.
+	{
+		std::deque<std::string> chunks;
+		chunks.push_back("ERR WATCH_ROLE\n");
+		RelayClient client = makeClient(std::move(chunks), 0, 2);
+		client.mState->supportsResults = true;
+		client.mState->supportsDefeatScene = true;
+		client.mState->PollTransport(nullptr, 5100);
+		if (client.mState->supportsResults || client.mState->supportsDefeatScene)
+			return fail("ERR WATCH_ROLE did not reset supportsResults/supportsDefeatScene");
+	}
+	{
+		std::string extLine = "EXTENSIONS";
+		for (size_t i = 0; i <= ExtensionPlants::TombRaiserSlot; ++i)
+			extLine += (i == ExtensionPlants::TombRaiserSlot) ? " 123456789" : " 0";
+		extLine += "\n";
+		std::deque<std::string> chunks;
+		chunks.push_back(extLine);
+		RelayClient client = makeClient(std::move(chunks), 0, 2);
+		client.mState->localExtensions = std::vector<uint64_t>(ExtensionPlants::TombRaiserSlot + 1, 0);
+		client.mState->PollTransport(nullptr, 5200);
+		if (!client.mState->HasTransport() || !client.mState->pendingExtensions.has_value() ||
+			client.mState->pendingExtensions->at(ExtensionPlants::TombRaiserSlot) != 123456789ULL)
+			return fail("Observer missing TombRaiserSlot failed to accept EXTENSIONS with TombRaiserSlot");
 	}
 
 	// 7) Non-bounce BREACH -> REJECT: reconnect_hold exemption, sanitized fallback on retry #2/#3,

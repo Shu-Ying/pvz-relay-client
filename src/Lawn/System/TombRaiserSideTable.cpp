@@ -141,6 +141,8 @@ bool CanSpawnTombAt(const Board& board, int col, int row, int minTargetCol)
 		return false;
 	if (board.mPlantRow[row] == PlantRowType::PLANTROW_POOL)
 		return false;
+	if (const_cast<Board&>(board).IsIceAt(col, row))
+		return false;
 	const GridSquareType sq = board.mGridSquareType[col][row];
 	if (sq != GridSquareType::GRIDSQUARE_GRASS &&
 		sq != GridSquareType::GRIDSQUARE_HIGH_GROUND &&

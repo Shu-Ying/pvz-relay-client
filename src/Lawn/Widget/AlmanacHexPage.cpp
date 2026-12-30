@@ -1254,7 +1254,7 @@ void AlmanacHexPage::RebuildDetailLayout()
 		}
 		else if (vid == "blind_box")
 		{
-			const int shellHp = ActiveGameConfig::Int("blind_box.shell_health", 500, 1, 100000);
+			const int shellHp = ActiveGameConfig::Int("blind_box.shell_health", 75, 1, 100000);
 			const int eggPct = ActiveGameConfig::Int("blind_box.sunEggChancePercent", 4, 0, 100);
 			params.items.push_back({std::vformat(mApp->GetString("ALMANAC_HEX_VAR_BLINDBOX_P1", "Shell HP: {}  |  Sun Egg Chance: {}%"), std::make_format_args(shellHp, eggPct)), false, true});
 		}

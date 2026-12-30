@@ -3049,7 +3049,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			for (size_t i = 512; i < pl.spawns.size(); ++i)
 			{
 				mPlantShadow.erase(pl.spawns[i].plant_id);
-				mPlantIds.ReleaseByNetId(pl.spawns[i].plant_id);
+				if (isIFrame) mPlantIds.ReleaseByNetId(pl.spawns[i].plant_id);
 			}
 			pl.spawns.resize(512);
 		}
@@ -3064,7 +3064,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			for (size_t i = 512; i < zb.spawns.size(); ++i)
 			{
 				mZombieShadow.erase(zb.spawns[i].zombie_id);
-				mZombieIds.ReleaseByNetId(zb.spawns[i].zombie_id);
+				if (isIFrame) mZombieIds.ReleaseByNetId(zb.spawns[i].zombie_id);
 			}
 			zb.spawns.resize(512);
 		}
@@ -3079,7 +3079,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			for (size_t i = 1024; i < pr.snapshots.size(); ++i)
 			{
 				mProjShadow.erase(pr.snapshots[i].proj_id);
-				mProjIds.ReleaseByNetId(pr.snapshots[i].proj_id);
+				if (isIFrame) mProjIds.ReleaseByNetId(pr.snapshots[i].proj_id);
 			}
 			pr.snapshots.resize(1024);
 		}
@@ -3178,7 +3178,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			const uint16_t id = pr.snapshots.back().proj_id;
 			pr.snapshots.pop_back();
 			mProjShadow.erase(id);
-			mProjIds.ReleaseByNetId(id);
+			if (isIFrame) mProjIds.ReleaseByNetId(id);
 		}
 		if (pr.snapshots.empty() && pr.spawns.empty() && pr.modifies.empty() && pr.impacts.empty())
 			out.proj_events.reset();
@@ -3216,7 +3216,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			zb.spawns.erase(zb.spawns.begin() + static_cast<std::ptrdiff_t>(victim));
 			trimmedZombieIds.insert(zid);
 			mZombieShadow.erase(zid);
-			mZombieIds.ReleaseByNetId(zid);
+			if (isIFrame) mZombieIds.ReleaseByNetId(zid);
 		}
 		if (!trimmedZombieIds.empty())
 		{
@@ -3277,7 +3277,7 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			pl.spawns.pop_back();
 			std::erase_if(pl.patches, [id](const PlantPatch& p) { return p.plant_id == id; });
 			mPlantShadow.erase(id);
-			mPlantIds.ReleaseByNetId(id);
+			if (isIFrame) mPlantIds.ReleaseByNetId(id);
 		}
 		while (!pl.patches.empty() && EstimatePayloadBytes(out) > MaxRawPayloadLen)
 		{
@@ -3347,6 +3347,8 @@ void RelaySyncEncodePipelineV2::Reset(const Board* board)
 	mInputQueue.clear();
 	mOutputQueue.clear();
 	mOverflowForceIFrame = false;
+	if (!board && mEncoder.IsIdle())
+		return;
 	mEncoder.ResetForNewEpoch(board);
 }
 

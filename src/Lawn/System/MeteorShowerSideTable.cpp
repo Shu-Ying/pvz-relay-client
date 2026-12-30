@@ -510,10 +510,16 @@ void FlushResidualBarrage(Board& board, Plant& plant, Zombie* fallbackTarget)
 					unitDmg * kernelUnits, butterUnits > 0 ? 0.0 : step.controlAndElementScale, true, false);
 			}
 			const unsigned int butterRangeFlags = static_cast<unsigned int>(plant.GetDamageRangeFlags(PlantWeapon::WEAPON_SECONDARY));
-			if (butterUnits > 0 && CanDirectSettleTarget(board, *target, butterRangeFlags))
+			if (butterUnits > 0)
 			{
-				DirectSettleHit(board, plant, *target, PROJECTILE_BUTTER,
-					unitDmg * butterUnits, step.controlAndElementScale, true, false);
+				Zombie* bt = CanDirectSettleTarget(board, *target, butterRangeFlags)
+					? target
+					: plant.FindTargetZombie(plant.mRow, PlantWeapon::WEAPON_SECONDARY);
+				if (bt && CanDirectSettleTarget(board, *bt, butterRangeFlags))
+				{
+					DirectSettleHit(board, plant, *bt, PROJECTILE_BUTTER,
+						unitDmg * butterUnits, step.controlAndElementScale, true, false);
+				}
 			}
 		}
 		else

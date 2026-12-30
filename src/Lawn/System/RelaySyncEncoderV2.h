@@ -314,6 +314,7 @@ public:
 	void CaptureSameTickVerifyIFrame(Board& board, uint32_t boardTick, SyncFramePayloadV2& outPayload) const;
 
 	uint16_t CurrentEpoch() const { return mEpochId; }
+	bool IsIdle() const { return !mHasSampled && mBoundBoard == nullptr; }
 	uint32_t LastFrameSeq() const { return mFrameSeq; }
 	uint8_t SeatIndex() const { return mSeatIndex; }
 	bool IncludeCoopExt() const { return mIncludeCoopExt; }
@@ -467,6 +468,7 @@ public:
 	// Atomically drops invalidated dependent queues & stale transient events and forces a clean next I-Frame.
 	void HandleSendBackpressure(const Board* board = nullptr);
 	size_t PendingBacklog() const;
+	uint16_t CurrentEpoch() const { std::lock_guard lock(mMutex); return mEncoder.CurrentEpoch(); }
 
 	// Called on main thread at 100 Hz; samples at configured/backpressure interval and enqueues into FIFO.
 	bool TickCapture(Board& board, uint32_t boardTick, bool forceSample = false, int minIntervalTicks = 0);

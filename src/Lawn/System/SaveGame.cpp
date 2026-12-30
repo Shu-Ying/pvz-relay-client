@@ -4814,7 +4814,7 @@ template <typename T> inline static void SyncDataArray(SaveGameContext& theConte
 	}
 }
 
-static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
+[[maybe_unused]] static void SyncBoard(SaveGameContext& theContext, Board* theBoard)
 {
 	size_t offset = size_t(&theBoard->mPaused) - size_t(theBoard);
 	theContext.SyncBytes(&theBoard->mPaused, sizeof(Board) - offset);
@@ -4912,36 +4912,8 @@ bool LawnLoadGame(Board* theBoard, const std::string& theFilePath)
 		return true;
 	}
 
-	SaveGameContext aContext;
-	aContext.mFailed = false;
-	aContext.mReading = true;
-	if (!gSexyAppBase->ReadBufferFromFile(theFilePath, &aContext.mBuffer, false))
-	{
-		return false;
-	}
-
-	SaveFileHeader aHeader;
-	aContext.SyncBytes(&aHeader, sizeof(aHeader));
-	if (aHeader.mMagicNumber != SAVE_FILE_MAGIC_NUMBER || aHeader.mBuildVersion != SAVE_FILE_VERSION || aHeader.mBuildDate != SAVE_FILE_DATE)
-	{
-		return false;
-	}
-
-	SyncBoard(aContext, theBoard);
-	if (aContext.mFailed)
-	{
-		return false;
-	}
-
-	PvzpLogLn("Loaded save game (legacy)");
-	for (Zombie* aZombie : theBoard->mZombies)
-	{
-		aZombie->mElement = MigrateLegacyElement(aZombie->mIceTrapCounter, aZombie->mLegacyFreezeMeter,
-			aZombie->mLegacyFreezeImmuneCounter, aZombie->mLegacyFreezeDecayDelayCounter);
-	}
-	FixBoardAfterLoad(theBoard);
-	theBoard->mApp->mGameScene = GameScenes::SCENE_PLAYING;
-	return true;
+	PvzpLogLn("Rejected unsupported legacy (pre-v4) save game");
+	return false;
 }
 
 bool LawnSaveGame(Board* theBoard, const std::string& theFilePath)

@@ -734,7 +734,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		break;
 	}
 
-	if (ActiveGameConfig::HasOverrides())
+	if (ActiveGameConfig::HasOverrides() && theSeedType != SEED_SNAPDRAGON && theSeedType != SEED_SOLAR_SAGE)
 		mPlantHealth = ActiveGameConfig::Int("plant_health." + std::to_string(static_cast<int>(theSeedType)), mPlantHealth, 1, 100000);
 	if ((mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_BIG_TIME) &&
 		(theSeedType == SeedType::SEED_WALLNUT || theSeedType == SeedType::SEED_SUNFLOWER || theSeedType == SeedType::SEED_MARIGOLD))
@@ -1319,6 +1319,16 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 				if (mBurstShotsRemaining > 1)
 					aBurstCap = std::min(aBurstCap, mBurstSubInterval + 1);
 			}
+		}
+		else
+		{
+			const bool aLegacyMarker25 = mSeedType == SeedType::SEED_SPLITPEA ||
+				mSeedType == SeedType::SEED_LEFTPEATER ||
+				(mSeedType == SeedType::SEED_PEASHOOTER && mBoard && mBoard->RelayPeaDoubleShot(mSeedType)) ||
+				(mSeedType == SeedType::SEED_REPEATER && mCurrentBurstId == 0 &&
+				 ActiveStarEffects().burstFocusDamagePercent <= 0 && !aStaggeredVolley);
+			if (aLegacyMarker25 && mLaunchCounter > 25)
+				aBurstCap = mLaunchCounter - 25 + 1;
 		}
 		const int aClampedWindup = AttributeResolution::ClampShootWindup(aOrigWindup, mLaunchCounter, aBurstCap);
 		if (aClampedWindup < aOrigWindup)
@@ -2139,6 +2149,8 @@ void Plant::UpdateShooter()
 				mAttackCount++;
 				const int aBurstCount = (aStar.pulseTripleShot && mAttackCount % 2 == 0) ? 3 : 2;
 				BeginBurst(mBoard->NextBurstId(), aBurstCount, mLaunchCounter);
+				if (!aStaggeredVolley && mBurstShotsRemaining > 0)
+					mLaunchCounter = std::max(mLaunchCounter, mBurstSubCountdown + (mBurstShotsRemaining - 1) * mBurstSubInterval + 2);
 				if (aStaggeredVolley)
 					mAttackBurstCounter = 1;
 			}
@@ -2189,7 +2201,7 @@ void Plant::UpdateShooter()
 		}
 		else if (mSeedType == SeedType::SEED_SPLITPEA)
 		{
-			FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY);
+			mStarVolleyPending = FindTargetAndFire(mRow, PlantWeapon::WEAPON_PRIMARY);
 			FindTargetAndFire(mRow, PlantWeapon::WEAPON_SECONDARY);
 		}
 		else if (mSeedType == SeedType::SEED_CACTUS)
@@ -2851,11 +2863,11 @@ void Plant::UpdateSnapdragon()
 	const auto plantId = static_cast<PlantID>(mBoard->mPlants.DataArrayGetID(this));
 	auto& st = SnapdragonSideTable::GetOrCreate(mBoard, plantId);
 	auto* body = mApp->ReanimationTryToGet(mBodyReanimID);
-	const auto playAnim = [&](bool attack) {
+	const auto playAnim = [this, body](bool attack, int duration = 0) {
 		const char* track = attack ? "anim_shooting" : "anim_idle";
 		if (body && body->TrackExists(track))
 			PlayBodyReanim(track, attack ? REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD : REANIM_LOOP,
-				0, attack ? (100.0f * SnapdragonRules::AttackFrames / std::max(1, st.attackDuration)) : 30.0f);
+				0, attack ? (100.0f * SnapdragonRules::AttackFrames / std::max(1, duration)) : 30.0f);
 	};
 
 	const auto star = ActiveStarEffects();
@@ -3015,6 +3027,8 @@ void Plant::UpdateSnapdragon()
 
 			for (Zombie* z : zombieTargets)
 			{
+				if (mDead)
+					return;
 				if (!z || !eligibleZombie(*z))
 					continue;
 				const bool isVase = z->IsVaseDropTarget();
@@ -3030,20 +3044,28 @@ void Plant::UpdateSnapdragon()
 					owner, 0, 0, mStarLevelOverride, isVase ? 0 : burn.basePercent, false,
 					static_cast<int>(plantId), 0, false, nullptr, nullptr, ZombieID::ZOMBIEID_NULL, 0,
 					isVase ? 1.0 : burn.ratio);
+				if (mDead)
+					return;
 				if (!isVase)
 					hitValidLivingZombie = true;
 			}
 
+			auto* stAfter = SnapdragonSideTable::TryGet(mBoard, plantId);
+			if (!stAfter)
+				return;
 			SnapdragonRules::UpdateBurstCounterAfterHit(
-				st.burstHitCounter, hasStar3, star.snapdragonHitsPerBurst, firedBurst, hitValidLivingZombie);
+				stAfter->burstHitCounter, hasStar3, star.snapdragonHitsPerBurst, firedBurst, hitValidLivingZombie);
 		}
 
-		if (st.attackElapsed >= st.attackDuration)
+		auto* stAfter = SnapdragonSideTable::TryGet(mBoard, plantId);
+		if (!stAfter)
+			return;
+		if (stAfter->attackElapsed >= stAfter->attackDuration)
 		{
-			st.attackDuration = 0;
-			st.attackElapsed = 0;
-			st.attackFired = false;
-			st.attackIsBurst = false;
+			stAfter->attackDuration = 0;
+			stAfter->attackElapsed = 0;
+			stAfter->attackFired = false;
+			stAfter->attackIsBurst = false;
 			playAnim(false);
 		}
 		return;
@@ -3093,7 +3115,7 @@ void Plant::UpdateSnapdragon()
 	st.attackElapsed = 0;
 	st.attackFired = false;
 	st.attackIsBurst = wantBurst;
-	playAnim(true);
+	playAnim(true, st.attackDuration);
 }
 
 void Plant::UpdateLightningReed()
@@ -3636,27 +3658,30 @@ void Plant::UpdateSolarSage()
 
     if (cast.fired || ++cast.elapsed * 30 < (cast.rank >= 3 ? 2200 : 2000)) return;
     cast.fired = true;
+    const Cast castCopy = cast;
     const bool score = mBoard->IsRelayScoreMode();
     const int globalCap = ActiveGameConfig::Int("solar_sage.maxLifetimeSunCap", 175, 0, 175);
-    const int cap = LifetimeCap(cast.rank, globalCap);
+    const int cap = LifetimeCap(castCopy.rank, globalCap);
     const int owner = mApp->mPlantCombatOwner > 0 ? mApp->mPlantCombatOwner : mBoard->LocalPlantOwnerId();
     int spent = 0, purified = 0;
-    for (int i = 0; i < cast.count; ++i)
+    for (int i = 0; i < castCopy.count; ++i)
     {
-        Zombie* z = mBoard->ZombieTryToGet(cast.targets[i].id);
-        if (!z || !Eligible(*z) || Immune(z->mZombieType) != cast.smite) continue;
-        if (cast.smite)
+        if (mDead) return;
+        Zombie* z = mBoard->ZombieTryToGet(castCopy.targets[i].id);
+        if (!z || !Eligible(*z) || Immune(z->mZombieType) != castCopy.smite) continue;
+        if (castCopy.smite)
         {
-            const int base = cast.rank >= 2 ? ActiveGameConfig::Int("solar_sage.stars.star2SmiteDamage", 700, 1, 100000)
+            const int base = castCopy.rank >= 2 ? ActiveGameConfig::Int("solar_sage.stars.star2SmiteDamage", 700, 1, 100000)
                 : ActiveGameConfig::Int("solar_sage.smiteDamageBase", 400, 1, 100000);
             constexpr unsigned flags = (1U << DAMAGE_BYPASSES_SHIELD) | (1U << DAMAGE_PLANT_DIRECT) | (1U << DAMAGE_CAN_PLANT_CRIT);
             z->TakeDamage(ResolveDamage(base, 1.0, z, flags), flags, mSeedType, DamageTag::Normal,
                 owner, 0, 0, mStarLevelOverride, 0, false, static_cast<int>(id));
-            if (cast.rank >= 2 && !z->IsDeadOrDying() && z->mZombieType != ZOMBIE_BOSS &&
+            if (mDead) return;
+            if (castCopy.rank >= 2 && !z->IsDeadOrDying() && z->mZombieType != ZOMBIE_BOSS &&
                 z->mZombieType != ZOMBIE_PUPPETEER && z->mZombieType != ZOMBIE_PUPPET)
             {
                 int ticks = int(std::lround(100 * ActiveGameConfig::Number("solar_sage.stars.star2SmiteSlowSec", 2, 0, 60)));
-                if (ticks > 0) state.slows[cast.targets[i].id] = {z->EnemyHexControlDuration(ticks),
+                if (ticks > 0) boards[mBoard].slows[castCopy.targets[i].id] = {z->EnemyHexControlDuration(ticks),
                     1.0f - ActiveGameConfig::Int("solar_sage.stars.star2SmiteSlowPercent", 40, 0, 100) / 100.0f};
             }
             int refund = Reward(score, false, ActiveGameConfig::Int("solar_sage.smiteSunRefundRace", 50, 0, 150), 0, cap);
@@ -3676,16 +3701,33 @@ void Plant::UpdateSolarSage()
             if (CountsActiveBattleTime() && mBoard->IsLocalPlantOwner(owner) && !mApp->IsAugmentTestLootBlocked())
                 mApp->RecordPlantStat(mSeedType, PlantStarStat::PurifiedZombies, 1);
         }
-        if (z->mZombieType == ZOMBIE_BUNGEE) z->ReleaseBungeePayload(true);
+        if (z->mZombieType == ZOMBIE_BUNGEE)
+        {
+            if (z->IsPayloadBungee())
+                z->ReleaseBungeePayload(true);
+            else
+                z->BungeeDropPlant();
+        }
         z->mSecondhandArmorMask |= 7U;
         z->mDeathBoxPending = false;
         if (ActiveGameConfig::Flag("solar_sage.purifySuppressesCorrosiveDeathrattle", true))
+        {
             z->mEnemyHexDeathBurst = true;
+            if (z->mZombieType == ZOMBIE_BOBSLED)
+            {
+                for (ZombieID followerId : z->mFollowerZombieID)
+                {
+                    if (Zombie* follower = mBoard->ZombieTryToGet(followerId); follower && !follower->mDead)
+                        follower->mEnemyHexDeathBurst = true;
+                }
+            }
+        }
         z->mElement = {};
         const bool dropYetiLoot = z->mZombieType == ZOMBIE_YETI && !z->mDroppedLoot;
         z->DieNoLoot();
         if (dropYetiLoot)
             z->DropLoot();
+        if (mDead) return;
     }
 }
 
@@ -5722,6 +5764,19 @@ void Plant::Squish(const Zombie* theAttacker)
 	if (theAttacker)
 		RefundDestroyedPlantSun(theAttacker);
 	mSquished = true;
+	if (mBoard)
+	{
+		const auto plantId = static_cast<PlantID>(mBoard->mPlants.DataArrayTryGetID(this));
+		if (plantId != PlantID::PLANTID_NULL)
+		{
+			if (mSeedType == SEED_SOLAR_SAGE)
+			{
+				if (auto* st = SolarSageSideTable::Find(mBoard))
+					st->casts.erase(plantId);
+			}
+			MeteorShowerSideTable::ClearPendingBarrage(mBoard, plantId);
+		}
+	}
 	mDisappearCountdown = 500;
 	mApp->PlayFoley(FoleyType::FOLEY_SQUISH);
 	RemoveEffects();
@@ -6860,11 +6915,13 @@ void Plant::UpdateShooting()
 		{
 			Reanimation* aHeadBackReanim = mApp->ReanimationTryToGet(mHeadReanimID2);
 			Reanimation* aHeadFrontReanim = mApp->ReanimationTryToGet(mHeadReanimID);
-			if (aHeadFrontReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD && mLaunchCounter > 25)
+			if (aHeadFrontReanim && aHeadFrontReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD &&
+				(mStarVolleyPending || mLaunchCounter > 25))
 			{
+				mStarVolleyPending = false;
 				Fire(nullptr, mRow, PlantWeapon::WEAPON_PRIMARY);
 			}
-			if (aHeadBackReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD)
+			if (aHeadBackReanim && aHeadBackReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD)
 			{
 				Fire(nullptr, mRow, PlantWeapon::WEAPON_SECONDARY);
 			}

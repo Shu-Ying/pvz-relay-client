@@ -168,7 +168,11 @@ int BasePlantHealth(SeedType seed)
 	case SEED_PUMPKINSHELL: return 4000;
 	case SEED_GARLIC: return 400;
 	case SEED_SPIKEROCK: return SpikeRockTuning::BaseDurability * SpikeRockTuning::HealthPerDurability;
-	case SEED_BONKCHOY: return ActiveGameConfig::Int("bonkchoy.health", 350, 1, 100000);
+	case SEED_BONKCHOY:
+	{
+		const int baseHp = GetPlantDefinition(SEED_BONKCHOY).mBaseHealth;
+		return ActiveGameConfig::Int("plant_health." + std::to_string(static_cast<int>(SEED_BONKCHOY)), baseHp > 0 ? baseHp : 350, 1, 100000);
+	}
 	default:
 	{
 		const int hp = GetPlantDefinition(seed).mBaseHealth;
@@ -230,11 +234,11 @@ int BasePlantDamage(SeedType seed)
 	case SEED_CHOMPER:
 		return 40;
 	case SEED_BONKCHOY:
-		return ActiveGameConfig::Int("bonkchoy.punch_damage", 15, 1, 10000);
+		return ActiveGameConfig::Int("bonkchoy.damage", 15, 1, 10000);
 	case SEED_LIGHTNING_REED:
-		return ActiveGameConfig::Int("lightning_reed.damage", 10, 1, 10000);
+		return ActiveGameConfig::Int("lightning_reed.damage", 12, 1, 10000);
 	case SEED_SNAPDRAGON:
-		return ActiveGameConfig::Int("snapdragon.damage", 30, 1, 10000);
+		return ActiveGameConfig::SnapdragonBaseDamage();
 	default:
 	{
 		const auto& def = GetPlantDefinition(seed);

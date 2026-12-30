@@ -411,6 +411,11 @@ void ExtremeAttackSpeedWindupClampAndNoDryFire()
 	assert(ClampShootWindup(26, 25) == 26);
 	assert(ScaleShootWindupAnimRate(45.0f, 26, 26) == 45.0f);
 	assert(ClampShootWindup(32, 0) == 2);
+
+	// A-06: Legacy aMarker == 25 burst cap for 26 <= mLaunchCounter <= 49.
+	assert(ClampShootWindup(26, 30, 30 - 25 + 1) == 6);
+	assert(ClampShootWindup(26, 26, 26 - 25 + 1) == 2);
+	assert(ClampShootWindup(35, 35, 35 - 25 + 1) == 11);
 }
 } // namespace
 

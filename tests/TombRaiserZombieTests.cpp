@@ -888,6 +888,42 @@ void TestEatingAndPreReleaseInterruptPreserveTileProgress(LawnApp& app)
 
 	app.mAugmentTestActive = false;
 }
+
+void TestActiveZamboniIceTrailForbidsTombButFrozenPoolAllows(LawnApp& app)
+{
+	app.mAugmentTestActive = true;
+	TestBoard tb(app);
+	const auto cfg = TombRaiserSideTable::ReadConfig();
+
+	// Active Zamboni ice trail on row 2 covering cols >= 4 must forbid Tomb Raiser & Egypt gravestones.
+	tb.board.mIceTimer[2] = 3000;
+	tb.board.mIceMinX[2] = tb.board.GridToPixelX(4, 2);
+	tb.board.mMeltedIceColumns[2] = 0;
+	CHECK(tb.board.IsIceAt(5, 2));
+	CHECK(!TombRaiserSideTable::CanSpawnTombAt(tb.board, 5, 2, cfg.minTargetCol));
+	CHECK(!EgyptGravestoneSystem::CanSpawnAt(tb.board, 5, 2));
+	// Col 3 (left of mIceMinX) is not iced -> allowed for Tomb Raiser.
+	CHECK(!tb.board.IsIceAt(3, 2));
+	CHECK(TombRaiserSideTable::CanSpawnTombAt(tb.board, 3, 2, cfg.minTargetCol));
+
+	// Frozen pool (GRIDSQUARE_ICE without Zamboni mIceTimer) remains allowed for Tomb Raiser.
+	tb.board.mPlantRow[3] = PlantRowType::PLANTROW_NORMAL;
+	tb.board.mGridSquareType[5][3] = GridSquareType::GRIDSQUARE_ICE;
+	tb.board.mIceTimer[3] = 0;
+	CHECK(!tb.board.IsIceAt(5, 3));
+	CHECK(TombRaiserSideTable::CanSpawnTombAt(tb.board, 5, 3, cfg.minTargetCol));
+
+	// A-12: StartThrownZombie cancels active Tomb Raiser cast cleanly.
+	Zombie* tr = tb.SpawnTombRaiser(1, 8);
+	tr->UpdateTombRaiser();
+	tb.PlaceCenterAtCol(*tr, 6);
+	tr->UpdateTombRaiser();
+	CHECK(TombRaiserSideTable::IsCasting(*tr));
+	tr->StartThrownZombie(tr->mPosX - 20.0f, 88.0f, 0.0f, 0.0f);
+	CHECK(!TombRaiserSideTable::IsCasting(*tr));
+
+	app.mAugmentTestActive = false;
+}
 } // namespace
 
 int main()
@@ -936,6 +972,8 @@ int main()
 	std::puts("TestCrossRowUmbrellaInterceptAtLandingCell passed");
 	TestEatingAndPreReleaseInterruptPreserveTileProgress(*app);
 	std::puts("TestEatingAndPreReleaseInterruptPreserveTileProgress passed");
+	TestActiveZamboniIceTrailForbidsTombButFrozenPoolAllows(*app);
+	std::puts("TestActiveZamboniIceTrailForbidsTombButFrozenPoolAllows passed");
 
 	CHECK(TombRaiserSideTable::TotalEntryCount() == 0);
 	app->mPlayerInfo = nullptr;

@@ -521,6 +521,8 @@ bool CoopStageWidget::ShowTransmutation(uint64_t now, RelayCoop::Phase phase) co
 {
 	if (!mTransmutationSelected || !mTransmutationRewardCount)
 		return false;
+	if (ShowEnemyHexVote(phase))
+		return false;
 	const auto& hud = mApp->mRelay->CoopHud();
 	return now - mTransmutationStartedAt < SeedChooserScreen::TransmutationAnimationTicks * 10u ||
 		(phase == RelayCoop::Phase::Draft && (!hud || (hud->voteOptions.empty() && hud->plantOptions.empty())));
@@ -730,6 +732,12 @@ void CoopStageWidget::Update()
 			mTransmutationQuality = draft.quality;
 			mTransmutationStartedAt = now;
 		}
+	}
+	if (mTransmutationSelected && ShowEnemyHexVote(phase) &&
+		now - mTransmutationStartedAt >= SeedChooserScreen::TransmutationAnimationTicks * 10u)
+	{
+		mTransmutationSelected = nullptr;
+		mTransmutationRewardCount = 0;
 	}
 	std::erase_if(mPendingGhosts, [now](const PendingGhost& g) { return now - g.createdAtMs > 1000; });
 

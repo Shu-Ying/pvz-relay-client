@@ -29,7 +29,7 @@ constexpr bool InRange(int dx, int dy, int radius, int cols, int rows)
 
 constexpr int Limit(int rank, int base = 1, int extra = 1, int precision = 3)
 {
-    return rank >= 3 ? std::clamp(precision, 1, 3) : rank == 2 ? std::clamp(base + extra, 1, 2) : 1;
+    return rank >= 3 ? std::clamp(precision, 1, 3) : rank == 2 ? std::clamp(base + extra, 1, 3) : std::clamp(base, 1, 2);
 }
 
 constexpr int LifetimeCap(int rank, int globalCap)

@@ -4238,6 +4238,8 @@ void Zombie::StartThrownZombie(float theX, float theAltitude, float theVelX, flo
 {
 	if (PuppeteerSideTable::IsUnit(mZombieType))
 		return;
+	if (mZombieType == ZOMBIE_TOMB_RAISER && TombRaiserSideTable::IsCasting(*this))
+		TombRaiserSideTable::CancelCast(*this);
 	StopEating();
 	mPhaseBeforeThrow = mZombiePhase;
 	mThrowMotion = ZombieThrowMotion::Thrown;
@@ -12238,6 +12240,9 @@ bool Zombie::IsEliteOrGiant() const
 	{
 	case ZOMBIE_EXPLORER:
 		return ActiveGameConfig::Flag("waves.zombies.33.elite", true);
+	case ZOMBIE_TOMB_RAISER:
+		return ActiveGameConfig::Flag("waves.zombies.36.elite", false);
+	case ZOMBIE_BOSS:
 	case ZOMBIE_POLEVAULTER:
 	case ZOMBIE_DOLPHIN_RIDER:
 	case ZOMBIE_DANCER:
@@ -12469,7 +12474,7 @@ void Zombie::TakeBodyDamage(int theDamage, unsigned int theDamageFlags, SeedType
 		TriggerJackRushOrCountdown();
 	}
 	if (mZombieType == ZombieType::ZOMBIE_BOSS && mBoard && mBoard->IsRelayZombossStage() &&
-		theDamage > 0 && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
+		theDamage > 0 && theSource != SEED_NONE && mBoard->IsLocalPlantOwner(theOwnerPlayerId))
 	{
 		mBoard->ReportBossDamageLocal(static_cast<uint32_t>(theDamage), mBossLastBend,
 			theSource == SEED_REPEATER ? theSourcePlantId : -1, theSource);
@@ -13693,6 +13698,11 @@ bool Zombie::HitIceTrap(int theBaseDamage, int theFlatDamage, int theOwnerPlayer
 	if (aNewFreeze)
 	{
 		StartTimedFreeze(aFreezeTicks);
+		if (mIceTrapCounter > 0 && mElement.IsActive(ElementType::Ice))
+		{
+			mElement.triggerPlant = SEED_ICESHROOM;
+			mElement.frostbite = false;
+		}
 	}
 	if (aNewFreeze && theAftershock && mIceTrapCounter > 0 && !IsDeadOrDying())
 		MarkIceShroomAftershock(theOwnerPlayerId, theDamageBonusPercent, theRelayIceSequence);
@@ -14789,7 +14799,7 @@ bool Zombie::AddElement(ElementType theType, int thePercent, SeedType theSource,
 	// Boss element-slot resistance applies even to environmental ice (snow), so a
 	// fixed-snow hit cannot bypass the 95% resistance and fill a slot outright.
 	// Normal zombies keep the original aFixedSnowBuildup behaviour untouched.
-	if (aRelayBoss && !theBasisPoints)
+	if (aRelayBoss)
 		aDeltaGauge *= static_cast<float>(BossActionRules::BuildupMultiplier());
 	const int aSlotIdx = ApplyElementToSlots(theType, aDeltaGauge, CurrentElementTick());
 	if (aSlotIdx < 0 || mElementSlots[aSlotIdx].mGauge < 100.0f)

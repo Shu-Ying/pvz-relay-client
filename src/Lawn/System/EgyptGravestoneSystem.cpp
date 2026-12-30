@@ -246,6 +246,8 @@ bool EgyptGravestoneSystem::CanSpawnAt(const Board& board, int col, int row)
 	const int maxRows = const_cast<Board&>(board).StageHas6Rows() ? 6 : 5;
 	if (col < minCol || col > maxCol || row < 0 || row >= maxRows)
 		return false;
+	if (const_cast<Board&>(board).IsIceAt(col, row))
+		return false;
 	const GridSquareType sq = board.mGridSquareType[col][row];
 	if (sq != GridSquareType::GRIDSQUARE_GRASS && sq != GridSquareType::GRIDSQUARE_HIGH_GROUND)
 		return false;
