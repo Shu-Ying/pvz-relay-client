@@ -1,4 +1,5 @@
 #include "../System/WeatherOverlaySystem.h"
+#include "../System/LawnWeatherHud.h"
 /*
  * Copyright (C) 2026 Zhou Qiankang <wszqkzqk@qq.com>
  *
@@ -365,7 +366,7 @@ CoopStageWidget::CoopStageWidget(LawnApp* theApp) : mApp(theApp)
 	Resize(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 }
 
-CoopStageWidget::~CoopStageWidget() { PlantStatusView::ClearCoop(this); if(mApp) Chat::Close(*mApp); }
+CoopStageWidget::~CoopStageWidget() { LawnWeatherHud::ClearOwner(this); PlantStatusView::ClearCoop(this); if(mApp) Chat::Close(*mApp); }
 
 static Rect CoopMenuEntry(const LawnApp& app, int index)
 {
@@ -508,6 +509,7 @@ bool CoopStageWidget::DrawButterCursor(RelayCoop::Phase phase) const
 void CoopStageWidget::MouseLeave()
 {
 	mMouseX = mMouseY = -1;
+	LawnWeatherHud::HandleMouseLeave(this);
 	PlantStatusView::HandleCoopMouseMove(this, -9999, -9999, false);
 	mCursor.col = mCursor.row = 255;
 	mCursor.x = mCursor.y = 0xffff;
@@ -515,6 +517,12 @@ void CoopStageWidget::MouseLeave()
 		mApp->mRelay->SetCoopCursor(mCursor);
 	if (mCursor.tool == 2)
 		mApp->SetCursor(CURSOR_POINTER);
+}
+
+void CoopStageWidget::LostFocus()
+{
+	LawnWeatherHud::ClearInteraction(this);
+	Widget::LostFocus();
 }
 
 bool CoopStageWidget::ShowTransmutation(uint64_t now, RelayCoop::Phase phase) const
@@ -792,7 +800,8 @@ void CoopStageWidget::Update()
 	else if (mCursor.tool && (mCursor.tool != 2 || hud->butterCooldownTicks))
 		ClearSelection();
 	if (mWidgetManager->mOverWidget == this)
-		mApp->SetCursor(DrawButterCursor(phase) ? CURSOR_NONE : CURSOR_POINTER);
+		mApp->SetCursor(DrawButterCursor(phase) ? CURSOR_NONE
+			: LawnWeatherHud::IsBadgeHovered(this, mMouseX, mMouseY) ? CURSOR_HAND : CURSOR_POINTER);
 	MouseMove(mMouseX, mMouseY);
 	MarkDirty();
 }
@@ -800,6 +809,8 @@ void CoopStageWidget::Update()
 bool CoopStageWidget::WantsWideMouse(int x, int y)
 {
 	if (PlantStatusView::IsCoopDetailPanelOpen(this) || PlantStatusView::IsPointInCoopFloatingCard(this, x, y))
+		return true;
+	if (LawnWeatherHud::ContainsPoint(this, x, y))
 		return true;
 	if (!mApp || !mApp->mRelay)
 		return false;
@@ -852,6 +863,8 @@ bool CoopStageWidget::ObserverControlAt(int x, int y) const
 	const auto& room = mApp->mRelay->GetRoom();
 	if (!room.observerSeat)
 		return false;
+	if (LawnWeatherHud::ContainsPoint(this, x, y))
+		return true;
 	const auto overlay = ComputeObserverOverlay(*mApp);
 	if (overlay.leaveRect.Contains(x, y) || overlay.statusBarRect.Contains(x, y))
 		return true;
@@ -921,6 +934,7 @@ bool CoopStageWidget::CanInspectReplica(int x, int y) const
 		mRelayAugmentPage >= 0 || Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y)) return false;
 	auto& relay = *mApp->mRelay;
 	if (CoopKickVoteContains(*mApp, relay, x, y)) return false;
+	if (LawnWeatherHud::ContainsPoint(this, x, y)) return false;
 	const auto& room = relay.GetRoom();
 	if (!InspectPhase(room) || room.finish != RelayClient::FinishKind::None ||
 		(!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs &&
@@ -1046,6 +1060,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	if (mInspectPhase != room.phase)
 	{
 		Weather::CloseBadge();
+		LawnWeatherHud::ClearInteraction(this);
 		PlantStatusView::ClearCoop(this);
 		mInspectPhase = room.phase;
 	}
@@ -1060,7 +1075,17 @@ void CoopStageWidget::Draw(Graphics* g)
 			mWeatherBadgeVisible = preview.curr && preview.curr->intro && preview.curr->intro->chooserVisible;
 		}
 		if (mWeatherBadgeVisible) Weather::Badge(*mApp, g);
+		const bool isObserver = room.observerSeat != 0;
+		const auto obsOverlay = isObserver ? ComputeObserverOverlay(*mApp) : ObserverOverlayLayout{};
+		const bool obsChoosing = isObserver && room.phase == 'C' && room.finish == RelayClient::FinishKind::None;
+		const Rect coopGiftR = !isObserver ? CoopSpectatorGiftButtonRect(*mApp) : Rect();
+		const Rect coopWatchR = !isObserver ? SpectateWatchingBarRect(*mApp) : Rect();
+		LawnWeatherHud::UpdateAndDrawCoopBadge(*this, *mApp, g,
+			isObserver, !isObserver, obsChoosing || mWeatherBadgeVisible,
+			!isObserver && mMenuOpen, !isObserver ? mRelayAugmentPage : -1, false, false, false, false, mSpectatorGiftSlot >= 0,
+			obsOverlay.leaveRect, obsOverlay.statusBarRect, coopGiftR, coopWatchR);
 		ReplicaInspect(g, InspectPass::Card);
+		LawnWeatherHud::DrawCoopTooltip(*this, *mApp, g);
 		if (RelayKickVoteUi::IsVisible(room, relay.GetKickVote()))
 		{
 			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
@@ -1332,6 +1357,17 @@ void CoopStageWidget::Draw(Graphics* g)
 		phase != RelayCoop::Phase::Draft && !ShowEnemyHexVote(phase))
 		Board::DrawRelayAugments(*mApp, g, -1, mMouseX, mMouseY, relay.SpectatorTarget() ? 0 : team->id);
 
+	const bool holdingCoopAction = mCursor.slotId != 255 || mCursor.tool != 0 || mDropCardId != 0 ||
+		mAimingCannonId != 0 || mTrackDrag >= 0 || mSpectatorGiftSlot >= 0;
+	const bool coopSpecHere = relay.SpectatorTarget() != 0;
+	LawnWeatherHud::UpdateAndDrawCoopBadge(*this, *mApp, g,
+		false, coopSpecHere, mWeatherBadgeVisible || phase == RelayCoop::Phase::Choosing || phase == RelayCoop::Phase::Draft,
+		mMenuOpen, mRelayAugmentPage, introShowing, waitingForBattleFrame,
+		ShowTransmutation(now, phase), ShowEnemyHexVote(phase), holdingCoopAction,
+		Rect(), Rect(),
+		coopSpecHere ? CoopSpectatorGiftButtonRect(*mApp) : Rect(),
+		coopSpecHere ? SpectateWatchingBarRect(*mApp) : Rect());
+
 	if (!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs)
 	{
 		g->SetColor(Color(28, 16, 14, 210));
@@ -1382,6 +1418,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	}
 	if (battleActive && hasSyncV2Battle) ReplicaInspect(g, InspectPass::Card);
 	else mReplicaHover = {};
+	LawnWeatherHud::DrawCoopTooltip(*this, *mApp, g);
 	if (RelayKickVoteUi::IsVisible(room, relay.GetKickVote()))
 	{
 		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
@@ -1772,6 +1809,8 @@ bool CoopStageWidget::CanHoverCollectCoinAt(int x, int y) const
 		return false;
 	if (CoopKickVoteContains(*mApp, relay, x, y))
 		return false;
+	if (LawnWeatherHud::ContainsPoint(this, x, y))
+		return false;
 	if (mRelayAugmentPage < 0 && team && Board::RelayAugmentsContains(*mApp, -1, x, y, team->id))
 		return false;
 	const auto [pool, roof] = GetCoopGridTerrain(room, hud, relay.ActiveCoopStream(SDL_GetTicks()).background);
@@ -1835,18 +1874,27 @@ void CoopStageWidget::MouseMove(int x, int y)
 		return;
 	}
 	PlantStatusView::HandleCoopMouseMove(this, x, y, mWidgetManager && mWidgetManager->mMouseIn && mApp && mApp->mActive);
+	LawnWeatherHud::HandleMouseMove(this, x, y,
+		mWidgetManager && mWidgetManager->mMouseIn && mApp && mApp->mActive && !mWidgetManager->mDownButtons);
 	if (mSpectatorGiftSlot >= 0 &&
 		(std::abs(x - mSpectatorGiftX) >= 6 || std::abs(y - mSpectatorGiftY) >= 6))
 		mSpectatorGiftDragged = true;
-	if (!mApp || !mApp->mRelay || mApp->mRelay->GetRoom().observerSeat)
+	if (!mApp || !mApp->mRelay)
 		return;
+	if (mApp->mRelay->GetRoom().observerSeat)
+	{
+		if (mWidgetManager && mWidgetManager->mOverWidget == this)
+			mApp->SetCursor(LawnWeatherHud::IsBadgeHovered(this, x, y) ? CURSOR_HAND : CURSOR_POINTER);
+		return;
+	}
 	if (const int targetSeat = mApp->mRelay->SpectatorTarget())
 	{
 		if (mWidgetManager && mWidgetManager->mOverWidget == this)
 		{
 			const auto& relay = *mApp->mRelay;
 			const auto& hud = relay.CoopHud();
-			bool hand = mSpectatorGiftSlot >= 0 || Board::SpectatorReturnRect().Contains(x, y) ||
+			bool hand = mSpectatorGiftSlot >= 0 || LawnWeatherHud::IsBadgeHovered(this, x, y) ||
+				Board::SpectatorReturnRect().Contains(x, y) ||
 				(CanCoopP2GiftSun(relay, hud ? &*hud : nullptr, targetSeat) &&
 					CoopSpectatorGiftButtonRect(*mApp).Contains(x, y));
 			if (!hand && hud)
@@ -1996,6 +2044,9 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 	if (CoopKickVoteContains(*mApp, relay, x, y))
 		return;
 	if (mWeatherBadgeVisible && theBtnNum == 0 && Weather::Click(*mApp, x, y)) return;
+	if (LawnWeatherHud::HandleMouseDown(this, *mApp, x, y, (theBtnNum == 0 && theClickCount > 0) ? 1 : -1) ==
+		LawnWeatherHud::ClickResult::Consumed)
+		return;
 	const auto finish = relay.GetRoom().finish;
 	if (!mApp->mResultClock.acknowledged &&
 		(finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
@@ -2615,6 +2666,8 @@ void CoopStageWidget::KeyDown(KeyCode theKey, bool theIsRepeat)
 	if (theIsRepeat)
 		return;
 	if (theKey == KEYCODE_ESCAPE && PlantStatusView::HandleCoopEscape(this))
+		return;
+	if (theKey == KEYCODE_ESCAPE && LawnWeatherHud::HandleEscape(this))
 		return;
 	if (PlantStatusView::IsCoopDetailPanelOpen(this))
 		return;

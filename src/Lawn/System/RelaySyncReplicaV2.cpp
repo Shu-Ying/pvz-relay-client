@@ -1061,6 +1061,29 @@ BackgroundType ReplicaWorld::SceneBackground() const
 	return BACKGROUND_1_DAY;
 }
 
+std::optional<WeatherOverlaySystem::Kind> ReplicaWorld::SyncedWeather() const
+{
+	if (!mHasAnchor || !mEnvHud.terrain)
+		return std::nullopt;
+	const auto& t = *mEnvHud.terrain;
+	if ((t.weather_kind & WeatherSnowDetails) == 0)
+		return std::nullopt;
+	const unsigned raw = (t.snow_slide_columns >> 9) & 0x7u;
+	if (raw == 0u && (t.weather_kind & WeatherSnow) != 0)
+		return std::nullopt; // Legacy STAGE_MOD_SNOW_SKATING, not unified weather
+	if (raw > 5u)
+		return std::nullopt;
+	return WeatherOverlaySystem::Decode(raw);
+}
+
+bool ReplicaWorld::SyncedFrozenPool() const
+{
+	if (!mHasAnchor || !mEnvHud.terrain)
+		return false;
+	const auto& t = *mEnvHud.terrain;
+	return (t.weather_kind & WeatherSnowDetails) != 0 && t.snow_frozen_pool != 0;
+}
+
 bool ReplicaWorld::IsZombieHardCC(const ReplicaZombie& z) const
 {
 	return (z.stateFlags & ZombieHardCC) != 0;
@@ -4209,7 +4232,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const bool snow = (weatherKind & WeatherSnow) != 0;
 	const bool snowDetails = (weatherKind & WeatherSnowDetails) != 0;
 	const bool frozenPool = snowDetails && mEnvHud.terrain->snow_frozen_pool != 0;
-	const auto climate = snowDetails ? Weather::Decode(mEnvHud.terrain->snow_slide_columns >> 9)
+	const auto climate = snowDetails ? Weather::Decode((mEnvHud.terrain->snow_slide_columns >> 9) & 0x7u)
 		: fog ? Weather::Kind::Fog : Weather::Kind::Clear;
 	const bool waterway = (weatherKind & WeatherWaterway) != 0;
 	const bool hasWaterwayTracks = waterway && (mEnvHud.terrain->waterway_flags & 1u) != 0;

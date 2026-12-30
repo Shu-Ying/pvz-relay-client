@@ -7,7 +7,7 @@
 
 class Board;
 class LawnApp;
-namespace Sexy { class Graphics; }
+namespace Sexy { class Graphics; class Image; }
 
 namespace WeatherOverlaySystem
 {
@@ -121,5 +121,13 @@ void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0);
 void Dome(LawnApp& app, Sexy::Graphics* g, int x, int y, int phase);
 void Badge(LawnApp& app, Sexy::Graphics* g);
 bool Click(LawnApp& app, int x, int y);
+struct RuleLines
+{
+	std::string title;
+	std::string primary;
+	std::string extra;
+};
+RuleLines BuildRuleLines(LawnApp& app, Kind kind, bool frozenPool);
+Sexy::Image* TryIcons(LawnApp& app);
 }
 namespace Weather = WeatherOverlaySystem;

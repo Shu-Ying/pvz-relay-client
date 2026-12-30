@@ -1389,16 +1389,31 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 			}
 		}
 	}
-	if (Weather::Precipitation(Weather::Current(board)) || board.HasSnowSkating())
+	const bool unifiedWeather = Weather::Enabled(board);
+	const Weather::Kind weatherEnum = unifiedWeather ? Weather::Current(board) : Weather::Kind::Clear;
+	if (unifiedWeather || board.HasSnowSkating())
 	{
 		terr.weather_kind |= WeatherSnowDetails;
-		const auto snow = board.SnowVisual();
-		terr.snow_frozen_pool = snow.frozenPool ? 1 : 0;
-		terr.snow_phase = ClampU16(snow.phase);
-		terr.snow_fade = ClampU8(snow.fade);
-		terr.snow_slide_ticks = ClampU8(snow.slideTicks);
-		terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0x01ffu);
-		terr.snow_slide_columns |= static_cast<uint16_t>(static_cast<unsigned>(Weather::Current(board)) << 9);
+		if (Weather::Precipitation(weatherEnum) || board.HasSnowSkating())
+		{
+			const auto snow = board.SnowVisual();
+			terr.snow_frozen_pool = snow.frozenPool ? 1 : 0;
+			terr.snow_phase = ClampU16(snow.phase);
+			terr.snow_fade = ClampU8(snow.fade);
+			terr.snow_slide_ticks = ClampU8(snow.slideTicks);
+			terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0x01ffu);
+		}
+		else
+		{
+			// Clear / Fog under unified weather: static zero snow fields prevent P-frame churn
+			// and never trigger snowfall or frozen pool on replicas.
+			terr.snow_frozen_pool = 0;
+			terr.snow_phase = 0;
+			terr.snow_fade = 0;
+			terr.snow_slide_ticks = 0;
+			terr.snow_slide_columns = 0;
+		}
+		terr.snow_slide_columns |= static_cast<uint16_t>(static_cast<unsigned>(weatherEnum) << 9);
 	}
 	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 	{

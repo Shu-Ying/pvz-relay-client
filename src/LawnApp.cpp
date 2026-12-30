@@ -70,6 +70,7 @@
 #include "Lawn/Widget/GameSelector.h"
 #include "Lawn/Widget/CreditScreen.h"
 #include "Lawn/Widget/CoopStageWidget.h"
+#include "Lawn/System/LawnWeatherHud.h"
 #include "PvzpLib/EffectSystem.h"
 #include "PvzpLib/FilterEffect.h"
 #include "graphics/Graphics.h"
@@ -427,6 +428,7 @@ void LawnApp::GotFocus()
 
 void LawnApp::LostFocus()
 {
+	LawnWeatherHud::ClearAllInteraction();
 	if (mBoard)
 		mBoard->ReleaseWaterwayTracks(1);
 	if (mCoopStageWidget)
@@ -441,6 +443,7 @@ void LawnApp::LostFocus()
 
 void LawnApp::ApplicationBackgrounded()
 {
+	LawnWeatherHud::ClearAllInteraction();
 	if (mBoard)
 		mBoard->ReleaseWaterwayTracks(1);
 	if (mCoopStageWidget)
