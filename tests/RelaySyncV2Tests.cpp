@@ -8598,6 +8598,303 @@ int main(int argc, char** argv)
 	MeteorShowerReworkIntegration();
 	HighSpeedWindupAndRaceBossDamageRegressions();
 	{
+		// ScorePrepWaitingPlantsReadyOnStart: Score Mode Prep -> Playing immediately readies waiting plants,
+		// preserves normal countdowns after Playing starts, and keeps non-Score modes isolated.
+		struct NamedTrackDef
+		{
+			std::vector<ReanimatorTrack> tracks;
+			std::vector<std::vector<ReanimatorTransform>> frames;
+
+			void AssignTo(ReanimationType type, std::initializer_list<const char*> names)
+			{
+				const size_t n = names.size();
+				const size_t totalFrames = n * 4;
+				tracks.resize(n);
+				frames.resize(n);
+				size_t idx = 0;
+				for (const char* name : names)
+				{
+					frames[idx].assign(totalFrames, ReanimatorTransform{});
+					for (size_t f = 0; f < totalFrames; ++f)
+						frames[idx][f].mFrame = (f >= idx * 4 && f < (idx + 1) * 4) ? 0.0f : -1.0f;
+					tracks[idx].mName = name;
+					tracks[idx].mTransforms = {frames[idx].data(), static_cast<int>(totalFrames)};
+					++idx;
+				}
+				gReanimatorDefArray[static_cast<size_t>(type)].mTracks = {tracks.data(), static_cast<int>(n)};
+				gReanimatorDefArray[static_cast<size_t>(type)].mFPS = 12.0f;
+			}
+		};
+
+		struct ScorePrepAppCleanup
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			bool disposeFoley = false;
+			~ScorePrepAppCleanup()
+			{
+				ActiveGameConfig::Reset();
+				if (disposeFoley && gFoleyParamArray)
+					PvzpFoleyDispose();
+				Sexy::IMAGE_SEEDBANK = nullptr;
+				gLawnApp = prevLawn;
+				Sexy::gSexyAppBase = prevSexy;
+			}
+		} prepCleanup{Sexy::gSexyAppBase, gLawnApp};
+
+		auto localApp = std::make_unique<LawnApp>();
+		if (!gFoleyParamArray)
+		{
+			PvzpFoleyInitialize(gLawnFoleyParamArray, static_cast<int>(FoleyType::NUM_FOLEY));
+			prepCleanup.disposeFoley = true;
+		}
+		LawnApp& testApp = *localApp;
+		gLawnApp = &testApp;
+		Sexy::Image prepSeedBank{};
+		Sexy::IMAGE_SEEDBANK = &prepSeedBank;
+		NamedTrackDef potatoDef, cobDef, sageDef, imitaterDef, peaDef;
+		PlayerInfo prepPlayer{};
+		testApp.mPlayerInfo = &prepPlayer;
+		testApp.mGameScene = SCENE_PLAYING;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+		ScopedTestParticleDefs prepParticles;
+		ScopedTestReanimDefs prepReanims;
+		ScopedHeadlessCombatFlags prepFlags(testApp);
+
+		potatoDef.AssignTo(REANIM_POTATOMINE, {"anim_idle", "anim_rise", "anim_armed", "anim_light", "anim_glow"});
+		cobDef.AssignTo(REANIM_COBCANNON, {"anim_unarmed_idle", "anim_charge", "anim_idle", "CobCannon_cob"});
+		sageDef.AssignTo(REANIM_SOLARSAGE, {"anim_intro", "anim_idle"});
+		imitaterDef.AssignTo(REANIM_IMITATER, {"anim_idle", "anim_explode"});
+		peaDef.AssignTo(REANIM_PEASHOOTER, {"anim_idle", "anim_head_idle", "anim_stem"});
+
+		auto initScoreBoard = [&](CaptureFixture& f) -> Board& {
+			Board& b = f.board;
+			testApp.mBoard = &b;
+			testApp.mMuteSoundsForCutscene = true;
+			b.mPaused = false;
+			b.mBackground = BackgroundType::BACKGROUND_1_DAY;
+			b.mSunMoney = 2000;
+			b.mChallenge = std::make_unique<Challenge>();
+			b.mChallenge->mApp = &testApp;
+			b.mChallenge->mBoard = &b;
+			for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+				for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+					b.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_GRASS;
+			for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+				b.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+			return b;
+		};
+		auto findLivePlantAt = [](Board& b, int col, int row, SeedType seed) -> Plant* {
+			for (Plant* p : b.mPlants)
+				if (p && !p->mDead && p->mPlantCol == col && p->mRow == row && p->mSeedType == seed)
+					return p;
+			return nullptr;
+		};
+
+		ActiveGameConfig::Reset();
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			CaptureFixture& f = *fPtr;
+			Board& b = initScoreBoard(f);
+			testApp.mAugmentTestActive = true;
+			testApp.mAugmentTest.runMode = AugmentTestRunMode::Score;
+			testApp.mAugmentTest.scoreStageIndex = 1;
+
+			// Case 1: Enter Score Prep, verify freeze, stage-change guard, and Prep -> Playing immediate readiness.
+			b.EnterTestScorePrep();
+			CHECK(b.IsRelayScoreMode() && b.IsRelayScorePrep());
+
+			Plant* pm1 = b.AddPlant(1, 1, SEED_POTATOMINE, SEED_NONE);
+			CHECK(pm1 && pm1->mState == STATE_NOTREADY && pm1->mStateCountdown > 0);
+			const int pm1InitialCountdown = pm1->mStateCountdown;
+
+			// Changing stage while remaining in Score Prep must not prematurely arm Prep plants.
+			testApp.mAugmentTest.scoreStageIndex = 2;
+			b.EnterTestScorePrep();
+			CHECK(b.IsRelayScorePrep());
+			CHECK(pm1->mState == STATE_NOTREADY && pm1->mStateCountdown == pm1InitialCountdown);
+
+			Plant* pm2 = b.AddPlant(2, 1, SEED_POTATOMINE, SEED_NONE);
+			CHECK(pm2);
+			pm2->mState = STATE_POTATO_RISING;
+			pm2->mStateCountdown = 0;
+
+			Plant* cob = b.AddPlant(3, 2, SEED_COBCANNON, SEED_NONE);
+			CHECK(cob && cob->mState == STATE_COBCANNON_ARMING && cob->mStateCountdown > 0 && !cob->CanAimCobCannon());
+			const int cobInitialCountdown = cob->mStateCountdown;
+			{
+				Reanimation* cobAnim = testApp.ReanimationTryToGet(cob->mBodyReanimID);
+				CHECK(cobAnim && cobAnim->IsAnimPlaying("anim_unarmed_idle"));
+			}
+
+			Plant* sage = b.AddPlant(5, 1, SEED_SOLAR_SAGE, SEED_NONE);
+			CHECK(sage);
+			const auto sageId = static_cast<PlantID>(b.mPlants.DataArrayGetID(sage));
+
+			Plant* imPotato = b.AddPlant(1, 2, SEED_IMITATER, SEED_POTATOMINE);
+			CHECK(imPotato && imPotato->mState == STATE_NOTREADY && imPotato->mStateCountdown > 0);
+			imPotato->mPlantedSunCost = 25;
+			const int imPotatoCountdown = imPotato->mStateCountdown;
+
+			Plant* imSage = b.AddPlant(2, 2, SEED_IMITATER, SEED_SOLAR_SAGE);
+			CHECK(imSage && imSage->mState == STATE_NOTREADY && imSage->mStateCountdown > 0);
+			imSage->mPlantedSunCost = 75;
+
+			Plant* imPea = b.AddPlant(1, 3, SEED_IMITATER, SEED_PEASHOOTER);
+			CHECK(imPea && imPea->mState == STATE_NOTREADY && imPea->mStateCountdown > 0);
+			imPea->mPlantedSunCost = 100;
+
+			// Advance 10 ticks during Prep: Potato Mine, Cob Cannon, and Imitaters stay frozen; Solar Sage < 25 ticks.
+			for (int tick = 0; tick < 10; ++tick)
+			{
+				for (Plant* p : b.mPlants)
+					if (p && !p->mDead)
+						p->Update();
+			}
+			CHECK(pm1->mState == STATE_NOTREADY && pm1->mStateCountdown == pm1InitialCountdown);
+			CHECK(cob->mState == STATE_COBCANNON_ARMING && cob->mStateCountdown == cobInitialCountdown);
+			CHECK(imPotato->mState == STATE_NOTREADY && imPotato->mStateCountdown == imPotatoCountdown);
+			{
+				const auto& sageCast = SolarSageSideTable::boards[&b].casts[sageId];
+				CHECK(sageCast.age == 10 && sageCast.elapsed == -1 && !sageCast.fired);
+			}
+
+			const int sunBefore = b.mSunMoney;
+			const unsigned int coinsBefore = b.mCoins.mSize;
+
+			// Transition Prep -> Playing.
+			b.ExitTestScorePrep();
+			CHECK(!b.IsRelayScorePrep());
+			CHECK(b.mSunMoney == sunBefore && b.mCoins.mSize == coinsBefore);
+
+			// No live Imitaters remain.
+			for (Plant* p : b.mPlants)
+				CHECK(!p || p->mDead || p->mSeedType != SEED_IMITATER);
+
+			// All 3 Potato Mines (original not-ready, original rising, Imitater-morphed) are armed with anim_armed + glow light.
+			Plant* armedPm1 = findLivePlantAt(b, 1, 1, SEED_POTATOMINE);
+			Plant* armedPm2 = findLivePlantAt(b, 2, 1, SEED_POTATOMINE);
+			Plant* armedImPm = findLivePlantAt(b, 1, 2, SEED_POTATOMINE);
+			CHECK(armedPm1 && armedPm2 && armedImPm);
+			for (Plant* pm : {armedPm1, armedPm2, armedImPm})
+			{
+				CHECK(pm->mState == STATE_POTATO_ARMED && pm->mStateCountdown == 0);
+				CHECK(pm->mLightReanimID != REANIMATIONID_NULL);
+				Reanimation* body = testApp.ReanimationTryToGet(pm->mBodyReanimID);
+				CHECK(body && body->IsAnimPlaying("anim_armed"));
+			}
+			CHECK(armedImPm->mImitaterType == SEED_IMITATER && armedImPm->mPlantedSunCost == 25);
+			{
+				Reanimation* imPmBody = testApp.ReanimationTryToGet(armedImPm->mBodyReanimID);
+				CHECK(imPmBody && imPmBody->mFilterEffect == FILTER_EFFECT_LESS_WASHED_OUT);
+			}
+
+			// Cob Cannon is immediately ready with anim_idle.
+			Plant* readyCob = findLivePlantAt(b, 3, 2, SEED_COBCANNON);
+			CHECK(readyCob && readyCob->mState == STATE_COBCANNON_READY && readyCob->mStateCountdown == 0 &&
+				readyCob->mCobChargeTicks == 0 && readyCob->CanAimCobCannon());
+			{
+				Reanimation* cobBody = testApp.ReanimationTryToGet(readyCob->mBodyReanimID);
+				CHECK(cobBody && cobBody->IsAnimPlaying("anim_idle"));
+			}
+
+			// Both Solar Sages (original + Imitater-morphed) are armed without triggering purify or sun/spirits.
+			Plant* readySage = findLivePlantAt(b, 5, 1, SEED_SOLAR_SAGE);
+			Plant* readyImSage = findLivePlantAt(b, 2, 2, SEED_SOLAR_SAGE);
+			CHECK(readySage && readyImSage);
+			CHECK(readyImSage->mImitaterType == SEED_IMITATER && readyImSage->mPlantedSunCost == 75);
+			CHECK(SolarSageSideTable::boards[&b].spirits.empty());
+			for (Plant* sg : {readySage, readyImSage})
+			{
+				CHECK(sg->mState != STATE_DOINGSPECIAL);
+				const auto id = static_cast<PlantID>(b.mPlants.DataArrayGetID(sg));
+				const auto& cast = SolarSageSideTable::boards[&b].casts[id];
+				CHECK(cast.elapsed == -1 && !cast.fired && cast.count == 0 && cast.age >= 25);
+				Reanimation* body = testApp.ReanimationTryToGet(sg->mBodyReanimID);
+				CHECK(body && body->IsAnimPlaying("anim_idle"));
+			}
+
+			// Imitater -> Peashooter morphed cleanly with sun cost preserved.
+			Plant* morphedPea = findLivePlantAt(b, 1, 3, SEED_PEASHOOTER);
+			CHECK(morphedPea && morphedPea->mImitaterType == SEED_IMITATER && morphedPea->mPlantedSunCost == 100);
+
+			// SyncV2 capture reflects armed Potato Mines and ready Cob Cannon immediately.
+			f.Sample(10);
+			int syncedArmedPotatoes = 0;
+			int syncedReadyCobs = 0;
+			for (const auto& [netId, rp] : f.world.Plants())
+			{
+				if (rp.seedType == SEED_POTATOMINE && rp.actionTag == STATE_POTATO_ARMED)
+					++syncedArmedPotatoes;
+				if (rp.seedType == SEED_COBCANNON && rp.actionTag == CobReadyAction)
+					++syncedReadyCobs;
+			}
+			CHECK(syncedArmedPotatoes == 3 && syncedReadyCobs == 1);
+
+			// Case 2: Post-start (Phase::Playing) planted waiting plants MUST keep normal countdowns.
+			Plant* postPm = b.AddPlant(6, 1, SEED_POTATOMINE, SEED_NONE);
+			Plant* postCob = b.AddPlant(6, 2, SEED_COBCANNON, SEED_NONE);
+			Plant* postSage = b.AddPlant(6, 3, SEED_SOLAR_SAGE, SEED_NONE);
+			Plant* postIm = b.AddPlant(6, 4, SEED_IMITATER, SEED_POTATOMINE);
+			CHECK(postPm && postCob && postSage && postIm);
+			const auto postSageId = static_cast<PlantID>(b.mPlants.DataArrayGetID(postSage));
+			CHECK(postPm->mState == STATE_NOTREADY && postPm->mStateCountdown > 0 && postPm->mLightReanimID == REANIMATIONID_NULL);
+			CHECK(postCob->mState == STATE_COBCANNON_ARMING && postCob->mStateCountdown > 0 && !postCob->CanAimCobCannon());
+			CHECK(postIm->mSeedType == SEED_IMITATER && postIm->mState == STATE_NOTREADY && postIm->mStateCountdown > 0);
+			{
+				const auto* st = SolarSageSideTable::Find(&b);
+				CHECK(!st || !st->casts.contains(postSageId) || st->casts.at(postSageId).age < 25);
+			}
+
+			// Redundant OnScorePrepEnded() during Playing must NOT prematurely ready post-start plants.
+			b.OnScorePrepEnded();
+			CHECK(postPm->mState == STATE_NOTREADY && postPm->mStateCountdown > 0 && postPm->mLightReanimID == REANIMATIONID_NULL);
+			CHECK(postCob->mState == STATE_COBCANNON_ARMING && postCob->mStateCountdown > 0 && !postCob->CanAimCobCannon());
+			CHECK(postIm->mSeedType == SEED_IMITATER && !postIm->mDead && postIm->mState == STATE_NOTREADY && postIm->mStateCountdown > 0);
+			{
+				const auto* st = SolarSageSideTable::Find(&b);
+				CHECK(!st || !st->casts.contains(postSageId) || st->casts.at(postSageId).age < 25);
+			}
+
+			SolarSageSideTable::ClearBoard(&b);
+			b.mChallenge.reset();
+		}
+
+		// Case 3: Non-Score modes (Race and Single-Player Adventure) are 100% isolated.
+		for (bool raceMode : {true, false})
+		{
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			Board& b = initScoreBoard(*fPtr);
+			if (raceMode)
+			{
+				testApp.mAugmentTestActive = true;
+				testApp.mAugmentTest.runMode = AugmentTestRunMode::Race;
+				b.InitTestRunMode();
+			}
+			else
+			{
+				testApp.mAugmentTestActive = false;
+				testApp.mGameMode = GAMEMODE_ADVENTURE;
+			}
+			CHECK(!b.IsRelayScoreMode() && !b.IsRelayScorePrep());
+			Plant* pm = b.AddPlant(1, 1, SEED_POTATOMINE, SEED_NONE);
+			Plant* cob = b.AddPlant(3, 2, SEED_COBCANNON, SEED_NONE);
+			Plant* im = b.AddPlant(1, 2, SEED_IMITATER, SEED_POTATOMINE);
+			CHECK(pm && cob && im);
+			b.mScoreWeatherPending = true;
+			b.OnScorePrepEnded();
+			CHECK(pm->mState == STATE_NOTREADY && pm->mStateCountdown > 0);
+			CHECK(cob->mState == STATE_COBCANNON_ARMING && cob->mStateCountdown > 0 && !cob->CanAimCobCannon());
+			CHECK(im->mSeedType == SEED_IMITATER && !im->mDead && im->mState == STATE_NOTREADY && im->mStateCountdown > 0);
+			SolarSageSideTable::ClearBoard(&b);
+			b.mChallenge.reset();
+		}
+
+		testApp.mPlayerInfo = nullptr;
+		std::puts("ScorePrepWaitingPlantsReadyOnStart passed");
+	}
+	{
 		// Verify FormatTiles rounding/sign/trailing-zero rules and real zh-CN std::vformat rendering.
 		CHECK(FormatTiles(115) == "1.4");
 		CHECK(FormatTiles(170) == "2.1");
@@ -9280,5 +9577,5 @@ int main(int argc, char** argv)
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 53 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 54 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

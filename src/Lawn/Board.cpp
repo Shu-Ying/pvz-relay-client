@@ -11013,6 +11013,7 @@ void Board::EnterTestScorePrep()
 	mApp->mAugmentTest.autoWaves = true;
 	if (switchedToScore || stageChanged)
 	{
+		mScoreWeatherPending = false;
 		InitTestRunMode();
 		ResetAndRespawnTestEgyptGravestones(*this);
 	}
@@ -17990,6 +17991,125 @@ void Board::UpdateScoreDock()
 		remaining * remaining * remaining);
 }
 
+namespace
+{
+void ReadyScorePrepPlants(Board& board)
+{
+	if (!board.IsRelayScoreMode() || board.IsRelayScorePrep())
+		return;
+
+	auto isEligible = [](Plant* p) {
+		return p && !p->mDead && !p->mSquished && p->mPlantHealth > 0 &&
+			p->IsInPlay() && !p->mIsAsleep && p->mOnBungeeState == PlantOnBungeeState::NOT_ON_BUNGEE;
+	};
+
+	// Pass 1: Snapshot & morph all eligible Imitaters first so morphed Potato Mines,
+	// Cob Cannons, Solar Sages, etc. are already in mPlants before Pass 2 (and before UpdateFog).
+	std::vector<PlantID> aImitaterIds;
+	for (Plant* p : board.mPlants)
+	{
+		if (!isEligible(p) || p->mSeedType != SeedType::SEED_IMITATER)
+			continue;
+		if (!IsImitaterTarget(p->mImitaterType) || ScoreModeRules::IsPrepLockedInstantCard(p->mImitaterType))
+			continue;
+		aImitaterIds.push_back(static_cast<PlantID>(board.mPlants.DataArrayGetID(p)));
+	}
+	for (PlantID id : aImitaterIds)
+	{
+		Plant* p = board.mPlants.DataArrayTryToGet(id);
+		if (!isEligible(p) || p->mSeedType != SeedType::SEED_IMITATER)
+			continue;
+		if (!IsImitaterTarget(p->mImitaterType) || ScoreModeRules::IsPrepLockedInstantCard(p->mImitaterType))
+			continue;
+		LawnApp::PlantOwnerScope aOwnerScope(*board.mApp, board.SnowPlantOwner(p));
+		p->ImitaterMorph();
+	}
+
+	// Pass 2: Arm/ready all waiting plants (both originally planted and freshly morphed from Imitater).
+	const int aSolarSageArmTicks = static_cast<int>(std::lround(
+		ActiveGameConfig::Number("solar_sage.armDelaySec", 0.25, 0.0, 60.0) * 100.0));
+
+	for (Plant* p : board.mPlants)
+	{
+		if (!isEligible(p))
+			continue;
+
+		if (p->mSeedType == SeedType::SEED_POTATOMINE)
+		{
+			if (p->mState != PlantState::STATE_NOTREADY && p->mState != PlantState::STATE_POTATO_RISING)
+				continue;
+			p->mStateCountdown = 0;
+			p->mState = PlantState::STATE_POTATO_ARMED;
+			p->mBlinkCountdown = 400 + Sexy::Rand(4000);
+			if (Reanimation* aBodyReanim = board.mApp->ReanimationTryToGet(p->mBodyReanimID))
+			{
+				const float aRate = RandRangeFloat(12.0f, 15.0f);
+				if (aBodyReanim->TrackExists("anim_armed"))
+					p->PlayBodyReanim("anim_armed", ReanimLoopType::REANIM_LOOP, 0, aRate);
+				if (p->mLightReanimID == ReanimationID::REANIMATIONID_NULL && aBodyReanim->TrackExists("anim_light"))
+				{
+					if (Reanimation* aLightReanim = board.mApp->AddReanimation(
+							0.0f, 0.0f, p->mRenderOrder + 2, GetPlantDefinition(p->mSeedType).mReanimationType))
+					{
+						if (aLightReanim->TrackExists("anim_glow"))
+						{
+							aLightReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
+							aLightReanim->mAnimRate = aRate - 2.0f;
+							aLightReanim->SetFramesForLayer("anim_glow");
+							aLightReanim->mFrameCount = 10;
+							aLightReanim->ShowOnlyTrack("anim_glow");
+							aLightReanim->SetTruncateDisappearingFrames("anim_glow", false);
+							p->mLightReanimID = board.mApp->ReanimationGetID(aLightReanim);
+							aLightReanim->AttachToAnotherReanimation(aBodyReanim, "anim_light");
+						}
+						else
+						{
+							aLightReanim->ReanimationDie();
+						}
+					}
+				}
+			}
+		}
+		else if (p->mSeedType == SeedType::SEED_COBCANNON)
+		{
+			if (p->mState != PlantState::STATE_COBCANNON_ARMING &&
+				p->mState != PlantState::STATE_COBCANNON_LOADING &&
+				p->mState != PlantState::STATE_NOTREADY)
+				continue;
+			p->mStateCountdown = 0;
+			p->mCobChargeTicks = 0;
+			p->mState = PlantState::STATE_COBCANNON_READY;
+			if (Reanimation* aBodyReanim = board.mApp->ReanimationTryToGet(p->mBodyReanimID))
+			{
+				if (aBodyReanim->TrackExists("anim_idle"))
+					p->PlayBodyReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 0, 12.0f);
+				if (aBodyReanim->TrackExists("CobCannon_cob"))
+				{
+					if (ReanimatorTrackInstance* aCobTrack = aBodyReanim->GetTrackInstanceByName("CobCannon_cob"))
+						aCobTrack->mTrackColor = GetFlashingColor(board.mMainCounter, 75);
+				}
+			}
+		}
+		else if (p->mSeedType == SeedType::SEED_SOLAR_SAGE)
+		{
+			if (p->mState == PlantState::STATE_DOINGSPECIAL)
+				continue;
+			const auto pid = static_cast<PlantID>(board.mPlants.DataArrayGetID(p));
+			auto& aCast = SolarSageSideTable::boards[&board].casts[pid];
+			if (aCast.elapsed < 0 && aCast.age < aSolarSageArmTicks)
+			{
+				aCast.age = std::max(aSolarSageArmTicks, 177);
+				if (Reanimation* aBodyReanim = board.mApp->ReanimationTryToGet(p->mBodyReanimID);
+					aBodyReanim && aBodyReanim->TrackExists("anim_idle"))
+				{
+					p->PlayBodyReanim("anim_idle", ReanimLoopType::REANIM_LOOP, 0, 30.0f);
+				}
+			}
+		}
+	}
+}
+}
+
 void Board::ResetCooldownsForScorePrep()
 {
 	if (IsRelayScorePrep())
@@ -18028,6 +18148,8 @@ void Board::OnScorePrepEnded()
 	if (mScoreWeatherPending && !IsRelayScorePrep())
 	{
 		mScoreWeatherPending = false;
+		if (IsRelayScoreMode())
+			ReadyScorePrepPlants(*this);
 		if (StageHasFog())
 		{
 			mFogBlownCountDown = 0;
