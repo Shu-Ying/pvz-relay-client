@@ -549,15 +549,47 @@ void TestScoreModeEndlessAndSandboxWaveInclusion()
 	CHECK(!hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(2, "full_pool", false, 0, true)));
 	CHECK(!hasTombRaiserCand(ScoreModeRules::BuildEndlessCandidates(0, "waterway_tracks", false, 0, true)));
 
-	// GenerateStageWaves, GenerateRushTempZombies, GenerateEndlessBatch forward theHasTombRaiser.
-	bool sawStage = false, sawRush = false, sawEndless = false;
-	for (uint64_t seed = 1; seed <= 40 && !(sawStage && sawRush && sawEndless); ++seed)
+	// Stage 1 (P1, stageIndex == 0) must strictly forbid Tomb Raiser across all waves & themes,
+	// while Stage 2..4 (P2..P4, stageIndex >= 1) allow Tomb Raiser when enabled.
+	for (int wave = 1; wave <= 12; ++wave)
 	{
-		if (!sawStage)
+		CHECK(!ScoreModeRules::AllowedSpawn(0, wave, ZOMBIE_TOMB_RAISER));
+		for (int stage0 = 1; stage0 <= 3; ++stage0)
+			CHECK(ScoreModeRules::AllowedSpawn(stage0, wave, ZOMBIE_TOMB_RAISER));
+	}
+	for (uint8_t theme : {uint8_t{0}, uint8_t{1}})
+	{
+		CHECK(!hasTombRaiserCand(ScoreModeRules::BuildStageCandidates(0, "", false, 0, theme, true)));
+		for (int stage0 = 1; stage0 <= 3; ++stage0)
+		{
+			CHECK(hasTombRaiserCand(ScoreModeRules::BuildStageCandidates(0, "", false, stage0, theme, true)));
+			CHECK(!hasTombRaiserCand(ScoreModeRules::BuildStageCandidates(0, "", false, stage0, theme, false)));
+		}
+		for (uint64_t seed = 1; seed <= 40; ++seed)
+		{
+			auto p1Waves = ScoreModeRules::GenerateStageWaves(0, 0, "", false, seed, theme, true);
+			for (const auto& w : p1Waves)
+				CHECK(!hasTombRaiserSpawn(w));
+			for (int wave = 1; wave <= 8; ++wave)
+				CHECK(!hasTombRaiserSpawn(ScoreModeRules::GenerateRushTempZombies(seed, seed, wave, 0, 0, "", false, theme, true)));
+		}
+	}
+
+	// GenerateStageWaves (P2 & P3), GenerateRushTempZombies, GenerateEndlessBatch forward theHasTombRaiser.
+	bool sawStageP2 = false, sawStageP3 = false, sawRush = false, sawEndless = false;
+	for (uint64_t seed = 1; seed <= 40 && !(sawStageP2 && sawStageP3 && sawRush && sawEndless); ++seed)
+	{
+		if (!sawStageP2)
 		{
 			auto waves = ScoreModeRules::GenerateStageWaves(1, 0, "", false, seed, 1, true);
 			for (const auto& w : waves)
-				if (hasTombRaiserSpawn(w)) { sawStage = true; break; }
+				if (hasTombRaiserSpawn(w)) { sawStageP2 = true; break; }
+		}
+		if (!sawStageP3)
+		{
+			auto waves = ScoreModeRules::GenerateStageWaves(2, 0, "", false, seed, 1, true);
+			for (const auto& w : waves)
+				if (hasTombRaiserSpawn(w)) { sawStageP3 = true; break; }
 		}
 		if (!sawRush)
 		{
@@ -570,7 +602,7 @@ void TestScoreModeEndlessAndSandboxWaveInclusion()
 			if (hasTombRaiserSpawn(batch)) sawEndless = true;
 		}
 	}
-	CHECK(sawStage && sawRush && sawEndless);
+	CHECK(sawStageP2 && sawStageP3 && sawRush && sawEndless);
 
 	// Disabled -> strictly never spawned across all 3 generators.
 	for (uint64_t seed = 1; seed <= 20; ++seed)

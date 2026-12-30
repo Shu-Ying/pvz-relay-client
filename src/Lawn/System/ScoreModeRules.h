@@ -81,9 +81,9 @@ inline bool AllowedSpawn(int stage0, int wave, int kind)
 	{
 	case ZOMBIE_BALLOON:
 	case ZOMBIE_DIGGER:
-	case ZOMBIE_REDEYE_GARGANTUAR: return false;
-	case ZOMBIE_EXPLORER:
-	case ZOMBIE_TOMB_RAISER: return wave >= 4;
+	case ZOMBIE_REDEYE_GARGANTUAR:
+	case ZOMBIE_TOMB_RAISER: return false;
+	case ZOMBIE_EXPLORER: return wave >= 4;
 	case ZOMBIE_FOOTBALL: return wave >= ActiveGameConfig::Int("score_mode.p1FootballMinWave", 4, 4, 8);
 	case ZOMBIE_GARGANTUAR: return wave >= ActiveGameConfig::Int("score_mode.p1GargantuarMinWave", 6, 6, 8);
 	default: return true;
@@ -561,7 +561,7 @@ inline std::vector<EndlessCandidate> BuildStageCandidates(
 			: 18u;
 		push(ZOMBIE_EXPLORER, HELMTYPE_NONE, HELMTYPE_NONE, SHIELDTYPE_NONE, expWeight);
 	}
-	if (theHasTombRaiser && !isMixedWater)
+	if (theHasTombRaiser && !isMixedWater && theStageIndex0Based >= 1)
 	{
 		const uint32_t trWeight = theMapTheme == 1u
 			? static_cast<uint32_t>(std::max<long long>(1LL, std::llround(16.0 * ActiveGameConfig::AncientEgyptTombRaiserWeightMultiplier())))
