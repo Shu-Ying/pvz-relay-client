@@ -8777,6 +8777,25 @@ int main(int argc, char** argv)
 			const int sunBefore = b.mSunMoney;
 			const unsigned int coinsBefore = b.mCoins.mSize;
 
+			// Place pm2 mid-rise right before Prep ends to assert OnScorePrepEnded neither resets nor skips it.
+			pm2->mState = STATE_POTATO_RISING;
+			pm2->mStateCountdown = 0;
+			pm2->PlayBodyReanim("anim_rise", REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f);
+			if (Reanimation* pm2Anim = testApp.ReanimationTryToGet(pm2->mBodyReanimID))
+				pm2Anim->mAnimTime = 0.5f;
+
+			auto countRiseParticles = [&]() {
+				int count = 0;
+				if (testApp.mEffectSystem && testApp.mEffectSystem->mParticleHolder)
+				{
+					for (PvzpParticleSystem* sys : testApp.mEffectSystem->mParticleHolder->mParticleSystems)
+						if (sys && !sys->mDead && sys->mEffectType == ParticleEffect::PARTICLE_POTATO_MINE_RISE)
+							++count;
+				}
+				return count;
+			};
+			CHECK(countRiseParticles() == 0);
+
 			// Transition Prep -> Playing.
 			b.ExitTestScorePrep();
 			CHECK(!b.IsRelayScorePrep());
@@ -8786,22 +8805,31 @@ int main(int argc, char** argv)
 			for (Plant* p : b.mPlants)
 				CHECK(!p || p->mDead || p->mSeedType != SEED_IMITATER);
 
-			// All 3 Potato Mines (original not-ready, original rising, Imitater-morphed) are armed with anim_armed + glow light.
-			Plant* armedPm1 = findLivePlantAt(b, 1, 1, SEED_POTATOMINE);
-			Plant* armedPm2 = findLivePlantAt(b, 2, 1, SEED_POTATOMINE);
-			Plant* armedImPm = findLivePlantAt(b, 1, 2, SEED_POTATOMINE);
-			CHECK(armedPm1 && armedPm2 && armedImPm);
-			for (Plant* pm : {armedPm1, armedPm2, armedImPm})
+			// Stage 1 (same frame): all 3 Potato Mines (original not-ready, already rising, Imitater-morphed)
+			// are in STATE_POTATO_RISING playing anim_rise (not snapped to STATE_POTATO_ARMED).
+			Plant* risingPm1 = findLivePlantAt(b, 1, 1, SEED_POTATOMINE);
+			Plant* risingPm2 = findLivePlantAt(b, 2, 1, SEED_POTATOMINE);
+			Plant* risingImPm = findLivePlantAt(b, 1, 2, SEED_POTATOMINE);
+			CHECK(risingPm1 && risingPm2 && risingImPm);
+			CHECK(countRiseParticles() == 2); // Only pm1 and Imitater->PotatoMine; already-rising pm2 spawns no duplicate.
+			for (Plant* pm : {risingPm1, risingPm2, risingImPm})
 			{
-				CHECK(pm->mState == STATE_POTATO_ARMED && pm->mStateCountdown == 0);
-				CHECK(pm->mLightReanimID != REANIMATIONID_NULL);
+				CHECK(pm->mState == STATE_POTATO_RISING && pm->mStateCountdown == 0);
+				CHECK(pm->mLightReanimID == REANIMATIONID_NULL);
 				Reanimation* body = testApp.ReanimationTryToGet(pm->mBodyReanimID);
-				CHECK(body && body->IsAnimPlaying("anim_armed"));
+				CHECK(body && body->IsAnimPlaying("anim_rise") &&
+					body->mLoopType == REANIM_PLAY_ONCE_AND_HOLD &&
+					body->mAnimRate == 18.0f && body->mLoopCount == 0);
 			}
-			CHECK(armedImPm->mImitaterType == SEED_IMITATER && armedImPm->mPlantedSunCost == 25);
 			{
-				Reanimation* imPmBody = testApp.ReanimationTryToGet(armedImPm->mBodyReanimID);
-				CHECK(imPmBody && imPmBody->mFilterEffect == FILTER_EFFECT_LESS_WASHED_OUT);
+				Reanimation* pm1Body = testApp.ReanimationTryToGet(risingPm1->mBodyReanimID);
+				Reanimation* pm2Body = testApp.ReanimationTryToGet(risingPm2->mBodyReanimID);
+				Reanimation* imPmBody = testApp.ReanimationTryToGet(risingImPm->mBodyReanimID);
+				CHECK(pm1Body && pm1Body->mAnimTime == 0.0f);
+				CHECK(pm2Body && std::abs(pm2Body->mAnimTime - 0.5f) < 0.001f);
+				CHECK(imPmBody && imPmBody->mAnimTime == 0.0f);
+				CHECK(risingImPm->mImitaterType == SEED_IMITATER && risingImPm->mPlantedSunCost == 25);
+				CHECK(imPmBody->mFilterEffect == FILTER_EFFECT_LESS_WASHED_OUT);
 			}
 
 			// Cob Cannon is immediately ready with anim_idle.
@@ -8833,18 +8861,79 @@ int main(int argc, char** argv)
 			Plant* morphedPea = findLivePlantAt(b, 1, 3, SEED_PEASHOOTER);
 			CHECK(morphedPea && morphedPea->mImitaterType == SEED_IMITATER && morphedPea->mPlantedSunCost == 100);
 
-			// SyncV2 capture reflects armed Potato Mines and ready Cob Cannon immediately.
+			// SyncV2 Stage-1 capture reflects rising Potato Mines (anim_rise) and ready Cob Cannon.
 			f.Sample(10);
+			int syncedRisingPotatoes = 0;
 			int syncedArmedPotatoes = 0;
 			int syncedReadyCobs = 0;
 			for (const auto& [netId, rp] : f.world.Plants())
 			{
-				if (rp.seedType == SEED_POTATOMINE && rp.actionTag == STATE_POTATO_ARMED)
-					++syncedArmedPotatoes;
+				if (rp.seedType == SEED_POTATOMINE)
+				{
+					if (rp.actionTag == STATE_POTATO_RISING)
+					{
+						CHECK(rp.animations[0].clip.loop == REANIM_PLAY_ONCE_AND_HOLD);
+						++syncedRisingPotatoes;
+					}
+					else if (rp.actionTag == STATE_POTATO_ARMED)
+					{
+						++syncedArmedPotatoes;
+					}
+				}
 				if (rp.seedType == SEED_COBCANNON && rp.actionTag == CobReadyAction)
 					++syncedReadyCobs;
 			}
-			CHECK(syncedArmedPotatoes == 3 && syncedReadyCobs == 1);
+			CHECK(syncedRisingPotatoes == 3 && syncedArmedPotatoes == 0 && syncedReadyCobs == 1);
+
+			// Stage 2: Advance normal combat frames until anim_rise finishes naturally via Plant::UpdatePotato().
+			int pm1ArmedTick = 0;
+			int pm2ArmedTick = 0;
+			for (int tick = 1; tick <= 40; ++tick)
+			{
+				for (Plant* p : b.mPlants)
+					if (p && !p->mDead)
+						p->Update();
+				if (pm2ArmedTick == 0 && risingPm2->mState == STATE_POTATO_ARMED)
+					pm2ArmedTick = tick;
+				if (pm1ArmedTick == 0 && risingPm1->mState == STATE_POTATO_ARMED)
+					pm1ArmedTick = tick;
+			}
+			CHECK(pm2ArmedTick > 0 && pm1ArmedTick > pm2ArmedTick);
+			for (Plant* pm : {risingPm1, risingPm2, risingImPm})
+			{
+				CHECK(pm->mState == STATE_POTATO_ARMED && pm->mStateCountdown == 0);
+				CHECK(pm->mLightReanimID != REANIMATIONID_NULL);
+				Reanimation* body = testApp.ReanimationTryToGet(pm->mBodyReanimID);
+				CHECK(body && body->IsAnimPlaying("anim_armed") && body->mLoopType == REANIM_LOOP);
+			}
+			{
+				Reanimation* imPmBody = testApp.ReanimationTryToGet(risingImPm->mBodyReanimID);
+				CHECK(imPmBody && imPmBody->mFilterEffect == FILTER_EFFECT_LESS_WASHED_OUT);
+			}
+
+			// SyncV2 Stage-2 capture reflects all 3 Potato Mines smoothly transitioned to STATE_POTATO_ARMED.
+			f.Sample(50);
+			for (int i = 1; i <= 60 && f.world.Clock().RenderTick() < 50; ++i)
+				f.world.StepSimulation(0.01f, 500 + i * 10);
+			syncedRisingPotatoes = 0;
+			syncedArmedPotatoes = 0;
+			syncedReadyCobs = 0;
+			for (const auto& [netId, rp] : f.world.Plants())
+			{
+				if (rp.seedType == SEED_POTATOMINE)
+				{
+					if (rp.actionTag == STATE_POTATO_RISING)
+						++syncedRisingPotatoes;
+					else if (rp.actionTag == STATE_POTATO_ARMED)
+					{
+						CHECK(rp.animations[0].clip.loop == REANIM_LOOP);
+						++syncedArmedPotatoes;
+					}
+				}
+				if (rp.seedType == SEED_COBCANNON && rp.actionTag == CobReadyAction)
+					++syncedReadyCobs;
+			}
+			CHECK(syncedRisingPotatoes == 0 && syncedArmedPotatoes == 3 && syncedReadyCobs == 1);
 
 			// Case 2: Post-start (Phase::Playing) planted waiting plants MUST keep normal countdowns.
 			Plant* postPm = b.AddPlant(6, 1, SEED_POTATOMINE, SEED_NONE);

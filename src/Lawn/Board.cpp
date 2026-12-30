@@ -18028,6 +18028,7 @@ void ReadyScorePrepPlants(Board& board)
 	// Pass 2: Arm/ready all waiting plants (both originally planted and freshly morphed from Imitater).
 	const int aSolarSageArmTicks = static_cast<int>(std::lround(
 		ActiveGameConfig::Number("solar_sage.armDelaySec", 0.25, 0.0, 60.0) * 100.0));
+	bool aPlayedPotatoRiseFoley = false;
 
 	for (Plant* p : board.mPlants)
 	{
@@ -18036,38 +18037,24 @@ void ReadyScorePrepPlants(Board& board)
 
 		if (p->mSeedType == SeedType::SEED_POTATOMINE)
 		{
-			if (p->mState != PlantState::STATE_NOTREADY && p->mState != PlantState::STATE_POTATO_RISING)
+			if (p->mState != PlantState::STATE_NOTREADY)
 				continue;
 			p->mStateCountdown = 0;
-			p->mState = PlantState::STATE_POTATO_ARMED;
-			p->mBlinkCountdown = 400 + Sexy::Rand(4000);
-			if (Reanimation* aBodyReanim = board.mApp->ReanimationTryToGet(p->mBodyReanimID))
+			p->mState = PlantState::STATE_POTATO_RISING;
+			board.mApp->AddPvzpParticle(
+				static_cast<float>(p->mX + p->mWidth / 2),
+				static_cast<float>(p->mY + p->mHeight / 2),
+				p->mRenderOrder,
+				ParticleEffect::PARTICLE_POTATO_MINE_RISE);
+			if (Reanimation* aBodyReanim = board.mApp->ReanimationTryToGet(p->mBodyReanimID);
+				aBodyReanim && aBodyReanim->TrackExists("anim_rise"))
 			{
-				const float aRate = RandRangeFloat(12.0f, 15.0f);
-				if (aBodyReanim->TrackExists("anim_armed"))
-					p->PlayBodyReanim("anim_armed", ReanimLoopType::REANIM_LOOP, 0, aRate);
-				if (p->mLightReanimID == ReanimationID::REANIMATIONID_NULL && aBodyReanim->TrackExists("anim_light"))
-				{
-					if (Reanimation* aLightReanim = board.mApp->AddReanimation(
-							0.0f, 0.0f, p->mRenderOrder + 2, GetPlantDefinition(p->mSeedType).mReanimationType))
-					{
-						if (aLightReanim->TrackExists("anim_glow"))
-						{
-							aLightReanim->mLoopType = ReanimLoopType::REANIM_LOOP;
-							aLightReanim->mAnimRate = aRate - 2.0f;
-							aLightReanim->SetFramesForLayer("anim_glow");
-							aLightReanim->mFrameCount = 10;
-							aLightReanim->ShowOnlyTrack("anim_glow");
-							aLightReanim->SetTruncateDisappearingFrames("anim_glow", false);
-							p->mLightReanimID = board.mApp->ReanimationGetID(aLightReanim);
-							aLightReanim->AttachToAnotherReanimation(aBodyReanim, "anim_light");
-						}
-						else
-						{
-							aLightReanim->ReanimationDie();
-						}
-					}
-				}
+				p->PlayBodyReanim("anim_rise", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 18.0f);
+			}
+			if (!aPlayedPotatoRiseFoley)
+			{
+				board.mApp->PlayFoley(FoleyType::FOLEY_DIRT_RISE);
+				aPlayedPotatoRiseFoley = true;
 			}
 		}
 		else if (p->mSeedType == SeedType::SEED_COBCANNON)
