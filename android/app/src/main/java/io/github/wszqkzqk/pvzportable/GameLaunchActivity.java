@@ -243,15 +243,34 @@ public class GameLaunchActivity extends Activity {
             + "; properties=" + Arrays.toString(new File(root, "properties").list()), error);
     }
 
-    private static byte[] readImage(InputStream stream) throws IOException {
-        ByteArrayOutputStream data = new ByteArrayOutputStream();
-        byte[] buffer = new byte[4096];
-        int count;
-        while ((count = stream.read(buffer)) != -1) {
-            if (data.size() + count > 1_048_576) throw new IOException("Oversized mod image");
-            data.write(buffer, 0, count);
+    private static boolean assetMatchesFile(Context context, String assetName, File target) throws IOException {
+        if (!target.isFile() || target.length() <= 0) return false;
+        byte[] assetBuf = new byte[32 * 1024];
+        byte[] fileBuf = new byte[32 * 1024];
+        long total = 0;
+        try (InputStream asset = context.getAssets().open(assetName);
+             FileInputStream installed = new FileInputStream(target)) {
+            while (true) {
+                int assetRead = readChunk(asset, assetBuf);
+                int fileRead = readChunk(installed, fileBuf);
+                if (assetRead != fileRead) return false;
+                if (assetRead == 0) return total > 0;
+                for (int i = 0; i < assetRead; i++) {
+                    if (assetBuf[i] != fileBuf[i]) return false;
+                }
+                total += assetRead;
+            }
         }
-        return data.toByteArray();
+    }
+
+    private static int readChunk(InputStream stream, byte[] buffer) throws IOException {
+        int offset = 0;
+        while (offset < buffer.length) {
+            int count = stream.read(buffer, offset, buffer.length - offset);
+            if (count == -1) break;
+            offset += count;
+        }
+        return offset;
     }
 
     static void installModImages(Context context, File root) {
@@ -267,7 +286,8 @@ public class GameLaunchActivity extends Activity {
             "widescreen_bush/nb3_6.png", "widescreen_bush/nb3_7.png", "widescreen_bush/nb4_1.png",
             "widescreen_bush/nb4_2.png", "widescreen_bush/nb4_3.png", "widescreen_bush/nleaf.png"
         };
-        String[] uiImages = listUiImages(context);
+        String[] uiImages = listAssetPngs(context, "ui");
+        String[] vfxImages = listAssetPngs(context, "vfx");
         synchronized (GameLaunchActivity.class) {
             for (String name : modImages) {
                 installAssetImage(context, root, name, name);
@@ -278,21 +298,25 @@ public class GameLaunchActivity extends Activity {
             for (String name : uiImages) {
                 installAssetImage(context, root, name, "assets/" + name);
             }
+            for (String name : vfxImages) {
+                installAssetImage(context, root, name, "assets/" + name);
+            }
         }
     }
 
-    // Every bundled ui/*.png must be unpacked: the native client reads them as plain files.
-    private static String[] listUiImages(Context context) {
+    // Every bundled ui/*.png and vfx/*.png must be unpacked: the native client reads them as plain files.
+    private static String[] listAssetPngs(Context context, String folder) {
         try {
-            String[] names = context.getAssets().list("ui");
+            String[] names = context.getAssets().list(folder);
             if (names == null) return new String[0];
+            Arrays.sort(names);
             java.util.ArrayList<String> images = new java.util.ArrayList<>();
             for (String name : names) {
-                if (name.endsWith(".png")) images.add("ui/" + name);
+                if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) images.add(folder + "/" + name);
             }
             return images.toArray(new String[0]);
         } catch (IOException e) {
-            Log.w(TAG, "Could not list bundled UI images", e);
+            Log.w(TAG, "Could not list bundled " + folder + " images", e);
             return new String[0];
         }
     }
@@ -300,21 +324,28 @@ public class GameLaunchActivity extends Activity {
     private static void installAssetImage(Context context, File root, String assetName, String targetRelPath) {
         File target = new File(root, targetRelPath);
         File pending = new File(root, targetRelPath + ".pending");
-        try (InputStream asset = context.getAssets().open(assetName)) {
-            byte[] expected = readImage(asset);
-            if (expected.length == 0) throw new IOException("Empty bundled image: " + assetName);
-            if (target.isFile() && target.length() == expected.length) {
-                try (FileInputStream installed = new FileInputStream(target)) {
-                    if (Arrays.equals(expected, readImage(installed))) return;
-                }
-            }
+        try {
+            if (assetMatchesFile(context, assetName, target)) return;
             makeDirectory(target.getParentFile());
-            try (FileOutputStream out = new FileOutputStream(pending)) {
-                out.write(expected);
+            long written = 0;
+            byte[] buffer = new byte[32 * 1024];
+            try (InputStream asset = context.getAssets().open(assetName);
+                 FileOutputStream out = new FileOutputStream(pending)) {
+                int count;
+                while ((count = asset.read(buffer)) != -1) {
+                    out.write(buffer, 0, count);
+                    written += count;
+                }
+                out.flush();
+            }
+            if (written <= 0) {
+                pending.delete();
+                throw new IOException("Empty bundled image: " + assetName);
             }
             rename(pending, target);
             requireNonEmpty(target);
         } catch (IOException e) {
+            if (pending.exists()) pending.delete();
             Log.w(TAG, "Image unavailable, using the game fallback: " + assetName, e);
         }
     }

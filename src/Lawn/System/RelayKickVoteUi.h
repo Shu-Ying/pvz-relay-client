@@ -59,6 +59,19 @@ inline bool IsVisible(const RelayClient::RoomInfo& room, const RelayClient::Kick
 		(room.phase == 'P' || room.phase == 'C' || room.phase == 'R' || room.phase == 'L');
 }
 
+inline std::optional<Placement> ResolveBoardPlacement(
+	bool isRelayRoomMatch, bool isLeavingRoom, bool hasSeedChooser,
+	GameScenes scene, const RelayClient::RoomInfo& room, const RelayClient::KickVote& vote)
+{
+	if (!isRelayRoomMatch || isLeavingRoom || hasSeedChooser || !IsVisible(room, vote))
+		return std::nullopt;
+	if (scene == GameScenes::SCENE_PLAYING)
+		return room.phase == 'P' ? Placement::PlayingModal : Placement::BoardTopBar;
+	if (scene == GameScenes::SCENE_LEVEL_INTRO)
+		return Placement::BoardTopBar;
+	return std::nullopt;
+}
+
 inline LayoutContext MakeContextFromApp(const LawnApp& app)
 {
 	LayoutContext ctx{};

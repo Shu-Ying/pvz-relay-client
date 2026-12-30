@@ -2870,7 +2870,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		g = &hudGraphics;
 	}
 	auto drawOverlayChat = [&]() {
-		if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayOpeningStage != RelayOpeningStage::EnemyVote) Weather::Badge(*mApp, g);
+		if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayAugmentPage < 0 && mRelayOpeningStage != RelayOpeningStage::EnemyVote) Weather::Badge(*mApp, g);
 		if (mApp->IsRelayRoomMatch() && mBoard && !mApp->IsLeavingRelayRoom() &&
 			mApp->mRelay && mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None)
 		{
@@ -2887,9 +2887,11 @@ void SeedChooserScreen::Draw(Graphics* g)
 				if (mMenuButton)
 					kvCtx.topMenuLeft = mMenuButton->mX;
 				const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mBoard, mLastMouseX, mLastMouseY);
-				RelayKickVoteUi::Draw(g, *mApp, kvRoom, kvVote, placement,
-					chatBlocking ? -9999 : (mLastMouseX - mX),
-					chatBlocking ? -9999 : (mLastMouseY - mY), kvCtx);
+				Graphics kvHud(*g);
+				kvHud.Translate(-mX, -mY);
+				RelayKickVoteUi::Draw(&kvHud, *mApp, kvRoom, kvVote, placement,
+					chatBlocking ? -9999 : mLastMouseX,
+					chatBlocking ? -9999 : mLastMouseY, kvCtx);
 			}
 			Graphics chatHud(*g);
 			chatHud.Translate(-mX, -mY);
@@ -4097,11 +4099,11 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 			kvCtx.chooserRight = CoopHudView::GetLayout(*mApp, mBoard->mSeedBank->mNumPackets).coopX + 465;
 		if (mMenuButton)
 			kvCtx.topMenuLeft = mMenuButton->mX;
-		if (RelayKickVoteUi::Contains(kvRoom, kvVote, placement, x, y, kvCtx))
+		if (RelayKickVoteUi::Contains(kvRoom, kvVote, placement, x + mX, y + mY, kvCtx))
 		{
 			if (theClickCount > 0)
 			{
-				const auto hit = RelayKickVoteUi::HitTest(kvRoom, kvVote, placement, x, y, kvCtx);
+				const auto hit = RelayKickVoteUi::HitTest(kvRoom, kvVote, placement, x + mX, y + mY, kvCtx);
 				if ((hit == RelayKickVoteUi::Hit::Yes || hit == RelayKickVoteUi::Hit::No) &&
 					mApp->mRelay->CastKickVote(kvVote.seq, hit == RelayKickVoteUi::Hit::Yes))
 				{
@@ -4113,7 +4115,7 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 			return;
 		}
 	}
-	if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayOpeningStage != RelayOpeningStage::EnemyVote && Weather::Click(*mApp, x, y)) return;
+	if (mApp->IsRelayRoomMatch() && !Chat::IsOpen() && mRelayAugmentPage < 0 && mRelayOpeningStage != RelayOpeningStage::EnemyVote && Weather::Click(*mApp, x, y)) return;
 	if (mApp->IsRelayRoomMatch() && mApp->TryClickCloudSaveRetry(x, y))
 		return;
 	if (HasRelayAugmentButton() && mBoard->HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount, mRelayWatchedMember))

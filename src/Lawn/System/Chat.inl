@@ -435,7 +435,7 @@ static bool isChatActive(LawnApp *app, Board *board) {
       app->IsLeavingRelayRoom())
     return false;
   if (board) {
-    if (app->mBoard != board)
+    if (app->mBoard != board || PlantStatusView::IsBoardDetailPanelOpen(*board))
       return false;
     if (app->IsRelayRoomMatch()) {
       return app->mRelay &&
@@ -445,6 +445,7 @@ static bool isChatActive(LawnApp *app, Board *board) {
     return app->mGameScene == SCENE_PLAYING;
   }
   return app->mCoopStageWidget && !app->mCoopStageWidget->ChatMenuOpen() &&
+         !PlantStatusView::IsCoopDetailPanelOpen(app->mCoopStageWidget.get()) &&
          app->mRelay && app->mRelay->GetRoom().phase != 'W' &&
          app->mRelay->GetRoom().phase != 'X' &&
          app->mRelay->GetRoom().finish == RelayClient::FinishKind::None;

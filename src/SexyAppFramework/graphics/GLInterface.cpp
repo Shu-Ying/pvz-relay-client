@@ -1308,7 +1308,8 @@ bool TextureData::CreateHdTextures(MemoryImage* theImage)
 void TextureData::CreateTextures(MemoryImage *theImage)
 {
 	GfxFlush();
-	if (theImage->mTextureSource.mRgbPath.starts_with("ext_maps/"))
+	const auto& rgbPath = theImage->mTextureSource.mRgbPath;
+	if (rgbPath.starts_with("ext_maps/") || rgbPath.starts_with("ext_plants/") || rgbPath.starts_with("ext_zombies/"))
 	{
 		if (ImageLib::HasHdOverride(theImage->mTextureSource) && CreateHdTextures(theImage))
 			return;
@@ -3178,13 +3179,22 @@ bool GLInterface::CreateImageTexture(MemoryImage *theImage)
 
 bool GLInterface::RecoverBits(MemoryImage* theImage)
 {
+	if (!theImage || !theImage->mRenderData) return false;
+	if (!glGenFramebuffers || !glBindFramebuffer || !glFramebufferTexture2D ||
+		!glCheckFramebufferStatus || !glDeleteFramebuffers)
+		return false;
 	GfxFlush();
 	gAppliedTextureValid = false;
-	if (!theImage->mRenderData) return false;
 
 	TextureData* data = theImage->mRenderData;
 	if (data->mTextureScale != 1 || data->mBitsChangedCount != theImage->mBitsChangedCount) return false;
+	if (data->mPixelFormat == PixelFormat_Unknown || data->mTextures.empty() ||
+		data->mTexVecWidth <= 0 || data->mTexVecHeight <= 0)
+		return false;
 	if (data->mPixelFormat != PixelFormat_A8R8G8B8 && !theImage->mFilePath.empty()) return false;
+
+	GLint prevFbo = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
 
 	for (int row = 0; row < data->mTexVecHeight; row++)
 	{
@@ -3200,14 +3210,14 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 			glBindTexture(GL_TEXTURE_2D, piece.mTexture);
 
 			// FBO readback (ES 2.0 has no glGetTexImage)
-			GLuint fbo;
+			GLuint fbo = 0;
 			glGenFramebuffers(1, &fbo);
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, piece.mTexture, 0);
 
 			if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 			{
-				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 				glDeleteFramebuffers(1, &fbo);
 				return false;
 			}
@@ -3215,7 +3225,7 @@ bool GLInterface::RecoverBits(MemoryImage* theImage)
 			std::vector<uint32_t> buf(w * h);
 			glReadPixels(piece.mAtlasX, piece.mAtlasY, w, h, GL_RGBA, GL_UNSIGNED_BYTE, buf.data());
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 			glDeleteFramebuffers(1, &fbo);
 
 			uint32_t* dst = theImage->GetBits() + offy * theImage->GetWidth() + offx;

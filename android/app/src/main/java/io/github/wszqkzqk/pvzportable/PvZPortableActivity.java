@@ -221,6 +221,14 @@ public class PvZPortableActivity extends SDLActivity {
         AppUpdateHelper.cleanupOldUpdatesAsync(this, keepApkPath);
     }
 
+    public void beginUpdateDownload() {
+        AppUpdateHelper.beginDownload();
+    }
+
+    public void endUpdateDownload() {
+        AppUpdateHelper.endDownload();
+    }
+
     public boolean installApk(String apkPath) {
         if (apkPath == null || apkPath.isEmpty()) {
             return false;

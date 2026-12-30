@@ -883,6 +883,32 @@ static const RelayCoopFrame::HotspotEntry* BestLawnHotspot(
 	return best;
 }
 
+static bool CoopKickVoteContains(const LawnApp& app, const RelayClient& relay, int x, int y)
+{
+	const auto& room = relay.GetRoom();
+	const auto& vote = relay.GetKickVote();
+	if (!RelayKickVoteUi::IsVisible(room, vote))
+		return false;
+	auto kvCtx = RelayKickVoteUi::MakeContextFromApp(app);
+	if (room.observerSeat)
+	{
+		kvCtx.hasSpectateBanner = true;
+		const auto placement = room.phase == 'P'
+			? RelayKickVoteUi::Placement::PlayingModal
+			: RelayKickVoteUi::Placement::ObserverReadOnly;
+		return RelayKickVoteUi::Contains(room, vote, placement, x, y, kvCtx);
+	}
+	const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
+	kvCtx.coopChoosing = (phase == RelayCoop::Phase::Choosing);
+	kvCtx.topMenuLeft = CoopHudView::MenuRect(app).mX;
+	if (const auto& hud = relay.CoopHud())
+		kvCtx.chooserRight = CoopHudView::GetLayout(app, static_cast<int>(hud->slots.size()), hud->superGloveOwned).coopX + 465;
+	const auto placement = room.phase == 'P'
+		? RelayKickVoteUi::Placement::PlayingModal
+		: RelayKickVoteUi::Placement::CoopReadOnly;
+	return RelayKickVoteUi::Contains(room, vote, placement, x, y, kvCtx);
+}
+
 static bool InspectPhase(const RelayClient::RoomInfo& room)
 {
 	return room.phase == 'P' || (room.observerSeat && room.phase == 'R');
@@ -894,6 +920,7 @@ bool CoopStageWidget::CanInspectReplica(int x, int y) const
 		mApp->HasVisibleDialog() || mMenuOpen ||
 		mRelayAugmentPage >= 0 || Chat::IsOpen() || Chat::Captured() || Chat::Hit(*mApp, x, y)) return false;
 	auto& relay = *mApp->mRelay;
+	if (CoopKickVoteContains(*mApp, relay, x, y)) return false;
 	const auto& room = relay.GetRoom();
 	if (!InspectPhase(room) || room.finish != RelayClient::FinishKind::None ||
 		(!mNotice.empty() && SDL_GetTicks() < mNoticeUntilMs &&
@@ -1743,17 +1770,8 @@ bool CoopStageWidget::CanHoverCollectCoinAt(int x, int y) const
 	}
 	if (Chat::Captured() || Chat::Hit(*mApp, x, y))
 		return false;
-	if (RelayKickVoteUi::IsVisible(room, relay.GetKickVote()))
-	{
-		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-		kvCtx.coopChoosing = false;
-		kvCtx.topMenuLeft = CoopHudView::MenuRect(*mApp).mX;
-		const auto placement = room.phase == 'P'
-			? RelayKickVoteUi::Placement::PlayingModal
-			: RelayKickVoteUi::Placement::CoopReadOnly;
-		if (RelayKickVoteUi::Contains(room, relay.GetKickVote(), placement, x, y, kvCtx))
-			return false;
-	}
+	if (CoopKickVoteContains(*mApp, relay, x, y))
+		return false;
 	if (mRelayAugmentPage < 0 && team && Board::RelayAugmentsContains(*mApp, -1, x, y, team->id))
 		return false;
 	const auto [pool, roof] = GetCoopGridTerrain(room, hud, relay.ActiveCoopStream(SDL_GetTicks()).background);
@@ -1975,6 +1993,8 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		return;
 	auto& relay = *mApp->mRelay;
 	MouseMove(x, y);
+	if (CoopKickVoteContains(*mApp, relay, x, y))
+		return;
 	if (mWeatherBadgeVisible && theBtnNum == 0 && Weather::Click(*mApp, x, y)) return;
 	const auto finish = relay.GetRoom().finish;
 	if (!mApp->mResultClock.acknowledged &&
@@ -2340,7 +2360,8 @@ void CoopStageWidget::MouseDown(int x, int y, int theBtnNum, int theClickCount)
 		}
 		return;
 	}
-	if (phase != RelayCoop::Phase::Playing || relay.GetRoom().finish != RelayClient::FinishKind::None || !active.freshBattle)
+	if (phase != RelayCoop::Phase::Playing || relay.GetRoom().finish != RelayClient::FinishKind::None ||
+		relay.CoopPause().paused || !active.freshBattle)
 		return;
 
 	if (theBtnNum == 0 && theClickCount > 0 && !relay.ActiveCoopStream(SDL_GetTicks()).v2 && PlantStatusView::HandleRemoteClick(*mApp, mPlantStatus, x, y))

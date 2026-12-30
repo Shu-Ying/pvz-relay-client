@@ -575,6 +575,51 @@ inline std::string TruncateUtf8Bytes(std::string_view text, std::size_t maxBytes
 	return std::string(text.substr(0, best));
 }
 
+inline std::vector<std::string> WrapUtf8Lines(std::string_view text, Sexy::_Font* font, int maxWidth, int maxLines)
+{
+	std::vector<std::string> lines;
+	if (!font || maxWidth <= 0 || maxLines <= 0 || text.empty())
+		return lines;
+	std::string_view remaining = text;
+	for (int lineIdx = 0; lineIdx < maxLines && !remaining.empty(); ++lineIdx)
+	{
+		if (lineIdx == maxLines - 1)
+		{
+			lines.push_back(TruncateUtf8(remaining, font, maxWidth));
+			break;
+		}
+		std::size_t best = 0;
+		std::size_t pos = 0;
+		while (pos < remaining.size())
+		{
+			const unsigned char c = static_cast<unsigned char>(remaining[pos]);
+			std::size_t step = 1;
+			if ((c & 0xE0) == 0xC0) step = 2;
+			else if ((c & 0xF0) == 0xE0) step = 3;
+			else if ((c & 0xF8) == 0xF0) step = 4;
+			if (pos + step > remaining.size())
+				step = remaining.size() - pos;
+			const std::size_t next = pos + step;
+			if (font->StringWidth(remaining.substr(0, next)) > maxWidth)
+				break;
+			best = next;
+			pos = next;
+		}
+		if (best == 0)
+		{
+			const unsigned char c = static_cast<unsigned char>(remaining[0]);
+			std::size_t step = 1;
+			if ((c & 0xE0) == 0xC0) step = 2;
+			else if ((c & 0xF0) == 0xE0) step = 3;
+			else if ((c & 0xF8) == 0xF0) step = 4;
+			best = std::min(step, remaining.size());
+		}
+		lines.emplace_back(remaining.substr(0, best));
+		remaining.remove_prefix(best);
+	}
+	return lines;
+}
+
 // Draws a completely closed beveled box where inner fill NEVER overwrites the border pixels,
 // ensuring top, bottom, left, and right edges have identical brightness at all DPI/scales.
 inline void DrawClosedBeveledBox(Sexy::Graphics* g, const Box& box, int radius,

@@ -256,6 +256,58 @@ void AndroidCleanupOldUpdates(const std::string& keepApkPath)
 	jni.env->DeleteLocalRef(jKeep);
 }
 
+void AndroidBeginUpdateDownload()
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "beginUpdateDownload", "()V");
+	if (method)
+		jni.env->CallVoidMethod(jni.activity, method);
+}
+
+void AndroidEndUpdateDownload()
+{
+	AndroidJniActivity jni;
+	if (!jni)
+		return;
+	jmethodID method = jni.env->GetMethodID(jni.clazz, "endUpdateDownload", "()V");
+	if (method)
+		jni.env->CallVoidMethod(jni.activity, method);
+}
+
+struct AndroidDownloadGuard
+{
+	bool active = false;
+
+	AndroidDownloadGuard() = default;
+	AndroidDownloadGuard(const AndroidDownloadGuard&) = delete;
+	AndroidDownloadGuard& operator=(const AndroidDownloadGuard&) = delete;
+
+	void Acquire()
+	{
+		if (!active)
+		{
+			AndroidBeginUpdateDownload();
+			active = true;
+		}
+	}
+
+	void Release()
+	{
+		if (active)
+		{
+			active = false;
+			AndroidEndUpdateDownload();
+		}
+	}
+
+	~AndroidDownloadGuard()
+	{
+		Release();
+	}
+};
+
 bool AndroidInstallApk(const std::string& apkPath)
 {
 	AndroidJniActivity jni;
@@ -303,12 +355,25 @@ struct Manager::State
 {
 #ifdef PVZ_RELAY_ONLINE
 	std::unique_ptr<PvzOnlineUpdateCheck, decltype(&pvz_online_update_check_free)> check{nullptr, pvz_online_update_check_free};
+#ifdef __ANDROID__
+	AndroidDownloadGuard downloadGuard;
+#endif
 	std::unique_ptr<PvzOnlineUpdateDownload, decltype(&pvz_online_update_download_free)> download{nullptr, pvz_online_update_download_free};
 	std::string checkBuffer;
 #endif
 	std::string destPath;
 	std::string installUrl;
 	std::string installSha;
+
+	void ResetDownload()
+	{
+#ifdef PVZ_RELAY_ONLINE
+		download.reset();
+#ifdef __ANDROID__
+		downloadGuard.Release();
+#endif
+#endif
+	}
 
 #if defined(__ANDROID__) && defined(PVZ_RELAY_ONLINE)
 	bool BeginDownload(std::string& error, InstallState& installState, std::string& installError,
@@ -324,9 +389,11 @@ struct Manager::State
 		installError.clear();
 		downloadedBytes = 0;
 		totalBytes = 0;
+		downloadGuard.Acquire();
 		download.reset(pvz_online_update_download_open(installUrl.c_str(), destPath.c_str(), installSha.c_str()));
 		if (!download)
 		{
+			downloadGuard.Release();
 			error = "UNAVAILABLE";
 			installError = error;
 			installState = InstallState::Failed;
@@ -506,7 +573,7 @@ void Manager::Poll(bool dialogOpen)
 		const auto count = pvz_online_update_download_poll(mState->download.get(), buf.data(), buf.size());
 		if (count != 0)
 		{
-			mState->download.reset();
+			mState->ResetDownload();
 			std::string response;
 			if (count > 0 && static_cast<std::size_t>(count) <= buf.size())
 				response.assign(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(count));
@@ -601,7 +668,7 @@ void Manager::CancelInstall()
 #ifdef PVZ_RELAY_ONLINE
 	if (mInstallState == InstallState::Downloading)
 	{
-		mState->download.reset();
+		mState->ResetDownload();
 		mInstallState = InstallState::Idle;
 		mInstallError.clear();
 	}

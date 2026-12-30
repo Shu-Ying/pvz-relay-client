@@ -34,6 +34,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class AppUpdateHelper {
@@ -55,9 +56,22 @@ final class AppUpdateHelper {
     });
 
     private static final AtomicLong VERIFY_GENERATION = new AtomicLong(0);
+    private static final AtomicInteger ACTIVE_DOWNLOADS = new AtomicInteger(0);
     private static volatile int verifyState = VERIFY_MISMATCH;
 
     private AppUpdateHelper() {}
+
+    static void beginDownload() {
+        ACTIVE_DOWNLOADS.incrementAndGet();
+    }
+
+    static void endDownload() {
+        ACTIVE_DOWNLOADS.updateAndGet(v -> Math.max(0, v - 1));
+    }
+
+    static boolean isDownloadActive() {
+        return ACTIVE_DOWNLOADS.get() > 0;
+    }
 
     static File getBaseCacheDir(Context context) {
         File dir = context.getCacheDir();
@@ -199,7 +213,9 @@ final class AppUpdateHelper {
                     String name = file.getName();
                     String path = canonicalOrAbsolute(file.getAbsolutePath());
                     if (isPartFileName(name)) {
-                        deleteQuietly(file);
+                        if (!isDownloadActive()) {
+                            deleteQuietly(file);
+                        }
                     } else if (name.endsWith(APK_SUFFIX) && (keepCanonical == null || !keepCanonical.equals(path))) {
                         deleteQuietly(file);
                     }
@@ -227,7 +243,9 @@ final class AppUpdateHelper {
                     }
                     String name = file.getName();
                     if (isPartFileName(name)) {
-                        deleteQuietly(file);
+                        if (!isDownloadActive()) {
+                            deleteQuietly(file);
+                        }
                     } else if (name.endsWith(APK_SUFFIX)) {
                         String cachedVersion = getCachedApkVersion(context, file);
                         if (shouldDeleteCachedApk(installedVersion, cachedVersion)) {

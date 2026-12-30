@@ -1500,15 +1500,18 @@ static void SpectatorGiftBankSunAndLayout(LawnApp& app)
 
 static void SpectatorWidescreenBushAndHudSuppression()
 {
-	// 1) Front yard Day & Night enable bush; Pool, Fog, Roof, Boss, and FullPool disable bush.
+	// 1) Front yard Day/Night, Pool, Fog, and FullPool enable bush (matching GetWidescreenBushProfile);
+	//    Roof, Boss, and custom mapTheme disable bush.
 	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, false));
 	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, false));
-	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_3_POOL, false));
-	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_4_FOG, false));
+	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_3_POOL, false));
+	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_4_FOG, false));
 	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_5_ROOF, false));
 	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_6_BOSS, false));
-	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, true));
-	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, true));
+	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, true));
+	CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, true));
+	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_5_ROOF, true));
+	CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_6_BOSS, true));
 
 	auto makeSceneFrame = [](uint8_t seat, uint16_t epoch, uint32_t seq, uint32_t tick,
 		BackgroundType bg, float zombieX, bool addZombie, bool isIFrame) {
@@ -1573,11 +1576,11 @@ static void SpectatorWidescreenBushAndHudSuppression()
 	CHECK(!seat0.BushState().mInitialized && seat0.BushState().mLeaves.empty() &&
 		seat0.BushState().mRows[2].shakeTimer == 0.0f && seat0.BushState().mVisibilityAlpha == 0.0f);
 
-	// 5) Pool / Roof / FullPool disable bush cleanly & suppress right-edge spawning zombie HUD until fade >= 180.
+	// 5) Roof/Boss disable bush cleanly & suppress right-edge spawning zombie HUD until fade >= 180.
 	auto& seat1 = hub.Seat(1);
-	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 1, 1, 300, BACKGROUND_3_POOL, 750.0f, false, true), 3000));
-	// P-frame spawns a new zombie at x=820 on bushless Pool map -> spawnFadeTicks starts at 0.
-	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 1, 2, 305, BACKGROUND_3_POOL, 820.0f, true, false), 3050));
+	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 1, 1, 300, BACKGROUND_5_ROOF, 750.0f, false, true), 3000));
+	// P-frame spawns a new zombie at x=820 on bushless Roof map -> spawnFadeTicks starts at 0.
+	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 1, 2, 305, BACKGROUND_5_ROOF, 820.0f, true, false), 3050));
 	seat1.StepSimulation(0.05f, 3100);
 	CHECK(!seat1.BushState().mInitialized && seat1.BushState().mLeaves.empty());
 	{
@@ -1591,13 +1594,17 @@ static void SpectatorWidescreenBushAndHudSuppression()
 		CHECK(!seat1.ShouldSuppressZombieHud(z, /*bushEnabled=*/false, /*bushlessWide=*/true));
 	}
 
-	// Roof & FullPool also disable bush cleanly.
-	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 2, 1, 400, BACKGROUND_5_ROOF, 810.0f, true, true), 4000));
+	// Pool & FullPool Day use WallOnly bush (matching 1P GetWidescreenBushProfile); Boss disables bush.
+	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 2, 1, 400, BACKGROUND_3_POOL, 810.0f, true, true), 4000));
 	seat1.StepSimulation(0.05f, 4050);
-	CHECK(!seat1.BushState().mInitialized);
+	CHECK(seat1.BushState().mProfile.mode == WidescreenBush::BushMode::WallOnly);
 	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 3, 1, 500, BACKGROUND_1_DAY, 810.0f, true, true), 5000));
 	seat1.SetFullPool(true);
 	seat1.StepSimulation(0.05f, 5050);
+	CHECK(seat1.BushState().mProfile.mode == WidescreenBush::BushMode::WallOnly);
+	CHECK(seat1.IngestWirePacket(makeSceneFrame(1, 4, 1, 600, BACKGROUND_6_BOSS, 810.0f, true, true), 6000));
+	seat1.SetFullPool(false);
+	seat1.StepSimulation(0.05f, 6050);
 	CHECK(!seat1.BushState().mInitialized && seat1.BushState().mLeaves.empty());
 }
 
@@ -2464,9 +2471,9 @@ void MutatorTerrainFullPoolWaterwayAcidRainSnow(LawnApp& app)
 		CHECK(terr.acid_ticks_left == 1);
 		CHECK(terr.snow_slide_columns == 0x0400);
 		app.mAugmentTestActive = wasSolo;
-		// Full Pool suppresses front-yard widescreen bush even on Day/Night scenes.
-		CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, true));
-		CHECK(!ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, true));
+		// Full Pool uses WallOnly widescreen bush on Day/Night scenes (matching 1P GetWidescreenBushProfile).
+		CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, true));
+		CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_2_NIGHT, true));
 		CHECK(ReplicaWorld::IsBushEnabledScene(BACKGROUND_1_DAY, false));
 
 		// Protect Sunflower golden highlight bit 7
@@ -8074,6 +8081,8 @@ int main(int argc, char** argv)
 		//    and keeps BOTTOM_UI/TOP_UI/non-sun COIN above darkness.
 		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_HEALTH_BARS, false));
 		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_DRIFTWOOD, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_WEATHER_AIR, false));
 		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_FOG, false));
 		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, true));
 		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, false));
@@ -9197,8 +9206,79 @@ int main(int argc, char** argv)
 		testApp.mPlayerInfo = nullptr;
 		std::puts("Batch2PreReleaseRegressions passed");
 	}
+	{
+		// Batch3PreReleaseRegressions: C-12 KickVote ResolveBoardPlacement, C-16 UTF-8 WrapUtf8Lines.
+		// C-12: ResolveBoardPlacement keeps Draw/MouseDown/TopHud/HoverCollect in 100% agreement.
+		{
+			RelayClient::RoomInfo room{};
+			room.phase = 'P';
+			room.finish = RelayClient::FinishKind::None;
+			RelayClient::KickVote vote{};
+			vote.active = true;
+			vote.seq = 1;
+			vote.targetSeat = 2;
+
+			// SCENE_LEVEL_INTRO without SeedChooser always uses BoardTopBar even if room.phase == 'P'.
+			auto pIntro = RelayKickVoteUi::ResolveBoardPlacement(true, false, false, SCENE_LEVEL_INTRO, room, vote);
+			CHECK(pIntro.has_value() && *pIntro == RelayKickVoteUi::Placement::BoardTopBar);
+			// SeedChooser active suppresses Board-side kick-vote hitbox completely.
+			CHECK(!RelayKickVoteUi::ResolveBoardPlacement(true, false, true, SCENE_LEVEL_INTRO, room, vote).has_value());
+			CHECK(!RelayKickVoteUi::ResolveBoardPlacement(true, false, true, SCENE_PLAYING, room, vote).has_value());
+			// SCENE_PLAYING uses PlayingModal in 'P' and BoardTopBar in 'R'/'C'/'L'.
+			auto pPlay = RelayKickVoteUi::ResolveBoardPlacement(true, false, false, SCENE_PLAYING, room, vote);
+			CHECK(pPlay.has_value() && *pPlay == RelayKickVoteUi::Placement::PlayingModal);
+			room.phase = 'R';
+			auto pReady = RelayKickVoteUi::ResolveBoardPlacement(true, false, false, SCENE_PLAYING, room, vote);
+			CHECK(pReady.has_value() && *pReady == RelayKickVoteUi::Placement::BoardTopBar);
+			// Leaving room or non-match suppresses placement.
+			CHECK(!RelayKickVoteUi::ResolveBoardPlacement(true, true, false, SCENE_PLAYING, room, vote).has_value());
+			CHECK(!RelayKickVoteUi::ResolveBoardPlacement(false, false, false, SCENE_PLAYING, room, vote).has_value());
+		}
+
+		// C-16: WrapUtf8Lines wraps multi-byte CJK text on codepoint boundaries and truncates final line with "...".
+		{
+			struct FixedWidthTestFont final : Sexy::_Font
+			{
+				int CharWidth(char32_t ch) override { return ch > 127 ? 14 : 7; }
+				int CharWidthKern(char32_t ch, char32_t) override { return CharWidth(ch); }
+				int StringWidth(std::string_view s) override
+				{
+					int w = 0;
+					std::size_t pos = 0;
+					while (pos < s.size())
+					{
+						char32_t ch = 0;
+						if (!Sexy::UTF8DecodeNext(s, pos, ch)) break;
+						w += CharWidth(ch);
+					}
+					return w;
+				}
+				void DrawString(Sexy::Graphics*, int, int, std::string_view, const Sexy::Color&, const Sexy::Rect&) override {}
+				Sexy::_Font* Duplicate() override { return new FixedWidthTestFont(*this); }
+			} testFont;
+
+			const std::string serverName = "上海联通节点-华东一区-超长测试服务器名称-备用线路";
+			const auto lines = RelaySlateUi::WrapUtf8Lines(serverName, &testFont, 84, 3);
+			CHECK(lines.size() == 3);
+			for (const auto& line : lines)
+			{
+				CHECK(!line.empty());
+				CHECK(testFont.StringWidth(line) <= 84);
+				// Verify every byte sequence is valid UTF-8 (no split multi-byte character).
+				std::size_t pos = 0;
+				while (pos < line.size())
+				{
+					char32_t ch = 0;
+					CHECK(Sexy::UTF8DecodeNext(line, pos, ch));
+				}
+			}
+			CHECK(lines.back().ends_with("..."));
+		}
+
+		std::puts("Batch3PreReleaseRegressions passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 52 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 53 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

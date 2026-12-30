@@ -8,6 +8,7 @@
 
 #include "ActiveGameConfig.h"
 #include "BattleHud.h"
+#include "BossActionRules.h"
 #include "PuppeteerVisuals.h"
 #include "Chat.h"
 #include "ZombieStatusMeter.h"
@@ -876,7 +877,12 @@ std::pair<float, float> ReplicaWorld::SpriteVisualPos(uint16_t spriteId) const
 
 bool ReplicaWorld::IsBushEnabledScene(BackgroundType bg, bool fullPool, uint8_t mapTheme)
 {
-	return mapTheme == 0 && !fullPool && (bg == BACKGROUND_1_DAY || bg == BACKGROUND_2_NIGHT);
+	WidescreenBush::BushContext ctx{};
+	ctx.background = bg;
+	ctx.gameMode = GameMode::GAMEMODE_ADVENTURE;
+	ctx.fullPool = fullPool;
+	ctx.mapTheme = mapTheme;
+	return WidescreenBush::GetWidescreenBushProfile(ctx).IsEnabled();
 }
 
 MapTheme ReplicaWorld::EffectiveRemoteMapTheme() const
@@ -4328,70 +4334,12 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	const int maxRows = (pool && !roof) ? 6 : 5;
 	const bool has6Rows = maxRows == 6;
 
-	// Layer 1: World Entities (Strict Native Board::DrawGameObjects Order)
-	if (bossInfo)
-		Board::DrawRelayZombossWarnings(&lawn, *bossInfo, mLastBoardTick);
-
-	// Real PeaShockwave ground rings draw at RENDER_ITEM_BACKDROP (below plants/zombies), matching Board.cpp:13967.
-	for (const auto& ef : mEffects)
-	{
-		if (ef.kind != 2 || ef.radius <= 0.0f)
-			continue;
-		const float progress = std::clamp(ef.ageSec / std::max(0.01f, ef.durationSec), 0.0f, 1.0f);
-		const int alpha = std::clamp(static_cast<int>(std::lround(235.0f * (1.0f - progress))), 0, 255);
-		const int curRadius = std::max(1, static_cast<int>(std::lround(ef.radius * progress)));
-		Sexy::Color waveCol(157, 255, 77, alpha);
-		if (ef.targets.size() >= 2)
-		{
-			waveCol = Sexy::Color(
-				static_cast<int>((ef.targets[0] >> 8) & 0xFFu),
-				static_cast<int>(ef.targets[0] & 0xFFu),
-				static_cast<int>((ef.targets[1] >> 8) & 0xFFu),
-				alpha);
-		}
-		PeaShockwave::Draw(&lawn, static_cast<int>(ef.x), static_cast<int>(ef.y), curRadius, waveCol);
-		if (sceneGlowScale > 0.0f && minLightPriority <= 3)
-		{
-			remoteLighting.Submit({ef.x, ef.y, std::max(85.0f, static_cast<float>(curRadius)),
-				static_cast<uint8_t>(waveCol.mRed), static_cast<uint8_t>(waveCol.mGreen), static_cast<uint8_t>(waveCol.mBlue),
-				0.30f * (static_cast<float>(alpha) / 255.0f) * sceneGlowScale, 3, BattleLightCategory::PeaShockwave});
-		}
-	}
-
 	{
 		auto drawSet = BuildDrawSet();
 		auto drawCustomSprite = [&](const CustomSpriteEntry& sprite) {
 			const auto [sx, sy] = InterpolatedSpritePos(sprite);
 			DrawSprite(lawn, sprite, sx, sy, InterpolatedSpriteFrame(sprite));
-
 		};
-
-		// Collect continuous board ground fields (GridOp::kind 100/101/102) for 100% native rendering.
-		std::vector<PotatoScorchField> scorchFields;
-		std::vector<ElementMistField> mistFields;
-		std::array<std::vector<Board::FriendlyIceSegment>, MAX_GRID_SIZE_Y> friendlyIceRows;
-		for (const auto& [_, gi] : mGridItems)
-		{
-			if (gi.kind == GridKindPotatoScorch && gi.hp > 0)
-				scorchFields.push_back(PotatoScorchField{gi.col, gi.row, static_cast<int>(gi.hp), -1, 0, 0});
-			else if (gi.kind == GridKindElementMist && gi.hp > 0)
-				mistFields.push_back(ElementMistField{gi.col, gi.row, static_cast<int>(gi.hp)});
-			else if (gi.kind == GridKindFriendlyIce && gi.row < MAX_GRID_SIZE_Y && gi.hp != gi.aux)
-			{
-				Board::FriendlyIceSegment seg{};
-				seg.startX = static_cast<float>(static_cast<int16_t>(gi.hp));
-				seg.endX = static_cast<float>(static_cast<int16_t>(gi.aux));
-				seg.growing = (gi.col & 0x80u) != 0;
-				seg.timer = std::min<int>(static_cast<int>(gi.col & 0x7Fu), 50);
-				if (seg.timer > 0)
-					friendlyIceRows[gi.row].push_back(seg);
-			}
-		}
-		if (!scorchFields.empty())
-			Board::DrawPotatoScorchFields(&lawn, scorchFields, pool, roof);
-
-		for (auto* sprite : drawSet.ground) drawCustomSprite(*sprite);
-		DrawReplicaParticleBucket(lawn, ParticleLayerGround);
 
 		const bool isCompressedCob = hostBoard ? hostBoard->IsCobCannonCompressed()
 			: (app.UsesRelayCombatRules() && app.GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON));
@@ -4450,6 +4398,26 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						remoteLighting.Submit({(ef.x + ef.x2) * 0.5f, (ef.y + ef.y2) * 0.5f, 95, 140, 215, 255,
 							0.65f * (1 - progress) * sceneGlowScale, 1, BattleLightCategory::LightningArc});
 					}
+				if (minLightPriority <= 3)
+					for (const auto& ef : mEffects)
+					{
+						if (ef.kind != 2 || ef.radius <= 0.0f) continue;
+						const float progress = std::clamp(ef.ageSec / std::max(0.01f, ef.durationSec), 0.0f, 1.0f);
+						const int alpha = std::clamp(static_cast<int>(std::lround(235.0f * (1.0f - progress))), 0, 255);
+						const int curRadius = std::max(1, static_cast<int>(std::lround(ef.radius * progress)));
+						Sexy::Color waveCol(157, 255, 77, alpha);
+						if (ef.targets.size() >= 2)
+						{
+							waveCol = Sexy::Color(
+								static_cast<int>((ef.targets[0] >> 8) & 0xFFu),
+								static_cast<int>(ef.targets[0] & 0xFFu),
+								static_cast<int>((ef.targets[1] >> 8) & 0xFFu),
+								alpha);
+						}
+						remoteLighting.Submit({ef.x, ef.y, std::max(85.0f, static_cast<float>(curRadius)),
+							static_cast<uint8_t>(waveCol.mRed), static_cast<uint8_t>(waveCol.mGreen), static_cast<uint8_t>(waveCol.mBlue),
+							0.30f * (static_cast<float>(alpha) / 255.0f) * sceneGlowScale, 3, BattleLightCategory::PeaShockwave});
+					}
 				for (const auto& [_, z] : mZombies)
 					if (z.kind == ZOMBIE_EXPLORER && !z.dying && !(z.stateFlags & ZombieBlindBox) &&
 						z.TorchLit(SharedReanimCache().Get(z.BodyType())))
@@ -4487,6 +4455,64 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						}
 						if (reflect) projections.AddShot(type, pr.xVis, ground, pr.zVis, vx, big, blue, fullPool);
 					}
+				if (useFullLightmap && bossInfo)
+				{
+					const auto& aBoss = *bossInfo;
+					constexpr float aWarnIntensity = 0.85f;
+					if (aBoss.action == 1 && aBoss.actionCol == 0 && aBoss.actionRow >= 0 && aBoss.actionRow < 5)
+					{
+						const int r = aBoss.actionRow;
+						for (int c = 0; c <= 8; c += 2)
+						{
+							remoteLighting.Submit({
+								static_cast<float>(LAWN_XMIN + c * LAWN_TILE_WIDTH + LAWN_TILE_WIDTH / 2),
+								static_cast<float>(LawnEnvironment::GridDrawY(c, r, pool, roof) + 42),
+								195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+							});
+						}
+					}
+					else if (aBoss.action == 3)
+					{
+						const int r0 = std::max(0, aBoss.actionRow);
+						const int r1 = std::min(4, aBoss.actionRow + 1);
+						if (r0 <= r1)
+						{
+							const float yLeft = 0.5f * static_cast<float>(LawnEnvironment::GridDrawY(5, r0, pool, roof) +
+								LawnEnvironment::GridDrawY(6, r1, pool, roof)) + 42.0f;
+							const float yRight = 0.5f * static_cast<float>(LawnEnvironment::GridDrawY(7, r0, pool, roof) +
+								LawnEnvironment::GridDrawY(8, r1, pool, roof)) + 42.0f;
+							remoteLighting.Submit({
+								0.5f * static_cast<float>((LAWN_XMIN + 5 * LAWN_TILE_WIDTH) + (LAWN_XMIN + 6 * LAWN_TILE_WIDTH)) + LAWN_TILE_WIDTH * 0.5f,
+								yLeft, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+							});
+							remoteLighting.Submit({
+								0.5f * static_cast<float>((LAWN_XMIN + 7 * LAWN_TILE_WIDTH) + (LAWN_XMIN + 8 * LAWN_TILE_WIDTH)) + LAWN_TILE_WIDTH * 0.5f,
+								yRight, 195.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+							});
+						}
+					}
+					else if (aBoss.action == 5)
+					{
+						const int rvCol = std::clamp(aBoss.actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
+						const int r0 = std::max(0, aBoss.actionRow);
+						const int r1 = std::min(4, aBoss.actionRow + 1);
+						if (r0 <= r1)
+						{
+							const float yLeft = 0.5f * static_cast<float>(LawnEnvironment::GridDrawY(rvCol, r0, pool, roof) +
+								LawnEnvironment::GridDrawY(rvCol, r1, pool, roof)) + 42.0f;
+							const float yRight = 0.5f * static_cast<float>(LawnEnvironment::GridDrawY(rvCol + 2, r0, pool, roof) +
+								LawnEnvironment::GridDrawY(rvCol + 2, r1, pool, roof)) + 42.0f;
+							remoteLighting.Submit({
+								static_cast<float>(LAWN_XMIN + rvCol * LAWN_TILE_WIDTH) + LAWN_TILE_WIDTH * 0.65f,
+								yLeft, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+							});
+							remoteLighting.Submit({
+								static_cast<float>(LAWN_XMIN + (rvCol + 2) * LAWN_TILE_WIDTH) + LAWN_TILE_WIDTH * 0.35f,
+								yRight, 190.0f, 255, 255, 255, aWarnIntensity, 6, BattleLightCategory::WarningProtection
+							});
+						}
+					}
+				}
 				remoteLighting.Finalize(BattleLightingFrame::MaxLightsForPlatform(useFullLightmap, reduceEffects),
 					night && !reduceEffects && !lightning, mLastBoardTick);
 			}
@@ -4509,10 +4535,65 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 						});
 				}
 			}
+			// 7-step surface order matching Board.cpp: DrawWater -> Weather::Surface -> DrawGround -> ground overlays.
 			projections.DrawWater(lawn, darkScene, pool, fullPool, frozenPool, mLastBoardTick, project, reduceEffects);
-			Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
+			if (Weather::Precipitation(climate))
+				Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
 			projections.DrawGround(lawn, darkScene, pool, fullPool, frozenPool, project, reduceEffects);
 		}
+
+		// Layer 1: World Ground Overlays (Strict Native Board::DrawGameObjects Order)
+		if (bossInfo)
+			Board::DrawRelayZombossWarnings(&lawn, *bossInfo, mLastBoardTick);
+
+		// Collect continuous board ground fields (GridOp::kind 100/101/102) for 100% native rendering.
+		std::vector<PotatoScorchField> scorchFields;
+		std::vector<ElementMistField> mistFields;
+		std::array<std::vector<Board::FriendlyIceSegment>, MAX_GRID_SIZE_Y> friendlyIceRows;
+		for (const auto& [_, gi] : mGridItems)
+		{
+			if (gi.kind == GridKindPotatoScorch && gi.hp > 0)
+				scorchFields.push_back(PotatoScorchField{gi.col, gi.row, static_cast<int>(gi.hp), -1, 0, 0});
+			else if (gi.kind == GridKindElementMist && gi.hp > 0)
+				mistFields.push_back(ElementMistField{gi.col, gi.row, static_cast<int>(gi.hp)});
+			else if (gi.kind == GridKindFriendlyIce && gi.row < MAX_GRID_SIZE_Y && gi.hp != gi.aux)
+			{
+				Board::FriendlyIceSegment seg{};
+				seg.startX = static_cast<float>(static_cast<int16_t>(gi.hp));
+				seg.endX = static_cast<float>(static_cast<int16_t>(gi.aux));
+				seg.growing = (gi.col & 0x80u) != 0;
+				seg.timer = std::min<int>(static_cast<int>(gi.col & 0x7Fu), 50);
+				if (seg.timer > 0)
+					friendlyIceRows[gi.row].push_back(seg);
+			}
+		}
+		if (!mistFields.empty())
+			Board::DrawElementMist(&lawn, mistFields, pool, roof);
+
+		// Real PeaShockwave ground rings draw at RENDER_ITEM_BACKDROP (below plants/zombies), matching Board.cpp.
+		for (const auto& ef : mEffects)
+		{
+			if (ef.kind != 2 || ef.radius <= 0.0f)
+				continue;
+			const float progress = std::clamp(ef.ageSec / std::max(0.01f, ef.durationSec), 0.0f, 1.0f);
+			const int alpha = std::clamp(static_cast<int>(std::lround(235.0f * (1.0f - progress))), 0, 255);
+			const int curRadius = std::max(1, static_cast<int>(std::lround(ef.radius * progress)));
+			Sexy::Color waveCol(157, 255, 77, alpha);
+			if (ef.targets.size() >= 2)
+			{
+				waveCol = Sexy::Color(
+					static_cast<int>((ef.targets[0] >> 8) & 0xFFu),
+					static_cast<int>(ef.targets[0] & 0xFFu),
+					static_cast<int>((ef.targets[1] >> 8) & 0xFFu),
+					alpha);
+			}
+			PeaShockwave::Draw(&lawn, static_cast<int>(ef.x), static_cast<int>(ef.y), curRadius, waveCol);
+		}
+		if (!scorchFields.empty())
+			Board::DrawPotatoScorchFields(&lawn, scorchFields, pool, roof);
+
+		for (auto* sprite : drawSet.ground) drawCustomSprite(*sprite);
+		DrawReplicaParticleBucket(lawn, ParticleLayerGround);
 
 		// Ground shadows share native geometry and lighting, below all moving sprites.
 		for (const auto& [_, p] : mPlants)
@@ -5212,9 +5293,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				lawn.DrawImageCel(IMAGE_COBCANNON_TARGET, cx, cy, 0);
 		}
 
-		if (!mistFields.empty())
-			Board::DrawElementMist(&lawn, mistFields, pool, roof);
-
 		// 1d. Native World-Layer Transient Effects (SoulBlast, BurnAsh, ElectricChar, Splats)
 		for (const auto& ef : mEffects)
 		{
@@ -5281,6 +5359,21 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	};
 	for (const auto& [_, loot] : mLoot)
 		if (worldSun(loot)) DrawLoot(lawn, app, loot);
+
+	// Full-pool driftwood sits in the world layer before lighting, bush, weather, fog, lightning darkness, and coin bank.
+	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
+	{
+		std::vector<Board::DriftwoodVisual> driftwoodVisuals;
+		driftwoodVisuals.reserve(mEnvHud.terrain->driftwood.size());
+		for (const auto& d : mEnvHud.terrain->driftwood)
+		{
+			driftwoodVisuals.push_back(Board::DriftwoodVisual{
+				Q4ToFloat(d.x_q4), Q4ToFloat(d.y_q4), static_cast<float>(d.angle_q7) / 128.0f,
+				static_cast<int>(d.kind), static_cast<int>(d.value)
+			});
+		}
+		Board::DrawDriftwoodVisuals(app, &lawn, driftwoodVisuals, SharedReanimCache().driftwoodArt);
+	}
 
 	// The light budget was closed before all projections.
 	if (!fullyDark && sceneGlowScale > 0.0f)
@@ -5518,19 +5611,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 	for (const auto& [_, loot] : mLoot)
 		if (!worldSun(loot)) DrawLoot(lawn, app, loot);
-	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
-	{
-		std::vector<Board::DriftwoodVisual> driftwoodVisuals;
-		driftwoodVisuals.reserve(mEnvHud.terrain->driftwood.size());
-		for (const auto& d : mEnvHud.terrain->driftwood)
-		{
-			driftwoodVisuals.push_back(Board::DriftwoodVisual{
-				Q4ToFloat(d.x_q4), Q4ToFloat(d.y_q4), static_cast<float>(d.angle_q7) / 128.0f,
-				static_cast<int>(d.kind), static_cast<int>(d.value)
-			});
-		}
-		Board::DrawDriftwoodVisuals(app, &lawn, driftwoodVisuals, SharedReanimCache().driftwoodArt);
-	}
 
 	// Layer 3: Full-brightness Control HUD (SeedBank, Shovel/Glove, Wave Progress, Zomboss Vertical HP Bar)
 	if (!mCoopMode && mEnvHud.core && (!app.mRelay || !app.mRelay->IsSpectatingCoopDualHud()))

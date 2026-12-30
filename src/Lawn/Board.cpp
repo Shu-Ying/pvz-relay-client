@@ -8886,17 +8886,19 @@ bool Board::IsPointBlockedByTopHud(int x, int y)
 		Chat::Captured() || Chat::Hit(*this, x + mX, y + mY) || mTestEnemyHexVoteOpen ||
 		mRelayAugmentPage >= 0) return true;
 	if (const auto* room = ActiveRelayRoom(); room && room->finish != RelayClient::FinishKind::None) return true;
-	if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
-		RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+	if (mApp->mRelay)
 	{
 		const auto& room = mApp->mRelay->GetRoom();
-		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-		kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-		const auto placement = room.phase == 'P'
-			? RelayKickVoteUi::Placement::PlayingModal
-			: RelayKickVoteUi::Placement::BoardTopBar;
-		if (RelayKickVoteUi::Contains(room, mApp->mRelay->GetKickVote(), placement, x + mX, y + mY, kvCtx))
-			return true;
+		const auto& vote = mApp->mRelay->GetKickVote();
+		if (const auto placement = RelayKickVoteUi::ResolveBoardPlacement(
+				mApp->IsRelayRoomMatch(), mApp->IsLeavingRelayRoom(), mApp->mSeedChooserScreen != nullptr,
+				mApp->mGameScene, room, vote))
+		{
+			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+			if (RelayKickVoteUi::Contains(room, vote, *placement, x + mX, y + mY, kvCtx))
+				return true;
+		}
 	}
 	if (mMenuButton && !mMenuButton->mBtnNoDraw &&
 		Rect(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight).Contains(x + mX, y + mY)) return true;
@@ -9000,17 +9002,19 @@ bool Board::CanHoverCollectCoinAt(int x, int y)
 		return false;
 	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
 		return false;
-	if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
-		RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+	if (mApp->mRelay)
 	{
 		const auto& room = mApp->mRelay->GetRoom();
-		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-		kvCtx.hasSpectateBanner = false;
-		const auto placement = room.phase == 'P'
-			? RelayKickVoteUi::Placement::PlayingModal
-			: RelayKickVoteUi::Placement::BoardTopBar;
-		if (RelayKickVoteUi::Contains(room, mApp->mRelay->GetKickVote(), placement, x + mX, y + mY, kvCtx))
-			return false;
+		const auto& vote = mApp->mRelay->GetKickVote();
+		if (const auto placement = RelayKickVoteUi::ResolveBoardPlacement(
+				mApp->IsRelayRoomMatch(), mApp->IsLeavingRelayRoom(), mApp->mSeedChooserScreen != nullptr,
+				mApp->mGameScene, room, vote))
+		{
+			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+			kvCtx.hasSpectateBanner = false;
+			if (RelayKickVoteUi::Contains(room, vote, *placement, x + mX, y + mY, kvCtx))
+				return false;
+		}
 	}
 	if (HasBattleAugmentButton() && mRelayAugmentPage < 0 && RelayAugmentsContains(-1, x, y))
 		return false;
@@ -9178,24 +9182,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		return;
 	}
 
-	if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO && !mApp->mSeedChooserScreen && !Chat::Hit(*this, x + mX, y + mY) &&
-		Weather::Click(*mApp, x + mX, y + mY)) { mIgnoreMouseUp = true; return; }
 	const bool overHud = IsPointBlockedByTopHud(x, y);
-	if (PlantStatusView::IsBoardFloatingCardOpen(*this))
-	{
-		bool coinHit = false;
-		if (!overHud && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
-		{
-			HitResult peekHit;
-			MouseHitTest(x, y, &peekHit);
-			coinHit = (peekHit.mObjectType == GameObjectType::OBJECT_TYPE_COIN);
-		}
-		if (PlantStatusView::HandleBoardCardClick(*this, x, y, theClickCount, overHud, coinHit))
-		{
-			mIgnoreMouseUp = true;
-			return;
-		}
-	}
 	if (mApp->IsRelayRoomMatch() && mApp->mRelay && theClickCount > 0)
 	{
 		const auto finish = mApp->mRelay->GetRoom().finish;
@@ -9218,26 +9205,43 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		mIgnoreMouseUp = true;
 		return;
 	}
-	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
+	if (mApp->mRelay)
 	{
 		const auto& room = mApp->mRelay->GetRoom();
 		const auto& vote = mApp->mRelay->GetKickVote();
-		auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-		kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-		const auto placement = room.phase == 'P'
-			? RelayKickVoteUi::Placement::PlayingModal
-			: RelayKickVoteUi::Placement::BoardTopBar;
-		if (RelayKickVoteUi::IsVisible(room, vote) && RelayKickVoteUi::Contains(room, vote, placement, x + mX, y + mY, kvCtx))
+		if (const auto placement = RelayKickVoteUi::ResolveBoardPlacement(
+				mApp->IsRelayRoomMatch(), mApp->IsLeavingRelayRoom(), mApp->mSeedChooserScreen != nullptr,
+				mApp->mGameScene, room, vote))
 		{
-			if (theClickCount > 0)
+			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+			if (RelayKickVoteUi::Contains(room, vote, *placement, x + mX, y + mY, kvCtx))
 			{
-				const auto hit = RelayKickVoteUi::HitTest(room, vote, placement, x + mX, y + mY, kvCtx);
-				if ((hit == RelayKickVoteUi::Hit::Yes || hit == RelayKickVoteUi::Hit::No) &&
-					mApp->mRelay->CastKickVote(vote.seq, hit == RelayKickVoteUi::Hit::Yes))
+				if (theClickCount > 0)
 				{
-					mApp->PlaySample(SOUND_GRAVEBUTTON);
+					const auto hit = RelayKickVoteUi::HitTest(room, vote, *placement, x + mX, y + mY, kvCtx);
+					if ((hit == RelayKickVoteUi::Hit::Yes || hit == RelayKickVoteUi::Hit::No) &&
+						mApp->mRelay->CastKickVote(vote.seq, hit == RelayKickVoteUi::Hit::Yes))
+					{
+						mApp->PlaySample(SOUND_GRAVEBUTTON);
+					}
 				}
+				mIgnoreMouseUp = true;
+				return;
 			}
+		}
+	}
+	if (PlantStatusView::IsBoardFloatingCardOpen(*this))
+	{
+		bool coinHit = false;
+		if (!overHud && (!mApp->mRelay || !mApp->mRelay->SpectatorTarget()))
+		{
+			HitResult peekHit;
+			MouseHitTest(x, y, &peekHit);
+			coinHit = (peekHit.mObjectType == GameObjectType::OBJECT_TYPE_COIN);
+		}
+		if (PlantStatusView::HandleBoardCardClick(*this, x, y, theClickCount, overHud, coinHit))
+		{
 			mIgnoreMouseUp = true;
 			return;
 		}
@@ -9418,7 +9422,14 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		}
 		const bool readyCob = aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT &&
 			aHitResult.mObject && static_cast<Plant*>(aHitResult.mObject)->CanAimCobCannon();
-		if (!readyCob && (aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE ||
+		const bool hitsWaterwayTrack = HasWaterwayTracks() &&
+			(aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE ||
+			 aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT) &&
+			[&]() {
+				const Point tile = SuperGloveTarget(x, y);
+				return WaterwayTrackIndexAt(tile.mX) >= 0 && tile.mY >= 0;
+			}();
+		if (!readyCob && !hitsWaterwayTrack && (aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_NONE ||
 			aHitResult.mObjectType == GameObjectType::OBJECT_TYPE_PLANT) &&
 			HandlePlantStatusClick(x, y, true))
 		{
@@ -14470,18 +14481,14 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		{
 			aZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_ABOVE_UI, 0, 0);
 		}
-		else if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_PLAYING && StageHasFog())
+		else if (mApp->mGameScene == GameScenes::SCENE_PLAYING)
 		{
-			// Keep the expanded seed bank and shovel above the fog.
+			// Keep bottom UI (seed bank, shovel, coop top bar, menu button) above row-0 entities,
+			// lighting/glows, widescreen bush, weather air, health bars, and fog/storm,
+			// and below coin bank, flying pickups, top UI (held cursor), and modals.
 			aZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_FOG, 0, 4);
 		}
-		else if (aUseFullLightmap && mApp->mGameScene == GameScenes::SCENE_PLAYING)
-		{
-			// Scheme B: move bottom UI (seed bank, shovel, coop top bar) after lightmap Multiply
-			// and before health bars, fog, coin bank, and flying pickups.
-			aZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 1);
-		}
-		else if (mApp->mGameScene == GameScenes::SCENE_PLAYING || mApp->mGameScene == GameScenes::SCENE_ZOMBIES_WON)
+		else if (mApp->mGameScene == GameScenes::SCENE_ZOMBIES_WON)
 		{
 			aZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_UI_BOTTOM, 0, 1);
 		}
@@ -14513,17 +14520,23 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_DOOR_MASK, aZPos);
 	}
+	if (HasFullPool())
+		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_DRIFTWOOD, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -4));
 	if (EgyptSandstormSystem::HasLooseVisuals(*this))
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_SANDSTORM, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -3));
 	const bool aSnow = HasSnowSkating() && mApp->mGameScene == SCENE_PLAYING && !IsRelayScorePrep();
 	const bool aLegacySnow = aSnow && !Weather::Enabled(*this);
-	if (aCollectGlows || Weather::Precipitation(Weather::Current(*this)) || aLegacySnow)
+	if (aCollectGlows)
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_BATTLE_LIGHTING, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, -2));
 	}
 	if (IsWidescreenBushActive())
 	{
 		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_WIDESCREEN_BUSH, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 0));
+	}
+	if (HasAcidRainMutator() || Weather::Precipitation(Weather::Current(*this)) || aLegacySnow)
+	{
+		AddUIRenderItem(aRenderList, RenderObjectType::RENDER_ITEM_WEATHER_AIR, MakeRenderOrder(RenderLayer::RENDER_LAYER_TOP, 0, 1));
 	}
 	mPendingHudHover.Clear();
 	if ((mApp->mClientSettings.mShowHealthBars || mApp->mClientSettings.mShowElementAndTooltip || CanShowPlantStatus()) &&
@@ -15157,6 +15170,10 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 			DrawWidescreenBush(g);
 			break;
 
+		case RenderObjectType::RENDER_ITEM_DRIFTWOOD:
+			DrawDriftwood(g, DriftwoodVisuals(), true);
+			break;
+
 		case RenderObjectType::RENDER_ITEM_SANDSTORM:
 			EgyptSandstormSystem::DrawLoose(*this, *g);
 			break;
@@ -15170,6 +15187,10 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				else
 					mBattleLighting.DrawAdditiveGlows(g, 1.0f);
 			}
+			break;
+		}
+		case RenderObjectType::RENDER_ITEM_WEATHER_AIR:
+		{
 			if (HasAcidRainMutator())
 				for (auto* plant : mPlants)
 					if (UmbrellaWear::Available(*this, plant))
@@ -20535,8 +20556,11 @@ void Board::Draw(Graphics* g)
 		Chat::Close(*this);
 	const int infoSeat = mApp->mRelay ? mApp->mRelay->SpectatorTarget() : 0;
 	const char phase = ActiveRelayRoom() ? ActiveRelayRoom()->phase : 0;
+	const bool kickVoteVisible = mApp->IsRelayRoomMatch() && !mApp->IsLeavingRelayRoom() &&
+		mApp->mRelay && RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote());
 	const bool blockingOverlay = mRelayAugmentPage >= 0 || mTestEnemyHexVoteOpen ||
-		Chat::Captured() || (ActiveRelayRoom() && ActiveRelayRoom()->finish != RelayClient::FinishKind::None);
+		Chat::Captured() || kickVoteVisible ||
+		(ActiveRelayRoom() && ActiveRelayRoom()->finish != RelayClient::FinishKind::None);
 	PlantStatusView::HandleBoardStateGuards(*this, infoSeat, phase, IsRelayScorePrep(),
 		Chat::IsOpen(), mCursorObject->mCursorType == CURSOR_TYPE_NORMAL, blockingOverlay);
 	mPendingHudHover.Clear();
@@ -20677,8 +20701,6 @@ void Board::Draw(Graphics* g)
 		DrawCoopLawnCursors(aScene);
 		if (RelayLightningDarkAlpha() < 0)
 			DrawIceBlasts(aScene);
-		if (HasFullPool())
-			DrawDriftwood(aScene, DriftwoodVisuals(), true);
 	}
 	if ((mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None) ||
 		(mApp->mAugmentTestActive && mTestRoom.finish != RelayClient::FinishKind::None))
@@ -20716,20 +20738,23 @@ void Board::Draw(Graphics* g)
 	{
 		DrawRelayZombossUI(g);
 		DrawPlantStatus(g);
-		if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
-			RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+		if (mApp->mRelay)
 		{
 			const auto& kvRoom = mApp->mRelay->GetRoom();
-			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-			const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
-			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
-			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
-			Graphics kvHud(*g);
-			kvHud.Translate(-mX, -mY);
-			RelayKickVoteUi::Draw(&kvHud, *mApp, kvRoom, mApp->mRelay->GetKickVote(),
-				kvRoom.phase == 'P' ? RelayKickVoteUi::Placement::PlayingModal : RelayKickVoteUi::Placement::BoardTopBar,
-				kvMx, kvMy, kvCtx);
+			const auto& kvVote = mApp->mRelay->GetKickVote();
+			if (const auto placement = RelayKickVoteUi::ResolveBoardPlacement(
+					mApp->IsRelayRoomMatch(), mApp->IsLeavingRelayRoom(), mApp->mSeedChooserScreen != nullptr,
+					mApp->mGameScene, kvRoom, kvVote))
+			{
+				auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+				kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+				const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
+				const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
+				const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
+				Graphics kvHud(*g);
+				kvHud.Translate(-mX, -mY);
+				RelayKickVoteUi::Draw(&kvHud, *mApp, kvRoom, kvVote, *placement, kvMx, kvMy, kvCtx);
+			}
 		}
 		if (!mPlantStatusSelected && mRelayAugmentPage < 0 && mApp->mClientSettings.mShowElementAndTooltip)
 			BattleHud::DrawHoverTooltip(g, mPendingHudHover, mWidth, mHeight);
@@ -20749,18 +20774,23 @@ void Board::Draw(Graphics* g)
 	}
 	else if (relaySetupActive && !mApp->mSeedChooserScreen)
 	{
-		if (mApp->IsRelayRoomMatch() && mApp->mRelay &&
-			RelayKickVoteUi::IsVisible(mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote()))
+		if (mApp->mRelay)
 		{
-			auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
-			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
-			const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
-			const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
-			const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
-			Graphics kvHud(*g);
-			kvHud.Translate(-mX, -mY);
-			RelayKickVoteUi::Draw(&kvHud, *mApp, mApp->mRelay->GetRoom(), mApp->mRelay->GetKickVote(),
-				RelayKickVoteUi::Placement::BoardTopBar, kvMx, kvMy, kvCtx);
+			const auto& kvRoom = mApp->mRelay->GetRoom();
+			const auto& kvVote = mApp->mRelay->GetKickVote();
+			if (const auto placement = RelayKickVoteUi::ResolveBoardPlacement(
+					mApp->IsRelayRoomMatch(), mApp->IsLeavingRelayRoom(), mApp->mSeedChooserScreen != nullptr,
+					mApp->mGameScene, kvRoom, kvVote))
+			{
+				auto kvCtx = RelayKickVoteUi::MakeContextFromApp(*mApp);
+				kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
+				const bool chatBlocking = Chat::IsOpen() || Chat::Captured() || mRelayAugmentPage >= 0;
+				const int kvMx = chatBlocking ? -9999 : mWidgetManager->mLastMouseX;
+				const int kvMy = chatBlocking ? -9999 : mWidgetManager->mLastMouseY;
+				Graphics kvHud(*g);
+				kvHud.Translate(-mX, -mY);
+				RelayKickVoteUi::Draw(&kvHud, *mApp, kvRoom, kvVote, *placement, kvMx, kvMy, kvCtx);
+			}
 		}
 		Graphics chatHud(*g);
 		chatHud.Translate(-mX, -mY);

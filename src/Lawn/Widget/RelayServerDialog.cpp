@@ -3,6 +3,7 @@
 #ifdef PVZ_RELAY_ONLINE
 #include "GameButton.h"
 #include "RelayLobbyDialog.h"
+#include "RelaySlateUi.h"
 #include "../System/BattleHud.h"
 #include "../LawnCommon.h"
 #include "../System/RelayOnlinePermission.h"
@@ -117,9 +118,12 @@ RelayServerDialog::RelayServerDialog(LawnApp* theApp, RelayLobbyDialog& theLobby
 	mLobby(theLobby), mPage(theInvitation ? Page::Invitation : Page::Servers)
 {
 	constexpr std::array aLimits{128, 512, 128, 2048};
+	_Font* aFieldFont = RelaySlateUi::BodyFont();
 	for (int i = 0; i < FieldCount; ++i)
 	{
 		mFields[i] = CreateEditWidget(i, this, this);
+		if (aFieldFont)
+			mFields[i]->SetFont(aFieldFont);
 		mFields[i]->mAutoCapFirstLetter = false;
 		mFields[i]->mMaxChars = aLimits[i];
 	}
@@ -272,7 +276,12 @@ void RelayServerDialog::DrawServers(Graphics* g)
 			PvzpDrawString(g, aLatStr, aRow.mX + aRow.mWidth - aRightUsed - 4, aRow.mY + 16, FONT_BRIANNETOD12, aLatCol, DS_ALIGN_RIGHT);
 			aRightUsed += aLatW + 12;
 		}
-		DrawLine(g, anEntry.name, aLeft + 9, aRow.mY + 16, std::max(40, aWidth - aRightUsed - 12), FONT_DWARVENTODCRAFT15, Parchment);
+		_Font* aNameFont = RelaySlateUi::BodyFont();
+		if (!aNameFont)
+			aNameFont = FONT_DWARVENTODCRAFT15;
+		const int aNameWidth = std::max(40, aWidth - aRightUsed - 12);
+		const std::string aDisplayName = RelaySlateUi::TruncateUtf8(anEntry.name, aNameFont, aNameWidth);
+		DrawLine(g, aDisplayName, aLeft + 9, aRow.mY + 16, aNameWidth, aNameFont, Parchment);
 		DrawLine(g, anEntry.server.IsOfficial() ? anEntry.server.id : "", aLeft + 9, aRow.mY + 33, aWidth - 18, FONT_BRIANNETOD12, Gold);
 	}
 	const auto* aServer = FocusedServer();
@@ -346,15 +355,12 @@ void RelayServerDialog::DrawForm(Graphics* g)
 	else
 	{
 		aText(mApp->GetString("RELAY_ONLINE_SERVER_NAME", "Server name"), 13);
-		std::string_view aRemaining = mInvitedServer.Label();
-		for (int i = 0; i < 4 && !aRemaining.empty(); ++i)
-		{
-			auto aLength = aRemaining.size();
-			while (aLength > 1 && FONT_BRIANNETOD12->StringWidth(aRemaining.substr(0, aLength)) > aWidth)
-				--aLength;
-			DrawLine(g, aRemaining.substr(0, aLength), aLeft, aTop + 32 + 15 * i, aWidth, FONT_BRIANNETOD12, Parchment);
-			aRemaining.remove_prefix(aLength);
-		}
+		_Font* aNameFont = RelaySlateUi::BodyFont();
+		if (!aNameFont)
+			aNameFont = FONT_BRIANNETOD12;
+		const auto aWrappedLines = RelaySlateUi::WrapUtf8Lines(mInvitedServer.Label(), aNameFont, aWidth, 4);
+		for (int i = 0; i < static_cast<int>(aWrappedLines.size()); ++i)
+			DrawLine(g, aWrappedLines[i], aLeft, aTop + 32 + 15 * i, aWidth, aNameFont, Parchment);
 		aText(std::vformat(mApp->GetString("RELAY_ONLINE_INVITE_ROOM", "Room {}"), std::make_format_args(mInviteRoom)), 102);
 		aText(mApp->GetString("RELAY_ONLINE_INVITE_ROOM_PASSWORD_NEXT", "Enter the room password on the next screen."), 123);
 		aFieldLabel(Password, mApp->GetString("RELAY_ONLINE_SERVER_PASSWORD", "Server password (optional)"));

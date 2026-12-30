@@ -2205,6 +2205,13 @@ bool HandleCardClickImpl(InspectSession& s, LawnApp& app, Board* board, std::spa
 		s.ClearReveal();
 		return true;
 	}
+	// Layer-3 HUD / kick-vote overlays always take priority over Layer-2 floating card.
+	if (overHud)
+	{
+		s.CloseCard();
+		s.ClearReveal();
+		return false;
+	}
 	if (s.hasCardLayout && s.cardLayout.card.Contains(x, y))
 	{
 		const auto& lo = s.cardLayout;

@@ -43,7 +43,7 @@
         <activity
             android:name=".PvZPortableActivity"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode|smallestScreenSize|density|fontScale|locale|layoutDirection|navigation|touchscreen|mnc|mcc"
             android:exported="false"
             android:hardwareAccelerated="true"
             android:launchMode="singleInstance"
