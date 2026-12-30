@@ -141,4 +141,25 @@ inline double ResolveChance(double theBaseChance, double theBonusChanceSum = 0.0
 {
 	return std::clamp(theBaseChance + theBonusChanceSum, 0.0, 1.0);
 }
+
+// Clamp single-shot / lobber shoot windup so firing (mShootingCounter == 1)
+// completes before the next round (mLaunchCounter) or non-staggered burst shot resets it.
+inline int ClampShootWindup(int theOrigWindup, int theLaunchCounter, int theBurstCap = 0)
+{
+	if (theOrigWindup <= 1)
+		return theOrigWindup;
+	int aMaxWindup = std::max(2, theLaunchCounter + 1);
+	if (theBurstCap > 0)
+		aMaxWindup = std::min(aMaxWindup, std::max(2, theBurstCap));
+	return std::clamp(theOrigWindup, 2, aMaxWindup);
+}
+
+// Scale shooting animation playback rate proportionally to the trimmed windup duration
+// so the visual release frame stays synchronized with the firing tick.
+inline float ScaleShootWindupAnimRate(float theBaseRate, int theOrigWindup, int theClampedWindup)
+{
+	if (theOrigWindup <= 1 || theClampedWindup <= 1 || theClampedWindup >= theOrigWindup)
+		return theBaseRate;
+	return theBaseRate * static_cast<float>(theOrigWindup - 1) / static_cast<float>(theClampedWindup - 1);
+}
 }

@@ -1197,6 +1197,7 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 	EndBlink();
 	Reanimation* aBodyReanim = mApp->ReanimationTryToGet(mBodyReanimID);
 	Reanimation* aHeadReanim = mApp->ReanimationTryToGet(mHeadReanimID);
+	Reanimation* aWindupReanim = nullptr;
 
 	if (mSeedType == SeedType::SEED_SPLITPEA && thePlantWeapon == PlantWeapon::WEAPON_SECONDARY)
 	{
@@ -1208,6 +1209,7 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 		if (mBoard && RelaySyncV2::IsSyncV2CaptureActive())
 			RelaySyncV2::TapPlantAnimRestart(*mBoard, static_cast<uint32_t>(mBoard->mPlants.DataArrayGetID(this)));
 		mShootingCounter = 26;
+		aWindupReanim = aHeadReanim2;
 	}
 	else if (aHeadReanim && aHeadReanim->TrackExists("anim_shooting"))
 	{
@@ -1230,11 +1232,14 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 			aHeadReanim->mAnimRate = 38.0f;
 			mShootingCounter = 100;
 		}
+		if (mSeedType != SeedType::SEED_GATLINGPEA)
+			aWindupReanim = aHeadReanim;
 	}
 	else if (mState == PlantState::STATE_CACTUS_HIGH)
 	{
 		PlayBodyReanim("anim_shootinghigh", ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD, 20, 35.0f);
 		mShootingCounter = 23;
+		aWindupReanim = aBodyReanim;
 	}
 	else if (mSeedType == SeedType::SEED_GLOOMSHROOM)
 	{
@@ -1289,9 +1294,45 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 		case SeedType::SEED_CACTUS:         mShootingCounter = 35;  break;
 		default:                            mShootingCounter = 29;  break;
 		}
+
+		if (mSeedType != SEED_PRIMAL_PEASHOOTER && mSeedType != SEED_BLOOMERANG)
+			aWindupReanim = aBodyReanim;
 	}
 	else if (mSeedType != SEED_GATLINGPEA && mSeedType != SEED_GLOOMSHROOM && mSeedType != SEED_CATTAIL)
 		Fire(aZombie, theRow, thePlantWeapon);
+
+	if (aWindupReanim && mShootingCounter > 1 && mApp && mApp->UsesRelayCombatRules())
+	{
+		const int aOrigWindup = mShootingCounter;
+		int aBurstCap = 0;
+		const bool aStaggeredVolley = mSeedType == SeedType::SEED_REPEATER &&
+			mApp->GetRelayPerks().HasEffect(RelayPerkEffect::RepeaterStaggeredVolley, mSeedType);
+		if (mSeedType == SeedType::SEED_REPEATER && !aStaggeredVolley &&
+			mBurstShotsRemaining > 0 && mBurstSubInterval > 0)
+		{
+			if (mBurstSubCountdown > 0)
+				aBurstCap = mBurstSubCountdown + 1;
+			else
+			{
+				// Mid-burst follow-up runs before mLaunchCounter-- in UpdateShooter().
+				aBurstCap = mLaunchCounter;
+				if (mBurstShotsRemaining > 1)
+					aBurstCap = std::min(aBurstCap, mBurstSubInterval + 1);
+			}
+		}
+		const int aClampedWindup = AttributeResolution::ClampShootWindup(aOrigWindup, mLaunchCounter, aBurstCap);
+		if (aClampedWindup < aOrigWindup)
+		{
+			mShootingCounter = aClampedWindup;
+			aWindupReanim->mAnimRate = AttributeResolution::ScaleShootWindupAnimRate(
+				aWindupReanim->mAnimRate, aOrigWindup, aClampedWindup);
+		}
+		if (mSeedType == SeedType::SEED_FUMESHROOM && aOrigWindup > 15 && mShootingCounter <= 15)
+		{
+			const int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
+			AddAttachedParticle(mX + 85, mY + 31, aRenderPosition, ParticleEffect::PARTICLE_FUMECLOUD);
+		}
+	}
 
 	return true;
 }
@@ -1925,6 +1966,50 @@ void Plant::RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOn
 			mLaunchCounter = std::max(mLaunchCounter, mShootingCounter + mBurstShotsRemaining * mBurstSubInterval);
 		else if (mBurstShotsRemaining > 0)
 			mLaunchCounter = std::max(mLaunchCounter, mBurstSubCountdown + (mBurstShotsRemaining - 1) * mBurstSubInterval + 1);
+		else if (mApp && mApp->UsesRelayCombatRules() && !aProducesResources &&
+			mSubclass == PlantSubClass::SUBCLASS_SHOOTER && mShootingCounter > 1 &&
+			mSeedType != SeedType::SEED_GATLINGPEA && mSeedType != SeedType::SEED_GLOOMSHROOM &&
+			mSeedType != SeedType::SEED_CATTAIL && mSeedType != SEED_PRIMAL_PEASHOOTER)
+		{
+			int aMaxWindup = std::max(2, mLaunchCounter + 1);
+			if (aMarker > 0 && mLaunchCounter > aMarker)
+				aMaxWindup = std::min(aMaxWindup, std::max(2, mLaunchCounter - aMarker + 1));
+			if (mShootingCounter > aMaxWindup)
+			{
+				const int aOldWindup = mShootingCounter;
+				mShootingCounter = aMaxWindup;
+				const auto aScaleTrack = [aOldWindup, aMaxWindup](Reanimation* theReanim) {
+					if (theReanim && theReanim->mLoopType == ReanimLoopType::REANIM_PLAY_ONCE_AND_HOLD)
+						theReanim->mAnimRate = AttributeResolution::ScaleShootWindupAnimRate(
+							theReanim->mAnimRate, aOldWindup, aMaxWindup);
+				};
+				if (mSeedType == SeedType::SEED_SPLITPEA)
+				{
+					aScaleTrack(mApp->ReanimationTryToGet(mHeadReanimID));
+					aScaleTrack(mApp->ReanimationTryToGet(mHeadReanimID2));
+				}
+				else if (Reanimation* aHead = mApp->ReanimationTryToGet(mHeadReanimID);
+					aHead && aHead->TrackExists("anim_shooting"))
+				{
+					aScaleTrack(aHead);
+				}
+				else if (mSeedType == SeedType::SEED_THREEPEATER)
+				{
+					aScaleTrack(mApp->ReanimationTryToGet(mHeadReanimID));
+					aScaleTrack(mApp->ReanimationTryToGet(mHeadReanimID2));
+					aScaleTrack(mApp->ReanimationTryToGet(mHeadReanimID3));
+				}
+				else
+				{
+					aScaleTrack(mApp->ReanimationTryToGet(mBodyReanimID));
+				}
+				if (mSeedType == SeedType::SEED_FUMESHROOM && aOldWindup > 15 && mShootingCounter <= 15)
+				{
+					const int aRenderPosition = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_PARTICLE, mRow, 0);
+					AddAttachedParticle(mX + 85, mY + 31, aRenderPosition, ParticleEffect::PARTICLE_FUMECLOUD);
+				}
+			}
+		}
 	}
 	if (mState == PlantState::STATE_CHOMPER_BITING || mState == PlantState::STATE_CHOMPER_DIGESTING)
 		aRescale(mStateCountdown, mState == PlantState::STATE_CHOMPER_BITING ? 70 : 4000, anOtherRate);

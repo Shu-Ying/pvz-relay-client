@@ -5866,6 +5866,559 @@ static void MeteorShowerReworkIntegration()
 	std::puts("MeteorShowerReworkIntegration passed");
 }
 
+static void HighSpeedWindupAndRaceBossDamageRegressions()
+{
+	const auto findPerk = [](std::string_view id) -> const RelayPerkDefinition* {
+		for (const auto& d : GetRelayPerkDefinitions())
+			if (d.id == id) return &d;
+		return nullptr;
+	};
+
+	auto localApp = std::make_unique<LawnApp>();
+	LawnApp& testApp = *localApp;
+	gLawnApp = &testApp;
+	Sexy::Image seedBankImg{};
+	Sexy::IMAGE_SEEDBANK = &seedBankImg;
+	PlayerInfo playerInfo{};
+	testApp.mPlayerInfo = &playerInfo;
+	testApp.mGameScene = SCENE_PLAYING;
+	testApp.mEffectSystem = std::make_unique<EffectSystem>();
+	testApp.mEffectSystem->EffectSystemInitialize();
+	{
+		ScopedTestParticleDefs testParticles;
+		ScopedTestReanimDefs testReanims;
+		ScopedHeadlessCombatFlags combatFlags(testApp);
+		const auto savedPerks = testApp.mAugmentTest.perks;
+		testApp.mAugmentTest.perks.clear();
+		if (const auto* td = findPerk("tap-dance"))
+			testApp.mAugmentTest.perks.push_back({td, RelayPerkQuality::Prismatic, 1});
+		if (const auto* ms = findPerk("family-lobber-meteor-rain"))
+			testApp.mAugmentTest.perks.push_back({ms, RelayPerkQuality::Prismatic, 1});
+		testApp.ApplyAugmentTestPerks();
+
+		auto fPtr = std::make_unique<CaptureFixture>(testApp);
+		auto& f = *fPtr;
+		testApp.mBoard = &f.board;
+		f.board.mPaused = false;
+		f.board.mBackground = BackgroundType::BACKGROUND_1_DAY;
+		f.board.mChallenge = std::make_unique<Challenge>();
+		f.board.mChallenge->mApp = &testApp;
+		f.board.mChallenge->mBoard = &f.board;
+		for (int c = 0; c < MAX_GRID_SIZE_X; ++c)
+			for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+				f.board.mGridSquareType[c][r] = GridSquareType::GRIDSQUARE_GRASS;
+		for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+			f.board.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+
+		auto makePlant = [&](SeedType seed, int col, int row, int8_t starOverride = -1) -> Plant& {
+			auto& p = *f.board.mPlants.DataArrayAlloc();
+			p.mBoard = &f.board;
+			p.mApp = &testApp;
+			p.mIsOnBoard = true;
+			p.mSeedType = seed;
+			p.mImitaterType = SEED_NONE;
+			p.mPlantCol = col;
+			p.mRow = p.mStartRow = row;
+			p.mX = f.board.GridToPixelX(col, row);
+			p.mY = f.board.GridToPixelY(col, row);
+			p.mWidth = p.mHeight = 80;
+			p.mPlantHealth = p.mPlantMaxHealth = 300;
+			p.mStarLevelOverride = starOverride;
+			p.mVisible = true;
+			p.mDead = false;
+			p.mSquished = false;
+			p.mIsAsleep = false;
+			p.mSubclass = SUBCLASS_SHOOTER;
+			p.mLaunchCounter = 1;
+			p.mLaunchRate = GetPlantDefinition(seed).mLaunchRate;
+			p.mShootingCounter = 0;
+			p.mDoSpecialCountdown = 0;
+			p.mFrame = 0;
+			p.mState = PlantState::STATE_NOTREADY;
+			p.mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+			p.mSupportingFlowerPot = PlantID::PLANTID_NULL;
+			p.mParticleID = ParticleSystemID::PARTICLESYSTEMID_NULL;
+			p.mBodyReanimID = p.mHeadReanimID = p.mHeadReanimID2 = p.mHeadReanimID3 =
+				p.mBlinkReanimID = p.mLightReanimID = p.mSleepingReanimID = ReanimationID::REANIMATIONID_NULL;
+			return p;
+		};
+		auto makeZombie = [&](int col, int row, int hp = 200000) -> Zombie& {
+			auto& z = *f.board.mZombies.DataArrayAlloc();
+			z.mBoard = &f.board;
+			z.mApp = &testApp;
+			z.mZombieType = ZOMBIE_NORMAL;
+			z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+			z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			z.mRow = row;
+			z.mPosX = static_cast<float>(f.board.GridToPixelX(col, row));
+			z.mPosY = static_cast<float>(f.board.GridToPixelY(col, row) - 20);
+			z.mX = static_cast<int>(z.mPosX);
+			z.mY = static_cast<int>(z.mPosY);
+			z.mWidth = 100;
+			z.mHeight = 115;
+			z.mZombieRect = Sexy::Rect(36, 0, 42, 115);
+			z.mHasHead = z.mHasArm = true;
+			z.mDead = false;
+			z.mVisible = true;
+			z.mFromWave = 1;
+			z.mZombieFade = -1;
+			z.mScaleZombie = 1.0f;
+			z.mHelmType = HELMTYPE_NONE;
+			z.mHelmHealth = z.mHelmMaxHealth = 0;
+			z.mShieldType = SHIELDTYPE_NONE;
+			z.mShieldHealth = z.mShieldMaxHealth = 0;
+			z.mBodyReanimID = z.mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
+			z.mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
+			z.mMindControlled = z.mIsBlindBox = z.mDroppedLoot = z.mBlowingAway = z.mInPool = false;
+			z.mChilledCounter = z.mButteredCounter = z.mIceTrapCounter = 0;
+			z.mBodyHealth = z.mBodyMaxHealth = hp;
+			return z;
+		};
+
+		// Group 1: Extreme-speed lobbers with real anim_shooting track (+963% & +2500% -> 12t) never dry-fire.
+		{
+			struct LobberCase { SeedType seed; ReanimationType reanim; int origWindup; };
+			constexpr LobberCase kLobbers[] = {
+				{SEED_CABBAGEPULT, REANIM_CABBAGEPULT, 32},
+				{SEED_KERNELPULT, REANIM_KERNELPULT, 30},
+				{SEED_MELONPULT, REANIM_MELONPULT, 36},
+				{SEED_WINTERMELON, REANIM_WINTER_MELON, 36},
+			};
+			for (const auto& lc : kLobbers)
+			{
+				for (int tapHits : {913, 2450})
+				{
+					f.board.mZombies.DataArrayFreeAll();
+					f.board.mPlants.DataArrayFreeAll();
+					f.board.mProjectiles.DataArrayFreeAll();
+					MeteorShowerSideTable::ClearBoard(&f.board);
+
+					auto& p = makePlant(lc.seed, 1, 2);
+					TestTimeline body(testApp, lc.reanim, "anim_idle", "anim_blink", "anim_shooting");
+					body.definition.mFPS = 12.0f;
+					p.mBodyReanimID = testApp.ReanimationGetID(body.source);
+					(void)makeZombie(6, 2);
+
+					const int pid = static_cast<int>(f.board.mPlants.DataArrayGetID(&p));
+					for (int h = 0; h < tapHits; ++h)
+						f.board.RecordTapDanceHit(pid);
+
+					p.mLaunchCounter = 1;
+					p.mShootingCounter = 0;
+					int totalSpawned = 0;
+					bool checkedScaledRate = false;
+					for (int tick = 0; tick < 160; ++tick)
+					{
+						const size_t beforeProj = f.board.mProjectiles.mSize;
+						p.UpdateShooting();
+						const bool startingRound = (p.mLaunchCounter <= 1);
+						p.UpdateShooter();
+						body.source->Update();
+						if (startingRound && p.mShootingCounter > 1 && !checkedScaledRate)
+						{
+							CHECK(p.mShootingCounter >= 2 && p.mShootingCounter <= p.mLaunchCounter + 1);
+							if (p.mShootingCounter < lc.origWindup)
+							{
+								const float expectedRate = 35.0f * static_cast<float>(lc.origWindup - 1) /
+									static_cast<float>(p.mShootingCounter - 1);
+								CHECK(std::fabs(body.source->mAnimRate - expectedRate) < 1e-2f);
+								checkedScaledRate = true;
+							}
+						}
+						if (f.board.mProjectiles.mSize > beforeProj)
+						{
+							totalSpawned += static_cast<int>(f.board.mProjectiles.mSize - beforeProj);
+							f.board.FreeAllProjectiles();
+						}
+					}
+					CHECK(checkedScaledRate);
+					CHECK(totalSpawned >= (tapHits >= 2450 ? 10 : 5));
+				}
+			}
+			std::puts("HighSpeedLobberAntiDryFireRegression passed");
+		}
+
+		// Group 2: Single-shot shooters + Fume-shroom exact-once fume cloud + starred Repeater & legacy 25-tick path.
+		{
+			struct SingleCase { SeedType seed; ReanimationType reanim; bool usesHead; int origWindup; int targetCol; int tapHits; };
+			constexpr SingleCase kSingles[] = {
+				{SEED_PEASHOOTER, REANIM_PEASHOOTER, true, 35, 6, 1200},
+				{SEED_SNOWPEA, REANIM_SNOWPEA, true, 35, 6, 1200},
+				{SEED_PUFFSHROOM, REANIM_PUFFSHROOM, false, 29, 3, 1200},
+				{SEED_SCAREDYSHROOM, REANIM_SCRAREYSHROOM, false, 25, 6, 1400},
+			};
+			for (const auto& sc : kSingles)
+			{
+				f.board.mZombies.DataArrayFreeAll();
+				f.board.mPlants.DataArrayFreeAll();
+				f.board.mProjectiles.DataArrayFreeAll();
+
+				auto& p = makePlant(sc.seed, 1, 2);
+				TestTimeline body(testApp, sc.reanim, "anim_idle", "anim_head_idle", "anim_shooting");
+				body.definition.mFPS = 12.0f;
+				p.mBodyReanimID = testApp.ReanimationGetID(body.source);
+				std::unique_ptr<TestTimeline> head;
+				if (sc.usesHead)
+				{
+					head = std::make_unique<TestTimeline>(testApp, sc.reanim, "anim_idle", "anim_head_idle", "anim_shooting");
+					head->definition.mFPS = 12.0f;
+					p.mHeadReanimID = testApp.ReanimationGetID(head->source);
+				}
+				(void)makeZombie(sc.targetCol, 2);
+				const int pid = static_cast<int>(f.board.mPlants.DataArrayGetID(&p));
+				for (int h = 0; h < sc.tapHits; ++h)
+					f.board.RecordTapDanceHit(pid);
+
+				p.mLaunchCounter = 1;
+				p.mShootingCounter = 0;
+				int fired = 0;
+				bool checkedRate = false;
+				for (int tick = 0; tick < 120; ++tick)
+				{
+					const size_t beforeProj = f.board.mProjectiles.mSize;
+					p.UpdateShooting();
+					const bool startingRound = (p.mLaunchCounter <= 1);
+					p.UpdateShooter();
+					body.source->Update();
+					if (head) head->source->Update();
+					Reanimation* shootReanim = head ? head->source : body.source;
+					if (startingRound && p.mShootingCounter > 1 && !checkedRate && p.mShootingCounter < sc.origWindup)
+					{
+						CHECK(p.mShootingCounter >= 2 && p.mShootingCounter <= p.mLaunchCounter + 1);
+						const float expected = 35.0f * static_cast<float>(sc.origWindup - 1) /
+							static_cast<float>(p.mShootingCounter - 1);
+						CHECK(std::fabs(shootReanim->mAnimRate - expected) < 1e-2f);
+						checkedRate = true;
+					}
+					if (f.board.mProjectiles.mSize > beforeProj)
+					{
+						fired += static_cast<int>(f.board.mProjectiles.mSize - beforeProj);
+						f.board.FreeAllProjectiles();
+					}
+				}
+				CHECK(checkedRate && fired >= 8);
+			}
+
+			// Fume-shroom exact-once fume cloud across 15-tick boundary (48->49, 15->16, 14->15, 12->13).
+			for (int launchInterval : {48, 15, 14, 12})
+			{
+				f.board.mZombies.DataArrayFreeAll();
+				f.board.mPlants.DataArrayFreeAll();
+
+				auto& fume = makePlant(SEED_FUMESHROOM, 1, 2);
+				TestTimeline body(testApp, REANIM_FUMESHROOM, "anim_idle", "anim_blink", "anim_shooting");
+				body.definition.mFPS = 12.0f;
+				fume.mBodyReanimID = testApp.ReanimationGetID(body.source);
+				auto& z = makeZombie(3, 2, 100000);
+
+				fume.mLaunchCounter = launchInterval;
+				fume.mShootingCounter = 0;
+				ParticleSystemID lastCloud = ParticleSystemID::PARTICLESYSTEMID_NULL;
+				int cloudSpawns = 0;
+				const int hpBefore = z.mBodyHealth;
+				CHECK(fume.FindTargetAndFire(2, WEAPON_PRIMARY));
+				CHECK(fume.mShootingCounter == launchInterval + 1);
+				if (fume.mParticleID != lastCloud && fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL)
+				{
+					lastCloud = fume.mParticleID;
+					++cloudSpawns;
+				}
+				for (int tick = 0; tick < launchInterval + 2; ++tick)
+				{
+					fume.UpdateShooting();
+					body.source->Update();
+					if (fume.mParticleID != lastCloud && fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL)
+					{
+						lastCloud = fume.mParticleID;
+						++cloudSpawns;
+					}
+				}
+				CHECK(cloudSpawns == 1);
+				CHECK(z.mBodyHealth < hpBefore);
+			}
+
+			// Non-staggered starred Repeater (2-star burst at MIN_FIRE_INTERVAL=12) + legacy mLaunchCounter==25 unchanged.
+			{
+				f.board.mZombies.DataArrayFreeAll();
+				f.board.mPlants.DataArrayFreeAll();
+				f.board.mProjectiles.DataArrayFreeAll();
+
+				auto& rep = makePlant(SEED_REPEATER, 1, 2, 2);
+				TestTimeline body(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+				TestTimeline head(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+				body.definition.mFPS = head.definition.mFPS = 12.0f;
+				rep.mBodyReanimID = testApp.ReanimationGetID(body.source);
+				rep.mHeadReanimID = testApp.ReanimationGetID(head.source);
+				(void)makeZombie(6, 2);
+				const int pid = static_cast<int>(f.board.mPlants.DataArrayGetID(&rep));
+				for (int h = 0; h < 1200; ++h)
+					f.board.RecordTapDanceHit(pid);
+
+				rep.mLaunchCounter = 1;
+				rep.mShootingCounter = 0;
+				int peasFired = 0;
+				for (int tick = 0; tick < 72; ++tick)
+				{
+					const size_t beforeProj = f.board.mProjectiles.mSize;
+					rep.UpdateShooting();
+					rep.UpdateShooter();
+					body.source->Update();
+					head.source->Update();
+					if (f.board.mProjectiles.mSize > beforeProj)
+					{
+						peasFired += static_cast<int>(f.board.mProjectiles.mSize - beforeProj);
+						f.board.FreeAllProjectiles();
+					}
+				}
+				// 72 ticks / 12 ticks per round = 6 rounds * 2 burst peas >= 10 fired peas.
+				CHECK(peasFired >= 10);
+
+				// Legacy non-starred Repeater at mLaunchCounter == 25 preserves windup=26 and rate=45.0f.
+				auto& legacyRep = makePlant(SEED_REPEATER, 2, 2, 0);
+				TestTimeline lBody(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+				TestTimeline lHead(testApp, REANIM_REPEATER, "anim_idle", "anim_head_idle", "anim_shooting");
+				lBody.definition.mFPS = lHead.definition.mFPS = 12.0f;
+				legacyRep.mBodyReanimID = testApp.ReanimationGetID(lBody.source);
+				legacyRep.mHeadReanimID = testApp.ReanimationGetID(lHead.source);
+				legacyRep.mLaunchCounter = 25;
+				legacyRep.mBurstShotsRemaining = 0;
+				CHECK(legacyRep.FindTargetAndFire(2, WEAPON_PRIMARY));
+				CHECK(legacyRep.mShootingCounter == 26);
+				CHECK(lHead.source->mAnimRate == 45.0f);
+			}
+			std::puts("HighSpeedSingleShootersAndFumeCloudRegression passed");
+		}
+
+		// Group 3: Mid-shot RescaleRateTimers() speed-up anti-swallow guard (lobber + Fume-shroom exact-once).
+		{
+			f.board.mZombies.DataArrayFreeAll();
+			f.board.mPlants.DataArrayFreeAll();
+			f.board.mProjectiles.DataArrayFreeAll();
+
+			auto& melon = makePlant(SEED_MELONPULT, 1, 2);
+			TestTimeline mBody(testApp, REANIM_MELONPULT, "anim_idle", "anim_blink", "anim_shooting");
+			mBody.definition.mFPS = 12.0f;
+			melon.mBodyReanimID = testApp.ReanimationGetID(mBody.source);
+			(void)makeZombie(6, 2);
+			melon.mLaunchCounter = 80;
+			CHECK(melon.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(melon.mShootingCounter == 36);
+			for (int i = 0; i < 6; ++i)
+			{
+				melon.UpdateShooting();
+				melon.mLaunchCounter--;
+			}
+			CHECK(melon.mShootingCounter == 30);
+			const float rateBefore = mBody.source->mAnimRate;
+			const int melonId = static_cast<int>(f.board.mPlants.DataArrayGetID(&melon));
+			for (int h = 0; h < 1200; ++h)
+				f.board.RecordTapDanceHit(melonId);
+			CHECK(melon.mLaunchCounter < 29);
+			CHECK(melon.mShootingCounter == melon.mLaunchCounter + 1);
+			const float expectedMidRate = rateBefore * 29.0f / static_cast<float>(melon.mShootingCounter - 1);
+			CHECK(std::fabs(mBody.source->mAnimRate - expectedMidRate) < 1e-2f);
+			int melonFired = 0;
+			const int ticksToNextRound = melon.mLaunchCounter;
+			for (int i = 0; i < ticksToNextRound; ++i)
+			{
+				const size_t beforeProj = f.board.mProjectiles.mSize;
+				melon.UpdateShooting();
+				melon.UpdateShooter();
+				mBody.source->Update();
+				if (f.board.mProjectiles.mSize > beforeProj)
+				{
+					melonFired += static_cast<int>(f.board.mProjectiles.mSize - beforeProj);
+					f.board.FreeAllProjectiles();
+				}
+			}
+			CHECK(melonFired >= 1);
+
+			// Fume-shroom Case A (20 -> <=15 emits cloud once) & Case B (14 -> <=10 emits 0 extra clouds).
+			for (bool crossBoundary : {true, false})
+			{
+				f.board.mZombies.DataArrayFreeAll();
+				f.board.mPlants.DataArrayFreeAll();
+				auto& fume = makePlant(SEED_FUMESHROOM, 1, 2);
+				TestTimeline fBody(testApp, REANIM_FUMESHROOM, "anim_idle", "anim_blink", "anim_shooting");
+				fBody.definition.mFPS = 12.0f;
+				fume.mBodyReanimID = testApp.ReanimationGetID(fBody.source);
+				auto& z = makeZombie(3, 2, 100000);
+				fume.mLaunchCounter = 120;
+				CHECK(fume.FindTargetAndFire(2, WEAPON_PRIMARY));
+				ParticleSystemID lastCloud = ParticleSystemID::PARTICLESYSTEMID_NULL;
+				int clouds = 0;
+				const int preTicks = crossBoundary ? 30 : 36; // 50->20 (>15) vs 50->14 (<=15, cloud already spawned at 15)
+				for (int i = 0; i < preTicks; ++i)
+				{
+					fume.UpdateShooting();
+					fume.mLaunchCounter--;
+					if (fume.mParticleID != lastCloud && fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL)
+					{
+						lastCloud = fume.mParticleID;
+						++clouds;
+					}
+				}
+				CHECK(clouds == (crossBoundary ? 0 : 1));
+				const int fumeId = static_cast<int>(f.board.mPlants.DataArrayGetID(&fume));
+				for (int h = 0; h < 1500; ++h)
+					f.board.RecordTapDanceHit(fumeId);
+				CHECK(fume.mShootingCounter <= 15);
+				if (fume.mParticleID != lastCloud && fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL)
+				{
+					lastCloud = fume.mParticleID;
+					++clouds;
+				}
+				CHECK(clouds == 1);
+				const int hpBefore = z.mBodyHealth;
+				const int remain = fume.mLaunchCounter;
+				for (int i = 0; i < remain; ++i)
+				{
+					fume.UpdateShooting();
+					if (fume.mParticleID != lastCloud && fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL)
+					{
+						lastCloud = fume.mParticleID;
+						++clouds;
+					}
+					if (i + 1 < remain)
+						fume.UpdateShooter();
+				}
+				CHECK(clouds == 1);
+				CHECK(z.mBodyHealth < hpBefore);
+			}
+			std::puts("MidShotRescaleAntiSwallowRegression passed");
+		}
+
+		// Group 4: Solo Adventure mode (!UsesRelayCombatRules()) stays 100% isolated.
+		{
+			f.board.mZombies.DataArrayFreeAll();
+			f.board.mPlants.DataArrayFreeAll();
+			f.board.mProjectiles.DataArrayFreeAll();
+
+			testApp.mAugmentTestActive = false;
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			CHECK(!testApp.UsesRelayCombatRules());
+			(void)makeZombie(3, 2);
+
+			auto& cab = makePlant(SEED_CABBAGEPULT, 1, 2);
+			TestTimeline cabBody(testApp, REANIM_CABBAGEPULT, "anim_idle", "anim_blink", "anim_shooting");
+			cabBody.definition.mFPS = 12.0f;
+			cab.mBodyReanimID = testApp.ReanimationGetID(cabBody.source);
+			cab.mLaunchCounter = 12;
+			CHECK(cab.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(cab.mShootingCounter == 32 && cabBody.source->mAnimRate == 35.0f);
+			cab.mLaunchCounter = 80;
+			cab.mShootingCounter = 30;
+			cab.RescaleRateTimers(0, 500, true);
+			CHECK(cab.mShootingCounter == 30);
+
+			auto& pea = makePlant(SEED_PEASHOOTER, 0, 2);
+			TestTimeline peaBody(testApp, REANIM_PEASHOOTER, "anim_idle", "anim_head_idle", "anim_shooting");
+			TestTimeline peaHead(testApp, REANIM_PEASHOOTER, "anim_idle", "anim_head_idle", "anim_shooting");
+			peaBody.definition.mFPS = peaHead.definition.mFPS = 12.0f;
+			pea.mBodyReanimID = testApp.ReanimationGetID(peaBody.source);
+			pea.mHeadReanimID = testApp.ReanimationGetID(peaHead.source);
+			pea.mLaunchCounter = 12;
+			CHECK(pea.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(pea.mShootingCounter == 35 && peaHead.source->mAnimRate == 35.0f);
+
+			auto& fume = makePlant(SEED_FUMESHROOM, 2, 2);
+			TestTimeline fumeBody(testApp, REANIM_FUMESHROOM, "anim_idle", "anim_blink", "anim_shooting");
+			fumeBody.definition.mFPS = 12.0f;
+			fume.mBodyReanimID = testApp.ReanimationGetID(fumeBody.source);
+			fume.mLaunchCounter = 12;
+			CHECK(fume.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(fume.mShootingCounter == 50 && fumeBody.source->mAnimRate == 35.0f);
+			CHECK(fume.mParticleID == ParticleSystemID::PARTICLESYSTEMID_NULL);
+
+			testApp.mAugmentTestActive = true;
+			std::puts("SoloAdventureWindupIsolationRegression passed");
+		}
+
+		// Task 2 Sandbox Race Boss Effective Damage & Side-Table Cleanup Regression:
+		{
+			const auto savedSetup = testApp.mAugmentTest;
+			testApp.mAugmentTestActive = true;
+			testApp.mAugmentTest.runMode = AugmentTestRunMode::Race;
+			testApp.mAugmentTest.stage = AugmentTestStage::BossZomboss;
+			testApp.mAugmentTest.simPlayerCount = 3;
+			testApp.mAugmentTest.raceDifficulty = 1; // Normal
+			testApp.mAugmentTest.bossStartPhase = 1;
+			f.board.InitTestZomboss();
+			f.board.TriggerTestBossAction(1, false);
+			const uint64_t bend1 = f.board.mTestBoss.actionSeq;
+			// Per-bend cap is 20% of 180000 = 36000; overshooting 50000 must clamp effective damage to 36000.
+			f.board.ReportBossDamageLocal(50000, bend1, -1, SEED_MELONPULT);
+			f.board.TriggerTestFinish(false, false);
+			CHECK(f.board.mTestRoom.resultRows.size() == 3);
+			CHECK(f.board.mTestRoom.resultRows[0].damage == 36000);
+			CHECK(f.board.mTestRoom.resultRows[1].damage == 0);
+			CHECK(f.board.mTestRoom.resultRows[2].damage == 0);
+			f.board.CloseTestResult();
+
+			// InitTestZomboss resets side table cleanly (no cross-run leakage).
+			f.board.InitTestZomboss();
+			f.board.TriggerTestFinish(false, false);
+			CHECK(f.board.mTestRoom.resultRows[0].damage == 0);
+			f.board.CloseTestResult();
+
+			// Non-Boss sandbox direct-test: victory team sum == exact Boss HP, pre-boss defeat == 0, boss-stage defeat == partial.
+			testApp.mAugmentTest.stage = AugmentTestStage::Standard;
+			for (int diff = 0; diff < 4; ++diff)
+			{
+				static constexpr double kDiffMult[4] = {0.75, 1.0, 1.35, 1.8};
+				static constexpr double kScale[4] = {1.0, 1.5, 2.0, 2.5};
+				static constexpr int kTotals[4] = {3, 4, 5, 6};
+				for (int players = 1; players <= 4; ++players)
+				{
+					const uint64_t expectedHp = static_cast<uint64_t>(std::llround(180000.0 * kScale[players - 1] * kDiffMult[diff]));
+					testApp.mAugmentTest.raceDifficulty = diff;
+					testApp.mAugmentTest.simPlayerCount = players;
+
+					// Victory: exact sum == Boss HP.
+					testApp.mAugmentTest.raceStageIndex = 1;
+					f.board.TriggerTestFinish(false, true);
+					uint64_t sum = 0;
+					for (const auto& r : f.board.mTestRoom.resultRows) sum += r.damage;
+					CHECK(sum == expectedHp);
+					f.board.CloseTestResult();
+
+					// Pre-boss defeat: all 0.
+					testApp.mAugmentTest.raceStageIndex = 1;
+					f.board.TriggerTestFinish(false, false);
+					for (const auto& r : f.board.mTestRoom.resultRows) CHECK(r.damage == 0);
+					f.board.CloseTestResult();
+
+					// Boss-stage defeat: partial damage (> 0 and < expectedHp).
+					testApp.mAugmentTest.raceStageIndex = kTotals[diff];
+					f.board.TriggerTestFinish(false, false);
+					uint64_t partialSum = 0;
+					for (const auto& r : f.board.mTestRoom.resultRows) partialSum += r.damage;
+					CHECK(partialSum > 0 && partialSum < expectedHp);
+					f.board.CloseTestResult();
+				}
+			}
+			testApp.mAugmentTest = savedSetup;
+			std::puts("RaceBossEffectiveDamageSandboxRegression passed");
+		}
+
+		MeteorShowerSideTable::ClearBoard(&f.board);
+		testApp.mAugmentTest.perks = savedPerks;
+		testApp.ApplyAugmentTestPerks();
+		f.board.mChallenge.reset();
+		f.board.mGridItems.DataArrayFreeAll();
+		f.board.mZombies.DataArrayFreeAll();
+		f.board.mProjectiles.DataArrayFreeAll();
+		f.board.mPlants.DataArrayFreeAll();
+		f.board.mCoins.DataArrayFreeAll();
+		testApp.mBoard = nullptr;
+		fPtr.reset();
+	}
+	testApp.mPlayerInfo = nullptr;
+	Sexy::IMAGE_SEEDBANK = nullptr;
+	localApp.reset();
+	gLawnApp = nullptr;
+}
+
 static void ReviewRegression(LawnApp& app)
 {
 	using namespace PlantStatusView;
@@ -8025,6 +8578,7 @@ int main(int argc, char** argv)
 		std::puts("PoolSurfaceBudgetAndBounds passed");
 	}
 	MeteorShowerReworkIntegration();
+	HighSpeedWindupAndRaceBossDamageRegressions();
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);

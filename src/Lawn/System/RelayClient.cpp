@@ -3416,8 +3416,8 @@ struct RelayClient::State
 
 	bool RecordsDamage() const
 	{
-		return supportsResults && damage.epoch && !damage.rebuilding && room.phase == 'P' &&
-			room.result == 'R' && match == 'R' && !roomClosed && departing.empty();
+		return room.gameMode == GameMode::Score && supportsResults && damage.epoch && !damage.rebuilding &&
+			room.phase == 'P' && room.result == 'R' && match == 'R' && !roomClosed && departing.empty();
 	}
 
 	bool DamageReady() const
@@ -5694,7 +5694,7 @@ struct RelayClient::State
 			while (!bossDamage.empty() && bossDamage.front().sequence <= ack)
 			{
 				const auto& batch = bossDamage.front();
-				if (batch.sequence == ack && supportsResults && damage.epoch)
+				if (batch.sequence == ack && room.gameMode == GameMode::Score && supportsResults && damage.epoch)
 					AccumulateDamage(damage.local, std::min(applied, batch.amount));
 				if (board && killSeq == batch.sequence && killOffset && !boss.hp)
 				{

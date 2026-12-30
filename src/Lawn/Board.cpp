@@ -722,8 +722,29 @@ void Dome(LawnApp& app, Graphics* g, int x, int y, int phase)
 }
 }
 
+namespace
+{
+std::unordered_map<const Board*, uint64_t> gTestBossEffectiveDamage;
+
+uint64_t ComputeTestRaceBossMaxHp(int theDifficulty, int thePlayerCount)
+{
+	const int aDiff = std::clamp(theDifficulty, 0, 3);
+	const int aIdx = std::clamp(thePlayerCount, 1, 4) - 1;
+	static constexpr const char* kDiffKeys[4] = {"fast", "normal", "hard", "extreme"};
+	static constexpr double kDefaultDiffMults[4] = {0.75, 1.0, 1.35, 1.8};
+	static constexpr double kDefaultPlayerScales[4] = {1.0, 1.5, 2.0, 2.5};
+	const int aBaseHp = ActiveGameConfig::Int("zombie_health.25", 180000, 1000, 1000000);
+	const double aScale = ActiveGameConfig::Number(
+		std::format("boss_zomboss.playerHealthScale.{}", aIdx), kDefaultPlayerScales[aIdx], 0.25, 10.0);
+	const double aDiffMult = ActiveGameConfig::Number(
+		std::format("boss_zomboss.difficultyHealthMultiplier.{}", kDiffKeys[aDiff]), kDefaultDiffMults[aDiff], 0.1, 20.0);
+	return static_cast<uint64_t>(std::max<long long>(1000LL, std::llround(static_cast<double>(aBaseHp) * aScale * aDiffMult)));
+}
+}
+
 Board::~Board()
 {
+	gTestBossEffectiveDamage.erase(this);
 	Weather::Reset(*this);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
@@ -745,6 +766,7 @@ void BoardInitForPlayer()
 
 void Board::DisposeBoard()
 {
+	gTestBossEffectiveDamage.erase(this);
 	if (mApp->mRelay)
 		for (Zombie* z : mZombies)
 			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
@@ -2229,6 +2251,7 @@ static int ColumnOpeningSunBonus(const Board& board)
 
 void Board::InitLevel()
 {
+	gTestBossEffectiveDamage.erase(this);
 	Weather::Reset(*this);
 	MeteorShowerSideTable::ClearBoard(this);
 	ZombieCcImmunitySideTable::ClearBoard(this);
@@ -10679,6 +10702,7 @@ static uint32_t TestBossPhaseStartHp(uint32_t maxHp, int phase)
 
 void Board::InitTestZomboss()
 {
+	gTestBossEffectiveDamage.erase(this);
 	mBossDeathComplete = false;
 	mBossWaveDelay = 0;
 	mTestBoss = {};
@@ -11135,9 +11159,13 @@ void Board::TriggerTestFinish(bool theScoreMode, bool theVictory)
 		return;
 	mBeforeTestResult = std::make_unique<RelayClient::RoomInfo>(mTestRoom);
 	mTestRoom.hasStage = true;
+	const int aDiff = std::clamp(mApp->mAugmentTest.raceDifficulty, 0, 3);
+	constexpr int kRaceTotals[4] = { 3, 4, 5, 6 };
+	const int aRaceTotal = kRaceTotals[aDiff];
 	mTestRoom.stage.index = theScoreMode ? (theVictory ? 4 : mApp->mAugmentTest.scoreStageIndex) :
-		mApp->mAugmentTest.raceStageIndex;
-	mTestRoom.difficulty = mApp->mAugmentTest.raceDifficulty;
+		std::clamp(mApp->mAugmentTest.raceStageIndex, 1, 7);
+	mTestRoom.stage.total = theScoreMode ? ScoreModeRules::kStageCount : aRaceTotal;
+	mTestRoom.difficulty = aDiff;
 	mApp->mResultClock.stageMs = uint64_t(mMainCounter) * 10;
 	const int n = std::clamp(mApp->mAugmentTest.simPlayerCount, 1, 4);
 	const int mowers = std::clamp(mApp->mAugmentTest.simMowersLeft, 0, 7);
@@ -11146,12 +11174,52 @@ void Board::TriggerTestFinish(bool theScoreMode, bool theVictory)
 	mTestRoom.finish = theVictory ? RelayClient::FinishKind::Victory : RelayClient::FinishKind::Defeat;
 	mTestFinishRemainingMs = 10000;
 	mTestRoom.resultRows.clear();
+
+	uint64_t aLocalBossDamage = 0;
+	uint64_t aRaceTargetTotal = 0;
+	const bool aIsBossTest = IsBossTestStage();
+	if (!theScoreMode)
+	{
+		if (aIsBossTest)
+		{
+			if (const auto it = gTestBossEffectiveDamage.find(this); it != gTestBossEffectiveDamage.end())
+				aLocalBossDamage = it->second;
+		}
+		else
+		{
+			const uint64_t aBossTotalHp = ComputeTestRaceBossMaxHp(aDiff, n);
+			const bool aInBossStage = mTestRoom.stage.index >= aRaceTotal;
+			aRaceTargetTotal = theVictory ? aBossTotalHp : (aInBossStage ? (aBossTotalHp * 60 / 100) : 0);
+		}
+	}
+	static constexpr uint64_t kRaceShareWeights[4] = {4, 3, 2, 1};
+	uint64_t aRaceWeightSum = 0;
+	for (int i = 0; i < n; ++i)
+		aRaceWeightSum += kRaceShareWeights[i];
+	uint64_t aRaceAssigned = 0;
+
 	for (int s = 1; s <= n; ++s)
 	{
 		RelayClient::ResultRow row;
 		row.seat = s;
 		row.name = std::string(mApp->GetString("RELAY_ROOM_DEFAULT_PLAYER", "Player")) + " " + std::to_string(s);
-		row.damage = static_cast<uint64_t>(120000 / s + (s == 1 ? mTestRoom.seatScores[0] : 0));
+		if (theScoreMode)
+		{
+			row.damage = static_cast<uint64_t>(120000 / s + (s == 1 ? mTestRoom.seatScores[0] : 0));
+		}
+		else if (aIsBossTest)
+		{
+			row.damage = (s == 1) ? aLocalBossDamage : 0;
+		}
+		else if (s < n)
+		{
+			row.damage = (aRaceTargetTotal * kRaceShareWeights[s - 1]) / aRaceWeightSum;
+			aRaceAssigned += row.damage;
+		}
+		else
+		{
+			row.damage = aRaceTargetTotal - aRaceAssigned;
+		}
 		row.sun = static_cast<uint64_t>(400 * s);
 		row.cards = static_cast<uint64_t>(3 + s);
 		mTestRoom.resultRows.push_back(std::move(row));
@@ -11270,6 +11338,8 @@ void Board::ReportBossDamageLocal(uint32_t theAmount, uint64_t theBend, int theR
 		mTestBoss.hp - std::min(mTestBoss.hp, floorHp)});
 	mTestBossHeadDownDamage += effective;
 	mTestBoss.hp -= effective;
+	if (effective > 0)
+		gTestBossEffectiveDamage[this] += effective;
 	auto triggerHijack = [&]() {
 		if (!ActiveGameConfig::Flag("boss_zomboss.mutatorHijack.enabled", true))
 			return;
@@ -18868,7 +18938,7 @@ void Board::DrawRelayFinish(LawnApp& app, Graphics* g, const RelayClient::RoomIn
 	};
 	Well(g,{114,326,572,109});
 	cell(0,330,app.GetString("RELAY_RESULT_PLAYER","Player"),Gold);
-	cell(1,330,score ? app.GetString("RELAY_SCORE_RESULT_SEAT_SCORE","Seat Score") : app.GetString("RELAY_RESULT_DAMAGE","Damage Dealt"),Gold);
+	cell(1,330,score ? app.GetString("RELAY_SCORE_RESULT_SEAT_SCORE","Seat Score") : app.GetString("RELAY_RESULT_BOSS_DAMAGE","Boss Damage"),Gold);
 	cell(2,330,score ? app.GetString("RELAY_RESULT_DAMAGE","Damage Dealt") : app.GetString("RELAY_RESULT_SUN_SUPPORT","Sun Support"),Gold);
 	cell(3,330,score ? app.GetString("RELAY_RESULT_SUN_SUPPORT","Sun Support") : app.GetString("RELAY_RESULT_CARD_SUPPORT","Card Deliveries"),Gold);
 	int y = 350;

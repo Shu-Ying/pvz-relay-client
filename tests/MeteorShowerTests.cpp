@@ -323,6 +323,95 @@ void ClearPendingBarragePreservesCounters()
 	assert(after->meteorMissCount == 3);
 	ClearBoard(b);
 }
+
+void ExtremeAttackSpeedWindupClampAndNoDryFire()
+{
+	using namespace AttributeResolution;
+
+	// +963% and +2500% attack speed intervals on 300-tick lobbers.
+	const int lobberInterval963 = ResolveInterval(300, 9.63, MIN_FIRE_INTERVAL);
+	const int lobberInterval2500 = ResolveInterval(300, 25.00, MIN_FIRE_INTERVAL);
+	assert(lobberInterval963 == 28);
+	assert(lobberInterval2500 == MIN_FIRE_INTERVAL);
+	assert(ComputeExtraLobCount(963, 50) == 19);
+	assert(ComputeExtraLobCount(2500, 50) == 50);
+
+	// Tick-by-tick UpdateShooting -> UpdateShooter simulation verifying zero dry-fire.
+	const auto verifyNoDryFire = [](int origWindup, int interval) {
+		const int clamped = ClampShootWindup(origWindup, interval);
+		assert(clamped >= 2 && clamped <= interval + 1 && clamped <= origWindup);
+		const float baseRate = 35.0f;
+		const float scaledRate = ScaleShootWindupAnimRate(baseRate, origWindup, clamped);
+		if (clamped < origWindup)
+		{
+			const float expected = baseRate * static_cast<float>(origWindup - 1) / static_cast<float>(clamped - 1);
+			assert(std::fabs(scaledRate - expected) < 1e-4f);
+		}
+		else
+		{
+			assert(scaledRate == baseRate);
+		}
+
+		int shootingCounter = 0;
+		int launchCounter = 1;
+		int cycles = 0;
+		int fires = 0;
+		constexpr int kTargetCycles = 12;
+		for (int tick = 0; tick < (kTargetCycles + 2) * interval && cycles < kTargetCycles; ++tick)
+		{
+			// UpdateShooting runs before UpdateShooter in Plant::Update().
+			if (shootingCounter > 0)
+			{
+				--shootingCounter;
+				if (shootingCounter == 1)
+					++fires;
+			}
+			if (--launchCounter <= 0)
+			{
+				launchCounter = interval;
+				shootingCounter = ClampShootWindup(origWindup, launchCounter);
+				++cycles;
+			}
+		}
+		// Drain the final started cycle.
+		for (int tick = 0; tick < interval + 2; ++tick)
+		{
+			if (shootingCounter > 0)
+			{
+				--shootingCounter;
+				if (shootingCounter == 1)
+					++fires;
+			}
+		}
+		assert(cycles == kTargetCycles);
+		assert(fires == kTargetCycles);
+	};
+
+	// All 4 lobbers (Cabbage 32, Kernel 30, Melon 36, WinterMelon 36) at +963% (28) and +2500% (12).
+	for (int windup : {32, 30, 36, 36})
+	{
+		verifyNoDryFire(windup, lobberInterval963);
+		verifyNoDryFire(windup, lobberInterval2500);
+	}
+
+	// Single-shotters (Fume 50, Pea/SnowPea 35, Puff 29, Scaredy 25) at threshold & MIN_FIRE_INTERVAL.
+	verifyNoDryFire(50, ResolveInterval(150, 2.10, MIN_FIRE_INTERVAL)); // Fume +210% -> 48
+	verifyNoDryFire(35, ResolveInterval(150, 3.48, MIN_FIRE_INTERVAL)); // Pea/SnowPea +348% -> 33
+	verifyNoDryFire(29, ResolveInterval(150, 4.46, MIN_FIRE_INTERVAL)); // Puff +446% -> 27
+	verifyNoDryFire(25, ResolveInterval(180, 7.05, MIN_FIRE_INTERVAL)); // Scaredy +705% -> 22
+	for (int windup : {50, 35, 29, 25})
+	{
+		verifyNoDryFire(windup, ResolveInterval(150, 9.63, MIN_FIRE_INTERVAL));
+		verifyNoDryFire(windup, MIN_FIRE_INTERVAL);
+	}
+
+	// Non-staggered starred Repeater burst cap & legacy mLaunchCounter == 25 preservation.
+	assert(ClampShootWindup(26, MIN_FIRE_INTERVAL, MIN_SUB_INTERVAL + 1) == 7);
+	assert(std::fabs(ScaleShootWindupAnimRate(45.0f, 26, 7) - (45.0f * 25.0f / 6.0f)) < 1e-4f);
+	assert(ClampShootWindup(26, 25) == 26);
+	assert(ScaleShootWindupAnimRate(45.0f, 26, 26) == 45.0f);
+	assert(ClampShootWindup(32, 0) == 2);
+}
 } // namespace
 
 int main()
@@ -335,6 +424,7 @@ int main()
 	HighLoadL1L2L3Protection();
 	SideTableLifecycleAndIdReuse();
 	ClearPendingBarragePreservesCounters();
+	ExtremeAttackSpeedWindupClampAndNoDryFire();
 	std::puts("MeteorShowerTests passed");
 	return 0;
 }
