@@ -141,7 +141,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_PEA_SHOCK", "Pea family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 8, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Pea, ElementType::Shock},
 	{"family-pea-barrage", "RELAY_PERK_FAMILY_PEA_BARRAGE_NAME", "Pea Family: Ground-Skimming Impact",
-	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea crit +{0}%. Critical shots skim the ground and hit up to {2} targets. Waves hit other zombies within {3}px for {1}% / {4}% / {5}% of crit damage on the first / second / later hits per shot.",
+	 "RELAY_PERK_FAMILY_PEA_BARRAGE", "Pea crit +{0}%. Critical shots skim the ground and hit up to {2} targets. Waves hit other zombies within {3} tiles for {1}% / {4}% / {5}% of crit damage on the first / second / later hits per shot.",
 	 RelayPerkEffect::FamilyCritical, 40, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Pea},
 	{"family-lobber-burn", "RELAY_PERK_FAMILY_LOBBER_BURN_NAME", "Lobber Family: Burn",
 	 "RELAY_PERK_FAMILY_LOBBER_BURN", "Lobber family attacks apply burn in place of their native element.",
@@ -157,7 +157,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 RelayPerkEffect::FamilyElement, 20, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Lobber, ElementType::Shock},
 	{"family-lobber-meteor-rain", "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_NAME", "Lobber Family: Meteor Rain",
 	 "RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN",
-	 "Lobber family attack speed +{0}%. Every {1} attacks triggers a Barrage, lobbing 1 extra projectile per {2}% bonus attack speed (uncapped; {3}% damage, {4}% control/element). Each Barrage rolls once for Meteor Rain, dropping {5} mini projectiles beside the target ({6}% damage, {7}% control/element). Starts at {8}% chance (+{9}% per extra {2}% speed; +{10}% per miss until triggered).",
+	 "Lobber attack speed +{0}%. Every {1} attacks triggers Barrage (+1 extra lob per +{2}% bonus speed, {3}% dmg), with a chance to drop {5} mini meteors.",
 	 RelayPerkEffect::LobberMeteorShower, 50, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Lobber},
 	{"family-mushroom-burn", "RELAY_PERK_FAMILY_MUSHROOM_BURN_NAME", "Mushroom Family: Burn",
 	 "RELAY_PERK_FAMILY_MUSHROOM_BURN", "Mushroom family attacks apply burn in place of their native element.",
@@ -169,7 +169,7 @@ constexpr RelayPerkDefinition RelayPerks[] = {
 	 "RELAY_PERK_FAMILY_MUSHROOM_SHOCK", "Mushroom family attacks apply shock in place of their native element.",
 	 RelayPerkEffect::FamilyElement, 6, 1, {}, {}, RelayPerkQuality::Gold, {}, PlantFamily::Mushroom, ElementType::Shock},
 	{"family-mushroom-spore-burst", "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST_NAME", "Mushroom Family: Spore Burst",
-	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "Mushroom crit +{0}%. Crits release a spore ring. Damage by targets within {4}px at release: 0-1 = {1}%, 2 = {2}%, 3+ = {3}%.",
+	 "RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST", "Mushroom crit +{0}%. Crits release a spore ring. Damage by targets within {4} tiles at release: 0-1 = {1}%, 2 = {2}%, 3+ = {3}%.",
 	 RelayPerkEffect::FamilyCritical, 45, 1, {}, {}, RelayPerkQuality::Prismatic, {}, PlantFamily::Mushroom},
 	{"wallnut-thorns", "RELAY_PERK_WALLNUT_THORNS_NAME", "Thorn Armor",
 	 "RELAY_PERK_WALLNUT_THORNS", "After taking {0} damage, Wall-nut deals {2} area damage up to {1} tile(s) ahead. Internal cooldown: {3}s. Each hit can trigger this at most once.",
@@ -337,6 +337,28 @@ std::string RelayPerkTitle(LawnApp* app, const RelayPerkDefinition& perk, RelayP
 	return title;
 }
 
+std::string FormatTiles(int thePixels)
+{
+	const long long tenths = std::llround(
+		static_cast<double>(thePixels) * 10.0 / static_cast<double>(LAWN_TILE_WIDTH));
+	if (tenths == 0)
+		return "0";
+	const bool negative = tenths < 0;
+	const unsigned long long absTenths = static_cast<unsigned long long>(negative ? -tenths : tenths);
+	const unsigned long long whole = absTenths / 10;
+	const unsigned long long frac = absTenths % 10;
+	std::string out;
+	if (negative)
+		out.push_back('-');
+	out += std::to_string(whole);
+	if (frac != 0)
+	{
+		out.push_back('.');
+		out.push_back(static_cast<char>('0' + frac));
+	}
+	return out;
+}
+
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality)
 {
 	switch (theQuality)
@@ -381,7 +403,13 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 	if (thePerk.effect == RelayPerkEffect::LobberMeteorShower)
 	{
 		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
-		const std::string_view aFormat = aText.find("{10}") != std::string::npos
+		const bool aHasShortFields =
+			aText.find("{0}") != std::string::npos &&
+			aText.find("{1}") != std::string::npos &&
+			aText.find("{2}") != std::string::npos &&
+			aText.find("{3}") != std::string::npos &&
+			aText.find("{5}") != std::string::npos;
+		const std::string_view aFormat = aHasShortFields
 			? std::string_view(aText) : std::string_view(thePerk.description);
 		return std::vformat(aFormat, std::make_format_args(
 			r.attackSpeedBonusPercent,
@@ -405,10 +433,11 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		{
 			const auto rules = GetPeaBarrageRules();
 			const int hits = rules.pierceCount + 1;
+			const std::string radiusTiles = FormatTiles(rules.radiusPx);
 			const double second = aPercent * rules.secondHitPercent / 100.0;
 			const double later = aPercent * rules.laterHitPercent / 100.0;
 			const auto format = aText.find("{5}") == std::string::npos ? thePerk.description : std::string_view(aText);
-			return std::vformat(format, std::make_format_args(aCritRate, aPercent, hits, rules.radiusPx, second, later));
+			return std::vformat(format, std::make_format_args(aCritRate, aPercent, hits, radiusTiles, second, later));
 		}
 		if (thePerk.family == PlantFamily::Mushroom)
 		{
@@ -416,8 +445,9 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 			const int pair = aPercent * RelayPerkNumber(thePerk.id, "pairMultiplier", 2, 1, 100);
 			const int crowd = aPercent * RelayPerkNumber(thePerk.id, "crowdMultiplier", 1, 1, 100);
 			const int radius = RelayPerkNumber(thePerk.id, "radiusPx", 170, 1, 1000);
+			const std::string radiusTiles = FormatTiles(radius);
 			const auto format = aText.find("{4}") == std::string::npos ? thePerk.description : std::string_view(aText);
-			return std::vformat(format, std::make_format_args(aCritRate, solo, pair, crowd, radius));
+			return std::vformat(format, std::make_format_args(aCritRate, solo, pair, crowd, radiusTiles));
 		}
 		return std::vformat(aText.find("{0}") == std::string::npos || aText.find("{1}") == std::string::npos ?
 			thePerk.description : std::string_view(aText), std::make_format_args(aCritRate, aPercent));
@@ -469,7 +499,7 @@ std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& the
 		return aFormatRules(RelayPerkNumber(thePerk.id, "bonusPercent", ChosenOneRules::BonusPercent, 0, 1000),
 			RelayPerkNumber(thePerk.id, "cooldownReducePercent", 15, 0, 99));
 	case RelayPerkEffect::CriticalRhythm:
-		return aFormatRules(RelayPerkNumber(thePerk.id, "critRatePercent", 25, 0, 100),
+		return aFormatRules(RelayPerkNumber(thePerk.id, "critRatePercent", 15, 0, 100),
 			RelayPerkNumber(thePerk.id, "speedPercentPerStack", 5, 0, 100),
 			RelayPerkNumber(thePerk.id, "maxStacks", 5, 1, 100),
 			RelayPerkNumber(thePerk.id, "durationTicks", 500, 1, 10000) / 100.0);
@@ -992,7 +1022,7 @@ int RelayPerkState::LilyPadCarrierAttackPercent() const
 int RelayPerkState::CriticalRatePercent(SeedType thePlant) const
 {
 	return FamilyCriticalRatePercent(thePlant) + static_cast<int>(SumPercent(RelayPerkEffect::Intensity, thePlant)) +
-		(HasEffect(RelayPerkEffect::CriticalRhythm, thePlant) ? RelayPerkNumber("critical-rhythm", "critRatePercent", 25, 0, 100) : 0);
+		(HasEffect(RelayPerkEffect::CriticalRhythm, thePlant) ? RelayPerkNumber("critical-rhythm", "critRatePercent", 15, 0, 100) : 0);
 }
 
 int RelayPerkState::ElementBuildupBonusPercent() const

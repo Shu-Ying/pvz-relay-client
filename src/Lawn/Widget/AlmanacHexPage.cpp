@@ -389,18 +389,21 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 		const int crit = RelayPerkNumber(id, "critRatePercent", 35, 0, 100);
 		const auto rules = GetPeaBarrageRules();
 		const int targets = rules.pierceCount + 1;
+		const std::string radiusTiles = FormatTiles(rules.radiusPx);
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRIT_TARGETS", "Crit Chance: +{}%  |  Max Targets: {}"), std::make_format_args(crit, targets)));
-		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_WAVE_RADIUS", "Shockwave: {}% dmg  |  Radius: {}px"), std::make_format_args(rules.damagePercent, rules.radiusPx)));
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_WAVE_RADIUS", "Shockwave: {}% dmg  |  Radius: {} tiles"), std::make_format_args(rules.damagePercent, radiusTiles)));
 	}
 	else if (id == "family-lobber-meteor-rain")
 	{
 		const auto r = MeteorShowerSideTable::GetMeteorShowerRules();
+		const double minSec = r.barrageMinStaggerTicks / 100.0;
+		const double maxSec = r.barrageStaggerTicks / 100.0;
 		out.push_back(std::vformat(
 			app->GetString("ALMANAC_HEX_P_METEOR_BARRAGE_1", "Attack Speed: +{}%  |  Barrage: every {} attacks (+1 per {}% speed)"),
 			std::make_format_args(r.attackSpeedBonusPercent, r.barrageEveryNAttacks, r.extraLobPerAttackSpeedPercent)));
 		out.push_back(std::vformat(
-			app->GetString("ALMANAC_HEX_P_METEOR_BARRAGE_2", "Barrage Damage: {}%  |  Control/Element: {}%  |  Stagger: {}-{} ticks"),
-			std::make_format_args(r.barrageDamagePercent, r.barrageControlAndElementPercent, r.barrageMinStaggerTicks, r.barrageStaggerTicks)));
+			app->GetString("ALMANAC_HEX_P_METEOR_BARRAGE_2", "Barrage Damage: {}%  |  Control/Element: {}%  |  Stagger: {:.2g}-{:.2g}s"),
+			std::make_format_args(r.barrageDamagePercent, r.barrageControlAndElementPercent, minSec, maxSec)));
 		out.push_back(std::vformat(
 			app->GetString("ALMANAC_HEX_P_METEOR_DROP", "Meteors: {}  |  Damage: {}%  |  Control/Element: {}%  |  Chance: {}% (per {}% spd +{}%, +{}%/miss)"),
 			std::make_format_args(r.meteorDropCount, r.meteorDamagePercent, r.meteorControlAndElementPercent,
@@ -410,8 +413,9 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 	{
 		const int crit = RelayPerkNumber(id, "critRatePercent", 25, 0, 100);
 		const int radius = RelayPerkNumber(id, "radiusPx", 170, 1, 1000);
+		const std::string radiusTiles = FormatTiles(radius);
 		const int baseDmg = RelayPerkNumber(id, "damagePercent", 45, 0, 100);
-		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRIT_RADIUS", "Crit Chance: +{}%  |  Ring Radius: {}px"), std::make_format_args(crit, radius)));
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_CRIT_RADIUS", "Crit Chance: +{}%  |  Ring Radius: {} tiles"), std::make_format_args(crit, radiusTiles)));
 		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_SPORE_BASE", "Base Burst Damage: {}%"), std::make_format_args(baseDmg)));
 	}
 	else if (id == "snow-pea-frost-rail")
@@ -477,7 +481,8 @@ void AppendPerkLiveParameters(LawnApp* app, const RelayPerkDefinition& perk, std
 	{
 		const int spd = RelayPerkNumber(id, "percentPerLevel", 20, 0, 500);
 		const int rng = RelayPerkNumber(id, "rangeBonusPx", 80, 0, 800);
-		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_PUFF", "Attack Speed: +{}%  |  Extra Range: +{}px"), std::make_format_args(spd, rng)));
+		const std::string rangeTiles = FormatTiles(rng);
+		out.push_back(std::vformat(app->GetString("ALMANAC_HEX_P_PUFF", "Attack Speed: +{}%  |  Extra Range: +{} tiles"), std::make_format_args(spd, rangeTiles)));
 	}
 	else if (id == "sun-shroom-colony-resonance")
 	{
@@ -664,6 +669,22 @@ void AlmanacHexPage::OpenDefault()
 	mReturnToPlantSeed.reset();
 	mCachedConfigRevision = ActiveGameConfig::Revision();
 	RebuildEntries(true);
+}
+
+std::vector<std::string> AlmanacHexPage::FormatPerkLiveParameters(LawnApp* theApp, const RelayPerkDefinition& thePerk)
+{
+	std::vector<std::string> out;
+	AppendPerkLiveParameters(theApp, thePerk, out);
+	return out;
+}
+
+std::string AlmanacHexPage::FormatEnemyJackParams(LawnApp* theApp)
+{
+	const int offset = ActiveGameConfig::Int("enemy_hexes.jack_death_box.offset_px", -70, -240, 0);
+	const double mult = ActiveGameConfig::Number("enemy_hexes.jack_death_box.damage_multiplier", 1.0, 0.0, 10.0);
+	const std::string offsetTiles = FormatTiles(offset);
+	return std::vformat(theApp->GetString("ALMANAC_HEX_ENEMY_JACK_PARAMS", "Blast Offset: {} tiles  |  Damage Multiplier: {:.2g}x"),
+		std::make_format_args(offsetTiles, mult));
 }
 
 void AlmanacHexPage::OpenForPlant(SeedType theSeed)
@@ -1110,11 +1131,8 @@ void AlmanacHexPage::RebuildDetailLayout()
 		if (def.id == "jack_death_box")
 		{
 			auto& params = addBlock(mApp->GetString("ALMANAC_HEX_SEC_PARAMS", "Live Parameters"), true);
-			const int offset = ActiveGameConfig::Int("enemy_hexes.jack_death_box.offset_px", -70, -240, 0);
-			const double mult = ActiveGameConfig::Number("enemy_hexes.jack_death_box.damage_multiplier", 1.0, 0.0, 10.0);
 			params.items.push_back({
-				std::vformat(mApp->GetString("ALMANAC_HEX_ENEMY_JACK_PARAMS", "Blast Offset: {}px  |  Damage Multiplier: {:.2g}x"),
-					std::make_format_args(offset, mult)),
+				FormatEnemyJackParams(mApp),
 				false, true
 			});
 		}

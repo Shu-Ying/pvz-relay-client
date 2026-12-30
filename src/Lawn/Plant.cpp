@@ -9252,7 +9252,7 @@ std::string Plant::GetToolTip(SeedType theSeedType)
 	if (theSeedType == SEED_PRIMAL_PEASHOOTER)
 		return gLawnApp->GetString("PRIMAL_PEASHOOTER_TOOLTIP", "Rock peas have a 50% chance to push enemies back and stun for 0.5s. Each target has a 2s cooldown. Vehicles and Zomboss are immune.");
 	if (theSeedType == SEED_PRIMAL_SUNFLOWER)
-		return gLawnApp->GetString("PRIMAL_SUNFLOWER_TOOLTIP", "Produces 50 sun day or night, first after 6 to 12 seconds, then every 32 seconds. Each cycle charges 20%, plus 50% on a crit. Full charge adds 1 to 2 times this cycle's sun value.");
+		return gLawnApp->GetString("PRIMAL_SUNFLOWER_TOOLTIP", "Produces 50 sun day or night, first after 6 to 12 seconds, then every 32 seconds. Base cycles charge 10%, crit cycles charge 50% total. Full charge adds 1 extra sun of this cycle's value.");
 	if (theSeedType == SEED_ICEBERG_LETTUCE)
 		return gLawnApp->GetString("ICEBERG_LETTUCE_TOOLTIP", "On contact, releases mist for 1.5s. Every 0.15s it bypasses shields, adds 10% ice buildup and chills zombies on its tile for 4s.");
 	if (theSeedType == SEED_BLOOMERANG)

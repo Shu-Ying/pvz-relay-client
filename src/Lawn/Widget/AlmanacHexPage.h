@@ -74,6 +74,8 @@ public:
 	~AlmanacHexPage();
 
 	static bool HasPlantRelatedPerks(SeedType theSeed);
+	static std::vector<std::string> FormatPerkLiveParameters(LawnApp* theApp, const RelayPerkDefinition& thePerk);
+	static std::string FormatEnemyJackParams(LawnApp* theApp);
 
 	void OpenDefault();
 	void OpenForPlant(SeedType theSeed);

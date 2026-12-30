@@ -1241,7 +1241,7 @@ DraftStatPreview BuildDraftStatPreview(LawnApp& app, const HexDraftStatsState& s
 				break;
 			case RelayPerkEffect::CriticalRhythm:
 				if (!stats.mHasCriticalRhythm)
-					p.critDelta += RelayPerkNumber("critical-rhythm", "critRatePercent", 25, 0, 100);
+					p.critDelta += RelayPerkNumber("critical-rhythm", "critRatePercent", 15, 0, 100);
 				break;
 			default:
 				break;

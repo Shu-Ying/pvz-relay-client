@@ -172,6 +172,7 @@ struct WallnutThornsRules
 	int cooldownTicks;
 };
 WallnutThornsRules GetWallnutThornsRules();
+std::string FormatTiles(int thePixels);
 std::string RelayPerkTitle(LawnApp* app, const RelayPerkDefinition& perk, RelayPerkQuality quality, bool transformed = false);
 std::string RelayQualityLabel(LawnApp* theApp, RelayPerkQuality theQuality);
 std::string RelayPerkDescription(LawnApp* theApp, const RelayPerkDefinition& thePerk, RelayPerkQuality theQuality);

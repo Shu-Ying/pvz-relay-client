@@ -107,7 +107,7 @@ namespace
 		case SEED_LIGHTNING_REED:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_ONE", "Rapid Flash - Attack speed +12%")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_TWO", "High Voltage - Two extra jumps. +20% damage to shocked or metal-armored targets.")
-				: theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_THREE", "Thunderstrike - Every fifth shot deals 250% damage and double shock. Chains reach 180px and deal 150%. Shocked targets release a 25-damage burst within 90px.");
+				: theApp->GetString("ALMANAC_STAR_LIGHTNING_REED_THREE", "Thunderstrike - Every fifth shot deals 250% damage and double shock. Chains reach 2.3 tiles and deal 150%. Shocked targets release a 25-damage burst within 1.1 tiles.");
 		case SEED_BONKCHOY:
 			return theStars == 0 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_ONE", "Fast Fists - 12% faster attacks")
 				: theStars == 1 ? theApp->GetString("ALMANAC_STAR_BONKCHOY_TWO", "Fighting Spirit - 35% more energy from kills and assists")

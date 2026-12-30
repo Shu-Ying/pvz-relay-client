@@ -53,6 +53,9 @@
 #include "Lawn/Widget/CoopStageWidget.h"
 #include "Lawn/Widget/RelayDialog.h"
 #include "Lawn/Widget/RelayHexOverviewUi.h"
+#include "Lawn/Widget/AlmanacHexPage.h"
+#include <fstream>
+#include <sstream>
 #include <SDL3/SDL_timer.h>
 #include "Lawn/Widget/RelayDraftUi.h"
 #include "widget/Dialog.h"
@@ -8579,6 +8582,172 @@ int main(int argc, char** argv)
 	}
 	MeteorShowerReworkIntegration();
 	HighSpeedWindupAndRaceBossDamageRegressions();
+	{
+		// Verify FormatTiles rounding/sign/trailing-zero rules and real zh-CN std::vformat rendering.
+		CHECK(FormatTiles(115) == "1.4");
+		CHECK(FormatTiles(170) == "2.1");
+		CHECK(FormatTiles(80) == "1");
+		CHECK(FormatTiles(-70) == "-0.9");
+		CHECK(FormatTiles(180) == "2.3");
+		CHECK(FormatTiles(90) == "1.1");
+		CHECK(FormatTiles(0) == "0");
+		CHECK(FormatTiles(-80) == "-1");
+
+		auto readTextFile = [](const std::filesystem::path& p) -> std::string {
+			std::ifstream ifs(p, std::ios::binary);
+			CHECK(ifs.good());
+			std::ostringstream oss;
+			oss << ifs.rdbuf();
+			return oss.str();
+		};
+		auto parseFlatStringJson = [](const std::string& raw) -> std::map<std::string, std::string, std::less<>> {
+			std::map<std::string, std::string, std::less<>> out;
+			size_t i = 0;
+			const size_t n = raw.size();
+			auto skipWs = [&]() {
+				while (i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n'))
+					++i;
+			};
+			auto readStr = [&]() -> std::string {
+				skipWs();
+				CHECK(i < n && raw[i] == '"');
+				++i;
+				std::string s;
+				while (i < n && raw[i] != '"')
+				{
+					if (raw[i] == '\\')
+					{
+						++i;
+						CHECK(i < n);
+						switch (raw[i])
+						{
+						case '"': s.push_back('"'); break;
+						case '\\': s.push_back('\\'); break;
+						case '/': s.push_back('/'); break;
+						case 'n': s.push_back('\n'); break;
+						case 'r': s.push_back('\r'); break;
+						case 't': s.push_back('\t'); break;
+						default: s.push_back(raw[i]); break;
+						}
+						++i;
+					}
+					else
+					{
+						s.push_back(raw[i++]);
+					}
+				}
+				CHECK(i < n && raw[i] == '"');
+				++i;
+				return s;
+			};
+			skipWs();
+			CHECK(i < n && raw[i] == '{');
+			++i;
+			while (true)
+			{
+				skipWs();
+				if (i < n && raw[i] == '}') break;
+				std::string k = readStr();
+				skipWs();
+				CHECK(i < n && raw[i] == ':');
+				++i;
+				std::string v = readStr();
+				out.emplace(std::move(k), std::move(v));
+				skipWs();
+				if (i < n && raw[i] == ',') { ++i; continue; }
+				CHECK(i < n && raw[i] == '}');
+				break;
+			}
+			return out;
+		};
+
+		auto l10nApp = std::make_unique<LawnApp>();
+		struct RestoreGuard
+		{
+			~RestoreGuard() { ActiveGameConfig::Reset(); }
+		} restore{};
+
+		l10nApp->mStringProperties = parseFlatStringJson(readTextFile("../../config/relay-zh-CN.json"));
+		CHECK(!l10nApp->mStringProperties.empty());
+
+		auto findPerk = [](std::string_view id) -> const RelayPerkDefinition& {
+			for (const auto& p : GetRelayPerkDefinitions())
+				if (p.id == id) return p;
+			CHECK(false);
+			return GetRelayPerkDefinitions()[0];
+		};
+
+		// Verify critical-rhythm offline fallback (no ActiveGameConfig overrides) matches game_config (15%).
+		ActiveGameConfig::Reset();
+		const auto& critRhythm = findPerk("critical-rhythm");
+		const std::string critDescOffline = RelayPerkDescription(l10nApp.get(), critRhythm, RelayPerkQuality::Gold);
+		CHECK(critDescOffline.find("15%") != std::string::npos);
+		CHECK(critDescOffline.find("25%") == std::string::npos);
+		RelayPerkState critState;
+		critState.AddLevel(critRhythm, RelayPerkQuality::Gold);
+		CHECK(critState.CriticalRatePercent(SEED_PEASHOOTER) == 15);
+
+		// Load canonicalized server/game_config.json values and verify all 9 modified std::vformat keys.
+		CHECK(ActiveGameConfig::Set(
+			R"({"enemy_hexes":{"jack_death_box":{"damage_multiplier":1.0,"offset_px":-70}},"perks":{"critical-rhythm":{"critRatePercent":15,"durationTicks":500,"enabled":true,"maxLevel":1,"maxStacks":5,"speedPercentPerStack":5,"weight":1},"family-lobber-meteor-rain":{"attackSpeedBonusPercent":50,"barrageControlAndElementPercent":50,"barrageDamagePercent":75,"barrageEveryNAttacks":3,"barrageMinStaggerTicks":3,"barrageStaggerTicks":8,"enabled":true,"extraLobPerAttackSpeedPercent":50,"highLoadDirectSettleMaxProjectiles":400,"highLoadDirectSettlePoolRatio":0.75,"highLoadMergeMaxProjectiles":200,"highLoadMergePoolRatio":0.55,"meteorBaseChancePercent":20,"meteorBaseChanceStepPer50SpeedPercent":5,"meteorControlAndElementPercent":50,"meteorDamagePercent":30,"meteorDropCount":2,"meteorMissBonusPercent":20,"weight":1},"family-mushroom-spore-burst":{"critRatePercent":25,"crowdMultiplier":1,"damagePercent":45,"durationTicks":15,"enabled":true,"fumeBuildupPercent":16,"gloomBuildupPercent":6,"pairMultiplier":2,"puffBuildupPercent":12,"radiusPx":170,"soloMultiplier":4,"weight":1},"family-pea-barrage":{"critRatePercent":35,"damagePercent":40,"enabled":true,"laterHitPercent":40,"pierceCount":3,"secondHitPercent":60,"shockwaveElementRatio":0.5,"shockwaveRadiusPx":115,"weight":1},"puff-night-raid":{"enabled":true,"maxLevel":1,"percentPerLevel":20,"rangeBonusPx":80,"weight":1}}})",
+			"10d71eaf165b37261c73bec6b3054d60ffa9767ee5be84d81d1f39aa7aabc7e9"));
+
+		const auto& peaBarrage = findPerk("family-pea-barrage");
+		const auto& sporeBurst = findPerk("family-mushroom-spore-burst");
+		const auto& meteorRain = findPerk("family-lobber-meteor-rain");
+		const auto& puffRaid = findPerk("puff-night-raid");
+
+		const std::string peaDesc = RelayPerkDescription(l10nApp.get(), peaBarrage, RelayPerkQuality::Prismatic);
+		const std::string sporeDesc = RelayPerkDescription(l10nApp.get(), sporeBurst, RelayPerkQuality::Prismatic);
+		const std::string meteorShort = RelayPerkDescription(l10nApp.get(), meteorRain, RelayPerkQuality::Prismatic);
+		const std::string meteorAlmanac = RelayPerkAlmanacDescription(l10nApp.get(), meteorRain, RelayPerkQuality::Prismatic);
+		CHECK(peaDesc.find("1.4 格") != std::string::npos && peaDesc.find("像素") == std::string::npos && peaDesc.find("Pea crit") == std::string::npos);
+		CHECK(sporeDesc.find("2.1 格") != std::string::npos && sporeDesc.find("像素") == std::string::npos && sporeDesc.find("Mushroom crit") == std::string::npos);
+		CHECK(meteorShort.find("投手攻速 +") != std::string::npos && meteorShort.find("小弹") != std::string::npos && meteorShort.find("Lobber") == std::string::npos);
+		CHECK(meteorAlmanac.find("适用卷心菜") != std::string::npos && meteorAlmanac.find("保底 +") != std::string::npos && meteorAlmanac.find("Applies to") == std::string::npos);
+
+		const auto peaLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), peaBarrage);
+		const auto sporeLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), sporeBurst);
+		const auto puffLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), puffRaid);
+		const auto meteorLive = AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), meteorRain);
+		const std::string jackLive = AlmanacHexPage::FormatEnemyJackParams(l10nApp.get());
+
+		auto joinLines = [](const std::vector<std::string>& v) {
+			std::string s;
+			for (size_t i = 0; i < v.size(); ++i) { if (i) s += " || "; s += v[i]; }
+			return s;
+		};
+		const std::string peaLiveAll = joinLines(peaLive);
+		const std::string sporeLiveAll = joinLines(sporeLive);
+		const std::string puffLiveAll = joinLines(puffLive);
+		const std::string meteorLiveAll = joinLines(meteorLive);
+
+		CHECK(peaLiveAll.find("1.4 格") != std::string::npos && peaLiveAll.find("像素") == std::string::npos);
+		CHECK(sporeLiveAll.find("2.1 格") != std::string::npos && sporeLiveAll.find("像素") == std::string::npos);
+		CHECK(puffLiveAll.find("+1 格") != std::string::npos && puffLiveAll.find("1.0") == std::string::npos && puffLiveAll.find("像素") == std::string::npos);
+		CHECK(meteorLiveAll.find("0.03 至 0.08 秒") != std::string::npos && meteorLiveAll.find("刻") == std::string::npos);
+		CHECK(jackLive.find("-0.9 格") != std::string::npos && jackLive.find("像素") == std::string::npos);
+
+		// Sweep every perk in the catalog with zh-CN strings to prove zero std::format_error.
+		for (const auto& perk : GetRelayPerkDefinitions())
+		{
+			const auto q = perk.IsCommon() ? RelayPerkQuality::Gold : perk.OfferQuality();
+			CHECK(!RelayPerkDescription(l10nApp.get(), perk, q).empty());
+			CHECK(!RelayPerkAlmanacDescription(l10nApp.get(), perk, q).empty());
+			(void)AlmanacHexPage::FormatPerkLiveParameters(l10nApp.get(), perk);
+		}
+
+		std::printf("L10N_SAMPLE RELAY_PERK_FAMILY_PEA_BARRAGE: %s\n", peaDesc.c_str());
+		std::printf("L10N_SAMPLE RELAY_PERK_FAMILY_MUSHROOM_SPORE_BURST: %s\n", sporeDesc.c_str());
+		std::printf("L10N_SAMPLE RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN: %s\n", meteorShort.c_str());
+		std::printf("L10N_SAMPLE RELAY_PERK_FAMILY_LOBBER_METEOR_RAIN_ALMANAC: %s\n", meteorAlmanac.c_str());
+		std::printf("L10N_SAMPLE ALMANAC_HEX_P_WAVE_RADIUS: %s\n", peaLive.size() > 1 ? peaLive[1].c_str() : "");
+		std::printf("L10N_SAMPLE ALMANAC_HEX_P_CRIT_RADIUS: %s\n", !sporeLive.empty() ? sporeLive[0].c_str() : "");
+		std::printf("L10N_SAMPLE ALMANAC_HEX_P_PUFF: %s\n", !puffLive.empty() ? puffLive[0].c_str() : "");
+		std::printf("L10N_SAMPLE ALMANAC_HEX_P_METEOR_BARRAGE_2: %s\n", meteorLive.size() > 1 ? meteorLive[1].c_str() : "");
+		std::printf("L10N_SAMPLE ALMANAC_HEX_ENEMY_JACK_PARAMS: %s\n", jackLive.c_str());
+		std::puts("L10nUnitsAndFormatRegression passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
