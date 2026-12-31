@@ -261,6 +261,7 @@ LawnApp::~LawnApp()
 	}
 
 	// Must die before the definition tables and allocators are freed below.
+	RelaySpectatorView::ResetRendererCache();
 	EgyptSandstormSystem::ReleaseRenderCache();
 	mGameSelector.reset();
 	mEffectSystem.reset();

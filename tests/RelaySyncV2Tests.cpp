@@ -7890,6 +7890,63 @@ int main(int argc, char** argv)
 		std::puts("RelayClient::RunYetiLootCompatSelfTest passed");
 	}
 	{
+		// SpectatorDeadlockAndSafetyRegressions: P0-1 mSpectateMutex re-entrancy, P1-1 non-plant SeedType 54..74, P2-1 DriftwoodEntry decode bounds.
+		{
+			CaptureFixture fSpec(*app);
+			app->mBoard = &fSpec.board;
+			std::string specErr;
+			if (!RelayClient::RunSpectatorLockAndFilterSelfTest(*app, fSpec.board, specErr))
+			{
+				std::fprintf(stderr, "RunSpectatorLockAndFilterSelfTest failed: %s\n", specErr.c_str());
+				CHECK(false);
+			}
+		}
+
+		// P1-1: AddDetailPlant must reject all non-plant SeedTypes (54..74, SEED_NONE, out-of-range) and sanitize invalid imitater targets.
+		{
+			std::vector<PlantStatusView::DetailDeckItem> deck;
+			for (int s = 54; s <= 74; ++s)
+				PlantStatusView::AddDetailPlant(deck, static_cast<SeedType>(s), SEED_NONE, 2, true);
+			PlantStatusView::AddDetailPlant(deck, SEED_NONE, SEED_NONE, 1, true);
+			PlantStatusView::AddDetailPlant(deck, static_cast<SeedType>(-1), SEED_NONE, 1, true);
+			PlantStatusView::AddDetailPlant(deck, NUM_SEED_TYPES, SEED_NONE, 1, true);
+			CHECK(deck.empty());
+
+			PlantStatusView::AddDetailPlant(deck, SEED_PEASHOOTER, static_cast<SeedType>(54), 3, true);
+			PlantStatusView::AddDetailPlant(deck, SEED_IMITATER, static_cast<SeedType>(54), 2, true);
+			PlantStatusView::AddDetailPlant(deck, SEED_IMITATER, SEED_IMITATER, 2, true);
+			PlantStatusView::AddDetailPlant(deck, SEED_IMITATER, SEED_SUNFLOWER, 1, true);
+			CHECK(deck.size() == 3);
+			CHECK(deck[0].seed == SEED_PEASHOOTER && deck[0].imitater == SEED_NONE);
+			CHECK(deck[1].seed == SEED_IMITATER && deck[1].imitater == SEED_NONE);
+			CHECK(deck[2].seed == SEED_IMITATER && deck[2].imitater == SEED_SUNFLOWER);
+		}
+
+		// P2-1: DecodePayload rejects invalid WeatherFullPool DriftwoodEntry (kind > 2 or kind == 1 && value > 3).
+		{
+			auto testDriftwood = [](uint8_t kind, uint8_t value, DecodeError expected) {
+				SyncFramePayloadV2 p{};
+				auto& terr = p.env_hud.emplace().terrain.emplace();
+				terr.bg_type = static_cast<uint8_t>(BACKGROUND_3_POOL);
+				terr.weather_kind = WeatherFullPool;
+				terr.driftwood.push_back(DriftwoodEntry{1600, 1200, 0, kind, value});
+				std::vector<uint8_t> raw;
+				CHECK(EncodePayload(p, raw) == DecodeError::Ok);
+				SyncFramePayloadV2 dec{};
+				CHECK(DecodePayload(p.SectionMask(), raw, dec) == expected);
+			};
+			testDriftwood(0, 40, DecodeError::Ok);
+			testDriftwood(1, 0, DecodeError::Ok);
+			testDriftwood(1, 3, DecodeError::Ok);
+			testDriftwood(2, 12, DecodeError::Ok);
+			testDriftwood(3, 0, DecodeError::InvalidHeader);
+			testDriftwood(1, 4, DecodeError::InvalidHeader);
+			testDriftwood(1, 255, DecodeError::InvalidHeader);
+		}
+
+		std::puts("SpectatorDeadlockAndSafetyRegressions passed (P0-1, P1-1, P2-1)");
+	}
+	{
 		// WeatherSnowZombieAndBoundaryRegression: LightSnow/HeavySnow zombie ice buildup,
 		// decay pause during snow, 1:1 ice/fire cancellation, aquatic/blindbox/vase/unfreezable/boss/prep/solo boundaries,
 		// fire/ice plant immunity & Torchwood 3x3 aura, and LightningNight ShockConductivityMultiplier.
@@ -9280,5 +9337,5 @@ int main(int argc, char** argv)
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 53 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 54 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }
