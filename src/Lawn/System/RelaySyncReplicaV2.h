@@ -243,6 +243,25 @@ struct ReplicaAudioCue
 	uint8_t soundId = 0;
 };
 
+struct ReplicaCcState
+{
+	uint8_t mode = 0; // BoardTransientCcModeWarning / Immune / BurstOnly
+	float immuneTicks = 0.0f;
+	float immuneDurationTicks = 0.0f;
+	float triggerBurstTicks = 0.0f;
+	float warningRatio = 0.0f;
+};
+
+struct ReplicaCcPopup
+{
+	uint16_t zombieId = 0;
+	float x = 0.0f;
+	float y = 0.0f;
+	float ageTicks = 0.0f;
+	float maxTicks = 70.0f;
+	bool isTrigger = false;
+};
+
 struct ReplicaStats
 {
 	uint32_t framesApplied = 0;
@@ -387,6 +406,8 @@ public:
 	const std::unordered_map<uint16_t, ReplicaLoot>& Loot() const { return mLoot; }
 	const std::unordered_map<uint16_t, ReplicaGridItem>& GridItems() const { return mGridItems; }
 	const std::vector<TransientEffect>& Effects() const { return mEffects; }
+	const std::unordered_map<uint16_t, ReplicaCcState>& CcStates() const { return mCcStates; }
+	const std::vector<ReplicaCcPopup>& CcPopups() const { return mCcPopups; }
 
 	// Read-only particle & board-transient diagnostics (for automated Parity tests).
 	size_t ActiveReplicaParticleCount() const;
@@ -483,6 +504,8 @@ private:
 	std::unordered_map<uint16_t, ReplicaLoot> mLoot;
 	std::unordered_map<uint16_t, ReplicaGridItem> mGridItems;
 	std::vector<TransientEffect> mEffects;
+	std::unordered_map<uint16_t, ReplicaCcState> mCcStates;
+	std::vector<ReplicaCcPopup> mCcPopups;
 	std::vector<ReplicaAudioCue> mAudioQueue;
 
 	// LAN UDP 4-frame micro-reorder buffer keyed by frame_seq

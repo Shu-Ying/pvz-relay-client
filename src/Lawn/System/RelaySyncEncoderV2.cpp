@@ -9,6 +9,7 @@
 #include "PlantStars.h"
 #include "PuppeteerSideTable.h"
 #include "SnapdragonSideTable.h"
+#include "ZombieCcImmunitySideTable.h"
 #include "RelaySpectatorView.h"
 
 #include "LawnApp.h"
@@ -146,6 +147,14 @@ struct TapEventBuffers
 	std::vector<TappedParticle> particlesP1;
 	std::vector<TappedParticle> particlesP2;
 	std::vector<TappedIceBlast> iceBlasts;
+	struct TappedCcPopup
+	{
+		uint32_t zombieDataId = 0;
+		float x = 0.0f;
+		float y = 0.0f;
+		bool isTrigger = false;
+	};
+	std::vector<TappedCcPopup> ccPopups;
 	TappedShake pendingShake{};
 	std::vector<FxEvent> lightningArcs;
 	std::unordered_set<uint32_t> plantAnimRestarts;
@@ -164,6 +173,7 @@ struct TapEventBuffers
 		particlesP1.clear();
 		particlesP2.clear();
 		iceBlasts.clear();
+		ccPopups.clear();
 		pendingShake = {};
 		lightningArcs.clear();
 		plantAnimRestarts.clear();
@@ -694,6 +704,16 @@ void TapBoardShake(const Board& board, int dx, int dy)
 	bus.pendingShake = {true, dx, dy};
 }
 
+void TapCcImmunityPopup(const Board& board, uint32_t zombieDataId, float x, float y, bool isTrigger)
+{
+	if (!IsSyncV2CaptureActive()) return;
+	auto& bus = TapBus();
+	std::lock_guard lock(bus.mutex);
+	if (bus.board != &board) bus.ClearLocked(&board);
+	if (bus.ccPopups.size() < 32)
+		bus.ccPopups.push_back({zombieDataId, x, y, isTrigger});
+}
+
 void TapLightningArc(const Board& board, float x1, float y1, float x2, float y2,
 	uint8_t r, uint8_t g, uint8_t b, int maxTicks, int reedChain)
 {
@@ -899,6 +919,7 @@ void RelaySyncEncoderV2::ClearAll()
 	mPickupIds.clear();
 	mHasEnvShadow = false;
 	mHadCustomSprites = false;
+	mHadCcStates = false;
 	mEnvShadow = {};
 	mMowerMaskShadow.reset();
 	mHasCoopShadow = false;
@@ -2580,10 +2601,78 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 					ClampQ4(static_cast<float>(bus.pendingShake.dy)),
 					BoardTransientShake, {}});
 			}
+			for (const auto& pop : bus.ccPopups)
+			{
+				if (sec.fx_events.size() >= 256) break;
+				const uint16_t zNetId = pop.zombieDataId != 0 ? mZombieIds.Lookup(pop.zombieDataId) : 0u;
+				sec.fx_events.push_back(FxEvent{
+					FxKindBoardTransient, zNetId,
+					ClampQ4(pop.x), ClampQ4(pop.y),
+					pop.isTrigger ? BoardTransientCcPopupTrigger : BoardTransientCcPopupBlocked,
+					{}
+				});
+			}
 
 			sec.sounds = bus.sounds;
 		}
 	}
+	// Zombie CC Immunity active/warning/burst states (zero protocol bump via FxKindBoardTransient subType=3).
+	static_assert(sizeof(FxEvent::param) == 2, "FxEvent::param must remain u16 on wire");
+	static_assert(ZombieCcImmunitySideTable::State::TriggerBurstMaxTicks <= BoardTransientCcBurstMaxTicks,
+		"TriggerBurstMaxTicks must fit in 6-bit CC state burst field");
+	bool curHasCcStates = false;
+	if (ZombieCcImmunitySideTable::IsSystemEnabled(&board))
+	{
+		const auto cfg = ActiveGameConfig::ZombieCcImmunity();
+		for (Zombie* z : board.mZombies)
+		{
+			if (!z || z->mDead || !z->mVisible || z->IsDeadOrDying() || !z->IsOnBoard() ||
+				z->mMindControlled || z->mZombieType == ZombieType::ZOMBIE_BOSS ||
+				z->mZombieHeight == ZombieHeight::HEIGHT_GETTING_BUNGEE_DROPPED ||
+				z->mBodyHealth <= 0 || z->mBodyMaxHealth <= 0 ||
+				ZombieCcImmunitySideTable::IsExempt(*z))
+				continue;
+			const auto* st = ZombieCcImmunitySideTable::TryGet(*z);
+			if (!st)
+				continue;
+			const uint32_t fullId = static_cast<uint32_t>(board.mZombies.DataArrayGetID(z));
+			const uint16_t netId = mZombieIds.Lookup(fullId);
+			if (netId == 0 || sec.fx_events.size() >= 256)
+				continue;
+
+			uint8_t mode = 0;
+			int16_t valX = 0;
+			int16_t valY = 0;
+			if (st->immuneTicks > 0)
+			{
+				mode = BoardTransientCcModeImmune;
+				valX = static_cast<int16_t>(std::clamp(st->immuneTicks, 1, 32767));
+				valY = static_cast<int16_t>(std::clamp(std::max(1, st->immuneDurationTicks), 1, 32767));
+			}
+			else if (st->accumSec > 0.0)
+			{
+				const double triggerSec = z->IsEliteOrGiant() ? cfg.eliteTriggerSec : cfg.normalTriggerSec;
+				const double ratio = st->accumSec / std::max(0.1, triggerSec);
+				if (ratio >= cfg.warningThresholdRatio)
+				{
+					mode = BoardTransientCcModeWarning;
+					valX = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(ratio * 10000.0)), 1, 10000));
+				}
+			}
+			if (mode == 0 && st->triggerBurstTicks > 0)
+				mode = BoardTransientCcModeBurstOnly;
+			if (mode == 0)
+				continue;
+
+			sec.fx_events.push_back(FxEvent{
+				FxKindBoardTransient, netId, valX, valY,
+				EncodeBoardTransientCcStateParam(mode, st->triggerBurstTicks), {}
+			});
+			curHasCcStates = true;
+		}
+	}
+	const bool ccCleared = mHadCcStates && !curHasCcStates;
+	mHadCcStates = curHasCcStates;
 	// Fallback for direct mLightningArcs pushes when tap capture is inactive (e.g. headless unit fixtures):
 	// only emit brand-new arcs (timer == maxTimer) past the previous watermark so shrinking never re-emits old arcs.
 	if (!hadTappedArcs && !IsSyncV2CaptureActive())
@@ -2607,7 +2696,7 @@ void RelaySyncEncoderV2::BuildGridAndFx(Board& board, bool isIFrame, uint32_t vi
 	}
 	mLastLightningArcCount = board.mLightningArcs.size();
 
-	if (sec.mower_mask || !sec.grid_ops.empty() || !sec.fx_events.empty() || !sec.sounds.empty())
+	if (sec.mower_mask || !sec.grid_ops.empty() || !sec.fx_events.empty() || !sec.sounds.empty() || ccCleared)
 		out.grid_and_fx = std::move(sec);
 }
 
@@ -3164,9 +3253,12 @@ void RelaySyncEncoderV2::EnforcePayloadBudget(bool isIFrame, SyncFramePayloadV2&
 			dropParticleClass(ParticleSyncClass::Burst_P1);
 		if (EstimatePayloadBytes(out) > MaxRawPayloadLen)
 		{
-			// Preserve Burst_P0 explosions and LightningArc (kind==1) before final fallback.
+			// Preserve Burst_P0 explosions, LightningArc (kind==1), Sandstorm, and CC immunity state before final fallback.
 			std::erase_if(out.grid_and_fx->fx_events, [](const FxEvent& ev) {
 				if (ev.fx_kind == 1 || ev.fx_kind == FxKindEgyptSandstorm) return false;
+				if (ev.fx_kind == FxKindBoardTransient &&
+					(ev.param & BoardTransientSubTypeMask) == BoardTransientCcState)
+					return false;
 				if (ev.fx_kind == FxKindNativeParticle)
 				{
 					const auto eff = static_cast<ParticleEffect>(ev.param & 0xFFu);

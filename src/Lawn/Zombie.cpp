@@ -8881,11 +8881,9 @@ void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor
 	}
 	if (ZombieCcImmunitySideTable::IsImmune(*this) && !IsDeadOrDying() && mBoard)
 	{
-		const float aWave = 0.5f + 0.5f * std::sin(static_cast<float>(mBoard->mMainCounter % 36000u) * 0.06f);
-		const int aR = static_cast<int>(std::lround(72.0f + 56.0f * aWave));
-		const int aG = static_cast<int>(std::lround(56.0f + 46.0f * aWave));
-		const int aB = static_cast<int>(std::lround(16.0f + 32.0f * aWave));
-		aExtraAdditiveColor = ColorAdd(Color(aR, aG, aB, aFadeAlpha), aExtraAdditiveColor);
+		aExtraAdditiveColor = ColorAdd(
+			ZombieCcImmunitySideTable::ComputeImmuneBodyGlow(static_cast<uint32_t>(mBoard->mMainCounter), aFadeAlpha),
+			aExtraAdditiveColor);
 		aEnableExtraAdditiveDraw = true;
 	}
 	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())

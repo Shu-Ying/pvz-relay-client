@@ -10286,8 +10286,170 @@ int main(int argc, char** argv)
 		CHECK(std::abs(wrapThreeQuarter - 25.0f) < 1e-3f);
 		std::puts("ZombossAnimBackArmAndFireballWrapParity passed");
 	}
+	{
+		// Commit 3 regression: Zombie CC immunity full pipeline (70% warning -> active immunity + trigger popup ->
+		// blocked popup -> stateOnlySilent catchup preserves shield without replaying popups -> charm clears shield).
+		static_assert(sizeof(FxEvent::param) == 2);
+		const uint16_t packed = EncodeBoardTransientCcStateParam(BoardTransientCcModeImmune, ZombieCcImmunitySideTable::State::TriggerBurstMaxTicks);
+		CHECK(packed != BoardTransientIceBlast && packed != BoardTransientShake);
+		CHECK((packed & BoardTransientSubTypeMask) == BoardTransientCcState);
+		uint8_t decMode = 0, decBurst = 0;
+		DecodeBoardTransientCcStateParam(packed, decMode, decBurst);
+		CHECK(decMode == BoardTransientCcModeImmune && decBurst == ZombieCcImmunitySideTable::State::TriggerBurstMaxTicks);
+
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& testApp = *localApp;
+		gLawnApp = &testApp;
+		Sexy::Image ccSeedBank{};
+		Sexy::IMAGE_SEEDBANK = &ccSeedBank;
+		PlayerInfo ccPlayer{};
+		testApp.mPlayerInfo = &ccPlayer;
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mGameScene = SCENE_PLAYING;
+		testApp.mAugmentTestActive = true;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+		{
+			ScopedTestParticleDefs ccParticles;
+			ScopedTestReanimDefs ccReanims;
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			auto& f = *fPtr;
+			testApp.mBoard = &f.board;
+			f.board.mPaused = false;
+			f.board.mBackground = BackgroundType::BACKGROUND_1_DAY;
+			if (f.board.mChallenge)
+				f.board.mChallenge->mBoard = &f.board;
+
+			auto& z = *f.board.mZombies.DataArrayAlloc();
+			z.mBoard = &f.board;
+			z.mApp = &testApp;
+			z.mZombieType = ZOMBIE_NORMAL;
+			z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+			z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			z.mRow = 2;
+			z.mPosX = 420.0f;
+			z.mPosY = 250.0f;
+			z.mX = 420;
+			z.mY = 250;
+			z.mWidth = 100;
+			z.mHeight = 115;
+			z.mZombieRect = Sexy::Rect(36, 0, 42, 115);
+			z.mHasHead = z.mHasArm = true;
+			z.mDead = false;
+			z.mVisible = true;
+			z.mFromWave = 1;
+			z.mZombieFade = -1;
+			z.mScaleZombie = 1.0f;
+			z.mBodyHealth = z.mBodyMaxHealth = 500;
+			z.mBodyReanimID = z.mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
+			z.mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
+			z.mMindControlled = false;
+
+			RelaySyncEncoderV2 enc;
+			enc.Configure(0, true, 1, 60);
+			enc.ResetForNewEpoch(&f.board);
+			SetSyncV2CaptureActive(true);
+
+			ReplicaWorld rw;
+			rw.Reset(0, true);
+			auto stepSample = [&](uint32_t tick, uint64_t nowMs, uint32_t catchupTarget = 0) {
+				RelaySyncHeaderV2 hdr{};
+				SyncFramePayloadV2 pl{};
+				uint64_t capUs = 0;
+				CHECK(enc.CaptureSample(f.board, tick, true, hdr, pl, capUs));
+				std::vector<uint8_t> wire;
+				CHECK(EncodeSingleFrame(hdr.IsIFrame(), false, hdr.FxTier(), hdr.SeatIndex(),
+					hdr.epoch_id, hdr.frame_seq, hdr.base_seq, tick, pl, wire) == DecodeError::Ok);
+				CHECK(rw.IngestWirePacket(wire, nowMs, true, catchupTarget));
+			};
+
+			// 1) 70%+ accumulation warning ring
+			const auto cfg = ActiveGameConfig::ZombieCcImmunity();
+			const int warnTicks = static_cast<int>(std::ceil(cfg.normalTriggerSec * (cfg.warningThresholdRatio + 0.10) * 100.0));
+			z.mButteredCounter = warnTicks + 200;
+			for (int i = 0; i < warnTicks; ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(!ZombieCcImmunitySideTable::IsImmune(z));
+			stepSample(100, 1000);
+			CHECK(rw.CcStates().size() == 1);
+			const uint16_t zNetId = rw.CcStates().begin()->first;
+			CHECK(rw.CcStates().at(zNetId).mode == BoardTransientCcModeWarning);
+			CHECK(rw.CcStates().at(zNetId).warningRatio >= static_cast<float>(cfg.warningThresholdRatio));
+
+			// 2) Push to trigger immunity + "霸体" trigger popup
+			for (int i = 0; i < 400 && !ZombieCcImmunitySideTable::IsImmune(z); ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(ZombieCcImmunitySideTable::IsImmune(z));
+			stepSample(105, 1050);
+			CHECK(rw.CcStates().contains(zNetId));
+			CHECK(rw.CcStates().at(zNetId).mode == BoardTransientCcModeImmune);
+			CHECK(rw.CcStates().at(zNetId).immuneTicks > 0.0f);
+			CHECK(rw.CcStates().at(zNetId).triggerBurstTicks > 0.0f);
+			CHECK(!rw.CcPopups().empty() && rw.CcPopups().back().isTrigger);
+
+			// 3) Hard-CC blocked after 0.9s popup throttle -> "免疫" blocked popup
+			for (int i = 0; i < 100; ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(ZombieCcImmunitySideTable::TryBlockHardCc(z));
+			const size_t prevPopupCount = rw.CcPopups().size();
+			stepSample(110, 1100);
+			CHECK(rw.CcPopups().size() == prevPopupCount + 1);
+			CHECK(!rw.CcPopups().back().isTrigger);
+
+			// 4) stateOnlySilent catchup: active shield preserved, historical popup NOT replayed
+			{
+				RelaySyncEncoderV2 catchupEnc;
+				catchupEnc.Configure(0, true, 1, 60);
+				catchupEnc.ResetForNewEpoch(&f.board);
+				ReplicaWorld catchupRw;
+				catchupRw.Reset(0, true);
+				for (int i = 0; i < 100; ++i)
+				{
+					++z.mZombieAge;
+					ZombieCcImmunitySideTable::TickZombie(z);
+				}
+				CHECK(ZombieCcImmunitySideTable::TryBlockHardCc(z));
+				RelaySyncHeaderV2 hdr{};
+				SyncFramePayloadV2 pl{};
+				uint64_t capUs = 0;
+				CHECK(catchupEnc.CaptureSample(f.board, 115, true, hdr, pl, capUs));
+				std::vector<uint8_t> wire;
+				CHECK(EncodeSingleFrame(hdr.IsIFrame(), false, hdr.FxTier(), hdr.SeatIndex(),
+					hdr.epoch_id, hdr.frame_seq, hdr.base_seq, 115, pl, wire) == DecodeError::Ok);
+				CHECK(catchupRw.IngestWirePacket(wire, 1150, true, 500)); // catchupTarget 500 > 115 => stateOnlySilent
+				CHECK(catchupRw.CcStates().size() == 1);
+				CHECK(catchupRw.CcStates().begin()->second.mode == BoardTransientCcModeImmune);
+				CHECK(catchupRw.CcPopups().empty());
+			}
+
+			// 5) Charming zombie immediately clears CC shield on replica P-frame (no stale shield after Hypno-shroom)
+			z.mMindControlled = true;
+			stepSample(120, 1200);
+			CHECK(rw.CcStates().empty());
+
+			SetSyncV2CaptureActive(false);
+			ZombieCcImmunitySideTable::ClearBoard(&f.board);
+			f.board.mZombies.DataArrayFreeAll();
+			testApp.mBoard = nullptr;
+			fPtr.reset();
+		}
+		testApp.mPlayerInfo = nullptr;
+		Sexy::IMAGE_SEEDBANK = nullptr;
+		localApp.reset();
+		gLawnApp = nullptr;
+		std::puts("ZombieCcImmunitySyncV2Parity passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 56 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 57 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

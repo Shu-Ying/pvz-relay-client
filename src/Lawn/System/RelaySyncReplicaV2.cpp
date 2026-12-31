@@ -12,6 +12,7 @@
 #include "PuppeteerVisuals.h"
 #include "Chat.h"
 #include "ZombieStatusMeter.h"
+#include "ZombieCcImmunitySideTable.h"
 #include "WidescreenBush.h"
 #include "BattleLighting.h"
 #include "WeatherVfx.h"
@@ -878,6 +879,8 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mLoot.clear();
 	mGridItems.clear();
 	mEffects.clear();
+	mCcStates.clear();
+	mCcPopups.clear();
 	mAudioQueue.clear();
 	mNextCueMs.fill(0);
 	mReorderBuf.clear();
@@ -895,6 +898,7 @@ void ReplicaWorld::ClearTransientVisualsOnSeatSwitch()
 {
 	ResetReplicaParticles();
 	mSpriteInterp.clear();
+	mCcPopups.clear();
 }
 
 void ReplicaWorld::ReconcileSpriteInterpolation()
@@ -1694,6 +1698,8 @@ void ReplicaWorld::ApplyDecodedFrame(
 		mLoot.clear();
 		mGridItems.clear();
 		mEffects.clear();
+		mCcStates.clear();
+		mCcPopups.clear();
 		mAudioQueue.clear();
 		mNextCueMs.fill(0);
 		ResetBushState();
@@ -1739,7 +1745,10 @@ void ReplicaWorld::ApplyDecodedFrame(
 	if (payload.grid_and_fx)
 		ApplyGridAndFx(*payload.grid_and_fx, isIFrame, stateOnlySilent);
 	else if (isIFrame)
+	{
 		mGridItems.clear();
+		mCcStates.clear();
+	}
 
 	if (isIFrame) mCoopExt = {};
 	if (payload.coop_ext)
@@ -2103,11 +2112,16 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 			fresh[s.zombie_id] = initZombie(s, prevIt != mZombies.end() ? &prevIt->second : nullptr);
 		}
 		mZombies = std::move(fresh);
+		std::erase_if(mCcStates, [&](const auto& pair) {
+			const auto it = mZombies.find(pair.first);
+			return it == mZombies.end() || it->second.dying || (it->second.stateFlags & ZombieCharmed) != 0;
+		});
 	}
 	else
 	{
 		for (const auto& rm : sec.removes)
 		{
+			mCcStates.erase(rm.zombie_id);
 			auto it = mZombies.find(rm.zombie_id);
 			if (it != mZombies.end())
 			{
@@ -2127,6 +2141,8 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 		{
 			const auto prev = mZombies.find(s.zombie_id);
 			mZombies.insert_or_assign(s.zombie_id, initZombie(s, prev == mZombies.end() ? nullptr : &prev->second));
+			if ((s.dying & ZombieDyingFlag) != 0 || (s.state_flags & ZombieCharmed) != 0)
+				mCcStates.erase(s.zombie_id);
 		}
 		// Encoder emits ZombieSpawn whenever cur.altQ4 != prev.altQ4; any surviving zombie not in sec.spawns
 		// has stabilized at its last authoritative altSample, so stop vz extrapolation cleanly.
@@ -2189,6 +2205,8 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 			// Atomic handoff (pos_mode == 2) commits landing clip with zero blend on the exact same frame as xAuth.
 			rz.animation.Set(p.clip, posSnap);
 			rz.dying = (p.dying & ZombieDyingFlag) != 0;
+			if (rz.dying)
+				mCcStates.erase(p.zombie_id);
 			rz.noShadow = (p.dying & ZombieNoShadowFlag) != 0;
 			const bool nextElectric = (p.dying & ZombieElectricCharFlag) != 0;
 			if (nextElectric && !rz.electricCharred)
@@ -2221,6 +2239,8 @@ void ReplicaWorld::ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool s
 			rz.deathMarks = p.death_mark_stacks;
 			if ((rz.stateFlags ^ p.state_flags) & (ZombieHardCC | ZombieFreeMotion)) rz.settling = true;
 			rz.stateFlags = p.state_flags;
+			if ((rz.stateFlags & ZombieCharmed) != 0)
+				mCcStates.erase(p.zombie_id);
 		}
 		if (p.dirty_bits & ZombieDirtyTracks)
 		{
@@ -2550,8 +2570,36 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 			mGridItems.erase(op.grid_id);
 	}
 	const bool dustDue = !stateOnlySilent && mLastFrameReceivedMs >= mNextStormDustMs;
+	mCcStates.clear();
 	for (const auto& fx : sec.fx_events)
 	{
+		if (fx.fx_kind == FxKindBoardTransient &&
+			(fx.param & BoardTransientSubTypeMask) == BoardTransientCcState &&
+			fx.source_id != 0)
+		{
+			const auto zit = mZombies.find(fx.source_id);
+			if (zit != mZombies.end() && !zit->second.dying && (zit->second.stateFlags & ZombieCharmed) == 0)
+			{
+				uint8_t mode = 0;
+				uint8_t burstTicks = 0;
+				DecodeBoardTransientCcStateParam(fx.param, mode, burstTicks);
+				ReplicaCcState cs{};
+				cs.mode = mode;
+				cs.triggerBurstTicks = static_cast<float>(burstTicks);
+				if (mode == BoardTransientCcModeImmune)
+				{
+					cs.immuneTicks = static_cast<float>(std::max<int>(1, fx.x_q4));
+					cs.immuneDurationTicks = static_cast<float>(std::max<int>(1, fx.y_q4));
+				}
+				else if (mode == BoardTransientCcModeWarning)
+				{
+					cs.warningRatio = std::clamp(static_cast<float>(fx.x_q4) / 10000.0f, 0.0f, 1.0f);
+				}
+				if (mode != 0)
+					mCcStates[fx.source_id] = cs;
+			}
+			continue;
+		}
 		if (fx.fx_kind != FxKindEgyptSandstorm || (fx.param & 3) > 2 ||
 			((fx.param >> 2) & 7) >= 5 || !(fx.param >> 5) || mSandstorms.size() >= 32) continue;
 		mSandstorms.push_back(fx);
@@ -2604,6 +2652,20 @@ void ReplicaWorld::ApplyGridAndFx(const GridAndFxSection& sec, bool isIFrame, bo
 				mShakeCounter = 12;
 				mShakeAmountX = static_cast<int>(std::lround(Q4ToFloat(fx.x_q4)));
 				mShakeAmountY = static_cast<int>(std::lround(Q4ToFloat(fx.y_q4)));
+			}
+			else if (fx.param == BoardTransientCcPopupTrigger || fx.param == BoardTransientCcPopupBlocked)
+			{
+				if (mCcPopups.size() >= 48)
+					mCcPopups.erase(mCcPopups.begin());
+				const bool isTrigger = fx.param == BoardTransientCcPopupTrigger;
+				mCcPopups.push_back(ReplicaCcPopup{
+					fx.source_id,
+					Q4ToFloat(fx.x_q4),
+					Q4ToFloat(fx.y_q4),
+					0.0f,
+					isTrigger ? 76.0f : 62.0f,
+					isTrigger
+				});
 			}
 			continue;
 		}
@@ -3123,9 +3185,41 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	});
 	for (auto& [_, loot] : mLoot) loot.Sample(renderTick);
 
-	// 5) Age & prune transient effects + step replica-private native particles at fixed 100 Hz
+	// 5) Age & prune transient effects + CC immunity countdowns/popups + step replica-private native particles at fixed 100 Hz
 	for (auto& ef : mEffects) ef.ageSec += dt;
 	std::erase_if(mEffects, [](const TransientEffect& ef) { return ef.ageSec >= ef.durationSec; });
+
+	const float ccStepTicks = dt * kTicksPerSec;
+	for (auto it = mCcStates.begin(); it != mCcStates.end(); )
+	{
+		const auto zit = mZombies.find(it->first);
+		if (zit == mZombies.end() || zit->second.dying || (zit->second.stateFlags & ZombieCharmed) != 0)
+		{
+			it = mCcStates.erase(it);
+			continue;
+		}
+		auto& cs = it->second;
+		if (cs.triggerBurstTicks > 0.0f)
+			cs.triggerBurstTicks = std::max(0.0f, cs.triggerBurstTicks - ccStepTicks);
+		if (cs.mode == BoardTransientCcModeImmune)
+		{
+			cs.immuneTicks = std::max(0.0f, cs.immuneTicks - ccStepTicks);
+			if (cs.immuneTicks <= 0.0f && cs.triggerBurstTicks <= 0.0f)
+			{
+				it = mCcStates.erase(it);
+				continue;
+			}
+		}
+		else if (cs.mode == BoardTransientCcModeBurstOnly && cs.triggerBurstTicks <= 0.0f)
+		{
+			it = mCcStates.erase(it);
+			continue;
+		}
+		++it;
+	}
+	for (auto& pop : mCcPopups)
+		pop.ageTicks += ccStepTicks;
+	std::erase_if(mCcPopups, [](const ReplicaCcPopup& pop) { return pop.ageTicks >= pop.maxTicks; });
 
 	mParticleTickAccum += dt * kTicksPerSec;
 	const int particleSteps = std::min(10, static_cast<int>(std::floor(mParticleTickAccum)));
@@ -5209,6 +5303,20 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 								extraAdd = Sexy::Color(pulse, pulse / 3, 0, 255);
 								enableExtraAdd = true;
 							}
+							if (!z->dying && !(z->stateFlags & ZombieCharmed))
+							{
+								if (const auto ccIt = mCcStates.find(z->id);
+									ccIt != mCcStates.end() && ccIt->second.mode == BoardTransientCcModeImmune &&
+									ccIt->second.immuneTicks > 0.0f)
+								{
+									const Sexy::Color glow = ZombieCcImmunitySideTable::ComputeImmuneBodyGlow(smoothTick, 255);
+									extraAdd = Sexy::Color(
+										std::min(255, extraAdd.mRed + glow.mRed),
+										std::min(255, extraAdd.mGreen + glow.mGreen),
+										std::min(255, extraAdd.mBlue + glow.mBlue), 255);
+									enableExtraAdd = true;
+								}
+							}
 							if (z->hitFlashTicks > 0.0f)
 							{
 								const int gval = std::clamp(static_cast<int>(z->hitFlashTicks * 10.0f), 0, 255);
@@ -5726,6 +5834,90 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 		}
 		} // if (showHealth || showElements)
+
+		// Zombie CC Immunity overlays & floating popups render even when HP/Element bars are toggled off (mirrors Board.cpp).
+		if (!mCcStates.empty() || !mCcPopups.empty())
+		{
+			const bool accel = app.Is3DAccelerated();
+			const int hudDarkAlpha = lightning ? darkAlpha : 0;
+			for (const auto& [zid, cs] : mCcStates)
+			{
+				const auto zit = mZombies.find(zid);
+				if (zit == mZombies.end())
+					continue;
+				const auto& z = zit->second;
+				if (z.kind == ZOMBIE_BOSS || z.dying || (z.stateFlags & ZombieCharmed) != 0)
+					continue;
+				if (ShouldSuppressZombieHud(z, bushEnabled, bushlessWide, hudDarkAlpha, lights, fog, accel))
+					continue;
+
+				const bool isLarge = z.kind == ZOMBIE_GARGANTUAR || z.kind == ZOMBIE_REDEYE_GARGANTUAR ||
+					z.kind == ZOMBIE_ZAMBONI || z.kind == ZOMBIE_CATAPULT;
+				const int frameW = (isLarge ? 48 : 44) + 2;
+				const int centerX = static_cast<int>(z.xVis) + 44;
+				const int frameX = centerX - frameW / 2;
+				const int frameBottomY = z.ComputeHpBarBottomY();
+				int shieldCx = centerX;
+				int shieldCy = frameBottomY - 10;
+				if (showHealth)
+				{
+					shieldCx = frameX - 11;
+					shieldCy = frameBottomY - 6;
+				}
+				else if (showElements && ((z.slot0Type != 0 && z.slot0Bp > 0) || (z.slot1Type != 0 && z.slot1Bp > 0)))
+				{
+					const bool hasT1 = (z.helmMaxHp > 0 && z.helmHp > 0) || (z.extraHelmMaxHp > 0 && z.extraHelmHp > 0);
+					const bool hasT2 = z.shieldMaxHp > 0 && z.shieldHp > 0;
+					const int trackCount = 1 + (hasT1 ? 1 : 0) + (hasT2 ? 1 : 0);
+					const int sumTrackH = 4 + (hasT1 ? 3 : 0) + (hasT2 ? 3 : 0);
+					const int frameH = sumTrackH + (trackCount - 1) + 2;
+					const int frameY = frameBottomY - frameH;
+					shieldCx = frameX - 11;
+					shieldCy = frameY - 5;
+				}
+				const float burstCx = z.xVis + 44.0f;
+				const float burstCy = z.yVis - z.altitude + 55.0f;
+
+				ZombieCcImmunitySideTable::VisualState vis{};
+				vis.triggerBurstTicks = cs.triggerBurstTicks;
+				vis.activeImmune = cs.mode == BoardTransientCcModeImmune && cs.immuneTicks > 0.0f;
+				vis.immuneTicks = cs.immuneTicks;
+				vis.immuneDurationTicks = cs.immuneDurationTicks;
+				vis.warning = cs.mode == BoardTransientCcModeWarning && cs.warningRatio > 0.0f;
+				vis.warningRatio = cs.warningRatio;
+				ZombieCcImmunitySideTable::DrawOverlayVisual(
+					&lawn, vis, shieldCx, shieldCy, burstCx, burstCy, smoothTick, reduceEffects);
+			}
+			for (const auto& pop : mCcPopups)
+			{
+				bool occluded = false;
+				float bx = pop.x;
+				float by = pop.y + 40.0f;
+				if (pop.zombieId != 0)
+				{
+					if (const auto zit = mZombies.find(pop.zombieId); zit != mZombies.end())
+					{
+						const auto& z = zit->second;
+						if (ComputeRightEdgeOpacity(z.xVis, z.spawnFadeTicks, bushlessWide) < (180.0f / 255.0f))
+							occluded = true;
+						if (!occluded && bushEnabled && z.xVis > WidescreenBush::kHudSuppressX)
+							occluded = true;
+						bx = z.xVis + 44.0f;
+						by = z.yVis - z.altitude + 55.0f;
+					}
+				}
+				if (!occluded && fog && IsPointInFog(bx, by, accel))
+					occluded = true;
+				if (!occluded && hudDarkAlpha > 0 && IsPointInLightningDarkness(bx, by, hudDarkAlpha, lights))
+					occluded = true;
+				if (occluded)
+					continue;
+				ZombieCcImmunitySideTable::DrawPopupVisual(&lawn, app, ZombieCcImmunitySideTable::PopupVisual{
+					pop.x, pop.y, pop.ageTicks, pop.maxTicks, pop.isTrigger
+				});
+			}
+		}
+
 		if (hostBoard)
 		{
 			hostBoard->DrawPlantInfoHint(&lawn);

@@ -3,6 +3,7 @@
 #include "ActiveGameConfig.h"
 #include "EnemyHex.h"
 #include "PuppeteerSideTable.h"
+#include "RelaySyncEncoderV2.h"
 #include "../Board.h"
 #include "../Zombie.h"
 #include "../Widget/RelaySlateUi.h"
@@ -107,6 +108,7 @@ void SpawnPopup(Zombie& z, bool isTrigger)
 	p.maxTicks = isTrigger ? 76 : 62;
 	p.isTrigger = isTrigger;
 	list.push_back(p);
+	RelaySyncV2::TapCcImmunityPopup(*z.mBoard, p.zombieId, p.x, p.y, isTrigger);
 }
 
 void BreakFreeHardCc(Zombie& z)
@@ -688,15 +690,21 @@ bool HasBoardVisuals(const Board* board)
 	return false;
 }
 
-void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
+Sexy::Color ComputeImmuneBodyGlow(uint32_t boardTick, int fadeAlpha) noexcept
+{
+	const float wave = 0.5f + 0.5f * std::sin(static_cast<float>(boardTick % 36000u) * 0.06f);
+	const int r = static_cast<int>(std::lround(72.0f + 56.0f * wave));
+	const int g = static_cast<int>(std::lround(56.0f + 46.0f * wave));
+	const int b = static_cast<int>(std::lround(16.0f + 32.0f * wave));
+	return Sexy::Color(r, g, b, std::clamp(fadeAlpha, 0, 255));
+}
+
+void DrawOverlayVisual(Sexy::Graphics* g, const VisualState& state,
 	int shieldCenterX, int shieldCenterY,
 	float burstCenterX, float burstCenterY,
 	uint32_t boardTick, bool reducedEffects)
 {
-	if (!g || IsExempt(z))
-		return;
-	const State* st = TryGet(z);
-	if (!st)
+	if (!g)
 		return;
 
 	auto& cache = SharedCache();
@@ -704,9 +712,11 @@ void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	Sexy::MemoryImage* shieldTex = cache.EnsureShieldTexture();
 
 	// 1. Trigger expanding golden ripple wave at zombie body center (suppressed under low_fx_mode).
-	if (!reducedEffects && st->triggerBurstTicks > 0 && bandTex)
+	if (!reducedEffects && state.triggerBurstTicks > 0.0f && bandTex)
 	{
-		const float p = 1.0f - static_cast<float>(st->triggerBurstTicks) / static_cast<float>(State::TriggerBurstMaxTicks);
+		const float p = std::clamp(
+			1.0f - state.triggerBurstTicks / static_cast<float>(State::TriggerBurstMaxTicks),
+			0.0f, 1.0f);
 		const float easeOut = 1.0f - (1.0f - p) * (1.0f - p);
 		const float radius = 18.0f + 38.0f * easeOut;
 		const float thickness = 4.5f * (1.0f - 0.50f * p);
@@ -720,10 +730,10 @@ void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	}
 
 	// 2. Active CC immunity: gold shield + clockwise countdown ring (always shown, including low_fx_mode).
-	if (st->immuneTicks > 0)
+	if (state.activeImmune && state.immuneTicks > 0.0f)
 	{
 		const float remainRatio = std::clamp(
-			static_cast<float>(st->immuneTicks) / static_cast<float>(std::max(1, st->immuneDurationTicks)),
+			state.immuneTicks / std::max(1.0f, state.immuneDurationTicks),
 			0.0f, 1.0f);
 		if (bandTex)
 		{
@@ -756,20 +766,88 @@ void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	}
 
 	// 3. Warning charge ring at 70%-100% accumulation (suppressed under low_fx_mode).
-	if (!reducedEffects && st->accumSec > 0.0 && bandTex)
+	if (!reducedEffects && state.warning && state.warningRatio > 0.0f && bandTex)
+	{
+		const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(boardTick % 36000u) * 0.14f);
+		const int alpha = static_cast<int>(std::lround(95.0f + 65.0f * pulse));
+		DrawRadialArc(g, bandTex, static_cast<float>(shieldCenterX), static_cast<float>(shieldCenterY),
+			8.5f, 6.2f, std::clamp(state.warningRatio, 0.0f, 1.0f),
+			Sexy::Color(255, 210, 76, alpha), Sexy::Graphics::DRAWMODE_NORMAL);
+	}
+}
+
+void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
+	int shieldCenterX, int shieldCenterY,
+	float burstCenterX, float burstCenterY,
+	uint32_t boardTick, bool reducedEffects)
+{
+	if (!g || IsExempt(z))
+		return;
+	const State* st = TryGet(z);
+	if (!st)
+		return;
+
+	VisualState vis{};
+	vis.triggerBurstTicks = static_cast<float>(std::max(0, st->triggerBurstTicks));
+	if (st->immuneTicks > 0)
+	{
+		vis.activeImmune = true;
+		vis.immuneTicks = static_cast<float>(st->immuneTicks);
+		vis.immuneDurationTicks = static_cast<float>(std::max(1, st->immuneDurationTicks));
+	}
+	else if (st->accumSec > 0.0)
 	{
 		const auto cfg = ActiveGameConfig::ZombieCcImmunity();
 		const double triggerSec = z.IsEliteOrGiant() ? cfg.eliteTriggerSec : cfg.normalTriggerSec;
 		const float ratio = static_cast<float>(st->accumSec / std::max(0.1, triggerSec));
 		if (ratio >= static_cast<float>(cfg.warningThresholdRatio))
 		{
-			const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(boardTick % 36000u) * 0.14f);
-			const int alpha = static_cast<int>(std::lround(95.0f + 65.0f * pulse));
-			DrawRadialArc(g, bandTex, static_cast<float>(shieldCenterX), static_cast<float>(shieldCenterY),
-				8.5f, 6.2f, std::clamp(ratio, 0.0f, 1.0f),
-				Sexy::Color(255, 210, 76, alpha), Sexy::Graphics::DRAWMODE_NORMAL);
+			vis.warning = true;
+			vis.warningRatio = std::clamp(ratio, 0.0f, 1.0f);
 		}
 	}
+	DrawOverlayVisual(g, vis, shieldCenterX, shieldCenterY, burstCenterX, burstCenterY, boardTick, reducedEffects);
+}
+
+void DrawPopupVisual(Sexy::Graphics* g, LawnApp& app, const PopupVisual& pop)
+{
+	if (!g)
+		return;
+	Sexy::_Font* font = RelaySlateUi::HudFont(pop.isTrigger ? 15 : 13);
+	if (!font)
+		return;
+	const std::string label = pop.isTrigger
+		? app.GetString("ZOMBIE_CC_IMMUNITY", "Unstoppable")
+		: app.GetString("ZOMBIE_CC_IMMUNITY_BLOCKED", "Immune");
+	if (label.empty())
+		return;
+
+	const float p = std::clamp(pop.ageTicks / std::max(1.0f, pop.maxTicks), 0.0f, 1.0f);
+	const float rise = 22.0f * (1.0f - (1.0f - p) * (1.0f - p));
+	const float fade = p < 0.65f ? 1.0f : (1.0f - p) / 0.35f;
+	const int alpha = std::clamp(static_cast<int>(std::lround(255.0f * fade)), 0, 255);
+	if (alpha <= 2)
+		return;
+
+	const int textW = font->StringWidth(label);
+	const int drawX = static_cast<int>(std::lround(pop.x)) - textW / 2;
+	const int drawY = static_cast<int>(std::lround(pop.y - rise));
+	const Sexy::Color outlineCol = pop.isTrigger
+		? Sexy::Color(32, 20, 6, alpha)
+		: Sexy::Color(18, 22, 30, alpha);
+	const Sexy::Color fillCol = pop.isTrigger
+		? Sexy::Color(245, 215, 110, alpha)
+		: Sexy::Color(230, 236, 245, alpha);
+
+	Sexy::Graphics textG(*g);
+	textG.SetFont(font);
+	textG.SetColor(outlineCol);
+	textG.DrawString(label, drawX - 1, drawY);
+	textG.DrawString(label, drawX + 1, drawY);
+	textG.DrawString(label, drawX, drawY - 1);
+	textG.DrawString(label, drawX, drawY + 1);
+	textG.SetColor(fillCol);
+	textG.DrawString(label, drawX, drawY);
 }
 
 bool IsPopupOccluded(const Popup& pop, Board& board, int darkAlpha,
@@ -810,48 +888,13 @@ void DrawBoardPopups(Sexy::Graphics* g, Board& board, int darkAlpha,
 	if (it == popups.end() || it->second.empty())
 		return;
 
-	Sexy::_Font* triggerFont = RelaySlateUi::HudFont(15);
-	Sexy::_Font* blockFont = RelaySlateUi::HudFont(13);
-	const std::string triggerText = board.mApp->GetString("ZOMBIE_CC_IMMUNITY", "Unstoppable");
-	const std::string blockText = board.mApp->GetString("ZOMBIE_CC_IMMUNITY_BLOCKED", "Immune");
-
-	Sexy::Graphics textG(*g);
 	for (const Popup& pop : it->second)
 	{
 		if (IsPopupOccluded(pop, board, darkAlpha, lights))
 			continue;
-		Sexy::_Font* font = pop.isTrigger ? triggerFont : blockFont;
-		if (!font)
-			continue;
-		const std::string& label = pop.isTrigger ? triggerText : blockText;
-		if (label.empty())
-			continue;
-
-		const float p = std::clamp(static_cast<float>(pop.ageTicks) / static_cast<float>(std::max(1, pop.maxTicks)), 0.0f, 1.0f);
-		const float rise = 22.0f * (1.0f - (1.0f - p) * (1.0f - p));
-		const float fade = p < 0.65f ? 1.0f : (1.0f - p) / 0.35f;
-		const int alpha = std::clamp(static_cast<int>(std::lround(255.0f * fade)), 0, 255);
-		if (alpha <= 2)
-			continue;
-
-		const int textW = font->StringWidth(label);
-		const int drawX = static_cast<int>(std::lround(pop.x)) - textW / 2;
-		const int drawY = static_cast<int>(std::lround(pop.y - rise));
-		const Sexy::Color outlineCol = pop.isTrigger
-			? Sexy::Color(32, 20, 6, alpha)
-			: Sexy::Color(18, 22, 30, alpha);
-		const Sexy::Color fillCol = pop.isTrigger
-			? Sexy::Color(245, 215, 110, alpha)
-			: Sexy::Color(230, 236, 245, alpha);
-
-		textG.SetFont(font);
-		textG.SetColor(outlineCol);
-		textG.DrawString(label, drawX - 1, drawY);
-		textG.DrawString(label, drawX + 1, drawY);
-		textG.DrawString(label, drawX, drawY - 1);
-		textG.DrawString(label, drawX, drawY + 1);
-		textG.SetColor(fillCol);
-		textG.DrawString(label, drawX, drawY);
+		DrawPopupVisual(g, *board.mApp, PopupVisual{
+			pop.x, pop.y, static_cast<float>(pop.ageTicks), static_cast<float>(pop.maxTicks), pop.isTrigger
+		});
 	}
 }
 
