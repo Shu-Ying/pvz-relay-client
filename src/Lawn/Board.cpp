@@ -632,10 +632,12 @@ static Image* Art(LawnApp& app, const char* path)
 	}
 	return it->second.get();
 }
-static Rect BadgeRect(LawnApp& app)
+Rect BadgeRect(LawnApp& app)
 {
 	// Draft cards occupy the middle 664 pixels. Keep their hit regions unobstructed.
-	if (app.mSeedChooserScreen && app.mSeedChooserScreen->IsRelayDraftOpen())
+	const bool p1Draft = app.mSeedChooserScreen && app.mSeedChooserScreen->IsRelayDraftOpen();
+	const bool p2Draft = app.mCoopStageWidget && app.mRelay && app.mRelay->CoopPhase() == RelayCoop::Phase::Draft;
+	if (p1Draft || p2Draft)
 		return Rect(4, 182, 62, 74);
 	return Rect(478, 98, 94, 74);
 }

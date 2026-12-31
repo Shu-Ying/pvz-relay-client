@@ -551,6 +551,7 @@ public:
 	static bool RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::string& outError);
 	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
 		bool (*exchangeGift)(std::string_view, std::string&, std::string&));
+	static bool RunCoopWeatherHudSelfTest(LawnApp& app, std::string& outError);
 	static bool ParseRelayBlindBoxLineForTest(const std::string& line);
 
 private:

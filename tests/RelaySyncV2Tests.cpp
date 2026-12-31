@@ -10448,8 +10448,24 @@ int main(int argc, char** argv)
 		gLawnApp = nullptr;
 		std::puts("ZombieCcImmunitySyncV2Parity passed");
 	}
+	{
+		// Commit 4 regression: 2P LawnWeatherHud (4:3 & 16:9 + notch safe insets, Clear & Rain/HeavySnow,
+		// Intro->Playing pre-anchor fallback, paused >1s visibility) & 2P Phase::Draft BadgeRect docking.
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& weatherApp = *localApp;
+		gLawnApp = &weatherApp;
+		weatherApp.mWidgetManager = std::make_unique<Sexy::WidgetManager>(&weatherApp);
+		std::string err;
+		if (!RelayClient::RunCoopWeatherHudSelfTest(weatherApp, err))
+		{
+			std::fprintf(stderr, "RunCoopWeatherHudSelfTest failed: %s\n", err.c_str());
+			std::exit(1);
+		}
+		localApp.reset();
+		gLawnApp = nullptr;
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 57 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 58 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

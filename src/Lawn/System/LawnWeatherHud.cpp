@@ -643,7 +643,10 @@ void UpdateAndDrawCoopBadge(CoopStageWidget& widget, LawnApp& app, Graphics* g,
 	else
 	{
 		const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
-		if (phase == RelayCoop::Phase::Playing && !waitingBattleFrame)
+		const bool battleLikePhase = phase == RelayCoop::Phase::Playing ||
+			phase == RelayCoop::Phase::Settling ||
+			phase == RelayCoop::Phase::Transition;
+		if (battleLikePhase)
 			eligible = relay.ResolveCoopWeather(kind, frozenPool);
 	}
 
@@ -759,7 +762,7 @@ void UpdateAndDrawCoopBadge(CoopStageWidget& widget, LawnApp& app, Graphics* g,
 	const bool kickVoteVisible = RelayKickVoteUi::IsVisible(room, relay.GetKickVote());
 	const bool coopPaused = !observerMode && !coopSpectating && relay.CoopPause().paused;
 	const bool blockedByOverlay = app.HasVisibleDialog() || menuOpen || augmentPage >= 0 ||
-		coopPaused || kickVoteVisible ||
+		coopPaused || waitingBattleFrame || kickVoteVisible ||
 		PlantStatusView::IsCoopDetailPanelOpen(&widget) ||
 		Chat::IsOpen() || Chat::Captured();
 

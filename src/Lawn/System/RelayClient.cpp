@@ -1753,7 +1753,10 @@ struct RelayClient::State
 			if (board && coop.role == Role::P1) board->mCoopHotspotHistory.Clear();
 			if (coop.frame.peer && coop.role == Role::P1 && spectator.syncV2) spectator.syncV2->Reset(nullptr);
 			if (roomClosed || room.phase == 'X' || !departing.empty() || (hasRoomSnapshot && !room.match))
-				coop.battle.Reset(static_cast<uint8_t>(coop.seat - 1), true);
+			{
+				const std::lock_guard lock(mSpectateMutex);
+				coop.battle.Reset(static_cast<uint8_t>(coop.seat > 0 ? coop.seat - 1 : 0), true);
+			}
 			coop.control = {};
 			coop.frame = {};
 			coop.latestFrame.clear();
@@ -1799,7 +1802,11 @@ struct RelayClient::State
 			coop.match = room.match;
 			coop.role = role;
 			coop.seat = target;
-			if (role == Role::P2) coop.battle.Reset(static_cast<uint8_t>(target - 1), true);
+			if (role == Role::P2)
+			{
+				const std::lock_guard lock(mSpectateMutex);
+				coop.battle.Reset(static_cast<uint8_t>(target > 0 ? target - 1 : 0), true);
+			}
 			coop.encoder = std::move(prevEncoder);
 			coop.decoder = std::move(prevDecoder);
 			if (coop.encoder) coop.encoder->Reset();
@@ -1894,9 +1901,18 @@ struct RelayClient::State
 			app.SyncSpectatorAudio(0, false);
 		}
 		const bool watching = role == Role::P2 && spectator.pendingTarget;
-		if (role == Role::P2 && coop.phase && *coop.phase <= Phase::Intro && coop.battle.HasValidState())
+		bool resetBattleForSetup = false;
+		if (role == Role::P2 && coop.phase && *coop.phase <= Phase::Intro)
 		{
-			coop.battle.Reset(static_cast<uint8_t>(target - 1), true);
+			const std::lock_guard lock(mSpectateMutex);
+			if (coop.battle.HasValidState())
+			{
+				coop.battle.Reset(static_cast<uint8_t>(target > 0 ? target - 1 : 0), true);
+				resetBattleForSetup = true;
+			}
+		}
+		if (resetBattleForSetup)
+		{
 			coop.latestFrame.clear();
 			coop.decoder->Reset(coop.match);
 		}
@@ -1926,9 +1942,17 @@ struct RelayClient::State
 						++coop.rejectedFrames;
 						continue;
 					}
-					auto& rep = coop.battle;
-					const bool anchored = rep.HasValidState();
-					if (rep.IngestWirePacket(bytes, now, !IsOnlineRoom(), targetTick))
+					bool anchored = false;
+					bool ingested = false;
+					{
+						const std::lock_guard lock(mSpectateMutex);
+						auto& rep = coop.battle;
+						anchored = rep.HasValidState();
+						ingested = rep.IngestWirePacket(bytes, now, !IsOnlineRoom(), targetTick);
+						if (ingested)
+							rep.BuildPlantStatusEntries(spectator.syncV2CoopPlantStatuses);
+					}
+					if (ingested)
 					{
 						if (!anchored)
 						{
@@ -1937,7 +1961,6 @@ struct RelayClient::State
 							RelaySpectatorView::SyncCoopLoopingAudio(app, 0);
 							coop.hotspotCooldownUntilMs.clear();
 						}
-						rep.BuildPlantStatusEntries(spectator.syncV2CoopPlantStatuses);
 					}
 					else if (!anchored && now >= coop.nextAnchorRequest)
 					{
@@ -1955,7 +1978,12 @@ struct RelayClient::State
 						spectator.syncV2->ForceNextIFrame();
 					continue;
 				}
-				if (coop.battle.HasValidState()) continue;
+				bool battleAnchored = false;
+				{
+					const std::lock_guard lock(mSpectateMutex);
+					battleAnchored = coop.battle.HasValidState();
+				}
+				if (battleAnchored) continue;
 				const std::string_view packet(reinterpret_cast<const char*>(bytes.data()), size);
 				if (size >= 21 && ReadLE<uint64_t>(packet) == coop.match && ReadLE<uint64_t>(packet.substr(8)) == coop.match)
 				{
@@ -12423,6 +12451,151 @@ bool RelayClient::RunYetiLootCompatSelfTest(LawnApp& app, Board& board, std::str
 	}
 
 	std::puts("Yeti regression checks passed: Score Football/Gargantuar, blind box/direct transfer, sun egg, lethal overflow");
+	return true;
+}
+
+bool RelayClient::RunCoopWeatherHudSelfTest(LawnApp& app, std::string& outError)
+{
+	const auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+	auto prevRelay = std::move(app.mRelay);
+	auto prevCoopWidget = std::move(app.mCoopStageWidget);
+	const bool prevActive = app.mActive;
+	const bool prevHasFocus = app.mWidgetManager ? app.mWidgetManager->mHasFocus : false;
+	struct RestoreGuard
+	{
+		LawnApp& app;
+		std::unique_ptr<RelayClient> relay;
+		std::unique_ptr<CoopStageWidget> widget;
+		bool active;
+		bool hasFocus;
+		~RestoreGuard()
+		{
+			if (app.mCoopStageWidget)
+				LawnWeatherHud::ClearOwner(app.mCoopStageWidget.get());
+			app.mCoopStageWidget = std::move(widget);
+			app.mRelay = std::move(relay);
+			app.mActive = active;
+			if (app.mWidgetManager)
+				app.mWidgetManager->mHasFocus = hasFocus;
+		}
+	} guard{app, std::move(prevRelay), std::move(prevCoopWidget), prevActive, prevHasFocus};
+
+	auto state = std::make_unique<State>();
+	state->hasRoomSnapshot = true;
+	state->room.match = 9001;
+	state->room.self = 1;
+	state->room.phase = 'P';
+	state->room.finish = FinishKind::None;
+	state->room.coopSupported = true;
+	state->room.coopRole = RelayCoop::Role::P2;
+	state->room.hasStage = true;
+	state->room.stage.index = 1;
+	state->room.stage.map = StageMap::Day;
+	state->room.stage.weather = static_cast<uint8_t>(WeatherOverlaySystem::Kind::Clear);
+	state->coop.match = 9001;
+	state->coop.role = RelayCoop::Role::P2;
+	state->coop.seat = 1;
+	state->coop.phase = RelayCoop::Phase::Playing;
+	state->coop.hud.emplace();
+	state->coop.hud->superGloveOwned = true;
+	for (uint8_t i = 0; i < 10; ++i)
+		state->coop.hud->slots.push_back({i, (i & 1u) ? RelayCoop::Role::P2 : RelayCoop::Role::P1, static_cast<uint8_t>(i / 2), static_cast<uint8_t>(SEED_PEASHOOTER), 255, 1, 1, 100, 0, 0, 0, 1, 1});
+
+	app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
+	app.mCoopStageWidget = std::make_unique<CoopStageWidget>(&app);
+	app.mCoopStageWidget->mWidgetManager = app.mWidgetManager.get();
+	app.mActive = true;
+	if (app.mWidgetManager)
+		app.mWidgetManager->mHasFocus = true;
+
+	auto& widget = *app.mCoopStageWidget;
+	auto& relayState = *app.mRelay->mState;
+	const auto checkNoOverlap = [&](const Sexy::Rect& badge) -> bool {
+		if (badge.mWidth <= 0 || badge.mHeight <= 0)
+			return false;
+		const auto hudLayout = CoopHudView::GetLayout(app, 10, true);
+		const Sexy::Rect topBar(hudLayout.coopX, 0, hudLayout.End() - hudLayout.coopX, 87);
+		const Sexy::Rect menuR = CoopHudView::MenuRect(app);
+		const Sexy::Rect augR(hudLayout.RightAnchor(BOARD_WIDTH - 2) - 117, 76, 117, 46);
+		if (LawnWeatherHud::RectsOverlap(badge, topBar)) return false;
+		if (LawnWeatherHud::RectsOverlap(badge, menuR)) return false;
+		if (LawnWeatherHud::RectsOverlap(badge, augR)) return false;
+		if (LawnWeatherHud::RectsOverlap(badge, LawnWeatherHud::PlantableLawnCoreRect(false))) return false;
+		return true;
+	};
+
+	// 1) Intro -> Playing before first V2 I-frame (coop.battle not yet anchored, waitingBattleFrame=true):
+	//    must still be visible via room.hasStage fallback, with interaction disabled until live frame arrives.
+	LawnWeatherHud::UpdateAndDrawCoopBadge(widget, app, nullptr,
+		false, false, false, false, -1, false, true, false, false, false,
+		Sexy::Rect(), Sexy::Rect(), Sexy::Rect(), Sexy::Rect());
+	const Sexy::Rect fallbackBadge = LawnWeatherHud::CurrentBadgeRect(&widget);
+	if (!checkNoOverlap(fallbackBadge))
+		return fail("2P badge missing or overlapping during Intro->Playing pre-anchor fallback");
+	if (LawnWeatherHud::IsBadgeHovered(&widget, fallbackBadge.mX + 4, fallbackBadge.mY + 4))
+		return fail("2P badge should not be interactive while waitingBattleFrame is true");
+
+	// 2) Live unpaused 2P battle (Clear and Rain/HeavySnow) in 4:3: visible & interactive without overlap.
+	for (uint8_t wKind : {static_cast<uint8_t>(WeatherOverlaySystem::Kind::Clear),
+		static_cast<uint8_t>(WeatherOverlaySystem::Kind::Rain),
+		static_cast<uint8_t>(WeatherOverlaySystem::Kind::HeavySnow)})
+	{
+		relayState.room.stage.weather = wKind;
+		LawnWeatherHud::UpdateAndDrawCoopBadge(widget, app, nullptr,
+			false, false, false, false, -1, false, false, false, false, false,
+			Sexy::Rect(), Sexy::Rect(), Sexy::Rect(), Sexy::Rect());
+		const Sexy::Rect r = LawnWeatherHud::CurrentBadgeRect(&widget);
+		if (!checkNoOverlap(r))
+			return fail("2P live battle badge failed non-overlap check");
+		if (!LawnWeatherHud::IsBadgeHovered(&widget, r.mX + 4, r.mY + 4))
+			return fail("2P live battle badge should be interactive");
+	}
+
+	// 3) Paused > 1s (coop.pause.paused=true & waitingBattleFrame=true): badge stays visible, interaction disabled.
+	relayState.coop.pause.paused = true;
+	LawnWeatherHud::UpdateAndDrawCoopBadge(widget, app, nullptr,
+		false, false, false, false, -1, false, true, false, false, false,
+		Sexy::Rect(), Sexy::Rect(), Sexy::Rect(), Sexy::Rect());
+	const Sexy::Rect pausedBadge = LawnWeatherHud::CurrentBadgeRect(&widget);
+	if (!checkNoOverlap(pausedBadge))
+		return fail("2P badge disappeared while paused > 1s");
+	if (LawnWeatherHud::IsBadgeHovered(&widget, pausedBadge.mX + 4, pausedBadge.mY + 4))
+		return fail("2P badge should be non-interactive while paused");
+	relayState.coop.pause.paused = false;
+
+	// 4) 16:9 widescreen dual top-bar + Menu/Augments/Gift layout verification.
+	{
+		LawnWeatherHud::LayoutInput wideIn{};
+		wideIn.viewport = Sexy::Rect(-134, 0, 1068, 600);
+		wideIn.safe = Sexy::Rect(-104, 0, 1008, 600); // Simulate Android dual-edge notch safe insets
+		const auto wideTop = CoopHudLayout::ForViewport(10, -134, 934, true);
+		wideIn.rightAnchorX = wideTop.RightAnchor(BOARD_WIDTH - 2);
+		wideIn.topBelowY = 42;
+		wideIn.preferredWidth = 104;
+		wideIn.preferredHeight = LawnWeatherHud::kDefaultBadgeHeight;
+		wideIn.AddObstacle(Sexy::Rect(wideTop.coopX, 0, wideTop.End() - wideTop.coopX, 87));
+		wideIn.AddObstacle(Sexy::Rect(wideTop.RightAnchor(798) - 68, -10, 68, 46));
+		wideIn.AddObstacle(Sexy::Rect(wideTop.RightAnchor(798) - 117, 76, 117, 46));
+		wideIn.AddObstacle(Sexy::Rect(wideTop.RightAnchor(798) - 117 - 118, 76, 112, 46));
+		const auto wideLayout = LawnWeatherHud::ComputeBadgeLayout(wideIn);
+		if (!wideLayout.valid || wideLayout.badgeRect.mX + wideLayout.badgeRect.mWidth > 902)
+			return fail("2P 16:9 widescreen + notch safe-area badge layout failed");
+	}
+
+	// 5) 2P Phase::Draft BadgeRect docks at (4, 182, 62, 74); single-player without CoopStageWidget stays at (478, 98, 94, 74).
+	relayState.coop.phase = RelayCoop::Phase::Draft;
+	const Sexy::Rect draftRect = WeatherOverlaySystem::BadgeRect(app);
+	if (draftRect != Sexy::Rect(4, 182, 62, 74))
+		return fail("2P Draft WeatherOverlaySystem::BadgeRect did not dock at (4, 182, 62, 74)");
+	app.mCoopStageWidget.reset();
+	const Sexy::Rect soloRect = WeatherOverlaySystem::BadgeRect(app);
+	if (soloRect != Sexy::Rect(478, 98, 94, 74))
+		return fail("Single-player BadgeRect regressed");
+
+	std::puts("CoopWeatherHudAndDraftBadgeParity passed");
 	return true;
 }
 
