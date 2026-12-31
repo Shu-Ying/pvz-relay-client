@@ -10313,6 +10313,65 @@ int main(int argc, char** argv)
 		// 5) Coin vs Lightning overlay partition predicate check.
 		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, false));
 		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, true));
+
+		// 6) Weather rule copy, Score/Race onset-aware footer, Rain transition short name, and atomic-token wrapping.
+		{
+			LawnApp copyApp;
+			auto countLines = [](const std::string& s) {
+				if (s.empty()) return 0;
+				return static_cast<int>(std::count(s.begin(), s.end(), '\n')) + 1;
+			};
+			CHECK(Weather::TransitionName(copyApp, Weather::Kind::Rain) == "rain");
+			CHECK(Weather::TransitionName(copyApp, Weather::Kind::AcidRain) == "Acid rain");
+			const auto clearRules = Weather::BuildRuleLines(copyApp, Weather::Kind::Clear, false, false);
+			CHECK(countLines(clearRules.body) == 1 && clearRules.footer.empty());
+			const auto rainHud = Weather::BuildRuleLines(copyApp, Weather::Kind::Rain, false, false);
+			CHECK(countLines(rainHud.body) == 2 && rainHud.body.find("1/4") != std::string::npos &&
+				rainHud.body.find("-5%") != std::string::npos && rainHud.footer.find("25") != std::string::npos &&
+				rainHud.footer.find("40") == std::string::npos);
+			const auto acidHud = Weather::BuildRuleLines(copyApp, Weather::Kind::AcidRain, false, false);
+			CHECK(countLines(acidHud.body) == 3 && acidHud.body.find("-5%") != std::string::npos);
+			const auto lightHud = Weather::BuildRuleLines(copyApp, Weather::Kind::LightSnow, true, false);
+			CHECK(countLines(lightHud.body) == 3 && lightHud.body.find("-5%") != std::string::npos &&
+				lightHud.body.find("+12%") != std::string::npos);
+			const auto heavyHud = Weather::BuildRuleLines(copyApp, Weather::Kind::HeavySnow, true, false);
+			CHECK(countLines(heavyHud.body) == 3 && heavyHud.body.find("-7%") != std::string::npos &&
+				heavyHud.body.find("+12%") != std::string::npos);
+			const auto fogHud = Weather::BuildRuleLines(copyApp, Weather::Kind::Fog, false, false);
+			CHECK(countLines(fogHud.body) == 1 && !fogHud.footer.empty());
+			// SeedChooser preview: Race (40s onset) mentions 40s + 25s; Score (0s onset) hides 40s!
+			const auto racePreview = Weather::BuildRuleLines(copyApp, Weather::Kind::Rain, false, true, 40);
+			CHECK(racePreview.footer.find("40") != std::string::npos && racePreview.footer.find("25") != std::string::npos);
+			const auto scorePreview = Weather::BuildRuleLines(copyApp, Weather::Kind::Rain, false, true, 0);
+			CHECK(scorePreview.footer.find("40") == std::string::npos && scorePreview.footer.find("25") != std::string::npos);
+
+			// WrapUtf8Lines: explicit '\n' splitting + atomic ASCII token preservation (no orphaned '%').
+			struct FixedWidthFont final : public Sexy::_Font
+			{
+				int CharWidth(char32_t ch) override { return ch > 0x7Fu ? 13 : 7; }
+				int CharWidthKern(char32_t ch, char32_t) override { return CharWidth(ch); }
+				int StringWidth(std::string_view s) override
+				{
+					int w = 0;
+					std::size_t pos = 0;
+					while (pos < s.size())
+					{
+						char32_t ch = 0;
+						if (!Sexy::UTF8DecodeNext(s, pos, ch)) break;
+						w += CharWidth(ch);
+					}
+					return w;
+				}
+				void DrawString(Sexy::Graphics*, int, int, std::string_view, const Sexy::Color&, const Sexy::Rect&) override {}
+				Sexy::_Font* Duplicate() override { return new FixedWidthFont(*this); }
+			};
+			FixedWidthFont monoFont;
+			const auto explicitLines = RelaySlateUi::WrapUtf8Lines("Line1\nLine2\nLine3", &monoFont, 400, 6);
+			CHECK(explicitLines.size() == 3 && explicitLines[0] == "Line1" && explicitLines[1] == "Line2" && explicitLines[2] == "Line3");
+			// Width fits "感电+25" (2*13 + 3*7 = 47) but NOT "感电+25%" (2*13 + 4*7 = 54): must move entire "+25%" to next line!
+			const auto atomicWrap = RelaySlateUi::WrapUtf8Lines("\xE6\x84\x9F\xE7\x94\xB5+25%", &monoFont, 50, 4);
+			CHECK(atomicWrap.size() == 2 && atomicWrap[0] == "\xE6\x84\x9F\xE7\x94\xB5" && atomicWrap[1] == "+25%");
+		}
 		std::puts("WeatherOnsetBloverSyncV2Regressions passed");
 	}
 	std::puts("RelaySync v2: 55 regression tests and replica self-tests passed. 9 entity sizes verified.");

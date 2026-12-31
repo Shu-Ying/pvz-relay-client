@@ -580,42 +580,86 @@ inline std::vector<std::string> WrapUtf8Lines(std::string_view text, Sexy::_Font
 	std::vector<std::string> lines;
 	if (!font || maxWidth <= 0 || maxLines <= 0 || text.empty())
 		return lines;
-	std::string_view remaining = text;
-	for (int lineIdx = 0; lineIdx < maxLines && !remaining.empty(); ++lineIdx)
+	auto isAsciiTokenChar = [](unsigned char c) noexcept -> bool {
+		return c >= 0x21u && c <= 0x7Eu;
+	};
+	auto utf8Step = [](std::string_view s, std::size_t pos) noexcept -> std::size_t {
+		const unsigned char c = static_cast<unsigned char>(s[pos]);
+		std::size_t step = 1;
+		if ((c & 0xE0u) == 0xC0u) step = 2;
+		else if ((c & 0xF0u) == 0xE0u) step = 3;
+		else if ((c & 0xF8u) == 0xF0u) step = 4;
+		return std::min(step, s.size() - pos);
+	};
+
+	std::size_t paraStart = 0;
+	while (paraStart <= text.size() && static_cast<int>(lines.size()) < maxLines)
 	{
-		if (lineIdx == maxLines - 1)
+		const std::size_t nl = text.find('\n', paraStart);
+		std::string_view remaining = (nl == std::string_view::npos)
+			? text.substr(paraStart)
+			: text.substr(paraStart, nl - paraStart);
+		if (!remaining.empty() && remaining.back() == '\r')
+			remaining.remove_suffix(1);
+		paraStart = (nl == std::string_view::npos) ? (text.size() + 1) : (nl + 1);
+		if (remaining.empty())
+			continue;
+
+		while (!remaining.empty() && static_cast<int>(lines.size()) < maxLines)
 		{
-			lines.push_back(TruncateUtf8(remaining, font, maxWidth));
-			break;
-		}
-		std::size_t best = 0;
-		std::size_t pos = 0;
-		while (pos < remaining.size())
-		{
-			const unsigned char c = static_cast<unsigned char>(remaining[pos]);
-			std::size_t step = 1;
-			if ((c & 0xE0) == 0xC0) step = 2;
-			else if ((c & 0xF0) == 0xE0) step = 3;
-			else if ((c & 0xF8) == 0xF0) step = 4;
-			if (pos + step > remaining.size())
-				step = remaining.size() - pos;
-			const std::size_t next = pos + step;
-			if (font->StringWidth(remaining.substr(0, next)) > maxWidth)
+			if (static_cast<int>(lines.size()) == maxLines - 1)
+			{
+				lines.push_back(TruncateUtf8(remaining, font, maxWidth));
 				break;
-			best = next;
-			pos = next;
+			}
+			if (font->StringWidth(remaining) <= maxWidth)
+			{
+				lines.emplace_back(remaining);
+				break;
+			}
+			std::size_t best = 0;
+			std::size_t pos = 0;
+			while (pos < remaining.size())
+			{
+				const unsigned char c = static_cast<unsigned char>(remaining[pos]);
+				std::size_t next = pos;
+				if (isAsciiTokenChar(c))
+				{
+					// Keep contiguous ASCII numeric/operator/word tokens (e.g. "1/4", "+25%", "-5%") intact.
+					while (next < remaining.size() && isAsciiTokenChar(static_cast<unsigned char>(remaining[next])))
+						++next;
+					if (font->StringWidth(remaining.substr(0, next)) <= maxWidth)
+					{
+						best = next;
+						pos = next;
+						continue;
+					}
+					if (best == 0)
+					{
+						// Single ASCII token wider than maxWidth: fit as many chars as possible.
+						std::size_t sub = pos;
+						while (sub < next && font->StringWidth(remaining.substr(0, sub + 1)) <= maxWidth)
+							++sub;
+						best = std::max<std::size_t>(1, sub);
+					}
+					break;
+				}
+				next = pos + utf8Step(remaining, pos);
+				if (font->StringWidth(remaining.substr(0, next)) > maxWidth)
+					break;
+				best = next;
+				pos = next;
+			}
+			if (best == 0)
+				best = utf8Step(remaining, 0);
+			std::string_view slice = remaining.substr(0, best);
+			while (!slice.empty() && slice.back() == ' ')
+				slice.remove_suffix(1);
+			lines.emplace_back(slice.empty() ? remaining.substr(0, best) : slice);
+			remaining.remove_prefix(best);
+			while (!remaining.empty() && remaining.front() == ' ')
+				remaining.remove_prefix(1);
 		}
-		if (best == 0)
-		{
-			const unsigned char c = static_cast<unsigned char>(remaining[0]);
-			std::size_t step = 1;
-			if ((c & 0xE0) == 0xC0) step = 2;
-			else if ((c & 0xF0) == 0xE0) step = 3;
-			else if ((c & 0xF8) == 0xF0) step = 4;
-			best = std::min(step, remaining.size());
-		}
-		lines.emplace_back(remaining.substr(0, best));
-		remaining.remove_prefix(best);
 	}
 	return lines;
 }

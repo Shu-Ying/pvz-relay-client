@@ -287,6 +287,7 @@ bool AdvanceSandboxPhase(Board& board);
 void Reset(Board& board);
 void Cycle(Board& board);
 std::string Name(LawnApp& app, Kind kind);
+std::string TransitionName(LawnApp& app, Kind kind);
 struct RainFrame { int x, y, w, h; };
 // Tight alpha bounds on the 512x512 sheet, including detached spray pixels.
 inline constexpr RainFrame Streaks[] = {{32,20,61,224}, {161,20,61,223}, {289,22,60,220}, {417,19,61,223}};
@@ -368,11 +369,10 @@ bool Click(LawnApp& app, int x, int y);
 struct RuleLines
 {
 	std::string title;
-	std::string primary;
-	std::string extra;
-	std::string detail;
+	std::string body;
+	std::string footer;
 };
-RuleLines BuildRuleLines(LawnApp& app, Kind kind, bool frozenPool);
+RuleLines BuildRuleLines(LawnApp& app, Kind kind, bool frozenPool, bool forSeedChooser = false, int onsetDelaySec = -1);
 Sexy::Image* TryIcons(LawnApp& app);
 }
 namespace Weather = WeatherOverlaySystem;

@@ -145,7 +145,7 @@ Rect ComputeChatEntryRect(const Rect& viewport, const Rect& safe)
 int MeasurePreferredBadgeWidth(LawnApp& app, WeatherOverlaySystem::Kind kind)
 {
 	const std::string name = WeatherOverlaySystem::Name(app, kind);
-	_Font* font = RelaySlateUi::HudFont(13);
+	_Font* font = RelaySlateUi::BodyFont();
 	const int textW = font ? font->StringWidth(name) : static_cast<int>(name.size()) * 7;
 	// 6px left pad + 22px icon + 5px gap + textW + 8px right pad
 	return std::clamp(6 + 22 + 5 + textW + 8, kMinPillWidth, kMaxPillWidth);
@@ -486,7 +486,7 @@ void DrawCompactBadge(Graphics* g, LawnApp& app, const SessionState& s)
 	const int textX = iconRect.mX + iconRect.mWidth + gap;
 	const int textW = std::max(1, s.badgeRect.mX + s.badgeRect.mWidth - textX - 5);
 	const std::string label = WeatherOverlaySystem::Name(app, s.kind);
-	_Font* font = RelaySlateUi::HudFont(s.badgeRect.mWidth < 74 ? 11 : 13);
+	_Font* font = s.badgeRect.mWidth < 74 ? RelaySlateUi::SmallFont() : RelaySlateUi::BodyFont();
 	const Color textCol = active ? Color(245, 215, 110, 255) : Color(230, 236, 245, 255);
 	RelaySlateUi::DrawTextClipped(g, label, font, textCol,
 		{textX, s.badgeRect.mY, textW, contentH}, DS_ALIGN_LEFT, true);
@@ -506,73 +506,89 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 		s.tooltipRect = {};
 		return;
 	}
-	const auto rules = WeatherOverlaySystem::BuildRuleLines(app, s.kind, s.frozenPool);
-	_Font* titleFont = RelaySlateUi::HudFont(14);
-	_Font* bodyFont = RelaySlateUi::HudFont(13);
+	const auto rules = WeatherOverlaySystem::BuildRuleLines(app, s.kind, s.frozenPool, false);
+	_Font* titleFont = RelaySlateUi::CardTitleFont();
+	_Font* bodyFont = RelaySlateUi::BodyFont();
+	_Font* footerFont = RelaySlateUi::CompactFont();
 
 	const int visLeft = std::max(s.viewport.mX, s.safe.mX) + 6;
 	const int visRight = std::min(s.viewport.mX + s.viewport.mWidth, s.safe.mX + s.safe.mWidth) - 6;
-	const int maxCardW = std::clamp(visRight - visLeft, 180, 356);
+	const int maxCardW = std::clamp(visRight - visLeft, 200, 440);
 	constexpr int kPadX = 12;
 	constexpr int kPadY = 10;
 	constexpr int kHeaderIcon = 24;
 	constexpr int kHeaderH = 26;
-	constexpr int kDividerGap = 7;
-	constexpr int kLineH = 19;
+	constexpr int kDividerGap = 8;
+	constexpr int kLineH = 20;
+	constexpr int kStatusGap = 4;
+	constexpr int kFooterGap = 5;
+	constexpr int kFooterLineH = 18;
 
-	const int maxBodyW = std::max(120, maxCardW - kPadX * 2);
+	const int maxTextW = std::max(140, maxCardW - kPadX * 2);
 	struct StyledLine
 	{
 		std::string text;
+		_Font* font = nullptr;
 		Color color;
+		int lineH = kLineH;
+		int topGap = 0;
 	};
-	std::vector<StyledLine> bodyLines;
-	auto appendWrapped = [&](const std::string& text, const Color& col) {
+	std::vector<StyledLine> rows;
+	auto appendSection = [&](const std::string& text, _Font* font, const Color& col, int lineH, int firstGap, int maxLines) {
 		if (text.empty())
 			return;
-		if (!bodyFont)
+		if (!font)
 		{
-			bodyLines.push_back({text, col});
+			rows.push_back({text, font, col, lineH, firstGap});
 			return;
 		}
-		const auto wrapped = RelaySlateUi::WrapUtf8Lines(text, bodyFont, maxBodyW, 3);
-		for (const auto& line : wrapped)
-			bodyLines.push_back({line, col});
+		const auto wrapped = RelaySlateUi::WrapUtf8Lines(text, font, maxTextW, maxLines);
+		for (std::size_t i = 0; i < wrapped.size(); ++i)
+			rows.push_back({wrapped[i], font, col, lineH, i == 0 ? firstGap : 0});
 	};
+
+	bool hasStatusLine = false;
 	if (s.kind != WeatherOverlaySystem::Kind::Clear)
 	{
 		if (s.scorePrep && s.kind == WeatherOverlaySystem::Kind::Fog)
 		{
-			appendWrapped(app.GetString("RELAY_WEATHER_STATUS_PREP_FOG",
-				"No fog during Prep; rolls in when combat starts"), Color(245, 215, 110, 255));
+			appendSection(app.GetString("RELAY_WEATHER_STATUS_PREP_FOG",
+				"No fog during Prep; rolls in when combat starts"),
+				bodyFont, Color(245, 215, 110, 255), kLineH, 0, 2);
+			hasStatusLine = true;
 		}
 		else if (s.phase == WeatherOverlaySystem::Phase::OnsetClear)
 		{
 			const int secs = std::max(1, static_cast<int>(std::ceil(s.remainingSec)));
-			const std::string targetName = WeatherOverlaySystem::Name(app, s.kind);
-			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_ONSET", "Opening clear: {}s until {}");
-			appendWrapped(std::vformat(tmpl, std::make_format_args(secs, targetName)), Color(245, 215, 110, 255));
+			const std::string targetName = WeatherOverlaySystem::TransitionName(app, s.kind);
+			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_ONSET", "Opening clear · {}s until {}");
+			appendSection(std::vformat(tmpl, std::make_format_args(secs, targetName)),
+				bodyFont, Color(245, 215, 110, 255), kLineH, 0, 2);
+			hasStatusLine = true;
 		}
 		else if (s.phase == WeatherOverlaySystem::Phase::BloverCleared)
 		{
 			const int secs = std::max(1, static_cast<int>(std::ceil(s.remainingSec)));
-			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_BLOVER", "Cleared by Blover: {}s left");
-			appendWrapped(std::vformat(tmpl, std::make_format_args(secs)), Color(78, 224, 184, 255));
+			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_BLOVER", "Cleared · {}s until return");
+			appendSection(std::vformat(tmpl, std::make_format_args(secs)),
+				bodyFont, Color(78, 224, 184, 255), kLineH, 0, 2);
+			hasStatusLine = true;
 		}
 	}
-	appendWrapped(rules.primary, Color(230, 236, 245, 255));
-	appendWrapped(rules.extra, Color(230, 236, 245, 255));
-	appendWrapped(rules.detail, Color(196, 210, 232, 255));
+	appendSection(rules.body, bodyFont, Color(238, 243, 250, 255), kLineH, hasStatusLine ? kStatusGap : 0, 6);
+	appendSection(rules.footer, footerFont, Color(166, 194, 214, 255), kFooterLineH, kFooterGap, 2);
 
 	const int titleTextW = titleFont ? titleFont->StringWidth(rules.title) : static_cast<int>(rules.title.size()) * 8;
 	int contentW = kHeaderIcon + 8 + titleTextW;
-	for (const auto& line : bodyLines)
+	int bodyH = 0;
+	for (const auto& row : rows)
 	{
-		const int lw = bodyFont ? bodyFont->StringWidth(line.text) : static_cast<int>(line.text.size()) * 7;
+		const int lw = row.font ? row.font->StringWidth(row.text) : static_cast<int>(row.text.size()) * 7;
 		contentW = std::max(contentW, lw);
+		bodyH += row.topGap + row.lineH;
 	}
-	const int cardW = std::clamp(contentW + kPadX * 2, 180, maxCardW);
-	const int cardH = kPadY + kHeaderH + kDividerGap + static_cast<int>(bodyLines.size()) * kLineH + kPadY;
+	const int cardW = std::clamp(contentW + kPadX * 2, 188, maxCardW);
+	const int cardH = kPadY + kHeaderH + kDividerGap + bodyH + kPadY;
 
 	s.tooltipRect = ComputeTooltipRect(s.badgeRect, s.viewport, s.safe, cardW, cardH);
 	const Rect& r = s.tooltipRect;
@@ -593,12 +609,13 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 	g->SetColor(Color(82, 98, 128, 190));
 	g->FillRect(r.mX + kPadX, divY, std::max(1, r.mWidth - kPadX * 2), 1);
 
-	int lineY = divY + 4;
-	for (const auto& line : bodyLines)
+	int lineY = divY + 5;
+	for (const auto& row : rows)
 	{
-		RelaySlateUi::DrawTextClipped(g, line.text, bodyFont, line.color,
-			{r.mX + kPadX, lineY, std::max(1, r.mWidth - kPadX * 2), kLineH}, DS_ALIGN_LEFT, true);
-		lineY += kLineH;
+		lineY += row.topGap;
+		RelaySlateUi::DrawTextClipped(g, row.text, row.font, row.color,
+			{r.mX + kPadX, lineY, std::max(1, r.mWidth - kPadX * 2), row.lineH}, DS_ALIGN_LEFT, true);
+		lineY += row.lineH;
 	}
 }
 

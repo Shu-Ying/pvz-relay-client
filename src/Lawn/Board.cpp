@@ -690,6 +690,12 @@ std::string Name(LawnApp& app, Kind k)
 	default: return app.GetString("RELAY_WEATHER_CLEAR", "Clear");
 	}
 }
+std::string TransitionName(LawnApp& app, Kind k)
+{
+	if (k == Kind::Rain)
+		return app.GetString("RELAY_WEATHER_RAIN_SHORT", "rain");
+	return Name(app, k);
+}
 // Generated once if an optional texture is unavailable. Keep CPU bits for context restore.
 static std::unique_ptr<GLImage> Fallback(std::string_view path)
 {
@@ -819,56 +825,86 @@ Image* TryIcons(LawnApp& app)
 	return render.rawIcons.get();
 }
 
-RuleLines BuildRuleLines(LawnApp& app, Kind k, bool frozenPool)
+RuleLines BuildRuleLines(LawnApp& app, Kind k, bool frozenPool, bool forSeedChooser, int onsetDelaySec)
 {
+	(void)frozenPool;
 	RuleLines out;
 	const std::string weatherWord = app.GetString("RELAY_WEATHER", "Weather");
 	const std::string name = Name(app, k);
 	out.title = std::format("{} · {}", weatherWord, name);
+	const int iceBonus = ActiveGameConfig::Int("weather_system.zombie_speed_modifier.ice_bonus_percent", 12, 0, 100);
 	switch (k)
 	{
 	case Kind::Rain:
-		out.primary = app.GetString("RELAY_WEATHER_RAIN_TIP", "1/4 sky sun / -{}% speed / cards / torches out / +25% shock");
-		break;
-	case Kind::AcidRain:
-		out.primary = app.GetString("RELAY_WEATHER_ACID_TIP", "1/4 sky sun / -{}% speed / more cards / torches out / +25% shock");
-		out.extra = app.GetString("RELAY_WEATHER_ACID_DAMAGE", "Corrosion and poison / use Umbrella Leaf");
-		break;
-	case Kind::LightSnow:
-		out.primary = app.GetString("RELAY_WEATHER_LIGHT_TIP", "1/4 sky sun / -{}% on land / slow frost");
-		if (frozenPool)
-			out.extra = app.GetString("RELAY_WEATHER_LIGHT_POOL", "Frozen pool / pots required / {}% on ice");
-		break;
-	case Kind::HeavySnow:
-		out.primary = app.GetString("RELAY_WEATHER_HEAVY_TIP", "1/4 sky sun / -{}% on land / fast frost");
-		if (frozenPool)
-			out.extra = app.GetString("RELAY_WEATHER_HEAVY_POOL", "Frozen pool / pots required / {}% on ice");
-		break;
-	case Kind::Fog:
-		out.primary = app.GetString("RELAY_WEATHER_FOG_TIP", "Obscures view / use Plantern or Blover");
-		break;
-	default:
-		out.primary = app.GetString("RELAY_WEATHER_CLEAR_TIP", "Normal conditions");
-		break;
-	}
-	if (Precipitation(k))
 	{
 		const auto land = SpeedChange(MovementSpeed(k, false), false);
-		out.primary = std::vformat(out.primary, std::make_format_args(land));
-		if (Snow(k) && !out.extra.empty())
-		{
-			const auto ice = SpeedChange(MovementSpeed(k, true), true);
-			out.extra = std::vformat(out.extra, std::make_format_args(ice));
-		}
+		out.body = std::vformat(app.GetString("RELAY_WEATHER_RAIN_TIP",
+			"Sky sun drops to 1/4, periodic plant cards\nZombie speed -{}%, shock +25%, extinguishes torches"),
+			std::make_format_args(land));
+		break;
+	}
+	case Kind::AcidRain:
+	{
+		const auto land = SpeedChange(MovementSpeed(k, false), false);
+		out.body = std::vformat(app.GetString("RELAY_WEATHER_ACID_TIP",
+			"Sky sun drops to 1/4, frequent plant cards\nCorrodes and poisons targets, Umbrella Leaf shields\nZombie speed -{}%, shock +25%, extinguishes torches"),
+			std::make_format_args(land));
+		break;
+	}
+	case Kind::LightSnow:
+	{
+		const auto land = SpeedChange(MovementSpeed(k, false), false);
+		out.body = std::vformat(app.GetString("RELAY_WEATHER_LIGHT_TIP",
+			"Sky sun drops to 1/4, frozen pool needs Flower Pots\nPlants freeze slowly (fire/ice immune), Blover speeds thaw\nZombie speed -{}% on land, +{}% on ice"),
+			std::make_format_args(land, iceBonus));
+		break;
+	}
+	case Kind::HeavySnow:
+	{
+		const auto land = SpeedChange(MovementSpeed(k, false), false);
+		out.body = std::vformat(app.GetString("RELAY_WEATHER_HEAVY_TIP",
+			"Sky sun drops to 1/4, water frozen, unpotted plants take frost\nPlants freeze quickly (fire/ice immune), Blover speeds thaw\nZombie speed -{}% on land, +{}% on ice"),
+			std::make_format_args(land, iceBonus));
+		break;
+	}
+	case Kind::Fog:
+		out.body = app.GetString("RELAY_WEATHER_FOG_TIP",
+			"Thick fog hides the right side, Plantern lights it up");
+		break;
+	default:
+		out.body = app.GetString("RELAY_WEATHER_CLEAR_TIP",
+			"Normal sun drops, no special weather effects");
+		break;
 	}
 	if (k != Kind::Clear)
 	{
-		const int onsetSec = ActiveGameConfig::WeatherOnsetDelaySecRace();
 		const int bloverSec = ActiveGameConfig::WeatherBloverClearDurationSec();
-		const std::string tmpl = Snow(k)
-			? app.GetString("RELAY_WEATHER_SNOW_BLOVER_TIP", "{}s opening clear / Blover clears {}s (no refresh, 2x thaw)")
-			: app.GetString("RELAY_WEATHER_ONSET_BLOVER_TIP", "{}s opening clear / Blover clears {}s (no refresh)");
-		out.detail = std::vformat(tmpl, std::make_format_args(onsetSec, bloverSec));
+		if (forSeedChooser)
+		{
+			const bool isScore = (app.mBoard && app.mBoard->IsRelayScoreMode()) ||
+				(app.mRelay && app.mRelay->GetRoom().gameMode == RelayClient::GameMode::Score);
+			const int effectiveOnset = onsetDelaySec >= 0 ? onsetDelaySec
+				: (isScore ? ActiveGameConfig::WeatherOnsetDelaySecScore()
+					: ActiveGameConfig::WeatherOnsetDelaySecRace());
+			if (effectiveOnset > 0)
+			{
+				out.footer = std::vformat(app.GetString("RELAY_WEATHER_PREVIEW_ONSET_HINT",
+					"Arrives {}s into battle; Blover clears for {}s"),
+					std::make_format_args(effectiveOnset, bloverSec));
+			}
+			else
+			{
+				out.footer = std::vformat(app.GetString("RELAY_WEATHER_BLOVER_HINT",
+					"Use Blover while active to clear for {}s"),
+					std::make_format_args(bloverSec));
+			}
+		}
+		else
+		{
+			out.footer = std::vformat(app.GetString("RELAY_WEATHER_BLOVER_HINT",
+				"Use Blover while active to clear for {}s"),
+				std::make_format_args(bloverSec));
+		}
 	}
 	return out;
 }
@@ -964,26 +1000,67 @@ void Badge(LawnApp& app, Graphics* g)
 	const auto r = BadgeRect(app);
 	const int idx = static_cast<int>(k);
 	const int cx = r.mX + r.mWidth / 2;
-	const Color bg(28, 34, 47, 224);
+	const Color bg(24, 31, 44, 238);
 	if (auto* icons = Art(app, "assets/ui/ui_weather_hud_icons.png"))
 		g->DrawImage(icons, Rect(cx - 26, r.mY, 52, 52), Rect(idx % 3 * 128, idx / 3 * 128, 128, 128));
 	BattleHud::DrawBeveledRect(g, r.mX, r.mY + 50, r.mWidth, 24, 4, bg);
-	PvzpDrawString(g, Name(app,k), cx, r.mY + 68, RelaySlateUi::HudFont(r.mWidth < 80 ? 10 : 13), Color(245,215,110), DS_ALIGN_CENTER);
+	_Font* badgeFont = r.mWidth < 80 ? RelaySlateUi::MicroBoldFont() : RelaySlateUi::BodyFont();
+	RelaySlateUi::DrawTextClipped(g, Name(app, k), badgeFont, Color(245, 215, 110, 255),
+		{r.mX + 2, r.mY + 50, std::max(1, r.mWidth - 4), 24}, DS_ALIGN_CENTER, true);
 	if (!render.expanded && (!app.mWidgetManager || !r.Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY))) return;
-	const auto rules = BuildRuleLines(app, k, frozen());
-	int lineCount = 1 + (rules.extra.empty() ? 0 : 1) + (rules.detail.empty() ? 0 : 1);
-	BattleHud::DrawBeveledRect(g, 220, 176, 560, 8 + lineCount * 24, 5, bg);
-	int lineY = 198;
-	PvzpDrawString(g, rules.primary, 500, lineY, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
-	if (!rules.extra.empty())
+
+	const auto rules = BuildRuleLines(app, k, frozen(), true);
+	_Font* titleFont = RelaySlateUi::CardTitleFont();
+	_Font* bodyFont = RelaySlateUi::BodyFont();
+	_Font* footerFont = RelaySlateUi::CompactFont();
+	constexpr int kPadX = 14;
+	constexpr int kPadY = 10;
+	constexpr int kTitleH = 22;
+	constexpr int kLineH = 20;
+	constexpr int kFooterGap = 5;
+	constexpr int kFooterH = 18;
+	const int maxCardW = 460;
+	const int maxTextW = maxCardW - kPadX * 2;
+	const auto bodyLines = RelaySlateUi::WrapUtf8Lines(rules.body, bodyFont, maxTextW, 6);
+	const auto footerLines = rules.footer.empty()
+		? std::vector<std::string>{}
+		: RelaySlateUi::WrapUtf8Lines(rules.footer, footerFont, maxTextW, 2);
+
+	int contentW = titleFont ? titleFont->StringWidth(rules.title) : static_cast<int>(rules.title.size()) * 8;
+	for (const auto& line : bodyLines)
+		contentW = std::max(contentW, bodyFont ? bodyFont->StringWidth(line) : static_cast<int>(line.size()) * 7);
+	for (const auto& line : footerLines)
+		contentW = std::max(contentW, footerFont ? footerFont->StringWidth(line) : static_cast<int>(line.size()) * 6);
+
+	const int cardW = std::clamp(contentW + kPadX * 2, 220, maxCardW);
+	const int cardH = kPadY + kTitleH + 7 + static_cast<int>(bodyLines.size()) * kLineH +
+		(footerLines.empty() ? 0 : (kFooterGap + static_cast<int>(footerLines.size()) * kFooterH)) + kPadY;
+	const int cardX = std::clamp(cx - cardW / 2, 10, BOARD_WIDTH - cardW - 10);
+	const int cardY = 176;
+
+	RelaySlateUi::DrawClosedBeveledBox(g, {cardX, cardY, cardW, cardH}, 2,
+		Color(22, 29, 42, 244), Color(245, 215, 110, 235), 1, true);
+	RelaySlateUi::DrawTextClipped(g, rules.title, titleFont, Color(245, 215, 110, 255),
+		{cardX + kPadX, cardY + kPadY, cardW - kPadX * 2, kTitleH}, DS_ALIGN_LEFT, true);
+	const int divY = cardY + kPadY + kTitleH + 3;
+	g->SetColor(Color(82, 98, 128, 190));
+	g->FillRect(cardX + kPadX, divY, std::max(1, cardW - kPadX * 2), 1);
+	int y = divY + 4;
+	for (const auto& line : bodyLines)
 	{
-		lineY += 24;
-		PvzpDrawString(g, rules.extra, 500, lineY, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
+		RelaySlateUi::DrawTextClipped(g, line, bodyFont, Color(238, 243, 250, 255),
+			{cardX + kPadX, y, cardW - kPadX * 2, kLineH}, DS_ALIGN_LEFT, true);
+		y += kLineH;
 	}
-	if (!rules.detail.empty())
+	if (!footerLines.empty())
 	{
-		lineY += 24;
-		PvzpDrawString(g, rules.detail, 500, lineY, RelaySlateUi::HudFont(12), Color(245,215,110), DS_ALIGN_CENTER);
+		y += kFooterGap;
+		for (const auto& line : footerLines)
+		{
+			RelaySlateUi::DrawTextClipped(g, line, footerFont, Color(166, 194, 214, 255),
+				{cardX + kPadX, y, cardW - kPadX * 2, kFooterH}, DS_ALIGN_LEFT, true);
+			y += kFooterH;
+		}
 	}
 }
 }
