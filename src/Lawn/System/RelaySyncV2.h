@@ -122,6 +122,31 @@ constexpr uint8_t FxKindBoardTransient = 11;
 // 2..4 row, 5..15 remaining 100 Hz ticks. Refreshed on every sample.
 constexpr uint8_t FxKindEgyptSandstorm = 12;
 
+// FxKindBoardTransient (11) u16 param sub-types (bits 0..2).
+// Old clients only handle param == 1 (IceBlast) and param == 2 (Shake) and silently skip any other param.
+constexpr uint16_t BoardTransientSubTypeMask = 0x0007u;
+constexpr uint16_t BoardTransientCcState = 3u;
+constexpr uint16_t BoardTransientCcPopupTrigger = 4u;
+constexpr uint16_t BoardTransientCcPopupBlocked = 5u;
+
+constexpr uint8_t BoardTransientCcModeWarning = 1u;
+constexpr uint8_t BoardTransientCcModeImmune = 2u;
+constexpr uint8_t BoardTransientCcModeBurstOnly = 3u;
+constexpr uint16_t BoardTransientCcBurstMaxTicks = 63u; // 6 bits (bits 5..10), holds TriggerBurstMaxTicks (28)
+
+constexpr uint16_t EncodeBoardTransientCcStateParam(uint8_t mode, int burstTicks) noexcept
+{
+	const uint16_t m = static_cast<uint16_t>(mode & 0x03u);
+	const uint16_t b = static_cast<uint16_t>(burstTicks < 0 ? 0 : (burstTicks > static_cast<int>(BoardTransientCcBurstMaxTicks) ? static_cast<int>(BoardTransientCcBurstMaxTicks) : burstTicks));
+	return static_cast<uint16_t>(BoardTransientCcState | (m << 3) | (b << 5));
+}
+
+constexpr void DecodeBoardTransientCcStateParam(uint16_t param, uint8_t& outMode, uint8_t& outBurstTicks) noexcept
+{
+	outMode = static_cast<uint8_t>((param >> 3) & 0x03u);
+	outBurstTicks = static_cast<uint8_t>((param >> 5) & 0x3Fu);
+}
+
 constexpr uint8_t GridKindPotatoScorch = 100;
 constexpr uint8_t GridKindElementMist = 101;
 constexpr uint8_t GridKindFriendlyIce = 102;

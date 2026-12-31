@@ -78,7 +78,7 @@ constexpr const int RENDER_GROUP_BOSS_BACK_LEG = Zombie::BossBackLegGroup;
 constexpr const int RENDER_GROUP_BOSS_FRONT_LEG = Zombie::BossFrontLegGroup;
 constexpr const int RENDER_GROUP_BOSS_BACK_ARM = Zombie::BossBackArmGroup;
 constexpr const int RENDER_GROUP_BOSS_FIREBALL_ADDITIVE = Zombie::BossFireballAdditiveGroup;
-constexpr const int RENDER_GROUP_BOSS_FIREBALL_TOP = 8;
+constexpr const int RENDER_GROUP_BOSS_FIREBALL_TOP = Zombie::BossFireballTopGroup;
 constexpr const int ZOMBIE_LIMP_SPEED_FACTOR = 2;
 constexpr const int POGO_BOUNCE_TIME = 80;
 constexpr const int DOLPHIN_JUMP_TIME = 120;
@@ -8898,11 +8898,9 @@ void Zombie::GetBodyDrawColors(Color& aColorOverride, Color& aExtraAdditiveColor
 	}
 	if (ZombieCcImmunitySideTable::IsImmune(*this) && !IsDeadOrDying() && mBoard)
 	{
-		const float aWave = 0.5f + 0.5f * std::sin(static_cast<float>(mBoard->mMainCounter % 36000u) * 0.06f);
-		const int aR = static_cast<int>(std::lround(72.0f + 56.0f * aWave));
-		const int aG = static_cast<int>(std::lround(56.0f + 46.0f * aWave));
-		const int aB = static_cast<int>(std::lround(16.0f + 32.0f * aWave));
-		aExtraAdditiveColor = ColorAdd(Color(aR, aG, aB, aFadeAlpha), aExtraAdditiveColor);
+		aExtraAdditiveColor = ColorAdd(
+			ZombieCcImmunitySideTable::ComputeImmuneBodyGlow(static_cast<uint32_t>(mBoard->mMainCounter), aFadeAlpha),
+			aExtraAdditiveColor);
 		aEnableExtraAdditiveDraw = true;
 	}
 	if (mJustGotShotCounter > 0 && !IsBobsledTeamWithSled())

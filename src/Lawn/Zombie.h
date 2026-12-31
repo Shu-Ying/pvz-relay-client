@@ -756,6 +756,7 @@ public:
 	static constexpr int            BossFrontLegGroup = 5;
 	static constexpr int            BossBackArmGroup = 6;
 	static constexpr int            BossFireballAdditiveGroup = 7;
+	static constexpr int            BossFireballTopGroup = 8;
 	void                            DrawBossFireBall(Graphics* g);
 	void                            UpdateZombiePeaHead();
 	void                            UpdateZombieJalapenoHead();

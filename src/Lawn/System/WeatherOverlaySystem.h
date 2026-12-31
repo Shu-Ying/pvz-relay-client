@@ -1,5 +1,6 @@
 #pragma once
 #include "ConstEnums.h"
+#include "misc/Rect.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -362,8 +363,9 @@ constexpr bool LiveWater(const SurfaceGrid& grid, int col, int row)
 void Surface(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth, const SurfaceGrid& grid,
 	const TransitionVisual& visual = {});
 void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0,
-	const TransitionVisual& visual = {});
+	const TransitionVisual& visual = {}, float subTick = 0.0f);
 void Dome(LawnApp& app, Sexy::Graphics* g, int x, int y, int phase);
+Sexy::Rect BadgeRect(LawnApp& app);
 void Badge(LawnApp& app, Sexy::Graphics* g);
 bool Click(LawnApp& app, int x, int y);
 struct RuleLines

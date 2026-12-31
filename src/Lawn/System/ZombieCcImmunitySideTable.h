@@ -7,10 +7,12 @@
 #include <span>
 
 class Board;
+class LawnApp;
 class Zombie;
 
 namespace Sexy
 {
+class Color;
 class Graphics;
 }
 
@@ -30,6 +32,25 @@ struct State
 	int32_t popupCooldownTicks = 0;
 	int32_t triggerBurstTicks = 0;
 	int32_t scaledPlantStunTicks = 0;
+};
+
+struct VisualState
+{
+	float immuneTicks = 0.0f;
+	float immuneDurationTicks = 0.0f;
+	float triggerBurstTicks = 0.0f;
+	float warningRatio = 0.0f;
+	bool activeImmune = false;
+	bool warning = false;
+};
+
+struct PopupVisual
+{
+	float x = 0.0f;
+	float y = 0.0f;
+	float ageTicks = 0.0f;
+	float maxTicks = 70.0f;
+	bool isTrigger = false;
 };
 
 struct Popup
@@ -74,6 +95,12 @@ size_t TotalEntryCount();
 bool HasBoardVisuals(const Board* board);
 bool IsPopupOccluded(const Popup& pop, Board& board, int darkAlpha,
 	std::span<const LawnEnvironment::LightSource> lights);
+Sexy::Color ComputeImmuneBodyGlow(uint32_t boardTick, int fadeAlpha = 255) noexcept;
+void DrawOverlayVisual(Sexy::Graphics* g, const VisualState& state,
+	int shieldCenterX, int shieldCenterY,
+	float burstCenterX, float burstCenterY,
+	uint32_t boardTick, bool reducedEffects);
+void DrawPopupVisual(Sexy::Graphics* g, LawnApp& app, const PopupVisual& pop);
 void DrawZombieOverlay(Sexy::Graphics* g, const Zombie& z,
 	int shieldCenterX, int shieldCenterY,
 	float burstCenterX, float burstCenterY,

@@ -830,10 +830,21 @@ void TestSnowIntegrationAndHudPopupOcclusion(LawnApp& app)
 	std::vector<LawnEnvironment::LightSource> nearLight{{680, 280, 320}};
 	CHECK(!ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, 255, nearLight));
 
-	// Fog occlusion check
+	// Fog occlusion check (account for 40s weather onset buffer introduced by unified weather phase)
 	app.mAugmentTest.stage = AugmentTestStage::Standard;
 	Weather::Cycle(tb.board); // HeavySnow -> Fog
 	CHECK(tb.board.StageHasFog());
+	if (Weather::IsFogSuppressed(tb.board))
+	{
+		tb.board.mFogOffset = 0.0f;
+		for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
+			for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)
+				tb.board.mGridCelFog[c][r] = 255;
+		CHECK(!ZombieCcImmunitySideTable::IsPopupOccluded(pop, tb.board, -1, noLights));
+		for (int tick = 0; tick < 4500 && Weather::IsFogSuppressed(tb.board); ++tick)
+			Weather::Tick(tb.board, true, false, false);
+	}
+	CHECK(!Weather::IsFogSuppressed(tb.board));
 	tb.board.mFogOffset = 0.0f;
 	for (int c = 4; c < MAX_GRID_SIZE_X; ++c)
 		for (int r = 0; r <= MAX_GRID_SIZE_Y; ++r)

@@ -1202,7 +1202,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		mApp->PlaySpectatorBattleSample(SOUND_READYSETPLANT);
 	}
 
-	if (!readySetPlant && ShowTransmutation(now, phase))
+	const bool transmutationShowing = !readySetPlant && ShowTransmutation(now, phase);
+	if (transmutationShowing)
 	{
 		const int ticks = static_cast<int>(std::min<uint64_t>((now - mTransmutationStartedAt) / 10,
 			SeedChooserScreen::TransmutationAnimationTicks));
@@ -1226,6 +1227,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		const auto* profile = mApp->CoopPaymentProfile();
 		const bool pendingPayment = profile && profile->PendingCoopRefresh(room.id);
 		CoopHudView::DrawPerkVoteOverlay(*mApp, g, *hud, true, hoverX, hoverY, profile != nullptr, pendingPayment);
+		mWeatherBadgeVisible = !mMenuOpen && !Chat::IsOpen();
+		if (mWeatherBadgeVisible) Weather::Badge(*mApp, g);
 	}
 	else if (!introShowing && !readySetPlant && phase == RelayCoop::Phase::Draft && hud && !hud->plantOptions.empty())
 	{
@@ -1236,6 +1239,8 @@ void CoopStageWidget::Draw(Graphics* g)
 		const bool pendingPayment = profile && profile->PendingCoopRefresh(room.id);
 		CoopHudView::DrawPlantDraft(*mApp, g, *hud, cards, hud->plantRound, hud->plantRounds, hoverX, hoverY,
 			profile != nullptr, pendingPayment);
+		mWeatherBadgeVisible = !mMenuOpen && !Chat::IsOpen();
+		if (mWeatherBadgeVisible) Weather::Badge(*mApp, g);
 	}
 	else if (hud && !defeatPending && !defeat && (phase == RelayCoop::Phase::Playing || phase == RelayCoop::Phase::Intro ||
 		phase == RelayCoop::Phase::Settling || phase == RelayCoop::Phase::Transition))
@@ -1363,7 +1368,7 @@ void CoopStageWidget::Draw(Graphics* g)
 	LawnWeatherHud::UpdateAndDrawCoopBadge(*this, *mApp, g,
 		false, coopSpecHere, mWeatherBadgeVisible || phase == RelayCoop::Phase::Choosing || phase == RelayCoop::Phase::Draft,
 		mMenuOpen, mRelayAugmentPage, introShowing, waitingForBattleFrame,
-		ShowTransmutation(now, phase), ShowEnemyHexVote(phase), holdingCoopAction,
+		transmutationShowing, ShowEnemyHexVote(phase), holdingCoopAction,
 		Rect(), Rect(),
 		coopSpecHere ? CoopSpectatorGiftButtonRect(*mApp) : Rect(),
 		coopSpecHere ? SpectateWatchingBarRect(*mApp) : Rect());

@@ -972,10 +972,12 @@ static Image* Art(LawnApp& app, const char* path)
 	}
 	return it->second.get();
 }
-static Rect BadgeRect(LawnApp& app)
+Rect BadgeRect(LawnApp& app)
 {
 	// Draft cards occupy the middle 664 pixels. Keep their hit regions unobstructed.
-	if (app.mSeedChooserScreen && app.mSeedChooserScreen->IsRelayDraftOpen())
+	const bool p1Draft = app.mSeedChooserScreen && app.mSeedChooserScreen->IsRelayDraftOpen();
+	const bool p2Draft = app.mCoopStageWidget && app.mRelay && app.mRelay->CoopPhase() == RelayCoop::Phase::Draft;
+	if (p1Draft || p2Draft)
 		return Rect(4, 182, 62, 74);
 	return Rect(478, 98, 94, 74);
 }
@@ -1146,7 +1148,7 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 			Rect(frame.x, frame.y, frame.w, frame.h));
 	}
 }
-void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const TransitionVisual& visual)
+void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const TransitionVisual& visual, float subTick)
 {
 	const float density = std::clamp(visual.density, 0.0f, 1.0f);
 	if (!g || !Precipitation(k) || density <= 0.005f) return;
@@ -1173,6 +1175,7 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Transiti
 	const int count = visual.sweepingOut
 		? fullCount
 		: std::clamp(static_cast<int>(std::lround(static_cast<float>(fullCount) * density)), 1, fullCount);
+	const float clampedSub = std::clamp(subTick, 0.0f, 1.0f);
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	draw.SetFastStretch(false);
@@ -1183,14 +1186,16 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Transiti
 	const float sweepCurve = p * p;
 	for (int i = 0; i < count; ++i)
 	{
-		const int elapsed = i * 173 + phase * (7 + i % 4);
-		int y = elapsed % 640 - 30;
+		const int speed = 7 + i % 4;
+		const float elapsedF = static_cast<float>(i * 173 + phase * speed) + clampedSub * static_cast<float>(speed);
+		const int elapsed = static_cast<int>(std::floor(elapsedF));
+		int y = static_cast<int>(std::floor(std::fmod(elapsedF, 640.0f))) - 30;
 		int x = clipLeft + (i * 307 + clipWidth + 40 - y / 5) % clipWidth;
 		const int baseAlpha = 95 + i % 76;
 		const int alpha = static_cast<int>(std::lround(static_cast<float>(baseAlpha) * density));
 		if (alpha <= 2) continue;
 		const Color streakCol(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, alpha);
-		const unsigned cycle = elapsed / 640;
+		const unsigned cycle = static_cast<unsigned>(std::max(0, elapsed) / 640);
 		const auto& frame = Streaks[((i + 161u * cycle) * 2654435769u) >> 30];
 		const int length = 24 + (i * 7) % 15;
 		const int width = (length * frame.w + frame.h / 2) / frame.h;

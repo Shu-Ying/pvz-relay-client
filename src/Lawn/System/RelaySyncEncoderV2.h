@@ -223,6 +223,7 @@ void TapNativeParticleSpawn(const Board& board, uint32_t particleSysId, Particle
 	float x, float y, int renderOrder);
 void TapBoardIceBlast(const Board& board, float x, float y);
 void TapBoardShake(const Board& board, int dx, int dy);
+void TapCcImmunityPopup(const Board& board, uint32_t zombieDataId, float x, float y, bool isTrigger);
 void TapLightningArc(const Board& board, float x1, float y1, float x2, float y2,
 	uint8_t r, uint8_t g, uint8_t b, int maxTicks, int reedChain);
 void TapPlantAnimRestart(const Board& board, uint32_t plantDataId);
@@ -421,6 +422,7 @@ private:
 	EnvHudSection mEnvShadow{};
 	bool mHasEnvShadow = false;
 	bool mHadCustomSprites = false;
+	bool mHadCcStates = false;
 	std::optional<uint8_t> mMowerMaskShadow;
 	CoopExtSection mCoopShadow{};
 	bool mHasCoopShadow = false;

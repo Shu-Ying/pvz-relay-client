@@ -53,6 +53,7 @@ public:
 	float CoastMs() const { return mCoastMs; }
 	float CurrentRate() const { return mCurrentRate; }
 	double TargetDelayMs() const { return mTargetDelayMs; }
+	double EwmaIntervalMs() const { return mEwmaIntervalMs; }
 	bool HasClock() const { return mInitialized; }
 
 private:
@@ -209,7 +210,20 @@ struct ReplicaGridItem
 	uint8_t kind = 0, row = 0, col = 0;
 	uint16_t hp = 0, aux = 0;
 	uint32_t sinkStartTick = 0;
+	uint32_t authTick = 0;
 };
+
+struct ReplicaVaseDropEval
+{
+	float smoothCounter = 0.0f;
+	float altitude = 0.0f;
+	bool descending = false;
+	float animTime = 0.0f;
+};
+ReplicaVaseDropEval ComputeReplicaVaseDropVisual(uint16_t hp, uint32_t authTick, double renderTickF, int carrierFrameCount) noexcept;
+float ComputeSpritePhase(const CustomSpriteEntry& sprite, float frameValue, int frameStart, int frameCount) noexcept;
+float InterpolateSpriteFrameValue(float prevFrame, float targetFrame, float lerp, uint8_t flags) noexcept;
+std::pair<float, float> ComputeReplicaBossBackArmOffset(uint8_t zombiePhase, int bossPhase, int actionRow, int actionCol) noexcept;
 
 struct TransientEffect
 {
@@ -227,6 +241,25 @@ struct ReplicaAudioCue
 {
 	uint32_t eventId = 0;
 	uint8_t soundId = 0;
+};
+
+struct ReplicaCcState
+{
+	uint8_t mode = 0; // BoardTransientCcModeWarning / Immune / BurstOnly
+	float immuneTicks = 0.0f;
+	float immuneDurationTicks = 0.0f;
+	float triggerBurstTicks = 0.0f;
+	float warningRatio = 0.0f;
+};
+
+struct ReplicaCcPopup
+{
+	uint16_t zombieId = 0;
+	float x = 0.0f;
+	float y = 0.0f;
+	float ageTicks = 0.0f;
+	float maxTicks = 70.0f;
+	bool isTrigger = false;
 };
 
 struct ReplicaStats
@@ -355,6 +388,8 @@ public:
 	uint16_t EpochId() const { return mEpochId; }
 	uint32_t LastSeq() const { return mLastSeq; }
 	uint32_t LastBoardTick() const { return mLastBoardTick; }
+	double SmoothRenderTickF() const { return mClock.HasClock() ? std::max(0.0, mClock.RenderTick()) : static_cast<double>(mLastBoardTick); }
+	uint32_t SmoothRenderTick() const { return static_cast<uint32_t>(std::floor(SmoothRenderTickF())); }
 	uint64_t LastFrameReceivedMs() const { return mLastFrameReceivedMs; }
 	BackgroundType SceneBackground() const;
 	std::optional<WeatherOverlaySystem::Kind> SyncedWeather() const;
@@ -373,6 +408,8 @@ public:
 	const std::unordered_map<uint16_t, ReplicaLoot>& Loot() const { return mLoot; }
 	const std::unordered_map<uint16_t, ReplicaGridItem>& GridItems() const { return mGridItems; }
 	const std::vector<TransientEffect>& Effects() const { return mEffects; }
+	const std::unordered_map<uint16_t, ReplicaCcState>& CcStates() const { return mCcStates; }
+	const std::vector<ReplicaCcPopup>& CcPopups() const { return mCcPopups; }
 
 	// Read-only particle & board-transient diagnostics (for automated Parity tests).
 	size_t ActiveReplicaParticleCount() const;
@@ -470,6 +507,8 @@ private:
 	std::unordered_map<uint16_t, ReplicaLoot> mLoot;
 	std::unordered_map<uint16_t, ReplicaGridItem> mGridItems;
 	std::vector<TransientEffect> mEffects;
+	std::unordered_map<uint16_t, ReplicaCcState> mCcStates;
+	std::vector<ReplicaCcPopup> mCcPopups;
 	std::vector<ReplicaAudioCue> mAudioQueue;
 
 	// LAN UDP 4-frame micro-reorder buffer keyed by frame_seq

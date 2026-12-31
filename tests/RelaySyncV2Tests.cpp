@@ -9391,6 +9391,7 @@ int main(int argc, char** argv)
 			b.mChallenge.reset();
 		}
 
+		testApp.mEffectSystem.reset();
 		testApp.mPlayerInfo = nullptr;
 		std::puts("ScorePrepWaitingPlantsReadyOnStart passed");
 	}
@@ -10245,10 +10246,311 @@ int main(int argc, char** argv)
 		Sexy::FONT_CONTINUUMBOLD14 = oldAFont;
 		std::puts("DialogFlickerAndDragResetRegressions passed");
 	}
+	{
+		// Commit 1 regression: unified smoothTick freezes cleanly after pause coast,
+		// and GRIDITEM_VASE_DROP interpolates altitude + anim_drop smoothly without new snapshots.
+		ReplicaWorld rw;
+		rw.Reset(0, true);
+		auto ingestFrame = [&](uint32_t seq, uint32_t tick, uint64_t nowMs, bool isIFrame, uint16_t vaseHp) {
+			SyncFramePayloadV2 pl{};
+			pl.env_hud.emplace();
+			pl.env_hud->terrain.emplace();
+			pl.env_hud->terrain->bg_type = BACKGROUND_1_DAY;
+			pl.env_hud->terrain->weather_kind = WeatherSnowDetails;
+			pl.env_hud->terrain->snow_phase = static_cast<uint16_t>(tick % 36000u);
+			pl.env_hud->terrain->snow_fade = 30;
+			pl.env_hud->terrain->snow_slide_columns = static_cast<uint16_t>(static_cast<unsigned>(WeatherOverlaySystem::Kind::Rain) << 9);
+			pl.grid_and_fx.emplace();
+			pl.grid_and_fx->grid_ops.push_back(GridOp{0, 77, static_cast<uint8_t>(GRIDITEM_VASE_DROP), 2, 4, vaseHp, GRIDITEM_STATE_SCARY_POT_QUESTION});
+			std::vector<uint8_t> wire;
+			CHECK(EncodeSingleFrame(isIFrame, false, 0, 0, 1, seq, isIFrame ? 0 : (seq - 1), tick, pl, wire) == DecodeError::Ok);
+			CHECK(rw.IngestWirePacket(wire, nowMs, true));
+		};
+
+		ingestFrame(1, 100, 1000, true, 1000 - 40);  // counter = -40 (descending)
+		ingestFrame(2, 103, 1030, false, 1000 - 37); // counter = -37 at tick 103
+		const auto it = rw.GridItems().find(77);
+		CHECK(it != rw.GridItems().end() && it->second.authTick == 103);
+
+		// Advance twice without any new network snapshots (e.g. 2 display frames @ 120Hz).
+		rw.StepSimulation(0.01f, 1040);
+		const double t1 = rw.SmoothRenderTickF();
+		const auto eval1 = ComputeReplicaVaseDropVisual(it->second.hp, it->second.authTick, t1, 20);
+		rw.StepSimulation(0.01f, 1050);
+		const double t2 = rw.SmoothRenderTickF();
+		const auto eval2 = ComputeReplicaVaseDropVisual(it->second.hp, it->second.authTick, t2, 20);
+		CHECK(t2 > t1 + 0.5);
+		CHECK(eval1.descending && eval2.descending);
+		CHECK(eval2.altitude < eval1.altitude);
+		CHECK(eval1.animTime < 0.999f && eval2.animTime != eval1.animTime);
+
+		// Pause / packet stall > 150ms: smoothTick must freeze cleanly without drifting away.
+		for (int i = 0; i < 30; ++i)
+			rw.StepSimulation(0.016f, 1060 + static_cast<uint64_t>(i) * 16);
+		const double frozen1 = rw.SmoothRenderTickF();
+		CHECK(rw.Clock().CurrentRate() == 0.0f);
+		for (int i = 0; i < 10; ++i)
+			rw.StepSimulation(0.016f, 1600 + static_cast<uint64_t>(i) * 16);
+		const double frozen2 = rw.SmoothRenderTickF();
+		CHECK(std::abs(frozen2 - frozen1) < 1e-6);
+		std::puts("SmoothClockAndVaseDropParity passed");
+	}
+	{
+		// Commit 2 regression: Zomboss sub-clip animation (mFrameStart=120, mFrameCount=30, mAnimTime=0.25)
+		// must not clamp to 1.0f, advances across StepSimulation (even if ZombieShocked), RV back-arm offset matches 1P,
+		// and looping fireball wraparound 950 -> 50 advances forward through 1000/0 without backward flash.
+		ReplicaWorld rw;
+		rw.Reset(0, true);
+		SyncFramePayloadV2 pl{};
+		pl.env_hud.emplace();
+		pl.env_hud->terrain.emplace();
+		pl.env_hud->terrain->bg_type = BACKGROUND_6_BOSS;
+		pl.env_hud->boss.emplace();
+		pl.env_hud->boss->boss_hp = 20000;
+		pl.env_hud->boss->boss_max_hp = 40000;
+		pl.env_hud->boss->action_kind = 5;
+		pl.env_hud->boss->action_row = 2;
+		pl.env_hud->boss->action_col = 4;
+		pl.zombies.emplace();
+		RelaySyncV2::ZombieSpawn zs{};
+		zs.zombie_id = 1;
+		zs.kind = ZOMBIE_BOSS;
+		zs.row = 2;
+		zs.x_q4 = 0;
+		zs.y_q4 = 0;
+		zs.state_flags = ZombieShocked; // verify Shock hard-CC does not freeze Boss animation
+		zs.zombie_phase = PHASE_BOSS_DROP_RV;
+		zs.body_hp = 20000;
+		zs.body_max_hp = 40000;
+		zs.clip.start = 120;
+		zs.clip.count = 30;
+		zs.clip.rate_q8 = static_cast<int16_t>(16 * 256); // 16 fps
+		zs.clip.phase = static_cast<uint8_t>(std::lround(0.25f * 255.0f));
+		zs.clip.loop = REANIM_PLAY_ONCE_AND_HOLD;
+		pl.zombies->spawns.push_back(zs);
+		pl.custom_sprites.emplace();
+		pl.custom_sprites->entries.push_back(CustomSpriteEntry{
+			10, REANIM_BOSS, 0, 0, 256, 256, 255,
+			static_cast<uint8_t>(SpriteBossPose | SpriteAbsoluteFrame),
+			static_cast<uint16_t>(120 + 7) // absolute frame ~127
+		});
+		std::vector<uint8_t> wire;
+		CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 200, pl, wire) == DecodeError::Ok);
+		CHECK(rw.IngestWirePacket(wire, 2000, true));
+
+		const auto zit = rw.Zombies().find(1);
+		CHECK(zit != rw.Zombies().end());
+		const float p0 = zit->second.animation.phase;
+		CHECK(p0 > 0.20f && p0 < 0.30f);
+
+		// SpritePhase must subtract mFrameStart for absolute-frame sub-clips instead of clamping to 1.0f.
+		const auto ds = rw.BuildDrawSet();
+		CHECK(ds.boss != nullptr && ds.bossPose != nullptr);
+		const float spPhase = ComputeSpritePhase(*ds.bossPose, static_cast<float>(ds.bossPose->frame_idx), 120, 30);
+		CHECK(spPhase > 0.20f && spPhase < 0.30f);
+
+		// StepSimulation advances Boss animation smoothly even under ZombieShocked.
+		rw.StepSimulation(0.05f, 2050);
+		const float p1 = rw.Zombies().at(1).animation.phase;
+		CHECK(p1 > p0 + 0.01f && p1 < 0.99f);
+
+		// RV & Bungee back-arm offsets match native Zombie::DrawBossBackArm.
+		const auto [rvX, rvY] = ComputeReplicaBossBackArmOffset(PHASE_BOSS_DROP_RV, 2, 2, 4);
+		CHECK(std::abs(rvX - 320.0f) < 1e-4f && std::abs(rvY - 5.0f) < 1e-4f);
+		const auto [bunX, bunY] = ComputeReplicaBossBackArmOffset(PHASE_BOSS_BUNGEES_DROP, 2, 3, 5);
+		CHECK(std::abs(bunX - (5.0f * 80.0f - 23.0f)) < 1e-4f && std::abs(bunY) < 1e-4f);
+
+		// Fireball looping normalized frame wraparound 950 -> 50 advances monotonically forward (never backward through 500).
+		const float wrapQuarter = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.25f, 0);
+		const float wrapMid = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.50f, 0);
+		const float wrapThreeQuarter = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.75f, 0);
+		CHECK(std::abs(wrapQuarter - 975.0f) < 1e-3f);
+		CHECK(wrapMid < 1.0f || wrapMid > 999.0f); // wraps at 1000/0
+		CHECK(std::abs(wrapThreeQuarter - 25.0f) < 1e-3f);
+		std::puts("ZombossAnimBackArmAndFireballWrapParity passed");
+	}
+	{
+		// Commit 3 regression: Zombie CC immunity full pipeline (70% warning -> active immunity + trigger popup ->
+		// blocked popup -> stateOnlySilent catchup preserves shield without replaying popups -> charm clears shield).
+		static_assert(sizeof(FxEvent::param) == 2);
+		const uint16_t packed = EncodeBoardTransientCcStateParam(BoardTransientCcModeImmune, ZombieCcImmunitySideTable::State::TriggerBurstMaxTicks);
+		CHECK(packed != BoardTransientIceBlast && packed != BoardTransientShake);
+		CHECK((packed & BoardTransientSubTypeMask) == BoardTransientCcState);
+		uint8_t decMode = 0, decBurst = 0;
+		DecodeBoardTransientCcStateParam(packed, decMode, decBurst);
+		CHECK(decMode == BoardTransientCcModeImmune && decBurst == ZombieCcImmunitySideTable::State::TriggerBurstMaxTicks);
+
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& testApp = *localApp;
+		gLawnApp = &testApp;
+		Sexy::Image ccSeedBank{};
+		Sexy::IMAGE_SEEDBANK = &ccSeedBank;
+		PlayerInfo ccPlayer{};
+		testApp.mPlayerInfo = &ccPlayer;
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mGameScene = SCENE_PLAYING;
+		testApp.mAugmentTestActive = true;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+		{
+			ScopedTestParticleDefs ccParticles;
+			ScopedTestReanimDefs ccReanims;
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			auto& f = *fPtr;
+			testApp.mBoard = &f.board;
+			f.board.mPaused = false;
+			f.board.mBackground = BackgroundType::BACKGROUND_1_DAY;
+			if (f.board.mChallenge)
+				f.board.mChallenge->mBoard = &f.board;
+
+			auto& z = *f.board.mZombies.DataArrayAlloc();
+			z.mBoard = &f.board;
+			z.mApp = &testApp;
+			z.mZombieType = ZOMBIE_NORMAL;
+			z.mZombiePhase = PHASE_ZOMBIE_NORMAL;
+			z.mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			z.mRow = 2;
+			z.mPosX = 420.0f;
+			z.mPosY = 250.0f;
+			z.mX = 420;
+			z.mY = 250;
+			z.mWidth = 100;
+			z.mHeight = 115;
+			z.mZombieRect = Sexy::Rect(36, 0, 42, 115);
+			z.mHasHead = z.mHasArm = true;
+			z.mDead = false;
+			z.mVisible = true;
+			z.mFromWave = 1;
+			z.mZombieFade = -1;
+			z.mScaleZombie = 1.0f;
+			z.mBodyHealth = z.mBodyMaxHealth = 500;
+			z.mBodyReanimID = z.mMoweredReanimID = ReanimationID::REANIMATIONID_NULL;
+			z.mAttachmentID = AttachmentID::ATTACHMENTID_NULL;
+			z.mMindControlled = false;
+
+			RelaySyncEncoderV2 enc;
+			enc.Configure(0, true, 1, 60);
+			enc.ResetForNewEpoch(&f.board);
+			SetSyncV2CaptureActive(true);
+
+			ReplicaWorld rw;
+			rw.Reset(0, true);
+			auto stepSample = [&](uint32_t tick, uint64_t nowMs, uint32_t catchupTarget = 0) {
+				RelaySyncHeaderV2 hdr{};
+				SyncFramePayloadV2 pl{};
+				uint64_t capUs = 0;
+				CHECK(enc.CaptureSample(f.board, tick, true, hdr, pl, capUs));
+				std::vector<uint8_t> wire;
+				CHECK(EncodeSingleFrame(hdr.IsIFrame(), false, hdr.FxTier(), hdr.SeatIndex(),
+					hdr.epoch_id, hdr.frame_seq, hdr.base_seq, tick, pl, wire) == DecodeError::Ok);
+				CHECK(rw.IngestWirePacket(wire, nowMs, true, catchupTarget));
+			};
+
+			// 1) 70%+ accumulation warning ring
+			const auto cfg = ActiveGameConfig::ZombieCcImmunity();
+			const int warnTicks = static_cast<int>(std::ceil(cfg.normalTriggerSec * (cfg.warningThresholdRatio + 0.10) * 100.0));
+			z.mButteredCounter = warnTicks + 200;
+			for (int i = 0; i < warnTicks; ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(!ZombieCcImmunitySideTable::IsImmune(z));
+			stepSample(100, 1000);
+			CHECK(rw.CcStates().size() == 1);
+			const uint16_t zNetId = rw.CcStates().begin()->first;
+			CHECK(rw.CcStates().at(zNetId).mode == BoardTransientCcModeWarning);
+			CHECK(rw.CcStates().at(zNetId).warningRatio >= static_cast<float>(cfg.warningThresholdRatio));
+
+			// 2) Push to trigger immunity + "霸体" trigger popup
+			for (int i = 0; i < 400 && !ZombieCcImmunitySideTable::IsImmune(z); ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(ZombieCcImmunitySideTable::IsImmune(z));
+			stepSample(105, 1050);
+			CHECK(rw.CcStates().contains(zNetId));
+			CHECK(rw.CcStates().at(zNetId).mode == BoardTransientCcModeImmune);
+			CHECK(rw.CcStates().at(zNetId).immuneTicks > 0.0f);
+			CHECK(rw.CcStates().at(zNetId).triggerBurstTicks > 0.0f);
+			CHECK(!rw.CcPopups().empty() && rw.CcPopups().back().isTrigger);
+
+			// 3) Hard-CC blocked after 0.9s popup throttle -> "免疫" blocked popup
+			for (int i = 0; i < 100; ++i)
+			{
+				++z.mZombieAge;
+				ZombieCcImmunitySideTable::TickZombie(z);
+			}
+			CHECK(ZombieCcImmunitySideTable::TryBlockHardCc(z));
+			const size_t prevPopupCount = rw.CcPopups().size();
+			stepSample(110, 1100);
+			CHECK(rw.CcPopups().size() == prevPopupCount + 1);
+			CHECK(!rw.CcPopups().back().isTrigger);
+
+			// 4) stateOnlySilent catchup: active shield preserved, historical popup NOT replayed
+			{
+				RelaySyncEncoderV2 catchupEnc;
+				catchupEnc.Configure(0, true, 1, 60);
+				catchupEnc.ResetForNewEpoch(&f.board);
+				ReplicaWorld catchupRw;
+				catchupRw.Reset(0, true);
+				for (int i = 0; i < 100; ++i)
+				{
+					++z.mZombieAge;
+					ZombieCcImmunitySideTable::TickZombie(z);
+				}
+				CHECK(ZombieCcImmunitySideTable::TryBlockHardCc(z));
+				RelaySyncHeaderV2 hdr{};
+				SyncFramePayloadV2 pl{};
+				uint64_t capUs = 0;
+				CHECK(catchupEnc.CaptureSample(f.board, 115, true, hdr, pl, capUs));
+				std::vector<uint8_t> wire;
+				CHECK(EncodeSingleFrame(hdr.IsIFrame(), false, hdr.FxTier(), hdr.SeatIndex(),
+					hdr.epoch_id, hdr.frame_seq, hdr.base_seq, 115, pl, wire) == DecodeError::Ok);
+				CHECK(catchupRw.IngestWirePacket(wire, 1150, true, 500)); // catchupTarget 500 > 115 => stateOnlySilent
+				CHECK(catchupRw.CcStates().size() == 1);
+				CHECK(catchupRw.CcStates().begin()->second.mode == BoardTransientCcModeImmune);
+				CHECK(catchupRw.CcPopups().empty());
+			}
+
+			// 5) Charming zombie immediately clears CC shield on replica P-frame (no stale shield after Hypno-shroom)
+			z.mMindControlled = true;
+			stepSample(120, 1200);
+			CHECK(rw.CcStates().empty());
+
+			SetSyncV2CaptureActive(false);
+			ZombieCcImmunitySideTable::ClearBoard(&f.board);
+			f.board.mZombies.DataArrayFreeAll();
+			testApp.mBoard = nullptr;
+			fPtr.reset();
+			testApp.mEffectSystem.reset();
+		}
+		testApp.mPlayerInfo = nullptr;
+		Sexy::IMAGE_SEEDBANK = nullptr;
+		localApp.reset();
+		gLawnApp = nullptr;
+		std::puts("ZombieCcImmunitySyncV2Parity passed");
+	}
+	{
+		// Commit 4 regression: 2P LawnWeatherHud (4:3 & 16:9 + notch safe insets, Clear & Rain/HeavySnow,
+		// Intro->Playing pre-anchor fallback, paused >1s visibility) & 2P Phase::Draft BadgeRect docking.
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& weatherApp = *localApp;
+		gLawnApp = &weatherApp;
+		weatherApp.mWidgetManager = std::make_unique<Sexy::WidgetManager>(&weatherApp);
+		std::string err;
+		if (!RelayClient::RunCoopWeatherHudSelfTest(weatherApp, err))
+		{
+			std::fprintf(stderr, "RunCoopWeatherHudSelfTest failed: %s\n", err.c_str());
+			std::exit(1);
+		}
+		localApp.reset();
+		gLawnApp = nullptr;
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-
 	// Weather Onset / Blover SyncV2 round-trip & replica phase/animation regression.
 	{
 		ReplicaWorld rep;
@@ -10374,5 +10676,5 @@ int main(int argc, char** argv)
 		}
 		std::puts("WeatherOnsetBloverSyncV2Regressions passed");
 	}
-	std::puts("RelaySync v2: 55 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 59 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }
