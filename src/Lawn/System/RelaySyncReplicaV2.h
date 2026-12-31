@@ -53,6 +53,7 @@ public:
 	float CoastMs() const { return mCoastMs; }
 	float CurrentRate() const { return mCurrentRate; }
 	double TargetDelayMs() const { return mTargetDelayMs; }
+	double EwmaIntervalMs() const { return mEwmaIntervalMs; }
 	bool HasClock() const { return mInitialized; }
 
 private:
@@ -209,7 +210,17 @@ struct ReplicaGridItem
 	uint8_t kind = 0, row = 0, col = 0;
 	uint16_t hp = 0, aux = 0;
 	uint32_t sinkStartTick = 0;
+	uint32_t authTick = 0;
 };
+
+struct ReplicaVaseDropEval
+{
+	float smoothCounter = 0.0f;
+	float altitude = 0.0f;
+	bool descending = false;
+	float animTime = 0.0f;
+};
+ReplicaVaseDropEval ComputeReplicaVaseDropVisual(uint16_t hp, uint32_t authTick, double renderTickF, int carrierFrameCount) noexcept;
 
 struct TransientEffect
 {
@@ -355,6 +366,8 @@ public:
 	uint16_t EpochId() const { return mEpochId; }
 	uint32_t LastSeq() const { return mLastSeq; }
 	uint32_t LastBoardTick() const { return mLastBoardTick; }
+	double SmoothRenderTickF() const { return mClock.HasClock() ? std::max(0.0, mClock.RenderTick()) : static_cast<double>(mLastBoardTick); }
+	uint32_t SmoothRenderTick() const { return static_cast<uint32_t>(std::floor(SmoothRenderTickF())); }
 	uint64_t LastFrameReceivedMs() const { return mLastFrameReceivedMs; }
 	BackgroundType SceneBackground() const;
 	std::optional<WeatherOverlaySystem::Kind> SyncedWeather() const;

@@ -10163,8 +10163,57 @@ int main(int argc, char** argv)
 		Sexy::FONT_CONTINUUMBOLD14 = oldAFont;
 		std::puts("DialogFlickerAndDragResetRegressions passed");
 	}
+	{
+		// Commit 1 regression: unified smoothTick freezes cleanly after pause coast,
+		// and GRIDITEM_VASE_DROP interpolates altitude + anim_drop smoothly without new snapshots.
+		ReplicaWorld rw;
+		rw.Reset(0, true);
+		auto ingestFrame = [&](uint32_t seq, uint32_t tick, uint64_t nowMs, bool isIFrame, uint16_t vaseHp) {
+			SyncFramePayloadV2 pl{};
+			pl.env_hud.emplace();
+			pl.env_hud->terrain.emplace();
+			pl.env_hud->terrain->bg_type = BACKGROUND_1_DAY;
+			pl.env_hud->terrain->weather_kind = WeatherSnowDetails;
+			pl.env_hud->terrain->snow_phase = static_cast<uint16_t>(tick % 36000u);
+			pl.env_hud->terrain->snow_fade = 30;
+			pl.env_hud->terrain->snow_slide_columns = static_cast<uint16_t>(static_cast<unsigned>(WeatherOverlaySystem::Kind::Rain) << 9);
+			pl.grid_and_fx.emplace();
+			pl.grid_and_fx->grid_ops.push_back(GridOp{0, 77, static_cast<uint8_t>(GRIDITEM_VASE_DROP), 2, 4, vaseHp, GRIDITEM_STATE_SCARY_POT_QUESTION});
+			std::vector<uint8_t> wire;
+			CHECK(EncodeSingleFrame(isIFrame, false, 0, 0, 1, seq, isIFrame ? 0 : (seq - 1), tick, pl, wire) == DecodeError::Ok);
+			CHECK(rw.IngestWirePacket(wire, nowMs, true));
+		};
+
+		ingestFrame(1, 100, 1000, true, 1000 - 40);  // counter = -40 (descending)
+		ingestFrame(2, 103, 1030, false, 1000 - 37); // counter = -37 at tick 103
+		const auto it = rw.GridItems().find(77);
+		CHECK(it != rw.GridItems().end() && it->second.authTick == 103);
+
+		// Advance twice without any new network snapshots (e.g. 2 display frames @ 120Hz).
+		rw.StepSimulation(0.01f, 1040);
+		const double t1 = rw.SmoothRenderTickF();
+		const auto eval1 = ComputeReplicaVaseDropVisual(it->second.hp, it->second.authTick, t1, 20);
+		rw.StepSimulation(0.01f, 1050);
+		const double t2 = rw.SmoothRenderTickF();
+		const auto eval2 = ComputeReplicaVaseDropVisual(it->second.hp, it->second.authTick, t2, 20);
+		CHECK(t2 > t1 + 0.5);
+		CHECK(eval1.descending && eval2.descending);
+		CHECK(eval2.altitude < eval1.altitude);
+		CHECK(eval1.animTime < 0.999f && eval2.animTime != eval1.animTime);
+
+		// Pause / packet stall > 150ms: smoothTick must freeze cleanly without drifting away.
+		for (int i = 0; i < 30; ++i)
+			rw.StepSimulation(0.016f, 1060 + static_cast<uint64_t>(i) * 16);
+		const double frozen1 = rw.SmoothRenderTickF();
+		CHECK(rw.Clock().CurrentRate() == 0.0f);
+		for (int i = 0; i < 10; ++i)
+			rw.StepSimulation(0.016f, 1600 + static_cast<uint64_t>(i) * 16);
+		const double frozen2 = rw.SmoothRenderTickF();
+		CHECK(std::abs(frozen2 - frozen1) < 1e-6);
+		std::puts("SmoothClockAndVaseDropParity passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 54 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 55 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

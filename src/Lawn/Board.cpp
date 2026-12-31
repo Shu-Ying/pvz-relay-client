@@ -742,7 +742,7 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 			Rect(frame.x, frame.y, frame.w, frame.h));
 	}
 }
-void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
+void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, float subTick)
 {
 	if (!g || !Precipitation(k)) return;
 	const bool snow = Snow(k);
@@ -765,17 +765,20 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
 	}
 	auto* image = Art(app, RainSheet);
 	if (!image) return;
+	const float clampedSub = std::clamp(subTick, 0.0f, 1.0f);
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	draw.SetFastStretch(false);
 	draw.SetLinearBlend(true);
 	for (int i = 0; i < count; ++i)
 	{
-		const int elapsed = i * 173 + phase * (7 + i % 4);
-		const int y = elapsed % 640 - 30;
+		const int speed = 7 + i % 4;
+		const float elapsedF = static_cast<float>(i * 173 + phase * speed) + clampedSub * static_cast<float>(speed);
+		const int elapsed = static_cast<int>(std::floor(elapsedF));
+		const int y = static_cast<int>(std::floor(std::fmod(elapsedF, 640.0f))) - 30;
 		const int x = (i * 307 + 850 - y / 5) % 820 - 10;
 		draw.SetColor(Color(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, 95 + i % 76));
-		const unsigned cycle = elapsed / 640;
+		const unsigned cycle = static_cast<unsigned>(std::max(0, elapsed) / 640);
 		const auto& frame = Streaks[((i + 161u * cycle) * 2654435769u) >> 30];
 		const int length = 24 + (i * 7) % 15;
 		draw.DrawImage(image, Rect(x, y, (length * frame.w + frame.h / 2) / frame.h, length),

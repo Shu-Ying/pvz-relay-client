@@ -117,7 +117,7 @@ constexpr bool LiveWater(const SurfaceGrid& grid, int col, int row)
 	return !grid.frozen && (grid.water[row] & (1u << col));
 }
 void Surface(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth, const SurfaceGrid& grid);
-void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0);
+void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0, float subTick = 0.0f);
 void Dome(LawnApp& app, Sexy::Graphics* g, int x, int y, int phase);
 void Badge(LawnApp& app, Sexy::Graphics* g);
 bool Click(LawnApp& app, int x, int y);
