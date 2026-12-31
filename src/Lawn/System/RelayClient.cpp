@@ -8804,7 +8804,7 @@ BackgroundType RelayClient::SyncV2SpectatorScene() const
 
 std::optional<WeatherOverlaySystem::Kind> RelayClient::SyncV2SpectatorWeather() const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView())
 		return std::nullopt;
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8813,7 +8813,7 @@ std::optional<WeatherOverlaySystem::Kind> RelayClient::SyncV2SpectatorWeather() 
 
 bool RelayClient::SyncV2SpectatorFrozenPool() const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView())
 		return false;
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8826,7 +8826,7 @@ bool RelayClient::ResolveSpectatorWeather(WeatherOverlaySystem::Kind& outKind, b
 	uint8_t legacyWeatherKind = 0;
 	bool legacyFrozen = false;
 	{
-		const std::lock_guard lock(mState->mSpectateMutex);
+		const State::SpectateReadLock lock(*mState);
 		if (mState->HasSyncV2SpectatorView())
 		{
 			const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8868,7 +8868,7 @@ bool RelayClient::ResolveSpectatorWeather(WeatherOverlaySystem::Kind& outKind, b
 bool RelayClient::ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const
 {
 	{
-		const std::lock_guard lock(mState->mSpectateMutex);
+		const State::SpectateReadLock lock(*mState);
 		if (mState->coop.battle.HasValidState())
 		{
 			if (const auto synced = mState->coop.battle.SyncedWeather())
@@ -8893,7 +8893,7 @@ bool RelayClient::ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& 
 
 RelayClient::SpectatorTopHudInfo RelayClient::SyncV2SpectatorTopHudInfo() const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView())
 		return {};
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -9757,6 +9757,17 @@ bool RelayClient::RunSpectatorLockAndFilterSelfTest(LawnApp& app, Board& board, 
 		std::array<BattleHud::ElementReadout, 2> bossElems{};
 		(void)app.mRelay->SyncV2SpectatorBossElements(bossElems);
 		(void)app.mRelay->SpectatorIntroFrames();
+		WeatherOverlaySystem::Kind resolvedKind = WeatherOverlaySystem::Kind::Clear;
+		bool resolvedFrozen = false;
+		if (!app.mRelay->ResolveSpectatorWeather(resolvedKind, resolvedFrozen) ||
+			resolvedKind != WeatherOverlaySystem::Kind::Fog || resolvedFrozen)
+			return fail("ResolveSpectatorWeather failed or deadlocked under draw lock");
+		(void)app.mRelay->SyncV2SpectatorWeather();
+		(void)app.mRelay->SyncV2SpectatorFrozenPool();
+		(void)app.mRelay->ResolveCoopWeather(resolvedKind, resolvedFrozen);
+		const auto topHud = app.mRelay->SyncV2SpectatorTopHudInfo();
+		if (!topHud.valid || topHud.slotCount != 7)
+			return fail("SyncV2SpectatorTopHudInfo failed or deadlocked under draw lock");
 
 		const auto slots = app.mRelay->SyncV2SpectatorSeedSlots();
 		if (slots.size() != 3)
