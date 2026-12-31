@@ -1394,12 +1394,14 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 	if (unifiedWeather || board.HasSnowSkating())
 	{
 		terr.weather_kind |= WeatherSnowDetails;
+		const uint8_t phaseCode = unifiedWeather ? Weather::SyncPhaseCode(board) : 0u;
+		const bool precipVisualActive = !unifiedWeather || phaseCode == 0u;
 		if (Weather::Precipitation(weatherEnum) || board.HasSnowSkating())
 		{
 			const auto snow = board.SnowVisual();
 			terr.snow_frozen_pool = snow.frozenPool ? 1 : 0;
-			terr.snow_phase = ClampU16(snow.phase);
-			terr.snow_fade = ClampU8(snow.fade);
+			terr.snow_phase = precipVisualActive ? ClampU16(snow.phase) : 0u;
+			terr.snow_fade = precipVisualActive ? ClampU8(snow.fade) : 0u;
 			terr.snow_slide_ticks = ClampU8(snow.slideTicks);
 			terr.snow_slide_columns = static_cast<uint16_t>(snow.columns & 0x01ffu);
 		}
@@ -1413,7 +1415,8 @@ void RelaySyncEncoderV2::BuildEnvHud(Board& board, bool isIFrame, SyncFramePaylo
 			terr.snow_slide_ticks = 0;
 			terr.snow_slide_columns = 0;
 		}
-		terr.snow_slide_columns |= static_cast<uint16_t>(static_cast<unsigned>(weatherEnum) << 9);
+		terr.snow_slide_columns = Weather::PackSnowSlideWeatherBits(
+			terr.snow_slide_columns, weatherEnum, phaseCode);
 	}
 	for (int row = 0; row < MAX_GRID_SIZE_Y; ++row)
 	{

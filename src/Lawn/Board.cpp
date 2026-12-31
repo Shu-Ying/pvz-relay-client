@@ -321,12 +321,46 @@ namespace WeatherOverlaySystem
 struct State
 {
 	Kind sandbox = Kind::Clear;
+	PhaseMachine machine{};
 	int age = 0, depth = 0, cardTicks = 0, pulseTicks = 0;
+	int fogEntryTicks = 0, fogEntryTotal = 0;
+	bool sawScorePrep = false;
 	std::unordered_map<PlantID, AcidRain::PlantExposure> plants;
 	std::unordered_map<ZombieID, int> zombies;
 };
 static std::unordered_map<const Board*, State> states;
 static State& Get(const Board& board) { return states[&board]; }
+static const State* TryGet(const Board& board)
+{
+	const auto it = states.find(&board);
+	return it != states.end() ? &it->second : nullptr;
+}
+static void RescaleSunOnPrecipToggle(Board& b, bool wasPrecipActive, bool nowPrecipActive)
+{
+	if (wasPrecipActive == nowPrecipActive || b.IsRelayScoreMode())
+		return;
+	const int precipMult = ActiveGameConfig::WeatherPrecipitationSunIntervalMultiplier();
+	const int oldMult = SkySunIntervalMultiplier(b.StageIsNight(), wasPrecipActive, precipMult);
+	const int newMult = SkySunIntervalMultiplier(b.StageIsNight(), nowPrecipActive, precipMult);
+	b.mSunCountDown = RescaleSunCountdown(b.mSunCountDown, oldMult, newMult);
+}
+static void ClearFogOffscreen(Board& b)
+{
+	b.mFogOffset = 1065.0f - b.LeftFogColumn() * 80.0f;
+	b.mFogBlownCountDown = 0;
+	b.mScoreFogEntryLeft = 0;
+	for (auto& column : b.mGridCelFog)
+		std::fill(std::begin(column), std::end(column), 0);
+}
+static void StartFogDriftIn(Board& b, State& st, int ticks)
+{
+	b.mFogOffset = 1065.0f - b.LeftFogColumn() * 80.0f;
+	b.mFogBlownCountDown = 0;
+	b.mScoreFogEntryLeft = 0;
+	st.fogEntryTicks = std::max(1, ticks);
+	st.fogEntryTotal = st.fogEntryTicks;
+	b.UpdateFog();
+}
 void Reset(Board& board) { states.erase(&board); CloseBadge(); }
 bool Enabled(const Board& board)
 {
@@ -336,21 +370,282 @@ bool Enabled(const Board& board)
 Kind Current(const Board& board)
 {
 	if (!Enabled(board)) return Kind::Clear;
-	if (board.mApp->mAugmentTestActive) return Get(board).sandbox;
+	if (board.mApp->mAugmentTestActive)
+	{
+		const auto* st = TryGet(board);
+		return st ? st->sandbox : Kind::Clear;
+	}
 	return Decode(board.mApp->mRelay->GetRoom().stage.weather);
+}
+static int ConfiguredOnsetDelaySec(const Board& board)
+{
+	return board.IsRelayScoreMode()
+		? ActiveGameConfig::WeatherOnsetDelaySecScore()
+		: ActiveGameConfig::WeatherOnsetDelaySecRace();
+}
+Phase CurrentPhase(const Board& board)
+{
+	if (!Enabled(board)) return Phase::Active;
+	const Kind k = Current(board);
+	if (k == Kind::Clear) return Phase::Active;
+	const auto* st = TryGet(board);
+	if (st && st->machine.initialized)
+		return st->machine.phase;
+	if (board.IsRelayScorePrep())
+		return Phase::Active;
+	return ConfiguredOnsetDelaySec(board) > 0 ? Phase::OnsetClear : Phase::Active;
+}
+bool IsActive(const Board& board)
+{
+	if (!Enabled(board) || board.IsRelayScorePrep())
+		return false;
+	const Kind k = Current(board);
+	if (k == Kind::Clear)
+		return false;
+	const auto* st = TryGet(board);
+	if (st && st->machine.initialized)
+		return st->machine.phase == Phase::Active;
+	return ConfiguredOnsetDelaySec(board) <= 0;
+}
+bool IsPrecipitationActive(const Board& board)
+{
+	return IsActive(board) && Precipitation(Current(board));
+}
+bool IsWetActive(const Board& board)
+{
+	return IsActive(board) && Wet(Current(board));
+}
+bool IsAcidRainActive(const Board& board)
+{
+	return IsActive(board) && Current(board) == Kind::AcidRain;
+}
+bool IsSnowActive(const Board& board)
+{
+	return IsActive(board) && Snow(Current(board));
+}
+bool IsSnowBloverThawActive(const Board& board)
+{
+	if (!Enabled(board) || board.IsRelayScorePrep())
+		return false;
+	if (!Snow(Current(board)))
+		return false;
+	const auto* st = TryGet(board);
+	return st && st->machine.initialized && st->machine.phase == Phase::BloverCleared;
+}
+bool IsFogSuppressed(const Board& board)
+{
+	if (!Enabled(board) || Current(board) != Kind::Fog)
+		return false;
+	if (board.IsRelayScorePrep())
+		return true;
+	const Phase ph = CurrentPhase(board);
+	if (ph == Phase::OnsetClear)
+		return true;
+	if (ph == Phase::BloverCleared)
+	{
+		const float maxOffset = 1065.0f - const_cast<Board&>(board).LeftFogColumn() * 80.0f;
+		return board.mFogOffset >= maxOffset - 0.5f;
+	}
+	const auto* st = TryGet(board);
+	if (!st || !st->machine.initialized)
+		return board.IsRelayScoreMode() || ConfiguredOnsetDelaySec(board) > 0;
+	return false;
+}
+TransitionVisual Visual(const Board& board)
+{
+	if (!Enabled(board))
+		return {0.0f, 0.0f, false};
+	const Kind k = Current(board);
+	if (k == Kind::Clear)
+		return {0.0f, 0.0f, false};
+	const auto* st = TryGet(board);
+	if (st)
+		return st->machine.ComputeVisual(k, board.IsRelayScorePrep());
+	if (board.IsRelayScorePrep())
+		return {Precipitation(k) ? 1.0f : 0.0f, 0.0f, false};
+	return {0.0f, 0.0f, false};
+}
+HudPhaseInfo ResolveBoardHudInfo(const Board& board)
+{
+	HudPhaseInfo info{};
+	info.kind = Current(board);
+	info.frozenPool = board.HasFrozenPool();
+	info.scorePrep = board.IsRelayScorePrep();
+	if (!Enabled(board) || info.kind == Kind::Clear || info.scorePrep)
+		return info;
+	const auto* st = TryGet(board);
+	if (st && st->machine.initialized)
+	{
+		info.phase = st->machine.phase;
+		info.remainingSec = static_cast<float>(st->machine.phaseTicks) * 0.01f;
+		info.totalSec = static_cast<float>(st->machine.phaseTotalTicks) * 0.01f;
+	}
+	else if (const int delaySec = ConfiguredOnsetDelaySec(board); delaySec > 0)
+	{
+		info.phase = Phase::OnsetClear;
+		info.remainingSec = static_cast<float>(delaySec);
+		info.totalSec = static_cast<float>(delaySec);
+	}
+	return info;
+}
+uint8_t SyncPhaseCode(const Board& board)
+{
+	if (!Enabled(board) || board.IsRelayScorePrep())
+		return 0u;
+	const Kind k = Current(board);
+	if (k == Kind::Clear)
+		return 0u;
+	const auto* st = TryGet(board);
+	if (st && st->machine.initialized)
+		return st->machine.SyncPhaseCode(k);
+	if (const int delaySec = ConfiguredOnsetDelaySec(board); delaySec > 0)
+		return EncodeSyncPhaseCode(k, Phase::OnsetClear, delaySec * 100, delaySec * 100);
+	return 0u;
+}
+int CardDropTicks(const Board& board)
+{
+	const auto* st = TryGet(board);
+	return st ? st->cardTicks : 0;
+}
+void Tick(Board& b, bool playing, bool scorePrep, bool finished)
+{
+	if (!Enabled(b))
+		return;
+	auto& st = Get(b);
+	const Kind k = Current(b);
+	if (scorePrep)
+	{
+		st.sawScorePrep = true;
+		if (k == Kind::Fog)
+			ClearFogOffscreen(b);
+		return;
+	}
+	if (!playing)
+	{
+		if (k == Kind::Fog && (b.IsRelayScoreMode() || ConfiguredOnsetDelaySec(b) > 0))
+			ClearFogOffscreen(b);
+		return;
+	}
+	const bool wasPrecipActive = st.machine.initialized && st.machine.phase == Phase::Active && Precipitation(k);
+	if (!st.machine.initialized)
+	{
+		const int delaySec = ConfiguredOnsetDelaySec(b);
+		const bool fromPrepPreview = st.sawScorePrep && Precipitation(k);
+		st.machine.StartBattle(k, delaySec, fromPrepPreview);
+		const bool nowPrecipActive = st.machine.phase == Phase::Active && Precipitation(k);
+		RescaleSunOnPrecipToggle(b, false, nowPrecipActive);
+		if (k == Kind::Fog)
+		{
+			if (st.machine.phase == Phase::OnsetClear)
+				ClearFogOffscreen(b);
+			else
+				StartFogDriftIn(b, st, Board::ScoreFogEntryTicks);
+		}
+	}
+	if (finished)
+		return;
+	const bool becameActive = st.machine.Step(k);
+	const bool nowPrecipActive = st.machine.phase == Phase::Active && Precipitation(k);
+	RescaleSunOnPrecipToggle(b, wasPrecipActive, nowPrecipActive);
+	if (becameActive && k == Kind::Fog)
+		StartFogDriftIn(b, st, kFadeInTicks);
+	if (k == Kind::Fog)
+	{
+		const float maxOffset = 1065.0f - b.LeftFogColumn() * 80.0f;
+		if (st.machine.phase == Phase::OnsetClear)
+		{
+			ClearFogOffscreen(b);
+		}
+		else if (st.machine.phase == Phase::BloverCleared)
+		{
+			b.mFogBlownCountDown = 0;
+			b.mScoreFogEntryLeft = 0;
+			st.fogEntryTicks = 0;
+			if (b.mFogOffset < maxOffset)
+			{
+				b.mFogOffset = PvzpAnimateCurveFloat(-5, maxOffset, b.mFogOffset * 1.1f, 0, maxOffset, PvzpCurves::CURVE_LINEAR);
+				if (b.mFogOffset >= maxOffset - 0.5f)
+					ClearFogOffscreen(b);
+			}
+		}
+		else if (st.fogEntryTicks > 0)
+		{
+			--st.fogEntryTicks;
+			b.mFogOffset = PvzpAnimateCurveFloat(st.fogEntryTotal, 0, st.fogEntryTicks, maxOffset, 0, PvzpCurves::CURVE_EASE_OUT);
+		}
+	}
+}
+bool TryBloverClear(Board& b)
+{
+	if (!Enabled(b) || b.IsRelayScorePrep() || !b.mApp || b.mApp->mGameScene != GameScenes::SCENE_PLAYING)
+		return false;
+	auto& st = Get(b);
+	const Kind k = Current(b);
+	if (k == Kind::Clear || !st.machine.initialized)
+		return false;
+	const bool wasPrecipActive = st.machine.phase == Phase::Active && Precipitation(k);
+	if (!st.machine.TryBloverClear(k, ActiveGameConfig::WeatherBloverClearDurationSec()))
+		return false;
+	RescaleSunOnPrecipToggle(b, wasPrecipActive, false);
+	if (k == Kind::Fog)
+	{
+		b.mFogBlownCountDown = 0;
+		b.mScoreFogEntryLeft = 0;
+		st.fogEntryTicks = 0;
+	}
+	return true;
+}
+bool AdvanceSandboxPhase(Board& b)
+{
+	if (!b.mApp || !b.mApp->mAugmentTestActive || b.IsRelayScorePrep())
+		return false;
+	const Kind k = Current(b);
+	if (k == Kind::Clear)
+		return false;
+	auto& st = Get(b);
+	const bool wasPrecipActive = st.machine.initialized && st.machine.phase == Phase::Active && Precipitation(k);
+	if (!st.machine.initialized)
+	{
+		const int delaySec = ConfiguredOnsetDelaySec(b);
+		st.machine.StartBattle(k, delaySec, false);
+	}
+	const Phase nextPhase = st.machine.AdvanceSandbox(k, ActiveGameConfig::WeatherBloverClearDurationSec());
+	const bool nowPrecipActive = nextPhase == Phase::Active && Precipitation(k);
+	RescaleSunOnPrecipToggle(b, wasPrecipActive, nowPrecipActive);
+	if (k == Kind::Fog)
+	{
+		if (nextPhase == Phase::Active)
+			StartFogDriftIn(b, st, kFadeInTicks);
+		else if (nextPhase == Phase::BloverCleared)
+		{
+			b.mFogBlownCountDown = 0;
+			b.mScoreFogEntryLeft = 0;
+			st.fogEntryTicks = 0;
+		}
+	}
+	return true;
 }
 void Cycle(Board& b)
 {
 	if (!b.mApp->mAugmentTestActive) return;
+	const bool wasPrecipActive = IsPrecipitationActive(b);
 	const bool egypt = AugmentTestSetup::EffectiveSandboxMapTheme(b.mApp->mAugmentTest.map, b.mApp->mAugmentTest.stage) == MapTheme::AncientEgypt;
 	auto next = Current(b);
 	do { next = Decode((static_cast<unsigned>(next) + 1) % 6); }
 	while ((egypt && Snow(next)) || (b.HasLightningNight() && next == Kind::Fog));
 	Reset(b);
-	Get(b).sandbox = next;
-	b.mFogOffset = 0;
-	b.mFogBlownCountDown = 0;
-	for (auto& column : b.mGridCelFog) std::fill(std::begin(column), std::end(column), 0);
+	auto& st = Get(b);
+	st.sandbox = next;
+	ClearFogOffscreen(b);
+	if (b.mApp->mGameScene == GameScenes::SCENE_PLAYING && !b.IsRelayScorePrep())
+	{
+		const int delaySec = ConfiguredOnsetDelaySec(b);
+		st.machine.StartBattle(next, delaySec, false);
+		if (next == Kind::Fog && st.machine.phase == Phase::Active)
+			StartFogDriftIn(b, st, kFadeInTicks);
+	}
+	const bool nowPrecipActive = st.machine.initialized && st.machine.phase == Phase::Active && Precipitation(next);
+	RescaleSunOnPrecipToggle(b, wasPrecipActive, nowPrecipActive);
 	for (auto& entry : b.mPlantElements) entry.second.ClearSnowIce();
 	if (!b.StageHasPool()) return;
 	for (int y = 0; y < 6; ++y)
@@ -533,24 +828,24 @@ RuleLines BuildRuleLines(LawnApp& app, Kind k, bool frozenPool)
 	switch (k)
 	{
 	case Kind::Rain:
-		out.primary = app.GetString("RELAY_WEATHER_RAIN_TIP", "No sky sun / -{}% speed / cards / torches out");
+		out.primary = app.GetString("RELAY_WEATHER_RAIN_TIP", "1/4 sky sun / -{}% speed / cards / torches out / +25% shock");
 		break;
 	case Kind::AcidRain:
-		out.primary = app.GetString("RELAY_WEATHER_ACID_TIP", "No sky sun / -{}% speed / more cards / torches out");
+		out.primary = app.GetString("RELAY_WEATHER_ACID_TIP", "1/4 sky sun / -{}% speed / more cards / torches out / +25% shock");
 		out.extra = app.GetString("RELAY_WEATHER_ACID_DAMAGE", "Corrosion and poison / use Umbrella Leaf");
 		break;
 	case Kind::LightSnow:
-		out.primary = app.GetString("RELAY_WEATHER_LIGHT_TIP", "No sky sun / -{}% on land / slow frost");
+		out.primary = app.GetString("RELAY_WEATHER_LIGHT_TIP", "1/4 sky sun / -{}% on land / slow frost");
 		if (frozenPool)
 			out.extra = app.GetString("RELAY_WEATHER_LIGHT_POOL", "Frozen pool / pots required / {}% on ice");
 		break;
 	case Kind::HeavySnow:
-		out.primary = app.GetString("RELAY_WEATHER_HEAVY_TIP", "No sky sun / -{}% on land / fast frost");
+		out.primary = app.GetString("RELAY_WEATHER_HEAVY_TIP", "1/4 sky sun / -{}% on land / fast frost");
 		if (frozenPool)
 			out.extra = app.GetString("RELAY_WEATHER_HEAVY_POOL", "Frozen pool / pots required / {}% on ice");
 		break;
 	case Kind::Fog:
-		out.primary = app.GetString("RELAY_WEATHER_FOG_TIP", "Use Plantern or Blover to clear fog");
+		out.primary = app.GetString("RELAY_WEATHER_FOG_TIP", "Obscures view / use Plantern or Blover");
 		break;
 	default:
 		out.primary = app.GetString("RELAY_WEATHER_CLEAR_TIP", "Normal conditions");
@@ -565,6 +860,15 @@ RuleLines BuildRuleLines(LawnApp& app, Kind k, bool frozenPool)
 			const auto ice = SpeedChange(MovementSpeed(k, true), true);
 			out.extra = std::vformat(out.extra, std::make_format_args(ice));
 		}
+	}
+	if (k != Kind::Clear)
+	{
+		const int onsetSec = ActiveGameConfig::WeatherOnsetDelaySecRace();
+		const int bloverSec = ActiveGameConfig::WeatherBloverClearDurationSec();
+		const std::string tmpl = Snow(k)
+			? app.GetString("RELAY_WEATHER_SNOW_BLOVER_TIP", "{}s opening clear / Blover clears {}s (no refresh, 2x thaw)")
+			: app.GetString("RELAY_WEATHER_ONSET_BLOVER_TIP", "{}s opening clear / Blover clears {}s (no refresh)");
+		out.detail = std::vformat(tmpl, std::make_format_args(onsetSec, bloverSec));
 	}
 	return out;
 }
@@ -667,17 +971,30 @@ void Badge(LawnApp& app, Graphics* g)
 	PvzpDrawString(g, Name(app,k), cx, r.mY + 68, RelaySlateUi::HudFont(r.mWidth < 80 ? 10 : 13), Color(245,215,110), DS_ALIGN_CENTER);
 	if (!render.expanded && (!app.mWidgetManager || !r.Contains(app.mWidgetManager->mLastMouseX, app.mWidgetManager->mLastMouseY))) return;
 	const auto rules = BuildRuleLines(app, k, frozen());
-	BattleHud::DrawBeveledRect(g, 240, 176, 520, rules.extra.empty() ? 32 : 56, 5, bg);
-	PvzpDrawString(g, rules.primary, 500, 198, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
-	if (!rules.extra.empty()) PvzpDrawString(g, rules.extra, 500, 222, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
+	int lineCount = 1 + (rules.extra.empty() ? 0 : 1) + (rules.detail.empty() ? 0 : 1);
+	BattleHud::DrawBeveledRect(g, 220, 176, 560, 8 + lineCount * 24, 5, bg);
+	int lineY = 198;
+	PvzpDrawString(g, rules.primary, 500, lineY, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
+	if (!rules.extra.empty())
+	{
+		lineY += 24;
+		PvzpDrawString(g, rules.extra, 500, lineY, RelaySlateUi::HudFont(13), Color(230,236,245), DS_ALIGN_CENTER);
+	}
+	if (!rules.detail.empty())
+	{
+		lineY += 24;
+		PvzpDrawString(g, rules.detail, 500, lineY, RelaySlateUi::HudFont(12), Color(245,215,110), DS_ALIGN_CENTER);
+	}
 }
 }
 
 namespace WeatherOverlaySystem
 {
-void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const SurfaceGrid& grid)
+void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const SurfaceGrid& grid,
+	const TransitionVisual& visual)
 {
-	if (!g || !Precipitation(k)) return;
+	const float density = std::clamp(visual.density, 0.0f, 1.0f);
+	if (!g || !Precipitation(k) || density <= 0.005f) return;
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	if (Snow(k))
@@ -691,7 +1008,9 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 		draw.SetFastStretch(false);
 		draw.SetLinearBlend(true);
 		const auto tint = LandFrostTint(k, depth, grid.night, grid.fullLightmap);
-		draw.SetColor(Color(tint.r, tint.g, tint.b, tint.a));
+		const int alpha = static_cast<int>(std::lround(static_cast<float>(tint.a) * density));
+		if (alpha <= 0) return;
+		draw.SetColor(Color(tint.r, tint.g, tint.b, alpha));
 		if (grid.pool)
 		{
 			for (bool lower : {false, true})
@@ -707,16 +1026,22 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 	if (k == Kind::AcidRain)
 	{
 		const auto& clip = g->mClipRect;
-		draw.SetColor(Color(18, 63, 24, LawnEnvironment::AcidRainMaxAlpha));
-		draw.FillRect(int(std::floor(clip.mX - g->mTransX)) - 1, int(std::floor(clip.mY - g->mTransY)) - 1,
-			clip.mWidth + 2, clip.mHeight + 2);
+		const int tintAlpha = static_cast<int>(std::lround(static_cast<float>(LawnEnvironment::AcidRainMaxAlpha) * density));
+		if (tintAlpha > 0)
+		{
+			draw.SetColor(Color(18, 63, 24, tintAlpha));
+			draw.FillRect(int(std::floor(clip.mX - g->mTransX)) - 1, int(std::floor(clip.mY - g->mTransY)) - 1,
+				clip.mWidth + 2, clip.mHeight + 2);
+		}
 	}
 	if (app.mClientSettings.mReduceHighWaveEffects) return;
 	auto* sheet = Art(app, RainSheet);
 	if (!sheet) return;
 	draw.SetFastStretch(false);
 	draw.SetLinearBlend(true);
-	for (int i = 0; i < 24; ++i)
+	const float splashScale = visual.sweepingOut ? (density * density) : density;
+	const int splashCount = std::clamp(static_cast<int>(std::lround(24.0f * (visual.sweepingOut ? 1.0f : density))), 0, 24);
+	for (int i = 0; i < splashCount; ++i)
 	{
 		const int clock = phase + i * 17;
 		const int age = clock % 43;
@@ -736,15 +1061,18 @@ void Surface(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const Surf
 		const auto& frame = water ? Ripples[age / 8] : Splashes[age / 6];
 		const int w = water ? 14 + age : 16 + age / 4;
 		const int h = (w * frame.h + frame.w / 2) / frame.w;
-		const int alpha = std::min({190, (age + 1) * 38, (24 - age) * 24});
+		const int baseAlpha = std::min({190, (age + 1) * 38, (24 - age) * 24});
+		const int alpha = static_cast<int>(std::lround(static_cast<float>(baseAlpha) * splashScale));
+		if (alpha <= 2) continue;
 		draw.SetColor(k == Kind::AcidRain ? Color(196,255,86,alpha) : Color(202,244,255,alpha));
 		draw.DrawImage(sheet, Rect(x - w / 2, y - (water ? h / 2 : h), w, h),
 			Rect(frame.x, frame.y, frame.w, frame.h));
 	}
 }
-void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
+void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth, const TransitionVisual& visual)
 {
-	if (!g || !Precipitation(k)) return;
+	const float density = std::clamp(visual.density, 0.0f, 1.0f);
+	if (!g || !Precipitation(k) || density <= 0.005f) return;
 	const bool snow = Snow(k);
 	const bool low = app.mClientSettings.mReduceHighWaveEffects;
 #ifdef __ANDROID__
@@ -752,34 +1080,63 @@ void Air(LawnApp& app, Graphics* g, Kind k, int phase, int depth)
 #else
 	constexpr bool mobile = false;
 #endif
-	const int count = Budget(snow, mobile, low, static_cast<int>(app.mClientSettings.mLightingMode)) /
+	const int fullCount = Budget(snow, mobile, low, static_cast<int>(app.mClientSettings.mLightingMode)) /
 		(k == Kind::LightSnow ? 2 : 1);
 	if (snow)
 	{
-		LawnEnvironment::Snow visual{};
-		visual.phase = phase;
-		visual.fade = std::clamp(depth, 0, 30);
-		visual.reducedEffects = low;
-		WeatherVfx::DrawSnowfall(g, visual, count);
+		LawnEnvironment::Snow visualSnow{};
+		visualSnow.phase = phase;
+		visualSnow.fade = std::clamp(depth, 0, 30);
+		visualSnow.reducedEffects = low;
+		WeatherVfx::DrawSnowfall(g, visualSnow, fullCount, density, visual.gustProgress, visual.sweepingOut);
 		return;
 	}
 	auto* image = Art(app, RainSheet);
 	if (!image) return;
+	const int count = visual.sweepingOut
+		? fullCount
+		: std::clamp(static_cast<int>(std::lround(static_cast<float>(fullCount) * density)), 1, fullCount);
 	Graphics draw(*g);
 	draw.SetColorizeImages(true);
 	draw.SetFastStretch(false);
 	draw.SetLinearBlend(true);
+	const int clipLeft = static_cast<int>(std::floor(g->mClipRect.mX - g->mTransX)) - 20;
+	const int clipWidth = std::max(840, g->mClipRect.mWidth + 40);
+	const float p = std::clamp(visual.gustProgress, 0.0f, 1.0f);
+	const float sweepCurve = p * p;
 	for (int i = 0; i < count; ++i)
 	{
 		const int elapsed = i * 173 + phase * (7 + i % 4);
-		const int y = elapsed % 640 - 30;
-		const int x = (i * 307 + 850 - y / 5) % 820 - 10;
-		draw.SetColor(Color(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, 95 + i % 76));
+		int y = elapsed % 640 - 30;
+		int x = clipLeft + (i * 307 + clipWidth + 40 - y / 5) % clipWidth;
+		const int baseAlpha = 95 + i % 76;
+		const int alpha = static_cast<int>(std::lround(static_cast<float>(baseAlpha) * density));
+		if (alpha <= 2) continue;
+		const Color streakCol(k == Kind::AcidRain ? 164 : 219, 248, k == Kind::AcidRain ? 90 : 255, alpha);
 		const unsigned cycle = elapsed / 640;
 		const auto& frame = Streaks[((i + 161u * cycle) * 2654435769u) >> 30];
 		const int length = 24 + (i * 7) % 15;
-		draw.DrawImage(image, Rect(x, y, (length * frame.w + frame.h / 2) / frame.h, length),
-			Rect(frame.x, frame.y, frame.w, frame.h));
+		const int width = (length * frame.w + frame.h / 2) / frame.h;
+		if (visual.sweepingOut)
+		{
+			const float speedScale = 0.78f + 0.36f * static_cast<float>(i % 4) / 3.0f;
+			const float sx = static_cast<float>(x) + 520.0f * sweepCurve * speedScale;
+			const float sy = static_cast<float>(y) - 175.0f * sweepCurve * speedScale;
+			const float angle = -1.18f * std::min(1.0f, p * 1.45f);
+			const float scaleX = static_cast<float>(width) / static_cast<float>(std::max(1, frame.w));
+			const float scaleY = static_cast<float>(length) * (1.0f + 0.55f * p) / static_cast<float>(std::max(1, frame.h));
+			SexyTransform2D transform;
+			PvzpScaleRotateTransformMatrix(transform, sx + static_cast<float>(g->mTransX), sy + static_cast<float>(g->mTransY),
+				angle, scaleX, scaleY);
+			PvzpBltMatrix(g, image, transform, g->mClipRect, streakCol, Graphics::DRAWMODE_NORMAL,
+				Rect(frame.x, frame.y, frame.w, frame.h));
+		}
+		else
+		{
+			draw.SetColor(streakCol);
+			draw.DrawImage(image, Rect(x, y, width, length),
+				Rect(frame.x, frame.y, frame.w, frame.h));
+		}
 	}
 }
 void Dome(LawnApp& app, Graphics* g, int x, int y, int phase)
@@ -2236,7 +2593,15 @@ void Board::InitSurvivalStage()
 
 	if (StageHasFog())
 	{
-		mFogBlownCountDown = FOG_BLOW_RETURN_TIME;
+		if (Weather::Enabled(*this))
+		{
+			mFogBlownCountDown = 0;
+			mFogOffset = 1065 - LeftFogColumn() * 80;
+		}
+		else
+		{
+			mFogBlownCountDown = FOG_BLOW_RETURN_TIME;
+		}
 	}
 	for (int j = 0; j < MAX_GRID_SIZE_Y; j++)
 	{
@@ -2672,7 +3037,7 @@ void Board::InitLevel()
 	mOutOfMoneyCounter = 0;
 	if (StageHasFog())
 	{
-		mFogBlownCountDown = 200;
+		mFogBlownCountDown = Weather::Enabled(*this) ? 0 : 200;
 		mFogOffset = 1065 - LeftFogColumn() * 80;
 	}
 	mChallenge->InitLevel();
@@ -12382,7 +12747,7 @@ void Board::ApplyAcidRainPulse()
 
 void Board::UpdateAcidRain()
 {
-	if (IsRelayScorePrep() || !Weather::Wet(Weather::Current(*this))) return;
+	if (IsRelayScorePrep() || !Weather::IsWetActive(*this)) return;
 	auto& state = Weather::Get(*this);
 	const bool acid = HasAcidRainMutator();
 	++state.age;
@@ -12411,7 +12776,9 @@ void Board::UpdateAcidRain()
 
 LawnEnvironment::Rain Board::AcidRainVisual() const
 {
-	return HasAcidRainMutator() ? LawnEnvironment::Rain{LawnEnvironment::AcidRainMaxAlpha, 1} : LawnEnvironment::Rain{};
+	const bool activeVisual = HasAcidRainMutator() &&
+		(IsRelayScorePrep() || Weather::IsAcidRainActive(*this) || Weather::Visual(*this).density > 0.01f);
+	return activeVisual ? LawnEnvironment::Rain{LawnEnvironment::AcidRainMaxAlpha, 1} : LawnEnvironment::Rain{};
 }
 
 void LawnEnvironment::DrawAcidRain(Graphics* g, const Rain& rain, RainLayer layer)
@@ -12885,7 +13252,6 @@ bool Board::HasLevelAwardDropped()
 
 void Board::UpdateSunSpawning()
 {
-	if (Weather::Precipitation(Weather::Current(*this))) return;
 	if (IsRelayScoreMode())
 		return;
 	if ((StageIsNight() && !mApp->UsesRelayCombatRules()) ||
@@ -12919,8 +13285,11 @@ void Board::UpdateSunSpawning()
 
 	mNumSunsFallen++;
 	mSunCountDown = std::min(SUN_COUNTDOWN_MAX, SUN_COUNTDOWN + mNumSunsFallen * 10) + Rand(SUN_COUNTDOWN_RANGE);
-	if (StageIsNight())
-		mSunCountDown *= 2;
+	const int aSunMult = Weather::SkySunIntervalMultiplier(
+		StageIsNight(),
+		Weather::IsPrecipitationActive(*this),
+		ActiveGameConfig::WeatherPrecipitationSunIntervalMultiplier());
+	mSunCountDown *= aSunMult;
 	mSunCountDown = mApp->GetRelayPerks().Interval(mSunCountDown, RelayPerkEffect::FallingSunRate);
 	CoinType aSunType = mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_SUNNY_DAY ? CoinType::COIN_LARGESUN : CoinType::COIN_SUN;
 	AddCoin(RandRangeInt(100, 649), 60, aSunType, CoinMotion::COIN_MOTION_FROM_SKY);
@@ -13417,28 +13786,35 @@ void Board::UpdateGame()
 		RelaySpectatorView::AdvanceBurnAsh(*this);
 	UpdateGameObjects();
 	const bool aScorePrep = IsRelayScorePrep();
-	if (!aScorePrep && StageHasFog() && mScoreFogEntryLeft > 0 && mFogBlownCountDown == 0)
+	if (!Weather::Enabled(*this))
 	{
-		--mScoreFogEntryLeft;
-		mFogOffset = PvzpAnimateCurveFloat(ScoreFogEntryTicks, 0, mScoreFogEntryLeft,
-			1065.0f - LeftFogColumn() * 80.0f, 0, PvzpCurves::CURVE_EASE_OUT);
+		if (!aScorePrep && StageHasFog() && mScoreFogEntryLeft > 0 && mFogBlownCountDown == 0)
+		{
+			--mScoreFogEntryLeft;
+			mFogOffset = PvzpAnimateCurveFloat(ScoreFogEntryTicks, 0, mScoreFogEntryLeft,
+				1065.0f - LeftFogColumn() * 80.0f, 0, PvzpCurves::CURVE_EASE_OUT);
+		}
+		else if (!aScorePrep && StageHasFog() && mFogBlownCountDown > 0)
+		{
+			mScoreFogEntryLeft = 0; // A Blover takes over the normal return curve.
+			float aMaxFogOffset = 1065.0f - LeftFogColumn() * 80.0f;
+			if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO)
+			{
+				mFogOffset = PvzpAnimateCurveFloat(200, 0, mFogBlownCountDown, aMaxFogOffset, 0, PvzpCurves::CURVE_EASE_OUT);
+			}
+			else if (mFogBlownCountDown < 2000)
+			{
+				mFogOffset = PvzpAnimateCurveFloat(2000, 0, mFogBlownCountDown, aMaxFogOffset, 0, PvzpCurves::CURVE_EASE_OUT);
+			}
+			else if (mFogOffset < aMaxFogOffset)
+			{
+				mFogOffset = PvzpAnimateCurveFloat(-5, aMaxFogOffset, mFogOffset * 1.1f, 0, aMaxFogOffset, PvzpCurves::CURVE_LINEAR);
+			}
+		}
 	}
-	else if (!aScorePrep && StageHasFog() && mFogBlownCountDown > 0)
+	else if (mApp->mGameScene != GameScenes::SCENE_PLAYING)
 	{
-		mScoreFogEntryLeft = 0; // A Blover takes over the normal return curve.
-		float aMaxFogOffset = 1065.0f - LeftFogColumn() * 80.0f;
-		if (mApp->mGameScene == GameScenes::SCENE_LEVEL_INTRO)
-		{
-			mFogOffset = PvzpAnimateCurveFloat(200, 0, mFogBlownCountDown, aMaxFogOffset, 0, PvzpCurves::CURVE_EASE_OUT);
-		}
-		else if (mFogBlownCountDown < 2000)
-		{
-			mFogOffset = PvzpAnimateCurveFloat(2000, 0, mFogBlownCountDown, aMaxFogOffset, 0, PvzpCurves::CURVE_EASE_OUT);
-		}
-		else if (mFogOffset < aMaxFogOffset)
-		{
-			mFogOffset = PvzpAnimateCurveFloat(-5, aMaxFogOffset, mFogOffset * 1.1f, 0, aMaxFogOffset, PvzpCurves::CURVE_LINEAR);
-		}
+		Weather::Tick(*this, false, aScorePrep, false);
 	}
 
 	if (mApp->mGameScene != GameScenes::SCENE_PLAYING && !mCutScene->ShouldRunUpsellBoard())
@@ -13446,6 +13822,8 @@ void Board::UpdateGame()
 
 	mMainCounter++;
 	const bool aStageClear = IsRelayStageClear();
+	Weather::Tick(*this, mApp->mGameScene == SCENE_PLAYING, aScorePrep,
+		mLevelComplete || HasLevelAwardDropped() || aStageClear);
 	if (mCoopButterCooldown > 0 && mApp->mGameScene == SCENE_PLAYING && !aStageClear && !aScorePrep)
 		--mCoopButterCooldown;
 	if (HasSnowSkating() && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
@@ -13456,7 +13834,7 @@ void Board::UpdateGame()
 		UpdateDriftwood();
 	if (mVaseDropCountdown > 0 && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete && !HasLevelAwardDropped() && !aStageClear && !aScorePrep)
 		UpdateVaseDrop();
-	if (Weather::Wet(Weather::Current(*this)) && Weather::Running(mApp->mGameScene == SCENE_PLAYING, aScorePrep, mLevelComplete || HasLevelAwardDropped() || aStageClear))
+	if (Weather::IsWetActive(*this) && Weather::Running(mApp->mGameScene == SCENE_PLAYING, aScorePrep, mLevelComplete || HasLevelAwardDropped() || aStageClear))
 		UpdateAcidRain();
 	UpdateWidescreenBush();
 	if (mNextWaveCooldown > 0 && !aScorePrep)
@@ -14439,12 +14817,21 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 	}
 	{
+		const bool aRelayCoinOrder = mApp->UsesRelayCombatRules();
 		for (Coin* aCoin : mCoins)
 		{
 			if (aCoin->mDead)
 				continue;
 			AddGameObjectRenderItemCoin(aRenderList, RenderObjectType::RENDER_ITEM_COIN, aCoin);
-			if (aCoin->IsSun() && !aCoin->mIsBeingCollected)
+			if (aRelayCoinOrder)
+			{
+				// In relay/sandbox combat, keep all Coin entities (sun, money, dropped cards,
+				// presents, chocolate, etc.) strictly above DrawFog (500000) and Storm (500003) /
+				// Lightning darkness, and strictly below TOP_UI (700000) and modal overlays.
+				aRenderList.back().mZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0,
+					aCoin->mIsBeingCollected ? 2 : 1);
+			}
+			else if (aCoin->IsSun() && !aCoin->mIsBeingCollected)
 				aRenderList.back().mZPos = MakeRenderOrder(RENDER_LAYER_TOP, 0, -4);
 		}
 	}
@@ -14669,8 +15056,10 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)))
 	{
 		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
-		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [](const RenderItem& item) {
-			const bool isUncollectedSun = item.mRenderObjectType == RenderObjectType::RENDER_ITEM_COIN &&
+		const bool aRelayCoinOrder = mApp->UsesRelayCombatRules();
+		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [aRelayCoinOrder](const RenderItem& item) {
+			const bool isUncollectedSun = !aRelayCoinOrder &&
+				item.mRenderObjectType == RenderObjectType::RENDER_ITEM_COIN &&
 				item.mCoin && item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
 			return IsRenderItemBeforeLightningOverlay(item.mRenderObjectType, isUncollectedSun);
 		});
@@ -15214,20 +15603,24 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 				scene.DrawWater(*g, darkScene, pool, full, frozen, mMainCounter, project, aReduceEffects);
 				if (Weather::Precipitation(Weather::Current(*this)))
 				{
-					Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
-					grid.night = darkScene;
-					grid.fullLightmap = aUseFullLightmap;
-					if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
+					const auto weatherVis = Weather::Visual(*this);
+					if (weatherVis.density > 0.005f)
 					{
-						for (int row = 0; row < 6; ++row)
-							for (int col = 0; col < 9; ++col)
-								if (IsPoolSquare(col, row)) grid.water[row] |= 1u << col;
-						for (auto* plant : mPlants)
-							if (plant->mSeedType == SEED_FLOWERPOT && !plant->mDead && plant->mPlantHealth > 0 &&
-								unsigned(plant->mRow) < 6 && unsigned(plant->mPlantCol) < 9 && !plant->NotOnGround())
-								grid.pots[plant->mRow] |= 1u << plant->mPlantCol;
+						Weather::SurfaceGrid grid{StageHasPool(), HasFullPool(), StageHasRoof(), HasFrozenPool()};
+						grid.night = darkScene;
+						grid.fullLightmap = aUseFullLightmap;
+						if (Weather::Wet(Weather::Current(*this)) && !mApp->mClientSettings.mReduceHighWaveEffects)
+						{
+							for (int row = 0; row < 6; ++row)
+								for (int col = 0; col < 9; ++col)
+									if (IsPoolSquare(col, row)) grid.water[row] |= 1u << col;
+							for (auto* plant : mPlants)
+								if (plant->mSeedType == SEED_FLOWERPOT && !plant->mDead && plant->mPlantHealth > 0 &&
+									unsigned(plant->mRow) < 6 && unsigned(plant->mPlantCol) < 9 && !plant->NotOnGround())
+									grid.pots[plant->mRow] |= 1u << plant->mPlantCol;
+						}
+						Weather::Surface(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, grid, weatherVis);
 					}
-					Weather::Surface(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, grid);
 				}
 				scene.DrawGround(*g, darkScene, pool, full, frozen, project, aReduceEffects);
 			}
@@ -15294,12 +15687,13 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 		case RenderObjectType::RENDER_ITEM_WEATHER_AIR:
 		{
-			if (HasAcidRainMutator())
+			const auto weatherVis = Weather::Visual(*this);
+			if (Weather::IsAcidRainActive(*this) || (HasAcidRainMutator() && IsRelayScorePrep()))
 				for (auto* plant : mPlants)
 					if (UmbrellaWear::Available(*this, plant))
 						Weather::Dome(*mApp, g, plant->mX, plant->mY, mMainCounter % 36000);
-			if (Weather::Precipitation(Weather::Current(*this)))
-				Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth);
+			if (Weather::Precipitation(Weather::Current(*this)) && weatherVis.density > 0.005f)
+				Weather::Air(*mApp, g, Weather::Current(*this), mMainCounter % 36000, Weather::Get(*this).depth, weatherVis);
 			if (aLegacySnow)
 				LawnEnvironment::DrawSnowfall(g, SnowVisual());
 			break;
@@ -16950,9 +17344,10 @@ void Board::DrawUICoinBank(Graphics* g, bool theChoosingSeeds)
 
 LawnEnvironment::Fog Board::FogVisual()
 {
-	return StageHasFog() ? LawnEnvironment::Fog{
-		LeftFogColumn(), mFogOffset, static_cast<int>(mMainCounter % LawnEnvironment::FogPeriod)} :
-		LawnEnvironment::Fog{};
+	if (!StageHasFog() || Weather::IsFogSuppressed(*this))
+		return LawnEnvironment::Fog{};
+	return LawnEnvironment::Fog{
+		LeftFogColumn(), mFogOffset, static_cast<int>(mMainCounter % LawnEnvironment::FogPeriod)};
 }
 
 int LawnEnvironment::FogMaxAlpha(int column, int left)
@@ -17030,7 +17425,7 @@ void Board::UpdateFog()
 
 bool Board::HasVisibleFog()
 {
-	if (IsRelayScorePrep() || !StageHasFog())
+	if (IsRelayScorePrep() || !StageHasFog() || Weather::IsFogSuppressed(*this))
 		return false;
 	const float anOriginOffset = mApp->Is3DAccelerated() ? -15.0f : -5.0f;
 	for (int aCol = LeftFogColumn(); aCol < MAX_GRID_SIZE_X; ++aCol)
@@ -19547,6 +19942,14 @@ void Board::ResolvePlantFireHit(Plant* plant, int damage, int fireGaugeBp, bool 
 
 void Board::AdvancePlantElements()
 {
+	const bool aSnowActive = Weather::Enabled(*this)
+		? Weather::IsSnowActive(*this)
+		: (HasSnowSkating() && !IsRelayScorePrep());
+	const int aIceDecayDelay = ActiveGameConfig::WeatherNonSnowIceDecayDelayTicks();
+	const int aIceDecayRate = ActiveGameConfig::WeatherNonSnowIceDecayBpPerTick();
+	const int aIceThawSteps = Weather::IsSnowBloverThawActive(*this)
+		? ActiveGameConfig::WeatherBloverThawSpeedMultiplier()
+		: 1;
 	// Damage callbacks can remove this plant or a supported plant from the map.
 	std::vector<std::pair<PlantID, int>> hits;
 	for (auto& [id, state] : mPlantElements)
@@ -19554,10 +19957,10 @@ void Board::AdvancePlantElements()
 		if (auto* plant = mPlants.DataArrayTryToGet(static_cast<unsigned>(id));
 			plant && !plant->mDead && IsFireElementPlant(plant->mSeedType))
 			state.ClearSnowIce();
-		// Snow intervals exceed the ordinary 200 tick decay delay.
-		if (Weather::Snow(Weather::Current(*this)) && state.slot.type == ElementType::Ice && state.slot.state == ElementState::Idle)
-			state.slot.decayTicks = 2;
-		if (const int damage = state.Advance(); damage > 0)
+		// Active snow intervals exceed the ordinary 200-tick decay delay; pin decay delay only while snow is falling.
+		if (aSnowActive && state.slot.type == ElementType::Ice && state.slot.state == ElementState::Idle)
+			state.slot.decayTicks = aIceDecayDelay;
+		if (const int damage = state.Advance(aIceDecayRate, aIceThawSteps); damage > 0)
 			hits.emplace_back(id, damage);
 	}
 	std::erase_if(mPlantElements, [this](const auto& entry) {
@@ -20271,13 +20674,14 @@ void Board::UpdateSnowSkating()
 	if (Weather::Enabled(*this))
 	{
 		if (mApp->mGameScene != SCENE_PLAYING || IsRelayScorePrep()) return;
+		AdvancePlantElements();
+		if (!Weather::IsSnowActive(*this)) return;
 		auto& state = Weather::Get(*this);
 		++state.age;
 		state.depth = std::min(30, state.age / 10 + 1);
 		const int interval = Weather::Current(*this) == Weather::Kind::LightSnow
 			? ActiveGameConfig::Int("weather_system.snow.light_freeze_interval_ticks", 1200, 1, 360000)
 			: ActiveGameConfig::Int("weather_system.snow.heavy_freeze_interval_ticks", 600, 1, 360000);
-		AdvancePlantElements();
 		const bool pulse = ++state.pulseTicks >= interval;
 		if (pulse) state.pulseTicks = 0;
 		if (pulse || state.age % 100 == 0) ApplySnowPulse(pulse, state.age % 100 == 0);

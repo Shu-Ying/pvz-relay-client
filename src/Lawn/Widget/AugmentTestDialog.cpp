@@ -43,9 +43,10 @@ const Rect Imitater(34, 150, 314, 36), ZombieChoice(356, 150, 322, 36);
 const Rect RowChoice(34, 194, 148, 36), Spawn(190, 194, 158, 36), ClearZombies(356, 194, 156, 36), AutoWaves(520, 194, 158, 36);
 const Rect Pause(34, 238, 208, 36), Step(250, 238, 210, 36), NoSeedCooldown(468, 238, 210, 36);
 const Rect GraveColumn(34, 282, 208, 36), SpawnGrave(250, 282, 210, 36), DeployMowers(468, 282, 210, 36);
-const Rect WeatherButton(424, 378, 254, 36);
-const Rect SandstormButton(206, 378, 210, 36);
-const Rect PuppeteerButton(34, 378, 156, 36);
+const Rect PuppeteerButton(34, 378, 146, 36);
+const Rect SandstormButton(186, 378, 156, 36);
+const Rect WeatherButton(348, 378, 186, 36);
+const Rect WeatherPhaseButton(540, 378, 138, 36);
 const Rect BossPhaseBtn(34, 330, 156, 36), BossSkillBtn(198, 330, 156, 36), BossFireBtn(362, 330, 156, 36), BossWinBtn(526, 330, 152, 36);
 
 // Draft tab rects
@@ -351,7 +352,12 @@ void AugmentTestDialog::Draw(Graphics* g)
 				mApp->GetString("HEX_TEST_MOWERS_ON", "Deploy mowers: On") :
 				mApp->GetString("HEX_TEST_MOWERS_OFF", "Deploy mowers: Off"));
 		if (aSolo)
-			aButton(WeatherButton, mApp->GetString("RELAY_WEATHER", "Weather") + " / " + Weather::Name(*mApp, Weather::Current(*mApp->mBoard)));
+		{
+			const auto curWeather = Weather::Current(*mApp->mBoard);
+			aButton(WeatherButton, mApp->GetString("RELAY_WEATHER", "Weather") + " / " + Weather::Name(*mApp, curWeather));
+			aButton(WeatherPhaseButton, mApp->GetString("HEX_TEST_ADVANCE_WEATHER", "Advance Weather"),
+				curWeather != Weather::Kind::Clear && !mApp->mBoard->IsRelayScorePrep());
+		}
 		if (aSolo && mApp->mBoard->IsBossTestStage())
 		{
 			aButton(BossPhaseBtn, mApp->GetString("HEX_TEST_BOSS_NEXT_PHASE", "Boss Next Phase"));
@@ -844,6 +850,15 @@ void AugmentTestDialog::MouseDown(int x, int y, int theClickCount)
 		{
 			Weather::Cycle(*mApp->mBoard);
 			MarkDirty();
+			return;
+		}
+		if (aLeft && aSolo && WeatherPhaseButton.Contains(p))
+		{
+			if (Weather::AdvanceSandboxPhase(*mApp->mBoard))
+			{
+				mApp->mAugmentTestPaused = false;
+				mApp->KillDialog(DIALOG_AUGMENT_TEST);
+			}
 			return;
 		}
 		if (aLeft && aSolo && !mApp->mBoard->IsBossTestStage() && SandstormButton.Contains(p))

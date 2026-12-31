@@ -25,7 +25,7 @@ enum class PlantStarStat;
 struct IceShroomCast;
 class Zombie;
 namespace BattleHud { struct ElementReadout; }
-namespace WeatherOverlaySystem { enum class Kind : uint8_t; }
+namespace WeatherOverlaySystem { enum class Kind : uint8_t; struct HudPhaseInfo; }
 namespace RelaySpectatorView { struct Snapshot; }
 
 class RelayClient
@@ -495,6 +495,8 @@ public:
 	bool SyncV2SpectatorFrozenPool() const;
 	bool ResolveSpectatorWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const;
 	bool ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& outFrozenPool) const;
+	bool ResolveSpectatorWeatherInfo(WeatherOverlaySystem::HudPhaseInfo& outInfo) const;
+	bool ResolveCoopWeatherInfo(WeatherOverlaySystem::HudPhaseInfo& outInfo) const;
 	struct SpectatorTopHudInfo
 	{
 		uint8_t slotCount = 0;

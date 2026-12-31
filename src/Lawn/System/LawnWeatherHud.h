@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -26,6 +27,73 @@ inline constexpr int kMinPillWidth = 76;
 inline constexpr int kMaxPillWidth = 118;
 inline constexpr int kMinNarrowPillWidth = 60;
 inline constexpr int kLawnCols = 9;
+inline constexpr int kBarTexWidth = 64;
+inline constexpr int kBarTexHeight = 16;
+inline constexpr int kRingTexSize = 16;
+
+constexpr bool ShouldShowProgressBar(WeatherOverlaySystem::Kind kind,
+	WeatherOverlaySystem::Phase phase, bool scorePrep) noexcept
+{
+	return !scorePrep && kind != WeatherOverlaySystem::Kind::Clear &&
+		phase != WeatherOverlaySystem::Phase::Active;
+}
+
+// Style B (Koujing 2): BloverCleared switches icon to Clear while preserving target weather name;
+// OnsetClear keeps target weather icon + target weather name.
+constexpr WeatherOverlaySystem::Kind DisplayIconKind(WeatherOverlaySystem::Kind targetKind,
+	WeatherOverlaySystem::Phase phase) noexcept
+{
+	if (targetKind != WeatherOverlaySystem::Kind::Clear &&
+		phase == WeatherOverlaySystem::Phase::BloverCleared)
+		return WeatherOverlaySystem::Kind::Clear;
+	return targetKind;
+}
+
+constexpr uint32_t ProgressBarArgb(WeatherOverlaySystem::Phase phase) noexcept
+{
+	return phase == WeatherOverlaySystem::Phase::BloverCleared ? 0xFF4EE0B8u : 0xFFF5D76Eu;
+}
+
+inline void FillPillBarPixels(uint32_t* pixels, int w, int h) noexcept
+{
+	if (!pixels || w <= 0 || h <= 0)
+		return;
+	const float radius = static_cast<float>(h) * 0.5f - 1.0f;
+	const float halfW = static_cast<float>(w) * 0.5f;
+	const float halfH = static_cast<float>(h) * 0.5f;
+	const float innerHalfX = std::max(0.0f, halfW - radius - 1.0f);
+	for (int y = 0; y < h; ++y)
+	{
+		const float py = (static_cast<float>(y) + 0.5f) - halfH;
+		for (int x = 0; x < w; ++x)
+		{
+			const float px = std::abs((static_cast<float>(x) + 0.5f) - halfW);
+			const float dx = std::max(0.0f, px - innerHalfX);
+			const float dist = std::hypot(dx, py) - radius;
+			const float t = std::clamp(0.5f - dist, 0.0f, 1.0f);
+			const float alphaF = t * t * (3.0f - 2.0f * t);
+			const uint32_t a = static_cast<uint32_t>(std::lround(alphaF * 255.0f));
+			pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)] =
+				(a << 24) | 0x00FFFFFFu;
+		}
+	}
+}
+
+inline void FillRingBandPixels(uint32_t* pixels, int size) noexcept
+{
+	if (!pixels || size <= 0)
+		return;
+	for (int y = 0; y < size; ++y)
+	{
+		const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(size);
+		const float dist = std::abs(v - 0.5f) * 2.0f;
+		const float t = std::clamp((dist - 0.35f) / 0.65f, 0.0f, 1.0f);
+		const float alphaF = 1.0f - t * t * (3.0f - 2.0f * t);
+		const uint32_t px = (static_cast<uint32_t>(std::lround(alphaF * 255.0f)) << 24) | 0x00FFFFFFu;
+		for (int x = 0; x < size; ++x)
+			pixels[static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x)] = px;
+	}
+}
 
 enum class ClickResult : uint8_t
 {
@@ -281,5 +349,6 @@ void HandleMouseLeave(const void* owner);
 void ClearInteraction(const void* owner);
 void ClearOwner(const void* owner);
 void ClearAllInteraction();
+void ReleaseSharedResources();
 
 } // namespace LawnWeatherHud

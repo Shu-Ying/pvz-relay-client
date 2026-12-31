@@ -228,6 +228,34 @@ inline ZombieCcImmunityConfig ZombieCcImmunity()
 		Number("zombie_cc_immunity.immunePopupCooldownSec", 0.90, 0.0, 10.0),
 	};
 }
+inline int WeatherOnsetDelaySecRace()
+{
+	return Int("weather_system.timing.onsetDelaySecRace", 40, 0, 600);
+}
+inline int WeatherOnsetDelaySecScore()
+{
+	return Int("weather_system.timing.onsetDelaySecScore", 0, 0, 600);
+}
+inline int WeatherBloverClearDurationSec()
+{
+	return Int("weather_system.timing.bloverClearDurationSec", 25, 1, 600);
+}
+inline int WeatherPrecipitationSunIntervalMultiplier()
+{
+	return Int("weather_system.sun_spawn.precipitationIntervalMultiplier", 4, 1, 20);
+}
+inline int WeatherNonSnowIceDecayDelayTicks()
+{
+	return Int("weather_system.snow.non_snow_ice_decay_delay_ticks", 200, 0, 6000);
+}
+inline int WeatherNonSnowIceDecayBpPerTick()
+{
+	return Int("weather_system.snow.non_snow_ice_decay_bp_per_tick", 10, 0, 1000);
+}
+inline int WeatherBloverThawSpeedMultiplier()
+{
+	return Int("weather_system.snow.blover_thaw_speed_multiplier", 2, 1, 10);
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }

@@ -8859,6 +8859,48 @@ bool RelayClient::ResolveCoopWeather(WeatherOverlaySystem::Kind& outKind, bool& 
 	return false;
 }
 
+bool RelayClient::ResolveSpectatorWeatherInfo(WeatherOverlaySystem::HudPhaseInfo& outInfo) const
+{
+	outInfo = {};
+	const bool scorePrep = mState->room.gameMode == GameMode::Score && mState->room.phase == 'R';
+	outInfo.scorePrep = scorePrep;
+	{
+		const std::lock_guard lock(mState->mSpectateMutex);
+		if (mState->HasSyncV2SpectatorView())
+		{
+			const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
+			const auto& rep = mState->spectator.syncV2Replica.Seat(seatIdx);
+			if (const auto synced = rep.SyncedWeatherInfo())
+			{
+				outInfo = *synced;
+				outInfo.scorePrep = scorePrep;
+				return true;
+			}
+		}
+	}
+	return ResolveSpectatorWeather(outInfo.kind, outInfo.frozenPool);
+}
+
+bool RelayClient::ResolveCoopWeatherInfo(WeatherOverlaySystem::HudPhaseInfo& outInfo) const
+{
+	outInfo = {};
+	const bool scorePrep = mState->room.gameMode == GameMode::Score && mState->room.phase == 'R';
+	outInfo.scorePrep = scorePrep;
+	{
+		const std::lock_guard lock(mState->mSpectateMutex);
+		if (mState->coop.battle.HasValidState())
+		{
+			if (const auto synced = mState->coop.battle.SyncedWeatherInfo())
+			{
+				outInfo = *synced;
+				outInfo.scorePrep = scorePrep;
+				return true;
+			}
+		}
+	}
+	return ResolveCoopWeather(outInfo.kind, outInfo.frozenPool);
+}
+
 RelayClient::SpectatorTopHudInfo RelayClient::SyncV2SpectatorTopHudInfo() const
 {
 	const std::lock_guard lock(mState->mSpectateMutex);

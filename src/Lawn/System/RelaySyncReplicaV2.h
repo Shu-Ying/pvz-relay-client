@@ -32,7 +32,7 @@ struct ZombieHelmVisual;
 
 namespace BattleHud { struct ElementReadout; }
 namespace LawnEnvironment { struct LightSource; }
-namespace WeatherOverlaySystem { enum class Kind : uint8_t; }
+namespace WeatherOverlaySystem { enum class Kind : uint8_t; enum class Phase : uint8_t; struct HudPhaseInfo; struct TransitionVisual; }
 namespace Sexy { class Graphics; class Color; }
 
 namespace RelaySyncV2
@@ -359,6 +359,8 @@ public:
 	BackgroundType SceneBackground() const;
 	std::optional<WeatherOverlaySystem::Kind> SyncedWeather() const;
 	bool SyncedFrozenPool() const;
+	std::optional<WeatherOverlaySystem::HudPhaseInfo> SyncedWeatherInfo() const;
+	WeatherOverlaySystem::TransitionVisual SyncedWeatherVisual() const;
 	uint8_t MowerMask() const { return mMowerMask; }
 	const EnvHudSection& EnvHud() const { return mEnvHud; }
 	const CoopExtSection& CoopExt() const { return mCoopExt; }
@@ -432,6 +434,7 @@ private:
 		uint64_t nowMs, bool stateOnlySilent);
 	void DrainReorderWindow(uint64_t nowMs, uint32_t latestTick);
 	void ApplyEnvHud(const EnvHudSection& env, bool isIFrame);
+	void UpdateWeatherFromTerrain(const EnvTerrainData& terrain, bool isScoreMode);
 	void ApplyPlants(const PlantsSection& sec, bool isIFrame, bool stateOnlySilent);
 	void ApplyZombies(const ZombiesSection& sec, bool isIFrame, bool stateOnlySilent);
 	void ApplyProjectiles(const ProjEventsSection& sec, bool isIFrame, bool stateOnlySilent, uint32_t latestTick);
@@ -488,6 +491,19 @@ private:
 	int mShakeAmountY = 0;
 	std::vector<ReplicaIceBlast> mIceBlasts;
 	std::vector<ReplicaBurnAsh> mBurnAsh;
+	struct ReplicaWeatherAnim
+	{
+		bool hasSample = false;
+		uint8_t kind = 0;
+		uint8_t lastPhaseCode = 0;
+		uint8_t phase = 0;
+		float remainingSec = 0.0f;
+		float totalSec = 0.0f;
+		float blowOutSec = 0.0f;
+		float fadeInSec = 2.8f;
+		uint8_t lastActiveSnowFade = 0;
+	};
+	ReplicaWeatherAnim mWeatherAnim{};
 	std::unordered_map<uint16_t, SpriteInterpState> mSpriteInterp;
 };
 

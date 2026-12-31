@@ -37,7 +37,8 @@ void DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float bottomY, uint32_t
 	int col, int row, bool isNight, bool reducedEffects);
 
 // Independent lightweight local particle pool for soft-edged 3x3 snowflakes (never touches P0/P1/P2 buckets).
-void DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& snow, int budget = 140);
+void DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& snow, int budget = 140,
+	float density = 1.0f, float gustProgress = 0.0f, bool sweepingOut = false);
 
 // Single stretched additive quad trail for flame / blue-flame / frost projectiles (zero particle spawns).
 void DrawProjectileTrail(Sexy::Graphics* g, ProjectileTrailKind kind,

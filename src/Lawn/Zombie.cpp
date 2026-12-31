@@ -6515,13 +6515,27 @@ void Zombie::UpdateZombieWalking()
 			anIceTrackBoost = ActiveGameConfig::Int("zombie_mechanics.ice_track_move_bonus_percent", 35, 0, 300) / 100.0;
 		}
 	}
-	if (const auto kind = mBoard ? Weather::Current(*mBoard) : Weather::Kind::Clear;
-		Weather::Precipitation(kind) && !mBoard->IsRelayScorePrep())
+	if (mBoard && Weather::Enabled(*mBoard) && !mBoard->IsRelayScorePrep())
 	{
-		const bool ice = aSnowWeather && (anIceTrackBoost > 0 || (mBoard->HasFrozenPool() && Weather::FrozenRow(mBoard->HasFullPool(), mRow)));
-		aFrozenPoolBoost = 0;
-		if (ice) anIceTrackBoost = 0;
-		aSnowSkatingRatio = Weather::MovementSpeed(kind, ice);
+		const auto kind = Weather::Current(*mBoard);
+		const bool activePrecip = Weather::IsPrecipitationActive(*mBoard);
+		const bool onFrozenPoolIce = aSnowWeather && !IsFlying() &&
+			mBoard->HasFrozenPool() && Weather::FrozenRow(mBoard->HasFullPool(), mRow);
+		if (activePrecip && Weather::Precipitation(kind))
+		{
+			const bool ice = aSnowWeather && (anIceTrackBoost > 0 || onFrozenPoolIce);
+			aFrozenPoolBoost = 0;
+			if (ice) anIceTrackBoost = 0;
+			aSnowSkatingRatio = Weather::MovementSpeed(kind, ice);
+		}
+		else if (onFrozenPoolIce)
+		{
+			// Frozen pool stays icy (+12% move speed) even during 40s onset clear or 25s Blover clear.
+			aFrozenPoolBoost = 0;
+			anIceTrackBoost = 0;
+			aSnowSkatingRatio = Weather::Speed(0,
+				ActiveGameConfig::Int("weather_system.zombie_speed_modifier.ice_bonus_percent", 12, 0, 100));
+		}
 	}
 	const double aVehicleBoost = mZombieType == ZOMBIE_CATAPULT && mSummonCounter == 0
 		? ActiveGameConfig::Int("zombie_mechanics.catapult_empty_speed_percent", 50, 0, 300) / 100.0 : 0.0;
@@ -7149,7 +7163,7 @@ Plant* Board::ExplorerTarget(int col, int row)
 
 void Zombie::UpdateExplorer()
 {
-	if (mBoard && Weather::Wet(Weather::Current(*mBoard))) ExtinguishExplorer();
+	if (mBoard && Weather::IsWetActive(*mBoard)) ExtinguishExplorer();
 	if (IsSandstormFlying()) return;
 	mExplorer.Tick();
 	// Headless zombies can still walk in the normal phase while bleeding out.
@@ -7427,7 +7441,10 @@ void Zombie::UpdatePlaying()
 	if (IsSandstormFlying()) return;
 	if (mIceTrapCounter > 0)
 	{
-		mIceTrapCounter--;
+		const int aThawStep = (mBoard && Weather::IsSnowBloverThawActive(*mBoard))
+			? ActiveGameConfig::WeatherBloverThawSpeedMultiplier()
+			: 1;
+		mIceTrapCounter = std::max(0, mIceTrapCounter - aThawStep);
 		if (mElement.IsActive(ElementType::Ice))
 			mElement.ticks = mIceTrapCounter;
 		if (mIceTrapCounter == 0)
@@ -14599,7 +14616,7 @@ int Zombie::CountAliveMetalArmor() const
 float Zombie::ShockConductivityMultiplier() const
 {
 	const int aMetalCount = CountAliveMetalArmor();
-	const bool aWetEnv = mInPool || (mBoard && (Weather::Wet(Weather::Current(*mBoard)) || mBoard->HasLightningNight()));
+	const bool aWetEnv = mInPool || (mBoard && (Weather::IsWetActive(*mBoard) || mBoard->HasLightningNight()));
 	return std::min(ElectricDamage::Conductivity(aMetalCount, aWetEnv), 2.00f);
 }
 
@@ -14926,7 +14943,7 @@ void Zombie::UpdateElement()
 	if (mElement.mistSlowTicks > 0)
 		--mElement.mistSlowTicks;
 	const int aTick = CurrentElementTick();
-	const bool aSnowPreserveIce = mBoard && Weather::Snow(Weather::Current(*mBoard)) && !mBoard->IsRelayScorePrep();
+	const bool aSnowPreserveIce = mBoard && Weather::IsSnowActive(*mBoard) && !mBoard->IsRelayScorePrep();
 	for (int i = 0; i < 2; ++i)
 	{
 		auto& aSlot = mElementSlots[i];
@@ -14951,7 +14968,10 @@ void Zombie::UpdateElement()
 	if (mElement.type == ElementType::Ice)
 	{
 		// Boss, Puppeteer, and CC-immune zombies have no hard-freeze counter to advance their active ice state.
-		if (mIceTrapCounter == 0 && --mElement.ticks <= 0)
+		const int aThawStep = (mBoard && Weather::IsSnowBloverThawActive(*mBoard))
+			? ActiveGameConfig::WeatherBloverThawSpeedMultiplier()
+			: 1;
+		if (mIceTrapCounter == 0 && (mElement.ticks = std::max(0, mElement.ticks - aThawStep)) == 0)
 			EndEnemyHexElement();
 		return;
 	}

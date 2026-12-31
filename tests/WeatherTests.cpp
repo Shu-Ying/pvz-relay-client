@@ -284,4 +284,182 @@ int main()
 		in.AddObstacle({10, 542, 48, 48});
 		verifyScenario(in, 300, 96);
 	}
+
+	// =========================================================================
+	// Weather Onset 40s, 1/4 Sky Sun Matrix, Blover 25s Anti-Refresh, 2x Thaw,
+	// SyncV2 4-bit Phase Quantization, and Style B HUD POT Texture Tests
+	// =========================================================================
+	{
+		// 1) Sky sun interval matrix (Day/Night x Clear/Precip; Night+Precip capped at 4x, never 8x).
+		static_assert(SkySunIntervalMultiplier(false, false, 4) == 1);
+		static_assert(SkySunIntervalMultiplier(true, false, 4) == 2);
+		static_assert(SkySunIntervalMultiplier(false, true, 4) == 4);
+		static_assert(SkySunIntervalMultiplier(true, true, 4) == 4);
+		assert(RescaleSunCountdown(3600, 4, 1) == 900);
+		assert(RescaleSunCountdown(900, 1, 4) == 3600);
+		assert(RescaleSunCountdown(2000, 4, 2) == 1000);
+		assert(RescaleSunCountdown(1, 4, 1) == 1);
+		assert(RescaleSunCountdown(0, 4, 1) == 0);
+
+		// 2) Opening 40s clear buffer (Race) & 0s (Score) + Score Prep Fog suppression.
+		for (auto k : {Kind::Rain, Kind::AcidRain, Kind::LightSnow, Kind::HeavySnow, Kind::Fog})
+		{
+			PhaseMachine pm;
+			pm.StartBattle(k, 40, false);
+			assert(pm.phase == Phase::OnsetClear && pm.phaseTicks == 4000 && pm.phaseTotalTicks == 4000);
+			assert(pm.ComputeVisual(k, false).density == 0.0f);
+			// Score Prep: precipitation shows preview (density=1), Fog strictly suppressed (density=0).
+			assert(pm.ComputeVisual(k, true).density == (Precipitation(k) ? 1.0f : 0.0f));
+
+			// Blover during OnsetClear MUST NOT trigger clear or extend 40s.
+			assert(!pm.TryBloverClear(k, 25));
+			assert(pm.phase == Phase::OnsetClear && pm.phaseTicks == 4000);
+
+			// Step 3999 ticks -> still OnsetClear; 4000th tick -> Active + fade-in starts at 0.
+			for (int t = 0; t < 3999; ++t) assert(!pm.Step(k));
+			assert(pm.phase == Phase::OnsetClear && pm.phaseTicks == 1);
+			assert(pm.Step(k));
+			assert(pm.phase == Phase::Active && pm.fadeInTicks == 0);
+			assert(pm.ComputeVisual(k, false).density == 0.0f);
+
+			// Immediate Blover right as fade-in begins MUST succeed -> BloverCleared (25s) + sweep-out!
+			assert(pm.TryBloverClear(k, 25));
+			assert(pm.phase == Phase::BloverCleared && pm.phaseTicks == 2500 && pm.blowOutTicks == kBlowOutTicks);
+			const auto sweepVis = pm.ComputeVisual(k, false);
+			assert(sweepVis.sweepingOut && sweepVis.density == 1.0f && sweepVis.gustProgress == 0.0f);
+
+			// Advance 50 ticks (0.5s into sweep) and attempt repeat Blover -> MUST NOT refresh!
+			for (int t = 0; t < 50; ++t) assert(!pm.Step(k));
+			assert(pm.phaseTicks == 2450 && pm.blowOutTicks == 50);
+			const auto midSweep = pm.ComputeVisual(k, false);
+			assert(midSweep.sweepingOut && midSweep.gustProgress > 0.49f && midSweep.density < 0.30f);
+			assert(!pm.TryBloverClear(k, 25));
+			assert(pm.phase == Phase::BloverCleared && pm.phaseTicks == 2450);
+
+			// Finish remaining 2450 ticks -> returns to Active and allows Blover again!
+			for (int t = 0; t < 2449; ++t) assert(!pm.Step(k));
+			assert(pm.Step(k));
+			assert(pm.phase == Phase::Active && pm.fadeInTicks == 0);
+			assert(pm.TryBloverClear(k, 25));
+			assert(pm.phase == Phase::BloverCleared && pm.phaseTicks == 2500);
+
+			// Score mode (0s delay): starts Active immediately.
+			PhaseMachine scorePm;
+			scorePm.StartBattle(k, 0, Precipitation(k));
+			assert(scorePm.phase == Phase::Active);
+			assert(scorePm.ComputeVisual(k, false).density == (Precipitation(k) ? 1.0f : 0.0f));
+		}
+
+		// Clear weather never enters OnsetClear or BloverCleared.
+		{
+			PhaseMachine clearPm;
+			clearPm.StartBattle(Kind::Clear, 40, false);
+			assert(clearPm.phase == Phase::Active && clearPm.phaseTicks == 0);
+			assert(!clearPm.TryBloverClear(Kind::Clear, 25));
+			assert(clearPm.AdvanceSandbox(Kind::Clear, 25) == Phase::Active);
+		}
+
+		// Sandbox AdvanceSandbox cycle: OnsetClear -> Active -> BloverCleared -> Active.
+		{
+			PhaseMachine sb;
+			sb.StartBattle(Kind::AcidRain, 40, false);
+			assert(sb.phase == Phase::OnsetClear);
+			assert(sb.AdvanceSandbox(Kind::AcidRain, 25) == Phase::Active);
+			assert(sb.fadeInTicks == 0);
+			assert(sb.AdvanceSandbox(Kind::AcidRain, 25) == Phase::BloverCleared);
+			assert(sb.phaseTicks == 2500 && sb.blowOutTicks == kBlowOutTicks);
+			assert(sb.AdvanceSandbox(Kind::AcidRain, 25) == Phase::Active);
+			assert(sb.fadeInTicks == 0);
+		}
+
+		// 3) Plant ice gauge non-snow 2.0s delay + 10%/s decay & Blover 2x thaw.
+		{
+			PlantElements pe;
+			pe.Add(ElementType::Ice, 5000); // 50% gauge, decayTicks=200
+			assert(pe.slot.gaugeBp == 5000 && pe.slot.decayTicks == 200);
+			for (int t = 0; t < 200; ++t) pe.Advance(10, 1);
+			assert(pe.slot.gaugeBp == 5000 && pe.slot.decayTicks == 0);
+			for (int t = 0; t < 100; ++t) pe.Advance(10, 1); // 1.0s at 10 bp/tick = -10%
+			assert(pe.slot.gaugeBp == 4000);
+			for (int t = 0; t < 400; ++t) pe.Advance(10, 1); // 4.0s -> reaches 0 & None
+			assert(pe.slot.gaugeBp == 0 && pe.slot.type == ElementType::None);
+
+			// Full freeze (200 ticks): thaws in exactly 100 ticks at 2x speed, then enters Fatigue (500 ticks).
+			PlantElements frozen;
+			frozen.Add(ElementType::Ice, ZombieElementComponent::FullGauge);
+			assert(frozen.slot.IsActive(ElementType::Ice) && frozen.slot.ticks == 200);
+			for (int t = 0; t < 99; ++t) frozen.Advance(10, 2);
+			assert(frozen.slot.IsActive(ElementType::Ice) && frozen.slot.ticks == 2);
+			frozen.Advance(10, 2);
+			assert(!frozen.slot.IsActive(ElementType::Ice) && frozen.iceFatigue == ZombieElementComponent::FatigueDuration);
+
+			// Odd remaining ticks (1 tick left) at 2x speed never underflows.
+			PlantElements oddFrozen;
+			oddFrozen.Add(ElementType::Ice, ZombieElementComponent::FullGauge);
+			oddFrozen.slot.ticks = 1;
+			oddFrozen.Advance(10, 2);
+			assert(!oddFrozen.slot.IsActive(ElementType::Ice) && oddFrozen.slot.ticks == 0 &&
+				oddFrozen.iceFatigue == ZombieElementComponent::FatigueDuration);
+
+			// Active Fire burn is NOT accelerated by iceThawSteps=2.
+			PlantElements burning;
+			burning.Add(ElementType::Fire, ZombieElementComponent::FullGauge, 400);
+			burning.Advance(10, 2);
+			assert(burning.slot.IsActive(ElementType::Fire) && burning.slot.ticks == ZombieElementComponent::FireDuration - 1);
+		}
+
+		// 4) SyncV2 4-bit phase code packing/unpacking (bits 12..15 of snow_slide_columns).
+		{
+			assert(EncodeSyncPhaseCode(Kind::Clear, Phase::OnsetClear, 4000, 4000) == 0u);
+			assert(EncodeSyncPhaseCode(Kind::Rain, Phase::Active, 0, 0) == 0u);
+			assert(EncodeSyncPhaseCode(Kind::Rain, Phase::OnsetClear, 4000, 4000) == 8u);
+			assert(EncodeSyncPhaseCode(Kind::Rain, Phase::OnsetClear, 500, 4000) == 1u);
+			assert(EncodeSyncPhaseCode(Kind::Fog, Phase::BloverCleared, 2500, 2500) == 15u);
+			assert(EncodeSyncPhaseCode(Kind::Fog, Phase::BloverCleared, 1, 2500) == 9u);
+
+			for (uint8_t code = 0; code < 16; ++code)
+			{
+				const auto dec = DecodeSyncPhaseCode(code);
+				assert(dec.code == code);
+				if (code == 0) assert(dec.phase == Phase::Active);
+				else if (code <= 8) assert(dec.phase == Phase::OnsetClear && dec.minRatio < dec.maxRatio);
+				else assert(dec.phase == Phase::BloverCleared && dec.minRatio < dec.maxRatio);
+
+				const uint16_t packed = PackSnowSlideWeatherBits(0x0155u, Kind::HeavySnow, code);
+				assert((packed & 0x01FFu) == 0x0155u);
+				assert(Decode((packed >> 9) & 0x7u) == Kind::HeavySnow);
+				assert(UnpackSyncPhaseCode(packed) == code);
+			}
+		}
+
+		// 5) Style B HUD pure rules & POT procedural textures.
+		{
+			static_assert((LawnWeatherHud::kBarTexWidth & (LawnWeatherHud::kBarTexWidth - 1)) == 0);
+			static_assert((LawnWeatherHud::kBarTexHeight & (LawnWeatherHud::kBarTexHeight - 1)) == 0);
+			static_assert((LawnWeatherHud::kRingTexSize & (LawnWeatherHud::kRingTexSize - 1)) == 0);
+			static_assert(!LawnWeatherHud::ShouldShowProgressBar(Kind::Clear, Phase::Active, false));
+			static_assert(!LawnWeatherHud::ShouldShowProgressBar(Kind::AcidRain, Phase::Active, false));
+			static_assert(!LawnWeatherHud::ShouldShowProgressBar(Kind::AcidRain, Phase::OnsetClear, true));
+			static_assert(LawnWeatherHud::ShouldShowProgressBar(Kind::AcidRain, Phase::OnsetClear, false));
+			static_assert(LawnWeatherHud::ShouldShowProgressBar(Kind::AcidRain, Phase::BloverCleared, false));
+			// Koujing 2: OnsetClear keeps target icon, BloverCleared switches to Clear icon.
+			static_assert(LawnWeatherHud::DisplayIconKind(Kind::AcidRain, Phase::OnsetClear) == Kind::AcidRain);
+			static_assert(LawnWeatherHud::DisplayIconKind(Kind::AcidRain, Phase::BloverCleared) == Kind::Clear);
+			static_assert(LawnWeatherHud::DisplayIconKind(Kind::HeavySnow, Phase::Active) == Kind::HeavySnow);
+			static_assert(LawnWeatherHud::ProgressBarArgb(Phase::OnsetClear) == 0xFFF5D76Eu);
+			static_assert(LawnWeatherHud::ProgressBarArgb(Phase::BloverCleared) == 0xFF4EE0B8u);
+
+			std::vector<uint32_t> barPx(LawnWeatherHud::kBarTexWidth * LawnWeatherHud::kBarTexHeight, 0);
+			LawnWeatherHud::FillPillBarPixels(barPx.data(), LawnWeatherHud::kBarTexWidth, LawnWeatherHud::kBarTexHeight);
+			assert((barPx[0] >> 24) == 0u); // rounded corner transparent
+			assert((barPx[(LawnWeatherHud::kBarTexHeight / 2) * LawnWeatherHud::kBarTexWidth + (LawnWeatherHud::kBarTexWidth / 2)] >> 24) == 255u);
+			for (uint32_t px : barPx) assert((px & 0x00FFFFFFu) == 0x00FFFFFFu);
+
+			std::vector<uint32_t> ringPx(LawnWeatherHud::kRingTexSize * LawnWeatherHud::kRingTexSize, 0);
+			LawnWeatherHud::FillRingBandPixels(ringPx.data(), LawnWeatherHud::kRingTexSize);
+			assert((ringPx[(LawnWeatherHud::kRingTexSize / 2) * LawnWeatherHud::kRingTexSize] >> 24) == 255u);
+			assert((ringPx[0] >> 24) < 64u); // soft outer edge
+			for (uint32_t px : ringPx) assert((px & 0x00FFFFFFu) == 0x00FFFFFFu);
+		}
+	}
 }

@@ -12,12 +12,239 @@ namespace Sexy { class Graphics; class Image; }
 namespace WeatherOverlaySystem
 {
 enum class Kind : uint8_t { Clear, Rain, AcidRain, LightSnow, HeavySnow, Fog };
+enum class Phase : uint8_t { Active = 0, OnsetClear = 1, BloverCleared = 2 };
+inline constexpr int kBlowOutTicks = 100; // 1.0s gust sweep-out on Blover
+inline constexpr int kFadeInTicks = 280;  // 2.8s smooth fade-in on onset/recovery
+
+struct TransitionVisual
+{
+	float density = 1.0f;      // 0..1 intensity for rain/snow density, tint, and dry land frost
+	float gustProgress = 0.0f; // 0..1 progress of Blover right-upward sweep-out
+	bool sweepingOut = false;  // true while gust sweep-out animation is running
+};
+
+struct HudPhaseInfo
+{
+	Kind kind = Kind::Clear;
+	Phase phase = Phase::Active;
+	float remainingSec = 0.0f;
+	float totalSec = 0.0f;
+	bool frozenPool = false;
+	bool scorePrep = false;
+};
+
 constexpr Kind Decode(unsigned value) { return value <= 5 ? static_cast<Kind>(value) : Kind::Clear; }
 constexpr bool Wet(Kind k) { return k == Kind::Rain || k == Kind::AcidRain; }
 constexpr bool Snow(Kind k) { return k == Kind::LightSnow || k == Kind::HeavySnow; }
 constexpr bool Precipitation(Kind k) { return Wet(k) || Snow(k); }
 constexpr bool FrozenRow(bool full, int row) { return row >= 0 && row < 6 && (full || row == 2 || row == 3); }
 constexpr double Speed(int percent, int ice) { return (100 + percent) * (100 + ice) / 10000.0; }
+constexpr int SkySunIntervalMultiplier(bool isNight, bool precipitationActive, int precipMultiplier = 4) noexcept
+{
+	const int nightMult = isNight ? 2 : 1;
+	const int weatherMult = precipitationActive ? (precipMultiplier > 1 ? precipMultiplier : 1) : 1;
+	return nightMult > weatherMult ? nightMult : weatherMult;
+}
+constexpr int RescaleSunCountdown(int currentCountdown, int oldMult, int newMult) noexcept
+{
+	if (currentCountdown <= 0 || oldMult <= 0 || newMult <= 0 || oldMult == newMult)
+		return currentCountdown;
+	const int64_t scaled = (static_cast<int64_t>(currentCountdown) * newMult + oldMult / 2) / oldMult;
+	return scaled < 1 ? 1 : static_cast<int>(scaled);
+}
+constexpr uint8_t EncodeSyncPhaseCode(Kind kind, Phase phase, int remainingTicks, int totalTicks) noexcept
+{
+	if (kind == Kind::Clear || phase == Phase::Active || remainingTicks <= 0 || totalTicks <= 0)
+		return 0u;
+	const int64_t rem = remainingTicks > totalTicks ? totalTicks : remainingTicks;
+	if (phase == Phase::OnsetClear)
+	{
+		const int bucket = static_cast<int>((rem * 8 + totalTicks - 1) / totalTicks);
+		return static_cast<uint8_t>(bucket < 1 ? 1 : (bucket > 8 ? 8 : bucket));
+	}
+	const int bucket = static_cast<int>((rem * 7 + totalTicks - 1) / totalTicks);
+	return static_cast<uint8_t>(8 + (bucket < 1 ? 1 : (bucket > 7 ? 7 : bucket)));
+}
+struct DecodedSyncPhase
+{
+	Phase phase = Phase::Active;
+	float minRatio = 0.0f;
+	float maxRatio = 0.0f;
+	float midRatio = 0.0f;
+	uint8_t code = 0;
+};
+constexpr DecodedSyncPhase DecodeSyncPhaseCode(uint8_t code) noexcept
+{
+	const uint8_t c = code & 0x0Fu;
+	if (c == 0u)
+		return {Phase::Active, 0.0f, 0.0f, 0.0f, 0u};
+	if (c <= 8u)
+	{
+		const float lo = static_cast<float>(c - 1u) / 8.0f;
+		const float hi = static_cast<float>(c) / 8.0f;
+		return {Phase::OnsetClear, lo, hi, c == 8u ? 1.0f : 0.5f * (lo + hi), c};
+	}
+	const uint8_t b = static_cast<uint8_t>(c - 8u);
+	const float lo = static_cast<float>(b - 1u) / 7.0f;
+	const float hi = static_cast<float>(b) / 7.0f;
+	return {Phase::BloverCleared, lo, hi, b == 7u ? 1.0f : 0.5f * (lo + hi), c};
+}
+constexpr uint16_t PackSnowSlideWeatherBits(uint16_t legacyColumns, Kind kind, uint8_t phaseCode) noexcept
+{
+	return static_cast<uint16_t>(
+		(legacyColumns & 0x01FFu) |
+		((static_cast<uint16_t>(kind) & 0x07u) << 9) |
+		((static_cast<uint16_t>(phaseCode) & 0x0Fu) << 12));
+}
+constexpr uint8_t UnpackSyncPhaseCode(uint16_t snowSlideColumns) noexcept
+{
+	return static_cast<uint8_t>((snowSlideColumns >> 12) & 0x0Fu);
+}
+
+struct PhaseMachine
+{
+	Phase phase = Phase::Active;
+	int phaseTicks = 0;
+	int phaseTotalTicks = 0;
+	int fadeInTicks = kFadeInTicks;
+	int blowOutTicks = 0;
+	bool initialized = false;
+
+	void Reset() noexcept
+	{
+		phase = Phase::Active;
+		phaseTicks = 0;
+		phaseTotalTicks = 0;
+		fadeInTicks = kFadeInTicks;
+		blowOutTicks = 0;
+		initialized = false;
+	}
+
+	void StartBattle(Kind kind, int onsetDelaySec, bool fromScorePrepPreview) noexcept
+	{
+		initialized = true;
+		blowOutTicks = 0;
+		if (kind == Kind::Clear || onsetDelaySec <= 0)
+		{
+			phase = Phase::Active;
+			phaseTicks = 0;
+			phaseTotalTicks = 0;
+			fadeInTicks = (kind == Kind::Clear || fromScorePrepPreview) ? kFadeInTicks : 0;
+		}
+		else
+		{
+			phase = Phase::OnsetClear;
+			phaseTotalTicks = onsetDelaySec * 100;
+			phaseTicks = phaseTotalTicks;
+			fadeInTicks = 0;
+		}
+	}
+
+	// Returns true exactly on the tick transitioning from OnsetClear/BloverCleared -> Active.
+	bool Step(Kind kind) noexcept
+	{
+		if (blowOutTicks > 0)
+			--blowOutTicks;
+		if (kind == Kind::Clear)
+		{
+			phase = Phase::Active;
+			phaseTicks = 0;
+			phaseTotalTicks = 0;
+			fadeInTicks = kFadeInTicks;
+			return false;
+		}
+		if (phase == Phase::OnsetClear || phase == Phase::BloverCleared)
+		{
+			if (phaseTicks > 0 && --phaseTicks == 0)
+			{
+				phase = Phase::Active;
+				phaseTotalTicks = 0;
+				fadeInTicks = 0;
+				blowOutTicks = 0;
+				return true;
+			}
+			return false;
+		}
+		if (fadeInTicks < kFadeInTicks)
+			++fadeInTicks;
+		return false;
+	}
+
+	// Strict 3-state mutual exclusion: ONLY Active -> BloverCleared succeeds;
+	// OnsetClear and BloverCleared must never trigger or refresh remaining duration.
+	bool TryBloverClear(Kind kind, int bloverDurationSec) noexcept
+	{
+		if (kind == Kind::Clear || phase != Phase::Active || bloverDurationSec <= 0)
+			return false;
+		phase = Phase::BloverCleared;
+		phaseTotalTicks = bloverDurationSec * 100;
+		phaseTicks = phaseTotalTicks;
+		fadeInTicks = 0;
+		blowOutTicks = kBlowOutTicks;
+		return true;
+	}
+
+	// Sandbox cycle: OnsetClear -> Active -> BloverCleared -> Active.
+	Phase AdvanceSandbox(Kind kind, int bloverDurationSec) noexcept
+	{
+		if (kind == Kind::Clear)
+			return Phase::Active;
+		if (!initialized)
+			initialized = true;
+		if (phase == Phase::OnsetClear)
+		{
+			phase = Phase::Active;
+			phaseTicks = 0;
+			phaseTotalTicks = 0;
+			fadeInTicks = 0;
+			blowOutTicks = 0;
+		}
+		else if (phase == Phase::Active)
+		{
+			TryBloverClear(kind, bloverDurationSec > 0 ? bloverDurationSec : 25);
+		}
+		else
+		{
+			phase = Phase::Active;
+			phaseTicks = 0;
+			phaseTotalTicks = 0;
+			fadeInTicks = 0;
+			blowOutTicks = 0;
+		}
+		return phase;
+	}
+
+	TransitionVisual ComputeVisual(Kind kind, bool scorePrep) const noexcept
+	{
+		if (kind == Kind::Clear)
+			return {0.0f, 0.0f, false};
+		if (scorePrep)
+			return {Precipitation(kind) ? 1.0f : 0.0f, 0.0f, false};
+		if (!initialized)
+			return {0.0f, 0.0f, false};
+		if (phase == Phase::OnsetClear)
+			return {0.0f, 0.0f, false};
+		if (phase == Phase::BloverCleared)
+		{
+			if (blowOutTicks > 0)
+			{
+				const float p = 1.0f - static_cast<float>(blowOutTicks) / static_cast<float>(kBlowOutTicks);
+				const float fade = (1.0f - p) * (1.0f - p);
+				return {fade, std::clamp(p, 0.0f, 1.0f), true};
+			}
+			return {0.0f, 1.0f, false};
+		}
+		const float t = std::clamp(static_cast<float>(fadeInTicks) / static_cast<float>(kFadeInTicks), 0.0f, 1.0f);
+		return {t * t * (3.0f - 2.0f * t), 0.0f, false};
+	}
+
+	uint8_t SyncPhaseCode(Kind kind) const noexcept
+	{
+		if (!initialized)
+			return 0u;
+		return EncodeSyncPhaseCode(kind, phase, phaseTicks, phaseTotalTicks);
+	}
+};
 constexpr int Damage(int maxHp, int flat, int bp, int& remainder)
 {
 	const int64_t scaled = int64_t(maxHp) * bp + remainder;
@@ -42,6 +269,21 @@ void ReleaseArt();
 void CloseBadge();
 bool Enabled(const Board& board);
 Kind Current(const Board& board);
+Phase CurrentPhase(const Board& board);
+bool IsActive(const Board& board);
+bool IsPrecipitationActive(const Board& board);
+bool IsWetActive(const Board& board);
+bool IsAcidRainActive(const Board& board);
+bool IsSnowActive(const Board& board);
+bool IsSnowBloverThawActive(const Board& board);
+bool IsFogSuppressed(const Board& board);
+TransitionVisual Visual(const Board& board);
+HudPhaseInfo ResolveBoardHudInfo(const Board& board);
+uint8_t SyncPhaseCode(const Board& board);
+int CardDropTicks(const Board& board);
+void Tick(Board& board, bool playing, bool scorePrep, bool finished);
+bool TryBloverClear(Board& board);
+bool AdvanceSandboxPhase(Board& board);
 void Reset(Board& board);
 void Cycle(Board& board);
 std::string Name(LawnApp& app, Kind kind);
@@ -116,8 +358,10 @@ constexpr bool LiveWater(const SurfaceGrid& grid, int col, int row)
 {
 	return !grid.frozen && (grid.water[row] & (1u << col));
 }
-void Surface(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth, const SurfaceGrid& grid);
-void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0);
+void Surface(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth, const SurfaceGrid& grid,
+	const TransitionVisual& visual = {});
+void Air(LawnApp& app, Sexy::Graphics* g, Kind kind, int phase, int depth = 0,
+	const TransitionVisual& visual = {});
 void Dome(LawnApp& app, Sexy::Graphics* g, int x, int y, int phase);
 void Badge(LawnApp& app, Sexy::Graphics* g);
 bool Click(LawnApp& app, int x, int y);
@@ -126,6 +370,7 @@ struct RuleLines
 	std::string title;
 	std::string primary;
 	std::string extra;
+	std::string detail;
 };
 RuleLines BuildRuleLines(LawnApp& app, Kind kind, bool frozenPool);
 Sexy::Image* TryIcons(LawnApp& app);

@@ -790,6 +790,7 @@ void ReplicaWorld::Reset(uint8_t seatIndex, bool coopMode)
 	mEnvHud = {};
 	mCoopExt = {};
 	mCustomSprites = {};
+	mWeatherAnim = {};
 	mPlants.clear();
 	mZombies.clear();
 	mProjectiles.clear();
@@ -814,6 +815,7 @@ void ReplicaWorld::ClearTransientVisualsOnSeatSwitch()
 {
 	ResetReplicaParticles();
 	mSpriteInterp.clear();
+	mWeatherAnim.blowOutSec = 0.0f;
 }
 
 void ReplicaWorld::ReconcileSpriteInterpolation()
@@ -1082,6 +1084,49 @@ bool ReplicaWorld::SyncedFrozenPool() const
 		return false;
 	const auto& t = *mEnvHud.terrain;
 	return (t.weather_kind & WeatherSnowDetails) != 0 && t.snow_frozen_pool != 0;
+}
+
+std::optional<WeatherOverlaySystem::HudPhaseInfo> ReplicaWorld::SyncedWeatherInfo() const
+{
+	const auto synced = SyncedWeather();
+	if (!synced)
+		return std::nullopt;
+	WeatherOverlaySystem::HudPhaseInfo info{};
+	info.kind = *synced;
+	info.frozenPool = SyncedFrozenPool();
+	if (mWeatherAnim.hasSample && static_cast<WeatherOverlaySystem::Kind>(mWeatherAnim.kind) == *synced)
+	{
+		info.phase = static_cast<WeatherOverlaySystem::Phase>(mWeatherAnim.phase);
+		info.remainingSec = mWeatherAnim.remainingSec;
+		info.totalSec = mWeatherAnim.totalSec;
+	}
+	return info;
+}
+
+WeatherOverlaySystem::TransitionVisual ReplicaWorld::SyncedWeatherVisual() const
+{
+	const auto synced = SyncedWeather();
+	if (!synced || *synced == WeatherOverlaySystem::Kind::Clear)
+		return {0.0f, 0.0f, false};
+	if (!mWeatherAnim.hasSample || static_cast<WeatherOverlaySystem::Kind>(mWeatherAnim.kind) != *synced)
+		return {1.0f, 0.0f, false};
+	const auto ph = static_cast<WeatherOverlaySystem::Phase>(mWeatherAnim.phase);
+	if (ph == WeatherOverlaySystem::Phase::OnsetClear)
+		return {0.0f, 0.0f, false};
+	if (ph == WeatherOverlaySystem::Phase::BloverCleared)
+	{
+		const float maxBlow = static_cast<float>(WeatherOverlaySystem::kBlowOutTicks) * 0.01f;
+		if (mWeatherAnim.blowOutSec > 0.001f && maxBlow > 0.0f)
+		{
+			const float p = std::clamp(1.0f - mWeatherAnim.blowOutSec / maxBlow, 0.0f, 1.0f);
+			const float fade = (1.0f - p) * (1.0f - p);
+			return {fade, p, true};
+		}
+		return {0.0f, 1.0f, false};
+	}
+	const float maxFade = static_cast<float>(WeatherOverlaySystem::kFadeInTicks) * 0.01f;
+	const float t = maxFade > 0.0f ? std::clamp(mWeatherAnim.fadeInSec / maxFade, 0.0f, 1.0f) : 1.0f;
+	return {t * t * (3.0f - 2.0f * t), 0.0f, false};
 }
 
 bool ReplicaWorld::IsZombieHardCC(const ReplicaZombie& z) const
@@ -1694,6 +1739,99 @@ void ReplicaWorld::ApplyDecodedFrame(
 	mClock.OnAuthoritativeFrame(hdr.board_tick, nowMs);
 }
 
+void ReplicaWorld::UpdateWeatherFromTerrain(const EnvTerrainData& terrain, bool isScoreMode)
+{
+	if ((terrain.weather_kind & WeatherSnowDetails) == 0)
+	{
+		mWeatherAnim = {};
+		return;
+	}
+	const unsigned rawKind = (terrain.snow_slide_columns >> 9) & 0x7u;
+	if (rawKind > 5u || (rawKind == 0u && (terrain.weather_kind & WeatherSnow) != 0))
+	{
+		mWeatherAnim = {};
+		return;
+	}
+	const auto kind = WeatherOverlaySystem::Decode(rawKind);
+	const uint8_t code = WeatherOverlaySystem::UnpackSyncPhaseCode(terrain.snow_slide_columns);
+	const auto decoded = WeatherOverlaySystem::DecodeSyncPhaseCode(code);
+	const float onsetTotal = std::max(1.0f, static_cast<float>(
+		isScoreMode ? ActiveGameConfig::WeatherOnsetDelaySecScore() : ActiveGameConfig::WeatherOnsetDelaySecRace()));
+	const float bloverTotal = std::max(1.0f, static_cast<float>(ActiveGameConfig::WeatherBloverClearDurationSec()));
+	const float maxFadeSec = static_cast<float>(WeatherOverlaySystem::kFadeInTicks) * 0.01f;
+	const float maxBlowSec = static_cast<float>(WeatherOverlaySystem::kBlowOutTicks) * 0.01f;
+
+	if (!mWeatherAnim.hasSample || static_cast<WeatherOverlaySystem::Kind>(mWeatherAnim.kind) != kind)
+	{
+		mWeatherAnim = {};
+		mWeatherAnim.hasSample = true;
+		mWeatherAnim.kind = static_cast<uint8_t>(kind);
+		mWeatherAnim.lastPhaseCode = code;
+		mWeatherAnim.phase = static_cast<uint8_t>(decoded.phase);
+		if (decoded.phase == WeatherOverlaySystem::Phase::OnsetClear)
+		{
+			mWeatherAnim.totalSec = onsetTotal;
+			mWeatherAnim.remainingSec = decoded.midRatio * onsetTotal;
+			mWeatherAnim.fadeInSec = 0.0f;
+		}
+		else if (decoded.phase == WeatherOverlaySystem::Phase::BloverCleared)
+		{
+			mWeatherAnim.totalSec = bloverTotal;
+			mWeatherAnim.remainingSec = decoded.midRatio * bloverTotal;
+			mWeatherAnim.fadeInSec = 0.0f;
+		}
+		else
+		{
+			mWeatherAnim.fadeInSec = maxFadeSec;
+		}
+	}
+	else if (code != mWeatherAnim.lastPhaseCode)
+	{
+		const auto prevPhase = static_cast<WeatherOverlaySystem::Phase>(mWeatherAnim.phase);
+		const uint8_t prevCode = mWeatherAnim.lastPhaseCode;
+		mWeatherAnim.lastPhaseCode = code;
+		mWeatherAnim.phase = static_cast<uint8_t>(decoded.phase);
+		if (decoded.phase == WeatherOverlaySystem::Phase::BloverCleared)
+		{
+			mWeatherAnim.totalSec = bloverTotal;
+			if (prevPhase != WeatherOverlaySystem::Phase::BloverCleared)
+			{
+				mWeatherAnim.remainingSec = (code == 15u) ? bloverTotal : (decoded.midRatio * bloverTotal);
+				mWeatherAnim.blowOutSec = maxBlowSec;
+				mWeatherAnim.fadeInSec = 0.0f;
+			}
+			else if (code + 1u == prevCode)
+			{
+				mWeatherAnim.remainingSec = decoded.maxRatio * bloverTotal;
+			}
+			else
+			{
+				mWeatherAnim.remainingSec = decoded.midRatio * bloverTotal;
+			}
+		}
+		else if (decoded.phase == WeatherOverlaySystem::Phase::OnsetClear)
+		{
+			mWeatherAnim.totalSec = onsetTotal;
+			mWeatherAnim.blowOutSec = 0.0f;
+			mWeatherAnim.fadeInSec = 0.0f;
+			if (prevPhase == WeatherOverlaySystem::Phase::OnsetClear && code + 1u == prevCode)
+				mWeatherAnim.remainingSec = decoded.maxRatio * onsetTotal;
+			else
+				mWeatherAnim.remainingSec = (code == 8u) ? onsetTotal : (decoded.midRatio * onsetTotal);
+		}
+		else
+		{
+			mWeatherAnim.totalSec = 0.0f;
+			mWeatherAnim.remainingSec = 0.0f;
+			mWeatherAnim.blowOutSec = 0.0f;
+			if (prevPhase != WeatherOverlaySystem::Phase::Active)
+				mWeatherAnim.fadeInSec = 0.0f;
+		}
+	}
+	if (decoded.phase == WeatherOverlaySystem::Phase::Active && terrain.snow_fade > 0)
+		mWeatherAnim.lastActiveSnowFade = terrain.snow_fade;
+}
+
 void ReplicaWorld::ApplyEnvHud(const EnvHudSection& env, bool isIFrame)
 {
 	if (isIFrame) mEnvHud = {};
@@ -1712,6 +1850,8 @@ void ReplicaWorld::ApplyEnvHud(const EnvHudSection& env, bool isIFrame)
 		for (const auto& slot : env.slots->slots)
 			bank.slots[slot.slot_idx] = slot;
 	}
+	if (mEnvHud.terrain)
+		UpdateWeatherFromTerrain(*mEnvHud.terrain, mEnvHud.score.has_value());
 }
 
 void ReplicaWorld::ApplyPlants(const PlantsSection& sec, bool isIFrame, bool stateOnlySilent)
@@ -2566,6 +2706,23 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 	const double renderTick = mClock.RenderTick();
 	const float simTicks = static_cast<float>(renderTick - oldTick);
 	mPoolCounter += static_cast<uint32_t>(std::max(1.0f, dt * 100.0f));
+	if (mWeatherAnim.hasSample)
+	{
+		if (mWeatherAnim.blowOutSec > 0.0f)
+			mWeatherAnim.blowOutSec = std::max(0.0f, mWeatherAnim.blowOutSec - dt);
+		const auto ph = static_cast<WeatherOverlaySystem::Phase>(mWeatherAnim.phase);
+		if (ph == WeatherOverlaySystem::Phase::Active)
+		{
+			const float maxFadeSec = static_cast<float>(WeatherOverlaySystem::kFadeInTicks) * 0.01f;
+			mWeatherAnim.fadeInSec = std::min(maxFadeSec, mWeatherAnim.fadeInSec + dt);
+		}
+		else
+		{
+			const auto dec = WeatherOverlaySystem::DecodeSyncPhaseCode(mWeatherAnim.lastPhaseCode);
+			const float minBound = dec.minRatio * mWeatherAnim.totalSec;
+			mWeatherAnim.remainingSec = std::max(minBound, mWeatherAnim.remainingSec - dt);
+		}
+	}
 
 	for (auto& [_, p] : mPlants)
 	{
@@ -4564,11 +4721,14 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			}
 			// 7-step surface order matching Board.cpp: DrawWater -> Weather::Surface -> DrawGround -> ground overlays.
 			projections.DrawWater(lawn, darkScene, pool, fullPool, frozenPool, mLastBoardTick, project, reduceEffects);
-			if (Weather::Precipitation(climate))
+			const auto replicaWeatherVis = SyncedWeatherVisual();
+			const int weatherDrawPhase = snowfall.phase ? snowfall.phase : static_cast<int>(mLastBoardTick % 36000);
+			const int weatherDrawFade = snowfall.fade ? snowfall.fade : static_cast<int>(mWeatherAnim.lastActiveSnowFade);
+			if (Weather::Precipitation(climate) && replicaWeatherVis.density > 0.005f)
 			{
 				grid.night = darkScene;
 				grid.fullLightmap = useFullLightmap;
-				Weather::Surface(app, &lawn, climate, snowfall.phase, snowfall.fade, grid);
+				Weather::Surface(app, &lawn, climate, weatherDrawPhase, weatherDrawFade, grid, replicaWeatherVis);
 			}
 			projections.DrawGround(lawn, darkScene, pool, fullPool, frozenPool, project, reduceEffects);
 		}
@@ -5383,13 +5543,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	}
 
 	DrawReplicaLightningArcs(lawn, mEffects, mLastBoardTick);
-	const auto worldSun = [](const ReplicaLoot& loot) {
-		if (loot.samples.empty()) return false;
-		const auto& item = loot.samples.front().second;
-		return !(item.flags & LootCollecting) && Coin::IsSun(static_cast<CoinType>(item.kind));
-	};
-	for (const auto& [_, loot] : mLoot)
-		if (worldSun(loot)) DrawLoot(lawn, app, loot);
 
 	// Full-pool driftwood sits in the world layer before lighting, bush, weather, fog, lightning darkness, and coin bank.
 	if (fullPool && mEnvHud.terrain && !mEnvHud.terrain->driftwood.empty())
@@ -5606,13 +5759,19 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 		}
 	};
 
-	if (climate == Weather::Kind::AcidRain)
+	const auto replicaAirVis = SyncedWeatherVisual();
+	const int airDrawPhase = snowfall.phase ? snowfall.phase : static_cast<int>(mLastBoardTick % 36000);
+	const int airDrawFade = snowfall.fade ? snowfall.fade : static_cast<int>(mWeatherAnim.lastActiveSnowFade);
+	const bool acidDomeActive = climate == Weather::Kind::AcidRain &&
+		(!mWeatherAnim.hasSample || static_cast<WeatherOverlaySystem::Phase>(mWeatherAnim.phase) == WeatherOverlaySystem::Phase::Active);
+	if (acidDomeActive)
 		for (const auto& [_, p] : mPlants)
 			if (p.seedType == SEED_UMBRELLA && p.hp > 0 && !(p.visualFlags & PlantVisualSquished) &&
 				!(p.elemType == static_cast<uint8_t>(ElementType::Ice) && p.elemGaugeBp == ZombieElementComponent::FullGauge) &&
 				ValidReplicaPlant(p.seedType, p.imitaterType, p.col, p.row))
 				Weather::Dome(app, &lawn, LAWN_XMIN + p.col * LAWN_TILE_WIDTH, LawnEnvironment::GridDrawY(p.col, p.row, pool, roof), mLastBoardTick % 36000);
-	Weather::Air(app, &lawn, climate, snowfall.phase, snowfall.fade);
+	if (replicaAirVis.density > 0.005f)
+		Weather::Air(app, &lawn, climate, airDrawPhase, airDrawFade, replicaAirVis);
 	if (snow && !Weather::Snow(climate))
 		LawnEnvironment::DrawSnowfall(&lawn, snowfall);
 
@@ -5640,8 +5799,15 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 	{
 		LawnEnvironment::DrawLightning(&lawn, darkAlpha, lights);
 	}
+	// Draw ALL Coin entities (sun, money, dropped cards, presents, chocolate) strictly above Fog and Lightning darkness,
+	// and strictly below Layer 3 Control HUD / TOP_UI / modals (uncollected first, collecting on top).
+	const auto isCollectingLoot = [](const ReplicaLoot& loot) {
+		return !loot.samples.empty() && (loot.samples.front().second.flags & LootCollecting) != 0;
+	};
 	for (const auto& [_, loot] : mLoot)
-		if (!worldSun(loot)) DrawLoot(lawn, app, loot);
+		if (!isCollectingLoot(loot)) DrawLoot(lawn, app, loot);
+	for (const auto& [_, loot] : mLoot)
+		if (isCollectingLoot(loot)) DrawLoot(lawn, app, loot);
 
 	// Layer 3: Full-brightness Control HUD (SeedBank, Shovel/Glove, Wave Progress, Zomboss Vertical HP Bar)
 	if (!mCoopMode && mEnvHud.core && (!app.mRelay || !app.mRelay->IsSpectatingCoopDualHud()))

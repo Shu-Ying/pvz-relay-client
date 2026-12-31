@@ -68,21 +68,39 @@ struct PlantElements
 		Add(ElementType::Fire, bp, health);
 	}
 
-	int Advance()
+	int Advance(int iceDecayBpPerTick = Rules::DecayPerTick, int iceThawSteps = 1)
 	{
 		if (iceFatigue) --iceFatigue;
 		if (fireFatigue) --fireFatigue;
 		if (slot.state != ElementState::Active)
 		{
-			slot.AdvanceGauge();
+			if (slot.type == ElementType::Ice)
+			{
+				if (slot.decayTicks > 0)
+					--slot.decayTicks;
+				else if (slot.gaugeBp > 0 && iceDecayBpPerTick > 0)
+				{
+					slot.gaugeBp = std::max(0, slot.gaugeBp - iceDecayBpPerTick);
+					if (slot.gaugeBp == 0)
+						slot.type = ElementType::None;
+				}
+			}
+			else
+			{
+				slot.AdvanceGauge();
+			}
 			return 0;
 		}
 		const bool burning = slot.type == ElementType::Fire;
 		const int elapsed = Rules::FireDuration - slot.ticks;
 		const int64_t total = burnTotal;
-		const int damage = static_cast<int>(total * (elapsed + 1) / Rules::FireDuration -
-			total * elapsed / Rules::FireDuration);
-		if (--slot.ticks == 0)
+		const int damage = burning
+			? static_cast<int>(total * (elapsed + 1) / Rules::FireDuration -
+				total * elapsed / Rules::FireDuration)
+			: 0;
+		const int step = burning ? 1 : std::max(1, iceThawSteps);
+		slot.ticks = std::max(0, slot.ticks - step);
+		if (slot.ticks == 0)
 		{
 			(burning ? fireFatigue : iceFatigue) = Rules::FatigueDuration;
 			slot = {};

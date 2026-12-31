@@ -18,10 +18,15 @@
 #include "graphics/GLInterface.h"
 #include "graphics/Graphics.h"
 #include "graphics/Image.h"
+#include "graphics/MemoryImage.h"
+#include "graphics/TriVertex.h"
 #include "widget/WidgetManager.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <format>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,7 +46,11 @@ struct SessionState
 	bool suppressHoverUntilLeave = false;
 	bool compactIconOnly = false;
 	WeatherOverlaySystem::Kind kind = WeatherOverlaySystem::Kind::Clear;
+	WeatherOverlaySystem::Phase phase = WeatherOverlaySystem::Phase::Active;
+	float remainingSec = 0.0f;
+	float totalSec = 0.0f;
 	bool frozenPool = false;
+	bool scorePrep = false;
 	Rect viewport{0, 0, BOARD_WIDTH, BOARD_HEIGHT};
 	Rect safe{0, 0, BOARD_WIDTH, BOARD_HEIGHT};
 	Rect badgeRect{};
@@ -277,11 +286,161 @@ void DrawWeatherIcon(Graphics* g, LawnApp& app, const Rect& dst, WeatherOverlayS
 	}
 }
 
+struct HudTexCache
+{
+	std::unique_ptr<Sexy::MemoryImage> pillBarTex;
+	std::unique_ptr<Sexy::MemoryImage> ringBandTex;
+	Sexy::SexyAppBase* owner = nullptr;
+
+	void Release()
+	{
+		pillBarTex.reset();
+		ringBandTex.reset();
+		owner = nullptr;
+	}
+
+	Sexy::MemoryImage* EnsurePillBarTexture()
+	{
+		auto* app = Sexy::gSexyAppBase;
+		if (!app || !app->mGLInterface)
+			return nullptr;
+		if (owner && owner != app)
+			Release();
+		owner = app;
+		if (pillBarTex && pillBarTex->mBits != nullptr)
+			return pillBarTex.get();
+
+		std::array<uint32_t, kBarTexWidth * kBarTexHeight> pixels{};
+		FillPillBarPixels(pixels.data(), kBarTexWidth, kBarTexHeight);
+		auto img = std::make_unique<Sexy::MemoryImage>(app);
+		img->mPurgeBits = false;
+		img->mRenderFlags = Sexy::RenderImageFlag_UseA8R8G8B8;
+		img->SetImageMode(true, true);
+		img->SetBits(pixels.data(), kBarTexWidth, kBarTexHeight, true);
+		pillBarTex = std::move(img);
+		return pillBarTex.get();
+	}
+
+	Sexy::MemoryImage* EnsureRingBandTexture()
+	{
+		auto* app = Sexy::gSexyAppBase;
+		if (!app || !app->mGLInterface)
+			return nullptr;
+		if (owner && owner != app)
+			Release();
+		owner = app;
+		if (ringBandTex && ringBandTex->mBits != nullptr)
+			return ringBandTex.get();
+
+		std::array<uint32_t, kRingTexSize * kRingTexSize> pixels{};
+		FillRingBandPixels(pixels.data(), kRingTexSize);
+		auto img = std::make_unique<Sexy::MemoryImage>(app);
+		img->mPurgeBits = false;
+		img->mRenderFlags = Sexy::RenderImageFlag_UseA8R8G8B8;
+		img->SetImageMode(true, true);
+		img->SetBits(pixels.data(), kRingTexSize, kRingTexSize, true);
+		ringBandTex = std::move(img);
+		return ringBandTex.get();
+	}
+};
+
+HudTexCache& SharedHudTextures()
+{
+	static HudTexCache cache;
+	return cache;
+}
+
+inline Color ArgbToColor(uint32_t argb) noexcept
+{
+	return Color(
+		static_cast<int>((argb >> 16) & 0xFFu),
+		static_cast<int>((argb >> 8) & 0xFFu),
+		static_cast<int>(argb & 0xFFu),
+		static_cast<int>((argb >> 24) & 0xFFu));
+}
+
+void DrawPillProgressTrackAndFill(Graphics* g, const Rect& barRect, float progress, const Color& fillCol)
+{
+	if (!g || barRect.mWidth < 4 || barRect.mHeight < 2)
+		return;
+	Sexy::MemoryImage* barTex = SharedHudTextures().EnsurePillBarTexture();
+	if (!barTex)
+		return;
+	const Rect src(0, 0, barTex->mWidth, barTex->mHeight);
+	Graphics bg(*g);
+	bg.SetDrawMode(Graphics::DRAWMODE_NORMAL);
+	bg.SetLinearBlend(true);
+	bg.SetFastStretch(false);
+	bg.SetColorizeImages(true);
+	bg.SetColor(Color(10, 14, 22, 215));
+	bg.DrawImage(barTex, barRect, src);
+
+	const float clamped = std::clamp(progress, 0.0f, 1.0f);
+	const int fillW = static_cast<int>(std::lround(static_cast<float>(barRect.mWidth) * clamped));
+	if (fillW >= 2)
+	{
+		bg.SetColor(fillCol);
+		bg.DrawImage(barTex, Rect(barRect.mX, barRect.mY, fillW, barRect.mHeight), src);
+	}
+}
+
+void DrawCountdownRing(Graphics* g, float cx, float cy, float outerR, float innerR, float fillRatio, const Color& color)
+{
+	if (!g || fillRatio <= 0.005f || color.mAlpha <= 1)
+		return;
+	Sexy::MemoryImage* bandTex = SharedHudTextures().EnsureRingBandTexture();
+	if (!bandTex)
+		return;
+	constexpr float kPi = 3.14159265358979323846f;
+	constexpr int kMaxSegs = 24;
+	const float clamped = std::clamp(fillRatio, 0.0f, 1.0f);
+	const int segs = std::clamp(static_cast<int>(std::ceil(clamped * kMaxSegs)), 1, kMaxSegs);
+	const float sweep = clamped * 2.0f * kPi;
+	const float startAngle = -0.5f * kPi;
+	const uint32_t col = (static_cast<uint32_t>(std::clamp(color.mAlpha, 0, 255)) << 24) |
+		(static_cast<uint32_t>(std::clamp(color.mRed, 0, 255)) << 16) |
+		(static_cast<uint32_t>(std::clamp(color.mGreen, 0, 255)) << 8) |
+		static_cast<uint32_t>(std::clamp(color.mBlue, 0, 255));
+
+	Sexy::TriVertex tris[kMaxSegs * 2][3]{};
+	int triCount = 0;
+	for (int i = 0; i < segs; ++i)
+	{
+		const float a0 = startAngle + sweep * (static_cast<float>(i) / static_cast<float>(segs));
+		const float a1 = startAngle + sweep * (static_cast<float>(i + 1) / static_cast<float>(segs));
+		const float c0 = std::cos(a0), s0 = std::sin(a0);
+		const float c1 = std::cos(a1), s1 = std::sin(a1);
+		const Sexy::TriVertex tl(cx + c0 * outerR, cy + s0 * outerR, 0.25f, 0.0f, col);
+		const Sexy::TriVertex bl(cx + c0 * innerR, cy + s0 * innerR, 0.25f, 1.0f, col);
+		const Sexy::TriVertex tr(cx + c1 * outerR, cy + s1 * outerR, 0.75f, 0.0f, col);
+		const Sexy::TriVertex br(cx + c1 * innerR, cy + s1 * innerR, 0.75f, 1.0f, col);
+		tris[triCount][0] = tl; tris[triCount][1] = bl; tris[triCount][2] = tr; ++triCount;
+		tris[triCount][0] = tr; tris[triCount][1] = bl; tris[triCount][2] = br; ++triCount;
+	}
+	const int prevMode = g->GetDrawMode();
+	const bool prevLinear = g->GetLinearBlend();
+	const bool prevColorize = g->GetColorizeImages();
+	g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
+	g->SetLinearBlend(true);
+	g->SetColorizeImages(false);
+	g->DrawTrianglesTex(bandTex, tris, triCount);
+	g->SetColorizeImages(prevColorize);
+	g->SetLinearBlend(prevLinear);
+	g->SetDrawMode(prevMode);
+}
+
 void DrawCompactBadge(Graphics* g, LawnApp& app, const SessionState& s)
 {
 	if (!g || !s.visible || s.badgeRect.mWidth <= 0 || s.badgeRect.mHeight <= 0)
 		return;
 	const bool active = s.interactive && (s.hovered || s.pinned);
+	const bool showProgress = ShouldShowProgressBar(s.kind, s.phase, s.scorePrep);
+	const float progress = (showProgress && s.totalSec > 0.01f)
+		? std::clamp(s.remainingSec / s.totalSec, 0.0f, 1.0f)
+		: 0.0f;
+	const auto iconKind = DisplayIconKind(s.kind, s.phase);
+	const Color progressCol = ArgbToColor(ProgressBarArgb(s.phase));
+
 	const Color fillCol = active ? Color(34, 44, 64, 238) : Color(24, 31, 44, 214);
 	const Color borderCol = active ? Color(245, 215, 110, 255) : Color(92, 110, 142, 225);
 	const RelaySlateUi::Box box{s.badgeRect.mX, s.badgeRect.mY, s.badgeRect.mWidth, s.badgeRect.mHeight};
@@ -294,24 +453,35 @@ void DrawCompactBadge(Graphics* g, LawnApp& app, const SessionState& s)
 		g->FillRect(s.badgeRect.mX + 2, s.badgeRect.mY + 1, s.badgeRect.mWidth - 4, 1);
 	}
 
-	constexpr int kIconSize = 22;
 	if (s.compactIconOnly)
 	{
+		const int iconSize = showProgress ? 18 : 22;
 		const Rect iconRect(
-			s.badgeRect.mX + (s.badgeRect.mWidth - kIconSize) / 2,
-			s.badgeRect.mY + (s.badgeRect.mHeight - kIconSize) / 2,
-			kIconSize, kIconSize);
-		DrawWeatherIcon(g, app, iconRect, s.kind);
+			s.badgeRect.mX + (s.badgeRect.mWidth - iconSize) / 2,
+			s.badgeRect.mY + (s.badgeRect.mHeight - iconSize) / 2,
+			iconSize, iconSize);
+		if (showProgress)
+		{
+			const float cx = static_cast<float>(s.badgeRect.mX) + static_cast<float>(s.badgeRect.mWidth) * 0.5f;
+			const float cy = static_cast<float>(s.badgeRect.mY) + static_cast<float>(s.badgeRect.mHeight) * 0.5f;
+			const float outerR = std::min(static_cast<float>(s.badgeRect.mWidth), static_cast<float>(s.badgeRect.mHeight)) * 0.5f - 2.0f;
+			const float innerR = std::max(6.0f, outerR - 2.4f);
+			DrawCountdownRing(g, cx, cy, outerR, innerR, 1.0f, Color(10, 14, 22, 185));
+			DrawCountdownRing(g, cx, cy, outerR, innerR, progress, progressCol);
+		}
+		DrawWeatherIcon(g, app, iconRect, iconKind);
 		return;
 	}
 
+	const int contentH = showProgress ? (s.badgeRect.mHeight - 4) : s.badgeRect.mHeight;
+	const int iconSize = showProgress ? 20 : 22;
 	const int padLeft = s.badgeRect.mWidth < 72 ? 4 : 6;
 	const int gap = s.badgeRect.mWidth < 72 ? 3 : 5;
 	const Rect iconRect(
 		s.badgeRect.mX + padLeft,
-		s.badgeRect.mY + (s.badgeRect.mHeight - kIconSize) / 2,
-		kIconSize, kIconSize);
-	DrawWeatherIcon(g, app, iconRect, s.kind);
+		s.badgeRect.mY + (contentH - iconSize) / 2,
+		iconSize, iconSize);
+	DrawWeatherIcon(g, app, iconRect, iconKind);
 
 	const int textX = iconRect.mX + iconRect.mWidth + gap;
 	const int textW = std::max(1, s.badgeRect.mX + s.badgeRect.mWidth - textX - 5);
@@ -319,7 +489,14 @@ void DrawCompactBadge(Graphics* g, LawnApp& app, const SessionState& s)
 	_Font* font = RelaySlateUi::HudFont(s.badgeRect.mWidth < 74 ? 11 : 13);
 	const Color textCol = active ? Color(245, 215, 110, 255) : Color(230, 236, 245, 255);
 	RelaySlateUi::DrawTextClipped(g, label, font, textCol,
-		{textX, s.badgeRect.mY, textW, s.badgeRect.mHeight}, DS_ALIGN_LEFT, true);
+		{textX, s.badgeRect.mY, textW, contentH}, DS_ALIGN_LEFT, true);
+
+	if (showProgress)
+	{
+		const Rect barRect(s.badgeRect.mX + 4, s.badgeRect.mY + s.badgeRect.mHeight - 5,
+			std::max(4, s.badgeRect.mWidth - 8), 3);
+		DrawPillProgressTrackAndFill(g, barRect, progress, progressCol);
+	}
 }
 
 void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
@@ -335,7 +512,7 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 
 	const int visLeft = std::max(s.viewport.mX, s.safe.mX) + 6;
 	const int visRight = std::min(s.viewport.mX + s.viewport.mWidth, s.safe.mX + s.safe.mWidth) - 6;
-	const int maxCardW = std::clamp(visRight - visLeft, 180, 340);
+	const int maxCardW = std::clamp(visRight - visLeft, 180, 356);
 	constexpr int kPadX = 12;
 	constexpr int kPadY = 10;
 	constexpr int kHeaderIcon = 24;
@@ -344,27 +521,54 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 	constexpr int kLineH = 19;
 
 	const int maxBodyW = std::max(120, maxCardW - kPadX * 2);
-	std::vector<std::string> bodyLines;
-	auto appendWrapped = [&](const std::string& text) {
+	struct StyledLine
+	{
+		std::string text;
+		Color color;
+	};
+	std::vector<StyledLine> bodyLines;
+	auto appendWrapped = [&](const std::string& text, const Color& col) {
 		if (text.empty())
 			return;
 		if (!bodyFont)
 		{
-			bodyLines.push_back(text);
+			bodyLines.push_back({text, col});
 			return;
 		}
 		const auto wrapped = RelaySlateUi::WrapUtf8Lines(text, bodyFont, maxBodyW, 3);
 		for (const auto& line : wrapped)
-			bodyLines.push_back(line);
+			bodyLines.push_back({line, col});
 	};
-	appendWrapped(rules.primary);
-	appendWrapped(rules.extra);
+	if (s.kind != WeatherOverlaySystem::Kind::Clear)
+	{
+		if (s.scorePrep && s.kind == WeatherOverlaySystem::Kind::Fog)
+		{
+			appendWrapped(app.GetString("RELAY_WEATHER_STATUS_PREP_FOG",
+				"No fog during Prep; rolls in when combat starts"), Color(245, 215, 110, 255));
+		}
+		else if (s.phase == WeatherOverlaySystem::Phase::OnsetClear)
+		{
+			const int secs = std::max(1, static_cast<int>(std::ceil(s.remainingSec)));
+			const std::string targetName = WeatherOverlaySystem::Name(app, s.kind);
+			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_ONSET", "Opening clear: {}s until {}");
+			appendWrapped(std::vformat(tmpl, std::make_format_args(secs, targetName)), Color(245, 215, 110, 255));
+		}
+		else if (s.phase == WeatherOverlaySystem::Phase::BloverCleared)
+		{
+			const int secs = std::max(1, static_cast<int>(std::ceil(s.remainingSec)));
+			const std::string tmpl = app.GetString("RELAY_WEATHER_STATUS_BLOVER", "Cleared by Blover: {}s left");
+			appendWrapped(std::vformat(tmpl, std::make_format_args(secs)), Color(78, 224, 184, 255));
+		}
+	}
+	appendWrapped(rules.primary, Color(230, 236, 245, 255));
+	appendWrapped(rules.extra, Color(230, 236, 245, 255));
+	appendWrapped(rules.detail, Color(196, 210, 232, 255));
 
 	const int titleTextW = titleFont ? titleFont->StringWidth(rules.title) : static_cast<int>(rules.title.size()) * 8;
 	int contentW = kHeaderIcon + 8 + titleTextW;
 	for (const auto& line : bodyLines)
 	{
-		const int lw = bodyFont ? bodyFont->StringWidth(line) : static_cast<int>(line.size()) * 7;
+		const int lw = bodyFont ? bodyFont->StringWidth(line.text) : static_cast<int>(line.text.size()) * 7;
 		contentW = std::max(contentW, lw);
 	}
 	const int cardW = std::clamp(contentW + kPadX * 2, 180, maxCardW);
@@ -378,7 +582,7 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 	RelaySlateUi::DrawClosedBeveledBox(g, box, 2, Color(22, 29, 42, 244), Color(245, 215, 110, 235), 1, true);
 
 	const Rect iconRect(r.mX + kPadX, r.mY + kPadY + (kHeaderH - kHeaderIcon) / 2, kHeaderIcon, kHeaderIcon);
-	DrawWeatherIcon(g, app, iconRect, s.kind);
+	DrawWeatherIcon(g, app, iconRect, DisplayIconKind(s.kind, s.phase));
 
 	const int titleX = iconRect.mX + iconRect.mWidth + 8;
 	const int titleW = std::max(1, r.mX + r.mWidth - titleX - kPadX);
@@ -392,7 +596,7 @@ void DrawRuleTooltipImpl(Graphics* g, LawnApp& app, SessionState& s)
 	int lineY = divY + 4;
 	for (const auto& line : bodyLines)
 	{
-		RelaySlateUi::DrawTextClipped(g, line, bodyFont, Color(230, 236, 245, 255),
+		RelaySlateUi::DrawTextClipped(g, line.text, bodyFont, line.color,
 			{r.mX + kPadX, lineY, std::max(1, r.mWidth - kPadX * 2), kLineH}, DS_ALIGN_LEFT, true);
 		lineY += kLineH;
 	}
@@ -453,11 +657,10 @@ void UpdateAndDrawBoardBadge(Board& board, Graphics* g)
 		return;
 	}
 
-	WeatherOverlaySystem::Kind kind = WeatherOverlaySystem::Kind::Clear;
-	bool frozenPool = false;
+	WeatherOverlaySystem::HudPhaseInfo weatherInfo{};
 	if (specTarget != 0 && app.mRelay)
 	{
-		if (!app.mRelay->ResolveSpectatorWeather(kind, frozenPool))
+		if (!app.mRelay->ResolveSpectatorWeatherInfo(weatherInfo))
 		{
 			s.ResetVisibility();
 			return;
@@ -465,9 +668,10 @@ void UpdateAndDrawBoardBadge(Board& board, Graphics* g)
 	}
 	else
 	{
-		kind = WeatherOverlaySystem::Current(board);
-		frozenPool = board.HasFrozenPool();
+		weatherInfo = WeatherOverlaySystem::ResolveBoardHudInfo(board);
 	}
+	const WeatherOverlaySystem::Kind kind = weatherInfo.kind;
+	const bool frozenPool = weatherInfo.frozenPool;
 
 	LayoutInput in{};
 	QueryViewportAndSafe(app, in.viewport, in.safe);
@@ -565,7 +769,11 @@ void UpdateAndDrawBoardBadge(Board& board, Graphics* g)
 	s.interactive = focusOk && !holdingTool && !blockedByOverlay;
 	s.compactIconOnly = layout.compactIconOnly;
 	s.kind = kind;
+	s.phase = weatherInfo.phase;
+	s.remainingSec = weatherInfo.remainingSec;
+	s.totalSec = weatherInfo.totalSec;
 	s.frozenPool = frozenPool;
+	s.scorePrep = weatherInfo.scorePrep;
 	s.viewport = in.viewport;
 	s.safe = in.safe;
 	s.badgeRect = layout.badgeRect;
@@ -626,25 +834,24 @@ void UpdateAndDrawCoopBadge(CoopStageWidget& widget, LawnApp& app, Graphics* g,
 		return;
 	}
 
-	WeatherOverlaySystem::Kind kind = WeatherOverlaySystem::Kind::Clear;
-	bool frozenPool = false;
+	WeatherOverlaySystem::HudPhaseInfo weatherInfo{};
 	bool eligible = false;
 	if (observerMode)
 	{
 		const bool lawnPhase = room.phase == 'P' || room.phase == 'R' ||
 			(room.phase == 'L' && relay.HasSyncV2SpectatorView());
 		if (lawnPhase)
-			eligible = relay.ResolveSpectatorWeather(kind, frozenPool);
+			eligible = relay.ResolveSpectatorWeatherInfo(weatherInfo);
 	}
 	else if (coopSpectating)
 	{
-		eligible = relay.ResolveSpectatorWeather(kind, frozenPool);
+		eligible = relay.ResolveSpectatorWeatherInfo(weatherInfo);
 	}
 	else
 	{
 		const auto phase = relay.CoopPhase().value_or(RelayCoop::Phase::Loading);
 		if (phase == RelayCoop::Phase::Playing && !waitingBattleFrame)
-			eligible = relay.ResolveCoopWeather(kind, frozenPool);
+			eligible = relay.ResolveCoopWeatherInfo(weatherInfo);
 	}
 
 	if (!eligible)
@@ -652,6 +859,8 @@ void UpdateAndDrawCoopBadge(CoopStageWidget& widget, LawnApp& app, Graphics* g,
 		s.ResetVisibility();
 		return;
 	}
+	const WeatherOverlaySystem::Kind kind = weatherInfo.kind;
+	const bool frozenPool = weatherInfo.frozenPool;
 
 	LayoutInput in{};
 	QueryViewportAndSafe(app, in.viewport, in.safe);
@@ -767,7 +976,11 @@ void UpdateAndDrawCoopBadge(CoopStageWidget& widget, LawnApp& app, Graphics* g,
 	s.interactive = focusOk && !holdingToolOrCard && !blockedByOverlay;
 	s.compactIconOnly = layout.compactIconOnly;
 	s.kind = kind;
+	s.phase = weatherInfo.phase;
+	s.remainingSec = weatherInfo.remainingSec;
+	s.totalSec = weatherInfo.totalSec;
 	s.frozenPool = frozenPool;
+	s.scorePrep = weatherInfo.scorePrep;
 	s.viewport = in.viewport;
 	s.safe = in.safe;
 	s.badgeRect = layout.badgeRect;
@@ -957,6 +1170,11 @@ void ClearAllInteraction()
 {
 	for (auto& [_, s] : Sessions())
 		s.ClearInteractionOnly();
+}
+
+void ReleaseSharedResources()
+{
+	SharedHudTextures().Release();
 }
 
 } // namespace LawnWeatherHud

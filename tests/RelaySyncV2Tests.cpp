@@ -1213,9 +1213,10 @@ static void WeatherBoardTest(LawnApp& app)
 		CHECK(b.StageHasFog() == (i == 5));
 		if (i <= 4)
 		{
+			// Precipitation no longer bans sky sun; during 40s onset clear or active rain/snow, countdown advances.
 			b.mSunCountDown = 77;
 			b.UpdateSunSpawning();
-			CHECK(b.mSunCountDown == 77);
+			CHECK(b.mSunCountDown == 76);
 		}
 		for (int y = 0; y < 6; ++y)
 			for (int x = 0; x < 9; ++x)
@@ -1253,6 +1254,28 @@ static void WeatherBoardTest(LawnApp& app)
 	umbrella.mPlantCol = 3;
 	for (int tick = 0; tick < 200; ++tick) b.UpdateAcidRain();
 	CHECK(pea.mPlantHealth == 298 && umbrella.mPlantHealth == 298);
+
+	// Blover 25s clear pauses AcidRain cardTicks without zeroing it, blocks duplicate Blover refresh,
+	// and resumes cardTicks cleanly after 25s expires!
+	for (int tick = 0; tick < 4000; ++tick) b.UpdateAcidRain(); // total 4400 / 4500 ticks
+	CHECK(Weather::CardDropTicks(b) == 4400 && !b.mCoins.mSize);
+	CHECK(Weather::TryBloverClear(b));
+	CHECK(Weather::CurrentPhase(b) == Weather::Phase::BloverCleared);
+	CHECK(!Weather::TryBloverClear(b)); // anti-refresh!
+	const int hpBeforeClear = pea.mPlantHealth;
+	for (int tick = 0; tick < 2499; ++tick)
+	{
+		Weather::Tick(b, true, false, false);
+		b.UpdateAcidRain();
+	}
+	CHECK(Weather::CurrentPhase(b) == Weather::Phase::BloverCleared);
+	CHECK(Weather::CardDropTicks(b) == 4400 && pea.mPlantHealth == hpBeforeClear && !b.mCoins.mSize);
+	CHECK(!Weather::TryBloverClear(b)); // still cannot refresh at 1 tick left!
+	Weather::Tick(b, true, false, false); // 2500th tick -> returns to Active
+	CHECK(Weather::CurrentPhase(b) == Weather::Phase::Active);
+	for (int tick = 0; tick < 99; ++tick) b.UpdateAcidRain();
+	CHECK(Weather::CardDropTicks(b) == 4499 && !b.mCoins.mSize); // resumed right from 4400 -> 4499!
+
 	Weather::Cycle(b);
 	b.mTestScorePrep = true;
 	for (int tick = 0; tick < 1200; ++tick) b.UpdateSnowSkating();
@@ -1262,6 +1285,57 @@ static void WeatherBoardTest(LawnApp& app)
 	for (int tick = 0; tick < 1200; ++tick) b.UpdateSnowSkating();
 	CHECK(pea.mPlantHealth == 286 && !b.mPlantElements.empty());
 	CHECK(!b.mSnowSlideTicks && !b.mSnowSlideColumns);
+
+	// Snow BloverCleared: frozen zombie thaws at 2x speed, lands cleanly on 0, triggers FinishFreeze & Fatigue,
+	// and stays consistent with ZombieCcImmunitySideTable without double-counting.
+	{
+		auto& z = f.AddZombie(ZOMBIE_NORMAL);
+		z.mApp = &app;
+		z.mBoard = &b;
+		z.mBodyHealth = z.mBodyMaxHealth = 500;
+		z.mPosX = 500.0f;
+		z.mPosY = 200.0f;
+		z.mRow = 1;
+		z.mElement.type = ElementType::Ice;
+		z.mElement.state = ElementState::Active;
+		z.mElement.gaugeBp = ZombieElementComponent::FullGauge;
+		z.mElement.ticks = 200;
+		z.mIceTrapCounter = 200;
+		CHECK(Weather::TryBloverClear(b));
+		CHECK(Weather::IsSnowBloverThawActive(b));
+		for (int tick = 0; tick < 99; ++tick)
+		{
+			++z.mZombieAge;
+			ZombieCcImmunitySideTable::TickZombie(z);
+			const int step = Weather::IsSnowBloverThawActive(b) ? ActiveGameConfig::WeatherBloverThawSpeedMultiplier() : 1;
+			z.mIceTrapCounter = std::max(0, z.mIceTrapCounter - step);
+			if (z.mElement.IsActive(ElementType::Ice)) z.mElement.ticks = z.mIceTrapCounter;
+		}
+		CHECK(z.mIceTrapCounter == 2 && z.mElement.IsActive(ElementType::Ice));
+		const auto* ccSt = ZombieCcImmunitySideTable::TryGet(z);
+		CHECK(ccSt && std::abs(ccSt->accumSec - 0.99) < 0.02 && ccSt->immuneTicks == 0);
+		// Final tick: 2 -> 0 -> FinishFreeze(true) -> Fatigue!
+		const int step = Weather::IsSnowBloverThawActive(b) ? ActiveGameConfig::WeatherBloverThawSpeedMultiplier() : 1;
+		z.mIceTrapCounter = std::max(0, z.mIceTrapCounter - step);
+		CHECK(z.mIceTrapCounter == 0);
+		z.FinishFreeze(true);
+		CHECK(z.mElement.state == ElementState::Fatigue && z.mElement.ticks == ZombieElementComponent::FatigueDuration);
+		ZombieCcImmunitySideTable::Erase(z);
+		b.mZombies.DataArrayFree(&z);
+	}
+
+	// Score Prep strictly suppresses Fog; entering Playing starts drift-in cleanly.
+	app.mAugmentTest.runMode = AugmentTestRunMode::Score;
+	Weather::Cycle(b); // HeavySnow
+	Weather::Cycle(b); // Fog
+	CHECK(Weather::Current(b) == Weather::Kind::Fog);
+	b.mTestScorePrep = true;
+	Weather::Tick(b, true, true, false);
+	CHECK(Weather::IsFogSuppressed(b) && b.FogVisual().left == 0 && !b.HasVisibleFog());
+	b.mTestScorePrep = false;
+	Weather::Tick(b, true, false, false);
+	CHECK(!Weather::IsFogSuppressed(b) && b.FogVisual().left > 0);
+
 	app.mGameScene = scene;
 	app.mAugmentTest = saved;
 	app.mAugmentTestActive = active;
@@ -2773,6 +2847,14 @@ void MutatorTerrainFullPoolWaterwayAcidRainSnow(LawnApp& app)
 		vase.mGridItemCounter = -20; // Descending carrier
 		vase.mGridItemReanimID = static_cast<ReanimationID>(1); // Non-null carrier marker
 
+		// Initially in 40s OnsetClear (phase code 8 -> bits 12..15 = 0x8000, acid rain deferred).
+		f.Sample(9);
+		CHECK(f.world.EnvHud().terrain.has_value());
+		CHECK((f.world.EnvHud().terrain->weather_kind & WeatherAcidRain) == 0);
+		CHECK(f.world.EnvHud().terrain->snow_slide_columns == 0x8400);
+
+		// Advance sandbox weather phase from OnsetClear -> Active: full AcidRain wire state activates.
+		CHECK(Weather::AdvanceSandboxPhase(f.board));
 		f.Sample(10);
 		CHECK(f.world.EnvHud().terrain.has_value());
 		const auto& terr = *f.world.EnvHud().terrain;
@@ -10166,5 +10248,72 @@ int main(int argc, char** argv)
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 54 regression tests and replica self-tests passed. 9 entity sizes verified.");
+
+	// Weather Onset / Blover SyncV2 round-trip & replica phase/animation regression.
+	{
+		ReplicaWorld rep;
+		rep.Reset(1, false);
+		auto makeWeatherFrame = [](bool iframe, uint32_t seq, uint32_t tick,
+			WeatherOverlaySystem::Kind kind, uint8_t phaseCode, bool frozenPool, uint8_t fade) {
+			SyncFramePayloadV2 p;
+			auto& env = p.env_hud.emplace();
+			auto& t = env.terrain.emplace();
+			t.bg_type = BACKGROUND_3_POOL;
+			t.weather_kind = WeatherSnowDetails | (WeatherOverlaySystem::Snow(kind) ? WeatherSnow : 0);
+			t.snow_frozen_pool = frozenPool ? 1 : 0;
+			t.snow_phase = phaseCode == 0 ? static_cast<uint16_t>(tick % 36000) : 0;
+			t.snow_fade = phaseCode == 0 ? fade : 0;
+			t.snow_slide_columns = WeatherOverlaySystem::PackSnowSlideWeatherBits(0, kind, phaseCode);
+			std::vector<uint8_t> wire;
+			CHECK(EncodeSingleFrame(iframe, true, 0, 1, 1, seq, iframe ? 0 : seq - 1, tick, p, wire) == DecodeError::Ok);
+			return wire;
+		};
+		// 1) I-frame in OnsetClear (code=8, 40s remaining) on HeavySnow with frozen pool.
+		CHECK(rep.IngestWirePacket(makeWeatherFrame(true, 1, 10, WeatherOverlaySystem::Kind::HeavySnow, 8, true, 0), 1000));
+		CHECK(rep.SyncedWeather() == WeatherOverlaySystem::Kind::HeavySnow);
+		CHECK(rep.SyncedFrozenPool());
+		auto info = rep.SyncedWeatherInfo();
+		CHECK(info.has_value() && info->phase == WeatherOverlaySystem::Phase::OnsetClear && info->remainingSec > 39.0f);
+		CHECK(rep.SyncedWeatherVisual().density == 0.0f && !rep.SyncedWeatherVisual().sweepingOut);
+
+		// Step 2.0s locally -> countdown smoothly advances inside bucket 8 [35s..40s].
+		for (int i = 0; i < 40; ++i) rep.StepSimulation(0.05f, 1050 + static_cast<uint64_t>(i) * 50);
+		info = rep.SyncedWeatherInfo();
+		CHECK(info.has_value() && info->remainingSec < 38.5f && info->remainingSec >= 35.0f);
+
+		// 2) Transition OnsetClear -> Active (code=0) triggers 2.8s fade-in.
+		CHECK(rep.IngestWirePacket(makeWeatherFrame(false, 2, 4010, WeatherOverlaySystem::Kind::HeavySnow, 0, true, 24), 5000));
+		info = rep.SyncedWeatherInfo();
+		CHECK(info.has_value() && info->phase == WeatherOverlaySystem::Phase::Active);
+		CHECK(rep.SyncedWeatherVisual().density == 0.0f && !rep.SyncedWeatherVisual().sweepingOut);
+		for (int i = 0; i < 30; ++i) rep.StepSimulation(0.05f, 5050 + static_cast<uint64_t>(i) * 50); // 1.5s
+		const auto midFade = rep.SyncedWeatherVisual();
+		CHECK(midFade.density > 0.3f && midFade.density < 0.9f && !midFade.sweepingOut);
+
+		// 3) Transition Active -> BloverCleared (code=15, 25s) triggers 1.0s gust sweep-out!
+		CHECK(rep.IngestWirePacket(makeWeatherFrame(false, 3, 4500, WeatherOverlaySystem::Kind::HeavySnow, 15, true, 0), 7000));
+		info = rep.SyncedWeatherInfo();
+		CHECK(info.has_value() && info->phase == WeatherOverlaySystem::Phase::BloverCleared && info->remainingSec > 24.5f);
+		CHECK(rep.SyncedFrozenPool()); // Frozen pool stays frozen during BloverCleared!
+		const auto startGust = rep.SyncedWeatherVisual();
+		CHECK(startGust.sweepingOut && startGust.density > 0.95f && startGust.gustProgress < 0.05f);
+		for (int i = 0; i < 10; ++i) rep.StepSimulation(0.05f, 7050 + static_cast<uint64_t>(i) * 50); // 0.5s
+		const auto midGust = rep.SyncedWeatherVisual();
+		CHECK(midGust.sweepingOut && midGust.gustProgress > 0.45f && midGust.density < 0.35f);
+		for (int i = 0; i < 12; ++i) rep.StepSimulation(0.05f, 7550 + static_cast<uint64_t>(i) * 50); // +0.6s
+		const auto postGust = rep.SyncedWeatherVisual();
+		CHECK(!postGust.sweepingOut && postGust.density == 0.0f);
+
+		// 4) Clear / Fog zero snow fields safety: no frozen pool or snowfall leak.
+		CHECK(rep.IngestWirePacket(makeWeatherFrame(true, 4, 5000, WeatherOverlaySystem::Kind::Fog, 12, false, 0), 9000));
+		CHECK(rep.SyncedWeather() == WeatherOverlaySystem::Kind::Fog && !rep.SyncedFrozenPool());
+		info = rep.SyncedWeatherInfo();
+		CHECK(info.has_value() && info->phase == WeatherOverlaySystem::Phase::BloverCleared);
+
+		// 5) Coin vs Lightning overlay partition predicate check.
+		CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, false));
+		CHECK(Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, true));
+		std::puts("WeatherOnsetBloverSyncV2Regressions passed");
+	}
+	std::puts("RelaySync v2: 55 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

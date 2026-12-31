@@ -1,4 +1,5 @@
 #include "WeatherOverlaySystem.h"
+#include "LawnWeatherHud.h"
 #include "WeatherVfx.h"
 #include "PoolSurface.h"
 #include "LawnEnvironment.h"
@@ -322,11 +323,11 @@ struct LocalSnowPool
 		return lo + (hi - lo) * t;
 	}
 
-	void Respawn(SnowFlakeParticle& f, bool randomInitialY) noexcept
+	void Respawn(SnowFlakeParticle& f, bool randomInitialY, float minX = -20.0f, float maxX = static_cast<float>(BOARD_WIDTH) + 30.0f) noexcept
 	{
 		f.layer = static_cast<uint8_t>(NextRand() % 3u);
 		f.cellIndex = static_cast<uint8_t>(NextRand() % 9u);
-		f.x = RandRange(-20.0f, static_cast<float>(BOARD_WIDTH) + 30.0f);
+		f.x = RandRange(minX, maxX);
 		f.y = randomInitialY
 			? RandRange(-10.0f, static_cast<float>(BOARD_HEIGHT) + 10.0f)
 			: RandRange(-32.0f, -6.0f);
@@ -344,25 +345,41 @@ struct LocalSnowPool
 		f.peakAlpha = static_cast<uint8_t>(135 + f.layer * 38);
 	}
 
-	void EnsureInit() noexcept
+	bool wasSweepingOut = false;
+
+	void EnsureInit(float minX = -20.0f, float maxX = static_cast<float>(BOARD_WIDTH) + 30.0f) noexcept
 	{
 		if (initialized)
 			return;
 		initialized = true;
+		wasSweepingOut = false;
 		lastStepNs = SDL_GetTicksNS();
 		for (auto& f : flakes)
-			Respawn(f, true);
+			Respawn(f, true, minX, maxX);
 	}
 
 	void Reset() noexcept
 	{
 		initialized = false;
+		wasSweepingOut = false;
 		lastStepNs = 0;
 	}
 
-	void Step(int activeCount, float stormRatio) noexcept
+	void Step(int activeCount, float stormRatio, float minX, float maxX, bool sweepingOut, float gustProgress) noexcept
 	{
-		EnsureInit();
+		const float spawnMinX = std::min(-20.0f, minX - 20.0f);
+		const float spawnMaxX = std::max(static_cast<float>(BOARD_WIDTH) + 30.0f, maxX + 30.0f);
+		EnsureInit(spawnMinX, spawnMaxX);
+		if (wasSweepingOut && !sweepingOut)
+		{
+			wasSweepingOut = false;
+			for (auto& f : flakes)
+				Respawn(f, true, spawnMinX, spawnMaxX);
+		}
+		else if (sweepingOut)
+		{
+			wasSweepingOut = true;
+		}
 		const uint64_t nowNs = SDL_GetTicksNS();
 		double dtSec = (nowNs >= lastStepNs)
 			? static_cast<double>(nowNs - lastStepNs) * 1e-9
@@ -375,23 +392,35 @@ struct LocalSnowPool
 
 		const float windMul = 1.0f + 1.8f * stormRatio;
 		const float fallMul = 1.0f + 0.85f * stormRatio;
+		const float spanX = std::max(static_cast<float>(BOARD_WIDTH) + 60.0f, spawnMaxX - spawnMinX);
 
 		for (int i = 0; i < activeCount; ++i)
 		{
 			auto& f = flakes[static_cast<size_t>(i)];
 			f.age += dt;
+			if (sweepingOut)
+			{
+				const float gustAccel = 0.55f + 1.45f * std::clamp(gustProgress, 0.0f, 1.0f);
+				const float lf = static_cast<float>(f.layer);
+				const float gustVx = (520.0f + 220.0f * lf) * gustAccel;
+				const float gustVy = -(145.0f + 65.0f * lf) * gustAccel;
+				f.x += gustVx * dt;
+				f.y += gustVy * dt;
+				f.rotation += (f.rotSpeed * 4.0f + 3.2f) * dt;
+				continue;
+			}
 			const float swayVx = std::cos(f.age * f.swayFreq + f.swayPhase) * f.swayAmp;
 			f.x += (f.baseVx * windMul + swayVx) * dt;
 			f.y += f.vy * fallMul * dt;
 			f.rotation += f.rotSpeed * dt;
 
-			if (f.x < -30.0f)
-				f.x += static_cast<float>(BOARD_WIDTH) + 60.0f;
-			else if (f.x > static_cast<float>(BOARD_WIDTH) + 30.0f)
-				f.x -= static_cast<float>(BOARD_WIDTH) + 60.0f;
+			if (f.x < spawnMinX - 10.0f)
+				f.x += spanX;
+			else if (f.x > spawnMaxX + 10.0f)
+				f.x -= spanX;
 
 			if (f.age >= f.lifetime || f.y > static_cast<float>(BOARD_HEIGHT) + 26.0f)
-				Respawn(f, false);
+				Respawn(f, false, spawnMinX, spawnMaxX);
 		}
 	}
 };
@@ -702,9 +731,13 @@ void WeatherVfx::DrawLilyPadRipple(Sexy::Graphics* g, float centerX, float botto
 	g->SetDrawMode(prevDrawMode);
 }
 
-void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& snow, int budget)
+void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& snow, int budget,
+	float density, float gustProgress, bool sweepingOut)
 {
 	if (!g)
+		return;
+	density = std::clamp(density, 0.0f, 1.0f);
+	if (density <= 0.005f)
 		return;
 
 #ifdef __ANDROID__
@@ -716,6 +749,12 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 	const float stormRatio = std::clamp(static_cast<float>(snow.fade) / 30.0f, 0.0f, 1.0f);
 	Sexy::GLImage* sheet = SharedCache().Get(VfxTexId::SnowflakesSheet);
 
+	// Compute local clip bounds because GLImage::BltTrianglesTex ignores Graphics::mClipRect.
+	const float clipMinX = static_cast<float>(g->mClipRect.mX) - g->mTransX;
+	const float clipMinY = static_cast<float>(g->mClipRect.mY) - g->mTransY;
+	const float clipMaxX = clipMinX + static_cast<float>(g->mClipRect.mWidth);
+	const float clipMaxY = clipMinY + static_cast<float>(g->mClipRect.mHeight);
+
 	if (sheet && sheet->mWidth >= 384 && sheet->mHeight >= 384)
 	{
 #ifdef __ANDROID__
@@ -725,18 +764,15 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 		const int minFlakes = snow.reducedEffects ? 48 : 80;
 		const int maxFlakes = snow.reducedEffects ? 80 : 148;
 #endif
-		const int activeCount = std::clamp(
+		const int fullCount = std::clamp(
 			minFlakes + static_cast<int>(std::lround(static_cast<float>(maxFlakes - minFlakes) * stormRatio)),
 			1, budget);
+		const int activeCount = sweepingOut
+			? fullCount
+			: std::clamp(static_cast<int>(std::lround(static_cast<float>(fullCount) * density)), 1, fullCount);
 
 		auto& pool = SharedSnowPool();
-		pool.Step(activeCount, stormRatio);
-
-		// Compute local clip bounds because GLImage::BltTrianglesTex ignores Graphics::mClipRect.
-		const float clipMinX = static_cast<float>(g->mClipRect.mX) - g->mTransX;
-		const float clipMinY = static_cast<float>(g->mClipRect.mY) - g->mTransY;
-		const float clipMaxX = clipMinX + static_cast<float>(g->mClipRect.mWidth);
-		const float clipMaxY = clipMinY + static_cast<float>(g->mClipRect.mHeight);
+		pool.Step(activeCount, stormRatio, clipMinX, clipMaxX, sweepingOut, gustProgress);
 
 		Sexy::TriVertex tris[LocalSnowPool::kMaxParticles * 2][3]{};
 		int triCount = 0;
@@ -753,10 +789,10 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 				continue;
 
 			const float fadeIn = std::clamp(f.age / 0.6f, 0.0f, 1.0f);
-			const float fadeOut = std::clamp((f.lifetime - f.age) / 0.8f, 0.0f, 1.0f);
-			const float topEdge = std::clamp((f.y + 8.0f) / 36.0f, 0.0f, 1.0f);
+			const float fadeOut = sweepingOut ? 1.0f : std::clamp((f.lifetime - f.age) / 0.8f, 0.0f, 1.0f);
+			const float topEdge = sweepingOut ? 1.0f : std::clamp((f.y + 8.0f) / 36.0f, 0.0f, 1.0f);
 			const float botEdge = std::clamp((static_cast<float>(BOARD_HEIGHT) - f.y) / 40.0f, 0.0f, 1.0f);
-			const float env = fadeIn * fadeOut * topEdge * botEdge;
+			const float env = fadeIn * fadeOut * topEdge * botEdge * density;
 			const int alpha = static_cast<int>(std::lround(static_cast<float>(f.peakAlpha) * env));
 			if (alpha <= 2)
 				continue;
@@ -803,7 +839,10 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 		// Safe procedural fallback if loose snowflake sheet is absent.
 		constexpr int calmCount = 54;
 		constexpr int stormCount = 204;
-		const int count = std::min(budget, calmCount + (stormCount - calmCount) * snow.fade / 30);
+		const int fullCount = std::min(budget, calmCount + (stormCount - calmCount) * snow.fade / 30);
+		const int count = sweepingOut ? fullCount : std::max(1, static_cast<int>(std::lround(fullCount * density)));
+		const float gustDx = sweepingOut ? (460.0f * gustProgress * gustProgress) : 0.0f;
+		const float gustDy = sweepingOut ? (-150.0f * gustProgress * gustProgress) : 0.0f;
 		for (int i = 0; i < count; ++i)
 		{
 			const int layer = i % 3;
@@ -811,9 +850,13 @@ void WeatherVfx::DrawSnowfall(Sexy::Graphics* g, const LawnEnvironment::Snow& sn
 			const int speed = calm ? 2 + layer : 4 + layer * 5;
 			const int wind = calm ? 1 : 2 + layer * 4;
 			const int drift = static_cast<int>(std::sin((snow.phase + i * 13) * 0.023f) * (4 + 4 * layer));
-			const int x = (BOARD_WIDTH + (i * 431 - snow.phase * wind / 12 + drift) % BOARD_WIDTH) % BOARD_WIDTH;
-			const int y = (i * 197 + snow.phase * speed / 12) % BOARD_HEIGHT;
-			const int alpha = calm ? 102 + layer * 15 : (100 + 30 * layer) * snow.fade / 30;
+			const int x = (BOARD_WIDTH + (i * 431 - snow.phase * wind / 12 + drift) % BOARD_WIDTH) % BOARD_WIDTH
+				+ static_cast<int>(std::lround(gustDx * (0.8f + 0.25f * layer)));
+			const int y = (i * 197 + snow.phase * speed / 12) % BOARD_HEIGHT
+				+ static_cast<int>(std::lround(gustDy * (0.8f + 0.25f * layer)));
+			const int baseAlpha = calm ? 102 + layer * 15 : (100 + 30 * layer) * snow.fade / 30;
+			const int alpha = static_cast<int>(std::lround(baseAlpha * density));
+			if (alpha <= 2) continue;
 			const float radius = calm ? 1.5f + layer : 1.25f + layer * 1.4f;
 			DrawSnowOvalFallback(*g, x, y, radius + 1.5f, radius + 1.5f, Sexy::Color(200, 229, 255, alpha / 5));
 			DrawSnowOvalFallback(*g, x, y, radius, radius, Sexy::Color(242, 250, 255, alpha));
@@ -904,6 +947,7 @@ void WeatherVfx::DrawProjectileTrail(Sexy::Graphics* g, ProjectileTrailKind kind
 void WeatherVfx::ReleaseSharedResources()
 {
 	Weather::ReleaseArt();
+	LawnWeatherHud::ReleaseSharedResources();
 	SharedCache().Release();
 	SharedSnowPool().Reset();
 }

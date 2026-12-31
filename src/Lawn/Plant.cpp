@@ -1,6 +1,7 @@
 #include "System/SolarSageSideTable.h"
 #include "Lawn/System/EgyptSandstormSystem.h"
 #include "System/ActiveGameConfig.h"
+#include "System/WeatherOverlaySystem.h"
 #include "System/RelaySpectatorView.h"
 #include "System/RelaySyncEncoderV2.h"
 /*
@@ -7924,9 +7925,17 @@ void Plant::BlowAwayFliers()
 	}
 
 	mApp->PlaySample(SOUND_BLOVER);
-	const int aFogBonusTicks = AttributeResolution::ApplyIndependentMultiplier(BloverStars::FogClearTicks,
-		1.0 + aStar.bloverFogDurationPercent / 100.0) - BloverStars::FogClearTicks;
-	mBoard->mFogBlownCountDown = BloverStars::FogAnimationTicks + aFogBonusTicks;
+	if (Weather::Enabled(*mBoard))
+	{
+		if (Weather::TryBloverClear(*mBoard))
+			anEffectiveCast = true;
+	}
+	else
+	{
+		const int aFogBonusTicks = AttributeResolution::ApplyIndependentMultiplier(BloverStars::FogClearTicks,
+			1.0 + aStar.bloverFogDurationPercent / 100.0) - BloverStars::FogClearTicks;
+		mBoard->mFogBlownCountDown = BloverStars::FogAnimationTicks + aFogBonusTicks;
+	}
 	if (aStar.bloverHaste)
 		mBoard->SetBloverHasteTimer(BloverStars::HasteDuration);
 	if (anEffectiveCast && !mApp->IsIZombieLevel())
