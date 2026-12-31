@@ -9366,6 +9366,8 @@ int main(int argc, char** argv)
 			b.mChallenge.reset();
 		}
 
+		// Free live test reanimations before ScopedTestReanimDefs / NamedTrackDef tear down.
+		testApp.mEffectSystem->EffectSystemFreeAll();
 		testApp.mPlayerInfo = nullptr;
 		std::puts("ScorePrepWaitingPlantsReadyOnStart passed");
 	}
@@ -9979,6 +9981,8 @@ int main(int argc, char** argv)
 			b.mChallenge.reset();
 		}
 
+		// Free live test reanimations before ScopedTestReanimDefs tears down.
+		testApp.mEffectSystem->EffectSystemFreeAll();
 		testApp.mPlayerInfo = nullptr;
 		std::puts("Batch2PreReleaseRegressions passed");
 	}
