@@ -1868,7 +1868,7 @@ struct RelayClient::State
 		}
 		if (coop.control.peer)
 		{
-			std::array<char, MaxControlBytes> buffer{};
+			auto& buffer = pollCoopControlBuf;
 			for (int i = 0; i < 16 && coop.control.peer; ++i)
 			{
 				const auto size = coop.control.peer->Poll(buffer);
@@ -1902,7 +1902,7 @@ struct RelayClient::State
 		}
 		if (coop.frame.peer)
 		{
-			std::array<char, MaxFrameMessage> buffer{};
+			auto& buffer = pollCoopFrameBuf;
 			RelaySyncV2::WireBatch packets;
 			for (int pollIdx = 0; pollIdx < 16; ++pollIdx)
 			{
@@ -2434,6 +2434,38 @@ struct RelayClient::State
 		bool operator==(const SpectateIdentity&) const = default;
 	};
 	std::mutex mSpectateMutex;
+	static inline thread_local const State* tActiveSpectateLockState = nullptr;
+	struct ActiveSpectateDrawLock
+	{
+		std::unique_lock<std::mutex> lock;
+		const State* previous = nullptr;
+		explicit ActiveSpectateDrawLock(State& state)
+			: lock(state.mSpectateMutex), previous(tActiveSpectateLockState)
+		{
+			tActiveSpectateLockState = &state;
+		}
+		~ActiveSpectateDrawLock()
+		{
+			tActiveSpectateLockState = previous;
+		}
+		ActiveSpectateDrawLock(const ActiveSpectateDrawLock&) = delete;
+		ActiveSpectateDrawLock& operator=(const ActiveSpectateDrawLock&) = delete;
+	};
+	struct SpectateReadLock
+	{
+		std::unique_lock<std::mutex> lock;
+		explicit SpectateReadLock(State& state)
+		{
+			if (tActiveSpectateLockState != &state)
+				lock = std::unique_lock<std::mutex>(state.mSpectateMutex);
+		}
+		SpectateReadLock(const SpectateReadLock&) = delete;
+		SpectateReadLock& operator=(const SpectateReadLock&) = delete;
+	};
+	std::array<uint8_t, 64 * 1024> pollSpectateV2Buf{};
+	std::array<char, OnlineSpectatorHeader + OnlineSpectatorPayloadLimit> pollSpectateBuf{};
+	std::array<char, RelayCoop::MaxControlBytes> pollCoopControlBuf{};
+	std::array<char, RelayCoop::MaxFrameMessage> pollCoopFrameBuf{};
 	uint64_t mSpectateEpoch = 0;
 	struct OnlineSpectatorRequest
 	{
@@ -3331,7 +3363,7 @@ struct RelayClient::State
 		// Poll RelaySync v2 packets (SyncBundle or single frame) on online /spectate
 		{
 			RelaySyncV2::WireBatch packets;
-			std::array<uint8_t, 64 * 1024> v2Buf{};
+			auto& v2Buf = pollSpectateV2Buf;
 			for (int k = 0; k < 16; ++k)
 			{
 				const auto v2Len = transport->PollSyncV2(v2Buf);
@@ -3346,7 +3378,7 @@ struct RelayClient::State
 					transport->SendSyncV2Nack(nack.seat_index, nack.epoch_id, nack.last_good_seq);
 			}
 		}
-		std::array<char, OnlineSpectatorHeader + OnlineSpectatorPayloadLimit> buffer;
+		auto& buffer = pollSpectateBuf;
 		const auto read = transport->PollOnlineSpectator(buffer);
 		if (read.resetView && request.seat)
 		{
@@ -8743,7 +8775,7 @@ const RelaySpectatorView::Snapshot* RelayClient::SpectatorSnapshot() const
 
 RelayClient::SpectatorIntroStream RelayClient::SpectatorIntroFrames() const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSpectatorIntroView())
 		return {};
 	return {mState->spectator.introPrev, mState->spectator.introCurr};
@@ -8873,7 +8905,7 @@ RelayClient::SpectatorTopHudInfo RelayClient::SyncV2SpectatorTopHudInfo() const
 
 void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* hostBoard)
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::ActiveSpectateDrawLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView()) return;
 	const uint64_t now = SDL_GetTicks();
 	const float dt = mState->spectator.FrameSeconds(false);
@@ -8886,7 +8918,7 @@ void RelayClient::DrawSyncV2Spectator(LawnApp& app, Sexy::Graphics* g, Board* ho
 
 int RelayClient::SyncV2SpectatorBossElements(std::array<BattleHud::ElementReadout, 2>& out) const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView())
 		return 0;
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8900,7 +8932,7 @@ const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2SpectatorPlan
 
 bool RelayClient::IsSyncV2SpectatorCellOccluded(int col, int row, bool accelerated) const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (mState->spectator.pendingTarget < 1 || mState->spectator.pendingTarget > 4)
 		return false;
 	const auto seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8911,7 +8943,7 @@ bool RelayClient::IsSyncV2SpectatorCellOccluded(int col, int row, bool accelerat
 std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlots() const
 {
 	std::vector<SpectatorSeedSlot> out;
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->HasSyncV2SpectatorView())
 		return out;
 	const uint8_t seatIdx = static_cast<uint8_t>(mState->spectator.pendingTarget - 1);
@@ -8924,12 +8956,11 @@ std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlot
 	for (int i = 0; i < count; ++i)
 	{
 		const auto& slot = bank.slots[static_cast<size_t>(i)];
-		if (slot.seed_type >= NUM_SEED_TYPES)
+		if (!IsPlantSeed(slot.seed_type))
 			continue;
 		const auto seed = static_cast<SeedType>(slot.seed_type);
-		if (seed == SEED_NONE)
-			continue;
-		const auto imitater = slot.imitater_type < NUM_SEED_TYPES ? static_cast<SeedType>(slot.imitater_type) : SEED_NONE;
+		const auto imitater = (seed == SEED_IMITATER && IsImitaterTarget(slot.imitater_type))
+			? static_cast<SeedType>(slot.imitater_type) : SEED_NONE;
 		out.push_back({seed, imitater, slot.stars});
 	}
 	return out;
@@ -8937,7 +8968,7 @@ std::vector<RelayClient::SpectatorSeedSlot> RelayClient::SyncV2SpectatorSeedSlot
 
 void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs)
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::ActiveSpectateDrawLock lock(*mState);
 	auto& rep = mState->coop.battle;
 	if (!rep.HasValidState()) return;
 	const float dt = mState->spectator.FrameSeconds(true);
@@ -8949,7 +8980,7 @@ void RelayClient::DrawSyncV2Coop(LawnApp& app, Sexy::Graphics* g, uint64_t nowMs
 
 int RelayClient::SyncV2CoopBossElements(std::array<BattleHud::ElementReadout, 2>& out) const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	if (!mState->coop.battle.HasValidState())
 		return 0;
 	return mState->coop.battle.ReadBossElements(out);
@@ -8962,7 +8993,7 @@ const std::vector<PlantStatusView::PlantEntry>& RelayClient::SyncV2CoopPlantStat
 
 bool RelayClient::IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) const
 {
-	const std::lock_guard lock(mState->mSpectateMutex);
+	const State::SpectateReadLock lock(*mState);
 	return mState->coop.battle.IsCellOccluded(col, row, accelerated);
 }
 
@@ -9587,6 +9618,179 @@ bool RelayClient::RunObserverLobbyStartSelfTest(LawnApp& app, Board& board, std:
 	if (client.SpectatorIntroFrames().curr != nullptr || !client.HasSyncV2SpectatorView())
 		return fail("Late CoopIntro packet oscillated/disrupted active SyncV2 battle view");
 
+	return true;
+}
+
+bool RelayClient::RunSpectatorLockAndFilterSelfTest(LawnApp& app, Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) {
+		outError = std::move(msg);
+		return false;
+	};
+
+	auto state = std::make_unique<State>();
+	state->roomMode = true;
+	state->joined = true;
+	state->hasRoomSnapshot = true;
+	state->expectedRoom = "SPEC01";
+	state->localExtensions.emplace();
+	state->match = 'R';
+	state->room.id = "SPEC01";
+	state->room.match = 1;
+	state->room.port = 27015;
+	state->room.phase = 'P';
+	state->room.result = 'R';
+	state->room.self = 2;
+	state->room.observerSeat = 0;
+	state->room.capacity = 2;
+	state->room.allowSpectate = true;
+	RoomMember m1{};
+	m1.seat = 1; m1.id = 101; m1.online = true; m1.ready = true; m1.name = "Host";
+	RoomMember m2{};
+	m2.seat = 2; m2.id = 102; m2.online = true; m2.ready = true; m2.name = "Peer2";
+	state->room.members = {std::move(m1), std::move(m2)};
+
+	auto client = std::unique_ptr<RelayClient>(new RelayClient(std::move(state)));
+	const uint64_t t0 = SDL_GetTicks();
+	client->mState->RequestSpectatorTarget(1, 101, t0);
+	{
+		RelaySyncV2::CursorSubV2 sub{};
+		if (!client->mState->spectator.syncV2Replica.PollDebouncedCursorSub(t0 + 100, sub) || sub.target_seat != 1)
+			return fail("PollDebouncedCursorSub failed to commit Seat 1");
+	}
+
+	auto makeFrame = [](uint16_t epoch, uint32_t seq, uint32_t tick,
+		const RelaySyncV2::EnvTerrainData& terrain,
+		std::initializer_list<std::tuple<uint16_t, uint8_t, uint8_t, uint8_t>> plants,
+		bool includeSlots) {
+		RelaySyncV2::SyncFramePayloadV2 p{};
+		auto& env = p.env_hud.emplace();
+		env.core.emplace().sun = 200;
+		env.terrain = terrain;
+		if (includeSlots)
+		{
+			auto& sl = env.slots.emplace();
+			sl.slot_count = 7;
+			sl.slots = {
+				RelaySyncV2::SeedSlotDelta{0, static_cast<uint8_t>(SEED_PEASHOOTER), static_cast<uint8_t>(SEED_NONE), 1, 0, 0, 750, 100, 0, 0, 2},
+				RelaySyncV2::SeedSlotDelta{1, static_cast<uint8_t>(SEED_IMITATER), static_cast<uint8_t>(SEED_SUNFLOWER), 1, 0, 0, 750, 50, 0, 0, 1},
+				RelaySyncV2::SeedSlotDelta{2, static_cast<uint8_t>(SEED_IMITATER), static_cast<uint8_t>(SEED_BEGHOULED_BUTTON_SHUFFLE), 1, 0, 0, 750, 50, 0, 0, 0},
+				RelaySyncV2::SeedSlotDelta{3, static_cast<uint8_t>(SEED_BEGHOULED_BUTTON_SHUFFLE), static_cast<uint8_t>(SEED_NONE), 1, 0, 0, 0, 0, 0, 0, 0},
+				RelaySyncV2::SeedSlotDelta{4, static_cast<uint8_t>(SEED_SLOT_MACHINE_SUN), static_cast<uint8_t>(SEED_NONE), 1, 0, 0, 0, 0, 0, 0, 0},
+				RelaySyncV2::SeedSlotDelta{5, 74, static_cast<uint8_t>(SEED_NONE), 1, 0, 0, 0, 0, 0, 0, 0},
+				RelaySyncV2::SeedSlotDelta{6, static_cast<uint8_t>(SEED_NONE), static_cast<uint8_t>(SEED_NONE), 0, 0, 0, 0, 0, 0, 0, 0},
+			};
+		}
+		auto& ps = p.plants.emplace();
+		for (const auto& [id, row, col, seed] : plants)
+		{
+			RelaySyncV2::PlantSpawn sp{};
+			sp.plant_id = id;
+			sp.row = row;
+			sp.col = col;
+			sp.layer = 1;
+			sp.seed_type = seed;
+			sp.imitater_type = static_cast<uint8_t>(SEED_NONE);
+			sp.hp = 300;
+			sp.max_hp = 300;
+			ps.spawns.push_back(sp);
+		}
+		std::vector<uint8_t> wire;
+		RelaySyncV2::EncodeSingleFrame(true, false, 0, 0, epoch, seq, 0, tick, p, wire);
+		return wire;
+	};
+
+	// 1) Fog occlusion frame: col 1 clear, col 7 densely fogged, plus invalid 54..74 seed slots.
+	RelaySyncV2::EnvTerrainData fogTerr{};
+	fogTerr.bg_type = static_cast<uint8_t>(BACKGROUND_4_FOG);
+	fogTerr.weather_kind = RelaySyncV2::WeatherFog;
+	fogTerr.fog_left = 4;
+	fogTerr.fog_offset_q4 = 0;
+	for (int col = 0; col < MAX_GRID_SIZE_X; ++col)
+		for (int row = 0; row <= MAX_GRID_SIZE_Y; ++row)
+			fogTerr.fog_alpha[col * 7 + row] = col >= 5 ? 255 : 0;
+
+	{
+		RelaySyncV2::WireBatch batch;
+		batch.push_back(makeFrame(1, 1, 100, fogTerr,
+			{{1, 2, 1, static_cast<uint8_t>(SEED_PEASHOOTER)}, {2, 2, 7, static_cast<uint8_t>(SEED_SUNFLOWER)}}, true));
+		client->mState->ApplySpectatorBatch(batch, t0 + 120, false);
+	}
+	if (!client->HasSyncV2SpectatorView() || client->SyncV2SpectatorPlantStatuses().size() != 2)
+		return fail("Failed to populate SyncV2 spectator view with 2 plants");
+
+	struct ScopedAppBind
+	{
+		LawnApp& app;
+		std::unique_ptr<RelayClient> savedRelay;
+		GameScenes savedScene;
+		::GameMode savedMode;
+		uint64_t savedMatchId;
+		ScopedAppBind(LawnApp& a, std::unique_ptr<RelayClient> next)
+			: app(a), savedRelay(std::move(a.mRelay)), savedScene(a.mGameScene),
+			  savedMode(a.mGameMode), savedMatchId(a.mRelayMatchId)
+		{
+			app.mRelay = std::move(next);
+			app.mGameScene = SCENE_PLAYING;
+			app.mGameMode = GAMEMODE_ADVENTURE;
+			app.mRelayMatchId = 1;
+		}
+		~ScopedAppBind()
+		{
+			app.mRelay = std::move(savedRelay);
+			app.mGameScene = savedScene;
+			app.mGameMode = savedMode;
+			app.mRelayMatchId = savedMatchId;
+		}
+	} bind(app, std::move(client));
+
+	// P0-1 + P1-1 under active DrawSyncV2Spectator lock scope on the same thread:
+	{
+		const State::ActiveSpectateDrawLock drawLock(*app.mRelay->mState);
+		if (app.mRelay->IsSyncV2SpectatorCellOccluded(1, 2, true))
+			return fail("Fog clear cell (1,2) falsely reported occluded under draw lock");
+		if (!app.mRelay->IsSyncV2SpectatorCellOccluded(7, 2, true))
+			return fail("Fog dense cell (7,2) failed to report occluded under draw lock");
+		// Exercise exact Board::Draw -> UpdatePlantInfoHover -> FilterBoardVisiblePlantEntries -> IsSyncV2SpectatorCellOccluded chain.
+		board.UpdatePlantInfoHover(true, false);
+
+		std::array<BattleHud::ElementReadout, 2> bossElems{};
+		(void)app.mRelay->SyncV2SpectatorBossElements(bossElems);
+		(void)app.mRelay->SpectatorIntroFrames();
+
+		const auto slots = app.mRelay->SyncV2SpectatorSeedSlots();
+		if (slots.size() != 3)
+			return fail("SyncV2SpectatorSeedSlots failed to filter non-plant 54..74 / SEED_NONE slots");
+		if (slots[0].seed != SEED_PEASHOOTER || slots[0].imitater != SEED_NONE ||
+			slots[1].seed != SEED_IMITATER || slots[1].imitater != SEED_SUNFLOWER ||
+			slots[2].seed != SEED_IMITATER || slots[2].imitater != SEED_NONE)
+			return fail("SyncV2SpectatorSeedSlots failed to sanitize imitater targets");
+	}
+	if (State::tActiveSpectateLockState != nullptr)
+		return fail("ActiveSpectateDrawLock did not restore thread-local owner on exit");
+
+	// 2) Lightning darkness occlusion frame: Plantern at (1,2) illuminates (1,2) while (7,2) stays occluded.
+	RelaySyncV2::EnvTerrainData lightTerr{};
+	lightTerr.bg_type = static_cast<uint8_t>(BACKGROUND_2_NIGHT);
+	lightTerr.weather_kind = RelaySyncV2::WeatherLightning;
+	lightTerr.dark_alpha = 230;
+	{
+		RelaySyncV2::WireBatch batch;
+		batch.push_back(makeFrame(2, 1, 200, lightTerr,
+			{{10, 2, 1, static_cast<uint8_t>(SEED_PLANTERN)}, {11, 2, 7, static_cast<uint8_t>(SEED_PEASHOOTER)}}, false));
+		app.mRelay->mState->ApplySpectatorBatch(batch, t0 + 200, false);
+	}
+	{
+		const State::ActiveSpectateDrawLock drawLock(*app.mRelay->mState);
+		if (app.mRelay->IsSyncV2SpectatorCellOccluded(1, 2, true))
+			return fail("Lightning Plantern-lit cell (1,2) falsely reported occluded under draw lock");
+		if (!app.mRelay->IsSyncV2SpectatorCellOccluded(7, 2, true))
+			return fail("Lightning dark cell (7,2) failed to report occluded under draw lock");
+		board.UpdatePlantInfoHover(false, false);
+	}
+	// Outside the draw lock, normal lock acquisition must remain functional.
+	if (!app.mRelay->IsSyncV2SpectatorCellOccluded(7, 2, true))
+		return fail("IsSyncV2SpectatorCellOccluded failed outside draw lock");
 	return true;
 }
 

@@ -896,9 +896,13 @@ DecodeError DecodePayload(uint16_t sectionMask, std::span<const uint8_t> raw, Sy
 				if (dwCount > 64) return DecodeError::CountOutOfBounds;
 				t.driftwood.resize(dwCount);
 				for (auto& dw : t.driftwood)
+				{
 					if (!r.ReadI16(dw.x_q4) || !r.ReadI16(dw.y_q4) || !r.ReadI16(dw.angle_q7) ||
 						!r.ReadU8(dw.kind) || !r.ReadU8(dw.value))
 						return DecodeError::Truncated;
+					if (dw.kind > 2 || (dw.kind == 1 && dw.value > 3))
+						return DecodeError::InvalidHeader;
+				}
 			}
 			if (t.weather_kind & WeatherAcidRain)
 			{

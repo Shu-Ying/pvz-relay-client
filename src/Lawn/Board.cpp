@@ -19430,7 +19430,8 @@ void Board::DrawDriftwoodVisuals(LawnApp& theApp, Graphics* g, std::span<const D
 		{
 			if (theArt.splinters)
 			{
-				const Rect aCel(aVisual.value % 2 * 32, aVisual.value / 2 * 32, 32, 32);
+				const int aSplinter = aVisual.value & 3;
+				const Rect aCel((aSplinter % 2) * 32, (aSplinter / 2) * 32, 32, 32);
 				aDraw.DrawImageRotatedF(theArt.splinters.get(), aVisual.x - 16, aVisual.y - 16, aVisual.angle, &aCel);
 			}
 			else

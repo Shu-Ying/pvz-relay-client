@@ -119,8 +119,8 @@ struct DetailDeckItem
 
 inline void AddDetailPlant(std::vector<DetailDeckItem>& deck, SeedType seed, SeedType imitater, int level, bool inDeck)
 {
-	if (seed < 0 || seed >= NUM_SEED_TYPES || seed == SEED_NONE) return;
-	if (seed != SEED_IMITATER) imitater = SEED_NONE;
+	if (!IsPlantSeed(seed)) return;
+	if (seed != SEED_IMITATER || !IsImitaterTarget(imitater)) imitater = SEED_NONE;
 	for (const auto& item : deck)
 		if (item.seed == seed && item.imitater == imitater) return;
 	deck.push_back({seed, imitater, std::clamp(level, 0, 3), inDeck});
