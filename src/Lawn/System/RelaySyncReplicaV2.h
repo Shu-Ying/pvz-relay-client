@@ -221,6 +221,9 @@ struct ReplicaVaseDropEval
 	float animTime = 0.0f;
 };
 ReplicaVaseDropEval ComputeReplicaVaseDropVisual(uint16_t hp, uint32_t authTick, double renderTickF, int carrierFrameCount) noexcept;
+float ComputeSpritePhase(const CustomSpriteEntry& sprite, float frameValue, int frameStart, int frameCount) noexcept;
+float InterpolateSpriteFrameValue(float prevFrame, float targetFrame, float lerp, uint8_t flags) noexcept;
+std::pair<float, float> ComputeReplicaBossBackArmOffset(uint8_t zombiePhase, int bossPhase, int actionRow, int actionCol) noexcept;
 
 struct TransientEffect
 {

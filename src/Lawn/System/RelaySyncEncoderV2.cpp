@@ -2761,8 +2761,16 @@ void RelaySyncEncoderV2::BuildCustomSprites(Board& board, uint8_t fxTier, SyncFr
 				owned.insert(ball.reanimId);
 				if (auto* anim = board.mApp->ReanimationTryToGet(ball.reanimId))
 				{
+					if (anim->mDead || sec.entries.size() >= cap) continue;
 					const uint8_t ballRow = static_cast<uint8_t>(std::clamp(ball.row, 0, 5));
-					append(*anim, EncodeSpriteRowFlags(ballRow, true));
+					const uint8_t ballFlags = EncodeSpriteRowFlags(ballRow, true);
+					const uint16_t normFrame = ClampU16(static_cast<int>(std::clamp(anim->mAnimTime, 0.0f, 1.0f) * 1000.0f));
+					sec.entries.push_back(CustomSpriteEntry{
+						stableId(*anim, 0), static_cast<uint32_t>(anim->mReanimationType),
+						ClampQ4(anim->mOverlayMatrix.m02), ClampQ4(anim->mOverlayMatrix.m12),
+						ClampQ8(anim->mOverlayMatrix.m00), ClampQ8(anim->mOverlayMatrix.m11),
+						ClampU8(anim->mColorOverride.mAlpha), ballFlags, normFrame
+					});
 				}
 			}
 		}

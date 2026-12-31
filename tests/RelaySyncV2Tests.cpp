@@ -10212,8 +10212,82 @@ int main(int argc, char** argv)
 		CHECK(std::abs(frozen2 - frozen1) < 1e-6);
 		std::puts("SmoothClockAndVaseDropParity passed");
 	}
+	{
+		// Commit 2 regression: Zomboss sub-clip animation (mFrameStart=120, mFrameCount=30, mAnimTime=0.25)
+		// must not clamp to 1.0f, advances across StepSimulation (even if ZombieShocked), RV back-arm offset matches 1P,
+		// and looping fireball wraparound 950 -> 50 advances forward through 1000/0 without backward flash.
+		ReplicaWorld rw;
+		rw.Reset(0, true);
+		SyncFramePayloadV2 pl{};
+		pl.env_hud.emplace();
+		pl.env_hud->terrain.emplace();
+		pl.env_hud->terrain->bg_type = BACKGROUND_6_BOSS;
+		pl.env_hud->boss.emplace();
+		pl.env_hud->boss->boss_hp = 20000;
+		pl.env_hud->boss->boss_max_hp = 40000;
+		pl.env_hud->boss->action_kind = 5;
+		pl.env_hud->boss->action_row = 2;
+		pl.env_hud->boss->action_col = 4;
+		pl.zombies.emplace();
+		RelaySyncV2::ZombieSpawn zs{};
+		zs.zombie_id = 1;
+		zs.kind = ZOMBIE_BOSS;
+		zs.row = 2;
+		zs.x_q4 = 0;
+		zs.y_q4 = 0;
+		zs.state_flags = ZombieShocked; // verify Shock hard-CC does not freeze Boss animation
+		zs.zombie_phase = PHASE_BOSS_DROP_RV;
+		zs.body_hp = 20000;
+		zs.body_max_hp = 40000;
+		zs.clip.start = 120;
+		zs.clip.count = 30;
+		zs.clip.rate_q8 = static_cast<int16_t>(16 * 256); // 16 fps
+		zs.clip.phase = static_cast<uint8_t>(std::lround(0.25f * 255.0f));
+		zs.clip.loop = REANIM_PLAY_ONCE_AND_HOLD;
+		pl.zombies->spawns.push_back(zs);
+		pl.custom_sprites.emplace();
+		pl.custom_sprites->entries.push_back(CustomSpriteEntry{
+			10, REANIM_BOSS, 0, 0, 256, 256, 255,
+			static_cast<uint8_t>(SpriteBossPose | SpriteAbsoluteFrame),
+			static_cast<uint16_t>(120 + 7) // absolute frame ~127
+		});
+		std::vector<uint8_t> wire;
+		CHECK(EncodeSingleFrame(true, false, 0, 0, 1, 1, 0, 200, pl, wire) == DecodeError::Ok);
+		CHECK(rw.IngestWirePacket(wire, 2000, true));
+
+		const auto zit = rw.Zombies().find(1);
+		CHECK(zit != rw.Zombies().end());
+		const float p0 = zit->second.animation.phase;
+		CHECK(p0 > 0.20f && p0 < 0.30f);
+
+		// SpritePhase must subtract mFrameStart for absolute-frame sub-clips instead of clamping to 1.0f.
+		const auto ds = rw.BuildDrawSet();
+		CHECK(ds.boss != nullptr && ds.bossPose != nullptr);
+		const float spPhase = ComputeSpritePhase(*ds.bossPose, static_cast<float>(ds.bossPose->frame_idx), 120, 30);
+		CHECK(spPhase > 0.20f && spPhase < 0.30f);
+
+		// StepSimulation advances Boss animation smoothly even under ZombieShocked.
+		rw.StepSimulation(0.05f, 2050);
+		const float p1 = rw.Zombies().at(1).animation.phase;
+		CHECK(p1 > p0 + 0.01f && p1 < 0.99f);
+
+		// RV & Bungee back-arm offsets match native Zombie::DrawBossBackArm.
+		const auto [rvX, rvY] = ComputeReplicaBossBackArmOffset(PHASE_BOSS_DROP_RV, 2, 2, 4);
+		CHECK(std::abs(rvX - 320.0f) < 1e-4f && std::abs(rvY - 5.0f) < 1e-4f);
+		const auto [bunX, bunY] = ComputeReplicaBossBackArmOffset(PHASE_BOSS_BUNGEES_DROP, 2, 3, 5);
+		CHECK(std::abs(bunX - (5.0f * 80.0f - 23.0f)) < 1e-4f && std::abs(bunY) < 1e-4f);
+
+		// Fireball looping normalized frame wraparound 950 -> 50 advances monotonically forward (never backward through 500).
+		const float wrapQuarter = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.25f, 0);
+		const float wrapMid = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.50f, 0);
+		const float wrapThreeQuarter = InterpolateSpriteFrameValue(950.0f, 50.0f, 0.75f, 0);
+		CHECK(std::abs(wrapQuarter - 975.0f) < 1e-3f);
+		CHECK(wrapMid < 1.0f || wrapMid > 999.0f); // wraps at 1000/0
+		CHECK(std::abs(wrapThreeQuarter - 25.0f) < 1e-3f);
+		std::puts("ZombossAnimBackArmAndFireballWrapParity passed");
+	}
 	const auto report = RunReplicaSelfTests();
 	std::puts(report.summary.c_str());
 	CHECK(report.allPassed);
-	std::puts("RelaySync v2: 55 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	std::puts("RelaySync v2: 56 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

@@ -519,6 +519,61 @@ ReplicaVaseDropEval ComputeReplicaVaseDropVisual(uint16_t hp, uint32_t authTick,
 	return out;
 }
 
+float ComputeSpritePhase(const CustomSpriteEntry& sprite, float frameValue, int frameStart, int frameCount) noexcept
+{
+	if ((sprite.flags & SpriteAbsoluteFrame) != 0)
+	{
+		const float denom = static_cast<float>(std::max(1, frameCount - 1));
+		return std::clamp((frameValue - static_cast<float>(frameStart)) / denom, 0.0f, 1.0f);
+	}
+	return std::clamp(frameValue / 1000.0f, 0.0f, 1.0f);
+}
+
+float InterpolateSpriteFrameValue(float prevFrame, float targetFrame, float lerp, uint8_t flags) noexcept
+{
+	const float t = std::clamp(lerp, 0.0f, 1.0f);
+	if ((flags & SpriteAbsoluteFrame) == 0)
+	{
+		float forwardDelta = targetFrame - prevFrame;
+		if (forwardDelta < 0.0f)
+			forwardDelta += 1000.0f;
+		if (forwardDelta <= 500.0f)
+		{
+			float wrapped = std::fmod(prevFrame + forwardDelta * t, 1000.0f);
+			if (wrapped < 0.0f)
+				wrapped += 1000.0f;
+			return wrapped;
+		}
+		return targetFrame;
+	}
+	return targetFrame >= prevFrame ? (prevFrame + (targetFrame - prevFrame) * t) : targetFrame;
+}
+
+std::pair<float, float> ComputeReplicaBossBackArmOffset(uint8_t zombiePhase, int bossPhase, int actionRow, int actionCol) noexcept
+{
+	if (zombiePhase == PHASE_BOSS_DROP_RV)
+	{
+		const int targetRow = std::clamp(actionRow, 0, 3);
+		const int targetCol = std::clamp(actionCol, BossActionRules::RvMinCol(), MAX_GRID_SIZE_X - 3);
+		return {
+			static_cast<float>(targetCol) * 80.0f,
+			static_cast<float>(targetRow - 1) * 85.0f - static_cast<float>(targetCol) * 20.0f
+		};
+	}
+	if (zombiePhase == PHASE_BOSS_BUNGEES_ENTER ||
+		zombiePhase == PHASE_BOSS_BUNGEES_DROP ||
+		zombiePhase == PHASE_BOSS_BUNGEES_LEAVE)
+	{
+		const int minCol = BossActionRules::BungeeMinCol(std::clamp(bossPhase, 1, 3));
+		const bool legacy = actionRow == 0;
+		const int targetCol = legacy
+			? std::max(minCol, 1 + std::clamp(actionCol, 0, 2))
+			: std::clamp(actionCol, minCol, MAX_GRID_SIZE_X - 1);
+		return {static_cast<float>(targetCol) * 80.0f - 23.0f, 0.0f};
+	}
+	return {0.0f, 0.0f};
+}
+
 // ============================================================================
 // ReplicaWorld
 // ============================================================================
@@ -1186,9 +1241,15 @@ float ReplicaZombie::ReanimScale() const
 void ReplicaZombie::ApplyReanimTransform(Reanimation& body, bool facingRight) const
 {
 	body.mOverlayMatrix.LoadIdentity();
+	if (kind == ZOMBIE_BOSS)
+	{
+		// Mirror native Zombie::UpdateReanim() offset (+15, -8) so Boss body aligns with REANIM_BOSS_DRIVER.
+		body.SetPosition(xVis + 15.0f, yVis - altitude - 8.0f);
+		return;
+	}
 	// Custom rigs already contain the body offset. Mirror Zombie::UpdateReanim.
-	if (kind == ZOMBIE_BOSS || ((kind == ZOMBIE_PUPPETEER || kind == ZOMBIE_PUPPET) &&
-		body.TrackExists("anchor_shoulder")))
+	if ((kind == ZOMBIE_PUPPETEER || kind == ZOMBIE_PUPPET) &&
+		body.TrackExists("anchor_shoulder"))
 	{
 		body.SetPosition(xVis, yVis - altitude);
 		return;
@@ -2631,9 +2692,7 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 			sp.lerp = std::min(1.0f, sp.lerp + dt * spriteLerpRate);
 			sp.x = sp.prevX + (sp.targetX - sp.prevX) * sp.lerp;
 			sp.y = sp.prevY + (sp.targetY - sp.prevY) * sp.lerp;
-			sp.frame = sp.targetFrame >= sp.prevFrame
-				? (sp.prevFrame + (sp.targetFrame - sp.prevFrame) * sp.lerp)
-				: sp.targetFrame;
+			sp.frame = InterpolateSpriteFrameValue(sp.prevFrame, sp.targetFrame, sp.lerp, sp.flags);
 		}
 	}
 
@@ -2678,7 +2737,7 @@ void ReplicaWorld::StepSimulation(float dtSec, uint64_t nowMs)
 			z.altitude = z.altAuth + z.errAlt;
 			continue;
 		}
-		if (hardCC)
+		if (hardCC && z.kind != ZOMBIE_BOSS)
 		{
 			// Regime 2: Hard CC (frozen/buttered/shocked) -> vx = 0 & freeze residual e_x (no sliding!)
 			z.xVis = z.xAuth + z.errX;
@@ -3277,19 +3336,15 @@ ReplicaDrawSet ReplicaWorld::BuildDrawSet() const
 			{
 				set.bossParts.backArmRow = 1;
 			}
-			else if (mEnvHud.boss && mEnvHud.boss->action_kind == 3)
+			else if (z.zombiePhase == PHASE_BOSS_STOMPING || (mEnvHud.boss && mEnvHud.boss->action_kind == 3))
 			{
-				float phase = z.animation.phase;
-				if (set.bossPose)
-				{
-					if ((set.bossPose->flags & SpriteAbsoluteFrame) == 0)
-						phase = std::clamp(set.bossPose->frame_idx / 1000.0f, 0.0f, 1.0f);
-				}
+				const float phase = z.animation.phase;
 				if (phase > 0.25f && phase < 0.75f)
 				{
-					if (mEnvHud.boss->action_row == 1)
+					const uint8_t stompRow = mEnvHud.boss ? mEnvHud.boss->action_row : z.row;
+					if (stompRow == 1)
 						set.bossParts.backLegRow = 2;
-					else if (mEnvHud.boss->action_row == 3)
+					else if (stompRow == 3)
 						set.bossParts.frontLegRow = 4;
 				}
 			}
@@ -4168,8 +4223,7 @@ void DrawReplicaLightningArcs(Sexy::Graphics& lawn, const std::vector<TransientE
 
 float SpritePhase(const CustomSpriteEntry& sprite, const Reanimation& anim)
 {
-	const float count = sprite.flags & SpriteAbsoluteFrame ? static_cast<float>(std::max(1, anim.mFrameCount - 1)) : 1000.0f;
-	return std::min(1.0f, sprite.frame_idx / count);
+	return ComputeSpritePhase(sprite, static_cast<float>(sprite.frame_idx), anim.mFrameStart, anim.mFrameCount);
 }
 
 void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, float y, float interpFrame)
@@ -4202,11 +4256,9 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, flo
 	anim->SetPosition(x, y);
 	if (sprite.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED || sprite.asset_hash == REANIM_SNAPDRAGON_FIRE || sprite.asset_hash == REANIM_SNAPDRAGON_BURST)
 		anim->mLoopType = ReanimLoopType::REANIM_PLAY_ONCE_FULL_LAST_FRAME_AND_HOLD;
-	CustomSpriteEntry frameView = sprite;
-	frameView.frame_idx = static_cast<uint16_t>(std::clamp(static_cast<int>(std::lround(interpFrame)), 0, 65535));
 	anim->mAnimTime = sprite.asset_hash == REANIM_SOLARSAGE_ENLIGHTENED && (sprite.flags & SpriteAbsoluteFrame)
-        ? std::clamp(interpFrame / std::max(1, anim->mFrameCount), 0.0f, 1.0f)
-        : SpritePhase(frameView, *anim);
+		? std::clamp((interpFrame - static_cast<float>(anim->mFrameStart)) / std::max(1, anim->mFrameCount), 0.0f, 1.0f)
+		: ComputeSpritePhase(sprite, interpFrame, anim->mFrameStart, anim->mFrameCount);
 	anim->mColorOverride = Sexy::Color::White;
 	const bool hideImp = sprite.asset_hash == REANIM_ZOMBIE_CHARRED_GARGANTUAR && (sprite.flags & SpriteHideImp) != 0;
 	struct ScopedImpHideGuard
@@ -4238,6 +4290,8 @@ void DrawSprite(Sexy::Graphics& g, const CustomSpriteEntry& sprite, float x, flo
 		anim->DrawRenderGroup(&draw, RENDER_GROUP_NORMAL);
 		draw.SetDrawMode(Sexy::Graphics::DRAWMODE_ADDITIVE);
 		anim->DrawRenderGroup(&draw, Zombie::BossFireballAdditiveGroup);
+		draw.SetDrawMode(Sexy::Graphics::DRAWMODE_NORMAL);
+		anim->DrawRenderGroup(&draw, Zombie::BossFireballTopGroup);
 	}
 	else anim->DrawAllRenderGroups(&draw);
 }
@@ -4769,9 +4823,7 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 			const ReplicaZombie* bz = drawSet.boss;
 			if (auto* bossReanim = SharedReanimCache().Get(REANIM_BOSS))
 			{
-				if (bz->animation.Apply(*bossReanim) && drawSet.bossPose)
-					bossReanim->mAnimTime = SpritePhase(*drawSet.bossPose, *bossReanim);
-				else if (drawSet.bossPose)
+				if (!bz->animation.Apply(*bossReanim) && drawSet.bossPose)
 					bossReanim->mAnimTime = SpritePhase(*drawSet.bossPose, *bossReanim);
 				bz->ApplyReanimTransform(*bossReanim, false);
 				Sexy::Color bossColor = Sexy::Color::White;
@@ -5043,8 +5095,6 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 					const bool placeholder = (isExtZombie && reanim->mReanimationType == REANIM_ZOMBIE) || missingPuppeteerRig;
 					if (!placeholder && z->animation.Apply(*reanim))
 					{
-						if (z->kind == ZOMBIE_BOSS && drawSet.bossPose)
-							reanim->mAnimTime = SpritePhase(*drawSet.bossPose, *reanim);
 					}
 					else if (z->kind == ZOMBIE_BOSS && drawSet.bossPose)
 					{
@@ -5348,7 +5398,22 @@ void ReplicaWorld::Draw(LawnApp& app, Sexy::Graphics* graphics, bool showHealth,
 				if (row == drawSet.bossParts.mainRow)
 					preparedBossReanim->DrawRenderGroup(&lawn, RENDER_GROUP_NORMAL);
 				if (row == drawSet.bossParts.backArmRow)
+				{
+					float armOffX = 0.0f;
+					float armOffY = 0.0f;
+					if (drawSet.boss)
+					{
+						const int bPhase = bossInfo ? bossInfo->phase : 1;
+						const int bRow = bossInfo ? bossInfo->actionRow : (mEnvHud.boss ? static_cast<int>(mEnvHud.boss->action_row) : 0);
+						const int bCol = bossInfo ? bossInfo->actionCol : (mEnvHud.boss ? static_cast<int>(mEnvHud.boss->action_col) : 0);
+						std::tie(armOffX, armOffY) = ComputeReplicaBossBackArmOffset(drawSet.boss->zombiePhase, bPhase, bRow, bCol);
+					}
+					preparedBossReanim->mOverlayMatrix.m02 += armOffX;
+					preparedBossReanim->mOverlayMatrix.m12 += armOffY;
 					preparedBossReanim->DrawRenderGroup(&lawn, Zombie::BossBackArmGroup);
+					preparedBossReanim->mOverlayMatrix.m02 -= armOffX;
+					preparedBossReanim->mOverlayMatrix.m12 -= armOffY;
+				}
 			}
 			for (auto* sprite : drawSet.rowSprites[row])
 				drawCustomSprite(*sprite);
