@@ -3877,6 +3877,8 @@ int Challenge::PuzzleIsAwardStage()
 
 void Challenge::PuzzlePhaseComplete(int theGridX, int theGridY)
 {
+	if (mApp->IsScaryPotterLevel())
+		mApp->SavePlantStars();
 	if (PuzzleIsAwardStage() && !mApp->IsAugmentTestLootBlocked())
 	{
 		CoinType aCoinType;

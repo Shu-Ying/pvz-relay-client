@@ -1148,7 +1148,7 @@ void SeedPacket::Draw(Graphics* g, const RelaySyncV2::SeedSlotDelta* remote, uns
 		const bool aLocked = !remote && (!mBoard->IsCoopHost() || aCoopGiftBank) &&
 			mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) &&
 			mBoard->IsStageLockedSeed(mPacketType);
-		if (remote || ((mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) &&
+		if (remote || (!mApp->IsIZombieLevel() &&
 			(!mBoard->IsCoopHost() || aCoopGiftBank) && mSlotMachineFlipTicks == 0))
 			DrawSeedStarBadge(g, mOffsetX, 0,
 				remote ? remote->stars : (aCoopGiftBank ? mBoard->CoopStarLevel(mPacketType, 0) : mBoard->ActivePlantStarLevel(mPacketType)),

@@ -4715,7 +4715,7 @@ void Board::UpdateTapDance()
 
 int Board::ActivePlantStarLevel(SeedType thePlant, int theStarLevelOverride) const
 {
-	if (mApp->IsIZombieLevel() || mApp->IsCustomMinigame())
+	if (mApp->IsIZombieLevel())
 		return 0;
 	const auto* aLine = FindPlantStarLine(thePlant);
 	if (!aLine)
@@ -4737,7 +4737,7 @@ int Board::CoopStarLevel(SeedType theSeed, int theOperator) const
 
 PlantStarTier Board::ActivePlantStarEffects(SeedType thePlant, int theStarLevelOverride) const
 {
-	if (mApp->IsIZombieLevel() || mApp->IsCustomMinigame())
+	if (mApp->IsIZombieLevel())
 		return {};
 	const auto* aLine = FindPlantStarLine(thePlant);
 	if (!aLine)
@@ -10799,7 +10799,7 @@ void Board::SpawnZombieWave()
 	}
 	mCurrentWave++;
 	mTotalSpawnedWaves++;
-	if (mCurrentWave > 1 && !mApp->IsCustomMinigame())
+	if (mCurrentWave > 1)
 		mApp->SavePlantStars();
 }
 

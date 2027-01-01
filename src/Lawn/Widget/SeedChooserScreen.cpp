@@ -3074,7 +3074,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 			}
 			if (aMagazine)
 				DrawMagazineDetails(&card, aPosX, aPosY, 0, 0, 0, 0);
-			if (aSeedState == SEED_IN_BANK && (mApp->IsAdventureMode() || mApp->UsesRelayCombatRules()) && !mBoard->IsCoopHost())
+			if (aSeedState == SEED_IN_BANK && !mApp->IsIZombieLevel() && !mBoard->IsCoopHost())
 				DrawSeedStarBadge(&card, aPosX, aPosY, mBoard->ActivePlantStarLevel(aChosenSeed.mSeedType), aLocked);
 			if (aLocked && !mBoard->IsCoopHost() && IMAGE_LOCK)
 				PvzpDrawImageScaledF(&card, IMAGE_LOCK, aPosX + 3, aPosY + 3,

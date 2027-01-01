@@ -2557,6 +2557,7 @@ void Plant::TriggerProductionEvent(bool theAllowSunCrit)
 		else if (mSeedType == SeedType::SEED_MARIGOLD && mBoard->mCoins.HasCapacity() && !mApp->IsAugmentTestLootBlocked())
 		{
 			mBoard->AddCoin(mX, mY, CoinType::COIN_SILVER, CoinMotion::COIN_MOTION_COIN);
+			mApp->RecordPlantStat(mSeedType, PlantStarStat::CoinsProduced, 1);
 		}
 	}
 

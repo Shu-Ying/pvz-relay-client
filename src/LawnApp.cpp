@@ -516,6 +516,8 @@ PlantStarSave* LawnApp::GetPlantStarSave()
 
 void LawnApp::RecordPlantStat(SeedType thePlant, PlantStarStat theStat, int64_t theAmount)
 {
+	if (IsIZombieLevel())
+		return;
 	const auto aPlantKey = PlantStarPlantKey(thePlant);
 	if (aPlantKey.empty())
 		return;
