@@ -3129,15 +3129,18 @@ void SeedChooserScreen::Draw(Graphics* g)
 		const std::string aStatus = GetRelayOpeningStatus();
 		if (!aStatus.empty())
 		{
-			_Font* aFont = FONT_BRIANNETOD12;
-			const int aTextW = aFont->StringWidth(aStatus);
-			const int aCapW = aTextW + 20;
-			constexpr int aCapH = 22;
-			const int aCapX = std::clamp(229 + panelX - aCapW / 2, 8, std::max(8, mWidth - aCapW - 8));
-			constexpr int aCapY = 576;
-			BattleHud::DrawBeveledRect(g, aCapX, aCapY, aCapW, aCapH, 2, Color(20, 16, 14, 210));
-			BattleHud::DrawBeveledOutline(g, aCapX, aCapY, aCapW, aCapH, 2, BattleHud::COLOR_CARD_BORDER);
-			PvzpDrawString(g, aStatus, aCapX + aCapW / 2, aCapY + 15, aFont, BattleHud::COLOR_CARD_TEXT, DS_ALIGN_CENTER);
+			if (_Font* aFont = RelaySlateUi::HudFont(12))
+			{
+				const int aTextW = aFont->StringWidth(aStatus);
+				const int aCapW = aTextW + 20;
+				constexpr int aCapH = 22;
+				const int aCapX = std::clamp(229 + panelX - aCapW / 2, 8, std::max(8, mWidth - aCapW - 8));
+				constexpr int aCapY = 576;
+				BattleHud::DrawBeveledRect(g, aCapX, aCapY, aCapW, aCapH, 2, Color(20, 16, 14, 210));
+				BattleHud::DrawBeveledOutline(g, aCapX, aCapY, aCapW, aCapH, 2, BattleHud::COLOR_CARD_BORDER);
+				PvzpDrawString(g, aStatus, aCapX + aCapW / 2, RelaySlateUi::BaselineY(aCapY, aCapH, aFont),
+					aFont, BattleHud::COLOR_CARD_TEXT, DS_ALIGN_CENTER);
+			}
 		}
 		DrawEnemyHexLoadoutFade(g);
 		DrawRelaySetupAvatars(g);
@@ -4408,6 +4411,11 @@ void SeedChooserScreen::KeyDown(KeyCode theKey)
 	{
 		CancelLawnView();
 	}
+	else if (theKey == KeyCode::KEYCODE_RETURN && mChooseState == CHOOSE_NORMAL &&
+		mApp->GetDialogCount() == 0 && !mStartButton->mDisabled && !mStartButton->mBtnNoDraw)
+	{
+		ButtonDepress(SeedChooserScreen::SeedChooserScreen_Start);
+	}
 	else if (theKey == KeyCode::KEYCODE_ESCAPE)
 	{
 		ButtonDepress(SeedChooserScreen::SeedChooserScreen_Menu);
@@ -4422,8 +4430,9 @@ void SeedChooserScreen::KeyChar(char theChar)
 
 void SeedChooserScreen::KeyDown(KeyCode theKey, bool theIsRepeat)
 {
-	if (!theIsRepeat || !mApp->IsRelayRoomMatch())
-		KeyDown(theKey);
+	if (theIsRepeat && (mApp->IsRelayRoomMatch() || theKey == KeyCode::KEYCODE_RETURN))
+		return;
+	KeyDown(theKey);
 }
 
 void SeedChooserScreen::UpdateAfterPurchase()

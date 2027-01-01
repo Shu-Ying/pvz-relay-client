@@ -997,8 +997,9 @@ void DrawSeedStarBadge(Graphics* g, int x, int y, int stars, bool locked)
 	Graphics card(*g);
 	x += locked ? 15 : 3;
 	PvzpDrawImageScaledF(&card, IMAGE_PROJECTILE_STAR, x, y + 3, 0.4f, 0.4f);
-	PvzpDrawString(&card, std::to_string(stars), x + 10, y + 12,
-		FONT_BRIANNETOD12, Color(255, 236, 151), DS_ALIGN_LEFT);
+	if (_Font* aFont = RelaySlateUi::HudFont(11))
+		PvzpDrawString(&card, std::to_string(stars), x + 10, y + 12,
+			aFont, Color(255, 236, 151), DS_ALIGN_LEFT);
 }
 
 void DrawSeedCooldown(Graphics* g, int x, int y, int tenths)

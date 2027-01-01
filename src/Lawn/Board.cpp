@@ -16108,8 +16108,8 @@ void Board::DrawLevel(Graphics* g)
 	}
 	if (mApp->UsesRelayCombatRules())
 		DockText(g, {600, aPosY - 14, 180, 16}, aLevelStr, 13, Color(224, 187, 98));
-	else
-		BattleHud::DrawOutlinedString(g, aLevelStr, aPosX, aPosY, Sexy::FONT_HOUSEOFTERROR16, Color(224, 187, 98), anAlign);
+	else if (_Font* aLevelFont = RelaySlateUi::HudFont(14))
+		BattleHud::DrawOutlinedString(g, aLevelStr, aPosX, aPosY, aLevelFont, Color(224, 187, 98), anAlign);
 }
 
 void Board::DrawNextWaveButton(Graphics* g)
@@ -21145,9 +21145,11 @@ void Board::DrawUITop(Graphics* g)
 				SpectatorResumeRect(*this).mY + (aRelay.HoldsManualPause() ? SpectatorResume.mHeight : 0) + 6 : 100;
 			g->SetColor(Color(44, 31, 22, 235));
 			g->FillRect(BOARD_WIDTH / 2 - 200, aTop, 400, aDetail.empty() ? 37 : 52);
-			PvzpDrawString(g, aStatus, BOARD_WIDTH / 2, aTop + 24, FONT_DWARVENTODCRAFT15, aTextColor, DS_ALIGN_CENTER);
+			if (_Font* aStatusFont = RelaySlateUi::HudFont(15))
+				PvzpDrawString(g, aStatus, BOARD_WIDTH / 2, aTop + 24, aStatusFont, aTextColor, DS_ALIGN_CENTER);
 			if (!aDetail.empty())
-				PvzpDrawString(g, aDetail, BOARD_WIDTH / 2, aTop + 43, FONT_BRIANNETOD12, aTextColor, DS_ALIGN_CENTER);
+				if (_Font* aDetailFont = RelaySlateUi::HudFont(12))
+					PvzpDrawString(g, aDetail, BOARD_WIDTH / 2, aTop + 43, aDetailFont, aTextColor, DS_ALIGN_CENTER);
 		}
 	}
 

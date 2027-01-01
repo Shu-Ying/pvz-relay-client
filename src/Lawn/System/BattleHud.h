@@ -278,7 +278,7 @@ inline void DrawHBarFill(Sexy::Graphics* g, int x, int y, int w, int h, float ra
 }
 
 // Beveled countdown capsule (width 84px, text + 3px progress bar, red <= 5s).
-inline void DrawCountdownCapsule(Sexy::Graphics* g, int centerX, int topY, int seconds, float ratio, const std::string& label)
+inline void DrawCountdownCapsule(Sexy::Graphics* g, int centerX, int topY, int seconds, float ratio, const std::string& label, Sexy::_Font* font = nullptr)
 {
 	constexpr int capW = 84;
 	constexpr int capH = 24;
@@ -289,12 +289,16 @@ inline void DrawCountdownCapsule(Sexy::Graphics* g, int centerX, int topY, int s
 	DrawBeveledRect(g, x, topY, capW, capH, 2, COLOR_CARD_BG);
 	DrawBeveledOutline(g, x, topY, capW, capH, 2, urgent ? COLOR_PLANT_HP_LOW : COLOR_CARD_BORDER);
 
-	Sexy::Graphics textG(*g);
-	Sexy::_Font* font = Sexy::FONT_BRIANNETOD12;
-	const int textW = font->StringWidth(label);
-	textG.SetFont(font);
-	textG.SetColor(urgent ? COLOR_PLANT_HP_LOW : COLOR_CARD_TEXT);
-	textG.DrawString(label, x + (capW - textW) / 2, topY + 14);
+	if (!font)
+		font = Sexy::FONT_CONTINUUMBOLD14;
+	if (font)
+	{
+		Sexy::Graphics textG(*g);
+		const int textW = font->StringWidth(label);
+		textG.SetFont(font);
+		textG.SetColor(urgent ? COLOR_PLANT_HP_LOW : COLOR_CARD_TEXT);
+		textG.DrawString(label, x + (capW - textW) / 2, topY + 14);
+	}
 
 	DrawHBarFill(g, x + 6, topY + capH - 5, capW - 12, 3, ratio, accent);
 }

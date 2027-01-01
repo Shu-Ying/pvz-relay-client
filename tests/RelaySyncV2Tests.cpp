@@ -6699,7 +6699,8 @@ static void HighSpeedWindupAndRaceBossDamageRegressions()
 			std::puts("MidShotRescaleAntiSwallowRegression passed");
 		}
 
-		// Group 4: Solo Adventure mode (!UsesRelayCombatRules()) stays 100% isolated.
+		// Group 4: Solo Adventure mode (!UsesRelayCombatRules()) preserves vanilla low-speed rhythm
+		// while clamping high-speed windup (A2) so stacked star/aura buffs never dry-fire.
 		{
 			f.board.mZombies.DataArrayFreeAll();
 			f.board.mPlants.DataArrayFreeAll();
@@ -6714,13 +6715,18 @@ static void HighSpeedWindupAndRaceBossDamageRegressions()
 			TestTimeline cabBody(testApp, REANIM_CABBAGEPULT, "anim_idle", "anim_blink", "anim_shooting");
 			cabBody.definition.mFPS = 12.0f;
 			cab.mBodyReanimID = testApp.ReanimationGetID(cabBody.source);
-			cab.mLaunchCounter = 12;
+			// Vanilla slow interval: windup and animation rate stay untouched.
+			cab.mLaunchCounter = 150;
 			CHECK(cab.FindTargetAndFire(2, WEAPON_PRIMARY));
 			CHECK(cab.mShootingCounter == 32 && cabBody.source->mAnimRate == 35.0f);
+			// High-speed interval: windup clamps and speeds up animation to prevent dry-fire.
+			cab.mLaunchCounter = 12;
+			CHECK(cab.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(cab.mShootingCounter == 13 && cabBody.source->mAnimRate > 35.0f);
 			cab.mLaunchCounter = 80;
 			cab.mShootingCounter = 30;
 			cab.RescaleRateTimers(0, 500, true);
-			CHECK(cab.mShootingCounter == 30);
+			CHECK(cab.mShootingCounter < 30 && cab.mShootingCounter <= std::max(2, cab.mLaunchCounter + 1));
 
 			auto& pea = makePlant(SEED_PEASHOOTER, 0, 2);
 			TestTimeline peaBody(testApp, REANIM_PEASHOOTER, "anim_idle", "anim_head_idle", "anim_shooting");
@@ -6728,21 +6734,28 @@ static void HighSpeedWindupAndRaceBossDamageRegressions()
 			peaBody.definition.mFPS = peaHead.definition.mFPS = 12.0f;
 			pea.mBodyReanimID = testApp.ReanimationGetID(peaBody.source);
 			pea.mHeadReanimID = testApp.ReanimationGetID(peaHead.source);
-			pea.mLaunchCounter = 12;
+			pea.mLaunchCounter = 150;
 			CHECK(pea.FindTargetAndFire(2, WEAPON_PRIMARY));
 			CHECK(pea.mShootingCounter == 35 && peaHead.source->mAnimRate == 35.0f);
+			pea.mLaunchCounter = 12;
+			CHECK(pea.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(pea.mShootingCounter == 13 && peaHead.source->mAnimRate > 35.0f);
 
 			auto& fume = makePlant(SEED_FUMESHROOM, 2, 2);
 			TestTimeline fumeBody(testApp, REANIM_FUMESHROOM, "anim_idle", "anim_blink", "anim_shooting");
 			fumeBody.definition.mFPS = 12.0f;
 			fume.mBodyReanimID = testApp.ReanimationGetID(fumeBody.source);
-			fume.mLaunchCounter = 12;
+			fume.mLaunchCounter = 150;
 			CHECK(fume.FindTargetAndFire(2, WEAPON_PRIMARY));
 			CHECK(fume.mShootingCounter == 50 && fumeBody.source->mAnimRate == 35.0f);
 			CHECK(fume.mParticleID == ParticleSystemID::PARTICLESYSTEMID_NULL);
+			fume.mLaunchCounter = 12;
+			CHECK(fume.FindTargetAndFire(2, WEAPON_PRIMARY));
+			CHECK(fume.mShootingCounter == 13 && fumeBody.source->mAnimRate > 35.0f);
+			CHECK(fume.mParticleID != ParticleSystemID::PARTICLESYSTEMID_NULL);
 
 			testApp.mAugmentTestActive = true;
-			std::puts("SoloAdventureWindupIsolationRegression passed");
+			std::puts("SoloAdventureWindupParityRegression passed");
 		}
 
 		// Task 2 Sandbox Race Boss Effective Damage & Side-Table Cleanup Regression:
@@ -10736,5 +10749,302 @@ int main(int argc, char** argv)
 		}
 		std::puts("WeatherOnsetBloverSyncV2Regressions passed");
 	}
-	std::puts("RelaySync v2: 59 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	{
+		// NonRelayParityAndStarClosureRegressions:
+		// Covers Principle 1 (Puff-shroom 0-cost outside relay + awake daytime everywhere),
+		// Principle 2 (Custom 6 minigame stars + IsIZombieLevel triple exemption),
+		// Principle 3 (vanilla Zomboss 400-tick freeze & stun immunity),
+		// Coin Fog/Storm render order (> 500003 and < 700000),
+		// non-relay ClampShootWindup, and Sandbox PlantingRequirementsMet.
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& testApp = *localApp;
+		struct AppGlobalsGuard
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			Sexy::Image* prevSeedBank;
+			Sexy::Image* prevSeeds;
+			Sexy::Image* prevPresent;
+			~AppGlobalsGuard()
+			{
+				Sexy::IMAGE_SEEDBANK = prevSeedBank;
+				Sexy::IMAGE_SEEDS = prevSeeds;
+				Sexy::IMAGE_PRESENT = prevPresent;
+				Sexy::gSexyAppBase = prevSexy;
+				gLawnApp = prevLawn;
+			}
+		} appGuard{Sexy::gSexyAppBase, gLawnApp, Sexy::IMAGE_SEEDBANK, Sexy::IMAGE_SEEDS, Sexy::IMAGE_PRESENT};
+		Sexy::gSexyAppBase = &testApp;
+		gLawnApp = &testApp;
+		Sexy::Image dummyImg{};
+		dummyImg.mWidth = 50;
+		dummyImg.mHeight = 70;
+		if (!Sexy::IMAGE_SEEDBANK) Sexy::IMAGE_SEEDBANK = &dummyImg;
+		if (!Sexy::IMAGE_SEEDS) Sexy::IMAGE_SEEDS = &dummyImg;
+		if (!Sexy::IMAGE_PRESENT) Sexy::IMAGE_PRESENT = &dummyImg;
+
+		testApp.mMuteSoundsForCutscene = true;
+		testApp.mAugmentTestActive = false;
+		testApp.mGameScene = SCENE_PLAYING;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+
+		// 1) Principle 1 + C4: Puff-shroom cost & daytime-awake across ALL modes.
+		CHECK(GetPlantDefinition(SEED_PUFFSHROOM).mSeedCost == 0);
+		CHECK(!Plant::IsNocturnal(SEED_PUFFSHROOM));
+		testApp.mBoard = nullptr;
+		// Almanac outside board: 0 sun.
+		CHECK(Plant::GetBaseCost(SEED_PUFFSHROOM) == 0);
+		CHECK(Plant::GetCost(SEED_PUFFSHROOM) == 0);
+		CHECK(Plant::GetCost(SEED_IMITATER, SEED_PUFFSHROOM) == 0);
+
+		for (const GameMode mode : {
+			GAMEMODE_ADVENTURE,
+			GAMEMODE_CHALLENGE_STORMY_NIGHT,
+			GAMEMODE_CHALLENGE_SNOW_SKATING,
+			GAMEMODE_SURVIVAL_NORMAL_STAGE_1,
+			GAMEMODE_SCARY_POTTER_1,
+			GAMEMODE_PUZZLE_I_ZOMBIE_1,
+		})
+		{
+			testApp.mGameMode = mode;
+			CHECK(!testApp.UsesRelayCombatRules());
+			CHECK(Plant::GetBaseCost(SEED_PUFFSHROOM) == 0);
+			CHECK(Plant::GetCost(SEED_PUFFSHROOM) == 0);
+			CHECK(Plant::GetCost(SEED_IMITATER, SEED_PUFFSHROOM) == 0);
+		}
+		// Relay/Sandbox charges 25 sun.
+		testApp.mAugmentTestActive = true;
+		CHECK(testApp.UsesRelayCombatRules());
+		CHECK(Plant::GetBaseCost(SEED_PUFFSHROOM) == 25);
+		CHECK(Plant::GetCost(SEED_PUFFSHROOM) == 25);
+		CHECK(Plant::GetCost(SEED_IMITATER, SEED_PUFFSHROOM) == 25);
+		testApp.mAugmentTestActive = false;
+
+		{
+			ScopedTestParticleDefs parityParticles;
+			ScopedTestReanimDefs parityReanims;
+			auto fPtr = std::make_unique<CaptureFixture>(testApp);
+			auto& f = *fPtr;
+			auto& b = f.board;
+			testApp.mBoard = &b;
+			b.mSeedBank->mNumPackets = 0;
+			for (int r = 0; r < MAX_GRID_SIZE_Y; ++r)
+				b.mPlantRow[r] = PlantRowType::PLANTROW_NORMAL;
+			b.mBackground = BACKGROUND_1_DAY;
+			testApp.mGameMode = GAMEMODE_SURVIVAL_NORMAL_STAGE_1;
+			CHECK((b.SeedNotRecommendedForLevel(SEED_PUFFSHROOM) & (1u << NotRecommend::NOT_RECOMMENDED_NOCTURNAL)) == 0u);
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			CHECK((b.SeedNotRecommendedForLevel(SEED_PUFFSHROOM) & (1u << NotRecommend::NOT_RECOMMENDED_NOCTURNAL)) == 0u);
+
+			// A5: Sandbox PlantingRequirementsMet aligns with Relay for upgrade cards.
+			testApp.mAugmentTestActive = false;
+			CHECK(!b.PlantingRequirementsMet(SEED_GOLD_MAGNET));
+			testApp.mAugmentTestActive = true;
+			CHECK(b.PlantingRequirementsMet(SEED_GOLD_MAGNET));
+			testApp.mAugmentTestActive = false;
+
+			// 2) A1: Non-relay Fog & Stormy Night Coin render orders strictly in (500003, 700000).
+			constexpr int kStormZ = static_cast<int>(RenderLayer::RENDER_LAYER_FOG) + 3; // 500003
+			constexpr int kTopUiZ = static_cast<int>(RenderLayer::RENDER_LAYER_UI_TOP);  // 700000
+			testApp.mGameMode = GAMEMODE_CHALLENGE_STORMY_NIGHT;
+			b.mBackground = BACKGROUND_4_FOG;
+			CHECK(testApp.IsStormyNightLevel());
+			for (const CoinType coinType : {
+				COIN_SUN, COIN_SILVER, COIN_GOLD, COIN_DIAMOND, COIN_USABLE_SEED_PACKET, COIN_PRESENT_PLANT
+			})
+			{
+				Coin* coin = b.mCoins.DataArrayAlloc();
+				coin->mApp = &testApp;
+				coin->mBoard = &b;
+				coin->mAttachmentID = ATTACHMENTID_NULL;
+				coin->CoinInitialize(300, 200, coinType, COIN_MOTION_COIN);
+				CHECK(coin->mRenderOrder > kStormZ && coin->mRenderOrder < kTopUiZ);
+			}
+			b.mCoins.DataArrayFreeAll();
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			b.mLevel = 31;
+			b.mBackground = BACKGROUND_4_FOG;
+			CHECK(b.StageHasFog());
+			{
+				Coin* sun = b.mCoins.DataArrayAlloc();
+				sun->mApp = &testApp;
+				sun->mBoard = &b;
+				sun->mAttachmentID = ATTACHMENTID_NULL;
+				sun->CoinInitialize(300, 200, COIN_SUN, COIN_MOTION_FROM_SKY);
+				CHECK(sun->mRenderOrder > kStormZ && sun->mRenderOrder < kTopUiZ);
+				sun->Collect();
+				CHECK(sun->mRenderOrder > kStormZ && sun->mRenderOrder < kTopUiZ);
+			}
+			b.mCoins.DataArrayFreeAll();
+			CHECK(!Board::IsRenderItemBeforeLightningOverlay(RenderObjectType::RENDER_ITEM_COIN, false));
+
+			// 3) A2: Non-relay high-speed shooter ClampShootWindup prevents dry-fire.
+			b.mBackground = BACKGROUND_1_DAY;
+			b.mLevel = 1;
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			CHECK(!testApp.UsesRelayCombatRules());
+			Plant* pea = b.mPlants.DataArrayAlloc();
+			pea->mApp = &testApp;
+			pea->mBoard = &b;
+			pea->mIsOnBoard = true;
+			pea->mSeedType = SEED_PEASHOOTER;
+			pea->mImitaterType = SEED_NONE;
+			pea->mPlantCol = 1;
+			pea->mRow = pea->mStartRow = 2;
+			pea->mX = b.GridToPixelX(1, 2);
+			pea->mY = b.GridToPixelY(1, 2);
+			pea->mWidth = pea->mHeight = 80;
+			pea->mPlantHealth = pea->mPlantMaxHealth = 300;
+			pea->mVisible = true;
+			pea->mDead = false;
+			pea->mSquished = false;
+			pea->mIsAsleep = false;
+			pea->mSubclass = SUBCLASS_SHOOTER;
+			pea->mLaunchRate = 150;
+			pea->mLaunchCounter = 18;
+			pea->mShootingCounter = 0;
+			pea->mState = PlantState::STATE_NOTREADY;
+			pea->mOnBungeeState = PlantOnBungeeState::NOT_ON_BUNGEE;
+			pea->mSupportingFlowerPot = PlantID::PLANTID_NULL;
+			pea->mBodyReanimID = pea->mHeadReanimID = pea->mHeadReanimID2 = pea->mHeadReanimID3 =
+				pea->mBlinkReanimID = pea->mLightReanimID = pea->mSleepingReanimID = ReanimationID::REANIMATIONID_NULL;
+			TestTimeline peaBody(testApp, REANIM_PEASHOOTER, "anim_idle", "anim_head_idle", "anim_shooting");
+			TestTimeline peaHead(testApp, REANIM_PEASHOOTER, "anim_idle", "anim_head_idle", "anim_shooting");
+			peaBody.definition.mFPS = peaHead.definition.mFPS = 12.0f;
+			pea->mBodyReanimID = testApp.ReanimationGetID(peaBody.source);
+			pea->mHeadReanimID = testApp.ReanimationGetID(peaHead.source);
+			Zombie* zTarget = b.mZombies.DataArrayAlloc();
+			zTarget->mApp = &testApp;
+			zTarget->mBoard = &b;
+			zTarget->mZombieType = ZOMBIE_NORMAL;
+			zTarget->mZombiePhase = PHASE_ZOMBIE_NORMAL;
+			zTarget->mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			zTarget->mRow = 2;
+			zTarget->mPosX = 500.0f;
+			zTarget->mPosY = static_cast<float>(b.GridToPixelY(5, 2) - 20);
+			zTarget->mX = 500;
+			zTarget->mY = static_cast<int>(zTarget->mPosY);
+			zTarget->mWidth = 100;
+			zTarget->mHeight = 115;
+			zTarget->mZombieRect = Sexy::Rect(36, 0, 42, 115);
+			zTarget->mHasHead = zTarget->mHasArm = true;
+			zTarget->mBodyHealth = zTarget->mBodyMaxHealth = 200;
+			zTarget->mHelmType = HELMTYPE_NONE;
+			zTarget->mShieldType = SHIELDTYPE_NONE;
+			zTarget->mHelmHealth = zTarget->mHelmMaxHealth = 0;
+			zTarget->mShieldHealth = zTarget->mShieldMaxHealth = 0;
+			zTarget->mVisible = true;
+			zTarget->mDead = false;
+			zTarget->mInPool = false;
+			zTarget->mMindControlled = false;
+			zTarget->mFromWave = 1;
+			zTarget->mZombieFade = -1;
+			zTarget->mScaleZombie = 1.0f;
+			zTarget->mBodyReanimID = zTarget->mSpecialHeadReanimID = REANIMATIONID_NULL;
+			zTarget->mAttachmentID = ATTACHMENTID_NULL;
+			CHECK(pea->FindTargetAndFire(2, PlantWeapon::WEAPON_PRIMARY));
+			CHECK(pea->mShootingCounter > 1 && pea->mShootingCounter <= 19);
+			pea->mShootingCounter = 35;
+			pea->mLaunchCounter = 16;
+			pea->RescaleRateTimers(0, 0, true);
+			CHECK(pea->mShootingCounter <= 17);
+			b.mZombies.DataArrayFreeAll();
+			b.mPlants.DataArrayFreeAll();
+
+			// 4) Principle 3 + C8: Non-relay vanilla Zomboss HitIceTrap locked at 400 ticks & stun-immune.
+			b.mBackground = BACKGROUND_6_BOSS;
+			b.mLevel = 50;
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			CHECK(!b.IsRelayZombossStage());
+			Zombie* boss = b.mZombies.DataArrayAlloc();
+			boss->mApp = &testApp;
+			boss->mBoard = &b;
+			boss->mZombieType = ZOMBIE_BOSS;
+			boss->mZombiePhase = PHASE_BOSS_HEAD_IDLE_BEFORE_SPIT;
+			boss->mZombieHeight = HEIGHT_ZOMBIE_NORMAL;
+			boss->mRow = 0;
+			boss->mPosX = 600.0f;
+			boss->mPosY = 100.0f;
+			boss->mX = 600;
+			boss->mY = 100;
+			boss->mWidth = 200;
+			boss->mHeight = 200;
+			boss->mZombieRect = Sexy::Rect(0, 0, 200, 200);
+			boss->mHasHead = boss->mHasArm = true;
+			boss->mBodyHealth = boss->mBodyMaxHealth = 40000;
+			boss->mHelmType = HELMTYPE_NONE;
+			boss->mShieldType = SHIELDTYPE_NONE;
+			boss->mHelmHealth = boss->mHelmMaxHealth = 0;
+			boss->mShieldHealth = boss->mShieldMaxHealth = 0;
+			boss->mVisible = true;
+			boss->mDead = false;
+			boss->mInPool = false;
+			boss->mMindControlled = false;
+			boss->mFromWave = 1;
+			boss->mZombieAge = 100;
+			boss->mIceTrapCounter = 0;
+			boss->mButteredCounter = 0;
+			boss->mPlantStunTimer = 0;
+			boss->mZombieFade = -1;
+			boss->mScaleZombie = 1.0f;
+			boss->mBodyReanimID = boss->mSpecialHeadReanimID = boss->mBossFireBallReanimID = REANIMATIONID_NULL;
+			boss->mAttachmentID = ATTACHMENTID_NULL;
+			boss->mElement = {};
+			boss->mElementSlots[0] = {};
+			boss->mElementSlots[1] = {};
+			boss->mChilledCounter = 200;
+			CHECK(boss->IceShroomFreezeDuration() == 400);
+			CHECK(boss->HitIceTrap(20, 0, -1, 0, false, 0, 0, -1));
+			CHECK(boss->mIceTrapCounter == 400);
+			boss->ApplyPlantStun(150);
+			CHECK(boss->mPlantStunTimer == 0);
+			b.mZombies.DataArrayFreeAll();
+
+			// 5) Principle 2 + B1/B3: Custom 6 minigames activate stars; IsIZombieLevel exempts all 3 paths.
+			namespace fs = std::filesystem;
+			const auto prevAppData = Sexy::GetAppDataFolder();
+			const auto starDir = fs::temp_directory_path() /
+				("pvz-star-parity-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+			CHECK(fs::create_directory(starDir));
+			Sexy::SetAppDataFolder(Sexy::PathToU8(starDir));
+			PlayerInfo starProfile;
+			starProfile.mId = 99;
+			testApp.mPlayerInfo = &starProfile;
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			testApp.RecordPlantStat(SEED_PEASHOOTER, PlantStarStat::ZombiesKilled, 50000);
+			const int64_t recordedBeforeIz = testApp.GetPlantStat(SEED_PEASHOOTER, PlantStarStat::ZombiesKilled);
+			CHECK(recordedBeforeIz >= 50000);
+
+			for (const GameMode customMode : {
+				GAMEMODE_CHALLENGE_NEW_COLUMN,
+				GAMEMODE_CHALLENGE_SNOW_SKATING,
+				GAMEMODE_CHALLENGE_FULL_POOL_DRIFTWOOD,
+				GAMEMODE_CHALLENGE_RANDOM_PROJECTILES,
+				GAMEMODE_CHALLENGE_GARGANTUAR_LEGION,
+				GAMEMODE_CHALLENGE_WATERWAY_TRACKS,
+			})
+			{
+				testApp.mGameMode = customMode;
+				CHECK(b.ActivePlantStarLevel(SEED_PEASHOOTER) == 3);
+				CHECK(b.ActivePlantStarEffects(SEED_PEASHOOTER).ratePercent > 0);
+			}
+
+			testApp.mGameMode = GAMEMODE_PUZZLE_I_ZOMBIE_1;
+			CHECK(testApp.IsIZombieLevel());
+			CHECK(b.ActivePlantStarLevel(SEED_PEASHOOTER) == 0);
+			CHECK(b.ActivePlantStarEffects(SEED_PEASHOOTER).ratePercent == 0);
+			testApp.RecordPlantStat(SEED_PEASHOOTER, PlantStarStat::ZombiesKilled, 1234);
+			testApp.mGameMode = GAMEMODE_ADVENTURE;
+			CHECK(testApp.GetPlantStat(SEED_PEASHOOTER, PlantStarStat::ZombiesKilled) == recordedBeforeIz);
+
+			testApp.mPlayerInfo = nullptr;
+			Sexy::SetAppDataFolder(prevAppData);
+			std::error_code ec;
+			fs::remove_all(starDir, ec);
+		}
+
+		std::puts("NonRelayParityAndStarClosureRegressions passed");
+	}
+	std::puts("RelaySync v2: 60 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }
