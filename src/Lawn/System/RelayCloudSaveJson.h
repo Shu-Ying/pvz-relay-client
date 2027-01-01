@@ -132,10 +132,17 @@ struct StatusInfo
 	std::string rawLine;
 };
 
+struct QuickChatData
+{
+	std::int64_t updatedAt = 0;
+	std::vector<std::string> items;
+};
+
 struct ProfilePayload
 {
 	std::map<std::string, std::map<std::string, std::int64_t>> plantStars;
 	std::map<std::string, std::uint32_t> customMinigames;
+	std::optional<QuickChatData> quickChat;
 };
 
 struct ProfileSyncResult
@@ -150,6 +157,41 @@ struct ProfileSyncResult
 	int maxDevices = 5;
 	ProfilePayload profile;
 };
+
+namespace Detail
+{
+inline void AppendJsonString(std::string& out, std::string_view s)
+{
+	out.push_back('"');
+	for (unsigned char c : s)
+	{
+		switch (c)
+		{
+		case '"': out += "\\\""; break;
+		case '\\': out += "\\\\"; break;
+		case '\b': out += "\\b"; break;
+		case '\f': out += "\\f"; break;
+		case '\n': out += "\\n"; break;
+		case '\r': out += "\\r"; break;
+		case '\t': out += "\\t"; break;
+		default:
+			if (c < 0x20u)
+			{
+				constexpr char kHex[] = "0123456789abcdef";
+				out += "\\u00";
+				out.push_back(kHex[(c >> 4) & 0x0Fu]);
+				out.push_back(kHex[c & 0x0Fu]);
+			}
+			else
+			{
+				out.push_back(static_cast<char>(c));
+			}
+			break;
+		}
+	}
+	out.push_back('"');
+}
+} // namespace Detail
 
 inline std::string SerializeProfilePayload(const ProfilePayload& payload)
 {
@@ -190,7 +232,23 @@ inline std::string SerializeProfilePayload(const ProfilePayload& payload)
 		json += "\":";
 		json += std::to_string(count);
 	}
-	json += "}}";
+	json += '}';
+	if (payload.quickChat.has_value())
+	{
+		json += ",\"quick_chat\":{\"updated_at\":";
+		json += std::to_string(payload.quickChat->updatedAt);
+		json += ",\"items\":[";
+		bool firstItem = true;
+		for (const auto& item : payload.quickChat->items)
+		{
+			if (!firstItem)
+				json += ',';
+			firstItem = false;
+			Detail::AppendJsonString(json, item);
+		}
+		json += "]}";
+	}
+	json += '}';
 	return json;
 }
 
@@ -857,6 +915,42 @@ inline bool ParseProfileSyncResponse(std::string_view json, ProfileSyncResult& o
 						}
 						return true;
 					});
+				}
+				if (pk == "quick_chat")
+				{
+					if (r.TryNull())
+						return true;
+					QuickChatData qc;
+					const bool qcOk = r.Object([&](std::string_view qk)
+					{
+						if (qk == "updated_at")
+						{
+							std::int64_t ts = 0;
+							if (!r.Int64(ts))
+								return false;
+							qc.updatedAt = ts < 0 ? 0 : ts;
+							return true;
+						}
+						if (qk == "items")
+						{
+							if (r.TryNull())
+								return true;
+							qc.items.clear();
+							return r.Array([&]()
+							{
+								std::string item;
+								if (!r.String(item))
+									return false;
+								qc.items.push_back(std::move(item));
+								return true;
+							});
+						}
+						return r.SkipValue();
+					});
+					if (!qcOk)
+						return false;
+					out.profile.quickChat = std::move(qc);
+					return true;
 				}
 				return r.SkipValue();
 			});

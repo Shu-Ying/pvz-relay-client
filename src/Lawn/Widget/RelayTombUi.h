@@ -3,6 +3,7 @@
 #include "RelaySlateUi.h"
 #include "../../LawnApp.h"
 #include "graphics/GLImage.h"
+#include "graphics/GLInterface.h"
 #include <format>
 
 namespace RelayTombUi
@@ -145,13 +146,20 @@ inline Rect DrawStageClearTombPanel(Graphics* g, LawnApp& app, Rect r)
 			if (const char* base = SDL_GetBasePath())
 				cache.mTomb.reset(app.GetImage(std::string(base) + path));
 #endif
+		if (cache.mTomb)
+		{
+			cache.mTomb->mPurgeBits = false;
+			cache.mTomb->mRenderFlags = (cache.mTomb->mRenderFlags & ~RenderImageFlag_Repeat) | RenderImageFlag_UseA8R8G8B8;
+		}
 	}
 	auto* image = cache.mTomb.get();
 	const auto scale = [r](int v) { return (v*r.mWidth+384)/768; };
-	const int src[] = {0,234,852,982};
+	const int sw = image ? image->mWidth : 0;
+	const int sh = image ? image->mHeight : 0;
+	const int src[] = {0, sh * 234 / 982, sh * 852 / 982, sh};
 	const int dst[] = {r.mY, r.mY+scale(234), r.mY+r.mHeight-scale(130), r.mY+r.mHeight};
 	const Rect footer(r.mX+scale(94), dst[3]-scale(76), scale(580), scale(44));
-	if (!image || image->mWidth != 768 || image->mHeight != 982 || dst[2] <= dst[1])
+	if (!image || sw < 64 || sh < 64 || dst[2] <= dst[1])
 	{
 		Dialog(g,r,false);
 		Well(g,{r.mX+scale(110),dst[1],r.mWidth-scale(220),std::max(1,dst[2]-dst[1])});
@@ -160,7 +168,7 @@ inline Rect DrawStageClearTombPanel(Graphics* g, LawnApp& app, Rect r)
 	Graphics draw(*g);
 	draw.SetLinearBlend(true);
 	for (int i=0; i<3; ++i)
-		draw.DrawImage(image, Rect(r.mX,dst[i],r.mWidth,dst[i+1]-dst[i]), Rect(0,src[i],768,src[i+1]-src[i]));
+		draw.DrawImage(image, Rect(r.mX,dst[i],r.mWidth,dst[i+1]-dst[i]), Rect(0,src[i],sw,src[i+1]-src[i]));
 	return footer;
 }
 }

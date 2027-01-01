@@ -1004,7 +1004,11 @@ void Badge(LawnApp& app, Graphics* g)
 	const int cx = r.mX + r.mWidth / 2;
 	const Color bg(24, 31, 44, 238);
 	if (auto* icons = Art(app, "assets/ui/ui_weather_hud_icons.png"))
-		g->DrawImage(icons, Rect(cx - 26, r.mY, 52, 52), Rect(idx % 3 * 128, idx / 3 * 128, 128, 128));
+	{
+		const int cw = std::max(1, icons->mWidth / 3);
+		const int ch = std::max(1, icons->mHeight / 2);
+		g->DrawImage(icons, Rect(cx - 26, r.mY, 52, 52), Rect(idx % 3 * cw, idx / 3 * ch, cw, ch));
+	}
 	BattleHud::DrawBeveledRect(g, r.mX, r.mY + 50, r.mWidth, 24, 4, bg);
 	_Font* badgeFont = r.mWidth < 80 ? RelaySlateUi::MicroBoldFont() : RelaySlateUi::BodyFont();
 	RelaySlateUi::DrawTextClipped(g, Name(app, k), badgeFont, Color(245, 215, 110, 255),

@@ -434,5 +434,26 @@ int main()
 		fs::remove_all(dir);
 	}
 
+	// 11. ProfilePayload quick_chat serialization & response parsing (plus legacy omission fallback)
+	{
+		ProfilePayload payload;
+		payload.quickChat = QuickChatData{1760000500000LL, {"缺阳光！", "小心\"这路\"\\撤退"}};
+		const std::string body = SerializeProfilePayload(payload);
+		const std::string resp = R"({"revision":15,"changed":true,"updated_at":1760000500,"device_count":2,"max_devices":5,"profile":)" + body + "}";
+		ProfileSyncResult parsed;
+		assert(ParseProfileSyncResponse(resp, parsed));
+		assert(parsed.ok && parsed.profile.quickChat.has_value());
+		assert(parsed.profile.quickChat->updatedAt == 1760000500000LL);
+		assert(parsed.profile.quickChat->items.size() == 2);
+		assert(parsed.profile.quickChat->items[0] == "缺阳光！");
+		assert(parsed.profile.quickChat->items[1] == "小心\"这路\"\\撤退");
+
+		ProfileSyncResult legacy;
+		assert(ParseProfileSyncResponse(
+			R"({"revision":16,"changed":false,"updated_at":1760000501,"device_count":2,"max_devices":5,"profile":{"plant_stars":{},"custom_minigames":{}}})",
+			legacy));
+		assert(legacy.ok && !legacy.profile.quickChat.has_value());
+	}
+
 	return 0;
 }

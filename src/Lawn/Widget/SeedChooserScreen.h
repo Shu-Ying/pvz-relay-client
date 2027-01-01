@@ -215,6 +215,7 @@ public:
 	void                    UpdateTopHudLayout();
 	int                     mMenuSlideOffset = 0;
 	bool                    IsWatchingRelaySetup() const { return mRelayWatchedMember != 0; }
+	bool                    IsRelayAugmentOverviewOpen() const { return mRelayAugmentPage >= 0; }
 	RelayCoop::Result       ApplyCoopPerkVote(std::string_view thePayload);
 	RelayCoop::Result       ApplyCoopLoadoutInput(std::string_view thePayload);
 	Sexy::Rect              ImitaterRect() const;

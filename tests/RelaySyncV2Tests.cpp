@@ -48,6 +48,7 @@
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/RelayQuickChatStore.h"
 #include "Lawn/System/SaveGame.h"
 #include "FileSystem.h"
 #include <chrono>
@@ -11046,5 +11047,125 @@ int main(int argc, char** argv)
 
 		std::puts("NonRelayParityAndStarClosureRegressions passed");
 	}
-	std::puts("RelaySync v2: 60 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	{
+		// QuickChatStore local persistence, sanitization, limits, and LWW cloud sync regressions.
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path() /
+			("pvz-quick-chat-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		CHECK(fs::create_directories(dir));
+		const auto file = dir / "relay-quick-chat.json";
+
+		// 1. Fresh device defaults: 6 items, updated_at == 0, pull-only export
+		RelayQuickChatStore store;
+		store.Load(file);
+		CHECK(store.IsWritable());
+		CHECK(store.UpdatedAt() == 0);
+		CHECK(store.ChangeSeq() == 0);
+		CHECK(store.Items().size() == 6);
+		CHECK(store.Items()[0] == "缺阳光！" && store.Items()[5] == "干得漂亮");
+		const auto pullExport = store.ExportForSync();
+		CHECK(pullExport.updatedAt == 0 && pullExport.items.empty());
+		CHECK(!fs::exists(file)); // Untouched fresh device does not write disk
+
+		// 2. Sanitization: whitespace/newline stripping, empty rejection, 32 UTF-8 codepoint cap
+		CHECK(store.Add("   \t\r\n  ", 1000) == RelayQuickChatStore::MutateResult::Empty);
+		CHECK(store.ChangeSeq() == 0);
+		CHECK(store.Add("  快补\r\n坚果\t！  ", 1000) == RelayQuickChatStore::MutateResult::Ok);
+		CHECK(store.UpdatedAt() == 1000);
+		CHECK(store.ChangeSeq() == 1);
+		CHECK(store.Items().size() == 7 && store.Items().back() == "快补坚果 ！" );
+
+		// 35 CJK codepoints -> truncated safely to 32 codepoints
+		std::string longCjk;
+		for (int i = 0; i < 35; ++i) longCjk += "阳";
+		bool truncated = false;
+		const std::string sanitized = RelayQuickChatStore::SanitizePhrase(longCjk, &truncated);
+		CHECK(truncated);
+		CHECK(RelayQuickChatStore::CountCodePoints(sanitized) == 32);
+
+		// 3. Monotonic updated_at even on clock rollback + Edit + Remove + atomic reload
+		CHECK(store.Edit(6, longCjk, 500) == RelayQuickChatStore::MutateResult::Ok);
+		CHECK(store.UpdatedAt() == 1001); // monotonic: max(500, 1000+1)
+		CHECK(RelayQuickChatStore::CountCodePoints(store.Items()[6]) == 32);
+		CHECK(store.Remove(0, 1000) == RelayQuickChatStore::MutateResult::Ok);
+		CHECK(store.UpdatedAt() == 1002);
+		CHECK(store.Items().size() == 6);
+
+		RelayQuickChatStore reloaded;
+		reloaded.Load(file);
+		CHECK(reloaded.IsWritable());
+		CHECK(reloaded.UpdatedAt() == 1002);
+		CHECK(reloaded.Items() == store.Items());
+
+		// 4. 16-item hard limit
+		while (reloaded.Items().size() < RelayQuickChatStore::kMaxItems)
+			CHECK(reloaded.Add("短语" + std::to_string(reloaded.Items().size()), 2000) == RelayQuickChatStore::MutateResult::Ok);
+		CHECK(reloaded.Items().size() == 16);
+		CHECK(reloaded.Add("第17条", 2000) == RelayQuickChatStore::MutateResult::LimitReached);
+
+		// 5. RestoreDefaults advances timestamp and resets to 6 defaults
+		const auto tsBeforeReset = reloaded.UpdatedAt();
+		CHECK(reloaded.RestoreDefaults(100) == RelayQuickChatStore::MutateResult::Ok);
+		CHECK(reloaded.UpdatedAt() == tsBeforeReset + 1);
+		CHECK(reloaded.Items().size() == 6 && reloaded.Items()[0] == "缺阳光！");
+
+		// 6. LWW cloud merge: older/equal ignored, missing (legacy) ignored, newer wins & sanitizes without dirtying ChangeSeq
+		const auto seqBeforeMerge = reloaded.ChangeSeq();
+		CHECK(!reloaded.MergeFromRemote(std::nullopt));
+		CHECK(!reloaded.MergeFromRemote(RelayCloudSave::QuickChatData{reloaded.UpdatedAt(), {"旧内容"}}));
+		CHECK(!reloaded.MergeFromRemote(RelayCloudSave::QuickChatData{reloaded.UpdatedAt() - 1, {"更旧"}}));
+		RelayCloudSave::QuickChatData remoteNew;
+		remoteNew.updatedAt = reloaded.UpdatedAt() + 500;
+		for (int i = 0; i < 20; ++i) remoteNew.items.push_back("云端短语" + std::to_string(i));
+		remoteNew.items.insert(remoteNew.items.begin(), "   "); // empty dropped
+		CHECK(reloaded.MergeFromRemote(remoteNew));
+		CHECK(reloaded.UpdatedAt() == remoteNew.updatedAt);
+		CHECK(reloaded.Items().size() == 16);
+		CHECK(reloaded.Items()[0] == "云端短语0");
+		CHECK(reloaded.ChangeSeq() == seqBeforeMerge);
+
+		// Fresh device (updated_at == 0) pulls remote cloud list
+		const auto freshFile = dir / "fresh-quick-chat.json";
+		RelayQuickChatStore fresh;
+		fresh.Load(freshFile);
+		CHECK(fresh.UpdatedAt() == 0);
+		CHECK(fresh.MergeFromRemote(RelayCloudSave::QuickChatData{5000, {"来自云端"}}));
+		CHECK(fresh.UpdatedAt() == 5000 && fresh.Items().size() == 1 && fresh.Items()[0] == "来自云端");
+
+		// 7. Future schema_version blocks writes & merges
+		const auto futureFile = dir / "future-quick-chat.json";
+		{
+			std::ofstream ofs(futureFile, std::ios::binary);
+			ofs << R"({"schema_version":99,"updated_at":1,"items":["x"]})";
+		}
+		RelayQuickChatStore blocked;
+		blocked.Load(futureFile);
+		CHECK(!blocked.IsWritable());
+		CHECK(blocked.Add("test", 9999) == RelayQuickChatStore::MutateResult::NotWritable);
+		CHECK(!blocked.MergeFromRemote(RelayCloudSave::QuickChatData{99999, {"y"}}));
+
+		// 8. ProfilePayload JSON serialize + ParseProfileSyncResponse round-trip with quick_chat & legacy fallback
+		RelayCloudSave::ProfilePayload payload;
+		payload.quickChat = RelayCloudSave::QuickChatData{1760000500000LL, {"缺阳光！", "带\"引号\"与\\斜杠"}};
+		const std::string serialized = RelayCloudSave::SerializeProfilePayload(payload);
+		const std::string respJson = std::string(R"({"revision":3,"changed":true,"updated_at":1760000500,"device_count":1,"max_devices":5,"profile":)") + serialized + "}";
+		RelayCloudSave::ProfileSyncResult parsed;
+		CHECK(RelayCloudSave::ParseProfileSyncResponse(respJson, parsed));
+		CHECK(parsed.ok && parsed.profile.quickChat.has_value());
+		CHECK(parsed.profile.quickChat->updatedAt == 1760000500000LL);
+		CHECK(parsed.profile.quickChat->items.size() == 2);
+		CHECK(parsed.profile.quickChat->items[0] == "缺阳光！");
+		CHECK(parsed.profile.quickChat->items[1] == "带\"引号\"与\\斜杠");
+
+		RelayCloudSave::ProfileSyncResult legacyParsed;
+		CHECK(RelayCloudSave::ParseProfileSyncResponse(
+			R"({"revision":4,"changed":false,"updated_at":1760000501,"device_count":1,"max_devices":5,"profile":{"plant_stars":{},"custom_minigames":{}}})",
+			legacyParsed));
+		CHECK(legacyParsed.ok && !legacyParsed.profile.quickChat.has_value());
+
+		std::error_code ec;
+		fs::remove_all(dir, ec);
+		std::puts("QuickChatStoreAndCloudSyncRegressions passed");
+	}
+	std::puts("RelaySync v2: 61 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

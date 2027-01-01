@@ -1,4 +1,5 @@
 #include "RelayProfileSync.h"
+#include "RelayQuickChatStore.h"
 #include "BattleHud.h"
 #include "PlayerInfo.h"
 #include "../Board.h"
@@ -42,7 +43,10 @@ std::string FormatManualSyncError(LawnApp& app, const RelayCloudSave::ProfileSyn
 
 std::uint64_t RelayProfileSync::LocalChangeSeq(PlayerInfo& theProfile)
 {
-	return theProfile.GetPlantStarSave().ChangeSeq() + theProfile.GetCustomMinigameSave().ChangeSeq();
+	RelayQuickChatStore::Global().EnsureLoaded();
+	return theProfile.GetPlantStarSave().ChangeSeq()
+		+ theProfile.GetCustomMinigameSave().ChangeSeq()
+		+ RelayQuickChatStore::Global().ChangeSeq();
 }
 
 bool RelayProfileSync::IsSyncing() const
@@ -141,9 +145,11 @@ bool RelayProfileSync::RequestSync(LawnApp& theApp, Trigger theTrigger, const Re
 
 	auto& starSave = profile->GetPlantStarSave();
 	auto& minigameSave = profile->GetCustomMinigameSave();
+	RelayQuickChatStore::Global().EnsureLoaded();
 	RelayCloudSave::ProfilePayload payload;
 	payload.plantStars = starSave.ExportCounters();
 	payload.customMinigames = minigameSave.ExportRecords();
+	payload.quickChat = RelayQuickChatStore::Global().ExportForSync();
 
 	mCapturedChangeSeq = LocalChangeSeq(*profile);
 	mActiveManual = (theTrigger == Trigger::Manual);
@@ -173,6 +179,8 @@ void RelayProfileSync::Poll(LawnApp& theApp)
 		RelayOnline::ClearCloudSaveKeyInvalid();
 		bool starsMerged = false;
 		bool minigamesMerged = false;
+		RelayQuickChatStore::Global().EnsureLoaded();
+		const bool quickChatMerged = RelayQuickChatStore::Global().MergeFromRemote(res.profile.quickChat);
 		if (PlayerInfo* profile = theApp.RealPlayerProfile())
 		{
 			starsMerged = profile->GetPlantStarSave().MergeCounters(res.profile.plantStars);
@@ -195,15 +203,16 @@ void RelayProfileSync::Poll(LawnApp& theApp)
 			mMaxDevices = res.maxDevices;
 		RelayOnline::SetProfileSyncMeta(mLastSyncAt, mLastRevision);
 
+		const bool anyMerged = starsMerged || minigamesMerged || quickChatMerged;
 		if (wasManual)
 		{
 			mLastManualIsError = false;
-			mLastManualMessage = (starsMerged || minigamesMerged)
+			mLastManualMessage = anyMerged
 				? theApp.GetString("RELAY_PROFILE_SYNC_MERGED", "Synced! Merged latest plant stars and minigame progress.")
 				: theApp.GetString("RELAY_PROFILE_SYNC_UP_TO_DATE", "Already up to date.");
 			++mManualFeedbackSeq;
 		}
-		else if (starsMerged || minigamesMerged)
+		else if (anyMerged)
 		{
 			mToastText = theApp.GetString("RELAY_PROFILE_SYNC_TOAST",
 				"Synced latest plant stars and minigame progress from cloud");

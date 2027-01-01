@@ -18,6 +18,7 @@ void SystemNotice(LawnApp&, std::string_view);
 void DrawPacts(Sexy::Graphics*);
 void Start();
 void Reset();
+void ReleaseSharedResources();
 void Close(View);
 bool Event(const SDL_Event&);
 bool Receive(std::string_view);

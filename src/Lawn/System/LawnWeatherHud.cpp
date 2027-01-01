@@ -274,7 +274,11 @@ void DrawWeatherIcon(Graphics* g, LawnApp& app, const Rect& dst, WeatherOverlayS
 	if (Image* icons = WeatherOverlaySystem::TryIcons(app))
 	{
 		const int idx = static_cast<int>(kind);
-		const Rect src((idx % 3) * 128 + 2, (idx / 3) * 128 + 2, 124, 124);
+		const int cw = std::max(1, icons->mWidth / 3);
+		const int ch = std::max(1, icons->mHeight / 2);
+		const int padX = cw > 8 ? 2 : 0;
+		const int padY = ch > 8 ? 2 : 0;
+		const Rect src((idx % 3) * cw + padX, (idx / 3) * ch + padY, cw - 2 * padX, ch - 2 * padY);
 		Graphics ig(*g);
 		ig.SetLinearBlend(true);
 		ig.SetFastStretch(false);

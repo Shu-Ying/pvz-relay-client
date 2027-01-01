@@ -272,6 +272,7 @@ LawnApp::~LawnApp()
 	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
+	Chat::ReleaseSharedResources();
 	MapThemeManager::Reset();
 
 	FilterEffectDisposeForApp();
@@ -310,6 +311,7 @@ void LawnApp::ShutdownHook()
 	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
 	PlantStatusView::ReleaseSharedResources();
+	Chat::ReleaseSharedResources();
 	MapThemeManager::Reset();
 	if (mBoard)
 		SavePlantStars();

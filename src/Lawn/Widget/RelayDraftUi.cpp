@@ -494,8 +494,9 @@ void DrawHandPaintedPanelFrame(Sexy::Graphics* g, Sexy::GLImage* frameImg, const
 	const int sw = frameImg->mWidth;  // 1320 (2x)
 	const int sh = frameImg->mHeight; // 948 (2x)
 
-	// Uniform scale for the 4 corners and top gold plaque (0.32 of 2x = crisp ~62px top band, ~175px plaque).
-	const float kCornerScale = std::min(0.32f, static_cast<float>(panel.w) / static_cast<float>(sw) * 0.64f);
+	// Uniform scale for the 4 corners and top gold plaque (normalized to 1320px ref -> ~62px top band, ~175px plaque).
+	const float refScale = 1320.0f / static_cast<float>(sw);
+	const float kCornerScale = std::min(0.32f * refScale, static_cast<float>(panel.w) / static_cast<float>(sw) * 0.64f);
 
 	const int srcCornerW = static_cast<int>(std::lround(sw * 0.145f));
 	const int srcPlaqueX0 = static_cast<int>(std::lround(sw * 0.275f));
