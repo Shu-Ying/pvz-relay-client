@@ -12242,7 +12242,7 @@ bool Zombie::HasFinalExecution(SeedType theSource, unsigned int theDamageFlags, 
 {
 	constexpr unsigned int aDirectHit = (1U << DAMAGE_PLANT_ATTACK) | (1U << DAMAGE_PLANT_DIRECT);
 	return (theDamageFlags & aDirectHit) != 0 && !TestBit(theDamageFlags, DAMAGE_SPIKE) &&
-		theSource != SEED_NONE && !mMindControlled && mBoard && mApp->UsesRelayCombatRules() &&
+		theSource != SEED_NONE && !mMindControlled && mBoard &&
 		(mBoard->IsLocalPlantOwner(theOwnerPlayerId) || mApp->mPlantCombatOwner == theOwnerPlayerId) &&
 		(theProjectile && theProjectile->mSourceStatsCaptured ? theProjectile->mFinalExecutionDamagePenalty :
 			mApp->GetRelayPerks().HasEffect(RelayPerkEffect::FinalExecution, SEED_NONE));

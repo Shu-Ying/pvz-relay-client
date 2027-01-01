@@ -4,6 +4,7 @@
 #include "Lawn/System/MapThemeManager.h"
 #include "Lawn/System/ActiveGameConfig.h"
 #include "Lawn/System/RelaySyncEncoderV2.h"
+#include "Lawn/System/RelayHexWarehouseStore.h"
 #include "Lawn/System/SeedTrophyFrameStyle.h"
 #include "Lawn/System/WeatherVfx.h"
 #include "Lawn/System/ZombieCcImmunitySideTable.h"
@@ -41,6 +42,7 @@
 #include "Lawn/Board.h"
 #include "Lawn/Widget/CoopHudView.h"
 #include "Lawn/Widget/RelayDraftUi.h"
+#include "Lawn/Widget/RelayHexCardUi.h"
 #include "Lawn/Widget/RelayTombUi.h"
 #include "Lawn/Plant.h"
 #include "Lawn/Zombie.h"
@@ -268,6 +270,7 @@ LawnApp::~LawnApp()
 	mEffectSystem.reset();
 	mReanimatorCache.reset();
 	BattleLightingFrame::ReleaseSharedResources();
+	RelayHexCardUi::ReleaseSharedResources();
 	WeatherVfx::ReleaseSharedResources();
 	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
@@ -307,6 +310,7 @@ void LawnApp::ShutdownHook()
 	RelayTombUi::Texture() = {};
 	RelayDraftUi::ReleaseSharedResources();
 	BattleLightingFrame::ReleaseSharedResources();
+	RelayHexCardUi::ReleaseSharedResources();
 	WeatherVfx::ReleaseSharedResources();
 	ZombieCcImmunitySideTable::ReleaseSharedResources();
 	SeedTrophyFrameStyle::ReleaseSharedResources();
@@ -377,6 +381,7 @@ void LawnApp::KillBoard()
 		{
 			std::string aFileName = GetSavedGameName(mGameMode, mPlayerInfo->mId);
 			EraseFile(aFileName);
+			RelayHexWarehouse::DeleteSoloBattleSnapshot(aFileName);
 			std::string aLegacyFileName = GetLegacySavedGameName(mGameMode, mPlayerInfo->mId);
 			EraseFile(aLegacyFileName);
 		}
@@ -387,7 +392,14 @@ void LawnApp::KillBoard()
 		mBoard = nullptr;
 		MapThemeManager::ReleaseTextures();
 		if (!IsRelayRoomMatch())
+		{
 			MapThemeManager::Reset();
+			if (!mAugmentTestActive)
+			{
+				mSoloActiveWarehouseHexIds.clear();
+				mRelayPerks = {};
+			}
+		}
 		if (mAugmentTestActive)
 		{
 			mAugmentTestActive = false;
@@ -628,6 +640,7 @@ void LawnApp::PreNewGame(GameMode theGameMode, bool theLookForSavedGame)
 
 	std::string aFileName = GetSavedGameName(mGameMode, mPlayerInfo->mId);
 	EraseFile(aFileName);
+	RelayHexWarehouse::DeleteSoloBattleSnapshot(aFileName);
 	std::string aLegacyFileName = GetLegacySavedGameName(mGameMode, mPlayerInfo->mId);
 	EraseFile(aLegacyFileName);
 	NewGame();
@@ -646,6 +659,27 @@ void LawnApp::MakeNewBoard()
 void LawnApp::StartPlaying()
 {
 	KillSeedChooserScreen();
+	if (!UsesRelayCombatRules())
+	{
+		if (IsSoloHexWarehouseEligibleForCurrentLevel())
+		{
+			auto& store = RelayHexWarehouseStore::Global();
+			store.EnsureLoadedForProfile(mPlayerInfo->mId);
+			std::vector<std::string> activatedIds;
+			store.ConsumeForSoloBattle(activatedIds);
+			ApplySoloWarehouseHexIds(activatedIds);
+			const int openSun = mRelayPerks.ReserveOpeningSun();
+			if (openSun > 0)
+				mBoard->mSunMoney = std::min(9990, mBoard->mSunMoney + openSun);
+			if (mBoard->mSunCountDown > 0)
+				mBoard->mSunCountDown = mRelayPerks.Interval(mBoard->mSunCountDown, RelayPerkEffect::FallingSunRate);
+		}
+		else
+		{
+			mSoloActiveWarehouseHexIds.clear();
+			mRelayPerks = {};
+		}
+	}
 	mBoard->StartLevel();
 	mGameScene = GameScenes::SCENE_PLAYING;
 	if (mBoard->IsRelayScorePrep())
@@ -708,6 +742,11 @@ void LawnApp::NewGame()
 	mFirstTimeGameSelector = false;
 
 	MakeNewBoard();
+	if (!UsesRelayCombatRules())
+	{
+		mSoloActiveWarehouseHexIds.clear();
+		SyncSoloWarehousePreviewPerks();
+	}
 	mBoard->InitLevel();
 	mBoardResult = BoardResult::BOARDRESULT_NONE;
 	mGameScene = GameScenes::SCENE_LEVEL_INTRO;
@@ -4503,6 +4542,13 @@ bool LawnApp::CanShowAlmanac()
 	return true;
 }
 
+bool LawnApp::HasUnlockedVanillaStore() const
+{
+	if (mPlayerInfo == nullptr)
+		return false;
+	return mPlayerInfo->mFinishedAdventure > 0 || mPlayerInfo->mHasSeenUpsell || mPlayerInfo->mLevel >= 25;
+}
+
 bool LawnApp::CanShowStore()
 {
 	if (IsIceDemo())
@@ -4511,7 +4557,55 @@ bool LawnApp::CanShowStore()
 	if (mPlayerInfo == nullptr)
 		return false;
 
-	return HasFinishedAdventure() || mPlayerInfo->mHasSeenUpsell || mPlayerInfo->mLevel >= 25;
+	return HasUnlockedVanillaStore() || mPlayerInfo->mLevel >= 2 || mPlayerInfo->mCoins > 0;
+}
+
+bool LawnApp::IsSoloHexWarehouseEligibleForCurrentLevel() const
+{
+	return !UsesRelayCombatRules() && mPlayerInfo != nullptr &&
+		RelayHexWarehouse::IsModeEligible(mGameMode, false);
+}
+
+bool LawnApp::HasSoloActiveWarehouseHexes() const
+{
+	return !UsesRelayCombatRules() && !mSoloActiveWarehouseHexIds.empty();
+}
+
+bool LawnApp::HasActiveCombatPerks() const
+{
+	return UsesRelayCombatRules() || !GetRelayPerks().HeldPerks().empty();
+}
+
+void LawnApp::SyncSoloWarehousePreviewPerks()
+{
+	if (UsesRelayCombatRules())
+		return;
+	mRelayPerks = {};
+	if (!IsSoloHexWarehouseEligibleForCurrentLevel())
+		return;
+	auto& store = RelayHexWarehouseStore::Global();
+	store.EnsureLoadedForProfile(mPlayerInfo->mId);
+	for (const auto& id : store.PreviewActiveIdsForBattle())
+	{
+		const auto resolved = RelayHexWarehouse::ResolveItem(id);
+		if (resolved.Valid())
+			mRelayPerks.AddLevel(*resolved.definition, resolved.quality);
+	}
+}
+
+void LawnApp::ApplySoloWarehouseHexIds(const std::vector<std::string>& theIds)
+{
+	mSoloActiveWarehouseHexIds.clear();
+	mRelayPerks = {};
+	for (const auto& id : theIds)
+	{
+		const auto resolved = RelayHexWarehouse::ResolveItem(id);
+		if (resolved.Valid() && RelayHexWarehouse::IsSoloEligible(*resolved.definition, resolved.quality))
+		{
+			mSoloActiveWarehouseHexIds.push_back(id);
+			mRelayPerks.AddLevel(*resolved.definition, resolved.quality);
+		}
+	}
 }
 
 bool LawnApp::CanShowZenGarden()

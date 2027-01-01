@@ -1,6 +1,7 @@
 #include "RelayHexOverviewUi.h"
 
 #include "RelayDraftUi.h"
+#include "RelayHexCardUi.h"
 #include "RelaySlateUi.h"
 #include "../Board.h"
 #include "../SeedPacket.h"
@@ -54,6 +55,7 @@ struct OverviewDataModel
 	std::string modalTitle;
 	bool isSpectating = false;
 	bool spectateUnavailable = false;
+	bool soloWarehouseOnly = false;
 	std::vector<OverviewCardItem> allyCards;
 	std::vector<OverviewCardItem> enemyCards;
 	int allyTotalStacks = 0;
@@ -242,6 +244,13 @@ void SyncTargetState(const LawnApp& app, uint64_t memberId)
 OverviewDataModel BuildOverviewData(LawnApp& app, const Board* board, uint64_t memberId)
 {
 	OverviewDataModel model;
+	model.soloWarehouseOnly = !app.UsesRelayCombatRules() && app.HasSoloActiveWarehouseHexes();
+	if (model.soloWarehouseOnly)
+	{
+		State().activeTab = 0;
+		if (State().openCollapsedWing == 2)
+			State().openCollapsedWing = 0;
+	}
 	model.stats = RelayDraftUi::BuildHexDraftStats(app, board, State().openCollapsedWing, memberId);
 
 	const RelayClient::RoomMember* targetMember = nullptr;
@@ -802,60 +811,6 @@ int ComputeDetailContentHeight(const OverviewCardItem& item, const Box& bodyBox)
 	return totalH;
 }
 
-void DrawGeometricQualityEmblem(Sexy::Graphics* g, const Box& slot, bool isEnemy, int quality, double timeSec)
-{
-	const int cx = slot.x + slot.w / 2;
-	const int cy = slot.y + slot.h / 2;
-	const Sexy::Color bg = isEnemy ? Sexy::Color(46, 18, 30, 235) : Sexy::Color(22, 32, 46, 235);
-	const Sexy::Color border = isEnemy
-		? (quality >= 3 ? Sexy::Color(208, 152, 255) : Sexy::Color(224, 96, 132))
-		: (quality >= 3 ? Sexy::Color(214, 170, 255)
-			: quality == 2 ? Sexy::Color(245, 215, 110) : Sexy::Color(176, 194, 214));
-	RelayDraftUi::DrawSlateBeveledBox(g, slot, 3, bg, border, 1, true);
-	if (!isEnemy && quality >= 3)
-		RelayDraftUi::DrawSlatePrismaticBorder(g, slot, 1, timeSec, 220);
-
-	// Faceted diamond crystal in center
-	const int r = std::min(slot.w, slot.h) / 3;
-	const Sexy::Color inner = isEnemy
-		? (quality >= 3 ? Sexy::Color(196, 118, 255, 220) : Sexy::Color(232, 84, 122, 220))
-		: (quality >= 3 ? Sexy::Color(168, 224, 255, 230)
-			: quality == 2 ? Sexy::Color(245, 215, 110, 230) : Sexy::Color(192, 210, 230, 220));
-	for (int dy = -r; dy <= r; ++dy)
-	{
-		const int half = r - std::abs(dy);
-		g->SetColor(dy < 0 ? inner : Sexy::Color(inner.mRed * 3 / 4, inner.mGreen * 3 / 4, inner.mBlue * 3 / 4, inner.mAlpha));
-		g->FillRect(cx - half, cy + dy, half * 2 + 1, 1);
-	}
-	// Specular core highlight
-	g->SetColor(Sexy::Color(255, 255, 255, 160));
-	g->FillRect(cx - 2, cy - r / 2, 4, 2);
-}
-
-void DrawPlantMiniIcon(Sexy::Graphics* g, const Box& slot, SeedType seed)
-{
-	RelayDraftUi::DrawSlateBeveledBox(g, slot, 2, Sexy::Color(20, 30, 44, 235), Sexy::Color(198, 170, 96, 220), 1, true);
-	Sexy::Graphics pg(*g);
-	pg.PushState();
-	pg.ClipRect(slot.x + 2, slot.y + 2, std::max(1, slot.w - 4), std::max(1, slot.h - 4));
-	const float sx = static_cast<float>(slot.w - 4) / 50.0f;
-	const float sy = static_cast<float>(slot.h - 4) / 70.0f;
-	pg.SetScale(sx, sy, static_cast<float>(slot.x + 2), static_cast<float>(slot.y + 2));
-	DrawSeedPacket(&pg, static_cast<float>(slot.x + 2), static_cast<float>(slot.y + 2),
-		seed, SEED_NONE, 0.0f, 255, false, false, 0, -1, false, false, false);
-	pg.PopState();
-}
-
-int DrawPillRight(Sexy::Graphics* g, int rightX, int y, int h, const std::string& text,
-	Sexy::_Font* font, const Sexy::Color& bg, const Sexy::Color& border, const Sexy::Color& textCol)
-{
-	const int w = std::max(26, font->StringWidth(text) + 10);
-	const Box box{rightX - w, y, w, h};
-	RelayDraftUi::DrawSlateBeveledBox(g, box, 2, bg, border, 1, false);
-	RelaySlateUi::DrawTextClipped(g, text, font, textCol, {box.x + 2, box.y, box.w - 4, box.h}, DS_ALIGN_CENTER);
-	return box.x - 4;
-}
-
 int DrawPillLeftClamped(Sexy::Graphics* g, int leftX, int y, int h, int maxRight, const std::string& text,
 	Sexy::_Font* font, const Sexy::Color& bg, const Sexy::Color& border, const Sexy::Color& textCol)
 {
@@ -880,82 +835,17 @@ void DrawOverviewCard(
 	bool hovered,
 	double timeSec)
 {
-	const Sexy::Color bg = item.isEnemy
-		? (selected ? Sexy::Color(58, 24, 38, 246) : hovered ? Sexy::Color(48, 22, 34, 240) : Sexy::Color(36, 18, 28, 234))
-		: (selected ? Sexy::Color(38, 52, 74, 248) : hovered ? Sexy::Color(32, 44, 64, 242) : Sexy::Color(24, 33, 48, 236));
-
-	const Sexy::Color tierBorder = item.isEnemy
-		? (item.srcPact ? Sexy::Color(242, 92, 134)
-			: item.quality >= 3 ? Sexy::Color(196, 146, 255) : Sexy::Color(186, 86, 114))
-		: (item.quality >= 3 ? Sexy::Color(214, 174, 255)
-			: item.quality == 2 ? Sexy::Color(235, 198, 96) : Sexy::Color(162, 182, 204));
-
-	const Sexy::Color border = selected ? Sexy::Color(245, 215, 110) : tierBorder;
-	RelayDraftUi::DrawSlateBeveledBox(g, cardBox, 3, bg, border, selected ? 2 : 1, false);
-	if (!selected && !item.isEnemy && item.quality >= 3)
-		RelayDraftUi::DrawSlatePrismaticBorder(g, cardBox, hovered ? 2 : 1, timeSec, 235);
-
-	// Left icon slot (native plant mini-card for plant-exclusive hexes, geometric emblem otherwise)
-	const Box iconBox{cardBox.x + 6, cardBox.y + 6, 34, 42};
-	if (!item.isEnemy && item.plantIconSeed != SEED_NONE)
-		DrawPlantMiniIcon(g, iconBox, item.plantIconSeed);
-	else
-		DrawGeometricQualityEmblem(g, iconBox, item.isEnemy, item.quality, timeSec);
-
-	const int textX = iconBox.Right() + 7;
-	const int topY = cardBox.y + 5;
-	int rightEdge = cardBox.Right() - 6;
-	Sexy::_Font* badgeFont = HudFont(10);
-
-	// Top-right stack badge (xN when stacks > 1)
-	if (item.stacks > 1)
-	{
-		const std::string stackStr = std::vformat(
-			app.GetString("RELAY_HEX_OVERVIEW_STACKS", "x{}"),
-			std::make_format_args(item.stacks));
-		rightEdge = DrawPillRight(g, rightEdge, topY + 1, 17, stackStr, badgeFont,
-			Sexy::Color(58, 46, 20, 240), Sexy::Color(245, 215, 110), Sexy::Color(245, 215, 110));
-	}
-
-	// Source pills on Enemy & Corruption tab ([Team] / [Pollution] / [Pact])
-	if (item.isEnemy)
-	{
-		if (item.srcPact)
-		{
-			rightEdge = DrawPillRight(g, rightEdge, topY + 1, 17,
-				app.GetString("RELAY_HEX_OVERVIEW_SRC_PACT", "Pact"), badgeFont,
-				Sexy::Color(86, 22, 46, 242), Sexy::Color(255, 118, 152), Sexy::Color(255, 218, 228));
-		}
-		if (item.srcPollution)
-		{
-			rightEdge = DrawPillRight(g, rightEdge, topY + 1, 17,
-				app.GetString("RELAY_HEX_OVERVIEW_SRC_POLLUTION", "Corrupt"), badgeFont,
-				Sexy::Color(68, 22, 34, 240), Sexy::Color(216, 92, 120), Sexy::Color(246, 192, 206));
-		}
-		if (item.srcTeam)
-		{
-			rightEdge = DrawPillRight(g, rightEdge, topY + 1, 17,
-				app.GetString("RELAY_HEX_OVERVIEW_SRC_TEAM", "Team"), badgeFont,
-				Sexy::Color(54, 42, 26, 240), Sexy::Color(222, 174, 84), Sexy::Color(245, 215, 110));
-		}
-	}
-
-	// Card title (upright zh-CN-font, ellipsis-safe)
-	Sexy::_Font* titleFont = HudFont(13);
-	const int titleMaxW = std::max(24, rightEdge - textX - 2);
-	const std::string titleClip = TruncateSingleLine(item.title, titleFont, titleMaxW);
-	const Sexy::Color titleCol = selected ? Sexy::Color(245, 215, 110)
-		: item.isEnemy ? Sexy::Color(248, 218, 226)
-		: (item.quality >= 3 ? Sexy::Color(232, 214, 255)
-			: item.quality == 2 ? Sexy::Color(245, 215, 110) : Sexy::Color(230, 236, 245));
-	RelaySlateUi::DrawTextClipped(g, titleClip, titleFont, titleCol, {textX, topY, titleMaxW, 20}, DS_ALIGN_LEFT);
-
-	// 1-line compact summary (strictly single-line ellipsis-truncated)
-	Sexy::_Font* sumFont = HudFont(11);
-	const int sumMaxW = std::max(24, cardBox.Right() - 8 - textX);
-	const std::string sumClip = TruncateSingleLine(item.shortSummary, sumFont, sumMaxW);
-	RelaySlateUi::DrawTextClipped(g, sumClip, sumFont, Sexy::Color(186, 198, 216),
-		{textX, cardBox.y + 29, sumMaxW, 18}, DS_ALIGN_LEFT);
+	RelayHexCardUi::HorizontalCardSpec spec;
+	spec.title = item.title;
+	spec.shortSummary = item.shortSummary;
+	spec.quality = item.quality;
+	spec.badgeCount = item.stacks > 1 ? item.stacks : 0;
+	spec.plantIconSeed = item.plantIconSeed;
+	spec.isEnemy = item.isEnemy;
+	spec.srcTeam = item.srcTeam;
+	spec.srcPollution = item.srcPollution;
+	spec.srcPact = item.srcPact;
+	RelayHexCardUi::DrawHexHorizontalCard(g, app, cardBox, spec, selected, hovered, timeSec);
 }
 
 void DrawDetailTrough(
@@ -965,7 +855,7 @@ void DrawDetailTrough(
 	const OverviewDataModel& model,
 	int activeIdx)
 {
-	RelayDraftUi::DrawSlateBeveledBox(g, l.detailBox, 3, Sexy::Color(16, 22, 32, 242), Sexy::Color(96, 112, 138, 210), 1, true);
+	RelayHexCardUi::DrawRecessedDetailTrough(g, l.detailBox);
 
 	const auto& cards = ActiveCards(model);
 	if (cards.empty() || activeIdx < 0 || activeIdx >= static_cast<int>(cards.size()))
@@ -1111,19 +1001,19 @@ void ClampSelectionAndScroll(const OverviewLayout& l, const OverviewDataModel& m
 	st.gridScrollY = std::clamp(st.gridScrollY, 0, maxScroll);
 }
 
-bool PointInsideOverviewChrome(const OverviewLayout& l, int x, int y)
+bool PointInsideOverviewChrome(const OverviewLayout& l, int x, int y, bool hideZombieWing = false)
 {
 	if (l.panel.Contains(x, y))
 		return true;
-	if (l.wings.expanded && (l.wings.leftWing.Contains(x, y) || l.wings.rightWing.Contains(x, y)))
+	if (l.wings.expanded && (l.wings.leftWing.Contains(x, y) || (!hideZombieWing && l.wings.rightWing.Contains(x, y))))
 		return true;
 	if (!l.wings.expanded)
 	{
-		if (l.wings.leftToggleHitBtn.Contains(x, y) || l.wings.rightToggleHitBtn.Contains(x, y))
+		if (l.wings.leftToggleHitBtn.Contains(x, y) || (!hideZombieWing && l.wings.rightToggleHitBtn.Contains(x, y)))
 			return true;
 		if (State().openCollapsedWing == 1 && l.wings.leftWing.Contains(x, y))
 			return true;
-		if (State().openCollapsedWing == 2 && l.wings.rightWing.Contains(x, y))
+		if (!hideZombieWing && State().openCollapsedWing == 2 && l.wings.rightWing.Contains(x, y))
 			return true;
 	}
 	return false;
@@ -1194,34 +1084,24 @@ void Draw(LawnApp& app, const Board* board, Sexy::Graphics* g, int mouseX, int m
 		closeHover ? Sexy::Color(255, 224, 228) : Sexy::Color(245, 215, 110),
 		l.closeBtn, DS_ALIGN_CENTER);
 
-	// 4. Dual Tab bar
+	// 4. Dual Tab bar (micro-3D beveled slate tabs; hide Enemy tab in solo warehouse mode)
 	const std::string allyTabText = std::vformat(
 		app.GetString("RELAY_HEX_OVERVIEW_TAB_ALLY", "Ally Hexes ({})"),
 		std::make_format_args(model.allyTotalStacks));
-	const std::string enemyTabText = std::vformat(
-		app.GetString("RELAY_HEX_OVERVIEW_TAB_ENEMY", "Enemy & Corrupt ({})"),
-		std::make_format_args(model.enemyTotalStacks));
 
 	const bool allyActive = (st.activeTab == 0);
-	const bool enemyActive = (st.activeTab == 1);
 	const bool allyHover = l.tabAllyBtn.Contains(mouseX, mouseY);
-	const bool enemyHover = l.tabEnemyBtn.Contains(mouseX, mouseY);
+	RelayHexCardUi::DrawSlateTab(g, app, l.tabAllyBtn, allyTabText, allyActive, allyHover, true, false, false);
 
-	RelayDraftUi::DrawSlateBeveledBox(g, l.tabAllyBtn, 3,
-		allyActive ? Sexy::Color(46, 58, 80, 248) : (allyHover ? Sexy::Color(34, 44, 62, 242) : Sexy::Color(22, 30, 44, 234)),
-		allyActive ? Sexy::Color(245, 215, 110) : Sexy::Color(98, 116, 144),
-		allyActive ? 2 : 1, !allyActive);
-	RelaySlateUi::DrawTextClipped(g, allyTabText, HudFont(13),
-		allyActive ? Sexy::Color(245, 215, 110) : Sexy::Color(196, 208, 224),
-		{l.tabAllyBtn.x + 6, l.tabAllyBtn.y, l.tabAllyBtn.w - 12, l.tabAllyBtn.h}, DS_ALIGN_CENTER);
-
-	RelayDraftUi::DrawSlateBeveledBox(g, l.tabEnemyBtn, 3,
-		enemyActive ? Sexy::Color(72, 26, 44, 248) : (enemyHover ? Sexy::Color(52, 24, 38, 242) : Sexy::Color(32, 18, 28, 234)),
-		enemyActive ? Sexy::Color(242, 109, 154) : Sexy::Color(126, 70, 92),
-		enemyActive ? 2 : 1, !enemyActive);
-	RelaySlateUi::DrawTextClipped(g, enemyTabText, HudFont(13),
-		enemyActive ? Sexy::Color(255, 198, 212) : Sexy::Color(204, 178, 188),
-		{l.tabEnemyBtn.x + 6, l.tabEnemyBtn.y, l.tabEnemyBtn.w - 12, l.tabEnemyBtn.h}, DS_ALIGN_CENTER);
+	if (!model.soloWarehouseOnly)
+	{
+		const std::string enemyTabText = std::vformat(
+			app.GetString("RELAY_HEX_OVERVIEW_TAB_ENEMY", "Enemy & Corrupt ({})"),
+			std::make_format_args(model.enemyTotalStacks));
+		const bool enemyActive = (st.activeTab == 1);
+		const bool enemyHover = l.tabEnemyBtn.Contains(mouseX, mouseY);
+		RelayHexCardUi::DrawSlateTab(g, app, l.tabEnemyBtn, enemyTabText, enemyActive, enemyHover, true, true, false);
+	}
 
 	if (model.isSpectating)
 	{
@@ -1289,8 +1169,9 @@ void Draw(LawnApp& app, const Board* board, Sexy::Graphics* g, int mouseX, int m
 	// 6. Bottom fixed detail reading trough
 	DrawDetailTrough(g, app, l, model, activeDetailIdx);
 
-	// 7. Shared Module-1 progress-bar Ally & Zombie stat wings (no preview segments outside draft)
-	RelayDraftUi::DrawSharedStatWings(g, app, l.wings, model.stats, nullptr, mouseX, mouseY, timeSec, &l.dimOverlayBox);
+	// 7. Shared Module-1 progress-bar Ally (& Zombie when non-solo) stat wings
+	RelayDraftUi::DrawSharedStatWings(g, app, l.wings, model.stats, nullptr, mouseX, mouseY, timeSec,
+		&l.dimOverlayBox, model.soloWarehouseOnly);
 }
 
 bool HandleMouseMove(LawnApp& app, const Board* board, int x, int y, uint64_t memberId)
@@ -1303,7 +1184,9 @@ bool HandleMouseMove(LawnApp& app, const Board* board, int x, int y, uint64_t me
 	auto& st = State();
 	if (st.openCollapsedWing != 0)
 	{
-		return l.wings.leftToggleHitBtn.Contains(x, y) || l.wings.rightToggleHitBtn.Contains(x, y) || l.closeHitBtn.Contains(x, y);
+		return l.wings.leftToggleHitBtn.Contains(x, y) ||
+			(!model.soloWarehouseOnly && l.wings.rightToggleHitBtn.Contains(x, y)) ||
+			l.closeHitBtn.Contains(x, y);
 	}
 
 	const auto& cards = ActiveCards(model);
@@ -1320,8 +1203,9 @@ bool HandleMouseMove(LawnApp& app, const Board* board, int x, int y, uint64_t me
 
 	return l.closeHitBtn.Contains(x, y) ||
 		l.tabAllyBtn.Contains(x, y) ||
-		l.tabEnemyBtn.Contains(x, y) ||
-		(!l.wings.expanded && (l.wings.leftToggleHitBtn.Contains(x, y) || l.wings.rightToggleHitBtn.Contains(x, y))) ||
+		(!model.soloWarehouseOnly && l.tabEnemyBtn.Contains(x, y)) ||
+		(!l.wings.expanded && (l.wings.leftToggleHitBtn.Contains(x, y) ||
+			(!model.soloWarehouseOnly && l.wings.rightToggleHitBtn.Contains(x, y)))) ||
 		hitCard >= 0;
 }
 
@@ -1355,7 +1239,7 @@ bool HandleMouseDown(LawnApp& app, const Board* board, int x, int y, int clickCo
 			app.PlaySample(Sexy::SOUND_TAP);
 			return true;
 		}
-		if (l.wings.rightToggleHitBtn.Contains(x, y))
+		if (!model.soloWarehouseOnly && l.wings.rightToggleHitBtn.Contains(x, y))
 		{
 			st.openCollapsedWing = (st.openCollapsedWing == 2) ? 0 : 2;
 			app.PlaySample(Sexy::SOUND_TAP);
@@ -1364,7 +1248,7 @@ bool HandleMouseDown(LawnApp& app, const Board* board, int x, int y, int clickCo
 		if (st.openCollapsedWing != 0)
 		{
 			const bool inDrawer = (st.openCollapsedWing == 1 && l.wings.leftWing.Contains(x, y)) ||
-				(st.openCollapsedWing == 2 && l.wings.rightWing.Contains(x, y));
+				(!model.soloWarehouseOnly && st.openCollapsedWing == 2 && l.wings.rightWing.Contains(x, y));
 			if (inDrawer)
 				return true;
 			// Clicking outside the open drawer closes the drawer first (doesn't unexpectedly dismiss the whole modal if inside panel)
@@ -1379,7 +1263,7 @@ bool HandleMouseDown(LawnApp& app, const Board* board, int x, int y, int clickCo
 	}
 
 	// 3. Backdrop click outside modal & wings closes the modal
-	if (!PointInsideOverviewChrome(l, x, y))
+	if (!PointInsideOverviewChrome(l, x, y, model.soloWarehouseOnly))
 	{
 		CloseCleanup();
 		outCloseModal = true;
@@ -1401,7 +1285,7 @@ bool HandleMouseDown(LawnApp& app, const Board* board, int x, int y, int clickCo
 		}
 		return true;
 	}
-	if (l.tabEnemyBtn.Contains(x, y))
+	if (!model.soloWarehouseOnly && l.tabEnemyBtn.Contains(x, y))
 	{
 		if (st.activeTab != 1)
 		{
@@ -1554,9 +1438,10 @@ bool HandleEscape()
 
 bool ContainsPoint(LawnApp& app, const Board* board, int x, int y, uint64_t memberId)
 {
+	const bool soloOnly = !app.UsesRelayCombatRules() && app.HasSoloActiveWarehouseHexes();
 	const auto stats = RelayDraftUi::BuildHexDraftStats(app, board, State().openCollapsedWing, memberId);
 	const OverviewLayout l = ComputeLayout(stats);
-	return PointInsideOverviewChrome(l, x, y);
+	return PointInsideOverviewChrome(l, x, y, soloOnly);
 }
 
 bool IsDragging()

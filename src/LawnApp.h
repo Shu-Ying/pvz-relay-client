@@ -288,6 +288,7 @@ private:
 	bool							mRelayPickedSeeds = false;
 	bool							mRelayKeepPauseOnOptionsClose = false;
 	RelayPerkState                  mRelayPerks;
+	std::vector<std::string>        mSoloActiveWarehouseHexIds;
 	std::vector<SeedType>           mRelayOwnedSeeds;
 	bool							mRelaySkipStageRewards = false;
 	std::string						mCloudLoadoutReportedRunId;
@@ -544,6 +545,13 @@ public:
 	bool					CanShowAlmanac();
 	bool					IsNight();
 	bool					CanShowStore();
+	bool					HasUnlockedVanillaStore() const;
+	bool					IsSoloHexWarehouseEligibleForCurrentLevel() const;
+	bool					HasSoloActiveWarehouseHexes() const;
+	bool					HasActiveCombatPerks() const;
+	const std::vector<std::string>& SoloActiveWarehouseHexIds() const { return mSoloActiveWarehouseHexIds; }
+	void					SyncSoloWarehousePreviewPerks();
+	void					ApplySoloWarehouseHexIds(const std::vector<std::string>& theIds);
 	bool					HasBeatenChallenge(GameMode theGameMode);
 	PottedPlant*					GetPottedPlantByIndex(int thePottedPlantIndex);
 	static bool			IsSurvivalNormal(GameMode theGameMode);

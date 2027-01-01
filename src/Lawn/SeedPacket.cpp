@@ -60,7 +60,8 @@ RelaySlotMachineBonus SeedPacket::GetRelaySlotMachineBonus() const
 			return {};
 		return mApp->GetRelayPerks().SlotMachineBonus(RelayCoop::SlotDisplayOrder(mIndex));
 	}
-	if (mIndex < 0 || mIndex >= 3 || !mApp->UsesRelayCombatRules() ||
+	if (mIndex < 0 || mIndex >= 3 || !mApp->HasActiveCombatPerks() ||
+		(mBoard && mBoard->HasConveyorBeltSeedBank()) ||
 		(mIndex == mBoard->StageLockedSlot(mBoard->mSeedBank->mNumPackets) && mBoard->IsStageLockedSeed(mPacketType)) ||
 		(mIndex == mBoard->mSeedBank->mNumPackets - 1 &&
 		(mBoard->HasGiantTossArenaMutator() || mBoard->HasLightningNight())))
@@ -282,7 +283,7 @@ int SeedPacket::MagazineCapacity() const
 		const int partnerSlots = mBoard->mSeedBank->mNumPackets / 2;
 		return mApp->GetRelayPerks().MagazineCapacity(RelayCoop::SlotDisplayOrder(mIndex), partnerSlots);
 	}
-	return mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().MagazineCapacity(mIndex, mBoard->mSeedBank->mNumPackets) : 1;
+	return mApp->HasActiveCombatPerks() ? mApp->GetRelayPerks().MagazineCapacity(mIndex, mBoard->mSeedBank->mNumPackets) : 1;
 }
 
 int SeedPacket::MagazineProgress() const
@@ -348,7 +349,7 @@ void SeedPacket::Update()
 		FlashIfReady();
 	}
 
-	if (mApp->UsesRelayCombatRules() && mActive && !mRefreshing && !mBoard->IsRelayScorePrep())
+	if (mApp->HasActiveCombatPerks() && mActive && !mRefreshing && !mBoard->IsRelayScorePrep())
 	{
 		const auto aBonus = GetRelaySlotMachineBonus();
 		if (aBonus.slotCount > 0 && ++mSlotMachineIdleTicks >= aBonus.idleTicks)
@@ -1714,7 +1715,7 @@ void SeedBank::Draw(Graphics* g, const RelaySyncV2::EnvHudSection* remote, unsig
 	const auto& aSlotKeys = mApp->mClientSettings.mSeedSlotKeys;
 	if (aShowShortcuts)
 		DrawRelaySunSupply(g, mBoard->mRelaySupplySun, mBoard->RelaySupplyTicks());
-	if (remote || (mApp->UsesRelayCombatRules() && mApp->mGameScene == GameScenes::SCENE_PLAYING && count > 0))
+	if (remote || (mApp->HasActiveCombatPerks() && mApp->mGameScene == GameScenes::SCENE_PLAYING && count > 0))
 	{
 		for (int i = 0; i < count; ++i)
 		{

@@ -27,6 +27,7 @@
 #include "DataSync.h"
 #include <algorithm>
 #include "PlayerInfo.h"
+#include "RelayHexWarehouseStore.h"
 #include "../LawnCommon.h"
 #include "../Widget/ChallengeScreen.h"
 #include "../../PvzpLib/PvzpDebug.h"
@@ -491,11 +492,13 @@ void PlayerInfo::DeleteUserFiles()
 	for (const auto* aSuffix : {"", ".bak", ".tmp", ".bak.tmp"})
 		gSexyAppBase->EraseFile(aCustomMinigameFile + aSuffix);
 	gSexyAppBase->RegistryEraseValue(std::format("RelayAvatar.{}", mId));
+	RelayHexWarehouse::DeleteProfileWarehouseFiles(mId);
 
 	for (int i = 0; i < static_cast<int>(GameMode::NUM_GAME_MODES); i++)
 	{
 		std::string aFileName = GetSavedGameName((GameMode)i, mId);
 		gSexyAppBase->EraseFile(aFileName);
+		RelayHexWarehouse::DeleteSoloBattleSnapshot(aFileName);
 		std::string aLegacyFileName = GetLegacySavedGameName((GameMode)i, mId);
 		gSexyAppBase->EraseFile(aLegacyFileName);
 	}

@@ -48,6 +48,7 @@
 #include "Lawn/System/LawnEnvironment.h"
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
+#include "Lawn/System/RelayHexWarehouseStore.h"
 #include "Lawn/System/RelayQuickChatStore.h"
 #include "Lawn/System/SaveGame.h"
 #include "FileSystem.h"
@@ -11167,5 +11168,421 @@ int main(int argc, char** argv)
 		fs::remove_all(dir, ec);
 		std::puts("QuickChatStoreAndCloudSyncRegressions passed");
 	}
-	std::puts("RelaySync v2: 61 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	{
+		// 1) GoldSunflowerSunRescueTests: trophy resolution, sun-only 650-tick auto-collect, 2P co-op sharing.
+		struct GlobalsGuard
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			EffectSystem* prevFx;
+			Sexy::Image* prevSeedBank;
+			Sexy::Image* prevSeeds;
+			Sexy::Image* prevPresent;
+			~GlobalsGuard()
+			{
+				Sexy::IMAGE_SEEDBANK = prevSeedBank;
+				Sexy::IMAGE_SEEDS = prevSeeds;
+				Sexy::IMAGE_PRESENT = prevPresent;
+				gEffectSystem = prevFx;
+				gLawnApp = prevLawn;
+				Sexy::gSexyAppBase = prevSexy;
+			}
+		} guard{Sexy::gSexyAppBase, gLawnApp, gEffectSystem, Sexy::IMAGE_SEEDBANK, Sexy::IMAGE_SEEDS, Sexy::IMAGE_PRESENT};
+
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& testApp = *localApp;
+		Sexy::Image dummyImg{};
+		dummyImg.mWidth = 50;
+		dummyImg.mHeight = 70;
+		Sexy::gSexyAppBase = &testApp;
+		gLawnApp = &testApp;
+		Sexy::IMAGE_SEEDBANK = &dummyImg;
+		Sexy::IMAGE_SEEDS = &dummyImg;
+		Sexy::IMAGE_PRESENT = &dummyImg;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+
+		RelayClient::RoomInfo room;
+		room.self = 1;
+		RelayClient::RoomMember m1;
+		m1.seat = 1;
+		m1.sunflowerTrophy = 1;
+		RelayClient::CoopPartner partner;
+		partner.id = 42;
+		partner.sunflowerTrophy = 2;
+		m1.coopPartner = partner;
+		room.members.push_back(m1);
+		CHECK(Board::ResolveSeatSunflowerTrophyTier(room) == 2); // 2P Gold shared with 1P Silver
+		room.members[0].coopPartner->sunflowerTrophy = 1;
+		CHECK(Board::ResolveSeatSunflowerTrophyTier(room) == 1);
+		room.members[0].sunflowerTrophy = 2;
+		room.members[0].coopPartner.reset();
+		CHECK(Board::ResolveSeatSunflowerTrophyTier(room) == 2);
+
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+		{
+			CaptureFixture f(testApp);
+			ScopedHeadlessCombatFlags headlessFlags(testApp);
+			f.board.mSeedBank->mNumPackets = 0;
+			f.board.mLevelComplete = false;
+			f.board.mLevelAwardSpawned = false;
+			f.board.mNextSurvivalStageCounter = 0;
+			f.board.mBoardFadeOutCounter = -1;
+			testApp.mBoard = &f.board;
+
+			testApp.mAugmentTestActive = false;
+			CHECK(!f.board.HasGoldSunflowerSunRescue());
+
+			testApp.mAugmentTestActive = true;
+			testApp.mAugmentTest.simSelfTrophy = 1; // Silver
+			CHECK(!f.board.HasGoldSunflowerSunRescue());
+			testApp.mAugmentTest.simSelfTrophy = 2; // Gold
+			CHECK(f.board.HasGoldSunflowerSunRescue());
+
+			auto makeLandedCoin = [&](CoinType type, int disappearCounter) -> Coin& {
+				Coin* c = f.board.mCoins.DataArrayAlloc();
+				c->mApp = &testApp;
+				c->mBoard = &f.board;
+				c->mType = type;
+				c->mCoinMotion = COIN_MOTION_FROM_SKY;
+				c->mPosX = 300.0f;
+				c->mPosY = 300.0f;
+				c->mGroundY = 300;
+				c->mVelX = 0.0f;
+				c->mVelY = 0.0f;
+				c->mWidth = 60;
+				c->mHeight = 60;
+				c->mScale = 1.0f;
+				c->mCoinAge = 0;
+				c->mCollectionDistance = 0.0f;
+				c->mCollectX = 0.0f;
+				c->mCollectY = 0.0f;
+				c->mUsableSeedType = SEED_NONE;
+				c->mNeedsBouncyArrow = false;
+				c->mHasBouncyArrow = false;
+				c->mHitGround = true;
+				c->mDead = false;
+				c->mIsBeingCollected = false;
+				c->mVisualOnlyNoCredit = false;
+				c->mIsRelayGiftCard = false;
+				c->mIsVaseDropCard = false;
+				c->mIsRelayVariantMoneyBag = false;
+				c->mMoneyCredited = false;
+				c->mSunValueOrSeedDropCount = 0;
+				c->mFadeCount = 0;
+				c->mAttachmentID = ATTACHMENTID_NULL;
+				c->mDisappearCounter = disappearCounter;
+				return *c;
+			};
+
+			// Sun before rescue threshold (640 < 650): NOT collected
+			Coin& sunEarly = makeLandedCoin(COIN_SUN, 640);
+			sunEarly.UpdateFall();
+			CHECK(!sunEarly.mIsBeingCollected);
+
+			// Sun at rescue threshold (650 == 750 - 100): collected automatically
+			Coin& sunRescue = makeLandedCoin(COIN_SUN, 650);
+			sunRescue.UpdateFall();
+			CHECK(sunRescue.mIsBeingCollected);
+
+			// Small sun & large sun also rescued
+			Coin& smallSun = makeLandedCoin(COIN_SMALLSUN, 650);
+			smallSun.UpdateFall();
+			CHECK(smallSun.mIsBeingCollected);
+			Coin& largeSun = makeLandedCoin(COIN_LARGESUN, 650);
+			largeSun.UpdateFall();
+			CHECK(largeSun.mIsBeingCollected);
+
+			// Money coins (silver, gold, diamond) MUST NOT be rescued
+			for (CoinType mt : {COIN_SILVER, COIN_GOLD, COIN_DIAMOND})
+			{
+				Coin& money = makeLandedCoin(mt, 700);
+				money.UpdateFall();
+				CHECK(!money.mIsBeingCollected);
+			}
+
+			// Without Gold Sunflower (Silver trophy): sun at 650 NOT rescued
+			testApp.mAugmentTest.simSelfTrophy = 1;
+			Coin& sunSilver = makeLandedCoin(COIN_SUN, 650);
+			sunSilver.UpdateFall();
+			CHECK(!sunSilver.mIsBeingCollected);
+
+			f.board.mCoins.DataArrayFreeAll();
+		}
+		testApp.mEffectSystem->EffectSystemFreeAll();
+		localApp.reset();
+		std::puts("GoldSunflowerSunRescueTests passed");
+	}
+	{
+		// 2) SoloHexWarehouseTests: whitelist, pity 10/30, slots 2->5, charges 7/5/3 & cap 99,
+		//    salvage & 0-charge auto-unequip, duplicate/family conflict, atomic JSON & .bak recovery.
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path() /
+			("pvz-hex-warehouse-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		CHECK(fs::create_directories(dir));
+		const auto prevAppData = Sexy::GetAppDataFolder();
+		Sexy::SexyAppBase* prevSexy = Sexy::gSexyAppBase;
+		LawnApp* prevLawn = gLawnApp;
+		auto whApp = std::make_unique<LawnApp>();
+		Sexy::gSexyAppBase = whApp.get();
+		gLawnApp = whApp.get();
+		Sexy::SetAppDataFolder(Sexy::PathToU8(dir));
+
+		// Whitelist checks
+		for (const char* excluded : {
+			"score_root_recycle_silver", "score_root_recycle_gold",
+			"score_sun_compound", "score_rush_horn", "score_frugal_reroll",
+			"ice-shroom-glacial-epoch", "transmutation"
+		})
+		{
+			CHECK(!RelayHexWarehouse::IsSoloEligibleId(excluded));
+		}
+		CHECK(RelayHexWarehouse::IsSoloEligibleId("bottomless-pocket"));
+		CHECK(RelayHexWarehouse::IsSoloEligibleId("super-glove"));
+		CHECK(!RelayHexWarehouse::GetSoloGachaPool(RelayPerkQuality::Silver).empty());
+		CHECK(!RelayHexWarehouse::GetSoloGachaPool(RelayPerkQuality::Gold).empty());
+		CHECK(!RelayHexWarehouse::GetSoloGachaPool(RelayPerkQuality::Prismatic).empty());
+
+		const auto file1 = dir / "relay-hex-warehouse-1.json";
+		RelayHexWarehouseStore store;
+		store.Load(file1);
+		CHECK(store.IsWritable());
+		CHECK(store.UnlockedSlots() == 2);
+		CHECK(store.EnabledForPve());
+		CHECK(store.ModeScope() == "plant_pve");
+
+		PlayerInfo player;
+		player.mId = 1;
+		player.mCoins = 10000;
+
+		// Deterministic RNG always returning max-1 (Silver unless pity triggers; Gold on 10-pity)
+		auto worstRng = [](int bound) -> int { return bound > 0 ? bound - 1 : 0; };
+
+		// 10-draw: costs 1350 units ($13,500), hits 10-draw Gold+ hard pity on 10th pull
+		std::vector<RelayHexWarehouse::DrawOutcome> tenOut;
+		CHECK(store.DrawWithCoins(player, 10, tenOut, worstRng, 1000) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(tenOut.size() == 10);
+		CHECK(player.mCoins == 10000 - 1350);
+		int goldOrBetterCount = 0;
+		for (const auto& o : tenOut)
+		{
+			if (o.quality == RelayPerkQuality::Silver) CHECK(o.chargesAdded == 7);
+			if (o.quality == RelayPerkQuality::Gold) { CHECK(o.chargesAdded == 5); ++goldOrBetterCount; }
+			if (o.quality == RelayPerkQuality::Prismatic) { CHECK(o.chargesAdded == 3); ++goldOrBetterCount; }
+		}
+		CHECK(goldOrBetterCount >= 1);
+		CHECK(tenOut.back().wasPityGold);
+		CHECK(store.PityGold() == 0);
+		CHECK(store.PityPrismatic() == 10);
+
+		// Two more 10-draws -> 30th pull MUST trigger Prismatic hard pity and reset both counters
+		CHECK(store.DrawWithCoins(player, 10, tenOut, worstRng, 1010) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(store.PityPrismatic() == 20);
+		CHECK(store.DrawWithCoins(player, 10, tenOut, worstRng, 1020) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(tenOut.back().quality == RelayPerkQuality::Prismatic);
+		CHECK(tenOut.back().wasPityPrismatic);
+		CHECK(tenOut.back().chargesAdded == 3);
+		CHECK(store.PityPrismatic() == 0);
+		CHECK(store.PityGold() == 0);
+
+		// Sequential slot unlock 2 -> 3 -> 4 -> 5 (500 / 1500 / 3500 units)
+		CHECK(store.UnlockNextSlotWithCoins(player, 4, 1030) == RelayHexWarehouse::ActionResult::PrerequisiteLocked);
+		player.mCoins = 400;
+		CHECK(store.UnlockNextSlotWithCoins(player, 3, 1031) == RelayHexWarehouse::ActionResult::InsufficientCoins);
+		player.mCoins = 6000;
+		CHECK(store.UnlockNextSlotWithCoins(player, 3, 1032) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(store.UnlockedSlots() == 3 && player.mCoins == 5500);
+		CHECK(store.UnlockNextSlotWithCoins(player, 4, 1033) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(store.UnlockedSlots() == 4 && player.mCoins == 4000);
+		CHECK(store.UnlockNextSlotWithCoins(player, 5, 1034) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(store.UnlockedSlots() == 5 && player.mCoins == 500);
+
+		// Stack cap 99, duplicate equip rejection, family-element conflict rejection, salvage & auto-unequip
+		const auto file2 = dir / "relay-hex-warehouse-2.json";
+		RelayHexWarehouseStore s2;
+		s2.Load(file2);
+		CHECK(s2.GrantForTest("stats#silver", 60, 2000) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.GrantForTest("stats#silver", 60, 2001) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.RemainingCharges("stats#silver") == 99); // capped at 99
+		CHECK(s2.GrantForTest("family-pea-burn", 5, 2002) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.GrantForTest("family-pea-freeze", 5, 2003) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.GrantForTest("bottomless-pocket", 3, 2004) == RelayHexWarehouse::ActionResult::Ok);
+
+		CHECK(s2.Equip("family-pea-burn", 2005) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.Equip("family-pea-burn", 2006) == RelayHexWarehouse::ActionResult::AlreadyEquipped);
+		CHECK(s2.Equip("family-pea-freeze", 2007) == RelayHexWarehouse::ActionResult::FamilyElementConflict);
+		CHECK(s2.Equip("bottomless-pocket", 2008) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(s2.Equip("stats#silver", 2009) == RelayHexWarehouse::ActionResult::SlotsFull); // 2 slots default
+
+		// Salvage partial + full (0-charge auto-unequip)
+		int refund = 0;
+		const int coinsBefore = player.mCoins;
+		CHECK(s2.Salvage(player, "bottomless-pocket", 1, refund, 2010) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(refund == 70 && player.mCoins == coinsBefore + 70);
+		CHECK(s2.RemainingCharges("bottomless-pocket") == 2 && s2.IsEquipped("bottomless-pocket"));
+		CHECK(s2.Salvage(player, "bottomless-pocket", 2, refund, 2011) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(refund == 140 && s2.RemainingCharges("bottomless-pocket") == 0 && !s2.IsEquipped("bottomless-pocket"));
+
+		// Silver & Gold salvage prices (5 & 16 units/charge)
+		CHECK(s2.Salvage(player, "stats#silver", 4, refund, 2012) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(refund == 20);
+		CHECK(s2.Salvage(player, "family-pea-burn", 2, refund, 2013) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(refund == 32);
+
+		// Atomic reload & .bak recovery
+		RelayHexWarehouseStore reloaded;
+		reloaded.Load(file2);
+		CHECK(reloaded.IsWritable() && reloaded.RemainingCharges("stats#silver") == 95 && reloaded.IsEquipped("family-pea-burn"));
+		{
+			std::ofstream corrupt(file2, std::ios::binary | std::ios::trunc);
+			corrupt << "{corrupt json!!!";
+		}
+		RelayHexWarehouseStore recovered;
+		recovered.Load(file2);
+		CHECK(recovered.IsWritable() && recovered.RemainingCharges("stats#silver") == 95);
+
+		whApp.reset();
+		Sexy::SetAppDataFolder(prevAppData);
+		gLawnApp = prevLawn;
+		Sexy::gSexyAppBase = prevSexy;
+		std::error_code ec;
+		fs::remove_all(dir, ec);
+		std::puts("SoloHexWarehouseTests passed");
+	}
+	{
+		// 3) SoloHexBattleLifecycleTests: mode admission, durability deduction, SL snapshot 0 double-deduct,
+		//    Restart deduct, solo non-leak (Puff-shroom 0 sun, no purple escalation, SuperGlove shovel gate,
+		//    BottomlessPocket +1 slot, early store unlock vs vanilla 3-4 unlock).
+		namespace fs = std::filesystem;
+		const auto dir = fs::temp_directory_path() /
+			("pvz-hex-lifecycle-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		CHECK(fs::create_directories(dir));
+
+		// Mode admission matrix
+		CHECK(RelayHexWarehouse::IsModeEligible(GAMEMODE_ADVENTURE, false));
+		CHECK(RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_WAR_AND_PEAS, false));
+		CHECK(RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_LAST_STAND, false));
+		CHECK(RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_NEW_COLUMN, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_WALLNUT_BOWLING, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_SLOT_MACHINE, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_BEGHOULED, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_ZOMBIQUARIUM, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_CHALLENGE_WHACK_A_ZOMBIE, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_SCARY_POTTER_1, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_PUZZLE_I_ZOMBIE_1, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_SURVIVAL_NORMAL_STAGE_1, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_SURVIVAL_ENDLESS_STAGE_3, false));
+		CHECK(!RelayHexWarehouse::IsModeEligible(GAMEMODE_ADVENTURE, true)); // relay combat rules strictly isolated
+
+		// Durability deduction + toggle OFF + SL sidecar snapshot (0 double-deduct) + Restart deduct
+		RelayHexWarehouseStore st;
+		st.Load(dir / "warehouse.json");
+		CHECK(st.GrantForTest("stats#gold", 2, 3000) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(st.Equip("stats#gold", 3001) == RelayHexWarehouse::ActionResult::Ok);
+
+		CHECK(st.SetEnabledForPve(false, 3002) == RelayHexWarehouse::ActionResult::Ok);
+		std::vector<std::string> active;
+		CHECK(st.ConsumeForSoloBattle(active, 3003) && active.empty());
+		CHECK(st.RemainingCharges("stats#gold") == 2); // Toggle OFF: no deduction
+
+		CHECK(st.SetEnabledForPve(true, 3004) == RelayHexWarehouse::ActionResult::Ok);
+		CHECK(st.ConsumeForSoloBattle(active, 3005) && active.size() == 1 && active[0] == "stats#gold");
+		CHECK(st.RemainingCharges("stats#gold") == 1);
+
+		// SL save + reload restores snapshot without consuming again
+		const std::string fakeSave = Sexy::PathToU8(dir / "game1_0.dat");
+		CHECK(RelayHexWarehouse::SaveSoloBattleSnapshot(fakeSave, active));
+		std::vector<std::string> restored;
+		CHECK(RelayHexWarehouse::LoadSoloBattleSnapshot(fakeSave, restored));
+		CHECK(restored == active);
+		CHECK(st.RemainingCharges("stats#gold") == 1); // 0 double-deduction on SL reload!
+
+		// Restart consumes 1 more charge -> depletes to 0, slot remains equipped in exhausted state
+		CHECK(st.ConsumeForSoloBattle(active, 3006) && active.size() == 1);
+		CHECK(st.RemainingCharges("stats#gold") == 0);
+		CHECK(st.IsEquipped("stats#gold") && st.ActiveEquippedCount() == 0);
+		CHECK(st.ConsumeForSoloBattle(active, 3007) && active.empty()); // exhausted slot not activated
+
+		RelayHexWarehouse::DeleteSoloBattleSnapshot(fakeSave);
+		CHECK(!RelayHexWarehouse::LoadSoloBattleSnapshot(fakeSave, restored));
+
+		// Solo non-leak checks with warehouse hexes active
+		struct GlobalsGuard
+		{
+			Sexy::SexyAppBase* prevSexy;
+			LawnApp* prevLawn;
+			EffectSystem* prevFx;
+			Sexy::Image* prevSeedBank;
+			Sexy::Image* prevSeeds;
+			Sexy::Image* prevPresent;
+			~GlobalsGuard()
+			{
+				Sexy::IMAGE_SEEDBANK = prevSeedBank;
+				Sexy::IMAGE_SEEDS = prevSeeds;
+				Sexy::IMAGE_PRESENT = prevPresent;
+				gEffectSystem = prevFx;
+				gLawnApp = prevLawn;
+				Sexy::gSexyAppBase = prevSexy;
+			}
+		} guard{Sexy::gSexyAppBase, gLawnApp, gEffectSystem, Sexy::IMAGE_SEEDBANK, Sexy::IMAGE_SEEDS, Sexy::IMAGE_PRESENT};
+
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& testApp = *localApp;
+		Sexy::Image dummyImg{};
+		dummyImg.mWidth = 50;
+		dummyImg.mHeight = 70;
+		Sexy::gSexyAppBase = &testApp;
+		gLawnApp = &testApp;
+		Sexy::IMAGE_SEEDBANK = &dummyImg;
+		Sexy::IMAGE_SEEDS = &dummyImg;
+		Sexy::IMAGE_PRESENT = &dummyImg;
+		testApp.mEffectSystem = std::make_unique<EffectSystem>();
+		testApp.mEffectSystem->EffectSystemInitialize();
+
+		PlayerInfo soloPlayer;
+		soloPlayer.mId = 7;
+		soloPlayer.mLevel = 2; // Cleared 1-1, before 3-4 car key
+		soloPlayer.mCoins = 0;
+		testApp.mPlayerInfo = &soloPlayer;
+		testApp.mGameMode = GAMEMODE_ADVENTURE;
+
+		CHECK(testApp.CanShowStore());             // Early unlock after 1-1!
+		CHECK(!testApp.HasUnlockedVanillaStore()); // Vanilla 3-4 still locked!
+		soloPlayer.mLevel = 1;
+		CHECK(!testApp.CanShowStore());
+		soloPlayer.mCoins = 10;
+		CHECK(testApp.CanShowStore());             // Early unlock when coins > 0!
+		soloPlayer.mLevel = 25;
+		CHECK(testApp.HasUnlockedVanillaStore());  // Vanilla unlocked at 3-4!
+
+		testApp.ApplySoloWarehouseHexIds({"stats#gold", "super-glove", "bottomless-pocket"});
+		CHECK(!testApp.UsesRelayCombatRules());
+		CHECK(testApp.HasSoloActiveWarehouseHexes());
+		CHECK(testApp.HasActiveCombatPerks());
+		CHECK(Plant::GetCost(SEED_PUFFSHROOM, SEED_NONE) == 0);   // Solo Puff-shroom stays 0 sun!
+		CHECK(Plant::GetCost(SEED_GATLINGPEA, SEED_NONE) == 450); // Base cost, no multiplayer purple escalation!
+
+		{
+			CaptureFixture f(testApp);
+			testApp.mBoard = &f.board;
+			f.board.mLevel = 9; // Adventure 1-9 (eligible solo chooser level, not 1-10 conveyor belt)
+			f.board.mShowShovel = false;
+			CHECK(!f.board.HasSuperGlove()); // Hidden before 1-5 shovel unlock
+			f.board.mShowShovel = true;
+			CHECK(f.board.HasSuperGlove());  // Active once shovel is unlocked
+			CHECK(f.board.CanOfferBottomlessPocket());
+			CHECK(f.board.ActivateBottomlessPocket());
+			CHECK(f.board.GetNumSeedsInBank() == f.board.GetBaseNumSeedsInBank() + 1);
+		}
+
+		testApp.ApplySoloWarehouseHexIds({});
+		testApp.mPlayerInfo = nullptr;
+		testApp.mEffectSystem->EffectSystemFreeAll();
+		localApp.reset();
+
+		std::error_code ec;
+		fs::remove_all(dir, ec);
+		std::puts("SoloHexBattleLifecycleTests passed");
+	}
+	std::puts("RelaySync v2: 64 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }

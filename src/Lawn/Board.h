@@ -853,6 +853,9 @@ public:
 	int                             RelayPlantDamage(int theDamage, SeedType thePlant, double theIndependentMultiplier = 1.0, const Zombie* theTarget = nullptr, unsigned int theDamageFlags = 0U, int theExtraPercent = 0, int theStarLevelOverride = -1) const;
 	int                             RelayProjectileDamage(int theDamage, const Projectile* theProjectile, bool theDirectHit = true, const Zombie* theTarget = nullptr, bool theBlockedBySecondaryArmor = false, unsigned int theDamageFlags = 0U, int theExposureAndWeaknessOverride = -1, bool theIncludeFlowerPot = true);
 	static void                     ResolveRoomSunflowerTrophyBonus(const RelayClient::RoomInfo& theRoom, int& outSelfPct, int& outTeammatePct, int& outSelfTier);
+	static int                      ResolveSeatSunflowerTrophyTier(const RelayClient::RoomInfo& theRoom);
+	bool                            HasGoldSunflowerSunRescue() const;
+	void                            SpawnGoldSunRescueSparkle(float theCenterX, float theCenterY);
 	void                            GetSunflowerTrophyBonusBreakdown(int& outSelfPct, int& outTeammatePct, int& outSelfTier) const;
 	double                          SunflowerTrophyDamageMultiplier() const;
 	SeedType                        RelayProjectileSource(const Projectile* theProjectile) const;

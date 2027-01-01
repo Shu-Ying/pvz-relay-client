@@ -1809,7 +1809,7 @@ int Plant::RateAuraPercent(bool theIsAttack) const
 {
 	return ImitaterBoostPercent() + mLilyAuraRatePercent + mPumpkinAuraRatePercent + mBoard->PlanternRateAt(mPlantCol, mRow) +
 		(caffeineTimer > 0 ? CoffeeBeanStars::RatePercent : 0) +
-		(theIsAttack && mLilyCarrierAttackPercent > 0 && mApp->UsesRelayCombatRules() ? mLilyCarrierAttackPercent : 0) +
+		(theIsAttack && mLilyCarrierAttackPercent > 0 ? mLilyCarrierAttackPercent : 0) +
 		(theIsAttack ? mBoard->TapDanceAttackPercent(*this) : 0) +
 		RepeaterKillRatePercent() + CriticalRhythmSpeedPercent() +
 		(theIsAttack && mBonkSpeedTicks > 0 ? ActiveStarEffects().bonkSpeedPercent : 0);
@@ -1939,8 +1939,7 @@ void Plant::SetLilypadCarrierAttackPercent(int thePercent)
 		return;
 	const int anOldRate = mLilyCarrierAttackPercent;
 	mLilyCarrierAttackPercent = static_cast<uint8_t>(thePercent);
-	if (mApp->UsesRelayCombatRules())
-		RescaleRateTimers(anOldRate, thePercent, true);
+	RescaleRateTimers(anOldRate, thePercent, true);
 }
 
 void Plant::RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOnly)

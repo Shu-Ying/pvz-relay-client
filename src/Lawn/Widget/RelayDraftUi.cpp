@@ -3379,7 +3379,8 @@ void DrawSharedStatWings(
 	int mouseX,
 	int mouseY,
 	double timeSec,
-	const Box* collapsedDimArea)
+	const Box* collapsedDimArea,
+	bool hideZombieWing)
 {
 	if (!g)
 		return;
@@ -3390,24 +3391,30 @@ void DrawSharedStatWings(
 	if (wings.expanded)
 	{
 		DrawAllyStatWing(g, app, wings.leftWing, stats, preview, timeSec);
-		const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, stats, preview, mouseX, mouseY, timeSec);
-		if (tipState.hovered)
-			DrawZombieMechTooltip(g, app, tipState.anchor, stats);
+		if (!hideZombieWing)
+		{
+			const auto tipState = DrawZombieStatWing(g, app, wings.rightWing, stats, preview, mouseX, mouseY, timeSec);
+			if (tipState.hovered)
+				DrawZombieMechTooltip(g, app, tipState.anchor, stats);
+		}
 		return;
 	}
 
 	const std::string allyLabel = app.GetString("RELAY_DRAFT_STAT_ALLY_TITLE", "Ally Stats");
-	const std::string zombieLabel = app.GetString("RELAY_DRAFT_STAT_ZOMBIE_TITLE", "Zombie Stats");
 	DrawCollapsedStatToggle(g, wings.leftToggleBtn, allyLabel, false,
 		stats.mOpenCollapsedWing == 1,
 		wings.leftToggleHitBtn.Contains(mouseX, mouseY),
 		preview.allyChanged, timeSec);
-	DrawCollapsedStatToggle(g, wings.rightToggleBtn, zombieLabel, true,
-		stats.mOpenCollapsedWing == 2,
-		wings.rightToggleHitBtn.Contains(mouseX, mouseY),
-		preview.zombieChanged, timeSec);
+	if (!hideZombieWing)
+	{
+		const std::string zombieLabel = app.GetString("RELAY_DRAFT_STAT_ZOMBIE_TITLE", "Zombie Stats");
+		DrawCollapsedStatToggle(g, wings.rightToggleBtn, zombieLabel, true,
+			stats.mOpenCollapsedWing == 2,
+			wings.rightToggleHitBtn.Contains(mouseX, mouseY),
+			preview.zombieChanged, timeSec);
+	}
 
-	if (stats.mOpenCollapsedWing == 1 || stats.mOpenCollapsedWing == 2)
+	if (stats.mOpenCollapsedWing == 1 || (!hideZombieWing && stats.mOpenCollapsedWing == 2))
 	{
 		if (collapsedDimArea && !collapsedDimArea->Empty())
 		{

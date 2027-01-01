@@ -42,6 +42,7 @@
 #include "../System/Music.h"
 #include "../ToolTipWidget.h"
 #include "../System/SaveGame.h"
+#include "../System/RelayHexWarehouseStore.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
 #include "../System/ProfileMgr.h"
@@ -1476,7 +1477,9 @@ void GameSelector::KeyChar(char theChar)
 				mApp->mPlayerInfo->mChallengeRecords[i - 1] = 20;
 		SyncProfile(true);
 
-		mApp->EraseFile(GetSavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId));
+		const std::string aAdvSave = GetSavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId);
+		mApp->EraseFile(aAdvSave);
+		RelayHexWarehouse::DeleteSoloBattleSnapshot(aAdvSave);
 		mApp->EraseFile(GetLegacySavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId));
 	}
 
@@ -1564,7 +1567,9 @@ void GameSelector::ClickedAdventure()
 
 		mApp->mPlayerInfo->mLevel = 24;
 		mApp->mPlayerInfo->mFinishedAdventure = 0;
-		mApp->EraseFile(GetSavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId));
+		const std::string aAdvSave = GetSavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId);
+		mApp->EraseFile(aAdvSave);
+		RelayHexWarehouse::DeleteSoloBattleSnapshot(aAdvSave);
 		mApp->EraseFile(GetLegacySavedGameName(GameMode::GAMEMODE_ADVENTURE, mApp->mPlayerInfo->mId));
 	}
 

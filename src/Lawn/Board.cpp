@@ -17,6 +17,7 @@
 #include "System/PuppeteerVisuals.h"
 #include "System/PerfBenchP4.h"
 #include "System/RelaySyncEncoderV2.h"
+#include "System/RelayHexWarehouseStore.h"
 #include "System/ScoreModeRules.h"
 #include "System/SeedTrophyFrameStyle.h"
 #include "System/WeatherVfx.h"
@@ -1281,9 +1282,76 @@ void BoardInitForPlayer()
 	gShownMoreSunTutorial = false;
 }
 
+namespace
+{
+struct SunRescueSparkle
+{
+	float x = 0.0f;
+	float y = 0.0f;
+	int age = 0;
+	static constexpr int kMaxAge = 24;
+};
+
+std::unordered_map<const Board*, std::vector<SunRescueSparkle>>& GoldSunRescueSparkles()
+{
+	static std::unordered_map<const Board*, std::vector<SunRescueSparkle>> sMap;
+	return sMap;
+}
+
+void ClearGoldSunRescueSparkles(const Board* board)
+{
+	GoldSunRescueSparkles().erase(board);
+}
+
+void UpdateGoldSunRescueSparkles(const Board* board)
+{
+	auto& map = GoldSunRescueSparkles();
+	auto it = map.find(board);
+	if (it == map.end())
+		return;
+	auto& list = it->second;
+	for (auto& s : list)
+		++s.age;
+	std::erase_if(list, [](const SunRescueSparkle& s) { return s.age >= SunRescueSparkle::kMaxAge; });
+	if (list.empty())
+		map.erase(it);
+}
+
+void DrawGoldSunRescueSparkles(const Board* board, LawnApp* app, Graphics* g)
+{
+	if (!board || !app || !g || !app->mGLInterface)
+		return;
+	const auto& map = GoldSunRescueSparkles();
+	auto it = map.find(board);
+	if (it == map.end() || it->second.empty())
+		return;
+	const bool lowFx = app->mClientSettings.mReduceHighWaveEffects;
+	constexpr std::array<std::pair<float, float>, 4> kDirs = {{
+		{-1.0f, -0.8f}, {1.0f, -0.7f}, {-0.7f, 0.9f}, {0.8f, 0.8f}
+	}};
+	for (const auto& s : it->second)
+	{
+		const float u = std::clamp(static_cast<float>(s.age) / static_cast<float>(SunRescueSparkle::kMaxAge), 0.0f, 1.0f);
+		const int alpha = static_cast<int>(std::lround((1.0f - u) * 230.0f));
+		if (alpha <= 4)
+			continue;
+		if (lowFx)
+		{
+			RelayDraftUi::DrawStarSparkleAt(g, *app, s.x, s.y - u * 8.0f, 20.0f * (1.0f - 0.35f * u), alpha);
+			continue;
+		}
+		const float spread = 6.0f + u * 18.0f;
+		const float sizePx = 18.0f * (1.0f - 0.3f * u);
+		for (const auto& [dx, dy] : kDirs)
+			RelayDraftUi::DrawStarSparkleAt(g, *app, s.x + dx * spread, s.y + dy * spread - u * 5.0f, sizePx, alpha);
+	}
+}
+} // namespace
+
 void Board::DisposeBoard()
 {
 	gTestBossEffectiveDamage.erase(this);
+	ClearGoldSunRescueSparkles(this);
 	LawnWeatherHud::ClearOwner(this);
 	if (mApp->mRelay)
 		for (Zombie* z : mZombies)
@@ -1419,6 +1487,8 @@ void Board::TryToSaveGame()
 		MkDir(GetAppDataPath("userdata"));
 		mApp->mMusic->GameMusicPause(true);
 		LawnSaveGame(this, aFileName);
+		if (!mApp->UsesRelayCombatRules())
+			RelayHexWarehouse::SaveSoloBattleSnapshot(aFileName, mApp->SoloActiveWarehouseHexIds());
 		mApp->ClearUpdateBacklog();
 		SurvivalSaveScore();
 	}
@@ -1439,6 +1509,8 @@ bool Board::NeedSaveGame()
 void Board::SaveGame(const std::string& theFileName)
 {
 	LawnSaveGame(this, theFileName);
+	if (!mApp->UsesRelayCombatRules())
+		RelayHexWarehouse::SaveSoloBattleSnapshot(theFileName, mApp->SoloActiveWarehouseHexIds());
 }
 
 void Board::ResetFPSStats()
@@ -1457,6 +1529,26 @@ bool Board::LoadGame(const std::string& theFileName)
 	TombRaiserSideTable::ClearBoard(this);
 	if (!LawnLoadGame(this, theFileName))
 		return false;
+
+	if (!mApp->UsesRelayCombatRules())
+	{
+		std::vector<std::string> restoredHexIds;
+		if (mApp->IsSoloHexWarehouseEligibleForCurrentLevel() &&
+			RelayHexWarehouse::LoadSoloBattleSnapshot(theFileName, restoredHexIds) &&
+			!restoredHexIds.empty())
+		{
+			mApp->ApplySoloWarehouseHexIds(restoredHexIds);
+			if (mApp->GetRelayPerks().HasEffect(RelayPerkEffect::BottomlessPocket, SEED_NONE) &&
+				mSeedBank && mSeedBank->mNumPackets == GetBaseNumSeedsInBank() + 1)
+			{
+				mBonusSlotIndex = GetBaseNumSeedsInBank();
+			}
+		}
+		else
+		{
+			mApp->ApplySoloWarehouseHexIds({});
+		}
+	}
 
 	RefreshPlanternAuras();
 	RebuildPumpkinAuras(false);
@@ -2778,6 +2870,7 @@ static int ColumnOpeningSunBonus(const Board& board)
 void Board::InitLevel()
 {
 	gTestBossEffectiveDamage.erase(this);
+	ClearGoldSunRescueSparkles(this);
 	Weather::Reset(*this);
 	MeteorShowerSideTable::ClearBoard(this);
 	ZombieCcImmunitySideTable::ClearBoard(this);
@@ -3705,7 +3798,7 @@ void Board::DrawCoopLawnCursors(Graphics* g)
 
 void Board::SelectChosenPlant()
 {
-	if (!mApp->UsesRelayCombatRules() || mChosenSeedSlot >= 0 ||
+	if (mChosenSeedSlot >= 0 ||
 		!mApp->GetRelayPerks().HasEffect(RelayPerkEffect::ChosenOne, SEED_NONE))
 		return;
 
@@ -3843,7 +3936,7 @@ int Board::GetLilypadAuraRateAt(int theCol, int theRow) const
 
 int Board::LilypadCarrierAttackPercentAt(int theCol, int theRow) const
 {
-	const int aBonus = mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().LilyPadCarrierAttackPercent() : 0;
+	const int aBonus = mApp->GetRelayPerks().LilyPadCarrierAttackPercent();
 	return aBonus > 0 && FindLivingLilypadAt(theCol, theRow) ? aBonus : 0;
 }
 
@@ -4030,7 +4123,7 @@ void Board::RecordPlanternSecond()
 
 void Board::RefreshLilypadAurasAround(int theCol, int theRow)
 {
-	const int aCarrierAttackPercent = mApp->UsesRelayCombatRules() ? mApp->GetRelayPerks().LilyPadCarrierAttackPercent() : 0;
+	const int aCarrierAttackPercent = mApp->GetRelayPerks().LilyPadCarrierAttackPercent();
 	constexpr int kOffsets[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 	for (const auto& [aDx, aDy] : kOffsets)
 	{
@@ -4396,6 +4489,49 @@ void Board::DrawPotatoScorchFields(Graphics* g, std::span<const PotatoScorchFiel
 		const int aY = LawnEnvironment::GridDrawY(aField.mCol, aField.mRow, theHasPool, theHasRoof) + 40;
 		aScorchGraphics.DrawImageCel(IMAGE_CRATER_FADING, aX, aY, 0);
 	}
+}
+
+int Board::ResolveSeatSunflowerTrophyTier(const RelayClient::RoomInfo& theRoom)
+{
+	if (theRoom.self < 1 || theRoom.self > 4)
+		return 0;
+	for (const auto& member : theRoom.members)
+	{
+		if (member.seat != theRoom.self)
+			continue;
+		int tier = std::clamp<int>(member.sunflowerTrophy, 0, 2);
+		if (member.coopPartner && member.coopPartner->id != 0)
+			tier = std::max(tier, std::clamp<int>(member.coopPartner->sunflowerTrophy, 0, 2));
+		return tier;
+	}
+	return 0;
+}
+
+bool Board::HasGoldSunflowerSunRescue() const
+{
+	if (!mApp || !mApp->UsesRelayCombatRules())
+		return false;
+	if (mApp->mAugmentTestActive)
+		return std::clamp(mApp->mAugmentTest.simSelfTrophy, 0, 2) >= 2;
+	if (mApp->IsRelayRoomMatch() && mApp->mRelay)
+	{
+		const int seatTier = ResolveSeatSunflowerTrophyTier(mApp->mRelay->GetRoom());
+		if (seatTier >= 2)
+			return true;
+		if (mApp->IsLanAugmentTest())
+			return mApp->LocalSunflowerTrophyTier() >= 2;
+	}
+	return false;
+}
+
+void Board::SpawnGoldSunRescueSparkle(float theCenterX, float theCenterY)
+{
+	if (!mApp || !mApp->mGLInterface)
+		return;
+	auto& list = GoldSunRescueSparkles()[this];
+	if (list.size() >= 32)
+		list.erase(list.begin());
+	list.push_back({theCenterX, theCenterY, 0});
 }
 
 void Board::ResolveRoomSunflowerTrophyBonus(const RelayClient::RoomInfo& theRoom, int& outSelfPct, int& outTeammatePct, int& outSelfTier)
@@ -4806,7 +4942,7 @@ bool Board::RelayPeaChaos(SeedType thePlant) const
 
 bool Board::IsCobCannonCompressed() const
 {
-	return mApp->UsesRelayCombatRules() && mApp->GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON);
+	return mApp->GetRelayPerks().HasEffect(RelayPerkEffect::CobCannonCompression, SEED_COBCANNON);
 }
 
 void Board::StartLevel()
@@ -6355,7 +6491,7 @@ PlantingReason Board::CanPlantAt(int theGridX, int theGridY, SeedType theSeedTyp
 
 bool Board::HasSuperGlove() const
 {
-	return mShowShovel && mApp->UsesRelayCombatRules() &&
+	return mShowShovel &&
 		mApp->GetRelayPerks().HasEffect(RelayPerkEffect::SuperGlove, SEED_NONE);
 }
 
@@ -9042,6 +9178,8 @@ bool Board::HasBattleAugmentButton() const
 	if (mApp->mAugmentTestActive && mApp->mGameScene == SCENE_PLAYING &&
 		mTestRoom.finish == RelayClient::FinishKind::None && !mTestEnemyHexVoteOpen)
 		return true;
+	if (mApp->HasSoloActiveWarehouseHexes() && mApp->mGameScene == SCENE_PLAYING && !mLevelComplete)
+		return true;
 	return mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_PLAYING &&
 		mApp->mRelay->GetRoom().phase == 'P' &&
 		mApp->mRelay->GetRoom().finish == RelayClient::FinishKind::None && !mApp->IsLeavingRelayRoom();
@@ -10787,7 +10925,7 @@ void Board::SpawnZombieWave()
 	if (IsFlagWave(mCurrentWave))
 	{
 		mFlagRaiseCounter = FLAG_RAISE_TIME;
-		if (mApp->UsesRelayCombatRules() && !IsRelayScoreMode())
+		if (!IsRelayScoreMode())
 		{
 			const int supply = mApp->GetRelayPerks().ReserveFlagSun();
 			if (supply > 0)
@@ -13388,16 +13526,17 @@ void Board::UpdateAutoCollect()
 		return;
 
 	const bool aRelayMatch = mApp->UsesRelayCombatRules();
-	if (aRelayMatch && !mApp->GetRelayPerks().HasEffect(RelayPerkEffect::Hoarding, SEED_NONE))
+	const bool aHasHoarding = mApp->GetRelayPerks().HasEffect(RelayPerkEffect::Hoarding, SEED_NONE);
+	if (aRelayMatch && !aHasHoarding)
 		return;
 
 	for (Coin* aCoin : mCoins)
 	{
 		if (!aCoin->mDead && !aCoin->mIsBeingCollected && !aCoin->mVisualOnlyNoCredit &&
-			(aCoin->IsSun() || (aRelayMatch && aCoin->IsMoney())))
+			(aCoin->IsSun() || (aHasHoarding && aCoin->IsMoney())))
 		{
 			// Race Hoarding adds its bonus here; score mode applies its own bonus in CreditMoneyPickup.
-			if (aRelayMatch && aCoin->IsMoney() && !IsRelayScoreMode())
+			if (aHasHoarding && aCoin->IsMoney() && !IsRelayScoreMode())
 			{
 				const int aBonus = Coin::GetCoinValue(aCoin->mType) * RelayPerkNumber("hoarding", "moneyBonusPercent", 10, 0, 1000);
 				mHoardingCoinRemainder += aBonus;
@@ -13936,6 +14075,7 @@ void Board::UpdateGame()
 		(mTestEnemyHexVoteOpen || mTestRoom.finish != RelayClient::FinishKind::None)))
 		UpdateScoreModeCombat();
 	UpdateIce();
+	UpdateGoldSunRescueSparkles(this);
 	if (mIceTrapCounter > 0)
 	{
 		mIceTrapCounter--;
@@ -21403,6 +21543,7 @@ void Board::Draw(Graphics* g)
 		DrawCoopLawnCursors(aScene);
 		if (RelayLightningDarkAlpha() < 0)
 			DrawIceBlasts(aScene);
+		DrawGoldSunRescueSparkles(this, mApp, aScene);
 	}
 	if ((mApp->IsRelayRoomMatch() && mApp->mRelay->GetRoom().finish != RelayClient::FinishKind::None) ||
 		(mApp->mAugmentTestActive && mTestRoom.finish != RelayClient::FinishKind::None))
@@ -22924,7 +23065,8 @@ bool Board::HasConveyorBeltSeedBank() const
 
 bool Board::CanOfferBottomlessPocket()
 {
-	if (!mApp->UsesRelayCombatRules() || !ChooseSeedsOnCurrentLevel() ||
+	if ((!mApp->UsesRelayCombatRules() && !mApp->IsSoloHexWarehouseEligibleForCurrentLevel()) ||
+		!ChooseSeedsOnCurrentLevel() ||
 		mApp->IsScaryPotterLevel() || mApp->IsWhackAZombieLevel())
 		return false;
 	const int aBaseSlots = GetBaseNumSeedsInBank();

@@ -43,12 +43,15 @@
 #include "../../PvzpLib/PvzpDebug.h"
 #include "CoopHudView.h"
 #include "RelayDraftUi.h"
+#include "RelayHexCardUi.h"
 #include "RelayHexOverviewUi.h"
+#include "RelayHexWarehouseUi.h"
 #include "RelaySlateUi.h"
 #include "RelayTombUi.h"
 #include "../../GameConstants.h"
 #include "../System/PlayerInfo.h"
 #include "../System/RelayClient.h"
+#include "../System/RelayHexWarehouseStore.h"
 #include "../System/RelayKickVoteUi.h"
 #include "../System/Chat.h"
 #include "../System/BattleHud.h"
@@ -3056,7 +3059,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 			else
 				GetSeedPositionInChooser(aChosenSeed.mSeedType, aPosX, aPosY);
 			const bool aMagazine = aSeedState == SEED_IN_BANK &&
-				mApp->UsesRelayCombatRules() &&
+				mApp->HasActiveCombatPerks() &&
 				mBoard->mSeedBank->mSeedPackets[aChosenSeed.mSeedIndexInBank].MagazineCapacity() == 2;
 			DrawSeedPacket(&card, aPosX, aPosY, aChosenSeed.mSeedType, aChosenSeed.mImitaterType,
 				0, aGrayed ? 115 : 255, true, false, 0, -1, aMagazine, false, true,
@@ -3093,7 +3096,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 		}
 	}
 
-	if (mApp->UsesRelayCombatRules() && mBoard->mCutScene->mSeedChoosing)
+	if (mApp->HasActiveCombatPerks() && mBoard->mCutScene->mSeedChoosing)
 	{
 		const auto anEffectTick = static_cast<unsigned>(SDL_GetTicks() / 10);
 		const int aLockedSlot = mRelayLockedSeed != SEED_NONE ? mBoard->StageLockedSlot(aNumSeedsInBank) : -1;
@@ -3119,6 +3122,7 @@ void SeedChooserScreen::Draw(Graphics* g)
 	mViewLawnButton->Draw(g);
 	mAlmanacButton->Draw(g);
 	mStoreButton->Draw(g);
+	DrawSoloHexDock(g);
 	Graphics aBoardFrameG = Graphics(*g);
 	aBoardFrameG.mTransX -= mX;
 	aBoardFrameG.mTransY -= mY;
@@ -3278,6 +3282,7 @@ void SeedChooserScreen::UpdateCursor()
 	}
 
 	if (mMouseVisible && mChooseState != CHOOSE_VIEW_LAWN && ((aMouseSeedType != SEED_NONE && !SeedNotAllowedToPick(aMouseSeedType)) ||
+		IsMouseOverSoloHexDock(mLastMouseX - mX, mLastMouseY - mY) ||
 		mRandomButton->IsMouseOver() || mViewLawnButton->IsMouseOver() || mAlmanacButton->IsMouseOver() || mImitaterButton->IsMouseOver() ||
 		mStoreButton->IsMouseOver() || mMenuButton->IsMouseOver() || mStartButton->IsMouseOver()))
 		mApp->SetCursor(CURSOR_HAND);
@@ -3683,7 +3688,11 @@ void SeedChooserScreen::ButtonDepress(int theId)
 			mApp->KillBoard();
 			mApp->PreNewGame(GAMEMODE_TREE_OF_WISDOM, false);
 		}
-		else mApp->mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+		else
+		{
+			SyncSoloHexWarehouseLoadout();
+			mApp->mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+		}
 	}
 	else if (theId == SeedChooserScreen::SeedChooserScreen_Menu)
 	{
@@ -4243,6 +4252,10 @@ void SeedChooserScreen::MouseDown(int x, int y, int theClickCount)
 	{
 		CancelLawnView();
 	}
+	else if (theClickCount == 1 && HandleSoloHexDockMouseDown(x, y))
+	{
+		return;
+	}
 	else if (mRandomButton->IsMouseOver())
 	{
 		mApp->PlaySample(Sexy::SOUND_TAP);
@@ -4452,4 +4465,295 @@ void SeedChooserScreen::UpdateAfterPurchase()
 	}
 	EnableStartButton(mSeedsInBank == mBoard->mSeedBank->mNumPackets);
 	UpdateImitaterButton();
+}
+
+bool SeedChooserScreen::ShouldShowSoloHexDock() const
+{
+	return mApp && !mApp->IsRelayRoomMatch() && !mApp->UsesRelayCombatRules() &&
+		mChooseState == CHOOSE_NORMAL && mMouseVisible &&
+		mApp->IsSoloHexWarehouseEligibleForCurrentLevel();
+}
+
+SeedChooserScreen::SoloHexDockLayout SeedChooserScreen::ComputeSoloHexDockLayout() const
+{
+	SoloHexDockLayout l;
+	if (!ShouldShowSoloHexDock())
+		return l;
+
+	l.visible = true;
+	int leftClearX = 472;
+	if (mImitaterButton && !mImitaterButton->mBtnNoDraw)
+	{
+		const Rect im = ImitaterRect();
+		leftClearX = std::max(leftClearX, im.mX + im.mWidth + 8);
+	}
+	const int rightEdge = std::min(mWidth, BOARD_WIDTH) - 8;
+	const int bottomAnchorY =
+		((mStoreButton && !mStoreButton->mBtnNoDraw) ? mStoreButton->mY
+		: (mAlmanacButton && !mAlmanacButton->mBtnNoDraw) ? mAlmanacButton->mY : 572) - 8;
+	const int availW = rightEdge - leftClearX;
+	l.canExpand = (availW >= 228);
+
+	if (!l.canExpand || mSoloHexDockUserCollapsed)
+	{
+		l.collapsed = true;
+		const int w = std::clamp(availW, 132, 168);
+		const int h = 30;
+		l.dock = Rect(rightEdge - w, bottomAnchorY - h, w, h);
+		l.collapseBtn = l.dock;
+		return l;
+	}
+
+	l.collapsed = false;
+	const int dockW = std::min(256, availW);
+	const int dockH = 88;
+	l.dock = Rect(rightEdge - dockW, bottomAnchorY - dockH, dockW, dockH);
+
+	const int hdrY = l.dock.mY + 7;
+	const int hdrH = 22;
+	l.collapseBtn = Rect(l.dock.mX + l.dock.mWidth - 24, hdrY, 18, hdrH);
+	l.editBtn = Rect(l.collapseBtn.mX - 48, hdrY, 44, hdrH);
+	l.toggleBtn = Rect(l.editBtn.mX - 42, hdrY, 38, hdrH);
+
+	constexpr int padX = 8;
+	constexpr int gap = 4;
+	const int slotW = std::max(28, (l.dock.mWidth - padX * 2 - gap * 4) / 5);
+	const int slotH = 44;
+	const int slotY = l.dock.mY + 35;
+	for (int i = 0; i < 5; ++i)
+		l.slots[i] = Rect(l.dock.mX + padX + i * (slotW + gap), slotY, slotW, slotH);
+
+	return l;
+}
+
+void SeedChooserScreen::DrawSoloHexDock(Graphics* g)
+{
+	const SoloHexDockLayout l = ComputeSoloHexDockLayout();
+	if (!l.visible || !g || !mApp)
+		return;
+
+	if (mApp->mPlayerInfo)
+		RelayHexWarehouseStore::Global().EnsureLoadedForProfile(mApp->mPlayerInfo->mId);
+	const auto& store = RelayHexWarehouseStore::Global();
+	const int mx = mLastMouseX - mX;
+	const int my = mLastMouseY - mY;
+	const double timeSec = static_cast<double>(SDL_GetTicks()) * 0.001;
+	auto toBox = [](const Rect& r) { return RelayDraftUi::Box{r.mX, r.mY, r.mWidth, r.mHeight}; };
+
+	RelayHexCardUi::DrawHexDock9Slice(g, *mApp, toBox(l.dock));
+
+	if (l.collapsed)
+	{
+		char buf[64]{};
+		const std::string fmt = mApp->GetString("RELAY_HEX_DOCK_CAPSULE", "Hex (%d/%d) >");
+		std::snprintf(buf, sizeof(buf), fmt.c_str(), store.ActiveEquippedCount(), store.UnlockedSlots());
+		const bool hov = l.dock.Contains(mx, my);
+		const Sexy::Color tc = !store.EnabledForPve() ? Sexy::Color(152, 164, 182)
+			: hov ? Sexy::Color(255, 232, 142) : Sexy::Color(245, 215, 110);
+		RelaySlateUi::DrawTextClipped(g, buf, RelaySlateUi::HudFont(12), tc, toBox(l.dock), DS_ALIGN_CENTER);
+		return;
+	}
+
+	// Expanded header: title + ON/OFF toggle + Edit ("换装") + collapse chevron
+	const int titleW = std::max(40, l.toggleBtn.mX - (l.dock.mX + 8) - 4);
+	RelaySlateUi::DrawTextClipped(g,
+		mApp->GetString("RELAY_HEX_DOCK_TITLE", "Hex Loadout"),
+		RelaySlateUi::HudFont(12), Sexy::Color(245, 215, 110),
+		{l.dock.mX + 8, l.dock.mY + 7, titleW, 22}, DS_ALIGN_LEFT);
+
+	const bool on = store.EnabledForPve();
+	const bool togHov = l.toggleBtn.Contains(mx, my);
+	RelayDraftUi::DrawSlateBeveledBox(g, toBox(l.toggleBtn), 2,
+		on ? (togHov ? Sexy::Color(40, 82, 60, 245) : Sexy::Color(30, 62, 46, 238))
+			: (togHov ? Sexy::Color(60, 68, 86, 245) : Sexy::Color(44, 50, 64, 236)),
+		on ? Sexy::Color(108, 212, 142, 235) : Sexy::Color(112, 126, 148, 215), 1, false);
+	RelaySlateUi::DrawTextClipped(g,
+		on ? mApp->GetString("RELAY_HEX_DOCK_ON", "ON") : mApp->GetString("RELAY_HEX_DOCK_OFF", "OFF"),
+		RelaySlateUi::HudFont(10),
+		on ? Sexy::Color(208, 250, 218) : Sexy::Color(192, 202, 218),
+		toBox(l.toggleBtn), DS_ALIGN_CENTER);
+
+	const bool editHov = l.editBtn.Contains(mx, my);
+	RelayDraftUi::DrawSlateBeveledBox(g, toBox(l.editBtn), 2,
+		editHov ? RelaySlateUi::Colors::GoldBtnHover : RelaySlateUi::Colors::GoldBtnBg,
+		RelaySlateUi::Colors::GoldBtnBorder, 1, false);
+	RelaySlateUi::DrawTextClipped(g,
+		mApp->GetString("RELAY_HEX_DOCK_EDIT", "Edit"),
+		RelaySlateUi::HudFont(10), Sexy::Color(245, 215, 110),
+		toBox(l.editBtn), DS_ALIGN_CENTER);
+
+	const bool colHov = l.collapseBtn.Contains(mx, my);
+	RelayDraftUi::DrawSlateBeveledBox(g, toBox(l.collapseBtn), 2,
+		colHov ? Sexy::Color(52, 64, 84, 240) : Sexy::Color(30, 38, 52, 225),
+		Sexy::Color(98, 114, 142, 210), 1, false);
+	RelaySlateUi::DrawTextClipped(g, "-", RelaySlateUi::HudFont(12), Sexy::Color(214, 224, 238),
+		toBox(l.collapseBtn), DS_ALIGN_CENTER);
+
+	// 5 mini slots
+	const int unlocked = store.UnlockedSlots();
+	for (int i = 0; i < 5; ++i)
+	{
+		const RelayDraftUi::Box sb = toBox(l.slots[i]);
+		const bool hov = l.slots[i].Contains(mx, my);
+		if (i < static_cast<int>(store.EquippedIds().size()))
+		{
+			const std::string& id = store.EquippedIds()[static_cast<std::size_t>(i)];
+			const auto resolved = RelayHexWarehouse::ResolveItem(id);
+			const int charges = store.RemainingCharges(id);
+			const bool dim = (!on || charges <= 0);
+			RelayDraftUi::DrawSlateBeveledBox(g, sb, 2,
+				dim ? Sexy::Color(24, 28, 36, 220) : (hov ? Sexy::Color(44, 56, 74, 245) : Sexy::Color(32, 42, 58, 238)),
+				dim ? Sexy::Color(90, 98, 112, 185) : (hov ? Sexy::Color(245, 215, 110) : Sexy::Color(148, 168, 198, 225)),
+				1, false);
+
+			const RelayDraftUi::Box iconBox{sb.x + (sb.w - 30) / 2, sb.y + 3, 30, 30};
+			if (resolved.Valid() && !resolved.definition->plants.empty())
+				RelayHexCardUi::DrawPlantMiniIcon(g, iconBox, resolved.definition->plants[0]);
+			else
+				RelayHexCardUi::DrawTierIcon(g, *mApp, iconBox, static_cast<int>(resolved.quality), timeSec);
+
+			char cBuf[16]{};
+			std::snprintf(cBuf, sizeof(cBuf), "x%d", charges);
+			RelaySlateUi::DrawTextClipped(g, cBuf, RelaySlateUi::HudFont(9),
+				charges > 0 ? Sexy::Color(245, 215, 110) : Sexy::Color(224, 128, 128),
+				{sb.x, sb.Bottom() - 12, sb.w, 12}, DS_ALIGN_CENTER);
+		}
+		else if (i < unlocked)
+		{
+			RelayDraftUi::DrawSlateBeveledBox(g, sb, 2,
+				hov ? Sexy::Color(34, 42, 56, 235) : Sexy::Color(22, 28, 38, 222),
+				hov ? Sexy::Color(186, 168, 110, 220) : Sexy::Color(76, 92, 116, 200), 1, true);
+			RelaySlateUi::DrawTextClipped(g, "+", RelaySlateUi::HudFont(14), Sexy::Color(136, 152, 176), sb, DS_ALIGN_CENTER);
+		}
+		else
+		{
+			RelayDraftUi::DrawSlateBeveledBox(g, sb, 2, Sexy::Color(18, 22, 30, 215), Sexy::Color(62, 72, 88, 185), 1, true);
+			const int lockSz = std::min(22, sb.w - 8);
+			RelayHexCardUi::DrawLockIcon(g, *mApp,
+				{sb.x + (sb.w - lockSz) / 2, sb.y + (sb.h - lockSz) / 2, lockSz, lockSz}, 175);
+		}
+	}
+}
+
+bool SeedChooserScreen::IsMouseOverSoloHexDock(int x, int y) const
+{
+	const SoloHexDockLayout l = ComputeSoloHexDockLayout();
+	return l.visible && l.dock.Contains(x, y);
+}
+
+bool SeedChooserScreen::HandleSoloHexDockMouseDown(int x, int y)
+{
+	const SoloHexDockLayout l = ComputeSoloHexDockLayout();
+	if (!l.visible || !l.dock.Contains(x, y))
+		return false;
+
+	RemoveToolTip();
+	if (mApp && mApp->mPlayerInfo)
+		RelayHexWarehouseStore::Global().EnsureLoadedForProfile(mApp->mPlayerInfo->mId);
+
+	auto openWarehouse = [&]() {
+		if (!mApp)
+			return;
+		mApp->PlaySample(Sexy::SOUND_TAP);
+		auto* dlg = new RelayHexWarehouseDialog(mApp);
+		mApp->AddDialog(dlg->mId, dlg);
+		dlg->WaitForResult(true);
+		SyncSoloHexWarehouseLoadout();
+		mApp->mMusic->MakeSureMusicIsPlaying(MUSIC_TUNE_CHOOSE_YOUR_SEEDS);
+	};
+
+	if (l.collapsed)
+	{
+		if (l.canExpand)
+		{
+			mSoloHexDockUserCollapsed = false;
+			if (mApp) mApp->PlaySample(Sexy::SOUND_TAP);
+			MarkDirty();
+		}
+		else
+		{
+			openWarehouse();
+		}
+		return true;
+	}
+
+	if (l.collapseBtn.Contains(x, y))
+	{
+		mSoloHexDockUserCollapsed = true;
+		if (mApp) mApp->PlaySample(Sexy::SOUND_TAP);
+		MarkDirty();
+		return true;
+	}
+	if (l.toggleBtn.Contains(x, y))
+	{
+		auto& store = RelayHexWarehouseStore::Global();
+		store.SetEnabledForPve(!store.EnabledForPve());
+		if (mApp) mApp->PlaySample(Sexy::SOUND_TAP);
+		SyncSoloHexWarehouseLoadout();
+		return true;
+	}
+	if (l.editBtn.Contains(x, y))
+	{
+		openWarehouse();
+		return true;
+	}
+	for (int i = 0; i < 5; ++i)
+	{
+		if (l.slots[i].Contains(x, y))
+		{
+			openWarehouse();
+			return true;
+		}
+	}
+	return true;
+}
+
+void SeedChooserScreen::SyncSoloHexWarehouseLoadout()
+{
+	if (!mApp || !mBoard || mApp->IsRelayRoomMatch() || mApp->UsesRelayCombatRules())
+		return;
+
+	mApp->SyncSoloWarehousePreviewPerks();
+	const bool wantPocket = mApp->IsSoloHexWarehouseEligibleForCurrentLevel() &&
+		mApp->GetRelayPerks().HasEffect(RelayPerkEffect::BottomlessPocket, SEED_NONE) &&
+		mBoard->CanOfferBottomlessPocket();
+
+	if (wantPocket && mBoard->mBonusSlotIndex < 0)
+	{
+		if (mBoard->ActivateBottomlessPocket())
+		{
+			mBoard->mSeedBank->mNumPackets = mBoard->GetNumSeedsInBank();
+			mBoard->mSeedBank->UpdateWidth();
+		}
+	}
+	else if (!wantPocket && mBoard->mBonusSlotIndex >= 0)
+	{
+		for (int i = 0; i < NUM_SEEDS_IN_CHOOSER; ++i)
+			LandFlyingSeed(mChosenSeeds[i]);
+		const int baseSlots = mBoard->GetBaseNumSeedsInBank();
+		for (SeedType st = SEED_PEASHOOTER; st < NUM_SEEDS_IN_CHOOSER; st = static_cast<SeedType>(st + 1))
+		{
+			ChosenSeed& cs = mChosenSeeds[st];
+			if (cs.mSeedState == SEED_IN_BANK && cs.mSeedIndexInBank >= baseSlots)
+			{
+				cs.mSeedState = (st == SEED_IMITATER) ? SEED_PACKET_HIDDEN : SEED_IN_CHOOSER;
+				if (st == SEED_IMITATER)
+					cs.mImitaterType = SEED_NONE;
+				cs.mSeedIndexInBank = 0;
+				if (mSeedsInBank > 0)
+					--mSeedsInBank;
+			}
+		}
+		mBoard->mBonusSlotIndex = -1;
+		mBoard->mSeedBank->mNumPackets = mBoard->GetNumSeedsInBank();
+		mBoard->mSeedBank->UpdateWidth();
+	}
+
+	if (!mApp->IsRelayRoomMatch() && mApp->CanShowStore())
+	{
+		mStoreButton->mBtnNoDraw = false;
+		mStoreButton->mDisabled = false;
+	}
+	UpdateAfterPurchase();
+	MarkDirty();
 }

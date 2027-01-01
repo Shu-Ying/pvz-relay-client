@@ -61,6 +61,7 @@ public:
 	int                         mPreviousAmbientSpeechIndex;
 	StorePages                  mPage;
 	StoreItem                   mMouseOverItem;
+	StoreItem                   mLastHexBubbleItem = STORE_ITEM_INVALID;
 	int                         mHatchTimer;
 	bool                        mHatchOpen;
 	int                         mShakeX;
@@ -86,7 +87,14 @@ public:
 	bool                        IsComingSoon(StoreItem theStoreItem);
 	bool                        IsItemSoldOut(StoreItem theStoreItem);
 	bool                        IsItemUnavailable(StoreItem theStoreItem);
+	static bool      IsHexStoreItem(StoreItem theStoreItem);
 	static void      GetStorePosition(int theSpotIndex, int& thePosX, int& thePosY);
+	void             GetStorePositionForPage(StorePages thePage, int theSpotIndex, int& thePosX, int& thePosY) const;
+	Rect             GetStoreItemHitRect(int theSpotIndex) const;
+	int              CountShownPages();
+	int              ShownPageIndex(StorePages thePage);
+	void             OpenHexWarehouseDialog();
+	void             DrawHexPageExtras(Graphics* g);
 	void                        DrawItemIcon(Graphics* g, int theItemPosition, StoreItem theItemType, bool theIsForHighlight);
 	void                        DrawItem(Graphics* g, int theItemPosition, StoreItem theItemType);
 	void                        Draw(Graphics* g) override;

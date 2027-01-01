@@ -626,6 +626,20 @@ void Coin::UpdateFall()
 			{
 				if (!mIsRelayGiftCard || !mBoard->IsRelayScorePrep())
 					mDisappearCounter++;
+				if (IsSun() && !mDead && !mIsBeingCollected && mFadeCount == 0 && mHitGround && !mVisualOnlyNoCredit &&
+					mBoard && mApp && mApp->mGameScene == GameScenes::SCENE_PLAYING &&
+					!mBoard->mLevelComplete && !mBoard->HasLevelAwardDropped() &&
+					mBoard->HasGoldSunflowerSunRescue())
+				{
+					const int aRescueTick = std::max(0, GetDisappearTime() - 100);
+					if (mDisappearCounter >= aRescueTick)
+					{
+						mBoard->SpawnGoldSunRescueSparkle(mPosX + mWidth * 0.5f, mPosY + mHeight * 0.5f);
+						PlayCollectSound();
+						Collect();
+						return;
+					}
+				}
 				if (!mIsVaseDropCard && mDisappearCounter >= GetDisappearTime())
 				{
 					StartFade();

@@ -171,7 +171,26 @@ private:
 	void RefreshRelayOpeningOption(int theIndex);
 	void ReplaceRelayOpeningOption(int theIndex, bool theFreeReroll = false);
 
+	struct SoloHexDockLayout
+	{
+		bool visible = false;
+		bool collapsed = false;
+		bool canExpand = false;
+		Sexy::Rect dock;
+		Sexy::Rect toggleBtn;
+		Sexy::Rect editBtn;
+		Sexy::Rect collapseBtn;
+		Sexy::Rect slots[5];
+	};
+	bool mSoloHexDockUserCollapsed = false;
+	bool ShouldShowSoloHexDock() const;
+	SoloHexDockLayout ComputeSoloHexDockLayout() const;
+	void DrawSoloHexDock(Graphics* g);
+	bool HandleSoloHexDockMouseDown(int x, int y);
+	bool IsMouseOverSoloHexDock(int x, int y) const;
+
 public:
+	void SyncSoloHexWarehouseLoadout();
 	void ReportCloudLoadout();
 	bool HasSeedForChooser(SeedType theSeedType) const;
 

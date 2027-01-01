@@ -87,7 +87,8 @@ void DrawSharedStatWings(
 	int mouseX,
 	int mouseY,
 	double timeSec,
-	const Box* collapsedDimArea = nullptr);
+	const Box* collapsedDimArea = nullptr,
+	bool hideZombieWing = false);
 
 // Reusable beveled stone box & prismatic border primitives for Hex Overview cards.
 void DrawSlateBeveledBox(

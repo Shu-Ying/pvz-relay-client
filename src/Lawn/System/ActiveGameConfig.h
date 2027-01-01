@@ -256,6 +256,72 @@ inline int WeatherBloverThawSpeedMultiplier()
 {
 	return Int("weather_system.snow.blover_thaw_speed_multiplier", 2, 1, 10);
 }
+inline int SoloHexSingleDrawCostUnits()
+{
+	return Int("solo_hex_warehouse.singleDrawCostUnits", 150, 1, 100000);
+}
+inline int SoloHexTenDrawCostUnits()
+{
+	return Int("solo_hex_warehouse.tenDrawCostUnits", 1350, 1, 1000000);
+}
+inline int SoloHexWeightSilver()
+{
+	return Int("solo_hex_warehouse.weights.silver", 60, 0, 1000);
+}
+inline int SoloHexWeightGold()
+{
+	return Int("solo_hex_warehouse.weights.gold", 30, 0, 1000);
+}
+inline int SoloHexWeightPrismatic()
+{
+	return Int("solo_hex_warehouse.weights.prismatic", 10, 0, 1000);
+}
+inline int SoloHexPityGoldEvery()
+{
+	return Int("solo_hex_warehouse.pity.goldEvery", 10, 1, 1000);
+}
+inline int SoloHexPityPrismaticEvery()
+{
+	return Int("solo_hex_warehouse.pity.prismaticEvery", 30, 1, 1000);
+}
+inline int SoloHexDefaultSlots()
+{
+	return Int("solo_hex_warehouse.slots.defaultUnlocked", 2, 1, 5);
+}
+inline int SoloHexMaxSlots()
+{
+	return Int("solo_hex_warehouse.slots.maxSlots", 5, 2, 5);
+}
+inline int SoloHexSlotUnlockCostUnits(int targetSlot)
+{
+	if (targetSlot == 3)
+		return Int("solo_hex_warehouse.slots.unlockCostUnits.0", 500, 1, 1000000);
+	if (targetSlot == 4)
+		return Int("solo_hex_warehouse.slots.unlockCostUnits.1", 1500, 1, 1000000);
+	if (targetSlot == 5)
+		return Int("solo_hex_warehouse.slots.unlockCostUnits.2", 3500, 1, 1000000);
+	return 0;
+}
+inline int SoloHexChargesPerDraw(int tier)
+{
+	if (tier >= 3)
+		return Int("solo_hex_warehouse.chargesPerDraw.prismatic", 3, 1, 99);
+	if (tier == 2)
+		return Int("solo_hex_warehouse.chargesPerDraw.gold", 5, 1, 99);
+	return Int("solo_hex_warehouse.chargesPerDraw.silver", 7, 1, 99);
+}
+inline int SoloHexMaxStackCharges()
+{
+	return Int("solo_hex_warehouse.maxStackCharges", 99, 1, 999);
+}
+inline int SoloHexSalvageUnitsPerCharge(int tier)
+{
+	if (tier >= 3)
+		return Int("solo_hex_warehouse.salvageUnitsPerCharge.prismatic", 70, 1, 100000);
+	if (tier == 2)
+		return Int("solo_hex_warehouse.salvageUnitsPerCharge.gold", 16, 1, 100000);
+	return Int("solo_hex_warehouse.salvageUnitsPerCharge.silver", 5, 1, 100000);
+}
 bool DayWaterways(std::uint8_t (&cells)[5][9]);
 std::vector<std::string> BossMutatorHijackPool();
 }

@@ -43,7 +43,16 @@
 #include "graphics/ImageFont.h"
 #include "widget/WidgetManager.h"
 #include "AchievementsScreen.h"
+#include "RelayDraftUi.h"
+#include "RelayHexCardUi.h"
+#include "RelayHexGachaUi.h"
+#include "RelayHexWarehouseUi.h"
+#include "RelaySlateUi.h"
+#include "../System/ActiveGameConfig.h"
+#include "../System/RelayHexWarehouseStore.h"
+#include "graphics/GLImage.h"
 #include <algorithm>
+#include <cstdio>
 
 constexpr const int STORESCREEN_ITEMOFFSET_1_X = 422;
 constexpr const int STORESCREEN_ITEMOFFSET_1_Y = 206;
@@ -64,7 +73,9 @@ static StoreItem gStoreItemSpots[NUM_STORE_PAGES][MAX_PAGE_SPOTS] =
 	{ STORE_ITEM_POTTED_MARIGOLD_1, STORE_ITEM_POTTED_MARIGOLD_2,   STORE_ITEM_POTTED_MARIGOLD_3,   STORE_ITEM_GOLD_WATERINGCAN,
 	  STORE_ITEM_FERTILIZER,        STORE_ITEM_BUG_SPRAY,           STORE_ITEM_PHONOGRAPH,          STORE_ITEM_GARDENING_GLOVE },
 	{ STORE_ITEM_MUSHROOM_GARDEN,   STORE_ITEM_AQUARIUM_GARDEN,     STORE_ITEM_WHEEL_BARROW,        STORE_ITEM_STINKY_THE_SNAIL,
-	  STORE_ITEM_TREE_OF_WISDOM,    STORE_ITEM_TREE_FOOD,           STORE_ITEM_INVALID,             STORE_ITEM_INVALID }
+	  STORE_ITEM_TREE_OF_WISDOM,    STORE_ITEM_TREE_FOOD,           STORE_ITEM_INVALID,             STORE_ITEM_INVALID },
+	{ STORE_ITEM_HEX_SLOT_3,        STORE_ITEM_HEX_SLOT_4,          STORE_ITEM_HEX_SLOT_5,          STORE_ITEM_INVALID,
+	  STORE_ITEM_HEX_DRAW_1,        STORE_ITEM_HEX_DRAW_10,         STORE_ITEM_HEX_WAREHOUSE,       STORE_ITEM_INVALID }
 };
 
 StoreScreenOverlay::StoreScreenOverlay(StoreScreen* theParent)
@@ -146,7 +157,12 @@ StoreScreen::StoreScreen(LawnApp* theApp) : Dialog(nullptr, nullptr, DIALOG_STOR
 	mOverlayWidget = std::make_unique<StoreScreenOverlay>(this);
 	mOverlayWidget->Resize(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
 
-	if (!IsPageShown(STORE_PAGE_PLANT_UPGRADES))
+	if (mApp->mPlayerInfo)
+		RelayHexWarehouseStore::Global().EnsureLoadedForProfile(mApp->mPlayerInfo->mId);
+	if (!IsPageShown(mPage))
+		mPage = STORE_PAGE_HEX;
+
+	if (CountShownPages() <= 1)
 	{
 		mPrevButton->mDisabledImage = Sexy::IMAGE_STORE_PREVBUTTONDISABLED;
 		mPrevButton->SetDisabled(true);
@@ -206,8 +222,21 @@ bool StoreScreen::IsComingSoon(StoreItem theStoreItem)
 	return false;
 }
 
+bool StoreScreen::IsHexStoreItem(StoreItem theStoreItem)
+{
+	return theStoreItem >= STORE_ITEM_HEX_SLOT_3 && theStoreItem <= STORE_ITEM_HEX_WAREHOUSE;
+}
+
 bool StoreScreen::IsItemSoldOut(StoreItem theStoreItem)
 {
+	if (IsHexStoreItem(theStoreItem))
+	{
+		const int unlocked = RelayHexWarehouseStore::Global().UnlockedSlots();
+		if (theStoreItem == STORE_ITEM_HEX_SLOT_3) return unlocked >= 3;
+		if (theStoreItem == STORE_ITEM_HEX_SLOT_4) return unlocked >= 4;
+		if (theStoreItem == STORE_ITEM_HEX_SLOT_5) return unlocked >= 5;
+		return false;
+	}
 	PlayerInfo* aPlayer = mApp->mPlayerInfo;
 	if (theStoreItem == STORE_ITEM_INVALID)
 		return false;
@@ -228,6 +257,8 @@ bool StoreScreen::IsItemSoldOut(StoreItem theStoreItem)
 
 bool StoreScreen::IsItemUnavailable(StoreItem theStoreItem)
 {
+	if (IsHexStoreItem(theStoreItem))
+		return false;
 	if (mEasyBuyingCheat)
 		return false;
 
@@ -299,6 +330,88 @@ void StoreScreen::GetStorePosition(int theSpotIndex, int& thePosX, int& thePosY)
 	}
 }
 
+void StoreScreen::GetStorePositionForPage(StorePages thePage, int theSpotIndex, int& thePosX, int& thePosY) const
+{
+	if (thePage == STORE_PAGE_HEX)
+	{
+		if (theSpotIndex <= 3)
+		{
+			thePosX = 434 + 94 * theSpotIndex;
+			thePosY = 202;
+		}
+		else
+		{
+			thePosX = 390 + 96 * (theSpotIndex - 4);
+			thePosY = 306;
+		}
+		return;
+	}
+	GetStorePosition(theSpotIndex, thePosX, thePosY);
+}
+
+Rect StoreScreen::GetStoreItemHitRect(int theSpotIndex) const
+{
+	int aPosX = 0, aPosY = 0;
+	GetStorePositionForPage(mPage, theSpotIndex, aPosX, aPosY);
+	if (mPage == STORE_PAGE_HEX)
+		return Rect(aPosX, aPosY, 74, 88);
+	return Rect(aPosX, aPosY, 50, 87);
+}
+
+int StoreScreen::CountShownPages()
+{
+	int count = 0;
+	for (int p = STORE_PAGE_SLOT_UPGRADES; p < NUM_STORE_PAGES; ++p)
+	{
+		if (IsPageShown(static_cast<StorePages>(p)))
+			++count;
+	}
+	return count;
+}
+
+int StoreScreen::ShownPageIndex(StorePages thePage)
+{
+	int index = 0;
+	for (int p = STORE_PAGE_SLOT_UPGRADES; p < NUM_STORE_PAGES; ++p)
+	{
+		if (!IsPageShown(static_cast<StorePages>(p)))
+			continue;
+		++index;
+		if (static_cast<StorePages>(p) == thePage)
+			return index;
+	}
+	return 1;
+}
+
+void StoreScreen::OpenHexWarehouseDialog()
+{
+	if (!mApp || !mApp->mPlayerInfo)
+		return;
+	RelayHexWarehouseStore::Global().EnsureLoadedForProfile(mApp->mPlayerInfo->mId);
+	auto* dlg = new RelayHexWarehouseDialog(mApp);
+	mApp->AddDialog(dlg->mId, dlg);
+	mWaitForDialog = true;
+	dlg->WaitForResult(true);
+	mWaitForDialog = false;
+	if (mApp->mSeedChooserScreen)
+		mApp->mSeedChooserScreen->SyncSoloHexWarehouseLoadout();
+}
+
+void StoreScreen::DrawHexPageExtras(Graphics* g)
+{
+	if (!g || !mApp)
+		return;
+	const auto& store = RelayHexWarehouseStore::Global();
+	const int goldMax = ActiveGameConfig::SoloHexPityGoldEvery();
+	const int prisMax = ActiveGameConfig::SoloHexPityPrismaticEvery();
+	char buf[96]{};
+	const std::string fmt = mApp->GetString("RELAY_HEX_SHOP_PITY_BAR", "Gold Pity %d/%d  ·  Prismatic %d/%d");
+	std::snprintf(buf, sizeof(buf), fmt.c_str(), store.PityGold(), goldMax, store.PityPrismatic(), prisMax);
+	const RelayDraftUi::Box pill{366, 404, 218, 20};
+	RelayDraftUi::DrawSlateBeveledBox(g, pill, 3, Sexy::Color(22, 28, 40, 224), Sexy::Color(178, 152, 86, 210), 1, true);
+	RelaySlateUi::DrawTextClipped(g, buf, RelaySlateUi::HudFont(11), Sexy::Color(245, 215, 110), pill, DS_ALIGN_CENTER);
+}
+
 void StoreScreen::DrawItemIcon(Graphics* g, int theItemPosition, StoreItem theItemType, bool theIsForHighlight)
 {
 	if (theIsForHighlight)
@@ -309,7 +422,31 @@ void StoreScreen::DrawItemIcon(Graphics* g, int theItemPosition, StoreItem theIt
 	}
 
 	int aPosX, aPosY;
-	GetStorePosition(theItemPosition, aPosX, aPosY);
+	GetStorePositionForPage(mPage, theItemPosition, aPosX, aPosY);
+	if (IsHexStoreItem(theItemType))
+	{
+		RelayHexCardUi::TexId texId = RelayHexCardUi::TexId::ShopHexSlot;
+		if (theItemType == STORE_ITEM_HEX_DRAW_1)
+			texId = RelayHexCardUi::TexId::ShopHexPack1;
+		else if (theItemType == STORE_ITEM_HEX_DRAW_10)
+			texId = RelayHexCardUi::TexId::ShopHexPack10;
+		else if (theItemType == STORE_ITEM_HEX_WAREHOUSE)
+			texId = RelayHexCardUi::TexId::ShopHexWarehouse;
+
+		const Rect iconRect(aPosX + 4, aPosY + 2, 66, 66);
+		if (Sexy::GLImage* img = RelayHexCardUi::GetTexture(mApp, texId); img && img->mWidth > 0 && img->mHeight > 0)
+		{
+			g->DrawImage(img, iconRect, Rect(0, 0, img->mWidth, img->mHeight));
+		}
+		else if (!theIsForHighlight)
+		{
+			RelayDraftUi::DrawSlateBeveledBox(g, {iconRect.mX, iconRect.mY, iconRect.mWidth, iconRect.mHeight}, 4,
+				Sexy::Color(30, 40, 56, 236), Sexy::Color(210, 178, 92, 220), 1, false);
+		}
+		g->SetDrawMode(Graphics::DRAWMODE_NORMAL);
+		g->SetColorizeImages(false);
+		return;
+	}
 	if (theItemType == STORE_ITEM_PACKET_UPGRADE)
 	{
 		g->SetColor(Color(255, 255, 255, 32));
@@ -416,7 +553,76 @@ void StoreScreen::DrawItem(Graphics* g, int theItemPosition, StoreItem theItemTy
 	DrawItemIcon(g, theItemPosition, theItemType, false);
 
 	int aPosX, aPosY;
-	GetStorePosition(theItemPosition, aPosX, aPosY);
+	GetStorePositionForPage(mPage, theItemPosition, aPosX, aPosY);
+	if (IsHexStoreItem(theItemType))
+	{
+		const auto& store = RelayHexWarehouseStore::Global();
+		const bool soldOut = IsItemSoldOut(theItemType);
+		const int targetSlot = theItemType == STORE_ITEM_HEX_SLOT_3 ? 3
+			: theItemType == STORE_ITEM_HEX_SLOT_4 ? 4
+			: theItemType == STORE_ITEM_HEX_SLOT_5 ? 5 : 0;
+		const bool prereqLocked = targetSlot > 0 && targetSlot > store.UnlockedSlots() + 1;
+
+		// Top compact upright label pill (zh-CN-font)
+		std::string label;
+		if (targetSlot > 0)
+		{
+			char buf[48]{};
+			const std::string fmt = mApp->GetString("RELAY_HEX_SHOP_SLOT_LABEL", "Slot %d");
+			std::snprintf(buf, sizeof(buf), fmt.c_str(), targetSlot);
+			label = buf;
+		}
+		else if (theItemType == STORE_ITEM_HEX_DRAW_1)
+			label = mApp->GetString("RELAY_HEX_SHOP_PACK1_LABEL", "1x Draw");
+		else if (theItemType == STORE_ITEM_HEX_DRAW_10)
+			label = mApp->GetString("RELAY_HEX_SHOP_PACK10_LABEL", "10x Draw");
+		else if (theItemType == STORE_ITEM_HEX_WAREHOUSE)
+			label = mApp->GetString("RELAY_HEX_SHOP_WAREHOUSE_LABEL", "Warehouse");
+
+		const RelayDraftUi::Box lblBox{aPosX + 2, aPosY - 2, 70, 16};
+		RelayDraftUi::DrawSlateBeveledBox(g, lblBox, 2, Sexy::Color(18, 26, 38, 224), Sexy::Color(148, 130, 82, 210), 1, false);
+		RelaySlateUi::DrawTextClipped(g, label, RelaySlateUi::HudFont(10),
+			soldOut ? Sexy::Color(156, 166, 182) : Sexy::Color(245, 215, 110), lblBox, DS_ALIGN_CENTER);
+
+		// 10% OFF badge on 10x draw
+		if (theItemType == STORE_ITEM_HEX_DRAW_10)
+		{
+			const RelayDraftUi::Box discBox{aPosX + 42, aPosY + 15, 30, 15};
+			RelayDraftUi::DrawSlateBeveledBox(g, discBox, 2, Sexy::Color(156, 46, 36, 240), Sexy::Color(245, 215, 110, 235), 1, false);
+			RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_HEX_SHOP_DISCOUNT_TAG", "10% OFF"),
+				RelaySlateUi::HudFont(9), Sexy::Color(255, 244, 210), discBox, DS_ALIGN_CENTER);
+		}
+
+		// Prerequisite lock icon for slots 4/5 before prior slot unlocked
+		if (prereqLocked)
+		{
+			RelayHexCardUi::DrawLockIcon(g, *mApp, {aPosX + 46, aPosY + 42, 22, 22}, 225);
+		}
+
+		// Vanilla price tag with upright zh-CN-font text
+		g->DrawImage(Sexy::IMAGE_STORE_PRICETAG, aPosX + 9, aPosY + 68);
+		const std::string tagText = (theItemType == STORE_ITEM_HEX_WAREHOUSE)
+			? mApp->GetString("RELAY_HEX_SHOP_WAREHOUSE_TAG", "Open")
+			: LawnApp::GetMoneyString(GetItemCost(theItemType));
+		RelaySlateUi::DrawTextClipped(g, tagText, RelaySlateUi::HudFont(11), Color::Black,
+			{aPosX + 11, aPosY + 69, 52, 16}, DS_ALIGN_CENTER);
+
+		if (soldOut)
+		{
+			g->SetColor(Color(14, 18, 26, 145));
+			g->FillRect(aPosX + 4, aPosY + 14, 66, 54);
+			const RelayDraftUi::Box doneBox{aPosX + 8, aPosY + 32, 58, 20};
+			RelayDraftUi::DrawSlateBeveledBox(g, doneBox, 2, Sexy::Color(24, 34, 46, 236), Sexy::Color(142, 156, 178, 220), 1, false);
+			RelaySlateUi::DrawTextClipped(g, mApp->GetString("RELAY_HEX_SHOP_UNLOCKED", "Unlocked"),
+				RelaySlateUi::HudFont(11), Sexy::Color(214, 224, 238), doneBox, DS_ALIGN_CENTER);
+		}
+		else if (mMouseOverItem == theItemType)
+		{
+			DrawItemIcon(g, theItemPosition, theItemType, true);
+		}
+		return;
+	}
+
 	if (theItemType != STORE_ITEM_PVZ)
 	{
 		g->DrawImage(Sexy::IMAGE_STORE_PRICETAG, aPosX - 3, aPosY + 70);
@@ -502,6 +708,10 @@ void StoreScreen::Draw(Graphics* g)
 				DrawItem(g, i, aStoreItem);
 			}
 		}
+		if (mPage == STORE_PAGE_HEX)
+		{
+			DrawHexPageExtras(g);
+		}
 	}
 
 	g->DrawImage(Sexy::IMAGE_COINBANK, STORESCREEN_COINBANK_X, STORESCREEN_COINBANK_Y);
@@ -512,16 +722,9 @@ void StoreScreen::Draw(Graphics* g)
 
 	if (!mPrevButton->mDisabled)
 	{
-		int aNumPages = 0;
-		for (StorePages aPage = STORE_PAGE_SLOT_UPGRADES; aPage < NUM_STORE_PAGES; aPage = (StorePages)(aPage + 1))
-		{
-			if (IsPageShown(aPage))
-			{
-				aNumPages++;
-			}
-		}
-
-		std::string aPageString = PvzpReplaceNumberString(PvzpReplaceNumberString("[STORE_PAGE]", "{PAGE}", mPage + 1), "{NUM_PAGES}", aNumPages);
+		const int aNumPages = CountShownPages();
+		const int aShownIdx = ShownPageIndex(mPage);
+		std::string aPageString = PvzpReplaceNumberString(PvzpReplaceNumberString("[STORE_PAGE]", "{PAGE}", aShownIdx), "{NUM_PAGES}", aNumPages);
 		PvzpDrawString(g, aPageString, STORESCREEN_PAGESTRING_X, STORESCREEN_PAGESTRING_Y, Sexy::FONT_BRIANNETOD12, Color(80, 80, 80), DS_ALIGN_CENTER);
 	}
 }
@@ -555,11 +758,46 @@ void StoreScreen::UpdateMouse()
 		StoreItem aItemType = GetStoreItemType(aItemPos);
 		if (aItemType != STORE_ITEM_INVALID && !IsItemUnavailable(aItemType))
 		{
-			int aItemX, aItemY;
-			GetStorePosition(aItemPos, aItemX, aItemY);
-			if (Rect(aItemX, aItemY, 50, 87).Contains(aMouseX, aMouseY))
+			if (GetStoreItemHitRect(aItemPos).Contains(aMouseX, aMouseY))
 			{
 				mMouseOverItem = aItemType;
+				if (IsHexStoreItem(aItemType))
+				{
+					if (mLastHexBubbleItem != aItemType)
+					{
+						mLastHexBubbleItem = aItemType;
+						std::string msg;
+						switch (aItemType)
+						{
+						case STORE_ITEM_HEX_SLOT_3:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_SLOT3", "Unlock your 3rd solo Hex slot permanently!");
+							break;
+						case STORE_ITEM_HEX_SLOT_4:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_SLOT4", "Unlock your 4th solo Hex slot permanently!");
+							break;
+						case STORE_ITEM_HEX_SLOT_5:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_SLOT5", "Unlock your 5th and final solo Hex slot!");
+							break;
+						case STORE_ITEM_HEX_DRAW_1:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_PACK1", "Draw 1 random solo Hex! Silver 7 uses, Gold 5, Prismatic 3.");
+							break;
+						case STORE_ITEM_HEX_DRAW_10:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_PACK10", "10x Hex Draw at 10% off! Guaranteed Gold+ every 10 draws!");
+							break;
+						case STORE_ITEM_HEX_WAREHOUSE:
+						default:
+							msg = mApp->GetString("RELAY_HEX_SHOP_DAVE_WAREHOUSE", "Open your Hex Warehouse to equip, toggle, or salvage Hexes!");
+							break;
+						}
+						mApp->CrazyDaveTalkMessage(msg);
+						mBubbleClickToContinue = false;
+					}
+					mBubbleCountDown = 100;
+					if (!IsItemSoldOut(aItemType))
+						aShowFinger = true;
+					break;
+				}
+				mLastHexBubbleItem = STORE_ITEM_INVALID;
 				int aMessageIndex = -1;
 				switch (aItemType)
 				{
@@ -819,6 +1057,10 @@ bool StoreScreen::IsPageShown(StorePages thePage)
 {
 	// trial mode only shows the default page
 	if (mApp->IsTrialStageLocked()) return thePage == STORE_PAGE_SLOT_UPGRADES;
+	// solo Hex Warehouse page is always shown once the store is accessible
+	if (thePage == STORE_PAGE_HEX) return true;
+	// vanilla Dave pages remain strictly gated behind the original 3-4 car key unlock
+	if (!mEasyBuyingCheat && !mApp->HasUnlockedVanillaStore()) return false;
 	// finishing adventure unlocks all pages
 	if (mApp->HasFinishedAdventure()) return true;
 	// the plant upgrades page requires reaching adventure 5-2 (level 42)
@@ -838,6 +1080,7 @@ void StoreScreen::ButtonDepress(int theId)
 		mHatchTimer = 50;
 		mApp->PlaySample(Sexy::SOUND_HATCHBACK_CLOSE);
 		mBubbleCountDown = 0;
+		mLastHexBubbleItem = STORE_ITEM_INVALID;
 		mApp->CrazyDaveStopTalking();
 		EnableButtons(false);
 		do
@@ -847,7 +1090,7 @@ void StoreScreen::ButtonDepress(int theId)
 				mPage = (StorePages)(mPage - 1);
 				if (mPage < STORE_PAGE_SLOT_UPGRADES)
 				{
-					mPage = STORE_PAGE_ZEN2;
+					mPage = static_cast<StorePages>(NUM_STORE_PAGES - 1);
 				}
 			}
 			else
@@ -916,6 +1159,12 @@ int StoreScreen::GetItemCost(StoreItem theStoreItem)
 	case STORE_ITEM_TREE_OF_WISDOM:                     return 1000;
 	case STORE_ITEM_TREE_FOOD:                          return 250;
 	case STORE_ITEM_FIRSTAID:                           return 200;
+	case STORE_ITEM_HEX_SLOT_3:                         return ActiveGameConfig::SoloHexSlotUnlockCostUnits(3);
+	case STORE_ITEM_HEX_SLOT_4:                         return ActiveGameConfig::SoloHexSlotUnlockCostUnits(4);
+	case STORE_ITEM_HEX_SLOT_5:                         return ActiveGameConfig::SoloHexSlotUnlockCostUnits(5);
+	case STORE_ITEM_HEX_DRAW_1:                         return ActiveGameConfig::SoloHexSingleDrawCostUnits();
+	case STORE_ITEM_HEX_DRAW_10:                        return ActiveGameConfig::SoloHexTenDrawCostUnits();
+	case STORE_ITEM_HEX_WAREHOUSE:                      return 0;
 	default: PVZP_ASSERT(false);                              return 0;
 	}
 }
@@ -929,7 +1178,119 @@ void StoreScreen::PurchaseItem(StoreItem theStoreItem)
 {
 	mApp->SetCursor(CURSOR_POINTER);
 	mBubbleCountDown = 0;
+	mLastHexBubbleItem = STORE_ITEM_INVALID;
 	mApp->CrazyDaveStopTalking();
+	if (IsHexStoreItem(theStoreItem))
+	{
+		if (!mApp->mPlayerInfo)
+			return;
+		auto& store = RelayHexWarehouseStore::Global();
+		store.EnsureLoadedForProfile(mApp->mPlayerInfo->mId);
+
+		if (theStoreItem == STORE_ITEM_HEX_WAREHOUSE)
+		{
+			mApp->PlaySample(Sexy::SOUND_BUTTONCLICK);
+			OpenHexWarehouseDialog();
+			return;
+		}
+
+		if (theStoreItem == STORE_ITEM_HEX_SLOT_3 ||
+			theStoreItem == STORE_ITEM_HEX_SLOT_4 ||
+			theStoreItem == STORE_ITEM_HEX_SLOT_5)
+		{
+			const int targetSlot = theStoreItem == STORE_ITEM_HEX_SLOT_3 ? 3
+				: theStoreItem == STORE_ITEM_HEX_SLOT_4 ? 4 : 5;
+			if (targetSlot > store.UnlockedSlots() + 1)
+			{
+				mApp->PlaySample(Sexy::SOUND_BUZZER);
+				mApp->CrazyDaveTalkMessage(mApp->GetString("RELAY_HEX_WAREHOUSE_UNLOCK_ORDER", "Unlock the previous slot first."));
+				mBubbleCountDown = 260;
+				return;
+			}
+			if (!CanAffordItem(theStoreItem))
+			{
+				Dialog* aDialog = mApp->DoDialog(DIALOG_NOT_ENOUGH_MONEY, true,
+					mApp->GetString("NOT_ENOUGH_MONEY", "Not enough money"),
+					mApp->GetString("CANNOT_AFFORD_ITEM",
+						"You can't afford this item yet. Earn more coins by killing zombies!"),
+					"[DIALOG_BUTTON_OK]", BUTTONS_FOOTER);
+				mWaitForDialog = true;
+				aDialog->WaitForResult(true);
+				mWaitForDialog = false;
+				return;
+			}
+			LawnDialog* aConfirm = (LawnDialog*)mApp->DoDialog(
+				DIALOG_STORE_PURCHASE,
+				true,
+				mApp->GetString("BUY_ITEM_HEADER", "Buy this item?"),
+				mApp->GetString("BUY_ITEM", "Are you sure you want to buy this item?"),
+				"",
+				BUTTONS_YES_NO);
+			aConfirm->mLawnYesButton->SetLabel("[DIALOG_BUTTON_YES]");
+			aConfirm->mLawnNoButton->SetLabel("[DIALOG_BUTTON_NO]");
+			mWaitForDialog = true;
+			const int res = aConfirm->WaitForResult(true);
+			mWaitForDialog = false;
+			if (res == ID_OK)
+			{
+				if (store.UnlockNextSlotWithCoins(*mApp->mPlayerInfo, targetSlot) == RelayHexWarehouse::ActionResult::Ok)
+				{
+					mApp->PlaySample(Sexy::SOUND_PRIZE);
+					if (mApp->mSeedChooserScreen)
+						mApp->mSeedChooserScreen->SyncSoloHexWarehouseLoadout();
+				}
+				else
+				{
+					mApp->PlaySample(Sexy::SOUND_BUZZER);
+				}
+			}
+			return;
+		}
+
+		// Single draw or 10x draw
+		if (!CanAffordItem(theStoreItem))
+		{
+			Dialog* aDialog = mApp->DoDialog(DIALOG_NOT_ENOUGH_MONEY, true,
+				mApp->GetString("NOT_ENOUGH_MONEY", "Not enough money"),
+				mApp->GetString("CANNOT_AFFORD_ITEM",
+					"You can't afford this item yet. Earn more coins by killing zombies!"),
+				"[DIALOG_BUTTON_OK]", BUTTONS_FOOTER);
+			mWaitForDialog = true;
+			aDialog->WaitForResult(true);
+			mWaitForDialog = false;
+			return;
+		}
+		const int drawCount = (theStoreItem == STORE_ITEM_HEX_DRAW_10) ? 10 : 1;
+		std::vector<RelayHexWarehouse::DrawOutcome> outcomes;
+		const auto drawRes = store.DrawWithCoins(*mApp->mPlayerInfo, drawCount, outcomes);
+		if (drawRes != RelayHexWarehouse::ActionResult::Ok)
+		{
+			mApp->PlaySample(Sexy::SOUND_BUZZER);
+			return;
+		}
+		bool hasPrismatic = false;
+		for (const auto& o : outcomes)
+		{
+			if (o.quality == RelayPerkQuality::Prismatic)
+				hasPrismatic = true;
+		}
+		mApp->PlaySample(hasPrismatic ? Sexy::SOUND_PRIZE : Sexy::SOUND_CHIME);
+
+		auto* gachaDlg = new RelayHexGachaDialog(mApp, drawCount, std::move(outcomes));
+		mApp->AddDialog(gachaDlg->mId, gachaDlg);
+		mWaitForDialog = true;
+		const int gachaResult = gachaDlg->WaitForResult(true);
+		mWaitForDialog = false;
+		if (gachaResult == RelayHexGachaDialog::kResultOpenWarehouse)
+		{
+			OpenHexWarehouseDialog();
+		}
+		else if (mApp->mSeedChooserScreen)
+		{
+			mApp->mSeedChooserScreen->SyncSoloHexWarehouseLoadout();
+		}
+		return;
+	}
 	if (!CanAffordItem(theStoreItem))
 	{
 		// the localization key names for this dialog are wrong
@@ -1141,9 +1502,7 @@ void StoreScreen::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 	{
 		StoreItem aItemType = GetStoreItemType(aItemPos);
 		if (aItemType == STORE_ITEM_INVALID) continue;
-		int aItemX, aItemY;
-		GetStorePosition(aItemPos, aItemX, aItemY);
-		if (Rect(aItemX, aItemY, 50, 87).Contains(x, y))
+		if (GetStoreItemHitRect(aItemPos).Contains(x, y))
 		{
 			if (IsFullVersionOnly(aItemType))
 			{
@@ -1167,7 +1526,7 @@ void StoreScreen::MouseDown(int x, int y, [[maybe_unused]] int theClickCount)
 
 void StoreScreen::EnableButtons(bool theEnable)
 {
-	if (mEasyBuyingCheat || IsPageShown(STORE_PAGE_PLANT_UPGRADES) || !theEnable)
+	if (mEasyBuyingCheat || CountShownPages() > 1 || !theEnable)
 	{
 		mNextButton->mMouseVisible = theEnable;
 		mNextButton->SetDisabled(!theEnable);
@@ -1182,6 +1541,8 @@ void StoreScreen::SetupForIntro(int theDialogIndex)
 {
 	mStartDialog = theDialogIndex;
 	mHatchOpen = false;
+	if (IsPageShown(STORE_PAGE_SLOT_UPGRADES))
+		mPage = STORE_PAGE_SLOT_UPGRADES;
 	mBackButton->mLabel = PvzpStringTranslate("[STORE_NEXT_LEVEL_BUTTON]");
 	EnableButtons(false);
 }
