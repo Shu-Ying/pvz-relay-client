@@ -486,7 +486,6 @@ public:
 	bool							UpdateApp() override;
 	bool					IsAdventureMode();
 	bool					IsSoloAdventure() { return IsAdventureMode() && !UsesRelayCombatRules(); }
-	bool					IsSoloAdventurePuffShroom(SeedType seed) { return seed == SEED_PUFFSHROOM && IsSoloAdventure(); }
 	bool					IsSurvivalMode();
 	bool							IsContinuousChallenge();
 	bool					IsArtChallenge();

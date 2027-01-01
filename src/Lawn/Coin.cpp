@@ -155,7 +155,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 
 	if (mApp->IsStormyNightLevel())
 	{
-		mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_ABOVE_UI, 0, 0);
+		mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0, 1);
 	}
 
 	if (mType == CoinType::COIN_FINAL_SEED_PACKET)
@@ -222,7 +222,7 @@ void Coin::CoinInitialize(int theX, int theY, CoinType theCoinType, CoinMotion t
 	{
 		mWidth = IMAGE_SEEDS->GetCelWidth();
 		mHeight = IMAGE_SEEDS->GetCelHeight();
-		mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_FOG, 0, 2);
+		mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0, 1);
 	}
 	else if (mType == CoinType::COIN_PRESENT_PLANT || mType == CoinType::COIN_AWARD_PRESENT)
 	{
@@ -1429,7 +1429,7 @@ void Coin::Collect()
 
 		if (mBoard->StageHasFog())
 		{
-			mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_ABOVE_UI, 0, 2);
+			mRenderOrder = Board::MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0, 2);
 		}
 	}
 

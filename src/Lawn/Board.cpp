@@ -14899,22 +14899,16 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		}
 	}
 	{
-		const bool aRelayCoinOrder = mApp->UsesRelayCombatRules();
 		for (Coin* aCoin : mCoins)
 		{
 			if (aCoin->mDead)
 				continue;
 			AddGameObjectRenderItemCoin(aRenderList, RenderObjectType::RENDER_ITEM_COIN, aCoin);
-			if (aRelayCoinOrder)
-			{
-				// In relay/sandbox combat, keep all Coin entities (sun, money, dropped cards,
-				// presents, chocolate, etc.) strictly above DrawFog (500000) and Storm (500003) /
-				// Lightning darkness, and strictly below TOP_UI (700000) and modal overlays.
-				aRenderList.back().mZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0,
-					aCoin->mIsBeingCollected ? 2 : 1);
-			}
-			else if (aCoin->IsSun() && !aCoin->mIsBeingCollected)
-				aRenderList.back().mZPos = MakeRenderOrder(RENDER_LAYER_TOP, 0, -4);
+			// Keep all Coin entities (sun, money, dropped cards, presents, chocolate, etc.)
+			// strictly above DrawFog (500000) and Storm (500003) / Lightning darkness,
+			// and strictly below TOP_UI (700000), held cursor, and modal overlays.
+			aRenderList.back().mZPos = MakeRenderOrder(RenderLayer::RENDER_LAYER_COIN_BANK, 0,
+				aCoin->mIsBeingCollected ? 2 : 1);
 		}
 	}
 	{
@@ -15135,15 +15129,12 @@ void Board::DrawGameObjects(Graphics* g, Graphics* theHud, bool thePanoramic)
 		std::sort(aRenderList.begin(), aRenderList.end(), RenderItemSortFunc);
 	}
 	auto aLightningOverlay = aRenderList.end();
-	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)))
+	if (aDarkAlpha >= 0 || aSnow || StageHasFog() || Weather::Wet(Weather::Current(*this)) ||
+		mApp->IsStormyNightLevel() || mApp->mGameMode == GameMode::GAMEMODE_CHALLENGE_RAINING_SEEDS)
 	{
 		PVZ_PERF_SCOPE(aPerfPart, curFrame.renderSortNs);
-		const bool aRelayCoinOrder = mApp->UsesRelayCombatRules();
-		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [aRelayCoinOrder](const RenderItem& item) {
-			const bool isUncollectedSun = !aRelayCoinOrder &&
-				item.mRenderObjectType == RenderObjectType::RENDER_ITEM_COIN &&
-				item.mCoin && item.mCoin->IsSun() && !item.mCoin->mIsBeingCollected;
-			return IsRenderItemBeforeLightningOverlay(item.mRenderObjectType, isUncollectedSun);
+		aLightningOverlay = std::stable_partition(aRenderList.begin(), aRenderList.end(), [](const RenderItem& item) {
+			return IsRenderItemBeforeLightningOverlay(item.mRenderObjectType, false);
 		});
 	}
 #if PVZ_PERF_PROBE
@@ -23427,7 +23418,7 @@ void Board::SquishPlantsInTiles(const Rect& theTiles, Zombie* theAttacker)
 unsigned int Board::SeedNotRecommendedForLevel(SeedType theSeedType)
 {
 	unsigned int aNotRec = 0;
-	if (Plant::IsNocturnal(theSeedType) && !StageIsNight() && !mApp->IsSoloAdventurePuffShroom(theSeedType))
+	if (Plant::IsNocturnal(theSeedType) && !StageIsNight())
 	{
 		SetBit(aNotRec, NotRecommend::NOT_RECOMMENDED_NOCTURNAL, true);
 	}
@@ -23824,7 +23815,7 @@ void Board::UpdateGridItems()
 
 bool Board::PlantingRequirementsMet(SeedType theSeedType)
 {
-	if (mApp->IsRelayRoomMatch() && Plant::IsUpgrade(theSeedType))
+	if (mApp->UsesRelayCombatRules() && Plant::IsUpgrade(theSeedType))
 		return true;
 	switch (theSeedType)
 	{

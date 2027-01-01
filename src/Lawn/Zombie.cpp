@@ -13687,6 +13687,8 @@ bool Zombie::CanReceiveMushroomDamage(bool theCanFreezeJack)
 
 int Zombie::IceShroomFreezeDuration()
 {
+	if (mZombieType == ZombieType::ZOMBIE_BOSS && (!mBoard || !mBoard->IsRelayZombossStage()))
+		return 400;
 	const bool aSlowed = IsMovingAtChilledSpeed() || kelpSlowTimer > 0 || spikeSlowTimer > 0 || mElement.mistSlowTicks > 0;
 	return ActiveGameConfig::Int(aSlowed ? "ice_shroom.chilled_freeze_ticks" : "ice_shroom.freeze_ticks",
 		aSlowed ? 300 : 450, 1, ZombieElementComponent::MaxIceShroomFreezeDuration);

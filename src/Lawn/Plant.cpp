@@ -72,7 +72,7 @@ constinit const std::array<PlantDefinition, NUM_SEED_TYPES> gPlantDefs = [] {
 	{ .mSeedType = SeedType::SEED_SNOWPEA,           .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_SNOWPEA,       .mPacketIndex = 4,  .mSeedCost = 175, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "SNOW_PEA" },
 	{ .mSeedType = SeedType::SEED_CHOMPER,           .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_CHOMPER,       .mPacketIndex = 31, .mSeedCost = 150, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "CHOMPER" },
 	{ .mSeedType = SeedType::SEED_REPEATER,          .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_REPEATER,      .mPacketIndex = 5,  .mSeedCost = 200, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "REPEATER" },
-	{ .mSeedType = SeedType::SEED_PUFFSHROOM,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_PUFFSHROOM,    .mPacketIndex = 6,  .mSeedCost = 25,  .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "PUFF_SHROOM" },
+	{ .mSeedType = SeedType::SEED_PUFFSHROOM,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_PUFFSHROOM,    .mPacketIndex = 6,  .mSeedCost = 0,   .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "PUFF_SHROOM" },
 	{ .mSeedType = SeedType::SEED_SUNSHROOM,         .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_SUNSHROOM,     .mPacketIndex = 7,  .mSeedCost = 25,  .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 2800, .mPlantName = "SUN_SHROOM" },
 	{ .mSeedType = SeedType::SEED_FUMESHROOM,        .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_FUMESHROOM,    .mPacketIndex = 9,  .mSeedCost = 100, .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_SHOOTER, .mLaunchRate = 150,  .mPlantName = "FUME_SHROOM" },
 	{ .mSeedType = SeedType::SEED_GRAVEBUSTER,       .mPlantImage = nullptr, .mReanimationType = ReanimationType::REANIM_GRAVE_BUSTER,  .mPacketIndex = 40, .mSeedCost = 75,  .mRefreshTime = 750,    .mSubClass = PlantSubClass::SUBCLASS_NORMAL,  .mLaunchRate = 0,    .mPlantName = "GRAVE_BUSTER" },
@@ -368,8 +368,7 @@ void Plant::PlantInitialize(int theGridX, int theGridY, SeedType theSeedType, Se
 		mBlinkCountdown = 400 + Sexy::Rand(400);
 	}
 
-	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->UsesRelayCombatRules() &&
-		!mApp->IsSoloAdventurePuffShroom(mSeedType))
+	if (IsNocturnal(mSeedType) && mBoard && !mBoard->StageIsNight() && !mApp->UsesRelayCombatRules())
 		SetSleeping(true);
 
 	if (mLaunchRate > 0)
@@ -1302,11 +1301,11 @@ bool Plant::FindTargetAndFire(int theRow, PlantWeapon thePlantWeapon)
 	else if (mSeedType != SEED_GATLINGPEA && mSeedType != SEED_GLOOMSHROOM && mSeedType != SEED_CATTAIL)
 		Fire(aZombie, theRow, thePlantWeapon);
 
-	if (aWindupReanim && mShootingCounter > 1 && mApp && mApp->UsesRelayCombatRules())
+	if (aWindupReanim && mShootingCounter > 1)
 	{
 		const int aOrigWindup = mShootingCounter;
 		int aBurstCap = 0;
-		const bool aStaggeredVolley = mSeedType == SeedType::SEED_REPEATER &&
+		const bool aStaggeredVolley = mSeedType == SeedType::SEED_REPEATER && mApp &&
 			mApp->GetRelayPerks().HasEffect(RelayPerkEffect::RepeaterStaggeredVolley, mSeedType);
 		if (mSeedType == SeedType::SEED_REPEATER && !aStaggeredVolley &&
 			mBurstShotsRemaining > 0 && mBurstSubInterval > 0)
@@ -1977,7 +1976,7 @@ void Plant::RescaleRateTimers(int theOldBonus, int theNewBonus, bool theAttackOn
 			mLaunchCounter = std::max(mLaunchCounter, mShootingCounter + mBurstShotsRemaining * mBurstSubInterval);
 		else if (mBurstShotsRemaining > 0)
 			mLaunchCounter = std::max(mLaunchCounter, mBurstSubCountdown + (mBurstShotsRemaining - 1) * mBurstSubInterval + 1);
-		else if (mApp && mApp->UsesRelayCombatRules() && !aProducesResources &&
+		else if (mApp && !aProducesResources &&
 			mSubclass == PlantSubClass::SUBCLASS_SHOOTER && mShootingCounter > 1 &&
 			mSeedType != SeedType::SEED_GATLINGPEA && mSeedType != SeedType::SEED_GLOOMSHROOM &&
 			mSeedType != SeedType::SEED_CATTAIL && mSeedType != SEED_PRIMAL_PEASHOOTER)
@@ -9226,8 +9225,8 @@ int Plant::GetBaseCost(SeedType theSeedType, SeedType theImitaterType)
 	default:
 	{
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
-		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
-			return 0;
+		if (aPlant == SEED_PUFFSHROOM)
+			return gLawnApp && gLawnApp->UsesRelayCombatRules() ? 25 : 0;
 		return aPlant == SEED_SOLAR_SAGE ? ActiveGameConfig::Int("solar_sage.sunCost", 75, 0, 9999) : aPlant == SEED_SNAPDRAGON ?
 			ActiveGameConfig::SnapdragonSunCost() : aPlant == SEED_LIGHTNING_REED ?
 			ActiveGameConfig::Int("lightning_reed.cost", 125, 0, 9999) : aPlant == SEED_BONKCHOY ?
@@ -9276,7 +9275,7 @@ int Plant::GetCost(SeedType theSeedType, SeedType theImitaterType)
 	default:
 	{
 		const SeedType aPlant = theSeedType == SEED_IMITATER && theImitaterType != SEED_NONE ? theImitaterType : theSeedType;
-		if (gLawnApp->mBoard && gLawnApp->IsSoloAdventurePuffShroom(aPlant))
+		if (aPlant == SEED_PUFFSHROOM && (!gLawnApp || !gLawnApp->UsesRelayCombatRules()))
 			return 0;
 		return gLawnApp->GetRelayPerks().SeedCost(aBaseCost, aPlant);
 	}
@@ -9381,7 +9380,8 @@ int Plant::GetRefreshTime(SeedType theSeedType, SeedType theImitaterType)
 
 bool Plant::IsNocturnal(SeedType theSeedtype)
 {
-	return theSeedtype == SeedType::SEED_PUFFSHROOM;
+	(void)theSeedtype;
+	return false;
 }
 
 bool Plant::IsFungus(SeedType theSeedtype)

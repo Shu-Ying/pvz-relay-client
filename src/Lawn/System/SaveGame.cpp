@@ -4094,7 +4094,7 @@ static void FixBoardAfterLoad(Board* theBoard)
 			}
 			if (aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_MARIGOLD || aPlant->mSeedType == SEED_TWINSUNFLOWER)
 				aPlant->mLaunchRate = GetPlantDefinition(aPlant->mSeedType).mLaunchRate;
-			if (aPlant->mIsAsleep && (theBoard->mApp->IsSoloAdventurePuffShroom(aPlant->mSeedType) ||
+			if (aPlant->mIsAsleep && (aPlant->mSeedType == SEED_PUFFSHROOM ||
 				aPlant->mSeedType == SEED_SUNSHROOM || aPlant->mSeedType == SEED_SEASHROOM ||
 				aPlant->mSeedType == SEED_MAGNETSHROOM || aPlant->mSeedType == SEED_GLOOMSHROOM ||
 				aPlant->mSeedType == SEED_ICESHROOM || aPlant->mSeedType == SEED_DOOMSHROOM))
