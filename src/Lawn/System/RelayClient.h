@@ -520,6 +520,8 @@ public:
 	const std::vector<PlantStatusView::PlantEntry>& SyncV2CoopPlantStatuses() const;
 	bool IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) const;
 	uint32_t SyncV2CoopBoardTick() const;
+	PlantingReason CheckCoopLocalPlanting(int col, int row, SeedType seed,
+		const std::optional<std::vector<RelayPerkState::HeldPerk>>& heldAugments = std::nullopt) const;
 	uint64_t SpectatorDisplayMember() const;
 	std::string_view SpectatorDisplayName() const;
 	std::span<const Teammate> Teammates() const;
@@ -555,6 +557,7 @@ public:
 	static bool RunCoopSpectateGiftSelfTest(LawnApp& app, Board& board, std::string& outError,
 		bool (*exchangeGift)(std::string_view, std::string&, std::string&));
 	static bool RunCoopWeatherHudSelfTest(LawnApp& app, std::string& outError);
+	static bool RunQuickSunAvatarAndCoopPlantSelfTest(LawnApp& app, Board& board, std::string& outError);
 	static bool ParseRelayBlindBoxLineForTest(const std::string& line);
 
 private:

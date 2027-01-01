@@ -49,6 +49,7 @@
 #include "Lawn/System/RelayKickVoteUi.h"
 #include "Lawn/System/PlayerInfo.h"
 #include "Lawn/System/RelayQuickChatStore.h"
+#include "Lawn/System/RelayQuickSunHud.h"
 #include "Lawn/System/SaveGame.h"
 #include "FileSystem.h"
 #include <chrono>
@@ -11043,6 +11044,7 @@ int main(int argc, char** argv)
 			Sexy::SetAppDataFolder(prevAppData);
 			std::error_code ec;
 			fs::remove_all(starDir, ec);
+			testApp.mEffectSystem->EffectSystemFreeAll();
 		}
 
 		std::puts("NonRelayParityAndStarClosureRegressions passed");
@@ -11167,5 +11169,85 @@ int main(int argc, char** argv)
 		fs::remove_all(dir, ec);
 		std::puts("QuickChatStoreAndCloudSyncRegressions passed");
 	}
-	std::puts("RelaySync v2: 61 regression tests and replica self-tests passed. 9 entity sizes verified.");
+	{
+		// Quick Sun multi-resolution layout assertions (4:3, 16:9, Android 20:9 with left/right cutouts)
+		// + full 1P / Coop 1P / Coop 2P Quick Sun, Avatar Quick Toggle, and Coop 2P Keep-Card self-test.
+		struct ViewportCase { Sexy::Rect vp; Sexy::Rect safe; Sexy::Rect topSun; Sexy::Rect bottomSun; };
+		const ViewportCase cases[] = {
+			{Sexy::Rect(0, 0, 800, 600), Sexy::Rect(0, 0, 800, 600), Sexy::Rect(10, 0, 79, 87), Sexy::Rect(66, 513, 79, 87)},
+			{Sexy::Rect(-134, 0, 1068, 600), Sexy::Rect(-134, 0, 1068, 600), Sexy::Rect(-90, 0, 79, 87), Sexy::Rect(66, 513, 79, 87)},
+			{Sexy::Rect(-266, 0, 1332, 600), Sexy::Rect(-218, 0, 1236, 600), Sexy::Rect(-200, 0, 54, 87), Sexy::Rect(66, 513, 79, 87)},
+		};
+		for (const auto& c : cases)
+		{
+			const auto pcTop = RelayQuickSunHud::ComputeAttachedSunLayout(c.vp, c.safe, c.topSun, 220, 140, false, 1234);
+			CHECK(!pcTop.floating);
+			CHECK(pcTop.sunBounds.mX >= c.vp.mX && pcTop.sunBounds.mX + pcTop.sunBounds.mWidth <= c.vp.mX + c.vp.mWidth);
+			CHECK(pcTop.sunBounds.mY >= c.vp.mY && pcTop.sunBounds.mY + pcTop.sunBounds.mHeight <= c.vp.mY + c.vp.mHeight);
+
+			const auto touchTop = RelayQuickSunHud::ComputeAttachedSunLayout(c.vp, c.safe, c.topSun, -1, -1, true, 1234);
+			CHECK(touchTop.floating);
+			CHECK(touchTop.sunBounds.mX >= c.safe.mX && touchTop.sunBounds.mX + touchTop.sunBounds.mWidth <= c.safe.mX + c.safe.mWidth);
+			CHECK(touchTop.sunBounds.mY >= c.safe.mY && touchTop.sunBounds.mY + touchTop.sunBounds.mHeight <= 87);
+
+			const auto touchBot = RelayQuickSunHud::ComputeAttachedSunLayout(c.vp, c.safe, c.bottomSun, -1, -1, true, 1234);
+			CHECK(touchBot.floating);
+			CHECK(touchBot.sunBounds.mX >= c.safe.mX && touchBot.sunBounds.mX + touchBot.sunBounds.mWidth <= c.safe.mX + c.safe.mWidth);
+			CHECK(touchBot.sunBounds.mY >= c.safe.mY && touchBot.sunBounds.mY + touchBot.sunBounds.mHeight <= c.bottomSun.mY + 20);
+		}
+
+		Sexy::Image qsSeedBank{};
+		qsSeedBank.mWidth = 446;
+		qsSeedBank.mHeight = 87;
+		Sexy::Image qsBtn{};
+		qsBtn.mWidth = 36;
+		qsBtn.mHeight = 46;
+		struct QuickSunGlobalsGuard
+		{
+			LawnApp* prevLawn;
+			Sexy::SexyAppBase* prevSexy;
+			Sexy::Image* prevSeedBank;
+			Sexy::Image* prevBtnLeft;
+			Sexy::Image* prevBtnMid;
+			Sexy::Image* prevBtnRight;
+			~QuickSunGlobalsGuard()
+			{
+				gLawnApp = prevLawn;
+				Sexy::gSexyAppBase = prevSexy;
+				Sexy::IMAGE_SEEDBANK = prevSeedBank;
+				Sexy::IMAGE_BUTTON_LEFT = prevBtnLeft;
+				Sexy::IMAGE_BUTTON_MIDDLE = prevBtnMid;
+				Sexy::IMAGE_BUTTON_RIGHT = prevBtnRight;
+			}
+		} qsGlobalsGuard{gLawnApp, Sexy::gSexyAppBase, Sexy::IMAGE_SEEDBANK,
+			Sexy::IMAGE_BUTTON_LEFT, Sexy::IMAGE_BUTTON_MIDDLE, Sexy::IMAGE_BUTTON_RIGHT};
+
+		auto localApp = std::make_unique<LawnApp>();
+		LawnApp& qsApp = *localApp;
+		qsApp.mWidgetManager = std::make_unique<Sexy::WidgetManager>(&qsApp);
+		qsApp.mGameScene = SCENE_PLAYING;
+		qsApp.mEffectSystem = std::make_unique<EffectSystem>();
+		qsApp.mEffectSystem->EffectSystemInitialize();
+		gLawnApp = &qsApp;
+		Sexy::gSexyAppBase = &qsApp;
+		Sexy::IMAGE_SEEDBANK = &qsSeedBank;
+		Sexy::IMAGE_BUTTON_LEFT = &qsBtn;
+		Sexy::IMAGE_BUTTON_MIDDLE = &qsBtn;
+		Sexy::IMAGE_BUTTON_RIGHT = &qsBtn;
+
+		{
+			CaptureFixture fQs(qsApp);
+			std::string qsErr;
+			if (!RelayClient::RunQuickSunAvatarAndCoopPlantSelfTest(qsApp, fQs.board, qsErr))
+			{
+				std::fprintf(stderr, "RunQuickSunAvatarAndCoopPlantSelfTest failed: %s\n", qsErr.c_str());
+				CHECK(false);
+			}
+		}
+		qsApp.mEffectSystem.reset();
+		qsApp.mWidgetManager.reset();
+		localApp.reset();
+		std::puts("QuickSunAvatarAndCoopPlantRegressions passed");
+	}
+	std::puts("RelaySync v2: 62 regression tests and replica self-tests passed. 9 entity sizes verified.");
 }
