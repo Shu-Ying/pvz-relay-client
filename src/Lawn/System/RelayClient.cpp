@@ -13,6 +13,8 @@
 #endif
 
 #include "RelayClient.h"
+#include "RelayQuickSunHud.h"
+#include "LawnEnvironment.h"
 #include "BattleLighting.h"
 #include "Chat.h"
 #include "RelayOnline.h"
@@ -1379,7 +1381,7 @@ struct RelayClient::State
 			if (isGift)
 			{
 				const int targetSeat = static_cast<uint8_t>(payload[1]);
-				if (*coop.phase != Phase::Playing || room.phase != 'P' || room.result != 'R' ||
+				if (*coop.phase != Phase::Playing || !TeammatePhase() || room.result != 'R' ||
 					room.finish != FinishKind::None || paused || manual || coop.pause.paused ||
 					targetSeat <= 0 || targetSeat > room.capacity || targetSeat == room.self)
 					return false;
@@ -1668,6 +1670,21 @@ struct RelayClient::State
 				result <= static_cast<uint8_t>(Result::NotReady))
 				coop.inputReceipts.push_back({action, static_cast<Result>(result), header->cmdSeq,
 					ReadLE<uint64_t>(payload.substr(1))});
+			if ((action == InputAction::Plant || action == InputAction::PlantDropCard) &&
+				static_cast<Result>(result) == Result::InvalidTarget)
+			{
+				if (auto key = CoopClickKey(pending->payload); !key.empty())
+				{
+					coop.clickCooldownUntilMs.erase(key);
+					if (key.size() >= 4)
+					{
+						const auto cell = key.substr(0, 1) + key.substr(key.size() - 2);
+						key.resize(key.size() - 2);
+						coop.clickCooldownUntilMs.erase(cell);
+						coop.clickCooldownUntilMs.erase(key);
+					}
+				}
+			}
 			SDL_Log("Relay Co-op ack seq=%llu action=%u result=%u state=%llu",
 				static_cast<unsigned long long>(header->cmdSeq), static_cast<unsigned>(action), static_cast<unsigned>(result),
 				static_cast<unsigned long long>(RelayCoop::ReadLE<uint64_t>(payload.substr(1))));
@@ -2617,7 +2634,7 @@ struct RelayClient::State
 	bool CanWatchFromCoop() const
 	{
 		return room.coopRole == RelayCoop::Role::P2 && coop.phase == RelayCoop::Phase::Playing &&
-			room.phase == 'P' && room.result == 'R' && room.finish == FinishKind::None &&
+			TeammatePhase() && room.result == 'R' && room.finish == FinishKind::None &&
 			!paused && !manual && !coop.pause.paused && !room.coopIncoming && !room.coopOutgoing &&
 			room.swapFrom != room.self && room.swapTo != room.self;
 	}
@@ -5190,6 +5207,7 @@ struct RelayClient::State
 			room = std::move(update);
 			if (migratedToObserver)
 			{
+				RelayQuickSunHud::ClearAll();
 				coop.phase.reset();
 				coop.hud.reset();
 				coop.role = RelayCoop::Role::Solo;
@@ -8688,6 +8706,7 @@ void RelayClient::WatchTeammate(int seat, LawnApp& app)
 	}
 	state.spectator.incompatiblePeers.erase(member->id);
 	LawnWeatherHud::ClearAllInteraction();
+	RelayQuickSunHud::ClearAll();
 	state.RequestSpectatorTarget(seat, member->id, SDL_GetTicks());
 	app.SyncSpectatorAudio(state.IsSpectateViewActive() ? seat : 0, false);
 }
@@ -8696,6 +8715,7 @@ void RelayClient::ExitSpectate(LawnApp& app)
 {
 	if (SpectatorTarget()) Chat::Close(app);
 	LawnWeatherHud::ClearAllInteraction();
+	RelayQuickSunHud::ClearAll();
 	if (mState->room.coopRole == RelayCoop::Role::P2 && mState->spectator.pendingTarget)
 		app.StopSpectatorBattleSamples();
 	mState->RequestSpectatorTarget(0, 0, SDL_GetTicks());
@@ -9070,6 +9090,218 @@ bool RelayClient::IsSyncV2CoopCellOccluded(int col, int row, bool accelerated) c
 uint32_t RelayClient::SyncV2CoopBoardTick() const
 {
 	return mState->coop.battle.LastBoardTick();
+}
+
+PlantingReason RelayClient::CheckCoopLocalPlanting(int col, int row, SeedType seed,
+	const std::optional<std::vector<RelayPerkState::HeldPerk>>& heldAugments) const
+{
+	const State::SpectateReadLock lock(*mState);
+	const auto& rep = mState->coop.battle;
+	if (!rep.HasValidState() || !rep.EnvHud().terrain)
+		return PlantingReason::PLANTING_OK;
+
+	const auto& terrain = *rep.EnvHud().terrain;
+	const auto bg = static_cast<BackgroundType>(terrain.bg_type);
+	const bool hasPoolBg = bg == BACKGROUND_3_POOL || bg == BACKGROUND_4_FOG;
+	const bool hasRoof = bg == BACKGROUND_5_ROOF || bg == BACKGROUND_6_BOSS;
+	const int maxRows = hasPoolBg ? MAX_GRID_SIZE_Y : (MAX_GRID_SIZE_Y - 1);
+
+	const bool isCompressedCob = heldAugments && std::ranges::any_of(*heldAugments, [](const auto& perk) {
+		return perk.definition && perk.definition->effect == RelayPerkEffect::CobCannonCompression;
+	});
+
+	const bool hasWaterway = (terrain.weather_kind & RelaySyncV2::WeatherWaterway) != 0;
+	const bool hasTracks = hasWaterway && (terrain.waterway_flags & 1u) != 0;
+	const bool hasFullPool = (terrain.weather_kind & RelaySyncV2::WeatherFullPool) != 0;
+	const bool hasFrozenPool = (terrain.weather_kind & RelaySyncV2::WeatherSnowDetails) != 0 && terrain.snow_frozen_pool != 0;
+
+	const auto isPoolSquare = [&](int c, int r) -> bool {
+		if (c < 0 || c >= MAX_GRID_SIZE_X || r < 0 || r >= maxRows)
+			return false;
+		if (hasWaterway)
+			return r < 5 && (terrain.waterway_pool_mask[static_cast<size_t>(r)] & (1u << c)) != 0;
+		if (hasFullPool)
+			return true;
+		return hasPoolBg && (r == 2 || r == 3);
+	};
+
+	const auto trackIndexAt = [&](int c) -> int {
+		if (!hasTracks)
+			return -1;
+		const int tc = WaterwayTracks::TrackCol();
+		return (c >= tc && c < tc + WaterwayTracks::TrackCount) ? (c - tc) : -1;
+	};
+
+	const auto checkCell = [&](auto&& self, int c, int r, SeedType s, bool checkCobFootprint) -> PlantingReason {
+		if (c < 0 || c >= MAX_GRID_SIZE_X || r < 0 || r >= maxRows)
+			return PlantingReason::PLANTING_NOT_HERE;
+
+		if (r == 0 && terrain.snow_slide_ticks > 0 && (terrain.snow_slide_columns & (1u << c)) != 0)
+			return PlantingReason::PLANTING_NOT_HERE;
+
+		const int trackIdx = trackIndexAt(c);
+		const bool onTrack = trackIdx >= 0;
+		if (onTrack)
+		{
+			const uint8_t pos = terrain.waterway_track_pos[static_cast<size_t>(trackIdx)];
+			const bool aligned = (pos % WaterwayTracks::CellUnits) == 0;
+			const int trackRow = pos / WaterwayTracks::CellUnits;
+			if (!aligned || trackRow != r || Plant::IsAquatic(s) ||
+				s == SEED_FLOWERPOT || s == SEED_COBCANNON ||
+				s == SEED_SPIKEWEED || s == SEED_SPIKEROCK ||
+				s == SEED_POTATOMINE || s == SEED_GRAVEBUSTER)
+				return PlantingReason::PLANTING_NOT_HERE;
+		}
+		if (s == SEED_COBCANNON && !isCompressedCob && trackIndexAt(c + 1) >= 0)
+			return PlantingReason::PLANTING_NOT_HERE;
+
+		// Scan grid items at (c, r).
+		const RelaySyncV2::ReplicaGridItem* grave = nullptr;
+		for (const auto& [_, item] : rep.GridItems())
+		{
+			if (item.col != c || item.row != r)
+				continue;
+			if (item.kind == static_cast<uint8_t>(GRIDITEM_VASE_DROP))
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (item.kind == static_cast<uint8_t>(GRIDITEM_GROUND_ARMOR) && (item.hp & 1u) == 0)
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (item.kind == static_cast<uint8_t>(GRIDITEM_CRATER))
+				return PlantingReason::PLANTING_NOT_ON_CRATER;
+			if (item.kind == static_cast<uint8_t>(GRIDITEM_SCARY_POT))
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (item.kind == static_cast<uint8_t>(GRIDITEM_GRAVESTONE))
+				grave = &item;
+		}
+
+		// Scan plants at (c, r) and left-adjacent uncompressed Cob Cannon footprint.
+		const RelaySyncV2::ReplicaPlant* underPlant = nullptr;
+		const RelaySyncV2::ReplicaPlant* normalPlant = nullptr;
+		const RelaySyncV2::ReplicaPlant* pumpkinPlant = nullptr;
+		const RelaySyncV2::ReplicaPlant* flyingPlant = nullptr;
+		for (const auto& [_, p] : rep.Plants())
+		{
+			if (p.hp <= 0 || (p.visualFlags & RelaySyncV2::PlantVisualSquished) != 0)
+				continue;
+			const bool coversHere = (p.col == c && p.row == r) ||
+				(!isCompressedCob && p.seedType == static_cast<uint8_t>(SEED_COBCANNON) &&
+					p.row == r && p.col + 1 == c);
+			if (!coversHere)
+				continue;
+			const auto pSeed = static_cast<SeedType>(p.seedType);
+			if (Plant::IsFlying(pSeed))
+				flyingPlant = &p;
+			else if (p.layer == 0)
+				underPlant = &p;
+			else if (p.layer == 2)
+				pumpkinPlant = &p;
+			else
+				normalPlant = &p;
+		}
+
+		if (s == SEED_GRAVEBUSTER)
+		{
+			if (normalPlant)
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (!grave)
+				return PlantingReason::PLANTING_ONLY_ON_GRAVES;
+			return PlantingReason::PLANTING_OK;
+		}
+		if (s == SEED_INSTANT_COFFEE)
+		{
+			return flyingPlant ? PlantingReason::PLANTING_NOT_HERE : PlantingReason::PLANTING_OK;
+		}
+		if (grave)
+		{
+			return Plant::IsFlying(s) ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_NOT_ON_GRAVE;
+		}
+
+		const bool hasLilypad = underPlant && underPlant->seedType == static_cast<uint8_t>(SEED_LILYPAD);
+		const bool hasFlowerPot = underPlant && underPlant->seedType == static_cast<uint8_t>(SEED_FLOWERPOT);
+		const bool poolSq = isPoolSquare(c, r);
+		const bool isIceSq = poolSq && hasFrozenPool;
+
+		if (Weather::ForbiddenAquatic(s, isIceSq, hasFlowerPot))
+			return PlantingReason::PLANTING_NOT_HERE;
+		if (Weather::NeedsPot(s, isIceSq, hasFlowerPot))
+			return PlantingReason::PLANTING_NEEDS_POT;
+
+		if (s == SEED_LILYPAD || s == SEED_TANGLEKELP || s == SEED_SEASHROOM)
+		{
+			if (!poolSq && !(isIceSq && hasFlowerPot && s != SEED_LILYPAD))
+				return PlantingReason::PLANTING_ONLY_IN_POOL;
+			return (normalPlant || (underPlant && !isIceSq))
+				? PlantingReason::PLANTING_NOT_HERE : PlantingReason::PLANTING_OK;
+		}
+		if (Plant::IsFlying(s))
+			return flyingPlant ? PlantingReason::PLANTING_NOT_HERE : PlantingReason::PLANTING_OK;
+		if (s == SEED_SPIKEWEED || s == SEED_SPIKEROCK)
+		{
+			if (poolSq || hasRoof || underPlant)
+				return PlantingReason::PLANTING_NEEDS_GROUND;
+		}
+		if (poolSq && !onTrack && !hasLilypad && s != SEED_SOLAR_SAGE && s != SEED_CATTAIL)
+		{
+			if (!normalPlant || normalPlant->seedType != static_cast<uint8_t>(SEED_CATTAIL) || s != SEED_PUMPKINSHELL)
+				return PlantingReason::PLANTING_NOT_ON_WATER;
+		}
+		if (s == SEED_FLOWERPOT)
+			return (normalPlant || underPlant || pumpkinPlant) ? PlantingReason::PLANTING_NOT_HERE : PlantingReason::PLANTING_OK;
+		if (hasRoof && !hasFlowerPot)
+			return PlantingReason::PLANTING_NEEDS_POT;
+		if (s == SEED_PUMPKINSHELL)
+		{
+			if (normalPlant && normalPlant->seedType == static_cast<uint8_t>(SEED_COBCANNON))
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (!pumpkinPlant)
+				return PlantingReason::PLANTING_OK;
+			// Defer damaged pumpkin (< 2/3 HP) to 1P for Wall-nut First Aid check.
+			if (pumpkinPlant->maxHp > 0 && pumpkinPlant->hp < pumpkinPlant->maxHp * 2 / 3)
+				return PlantingReason::PLANTING_OK;
+			return PlantingReason::PLANTING_NOT_HERE;
+		}
+		if (hasLilypad && s == SEED_POTATOMINE)
+			return PlantingReason::PLANTING_ONLY_ON_GROUND;
+		if (underPlant && underPlant->seedType == static_cast<uint8_t>(SEED_IMITATER))
+			return PlantingReason::PLANTING_NOT_HERE;
+		if (s == SEED_COBCANNON)
+		{
+			if (normalPlant || pumpkinPlant)
+				return PlantingReason::PLANTING_NOT_HERE;
+			if (!checkCobFootprint || isCompressedCob)
+				return PlantingReason::PLANTING_OK;
+			const auto rightReason = self(self, c + 1, r, s, false);
+			if (rightReason != PlantingReason::PLANTING_OK)
+				return rightReason;
+			bool rightHasPot = false;
+			for (const auto& [_, p] : rep.Plants())
+			{
+				if (p.hp > 0 && (p.visualFlags & RelaySyncV2::PlantVisualSquished) == 0 &&
+					p.col == c + 1 && p.row == r && p.layer == 0 &&
+					p.seedType == static_cast<uint8_t>(SEED_FLOWERPOT))
+				{
+					rightHasPot = true;
+					break;
+				}
+			}
+			return hasFlowerPot == rightHasPot ? PlantingReason::PLANTING_OK : PlantingReason::PLANTING_NOT_HERE;
+		}
+		if (normalPlant)
+		{
+			if (s == SEED_GOLD_MAGNET && normalPlant->seedType == static_cast<uint8_t>(SEED_MAGNETSHROOM))
+				return PlantingReason::PLANTING_OK;
+			if (Plant::IsUpgrade(s))
+				return PlantingReason::PLANTING_NEEDS_UPGRADE;
+			// Defer damaged Wall-nut / Tall-nut (< 2/3 HP) to 1P for Wall-nut First Aid check.
+			if ((s == SEED_WALLNUT || s == SEED_TALLNUT) &&
+				normalPlant->seedType == static_cast<uint8_t>(s) &&
+				normalPlant->maxHp > 0 && normalPlant->hp < normalPlant->maxHp * 2 / 3)
+				return PlantingReason::PLANTING_OK;
+			return PlantingReason::PLANTING_NOT_HERE;
+		}
+		return PlantingReason::PLANTING_OK;
+	};
+
+	return checkCell(checkCell, col, row, seed, true);
 }
 
 std::string_view RelayClient::SpectatorDisplayName() const
@@ -12853,6 +13085,708 @@ bool RelayClient::RunCoopWeatherHudSelfTest(LawnApp& app, std::string& outError)
 		return fail("Single-player BadgeRect regressed");
 
 	std::puts("CoopWeatherHudAndDraftBadgeParity passed");
+	return true;
+}
+
+bool RelayClient::RunQuickSunAvatarAndCoopPlantSelfTest(LawnApp& app, Board& board, std::string& outError)
+{
+	auto fail = [&](std::string msg) { outError = std::move(msg); return false; };
+	using namespace RelayCoop;
+
+	// 0) Pure avatar click action matrix (participant vs pure observer).
+	{
+		using A = RelayQuickSunHud::AvatarClickAction;
+		if (RelayQuickSunHud::ResolveAvatarClickAction(false, 1, 0, 2) != A::WatchSeat ||
+			RelayQuickSunHud::ResolveAvatarClickAction(false, 1, 2, 2) != A::ReturnHome ||
+			RelayQuickSunHud::ResolveAvatarClickAction(false, 1, 2, 3) != A::WatchSeat ||
+			RelayQuickSunHud::ResolveAvatarClickAction(false, 1, 2, 1) != A::ReturnHome ||
+			RelayQuickSunHud::ResolveAvatarClickAction(false, 1, 0, 1) != A::None ||
+			RelayQuickSunHud::ResolveAvatarClickAction(true, 0, 2, 2) != A::None ||
+			RelayQuickSunHud::ResolveAvatarClickAction(true, 0, 2, 3) != A::WatchSeat)
+			return fail("ResolveAvatarClickAction matrix mismatch");
+	}
+
+	struct DummyCoopChannel final : RelayCoop::Channel
+	{
+		bool Active() const override { return true; }
+		uint64_t Generation() const override { return 1; }
+		bool Send(std::string_view) override { return true; }
+		size_t Poll(std::span<char>) override { return 0; }
+	};
+	struct CaptureTransport final : RelayTransport
+	{
+		bool active = true;
+		std::vector<std::string> sent;
+		bool Start() override { active = true; return true; }
+		bool IsActive() const override { return active; }
+		std::size_t Poll(std::span<char>) override { return 0; }
+		SendResult TrySend(std::string_view bytes) override
+		{
+			if (!active) return SendResult::Closed;
+			sent.emplace_back(bytes);
+			return SendResult::Queued;
+		}
+		std::size_t SendCapacity() const override { return 65536; }
+		void Close() override { active = false; }
+	};
+
+	auto makeV2Frame = [&](uint8_t seatIdx, uint32_t seq, const RelaySyncV2::SyncFramePayloadV2& payload) {
+		std::vector<uint8_t> wire;
+		RelaySyncV2::EncodeSingleFrame(true, true, 0, seatIdx, 1, seq, 0, seq * 5, payload, wire);
+		return wire;
+	};
+
+	auto savedRelay = std::move(app.mRelay);
+	const auto savedMatchId = app.mRelayMatchId;
+	const auto savedScene = app.mGameScene;
+	const bool savedActive = app.mActive;
+	const bool savedMute = app.mMuteSoundsForCutscene;
+	const bool savedFocus = app.mWidgetManager ? app.mWidgetManager->mHasFocus : false;
+	auto* savedBoard = app.mBoard;
+	auto* savedBoardWm = board.mWidgetManager;
+	auto* savedPlayer = app.mPlayerInfo;
+	PlayerInfo testProfile{};
+	const int savedImgW = Sexy::IMAGE_SEEDBANK ? Sexy::IMAGE_SEEDBANK->mWidth : 0;
+	const int savedImgH = Sexy::IMAGE_SEEDBANK ? Sexy::IMAGE_SEEDBANK->mHeight : 0;
+	const bool savedPaused = board.mPaused;
+	const int savedSun = board.mSunMoney;
+	const int savedCoopSun0 = board.mCoopSun[0];
+	const int savedCoopSun1 = board.mCoopSun[1];
+	const int savedNumPackets = board.mSeedBank->mNumPackets;
+	const bool savedBankVis = board.mSeedBank->mVisible;
+	const int savedBankH = board.mSeedBank->mHeight;
+	const bool savedShovel = board.mShowShovel;
+
+	struct Guard
+	{
+		LawnApp& app;
+		Board& board;
+		std::unique_ptr<RelayClient>& savedRelay;
+		uint64_t savedMatchId;
+		GameScenes savedScene;
+		bool savedActive, savedMute, savedFocus, savedPaused, savedBankVis, savedShovel;
+		Board* savedBoard;
+		Sexy::WidgetManager* savedBoardWm;
+		PlayerInfo* savedPlayer;
+		int savedImgW, savedImgH;
+		int savedSun, savedCoopSun0, savedCoopSun1, savedNumPackets, savedBankH;
+		~Guard()
+		{
+			RelayQuickSunHud::ClearOwner(&board);
+			RelayQuickSunHud::ClearAll();
+			board.ClearCursor();
+			board.mCoins.DataArrayFreeAll();
+			board.mWidgetManager = savedBoardWm;
+			board.mPaused = savedPaused;
+			board.mSunMoney = savedSun;
+			board.mCoopSun[0] = savedCoopSun0;
+			board.mCoopSun[1] = savedCoopSun1;
+			board.mSeedBank->mNumPackets = savedNumPackets;
+			board.mSeedBank->mVisible = savedBankVis;
+			board.mSeedBank->mHeight = savedBankH;
+			board.mShowShovel = savedShovel;
+			board.mSpectatorGiftSlot = -1;
+			board.mRelayAugmentPage = -1;
+			if (Sexy::IMAGE_SEEDBANK)
+			{
+				Sexy::IMAGE_SEEDBANK->mWidth = savedImgW;
+				Sexy::IMAGE_SEEDBANK->mHeight = savedImgH;
+			}
+			app.mPlayerInfo = savedPlayer;
+			app.mBoard = savedBoard;
+			app.mRelay = std::move(savedRelay);
+			app.mRelayMatchId = savedMatchId;
+			app.mGameScene = savedScene;
+			app.mActive = savedActive;
+			app.mMuteSoundsForCutscene = savedMute;
+			if (app.mWidgetManager)
+				app.mWidgetManager->mHasFocus = savedFocus;
+		}
+	} guard{app, board, savedRelay, savedMatchId, savedScene, savedActive, savedMute, savedFocus,
+		savedPaused, savedBankVis, savedShovel, savedBoard, savedBoardWm, savedPlayer, savedImgW, savedImgH,
+		savedSun, savedCoopSun0, savedCoopSun1, savedNumPackets, savedBankH};
+
+	app.mPlayerInfo = &testProfile;
+	if (Sexy::IMAGE_SEEDBANK && Sexy::IMAGE_SEEDBANK->mHeight <= 0)
+	{
+		Sexy::IMAGE_SEEDBANK->mWidth = 446;
+		Sexy::IMAGE_SEEDBANK->mHeight = 87;
+	}
+	app.mBoard = &board;
+	board.mWidgetManager = app.mWidgetManager.get();
+	app.mGameScene = SCENE_PLAYING;
+	app.mActive = true;
+	app.mMuteSoundsForCutscene = true;
+	if (app.mWidgetManager)
+		app.mWidgetManager->mHasFocus = true;
+	board.mPaused = false;
+	board.mShowShovel = true;
+	board.mSeedBank->mVisible = true;
+	board.mSeedBank->mHeight = 87;
+	board.mSeedBank->mNumPackets = 4;
+	for (int i = 0; i < 4; ++i)
+	{
+		auto& p = board.mSeedBank->mSeedPackets[i];
+		p.mIndex = i;
+		p.mPacketType = SEED_PEASHOOTER;
+		p.mImitaterType = SEED_NONE;
+		p.mActive = true;
+		p.mVisible = true;
+		p.mCharges = p.mMaxCharges = 1;
+		p.mRefreshing = false;
+		p.mX = board.GetSeedPacketPositionX(i);
+		p.mY = 8;
+		p.mWidth = SEED_PACKET_WIDTH;
+		p.mHeight = SEED_PACKET_HEIGHT;
+		p.mOffsetX = 0;
+	}
+	board.mSeedBank->UpdateWidth();
+
+	// -------------------------------------------------------------------------
+	// 1) 1P Solo & Coop 1P Quick Sun + Avatar Quick Toggle + Pickup Priority
+	// -------------------------------------------------------------------------
+	{
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->ready = true;
+		st->hasRoomSnapshot = true;
+		st->damage.epoch = 1;
+		st->damage.rebuilding = false;
+		st->room.match = 7;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.capacity = 3;
+		st->room.self = 1;
+		st->room.coopRole = Role::Solo;
+		st->room.members = {
+			RoomMember{1, 10, true, false, false, 0, "Self"},
+			RoomMember{2, 20, true, false, false, 0, "MateA"},
+			RoomMember{3, 30, false, false, false, 0, "MateOffline"}
+		};
+		st->teammates = {{2, true}, {3, false}};
+		st->transport = std::make_unique<CaptureTransport>();
+		app.mRelayMatchId = 7;
+		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
+		auto& rs = *app.mRelay->mState;
+		board.mSunMoney = 200;
+
+		const Sexy::Rect topSun = RelayQuickSunHud::BoardOwnTopSunRect(board);
+		if (topSun.mWidth <= 0 || topSun.mHeight <= 0)
+			return fail("BoardOwnTopSunRect empty for solo 1P");
+
+		// Pickup priority: overlapping collectible sun coin collects instead of arming Quick Sun.
+		{
+			Coin* sunCoin = board.mCoins.DataArrayAlloc();
+			sunCoin->mApp = &app;
+			sunCoin->mBoard = &board;
+			sunCoin->mType = COIN_SUN;
+			sunCoin->mCoinMotion = COIN_MOTION_COIN;
+			sunCoin->mAttachmentID = ATTACHMENTID_NULL;
+			sunCoin->mVisible = true;
+			sunCoin->mDead = false;
+			sunCoin->mIsBeingCollected = false;
+			sunCoin->mVisualOnlyNoCredit = false;
+			sunCoin->mPosX = static_cast<float>(topSun.mX + 4);
+			sunCoin->mPosY = static_cast<float>(topSun.mY + 4);
+			sunCoin->mWidth = 78;
+			sunCoin->mHeight = 78;
+			sunCoin->mScale = 1.0f;
+			sunCoin->mRenderOrder = 100;
+			board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+			if (!sunCoin->mIsBeingCollected || RelayQuickSunHud::IsArmed(&board))
+				return fail("1P top sun click did not prioritize overlapping sun coin pickup");
+			board.mCoins.DataArrayFreeAll();
+		}
+
+		// Insufficient sun -> buzzer + mOutOfMoneyCounter + toast, NOT armed.
+		board.mSunMoney = 50;
+		board.mOutOfMoneyCounter = 0;
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board) || board.mOutOfMoneyCounter != 70 ||
+			RelayQuickSunHud::ActiveToast(&board).empty())
+			return fail("1P insufficient sun did not reject arming with toast & flash");
+
+		// 3s cooldown -> rejected with cooldown toast, NOT armed.
+		board.mSunMoney = 200;
+		rs.nextSunGiftAt = SDL_GetTicks() + 3000;
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board) || RelayQuickSunHud::ActiveToast(&board).empty())
+			return fail("1P cooldown did not reject arming with toast");
+		rs.nextSunGiftAt = 0;
+
+		// Single-player room (no online teammates) -> Disabled, NOT armed.
+		rs.teammates.clear();
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("Single-player room armed Quick Sun");
+		rs.teammates = {{2, true}, {3, false}};
+
+		// Pure observer (room observer & external /spectate) -> Disabled, NOT armed.
+		rs.room.observerSeat = 1;
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("Pure observer armed Quick Sun on Board");
+		rs.room.self = 0;
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("External /spectate observer armed Quick Sun on Board");
+		rs.room.observerSeat = 0;
+		rs.room.self = 1;
+
+		// Valid arm -> click online teammate 2 avatar -> sends GIFT, disarms same frame, stays on own lawn.
+		const auto avatarLayout = Board::ComputeTeammateAvatarLayout(app, 2, &board);
+		const Sexy::Rect mate2Rect = avatarLayout.GetTeammateAvatarRect(0, board.StageHasPool(), board.StageHasRoof());
+		const Sexy::Rect mate3Rect = avatarLayout.GetTeammateAvatarRect(1, board.StageHasPool(), board.StageHasRoof());
+
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (!RelayQuickSunHud::IsArmed(&board))
+			return fail("1P own top sun click failed to arm Quick Sun");
+		board.MouseDown(mate2Rect.mX + mate2Rect.mWidth / 2, mate2Rect.mY + mate2Rect.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("1P Quick Sun did not disarm immediately after gifting");
+		if (app.mRelay->SpectatorTarget() != 0)
+			return fail("1P Quick Sun gift switched spectator target");
+		if (rs.pending.size() != 1 || rs.pending.begin()->second.line.find("GIFT ") == std::string::npos)
+			return fail("1P Quick Sun did not send GIFT command");
+		rs.pending.clear();
+
+		// Armed cancel & swallow checks: lawn, plant card, shovel, own sun, offline avatar, right-click, Esc.
+		const auto& pkt0 = board.mSeedBank->mSeedPackets[0];
+		const Sexy::Rect shv = board.GetShovelButtonRect();
+		auto armAndCheckCancel = [&](auto&& action, const char* label) -> bool {
+			board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+			if (!RelayQuickSunHud::IsArmed(&board))
+				return false;
+			action();
+			if (RelayQuickSunHud::IsArmed(&board) || !rs.pending.empty() ||
+				board.mCursorObject->mCursorType != CURSOR_TYPE_NORMAL ||
+				app.mRelay->SpectatorTarget() != 0)
+			{
+				outError = std::string("1P Quick Sun cancel/swallow failed on: ") + label;
+				return false;
+			}
+			return true;
+		};
+		if (!armAndCheckCancel([&] { board.MouseDown(400, 300, 1); }, "lawn")) return false;
+		if (!armAndCheckCancel([&] { board.MouseDown(board.GetSeedBankHudX() + pkt0.mX + 10, board.mSeedBank->mY + 20, 1); }, "plant card")) return false;
+		if (!armAndCheckCancel([&] { board.MouseDown(shv.mX + shv.mWidth / 2, shv.mY + shv.mHeight / 2, 1); }, "shovel")) return false;
+		if (!armAndCheckCancel([&] { board.MouseDown(topSun.mX + 10, topSun.mY + 10, 1); }, "own sun")) return false;
+		if (!armAndCheckCancel([&] { board.MouseDown(mate3Rect.mX + 5, mate3Rect.mY + 5, 1); }, "offline avatar")) return false;
+		if (!armAndCheckCancel([&] { board.MouseDown(400, 300, -1); }, "right click")) return false;
+		if (!armAndCheckCancel([&] { board.KeyDown(KEYCODE_ESCAPE, false); }, "Escape")) return false;
+
+		// Score Mode Phase::Prep ('R') allows Quick Sun arm & gift.
+		rs.room.gameMode = GameMode::Score;
+		rs.room.phase = 'R';
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (!RelayQuickSunHud::IsArmed(&board))
+			return fail("Score Phase::Prep did not allow 1P Quick Sun arming");
+		board.MouseDown(mate2Rect.mX + mate2Rect.mWidth / 2, mate2Rect.mY + mate2Rect.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board) || rs.pending.size() != 1)
+			return fail("Score Phase::Prep 1P Quick Sun gift failed");
+		rs.pending.clear();
+		rs.room.gameMode = GameMode::Race;
+		rs.room.phase = 'P';
+
+		// Avatar Quick Toggle on 1P: own -> watch 2 -> click 2 again -> return home (clears mSpectatorGiftSlot).
+		rs.room.members[2].online = true;
+		rs.teammates[1].online = true;
+		board.MouseDown(mate2Rect.mX + mate2Rect.mWidth / 2, mate2Rect.mY + mate2Rect.mHeight / 2, 1);
+		if (app.mRelay->SpectatorTarget() != 2)
+			return fail("1P click teammate 2 did not start watching 2");
+		board.mSpectatorGiftSlot = 1;
+		board.MouseDown(mate2Rect.mX + mate2Rect.mWidth / 2, mate2Rect.mY + mate2Rect.mHeight / 2, 1);
+		if (app.mRelay->SpectatorTarget() != 0 || board.mSpectatorGiftSlot != -1)
+			return fail("1P re-click watched teammate 2 did not return home or clear mSpectatorGiftSlot");
+
+		// Watch 2 -> click 3 -> switches directly to 3; also verify bottom own gift bank sun slot arms & gifts without switching view!
+		board.MouseDown(mate2Rect.mX + mate2Rect.mWidth / 2, mate2Rect.mY + mate2Rect.mHeight / 2, 1);
+		if (app.mRelay->SpectatorTarget() != 2)
+			return fail("1P watch 2 failed");
+		// Anchor SyncV2 spectator view for seat 2 so GiftBank renders at bottom.
+		{
+			RelaySyncV2::SyncFramePayloadV2 p{};
+			p.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_1_DAY);
+			rs.spectator.activeTarget = 2;
+			rs.spectator.displayMatch = 7;
+			rs.spectator.displayPeerId = 20;
+			rs.spectator.lastFrameAt = SDL_GetTicks();
+			rs.spectator.syncV2Replica.Seat(1).IngestWirePacket(makeV2Frame(1, 1, p), SDL_GetTicks());
+		}
+		// Clicking top bar sun while spectating seat 2 must NOT arm.
+		board.MouseDown(topSun.mX + topSun.mWidth / 2, topSun.mY + topSun.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("1P spectating top bar sun erroneously armed Quick Sun");
+		// Clicking bottom own gift bank sun slot MUST arm, then clicking mate 3 gifts to 3 and stays watching 2.
+		const auto vp = Sexy::Rect(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+		const Sexy::Rect chatEntry(10, BOARD_HEIGHT - 58, 48, 48);
+		const auto gbank = Board::ComputeSpectatorGiftBankLayout(vp, chatEntry, board.mX, board.mY, board.GetSeedBankHudX(), 4, 87);
+		board.MouseDown(gbank.sun.mX + gbank.sun.mWidth / 2, gbank.sun.mY + gbank.sun.mHeight / 2, 1);
+		if (!RelayQuickSunHud::IsArmed(&board))
+			return fail("1P spectating bottom gift bank sun slot failed to arm Quick Sun");
+		board.MouseDown(mate3Rect.mX + mate3Rect.mWidth / 2, mate3Rect.mY + mate3Rect.mHeight / 2, 1);
+		if (RelayQuickSunHud::IsArmed(&board) || app.mRelay->SpectatorTarget() != 2 || rs.pending.size() != 1)
+			return fail("1P spectating Quick Sun failed to gift mate 3 while keeping view on seat 2");
+		rs.pending.clear();
+
+		// Unarmed click on mate 3 switches directly from 2 to 3.
+		board.MouseDown(mate3Rect.mX + mate3Rect.mWidth / 2, mate3Rect.mY + mate3Rect.mHeight / 2, 1);
+		if (app.mRelay->SpectatorTarget() != 3)
+			return fail("1P click mate 3 while watching 2 did not switch to 3");
+		app.mRelay->ExitSpectate(app);
+
+		// Coop 1P: P1 sun slot arms, P2 sun slot does NOT arm.
+		rs.room.coopRole = Role::P1;
+		rs.coop.role = Role::P1;
+		rs.coop.phase = Phase::Playing;
+		rs.coop.match = 7;
+		board.mCoopSun[0] = 200;
+		board.mCoopSun[1] = 200;
+		const auto coopTop = CoopHudView::GetLayout(app, 4);
+		board.MouseDown(coopTop.BankX(1) + 20, 40, 1);
+		if (RelayQuickSunHud::IsArmed(&board))
+			return fail("Coop 1P erroneously armed Quick Sun by clicking P2 sun slot");
+		board.MouseDown(coopTop.BankX(0) + 20, 40, 1);
+		if (!RelayQuickSunHud::IsArmed(&board))
+			return fail("Coop 1P failed to arm Quick Sun on P1 sun slot");
+		RelayQuickSunHud::Clear(&board);
+	}
+
+	// -------------------------------------------------------------------------
+	// 2) Coop 2P Quick Sun + Avatar Toggle + Observer Migration + Keep-Card
+	// -------------------------------------------------------------------------
+	{
+		auto st = std::make_unique<State>();
+		st->roomMode = true;
+		st->joined = true;
+		st->ready = true;
+		st->hasRoomSnapshot = true;
+		st->room.match = 9;
+		st->room.phase = 'P';
+		st->room.result = 'R';
+		st->room.capacity = 4;
+		st->room.self = 1;
+		st->room.coopRole = Role::P2;
+		st->room.members = {
+			RoomMember{1, 10, true, false, false, 0, "Team1"},
+			RoomMember{2, 20, true, false, false, 0, "Seat2"},
+			RoomMember{3, 30, true, false, false, 0, "Seat3"},
+			RoomMember{4, 40, false, false, false, 0, "Seat4Offline"}
+		};
+		st->coop.role = Role::P2;
+		st->coop.phase = Phase::Playing;
+		st->coop.match = 9;
+		st->coop.generation = 1;
+		st->coop.boundState = 1;
+		st->coop.control.peer = std::make_unique<DummyCoopChannel>();
+		st->coop.frame.peer = std::make_unique<DummyCoopChannel>();
+		DualHudState hud{};
+		hud.stateVersion = 1;
+		hud.p1Sun = 200;
+		hud.p2Sun = 200;
+		hud.giftWaitSeconds = 0;
+		hud.slots.push_back({0, Role::P1, 0, static_cast<uint8_t>(SEED_PEASHOOTER), 255, 1, 1, 100, 0, 0, 0, 1, 1});
+		hud.slots.push_back({1, Role::P2, 0, static_cast<uint8_t>(SEED_PEASHOOTER), 255, 1, 1, 100, 0, 0, 0, 1, 1});
+		hud.slots.push_back({2, Role::P1, 1, static_cast<uint8_t>(SEED_SUNFLOWER), 255, 1, 1, 50, 0, 0, 0, 1, 1});
+		hud.slots.push_back({3, Role::P2, 1, static_cast<uint8_t>(SEED_SUNFLOWER), 255, 1, 1, 50, 0, 0, 0, 1, 1});
+		st->coop.hud = hud;
+
+		const uint64_t now = SDL_GetTicks();
+		{
+			RelaySyncV2::SyncFramePayloadV2 p{};
+			p.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_1_DAY);
+			st->coop.battle.Reset(0, true);
+			st->coop.battle.IngestWirePacket(makeV2Frame(0, 1, p), now);
+		}
+
+		app.mRelayMatchId = 9;
+		app.mRelay = std::unique_ptr<RelayClient>(new RelayClient(std::move(st)));
+		auto& rs = *app.mRelay->mState;
+		CoopStageWidget widget(&app);
+		widget.mWidgetManager = app.mWidgetManager.get();
+
+		const auto hudLayout = CoopHudView::GetLayout(app, 4, false);
+		const Sexy::Rect p1Sun(hudLayout.BankX(0), 0, CoopHudLayout::SunWidth, 87);
+		const Sexy::Rect p2Sun = RelayQuickSunHud::CoopOwnTopSunRect(app, *rs.coop.hud);
+
+		// Find exact teammate avatar coordinates via Board::HitCoopTeammateAvatar.
+		auto findAvatarPoint = [&](int targetSeat, bool pool, bool roof) -> Sexy::Point {
+			for (int y = 90; y < 560; y += 6)
+			{
+				for (int x = 0; x < 60; x += 6)
+				{
+					if (Board::HitCoopTeammateAvatar(app, x, y, pool, roof) == targetSeat)
+						return {x, y};
+				}
+			}
+			return {-1, -1};
+		};
+		const Sexy::Point av2 = findAvatarPoint(2, false, false);
+		const Sexy::Point av3 = findAvatarPoint(3, false, false);
+		const Sexy::Point av4 = findAvatarPoint(4, false, false);
+		if (av2.mX < 0 || av3.mX < 0 || av4.mX < 0)
+			return fail("Could not locate Coop 2P teammate avatar coordinates");
+
+		// Clicking P1 sun slot must NOT arm 2P Quick Sun.
+		widget.MouseDown(p1Sun.mX + 20, 40, 0, 1);
+		if (RelayQuickSunHud::IsArmed(&widget))
+			return fail("Coop 2P armed Quick Sun from P1 sun slot");
+
+		// Clicking P2 sun slot arms, then clicking Seat 2 sends GiftSun, disarms same frame, stays on own lawn.
+		widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+		if (!RelayQuickSunHud::IsArmed(&widget))
+			return fail("Coop 2P failed to arm Quick Sun from P2 top sun slot");
+		widget.MouseDown(av2.mX, av2.mY, 0, 1);
+		if (RelayQuickSunHud::IsArmed(&widget) || app.mRelay->SpectatorTarget() != 0 ||
+			rs.coop.pendingInputs.size() != 1 ||
+			static_cast<InputAction>(rs.coop.pendingInputs.front().payload[0]) != InputAction::GiftSun ||
+			static_cast<uint8_t>(rs.coop.pendingInputs.front().payload[1]) != 2)
+			return fail("Coop 2P own-lawn Quick Sun gift failed");
+		rs.coop.pendingInputs.clear();
+		rs.coop.clickCooldownUntilMs.clear();
+
+		// 2P pickup priority: a collectible sun hotspot overlapping P2 top sun slot sends PickUp and does NOT arm.
+		{
+			RelaySyncV2::SyncFramePayloadV2 p{};
+			p.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_1_DAY);
+			RelayCoopFrame::HotspotEntry hs{};
+			hs.stableId = 42;
+			hs.action = static_cast<uint8_t>(InputAction::PickUp);
+			hs.x = static_cast<int16_t>(p2Sun.mX + 20);
+			hs.y = 40;
+			hs.radius = 28;
+			p.coop_ext.emplace().hotspots.push_back(hs);
+			rs.coop.battle.IngestWirePacket(makeV2Frame(0, 2, p), SDL_GetTicks());
+			widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+			if (RelayQuickSunHud::IsArmed(&widget) || rs.coop.pendingInputs.size() != 1 ||
+				static_cast<InputAction>(rs.coop.pendingInputs.front().payload[0]) != InputAction::PickUp)
+				return fail("Coop 2P top sun click did not prioritize PickUp hotspot over Quick Sun");
+			rs.coop.pendingInputs.clear();
+			rs.coop.hotspotCooldownUntilMs.clear();
+			// Restore clean frame without overlapping coin.
+			RelaySyncV2::SyncFramePayloadV2 clean{};
+			clean.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_1_DAY);
+			clean.coop_ext.emplace();
+			rs.coop.battle.IngestWirePacket(makeV2Frame(0, 3, clean), SDL_GetTicks());
+		}
+
+		// 2P armed cancel & swallow (lawn, card slot, butter, offline avatar, right-click, Esc).
+		const Sexy::Rect p2Slot1Rect = CoopHudView::SlotRect(hudLayout, 1, 0);
+		const Sexy::Rect butterRect = CoopHudView::ToolRect(hudLayout, 1);
+		auto arm2PAndCancel = [&](auto&& fn, const char* label) -> bool {
+			widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+			if (!RelayQuickSunHud::IsArmed(&widget))
+				return false;
+			fn();
+			if (RelayQuickSunHud::IsArmed(&widget) || !rs.coop.pendingInputs.empty() ||
+				app.mRelay->SpectatorTarget() != 0)
+			{
+				outError = std::string("Coop 2P Quick Sun cancel/swallow failed on: ") + label;
+				return false;
+			}
+			return true;
+		};
+		if (!arm2PAndCancel([&] { widget.MouseDown(400, 300, 0, 1); }, "lawn")) return false;
+		if (!arm2PAndCancel([&] { widget.MouseDown(p2Slot1Rect.mX + 10, p2Slot1Rect.mY + 10, 0, 1); }, "P2 slot")) return false;
+		if (!arm2PAndCancel([&] { widget.MouseDown(butterRect.mX + 10, butterRect.mY + 10, 0, 1); }, "butter")) return false;
+		if (!arm2PAndCancel([&] { widget.MouseDown(av4.mX, av4.mY, 0, 1); }, "offline avatar")) return false;
+		if (!arm2PAndCancel([&] { widget.MouseDown(400, 300, 1, -1); }, "right click")) return false;
+		if (!arm2PAndCancel([&] { widget.KeyDown(KEYCODE_ESCAPE, false); }, "Escape")) return false;
+
+		// 2P Avatar Quick Toggle: own -> click 2 -> watch 2 -> click 2 again -> return home -> click 2 -> click 3 -> watch 3.
+		widget.MouseDown(av2.mX, av2.mY, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 2)
+			return fail("Coop 2P click seat 2 did not watch seat 2");
+		widget.MouseDown(av2.mX, av2.mY, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 0)
+			return fail("Coop 2P re-click seat 2 did not return home");
+		widget.MouseDown(av2.mX, av2.mY, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 2)
+			return fail("Coop 2P watch seat 2 failed");
+
+		// 2P spectating seat 2: bottom own gift bank sun slot arms; armed right-click cancels WITHOUT exiting spectate;
+		// arming again + clicking seat 3 gifts to seat 3 while staying on seat 2!
+		{
+			const Sexy::Rect vp(0, 0, BOARD_WIDTH, BOARD_HEIGHT);
+			const Sexy::Rect chatEntry(10, BOARD_HEIGHT - 58, 48, 48);
+			const auto bank = Board::ComputeSpectatorGiftBankLayout(vp, chatEntry, 0, 0, SEED_BANK_OFFSET_X_END, 2, 87);
+			widget.MouseDown(bank.sun.mX + bank.sun.mWidth / 2, bank.sun.mY + bank.sun.mHeight / 2, 0, 1);
+			if (!RelayQuickSunHud::IsArmed(&widget))
+				return fail("Coop 2P spectating bottom gift bank sun slot failed to arm");
+			widget.MouseDown(400, 300, 1, -1);
+			if (RelayQuickSunHud::IsArmed(&widget) || app.mRelay->SpectatorTarget() != 2)
+				return fail("Coop 2P spectating armed right-click did not cancel cleanly while staying on seat 2");
+			widget.MouseDown(bank.sun.mX + bank.sun.mWidth / 2, bank.sun.mY + bank.sun.mHeight / 2, 0, 1);
+			if (!RelayQuickSunHud::IsArmed(&widget))
+				return fail("Coop 2P spectating re-arm failed");
+			widget.MouseDown(av3.mX, av3.mY, 0, 1);
+			if (RelayQuickSunHud::IsArmed(&widget) || app.mRelay->SpectatorTarget() != 2 ||
+				rs.coop.pendingInputs.size() != 1 ||
+				static_cast<InputAction>(rs.coop.pendingInputs.front().payload[0]) != InputAction::GiftSun ||
+				static_cast<uint8_t>(rs.coop.pendingInputs.front().payload[1]) != 3)
+				return fail("Coop 2P spectating Quick Sun failed to gift seat 3 while keeping view on seat 2");
+			rs.coop.pendingInputs.clear();
+			rs.coop.clickCooldownUntilMs.clear();
+		}
+		widget.MouseDown(av3.mX, av3.mY, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 3)
+			return fail("Coop 2P click seat 3 while watching 2 did not switch to 3");
+		app.mRelay->ExitSpectate(app);
+
+		// ---------------------------------------------------------------------
+		// 3) Coop 2P Illegal Planting Keep-Card (Local Pre-check + 1P Receipt)
+		// ---------------------------------------------------------------------
+		// 3a) Local pre-check on SyncV2 Pool scene with occupied tile, gravestone, crater, ground armor.
+		{
+			RelaySyncV2::SyncFramePayloadV2 p{};
+			auto& terr = p.env_hud.emplace().terrain.emplace();
+			terr.bg_type = static_cast<uint8_t>(BACKGROUND_3_POOL);
+			auto& pl = p.plants.emplace().spawns.emplace_back();
+			pl.plant_id = 1;
+			pl.row = 0;
+			pl.col = 1;
+			pl.layer = 1;
+			pl.seed_type = static_cast<uint8_t>(SEED_PEASHOOTER);
+			pl.imitater_type = 255;
+			pl.hp = pl.max_hp = 300;
+			auto& gx = p.grid_and_fx.emplace();
+			gx.grid_ops.push_back({0, 10, static_cast<uint8_t>(GRIDITEM_GRAVESTONE), 0, 2, 100, 0});
+			gx.grid_ops.push_back({0, 11, static_cast<uint8_t>(GRIDITEM_CRATER), 0, 3, 100, 0});
+			gx.grid_ops.push_back({0, 12, static_cast<uint8_t>(GRIDITEM_GROUND_ARMOR), 0, 4, 0, 1});
+			rs.coop.battle.Reset(0, true);
+			rs.coop.battle.IngestWirePacket(makeV2Frame(0, 10, p), SDL_GetTicks());
+
+			// Select P2 Peashooter slot (slotId 1).
+			widget.MouseDown(p2Slot1Rect.mX + 10, p2Slot1Rect.mY + 10, 0, 1);
+			auto clickTile = [&](int col, int row, bool pool) {
+				const int cx = LAWN_XMIN + col * LAWN_TILE_WIDTH + LAWN_TILE_WIDTH / 2;
+				const int cy = LawnEnvironment::GridHitTopY(col, false) + row * LawnEnvironment::GridRowHeight(pool, false) + 30;
+				widget.MouseDown(cx, cy, 0, 1);
+				widget.MouseUp(cx, cy, 0, 1);
+			};
+			// Water without lily pad (1,2), occupied (1,0), grave (2,0), crater (3,0), ground armor (4,0).
+			for (const auto [c, r] : std::array<std::pair<int, int>, 5>{{{1, 2}, {1, 0}, {2, 0}, {3, 0}, {4, 0}}})
+			{
+				clickTile(c, r, true);
+				if (!rs.coop.pendingInputs.empty())
+					return fail("Coop 2P local pre-check failed to intercept illegal tile");
+			}
+			// Card must still be selected -> immediately clicking legal grass tile (5, 0) sends Plant!
+			clickTile(5, 0, true);
+			if (rs.coop.pendingInputs.size() != 1 ||
+				static_cast<InputAction>(rs.coop.pendingInputs.front().payload[0]) != InputAction::Plant)
+				return fail("Coop 2P lost card selection after local pre-check illegal clicks");
+			rs.coop.pendingInputs.clear();
+			rs.coop.clickCooldownUntilMs.clear();
+		}
+
+		// 3b) 1P authoritative Result::InvalidTarget receipt preserves card & clears click cooldown for immediate legal retry.
+		{
+			RelaySyncV2::SyncFramePayloadV2 p{};
+			p.env_hud.emplace().terrain.emplace().bg_type = static_cast<uint8_t>(BACKGROUND_1_DAY);
+			rs.coop.battle.Reset(0, true);
+			rs.coop.battle.IngestWirePacket(makeV2Frame(0, 20, p), SDL_GetTicks());
+
+			// Re-ensure slot 1 is selected.
+			widget.KeyDown(KEYCODE_ESCAPE, false);
+			widget.MouseDown(p2Slot1Rect.mX + 10, p2Slot1Rect.mY + 10, 0, 1);
+
+			const int cxBad = LAWN_XMIN + 1 * LAWN_TILE_WIDTH + 40;
+			const int cyBad = LawnEnvironment::GridHitTopY(1, false) + 30;
+			widget.MouseDown(cxBad, cyBad, 0, 1);
+			widget.MouseUp(cxBad, cyBad, 0, 1);
+			if (rs.coop.pendingInputs.size() != 1)
+				return fail("Coop 2P did not send Plant on unblocked replica tile");
+			const uint64_t badSeq = rs.coop.pendingInputs.front().header.cmdSeq;
+
+			// Deliver InputAck(InvalidTarget) through the real control packet path so clickCooldownUntilMs is cleared!
+			std::string ackPayload(1, static_cast<char>(Result::InvalidTarget));
+			AppendLE<uint64_t>(ackPayload, 2ULL);
+			const auto ackWire = Encode({Kind::InputAck, Phase::Playing, 9, 9, 0, 1, badSeq}, ackPayload);
+			rs.ReadCoopControl(ackWire, Phase::Playing, nullptr, app);
+			widget.Update();
+
+			// Immediately (0ms later!) click legal tile (5, 0) -> must succeed without re-selecting card!
+			const int cxGood = LAWN_XMIN + 5 * LAWN_TILE_WIDTH + 40;
+			const int cyGood = LawnEnvironment::GridHitTopY(5, false) + 30;
+			widget.MouseDown(cxGood, cyGood, 0, 1);
+			widget.MouseUp(cxGood, cyGood, 0, 1);
+			if (rs.coop.pendingInputs.size() != 1 ||
+				static_cast<InputAction>(rs.coop.pendingInputs.front().payload[0]) != InputAction::Plant)
+				return fail("Coop 2P did not keep card or clear click cooldown after 1P InvalidTarget receipt");
+			const uint64_t goodSeq = rs.coop.pendingInputs.front().header.cmdSeq;
+
+			// Deliver InputAck(Applied) -> Update() must clear selection!
+			std::string okPayload(1, static_cast<char>(Result::Applied));
+			AppendLE<uint64_t>(okPayload, 3ULL);
+			rs.ReadCoopControl(Encode({Kind::InputAck, Phase::Playing, 9, 9, 0, 1, goodSeq}, okPayload), Phase::Playing, nullptr, app);
+			widget.Update();
+
+			// Clicking another tile after Applied must NOT send another Plant.
+			widget.MouseDown(cxGood, cyGood, 0, 1);
+			if (!rs.coop.pendingInputs.empty())
+				return fail("Coop 2P did not clear card selection after Applied receipt");
+
+			// Must-clear boundary: InsufficientSun receipt clears selection.
+			widget.MouseDown(p2Slot1Rect.mX + 10, p2Slot1Rect.mY + 10, 0, 1);
+			widget.MouseDown(cxGood, cyGood, 0, 1);
+			const uint64_t sunSeq = rs.coop.pendingInputs.front().header.cmdSeq;
+			std::string sunPayload(1, static_cast<char>(Result::InsufficientSun));
+			AppendLE<uint64_t>(sunPayload, 4ULL);
+			rs.ReadCoopControl(Encode({Kind::InputAck, Phase::Playing, 9, 9, 0, 1, sunSeq}, sunPayload), Phase::Playing, nullptr, app);
+			widget.Update();
+			widget.MouseDown(cxGood, cyGood, 0, 1);
+			if (!rs.coop.pendingInputs.empty())
+				return fail("Coop 2P did not clear card selection on InsufficientSun receipt");
+
+			// Must-clear boundary: HUD slot becomes unavailable (flags=0).
+			widget.MouseDown(p2Slot1Rect.mX + 10, p2Slot1Rect.mY + 10, 0, 1);
+			rs.coop.hud->slots[1].flags = 0;
+			widget.Update();
+			rs.coop.hud->slots[1].flags = 1;
+			widget.MouseDown(cxGood, cyGood, 0, 1);
+			if (!rs.coop.pendingInputs.empty())
+				return fail("Coop 2P did not clear card selection when slot became unavailable");
+		}
+
+		// 4) 1P vote-kicked -> 2P migrates to pure observer: clears armed Quick Sun immediately,
+		//    blocks re-arming, and clicking currently watched avatar does NOT exit spectate.
+		widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+		if (!RelayQuickSunHud::IsArmed(&widget))
+			return fail("Coop 2P failed to arm before observer migration test");
+		rs.room.observerSeat = 1;
+		widget.Update();
+		if (RelayQuickSunHud::IsArmed(&widget))
+			return fail("Observer migration did not immediately clear 2P Quick Sun armed state");
+		widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+		if (RelayQuickSunHud::IsArmed(&widget))
+			return fail("Migrated pure observer was able to re-arm Quick Sun");
+
+		// Pure observer avatar isolation: watching seat 2, clicking seat 2 stays on 2; clicking seat 3 switches to 3.
+		rs.spectator.pendingTarget = 2;
+		const auto obsLayout = Board::ComputeTeammateAvatarLayout(app, static_cast<int>(rs.room.members.size()), nullptr);
+		const Sexy::Rect obs2 = obsLayout.GetTeammateAvatarRect(1, false, false);
+		const Sexy::Rect obs3 = obsLayout.GetTeammateAvatarRect(2, false, false);
+		widget.MouseDown(obs2.mX + obs2.mWidth / 2, obs2.mY + obs2.mHeight / 2, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 2)
+			return fail("Pure observer re-click on watched seat 2 erroneously exited or switched");
+		widget.MouseDown(obs3.mX + obs3.mWidth / 2, obs3.mY + obs3.mHeight / 2, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 3)
+			return fail("Pure observer click on seat 3 did not switch to seat 3");
+
+		// External /spectate (observerSeat=1, self=0) also cannot arm or exit spectate on re-click.
+		rs.room.self = 0;
+		widget.MouseDown(p2Sun.mX + 20, 40, 0, 1);
+		if (RelayQuickSunHud::IsArmed(&widget))
+			return fail("External /spectate observer was able to arm Quick Sun");
+		widget.MouseDown(obs3.mX + obs3.mWidth / 2, obs3.mY + obs3.mHeight / 2, 0, 1);
+		if (app.mRelay->SpectatorTarget() != 3)
+			return fail("External /spectate re-click on watched seat 3 erroneously exited or switched");
+
+		widget.mWidgetManager = nullptr;
+	}
+
 	return true;
 }
 

@@ -87,6 +87,12 @@ void DrawSlot(Graphics* g, const Rect& r, const RelayCoop::SlotState& slot, bool
 	if ((slot.flags & 8) && IMAGE_LOCK)
 		PvzpDrawImageScaledF(&card, IMAGE_LOCK, r.mX + 3, r.mY + 3,
 			12.0f / IMAGE_LOCK->GetWidth(), 12.0f / IMAGE_LOCK->GetHeight());
+	if (selected && r.mWidth > 4 && r.mHeight > 4)
+	{
+		const Color warmGold(0xF5, 0xD7, 0x6E);
+		BattleHud::DrawBeveledOutline(g, r.mX, r.mY, r.mWidth, r.mHeight, 2, warmGold);
+		BattleHud::DrawBeveledOutline(g, r.mX + 1, r.mY + 1, r.mWidth - 2, r.mHeight - 2, 2, warmGold);
+	}
 }
 
 void DrawWoodenBank(Graphics* g, int x, int cards, int pitch, int sun, int owner, uint8_t trophyTier)

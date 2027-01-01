@@ -3861,7 +3861,7 @@ void LawnApp::SyncSpectatorAudio(int theSeat, bool thePlaying)
 			voice.sample->Release();
 		mRelayBattleSamples.clear();
 	}
-	if (aEnteredSpectatorView)
+	if (aEnteredSpectatorView && mSoundSystem)
 		for (int aIndex = 0; aIndex < NUM_FOLEY; ++aIndex)
 		{
 			const auto aType = static_cast<FoleyType>(aIndex);

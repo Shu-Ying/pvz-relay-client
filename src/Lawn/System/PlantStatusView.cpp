@@ -1,5 +1,6 @@
 #include "SolarSageSideTable.h"
 #include "PlantStatusView.h"
+#include "RelayQuickSunHud.h"
 #include "LawnWeatherHud.h"
 #include "AttributeResolution.h"
 #include "BattleHud.h"
@@ -3193,6 +3194,7 @@ void Board::LostFocus()
 {
 	ClearPlantInfoHover();
 	LawnWeatherHud::ClearInteraction(this);
+	RelayQuickSunHud::Clear(this);
 	Widget::LostFocus();
 }
 

@@ -1182,7 +1182,8 @@ public:
 	static int                      HitObserverAvatar(const LawnApp& app, int x, int y, bool pool, bool roof);
 	static void                     DrawObserverAvatars(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof);
 	void							DrawRelaySupport(Graphics* g);
-	static int                      CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof);
+	static int                      HitCoopTeammateAvatar(const LawnApp& app, int x, int y, bool pool, bool roof, bool* outOnline = nullptr);
+	static int                      CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof, bool quickSunArmed = false);
 	void							DrawRelayAugments(Graphics* g, int thePage, int theMouseX, int theMouseY, uint64_t theMemberId = 0);
 	bool							RelayAugmentsContains(int thePage, int x, int y, uint64_t theMemberId = 0) const;
 	bool							HandleRelayAugmentClick(int& thePage, int x, int y, int theClickCount, uint64_t theMemberId = 0);

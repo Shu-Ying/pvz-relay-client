@@ -96,6 +96,7 @@
 #include "../PvzpLib/EffectSystem.h"
 #include "../PvzpLib/PvzpStringFile.h"
 #include "System/RelayClient.h"
+#include "System/RelayQuickSunHud.h"
 #include "System/RelaySpectatorView.h"
 #include "System/ReanimationLawn.h"
 #include "System/ZombieStatusMeter.h"
@@ -1264,6 +1265,7 @@ Board::~Board()
 	gTestBossEffectiveDamage.erase(this);
 	Weather::Reset(*this);
 	LawnWeatherHud::ClearOwner(this);
+	RelayQuickSunHud::ClearOwner(this);
 	PlantStatusView::ClearBoard(this);
 	PuppeteerSideTable::ClearBoard(this);
 	TombRaiserSideTable::ClearBoard(this);
@@ -1353,6 +1355,7 @@ void Board::DisposeBoard()
 	gTestBossEffectiveDamage.erase(this);
 	ClearGoldSunRescueSparkles(this);
 	LawnWeatherHud::ClearOwner(this);
+	RelayQuickSunHud::ClearOwner(this);
 	if (mApp->mRelay)
 		for (Zombie* z : mZombies)
 			if (z->mZombieType == ZOMBIE_PUPPETEER && !z->mDead)
@@ -6897,6 +6900,12 @@ bool Board::MoveSuperGloveStack(Plant* theAnchor, int theCol, int theRow, bool t
 	return true;
 }
 
+namespace
+{
+int HitRelayPortrait(Board& board, const RelayClient& relay, int x, int y);
+Board::SpectatorGiftBankLayout GiftBank(Board& board);
+}
+
 void Board::UpdateCursor(const HitResult* theHitResult)
 {
 	int aMouseX = mApp->mWidgetManager->mLastMouseX - mX;
@@ -6937,10 +6946,23 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 		return;
 	}
 
+	if (RelayQuickSunHud::IsArmed(this))
+	{
+		const int p = mApp->mRelay ? HitRelayPortrait(*this, *mApp->mRelay, aMouseX, aMouseY) : -1;
+		const bool validTarget = p >= 0 && mApp->mRelay &&
+			static_cast<size_t>(p) < mApp->mRelay->Teammates().size() &&
+			RelayQuickSunHud::IsValidBoardTarget(*this, *mApp->mRelay, mApp->mRelay->Teammates()[p].seat);
+		mApp->SetCursor(validTarget ? CURSOR_HAND : Sexy::CURSOR_POINTER);
+		return;
+	}
+
 	if (mApp->mRelay && mApp->mRelay->SpectatorTarget())
 	{
 		HitResult aPacketHit;
-		const bool aCanGift = mSpectatorGiftSlot >= 0 || (GiftBankHit(aMouseX, aMouseY, &aPacketHit) &&
+		const auto aBank = GiftBank(*this);
+		const bool aCanQuickSun = aBank.pitch > 0 && aBank.sun.Contains(aMouseX, aMouseY) &&
+			RelayQuickSunHud::CanArmBoard(*this, *mApp->mRelay) == RelayQuickSunHud::ArmResult::Armed;
+		const bool aCanGift = mSpectatorGiftSlot >= 0 || aCanQuickSun || (GiftBankHit(aMouseX, aMouseY, &aPacketHit) &&
 			mApp->mRelay->CanGiftPlant(*this, mApp->mRelay->SpectatorTarget(),
 				static_cast<SeedPacket*>(aPacketHit.mObject)->mIndex));
 		mApp->SetCursor(aCanGift ? CURSOR_HAND : Sexy::CURSOR_POINTER);
@@ -7012,6 +7034,12 @@ void Board::UpdateCursor(const HitResult* theHitResult)
 		if (mCursorObject->mCursorType == CursorType::CURSOR_TYPE_HAMMER)
 		{
 			aHideCursor = true;
+		}
+		else if (mApp->mRelay && !mApp->mRelay->SpectatorTarget() &&
+			RelayQuickSunHud::BoardOwnTopSunRect(*this).Contains(aMouseX, aMouseY) &&
+			RelayQuickSunHud::CanArmBoard(*this, *mApp->mRelay) == RelayQuickSunHud::ArmResult::Armed)
+		{
+			aShowFinger = true;
 		}
 		break;
 	}
@@ -9288,6 +9316,8 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 					mApp->PlaySample(Sexy::SOUND_BUZZER);
 				return true;
 			}
+			const auto action = RelayQuickSunHud::ResolveAvatarClickAction(
+				relay.GetRoom().observerSeat != 0, relay.GetRoom().self, relay.SpectatorTarget(), seat);
 			mRelaySupportMember = 0;
 			mRelayAugmentPage = -1;
 			mSpectatorGiftSlot = -1;
@@ -9295,7 +9325,10 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 			mPlantStatusSelected = mPlantStatusPressed = 0;
 			mScoreDockAutoHidePending = false;
 			ClearPlantInfoHover();
-			relay.WatchTeammate(seat, *mApp);
+			if (action == RelayQuickSunHud::AvatarClickAction::ReturnHome)
+				relay.ExitSpectate(*mApp);
+			else if (action == RelayQuickSunHud::AvatarClickAction::WatchSeat)
+				relay.WatchTeammate(seat, *mApp);
 		}
 #if !defined(PVZ_RELAY_ONLINE) || !defined(__ANDROID__)
 		else if (!relay.SpectatorTarget() && !relay.BlocksBattle())
@@ -9310,6 +9343,18 @@ bool Board::HandleRelaySpectatorClick(int x, int y, int theClickCount, int thePo
 	{
 		if (left)
 		{
+			const auto bank = GiftBank(*this);
+			if (bank.pitch > 0 && bank.sun.Contains(x, y))
+			{
+				const auto res = RelayQuickSunHud::TryArmBoard(*this, relay, bank.sun, true);
+				if (res == RelayQuickSunHud::ArmResult::Armed)
+				{
+					mSpectatorGiftSlot = -1;
+					mRelaySupportMember = 0;
+					ClearPlantInfoHover();
+				}
+				return true;
+			}
 			HitResult aPacketHit;
 			if (GiftBankHit(x, y, &aPacketHit))
 			{
@@ -9749,6 +9794,8 @@ bool Board::GiftBankHit(int x, int y, HitResult* hit)
 
 bool Board::WantsWideMouse(int x, int y)
 {
+	if (RelayQuickSunHud::IsArmed(this))
+		return true;
 	if (PlantStatusView::IsBoardDetailPanelOpen(*this) || PlantStatusView::IsPointInBoardFloatingCard(*this, x, y))
 		return true;
 	if (LawnWeatherHud::ContainsPoint(this, x, y))
@@ -9795,6 +9842,8 @@ bool Board::WantsWideMouse(int x, int y)
 		const auto layout = GiftBank(*this);
 		return layout.frame.Contains(x, y) || layout.hint.Contains(x, y);
 	}
+	if (mApp->mRelay && RelayQuickSunHud::BoardOwnTopSunRect(*this).Contains(x, y))
+		return true;
 	return mSeedBank->MouseHitTest(x, y, &hit);
 }
 
@@ -9842,6 +9891,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 {
 	if (PlantStatusView::IsBoardDetailPanelOpen(*this))
 	{
+		RelayQuickSunHud::Clear(this);
 		PlantStatusView::HandleBoardDetailMouseDown(*this, x, y, theClickCount);
 		mIgnoreMouseUp = true;
 		return;
@@ -9850,6 +9900,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	// Room overlays and test dialogs retain their existing handlers below.
 	if (const auto owner = ResolveDaveInputOwner(); owner != DaveInputOwner::None)
 	{
+		RelayQuickSunHud::Clear(this);
 		mIgnoreMouseUp = true;
 		ClearPlantInfoHover();
 		mWaterwayDragTrack = mWaterwayPreviewRow = mSpectatorGiftSlot = -1;
@@ -9867,15 +9918,21 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			(finish == RelayClient::FinishKind::Victory || finish == RelayClient::FinishKind::Defeat) &&
 			RelayTombUi::ConfirmButton().Contains(x + mX, y + mY))
 		{
+			RelayQuickSunHud::Clear(this);
 			mApp->PlaySample(SOUND_GRAVEBUTTON);
 			mApp->RequestReturnToRelayWaitingRoomFromFinish();
 			mIgnoreMouseUp = true;
 			return;
 		}
 	}
-	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY)) return;
+	if (Chat::Captured() || Chat::Hit(*this, x + mX, y + mY))
+	{
+		RelayQuickSunHud::Clear(this);
+		return;
+	}
 	if (HasBattleAugmentButton() && mRelayAugmentPage >= 0 && mApp->GetDialogCount() == 0)
 	{
+		RelayQuickSunHud::Clear(this);
 		ClearPlantInfoHover();
 		mPlantStatusSelected = mPlantStatusPressed = 0;
 		HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount);
@@ -9894,6 +9951,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 			kvCtx.hasSpectateBanner = mApp->mRelay->SpectatorTarget() != 0;
 			if (RelayKickVoteUi::Contains(room, vote, *placement, x + mX, y + mY, kvCtx))
 			{
+				RelayQuickSunHud::Clear(this);
 				if (theClickCount > 0)
 				{
 					const auto hit = RelayKickVoteUi::HitTest(room, vote, *placement, x + mX, y + mY, kvCtx);
@@ -9910,6 +9968,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 	}
 	if (LawnWeatherHud::HandleMouseDown(this, *mApp, x, y, theClickCount) == LawnWeatherHud::ClickResult::Consumed)
 	{
+		RelayQuickSunHud::Clear(this);
 		ClearPlantInfoHover();
 		mIgnoreMouseUp = true;
 		return;
@@ -9925,6 +9984,7 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		}
 		if (PlantStatusView::HandleBoardCardClick(*this, x, y, theClickCount, overHud, coinHit))
 		{
+			RelayQuickSunHud::Clear(this);
 			mIgnoreMouseUp = true;
 			return;
 		}
@@ -9972,12 +10032,14 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		AugmentTestButtonRect(*mApp).Contains(x, y) &&
 		mApp->GetDialogCount() == 0)
 	{
+		RelayQuickSunHud::Clear(this);
 		mIgnoreMouseUp = true;
 		mApp->ShowAugmentTest();
 		return;
 	}
 	if (HasBattleAugmentButton() && HandleRelayAugmentClick(mRelayAugmentPage, x, y, theClickCount))
 	{
+		RelayQuickSunHud::Clear(this);
 		mIgnoreMouseUp = true;
 		if (mRelayAugmentPage >= 0)
 		{
@@ -9995,12 +10057,35 @@ void Board::MouseDown(int x, int y, int theClickCount)
 		const Rect menu(mMenuButton->mX, mMenuButton->mY, mMenuButton->mWidth, mMenuButton->mHeight);
 		if (theClickCount > 0 && !mMenuButton->mBtnNoDraw && menu.Contains(x + mX, y + mY))
 		{
+			RelayQuickSunHud::Clear(this);
 			mIgnoreMouseUp = true;
 			mRelaySupportMember = 0;
 			if (mApp->IsRelayRoomMatch() && mApp->mGameScene == SCENE_LEVEL_INTRO)
 				mApp->DoConfirmBackToMain();
 			else
 				mApp->DoNewOptions(false);
+			return;
+		}
+		if (RelayQuickSunHud::IsArmed(this))
+		{
+			RelayQuickSunHud::Clear(this);
+			if (theClickCount > 0 && aPortrait >= 0 && static_cast<size_t>(aPortrait) < relay->Teammates().size())
+			{
+				const int seat = relay->Teammates()[aPortrait].seat;
+				if (RelayQuickSunHud::IsValidBoardTarget(*this, *relay, seat))
+				{
+					if (relay->GiftSun(*this, seat, 0))
+						mApp->PlaySample(Sexy::SOUND_TAP);
+					else
+						mApp->PlaySample(Sexy::SOUND_BUZZER);
+				}
+				else
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			}
+			else
+				mApp->PlayFoley(FoleyType::FOLEY_DROP);
+			mIgnoreMouseUp = true;
+			UpdateCursor();
 			return;
 		}
 		if ((aPortrait >= 0 || !aPlantingAtPoolBottom || relay->SpectatorTarget()) &&
@@ -10035,6 +10120,53 @@ void Board::MouseDown(int x, int y, int theClickCount)
 				mIgnoreMouseUp = true;
 			}
 			return;
+		}
+		if (theClickCount > 0 && mApp->mGameScene == SCENE_PLAYING && relay->IsRoom() &&
+			!relay->GetRoom().observerSeat && !relay->SpectatorTarget())
+		{
+			const Rect ownSun = RelayQuickSunHud::BoardOwnTopSunRect(*this);
+			if (ownSun.Contains(x, y))
+			{
+				// Prioritize collecting any overlapping sun/coin drop before arming Quick Sun.
+				Coin* topCoin = nullptr;
+				int bestOrder = std::numeric_limits<int>::min();
+				for (Coin* aCoin : mCoins)
+				{
+					if (!aCoin || aCoin->mDead || !aCoin->mVisible || aCoin->mIsBeingCollected ||
+						aCoin->mVisualOnlyNoCredit || (!aCoin->IsSun() && !aCoin->IsMoney()))
+						continue;
+					HitResult coinHit{};
+					if (aCoin->MouseHitTest(x, y, &coinHit) && aCoin->mRenderOrder >= bestOrder)
+					{
+						bestOrder = aCoin->mRenderOrder;
+						topCoin = aCoin;
+					}
+				}
+				if (topCoin)
+				{
+					if (topCoin->mBoard)
+						topCoin->MouseDown(x, y, theClickCount);
+					UpdateCursor();
+					mIgnoreMouseUp = true;
+					return;
+				}
+				const auto res = RelayQuickSunHud::TryArmBoard(*this, *relay, ownSun, false);
+				if (res == RelayQuickSunHud::ArmResult::Armed)
+				{
+					RefreshSeedPacketFromCursor();
+					mRelaySupportMember = 0;
+					ClearPlantInfoHover();
+					UpdateCursor();
+					mIgnoreMouseUp = true;
+					return;
+				}
+				if (res == RelayQuickSunHud::ArmResult::InsufficientSun ||
+					res == RelayQuickSunHud::ArmResult::CoolingDown)
+				{
+					mIgnoreMouseUp = true;
+					return;
+				}
+			}
 		}
 	}
 	const bool canPressDock = !aPlantingAtPoolBottom && mCursorObject->mCursorType == CURSOR_TYPE_NORMAL;
@@ -14162,6 +14294,7 @@ void Board::Update()
 
 	mFoleyTickCounts.fill(0);
 	Widget::Update();
+	RelayQuickSunHud::ValidateBoard(*this);
 	if (mRelayAugmentPage >= 0 && !HasBattleAugmentButton())
 	{
 		mRelayAugmentPage = -1;
@@ -18206,10 +18339,13 @@ static std::string RelaySeatName(LawnApp& app, const RelayClient::RoomMember& me
 	return name;
 }
 
-// P2 receives MEMBER snapshots but no combat STATE roster or gift shortcuts.
-int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof)
+namespace
 {
-	if (Chat::IsOpen()) return 0;
+template <typename Fn>
+void ForEachCoopTeammateAvatar(const LawnApp& app, bool pool, bool roof, Fn&& fn)
+{
+	if (Chat::IsOpen() || !app.mRelay)
+		return;
 	const auto bounds = GetBattleChatBounds(app);
 	const auto& room = app.mRelay->GetRoom();
 	const int count = static_cast<int>(std::count_if(room.members.begin(), room.members.end(),
@@ -18217,10 +18353,10 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 	const int top = std::max(bounds.bankBottom + 20, bounds.safe.mY + 6);
 	const int bottom = bounds.entry.mY - 10;
 	const int pitch = std::min(48, (bottom - top) / std::max(1, count));
-	if (pitch <= 0) return 0;
+	if (pitch <= 0)
+		return;
 	const int size = std::min(34, pitch);
 	int index = 0;
-	int target = 0;
 	for (const auto& member : room.members)
 	{
 		if (member.seat == room.self)
@@ -18233,12 +18369,42 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		const int y = bounds.safe.mX < -48 ? first :
 			std::clamp(center - size / 2, first, bottom - size - (count - index) * pitch);
 		const Rect rect(bounds.safe.mX + 6, y, size, size);
+		fn(member, rect, size);
+	}
+}
+} // namespace
+
+int Board::HitCoopTeammateAvatar(const LawnApp& app, int x, int y, bool pool, bool roof, bool* outOnline)
+{
+	if (outOnline)
+		*outOnline = false;
+	int hitSeat = 0;
+	ForEachCoopTeammateAvatar(app, pool, roof, [&](const RelayClient::RoomMember& member, const Rect& rect, int) {
+		if (!hitSeat && rect.Contains(x, y))
+		{
+			hitSeat = member.seat;
+			if (outOnline)
+				*outOnline = member.online;
+		}
+	});
+	return hitSeat;
+}
+
+// P2 receives MEMBER snapshots but no combat STATE roster or gift shortcuts.
+int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, bool pool, bool roof, bool quickSunArmed)
+{
+	if (Chat::IsOpen() || !app.mRelay) return 0;
+	const auto& relay = *app.mRelay;
+	const auto& hud = relay.CoopHud();
+	const uint32_t ticksMs = static_cast<uint32_t>(SDL_GetTicks());
+	int target = 0;
+	ForEachCoopTeammateAvatar(app, pool, roof, [&](const RelayClient::RoomMember& member, const Rect& rect, int size) {
 		const bool hover = rect.Contains(mouseX, mouseY);
 		if (hover && member.online)
 			target = member.seat;
 		if (!g)
-			continue;
-		const bool watching = app.mRelay->SpectatorTarget() == member.seat;
+			return;
+		const bool watching = relay.SpectatorTarget() == member.seat;
 		g->SetColor(watching ? Color(224, 255, 138) : hover ? Color(255, 235, 176) : Color(44, 31, 22, 220));
 		g->FillRect(rect);
 		Graphics portrait(*g);
@@ -18252,9 +18418,15 @@ int Board::CoopTeammateAt(LawnApp& app, Graphics* g, int mouseX, int mouseY, boo
 		g->FillRect(badge);
 		DrawRelayPortraitLabel(g, badge, std::to_string(member.seat), FONT_DWARVENTODCRAFT15,
 			member.online ? Color(255, 235, 176) : Color(160, 160, 160), 1.0f);
+		if (quickSunArmed)
+		{
+			const bool eligible = member.online &&
+				RelayQuickSunHud::IsValidCoopTarget(relay, hud ? &*hud : nullptr, member.seat);
+			RelayQuickSunHud::DrawAvatarQuickSunHighlight(g, rect, eligible, 1.0f, ticksMs);
+		}
 		if (hover)
 			DrawRelayTooltip(g, rect, RelaySeatName(app, member), RelayTooltipSide::Right);
-	}
+	});
 	return target;
 }
 
@@ -18451,6 +18623,11 @@ void Board::DrawRelaySupport(Graphics* g)
 			aCard.SetColor(watching ? Color(224, 255, 138) : aLabelColor);
 			for (int inset = 0; inset < padding && inset * 2 + 1 < rect.mWidth; ++inset)
 				aCard.DrawRect(rect.mX + inset, rect.mY + inset, rect.mWidth - 1 - inset * 2, rect.mHeight - 1 - inset * 2);
+		}
+		if (RelayQuickSunHud::IsArmed(this))
+		{
+			const bool eligible = RelayQuickSunHud::IsValidBoardTarget(*this, relay, teammate.seat);
+			RelayQuickSunHud::DrawAvatarQuickSunHighlight(&aCard, rect, eligible, scale, static_cast<uint32_t>(SDL_GetTicks()));
 		}
 		if (hovered)
 		{
@@ -21579,6 +21756,31 @@ void Board::Draw(Graphics* g)
 	}
 	if (HasBattleAugmentButton())
 		DrawRelayAugments(g, -1, mWidgetManager->mLastMouseX - mX, mWidgetManager->mLastMouseY - mY);
+	if (mApp->mGameScene == SCENE_PLAYING && mApp->mRelay)
+	{
+		const Rect quickSunRect = mApp->mRelay->SpectatorTarget()
+			? GiftBank(*this).sun
+			: RelayQuickSunHud::BoardOwnTopSunRect(*this);
+		Point quickMouse(mWidgetManager->mLastMouseX, mWidgetManager->mLastMouseY);
+#ifndef __SWITCH__
+		if (mWidgetManager->mMouseIn && mApp->mActive && !mApp->mPlayingDemoBuffer && !mApp->mRecordingDemoBuffer &&
+			mApp->mWindow && SDL_GetMouseFocus() == mApp->mWindow.get())
+		{
+			float wx = 0.0f, wy = 0.0f;
+			SDL_GetMouseState(&wx, &wy);
+			quickMouse = mWidgetManager->MapWindowPoint(wx, wy);
+		}
+#endif
+		quickMouse.mX -= mX;
+		quickMouse.mY -= mY;
+#ifdef __ANDROID__
+		constexpr bool kTouchFloatingQuickSun = true;
+#else
+		constexpr bool kTouchFloatingQuickSun = false;
+#endif
+		RelayQuickSunHud::DrawOverlay(this, *mApp, g, quickSunRect, quickMouse.mX, quickMouse.mY,
+			kTouchFloatingQuickSun, SDL_GetTicks());
+	}
 	if (mApp->mGameScene == SCENE_PLAYING)
 	{
 		LawnWeatherHud::UpdateAndDrawBoardBadge(*this, g);
@@ -21920,11 +22122,13 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 	}
 	else if (aMatches(aSettings.mSuperGloveKeys))
 	{
+		RelayQuickSunHud::Clear(this);
 		if (PickUpSuperGlove())
 			UpdateMousePosition();
 	}
 	else if (aMatches(aSettings.mShovelKeys))
 	{
+		RelayQuickSunHud::Clear(this);
 		if (PickUpShovelWithShortcut())
 			UpdateMousePosition();
 	}
@@ -21934,6 +22138,7 @@ void Board::HandleBattleShortcut(KeyCode theKey)
 		auto aSlot = std::find_if(aKeys.begin(), aKeys.end(), aMatches);
 		if (aSlot != aKeys.end())
 		{
+			RelayQuickSunHud::Clear(this);
 			const int aDisplayOrder = static_cast<int>(aSlot - aKeys.begin());
 			SelectSeedPacketByIndex(IsCoopHost() ? RelayCoop::SlotIndex(RelayCoop::Role::P1, aDisplayOrder) : aDisplayOrder);
 		}
@@ -22008,6 +22213,7 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		}
 		if (theKey == KEYCODE_F8 && mApp->mRelay->IsInScorePrep() && !theIsRepeat && !mApp->GetDialogCount())
 		{
+			RelayQuickSunHud::Clear(this);
 			const int current = mApp->mRelay->SpectatorTarget();
 			for (const auto& mate : mApp->mRelay->Teammates())
 				if (mate.online && mate.seat > current)
@@ -22027,6 +22233,7 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		{
 			if (!theIsRepeat)
 			{
+				RelayQuickSunHud::Clear(this);
 				mSpectatorGiftSlot = -1;
 				mRelaySupportMember = 0;
 				mRelayAugmentPage = -1;
@@ -22038,13 +22245,23 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 		if (theKey == KEYCODE_F7 || theKey == KEYCODE_SPACE)
 		{
 			if (!theIsRepeat)
+			{
+				RelayQuickSunHud::Clear(this);
 				mApp->DoNewOptions(false);
+			}
 			return;
 		}
 		if (theKey == KEYCODE_ESCAPE)
 		{
 			if (!theIsRepeat)
 			{
+				if (RelayQuickSunHud::IsArmed(this))
+				{
+					RelayQuickSunHud::Clear(this);
+					mApp->PlayFoley(FoleyType::FOLEY_DROP);
+					UpdateCursor();
+					return;
+				}
 				mSpectatorGiftSlot = -1;
 				if (mApp->mRelay->SpectatorTarget())
 				{
@@ -22061,7 +22278,10 @@ void Board::KeyDown(KeyCode theKey, bool theIsRepeat)
 			return;
 		}
 		if (!theIsRepeat && mApp->mRelay->HandleShortcut(*this, theKey))
+		{
+			RelayQuickSunHud::Clear(this);
 			return;
+		}
 		if (mApp->mRelay->SpectatorTarget())
 		{
 			if (!theIsRepeat)
